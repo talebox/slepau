@@ -475,7 +475,9 @@ fn version_error(e: DbError) -> Response {
 pub struct MediaDeleted {
 	#[serde(flatten)]
 	pub media: Media,
-	/// Bytes gone: no owner and no referrer remained.
+	/// The record is gone: no owner and no referrer remained. Its bytes
+	/// went with it, unless a twin record from before dedup still holds
+	/// them — then they are that record's now.
 	pub removed: bool,
 	/// The delete-safety answer: what still points here ("a note and an
 	/// album still point here"), rendered by whoever asked.
@@ -489,8 +491,15 @@ pub struct MediaDeleted {
 	pub unfiled: Vec<String>,
 }
 
-/// Deletes a removed record's bytes: the original and every cache artifact.
-async fn remove_media_files(media: &Media) -> Result<(), DbError> {
+/// Deletes a removed record's bytes: every cache artifact, and the
+/// original — unless another record still holds those bytes (a twin from
+/// before dedup checked under the lock, a legacy file that hashed to known
+/// bytes), in which case the blob is theirs now and stays. Answers whether
+/// the original went.
+async fn remove_media_files(
+	db: &LockedAtomic<DB>,
+	media: &Media,
+) -> Result<bool, DbError> {
 	let cache = std::path::Path::new(CACHE_FOLDER.as_str());
 	let removes = media
 		.versions
@@ -504,11 +513,24 @@ async fn remove_media_files(media: &Media) -> Result<(), DbError> {
 
 	let removes = join_all(removes);
 
+	// The index counts a blob's tenants: a row still there means a record
+	// still holds these bytes
+	let held = media
+		.meta
+		.b3()
+		.is_some_and(|b3| db.read().unwrap().get_by_hash(&b3).is_some());
+	if held {
+		removes.await;
+		return Ok(false);
+	}
+
 	let original = tokio::fs::remove_file(media.original_path());
 
 	let (_removes, original) = join!(removes, original);
 
-	original.map_err(|_| DbError::from("File not found"))
+	original
+		.map(|_| true)
+		.map_err(|_| DbError::from("File not found"))
 }
 
 pub async fn media_delete(
@@ -549,9 +571,11 @@ pub async fn media_delete(
 		// them — a name pointing at nothing is the worse answer
 		Some(media) => {
 			let media = Media::from(media);
-			remove_media_files(&media).await?;
+			let bytes_gone = remove_media_files(&db, &media).await?;
+			// Names point at bytes, not records: they come off only when
+			// the bytes did
 			let unfiled = match media.meta.b3() {
-				Some(b3) => {
+				Some(b3) if bytes_gone => {
 					let mut db = db.write().unwrap();
 					let paths = db.unfile(&b3);
 					if !paths.is_empty() {
@@ -559,7 +583,7 @@ pub async fn media_delete(
 					}
 					paths
 				},
-				None => vec![],
+				_ => vec![],
 			};
 			if !unfiled.is_empty() {
 				tx_resource.send("tree".into()).ok();
@@ -707,7 +731,7 @@ pub async fn claims_post(
 	for media in &removed {
 		let media = Media::from(media.clone());
 		log_actor_id("media_claim_gc", ip.0, &service, media.id.inner());
-		remove_media_files(&media).await.ok();
+		remove_media_files(&db, &media).await.ok();
 	}
 
 	Ok(Json(serde_json::json!({ "removed": removed.len() })))
@@ -1138,7 +1162,15 @@ pub async fn media_post(
 		.send(("media", [user_claims.user.to_owned()].into()).into())
 		.ok();
 
-	log_actor_id_bytes("media_post", ip.0, &user_claims.user, id.inner(), size);
+	// The record's id, not the one minted above: an add that found its
+	// bytes already on record answers with that record
+	log_actor_id_bytes(
+		"media_post",
+		ip.0,
+		&user_claims.user,
+		media.id.inner(),
+		size,
+	);
 
 	Ok(Json(media))
 }
@@ -1221,6 +1253,71 @@ mod tests {
 			raw: None,
 			version: VersionString::from(v).to_version().unwrap(),
 		}
+	}
+
+	/// MEDIA-1 at the door: two records hold one blob (a journal from
+	/// before the add checked under the lock replays them that way).
+	/// Deleting either leaves the other's bytes readable; only the last
+	/// tenant takes the file with it.
+	#[tokio::test]
+	async fn deleting_one_tenant_of_a_blob_keeps_the_bytes_for_the_other() {
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let a = seed(&db, 1, false); // alice's, bytes on disk
+		let data = vec![1u8, 1, 2, 3]; // what `seed` wrote
+		let mut meta = FileMeta::from(&data);
+		meta._type = "image/png".into();
+		let b = MediaId::from(2u64);
+		db.write().unwrap().apply(&crate::db::oplog::Op::MediaAdd {
+			media: Box::new(Media {
+				id: b,
+				tier: Tier::Curated { shared: false },
+				meta,
+				..Default::default()
+			}),
+			owner: "bob".into(),
+		});
+		let blob = db.read().unwrap().original_path(a);
+		assert_eq!(
+			blob,
+			db.read().unwrap().original_path(b),
+			"one blob, two records"
+		);
+		assert!(blob.exists());
+		let (tx, _rx) = tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
+
+		let deleted = media_delete(
+			Path(a),
+			test_ip(),
+			Extension(user("alice")),
+			Extension(db.clone()),
+			Extension(tx.clone()),
+		)
+		.await;
+		assert!(deleted.is_ok(), "alice's delete is answered");
+		assert!(db.read().unwrap().get(a).is_none(), "her record went");
+		assert!(blob.exists(), "bob's record still holds these bytes");
+		let r = get(&db, b, "bob", MediaQuery {
+			raw: Some("true".into()),
+			..Default::default()
+		})
+		.await;
+		assert_eq!(r.status(), StatusCode::OK);
+		let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		assert_eq!(&body[..], &data[..], "readable, byte for byte");
+
+		// The last tenant takes the bytes with it
+		let deleted = media_delete(
+			Path(b),
+			test_ip(),
+			Extension(user("bob")),
+			Extension(db.clone()),
+			Extension(tx),
+		)
+		.await;
+		assert!(deleted.is_ok(), "bob's delete is answered");
+		assert!(!blob.exists(), "nobody holds them now");
 	}
 
 	/// An upload records the bytes it moved — the fact that un-deads the

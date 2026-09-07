@@ -844,4 +844,43 @@ mod tests {
 		let data = tree.lookup(data, "data").unwrap();
 		assert_eq!(tree.readdir(data).count(), 2, "no duplicate slots");
 	}
+
+	/// MEDIA-1's shape end to end: two machines ingesting one photo at
+	/// once. Both can miss the dedup check (a read guard, then landing
+	/// and sniffing across awaits) and both reach the add — one record
+	/// must come out of it, with both as owners, never two for one blob.
+	#[tokio::test]
+	async fn two_ingests_of_one_photo_make_one_record() {
+		let db = new_db();
+		let data = vec![0x51u8; 1 << 16];
+		let hex = hex_of(&data);
+		let part = [(hex.as_str(), Some("sunset.jpg"), data.as_slice())];
+		let (laptop, phone) = tokio::join!(
+			post_blobs(&db, "laptop", &part),
+			post_blobs(&db, "phone", &part),
+		);
+		assert_eq!(laptop.landed, vec![hex.clone()]);
+		assert_eq!(phone.landed, vec![hex.clone()]);
+
+		let db = db.read().unwrap();
+		let b3: BlobHash = hex.parse().unwrap();
+		let record = db
+			.get_by_hash(&b3)
+			.expect("a record was born")
+			.read()
+			.unwrap()
+			.id;
+		let ids = |owner: &str| {
+			db.owned(owner)
+				.iter()
+				.map(|m| m.read().unwrap().id)
+				.collect::<Vec<_>>()
+		};
+		assert_eq!(ids("laptop"), vec![record], "one record for the laptop");
+		assert_eq!(
+			ids("phone"),
+			vec![record],
+			"…and the same one for the phone"
+		);
+	}
 }

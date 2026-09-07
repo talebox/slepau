@@ -152,7 +152,7 @@ impl DB {
 				let id = media.id;
 				if !self.media.contains_key(&id) {
 					if let Some(b3) = media.meta.b3() {
-						self.by_hash.insert(b3, id);
+						self.index_hash(b3, id);
 					}
 					self
 						.media
@@ -179,7 +179,7 @@ impl DB {
 						(m.meta.b3(), m.taken)
 					};
 					if let Some(b3) = b3 {
-						self.by_hash.remove(&b3);
+						self.unindex_hash(&b3, *id);
 					}
 					if let Some(t) = taken {
 						let key = (t.ts, *id);

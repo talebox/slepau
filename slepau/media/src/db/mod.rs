@@ -457,12 +457,16 @@ pub struct DB {
 
 	media: HashMap<MediaId, LockedAtomic<Media>>,
 	by_owner: HashMap<String, Vec<LockedWeak<Media>>>,
-	/// Full content hash ([`meta::BlobHash`], blake3) -> media id, for
-	/// upload deduplication. Rebuilt from `media` on load, not persisted —
-	/// every record carries its `b3`, so the index is derived. Widened from
-	/// the 64-bit quint at M0b (the M0a deferral); the quint stays a
-	/// filename alphabet only ([`version::VersionReference::filename_out`]).
-	by_hash: HashMap<meta::BlobHash, MediaId>,
+	/// Full content hash ([`meta::BlobHash`], blake3) -> the record holding
+	/// those bytes, for upload deduplication. Rebuilt from `media` on load,
+	/// not persisted — every record carries its `b3`, so the index is
+	/// derived. Widened from the 64-bit quint at M0b (the M0a deferral); the
+	/// quint stays a filename alphabet only
+	/// ([`version::VersionReference::filename_out`]).
+	///
+	/// One row per blob, and the row counts its tenants ([`def::Tenancy`]):
+	/// only a blob's last record may take the file with it when it goes.
+	by_hash: HashMap<meta::BlobHash, def::Tenancy>,
 
 	/// The reference registry: who points at each media ([`ClaimSource`]).
 	///

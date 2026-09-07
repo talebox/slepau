@@ -22,6 +22,37 @@ use super::{
 	version::{VersionPath, VersionReference, VersionString},
 };
 
+/// One blob's row in the dedup index: the record a hash lookup answers
+/// with, and how many more records hold the same bytes. Dedup keeps
+/// `others` at zero — known bytes join their record as an owner
+/// ([`DB::add`]) — so a count is history: records from before the add
+/// checked under the lock, or a legacy original that hashed to bytes
+/// already on record. A delete reads it before unlinking the blob.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Tenancy {
+	pub id: MediaId,
+	pub others: u32,
+}
+
+/// One more record for `b3`: the row's record when the blob is new to
+/// the index, one more tenant otherwise.
+fn index_tenant(
+	by_hash: &mut HashMap<super::meta::BlobHash, Tenancy>,
+	b3: super::meta::BlobHash,
+	id: MediaId,
+) {
+	match by_hash.entry(b3) {
+		std::collections::hash_map::Entry::Vacant(v) => {
+			v.insert(Tenancy { id, others: 0 });
+		},
+		std::collections::hash_map::Entry::Occupied(mut o) => {
+			if o.get().id != id {
+				o.get_mut().others += 1;
+			}
+		},
+	}
+}
+
 impl DB {
 	pub fn new_id(&self) -> MediaId {
 		let mut id;
@@ -366,11 +397,30 @@ impl DB {
 	pub fn add(&mut self, mut media: Media, owner: String) -> LockedAtomic<Media> {
 		let _media;
 		let is_new = !self.media.contains_key(&media.id);
+		// The insert is the check (MEDIA-1): the doors look the hash up
+		// under a read guard, then land and probe across awaits before they
+		// get here, so two of them can carry the same bytes in. Under the
+		// write lock, bytes already on record make the newcomer an owner of
+		// that record — never a second record for one blob, whose delete
+		// would take the survivor's file.
+		if is_new
+			&& let Some(b3) = media.meta.b3()
+			&& let Some(existing) = self.get_by_hash(&b3)
+		{
+			let existing_id = existing.read().unwrap().id;
+			// An empty name fills from the newcomer, as the doors' fast path does
+			if !media.name.is_empty() && existing.read().unwrap().name.is_empty() {
+				self.patch(existing_id, Some(media.name), None, None).ok();
+			}
+			return self
+				.add_owner(existing_id, owner)
+				.expect("just found by hash");
+		}
 		if is_new {
 			media.created = get_secs();
 			let id = media.id;
 			if let Some(b3) = media.meta.b3() {
-				self.by_hash.insert(b3, id);
+				self.index_hash(b3, id);
 			}
 			_media = LockedAtomic::new(RwLock::new(media));
 			self.media.insert(id, _media.clone());
@@ -595,12 +645,48 @@ impl DB {
 	/// Exact by construction since M0b — the key is the whole blake3, so a
 	/// hit needs no post-check against the record.
 	pub fn get_by_hash(&self, hash: &super::meta::BlobHash) -> Option<LockedAtomic<Media>> {
-		self.by_hash.get(hash).and_then(|id| self.get(*id))
+		self.by_hash.get(hash).and_then(|t| self.get(t.id))
+	}
+	/// Puts `id` on the index for its bytes. Every path that births a
+	/// record with a `b3` comes through here — `add`, the journal's replay,
+	/// the legacy migration — so the tenant count is whole.
+	pub(crate) fn index_hash(&mut self, b3: super::meta::BlobHash, id: MediaId) {
+		index_tenant(&mut self.by_hash, b3, id);
+	}
+	/// Takes `id` off the index for its bytes. The row goes only with the
+	/// last tenant; otherwise a sibling steps up as the row's record, so a
+	/// hash never stops answering while a record still holds its bytes.
+	/// `id` is already out of `media` when this runs.
+	pub(crate) fn unindex_hash(&mut self, b3: &super::meta::BlobHash, id: MediaId) {
+		let Some(t) = self.by_hash.get_mut(b3) else {
+			return;
+		};
+		if t.others == 0 {
+			self.by_hash.remove(b3);
+			return;
+		}
+		t.others -= 1;
+		if t.id != id {
+			return;
+		}
+		// The row's record left: a sibling answers from now on. The scan is
+		// for history's twins only — dedup never makes any
+		let survivor = self.media.values().find_map(|m| {
+			let m = m.read().unwrap();
+			(m.id != id && m.meta.b3() == Some(*b3)).then_some(m.id)
+		});
+		match survivor {
+			Some(next) => t.id = next,
+			// The count drifted from the records; the records are the truth
+			None => {
+				self.by_hash.remove(b3);
+			},
+		}
 	}
 	/// The record holding these exact bytes, if any — the attic listing's
 	/// bridge from a tree entry to its media record.
 	pub fn id_by_hash(&self, hash: &super::meta::BlobHash) -> Option<MediaId> {
-		self.by_hash.get(hash).copied()
+		self.by_hash.get(hash).map(|t| t.id)
 	}
 
 	// ── the date ladder's index (super::taken) ───────────────────────
@@ -845,7 +931,7 @@ impl DB {
 		self.task_queue.retain(|task| task._ref.id != id);
 		let media = self.media.remove(&id)?;
 		if let Some(b3) = media.read().unwrap().meta.b3() {
-			self.by_hash.remove(&b3);
+			self.unindex_hash(&b3, id);
 		}
 		Some(media)
 	}
@@ -1095,7 +1181,7 @@ impl DB {
 			.remove(&id)
 			.expect("Media has to exist, we just used it.");
 		if let Some(b3) = media.read().unwrap().meta.b3() {
-			self.by_hash.remove(&b3);
+			self.unindex_hash(&b3, id);
 		}
 		rows.records_del.push(id);
 		ops.push(Op::MediaDel { id });
@@ -1413,7 +1499,9 @@ pub fn migrate_legacy(db: &LockedAtomic<DB>) {
 			let mut db = db.write().unwrap();
 			let mut m = media.write().unwrap();
 			m.meta.set_b3(b3);
-			db.by_hash.insert(b3, id);
+			// …possibly as a tenant: a legacy file that hashes to bytes some
+			// record already holds shares that blob from here on
+			db.index_hash(b3, id);
 		}
 		// A learned hash is derived from the bytes themselves — the row
 		// updates on the batch lane, no journal entry
@@ -1449,7 +1537,14 @@ pub fn load_existing(db: LockedAtomic<DB>) {
 			if blobs::stage(&entry.path(), &b3).is_err() {
 				continue;
 			}
-			db.write().unwrap().add(media, MEDIA_LEGACY_OWNER.clone());
+			{
+				let mut db = db.write().unwrap();
+				// Bytes already on record need no record of their own: the
+				// stray file was a copy, and the store holds the one blob
+				if db.get_by_hash(&b3).is_none() {
+					db.add(media, MEDIA_LEGACY_OWNER.clone());
+				}
+			}
 			std::fs::remove_file(entry.path()).ok();
 		}
 	}
@@ -1598,13 +1693,15 @@ impl From<DBData> for DB {
 			}
 		}
 
-		let by_hash = media
-			.values()
-			.filter_map(|m| {
-				let m = m.read().unwrap();
-				m.meta.b3().map(|b3| (b3, m.id))
-			})
-			.collect();
+		// One row per blob; twins from history count as tenants, so
+		// whichever goes first knows not to take the file
+		let mut by_hash: HashMap<super::meta::BlobHash, Tenancy> = Default::default();
+		for m in media.values() {
+			let m = m.read().unwrap();
+			if let Some(b3) = m.meta.b3() {
+				index_tenant(&mut by_hash, b3, m.id);
+			}
+		}
 
 		// The reverse index is derived, so only `claims` is persisted
 		let mut by_claim: HashMap<ClaimSource, BTreeSet<MediaId>> = Default::default();
@@ -1859,6 +1956,112 @@ mod test {
 			db.get_by_hash(&hash).is_none(),
 			"no full hash, no index row"
 		);
+	}
+
+	/// MEDIA-1's first half: two doors miss the same `get_by_hash` (the
+	/// check is under a read guard, the add seconds of awaits later) and
+	/// both reach `add` with a fresh id for one blob. The add under the
+	/// write lock is the check — the second joins the first as an owner.
+	#[test]
+	fn a_second_record_for_known_bytes_joins_the_first() {
+		test_env::init();
+		let mut db = DB::default();
+		let data = vec![10u8, 20, 30];
+		let b3 = FileMeta::from(&data).b3().unwrap();
+		let first = db
+			.add(test_media(1, &data), "alice".into())
+			.read()
+			.unwrap()
+			.id;
+
+		let mut twin = test_media(2, &data);
+		twin.name = "sunset.jpg".into();
+		let second = db.add(twin, "bob".into()).read().unwrap().id;
+		assert_eq!(
+			second, first,
+			"the insert answers with the record that already holds these bytes"
+		);
+		assert!(db.get(2u64.into()).is_none(), "one blob, one record");
+		assert!(db.is_owner(first, "alice"));
+		assert!(db.is_owner(first, "bob"), "the joiner became an owner");
+		assert_eq!(db.get_by_hash(&b3).unwrap().read().unwrap().id, first);
+		// An empty name fills from the joiner, like the doors' fast path…
+		assert_eq!(db.get(first).unwrap().read().unwrap().name, "sunset.jpg");
+		// …and a name an owner set is never overwritten
+		let mut third = test_media(3, &data);
+		third.name = "IMG_0001.jpg".into();
+		db.add(third, "carol".into());
+		assert_eq!(db.get(first).unwrap().read().unwrap().name, "sunset.jpg");
+
+		// One owner leaving keeps the record; the last takes it
+		assert!(matches!(db.del(first, "bob"), Ok(None)));
+		assert!(matches!(db.del(first, "carol"), Ok(None)));
+		assert!(matches!(db.del(first, "alice"), Ok(Some(_))));
+		assert!(db.get_by_hash(&b3).is_none());
+	}
+
+	/// MEDIA-1's second half: two records for one blob can still exist —
+	/// a journal from before the add checked under the lock, a legacy
+	/// original that hashed to bytes already on record — and the index
+	/// must count them, so a delete never forgets the survivor.
+	#[test]
+	fn deleting_one_tenant_of_a_shared_blob_keeps_the_index_for_the_other() {
+		test_env::init();
+		let mut db = DB::default();
+		let data = vec![40u8, 50, 60];
+		let b3 = FileMeta::from(&data).b3().unwrap();
+		let a = db
+			.add(test_media(1, &data), "alice".into())
+			.read()
+			.unwrap()
+			.id;
+		// The twin arrives the way history does: replayed, not added
+		db.apply(&Op::MediaAdd {
+			media: Box::new(test_media(2, &data)),
+			owner: "bob".into(),
+		});
+		let b = MediaId::from(2u64);
+		assert!(db.get(b).is_some(), "replay reproduces the writer's state");
+
+		// Whichever tenant goes first, the bytes still have a record
+		assert!(matches!(db.del(a, "alice"), Ok(Some(_))));
+		assert_eq!(
+			db.get_by_hash(&b3).map(|m| m.read().unwrap().id),
+			Some(b),
+			"the survivor answers for the hash"
+		);
+		// A third upload of the same bytes now joins the survivor
+		let joined = db
+			.add(test_media(3, &data), "carol".into())
+			.read()
+			.unwrap()
+			.id;
+		assert_eq!(joined, b);
+		assert!(matches!(db.del(b, "carol"), Ok(None)));
+		assert!(matches!(db.del(b, "bob"), Ok(Some(_))));
+		assert!(
+			db.get_by_hash(&b3).is_none(),
+			"the last tenant took the row"
+		);
+
+		// The same through the replay door: a journaled delete of one
+		// tenant leaves the other indexed
+		let a = db
+			.add(test_media(4, &data), "alice".into())
+			.read()
+			.unwrap()
+			.id;
+		db.apply(&Op::MediaAdd {
+			media: Box::new(test_media(5, &data)),
+			owner: "bob".into(),
+		});
+		db.apply(&Op::MediaDel { id: a });
+		assert_eq!(
+			db.get_by_hash(&b3).map(|m| m.read().unwrap().id),
+			Some(MediaId::from(5u64))
+		);
+		db.apply(&Op::MediaDel { id: 5u64.into() });
+		assert!(db.get_by_hash(&b3).is_none());
 	}
 
 	fn claim(id: &str) -> ClaimSource {

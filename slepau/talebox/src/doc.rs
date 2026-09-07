@@ -1161,14 +1161,19 @@ pub fn plan_move(doc: &Doc, dataset: &str, to: &str) -> PoolResult<Move> {
 /// for `doc sign` — the box fences itself by its own signature — and wrong
 /// here: a refused flip must leave no trace at all, or the next `doc push`
 /// hands the peers a pen move a human already declined. So the envelope is
-/// minted by hand at `seen + 1`, carried to the old owner, and handed to
-/// [`Fed::accept`] only once that one has said, in its own beacon, that it
-/// read it.
+/// minted by hand at the planned doc's epoch + 1, carried to the old owner,
+/// and handed to [`Fed::accept_from_base`] only once that one has said, in
+/// its own beacon, that it read it — *from the base it was planned on*: an
+/// approval that took the epoch meanwhile (a click in auth, a `doc sign`
+/// beside this) refuses the checkout instead of meeting it at the tiebreak,
+/// which either dropped that enrollment or refused this after the old owner
+/// had already taken it ([`Raced`] is that refusal).
 ///
-/// `--dead` skips the confirmation and nothing else. It is not a quieter
-/// flip: the report says out loud what was attested and what happens if the
-/// attestation was wrong, because a human who types it once and gets silence
-/// will type it every time.
+/// `--dead` skips the dial: a corpse has nobody to confirm, and dialing it
+/// anyway cost fifteen seconds an address before the human's word was
+/// taken. It is not a quieter flip: the report says out loud what was
+/// attested and what happens if the attestation was wrong, because a human
+/// who types it once and gets silence will type it every time.
 pub fn checkout(args: CheckoutArgs) -> PoolResult<CheckoutReport> {
 	let pool = args.doc.open_pool()?;
 	// Required, not optional: the doc this box is about to amend has to be
@@ -1224,13 +1229,25 @@ pub fn checkout(args: CheckoutArgs) -> PoolResult<CheckoutReport> {
 	}
 	// `Fed::sign`'s prelude, spelled out because this one must not accept
 	// what it signs until the fence lands. Two epochs, two jobs: `doc_epoch`
-	// is the fence and has nothing to do with a head's `key_epoch`.
+	// is the fence and has nothing to do with a head's `key_epoch`. Planned
+	// on the doc in force when this command started — `plan` came off `doc`
+	// — and refused before a dial if the fence has moved since.
+	let base = doc.doc_epoch;
+	let seen = fed.seen_epoch();
+	if seen != base {
+		return Err(PoolError::Refused(format!(
+			"The placement doc moved to epoch {seen} while this checkout was being \
+			 planned (it started from epoch {base}). Nothing was signed \u{2014} run it \
+			 again from the doc in force."
+		)));
+	}
 	let mut next = plan.next.clone();
 	next.format = DOC_FORMAT;
-	next.doc_epoch = fed.seen_epoch() + 1;
+	next.doc_epoch = base + 1;
 	let signed = SignedDoc::sign(&key, &next)?;
 
-	let fenced = match fenced_here(&plan, me.as_deref()) {
+	let here = fenced_here(&plan, me.as_deref());
+	let fenced = match &here {
 		// This box: fenced on disk by the accept below — and, first, in the
 		// node that is actually acking writes here, if one is running.
 		Some(how) => match nudge_node_here(&signed, &next, &args.doc.node_key()) {
@@ -1245,6 +1262,12 @@ pub fn checkout(args: CheckoutArgs) -> PoolResult<CheckoutReport> {
 				"the node running on this box didn't take the doc \u{2014} {why}"
 			)),
 		},
+		// A corpse has nobody to confirm: attested dead, the old owner is not
+		// dialed at all — not dialed-and-ignored.
+		None if args.dead => Err(format!(
+			"'{}' is attested dead, so it was not dialed",
+			plan.from
+		)),
 		None => dialing(crate::fed::fence_owner(
 			&plan.from, &next, &signed, &node_key,
 		))
@@ -1268,7 +1291,28 @@ pub fn checkout(args: CheckoutArgs) -> PoolResult<CheckoutReport> {
 		}
 	}
 
-	fed.accept(&signed)?;
+	// It takes force here **from the base it was planned on**. An approval
+	// that landed while the old owner was confirming signed this same epoch;
+	// accepted by epoch alone the two met at the tiebreak, which either
+	// dropped that enrollment or refused this after the old owner had taken
+	// it. Refused here instead, the approval stands, and the refusal says
+	// who is holding a doc that never took force.
+	if let Err(err) = fed.accept_from_base(&signed, base) {
+		return Err(match err {
+			PoolError::Refused(why) => PoolError::Refused(
+				Raced {
+					dataset: &plan.dataset,
+					from: &plan.from,
+					to: &plan.to,
+					epoch: next.doc_epoch,
+					told: here.is_none() && fenced.is_ok(),
+					why: &why,
+				}
+				.to_string(),
+			),
+			other => other,
+		});
+	}
 	// The old owner already has it, or was attested dead; everybody else is
 	// an ordinary push, and the ones that don't answer are handed it by
 	// `fence_by_delivery` on their next beacon.
@@ -1596,6 +1640,56 @@ impl fmt::Display for Undeliverable<'_> {
 	}
 }
 
+/// **The refusal of a checkout the doc moved under.** Epoch+1 was minted
+/// from the doc in force when the command started; by the time the old
+/// owner had confirmed, something else — a click in auth, a `doc sign`
+/// beside this — had signed that epoch. Nothing here is a tiebreak: the
+/// other signature stands, this one is thrown away, and the one box that
+/// may be holding it is named, because a box on a doc that never took force
+/// stays there until a newer one reaches it.
+struct Raced<'a> {
+	dataset: &'a str,
+	from: &'a str,
+	to: &'a str,
+	epoch: u64,
+	/// The old owner confirmed the thrown-away doc — a peer, dialed. `false`
+	/// when it is this box (nothing to hold) or was attested dead (not
+	/// dialed).
+	told: bool,
+	why: &'a str,
+}
+
+impl fmt::Display for Raced<'_> {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		writeln!(
+			f,
+			"Refused: '{}' was not moved to {} \u{2014} the placement doc moved under \
+			 this checkout.",
+			self.dataset, self.to
+		)?;
+		writeln!(f, "  {}", self.why)?;
+		writeln!(
+			f,
+			"\nEpoch {} was signed and thrown away. Nothing was written here; the doc \
+			 in\nforce is the one that landed meanwhile, and {} still holds the pen.",
+			self.epoch, self.from
+		)?;
+		if self.told {
+			writeln!(
+				f,
+				"{} confirmed a doc that never took force here \u{2014} it holds epoch {} \
+				 until a\nnewer one reaches it.",
+				self.from, self.epoch
+			)?;
+		}
+		write!(
+			f,
+			"\nRun this again from the doc in force: the next epoch replaces the one \
+			 thrown\naway, everywhere."
+		)
+	}
+}
+
 /// What `--dead` actually bought, said out loud.
 struct Attested<'a> {
 	from: &'a str,
@@ -1768,6 +1862,22 @@ mod tests {
 		format!("http://{addr}")
 	}
 
+	/// A peer that is *there*: a door that accepts, counts, and hangs up —
+	/// so "was it dialed" is a number rather than a guess.
+	fn counting_door() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+		let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+		let addr = listener.local_addr().unwrap();
+		let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+		let seen = hits.clone();
+		std::thread::spawn(move || {
+			for conn in listener.incoming() {
+				seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+				drop(conn);
+			}
+		});
+		(format!("http://{addr}"), hits)
+	}
+
 	/// One box on disk: a pool, a node key, the family root key, and a doc at
 	/// epoch 1 naming it and one unreachable peer in another household.
 	struct Founded {
@@ -1778,7 +1888,11 @@ mod tests {
 	}
 
 	impl Founded {
-		fn new(what: &str) -> Self {
+		fn new(what: &str) -> Self { Self::at_peer(what, &dead_address()) }
+
+		/// [`Founded::new`], with the peer at an address of the test's
+		/// choosing.
+		fn at_peer(what: &str, peer_addr: &str) -> Self {
 			let tmp = TmpDir::new(what);
 			let dir = tmp.0.to_path_buf();
 			let args = DocArgs {
@@ -1796,7 +1910,7 @@ mod tests {
 			let mut doc = Doc::bootstrap(&me, pool.node_public(), "north");
 			doc.nodes.insert(
 				peer.clone(),
-				node([9u8; 32], "south", &[CAP_MEMBER], Some(&dead_address())),
+				node([9u8; 32], "south", &[CAP_MEMBER], Some(peer_addr)),
 			);
 			// One exception already in force, so "leaves every other dataset
 			// alone" is a thing this fixture can actually be wrong about.
@@ -2012,6 +2126,32 @@ mod tests {
 			Some(box_.peer.as_str()),
 			"including the ones the peer still mints"
 		);
+	}
+
+	/// **`--dead` dials nobody.** The ledger said `--dead` skips the fence;
+	/// it skipped the *refusal* — the old owner was still dialed, fifteen
+	/// seconds an address, before the human's word was taken. A corpse has
+	/// nobody to confirm, so the dial is skipped outright and the report
+	/// says so.
+	#[test]
+	fn dead_dials_nobody() {
+		let (door, hits) = counting_door();
+		let box_ = Founded::at_peer("dead_no_dial", &door);
+		let dataset = format!("{}/chunk", box_.peer);
+
+		let report = box_.checkout(&dataset, &box_.me, true).unwrap();
+		assert_eq!(
+			hits.load(std::sync::atomic::Ordering::SeqCst),
+			0,
+			"a checkout attested dead dialed the old owner anyway"
+		);
+		assert!(
+			report.fenced.as_ref().unwrap_err().contains("not dialed"),
+			"and the report says it was not dialed, not that it failed to answer: {:?}",
+			report.fenced
+		);
+		assert!(report.to_string().contains("not coming back"));
+		assert_eq!(box_.on_disk().owner_of(&dataset), Some(box_.me.as_str()));
 	}
 
 	/// Checking your own dataset out needs nobody's permission and no

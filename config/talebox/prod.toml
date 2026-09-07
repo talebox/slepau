@@ -62,6 +62,13 @@ DB_PATH_LOG="node/vreji_db"
 POCKET_DIR="node/pocket"
 
 TALEBOX_WEB_SOCKET="0.0.0.0:4000"
+# The front door's URL as other boxes reach it (`https://north.example`, or a
+# comma-separated few) — written into this box's placement doc entry at
+# founding, so peers have a road to dial. Unset, the bound socket above names
+# it when it names a host (`0.0.0.0` names none); empty means none, a box
+# behind NAT that dials out. A founded box signs a later address in with
+# `talebox doc sign --file`.
+# TALEBOX_ADDR="https://north.example"
 
 # How long a joining box polls for the placement doc before giving up, in
 # seconds. The wait is a human one — an admin has to click Approve on the root

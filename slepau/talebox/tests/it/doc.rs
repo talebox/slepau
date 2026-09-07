@@ -501,6 +501,134 @@ fn checkout_fences_the_node_running_here_before_it_returns() {
 	);
 }
 
+/// **A checkout raced by an approval is refused, and nothing is forked**
+/// (FED-9 × FED-4b, the CLI's half). The checkout mints epoch+1 from the doc
+/// it planned on, tells the old owner, and only then accepts — and an
+/// approval that signed the same epoch meanwhile used to meet it at the
+/// tiebreak: either the checkout won by digest and the enrollment vanished,
+/// or it was refused after the old owner had taken it. Accepted from the
+/// base it was planned on, it is refused instead, the approval stands, and
+/// the refusal says so.
+///
+/// The window is the nudge: the old owner is this box, so the CLI hands the
+/// doc to "the node running here" over loopback — a door this test holds,
+/// which answers only once it has signed a join into the same `fed/`.
+#[test]
+fn a_checkout_raced_by_an_approval_is_refused_and_nothing_is_forked() {
+	let dir = tmp("checkout_raced");
+	ok(&talebox(&dir, &["doc", "init"]), "doc init");
+	let me = Doc::node_name(&node_public(&dir));
+	let dataset = format!("{me}/chunk");
+
+	// A peer to hand the pen to, signed in by hand — epoch 2.
+	let peer = Doc::node_name(&[4u8; 32]);
+	let edited = dir.join("peer.toml");
+	fs::write(
+		&edited,
+		format!(
+			"{}\n\
+			 [nodes.{peer}]\n\
+			 addrs = [\"https://south.example:4000\"]\n\
+			 node_pk = \"{}\"\n\
+			 household = \"south\"\n\
+			 caps = [\"member\"]\n\
+			 weight = 1\n\
+			 pin = []\n",
+			envelope(&dir).doc,
+			hex::encode([4u8; 32])
+		),
+	)
+	.unwrap();
+	ok(
+		&talebox(&dir, &["doc", "sign", "--file", edited.to_str().unwrap()]),
+		"doc sign --file",
+	);
+	assert_eq!(verified(&dir).doc_epoch, 2);
+
+	// The approval that lands mid-checkout: a third box, from the doc in
+	// force — what a click in auth signs.
+	let east = Doc::node_name(&[5u8; 32]);
+	let approval = dir.join("approval.toml");
+	fs::write(
+		&approval,
+		format!(
+			"{}\n\
+			 [nodes.{east}]\n\
+			 addrs = []\n\
+			 node_pk = \"{}\"\n\
+			 household = \"east\"\n\
+			 caps = [\"member\"]\n\
+			 weight = 1\n\
+			 pin = []\n",
+			envelope(&dir).doc,
+			hex::encode([5u8; 32])
+		),
+	)
+	.unwrap();
+
+	// The door "the node running here" would answer at. It answers once —
+	// after signing the approval — with a 404, which the CLI reads as
+	// "nothing is running here" and carries on to accept.
+	let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+	let port = listener.local_addr().unwrap().port();
+	let signer = {
+		let dir = dir.to_path_buf();
+		let approval = approval.clone();
+		std::thread::spawn(move || {
+			let (mut conn, _) = listener.accept().unwrap();
+			ok(
+				&talebox(&dir, &["doc", "sign", "--file", approval.to_str().unwrap()]),
+				"the racing approval",
+			);
+			use std::io::Write;
+			conn
+				.write_all(
+					b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+				)
+				.ok();
+		})
+	};
+
+	let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_talebox"));
+	cmd
+		.args(["doc", "checkout", &dataset, "--to", &peer])
+		.env_clear();
+	for (key, value) in node::cli_env(&dir) {
+		cmd.env(key, value);
+	}
+	let out = cmd
+		.env("TALEBOX_WEB_SOCKET", format!("127.0.0.1:{port}"))
+		.stdin(std::process::Stdio::null())
+		.output()
+		.expect("talebox to run");
+	signer.join().unwrap();
+
+	let text = both(&out);
+	assert!(
+		!out.status.success(),
+		"a checkout whose base moved must be refused, not tiebroken:\n{text}"
+	);
+	assert!(
+		text.contains("moved") && text.contains("epoch 3") && text.contains("epoch 2"),
+		"both epochs, so the human knows what happened: {text}"
+	);
+	assert!(
+		text.contains("again"),
+		"and the way on \u{2014} the same checkout from the doc in force: {text}"
+	);
+	let doc = verified(&dir);
+	assert_eq!(doc.doc_epoch, 3, "one epoch was spent: the approval's");
+	assert!(
+		doc.nodes.contains_key(&east),
+		"the approval stands, whichever digest is lower"
+	);
+	assert_eq!(
+		doc.owner_of(&dataset),
+		Some(me.as_str()),
+		"the checkout signed nothing into force"
+	);
+}
+
 // ── the kit ────────────────────────────────────────────────────────────
 
 /// **A kit that can't sign a doc is not a kit.**

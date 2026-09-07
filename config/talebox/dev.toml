@@ -89,7 +89,9 @@ POOL_FOLDER=".tmp/node/pool"
 POCKET_DIR=".tmp/node/pocket"
 
 # One activity log for the box, which is what vreji's safety screen wants
-# to be reading.
+# to be reading. Its retention knob is VREJI_LOG_RETENTION_DAYS (a bare
+# LOG_RETENTION_DAYS reads too): unset or 0 keeps every record — the default,
+# and this lane's — N keeps the last N days. docs/persistence.md "Retention".
 DB_PATH_LOG=".tmp/node/vreji_db"
 
 # The embedded dist, on the one port in the 400x block no slepau uses.

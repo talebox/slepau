@@ -163,7 +163,8 @@ if let Some(loop_) = updater.should_roll_back() {
 // …and once it is actually serving
 updater.mark_healthy(env!("CARGO_PKG_VERSION"))?;
 
-// on a timer
+// on a timer — `boots()` is the lenient view, for the verdict's wording;
+// `stage` reads the state itself and refuses a poisoned or unreadable one
 let check = channel.check(env!("CARGO_PKG_VERSION"), Some(&updater.boots()));
 if check.actionable() {
   let staged = channel.stage(&updater, &Want::default())?;
@@ -179,6 +180,21 @@ that would not run, and a poisoned version is not staged again — which
 is what keeps the same head from walking the node straight back into the
 loop it just climbed out of. `--force` is there for the case where the
 machine was broken and the build was not.
+
+Two rules under all of that (2026-09-07, POOL-7). **Boot state nobody
+can read is an error, and nothing resets it.** `talebox.boots.json` is
+the file that remembers a build crash-looped here, so a torn one read
+as fresh would let that build be staged again without `--force`.
+`Updater::read_boots` refuses (fresh only when there is no file yet),
+every decision in the module goes through it — `stage` included —
+`should_roll_back` answers nothing rather than roll back on a guess, and
+the bytes stay for a human to fix or delete once they know which build
+is in front; `boots()` is the lenient view for a report and nothing
+else. **The updater holds the binary's folder.** Every public entry —
+`mark_started`, `mark_healthy`, `roll_back`, `promote`, `heal`, the
+staged write — takes one `DirLock` on `<dir>` for its duration, so the
+CLI beside a running node, or two supervisors' ticks, never both
+"finish" one flip and both report success.
 
 Every one of these returns plain data — `Rollback`, `Promotion`,
 `Staged`, `Check` — because `pool` does not know vreji exists. The

@@ -419,7 +419,12 @@ Dispatch is self-describing, no registry: format `u…` = v1 legacy
 (parsed forever — sonnerie is append-only, old records never
 migrate), `ss…` = v2, `UUUUU` = node record, bare `s` = samn.
 Readers union v1+v2 transparently. A v3 appends columns without
-touching a reader.
+touching a reader. Rows leave only by retention (2026-09-07,
+`common::sonnerie::retention`, `docs/persistence.md`): vreji's stay
+forever unless `LOG_RETENTION_DAYS` names a window, and samn's rows
+older than a year are five-minute means — one row per limb per bucket,
+stamped at the bucket's start, folded in place of the raws and read
+exactly as raw ones are.
 
 **Compactness, verified in the fork's source**: segments are LZ4
 level 9 (`write.rs:363`), records group by key (the key stored once
@@ -461,6 +466,7 @@ This table is the only status board; nothing below repeats it.
 | `<service>_boot` | one node record per service start — restart marks, crash-loops visible | ✓ landed (`Slepau::bind`, so the dev binaries and the one binary mark it identically; columns are build and bound port) |
 | `chunk_cycle_cut` | one node record per parent link chunk cuts at boot to break a persisted loop (child, parent) — the box boots instead of panicking, and the cut is on record | ✓ landed (D2, `Graph::cut_cycles`; pinned by `a_persisted_loop_boots_with_one_link_cut_and_a_record`) |
 | `pool_gc_skipped` | one node record per GC pass that skipped carrier heads it could not resolve (count in the first column) — the loud event POOL-2 asked for; a warn alone was invisible | ✓ landed (`common::init::backup::report_gc`; pinned by `a_skipped_carrier_head_is_a_record`) |
+| `media_orphans` | one node record per boot sweep of media's blob store — orphans found, their bytes, how many sat past the history window and were swept, bytes freed, the grace in seconds: the blob GC's account of itself, so silent disk growth is a line on the canvas (MEDIA-4) | ✓ landed 2026-09-07 (`media::db::def::orphan_sweep`; pinned by `an_orphaned_blob_is_counted_then_swept_past_the_grace_window`) |
 | renames | append-time only; the reader's alias map keeps counts continuous | ✓ landed (`auth_get_user` → `auth_user_get`, `chunk_relayed` → `chunk_relay`, `fed_khealth` → `fed_k_health`; the register is `common::vreji::KEY_ALIASES`, exact-key readers union through `alias_names`, grouping canonicalizes through `alias_key`) |
 | schema v2 helpers | `ssUUs` writers (`log_actor`, `log_actor_id`, `log_actor_id_bytes`, `log_actor_subject`) + v1/v2 union reader in `common/src/vreji.rs`; the v1 writers are **gone** (the u32 ip column is a shape we read and can't produce) | ✓ landed |
 | zero is absent | an id or a byte count of `0` reads back as *no column*: it is `log_actor_subject`'s positional filler, never a fact. Absent columns leave the JSON, so the feed's `{#if r.id}` can't link to a chunk called `babab` | ✓ landed |

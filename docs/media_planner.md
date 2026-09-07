@@ -699,6 +699,13 @@ deployment tracks the shipped defaults: a retune converges existing libraries
 at the next boot (`tick_all` queues only what's missing — niced, low-priority,
 once). Old cached artifacts stay valid either way — the ½-floor serves legacy
 `1600_2` artifacts for new `2000_2` bounds instead of stampede-rebuilding.
+One residual, named (2026-09-07): `allow_public_post` (a setting) and the
+public-claim grants `public_sources` (journaled like claims) still ride the
+`Data` blob with the records — the shape auth's settings just left
+(`docs/persistence.md`, law 4: policy is code, config is a CLI away, data
+is neither). Nothing turns the first from a stopped box, and a pool-head
+restore carries both along with the records; the spine's config table is
+where the setting goes when media gets the same pass.
 
 ## Performance *(P3–P6, as built)*
 

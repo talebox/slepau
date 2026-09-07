@@ -233,7 +233,7 @@ demotes to a fixture.
 | `firehose_logic` | writers at A and C, many datasets, hundreds of seals under storm → exactly the final seq everywhere, middleman included | **built** — the named cell runs 8×12 per writer; the soak rolls bigger |
 | `roaming_journal` | a conn client queues against A, drains against C; op-id idempotence across doors (chunk's per-box `OpRing` — which rides the snapshot a pen-move restore unseals — + the D3 carried-head window over the real fed wire) | **built** — `a_journal_queued_at_one_door_drains_at_its_successor_exactly_once`, plus a driver smoke cell for the first-ever real-client–real-chunk meeting |
 | `watcher_lag` | a slow subscriber against a fast writer: `WIRE_QUEUE` lag skips the oldest with a warning, never a disconnect — heads/docs repaired by the next beacon, pings lost finally | **built**, both halves: the transport (peer sessions, matrix.rs) and the client-facing `handle_socket` lag (conn_driver.rs, `a_client_that_lags_the_fanout_loses_pings_but_never_its_socket`) |
-| `redrain_past_the_ring` | a write acked but not yet sealed when the phone died goes again on reconnect, after the person's other writes pushed it out of chunk's per-user dedupe ring (`RING_SIZE` = `AWAITING_MAX` = 256; CLIENT-7): it must land nowhere new — no second note, no conflict copy of an edit that already landed | **built**, half red — `a_create_the_ring_forgot_goes_again_and_makes_no_second_note` is green (the door says `IdTaken`, and a tail entry is never re-minted); `an_edit_the_ring_forgot_goes_again_and_mints_no_copy` is **red**: the stale base mints a conflict copy of the edit's own content — a visible double landing, inside promise 2's letter and outside its spirit |
+| `redrain_past_the_ring` | a write acked but not yet sealed when the phone died goes again on reconnect, after the person's other writes pushed it out of chunk's per-user dedupe ring (`RING_SIZE` = `AWAITING_MAX` = 256; CLIENT-7): it must land nowhere new — no second note, no conflict copy of an edit that already landed | **built**, green both legs (2026-09-07) — `a_create_the_ring_forgot_goes_again_and_makes_no_second_note` (the door says `IdTaken`, and a tail entry is never re-minted); `an_edit_the_ring_forgot_goes_again_and_mints_no_copy` was red — the stale base minted a conflict copy of the edit's own content, a visible double landing inside promise 2's letter and outside its spirit — until chunk's `DB::fast_forward` learned that a stale base carrying the note's current words lands as itself: `Applied` with a fresh `seq`, no history step, nobody notified (`a_stale_base_carrying_the_current_words_is_not_a_conflict`) |
 | `staged_reunion` | non-owner staged write while parted + owner edit of the same resource → merge/conflict copy, never silent loss | wants stage + chunk in the harness; walkthrough 3's pending leg |
 | `clock_skew` | a box ±hours; aging and freshness under skew | waits on `test_clock` |
 
@@ -312,8 +312,12 @@ greps once did.
   keeps them cheap anyway (all three cells ≈2 s together).
 - **Chunk's `Conf` is process-global**, so in-process doors share one
   sealed-sequence watch and nothing in the driver seals: acks carry no
-  `seq`, entries clear at ack, and the awaiting-durable tail's crash
-  redrain stays with floor B's `crash_points`. Likewise the pocket's
+  `seq` and entries clear at ack. The awaiting-durable tail's crash
+  redrain itself runs on floor A since 2026-09-07 (`redrain_past_the_ring`
+  makes the tail the way a seq-carrying ack does, `Journal::ack`, then
+  pushes it out of chunk's ring by hand); only the seal — the leg that
+  clears a tail for real — stays with floor B's `crash_points`. Likewise
+  the pocket's
   `union/registers` leg needs the one process-global pool and the plane's
   gossip — two boxes in one process can't both hold them — so the
   client-side carried-head clearing is pinned with fakes in `client` and

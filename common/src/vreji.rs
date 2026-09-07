@@ -377,8 +377,8 @@ pub fn log_boot(service: &str, port: u16) {
 }
 
 /// A record the node writes about itself — no ip, no user, five u64
-/// columns whose meaning is the record's name. What the pool loop and the
-/// release lane log:
+/// columns whose meaning is the record's name. What the pool loop, the
+/// release lane and the services' own sweeps log:
 ///
 /// | key | columns |
 /// |---|---|
@@ -393,6 +393,7 @@ pub fn log_boot(service: &str, port: u16) {
 /// | `node_disk` | free bytes, total bytes, pool bytes, —, — |
 /// | `fed_fence` | who owns it now, doc epoch that moved it, writes refused, —, — |
 /// | `chunk_cycle_cut` | child id, parent id, —, —, — (a persisted parent loop cut at boot) |
+/// | `media_orphans` | orphaned blobs found, their bytes, swept, bytes freed, grace seconds (media's boot sweep of its blob store) |
 ///
 /// A column is a `u64`, so the two `release_` rows carry versions encoded
 /// by `pool::release::version_number` — `major`·10⁶ + `minor`·10³ +

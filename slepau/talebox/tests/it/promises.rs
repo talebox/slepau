@@ -9,9 +9,11 @@
 //! No file linked a promise to a test, so the second sentence was unenforced
 //! and the first was aspirational. That is the structural gap underneath every
 //! specific one: the suite is organized by module, the plan by promise, and a
-//! promise can therefore die without a red test. Promise 5 did —
-//! `Ceremony::with_wire` has no production caller, so no tier's keys are ever
-//! delivered, and every federation test passes.
+//! promise can therefore die without a red test. Promise 5 did, once —
+//! `Ceremony::with_wire` had no production caller, so no tier's keys were ever
+//! delivered, and every federation test passed. It has one now (`auth::serve`)
+//! and the family key travels (FED-1, 2026-09-07); this registry is what keeps
+//! the next one from dying the same way.
 //!
 //! This is the audit: the plan is the source of truth for *what* is promised,
 //! `docs/promises.toml` is the source of truth for *what keeps it*, and the two

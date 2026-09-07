@@ -70,10 +70,25 @@ lives in git history with the fixes).
    `an_unresolvable_carrier_head_is_forgotten_after_the_grace_window`,
    `a_carried_channel_head_is_vetted_before_it_lands`. Rate limiting is
    still the wire's job.
+   **2026-09-07 (POOL-5):** "owner heads stay strict" now means the
+   sweep *freezes* rather than fails — the first owner head this box
+   can't believe (bad bytes, a bad signature, a key nothing ever
+   enrolled here) holds every deletion as `GcSkipped::UnbelievableHead`,
+   marking still runs, and the pass warns with the path.
+   `<pool>/enrolled.json` remembers every key a doc ever enrolled, so an
+   unenrolled node's history still reads. Channel heads keep the
+   tolerance above.
 9. **The head lock is `flock`-backed now (2026-09-07, POOL-3).**
    `store::DirLock` holds an exclusive `rustix` flock on the pool root
    around every head accept, and every atomic write has its own
-   `<name>.<pid>-<n>.part`. The two small cross-process ledgers that
+   `<name>.<pid>-<n>.part`. ~~The two small cross-process ledgers that
    still do a whole-file read-modify-write without it — `HealLedger`
    and `Boots` (POOL-7/8) — should take `DirLock::take(pool_root)` when
-   they are touched; `Heads.pool` keeps the root for exactly that.
+   they are touched.~~ **Done 2026-09-07 (POOL-7):** `HealLedger` is
+   folded under the pool lock at the end of a pass
+   (`Pool::fold_heal_ledger` — the fold only, never the minutes of round
+   trips a pass spends), and `Boots` under the binary folder's own lock
+   (`Updater::hold`, taken by every public entry). Pinned by
+   `tests_place.rs::two_heal_passes_finishing_together_lose_no_sighting`
+   and `tests_release.rs::two_updaters_over_one_folder_never_both_flip`;
+   `Heads.pool` keeps the root for the same reason.

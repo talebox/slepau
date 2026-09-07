@@ -46,6 +46,19 @@ to be decided nowhere and enforced inconsistently.
 > `login_href()` / `login()` in `@utils/utils` (samn's door, auth's
 > `Home.svelte`, and the `Gate` every island stands behind — media's
 > store bounces nowhere anymore). Login stays standalone and achromatic.
+>
+> **2026-09-07 — the flip fences before it signs** (FED-4b). `POST
+> /auth/fed/flip` mints epoch+1, carries it to the box losing the pen and
+> waits for that box's own word that it read it (`Gossip::fence_owner`;
+> in-process when the old owner is this box), and only then accepts and
+> pushes — a silent owner refuses the flip and nothing is written; `dead`
+> skips the wait. `FlipPlan` grew `fenced`, that word (empty on a dry
+> run); `Flip.svelte` doesn't show it yet, and the aftermath should. Known
+> gap: a box that booted *fenced* because its own doc won't read
+> (`Fed::closed`, FED-2) answers `GET /auth/fed` as `federated: false`
+> with the read error as `why`, so this screen says *Your box is on its
+> own* over a box that is refusing every write — the line under the
+> headline is true, the headline is not.
 
 ## The meaning
 
@@ -308,7 +321,9 @@ are the same code path.
 
 Already the pattern, end to end: dry-run preview, deliverability as
 the one question that matters, death attestation typed out, map
-morph focused on the two boxes the pen crosses. Voice nits only.
+morph focused on the two boxes the pen crosses. Voice nits only —
+and, since 2026-09-07, the old owner's own word rides the plan as
+`fenced` (the header note); the aftermath is where it belongs.
 
 ### Hand over the root key — the orphan
 

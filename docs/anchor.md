@@ -206,8 +206,14 @@ Two roots, different contracts:
   provenance trees — hardlink semantics, content stored once.
 
 Blob GC is mark-and-sweep from both roots plus receipts plus the
-reference registry (next section), offline, explicitly invoked — never
-automatic on unlink. **Invariant: GC's grace period ≥ the history
+reference registry (next section), and never automatic on unlink. As
+built (2026-09-07) it is media's orphan sweep, `db::def::orphan_sweep`,
+run with the other boot sweeps and keyed on the record index: a blob no
+record holds is counted at once and removed only once it has sat past
+the history window, and each pass writes one `media_orphans` row —
+found, bytes, swept, freed, the grace — so the growth is seen. An empty
+index is not a sweep but a lost spine: everything counts, nothing goes.
+**Invariant: GC's grace period ≥ the history
 window** (`docs/dacru.md` §History) — otherwise a retention-window undo
 restores a record pointing at collected bytes, and undo is a lie
 exactly when it matters. This also settles deletion semantics for

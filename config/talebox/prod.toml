@@ -57,6 +57,8 @@ TAVLA_IMAGE_GEN_URL="http://rubendpc:8188"
 # folder the box runs from, the way every other path here is.
 POOL_FOLDER="node/pool"
 DB_PATH_LOG="node/vreji_db"
+# The log keeps every record unless VREJI_LOG_RETENTION_DAYS names a window
+# (N days, never under one; unset or 0 is keep). docs/persistence.md "Retention".
 POCKET_DIR="node/pocket"
 
 TALEBOX_WEB_SOCKET="0.0.0.0:4000"

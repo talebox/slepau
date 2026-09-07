@@ -224,7 +224,10 @@ The mint form offers `root` as a tier you can grant with a link, and
 `root.k` cannot travel over one. Approving writes a document saying
 that box may sign, while the thing that lets it sign has to be carried
 there by hand. Today the person learns this *after* the signature, in
-the "still owed" list.
+the keys list under the approval — headed **What that box gets, and
+how:** since 2026-09-07, when `family.k` started travelling (sealed to
+the new box's node key, over the wire, FED-1); it was the "still owed"
+list while nothing travelled, and `root.k` is the one line still owed.
 
 So **root comes out of the picker**, and handing it over becomes its
 own ceremony. This matches what actually happens: nobody grants root
@@ -294,7 +297,9 @@ one is enforced by the *request shape* rather than a check — a taker is
 required, so "step down" without somebody to step down to is not a thing
 the endpoint can be asked for. It answers with a `HandoverPlan`, whose
 `owed` field is the walk the signature cannot do, taken verbatim from the
-same string the approve screen's "still owed" list uses.
+same string the approve screen's keys list uses for `root.k`
+(`root_carry`) — the one key that still never travels now that `family.k`
+rides the wire (FED-1, 2026-09-07) under "What that box gets, and how:".
 
 ## Sequencing
 

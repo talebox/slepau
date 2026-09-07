@@ -374,20 +374,21 @@ what it keeps or gains. The destroy contract applies to every row.
 | **emojis** | — | its picker already lives at `@comps/Emojis.svelte`; the page stays a utility |
 | **talebox** | marketing-first layout for members | guest door + shell entry + home island |
 
-**login's open questions**, parked for their own session: does the
-"as admin?" checkbox belong on the form at all, or is the admin door
-something the panel link implies; does an open Register tab survive in
-a world where enrollment is invites; and what is the
-forgot-password flow — today's Reset tab needs the old password, which
-is exactly what a person who forgot it doesn't have (the admin-minted
-reset link exists, but nothing on /login points to it).
+**login's open questions** — answered 2026-09-07 (`docs/ui/auth.md`,
+"login's dead end is closed"): `Login.svelte` is three states and no
+Router (sign in, forgot, an invite link's own room), and the
+forgot-password flow is **Forgot?** beside the password field, which
+opens `/login/reset` — ask an admin for a reset link, it lands here —
+with the old change form folded in beneath; the Reset tab is gone.
 
-Cross-cutting chores, folded in as files are touched: the
-`login?path=` URL is hand-built in several places (`samn/index.js`,
-`auth/Home.svelte`, `media/store.js`) — one `@utils` helper; chunk's
-profile-photo upload in `Settings.svelte` PATCHes auth, so it belongs
-in auth's UI eventually; the drawer/user-card pattern lands once in
-the chrome instead of a third copy.
+Cross-cutting chores, folded in as files are touched — all three done
+by 2026-09-07: the `login?path=` URL is built by one helper
+(`login_href()`/`login()` in `@utils/utils`; samn's door, auth's
+`Home.svelte` and the `Gate` every island stands behind use it); the
+profile photo lives in auth's `Account.svelte`, not chunk's; and the
+drawer's user card lives once, in `web/common/comps/Drawer.svelte`
+ahead of the slot — chunk's and media's drawers are only their own
+views.
 
 **The hole in the map** — closed: lasna's phantom `pages` were pulled
 from `config/routes.toml`; when lasna grows a web app it gets routed

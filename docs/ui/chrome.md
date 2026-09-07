@@ -3,7 +3,9 @@
 > **Status: mostly built** (2026-09-07) — see the route table under
 > "Implementation notes": the singleton machine, serration, transient gear,
 > tick contract, takeovers, overlay, the narrow curve and the entrance
-> roll-in are in (`web/common/comps/{Chrome,Gears,Takeover}.svelte`,
+> roll-in are in (`web/common/comps/{Machine,Gears,Takeover}.svelte` —
+> `Machine.svelte` is the shell's chrome, every pose in one DOM node, and
+> `Chrome.svelte` survives only as the `/play` playground's parked pose —
 > `@stores/chrome`, `@utils/chrome`, `@utils/entrance`), and since
 > 2026-09-07 the gear is the status in the plain browser too — connection
 > state and a signed-out session reach the frame's hue, and nothing else
@@ -134,11 +136,14 @@ not obvious until it was on screen:
   Without that the serration's invisible box eats the island's top
   edge — exactly the crowding the notch discipline exists to prevent.
 
-The pose swap is a **cut**, and the two poses are still two components
-(`Chrome.svelte` parked, `Gears.svelte` on home), so a gear does *not*
-yet keep its DOM node across the change. That is the dive's
-precondition, not the singleton's: what the singleton buys today is
-one machine, in the shell, that no island can unmount.
+The pose swap was a **cut** between two components (`Chrome.svelte`
+parked, `Gears.svelte` on home), so a gear did *not* keep its DOM node
+across the change — the dive's precondition. The shell mounts
+`Machine.svelte` instead now (noted 2026-09-07): one component, one DOM
+node for every pose — parked, opening, open, closing, dive, berthed —
+with the gear rolling between them phase-continuous; `Chrome.svelte`
+survives only under `/play`. What the singleton buys is unchanged: one
+machine, in the shell, that no island can unmount.
 
 This is also the brief's own first instinct, recovered: "one gear that
 morphs into different slepau and is persistent in the entire app."
@@ -891,8 +896,11 @@ button plus a **Fail** toggle.
 the train's honest half-stop; ring-hue-as-safety readability; the
 disengage's static readability in the frozen (reduced-motion) frame.
 
-It mounts the real `Chrome.svelte` and `Gears.svelte` and speaks through
-the real `work$` channel, so nothing it teaches is a claim about a copy.
+It mounts the real `Gears.svelte` and `Chrome.svelte` and speaks through
+the real `work$` channel — though since the shell moved to
+`Machine.svelte`, `Chrome.svelte` is the playground's own parked pose, so
+what scene 2 teaches about the parked gear is a claim about `/play`, not
+the shell.
 A **Copy KNOBS** button writes the settled values out; they have now
 landed in `@utils/chrome` and the page can go once the second finding
 below is answered.
@@ -981,7 +989,7 @@ Nothing further than the gear's own tip radius counts as a disengage.
 | ~~`--h` up to the `<a>`; etch + graffiti treatments~~ | ✓ | — | **built**; chroma loudness is a knob on `/play` |
 | Download my data → `Account.svelte` | ✓ | — | — |
 | ~~Machine → shell singleton (out of the home island)~~ | ✓ | — | **built** — `Shell.svelte` is the machine; the bar is gone |
-| ~~Serration component (rack pose, safety hue)~~ | ✓ | — | **built** — `Chrome.svelte` |
+| ~~Serration component (rack pose, safety hue)~~ | ✓ | — | **built** — `Machine.svelte` (the shell's; `Chrome.svelte` is `/play`'s) |
 | ~~Safe-area variables + corner decree~~ | ✓ | — | **built**; `expose` lifts them to `:root` |
 | ~~Tick contract store (`web/common`, islands report)~~ | ✓ | — | **built** — `work$` in `@stores/chrome` |
 | ~~Transient gear (rest/visit/jam, coalescing, whirr)~~ | ✓ | — | **built**, and the knobs are **turned** — `KNOBS` is a decision now |
@@ -1028,13 +1036,14 @@ Where it lives:
 | `web/common/utils/gears/clutch.js` | the disengage in *time*: the coast off the one clock, and the bite back onto a tooth of it |
 | `web/common/utils/chrome.js` | the knobs, the poses, the visit/jam/whirr schedule |
 | `web/common/stores/chrome.js` | `work$` and the four events |
-| `web/common/comps/Chrome.svelte` | the parked pose, one rAF clock, the notch variables |
+| `web/common/comps/Machine.svelte` | the shell's machine: every pose in one DOM node — parked (the serration, the notch variables, one rAF clock), opening/open/closing, the dive, berthed |
+| `web/common/comps/Chrome.svelte` | the parked pose alone — the `/play` playground's, not the shell's |
 | `web/common/comps/Takeover.svelte` | "this surface owns the screen" — mounted inside the block that draws one |
 | `web/common/comps/Search.svelte` | the search: a takeover over the island, the launcher's field, Ctrl-F's answer |
 | `web/common/utils/search.js` | scope, grouping, the cursor, which ask counts — the overlay's rules, under `search.test.js` |
 | `web/common/optics/styles/index.css` | `.serration-pad` / `.notch-clear` / `.notch-drop`, the notch discipline's whole vocabulary |
 | `web/common/comps/Gears.svelte` | `jams` / `stop` / `safety` / `etch` / `graffiti` / `layout` / `curve` / `frame_href` |
-| `web/apps/talebox/Shell.svelte` | the machine: which pose, and the island it belongs to |
+| `web/apps/talebox/Shell.svelte` | the shell: which pose it wishes for, and the island it belongs to — `Machine.svelte` owns the transitions |
 | `web/apps/talebox/shell.scss` | the layer — `#chrome` over `#island`, and `--machine-h` |
 | `web/common/stores/islands.js` | `island$`, and the `data-island` the layer keys off |
 | `web/apps/play/` | the two scenes |

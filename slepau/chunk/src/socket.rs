@@ -404,6 +404,16 @@ fn broadcast_edit(
 	badges: &HashSet<ChunkId>,
 ) {
 	let id = landed.chunk.chunk().id;
+	// The guard has to be gone by now: the view below walks the saved
+	// note's subtree, and under the write guard that walk is every reader
+	// on the box waiting for it. `db::writing` is this thread's own count.
+	if db::writing() {
+		warn!(
+			"The echo for {id} was built under the write guard — every reader waited on it."
+		);
+		#[cfg(test)]
+		tests::ECHO_UNDER_GUARD.store(true, std::sync::atomic::Ordering::Relaxed);
+	}
 	let users = landed.chunk.access_users();
 	// The diff's echo gets skipped (we already have the value),
 	// the full view does come back around to refresh everything else
@@ -824,7 +834,10 @@ mod tests {
 	use std::{
 		collections::HashSet,
 		net::{IpAddr, Ipv4Addr},
-		sync::{Arc, RwLock},
+		sync::{
+			Arc, RwLock,
+			atomic::{AtomicBool, Ordering},
+		},
 	};
 
 	use client::secret::DeviceKey;
@@ -832,6 +845,10 @@ mod tests {
 	use tokio::sync::broadcast;
 
 	use super::*;
+
+	/// Set by `broadcast_edit` if an echo was ever built with the write
+	/// guard still held — see `an_edit_echo_is_built_after_the_guard`.
+	pub(super) static ECHO_UNDER_GUARD: AtomicBool = AtomicBool::new(false);
 
 	fn test_ip() -> ClientIp { ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
 
@@ -963,6 +980,121 @@ mod tests {
 			.chunk()
 			.value
 			.clone()
+	}
+
+	/// **The echo of an edit is built after the write guard.** The Edit
+	/// view walks the saved note's subtree; built inside the guard, every
+	/// reader on the box waits for that walk on every plain save. `Landed`
+	/// carries the post-write graph precisely so the guard can be dropped
+	/// first — and a `match` on the write's result keeps it alive for the
+	/// whole arm. All three doors: the plain edit, a restore, a journaled
+	/// fast-forward.
+	#[test]
+	#[ignore = "red until the D2 review fixes land"]
+	fn an_edit_echo_is_built_after_the_guard() {
+		let (db, ctx, _rx) = test_setup();
+		let id = seed_id(&db);
+		ECHO_UNDER_GUARD.store(false, Ordering::Relaxed);
+		let m = SocketMessage {
+			resource: format!("chunks/{id}/value"),
+			value: Some("# Notes\none\nshare: nina r".into()),
+			..Default::default()
+		};
+		let r = dispatch(m, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(r._type, Some(MessageType::Ok));
+		let m = SocketMessage {
+			resource: format!("chunks/{id}/history/0"),
+			value: Some("".into()),
+			..Default::default()
+		};
+		let r = dispatch(m, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(r._type, Some(MessageType::Ok));
+		let base = base_of(&db, id);
+		let r = dispatch(
+			write(
+				id,
+				"# Notes\ntwo\nshare: nina r",
+				Some("babab_dabab"),
+				Some(&base),
+			),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(value_json(&r)["outcome"], "applied");
+		assert!(
+			!ECHO_UNDER_GUARD.load(Ordering::Relaxed),
+			"an echo was built with the write guard still held"
+		);
+	}
+
+	/// **A loop is refused in a sentence, on both doors.** The editor
+	/// shows the reply's text as it is, so it has to name the parent that
+	/// loops and read like a person wrote it — not a debug print of the
+	/// error enum.
+	#[test]
+	#[ignore = "red until the D2 review fixes land"]
+	fn a_loop_is_refused_in_a_sentence() {
+		let (db, ctx, _rx) = test_setup();
+		let id = seed_id(&db);
+		let child = ChunkId::default();
+		dispatch(
+			write(
+				child,
+				&format!("# Child -> {id}\n"),
+				Some("babab_dabab"),
+				None,
+			),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		let looped = format!("# Notes -> {child}\nshare: nina r");
+
+		// The plain door
+		let m = SocketMessage {
+			resource: format!("chunks/{id}/value"),
+			value: Some(looped.clone()),
+			..Default::default()
+		};
+		let r = dispatch(m, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(r._type, Some(MessageType::Error));
+		let why = r.value.clone().unwrap_or_default();
+		assert!(
+			why.contains(&child.to_quint()),
+			"names the parent that loops: {why}"
+		);
+		assert!(
+			!why.contains("InvalidChunk(") && !why.contains("Custom("),
+			"a sentence, not a debug print: {why}"
+		);
+
+		// The journaled door says the same
+		let base = base_of(&db, id);
+		let r = dispatch(
+			write(id, &looped, Some("dabab_babab"), Some(&base)),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(r._type, Some(MessageType::Error));
+		assert_eq!(r.value.unwrap_or_default(), why, "both doors say the same");
+		assert_eq!(value_of(&db, id), "# Notes\nshare: nina r", "nothing moved");
 	}
 
 	// Journaled writes: op-id dedupe, client-minted creates, conflicts

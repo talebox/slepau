@@ -835,3 +835,32 @@ fn a_fast_forward_checks_its_base_where_it_applies() {
 		Err(DbError::NotFound)
 	);
 }
+
+/// **A delete with one bad id changes nothing.** Every id is checked
+/// before any is touched: a missing or unreadable id in the set answers
+/// with its error and leaves the rest exactly as they were — whichever
+/// order the set happens to iterate in.
+#[test]
+#[ignore = "red until the D2 review fixes land"]
+fn a_delete_with_a_bad_id_changes_nothing() {
+	for _ in 0..20 {
+		let mut db = DB::default();
+		let shared = init_note(&mut db, "# Notes\nshare: nina r");
+		let hidden = init_note(&mut db, "# Private\n");
+		let missing = Id::default();
+		assert_eq!(
+			db.del_chunk(HashSet::from([shared, missing]), "nina"),
+			Err(DbError::NotFound)
+		);
+		assert!(
+			db.get_chunk(shared, "nina").is_some(),
+			"nina is still on the note the bad id didn't take"
+		);
+		assert_eq!(
+			db.del_chunk(HashSet::from([shared, hidden]), "nina"),
+			Err(DbError::AuthError)
+		);
+		assert!(db.get_chunk(shared, "nina").is_some());
+		assert_eq!(db.get_chunks("john").len(), 2, "john lost nothing either");
+	}
+}

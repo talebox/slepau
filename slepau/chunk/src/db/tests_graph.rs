@@ -323,3 +323,73 @@ fn a_persisted_loop_boots_with_one_link_cut_and_a_record() {
 	let back = serde_json::to_value(&db).unwrap();
 	assert_eq!(back["chunks"].as_array().unwrap().len(), 3);
 }
+
+/// **A loop already on disk doesn't hold its notes hostage.** Boot cut one
+/// side. A body edit on either side lands and moves no link — cut ones
+/// included, since a save that leaves line 1's parents alone made no new
+/// link. A restore lands, the older name still dangling. The moment one
+/// side lets go, the other's name resolves without a reboot. And the loop
+/// can't be rebuilt the long way round through the dangling name.
+#[test]
+#[ignore = "red until the D2 review fixes land"]
+fn a_cut_loop_lets_body_edits_and_restores_land_and_stays_cut() {
+	let (a, b) = (ChunkId::from(111u32), ChunkId::from(112u32));
+	let record = |id: ChunkId, value: String| json!({"id": id.to_quint(), "value": value, "owner": "john", "created": 1, "modified": 1});
+	let fixture = json!({
+		"chunks": [
+			record(a, format!("# A -> {b}\n")),
+			record(b, format!("# B -> {a}\n")),
+		]
+	})
+	.to_string();
+	let mut db: DB = serde_json::from_str(&fixture).unwrap();
+	let parents = |db: &DB, id: ChunkId| {
+		let chunk = db.get_chunk(id, "john").unwrap();
+		ChunkView::from((&**db, &chunk, "john", ViewType::Edit))
+			.parents
+			.unwrap()
+	};
+	assert_eq!(
+		(parents(&db, a), parents(&db, b)),
+		(1, 0),
+		"boot cut B's side"
+	);
+
+	// Body edits on both sides land, and move no link
+	db.set_chunk(
+		(a, format!("# A -> {b}\nmore words").as_str()).into(),
+		"john",
+	)
+	.unwrap();
+	db.set_chunk(
+		(b, format!("# B -> {a}\nmore words").as_str()).into(),
+		"john",
+	)
+	.expect("a body edit never trips on a loop it didn't make");
+	assert_eq!((parents(&db, a), parents(&db, b)), (1, 0));
+
+	// A restore lands, the older name still dangling
+	db.del_chunk(HashSet::from([a]), "john").unwrap();
+	assert_eq!(parents(&db, b), 0);
+	db.restore_chunk(a, 0, "john")
+		.expect("a restore lands even where the pair loops");
+	assert_eq!((parents(&db, a), parents(&db, b)), (1, 0));
+
+	// A lets go: B's name resolves at once, no reboot
+	db.set_chunk((a, "# A\n").into(), "john").unwrap();
+	assert_eq!((parents(&db, a), parents(&db, b)), (0, 1));
+
+	// …and the loop can't come back the long way round: A -> N -> B while
+	// B names A
+	let n = note(&mut db, &format!("# N -> {b}\n"));
+	assert!(
+		db.set_chunk((a, format!("# A -> {n}\n").as_str()).into(), "john")
+			.is_err(),
+		"A -> N -> B -> A is a loop"
+	);
+	assert_eq!(
+		(parents(&db, a), parents(&db, b)),
+		(0, 1),
+		"the refusal changed nothing"
+	);
+}

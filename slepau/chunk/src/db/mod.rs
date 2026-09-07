@@ -1,7 +1,8 @@
 /** Designing a new Data Structure that would allow for all queries/insertions/serializations to efficiently happen */
 use std::{
+	cell::Cell,
 	collections::BTreeMap,
-	ops::Deref,
+	ops::{Deref, DerefMut},
 	sync::{Arc, PoisonError, RwLockReadGuard, RwLockWriteGuard},
 };
 
@@ -83,8 +84,37 @@ pub fn read(db: &LockedAtomic<DB>) -> RwLockReadGuard<'_, DB> {
 }
 
 /// The DB's write guard; see [`read`] for the poison rule.
-pub fn write(db: &LockedAtomic<DB>) -> RwLockWriteGuard<'_, DB> {
-	db.write().unwrap_or_else(PoisonError::into_inner)
+///
+/// Counts itself on this thread ([`writing`]), so a caller that builds a
+/// listing after a write can prove it let go first.
+pub fn write(db: &LockedAtomic<DB>) -> WriteGuard<'_> {
+	let guard = db.write().unwrap_or_else(PoisonError::into_inner);
+	WRITING.with(|w| w.set(w.get() + 1));
+	WriteGuard(guard)
+}
+
+thread_local! {
+	static WRITING: Cell<u32> = const { Cell::new(0) };
+}
+
+/// `true` while this thread holds the DB's write guard. This thread's own
+/// count, so a writer on another task can't fool it — which is what lets
+/// the socket check that an edit's echo is built after the guard, where a
+/// walk over the saved note's subtree blocks nobody.
+pub fn writing() -> bool { WRITING.with(|w| w.get() > 0) }
+
+/// [`write`]'s guard: the `RwLock`'s own, counted.
+pub struct WriteGuard<'a>(RwLockWriteGuard<'a, DB>);
+
+impl Deref for WriteGuard<'_> {
+	type Target = DB;
+	fn deref(&self) -> &DB { &self.0 }
+}
+impl DerefMut for WriteGuard<'_> {
+	fn deref_mut(&mut self) -> &mut DB { &mut self.0 }
+}
+impl Drop for WriteGuard<'_> {
+	fn drop(&mut self) { WRITING.with(|w| w.set(w.get().saturating_sub(1))); }
 }
 
 pub mod chunk;

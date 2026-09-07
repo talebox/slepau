@@ -208,6 +208,16 @@ fn dispatch(
 			piece = res.pop_front();
 
 			if piece == Some("value") {
+				// `…/value/diff` is a name this box *pushes* under
+				// (`broadcast_edit`), never one it answers: a request for it fell
+				// through to the value's, and a client took the whole value for
+				// a diff — the editor garbled. Anything past `value` is refused
+				// by name, reads and writes alike.
+				if let Some(extra) = res.pop_front() {
+					return Err(format!(
+						"'{extra}' is not something a value answers; ask for chunks/{id}/value"
+					));
+				}
 				if let Some(value) = m.value {
 					// A journaled write (op and/or base present) gets idempotent
 					// replay, client-minted creates and conflict copies. Today's
@@ -293,6 +303,10 @@ fn dispatch(
 				let Ok(n) = n.parse::<usize>() else {
 					return Err(format!("'{n}' is not a step back"));
 				};
+				// Same as past `value`: a step back has nothing under it
+				if let Some(extra) = res.pop_front() {
+					return Err(format!("'{extra}' is not something a step back answers"));
+				}
 				if m.value.is_none() {
 					let db = db::read(db);
 					return match db.history(id, user) {
@@ -1106,6 +1120,48 @@ mod tests {
 		assert_eq!(r._type, Some(MessageType::Error));
 		assert_eq!(r.value.unwrap_or_default(), why, "both doors say the same");
 		assert_eq!(value_of(&db, id), "# Notes\nshare: nina r", "nothing moved");
+	}
+
+	/// `chunks/<id>/value/diff` is the name a diff is *pushed* under, never
+	/// one a socket can ask for: a request for it was answered with the
+	/// whole value under the diff's name, and a client applying that as a
+	/// diff garbles its editor. Anything past `value` is refused by name,
+	/// reads and writes alike — and the same for a step back.
+	#[test]
+	fn a_request_past_value_is_refused_not_answered_with_the_value() {
+		let (db, ctx, _rx) = test_setup();
+		let id = seed_id(&db);
+
+		let why = dispatch(
+			msg(&format!("chunks/{id}/value/diff")),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.expect_err("a refusal, not the value");
+		assert!(why.contains("diff"), "names what was asked for: {why}");
+		assert!(!why.contains("Notes"), "never the value: {why}");
+
+		// A write past `value` is refused the same way, and nothing moves
+		let m = SocketMessage {
+			resource: format!("chunks/{id}/value/diff"),
+			value: Some("# Overwritten\n".into()),
+			..Default::default()
+		};
+		dispatch(m, &ctx, &db, &user("john"), test_ip())
+			.expect_err("a write past value is refused");
+		assert_eq!(value_of(&db, id), "# Notes\nshare: nina r", "nothing moved");
+
+		// The sibling: a step back with something after it
+		dispatch(
+			msg(&format!("chunks/{id}/history/0/diff")),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.expect_err("a request past a step back is refused");
 	}
 
 	// Journaled writes: op-id dedupe, client-minted creates, conflicts

@@ -159,6 +159,10 @@ location /web/ {
 	brotli_static on;
 	alias ($ctx.web)/;
 	expires $expires;
+	# Public, hashed bytes, the same for everyone. Said out loud because
+	# chunk's pages run in a sandbox — an opaque origin, `ends::PAGE_CSP` —
+	# and fetch their module script and fonts cross-origin from here.
+	add_header Access-Control-Allow-Origin *;
 }"
 }
 

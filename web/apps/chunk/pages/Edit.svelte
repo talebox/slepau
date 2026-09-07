@@ -53,9 +53,10 @@
 	$: value = value$ ? $value$ : undefined;
 
 	// Subscribe to diff. Push-only, never re-requested (not even on reconnect):
-	// chunk answers a bare request for `…/value/diff` with the *whole value*
-	// under the diff's name, which `store.js` would then apply as a diff —
-	// the view's hash heal below is how a lost diff is recovered instead
+	// a diff can't be answered without a base — chunk refuses a bare request
+	// for `…/value/diff` (an id-less Err the socket drops silently), so asking
+	// would only cost three refusals per reconnect. The view's hash heal below
+	// is how a lost diff is recovered instead.
 	$: diff$ = _id
 		? db.subscribeTo(`chunks/${_id}/value/diff`, { request_on: false })
 		: undefined;

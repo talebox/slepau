@@ -3,7 +3,8 @@
 > **Status: built, M0–M5** — see "What exists today" in
 > [talebox_federation.md](talebox_federation.md) for where each workstream
 > landed (`pool/`, `slepau/talebox`, the release lane, the recovery kit,
-> the public tier, invites, service accounts, media offline). Kept as the
+> the public tier — its pages sandboxed since 2026-09-07, §F — invites,
+> service accounts, media offline). Kept as the
 > record of the design; sites, mentioned below, have since been folded
 > away (`auth_roles.md`).
 
@@ -293,6 +294,20 @@ $ talebox drill --kit family.tale             # yearly; prints what you'd get ba
   file links) readable logged-out, everything else still refusing
   `public` exactly as the existing test suite pins. The front door
   renders public pages as the guest face.
+  *Pages are sandboxed (2026-09-07, CHUNK-5 / D3).* A page keeps its raw
+  HTML — it is a note, `<script>` and all — and renders on the cookie's
+  origin, so every `/page/{id}` answer carries
+  `Content-Security-Policy: sandbox allow-scripts` (`chunk/src/ends.rs`,
+  `PAGE_CSP`): the page runs in an opaque origin, scripts included, with
+  no cookie on anything it loads or calls and no same-origin api in reach;
+  the visit itself still carries the cookie (a member sees a private page
+  and its edit button, and the links out navigate in place). Costs, named:
+  an embed of *private* media in a page loses its credentials (public
+  media is unaffected); `target=_blank` links and popups don't open; the
+  page's own module script and fonts are cross-origin fetches, so `/web/`
+  answers `Access-Control-Allow-Origin: *` (public, hashed bytes). If
+  private embeds ever matter, the upgrade is a cookie-less pages origin of
+  its own in `config/routes.toml` — never `allow-same-origin`.
 - **User-invite links.** An admin generates a link/QR (single-use
   enrollment secret); the kid opens it, picks a password, done —
   people join as lightly as logging in. Password reset = the root

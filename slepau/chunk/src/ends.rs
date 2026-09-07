@@ -4,6 +4,7 @@ use auth::UserClaims;
 use axum::{
 	Json,
 	extract::{Extension, Path},
+	http::header::CONTENT_SECURITY_POLICY,
 	response::IntoResponse,
 };
 use axum_extra::TypedHeader;
@@ -113,6 +114,36 @@ fn fill_page(template: &str, title: &str, body: &str, edit: Option<&str>) -> Str
 fn make_page(title: &str, body: &str, edit: Option<&str>) -> String {
 	fill_page(&page_template(), title, body, edit)
 }
+/// What every `/page` answer carries: the page runs in a sandbox, in an
+/// opaque origin. Raw HTML passes through markdown on purpose (`format.rs`),
+/// and a page renders on the same origin as every app, cookie included —
+/// so a `<script>` anyone put in a shared note would run as the reader,
+/// with `/chunks` PUT and `/export` in reach. Sandboxed, the HTML still
+/// renders and scripts still run, but as nobody: nothing the page loads or
+/// calls carries the cookie, `document.cookie` and storage throw, and the
+/// apis are cross-origin doors with no CORS to open them. The navigation
+/// *to* the page still carries it (a member sees a private page and the
+/// edit button), and a link *from* the page navigates in place with it.
+///
+/// What it costs (docs/talebox_family.md §F): an embed of *private* media
+/// loses its credentials — public media is unaffected; the page's own
+/// module script and fonts are cross-origin fetches now, so `/web/` answers
+/// `Access-Control-Allow-Origin: *` (scripts/nginx.nu — public, hashed
+/// bytes, nothing to protect); links open in place, never a popup. If
+/// private embeds ever matter, the upgrade is a cookie-less pages origin of
+/// its own in `config/routes.toml` — not `allow-same-origin`, which would
+/// undo all of this.
+pub const PAGE_CSP: &str = "sandbox allow-scripts";
+
+/// An html page, in its sandbox
+fn page_response(status: StatusCode, page: String) -> impl IntoResponse {
+	(
+		status,
+		TypedHeader(ContentType::html()),
+		[(CONTENT_SECURITY_POLICY, PAGE_CSP)],
+		page,
+	)
+}
 /// Returns an html page
 /// Supers will be able to see any page they have the id to
 pub async fn page_get_id(
@@ -140,7 +171,7 @@ pub async fn page_get_id(
 				},
 			);
 			log_actor_id("chunk_get_page", ip.0, &user_claims.user, id.inner().into());
-			Ok((StatusCode::OK, TypedHeader(ContentType::html()), page))
+			Ok(page_response(StatusCode::OK, page))
 		},
 		_ => {
 			let page = make_page(
@@ -158,11 +189,7 @@ pub async fn page_get_id(
 				),
 				None,
 			);
-			Ok((
-				StatusCode::NOT_FOUND,
-				TypedHeader(ContentType::html()),
-				page,
-			))
+			Ok(page_response(StatusCode::NOT_FOUND, page))
 		},
 	}
 }
@@ -510,6 +537,55 @@ mod tests {
 
 		// The listing stays empty either way
 		assert_eq!(db.read().unwrap().get_chunks("public").len(), 0);
+	}
+
+	/// Every page is a sandbox with an opaque origin (CHUNK-5, D3): the raw
+	/// HTML a note carries still renders — `<script>` and all — but as
+	/// nobody, with no cookie and no same-origin door. Exactly the ratified
+	/// header: `allow-same-origin` would hand the origin back. Every answer
+	/// carries it, the not-found page too — a page is a page.
+	#[tokio::test]
+	async fn every_page_is_a_sandbox_and_the_html_still_renders() {
+		let (db, id_shared, id_private) = test_setup();
+		let raw: DBChunk = "# Raw\n<script>alert(1)</script>\nshare: public r".into();
+		let id_raw = raw.chunk().id;
+		db.write().unwrap().set_chunk(raw, "john").unwrap();
+
+		for (id, who, status) in [
+			(id_shared, "public", StatusCode::OK),
+			(id_private, "john", StatusCode::OK),
+			(id_raw, "public", StatusCode::OK),
+			(id_private, "public", StatusCode::NOT_FOUND),
+		] {
+			let r = page_get_id(
+				Path(id),
+				Extension(db.clone()),
+				Extension(user(who)),
+				test_ip(),
+			)
+			.await
+			.unwrap()
+			.into_response();
+			assert_eq!(r.status(), status, "{who} reading {id}");
+			assert_eq!(
+				r.headers()
+					.get(CONTENT_SECURITY_POLICY)
+					.and_then(|v| v.to_str().ok()),
+				Some("sandbox allow-scripts"),
+				"{who} reading {id}"
+			);
+			if id == id_raw {
+				let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+					.await
+					.unwrap();
+				assert!(
+					String::from_utf8(body.to_vec())
+						.unwrap()
+						.contains("<script>alert(1)</script>"),
+					"raw html passes through untouched — the header is the whole defense"
+				);
+			}
+		}
 	}
 
 	/// The page is served from the front door, where `/app/…` is the shell:

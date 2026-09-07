@@ -115,23 +115,28 @@ Two different problems, two answers:
 
 Uploads were already queued (the spool); unchanged.
 
-## The honesty state is the machine's
+## The honesty state is the machine's — built 2026-09-07
 
 "Offline" is a standing state, not news — so it lives on the machine's hue
 channel (`safety`: the serration, the berthed pip, home's ring), not in a
-pill painted over the island. The words (queue count, "Signed out — tap to
-sync") live in the launcher: the tinted frame says *that*, tapping the gear
-says *what*. The old corner pill is gone; it used to sit exactly on the
-editor's close button.
+pill painted over the island, and so does a lost connection and a session
+home refused. The old corner pill is gone (it used to sit exactly on the
+editor's close button), and so is the launcher's line of words: the
+tinted frame says *that*, and the one state that needs a person — signed
+out — gets the one act, `Signed out — log in again` (in the app: `Signed
+out — tap to sync`) bottom-left where the cards live, a sign-in that
+brings you back to the same path.
 
 Ratified (robustness 2026-09-06 §5-D6), so it stops being re-asked: a gear
 is **always on screen**, whatever its size, and the machine is the **only**
 status surface — in the plain browser too, where the socket is the truth
-`honesty_status` must not mute (WEB-1). No badges, no pills, no per-island
-status. Words are the exception: the disappearing bottom-left card
-(`Notifications.svelte`) for in-app sentences, OS app notifications for the
-rare things that strictly need words (promise 16 keeps them few). Canonical
-wording: `docs/ui/chrome.md` §"The gear is the status".
+`honesty_status` does not mute (WEB-1, built: `web/common/utils/honesty.ts`,
+fed by `Shell.svelte`; a socket refused before it opens asks `/auth/user`
+once and a 401 ends the reconnect loop, WEB-4). No badges, no pills, no
+per-island status. Words are the exception: the disappearing bottom-left
+card (`Notifications.svelte`) for in-app sentences, OS app notifications for
+the rare things that strictly need words (promise 16 keeps them few).
+Canonical wording: `docs/ui/chrome.md` §"The gear is the status".
 
 ## What still needs the node
 

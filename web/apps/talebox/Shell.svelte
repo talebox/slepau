@@ -39,7 +39,6 @@
 	import { fade } from "svelte/transition";
 	import Machine from "@comps/Machine.svelte";
 	import Gears from "@comps/Gears.svelte";
-	import SyncStatus from "@comps/SyncStatus.svelte";
 	import Atoms from "@comps/Atoms.svelte";
 	import { DIALECTS } from "@utils/atoms";
 	import { island$ } from "@stores/islands";
@@ -49,7 +48,9 @@
 	import { HOME, SIZES } from "@stores/registry";
 	import { in_app, pending$ } from "@stores/bridge";
 	import { socket_status$ } from "@stores/socket";
+	import { signed_out$ } from "@stores/user";
 	import { honesty_status } from "@utils/honesty";
+	import { login } from "@utils/utils";
 
 	$: entry = $island$ ?? HOME;
 	$: home = entry.name === HOME.name;
@@ -79,14 +80,22 @@
 	let handoff = null;
 
 	/**
-	 * The honesty state is the machine's (docs/offline.md): offline and
-	 * signed-out are standing facts, so they ride the hue channel — `safety`
-	 * on the serration, the berthed pip, home's ring — never a pill painted
-	 * over the island (the old corner pill sat exactly on the editor's close
-	 * button). The words (queue count, the sign-in) live in the launcher:
-	 * the tinted frame says *that*, tapping the gear says *what*.
-	 * `honesty_status` is pure, so asking it here costs nothing; in a plain
-	 * browser it answers `undefined` anyway.
+	 * The honesty state is the machine's (docs/offline.md; docs/ui/chrome.md,
+	 * "The gear is the status"): a dropped socket, offline and signed-out are
+	 * standing facts, so they ride the hue channel — `safety` on the
+	 * serration, the berthed pip, home's ring — never a pill painted over the
+	 * island (the old corner pill sat exactly on the editor's close button),
+	 * and never words that only the launcher shows (robustness 2026-09-06,
+	 * WEB-1: the launcher's line was the *only* place a plain browser's dead
+	 * socket appeared, so it appeared nowhere). Hue, not the jam: a lost
+	 * connection is a standing state, and the jam is a write that failed —
+	 * which the next landed write clears, a thing no connection does.
+	 *
+	 * The shell holds no socket of its own, but `socket_status$` is the
+	 * page's — every island's socket lands there — so it is watching whatever
+	 * the island is. `honesty_status` is pure, so asking it here costs
+	 * nothing. The one state that needs a person, signed out, gets the one
+	 * act (`.way-in` below); everything else is a colour.
 	 */
 	/**
 	 * The crossing's atoms: while the slab is up, the island being *arrived at*
@@ -113,7 +122,7 @@
 		in_app,
 		socket_status: $socket_status$,
 		pending: $pending$,
-		watching_socket: false,
+		signed_out: $signed_out$,
 	});
 	// "busy" is a drain in progress, which motion already reports (every
 	// save turns the gear — motion is sync, hue is safety, two channels).
@@ -355,12 +364,13 @@
 	</div>
 {/if}
 
-{#if open && news}
-	<!-- The words behind the tint: what the frame's colour means, the queue
-	     count, and the way back in when it's a sign-in. Lives in the launcher
-	     because a standing state is not news to paint over anybody's close
-	     button — you ask the machine by opening it. -->
-	<div class="honesty"><SyncStatus watching_socket={false} /></div>
+{#if news?.actionable}
+	<!-- The one state that needs a person. The frame has already gone warn;
+	     this is the act, not a status — it exists only while there is
+	     something to do, like the stranded island's Reload, and it stands
+	     where the cards do, bottom-left. A sign-in is a page load, and
+	     `login()` brings you back to this path. -->
+	<button class="way-in" on:click={login}>{news.label}</button>
 {/if}
 
 <style>
@@ -448,16 +458,25 @@
 		width: min(460px, 60vw);
 		pointer-events: none;
 	}
-	/* The launcher's honesty line: over the veil (10), under the machine's
-	   raised layer (11), centred where no rack ever stands — the machine's
-	   racks hold the side edges, the top is the serration's and it fades
-	   with the parked pose. Only rendered while the launcher is open. */
-	.honesty {
+	/* The way back in, and nothing else: rendered only while signed out.
+	   Bottom-left, where the island's cards live (`Notifications.svelte`),
+	   under the machine's raised layer, above the veil — a sign-in must be
+	   reachable with the launcher open too. Warn, like the frame. */
+	.way-in {
 		position: fixed;
-		top: calc(var(--serration-h, 8px) + 0.75em);
-		left: 50%;
-		transform: translateX(-50%);
+		left: calc(env(safe-area-inset-left, 0px) + 0.75em);
+		bottom: calc(env(safe-area-inset-bottom, 0px) + 0.75em);
 		z-index: 10;
 		pointer-events: auto;
+		margin: 0;
+		padding: 0.4em 0.8em;
+		font-size: 0.8rem;
+		white-space: nowrap;
+		border: none;
+		border-radius: 20px;
+		outline: 2px solid var(--tone-warn, #d2b42d);
+		color: var(--text-main);
+		background: var(--button-base);
+		cursor: pointer;
 	}
 </style>

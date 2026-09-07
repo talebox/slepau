@@ -7,8 +7,10 @@
 	 * `post_progress`, so every non-quiet write in the system already turns the
 	 * gear — a pitch when it lands, out of mesh when it doesn't, and it stays
 	 * out until something lands. The two things this dot said that the gear
-	 * doesn't both have truer homes: a dropped socket is `SyncStatus.svelte`'s
-	 * (which also offers you the way back in), and "Saved"/"Upload success!" are
+	 * doesn't both have truer homes: a dropped socket is the frame's hue
+	 * (`Shell.svelte` feeds `socket_status$` to the machine's `safety` —
+	 * docs/ui/chrome.md, "The gear is the status"; a signed-out session gets
+	 * the shell's one act, the way back in), and "Saved"/"Upload success!" are
 	 * `notifications`'. Two indicators for one fact is how they end up
 	 * disagreeing.
 	 *

@@ -1,12 +1,16 @@
 # Chrome — the serration, the visiting gear, and the machine's poses
 
-> **Status: mostly built** — see the route table under "Implementation
-> notes": the singleton machine, serration, transient gear, tick contract,
-> takeovers, overlay, the narrow curve and the entrance roll-in are in
-> (`web/common/comps/{Chrome,Gears,Takeover}.svelte`, `@stores/chrome`,
-> `@utils/chrome`, `@utils/entrance`); still open are the recency store,
-> the viewBox tween, `beacon.free_bytes` (the wire field exists, nothing
-> fills it), and the download-my-data relocation (still a home strip).
+> **Status: mostly built** (2026-09-07) — see the route table under
+> "Implementation notes": the singleton machine, serration, transient gear,
+> tick contract, takeovers, overlay, the narrow curve and the entrance
+> roll-in are in (`web/common/comps/{Chrome,Gears,Takeover}.svelte`,
+> `@stores/chrome`, `@utils/chrome`, `@utils/entrance`), and since
+> 2026-09-07 the gear is the status in the plain browser too — connection
+> state and a signed-out session reach the frame's hue, and nothing else
+> in the shell says status ("The gear is the status" below). Still open
+> are the recency store, the viewBox tween, `beacon.free_bytes` (the wire
+> field exists, nothing fills it), and the download-my-data relocation
+> (still a home strip).
 
 `docs/ui/plan.md` owns the system and `docs/ui/interiors.md` owns the
 inside of each island. This doc is the *seam* between them: the chrome
@@ -246,28 +250,37 @@ Tap contract: the corner hitbox opens the overlay. The
 tap-the-serration-goes-home idea is dropped — 6px is not a target;
 home is one tap inside the overlay via the ring anchor.
 
-### The gear is the status — decided (2026-09-06)
+### The gear is the status — decided (2026-09-06), built (2026-09-07)
 
 Ratified by the owner, said once so no doc re-asks it: **a gear is
 always on screen** — the rest crescent at minimum, at whatever size
 the pose grants — **and the machine is the only status surface**, in
 every door, the plain browser included. Sync is its motion, trouble is
 its jam, identity and safety are the frame's hue — and connection
-state is its business like everything else: `honesty_status` must not
-mute on `watching_socket: false`; in a browser the socket *is* the
-machine's truth (the robustness review's WEB-1). Nothing else may
+state is its business like everything else: `honesty_status` does not
+mute on `watching_socket: false` (a reported drop is a fact whoever
+holds the socket — the shell holds none, its islands do), so in a
+browser the socket *is* the machine's truth (the robustness review's
+WEB-1). A lost connection rides the **hue**, not the jam: it is a
+standing state, and the jam is a write that failed — which the next
+landed write clears, a thing no connection does. Nothing else may
 spend ambient pixels on status — no badges, no pills, no per-island
-status bars, no launcher-only words. Words are the exception, not a
-surface: the disappearing bottom-left card (`Notifications.svelte`)
-carries in-app sentences, the OS's app notifications carry the
-rare events that strictly need words outside it — few by design,
-promise 16 budgets them — and one island-shaped sentence exists for
-the case where no island can mount at all: a failed island import
-(a deploy invalidated this tab's chunks, or you're offline) puts
-`New version — reload to continue.` with a Reload button where the
-island would be, under the same cover flow, never a bare slab (WEB-3). If a fact needs telling, it turns, jams or
-tints the machine; if it needs *reading*, it waits in the launcher or
-arrives as a card.
+status bars, no launcher-only words; the launcher's honesty line is
+gone. Words are the exception, not a surface: the disappearing
+bottom-left card (`Notifications.svelte`) carries in-app sentences,
+the OS's app notifications carry the rare events that strictly need
+words outside it — few by design, promise 16 budgets them — and two
+sentences exist for the states that block everything until a person
+acts: a failed island import (a deploy invalidated this tab's chunks,
+or you're offline) puts `New version — reload to continue.` with a
+Reload button where the island would be, under the same cover flow,
+never a bare slab (WEB-3); and a session home refused mid-use (a
+socket that keeps being refused before it opens asks `/auth/user`
+once — WEB-4) tints the frame warn and puts `Signed out — log in
+again` bottom-left, where the cards live, as the one act — the
+reconnect loop stops until the sign-in, or until the page wakes into
+a session restored elsewhere. If a fact needs telling, it turns, jams
+or tints the machine; if it needs *reading*, it arrives as a card.
 
 ### The tick contract — decided, and wired
 

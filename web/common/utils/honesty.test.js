@@ -88,3 +88,36 @@ test("in-app, a dead socket beats a stale 'ok'", () => {
 	assert.equal(r.tone, "bad")
 	assert.match(r.label, /reconnecting/)
 })
+
+// ── the gear is the status, browser door included (robustness 2026-09-06 §5-D6) ──
+
+test("in a plain browser a dropped socket is bad news whoever holds the socket", () => {
+	// The shell holds no socket of its own — its islands do, and their loss
+	// lands in `socket_status$` all the same. Muting on `watching_socket:
+	// false` was how a dead socket had no pixel anywhere (WEB-1).
+	for (const watching_socket of [false, true]) {
+		const r = honesty_status({
+			in_app: false,
+			socket_status: "Connection lost, reconnecting…",
+			watching_socket,
+		})
+		assert.equal(r?.tone, "bad", `watching_socket: ${watching_socket}`)
+		assert.match(r.label, /reconnecting/)
+		assert.equal(r.busy, false, "a lost connection is not work in progress")
+	}
+})
+
+test("signed out in a browser is actionable words, never a spinner, and beats a dropped socket", () => {
+	// The socket can't come back and every write will be refused until a
+	// person signs in — so the words are the act, not a status (WEB-4)
+	const r = honesty_status({
+		in_app: false,
+		socket_status: "Signed out — log in again",
+		signed_out: true,
+	})
+	assert.equal(r.tone, "warn")
+	assert.equal(r.actionable, true)
+	assert.equal(r.busy, false)
+	assert.match(r.label, /log in again/i)
+	assert.equal(r.detail, undefined, "a browser holds nothing to count")
+})

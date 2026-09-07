@@ -1,10 +1,16 @@
 <script>
 	/**
-	 * The offline-honesty header widget: connection state, pending writes,
-	 * sync progress. Complements Status.svelte (the bottom-centre dot) instead
-	 * of replacing it, and borrows its visual language.
+	 * The offline-honesty widget in words: connection state, pending writes,
+	 * sync progress.
 	 *
-	 * Layout-neutral on purpose: the embedding app places it.
+	 * **Not in the shell.** There the machine is the only status surface
+	 * (docs/ui/chrome.md, "The gear is the status"): the hue says it, and the
+	 * one state that needs a person gets the shell's own act. This stays for
+	 * the door that has no machine — the guest page (`talebox/home.js`) — where
+	 * in the app it says what the journal holds, and in a browser, holding no
+	 * socket, it says nothing at all.
+	 *
+	 * Layout-neutral on purpose: the embedding page places it.
 	 */
 	import { socket_status$ } from "../stores/socket";
 	import { login } from "../utils/utils";

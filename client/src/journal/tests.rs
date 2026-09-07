@@ -764,6 +764,88 @@ fn a_create_whose_id_the_owner_took_is_re_homed_in_the_log_too() {
 	assert_eq!(journal.carried_count(), 1);
 }
 
+/// **CLIENT-8.** A run's drafts leave the queue when its head drains. The
+/// head carries the net effect under the first op's id and base; the ops
+/// under it are the same author's keystrokes, already folded — sent too,
+/// each lands with a stale base and mints a conflict copy per draft.
+#[test]
+fn a_runs_drafts_leave_the_queue_when_its_head_drains() {
+	let dir = tmp_dir("covers");
+	let mut journal = Journal::open(&*dir).unwrap();
+	// Forty successive edits to one note, as a phone drained them to the
+	// campsite: each against the version the one before it made
+	let kept = "chunks/babab_dabab/value";
+	for i in 0..40 {
+		journal
+			.accept_write(
+				"john",
+				&format!("op{i:02}"),
+				kept,
+				&format!("v{i}"),
+				Some(&format!("h{i}")),
+				None,
+				None,
+				None,
+			)
+			.unwrap();
+	}
+	// And three to a note the owner moved past meanwhile
+	let moved = "chunks/lusab_babad/value";
+	for i in 0..3 {
+		journal
+			.accept_write(
+				"john",
+				&format!("mv{i}"),
+				moved,
+				&format!("m{i}"),
+				Some(&format!("k{i}")),
+				None,
+				None,
+				None,
+			)
+			.unwrap();
+	}
+	let canon =
+		CanonView::new()
+			.holds(kept, "h0", None)
+			.holds(moved, "k_theirs", Some("ridif"));
+
+	let done = journal.drain("john", &canon).unwrap();
+	assert_eq!((done.fast_forwards, done.conflict_copies), (1, 1));
+	assert_eq!(done.queued, ["op00", "mv0"]);
+
+	// One write home per note, not forty-three
+	let tail = journal.tail("john");
+	let heads: Vec<(&str, &str, Option<&str>)> = tail
+		.iter()
+		.map(|e| (e.op.as_str(), e.value.as_str(), e.base.as_deref()))
+		.collect();
+	assert_eq!(
+		heads,
+		[("op00", "v39", Some("h0")), ("mv0", "m2", Some("k0"))],
+		"the head carries the net effect; the drafts under it are folded, \
+		 not queued behind it"
+	);
+
+	// Only the heads ship
+	let cargo = journal.cargo(&journal.held());
+	let shipped: Vec<&str> = cargo.iter().map(|c| c.entry.op.as_str()).collect();
+	assert_eq!(shipped, ["op00", "mv0"]);
+
+	// And the disk agrees
+	drop(journal);
+	let journal = Journal::open(&*dir).unwrap();
+	assert_eq!(journal.carried_count(), 2);
+	assert_eq!(
+		journal
+			.tail("john")
+			.iter()
+			.map(|e| e.op.clone())
+			.collect::<Vec<_>>(),
+		["op00", "mv0"]
+	);
+}
+
 /// **The named test.** The stage's journal drains as `duplicate` on
 /// re-drain, and the queue converges instead of replaying forever.
 #[test]

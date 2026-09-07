@@ -245,8 +245,9 @@ pub enum Outcome {
 	Conflict,
 	Duplicate,
 	/// Client-side only, never sent by an owner: the entry left the queue
-	/// without landing under *this* op, because the client re-minted a
-	/// taken id and re-queued the write under a fresh one.
+	/// without landing under *this* op — the client re-minted a taken id and
+	/// re-queued the write under a fresh one, a reunion folded it into the
+	/// head of its run ([`Journal::drain`]), or a carrier let it go for room.
 	Dropped,
 }
 
@@ -837,6 +838,14 @@ impl Journal {
 	/// it rewrites is the entry it read. Running it twice queues one write,
 	/// not two.
 	///
+	/// **The drafts under a head leave with it.** The fold rewrote the head;
+	/// the ops it covers are still in the queue as the entries they arrived
+	/// as, and a queue ships everything it holds. Sent behind the head, each
+	/// draft lands against a version the head just moved past — one conflict
+	/// copy per keystroke, the paper-cut generator `demote` folds runs to
+	/// avoid. They are acked out here as [`Outcome::Dropped`]: their content
+	/// landed under the head's op, not their own.
+	///
 	/// A [`Replay::Duplicate`] is acked out of the log here rather than left
 	/// in it. Canon has the op — it said so — and an entry the drain will
 	/// keep re-planning as a duplicate is a queue that never empties. That is
@@ -850,8 +859,15 @@ impl Journal {
 		let log = self.log(user)?;
 		let done = demote::execute(&plan, log)?;
 		for step in &plan {
-			if let Replay::Duplicate(op) = step {
-				log.ack(op, Outcome::Duplicate, None)?;
+			match step {
+				Replay::Duplicate(op) => {
+					log.ack(op, Outcome::Duplicate, None)?;
+				},
+				Replay::FastForward(run) | Replay::ConflictCopy { run, .. } => {
+					for op in &run.covers[1..] {
+						log.ack(op, Outcome::Dropped, None)?;
+					}
+				},
 			}
 		}
 		Ok(done)

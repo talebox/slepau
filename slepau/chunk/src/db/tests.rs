@@ -836,6 +836,55 @@ fn a_fast_forward_checks_its_base_where_it_applies() {
 	);
 }
 
+/// **The words already there, sent again from a stale base, are not a
+/// conflict.** An acked edit the phone redrains after a crash arrives with
+/// the base it was made against — stale now, precisely because it landed —
+/// and its op has fallen out of the ring (`ops::RING_SIZE`). A stale base
+/// whose value *is* the current value lands as a no-op: nothing touched, no
+/// step back, no copy of the note's own content; promise 6 stands, no
+/// machine merged anything. Different words from the same stale base are
+/// the conflict they always were, and a reader is refused as ever.
+#[test]
+fn a_stale_base_carrying_the_current_words_is_not_a_conflict() {
+	let mut db = DB::default();
+	let id = init_note(&mut db, "# Milk\noat, two\nshare: nina r");
+	let base = fnv1a(&value_of(&db, id, "john")).to_string();
+	let edit = "# Milk\noat, three\nshare: nina r";
+	db.fast_forward((id, edit).into(), "john", &base)
+		.unwrap()
+		.expect("the first attempt lands");
+	let steps = db.history(id, "john").unwrap().len();
+
+	// The same edit again, from the base it was made against
+	let again = db
+		.fast_forward((id, edit).into(), "john", &base)
+		.unwrap()
+		.expect("the words are already there: applied, not a conflict");
+	assert!(again.diff.is_empty(), "nothing changed: {:?}", again.diff);
+	assert_eq!(value_of(&db, id, "john"), edit);
+	assert_eq!(db.get_chunks("john").len(), 1, "no copy");
+	assert_eq!(db.history(id, "john").unwrap().len(), steps, "no step back");
+
+	// Different words from the same stale base: still the conflict path
+	assert!(
+		db.fast_forward(
+			(id, "# Milk\noat, four\nshare: nina r").into(),
+			"john",
+			&base
+		)
+		.unwrap()
+		.is_none()
+	);
+	assert_eq!(value_of(&db, id, "john"), edit);
+
+	// The current words from a reader are not a write she gets to make
+	assert_eq!(
+		db.fast_forward((id, edit).into(), "nina", &base)
+			.map(|v| v.is_some()),
+		Err(DbError::AuthError)
+	);
+}
+
 /// **A delete with one bad id changes nothing.** Every id is checked
 /// before any is touched: a missing or unreadable id in the set answers
 /// with its error and leaves the rest exactly as they were — whichever

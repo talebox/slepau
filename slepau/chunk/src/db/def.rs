@@ -383,6 +383,15 @@ impl DB {
 	/// value's. `Ok(None)` is a stale base: nothing was touched, and the
 	/// caller takes the conflict path.
 	///
+	/// One stale base is not a conflict: the one carrying the words already
+	/// there. An acked edit a phone sends again after a crash arrives with
+	/// the base it was made against — stale precisely *because* it landed —
+	/// and, after enough other writes, with an op the ring has let go
+	/// (`ops::RING_SIZE`), so the replay door doesn't catch it. Nothing to
+	/// apply and nothing to copy: it lands as itself, untouched, no step
+	/// back. Not a merge — promise 6 stands. A writer's right is still
+	/// checked: a reader holding the current words gets what a reader gets.
+	///
 	/// The check lives here, in the same `&mut self` as the apply, on
 	/// purpose. Checked under a read lock and applied under a later write
 	/// lock, a write landing in the gap was overwritten with no copy to show
@@ -393,12 +402,22 @@ impl DB {
 		user: &str,
 		base: &str,
 	) -> Result<Option<Landed>, DbError> {
-		let current = self
-			.get_chunk(chunk.chunk().id, user)
-			.map(|v| v.chunk().value.clone())
-			.ok_or(DbError::NotFound)?;
+		let id = chunk.chunk().id;
+		let stored = self.get_chunk(id, user).ok_or(DbError::NotFound)?;
+		let current = stored.chunk().value.clone();
 		if base != fnv1a(&current).to_string() {
-			return Ok(None);
+			if chunk.chunk().value != current {
+				return Ok(None);
+			}
+			if !stored.has_access(&(user.to_owned(), Access::Write).into()) {
+				return Err(DbError::AuthError);
+			}
+			return Ok(Some(Landed {
+				users_to_notify: HashSet::new(),
+				diff: Vec::new(),
+				chunk: stored,
+				graph: self.snapshot(),
+			}));
 		}
 		self.update_chunk(chunk, user).map(Some)
 	}

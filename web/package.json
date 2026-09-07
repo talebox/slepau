@@ -7,7 +7,7 @@
     "start": "parcel serve --host 0.0.0.0 --port 4005",
     "watch": "parcel watch --public-url /web",
     "build": "parcel build --public-url /web --no-source-maps",
-    "test": "node --test \"common/**/*.test.js\" \"apps/**/*.test.js\""
+    "test": "node --test \"common/**/*.test.js\" \"apps/**/*.test.js\" lint_islands.test.js"
   },
   "devDependencies": {
     "@parcel/compressor-brotli": "^2.16.4",

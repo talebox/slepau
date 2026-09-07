@@ -37,8 +37,21 @@ export def dacru_out_dir [target: string = ""]: nothing -> string {
 # wrong here: it would load service config the build never reads. Calling
 # this from a dev or stack flow is therefore safe — nothing flavor-specific
 # leaks into `$env`.
+# The island lint (web/lint_islands.js): a cross-island <Link>/navigate()
+# bundles fine and blanks the page, so every bundle is refused first — one
+# `file:line: what — rule` per finding, nothing when clean. `yarn test` runs
+# the same lint (web/lint_islands.test.js).
+def lint_islands [] {
+	let run = (^node web/lint_islands.js out+err>| complete)
+	if $run.exit_code != 0 {
+		print ($run.stdout | str trim)
+		error make --unspanned {msg: "Cross-island links found — fix the lines above."}
+	}
+}
+
 export def "build web" [] {
 	load_env
+	lint_islands
 
 	if ("web/dist" | path exists) {
 		let newest_src = ([(glob web/apps/**/*) (glob web/common/**/*)] | flatten

@@ -121,6 +121,11 @@ One `routes.toml` edit, both consumers (the nginx flavors and
   logged-in visit quietly bounces to `/app` (whoami via
   `@stores/user`, the auth-home pattern); no cookie, no JS, no cap —
   the guest door renders, byte-stable.
+- The one rule the shell can't enforce at runtime — a cross-island link
+  is an `<a href>` through `app_href`, never `<Link>`/`navigate()` — is
+  linted: `web/lint_islands.js` (in `build web`, so `agent web` and a
+  release, and in `yarn test`) refuses a literal crossing before the
+  build, and `routing`'s `Link` refuses a computed one at dev time.
 
 ## The gears — the mural becomes the mechanism
 

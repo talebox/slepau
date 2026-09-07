@@ -312,7 +312,7 @@ Hard rules:
 - `keys/`, `out/`, `.tmp/`, `dist/` are gitignored — never commit secrets.
 - Release profile has `lto = "thin"` and `debug = "line-tables-only"` (backtraces, not full debug info).
 - ARM cross-compile/deploy flow is documented in `readme.md` ("For arm").
-- Cross-island links must be plain `<a href>` (via `app_href`), not `button` + `navigate()` — see "Shell & island navigation"; `navigate()` alone doesn't swap islands.
+- Cross-island links must be plain `<a href>` (via `app_href`), not `button` + `navigate()` — see "Shell & island navigation"; `navigate()` alone doesn't swap islands. `web/lint_islands.js` refuses a literal crossing before every `build web` (and in `yarn test`); `Link` refuses a computed one at dev time.
 - **Per-IP rate limits are real in dev.** chunk and auth answer one request per 2 s per IP with a burst of 5 (`common::utils::rate_limit`, `slepau/chunk/src/serve.rs`, `slepau/auth/src/serve.rs`; auth has a relaxed 5/s tier for some routes). Scripts that hit the API back-to-back get 429, and a burst of writes into the dacru mount lands slowly — pace loops, or set `RATE_LIMIT_FACTOR=1000` the way the test lanes do.
 - Raw `cargo` needs `load_env_dev` first (`REGEX_*` are compile-time `env!`s) — `agent check`/`agent test` do it for you.
 - Nushell is not sh: redirect with `out+err> file` / `out+err>| complete`, never `2>&1`; `error make` is the exception path; a `--` is needed before flags meant for a wrapped binary (`dev dacru -- watch ~/notes --every 30`).

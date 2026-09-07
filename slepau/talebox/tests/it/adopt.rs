@@ -41,7 +41,18 @@ fn adopt_child() {
 		return;
 	};
 	let undo = std::env::var_os("IT_ADOPT_UNDO").is_some();
-	std::process::exit(dacru::adopt::run(Path::new(&data), Path::new(&dir), undo));
+	// The mount goes in by hand, the way `House::new` takes its mounts: a
+	// real run asks the kernel (`rules::mount_here`), and the attic below
+	// is a directory this suite laid out itself.
+	let mount = fs::read_to_string(Path::new(&data).join("mountpoint"))
+		.ok()
+		.map(|at| PathBuf::from(at.trim()));
+	std::process::exit(dacru::adopt::run_with(
+		Path::new(&data),
+		Path::new(&dir),
+		undo,
+		mount,
+	));
 }
 
 /// One ceremony in flight: consent goes in as `answers`, one line per

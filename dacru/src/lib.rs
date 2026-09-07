@@ -39,7 +39,7 @@ pub mod ingest;
 pub mod media;
 pub mod pin;
 pub mod rehearse;
-pub(crate) mod rules;
+pub mod rules;
 pub mod send;
 pub mod takeout;
 pub mod watch;

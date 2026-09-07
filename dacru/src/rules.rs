@@ -302,6 +302,21 @@ impl House {
 	}
 }
 
+/// Where your mount is standing, if one is — the one answer to that
+/// question, for everybody who needs it. `adopt` points a window here,
+/// `status` says it out loud, and the walls above are built from the same
+/// [`live_mounts`], so no two verbs can disagree about whether a mount is
+/// up.
+///
+/// A room has to be open, not just a name in a table: `hosts/` under it
+/// is the cheap tell, and it is also what makes a mount the kernel forgot
+/// to tear down (`ENOTCONN` on every stat) answer honestly — no.
+pub fn mount_here(data: &Path) -> Option<PathBuf> {
+	live_mounts(data)
+		.into_iter()
+		.find(|at| at.join(crate::hosts::HOSTS_NAME).is_dir())
+}
+
 /// Where dacru is mounted right now. The kernel's own table first — it
 /// forgets an unmount by itself, and it sees mounts this data dir never
 /// wrote down — then the marker a running mount leaves, honored only
@@ -677,6 +692,20 @@ mod tests {
 		);
 		// The data dir stands on its own, marker or no marker
 		assert_eq!(house.wall(&data).unwrap().which, Which::Data);
+	}
+
+	#[test]
+	fn a_crashed_mount_is_nowhere_to_point_a_window() {
+		let t = tmp_dir("here");
+		let data = t.path().join("data");
+		let stale = t.path().join("tale");
+		fs::create_dir_all(&data).unwrap();
+		// Everything the old check looked at: the marker, and a `hosts/`
+		// under it. Nothing is mounted there, and that is the whole point —
+		// a window pointed here would point at somebody's plain folder.
+		fs::create_dir_all(stale.join("hosts")).unwrap();
+		fs::write(data.join("mountpoint"), stale.to_string_lossy().as_bytes()).unwrap();
+		assert_eq!(mount_here(&data), None, "the marker alone proves nothing");
 	}
 
 	#[test]

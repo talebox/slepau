@@ -353,16 +353,20 @@ fn yes() -> bool {
 	matches!(ask("Type 'yes' to continue: "), Some(v) if v.trim() == "yes")
 }
 
-/// Where the mount is, while one is up — `mount` writes this.
-fn mount_dir(data: &Path) -> Option<PathBuf> {
-	fs::read_to_string(data.join("mountpoint"))
-		.ok()
-		.map(|v| PathBuf::from(v.trim()))
-		.filter(|p| !p.as_os_str().is_empty())
+/// `dacru adopt <dir>` / `dacru adopt --undo <dir>`.
+///
+/// The window has to point at a mount that is really up, so the mount
+/// comes from [`crate::rules::mount_here`] — the kernel's answer, not the
+/// marker a crash can leave behind pointing at a folder nobody serves.
+pub fn run(data: &Path, dir: &Path, undo: bool) -> i32 {
+	run_with(data, dir, undo, crate::rules::mount_here(data))
 }
 
-/// `dacru adopt <dir>` / `dacru adopt --undo <dir>`.
-pub fn run(data: &Path, dir: &Path, undo: bool) -> i32 {
+/// The same, with the mount handed in — what the M6 gate uses, the way
+/// [`crate::rules::House::new`] takes its mounts: no suite here puts a
+/// real FUSE session in the loop, so the attic it lays out itself is the
+/// mount as far as the ceremony is concerned.
+pub fn run_with(data: &Path, dir: &Path, undo: bool, mount: Option<PathBuf>) -> i32 {
 	if undo {
 		return run_undo(data, dir);
 	}
@@ -394,7 +398,7 @@ pub fn run(data: &Path, dir: &Path, undo: bool) -> i32 {
 		return 1;
 	};
 	// The window needs somewhere to point — refuse politely without a mount
-	let Some(mount) = mount_dir(data).filter(|m| m.join("hosts").is_dir()) else {
+	let Some(mount) = mount else {
 		eprintln!("Your mount isn't up — `dacru mount <dir>` in another terminal first.");
 		return 1;
 	};

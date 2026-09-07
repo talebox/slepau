@@ -4,9 +4,11 @@
 //! dir — on a laptop that also runs the app, dacru is a second device.
 //! See `docs/dacru.md`.
 
+mod daemon;
 mod fs;
 mod names;
 mod outbox;
+mod status;
 mod sync;
 mod title;
 mod tree;
@@ -63,8 +65,8 @@ enum Cmd {
 		#[arg(long)]
 		node: Option<String>,
 	},
-	/// Mount your notes at a directory (stays in the foreground; M4 grows
-	/// the user unit)
+	/// Mount your notes at a directory — stays in the foreground, Ctrl-C
+	/// unmounts. `dacru daemon` keeps one up for you instead
 	Mount {
 		dir: PathBuf,
 		#[arg(long)]
@@ -118,8 +120,22 @@ enum Cmd {
 		#[arg(long)]
 		once: bool,
 	},
-	/// One line of truth: signed in or out, and what's waiting
-	Status,
+	/// One line of truth: signed in or out, whether your mount is up, and
+	/// what's waiting
+	Status {
+		/// The same, as JSON — what the app reads over your shoulder
+		#[arg(long)]
+		json: bool,
+	},
+	/// Keep your mount up by itself: it's there when you log in, it
+	/// survives anything you quit, and it's gone when you log out
+	Daemon {
+		/// Where to mount — remembered, and `~/tale` if you never say
+		dir: Option<PathBuf>,
+		/// Stop it coming back
+		#[arg(long)]
+		off: bool,
+	},
 	/// Keep a photo's bytes here — fetched ahead, under the quota, and
 	/// never dropped to make room
 	Pin {
@@ -162,7 +178,8 @@ fn main() {
 		Cmd::Trash { empty } => adopt::trash_cmd(&data, empty),
 		Cmd::Logout => logout(&data),
 		Cmd::Watch { dirs, every, once } => watch::run(&data, dirs, every, once),
-		Cmd::Status => status(&data),
+		Cmd::Status { json } => status::run(&data, json),
+		Cmd::Daemon { dir, off } => daemon::install(&data, dir, off),
 		Cmd::Pin { path, off } => pin::pin(&data, &path, off),
 		Cmd::Rm { path } => rm(&path),
 		Cmd::History { path } => history::run(&data, path.as_deref()),
@@ -323,87 +340,6 @@ fn logout(data: &std::path::Path) -> i32 {
 			1
 		},
 	}
-}
-
-fn status(data: &std::path::Path) -> i32 {
-	let token = FileToken::new(data.join("token")).get();
-	let cache = Cache::open(data.join("cache.json"));
-	let notes = cache
-		.ok()
-		.and_then(|c| {
-			c.get("dacru/ids")
-				.and_then(|v| serde_json::from_str::<Vec<String>>(v).ok())
-		})
-		.map(|v| v.len())
-		.unwrap_or(0);
-	let now = std::time::SystemTime::now()
-		.duration_since(std::time::UNIX_EPOCH)
-		.map(|d| d.as_secs())
-		.unwrap_or(0);
-	// This device's own edits still waiting for the owner: the notes'
-	// journal, the tree room's, the dock's photos, and the saves the mount
-	// hadn't handed the wire half yet — read the way the mount reads them
-	let waiting: usize = ["journal", "tree-journal", "dock-journal", outbox::DIR]
-		.iter()
-		.filter(|dir| data.join(dir).is_dir())
-		.filter_map(|dir| Journal::open(data.join(dir)).ok())
-		.map(|j| j.pending_count())
-		.sum();
-	// Signed out is either a token past its cliff or a node that stopped
-	// knowing us while the token looked fine (the mount leaves a marker).
-	let claims = token.as_deref().and_then(client::secret::claims);
-	let since = std::fs::read_to_string(data.join(sync::SIGNED_OUT))
-		.ok()
-		.and_then(|v| v.trim().parse::<u64>().ok())
-		.or_else(|| claims.as_ref().filter(|c| c.expired_at(now)).map(|c| c.exp));
-	match (&token, since) {
-		(None, _) if waiting > 0 => println!(
-			"Not signed in, {} — `dacru login <user>` to send it.",
-			sync::waiting(waiting)
-		),
-		(None, _) => println!("Not signed in — `dacru login <user>` first."),
-		(Some(_), Some(since)) => println!(
-			"Signed out since {}, {}. `dacru login {}` to reconnect.",
-			watch::ago(now.saturating_sub(since)),
-			sync::waiting(waiting),
-			claims
-				.as_ref()
-				.map(|c| c.user.as_str())
-				.filter(|u| !u.is_empty())
-				.unwrap_or("<user>")
-		),
-		(Some(_), None) => {
-			let who = claims
-				.as_ref()
-				.filter(|c| !c.user.is_empty())
-				.map(|c| format!(" as {}", c.user))
-				.unwrap_or_default();
-			let tail = if waiting > 0 {
-				format!(" {}.", sync::waiting(waiting))
-			} else {
-				String::new()
-			};
-			println!(
-				"Signed in to {}{who}. {notes} notes cached at {}.{tail}",
-				node_url(data, None),
-				data.display()
-			)
-		},
-	}
-	if let Some(w) = watch::status_of(data)
-		&& w.watching > 0
-	{
-		println!(
-			"Watching {} — last sync {}, {} files today.",
-			match w.watching {
-				1 => "1 folder".to_string(),
-				n => format!("{n} folders"),
-			},
-			watch::ago(now.saturating_sub(w.last_sync)),
-			w.files_today
-		);
-	}
-	0
 }
 
 fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) -> i32 {
@@ -589,6 +525,10 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 		"Mounted at {} — chunks/, media/, hosts/, tree/ inside. Ctrl-C to unmount.",
 		dir.display()
 	);
+	// The kernel has it now, so a `Type=notify` unit can stop waiting: this
+	// is the moment there really are files at the mountpoint. Nothing at
+	// all when nobody started us (`daemon::ready`).
+	daemon::ready();
 	match session.run() {
 		Ok(()) => {
 			// Grace names live until TTL *or unmount* — this is the unmount

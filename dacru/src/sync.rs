@@ -53,7 +53,7 @@ pub const SIGNED_OUT: &str = "signed_out";
 /// Where the mount keeps its own index in the cache: the ids it knew at
 /// last sync, so a cold start serves yesterday's tree before the wire
 /// answers.
-const IDS: &str = "dacru/ids";
+pub(crate) const IDS: &str = "dacru/ids";
 
 /// Where the true delete lands on the node's door
 const CHUNKS_ENDPOINT: &str = "/chunk/chunks";

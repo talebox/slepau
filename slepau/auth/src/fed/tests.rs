@@ -193,6 +193,113 @@ fn a_blind_holder_invite_never_grants_member_caps() {
 	);
 }
 
+/// A founding box with a pool of its own and its node key on disk — what
+/// [`Ceremony::open`] hands over in the `talebox` bin, and what lets an
+/// approval seal the family key. Leaked, because that is the shape the
+/// process pool has (`common::init::pool`).
+fn founded_with_keys(
+	test: &str,
+) -> (PathBuf, Ceremony, broadcast::Receiver<Wire>, &'static Pool) {
+	let dir = tmp(test);
+	let pool: &'static Pool = Box::leak(Box::new(
+		Pool::open_at(dir.join("pool"), &dir.join("family.k"), &dir.join("node.k")).unwrap(),
+	));
+	let secret = dir.join("root.k");
+	let public = dir.join("root.pub");
+	let root = RootKey::load_or_mint(&secret, &public).unwrap();
+	let fed = Fed::open(&dir, root.public()).unwrap();
+	let me = pool.node_public();
+	fed
+		.sign(&root, &Doc::bootstrap(&Doc::node_name(&me), me, "north"))
+		.unwrap();
+	let wire = WireHandle::new();
+	let rx = wire.subscribe();
+	let ceremony = Ceremony::at(&dir, &public, &secret, me)
+		.with_wire(wire)
+		.with_keys(pool, &dir.join("node.k"));
+	(dir, ceremony, rx, pool)
+}
+
+/// A joiner with a pool of its own: the node key it posts, and the minted
+/// family key the household's has to replace.
+fn joiner_pool(dir: &PathBuf, name: &str) -> Pool {
+	let keys = dir.join(name);
+	Pool::open_at(
+		keys.join("pool"),
+		&keys.join("family.k"),
+		&keys.join("node.k"),
+	)
+	.unwrap()
+}
+
+/// Promise 5 at the click: approving a member puts the family key on the
+/// wire right behind the doc — sealed to that box's node key, signed by
+/// this one, under the epoch just signed — and the screen says so.
+#[test]
+fn approving_a_member_sends_the_family_key_sealed_to_it() {
+	let (dir, ceremony, mut rx, pool) = founded_with_keys("key_member");
+	let south = joiner_pool(&dir, "south");
+	let approved = ceremony
+		.approve(&join(south.node_public(), grant(Tier::Member, "south")))
+		.unwrap();
+	assert!(
+		approved.keys.iter().any(|k| k.key == "family.k"
+			&& k.how.contains("wire")
+			&& !k.how.contains("by hand")),
+		"the screen describes what actually happens: {:?}",
+		approved.keys
+	);
+
+	let doc = match rx.try_recv().unwrap() {
+		Wire::Doc(doc) => doc,
+		other => panic!("the doc leaves first, not a {}", other.kind()),
+	};
+	let key = match rx.try_recv().unwrap() {
+		Wire::Key(key) => key,
+		other => panic!("then the key, not a {}", other.kind()),
+	};
+	assert_eq!(key.from, ceremony.me().unwrap());
+	assert_eq!(
+		key.epoch,
+		doc.parse().unwrap().doc_epoch,
+		"sealed under the epoch just signed"
+	);
+	assert_eq!(key.to, south.node_public());
+	key
+		.verify(&pool.node_public(), &south.node_public())
+		.expect("signed by this box's node key");
+
+	assert_ne!(south.family_key_id(), pool.family_key_id());
+	assert_eq!(key.open(&south).unwrap(), pool::Installed::Replaced);
+	assert_eq!(
+		south.family_key_id(),
+		pool.family_key_id(),
+		"south seals under the household's key"
+	);
+	assert_eq!(
+		fs::read(dir.join("south/family.k")).unwrap(),
+		fs::read(dir.join("family.k")).unwrap(),
+		"byte for byte"
+	);
+}
+
+/// …and approving a blind holder puts nothing but the doc on it. Not a
+/// key it couldn't open — no key at all: the tier the signed doc records
+/// gates the send, so the message is never built.
+#[test]
+fn approving_a_blind_holder_sends_no_key_at_all() {
+	let (dir, ceremony, mut rx, _pool) = founded_with_keys("key_blind");
+	let east = joiner_pool(&dir, "east");
+	ceremony
+		.approve(&join(east.node_public(), grant(Tier::Blind, "east")))
+		.unwrap();
+	assert!(matches!(rx.try_recv(), Ok(Wire::Doc(_))));
+	assert!(
+		matches!(rx.try_recv(), Err(broadcast::error::TryRecvError::Empty)),
+		"a blind holder is sent no key"
+	);
+}
+
 #[test]
 fn a_join_is_refused_twice_over() {
 	let (_, ceremony) = founded("twice", key(1));

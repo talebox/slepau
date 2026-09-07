@@ -18,7 +18,9 @@ Definition of done is a walkthrough, not a feature list — see
 
 ## Where this stands
 
-**M0–M5 are built.** What follows in this document is the plan as
+**M0–M5 are built** (family-key delivery, the last open leg of
+workstream C item 4, landed 2026-09-07 — see there). What follows in
+this document is the plan as
 written, and it stayed accurate — nothing below was redesigned in the
 building, which is the outcome the deferred hooks were for. Three legs
 of the acceptance lane are named as pending rather than quietly
@@ -370,6 +372,45 @@ bodies and adds the loop.
    wouldn't hand them the family albums, invite their node as a blind
    holder. Escrow object #0 spreads with the pool automatically the
    day the second node joins — the ceremony doesn't change.
+
+   **Key delivery — built 2026-09-07 (FED-1, decision D1).** What
+   travels is `family.k` and nothing else: `root.pub` rode the invite,
+   `root.k` never travels. *Sealed how:* it rides the wire as
+   `Wire::Key` (`common::wire::SealedKey`) — the 32 bytes sealed to
+   the joiner's **node** key by an ephemeral X25519 exchange against
+   that Ed25519 key in Montgomery form, a `blake3` `derive_key`, and
+   XChaCha20-Poly1305 with the sender's name, the doc epoch and the
+   recipient's key under the tag (`pool::seal::FamilyKey::seal_for`);
+   the whole envelope is Ed25519-signed by the sender under its own
+   domain string (`talebox-family-key-v1`), so a receiver checks a
+   name it can look up in the doc before it touches the ciphertext.
+   *When:* the box that signs the approval hands it to the wire right
+   behind the doc — if, and only if, the tier the **signed** doc
+   records for that node is member or root, so a blind holder never
+   has a message built for it. A joiner is not on the wire at
+   approval (it has no doc to dial with), so **the retry is the
+   beacon**: every beacon carries `family_key`, a keyed-blake3
+   fingerprint of the key the box seals under, and the box holding
+   `root.k` answers any member- or root-tier peer whose fingerprint
+   differs with the sealed key on that same connection — once per
+   beacon it hears, until they agree. A member that was off for the
+   approval is caught the same way; nothing is queued. *Who is
+   believed:* a key is taken only from a sender the doc records at
+   root tier (the pen vouches for tiers, so it is the one box a member
+   takes the household's key from), signed by the key the doc records
+   for it, sealed to this box; and a box holding `root.k` never takes
+   one. *What the joiner does with it:* it booted on a key it minted
+   and sealed its first empty snapshots under it, so the pool
+   **retires** that key (`family.k.retired`, kept for unsealing only)
+   and seals under the household's from then on, on disk and in
+   memory; a second, different key is refused out loud with a
+   `fed_key` record and a sentence saying what to do. Pinned by
+   `it/join_ceremony.rs::an_enrolled_member_ends_up_holding_the_keys_its_tier_promises`
+   (the joiner's `family.k` equals the root's, byte for byte; a blind
+   holder's stays its own), `fed/tests.rs` (the beacon answer, the
+   blind holder, who is believed), `auth::fed::tests` (the approval
+   send) and the seal round-trip and refusal tests in `pool::seal` and
+   `common::wire`.
 5. **Durable-ack earns its meaning.** The durable sequence upgrades
    from "sealed locally" to "K replicas hold it": the `sealed`
    resource broadcast waits on `ensure_durable` reporting no
@@ -583,7 +624,13 @@ plus:
   The wire must dial through lasna's tunnel exactly like clients do —
   if that coupling turns out awkward, the fallback is both nodes
   dialing a relay, which smells like a broker. Resolve in M1 with the
-  real network, not on localhost.
+  real network, not on localhost. *Found 2026-09-07, still open:* the
+  join ceremony itself leaves **both** entries address-less
+  (`Doc::bootstrap` writes none, the joiner posts `addrs: []`), so
+  until an operator signs an address into the root's entry
+  (`talebox doc sign --file`, what `test fed` and `it/join_ceremony.rs`
+  do) `fed::should_dial` has nobody to dial: no wire, and nothing that
+  rides it — the family key included — arrives.
 - **Two epochs, one word.** The doc epoch (u64, fencing) and the head
   key-epoch (u8, re-keying reserve) must never be conflated — naming
   in code (`doc_epoch` vs `key_epoch`) is the cheap insurance; do it

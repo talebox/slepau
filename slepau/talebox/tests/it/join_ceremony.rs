@@ -481,44 +481,165 @@ fn the_tier_in_the_invite_is_the_tier_the_doc_grants() {
 	}
 }
 
+/// A founding box whose doc lists a road to it.
+///
+/// `Doc::bootstrap` writes no address and a joiner posts none, so a join on
+/// its own leaves both entries address-less and `fed::should_dial` has
+/// nobody to dial: no wire, no beacons, and nothing that rides the wire ever
+/// arrives. An operator gives the root an address exactly once, the way
+/// `test fed` and `it/doc.rs` do — sign it into the doc with the box off —
+/// and this does that, so what the test measures is the key and not the
+/// road. The rebooted box is the *same* box: same dir, same ports, same keys.
+fn north_with_a_door(test: &str) -> (Node, Node) {
+	let mut first = north(test);
+	first.shut_down();
+	let body = first.signed_doc().unwrap()["doc"]
+		.as_str()
+		.unwrap()
+		.to_owned();
+	assert!(
+		body.contains("addrs = []"),
+		"a founding box has no address in its own entry: {body}"
+	);
+	let edited = body.replacen("addrs = []", &format!("addrs = [\"{}\"]", first.door()), 1);
+	let file = first.file("with_a_door.toml");
+	std::fs::write(&file, edited).unwrap();
+	let out = node::cli(&first.file(""), &[
+		"doc",
+		"sign",
+		"--file",
+		file.to_str().unwrap(),
+	]);
+	assert!(
+		out.status.success(),
+		"signing an address into north's doc:\n{}{}",
+		String::from_utf8_lossy(&out.stdout),
+		String::from_utf8_lossy(&out.stderr)
+	);
+	let again = Spawn::again(&first).start();
+	again.waits_up();
+	assert_eq!(again.epoch(), Some(2), "the address is one epoch");
+	(first, again)
+}
+
+/// [`invite`] for a box that *does* list an address: the mint carries it, and
+/// the joiner dials exactly that.
+fn invite_at(box_: &Node, cookie: &str, tier: &str, household: &str) -> String {
+	let (status, res) = request(
+		box_.ports.auth,
+		"POST",
+		"/fed/invites",
+		Some(&j!({"grant": {"tier": tier, "household": household}}).to_string()),
+		Some(cookie),
+	);
+	assert_eq!(status, 200, "minting a node invite:\n{res}");
+	let mint = json(&res);
+	assert_eq!(
+		mint["addrs"][0],
+		box_.door(),
+		"the invite carries the address the doc lists: {mint}"
+	);
+	j!({
+		"addr": mint["addrs"][0],
+		"root": mint["root"],
+		"id": mint["id"],
+		"secret": mint["secret"],
+		"tier": mint["grant"]["tier"],
+	})
+	.to_string()
+}
+
+fn key_file(box_: &Node) -> Option<Vec<u8>> { std::fs::read(box_.file("family.k")).ok() }
+
 /// Promise 5's other half: *"custody is key possession, chosen at invite
-/// time"*. The doc says which tier a node is; the keys for that tier have to
-/// actually arrive, and `Approved::keys` is the list of what still has to
-/// travel. A member that never receives the family key is a member that can
-/// read nothing — the doc would say otherwise.
+/// time"*. The doc says which tier a node is; the key for that tier has to
+/// actually arrive — **the household's key, byte for byte**, not a file of
+/// the right name. `ensure_pool` mints a throwaway `family.k` on every joiner
+/// before the join, so `is_file()` was true of the wrong key and the
+/// member/blind distinction had no teeth (robustness 2026-09-06, FED-1 / P9).
+///
+/// The key rides the wire sealed to the joiner's node key, and it lands on
+/// the joiner's *beacon*: at approval the joiner has no doc, so it is not on
+/// the wire yet, and the pen re-sends to any member- or root-tier peer whose
+/// beacon shows a different key. A blind holder never gets one — no message
+/// is built for it — so its minted key stays what it was.
 #[test]
 fn an_enrolled_member_ends_up_holding_the_keys_its_tier_promises() {
-	let north = north("keys");
+	let (_first, north) = north_with_a_door("keys");
 	let cookie = admin_cookie(&north);
-	let link = invite(&north, &cookie, "member", "south");
+	let root_key = key_file(&north).expect("the founding box holds the family key");
+
+	// ── a member ────────────────────────────────────────────────────────
+	let link = invite_at(&north, &cookie, "member", "south");
 	let mut south = joiner("keys_joiner", &link, &[]);
 	south.wait_for_line("needs to approve", CEREMONY);
 
 	let approved = approve(&north, &cookie);
-	// The screen's promise, as data: what has to travel, and by what means.
+	// The screen's promise, as data: the family key is named, and it names
+	// the wire as the road — not a human with a USB stick (P10).
 	let owed = approved["keys"].as_array().cloned().unwrap_or_default();
+	let family = owed
+		.iter()
+		.find(|k| k["key"] == "family.k")
+		.unwrap_or_else(|| panic!("a member is owed the family key: {approved}"));
+	let how = family["how"].as_str().unwrap_or_default();
 	assert!(
-		!owed.is_empty(),
-		"a member is owed at least the family key: {approved}"
+		how.contains("wire") && !how.contains("by hand"),
+		"the screen has to describe what actually happens: {how}"
 	);
 	assert!(
-		until(CEREMONY, || south.epoch().is_some()),
+		until(CEREMONY, || south.epoch() == Some(3)),
 		"the joiner takes the doc"
 	);
+	assert!(
+		key_file(&south).is_some_and(|k| k != root_key),
+		"before the wire, a joiner holds the throwaway key first boot minted"
+	);
+	assert!(
+		until(CEREMONY, || key_file(&south).as_deref()
+			== Some(&root_key[..])),
+		"the doc enrolled this box as a member and the household's family key \
+		 never arrived: its family.k is not north's. Nothing it seals can be \
+		 read by the family and nothing of the family's can be read here:\n{}",
+		south.output()
+	);
+	assert!(
+		south.file("family.k.retired").is_file(),
+		"the key it minted is kept beside the household's, so nothing sealed \
+		 under it in the meantime went dark"
+	);
 
-	for key in &owed {
-		let what = key["key"].as_str().unwrap_or_default();
-		let file = match what {
-			"family.k" => south.file("family.k"),
-			"root.pub" => south.file("root.pub"),
-			other => south.file(other),
-		};
-		assert!(
-			file.is_file(),
-			"the doc enrolled this box as a member and '{what}' never arrived. \
-			 `Approved::keys` names it as owed, and nothing delivers it: \
-			 `Ceremony::with_wire` has no production caller, so `delivered` is \
-			 always false and the admin screen always says 'copy it by hand'"
-		);
-	}
+	// ── a blind holder ──────────────────────────────────────────────────
+	let link = invite_at(&north, &cookie, "blind", "east");
+	let mut east = joiner("keys_blind", &link, &[]);
+	east.wait_for_line("needs to approve", CEREMONY);
+	let approved = approve(&north, &cookie);
+	assert!(
+		approved["keys"]
+			.as_array()
+			.is_some_and(|keys| keys.iter().all(|k| k["key"] != "family.k")),
+		"a blind holder is promised no family key: {approved}"
+	);
+	assert!(
+		until(CEREMONY, || east.epoch() == Some(4)),
+		"the blind joiner takes the doc"
+	);
+	// Its wire is up for as long as the member's took, and the key still
+	// never comes: the message is gated on the tier the signed doc records,
+	// so for a blind holder it is never even built.
+	assert!(
+		!until(std::time::Duration::from_secs(15), || {
+			key_file(&east).as_deref() == Some(&root_key[..])
+		}),
+		"a blind holder received the household's family key \u{2014} it can read \
+		 everything it was invited to hold blind"
+	);
+	assert!(
+		key_file(&east).is_some_and(|k| k != root_key),
+		"a blind holder keeps the throwaway key it minted"
+	);
+	assert!(
+		!east.file("family.k.retired").is_file(),
+		"and never retired it"
+	);
 }

@@ -486,6 +486,14 @@ pub async fn session(node: Arc<Node>, peer: Peer, mut link: Link) {
 			},
 			message = wire_rx.recv() => match message {
 				Ok(message) => {
+					// A sealed key is for exactly one box. Every other session
+					// lets it pass: nobody else could open it, and nobody else
+					// should hold it.
+					if let Wire::Key(key) = &message {
+						if key.to != peer.node_pk {
+							continue;
+						}
+					}
 					if !send(&link, message, &mut msgs_out).await {
 						alive = false;
 					}

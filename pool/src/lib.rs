@@ -82,7 +82,7 @@ use std::{
 	io::{self, Read},
 	path::{Path, PathBuf},
 	sync::{
-		Arc, OnceLock,
+		Arc, OnceLock, RwLock, RwLockReadGuard,
 		atomic::{AtomicBool, Ordering},
 	},
 	thread,
@@ -502,7 +502,17 @@ pub struct Pool {
 	root: PathBuf,
 	store: Store,
 	heads: Heads,
-	family: FamilyKey,
+	/// The key everything is sealed under. Behind a lock because it changes
+	/// exactly once in a pool's life: a joiner boots on a key it minted and
+	/// takes the household's off the wire ([`Pool::take_family_key`]). A
+	/// read per seal, never contended.
+	family: RwLock<FamilyKey>,
+	/// Where `family` lives on disk — [`Pool::take_family_key`] writes there.
+	family_path: PathBuf,
+	/// The key this pool sealed under before it took the household's, kept
+	/// for unsealing only ([`retired_key_path`]). Nothing is sealed under it
+	/// again.
+	retired: RwLock<Vec<FamilyKey>>,
 	node: NodeKey,
 	/// How a copy reaches a node that isn't this one. Unset is [`NoWire`]:
 	/// a pool that was never handed a wire behaves exactly as it did before
@@ -533,6 +543,26 @@ pub struct Pool {
 /// existence means "somebody must [`Pool::enroll`] before gc may delete".
 pub const FED_DOC_FILE: &str = "doc.json";
 
+/// What [`Pool::take_family_key`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Installed {
+	/// The key that arrived is the one already in force.
+	Held,
+	/// The household's key is in force; the one this box minted is retired.
+	Replaced,
+}
+
+/// `<family.k>.retired` — where [`Pool::take_family_key`] keeps the key it
+/// stopped sealing under. Its presence is what makes a second swap a
+/// refusal.
+pub fn retired_key_path(family: &Path) -> PathBuf {
+	let name = family
+		.file_name()
+		.and_then(|n| n.to_str())
+		.unwrap_or("family.k");
+	family.with_file_name(format!("{name}.retired"))
+}
+
 impl Pool {
 	/// Opens (creating if needed) the pool at `POOL_FOLDER`, with the family
 	/// and node keys at `K_FAMILY` / `K_NODE`.
@@ -560,6 +590,10 @@ impl Pool {
 		let root = root.into();
 		store::mkdir(&root)?;
 		let store = Store::new(&root)?;
+		let family_path = family.to_path_buf();
+		let retired = FamilyKey::load(&retired_key_path(family))?
+			.into_iter()
+			.collect();
 		let family = match FamilyKey::load(family)? {
 			Some(key) => key,
 			None => {
@@ -587,7 +621,9 @@ impl Pool {
 			root,
 			store,
 			heads,
-			family,
+			family: RwLock::new(family),
+			family_path,
+			retired: RwLock::new(retired),
 			node,
 			placer: OnceLock::new(),
 			placement_applied: AtomicBool::new(false),
@@ -688,12 +724,12 @@ impl Pool {
 
 	/// Seals one plaintext into the pool and returns its address.
 	pub fn put_sealed(&self, plain: &[u8]) -> PoolResult<Address> {
-		self.store.put(&self.family.seal(plain)?)
+		self.store.put(&self.family().seal(plain)?)
 	}
 
 	/// Fetches, verifies and unseals one blob.
 	pub fn get_sealed(&self, address: &Address) -> PoolResult<Vec<u8>> {
-		self.family.unseal(&self.store.get(address)?)
+		self.unseal_any(&self.store.get(address)?)
 	}
 
 	/// The dataset's sealer: the family key, except `release_*`, which is
@@ -703,7 +739,7 @@ impl Pool {
 		if crate::release::is_channel_dataset(dataset) {
 			crate::release::release_sealer(dataset).seal(plain)
 		} else {
-			self.family.seal(plain)
+			self.family().seal(plain)
 		}
 	}
 
@@ -711,8 +747,92 @@ impl Pool {
 		if crate::release::is_channel_dataset(dataset) {
 			crate::release::release_sealer(dataset).unseal(sealed)
 		} else {
-			self.family.unseal(sealed)
+			self.unseal_any(sealed)
 		}
+	}
+
+	/// The key in force, for a seal. Poison-tolerant: a `FamilyKey` is 32
+	/// bytes swapped whole, so a panic elsewhere cannot leave it half
+	/// written, and a pool that stopped sealing over somebody else's panic
+	/// would be an outage with no cause.
+	fn family(&self) -> RwLockReadGuard<'_, FamilyKey> {
+		self.family.read().unwrap_or_else(|e| e.into_inner())
+	}
+
+	/// Unseals under the key in force, then under the key this pool retired
+	/// — a blob sealed in the minute before the household's key arrived
+	/// stays readable, so a head from that minute is still one to recover
+	/// from.
+	fn unseal_any(&self, sealed: &[u8]) -> PoolResult<Vec<u8>> {
+		match self.family().unseal(sealed) {
+			Err(PoolError::Seal(_)) => {
+				let retired = self.retired.read().unwrap_or_else(|e| e.into_inner());
+				for key in retired.iter() {
+					if let Ok(plain) = key.unseal(sealed) {
+						return Ok(plain);
+					}
+				}
+				Err(PoolError::Seal("Decrypt failed (wrong key or tampering)"))
+			},
+			other => other,
+		}
+	}
+
+	/// Which family key this pool seals under, as a fingerprint — what a
+	/// beacon carries ([`FamilyKey::id`]).
+	pub fn family_key_id(&self) -> [u8; 32] { self.family().id() }
+
+	/// The family key sealed to `to`'s node key — what the pen hands a
+	/// member over the wire. See [`FamilyKey::seal_for`]; `aad` is the
+	/// wire's binding of sender, epoch and recipient.
+	pub fn family_key_for(&self, to: &[u8; 32], aad: &[u8]) -> PoolResult<Vec<u8>> {
+		self.family().seal_for(to, aad)
+	}
+
+	/// Takes the household's family key off the wire and seals under it
+	/// from now on.
+	///
+	/// A joiner boots on a key it minted — [`Pool::open_at`] has to; there
+	/// is nothing else to seal its first empty snapshots under — and the pen
+	/// hands it the household's once the doc enrolls it. The minted key is
+	/// **retired, not deleted** (`family.k.retired`, `0600`, beside the new
+	/// one): the pool goes on unsealing under it, so a head signed in the
+	/// minute before the key landed is still a head somebody can recover
+	/// from. Both writes are `.part`-then-rename, the retired one first, so
+	/// a crash between them leaves both keys on disk.
+	///
+	/// Once is the rule. A pool that already retired a key has *been* in a
+	/// household and sealed real data under that household's key; a second,
+	/// different key is a re-key nothing here asked for, and it is refused
+	/// out loud rather than quietly rotating a family's estate under a key
+	/// that arrived on a socket. The refusal says what to do.
+	pub fn take_family_key(&self, sealed: &[u8], aad: &[u8]) -> PoolResult<Installed> {
+		let key = FamilyKey::unseal_for(&self.node, sealed, aad)?;
+		let mut family = self.family.write().unwrap_or_else(|e| e.into_inner());
+		if *family == key {
+			return Ok(Installed::Held);
+		}
+		let retired_path = retired_key_path(&self.family_path);
+		if retired_path.exists() {
+			return Err(PoolError::Refused(format!(
+				"This box already took a household's family key once (the key it minted \
+				 is at {retired_path:?}) and has been sealing under it since. A different \
+				 one just arrived over the wire, and swapping now would put this box's data \
+				 under a key its family doesn't hold \u{2014} not swapping. If this box \
+				 should be in a different household, start it fresh and join again; if the \
+				 household's key really changed, put it at {:?} by hand.",
+				self.family_path
+			)));
+		}
+		seal::write_key(&retired_path, family.bytes())?;
+		seal::write_key(&self.family_path, key.bytes())?;
+		let minted = std::mem::replace(&mut *family, key);
+		self
+			.retired
+			.write()
+			.unwrap_or_else(|e| e.into_inner())
+			.push(minted);
+		Ok(Installed::Replaced)
 	}
 
 	/// [`Pool::get_sealed`], under the key the dataset actually uses.

@@ -37,12 +37,14 @@ use std::{
 
 use client::journal::Journal;
 use common::{
-	federation::{CAP_MEMBER, CAP_ROOT, DatasetEntry, Doc, Fed, NodeEntry, SignedDoc},
+	federation::{
+		CAP_BLIND, CAP_MEMBER, CAP_ROOT, DatasetEntry, Doc, Fed, NodeEntry, SignedDoc,
+	},
 	fenced::Fence,
 	node::Plane,
 	socket::{PEN_MOVED, ResourceMessage, ResourceSender, SocketMessage},
 	stage::{self, Reach},
-	wire::{Beacon, Ping, WIRE_QUEUE, Wire, WireHandle, WireKey},
+	wire::{Beacon, Ping, SealedKey, WIRE_QUEUE, Wire, WireHandle, WireKey},
 };
 use pool::{
 	Pool, PoolError,
@@ -161,6 +163,35 @@ impl Box_ {
 			applied,
 		})
 	}
+
+	/// Gives the open node custody of a pool over this box's folder — a
+	/// second `Pool` handle beside the one [`Box_::new`] opened and dropped,
+	/// leaked because that is the shape `serve.rs` hands over
+	/// (`common::init::pool`). With `pen`, `root.k` is written too, so this
+	/// box is the one that hands the family key out.
+	fn custody(&self, pen: bool) -> &'static Pool {
+		let pool: &'static Pool = Box::leak(Box::new(
+			Pool::open_at(
+				self.pool_root(),
+				&self.dir.join("family.k"),
+				&self.node_key(),
+			)
+			.unwrap(),
+		));
+		if pen {
+			write_key32(&self.dir.join("root.k"), &ROOT).unwrap();
+		}
+		self
+			.node
+			.as_ref()
+			.expect("open the node first")
+			.set_custody(Custody::new(pool, self.dir.join("root.k")));
+		pool
+	}
+
+	fn family_key(&self) -> Vec<u8> { fs::read(self.dir.join("family.k")).unwrap() }
+
+	fn wire_key(&self) -> WireKey { WireKey::load(&self.node_key()).unwrap() }
 }
 
 fn entry(node_pk: [u8; 32], household: &str, addrs: &[String], root: bool) -> NodeEntry {
@@ -737,6 +768,148 @@ async fn a_reconnect_asks_for_exactly_what_moved() {
 			.all(|m| !matches!(m, Wire::Head(_))),
 		"a quiet minute costs nothing, which is why this is not a replay"
 	);
+}
+
+// ── the family key, over the wire ──────────────────────────────────
+
+/// A doc naming `a` as root and the others at `caps`, signed by the fixture
+/// root.
+fn doc_with(a: &Box_, others: &[(&Box_, &[&str])]) -> SignedDoc {
+	let mut doc = Doc {
+		doc_epoch: 1,
+		..Doc::bootstrap(&a.name, a.node_pk, "north")
+	};
+	for (box_, caps) in others {
+		doc.nodes.insert(box_.name.clone(), NodeEntry {
+			caps: caps.iter().map(|c| c.to_string()).collect(),
+			..entry(box_.node_pk, "south", &[], false)
+		});
+	}
+	SignedDoc::sign(&RootKey::from_bytes(ROOT), &doc).unwrap()
+}
+
+fn key_in(answer: &[Wire]) -> Option<SealedKey> {
+	answer.iter().find_map(|m| match m {
+		Wire::Key(key) => Some(key.clone()),
+		_ => None,
+	})
+}
+
+/// **The pen answers a member's beacon with the household's key.** Not at
+/// the approval — the joiner isn't on the wire then — but at the *beacon*:
+/// a member whose beacon shows a key that isn't the household's is handed
+/// it, sealed to its node key, on the connection the beacon came in on. It
+/// takes it, answers with a beacon carrying the new id, and the pen has
+/// nothing more to say. This is the whole retry (D1, FED-1).
+#[test]
+fn the_pen_answers_a_members_beacon_with_the_family_key() {
+	let (mut a, mut b) = (Box_::new("key_a"), Box_::new("key_b"));
+	let signed = doc_with(&a, &[(&b, &[CAP_MEMBER])]);
+	let (na, nb) = (a.open(&signed), b.open(&signed));
+	let (pa, pb) = (a.custody(true), b.custody(false));
+	assert_ne!(
+		pa.family_key_id(),
+		pb.family_key_id(),
+		"two boots, two minted keys"
+	);
+
+	let beacon = nb.beacon();
+	assert_eq!(
+		beacon.family_key,
+		hex::encode(pb.family_key_id()),
+		"a beacon says which key the box seals under"
+	);
+	let answer = inbound(&na, &b.name, &Wire::Beacon(beacon).encode().unwrap());
+	let key = key_in(&answer).expect("the pen offers the household's key");
+	assert_eq!(key.to, b.node_pk, "sealed to the box that beaconed");
+	assert_eq!(key.from, a.name);
+
+	let receipt = inbound(&nb, &a.name, &Wire::Key(key.clone()).encode().unwrap());
+	assert!(
+		matches!(receipt.as_slice(), [Wire::Beacon(v)] if v.family_key == hex::encode(pa.family_key_id())),
+		"taken, and the receipt carries the new id: {receipt:?}"
+	);
+	assert_eq!(pb.family_key_id(), pa.family_key_id());
+	assert_eq!(b.family_key(), a.family_key(), "byte for byte");
+	assert!(
+		b.dir.join("family.k.retired").is_file(),
+		"the minted key is retired beside it, not deleted"
+	);
+
+	// The next beacon agrees, and the pen is quiet.
+	let quiet = inbound(&na, &b.name, &Wire::Beacon(nb.beacon()).encode().unwrap());
+	assert!(key_in(&quiet).is_none(), "agreed keys cost nothing");
+	// The same key offered again is held, not refused.
+	let again = inbound(&nb, &a.name, &Wire::Key(key).encode().unwrap());
+	assert!(matches!(again.as_slice(), [Wire::Beacon(_)]));
+	assert_eq!(b.family_key(), a.family_key());
+}
+
+/// A blind holder's beacon gets no key — the message is never built — and
+/// a box without the pen offers none, whatever the beacons say.
+#[test]
+fn a_blind_holder_is_offered_nothing_and_only_the_pen_offers() {
+	let (mut a, mut b) = (Box_::new("blind_a"), Box_::new("blind_b"));
+	let signed = doc_with(&a, &[(&b, &[CAP_BLIND])]);
+	let (na, nb) = (a.open(&signed), b.open(&signed));
+	let (pa, pb) = (a.custody(true), b.custody(false));
+
+	let answer = inbound(&na, &b.name, &Wire::Beacon(nb.beacon()).encode().unwrap());
+	assert!(
+		key_in(&answer).is_none(),
+		"a blind holder is offered no key"
+	);
+	assert_ne!(pb.family_key_id(), pa.family_key_id());
+	assert_ne!(b.family_key(), a.family_key());
+
+	// The other way: a's beacon shows a key b doesn't hold, and b — no
+	// pen — has nothing to hand out.
+	let answer = inbound(&nb, &a.name, &Wire::Beacon(na.beacon()).encode().unwrap());
+	assert!(key_in(&answer).is_none(), "only the pen hands keys out");
+}
+
+/// Who a key is taken from: the box the doc records at root tier, signing
+/// with the key the doc records, sealing to *this* box. And a box holding
+/// `root.k` never takes one — it is the household's key.
+#[test]
+fn a_key_is_taken_only_from_the_pen_and_never_by_it() {
+	let (mut a, mut b, mut c) =
+		(Box_::new("who_a"), Box_::new("who_b"), Box_::new("who_c"));
+	let signed = doc_with(&a, &[(&b, &[CAP_MEMBER]), (&c, &[CAP_MEMBER])]);
+	let (_na, nb, nc) = (a.open(&signed), b.open(&signed), c.open(&signed));
+	// `b` holds a root.k of its own — a second kit, say — but the doc
+	// makes it a member.
+	let (pa, pb, pc) = (a.custody(true), b.custody(true), c.custody(false));
+
+	// A member's own key, offered to c under its own name: the doc doesn't
+	// make b root, so c takes nothing from it.
+	let from_b = SealedKey::seal(&b.wire_key(), &b.name, 1, c.node_pk, pb).unwrap();
+	assert!(inbound(&nc, &b.name, &Wire::Key(from_b).encode().unwrap()).is_empty());
+	assert_ne!(pc.family_key_id(), pb.family_key_id());
+
+	// The pen's key, but sealed to b, arriving at c: not c's to open.
+	let for_b = SealedKey::seal(&a.wire_key(), &a.name, 1, b.node_pk, pa).unwrap();
+	assert!(inbound(&nc, &a.name, &Wire::Key(for_b.clone()).encode().unwrap()).is_empty());
+	assert_ne!(pc.family_key_id(), pa.family_key_id());
+
+	// A key claiming to be from a, signed by b: the doc's key for `a` is
+	// what verifies, not the name in the message.
+	let lied = SealedKey::seal(&b.wire_key(), &a.name, 1, c.node_pk, pb).unwrap();
+	assert!(inbound(&nc, &a.name, &Wire::Key(lied).encode().unwrap()).is_empty());
+	assert_ne!(pc.family_key_id(), pa.family_key_id());
+
+	// The real thing lands.
+	let real = SealedKey::seal(&a.wire_key(), &a.name, 1, c.node_pk, pa).unwrap();
+	let receipt = inbound(&nc, &a.name, &Wire::Key(real).encode().unwrap());
+	assert!(matches!(receipt.as_slice(), [Wire::Beacon(_)]));
+	assert_eq!(pc.family_key_id(), pa.family_key_id());
+	assert_eq!(c.family_key(), a.family_key());
+
+	// And b, holding a pen, never takes one — even the real thing, sealed
+	// to it, from the doc's root.
+	assert!(inbound(&nb, &a.name, &Wire::Key(for_b).encode().unwrap()).is_empty());
+	assert_ne!(pb.family_key_id(), pa.family_key_id());
+	assert_ne!(b.family_key(), a.family_key());
 }
 
 /// **A dropped wire reconnects with backoff and re-syncs by comparison.**

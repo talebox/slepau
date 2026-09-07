@@ -34,11 +34,17 @@ export const REGISTRY = [
 		prefix: island_prefix("auth"),
 		requires: "admin",
 	},
+	// `search` names an island's search source for the chrome's overlay —
+	// the group its hits stand under. A label and nothing else: the source
+	// itself (`(query) => hits`) is loaded through the island's `island.js`
+	// seam by `@stores/islands`, for the same reason the roots are — an
+	// `import()` here would land in the guest door's bundle.
 	{
 		name: "chunk",
 		hue_offset: -15,
 		teeth: 24,
 		prefix: island_prefix("chunk"),
+		search: "Notes",
 	},
 	// The library keeps its lights down in both themes (`dark` → `.darkroom`,
 	// water.css): the pictures are the only bright thing in that room.
@@ -48,6 +54,7 @@ export const REGISTRY = [
 		teeth: 26,
 		prefix: island_prefix("media"),
 		dark: true,
+		search: "Media",
 	},
 	// tavla gates itself (`@comps/Gate.svelte`, members). An island and not a
 	// standalone door because — unlike samn/zarci — it *is* routed on the

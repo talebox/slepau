@@ -3,3 +3,5 @@
 // and @parcel/bundler-default asserts an async dependency resolves to one.
 // A pure-js re-export is one asset; the css rides sync underneath it.
 export { default } from "./Index.svelte";
+// …and the chrome's search source, the same lazy way (`@stores/islands`).
+export { search } from "./store.js";

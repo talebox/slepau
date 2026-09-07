@@ -7,7 +7,9 @@
 > `@stores/chrome`, `@utils/chrome`, `@utils/entrance`), and since
 > 2026-09-07 the gear is the status in the plain browser too — connection
 > state and a signed-out session reach the frame's hue, and nothing else
-> in the shell says status ("The gear is the status" below). Still open
+> in the shell says status ("The gear is the status" below) — and the
+> search is the chrome's ("Search" below: Ctrl-F, or the launcher's
+> field, `Search.svelte`). Still open
 > are the recency store, the viewBox tween, `beacon.free_bytes` (the wire
 > field exists, nothing fills it), and the download-my-data relocation
 > (still a home strip).
@@ -21,8 +23,8 @@ This is the second major revision. The first costed the chrome bar and
 proposed replacements; a design session then converged on something
 stronger, and this rewrite records it. Decisions made in that session
 are marked **decided**; things the playground must settle are marked
-**knob**; genuinely open questions are marked **open**. Search is
-explicitly deferred — not designed, not refused.
+**knob**; genuinely open questions are marked **open**. Search, which
+the first revision deferred, is built — "Search" below.
 
 ## The vocabulary
 
@@ -419,7 +421,7 @@ natively:
 | Safety hue | The serration carries it: **ok** is themed to the app's hue, **warn/bad** override with the household's alarm tones; the home ring can still take a safety tone (`Gears.svelte`'s `safety` prop, wired in `/play`) |
 | Sync tick / jam | Per-gear, on the machine (below) |
 | Identity | The family line strip — you are one of the members on it; tapping yourself goes to account. Identity through belonging, not a badge in a corner |
-| Search | Deferred |
+| Search | The chrome's overlay — Ctrl-F anywhere, or the field the launcher shows ("Search" below) |
 
 **As built:** identity landed as the *first* strip, and as the whole
 `Identity.svelte` card (`variant="panel"`) rather than a name on the
@@ -509,8 +511,42 @@ little ("talebox is one of the things you can tap"); paid knowingly.
 - **Back button:** opening pushes a history state; back closes the
   overlay. Miserable retrofitted, so it ships with the overlay.
 - The overlay inherits the bar's on-demand jobs: identity (the card),
-  badges if they ever un-refuse (`plan.md:231-236`), search when it is
-  designed.
+  badges if they ever un-refuse (`plan.md:231-236`), and search — the
+  field at the top-right opens it (below).
+
+## Search — built (2026-09-07)
+
+Deferred by the first revision because it had no place: a field in the
+bar was rent on every screen for a thing you reach for a few times a
+day, and the corner was spoken for. It has one now, and the discipline
+above decides all of it:
+
+- **A takeover, not furniture.** `web/common/comps/Search.svelte` is the
+  same surface chunk's private Ctrl-F was — full-screen, the field
+  autofocused — so it goes *over* the machine and berths it (the house
+  default, the bottom border) for exactly as long as it is up. Closed,
+  it costs nothing: no pill, no glyph, no ambient pixels.
+- **Two ways in, no third.** Ctrl-F / ⌘F anywhere in the shell
+  (`Shell.svelte` binds it; the browser's find-in-page would comb the
+  island's DOM, the wrong haystack for "where did I put it"), and the
+  field the launcher shows top-right — the launcher is where the bar's
+  on-demand jobs went, so a phone reaches search in two taps and the
+  corner stays the gear's. Opening the search closes the launcher: two
+  takeovers over one island is one too many.
+- **Scoped, then widened.** `Here` is the island you stand on, when it
+  has a source; `Everything` is every island this box carries. It opens
+  on `Here` where it can and on `Everything` where it can't (home, the
+  panel). The rules are `@utils/search`, under test.
+- **Rows are links.** Every hit is `<a href="/x/{id}">` — the universal
+  link — and Enter *clicks* the active row, so the keyboard, a
+  middle-click and the shell's delegator all see one link.
+- **The voice**: `Search…`, `Here` / `Everything`, `No hits.`, `…and N
+  more`. Nothing else says anything.
+
+Not yet: Back does not close it (Escape, ×, or a row do — the launcher's
+history contract is the model when it's worth the retrofit), and the
+node resolves a local `/x/` to chunk's `/page/` only, so a media row's
+link needs the resolver to learn kinds before it lands.
 
 ## The entrance — rolling in, from the mesh math
 
@@ -952,6 +988,7 @@ Nothing further than the gear's own tip radius counts as a disengage.
 | ~~Playground page (two scenes)~~ | ✓ | — | **built** — `/play`; retire it after the train's jam is answered |
 | ~~Islands actually reporting (`fired`/`landed`/`failed`)~~ | ✓ | — | **built** — two transport seams, not four islands |
 | ~~Overlay (blur+tint, ring anchor, back-state)~~ | ✓ | — | **built** — the pose swap is still a crossfade, not the roll-out; verify blur under `--bundled` |
+| ~~Search overlay (scoped, widen, universal links)~~ | ✓ | — | **built** — `Search.svelte` + `@utils/search`; media rows wait on the node's `/x/` resolver, Back-to-close is a knob |
 | Entrance roll-in + drive-order solver output | ✓ | — | δ knob |
 | Recency store (entrance order) | ✓ | — | order vs. stable position (open) |
 | ~~Narrow overlay shape~~ | ✓ | — | **built** — `solve_curve`: one rack, a drawn curve, `fill` the knob |
@@ -993,6 +1030,8 @@ Where it lives:
 | `web/common/stores/chrome.js` | `work$` and the four events |
 | `web/common/comps/Chrome.svelte` | the parked pose, one rAF clock, the notch variables |
 | `web/common/comps/Takeover.svelte` | "this surface owns the screen" — mounted inside the block that draws one |
+| `web/common/comps/Search.svelte` | the search: a takeover over the island, the launcher's field, Ctrl-F's answer |
+| `web/common/utils/search.js` | scope, grouping, the cursor, which ask counts — the overlay's rules, under `search.test.js` |
 | `web/common/optics/styles/index.css` | `.serration-pad` / `.notch-clear` / `.notch-drop`, the notch discipline's whole vocabulary |
 | `web/common/comps/Gears.svelte` | `jams` / `stop` / `safety` / `etch` / `graffiti` / `layout` / `curve` / `frame_href` |
 | `web/apps/talebox/Shell.svelte` | the machine: which pose, and the island it belongs to |

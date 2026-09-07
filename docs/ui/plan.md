@@ -1,9 +1,9 @@
 # The UI plan — one machine, many islands
 
-> **Status: built** — steps 1–6 and 9 of the sequencing at the bottom: the
-> shell, the lazy islands, the hue, the gears, the home strips, every app
-> an island. **Not built:** step 7 (the chrome's search overlay — chunk's
-> Ctrl-F `Search.svelte` is still chunk's own) and step 8 (no
+> **Status: built** (2026-09-07) — steps 1–7 and 9 of the sequencing at the
+> bottom: the shell, the lazy islands, the hue, the gears, the home strips,
+> every app an island, and the chrome's search overlay (chunk's Ctrl-F is
+> the chrome's now). **Not built:** step 8 (no
 > `Resolve.svelte`; foreign ids render as plain links). The per-app
 > interiors are `docs/ui/interiors.md`, the chrome is `docs/ui/chrome.md`.
 
@@ -203,6 +203,33 @@ results grouped by app, every hit a `/x/{id}` universal link so results
 keep working when a resource's owner is another node. lanli's semantic
 layer slots in behind the same input later; the input never changes.
 
+**Built (2026-09-07).** `web/common/comps/Search.svelte`, mounted once
+by the shell: Ctrl-F anywhere in it, or the field the launcher shows —
+closed, it costs no pixels (a tool you open, never ambient chrome). It
+opens scoped to the island you stand on (`Here`) when that island has a
+source, to `Everything` otherwise, and one tap flips it. Sources are
+declared in the manifest — `search: "Notes"` on chunk, `search:
+"Media"` on media (`@stores/registry`, a label and nothing else) — and
+loaded lazily by `@stores/islands`'s `search_sources()` through the
+same `island.js` seam the root comes through (`export { search }`
+beside `default`), so the guest door's bundle is untouched and asking
+an island you haven't visited costs its bundle once. chunk's source
+(`apps/chunk/search.js`) is the old `actions.chunks.search` — a quiet
+POST, the server's regex over every note you can read — named by the
+extracted title, else the first line; media's (`store.js`'s `search`)
+asks its paged socket view once by id, under a resource tail the grid
+never subscribes to, and lets the socket go after. Results group by
+app, the island's own first, ↑/↓/Enter walk them, and every row is an
+`<a href="/x/{id}">` — Enter clicks it, so a middle-click and the
+shell's delegator see the same link. The rules — scope, grouping, the
+cursor, which ask counts — are `@utils/search` under `search.test.js`,
+which also holds the manifest and the seams together. It is a takeover
+(the machine berths; docs/ui/chrome.md). Two things it does not do yet:
+the node's `/x/` resolves locally to chunk's `/page/` only
+(`[front].x_local`), so a media row's universal link 404s on the box
+that owns it until the resolver learns kinds — and Back does not close
+it (Escape, the ×, or a row do).
+
 ## Resolve — content intertwines, not just navigation
 
 `Resolve.svelte` in `web/common`: give it any `/x/{id}` and it asks the
@@ -380,8 +407,9 @@ then.
    conflicts badge, family line, export link — mostly rearranging
    already-built work.
 7. **Search overlay** generalized from chunk's, scoped-then-widen.
-   **Not built** — search stays chunk's own, and `docs/ui/chrome.md`
-   defers it deliberately.
+   **Built** — see "Search" above; chunk's private `Search.svelte` is
+   gone, its source module stays, and `docs/ui/chrome.md` records where
+   the one control went.
 8. **`Resolve.svelte`, local-first.** Registry-rendered inline views;
    the 307 phase waits for the doc layer. **Not built.**
 9. **vreji, samn, zarci adopt**; dedup chores land as their files are

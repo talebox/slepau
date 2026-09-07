@@ -304,3 +304,34 @@ export const actions = {
 			),
 	},
 }
+
+/**
+ * Filename search for the chrome's overlay (`@utils/search`, loaded through
+ * `island.js`): `[{id, title}]`, newest first, one screenful.
+ *
+ * Media has no HTTP door for names — the search lives in the socket's paged
+ * view, the one the grid watches with the facets on screen. So this asks the
+ * same view once, by id, and *not* under the grid's resource: a reply lands
+ * on whichever subscription shares its resource string (`@stores/socket`),
+ * and `views/all/paged` is the grid's — the overlay's twenty hits would
+ * replace the room behind it. The server ignores segments past `paged`
+ * (`slepau/media/src/socket.rs`, `dispatch`), so the tail is a name the
+ * grid never subscribes to.
+ *
+ * A one-off ask dials the socket if nothing on the page holds it — from
+ * chunk, say. Nothing watches it afterwards, so it is let go the way a view's
+ * last watcher lets it go: after the grace, not for the page's life.
+ */
+export const search = (text) =>
+	db
+		.send_promise({
+			resource: "views/all/paged/search",
+			value: JSON.stringify({ search: text, limit: 20 }),
+		})
+		.then(([answer]) =>
+			(Array.isArray(answer?.data) ? answer.data : []).map((m) => ({
+				id: m.id,
+				title: m.name,
+			}))
+		)
+		.finally(() => db.maybe_let_go())

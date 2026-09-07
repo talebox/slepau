@@ -40,8 +40,9 @@
 	import Machine from "@comps/Machine.svelte";
 	import Gears from "@comps/Gears.svelte";
 	import Atoms from "@comps/Atoms.svelte";
+	import Search from "@comps/Search.svelte";
 	import { DIALECTS } from "@utils/atoms";
-	import { island$ } from "@stores/islands";
+	import { island$, search_sources } from "@stores/islands";
 	import { berth$ } from "@stores/chrome";
 	import { cover$, leaving$, leaving_dark$, arriving$, raised, UP, DOWN } from "@stores/cover";
 	import { CALM } from "@utils/calm";
@@ -229,7 +230,26 @@
 	}
 	function on_key(e) {
 		if (e.key === "Escape" && open) close_overlay();
+		// Ctrl-F / ⌘F is the search, everywhere in the shell: the browser's
+		// find-in-page would comb the island's DOM, which is the wrong haystack
+		// for "where did I put it". Chunk's old private binding, now the
+		// chrome's — bound here, since the overlay only says whether it is open.
+		if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key?.toLowerCase() === "f") {
+			e.preventDefault();
+			e.stopPropagation();
+			searching = true;
+		}
 	}
+
+	// ── the search ──
+	/**
+	 * The chrome's search (`@comps/Search.svelte`, docs/ui/plan.md "Search"):
+	 * Ctrl-F anywhere, or the field the launcher shows. It takes the screen,
+	 * so the launcher stands down when it opens — two takeovers over one
+	 * island is one too many, and Escape has one thing to close.
+	 */
+	let searching = false;
+	$: if (searching) close_overlay();
 
 	// A dive, or a frame-tap home, navigates without closing by history: the
 	// launcher entry stays on the stack on purpose, so Back from wherever you
@@ -328,6 +348,17 @@
 	on:close={close_overlay}
 	on:covered={() => (open = false)}
 	on:depart={(e) => (handoff = e.detail)}
+/>
+
+<!-- The search, over the island and under the cover. Sources are read when
+     it opens, so it sees whichever islands this box turned out to carry;
+     `here` is the island on screen, whose hits come first and whose name
+     "Here" means. -->
+<Search
+	bind:open={searching}
+	sources={search_sources}
+	here={entry.name}
+	launcher={open && !home}
 />
 
 <!-- …and over all of it, the shell's cover (`@stores/cover`), which every

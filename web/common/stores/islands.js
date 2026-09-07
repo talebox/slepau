@@ -12,7 +12,7 @@
 // Each import points at the app's `island.js` seam, never its Index.svelte
 // directly — see the seam's own comment for the (bundler) reason.
 import { writable } from "svelte/store";
-import { match_route } from "./registry";
+import { REGISTRY, match_route } from "./registry";
 import { mount_with } from "./stranded";
 import Home from "../../apps/talebox/Home.svelte";
 
@@ -71,6 +71,30 @@ const ISLANDS = {
 	tavla: () => import("../../apps/tavla/island.js"),
 	vreji: () => import("../../apps/vreji/island.js"),
 };
+
+/**
+ * The chrome's search sources (`@utils/search`): one per island that
+ * declares a `search` label in the manifest, each answering through the
+ * same lazy seam its root comes through — `island.js` exports `search`
+ * beside `default`, so asking an island you haven't visited costs its
+ * bundle once, and asking the one you're standing on costs nothing. A
+ * declared source whose seam exports none answers nothing, and
+ * `search.test.js` holds the two files together.
+ *
+ * A function, like `carried`: `HOSTS` is filled in by `hosts.js` at load, and
+ * an island this box doesn't carry has no door to ask.
+ */
+export const search_sources = () =>
+	REGISTRY.filter((e) => e.search && ISLANDS[e.name] && globalThis.HOSTS?.[e.name]).map(
+		(e) => ({
+			name: e.name,
+			label: e.search,
+			search: (query) =>
+				ISLANDS[e.name]().then((mod) =>
+					typeof mod.search === "function" ? mod.search(query) : [],
+				),
+		}),
+	);
 
 /**
  * Mount the island for the current path into `host`, as its own Svelte root

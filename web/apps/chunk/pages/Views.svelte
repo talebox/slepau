@@ -8,7 +8,6 @@
 	import Status from "@comps/Status.svelte";
 	import Graph from "./Graph.svelte";
 	import { db } from "../store";
-	import Search from "./Search.svelte";
 	import { get } from "svelte/store";
 	import Calendar from "./Calendar.svelte";
 	import Alarms from "./Alarms.svelte";
@@ -66,7 +65,9 @@
 	<Route path="well/:?id" component={Well} />
 	<Route path="graph/:?id" component={Graph} />
 </Router>
-<Search />
+<!-- No Ctrl-F of chunk's own: the chrome's overlay answers it on every
+     island, scoped to this one (`@comps/Search.svelte`; chunk's source is
+     `../search.js`). -->
 
 <!-- No SyncStatus header here: in the shell the chrome shouts honesty for
      every island, and on the standalone door the widget has no bridge, so it

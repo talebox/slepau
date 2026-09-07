@@ -1,7 +1,7 @@
 use std::{
 	net::{IpAddr, Ipv4Addr},
 	sync::{
-		OnceLock,
+		Arc, OnceLock,
 		atomic::{AtomicBool, Ordering},
 	},
 };
@@ -194,17 +194,33 @@ fn writer() -> Option<&'static UnboundedSender<LogJob>> {
 	if WRITER.get().is_none() {
 		let handle = tokio::runtime::Handle::try_current().ok()?;
 		let (tx, rx) = mpsc::unbounded_channel::<LogJob>();
-		handle.spawn(writer_task(rx));
+		handle.spawn(writer_task(rx, |jobs: Vec<LogJob>| {
+			write_batch(jobs.into_iter())
+		}));
 		// On a race the loser's task sees a closed channel and exits.
 		let _ = WRITER.set(tx);
 	}
 	WRITER.get()
 }
 
-async fn writer_task(mut rx: UnboundedReceiver<LogJob>) {
-	let mut jobs: Vec<LogJob> = Vec::new();
+/// The writer: wakes on the first job, takes everything else already
+/// queued, sorts the batch by key and hands it to `sink` — one transaction
+/// per wake-up, and one at a time, so two commits never race for
+/// sonnerie's lock. `sink` is [`write_batch`] in a running box; a test
+/// passes its own.
+///
+/// The sink runs on the blocking pool: a commit is disk I/O, and a disk
+/// that hangs must stall this task and nothing else on the runtime
+/// (VREJI-3). A sink that panics loses its batch — said so — and the
+/// writer takes the next one, rather than dying and leaving every later
+/// record to an inline write on a handler's thread.
+async fn writer_task<F>(mut rx: UnboundedReceiver<LogJob>, sink: F)
+where
+	F: Fn(Vec<LogJob>) + Send + Sync + 'static,
+{
+	let sink = Arc::new(sink);
 	loop {
-		jobs.clear();
+		let mut jobs: Vec<LogJob> = Vec::new();
 		match rx.recv().await {
 			Some(job) => jobs.push(job),
 			None => break, // channel closed, shutting down
@@ -216,7 +232,10 @@ async fn writer_task(mut rx: UnboundedReceiver<LogJob>) {
 		// Records must be ordered by key within a transaction
 		jobs.sort_by(|a, b| a.0.cmp(&b.0));
 
-		write_batch(jobs.drain(..));
+		let sink = sink.clone();
+		if let Err(err) = tokio::task::spawn_blocking(move || sink(jobs)).await {
+			error!("Couldn't write a log batch: {err:?}");
+		}
 	}
 }
 
@@ -413,12 +432,56 @@ fn node_record(values: [u64; 5]) -> impl RecordBuilder + Send + 'static {
 
 #[cfg(test)]
 mod tests {
+	use std::{
+		sync::atomic::AtomicUsize,
+		time::{Duration, Instant},
+	};
+
 	use sonnerie::DatabaseReader;
 
 	use super::*;
 	use crate::test_env::{
 		TmpDir, keyed_since, log_db_since, logged_since, node_logged_since,
 	};
+
+	/// The commit is disk I/O and runs off the runtime: a disk that hangs
+	/// stalls the writer and nothing else. On a single-threaded runtime a
+	/// sink that sleeps 300 ms must not hold a neighbour's 10 ms timer —
+	/// which is exactly what it did when the batch was committed on the
+	/// worker (VREJI-3).
+	#[tokio::test]
+	async fn a_slow_disk_never_holds_the_runtime() {
+		let (tx, rx) = mpsc::unbounded_channel::<LogJob>();
+		let landed = Arc::new(AtomicUsize::new(0));
+		let sink = {
+			let landed = landed.clone();
+			move |jobs: Vec<LogJob>| {
+				std::thread::sleep(Duration::from_millis(300));
+				landed.fetch_add(jobs.len(), Ordering::SeqCst);
+			}
+		};
+		let writer = tokio::spawn(writer_task(rx, sink));
+		tx.send(job("slow_disk", record("1.2.3.4").add("bob")))
+			.unwrap();
+
+		let t0 = Instant::now();
+		tokio::time::sleep(Duration::from_millis(10)).await;
+		assert!(
+			t0.elapsed() < Duration::from_millis(150),
+			"a 10 ms timer took {:?}: the commit held the runtime's thread",
+			t0.elapsed()
+		);
+
+		// The record still lands, and the writer is still there to take
+		// the next one; closing the channel is what ends it.
+		drop(tx);
+		writer.await.unwrap();
+		assert_eq!(
+			landed.load(Ordering::SeqCst),
+			1,
+			"the batch reached the disk"
+		);
+	}
 
 	/// A fresh sonnerie DB in a temp dir of its own, taken away again when
 	/// the test passes. The `parse` tests build records by hand — including

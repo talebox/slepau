@@ -3,7 +3,7 @@ use std::{
 	time::Duration,
 };
 
-use log::info;
+use log::{error, info};
 use serde_json::json;
 use sonnerie::Record;
 
@@ -82,26 +82,85 @@ pub fn open() -> std::io::Result<sonnerie::DatabaseReader> { open_at(&log_dir_se
 /// purpose: there is nobody to say 500 to.
 pub fn db() -> sonnerie::DatabaseReader { open().unwrap() }
 
-pub fn record_json(r: Record) -> serde_json::Value {
+/// One record as the JSON row samn's UI reads: the time in nanos, then
+/// each column in turn.
+///
+/// `None` — said once in the log — for a record this reader can't read: a
+/// column type it doesn't know (the fork can write `B`, bytes, which
+/// nothing here does) or a payload that won't decode. Both used to be a
+/// `panic!` inside a request handler; a foreign row is a skip, and its
+/// neighbours under the same key are still answered (VREJI-3).
+pub fn record_json(r: Record) -> Option<serde_json::Value> {
 	let mut v = vec![];
-	// Nanos (samn's UI depends on this), 0 on out-of-range dates
-	// instead of a `null` that would slip into consumers.
-	v.push(json!(
-		r.time().and_utc().timestamp_nanos_opt().unwrap_or_default()
-	));
+	// The raw stamp: nanos (samn's UI depends on the unit), and nothing a
+	// calendar conversion could refuse.
+	v.push(json!(r.timestamp_nanos()));
 	for (idx, c) in r.format().chars().enumerate() {
-		v.push(match c {
-			'f' => json!(r.get::<f32>(idx)),
-			'F' => json!(r.get::<f64>(idx)),
-			'i' => json!(r.get::<i32>(idx)),
-			'I' => json!(r.get::<i64>(idx)),
-			'u' => json!(r.get::<u32>(idx)),
-			'U' => json!(r.get::<u64>(idx)),
-			's' => json!(r.get::<&str>(idx).escape_default().to_string()),
-			a => panic!("unknown format column '{a}'"),
-		});
+		let col = match c {
+			'f' => r.get_checked::<f32>(idx).map(|v| json!(v)),
+			'F' => r.get_checked::<f64>(idx).map(|v| json!(v)),
+			'i' => r.get_checked::<i32>(idx).map(|v| json!(v)),
+			'I' => r.get_checked::<i64>(idx).map(|v| json!(v)),
+			'u' => r.get_checked::<u32>(idx).map(|v| json!(v)),
+			'U' => r.get_checked::<u64>(idx).map(|v| json!(v)),
+			's' => r
+				.get_checked::<&str>(idx)
+				.map(|s| json!(s.escape_default().to_string())),
+			a => Err(std::io::Error::new(
+				std::io::ErrorKind::InvalidData,
+				format!("unknown format column '{a}'"),
+			)),
+		};
+		match col {
+			Ok(col) => v.push(col),
+			Err(err) => {
+				error!(
+					"Couldn't read a '{}' record (format {:?}), skipping it: {err}",
+					r.key(),
+					r.format()
+				);
+				return None;
+			},
+		}
 	}
-	json!(v)
+	Some(json!(v))
+}
+
+#[cfg(test)]
+mod tests {
+	use sonnerie::{CreateTx, DatabaseReader, record};
+
+	use super::*;
+	use crate::test_env::TmpDir;
+
+	/// A column this reader doesn't know was a `panic!` in a request
+	/// handler — and the fork can write one (`B`, bytes) that nothing here
+	/// reads. It is a logged skip: that record is `None`, and its
+	/// neighbours under the same key still come through.
+	#[test]
+	fn a_foreign_column_is_skipped_not_a_panic() {
+		let dir = TmpDir::new("sonnerie-test", "foreign_column");
+		std::fs::write(dir.join("main"), "").unwrap();
+		let at = |secs: i64| {
+			chrono::DateTime::from_timestamp(secs, 0)
+				.unwrap()
+				.naive_utc()
+		};
+		let mut t = CreateTx::new(&dir).unwrap();
+		t.add_record("x_log", at(1000), record(vec![1_u8, 2, 3]))
+			.unwrap();
+		t.add_record("x_log", at(1001), record(7_u32).add("seven"))
+			.unwrap();
+		t.commit().unwrap();
+
+		let rows = DatabaseReader::new(&dir)
+			.unwrap()
+			.get("x_log")
+			.into_iter()
+			.filter_map(record_json)
+			.collect::<Vec<_>>();
+		assert_eq!(rows, vec![json!([1_001_000_000_000_u64, 7, "seven"])]);
+	}
 }
 
 pub async fn compact_service(mut shutdown_rx: tokio::sync::watch::Receiver<()>) {

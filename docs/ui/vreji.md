@@ -389,8 +389,11 @@ GET /vreji/safety     — exists; unchanged
 service` is the pragmatic leak (split key on `_`, take the head) —
 one line server-side, saves every client re-aggregating. `keys`,
 `ips`, `by_user`, `stats` retire; the 30s querystring-keyed cache
-stays. Legacy key names are normalized by a small alias map in the
-reader so renames don't break count continuity.
+stays — bounded (2026-09-07): an insert drops every answer past its
+TTL and holds at most 64, the oldest going first, so a day of sliding
+windows is no longer a day of memory. Legacy key names are normalized
+by a small alias map in the reader so renames don't break count
+continuity.
 
 ## The recording rulebook
 
@@ -634,8 +637,14 @@ safe", not who did what, and the front door polls it.
 
 **Writer plumbing** (unchanged by this plan): all writes funnel to
 one tokio task via unbounded mpsc, batched into one key-sorted
-transaction per wake-up; no runtime or dead task → blocking inline
+transaction per wake-up, committed on the blocking pool one batch at
+a time (2026-09-07: a disk that hangs stalls the writer, never the
+runtime; a commit that panics loses its batch, says so, and the
+writer takes the next); no runtime or dead task → blocking inline
 fallback; `DB_PATH_LOG` unset → drop with an error (logging must
 never kill a process — the crash-loop rollback writes before any
 config is read); queued records are lost on `exec`, hence
-`log_node_now` for the release lane.
+`log_node_now` for the release lane. The one reader outside vreji,
+samn's `record_json`, skips a record it can't read (a column type
+this workspace never writes, a payload that won't decode) with one
+error line instead of panicking the request.

@@ -113,6 +113,16 @@ Not a webview: the filesystem *is* the UI.
   fetching ahead. Ctrl-C unmounts, and if something inside keeps the
   mount busy it says so and the next Ctrl-C tries again. (Robustness
   2026-09-06 DACRU-2, §5-D9.)
+- **What's hashed is sent until the node took it; a ping is the version
+  of record.** `dacru watch` keeps a sent mark beside each folder's
+  manifest (`sent.txt`, moved only after the send answered) and sends
+  while the two differ, so a wire that failed on the pass that saw new
+  files comes back for them next pass, quiet folder or not — "next pass
+  will try again" is true. And a value that rides a `chunks/<id>/value`
+  ping lands in the tree with its hash, so the next save from this
+  machine is made against the version the owner actually holds — no
+  avoidable conflict fork. (Robustness 2026-09-06 DACRU-6, DACRU-8;
+  landed 2026-09-07.)
 
 ## Rooms — the standardization that already exists
 

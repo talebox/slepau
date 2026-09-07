@@ -451,23 +451,18 @@ impl Syncer {
 		match (parts.as_slice(), &value) {
 			// Membership moved: something was created, deleted or reshared
 			(["chunks"], _) => self.resync().await,
-			// A view rode the ping; the value still has to be asked for
+			// The value rode the ping: the owner's version now, hash and all
+			// — the base the next save is made against. Never over a dirty
+			// note; its truth is here until the owner answers.
 			(["chunks", id, "value"], Some(raw)) => {
 				let id = id.to_string();
-				if self.world.lock().unwrap().is_dirty(&id) {
-					return;
-				}
-				if let Ok(value) = serde_json::from_str::<String>(raw) {
-					let mut world = self.world.lock().unwrap();
-					if let Some(note) = world.tree.get(&id) {
-						let mut note = note.clone();
-						note.value = value;
-						world.tree.upsert(note);
-						drop(world);
-						self.cache.set(&format!("chunks/{id}/value"), raw);
-					}
+				if let Ok(value) = serde_json::from_str::<String>(raw)
+					&& self.world.lock().unwrap().apply_owner_value(&id, value)
+				{
+					self.cache.set(&format!("chunks/{id}/value"), raw);
 				}
 			},
+			// A view rode the ping; the value still has to be asked for
 			(["chunks", id], Some(view)) => {
 				let (id, view) = (id.to_string(), view.clone());
 				self.refresh(&id, Some(view)).await;

@@ -799,6 +799,25 @@ impl World {
 		}
 	}
 
+	/// The owner's version of a value, as a ping carried it: the tree
+	/// takes it, hash and all — fnv1a(value) is what the owner holds now,
+	/// so the next save is made against *this* version, not the one
+	/// before it. Never over a locally dirty note, whose truth is here
+	/// until the owner answers. Whether it was taken.
+	pub fn apply_owner_value(&mut self, id: &str, value: String) -> bool {
+		if self.is_dirty(id) {
+			return false;
+		}
+		let Some(n) = self.tree.get(id) else {
+			return false;
+		};
+		let mut n = n.clone();
+		n.value_hash = Some(fnv1a(&value).to_string());
+		n.value = value;
+		self.tree.upsert(n);
+		true
+	}
+
 	/// Last close: commit what's dirty, then let the frozen name flip
 	pub fn release(&mut self, ino: u64) -> Vec<Action> {
 		let actions = self.commit(ino);
@@ -1643,6 +1662,47 @@ mod tests {
 			b2.as_deref(),
 			Some(fnv1a("# Trip\nfirst save\n").to_string().as_str()),
 			"no self-conflict: the second save rides what the first will land as"
+		);
+	}
+
+	#[test]
+	fn a_value_ping_moves_the_base_the_next_save_rides() {
+		let mut w = world(&[note("aaaaa", "trip", &[])]);
+		// Another machine saved: its value rode a ping, and the owner now
+		// holds that version's hash
+		let theirs = "# Trip\nfrom the phone\n".to_string();
+		assert!(w.apply_owner_value("aaaaa", theirs.clone()));
+		assert_eq!(w.tree.get("aaaaa").unwrap().value, theirs);
+		let ino = w.lookup(ROOT_INO, "trip.md").unwrap().ino;
+		w.open_file(ino);
+		w.truncate(ino, 0).unwrap();
+		w.write(ino, 0, b"# Trip\nfrom here\n").unwrap();
+		let actions = w.commit(ino);
+		let Action::Write { base, .. } = &actions[0] else {
+			panic!()
+		};
+		assert_eq!(
+			base.as_deref(),
+			Some(fnv1a(&theirs).to_string().as_str()),
+			"the save is made against the pinged version, not the one before it"
+		);
+	}
+
+	#[test]
+	fn a_value_ping_never_lands_over_a_dirty_note() {
+		let mut w = world(&[note("aaaaa", "trip", &[])]);
+		let ino = w.lookup(ROOT_INO, "trip.md").unwrap().ino;
+		w.open_file(ino);
+		w.truncate(ino, 0).unwrap();
+		w.write(ino, 0, b"# Trip\nmine\n").unwrap();
+		w.commit(ino);
+		assert!(!w.apply_owner_value("aaaaa", "# Trip\ntheirs\n".into()));
+		let n = w.tree.get("aaaaa").unwrap();
+		assert_eq!(n.value, "# Trip\nmine\n", "a dirty note's truth is here");
+		assert_eq!(
+			n.value_hash.as_deref(),
+			Some(fnv1a("# Trip\nmine\n").to_string().as_str()),
+			"and so is the base its next save chains off"
 		);
 	}
 

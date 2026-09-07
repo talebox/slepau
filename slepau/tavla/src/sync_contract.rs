@@ -256,12 +256,22 @@ async fn view_when(
 }
 
 /// Wait for a ping naming `resource`, scoped to exactly this user.
+///
+/// [`pings`] hands out receivers on one process-wide sender, so every test in
+/// this binary shares the channel — a sibling's ping for a sibling's user
+/// lands here too, and under a loaded `--workspace` run it lands *first*.
+/// Somebody else's ping is not this cell's news, so it is skipped rather than
+/// failed on. Both halves of the contract still bite: a ping with no users at
+/// all is a bug wherever it came from, and ours is scoped to exactly us.
 async fn ping_for(rx: &mut broadcast::Receiver<ResourceMessage>, resource: &str) {
 	for _ in 0..1000 {
 		while let Ok(m) = rx.try_recv() {
 			if m.message.resource == resource && m.message.value.is_none() {
 				let users = m.users.expect("pings are scoped");
-				assert!(users.contains(USER) && users.len() == 1);
+				if !users.contains(USER) {
+					continue;
+				}
+				assert_eq!(users.len(), 1, "a ping is scoped to exactly its owner");
 				return;
 			}
 		}

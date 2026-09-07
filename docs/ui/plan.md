@@ -3,9 +3,11 @@
 > **Status: built** (2026-09-07) — steps 1–7 and 9 of the sequencing at the
 > bottom: the shell, the lazy islands, the hue, the gears, the home strips,
 > every app an island, and the chrome's search overlay (chunk's Ctrl-F is
-> the chrome's now). **Not built:** step 8 (no
-> `Resolve.svelte`; foreign ids render as plain links). The per-app
-> interiors are `docs/ui/interiors.md`, the chrome is `docs/ui/chrome.md`.
+> the chrome's now). Step 8 is built in its first phase: `Resolve.svelte`
+> resolves a `/x/{id}` locally — a note becomes a card, a media a tile,
+> anything else stays the link — and its 307-following phase waits for
+> the doc layer. The per-app interiors are `docs/ui/interiors.md`, the
+> chrome is `docs/ui/chrome.md`.
 
 > The `talebox` app grows into the launcher — in the browser and as the
 > installed app's home screen. — `docs/talebox_plan.md`, "Everyday UX"
@@ -248,6 +250,48 @@ Fallback is always a plain link: no view registered, bundle failed to
 load, resource refused — degrade to `<a href="/x/{id}">`, never to a
 broken hole.
 
+**Built, phase 1 (2026-09-07).** Three pieces, and the words the link
+had are every state that isn't the view:
+
+- **The kind is the id's shape** (`@utils/resolve`, tested without a
+  DOM): chunk mints `Proquint<u32>` — two quints — and media
+  `Proquint<u64>` — four; a federated id carries its node's one quint
+  before a dash (`north-babab_dabab`). Nothing else is asked, because
+  nothing else is agreed on by every door: the front door itself only
+  rewrites `/x/` to chunk's `/page/` today. The registry says who
+  renders a kind — `inline: ["note"]` on chunk, `inline: ["media"]` on
+  media — a label like `search`; the view is the seam's `Inline` export
+  (`island.js`, beside `default` and `search`), so the guest door's
+  bundle is untouched and the island's bundle is fetched once, whether
+  a root or a card asked first. A kind no entry lists is a link.
+- **`Resolve.svelte`** (`web/common/comps`) is the mount: the loader,
+  then the view's own ask, under one bound (`RESOLVE_MS`, 8 s); the view
+  says `ready` or `fallback`, silence is the link. It draws the `<a>`
+  standalone and only the inside when mounted in one. Mounted in one is
+  the first call site: `resolve_links`, a Svelte action beside
+  `use:diagrams` on chunk's rendered `.page` — the editor's preview
+  pane, the guest read page — that dresses each `/x/{id}` anchor
+  *inside itself* (Svelte owns the `{@html}` nodes; swapping an anchor
+  out from under it leaves a stray on the next render, the lesson
+  `diagrams.js` already carries), also after every re-injection. The
+  anchor stays the click, the middle-click and the words; an anchor
+  wrapping a picture is the author's own view and is left alone, as is
+  another origin's `/x/` (phase 2) and chunk's older `(chunk/id)`
+  links, which still render as `/chunk/page/` links.
+- **The two views.** chunk's `comps/InlineNote.svelte`: title and one
+  breath of the note's words, plain text (the card *is* the link, so
+  nothing inside it may be one — or a picture, or a card resolving in
+  turn), over HTTP and not the socket — a refused note must be a link
+  and nothing else, and the socket's `Err` paints the page's status —
+  with one ask per note per minute shared by every card of it, since
+  the live preview re-mounts the cards on every keystroke and chunk's
+  door answers one request every two seconds. media's
+  `InlineMedia.svelte`: the counter's own tile key
+  (`type=image/webp&max=500_2`, pre-warmed for every kind media builds
+  a poster for, so a tile never queues a build), the picture's `load`
+  the ready and its `error` the fallback, the link's words as the
+  caption unless they are just the id.
+
 ## The front door — the island where the machine shows whole
 
 With the shell carrying the system onto every screen, the front door
@@ -411,7 +455,9 @@ then.
    gone, its source module stays, and `docs/ui/chrome.md` records where
    the one control went.
 8. **`Resolve.svelte`, local-first.** Registry-rendered inline views;
-   the 307 phase waits for the doc layer. **Not built.**
+   the 307 phase waits for the doc layer. **Built, phase 1**
+   (2026-09-07): notes and media, inside chunk's notes — see "Resolve"
+   above.
 9. **vreji, samn, zarci adopt**; dedup chores land as their files are
    touched. **Done.** Two things it settled that the earlier steps had
    left open:

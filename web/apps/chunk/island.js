@@ -5,3 +5,5 @@
 export { default } from "./Index.svelte";
 // …and the chrome's search source, the same lazy way (`@stores/islands`).
 export { search } from "./search.js";
+// …and a note as a card inside another note's link (`@comps/Resolve.svelte`).
+export { default as Inline } from "./comps/InlineNote.svelte";

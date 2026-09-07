@@ -3,6 +3,8 @@
 	import { at } from "../base";
 	import { chunkValueToHtml } from "@utils/formatting";
 	import { diagrams } from "@utils/diagrams";
+	import { resolve_links } from "@utils/resolve";
+	import Resolve from "@comps/Resolve.svelte";
 	import { get } from "svelte/store";
 
 	export let id = undefined;
@@ -39,7 +41,7 @@
 </script>
 
 {#if preview}
-	<div class="page" use:diagrams>
+	<div class="page" use:diagrams use:resolve_links={Resolve}>
 		{@html preview}
 	</div>
 {:else}

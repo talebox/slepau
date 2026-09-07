@@ -11,6 +11,8 @@
 	import notifications from "/common/stores/notifications";
 	import { mdToHtml, valueTransform } from "@utils/formatting";
 	import { diagrams } from "@utils/diagrams";
+	import { resolve_links } from "@utils/resolve";
+	import Resolve from "@comps/Resolve.svelte";
 	import {
 		applyDiff,
 		fnv1a,
@@ -740,7 +742,7 @@
 
 		<div class="preview-c" class:showing_preview>
 			<div class="preview">
-				<div class="page" use:diagrams>
+				<div class="page" use:diagrams use:resolve_links={Resolve}>
 					{@html preview_html}
 				</div>
 			</div>

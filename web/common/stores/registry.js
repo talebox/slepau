@@ -39,12 +39,19 @@ export const REGISTRY = [
 	// itself (`(query) => hits`) is loaded through the island's `island.js`
 	// seam by `@stores/islands`, for the same reason the roots are — an
 	// `import()` here would land in the guest door's bundle.
+	//
+	// `inline` names the kinds of resource an island renders *inside another*
+	// — what `@comps/Resolve.svelte` asks when a note holds a `/x/{id}` link.
+	// A kind is an id's shape (`@utils/resolve`): two quints are a note, four
+	// a media. The view itself is the seam's `Inline` export, loaded the same
+	// lazy way; a kind no entry lists stays a plain link.
 	{
 		name: "chunk",
 		hue_offset: -15,
 		teeth: 24,
 		prefix: island_prefix("chunk"),
 		search: "Notes",
+		inline: ["note"],
 	},
 	// The library keeps its lights down in both themes (`dark` → `.darkroom`,
 	// water.css): the pictures are the only bright thing in that room.
@@ -55,6 +62,7 @@ export const REGISTRY = [
 		prefix: island_prefix("media"),
 		dark: true,
 		search: "Media",
+		inline: ["media"],
 	},
 	// tavla gates itself (`@comps/Gate.svelte`, members). An island and not a
 	// standalone door because — unlike samn/zarci — it *is* routed on the

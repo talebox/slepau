@@ -30,6 +30,9 @@ app/
 		src/protocol.rs     the front door: tauri://localhost, routed the way
 		                    nginx routes (see "The front door")
 		src/blob_cache.rs   viewed media bytes, a capped disk LRU (docs/offline.md)
+		src/notify.rs       notices: a projection of the views, budgeted and
+		                    spoken locally (docs/notifications.md)
+		src/tray.rs         the tray, and why a close is a hide — desktop only
 		src/bin/headless.rs app_headless — the shell minus the webview, for
 		                    `test app` (docs/app_testing.md); behind the
 		                    `headless` feature
@@ -358,6 +361,7 @@ Reset and the invite landing all come from the Svelte app unchanged.
 | `talebox://acked` | `{op, outcome, id, conflict_id}` |
 | `talebox://refused` | `{op, resource, reason}` — the write stays queued |
 | `talebox://reminted` | `{from, to}` — a taken id, re-minted |
+| `talebox://open` | `{path}` — a clicked notice; the bridge turns it into an `<a href>` click so the shell swaps the island |
 
 ### Seeing the webview's logs
 
@@ -464,12 +468,25 @@ nodes/<node-slug>/spool/          queued photos' bytes, one file per upload
 nodes/<node-slug>/media.journal   media's connection needs one; it stays empty
 nodes/<node-slug>/media_cache.json  media's last-known answers, its own namespace
 nodes/<node-slug>/deletes.json    notes deleted offline, waiting for the node
+nodes/<node-slug>/notices.json    what this device has already said (told-set)
 nodes/<node-slug>/media_blobs/    viewed media bytes, a capped LRU (256 MiB)
 ```
 
 One directory per node, so pointing the app somewhere else never mixes two
 queues, two caches or two tokens — and never hands one node's cookie to
-another. `TALEBOX_NODE`, `TALEBOX_STREAM` and `TALEBOX_BROTLI` are read as
+another.
+
+## The desktop stays up
+
+Closing the window hides it; the process keeps running behind a tray with
+two items, *Open Talebox* and *Quit*. That is not a preference — a process
+that isn't running renews no session (D7's cliff), drains no journal and
+walks no mirror, and all three are what make the app trustworthy when you
+open it again. The tray is the condition, not the decoration: if it can't be
+built (no status area, a session that doesn't do trays), nothing is
+prevented and a close quits, exactly as before. Android and iOS grow
+neither — a phone has a launcher and a task switcher, and would rather we
+didn't hold anything open. `TALEBOX_NODE`, `TALEBOX_STREAM` and `TALEBOX_BROTLI` are read as
 defaults for a dev loop, exactly like `client`'s headless binary.
 
 The token is a file behind whatever full-disk encryption the device has —

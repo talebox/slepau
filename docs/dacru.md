@@ -1,13 +1,13 @@
 # dacru — the filesystem door
 
-> **Status: M0–M2 built** (the chunk PR, the mount with writes, clashes,
-> scratch, grace names, `.by-id/`, `ENOSPC`) **plus §History and the
-> anchor's verbs** (`ingest`, `rehearse`, `adopt`, `trash`, `watch`, the
-> `hosts/`/`tree/`/facet rooms — `docs/anchor.md`). **Not built:** M3, the
-> media room (`dacru pin` answers "Not yet"), M4, the daemon —
-> `dacru mount` stays in the foreground — the facet room's verbs
-> (§The facet room; lanli's seam 6, asks #2–#4 in `docs/lanli.md`) —
-> and the house rule's refusals (§Shape; timeline Phase 6).
+> **Status: M0–M3 built** (the chunk PR, the mount with writes, clashes,
+> scratch, grace names, `.by-id/`, `ENOSPC`, and the media room — `media/`,
+> placeholders, fault-in on `open()`, `dacru pin`, upload births) **plus
+> §History, the anchor's verbs** (`ingest`, `takeout`, `rehearse`, `adopt`,
+> `trash`, `watch`, the `hosts/`/`tree/`/facet rooms — `docs/anchor.md`)
+> **and the house rule's refusals** (§Shape). **Not built:** M4, the daemon
+> — `dacru mount` stays in the foreground — and the facet room's verbs
+> (§The facet room; lanli's seam 6, asks #2–#4 in `docs/lanli.md`).
 
 *A mount, not a screen.* This document records the design settled in the
 2026-08-28 brainstorm: what dacru is, the chunk room's complete mapping,
@@ -47,7 +47,10 @@ Not a webview: the filesystem *is* the UI.
   quitting, unmounts at logout.
 - **CLI:** `dacru login`, `dacru mount <dir>`, `dacru status`,
   `dacru logout` (forgets the token, journal untouched), `dacru pin <path>`
-  (M3, not yet), `dacru rm <path>` (the explicit delete verb), the three
+  (`--off` lets one go again), `dacru rm <path>` (the explicit delete
+  verb), `dacru takeout <dir>` (a Google Takeout moved into the gallery —
+  albums as `X-Path`, the sidecars' dates on the told rung; promise 9's
+  named migration), the three
   that walk it back — `dacru history`, `dacru undo`, `dacru restore`
   (§History) — and the anchor's folder verbs, `dacru ingest <dir>`,
   `dacru rehearse <dir>` (the dry run), `dacru adopt <dir>` (`--undo`;
@@ -135,9 +138,17 @@ Not a webview: the filesystem *is* the UI.
   would rename the trash into itself) and shouts, not whispers, when
   receipted skips (git working trees especially) sit under a
   `hosts/`-pointed target. Windows are already safe in any walk: a
-  symlink is recorded, never followed. (Decided 2026-09-07; the
-  refusals are not yet in code — they ride the timeline's Phase 6
-  hardening.)
+  symlink is recorded, never followed. (Decided 2026-09-07;
+  built the same day. A wall is matched by device and inode, never by
+  name, so a relative path, a symlink or a second name for the same
+  directory all hit the same wall; the live mount is found the way the
+  kernel knows it — `/proc/self/mountinfo`, which forgets an unmount by
+  itself — with a running mount's marker as a second witness, honored only
+  while that spot really is a mount. Each wall is its own receipt line
+  carrying no byte count: the house was never bytes of yours we declined
+  to carry, and weighing a live mount means asking the node for every
+  listing it has. The shout is not scoped to a `hosts/`-pointed target in
+  the end — a `tree/`-pointed window loses the same bytes.)
 
 ## Rooms — the standardization that already exists
 
@@ -155,7 +166,7 @@ six answers a filesystem needs:
 | human name | filename | `ref` = `standardize(title)` | `name` on the record |
 | bytes | `read()` | `value` *is* the file | blob over HTTP, `size` known |
 | hierarchy | `readdir` | `parents` on line 1 | flat (facets are not folders) |
-| timestamps | `stat` | `created`/`modified` | in `meta` |
+| timestamps | `stat` | `created`/`modified` | `taken` when it's dated, `created` otherwise |
 | write meaning | `write`+`close` | whole-value replace → journal | upload spool; replace, not patch |
 
 **The discipline rule:** dacru may only consume views the app could
@@ -206,7 +217,8 @@ between wire, storage, and `$EDITOR`.
   inode, `st_nlink` counts the edges. Chunk forbids cycles
   (`Graph::put`, since D2), so the DAG walk terminates.
 - The mount root is the rooms' doors and nothing else: `chunks/` (the
-  notes), `hosts/` (the attic), `tree/` (the canonical root) and, while
+  notes), `media/` (the counter), `hosts/` (the attic), `tree/` (the
+  canonical root) and, while
   lanli answers, the shelves — `by-date/`, `by-kind/`, `dups/` today;
   the set grows with `docs/lanli.md` (`around-<era>/`, `by-topic/`,
   `by-person/`…). Nothing is born at the root (`EPERM`).
@@ -323,19 +335,43 @@ any of it happened; the journal sees ordinary value edits.
 
 ## The media room — the loading dock
 
-Thinner, and mostly reads. Blobs with their real `name`, `size`,
-`meta` timestamps; **flat** — the counter refuses folders and so does
-the dock (`docs/ui/interiors.md`); hierarchy over matter is chunk's
-job. Placeholders carry correct `st_size`; `open()` is the human
-gesture that faults the payload in through the blob cache; `dacru pin`
-prefetches under the quota, `ENOSPC` when it's spent. Writes are
-births only — drop a file, it rides `upload::Spool` exactly like the
-app's uploads; mutation of an existing blob is not a thing the counter
-sells, so the dock doesn't either.
+Thinner, and mostly reads. `media/` at the mount root, the counter's
+curated wing as files: real `name`, `size`, and the date a person means
+(`taken` when the record is dated, `created` otherwise); **flat** — the
+counter refuses folders and so does the dock (`docs/ui/interiors.md`);
+hierarchy over matter is chunk's job, and `mkdir` here is `EPERM`. Two
+records with one name are the chunk room's clash rule again, per device:
+the incumbent keeps `IMG_1234.jpg`, the arriving one wears
+`IMG_1234_<id>.jpg`, and an unnamed record wears its id.
+
+Placeholders carry correct `st_size`; `open()` is the human gesture that
+faults the payload in through the blob cache, and a `read` on a file
+nobody opened is `EBADF` — never a fetch a crawler asked for, which is
+the inherited rule made strict. `dacru pin <path>` prefetches under the
+quota (`--off` lets one go again), `ENOSPC` when it's spent, and what is
+pinned is never what goes to make room. The room never dials on the
+dispatch thread: a listing it has never held waits bounded and answers
+`EAGAIN` past it; one it holds answers at once past its freshness and
+refreshes behind the answer.
+
+Writes are births only — drop a file, its bytes spool and one fsync'd
+line names them (`upload::Spool`, exactly the app's uploads), the syscall
+answers there, and the dock's drainer hands it to the gallery's own
+upload door with the file's name on it. **The ack is the journal**, so a
+birth survives a wire that is down. Mutation of an existing blob is not a
+thing the counter sells, so the dock doesn't either: a rewrite, a
+truncate and a rename are `EPERM` with a sentence, and taking a photo
+*off* the counter stays the gallery's own gesture.
 
 The blob cache itself (content-addressed local store, fault-in,
 pinning under a quota) is **`client`'s to grow, not dacru's**: the app
-wants it for offline media too. Dacru wires `open()` to it.
+wants it for offline media too. Dacru wires `open()` to it. The counter's
+own view is `client::counter` — the gallery's `views/all/paged` walked
+flat over one socket, and `POST /media/media` for a birth. media serves
+no HTTP listing of its records, so the ask had to be a socket ask and
+therefore had to live in `client`; that is a missing client module, the
+twin of `client::facets`, and not a dacru-special door. The discipline
+rule holds: every field comes from a view the app already renders.
 
 ## The facet room — the shelves speak
 
@@ -446,7 +482,13 @@ run-collapsing, and macOS NFC/NFD normalization pinned one way (NFC).
    torture script (vim, VSCode, `sed -i`, atomic-save dance, retitle
    between saves) against a real node; kill -9 mid-queue and remount.
 4. **M3 — the media room.** Blob cache in `client`, placeholders,
-   fault-in on open, `dacru pin`, upload births.
+   fault-in on open, `dacru pin`, upload births. **Built 2026-09-07.**
+   Gate: in-crate, no kernel and no node — `dacru/src/media.rs`'s thirteen
+   (a flat listing with real sizes and dates, `mkdir` refused, a crawler
+   that moves no bytes, `open()` faulting in once, `EAGAIN` on a slow
+   fetch, `ENOSPC` with the pin holding, a pin outliving the room, the
+   clash rule, a birth spooled and drained, a refusal final and a dead
+   wire patient) plus `client/src/counter.rs`'s four.
 5. **M4 — daemon polish.** systemd user unit, `dacru status` for the
    app's honesty widget to read, packaging.
 

@@ -294,8 +294,9 @@ must not do). The pipeline, all deterministic, zero AI:
      the live mountpoint, the data dir (token, journal, the adoption
      trash). `watch ~` beside a mount at `~/tale` mirrors the home,
      never the box's render of it. Adopted windows are already safe —
-     a symlink is recorded, never followed. (Decided 2026-09-07; not
-     yet in code — rides the timeline's Phase 6.)
+     a symlink is recorded, never followed. (Decided 2026-09-07, built
+     the same day: a wall is matched by device and inode rather than by
+     name, and each one is its own `house` receipt line.)
 3. **The have-protocol** — POST a batch of hashes, get back the
    missing set. On the *second* computer this is the whole trick: most
    of its files match content the first machine already sent, and the
@@ -317,8 +318,10 @@ The room maps 1:1 because the tree is already FS-shaped: `readdir` is
 the range scan, `stat` the point lookup, xattr badges carry ids like
 the chunk room. Per root:
 
-- **the counter** (today's media room, `docs/dacru.md` §media room) —
-  flat, curated tier only, unchanged.
+- **the counter** — `media/`, flat, curated tier only: the gallery's own
+  paged view as files, placeholders that fault in on `open()`, births
+  through the gallery's upload door, and `dacru pin` to fetch ahead
+  (`docs/dacru.md` §The media room; built 2026-09-07).
 - **`hosts/`** — read-only; placeholders with correct `st_size`;
   fault-in on `open()` through the client blob cache (dacru M3's
   machinery, shared). *Your old laptop, grep-able from your new one.*

@@ -876,7 +876,9 @@ Three companions:
 - **Bulk import**: drag a folder into media/chunk; `by_hash` dedup makes
   re-runs harmless. The named migration is a Google Takeout importer
   (albums, JSON sidecars) — "without Google" begins by moving out
-  cleanly.
+  cleanly. **Built** as `dacru takeout <dir>` (`dacru/src/takeout.rs`): a
+  folder drop rather than an ingest, so the photos land in the gallery
+  with their albums and their dates rather than in the attic.
 - **Drills, CLI-only**: `talebox drill --kit family.tale` materializes
   onto a spare disk and prints what the family would actually get back.
   A backup never restored is a hope, not a backup.

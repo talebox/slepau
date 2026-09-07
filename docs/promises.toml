@@ -48,6 +48,9 @@ covers = [
 	"client/src/canon.rs:a_transient_4xx_keeps_the_op_queued",
 	"dacru/src/canon.rs:a_401_mid_drain_keeps_the_birth_and_its_spool",
 	"dacru/src/canon.rs:a_rewrite_the_journal_refuses_leaves_the_old_version_alone",
+	"dacru/src/media.rs:a_refusal_is_final_and_a_dead_wire_keeps_the_birth",
+	"dacru/src/media.rs:a_birth_drains_and_the_record_names_the_row",
+	"client/src/counter.rs:a_birth_knows_a_refusal_from_a_come_back_later",
 	"dacru/src/outbox.rs:a_dead_syncer_cant_black_hole_a_save",
 	"dacru/src/canon.rs:a_queue_from_the_last_mount_drains_on_its_own",
 	"dacru/src/canon.rs:a_sweep_between_the_spool_and_the_line_cant_take_a_birth",
@@ -160,9 +163,13 @@ covers = [
 	"slepau/talebox/tests/it/exit_readable.rs:an_exported_database_answers_a_question_without_a_schema",
 	"slepau/talebox/tests/it/exit_readable.rs:any_user_can_download_their_own_data_and_only_their_own",
 	"slepau/talebox/tests/it/recovery.rs:a_drill_prints_what_the_family_would_get_back_and_writes_nothing",
+	"dacru/src/takeout.rs:the_export_plans_every_photo_and_receipts_everything_else",
+	"dacru/src/takeout.rs:a_takeout_lands_every_photo_with_its_album_and_its_date",
+	"dacru/src/takeout.rs:a_second_run_over_the_same_tree_is_one_have_and_nothing_more",
+	"dacru/src/takeout.rs:a_re_run_that_forgot_everything_makes_no_second_record",
 ]
 pending = [
-	"the Google Takeout importer the plan names as the flagship migration has no code, so there is nothing to test. Unblocked when the importer lands; it needs an albums+JSON-sidecar fixture, and `by_hash` dedup means the re-run case has to be asserted too.",
+	"the Takeout importer landed (`dacru takeout`, `dacru/src/takeout.rs`) and its gate drives the real run over a real socket \u2014 but against a scripted media door, so the `by_hash` join, the told rung and `arrival.path` are the fake's promises rather than media's — nothing yet proves the real door answers that way. A `talebox` `it` cell running `takeout::run` against a real node would close it, and the module is already shaped as a library for exactly that.",
 ]
 
 [[promise]]
@@ -213,6 +220,8 @@ covers = [
 	"app/src/bridge.test.js",
 	"web/e2e/honesty.test.js",
 	"slepau/talebox/tests/it/durable_ack.rs:the_pending_count_a_client_badges_comes_from_the_box_and_not_from_hope",
+	"dacru/src/media.rs:a_drop_is_a_birth_and_a_rewrite_is_refused",
+	"dacru/src/media.rs:a_crawler_stats_the_room_and_moves_nothing",
 ]
 
 [[promise]]
@@ -245,19 +254,48 @@ says = "safety is one screen; currency is one query"
 covers = [
 	"slepau/vreji/src/safety.rs",
 	"slepau/vreji/src/fed.rs",
+	"slepau/vreji/src/pulse.rs",
+	"slepau/vreji/src/pulse.rs:a_transition_tells_the_admins_once_and_holding_tells_them_no_more",
+	"slepau/vreji/src/pulse.rs:an_amber_that_sits_three_days_reaches_the_admins",
+	"slepau/vreji/src/pulse.rs:the_verdict_a_box_boots_with_is_a_baseline_not_an_edge",
+	"slepau/vreji/src/pulse.rs:a_screen_that_is_open_hears_the_safety_ping",
 	"scripts/test.nu:test fed",
 ]
 pending = [
 	"the screen itself: `web/apps/*` renders the safety view and has no test. Partly unblocked now that `web/package.json` runs `apps/**/*.test.js`.",
-	"'amber 3+ days, or any red' notifying root admins: `safety.rs` computes the state but nothing watches it over time, so there is no trigger to assert. Unblocked once promise 16's transport exists, and it needs a clock a test can move or the 3-day threshold cannot be asserted at all.",
+	"'amber 3+ days, or any red' notifying root admins: the watcher exists now (`slepau/vreji/src/pulse.rs`) and its clock is a parameter, so both legs \u2014 the edge into red, and an amber that has held three days \u2014 are asserted on a clock a test moves without sleeping. What no test yet drives is the join to the phone: the cells stand a counter where `push::wake(@admins)` goes, so 'the watcher really calls the pusher' rests on reading one line. Closing it needs an `it` cell that drives a real box's verdict to red, which would use the per-box `PUSH_PATH` the notify suite already sets.",
 ]
 
 [[promise]]
 n = 16
 says = "the carrier learns when, never what; notifications are few and chosen"
+covers = [
+	"common/src/push.rs",
+	"common/src/push.rs:a_wake_carries_no_body_at_all",
+	"common/src/push.rs:admins_resolve_to_the_admins_and_nobody_else",
+	"common/src/push.rs:a_named_audience_resolves_to_that_persons_devices_and_stops_there",
+	"common/src/push.rs:one_wake_per_endpoint_per_window",
+	"common/src/push.rs:a_dead_distributor_costs_nothing_but_the_wake",
+	"common/src/push.rs:an_unaddressed_ping_is_a_nudge_and_wakes_nobody",
+	"slepau/auth/src/push.rs",
+	"slepau/auth/src/ends/mod.rs:a_device_registers_where_to_wake_it_and_can_take_it_back",
+	"slepau/auth/src/db/tests.rs:the_push_registry_says_who_is_an_admin_and_falls_off_with_the_key",
+	"slepau/talebox/tests/it/notify.rs:a_booking_wakes_the_admins_and_approving_empties_the_view",
+	"slepau/talebox/tests/it/notify.rs:a_share_wakes_the_person_it_names",
+	"slepau/vreji/src/pulse.rs:a_transition_tells_the_admins_once_and_holding_tells_them_no_more",
+	"app/src-tauri/src/notify.rs:the_shell_paths_are_the_islands_own",
+	"app/src-tauri/src/notify.rs:an_informational_row_is_said_once_per_thing",
+	"app/src-tauri/src/notify.rs:an_answerable_row_keeps_no_seen_state",
+	"app/src-tauri/src/notify.rs:a_windows_worth_of_shares_is_one_sentence",
+	"app/src-tauri/src/notify.rs:in_front_marks_told_and_says_nothing",
+	"app/src-tauri/src/notify.rs:only_a_risen_count_is_news",
+	"app/src-tauri/src/notify.rs:the_told_set_survives_a_restart_and_stays_bounded",
+	"app/src-tauri/src/notify.rs:the_headless_record_keeps_its_shape",
+	"app/src/bridge.test.js",
+]
 pending = [
-	"all six rows of the plan's notification table are unbuilt: there is no empty-push transport, no audience default per event, and no attention budget. Nothing to test yet, and named here so 'untested' and 'unbuilt' stop being indistinguishable. Closing it needs three things, in this order: an empty-push endpoint the node calls and a client that composes the body locally (that is the whole privacy claim \u2014 the carrier learns when, never what, and it is only assertable once a body exists to check is empty); an audience resolver that maps each of the six events to root admins / the authors / the recipient, so 'defaults are quiet' has a function to test rather than a paragraph; and an injectable clock, because 'amber 3+ days' and 'restore drill yearly' are unassertable against a wall clock.",
-	"'nobody stares at a first-boot spinner' (row 3) is contradicted by the join ceremony, which has no notification to send and so polls in a print loop for its whole timeout. Pinned negatively by join_ceremony.rs's unhappy-path tests, which assert the refusal is a sentence rather than a hang. It would be closed by the same audience resolver above plus one call at `post_join`: the admins of the root household get a push the moment a box books a join, and the assertion becomes 'the admin was told' rather than 'the joiner gave up politely'.",
+	"the 'restore drill due' row has its clock and no evidence to read: `pool::exit::drill` writes nothing to the log, so there is no last-drill record to be a year old, and nothing the watcher could compare. It needs one `node_drill` line at the end of the drill plus an arm beside the amber one \u2014 the same shape, not new machinery.",
+	"iOS: UnifiedPush has no floor on that platform, so the phone half there is APNs or nothing. Named in the design and not built; nothing on the node changes when it is, because a registration already carries its `kind` uninterpreted.",
 ]
 
 [[promise]]

@@ -1,6 +1,10 @@
 # Notifications — the ping crosses the edge
 
-Status: **design, nothing built.** How the family hears about the few
+Status: **built, 2026-09-07** — the transport, the resolver, the two
+admin wakes, the desktop's stay-up and its attention budget. What is not
+built is named at the foot (§Honest residue) and in promise 16's
+`pending`: the restore-drill row, which waits on a record rather than a
+clock, and iOS. How the family hears about the few
 things worth hearing — on the desktop, on the phone, and eventually
 through a pocket — without the node storing a single notification.
 This is promise 16's transport ("the carrier learns when, never what")
@@ -107,9 +111,12 @@ Two rows deliberately quiet in v1:
   checks on whatever wake it next gets, and the home island's strip is
   already the truth. A release is never urgent enough to spend a wake
   on.
-- **Restore drill due** waits for the injectable clock (promise 16's
-  own pending), like "amber 3+ days". The transition watcher below is
-  built clock-first so both land as config, not surgery.
+- **Restore drill due** turned out to wait on a *record*, not a clock.
+  The clock landed with the watcher (`pulse::Clock`), and "amber 3+ days"
+  landed with it — but `pool::exit::drill` writes nothing to the log, so
+  there is no last-drill to be a year old and nothing to compare. One
+  `node_drill` line at the end of the drill makes this a second arm beside
+  the amber one rather than new machinery.
 
 ## The node half
 
@@ -177,12 +184,25 @@ poked*, which is the log's business; who and why is not.
 ### The safety watcher — vreji grows a pulse
 
 `safety::read` computes `Green | Amber | Red` on request; nothing
-watches it over time (promise 15's pending says exactly this). A small
-task in vreji recomputes on a cadence, keeps the last verdict in
-memory, and on a transition into `Red` — later, on `Amber` held 3+
-days, once the clock is injectable — calls `wake(@admins)`. Connected
-admin screens hear a `safety` ping on vreji's channel the same moment.
-This closes promise 15's "no trigger to assert" leg with the same stone.
+watched it over time (promise 15's pending said exactly this).
+`slepau/vreji/src/pulse.rs` is the task that does. It recomputes on a
+five-minute cadence, keeps the last verdict in memory, and on a
+transition into `Red` — or on an `Amber` that has held three days,
+measured on a clock a test can move — calls `wake(@admins)`. Whatever
+socket this box is holding hears an unaddressed `safety` ping the same
+moment, so a screen already open never needs waking; it carries
+`hops: 1`, so it never crosses the wire, because every node computes its
+own verdict and mine is not news for a peer's screen.
+
+An edge, not a level: holding red costs nothing more, and red → green →
+red tells again. The verdict a box *boots* with is the one case that
+needed thinking about twice. Treating it as pure baseline — never news —
+is what stops a crash loop becoming a phone that buzzes every five
+minutes, but it also swallowed the case the row exists for: a box that
+powers on already red, because the disk degraded while it was off, with
+nobody ever told. So a boot verdict earns **patience, not silence** — it
+waits three ticks of held red and then rings. This closes promise 15's
+"no trigger to assert" leg with the same stone.
 
 ## The client half
 
@@ -296,17 +316,29 @@ no counts of bytes.
 ## Sequencing — each step pays alone
 
 1. **The desktop stays up.** Tray, hide-on-close, `prevent_exit`.
-   Pays alone: D7 renewal and the mirror run overnight.
+   Pays alone: D7 renewal and the mirror run overnight. **Done**
+   (`app/src-tauri/src/tray.rs`) — and no tray means no hiding, so a
+   session with no status area still quits on a close.
 2. **Compose + budget on the client, pings-only.** `notify.rs`, the
    walk's diff, `talebox://open`. Pays alone: a running desktop
    speaks — shares, conflicts, updates — with zero node changes.
+   **Done** (`app/src-tauri/src/notify.rs`). One correction on the way:
+   the click's path for a note is `/app/chunk/edit/<id>`, not
+   `/app/chunk/<id>` — chunk's island router has no route for a bare id,
+   so the notice would have opened the island on an empty page.
 3. **Endpoints + pusher.** Enrollment field, `push.json`,
    `common::push`, `subscribe` in the socketed services. Pays alone:
    any registered device is woken by the events that already ping.
+   **Done.** The `subscribe` lines live in each service's `serve.rs` and
+   deliberately *not* in `Slepau::with_resource`: every service calls
+   that in both the one binary and the dev binaries, so a subscribe there
+   would put a second receiver on the same channel and wake every
+   addressed ping twice.
 4. **The two admin wakes.** auth's booking, vreji's watcher
    (clock-first). Pays alone: closes promise 16's join row and
    unblocks 15's amber leg — "nobody stares at a first-boot spinner"
-   becomes assertable.
+   becomes assertable. **Done** — `post_join` wakes after the commit, so
+   an admin is never sent to look at a booking that isn't there yet.
 5. **The Android receiver.** The Kotlin UP glue, wake-fetch-speak.
    Pays alone: the phone in a pocket hears the doorbell.
 6. **Docs close.** Promises 15/16, TO_FIX pointers, `atlas render`
@@ -325,7 +357,20 @@ no counts of bytes.
 - **The endpoint host learns timing** — one POST per debounce window
   per event burst. A family hosting its own distributor keeps even
   that at home; the payload is empty either way.
-- **"Amber 3+ days" and the restore drill** wait for the injectable
-  clock; the watcher is built to take one so they land as config.
+- **"Amber 3+ days" landed with the clock**; the restore drill did not,
+  because it was waiting on a record and not on time (above).
+- **A federated household can poke one endpoint twice.** A `Ping` carries
+  `users`, so a peer's ping wakes local registrations — which is right,
+  and is what makes a write at north reach a phone registered at south.
+  But an op-log replay puts the same device record on every box, so once
+  both have rebooted, one shared write can ring one phone from two boxes:
+  two POSTs, no bodies, each box's own five-minute window. Named rather
+  than fixed — de-duplicating would need cross-box wake state, which
+  costs more than the thing it saves.
+- **Endpoints ride the spine and the pool.** `Op::DeviceEnroll` carries
+  the whole user record, so a registration lands in redb and in sealed
+  heads, exactly as the argon2 password hash already does. Consistent, and
+  worth a deliberate decision if `push.json`'s "capability file, never
+  committed" discipline is ever meant to reach that far.
 - **`push.json` is a capability file** — treated like `devices.json`:
   `keys/`, owner-only, never committed, rotated by re-enrollment.

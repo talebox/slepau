@@ -1,100 +1,90 @@
 <script>
-	import { Router, Route, Link, navigate } from "routing";
-	import * as s from "./Login.module.scss";
 	import Notifications from "@comps/Notifications.svelte";
 	import { notifications } from "/common/stores/notifications";
 	import { fetchJson } from "@utils/network";
-	import cnfc from "@utils/classname";
 	import Invite from "./Invite.svelte";
-	const c = cnfc(s);
-	const path = new URLSearchParams(window.location.search).get(
-		"path",
-	);
-	// An invitee arrives here from a link, not from a nav tab — the
-	// login/register/reset tabs would only be noise for them.
-	const is_invite = window.location.pathname.replace(/\/$/, "").endsWith("/invite");
+	import { params_of, view_of } from "./view.js";
 
-	/** Only allow internal paths — no protocol, no `//` */
-	function safe_path(p) {
-		if (!p || !p.startsWith("/") || p.startsWith("//")) return "/";
-		return p;
+	// The URL decides the form — `view.js` is the map, and it's tested.
+	// Three views, one page: sign in, forgot, or an invite link's own room.
+	let view = view_of(location.pathname);
+	// `?path=` is the complete redirect target — the referring app passes
+	// its own `location.pathname`, prefix and all. Never prepend to it.
+	const { path } = params_of(location.search);
+
+	/**
+	 * Switch forms without leaving a history entry: login never does (the
+	 * back button skips it), and the forgot state is part of the same
+	 * page. The query rides along so a reload keeps the landing.
+	 */
+	function go(href) {
+		history.replaceState(null, "", href + location.search);
+		view = view_of(href);
 	}
 
 	let form;
 
 	function getValues() {
 		if (!form) return;
-		let data = Object.fromEntries(new FormData(form).entries());
-		// console.log(data);
-		return data;
+		return Object.fromEntries(new FormData(form).entries());
 	}
 
 	function onLogin() {
 		fetchJson(`/auth/login`, {
 			body: getValues(),
 		}).then(() => {
-			// `?path=` is the complete redirect target — the referring app
-			// passes its own `location.pathname`, prefix and all. Never
-			// prepend anything to it.
-			// `replace` so login leaves no history entry — back button
-			// skips it and goes to wherever the user was before.
-			location.replace(safe_path(path));
+			// `replace` so login leaves no history entry — back goes to
+			// wherever the user was before.
+			location.replace(path);
 		}, notifications.addError);
 	}
-	function onReset() {
+	function onChange() {
 		fetchJson(`/auth/reset`, { body: getValues() }).then(() => {
-			navigate("/login");
+			go("/login");
 			notifications.add("Password changed — sign in with the new one.");
 		}, notifications.addError);
 	}
-
-	const linkProps = ({ isCurrent }) => ({
-		class: c("a", isCurrent && "current"),
-	});
 </script>
 
+<svelte:window on:popstate={() => (view = view_of(location.pathname))} />
+
 <Notifications />
-<Router basepath="/login">
-	<form class="container fc" bind:this={form}>
-		{#if !is_invite}
-			<nav class="frw grow-c" style="margin-block: 20px;">
-				<Link to="./" replace getProps={linkProps}>Login</Link>
-				<Link to="reset" replace getProps={linkProps}>Reset</Link>
-			</nav>
-		{/if}
-		<Route path="invite">
-			<Invite path={safe_path(path)} />
-		</Route>
-		<Route>
-			<input name="user" placeholder="Username 🙂" />
+<form class="container fc" bind:this={form}>
+	{#if view === "invite"}
+		<!-- An invitee arrives from a link, not from the form — enrollment,
+		     or a reset link's new-password-only room. Invite.svelte switches
+		     on the kind. -->
+		<Invite {path} />
+	{:else if view === "forgot"}
+		<!-- No self-service reset: the household's recovery path is a
+		     person. The admin mints a one-use link (Users → Reset link) and
+		     it opens on this page, at /login/invite, asking for a new
+		     password only. -->
+		<h2>Forgot your password?</h2>
+		<p>Ask an admin for a reset link. It opens here — no old password needed.</p>
+		<p class="hint">Still know the old one? Change it here.</p>
+		<input name="user" placeholder="Username 🙂" />
+		<input type="password" name="old_pass" placeholder="Old password 🗝️" />
+		<input type="password" name="pass" placeholder="New password 🔑" />
+		<button type="submit" on:click|preventDefault={onChange}
+			>Change password</button
+		>
+		<a class="hint" href="/login" on:click|preventDefault={() => go("/login")}
+			>← Back</a
+		>
+	{:else}
+		<input name="user" placeholder="Username 🙂" />
+		<div class="pass">
 			<input type="password" name="pass" placeholder="Password 🔑" />
-			<button type="submit" on:click|preventDefault={onLogin}
-				>Login</button
+			<a
+				class="hint"
+				href="/login/reset"
+				on:click|preventDefault={() => go("/login/reset")}>Forgot?</a
 			>
-			<!-- No self-service reset: the household's recovery path is a
-			     person. Becoming a member is an invite link too — there is no
-			     Register tab. -->
-			<p class="hint">
-				Forgot your password? Ask your admin for a reset link.
-			</p>
-		</Route>
-		<Route path="reset">
-			<input name="user" placeholder="Username 🙂" />
-			<input
-				type="password"
-				name="old_pass"
-				placeholder="Old Password 🗝️"
-			/>
-			<input type="password" name="pass" placeholder="New Password 🔑" />
-			<button type="submit" on:click|preventDefault={onReset}
-				>Reset Password</button
-			>
-			<p class="hint">
-				Forgot the old one? Ask your admin for a reset link.
-			</p>
-		</Route>
-	</form>
-</Router>
+		</div>
+		<button type="submit" on:click|preventDefault={onLogin}>Login</button>
+	{/if}
+</form>
 
 <style>
 	/* :global so these also reach Invite.svelte's inputs — scoped rules
@@ -129,5 +119,21 @@
 	}
 	.container > button {
 		margin-top: 1em;
+	}
+	h2 {
+		text-align: center;
+	}
+	/* The password field and its quiet way out, on one line. */
+	.pass {
+		display: flex;
+		align-items: center;
+		gap: 0.75em;
+	}
+	.pass input {
+		min-width: 0;
+		flex: 1;
+	}
+	.pass a {
+		white-space: nowrap;
 	}
 </style>

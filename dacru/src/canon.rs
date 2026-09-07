@@ -74,6 +74,13 @@ const WIRE_BACKOFF: Duration = Duration::from_secs(5);
 /// two ops ever coalesce (each one is its own promise).
 pub const RESOURCE_PREFIX: &str = "media/tree/";
 
+/// Bytes of dropped files the room holds in memory at once, across open
+/// write buffers — one file may take it all. Past it a file is `EFBIG`, a
+/// write that would spend it `ENOSPC`: the bound that makes `truncate -s
+/// 1T` an errno instead of an allocation that takes the process — and
+/// every memory-only draft with it — down (DACRU-4).
+pub const HOLD: u64 = 1 << 30;
+
 /// Is this inode the tree room's to answer?
 pub fn in_room(ino: u64) -> bool { ino & TREE_BIT != 0 && ino & HOSTS_BIT == 0 }
 
@@ -146,6 +153,8 @@ pub struct TreeRoom {
 	queued_ino: HashMap<String, u64>,
 	/// Open write buffers — a file being dropped in.
 	bufs: HashMap<u64, Vec<u8>>,
+	/// What the open buffers may hold together — [`HOLD`], smaller in tests.
+	hold: u64,
 	/// Opened (read) files → where their bytes sit in the cache.
 	opened: HashMap<u64, PathBuf>,
 	next_ino: u64,
@@ -190,6 +199,7 @@ impl TreeRoom {
 			base_id: None,
 			queued_ino: HashMap::new(),
 			bufs: HashMap::new(),
+			hold: HOLD,
 			opened: HashMap::new(),
 			// 1 is the room's own root
 			next_ino: 2,
@@ -934,18 +944,47 @@ impl TreeRoom {
 		Ok(())
 	}
 
+	/// A buffer may grow to `end` bytes — bounded twice: one file never past
+	/// the hold (`EFBIG`), and the open buffers together never past it
+	/// either (`ENOSPC`). Checked before a byte is allocated, so a wild size
+	/// is an errno, never an allocation that takes the process down.
+	fn room_for(&self, ino: u64, end: u64) -> Result<usize, i32> {
+		if end > self.hold {
+			return Err(libc::EFBIG);
+		}
+		let others: u64 = self
+			.bufs
+			.iter()
+			.filter(|(k, _)| **k != ino)
+			.map(|(_, b)| b.len() as u64)
+			.sum();
+		if others.saturating_add(end) > self.hold {
+			return Err(libc::ENOSPC);
+		}
+		Ok(end as usize)
+	}
+
 	/// `truncate` (setattr's size) — belongs to an open write buffer;
 	/// resizing anchored bytes in place isn't a thing the room sells.
 	pub fn truncate(&mut self, ino: u64, size: u64) -> Result<(), i32> {
-		let buf = self.bufs.get_mut(&ino).ok_or(libc::EPERM)?;
-		buf.resize(size as usize, 0);
+		if !self.bufs.contains_key(&ino) {
+			return Err(libc::EPERM);
+		}
+		let size = self.room_for(ino, size)?;
+		if let Some(buf) = self.bufs.get_mut(&ino) {
+			buf.resize(size, 0);
+		}
 		Ok(())
 	}
 
 	/// `write` — into the open buffer; the wire sees nothing until release.
 	pub fn write(&mut self, ino: u64, offset: u64, data: &[u8]) -> Result<u32, i32> {
+		if !self.bufs.contains_key(&ino) {
+			return Err(libc::EPERM);
+		}
+		let end = offset.checked_add(data.len() as u64).ok_or(libc::EFBIG)?;
+		let end = self.room_for(ino, end)?;
 		let buf = self.bufs.get_mut(&ino).ok_or(libc::EPERM)?;
-		let end = offset as usize + data.len();
 		if buf.len() < end {
 			buf.resize(end, 0);
 		}
@@ -1263,6 +1302,41 @@ mod tests {
 				.expect("the listing returns");
 			assert_eq!(listed.map(|rows| rows.len()), Ok(want), "{body}");
 		}
+	}
+
+	/// DACRU-4: a dropped file's buffer is bounded — `truncate -s 1T` or a
+	/// write at a 1 TiB offset used to attempt the allocation and abort the
+	/// process — and what the room holds in memory across open buffers is
+	/// metered, `ENOSPC` when it's spent.
+	#[test]
+	fn a_dropped_files_buffer_is_bounded_and_metered() {
+		let dir = TmpDir::new("dacru_canon", "bounded_buffer");
+		let door = Door::open(vec![]);
+		let mut room = room_at(&door, &dir, None);
+		let a = room.create(TREE_ROOT_INO, "a.bin").unwrap().ino;
+		assert_eq!(room.truncate(a, 1 << 40), Err(libc::EFBIG));
+		assert_eq!(room.write(a, 1 << 40, b"x"), Err(libc::EFBIG));
+		assert_eq!(
+			room.write(a, u64::MAX, b"x"),
+			Err(libc::EFBIG),
+			"no overflow"
+		);
+		assert_eq!(room.meta_of(a).unwrap().size, 0, "nothing landed");
+
+		room.hold = 16;
+		assert!(room.write(a, 0, &[7u8; 12]).is_ok());
+		let b = room.create(TREE_ROOT_INO, "b.bin").unwrap().ino;
+		assert!(room.write(b, 0, &[7u8; 4]).is_ok(), "exactly full is fine");
+		assert_eq!(
+			room.write(b, 4, b"x"),
+			Err(libc::ENOSPC),
+			"the hold is spent across open buffers"
+		);
+		assert_eq!(
+			room.truncate(a, 17),
+			Err(libc::EFBIG),
+			"one file past the hold"
+		);
 	}
 
 	/// DACRU-1, end to end: a birth drains into a door whose `link` answers

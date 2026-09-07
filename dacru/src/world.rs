@@ -41,6 +41,12 @@ const GRACE_TTL: u64 = 24 * 60 * 60;
 /// ones visibly, with the error every program already handles.
 pub const DEFAULT_QUOTA: usize = 64 * 1024 * 1024;
 
+/// The most one note's buffer may grow to. A note is text; nothing this
+/// size is one, and past it `truncate`/`write` answer `EFBIG` instead of
+/// attempting an allocation that would take the process — and every
+/// memory-only draft — down (DACRU-4).
+pub const MAX_NOTE: usize = 16 * 1024 * 1024;
+
 /// What a syscall did, for the sync side to carry out. The World applies
 /// every effect locally (optimistically) before handing these out — and
 /// they cross the `crate::outbox` journal on the way, so they serialize.
@@ -527,15 +533,44 @@ impl World {
 
 	// ── the write side ─────────────────────────────────────────────────
 
-	/// `ENOSPC` before the buffer, not after: while the queue holds more
-	/// than `quota` unacked bytes, new writes are refused visibly. Unacked
-	/// writes are never evicted — the queue drains only by being answered.
+	/// Bytes this mount holds that aren't home yet: queued and unacked,
+	/// plus what's dirty in open buffers and every draft — `cp big-file
+	/// chunks/x.md` is held here long before it commits, and the quota
+	/// meters it from the first write (DACRU-4).
+	fn held(&self) -> usize {
+		let queued: usize = self.queued.values().sum();
+		let dirty: usize = self
+			.buffers
+			.values()
+			.filter(|b| b.dirty)
+			.map(|b| b.data.len())
+			.sum();
+		let drafts: usize = self.locals.values().map(|l| l.data.len()).sum();
+		queued + dirty + drafts
+	}
+
+	/// `ENOSPC` before the buffer, not after: while the mount holds more
+	/// than `quota` bytes that aren't home, new writes are refused visibly.
+	/// Unacked writes are never evicted — the queue drains only by being
+	/// answered.
 	fn ensure_room(&self) -> Result<(), i32> {
-		let used: usize = self.queued.values().sum();
-		if used > self.quota {
+		if self.held() > self.quota {
 			return Err(libc::ENOSPC);
 		}
 		Ok(())
+	}
+
+	/// A buffer may grow to `end` bytes: never past [`MAX_NOTE`] (a note is
+	/// text — `EFBIG`, and the process lives), and only while the mount
+	/// isn't already holding more than it may (`ENOSPC`, before the buffer
+	/// as ever). Checked before a byte is allocated.
+	fn room_for(&self, end: u64) -> Result<usize, i32> {
+		let end = usize::try_from(end)
+			.ok()
+			.filter(|end| *end <= MAX_NOTE)
+			.ok_or(libc::EFBIG)?;
+		self.ensure_room()?;
+		Ok(end)
 	}
 
 	/// `open(O_CREAT)` on a name that doesn't exist. `.md` names are
@@ -577,9 +612,9 @@ impl World {
 
 	/// Splices bytes in at `offset`, growing the buffer as needed
 	pub fn write(&mut self, ino: u64, offset: u64, data: &[u8]) -> Result<u32, i32> {
-		self.ensure_room()?;
+		let end = offset.checked_add(data.len() as u64).ok_or(libc::EFBIG)?;
+		let end = self.room_for(end)?;
 		let buf = self.buffer_of(ino).ok_or(libc::ENOENT)?;
-		let end = offset as usize + data.len();
 		if buf.len() < end {
 			buf.resize(end, 0);
 		}
@@ -589,8 +624,18 @@ impl World {
 	}
 
 	pub fn truncate(&mut self, ino: u64, size: u64) -> Result<(), i32> {
+		// A shrink always has room — `O_TRUNC` over a full queue must still
+		// open; only growth asks the quota
+		let growing = self
+			.read_bytes(ino)
+			.is_some_and(|b| (b.len() as u64) < size);
+		let size = if growing {
+			self.room_for(size)?
+		} else {
+			usize::try_from(size).map_err(|_| libc::EFBIG)?
+		};
 		let buf = self.buffer_of(ino).ok_or(libc::ENOENT)?;
-		buf.resize(size as usize, 0);
+		buf.resize(size, 0);
 		self.mark_written(ino);
 		Ok(())
 	}
@@ -1497,6 +1542,53 @@ mod tests {
 		// …until the owner acks and the queue drains
 		w.clear_dirty(&["aaaaa".into()]);
 		assert!(w.write(ino, 0, b"x").is_ok());
+	}
+
+	/// DACRU-4: the quota meters what's dirty, not only what's committed —
+	/// `cp big-file chunks/x.md` used to hold it all in RAM unmetered, and
+	/// the refusal is the one every program handles.
+	#[test]
+	fn dirty_bytes_count_against_the_quota_before_they_commit() {
+		let mut w = world(&[note("aaaaa", "trip", &[])]);
+		w.quota = 8;
+		let ino = w.lookup(ROOT_INO, "trip.md").unwrap().ino;
+		w.open_file(ino);
+		// The first write fills the buffer past the quota; nothing committed
+		assert!(w.write(ino, 0, b"# Trip\nabcdefghij\n").is_ok());
+		assert_eq!(
+			w.write(ino, 20, b"x"),
+			Err(libc::ENOSPC),
+			"the dirty buffer is metered"
+		);
+		// A draft is dirty by definition too
+		let mut w = world(&[]);
+		w.quota = 8;
+		let draft = w.create(ROOT_INO, "big.md", true).unwrap();
+		assert!(w.write(draft, 0, b"0123456789").is_ok());
+		assert_eq!(w.write(draft, 10, b"x"), Err(libc::ENOSPC));
+	}
+
+	/// DACRU-4: `truncate -s 1T` and a write at a 1 TiB offset used to
+	/// attempt the allocation — abort, the whole process, every draft with
+	/// it. A note is text: past the quota is `EFBIG`, and the process lives.
+	#[test]
+	fn an_absurd_size_is_efbig_not_an_abort() {
+		let mut w = world(&[note("aaaaa", "trip", &[])]);
+		let ino = w.lookup(ROOT_INO, "trip.md").unwrap().ino;
+		w.open_file(ino);
+		assert_eq!(w.truncate(ino, 1 << 40), Err(libc::EFBIG));
+		assert_eq!(w.write(ino, 1 << 40, b"x"), Err(libc::EFBIG));
+		assert_eq!(
+			w.write(ino, u64::MAX, b"x"),
+			Err(libc::EFBIG),
+			"no overflow"
+		);
+		// …and the note is untouched by any of it
+		assert_eq!(w.read_bytes(ino).unwrap(), b"# trip\n");
+		assert!(
+			w.write(ino, 0, b"# Trip\n").is_ok(),
+			"ordinary writes still land"
+		);
 	}
 
 	#[test]

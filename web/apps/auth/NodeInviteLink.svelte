@@ -7,11 +7,12 @@
 	/** `{id, secret, grant, expires, root, node, addrs, epoch}` from the mint. */
 	export let invite;
 
-	// The box may answer on a name that isn't the one this admin typed into
-	// their own address bar, so the address the new box will dial stays
-	// editable — and it goes in the invite, not in a follow-up message.
-	// `share_origin`, not `location.origin`: in the app the page's origin is
-	// the webview's, and it must not leak into the invite JSON.
+	// The doc's own address for this box, when first boot recorded one;
+	// the door the admin is standing at otherwise. The box may answer on a
+	// name that isn't the one this admin typed into their own address bar,
+	// so it stays editable — and it goes in the invite, not in a follow-up
+	// message. `share_origin`, not `location.origin`: in the app the page's
+	// origin is the webview's, and it must not leak into the invite JSON.
 	let addr = invite.addrs?.[0] || share_origin();
 
 	// One line, four fields: where to call, who to trust, the secret, and
@@ -61,6 +62,12 @@
 		Address the new box should call:
 		<input class="border" bind:value={addr} />
 	</label>
+	{#if !invite.addrs?.length}
+		<p class="hint warn-text">
+			This box has no address yet — the wire can't form until one is
+			signed in.
+		</p>
+	{/if}
 
 	<p class="hint">
 		Below is the family's fingerprint — the new box will trust nothing

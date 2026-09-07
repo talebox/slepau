@@ -168,16 +168,17 @@ pub fn pin_root(root: &[u8; 32]) -> PoolResult<()> {
 
 // ── the three calls ────────────────────────────────────────────────────
 
-/// `POST /auth/fed/join`: present the secret and this box's node key.
+/// `POST /auth/fed/join`: present the secret, this box's node key, and
+/// where to dial it back.
 ///
 /// The secret burns here; the node key is public and never travels again.
-pub fn post_join(invite: &Invite, pool: &Pool) -> PoolResult<()> {
-	let body = serde_json::json!({
-		"id": invite.id,
-		"secret": invite.secret,
-		"node_pk": hex::encode(pool.node_public()),
-		"addrs": [],
-	});
+/// `addrs` is what this box knows about its own door
+/// ([`crate::first_boot::my_addrs`]); it lands in the entry the approval
+/// signs, so the root box can dial this one. Empty is legitimate — a
+/// phone-shaped box behind NAT — since a box nobody can dial still dials
+/// the root, and one address between the two is all a wire needs.
+pub fn post_join(invite: &Invite, pool: &Pool, addrs: &[String]) -> PoolResult<()> {
+	let body = join_body(invite, &pool.node_public(), addrs);
 	let (status, body) = request(
 		&invite.addr,
 		"POST",
@@ -193,6 +194,23 @@ pub fn post_join(invite: &Invite, pool: &Pool) -> PoolResult<()> {
 		)));
 	}
 	Ok(())
+}
+
+/// The join as posted — what `auth`'s `JoinRequest` reads. Its own function
+/// so the shape has a test without a box to post to: this used to send
+/// `addrs: []` whatever the box knew, which left the joiner's entry
+/// address-less in every doc an approval ever signed (FED-11).
+pub fn join_body(
+	invite: &Invite,
+	node_pk: &[u8; 32],
+	addrs: &[String],
+) -> serde_json::Value {
+	serde_json::json!({
+		"id": invite.id,
+		"secret": invite.secret,
+		"node_pk": hex::encode(node_pk),
+		"addrs": addrs,
+	})
 }
 
 /// What the doc said about us, once it says anything at all.

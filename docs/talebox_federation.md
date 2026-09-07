@@ -458,6 +458,21 @@ throwaway second node; the wave orders reader-before-owner.
    `web/common` renders foreign ids inline (media in chunks, chunks in
    tavla). Joins `config/routes.toml` under `front`, so every door
    answers it identically.
+
+   **As built (2026-09-07), half of each sentence.** "One scheme" holds
+   at the door — `/x/{id}` is the whole URL, and a foreign id 307s to
+   its owner — but local resolution is not one resolver:
+   `web/resolve.rs` asks each kind's public face in turn (chunk's
+   `/page/{id}`, then media's `/media/{id}`) with the caller's own
+   headers and serves the first face that answers, as it came — in
+   place, no redirect; a 400 is "not this kind's shape", a 401/403/404
+   that kind's own refusal, an unknown id `Nothing here answers to
+   {id}.` The kinds are a list in code, not `routes.toml`, and media's
+   face is the bytes (it has no per-id page). The shared component,
+   `web/common`'s `Resolve.svelte`, renders *local* ids inline; its
+   307-following phase — foreign ids inline — waits on the doc layer
+   (`docs/ui/plan.md` §Resolve). "Served from a local replica" is not
+   built: a foreign id always goes to the owner.
 5. **`Fenced` middleware in `common`**: `owner_of(dataset) != me` →
    serve reads, refuse writes — `Err(Fenced)` on socket messages
    carrying `value`, the same guard as an axum layer. Wired to doc
@@ -624,13 +639,30 @@ plus:
   The wire must dial through lasna's tunnel exactly like clients do —
   if that coupling turns out awkward, the fallback is both nodes
   dialing a relay, which smells like a broker. Resolve in M1 with the
-  real network, not on localhost. *Found 2026-09-07, still open:* the
-  join ceremony itself leaves **both** entries address-less
-  (`Doc::bootstrap` writes none, the joiner posts `addrs: []`), so
-  until an operator signs an address into the root's entry
-  (`talebox doc sign --file`, what `test fed` and `it/join_ceremony.rs`
-  do) `fed::should_dial` has nobody to dial: no wire, and nothing that
-  rides it — the family key included — arrives.
+  real network, not on localhost. *Found 2026-09-07 and fixed the same
+  day (FED-11):* the join ceremony used to leave **both** entries
+  address-less (`Doc::bootstrap` wrote none, the joiner posted
+  `addrs: []`), so `fed::should_dial` had nobody to dial and no wire —
+  nor anything that rides one, the family key included — formed until
+  an operator signed an address in by hand. Now the founder's entry
+  carries its address from epoch 1 (`first_boot::my_addrs`, through
+  `Doc::bootstrap_at`): `TALEBOX_ADDR` when it is set — the front
+  door's URL, and **empty means none**, a box behind NAT that dials
+  out — else the door the box is bound to when the bind names a host
+  (`127.0.0.1:4123` → `http://127.0.0.1:4123`; the shipped `0.0.0.0`
+  names none). The joiner posts the same knowledge with its join, so
+  a product join leaves a road between the two and the wire forms on
+  its own; one address between a pair is enough (`Doc::wire_between`),
+  the side without one dials. The approval screen prints the road
+  (`Approved.why`), `Ceremony::wired()` answers "is there a transport
+  and a road" rather than "is a peer connected this second", and a
+  household with no address on either side is told so in one sentence
+  instead of silently — the invite screen says the same when the box
+  has none. `TALEBOX_ADDR` is read at founding: a box that learns its
+  address later signs it in with `talebox doc sign --file`. The
+  by-hand `doc sign` is gone from `it/join_ceremony.rs`;
+  `scripts/fed.nu`'s stays, since `fed join` enrols by editing the doc
+  rather than through the product join.
 - **Two epochs, one word.** The doc epoch (u64, fencing) and the head
   key-epoch (u8, re-keying reserve) must never be conflated — naming
   in code (`doc_epoch` vs `key_epoch`) is the cheap insurance; do it

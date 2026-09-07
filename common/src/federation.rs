@@ -137,7 +137,9 @@ pub struct Doc {
 #[serde(default)]
 pub struct NodeEntry {
 	/// Where to dial it. Tried in order; a household behind NAT lists its
-	/// lasna address, exactly like a client would.
+	/// lasna address, exactly like a client would. The founder's is written
+	/// at epoch 1 ([`Doc::bootstrap_at`]) and a joiner posts its own with the
+	/// join, so a product join leaves a road between the two (FED-11).
 	pub addrs: Vec<String>,
 	/// The Ed25519 key that signs this node's heads and proves it on the
 	/// wire. The doc is the CA — there is no WebPKI on this plane.
@@ -237,10 +239,32 @@ impl Doc {
 	/// node, root tier. First boot writes this so that every mechanism
 	/// downstream — routing, placement, fencing — has a doc to read from
 	/// the very first second, and joining a second node is a diff.
+	///
+	/// This one is for a box that knows no address of its own. A box that
+	/// does — first boot, from `TALEBOX_ADDR` or the door it is bound to —
+	/// writes it in with [`Doc::bootstrap_at`], so the second node has a
+	/// road to dial the day it joins.
 	pub fn bootstrap(name: &str, node_pk: [u8; 32], household: &str) -> Self {
+		Self::bootstrap_at(name, node_pk, household, vec![])
+	}
+
+	/// [`Doc::bootstrap`], with the founder's own address written in.
+	///
+	/// A doc whose entries all list no address is a doc nobody dials from
+	/// (`talebox`'s `fed::should_dial`). The join ceremony used to leave both
+	/// entries that way — this wrote none, the joiner posted `addrs: []` —
+	/// so no wire, nor anything that rides one, the family key included,
+	/// formed until an operator signed an address in by hand (FED-11). The
+	/// founder's address is known at first boot, so it goes in at epoch 1.
+	pub fn bootstrap_at(
+		name: &str,
+		node_pk: [u8; 32],
+		household: &str,
+		addrs: Vec<String>,
+	) -> Self {
 		let mut nodes = BTreeMap::new();
 		nodes.insert(name.to_string(), NodeEntry {
-			addrs: vec![],
+			addrs,
 			node_pk,
 			household: household.to_string(),
 			caps: [CAP_MEMBER, CAP_ROOT]
@@ -283,6 +307,17 @@ impl Doc {
 			.iter()
 			.find(|(_, e)| &e.node_pk == node_pk)
 			.map(|(n, e)| (n.as_str(), e))
+	}
+
+	/// **Can a wire form between these two?** One of them has to list an
+	/// address for the other to dial. Which side dials is `talebox`'s
+	/// `fed::should_dial`; this is the half of its answer that says whether
+	/// anybody does. Two address-less entries are a pair nobody connects,
+	/// however healthy both boxes are — the state every product join left a
+	/// fresh household in before FED-11.
+	pub fn wire_between(&self, a: &str, b: &str) -> bool {
+		let listed = |name: &str| self.node(name).is_some_and(|e| !e.addrs.is_empty());
+		a != b && (listed(a) || listed(b))
 	}
 
 	/// Every enrolled node key — what [`pool::head::Heads`] verifies against
@@ -811,10 +846,18 @@ impl Fed {
 
 	/// The signed envelope on disk, unverified — what `doc show` prints and
 	/// what the wire re-sends to a stale peer.
+	///
+	/// `None` is the file not being there, and nothing else. "No doc" is the
+	/// one answer that lets [`Fed::sign`] take any base — a wiped doc coming
+	/// back above its fence — so a doc that is there and can't be read is
+	/// held as the error it is (P1), the way boot holds it ([`Fed::held_a_doc`]);
+	/// answered as an absence, a permission blip was a base-less signature.
 	pub fn signed(&self) -> PoolResult<Option<SignedDoc>> {
 		let path = self.doc_path();
-		let Ok(text) = fs::read_to_string(&path) else {
-			return Ok(None);
+		let text = match fs::read_to_string(&path) {
+			Ok(text) => text,
+			Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+			Err(e) => return Err(PoolError::Io(format!("{path:?}: {e}"))),
 		};
 		serde_json::from_str(&text)
 			.map(Some)
@@ -862,6 +905,29 @@ impl Fed {
 	/// the resolution converge instead of flap.
 	pub fn accept(&self, signed: &SignedDoc) -> PoolResult<Arc<Doc>> {
 		let _hold = self.hold()?;
+		self.accept_held(signed)
+	}
+
+	/// [`Fed::accept`] for a doc minted by hand from a known base — the
+	/// flip, which signs epoch+1, fences the old owner for up to fifteen
+	/// seconds, and only then accepts. Under the [`Hold`] the fence is
+	/// compared to `base` first: a signature that landed meanwhile — an
+	/// approval, a `doc sign` in another process — took the epoch this doc
+	/// claims, and accepting by epoch alone met the two at the tiebreak,
+	/// which either dropped that doc's enrollment or refused this one after
+	/// a peer had already taken it. Refused instead, with the sentence
+	/// [`Fed::sign`] gives the same race. The one exception is bytes already
+	/// in force: an old owner that is this very box took the doc through the
+	/// node during the fence, and a redelivery is free.
+	pub fn accept_from_base(&self, signed: &SignedDoc, base: u64) -> PoolResult<Arc<Doc>> {
+		let _hold = self.hold()?;
+		let seen = self.seen_epoch();
+		if seen != base && self.signed()?.as_ref() != Some(signed) {
+			return Err(PoolError::Refused(format!(
+				"The placement doc moved to epoch {seen} while this change was being \
+				 made (it started from epoch {base}). Start again from the doc in force."
+			)));
+		}
 		self.accept_held(signed)
 	}
 

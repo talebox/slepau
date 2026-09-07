@@ -68,6 +68,35 @@ fn founded_wired(
 	(dir, ceremony.with_wire(wire), rx)
 }
 
+/// [`founded`] for a box that knows where its own door is — what first boot
+/// writes when `TALEBOX_ADDR` (or a bound, non-wildcard front door) says so.
+fn founded_at(test: &str, node_pk: [u8; 32], addrs: &[&str]) -> (PathBuf, Ceremony) {
+	let dir = tmp(test);
+	let secret = dir.join("root.k");
+	let public = dir.join("root.pub");
+	let root = RootKey::load_or_mint(&secret, &public).unwrap();
+	let fed = Fed::open(&dir, root.public()).unwrap();
+	let name = Doc::node_name(&node_pk);
+	let doc = Doc::bootstrap_at(
+		&name,
+		node_pk,
+		"north",
+		addrs.iter().map(|a| a.to_string()).collect(),
+	);
+	fed.sign(&root, &doc).unwrap();
+	(dir.clone(), Ceremony::at(&dir, &public, &secret, node_pk))
+}
+
+/// The `talebox` bin at the first approval of a fresh household: a node that
+/// can dial (its `Gossip` on the plane — pinned here as the fencer) and a
+/// wire nobody is draining yet, because the box being approved has no doc to
+/// dial with until this very signature reaches it.
+fn with_a_node(ceremony: Ceremony) -> Ceremony {
+	ceremony
+		.with_wire(WireHandle::new())
+		.with_fencer(confirms())
+}
+
 fn grant(tier: Tier, household: &str) -> NodeGrant {
 	NodeGrant {
 		tier,
@@ -127,6 +156,51 @@ impl common::gossip::Gossip for Fencer {
 			.map(|ok| format!("{name} \u{2014} {ok} {}", doc.doc_epoch))
 			.map_err(|err| format!("{name} \u{2014} {err}"));
 		Box::pin(async move { word })
+	}
+}
+
+/// The old owner "confirms" — and while it is doing so, an approval lands
+/// on this same box through auth's other door: a second face over the same
+/// folder, as a click is. Epoch N+1 is taken by the time the flip comes
+/// back with its own N+1.
+struct RacedByAnApproval(PathBuf);
+
+impl common::gossip::Gossip for RacedByAnApproval {
+	fn take_doc(&self, _: &str, _: &SignedDoc) -> bool { true }
+	fn take_head(&self, _: &str, _: &pool::head::SignedHead) -> bool { true }
+	fn fence_owner<'a>(
+		&'a self,
+		name: &'a str,
+		_: &'a Doc,
+		_: &'a SignedDoc,
+	) -> std::pin::Pin<
+		Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>,
+	> {
+		let dir = &self.0;
+		Ceremony::at(dir, &dir.join("root.pub"), &dir.join("root.k"), key(1))
+			.approve(&join(key(15), grant(Tier::Member, "east")))
+			.expect("the racing approval signs");
+		Box::pin(async move { Ok(format!("{name} \u{2014} confirmed")) })
+	}
+}
+
+/// A node that must never be asked: a flip attested dead has nobody to
+/// dial, and dialing anyway is fifteen seconds per address spent on a box
+/// a human already said is gone.
+struct MustNotDial;
+
+impl common::gossip::Gossip for MustNotDial {
+	fn take_doc(&self, _: &str, _: &SignedDoc) -> bool { true }
+	fn take_head(&self, _: &str, _: &pool::head::SignedHead) -> bool { true }
+	fn fence_owner<'a>(
+		&'a self,
+		name: &'a str,
+		_: &'a Doc,
+		_: &'a SignedDoc,
+	) -> std::pin::Pin<
+		Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>,
+	> {
+		panic!("a flip attested dead dialed '{name}' anyway");
 	}
 }
 
@@ -283,6 +357,89 @@ fn approving_a_member_sends_the_family_key_sealed_to_it() {
 	);
 }
 
+// ── FED-11: the approval says whether a wire will form ──────────────────
+
+/// At the first approval of a fresh household nobody is connected — the
+/// joiner has no doc to dial with until this signature reaches it — so "is
+/// a peer draining the wire right now" answers *no* for every first join and
+/// the screen told a family to copy `doc.json` by hand. The honest question
+/// is whether the doc names a road: this box lists an address, so the new
+/// box dials it, and the doc and the family key ride that wire.
+#[test]
+fn an_approval_on_a_box_with_an_address_says_the_wire_will_form() {
+	let (_, ceremony) = founded_at("road_mine", key(1), &["http://north.example:4000"]);
+	let ceremony = with_a_node(ceremony);
+	let approved = ceremony
+		.approve(&join(key(2), grant(Tier::Member, "south")))
+		.unwrap();
+	assert!(
+		approved.delivered,
+		"this box has an address, so the new box dials it: {}",
+		approved.why
+	);
+	assert!(
+		approved.why.contains("north.example"),
+		"the sentence names the road: {}",
+		approved.why
+	);
+}
+
+/// The other direction: a box that knows no address of its own can still be
+/// on the wire with a joiner that posted one — it is the side that dials.
+#[test]
+fn a_joiner_that_lists_an_address_is_reachable_from_a_box_that_has_none() {
+	let (_, ceremony) = founded("road_theirs", key(1));
+	let ceremony = with_a_node(ceremony);
+	let approved = ceremony
+		.approve(&reachable(key(2), grant(Tier::Member, "south")))
+		.unwrap();
+	assert!(
+		approved.delivered,
+		"the joiner listed an address, so this box dials it: {}",
+		approved.why
+	);
+	assert!(approved.why.contains("south.example"), "{}", approved.why);
+}
+
+/// No address on either side is the one case the wire truly cannot form —
+/// and the screen has to say *that*, not "no wire" as if a transport were
+/// missing. A subscriber on the wire (a peer connected right now) does not
+/// change the answer: the new box is still unreachable and unreached.
+#[test]
+fn an_approval_with_no_address_anywhere_says_the_wire_cannot_form() {
+	let (_, ceremony, _rx) = founded_wired("road_none", key(1));
+	let approved = ceremony
+		.approve(&join(key(2), grant(Tier::Member, "south")))
+		.unwrap();
+	assert!(
+		!approved.delivered,
+		"no address on either side, so no wire can form: {}",
+		approved.why
+	);
+	assert!(
+		approved.why.contains("no address"),
+		"the sentence says what is missing: {}",
+		approved.why
+	);
+}
+
+/// A box with no transport at all — the standalone `auth` binary — is the
+/// one place "copy doc.json by hand" is still the truth.
+#[test]
+fn an_approval_on_a_box_with_no_transport_says_the_doc_stays_here() {
+	let (_, ceremony) =
+		founded_at("road_no_transport", key(1), &["http://north.example:4000"]);
+	let approved = ceremony
+		.approve(&join(key(2), grant(Tier::Member, "south")))
+		.unwrap();
+	assert!(!approved.delivered, "{}", approved.why);
+	assert!(
+		approved.why.contains("doc.json"),
+		"a box with nothing to carry a doc says how it travels instead: {}",
+		approved.why
+	);
+}
+
 /// …and approving a blind holder puts nothing but the doc on it. Not a
 /// key it couldn't open — no key at all: the tier the signed doc records
 /// gates the send, so the message is never built.
@@ -344,7 +501,11 @@ async fn a_flip_it_cannot_fence_needs_a_death_attested() {
 	let plan = ceremony.flip(&dataset, &me, true, false).await.unwrap();
 	assert!(plan.signed && plan.dead);
 	assert_eq!(plan.epoch, epoch + 1);
-	assert!(plan.fenced.contains("never confirmed"), "{}", plan.fenced);
+	assert!(
+		plan.fenced.contains("not dialed"),
+		"a corpse is not dialed, and the plan says so: {}",
+		plan.fenced
+	);
 	assert_eq!(as_verified(&dir).owner_of(&dataset), Some(me.as_str()));
 }
 
@@ -412,6 +573,80 @@ async fn a_peer_with_no_address_is_not_deliverable_even_over_a_wire() {
 		.await
 		.unwrap_err();
 	assert!(refused.why.contains("no address"), "{refused:?}");
+}
+
+/// **A flip that raced an approval is refused, not forked.** The flip mints
+/// N+1 from the doc it planned on, fences the old owner for up to fifteen
+/// seconds, and only then accepts — and an approval that landed meanwhile
+/// signed N+1 too. Accepting by epoch alone met the two at the tiebreak:
+/// either the flip was refused after the old owner had already taken it,
+/// or the flip won by digest and the enrollment vanished. Accepting **from
+/// the base the edit was made on** refuses the flip instead, keeps the
+/// approval, and says what the old owner is holding.
+#[tokio::test]
+async fn a_flip_that_raced_an_approval_is_refused_rather_than_forked() {
+	let (dir, ceremony, _wire) = founded_wired("flip_raced", key(1));
+	let me = ceremony.me().unwrap();
+	let peer = reachable(key(14), grant(Tier::Member, "south"));
+	ceremony.approve(&peer).unwrap();
+	let dataset = format!("{}/chunk", peer.name);
+	let east = Doc::node_name(&key(15));
+
+	let ceremony = ceremony
+		.with_live([peer.name.clone()].into_iter().collect())
+		.with_fencer(std::sync::Arc::new(RacedByAnApproval(dir.clone())));
+	let refused = ceremony
+		.flip(&dataset, &me, false, false)
+		.await
+		.unwrap_err();
+	assert!(
+		refused.why.contains("never took force"),
+		"the old owner holds a doc that never took force, and the sentence says so: \
+		 {refused:?}"
+	);
+	assert!(
+		refused.hint.contains("again"),
+		"and the way out is a flip signed from the doc in force: {refused:?}"
+	);
+
+	let doc = as_verified(&dir);
+	assert!(
+		doc.nodes.contains_key(&east),
+		"the approval that landed first stands"
+	);
+	assert_eq!(
+		doc.owner_of(&dataset),
+		Some(peer.name.as_str()),
+		"the flip signed nothing into force"
+	);
+	assert_eq!(doc.doc_epoch, 3, "one epoch was spent: the approval's");
+}
+
+/// **A flip attested dead dials nobody.** The ledger said `dead` skips the
+/// fence; it skipped only the *refusal* — every address was still dialed,
+/// fifteen seconds each, before the human's word was taken. A corpse has
+/// nobody to confirm, so the dial is skipped outright and the plan says so.
+#[tokio::test]
+async fn a_flip_attested_dead_dials_nobody() {
+	let (dir, ceremony, _wire) = founded_wired("flip_dead_no_dial", key(1));
+	let me = ceremony.me().unwrap();
+	let peer = reachable(key(16), grant(Tier::Member, "south"));
+	ceremony.approve(&peer).unwrap();
+	let dataset = format!("{}/chunk", peer.name);
+
+	let plan = ceremony
+		.with_live([peer.name.clone()].into_iter().collect())
+		.with_fencer(std::sync::Arc::new(MustNotDial))
+		.flip(&dataset, &me, true, false)
+		.await
+		.unwrap();
+	assert!(plan.signed && plan.dead);
+	assert!(
+		plan.fenced.contains("dead") && !plan.fenced.contains("never confirmed"),
+		"the plan says the old owner was not dialed, not that it failed to answer: {}",
+		plan.fenced
+	);
+	assert_eq!(as_verified(&dir).owner_of(&dataset), Some(me.as_str()));
 }
 
 /// **A flip whose old owner never confirms opens nobody** (FED-4b).

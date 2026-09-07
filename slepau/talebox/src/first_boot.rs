@@ -13,7 +13,7 @@
 //! | PASETO keys | files absent | minted by `auth::keys::generate` |
 //! | pool keys | files absent | minted by `Pool::open_at` (auto) |
 //! | family root key | file absent | minted by `RootKey::load_or_mint` |
-//! | the placement doc | absent from the pool | epoch 1, this node, root tier — signed and printed |
+//! | the placement doc | absent from the pool | epoch 1, this node, root tier, at the address the box knows ([`my_addrs`]) — signed and printed |
 //! | the front door | — | nothing to install: the binary routes itself (`crate::web`); the URL is printed |
 //! | the first super | nobody in auth's DB | the account prompt: username + password, written into auth's DB (docs/auth_roles.md, Decision 3) |
 //! | escrow (object #0) | absent from the pool | the ceremony: passphrase generated, printed once, human confirms |
@@ -239,7 +239,7 @@ fn join_ceremony(data_dir: &Path, pool: &Pool) -> PoolResult<()> {
 	.write(data_dir)?;
 
 	println!("Sending your join to {} …", invite.addr);
-	join::post_join(&invite, pool)?;
+	join::post_join(&invite, pool, &my_addrs())?;
 	println!("Booked. An admin needs to approve you.");
 
 	// The admin's click signs epoch+1; the doc appears on GET /fed/doc the
@@ -330,6 +330,59 @@ pub fn data_dir() -> PathBuf {
 /// subcommand has to find this box's own pool and keys, never mint a
 /// stranger's in the cwd.
 pub fn node_env() { default_config(&data_dir()); }
+
+/// **What this box knows about its own door** — the addresses its doc entry
+/// lists, where a peer dials it.
+///
+/// `TALEBOX_ADDR` decides when it is set: the front door's URL
+/// (`https://north.example`, or a comma-separated few), and **empty means
+/// none** — a box behind NAT that nobody dials and that dials out instead.
+/// Unset, the answer is the door the box is bound to, when the bind names a
+/// host (`127.0.0.1:4123` → `http://127.0.0.1:4123`, which is what every
+/// test lane and a LAN box mean); a wildcard bind (`0.0.0.0:4000`, the
+/// shipped default) names no host and so no address, and a box whose own
+/// door is off (`TALEBOX_WEB=0`) has nothing of its own to name.
+///
+/// The founder writes this into epoch 1 ([`ensure_doc`]) and the joiner
+/// posts it with its join ([`join::post_join`]) — how a product join leaves
+/// a road between the two entries, with no operator signing one in by hand
+/// (FED-11). Read at founding: a box that learns its address later signs it
+/// in with `talebox doc sign --file`.
+pub fn my_addrs() -> Vec<String> {
+	let addr = std::env::var("TALEBOX_ADDR").ok();
+	let socket = env_or("TALEBOX_WEB_SOCKET", default_ports::WEB_SOCKET);
+	let web_on = !matches!(
+		std::env::var("TALEBOX_WEB").as_deref(),
+		Ok("0" | "off" | "false" | "no")
+	);
+	addrs_from(addr.as_deref(), &socket, web_on)
+}
+
+/// [`my_addrs`], as a function of its three inputs.
+pub(crate) fn addrs_from(addr: Option<&str>, socket: &str, web_on: bool) -> Vec<String> {
+	if let Some(addr) = addr {
+		return addr
+			.split(|c: char| c == ',' || c.is_whitespace())
+			.map(str::trim)
+			.filter(|a| !a.is_empty())
+			// A bare `host:port` would be dialed as a path.
+			.map(|a| {
+				if a.contains("://") {
+					a.to_owned()
+				} else {
+					format!("http://{a}")
+				}
+			})
+			.collect();
+	}
+	if !web_on {
+		return vec![];
+	}
+	match socket.parse::<std::net::SocketAddr>() {
+		Ok(bound) if !bound.ip().is_unspecified() => vec![format!("http://{bound}")],
+		_ => vec![],
+	}
+}
 
 /// Sets the per-service env defaults a fresh box needs, if they aren't
 /// already set by a config file. Prints what it chose.
@@ -450,7 +503,7 @@ fn ensure_pool() -> PoolResult<Pool> {
 fn ensure_doc(pool: &Pool) -> PoolResult<()> {
 	let secret = PathBuf::from(env_or("K_ROOT", K_ROOT.as_str()));
 	let public = PathBuf::from(env_or("K_ROOT_PUB", K_ROOT_PUB.as_str()));
-	match crate::doc::bootstrap(pool, &POOL_HOUSEHOLD, &secret, &public)? {
+	match crate::doc::bootstrap(pool, &POOL_HOUSEHOLD, &secret, &public, my_addrs())? {
 		Bootstrapped::Already { epoch, .. } => {
 			println!("Placement doc: found (epoch {epoch})");
 		},
@@ -459,6 +512,16 @@ fn ensure_doc(pool: &Pool) -> PoolResult<()> {
 				"Placement doc: signed, epoch {} — this box is '{}', household '{}'",
 				doc.epoch, doc.node, doc.household
 			);
+			// The road the second box takes to this one. A doc with no
+			// address in it is a household no wire ever forms in, and that is
+			// worth one line now rather than an afternoon later (FED-11).
+			match doc.addrs.first() {
+				Some(addr) => println!("  Other boxes reach you at {addr}."),
+				None => println!(
+					"  No address yet — set TALEBOX_ADDR to your front door so other boxes \
+					 can reach you."
+				),
+			}
 		},
 	}
 	Ok(())
@@ -470,10 +533,14 @@ fn ensure_doc(pool: &Pool) -> PoolResult<()> {
 /// deployment that *wants* nginx in front (TLS, a public domain) proxies to
 /// this socket and the door behaves the same.
 fn announce_front_door() {
-	let socket = std::env::var("TALEBOX_WEB_SOCKET")
-		.unwrap_or_else(|_| default_ports::WEB_SOCKET.into());
-	let port = socket.rsplit(':').next().unwrap_or(&socket);
-	println!("Front door: http://<this-box>:{port}");
+	match my_addrs().into_iter().next() {
+		Some(addr) => println!("Front door: {addr}"),
+		None => {
+			let socket = env_or("TALEBOX_WEB_SOCKET", default_ports::WEB_SOCKET);
+			let port = socket.rsplit(':').next().unwrap_or(&socket);
+			println!("Front door: http://<this-box>:{port}");
+		},
+	}
 	println!("For public access use nginx with config at out/nginx");
 }
 

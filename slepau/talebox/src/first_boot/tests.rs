@@ -58,6 +58,55 @@ fn the_ceremony_that_prints_a_passphrase_refuses_without_somebody_to_read_it() {
 	);
 }
 
+// ── the address a doc entry lists (FED-11) ─────────────────────────────
+
+/// What the box writes into its own doc entry — the founder at epoch 1, the
+/// joiner with its join. `TALEBOX_ADDR` decides when set (empty is *none*);
+/// unset, the bound door names it when the bind names a host, and a wildcard
+/// bind — the shipped default — is a box that knows no address, honestly.
+#[test]
+fn a_box_lists_the_door_it_knows_and_none_it_doesnt() {
+	// The operator said so.
+	assert_eq!(
+		addrs_from(Some("https://north.example"), "0.0.0.0:4000", true),
+		vec!["https://north.example"]
+	);
+	assert_eq!(
+		addrs_from(Some("north.example:4000"), "0.0.0.0:4000", true),
+		vec!["http://north.example:4000"],
+		"a bare host gets the scheme the dialer needs"
+	);
+	assert_eq!(
+		addrs_from(
+			Some("https://a.example, https://b.example"),
+			"127.0.0.1:4000",
+			true
+		),
+		vec!["https://a.example", "https://b.example"]
+	);
+	// …and said *none*: a box behind NAT, whatever it is bound to.
+	assert!(addrs_from(Some(""), "127.0.0.1:4123", true).is_empty());
+	assert!(addrs_from(Some("  "), "127.0.0.1:4123", true).is_empty());
+	// The bind, when it names a host: the test lanes, a LAN box.
+	assert_eq!(addrs_from(None, "127.0.0.1:4123", true), vec![
+		"http://127.0.0.1:4123"
+	]);
+	assert_eq!(addrs_from(None, "192.168.1.5:4000", true), vec![
+		"http://192.168.1.5:4000"
+	]);
+	// A wildcard names no host, and the shipped default is one.
+	assert!(
+		addrs_from(None, default_ports::WEB_SOCKET, true).is_empty(),
+		"{}",
+		default_ports::WEB_SOCKET
+	);
+	assert!(addrs_from(None, "0.0.0.0:4000", true).is_empty());
+	assert!(addrs_from(None, "[::]:4000", true).is_empty());
+	// A door that is off is not a door, and a bind that isn't one names nothing.
+	assert!(addrs_from(None, "127.0.0.1:4123", false).is_empty());
+	assert!(addrs_from(None, "not a socket", true).is_empty());
+}
+
 // ── the ceremony's grammar ──────────────────────────────────────────────────
 
 /// The restore ceremony prints commands for a family to type on the worst

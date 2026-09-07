@@ -56,6 +56,20 @@ pub(crate) fn household(
 	Arc<Ceremony>,
 	RwLockReadGuard<'static, ()>,
 ) {
+	household_at(test, &[])
+}
+
+/// [`household`], founded by a box that knows its door — what first boot
+/// writes when `TALEBOX_ADDR` or a bound, non-wildcard front door says so
+/// (FED-11). `&[]` is a box that knows none.
+pub(crate) fn household_at(
+	test: &str,
+	addrs: &[&str],
+) -> (
+	LockedAtomic<DBAuth>,
+	Arc<Ceremony>,
+	RwLockReadGuard<'static, ()>,
+) {
 	let unrevoked = auth::test_env::unrevoked_guard();
 	let dir = tmp(test);
 	let (secret, public) = (dir.join("root.k"), dir.join("root.pub"));
@@ -65,7 +79,12 @@ pub(crate) fn household(
 	fed
 		.sign(
 			&root,
-			&Doc::bootstrap(&Doc::node_name(&node_pk), node_pk, "north"),
+			&Doc::bootstrap_at(
+				&Doc::node_name(&node_pk),
+				node_pk,
+				"north",
+				addrs.iter().map(|a| a.to_string()).collect(),
+			),
 		)
 		.unwrap();
 
@@ -670,21 +689,38 @@ async fn a_mint_carries_every_field_the_admin_screen_reads() {
 	);
 }
 
-/// A founding box has no address in its own doc entry (`Doc::bootstrap` writes
-/// `addrs: vec![]`), so the invite structurally cannot carry one and the
-/// screen's `location.origin` fallback is the only source there has ever been.
-/// Asserted rather than worked around, because it means an invite minted on a
-/// box behind a reverse proxy hands out the proxy's URL by luck.
+/// A founding box that knows its door — first boot writes it into its own
+/// entry at epoch 1 (FED-11) — mints an invite carrying it, so the joiner
+/// dials the address the doc lists and the screen's `share_origin()` is
+/// never consulted.
 #[tokio::test]
-async fn a_founding_box_mints_an_invite_with_no_address_in_it() {
+async fn a_founding_box_that_knows_its_door_puts_it_in_the_invite() {
+	let (db, ceremony, _unrevoked) =
+		household_at("mint_addr", &["http://north.example:4000"]);
+	let admin = login_as(&db, &ceremony, "john12", "john12").await;
+	let minted = mint(&db, &ceremony, &admin, "member", "south").await;
+	assert_eq!(
+		minted["addrs"],
+		json!(["http://north.example:4000"]),
+		"the invite carries the address the doc lists: {minted}"
+	);
+}
+
+/// …and one that knows none says so with an empty list — the one case the
+/// screen falls back to the door the admin is standing at. Asserted rather
+/// than worked around: that fallback hands out whatever URL the admin's
+/// browser reached the box by, which a box behind a reverse proxy gets right
+/// by luck. The doc entry is where the answer belongs, and the screen says
+/// in one sentence that this box has none yet.
+#[tokio::test]
+async fn a_founding_box_with_no_address_mints_an_invite_with_none() {
 	let (db, ceremony, _unrevoked) = household("mint_addrs");
 	let admin = login_as(&db, &ceremony, "john12", "john12").await;
 	let minted = mint(&db, &ceremony, &admin, "member", "south").await;
 	assert_eq!(
 		minted["addrs"],
 		json!([]),
-		"the screen's `invite.addrs?.[0] || location.origin` is not a fallback \
-		 here, it is the whole mechanism: {minted}"
+		"a box that knows no door invents none: {minted}"
 	);
 }
 
@@ -746,15 +782,14 @@ async fn generate_js_fixtures() {
 	let admin = login_as(&db, &ceremony, "john12", "john12").await;
 
 	let mut cases = vec![];
-	// A founding box's mint: `addrs` empty, which is every real first invite.
+	// A founding box that knows no door: `addrs` empty, the screen's fallback.
 	cases.push(mint(&db, &ceremony, &admin, "blind", "south").await);
-	// …and one with an address, which is what a mint looks like once the box has
-	// an entry with `addrs` in the doc. Injected rather than staged through a
-	// second ceremony: what the JS asserts is the *shape*, and the shape of a
-	// non-empty `addrs` is a list of strings.
-	let mut with_addr = mint(&db, &ceremony, &admin, "member", "north").await;
-	with_addr["addrs"] = json!(["http://north.example:4000"]);
-	cases.push(with_addr);
+	// …and one that does — a wildcard bind with `TALEBOX_ADDR` set, or a bound
+	// door — which is what a first invite carries since FED-11.
+	let (db, ceremony, _unrevoked) =
+		household_at("js_fixtures_addr", &["http://north.example:4000"]);
+	let admin = login_as(&db, &ceremony, "john12", "john12").await;
+	cases.push(mint(&db, &ceremony, &admin, "member", "north").await);
 
 	let path = PathBuf::from(concat!(
 		env!("CARGO_MANIFEST_DIR"),

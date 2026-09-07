@@ -101,6 +101,34 @@ fn something_that_isnt_an_invite_is_refused_with_the_shape_it_wanted() {
 	}
 }
 
+// ── the join, as posted ────────────────────────────────────────────────
+
+/// The join carries where to dial this box back (FED-11). It used to post
+/// `addrs: []` unconditionally, so the entry the approval signed was
+/// address-less — and with the founder's empty too, nobody had anybody to
+/// dial. Empty stays legal: a box that knows no door is one the root can't
+/// dial, and that box dials the root instead.
+#[test]
+fn the_join_a_box_posts_carries_where_to_dial_it_back() {
+	let invite = Invite::parse(&pasted("http://north.example:4000", &root_hex(7))).unwrap();
+	let body = join_body(&invite, &[5u8; 32], &[
+		"http://south.example:4000".to_string()
+	]);
+	assert_eq!(body["id"], "babab-dabab");
+	assert_eq!(body["secret"], "s3cret");
+	assert_eq!(body["node_pk"], hex::encode([5u8; 32]));
+	assert_eq!(
+		body["addrs"],
+		serde_json::json!(["http://south.example:4000"])
+	);
+	let none = join_body(&invite, &[5u8; 32], &[]);
+	assert_eq!(
+		none["addrs"],
+		serde_json::json!([]),
+		"a box with no door says so rather than inventing one"
+	);
+}
+
 // ── the root fingerprint ───────────────────────────────────────────────
 
 #[test]

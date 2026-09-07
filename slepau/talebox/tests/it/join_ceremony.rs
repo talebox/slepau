@@ -31,11 +31,8 @@ fn north(test: &str) -> Node { founded("join", test, &[]) }
 
 fn admin_cookie(box_: &Node) -> String { node::login_super(box_) }
 
-/// Mints a node invite the way the admin screen does, and hands back the blob
-/// `NodeInviteLink.svelte` would put in the QR code — the five fields, built
-/// here exactly as that component builds them, so the shape under test is the
-/// one a human really pastes.
-fn invite(box_: &Node, cookie: &str, tier: &str, household: &str) -> String {
+/// `POST /fed/invites` as the admin screen does: the mint, whole.
+fn mint(box_: &Node, cookie: &str, tier: &str, household: &str) -> serde_json::Value {
 	let (status, res) = request(
 		box_.ports.auth,
 		"POST",
@@ -44,21 +41,27 @@ fn invite(box_: &Node, cookie: &str, tier: &str, household: &str) -> String {
 		Some(cookie),
 	);
 	assert_eq!(status, 200, "minting a node invite:\n{res}");
-	let mint = json(&res);
-	// `addrs` comes from this box's own doc entry, and `Doc::bootstrap` writes
-	// none — so a founding box always mints an invite with an empty `addrs`,
-	// and the browser's `location.origin` fallback is not a fallback, it is the
-	// only source. That is worth asserting rather than working around.
-	assert!(
-		mint["addrs"]
-			.as_array()
-			.map(|v| v.is_empty())
-			.unwrap_or(true),
-		"a founding box has no address in its own doc entry, so the invite \
-		 cannot carry one: {mint}"
+	json(&res)
+}
+
+/// The blob `NodeInviteLink.svelte` would put in the QR code — the five
+/// fields, built here exactly as that component builds them, so the shape
+/// under test is the one a human really pastes.
+///
+/// `addrs` comes from this box's own doc entry, which first boot fills from
+/// the door the box is bound to (FED-11) — so the invite carries the address
+/// a peer will dial, and the screen's `share_origin()` is the fallback for a
+/// box that knows none, not the only source there is.
+fn invite(box_: &Node, cookie: &str, tier: &str, household: &str) -> String {
+	let mint = mint(box_, cookie, tier, household);
+	assert_eq!(
+		mint["addrs"][0],
+		box_.door(),
+		"the invite carries the address the doc lists \u{2014} the door this box is \
+		 bound to: {mint}"
 	);
 	j!({
-		"addr": box_.door(),
+		"addr": mint["addrs"][0],
 		"root": mint["root"],
 		"id": mint["id"],
 		"secret": mint["secret"],
@@ -190,6 +193,18 @@ fn a_pasted_invite_and_one_click_enrol_a_second_box() {
 	assert!(
 		body.contains(name),
 		"the doc has to name the box it enrolled: {body}"
+	);
+
+	// And a wire forms with no operator's hand (FED-11): the doc names north's
+	// door, so south dials it, and beacons flow both ways from there.
+	assert!(
+		until(CEREMONY, || {
+			north.output().contains(&format!("Wired to {name}"))
+				&& south.output().contains("Wired to")
+		}),
+		"no wire formed after the join \u{2014} nobody had an address to dial, so \
+		 nothing that rides the wire will ever arrive:\n{}",
+		north.output()
 	);
 }
 
@@ -481,74 +496,6 @@ fn the_tier_in_the_invite_is_the_tier_the_doc_grants() {
 	}
 }
 
-/// A founding box whose doc lists a road to it.
-///
-/// `Doc::bootstrap` writes no address and a joiner posts none, so a join on
-/// its own leaves both entries address-less and `fed::should_dial` has
-/// nobody to dial: no wire, no beacons, and nothing that rides the wire ever
-/// arrives. An operator gives the root an address exactly once, the way
-/// `test fed` and `it/doc.rs` do — sign it into the doc with the box off —
-/// and this does that, so what the test measures is the key and not the
-/// road. The rebooted box is the *same* box: same dir, same ports, same keys.
-fn north_with_a_door(test: &str) -> (Node, Node) {
-	let mut first = north(test);
-	first.shut_down();
-	let body = first.signed_doc().unwrap()["doc"]
-		.as_str()
-		.unwrap()
-		.to_owned();
-	assert!(
-		body.contains("addrs = []"),
-		"a founding box has no address in its own entry: {body}"
-	);
-	let edited = body.replacen("addrs = []", &format!("addrs = [\"{}\"]", first.door()), 1);
-	let file = first.file("with_a_door.toml");
-	std::fs::write(&file, edited).unwrap();
-	let out = node::cli(&first.file(""), &[
-		"doc",
-		"sign",
-		"--file",
-		file.to_str().unwrap(),
-	]);
-	assert!(
-		out.status.success(),
-		"signing an address into north's doc:\n{}{}",
-		String::from_utf8_lossy(&out.stdout),
-		String::from_utf8_lossy(&out.stderr)
-	);
-	let again = Spawn::again(&first).start();
-	again.waits_up();
-	assert_eq!(again.epoch(), Some(2), "the address is one epoch");
-	(first, again)
-}
-
-/// [`invite`] for a box that *does* list an address: the mint carries it, and
-/// the joiner dials exactly that.
-fn invite_at(box_: &Node, cookie: &str, tier: &str, household: &str) -> String {
-	let (status, res) = request(
-		box_.ports.auth,
-		"POST",
-		"/fed/invites",
-		Some(&j!({"grant": {"tier": tier, "household": household}}).to_string()),
-		Some(cookie),
-	);
-	assert_eq!(status, 200, "minting a node invite:\n{res}");
-	let mint = json(&res);
-	assert_eq!(
-		mint["addrs"][0],
-		box_.door(),
-		"the invite carries the address the doc lists: {mint}"
-	);
-	j!({
-		"addr": mint["addrs"][0],
-		"root": mint["root"],
-		"id": mint["id"],
-		"secret": mint["secret"],
-		"tier": mint["grant"]["tier"],
-	})
-	.to_string()
-}
-
 fn key_file(box_: &Node) -> Option<Vec<u8>> { std::fs::read(box_.file("family.k")).ok() }
 
 /// Promise 5's other half: *"custody is key possession, chosen at invite
@@ -563,14 +510,18 @@ fn key_file(box_: &Node) -> Option<Vec<u8>> { std::fs::read(box_.file("family.k"
 /// the wire yet, and the pen re-sends to any member- or root-tier peer whose
 /// beacon shows a different key. A blind holder never gets one — no message
 /// is built for it — so its minted key stays what it was.
+///
+/// No operator signs an address in first: the road the key takes is the one
+/// the join itself wrote (FED-11) — north's entry carries its door from first
+/// boot, south's carries the one it posted with the join.
 #[test]
 fn an_enrolled_member_ends_up_holding_the_keys_its_tier_promises() {
-	let (_first, north) = north_with_a_door("keys");
+	let north = north("keys");
 	let cookie = admin_cookie(&north);
 	let root_key = key_file(&north).expect("the founding box holds the family key");
 
 	// ── a member ────────────────────────────────────────────────────────
-	let link = invite_at(&north, &cookie, "member", "south");
+	let link = invite(&north, &cookie, "member", "south");
 	let mut south = joiner("keys_joiner", &link, &[]);
 	south.wait_for_line("needs to approve", CEREMONY);
 
@@ -588,7 +539,7 @@ fn an_enrolled_member_ends_up_holding_the_keys_its_tier_promises() {
 		"the screen has to describe what actually happens: {how}"
 	);
 	assert!(
-		until(CEREMONY, || south.epoch() == Some(3)),
+		until(CEREMONY, || south.epoch() == Some(2)),
 		"the joiner takes the doc"
 	);
 	assert!(
@@ -600,8 +551,10 @@ fn an_enrolled_member_ends_up_holding_the_keys_its_tier_promises() {
 			== Some(&root_key[..])),
 		"the doc enrolled this box as a member and the household's family key \
 		 never arrived: its family.k is not north's. Nothing it seals can be \
-		 read by the family and nothing of the family's can be read here:\n{}",
-		south.output()
+		 read by the family and nothing of the family's can be read here.\n\
+		 \u{2014} south \u{2014}\n{}\n\u{2014} north \u{2014}\n{}",
+		south.output(),
+		north.output()
 	);
 	assert!(
 		south.file("family.k.retired").is_file(),
@@ -610,7 +563,7 @@ fn an_enrolled_member_ends_up_holding_the_keys_its_tier_promises() {
 	);
 
 	// ── a blind holder ──────────────────────────────────────────────────
-	let link = invite_at(&north, &cookie, "blind", "east");
+	let link = invite(&north, &cookie, "blind", "east");
 	let mut east = joiner("keys_blind", &link, &[]);
 	east.wait_for_line("needs to approve", CEREMONY);
 	let approved = approve(&north, &cookie);
@@ -621,7 +574,7 @@ fn an_enrolled_member_ends_up_holding_the_keys_its_tier_promises() {
 		"a blind holder is promised no family key: {approved}"
 	);
 	assert!(
-		until(CEREMONY, || east.epoch() == Some(4)),
+		until(CEREMONY, || east.epoch() == Some(3)),
 		"the blind joiner takes the doc"
 	);
 	// Its wire is up for as long as the member's took, and the key still
@@ -641,5 +594,56 @@ fn an_enrolled_member_ends_up_holding_the_keys_its_tier_promises() {
 	assert!(
 		!east.file("family.k.retired").is_file(),
 		"and never retired it"
+	);
+}
+
+/// The one case the wire truly cannot form: neither box knows an address — a
+/// founder bound to a wildcard, or told `TALEBOX_ADDR=` (empty: *I have
+/// none*), joined by a box that says the same. FED-11's finding, kept as the
+/// documented state rather than the silent one: the invite still carries the
+/// door the admin is standing at (the joiner has to knock somewhere), the join
+/// still enrols, and the approval says in one sentence that no wire follows.
+#[test]
+fn a_household_with_no_address_anywhere_is_told_so_and_forms_no_wire() {
+	let north = founded("join", "no_addr", &[("TALEBOX_ADDR", "")]);
+	let cookie = admin_cookie(&north);
+	let mint = mint(&north, &cookie, "member", "south");
+	assert!(
+		mint["addrs"].as_array().is_some_and(|v| v.is_empty()),
+		"a box told it has no address mints an invite with none: {mint}"
+	);
+	// The screen's fallback: the door the admin's browser is at.
+	let link = j!({
+		"addr": north.door(),
+		"root": mint["root"],
+		"id": mint["id"],
+		"secret": mint["secret"],
+		"tier": mint["grant"]["tier"],
+	})
+	.to_string();
+	let mut south = joiner("no_addr_joiner", &link, &[("TALEBOX_ADDR", "")]);
+	south.wait_for_line("needs to approve", CEREMONY);
+
+	let approved = approve(&north, &cookie);
+	assert_eq!(
+		approved["delivered"], false,
+		"no address on either side, so no wire can form: {approved}"
+	);
+	assert!(
+		approved["why"]
+			.as_str()
+			.is_some_and(|why| why.contains("no address")),
+		"the approval says what is missing, in a sentence: {approved}"
+	);
+	assert!(
+		until(CEREMONY, || south.epoch() == Some(2)),
+		"the doc still reaches the joiner: it knocks at the admin's door"
+	);
+	assert!(
+		!until(std::time::Duration::from_secs(15), || north
+			.output()
+			.contains("Wired to")),
+		"a wire formed with no address in the doc \u{2014} then what did it dial?\n{}",
+		north.output()
 	);
 }

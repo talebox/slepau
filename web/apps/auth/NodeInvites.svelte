@@ -282,18 +282,9 @@
 				It is a <b>{approved.tier}</b> in household
 				<code>{approved.household}</code>.
 			</p>
-			{#if approved.delivered}
-				<p>
-					The new document is already out to the other boxes — any that
-					were off pick it up when they reconnect.
-				</p>
-			{:else}
-				<p class="warn-text">
-					No wire, so the new document hasn't left this box. Copy
-					<code>&lt;pool&gt;/fed/doc.json</code> onto the other boxes, or
-					run <code>talebox doc push</code> once a wire is up.
-				</p>
-			{/if}
+			<!-- The road, in the server's words: whether a wire forms to the
+			     new box, and so whether the family key follows. -->
+			<p class:warn-text={!approved.delivered}>{approved.why}</p>
 			<p><b>What that box gets, and how:</b></p>
 			<ul>
 				{#each approved.keys as k}

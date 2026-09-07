@@ -434,6 +434,68 @@ fn first_boot_signs_a_federation_of_one() {
 	);
 }
 
+// ── the roads (FED-11) ─────────────────────────────────────────────────
+
+/// A founding box that knows its door writes it into its own entry at epoch
+/// 1, so the second node has somebody to dial the day it joins. The join
+/// ceremony used to leave both entries address-less, and no wire formed
+/// until an operator signed one in by hand.
+#[test]
+fn a_founding_box_records_the_door_it_was_given() {
+	let me = Doc::node_name(&key(1));
+	let doc = Doc::bootstrap_at(&me, key(1), "home", vec![
+		"http://north.example:4000".into(),
+	]);
+	assert_eq!(doc.node(&me).unwrap().addrs, vec![
+		"http://north.example:4000"
+	]);
+	let signed = SignedDoc::sign(&root_key(), &doc).unwrap();
+	assert!(
+		signed.doc.contains("north.example:4000"),
+		"in the signed body, not a cache: {}",
+		signed.doc
+	);
+	// …and the plain bootstrap is a box that knows none, which stays legal.
+	assert!(
+		Doc::bootstrap(&me, key(1), "home")
+			.node(&me)
+			.unwrap()
+			.addrs
+			.is_empty()
+	);
+}
+
+/// A wire needs one address between two boxes — whichever side lists it,
+/// the other dials. Neither is the pair nobody connects.
+#[test]
+fn a_wire_forms_when_either_side_lists_an_address() {
+	let (mut doc, north, south) = two_households();
+	assert!(
+		!doc.wire_between(&north, &south),
+		"two address-less entries: nobody dials"
+	);
+	doc.nodes.get_mut(&north).unwrap().addrs = vec!["http://north.example:4000".into()];
+	assert!(
+		doc.wire_between(&north, &south),
+		"north listed one, so south dials it"
+	);
+	assert!(doc.wire_between(&south, &north), "…in either order");
+	doc.nodes.get_mut(&north).unwrap().addrs.clear();
+	doc.nodes.get_mut(&south).unwrap().addrs = vec!["http://south.example:4000".into()];
+	assert!(
+		doc.wire_between(&north, &south),
+		"or south listed one, and north dials"
+	);
+	assert!(
+		!doc.wire_between(&north, &north),
+		"a box is not a wire to itself"
+	);
+	assert!(
+		!doc.wire_between(&north, "zzzzz"),
+		"nor to a name the doc doesn't know"
+	);
+}
+
 // ── the wire's ceiling, at signing time (FED-7) ────────────────────────
 
 /// A node as a family actually enrolls one: one dialable address, a
@@ -634,6 +696,109 @@ fn concurrent_approvals_never_both_sign_one_epoch_and_none_vanishes() {
 		leftovers.is_empty(),
 		"every part was renamed away: {leftovers:?}"
 	);
+}
+
+/// **An accept from a base that moved is refused, not tiebroken** — the
+/// flip's shape (FED-9 × FED-4b): a doc minted at N+1 from N, held while
+/// the old owner confirms, accepted only then. An approval that signed N+1
+/// in between used to meet it at the tiebreak; from its base it is refused
+/// with the sentence `Fed::sign` gives, and the doc in force is untouched.
+/// The bytes already in force are the one exception: the self-fence
+/// delivered them, and a redelivery is free.
+#[test]
+fn an_accept_from_a_base_that_moved_is_refused_not_tiebroken() {
+	let dir = tmp("base_moved");
+	let root = root_key();
+	let (base, north, south) = two_households();
+	let fed = fed(&dir, &root);
+	fed.sign(&root, &base).unwrap();
+	let planned = (*fed.doc().unwrap()).clone();
+	let checkout = |doc: &Doc, epoch: u64| {
+		let mut next = doc.clone();
+		next.doc_epoch = epoch;
+		next
+			.datasets
+			.insert(format!("{south}/chunk"), DatasetEntry {
+				owner: north.clone(),
+				policy: None,
+			});
+		SignedDoc::sign(&root, &next).unwrap()
+	};
+
+	// The flip's doc, minted from epoch 1 — and, while its old owner was
+	// confirming, an approval that took epoch 2.
+	let flip = checkout(&planned, 2);
+	let mut approval = planned.clone();
+	approval
+		.nodes
+		.insert(Doc::node_name(&key(3)), node(key(3), "east", &[CAP_MEMBER]));
+	fed.sign(&root, &approval).unwrap();
+
+	match fed.accept_from_base(&flip, 1) {
+		Err(PoolError::Refused(why)) => assert!(
+			why.contains("moved") && why.contains("epoch 2") && why.contains("epoch 1"),
+			"both epochs, the same sentence a stale signature gets: {why}"
+		),
+		other => panic!("a moved base is refused, got {other:?}"),
+	}
+	let doc = fed.doc().unwrap();
+	assert_eq!(doc.doc_epoch, 2, "the doc in force did not move");
+	assert!(
+		doc.nodes.contains_key(&Doc::node_name(&key(3))),
+		"the approval stands, whichever digest is lower"
+	);
+	assert!(doc.datasets.is_empty(), "the flip never took force");
+
+	// From the base in force the same flip lands…
+	let again = checkout(&doc, 3);
+	fed.accept_from_base(&again, 2).unwrap();
+	assert_eq!(fed.doc().unwrap().doc_epoch, 3);
+	// …and the bytes already in force are free from any base: the old
+	// owner that is this very box took them through the node in the fence.
+	fed
+		.accept_from_base(&again, 2)
+		.expect("a redelivery of the doc in force is free");
+}
+
+/// **An unreadable doc is not "no doc".** A box with no doc on disk takes
+/// any base at signing — that is how a wiped doc re-bootstraps above its
+/// fence — and `Fed::signed` used to answer "none" for *any* read error, so
+/// a permission blip on `doc.json` made the next signature base-less. The
+/// fence file still bounded the epoch, so nothing rewound; but a sign that
+/// should have been refused went through. Anything but "not there" is held
+/// (P1), the way boot already holds it (FED-2).
+#[test]
+fn an_unreadable_doc_is_refused_not_mistaken_for_none() {
+	use std::os::unix::fs::PermissionsExt;
+	let dir = tmp("unreadable");
+	let root = root_key();
+	let (doc, _, _) = two_households();
+	let fed = fed(&dir, &root);
+	fed.sign(&root, &doc).unwrap();
+
+	let path = dir.join(FED_DIR).join(DOC_FILE);
+	let readable = fs::metadata(&path).unwrap().permissions();
+	fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+	if fs::read(&path).is_ok() {
+		// Root reads anything; the assertion below would be about nothing.
+		fs::set_permissions(&path, readable).unwrap();
+		eprintln!("running as root; an unreadable file can't be staged");
+		return;
+	}
+	assert!(
+		matches!(fed.signed(), Err(PoolError::Io(_))),
+		"a doc that can't be read is an error, not an absence"
+	);
+	assert!(
+		fed.sign(&root, &doc).is_err(),
+		"and nothing signs over a doc it couldn't read"
+	);
+	fs::set_permissions(&path, readable).unwrap();
+	assert!(
+		fed.signed().unwrap().is_some(),
+		"readable again, it is the doc it always was"
+	);
+	fed.sign(&root, &doc).expect("and signing resumes");
 }
 
 /// The temp name beside `doc.json` carries the pid, so the CLI signing beside

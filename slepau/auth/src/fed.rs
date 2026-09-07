@@ -190,19 +190,51 @@ pub struct Ceremony {
 
 impl Ceremony {
 	/// This box's ceremony state, off the process pool and `K_ROOT_PUB`.
+	///
+	/// **One `Fed` per box.** In the `talebox` bin the node's own is on the
+	/// plane, and a ceremony signs through it: `Fed::sign` accepts what it
+	/// signed, and the node's `on_accept` hook enrolls the new box in the
+	/// same breath. A second `Fed` over the same folder — what this opened
+	/// before FED-11 — was correct on disk (the `flock` serializes the two)
+	/// and twenty seconds stale in the node, which noticed the file had
+	/// moved on its next re-read: a wire that formed a beacon interval late,
+	/// and a first approval whose family key missed the joiner's first
+	/// beacons. A box that booted fenced keeps its own explanation, and the
+	/// standalone `auth` binary has no plane to share.
 	pub fn open() -> Self {
 		let Some(pool) = common::init::pool() else {
 			return Self::none(
 				"This box has no pool open, so there's nowhere for a family to live yet.",
 			);
 		};
-		Self::at(
-			pool.root(),
-			Path::new(pool::K_ROOT_PUB.as_str()),
-			Path::new(pool::K_ROOT.as_str()),
-			pool.node_public(),
-		)
+		let shared = common::node::Plane::current()
+			.and_then(common::node::Plane::fed)
+			.filter(|fed| fed.why_closed().is_none())
+			.cloned();
+		match shared {
+			Some(fed) => Self::sharing(fed, Path::new(pool::K_ROOT.as_str())),
+			None => Self::at(
+				pool.root(),
+				Path::new(pool::K_ROOT_PUB.as_str()),
+				Path::new(pool::K_ROOT.as_str()),
+				pool.node_public(),
+			),
+		}
 		.with_keys(pool, Path::new(pool::K_NODE.as_str()))
+	}
+
+	/// A ceremony over a [`Fed`] somebody else holds too — the node's.
+	fn sharing(fed: Arc<Fed>, root_secret: &Path) -> Self {
+		Self {
+			fed: Some(fed),
+			root_secret: root_secret.to_path_buf(),
+			unfederated: String::new(),
+			wire: WireHandle::new(),
+			live: None,
+			fencer: None,
+			pool: None,
+			node_key: PathBuf::new(),
+		}
 	}
 
 	/// [`Ceremony::open`] with its paths spelled out — what tests use, and
@@ -224,16 +256,7 @@ impl Ceremony {
 			},
 		};
 		match Fed::open(pool_root, root) {
-			Ok(fed) => Self {
-				fed: Some(Arc::new(fed.as_node(node_pk))),
-				root_secret: root_secret.to_path_buf(),
-				unfederated: String::new(),
-				wire: WireHandle::new(),
-				live: None,
-				fencer: None,
-				pool: None,
-				node_key: PathBuf::new(),
-			},
+			Ok(fed) => Self::sharing(Arc::new(fed.as_node(node_pk)), root_secret),
 			Err(err) => Self::none(format!("The placement doc here doesn't read: {err}")),
 		}
 	}
@@ -300,9 +323,35 @@ impl Ceremony {
 	/// Is the root secret on this box? The one thing that decides whether a
 	/// ceremony button does anything at all.
 	pub fn holds_root(&self) -> bool { self.root_secret.is_file() }
-	/// Is a transport draining the wire? Not "is this peer up" — see
+
+	/// **Will a signed doc leave this box?** Not "is a peer draining the wire
+	/// this second": at the first approval of a fresh household nobody is —
+	/// the box being approved has no doc to dial with until that signature
+	/// reaches it — and answering *no* there told every new family to copy
+	/// `doc.json` by hand (FED-11). A transport on this box, and a road in
+	/// the doc between it and at least one peer ([`Doc::wire_between`]), is
+	/// what makes a wire. Whether a given peer is up right now is
 	/// [`Ceremony::live_peers`].
-	pub fn wired(&self) -> bool { self.wire.is_wired() }
+	pub fn wired(&self) -> bool {
+		self.has_transport()
+			&& match (self.doc(), self.me()) {
+				(Some(doc), Some(me)) => doc.nodes.keys().any(|peer| doc.wire_between(&me, peer)),
+				_ => false,
+			}
+	}
+
+	/// Is there anything on this box that carries a doc to a peer at all? A
+	/// session draining the wire now, or the node that dials — its
+	/// [`Gossip`] on the plane, the very thing [`Ceremony::fence`] hands a
+	/// doc through. `false` is the standalone `auth` binary, where peers take
+	/// the doc as a file.
+	fn has_transport(&self) -> bool {
+		self.wire.is_wired()
+			|| self.fencer.is_some()
+			|| common::node::Plane::current()
+				.and_then(common::node::Plane::gossip)
+				.is_some()
+	}
 
 	/// **Which peers have said anything lately.**
 	///
@@ -485,14 +534,72 @@ impl Ceremony {
 		// The key, by the tier the *signed* doc records — never the grant the
 		// screen showed. For a blind holder no message is built at all.
 		self.offer_family_key(&join.name);
+		let (delivered, why) = self.road_to(&join.name);
 		Ok(Approved {
 			node: join.name.clone(),
 			tier: join.grant.tier,
 			household: join.grant.household.clone(),
 			epoch,
-			delivered: self.wired(),
+			delivered,
+			why,
 			keys: keys_for(join.grant.tier),
 		})
+	}
+
+	/// **How the doc, and everything behind it, reaches a box just enrolled**
+	/// — the sentence the approval screen prints, and the bool beside it.
+	///
+	/// The new box takes *this* doc at the door it is knocking on either way.
+	/// What is at stake is everything after it — beacons, heads, the family
+	/// key — all of which ride a wire, and a wire needs a transport here and
+	/// an address on one side or the other. Said in one sentence, never
+	/// silently: a household with no address anywhere used to look enrolled
+	/// and stay dark until an operator signed one in by hand (FED-11).
+	fn road_to(&self, name: &str) -> (bool, String) {
+		if !self.has_transport() {
+			return (
+				false,
+				format!(
+					"No wire on this box, so the new document hasn't left it. '{name}' takes \
+					 it at the door it's knocking on; the other boxes need \
+					 <pool>/fed/doc.json copied over, or `talebox doc push` once a wire \
+					 is up."
+				),
+			);
+		}
+		let listed = |who: Option<&str>| -> Option<String> {
+			let doc = self.doc()?;
+			doc.node(who?)?.addrs.first().cloned()
+		};
+		let mine = listed(self.me().as_deref());
+		let theirs = listed(Some(name));
+		match (mine, theirs) {
+			(Some(addr), _) => (
+				true,
+				format!(
+					"'{name}' takes this document at the door it's knocking on, then dials \
+					 this box at {addr} \u{2014} the family key and everything after ride that \
+					 wire."
+				),
+			),
+			(None, Some(addr)) => (
+				true,
+				format!(
+					"'{name}' takes this document at the door it's knocking on. This box has \
+					 no address of its own, so it dials '{name}' at {addr} \u{2014} the family \
+					 key and everything after ride that wire."
+				),
+			),
+			(None, None) => (
+				false,
+				format!(
+					"This box has no address yet, and neither does '{name}' \u{2014} the wire \
+					 can't form until one is signed in. '{name}' still takes this document \
+					 at the door it's knocking on, but nothing rides after it: no beacons, \
+					 no heads, not the family key."
+				),
+			),
+		}
 	}
 
 	/// **The family key leaves with the doc.** Right after a signature, the
@@ -557,10 +664,14 @@ impl Ceremony {
 	/// must leave no trace, or the next push hands the peers a pen move
 	/// nobody confirmed. So epoch+1 is minted by hand, carried to the node
 	/// losing the pen through [`Gossip::fence_owner`], and accepted here —
-	/// and so pushed to everybody else, the new owner included — only once
-	/// that node has said it read it. Before FED-4b the signed doc went out
-	/// as a broadcast the wire is allowed to drop, and the new owner opened
-	/// on it whether or not the old one ever saw it.
+	/// **from the base it was planned on** ([`Fed::accept_from_base`]), so an
+	/// approval that took the epoch meanwhile refuses this flip rather than
+	/// meeting it at the tiebreak — and so pushed to everybody else, the new
+	/// owner included, only once that node has said it read it. `dead` is
+	/// the one path that dials nobody: a human attested there is nobody to
+	/// ask. Before FED-4b the signed doc went out as a broadcast the wire is
+	/// allowed to drop, and the new owner opened on it whether or not the
+	/// old one ever saw it.
 	pub async fn flip(
 		&self,
 		dataset: &str,
@@ -665,41 +776,94 @@ impl Ceremony {
 		}
 
 		// `Fed::sign`'s prelude, by hand, because this one must not accept
-		// what it signs until the fence lands.
+		// what it signs until the fence lands. Minted from the doc this flip
+		// was planned on — and refused before a single dial if that has
+		// already moved: fifteen seconds fencing a doc that is stale on
+		// arrival is fifteen seconds for nothing.
 		let fed = self.fed()?;
 		let key = self.root_key()?;
+		let base = doc.doc_epoch;
+		let seen = fed.seen_epoch();
+		if seen != base {
+			return Err(
+				Refused::new(
+					"the flip",
+					format!(
+						"The placement doc moved to epoch {seen} while this flip was being \
+						 planned (it started from epoch {base}). Nothing was signed."
+					),
+				)
+				.hint("Start again from the doc in force."),
+			);
+		}
 		next.format = DOC_FORMAT;
-		next.doc_epoch = fed.seen_epoch() + 1;
+		next.doc_epoch = base + 1;
 		let signed = SignedDoc::sign(&key, &next)?;
 
-		let fenced = match self.fence(&from, &next, &signed).await {
-			Ok(word) => word,
-			Err(why) if dead => format!(
-				"'{from}' never confirmed ({why}); taken on a human's word that it is dead"
-			),
-			Err(why) => {
-				// Nothing was written and nothing is kept: `signed` goes out of
-				// scope here, `fed` was never told about it, and the doc on disk
-				// is the one that was in force when this request started.
-				return Err(
-					Refused::new(
-						"the flip",
-						format!(
-							"'{from}' never confirmed the doc that takes its pen \u{2014} {why}. \
-							 Nothing was signed into force."
+		// A corpse has nobody to confirm: attested dead, the old owner is not
+		// dialed at all — not dialed-and-ignored, which cost fifteen seconds
+		// an address before the human's word was taken.
+		let fenced = if dead {
+			format!(
+				"'{from}' is attested dead, so it was not dialed \u{2014} taken on a human's \
+				 word"
+			)
+		} else {
+			match self.fence(&from, &next, &signed).await {
+				Ok(word) => word,
+				Err(why) => {
+					// Nothing was written and nothing is kept: `signed` goes out of
+					// scope here, `fed` was never told about it, and the doc on disk
+					// is the one that was in force when this request started.
+					return Err(
+						Refused::new(
+							"the flip",
+							format!(
+								"'{from}' never confirmed the doc that takes its pen \u{2014} {why}. \
+								 Nothing was signed into force."
+							),
+						)
+						.hint(
+							"A flip the old owner never reads is two pens on one page. Bring \
+							 it back and try again, or attest that the box is dead \u{2014} flipping \
+							 away from a corpse can't split a brain that isn't there.",
 						),
-					)
-					.hint(
-						"A flip the old owner never reads is two pens on one page. Bring \
-						 it back and try again, or attest that the box is dead \u{2014} flipping \
-						 away from a corpse can't split a brain that isn't there.",
-					),
-				);
-			},
+					);
+				},
+			}
 		};
 		// The old owner has read it, or was attested dead: it takes force
-		// here, and everybody else — the new owner included — hears it now.
-		fed.accept(&signed)?;
+		// here — **from the base this flip was planned on** (FED-9 × FED-4b).
+		// An approval that landed while '{from}' was confirming signed this
+		// same epoch; taken by epoch alone the two met at the tiebreak, which
+		// either dropped that enrollment or refused this flip after the old
+		// owner had already taken it. Refused here instead, the approval
+		// stands, and the sentence says what the old owner is holding.
+		if let Err(err) = fed.accept_from_base(&signed, base) {
+			return Err(match err {
+				PoolError::Refused(why) => Refused::new(
+					"the flip",
+					if dead {
+						format!("{why} Nothing was signed into force.")
+					} else {
+						format!(
+							"{why} '{from}' confirmed a doc that never took force here \u{2014} \
+							 nothing was signed into force."
+						)
+					},
+				)
+				.hint(if dead {
+					"Start again from the doc in force.".to_owned()
+				} else {
+					format!(
+						"Sign the flip again from the doc in force: the next epoch replaces \
+						 the one '{from}' took, everywhere."
+					)
+				}),
+				other => other.into(),
+			});
+		}
+		// Everybody else — the new owner included — hears it now.
 		self.wire.push_doc(signed);
 		Ok(FlipPlan {
 			dataset: dataset.to_owned(),
@@ -751,7 +915,7 @@ impl Ceremony {
 	/// 1. Is the ex-owner *this* box? Then [`Fed::sign`] fences it before the
 	///    request returns — no delivery required, and this is the common case
 	///    (checking your own dataset out to another box before a trip).
-	/// 2. Is a transport draining the wire at all?
+	/// 2. Is there a transport on this box at all ([`Ceremony::has_transport`])?
 	/// 3. Does the doc name an address to reach the ex-owner at?
 	/// 4. **Has that box said anything lately?**
 	///
@@ -775,7 +939,7 @@ impl Ceremony {
 				),
 			};
 		}
-		if !self.wired() {
+		if !self.has_transport() {
 			return no(format!(
 				"This box has no wire to any peer, so it cannot deliver the new doc to \
 				 '{from}'. Until it reads one, '{from}' keeps writing."
@@ -1149,6 +1313,8 @@ pub struct DocView {
 	pub me: String,
 	pub my_tier: String,
 	pub holds_root: bool,
+	/// [`Ceremony::wired`]: a transport here and a road in the doc to at
+	/// least one peer — not whether anybody is connected this second.
 	pub wired: bool,
 	pub copies: usize,
 	pub spread: String,
@@ -1309,15 +1475,22 @@ pub struct Approved {
 	pub tier: Tier,
 	pub household: String,
 	pub epoch: u64,
-	/// Did the new doc leave this box on the click that signed it?
+	/// Does anything after this doc reach the new box — is there a wire?
 	///
-	/// True on any box in a federation — [`crate::serve`] hands the ceremony
-	/// the node's own [`WireHandle`], so signing *is* delivery. `false` is a
-	/// box with no wire at all (the standalone `auth` binary, a node whose
-	/// plane failed to open), and there the peers take the doc as a file. The
-	/// screen says which happened, because "signed" and "the others know" are
-	/// different facts and only one of them is what the admin came for.
+	/// The new box takes *this* doc at the door it is knocking on either
+	/// way. `true` is a transport here ([`crate::serve`] hands the ceremony
+	/// the node's own [`WireHandle`]) and an address in the doc on one side
+	/// or the other, so a wire forms the moment the doc lands and the family
+	/// key rides it. `false` is a box with no wire at all (the standalone
+	/// `auth` binary, a node whose plane failed to open) or a pair with no
+	/// address between them, and [`Approved::why`] says which. The screen
+	/// says it, because "signed" and "the others know" are different facts
+	/// and only one of them is what the admin came for.
 	pub delivered: bool,
+	/// The road, in a sentence — [`Ceremony::road_to`]. The screen prints it
+	/// verbatim beside [`Approved::delivered`], so the wording lives here
+	/// with the thing it describes.
+	pub why: String,
 	/// Every key the new node's tier needs beyond the doc, and how each one
 	/// reaches it — so the screen says it and nobody has to remember.
 	pub keys: Vec<KeyDelivery>,

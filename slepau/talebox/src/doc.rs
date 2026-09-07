@@ -515,6 +515,7 @@ fn init(args: InitArgs) -> PoolResult<()> {
 		&household,
 		&args.doc.root_secret(),
 		&args.doc.root_public(),
+		crate::first_boot::my_addrs(),
 	)? {
 		Bootstrapped::Already { node, epoch } => Err(PoolError::Refused(format!(
 			"This box already has a placement doc at epoch {epoch}{}. `doc init` \
@@ -560,6 +561,10 @@ pub struct Bootstrap {
 	/// Was the root key minted just now? A `false` here on first boot means
 	/// the box already held the pen.
 	pub minted: bool,
+	/// Where a peer dials this box — what its own entry lists
+	/// (`first_boot::my_addrs`). Empty is a box that knows no door, and a
+	/// household no wire forms in until one is signed in (FED-11).
+	pub addrs: Vec<String>,
 	/// The TOML body, exactly as signed.
 	pub body: String,
 }
@@ -576,6 +581,7 @@ pub fn bootstrap(
 	household: &str,
 	root_secret: &Path,
 	root_public: &Path,
+	addrs: Vec<String>,
 ) -> PoolResult<Bootstrapped> {
 	let minted = !root_secret.is_file();
 	let key = RootKey::load_or_mint(root_secret, root_public)?;
@@ -589,7 +595,7 @@ pub fn bootstrap(
 		});
 	}
 	let node = Doc::node_name(&pool.node_public());
-	let doc = Doc::bootstrap(&node, pool.node_public(), household);
+	let doc = Doc::bootstrap_at(&node, pool.node_public(), household, addrs.clone());
 	// `Fed::sign` sets the epoch to `seen + 1`, so a box whose fence
 	// survived a wiped doc comes back above it rather than at 1.
 	let signed = fed.sign(&key, &doc)?;
@@ -601,6 +607,7 @@ pub fn bootstrap(
 		root_secret: root_secret.to_path_buf(),
 		root_public: root_public.to_path_buf(),
 		minted,
+		addrs,
 		body: signed.doc,
 	}))
 }
@@ -617,6 +624,14 @@ impl fmt::Display for Bootstrap {
 			"  this box   {}, household {}, root tier",
 			self.node, self.household
 		)?;
+		match self.addrs.is_empty() {
+			false => writeln!(f, "  address    {}", self.addrs.join(", "))?,
+			true => writeln!(
+				f,
+				"  address    none yet \u{2014} set TALEBOX_ADDR to the front door other boxes \
+				 dial, or sign one in"
+			)?,
+		}
 		writeln!(
 			f,
 			"  root key   {} at {:?}",

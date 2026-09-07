@@ -23,6 +23,7 @@
 		str_remove,
 	} from "@utils/utils";
 	import { share_origin } from "@utils/origin";
+	import { after_rejection } from "./autosave";
 	import ChunkDetails from "../comps/ChunkDetails.svelte";
 	import Emojis from "@comps/Emojis.svelte";
 	import TableHtml from "../comps/TableHTML.svelte";
@@ -185,6 +186,17 @@
 	}
 
 	/**
+	 * The one write the editor owes per note: the newest text sent for it,
+	 * until the server says it has it. Not a queue — a value write is the
+	 * whole note, so the newest text supersedes anything before it — and it is
+	 * what a retry carries, so a late rejection of an older text can never put
+	 * that older text back over a newer one.
+	 */
+	const unacked = {};
+	/** How long a save the socket gave up on waits before going again */
+	const RETRY_MS = 3000;
+
+	/**
 	 * The save. It is the one write in the system that goes over the socket
 	 * rather than through `fetchE`, so it reports to the chrome by hand —
 	 * `send_promise` for exactly that reason, since `report` takes a promise
@@ -193,42 +205,112 @@
 	 * This is *the* tick: an autosave landing here is what rolls the gear into
 	 * the corner for a beat, and a save that doesn't land is what parks it
 	 * there (docs/ui/chrome.md, "The tick contract").
+	 *
+	 * A save that comes back rejected does not take what you typed with it:
+	 * `./autosave.js` decides, by the sentence, whether the socket merely gave
+	 * up (keep the words, go again) or the server said no (its text is the
+	 * note's truth again — yours goes to the clipboard first). `id` comes from
+	 * the caller, not `_id`: a save may be answered, or retried, after the box
+	 * has moved on to another note.
 	 */
-	function update_value(value, on_success) {
-		report(db.send_promise({ resource: `chunks/${_id}/value`, value })).then(
+	function update_value(value, on_success, id = _id) {
+		unacked[id] = { value, then: on_success };
+		report(db.send_promise({ resource: `chunks/${id}/value`, value })).then(
 			([v, sub]) => {
+				if (unacked[id]?.value === value) delete unacked[id];
 				sub?.set(value);
-				last_sent_value = value;
-				last_sent_was_save = true;
+				if (id === _id) {
+					last_sent_value = value;
+					last_sent_was_save = true;
+				}
 				setStatus(Promise.resolve("Saved"));
 				on_success?.();
 			},
-			([v, sub]) => {
-				// Get last value
-				const v_ = get(sub);
-				// Reset to that, triggering events
-				sub.set(v_);
-				// Reset the editor to the last valid value
-				editor.value = v_;
-				last_sent_value = v_;
-				last_sent_was_save = false;
+			([reason, sub]) => {
+				const here = id === _id && editor;
+				const r = after_rejection(reason, {
+					typed: here ? editor.value : value,
+					saved: sub ? get(sub) : undefined,
+				});
+				if (r.resend) {
+					// Unless a newer save of this note is out — its own reply decides
+					if (unacked[id]?.value === value) retry(id);
+					return;
+				}
+				// The server said no. Its text is the note's truth again, but what
+				// you typed leaves the box only once it is safe in your clipboard;
+				// if that fails it stays where it is and the card says so —
+				// reverting first would be the very loss this guards against.
+				const revert = () => {
+					if (id !== _id || !editor || !sub) return;
+					const v_ = get(sub);
+					sub.set(v_);
+					editor.value = v_;
+					last_sent_value = v_;
+					last_sent_was_save = false;
+				};
+				// One card, updated in place: a note the server keeps refusing must
+				// not stack one per keystroke
+				const say = (tail) =>
+					notifications.addError({
+						id: "autosave",
+						value: `Not saved — ${reason}.${tail ? ` ${tail}` : ""}`,
+					});
+				if (!r.copy) {
+					revert();
+					say();
+					return;
+				}
+				(navigator.clipboard
+					? navigator.clipboard.writeText(r.copy)
+					: Promise.reject()
+				).then(
+					() => {
+						revert();
+						say("Your text is in your clipboard.");
+					},
+					() => say("Copy your text out by hand."),
+				);
 			},
 		);
 	}
 
-	function update_value_debounce(value) {
+	/**
+	 * Go again, on the note's own timer so it never races a keystroke's save
+	 * (`debounce` keys on the id, and the box's newest text is what gets sent).
+	 * While the socket says it is down, sending would only queue into the
+	 * outage and time out again (WEB-2); wait it out and ask later instead.
+	 */
+	function retry(id) {
 		debounce(
 			() => {
-				update_value(value);
+				const owed = unacked[id];
+				if (!owed) return;
+				if (db.status) return retry(id);
+				const value = id === _id && editor ? editor.value : owed.value;
+				update_value(value, owed.then, id);
+			},
+			RETRY_MS,
+			id,
+		);
+	}
+
+	function update_value_debounce(value) {
+		// Captured now: the timer fires after the box may have moved on, and the
+		// last half-second of typing belongs to the note it was typed into
+		const id = _id;
+		debounce(
+			() => {
+				update_value(value, undefined, id);
 			},
 			500,
-			_id,
+			id,
 		);
 		update_value_hastly = (on_success) => {
 			// Clear the debounce
-			debounce_clear(_id);
+			debounce_clear(id);
 			// Then update with the value
-			update_value(value, on_success);
+			update_value(value, on_success, id);
 		};
 	}
 	function get_editor(e) {

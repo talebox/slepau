@@ -32,8 +32,10 @@
 //!
 //! - **Chunk's `Conf` is process-global**, so every in-process door shares
 //!   one sealed-sequence watch and nothing here seals — acks carry no
-//!   `seq`, entries clear at ack, and the awaiting-durable tail's redrain
-//!   leg stays with floor B's `crash_points`.
+//!   `seq` and entries clear at ack. A tail can still be made the way a
+//!   seq-carrying ack makes one (`Journal::ack`, see
+//!   [`died_before_the_seal`]), which is how the redrain cells below reach
+//!   the wire; the seal itself stays with floor B's `crash_points`.
 //! - **The pocket's registers leg needs process-global singletons** (the
 //!   one pool, the plane's gossip), which two boxes in one process cannot
 //!   both hold — the client-side carried-head clearing via
@@ -45,7 +47,7 @@ use std::sync::{Once, RwLock};
 use chunk::db::DB as ChunkDB;
 use client::{
 	conn::{Config, Event, Handle, Status},
-	journal::Outcome,
+	journal::{Acked, Outcome},
 };
 use common::utils::LockedAtomic;
 use tokio::{net::TcpListener, sync::mpsc};
@@ -644,4 +646,175 @@ async fn a_client_that_lags_the_fanout_loses_pings_but_never_its_socket() {
 		.expect("with a value");
 	assert!(me.contains("john"));
 	stopped(&handle, &mut rx).await;
+}
+
+// ── redrain_past_the_ring (catalog row, floor A) ─────────────────────────
+//
+// CLIENT-7: the crash redrain trusts chunk's op-id dedupe to answer
+// `duplicate`, and that dedupe is a ring of the last 256 ops per *user*
+// (`chunk::db::ops::RING_SIZE`) — the same 256 as the tail's own cap
+// (`AWAITING_MAX`). A phone that died between the ack and the seal, whose
+// person kept writing from another device meanwhile, re-sends an op the
+// door has forgotten. Promise 2 says what may happen then: nothing lost,
+// at most a *visible* copy. These two cells ask for the stronger thing the
+// resend is supposed to be — a no-op — once per way a write can land twice.
+
+/// A phone that died between the ack and the seal: `op` is the one write
+/// in its awaiting-durable tail. The tail is made the way a seq-carrying
+/// ack makes it — `Journal::ack`, the very call the session makes on the
+/// owner's answer — because nothing in this harness seals (chunk's `Conf`
+/// is process-global) and that is the only leg the wire can't play here.
+fn died_before_the_seal(journal: &std::path::Path, op: &str, outcome: Outcome) {
+	let mut j = Journal::open(journal).unwrap();
+	j.mark_sent(op);
+	assert_eq!(j.ack(op, outcome, Some(1)).unwrap(), Acked::Awaiting(1));
+}
+
+/// The door forgets `op`: the person keeps writing — from their other
+/// phone, say — until their ring, the last `RING_SIZE` ops per *user*, no
+/// longer has it. Each record is the one a landed write makes; the outcome
+/// is the one the door recorded for `op` itself. Answers how many it took.
+fn forgotten(db: &LockedAtomic<ChunkDB>, user: &str, op: &str) -> usize {
+	let recorded = db
+		.read()
+		.unwrap()
+		.op_seen(user, op)
+		.expect("the door remembers the op it applied");
+	let mut written = 0;
+	while db.read().unwrap().op_seen(user, op).is_some() {
+		db.write()
+			.unwrap()
+			.op_record(user, &client::proto::mint_op(), recorded.clone());
+		written += 1;
+		assert!(written <= 100_000, "the ring never forgets {op}?");
+	}
+	written
+}
+
+/// The phone comes back on `journal` against `door`: the tail goes again,
+/// the door answers it before it answers the read that follows on the
+/// same socket, and any re-mint the answer set off has had its moment.
+async fn redrained(door: &Door, journal: &std::path::Path) {
+	let (handle, mut rx) = core_at(&door.node, journal, "john");
+	online(&handle, &mut rx).await;
+	handle
+		.request("user", None)
+		.await
+		.expect("the socket answers after the resend");
+	time::sleep(Duration::from_millis(300)).await;
+	stopped(&handle, &mut rx).await;
+}
+
+/// **A create the door has forgotten goes again after a crash, and makes
+/// no second note.** The note was created under a client-minted id and
+/// acked; the phone died before the seal; the person's other phone wrote
+/// enough that the door's ring let the op go. The resend is a create
+/// whose id the door already holds. The promise: still one note, the one
+/// that landed.
+#[tokio::test]
+async fn a_create_the_ring_forgot_goes_again_and_makes_no_second_note() {
+	let tmp = TmpDir::new("conn_ring_create");
+	let (journal, twin) = (tmp.0.join("journal"), tmp.0.join("journal_twin"));
+	let db: LockedAtomic<ChunkDB> = Arc::new(RwLock::new(ChunkDB::default()));
+	let door = door(Fence::solo("kilim", "kilim/chunk"), db.clone()).await;
+
+	// 1. Queued offline, the way a note typed on the train is; the twin is
+	// this journal before any ack reached it.
+	let id = client::proto::mint_op();
+	let resource = format!("chunks/{id}/value");
+	let op = Journal::open(&journal)
+		.unwrap()
+		.push(&resource, "# Camp\nnote", None)
+		.unwrap();
+	copied(&journal, &twin);
+
+	// 2. It lands: created, in the DB, in the ring.
+	let (handle, mut rx) = core_at(&door.node, &journal, "john");
+	let (landed_op, outcome, landed) = acked(&mut rx, 1).await.remove(0);
+	assert_eq!(
+		(landed_op.as_str(), outcome, landed.as_deref()),
+		(op.as_str(), Outcome::Created, Some(id.as_str()))
+	);
+	stopped(&handle, &mut rx).await;
+	assert!(db.read().unwrap().op_seen("john", &op).is_some());
+
+	// 3. The phone died before the seal; the door forgot the op meanwhile.
+	died_before_the_seal(&twin, &op, Outcome::Created);
+	let written = forgotten(&db, "john", &op);
+
+	// 4. The phone comes back on the twin, and the tail goes again.
+	redrained(&door, &twin).await;
+
+	// The promise: one note, the one that landed, nothing beside it.
+	assert_eq!(
+		db.read().unwrap().get_chunks("john").len(),
+		1,
+		"a resent create the ring forgot (after {written} other writes) must not make a second note"
+	);
+	assert_eq!(value_at(&db, &id).as_deref(), Some("# Camp\nnote"));
+}
+
+/// **An edit the door has forgotten goes again after a crash, and mints
+/// no copy.** The same crash, on an edit: its base was the note's hash
+/// before the edit; the note now carries the edit's own hash, so a door
+/// that has forgotten the op sees a stale base — the shape that mints a
+/// conflict copy. The promise: the note as the edit left it, and nothing
+/// beside it — a copy of content that already landed is not a conflict
+/// anybody had.
+#[tokio::test]
+async fn an_edit_the_ring_forgot_goes_again_and_mints_no_copy() {
+	let tmp = TmpDir::new("conn_ring_edit");
+	let (journal, twin) = (tmp.0.join("journal"), tmp.0.join("journal_twin"));
+	let db: LockedAtomic<ChunkDB> = Arc::new(RwLock::new(ChunkDB::default()));
+	let door = door(Fence::solo("kilim", "kilim/chunk"), db.clone()).await;
+
+	// 1. A note, and the hash its edit is made against.
+	let (handle, mut rx) = core_at(&door.node, &journal, "john");
+	let id = client::proto::mint_op();
+	let resource = format!("chunks/{id}/value");
+	handle.write(&resource, "# Milk\noat, two", None);
+	let (_, outcome, _) = acked(&mut rx, 1).await.remove(0);
+	assert_eq!(outcome, Outcome::Created);
+	let view = handle
+		.request(&format!("chunks/{id}"), None)
+		.await
+		.expect("the door answers reads")
+		.expect("with a view");
+	let view: serde_json::Value = serde_json::from_str(&view).unwrap();
+	let base = view["value_hash"]
+		.as_str()
+		.expect("the edit view names its hash")
+		.to_owned();
+	stopped(&handle, &mut rx).await;
+
+	// 2. The edit, queued offline; the twin is the journal before its ack.
+	let op = Journal::open(&journal)
+		.unwrap()
+		.push(&resource, "# Milk\noat, three", Some(&base))
+		.unwrap();
+	copied(&journal, &twin);
+	let (handle, mut rx) = core_at(&door.node, &journal, "john");
+	let (landed_op, outcome, _) = acked(&mut rx, 1).await.remove(0);
+	assert_eq!(
+		(landed_op.as_str(), outcome),
+		(op.as_str(), Outcome::Applied),
+		"a matching base fast-forwards"
+	);
+	stopped(&handle, &mut rx).await;
+	assert_eq!(value_at(&db, &id).as_deref(), Some("# Milk\noat, three"));
+
+	// 3. The phone died before the seal; the door forgot the op meanwhile.
+	died_before_the_seal(&twin, &op, Outcome::Applied);
+	let written = forgotten(&db, "john", &op);
+
+	// 4. The phone comes back on the twin, and the tail goes again.
+	redrained(&door, &twin).await;
+
+	// The promise: the note as the edit left it, and no copy of it.
+	assert_eq!(
+		db.read().unwrap().get_chunks("john").len(),
+		1,
+		"a resent edit the ring forgot (after {written} other writes) must not mint a conflict copy of what already landed"
+	);
+	assert_eq!(value_at(&db, &id).as_deref(), Some("# Milk\noat, three"));
 }

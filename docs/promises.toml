@@ -37,6 +37,16 @@ says = "nothing durable-acked is ever lost; at most a visible conflict copy"
 covers = [
 	"client/src/journal/tests.rs",
 	"client/src/demote/tests.rs",
+	"pool/src/tests.rs:pools_over_one_folder_never_both_accept_the_same_seq",
+	"pool/src/tests.rs:a_torn_high_water_heals_from_the_newest_believable_head",
+	"pool/src/tests.rs:an_unreadable_key_is_never_minted_over",
+	"slepau/media/src/ends.rs:deleting_one_tenant_of_a_blob_keeps_the_bytes_for_the_other",
+	"slepau/media/src/ingest.rs:two_ingests_of_one_photo_make_one_record",
+	"slepau/chunk/src/db/tests.rs:a_fast_forward_checks_its_base_where_it_applies",
+	"client/src/canon.rs:a_transient_4xx_keeps_the_op_queued",
+	"dacru/src/canon.rs:a_401_mid_drain_keeps_the_birth_and_its_spool",
+	"dacru/src/canon.rs:a_rewrite_the_journal_refuses_leaves_the_old_version_alone",
+	"dacru/src/outbox.rs:a_dead_syncer_cant_black_hole_a_save",
 	"slepau/talebox/tests/it/durable_ack.rs:an_ack_is_not_durable_until_the_copies_the_policy_asked_for_exist",
 	"scripts/test.nu:fed_walk_3",
 	"scripts/test.nu:fed_walk_4",
@@ -87,6 +97,8 @@ n = 6
 says = "no machine merges your words; conflicts return as named copies in an inbox a human empties"
 covers = [
 	"client/src/journal/tests.rs:a_note_home_moved_lands_beside_it_never_on_it",
+	"client/src/journal/tests.rs:a_note_the_owner_never_heard_of_is_re_homed_in_the_log_it_drains_from",
+	"client/src/journal/tests.rs:a_runs_drafts_leave_the_queue_when_its_head_drains",
 	"client/src/demote/tests.rs:forty_edits_to_one_note_make_one_conflict_copy",
 	"web/e2e/core.test.js:a stale base comes back as a copy beside the original",
 	"web/e2e/inbox.test.js",
@@ -152,6 +164,7 @@ n = 12
 says = "offline never lies; pending wears the grey check and staleness is badged"
 covers = [
 	"web/common/utils/honesty.test.js",
+	"web/apps/chunk/pages/autosave.test.js",
 	"web/e2e/honesty.test.js",
 	"slepau/talebox/tests/it/durable_ack.rs:the_pending_count_a_client_badges_comes_from_the_box_and_not_from_hope",
 ]

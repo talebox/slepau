@@ -1,6 +1,7 @@
 # Robustness 2026-09-06 — the whole-stack review, distilled for the next agent
 
-> **Status: review only — nothing here is fixed yet.** Produced 2026-09-06 at
+> **Status: review 2026-09-06; Phase 1 landed 2026-09-07** (§4's table marks
+> each row, §3's entries carry their commit and test). Produced 2026-09-06 at
 > commit `e887d5d3` by eight parallel deep-dives (pool, client, dacru,
 > federation/wire/spine, auth+chunk+socket loop, media, the small services,
 > web). `samn` and `zarci` were excluded (not built out). Every finding below
@@ -210,6 +211,13 @@ The escrow copy inside the pool is under the dead key too. Same swallow defeats
 refuses to mint when the store is non-empty (mirror `high_water`'s refusal).
 *Red test:* chmod-0 `family.k` + one sealed blob → `Pool::open_at` errors, no
 mint; and: empty key + non-empty store → refuse.
+*Fixed 2026-09-07 (`6a820e49`):* `read_key` maps only `NotFound` to `None`;
+`Pool::open_at` refuses to mint over a store with any blob or head on disk
+(`first_boot_or_refuse`); `Secrets::write_into`'s guard errors on an unreadable
+file. Pinned by `pool/src/tests.rs::an_unreadable_key_is_never_minted_over`,
+`a_pool_with_history_never_mints_a_key` and
+`tests_escrow.rs::an_unreadable_live_key_is_still_guarded`. At boot the refusal
+lands in `common::init::pool`'s existing "will serve, but not seal" branch.
 
 **POOL-2 [DEATH · high] One junk carrier-signed release head permanently kills GC.**
 `head.rs:973` accepts any channel head that `verify_carrier()`s (any keypair,
@@ -247,6 +255,17 @@ unparseable `high.json` that re-derives from the newest believable head
 instead of seq 0.
 *Red test:* two threads/processes signing seq n+1 → one wins, one *errors*
 (never a silent replace); torn `high.json` → accept path heals, not wedges.
+*Fixed 2026-09-07 (`4a880460`):* `store::DirLock` — an exclusive `rustix` flock
+on the pool root, taken by `Heads::hold()` (mutex, then flock) around
+`accept`/`accept_next`; `store::part_of` gives every atomic write a
+`<name>.<pid>-<n>.part`; an unparseable `high.json` rebuilds from the newest
+believable head (`rebuild_high_water`, shared with the ceiling band). Pinned by
+`pool/src/tests.rs::pools_over_one_folder_never_both_accept_the_same_seq`
+(eight handles, 32 rounds — two threads were not enough to make the race red
+reliably), `a_torn_high_water_heals_from_the_newest_believable_head`,
+`an_atomic_write_is_never_torn_by_a_second_writer`. POOL-7/8 should take
+`DirLock::take(pool_root)`; a crash mid-write now leaves a uniquely named
+`.part` under `heads/`/`keys/` that `sweep_partials` doesn't reap (cosmetic).
 
 **POOL-4 [DEATH · med] The updater's crash windows disable automatic rollback.**
 `release.rs:1544-1550` claims a crash before the rename "corrects itself" —
@@ -327,6 +346,36 @@ too (or `drain` removes+reinserts). Keep idempotent re-runs intact.
 *Red test:* drive `Journal::drain` with a Fresh landing on a **populated**
 log; assert the queue entry's resource actually changed and the entry clears
 on the next drain. (The client reviewer offered to draft exactly this.)
+*Fixed 2026-09-07 (`f594b00f`):* `Log::push_op`'s already-present branch
+replaces the whole entry in place (resource and base too) — the op id is the
+write's identity, the rule `replay` already kept on disk. Pinned by
+`client/src/journal/tests.rs::a_note_the_owner_never_heard_of_is_re_homed_in_the_log_it_drains_from`
+and `a_create_whose_id_the_owner_took_is_re_homed_in_the_log_too` (§6 item 3).
+
+**CLIENT-8 [DATA · med] Covered ops of a run stay queued on the drain path; each lands with a stale base and mints a conflict copy per draft.**
+(Found 2026-09-07 while fixing CLIENT-1.) `demote::plan` folds a resource's
+run into its head (first op's id and base, last op's value) and `execute`
+pushes only that head (`demote.rs`, `push_op(&run.op)`); `run.covers[1..]`
+were never retired, and `Journal::drain` only acked `Replay::Duplicate`
+steps. A stage's log holds one entry per op as they arrived (`accept_write`
+folds nothing), and `union`'s `cargo` ships everything the queue holds.
+Scenario: a phone drains forty successive edits to one note into a campsite
+stage; on reunion the head goes home carrying the net effect, then the
+thirty-nine drafts follow, each with the base the head just moved past →
+`conflict` per draft (or `IdTaken` → re-planned `Fresh` → a fresh copy per
+draft). Exactly the "paper-cut generator" `demote`'s module docs say
+coalescing prevents, and `Journal::drain`'s own doc claimed the fold;
+`forty_edits_to_one_note_are_one_write_home` asserted only the plan, so it
+stayed green over this (P9). Promise 6 ("at most one conflict copy per
+resource per reunion"), on its production path.
+*Fixed 2026-09-07 (`d4b73fcc`):* `Journal::drain` acks `covers[1..]` of every
+`FastForward`/`ConflictCopy` step out of the log as `Outcome::Dropped` — their
+content landed under the head's op, not their own; `Dropped`'s doc-comment
+names the case.
+*Red test:* `client/src/journal/tests.rs::a_runs_drafts_leave_the_queue_when_its_head_drains`
+— forty edits to one note and three to a moved note through `accept_write`,
+then `drain`; one queue entry per note, only the heads in `Replayed.queued`
+and in `cargo(held())`, and a reopen from disk agrees.
 
 **CLIENT-2 [DEATH · med] The drain fires the entire queue before reading a single reply.**
 `conn.rs:915-988`: `send!(…); mark_sent(…); continue;` per entry — `rx.next()`
@@ -357,6 +406,11 @@ rebuilds every slot `pinned: false`; module doc promises "never evicted"
 `secret.rs:87-93` — the only writer in the crate that skips the dance. A crash
 mid-write corrupts the key → `DeviceKey::open` mints a new identity (`:214`)
 → device must re-enrol. *Fix:* use the same tmp+rename as journal/cache.
+*Fixed 2026-09-07 (`a75ef851`):* `write_restricted_with(path, fill)` —
+`create_new` + `0o600` on `<name>.tmp`, fill, `sync_all`, rename, dir fsync; a
+failed fill removes its tmp and leaves the old file whole. Pinned by
+`secret.rs::a_write_that_dies_halfway_leaves_the_old_key_whole` and
+`a_leftover_from_a_killed_write_is_replaced_never_read`.
 
 **CLIENT-7 [DEBT · info] Crash-redrain assumes chunk's `op_seen` ring outlives a seal cycle.**
 `journal.rs:1380-1386` + `conn.rs:942`: acked-but-unsealed ops re-send on
@@ -388,6 +442,13 @@ doors. The sibling upload path already classifies right
 outer `Err`, exactly as `Posted::from_http` does.
 *Red test:* drain against a mock answering 401 then 200 → op survives the 401,
 lands on the 200, spool intact throughout.
+*Fixed 2026-09-07 (`58cf1338`):* the taxonomy is a pure `classify(status, text)`
+in `client/src/canon.rs`; 401/408/429 join the 5xx carve-out exactly as
+`Posted::from_http` does. Pinned by
+`client/src/canon.rs::a_transient_4xx_keeps_the_op_queued` and, end to end
+against a scripted loopback door (`975172b6`),
+`dacru/src/canon.rs::a_401_mid_drain_keeps_the_birth_and_its_spool` — the op
+stays queued with its spool and backoff, then lands on the 200.
 
 **DACRU-2 [DEATH · high] Blocking, deadline-free network I/O on the single FUSE dispatch thread.**
 Every room call is `rt.block_on(...)` on the fuser thread (`hosts.rs:159-196`,
@@ -422,6 +483,21 @@ the cheap, local part); open the journal *before* mounting; a closed actions
 channel must fail the FS op (EIO), not `.ok()`.
 *Red test:* kill the syncer task, write+fsync a file → the op is in the
 journal anyway (or the fsync errored); process restart replays it.
+*Fixed 2026-09-07 (`49f6e3ec`):* `dacru/src/outbox.rs` — an `Outbox` over a
+`client::journal::Journal` at `data/outbox`; `DacruFs::act` appends the
+`Action` there on the FUSE thread and answers errno on failure (a closed
+channel is `EIO`, never `.ok()`); the syncer takes a `()` nudge and drains the
+outbox (`carry_out`) at startup and per nudge, acking each line after
+`on_action`; `main.rs` opens the outbox, device key and conn journal *before*
+the mount (clean exit 1 on failure); `dacru status` counts the outbox as
+waiting. `docs/dacru.md` gained "The ack is the journal". Pinned by
+`outbox.rs::a_dead_syncer_cant_black_hole_a_save` and
+`the_line_is_down_before_the_nudge` (the red here is structural: the old
+`act()` swallowed the closed channel behind fuser's reply types, so there was
+no seam to assert against until the outbox existed). Residual window for D9:
+the syncer hands a `Write` to `Handle::write` (a channel into the conn home)
+and acks the outbox line at once, while the conn home's own journal push is
+still async — closing it needs a synchronous push in `client/src/conn.rs`.
 
 **DACRU-4 [DEATH · med-high] Unbounded allocations: quota misses uncommitted bytes; offset arithmetic can abort.**
 `world.rs:531-537` (`ensure_room` sums only `queued`, populated at commit
@@ -443,6 +519,15 @@ and the orphaned `Rm` still drains — the server deletes the old version, the
 new one never existed. *Fix:* journal `Link` first (or a single compound op);
 only journal `Rm` after `Link` durably landed.
 *Red test:* inject journal failure between the two → old version survives.
+*Fixed 2026-09-07 (`975172b6`):* Link-first is not viable — media's `tree/link`
+answers 409 on an existing name — so it is the compound op:
+`Op::Link { rewrite: bool }` (serde-default, skip-if-false; old journals read
+unchanged), drained bytes → `rm` (refusal tolerated) → `link`; in `release` the
+journal line lands before any local state changes, and a refusal removes the
+spooled bytes. Side fix so "the old version stands" is true: `write()` /
+`truncate()` no longer mutate `node.size`; `meta_of` reads the open buffer.
+Pinned by `dacru/src/canon.rs::a_rewrite_the_journal_refuses_leaves_the_old_version_alone`,
+`a_rewrite_drains_as_one_op_bytes_first`, `a_rewrite_retried_after_its_rm_landed_still_links`.
 
 **DACRU-6 [DATA · med] `watch` never retries a failed send while the folder stays quiet.**
 `ingest.rs:281` writes the manifest before sending; `watch.rs:159` gates the
@@ -683,6 +768,15 @@ conflict copy (promise 2/6 edge on shared notes); loser survives only in the
 section; on mismatch take the ordinary conflict path.
 *Red test:* interleave two fast-forwards from the same base → one lands, one
 returns a conflict copy, never a silent overwrite.
+*Fixed 2026-09-07 (`a80b4cb5`):* `DB::fast_forward(chunk, user, base)` — check
+and apply are one call under one `&mut self`; `socket.rs` step 4 takes its one
+write guard and calls it, `Ok(None)` falls into the step-5 conflict path, the
+read-locked pre-read is gone. Pinned at the seam by
+`slepau/chunk/src/db/tests.rs::a_fast_forward_checks_its_base_where_it_applies`
+(the lock-gap race itself is not deterministically reachable without the
+per-chunk locks D2 deletes — the seam is the durable pin). For D2: base
+semantics now live in exactly one place; the socket never reads a value
+outside the guard — keep it that way.
 
 **CHUNK-5 [SEC · med] Stored XSS on `/page/{id}`, same-origin with every app.**
 Raw HTML deliberately passes through markdown (`format.rs:6`, pinned by test
@@ -731,6 +825,29 @@ original* — everything else self-heals.
 existing id); count same-`b3` records before deleting the file.
 *Red test:* two concurrent ingests of one fixture → one blob, and deleting
 either record leaves the other's bytes readable.
+*Fixed 2026-09-07 (`02a958ab`):* `DB::add` re-checks `by_hash` under the write
+lock and joins the existing record as an owner (the insert is the check);
+`by_hash` became `HashMap<BlobHash, Tenancy { id, others }>` so a delete knows
+how many records hold the bytes — `migrate_legacy` is a *live* source of
+shared-blob records, not just the race; `remove_media_files` (shared by
+`media_delete` and the claims-GC) removes the original only with its last
+tenant, and `unfile` runs only when bytes actually went; `load_existing` no
+longer adopts a stray flat file already on record. Pinned by `def.rs`'s
+`a_second_record_for_known_bytes_joins_the_first` and
+`deleting_one_tenant_of_a_shared_blob_keeps_the_index_for_the_other`,
+`ends.rs`'s `deleting_one_tenant_of_a_blob_keeps_the_bytes_for_the_other`, and
+`ingest.rs`'s `two_ingests_of_one_photo_make_one_record` (red 5/5 before).
+
+**MEDIA-1b [DATA · low-med] Delete-vs-add ordering can still orphan a fresh record.**
+(Found 2026-09-07 while fixing MEDIA-1; not fixed.) B's `land` sees the blob
+exists and drops its temp → A's last-owner `del` under the lock finds no other
+tenant → B's `add` under the lock finds no row and makes a new record → A's
+caller unlinks the blob outside the lock → B 404s. Needs the unlink under the
+DB lock *plus* `land` keeping its temp so the door can re-land after `add` —
+it touches the `.part`+rename semantics, an M-sized change. Rides Phase 4's
+MEDIA-4 orphan-sweep work (same refcount).
+*Red test:* interleave land(B) / del(A) / add(B) / unlink(A) by hand → B's
+bytes stay readable.
 
 **MEDIA-2 [DEATH · med] Boot maintenance races the already-running conversion service.**
 `serve.rs:77-103` spawns `clean_parts`/`migrate_legacy`/`cache_sweep`
@@ -973,6 +1090,19 @@ re-send; revert only on a true server refusal (and even then, offer the
 typed text as a copy — promise 6's spirit).
 *Red test:* reject an autosave with the timeout sentence → the textarea
 still holds the typed text.
+*Fixed 2026-09-07 (`bab86546`):* the decision is a pure module,
+`web/apps/chunk/pages/autosave.js` — transient is exactly the socket's own
+give-up sentences ("Request timed out", "Connection released") or no
+sentence at all: the editor is untouched, `last_sent_value` stays at the last
+ack, and a retry rides the note's own debounce (re-arming while the socket is
+down — no second write queue); a true server refusal reverts, but the typed
+text goes to the clipboard first with a card saying so (a conflict *chunk* per
+failed autosave would spam; the clipboard is the cheapest honest copy). Same
+seam: the debounce now captures the note id, so the last 500 ms of typing
+before switching notes saves under the right note. Pinned by
+`autosave.test.js`, including a source-level guard that `TRANSIENT` equals the
+literals `socket.ts` hands to error callbacks. WEB-2's zombie can still
+duplicate one write while the socket is down — Phase 3.
 
 **WEB-7 [DEBT · low] navigate() discipline is enforced by comments only.**
 Audit found **0 live violations** (the two cross-app buttons in chunk's
@@ -1031,16 +1161,18 @@ across crates (disjoint write scopes), serialize within one file.
 
 | Item | Scope | Effort |
 |---|---|---|
-| CLIENT-1 Fresh re-home through `drain` | `client/src/journal.rs` + `demote.rs` | S (red test is the hard part) |
-| DACRU-1 4xx taxonomy carve-out | `client/src/canon.rs` (+ dacru ack path) | XS — five lines |
-| DACRU-3 journal before ack; journal opens before mount | `dacru/src/fs.rs`, `main.rs`, `sync.rs` | M |
-| DACRU-5 Link-before-Rm ordering | `dacru/src/canon.rs` | S |
-| MEDIA-1 dedup under the write lock + refcounted delete | `slepau/media/src/db/def.rs`, `ends.rs`, `ingest.rs` | S-M |
-| POOL-1 strict `read_key` + no-mint-on-nonempty | `pool/src/seal.rs`, `head.rs`, `release.rs`, `escrow.rs` | S |
-| POOL-3 flock + unique part names + high.json recovery | `pool/src/head.rs`, `store.rs` (decided §5-D4: `rustix` flock — already in the lockfile) | M |
-| CHUNK-3 re-check base in the critical section | `slepau/chunk/src/socket.rs` | S |
-| WEB-6 never revert on transient failure | `web/apps/chunk/pages/Edit.svelte` | S |
-| CLIENT-6 tmp+rename for secrets | `client/src/secret.rs` | XS |
+| ✅ `f594b00f` CLIENT-1 Fresh re-home through `drain` | `client/src/journal.rs` + `demote.rs` | S (red test is the hard part) |
+| ✅ `58cf1338` DACRU-1 4xx taxonomy carve-out | `client/src/canon.rs` (+ dacru ack path) | XS — five lines |
+| ✅ `49f6e3ec` DACRU-3 journal before ack; journal opens before mount | `dacru/src/fs.rs`, `main.rs`, `sync.rs` | M |
+| ✅ `975172b6` DACRU-5 Link-before-Rm ordering (landed as one compound op) | `dacru/src/canon.rs` | S |
+| ✅ `02a958ab` MEDIA-1 dedup under the write lock + refcounted delete | `slepau/media/src/db/def.rs`, `ends.rs`, `ingest.rs` | S-M |
+| ✅ `6a820e49` POOL-1 strict `read_key` + no-mint-on-nonempty | `pool/src/seal.rs`, `head.rs`, `release.rs`, `escrow.rs` | S |
+| ✅ `4a880460` POOL-3 flock + unique part names + high.json recovery | `pool/src/head.rs`, `store.rs` (decided §5-D4: `rustix` flock — already in the lockfile) | M |
+| ✅ `a80b4cb5` CHUNK-3 re-check base in the critical section | `slepau/chunk/src/socket.rs` | S |
+| ✅ `bab86546` WEB-6 never revert on transient failure | `web/apps/chunk/pages/Edit.svelte` | S |
+| ✅ `a75ef851` CLIENT-6 tmp+rename for secrets | `client/src/secret.rs` | XS |
+| ✅ `d4b73fcc` CLIENT-8 covered ops leave the queue when their head drains (found in flight) | `client/src/journal.rs` | XS |
+| ✅ `51ae86b6` riders: `common::init::write_atomic` (fsync before rename) for `save_db` and the services' `cache.json` | `common/src/init/mod.rs`, `cache.rs` | XS |
 
 Gate: `cargo test -p pool -p client -p media -p chunk`, dacru's suite,
 `test matrix`.
@@ -1191,7 +1323,7 @@ Concrete repairs, cheapest first:
    and becomes the acceptance test for D1.)
 2. `tests_release.rs:1225` — the stranger's carrier head must carry a junk
    manifest address, not reuse the real one. (Goes red today against POOL-2.)
-3. `client/src/journal/tests.rs` — add the drain-path Fresh test (CLIENT-1's
+3. ✅ (2026-09-07, `f594b00f`) `client/src/journal/tests.rs` — add the drain-path Fresh test (CLIENT-1's
    red test). Keep the existing `execute()` tests; they cover re-runs.
 4. Delete or use `ever_opened` (`socket.ts:125`) — dead intelligence that
    *looks* like a safety net.

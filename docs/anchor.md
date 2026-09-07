@@ -190,7 +190,7 @@ on records:
 | `stat` | one point lookup |
 | `readdir` | one range scan over the parent's prefix |
 | `mv`/rename | delete one key, insert one — **O(1) even for a directory of 100k files**: children point at the parent's id, which didn't change |
-| dedup check | one `by_hash` point lookup |
+| dedup check | one `by_hash` point lookup — and the insert re-checks it under the write lock: one blob, one record; identical bytes join that record as an owner, and a blob's bytes go only with its last record (MEDIA-1, 2026-09-07) |
 
 Scale math, so nobody argues from vibes: 2M entries × ~150 bytes ≈
 300MB of B-tree; point lookups are microseconds cold. Shaped like

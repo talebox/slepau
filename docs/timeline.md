@@ -143,9 +143,18 @@ revert the editor on transient failure), CLIENT-6 (tmp+rename for secrets).
 Riders (XS, same theme, from `persistence.md` §Gotchas): `cache.json` gets
 tmp+rename; `save_db` fsyncs before rename.
 
-**Gate:** `cargo test -p pool -p client -p media -p chunk` · dacru's suite ·
-`test matrix`. Robustness §6 items 2 and 3 (the junk-manifest release test,
-the drain-path Fresh test) land *inside* their fixes here.
+**Gate:** ✅ 2026-09-07 — `cargo test -p pool -p client -p media -p chunk`
+(111 · 135 · 250 · 117) · dacru's suite (91) plus the `mount_*` its · `test
+matrix` (10) · `agent fmt` + `agent check` clean · `promises.rs` green with the
+new covers. Every row landed red-first, one commit per finding
+(`f594b00f`..`49f6e3ec`; robustness §4's Phase 1 table carries the hashes,
+§3's entries the tests). Two riders on the way: CLIENT-8 (a run's covered ops
+never left the queue — a conflict copy per draft on reunion) found and fixed
+in flight; MEDIA-1b (delete-vs-add ordering) found, named, parked for Phase 4.
+DACRU-5 landed as one compound op (link-first was never viable: media answers
+409 on an existing name). §6 item 3 landed inside CLIENT-1; §6 item 2 (the
+junk-manifest release test) lands inside POOL-2's fix in Phase 2, where the
+robustness doc's own table puts it.
 
 ---
 

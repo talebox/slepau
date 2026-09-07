@@ -57,3 +57,10 @@ lives in git history with the fixes).
    one junk head makes every subsequent `gc()` fail before sweeping
    (POOL-2, robustness 2026-09-06; its Phase 2 makes the mark
    junk-tolerant).
+9. **The head lock is `flock`-backed now (2026-09-07, POOL-3).**
+   `store::DirLock` holds an exclusive `rustix` flock on the pool root
+   around every head accept, and every atomic write has its own
+   `<name>.<pid>-<n>.part`. The two small cross-process ledgers that
+   still do a whole-file read-modify-write without it — `HealLedger`
+   and `Boots` (POOL-7/8) — should take `DirLock::take(pool_root)` when
+   they are touched; `Heads.pool` keeps the root for exactly that.

@@ -13,19 +13,24 @@
 //!   landing evicts the least-recently-used unpinned blobs, and when
 //!   nothing evictable remains the caller gets [`CacheError::Full`] — the
 //!   mount turns that into `ENOSPC`, the error every program already
-//!   handles. Pinned content is never evicted while the store is open —
-//!   pins live in memory only, and [`BlobCache::open`] rebuilds every
-//!   slot unpinned, so a restart forgets them (CLIENT-5, robustness
-//!   2026-09-06).
+//!   handles. Pinned content is never evicted — the promise the mount's
+//!   `dacru pin` makes. Pins survive a restart: the pinned addresses are
+//!   written to a `pins` sidecar beside the fanout (one line each) and
+//!   [`BlobCache::open`] reads them back, so a blob the person told the
+//!   mount to keep is still kept the next morning.
 
 use std::{
-	collections::HashMap,
+	collections::{BTreeSet, HashMap},
 	fs, io,
 	path::{Path, PathBuf},
 };
 
 /// A comfortable default for a laptop's read cache: 1 GiB.
 pub const DEFAULT_QUOTA: u64 = 1024 * 1024 * 1024;
+
+/// The pinned addresses, one 64-hex line each, beside the fanout dirs. Not
+/// a fanout itself, so the scan skips it (it isn't a directory).
+const PINS_FILE: &str = "pins";
 
 #[derive(Debug)]
 pub enum CacheError {
@@ -113,14 +118,17 @@ impl BlobCache {
 		found.sort_by_key(|(_, _, mtime)| *mtime);
 		let used = found.iter().map(|(_, size, _)| size).sum();
 		let tick = found.len() as u64;
+		// What the person told the mount to keep, last time it ran
+		let pinned = read_pins(&dir);
 		let slots = found
 			.into_iter()
 			.enumerate()
 			.map(|(i, (hex, size, _))| {
+				let pinned = pinned.contains(&hex);
 				(hex, Slot {
 					size,
 					last: i as u64,
-					pinned: false,
+					pinned,
 				})
 			})
 			.collect();
@@ -215,16 +223,62 @@ impl BlobCache {
 		true
 	}
 
-	/// Marks a blob never-evict (the `dacru pin` promise). `false` when
-	/// it isn't here to pin.
+	/// Marks a blob never-evict (the `dacru pin` promise), across restarts.
+	/// `false` when it isn't here to pin.
 	pub fn pin(&mut self, hex: &str) -> bool { self.set_pin(hex, true) }
 	pub fn unpin(&mut self, hex: &str) -> bool { self.set_pin(hex, false) }
 	fn set_pin(&mut self, hex: &str, pinned: bool) -> bool {
-		address(hex)
-			.and_then(|hex| self.slots.get_mut(&hex))
-			.map(|s| s.pinned = pinned)
-			.is_some()
+		let Some(hex) = address(hex) else {
+			return false;
+		};
+		let Some(slot) = self.slots.get_mut(&hex) else {
+			return false;
+		};
+		if slot.pinned == pinned {
+			return true;
+		}
+		slot.pinned = pinned;
+		// The bit is only a promise if it outlives the process
+		self.persist_pins();
+		true
 	}
+
+	/// Writes the pinned addresses to the `pins` sidecar, tmp+rename so a
+	/// crash never leaves a half-written promise. A best effort: a pin the
+	/// disk refuses is still honoured this run, just not remembered.
+	fn persist_pins(&self) {
+		let pinned: BTreeSet<&str> = self
+			.slots
+			.iter()
+			.filter(|(_, s)| s.pinned)
+			.map(|(hex, _)| hex.as_str())
+			.collect();
+		let path = self.dir.join(PINS_FILE);
+		if pinned.is_empty() {
+			fs::remove_file(&path).ok();
+			return;
+		}
+		let mut body = pinned.into_iter().collect::<Vec<_>>().join("\n");
+		body.push('\n');
+		let part = path.with_extension("part");
+		if fs::write(&part, &body).is_ok() {
+			fs::rename(&part, &path).ok();
+		}
+	}
+}
+
+/// The pinned addresses the last run wrote — only well-formed ones, so a
+/// mangled line can never point the cache at a path that isn't a blob.
+fn read_pins(dir: &Path) -> std::collections::HashSet<String> {
+	fs::read_to_string(dir.join(PINS_FILE))
+		.into_iter()
+		.flat_map(|body| {
+			body
+				.lines()
+				.filter_map(|line| address(line.trim()))
+				.collect::<Vec<_>>()
+		})
+		.collect()
 }
 
 #[cfg(test)]
@@ -339,5 +393,48 @@ mod tests {
 		assert_eq!(cache.used(), data.len() as u64);
 		let path = cache.get(&hex).expect("scanned back in");
 		assert_eq!(fs::read(path).unwrap(), data);
+	}
+
+	/// CLIENT-5: a pin is a promise the cache keeps across a restart — the
+	/// module says pinned content is never evicted, and a mount that comes
+	/// back up must still know what it promised.
+	#[test]
+	fn a_pin_outlives_a_restart() {
+		let tmp = TmpDir::new("blobs", "pin_restart");
+		let dir = tmp.join("cache");
+		let (a, b, c) = (b"aaaa", b"bbbb", b"cccc");
+		{
+			let mut cache = BlobCache::open(&dir, 8).unwrap();
+			let a_path = cache.put(&hex_of(a), a).unwrap();
+			cache.put(&hex_of(b), b).unwrap();
+			assert!(cache.pin(&hex_of(a)));
+			// The pinned one is the coldest on disk too: only the pin can
+			// save it from the next land
+			let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+			fs::File::options()
+				.write(true)
+				.open(&a_path)
+				.unwrap()
+				.set_modified(earlier)
+				.unwrap();
+		}
+		let mut cache = BlobCache::open(&dir, 8).unwrap();
+		cache.put(&hex_of(c), c).unwrap();
+		assert!(
+			cache.contains(&hex_of(a)),
+			"the pin held across the restart"
+		);
+		assert!(!cache.contains(&hex_of(b)), "the unpinned one went instead");
+		// An unpin is remembered the same way
+		assert!(cache.unpin(&hex_of(a)));
+		drop(cache);
+		let mut cache = BlobCache::open(&dir, 8).unwrap();
+		let (d, e) = (b"dddd", b"eeee");
+		cache.put(&hex_of(d), d).unwrap();
+		cache.put(&hex_of(e), e).unwrap();
+		assert!(
+			!cache.contains(&hex_of(a)),
+			"unpinned, it's evictable again"
+		);
 	}
 }

@@ -211,3 +211,43 @@ async fn a_beacon_in_another_nodes_name_is_not_that_nodes_heartbeat() {
 		"the honest beacon lands exactly as before"
 	);
 }
+
+/// …and it is offered no key either. The pen's offer rides the same arm as
+/// `heard`, keyed by the proved name: a beacon `heard` refused is one that
+/// nothing on this box answers.
+#[tokio::test]
+async fn a_beacon_in_another_nodes_name_is_offered_no_key() {
+	let (mut a, mut b, c) = (
+		Box_::new("ident_key_a"),
+		Box_::new("ident_key_b"),
+		Box_::new("ident_key_c"),
+	);
+	let mut doc = Doc {
+		doc_epoch: 1,
+		..Doc::bootstrap(&a.name, a.node_pk, "north")
+	};
+	for (box_, house) in [(&b, "south"), (&c, "east")] {
+		doc.nodes.insert(box_.name.clone(), NodeEntry {
+			caps: [CAP_MEMBER.to_string()].into(),
+			..entry(box_.node_pk, house, &[], false)
+		});
+	}
+	let signed = SignedDoc::sign(&RootKey::from_bytes(ROOT), &doc).unwrap();
+	let (na, nb) = (a.open(&signed), b.open(&signed));
+	let (pa, pb) = (a.custody(true), b.custody(false));
+	assert_ne!(pa.family_key_id(), pb.family_key_id());
+
+	let mut lie = nb.beacon();
+	lie.node = c.name.clone();
+	let answer = inbound(&na, &b.name, &Wire::Beacon(lie).encode().unwrap());
+	assert!(
+		answer.is_empty(),
+		"a beacon in somebody else's name is answered with nothing \u{2014} no key \
+		 either: {answer:?}"
+	);
+	let truth = inbound(&na, &b.name, &Wire::Beacon(nb.beacon()).encode().unwrap());
+	assert!(
+		truth.iter().any(|m| matches!(m, Wire::Key(_))),
+		"in its own name, the member is offered the key"
+	);
+}

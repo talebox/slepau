@@ -13,7 +13,8 @@
 //!   progress and resumed [`SEAL_RESUME_SECS`] later. First boot after an
 //!   upgrade on Pi-class hardware must not look like a hang.
 //! - **Scrub and GC run on a schedule** and every pass writes a vreji
-//!   record (`pool_seal`, `pool_scrub`, `pool_gc`, `pool_gc_skipped`, `pool_shortfall`).
+//!   record (`pool_seal`, `pool_scrub`, `pool_gc`, `pool_gc_skipped`,
+//!   `pool_gc_frozen`, `pool_shortfall`).
 //!   Operating even one pool blind is how data dies silently.
 //! - **The sealed sequence is published** ([`sealed_seq`],
 //!   [`pending_seq`], [`sealed_seq_watch`]) — the seam durable-ack hangs
@@ -598,6 +599,19 @@ fn report_gc(r: &GcResult) {
 		// (unresolvable carrier heads, —, —, —, —)
 		log_node("pool_gc_skipped", [r.unresolvable as u64, 0, 0, 0, 0]);
 	}
+	// An owner head on disk this box can't believe holds every deletion
+	// (POOL-5) — a freeze, not a skip, so its own row: the disk stops
+	// coming back until a human reads this, and a warn alone is the log
+	// nobody tails.
+	if r.unbelievable > 0 {
+		warn!(
+			"GC is frozen: {} owner head(s) on disk can't be believed, so nothing is \
+			 deleted until they're put right or taken away. The log above names each one.",
+			r.unbelievable
+		);
+		// (unbelievable owner heads, —, —, —, —)
+		log_node("pool_gc_frozen", [r.unbelievable as u64, 0, 0, 0, 0]);
+	}
 }
 
 /// The 2-hourly plaintext dump, and the retention that now bounds it.
@@ -761,7 +775,10 @@ mod tests {
 
 	/// POOL-2's loud half: a carrier head the mark couldn't follow is a
 	/// node record, not a warn in a log nobody tails — and a clean pass
-	/// writes none, so the row means something when it is there.
+	/// writes none, so the row means something when it is there. POOL-5's
+	/// rides the same window: an owner head the box can't believe froze
+	/// the sweep, and a freeze is its own row, not a skip. One test, because
+	/// every `report_gc` writes a `pool_gc` row and the window is shared.
 	#[test]
 	fn a_skipped_carrier_head_is_a_record() {
 		use crate::test_env::{log_db_since, node_logged_since};
@@ -781,5 +798,25 @@ mod tests {
 		report_gc(&GcResult::default());
 		assert_eq!(node_logged_since("pool_gc_skipped", since).len(), 1);
 		assert_eq!(node_logged_since("pool_gc", since).len(), 2);
+
+		// The freeze: how many heads hold it, on a row of its own.
+		report_gc(&GcResult {
+			unbelievable: 2,
+			skipped: Some(pool::scrub::GcSkipped::UnbelievableHead {
+				dataset: "north/chunk".into(),
+				seq: 7,
+				why: "bad signature".into(),
+			}),
+			..GcResult::default()
+		});
+		assert_eq!(node_logged_since("pool_gc_frozen", since), vec![[
+			2, 0, 0, 0, 0
+		]]);
+		assert_eq!(
+			node_logged_since("pool_gc_skipped", since).len(),
+			1,
+			"a freeze is not a skip"
+		);
+		assert_eq!(node_logged_since("pool_gc", since).len(), 3);
 	}
 }

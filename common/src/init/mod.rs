@@ -102,9 +102,12 @@ pub async fn init<T: DeserializeOwned + Default>(conf: &Conf) -> T {
 ///
 /// # Panics
 ///
-/// On [`PoolError::FromTheFuture`]. Old code never loads a snapshot from
-/// the future, and it must not quietly boot empty over one either: an
-/// empty DB here would be saved back over that head within the hour.
+/// On a pool head this build cannot read: one sealed by a newer build
+/// ([`PoolError::FromTheFuture`]), or one that verified and still doesn't
+/// parse. Old code never loads a snapshot from the future, and a head that
+/// *exists* must never quietly become an empty DB: it would be saved back
+/// over that head within the hour. The legacy backups and the empty
+/// default are for a box with no head at all.
 fn init_at<T: DeserializeOwned + Default>(
 	db_path: &str,
 	pool: Option<&Pool>,
@@ -137,7 +140,15 @@ pub(crate) fn read_db<T: DeserializeOwned>(db_path: &str) -> Option<T> {
 	}
 }
 
-/// The dataset's highest verified head, unsealed and parsed.
+/// The dataset's highest verified head, unsealed and parsed. `None` is
+/// **no head** — a head that is there and doesn't parse never comes back
+/// as `None`: that used to walk the ladder on to the backups and the empty
+/// default, which the save loop then wrote over the real snapshot (P1;
+/// `spine::boot::pool_head` refuses the same way).
+///
+/// # Panics
+///
+/// On a head that verified and still doesn't parse — [`refuse_torn`].
 fn pool_head<T: DeserializeOwned>(pool: &Pool, dataset: &str) -> Option<T> {
 	let (seq, plain) = pool_head_bytes(pool, dataset)?;
 	match serde_json::from_slice(&plain) {
@@ -145,10 +156,7 @@ fn pool_head<T: DeserializeOwned>(pool: &Pool, dataset: &str) -> Option<T> {
 			info!("Recovered '{dataset}' from the pool head at seq {seq}.");
 			Some(v)
 		},
-		Err(err) => {
-			error!("The pool head for '{dataset}' doesn't parse: {err}");
-			None
-		},
+		Err(err) => refuse_torn(dataset, seq, &err),
 	}
 }
 
@@ -180,6 +188,18 @@ pub(crate) fn pool_head_bytes(pool: &Pool, dataset: &str) -> Option<(u64, Vec<u8
 			None
 		},
 	}
+}
+
+/// [`refuse_the_future`]'s twin for a head that verified and won't parse:
+/// not "nothing to recover from", and never an empty default.
+fn refuse_torn(dataset: &str, seq: u64, err: &dyn std::fmt::Display) -> ! {
+	let message = format!(
+		"Pool dataset '{dataset}''s head at seq {seq} verified but doesn't parse: {err}. \
+		 Refusing to boot: starting empty here would overwrite that snapshot within \
+		 the hour. Have a look at that head, or point this node at another pool."
+	);
+	error!("{message}");
+	panic!("{message}");
 }
 
 /// Refusing to boot is the whole point, so it says why in one breath.
@@ -441,6 +461,26 @@ mod tests {
 			dir.join("back").to_str().unwrap(),
 		);
 		assert_eq!(got, Value::Null, "serde_json's Default");
+	}
+
+	/// A head that verified and still doesn't parse is not "no head": the
+	/// plain ladder stops there — as `spine::boot::pool_head` does — and
+	/// never walks on to the backups or the empty default the save loop
+	/// would then write over the real snapshot (FED-8's sibling, P1).
+	#[test]
+	#[should_panic(expected = "Refusing to boot")]
+	fn a_verified_head_that_doesnt_parse_refuses_to_boot_rather_than_starting_empty() {
+		let dir = fixed_dir("test_common_torn_head");
+		let pool = tmp_pool(&dir);
+		pool
+			.snapshot("chunk", b"{\"notes\": [", &Budget::default())
+			.unwrap();
+		let _: Value = init_at(
+			dir.join("chunk.db.json").to_str().unwrap(),
+			Some(&pool),
+			"chunk",
+			dir.join("back").to_str().unwrap(),
+		);
 	}
 
 	#[test]

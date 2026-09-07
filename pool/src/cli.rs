@@ -681,7 +681,8 @@ fn release(cmd: ReleaseCmd) -> PoolResult<()> {
 			let boots = args
 				.into
 				.as_ref()
-				.map(|dir| Updater::at(dir, &args.binary).boots());
+				.map(|dir| Updater::at(dir, &args.binary).read_boots())
+				.transpose()?;
 			println!("{}", channel.check(&args.running, boots.as_ref()));
 		},
 		ReleaseCmd::Stage(args) => {

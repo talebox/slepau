@@ -165,3 +165,47 @@ fn a_key_id_names_the_key_without_saying_it() {
 		"not a plain hash of it either"
 	);
 }
+
+/// The swap is two writes, the retired key first. A crash between them
+/// leaves the retired file holding the very key still in force — a swap
+/// that never finished, not one that did — and the household's key has to
+/// land at the next offer instead of being refused as a re-key for good.
+#[test]
+fn a_swap_that_died_between_its_two_writes_still_takes_the_households_key() {
+	let dir = tmp("torn_swap");
+	let (north, south) = (pool(&dir, "north"), pool(&dir, "south"));
+	let minted = fs::read(dir.join("south/family.k")).unwrap();
+	let retired = retired_key_path(&dir.join("south/family.k"));
+	// The first write landed; the process died before the second.
+	fs::write(&retired, &minted).unwrap();
+	drop(south);
+	let south = pool(&dir, "south");
+	assert_ne!(south.family_key_id(), north.family_key_id());
+
+	let aad = b"north -> south @ 2";
+	let sealed = north.family_key_for(&south.node_public(), aad).unwrap();
+	assert_eq!(
+		south.take_family_key(&sealed, aad).unwrap(),
+		Installed::Replaced,
+		"a swap that never finished is finished, not refused"
+	);
+	assert_eq!(
+		fs::read(dir.join("south/family.k")).unwrap(),
+		fs::read(dir.join("north/family.k")).unwrap()
+	);
+	assert_eq!(
+		fs::read(&retired).unwrap(),
+		minted,
+		"the minted key is still the one retired"
+	);
+	assert_eq!(south.family_key_id(), north.family_key_id());
+
+	// …and now that it did finish, a different key is refused as before.
+	let east = pool(&dir, "east");
+	let other = east.family_key_for(&south.node_public(), aad).unwrap();
+	assert!(matches!(
+		south.take_family_key(&other, aad),
+		Err(PoolError::Refused(_))
+	));
+	assert_eq!(south.family_key_id(), north.family_key_id());
+}

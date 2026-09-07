@@ -456,10 +456,17 @@ pub fn absorb_watermark(signed: &SignedWatermark) -> bool {
 /// be pinned without a placement doc in the process.
 ///
 /// Newer means **a higher counter**, nothing else. The carry is the last
-/// handout this box verified; the file's own counter takes the max, so
-/// this box would hand out something at least as new if the pen came to
-/// it. The users whose mark moved — empty for a replay, a stale copy, or
-/// a fresh copy of the same table.
+/// handout this box verified *and folded*; the file's own counter takes
+/// the max, so this box would hand out something at least as new if the
+/// pen came to it. The users whose mark moved — empty for a replay, a
+/// stale copy, or a fresh copy of the same table.
+///
+/// The fold first, the carry after: a copy this box couldn't fold — the
+/// file there and unreadable, or a write that failed — leaves the carry
+/// where it was, so the same register is delivered again at the next
+/// exchange and folds once the file reads. Advancing the carry first made
+/// that redelivery a "replay", and the marks waited for a newer register
+/// that might never come.
 pub(crate) fn absorb_verified(
 	signed: &SignedWatermark,
 	carry: &Path,
@@ -472,19 +479,18 @@ pub(crate) fn absorb_verified(
 	if signed.counter <= held.counter {
 		return BTreeSet::new();
 	}
-	// Keep the envelope verbatim (what we hand the next pocket)…
-	if let Ok(text) = serde_json::to_string(signed) {
-		write_atomic(carry, text.as_bytes());
-	}
-	// …and fold the table into the file `authenticate` reads, under the
-	// lock every writer of it takes.
+	// Fold the table into the file `authenticate` reads, under the lock
+	// every writer of it takes…
 	let edit = match RevokedEdit::open_at(revoked) {
 		Ok(edit) => edit,
 		Err(err) => {
 			// Present and unreadable: not ours to write over — see
-			// `RevokedEdit::open_at`. The carry is kept, so the next pocket
-			// still gets the newest copy.
-			error!("[gossip] Reading {revoked:?}: {err}; the carried marks wait for a human.");
+			// `RevokedEdit::open_at`. The carry stays where it was, so the
+			// next exchange delivers this copy again.
+			error!(
+				"[gossip] Reading {revoked:?}: {err}; the carried marks wait for a human, \
+				 and come again at the next exchange."
+			);
 			return BTreeSet::new();
 		},
 	};
@@ -498,13 +504,20 @@ pub(crate) fn absorb_verified(
 		table: edit.table(),
 	};
 	let moved = table.fold(&signed.table);
-	if moved.is_empty() && table.counter == edit.counter() && edit.holds(&table.table) {
-		// A fresh copy of what is already here, in today's shape: nothing
-		// to write, and a rewrite would only make every reader re-parse.
-		return moved;
+	let unchanged =
+		moved.is_empty() && table.counter == edit.counter() && edit.holds(&table.table);
+	if !unchanged {
+		// A fresh copy of what is already here, in today's shape, is not
+		// written: a rewrite would only make every reader re-parse.
+		if let Err(err) = edit.write_at(table.counter, table.table) {
+			error!("[gossip] Writing {revoked:?}: {err}");
+			return BTreeSet::new();
+		}
 	}
-	if let Err(err) = edit.write_at(table.counter, table.table) {
-		error!("[gossip] Writing {revoked:?}: {err}");
+	// …and only then keep the envelope verbatim, what we hand the next
+	// pocket.
+	if let Ok(text) = serde_json::to_string(signed) {
+		write_atomic(carry, text.as_bytes());
 	}
 	moved
 }
@@ -986,6 +999,38 @@ mod tests {
 		let stale = SignedWatermark::sign(&pen, table(&[("nina", 10), ("ada", 99)]), held);
 		assert!(absorb_verified(&stale, &carry, &revoked).is_empty());
 		assert_eq!(Revoked::read(&revoked).unwrap().table.get("ada"), None);
+	}
+
+	/// **A copy this box couldn't fold is not a copy it absorbed.** The
+	/// file is there and won't read — not this process's to write over —
+	/// so nothing folds; the carry must not advance past it, or the same
+	/// register delivered again reads as a replay and the marks wait for a
+	/// *newer* one that may never come.
+	#[test]
+	fn a_carried_watermark_the_file_refused_folds_when_the_file_reads_again() {
+		let dir = scratch("unreadable_then_fixed");
+		let (carry, revoked) = (dir.join("revoked.carry.json"), dir.join("revoked.json"));
+		let pen = key(1);
+		// Present and not a file: the read fails with anything but "not there".
+		fs::create_dir_all(&revoked).unwrap();
+		let next = SignedWatermark::sign(&pen, table(&[("olu", 11)]), 5);
+		assert!(
+			absorb_verified(&next, &carry, &revoked).is_empty(),
+			"nothing folds while the file won't read"
+		);
+		fs::remove_dir(&revoked).unwrap();
+		assert_eq!(
+			absorb_verified(&next, &carry, &revoked),
+			BTreeSet::from(["olu".to_string()]),
+			"the same register, delivered again, folds once the file reads"
+		);
+		assert_eq!(
+			Revoked::read(&revoked).unwrap().table,
+			table(&[("olu", 11)])
+		);
+		let kept: SignedWatermark =
+			serde_json::from_slice(&fs::read(&carry).unwrap()).unwrap();
+		assert_eq!(kept, next, "and only then is it the copy handed on");
 	}
 
 	/// The edit is one critical section from read to rename, across

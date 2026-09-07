@@ -600,7 +600,10 @@ fn staging_writes_beside_the_current_binary_and_keeps_the_previous() {
 	assert_eq!(fs::read(updater.current()).unwrap(), second);
 	assert_eq!(fs::read(updater.previous()).unwrap(), first, "kept");
 	assert!(!updater.next().exists());
-	assert_eq!(updater.boots().previous.as_deref(), Some("0.1.0"));
+	assert_eq!(
+		updater.read_boots().unwrap().previous.as_deref(),
+		Some("0.1.0")
+	);
 
 	// A torn stage leaves nothing that looks complete. The artifact goes
 	// bad mid-flight; what must not happen is a half-written `next`.
@@ -691,7 +694,7 @@ fn a_crash_loop_inside_the_window_rolls_back_and_the_poison_holds() {
 	// slowly three times in a row has not failed at anything.
 	updater.mark_healthy("0.2.0").unwrap();
 	assert!(updater.should_roll_back().is_none());
-	assert!(updater.boots().attempts.is_empty());
+	assert!(updater.read_boots().unwrap().attempts.is_empty());
 	for _ in 0..BOOT_TRIES {
 		updater.mark_started("0.2.0").unwrap();
 	}
@@ -707,7 +710,7 @@ fn a_crash_loop_inside_the_window_rolls_back_and_the_poison_holds() {
 	assert_eq!(fs::read(updater.current()).unwrap(), good);
 	assert!(updater.should_roll_back().is_none(), "the count is clean");
 
-	let boots = updater.boots();
+	let boots = updater.read_boots().unwrap();
 	assert_eq!(boots.poisoned, vec!["0.2.0"]);
 	assert_eq!(boots.version, "0.1.0");
 	assert_eq!(boots.last_rollback.as_ref().unwrap().from, "0.2.0");
@@ -772,18 +775,25 @@ fn a_crash_looping_stand_in_rolls_itself_back_without_a_human() {
 	let staged = channel.stage(&updater, &Want::default()).unwrap();
 	updater.promote(&staged.version).unwrap();
 	assert!(supervise(&updater, "0.1.0"), "0.1.0 comes up");
-	assert_eq!(updater.boots().previous, None, "nothing to keep on a first");
+	assert_eq!(
+		updater.read_boots().unwrap().previous,
+		None,
+		"nothing to keep on a first"
+	);
 
 	// The stable head moves to a build that will not run
 	publish_one(&channel, &key, &dir, "0.2.0", &stand_in(1)).unwrap();
-	let check = channel.check("0.1.0", Some(&updater.boots()));
+	let check = channel.check("0.1.0", Some(&updater.read_boots().unwrap()));
 	assert_eq!(check.verdict, Verdict::Update {
 		version: "0.2.0".into(),
 		rollback: false
 	});
 	let staged = channel.stage(&updater, &Want::default()).unwrap();
 	updater.promote(&staged.version).unwrap();
-	assert_eq!(updater.boots().previous.as_deref(), Some("0.1.0"));
+	assert_eq!(
+		updater.read_boots().unwrap().previous.as_deref(),
+		Some("0.1.0")
+	);
 
 	// The supervisor loop, doing nothing clever: start, die, start, die…
 	let mut rolled = None;
@@ -814,7 +824,9 @@ fn a_crash_looping_stand_in_rolls_itself_back_without_a_human() {
 	// The head still points at the bad build; the node will not take it
 	// again on its own, which is what stops the loop from restarting.
 	assert_eq!(
-		channel.check("0.1.0", Some(&updater.boots())).verdict,
+		channel
+			.check("0.1.0", Some(&updater.read_boots().unwrap()))
+			.verdict,
 		Verdict::Poisoned("0.2.0".into())
 	);
 
@@ -823,7 +835,9 @@ fn a_crash_looping_stand_in_rolls_itself_back_without_a_human() {
 	let rolled = channel.roll_the_head_back(&key).unwrap();
 	assert_eq!(rolled.version, "0.1.0");
 	assert_eq!(
-		channel.check("0.1.0", Some(&updater.boots())).verdict,
+		channel
+			.check("0.1.0", Some(&updater.read_boots().unwrap()))
+			.verdict,
 		Verdict::UpToDate
 	);
 }
@@ -873,12 +887,12 @@ fn a_healthy_update_stays_and_the_window_retires_the_kept_binary() {
 
 	// The window passes with the node still healthy: the kept build stops
 	// being the answer to anything and the disk gets it back.
-	let mut boots = updater.boots();
+	let mut boots = updater.read_boots().unwrap();
 	boots.healthy_secs = Some(now_secs() - BOOT_GRACE_SECS - 1);
 	boots.write(&updater.boots_path()).unwrap();
 	assert_eq!(updater.retire_previous().unwrap().as_deref(), Some("0.1.0"));
 	assert!(!updater.previous().exists());
-	assert_eq!(updater.boots().previous, None);
+	assert_eq!(updater.read_boots().unwrap().previous, None);
 	assert_eq!(
 		updater.retire_previous().unwrap(),
 		None,
@@ -1724,7 +1738,7 @@ fn a_promote_that_died_between_its_renames_is_put_right_at_the_next_start() {
 		"the kept build is back in front"
 	);
 	assert!(!updater.previous().exists());
-	assert_eq!(updater.boots().version, "0.1.0");
+	assert_eq!(updater.read_boots().unwrap().version, "0.1.0");
 }
 
 /// **Promise 10's crash windows.** A promote is four steps — intent, keep,
@@ -1787,7 +1801,7 @@ fn a_promote_cut_short_after_any_step_converges_at_the_next_start() {
 			!fresh.dir().join("talebox.flip.json").exists(),
 			"after `{step}`: the flip is confirmed"
 		);
-		let boots = fresh.boots();
+		let boots = fresh.read_boots().unwrap();
 		assert_eq!(boots.version, "0.2.0", "after `{step}`");
 		assert_eq!(
 			boots.previous.as_deref(),
@@ -1868,7 +1882,7 @@ fn a_rollback_cut_short_after_any_step_converges_at_the_next_start() {
 			!fresh.dir().join("talebox.flip.json").exists(),
 			"after `{step}`: the flip is confirmed"
 		);
-		let boots = fresh.boots();
+		let boots = fresh.read_boots().unwrap();
 		assert_eq!(boots.version, "0.1.0", "after `{step}`");
 		assert_eq!(boots.previous, None);
 		assert!(
@@ -1904,7 +1918,7 @@ fn a_flip_refuses_what_it_cannot_make_true() {
 	let updater = Updater::at(dir.join("bin"), "talebox");
 	channel.stage(&updater, &Want::default()).unwrap();
 	updater.promote("0.1.0").unwrap();
-	assert_eq!(updater.boots().version, "0.1.0");
+	assert_eq!(updater.read_boots().unwrap().version, "0.1.0");
 
 	channel.stage(&updater, &Want::default()).unwrap();
 	let err = updater.promote("0.1.0").unwrap_err();
@@ -1913,7 +1927,7 @@ fn a_flip_refuses_what_it_cannot_make_true() {
 		!updater.previous().exists(),
 		"nothing was kept beside itself"
 	);
-	assert_eq!(updater.boots().previous, None);
+	assert_eq!(updater.read_boots().unwrap().previous, None);
 
 	let flip = updater.dir().join("talebox.flip.json");
 	fs::write(&flip, b"{not json").unwrap();

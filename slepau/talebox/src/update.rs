@@ -214,7 +214,16 @@ fn poll_channel(
 	staged: &mut Option<String>,
 ) -> Outcome {
 	use pool::release::Want;
-	let check = chan.check(crate::VERSION, Some(&updater.boots()));
+	// A boot state that won't read is no ground for a decision: it may say
+	// the build on offer crash-looped here (POOL-7). One line, nothing staged.
+	let boots = match updater.read_boots() {
+		Ok(boots) => boots,
+		Err(err) => {
+			error!("[talebox] No release check: the boot state won't read ({err}).");
+			return Outcome::Unchanged;
+		},
+	};
+	let check = chan.check(crate::VERSION, Some(&boots));
 	// Nothing to install is nothing worth keeping staged: the next release
 	// stages from scratch rather than promoting a build this channel has
 	// stopped pointing at.
@@ -552,6 +561,26 @@ mod tests {
 			b"not fetched again",
 			"the second tick staged again instead of just asking"
 		);
+	}
+
+	/// A boot state that won't read is no ground for a release decision —
+	/// it may say the build on offer crash-looped here. One loud line and
+	/// nothing staged, rather than a check against a fresh state (POOL-7).
+	#[test]
+	fn an_unreadable_boot_state_stops_the_release_check_before_it_stages() {
+		let tmp = TmpDir::new("torn_boots");
+		let pool = published(&tmp.0, b"the new build");
+		let chan = Channel::open(&pool, RootKey::from_bytes(ROOT).public(), "test").unwrap();
+		let updater = Updater::at(&*tmp.0, "talebox");
+		fs::write(updater.boots_path(), "{\"version\": ").unwrap();
+		let mut staged = None;
+
+		let outcome = poll_channel(&chan, &updater, &|_| true, &mut staged);
+
+		assert_eq!(outcome, Outcome::Unchanged);
+		assert!(!updater.next().is_file(), "nothing was staged on a guess");
+		assert!(!updater.current().is_file());
+		assert_eq!(staged, None);
 	}
 
 	/// …and when the turn comes, the wait cost one rename and no download.

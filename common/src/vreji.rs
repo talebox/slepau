@@ -387,6 +387,8 @@ pub fn log_boot(service: &str, port: u16) {
 /// | `pool_scrub` | blobs checked, bytes, corrupt, seconds, — |
 /// | `pool_gc` | heads kept, heads dropped, marked, swept, bytes freed |
 /// | `pool_gc_skipped` | unresolvable carrier heads, —, —, —, — |
+/// | `pool_gc_frozen` | unbelievable owner heads (every deletion held), —, —, —, — |
+/// | `media_orphans` | orphaned blobs found, their bytes, swept, bytes freed, grace window (secs) |
 /// | `release_update` | version from, version to, when, —, — |
 /// | `release_rollback` | version from, version to, failed starts, grace window, when |
 /// | `<service>_boot` | build, port, —, —, — |

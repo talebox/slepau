@@ -676,8 +676,9 @@ impl Node {
 	/// tier, and the key the message is sealed to, come from the doc's
 	/// entry for the box that actually proved itself.
 	pub(super) fn offer_key(&self, from: &str, beacon: &Beacon) -> Option<Wire> {
-		if beacon.family_key.is_empty() {
-			// Didn't say — an older build, or a box with no pool.
+		if beacon.node != from || beacon.family_key.is_empty() {
+			// Not its own beacon — `heard` refused it, and so does this — or
+			// it didn't say: an older build, or a box with no pool.
 			return None;
 		}
 		let custody = self.custody.get()?;

@@ -553,8 +553,8 @@ pub enum Installed {
 }
 
 /// `<family.k>.retired` — where [`Pool::take_family_key`] keeps the key it
-/// stopped sealing under. Its presence is what makes a second swap a
-/// refusal.
+/// stopped sealing under. A retired key that isn't the one in force is
+/// what makes a second swap a refusal.
 pub fn retired_key_path(family: &Path) -> PathBuf {
 	let name = family
 		.file_name()
@@ -805,7 +805,10 @@ impl Pool {
 	/// household and sealed real data under that household's key; a second,
 	/// different key is a re-key nothing here asked for, and it is refused
 	/// out loud rather than quietly rotating a family's estate under a key
-	/// that arrived on a socket. The refusal says what to do.
+	/// that arrived on a socket. The refusal says what to do. "Retired" is
+	/// a retired key that *isn't* the one in force: a retired file holding
+	/// the very key still in force is a swap that died between its two
+	/// writes, and the next offer finishes it.
 	pub fn take_family_key(&self, sealed: &[u8], aad: &[u8]) -> PoolResult<Installed> {
 		let key = FamilyKey::unseal_for(&self.node, sealed, aad)?;
 		let mut family = self.family.write().unwrap_or_else(|e| e.into_inner());
@@ -813,7 +816,13 @@ impl Pool {
 			return Ok(Installed::Held);
 		}
 		let retired_path = retired_key_path(&self.family_path);
-		if retired_path.exists() {
+		let swapped_before = self
+			.retired
+			.read()
+			.unwrap_or_else(|e| e.into_inner())
+			.iter()
+			.any(|k| *k != *family);
+		if swapped_before {
 			return Err(PoolError::Refused(format!(
 				"This box already took a household's family key once (the key it minted \
 				 is at {retired_path:?}) and has been sealing under it since. A different \
@@ -827,11 +836,10 @@ impl Pool {
 		seal::write_key(&retired_path, family.bytes())?;
 		seal::write_key(&self.family_path, key.bytes())?;
 		let minted = std::mem::replace(&mut *family, key);
-		self
-			.retired
-			.write()
-			.unwrap_or_else(|e| e.into_inner())
-			.push(minted);
+		let mut retired = self.retired.write().unwrap_or_else(|e| e.into_inner());
+		if !retired.contains(&minted) {
+			retired.push(minted);
+		}
 		Ok(Installed::Replaced)
 	}
 

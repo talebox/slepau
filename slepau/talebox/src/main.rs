@@ -133,18 +133,31 @@ fn main() {
 								common::vreji::log_node_now("release_rollback", r.vreji())
 							},
 						}
-						if updater.boots().version != VERSION {
-							log::warn!("[talebox] {healed}. Restarting to run what's in front.");
-							let err = update::reexec(&paths);
-							update::reexec_failed(&err, &paths);
-							std::process::exit(1);
+						match updater.read_boots() {
+							Ok(boots) if boots.version != VERSION => {
+								log::warn!("[talebox] {healed}. Restarting to run what's in front.");
+								let err = update::reexec(&paths);
+								update::reexec_failed(&err, &paths);
+								std::process::exit(1);
+							},
+							Ok(_) => log::warn!("[talebox] {healed}."),
+							// Not a guess either way: no re-exec on a state nobody can
+							// read, and no silence about it
+							Err(err) => log::error!(
+								"[talebox] {healed}, but the boot state won't read ({err}). Running on \
+								 as this build."
+							),
 						}
-						log::warn!("[talebox] {healed}.");
 					},
 					Ok(None) => {},
 					Err(err) => log::error!("[talebox] Couldn't finish the last flip: {err}"),
 				}
-				updater.mark_started(VERSION).ok();
+				if let Err(err) = updater.mark_started(VERSION) {
+					log::error!(
+						"[talebox] Couldn't note this start in the boot state: {err}. A crash loop \
+						 won't be caught until it reads again."
+					);
+				}
 				if let Some(looping) = updater.should_roll_back() {
 					log::warn!("[talebox] {looping}");
 					if looping.can_roll_back {

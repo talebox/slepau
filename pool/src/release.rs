@@ -1591,13 +1591,9 @@ impl Updater {
 		self.dir.join(format!("{}.{suffix}", self.binary))
 	}
 
-	/// The boot state as far as it can be read — for a report, and for the
-	/// two `talebox` lines that only display it. A file that won't read
-	/// comes back fresh here and nowhere else: every decision in this
-	/// module goes through [`Updater::read_boots`], which refuses.
-	pub fn boots(&self) -> Boots { self.read_boots().unwrap_or_else(|_| Boots::fresh()) }
-
-	/// The boot state, for a decision — see [`Boots::read`].
+	/// The boot state — see [`Boots::read`]. There is no lenient view: a
+	/// file that won't read is an error to every caller, so nobody decides,
+	/// reports or re-execs on a state that was never there.
 	pub fn read_boots(&self) -> PoolResult<Boots> { Boots::read(&self.boots_path()) }
 
 	/// The folder's lock, for one flip or one boot-state write at a time —

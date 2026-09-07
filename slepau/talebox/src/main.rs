@@ -117,6 +117,33 @@ fn main() {
 			// opens a file, so a build that dies during init is still counted.
 			if let Ok(paths) = update::Paths::resolve() {
 				let updater = pool::release::Updater::at(&paths.dir, &paths.binary);
+				// First: finish a promote or rollback the last process left
+				// half-done (POOL-4). The record it never got to write is
+				// written here, and when the build in front is not this one,
+				// this process is the one that lost — hand over, the way a
+				// rollback below does.
+				match updater.heal() {
+					Ok(Some(healed)) => {
+						use pool::release::Healed;
+						match &healed {
+							Healed::Promoted(p) => {
+								common::vreji::log_node_now("release_update", p.vreji())
+							},
+							Healed::RolledBack(r) => {
+								common::vreji::log_node_now("release_rollback", r.vreji())
+							},
+						}
+						if updater.boots().version != VERSION {
+							log::warn!("[talebox] {healed}. Restarting to run what's in front.");
+							let err = update::reexec(&paths);
+							update::reexec_failed(&err, &paths);
+							std::process::exit(1);
+						}
+						log::warn!("[talebox] {healed}.");
+					},
+					Ok(None) => {},
+					Err(err) => log::error!("[talebox] Couldn't finish the last flip: {err}"),
+				}
 				updater.mark_started(VERSION).ok();
 				if let Some(looping) = updater.should_roll_back() {
 					log::warn!("[talebox] {looping}");

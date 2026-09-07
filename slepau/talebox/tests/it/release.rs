@@ -834,6 +834,17 @@ fn a_promote_cut_short_after(step: &str) {
 		log.contains("Finishing a flip"),
 		"the next boot finished it first ({step}):\n{log}"
 	);
+	// …wrote the record the promote never got to, and — being the build
+	// that lost — re-exec'd what's in front, which ran
+	assert!(
+		boot.status.success() && marker.is_file(),
+		"the next boot handed over to 9.9.9 ({step}):\n{log}"
+	);
+	let values = record(&dir, "release_update")
+		.unwrap_or_else(|| panic!("no release_update record ({step}):\n{log}"));
+	assert_eq!(values[0], version_number(VERSION), "version from ({step})");
+	assert_eq!(values[1], version_number("9.9.9"), "version to ({step})");
+	assert!(values[2] > 0, "when ({step})");
 	assert_eq!(
 		fs::read(dir.join("talebox")).unwrap(),
 		fs::read(&bin).unwrap(),
@@ -938,6 +949,23 @@ fn a_rollback_cut_short_after_any_step_converges_at_the_next_boot() {
 			log.contains("Finishing a flip"),
 			"the next boot finished it first ({step}):\n{log}"
 		);
+		// …wrote the record the rollback never got to — the vreji account
+		// promise 10 asks for — and re-exec'd the kept build, which ran
+		assert!(
+			boot.status.success() && marker.is_file(),
+			"the next boot handed over to the kept build ({step}):\n{log}"
+		);
+		let values = record(&dir, "release_rollback")
+			.unwrap_or_else(|| panic!("no release_rollback record ({step}):\n{log}"));
+		assert_eq!(values[0], version_number(VERSION), "version from ({step})");
+		assert_eq!(values[1], version_number("0.1.0"), "version to ({step})");
+		assert_eq!(values[2], 3, "failed starts ({step})");
+		assert_eq!(
+			values[3],
+			pool::release::BOOT_GRACE_SECS,
+			"grace window ({step})"
+		);
+		assert!(values[4] > 0, "when ({step})");
 		assert_eq!(
 			fs::read(dir.join("talebox")).unwrap(),
 			kept,

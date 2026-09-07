@@ -146,6 +146,12 @@ export class SocketDB {
 	/** Did the *current* dial open? A close before it did is a refusal. */
 	opened = false
 	/**
+	 * Dials that opened, ever. `discriminate` notes it before asking home and
+	 * ignores an answer if a dial went through meanwhile: that verdict is
+	 * about a session that has since been let in.
+	 */
+	opens = 0
+	/**
 	 * Refusals in a row: dials that closed before they ever opened. A box
 	 * that is down and a session that expired look identical from here, so
 	 * a run of them is the cue to ask home which (`probe`).
@@ -278,6 +284,7 @@ export class SocketDB {
 		const reconnect = this.ever_opened
 		this.ever_opened = true
 		this.opened = true
+		this.opens++
 		this.refused = 0
 		this.asked = undefined
 		// Whatever home refused before, it just let us in
@@ -350,6 +357,7 @@ export class SocketDB {
 	async discriminate() {
 		if (this.asking) return
 		this.asking = true
+		const opens = this.opens
 		let verdict: Verdict
 		try {
 			verdict = await this.probe()
@@ -357,8 +365,10 @@ export class SocketDB {
 			verdict = "unknown"
 		}
 		this.asking = false
-		// Moot if we let go, or the dial went through while asking
-		if (this.detached || this.opened) return
+		// Moot if we let go, or a dial went through while asking — even one
+		// that has since closed again: a stale 401 must never stop the loop
+		// after a dial succeeded
+		if (this.detached || this.opened || this.opens !== opens) return
 		this.asked = verdict
 		if (verdict === "signed_out") this.sign_out()
 	}
@@ -369,6 +379,7 @@ export class SocketDB {
 	 * elsewhere. Queued writes will not be sent by this page either way, so
 	 * they are told — with home's sentence, not the generic timeout — and
 	 * leave the queue: a write that reported failure never lands (WEB-2).
+	 * A write made after this is told the same at the door (`refuse`).
 	 *
 	 * That sentence is a *refusal*, not one of this store's give-ups: home
 	 * said no, and the editor must not keep text this page can never send —
@@ -394,6 +405,40 @@ export class SocketDB {
 		this.messages = kept
 		this.set_status(SIGNED_OUT)
 		set_signed_out(true)
+		this.settled()
+	}
+
+	/**
+	 * A write made while home refuses the session. Nothing this page queues
+	 * will ever be sent by it — the way back in is a page load, which would
+	 * discard the queue with the words in it — so the caller is told at
+	 * once, with the same sentence `sign_out` uses: a refusal, never one of
+	 * this store's give-ups, so the editor keeps the typed text as a copy
+	 * rather than re-sending it (`chunk/pages/autosave.js`). A
+	 * fire-and-forget has nobody to tell and is dropped. On a microtask, so
+	 * the answer never lands before `send` returns.
+	 */
+	refuse(id?: number) {
+		if (id === undefined) return
+		const cbs = this.callbacks[id]
+		delete this.callbacks[id]
+		Promise.resolve().then(() => {
+			cbs?.[1]?.(SIGNED_OUT)
+			this.settled()
+		})
+	}
+
+	/**
+	 * A callback just got its answer — a reply, the timeout, a refusal. If
+	 * it was the last thing waiting and nothing is watching a view, the
+	 * socket has no reason left to be open: it lets go the way the last
+	 * subscriber leaving does (`maybe_let_go`, the same grace), so a one-off
+	 * write from a page that subscribes to nothing doesn't hold a connection
+	 * forever.
+	 */
+	settled() {
+		refresh_page_status()
+		if (!Object.keys(this.callbacks).length) this.maybe_let_go()
 	}
 
 	/**
@@ -526,7 +571,7 @@ export class SocketDB {
 			cbs[2] = setTimeout(() => {
 				delete this.callbacks[id]
 				cbs?.[1]?.("Request timed out")
-				refresh_page_status()
+				this.settled()
 			}, this.reply_timeout_ms)
 		}
 		this.socket.send(text)
@@ -555,6 +600,9 @@ export class SocketDB {
 		const m_str = JSON.stringify(message)
 		if (this.socket.readyState === 1 /**Open*/) {
 			this.transmit(m_str, id)
+		} else if (this.signed_out) {
+			// Not queued: this page will never send it (`refuse`)
+			this.refuse(id)
 		} else {
 			this.messages.push({ id, text: m_str })
 		}
@@ -663,8 +711,8 @@ export class SocketDB {
 			clearTimeout(this.callbacks[m.id]?.[2])
 			delete this.callbacks[m.id]
 			// The last thing waiting on this socket just got its answer, which may
-			// be the last thing relying on it at all.
-			refresh_page_status()
+			// be the last thing relying on it at all — or keeping it open.
+			this.settled()
 		}
 
 		return m

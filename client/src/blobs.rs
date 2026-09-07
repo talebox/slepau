@@ -21,7 +21,8 @@
 
 use std::{
 	collections::{BTreeSet, HashMap},
-	fs, io,
+	fs,
+	io::{self, Write},
 	path::{Path, PathBuf},
 };
 
@@ -243,9 +244,10 @@ impl BlobCache {
 		true
 	}
 
-	/// Writes the pinned addresses to the `pins` sidecar, tmp+rename so a
-	/// crash never leaves a half-written promise. A best effort: a pin the
-	/// disk refuses is still honoured this run, just not remembered.
+	/// Writes the pinned addresses to the `pins` sidecar, whole
+	/// (`write_whole_with`), so a crash never leaves a half-written
+	/// promise. A best effort: a pin the disk refuses is still honoured this
+	/// run, just not remembered.
 	fn persist_pins(&self) {
 		let pinned: BTreeSet<&str> = self
 			.slots
@@ -260,11 +262,36 @@ impl BlobCache {
 		}
 		let mut body = pinned.into_iter().collect::<Vec<_>>().join("\n");
 		body.push('\n');
-		let part = path.with_extension("part");
-		if fs::write(&part, &body).is_ok() {
-			fs::rename(&part, &path).ok();
-		}
+		write_whole_with(&path, |file| file.write_all(body.as_bytes())).ok();
 	}
+}
+
+/// Writes `path` whole, the way the device key is written
+/// (`secret.rs::write_restricted_with`, minus the owner-only mode a list of
+/// hashes doesn't need): filled into a `.part` beside it, fsynced, renamed
+/// over the old file, the directory fsynced after — so a crash leaves the
+/// old file or the new one, never a torn line. A fill that fails leaves
+/// nothing behind.
+fn write_whole_with(
+	path: &Path,
+	fill: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+	let part = path.with_extension("part");
+	let filled = fs::File::create(&part).and_then(|mut file| {
+		fill(&mut file)?;
+		file.sync_all()
+	});
+	if let Err(err) = filled {
+		fs::remove_file(&part).ok();
+		return Err(err);
+	}
+	fs::rename(&part, path)?;
+	if let Some(dir) = path.parent()
+		&& let Ok(dir) = fs::File::open(dir)
+	{
+		dir.sync_all().ok();
+	}
+	Ok(())
 }
 
 /// The pinned addresses the last run wrote — only well-formed ones, so a
@@ -435,6 +462,51 @@ mod tests {
 		assert!(
 			!cache.contains(&hex_of(a)),
 			"unpinned, it's evictable again"
+		);
+	}
+
+	/// The pins a person set must be there whole after a crash — the old
+	/// set or the new, never a torn line. The sidecar is written the way
+	/// the device key is (`secret.rs`): filled into a tmp beside it,
+	/// fsynced, renamed over the old file, the directory fsynced after; a
+	/// write that dies leaves the old pins and nothing half-written.
+	#[test]
+	fn a_pin_write_that_dies_halfway_leaves_the_old_pins_whole() {
+		let tmp = TmpDir::new("blobs", "pin_torn");
+		let dir = tmp.join("cache");
+		let (a, b) = (b"aaaa", b"bbbb");
+		let mut cache = BlobCache::open(&dir, 8).unwrap();
+		cache.put(&hex_of(a), a).unwrap();
+		cache.put(&hex_of(b), b).unwrap();
+		assert!(cache.pin(&hex_of(a)));
+		let path = dir.join(PINS_FILE);
+		let before = fs::read_to_string(&path).unwrap();
+		assert_eq!(before, format!("{}\n", hex_of(a)));
+
+		let died = write_whole_with(&path, |file| {
+			file.write_all(b"deadbeef")?;
+			Err(io::Error::other("the power went"))
+		});
+		assert!(died.is_err());
+		assert_eq!(
+			fs::read_to_string(&path).unwrap(),
+			before,
+			"the old pins are still the pins"
+		);
+		let mut beside: Vec<String> = fs::read_dir(&dir)
+			.unwrap()
+			.flatten()
+			.filter(|e| e.path().is_file())
+			.map(|e| e.file_name().to_string_lossy().into_owned())
+			.collect();
+		beside.sort();
+		assert_eq!(beside, [PINS_FILE], "nothing half-written stays beside it");
+
+		drop(cache);
+		let cache = BlobCache::open(&dir, 8).unwrap();
+		assert!(
+			cache.slots[&hex_of(a)].pinned,
+			"and a reopen still knows the pin"
 		);
 	}
 }

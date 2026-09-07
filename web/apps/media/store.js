@@ -334,4 +334,3 @@ export const search = (text) =>
 				title: m.name,
 			}))
 		)
-		.finally(() => db.maybe_let_go())

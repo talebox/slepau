@@ -2,7 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { brotliCompressSync } from "node:zlib"
 import { SocketDB, socket_status$ } from "./socket.ts"
-import { status, signed_out$ } from "./status.ts"
+import { status, signed_out$, set_signed_out } from "./status.ts"
 import { debounce_clear } from "../utils/timeout.js"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -617,4 +617,117 @@ test("a push-fed view can ask to be re-requested on reconnect, once; one that di
 		["chunks/a"],
 		"the one that asked, exactly once; the other not at all"
 	)
+})
+
+test("a stale 401 never stops the loop after a dial went through meanwhile", async (t) => {
+	const [db, socket] = makeDb(t)
+	db.timeout_ms = 5
+	let answer
+	db.probe = () => new Promise((r) => (answer = r))
+	const stop = db.subscribeTo("chunks").subscribe(() => {})
+	t.after(stop)
+	// The page's fact is one per page; an earlier test may have left it set
+	set_signed_out(false)
+	let out = false
+	const unsub = signed_out$.subscribe((v) => (out = v))
+	t.after(unsub)
+
+	socket.closed()
+	await sleep(15)
+	FakeWebSocket.instances[1].closed()
+	await sleep(15)
+	assert.ok(answer, "asked home, and home is slow to answer")
+
+	// Signed in again elsewhere: the dial in flight opens — then the wifi
+	// drops, and the loop redials
+	FakeWebSocket.instances.at(-1).open()
+	db.timeout_ms = 5 // on_open reset the backoff
+	FakeWebSocket.instances.at(-1).closed()
+	await sleep(15)
+	// …and only now does the slow probe answer with what it saw before
+	answer("signed_out")
+	await sleep(15)
+	assert.equal(db.signed_out, false, "the verdict is about a session that has since been let in")
+	assert.equal(out, false)
+	// The loop is still running: a dial is in flight, and when the wifi
+	// refuses that one too, the next follows
+	const dials = FakeWebSocket.instances.length
+	const dialing = FakeWebSocket.instances.at(-1)
+	assert.equal(dialing.readyState, 0, "a dial is in flight")
+	dialing.closed()
+	await sleep(15)
+	assert.ok(FakeWebSocket.instances.length > dials, "the loop is still running")
+})
+
+test("a write sent while signed out is told at once and never queued; once a dial opens, writes queue again", async (t) => {
+	const [db, socket] = makeDb(t)
+	db.timeout_ms = 5
+	db.probe = async () => "signed_out"
+	const stop = db.subscribeTo("chunks").subscribe(() => {})
+	t.after(stop)
+	socket.closed()
+	await sleep(15)
+	FakeWebSocket.instances[1].closed()
+	await sleep(15)
+	assert.equal(db.signed_out, true)
+
+	// (the subscription's own request may sit in the queue; the write must not)
+	const queued = (resource) => db.messages.filter((m) => JSON.parse(m.text).resource === resource).length
+	let err
+	db.send({ resource: "chunks/a/value", value: "typed" }, undefined, (v) => (err = v))
+	assert.equal(queued("chunks/a/value"), 0, "never queued: the sign-in page load would discard it")
+	await sleep(0)
+	assert.match(err, /signed out/i, "told with home's sentence, at once")
+	assert.deepEqual(db.callbacks, {}, "nothing left waiting")
+	// A fire-and-forget has nobody to tell: dropped, not queued
+	db.send({ resource: "views/notes" })
+	assert.equal(queued("views/notes"), 0)
+
+	// Signed in elsewhere: the page wakes, the dial opens — and from here a
+	// write made while the wifi is out waits like any other
+	db.wake()
+	FakeWebSocket.instances.at(-1).open()
+	assert.equal(db.signed_out, false)
+	db.timeout_ms = 5
+	FakeWebSocket.instances.at(-1).closed()
+	db.send({ resource: "chunks/a/value", value: "more" }, undefined, () => {})
+	assert.equal(queued("chunks/a/value"), 1, "queued, will send")
+})
+
+// ── a one-off write is a reason to be connected, until it is answered ──
+
+test("a one-off write on a socket nobody watches lets go once it is answered — the last subscriber's grace, not a second mechanism", async (t) => {
+	FakeWebSocket.instances = []
+	const db = new SocketDB("ws://test/stream", (url) => new FakeWebSocket(url))
+	// The fake stands in for a network socket here, not the app's bridge
+	db.injected = false
+	db.grace_ms = 10
+	db.reply_timeout_ms = 10
+	t.after(() => {
+		clearTimeout(db.timeout)
+		clearTimeout(db.grace_timer)
+		for (const id in db.callbacks) clearTimeout(db.callbacks[id][2])
+		debounce_clear("status")
+	})
+	let ok
+	db.send({ resource: "chunks/a/value", value: "x" }, (v) => (ok = v))
+	const socket = FakeWebSocket.instances[0]
+	socket.open()
+	assert.equal(db.detached, false, "dialed for the write")
+	socket.message(JSON.stringify({ id: 1, type: "Ok", resource: "chunks/a/value", value: "done" }))
+	assert.equal(ok, "done")
+	await sleep(25)
+	assert.equal(db.detached, true, "answered, and nothing is watching: let go")
+	assert.equal(socket.readyState, 3)
+
+	// A reply that never comes: the timeout is the answer, and it lets go too
+	let err
+	db.send({ resource: "chunks/a/value", value: "y" }, undefined, (v) => (err = v))
+	const again = FakeWebSocket.instances[1]
+	again.open()
+	assert.equal(db.detached, false)
+	await sleep(15)
+	assert.equal(err, "Request timed out")
+	await sleep(25)
+	assert.equal(db.detached, true, "given up on, and nothing is watching: let go")
 })

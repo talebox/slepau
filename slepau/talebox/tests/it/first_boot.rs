@@ -3,9 +3,8 @@
 //!
 //! The ceremony needs a TTY (the human writes down a passphrase), and a
 //! test isn't one, so a fresh boot here refuses at the escrow step — but
-//! not before minting the keys, opening the pool, and announcing the
-//! front door. That "everything before the ceremony landed" is the claim
-//! this test pins.
+//! not before minting the keys and opening the pool. That "everything
+//! before the ceremony landed" is the claim this test pins.
 
 use std::{
 	fs,
@@ -24,8 +23,8 @@ use crate::{
 
 fn p(path: &Path, name: &str) -> String { path.join(name).to_string_lossy().into_owned() }
 
-/// A fresh boot, no TTY: the binary mints keys, opens the pool, says where
-/// the browser reaches it, then refuses at the ceremony with instructions.
+/// A fresh boot, no TTY: the binary mints keys, opens the pool, then
+/// refuses at the ceremony with instructions.
 #[test]
 fn a_fresh_boot_mints_keys_and_pool_then_asks_for_a_tty() {
 	let dir = TmpDir::new("first_boot", "fresh");
@@ -80,11 +79,13 @@ fn a_fresh_boot_mints_keys_and_pool_then_asks_for_a_tty() {
 		"no escrow — the ceremony was refused"
 	);
 
-	// 5. The stdout reported where the browser goes. The key/pool minting
-	// itself is silent on purpose — the filesystem checks above are the real
-	// assertion, and the ports and paths are noise a human skims past.
-	assert!(stdout.contains("Front door:"), "{stdout}");
-	assert!(stdout.contains("For public access"), "{stdout}");
+	// 5. And it did *not* hand out an address. That line is the last thing a
+	// finished ceremony says (docs/tales/its_alive.md) — this boot never
+	// finished one, and nothing is listening on that port anyway, since the
+	// box refused to come up. The key/pool minting is silent on purpose: the
+	// filesystem checks above are the real assertion, and the ports and paths
+	// are noise a human skims past.
+	assert!(!stdout.contains("Go here:"), "{stdout}");
 }
 
 /// A second run finds the keys and the pool, so it skips straight to the

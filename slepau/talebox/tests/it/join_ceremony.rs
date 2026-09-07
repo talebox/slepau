@@ -79,7 +79,7 @@ fn joiner(test: &str, invite: &str, extra: &[(&str, &str)]) -> Node {
 		spawn = spawn.env(key, value);
 	}
 	let mut box_ = spawn.start();
-	box_.wait_for_line("Type 1, 2, or 3", CEREMONY);
+	box_.wait_for_line("What do we do?", CEREMONY);
 	box_.say("2");
 	box_.wait_for_line("Invite:", CEREMONY);
 	box_.say(invite);

@@ -765,20 +765,26 @@ pub fn founded(what: &str, test: &str, env: &[(&str, &str)]) -> Node {
 		spawn = spawn.env(key, value);
 	}
 	let mut box_ = spawn.start();
-	box_.wait_for_line("Type 1, 2, or 3", CEREMONY);
+	box_.wait_for_line("What do we do?", CEREMONY);
 	box_.say("1");
 	// The doc at epoch 1 is what every federation assertion is a diff against.
 	box_.wait_for_line("Placement doc: signed, epoch 1", CEREMONY);
 	// The box's first admin — the account every suite signs in with. Minted
 	// here, at the terminal, so `/register` never answers on a founded box.
-	box_.wait_for_line("Username:", CEREMONY);
+	box_.wait_for_line("User:", CEREMONY);
 	box_.say(SUPER.0);
-	box_.wait_for_line("Password:", CEREMONY);
+	// Twice: the password is typed blind, so the gate asks for it again.
+	box_.wait_for_line("Pass:", CEREMONY);
 	box_.say(SUPER.1);
-	// The one mandatory question. Anything but "yes" stops the boot.
-	box_.wait_for_line("Type 'yes' to continue", CEREMONY);
-	box_.say("yes");
-	box_.wait_for_line("Recovery kit: sealed", CEREMONY);
+	box_.wait_for_line("Again:", CEREMONY);
+	box_.say(SUPER.1);
+	// The one mandatory question. Anything but "got it" stops the boot.
+	box_.wait_for_line("Type 'got it' to continue", CEREMONY);
+	box_.say("got it");
+	box_.wait_for_line("Recovery kit SEALED", CEREMONY);
+	// The address is handed over *after* the ceremony, last — the order the
+	// tale reads in (docs/tales/its_alive.md).
+	box_.wait_for_line("Go here:", CEREMONY);
 	box_.waits_up();
 	box_
 }

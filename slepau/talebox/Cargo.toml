@@ -52,6 +52,11 @@ progra = { path = "../progra", optional = true }
 
 common.workspace = true
 pool.workspace = true
+# Termios, for the two prompts in `first_boot` that must not echo what is
+# typed into them. Also what `tests/it/node/mod.rs` opens its pty with: the
+# ceremonies refuse a non-terminal on purpose (`first_boot::is_tty`), so a
+# pipe cannot drive them, and driving them is the ceremony suites' subject.
+libc.workspace = true
 # The journal and the demotion planner, for the two drains `src/fed.rs`
 # triggers: an ex-owner replaying its divergent tail, and a stage replaying
 # what it took while the owner was away. Written once in chapter 1 for
@@ -120,10 +125,6 @@ tower.workspace = true
 # docs/net_testing.md): virtual minutes for free. Dev-only, so no shipped
 # binary can pause its own clock.
 tokio = { workspace = true, features = ["test-util"] }
-# `tests/it/node/mod.rs` opens a pty. The first-boot ceremonies refuse a
-# non-terminal on purpose (`first_boot::is_tty`), so a pipe cannot drive
-# them — and driving them is the whole subject of the ceremony suites.
-libc.workspace = true
 # `tests/it/ingest.rs` is M1's gate: the real dacru pipeline (as a library,
 # re-execed into its own killable process) against this node's real media
 # doors — ingest twice, kill -9 mid-send and resume.

@@ -92,7 +92,7 @@ pub fn run() -> PoolResult<()> {
 		resume_join(&data_dir, &pool)?;
 		announce_front_door();
 		println!();
-		println!("You're live, have fun!");
+		println!("We're live, have fun!");
 		return Ok(());
 	}
 
@@ -108,19 +108,19 @@ pub fn run() -> PoolResult<()> {
 		println!();
 		println!("Welcome to Talebox!");
 		println!();
-		println!("Lets setup your tale :)");
+		println!("Let's set up your tale :)");
 		println!();
-		println!("1) New household (mint fresh keys + a recovery kit)");
-		println!("2) Join an existing household (you have an invite link)");
-		println!("3) Restore from a recovery kit (the household was lost)");
-		print!("Type 1, 2, or 3: ");
+		println!("1) New");
+		println!("2) Join (with an invite)");
+		println!("3) Restore");
+		print!("What do we do?: ");
 		io::stdout().flush().ok();
 		let line = io::stdin().lock().lines().next();
 		match line {
 			Some(Ok(s)) if s.trim() == "2" => BootPath::JoinExisting,
 			Some(Ok(s)) if s.trim() == "3" => BootPath::RestoreFromKit,
 			_ => {
-				println!("New household it is.");
+				println!("New it is.");
 				BootPath::NewHousehold
 			},
 		}
@@ -164,16 +164,20 @@ pub fn run() -> PoolResult<()> {
 			join_ceremony(&data_dir, &pool)?;
 			announce_front_door();
 			println!();
-			println!("You're live, have fun!");
+			println!("We're live, have fun!");
 			Ok(())
 		},
+		// The address is the last thing said, right before "we're live" —
+		// the tale's order (docs/tales/its_alive.md): the ceremony first,
+		// then the box hands you somewhere to go.
 		BootPath::NewHousehold => {
 			ensure_doc(&pool)?;
-			announce_front_door();
 			ensure_super(&pool)?;
 			ensure_escrow(&pool)?;
 			println!();
-			println!("You're live, have fun!");
+			announce_front_door();
+			println!();
+			println!("We're live, have fun!");
 			Ok(())
 		},
 		// Unreachable: it returned early above. The arm exists so the match is
@@ -534,14 +538,13 @@ fn ensure_doc(pool: &Pool) -> PoolResult<()> {
 /// this socket and the door behaves the same.
 fn announce_front_door() {
 	match my_addrs().into_iter().next() {
-		Some(addr) => println!("Front door: {addr}"),
+		Some(addr) => println!("Go here: {addr}"),
 		None => {
 			let socket = env_or("TALEBOX_WEB_SOCKET", default_ports::WEB_SOCKET);
 			let port = socket.rsplit(':').next().unwrap_or(&socket);
-			println!("Front door: http://<this-box>:{port}");
+			println!("Go here: http://<this-box>:{port}");
 		},
 	}
-	println!("For public access use nginx with config at out/nginx");
 }
 
 /// The recovery ceremony, if it hasn't been done yet.
@@ -571,11 +574,14 @@ fn ensure_escrow(pool: &Pool) -> PoolResult<()> {
 	}
 
 	println!();
-	println!("Recovery ceremony — sealing your keys into a kit.");
-	println!("A passphrase will be generated and printed once. ");
-	println!("It is the only way to recover your tale if the hardware is lost.");
+	println!("Recovery ceremony.");
+	println!("  o  o  o");
+	println!(" /|\\/|\\/|\\");
+	println!("  \\ 🔥 /");
+	println!(" o \\ | / o");
 	println!();
-	println!("Write it on paper, TWICE.");
+	println!("Write it on 2 papers... so... TWICE.");
+	println!("If a fire were to happen, these words resurrect us.");
 
 	let secrets = collect_secrets()?;
 	if secrets.is_empty() {
@@ -591,12 +597,12 @@ fn ensure_escrow(pool: &Pool) -> PoolResult<()> {
 	println!("Passphrase:");
 	println!("  {passphrase}");
 	println!();
-	print!("Type 'yes' to continue: ");
+	print!("Type 'got it' to continue: ");
 	io::stdout().flush().ok();
 	let line = io::stdin().lock().lines().next();
 	let confirmed = matches!(
 		line,
-		Some(Ok(ref s)) if s.trim().eq_ignore_ascii_case("yes")
+		Some(Ok(ref s)) if s.trim().eq_ignore_ascii_case("got it")
 	);
 
 	if !confirmed {
@@ -613,7 +619,8 @@ fn ensure_escrow(pool: &Pool) -> PoolResult<()> {
 	// passphrase nobody wrote down would make the next boot say "already
 	// sealed" about a box that is silently unrecoverable.
 	let _ = pool.escrow_put(&escrow)?;
-	println!("Recovery kit: sealed.");
+	println!();
+	println!("Recovery kit SEALED ◌──[✦]──◌");
 	Ok(())
 }
 
@@ -671,18 +678,27 @@ fn ensure_super(pool: &Pool) -> PoolResult<()> {
 	}
 
 	println!();
-	println!("Your account — the box's first admin.");
-	println!("Everyone else joins by invite link, later, from your desk.");
+	println!("Who's the superuser?");
 	loop {
-		let user = ask("Username: ")?;
-		let pass = ask("Password: ")?;
+		let user = ask("User: ")?;
+		// Typed twice, because nothing echoes and this is the password the
+		// box's owner signs in with tomorrow. The username stands while the
+		// two tries happen — a typo in the second field is not a reason to
+		// ask again who you are.
+		let pass = loop {
+			let once = ask_hidden("Pass: ")?;
+			let again = ask_hidden("Again: ")?;
+			if once == again {
+				break once;
+			}
+			println!("Those two don't match, once more.");
+		};
 		match db.new_user(&user, &pass, auth::user::Role::Super) {
 			Ok(()) => break,
 			Err(err) => println!("{}", refusal(&err)),
 		}
 	}
 	save_auth_db(path, &db)?;
-	println!("Account saved. Sign in at the front door with it.");
 	Ok(())
 }
 
@@ -692,6 +708,50 @@ fn ask(prompt: &str) -> PoolResult<String> {
 	print!("{prompt}");
 	io::stdout().flush().ok();
 	match io::stdin().lock().lines().next() {
+		Some(Ok(s)) => Ok(s.trim().to_owned()),
+		_ => Err(PoolError::Refused(
+			"No answer — re-run to finish setting up.".into(),
+		)),
+	}
+}
+
+/// One prompt, nothing echoed, one line back.
+///
+/// The tale's `Pass:` line has nothing after it (`docs/tales/its_alive.md`)
+/// and that is the whole point: a password on the screen is a password in
+/// the scrollback, over the shoulder, and in whatever recorded the SSH
+/// session. Termios rather than a crate — `libc` is already a dependency
+/// here, and the whole of it is "clear ECHO, read a line, put the flag
+/// back", restored even when the read fails.
+///
+/// A stdin that isn't a terminal (a pipe under test, a systemd unit) has
+/// no flag to clear, and this is then exactly [`ask`].
+fn ask_hidden(prompt: &str) -> PoolResult<String> {
+	use std::os::unix::io::AsRawFd;
+
+	print!("{prompt}");
+	io::stdout().flush().ok();
+
+	let fd = io::stdin().as_raw_fd();
+	let mut was: libc::termios = unsafe { std::mem::zeroed() };
+	let masked = unsafe { libc::tcgetattr(fd, &mut was) } == 0;
+	if masked {
+		let mut quiet = was;
+		quiet.c_lflag &= !libc::ECHO;
+		// TCSAFLUSH: anything typed ahead of the prompt is dropped rather
+		// than read as the password.
+		unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &quiet) };
+	}
+
+	let line = io::stdin().lock().lines().next();
+
+	if masked {
+		unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &was) };
+		// The Return the terminal was told not to echo.
+		println!();
+	}
+
+	match line {
 		Some(Ok(s)) => Ok(s.trim().to_owned()),
 		_ => Err(PoolError::Refused(
 			"No answer — re-run to finish setting up.".into(),

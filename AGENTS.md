@@ -261,15 +261,18 @@ need paragraphs upon paragraphs of reasoning.
 
 ### User-facing strings (terminal, prompts, ceremonies, UI, EVERY user facing string)
 
-The first-boot gate (`slepau/talebox/src/first_boot.rs`) is the reference. Match its voice:
+The tales are the source: `docs/tales/its_alive.md` is the first boot read
+aloud, and the gate (`slepau/talebox/src/first_boot.rs`) prints what it says,
+line for line. Where a tale covers a string, the tale wins and the code
+follows it. Match this voice:
 
-- **Warm, casual, terse.** `Welcome to Talebox!` / `Lets setup your tale :)` / `You're live, have fun!` — friendly, not bureaucratic.
+- **Warm, casual, terse.** `Welcome to Talebox!` / `Let's set up your tale :)` / `We're live, have fun!` — friendly, not bureaucratic.
 - **"You"/"your", not "this box"/"this node".** The user is a person, not a federated peer. `An admin needs to approve you.`, not `...approve this node.`
 - **No crypto/HTTP jargon verbs.** Not `Polling`, `Posting join`, `pinned`. Use `Waiting for`, `Sending`, `saved`.
-- **Short imperatives for prompts.** `Passphrase:` / `Type 'yes' to continue:` / `Invite:` — label or verb, nothing more.
+- **Short imperatives for prompts.** `Passphrase:` / `Type 'got it' to continue:` / `Invite:` — label or verb, nothing more. A password prompt echoes nothing (`first_boot::ask_hidden`) and asks twice.
 - **One line for status, not a paragraph.** `Placement doc: signed, epoch 1 — ...` over a narration. Drop internal details (key paths, ports, escrow head ids, bit counts) unless the human must act on them.
 - **Domain terms stay where the user meets them.** "Recovery kit", "placement doc", "household" are vocabulary the UI uses too; "exit hatch", "pool's heads" are not.
-- **Emphasis by capitalization, not length.** `Write it on paper, TWICE.` — not a six-line preamble.
+- **Emphasis by capitalization, not length.** `Write it on 2 papers... so... TWICE.` — not a six-line preamble.
 - **The ceremony (passphrase, recovery) is the one thing that must not be skimmed.** Cut noise around it, not the ceremony itself.
 
 

@@ -204,9 +204,7 @@ export def "dev claim" [
 
 	let pass = if ($pass | is-not-empty) { $pass } else {
 		let once = (input --suppress-output $"Passphrase for ($user): ")
-		print ""
 		let again = (input --suppress-output "Again: ")
-		print ""
 		if $once != $again { error make {msg: "Those don't match, nothing was sent."} }
 		$once
 	}

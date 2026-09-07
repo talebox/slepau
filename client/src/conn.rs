@@ -2465,7 +2465,7 @@ impl Uploader for NodeUploader {
 /// How long a POST of `len` bytes gets before it's called unreachable:
 /// a floor for the handshake plus time at a rate any live uplink beats
 /// (a second per 32 KiB). `batch` paces its requests by the same clock.
-pub(crate) fn upload_timeout(len: usize) -> Duration {
+pub fn upload_timeout(len: usize) -> Duration {
 	Duration::from_secs(30 + (len / (32 * 1024)) as u64)
 }
 
@@ -2547,10 +2547,26 @@ pub async fn post_raw_with(
 	headers: &[(&str, &str)],
 	body: &[u8],
 ) -> Result<(u16, String), String> {
+	send_raw(cfg, "POST", endpoint, token, content_type, headers, body).await
+}
+
+/// [`post_raw_with`] with the verb spelled out. Everything the ingest side
+/// asks for is a POST but one: media's record patch (`PATCH /media/<id>`,
+/// the date ladder's hand-set rung, which the Takeout import writes). A
+/// second hand-rolled request would be a second place to get HTTP wrong.
+pub async fn send_raw(
+	cfg: &Config,
+	method: &str,
+	endpoint: &str,
+	token: Option<&str>,
+	content_type: &str,
+	headers: &[(&str, &str)],
+	body: &[u8],
+) -> Result<(u16, String), String> {
 	let (_, host, port) = cfg.address()?;
 	let mut stream = open(cfg).await?;
 	let mut head = format!(
-		"POST {endpoint} HTTP/1.1\r\nHost: {host}:{port}\r\ncontent-type: {content_type}\r\n\
+		"{method} {endpoint} HTTP/1.1\r\nHost: {host}:{port}\r\ncontent-type: {content_type}\r\n\
 		 content-length: {}\r\nconnection: close\r\n",
 		body.len()
 	);

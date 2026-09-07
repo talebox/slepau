@@ -13,7 +13,7 @@
 //!   progress and resumed [`SEAL_RESUME_SECS`] later. First boot after an
 //!   upgrade on Pi-class hardware must not look like a hang.
 //! - **Scrub and GC run on a schedule** and every pass writes a vreji
-//!   record (`pool_seal`, `pool_scrub`, `pool_gc`, `pool_shortfall`).
+//!   record (`pool_seal`, `pool_scrub`, `pool_gc`, `pool_gc_skipped`, `pool_shortfall`).
 //!   Operating even one pool blind is how data dies silently.
 //! - **The sealed sequence is published** ([`sealed_seq`],
 //!   [`pending_seq`], [`sealed_seq_watch`]) — the seam durable-ack hangs
@@ -49,7 +49,7 @@ use log::{error, info, warn};
 use pool::{
 	Budget, Node, Policy, Pool, PoolError,
 	head::{Applied, SignedHead},
-	scrub::GC_GRACE_SECS,
+	scrub::{GC_GRACE_SECS, GcResult},
 	seal::Address,
 };
 use serde::Serialize;
@@ -559,26 +559,44 @@ async fn gc(pool: Option<&'static Pool>) {
 	let done =
 		tokio::task::spawn_blocking(move || pool.gc(&Policy::default(), GC_GRACE_SECS)).await;
 	match done {
-		Ok(Ok(r)) => {
-			match &r.skipped {
-				// The freshness gate: nothing was deleted, and it says why
-				Some(why) => info!("GC {why}"),
-				None => info!(
-					"GC: {} head(s) kept, {} dropped, {} blob(s) marked, {} swept ({} bytes).",
-					r.heads_kept, r.heads_dropped, r.marked, r.swept, r.bytes_freed
-				),
-			}
-			// (heads kept, heads dropped, marked, swept, bytes freed)
-			log_node("pool_gc", [
-				r.heads_kept as u64,
-				r.heads_dropped as u64,
-				r.marked as u64,
-				r.swept as u64,
-				r.bytes_freed,
-			]);
-		},
+		Ok(Ok(r)) => report_gc(&r),
 		Ok(Err(err)) => error!("Couldn't GC the pool: {err}"),
 		Err(err) => error!("The GC task went down: {err}"),
+	}
+}
+
+/// A GC pass, said out loud and written down. A plain function of the
+/// result, so the records it writes can be pinned without a pool.
+fn report_gc(r: &GcResult) {
+	match &r.skipped {
+		// The freshness gate: nothing was deleted, and it says why
+		Some(why) => info!("GC {why}"),
+		None => info!(
+			"GC: {} head(s) kept, {} dropped, {} blob(s) marked, {} swept ({} bytes).",
+			r.heads_kept, r.heads_dropped, r.marked, r.swept, r.bytes_freed
+		),
+	}
+	// (heads kept, heads dropped, marked, swept, bytes freed)
+	log_node("pool_gc", [
+		r.heads_kept as u64,
+		r.heads_dropped as u64,
+		r.marked as u64,
+		r.swept as u64,
+		r.bytes_freed,
+	]);
+	// A carrier head the mark couldn't follow is junk, or a release whose
+	// blobs haven't arrived. The pool skips it rather than freezing on it
+	// (POOL-2), and a skip is worth a row of its own: a warn in a log nobody
+	// tails is how the freeze went unseen.
+	if r.unresolvable > 0 {
+		warn!(
+			"GC skipped {} carrier head(s) it couldn't follow \u{2014} junk, or a release \
+			 whose blobs haven't arrived yet. One that stays that way is forgotten after \
+			 the grace window.",
+			r.unresolvable
+		);
+		// (unresolvable carrier heads, —, —, —, —)
+		log_node("pool_gc_skipped", [r.unresolvable as u64, 0, 0, 0, 0]);
 	}
 }
 
@@ -739,5 +757,29 @@ mod tests {
 		let conf = crate::conf::Conf::of("zarci");
 		assert_eq!(conf.sealed_seq(), None);
 		assert_eq!(conf.pending_seq(), None);
+	}
+
+	/// POOL-2's loud half: a carrier head the mark couldn't follow is a
+	/// node record, not a warn in a log nobody tails — and a clean pass
+	/// writes none, so the row means something when it is there.
+	#[test]
+	fn a_skipped_carrier_head_is_a_record() {
+		use crate::test_env::{log_db_since, node_logged_since};
+		let since = log_db_since();
+		report_gc(&GcResult {
+			heads_kept: 3,
+			unresolvable: 2,
+			..GcResult::default()
+		});
+		assert_eq!(node_logged_since("pool_gc_skipped", since), vec![[
+			2, 0, 0, 0, 0
+		]]);
+		assert_eq!(node_logged_since("pool_gc", since), vec![[3, 0, 0, 0, 0]]);
+
+		// The same second, so the window is the same: the count is what
+		// tells the two passes apart.
+		report_gc(&GcResult::default());
+		assert_eq!(node_logged_since("pool_gc_skipped", since).len(), 1);
+		assert_eq!(node_logged_since("pool_gc", since).len(), 2);
 	}
 }

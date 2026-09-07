@@ -12,9 +12,9 @@
 //! Deliberately thin — every decision (names, clashes, hard links,
 //! grace, scratch, quota, the crawler rule) already happened in [`World`]
 //! or the room, which is what keeps the macOS/Windows doors (File
-//! Provider, Cloud Filter) possible later. Writes leave as [`Action`]s on
-//! a channel; the sync side and the room are the only things that touch
-//! the wire.
+//! Provider, Cloud Filter) possible later. Writes leave as [`Action`]s
+//! through the [`Outbox`] — on disk before the syscall answers; the sync
+//! side and the room are the only things that touch the wire.
 
 use std::{
 	ffi::OsStr,
@@ -33,9 +33,11 @@ use fuser::{
 	ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyWrite, ReplyXattr,
 	Request, TimeOrNow, WriteFlags,
 };
-use tokio::sync::mpsc::UnboundedSender;
 
-use crate::world::{Action, BY_ID_INO, Entry, ROOT_INO, World};
+use crate::{
+	outbox::Outbox,
+	world::{Action, BY_ID_INO, Entry, ROOT_INO, World},
+};
 
 /// The chunk room's door at the mount root. The notes were the whole
 /// root once; now they live under `chunks/` beside `hosts/`, `tree/` and
@@ -66,7 +68,7 @@ pub struct DacruFs {
 	hosts: Arc<Mutex<HostsRoom>>,
 	tree: Arc<Mutex<TreeRoom>>,
 	facets: Arc<Mutex<FacetRooms>>,
-	actions: UnboundedSender<Action>,
+	outbox: Outbox,
 	uid: u32,
 	gid: u32,
 }
@@ -77,23 +79,29 @@ impl DacruFs {
 		hosts: Arc<Mutex<HostsRoom>>,
 		tree: Arc<Mutex<TreeRoom>>,
 		facets: Arc<Mutex<FacetRooms>>,
-		actions: UnboundedSender<Action>,
+		outbox: Outbox,
 	) -> Self {
 		Self {
 			world,
 			hosts,
 			tree,
 			facets,
-			actions,
+			outbox,
 			// SAFETY: no arguments, no failure modes — the process's own ids
 			uid: unsafe { libc::getuid() },
 			gid: unsafe { libc::getgid() },
 		}
 	}
 
-	fn act(&self, actions: Vec<Action>) {
-		for a in actions {
-			self.actions.send(a).ok();
+	/// The ack: what the world decided is on disk before the syscall
+	/// answers, and a save nobody will carry is an error, not a success.
+	fn act(&self, actions: Vec<Action>) -> Result<(), i32> { self.outbox.push(actions) }
+
+	/// [`Self::act`], answered.
+	fn acted(&self, actions: Vec<Action>, reply: ReplyEmpty) {
+		match self.act(actions) {
+			Ok(()) => reply.ok(),
+			Err(errno) => reply.error(Errno::from_i32(errno)),
 		}
 	}
 
@@ -477,10 +485,7 @@ impl Filesystem for DacruFs {
 			world.unlink(to_world(parent.0), name)
 		};
 		match actions {
-			Ok(actions) => {
-				self.act(actions);
-				reply.ok();
-			},
+			Ok(actions) => self.acted(actions, reply),
 			Err(errno) => reply.error(Errno::from_i32(errno)),
 		}
 	}
@@ -579,10 +584,7 @@ impl Filesystem for DacruFs {
 			}
 		};
 		match actions {
-			Ok(actions) => {
-				self.act(actions);
-				reply.ok();
-			},
+			Ok(actions) => self.acted(actions, reply),
 			Err(errno) => reply.error(Errno::from_i32(errno)),
 		}
 	}
@@ -800,8 +802,7 @@ impl Filesystem for DacruFs {
 			return;
 		}
 		let actions = self.world.lock().unwrap().commit(ino.0);
-		self.act(actions);
-		reply.ok();
+		self.acted(actions, reply);
 	}
 
 	fn release(
@@ -833,8 +834,7 @@ impl Filesystem for DacruFs {
 			return;
 		}
 		let actions = self.world.lock().unwrap().release(ino.0);
-		self.act(actions);
-		reply.ok();
+		self.acted(actions, reply);
 	}
 
 	fn readdir(

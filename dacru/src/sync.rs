@@ -3,10 +3,11 @@
 //! Reads are `client::cache` + the tree; freshness arrives as resource
 //! pings and the answer is always "re-request the view", exactly like the
 //! app's stores (`maybe_request_views`). Writes arrive from the fs side
-//! as [`Action`]s and leave through the client core's verbs — the journal
-//! for value edits, plus the one HTTP delete. Nothing here is
-//! dacru-special on the wire — `views/notes`, `chunks/<id>`,
-//! `chunks/<id>/value`, and the same `DELETE /chunk/chunks` the app uses.
+//! as [`Action`]s through the [`Outbox`] — already on disk, the fs side
+//! nudges — and leave through the client core's verbs: the journal for
+//! value edits, plus the one HTTP delete. Nothing here is dacru-special
+//! on the wire — `views/notes`, `chunks/<id>`, `chunks/<id>/value`, and
+//! the same `DELETE /chunk/chunks` the app uses.
 
 use std::{
 	collections::HashSet,
@@ -27,6 +28,7 @@ use serde::Deserialize;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{
+	outbox::Outbox,
 	tree::{Id, Note},
 	world::{Action, World},
 };
@@ -125,28 +127,31 @@ pub struct Syncer {
 	pub signed_out_since: Option<u64>,
 	/// This device's own writes still waiting for the owner
 	pub waiting: usize,
+	/// The fs side's saves, on disk already; the nudge says there's news
+	pub outbox: Outbox,
 }
 
 impl Syncer {
-	/// Consumes the event stream and the fs's action queue until the
-	/// core stops.
+	/// Consumes the event stream and the fs's outbox until the core
+	/// stops. What the last mount left in the outbox goes first.
 	pub async fn run(
 		mut self,
 		mut events: UnboundedReceiver<Event>,
-		mut actions: UnboundedReceiver<Action>,
+		mut nudges: UnboundedReceiver<()>,
 		token_store: impl TokenStore,
 	) {
 		let mut token_at = tokio::time::interval(TOKEN_POLL);
 		token_at.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+		self.carry_out().await;
 		loop {
 			tokio::select! {
 				ev = events.recv() => {
 					let Some(ev) = ev else { break };
 					self.on_event(ev, &token_store).await;
 				},
-				a = actions.recv() => {
-					let Some(a) = a else { break };
-					self.on_action(a).await;
+				n = nudges.recv() => {
+					let Some(()) = n else { break };
+					self.carry_out().await;
 				},
 				_ = token_at.tick() => {
 					// A `dacru login` (or `logout`) from another terminal: the
@@ -251,6 +256,17 @@ impl Syncer {
 				warn!("The owner refused a write to {resource}: {reason}");
 			},
 			Event::Reminted { from, to } => self.on_reminted(&from, &to).await,
+		}
+	}
+
+	/// Everything the outbox holds, oldest first; each line leaves once
+	/// it's been carried out (a write is the core's from there — its
+	/// journal retries; a delete that failed brought the note back by
+	/// resync, and that's its answer).
+	async fn carry_out(&mut self) {
+		while let Some((op, action)) = self.outbox.next() {
+			self.on_action(action).await;
+			self.outbox.done(&op);
 		}
 	}
 

@@ -42,8 +42,10 @@ const GRACE_TTL: u64 = 24 * 60 * 60;
 pub const DEFAULT_QUOTA: usize = 64 * 1024 * 1024;
 
 /// What a syscall did, for the sync side to carry out. The World applies
-/// every effect locally (optimistically) before handing these out.
-#[derive(Debug, Clone, PartialEq)]
+/// every effect locally (optimistically) before handing these out — and
+/// they cross the `crate::outbox` journal on the way, so they serialize.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "verb", rename_all = "lowercase")]
 pub enum Action {
 	/// A journal-bound write: `chunks/<id>/value`, the raw markdown, and
 	/// the `value_hash` it was made against (`None` = a create)

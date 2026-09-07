@@ -85,6 +85,14 @@ Not a webview: the filesystem *is* the UI.
   `client::cache` + blob cache; writes = `client::journal` (value
   edits) or `client::upload::Spool` (bytes). Anything the core can't
   express, dacru must not do — that is the design, not a limitation.
+- **The ack is the journal.** `fsync` and the last close answer once
+  the save is on disk, never sooner: in `chunks/` the mount's outbox
+  (`data/outbox`, replayed at the next mount, before anything else); in
+  `tree/` the room's own journal. A save with nobody to carry it (the
+  wire half gone) is `EIO`, not a silent OK. A rewrite in `tree/` is one
+  journal line — the old entry's `rm` folded into the new `link` — so a
+  full queue refuses the whole of it and the old version stands.
+  (Robustness 2026-09-06 DACRU-3, DACRU-5.)
 
 ## Rooms — the standardization that already exists
 

@@ -6,6 +6,7 @@
 
 mod fs;
 mod names;
+mod outbox;
 mod sync;
 mod title;
 mod tree;
@@ -331,8 +332,9 @@ fn status(data: &std::path::Path) -> i32 {
 		.map(|d| d.as_secs())
 		.unwrap_or(0);
 	// This device's own edits still waiting for the owner: the notes'
-	// journal and the tree room's, read the way the mount reads them
-	let waiting: usize = ["journal", "tree-journal"]
+	// journal, the tree room's, and the saves the mount hadn't handed the
+	// wire half yet — read the way the mount reads them
+	let waiting: usize = ["journal", "tree-journal", outbox::DIR]
 		.iter()
 		.filter(|dir| data.join(dir).is_dir())
 		.filter_map(|dir| Journal::open(data.join(dir)).ok())
@@ -474,10 +476,34 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 		facets: Arc::downgrade(&facet_rooms),
 	};
 
-	// Everything a syscall decides travels to the wire on this channel
-	let (actions_tx, actions_rx) = tokio::sync::mpsc::unbounded_channel();
+	// Everything a syscall decides lands in the outbox — on disk before
+	// the syscall answers — and the wire half is nudged to carry it out
+	let (outbox, nudges) = match outbox::Outbox::open(data) {
+		Ok(o) => o,
+		Err(err) => {
+			eprintln!("Couldn't open the outbox at {}: {err}", data.display());
+			return 1;
+		},
+	};
+	// A second device in every sense: its own key, its own journal. Opened
+	// before the mount, so a journal that won't open is a mount that never
+	// happens — not one that serves and drops every save (DACRU-3).
+	let device = match DeviceKey::open(data.join("device.key")) {
+		Ok(k) => Arc::new(k),
+		Err(err) => {
+			eprintln!("Couldn't open your device key at {}: {err}", data.display());
+			return 1;
+		},
+	};
+	let journal = match Journal::open(data.join("journal")) {
+		Ok(j) => j.signed_by(device),
+		Err(err) => {
+			eprintln!("Couldn't open the journal at {}: {err}", data.display());
+			return 1;
+		},
+	};
 
-	// The mount first, so a failure (bad dir, fuse missing) is the only
+	// The mount next, so a failure (bad dir, fuse missing) is the only
 	// output — no wire chatter after a doomed start.
 	let mut options = fuser::Config::default();
 	options.mount_options = vec![
@@ -491,7 +517,7 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 			hosts_room,
 			tree_room,
 			facet_rooms,
-			actions_tx,
+			outbox.clone(),
 		),
 		dir,
 		&options,
@@ -529,13 +555,6 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 			unmounter.unmount().ok();
 		});
 		rt.block_on(async move {
-			// A second device in every sense: its own key, its own journal
-			let device = Arc::new(
-				DeviceKey::open(data_owned.join("device.key")).expect("a writable device key"),
-			);
-			let journal = Journal::open(data_owned.join("journal"))
-				.expect("a writable journal")
-				.signed_by(device);
 			let (handle, events) = conn::spawn(cfg.clone(), token.clone(), journal);
 			let syncer = sync::Syncer {
 				handle,
@@ -547,9 +566,10 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 				data: data_owned.clone(),
 				signed_out_since: None,
 				waiting: 0,
+				outbox,
 			};
 			syncer
-				.run(events, actions_rx, FileToken::new(data_owned.join("token")))
+				.run(events, nudges, FileToken::new(data_owned.join("token")))
 				.await;
 		});
 	});

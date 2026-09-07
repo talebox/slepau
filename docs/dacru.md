@@ -229,11 +229,20 @@ orphaned upward, never cascaded. No special-casing.
   §5-D8.)
 - **The chunks room speaks UTF-8.** Notes are text; a `write()` whose
   bytes can never resume into valid UTF-8 answers `EINVAL` at the call
-  — never a U+FFFD mangle at commit. The validator carries a tail,
-  since a multi-byte char may straddle two `write()`s; only a sequence
-  that cannot become valid refuses. `cp` of a binary into `chunks/`
-  failing early and honestly is the feature working — binaries don't
-  belong among the notes. (Robustness 2026-09-06 §5-D7.)
+  and moves nothing — never a U+FFFD mangle at commit. The validator
+  carries a tail, since a multi-byte char may straddle two `write()`s;
+  only a sequence that cannot become valid refuses. Writes land at any
+  offset, so it's the merged buffer that's judged — the bytes before
+  and after the write count, and growth (`truncate`, a write past the
+  end) pads with NULs, which are text unless they'd cut off a char
+  left half-written. The save takes the text it has: a char still
+  half-written at an fsync isn't text yet, so it doesn't ride — it
+  waits in the buffer for the write that finishes it, and one nobody
+  finishes is dropped at the last close, with a line in the log. `cp`
+  of a binary into `chunks/` failing at the first bad write, honestly,
+  is the feature working — binaries don't belong among the notes; the
+  `tree/` room takes any bytes, as a file should. (Robustness
+  2026-09-06 §5-D7; built 2026-09-07.)
 
 ### Clashes — `<name>_<id>.md`
 

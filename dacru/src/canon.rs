@@ -1378,4 +1378,23 @@ mod tests {
 		assert_eq!(room.pending_count(), 0, "carried out at the next mount");
 		assert_eq!(door.asked(), vec!["/media/tree/mkdir"]);
 	}
+
+	/// DACRU-7 is the chunks room's rule alone: this room carries files,
+	/// and a file is whatever bytes it is — at any offset, no UTF-8 asked.
+	#[test]
+	fn the_tree_room_takes_any_bytes() {
+		let dir = TmpDir::new("dacru_canon", "any_bytes");
+		let door = Door::open(vec![]);
+		let mut room = room_at(&door, &dir, None, PATIENT);
+		let bytes = [0xff, 0xfe, 0x80, 0xc3, b'x', 0x00, 0xf0, 0x9e];
+		let ino = room.create(TREE_ROOT_INO, "raw.bin").expect("create").ino;
+		assert_eq!(room.write(ino, 0, &bytes), Ok(bytes.len() as u32));
+		assert_eq!(room.write(ino, 3, &[0x80, 0x80]), Ok(2), "at any offset");
+		assert_eq!(room.write(ino, 12, &[0xbf]), Ok(1), "past the end too");
+		let mut want = bytes.to_vec();
+		want[3..5].copy_from_slice(&[0x80, 0x80]);
+		want.extend_from_slice(&[0, 0, 0, 0, 0xbf]);
+		assert_eq!(room.read(ino, 0, 64), Ok(want));
+		assert_eq!(room.release(ino), Ok(()), "and it's born");
+	}
 }

@@ -72,7 +72,9 @@ pub struct Entry {
 	pub is_dir: bool,
 }
 
-/// A dirty write buffer over a note (or a zombie)
+/// A dirty write buffer over a note (or a zombie). Its bytes are text —
+/// valid UTF-8 up to, at most, a char half-written at the very end — and
+/// every splice keeps them so ([`stays_text`], D7).
 #[derive(Debug, Default)]
 struct Buffer {
 	data: Vec<u8>,
@@ -180,6 +182,77 @@ fn fnv1a(v: &str) -> u64 {
 		h = h.wrapping_mul(0x100000001b3);
 	}
 	h
+}
+
+/// D7 — the chunks room speaks UTF-8. Whether `buf` with `data` written
+/// at `offset` (NUL-padded up to it, past the end) is still text: valid
+/// UTF-8 up to, at most, a char left half-written at the very end, which
+/// the next `write()` may finish. Only the bytes the splice can change are
+/// walked — from the char before it (the one a previous write may have
+/// left half-written) to the continuation bytes after it — so `cp` of a
+/// big note stays linear.
+fn stays_text(buf: &[u8], offset: usize, data: &[u8]) -> bool {
+	let len = buf.len();
+	let start = offset.min(len);
+	let end = offset + data.len();
+	let padded = offset > len;
+	let merged_len = len.max(end);
+	// A byte of the merged buffer: the note's, the padding's, or the write's
+	let at = |i: usize| {
+		if i < start {
+			buf[i]
+		} else if i < offset {
+			0
+		} else if i < end {
+			data[i - offset]
+		} else {
+			buf[i]
+		}
+	};
+	let is_cont = |b: u8| b & 0xC0 == 0x80;
+	let mut lo = start;
+	while lo > 0 && start - lo < 3 && is_cont(at(lo - 1)) {
+		lo -= 1;
+	}
+	lo = lo.saturating_sub(1);
+	let mut hi = end;
+	while hi < merged_len && hi - end < 3 && is_cont(at(hi)) {
+		hi += 1;
+	}
+	let mut window = Vec::with_capacity(data.len() + 8);
+	window.extend_from_slice(&buf[lo..start]);
+	if padded {
+		// A run of NULs is text; one stands for all of them
+		window.push(0);
+	}
+	window.extend_from_slice(data);
+	if end < len {
+		window.extend_from_slice(&buf[end..hi]);
+	}
+	match std::str::from_utf8(&window) {
+		Ok(_) => true,
+		// A char half-written is fine at the very end and nowhere else
+		Err(e) => e.error_len().is_none() && hi == merged_len,
+	}
+}
+
+/// The text a buffer holds. Every splice kept it valid UTF-8 up to, at
+/// most, a char half-written at the very end (D7): that one isn't text
+/// yet, so it doesn't ride — it waits in the buffer for the write that
+/// finishes it. An error anywhere else is the path no write lets through.
+fn text_of(data: &[u8]) -> &str {
+	match std::str::from_utf8(data) {
+		Ok(s) => s,
+		Err(e) => {
+			debug_assert!(e.error_len().is_none(), "bytes no write() lets in: {e}");
+			if e.error_len().is_some() {
+				log::error!(
+					"a note's buffer holds bytes no write() lets in ({e}); saving the text before them"
+				);
+			}
+			std::str::from_utf8(&data[..e.valid_up_to()]).unwrap_or_default()
+		},
+	}
 }
 
 impl World {
@@ -610,27 +683,38 @@ impl World {
 
 	pub fn open_file(&mut self, ino: u64) { *self.handles.entry(ino).or_default() += 1; }
 
-	/// Splices bytes in at `offset`, growing the buffer as needed
+	/// Splices bytes in at `offset`, growing the buffer as needed — when
+	/// the result is still text (D7). `EINVAL` otherwise, and nothing moves.
 	pub fn write(&mut self, ino: u64, offset: u64, data: &[u8]) -> Result<u32, i32> {
 		let end = offset.checked_add(data.len() as u64).ok_or(libc::EFBIG)?;
 		let end = self.room_for(end)?;
+		// `end` fit, so the offset does
+		let offset = offset as usize;
+		let bytes = self.read_bytes(ino).ok_or(libc::ENOENT)?;
+		if !stays_text(bytes, offset, data) {
+			return Err(libc::EINVAL);
+		}
 		let buf = self.buffer_of(ino).ok_or(libc::ENOENT)?;
 		if buf.len() < end {
 			buf.resize(end, 0);
 		}
-		buf[offset as usize..end].copy_from_slice(data);
+		buf[offset..end].copy_from_slice(data);
 		self.mark_written(ino);
 		Ok(data.len() as u32)
 	}
 
 	pub fn truncate(&mut self, ino: u64, size: u64) -> Result<(), i32> {
 		// A shrink always has room — `O_TRUNC` over a full queue must still
-		// open; only growth asks the quota
-		let growing = self
-			.read_bytes(ino)
-			.is_some_and(|b| (b.len() as u64) < size);
-		let size = if growing {
-			self.room_for(size)?
+		// open; only growth asks the quota. And only growth pads — with
+		// NULs, which are text unless they'd cut off a char left
+		// half-written at the end (D7)
+		let bytes = self.read_bytes(ino).ok_or(libc::ENOENT)?;
+		let size = if (bytes.len() as u64) < size {
+			let size = self.room_for(size)?;
+			if !stays_text(bytes, size, &[]) {
+				return Err(libc::EINVAL);
+			}
+			size
 		} else {
 			usize::try_from(size).map_err(|_| libc::EFBIG)?
 		};
@@ -681,7 +765,7 @@ impl World {
 		if !self.buffers.get(&ino).is_some_and(|b| b.dirty) {
 			return vec![];
 		}
-		let value = String::from_utf8_lossy(&self.buffers[&ino].data).into_owned();
+		let value = text_of(&self.buffers[&ino].data).to_owned();
 		let Some(id) = self
 			.id_of_file_ino(ino)
 			.cloned()
@@ -713,10 +797,12 @@ impl World {
 		let Some(local) = self.locals.get(&ino) else {
 			return vec![];
 		};
-		let value = String::from_utf8_lossy(&local.data).into_owned();
-		if title::parse(&value).is_none() {
+		let text = text_of(&local.data);
+		if title::parse(text).is_none() {
 			return vec![];
 		}
+		let half_written = text.len() < local.data.len();
+		let value = text.to_owned();
 		// Created under a parent: the dir rides line 1
 		let value = match &local.dir {
 			Dir::Note(pid) => title::add_parent(&value, pid).unwrap_or(value),
@@ -756,12 +842,31 @@ impl World {
 		});
 		self.dirty.insert(id.clone());
 		self.queued.insert(id.clone(), value.len());
+		if half_written {
+			// The char's first bytes wait over the note's inode (the draft's
+			// own), so the fd's next write finds them where it left them
+			self.buffers.insert(ino, Buffer {
+				data: local.data,
+				dirty: false,
+			});
+		}
 		self.rebuild();
 		vec![Action::Write {
 			resource: format!("chunks/{id}/value"),
 			value,
 			base: None,
 		}]
+	}
+
+	/// A buffer's last use. A char left half-written at its end waited
+	/// for a write that never came — it never rode, and the log says so.
+	fn drop_buffer(&mut self, ino: u64) {
+		if let Some(b) = self.buffers.remove(&ino)
+			&& text_of(&b.data).len() < b.data.len()
+		{
+			let id = self.id_of_file_ino(ino).cloned().unwrap_or_default();
+			log::warn!("{id}: a char left half-written at the end never made it into the note");
+		}
 	}
 
 	/// One optimistic value edit: the tree mirrors what chunk will
@@ -832,7 +937,7 @@ impl World {
 		if last {
 			self.handles.remove(&ino);
 			self.zombies.remove(&ino);
-			self.buffers.remove(&ino);
+			self.drop_buffer(ino);
 			self.rebuild();
 		}
 		actions
@@ -1018,7 +1123,7 @@ impl World {
 				});
 				let actions = self.commit(ino);
 				if self.handles.get(&ino).copied().unwrap_or(0) == 0 {
-					self.buffers.remove(&ino);
+					self.drop_buffer(ino);
 				}
 				return Ok(actions);
 			}
@@ -1715,5 +1820,180 @@ mod tests {
 			Err(libc::EPERM),
 			".by-id takes no births"
 		);
+	}
+
+	// ── D7: the chunks room speaks UTF-8 ───────────────────────────────
+
+	/// DACRU-7: a multi-byte char may straddle two `write()`s — the first
+	/// leaves it half-written at the end, the next finishes it — and the
+	/// note commits it intact. No U+FFFD, ever.
+	#[test]
+	fn a_char_split_across_two_writes_lands_whole() {
+		let mut w = world(&[note("aaaaa", "trip", &[])]);
+		let ino = w.lookup(ROOT_INO, "trip.md").unwrap().ino;
+		w.open_file(ino);
+		w.truncate(ino, 0).unwrap();
+		// "€" is E2 82 AC: cut after its second byte
+		let text = "# Trip\n€ 3\n".as_bytes();
+		let cut = "# Trip\n".len() + 2;
+		assert_eq!(
+			w.write(ino, 0, &text[..cut]),
+			Ok(cut as u32),
+			"a char half-written at the end may still be finished"
+		);
+		assert_eq!(
+			w.write(ino, cut as u64, &text[cut..]),
+			Ok((text.len() - cut) as u32)
+		);
+		let actions = w.commit(ino);
+		let Action::Write { value, .. } = &actions[0] else {
+			panic!()
+		};
+		assert_eq!(value, "# Trip\n€ 3\n", "intact");
+		assert_eq!(w.tree.get("aaaaa").unwrap().value, "# Trip\n€ 3\n");
+	}
+
+	/// DACRU-7: bytes that can never become text — a lone continuation
+	/// byte, an impossible lead, a lead followed by anything but a
+	/// continuation — answer `EINVAL` at the `write()`, and the note stands.
+	#[test]
+	fn bytes_that_can_never_be_text_answer_einval_and_the_note_stands() {
+		let mut w = world(&[note("aaaaa", "trip", &[])]);
+		let ino = w.lookup(ROOT_INO, "trip.md").unwrap().ino;
+		w.open_file(ino);
+		for bad in [&[0x80u8][..], &[0xFF], &[0xC3, b'x'], &[0xE2, 0x82, b'x']] {
+			assert_eq!(w.write(ino, 7, bad), Err(libc::EINVAL), "{bad:02x?}");
+		}
+		assert_eq!(w.read_bytes(ino).unwrap(), b"# trip\n", "unchanged");
+		assert_eq!(w.commit(ino), vec![], "nothing rode");
+		assert_eq!(w.tree.get("aaaaa").unwrap().value, "# trip\n");
+	}
+
+	/// DACRU-7: `cp photo.jpg chunks/photo.md` — the whole `write()` that
+	/// carries the first byte no text has is refused, not a prefix of it,
+	/// so the draft stays empty and nothing is born. Binaries don't belong
+	/// among the notes; failing early and honestly is the feature.
+	#[test]
+	fn a_binary_copied_into_chunks_fails_at_the_first_bad_write_and_births_nothing() {
+		let mut w = world(&[]);
+		// cp: open(O_CREAT|O_TRUNC), write in blocks, close
+		let ino = w.create(ROOT_INO, "photo.md", true).unwrap();
+		w.open_file(ino);
+		// ASCII for a while (a header), then bytes no text has
+		let mut block = b"\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x03\x00\x3e\x00".to_vec();
+		block.extend_from_slice(&[0xf0, 0x9e, 0x40, 0x00, 0x00, 0x00]);
+		assert_eq!(w.write(ino, 0, &block), Err(libc::EINVAL));
+		assert_eq!(w.read_bytes(ino).unwrap(), b"", "none of the block landed");
+		assert_eq!(w.release(ino), vec![], "nothing to birth");
+		assert!(w.tree.ids().next().is_none(), "no note");
+		// cp leaves its destination behind: an empty draft, never a note
+		assert!(w.note_of_file(ino).is_none());
+		assert!(w.lookup(ROOT_INO, "photo.md").is_some());
+	}
+
+	/// DACRU-7: writes land at any offset, so the merged buffer is what's
+	/// judged — the bytes before and after the write count, not just the
+	/// write's own.
+	#[test]
+	fn an_overwrite_that_splits_a_char_is_judged_on_the_merged_buffer() {
+		let mut w = world(&[note("aaaaa", "café", &[])]);
+		// "# café\n": the é is C3 A9 at 5..7
+		let ino = w.lookup(BY_ID_INO, "aaaaa.md").unwrap().ino;
+		w.open_file(ino);
+		assert_eq!(
+			w.write(ino, 6, b"x"),
+			Err(libc::EINVAL),
+			"the byte before the write is left with no continuation"
+		);
+		assert_eq!(
+			w.write(ino, 5, b"e"),
+			Err(libc::EINVAL),
+			"the byte after the write is a continuation with no lead"
+		);
+		assert_eq!(
+			w.write(ino, 6, "é".as_bytes()),
+			Err(libc::EINVAL),
+			"C3 C3 A9: a lead followed by a lead"
+		);
+		assert_eq!(
+			w.read_bytes(ino).unwrap(),
+			"# café\n".as_bytes(),
+			"unchanged"
+		);
+		// A whole char over a whole char is text
+		assert_eq!(w.write(ino, 5, "ö".as_bytes()), Ok(2));
+		let actions = w.commit(ino);
+		let Action::Write { value, .. } = &actions[0] else {
+			panic!()
+		};
+		assert_eq!(value, "# cafö\n");
+	}
+
+	/// DACRU-7: growth pads with NULs — text, unless a char half-written at
+	/// the end sits before them, which the padding would cut off for good.
+	/// `truncate` and a write past the end are the same splice.
+	#[test]
+	fn a_gap_after_a_half_written_char_cant_be_padded_over() {
+		let mut w = world(&[note("aaaaa", "trip", &[])]);
+		let ino = w.lookup(ROOT_INO, "trip.md").unwrap().ino;
+		w.open_file(ino);
+		let euro = "€".as_bytes();
+		assert_eq!(w.write(ino, 7, &euro[..2]), Ok(2), "half a €, at the end");
+		assert_eq!(w.truncate(ino, 20), Err(libc::EINVAL));
+		assert_eq!(w.write(ino, 12, b"x"), Err(libc::EINVAL));
+		assert_eq!(w.read_bytes(ino).unwrap().len(), 9, "unchanged");
+		assert_eq!(w.write(ino, 9, &euro[2..]), Ok(1), "…until it's finished");
+		assert!(w.truncate(ino, 20).is_ok());
+		assert!(w.write(ino, 24, b"x").is_ok());
+	}
+
+	/// DACRU-7: the save takes the text it has. A char still half-written
+	/// at an fsync isn't text yet: it doesn't ride (no U+FFFD), and it
+	/// waits in the buffer for the write that finishes it — over a note and
+	/// over a draft alike, so the fd's next write lands where it expects.
+	#[test]
+	fn a_save_takes_the_text_it_has_and_a_half_written_char_waits_for_its_end() {
+		let text = "# Trip\n€\n".as_bytes();
+		let cut = "# Trip\n".len() + 2;
+		let mut w = world(&[note("aaaaa", "trip", &[])]);
+		let ino = w.lookup(ROOT_INO, "trip.md").unwrap().ino;
+		w.open_file(ino);
+		w.truncate(ino, 0).unwrap();
+		w.write(ino, 0, &text[..cut]).unwrap();
+		// fsync, mid-char
+		let actions = w.commit(ino);
+		let Action::Write { value, .. } = &actions[0] else {
+			panic!()
+		};
+		assert_eq!(value, "# Trip\n", "the text so far, and nothing invented");
+		assert_eq!(w.read_bytes(ino).unwrap(), &text[..cut], "the bytes wait");
+		w.write(ino, cut as u64, &text[cut..]).unwrap();
+		let actions = w.release(ino);
+		let Action::Write { value, .. } = &actions[0] else {
+			panic!()
+		};
+		assert_eq!(value, "# Trip\n€\n");
+
+		// A draft: the birth takes the text, the fd finishes the char after
+		let mut w = world(&[]);
+		let ino = w.create(ROOT_INO, "euro.md", true).unwrap();
+		w.open_file(ino);
+		w.write(ino, 0, &text[..cut]).unwrap();
+		let actions = w.commit(ino);
+		let Action::Write { value, .. } = &actions[0] else {
+			panic!("line 1 parsed: birth")
+		};
+		assert_eq!(value, "# Trip\n");
+		assert_eq!(w.read_bytes(ino).unwrap(), &text[..cut], "the bytes wait");
+		assert_eq!(
+			w.write(ino, cut as u64, &text[cut..]),
+			Ok((text.len() - cut) as u32)
+		);
+		let actions = w.release(ino);
+		let Action::Write { value, .. } = &actions[0] else {
+			panic!()
+		};
+		assert_eq!(value, "# Trip\n€\n");
+		assert_eq!(w.note_of_file(ino).unwrap().value, "# Trip\n€\n");
 	}
 }

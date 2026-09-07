@@ -45,7 +45,10 @@
 //!
 //! [`Links`] is the belt to that pair of braces: a second connection for a
 //! peer that already has one is closed at the end of the handshake, whoever
-//! opened it. Rule 3 makes that rare; the registry makes it harmless.
+//! opened it — unless the first has been silent for two beacon intervals
+//! (`STALE_SECS`), in which case the fresh authenticated dial takes its slot
+//! and the wedged one is let go (FED-6). Rule 3 makes that rare; the
+//! registry makes it harmless.
 //!
 //! ## Reconnect, and what "re-sync" means
 //!

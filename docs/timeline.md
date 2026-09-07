@@ -177,10 +177,24 @@ ratified shapes:
 | VREJI-1 | `spawn_blocking` + cache + bounded reads on `/safety` |
 | FED-6 | keepalive + write deadline; a fresh authenticated dial replaces a wedged link |
 | WEB-3 | catch the island import; "reload to continue" sentence |
-| TAVLA-1..4 | Phase 0's verify (2026-09-06): the rewrite absorbed only 2's streaming-disconnect half (the driver runs in its own task). Still open — 1 whole: `/v1/{*rest}` reaches the upstream logged-out (`forward` never rejects `public`), bodies buffer at `usize::MAX`, no rate limiter; 2's tail: no `Drop` guard on `TurnState`, no TTL reaper, the non-streaming handler runs inline so a client disconnect leaks the turn (its `post_upstream` await has no cancel arm; spawned drivers uncaught on panic); 3 whole: the upstream chat client has no connect/idle timeouts — lanli's is the reference; 4 whole: `save_conversation` writes in place, and `get_or_create_conversation` reuses an `InvalidData` id so the next save overwrites the truncated transcript |
+| TAVLA-1..4 | ✅ 2026-09-07 (`8ddcc3c4` `c4a69a46` `b9ddd22b` `2e7c3f39`). Phase 0's verify (2026-09-06): the rewrite absorbed only 2's streaming-disconnect half (the driver runs in its own task). Still open — 1 whole: `/v1/{*rest}` reaches the upstream logged-out (`forward` never rejects `public`), bodies buffer at `usize::MAX`, no rate limiter; 2's tail: no `Drop` guard on `TurnState`, no TTL reaper, the non-streaming handler runs inline so a client disconnect leaks the turn (its `post_upstream` await has no cancel arm; spawned drivers uncaught on panic); 3 whole: the upstream chat client has no connect/idle timeouts — lanli's is the reference; 4 whole: `save_conversation` writes in place, and `get_or_create_conversation` reuses an `InvalidData` id so the next save overwrites the truncated transcript |
 
-**Gate:** per-crate tests · `cargo test -p talebox --test it` (POOL-4's
-kill-injection lives there) · `test matrix`.
+**Gate:** ✅ 2026-09-07 — per-crate tests (pool 119 · client 135 · dacru 105 ·
+media 254 · chunk 126 · auth 97 · common 181 · vreji 48 · tavla 140 · lanli 85 ·
+web 409) · `cargo test -p talebox` lib + it, 166, POOL-4's real-process
+kill-injection included · `test matrix` (10) · `agent fmt` + `agent check`
+clean · `promises.rs` green with promise 17's socket floor closed and the new
+covers. Every row landed red-first (robustness §4's Phase 2 table carries the
+hashes, §3's entries the tests and the deviations). The two structural items:
+D2 chunk in `931ddd8e` with a separate review pass and its fixes
+(`a85fcc8b`..`2ff20b18`); D9 dacru in `971d52c0`..`55281c3f`, the `get_raw`
+deadline first as its own commit, and one flaky two-machine cell run down
+afterwards (e9fb5f38). Named deviations, all recorded in §3: POOL-2 vets
+carrier heads at the door but does not require manifest resolvability there
+(gossip's "the missing manifest is the want"); TAVLA-1's door answers 403,
+the repo's `auth_required`; TAVLA-3 took lanli's timeouts, not its probe and
+backoff. Found on the way and parked: MEDIA-1b (Phase 4, with MEDIA-4), the
+`close_all` gap beside FED-4, `delete_conversation`'s own 409.
 
 ---
 

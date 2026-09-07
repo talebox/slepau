@@ -1,7 +1,7 @@
 # Robustness 2026-09-06 — the whole-stack review, distilled for the next agent
 
-> **Status: review 2026-09-06; Phase 1 landed 2026-09-07** (§4's table marks
-> each row, §3's entries carry their commit and test). Produced 2026-09-06 at
+> **Status: review 2026-09-06; Phases 1 and 2 landed 2026-09-07** (§4's tables
+> mark each row, §3's entries carry their commit and test). Produced 2026-09-06 at
 > commit `e887d5d3` by eight parallel deep-dives (pool, client, dacru,
 > federation/wire/spine, auth+chunk+socket loop, media, the small services,
 > web). `samn` and `zarci` were excluded (not built out). Every finding below
@@ -236,6 +236,27 @@ loud vreji event), keeping strictness for owner heads.
 *Red test:* junk carrier head with a nonexistent manifest address → `gc()`
 still sweeps; the existing `tests_release.rs:1225` test must stop reusing the
 real manifest (§6).
+*Fixed 2026-09-07 (`273608fe`):* both ends, with one deviation. GC: `resolve_carried`
+follows a channel head and any non-`Io` failure is skipped, warned and counted in
+`GcResult::unresolvable`; owner heads stay strict; the reference clock and the
+freshness gate read *owner* datasets only (which also closes the far-future `secs`
+squat — the pointer here was really `lib.rs`'s `reference = max(now, newest)`, not
+`scrub.rs`); an unresolvable carrier head older than grace by file mtime is forgotten;
+channel retention runs over resolvable heads only. Accept: `Channel::vet(&head) ->
+Carried { Release, Pending(err), Junk(err) }`, and `fed::Node::take_head` refuses
+`Junk` (moved seq, non-manifest blob, another family's root) but lets `Pending` land —
+**not** the accept-time resolvability the fix line asked for: `common::gossip::wants`
+says a manifest that never arrived is itself the want, so release heads legitimately
+precede their blobs; a hard gate would break pocket propagation. A junk head with a
+nonexistent manifest therefore lands as `Pending` and is handled by GC's tolerance plus
+ageing-out. Pinned by `pool/src/tests_release.rs::a_junk_carrier_head_never_freezes_gc`,
+`a_carrier_heads_clock_never_moves_the_freshness_gate`,
+`an_unresolvable_carrier_head_is_forgotten_after_the_grace_window`,
+`a_strangers_carrier_head_cannot_wedge_the_channel` (§6 item 2 — the spam heads now
+carry junk manifest addresses) and `a_carried_channel_head_is_vetted_before_it_lands`.
+Found on the way: before this fix any box whose release channel had not been published
+to in over `GC_GRACE_SECS` (a day) was already GC-frozen by the freshness gate reading
+channel datasets — broader than the junk case. `TO_FIX.md` #8 corrected again.
 
 **POOL-3 [DATA · med-high] The head write lock is in-process; two processes on one pool is supported.**
 `head.rs:542` (`write: Mutex<()>` — its own comment names the race) protects
@@ -283,6 +304,27 @@ boot, not at next promote.
 *Red test:* kill -9 injected between each pair of steps (the its already spawn
 real processes) → next boot always converges to "one binary in front, rollback
 armed". Covers promise 10.
+*Fixed 2026-09-07 (`392acfd8`):* one journaled flip, `<binary>.flip.json`
+(`Flip::Promote { to, from, keep, digest, bytes, secs }` / `Flip::RollBack { record }`).
+Promote: intent → keep (`hard_link(current, prev)`, copy fallback — the running binary
+is never renamed away, so something is in front at every instant) → rename
+(`next → current`) → confirm (boots, then remove `next.json` + journal). Rollback:
+intent → rename → confirm. `Updater::heal()` re-enters from any point, deciding from
+the disk alone; `mark_started` heals first (a process that finds a different build in
+front is a lame duck); promoting the bytes already in front is refused; an unreadable
+journal is an error, not "nothing in progress" (P1). The "corrects itself" sentence is
+gone (P10). Pinned at the pool level by `Updater::interrupted_after(step)` —
+`a_promote_cut_short_after_any_step_converges_at_the_next_start`,
+`a_rollback_cut_short_after_any_step_converges_at_the_next_start` — and with a real
+node in `slepau/talebox/tests/it/release.rs`: `POOL_FLIP_CRASH_AFTER=<step>` aborts the
+process mid auto-update (`a_promote_cut_short_after_*_converges_at_the_next_boot`, one
+per step) and mid crash-loop rollback
+(`a_rollback_cut_short_after_any_step_converges_at_the_next_boot`); the next boot
+converges. Honesty: the old code had neither the steps nor the hook, so the `it` cannot
+go red *meaningfully* against it — the pool-level tests exercise the new machine only.
+The flip journal is a second small ledger; it takes `DirLock` when POOL-7 lands.
+The boot call site that finishes someone else's flip and re-execs, and the vreji
+record for skipped carrier heads, landed as a follow-up — see the §4 row.
 
 **POOL-5 [DATA · med] GC sweeps the blobs of heads it can't believe, while the head files stay.**
 `head.rs:825-855`: bad JSON or failed signature loads as `Ok(None)` ("logged
@@ -468,6 +510,48 @@ stopgap is rejected — it converts freeze-risk into poison-risk and keeps
 `block_on`.
 *Red test:* a mock door that accepts and never answers → `ls` on the mount
 returns (EIO) within the deadline; Ctrl-C unmounts.
+*Fixed 2026-09-07 — (a) `971d52c0`, (b) `7a58c1b5` `a2797717` `70ccec7f` `55281c3f`:*
+D9 as decided; the design is in `dacru/src/courier.rs` / `drain.rs` / `sync.rs`'s
+module docs and `docs/dacru.md` ("The syncer owns the wire; a syscall never does").
+(a) every hand-rolled HTTP answer in `client/src/conn.rs` reads under an *idle*
+deadline, `READ_IDLE` = 30 s (idle, not total, so big blobs still stream); a source
+pin says no bare `read_to_end` remains. (b) the FUSE thread holds the rooms
+(`HostsRoom`, `TreeRoom`, `FacetRooms`) as pure projection state plus a `Courier`
+handle and a `Waiting` stash — no runtime, no socket (`the_rooms_never_touch_a_socket`
+scans the room files for `block_on`/`tokio::runtime`/`get_raw`). The syncer's runtime
+owns the wire: `courier::Runner` runs fetches as tasks with in-flight dedup and a
+per-door backoff; `drain` owns the tree room's journal+spool queue and drains it FIFO
+on its own task (doubling backoff 5→60 s, nudged by ops, poked on `Online`). A read
+that needs the wire hands over a `Fetch` and waits `PATIENCE` = 10 s once, then
+`RECHECK` = 1 s per re-ask; past that the syscall answers `EAGAIN` (still on its way —
+not `EIO`, which is the wire failing) and the fetch keeps going; a held listing answers
+stale at once and refreshes behind; during `WIRE_BACKOFF` (5 s) errands answer "down"
+without dialing. Writes journal, nudge, return; an outbox line leaves only after the
+new, additive `Handle::write_journaled` answers (this closes DACRU-3's residual window
+— an *answered* async push, not a synchronous one); a chunk delete retries like a
+write (401/408/429/5xx/transport keep the line, `OUTBOX_RETRY` 30 s or sooner on
+`Online`; a final 4xx drops it and resyncs). Ctrl-C prints an unmount failure and
+every further signal retries. Pinned by `every_op_returns_when_the_node_stalls`
+(tree), `every_read_returns_when_the_node_stalls` (hosts),
+`a_stalled_door_answers_wait_within_the_patience`,
+`a_queue_from_the_last_mount_drains_on_its_own`, `a_second_ctrl_c_tries_the_unmount_again`
+(the stalled-door ones hung before). dacru 91 → 105 tests; the `mount_*` its settle
+with an explicit `drain()` where they used to assert landing right after an op
+returned (the old inline-drain contract). Caveats: `sync.rs` has no unit tests, so the
+ack window and delete retry are pinned by `write_journaled`'s contract; a blob bigger
+than ~10 s of link needs a second `open` until `dacru pin` (M3); `Waiting` stashes are
+evicted after 60 s.
+Found by the gate (`e9fb5f38`): the D9 drain had opened a durable-ack loss of its
+own — `release()` spooled the bytes, then journaled the `link` line in a second hold
+of the queue lock, and the drainer's end-of-pass `sweep_spool()` (keeps the spool to
+what queued links name) could fall exactly between the two and delete the just-spooled
+file; the `link` then drained as `send_blobs`' local refusal, was acked `Dropped` with
+a `warn!`, and the other machine never saw the file (the flaky
+`mount_tree::two_machines_see_one_edit`, 1 in 3). `TreeQueue::push_link` now spools
+and journals in one hold, and the sweep takes the same lock. Pinned by
+`dacru/src/canon.rs::a_sweep_between_the_spool_and_the_line_cant_take_a_birth`. Still
+a silent-drop path, named: `send_blobs` treats a locally unreadable spool file as the
+node's final refusal — reachable now only through real disk trouble.
 
 **DACRU-3 [DATA · high] fsync/close acked while the write sits in an in-memory channel; a dead syncer black-holes saves.**
 `fs.rs:802-804` (fsync) and `fs.rs:94-98` (`self.actions.send(a).ok()`) reply
@@ -511,6 +595,12 @@ memory-only local/draft with it.
 arithmetic answering `EFBIG`/`ENOSPC`.
 *Red test:* `truncate -s 1T` → `EFBIG`, process alive; oversized `cp` →
 `ENOSPC` at the metered cap.
+*Fixed 2026-09-07 (`0687949c`):* dirty bytes are metered in `ensure_room`, notes are
+capped at `MAX_NOTE` = 16 MiB, the tree room's open buffers are bounded under `HOLD` =
+1 GiB, and every `offset + len` / `resize` goes through checked arithmetic that
+answers `EFBIG` / `ENOSPC` instead of aborting. Pinned by tests that were red with
+`Ok(1)` where `ENOSPC` was owed and SIGABRT ("memory allocation of 1099511627776
+bytes failed") on `truncate -s 1T`.
 
 **DACRU-5 [DATA · med] Rewrite journals `Rm` before `Link`; a mid-release failure deletes both versions.**
 `canon.rs:985-1008`: old entry's `Op::Rm` lands first; if the `Link`'s
@@ -554,6 +644,10 @@ flicker can wait.*
 **DACRU-9 [DEATH · low] Pagination loop lost its guard.** `canon.rs:389-406`
 loops forever on a hostile `more=true`/empty page; `hosts.rs:292-295` has the
 guard, canon lost it. *Fix:* copy the guard.
+*Fixed 2026-09-07 (`5671e63a`):* both rooms guarded — `hosts.rs` had only the
+empty-page half; the same-page case was unguarded there too. Pinned by a scripted
+door answering `more=true` with an empty page, and one repeating the same page,
+under a watchdog.
 
 *Ugly but fine:* `lock().unwrap()` in `fs.rs` (single-threaded dispatch dies
 before poisoning matters — and dispatch stays single-threaded under §5-D9);
@@ -628,6 +722,10 @@ journal what it accepts so `demote()` has something to replay.
 *Red test:* flip while the old owner has an in-flight write → the write
 either lands pre-fence, is refused, or comes back as a conflict copy — never
 silently stranded.
+*Named 2026-09-07 (from SOCK-1's fix):* the socket loop's `Lagged` re-check recovers a
+skipped `close_for_users` (a revocation moves the watermark, so `valid()` sees it) but
+**not** a skipped `close_all` from a pen move — nothing in `valid()` knows about the
+doc. Same window as (b); take it with FED-4.
 
 **FED-5 [SEC · med] Beacon identity is self-declared.**
 `fed/node.rs:306-316`: `heard()` keys peers by `beacon.node`, ignoring the
@@ -649,6 +747,25 @@ Down-detection fires, so the cost is a long needless wire outage + delayed
 stage drains per event.
 *Fix:* TCP keepalive + a write deadline; and/or let a fresh authenticated
 dial *replace* a wedged link rather than be refused.
+*Fixed 2026-09-07 (`272fb75d`):* `WRITE_SECS = 30` in three places — `tune()` on the
+dialed socket (keepalive idle 20 s / probe 5 s / 3 retries, and `TCP_USER_TIMEOUT` 30 s
+on linux/android — the real detector, since beacon bytes are always in flight), the
+pump writer (a frame not gone in 30 s drops the sink and aborts the reader, so the
+session hears `None`), and `Link::send` (30 s on a full outbox → `false`; a failed
+opening beacon now ends the session instead of idling). `STALE_SECS = 40` (two
+beacons): `Links` is a map of slots with a serial, a `heard` instant and a watch; a
+fresh authenticated claim beside a slot silent ≥ 40 s takes it over (the old
+session's `held.taken()` fires), a claim beside a talking slot is refused as before;
+`holds()` unchanged. `socket2` joined the workspace deps (already in the graph).
+Pinned by `slepau/talebox/src/fed/tests/transport.rs` (five tests; four red before).
+Correction to the evidence above: the session's `send().await` sits behind a
+256-deep mpsc and would only block after ~85 min at beacon cadence — the wedge is the
+pump writer stuck in the kernel's retransmission tail while the session idles on
+`recv`; `TCP_USER_TIMEOUT` plus the pump deadline is the detector, the session-level
+deadline the floor. Not in the ratified shape and left for Phase 4 if wanted: an
+app-level wedge (peer kernel alive, process hung) is caught only by the replace rule;
+and the accept side's socket is hyper's behind nginx, untuned — `stream.part`'s
+`proxy_read_timeout`/`proxy_send_timeout` are part of that contract.
 
 **FED-7 [DEBT · low-now/nasty-later] A doc that outgrows 4 KiB silently kills wire propagation.**
 `wire.rs:71` (`WIRE_MAX_BYTES=4096`) enforced at encode; `send` logs "Not
@@ -709,6 +826,21 @@ per-chunk locks deleted. The minimal patch (wait-or-retry, no unwraps) is
 rejected; it was tried once (`props_per_user`) and the pattern returned.
 *Red test:* loop a writer linking under a parent against a reader iterating
 that parent's views → zero panics over N seconds.
+*Fixed 2026-09-07 (`931ddd8e`, red tests `f92586b6`, one talebox call-site
+`706e8c2c`; review fixes in the follow-up commit named in §4):* D2 as decided — see
+`slepau/chunk/src/db/graph.rs`'s module doc. `Graph` is plain data (`BTreeMap<ChunkId,
+Arc<DBChunk>>` plus id indexes `parents`, `children`, `named_by`); `DBChunk` is plain
+data, no lock, no memo; `DB { graph: Arc<Graph>, .. }` derefs to the graph so one read
+API serves a guard and a snapshot; readers hold the guard for one `Arc` clone and build
+views lock-free; writers `Arc::make_mut` under the write guard (in place, or
+copy-on-write while a snapshot is out); mutations return `Landed { .. graph }` and the
+echo view is built from that after the guard; `db::read`/`db::write` recover a poisoned
+guard; no `unwrap`/`expect` remains in `db/{graph,dbchunk,def,view,mod}.rs`. Pinned by
+`db/tests_graph.rs::a_writer_relinking_under_a_listing_never_panics` (red before at
+exactly the `WouldBlock` unwrap, then `PoisonError` in every reader). Measured by the
+review (3 001 notes, debug build): `views/notes` 4.8 ms, roots 5.6 ms, a 1 000-child
+root's Well 24.6 ms, a depth-500 chain head 1.1 ms, a leaf save in place 29 µs, the COW
+copy 1.7 ms, boot 66 ms — no snapshot ever crosses an `await`.
 
 **CHUNK-2 [DEATH · critical] ABBA deadlock between `invalidate` (child→parents, write) and `modified_f` (parent→children, read).**
 `dbchunk.rs:315-324` vs `:82-93`, reachable outside the DB lock via
@@ -721,6 +853,10 @@ instance, not the pattern.
 *Fix (decided §5-D2):* snapshot the graph under the DB guard and compute
 props lock-free — traversal-order discipline is exactly what this codebase
 has proven it can't hold.
+*Fixed 2026-09-07 (`931ddd8e`):* nothing to deadlock — there are no per-chunk locks;
+`modified` is `Graph::modified_dynamic`, one DFS over the snapshot. Pinned by
+`db/tests_graph.rs::an_edit_climbing_against_a_view_descending_completes` (the X→C→P
+chain under a deadline; red before by the same collision).
 
 **AUTH-1 [DEATH · high] One wrong-typed claim bricks a user — or every member — across every slepau.**
 `ends/mod.rs:104-124` copies arbitrary admin-edited claim values into tokens
@@ -734,6 +870,20 @@ next login for up to 7 d.
 `UserClaims::from` returns 401-with-sentence, never panics.
 *Red test:* mint with `{"photo": 5}` → authenticate answers 401, service
 alive.
+*Fixed 2026-09-07 (`034cee5d`):* three layers. A shape table `auth::claim_shape(name,
+&Value)` (the `home` node-name check moved into it) that `check_claims` loops, so all
+three admin doors (`mod_user`, `mod_settings`, `new_invite`) refuse with a sentence —
+`'media_limit' is a number of bytes, like 5000000000. "10gb" isn't.`; `mint` drops a
+copied claim that fails it (with an `error!`), so a legacy bad row can't lock out every
+member including the admin who would fix it; `UserClaims: TryFrom<&Claims>`, and
+`authenticate`'s `resolve()` runs the revocation check first, then the shape — a shape
+failure answers 401 with `Your login carries a claim this box can't read: <sentence> An
+admin needs to fix it.` Pinned by `db::tests::a_claim_that_wouldnt_read_back_is_refused_at_the_write`,
+`ends::tests::a_legacy_claim_that_wouldnt_read_back_stays_out_of_the_token`,
+`validate::tests::a_token_the_box_cant_read_is_a_401_not_a_panic` and
+`a_revoked_token_is_public_before_its_shape_is_read` (two of them red at the exact
+`unwrap`). "Service alive" was already mostly true under hyper — a panicking
+connection task dies alone; the damage was the *user* being bricked.
 
 **CHUNK-4 [DEATH · high] A persisted parent-cycle makes chunk unbootable.**
 Cycle check is `Arc::ptr_eq` (`def.rs:553-558`) but `set_chunk` replaces the
@@ -745,6 +895,32 @@ syntax in two edits.
 *Fix:* cycle detection by id-walk, not pointer identity; boot `link_all`
 degrades a cycle to dangling-weak + vreji event, never a panic.
 *Red test:* create A→B, B→A via two set_chunks → both survive; restart boots.
+*Fixed 2026-09-07 (`931ddd8e`):* `Graph::put` id-walks upward from the parents a note
+names before anything moves and refuses a loop with a sentence; dangling names resolve
+the moment the note arrives (restore, out-of-order journal — the old model resolved
+those only at reboot, and *that* is the reachable shape: a dangling name resolving, not
+two plain edits, which `link_parent`'s carry-over already caught); boot `Graph::build`
+never refuses — `cut_cycles` (iterative DFS, id order, deterministic) cuts one link per
+loop with a `warn!` and a vreji `chunk_cycle_cut` (child, parent) record; `link_all` is
+gone. Pinned by `a_loop_is_refused_and_both_notes_survive` and
+`a_persisted_loop_boots_with_one_link_cut_and_a_record` (red before at `DB::from`'s
+`link_all().unwrap()`).
+*Review round 2026-09-07 (`a85fcc8b` red cells, `f23b4e5f`, `2ff20b18`):* the
+reviewer's three should-fixes and the small ones. The echo view is built after the
+guard (`db::write` returns a counted `WriteGuard`, `broadcast_edit` warns if one is
+still held; `socket::tests::an_edit_echo_is_built_after_the_guard`); `Graph::put`
+walks only a *new* link — a body edit never trips on a persisted, cut loop, a restore
+lands, and a changed line 1 walks every name a note carries (resolved or dangling)
+so `A -> N -> B` can't rebuild a loop through a dangling name
+(`a_cut_loop_lets_body_edits_and_restores_land_and_stays_cut`); the refusal reaches
+the editor as the sentence, naming the parent (`socket::reason()`,
+`a_loop_is_refused_in_a_sentence`); `DB::create` is the check for a client-minted id
+under one `&mut self` (`a_create_is_the_check_for_its_own_id` — the last P3 gap in
+`write_journaled`); `del_chunk` plans every id before touching any
+(`a_delete_with_a_bad_id_changes_nothing`); `cut` is returned, not stored; the DFS
+walks the id indexes; `claims.rs` snapshots first; dead `props_diff` /
+`SortType::Created` gone; the timed cells run 700/500 ms against their deadline.
+chunk 121 → 126 tests. Review measurements are under CHUNK-1.
 
 **SOCK-1 [SEC · med-high] The 20 s validity check never fires on an active connection; `Lagged` can drop a revocation close.** ⚑
 `common/src/socket.rs:394`: `time::sleep(20s)` is recreated on **every**
@@ -759,6 +935,18 @@ shared-note diffs while the box stays chatty. Promise 17's floor.
 re-check validity before resuming.
 *Red test:* chatty broadcast stream + revoked token → socket closes within
 the interval anyway.
+*Fixed 2026-09-07 (`41fe492e`):* `handle_socket` splits the websocket and runs a
+private `run_socket` generic over `Sink`/`Stream` (test plumbing; every service's
+`upgrade_socket` unchanged); inside, `time::interval_at(now + PING_EVERY, PING_EVERY)`
+with `MissedTickBehavior::Delay` is pinned before the loop (new `pub const
+PING_EVERY`), and on `Lagged` the credential is re-checked and the socket closed if
+revoked; the three checks share one `revoked()` closure. `common` gained a dev-only
+`tokio` `test-util` feature for paused time. Pinned by
+`socket::tests::a_chatty_socket_still_loses_its_revoked_credential_within_the_interval`
+(a broadcast every 5 s forever; the old loop never closed in 60 virtual seconds) and
+`a_close_the_socket_lagged_past_still_closes_it` (ring of 4, the close lagged past —
+closes at once, not at the next tick). Promise 17's single-box pending is closed; the
+⚑ above is done.
 
 **CHUNK-3 [DATA · med] Lost update in the journaled fast-forward.**
 `socket.rs:741-756`: `base == fnv1a(current)` under a read lock; apply under
@@ -860,6 +1048,14 @@ mid-walk has its fresh artifact or live `.part` reaped; `migrate_legacy`
 matter (first boot after a big import) it's failed tasks + transient 404s.
 *Fix:* sequence sweeps before spawning the conversion service, or exclude
 files younger than the sweep's start.
+*Fixed 2026-09-07 (`85cfb258`):* `conversion_service` takes a `oneshot` gate from the
+maintenance task — it drains and queues while gated but picks nothing until the sweeps'
+`spawn_blocking` finishes (a dropped sender counts as the all-clear, so a dead
+maintenance task can't wedge conversions; bind is not delayed); and
+`clean_parts(since)` / `cache_sweep(db, since)` leave entries with mtime ≥ the sweep's
+start alone (unreadable mtime = leave it). Pinned by
+`task::test::the_service_waits_for_the_boot_sweeps` and
+`def::test::a_sweep_leaves_files_younger_than_its_start_alone` (both red before).
 
 **MEDIA-3 [DEATH · med] Aggregate decode memory is unbounded.**
 `task/mod.rs:117-121` charges every raster task 1 slot → 16 concurrent on a
@@ -868,6 +1064,15 @@ files younger than the sweep's start.
 second full `to_rgba8()` copy — ~2 GB peak each, ~32 GB aggregate. OOMs the
 whole binary — the failure class the per-decode limit exists to prevent.
 *Fix:* price raster weight by `probe.pixels()`.
+*Fixed 2026-09-07 (`fea702fb`):* `weight = clamp(⌈probe.pixels() / SLOT_PIXELS⌉, 1,
+cpus)` for `Raster | Raw`, `SLOT_PIXELS = 16 MP` — ~8 B/px peak (RGBA decode plus the
+webp encoder's copy) makes a slot ≈ 128 MB, so the aggregate is ≤ cpus × 128 MB (2 GB
+on 16 cores); the 250 MP ceiling costs every slot and runs alone via `pick_task`'s idle
+rule (which now also means a huge still can wait on a box that never idles — the
+pre-existing shape for video). Video/audio untouched; a row in `docs/media_planner.md`
+"Bounded resources". Pinned by `raster_decodes_are_priced_by_their_pixels` and
+`a_burst_of_big_rasters_stays_inside_the_decode_budget` (20 × 50 MP on 16 cpus → exactly
+4 in flight; red before with 16).
 
 **MEDIA-4 [DEBT · low-med] Crash between blob-land and record-add leaks blobs forever; no blob GC exists.**
 `ingest.rs:200-217`; sweeps only cover `CACHE_FOLDER`/top-level parts;
@@ -920,6 +1125,17 @@ route is gated. And `ends.rs:259` buffers with
 limiter. **Fold into the `docs/tavla_sync.md` rewrite.**
 *Red test:* unauthenticated POST to `/v1/completions` → 401; oversized body
 → 413.
+*Fixed 2026-09-07 (`8ddcc3c4`):* `serve::router` split out of `build` (chunk's shape);
+`auth_required` on both `/v1/{*rest}` spellings; `DefaultBodyLimit::max(BODY_MAX)`
+(2 MiB, axum's `Json` default — one number for the door) and `forward` reads through
+`Bytes::from_request` so nothing buffers past the cap (`LengthLimitError` → 413, "That's
+too big to send along."); `tower_governor` with `ClientIpKey` outermost (a flood is
+refused before a token is verified) in auth's two tiers — `rate_limit(2, 5)` on the
+API, `rate_limit(5, 30)` on `/charts` because a transcript loads its charts in one
+`<img>` burst. The repo's `auth_required` answers `AuthError` = **403**, not 401 — the
+test asserts what the door says. Pinned by `slepau/tavla/src/lifecycle.rs` (logged-out
+`/v1/completions`, `/tavla/v1/embeddings`, `GET /v1/models` → 403; `BODY_MAX+1` → 413;
+the sixth request from one address → 429); the tests mint their own PASETO cookie.
 
 **TAVLA-2 [DEATH · high] A leaked `Turn` permanently locks a conversation.**
 `Turns` (`turns.rs:249`) is an in-memory lock keyed by (user, conversation)
@@ -935,6 +1151,18 @@ in memory forever.
 evicts after signaling.
 *Red test:* drop the handler future mid-answer → a second request on the
 conversation succeeds.
+*Fixed 2026-09-07 (`c4a69a46`):* the registry record is the pen. `impl Drop for
+TurnState` → `finish(None)` if not closed (evicts, saves the head, ends the turn,
+logs); the non-streaming loop runs in its own task like the streaming half; both spawn
+paths go through `spawn_driver`, which `catch_unwind`s and logs a panic; `stop_turn`
+signals, waits `STOP_GRACE = 5 s` for `finished()`, then evicts, ends and pings;
+`Turns::reaper` ticks every 60 s and reaps turns idle ≥ `TURN_TTL = 15 min` (idle =
+since the last delta/note/tool chip; the idle deadline and every tool timeout are
+shorter, so a live loop can't be that quiet); a loop that lost the pen skips its saves
+and records nothing, so it never writes over a successor's file. Pinned in
+`lifecycle.rs` (hang-up mid-answer → the answer still lands and the next send is 202;
+`reap` keeps the turn that just made progress; Stop frees) and `proxy.rs` (a dropped
+and a panicked `TurnState` → registry empty). `docs/tavla_sync.md` says so (`4f159595`).
 
 **TAVLA-3 [DEATH · high] The upstream client has no timeouts at all.**
 `build_http_client` (`config.rs:139-146`) sets `no_gzip/no_brotli/no_deflate`
@@ -945,6 +1173,19 @@ half-open connection to a hung GPU box waits forever in `post_upstream` /
 doesn't evict (TAVLA-2).
 *Fix:* copy lanli's client config verbatim (`pass.rs:78-93`,
 `sweep.rs:489-493`): connect+request timeouts, wake probe, doubling backoff.
+*Fixed 2026-09-07 (`b9ddd22b`):* `connect_timeout(10 s)` + `read_timeout(300 s)` on
+the client (reqwest's read timeout resets on every chunk and covers the wait for
+headers) — no total timeout on purpose: a long answer is not a hang, silence is; 5 min
+because a household box on CPU can be that quiet before its first token, and it matches
+lanli's `REQUEST_SECS`. Both are `AppConfig` fields (`TAVLA_UPSTREAM_CONNECT_SECS`,
+`TAVLA_UPSTREAM_IDLE_SECS`, zero refused). `wire_sentence` maps the error to one plain
+line ("Couldn't reach the model." / "The model went quiet, so I stopped waiting." /
+"Lost the connection to the model."); a mid-answer failure keeps the partial; `forward`
+answers 502 with the same sentence. Deliberately *not* copied from lanli: the wake
+probe and doubling backoff — a batch loop's discipline; for a person pressing send the
+connect deadline is the probe and the person is the backoff. No `TimeoutLayer` either
+(the chat POST's response *is* the answer). Pinned by a listener that accepts and never
+answers, and a stream that goes quiet after "42 is".
 
 **TAVLA-4 [DATA · med-low] Non-atomic conversation saves.**
 `save_conversation` writes in place with `fs::write`
@@ -955,6 +1196,13 @@ repo owns the fix: `common::init::save_db`'s tmp+rename
 (`common/init/mod.rs:233-236`); lanli uses it before replying
 (`ends.rs:660-667`).
 *Fix:* one-line switch to the tmp+rename helper.
+*Fixed 2026-09-07 (`2e7c3f39`):* `common::init::write_atomic` for every save; a parse
+check of the existing file before writing ("That conversation's file is damaged; not
+writing over it."); an `InvalidData` id counts as a collision in the hash walk so
+`get_or_create_conversation` never hands it out; and a third overwrite path the finding
+missed — `load_conversation` "migrating" a legacy JSON over a broken markdown — is
+closed. Pinned in `conversation/tests.rs` (torn file → `InvalidData`, bytes unchanged,
+`seq` not bumped; a normal save leaves no `.tmp`).
 
 **VREJI-1 [DEATH · med] `/safety` does blocking, O(everything) work per request in the async handler.**
 `safety::safety` (`safety.rs:657-665`) runs inline on a runtime worker: a
@@ -969,6 +1217,19 @@ Also `db()` is `DatabaseReader::new(...).unwrap()`
 where the other endpoints contain the panic inside `spawn_blocking`.
 *Fix:* `spawn_blocking` + `cached_async` like its siblings; bound
 `node_records` to the windows safety actually reads; `?` the reader open.
+*Fixed 2026-09-07 (`5f59e4ac`):* the handler runs `spawn_blocking` behind a one-entry
+cache (`SCREEN_TTL_SECS = 30`, `safety::cached`, an error is never cached);
+`screen(log, now)` opens the reader with `?` (`common::sonnerie` gained fallible
+`open()`/`open_at(dir)`; `db()` is unchanged for `talebox status`); the seal ruler is
+bounded to `fed::HISTORY_WINDOW_SECS = 90 days` plus the newest seal whatever its age
+(so `seq` and "behind by N" stay honest), beacons/downs/syncs/epoch are per-node folds
+off a streaming `node_stream`, and fence/heal/k_health use an O(1) `newest_node`.
+`safety::read` untouched. Honest limit: sonnerie has no time index or reverse read, so
+CPU is still one pass over each key's history per computation — what is bounded is
+memory, rate and the runtime; a real CPU bound needs beacon retention (VREJI-2/3).
+Pinned in `safety.rs` by `the_history_read_is_bounded_to_the_window`,
+`a_missing_log_is_an_error_not_a_panic`, `the_screen_is_computed_once_per_ttl` and the
+semantics guard `a_head_older_than_the_window_still_counts`.
 
 **VREJI-2 [DEBT · low-med] The response cache never evicts.**
 `CACHE` (`ends.rs:90-107`) is a `HashMap<raw-query-string, (time, Value)>` —
@@ -1055,6 +1316,16 @@ island is already destroyed, so the cover stays (`cover$ = "hold"`,
 answer).
 *Red test:* reject the dynamic import in a shell test → the user sees the
 sentence, not an opaque slab.
+*Fixed 2026-09-07 (`a7aef78a`):* `mount_island`'s flow moved to a svelte-free
+`web/common/stores/stranded.js` (`mount_with(host, entry, load, { root, announce,
+online, reload })`); `islands.js` delegates and never rejects. On failure the host gets
+a plain-DOM island — `New version — reload to continue.` (or `You're offline — reload
+when you're back.` when `navigator.onLine` is false) with a Reload button; the entry is
+announced so the machine poses as the island the URL names; the cover flow is untouched
+(`show()` resolves, `drop()` runs — the sentence is what's under the slab, never a bare
+cover). `shell.js`'s `on(entry)` treats a stranded island as not-the-one-you're-on, so
+re-tapping the link retries the import. Pinned by `web/common/stores/stranded.test.js`
+(5 of 6 red before). No routes, stores or links moved — no atlas re-render.
 
 **WEB-4 [LIE · med] Expired session mid-use: infinite silent reconnect, no way back in.**
 `socket.ts:258-271` retries forever with one message for every close reason
@@ -1181,19 +1452,19 @@ Gate: `cargo test -p pool -p client -p media -p chunk`, dacru's suite,
 
 | Item | Scope | Effort |
 |---|---|---|
-| CHUNK-1/2/4 locking model (one design, three bugs — decided §5-D2: structural) | `slepau/chunk/src/db/` | L — the biggest single item in this doc |
-| AUTH-1 typed claims + non-panicking `UserClaims::from` | `slepau/auth` | S |
-| SOCK-1 pinned interval + validity-on-Lagged | `common/src/socket.rs` | S |
-| POOL-2 junk-head GC tolerance + accept-time validation | `pool/src/lib.rs`, `head.rs`, `fed/node.rs` | M |
-| POOL-4 idempotent updater flip + heal at boot | `pool/src/release.rs` | M |
-| DACRU-2 read deadline + network off the dispatch thread | `dacru/`, `client/src/conn.rs` | L — decided §5-D9: the rewrite, syncer owns the wire |
-| DACRU-4 metered buffers + checked arithmetic | `dacru/src/world.rs`, `canon.rs` | S |
-| DACRU-9 pagination guard | `dacru/src/canon.rs` | XS |
-| TAVLA-1/2/3 auth + drop-guard/reaper + timeouts | fold into `docs/tavla_sync.md` rewrite | — |
-| MEDIA-2 sequence boot sweeps; MEDIA-3 pixel-priced weights | `slepau/media` | S each |
-| VREJI-1 spawn_blocking + cache + bounded reads | `slepau/vreji` | S |
-| FED-6 keepalive + write deadline + link replacement | `slepau/talebox/src/fed/transport.rs` | S-M |
-| WEB-3 catch the island import | `web/apps/talebox/shell.js`, `islands.js` | S |
+| ✅ `931ddd8e` (+`f92586b6` tests, `706e8c2c`, review fixes `a85fcc8b` `f23b4e5f` `2ff20b18`) CHUNK-1/2/4 locking model (one design, three bugs — decided §5-D2: structural) | `slepau/chunk/src/db/` | L — the biggest single item in this doc |
+| ✅ `034cee5d` AUTH-1 typed claims + non-panicking `UserClaims::from` | `slepau/auth` | S |
+| ✅ `41fe492e` SOCK-1 pinned interval + validity-on-Lagged | `common/src/socket.rs` | S |
+| ✅ `273608fe` (+ vreji record `2416621f`) POOL-2 junk-head GC tolerance + accept-time vetting | `pool/src/lib.rs`, `head.rs`, `fed/node.rs` | M |
+| ✅ `392acfd8` (+ boot re-exec `abf2bee0`) POOL-4 idempotent updater flip + heal at boot | `pool/src/release.rs` | M |
+| ✅ `971d52c0` + `7a58c1b5` `a2797717` `70ccec7f` `55281c3f` `e9fb5f38` DACRU-2 read deadline + network off the dispatch thread | `dacru/`, `client/src/conn.rs` | L — decided §5-D9: the rewrite, syncer owns the wire |
+| ✅ `0687949c` DACRU-4 metered buffers + checked arithmetic | `dacru/src/world.rs`, `canon.rs` | S |
+| ✅ `5671e63a` DACRU-9 pagination guard | `dacru/src/canon.rs` | XS |
+| ✅ `8ddcc3c4` `c4a69a46` `b9ddd22b` `2e7c3f39` (+ docs `4f159595`) TAVLA-1/2/3/4 auth + drop-guard/reaper + timeouts + atomic saves | `slepau/tavla` (the rewrite absorbed only 2's streaming half; the rest landed here) | S each |
+| ✅ `85cfb258` `fea702fb` MEDIA-2 sequence boot sweeps; MEDIA-3 pixel-priced weights | `slepau/media` | S each |
+| ✅ `5f59e4ac` VREJI-1 spawn_blocking + cache + bounded reads | `slepau/vreji` | S |
+| ✅ `272fb75d` FED-6 keepalive + write deadline + link replacement | `slepau/talebox/src/fed/transport.rs` | S-M |
+| ✅ `a7aef78a` WEB-3 catch the island import | `web/apps/talebox/shell.js`, `islands.js` | S |
 
 Gate: per-crate tests, `cargo test -p talebox --test it` (the its spawn real
 processes — POOL-4's kill-injection lives there), `test matrix`.
@@ -1321,7 +1592,7 @@ Concrete repairs, cheapest first:
 1. `join_ceremony.rs:516` — assert the joiner's `family.k` **equals** the
    root's, not `is_file()`. (Goes red today; that's correct — it pins FED-1
    and becomes the acceptance test for D1.)
-2. `tests_release.rs:1225` — the stranger's carrier head must carry a junk
+2. ✅ (2026-09-07, `273608fe`) `tests_release.rs:1225` — the stranger's carrier head must carry a junk
    manifest address, not reuse the real one. (Goes red today against POOL-2.)
 3. ✅ (2026-09-07, `f594b00f`) `client/src/journal/tests.rs` — add the drain-path Fresh test (CLIENT-1's
    red test). Keep the existing `execute()` tests; they cover re-runs.

@@ -259,9 +259,13 @@ machine's truth (the robustness review's WEB-1). Nothing else may
 spend ambient pixels on status — no badges, no pills, no per-island
 status bars, no launcher-only words. Words are the exception, not a
 surface: the disappearing bottom-left card (`Notifications.svelte`)
-carries in-app sentences, and the OS's app notifications carry the
+carries in-app sentences, the OS's app notifications carry the
 rare events that strictly need words outside it — few by design,
-promise 16 budgets them. If a fact needs telling, it turns, jams or
+promise 16 budgets them — and one island-shaped sentence exists for
+the case where no island can mount at all: a failed island import
+(a deploy invalidated this tab's chunks, or you're offline) puts
+`New version — reload to continue.` with a Reload button where the
+island would be, under the same cover flow, never a bare slab (WEB-3). If a fact needs telling, it turns, jams or
 tints the machine; if it needs *reading*, it waits in the launcher or
 arrives as a card.
 

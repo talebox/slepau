@@ -179,7 +179,7 @@ between wire, storage, and `$EDITOR`.
   its children. `mkdir` is `EPERM`: children are made by making files.
 - Multi-parent notes appear under each parent as **hard links** — same
   inode, `st_nlink` counts the edges. Chunk forbids cycles
-  (`link_chunk`), so the DAG walk terminates.
+  (`Graph::put`, since D2), so the DAG walk terminates.
 - The mount root is the rooms' doors and nothing else: `chunks/` (the
   notes), `hosts/` (the attic), `tree/` (the canonical root) and, while
   lanli answers, the shelves — `by-date/`, `by-kind/`, `dups/` today;

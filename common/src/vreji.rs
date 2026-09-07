@@ -373,6 +373,7 @@ pub fn log_boot(service: &str, port: u16) {
 /// | `<service>_boot` | build, port, —, —, — |
 /// | `node_disk` | free bytes, total bytes, pool bytes, —, — |
 /// | `fed_fence` | who owns it now, doc epoch that moved it, writes refused, —, — |
+/// | `chunk_cycle_cut` | child id, parent id, —, —, — (a persisted parent loop cut at boot) |
 ///
 /// A column is a `u64`, so the two `release_` rows carry versions encoded
 /// by `pool::release::version_number` — `major`·10⁶ + `minor`·10³ +

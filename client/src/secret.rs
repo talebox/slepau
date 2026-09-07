@@ -18,7 +18,7 @@
 
 use std::{
 	fs,
-	io::{self, ErrorKind},
+	io::{self, ErrorKind, Write},
 	path::{Path, PathBuf},
 };
 
@@ -64,37 +64,76 @@ impl TokenStore for FileToken {
 		}
 		write_restricted(&self.path, token.as_bytes())
 	}
-	fn clear(&self) -> io::Result<()> {
-		match fs::remove_file(&self.path) {
-			Err(err) if err.kind() != ErrorKind::NotFound => Err(err),
-			_ => Ok(()),
-		}
-	}
+	fn clear(&self) -> io::Result<()> { remove_if_there(&self.path) }
 }
 
 /// `0600` from the first byte — never a window where a secret sits readable
-/// under the process umask. The same guarantee as `pool::seal::write_key`,
-/// re-stated here because `pool` must never be a client dependency.
-#[cfg(unix)]
+/// under the process umask — and tmp+rename, the same dance as the journal
+/// and the cache: a crash mid-write leaves the previous key whole, where a
+/// torn one is an identity [`DeviceKey::open`] re-mints over and a device
+/// that has to enrol again. The permission guarantee is
+/// `pool::seal::write_key`'s, re-stated here because `pool` must never be a
+/// client dependency.
 fn write_restricted(path: &Path, bytes: &[u8]) -> io::Result<()> {
-	use std::{io::Write, os::unix::fs::OpenOptionsExt};
-	// A leftover file keeps its old permissions through `create`; start over.
-	if let Err(err) = fs::remove_file(path) {
-		if err.kind() != ErrorKind::NotFound {
-			return Err(err);
+	write_restricted_with(path, |file| file.write_all(bytes))
+}
+
+/// [`write_restricted`] with the bytes supplied by `fill`, so a test can
+/// make the write die halfway and look at what is left.
+fn write_restricted_with(
+	path: &Path,
+	fill: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+	let tmp = tmp_path(path);
+	let filled = create_restricted(&tmp).and_then(|mut file| {
+		fill(&mut file)?;
+		file.sync_all()
+	});
+	if let Err(err) = filled {
+		// Nothing half-written stays beside the secret
+		fs::remove_file(&tmp).ok();
+		return Err(err);
+	}
+	fs::rename(&tmp, path)?;
+	if let Some(dir) = path.parent() {
+		if let Ok(dir) = fs::File::open(dir) {
+			dir.sync_all().ok();
 		}
 	}
-	let mut file = fs::File::options()
+	Ok(())
+}
+
+/// A fresh, owner-only file at `path`. A leftover from a killed write keeps
+/// its old permissions through `create`, so it is removed rather than
+/// reused.
+#[cfg(unix)]
+fn create_restricted(path: &Path) -> io::Result<fs::File> {
+	use std::os::unix::fs::OpenOptionsExt;
+	remove_if_there(path)?;
+	fs::File::options()
 		.write(true)
-		.create(true)
-		.truncate(true)
+		.create_new(true)
 		.mode(0o600)
-		.open(path)?;
-	file.write_all(bytes)
+		.open(path)
 }
 #[cfg(not(unix))]
-fn write_restricted(path: &Path, bytes: &[u8]) -> io::Result<()> {
-	fs::write(path, bytes)
+fn create_restricted(path: &Path) -> io::Result<fs::File> {
+	remove_if_there(path)?;
+	fs::File::create(path)
+}
+
+fn remove_if_there(path: &Path) -> io::Result<()> {
+	match fs::remove_file(path) {
+		Err(err) if err.kind() != ErrorKind::NotFound => Err(err),
+		_ => Ok(()),
+	}
+}
+
+/// `<name>.tmp`, a sibling so the rename stays inside one filesystem.
+fn tmp_path(path: &Path) -> PathBuf {
+	let mut name = path.file_name().unwrap_or_default().to_os_string();
+	name.push(".tmp");
+	path.with_file_name(name)
 }
 
 // ── what a token says about itself ─────────────────────────────────────
@@ -397,6 +436,59 @@ mod tests {
 		let mode = fs::metadata(&path).unwrap().permissions().mode();
 		assert_eq!(mode & 0o777, 0o600);
 		assert_eq!(fs::read(&path).unwrap().len(), 32, "raw bytes, like keys/");
+	}
+
+	/// **CLIENT-6.** A write that dies halfway — a crash, a full disk —
+	/// leaves the *previous* key whole. A torn key is one `open` re-mints
+	/// over, and a re-minted key is a device that has to enrol again.
+	#[test]
+	fn a_write_that_dies_halfway_leaves_the_old_key_whole() {
+		let dir = tmp("device_torn_write");
+		let path = dir.join("device.key");
+		let first = DeviceKey::open(&path).unwrap();
+
+		let died = write_restricted_with(&path, |file| {
+			file.write_all(&[7u8; 16])?;
+			Err(io::Error::other("the power went"))
+		});
+		assert!(died.is_err());
+
+		assert_eq!(
+			DeviceKey::open(&path).unwrap().public(),
+			first.public(),
+			"the key on disk is still the key; a torn one would have been re-minted"
+		);
+		assert_eq!(fs::read(&path).unwrap().len(), 32);
+		assert_eq!(
+			files(&dir),
+			["device.key"],
+			"nothing half-written stays beside it"
+		);
+	}
+
+	#[test]
+	fn a_leftover_from_a_killed_write_is_replaced_never_read() {
+		let dir = tmp("leftover");
+		let path = dir.join("token");
+		let store = FileToken::new(&path);
+		store.set("v4.local.first").unwrap();
+		// A killed write left its half beside the token
+		fs::write(tmp_path(&path), b"v4.local.hal").unwrap();
+		assert_eq!(store.get().as_deref(), Some("v4.local.first"));
+		// The next write replaces it rather than reading it
+		store.set("v4.local.second").unwrap();
+		assert_eq!(store.get().as_deref(), Some("v4.local.second"));
+		assert_eq!(files(&dir), ["token"]);
+	}
+
+	/// What is on disk in `dir`, by name.
+	fn files(dir: &Path) -> Vec<String> {
+		let mut names: Vec<String> = fs::read_dir(dir)
+			.unwrap()
+			.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+			.collect();
+		names.sort();
+		names
 	}
 
 	#[test]

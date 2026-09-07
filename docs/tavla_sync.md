@@ -76,7 +76,9 @@ This contract keeps one discipline. State-based, everywhere.
   gone.
 - A second send while a turn runs is `409`, nothing saved.
 - Stop is `DELETE /conversations/<id>/turn`, from any device. The
-  partial answer is saved, `seq` bumps, the ping settles everyone.
+  partial answer is saved, `seq` bumps, the ping settles everyone. A
+  turn whose loop no longer answers the signal is freed all the same
+  (a 5 s grace): Stop always leaves the conversation free.
 
 ### Device rules — all of them
 
@@ -114,10 +116,15 @@ extra, never consulted for sync.
 | a ping is dropped | next ping (≤250ms mid-turn) or the turn-end save heals it |
 | socket dies mid-turn | reconnect refetches; the pending-so-far renders |
 | upstream never streams | `pending` stays thin; the turn-end save delivers the whole answer — animation lost, message never |
+| upstream hangs — never answers, or goes quiet mid-answer | the turn ends at the idle deadline (5 min of silence, not of length) with a sentence; what was said is kept; the conversation is free |
+| the turn's loop dies — a panic, a restart, a plain client hanging up | the turn leaves the registry: its own guard on the way out, Stop, or the reaper (15 min of silence); the next send is a new turn |
 | duplicate / reordered delivery | replaced wholesale or dropped by `seq`; a no-op |
 | device slept through everything | its first refetch is the whole truth |
 
-The worst case of every row is cosmetic. That is the point.
+The worst case of every row is cosmetic. That is the point. The two
+hang rows cost the tail of one answer, never the conversation: the
+record of a running turn is the pen, only the turn holding it writes
+the file, and a turn that lost it ends without writing.
 
 ## The kill list
 

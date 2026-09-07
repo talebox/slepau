@@ -63,7 +63,16 @@ it costs animation, never the message.
   conversation: a second send while one runs is a 409. Stop is
   `DELETE /conversations/<id>/turn`, from any device; what was said so
   far is kept, and any tool still out answers with a note so the tree
-  stays well-formed.
+  stays well-formed. No turn can lock a conversation for good: the
+  record is the pen, and a loop that dies gives it back on the way out,
+  Stop takes it after a 5 s grace, and a reaper takes whatever has said
+  nothing for 15 min. A hung upstream ends the turn with a sentence at
+  a 5 min idle deadline (`TAVLA_UPSTREAM_IDLE_SECS`; connect 10 s).
+- **The door**: the `/v1/*` passthrough is members only, bodies cap at
+  2 MiB, and every address is rate-limited the way every slepau's is
+  (`common::utils::rate_limit`; charts get the relaxed tier).
+  Conversation saves are tmp-then-rename, and a file that won't parse
+  is never written over.
 - **The head** (`ClientMetrics::head`) is where the conversation currently
   ends: the leaf every device sees and the node a named conversation's next
   turn continues from. Forks (edit, retry) and dropped messages

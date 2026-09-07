@@ -360,9 +360,46 @@ ceremony stops polling in a print loop; safety amber finds an admin. Execute
    lands here; the on-device proof rides Phase 9's device pass.
 5. lanli ping scoping; promises 15/16 rows flipped; `atlas render`.
 
-**Gate:** `promises.rs` green with 16's rows covered · `test app` (lane 1) ·
-desktop + web notifications demonstrated by hand; Android demonstrated on the
-emulator at minimum.
+**Gate:** ✅ 2026-09-07 — `promises.rs` green with 16's rows covered (the
+promise had no `covers` at all before this phase; it has twenty-nine now) ·
+`cargo test --workspace` green · `app check` (19 bridge + 60 Rust) ·
+`test app` (lane 1) green · `test matrix` 12 · `atlas render` unchanged.
+
+**Two legs the gate asks for are the owner's, and neither is claimed here.**
+Desktop and web notifications demonstrated *by hand* cannot be done from a
+terminal — what stands in for it is the budget asserted in fourteen unit
+cells plus the headless lane's `notice` lines. And **Android is not
+demonstrated on an emulator**: there is no NDK and no SDK in this loop, so
+none of the Kotlin, the connector, the manifest or the JNI door has been
+compiled, let alone run. The timeline already said the on-device proof rides
+Phase 9's device pass; the checklist for it is on `app/TO_FIX.md`, and
+promise 16's pending says the same in the ledger rather than only in a
+report.
+
+Landed: the pusher `9fec7411` (the privacy claim structural — no function in
+the module has a parameter that could carry a body, pinned by a recording
+endpoint that fails rather than passing vacuously), the desktop's stay-up and
+attention budget `e3c63a13`, auth's enrollment field, `keys/push.json` and
+the join wake `94986ca6`, vreji's watcher on a movable clock `2be0f9c6`, the
+doorbell and the autostart entry `bab2c844`, and lanli's ping scoping pinned
+`a69b1de9`.
+
+Three corrections made on the way, each recorded where it belongs: a boot
+verdict now earns *patience, not silence*, because treating it as pure
+baseline swallowed the box that powers on already red — the one red nobody
+would otherwise ever hear about; the notice path for a note is
+`/app/chunk/edit/<id>`, since chunk's island router has no route for a bare
+id and the bubble would have opened on a blank page; and off the desktop a
+ping walks the mirror and says nothing, because the share that rings the
+doorbell pings the socket in the same breath and would otherwise mark the
+told-set, leaving the wake silent about exactly what it was woken for.
+
+Found and left for the owner: the restore-drill row waits on a *record*, not
+a clock — `pool::exit::drill` writes nothing to the log, so there is no last
+drill to be a year old; a federated household can wake one endpoint twice
+after both boxes reboot (two empty POSTs, each box's own window); and
+endpoints ride the spine and sealed heads the way the password hash already
+does, which is consistent but worth deciding deliberately.
 
 ---
 
@@ -373,18 +410,45 @@ fact, not a sentence. This is dacru's finish line plus the flagship importer.
 
 | Item | What | Refs |
 |---|---|---|
-| dacru M3 — the media room | blob cache, placeholders, fault-in, `dacru pin`, upload births | `docs/dacru.md` §Milestones |
-| dacru M4 — daemon polish | systemd user unit, status feeding the app's honesty widget (the gear, not a new surface), packaging | `docs/dacru.md` |
-| **Google Takeout importer** | Promise 9's named migration: albums + JSON-sidecar fixture, `by_hash` dedup means the re-run case is asserted too. Flips P9's pending | `promises.toml` P9 |
-| Bulk-ingest hardening | The end-to-end drill: a real multi-GB library through `ingest`/`watch` + media's pipeline on one box — paced against the rate limiter (or the lane sets `RATE_LIMIT_FACTOR` honestly), scrub green after, safety screen green after | AGENTS gotchas; `docs/media_planner.md` |
-| Verb self-awareness | The house rule (`docs/dacru.md` §Shape, decided 2026-09-07): `ingest`/`rehearse`/`watch` skip the live mount and the data dir — a token must never ride a manifest (today it would); `adopt` refuses a root containing mount/data/trash and shouts when receipted skips (git working trees) sit under a `hosts/`-pointed target. Red-first, per verb | `docs/dacru.md` §Shape |
+| ✅ dacru M3 — the media room `4bf367b5` | `media/` at the mount root, the counter's curated wing as files: placeholders with real sizes and dates, `open()` faulting in through the shared blob cache, `EBADF` for a read nobody opened (the crawler rule, made strict), `dacru pin`/`--off`, and births that spool and journal before the syscall answers. `client::counter` is the wire — media serves no HTTP listing, so the ask had to be a socket ask | `docs/dacru.md` §Milestones |
+| ✅ dacru M4 — daemon polish `acb3a446` `5caf22d5` | The systemd user unit (`Type=notify`, so a mount is only started once the kernel has it; a flap that gives up rather than restart-loops; a lazy unmount at stop), `dacru daemon [dir]`/`--off` to install and enable it, and `dacru status` grown a mount line plus `--json` for the gear. The mount question goes to the kernel, not to a marker — which fixed `adopt` pointing a window at a dead path after a crash. **Left:** the app's gear actually reading it (three files, named in the report) | `docs/dacru.md` |
+| ✅ **Google Takeout importer** `becc1069` | `dacru takeout <dir>` — a folder drop, not an ingest, so photos land in the gallery rather than the attic: albums ride `X-Path`, the sidecar's `photoTakenTime` rides the told rung, `Photos from <year>` buckets are not albums, `-edited` inherits. Both re-run cases asserted (same data dir → one have-check; forgotten data dir → no second record). Facts with nowhere to land are receipted, not invented | `promises.toml` P9 |
+| ✅ Bulk-ingest hardening `2edd06c4` | Landed as `test drill` (`scripts/drill.nu`): a generated library (`--gb`, default ~300 MB / 2,100 files; 2.0 GB / 13,849 files verified) or a real one (`--from`) through `ingest`/`watch`/`takeout` on one box, then judged in eleven checks. Unpaced by construction, and it says so: media carries no per-IP limiter at all (`common::utils::rate_limit` is chunk's and auth's only), so the timeline's pacing clause only ever applied to the one login — the lane prints that, and asserts zero 429s | AGENTS gotchas; `docs/media_planner.md` |
+| ✅ Verb self-awareness `f767706c` | The house rule (`docs/dacru.md` §Shape, decided 2026-09-07): `ingest`/`rehearse`/`watch` skip the live mount and the data dir — a token must never ride a manifest (today it would); `adopt` refuses a root containing mount/data/trash and shouts when receipted skips (git working trees) sit under a `hosts/`-pointed target. Red-first, per verb. **Done** — a wall is matched by device and inode, never by name, and the live mount comes from `/proc/self/mountinfo`, which forgets an unmount by itself. The shout ended up ungated: a `tree/`-pointed window loses the same bytes, so the doc followed the code | `docs/dacru.md` §Shape |
 | Parked dacru calls | `mkdir` friendliness and the vreji room only if the drill makes them beg; macOS/Windows doors stay post-1.0 | `docs/dacru.md` §Open questions |
 | media decode-source selection | Named optional refinement — take it only if the drill shows conversion waste | `docs/media_planner.md` §Status |
 | pool re-seal CPU (#2) | The nonce→address index so an unchanged corpus skips sealing — zero protocol cost, *not* format-bound; take it when the drill shows the cadence re-sealing a multi-GB library that didn't change | `pool/TO_FIX.md` #2 |
 
-**Gate:** the drill itself — one command stream ingests the library, nothing
-babysat, `pool scrub` and the safety screen green at the end · P9 flipped ·
-dacru suite + `test matrix`.
+**Gate:** ✅ 2026-09-07 — the drill itself (`test drill`, `scripts/drill.nu`):
+one command stream ingests the library through every door dacru has, nothing
+babysat, every file either carried or written down, a re-run moving no bytes
+(zero calls to the blob door, measured at nginx's log), a `kill -9` mid-send
+converging with nothing lost and nothing extra, the node's scrub clean and
+the safety screen showing nothing but the one-household amber · P9 flipped ·
+dacru suite (114 + 62) + `test matrix` 12.
+
+Two of the gate's own words were wrong and are corrected above rather than
+worked around. There is **no `pool scrub` subcommand** — the scrub is the
+node's own scheduled pass (`common::init::backup::scrub`, knob
+`POOL_SCRUB_EVERY_SECS`, recorded as `pool_scrub`). And **a one-box family
+can never have a green safety screen**: the default policy wants `copies: 2`
+across households, a solo box has one, so every seal writes a shortfall —
+which `backup.rs` and `safety.rs` both call a *state, not an error*, in as
+many words. The gate asked for a green that cannot exist, so the drill
+asserts the strongest thing a pool of one can be: nothing red, and no amber
+but that one. Any other row lit is a failure.
+
+Left standing, all named rather than silently dropped: the app's gear
+reading `dacru status --json` (three files, across the bridge and
+`honesty.ts`); a `talebox` `it` cell driving `takeout::run` against a real
+node, so `arrival.path` and the told rung stop being the scripted fake's
+promises; and the multi-GB run against a genuine family library, which is
+the owner's — the lane prints "generated" in its own output so a passing run
+is never mistaken for one. The three optional riders (parked dacru calls,
+media decode-source selection, pool re-seal CPU #2) were all conditional on
+"if the drill shows it", and it did not: the drill never begged for `mkdir`,
+conversion waste never surfaced, and a re-seal of an unchanged corpus was
+not the cadence's cost at this scale.
 
 ---
 

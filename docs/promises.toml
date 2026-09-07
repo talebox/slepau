@@ -167,9 +167,11 @@ covers = [
 	"dacru/src/takeout.rs:a_takeout_lands_every_photo_with_its_album_and_its_date",
 	"dacru/src/takeout.rs:a_second_run_over_the_same_tree_is_one_have_and_nothing_more",
 	"dacru/src/takeout.rs:a_re_run_that_forgot_everything_makes_no_second_record",
+	"scripts/drill.nu",
+	"scripts/test.nu",
 ]
 pending = [
-	"the Takeout importer landed (`dacru takeout`, `dacru/src/takeout.rs`) and its gate drives the real run over a real socket \u2014 but against a scripted media door, so the `by_hash` join, the told rung and `arrival.path` are the fake's promises rather than media's — nothing yet proves the real door answers that way. A `talebox` `it` cell running `takeout::run` against a real node would close it, and the module is already shaped as a library for exactly that.",
+	"the Takeout importer's *carry* now runs against a real node (`test drill`'s takeout leg: real media, real have/blobs/tree, and the node asked afterwards whether it holds every photo). What no lane asserts against the real door is the *shape* it files \u2014 `arrival.path`, the told rung and the `by_hash` join are still the scripted fake's promises, because nothing reads a landed record's fields back over HTTP. A `talebox` `it` cell calling `takeout::run` against a real node and then reading the record would close it; the module is already shaped as a library for exactly that.",
 ]
 
 [[promise]]

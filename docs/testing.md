@@ -45,6 +45,16 @@ nu -c 'source scripts/source.nu; test matrix'
 # weather shim (docs/app_testing.md, docs/net_testing.md).
 nu -c 'source scripts/source.nu; test app'
 
+# The drill (docs/timeline.md, Phase 6): a library moves in and nothing is
+# babysat — a generated corpus (or --from <dir>) through dacru's
+# ingest/watch/takeout against one talebox box, then judged: every file
+# either carried or written down, the node asked whether it holds them, a
+# re-run moving no bytes, kill -9 mid-send converging, the scrub clean and
+# the screen as green as a pool of one can be. ~90 s at the default corpus.
+nu -c 'source scripts/source.nu; test drill'
+nu -c 'source scripts/source.nu; test drill --gb 2'          # 13,849 files, 2.0GB, ~3 min
+nu -c 'source scripts/source.nu; test drill --from ~/Pictures'
+
 # Two nodes: two talebox boxes in two households on one placement doc,
 # each behind its own nginx (all state under .tmp/fed). ~70s, no TTY.
 nu -c 'source scripts/source.nu; test fed'            # --release works here too
@@ -86,6 +96,7 @@ nu -c 'source scripts/source.nu; fed down'
 | The box, end to end (`tests/it`) | Every `talebox` integration suite in **one** binary (`tests/it/main.rs`, one module per subject): first boot, the join ceremony over a pty, revocation reaching live sockets, recovery from a kit, the exit hatch, the release lane, the config and route audits. Real processes, real ports, no mocks | `slepau/talebox/tests/it/` | ✅ 73 tests in ~22 s |
 | Two nodes (`test fed`) | The federation as two processes: the join ceremony driven through the real CLI, one connection per pair, a doc signed at north fencing south, heads propagating and a wound-back node carried forward again, and `/x/{id}` resolving at both rendered nginx doors | `scripts/fed.nu` + `test fed` in `scripts/test.nu` | ✅ 10 checks — and two named gaps, below |
 | The matrix (floor A) | Synthetic scenarios over topology × membership × weather × ops, in-process under paused time with invariants at quiescence: the two-root fork, the poison pill, the epoch chasm, the firehose, the roaming journal, the lagging watcher — catalog, floors and findings in `docs/matrix.md` | `slepau/talebox/src/fed/tests/{matrix,conn_driver}.rs`; the blind hunts in `fed/tests/{blind,conn_blind}.rs`, `blob/tests/blind.rs`, `tests/it/anchor_blind_*.rs` | ✅ `test matrix`; every finding so far fixed red-first |
+| The drill (`test drill`) | A library moving in, unattended: a generated corpus (nested folders by year, a size ladder from a note to a 24 MB video, byte-identical duplicates, a `node_modules` for the skip ladder, two symlinks, one unreadable) or a real one via `--from`, through `dacru ingest`/`watch --once`/`takeout` against one `talebox` box. Judged, not narrated — the manifest, the receipt and the node's own have-protocol have to agree, and an empty walk is a failure rather than a pass; a re-run makes zero calls to the blob door, measured at nginx's log; a `kill -9` mid-send converges with nothing lost and nothing extra; the scrub is clean and the screen shows only the one-household amber, which is the strongest thing a pool of one can be | `scripts/drill.nu` + `test drill` in `scripts/test.nu` | ✅ 11 checks — 2,112 files / 301.7MB in ~58 s, verified to 13,849 files / 2.0GB |
 | The shell (`test app`) | `app_headless` — the real `core.rs`/`commands.rs`/`http.rs` with no webview — over the real stack: offline creates and deletes, cached views and bytes, the drain order on reunion, with the door stopped and restarted mid-scenario; then the same shell behind the `tcima` shim (slow / silent / flapping) | `web/e2e/shell.test.js`, `web/e2e/shell_weather.test.js`, `app/src-tauri/src/bin/headless.rs` | ✅ lane 1 of `docs/app_testing.md`; lanes 2–3 (webview seam, pixels) not built |
 
 ## Conventions

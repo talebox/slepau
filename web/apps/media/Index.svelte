@@ -42,22 +42,38 @@
 	$: tasks = $tasks$;
 	let not_id;
 	let had_tasks = false;
+	/**
+	 * How long the queue has to stay empty before the work is *done*.
+	 *
+	 * `tasks` is the live queue length, not a batch: a long ingest hands
+	 * media one photo at a time, so between two arrivals the queue is
+	 * genuinely 0 for a moment. Announcing on that edge turned a thousand
+	 * photos into "Tasks done!"/"Tasks queued 1." alternating for eight
+	 * minutes. A dip is not an ending; an empty queue that stays empty is.
+	 */
+	const SETTLED_MS = 4000;
+	let done_timer;
 	$: {
 		// Only notify on transitions; the initial 0 isn't a "done" event
 		if (tasks) {
+			clearTimeout(done_timer);
+			done_timer = undefined;
 			had_tasks = true;
 			not_id = notifications.add({
 				value: `Tasks queued ${tasks}.`,
 				id: not_id,
 				timeout: 0,
 			});
-		} else if (had_tasks) {
-			had_tasks = false;
-			not_id = notifications.add({
-				value: "Tasks done!",
-				id: not_id,
-				timeout: 3000,
-			});
+		} else if (had_tasks && !done_timer) {
+			done_timer = setTimeout(() => {
+				done_timer = undefined;
+				had_tasks = false;
+				not_id = notifications.add({
+					value: "Tasks done!",
+					id: not_id,
+					timeout: 3000,
+				});
+			}, SETTLED_MS);
 		}
 	}
 
@@ -91,6 +107,7 @@
 		kind$.set("");
 		sort$.set("created");
 		view_list$.set([]);
+		clearTimeout(done_timer);
 		if (not_id) notifications.remove(not_id);
 	});
 

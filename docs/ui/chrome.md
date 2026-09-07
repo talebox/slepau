@@ -322,6 +322,17 @@ or tints the machine; if it needs *reading*, it arrives as a card.
   site. `remote()` is the socket's own: a bare `{resource}` ping, which
   the server already declines to echo to the connection that caused it
   (`SocketCtx::own_ids`), so your own save can never tick twice.
+- **Homework doesn't tick — built.** A remote tick is *someone editing
+  in another room*, and the box working on its own is nobody. media
+  pings `media/<id>` when a derive task finishes a webp and when a
+  probe reads a file's metadata: ingest a thousand photos and that is a
+  thousand pitches about work no person did — the gear turning for
+  eight minutes, which reads as stuck rather than ambient. So a socket
+  carries `quiet_resources`, prefixes whose pings refresh the views
+  that asked for them and tick nothing (media declares `media/`). Same
+  idea as `quiet: true` on a read that must be a POST, and the same
+  rule: the app declares its own noise, the chrome learns no app's
+  vocabulary.
 - **Direction.** Meshed neighbours alternate, so each gear has a
   canonical spin; the chrome tick matches it for phase continuity
   through the dive. Some apps tick left, some right — charm, not bug,

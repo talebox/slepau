@@ -26,6 +26,8 @@ const {
 	resolvable,
 	resolve_links,
 	RESOLVE_MS,
+	INLINE,
+	provide_inline,
 } = await import("./resolve.js")
 
 /** The shape of `@stores/registry`'s entries, as far as this cares. */
@@ -243,4 +245,27 @@ test("the sweep dresses each universal link once, keeps its words, and lets it g
 	action.destroy()
 	assert.equal(observers[0].watching, undefined)
 	assert.deepEqual(FakeView.destroyed, [a, d])
+})
+
+test("the inline loaders are the door's: provided once, read by name, nobody's is a link", () => {
+	assert.equal(INLINE.chunk, undefined, "nothing until a door provides")
+	const chunk = () => Promise.resolve({ Inline: () => {} })
+	provide_inline({ chunk })
+	assert.equal(INLINE.chunk, chunk)
+	assert.equal(INLINE.media, undefined, "an island nobody provided stays a plain link")
+})
+
+/**
+ * The bundler reason `INLINE` exists: `Resolve.svelte` is in the shell's
+ * bundle and the guest doors' both, and one `import()` of an island's seam
+ * in it makes that seam one bundle for two targets — in the dev build its
+ * stylesheet is then written under one target's folder and asked for beside
+ * the other's bundle (a 404; the shell strands the island). The loaders
+ * live where one door imports them: `@stores/islands` for the shell,
+ * chunk's `door.js` for the guest door.
+ */
+test("the shared component dials no seam of its own", () => {
+	const src = readFileSync(new URL("../comps/Resolve.svelte", import.meta.url), "utf8")
+	assert.ok(!/\bimport\s*\(/.test(src), "Resolve.svelte has an import() — move it to the door")
+	assert.match(src, /INLINE/, "…and reads the door's loaders instead")
 })

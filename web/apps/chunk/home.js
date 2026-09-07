@@ -2,6 +2,7 @@
  * Mounts the svelte app
  */
 import Home from "./Home.svelte"
+import "./door"
 
 
 

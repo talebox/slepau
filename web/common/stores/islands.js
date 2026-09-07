@@ -14,6 +14,7 @@
 import { writable } from "svelte/store";
 import { REGISTRY, match_route } from "./registry";
 import { mount_with } from "./stranded";
+import { provide_inline } from "@utils/resolve";
 import Home from "../../apps/talebox/Home.svelte";
 
 /**
@@ -71,6 +72,13 @@ const ISLANDS = {
 	tavla: () => import("../../apps/tavla/island.js"),
 	vreji: () => import("../../apps/vreji/island.js"),
 };
+
+// The same seams answer a `/x/{id}` inside a note (`@comps/Resolve.svelte`):
+// an island's `island.js` exports its inline view as `Inline` beside the
+// root, so resolving a link costs the island's bundle once and nothing more.
+// Provided from here — the shell's file — and not imported by Resolve
+// itself, which the guest doors bundle too (`@utils/resolve`, `INLINE`).
+provide_inline(ISLANDS);
 
 /**
  * The chrome's search sources (`@utils/search`): one per island that

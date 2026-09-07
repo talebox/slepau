@@ -90,6 +90,24 @@ export const island_of = (kind, registry) =>
 	kind ? registry.find((e) => e.inline?.includes(kind)) : undefined
 
 /**
+ * How an island's inline view is reached, by island name — `{name: () =>
+ * import(seam)}`, the seam exporting the view as `Inline`. **Filled in by
+ * the door, never here**, and never in `Resolve.svelte`: that component is
+ * shared by the shell and the guest doors, and an `import()` of an island's
+ * seam from a module two Parcel targets share makes one bundle of the seam
+ * for both — the dev build then writes its stylesheet under one target's
+ * folder while the other asks for it beside its own bundle, a 404 the shell
+ * strands as "New version — reload to continue". The shell provides every
+ * island it mounts (`@stores/islands`); a standalone door provides the
+ * views it carries itself (chunk's `door.js`). An island nobody provided
+ * is a plain link, like one without an `Inline`.
+ */
+export const INLINE = {}
+
+/** A door's loaders, merged in — called once, at the door's entry. */
+export const provide_inline = (loaders) => Object.assign(INLINE, loaders)
+
+/**
  * The words a link had, as a caption — unless they are just the id (or the
  * link itself) said again, which a tile already stands for.
  */

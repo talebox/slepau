@@ -21,22 +21,21 @@
 	 */
 
 	/**
-	 * How an island's inline view is reached, by island name: the same seam
-	 * `@stores/islands` dials for the root, so Parcel makes one bundle of
-	 * each and a member who has opened the island pays nothing more. Here
-	 * and not in the registry — an `import()` in that shared manifest is what
-	 * lands in the guest door's bundle (the note at the top of it). The seam
-	 * exports the view as `Inline`; an island without one is a plain link.
+	 * How an island's inline view is reached is the door's to say
+	 * (`@utils/resolve`, `INLINE`): the shell hands over the same seams
+	 * `@stores/islands` dials for the roots, so a member who has opened the
+	 * island pays nothing more; chunk's guest door hands over the views it
+	 * carries. None dialed from here — this file is in every door's bundle,
+	 * and a seam two targets dial is one bundle with its stylesheet in one
+	 * of their folders (the note on `INLINE`). The seam exports the view as
+	 * `Inline`; an island without one is a plain link.
 	 */
-	const INLINE = {
-		chunk: () => import("../../apps/chunk/island.js"),
-		media: () => import("../../apps/media/island.js"),
-	};
 </script>
 
 <script>
 	import { REGISTRY } from "@stores/registry";
 	import {
+		INLINE,
 		parse_x,
 		x_href,
 		kind_of,

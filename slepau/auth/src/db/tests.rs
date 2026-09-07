@@ -602,6 +602,75 @@ fn a_home_that_isnt_a_node_name_is_refused_at_the_write() {
 	);
 }
 
+/// **A claim that wouldn't read back is refused where it is written.**
+///
+/// `UserClaims` is what every slepau's middleware reads a verified token
+/// into; a value of the wrong shape in it — `media_limit: "10gb"` typed
+/// into the box settings — is a login every service dies on, for every
+/// member, for up to the whole TTL (AUTH-1). The three doors an admin
+/// writes claims through all say no, with the claim's name in the sentence.
+#[test]
+fn a_claim_that_wouldnt_read_back_is_refused_at_the_write() {
+	let mut db = household();
+	for (name, bad) in [
+		("media_limit", json!("10gb")),
+		("photo", json!(5)),
+		("birthday", json!(true)),
+	] {
+		assert!(
+			db.mod_user("john12", "grandma", UserSet {
+				claims: Some([(name.into(), bad.clone())].into()),
+				..Default::default()
+			})
+			.is_err(),
+			"'{name}: {bad}' on a member"
+		);
+		assert!(
+			db.mod_settings("john12", Settings {
+				max_age: 60,
+				claims: [(name.into(), bad.clone())].into(),
+			})
+			.is_err(),
+			"'{name}: {bad}' on the box"
+		);
+		assert!(
+			db.new_invite("john12", InviteSet {
+				user: "nina".into(),
+				claims: [(name.into(), bad)].into(),
+				..Default::default()
+			})
+			.is_err(),
+			"'{name}' on an invite"
+		);
+	}
+	assert!(db.settings().claims.is_empty(), "and none of them stuck");
+
+	// The refusal is a sentence naming the claim, not a code.
+	let Err(DbError::Custom(why)) = db.mod_settings("john12", Settings {
+		max_age: 60,
+		claims: [("media_limit".into(), json!("10gb"))].into(),
+	}) else {
+		panic!("a refusal the admin can read")
+	};
+	assert!(why.contains("media_limit"), "{why}");
+
+	// The same names in the right shape land — and a claim auth has never
+	// heard of is the services' business, exactly as before.
+	db.mod_settings("john12", Settings {
+		max_age: 60,
+		claims: [
+			("media_limit".into(), json!(10_000_000_000u64)),
+			("tavla_voice".into(), json!({ "pitch": "low" })),
+		]
+		.into(),
+	})
+	.unwrap();
+	assert_eq!(
+		db.settings().claims.get("media_limit"),
+		Some(&json!(10_000_000_000u64))
+	);
+}
+
 // ── node invites: the same plumbing, enrolling a box ─────────────────
 
 fn node_key(n: u8) -> [u8; 32] {

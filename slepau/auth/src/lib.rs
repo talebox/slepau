@@ -97,6 +97,55 @@ pub fn caps_parse(v: &Value) -> BTreeSet<String> {
 	}
 }
 
+/// **Would this claim read back into [`UserClaims`]?** `Ok`, or the
+/// sentence that says why not, with the claim's name in it.
+///
+/// One table for the whole life of a token, because a claim is written
+/// once and read at every door of every slepau. The edit doors
+/// (`db::modify::check_claims`) refuse a value here so an admin sees the
+/// refusal at the keyboard; mint keeps one that got past them — a row
+/// older than the door, a peer's — out of the token; and the verify door
+/// ([`UserClaims::try_from`]) answers a token that carries one anyway with
+/// this sentence, never a panic. Claims the table doesn't name are the
+/// services' business: `claims` is an open map, and the point of an open
+/// map is that a service adds a meaning without auth learning it.
+///
+/// The shapes are described the way the admin screen shows them — JSON,
+/// one value per claim — since that is where the refusal lands.
+pub fn claim_shape(name: &str, v: &Value) -> Result<(), String> {
+	let (want, ok) = match name {
+		"user" | "photo" | "birthday" | "iat" | "exp" => ("text in quotes", v.is_string()),
+		"admin" | "super" => ("true or false", v.is_boolean()),
+		"media_limit" => ("a number of bytes, like 5000000000", v.is_u64()),
+		"caps" => (
+			"a list of grants, like [\"status:read\"]",
+			v.is_string() || v.as_array().is_some_and(|a| a.iter().all(Value::is_string)),
+		),
+		CLAIM_HOME => {
+			// Checked at the write and not at login: a value that isn't a node
+			// name is silently dropped on the way into a token ([`home_parse`]),
+			// so an admin who fat-fingers it would otherwise see a saved claim, a
+			// green tick, and a member who mints nothing routable — with the
+			// refusal arriving days later at somebody else's front door.
+			let name = v.as_str().unwrap_or_default();
+			return if is_node_name(name) {
+				Ok(())
+			} else {
+				Err(format!(
+					"'home' is a node name \u{2014} one proquint like 'lusab', which becomes \
+					 the first quint of every id this member mints. '{name}' isn't one."
+				))
+			};
+		},
+		_ => return Ok(()),
+	};
+	if ok {
+		Ok(())
+	} else {
+		Err(format!("'{name}' is {want}. {v} isn't."))
+	}
+}
+
 #[derive(Clone, Deserialize, Serialize, Default)]
 #[serde(default)]
 pub struct UserClaims {
@@ -165,9 +214,29 @@ pub struct UserClaims {
 
 	pub exp: String,
 }
-impl From<&Claims> for UserClaims {
-	fn from(claims: &Claims) -> Self {
-		serde_json::from_str(claims.to_string().unwrap().as_str()).unwrap()
+/// A verified token's claims, read into the shape every slepau acts on —
+/// or the sentence saying which claim can't be.
+///
+/// `TryFrom` and not `From`, on purpose: this runs inside every service's
+/// middleware, on every request, and the one thing it must never do is
+/// panic there. A token that verifies but doesn't fit is a box whose admin
+/// typed `media_limit: "10gb"` into the settings — and used to be a box
+/// nobody could log in to, revocation included, until the token aged out.
+impl TryFrom<&Claims> for UserClaims {
+	type Error = String;
+
+	fn try_from(claims: &Claims) -> Result<Self, String> {
+		let map: serde_json::Map<String, Value> = claims
+			.to_string()
+			.ok()
+			.and_then(|text| serde_json::from_str(&text).ok())
+			.ok_or_else(|| "the claims aren't JSON".to_owned())?;
+		for (name, v) in &map {
+			claim_shape(name, v)?;
+		}
+		// The table above is the sentence; this is the guarantee. A field
+		// added to the struct and not to the table still can't panic a door.
+		serde_json::from_value(Value::Object(map)).map_err(|err| err.to_string())
 	}
 }
 impl UserClaims {

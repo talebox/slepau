@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use auth::{
-	CLAIM_HOME, UserClaims, caps_parse,
+	CLAIM_HOME, UserClaims, caps_parse, claim_shape,
 	db::{
 		DBAuth,
 		invite::{InviteId, InvitePeek, InviteRedeem},
@@ -119,6 +119,15 @@ pub(crate) fn mint(
 			home = Some(v);
 		}
 		source.iter().filter(|(k, _)| copied(k)).for_each(|(k, v)| {
+			// The edit doors refuse a value that wouldn't read back; a row older
+			// than those doors, or a peer's, can still hold one. It stays out of
+			// the token: carried, it is every door of every slepau refusing this
+			// member — the admin included, who then can't reach the settings to
+			// fix it. Logged, because somebody has to.
+			if let Err(why) = claim_shape(k, v) {
+				error!("{}'s '{k}' claim left out of the token: {why}", user.user);
+				return;
+			}
 			claims.add_additional(k, v.to_owned()).ok();
 		});
 	};
@@ -965,6 +974,44 @@ mod tests {
 		let claims: UserClaims = serde_json::from_value(who).unwrap();
 		assert_eq!(claims.home_node(), Some("lusab"));
 		assert_eq!(UserClaims::default().home_node(), None);
+	}
+
+	/// **A row written before the door existed can't brick the box.**
+	///
+	/// `DBAuth::mod_settings` now refuses a claim that wouldn't read back,
+	/// but a DB written before it did — or a peer's — can still hold one,
+	/// and the token is the wrong place to carry it: every member's next
+	/// login would die in every slepau's middleware, the admin's included,
+	/// and nobody could reach the settings to fix it. So mint keeps it out
+	/// of the token, loudly, and the login goes through.
+	#[tokio::test]
+	async fn a_legacy_claim_that_wouldnt_read_back_stays_out_of_the_token() {
+		let _unrevoked = crate::test_env::unrevoked_guard();
+		let db = household();
+		// Straight into the record, past the door — what an older box wrote.
+		db.write()
+			.unwrap()
+			.claims
+			.insert("media_limit".into(), json!("10gb"));
+
+		let cookie = login_as(&db, "grandma", "grandma's pass").await;
+		let who = body_json(
+			call(
+				&db,
+				build("GET", "/user")
+					.header("Cookie", &cookie)
+					.body(Body::empty())
+					.unwrap(),
+			)
+			.await,
+		)
+		.await;
+		assert_eq!(who["user"], json!("grandma"), "the login goes through");
+		assert_eq!(
+			who["media_limit"],
+			Value::Null,
+			"and the limit nobody could read is not in the token"
+		);
 	}
 
 	#[test]

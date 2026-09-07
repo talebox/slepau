@@ -96,23 +96,41 @@ fn mint_local(user: &str, audience: &str, max_age: usize) -> String {
 	local::encrypt(&kpr, &claims(user, audience, max_age), None, None).unwrap()
 }
 
-/// Runs a request through `authenticate` and returns the claims it resolved.
-async fn resolve(cookie: Option<&str>) -> UserClaims {
+/// A token carrying `extra` on top of a plain member's claims — the shape
+/// an admin's box settings put there, signed the way we sign. Good for a
+/// day, so one issued an hour ago is a revocation question, not an expiry.
+fn mint_shaped(user: &str, at: u64, extra: &[(&str, serde_json::Value)]) -> String {
+	let mut claims = claims_full(user, "talebox", 60 * 60 * 24, false, &[], at);
+	for (k, v) in extra {
+		claims.add_additional(k, v.clone()).unwrap();
+	}
+	public::sign(&keys().secret, &claims, None, None).unwrap()
+}
+
+/// Runs a request through `authenticate` and returns the raw answer.
+async fn call(cookie: Option<&str>) -> axum::response::Response {
 	let mut req = Request::builder().uri("/").header("Host", "chunk.local");
 	if let Some(cookie) = cookie {
 		req = req.header("Cookie", format!("auth={cookie}"));
 	}
-
-	let res = app()
+	app()
 		.oneshot(req.body(Body::empty()).unwrap())
 		.await
-		.unwrap();
-	assert_eq!(res.status(), StatusCode::OK);
+		.unwrap()
+}
 
+async fn body_text(res: axum::response::Response) -> String {
 	let body = axum::body::to_bytes(res.into_body(), usize::MAX)
 		.await
 		.unwrap();
-	serde_json::from_slice(&body).unwrap()
+	String::from_utf8(body.to_vec()).unwrap()
+}
+
+/// Runs a request through `authenticate` and returns the claims it resolved.
+async fn resolve(cookie: Option<&str>) -> UserClaims {
+	let res = call(cookie).await;
+	assert_eq!(res.status(), StatusCode::OK);
+	serde_json::from_str(&body_text(res).await).unwrap()
 }
 
 #[tokio::test]
@@ -336,5 +354,57 @@ async fn ttl_is_capped() {
 	assert!(
 		exp as u64 <= get_secs() + TOKEN_MAX_AGE_CAP as u64,
 		"exp never lands past the cap"
+	);
+}
+
+/// **A token this box can't read is a 401 with a sentence, not a dead door.**
+///
+/// `UserClaims` is what every slepau's middleware reads a verified token
+/// into. A claim of the wrong shape in it — `photo: 5`, from an admin's
+/// hand-edited box settings — used to die inside that read: in every
+/// service, on every request, for up to the whole TTL, and no revocation
+/// could reach it (AUTH-1). Now it is answered, the claim is named, and
+/// the next request finds the door standing.
+#[tokio::test]
+async fn a_token_the_box_cant_read_is_a_401_not_a_panic() {
+	let _unrevoked = test_env::unrevoked_guard();
+	let bad = mint_shaped("grandma", get_secs(), &[("photo", json!(5))]);
+
+	let res = call(Some(&bad)).await;
+	assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+	let why = body_text(res).await;
+	assert!(why.contains("photo"), "the sentence names the claim: {why}");
+
+	assert_eq!(
+		resolve(Some(&mint("grandma", "talebox", 60 * 60)))
+			.await
+			.user,
+		"grandma",
+		"and the door is still standing"
+	);
+}
+
+/// **The watermark is asked before the shape.** A revoked member holding a
+/// token this box can't read gets `public`, exactly as any revoked token
+/// does — never a diagnosis of a login they no longer have.
+#[tokio::test]
+async fn a_revoked_token_is_public_before_its_shape_is_read() {
+	let _guard = test_env::revoked_guard();
+	let path = revoke::REVOKED_PATH.as_str();
+	let bad = mint_shaped("grandma", get_secs() - 60 * 60, &[("photo", json!(5))]);
+
+	std::fs::write(path, json!({ "grandma": get_secs() - 60 }).to_string()).unwrap();
+	revoke::refresh();
+	assert_eq!(
+		resolve(Some(&bad)).await.user,
+		"public",
+		"revoked first: the shape of what they held is nobody's business now"
+	);
+
+	revoke::publish(Default::default());
+	assert_eq!(
+		call(Some(&bad)).await.status(),
+		StatusCode::UNAUTHORIZED,
+		"and with the watermark lifted, the shape is what refuses it"
 	);
 }

@@ -1,4 +1,9 @@
-use axum::{RequestPartsExt, extract::Request, middleware::Next, response::Response};
+use axum::{
+	RequestPartsExt,
+	extract::Request,
+	middleware::Next,
+	response::{IntoResponse, Response},
+};
 use axum_extra::{TypedHeader, headers::Cookie};
 use common::utils::{K_PUBLIC, K_SECRET};
 use hyper::StatusCode;
@@ -8,9 +13,10 @@ use pasetors::{
 	claims::ClaimsValidationRules,
 	keys::{AsymmetricKeyPair, AsymmetricPublicKey, AsymmetricSecretKey},
 	public,
-	token::UntrustedToken,
+	token::{TrustedToken, UntrustedToken},
 	version4::V4,
 };
+use serde_json::Value;
 
 lazy_static! {
 	/// Tokens are signed with `KP.secret` and verified with `KP.public`, so a
@@ -73,29 +79,69 @@ pub async fn authenticate(req: Request, next: Next) -> Result<Response, StatusCo
 		.ok()
 		.and_then(|cookies| cookies.get("auth").map(|v| v.to_owned()))
 	{
-		let mut validation_rules = ClaimsValidationRules::new();
-		validation_rules.validate_issuer_with("talebox");
-		// Pinned to the literal, never the host: tokens verify by key, and a
-		// host-bound audience would break the first cross-node redirect.
-		validation_rules.validate_audience_with("talebox");
-
-		if let Ok(token) = UntrustedToken::<Public, V4>::try_from(&auth_cookie) {
-			if let Ok(token) = public::verify(&KP.public, &token, &validation_rules, None, None)
-			{
-				let claims = UserClaims::from(&token.payload_claims().unwrap().clone());
-				// A token issued at or before the holder's revocation watermark
-				// is refused, and the holder falls back to `public` exactly as an
-				// expired one does. Every slepau links this middleware, so the
-				// revocation is honoured at every door, not just auth's.
-				if revoke::accepts(&claims.user, &claims.iat) {
-					user_claims = claims;
-					req.extensions_mut().insert(token);
-				}
-			}
+		match resolve(&auth_cookie) {
+			Ok(Some((claims, token))) => {
+				user_claims = claims;
+				req.extensions_mut().insert(token);
+			},
+			Ok(None) => {},
+			// The one answer that isn't `public`: a login this box can't read is
+			// told so, or the person sees "logged out" forever with no sentence
+			// anywhere and logs in again into the same token.
+			Err(why) => return Ok((StatusCode::UNAUTHORIZED, why).into_response()),
 		}
 	}
 
 	req.extensions_mut().insert(user_claims);
 
 	Ok(next.run(req).await)
+}
+
+/// Who a cookie says, if it says anyone.
+///
+/// `Ok(None)` is `public`: a token that doesn't verify, has expired, or is
+/// issued at or before its holder's revocation watermark — all the same
+/// fall-back, exactly as before. `Err` is a token that verifies, is not
+/// revoked, and still can't be read ([`UserClaims::try_from`]), which is a
+/// sentence for the holder rather than a silent `public`.
+///
+/// The watermark is asked *before* the shape, off the raw claims: a revoked
+/// member gets `public`, never a diagnosis of a login they no longer have.
+/// Every slepau links this middleware, so the revocation is honoured at
+/// every door, not just auth's.
+fn resolve(cookie: &str) -> Result<Option<(UserClaims, TrustedToken)>, String> {
+	let mut validation_rules = ClaimsValidationRules::new();
+	validation_rules.validate_issuer_with("talebox");
+	// Pinned to the literal, never the host: tokens verify by key, and a
+	// host-bound audience would break the first cross-node redirect.
+	validation_rules.validate_audience_with("talebox");
+
+	let Ok(token) = UntrustedToken::<Public, V4>::try_from(cookie) else {
+		return Ok(None);
+	};
+	let Ok(token) = public::verify(&KP.public, &token, &validation_rules, None, None)
+	else {
+		return Ok(None);
+	};
+	// Always present on a token verified with rules; a missing one is nobody.
+	let Some(raw) = token.payload_claims().cloned() else {
+		return Ok(None);
+	};
+
+	let text = |name: &str| {
+		raw
+			.get_claim(name)
+			.and_then(Value::as_str)
+			.unwrap_or_default()
+	};
+	if !revoke::accepts(text("user"), text("iat")) {
+		return Ok(None);
+	}
+
+	let claims = UserClaims::try_from(&raw).map_err(|why| {
+		format!(
+			"Your login carries a claim this box can't read: {why} An admin needs to fix it."
+		)
+	})?;
+	Ok(Some((claims, token)))
 }

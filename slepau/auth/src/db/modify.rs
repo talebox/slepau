@@ -144,24 +144,20 @@ pub(crate) fn parse_claims(
 	Ok(claims)
 }
 
-/// The few claims auth knows the shape of. Everything else stays opaque —
-/// `claims` is an open map and the point of an open map is that services
-/// add meanings without auth learning them.
+/// The few claims auth knows the shape of ([`crate::claim_shape`]), checked
+/// *here*, at the write, where the admin is still at the keyboard. Everything
+/// else stays opaque — `claims` is an open map and the point of an open map
+/// is that services add meanings without auth learning them.
 ///
-/// `home` is checked *here*, at the write, and not at login: a value that
-/// isn't a node name is silently dropped on the way into a token
-/// ([`crate::home_parse`]), so an admin who fat-fingers it would otherwise
-/// see a saved claim, a green tick, and a member who mints nothing routable
-/// — with the refusal arriving days later at somebody else's front door.
+/// A claim of the wrong shape isn't a cosmetic wrong: `UserClaims` is what
+/// every slepau's middleware reads a token into, so `media_limit: "10gb"`
+/// saved here is every member's next login refused at every door, for up to
+/// the whole TTL, and the refusal arriving days later on somebody else's
+/// screen. The verify door answers that with a sentence now instead of a
+/// panic; this door is where the sentence is *useful*.
 pub(crate) fn check_claims(claims: &BTreeMap<String, Value>) -> Result<(), DbError> {
-	if let Some(v) = claims.get(crate::CLAIM_HOME) {
-		let name = v.as_str().unwrap_or_default();
-		if !crate::is_node_name(name) {
-			return Err(DbError::Custom(format!(
-				"'home' is a node name \u{2014} one proquint like 'lusab', which becomes \
-				 the first quint of every id this member mints. '{name}' isn't one."
-			)));
-		}
+	for (name, v) in claims {
+		crate::claim_shape(name, v).map_err(DbError::Custom)?;
 	}
 	Ok(())
 }

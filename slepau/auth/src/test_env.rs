@@ -1,6 +1,7 @@
-//! One scratch dir per test process for the three things this crate reads
-//! off disk: the signing keypair, the revocation watermarks and the device
-//! registry.
+//! One scratch dir per test process for the things this crate reads off
+//! disk: the signing keypair, the revocation watermarks, and the two
+//! registries a device enrolment publishes — who owns which key, and which
+//! endpoint wakes whom.
 //!
 //! Tests never touch the repo's `keys/`, never need a running stack, and
 //! never revoke each other's users.
@@ -11,9 +12,9 @@ static ONCE: Once = Once::new();
 static REVOKED: RwLock<()> = RwLock::new(());
 static DEVICES: Mutex<()> = Mutex::new(());
 
-/// Points `K_PUBLIC`/`K_SECRET`/`REVOKED_PATH`/`DEVICES_PATH` at a freshly
-/// generated keypair in a temp dir, and the activity log at the
-/// workspace's one test log ([`common::test_env::log_db`]).
+/// Points `K_PUBLIC`/`K_SECRET`/`REVOKED_PATH`/`DEVICES_PATH`/`PUSH_PATH`
+/// at a freshly generated keypair in a temp dir, and the activity log at
+/// the workspace's one test log ([`common::test_env::log_db`]).
 ///
 /// The log belongs *here*, in the bootstrap every test goes through,
 /// rather than in the one test that reads records back: auth's handlers
@@ -62,6 +63,11 @@ pub fn init() {
 		unsafe { std::env::set_var("REVOKED_PATH", dir.join("revoked.json")) };
 		// FIXME: Audit that the environment access only happens in single-threaded code.
 		unsafe { std::env::set_var("DEVICES_PATH", dir.join("devices.json")) };
+		// The push registry rides with the device one — same writer, same
+		// breath — so it needs the same scratch path, or a test enrolment
+		// would publish capability URLs into the repo's real `keys/`.
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("PUSH_PATH", dir.join("push.json")) };
 
 		common::test_env::log_db();
 	});
@@ -93,9 +99,10 @@ pub fn unrevoked_guard() -> RwLockReadGuard<'static, ()> {
 	REVOKED.read().unwrap_or_else(|err| err.into_inner())
 }
 
-/// The same, for the device registry: it is one file per process too, and
-/// a test asserting who owns a key can't have another test republishing
-/// the table underneath it.
+/// The same, for the device registry — and for `push.json`, which the same
+/// call publishes in the same breath: both are one file per process, and a
+/// test asserting who owns a key (or whose phone is registered) can't have
+/// another test republishing the tables underneath it.
 pub fn devices_guard() -> MutexGuard<'static, ()> {
 	init();
 	DEVICES.lock().unwrap_or_else(|err| err.into_inner())

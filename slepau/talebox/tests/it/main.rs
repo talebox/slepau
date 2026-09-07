@@ -61,6 +61,7 @@ mod media_spine;
 mod mount_facets;
 mod mount_hosts;
 mod mount_tree;
+mod notify;
 mod one_binary;
 mod progra;
 mod promises;

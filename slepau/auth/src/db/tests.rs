@@ -10,7 +10,10 @@ use super::{
 	stats::DBAuthStats,
 	*,
 };
-use crate::{CAP_STATUS_READ, CLAIM_HOME, test_env, user::UserSet};
+use crate::{
+	CAP_STATUS_READ, CLAIM_HOME, test_env,
+	user::{Push, UserSet},
+};
 
 #[test]
 fn users() {
@@ -973,19 +976,19 @@ fn a_device_enrols_under_whoever_is_holding_the_token() {
 	let phone = client::secret::DeviceKey::mint();
 
 	assert!(
-		db.enroll_device("grandma", phone.public()).unwrap(),
+		db.enroll_device("grandma", phone.public(), None).unwrap(),
 		"a key nobody has seen is news"
 	);
 	assert!(
-		!db.enroll_device("grandma", phone.public()).unwrap(),
+		!db.enroll_device("grandma", phone.public(), None).unwrap(),
 		"and the same phone logging in again is a heartbeat, not a second device"
 	);
 	assert!(
-		db.enroll_device("grandma", "not a key").is_err(),
+		db.enroll_device("grandma", "not a key", None).is_err(),
 		"a row nothing could ever verify against only confuses the screen \
 		 showing it"
 	);
-	assert!(db.enroll_device("nobody", phone.public()).is_err());
+	assert!(db.enroll_device("nobody", phone.public(), None).is_err());
 
 	// Published for every other slepau to read: the whole point is that
 	// chunk can attribute a write without asking auth anything.
@@ -999,7 +1002,7 @@ fn a_device_enrols_under_whoever_is_holding_the_token() {
 	// fall off, and those devices enrol again next time they log in.
 	for _ in 0..40 {
 		let key = client::secret::DeviceKey::mint();
-		db.enroll_device("grandma", key.public()).unwrap();
+		db.enroll_device("grandma", key.public(), None).unwrap();
 	}
 	assert_eq!(
 		db.users
@@ -1015,6 +1018,72 @@ fn a_device_enrols_under_whoever_is_holding_the_token() {
 	crate::device::publish(Default::default());
 }
 
+/// **`admin` rides the row, because auth is the only one who knows.**
+///
+/// That single field is what makes "wake the admins" a filter on a file
+/// every slepau already reads, instead of a question one service has to ask
+/// another (`docs/notifications.md`). And the endpoint rides the *device*,
+/// so it is capped with the keys and falls off with them — there is no
+/// second store with a second lifetime to keep in step.
+#[test]
+fn the_push_registry_says_who_is_an_admin_and_falls_off_with_the_key() {
+	let _guard = test_env::devices_guard();
+	let db = household();
+	crate::device::publish(Default::default());
+	crate::push::publish(Default::default());
+
+	let up = |name: &str| Push {
+		kind: "unifiedpush".into(),
+		endpoint: format!("https://up.example/{name}"),
+	};
+	let grandmas = client::secret::DeviceKey::mint();
+	let johns = client::secret::DeviceKey::mint();
+	db.enroll_device("grandma", grandmas.public(), Some(up("grandma")))
+		.unwrap();
+	db.enroll_device("john12", johns.public(), Some(up("john")))
+		.unwrap();
+
+	let rows = crate::push::published();
+	assert_eq!(rows.len(), 2, "one row per registered device: {rows:?}");
+	let grandma = rows.iter().find(|r| r.user == "grandma").unwrap();
+	assert_eq!(grandma.endpoint, "https://up.example/grandma");
+	assert_eq!(grandma.kind, "unifiedpush");
+	assert!(!grandma.admin, "a member is not who a join wakes");
+	assert!(
+		rows.iter().find(|r| r.user == "john12").unwrap().admin,
+		"a super is an admin — they are the ones who can answer a join or a \
+		 red safety screen"
+	);
+
+	// A device that never registered an endpoint is a device nothing can
+	// ring, and it is not a row.
+	db.enroll_device("grandma", client::secret::DeviceKey::mint().public(), None)
+		.unwrap();
+	assert_eq!(crate::push::published().len(), 2);
+
+	// The cap is the device cap, because this *is* the device list. Forty
+	// logins from forty phones leave the last eight, and the endpoints of
+	// the ones that fell off go with their keys.
+	for i in 0..40 {
+		let key = client::secret::DeviceKey::mint();
+		db.enroll_device("grandma", key.public(), Some(up(&format!("phone-{i}"))))
+			.unwrap();
+	}
+	let rows = crate::push::published();
+	assert_eq!(
+		rows.iter().filter(|r| r.user == "grandma").count(),
+		crate::device::DEVICES_MAX,
+		"the registry cannot outgrow the key list it is a projection of"
+	);
+	assert!(
+		!rows.iter().any(|r| r.endpoint.ends_with("/grandma")),
+		"the oldest phone's endpoint fell off with its key: {rows:?}"
+	);
+
+	crate::device::publish(Default::default());
+	crate::push::publish(Default::default());
+}
+
 /// **Revoking is what stops a stolen phone signing.** A token's TTL is the
 /// revocation latency for reading; without this, a thief's device would
 /// keep proving authorship of writes forever, because a key has no TTL at
@@ -1026,7 +1095,15 @@ fn revoking_a_member_takes_their_devices_with_it() {
 	let db = household();
 	crate::device::publish(Default::default());
 	let phone = client::secret::DeviceKey::mint();
-	db.enroll_device("grandma", phone.public()).unwrap();
+	db.enroll_device(
+		"grandma",
+		phone.public(),
+		Some(Push {
+			kind: "unifiedpush".into(),
+			endpoint: "https://up.example/stolen".into(),
+		}),
+	)
+	.unwrap();
 
 	db.revoke("john12", "grandma").unwrap();
 	assert!(db.devices().is_empty());
@@ -1036,8 +1113,14 @@ fn revoking_a_member_takes_their_devices_with_it() {
 		"and every other slepau stops attributing writes to it in the same \
 		 breath the tokens stop verifying"
 	);
+	assert!(
+		crate::push::published().is_empty(),
+		"a revoked phone stops being rung too, or the one thing revocation \
+		 was for leaks out the side"
+	);
 
 	crate::device::publish(Default::default());
+	crate::push::publish(Default::default());
 	crate::revoke::publish(Default::default());
 }
 

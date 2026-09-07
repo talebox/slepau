@@ -3,7 +3,10 @@ use std::{
 	sync::Arc,
 };
 
-use common::utils::{DbError, LockedAtomic, get_secs};
+use common::{
+	push::Registration,
+	utils::{DbError, LockedAtomic, get_secs},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -12,7 +15,7 @@ use self::{
 	node::Join,
 	spine::{Op, Rows},
 };
-use crate::user::{Role, SessionsView, User};
+use crate::user::{Push, Role, SessionsView, User};
 pub mod data;
 pub mod invite;
 pub mod node;
@@ -282,14 +285,19 @@ impl DBAuth {
 	/// A key that isn't one is refused rather than stored — a registry row
 	/// nothing can ever verify against is a row that only confuses the
 	/// screen showing it.
-	pub fn enroll_device(&self, user: &str, key: &str) -> Result<bool, DbError> {
+	pub fn enroll_device(
+		&self,
+		user: &str,
+		key: &str,
+		push: Option<Push>,
+	) -> Result<bool, DbError> {
 		if !crate::device::is_key(key) {
 			return Err(DbError::InvalidUsername("That isn't a device key."));
 		}
 		let fresh = {
 			let held = self.users.get(user).ok_or(DbError::NotFound)?;
 			let mut guard = held.write().unwrap();
-			let fresh = guard.device_new(key, get_secs());
+			let fresh = guard.device_new(key, push, get_secs());
 			let post = guard.clone();
 			// A heartbeat writes too: `seen` moved, and the fold has to see it
 			self.commit(
@@ -300,6 +308,9 @@ impl DBAuth {
 			fresh
 		};
 		crate::device::publish(self.devices());
+		// Both projections or neither: an endpoint that outlived the key it
+		// rode in on would ring a phone this box no longer recognises.
+		crate::push::publish(self.registrations());
 		Ok(fresh)
 	}
 
@@ -330,6 +341,31 @@ impl DBAuth {
 		out
 	}
 
+	/// Every device that asked to be woken, with the role of whoever holds
+	/// it — the registry [`common::push`] resolves an audience against.
+	///
+	/// A sibling of [`Self::devices`] and deliberately built the same way:
+	/// one walk of the same records, so the two files can never disagree
+	/// about which keys exist. No filter for inactive or revoked members,
+	/// because there is nothing to filter — a revocation clears the
+	/// devices, and deactivating or demoting somebody revokes.
+	pub fn registrations(&self) -> Vec<Registration> {
+		let mut out = vec![];
+		for user in self.users.values() {
+			let user = user.read().unwrap();
+			for device in &user.devices {
+				let Some(push) = &device.push else { continue };
+				out.push(Registration {
+					user: user.user.clone(),
+					admin: user.role.is_admin(),
+					endpoint: push.endpoint.clone(),
+					kind: push.kind.clone(),
+				});
+			}
+		}
+		out
+	}
+
 	/// Publishes the watermark and drops the sockets `user` is holding.
 	///
 	/// The two halves of one event, so no caller gets to do half of it. The
@@ -339,8 +375,11 @@ impl DBAuth {
 	pub(crate) fn revoked(&self, user: &str) {
 		crate::revoke::publish(self.revocations());
 		// A revocation clears the member's devices too, so the registry every
-		// other slepau reads has to hear about it in the same breath.
+		// other slepau reads has to hear about it in the same breath — and
+		// the endpoints that rode those keys go with them, or a revoked
+		// phone keeps being rung.
 		crate::device::publish(self.devices());
+		crate::push::publish(self.registrations());
 		common::node::close_sessions([user.to_owned()].into());
 	}
 

@@ -56,6 +56,19 @@ pub struct Session {
 /// the DB without bound. Older ones fall off the front.
 pub const SESSIONS_MAX: usize = 8;
 
+/// Where a device asked to be woken (`docs/notifications.md`).
+///
+/// A capability URL and the distributor that minted it — anyone holding
+/// the URL can ring this phone, and that is all they can do with it: the
+/// wake carries nothing, so there is nothing in it to read.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Push {
+	/// `unifiedpush` today; `webpush` and `apns` are named in the design and
+	/// are not built. Carried as the device said it, never guessed at.
+	pub kind: String,
+	pub endpoint: String,
+}
+
 /// A device that signs this member's writes.
 ///
 /// Unlike a [`Session`], this **is** a device list: a key is a thing that
@@ -70,12 +83,34 @@ pub struct Device {
 	/// Second we last heard from it — an enrolment is a heartbeat, since a
 	/// device re-enrols at every login.
 	pub seen: u64,
+	/// Where to wake it, when it asked to be woken.
+	///
+	/// Here rather than in a store of its own, so it is capped with the keys
+	/// and falls off with them: a phone whose key was dropped or revoked is a
+	/// phone nobody can ring either, and there is no second lifetime to keep
+	/// in step. `None` is a device that never registered one, or one that
+	/// withdrew — both are the box exactly as it was before push existed.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub push: Option<Push>,
 }
 
 impl Device {
 	/// The short name a human reads (`babab-dabab`), as the family's screens
 	/// and vreji's provenance records show it.
 	pub fn id(&self) -> String { client::secret::device_id(&self.key).unwrap_or_default() }
+
+	/// The same device with its wake-up address left behind — what a screen
+	/// gets.
+	///
+	/// An admin listing devices is looking for a phone they don't recognise,
+	/// which the key's short name answers. The endpoint is a capability URL,
+	/// and `keys/push.json` is the one place it belongs.
+	fn unlisted(&self) -> Self {
+		Self {
+			push: None,
+			..self.clone()
+		}
+	}
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -152,7 +187,7 @@ impl From<&User> for UserView {
 				.collect(),
 			sessions: value.sessions_live(common::utils::get_secs()),
 			revoked_at: value.revoked_at,
-			devices: value.devices.clone(),
+			devices: value.devices.iter().map(Device::unlisted).collect(),
 		}
 	}
 }

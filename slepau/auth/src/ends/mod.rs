@@ -7,7 +7,7 @@ use auth::{
 		invite::{InviteId, InvitePeek, InviteRedeem},
 	},
 	home_parse, token_max_age,
-	user::{Role, User},
+	user::{Push, Role, User},
 	validate::KP,
 };
 use axum::{
@@ -427,6 +427,15 @@ pub async fn user_photo(
 pub struct DeviceEnroll {
 	/// The public half of this device's signing key, hex.
 	pub key: String,
+	/// Where to wake this device, if it wants waking
+	/// (`docs/notifications.md`).
+	///
+	/// Left out, or sent as `null`, means no wake for it — which is the box
+	/// exactly as it behaved before there was any push. Both spellings mean
+	/// the same thing on purpose: a login re-enrols, so `null` is how a
+	/// phone that turned notifications off says so.
+	#[serde(default)]
+	pub push: Option<Push>,
 }
 
 /// Enrols the device this member is holding.
@@ -437,15 +446,24 @@ pub struct DeviceEnroll {
 ///
 /// What it grants: nothing. The key reads nothing and unseals nothing —
 /// all it does is let a write say who made it without the socket it
-/// arrived on having to vouch for it (`crate::device`).
+/// arrived on having to vouch for it (`crate::device`). The endpoint it
+/// may carry grants nothing either: a wake has no body, so all it can do
+/// is tell this phone to come and look.
 pub async fn user_device(
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 	Json(body): Json<DeviceEnroll>,
 ) -> Result<impl IntoResponse, DbError> {
+	if let Some(push) = &body.push {
+		if push.endpoint.is_empty() || push.kind.is_empty() {
+			return Err(DbError::InvalidUsername(
+				"A wake-up address needs a kind and an endpoint.",
+			));
+		}
+	}
 	let db = db.read().unwrap();
-	let fresh = db.enroll_device(&user_claims.user, &body.key)?;
+	let fresh = db.enroll_device(&user_claims.user, &body.key, body.push)?;
 	auth::serve::conf().notify_saved();
 	if fresh {
 		info!(
@@ -793,6 +811,107 @@ mod tests {
 		assert_ne!(bad.status(), StatusCode::OK);
 
 		crate::device::publish(Default::default());
+	}
+
+	/// **A device says where to wake it, and can take it back.**
+	///
+	/// The endpoint rides the enrolment because a login is the one moment a
+	/// device is certainly holding a good token — which also makes the
+	/// enrolment the one place it can change its mind. A phone that turned
+	/// notifications off sends `null` and stops being rung
+	/// (`docs/notifications.md`).
+	#[tokio::test]
+	async fn a_device_registers_where_to_wake_it_and_can_take_it_back() {
+		let _unrevoked = crate::test_env::unrevoked_guard();
+		let _devices = crate::test_env::devices_guard();
+		let db = household();
+		crate::device::publish(Default::default());
+		crate::push::publish(Default::default());
+		let phone = client::secret::DeviceKey::mint();
+		let cookie = login_as(&db, "grandma", "grandma's pass").await;
+		let enroll = |body: Value| {
+			build("POST", "/user/device")
+				.header("Cookie", cookie.clone())
+				.body(Body::from(body.to_string()))
+				.unwrap()
+		};
+
+		// It round-trips: the endpoint the device handed us is the endpoint
+		// every other slepau resolves an audience to.
+		let res = call(
+			&db,
+			enroll(json!({
+				"key": phone.public(),
+				"push": { "kind": "unifiedpush", "endpoint": "https://up.example/gran" },
+			})),
+		)
+		.await;
+		assert_eq!(res.status(), StatusCode::OK);
+		let rows = crate::push::published();
+		assert_eq!(rows.len(), 1, "{rows:?}");
+		assert_eq!(rows[0].user, "grandma");
+		assert_eq!(rows[0].endpoint, "https://up.example/gran");
+		assert_eq!(rows[0].kind, "unifiedpush");
+		assert!(!rows[0].admin);
+
+		// The same key with a new address moves house — a login re-enrols, so
+		// a distributor that handed out a fresh URL must not leave the old one
+		// behind ringing nothing.
+		let res = call(
+			&db,
+			enroll(json!({
+				"key": phone.public(),
+				"push": { "kind": "unifiedpush", "endpoint": "https://ntfy.example/gran" },
+			})),
+		)
+		.await;
+		assert_eq!(res.status(), StatusCode::OK);
+		let rows = crate::push::published();
+		assert_eq!(rows.len(), 1, "one phone is one row, not two: {rows:?}");
+		assert_eq!(rows[0].endpoint, "https://ntfy.example/gran");
+
+		// `null` is how it withdraws...
+		let res = call(&db, enroll(json!({ "key": phone.public(), "push": null }))).await;
+		assert_eq!(res.status(), StatusCode::OK);
+		assert!(
+			crate::push::published().is_empty(),
+			"a phone that turned notifications off has to stop being rung"
+		);
+
+		// ...and so is saying nothing at all, which is every client that was
+		// written before any of this existed.
+		call(
+			&db,
+			enroll(json!({
+				"key": phone.public(),
+				"push": { "kind": "unifiedpush", "endpoint": "https://up.example/gran" },
+			})),
+		)
+		.await;
+		assert_eq!(crate::push::published().len(), 1);
+		let res = call(&db, enroll(json!({ "key": phone.public() }))).await;
+		assert_eq!(res.status(), StatusCode::OK);
+		assert!(crate::push::published().is_empty());
+
+		// The key itself never moved through any of it: the enrolment is
+		// still the enrolment.
+		assert_eq!(
+			crate::device::user_of(phone.public()).as_deref(),
+			Some("grandma")
+		);
+
+		// Half an address is not an address. Refused rather than filed, so
+		// nobody debugs a phone that never rings by reading a registry row
+		// that looks fine.
+		let bad = call(
+			&db,
+			enroll(json!({ "key": phone.public(), "push": { "kind": "", "endpoint": "" } })),
+		)
+		.await;
+		assert_ne!(bad.status(), StatusCode::OK);
+
+		crate::device::publish(Default::default());
+		crate::push::publish(Default::default());
 	}
 
 	/// The home door's refresh: an enrolled device gets a fresh member

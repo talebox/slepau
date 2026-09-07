@@ -55,7 +55,12 @@ use axum::{
 	response::IntoResponse,
 	routing::{delete, get, post, put},
 };
-use common::{client_ip::ClientIp, utils::LockedAtomic, vreji::log_actor};
+use common::{
+	client_ip::ClientIp,
+	push::{Audience, wake},
+	utils::LockedAtomic,
+	vreji::log_actor,
+};
 use hyper::StatusCode;
 use log::info;
 use serde::Serialize;
@@ -185,6 +190,13 @@ pub async fn del_node_invite(
 /// The reply says plainly that nothing has been granted yet, because a box
 /// that thinks it joined and then can't read anything will be debugged as a
 /// key problem for an afternoon.
+///
+/// And the admins are woken, because the other end of this is a person
+/// standing at a new box watching a spinner: a booking only a screen
+/// nobody has open would show is a ceremony that waits out its timeout for
+/// no reason (`docs/notifications.md`, promise 16). After the commit, never
+/// before — a wake that outran it would send somebody to look at a booking
+/// that isn't there yet.
 pub async fn post_join(
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	ip: ClientIp,
@@ -198,6 +210,7 @@ pub async fn post_join(
 		join.name
 	);
 	log_actor("auth_fed_join", ip.0, "public");
+	wake(Audience::Admins);
 	Ok(Json(join))
 }
 

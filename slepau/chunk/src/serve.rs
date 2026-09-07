@@ -233,6 +233,13 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 
 	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(128);
 
+	// The pusher rides the same fanout the sockets do: a ping that names
+	// users is news for people, and a phone in a pocket has no socket to
+	// hear it on (`common::push`). One subscriber per service process —
+	// here and not in `Slepau::with_resource`, or the one binary would
+	// register a second one on this very channel and wake twice.
+	common::push::subscribe(resource_tx.clone());
+
 	// Where an entry that arrived in somebody's pocket becomes a write. Same
 	// reason the stage journal is registered on the plane rather than kept
 	// here: the thing that *receives* a union is the node's door, and the

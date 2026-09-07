@@ -80,8 +80,12 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	crate::revoke::merge(db.read().unwrap().revocations());
 	// And the device registry, for the same reason: a box that restored an
 	// older `devices.json` would otherwise call the family's own phones
-	// strangers until each of them logged in again.
+	// strangers until each of them logged in again. The push registry is
+	// the same walk of the same records, so it is republished in the same
+	// breath — a stale one wakes phones that no longer exist and misses the
+	// ones that do.
 	crate::device::publish(db.read().unwrap().devices());
+	crate::push::publish(db.read().unwrap().registrations());
 
 	// Mint-requests off pockets land here — where this box holds auth's pen,
 	// they come back as sessions sealed to the asking device (D7).

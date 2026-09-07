@@ -170,6 +170,7 @@ pub fn env_for(dir: &Path, ports: &Ports) -> Vec<(String, String)> {
 		("K_ROOT_PUB", p("root.pub")),
 		("REVOKED_PATH", p("revoked.json")),
 		("DEVICES_PATH", p("devices.json")),
+		("PUSH_PATH", p("push.json")),
 		("DB_PATH_LOG", p("vreji_db")),
 		("POOL_FOLDER", p("pool")),
 		// Each box gets its own gossip spool; unset, the default is a bare

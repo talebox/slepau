@@ -73,6 +73,10 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// throttled at the turn (`crate::turns`), so the queue stays shallow.
 	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(1024);
 	socket::set_sender(resource_tx.clone());
+	// The pusher rides the same fanout the sockets do — one subscriber per
+	// service process, so a phone with no socket open still hears that a
+	// turn of theirs finished (`common::push`).
+	common::push::subscribe(resource_tx.clone());
 	let state = AppState {
 		client: build_http_client(&config),
 		config: Arc::new(config),

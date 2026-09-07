@@ -296,6 +296,12 @@ fn news(message: &crate::socket::ResourceMessage) -> Option<Audience> {
 /// rightly ignores it. Nothing here invents an event; it forwards the ones
 /// the emitters already resolved.
 pub fn subscribe(tx_resource: ResourceSender) {
+	if tokio::runtime::Handle::try_current().is_err() {
+		// The same courtesy [`wake`] extends, for the same reason: a process
+		// with no runtime has nobody to wake, and quietly doing nothing beats
+		// panicking at a caller who only wanted the pings forwarded.
+		return;
+	}
 	let mut rx = tx_resource.subscribe();
 	tokio::spawn(async move {
 		loop {

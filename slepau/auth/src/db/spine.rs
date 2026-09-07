@@ -731,7 +731,7 @@ mod tests {
 			.unwrap();
 		db.record_session("grandma", now, now + 60, "1.2.3.4", "Firefox");
 		let phone = client::secret::DeviceKey::mint();
-		db.enroll_device("grandma", phone.public()).unwrap();
+		db.enroll_device("grandma", phone.public(), None).unwrap();
 		db.revoke("john12", "grandma").unwrap();
 		db.revoke_self("grandma").unwrap();
 		db.reset("grandma", "a third pass", None).unwrap();

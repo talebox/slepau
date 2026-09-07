@@ -6,7 +6,7 @@ use common::utils::{
 	DbError, REGEX_PASSWORD, REGEX_PASSWORD_HUMAN, REGEX_USERNAME, REGEX_USERNAME_HUMAN,
 };
 
-use super::{Device, SESSIONS_MAX, Session, User, blacklist::BLACKLIST};
+use super::{Device, Push, SESSIONS_MAX, Session, User, blacklist::BLACKLIST};
 use crate::device::DEVICES_MAX;
 
 #[allow(dead_code)]
@@ -93,15 +93,23 @@ impl User {
 	/// Returns whether this is a key we hadn't seen — a login re-enrolling
 	/// the same phone is a heartbeat, not news. At most [`DEVICES_MAX`]
 	/// keys, oldest out first.
-	pub fn device_new(&mut self, key: &str, now: u64) -> bool {
+	///
+	/// `push` is taken as given every time, because a login is the one moment
+	/// a device gets to change its mind: a fresh endpoint replaces the one we
+	/// had, and `None` — no field, or an explicit null — is how it withdraws.
+	/// Anything else and a phone that turned notifications off would keep
+	/// being rung until somebody revoked it.
+	pub fn device_new(&mut self, key: &str, push: Option<Push>, now: u64) -> bool {
 		if let Some(device) = self.devices.iter_mut().find(|d| d.key == key) {
 			device.seen = now;
+			device.push = push;
 			return false;
 		}
 		self.devices.push(Device {
 			key: key.to_owned(),
 			at: now,
 			seen: now,
+			push,
 		});
 		let extra = self.devices.len().saturating_sub(DEVICES_MAX);
 		self.devices.drain(..extra);

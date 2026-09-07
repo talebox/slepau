@@ -64,6 +64,11 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let (task_tx, task_rx) = mpsc::channel(64);
 	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(16);
 
+	// The pusher rides the same fanout the sockets do — one subscriber per
+	// service process, beside the socket loop rather than in
+	// `Slepau::with_resource`, so the one binary wakes once (`common::push`).
+	common::push::subscribe(resource_tx.clone());
+
 	let cache = Arc::new(RwLock::new(Cache::init(conf)));
 	// The spine (docs/anchor.md M0b): redb is the truth once it exists; a
 	// savefile (or pool head, or legacy backup) imports into it exactly once

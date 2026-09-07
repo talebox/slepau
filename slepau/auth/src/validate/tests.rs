@@ -408,3 +408,208 @@ async fn a_revoked_token_is_public_before_its_shape_is_read() {
 		"and with the watermark lifted, the shape is what refuses it"
 	);
 }
+
+/// The table as every other slepau on the box reads it.
+fn revoked_on_disk() -> std::collections::BTreeMap<String, u64> {
+	serde_json::from_slice(&std::fs::read(revoke::REVOKED_PATH.as_str()).unwrap()).unwrap()
+}
+
+/// Puts a readable, empty table back when the test ends, panicked or not:
+/// a test that swaps the file for a directory must not leave it there for
+/// the next holder of the guard to trip on.
+struct Tidy;
+impl Drop for Tidy {
+	fn drop(&mut self) {
+		let path = revoke::REVOKED_PATH.as_str();
+		if std::fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false) {
+			std::fs::remove_dir(path).ok();
+		}
+		revoke::publish(Default::default());
+	}
+}
+
+/// **A watermark only gossip delivered survives a boot.** On a box that
+/// isn't auth's pen, `common::gossip::absorb_watermark` max-merges carried
+/// marks into `revoked.json`, and the DB learns of the same revocation only
+/// when the head carrying it lands. Boot used to republish the DB's table
+/// over the file — every restart un-revoked whoever gossip alone had
+/// refused, until the pen signed a newer watermark (AUTH-2).
+#[tokio::test]
+async fn a_watermark_only_gossip_delivered_survives_a_boot_republish() {
+	let _guard = test_env::revoked_guard();
+	let path = revoke::REVOKED_PATH.as_str();
+	let mark = get_secs() - 60;
+	let old = mint_aged("grandma", 60 * 60);
+
+	// What gossip leaves behind: the same map, written by another process.
+	std::fs::write(path, json!({ "grandma": mark }).to_string()).unwrap();
+	revoke::refresh();
+	assert_eq!(resolve(Some(&old)).await.user, "public");
+
+	// Boot, on a replica whose DB has never heard of it — and knows one
+	// revocation of its own.
+	revoke::merge([("john12".to_owned(), mark)].into());
+
+	assert_eq!(
+		revoked_on_disk().get("grandma"),
+		Some(&mark),
+		"the carried watermark is still in the file every slepau reads"
+	);
+	assert_eq!(
+		revoked_on_disk().get("john12"),
+		Some(&mark),
+		"beside the DB's own"
+	);
+	assert_eq!(
+		resolve(Some(&old)).await.user,
+		"public",
+		"and grandma's old token is as refused after the boot as before it"
+	);
+
+	revoke::publish(Default::default());
+}
+
+/// **The max is the merge.** A boot's own newer mark still moves the file
+/// forward, and an older one never moves it back: a watermark only ever
+/// advances, so the file's copy and the DB's can disagree only by one of
+/// them being behind.
+#[tokio::test]
+async fn a_boots_own_newer_watermark_still_wins_the_max() {
+	let _guard = test_env::revoked_guard();
+	let path = revoke::REVOKED_PATH.as_str();
+	let now = get_secs();
+
+	std::fs::write(path, json!({ "grandma": now - 600 }).to_string()).unwrap();
+	revoke::merge([("grandma".to_owned(), now - 60)].into());
+	assert_eq!(
+		revoked_on_disk().get("grandma"),
+		Some(&(now - 60)),
+		"newer in the DB: the file moves forward"
+	);
+	assert_eq!(
+		revoke::revoked_at("grandma"),
+		now - 60,
+		"and this process sees it at once"
+	);
+
+	revoke::merge([("grandma".to_owned(), now - 3600)].into());
+	assert_eq!(
+		revoked_on_disk().get("grandma"),
+		Some(&(now - 60)),
+		"older in the DB: the file never moves back"
+	);
+
+	revoke::publish(Default::default());
+}
+
+/// **An unreadable file keeps the last set in force.** Every slepau on the
+/// box reads the file, at most once a second; one it suddenly can't read —
+/// a sudo'd restore's permissions, a dying disk — used to read as "nothing
+/// revoked", and every revoked token walked back in. Now the table already
+/// in force stays, with one loud line in the log, until the file can be
+/// read again: unreadable is not absent (P1).
+#[tokio::test]
+async fn an_unreadable_revoked_file_keeps_the_last_set_in_force() {
+	let _guard = test_env::revoked_guard();
+	let _tidy = Tidy;
+	let path = revoke::REVOKED_PATH.as_str();
+	let mark = get_secs() - 60;
+	let old = mint_aged("grandma", 60 * 60);
+	let bystander = mint_aged("john12", 60 * 60);
+
+	revoke::publish([("grandma".to_owned(), mark)].into());
+	assert_eq!(resolve(Some(&old)).await.user, "public");
+
+	// A directory where the file was: `read` fails for every uid (a chmod
+	// is a no-op for root, and a test shouldn't care who runs it), and it
+	// isn't `NotFound` — the one error that may mean "nothing revoked".
+	std::fs::remove_file(path).unwrap();
+	std::fs::create_dir(path).unwrap();
+	revoke::refresh();
+
+	assert_eq!(
+		revoke::revoked_at("grandma"),
+		mark,
+		"the last table read is the one in force"
+	);
+	assert_eq!(
+		resolve(Some(&old)).await.user,
+		"public",
+		"so grandma's old token stays refused"
+	);
+	assert_eq!(
+		resolve(Some(&bystander)).await.user,
+		"john12",
+		"and nobody else is touched"
+	);
+
+	std::fs::remove_dir(path).unwrap();
+	revoke::publish(Default::default());
+	assert_eq!(
+		resolve(Some(&old)).await.user,
+		"grandma",
+		"a readable empty table lifts it, as ever"
+	);
+}
+
+/// **A deleted file un-revokes nobody.** `revoked.json` goes missing under
+/// a table already in force — someone tidied `keys/`, a restore didn't
+/// carry it — and the table stays. Only a box that never had the file
+/// reads its absence as "nothing revoked": that is the fresh-box case,
+/// and it is quiet.
+#[tokio::test]
+async fn a_deleted_revoked_file_un_revokes_nobody() {
+	let _guard = test_env::revoked_guard();
+	let path = revoke::REVOKED_PATH.as_str();
+	let mark = get_secs() - 60;
+	let old = mint_aged("grandma", 60 * 60);
+
+	revoke::publish([("grandma".to_owned(), mark)].into());
+	assert_eq!(resolve(Some(&old)).await.user, "public");
+
+	std::fs::remove_file(path).unwrap();
+	revoke::refresh();
+	assert_eq!(revoke::revoked_at("grandma"), mark, "gone is not empty");
+	assert_eq!(
+		resolve(Some(&old)).await.user,
+		"public",
+		"grandma's old token stays refused"
+	);
+
+	// The file coming back is what lifts it — auth's next boot writes it.
+	revoke::publish(Default::default());
+	assert_eq!(resolve(Some(&old)).await.user, "grandma");
+}
+
+/// **Boot doesn't write over a file it can't read.** The bytes may be
+/// perfect and merely not ours — a root-owned restore — and a rename over
+/// them would drop whatever gossip carried in, the very loss the merge
+/// exists to end. So the file is left for a human, named in the log, and
+/// this process refuses what the DB says is revoked meanwhile.
+#[tokio::test]
+async fn a_boot_leaves_an_unreadable_file_alone_and_still_honours_the_db() {
+	let _guard = test_env::revoked_guard();
+	let _tidy = Tidy;
+	let path = revoke::REVOKED_PATH.as_str();
+	let mark = get_secs() - 60;
+	let old = mint_aged("grandma", 60 * 60);
+
+	revoke::publish(Default::default());
+	std::fs::remove_file(path).unwrap();
+	std::fs::create_dir(path).unwrap();
+
+	revoke::merge([("grandma".to_owned(), mark)].into());
+	assert!(
+		std::fs::metadata(path).unwrap().is_dir(),
+		"what was there is still there"
+	);
+	assert_eq!(
+		resolve(Some(&old)).await.user,
+		"public",
+		"and the DB's word holds at this door"
+	);
+
+	std::fs::remove_dir(path).unwrap();
+	revoke::publish(Default::default());
+	assert_eq!(resolve(Some(&old)).await.user, "grandma");
+}

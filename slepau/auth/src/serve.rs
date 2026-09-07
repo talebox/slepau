@@ -71,10 +71,13 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// which is the honest answer for a box with no peers.
 	let ceremony = Arc::new(Ceremony::open().with_wire(common::node::wire()));
 
-	// Republish the revocation watermarks the DB knows about, so a box that
-	// lost (or restored an older) `revoked.json` agrees with itself again.
-	// Every other slepau reads that file; the DB is the source of truth.
-	crate::revoke::publish(db.read().unwrap().revocations());
+	// Fold the revocation watermarks the DB knows about into `revoked.json`,
+	// max per user, so a box that lost (or restored an older) file agrees
+	// with itself again. A fold, never a replace: on a box that isn't auth's
+	// pen the same file holds the marks gossip carried in, which this DB
+	// learns of only when the head lands — replacing it at boot un-revoked
+	// them until the pen signed a newer watermark (AUTH-2).
+	crate::revoke::merge(db.read().unwrap().revocations());
 	// And the device registry, for the same reason: a box that restored an
 	// older `devices.json` would otherwise call the family's own phones
 	// strangers until each of them logged in again.

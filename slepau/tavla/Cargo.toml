@@ -13,6 +13,7 @@ common.workspace = true
 # Web framework
 axum.workspace = true
 tower-http.workspace = true
+tower_governor.workspace = true
 bytes = "1"
 
 # Async runtime
@@ -71,6 +72,10 @@ searxng = { git = "https://github.com/rubend056/search.git", package = "searxng-
 
 [dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports"] }
+# The lifecycle tests drive the real router (`tower::ServiceExt::oneshot`)
+# with a token they mint themselves.
+tower = { workspace = true, features = ["util"] }
+pasetors.workspace = true
 
 [lints.clippy]
 all = "warn"

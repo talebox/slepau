@@ -28,4 +28,6 @@ pub mod turns;
 pub mod types;
 
 #[cfg(test)]
+mod lifecycle;
+#[cfg(test)]
 mod sync_contract;

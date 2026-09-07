@@ -12,8 +12,11 @@ use std::time::Duration;
 use auth::UserClaims;
 use axum::{
 	Extension, Json,
-	body::Body,
-	extract::{Path, Request, State},
+	body::{Body, Bytes},
+	extract::{
+		FromRequest, Path, Request, State,
+		rejection::{BytesRejection, FailedToBufferBody},
+	},
 	http::{HeaderMap, StatusCode, header},
 	response::{IntoResponse, Response},
 };
@@ -221,6 +224,9 @@ pub async fn serve_chart(Path(chart_id): Path<String>) -> Response {
 }
 
 /// Forward the request upstream unchanged (OpenAI API + llama.cpp extras).
+/// Members only (the router says so), and never more than
+/// `serve::BODY_MAX` of it: the body is read through axum's limit, so an
+/// oversized one is refused at the cap rather than buffered whole.
 pub async fn forward(State(state): State<AppState>, req: Request) -> Response {
 	// Both spellings arrive here; upstream only knows the bare one.
 	let path = req
@@ -240,8 +246,15 @@ pub async fn forward(State(state): State<AppState>, req: Request) -> Response {
 		}
 	}
 
-	let body = match axum::body::to_bytes(req.into_body(), usize::MAX).await {
+	let body = match Bytes::from_request(req, &()).await {
 		Ok(b) => b,
+		Err(BytesRejection::FailedToBufferBody(FailedToBufferBody::LengthLimitError(_))) => {
+			return (
+				StatusCode::PAYLOAD_TOO_LARGE,
+				"That's too big to send along.",
+			)
+				.into_response();
+		},
 		Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
 	};
 

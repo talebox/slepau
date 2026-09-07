@@ -9,16 +9,20 @@ use std::sync::Arc;
 
 use axum::{
 	Extension, Router,
+	extract::DefaultBodyLimit,
 	middleware::from_fn,
 	routing::{any, delete, get, patch, post},
 };
 use common::{
+	client_ip::ClientIpKey,
 	conf::Conf,
 	node::Slepau,
 	socket::{ResourceMessage, ResourceSender},
+	utils::rate_limit,
 };
 use log::warn;
 use tokio::sync::{broadcast, watch};
+use tower_governor::{GovernorLayer, governor::GovernorConfigBuilder};
 
 use crate::{
 	claims,
@@ -80,31 +84,82 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// to media, so GC keeps the generated images alive (docs/anchor.md M0d).
 	let claims = tokio::spawn(claims::claims_service(shutdown_rx.clone()));
 
+	let app = router(state, shutdown_rx);
+	Slepau::bind(conf, app, vec![claims], Box::new(|| {})).await
+}
+
+/// The most a request body may carry — the passthrough's, and (through
+/// axum's `Json`) a chat's. A prompt with a long pasted document fits
+/// many times over; what doesn't fit isn't a chat.
+pub const BODY_MAX: usize = 2 * 1024 * 1024;
+
+/// tavla's routes, with no listener behind them.
+///
+/// Split out of [`build`] so the layer stack that actually serves — who
+/// may pass, how much they may carry, how often — is the one the tests
+/// drive. A second router written for the tests would agree with this one
+/// right up until it didn't.
+pub fn router(state: AppState, shutdown_rx: watch::Receiver<()>) -> Router {
+	// The per-address limiter every slepau mounts (chunk, auth, lasna), in
+	// auth's two tiers: the standard one on the API, a relaxed one on the
+	// charts — a transcript loads its charts in one burst, and a 429 on
+	// the sixth `<img>` is a broken page, not a defended door.
+	let limiter = |per_second, burst| {
+		let (period, burst) = rate_limit(per_second, burst);
+		GovernorLayer::new(Arc::new(
+			GovernorConfigBuilder::default()
+				.key_extractor(ClientIpKey)
+				.per_millisecond(period)
+				.burst_size(burst)
+				.finish()
+				.unwrap(),
+		))
+	};
+	let required = || from_fn(auth::validate::flow::auth_required);
+
 	// Both spellings, like media: nginx and the front door strip `/tavla/`,
 	// a direct dev port doesn't.
-	let app = Router::new()
+	let api = Router::new()
 		.route("/v1/chat/completions", post(proxy::chat_endpoint))
 		.route("/tavla/v1/chat/completions", post(proxy::chat_endpoint))
-		// Charts stay tavla's own files: they are derivable (the data lives
-		// in the transcript), so they aren't records the way images are.
-		.route("/charts/{chart_id}", get(ends::serve_chart))
-		.route("/tavla/charts/{chart_id}", get(ends::serve_chart))
 		// The rest of the OpenAI-compatible surface, proxied upstream
-		// unchanged (model lists and llama.cpp extras).
-		.route("/v1/{*rest}", any(ends::forward))
-		.route("/tavla/v1/{*rest}", any(ends::forward))
+		// unchanged (model lists and llama.cpp extras) — for members only:
+		// a stranger must never reach the household's inference box.
+		.route(
+			"/v1/{*rest}",
+			any(ends::forward).layer::<_, std::convert::Infallible>(required()),
+		)
+		.route(
+			"/tavla/v1/{*rest}",
+			any(ends::forward).layer::<_, std::convert::Infallible>(required()),
+		)
 		// The member's own doors: the stream of views and pings, the
 		// conversation doors (effort, title, dropping a message, delete,
 		// stopping the running turn), and the user's defaults.
 		.merge(member_routes(""))
 		.merge(member_routes("/tavla"))
+		// What a body may carry: axum's `Json` reads it, and so does the
+		// passthrough (`ends::forward`), so nothing buffers past it.
+		.layer(DefaultBodyLimit::max(BODY_MAX))
 		// Every route: tavla has no public face — who is asking decides
 		// whose conversations load and which tools exist.
 		.layer(from_fn(auth::validate::authenticate))
-		.layer(Extension(shutdown_rx.clone()))
-		.with_state(state);
+		// Outermost, so a flood is refused before a token is verified.
+		.layer(limiter(2, 5));
 
-	Slepau::bind(conf, app, vec![claims], Box::new(|| {})).await
+	// Charts stay tavla's own files: they are derivable (the data lives
+	// in the transcript), so they aren't records the way images are.
+	let charts = Router::new()
+		.route("/charts/{chart_id}", get(ends::serve_chart))
+		.route("/tavla/charts/{chart_id}", get(ends::serve_chart))
+		.layer(from_fn(auth::validate::authenticate))
+		.layer(limiter(5, 30));
+
+	Router::new()
+		.merge(api)
+		.merge(charts)
+		.layer(Extension(shutdown_rx))
+		.with_state(state)
 }
 
 /// The doors only a signed-in member may open, under `prefix`.

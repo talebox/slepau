@@ -471,6 +471,12 @@ async fn run(
 	let mut outage_told = false;
 	// The session's renewal at the home door, remembered across reconnects
 	let mut renewal = Renewal::default();
+	// The renewal's answer lands here, off the socket. The channel is the
+	// core's, not the session's: a socket that dies between the ask and the
+	// door's answer would drop a session-owned receiver and lose a token
+	// already minted, blocking the mount for `REFRESH_RETRY` (CLIENT-4).
+	// Owned here, it buffers the answer for the next session to pick up.
+	let (renew_tx, mut renew_rx) = mpsc::unbounded_channel::<Result<String, String>>();
 	loop {
 		ev_tx.send(Event::Status(Status::Connecting)).ok();
 		// Nothing is in flight after a drop: the whole queue is eligible
@@ -498,6 +504,8 @@ async fn run(
 					uploads.as_ref(),
 					&mut token,
 					&mut renewal,
+					&renew_tx,
+					&mut renew_rx,
 					&mut cmd_rx,
 					&ev_tx,
 				)
@@ -857,6 +865,8 @@ async fn session<S>(
 	uploads: Option<&Uploads>,
 	token: &mut Option<String>,
 	renewal: &mut Renewal,
+	renew_tx: &mpsc::UnboundedSender<Result<String, String>>,
+	renew_rx: &mut mpsc::UnboundedReceiver<Result<String, String>>,
 	cmd_rx: &mut mpsc::UnboundedReceiver<Command>,
 	ev_tx: &mpsc::UnboundedSender<Event>,
 ) -> Exit
@@ -870,11 +880,12 @@ where
 	// auto-answered ping's pong included.
 	let mut last_received = Instant::now();
 	let mut signed_out = false;
-	// The renewal at the home door: its answer lands here, off the socket.
-	// A session the node downgraded to `public` asks before it says
-	// "signed out" — the token may simply have run out overnight, and a
-	// mount that wakes up signed in has nothing to tell anyone.
-	let (renew_tx, mut renew_rx) = mpsc::unbounded_channel::<Result<String, String>>();
+	// The renewal at the home door: its answer lands on `renew_rx`, off the
+	// socket and off this session — the channel is the core's, so a session
+	// the node downgraded to `public` can ask before it says "signed out",
+	// and the answer to that ask survives even if the socket dies first.
+	// The token may simply have run out overnight, and a mount that wakes up
+	// signed in has nothing to tell anyone.
 	let mut renewing = false;
 	// Held while the renewal is in flight, said only if it fails
 	let mut signed_out_untold = false;
@@ -1223,10 +1234,13 @@ where
 								let asking = signed_out
 									|| token.as_deref().is_some_and(|t| due(t, now));
 								if asking && !renewing && renewal.may_ask() {
-									renewing = renewal.ask(cfg, journal, token.as_deref(), &renew_tx);
+									renewing = renewal.ask(cfg, journal, token.as_deref(), renew_tx);
 								}
 								if signed_out {
-									if renewing {
+									// An ask already out — this session's or a past one whose
+									// answer is still on its way — is not yet a signed-out
+									// person: wait for the door before saying so.
+									if renewal.awaiting() {
 										signed_out_untold = true;
 									} else {
 										warn!("The node doesn't know us; waiting for a login.");
@@ -1321,10 +1335,11 @@ where
 					// connected asks here, and a refused one asks again later. Only
 					// while a token is held — signed out on purpose (a logout) is a
 					// session the key must not quietly undo.
-					if cfg.primary && !probing && !renewing && renewal.may_ask() {
+					if cfg.primary && !probing && !renewing && !renewal.awaiting() && renewal.may_ask()
+					{
 						let now = now_secs();
 						if token.as_deref().is_some_and(|t| signed_out || due(t, now)) {
-							renewing = renewal.ask(cfg, journal, token.as_deref(), &renew_tx);
+							renewing = renewal.ask(cfg, journal, token.as_deref(), renew_tx);
 						}
 					}
 					if last_ping.elapsed() >= PING_EVERY {
@@ -1974,11 +1989,22 @@ pub async fn refresh(
 struct Renewal {
 	asked: Option<Instant>,
 	told: bool,
+	/// An ask is out and its answer hasn't landed yet. Lives across
+	/// reconnects with the rest of `Renewal`, so a socket that dies between
+	/// the ask and the door's answer doesn't count as a refusal: the reply
+	/// channel outlives the session (owned by `run`, not `session`), so the
+	/// answer lands in the next session, and a session that finds the ask
+	/// still out stays quiet rather than flashing `SignedOut` (CLIENT-4).
+	pending: bool,
 }
 
 impl Renewal {
 	/// Time to ask again? Never sooner than [`REFRESH_RETRY`] after the last try.
 	fn may_ask(&self) -> bool { self.asked.is_none_or(|at| at.elapsed() >= REFRESH_RETRY) }
+	/// An ask is out and no answer has come back — through this session or
+	/// a past one. While it's true a `public` whoami is not yet a signed-out
+	/// person: the token that ran out overnight may be renewing right now.
+	fn awaiting(&self) -> bool { self.pending }
 	/// Who asks, for whom. `None` when this session can't: no key to sign
 	/// with, or a token that doesn't say whose it is.
 	fn asker(journal: &Journal, token: Option<&str>) -> Option<(Arc<DeviceKey>, String)> {
@@ -2003,6 +2029,7 @@ impl Renewal {
 			return false;
 		};
 		self.asked = Some(Instant::now());
+		self.pending = true;
 		debug!("Asking {} for a fresh session as {user}.", cfg.node);
 		let (cfg, reply) = (cfg.clone(), reply.clone());
 		tokio::spawn(async move {
@@ -2013,9 +2040,11 @@ impl Renewal {
 	fn renewed(&mut self) {
 		self.asked = None;
 		self.told = false;
+		self.pending = false;
 	}
 	/// The door said no, or never answered. Said once out loud.
 	fn failed(&mut self, reason: &str, signed_out: bool) {
+		self.pending = false;
 		let line = if signed_out {
 			format!(
 				"Signed out — the node wouldn't renew the session: {reason}. Waiting for a login."
@@ -3735,9 +3764,20 @@ mod tests {
 		doors: mpsc::UnboundedSender<WebSocketStream<tokio::io::DuplexStream>>,
 		dials: Arc<AtomicUsize>,
 	) -> TestConnector {
-		TestConnector(Arc::new(move |_token| {
-			let doors = doors.clone();
+		pipe_door_with(doors, move |_token| {
 			dials.fetch_add(1, Ordering::SeqCst);
+		})
+	}
+
+	/// [`pipe_door`], telling `on_dial` the token each dial rode in on —
+	/// the way to see which session a fresh cookie reached.
+	fn pipe_door_with(
+		doors: mpsc::UnboundedSender<WebSocketStream<tokio::io::DuplexStream>>,
+		on_dial: impl Fn(Option<String>) + Send + Sync + 'static,
+	) -> TestConnector {
+		TestConnector(Arc::new(move |token| {
+			let doors = doors.clone();
+			on_dial(token);
 			Box::pin(async move {
 				let (ours, theirs) = tokio::io::duplex(1 << 20);
 				let ours =
@@ -3955,5 +3995,212 @@ mod tests {
 			5,
 			"login, delete_json, post_bytes, post_raw_with, get_raw"
 		);
+	}
+
+	/// The home door's `/auth/refresh` on a real port: reads the signed
+	/// request, holds its answer until the test says `go`, then seals
+	/// `token` to the device that asked. `asks` counts what reached it.
+	async fn refresh_door(
+		listener: tokio::net::TcpListener,
+		token: &'static str,
+		asks: Arc<AtomicUsize>,
+		mut go: mpsc::UnboundedReceiver<()>,
+	) {
+		while let Ok((mut stream, _)) = listener.accept().await {
+			asks.fetch_add(1, Ordering::SeqCst);
+			// The head, then exactly content-length bytes of body
+			let mut raw = Vec::new();
+			let mut chunk = [0u8; 4096];
+			let body = loop {
+				let n = stream.read(&mut chunk).await.unwrap();
+				if n == 0 {
+					break None;
+				}
+				raw.extend_from_slice(&chunk[..n]);
+				let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+					continue;
+				};
+				let head = String::from_utf8_lossy(&raw[..at]).to_ascii_lowercase();
+				let len: usize = head
+					.lines()
+					.find_map(|l| l.strip_prefix("content-length:"))
+					.and_then(|v| v.trim().parse().ok())
+					.unwrap_or(0);
+				while raw.len() < at + 4 + len {
+					let n = stream.read(&mut chunk).await.unwrap();
+					if n == 0 {
+						break;
+					}
+					raw.extend_from_slice(&chunk[..n]);
+				}
+				break Some(raw[at + 4..at + 4 + len].to_vec());
+			};
+			let request: MintRequest =
+				serde_json::from_slice(&body.expect("a request body")).unwrap();
+			assert!(request.verified(), "the ask is signed by the device");
+			if go.recv().await.is_none() {
+				break;
+			}
+			let envelope = Envelope::seal(
+				&request.id,
+				&request.device,
+				"token",
+				token.as_bytes(),
+				request.until_secs,
+			)
+			.expect("a device key to seal to");
+			let json = serde_json::to_string(&envelope).unwrap();
+			let reply = format!(
+				"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+				 connection: close\r\n\r\n{json}",
+				json.len()
+			);
+			stream.write_all(reply.as_bytes()).await.unwrap();
+			stream.shutdown().await.ok();
+		}
+	}
+
+	/// A node that downgraded the cookie: answers the whoami probe as
+	/// `public`, pings on its cadence, ignores the rest — and hangs up when
+	/// the test says so, the socket dying under the session.
+	async fn serve_as_nobody(
+		ws: WebSocketStream<tokio::io::DuplexStream>,
+		hangup: oneshot::Receiver<()>,
+	) {
+		let (mut tx, mut rx) = ws.split();
+		let mut ping = time::interval(PING_EVERY);
+		tokio::pin!(hangup);
+		loop {
+			tokio::select! {
+				m = rx.next() => {
+					let Some(Ok(m)) = m else { break };
+					let Message::Text(t) = m else { continue };
+					let Some(m) = proto::from_text(&t) else { continue };
+					if m.resource != "user" {
+						continue;
+					}
+					let reply = SocketMessage {
+						id: m.id,
+						_type: Some(MessageType::Ok),
+						resource: m.resource,
+						value: Some(r#"{"user":"public"}"#.into()),
+						..Default::default()
+					};
+					if tx.send(Message::Text(proto::to_text(&reply).into())).await.is_err() {
+						break;
+					}
+				},
+				_ = ping.tick() => {
+					if tx.send(Message::Ping(vec![].into())).await.is_err() {
+						break;
+					}
+				},
+				_ = &mut hangup => break,
+			}
+		}
+	}
+
+	/// CLIENT-4: the socket dies between the ask at the home door and its
+	/// answer. The answer is the renewal's, not the session's: the next
+	/// session uses it — one ask, nothing said about being signed out
+	/// while it's on its way, and no `REFRESH_RETRY` sat out for a token
+	/// that already arrived.
+	#[tokio::test]
+	async fn a_renewal_answered_after_its_session_died_is_the_next_sessions() {
+		use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine};
+		let dir = TmpDir::new("client_conn", "renewal_outlives_session");
+		let key = Arc::new(DeviceKey::mint());
+		let journal = Journal::open(&*dir).unwrap().signed_by(key.clone());
+		// The home door's refresh, on a real port; its answer waits for `go`
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let port = listener.local_addr().unwrap().port();
+		let asks = Arc::new(AtomicUsize::new(0));
+		let (go, go_rx) = mpsc::unbounded_channel();
+		tokio::spawn(refresh_door(listener, "fresh.token", asks.clone(), go_rx));
+		// The node's socket over the pipe, as the primary: the whoami probe runs
+		let (doors_tx, mut doors) = mpsc::unbounded_channel();
+		let rode = Arc::new(std::sync::Mutex::new(Vec::<Option<String>>::new()));
+		let seen = rode.clone();
+		let cfg = Config {
+			brotli: false,
+			primary: true,
+			connector: Some(pipe_door_with(doors_tx, move |token| {
+				seen.lock().unwrap().push(token);
+			})),
+			..cfg(&format!("http://127.0.0.1:{port}"))
+		};
+		// John's cookie, run out overnight: the node downgrades it to nobody
+		let stale = {
+			let claims =
+				serde_json::json!({"user": "john", "exp": rfc3339_of(now_secs() - 3600)})
+					.to_string();
+			let mut bytes = claims.into_bytes();
+			bytes.extend_from_slice(&[0u8; 64]);
+			format!("v4.public.{}", BASE64_URL_SAFE_NO_PAD.encode(bytes))
+		};
+		let (handle, mut ev_rx) = spawn(cfg, Some(stale), journal);
+		let within = Duration::from_secs(5);
+		let mut said = Vec::new();
+
+		// Session one: nobody, so the core asks the door — then the socket
+		// dies under it
+		let door = doors.recv().await.expect("the first dial");
+		let (hangup, hangup_rx) = oneshot::channel();
+		tokio::spawn(serve_as_nobody(door, hangup_rx));
+		time::timeout(within, async {
+			while asks.load(Ordering::SeqCst) == 0 {
+				time::sleep(Duration::from_millis(5)).await;
+			}
+		})
+		.await
+		.expect("the door was asked");
+		hangup.send(()).unwrap();
+		time::timeout(within, async {
+			loop {
+				let ev = ev_rx.recv().await.expect("the core is alive");
+				let lost = matches!(&ev, Event::Status(Status::Offline(why)) if why.starts_with("Connection lost"));
+				said.push(ev);
+				if lost {
+					break;
+				}
+			}
+		})
+		.await
+		.expect("the session ended");
+		// The backoff, skipped: the app came to the foreground
+		handle.poke();
+
+		// Session two, same stale cookie, same answer from the node — and
+		// now the door answers the ask the first session made
+		let door = doors.recv().await.expect("the second dial");
+		let (_keep, hangup_rx) = oneshot::channel();
+		tokio::spawn(serve_as_nobody(door, hangup_rx));
+		go.send(()).unwrap();
+		let fresh = time::timeout(within, async {
+			loop {
+				match ev_rx.recv().await.expect("the core is alive") {
+					Event::Token(fresh) => break fresh,
+					ev => said.push(ev),
+				}
+			}
+		})
+		.await
+		.expect("a token that already arrived is used, not sat out");
+		assert_eq!(fresh, "fresh.token");
+		assert_eq!(
+			asks.load(Ordering::SeqCst),
+			1,
+			"asked once, not per session"
+		);
+		assert!(
+			!said
+				.iter()
+				.any(|ev| matches!(ev, Event::Status(Status::SignedOut))),
+			"nothing to tell anyone while the answer is on its way: {said:?}"
+		);
+		// …and the next dial rides it
+		let _door = doors.recv().await.expect("the third dial");
+		assert_eq!(rode.lock().unwrap()[2].as_deref(), Some("fresh.token"));
+		handle.shutdown();
 	}
 }

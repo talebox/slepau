@@ -8,7 +8,14 @@ use std::time::Duration;
 
 use auth::validate::KP;
 use axum::{Extension, Router, error_handling::HandleErrorLayer, routing::get};
-use common::{conf::Conf, node::Slepau, sonnerie::compact_service};
+use common::{
+	conf::Conf,
+	node::Slepau,
+	sonnerie::{
+		maintenance_service,
+		retention::{Policy, Sweep},
+	},
+};
 use hyper::StatusCode;
 use tokio::sync::watch;
 use tower_http::timeout::TimeoutLayer;
@@ -31,6 +38,17 @@ pub const GREETING: &str = "\
 /// `DB_PATH_LOG` — one log for the box, which is what the safety screen
 /// needs it to be.
 pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
+
+/// The one retention knob (docs/persistence.md, "Retention"):
+/// `LOG_RETENTION_DAYS` (or `VREJI_LOG_RETENTION_DAYS`), unset or `0`
+/// keeps every activity record forever — the default, because old
+/// records are the ones people grep — and `N` keeps the last N days.
+pub fn retention() -> Sweep {
+	Sweep::vreji(Policy::window_days(Conf::var(
+		SERVICE,
+		"LOG_RETENTION_DAYS",
+	)))
+}
 
 pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let conf = conf();
@@ -69,7 +87,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				.layer(Extension(shutdown_rx.clone())), // .layer(Extension(resource_tx.clone())),
 		);
 
-	let compact = tokio::spawn(compact_service(shutdown_rx.clone()));
+	let compact = tokio::spawn(maintenance_service(retention(), shutdown_rx.clone()));
 	// The disk trend. vreji writes no records about other people's work —
 	// but this one is nobody else's: it is the box's own free space, and
 	// the screen that asks "am I running out" is the only thing that reads

@@ -1,10 +1,15 @@
 # Persistence
 
-> **Status: built.** `common::spine` carries auth, chunk, media and zarci
-> (`slepau/*/src/db/spine.rs`, `slepau/zarci/src/store/spine.rs`); samn's
-> schedule left the data blob (`schedule.txt`); the CLI door is `talebox
-> spine <auth|chunk|media|zarci> ls|cat|oplog|export|verify|compact`
-> (`slepau/talebox/src/spine.rs`). Kept as the laws and the record of why.
+> **Status: built** (2026-09-07). `common::spine` carries auth, chunk,
+> media and zarci (`slepau/*/src/db/spine.rs`,
+> `slepau/zarci/src/store/spine.rs`); samn's schedule left the data blob
+> (`schedule.txt`); auth's `max_age`/default claims left it too (spine
+> config rows, no row = the code default); the CLI door is `talebox spine
+> <auth|chunk|media|zarci> ls|cat|oplog|export|verify|compact|config`
+> (`slepau/talebox/src/spine.rs`), `config` being the knob; the retention
+> sweep is one implementation (`common::sonnerie::retention`) run by
+> samn's and vreji's 2-hourly upkeep. Kept as the laws and the record of
+> why.
 
 How anything in Slepau that holds data across a restart should behave — the
 laws, the stores, the budgets, and the migration out of what we have now.
@@ -30,8 +35,8 @@ debuggable, and wrong in four ways that only show up over time:
   left a pool head newer than the file — and boot silently took the stale file.
 - **Policy in data.** Config maps rode inside `DBData`, freezing the
   initializing binary's defaults into every box with no interface to change
-  them (see the media planner's "Defaults, retuned" — cured there; auth's
-  `max_age`/default claims and samn's schedule are the remaining carriers).
+  them (see the media planner's "Defaults, retuned" — cured there, then in
+  samn's schedule and auth's `max_age`/default claims; no carrier is left).
 
 Media already left: `spine.redb`, write-through per mutation, an op-log,
 two-speed durability (fsync on precious commits, one barrier per request on
@@ -50,7 +55,11 @@ the batch lane), verified one-time import, ≈0 acked loss. That is the model.
    optimization *of* the log, not the storage model.
 4. **Policy is code, config is a CLI away, data is neither.** Defaults ship in
    the binary and retune with it; the sanctioned knobs live behind the CLI/
-   admin door; neither rides inside the data store.
+   admin door; neither rides inside the data store. A knob is a config row
+   *only while it's turned*: auth's `max_age` reset to "the default" drops
+   its row, so every box nobody configured follows the binary — and a box
+   restored from a pool head comes back on the code default, its knobs a
+   `talebox spine <service> config` away.
 5. **Transactional container, greppable rows, swappable encoding.** The
    problem with JSON was never JSON — it was one giant JSON file as a write
    unit. JSON rows inside redb keep atomic partial writes and human-readable
@@ -118,24 +127,37 @@ and crash windows, not read volume — which is why redb + sonnerie, not sqlite.
 | chunk | decades of writing, 10–100k chunks — **10–200MB** + edit history (`db/history.rs`, the 32-step / 30-day window) | doc rows + op-log | spine ✅ |
 | media | 50–500k records — **50–500MB** metadata (blobs separate) | rows + op-log | spine ✅ |
 | zarci | sales/inventory events, unbounded by design | **pure event log**; `Store` is a fold | spine ✅ |
-| samn | sonnerie history + KBs of config | time-series + config | sonnerie + `schedule.txt` ✅ |
-| vreji | activity records, unbounded | time-series | sonnerie |
+| samn | sonnerie history + KBs of config | time-series + config | sonnerie (a year raw, then 5-min means ✅) + `schedule.txt` ✅ |
+| vreji | activity records, unbounded | time-series | sonnerie (kept, or `LOG_RETENTION_DAYS` ✅) |
 | lanli | rebuildable facts + f16 sidecars ("a re-sweep, never a loss") | savefile | stays as-is |
 | lasna | stateless (fed doc is `common::federation`'s) | — | — |
 
 ## Retention (observations only)
 
 Truth is never expired — it's trimmed behind checkpoints (ops) or kept (rows).
-Observations get a shared retention sweep, one implementation, per-dataset
-policy:
+Observations get a shared retention sweep, one implementation
+(`common::sonnerie::retention`), per-dataset policy:
 
 - **vreji: indefinite by default**, configurable. Activity records are small
   and people grep old ones; deleting by default costs more trust than disk.
+  The knob is `LOG_RETENTION_DAYS` (`VREJI_LOG_RETENTION_DAYS` in the one
+  binary): unset or `0` keeps everything, `N` keeps the last N days, never
+  under a day.
 - **samn: downsample after a year to 5-minute means.** Raw cadence matters for
-  a week of debugging, not for last spring's temperature graph.
+  a week of debugging, not for last spring's temperature graph. One mean per
+  limb per bucket, stamped at the bucket's start, in the wire's own encoding
+  — sensors average, a light is on if it was on, a node's info keeps its
+  last word — so the UI reads folded history exactly as it reads raw.
 
 Neither store does retention automatically — we own the sweep either way, so
-we own it once.
+we own it once: `maintenance_service`, the 2-hourly beat that already
+compacted the log, sweeps its service's dataset first and compacts second.
+Sonnerie is append-only with delete *markers* (a marker hides the rows of
+every transaction file sorted before it), so a fold commits its means first
+under the name that sorts last, then the markers — a crash in between leaves
+raws and means side by side and the next sweep folds from the raws again. A
+row the sweep can't read is carried verbatim, never dropped. The compaction
+right after is what rewrites `main` without the hidden rows.
 
 ## The CLI door
 
@@ -148,7 +170,7 @@ One wrinkle decides the design: **redb holds an exclusive lock**, so:
 - **Box stopped** → open the spine file directly.
 - **Box running** → same verbs over localhost/unix socket with admin auth.
 
-The starting six verbs:
+The verbs:
 
 | Verb | What it answers |
 |---|---|
@@ -158,6 +180,7 @@ The starting six verbs:
 | `export` | break-glass plaintext dump, on demand |
 | `verify` | do counts/hashes agree with the pool |
 | `compact` | reclaim redb's never-shrinking file |
+| `config [key [value]]` / `--unset` | the knobs (law 4): list, read, turn, or back to the code default; the core's bookkeeping rows list but never turn |
 
 Design the verbs *before* extracting `common::spine` — "what would I ask a
 stopped box" is the forcing function for which tables and cursors the crate
@@ -178,8 +201,11 @@ end no longer applies to any service.
    `Store` becomes a fold rebuilt at boot.
 3. **chunk.** The `OpRing` inside the savefile moves into its real home;
    per-commit pool deltas are the prize (household RPO ≈ 0 for the writing).
-4. **samn's schedule** moves out of the data blob whenever we're nearby —
-   same disease media's policy had, same cure (code default + CLI knob).
+4. **samn's schedule** moves out of the data blob — same disease media's
+   policy had, same cure (code default + a knob outside the data). Landed
+   as `schedule.txt`; auth's `max_age`/default claims took the same cure
+   after it (config rows the admin door and `spine auth config` turn, no
+   row = the code default, an old savefile's copy lifted at import once).
 5. media is done; lanli, vreji, lasna stay as they are.
 
 Until a service migrates, the interim rule stands: the boot ladder must

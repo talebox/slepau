@@ -9,6 +9,8 @@ use sonnerie::Record;
 
 use crate::utils::SECS_IN_HOUR;
 
+pub mod retention;
+
 /// Where this box's log lives: `$DB_PATH_LOG`, read **on every call**.
 ///
 /// It was a `lazy_static` once, and that cache had exactly one shape of
@@ -163,10 +165,19 @@ mod tests {
 	}
 }
 
-pub async fn compact_service(mut shutdown_rx: tokio::sync::watch::Receiver<()>) {
+/// The log's upkeep, every 2 hours: this service's retention sweep
+/// ([`retention::Sweep`], docs/persistence.md "Retention"), then a major
+/// compaction — which is also what applies the sweep's delete markers to
+/// `main` and drops them. Both are disk work on the blocking pool: a first
+/// sweep over years of readings must not stall the runtime the door
+/// answers on.
+pub async fn maintenance_service(
+	sweep: retention::Sweep,
+	mut shutdown_rx: tokio::sync::watch::Receiver<()>,
+) {
 	let wait = Duration::from_secs(SECS_IN_HOUR * 2);
 	loop {
-		// Sleep first, compact second. An immediate compact on boot races
+		// Sleep first, work second. An immediate compact on boot races
 		// with the services writing their first records (WouldBlock on the
 		// file lock) and there is nothing to compact on a fresh DB anyway;
 		// a box that was down doesn't need its records compacted in the
@@ -178,9 +189,21 @@ pub async fn compact_service(mut shutdown_rx: tokio::sync::watch::Receiver<()>) 
 				 break;
 			}
 		}
-		match sonnerie::compact(log_dir_set().as_path(), true) {
-			Ok(v) => info!("Compacted {} records.", v),
-			Err(err) => log::error!("Couldn't compact {err:?}"),
+		let sweep = sweep.clone();
+		let dir = log_dir_set();
+		let upkeep = tokio::task::spawn_blocking(move || {
+			match sweep.run(&dir, crate::utils::get_secs()) {
+				Ok(swept) if swept.is_nothing() => {},
+				Ok(swept) => info!("Retention ({:?}): {swept}.", sweep.dataset),
+				Err(err) => error!("Couldn't sweep the log: {err}"),
+			}
+			match sonnerie::compact(&dir, true) {
+				Ok(v) => info!("Compacted {} records.", v),
+				Err(err) => error!("Couldn't compact {err:?}"),
+			}
+		});
+		if let Err(err) = upkeep.await {
+			error!("The log's upkeep died: {err}");
 		}
 		info!("Next compaction in {}h", wait.as_secs() / SECS_IN_HOUR);
 	}

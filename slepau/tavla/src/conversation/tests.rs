@@ -562,3 +562,78 @@ fn test_tree_branching() {
 	assert_eq!(history_b.len(), 3);
 	assert_eq!(history_b[2].content.as_deref(), Some("thanks"));
 }
+
+// ============================================================================
+// TAVLA-4: a save lands whole, and never over a transcript it can't read
+// ============================================================================
+
+/// A fresh, empty conversations dir for `user`, and the path `id` saves to.
+fn user_file(user: &str, id: &str) -> std::path::PathBuf {
+	let dir = crate::config::data_dir().join("conversations").join(user);
+	std::fs::remove_dir_all(&dir).ok();
+	std::fs::create_dir_all(&dir).unwrap();
+	dir.join(format!("{id}.md"))
+}
+
+#[test]
+fn a_save_lands_whole_and_leaves_no_tmp() {
+	let path = user_file("atomic_tester", "babab_dabab");
+	let mut tree =
+		ConversationTree::new("babab_dabab".to_string(), ClientMetrics::default());
+	tree.add_node(None, make_msg(Role::User, Some("hello")));
+	save_conversation("atomic_tester", &mut tree).unwrap();
+	assert!(path.exists());
+	let mut tmp = path.clone().into_os_string();
+	tmp.push(".tmp");
+	assert!(
+		!std::path::Path::new(&tmp).exists(),
+		"the save leaves nothing beside the file"
+	);
+	let loaded = load_conversation("atomic_tester", "babab_dabab").unwrap();
+	assert_eq!(loaded.nodes[0].message.content.as_deref(), Some("hello"));
+}
+
+#[test]
+fn a_torn_transcript_is_never_written_over() {
+	let (user, id) = ("torn_tester", "babab_dabab");
+	let path = user_file(user, id);
+	// What a crash mid-write leaves behind: bytes that aren't a transcript.
+	let torn = "# Conversat";
+	std::fs::write(&path, torn).unwrap();
+	assert_eq!(
+		load_conversation(user, id).unwrap_err().kind(),
+		std::io::ErrorKind::InvalidData
+	);
+
+	// A tree that believes it is this conversation is refused, with a
+	// sentence, and the bytes on disk are the same bytes after.
+	let mut tree = ConversationTree::new(id.to_string(), ClientMetrics::default());
+	tree.add_node(None, make_msg(Role::User, Some("hello")));
+	let err = save_conversation(user, &mut tree).unwrap_err();
+	assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+	assert!(err.to_string().contains("damaged"), "{err}");
+	assert_eq!(std::fs::read_to_string(&path).unwrap(), torn);
+	assert_eq!(tree.metrics.seq, 0, "a refused save is no version");
+}
+
+#[test]
+fn a_minted_id_never_lands_on_a_torn_file() {
+	let user = "torn_minter";
+	let dir = user_file(user, "unused").parent().unwrap().to_path_buf();
+	// The id a plain client's first message would mint…
+	let first = get_or_create_conversation(user, "10.0.0.1", "first words", None);
+	assert!(first.nodes.is_empty());
+	// …is taken by a file that won't parse.
+	let path = dir.join(format!("{}.md", first.id));
+	std::fs::write(&path, "not a transcript\n").unwrap();
+	let again = get_or_create_conversation(user, "10.0.0.1", "first words", None);
+	assert_ne!(
+		again.id, first.id,
+		"an unreadable file is taken, never reused"
+	);
+	assert!(again.nodes.is_empty());
+	assert_eq!(
+		std::fs::read_to_string(&path).unwrap(),
+		"not a transcript\n"
+	);
+}

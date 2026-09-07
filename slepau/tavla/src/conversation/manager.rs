@@ -4,6 +4,7 @@ use std::{
 	time::{SystemTime, UNIX_EPOCH},
 };
 
+use common::init::write_atomic;
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -32,18 +33,29 @@ fn user_dir(user: &str) -> PathBuf {
 /// Write the tree to its file. Every save is a new version: `seq` is
 /// bumped first, so the view a device fetches after the ping carries a
 /// number it can compare with the one it holds.
+///
+/// Whole or not at all (`write_atomic`: tmp, fsync, rename), so a crash
+/// mid-write can't leave a torn transcript. And never over one: a file
+/// that is there but won't parse is refused, `InvalidData` — it is
+/// somebody's conversation and the only copy, whatever this tree
+/// believes it is.
 pub fn save_conversation(user: &str, tree: &mut ConversationTree) -> std::io::Result<()> {
 	let dir = user_dir(user);
 	if !dir.exists() {
 		fs::create_dir_all(&dir)?;
 	}
+	let md_path = dir.join(format!("{}.md", tree.id));
+	if let Ok(existing) = fs::read_to_string(&md_path)
+		&& from_markdown(&existing).is_none()
+	{
+		return Err(std::io::Error::new(
+			std::io::ErrorKind::InvalidData,
+			"That conversation's file is damaged; not writing over it.",
+		));
+	}
 
 	tree.metrics.seq += 1;
-
-	// Save as Markdown
-	let md_content = to_markdown(tree);
-	let md_path = dir.join(format!("{}.md", tree.id));
-	fs::write(md_path, md_content)?;
+	write_atomic(&md_path, to_markdown(tree).as_bytes())?;
 
 	// The reference registry rides the save: media learns what this
 	// conversation now points at (crate::claims).
@@ -133,14 +145,17 @@ pub fn load_conversation(user: &str, id: &str) -> std::io::Result<ConversationTr
 	let conv_dir = user_dir(user);
 	let md_path = conv_dir.join(format!("{}.md", id));
 
-	// Try to load from Markdown first
-	let md_broken = match fs::read_to_string(&md_path) {
-		Ok(md_content) => match from_markdown(&md_content) {
-			Some(tree) => return Ok(tree),
-			None => true,
-		},
-		Err(_) => false,
-	};
+	// The markdown file is the conversation. One that is there but won't
+	// parse is `InvalidData` outright — a legacy JSON beside it must not
+	// "migrate" over the bytes somebody may still recover.
+	if let Ok(md_content) = fs::read_to_string(&md_path) {
+		return from_markdown(&md_content).ok_or_else(|| {
+			std::io::Error::new(
+				std::io::ErrorKind::InvalidData,
+				"Conversation file doesn't parse",
+			)
+		});
+	}
 
 	// Fallback to JSON (for migration)
 	let json_path = conv_dir.join(format!("{}.json", id));
@@ -154,12 +169,6 @@ pub fn load_conversation(user: &str, id: &str) -> std::io::Result<ConversationTr
 		return Ok(tree);
 	}
 
-	if md_broken {
-		return Err(std::io::Error::new(
-			std::io::ErrorKind::InvalidData,
-			"Conversation file doesn't parse",
-		));
-	}
 	Err(std::io::Error::new(
 		std::io::ErrorKind::NotFound,
 		"Conversation not found",
@@ -218,7 +227,18 @@ pub fn get_or_create_conversation(
 		let val = u32::from_le_bytes(hash[0..4].try_into().unwrap());
 		let id = u32_to_proquint(val);
 
-		if let Ok(mut tree) = load_conversation(user, &id) {
+		// An id nobody has is the one to start at. One whose file won't
+		// parse is taken all the same — it is somebody's conversation, and
+		// the next save must not land on it — so it counts as a collision.
+		let tree = match load_conversation(user, &id) {
+			Ok(tree) => Some(tree),
+			Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+			Err(_) => {
+				collision_counter += 1;
+				continue;
+			},
+		};
+		if let Some(mut tree) = tree {
 			// Match heuristic
 			let mut match_found = false;
 

@@ -2,5 +2,6 @@
 
 pub mod ends;
 pub mod fed;
+pub mod pulse;
 pub mod safety;
 pub mod serve;

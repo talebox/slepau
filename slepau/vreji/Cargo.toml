@@ -28,3 +28,8 @@ rand.workspace = true
 futures-util.workspace = true
 sonnerie.workspace = true
 chrono.workspace = true
+
+# `test-util` is `start_paused`: the pulse's cadence and its three-day
+# amber elapse without a test waiting either of them out.
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

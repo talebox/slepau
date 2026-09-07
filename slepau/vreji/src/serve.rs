@@ -20,7 +20,7 @@ use hyper::StatusCode;
 use tokio::sync::watch;
 use tower_http::timeout::TimeoutLayer;
 
-use crate::{ends, safety};
+use crate::{ends, pulse, safety};
 
 pub const SERVICE: &str = "vreji";
 pub const GREETING: &str = "\
@@ -93,6 +93,10 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// the screen that asks "am I running out" is the only thing that reads
 	// it.
 	let disk = tokio::spawn(safety::disk_service(shutdown_rx.clone()));
+	// The pulse. `read` answers the safety question when somebody asks;
+	// this is the task that keeps asking, so a pool that turns red at three
+	// in the morning is told rather than merely true (docs/notifications.md).
+	let pulse = tokio::spawn(pulse::service(pulse::Clock::new(), shutdown_rx.clone()));
 
-	Slepau::bind(conf, app, vec![compact, disk], Box::new(|| {})).await
+	Slepau::bind(conf, app, vec![compact, disk, pulse], Box::new(|| {})).await
 }

@@ -267,7 +267,6 @@ impl From<&Arc<DBChunk>> for ChunkValue {
 pub enum SortType {
 	Modified,
 	ModifiedDynamic(UserAccess),
-	Created,
 }
 pub struct ChunkVec(pub Vec<Arc<DBChunk>>);
 impl ChunkVec {
@@ -276,7 +275,6 @@ impl ChunkVec {
 	pub fn sort(&mut self, graph: &Graph, t: SortType) {
 		self.0.sort_by_cached_key(|v| {
 			-(match &t {
-				SortType::Created => v.chunk().created,
 				SortType::Modified => v.chunk().modified,
 				SortType::ModifiedDynamic(ua) => graph.modified_dynamic(v.chunk().id, ua),
 			} as i64)

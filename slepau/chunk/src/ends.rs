@@ -285,7 +285,9 @@ pub async fn conflicts_get(
 ) -> Result<impl IntoResponse, DbError> {
 	let mut copies = 0;
 	let mut last_at: Option<u64> = None;
-	for chunk in db::read(&db).get_chunks(&user_claims.user) {
+	// Bound to the `let`: a guard in a `for`'s iterator lives for the loop
+	let chunks = db::read(&db).get_chunks(&user_claims.user);
+	for chunk in chunks {
 		if chunk.get_prop::<String>(CONFLICT_OF).is_some() {
 			copies += 1;
 			let modified = chunk.chunk().modified;

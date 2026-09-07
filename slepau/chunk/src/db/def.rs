@@ -71,53 +71,57 @@ impl DB {
 		}
 
 		let mut changed = HashSet::<String>::default();
-		// The records going: the owner rides the spine's `ChunkDel` for
-		// audit, the whole record goes into history as the trash entry
-		let mut to_remove = Vec::<Chunk>::default();
-
+		// What each id gets: the record goes (the owner rides the spine's
+		// `ChunkDel` for audit, the whole record goes into history as the
+		// trash entry), or the user's own access comes off it
+		enum Plan {
+			Remove(Chunk),
+			Replace(DBChunk),
+		}
+		// Every id is checked before any is touched: a bad id in the set
+		// answers with its error and the rest are exactly as they were,
+		// whichever order the set iterates in
+		let mut plans = Vec::with_capacity(ids.len());
 		for id in ids {
-			// Temporary variables for update
-			let mut chunk_to_replace = None;
-			match self.get_chunk_(id) {
-				Some(chunk) => {
-					if chunk.has_access(&(user.to_owned(), Access::Admin).into()) {
-						to_remove.push(chunk.chunk().clone());
-						changed.extend(chunk.access_diff(None));
-					} else if chunk.has_access(&user.into()) {
-						// Have to think about this a bit more, specially when concerning groups
-						// If a user has read access and he/she is part of a group there has to be a way for them to exit out...
-						let mut chunk = DBChunk::from((
-							id,
-							chunk.chunk().value.as_str(),
-							chunk.chunk().owner.as_str(),
-						));
-						let mut access = chunk
-							.get_prop::<HashSet<UserAccess>>("access")
-							.unwrap_or_default();
-						access.retain(|ua| ua.user != user); // Remove all of this users's access
-						if !chunk.r#override("access", json!(access)) {
-							error!("Couldn't do shit here");
-							return Err(DbError::AuthError);
-						};
-						chunk_to_replace = Some(chunk);
-					} else {
-						return Err(DbError::AuthError);
-					}
-				},
-				None => return Err(DbError::NotFound),
-			}
-			// Perform the update
-			if let Some(chunk_to_replace) = chunk_to_replace {
-				let owner = chunk_to_replace.chunk().owner.clone();
-				self.set_chunk(chunk_to_replace, owner.as_str())?;
-
-				changed.insert(user.into());
+			let chunk = self.get_chunk_(id).ok_or(DbError::NotFound)?;
+			if chunk.has_access(&(user.to_owned(), Access::Admin).into()) {
+				changed.extend(chunk.access_diff(None));
+				plans.push(Plan::Remove(chunk.chunk().clone()));
+			} else if chunk.has_access(&user.into()) {
+				// Have to think about this a bit more, specially when concerning groups
+				// If a user has read access and he/she is part of a group there has to be a way for them to exit out...
+				let mut chunk = DBChunk::from((
+					id,
+					chunk.chunk().value.as_str(),
+					chunk.chunk().owner.as_str(),
+				));
+				let mut access = chunk
+					.get_prop::<HashSet<UserAccess>>("access")
+					.unwrap_or_default();
+				access.retain(|ua| ua.user != user); // Remove all of this users's access
+				if !chunk.r#override("access", json!(access)) {
+					error!("Couldn't do shit here");
+					return Err(DbError::AuthError);
+				};
+				plans.push(Plan::Replace(chunk));
+			} else {
+				return Err(DbError::AuthError);
 			}
 		}
 
-		// Delete all them chunks which have to be deleted
-		for record in &to_remove {
-			self.graph_mut().remove(record.id);
+		let mut to_remove = Vec::<Chunk>::default();
+		for plan in plans {
+			match plan {
+				Plan::Remove(record) => {
+					self.graph_mut().remove(record.id);
+					to_remove.push(record);
+				},
+				Plan::Replace(chunk) => {
+					let owner = chunk.chunk().owner.clone();
+					self.set_chunk(chunk, owner.as_str())?;
+					changed.insert(user.into());
+				},
+			}
 		}
 
 		// Write-through (the self-removal branch above committed via its
@@ -234,6 +238,26 @@ impl DB {
 		}
 
 		Ok(diff_users)
+	}
+
+	/// A note under the id the client minted — or `Ok(None)` when that id
+	/// is already taken, by anyone's note. The insert is the check, under
+	/// the one `&mut self`: looked up a moment earlier under a read guard,
+	/// an id landing in the gap turned the create into an update — the
+	/// same user's note silently overwritten, or `AuthError` where the
+	/// answer was "taken".
+	pub fn create(
+		&mut self,
+		chunk: DBChunk,
+		user: &str,
+	) -> Result<Option<HashSet<String>>, DbError> {
+		if user == "public" {
+			return Err(DbError::AuthError);
+		}
+		if self.contains(chunk.chunk().id) {
+			return Ok(None);
+		}
+		self.set_chunk(chunk, user).map(Some)
 	}
 
 	/// **The steps back a user may take on a note, newest first.**

@@ -5,7 +5,7 @@ use common::utils::{
 };
 use log::error;
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::{
 	chunk::{Chunk, ChunkId},
@@ -155,15 +155,6 @@ impl DBChunk {
 			.symmetric_difference(&access_other)
 			.map(|v| v.user.clone())
 			.collect()
-	}
-	pub fn props_diff(&self, other: Option<&Self>) -> HashSet<String> {
-		let mut props = self.props().into_iter().collect::<Map<String, Value>>();
-		let props_other = other
-			.map(|o| o.props().into_iter().collect::<Map<String, Value>>())
-			.unwrap_or_default();
-		props.retain(|k, v| props_other.get(k).map(|_v| _v != v).unwrap_or(true));
-
-		props.into_iter().map(|(k, _)| k).collect()
 	}
 	/// Gets a static property.
 	pub fn get_prop<T: for<'de> Deserialize<'de>>(&self, v: &str) -> Option<T> {

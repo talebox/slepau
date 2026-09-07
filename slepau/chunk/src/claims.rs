@@ -78,7 +78,8 @@ type Notes = HashMap<String, (BTreeSet<String>, bool)>;
 /// statement beats trusting any event stream to have been complete.
 fn snapshot(db: &LockedAtomic<DB>) -> Notes {
 	let mut notes = Notes::new();
-	db::read(db).for_each_value(|id, value, public| {
+	let graph = db::read(db).snapshot();
+	graph.for_each_value(|id, value, public| {
 		let r = refs_in(value);
 		if !r.is_empty() {
 			notes.insert(id.to_quint(), (r, public));

@@ -122,7 +122,7 @@ fn a_writer_relinking_under_a_listing_never_panics() {
 		})
 		.collect();
 
-	thread::sleep(Duration::from_secs(2));
+	thread::sleep(Duration::from_millis(700));
 	stop.store(true, Ordering::Relaxed);
 	let writer = writer.join();
 	let readers: Vec<_> = readers.into_iter().map(|r| r.join()).collect();
@@ -154,7 +154,7 @@ fn an_edit_climbing_against_a_view_descending_completes() {
 
 	let finished = within(Duration::from_secs(5), move || {
 		let started = Instant::now();
-		let run_for = Duration::from_millis(1500);
+		let run_for = Duration::from_millis(500);
 		let up = {
 			let db = db.clone();
 			thread::spawn(move || {

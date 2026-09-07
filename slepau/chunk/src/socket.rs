@@ -744,36 +744,33 @@ pub(crate) fn write_journaled(
 		Ok(outcome)
 	};
 
-	// `get_chunk_` ignores access on purpose: an id taken by someone
-	// else's note is still taken
-	let known = db::read(db).contains(id);
-
-	// 2. Create with the id the client minted
-	if !known {
-		if base.is_some() {
-			// Editing something we've never had. Nothing to fork from
-			return Ok(Journaled::Refused("NotFound".into()));
-		}
-		let db_chunk = DBChunk::from((Some(id), value.as_str(), user));
-		let users_to_notify = match db::write(db).set_chunk(db_chunk, user) {
-			Ok(v) => v,
-			Err(err) => return Ok(Journaled::Refused(reason(&err))),
-		};
-		ctx
-			.tx_resource
-			.send(ResourceMessage::from(("chunks", users_to_notify)))
-			.ok();
-		log_actor_id("chunk_put", ip.0, user, id.inner().into());
-		return Ok(Journaled::Landed(record(
-			db,
-			landed(Outcome::Created, id, None),
-		)?));
-	}
-
-	// 3. A create whose id someone else got to first
+	// 2. Create with the id the client minted. The insert is the check
+	// (`DB::create`, one `&mut self`): looked up a moment earlier, an id
+	// landing in the gap turned the create into an update. An id taken by
+	// anyone's note is taken.
 	let Some(base) = base else {
-		return Ok(Journaled::Refused("IdTaken".into()));
+		let db_chunk = DBChunk::from((Some(id), value.as_str(), user));
+		let created = db::write(db).create(db_chunk, user);
+		return match created {
+			Ok(Some(users_to_notify)) => {
+				ctx
+					.tx_resource
+					.send(ResourceMessage::from(("chunks", users_to_notify)))
+					.ok();
+				log_actor_id("chunk_put", ip.0, user, id.inner().into());
+				Ok(Journaled::Landed(record(
+					db,
+					landed(Outcome::Created, id, None),
+				)?))
+			},
+			// 3. A create whose id someone else got to first
+			Ok(None) => Ok(Journaled::Refused("IdTaken".into())),
+			Err(err) => Ok(Journaled::Refused(reason(&err))),
+		};
 	};
+	// A base names a note the writer has seen; one we've never had is
+	// nothing to fork from, and `fast_forward` answers `NotFound` for it
+	// where it checks the base.
 
 	// 4. Fast-forward: the writer had the current value, as today. The
 	// base is checked where the value is applied, under the one write

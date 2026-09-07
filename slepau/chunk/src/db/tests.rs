@@ -841,7 +841,6 @@ fn a_fast_forward_checks_its_base_where_it_applies() {
 /// with its error and leaves the rest exactly as they were — whichever
 /// order the set happens to iterate in.
 #[test]
-#[ignore = "red until the D2 review fixes land"]
 fn a_delete_with_a_bad_id_changes_nothing() {
 	for _ in 0..20 {
 		let mut db = DB::default();
@@ -863,4 +862,38 @@ fn a_delete_with_a_bad_id_changes_nothing() {
 		assert!(db.get_chunk(shared, "nina").is_some());
 		assert_eq!(db.get_chunks("john").len(), 2, "john lost nothing either");
 	}
+}
+
+/// **A create is the check for its own id.** Under one `&mut self`: an id
+/// already taken — by anyone — answers "taken", never an update, never a
+/// silent overwrite of the same user's note.
+#[test]
+fn a_create_is_the_check_for_its_own_id() {
+	let mut db = DB::default();
+	let id = init_note(&mut db, "# Mine\n");
+	assert_eq!(
+		db.create(DBChunk::from((Some(id), "# Theirs\n", "nina")), "nina"),
+		Ok(None),
+		"another user's create on a taken id is taken, not an update refused"
+	);
+	assert_eq!(
+		db.create(DBChunk::from((Some(id), "# Over\n", "john")), "john"),
+		Ok(None),
+		"the same user's is taken too — never an overwrite"
+	);
+	assert_eq!(value_of(&db, id, "john"), "# Mine\n");
+	let fresh = Id::default();
+	assert_eq!(
+		db.create(DBChunk::from((Some(fresh), "# New\n", "nina")), "nina"),
+		Ok(Some(HashSet::from(["nina".into()]))),
+		"a fresh id lands, and says who to tell"
+	);
+	assert!(db.get_chunk(fresh, "nina").is_some());
+	assert_eq!(
+		db.create(
+			DBChunk::from((Some(Id::default()), "# No\n", "public")),
+			"public"
+		),
+		Err(DbError::AuthError)
+	);
 }

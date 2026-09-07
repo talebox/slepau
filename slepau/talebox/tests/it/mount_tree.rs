@@ -260,6 +260,9 @@ fn the_mv_torture_ends_where_a_straight_replay_says() {
 		t.mkdir(&format!("wide/d_{i:03}"));
 	}
 	let wide = ino_of(&mut t.room, "wide");
+	// An op answers once its line is down; the drain is the courier's (D9),
+	// so the ids arrive when it has landed them — wait for that here
+	t.room.drain();
 	let before: BTreeMap<String, String> = t
 		.room
 		.readdir(wide)
@@ -275,6 +278,7 @@ fn the_mv_torture_ends_where_a_straight_replay_says() {
 	assert_eq!(before.len(), 120);
 	let calls = t.room.wire_calls();
 	t.mv("wide", "wider");
+	t.room.drain();
 	assert!(
 		t.room.wire_calls() - calls <= 2,
 		"a 120-child rename is one row, not a rewrite: {} calls",
@@ -398,6 +402,9 @@ fn two_machines_see_one_edit() {
 	let text = b"what A wrote, B reads\n";
 	a.write(note.ino, 0, text).unwrap();
 	a.release(note.ino).unwrap();
+	// The close answered once the line was down; the drain is the
+	// courier's (D9) — wait for it before B looks
+	a.drain();
 	assert_eq!(a.pending_count(), 0, "A's edits are home");
 
 	let b_shared = b.lookup(TREE_ROOT_INO, "shared").expect("B sees A's dir");
@@ -413,6 +420,7 @@ fn two_machines_see_one_edit() {
 	let a_shared = ino_of(&mut a, "shared");
 	a.rename(a_shared, "note.txt", a_shared, "renamed.txt")
 		.unwrap();
+	a.drain();
 	assert_eq!(a.pending_count(), 0);
 	let t0 = Instant::now();
 	let seen = loop {
@@ -443,6 +451,7 @@ fn two_machines_see_one_edit() {
 
 	// The nudge (what a resource ping will ride): forget, see instantly
 	a.mkdir(a_shared, "sub").unwrap();
+	a.drain();
 	b.forget();
 	assert!(
 		b.lookup(b_shared.ino, "sub").is_ok(),

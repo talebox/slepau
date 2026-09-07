@@ -70,6 +70,13 @@ const SWEEP_EVERY: Duration = Duration::from_secs(5);
 /// Our ping cadence — the node's own is 20s, this only proves the send half
 const PING_EVERY: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long an HTTP answer may go quiet before the request is given up
+/// on. Idle, not total: a 2 GB blob on a slow link must be allowed to take
+/// its time, but a door that accepted and never answers — or went silent
+/// halfway — used to hold the caller forever, and under dacru's
+/// single-threaded FUSE dispatch that froze the whole mount (DACRU-2, P7).
+/// Every hand-rolled helper below reads its answer through [`read_answer`].
+const READ_IDLE: Duration = Duration::from_secs(30);
 /// The node pings every 20s, so 45s of silence means the wire is gone:
 /// two missed pings plus slack.
 const WIRE_SILENT: Duration = Duration::from_secs(45);
@@ -2149,6 +2156,33 @@ pub(crate) async fn connect(
 	Ok(ws)
 }
 
+/// Reads a `connection: close` answer to EOF — the way every helper here
+/// does, no content-length or chunked parsing to get wrong — giving up
+/// once the wire stays quiet for `idle`. A stalled peer is an error the
+/// caller can act on, never a wait it can't.
+async fn read_answer(
+	stream: &mut Stream,
+	raw: &mut Vec<u8>,
+	host: &str,
+	idle: Duration,
+) -> Result<(), String> {
+	let mut chunk = [0u8; 16 * 1024];
+	loop {
+		let n = match time::timeout(idle, stream.read(&mut chunk)).await {
+			Ok(Ok(0)) => return Ok(()),
+			Ok(Ok(n)) => n,
+			Ok(Err(err)) => return Err(format!("Couldn't read {host}'s answer: {err}")),
+			Err(_) => {
+				return Err(format!(
+					"{host} went quiet for {}s without finishing its answer",
+					idle.as_secs()
+				));
+			},
+		};
+		raw.extend_from_slice(&chunk[..n]);
+	}
+}
+
 /// Logs in over HTTPS and returns the `auth` token.
 ///
 /// Deliberately a hand-rolled request: one TLS stack for the whole core
@@ -2172,10 +2206,7 @@ pub async fn login(cfg: &Config, user: &str, pass: &str) -> Result<String, Strin
 	// `connection: close` means read to EOF: no content-length or chunked
 	// parsing to get wrong
 	let mut raw = Vec::new();
-	stream
-		.read_to_end(&mut raw)
-		.await
-		.map_err(|err| format!("Couldn't read {host}'s answer: {err}"))?;
+	read_answer(&mut stream, &mut raw, &host, READ_IDLE).await?;
 	let text = String::from_utf8_lossy(&raw);
 	let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
 	let status = head
@@ -2228,10 +2259,7 @@ pub async fn delete_json(
 
 	// `connection: close` means read to EOF, as login does
 	let mut raw = Vec::new();
-	stream
-		.read_to_end(&mut raw)
-		.await
-		.map_err(|err| format!("Couldn't read {host}'s answer: {err}"))?;
+	read_answer(&mut stream, &mut raw, &host, READ_IDLE).await?;
 	let text = String::from_utf8_lossy(&raw);
 	let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
 	let status = head
@@ -2362,10 +2390,7 @@ async fn post_bytes(
 
 	// `connection: close` means read to EOF, as login does
 	let mut raw = Vec::new();
-	stream
-		.read_to_end(&mut raw)
-		.await
-		.map_err(|err| format!("Couldn't read {host}'s answer: {err}"))?;
+	read_answer(&mut stream, &mut raw, &host, READ_IDLE).await?;
 	let text = String::from_utf8_lossy(&raw);
 	let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
 	let status = head
@@ -2428,10 +2453,7 @@ pub async fn post_raw_with(
 
 	// `connection: close` means read to EOF, as login does
 	let mut raw = Vec::new();
-	stream
-		.read_to_end(&mut raw)
-		.await
-		.map_err(|err| format!("Couldn't read {host}'s answer: {err}"))?;
+	read_answer(&mut stream, &mut raw, &host, READ_IDLE).await?;
 	let text = String::from_utf8_lossy(&raw);
 	let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
 	let status = head
@@ -2469,10 +2491,7 @@ pub async fn get_raw(
 
 	// `connection: close` means read to EOF, as login does
 	let mut raw = Vec::new();
-	stream
-		.read_to_end(&mut raw)
-		.await
-		.map_err(|err| format!("Couldn't read {host}'s answer: {err}"))?;
+	read_answer(&mut stream, &mut raw, &host, READ_IDLE).await?;
 	let at = raw
 		.windows(4)
 		.position(|w| w == b"\r\n\r\n")
@@ -3815,5 +3834,59 @@ mod tests {
 			Outcome::Duplicate
 		);
 		assert_eq!(dials.load(Ordering::SeqCst), 1, "the same wire, no redial");
+	}
+
+	/// DACRU-2a (P7): a door that accepts and never answers must not hold
+	/// the caller forever — under dacru's single-threaded FUSE dispatch that
+	/// was the whole mount frozen. The answer is read through one idle
+	/// deadline, so a stalled peer is an error within it.
+	#[tokio::test]
+	async fn a_door_that_accepts_and_never_answers_errors_within_the_deadline() {
+		let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+		let port = listener.local_addr().unwrap().port();
+		// Accepts, then sits on the connection until the test is over
+		let (keep_tx, keep_rx) = std::sync::mpsc::channel::<()>();
+		std::thread::spawn(move || {
+			let held = listener.accept().ok();
+			keep_rx.recv().ok();
+			drop(held);
+		});
+		let c = cfg(&format!("http://127.0.0.1:{port}"));
+		let mut stream = open(&c).await.expect("the dial itself is fine");
+		stream.write_all(b"GET /x HTTP/1.1\r\n\r\n").await.unwrap();
+		let idle = Duration::from_millis(300);
+		let t0 = std::time::Instant::now();
+		let mut raw = Vec::new();
+		let err = read_answer(&mut stream, &mut raw, "127.0.0.1", idle)
+			.await
+			.expect_err("nobody answered: say so");
+		assert!(err.contains("went quiet"), "{err}");
+		assert!(
+			t0.elapsed() < idle * 4,
+			"the deadline is the bound: {:?}",
+			t0.elapsed()
+		);
+		drop(keep_tx);
+	}
+
+	/// The class, not the instance: every hand-rolled helper reads its
+	/// answer through [`read_answer`] — a bare `read_to_end` anywhere in
+	/// this file would be a deadline-free wait creeping back in.
+	#[test]
+	fn every_http_helper_reads_through_the_idle_deadline() {
+		let src = include_str!("conn.rs");
+		// Spelled in two halves so this line doesn't count itself
+		let call = concat!("read_to_", "end(");
+		let bare = src
+			.lines()
+			.filter(|l| l.contains(call) && !l.trim_start().starts_with("//"))
+			.count();
+		assert_eq!(bare, 0, "a read_to_end without a deadline");
+		let through = concat!("read_answer(&mut stream, ", "&mut raw, &host, READ_IDLE)");
+		assert_eq!(
+			src.matches(through).count(),
+			5,
+			"login, delete_json, post_bytes, post_raw_with, get_raw"
+		);
 	}
 }

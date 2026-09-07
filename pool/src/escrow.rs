@@ -319,11 +319,18 @@ impl Secrets {
 	/// Opening an old kit over a live keyring must never quietly replace
 	/// `family.k` — everything sealed under the live key dies with it.
 	/// All-or-nothing: the conflict check runs before the first byte lands.
+	/// And only "not there" passes the guard: a live key this process can't
+	/// read is still a live key, not room to write into.
 	pub fn write_into(&self, dir: &Path) -> PoolResult<Vec<PathBuf>> {
 		for (name, bytes) in &self.0 {
 			Self::check_name(name)?;
 			let path = dir.join(name);
-			if let Ok(existing) = fs::read(&path) {
+			let existing = match fs::read(&path) {
+				Ok(existing) => Some(existing),
+				Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+				Err(e) => return Err(PoolError::Io(format!("{path:?}: {e}"))),
+			};
+			if let Some(existing) = existing {
 				if existing != bytes.0 {
 					return Err(PoolError::Refused(format!(
 						"{path:?} is already there, with different contents. \

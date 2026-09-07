@@ -78,11 +78,18 @@ impl FamilyKey {
 	pub fn from_bytes(bytes: [u8; 32]) -> Self { Self(bytes) }
 	pub fn mint() -> Self { Self(rand::random()) }
 
+	/// Reads the key at `path`; `None` if there isn't one yet.
+	pub fn load(path: &Path) -> PoolResult<Option<Self>> {
+		Ok(read_key::<32>(path)?.map(Self))
+	}
+
 	/// Reads the key at `path`, minting and persisting one if absent — pool
-	/// creation is the ceremony, so a first boot needs no human.
+	/// creation is the ceremony, so a first boot needs no human. The caller
+	/// decides whether absent means first boot: [`crate::Pool::open_at`]
+	/// refuses to mint over a pool that already has history.
 	pub fn load_or_mint(path: &Path) -> PoolResult<Self> {
-		match read_key::<32>(path)? {
-			Some(bytes) => Ok(Self(bytes)),
+		match Self::load(path)? {
+			Some(key) => Ok(key),
 			None => {
 				let key = Self::mint();
 				write_key(path, &key.0)?;
@@ -152,9 +159,17 @@ impl FamilyKey {
 
 /// Reads exactly `N` raw key bytes, `None` if the file isn't there yet.
 /// Raw bytes on disk, like auth's `keys/*.k` — one convention, one `keys/`.
+///
+/// Only "not there" is `None`. A permissions error (a sudo'd restore), a
+/// dying disk — anything else — is an error, because every caller's other
+/// branch is *mint and persist*, and a rename needs only the directory's
+/// permission: the unreadable key gets replaced, the box boots green, and
+/// every blob already sealed answers "Decrypt failed" months later.
 pub(crate) fn read_key<const N: usize>(path: &Path) -> PoolResult<Option<[u8; N]>> {
-	let Ok(bytes) = fs::read(path) else {
-		return Ok(None);
+	let bytes = match fs::read(path) {
+		Ok(bytes) => bytes,
+		Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+		Err(e) => return Err(PoolError::Io(format!("{path:?}: {e}"))),
 	};
 	let bytes: [u8; N] = bytes.try_into().map_err(|_| {
 		PoolError::Format(format!(

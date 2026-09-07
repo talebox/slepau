@@ -120,6 +120,22 @@ impl Store {
 		remove_ok(&self.path_of(address))
 	}
 
+	/// Whether the store holds any blob at all — the first one found is
+	/// the answer, so an estate-sized pool doesn't pay for a full walk.
+	pub fn has_any(&self) -> PoolResult<bool> {
+		for a in read_dir(&self.root)? {
+			for b in read_dir(&a)? {
+				let any = read_dir(&b)?
+					.iter()
+					.any(|p| p.extension().is_none_or(|e| e != "part") && p.is_file());
+				if any {
+					return Ok(true);
+				}
+			}
+		}
+		Ok(false)
+	}
+
 	/// Every address the store holds. Names that don't parse as an address
 	/// are skipped and logged rather than fatal — a pool folder is a place
 	/// humans occasionally drop things.

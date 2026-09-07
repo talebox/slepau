@@ -1214,6 +1214,116 @@ fn keys_are_minted_once_and_then_reused() {
 	assert_eq!(again.latest_head("chunk").unwrap(), Some(head));
 }
 
+/// **An unreadable key is never minted over.** A permissions error after a
+/// sudo'd restore, or a dying disk, must not read as "no key yet": the mint
+/// lands over the real key by rename (a directory permission), the box
+/// boots green, and every blob already sealed answers "Decrypt failed" at
+/// restore time, months later. Same rule for every key reader.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_key_is_never_minted_over() {
+	use std::os::unix::fs::PermissionsExt;
+
+	use crate::{
+		release::RootKey,
+		seal::{read_key32, write_key32},
+	};
+	let dir = tmp("unreadable_key");
+	let (family, node) = (dir.join("keys/family.k"), dir.join("keys/node.k"));
+	let root = dir.join("pool");
+	let data = dbish(300, 61);
+	Pool::open_at(&root, &family, &node)
+		.unwrap()
+		.snapshot("chunk", &data, &Budget::unlimited())
+		.unwrap();
+	let before = (fs::read(&family).unwrap(), fs::read(&node).unwrap());
+
+	for key in [&family, &node] {
+		fs::set_permissions(key, fs::Permissions::from_mode(0o000)).unwrap();
+		if fs::read(key).is_ok() {
+			return; // root reads through permission bits; nothing to pin here
+		}
+		let err = Pool::open_at(&root, &family, &node)
+			.err()
+			.expect("opened over a bad key");
+		assert!(matches!(err, PoolError::Io(_)), "{err}");
+		assert!(matches!(read_key32(key), Err(PoolError::Io(_))));
+		fs::set_permissions(key, fs::Permissions::from_mode(0o600)).unwrap();
+	}
+	assert_eq!(
+		(fs::read(&family).unwrap(), fs::read(&node).unwrap()),
+		before,
+		"the key files are untouched"
+	);
+	assert_eq!(
+		Pool::open_at(&root, &family, &node)
+			.unwrap()
+			.restore("chunk")
+			.unwrap(),
+		data
+	);
+
+	// The release root reads its secret the same way
+	let (secret, public) = (dir.join("keys/release.k"), dir.join("keys/release.pub"));
+	write_key32(&secret, &[7u8; 32]).unwrap();
+	fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
+	let err = RootKey::load_or_mint(&secret, &public)
+		.err()
+		.expect("minted over a bad key");
+	assert!(matches!(err, PoolError::Io(_)), "{err}");
+	assert!(
+		!public.exists(),
+		"no public half for a key that wasn't read"
+	);
+	fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
+	assert_eq!(fs::read(&secret).unwrap(), [7u8; 32]);
+}
+
+/// **A pool with history and no key is a restore that forgot its keyring,
+/// not a first boot.** Minting would seal new blobs under a key nothing
+/// else has, beside blobs nothing can read any more; a fresh node key can't
+/// believe the heads the old one signed, and gc sweeps what it can't
+/// believe. Either way the estate is gone and the box said nothing.
+#[test]
+fn a_pool_with_history_never_mints_a_key() {
+	let dir = tmp("no_mint_over_history");
+	let (family, node) = (dir.join("keys/family.k"), dir.join("keys/node.k"));
+	let root = dir.join("pool");
+	let data = dbish(300, 67);
+	Pool::open_at(&root, &family, &node)
+		.unwrap()
+		.snapshot("chunk", &data, &Budget::unlimited())
+		.unwrap();
+	let before = (fs::read(&family).unwrap(), fs::read(&node).unwrap());
+
+	for (key, bytes) in [(&family, &before.0), (&node, &before.1)] {
+		fs::remove_file(key).unwrap();
+		let err = Pool::open_at(&root, &family, &node)
+			.err()
+			.expect("opened over a bad key");
+		assert!(matches!(err, PoolError::Refused(_)), "{err}");
+		assert!(!key.exists(), "a refusal mints nothing");
+		fs::write(key, bytes).unwrap();
+	}
+	assert_eq!(
+		Pool::open_at(&root, &family, &node)
+			.unwrap()
+			.restore("chunk")
+			.unwrap(),
+		data
+	);
+
+	// An empty folder is still a first boot, and needs no human
+	let fresh = dir.join("fresh");
+	Pool::open_at(
+		&fresh,
+		&dir.join("fresh_keys/family.k"),
+		&dir.join("fresh_keys/node.k"),
+	)
+	.unwrap();
+	assert!(dir.join("fresh_keys/family.k").is_file());
+}
+
 /// The doc's test-of-absence: the pool must never leak into `client`. The app
 /// holds no family key and never seals — if it did, "the phone was stolen"
 /// would become "the estate was stolen".

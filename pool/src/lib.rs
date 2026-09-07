@@ -539,6 +539,13 @@ impl Pool {
 	}
 
 	/// `open` with explicit paths — what tests and the CLI's `--pool` use.
+	///
+	/// A missing key is a first boot only while the pool is empty. A pool
+	/// with blobs or heads and no key is a restore that forgot its keyring,
+	/// and minting there is how an estate dies quietly: new blobs sealed
+	/// under a key nothing else has, beside blobs nothing can read any more
+	/// — or a fresh node key that can't believe the heads the old one
+	/// signed, whose blobs gc then sweeps. Refused, so a human hears.
 	pub fn open_at(
 		root: impl Into<PathBuf>,
 		family: &Path,
@@ -546,9 +553,21 @@ impl Pool {
 	) -> PoolResult<Self> {
 		let root = root.into();
 		store::mkdir(&root)?;
-		let family = FamilyKey::load_or_mint(family)?;
-		let node = NodeKey::load_or_mint(node)?;
 		let store = Store::new(&root)?;
+		let family = match FamilyKey::load(family)? {
+			Some(key) => key,
+			None => {
+				Self::first_boot_or_refuse(&root, &store, family)?;
+				FamilyKey::load_or_mint(family)?
+			},
+		};
+		let node = match NodeKey::load(node)? {
+			Some(key) => key,
+			None => {
+				Self::first_boot_or_refuse(&root, &store, node)?;
+				NodeKey::load_or_mint(node)?
+			},
+		};
 		let heads = Heads::new(&root, node.public())?;
 		let swept = store.sweep_partials()?;
 		if swept > 0 {
@@ -563,6 +582,18 @@ impl Pool {
 			placer: OnceLock::new(),
 			placement_applied: AtomicBool::new(false),
 		})
+	}
+
+	/// `Ok` while the pool has no history yet; see [`Pool::open_at`].
+	fn first_boot_or_refuse(root: &Path, store: &Store, key: &Path) -> PoolResult<()> {
+		if !store.has_any()? && !Heads::any_on_disk(root)? {
+			return Ok(());
+		}
+		Err(PoolError::Refused(format!(
+			"{key:?} is missing, but the pool at {root:?} already has history. A new key \
+			 would lose everything sealed under the old one \u{2014} put your keyring back \
+			 first, or open your recovery kit."
+		)))
 	}
 
 	/// Gives the pool a wire, at open time. See [`Placer`].

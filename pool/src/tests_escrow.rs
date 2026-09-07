@@ -310,6 +310,34 @@ fn opening_a_kit_never_clobbers_live_keys() {
 	assert_eq!(fs::read(keys.join("family.k")).unwrap(), vec![2u8; 32]);
 }
 
+/// **The guard survives an unreadable live key.** A `family.k` that errors
+/// on read (permissions after a sudo'd restore) is a live key it can't
+/// compare against, not an absent one — refusing is the only answer that
+/// can't eat the estate.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_live_key_is_still_guarded() {
+	use std::os::unix::fs::PermissionsExt;
+	let dir = tmp("unreadable_live");
+	let keys = dir.join("keys");
+	let secrets = keyring();
+	secrets.write_into(&keys).unwrap();
+	let live = keys.join("family.k");
+	fs::write(&live, vec![9u8; 32]).unwrap();
+	fs::set_permissions(&live, fs::Permissions::from_mode(0o000)).unwrap();
+	if fs::read(&live).is_ok() {
+		return; // root reads through permission bits; nothing to pin here
+	}
+	let err = secrets.write_into(&keys).unwrap_err();
+	assert!(matches!(err, PoolError::Io(_)), "{err}");
+	fs::set_permissions(&live, fs::Permissions::from_mode(0o600)).unwrap();
+	assert_eq!(
+		fs::read(&live).unwrap(),
+		vec![9u8; 32],
+		"nothing was written over it"
+	);
+}
+
 #[test]
 fn a_tampered_label_is_caught_on_open() {
 	// The name list is the envelope's public label, outside the AEAD — the

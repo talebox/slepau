@@ -361,10 +361,17 @@ pub struct NodeKey(SigningKey);
 impl NodeKey {
 	pub fn mint() -> Self { Self(SigningKey::from_bytes(&rand::random())) }
 
+	/// Reads the node key at `path`; `None` if there isn't one yet.
+	pub fn load(path: &Path) -> PoolResult<Option<Self>> {
+		Ok(read_key::<32>(path)?.map(|bytes| Self(SigningKey::from_bytes(&bytes))))
+	}
+
 	/// Reads the node key at `path`, minting and persisting one if absent.
+	/// Whether absent means first boot is the caller's call — see
+	/// [`crate::Pool::open_at`].
 	pub fn load_or_mint(path: &Path) -> PoolResult<Self> {
-		match read_key::<32>(path)? {
-			Some(bytes) => Ok(Self(SigningKey::from_bytes(&bytes))),
+		match Self::load(path)? {
+			Some(key) => Ok(key),
 			None => {
 				let key = Self::mint();
 				write_key(path, &key.0.to_bytes())?;
@@ -740,6 +747,28 @@ impl Heads {
 		self.dir(dataset).join(format!("{seq:020}.json"))
 	}
 	fn high_path(&self, dataset: &str) -> PathBuf { self.dir(dataset).join("high.json") }
+
+	/// Whether `<pool>/heads/` holds any head at all — the question
+	/// [`crate::Pool::open_at`] asks before it may mint a key, and it has
+	/// no `Heads` yet to ask. Same walk as [`Heads::datasets`], stopping at
+	/// the first file.
+	pub fn any_on_disk(pool: &Path) -> PoolResult<bool> {
+		for dir in read_dir(&pool.join("heads"))? {
+			if !dir.is_dir() {
+				continue;
+			}
+			let inside = read_dir(&dir)?;
+			if inside.iter().any(|p| p.is_file()) {
+				return Ok(true);
+			}
+			for sub in inside.iter().filter(|p| p.is_dir()) {
+				if read_dir(sub)?.iter().any(|p| p.is_file()) {
+					return Ok(true);
+				}
+			}
+		}
+		Ok(false)
+	}
 
 	/// Every dataset on disk, bare and prefixed alike, sorted.
 	///

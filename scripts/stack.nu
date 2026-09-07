@@ -44,6 +44,14 @@ export def stack_ports []: nothing -> record { route_ports "stack" }
 
 # The keys a throwaway stack seals into — all under `$t`, never the repo's
 # real `keys/`, which config/dev.toml would otherwise point them at.
+#
+# The files beside the keys go with them: auth *writes* `devices.json` and
+# `revoked.json` (its DB projected, at boot and on every login), and every
+# slepau re-reads them by mtime. Left at their `keys/` defaults, a lane's
+# auth would overwrite the dev lane's registry with its own seed users, and
+# the dev box would forget every device it had enrolled until its next
+# restart — a mount then gets "the device isn't enrolled here" every quarter
+# hour. Same list as the `tests/it` node harness (`node/mod.rs`).
 def stack_keys [t: string]: nothing -> record {
 	{
 		K_PRIVATE: $"($t)/private.k"
@@ -51,6 +59,12 @@ def stack_keys [t: string]: nothing -> record {
 		K_SECRET: $"($t)/secret.k"
 		K_FAMILY: $"($t)/family.k"
 		K_NODE: $"($t)/node.k"
+		REVOKED_PATH: $"($t)/revoked.json"
+		REVOKED_CARRY_PATH: $"($t)/revoked.carry.json"
+		DEVICES_PATH: $"($t)/devices.json"
+		# Unset, the default is a bare relative `pocket`, and the dev shell's
+		# own `.tmp/pocket` would be inherited.
+		POCKET_DIR: $"($t)/pocket"
 	}
 }
 

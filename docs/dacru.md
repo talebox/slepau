@@ -91,8 +91,28 @@ Not a webview: the filesystem *is* the UI.
   `tree/` the room's own journal. A save with nobody to carry it (the
   wire half gone) is `EIO`, not a silent OK. A rewrite in `tree/` is one
   journal line — the old entry's `rm` folded into the new `link` — so a
-  full queue refuses the whole of it and the old version stands.
-  (Robustness 2026-09-06 DACRU-3, DACRU-5.)
+  full queue refuses the whole of it and the old version stands. An
+  outbox line leaves only once the core's own journal holds the write —
+  no ack ever outruns the disk. (Robustness 2026-09-06 DACRU-3, DACRU-5.)
+- **The syncer owns the wire; a syscall never does.** fuser answers
+  every syscall on one thread, so nothing on it may wait for a node.
+  Every room answers from what it holds; what it doesn't hold (a listing
+  it never had, the bytes behind a placeholder on `open()`) it hands the
+  syncer's courier and waits **at most ten seconds** — then the syscall
+  answers `EAGAIN`, the fetch keeps going, and the next `ls` or `open`
+  finds it landed or still on its way. Never a frozen mount, whatever
+  the node does. A listing the room already holds answers at once past
+  its freshness and refreshes behind the answer; offline, the mount
+  serves the cache and every ask fails fast for a few seconds rather
+  than dialing again. Writes never wait for the wire at all — the line
+  is down, the syscall is answered, the courier drains — and a delete
+  retries like any other write (nobody answering keeps it; the node's
+  final no drops it and the resync shows what stood). A payload bigger
+  than ten seconds of link needs a second `open` (the placeholder badge
+  says the bytes aren't home yet); `dacru pin` (M3) is the verb for
+  fetching ahead. Ctrl-C unmounts, and if something inside keeps the
+  mount busy it says so and the next Ctrl-C tries again. (Robustness
+  2026-09-06 DACRU-2, §5-D9.)
 
 ## Rooms — the standardization that already exists
 

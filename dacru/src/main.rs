@@ -521,6 +521,7 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 	// The wire lives on its own thread: fuser owns this one until unmount
 	let sync_world = world.clone();
 	let data_owned = data.to_owned();
+	let mount_dir = dir.to_owned();
 	std::thread::spawn(move || {
 		let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
 		// A kill must not strand the kernel mount ("Transport endpoint is
@@ -529,11 +530,19 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 			use tokio::signal::unix::{SignalKind, signal};
 			let mut int = signal(SignalKind::interrupt()).expect("a signal handler");
 			let mut term = signal(SignalKind::terminate()).expect("a signal handler");
-			tokio::select! {
-				_ = int.recv() => {},
-				_ = term.recv() => {},
-			}
-			unmounter.unmount().ok();
+			let (signals, heard) = tokio::sync::mpsc::unbounded_channel();
+			tokio::spawn(async move {
+				loop {
+					tokio::select! {
+						_ = int.recv() => {},
+						_ = term.recv() => {},
+					}
+					if signals.send(()).is_err() {
+						break;
+					}
+				}
+			});
+			unmount_on_signals(heard, || unmounter.unmount(), &mount_dir).await;
 		});
 		// The rooms' errands run here too — one runtime for the whole wire
 		rt.spawn(errands.run());
@@ -550,6 +559,7 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 				signed_out_since: None,
 				waiting: 0,
 				outbox,
+				retry_at: None,
 			};
 			syncer
 				.run(events, nudges, FileToken::new(data_owned.join("token")))
@@ -571,5 +581,60 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 			eprintln!("The mount at {} broke: {err}", dir.display());
 			1
 		},
+	}
+}
+
+/// Unmounts on the first signal — and tries again on every one after
+/// while it keeps failing. A shell sitting inside the mount, an editor
+/// with a note open, keep the kernel's mount busy; the failure used to be
+/// swallowed and the one-shot handler never fired again, which left
+/// `kill -9` and a stranded mount as the only way out. Ends once the
+/// unmount took (which ends `session.run()`), or when nobody sends
+/// signals anymore.
+async fn unmount_on_signals(
+	mut signals: tokio::sync::mpsc::UnboundedReceiver<()>,
+	mut unmount: impl FnMut() -> io::Result<()>,
+	dir: &std::path::Path,
+) {
+	while signals.recv().await.is_some() {
+		match unmount() {
+			Ok(()) => return,
+			Err(err) => eprintln!(
+				"Couldn't unmount {} ({err}) — something still using it? Ctrl-C again to retry.",
+				dir.display()
+			),
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use std::sync::atomic::{AtomicUsize, Ordering};
+
+	use super::*;
+
+	/// DACRU-2: the unmount failing (a busy mount) isn't swallowed, and
+	/// the next Ctrl-C tries again — the handler is not one-shot.
+	#[tokio::test]
+	async fn a_second_ctrl_c_tries_the_unmount_again() {
+		let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+		let tries = Arc::new(AtomicUsize::new(0));
+		let counted = tries.clone();
+		let unmount = move || {
+			if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+				Err(io::Error::other("Device or resource busy"))
+			} else {
+				Ok(())
+			}
+		};
+		tx.send(()).unwrap();
+		tx.send(()).unwrap();
+		tx.send(()).unwrap();
+		unmount_on_signals(rx, unmount, std::path::Path::new("/mnt/notes")).await;
+		assert_eq!(
+			tries.load(Ordering::SeqCst),
+			2,
+			"failed once, took the second time, done"
+		);
 	}
 }

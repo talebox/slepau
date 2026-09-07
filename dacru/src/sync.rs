@@ -11,13 +11,17 @@
 //!
 //! The other rooms' wire is the [`Courier`]'s, on this same runtime
 //! (D9): the syncer hands it every fresh token and pokes it when the node
-//! comes back; the rooms themselves never dial.
+//! comes back; the rooms themselves never dial. An outbox line leaves
+//! only once its write is in the core's journal — the ack never outruns
+//! the disk — and a delete is a write too: nobody answering keeps the
+//! line and tries again, the node's final no drops it and the resync
+//! shows what stood.
 
 use std::{
 	collections::HashSet,
 	path::PathBuf,
 	sync::{Arc, Mutex},
-	time::Duration,
+	time::{Duration, Instant},
 };
 
 use client::{
@@ -54,6 +58,10 @@ const IDS: &str = "dacru/ids";
 /// Where the true delete lands on the node's door
 const CHUNKS_ENDPOINT: &str = "/chunk/chunks";
 
+/// After nobody answered an outbox line, how long before it goes again
+/// on its own — the node coming back (`Status::Online`) goes sooner.
+const OUTBOX_RETRY: Duration = Duration::from_secs(30);
+
 /// One row of `views/notes` — only what staleness needs
 #[derive(Deserialize)]
 struct NoteRow {
@@ -89,6 +97,15 @@ fn cached_value(cache: &Cache, id: &str) -> Option<String> {
 	serde_json::from_str(cache.get(&format!("chunks/{id}/value"))?).ok()
 }
 
+/// What carrying out an outbox line came to.
+enum Carried {
+	/// The line can leave the outbox.
+	Done,
+	/// Nobody answered (or nobody could take it): the line stays, and
+	/// goes again later.
+	Later,
+}
+
 pub struct Syncer {
 	pub handle: Handle,
 	pub cache: Cache,
@@ -107,6 +124,8 @@ pub struct Syncer {
 	pub waiting: usize,
 	/// The fs side's saves, on disk already; the nudge says there's news
 	pub outbox: Outbox,
+	/// When the outbox goes again after nobody answered
+	pub retry_at: Option<Instant>,
 }
 
 impl Syncer {
@@ -129,6 +148,14 @@ impl Syncer {
 				},
 				n = nudges.recv() => {
 					let Some(()) = n else { break };
+					self.carry_out().await;
+				},
+				_ = async {
+					match self.retry_at {
+						Some(at) => tokio::time::sleep_until(at.into()).await,
+						None => std::future::pending::<()>().await,
+					}
+				} => {
 					self.carry_out().await;
 				},
 				_ = token_at.tick() => {
@@ -188,9 +215,12 @@ impl Syncer {
 		match ev {
 			Event::Status(Status::Online) => {
 				self.on_signed_in();
-				// The node is back: the tree queue goes now
+				// The node is back: the tree queue goes now, and so does
+				// whatever the outbox was waiting to retry
 				self.courier.poke();
-				self.resync().await
+				self.retry_at = None;
+				self.resync().await;
+				self.carry_out().await;
 			},
 			Event::Status(Status::SignedOut) => self.on_signed_out(),
 			Event::Status(_) => {},
@@ -240,18 +270,24 @@ impl Syncer {
 	}
 
 	/// Everything the outbox holds, oldest first; each line leaves once
-	/// it's been carried out (a write is the core's from there — its
-	/// journal retries; a delete that failed brought the note back by
-	/// resync, and that's its answer).
+	/// it's been carried out — a write once the core's journal has it (its
+	/// journal retries from there), a delete once the node answered. A
+	/// line nobody could take stays, in order, and goes again later.
 	async fn carry_out(&mut self) {
+		self.retry_at = None;
 		while let Some((op, action)) = self.outbox.next() {
-			self.on_action(action).await;
-			self.outbox.done(&op);
+			match self.on_action(action).await {
+				Carried::Done => self.outbox.done(&op),
+				Carried::Later => {
+					self.retry_at = Some(Instant::now() + OUTBOX_RETRY);
+					return;
+				},
+			}
 		}
 	}
 
 	/// A syscall's outcome, carried out on the wire
-	async fn on_action(&mut self, action: Action) {
+	async fn on_action(&mut self, action: Action) -> Carried {
 		match action {
 			Action::Write {
 				resource,
@@ -259,9 +295,24 @@ impl Syncer {
 				base,
 			} => {
 				// Raw markdown: reads come back JSON-encoded, but a write's
-				// value is the text itself — same asymmetry the app speaks
-				self.handle.write(&resource, &value, base.as_deref());
+				// value is the text itself — same asymmetry the app speaks.
+				// Answered once the core's journal holds it: the outbox line
+				// leaves only then, so the fsync's ack never outruns the disk.
+				match self
+					.handle
+					.write_journaled(&resource, &value, base.as_deref())
+					.await
+				{
+					Ok(_) => Carried::Done,
+					Err(why) => {
+						warn!("The core couldn't take a save for {resource} ({why}); keeping it.");
+						Carried::Later
+					},
+				}
 			},
+			// A delete is a write: nobody answering keeps the line (the
+			// same 401/408/429/5xx carve-out every other write gets); the
+			// node's final no drops it, and the resync shows what stood.
 			Action::Delete { id } => {
 				let body = serde_json::to_string(&[&id]).unwrap_or_default();
 				match conn::delete_json(&self.cfg, CHUNKS_ENDPOINT, self.token.as_deref(), &body)
@@ -270,15 +321,21 @@ impl Syncer {
 					Ok((status, _)) if (200..300).contains(&status) => {
 						self.cache.remove(&format!("chunks/{id}"));
 						self.cache.remove(&format!("chunks/{id}/value"));
+						Carried::Done
+					},
+					Ok((status, reason)) if status >= 500 || matches!(status, 401 | 408 | 429) => {
+						warn!("The node couldn't take the delete of {id} yet ({status}): {reason}");
+						Carried::Later
 					},
 					Ok((status, reason)) => {
-						// The file comes back — a failed delete must be seen
+						// The file comes back — a refused delete must be seen
 						warn!("The node kept {id} ({status}): {reason}");
 						self.resync().await;
+						Carried::Done
 					},
 					Err(reason) => {
 						warn!("Couldn't reach the node to delete {id}: {reason}");
-						self.resync().await;
+						Carried::Later
 					},
 				}
 			},
@@ -458,9 +515,12 @@ impl Syncer {
 		self.cache.remove(&format!("chunks/{old}"));
 		self.cache.remove(&format!("chunks/{old}/value"));
 		let corrections = self.world.lock().unwrap().remap(&old, &new);
-		for a in corrections {
-			self.on_action(a).await;
+		// Through the outbox like every other save: on disk first, then
+		// carried out in order
+		if let Err(errno) = self.outbox.push(corrections) {
+			warn!("Couldn't journal the corrections for {new} (errno {errno}).");
 		}
+		self.carry_out().await;
 	}
 }
 

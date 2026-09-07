@@ -1,4 +1,7 @@
-use std::{path::PathBuf, time::Duration};
+use std::{
+	path::{Path, PathBuf},
+	time::Duration,
+};
 
 use log::info;
 use serde_json::json;
@@ -64,9 +67,20 @@ pub fn init() {
 // writer now, and leaving a panicking shortcut in the way would only invite
 // the next one.
 
-pub fn db() -> sonnerie::DatabaseReader {
-	sonnerie::DatabaseReader::new(log_dir_set().as_path()).unwrap()
+/// The log at `dir`, opened for reading — or the error, for the callers
+/// that have somewhere to put it: a request answers 500 where a panic
+/// would take the connection's task with it (VREJI-1).
+pub fn open_at(dir: &Path) -> std::io::Result<sonnerie::DatabaseReader> {
+	sonnerie::DatabaseReader::new(dir)
 }
+
+/// [`open_at`] the box's own log ([`log_dir`]).
+pub fn open() -> std::io::Result<sonnerie::DatabaseReader> { open_at(&log_dir_set()) }
+
+/// [`open`] for the callers that have no answer without it — the CLI,
+/// the tests. A log deleted from under a running box panics here, on
+/// purpose: there is nobody to say 500 to.
+pub fn db() -> sonnerie::DatabaseReader { open().unwrap() }
 
 pub fn record_json(r: Record) -> serde_json::Value {
 	let mut v = vec![];

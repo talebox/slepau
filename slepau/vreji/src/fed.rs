@@ -54,7 +54,12 @@ use std::{
 	fmt::{self, Display},
 };
 
-use common::{proquint::Proquint, utils::SECS_IN_HOUR, vreji::log_node, wire::Beacon};
+use common::{
+	proquint::Proquint,
+	utils::{SECS_IN_DAY, SECS_IN_HOUR},
+	vreji::log_node,
+	wire::Beacon,
+};
 use pool::{
 	release::{version_cmp, version_number},
 	scrub::HealResult,
@@ -281,15 +286,45 @@ pub fn node_values(r: &Record) -> Option<(u64, [u64; 5])> {
 	]))
 }
 
-/// Every node record under `key`, oldest first.
+/// How much history the screen holds at once: the seal ruler's window
+/// (VREJI-1). The same 90 days media keeps its op-log for.
 ///
-/// Aliased names union ([`common::vreji::alias_names`]): a renamed key keeps
-/// its history, with the merge sorted back into time order.
-pub fn node_records(db: &DatabaseReader, key: &str) -> Vec<(u64, [u64; 5])> {
-	let mut records = common::vreji::alias_names(key)
+/// Everything else the screen reads is a newest-per-key or a
+/// newest-per-node, folded off the stream without holding any of it —
+/// sonnerie reads a key oldest-first and has no time index, so the pass
+/// is still a pass over the key's whole history, but a year of beacons is
+/// never a `Vec` in memory again. A peer further behind than the window
+/// reads as at least the window behind, which is the same verdict.
+pub const HISTORY_WINDOW_SECS: u64 = SECS_IN_DAY * 90;
+
+/// Every node record under `key`, as the log holds them: one alias after
+/// another ([`common::vreji::alias_names`] — a renamed key keeps its
+/// history), oldest first within each. Streams; for the folds that don't
+/// need one order across aliases.
+fn node_stream<'a>(
+	db: &'a DatabaseReader,
+	key: &'a str,
+) -> impl Iterator<Item = (u64, [u64; 5])> + 'a {
+	common::vreji::alias_names(key)
 		.into_iter()
-		.flat_map(|name| db.get(name))
+		.flat_map(move |name| db.get(name))
 		.filter_map(|r| node_values(&r))
+}
+
+/// The newest node record under `key`: (seconds, five columns). O(1)
+/// memory over any history; the later-written of two at one second wins.
+pub fn newest_node(db: &DatabaseReader, key: &str) -> Option<(u64, [u64; 5])> {
+	node_stream(db, key).fold(None, |best, r| match best {
+		Some(b) if b.0 > r.0 => Some(b),
+		_ => Some(r),
+	})
+}
+
+/// The node records under `key` from `since` on, oldest first — a
+/// window's worth ([`HISTORY_WINDOW_SECS`]), never everything ever written.
+pub fn node_records(db: &DatabaseReader, key: &str, since: u64) -> Vec<(u64, [u64; 5])> {
+	let mut records = node_stream(db, key)
+		.filter(|(at, _)| *at >= since)
 		.collect::<Vec<_>>();
 	records.sort_unstable_by_key(|(time, _)| *time);
 	records
@@ -577,16 +612,23 @@ impl Display for Status {
 /// testable without a wire.
 pub fn status(db: &DatabaseReader, now: u64) -> Status {
 	// Our own seal history, oldest first: (seq, when). This is the ruler
-	// every peer's high-water is measured against.
-	let mut seals: Vec<(u64, u64)> = node_records(db, "pool_seal")
-		.into_iter()
-		.map(|(at, v)| (v[0], at))
-		.collect();
+	// every peer's high-water is measured against — a window's worth of
+	// it, plus the newest seal whatever its age: the head is the head, and
+	// a peer behind a box that hasn't sealed in months is behind by at
+	// least that long (`behind` falls back to the oldest rung it has).
+	let newest = newest_node(db, "pool_seal");
+	let mut seals: Vec<(u64, u64)> =
+		node_records(db, "pool_seal", now.saturating_sub(HISTORY_WINDOW_SECS))
+			.into_iter()
+			.map(|(at, v)| (v[0], at))
+			.collect();
+	seals.extend(newest.map(|(at, v)| (v[0], at)));
 	seals.sort_unstable();
+	seals.dedup();
 	let seq = seals.last().map(|(seq, _)| *seq).unwrap_or(0);
 
 	let mut beacons: BTreeMap<u64, (u64, [u64; 5])> = BTreeMap::new();
-	for (at, v) in node_records(db, FED_BEACON) {
+	for (at, v) in node_stream(db, FED_BEACON) {
 		// Newest wins; a merged log interleaves two nodes' hearings of the
 		// same third node and both are equally true, just not equally recent.
 		let e = beacons.entry(v[0]).or_insert((at, v));
@@ -595,14 +637,14 @@ pub fn status(db: &DatabaseReader, now: u64) -> Status {
 		}
 	}
 	let mut downs: BTreeMap<u64, (u64, [u64; 5])> = BTreeMap::new();
-	for (at, v) in node_records(db, FED_PEER_DOWN) {
+	for (at, v) in node_stream(db, FED_PEER_DOWN) {
 		let e = downs.entry(v[0]).or_insert((at, v));
 		if at >= e.0 {
 			*e = (at, v);
 		}
 	}
 	let mut syncs: BTreeMap<u64, u64> = BTreeMap::new();
-	for (at, v) in node_records(db, FED_SYNC) {
+	for (at, v) in node_stream(db, FED_SYNC) {
 		let e = syncs.entry(v[0]).or_insert(at);
 		*e = (*e).max(at);
 	}
@@ -642,22 +684,18 @@ pub fn status(db: &DatabaseReader, now: u64) -> Status {
 	}
 	peers.sort_by(|a, b| a.node.cmp(&b.node));
 
-	let epoch = node_records(db, FED_EPOCH)
-		.into_iter()
+	let epoch = node_stream(db, FED_EPOCH)
 		.map(|(_, v)| v[1])
 		.chain(peers.iter().map(|p| p.epoch))
 		.max()
 		.unwrap_or(0);
 
-	let fence = node_records(db, FED_FENCE)
-		.into_iter()
-		.next_back()
-		.map(|(at, v)| Fence {
-			at,
-			owner: node_name(v[0]),
-			epoch: v[1],
-			refused: v[2],
-		});
+	let fence = newest_node(db, FED_FENCE).map(|(at, v)| Fence {
+		at,
+		owner: node_name(v[0]),
+		epoch: v[1],
+		refused: v[2],
+	});
 
 	Status {
 		now,
@@ -691,18 +729,15 @@ fn behind(seals: &[(u64, u64)], ours: u64, theirs: u64, now: u64) -> u64 {
 
 /// The K-health column. See [`KHealth`] for why absence is silence.
 pub fn k_health(db: &DatabaseReader) -> Option<KHealth> {
-	let heal = node_records(db, FED_HEAL)
-		.into_iter()
-		.next_back()
-		.map(|(at, v)| Heal {
-			at,
-			checked: v[0],
-			short: v[1],
-			repaired: v[2],
-			deferred: v[3],
-			bytes_copied: v[4],
-		});
-	let stand = node_records(db, FED_K_HEALTH).into_iter().next_back();
+	let heal = newest_node(db, FED_HEAL).map(|(at, v)| Heal {
+		at,
+		checked: v[0],
+		short: v[1],
+		repaired: v[2],
+		deferred: v[3],
+		bytes_copied: v[4],
+	});
+	let stand = newest_node(db, FED_K_HEALTH);
 	match (stand, heal) {
 		(Some((at, v)), heal) => Some(KHealth {
 			at,

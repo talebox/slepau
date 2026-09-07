@@ -39,16 +39,22 @@
 //! a column that invented a green from no evidence would be worse than a
 //! column that isn't there.
 
-use std::{path::Path, process::Command};
+use std::{
+	path::Path,
+	process::Command,
+	sync::{Arc, RwLock},
+};
 
 use auth::{CAP_STATUS_READ, UserClaims};
 use axum::{Extension, Json, response::IntoResponse};
 use common::{
-	sonnerie::db,
-	utils::{DbError, POOL_FOLDER, SECS_IN_DAY, SECS_IN_HOUR, get_secs},
+	sonnerie::{log_dir, open_at},
+	utils::{DbError, LockedAtomic, POOL_FOLDER, SECS_IN_DAY, SECS_IN_HOUR, get_secs},
 	vreji::{RecordValues, log_node},
 };
+use lazy_static::lazy_static;
 use serde::Serialize;
+use serde_json::Value;
 use sonnerie::DatabaseReader;
 
 use crate::fed::{self, BuildSkew, KHealth, Peer, REPLICA_STALE_SECS};
@@ -182,7 +188,7 @@ pub struct Safety {
 /// the same key is somebody else's schema and is skipped rather than
 /// read as a number it isn't.
 fn newest_node(db: &DatabaseReader, key: &str) -> Option<(u64, [u64; 5])> {
-	fed::node_records(db, key).into_iter().next_back()
+	fed::newest_node(db, key)
 }
 
 /// Bytes held under `path`, walked. A pool folder is heads plus blobs in
@@ -660,8 +666,63 @@ pub async fn safety(
 	if !user_claims.can(CAP_STATUS_READ) {
 		return Err(DbError::AuthError);
 	}
-	let disk = disk(POOL_FOLDER.as_str());
-	Ok(Json(read(&db(), get_secs(), disk)))
+	// Off the runtime, like `/query` and its siblings: a `df`, a walk of
+	// the pool folder and a pass over the log are nothing a worker thread
+	// should sit on (VREJI-1)
+	tokio::task::spawn_blocking(|| {
+		let log = log_dir().ok_or("DB_PATH_LOG isn't set")?;
+		cached(&SCREEN, get_secs(), || {
+			serde_json::to_value(screen(&log, get_secs())?)
+				.map_err(|err| DbError::from(err.to_string()))
+		})
+	})
+	.await
+	.map_err(|err| DbError::from(format!("The safety screen's task failed: {err}")))?
+	.map(Json)
+}
+
+/// The whole screen from the log at `log`, blocking: `df`, the pool
+/// folder walk, the records. A log that can't be opened — deleted from
+/// under a running box — is an error to answer, not a panic that takes
+/// the connection's task with it.
+pub fn screen(log: &Path, now: u64) -> Result<Safety, DbError> {
+	let db = open_at(log).map_err(|err| {
+		DbError::from(format!("Can't open the log at {}: {err}", log.display()))
+	})?;
+	Ok(read(&db, now, disk(POOL_FOLDER.as_str())))
+}
+
+/// How long a rendered screen is served before it's computed again.
+///
+/// The screen is the one endpoint the read-only status account polls,
+/// and nothing on it moves faster than this — the freshest number, the
+/// seal's age, goes stale at three hours — so the poll rate stops
+/// costing anything.
+const SCREEN_TTL_SECS: u64 = 30;
+
+lazy_static! {
+	/// The rendered screen and when it was: one entry, since the screen
+	/// takes no parameters.
+	static ref SCREEN: LockedAtomic<Option<(u64, Value)>> = Arc::new(RwLock::new(None));
+}
+
+/// `compute`, or its last answer when that is younger than the TTL.
+///
+/// Takes its cache and its clock so the rule is testable without a
+/// wall-clock wait. An error is not remembered: the next poll tries again.
+fn cached(
+	cache: &LockedAtomic<Option<(u64, Value)>>,
+	now: u64,
+	compute: impl FnOnce() -> Result<Value, DbError>,
+) -> Result<Value, DbError> {
+	if let Some((at, value)) = cache.read().unwrap().as_ref() {
+		if now.saturating_sub(*at) < SCREEN_TTL_SECS {
+			return Ok(value.clone());
+		}
+	}
+	let value = compute()?;
+	*cache.write().unwrap() = Some((now, value.clone()));
+	Ok(value)
 }
 
 #[cfg(test)]
@@ -1379,5 +1440,110 @@ mod tests {
 			safety(Extension(admin)).await.is_ok(),
 			"an admin browsing the front door still sees it"
 		);
+	}
+
+	// VREJI-1: the screen's one history read is bounded, its work is
+	// off the runtime, and a poll inside the TTL costs nothing.
+
+	/// The seal ruler is the one history the screen holds: a window's
+	/// worth (`fed::HISTORY_WINDOW_SECS`), not everything ever sealed.
+	/// The newest record under a key is found without holding any.
+	#[test]
+	fn the_history_read_is_bounded_to_the_window() {
+		let dir = test_db();
+		let now = SECS_IN_DAY * 400;
+		let since = now - fed::HISTORY_WINDOW_SECS;
+		write(&dir, &[
+			("pool_seal", since - SECS_IN_DAY * 200, [1, 100, 1, 1000, 1]),
+			("pool_seal", since - SECS_IN_DAY, [2, 100, 1, 1000, 1]),
+			("pool_seal", since - 1, [3, 100, 1, 1000, 1]),
+			("pool_seal", since, [4, 100, 1, 1000, 1]),
+			("pool_seal", now - 3600, [5, 100, 1, 1000, 1]),
+		]);
+		let db = DatabaseReader::new(&dir).unwrap();
+		let window = fed::node_records(&db, "pool_seal", since);
+		assert_eq!(
+			window.iter().map(|(_, v)| v[0]).collect::<Vec<_>>(),
+			vec![4, 5],
+			"only the window, oldest first"
+		);
+		assert_eq!(
+			fed::newest_node(&db, "pool_seal").map(|(_, v)| v[0]),
+			Some(5)
+		);
+	}
+
+	/// …and a box that hasn't sealed inside the window still has its
+	/// head, and a peer behind that head is still behind — by at least
+	/// the head's age.
+	#[test]
+	fn a_head_older_than_the_window_still_counts() {
+		let dir = test_db();
+		let now = SECS_IN_DAY * 400;
+		let sealed = now - fed::HISTORY_WINDOW_SECS - SECS_IN_DAY;
+		let build = version_number(env!("CARGO_PKG_VERSION"));
+		write(&dir, &[
+			("pool_seal", sealed - 3600, [11, 100, 1, 1000, 1]),
+			("pool_seal", sealed, [12, 100, 1, 1000, 1]),
+			("fed_beacon", now - 30, [
+				fed::node_id("kilim"),
+				48,
+				build,
+				10,
+				8,
+			]),
+		]);
+		let status = fed::status(&DatabaseReader::new(&dir).unwrap(), now);
+		assert_eq!(status.seq, 12, "the head is the head, whatever its age");
+		let kilim = &status.peers[0];
+		assert!(!kilim.current);
+		assert!(
+			kilim.behind_secs >= now - sealed,
+			"behind by at least our newest seal's age: {}",
+			kilim.behind_secs
+		);
+	}
+
+	/// A log folder that isn't there — deleted from under a running box —
+	/// answers an error, where the handler used to panic its task.
+	#[test]
+	fn a_missing_log_is_an_error_not_a_panic() {
+		let dir = test_db();
+		let missing = dir.join("gone");
+		let err = screen(&missing, NOW).err().expect("no log, no screen");
+		assert!(
+			matches!(err, DbError::Custom(_)),
+			"a 500, not a 403: {err:?}"
+		);
+	}
+
+	/// Two polls inside the TTL do the work once; a failed one is retried.
+	#[test]
+	fn the_screen_is_computed_once_per_ttl() {
+		let cache: LockedAtomic<Option<(u64, Value)>> = Arc::new(RwLock::new(None));
+		let computed = std::cell::Cell::new(0u32);
+		let ask = |now: u64| {
+			cached(&cache, now, || {
+				computed.set(computed.get() + 1);
+				Ok(serde_json::json!({ "n": computed.get() }))
+			})
+		};
+		assert_eq!(ask(100).unwrap()["n"], 1);
+		assert_eq!(
+			ask(100 + SCREEN_TTL_SECS - 1).unwrap()["n"],
+			1,
+			"inside the TTL the first answer is served again"
+		);
+		assert_eq!(computed.get(), 1);
+		assert_eq!(
+			ask(100 + SCREEN_TTL_SECS).unwrap()["n"],
+			2,
+			"past it, computed again"
+		);
+
+		// An error isn't remembered: the next poll gets to try
+		assert!(cached(&cache, 1000, || Err(DbError::from("no log"))).is_err());
+		assert_eq!(ask(1000).unwrap()["n"], 3);
+		assert_eq!(ask(1001).unwrap()["n"], 3, "…and its answer is kept");
 	}
 }

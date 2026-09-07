@@ -29,9 +29,21 @@ let current;
  */
 let token = 0;
 
+/**
+ * Is `entry` the island on screen? Not when what is on screen is the
+ * sentence that stands in for it (`@stores/stranded`): a link to *that*
+ * island is a crossing to try again — back online, the import works — and
+ * not an internal move to leave to a router that never loaded.
+ */
+const on = (entry) => current?.entry === entry && !current.stranded;
+
+/**
+ * `mount_island` never rejects — a failed import mounts the stranded island
+ * instead — so this never leaves `current` undefined behind a raised cover.
+ */
 async function show() {
 	const next = match_route(location.pathname);
-	if (current?.entry === next) return;
+	if (on(next)) return;
 	const mine = ++token;
 	current?.destroy();
 	current = undefined;
@@ -60,7 +72,7 @@ async function cross(to) {
 	// An island's *internal* move: no swap, so nothing to cover and nothing to
 	// wait for. Its own router hears the navigation and `show` would no-op.
 	const next = match_route(path);
-	if (current?.entry === next) return void (to && navigate(to));
+	if (on(next)) return void (to && navigate(to));
 	// A back/forward has no `to`: the browser moved the URL before `popstate`
 	// fired, so the old island's router is about to hear a path it doesn't own
 	// and re-render behind a slab that is still fading up. Tear it down here,

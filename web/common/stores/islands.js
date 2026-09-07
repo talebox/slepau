@@ -13,6 +13,7 @@
 // directly — see the seam's own comment for the (bundler) reason.
 import { writable } from "svelte/store";
 import { match_route } from "./registry";
+import { mount_with } from "./stranded";
 import Home from "../../apps/talebox/Home.svelte";
 
 /**
@@ -80,13 +81,19 @@ const ISLANDS = {
  * is the island's half of the destroy contract — it unmounts the root, and
  * the root releases whatever it borrowed (chunk's socket, its listeners).
  * The caller's half is calling it before mounting the next one.
+ *
+ * Never rejects. The import is the one thing here that can — offline, or
+ * after a deploy took this bundle's chunks — and `mount_with`
+ * (`@stores/stranded`) answers that with an island that says so, because the
+ * old island is already gone by the time it fails and a rejection here is the
+ * cover held up over nothing (WEB-3).
  */
-export async function mount_island(host, path = location.pathname) {
+export function mount_island(host, path = location.pathname) {
 	const entry = match_route(path);
-	const mod = await ISLANDS[entry.name]();
-	// After the await, as the palette always has been: the tilt belongs to the
-	// island you are about to see, not to a lazy import you are still waiting on.
-	announce(entry);
-	const instance = new mod.default({ target: host, props: entry.props ?? {} });
-	return { entry, destroy: () => instance.$destroy() };
+	return mount_with(host, entry, ISLANDS[entry.name], {
+		root: (mod) => new mod.default({ target: host, props: entry.props ?? {} }),
+		announce,
+		online: () => navigator.onLine !== false,
+		reload: () => location.reload(),
+	});
 }

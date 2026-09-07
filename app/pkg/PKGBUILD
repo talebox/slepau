@@ -34,15 +34,19 @@ optdepends=(
 # The release profile keeps full debug info on purpose (root Cargo.toml);
 # !debug so makepkg doesn't try to split a -debug package out of it.
 options=('!strip' '!debug')
-source=('talebox-app' 'talebox.desktop' 'talebox-autostart.desktop' 'talebox-app.png' 'dacru')
+source=('talebox-app' 'talebox.desktop' 'talebox-autostart.desktop' 'talebox-app.png' 'dacru' 'dacru.service')
 # Local files staged by scripts/release.nu in the same breath — the release
 # head carries the real blake3 digests, so checksumming here would only
 # checksum our own copy step.
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 package() {
 	install -Dm755 talebox-app "$pkgdir/usr/bin/talebox-app"
 	install -Dm755 dacru "$pkgdir/usr/bin/dacru"
+	# dacru's user unit, so `systemctl --user enable --now dacru` works on a
+	# fresh install — or `dacru daemon <dir>`, which points it and turns it
+	# on. Both read the mountpoint from the same one line.
+	install -Dm644 dacru.service "$pkgdir/usr/lib/systemd/user/dacru.service"
 	install -Dm644 talebox.desktop "$pkgdir/usr/share/applications/talebox.desktop"
 	# Talebox at login, in the tray (`--hidden`, see the file). It is here
 	# and not in ~/.config/autostart because a package can't write to a

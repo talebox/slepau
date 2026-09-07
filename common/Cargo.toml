@@ -49,3 +49,9 @@ chrono.workspace = true
 redb.workspace = true
 postcard = "1.0.8"
 base64.workspace = true
+
+# `test-util` is `start_paused` for the socket loop's revocation pins (the
+# same deal `client` makes for conn's stall/flap pins): a twenty-second
+# interval for free. Dev-only, so no shipped binary can pause its own clock.
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

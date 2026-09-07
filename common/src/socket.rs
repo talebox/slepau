@@ -16,7 +16,7 @@ use axum::{
 /// app core can share them); this module keeps the axum loop and adapts
 /// the codec. Every `common::socket::SocketMessage` path still compiles.
 pub use client::proto::{MessageType, SEALED, Sealed, SocketMessage, mint_op};
-use futures::{SinkExt, StreamExt};
+use futures::{Sink, SinkExt, Stream, StreamExt};
 use log::{error, info};
 use serde::Serialize;
 use tokio::{
@@ -27,6 +27,11 @@ use tokio::{
 use crate::conf::Conf;
 
 pub type ResourceSender = broadcast::Sender<ResourceMessage>;
+
+/// How often a live connection is pinged — and, with it, how often its
+/// credential is re-checked ([`SocketOpts::valid`]): the floor under
+/// revocation wherever [`ResourceMessage::close_for_users`] can't reach.
+pub const PING_EVERY: Duration = Duration::from_secs(20);
 
 /// The resource a node broadcasts under when a placement doc it just
 /// accepted moved a dataset's pen on or off this box.
@@ -159,7 +164,8 @@ pub struct SocketOpts {
 	/// rather than repeating a neighbor's sequence.
 	pub conf: Option<&'static Conf>,
 	/// **Is this connection's credential still good?** Checked on every ping
-	/// tick; `false` closes the socket.
+	/// tick ([`PING_EVERY`]), on every message the client sends, and whenever
+	/// a lag on the fanout may have hidden a close; `false` closes the socket.
 	///
 	/// A websocket is authenticated once, at upgrade, and never again — so a
 	/// revocation that only lands at the next HTTP request never reaches the
@@ -168,7 +174,9 @@ pub struct SocketOpts {
 	/// revoking process can reach this one's fanout (see
 	/// [`crate::node::close_sessions`]). This is the floor underneath it: it
 	/// costs one throttled `stat` per twenty seconds and it holds in *every*
-	/// deployment, including separate processes behind nginx.
+	/// deployment, including separate processes behind nginx — and on every
+	/// socket, busy or idle, which is what the pinned interval in the loop
+	/// is for.
 	///
 	/// `None` never closes anything, which is right for a socket whose
 	/// service does not authenticate.
@@ -278,10 +286,44 @@ pub async fn handle_socket<F>(
 	user: String,
 	address: SocketAddr,
 	tx_resource: ResourceSender,
+	rx_shutdown: watch::Receiver<()>,
+	opts: SocketOpts,
+	handler: F,
+) where
+	F: Fn(SocketMessage, &SocketCtx) -> Result<Option<SocketMessage>, String>,
+{
+	let (tx_socket, rx_socket) = socket.split();
+	run_socket(
+		tx_socket,
+		rx_socket,
+		user,
+		address,
+		tx_resource,
+		rx_shutdown,
+		opts,
+		handler,
+	)
+	.await
+}
+
+/// [`handle_socket`]'s loop over any sink and stream of frames — the
+/// websocket's two halves in every service, a pair of channels under a
+/// paused clock in the tests below, where a real socket would make "does
+/// the credential get re-checked on a busy connection" a twenty-second
+/// wait with a real clock in it.
+async fn run_socket<Tx, Rx, F>(
+	mut tx_socket: Tx,
+	mut rx_socket: Rx,
+	user: String,
+	address: SocketAddr,
+	tx_resource: ResourceSender,
 	mut rx_shutdown: watch::Receiver<()>,
 	opts: SocketOpts,
 	handler: F,
 ) where
+	Tx: Sink<Message> + Unpin,
+	Tx::Error: std::fmt::Debug,
+	Rx: Stream<Item = Result<Message, axum::Error>> + Unpin,
 	F: Fn(SocketMessage, &SocketCtx) -> Result<Option<SocketMessage>, String>,
 {
 	let user = user.as_str();
@@ -293,7 +335,17 @@ pub async fn handle_socket<F>(
 	};
 	let ctx = SocketCtx::new(tx_resource);
 
-	let (mut tx_socket, mut rx_socket) = socket.split();
+	// Pinned out here, so nothing the loop does can restart it. `select!`
+	// drops every losing future each turn, and a `sleep` made fresh per turn
+	// only fires after twenty *silent* seconds — a socket on a chatty box
+	// went the whole TTL without its credential being asked once. The
+	// interval keeps its deadline across turns; `Delay` because a tick
+	// missed while a send blocked is one check owed, not three.
+	let mut tick = time::interval_at(time::Instant::now() + PING_EVERY, PING_EVERY);
+	tick.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+	// Cheap wherever it's asked: the check stats the watermark file at most
+	// once a second.
+	let revoked = || opts.valid.as_ref().is_some_and(|valid| !valid());
 
 	loop {
 		tokio::select! {
@@ -304,9 +356,8 @@ pub async fn handle_socket<F>(
 						// The credential before the words: the ping tick below catches
 						// an idle socket, this catches a live one mid-write — a message
 						// from a session the watermark has revoked must never reach the
-						// handler. Cheap by the same construction: the check stats the
-						// watermark file at most once a second.
-						if opts.valid.as_ref().is_some_and(|valid| !valid()) {
+						// handler.
+						if revoked() {
 							info!("{user}'s credential no longer verifies, closing {address}");
 							tx_socket.close().await.ok();
 							break;
@@ -363,6 +414,15 @@ pub async fn handle_socket<F>(
 					// messages, closing the connection here is too drastic.
 					Err(broadcast::error::RecvError::Lagged(n)) => {
 						error!("Socket {address} lagged behind by {n} resource messages, skipping them.");
+						// Unless one of them was this socket's own `close_for_users`:
+						// a revocation is one message among the diffs, and the ring
+						// holds 128. What was skipped can't be known; the credential
+						// can be asked.
+						if revoked() {
+							info!("{user}'s credential no longer verifies, closing {address}");
+							tx_socket.close().await.ok();
+							break;
+						}
 						continue;
 					},
 					Err(err) => {
@@ -391,10 +451,10 @@ pub async fn handle_socket<F>(
 				break;
 			}
 			// Send a ping message
-			_ = time::sleep(Duration::from_secs(20u64)) => {
+			_ = tick.tick() => {
 				// The credential first: a socket we are about to ping is a socket
 				// we are about to keep, and a revoked one must not be kept.
-				if opts.valid.as_ref().is_some_and(|valid| !valid()) {
+				if revoked() {
 					info!("{user}'s credential no longer verifies, closing {address}");
 					tx_socket.close().await.ok();
 					break;
@@ -618,5 +678,143 @@ mod tests {
 		let parsed: SocketMessage = serde_json::from_str(&text).unwrap();
 		assert_eq!(parsed.resource, "chunks");
 		assert_eq!(parsed.value.as_deref(), Some("[1,2]"));
+	}
+
+	// run_socket(): the loop itself, over channels, under a paused clock.
+
+	use std::sync::atomic::AtomicBool;
+
+	use futures::channel::mpsc;
+	use tokio::{task::JoinHandle, time::timeout};
+
+	/// One live connection for `anna`, whose credential is `valid`.
+	struct Live {
+		task: JoinHandle<()>,
+		/// What the wire would carry to the client.
+		wire: mpsc::UnboundedReceiver<Message>,
+		tx_resource: ResourceSender,
+		/// Dropping these ends the loop — kept so it doesn't.
+		_client: mpsc::UnboundedSender<Result<Message, axum::Error>>,
+		_shutdown: watch::Sender<()>,
+	}
+
+	fn live(valid: Arc<AtomicBool>, ring: usize) -> Live {
+		let (tx_resource, _) = broadcast::channel(ring);
+		let (_shutdown, rx_shutdown) = watch::channel(());
+		let (tx_wire, wire) = mpsc::unbounded();
+		let (_client, rx_client) = mpsc::unbounded();
+		let opts = SocketOpts {
+			valid: Some(Box::new(move || valid.load(Ordering::SeqCst))),
+			..Default::default()
+		};
+		let task = tokio::spawn(run_socket(
+			tx_wire,
+			rx_client,
+			"anna".into(),
+			"127.0.0.1:1".parse().unwrap(),
+			tx_resource.clone(),
+			rx_shutdown,
+			opts,
+			|_, _| Ok(None),
+		));
+		Live {
+			task,
+			wire,
+			tx_resource,
+			_client,
+			_shutdown,
+		}
+	}
+
+	/// **A revoked credential closes the socket within one interval, however
+	/// busy the box is.**
+	///
+	/// The ping tick is the floor under revocation in every deployment where
+	/// `close_for_users` can't reach this process (promise 17, SOCK-1). A
+	/// timer made fresh on every turn of the loop only fires after twenty
+	/// *silent* seconds — and a family editing a shared note is never silent
+	/// for twenty seconds, so the phone that was revoked kept receiving.
+	#[tokio::test(start_paused = true)]
+	async fn a_chatty_socket_still_loses_its_revoked_credential_within_the_interval() {
+		let valid = Arc::new(AtomicBool::new(true));
+		let mut live = live(valid.clone(), 128);
+
+		// The chatter: a broadcast every five seconds, for as long as it takes.
+		let chatter = tokio::spawn({
+			let tx = live.tx_resource.clone();
+			async move {
+				loop {
+					tx.send("chunks".into()).ok();
+					time::sleep(Duration::from_secs(5)).await;
+				}
+			}
+		});
+
+		// Alive and hearing it.
+		let first = timeout(Duration::from_secs(10), live.wire.next())
+			.await
+			.expect("the first broadcast reaches the wire");
+		assert!(matches!(first, Some(Message::Text(_))));
+
+		let revoked_at = time::Instant::now();
+		valid.store(false, Ordering::SeqCst);
+
+		timeout(PING_EVERY * 3, live.task)
+			.await
+			.expect("a revoked socket streaming past three intervals is a revoked phone that keeps receiving")
+			.unwrap();
+		assert!(
+			revoked_at.elapsed() <= PING_EVERY + Duration::from_secs(1),
+			"closed {:?} after the revocation; the floor is one interval",
+			revoked_at.elapsed()
+		);
+		chatter.abort();
+
+		// And the close reached the wire: after the frames it got, the end.
+		while let Some(m) = live.wire.next().await {
+			assert!(matches!(m, Message::Text(_) | Message::Ping(_)));
+		}
+	}
+
+	/// **A close that fell out of the ring still closes.**
+	///
+	/// A revocation puts `close_for_users` on the fanout — one message among
+	/// the diffs, in a ring of 128. A socket that fell that far behind gets
+	/// `Lagged` instead of what it missed, and skipping the rest is fine;
+	/// skipping the close is a revoked phone that keeps receiving. So a lag
+	/// asks the credential directly, and the answer is "on the wire's word",
+	/// not "at the next tick".
+	#[tokio::test(start_paused = true)]
+	async fn a_close_the_socket_lagged_past_still_closes_it() {
+		let valid = Arc::new(AtomicBool::new(true));
+		let live = live(valid.clone(), 4);
+		// Let the loop subscribe and park before the burst.
+		time::sleep(Duration::from_millis(1)).await;
+
+		// The revocation: the watermark moves and the close goes on the fanout —
+		// and then the box is chatty enough to push it out of the ring before
+		// this socket turns around.
+		valid.store(false, Ordering::SeqCst);
+		live
+			.tx_resource
+			.send(ResourceMessage {
+				close_for_users: Some(users(&["anna"])),
+				..ResourceMessage::from("chunks")
+			})
+			.unwrap();
+		for _ in 0..8 {
+			live.tx_resource.send("chunks".into()).unwrap();
+		}
+
+		let lagged_at = time::Instant::now();
+		timeout(Duration::from_secs(5), live.task)
+			.await
+			.expect("the close the socket lagged past never closed it")
+			.unwrap();
+		assert!(
+			lagged_at.elapsed() < Duration::from_secs(1),
+			"closed {:?} after the lag; the wire's word does not wait for the tick",
+			lagged_at.elapsed()
+		);
 	}
 }

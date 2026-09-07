@@ -254,6 +254,15 @@ pub enum Command {
 		value: String,
 		base: Option<String>,
 	},
+	/// [`Command::Write`], answered once the line is in the journal (the
+	/// op id) or refused (why) — for a caller whose own ack must not
+	/// outrun this one, like dacru's outbox.
+	WriteJournaled {
+		resource: String,
+		value: String,
+		base: Option<String>,
+		reply: oneshot::Sender<Result<String, String>>,
+	},
 	/// Queue a media upload: the bytes are spooled beside the journal and
 	/// the entry points at them. Answers with the resource it queued under,
 	/// so the caller can name what the grey check is counting.
@@ -289,6 +298,25 @@ impl Handle {
 			value: value.into(),
 			base: base.map(Into::into),
 		});
+	}
+	/// [`Self::write`], answered once the line is in the journal — the op
+	/// id — or refused. A caller that acks something of its own on the
+	/// strength of this write (dacru's outbox) waits for this, not for
+	/// [`Self::write`]'s send.
+	pub async fn write_journaled(
+		&self,
+		resource: &str,
+		value: &str,
+		base: Option<&str>,
+	) -> Result<String, String> {
+		let (reply, rx) = oneshot::channel();
+		self.send(Command::WriteJournaled {
+			resource: resource.into(),
+			value: value.into(),
+			base: base.map(Into::into),
+			reply,
+		});
+		rx.await.unwrap_or_else(|_| Err("Core stopped".into()))
 	}
 	/// Queues an upload. Offline is not an error here either: the bytes go
 	/// to the spool and the entry to the journal, and the drain posts it
@@ -580,7 +608,17 @@ async fn dial(
 				// Already dialing — a poke has nothing to add
 				Some(Command::Poke) => {},
 				Some(Command::Write { resource, value, base }) => {
-					queue(journal, &resource, &value, base.as_deref(), ev_tx);
+					queue(journal, &resource, &value, base.as_deref(), ev_tx).ok();
+				},
+				Some(Command::WriteJournaled {
+					resource,
+					value,
+					base,
+					reply,
+				}) => {
+					reply
+						.send(queue(journal, &resource, &value, base.as_deref(), ev_tx))
+						.ok();
 				},
 				Some(Command::Upload { bytes, mime, reply }) => {
 					reply.send(queue_upload(journal, uploads, &bytes, &mime, ev_tx)).ok();
@@ -618,7 +656,17 @@ async fn offline_wait(
 				// Coming back to the app is the same news: try now, not in a minute
 				Some(Command::Poke) => return true,
 				Some(Command::Write { resource, value, base }) => {
-					queue(journal, &resource, &value, base.as_deref(), ev_tx);
+					queue(journal, &resource, &value, base.as_deref(), ev_tx).ok();
+				},
+				Some(Command::WriteJournaled {
+					resource,
+					value,
+					base,
+					reply,
+				}) => {
+					reply
+						.send(queue(journal, &resource, &value, base.as_deref(), ev_tx))
+						.ok();
 				},
 				// The whole point: a photo picked in airplane mode is saved
 				// here, exactly as a note is
@@ -643,29 +691,38 @@ fn publish_pending(journal: &Journal, ev_tx: &mpsc::UnboundedSender<Event>) {
 		.ok();
 }
 
+/// Journals a write. Answers the op id it travels under, or why it
+/// couldn't be saved — the same answer [`Command::WriteJournaled`] carries
+/// back to a caller that waits for it.
 fn queue(
 	journal: &mut Journal,
 	resource: &str,
 	value: &str,
 	base: Option<&str>,
 	ev_tx: &mpsc::UnboundedSender<Event>,
-) {
-	match journal.push(resource, value, base) {
-		Ok(op) => debug!("Queued {op} for {resource}."),
+) -> Result<String, String> {
+	let queued = match journal.push(resource, value, base) {
+		Ok(op) => {
+			debug!("Queued {op} for {resource}.");
+			Ok(op)
+		},
 		// A journal that can't persist is a promise we can't keep, so say
 		// so rather than pretending the write is safe
 		Err(err) => {
 			error!("Couldn't queue a write for {resource}: {err}");
+			let reason = format!("Couldn't save the write: {err}");
 			ev_tx
 				.send(Event::Refused {
 					op: String::new(),
 					resource: resource.into(),
-					reason: format!("Couldn't save the write: {err}"),
+					reason: reason.clone(),
 				})
 				.ok();
+			Err(reason)
 		},
-	}
+	};
 	publish_pending(journal, ev_tx);
+	queued
 }
 
 /// Spools the bytes, then journals a reference to them. Returns the
@@ -1200,8 +1257,18 @@ where
 						}
 					},
 					Some(Command::Write { resource, value, base }) => {
-						queue(journal, &resource, &value, base.as_deref(), ev_tx);
+						queue(journal, &resource, &value, base.as_deref(), ev_tx).ok();
 						draining = !signed_out && !probing;
+					},
+					Some(Command::WriteJournaled {
+						resource,
+						value,
+						base,
+						reply,
+					}) => {
+						let queued = queue(journal, &resource, &value, base.as_deref(), ev_tx);
+						draining = queued.is_ok() && !signed_out && !probing;
+						reply.send(queued).ok();
 					},
 					Some(Command::Upload { bytes, mime, reply }) => {
 						let queued = queue_upload(journal, uploads, &bytes, &mime, ev_tx);

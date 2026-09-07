@@ -4,8 +4,9 @@
 
 import { get, writable } from "svelte/store"
 import type { Writable } from "svelte/store"
-import { setStatus } from "./status.ts"
+import { setStatus, set_signed_out } from "./status.ts"
 import { remote } from "./chrome.js"
+import { fetchE } from "../utils/network.ts"
 import decompress from 'brotli/decompress.js';
 
 interface SocketMessage {
@@ -25,8 +26,9 @@ const page_status = writable<string | undefined>(undefined)
 
 /**
  * `undefined` when every connection the page is *relying on* is fine, a
- * human-readable reason otherwise. Status.svelte and the shell's honesty slot
- * surface this, so that a dead socket doesn't look like loading.
+ * human-readable reason otherwise. The machine's hue (`Shell.svelte`) and the
+ * standalone doors' dot (`Status.svelte`) surface this, so that a dead socket
+ * doesn't look like loading.
  *
  * This used to be a single writable that every `SocketDB` assigned to, which
  * was true while an app was the page. In the shell it is not: crossing from
@@ -68,6 +70,12 @@ const on_back = () => {
 globalThis.document?.addEventListener?.("visibilitychange", on_back)
 globalThis.addEventListener?.("focus", on_back)
 
+/** What a socket says when home refused the session (see `probe`) */
+const SIGNED_OUT = "Signed out — log in again"
+
+/** What asking home about the session can come back with */
+type Verdict = "alive" | "signed_out" | "unknown"
+
 /**
  * Resource Subscriber
  *
@@ -97,6 +105,14 @@ type Subscription = {
 	 */
 	request_on: "undefined" | "subscription" | false
 	/**
+	 * Ask for it again on every *re*connect, even with `request_on: false`.
+	 * For a view that normally arrives by push: a disconnect can lose a push
+	 * nobody will resend, and the next one may never come (a co-edited note
+	 * that goes quiet stays wrong — robustness 2026-09-06, WEB-5). The first
+	 * open is a connection, not a reconnection, and asks nothing.
+	 */
+	request_on_reconnect?: boolean
+	/**
 	 * Handle of the pending re-request timer (see `request_sub`); kept here so
 	 * overlapping requests replace it rather than pile up.
 	 */
@@ -119,14 +135,45 @@ export class SocketDB {
 	url
 	timeout
 	timeout_ms = 10000
-	/** Callback'd requests give up waiting for a reply after this long */
+	/** Callback'd requests give up waiting for a reply after this long — counted from the send, not from the ask (see `send`) */
 	reply_timeout_ms = 15000
-	/** Has this socket ever connected? (no = likely an auth/server problem) */
+	/**
+	 * Has this socket ever opened? The first open is a connection; every one
+	 * after it is a *re*connection, which is when the views that asked to be
+	 * healed (`request_on_reconnect`) are asked for again.
+	 */
 	ever_opened = false
+	/** Did the *current* dial open? A close before it did is a refusal. */
+	opened = false
+	/**
+	 * Refusals in a row: dials that closed before they ever opened. A box
+	 * that is down and a session that expired look identical from here, so
+	 * a run of them is the cue to ask home which (`probe`).
+	 */
+	refused = 0
+	/** What home last said when asked, this run; cleared by an open. */
+	asked: Verdict | undefined
+	asking = false
+	/** Home refused the session: no reconnect loop until a person signs in */
+	signed_out = false
 	subs: Subscriptions = {}
 	socket: WebSocket
 	/** Injectable so tests can swap in a fake socket (defaults to the real WebSocket) */
 	make_socket: (url: string) => WebSocket
+	/**
+	 * Ask home whether the session is still good. Injectable for the same
+	 * reason as `make_socket`. The default asks `/auth/user`: a 401, or a
+	 * public answer, is a session home no longer honours; anything else that
+	 * isn't a member is a box we couldn't reach, which proves nothing.
+	 */
+	probe: () => Promise<Verdict> = () =>
+		fetchE("/auth/user")
+			.then((r) => r.json())
+			.then(
+				(claims) =>
+					claims?.user && claims.user !== "public" ? "alive" : "signed_out",
+				(why) => (/^401\b/.test(String(why)) ? "signed_out" : "unknown")
+			)
 	/**
 	 * True when `make_socket` was handed in — in the app that's the bridge's
 	 * socket, an IPC listener to the core, not a network connection. Holding
@@ -134,13 +181,14 @@ export class SocketDB {
 	 */
 	injected = false
 	/**
-	 * A message store, in case we try sending messages before a connection is established.
-	 *
-	 * We need this because a message contains more info than a subscription does.
-	 * Because a message can have callbacks, and id's,
-	 * and subscriptions really don't care about that.
+	 * Messages waiting for a connection, in order. Each remembers the id of
+	 * its callback, if it has one, so a write's two fates can't come apart:
+	 * a queued write is *waiting*, not timing out — its reply clock starts
+	 * when it is actually sent — and a callback that has already been told
+	 * anything is a message that must never leave this queue (robustness
+	 * 2026-09-06, WEB-2).
 	 */
-	messages = [] as string[]
+	messages = [] as { id?: number; text: string }[]
 	callbacks = {} as {
 		[k: number]: [
 			((v: any) => any) | undefined,
@@ -227,11 +275,20 @@ export class SocketDB {
 	/** Socket fires this event when the connection opens */
 	on_open() {
 		this.timeout_ms = 10000
+		const reconnect = this.ever_opened
 		this.ever_opened = true
+		this.opened = true
+		this.refused = 0
+		this.asked = undefined
+		// Whatever home refused before, it just let us in
+		if (this.signed_out) {
+			this.signed_out = false
+			set_signed_out(false)
+		}
 		this.set_status(undefined)
 
 		Object.entries(this.subs).forEach(([k, v]) => {
-			if (v.listening && !!v.request_on) {
+			if (v.listening && (!!v.request_on || (reconnect && v.request_on_reconnect))) {
 				this.request_sub(v)
 			}
 		});
@@ -245,6 +302,9 @@ export class SocketDB {
 	 * A connection that's open or already dialing is left alone — which is
 	 * also what makes this safe for the app's bridge socket: IPC to the core
 	 * reports open from birth, so a wake never touches it.
+	 *
+	 * It is also the way back in from signed out without a click: signed in
+	 * again in another tab, the page wakes, the dial opens, `on_open` clears it.
 	 */
 	wake() {
 		if (this.detached) return
@@ -256,6 +316,13 @@ export class SocketDB {
 
 	/** Socket fires this event when the connection closes */
 	on_close() {
+		if (!this.opened) this.refused++
+		// Home refused the session: a redial (a wake) that was refused again
+		// changes nothing, and there is no loop to run until a person acts.
+		if (this.signed_out) {
+			this.set_status(SIGNED_OUT)
+			return
+		}
 		this.set_status("Connection lost, reconnecting…")
 		this.timeout = setTimeout(() => {
 			if (process.env.NODE_ENV === "development") {
@@ -268,6 +335,65 @@ export class SocketDB {
 			this.attach()
 		}, this.timeout_ms)
 		this.timeout_ms = Math.min(this.timeout_ms * 1.3, 60000)
+		// One refusal is a hiccup. Two in a row on fresh dials is a pattern, and
+		// from here a 401'd upgrade looks exactly like a box that is down —
+		// so ask home which, once; again only if the answer couldn't be had.
+		if (this.refused >= 2 && this.asked !== "alive") this.discriminate()
+	}
+
+	/**
+	 * Ask home why the dials keep being refused (`probe`). A session home no
+	 * longer honours ends the reconnect loop — retrying forever with one
+	 * message was how an expired session mid-use had no way back in
+	 * (robustness 2026-09-06, WEB-4).
+	 */
+	async discriminate() {
+		if (this.asking) return
+		this.asking = true
+		let verdict: Verdict
+		try {
+			verdict = await this.probe()
+		} catch {
+			verdict = "unknown"
+		}
+		this.asking = false
+		// Moot if we let go, or the dial went through while asking
+		if (this.detached || this.opened) return
+		this.asked = verdict
+		if (verdict === "signed_out") this.sign_out()
+	}
+
+	/**
+	 * Home refused the session. No reconnect loop: the way back is a person
+	 * signing in (a page load), or the page waking into a session restored
+	 * elsewhere. Queued writes will not be sent by this page either way, so
+	 * they are told — with home's sentence, not the generic timeout — and
+	 * leave the queue: a write that reported failure never lands (WEB-2).
+	 *
+	 * That sentence is a *refusal*, not one of this store's give-ups: home
+	 * said no, and the editor must not keep text this page can never send —
+	 * it hands the words back as a copy first (`chunk/pages/autosave.js`).
+	 * `autosave.test.js` keeps its transient list equal to the give-up
+	 * literals it reads out of this file (the quoted `?.[1]?.(` calls), so
+	 * this one is deliberately a constant: it must not join that list.
+	 */
+	sign_out() {
+		this.signed_out = true
+		clearTimeout(this.timeout)
+		const kept: typeof this.messages = []
+		for (const m of this.messages) {
+			const cbs = m.id !== undefined ? this.callbacks[m.id] : undefined
+			if (!cbs) {
+				kept.push(m)
+				continue
+			}
+			delete this.callbacks[m.id]
+			clearTimeout(cbs[2])
+			cbs[1]?.(SIGNED_OUT)
+		}
+		this.messages = kept
+		this.set_status(SIGNED_OUT)
+		set_signed_out(true)
 	}
 
 	/**
@@ -311,6 +437,8 @@ export class SocketDB {
 	 * Actually let the connection go: no listeners, no reconnect timer, no
 	 * queued messages, no callbacks left waiting for a reply that can no
 	 * longer arrive — those get their error, so nothing awaiting one latches.
+	 * A queued write is among them: told "Connection released", and gone from
+	 * the queue in the same breath, which is the one fate it gets.
 	 *
 	 * Subscriptions survive: they are the app's shape, not the connection's,
 	 * and `on_open` re-requests every listening one. That is the same path a
@@ -340,6 +468,11 @@ export class SocketDB {
 			cbs?.[1]?.("Connection released")
 		})
 		this.callbacks = {}
+		// A fresh connection gets to learn the session's state for itself; the
+		// page's fact (`signed_out$`) stands until a dial actually opens.
+		this.signed_out = false
+		this.refused = 0
+		this.asked = undefined
 		sockets.delete(this)
 		// Not an error state: nobody is watching, which is why we let go.
 		this.set_status(undefined)
@@ -359,6 +492,7 @@ export class SocketDB {
 			console.log("Making new connection")
 		}
 		// Attempt a connection
+		this.opened = false
 		this.socket = this.make_socket(this.url)
 
 		// Add listeners
@@ -367,12 +501,35 @@ export class SocketDB {
 		this.socket.addEventListener("message", this._on_message)
 	}
 
+	/** Send what waited for a connection, in order — each one's clock starts now */
 	tick_messages() {
 		if (!this.messages.length) return
 		if (this.socket.readyState === 1 /**Open*/) {
-			this.messages.forEach(v => this.socket.send(v))
+			const queued = this.messages
 			this.messages = []
+			queued.forEach(({ id, text }) => this.transmit(text, id))
 		}
+	}
+
+	/**
+	 * Put a message on the wire, and only now start its reply clock. A
+	 * callback that is already gone — told anything, by anyone — is a message
+	 * that has had its fate; it is dropped here rather than sent, so nothing
+	 * the caller heard "failed" can land behind their back.
+	 */
+	transmit(text: string, id?: number) {
+		if (id !== undefined) {
+			const cbs = this.callbacks[id]
+			if (!cbs) return
+			// A reply that never comes must not latch the caller:
+			// fire on_err after a timeout so it can recover
+			cbs[2] = setTimeout(() => {
+				delete this.callbacks[id]
+				cbs?.[1]?.("Request timed out")
+				refresh_page_status()
+			}, this.reply_timeout_ms)
+		}
+		this.socket.send(text)
 	}
 
 	// The function that controls message sending with all THAT^ functionality
@@ -384,26 +541,22 @@ export class SocketDB {
 		// Something to say is something to connect for — a one-off write from a
 		// page that watches nothing must not sit in the queue forever.
 		this.connect()
-		// Set message id if a callback was supplied
+		// Set message id if a callback was supplied. No timer yet: a message
+		// that is waiting for a connection is *waiting*, and the reply clock
+		// starts when it is sent (`transmit`) — "queued, will send" is the
+		// honest state, not "failed" (robustness 2026-09-06, WEB-2).
+		let id: number | undefined
 		if (on_ok || on_err) {
-			const id = this.next_id++
+			id = this.next_id++
 			message.id = id
 			const sub = message.resource ? this.subs[message.resource] : undefined
-			// A reply that never comes must not latch the caller:
-			// fire on_err after a timeout so it can recover
-			const timer = setTimeout(() => {
-				const cbs = this.callbacks[id]
-				delete this.callbacks[id]
-				cbs?.[1]?.("Request timed out")
-				refresh_page_status()
-			}, this.reply_timeout_ms)
-			this.callbacks[id] = [(v) => on_ok?.(v, sub), (v) => on_err?.(v, sub), timer]
+			this.callbacks[id] = [(v) => on_ok?.(v, sub), (v) => on_err?.(v, sub)]
 		}
 		const m_str = JSON.stringify(message)
 		if (this.socket.readyState === 1 /**Open*/) {
-			this.socket.send(m_str)
+			this.transmit(m_str, id)
 		} else {
-			this.messages.push(m_str)
+			this.messages.push({ id, text: m_str })
 		}
 	}
 	send_promise(message: SocketMessage) {
@@ -522,13 +675,18 @@ export class SocketDB {
 		{
 			init_with,
 			request_on,
-		}: { init_with?; request_on?: "undefined" | "subscription" | false } = {}
+			request_on_reconnect,
+		}: {
+			init_with?
+			request_on?: "undefined" | "subscription" | false
+			request_on_reconnect?: boolean
+		} = {}
 	) {
 		if (request_on === undefined) request_on = "subscription"
 		let sub = this.subs[resource]
 		if (!sub) {
 			//@ts-ignore
-			sub = { resource, listening: 0, request_on }
+			sub = { resource, listening: 0, request_on, request_on_reconnect }
 
 			let { subscribe, set, update } = writable(init_with, () => {
 				// 0 → 1 subscribers. This is the whole lifecycle: somebody is

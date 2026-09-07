@@ -2,7 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { brotliCompressSync } from "node:zlib"
 import { SocketDB, socket_status$ } from "./socket.ts"
-import { status } from "./status.ts"
+import { status, signed_out$ } from "./status.ts"
 import { debounce_clear } from "../utils/timeout.js"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -74,7 +74,10 @@ test("messages sent before open are queued and flushed on open", (t) => {
 		[{ resource: "chunks" }]
 	)
 	assert.equal(db.messages.length, 0)
-	assert.equal(db.ever_opened, true)
+	// What an open actually does with what it learns: the first one is a
+	// connection, not a reconnection (`request_on_reconnect`, tested below),
+	// and it ends any run of refusals (the 401 discrimination, also below).
+	assert.equal(db.refused, 0)
 })
 
 test("messages send immediately once the socket is open", (t) => {
@@ -444,4 +447,174 @@ test("letting go stops the reconnect loop and frees pending callbacks", async (t
 	await sleep(30)
 	assert.equal(FakeWebSocket.instances.length, 1)
 	t.after(() => clearTimeout(db.timeout))
+})
+
+// ── one write, one fate (robustness 2026-09-06, WEB-2) ──
+//
+// The send queue and the reply timeout used to disagree about a write made
+// while disconnected: the timeout reported it failed, and the reconnect sent
+// it anyway. Either it lands and the caller was told it was waiting, or it
+// doesn't and the caller was told it failed — never "failed, then landed".
+
+test("a write queued while disconnected is never reported failed and then sent", async (t) => {
+	const [db, socket] = makeDb(t) // dialing, not open
+	db.reply_timeout_ms = 20
+	let err
+	db.send({ resource: "chunks/a/value", value: "x" }, undefined, (v) => (err = v))
+	// the whole reply window passes while it sits unsent
+	await sleep(50)
+	socket.open()
+	const landed = socket.sent
+		.map((s) => JSON.parse(s))
+		.filter((m) => m.resource === "chunks/a/value")
+	if (err) {
+		assert.equal(landed.length, 0, `reported '${err}', so it must never land`)
+	} else {
+		assert.equal(landed.length, 1, "queued, will send — and it did")
+		assert.ok(db.callbacks[1], "still waiting for its reply: the clock starts at the send")
+	}
+	// …and once it is on the wire the reply clock is real
+	await sleep(40)
+	assert.equal(err, "Request timed out")
+	assert.equal(db.callbacks[1], undefined)
+})
+
+test("a write that timed out on the wire is not resent by the reconnect", async (t) => {
+	const [db, socket] = makeDb(t)
+	db.reply_timeout_ms = 20
+	socket.open()
+	db.timeout_ms = 5 // after open: on_open resets the backoff to 10000
+	let err
+	db.send({ resource: "chunks/a/value", value: "x" }, undefined, (v) => (err = v))
+	socket.closed() // and no reply ever comes
+	await sleep(40)
+	assert.equal(err, "Request timed out")
+	const next = FakeWebSocket.instances[1]
+	next.open()
+	assert.equal(
+		next.sent.filter((s) => JSON.parse(s).resource === "chunks/a/value").length,
+		0,
+		"told it failed; it may not land behind the caller's back"
+	)
+})
+
+test("letting go tells a queued write it will not be sent", (t) => {
+	FakeWebSocket.instances = []
+	const db = new SocketDB("ws://test/stream", (url) => new FakeWebSocket(url))
+	let err
+	db.send({ resource: "chunks/a/value", value: "x" }, undefined, (v) => (err = v))
+	assert.equal(db.messages.length, 1, "queued: nothing is open yet")
+	db.detach()
+	assert.equal(err, "Connection released")
+	assert.equal(db.messages.length, 0, "and gone from the queue in the same breath")
+	t.after(() => clearTimeout(db.timeout))
+})
+
+// ── a session that expired mid-use (robustness 2026-09-06, WEB-4) ──
+//
+// A 401'd upgrade closes the socket before it ever opens, exactly like a box
+// that is down. Retrying forever with one message was the whole answer; now a
+// run of refusals asks home which it is.
+
+test("a socket home keeps refusing is asked why once, and a 401 means signed out — not reconnecting forever", async (t) => {
+	const [db, socket] = makeDb(t)
+	db.timeout_ms = 5
+	let probes = 0
+	db.probe = async () => (probes++, "signed_out")
+	const stop = db.subscribeTo("chunks").subscribe(() => {})
+	t.after(stop)
+	let page
+	const unsub = socket_status$.subscribe((v) => (page = v))
+	t.after(unsub)
+	let out
+	const unsub2 = signed_out$.subscribe((v) => (out = v))
+	t.after(unsub2)
+
+	// Closed before it ever opened — twice in a row, on fresh dials
+	socket.closed()
+	await sleep(15)
+	assert.equal(FakeWebSocket.instances.length, 2, "one refusal is a hiccup: it redials")
+	assert.equal(probes, 0)
+	FakeWebSocket.instances[1].closed()
+	await sleep(15)
+
+	assert.equal(probes, 1, "asked home once")
+	assert.match(page, /signed out/i, "the page's status says so")
+	assert.equal(out, true, "and the page knows it is signed out")
+	const dials = FakeWebSocket.instances.length
+	await sleep(30)
+	assert.equal(FakeWebSocket.instances.length, dials, "the loop stopped")
+
+	// The way back in without a click: signed in elsewhere, the page wakes,
+	// the dial opens, and the fact is un-learned
+	db.wake()
+	FakeWebSocket.instances.at(-1).open()
+	assert.equal(out, false)
+	assert.equal(page, undefined)
+	assert.equal(db.refused, 0)
+})
+
+test("a box that is merely down keeps the reconnect loop, and is asked again", async (t) => {
+	const [db, socket] = makeDb(t)
+	db.timeout_ms = 5
+	let probes = 0
+	db.probe = async () => (probes++, "unknown")
+	const stop = db.subscribeTo("chunks").subscribe(() => {})
+	t.after(stop)
+	let page
+	const unsub = socket_status$.subscribe((v) => (page = v))
+	t.after(unsub)
+	let out = false
+	const unsub2 = signed_out$.subscribe((v) => (out = v))
+	t.after(unsub2)
+
+	socket.closed()
+	await sleep(15)
+	FakeWebSocket.instances[1].closed()
+	await sleep(15)
+	FakeWebSocket.instances[2].closed()
+	await sleep(15)
+	assert.ok(FakeWebSocket.instances.length >= 4, "still dialing")
+	assert.match(page, /reconnecting/i)
+	assert.equal(out, false, "nothing was learned, so nothing is claimed")
+	assert.ok(probes >= 2, "an answer that couldn't be had is asked for again")
+})
+
+test("signed out, a queued write is told with home's sentence and leaves the queue", async (t) => {
+	const [db, socket] = makeDb(t)
+	db.timeout_ms = 5
+	db.probe = async () => "signed_out"
+	let err
+	db.send({ resource: "chunks/a/value", value: "typed" }, undefined, (v) => (err = v))
+	socket.closed()
+	await sleep(15)
+	FakeWebSocket.instances[1].closed()
+	await sleep(15)
+	assert.match(err, /signed out/i, "not the generic timeout, and not silence")
+	assert.equal(db.messages.length, 0, "it will never be sent by this page")
+	assert.deepEqual(db.callbacks, {})
+})
+
+// ── healing after a reconnect (robustness 2026-09-06, WEB-5) ──
+
+test("a push-fed view can ask to be re-requested on reconnect, once; one that didn't ask is left alone", async (t) => {
+	const [db, socket] = makeDb(t)
+	socket.open()
+	db.timeout_ms = 5 // after open: on_open resets the backoff to 10000
+	const a = db
+		.subscribeTo("chunks/a", { request_on: false, request_on_reconnect: true })
+		.subscribe(() => {})
+	const b = db.subscribeTo("chunks/b", { request_on: false }).subscribe(() => {})
+	t.after(() => (a(), b()))
+	assert.equal(socket.sent.length, 0, "request_on: false — the first open asks nothing")
+
+	socket.closed()
+	await sleep(15)
+	const next = FakeWebSocket.instances[1]
+	next.open()
+	assert.deepEqual(
+		next.sent.map((s) => JSON.parse(s).resource),
+		["chunks/a"],
+		"the one that asked, exactly once; the other not at all"
+	)
 })

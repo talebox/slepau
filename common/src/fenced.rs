@@ -11,7 +11,14 @@
 //! doc.owner_of(dataset) == me   → read ok, write ok
 //! doc.owner_of(dataset) != me   → read ok, write Fenced
 //! no doc at all                 → read ok, write ok
+//! a doc that can't be read      → read ok, write Fenced
 //! ```
+//!
+//! The last row is boot's ([`Fed::closed`]): a box that held a doc and can't
+//! verify what is on disk now has no doc in force to keep, and "no doc"
+//! would make it a federation of zero that owns everything. So every write
+//! is refused with the reason until a human puts a doc back, and every read
+//! is served as it always is.
 //!
 //! Chapter 3 adds one more row, and only one: a box a human has put in
 //! **shared-stage mode** may take a *journaled* write for an owner it
@@ -93,10 +100,19 @@ pub struct Fenced {
 	pub owner: String,
 	/// Where to reach it, in the doc's order.
 	pub addrs: Vec<String>,
+	/// Why, when there is no owner to name: the box booted fenced because
+	/// its placement doc can't be read ([`Fed::closed`]). Empty otherwise —
+	/// and absent from the JSON then, so what the app reads for a pen move
+	/// is the shape it always was.
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub why: String,
 }
 
 impl fmt::Display for Fenced {
 	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		if !self.why.is_empty() {
+			return f.write_str(&self.why);
+		}
 		write!(
 			f,
 			"'{}' is owned by '{}' now; this node serves reads of it and refuses \
@@ -157,6 +173,7 @@ pub fn check(
 		dataset: dataset.to_string(),
 		owner: owner.to_string(),
 		addrs: doc.node(owner).map(|n| n.addrs.clone()).unwrap_or_default(),
+		why: String::new(),
 	})
 }
 
@@ -325,7 +342,26 @@ impl Fence {
 	}
 
 	pub fn check_dataset(&self, dataset: &str, write: bool) -> Result<(), Fenced> {
+		if let Some(shut) = self.shut(dataset, write) {
+			return Err(shut);
+		}
 		check(self.doc().as_deref(), dataset, &self.me(), write)
+	}
+
+	/// The box-wide refusal on a box that booted fenced ([`Fed::closed`]).
+	/// Never a read; always a write — there is no doc to say whose pen
+	/// anything is, so there is nobody to stage a write for either.
+	fn shut(&self, dataset: &str, write: bool) -> Option<Fenced> {
+		if !write {
+			return None;
+		}
+		let why = self.fed.as_ref()?.why_closed()?;
+		Some(Fenced {
+			dataset: dataset.to_string(),
+			owner: String::new(),
+			addrs: vec![],
+			why: why.to_string(),
+		})
 	}
 
 	/// The three-valued answer, for a door that can honour a
@@ -337,6 +373,9 @@ impl Fence {
 	/// why every door that has no journal still behaves exactly as it did
 	/// before shared-stage mode existed.
 	pub fn verdict(&self, dataset: &str, write: bool, journaled: bool) -> Verdict {
+		if let Some(shut) = self.shut(dataset, write) {
+			return Verdict::Fenced(shut);
+		}
 		let doc = self.doc();
 		let owner = doc
 			.as_deref()

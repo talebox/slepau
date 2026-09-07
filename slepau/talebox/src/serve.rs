@@ -33,11 +33,13 @@
 //! write the same file anyway — an env that is *missing* a prefix is the
 //! failure mode, and it is silent unless something looks for it.
 
-use std::{collections::BTreeMap, future::Future, pin::Pin};
+use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 
 use common::{
 	conf::Conf,
+	federation::Fed,
 	node::{Plane, Slepau},
+	wire::WireHandle,
 };
 use log::{error, info};
 use tokio::sync::watch;
@@ -207,16 +209,43 @@ pub async fn run() {
 	//
 	// `None` is a box that isn't in a federation, and every rule downstream
 	// of it is skipped — which is byte-for-byte chapter 2's behaviour.
+	//
+	// …unless this box *was* in one. A doc that is on disk and can't be
+	// verified must not collapse into "no doc" (FED-2): that would boot an
+	// ex-owner as a federation of zero that owns everything, acking writes
+	// into datasets it signed away. So it boots **fenced** instead — reads
+	// served, every write refused with the reason — the same rule
+	// `DocSource` keeps at runtime, where bad bytes never widen who may
+	// write. Not fatal either, and for the same reason as the other branch:
+	// the family can still read.
+	let mut closed = None;
 	let node = match fed::open(shutdown_rx.clone()) {
 		Ok(v) => v,
 		Err(err) => {
-			// Never fatal. A node that can't open its wire still serves its own
-			// family; refusing to boot over a peer plane would turn a key
-			// permission problem into an outage.
-			error!("[talebox] No federation wire: {err}");
+			match common::init::pool().filter(|pool| Fed::held_a_doc(pool.root())) {
+				Some(pool) => {
+					let why = format!(
+						"Your placement doc can't be read ({err}). Writes are off until \
+						 it's fixed; reads still work. Copy fed/doc.json from another box \
+						 in your family into the pool, then restart."
+					);
+					error!("[talebox] {why}");
+					closed = Some(Arc::new(Fed::closed(pool.root(), why)));
+				},
+				// Never fatal. A node that can't open its wire still serves its own
+				// family; refusing to boot over a peer plane would turn a key
+				// permission problem into an outage.
+				None => error!("[talebox] No federation wire: {err}"),
+			}
 			None
 		},
 	};
+	if let Some(fed) = closed {
+		// A plane with a doc source and no wire: every fence a service builds
+		// off it refuses writes (`Fence` reads `Fed::why_closed`), and the
+		// front door routes every id locally, as it does with no doc.
+		Plane::install(Plane::new(WireHandle::new(), Some(fed)));
+	}
 	if let Some(node) = &node {
 		// `reaching` is what makes shared-stage mode more than a warning: the
 		// only thing in this process that knows a peer has gone quiet is the

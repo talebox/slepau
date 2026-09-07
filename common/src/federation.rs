@@ -67,17 +67,21 @@ use std::{
 	collections::{BTreeMap, BTreeSet},
 	fs,
 	path::{Path, PathBuf},
-	sync::{Arc, RwLock},
+	sync::{Arc, Mutex, MutexGuard, RwLock},
 };
 
 use pool::{
 	Node, Policy, PoolError, PoolResult, Spread,
 	head::Heads,
 	seal::{Address, read_key32},
+	store::{DirLock, part_of},
 };
 use serde::{Deserialize, Serialize};
 
-use crate::proquint::{Proquint, Quintable};
+use crate::{
+	proquint::{Proquint, Quintable},
+	wire::{WIRE_MAX_BYTES, Wire},
+};
 
 pub mod doc_source;
 
@@ -534,15 +538,48 @@ impl SignedDoc {
 
 	/// Signs `doc` as it stands. The epoch is the caller's to set — see
 	/// [`Fed::sign`], which is the only thing that should bump it.
+	///
+	/// Refuses a doc the wire can't carry ([`SignedDoc::fits_the_wire`]),
+	/// so the ceiling is met at the click, the `doc sign` or the ceremony —
+	/// never in a peer's log after the signature is already in force here.
 	pub fn sign(root: &pool::release::RootKey, doc: &Doc) -> PoolResult<Self> {
 		doc.check()?;
 		let text = doc.to_toml()?;
 		let sig = root.sign_bytes(&Self::signing_payload(&text));
-		Ok(Self {
+		let signed = Self {
 			doc: text,
 			root: root.public(),
 			sig,
-		})
+		};
+		signed.fits_the_wire()?;
+		Ok(signed)
+	}
+
+	/// This envelope as the wire carries it, in bytes.
+	pub fn wire_bytes(&self) -> PoolResult<usize> {
+		serde_json::to_string(&Wire::Doc(self.clone()))
+			.map(|text| text.len())
+			.map_err(|e| PoolError::Format(format!("wire doc: {e}")))
+	}
+
+	/// What `Wire::encode` would refuse at send, refused at signing time.
+	///
+	/// [`WIRE_MAX_BYTES`] used to be enforced only at encode: `send` logged
+	/// "not sending a doc" and carried on, so a family that grew past the
+	/// ceiling looked healthy — beacons flow — and quietly stopped
+	/// converging on epochs. The count is in the sentence because the fix
+	/// is a human's: one node fewer, or shorter addrs.
+	fn fits_the_wire(&self) -> PoolResult<()> {
+		let bytes = self.wire_bytes()?;
+		if bytes > WIRE_MAX_BYTES {
+			let nodes = self.parse().map(|d| d.nodes.len()).unwrap_or(0);
+			return Err(PoolError::Refused(format!(
+				"This doc is {bytes} bytes signed and a peer takes at most \
+				 {WIRE_MAX_BYTES} \u{2014} {nodes} nodes is too many for one doc. Drop a \
+				 node or shorten some addrs, then sign again."
+			)));
+		}
+		Ok(())
 	}
 
 	/// Checks the signature against the root key the *caller* trusts, not
@@ -612,6 +649,12 @@ struct EpochFile {
 
 /// `<pool>/fed/` — the doc on disk, the fence beside it, and one cached
 /// parse so routing doesn't read a file per request.
+///
+/// One signer at a time: [`Fed::accept`] and [`Fed::sign`] run under a
+/// [`Hold`] — this process's mutex, then `fed/`'s `flock` — so "read the
+/// fence, write the files, adopt the doc" is one step, whether the other
+/// signer is the wire's `take_doc` on another thread or `talebox doc sign`
+/// in another process.
 pub struct Fed {
 	dir: PathBuf,
 	root: [u8; 32],
@@ -621,6 +664,19 @@ pub struct Fed {
 	/// What every doc that takes force must be applied to — see
 	/// [`Fed::on_accept`].
 	apply: RwLock<Option<Box<dyn Fn(&Arc<Doc>) + Send + Sync>>>,
+	/// The signer's critical section, this process's half — see [`Fed::hold`].
+	write: Mutex<()>,
+	/// Why this box booted fenced, when it did — see [`Fed::closed`].
+	closed: Option<String>,
+}
+
+/// The signer's critical section: this process's mutex, then the `fed/`
+/// folder's `flock`. Both, in that order, always — the shape
+/// `pool::head::Heads` takes for the same reason: the CLI signs beside the
+/// daemon, and a mutex can't see it.
+struct Hold<'a> {
+	_thread: MutexGuard<'a, ()>,
+	_process: DirLock,
 }
 
 impl Fed {
@@ -638,9 +694,55 @@ impl Fed {
 			me: None,
 			current: RwLock::new(None),
 			apply: RwLock::new(None),
+			write: Mutex::new(()),
+			closed: None,
 		};
 		fed.reload()?;
 		Ok(fed)
+	}
+
+	/// A box that held a doc and can't verify what is on disk now.
+	///
+	/// The boot-time twin of [`doc_source::DocSource`]'s rule that bad bytes
+	/// never widen who may write. There is no doc in force to keep, so this
+	/// keeps *nothing* in force: [`Fed::doc`] is `None`, which routes every
+	/// id locally and serves every read, and [`crate::fenced::Fence`] reads
+	/// [`Fed::why_closed`] and refuses every write with `why`. Solo would be
+	/// the other answer — a federation of zero that owns everything, which
+	/// on an ex-owner is a box acking writes into datasets it signed away.
+	/// The way out is a readable doc and a restart; nothing here accepts
+	/// one, because a wire needs a verified doc to prove a peer against.
+	pub fn closed(pool_root: &Path, why: impl Into<String>) -> Self {
+		Self {
+			dir: pool_root.join(FED_DIR),
+			root: [0u8; 32],
+			me: None,
+			current: RwLock::new(None),
+			apply: RwLock::new(None),
+			write: Mutex::new(()),
+			closed: Some(why.into()),
+		}
+	}
+
+	/// The sentence every write is refused with on a box that booted
+	/// fenced ([`Fed::closed`]); `None` on every box that didn't.
+	pub fn why_closed(&self) -> Option<&str> { self.closed.as_deref() }
+
+	/// Whether a doc has ever been in force here — what boot asks before it
+	/// decides what an unreadable one means.
+	///
+	/// A box that never held one is a federation of zero and boots solo. A
+	/// box that did and can't read it now boots fenced ([`Fed::closed`]).
+	/// The fence file counts: it outlives a wiped doc on purpose. Any
+	/// answer but "not there" from the filesystem is *held*, since an
+	/// unreadable file is the very case this exists to catch.
+	pub fn held_a_doc(pool_root: &Path) -> bool {
+		let dir = pool_root.join(FED_DIR);
+		let present = |name: &str| match fs::metadata(dir.join(name)) {
+			Ok(_) => true,
+			Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+		};
+		present(DOC_FILE) || present(EPOCH_FILE)
 	}
 
 	/// …and tells it which node key is this box's, so [`Fed::me`] can
@@ -759,6 +861,25 @@ impl Fed {
 	/// The losing side of the tiebreak is still refused, which is what makes
 	/// the resolution converge instead of flap.
 	pub fn accept(&self, signed: &SignedDoc) -> PoolResult<Arc<Doc>> {
+		let _hold = self.hold()?;
+		self.accept_held(signed)
+	}
+
+	/// Takes the signer's lock, waiting for whoever has it — the wire's
+	/// `take_doc` on another thread, a click in auth, `doc sign` in another
+	/// process.
+	fn hold(&self) -> PoolResult<Hold<'_>> {
+		let thread = self.write.lock().unwrap_or_else(|p| p.into_inner());
+		let process = DirLock::take(&self.dir)?;
+		Ok(Hold {
+			_thread: thread,
+			_process: process,
+		})
+	}
+
+	/// [`Fed::accept`] inside a [`Hold`]: the fence is read, the files are
+	/// written and the doc adopted with nobody signing in between.
+	fn accept_held(&self, signed: &SignedDoc) -> PoolResult<Arc<Doc>> {
 		let doc = signed.verify(&self.root)?;
 		let seen = self.seen_epoch();
 		if doc.doc_epoch < seen {
@@ -804,29 +925,58 @@ impl Fed {
 	/// Signs a new doc at `seen + 1` and accepts it. The only thing that
 	/// bumps an epoch — the click in auth's admin, the `doc sign` on the
 	/// command line, and the join ceremony all land here.
+	///
+	/// `doc.doc_epoch` is read as the **base** the edit was made from, and
+	/// an edit whose base has since moved is refused rather than signed
+	/// over the change it never saw: two approvals that both read epoch N
+	/// would otherwise both land, and the second would quietly drop the
+	/// first's enrollment. Compared against the bytes on disk, not the
+	/// cached parse, because the other signer may be another process. `0`
+	/// claims no base, and a box with no doc on disk (a wiped one, fence
+	/// intact) takes anything — that is how a re-bootstrap comes back above
+	/// its fence rather than at 1.
 	pub fn sign(&self, root: &pool::release::RootKey, doc: &Doc) -> PoolResult<SignedDoc> {
 		if root.public() != self.root {
 			return Err(PoolError::Signature(
 				"That root key isn't this federation's root",
 			));
 		}
+		let _hold = self.hold()?;
+		if let Some(in_force) = self.signed()?.map(|s| s.epoch()).transpose()? {
+			if doc.doc_epoch != 0 && doc.doc_epoch < in_force {
+				return Err(PoolError::Refused(format!(
+					"The placement doc moved to epoch {in_force} while this change was \
+					 being made (it started from epoch {}). Start again from the doc \
+					 in force.",
+					doc.doc_epoch
+				)));
+			}
+		}
 		let mut doc = doc.clone();
 		doc.format = DOC_FORMAT;
 		doc.doc_epoch = self.seen_epoch() + 1;
 		let signed = SignedDoc::sign(root, &doc)?;
-		self.accept(&signed)?;
+		self.accept_held(&signed)?;
 		Ok(signed)
 	}
 }
 
 /// `.part`-then-rename, the same as heads: these files are small, and a torn
-/// one is the difference between a fenced node and a confused one.
+/// one is the difference between a fenced node and a confused one. The part
+/// is named for this writer ([`part_of`]) — the CLI signs beside the daemon,
+/// and one shared `doc.part` was two writers truncating each other.
 fn write_json<T: Serialize>(path: &Path, value: &T) -> PoolResult<()> {
 	let text = serde_json::to_string_pretty(value)
 		.map_err(|e| PoolError::Format(format!("{path:?}: {e}")))?;
-	let part = path.with_extension("part");
-	fs::write(&part, text).map_err(|e| PoolError::Io(format!("{part:?}: {e}")))?;
-	fs::rename(&part, path).map_err(|e| PoolError::Io(format!("{path:?}: {e}")))
+	let part = part_of(path);
+	if let Err(e) = fs::write(&part, text) {
+		fs::remove_file(&part).ok();
+		return Err(PoolError::Io(format!("{part:?}: {e}")));
+	}
+	fs::rename(&part, path).map_err(|e| {
+		fs::remove_file(&part).ok();
+		PoolError::Io(format!("{path:?}: {e}"))
+	})
 }
 
 #[cfg(test)]

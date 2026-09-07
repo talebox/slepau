@@ -110,6 +110,7 @@ fn the_three_valued_verdict_over_its_whole_input_space() {
 										dataset: dataset.into(),
 										owner: home.clone(),
 										addrs: vec!["https://home.example:4000".into()],
+										why: String::new(),
 									})
 								},
 								Owner::Elsewhere => Verdict::Staged {

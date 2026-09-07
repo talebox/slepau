@@ -5,12 +5,12 @@
 //! unknown prefix = local, a tampered doc refused, and the fence surviving
 //! a crash between writing the doc and writing the fence.
 
-use std::{fs, path::Path};
+use std::{fs, path::Path, sync::Arc};
 
 use pool::{Policy, PoolError, Spread, release::RootKey, seal::Address};
 
 use super::*;
-use crate::test_env::TmpDir;
+use crate::{fenced::Fence, stage::Verdict, test_env::TmpDir, wire::Wire};
 
 // ── scaffolding ────────────────────────────────────────────────────────
 
@@ -432,4 +432,308 @@ fn first_boot_signs_a_federation_of_one() {
 		1,
 		"copies: 2 against one node is a shortfall, not an error"
 	);
+}
+
+// ── the wire's ceiling, at signing time (FED-7) ────────────────────────
+
+/// A node as a family actually enrolls one: one dialable address, a
+/// household, member tier. The realistic size per row is what decides how
+/// many of them one doc holds.
+fn realistic(byte: u8) -> NodeEntry {
+	NodeEntry {
+		addrs: vec![format!("https://house-{byte}.example.net:4000")],
+		..node(key(byte), &format!("house-{byte}"), &[CAP_MEMBER])
+	}
+}
+
+/// **What `sign` accepts, the wire carries — and one node past the ceiling
+/// is refused at signing time, never at send.** Nothing checked size at
+/// sign; `Wire::encode` refused the doc later, in a log line, and a fleet
+/// that grew past ~a dozen nodes looked healthy (beacons flow) and stopped
+/// converging on epochs. The refusal has to be where the human is: the
+/// click, the `doc sign`, the ceremony.
+#[test]
+fn a_doc_is_refused_at_signing_time_the_moment_it_outgrows_the_wire() {
+	let root = root_key();
+	let mut doc = Doc::bootstrap(&Doc::node_name(&key(1)), key(1), "house-1");
+	let mut last_fit: Option<Doc> = None;
+	for byte in 2..=200u8 {
+		doc
+			.nodes
+			.insert(Doc::node_name(&key(byte)), realistic(byte));
+		match SignedDoc::sign(&root, &doc) {
+			Ok(signed) => {
+				assert!(
+					Wire::Doc(signed).encode().is_ok(),
+					"{} nodes signed, and the wire refuses to carry it",
+					doc.nodes.len()
+				);
+				last_fit = Some(doc.clone());
+			},
+			Err(PoolError::Refused(why)) => {
+				let fits = last_fit.expect("at least a federation of one fits");
+				assert!(
+					why.contains("bytes"),
+					"the refusal names the count, so a human knows how far over: {why}"
+				);
+				// The wire's doc comment promises "a placement doc for a
+				// family-sized federation, with room to spare".
+				assert!(
+					fits.nodes.len() >= 12,
+					"a family-sized federation fits: only {} realistic nodes did",
+					fits.nodes.len()
+				);
+				// …and `Fed::sign` refuses before it writes anything.
+				let dir = tmp("ceiling");
+				let fed = fed(&dir, &root);
+				fed.sign(&root, &fits).unwrap();
+				assert!(
+					matches!(fed.sign(&root, &doc), Err(PoolError::Refused(_))),
+					"one node past the ceiling"
+				);
+				assert_eq!(
+					fed.doc().unwrap().doc_epoch,
+					1,
+					"nothing was written: the doc in force did not move"
+				);
+				assert_eq!(fed.seen_epoch(), 1, "and the fence didn't either");
+				return;
+			},
+			Err(other) => panic!("a doc that outgrows the wire is a refusal, got {other:?}"),
+		}
+	}
+	panic!("200 realistic nodes signed under the wire's ceiling, which is not this format");
+}
+
+// ── one signer at a time (FED-9) ───────────────────────────────────────
+
+/// **An approval based on a doc that moved is refused, not re-signed over
+/// the change it never saw.** Two admins read epoch 1; the first signs 2;
+/// the second's edit still carries epoch 1 as its base. Signing it at 3
+/// would quietly drop the first approval — one enrollment vanishes — so it
+/// is refused with both epochs named, and goes through once re-based.
+#[test]
+fn an_approval_based_on_a_doc_that_moved_is_refused_not_signed_over_it() {
+	let dir = tmp("stale_base");
+	let root = root_key();
+	let fed = fed(&dir, &root);
+	let (base, _, _) = two_households();
+	fed.sign(&root, &base).unwrap();
+	let (east, west) = (Doc::node_name(&key(3)), Doc::node_name(&key(4)));
+
+	// Both admins read the doc in force at epoch 1.
+	let read_by_a = (*fed.doc().unwrap()).clone();
+	let read_by_b = read_by_a.clone();
+
+	let mut first = read_by_a;
+	first
+		.nodes
+		.insert(east.clone(), node(key(3), "east", &[CAP_MEMBER]));
+	fed.sign(&root, &first).unwrap();
+
+	let mut second = read_by_b;
+	second
+		.nodes
+		.insert(west.clone(), node(key(4), "west", &[CAP_MEMBER]));
+	match fed.sign(&root, &second) {
+		Err(PoolError::Refused(why)) => assert!(
+			why.contains("epoch 2") && why.contains("epoch 1"),
+			"both epochs, so the admin knows what happened: {why}"
+		),
+		other => panic!("a stale base must be refused, got {other:?}"),
+	}
+	let doc = fed.doc().unwrap();
+	assert_eq!(doc.doc_epoch, 2, "the doc in force did not move");
+	assert!(doc.nodes.contains_key(&east), "the first approval stands");
+	assert!(!doc.nodes.contains_key(&west));
+
+	// Re-based on the doc in force, the same edit goes through.
+	let mut rebased = (*doc).clone();
+	rebased
+		.nodes
+		.insert(west.clone(), node(key(4), "west", &[CAP_MEMBER]));
+	fed.sign(&root, &rebased).unwrap();
+	let doc = fed.doc().unwrap();
+	assert_eq!(doc.doc_epoch, 3);
+	assert!(doc.nodes.contains_key(&east) && doc.nodes.contains_key(&west));
+}
+
+/// **Concurrent approvals never both sign one epoch, and none vanishes.**
+/// Eight handles over one `fed/` — eight processes, as far as the on-disk
+/// state can tell, since each holds its own mutex — each approving the same
+/// way a human would: read the doc in force, edit, sign, and start again
+/// from the doc in force when told it moved. Every edit is in the final
+/// doc, one epoch apart, and no reader ever met a torn file.
+#[test]
+fn concurrent_approvals_never_both_sign_one_epoch_and_none_vanishes() {
+	const HANDLES: u8 = 8;
+	const ROUNDS: u32 = 8;
+	let dir = tmp("race");
+	let root = root_key();
+	let (base, _, _) = two_households();
+	fed(&dir, &root).sign(&root, &base).unwrap();
+
+	std::thread::scope(|s| {
+		for i in 0..HANDLES {
+			let (dir, root) = (&dir, &root);
+			s.spawn(move || {
+				let fed = Fed::open(dir, root.public()).unwrap();
+				let mine = Doc::node_name(&key(10 + i));
+				for round in 1..=ROUNDS {
+					let mut signed = false;
+					for _attempt in 0..200 {
+						// `reload` reads the file, so a torn one fails right here.
+						let current = fed.reload().unwrap().expect("a doc in force");
+						let mut next = (*current).clone();
+						let entry = next
+							.nodes
+							.entry(mine.clone())
+							.or_insert_with(|| node(key(10 + i), &format!("house-{i}"), &[CAP_MEMBER]));
+						entry.weight = round;
+						match fed.sign(root, &next) {
+							Ok(_) => {
+								signed = true;
+								break;
+							},
+							Err(PoolError::Refused(why)) => {
+								assert!(why.contains("moved"), "the one refusal there is: {why}")
+							},
+							Err(other) => panic!("{other}"),
+						}
+					}
+					assert!(signed, "handle {i} never got round {round} in");
+				}
+			});
+		}
+	});
+
+	let doc = fed(&dir, &root).doc().unwrap();
+	for i in 0..HANDLES {
+		let weight = doc
+			.nodes
+			.get(&Doc::node_name(&key(10 + i)))
+			.map(|e| e.weight);
+		assert_eq!(
+			weight,
+			Some(ROUNDS),
+			"handle {i}'s last approval is in force"
+		);
+	}
+	assert_eq!(
+		doc.doc_epoch,
+		1 + u64::from(HANDLES) * u64::from(ROUNDS),
+		"one epoch per approval, none shared"
+	);
+	let leftovers: Vec<_> = fs::read_dir(dir.join(FED_DIR))
+		.unwrap()
+		.flatten()
+		.map(|e| e.file_name().to_string_lossy().into_owned())
+		.filter(|n| n.contains(".part"))
+		.collect();
+	assert!(
+		leftovers.is_empty(),
+		"every part was renamed away: {leftovers:?}"
+	);
+}
+
+/// The temp name beside `doc.json` carries the pid, so the CLI signing beside
+/// the daemon can never truncate the daemon's half-written bytes (POOL-3's
+/// helper, reused).
+#[test]
+fn the_doc_write_uses_a_part_name_no_other_writer_shares() {
+	let path = Path::new("/pool/fed").join(DOC_FILE);
+	let (a, b) = (pool::store::part_of(&path), pool::store::part_of(&path));
+	let name = a.file_name().unwrap().to_string_lossy().into_owned();
+	assert!(
+		name.starts_with(&format!("{DOC_FILE}.{}-", std::process::id())),
+		"{name}"
+	);
+	assert_ne!(a, b, "and two writes in one process get two names");
+}
+
+// ── an unreadable doc at boot (FED-2) ──────────────────────────────────
+
+/// **A box that ever held a doc is told apart from one that never did.**
+/// That is the question boot asks before it decides what an unreadable one
+/// means: never held → a federation of zero, solo; held and unreadable →
+/// fenced. The fence file counts, since it outlives a wiped doc on purpose.
+#[test]
+fn a_box_that_ever_held_a_doc_is_told_apart_from_one_that_never_did() {
+	let dir = tmp("held");
+	let root = root_key();
+	assert!(!Fed::held_a_doc(&dir), "a fresh box");
+	let fed = fed(&dir, &root);
+	assert!(!Fed::held_a_doc(&dir), "an opened fed/ with nothing in it");
+	fed.sign(&root, &two_households().0).unwrap();
+	assert!(Fed::held_a_doc(&dir));
+
+	let doc = dir.join(FED_DIR).join(DOC_FILE);
+	fs::write(&doc, "{\"doc\": \"epoch = 1").unwrap();
+	assert!(
+		Fed::open(&dir, root.public()).is_err(),
+		"the torn doc refuses to open, which is the branch boot has to classify"
+	);
+	assert!(Fed::held_a_doc(&dir), "torn is held, not absent");
+
+	fs::remove_file(&doc).unwrap();
+	assert!(
+		Fed::held_a_doc(&dir),
+		"wiped is held too: the fence remembers"
+	);
+}
+
+/// **A closed fed serves every read and refuses every write, with the
+/// reason.** No doc in force, so nothing routes anywhere but here — and no
+/// owner to name, so there is nobody to stage a journaled write for either.
+#[test]
+fn a_closed_fed_serves_reads_and_refuses_every_write() {
+	let dir = tmp("closed");
+	let fed = Arc::new(Fed::closed(&dir, "Your placement doc can't be read."));
+	assert!(fed.doc().is_none(), "nothing is in force");
+	assert!(fed.me().is_none());
+
+	let fence = Fence::of(fed.clone(), "tuvok/chunk");
+	assert!(fence.check(false).is_ok(), "reads are always served");
+	let refused = fence.check(true).unwrap_err();
+	assert!(
+		refused.to_string().contains("can't be read"),
+		"the refusal is the reason, not a pen move: {refused}"
+	);
+	assert!(
+		refused.owner.is_empty() && refused.addrs.is_empty(),
+		"and names no owner to redirect to"
+	);
+	assert!(
+		matches!(fence.verdict("tuvok/chunk", true, true), Verdict::Fenced(_)),
+		"a journaled write is refused too: nobody to stage it for"
+	);
+	assert!(matches!(
+		fence.verdict("tuvok/chunk", false, false),
+		Verdict::Write
+	));
+	// A bare, unowned dataset is no exception — with no doc there is no
+	// telling which datasets an exception table had signed away.
+	assert!(Fence::of(fed, "auth").check(true).is_err());
+}
+
+/// The carve-out the base check in [`Fed::sign`] keeps: a box whose doc was
+/// wiped but whose fence survived re-bootstraps *above* the fence, not at
+/// 1 — `talebox::doc::bootstrap` relies on it.
+#[test]
+fn a_wiped_doc_re_bootstraps_above_its_fence() {
+	let dir = tmp("wiped");
+	let root = root_key();
+	let (doc, north, _) = two_households();
+	{
+		let fed = fed(&dir, &root);
+		fed.sign(&root, &doc).unwrap();
+		fed.sign(&root, &doc).unwrap();
+	}
+	fs::remove_file(dir.join(FED_DIR).join(DOC_FILE)).unwrap();
+	let fed = fed(&dir, &root);
+	assert!(fed.doc().is_none());
+	let signed = fed
+		.sign(&root, &Doc::bootstrap(&north, key(1), "north"))
+		.expect("epoch 1 claims no base against a wiped doc");
+	assert_eq!(signed.epoch().unwrap(), 3, "above the fence, not at 1");
 }

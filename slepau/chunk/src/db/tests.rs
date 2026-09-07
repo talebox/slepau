@@ -333,17 +333,12 @@ fn created_modified() {
 	db.set_chunk(c_notes.into(), "john").unwrap();
 
 	let notes = db.get_chunk(id_notes, "john").unwrap();
-	{
-		let chunk_notes = notes.read().unwrap();
-		assert_eq!(chunk_notes.chunk().created, cre_notes);
-		assert_eq!(chunk_notes.chunk().modified, mod_notes);
-	}
+	assert_eq!(notes.chunk().created, cre_notes);
+	assert_eq!(notes.chunk().modified, mod_notes);
 
-	{
-		let view = ChunkView::from((notes, "john", ViewType::Edit));
-		assert_eq!(view.created, Some(cre_notes));
-		assert_eq!(view.modified, Some(mod_notes));
-	}
+	let view = ChunkView::from((&*db, &notes, "john", ViewType::Edit));
+	assert_eq!(view.created, Some(cre_notes));
+	assert_eq!(view.modified, Some(mod_notes));
 }
 /// Create a "Notes"
 /// Create a "Note1 -> Notes" with modified 10 sec after
@@ -364,15 +359,7 @@ fn dynamic_modified() {
 
 	assert!(db.set_chunk(c_note1, "john").is_ok());
 
-	assert_eq!(
-		db.get_chunk(id_notes, "john")
-			.unwrap()
-			.write()
-			.unwrap()
-			.get_prop_dynamic::<u64>("modified", &"john".into())
-			.unwrap(),
-		mod_note1
-	);
+	assert_eq!(db.modified_dynamic(id_notes, &"john".into()), mod_note1);
 }
 #[test]
 fn well() {
@@ -392,8 +379,8 @@ fn well() {
 
 	let _all: Vec<ChunkView> = db
 		.get_chunks("john")
-		.into_iter()
-		.map(|v| ChunkView::from((v, "john")))
+		.iter()
+		.map(|v| ChunkView::from((&*db, v, "john")))
 		.collect();
 
 	let subtree = db.subtree(
@@ -552,12 +539,7 @@ fn public_cannot_write_a_chunk_it_can_read() {
 
 	// The note is exactly as john left it
 	assert_eq!(
-		db.get_chunk(id, "john")
-			.unwrap()
-			.read()
-			.unwrap()
-			.chunk()
-			.value,
+		db.get_chunk(id, "john").unwrap().chunk().value,
 		"# Public\nshare: public a"
 	);
 }
@@ -570,27 +552,17 @@ fn init() -> DB {
 	db
 }
 
+/// A snapshot is the graph at one moment: a save after it is taken is
+/// not in it, and the next snapshot has it.
 #[test]
-fn linking() {
+fn a_snapshot_is_one_moment() {
 	let mut db = init();
-
-	{
-		let _all = db
-			.chunks
-			.values()
-			.map(|v| v.read().unwrap())
-			.collect::<Vec<_>>();
-		// println!("{all:?}");
-	}
-	db.link_all().unwrap();
-	{
-		let _all = db
-			.chunks
-			.values()
-			.map(|v| v.read().unwrap())
-			.collect::<Vec<_>>();
-		// println!("{all:?}");
-	}
+	let before = db.snapshot();
+	let id = init_note(&mut db, "# Later\n");
+	assert_eq!(before.len(), 1, "the snapshot taken before the save");
+	assert!(!before.contains(id));
+	assert_eq!(db.snapshot().len(), 2);
+	assert!(db.snapshot().contains(id));
 }
 
 // extern crate test;
@@ -610,13 +582,7 @@ fn linking() {
 use crate::db::chunk::ChunkId as Id;
 
 fn value_of(db: &DB, id: Id, user: &str) -> String {
-	db.get_chunk(id, user)
-		.unwrap()
-		.read()
-		.unwrap()
-		.chunk()
-		.value
-		.clone()
+	db.get_chunk(id, user).unwrap().chunk().value.clone()
 }
 
 fn init_note(db: &mut DB, value: &str) -> Id {
@@ -672,13 +638,7 @@ fn an_undo_is_a_new_version_and_undoes_itself() {
 fn a_deleted_note_comes_back_from_the_trash_under_its_own_id() {
 	let mut db = DB::default();
 	let id = init_note(&mut db, "# Packing list\ntent");
-	let created = db
-		.get_chunk(id, "john")
-		.unwrap()
-		.read()
-		.unwrap()
-		.chunk()
-		.created;
+	let created = db.get_chunk(id, "john").unwrap().chunk().created;
 	assert!(db.trash("john").is_empty());
 
 	db.del_chunk(HashSet::from([id]), "john").unwrap();
@@ -692,7 +652,6 @@ fn a_deleted_note_comes_back_from_the_trash_under_its_own_id() {
 
 	db.restore_chunk(id, 0, "john").unwrap();
 	let back = db.get_chunk(id, "john").unwrap();
-	let back = back.read().unwrap();
 	assert_eq!(back.chunk().value, "# Packing list\ntent");
 	assert_eq!(back.chunk().owner, "john");
 	assert_eq!(back.chunk().created, created, "the same note, not a copy");
@@ -737,11 +696,11 @@ fn history_keeps_the_notes_access_rules() {
 
 /// **Two readers walking the graph in opposite directions never
 /// deadlock.** A note's view climbs to its parents while a listing
-/// descends to its children — with each walk taking a note's *write*
-/// lock for what is only a read, one thread held the child and wanted the
-/// parent while the other held the parent and wanted the child, and the
-/// service stopped answering. Reads take read locks now; this races the
-/// two walks and fails loudly if they ever wait on each other again.
+/// descends to its children — with a lock per note, one thread held the
+/// child and wanted the parent while the other held the parent and wanted
+/// the child, and the service stopped answering. There are no note locks
+/// now (`graph`'s module doc); this races the two walks and fails loudly
+/// if they ever wait on each other again.
 #[test]
 fn opposite_walks_do_not_deadlock() {
 	use std::{
@@ -763,9 +722,9 @@ fn opposite_walks_do_not_deadlock() {
 		let db = db.clone();
 		std::thread::spawn(move || {
 			for _ in 0..2000 {
-				let db = db.read().unwrap();
-				let child = db.get_chunk(id_note1, "john").unwrap();
-				let view = ChunkView::from((child, "john", ViewType::Edit));
+				let snap = db.read().unwrap().snapshot();
+				let child = snap.get_chunk(id_note1, "john").unwrap();
+				let view = ChunkView::from((&*snap, &child, "john", ViewType::Edit));
 				assert_eq!(view.parents, Some(1));
 			}
 		})
@@ -775,13 +734,13 @@ fn opposite_walks_do_not_deadlock() {
 		let db = db.clone();
 		std::thread::spawn(move || {
 			for _ in 0..2000 {
-				let db = db.read().unwrap();
-				let root = db.get_chunk(id_notes, "john");
-				db.subtree(
+				let snap = db.read().unwrap().snapshot();
+				let root = snap.get_chunk(id_notes, "john");
+				snap.subtree(
 					root.as_ref(),
 					&"john".into(),
 					&|v| v,
-					&|v| json!(ChunkView::from((v, "john", ViewType::Well))),
+					&|v| json!(ChunkView::from((&*snap, v, "john", ViewType::Well))),
 					1,
 				);
 			}
@@ -819,12 +778,15 @@ fn a_fast_forward_checks_its_base_where_it_applies() {
 
 	// John lands first
 	let johns = "# Notes\njohn was here\nshare: anna w, nina r";
-	let (_, diff, landed) = db
+	let landed = db
 		.fast_forward((id, johns).into(), "john", &base)
 		.unwrap()
 		.expect("john's base is the current value");
-	assert!(!diff.is_empty(), "a fast-forward reports what changed");
-	assert_eq!(landed.read().unwrap().chunk().value, johns);
+	assert!(
+		!landed.diff.is_empty(),
+		"a fast-forward reports what changed"
+	);
+	assert_eq!(landed.chunk.chunk().value, johns);
 	assert_eq!(value_of(&db, id, "john"), johns);
 
 	// Anna's base is the value john replaced: nothing applied, nothing

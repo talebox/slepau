@@ -132,7 +132,7 @@ mod tests {
 			let id = db
 				.get_chunks("john")
 				.iter()
-				.map(|c| c.read().unwrap().chunk().id)
+				.map(|c| c.chunk().id)
 				.find(|id| !notes.iter().any(|(seen, _)| seen == id))
 				.unwrap();
 			notes.push((id, value.to_owned()));
@@ -230,7 +230,7 @@ mod tests {
 
 		// The base: one note, one ring entry, checkpointed
 		db.set_chunk("# Packing list\ntent".into(), "john").unwrap();
-		let id = db.get_chunks("john")[0].read().unwrap().chunk().id;
+		let id = db.get_chunks("john")[0].chunk().id;
 		db.op_record("anna", "babab_dabab", outcome());
 		let mut sealer = Sealer::new(db.spine().unwrap());
 		sealer.checkpoint(get_secs()).unwrap();

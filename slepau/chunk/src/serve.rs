@@ -268,7 +268,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// `notify_saved` — chunk notifies per write, so the household RPO is
 	// the debounce, not a 2-hour timer. No plaintext dumps — the spine is
 	// write-through, so there is nothing to save on a timer anymore.
-	let spine = db.read().unwrap().spine().expect("boot attached the spine");
+	let spine = db::read(&db).spine().expect("boot attached the spine");
 	let backup = tokio::spawn(spine_backup_service(
 		conf,
 		cache.clone(),

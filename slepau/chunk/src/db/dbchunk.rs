@@ -1,67 +1,30 @@
-use std::{
-	collections::{HashMap, HashSet},
-	fmt::Debug,
-	sync::{Arc, Mutex, RwLock, Weak},
-};
+use std::collections::{HashMap, HashSet};
 
 use common::utils::{
-	LockedAtomic, REGEX_ACCESS, REGEX_PROPERTY, REGEX_TITLE, REGEX_USERNAME, standardize,
+	REGEX_ACCESS, REGEX_PROPERTY, REGEX_TITLE, REGEX_USERNAME, standardize,
 };
-use lazy_static::lazy_static;
 use log::error;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{
-	chunk::Chunk,
+	chunk::{Chunk, ChunkId},
 	user_access::{Access, UserAccess},
 };
 
-struct DynamicProperty {
-	key: String,
-	function: fn(v: &DBChunk, others: Vec<LockedAtomic<DBChunk>>, &UserAccess) -> Value,
-	// depends_on: Option<Vec<String>>,
-	/// Is the value derived from the parents?
-	///
-	/// - If **true**, `others` is **parents**
-	/// - If **false**, `others` is **children**
-	function_up: bool,
-}
-impl Debug for DynamicProperty {
-	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-		f.write_fmt(format_args!("key {}, up {}", self.key, self.function_up))
-	}
-}
-
-#[derive(Debug, Default)]
+/// One note: the record, and what line 1 and the `share:` lines extract
+/// from it.
+///
+/// Plain data, on purpose. It carries no lock and no pointers to other
+/// notes — the links live in [`super::graph::Graph`] as ids, and the
+/// computed props (`modified` folded over children) are the graph's to
+/// answer. A stored note sits behind an `Arc` and is never mutated; an
+/// edit is a new one. See the graph's module doc for why.
+#[derive(Debug, Default, Clone)]
 pub struct DBChunk {
 	chunk: Chunk,
-
 	/// Statically extracted properties
 	props: HashMap<String, Value>,
-
-	/// Additional dynamic custom properties ? Obscure idea At The Moment
-	props_dynamic_custom: Vec<DynamicProperty>,
-
-	/// Dynamic prop values defined by  (User + Key) -> Value
-	///
-	/// A memo behind its own mutex, so a *read* of the graph never needs
-	/// the note's write lock. Two readers walking the tree in opposite
-	/// directions — a note's view climbing to its parents while a listing
-	/// descends to its children — each holding one note's write lock and
-	/// wanting the other's, is a deadlock that took the whole service with
-	/// it. The mutex is held only for the get or the insert, never while
-	/// another note is locked.
-	props_per_user: Mutex<HashMap<(String, String), Value>>,
-
-	/// parents, whoever modifies these refs, has to make sure there are no circular references
-	pub parents: Vec<Weak<RwLock<DBChunk>>>,
-
-	///  Determines wether this chunk has been linked to parents.
-	pub linked: bool,
-
-	///  children, whoever modifies these refs, has to make sure there are no circular references
-	pub children: Vec<Weak<RwLock<DBChunk>>>,
 }
 
 impl<T: Into<Chunk>> From<T> for DBChunk {
@@ -73,40 +36,6 @@ impl<T: Into<Chunk>> From<T> for DBChunk {
 		v.extract();
 		v
 	}
-}
-
-// fn access_f(_v: &mut DBChunk, _others: Vec<LockedAtomic<DBChunk>>, _ua: &UserAccess) -> Value {
-// 	// v.get_prop::<Vec<UserAccess>>("access")
-// 	Value::Null
-// }
-fn modified_f(v: &DBChunk, others: Vec<LockedAtomic<DBChunk>>, ua: &UserAccess) -> Value {
-	let modified = others.iter().fold(v.chunk.modified, |acc, v| {
-		std::cmp::max(
-			v.read()
-				.unwrap()
-				.get_prop_dynamic::<u64>("modified", ua)
-				.unwrap_or(0),
-			acc,
-		)
-	});
-	json!(modified)
-}
-
-lazy_static! {
-	static ref DYNAMIC_PROPS: [DynamicProperty; 1] = [
-		// DynamicProperty {
-		// 	key: "access".to_string(),
-		// 	function: access_f,
-		// 	function_up: true,
-		// 	depends_on: vec!["access".into()]
-		// },
-		DynamicProperty {
-			key: "modified".to_string(),
-			function: modified_f,
-			function_up: false,
-			// depends_on: None,
-		},
-	];
 }
 
 impl DBChunk {
@@ -159,11 +88,23 @@ impl DBChunk {
 			self.props.insert("access".to_string(), json!(access));
 		}
 	}
-	/// Attempts to override value prop. Will always fail if it's already linked.
+
+	/// The parents line 1 names, as ids — whether or not a note with that
+	/// id exists. The graph resolves them.
+	pub fn parent_ids(&self) -> Vec<ChunkId> {
+		self
+			.get_prop::<HashSet<String>>("parents")
+			.unwrap_or_default()
+			.iter()
+			.filter_map(|id| id.parse().ok())
+			.collect()
+	}
+
+	/// Rewrites the `access` prop and the `share:` lines behind it. Only
+	/// meaningful on a note that hasn't been stored yet — a stored one is
+	/// immutable, and this is how `del_chunk` builds the copy that drops a
+	/// user's own access.
 	pub fn r#override(&mut self, key: &str, value: Value) -> bool {
-		if self.linked {
-			return false;
-		}
 		let mut finish_up = || -> bool {
 			self.props.insert(key.into(), value.clone());
 			true
@@ -173,7 +114,6 @@ impl DBChunk {
 			if let Ok(uas) = serde_json::from_value::<HashSet<UserAccess>>(value.clone()) {
 				let mut v = self.chunk.value.clone();
 				v = REGEX_ACCESS.replace_all(v.as_str(), "").to_string();
-				// let uas = uas.into_iter().fold(HashSet<UserAccess>::default(), |acc, ua| )
 				let uas = uas
 					.into_iter()
 					.map(|ua| format!("{} {:?}", ua.user, ua.access))
@@ -239,97 +179,6 @@ impl DBChunk {
 			.map(|(k, v)| (k.clone(), v.clone()))
 			.collect()
 	}
-	/// Gets a dynamic property.
-	pub fn try_prop_dynamic<T: for<'de> Deserialize<'de>>(
-		&self,
-		user_key: &(String, String),
-	) -> Option<T> {
-		self
-			.props_per_user
-			.lock()
-			.unwrap()
-			.get(user_key)
-			.and_then(|v| serde_json::from_value(v.clone()).ok())
-	}
-	pub fn props_dynamic(&self, ua: &UserAccess) -> Vec<(String, Value)> {
-		let keys = DYNAMIC_PROPS
-			.iter()
-			.chain(self.props_dynamic_custom.iter())
-			.map(|prop| prop.key.clone())
-			.collect::<Vec<_>>();
-		keys
-			.into_iter()
-			.filter_map(|key| {
-				let value = self.get_prop_dynamic::<Value>(&key, ua);
-				value.map(|value| (key, value))
-			})
-			.collect()
-	}
-	/// Gets a dynamic property.
-	///
-	/// If it's not present, will recalculate by calling it's corresponding function.
-	pub fn get_prop_dynamic<T: for<'de> Deserialize<'de>>(
-		&self,
-		key: &str,
-		ua: &UserAccess,
-	) -> Option<T> {
-		match self.try_prop_dynamic::<T>(&(ua.user.clone(), key.to_string())) {
-			Some(dprop) => {
-				return Some(dprop);
-			},
-			_ => {
-				let mut function = None;
-				let mut up = false;
-
-				if let Some(prop) = DYNAMIC_PROPS
-					.iter()
-					.chain(self.props_dynamic_custom.iter())
-					.find(|prop| prop.key == key)
-				{
-					function = Some(prop.function);
-					up = prop.function_up;
-				}
-				if let Some(function) = function {
-					let others = if up {
-						self.parents(Some(ua))
-					} else {
-						self.children(Some(ua))
-					};
-
-					let value_new = function(self, others, ua);
-					self
-						.props_per_user
-						.lock()
-						.unwrap()
-						.insert((ua.user.clone(), key.to_string()), value_new.clone());
-					return serde_json::from_value(value_new).ok();
-				}
-			},
-		}
-
-		None
-	}
-
-	/// Recursive invalidator of passed `keys`
-	/// up: true (recurse parents) / false (children)
-	pub fn invalidate(&mut self, _keys: &Vec<&str>, up: bool) {
-		// self.props_per_user.retain(|(_, k), _| !keys.contains(&k.as_str()));
-		self.props_per_user.lock().unwrap().clear(); // FOR NOW CLEAR IT ALL
-
-		let others = if up { &self.parents } else { &self.children };
-		others
-			.iter()
-			.filter_map(|v| v.upgrade())
-			.for_each(|v| v.write().unwrap().invalidate(_keys, up));
-	}
-	// pub fn invalidate_for_user(&mut self, keys: &Vec<&str>, up: bool) {
-	// 	self.props_per_user.retain(|(_, k), _| !keys.contains(&k.as_str()));
-	// 	let others = if up { &self.parents } else { &self.children };
-	// 	others
-	// 		.iter()
-	// 		.filter_map(|v| v.upgrade())
-	// 		.for_each(|v| v.write().unwrap().invalidate(keys, up));
-	// }
 
 	/// Checks if user has X access. Always returns true if user is the owner.
 	pub fn has_access(&self, ua: &UserAccess) -> bool {
@@ -338,7 +187,6 @@ impl DBChunk {
 		}
 		if let Some(access) = self.get_prop::<HashSet<UserAccess>>("access")
 		// For when groups/inheritance is implemented
-		// self.get_prop_dynamic::<HashSet<UserAccess>>("access", ua)
 		{
 			access.contains(ua)
 		} else {
@@ -392,8 +240,6 @@ impl DBChunk {
 				print_err("changing chunk's immutable data not allowed");
 				return false;
 			}
-
-			other.children = self.children.clone();
 		}
 
 		{
@@ -402,10 +248,8 @@ impl DBChunk {
 				return true;
 			}
 			if let Some(access) = self.get_prop::<HashSet<UserAccess>>("access") {
-				// let ua = (user.to_string(), Access::Admin);
 				if access.contains(&(user.to_string(), Access::Admin).into()) {
 					// Admins can change anything too
-					// return true;
 					// Not quite, they still have to be admins, to prevent them removing their own access by mistake
 					return other.has_access(&(user.to_string(), Access::Admin).into());
 				} else if access.contains(&(user.to_string(), Access::Write).into()) {
@@ -428,68 +272,6 @@ impl DBChunk {
 		}
 
 		false
-	}
-	pub fn parents(&self, ua: Option<&UserAccess>) -> Vec<LockedAtomic<DBChunk>> {
-		self
-			.parents
-			.iter()
-			.filter_map(|v_weak| {
-				match v_weak.upgrade() {
-					Some(v_rc) => {
-						if let Some(ua) = ua {
-							if let Ok(v) = v_rc.read() {
-								if !v.has_access(ua) {
-									return None;
-								}
-							}
-						} else {
-							return Some(v_rc); // If ua is None
-						}
-						Some(v_rc) // If ua is Some and user had access
-					},
-					_ => {
-						None // If item has been dropped
-					},
-				}
-			})
-			.collect()
-	}
-	pub fn children(&self, ua: Option<&UserAccess>) -> Vec<LockedAtomic<DBChunk>> {
-		self
-			.children
-			.iter()
-			.filter_map(|v_weak| {
-				match v_weak.upgrade() {
-					Some(v_rc) => {
-						if let Some(ua) = ua {
-							if let Ok(v) = v_rc.read() {
-								if !v.has_access(ua) {
-									return None;
-								}
-							}
-						} else {
-							return Some(v_rc); // If ua is None
-						}
-						Some(v_rc) // If ua is Some and user had access
-					},
-					_ => {
-						None // If item has been dropped
-					},
-				}
-			})
-			.collect()
-	}
-
-	/// Links child and removes any dangling pointers for a self healing vector
-	pub fn link_child(&mut self, child: &LockedAtomic<DBChunk>) {
-		self.children.push(Arc::downgrade(child));
-		self.children.retain(|v| v.upgrade().is_some());
-	}
-
-	/// Links child and removes any dangling pointers for a self healing vector
-	pub fn link_parent(&mut self, parent: &LockedAtomic<DBChunk>) {
-		self.parents.push(Arc::downgrade(parent));
-		self.parents.retain(|v| v.upgrade().is_some());
 	}
 }
 

@@ -28,9 +28,10 @@ use tokio::sync::watch;
 
 use crate::{
 	db::{
-		DB,
+		self, DB,
 		chunk::ChunkId,
 		dbchunk::DBChunk,
+		def::Landed,
 		ops::{OpId, OpOutcome, Outcome},
 		user_access::Access,
 		view::{CONFLICT_OF, ChunkValue, ChunkVec, ChunkView, SortType, ViewType},
@@ -138,32 +139,37 @@ fn dispatch(
 	// Reads at a stage include its pending writes — campers must see each
 	// other's notes — and every one of them says so.
 	let badges = staged_ids(staging, user);
+	// Every listing below is built from one snapshot with no lock held: the
+	// guard lives for the length of `snapshot()`, and a save landing on
+	// another task while the views are built neither waits on this one nor
+	// tears it (`db::graph`'s module doc)
 	let get_notes = || {
-		let mut chunks: ChunkVec = db.read().unwrap().get_chunks(user).into();
-		chunks.sort(SortType::Modified);
-		let chunks = chunks.0;
+		let snap = db::read(db).snapshot();
+		let mut chunks: ChunkVec = snap.get_chunks(user).into();
+		chunks.sort(&snap, SortType::Modified);
 		let chunks = chunks
-			.into_iter()
-			.map(|v| ChunkView::from((v, user.as_str(), ViewType::Notes)).badge(&badges))
+			.0
+			.iter()
+			.map(|v| {
+				ChunkView::from((&*snap, v, user.as_str(), ViewType::Notes)).badge(&badges)
+			})
 			.collect::<Vec<_>>();
 		json!(chunks)
 	};
 
 	// [[parent,parent], [child,child]]
 	let get_subtree = |root: Option<ChunkId>, view_type: ViewType| {
-		// `read`, not `try_read().unwrap()`: a writer on another task is the
-		// ordinary case under a burst of saves, and it used to panic this
-		// socket task with "WouldBlock" — dropping the connection mid-listing
-		let root = root.and_then(|id| db.read().unwrap().get_chunk(id, user));
-		let subtree = db.read().unwrap().subtree(
+		let snap = db::read(db).snapshot();
+		let root = root.and_then(|id| snap.get_chunk(id, user));
+		let subtree = snap.subtree(
 			root.as_ref(),
 			&user.as_str().into(),
 			&|v| {
 				let mut vec = ChunkVec::from(v);
-				vec.sort(SortType::ModifiedDynamic(user.as_str().into()));
-				vec.into()
+				vec.sort(&snap, SortType::ModifiedDynamic(user.as_str().into()));
+				vec.0
 			},
-			&|v| json!(ChunkView::from((v, user.as_str(), view_type)).badge(&badges)),
+			&|v| json!(ChunkView::from((&*snap, v, user.as_str(), view_type)).badge(&badges)),
 			1,
 		);
 		json!(subtree)
@@ -172,20 +178,21 @@ fn dispatch(
 	// The conflicts inbox: every copy the user can see, newest first.
 	// A conflict nobody surfaces is a conflict that rots unseen.
 	let get_conflicts = || {
-		let mut chunks: ChunkVec = db
-			.read()
-			.unwrap()
+		let snap = db::read(db).snapshot();
+		let mut chunks: ChunkVec = snap
 			.get_chunks(user)
 			.into_iter()
-			.filter(|v| v.read().unwrap().get_prop::<String>(CONFLICT_OF).is_some())
+			.filter(|v| v.get_prop::<String>(CONFLICT_OF).is_some())
 			.collect::<Vec<_>>()
 			.into();
-		chunks.sort(SortType::Modified);
+		chunks.sort(&snap, SortType::Modified);
 		json!(
 			chunks
 				.0
-				.into_iter()
-				.map(|v| ChunkView::from((v, user.as_str(), ViewType::Well)).badge(&badges))
+				.iter()
+				.map(
+					|v| ChunkView::from((&*snap, v, user.as_str(), ViewType::Well)).badge(&badges)
+				)
 				.collect::<Vec<_>>()
 		)
 	};
@@ -237,9 +244,9 @@ fn dispatch(
 					}
 					// User wants to change a value
 					let db_chunk: DBChunk = (id, value.as_str()).into();
-					match db.write().unwrap().update_chunk(db_chunk, user) {
-						Ok((users_to_notify, diff, db_chunk)) => {
-							broadcast_edit(ctx, &db_chunk, id, &diff, users_to_notify, user, &badges);
+					match db::write(db).update_chunk(db_chunk, user) {
+						Ok(landed) => {
+							broadcast_edit(ctx, landed, user, &badges);
 							conf().notify_saved();
 							log_actor_id("chunk_edit", ip.0, user, id.inner().into());
 							return Ok(Some(MessageType::Ok.into()));
@@ -251,18 +258,21 @@ fn dispatch(
 					}
 				} else {
 					// Request for "chunks/<id>/value"
-					if let Some(v) = db.read().unwrap().get_chunk(id, user) {
+					if let Some(v) = db::read(db).get_chunk(id, user) {
 						// Socket reads were the unlogged majority — without this the
 						// Alive story undercounts the very thing it narrates.
 						log_actor_id("chunk_view", ip.0, user, id.inner().into());
-						return Ok(Some((&ChunkValue::from(v)).into()));
+						return Ok(Some((&ChunkValue::from(&v)).into()));
 					}
 				}
 			} else if piece.is_none() {
-				if let Some(v) = db.read().unwrap().get_chunk(id, user) {
+				let snap = db::read(db).snapshot();
+				if let Some(v) = snap.get_chunk(id, user) {
 					log_actor_id("chunk_view", ip.0, user, id.inner().into());
 					return Ok(Some(
-						(&ChunkView::from((v, user.as_str(), ViewType::Edit)).badge(&badges)).into(),
+						(&ChunkView::from((&*snap, &v, user.as_str(), ViewType::Edit))
+							.badge(&badges))
+							.into(),
 					));
 				}
 			} else if piece == Some("history") {
@@ -271,7 +281,7 @@ fn dispatch(
 				// a new version through the ordinary edit door, never a
 				// rewrite of what came before (`db::history`)
 				let Some(n) = res.pop_front() else {
-					return match db.read().unwrap().history_views(id, user) {
+					return match db::read(db).history_views(id, user) {
 						Ok(views) => Ok(Some((&json!(views)).into())),
 						Err(err) => Ok(Some((MessageType::Error, &format!("{err:?}")).into())),
 					};
@@ -280,7 +290,7 @@ fn dispatch(
 					return Err(format!("'{n}' is not a step back"));
 				};
 				if m.value.is_none() {
-					let db = db.read().unwrap();
+					let db = db::read(db);
 					return match db.history(id, user) {
 						Ok(steps) => match steps.get(n) {
 							Some(step) => Ok(Some((&json!(step.was.value)).into())),
@@ -289,9 +299,9 @@ fn dispatch(
 						Err(err) => Ok(Some((MessageType::Error, &format!("{err:?}")).into())),
 					};
 				}
-				return match db.write().unwrap().restore_chunk(id, n, user) {
-					Ok((users_to_notify, diff, db_chunk)) => {
-						broadcast_edit(ctx, &db_chunk, id, &diff, users_to_notify, user, &badges);
+				return match db::write(db).restore_chunk(id, n, user) {
+					Ok(landed) => {
+						broadcast_edit(ctx, landed, user, &badges);
 						conf().notify_saved();
 						log_actor_id("chunk_restore", ip.0, user, id.inner().into());
 						Ok(Some(MessageType::Ok.into()))
@@ -323,7 +333,7 @@ fn dispatch(
 			return Ok(Some((&get_conflicts()).into()));
 		} else if piece == Some("trash") {
 			// What the user deleted lately, still within the window
-			return Ok(Some((&json!(db.read().unwrap().trash(user))).into()));
+			return Ok(Some((&json!(db::read(db).trash(user))).into()));
 		} else if piece == Some("well") {
 			return Ok(Some((&get_subtree(root_id, ViewType::Well)).into()));
 		} else if piece == Some("graph") {
@@ -333,14 +343,13 @@ fn dispatch(
 	} else if piece == Some("user") {
 		let mut user = json!(user_claims);
 		if let Value::Object(mut user_o) = user {
-			let db = db.read().unwrap();
-			let chunks = db.get_chunks(&user_claims.user);
+			let chunks = db::read(db).get_chunks(&user_claims.user);
 			user_o.insert("notes_visible".into(), chunks.len().into());
 			user_o.insert(
 				"notes_owned".into(),
 				chunks
 					.iter()
-					.filter(|chunk| chunk.read().unwrap().chunk().owner == user_claims.user)
+					.filter(|chunk| chunk.chunk().owner == user_claims.user)
 					.count()
 					.into(),
 			);
@@ -349,7 +358,6 @@ fn dispatch(
 				chunks
 					.iter()
 					.filter(|chunk| {
-						let chunk = chunk.read().unwrap();
 						chunk.chunk().owner == user_claims.user && chunk.has_access(&"public".into())
 					})
 					.count()
@@ -385,23 +393,25 @@ fn dispatch(
 /// Tells everyone with access that a chunk's value moved: the diff for
 /// anyone holding the old value, the full view to refresh the rest, and a
 /// `chunks` ping for anyone whose access changed with it.
+///
+/// Runs after the write guard is gone; the view is built from the graph
+/// the write itself handed back (`Landed::graph`), so it is the state
+/// this edit produced and nothing is locked while it is built.
 fn broadcast_edit(
 	ctx: &SocketCtx,
-	db_chunk: &LockedAtomic<DBChunk>,
-	id: ChunkId,
-	diff: &[String],
-	users_to_notify: HashSet<String>,
+	landed: Landed,
 	user: &str,
 	badges: &HashSet<ChunkId>,
 ) {
-	let users = db_chunk.read().unwrap().access_users();
+	let id = landed.chunk.chunk().id;
+	let users = landed.chunk.access_users();
 	// The diff's echo gets skipped (we already have the value),
 	// the full view does come back around to refresh everything else
 	ctx.notify(
 		(
 			format!("chunks/{}/value/diff", id).as_str(),
 			users.clone(),
-			&diff,
+			&landed.diff,
 		)
 			.into(),
 	);
@@ -412,14 +422,15 @@ fn broadcast_edit(
 		.send(ResourceMessage::from((
 			format!("chunks/{}", id).as_str(),
 			users,
-			&ChunkView::from((db_chunk, user, ViewType::Edit)).badge(badges),
+			&ChunkView::from((&*landed.graph, &landed.chunk, user, ViewType::Edit))
+				.badge(badges),
 		)))
 		.ok();
 
-	if !users_to_notify.is_empty() {
+	if !landed.users_to_notify.is_empty() {
 		ctx
 			.tx_resource
-			.send(ResourceMessage::from(("chunks", users_to_notify)))
+			.send(ResourceMessage::from(("chunks", landed.users_to_notify)))
 			.ok();
 	}
 }
@@ -618,7 +629,7 @@ pub(crate) fn write_journaled(
 	// 1. A replay: the recorded outcome, relabelled so the client knows
 	// this attempt changed nothing while still learning where it landed
 	if let Some(op) = &op {
-		if let Some(recorded) = db.read().unwrap().op_seen(user, op) {
+		if let Some(recorded) = db::read(db).op_seen(user, op) {
 			log_actor_id("chunk_replay", ip.0, user, id.inner().into());
 			// `..recorded` carries the *original* sequence: the replay is a
 			// no-op, so waiting on a fresh one would be waiting on a seal
@@ -689,7 +700,7 @@ pub(crate) fn write_journaled(
 			_ => outcome.seq = conf().pending_seq(),
 		}
 		if let Some(op) = &op {
-			db.write().unwrap().op_record(user, op, outcome.clone());
+			db::write(db).op_record(user, op, outcome.clone());
 		}
 		// Provenance, once per landed write: the id column here is the
 		// *device*, not the chunk — which note it was is already in the
@@ -709,7 +720,7 @@ pub(crate) fn write_journaled(
 
 	// `get_chunk_` ignores access on purpose: an id taken by someone
 	// else's note is still taken
-	let known = db.read().unwrap().get_chunk_(id).is_some();
+	let known = db::read(db).contains(id);
 
 	// 2. Create with the id the client minted
 	if !known {
@@ -718,7 +729,7 @@ pub(crate) fn write_journaled(
 			return Ok(Journaled::Refused("NotFound".into()));
 		}
 		let db_chunk = DBChunk::from((Some(id), value.as_str(), user));
-		let users_to_notify = match db.write().unwrap().set_chunk(db_chunk, user) {
+		let users_to_notify = match db::write(db).set_chunk(db_chunk, user) {
 			Ok(v) => v,
 			Err(err) => return Ok(Journaled::Refused(format!("{err:?}"))),
 		};
@@ -745,10 +756,10 @@ pub(crate) fn write_journaled(
 	// Bound the guard to this statement: recording the op below wants
 	// the same lock.
 	let db_chunk: DBChunk = (id, value.as_str()).into();
-	let updated = db.write().unwrap().fast_forward(db_chunk, user, &base);
+	let updated = db::write(db).fast_forward(db_chunk, user, &base);
 	match updated {
-		Ok(Some((users_to_notify, diff, db_chunk))) => {
-			broadcast_edit(ctx, &db_chunk, id, &diff, users_to_notify, user, &badges);
+		Ok(Some(applied)) => {
+			broadcast_edit(ctx, applied, user, &badges);
 			log_actor_id("chunk_edit", ip.0, user, id.inner().into());
 			return Ok(Journaled::Landed(record(
 				db,
@@ -770,16 +781,9 @@ pub(crate) fn write_journaled(
 	//
 	// Readers don't get a copy — offline or not, they were never allowed
 	// to write, and a copy would be a write we invented for them.
-	let writable = db
-		.read()
-		.unwrap()
+	let writable = db::read(db)
 		.get_chunk(id, user)
-		.map(|v| {
-			v.read()
-				.unwrap()
-				.has_access(&(user.to_owned(), Access::Write).into())
-		})
-		.unwrap_or(false);
+		.is_some_and(|v| v.has_access(&(user.to_owned(), Access::Write).into()));
 	if !writable {
 		log_actor_id("chunk_edit_error", ip.0, user, id.inner().into());
 		return Ok(Journaled::Refused("AuthError".into()));
@@ -790,15 +794,15 @@ pub(crate) fn write_journaled(
 	let copy = DBChunk::from((None, conflict_value(&value, id, &op_name).as_str(), user));
 	let conflict_id = copy.chunk().id;
 	let mut users = copy.access_users();
-	let users_to_notify = match db.write().unwrap().set_chunk(copy, user) {
+	let users_to_notify = match db::write(db).set_chunk(copy, user) {
 		Ok(v) => v,
 		Err(err) => return Ok(Journaled::Refused(format!("{err:?}"))),
 	};
 	users.extend(users_to_notify);
 	// Everyone who can see either side hears about it, the writer included
 	// (they're the one with an inbox to refresh)
-	if let Some(original) = db.read().unwrap().get_chunk_(id) {
-		users.extend(original.read().unwrap().access_users());
+	if let Some(original) = db::read(db).get_chunk_(id) {
+		users.extend(original.access_users());
 	}
 	ctx
 		.tx_resource
@@ -892,8 +896,6 @@ mod tests {
 			.get_chunks("john")
 			.first()
 			.unwrap()
-			.read()
-			.unwrap()
 			.chunk()
 			.id
 	}
@@ -950,26 +952,13 @@ mod tests {
 
 	/// The base marker a client holds for a chunk: its `value_hash`
 	fn base_of(db: &LockedAtomic<DB>, id: ChunkId) -> String {
-		fnv1a(
-			&db
-				.read()
-				.unwrap()
-				.get_chunk_(id)
-				.unwrap()
-				.read()
-				.unwrap()
-				.chunk()
-				.value,
-		)
-		.to_string()
+		fnv1a(&value_of(db, id)).to_string()
 	}
 
 	fn value_of(db: &LockedAtomic<DB>, id: ChunkId) -> String {
 		db.read()
 			.unwrap()
 			.get_chunk_(id)
-			.unwrap()
-			.read()
 			.unwrap()
 			.chunk()
 			.value
@@ -1213,7 +1202,6 @@ mod tests {
 		// The copy is the writer's, carries the marker, keeps their text,
 		// and hangs off the original so it surfaces in place
 		let copy = db.read().unwrap().get_chunk(copy_id, "john").unwrap();
-		let copy = copy.read().unwrap();
 		assert_eq!(copy.chunk().owner, "john");
 		assert!(copy.chunk().value.contains("written on the train"));
 		assert_eq!(
@@ -1227,7 +1215,7 @@ mod tests {
 			Some("Notes (babab_dabab)".to_owned())
 		);
 		assert_eq!(
-			copy.parents(None)[0].read().unwrap().chunk().id,
+			db.read().unwrap().parents(copy_id, None)[0].chunk().id,
 			id,
 			"the copy is a child of the original"
 		);
@@ -1669,17 +1657,7 @@ mod tests {
 		assert_eq!(r._type, Some(MessageType::Ok));
 
 		// DB was updated
-		assert_eq!(
-			db.read()
-				.unwrap()
-				.get_chunk(id, "john")
-				.unwrap()
-				.read()
-				.unwrap()
-				.chunk()
-				.value,
-			"# Notes\nHello :)\nshare: nina r"
-		);
+		assert_eq!(value_of(&db, id), "# Notes\nHello :)\nshare: nina r");
 
 		// First broadcast: the diff, scoped to users with access
 		let diff = rx.try_recv().unwrap();
@@ -1846,17 +1824,7 @@ mod tests {
 			.unwrap();
 		assert_eq!(r._type, Some(MessageType::Error));
 		// And the value is untouched
-		assert_eq!(
-			db.read()
-				.unwrap()
-				.get_chunk(id, "john")
-				.unwrap()
-				.read()
-				.unwrap()
-				.chunk()
-				.value,
-			"# Notes\nshare: nina r"
-		);
+		assert_eq!(value_of(&db, id), "# Notes\nshare: nina r");
 	}
 
 	#[test]
@@ -2576,7 +2544,7 @@ mod tests {
 		);
 		let chunk = db.read().unwrap().get_chunk_(id).unwrap();
 		assert_eq!(
-			chunk.read().unwrap().chunk().owner,
+			chunk.chunk().owner,
 			"anna",
 			"it landed as Anna's write, not as her carrier's"
 		);

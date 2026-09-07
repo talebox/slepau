@@ -25,7 +25,7 @@ use log::{error, info, warn};
 use regex::Regex;
 use tokio::sync::{broadcast, watch};
 
-use crate::db::DB;
+use crate::db::{self, DB};
 
 /// A burst of edits is one statement.
 const DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(2);
@@ -78,7 +78,7 @@ type Notes = HashMap<String, (BTreeSet<String>, bool)>;
 /// statement beats trusting any event stream to have been complete.
 fn snapshot(db: &LockedAtomic<DB>) -> Notes {
 	let mut notes = Notes::new();
-	db.read().unwrap().for_each_value(|id, value, public| {
+	db::read(db).for_each_value(|id, value, public| {
 		let r = refs_in(value);
 		if !r.is_empty() {
 			notes.insert(id.to_quint(), (r, public));

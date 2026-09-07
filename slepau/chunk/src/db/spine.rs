@@ -470,10 +470,7 @@ mod tests {
 	}
 
 	fn ids_of(db: &DB, user: &str) -> Vec<super::ChunkId> {
-		db.get_chunks(user)
-			.iter()
-			.map(|c| c.read().unwrap().chunk().id)
-			.collect()
+		db.get_chunks(user).iter().map(|c| c.chunk().id).collect()
 	}
 
 	/// The boot-migration gate, in-crate: a savefile built the old way —
@@ -528,7 +525,7 @@ mod tests {
 		let edited = db
 			.get_chunks("nina")
 			.iter()
-			.map(|c| c.read().unwrap().chunk().clone())
+			.map(|c| c.chunk().clone())
 			.find(|c| c.owner == "nina")
 			.map(|c| c.id)
 			.unwrap();
@@ -568,7 +565,7 @@ mod tests {
 		// Ids are minted at random, so pick by value rather than by order
 		let edited = ids_of(&db, "nina")
 			.into_iter()
-			.find(|id| db.get_chunk_(*id).unwrap().read().unwrap().chunk().value == "# Todo\n")
+			.find(|id| db.get_chunk_(*id).unwrap().chunk().value == "# Todo\n")
 			.unwrap();
 		db.set_chunk((edited, "# Todo\nbuy a tent").into(), "nina")
 			.unwrap();

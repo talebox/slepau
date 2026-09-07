@@ -52,7 +52,6 @@ fn within(deadline: Duration, f: impl FnOnce() + Send + 'static) -> bool {
 /// one panic, the DB is not poisoned afterwards, and every subtree a
 /// reader got is consistent with itself.
 #[test]
-#[ignore = "red until D2 lands (CHUNK-1/2/4)"]
 fn a_writer_relinking_under_a_listing_never_panics() {
 	let mut db = DB::default();
 	let id_p = note(&mut db, "# Parent\n");
@@ -90,20 +89,22 @@ fn a_writer_relinking_under_a_listing_never_panics() {
 			let (db, stop) = (db.clone(), stop.clone());
 			thread::spawn(move || {
 				while !stop.load(Ordering::Relaxed) {
-					// The notes listing: ids under the guard, views after it
-					let chunks = db.read().unwrap().get_chunks("john");
-					let views: Vec<ChunkView> = chunks
-						.into_iter()
-						.map(|v| ChunkView::from((v, "john", ViewType::Well)))
+					// The notes listing: the snapshot under the guard, views after it
+					let snap = db.read().unwrap().snapshot();
+					let views: Vec<ChunkView> = snap
+						.get_chunks("john")
+						.iter()
+						.map(|v| ChunkView::from((&*snap, v, "john", ViewType::Well)))
 						.collect();
 					assert!(views.len() >= 6);
 					// The well: the parent's subtree, one level down
-					let root = db.read().unwrap().get_chunk(id_p, "john").unwrap();
-					let tree = db.read().unwrap().subtree(
+					let snap = db.read().unwrap().snapshot();
+					let root = snap.get_chunk(id_p, "john").unwrap();
+					let tree = snap.subtree(
 						Some(&root),
 						&"john".into(),
 						&|v| v,
-						&|v| json!(ChunkView::from((v, "john", ViewType::Well))),
+						&|v| json!(ChunkView::from((&*snap, v, "john", ViewType::Well))),
 						1,
 					);
 					let listed = tree.1.as_ref().map(|c| c.len()).unwrap_or(0);
@@ -144,7 +145,6 @@ fn a_writer_relinking_under_a_listing_never_panics() {
 /// was an ABBA deadlock waiting for its moment; under a snapshot there is
 /// nothing to wait on, and this pins that with a deadline.
 #[test]
-#[ignore = "red until D2 lands (CHUNK-1/2/4)"]
 fn an_edit_climbing_against_a_view_descending_completes() {
 	let mut db = DB::default();
 	let id_p = note(&mut db, "# P\n");
@@ -175,8 +175,9 @@ fn an_edit_climbing_against_a_view_descending_completes() {
 			let db = db.clone();
 			thread::spawn(move || {
 				while started.elapsed() < run_for {
-					let p = db.read().unwrap().get_chunk(id_p, "john").unwrap();
-					let view = ChunkView::from((p, "john", ViewType::Well));
+					let snap = db.read().unwrap().snapshot();
+					let p = snap.get_chunk(id_p, "john").unwrap();
+					let view = ChunkView::from((&*snap, &p, "john", ViewType::Well));
 					assert_eq!(view.children, Some(1));
 				}
 			})
@@ -194,7 +195,6 @@ fn an_edit_climbing_against_a_view_descending_completes() {
 /// `A -> B` on top of `B -> A` is refused with an error — not accepted and
 /// left for the next boot to choke on. What was saved still reboots.
 #[test]
-#[ignore = "red until D2 lands (CHUNK-1/2/4)"]
 fn a_loop_is_refused_and_both_notes_survive() {
 	let mut db = DB::default();
 	let id_a = ChunkId::default();
@@ -205,7 +205,7 @@ fn a_loop_is_refused_and_both_notes_survive() {
 		.unwrap();
 	let b = db.get_chunk(id_b, "john").unwrap();
 	assert_eq!(
-		ChunkView::from((b, "john", ViewType::Edit)).parents,
+		ChunkView::from((&*db, &b, "john", ViewType::Edit)).parents,
 		Some(1),
 		"B's link to A works the moment A exists"
 	);
@@ -217,22 +217,9 @@ fn a_loop_is_refused_and_both_notes_survive() {
 	);
 
 	// Nothing was lost on either side
+	assert_eq!(db.get_chunk(id_a, "john").unwrap().chunk().value, "# A\n");
 	assert_eq!(
-		db.get_chunk(id_a, "john")
-			.unwrap()
-			.read()
-			.unwrap()
-			.chunk()
-			.value,
-		"# A\n"
-	);
-	assert_eq!(
-		db.get_chunk(id_b, "john")
-			.unwrap()
-			.read()
-			.unwrap()
-			.chunk()
-			.value,
+		db.get_chunk(id_b, "john").unwrap().chunk().value,
 		format!("# B -> {id_a}\n")
 	);
 	// A one-level loop is refused the same way
@@ -247,9 +234,13 @@ fn a_loop_is_refused_and_both_notes_survive() {
 	assert_eq!(again.get_chunks("john").len(), 2);
 	let b = again.get_chunk(id_b, "john").unwrap();
 	assert_eq!(
-		ChunkView::from((b, "john", ViewType::Edit)).parents,
+		ChunkView::from((&*again, &b, "john", ViewType::Edit)).parents,
 		Some(1),
 		"B -> A survived the reboot"
+	);
+	assert!(
+		again.cut().is_empty(),
+		"nothing to cut: the loop never landed"
 	);
 }
 
@@ -258,7 +249,6 @@ fn a_loop_is_refused_and_both_notes_survive() {
 /// verbatim, cuts exactly one link so the graph is a tree again, and says
 /// so in vreji. Never a panic, never a refusal to boot.
 #[test]
-#[ignore = "red until D2 lands (CHUNK-1/2/4)"]
 fn a_persisted_loop_boots_with_one_link_cut_and_a_record() {
 	let since = common::test_env::log_db_since();
 	let (a, b, c) = (
@@ -280,15 +270,7 @@ fn a_persisted_loop_boots_with_one_link_cut_and_a_record() {
 	let db: DB = serde_json::from_str(&fixture).unwrap();
 
 	// Every word is where it was
-	let value = |id: ChunkId| {
-		db.get_chunk(id, "john")
-			.unwrap()
-			.read()
-			.unwrap()
-			.chunk()
-			.value
-			.clone()
-	};
+	let value = |id: ChunkId| db.get_chunk(id, "john").unwrap().chunk().value.clone();
 	assert_eq!(value(a), format!("# A -> {b}\n"));
 	assert_eq!(value(b), format!("# B -> {a}\n"));
 	assert_eq!(value(c), format!("# C -> {c}\n"));
@@ -297,7 +279,7 @@ fn a_persisted_loop_boots_with_one_link_cut_and_a_record() {
 	// dangling
 	let parents = |id: ChunkId| {
 		let chunk = db.get_chunk(id, "john").unwrap();
-		ChunkView::from((chunk, "john", ViewType::Edit))
+		ChunkView::from((&*db, &chunk, "john", ViewType::Edit))
 			.parents
 			.unwrap()
 	};
@@ -307,13 +289,17 @@ fn a_persisted_loop_boots_with_one_link_cut_and_a_record() {
 		"exactly one side of the loop stands"
 	);
 	assert_eq!(parents(c), 0);
+	assert_eq!(db.cut().len(), 2, "one cut per loop: {:?}", db.cut());
+	// The same data cuts the same link every boot
+	let again: DB = serde_json::from_str(&fixture).unwrap();
+	assert_eq!(again.cut(), db.cut());
 
 	// A listing walks it without looping
 	let tree = db.subtree(
 		None,
 		&"john".into(),
 		&|v| v,
-		&|v| json!(ChunkView::from((v, "john", ViewType::Well))),
+		&|v| json!(ChunkView::from((&*db, v, "john", ViewType::Well))),
 		3,
 	);
 	let roots = tree.1.unwrap();

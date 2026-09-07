@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
 	db::{
-		DB,
+		self, DB,
 		chunk::ChunkId,
 		dbchunk::DBChunk,
 		view::{CONFLICT_OF, ChunkExport, ChunkView, ViewType},
@@ -56,13 +56,13 @@ pub async fn chunks_get_id(
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
 	match if user_claims._super {
-		db.read().unwrap().get_chunk_(id)
+		db::read(&db).get_chunk_(id)
 	} else {
-		db.read().unwrap().get_chunk(id, &user_claims.user)
+		db::read(&db).get_chunk(id, &user_claims.user)
 	} {
 		Some(chunk) => {
 			log_actor_id("chunk_get_id", ip.0, &user_claims.user, id.inner().into());
-			Ok(Json(chunk.read().unwrap().chunk().clone()))
+			Ok(Json(chunk.chunk().clone()))
 		},
 		_ => Err(DbError::NotFound),
 	}
@@ -122,20 +122,13 @@ pub async fn page_get_id(
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
 	match if user_claims._super {
-		db.read().unwrap().get_chunk_(id)
+		db::read(&db).get_chunk_(id)
 	} else {
-		db.read().unwrap().get_chunk(id, &user_claims.user)
+		db::read(&db).get_chunk(id, &user_claims.user)
 	} {
 		Some(chunk) => {
-			let mut title: String = "Page".into();
-			let html;
-			{
-				let lock = chunk.read().unwrap();
-				if let Some(v) = lock.get_prop::<String>("title") {
-					title = v
-				};
-				html = value_to_html(&lock.chunk().value);
-			}
+			let title: String = chunk.get_prop("title").unwrap_or_else(|| "Page".into());
+			let html = value_to_html(&chunk.chunk().value);
 			let id_str = id.to_quint();
 			let page = make_page(
 				&title,
@@ -179,7 +172,8 @@ async fn search_(
 	user_claims: UserClaims,
 	term: String,
 ) -> Result<impl IntoResponse, DbError> {
-	let db = db.read().unwrap();
+	// One snapshot, so the whole search reads one moment and holds no lock
+	let db = db::read(&db).snapshot();
 
 	if term.is_empty() {
 		return Err(DbError::Custom(
@@ -194,13 +188,14 @@ async fn search_(
 			.into_iter()
 			.filter_map(|chunk| {
 				let contains = if let Ok(regex) = regex.as_ref() {
-					regex.is_match(&chunk.read().unwrap().chunk().value)
+					regex.is_match(&chunk.chunk().value)
 				} else {
-					chunk.read().unwrap().chunk().value.contains(&term)
+					chunk.chunk().value.contains(&term)
 				};
 				if contains {
 					Some(ChunkView::from((
-						chunk,
+						&*db,
+						&chunk,
 						user_claims.user.as_str(),
 						ViewType::Well,
 					)))
@@ -252,9 +247,7 @@ pub async fn export(
 	if user_claims.user == "public" {
 		return Err(DbError::AuthError);
 	}
-	let chunks: Vec<ChunkExport> = db
-		.read()
-		.unwrap()
+	let chunks: Vec<ChunkExport> = db::read(&db)
 		.get_chunks(&user_claims.user)
 		.iter()
 		.map(ChunkExport::from)
@@ -290,11 +283,9 @@ pub async fn conflicts_get(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
-	let db = db.read().unwrap();
 	let mut copies = 0;
 	let mut last_at: Option<u64> = None;
-	for chunk in db.get_chunks(&user_claims.user) {
-		let chunk = chunk.read().unwrap();
+	for chunk in db::read(&db).get_chunks(&user_claims.user) {
 		if chunk.get_prop::<String>(CONFLICT_OF).is_some() {
 			copies += 1;
 			let modified = chunk.chunk().modified;
@@ -320,7 +311,7 @@ pub async fn chunks_put(
 	let db_chunk = DBChunk::from((body.id, body.value.as_str(), user_claims.user.as_str()));
 	let users = db_chunk.access_users();
 	let id = db_chunk.chunk().id;
-	let users_to_notify = db.write().unwrap().set_chunk(db_chunk, &user_claims.user)?;
+	let users_to_notify = db::write(&db).set_chunk(db_chunk, &user_claims.user)?;
 	crate::serve::conf().notify_saved();
 
 	// Notifies users for which access has changed
@@ -343,8 +334,10 @@ pub async fn chunks_put(
 	// Because the user that created it will ask for them anyway almost immediately
 	// since we will have told them that they have to update their view up there ^
 	if let Some(id) = body.id {
+		let snap = db::read(&db).snapshot();
 		let chunk = ChunkView::from((
-			db.read().unwrap().get_chunk(id, &user_claims.user).unwrap(),
+			&*snap,
+			&snap.get_chunk(id, &user_claims.user).unwrap(),
 			user_claims.user.as_str(),
 		));
 
@@ -367,10 +360,7 @@ pub async fn chunks_del(
 	ip: ClientIp,
 	Json(input): Json<HashSet<ChunkId>>,
 ) -> Result<impl IntoResponse, DbError> {
-	let users_to_notify = db
-		.write()
-		.unwrap()
-		.del_chunk(input.to_owned(), &user_claims.user)?;
+	let users_to_notify = db::write(&db).del_chunk(input.to_owned(), &user_claims.user)?;
 	crate::serve::conf().notify_saved();
 
 	input.into_iter().for_each(|id| {
@@ -391,9 +381,7 @@ pub async fn history_get(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
-	Ok(Json(
-		db.read().unwrap().history_views(id, &user_claims.user)?,
-	))
+	Ok(Json(db::read(&db).history_views(id, &user_claims.user)?))
 }
 
 /// One step's value, as it was — `GET /history/{id}/{n}`.
@@ -402,7 +390,7 @@ pub async fn history_step_get(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
-	let db = db.read().unwrap();
+	let db = db::read(&db);
 	let steps = db.history(id, &user_claims.user)?;
 	let step = steps.get(n).ok_or(DbError::NotFound)?;
 	Ok(Json(step.was.value.clone()))
@@ -418,22 +406,16 @@ pub async fn history_restore(
 	Extension(tx_r): Extension<ResourceSender>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
-	let (users_to_notify, _, chunk) =
-		db.write()
-			.unwrap()
-			.restore_chunk(id, n, &user_claims.user)?;
+	let landed = db::write(&db).restore_chunk(id, n, &user_claims.user)?;
 	crate::serve::conf().notify_saved();
 	log_actor_id("chunk_restore", ip.0, &user_claims.user, id.inner().into());
 
 	// Everyone who can see it gets the new value; anyone whose access
 	// moved (a note back from the trash is news to all its readers) gets
-	// the list ping. The view walks the graph, so it is built under the
-	// DB's read lock like every other read — never beside a writer.
-	let (users, view) = {
-		let _db = db.read().unwrap();
-		let users = chunk.read().unwrap().access_users();
-		(users, ChunkView::from((chunk, user_claims.user.as_str())))
-	};
+	// the list ping. The view walks the graph the restore handed back —
+	// after the guard, with nothing locked.
+	let users = landed.chunk.access_users();
+	let view = ChunkView::from((&*landed.graph, &landed.chunk, user_claims.user.as_str()));
 	tx_r
 		.send(ResourceMessage::from((
 			format!("chunks/{id}").as_str(),
@@ -442,7 +424,7 @@ pub async fn history_restore(
 		)))
 		.ok();
 	tx_r
-		.send(ResourceMessage::from(("chunks", users_to_notify)))
+		.send(ResourceMessage::from(("chunks", landed.users_to_notify)))
 		.ok();
 	Ok(())
 }
@@ -452,7 +434,7 @@ pub async fn trash_get(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
-	Ok(Json(db.read().unwrap().trash(&user_claims.user)))
+	Ok(Json(db::read(&db).trash(&user_claims.user)))
 }
 
 #[cfg(test)]

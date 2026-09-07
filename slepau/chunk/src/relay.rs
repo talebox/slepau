@@ -67,7 +67,7 @@ use common::{
 use log::{info, warn};
 
 use crate::{
-	db::{DB, chunk::ChunkId, ops::Outcome},
+	db::{self, DB, chunk::ChunkId, ops::Outcome},
 	socket::{self, Journaled, Write},
 };
 
@@ -132,7 +132,7 @@ pub(crate) fn readable(db: &LockedAtomic<DB>, user: &str, resource: &str) -> boo
 	let Ok(id) = chunk_id(resource) else {
 		return false;
 	};
-	db.read().unwrap().get_chunk(id, user).is_some()
+	db::read(db).get_chunk(id, user).is_some()
 }
 
 /// chunk's word for what it did, in the word the carrier's journal acks
@@ -151,13 +151,13 @@ fn took(outcome: Outcome) -> client::journal::Outcome {
 
 impl Intake for Relay {
 	fn seen(&self, user: &str, op: &str) -> bool {
-		self.db.read().unwrap().op_seen(user, op).is_some()
+		db::read(&self.db).op_seen(user, op).is_some()
 	}
 
 	/// The same ring, read whole instead of one op at a time — what the next
 	/// seal puts on the head so a carrier's journal clears with nobody's
 	/// socket in the middle (D3).
-	fn applied(&self) -> Vec<Held> { self.db.read().unwrap().applied() }
+	fn applied(&self) -> Vec<Held> { db::read(&self.db).applied() }
 
 	/// **The same DB, read the other way round**: not this box's live one but
 	/// a snapshot of *the owner's*, which is what a carrier plans against
@@ -286,8 +286,6 @@ mod tests {
 			.get_chunks("john")
 			.first()
 			.unwrap()
-			.read()
-			.unwrap()
 			.chunk()
 			.id
 	}
@@ -301,8 +299,6 @@ mod tests {
 		db.read()
 			.unwrap()
 			.get_chunk_(id)
-			.unwrap()
-			.read()
 			.unwrap()
 			.chunk()
 			.value

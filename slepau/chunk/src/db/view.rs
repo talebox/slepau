@@ -1,18 +1,19 @@
-use std::{collections::HashSet, sync::RwLockReadGuard};
+use std::{collections::HashSet, sync::Arc};
 
-use common::utils::{LockedAtomic, fnv1a};
+use common::utils::fnv1a;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
 use super::{
 	chunk,
 	dbchunk::DBChunk,
+	graph::Graph,
 	user_access::{Access, UserAccess},
 };
 
 /**
  * ChunkView is meant for specific Chunk Data
- * It turns an Rc<DBChunk> to an a specific View of it.
+ * It turns a stored note, read against a graph snapshot, into a specific View of it.
  * This will be customizable based on what the UI needs.
  */
 #[derive(Serialize, Debug, Default)]
@@ -89,41 +90,43 @@ pub enum ViewType {
 	Notes,
 	Well,
 	Graph,
-	// Search,
 }
-impl From<(LockedAtomic<DBChunk>, &str, ViewType)> for ChunkView {
-	fn from((rc, user, view_type): (LockedAtomic<DBChunk>, &str, ViewType)) -> Self {
-		Self::from((&rc, user, view_type))
-	}
+
+/// The first ten lines or two hundred characters, whichever ends first
+fn value_short(db_chunk: &DBChunk) -> String {
+	let mut line = 0;
+	let mut chars = 0;
+	db_chunk
+		.chunk()
+		.value
+		.chars()
+		.take_while(|c| {
+			if line >= 10 || chars >= 200 {
+				return false;
+			};
+			if *c == '\n' {
+				line += 1;
+			};
+			chars += 1;
+			true
+		})
+		.collect::<String>()
 }
-impl From<(&LockedAtomic<DBChunk>, &str, ViewType)> for ChunkView {
-	fn from((rc, user, view_type): (&LockedAtomic<DBChunk>, &str, ViewType)) -> Self {
-		let db_chunk = rc.read().unwrap();
-		let value_short = |db_chunk: &RwLockReadGuard<DBChunk>| {
-			let mut line = 0;
-			let mut chars = 0;
-			db_chunk
-				.chunk()
-				.value
-				.chars()
-				.take_while(|c| {
-					if line >= 10 || chars >= 200 {
-						return false;
-					};
-					if *c == '\n' {
-						line += 1;
-					};
-					chars += 1;
-					true
-				})
-				.collect::<String>()
-		};
+
+/// A view of one note, read against the snapshot its links and counts
+/// come from — no lock held, see `graph`'s module doc.
+impl From<(&Graph, &Arc<DBChunk>, &str, ViewType)> for ChunkView {
+	fn from(
+		(graph, db_chunk, user, view_type): (&Graph, &Arc<DBChunk>, &str, ViewType),
+	) -> Self {
+		let id = db_chunk.chunk().id;
+		let ua: UserAccess = user.into();
 		let conflict_of = db_chunk
 			.get_prop::<String>(CONFLICT_OF)
 			.and_then(|v| v.trim().parse().ok());
 		if user == "public" {
 			Self {
-				id: db_chunk.chunk().id,
+				id,
 				props: Some(Value::Object(Map::from_iter(db_chunk.props()))),
 				value: Some(db_chunk.chunk().value.clone()),
 				..Default::default()
@@ -131,21 +134,21 @@ impl From<(&LockedAtomic<DBChunk>, &str, ViewType)> for ChunkView {
 		} else {
 			match view_type {
 				ViewType::Well => Self {
-					id: db_chunk.chunk().id,
+					id,
 
 					props: Some(Value::Object(Map::from_iter(db_chunk.props()))),
 					props_dynamic: Some(Value::Object(Map::from_iter(
-						db_chunk.props_dynamic(&user.into()),
+						graph.props_dynamic(id, &ua),
 					))),
 
-					value: Some(value_short(&db_chunk)),
+					value: Some(value_short(db_chunk)),
 
 					owner: Some(db_chunk.chunk().owner.clone()),
 					modified: Some(db_chunk.chunk().modified),
 					created: Some(db_chunk.chunk().created),
 
-					parents: Some(db_chunk.parents(Some(&user.into())).len()),
-					children: Some(db_chunk.children(Some(&user.into())).len()),
+					parents: Some(graph.parents(id, Some(&ua)).len()),
+					children: Some(graph.children(id, Some(&ua)).len()),
 
 					access: db_chunk
 						.highest_access(user)
@@ -155,28 +158,25 @@ impl From<(&LockedAtomic<DBChunk>, &str, ViewType)> for ChunkView {
 					staged: false,
 				},
 				ViewType::Graph => Self {
-					id: db_chunk.chunk().id,
+					id,
 					created: Some(db_chunk.chunk().created),
 
 					props: Some(Value::Object(Map::from_iter(db_chunk.props()))),
 					props_dynamic: Some(Value::Object(Map::from_iter(
-						db_chunk.props_dynamic(&user.into()),
+						graph.props_dynamic(id, &ua),
 					))),
 
-					parents: Some(db_chunk.parents(Some(&user.into())).len()),
-					children: Some(db_chunk.children(Some(&user.into())).len()),
+					parents: Some(graph.parents(id, Some(&ua)).len()),
+					children: Some(graph.children(id, Some(&ua)).len()),
 					conflict_of,
 					..Default::default()
 				},
 				ViewType::Notes => Self {
-					id: db_chunk.chunk().id,
+					id,
 					modified: Some(db_chunk.chunk().modified),
 
-					// props: Some(Value::Object(Map::from_iter(db_chunk.props()))),
-					// props_dynamic: Some(Value::Object(Map::from_iter(db_chunk.props_dynamic(&user.into())))),
-					value: Some(value_short(&db_chunk)),
+					value: Some(value_short(db_chunk)),
 
-					// children: db_chunk.children(Some(&user.into())).len(),
 					access: db_chunk
 						.highest_access(user)
 						.and_then(|a| if a == Access::Owner { None } else { Some(a) }),
@@ -184,36 +184,27 @@ impl From<(&LockedAtomic<DBChunk>, &str, ViewType)> for ChunkView {
 					..Default::default()
 				},
 				ViewType::Edit => Self {
-					id: db_chunk.chunk().id,
+					id,
 					props: Some(Value::Object(Map::from_iter(db_chunk.props()))),
 					props_dynamic: Some(Value::Object(Map::from_iter(
-						db_chunk.props_dynamic(&user.into()),
+						graph.props_dynamic(id, &ua),
 					))),
-					// value: Some(db_chunk.chunk().value.clone()),
 					value_hash: Some(fnv1a(&db_chunk.chunk().value).to_string()),
 					owner: Some(db_chunk.chunk().owner.clone()),
-					parents: Some(db_chunk.parents(Some(&user.into())).len()),
-					children: Some(db_chunk.children(Some(&user.into())).len()),
+					parents: Some(graph.parents(id, Some(&ua)).len()),
+					children: Some(graph.children(id, Some(&ua)).len()),
 					modified: Some(db_chunk.chunk().modified),
 					created: Some(db_chunk.chunk().created),
-					// access: db_chunk
-					// 	.highest_access(user)
-					// 	.and_then(|a| if a == Access::Owner { None } else { Some(a) }),
 					conflict_of,
 					..Default::default()
 				},
-				// ViewType::Search => Self {
-				// 	id: db_chunk.chunk().id,
-				// 	value: Some(value_short(&db_chunk)),
-				// 	..Default::default()
-				// },
 			}
 		}
 	}
 }
-impl From<(LockedAtomic<DBChunk>, &str)> for ChunkView {
-	fn from((rc, user): (LockedAtomic<DBChunk>, &str)) -> Self {
-		Self::from((rc, user, ViewType::Edit))
+impl From<(&Graph, &Arc<DBChunk>, &str)> for ChunkView {
+	fn from((graph, db_chunk, user): (&Graph, &Arc<DBChunk>, &str)) -> Self {
+		Self::from((graph, db_chunk, user, ViewType::Edit))
 	}
 }
 
@@ -241,9 +232,8 @@ pub struct ChunkExport {
 	pub props: Value,
 }
 
-impl From<&LockedAtomic<DBChunk>> for ChunkExport {
-	fn from(rc: &LockedAtomic<DBChunk>) -> Self {
-		let db_chunk = rc.read().unwrap();
+impl From<&Arc<DBChunk>> for ChunkExport {
+	fn from(db_chunk: &Arc<DBChunk>) -> Self {
 		let chunk = db_chunk.chunk();
 		Self {
 			id: chunk.id,
@@ -258,54 +248,41 @@ impl From<&LockedAtomic<DBChunk>> for ChunkExport {
 
 /**
  * ChunkId is meant for Views
- * It turns an Rc<DBChunk> to an Id String
+ * It turns a stored note to an Id String
  */
 #[derive(Serialize)]
 pub struct ChunkId(chunk::ChunkId);
-impl From<LockedAtomic<DBChunk>> for ChunkId {
-	fn from(rc: LockedAtomic<DBChunk>) -> Self { Self::from(&rc) }
-}
-impl From<&LockedAtomic<DBChunk>> for ChunkId {
-	fn from(rc: &LockedAtomic<DBChunk>) -> Self { Self(rc.read().unwrap().chunk().id) }
+impl From<&Arc<DBChunk>> for ChunkId {
+	fn from(db_chunk: &Arc<DBChunk>) -> Self { Self(db_chunk.chunk().id) }
 }
 /**
  * ChunkValue
- * It turns an Rc<DBChunk> to a Value String
+ * It turns a stored note to a Value String
  */
 #[derive(Serialize)]
 pub struct ChunkValue(String);
-impl From<LockedAtomic<DBChunk>> for ChunkValue {
-	fn from(rc: LockedAtomic<DBChunk>) -> Self { Self::from(&rc) }
-}
-impl From<&LockedAtomic<DBChunk>> for ChunkValue {
-	fn from(rc: &LockedAtomic<DBChunk>) -> Self {
-		Self(rc.read().unwrap().chunk().value.clone())
-	}
+impl From<&Arc<DBChunk>> for ChunkValue {
+	fn from(db_chunk: &Arc<DBChunk>) -> Self { Self(db_chunk.chunk().value.clone()) }
 }
 pub enum SortType {
 	Modified,
 	ModifiedDynamic(UserAccess),
 	Created,
 }
-pub struct ChunkVec(pub Vec<LockedAtomic<DBChunk>>);
+pub struct ChunkVec(pub Vec<Arc<DBChunk>>);
 impl ChunkVec {
-	pub fn sort(&mut self, t: SortType) {
+	/// Newest first. The dynamic sort reads the graph, so it takes the
+	/// snapshot the list came from.
+	pub fn sort(&mut self, graph: &Graph, t: SortType) {
 		self.0.sort_by_cached_key(|v| {
 			-(match &t {
-				SortType::Created => v.read().unwrap().chunk().created,
-				SortType::Modified => v.read().unwrap().chunk().modified,
-				SortType::ModifiedDynamic(ua) => v
-					.read()
-					.unwrap()
-					.get_prop_dynamic("modified", ua)
-					.unwrap_or_default(),
+				SortType::Created => v.chunk().created,
+				SortType::Modified => v.chunk().modified,
+				SortType::ModifiedDynamic(ua) => graph.modified_dynamic(v.chunk().id, ua),
 			} as i64)
 		})
 	}
 }
-impl From<Vec<LockedAtomic<DBChunk>>> for ChunkVec {
-	fn from(v: Vec<LockedAtomic<DBChunk>>) -> Self { Self(v) }
-}
-impl<T: From<LockedAtomic<DBChunk>>> From<ChunkVec> for Vec<T> {
-	fn from(val: ChunkVec) -> Self { val.0.into_iter().map(|v| v.into()).collect() }
+impl From<Vec<Arc<DBChunk>>> for ChunkVec {
+	fn from(v: Vec<Arc<DBChunk>>) -> Self { Self(v) }
 }

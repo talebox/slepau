@@ -85,7 +85,7 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 
 use crate::{
-	db::DB,
+	db::{self, DB},
 	relay::{self, Relay},
 	socket::Staging,
 };
@@ -189,7 +189,7 @@ fn offer(
 	// box's own registered `Intake` back through the node plane would be a
 	// detour to the same answer, through a registry no test installs.
 	let want = wanted(&offer, |held| {
-		db.read().unwrap().op_seen(&held.user, &held.op).is_some()
+		db::read(db).op_seen(&held.user, &held.op).is_some()
 	});
 	Ok(Some((&json!(want)).into()))
 }

@@ -4520,6 +4520,7 @@ dependencies = [
  "lazy_static",
  "log",
  "rand 0.10.2",
+ "rustix",
  "serde",
  "serde_json",
  "zstd 0.14.0",

@@ -4,7 +4,7 @@ use std::{
 	collections::{BTreeMap, BTreeSet},
 	fs,
 	path::{Path, PathBuf},
-	sync::{Mutex, RwLock},
+	sync::{Mutex, MutexGuard, RwLock},
 };
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
@@ -15,7 +15,7 @@ use crate::{
 	PoolError, PoolResult,
 	release::is_channel_dataset,
 	seal::{Address, read_key, write_key},
-	store::{mkdir, read_dir, remove_ok, write_atomic},
+	store::{DirLock, mkdir, read_dir, remove_ok, write_atomic},
 };
 
 /// Manifest layout version. A manifest from a newer pool is refused.
@@ -522,6 +522,9 @@ struct Owners {
 /// else moved.
 pub struct Heads {
 	root: PathBuf,
+	/// The pool folder — what the writer lock is taken on ([`DirLock`]),
+	/// so a later ledger or sweep can share it.
+	pool: PathBuf,
 	/// Behind a lock, and deliberately: the enrolled set changes when a doc
 	/// arrives on the wire, which is long after every service took its
 	/// shared `&Pool`. Requiring `&mut` here would mean either a mutex
@@ -543,18 +546,29 @@ pub struct Heads {
 	/// (no doc yet, or a dataset nothing resolves) reads as chapter 2:
 	/// any enrolled key.
 	owners: RwLock<Owners>,
-	/// Serializes every head write. Without it, two writers both read the
-	/// same high-water, both sign seq n+1, and the second rename silently
-	/// replaces a head the first caller believes was durably accepted.
+	/// Serializes every head write inside this process; [`Heads::hold`]
+	/// adds the `flock` that reaches the other one. Without both, two
+	/// writers both read the same high-water, both sign seq n+1, and the
+	/// second rename silently replaces a head the first caller believes
+	/// was durably accepted.
 	write: Mutex<()>,
+}
+
+/// The head writer's critical section: this process's mutex, then the
+/// pool folder's `flock`. Both, in that order, always — see [`DirLock`].
+struct Hold<'a> {
+	_thread: MutexGuard<'a, ()>,
+	_process: DirLock,
 }
 
 impl Heads {
 	pub fn new(root: impl Into<PathBuf>, node: [u8; 32]) -> PoolResult<Self> {
-		let root = root.into().join("heads");
+		let pool = root.into();
+		let root = pool.join("heads");
 		mkdir(&root)?;
 		Ok(Self {
 			root,
+			pool,
 			enrolled: RwLock::new(vec![node]),
 			mine: node,
 			pen: RwLock::new(Pen::Held),
@@ -741,6 +755,28 @@ impl Heads {
 		dataset.split_once('/').map(|(prefix, _)| prefix)
 	}
 
+	/// Takes the writer lock, waiting for whoever has it.
+	fn hold(&self) -> PoolResult<Hold<'_>> {
+		let thread = self.write.lock().unwrap_or_else(|p| p.into_inner());
+		let process = DirLock::take(&self.pool)?;
+		Ok(Hold {
+			_thread: thread,
+			_process: process,
+		})
+	}
+
+	/// The same without waiting: `None` if a writer — here or in the other
+	/// process — is mid-flight.
+	fn try_hold(&self) -> PoolResult<Option<Hold<'_>>> {
+		let Ok(thread) = self.write.try_lock() else {
+			return Ok(None);
+		};
+		Ok(DirLock::try_take(&self.pool)?.map(|process| Hold {
+			_thread: thread,
+			_process: process,
+		}))
+	}
+
 	fn dir(&self, dataset: &str) -> PathBuf { self.root.join(dataset) }
 	fn path_of(&self, dataset: &str, seq: u64) -> PathBuf {
 		// Zero-padded so a lexicographic readdir is already in sequence order
@@ -812,25 +848,51 @@ impl Heads {
 			},
 			Err(e) => return Err(PoolError::Io(format!("{path:?}: {e}"))),
 		};
-		let mut high: HighWater = serde_json::from_str(&text)
-			.map_err(|e| PoolError::Format(format!("{path:?}: {e}")))?;
+		// Nothing writes this file but a whole JSON document renamed into
+		// place, so bytes that don't parse are corruption (a bad sector, a
+		// torn disk), provably not history — the reserved band's verdict,
+		// and the same repair. Erroring here instead wedged every future
+		// accept for the dataset, and the tempting fix, deleting the file,
+		// reset to 0 and let new snapshots land *below* retained heads.
+		let high: HighWater = match serde_json::from_str(&text) {
+			Ok(high) => high,
+			Err(e) => {
+				return self.rebuild_high_water(dataset, &path, &format!("didn't parse: {e}"));
+			},
+		};
 		// A high-water in the reserved band is provably corrupt — no accept
 		// writes one ([`SEQ_CEILING`]) — so it heals rather than wedging the
 		// dataset: rebuilt, deterministically, from the highest head this box
 		// can still believe.
 		if high.seq > SEQ_CEILING {
-			let floor = self.latest(dataset)?.map(|s| s.head.seq).unwrap_or(0);
-			warn!(
-				"High-water for '{dataset}' was {} — past the ceiling, which nothing \
-				 writes. Rebuilt from the heads on disk: {floor}.",
-				high.seq
-			);
-			high.seq = floor;
-			// Persist the repair when nobody is mid-write; an accept in flight
-			// holds the lock and will rewrite this file itself.
-			if let Ok(_guard) = self.write.try_lock() {
-				write_json(&path, &high)?;
-			}
+			let why = format!("was {} — past the ceiling, which nothing writes", high.seq);
+			return self.rebuild_high_water(dataset, &path, &why);
+		}
+		Ok(high)
+	}
+
+	/// The high-water a dataset's believable heads imply, persisted when
+	/// nobody is mid-write — an accept in flight, here or in the other
+	/// process, holds the lock and rewrites the file itself.
+	fn rebuild_high_water(
+		&self,
+		dataset: &str,
+		path: &Path,
+		why: &str,
+	) -> PoolResult<HighWater> {
+		let high = self
+			.latest(dataset)?
+			.map(|s| HighWater {
+				seq: s.head.seq,
+				key_epoch: s.head.key_epoch,
+			})
+			.unwrap_or_default();
+		warn!(
+			"High-water for '{dataset}' {why}. Rebuilt from the heads on disk: {}.",
+			high.seq
+		);
+		if let Some(_hold) = self.try_hold()? {
+			write_json(path, &high)?;
 		}
 		Ok(high)
 	}
@@ -885,11 +947,16 @@ impl Heads {
 	}
 
 	/// The dataset's head files, sorted by name — which is sequence order,
-	/// because the names are zero-padded for exactly this.
+	/// because the names are zero-padded for exactly this. A `.part` a
+	/// crash left behind is a write that never happened, not a head.
 	fn head_paths(&self, dataset: &str) -> PoolResult<Vec<PathBuf>> {
 		let mut paths: Vec<PathBuf> = read_dir(&self.dir(dataset))?
 			.into_iter()
-			.filter(|p| !p.is_dir() && p.file_name().is_none_or(|n| n != "high.json"))
+			.filter(|p| {
+				!p.is_dir()
+					&& p.file_name().is_none_or(|n| n != "high.json")
+					&& p.extension().is_none_or(|e| e != "part")
+			})
 			.collect();
 		paths.sort();
 		Ok(paths)
@@ -954,13 +1021,14 @@ impl Heads {
 	/// leaves a head that is simply re-acceptable, never a high-water
 	/// pointing at a head that isn't there.
 	pub fn accept(&self, signed: &SignedHead) -> PoolResult<()> {
-		let _guard = self.write.lock().unwrap_or_else(|p| p.into_inner());
+		let _hold = self.hold()?;
 		self.accept_locked(signed)
 	}
 
 	/// Takes the dataset's next sequence under the writer lock, lets the
 	/// caller sign a head at it, and accepts the result — one critical
-	/// section, so two writers can never both sign seq n+1.
+	/// section, so two writers can never both sign seq n+1, not even from
+	/// two processes ([`Heads::hold`]).
 	///
 	/// `want`: a caller that already promised a sequence to somebody (a
 	/// release document signs its own) says so, and is refused with
@@ -975,7 +1043,7 @@ impl Heads {
 	where
 		F: FnOnce(u64) -> SignedHead,
 	{
-		let _guard = self.write.lock().unwrap_or_else(|p| p.into_inner());
+		let _hold = self.hold()?;
 		let next = if is_channel_dataset(dataset) {
 			self.max_seq_on_disk(dataset)? + 1
 		} else {

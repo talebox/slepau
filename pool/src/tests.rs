@@ -8,7 +8,7 @@ use crate::{
 	Budget, FED_DOC_FILE, Node, Policy, Pool, PoolError, SECS_IN_DAY, Spread, chunker,
 	head::{
 		APPLIED_MAX_BYTES, Applied, HEAD_FORMAT, HEAD_FORMAT_APPLIED, HEAD_FORMAT_PLAIN,
-		Head, NodeKey, Pen, SignedHead,
+		Head, HighWater, NodeKey, Pen, SignedHead,
 	},
 	scrub::{GcSkipped, Retention},
 	seal::{Address, FamilyKey},
@@ -404,6 +404,161 @@ fn heads_only_move_forward() {
 		);
 	}
 	assert_eq!(pool.high_water("chunk").unwrap().seq, 7);
+}
+
+/// **Two processes over one pool.** The CLI beside the running service is
+/// a supported workflow, and an in-process lock protects nothing across
+/// it: both read the same high-water, both sign seq n+1, and the second
+/// rename silently replaces a head the first caller believes was durably
+/// accepted — its unique blobs go unreachable and are swept after grace.
+/// Every `Pool` over one folder is a process as far as any lock is
+/// concerned; the promise is that exactly one wins and the rest are *told*.
+#[test]
+fn pools_over_one_folder_never_both_accept_the_same_seq() {
+	let dir = tmp("two_pools");
+	let (family, node_path) = (dir.join("keys/family.k"), dir.join("keys/node.k"));
+	let pools: Vec<Pool> = (0..8)
+		.map(|_| Pool::open_at(dir.join("pool"), &family, &node_path).unwrap())
+		.collect();
+	let node = node_key(&dir);
+	pools[0]
+		.snapshot("chunk", &dbish(200, 23), &Budget::unlimited())
+		.unwrap();
+
+	let at = |seq: u64, who: usize| {
+		node.sign(Head {
+			format: HEAD_FORMAT,
+			dataset: "chunk".into(),
+			manifest: Address::of(&who.to_le_bytes()),
+			seq,
+			secs: crate::now_secs(),
+			key_epoch: 0,
+			applied: Applied::default(),
+		})
+	};
+	for round in 0..32 {
+		let have = pools[0].high_water("chunk").unwrap().seq;
+		let next = have + 1;
+		let heads: Vec<SignedHead> = (0..pools.len()).map(|who| at(next, who)).collect();
+		let gate = std::sync::Barrier::new(pools.len());
+		let results: Vec<_> = std::thread::scope(|s| {
+			let workers: Vec<_> = pools
+				.iter()
+				.zip(&heads)
+				.map(|(pool, head)| {
+					let gate = &gate;
+					s.spawn(move || {
+						gate.wait();
+						pool.heads().accept(head)
+					})
+				})
+				.collect();
+			workers.into_iter().map(|w| w.join().unwrap()).collect()
+		});
+		let winners: Vec<usize> = results
+			.iter()
+			.enumerate()
+			.filter_map(|(who, r)| r.is_ok().then_some(who))
+			.collect();
+		assert!(
+			winners.len() == 1
+				&& results
+					.iter()
+					.all(|r| matches!(r, Ok(()) | Err(PoolError::StaleSeq { .. }))),
+			"round {round}: exactly one writer wins and the rest are told: {results:?}"
+		);
+		assert_eq!(
+			pools[0].latest_head("chunk").unwrap().as_ref(),
+			Some(&heads[winners[0]]),
+			"the head on disk is the winner's, byte for byte"
+		);
+		for pool in &pools {
+			assert_eq!(pool.high_water("chunk").unwrap().seq, next);
+		}
+	}
+}
+
+/// **A torn `high.json` heals, it doesn't wedge.** Nothing legitimate
+/// writes one (the write is atomic), so bytes that don't parse are
+/// corruption, and the answer is the reserved band's: rebuild from the
+/// newest head this box can believe. Erroring instead wedged every future
+/// accept for the dataset, and the "obvious" human fix — delete the file —
+/// reset to seq 0 and let new snapshots land *below* retained heads.
+#[test]
+fn a_torn_high_water_heals_from_the_newest_believable_head() {
+	let (pool, _dir) = pool("torn_high");
+	let data = dbish(300, 29);
+	for _ in 0..3 {
+		pool.snapshot("chunk", &data, &Budget::unlimited()).unwrap();
+	}
+	assert_eq!(pool.high_water("chunk").unwrap().seq, 3);
+	let high = pool.root().join("heads/chunk/high.json");
+	let third = pool.latest_head("chunk").unwrap().unwrap();
+
+	// A stranger's head at 9 sits in the folder: not believed, so not the
+	// floor either
+	let stranger = NodeKey::mint().sign(Head {
+		format: HEAD_FORMAT,
+		dataset: "chunk".into(),
+		manifest: third.head.manifest,
+		seq: 9,
+		secs: crate::now_secs(),
+		key_epoch: 0,
+		applied: Applied::default(),
+	});
+	fs::write(
+		pool.root().join("heads/chunk/00000000000000000009.json"),
+		serde_json::to_string(&stranger).unwrap(),
+	)
+	.unwrap();
+
+	for torn in [&b"{\"seq\":"[..], b"", b"not json at all"] {
+		fs::write(&high, torn).unwrap();
+		assert_eq!(
+			pool.high_water("chunk").unwrap().seq,
+			3,
+			"rebuilt from the newest believable head"
+		);
+		let on_disk: HighWater =
+			serde_json::from_str(&fs::read_to_string(&high).unwrap()).unwrap();
+		assert_eq!(on_disk.seq, 3, "and the repair is persisted");
+		// The anti-rollback is intact: a replay of history is still refused
+		assert_eq!(
+			pool.heads().accept(&third),
+			Err(PoolError::StaleSeq { have: 3, got: 3 })
+		);
+	}
+	// And the dataset moves on from where it was, never from zero
+	fs::write(&high, b"").unwrap();
+	let (fourth, _) = pool.snapshot("chunk", &data, &Budget::unlimited()).unwrap();
+	assert_eq!(fourth.head.seq, 4);
+	assert_eq!(pool.high_water("chunk").unwrap().seq, 4);
+}
+
+/// **Two writers, one file, no shared temp name.** A `.part` named after
+/// its target is one temp file for every process writing it: two `talebox`
+/// processes over one pool both truncate `high.part`, and one renames the
+/// other's half-written bytes into place. Every writer gets its own part,
+/// so the file on disk is always exactly one writer's bytes.
+#[test]
+fn an_atomic_write_is_never_torn_by_a_second_writer() {
+	let dir = tmp("atomic_writers");
+	let path = dir.join("ledger.json");
+	let payloads: Vec<Vec<u8>> = (0..4u8).map(|i| vec![b'0' + i; 256 * 1024]).collect();
+	for _ in 0..50 {
+		std::thread::scope(|s| {
+			for bytes in &payloads {
+				let path = &path;
+				s.spawn(move || crate::store::write_atomic(path, bytes).unwrap());
+			}
+		});
+		let got = fs::read(&path).unwrap();
+		assert!(
+			payloads.contains(&got),
+			"the file is one writer's bytes, whole ({} bytes)",
+			got.len()
+		);
+	}
 }
 
 #[test]

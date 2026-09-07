@@ -196,5 +196,5 @@ pub(crate) fn write_key(path: &Path, bytes: &[u8]) -> PoolResult<()> {
 	if let Some(parent) = path.parent() {
 		fs::create_dir_all(parent).map_err(|e| PoolError::Io(format!("{parent:?}: {e}")))?;
 	}
-	crate::store::persist(&path.with_extension("part"), path, bytes, Some(0o600))
+	crate::store::persist(&crate::store::part_of(path), path, bytes, Some(0o600))
 }

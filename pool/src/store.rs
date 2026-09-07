@@ -13,7 +13,7 @@ use log::warn;
 
 use crate::{PoolError, PoolResult, seal::Address};
 
-/// Disambiguates two threads writing the same address at the same instant;
+/// Disambiguates two threads writing the same file at the same instant;
 /// without it they'd race on one `.part` name and rename each other's bytes.
 static PART: AtomicU64 = AtomicU64::new(0);
 
@@ -89,14 +89,8 @@ impl Store {
 				.map_err(|e| PoolError::Io(format!("{path:?}: {e}")))?;
 			return Ok(address);
 		}
-		let dir = path.parent().expect("blob path has a parent");
-		mkdir(dir)?;
-		let part = dir.join(format!(
-			"{address}.{}-{}.part",
-			process::id(),
-			PART.fetch_add(1, Ordering::Relaxed)
-		));
-		persist(&part, &path, bytes, None)?;
+		mkdir(path.parent().expect("blob path has a parent"))?;
+		persist(&part_of(&path), &path, bytes, None)?;
 		Ok(address)
 	}
 
@@ -244,7 +238,68 @@ pub(crate) fn persist(
 
 /// `.part`-then-rename beside `path`, for the small JSON files.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> PoolResult<()> {
-	persist(&path.with_extension("part"), path, bytes, None)
+	persist(&part_of(path), path, bytes, None)
+}
+
+/// A temp name beside `path` that no other writer — thread or process —
+/// can be using: `<name>.<pid>-<n>.part`.
+///
+/// Two processes over one pool are a supported workflow (the CLI beside
+/// the running service), and a part named after its target alone was one
+/// temp file for both of them: each truncated the other's bytes, one
+/// renamed a half-written file into place, and the other's rename found
+/// nothing to rename. Every writer gets its own; readers skip `*.part`.
+pub(crate) fn part_of(path: &Path) -> PathBuf {
+	let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+	path.with_file_name(format!(
+		"{name}.{}-{}.part",
+		process::id(),
+		PART.fetch_add(1, Ordering::Relaxed)
+	))
+}
+
+/// An exclusive `flock` on a directory, held until dropped.
+///
+/// Advisory, and per open file description: every taker opens its own
+/// descriptor, so two `Pool`s over one folder — the CLI beside the service
+/// — exclude each other exactly as two processes do. It reaches across
+/// processes, which is the half an in-process mutex can't; the mutex is
+/// still taken first, because two threads sharing one process and one
+/// folder would otherwise pay an `open` per write to find each other.
+pub(crate) struct DirLock {
+	/// Dropping the descriptor releases the lock; nothing reads it.
+	#[cfg(unix)]
+	_file: fs::File,
+}
+
+impl DirLock {
+	/// Waits for the lock.
+	pub fn take(dir: &Path) -> PoolResult<Self> {
+		Self::lock(dir, true).map(|held| held.expect("a blocking flock returns held"))
+	}
+
+	/// `None` when somebody else holds it — a repair that can wait for the
+	/// next writer, rather than a write that must happen now.
+	pub fn try_take(dir: &Path) -> PoolResult<Option<Self>> { Self::lock(dir, false) }
+
+	#[cfg(unix)]
+	fn lock(dir: &Path, wait: bool) -> PoolResult<Option<Self>> {
+		use rustix::fs::{FlockOperation, flock};
+		let file = fs::File::open(dir).map_err(|e| PoolError::Io(format!("{dir:?}: {e}")))?;
+		let op = if wait {
+			FlockOperation::LockExclusive
+		} else {
+			FlockOperation::NonBlockingLockExclusive
+		};
+		match flock(&file, op) {
+			Ok(()) => Ok(Some(Self { _file: file })),
+			Err(rustix::io::Errno::WOULDBLOCK) if !wait => Ok(None),
+			Err(e) => Err(PoolError::Io(format!("{dir:?}: flock: {e}"))),
+		}
+	}
+
+	#[cfg(not(unix))]
+	fn lock(_dir: &Path, _wait: bool) -> PoolResult<Option<Self>> { Ok(Some(Self {})) }
 }
 
 /// `remove_file` where "already gone" is success.

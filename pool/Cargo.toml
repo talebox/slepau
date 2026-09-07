@@ -34,3 +34,8 @@ fastcdc.workspace = true
 ed25519-dalek.workspace = true
 argon2.workspace = true
 hex.workspace = true
+
+# `flock` is a unix thing; the pool never builds anywhere else (the app is
+# its own workspace and never seals).
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true

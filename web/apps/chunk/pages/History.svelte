@@ -1,0 +1,295 @@
+<script>
+	/**
+	 * A note's steps back — `/history/:id`, the editor's history door.
+	 *
+	 * The socket's `chunks/<id>/history` lists them newest first: each is
+	 * the note *as it was* before a write replaced it, with who wrote over
+	 * it and when. A step opens to what that write changed (its text against
+	 * the next-newer one — `GET /chunk/history/{id}/{n}`, fetched on open,
+	 * never all at once), and "Restore this" makes the step's text the
+	 * note's newest version through the ordinary edit door
+	 * (`POST /chunk/history/{id}/{n}`), so the value it replaces is itself
+	 * the next step back — undo an undo and you're where you were.
+	 *
+	 * A deleted note's history still answers to whoever could read it: its
+	 * step 0 is the delete, and restoring that is how it comes back under
+	 * the same id. The window (`db::history`'s two knobs) is said once, at
+	 * the top.
+	 */
+	import { slide } from "svelte/transition";
+	import { actions, db, editing_id$ } from "../store";
+	import { fetchE } from "@utils/network";
+	import { bytes_to_pretty } from "@utils/utils";
+	import notifications from "@stores/notifications";
+	import PassedSince from "@comps/PassedSince.svelte";
+	import {
+		WINDOW_LINE,
+		change_line,
+		changer,
+		fold_diff,
+		line_diff,
+		newer_of,
+		quoted,
+		step_line,
+		title_of,
+	} from "./history.js";
+
+	export let id;
+
+	const user$ = db.subscribeToUser();
+	$: me = $user$?.user;
+
+	// The steps: the first list over HTTP (`GET /chunk/history/{id}`), so
+	// "no history" is an answer — a subscription's own request is
+	// fire-and-forget and a refusal would leave the page asking forever,
+	// while a reply-id'd ask paints the status red for a note that merely
+	// hasn't been edited. Then live over the socket: `store.js` re-asks
+	// `chunks/<id>/history` on every broadcast of the note's view, so a
+	// write from anywhere is a new row here.
+	let steps, none, problem;
+	let open = {};
+	/** One step's text, by `n`, once fetched */
+	let values = {};
+	$: if (id) {
+		steps = undefined;
+		none = false;
+		problem = undefined;
+		open = {};
+		values = {};
+		ask(id);
+	}
+	async function ask(id_) {
+		try {
+			const rows = await fetchE(`/chunk/history/${id_}`).then((r) => r.json());
+			if (id_ === id && steps === undefined) steps = Array.isArray(rows) ? rows : [];
+		} catch (e) {
+			if (id_ !== id) return;
+			if (/NotFound/.test(String(e ?? ""))) none = true;
+			else problem = e;
+		}
+	}
+	$: steps$ = id ? db.subscribeTo(`chunks/${id}/history`, { request_on: false }) : undefined;
+	$: if (Array.isArray($steps$)) steps = $steps$;
+	$: if (none && !steps) steps = [];
+
+	// The live note — step 0 is diffed against it — and whether there is one
+	$: value$ = id ? db.subscribeTo(`chunks/${id}/value`) : undefined;
+	$: live = value$ && typeof $value$ === "string" ? $value$ : undefined;
+	const trash$ = db.subscribeTo("views/trash");
+	$: deleted = Array.isArray($trash$) && $trash$.some((r) => r?.id === id);
+
+	$: name = title_of(live) ?? steps?.[0]?.title;
+
+	/** One step's text, once — `GET /chunk/history/{id}/{n}` */
+	async function load(n) {
+		if (typeof values[n] === "string") return values[n];
+		const text = await fetchE(`/chunk/history/${id}/${n}`).then((r) => r.json());
+		values[n] = typeof text === "string" ? text : String(text ?? "");
+		return values[n];
+	}
+	/** Open a step to what its write changed: its text, and the one after */
+	async function toggle(s) {
+		const n = s.n;
+		if (open[n]) {
+			open[n] = false;
+			return;
+		}
+		open[n] = true;
+		try {
+			await load(n);
+			if (n > 0) await load(n - 1);
+		} catch (e) {
+			notifications.addError(`Couldn't read that version — ${e}`);
+			open[n] = false;
+		}
+	}
+
+	let busy = false;
+	async function restore(s) {
+		if (busy) return;
+		busy = true;
+		try {
+			await actions.chunks.restore(id, s.n);
+			notifications.add(
+				deleted && s.n === 0 ? `${quoted({ id, title: name })} is back.` : "Restored — that's the note now.",
+			);
+			open = {};
+			values = {};
+			db.maybe_request_update(`chunks/${id}/history`);
+			db.maybe_request_update(`chunks/${id}/value`);
+		} catch (e) {
+			notifications.addError(`Couldn't restore — ${e}`);
+		}
+		busy = false;
+	}
+	const size = (bytes) => bytes_to_pretty(bytes) ?? `${bytes ?? 0} B`;
+</script>
+
+<!-- The page pads the serration and says how far in it stands; the head row
+     is the one line that would hit the corner (docs/ui/chrome.md). -->
+<div class="history page serration-pad">
+	<div class="head fr fac notch-clear">
+		<button class="back" title="Back" on:click={() => history.back()}>
+			<svg fill="currentColor" viewBox="0 0 16 16">
+				<path
+					fill-rule="evenodd"
+					d="M11.354 1.646a.5.5 0 0 1 0 .708L5.707 8l5.647 5.646a.5.5 0 0 1-.708.708l-6-6a.5.5 0 0 1 0-.708l6-6a.5.5 0 0 1 .708 0z"
+				/>
+			</svg>
+		</button>
+		<h2>History <span class="detail">{name ?? id}</span></h2>
+		<div style="flex-grow:1" />
+		{#if !deleted}
+			<button class="quiet" on:click={() => ($editing_id$ = id)}>Open the note</button>
+		{/if}
+	</div>
+	<p class="detail">
+		{WINDOW_LINE}
+		{#if deleted}This note is in the trash — restoring a version brings it back.{/if}
+	</p>
+
+	{#if problem}
+		<p class="detail">Couldn't load the history — {problem}.</p>
+	{:else if !steps}
+		<p class="detail">Asking the server…</p>
+	{:else if !steps.length}
+		<div class="tip fc">
+			<span>No steps back yet — nothing's replaced this note lately.</span>
+		</div>
+	{:else}
+		{#each steps as s (s.n)}
+			<div class="step" transition:slide>
+				<div class="row fr fac">
+					<button class="lead" aria-expanded={!!open[s.n]} on:click={() => toggle(s)}>
+						<span class="chevron">{open[s.n] ? "▾" : "▸"}</span>
+						<span>{step_line(s, me, deleted)}</span>
+						<span class="detail"><PassedSince epoch_seconds={s.at} /> ago</span>
+						{#if s.title && s.title !== name}
+							<span class="detail">“{s.title}”</span>
+						{/if}
+						<span class="detail">{size(s.bytes)}</span>
+					</button>
+					<button disabled={busy} title="Make this the note's newest version" on:click={() => restore(s)}>
+						Restore this
+					</button>
+				</div>
+				{#if open[s.n]}
+					{@const before = values[s.n]}
+					{@const after = newer_of(s.n, values, live, deleted)}
+					<div class="panel" transition:slide>
+						{#if before === undefined || after === undefined}
+							<p class="detail">Reading…</p>
+						{:else if after === null}
+							<!-- The delete: nothing after it, so the text itself is the preview -->
+							<pre class="text">{before}</pre>
+						{:else}
+							{@const full = line_diff(before, after)}
+							{@const diff = fold_diff(full)}
+							<p class="detail">What {changer(s, me)} changed · {change_line(full)}</p>
+							{#if diff.length}
+								<pre class="diff">{#each diff as [op, line]}{#if op === "…"}<span class="fold">… {line} unchanged {line === 1 ? "line" : "lines"}</span>{:else}<span class:came={op === "+"} class:gone={op === "-"}>{op === " " ? "  " : `${op} `}{line}</span>{/if}{"\n"}{/each}</pre>
+							{/if}
+						{/if}
+					</div>
+				{/if}
+			</div>
+		{/each}
+	{/if}
+</div>
+
+<slot />
+
+<style>
+	.history {
+		padding-inline: 1em;
+		padding-bottom: 40vh;
+		--serration-gap: 1em;
+		--notch-inset: 1em;
+		max-width: 48rem;
+	}
+	.head {
+		gap: 0.5em;
+	}
+	.head h2 {
+		margin: 0;
+	}
+	.head .detail {
+		overflow-wrap: anywhere;
+	}
+	.back {
+		margin: 0;
+		padding: 0.3em;
+		width: 2em;
+		height: 2em;
+		background: none;
+	}
+	.detail {
+		opacity: 0.7;
+		font-size: 0.85em;
+		font-weight: normal;
+	}
+	.quiet {
+		opacity: 0.75;
+		margin: 0;
+	}
+	.step {
+		border: 1px solid var(--border);
+		border-radius: 10px;
+		margin-block: 0.7em;
+		overflow: hidden;
+	}
+	.row {
+		gap: 0.5em;
+		padding: 0.3em 0.7em 0.3em 0.4em;
+		background: var(--background-alt);
+	}
+	.row button {
+		margin: 0;
+	}
+	/* The sentence is the handle: it opens the step, and doesn't look like a
+	   form control */
+	.lead {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5em;
+		background: none;
+		border: none;
+		padding: 0.2em 0.3em;
+		font-size: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+	.chevron {
+		width: 1.2em;
+		text-align: center;
+		color: var(--text-muted);
+	}
+	.panel {
+		padding: 0.5em 0.7em 0.7em;
+		border-top: 1px solid var(--border);
+	}
+	.panel p {
+		margin: 0 0 0.4em;
+	}
+	pre {
+		margin: 0;
+		max-height: 50vh;
+		overflow: auto;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+		font-size: 0.9em;
+	}
+	.came {
+		color: var(--tone-ok, #39a33c);
+	}
+	.gone {
+		color: #b93737;
+		opacity: 0.85;
+	}
+	.fold {
+		opacity: 0.6;
+	}
+</style>

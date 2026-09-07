@@ -11,6 +11,7 @@ import { make_socket, in_app } from "@stores/bridge"
 import notifications from "@stores/notifications"
 import media from "@stores/media"
 import { SECONDS } from "/common/utils/utils"
+import { receipt_of, receipts_add, restore_path } from "./pages/history.js"
 
 class ChunkDB extends SocketDB {
 	constructor() {
@@ -67,6 +68,9 @@ class ChunkDB extends SocketDB {
 				const parts = m.resource.split("/")
 				if (parts[0] === "chunks" && parts.length === 2) {
 					this.maybe_request_views()
+					// Every write is one more step back: an open history page
+					// (`chunks/<id>/history`) re-lists on the note's broadcast
+					this.maybe_request_update(`${m.resource}/history`)
 				}
 			}
 		}
@@ -117,6 +121,27 @@ export const watch_conflicts = () => conflicts$.subscribe((v) => {
 	conflict_ids = ids
 })
 
+/**
+ * The receipts deletes leave — `Deleted "Grocery list"`, Undo, Got it —
+ * newest first, a few at most (`pages/history.js`). Page state, not the
+ * server's: the trash view is the durable list, this is the moment right
+ * after, and it goes with the island.
+ */
+export const receipts$ = writable([])
+
+/**
+ * File a delete's receipt from what the trash says landed (`views/trash`,
+ * one ask over the socket): that names the rows — title, and the step 0 an
+ * Undo restores by — exactly as the server has them. Never fails the
+ * delete: a receipt that couldn't be read is still a delete that happened,
+ * and the trash view has it.
+ */
+const file_receipt = (ids) =>
+	db.send_promise({ resource: "views/trash" }).then(
+		([rows]) => receipts$.update((list) => receipts_add(list, receipt_of(ids, rows))),
+		() => receipts$.update((list) => receipts_add(list, receipt_of(ids, []))),
+	)
+
 let notification_id;
 
 /**
@@ -140,13 +165,25 @@ const mint_id = () => {
 
 export const actions = {
 
-	auth: {
-		patch: (v) =>
-			setStatus(fetchJson("/auth/user", { body: v, method: "PATCH" }))
-	},
 	chunks: {
-		del: (v) =>
-			setStatus(fetchJson("/chunk/chunks", { body: v, method: "DELETE" })),
+		del: (v) => {
+			const ids = Array.isArray(v) ? [...v] : [v]
+			return setStatus(
+				fetchJson("/chunk/chunks", { body: v, method: "DELETE" })
+			).then((r) => {
+				file_receipt(ids)
+				return r
+			})
+		},
+		// Step `n` back on a note becomes its newest version — a deleted
+		// note's step 0 is the delete, and restoring it brings the note back
+		// under its old id (`pages/history.js`). The lists re-ask on the
+		// server's `chunks` ping; the ask here covers a socket that missed it.
+		restore: (id, n = 0) =>
+			setStatus(fetchE(restore_path(id, n), { method: "POST" })).then((r) => {
+				db.maybe_request_views()
+				return r
+			}),
 		// `quiet`: a POST because it carries a body, but a *read* — nothing was
 		// saved, so the chrome's gear must not visit on every search.
 		search: (term) => setStatus(fetchJson("/chunk/search", { body: term, quiet: true, headers: { 'content-type': "text/plain" } }).then((v) => v.json())),

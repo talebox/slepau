@@ -7,6 +7,7 @@
 	import SelectedButtons from "@comps/SelectedButtons.svelte";
 	import * as s from "./Well.module.scss";
 	import Chunks from "../comps/Chunks.svelte";
+	import Receipts from "../comps/Receipts.svelte";
 	import { setContext } from "svelte";
 	import { passed_since_pretty } from "@utils/utils";
 	import { Link } from "routing";
@@ -85,9 +86,17 @@
 			</Link>
 		</div>
 	{/each}
+	<!-- The one quiet door to what you deleted lately; the drawer has the rest -->
+	<a
+		class="trash"
+		href={at("/trash")}
+		title="What you deleted lately"
+		on:click|stopPropagation|preventDefault={() => navigate(at("/trash"))}>Trash</a
+	>
 </div>
 
 <div class="container">
+	<Receipts />
 	{#if nodes}
 		{#if nodes.length}
 			<Chunks chunks={nodes.map((v) => v[0])} {selected} let:chunk>
@@ -184,6 +193,22 @@
 	}
 	.breadcrumb > * {
 		margin: 0;
+	}
+	.trash {
+		position: absolute;
+		right: 0;
+		top: var(--serration-h, 0px);
+		height: calc(100% - var(--serration-h, 0px));
+		display: flex;
+		align-items: center;
+		padding-inline: 1em;
+		font-size: 0.85em;
+		opacity: 0.6;
+		color: inherit;
+		text-decoration: none;
+	}
+	.trash:hover {
+		opacity: 1;
 	}
 	.breadcrumb * {
 		transition: font-size 0.5s;

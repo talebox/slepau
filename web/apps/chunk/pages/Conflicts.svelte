@@ -10,6 +10,7 @@
 	import { actions, conflicts$, db, editing_id$ } from "../store";
 	import PassedSince from "@comps/PassedSince.svelte";
 	import Confirm from "@comps/Confirm.svelte";
+	import Receipts from "../comps/Receipts.svelte";
 	import notifications from "@stores/notifications";
 	import { REGEX_TITLE } from "@utils/utils";
 
@@ -58,6 +59,8 @@
      the one line that would hit the corner (docs/ui/chrome.md). -->
 <div class="conflicts page serration-pad">
 	<h2 class="notch-clear">Conflicts {conflicts.length ? `(${conflicts.length})` : ""}</h2>
+	<!-- A deleted copy's receipt: Undo brings the copy back, like any note -->
+	<Receipts bare />
 
 	{#if !$conflicts$}
 		<p class="detail">Asking the server…</p>

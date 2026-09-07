@@ -103,6 +103,21 @@ ships (*play before you tokenize*, the hue precedent).
 Closed-chunk scent is done: title-dominant, content blurred to a
 texture, emoji carrying weight. Don't touch it.
 
+**The undo window — built (2026-09-07).** The owner's "carry
+rollback/history into the UI tastefully" rule, in three pieces, none of
+them a status surface: a delete leaves a *receipt* on the page you
+deleted from (`Deleted "Grocery list"` · Undo · Got it — the
+receipt-card pattern, `comps/Receipts.svelte`); `/trash` lists what you
+deleted lately with one Restore per row, reached by the quiet `Trash`
+at the right of the well's crumb bar (the drawer entry is still to
+come); and the editor's toolbar has a history door to `/history/:id` —
+the note's steps back, each opening to what that write changed, `Restore
+this` per step, the 32-step/30-day window said once at the top. Restore
+is a new version through the ordinary edit door, so undo an undo and
+you're where you were. The logic is `pages/history.js`, tested without
+a DOM; the doors are chunk's `views/trash`, `chunks/<id>/history` and
+`/chunk/history/{id}/{n}` — the same verbs dacru speaks.
+
 ## media — the warehouse
 
 Not an album, and it must not fake being one: most matter arrives
@@ -317,6 +332,7 @@ blockers are *decisions*, not code.
 | Move | Frontend-only? | Backend work | Open decision |
 |---|---|---|---|
 | Ghost labels | ✓ | — | — |
+| Trash, history door, delete receipts | **shipped** | — (`db::history` was already there) | drawer entry for `/trash`: pending |
 | Hover tint on halves | ✓ | — | — |
 | Reveal-not-open | mostly | maybe none | settled: most recent parent |
 | Ancestry scent + breadcrumb | ✗ | search payload + well view | settled: the canonical lineage |

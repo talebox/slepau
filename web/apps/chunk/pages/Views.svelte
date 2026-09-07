@@ -17,6 +17,8 @@
     import Emojis from "@comps/Emojis.svelte";
     import TableHtml from "../comps/TableHTML.svelte";
     import Conflicts from "./Conflicts.svelte";
+	import Trash from "./Trash.svelte";
+	import History from "./History.svelte";
 
 	let user$ = db.subscribeToUser();
 	let user = get(user$);
@@ -56,6 +58,10 @@
 	</Route>
 
 	<Route path="conflicts" component={Conflicts} />
+	<!-- The undo window (docs/timeline.md Phase 3): what you deleted lately,
+	     and a note's steps back — the editor's history door lands here. -->
+	<Route path="trash" component={Trash} />
+	<Route path="history/:id" component={History} />
 
 	<Route path="well/:?id" component={Well} />
 	<Route path="graph/:?id" component={Graph} />

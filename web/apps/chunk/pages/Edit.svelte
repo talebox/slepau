@@ -35,7 +35,7 @@
 	import { scale, fade, slide } from "svelte/transition";
 	import UserPhotos from "../comps/UserPhotos.svelte";
 	import AllBasic from "../../../common/comps/AllSelectable.svelte";
-
+	import { navigate } from "routing"; import { indent_selection } from "./editor";
 	export let id = undefined;
 	let editor, fileInput;
 
@@ -49,7 +49,10 @@
 	let value$;
 	$: value = value$ ? $value$ : undefined;
 
-	// Subscribe to diff
+	// Subscribe to diff. Push-only, never re-requested (not even on reconnect):
+	// chunk answers a bare request for `…/value/diff` with the *whole value*
+	// under the diff's name, which `store.js` would then apply as a diff —
+	// the view's hash heal below is how a lost diff is recovered instead
 	$: diff$ = _id
 		? db.subscribeTo(`chunks/${_id}/value/diff`, { request_on: false })
 		: undefined;
@@ -64,7 +67,12 @@
 	let last_sent_was_save = false;
 
 	// Subscribe to the view, for value reconciliation via value_hash
-	$: view$ = _id ? db.subscribeTo(`chunks/${_id}`, { request_on: false }) : undefined;
+	// …and asked for again on every reconnect: a diff lost while the socket was
+	// down is caught by the hash heal below, but only when a fresh view arrives,
+	// which nothing guaranteed until somebody's next edit (WEB-5)
+	$: view$ = _id
+		? db.subscribeTo(`chunks/${_id}`, { request_on: false, request_on_reconnect: true })
+		: undefined;
 	$: view = view$ ? $view$ : undefined;
 
 	// Heal editor desync: if a diff got lost (lag, reconnect), the hash of
@@ -183,6 +191,21 @@
 			() => notifications.add("Id copied."),
 			() => notifications.addError("Couldn't copy, select it by hand."),
 		);
+	}
+	/**
+	 * The history door: the note's steps back (`/history/:id`, under the
+	 * views' router). The editor closes behind it the way `close` does — a
+	 * route-mounted editor flushes its save first, the overlay's debounced
+	 * save fires on its own timer, keyed by the id it was typed into.
+	 */
+	function open_history() {
+		const to = at(`/history/${_id}`);
+		if (id) {
+			update_value_hastly(() => navigate(to));
+		} else {
+			$editing_id$ = undefined;
+			navigate(to);
+		}
 	}
 
 	/**
@@ -422,8 +445,11 @@
 		let [v, selection] = get_editor(e);
 
 		if (e.key === "Tab") {
-			if (selection[1] > selection[0]) {
-				notifications.add("Action not implemented yet.");
+			if (selection[1] > selection[0] || e.shiftKey) {
+				// Whole lines step in — or, with Shift, back out (`./editor.js`)
+				[v, selection] = indent_selection(v, selection, {
+					outdent: e.shiftKey,
+				});
 			} else {
 				v = str_insert(v, selection[0], "\t");
 				selection = selection.map((v) => v + 1);
@@ -685,6 +711,17 @@
 					<svg fill="currentColor" viewBox="0 0 16 16">
 						<path d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14m0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16"/>
 						<path d="M10 8a2 2 0 1 1-4 0 2 2 0 0 1 4 0M8 4a4 4 0 0 0-4 4 .5.5 0 0 1-1 0 5 5 0 0 1 5-5 .5.5 0 0 1 0 1m4.5 3.5a.5.5 0 0 1 .5.5 5 5 0 0 1-5 5 .5.5 0 0 1 0-1 4 4 0 0 0 4-4 .5.5 0 0 1 .5-.5"/>
+					</svg>
+				</button>
+				<button class="action icon" title="History" on:click={open_history}>
+					<svg fill="currentColor" viewBox="0 0 16 16">
+						<path
+							fill-rule="evenodd"
+							d="M8 3a5 5 0 1 1-4.546 2.914.5.5 0 0 0-.908-.417A6 6 0 1 0 8 2v1z"
+						/>
+						<path
+							d="M8 4.466V.534a.25.25 0 0 0-.41-.192L5.23 2.308a.25.25 0 0 0 0 .384l2.36 1.966A.25.25 0 0 0 8 4.466z"
+						/>
 					</svg>
 				</button>
 				<button class="action icon" title="Copy Id" on:click={copy_id}>

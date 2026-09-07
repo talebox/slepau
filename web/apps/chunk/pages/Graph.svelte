@@ -4,6 +4,7 @@
 	import { navigate } from "routing";
 	import { db, local_settings$, editing_id$, actions } from "../store";
 	import SelectedButtons from "@comps/SelectedButtons.svelte";
+	import Receipts from "../comps/Receipts.svelte";
 	import { setContext } from "svelte";
     import { passed_since_pretty } from "@utils/utils";
 
@@ -91,6 +92,8 @@
 </script>
 
 <div class="container">
+	<!-- The graph's corner is the gear's: a receipt drops below it -->
+	<Receipts drop />
 	{#each nodes_flat as node (node.id)}
 		<div
 			class="node"

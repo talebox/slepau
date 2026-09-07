@@ -287,6 +287,48 @@ fn the_tail_is_bounded() {
 }
 
 #[test]
+fn the_tail_stays_bounded_across_a_reopen_and_what_was_let_go_never_goes_again() {
+	let dir = tmp_dir("bounded_reopen");
+	let path = dir.join("j");
+	let ops: Vec<String> = {
+		let mut j = Journal::open(&path).unwrap();
+		// The same dead seal loop as `the_tail_is_bounded`, but not by enough
+		// for compaction to have tidied the file: every trimmed op's `Put`
+		// and `Durable` are still on disk when the process dies
+		(0..(AWAITING_MAX + 50))
+			.map(|i| {
+				let op = j.push(&format!("chunks/{i}/value"), "v", None).unwrap();
+				j.mark_sent(&op);
+				j.ack(&op, Outcome::Created, Some(1)).unwrap();
+				op
+			})
+			.collect()
+	};
+	let kept: Vec<&str> = ops[50..].iter().map(String::as_str).collect();
+
+	// kill -9, and the morning after
+	let mut j = Journal::open(&path).unwrap();
+	assert_eq!(
+		j.awaiting_count(),
+		AWAITING_MAX,
+		"the cap holds across a restart"
+	);
+	assert_eq!(
+		j.awaiting().map(|e| e.op.as_str()).collect::<Vec<_>>(),
+		kept,
+		"and what it kept is the newest"
+	);
+	// The re-drain hands out exactly what was kept, and never what was let
+	// go: those landed, and nobody is waiting on them any more
+	let mut redrained = Vec::new();
+	while let Some(entry) = j.next_redrain().cloned() {
+		j.mark_sent(&entry.op);
+		redrained.push(entry.op);
+	}
+	assert_eq!(redrained, kept);
+}
+
+#[test]
 fn survives_a_kill_mid_queue() {
 	let dir = tmp_dir("crash");
 	let path = dir.join("j");

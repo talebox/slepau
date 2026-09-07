@@ -44,12 +44,13 @@
 //! [`Journal::pending_resources`] count the *queue* only, so the grey
 //! check still fills at ack; the tail is the honesty behind it.
 //!
-//! Re-draining the tail after a crash is harmless by construction: the
-//! ops go back over the wire, chunk's op-id dedupe answers `duplicate`
-//! with the sequence it recorded the first time, and the tail clears when
-//! that sequence seals. [`Journal::next_redrain`] hands out only the
-//! entries this process read off disk, so a live reconnect doesn't
-//! re-send what it already knows about.
+//! Re-draining the tail after a crash is harmless while chunk still
+//! remembers the ops: they go back over the wire, its op-id dedupe answers
+//! `duplicate` with the sequence it recorded the first time, and the tail
+//! clears when that sequence seals. [`Journal::next_redrain`] hands out
+//! only the entries this process read off disk, so a live reconnect
+//! doesn't re-send what it already knows about — and names the window
+//! where the dedupe has already forgotten them.
 //!
 //! # Coming home
 //!
@@ -128,6 +129,15 @@ const COMPACT_MIN_DEAD: usize = 8;
 /// against a node whose seal loop has died. Dropping the oldest costs
 /// nothing anybody can see — the write itself landed and was acked; all
 /// that is lost is our wait for the confirmation it was sealed.
+///
+/// The cap holds on disk too: [`replay`] trims the tail per record, the
+/// same drop in the same order the running log made, so a reopen never
+/// rebuilds a tail past it and never re-drains what was let go. No record
+/// says "trimmed" — one could tear, or never be written between the trim
+/// and a crash, and the cap would be back to a rumour (CLIENT-3).
+///
+/// Chunk's dedupe ring is the same 256 per user (`chunk::db::ops::RING_SIZE`);
+/// the two are coupled — see [`Journal::next_redrain`].
 const AWAITING_MAX: usize = 256;
 
 /// What an entry signature covers, prefixed to the fields so these bytes
@@ -634,6 +644,23 @@ impl Journal {
 		self.mine.iter().flat_map(Log::awaiting)
 	}
 
+	/// The oldest tail entry this process read off disk and hasn't sent —
+	/// what a crash left acked but not yet known to be sealed, going back
+	/// over the wire for the owner's op-id dedupe to answer `duplicate`
+	/// with the sequence it recorded.
+	///
+	/// **While the owner still remembers the op.** That dedupe is chunk's
+	/// ring of the last 256 ops per *user* (`chunk::db::ops::RING_SIZE`),
+	/// not per device, and [`AWAITING_MAX`] is the same 256: a tail this
+	/// full plus one write from this person's other phone has already
+	/// pushed the oldest tail op out of the ring, and so has any stretch of
+	/// 256 writes of theirs between the ack and the re-drain. A resend the
+	/// owner has forgotten lands as a fresh write: a create meets `IdTaken`
+	/// and stays in the tail unanswered (`conn::remint` re-queues from the
+	/// queue, not from here), an edit's base is stale and mints a conflict
+	/// copy of content that already landed. Visible, never a silent loss —
+	/// but a double landing (CLIENT-7), named rather than redesigned; the
+	/// `redrain_past_the_ring` cell in docs/matrix.md pins each half.
 	pub fn next_redrain(&self) -> Option<&Entry> { self.mine.as_ref()?.next_redrain() }
 
 	/// **How many writes of this device's own are still queued.**
@@ -1394,7 +1421,9 @@ impl Log {
 	/// Only those: an op acked in *this* session is one whose sequence we
 	/// already have, and re-sending it would buy nothing. After a crash we
 	/// have no such luck, so they go back over the wire and the owner's
-	/// op-id dedupe answers `duplicate` with the sequence it recorded.
+	/// op-id dedupe answers `duplicate` with the sequence it recorded —
+	/// while it still has the op; [`Journal::next_redrain`] names the
+	/// window where it doesn't.
 	pub fn next_redrain(&self) -> Option<&Entry> {
 		self
 			.awaiting
@@ -1417,16 +1446,14 @@ impl Log {
 
 	/// Keeps the tail under [`AWAITING_MAX`], oldest out first.
 	fn trim_awaiting(&mut self) {
-		if self.awaiting.len() <= AWAITING_MAX {
-			return;
+		let over = trim_tail(&mut self.awaiting);
+		if over > 0 {
+			warn!(
+				"Journal '{}': {over} acked op(s) waited too long to be sealed; \
+				they landed, we just stopped watching.",
+				self.path.display()
+			);
 		}
-		let over = self.awaiting.len() - AWAITING_MAX;
-		warn!(
-			"Journal '{}': {over} acked op(s) waited too long to be sealed; \
-			they landed, we just stopped watching.",
-			self.path.display()
-		);
-		self.awaiting.drain(..over);
 	}
 
 	pub fn pending_count(&self) -> usize { self.entries.len() }
@@ -1547,6 +1574,15 @@ pub(crate) fn now_secs() -> u64 {
 		.unwrap_or(0)
 }
 
+/// Keeps a tail under [`AWAITING_MAX`], oldest out first: how many left.
+/// The one drop both the running log and [`replay`] make, so a reopen
+/// lands on the tail the process that died was holding.
+fn trim_tail(awaiting: &mut Vec<Waiting>) -> usize {
+	let over = awaiting.len().saturating_sub(AWAITING_MAX);
+	awaiting.drain(..over);
+	over
+}
+
 /// `<name>.tmp`, a sibling so the rename stays inside one filesystem.
 fn tmp_path(path: &Path) -> PathBuf {
 	let mut name = path.file_name().unwrap_or_default().to_os_string();
@@ -1569,6 +1605,7 @@ fn replay(path: &Path) -> io::Result<(Vec<Entry>, Vec<Waiting>, usize)> {
 	let mut entries: Vec<Entry> = Vec::new();
 	let mut awaiting: Vec<Waiting> = Vec::new();
 	let mut records = 0;
+	let mut trimmed = 0;
 	for (n, line) in BufReader::new(file).lines().enumerate() {
 		let line = line?;
 		if line.trim().is_empty() {
@@ -1594,7 +1631,10 @@ fn replay(path: &Path) -> io::Result<(Vec<Entry>, Vec<Waiting>, usize)> {
 				awaiting.retain(|w| w.entry.op != op);
 			},
 			// The queue entry becomes a tail entry, at the highest sequence
-			// anybody has acked it under
+			// anybody has acked it under — and the tail is capped here, per
+			// record, exactly as `ack` capped it live: the same drop in the
+			// same order, from the records alone, so the cap needs no record
+			// of its own that could tear or go unwritten (CLIENT-3)
 			Record::Durable { op, seq } => {
 				if let Some(w) = awaiting.iter_mut().find(|w| w.entry.op == op) {
 					w.seq = w.seq.max(seq);
@@ -1605,10 +1645,18 @@ fn replay(path: &Path) -> io::Result<(Vec<Entry>, Vec<Waiting>, usize)> {
 						// Nobody in *this* process saw the owner say so
 						redrain: true,
 					});
+					trimmed += trim_tail(&mut awaiting);
 				}
 			},
 			Record::Sealed { seq } => awaiting.retain(|w| w.seq > seq),
 		}
+	}
+	if trimmed > 0 {
+		warn!(
+			"Journal '{}': {trimmed} acked op(s) waited too long to be sealed; \
+			they landed, we just stopped watching.",
+			path.display()
+		);
 	}
 	Ok((entries, awaiting, records))
 }

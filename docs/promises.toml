@@ -49,6 +49,8 @@ covers = [
 	"dacru/src/outbox.rs:a_dead_syncer_cant_black_hole_a_save",
 	"dacru/src/canon.rs:a_queue_from_the_last_mount_drains_on_its_own",
 	"dacru/src/canon.rs:a_sweep_between_the_spool_and_the_line_cant_take_a_birth",
+	"dacru/src/watch.rs:a_send_that_failed_goes_again_on_the_next_quiet_pass",
+	"dacru/src/world.rs:a_value_ping_moves_the_base_the_next_save_rides",
 	"slepau/talebox/tests/it/durable_ack.rs:an_ack_is_not_durable_until_the_copies_the_policy_asked_for_exist",
 	"scripts/test.nu:fed_walk_3",
 	"scripts/test.nu:fed_walk_4",
@@ -159,6 +161,7 @@ covers = [
 	"slepau/talebox/src/web/tests_dialed.rs",
 	"app/src/bridge.test.js",
 	"web/e2e/one_login.test.js",
+	"web/apps/login/view.test.js",
 ]
 pending = [
 	"the *install*: no lane runs a webview, so `tauri://localhost` storage, service workers and pushState are verified by hand. Unblocked by an `app check --bundled` lane.",
@@ -171,11 +174,10 @@ covers = [
 	"web/common/utils/honesty.test.js",
 	"web/apps/chunk/pages/autosave.test.js",
 	"web/common/stores/stranded.test.js",
+	"web/common/stores/socket.test.js",
+	"app/src/bridge.test.js",
 	"web/e2e/honesty.test.js",
 	"slepau/talebox/tests/it/durable_ack.rs:the_pending_count_a_client_badges_comes_from_the_box_and_not_from_hope",
-]
-pending = [
-	"the plain browser: `honesty_status` returns undefined whenever no Rust core watches the socket, so a dead socket has no pixel and views go silently stale (WEB-1). Decided (robustness 2026-09-06 §5-D6): the pixel is the gear — a gear is always on screen and the machine is the only status surface, in every door; no badge, pill or per-island status returns (words are the bottom-left card and, rarely, OS notifications). Closed when honesty.test.js drives browser-shell inputs with a dropped socket and the status is not ok.",
 ]
 
 [[promise]]
@@ -232,6 +234,11 @@ covers = [
 	"slepau/talebox/src/fed/tests.rs:a_doc_that_moves_a_pen_closes_that_datasets_sessions",
 	"common/src/socket.rs:a_chatty_socket_still_loses_its_revoked_credential_within_the_interval",
 	"common/src/socket.rs:a_close_the_socket_lagged_past_still_closes_it",
+	"slepau/auth/src/validate/tests.rs:a_watermark_only_gossip_delivered_survives_a_boot_republish",
+	"slepau/auth/src/validate/tests.rs:a_boots_own_newer_watermark_still_wins_the_max",
+	"slepau/auth/src/validate/tests.rs:an_unreadable_revoked_file_keeps_the_last_set_in_force",
+	"slepau/auth/src/validate/tests.rs:a_deleted_revoked_file_un_revokes_nobody",
+	"slepau/auth/src/validate/tests.rs:a_boot_leaves_an_unreadable_file_alone_and_still_honours_the_db",
 ]
 pending = [
 	"'on the wire's word', *across* boxes: revocation.rs asserts it on one box only. `common::node::close_sessions` puts the close on every carried service's fanout, and the fanout task does hand it to the wire as a ping carrying `close_for_users` — but nothing asserts it lands, and the watermark file it would have to agree with does not travel, so a user closed at a peer could reconnect there. Needs the two-box lane to assert the close across, and a revocation the wire itself carries so the peer refuses the reconnection too. Decided (robustness 2026-09-06 §5-D5): that carried revocation rides FED-10's monotonic gossip counter — never the promise-16 notification transport, which must stay inconsequential to revocation.",

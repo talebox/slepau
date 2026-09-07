@@ -48,7 +48,7 @@ Routes:
 - How.svelte — links: `BASE/fed`
 
 Shared by several screens:
-- store.js — http: `GET /auth/desk`, `GET /auth/users`, `POST /auth/users/{user_id}/revoke`, `POST /auth/users`, `PATCH /auth/users/{user_id}`, `DELETE /auth/users/{user_id}`, `GET /auth/invites`, `POST /auth/invites`, `DELETE /auth/invites/{id}`, `POST /auth/services`, `GET /auth/settings`, `PUT /auth/settings`, `GET /auth/fed`, `GET /auth/fed/invites`, `POST /auth/fed/invites`, `DELETE /auth/fed/invites/{id}`, `GET /auth/fed/joins`, `POST /auth/fed/joins/{id}/approve`, `DELETE /auth/fed/joins/{id}`, `POST /auth/fed/flip`, `POST /auth/fed/root/handover`, `PUT /auth/fed/nodes/{node}/pins`, `GET /auth/user/sessions`, `POST /auth/user/revoke`
+- store.js — http: `GET /auth/desk`, `GET /auth/users`, `POST /auth/users/{user_id}/revoke`, `POST /auth/users`, `PATCH /auth/users/{user_id}`, `DELETE /auth/users/{user_id}`, `POST /auth/users/{user_id}/reclaim`, `GET /auth/invites`, `POST /auth/invites`, `DELETE /auth/invites/{id}`, `POST /auth/services`, `GET /auth/settings`, `PUT /auth/settings`, `GET /auth/fed`, `GET /auth/fed/invites`, `POST /auth/fed/invites`, `DELETE /auth/fed/invites/{id}`, `GET /auth/fed/joins`, `POST /auth/fed/joins/{id}/approve`, `DELETE /auth/fed/joins/{id}`, `POST /auth/fed/flip`, `POST /auth/fed/root/handover`, `PUT /auth/fed/nodes/{node}/pins`, `GET /auth/user/sessions`, `POST /auth/user/revoke`
 - @comps/Gate.svelte — links: `/app/auth/account`
 - @stores/user.ts — http: `GET /auth/user`
 - @utils/utils.js — http: `GET /auth/logout`
@@ -73,23 +73,24 @@ Routes:
   - `BASE/table` → TableHtml
   - `BASE/emoji` → Emojis
   - `BASE/conflicts` → Conflicts
+  - `BASE/trash` → Trash
+  - `BASE/history/:id` → History
   - `BASE/well/:?id` → Well
   - `BASE/graph/:?id` → Graph
 - `BASE/edit/:id` → Edit
 
 Always on (root + everything every screen drags in):
 - Index.svelte — gate: logged_in
-- store.js — socket: `views/conflicts` · http: `PATCH /auth/user`, `DELETE /chunk/chunks`, `POST /chunk/search`, `PUT /chunk/chunks`, `GET /auth/user/{user}/photo`
+- store.js — socket: `views/conflicts` · http: `DELETE /chunk/chunks`, `POST /chunk/search`, `PUT /chunk/chunks`, `GET /auth/user/{user}/photo`
 - @comps/Gate.svelte — links: `/app/auth/account`
 - @stores/media.ts — http: `POST /media/media`
-- @stores/socket.ts — socket: `user`
+- @stores/socket.ts — socket: `user` · http: `GET /auth/user`
 - @stores/user.ts — http: `GET /auth/user`
 - @utils/utils.js — http: `GET /auth/logout`
 
 **Views** — `BASE`
-- comps/Drawer.svelte — links: `BASE/clock/`, `BASE/table/`, `BASE/emoji/`, `BASE/well/`, `BASE/conflicts`, `BASE/graph/`
+- comps/Drawer.svelte — links: `BASE/clock/`, `BASE/table/`, `BASE/emoji/`, `BASE/well/`, `BASE/conflicts`, `BASE/graph/`, `BASE/trash`
 - pages/Notes.svelte — socket: `views/notes`
-- pages/Search.svelte — links: `BASE/well/{chunk.id}`, `https://en.wikipedia.org/wiki/Regular_expression`, `https://docs.rs/regex/latest/regex/#usage`
 - pages/Views.svelte — links: `BASE/`, `BASE/well/`
 - @comps/Identity.svelte — links: `/app/auth/account`
 
@@ -99,20 +100,27 @@ Always on (root + everything every screen drags in):
 **Conflicts** — `BASE/conflicts`
 - pages/Conflicts.svelte — socket: `chunks/{open.id}/value`, `chunks/{original_id}/value`
 
+**Trash** — `BASE/trash`
+- pages/Trash.svelte — socket: `views/trash` · links: `{at(`/history/${row.id}`)}`, `BASE/history/{row.id}`
+
+**History** — `BASE/history/:id`
+- pages/History.svelte — socket: `chunks/{id}/history`, `chunks/{id}/value`, `views/trash` · http: `GET /chunk/history/{id_}`, `GET /chunk/history/{id}/{n}`
+
 **Well** — `BASE/well/:?id`
-- pages/Well.svelte — socket: `views/well{id ? "/" + id : ""}` · links: `BASE/well/{parent.id || ""}`
+- pages/Well.svelte — socket: `views/well{id ? "/" + id : ""}` · links: `BASE/well/{parent.id || ""}`, `BASE/trash`
 
 **Graph** — `BASE/graph/:?id`
 - pages/Graph.svelte — socket: `views/graph{id ? "/" + id : ""}`
 
 **Edit** — `BASE/edit/:id`
 - comps/ChunkDetails.svelte — socket: `chunks/{id}`
-- pages/Edit.svelte — socket: `chunks/{_id}/value`, `chunks/{_id}/value/diff`, `chunks/{_id}` · links: `BASE/edit/{id}`
+- pages/Edit.svelte — socket: `chunks/{_id}/value`, `chunks/{_id}/value/diff`, `chunks/{_id}` · links: `BASE/edit/{id}`, `BASE/history/{_id}`
 - store.js — http: `GET /lanli/search`, `GET /media/timeline`, `DELETE /media/media/{id}`, `PATCH /media/media/{id}`, `GET /media/media/{id}/refs`, `POST /media/refs`, `GET /media/media/{id}/spots`, `GET /chunk/chunks/{id}`
 - @comps/AllSelectable.svelte — socket: `views/all/paged`
 
 Shared by several screens:
 - comps/ChunkCard.svelte — links: `BASE/conflicts`
+- comps/Receipts.svelte — socket: `views/trash` · links: `BASE/trash`
 
 ### Home.svelte — `home.html`
 
@@ -124,9 +132,9 @@ Routes:
 
 **Preview** — `BASE/preview/:id`
 - pages/Preview.svelte — socket: `chunks/{id}/value` · links: `BASE/edit/{id}`
-- store.js — socket: `views/conflicts` · http: `PATCH /auth/user`, `DELETE /chunk/chunks`, `POST /chunk/search`, `PUT /chunk/chunks`, `GET /auth/user/{user}/photo`
+- store.js — socket: `views/conflicts` · http: `DELETE /chunk/chunks`, `POST /chunk/search`, `PUT /chunk/chunks`, `GET /auth/user/{user}/photo`
 - @stores/media.ts — http: `POST /media/media`
-- @stores/socket.ts — socket: `user`
+- @stores/socket.ts — socket: `user` · http: `GET /auth/user`
 - @utils/utils.js — http: `GET /auth/logout`
 
 ## emojis
@@ -140,16 +148,9 @@ Routes:
 
 ### Login.svelte — `index.html`
 
-Routes:
-- `BASE/invite` → Invite
-- `BASE` → (inline)
-- `BASE/reset` → (inline)
-
 Always on (root + everything every screen drags in):
-- Login.svelte — http: `POST /auth/login`, `POST /auth/reset` · links: `./`, `reset`, `/login`
-
-**Invite** — `BASE/invite`
 - Invite.svelte — http: `GET /auth/invite`, `POST /auth/invite`
+- Login.svelte — http: `POST /auth/login`, `POST /auth/reset` · links: `/login`, `/login/reset`
 
 ## media
 
@@ -170,7 +171,7 @@ Always on (root + everything every screen drags in):
 - @comps/Gate.svelte — links: `/app/auth/account`
 - @comps/Identity.svelte — links: `/app/auth/account`
 - @stores/media.ts — http: `POST /media/media`
-- @stores/socket.ts — socket: `user`
+- @stores/socket.ts — socket: `user` · http: `GET /auth/user`
 - @stores/user.ts — http: `GET /auth/user`
 - @utils/utils.js — http: `GET /auth/logout`
 
@@ -218,7 +219,7 @@ Always on (root + everything every screen drags in):
 - Index.svelte — gate: super · socket: `commands` · links: `./`, `schedule`
 - store.js — http: `POST /command`
 - @comps/Gate.svelte — links: `/app/auth/account`
-- @stores/socket.ts — socket: `user`
+- @stores/socket.ts — socket: `user` · http: `GET /auth/user`
 - @stores/user.ts — http: `GET /auth/user`
 - @utils/utils.js — http: `GET /auth/logout`
 
@@ -250,7 +251,7 @@ Always on (root + everything every screen drags in):
 ### @comps/SyncStatus.svelte — `home.html`
 
 Always on (root + everything every screen drags in):
-- @stores/socket.ts — socket: `user`
+- @stores/socket.ts — socket: `user` · http: `GET /auth/user`
 - @utils/utils.js — http: `GET /auth/logout`
 
 ### HomeLocal.svelte — `home.html`
@@ -271,7 +272,7 @@ Always on (root + everything every screen drags in):
 - @comps/Identity.svelte — links: `/app/auth/account`
 - @comps/Machine.svelte — links: `#{arc_id}`
 - @comps/gears/Rim.svelte — links: `#rim-top`, `#rim-bottom`
-- @stores/socket.ts — socket: `user`
+- @stores/socket.ts — socket: `user` · http: `GET /auth/user`
 - @stores/user.ts — http: `GET /auth/user`
 - @utils/updates.js — http: `GET /release/latest`
 - @utils/utils.js — http: `GET /auth/logout`
@@ -285,7 +286,7 @@ Always on (root + everything every screen drags in):
 - Index.svelte — gate: logged_in
 - store.js — socket: `conversations`, `user`, `conversations/{$id}` · http: `POST /tavla/v1/chat/completions`, `PATCH /tavla/conversations/{id}`, `PATCH /tavla/user`, `DELETE /tavla/conversations/{id}`, `DELETE /tavla/conversations/{id}/turn`
 - @comps/Gate.svelte — links: `/app/auth/account`
-- @stores/socket.ts — socket: `user`
+- @stores/socket.ts — socket: `user` · http: `GET /auth/user`
 - @stores/user.ts — http: `GET /auth/user`
 - @utils/utils.js — http: `GET /auth/logout`
 
@@ -314,7 +315,7 @@ Routes:
 Always on (root + everything every screen drags in):
 - Index.svelte — links: `products/nrf24`, `/`, `cart`
 - @stores/media.ts — http: `POST /media/media`
-- @stores/socket.ts — socket: `user`
+- @stores/socket.ts — socket: `user` · http: `GET /auth/user`
 - @utils/utils.js — http: `GET /auth/logout`
 
 **Home** — `BASE/`

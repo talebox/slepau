@@ -439,10 +439,32 @@ restart, and the redrain re-sends what was trimmed. *Fix:* record the trim (a
 `renew_rx`, `renewal.asked` stays fresh so `may_ask()` (`:1907`) blocks for
 `REFRESH_RETRY` (15 min) — a mount sits needlessly `SignedOut`. *Fix:* park
 the fresh token on the `Renewal` struct, not the session channel.
+*Fixed 2026-09-07 (`cb022f2c`):* the renewal's reply channel moved out of
+`session` and into `run`, above the reconnect loop, so a socket that dies
+between the ask at the home door and the door's answer no longer drops the
+receiver — the answer buffers for the next session, which applies it. `Renewal`
+grew a `pending` bit (`awaiting()`): a session that finds an ask still out
+treats a `public` whoami as "renewing right now", not "signed out", so no
+mount flashes `SignedOut` over a token already on its way, and none sits out
+`REFRESH_RETRY` for a token that already arrived; the timer-arm ask site guards
+on `!awaiting()`. Pinned by
+`conn::tests::a_renewal_answered_after_its_session_died_is_the_next_sessions`
+(a real-port `/auth/refresh` door whose answer is gated until session two; red
+as a 5 s timeout, now 10 ms). Note for the gate: `agent test client` runs
+without the `conn` feature — the conn tests need `cargo test -p client
+--features conn`.
 
 **CLIENT-5 [DEBT · low] Blob pins don't survive restart.** `blobs.rs:113-123`
 rebuilds every slot `pinned: false`; module doc promises "never evicted"
 (`:16`). *Fix:* persist pins (they're one bit per slot) or re-pin at mount.
+*Fixed 2026-09-07 (`36aee921`):* pins persist. `BlobCache` writes the pinned
+addresses to a `pins` sidecar beside the fanout (tmp+rename on every
+`pin`/`unpin`, removed when empty) and `open` reads them back, marking those
+slots — so a blob the person told the mount to keep is still kept, and skipped
+by eviction, the next morning. There was no on-disk slot index to hang the bit
+on (the hint above assumed one), so the sidecar is the minimal
+one-bit-per-slot store. The module doc now matches (P10). Pinned by
+`blobs::tests::a_pin_outlives_a_restart`.
 
 **CLIENT-6 [DATA · low] Device key and token written in place, not tmp+rename.**
 `secret.rs:87-93` — the only writer in the crate that skips the dance. A crash
@@ -626,6 +648,19 @@ failure on the pass that saw new files means those files stay unsent until
 any other change or a restart. *Fix:* persist a "sent up to" watermark
 separate from "hashed", retry while they differ.
 *Red test:* fail the send once, run another quiet pass → it sends.
+*Fixed 2026-09-07 (`12df38b2`):* the watcher keeps a "sent up to" mark beside
+each folder's manifest — `ingest/<key>/sent.txt`, the blake3 fingerprint of the
+manifest bytes (re-runs write the manifest byte-identical, already pinned) —
+written atomically only after `send` answered; a mark that fails to land is
+`.ok()`'d on purpose (the failure direction is one more send, cheap under the
+have-protocol). `pass_dir`'s gate is now `first || pending` where `pending =
+fingerprint(manifest) != sent mark`, which subsumes the old `changed > 0 ||
+!deleted.is_empty()` (any hashed file or deletion changes the manifest bytes),
+so the CLI's "next pass will try again" line is true; a retry says `<root>: N
+files up — the ones that were waiting.` and `files_today` counts `max(changed,
+sent)`. Siblings checked: `send::run` and `adopt.rs` are one-shot ceremonies
+that end with "run it again" — not P6 instances. Pinned by
+`watch.rs::a_send_that_failed_goes_again_on_the_next_quiet_pass`.
 
 **DACRU-7 [DATA · low-med] `commit()` mangles non-UTF8 via `from_utf8_lossy`.**
 `world.rs:637` — bytes the kernel acked verbatim become U+FFFD at commit,
@@ -640,6 +675,17 @@ transiently clobbered in view; journal still delivers) and `sync.rs:402-416`
 (value ping updates `note.value` but not `value_hash` → next save carries a
 stale base → avoidable server-side conflict fork). *Fix the hash half; the
 flicker can wait.*
+*Hash half fixed 2026-09-07 (`9fb26c79`):* post-rewrite the site is
+`sync.rs::on_message`'s `(["chunks", id, "value"], Some(raw))` arm. The ping's
+application moved into `World::apply_owner_value(id, value) -> bool`: it
+refuses a dirty note (whose truth is local until the owner answers), otherwise
+takes the value *and* sets `value_hash = fnv1a(value)` — chunk's own hash,
+pinned by `fnv1a_matches_the_servers_value_hash` — under one lock hold instead
+of two. Comments moved to the arms they describe (P10). The flicker half
+(`refresh()`'s dirty-check → await → upsert) survived the D9 rewrite unchanged
+and stays deferred. Pinned by
+`world.rs::a_value_ping_moves_the_base_the_next_save_rides` and
+`::a_value_ping_never_lands_over_a_dirty_note`.
 
 **DACRU-9 [DEATH · low] Pagination loop lost its guard.** `canon.rs:389-406`
 loops forever on a hostile `more=true`/empty page; `hosts.rs:292-295` has the
@@ -987,6 +1033,28 @@ watermarks until gossip re-delivers. And `revoke.rs:74-77`: unreadable/deleted
 file clears the cache ("missing means nothing revoked") — P1 again.
 *Fix:* boot merges (max) instead of replaces; unreadable file keeps the last
 in-memory set + loud sentence.
+*Fixed 2026-09-07 (`74cf170c`):* boot folds instead of replacing —
+`revoke::merge` reads `revoked.json`, takes the max per user against the DB's
+`revocations()`, and hands the result to `publish` (the pen's per-revoke
+replace, untouched). The reader tells the three failures apart the way pool's
+`read_key` does: `NotFound` on a box that never loaded a table is "nothing
+revoked"; `NotFound` under a loaded table, an unreadable file, and unparsable
+bytes keep the table in force and say one loud line (the mtime is stamped
+before the read, so once per change — which makes the old "retry on the next
+change" comment true, P10). One step past the ratified sentences: at boot an
+unreadable-but-present file is **not** written over (a rename would drop what
+gossip carried — the very loss), it is left for a human and the DB's marks are
+folded into this process's cache; corrupt bytes at boot are rewritten from the
+DB. `device.rs` has the same `Err(_) => clear()` shape but fails closed (an
+absent registry makes every phone a stranger) — not P1. The fold never prunes
+(gossip's merge already had that property; harmless). The max-fold now exists
+here and in `gossip::absorb_watermark` — one helper in `common` when FED-10's
+counter lands (`// FED-10:` marks the seam). Pinned by five
+`validate/tests.rs` cells (`a_watermark_only_gossip_delivered_survives_a_boot_republish`,
+`a_boots_own_newer_watermark_still_wins_the_max`,
+`an_unreadable_revoked_file_keeps_the_last_set_in_force`,
+`a_deleted_revoked_file_un_revokes_nobody`,
+`a_boot_leaves_an_unreadable_file_alone_and_still_honours_the_db`), red first.
 
 *Ugly but fine:* `chunks_put`'s delete-race unwrap (`ends.rs:347`) and
 `verify_login`'s corrupt-hash expect kill one connection task, not the
@@ -1236,6 +1304,15 @@ semantics guard `a_head_older_than_the_window_still_counts`.
 same-key entries overwrite but distinct `from=`/`to=` pairs (any sliding
 dashboard window) accumulate forever, each holding up to 1000 records of
 JSON. Supers-only, so a slow self-leak. *Fix:* a `retain` on insert.
+*Fixed 2026-09-07 (`bc8fc4cd`):* `cached` became a wrapper over
+`cached_in(cache, key, now, compute)` — map and clock as parameters, the
+`coalesce` precedent, so the rule is testable without a 30 s wait. An insert
+first `retain`s every answer inside `CACHE_TTL_SECS` (30 s), then, if the fresh
+ones alone fill `CACHE_MAX` (64 — a paint is nine questions, the open drawer
+five more), drops the oldest before inserting. Reads untouched; `safety.rs`'s
+screen cache is a single value, no sibling. Pinned by
+`ends.rs::tests::a_stale_answer_leaves_the_cache_on_the_next_insert` and
+`::the_cache_holds_at_most_a_room_of_answers`.
 
 **VREJI-3 [DEBT · low] The shared logging writer: blocking commits on a runtime worker; a panic on foreign schema.**
 `common/vreji.rs` is otherwise the right shape (fire-and-forget unbounded
@@ -1246,6 +1323,23 @@ disk stalls the worker while the unbounded queue grows. And `record_json`
 can `panic!("unknown format column")` (`common/sonnerie.rs:87`) on a
 foreign-schema record. *Fix:* `spawn_blocking` in the writer; degrade the
 panic to a logged skip.
+*Fixed 2026-09-07 (`a5f5614a`):* `writer_task(rx, sink)` takes its sink
+(`write_batch` in a running box, a test's own otherwise) and runs each batch
+through `spawn_blocking`, awaited before the next batch is taken — same
+batching, one transaction per wake-up, still one commit at a time for
+sonnerie's lock; a `JoinError` (the sink panicked) is `error!`'d and the writer
+takes the next batch instead of dying. `record_json` returns `Option<Value>`:
+every column goes through `get_checked`, an unknown type is `InvalidData`, any
+failure is one `error!` line and `None` — the neighbour under the same key
+still comes through (samn's reader `filter_map`s accordingly). On the way: the
+time column now reads the raw `timestamp_nanos()` — the old
+`r.time()…unwrap_or_default()` unwrapped inside the fork's `time()` before the
+default could apply, so its "0 on out-of-range dates" comment lied (P10).
+Sibling named, not touched: `RecordValues::parse` still uses panicking `r.get`
+on a known format with a corrupt payload — reached only inside `cached_async`'s
+`spawn_blocking`, whose `JoinError` is caught. Pinned by
+`vreji.rs::tests::a_slow_disk_never_holds_the_runtime` and
+`sonnerie.rs::tests::a_foreign_column_is_skipped_not_a_panic`.
 
 **LANLI-1 [DEBT · low] Accept-flow TOCTOU.** `proposals_accept`
 (`lanli/ends.rs:215-251`): the asks/yes-no precheck (read lock) and the flip
@@ -1288,6 +1382,21 @@ state feeds it like everything else, `honesty_status` stops muting on
 Canonical wording: `docs/ui/chrome.md` §"The gear is the status".
 *Red test:* `honesty.test.js`: browser-shell inputs with a dropped socket →
 status ≠ ok.
+*Fixed 2026-09-07 (`1ec7ab2e`):* `honesty_status` no longer mutes — a reported
+drop is a fact whoever passes `watching_socket`; the flag only decides whether
+*silence* may be called "Home ✓" (the guest door holds no socket and claims
+nothing). `Shell.svelte` stops passing `watching_socket: false` and feeds a
+`signed_out` input. The channel is **hue, not jam**: chrome.md's two channels
+make a lost connection a standing state (like offline), while the jam is a
+failed write that the next landed write clears — the frame already took
+`news.tone`, so the fix was the unmute. The launcher's `SyncStatus` line is
+gone (no launcher-only words); no badge or pill returns; standalone doors
+(`!IN_SHELL`) keep `Status.svelte`'s dot, which now also carries the signed-out
+sentence. Signed out is an *act*, not a status: one bottom-left `button.way-in`
+rendered only while `news.actionable` (the stranded island's Reload rule).
+Pinned by `honesty.test.js::in a plain browser a dropped socket is bad news
+whoever holds the socket` and `::signed out in a browser is actionable words,
+never a spinner, and beats a dropped socket`. Promise 12's pending closed.
 
 **WEB-2 [DATA · med-high] Zombie writes: the send queue and the reply timeout disagree about one write's fate.**
 `socket.ts:406` queues `m_str` with no TTL and no link to its callback; the
@@ -1303,6 +1412,18 @@ will send on reconnect" is the honest grey-check state).
 *Red test:* send while disconnected, let the timeout fire, reconnect →
 either the write lands AND the UI said pending, or it doesn't AND the UI
 said failed — never "failed then landed".
+*Fixed 2026-09-07 (`e7dd9510`):* the queue holds `{id, text}`; `send()`
+registers the callback with no timer and `transmit()` arms the 15 s clock only
+when the bytes leave — "queued, will send" is the honest grey-check, never a
+failure — and `transmit` drops any entry whose callback is already gone, so
+nothing the caller heard "failed" can land later. `detach()` was already
+consistent (queued callbacks get "Connection released" and the queue empties in
+the same breath); a sign-out (WEB-4) tells queued writes the same way with
+home's sentence. The lifecycle inversion is untouched. Pinned by
+`socket.test.js::a write queued while disconnected is never reported failed and
+then sent` (red before), plus two already-true pins (`a write that timed out on
+the wire is not resent by the reconnect`, `letting go tells a queued write it
+will not be sent`).
 
 **WEB-3 [DEATH · high] A failed island import leaves a permanently opaque shell.**
 `shell.js:76-79`: `raise(next)` → `navigate` → `await show()` → `drop()`,
@@ -1336,6 +1457,26 @@ it's signed out. The Tauri side does it right (`signed_out` pending state,
 `app/src/shell.js:33-35` breaks the redirect loop) — copy it.
 *Fix:* on repeated immediate close-before-open, probe `/auth/user` once;
 401 → surface "signed out — log in again" instead of reconnecting forever.
+*Fixed 2026-09-07 (`e7dd9510`):* `attach()` marks `opened = false`; a close
+before open counts a refusal; two in a row call an injectable `probe` (default
+`fetchE("/auth/user")`) — a 401 *or* a `public` answer is signed out, an
+unreachable box is "unknown" and is asked again only while unknown. Signed
+out: the reconnect timer is cleared, the status reads `Signed out — log in
+again`, a page-wide `signed_out$` (in `status.ts`, so the socket can write it
+without `user.ts`'s load-time fetch; re-exported from `@stores/user`) tints the
+shell and shows the act → `login()` → `/login?path=<here>`; queued writes are
+told and dropped. `wake()` is the click-free way back: signed in elsewhere, the
+page focuses, the dial opens, `on_open` clears it. The bridge socket never
+closes, so the app path is untouched. The signed-out sentence is handed to
+callbacks as a *refusal* constant (the editor hands the typed text to the
+clipboard, per WEB-6), not a give-up — `autosave.test.js`'s guard reads give-up
+literals only. §6 item 4 rode along: `ever_opened` now decides "is this open a
+reconnect" for WEB-5 (WEB-4 needed a per-dial `opened` + `refused` run
+instead); the dead read in the old test became `refused === 0`. Pinned by three
+`socket.test.js` cells (`a socket home keeps refusing is asked why once, and a
+401 means signed out — not reconnecting forever`; `a box that is merely down
+keeps the reconnect loop, and is asked again`; `signed out, a queued write is
+told with home's sentence and leaves the queue`), all red before.
 
 **WEB-5 [LIE · med] `request_on: false` subscriptions are never healed after a reconnect.**
 `socket.ts:233-237` re-requests only `!!request_on` subs on open;
@@ -1346,6 +1487,18 @@ isn't recovered — the hash-heal (`:76-88`) waits on a refresh only the
 indefinitely.
 *Fix:* a `reconcile_on_reconnect` hook per sub (for the editor: re-request
 the view once on reconnect while dirty).
+*Fixed 2026-09-07 (`e7dd9510`, wiring `b50546df`):* a per-subscription
+`request_on_reconnect: true` re-requests a `request_on: false` view on every
+reconnect, never on the first open. Wired on `chunks/<id>` (the view, whose
+`value_hash` drives the editor's existing hash heal). **Deliberately not wired
+on `chunks/<id>/value/diff`:** chunk's `socket.rs` `piece == "value"` branch
+ignores trailing segments, so a bare request for `…/value/diff` is answered
+with the *whole value* echoed under the diff's resource, and `store.js` would
+`applyDiff` it character by character — garbling the editor. Found on the way:
+`chunks/<id>/value/<anything>` reads as `value` server-side, a latent trap that
+wants a one-line refusal in chunk (Phase 4, beside CHUNK-5). Pinned by
+`socket.test.js::a push-fed view can ask to be re-requested on reconnect, once;
+one that didn't ask is left alone`.
 
 **WEB-6 [DATA · high] A failed autosave reverts the editor, deleting what the user typed.**
 `web/apps/chunk/pages/Edit.svelte:206-215`: on rejection,
@@ -1397,6 +1550,14 @@ queued view-requests replay after the on-open re-request and their replies
 land last — benign for parameterless views, worth knowing for
 `views/all/paged`. (e) The island-swap announce race (`islands.js:89` vs
 `shell.js:39`) can leave the loser's body hue/dataset — cosmetic.
+*(c) fixed 2026-09-07 (`c600dbc0`):* the finding lives in `app/src/bridge.js`
+(the ledger's `bridge.js`; `web/common/stores/bridge.ts` holds no
+`socket_send`). A rejected `socket_send` still logs and now also answers the
+caller through `_refuse(text, why)` — the node's own `{id, type: "Err",
+resource, value}` shape — immediately; fire-and-forget refusals stay silent (a
+fake Ok would be invented data). Pinned by `app/src/bridge.test.js::a message
+the core refuses is answered with the core's sentence, not the 15 s timeout`.
+(a), (b), (d), (e) stand as named.
 
 *Ugly but fine:* the SocketDB lifecycle inversion (subscription count = 
 connection lifecycle) is genuinely good — don't redesign it to fix WEB-2;
@@ -1471,19 +1632,21 @@ processes — POOL-4's kill-injection lives there), `test matrix`.
 
 ### Phase 3 — stop lying (honesty & sessions)
 
-- WEB-1 browser-door status surface (decided §5-D6: the gear — canonical
-  in `docs/ui/chrome.md` §"The gear is the status").
-- WEB-2 queue/timeout reconciliation; WEB-4 401 discrimination (copy
-  `app/src/shell.js`); WEB-5 reconcile-on-reconnect hook; WEB-8c forward
-  bridge refusals.
-- CLIENT-4 renewal survives reconnect; CLIENT-5 persist pins.
-- DACRU-6 watch send-watermark; DACRU-8 value-ping hash.
-- AUTH-2 merge-not-replace at boot; keep-last-on-unreadable.
-- VREJI-2 cache retain; VREJI-3 writer spawn_blocking.
-- TAVLA-4 tmp+rename saves (if the rewrite hasn't already).
+| Item | Scope | Effort |
+|---|---|---|
+| ✅ `1ec7ab2e` WEB-1 browser-door status surface (decided §5-D6: the gear — hue, not jam; canonical in `docs/ui/chrome.md` §"The gear is the status") | `web/common/utils/honesty.ts`, `web/apps/talebox/Shell.svelte` | S |
+| ✅ `e7dd9510` WEB-2 queue/timeout reconciliation; WEB-4 401 discrimination (the probe, `signed_out$`); WEB-5 `request_on_reconnect` (wired on the editor's view in `b50546df`; not on the diff — see the entry); §6 item 4 `ever_opened` used | `web/common/stores/socket.ts`, `status.ts`, `user.ts` | S-M |
+| ✅ `c600dbc0` WEB-8c forward bridge refusals | `app/src/bridge.js` (the ledger's `bridge.js`) | XS |
+| ✅ `cb022f2c` CLIENT-4 renewal survives reconnect; ✅ `36aee921` CLIENT-5 persist pins (a `pins` sidecar) | `client/src/conn.rs`, `blobs.rs` | S each |
+| ✅ `12df38b2` DACRU-6 watch send-watermark; ✅ `9fb26c79` DACRU-8 value-ping hash (the flicker half stays deferred) | `dacru/src/watch.rs`, `world.rs`, `sync.rs` | S each |
+| ✅ `74cf170c` AUTH-2 merge-not-replace at boot; keep-last-on-unreadable | `slepau/auth/src/revoke.rs`, `serve.rs` | S |
+| ✅ `bc8fc4cd` VREJI-2 cache retain + cap; ✅ `a5f5614a` VREJI-3 writer `spawn_blocking`, non-panicking `record_json` | `slepau/vreji/src/ends.rs`, `common/src/vreji.rs`, `sonnerie.rs` | S each |
+| ✅ (Phase 2, `2e7c3f39`) TAVLA-4 tmp+rename saves — the rewrite hadn't; it landed in Phase 2's row | `slepau/tavla` | — |
 
 Gate: `web/` unit tests (`yarn test` targets incl. `honesty.test.js`),
-`agent web` only if nothing is watching; per-crate tests.
+`agent web` only if nothing is watching; per-crate tests. The last-mile
+surfaces that rode this phase are the timeline's (`docs/timeline.md` §Phase
+3), not this ledger's.
 
 ### Phase 4 — future-proof (the [DEBT] and the federation seams)
 
@@ -1596,8 +1759,9 @@ Concrete repairs, cheapest first:
    manifest address, not reuse the real one. (Goes red today against POOL-2.)
 3. ✅ (2026-09-07, `f594b00f`) `client/src/journal/tests.rs` — add the drain-path Fresh test (CLIENT-1's
    red test). Keep the existing `execute()` tests; they cover re-runs.
-4. Delete or use `ever_opened` (`socket.ts:125`) — dead intelligence that
-   *looks* like a safety net.
+4. ✅ (2026-09-07, `e7dd9510`) Delete or use `ever_opened` (`socket.ts:125`) — dead intelligence that
+   *looks* like a safety net. Used: it decides "is this open a reconnect"
+   for WEB-5's re-request; the test that read it now asserts `refused === 0`.
 5. `spine/boot.rs` — either implement the `# Panics` contract (FED-8) or
    rewrite the comment; then pin whichever with a test.
 6. Consider a `promises.toml` discipline extension: for each `covers` entry,

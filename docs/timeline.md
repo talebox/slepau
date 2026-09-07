@@ -204,38 +204,58 @@ Goal: the UI tells the truth, and the finished backends users would reach for
 get their pixels. One frontend wave, one review pass. This is the "last-mile"
 phase.
 
-**Honesty (robustness §4 Phase 3, with D6):**
+**Honesty (robustness §4 Phase 3, with D6):** ✅ 2026-09-07 — every row
+landed red-first (robustness §4's Phase 3 table carries the hashes, §3's
+entries the tests and the deviations).
 
-- WEB-1 per **D6**: the gear is the status — always on screen, every door,
+- ✅ `1ec7ab2e` WEB-1 per **D6**: the gear is the status — always on screen, every door,
   plain browser included; `honesty_status` stops muting on
   `watching_socket: false`; no badges, no pills, no per-island Status.
-  Canonical wording: `docs/ui/chrome.md` §"The gear is the status".
-- WEB-2 (queue↔timeout reconciliation — "queued, will send" is the honest
-  grey-check), WEB-4 (401 discrimination — copy `app/src/shell.js`), WEB-5
-  (reconcile-on-reconnect for `request_on:false` subs), WEB-8c (forward
-  bridge refusals).
-- CLIENT-4 (renewal survives reconnect), CLIENT-5 (pins persist).
-- DACRU-6 (watch send-watermark), DACRU-8 (value-ping hash).
-- AUTH-2 (merge-not-replace at boot), VREJI-2/3. (TAVLA-4 moved to
+  Canonical wording: `docs/ui/chrome.md` §"The gear is the status". The
+  channel is hue, not jam; signed-out is one bottom-left act, not a status.
+- ✅ `e7dd9510` WEB-2 (queue↔timeout reconciliation — "queued, will send" is the honest
+  grey-check), WEB-4 (401 discrimination — the probe, `signed_out$`), WEB-5
+  (`request_on_reconnect` for `request_on:false` subs — wired on the editor's
+  view, deliberately not on its diff: chunk answers a bare `value/diff` with
+  the whole value; a refusal rides Phase 4 beside CHUNK-5), ✅ `c600dbc0`
+  WEB-8c (forward bridge refusals — in `app/src/bridge.js`).
+- ✅ `cb022f2c` CLIENT-4 (renewal survives reconnect), ✅ `36aee921` CLIENT-5 (pins persist).
+- ✅ `12df38b2` DACRU-6 (watch send-watermark), ✅ `9fb26c79` DACRU-8 (value-ping hash).
+- ✅ `74cf170c` AUTH-2 (merge-not-replace at boot), ✅ `bc8fc4cd` `a5f5614a` VREJI-2/3. (TAVLA-4 moved to
   Phase 2 — the rewrite didn't absorb it.)
-- §6 item 4: delete or use `ever_opened`.
+- ✅ §6 item 4: `ever_opened` is used (it decides "is this open a reconnect").
 
 **Last-mile surfaces (backends finished, zero pixels today):**
 
 | Surface | What lands | Refs |
 |---|---|---|
-| **chunk trash + history** | The flagship of the owner's "carry rollback/history into the UI tastefully" rule: a trash view with restore (`/trash`), a history door on the editor (`/history/{id}`, the 32-step/30-day window), undo receipts following the lanli/media receipt-card pattern (`6da8dc63`) | `slepau/chunk/src/serve.rs`; dacru already has the verbs |
-| media's history seams | Same pattern only where it earns itself (deleted-media receipt with restore window if the backend allows; otherwise stop) — chunk first, media second, nobody else begs | owner answer 5 |
-| login's dead end | "Forgot?" path on `/login` pointing at the admin-minted reset link | `docs/ui/plan.md` L293 |
-| `reclaim` wiring | `users/{id}/reclaim` exists server-side; wire it into Users | atlas gap B6 |
-| chrome search overlay | `docs/ui/plan.md` step 7 — the planned, unbuilt chrome piece | `docs/ui/plan.md` |
-| `Resolve.svelte` | step 8 — the conflicts inbox's resolution surface | `docs/ui/plan.md` |
-| **tavla performance** | Faster-than-4 Hz *feel*: letter-reveal animation over the throttle (or raise the cadence), and incremental markdown rendering so long answers — ``` code blocks especially — never crawl or jump the screen | owner answer 3 |
-| chores | `Edit.svelte:344` not-implemented action; remove/route `Test.svelte`; the three `docs/ui/plan.md` L301 dedups (login?path=, profile-photo upload out of chunk Settings, drawer/user-card); vreji dash reorder; vreji countries: **drop** unless offline geoip is trivial | inventory C |
+| ✅ `b50546df` **chunk trash + history** | The flagship of the owner's "carry rollback/history into the UI tastefully" rule: a trash view with restore (`/trash`), a history door on the editor (`/history/{id}`, the 32-step/30-day window), undo receipts following the lanli/media receipt-card pattern (`6da8dc63`). Landed as drawn: `/trash` watches `views/trash` with one Restore per row, the editor's toolbar grew one quiet icon that lands on the steps back (each opening to a folded diff of what that write changed, `Restore this`), a delete files a receipt (`Deleted "Grocery list"` — Undo, Got it) in Well, Graph and Conflicts; Tab indents, Test.svelte is gone | `slepau/chunk/src/serve.rs`; dacru already has the verbs |
+| ✗ media's history seams | Same pattern only where it earns itself (deleted-media receipt with restore window if the backend allows; otherwise stop) — chunk first, media second, nobody else begs. **Stopped 2026-09-07, named refusal:** media has no restore window — a last-owner delete drops the row and unlinks the bytes at once (`DB::del`, `media_delete`), no tombstone, no grace; the only undo is `POST /tree/undo` over tree names, and `docs/anchor.md` names a record's own delete as the exception. A receipt with Undo would lie. Found on the way (Phase 4's media row): a tree undo after a last-owner delete re-links a name at nothing | owner answer 5 |
+| ✅ `74080f6e` login's dead end | "Forgot?" path on `/login` pointing at the admin-minted reset link — the road existed end to end (People → Reset link → `/login/invite`'s new-password form); a quiet Forgot? now opens `/login/reset` with the one true sentence, and the old Reset tab folded into it | `docs/ui/plan.md` L293 |
+| ✅ `fcf535d6` `reclaim` wiring | `users/{id}/reclaim` exists server-side; wire it into Users — the box lists no departed names, so the hand-over confirm lives where a departed name's refusal already lands (the New-user dialog), super only | atlas gap B6 |
+| ✅ `1b2e8738` chrome search overlay | `docs/ui/plan.md` step 7 — the planned, unbuilt chrome piece. Landed: one overlay mounted by the shell, Ctrl-F anywhere, `Here` ↔ `Everything`, sources a lazy export beside `default` in each island's seam, every hit an `/x/{id}` link; chunk's own Search.svelte is gone. Two seams it exposed ride Phase 4: a local `/x/{id}` routes every id to chunk's page (media hits land wrong), and media's search asks a resource tail the server ignores rather than knows | `docs/ui/plan.md` |
+| ✅ `Resolve.svelte` | step 8 — local-first (the 307-following phase waits for the doc layer). Landed: the id's shape says its kind (two quints chunk, four media), the registry's `inline` says who renders it, the view is a lazy `Inline` export beside `default` in the island's seam; `resolve_links` mounts it *inside* the existing anchor on chunk's rendered page, so the link's own words are the loading state and the fallback — never a hole; `InlineNote` over HTTP with a one-minute cache, `InlineMedia` on the pre-warmed tile key | `docs/ui/plan.md` |
+| ✅ `6da2c775` **tavla performance** | Faster-than-4 Hz *feel*: letter-reveal animation over the throttle (or raise the cadence), and incremental markdown rendering so long answers — ``` code blocks especially — never crawl or jump the screen. Landed client-side only: `lib/reveal.js` reveals the tail between two states a few characters a frame, paced to the measured cadence, always a prefix of what the box sent (decoration, per `tavla_sync.md`); `lib/markdown.js` keys blocks by offset and re-lexes only the tail; `PING_EVERY` stays 250 ms; 21 tests | owner answer 3 |
+| ✅ chores | `Edit.svelte:344` not-implemented action (it was Tab itself — now indents/outdents a selection, `b50546df`); remove/route `Test.svelte` (removed); the three `docs/ui/plan.md` L301 dedups — login?path= (already one helper, `login_href`), profile-photo upload out of chunk Settings (already in auth's Account), drawer/user-card (`c6f36dcf`: the standalone-door identity block lives once in the chrome's drawer); vreji dash reorder (already matches `docs/ui/vreji.md`); vreji countries: already dropped, no code remains | inventory C |
 
-**Gate:** `yarn test` targets incl. `honesty.test.js` · per-crate tests ·
-`atlas render` · a by-hand pass through every door (app, browser, dacru) with
-the wire pulled: the gear says so, nothing lies, nothing typed is lost.
+**Gate:** ✅ 2026-09-07 — `yarn test` 505 (`honesty.test.js` incl., 409 →
+505) · per-crate tests (client 137, 170 with `--features conn` · dacru 109 ·
+auth 102 · vreji 50 · common 185 · chunk 126 · tavla 140 · samn 15 · talebox
+lib 211 + it 166) · `agent web` built · `agent check` + `agent fmt` clean ·
+`atlas render` (11 apps, 18 route spaces, 79 links, 0 unmatched) · `test
+matrix` (10) · `promises.rs` green with promise 12's browser pending closed
+and the new covers (2, 11, 12, 17). One frontend wave (`12df38b2`..`1b2e8738`,
+`e982ba2b`) and two review passes with their fixes as their own seams
+(`36123aae`, `90e442ef`: a receipt whose Undo would have targeted the wrong
+step, history panels keyed by a number that shifts, a stale 401 after a
+reconnect, a write while signed out, the pins sidecar's fsync, a one-off
+write's let-go). Named on the way, all for Phase 4: chunk's `value/<anything>`
+and media's `paged/<anything>` tails are ignored rather than known; a local
+`/x/{id}` routes every id to chunk's page; the revocation fold has no lock
+across its RMW; media's tree undo after a last-owner delete. One rider stays
+the owner's: the by-hand pass through every door (app, browser, dacru) with
+the wire pulled — the gear says so, nothing lies, nothing typed is lost — no
+lane here opens a browser.
 
 ---
 

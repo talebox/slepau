@@ -45,7 +45,9 @@ Not a webview: the filesystem *is* the UI.
 - **Process model:** a user daemon (systemd user unit; launchd later).
   A mount behaves like a disk — present at login, survives any app
   quitting, unmounts at logout.
-- **CLI:** `dacru login`, `dacru mount <dir>`, `dacru status`,
+- **CLI:** `dacru login`, `dacru mount <dir>`,
+  `dacru daemon [dir]` (`--off`; the user unit, so the mount is there at
+  login and gone at logout), `dacru status` (`--json` for a reader),
   `dacru logout` (forgets the token, journal untouched), `dacru pin <path>`
   (`--off` lets one go again), `dacru rm <path>` (the explicit delete
   verb), `dacru takeout <dir>` (a Google Takeout moved into the gallery —
@@ -61,9 +63,10 @@ Not a webview: the filesystem *is* the UI.
   (`user.talebox.id`, `user.talebox.pending`, `user.talebox.placeholder`;
   on the root, `user.talebox.signed_out` — the seconds since the node
   stopped knowing us, absent while signed in), conflict copies as files
-  beside their originals, `ENOSPC`. The talebox app may later *read*
-  dacru's status for the honesty widget — integration by observation,
-  never embedding.
+  beside their originals, `ENOSPC`. The talebox app reads dacru's
+  status for the honesty widget by running `dacru status --json` —
+  integration by observation, never embedding: no status file to go stale,
+  and a run that answers is its own proof dacru is installed.
 - **The session keeps itself alive.** A token is a day long; a mount is
   up for weeks. The client core renews at the home door
   (`POST /auth/refresh`, D7's mint-request without the pocket) at half
@@ -489,8 +492,14 @@ run-collapsing, and macOS NFC/NFD normalization pinned one way (NFC).
    fetch, `ENOSPC` with the pin holding, a pin outliving the room, the
    clash rule, a birth spooled and drained, a refusal final and a dead
    wire patient) plus `client/src/counter.rs`'s four.
-5. **M4 — daemon polish.** systemd user unit, `dacru status` for the
-   app's honesty widget to read, packaging.
+5. **M4 — daemon polish.** The systemd user unit
+   (`dacru/pkg/dacru.service`: `Type=notify`, so the mount is only "started"
+   once the kernel has it; a flap that gives up instead of restart-looping;
+   a lazy unmount at stop, so a busy mount detaches rather than stranding),
+   `dacru daemon [dir]` / `--off` to install it and turn it on — rendering
+   the binary you actually ran, so a `cargo install` works with no package —
+   and `dacru status`, which now says whether your mount is up and answers
+   `--json` for the app's honesty widget to read. **Built 2026-09-07.**
 
 Validation stays in-crate: the path map, clash, grace and inference
 logic are pure and unit-testable; `client` already has the journal's

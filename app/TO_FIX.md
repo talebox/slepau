@@ -70,3 +70,27 @@ promptly and re-request 206 windows), and #7's redirect delivery.
   UnifiedPush delivers an empty POST, the app starts briefly, re-reads its
   views, speaks, and sleeps. No foreground service, no sticky notice, no
   held socket.
+
+  **The device checklist.** Nothing below is provable at a desk — there is
+  no NDK here, so none of the Android half has even been compiled, let
+  alone run. Phase 9's device pass:
+
+  - UP registration against a real ntfy: the picker, or the silence when no
+    distributor is installed, and `push.json` landing on the node carrying
+    this phone's address.
+  - Uninstall the distributor, open the app: the next enrolment sends
+    `push: null` and the wakes stop.
+  - A wake with the app **killed**. The connector binds our service for five
+    seconds and holds a ten-second lock; the doorbell takes one of its own.
+    Does the pass finish, or does this want WorkManager after all?
+  - The OS channel's bubble: one per kind, a second replacing the first, and
+    the channel's name where a person meets it in Settings.
+  - A click landing on the inbox — and on a **cold** start, where the tap is
+    what launched the app and the webview may not be listening yet.
+  - Battery over a week of family-normal traffic.
+  - The Kotlin plugin moved 1.9.25 → 2.2.20 because every connector 3.x
+    wants a kotlin-stdlib ≥ 2.0. That is the riskiest unverified line in the
+    feature — it affects the whole Android build, not just this — so *does
+    the app still build and run* is the first thing to check. If it goes
+    badly, the fallback is to drop the library and speak the UnifiedPush
+    intents directly: the spec is small and our wake decrypts nothing.

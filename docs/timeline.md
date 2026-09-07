@@ -345,8 +345,11 @@ ceremony stops polling in a print loop; safety amber finds an admin. Execute
 1. **Part 1, desktop stay-up**: tray, hide-on-close, `prevent_exit` — the
    core in `client::conn` is already the background worker.
 2. **Part 2, the watcher**: one Rust-side `notify.rs`, the attention budget,
-   the rows — update, shared chunks, conflicts, lanli questions — native
-   delivery, webview uninvolved; `talebox://open`.
+   the rows — update, shared chunks, conflicts — native delivery, webview
+   uninvolved; `talebox://open`. lanli questions are *withdrawn*, not
+   deferred: the shelf design refuses questions outright, so its pings stay
+   unaddressed cache nudges and the pusher ignores them
+   (`docs/notifications.md`, "The projection contract").
 3. **The node half**: `push` on device enrollment, auth-published
    `keys/push.json`, `common/src/push.rs` (empty-body UnifiedPush POSTs —
    the carrier learns *when*, never *what*), the join booking pushes root

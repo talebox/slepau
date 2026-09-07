@@ -251,6 +251,14 @@ the wake is a doorbell. No distributor installed → no wake → everything
 still catches up on open, exactly as today. iOS is the store lane's
 vendor either way and stays named-deferred.
 
+The wake is not the only thing that has to stay quiet on a phone: the share
+that rings the doorbell pings the socket in the same breath, and a live app
+that ran the projection on the ping's way past would mark the told-set and
+leave the wake with nothing to say — the phone going silent about exactly
+the thing it was woken for. So off the desktop a ping walks the mirror and
+says nothing (`notify::SPEAKS_FOR_ITSELF`); the OS channel is the only
+voice there, and the doorbell is what rings it.
+
 ### The voice
 
 `first_boot.rs` is the reference; a notification is its tersest form.
@@ -340,7 +348,10 @@ no counts of bytes.
    becomes assertable. **Done** — `post_join` wakes after the commit, so
    an admin is never sent to look at a booking that isn't there yet.
 5. **The Android receiver.** The Kotlin UP glue, wake-fetch-speak.
-   Pays alone: the phone in a pocket hears the doorbell.
+   Pays alone: the phone in a pocket hears the doorbell. **Done** — the
+   Kotlin lands and everything above the JNI door is asserted; the
+   on-device proof rides Phase 9's device pass, because there is no NDK in
+   the build loop and none of the Android half compiles here.
 6. **Docs close.** Promises 15/16, TO_FIX pointers, `atlas render`
    if links moved.
 

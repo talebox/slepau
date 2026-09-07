@@ -222,6 +222,11 @@ covers = [
 	"slepau/talebox/tests/it/durable_ack.rs:the_pending_count_a_client_badges_comes_from_the_box_and_not_from_hope",
 	"dacru/src/media.rs:a_drop_is_a_birth_and_a_rewrite_is_refused",
 	"dacru/src/media.rs:a_crawler_stats_the_room_and_moves_nothing",
+	"dacru/src/status.rs:signed_out_says_how_long_how_much_and_what_to_type",
+	"dacru/src/status.rs:a_token_past_its_day_is_signed_out_with_no_marker",
+	"dacru/src/status.rs:the_mount_is_in_the_lines_and_in_the_json",
+	"dacru/src/status.rs:the_json_is_a_shape_a_reader_can_rely_on",
+	"dacru/src/rules.rs:a_crashed_mount_is_nowhere_to_point_a_window",
 ]
 
 [[promise]]
@@ -292,9 +297,18 @@ covers = [
 	"app/src-tauri/src/notify.rs:the_told_set_survives_a_restart_and_stays_bounded",
 	"app/src-tauri/src/notify.rs:the_headless_record_keeps_its_shape",
 	"app/src/bridge.test.js",
+	"app/src-tauri/src/wake.rs",
+	"app/src-tauri/src/wake.rs:an_address_is_remembered_and_can_be_taken_back",
+	"app/src-tauri/src/wake.rs:a_wake_up_address_is_the_two_words_auth_stores",
+	"app/src-tauri/src/wake.rs:a_doorbell_says_it_once_and_not_at_all_when_youre_looking",
+	"app/src-tauri/src/wake.rs:the_door_hands_back_the_lanes_own_lines",
+	"app/src-tauri/src/wake.rs:a_signed_out_phone_is_never_woken_into_saying_anything",
+	"app/src-tauri/src/http.rs:enrolment_carries_the_wake_up_address_and_withdraws_it_by_name",
+	"app/src-tauri/src/notify.rs:only_a_platform_with_a_voice_speaks_off_its_own_pings",
 ]
 pending = [
 	"the 'restore drill due' row has its clock and no evidence to read: `pool::exit::drill` writes nothing to the log, so there is no last-drill record to be a year old, and nothing the watcher could compare. It needs one `node_drill` line at the end of the drill plus an arm beside the amber one \u2014 the same shape, not new machinery.",
+	"the Android half is code and not yet proof: there is no NDK on the build box, so the Kotlin (`gen/android/.../{Doorbell,Wake,Notices}.kt`), the UnifiedPush connector and the JNI door in `wake::android` compile nowhere in CI. What *is* asserted is everything above that door \u2014 the address store, the enrolment body's `push` and its `null` withdrawal, the budget a doorbell runs, and the JSON the door hands back. What is not: that a registration against a real distributor answers, that a wake with the app killed outlives the connector's ten-second lock, and that a tap on a cold start reaches the note rather than the app. Needs Phase 9's device pass; the checklist is on `app/TO_FIX.md`.",
 	"iOS: UnifiedPush has no floor on that platform, so the phone half there is APNs or nothing. Named in the design and not built; nothing on the node changes when it is, because a registration already carries its `kind` uninterpreted.",
 ]
 

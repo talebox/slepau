@@ -8,7 +8,8 @@
 //! server ids don't exist until the op lands.
 //!
 //! The one distinction a drain lives by is in the return shape: the outer
-//! `Err` is *nobody answered* (the op stays queued and goes again);
+//! `Err` is *nobody answered* — or the node said come back later (401,
+//! 408, 429, any 5xx) — and the op stays queued and goes again;
 //! [`Reply::Refused`] is an answer that won't change on a retry (a name
 //! collision, the root contract) — surface it, drop the op, converge on
 //! the node's truth.
@@ -53,14 +54,36 @@ struct Done {
 	id: String,
 }
 
+/// What a door's status means to a drain — pure, so the taxonomy is
+/// pinned without a server. 2xx parses as [`Reply::Done`]; a 4xx is the
+/// node's refusal (final), **except** 401/408/429, which — like every 5xx —
+/// are the outer `Err`: the caller keeps the op queued and asks again
+/// later. Same carve-out as `conn::Posted::from_http`: a stale token is a
+/// login away, not a lost mv.
+fn classify(status: u16, text: &str) -> Result<Reply, String> {
+	if (200..300).contains(&status) {
+		let done: Done = serde_json::from_str(text)
+			.map_err(|_| "the node's answer didn't make sense".to_string())?;
+		return Ok(Reply::Done { id: done.id });
+	}
+	if status >= 500 || matches!(status, 401 | 408 | 429) {
+		return Err(format!("the node answered {status}"));
+	}
+	let reason = text.trim();
+	Ok(Reply::Refused(if reason.is_empty() {
+		format!("the node answered {status}")
+	} else {
+		reason.to_string()
+	}))
+}
+
 #[cfg(feature = "conn")]
 mod wire {
 	use super::*;
 	use crate::conn::{self, Config};
 
-	/// One door call: 2xx parses as [`Reply::Done`], a 4xx is the node's
-	/// refusal (final), 5xx and network trouble are the outer `Err` — the
-	/// caller keeps the op queued and asks again later.
+	/// One door call, answered by [`classify`]; network trouble is the
+	/// outer `Err` like a 5xx is.
 	async fn post(
 		cfg: &Config,
 		endpoint: &str,
@@ -69,20 +92,7 @@ mod wire {
 	) -> Result<Reply, String> {
 		let (status, text) =
 			conn::post_raw(cfg, endpoint, token, "application/json", body.as_bytes()).await?;
-		if (200..300).contains(&status) {
-			let done: Done = serde_json::from_str(&text)
-				.map_err(|_| "the node's answer didn't make sense".to_string())?;
-			return Ok(Reply::Done { id: done.id });
-		}
-		if status < 500 {
-			let reason = text.trim();
-			return Ok(Reply::Refused(if reason.is_empty() {
-				format!("the node answered {status}")
-			} else {
-				reason.to_string()
-			}));
-		}
-		Err(format!("the node answered {status}"))
+		classify(status, &text)
 	}
 
 	pub async fn mkdir(
@@ -154,5 +164,38 @@ mod tests {
 			v,
 			serde_json::json!({"parent": "photos", "name": "img.jpg", "blake3": hex, "mtime": 7})
 		);
+	}
+
+	/// DACRU-1: a stale token, a slow node or a limiter answering
+	/// 401/408/429 is "ask again later", never a refusal — a refusal drops
+	/// the op, and a journaled mv must survive the night the token expired.
+	#[test]
+	fn a_transient_4xx_keeps_the_op_queued() {
+		for status in [401, 408, 429] {
+			assert!(
+				classify(status, "").is_err(),
+				"{status} must be the outer Err (retry), not Refused"
+			);
+		}
+		for status in [500, 502, 503] {
+			assert!(classify(status, "").is_err(), "{status} is retried");
+		}
+		// The node's real refusals stay final
+		for status in [400, 403, 404, 409] {
+			assert!(
+				matches!(classify(status, "no"), Ok(Reply::Refused(r)) if r == "no"),
+				"{status} is the node's answer"
+			);
+		}
+		assert!(
+			matches!(classify(409, "  "), Ok(Reply::Refused(r)) if r == "the node answered 409")
+		);
+		assert_eq!(
+			classify(200, r#"{"id":"babab_dabab"}"#),
+			Ok(Reply::Done {
+				id: "babab_dabab".into()
+			})
+		);
+		assert!(classify(200, "not json").is_err());
 	}
 }

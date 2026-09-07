@@ -35,7 +35,8 @@
 	import { scale, fade, slide } from "svelte/transition";
 	import UserPhotos from "../comps/UserPhotos.svelte";
 	import AllBasic from "../../../common/comps/AllSelectable.svelte";
-	import { navigate } from "routing"; import { indent_selection } from "./editor";
+	import { navigate } from "routing";
+	import { indent_selection } from "./editor";
 	export let id = undefined;
 	let editor, fileInput;
 

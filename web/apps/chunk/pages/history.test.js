@@ -5,6 +5,7 @@
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import {
 	KEEP,
 	WINDOW_DAYS,
@@ -30,6 +31,9 @@ import {
 	receipts_add,
 	receipts_drop,
 	receipts_settle,
+	receipts_prune,
+	same_step,
+	rekeyed,
 } from "./history.js"
 
 const trash = [
@@ -42,6 +46,20 @@ test("the window is the server's two knobs, said once", () => {
 	assert.equal(WINDOW_DAYS, 30)
 	assert.equal(WINDOW_LINE, "The last 32 versions, up to 30 days back.")
 	assert.equal(TRASH_LINE, "Deleted notes stay 30 days.")
+})
+
+/**
+ * The two numbers are the server's (`db::history`'s `KEEP` and
+ * `WINDOW_SECS`); a page that says 32 while the box keeps 16 is a lie in
+ * the one line about the window. So the source is read, not trusted.
+ */
+test("the window the page says is the window history.rs keeps", () => {
+	const src = readFileSync(
+		new URL("../../../../slepau/chunk/src/db/history.rs", import.meta.url),
+		"utf8",
+	)
+	assert.match(src, new RegExp(`pub const KEEP: usize = ${KEEP};`))
+	assert.match(src, new RegExp(`pub const WINDOW_SECS: u64 = ${WINDOW_DAYS} \\* 24 \\* 3600;`))
 })
 
 test("a trash row restores by its step 0, a history row by its own n", () => {
@@ -194,4 +212,59 @@ test("an undo settles the receipt: what came back leaves it, an emptied one leav
 	// A receipt whose only rows couldn't be restored leaves too
 	const blind = receipt_of(["dabab_babab"], [], 3)
 	assert.deepEqual(receipts_settle([blind], blind.key, []), [])
+})
+
+// ── the listing moves under the page ────────────────────────────────────
+//
+// Steps are numbered from the newest, so a write that lands while the
+// history page is open renumbers every one of them: what was step n is
+// step n+1 now. A text fetched under the old number would then show under
+// another step's label, with "Restore this" aimed at that other step.
+
+const listing = [
+	{ id: "konud_gabov", n: 0, at: 300, modified: 250, by: "anna", bytes: 40 },
+	{ id: "konud_gabov", n: 1, at: 250, modified: 200, by: "john", bytes: 38 },
+	{ id: "konud_gabov", n: 2, at: 200, modified: 100, by: "john", bytes: 12 },
+]
+/** A write landed: one more step in front, every number one on */
+const landed = [
+	{ id: "konud_gabov", n: 0, at: 400, modified: 300, by: "anna", bytes: 44 },
+	...listing.map((s) => ({ ...s, n: s.n + 1 })),
+]
+
+test("a write that lands while a step is open renumbers the steps, and what was fetched under the old numbers is dropped", () => {
+	assert.equal(same_step(listing[1], landed[2]), true, "the same step, one number on")
+	assert.equal(same_step(listing[1], landed[1]), false, "the number stayed, the step didn't")
+	const values = { 1: "v1", 2: "v2" }
+	// Nothing moved: everything stays, the very same object
+	assert.equal(rekeyed(values, listing, listing), values)
+	// A write landed: every number now names another step
+	assert.deepEqual(rekeyed(values, listing, landed), {})
+	// The oldest fell out of the window: the numbers in front still hold
+	assert.deepEqual(rekeyed(values, listing, listing.slice(0, 2)), { 1: "v1" })
+	assert.deepEqual(rekeyed({ 0: true }, undefined, listing), {}, "nothing to compare against, nothing kept")
+})
+
+test("a note restored elsewhere leaves its receipt — its step 0 is no longer the delete", () => {
+	const two = receipt_of(["konud_gabov", "lusab_babad"], trash, 1)
+	const blind = receipt_of(["dabab_babab"], [], 2)
+	const list = receipts_add(receipts_add([], two), blind)
+	// The trash hasn't been read yet: nothing is known, nothing moves
+	assert.equal(receipts_prune(list, undefined), list)
+	// Both still in the trash: the very same list
+	assert.equal(receipts_prune(list, trash), list)
+	// "Trip" came back from the trash page: its row leaves, the other stays
+	let after = receipts_prune(list, [trash[1]])
+	assert.deepEqual(
+		after.find((r) => r.key === two.key).rows.map((x) => x.id),
+		["lusab_babad"],
+	)
+	// The blind receipt was never in the trash to begin with: untouched
+	assert.equal(after.find((r) => r.key === blind.key), blind)
+	// Nothing left to bring back: the receipt leaves the page
+	after = receipts_prune(after, [])
+	assert.deepEqual(
+		after.map((r) => r.key),
+		[blind.key],
+	)
 })

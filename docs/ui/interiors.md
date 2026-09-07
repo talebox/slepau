@@ -109,8 +109,8 @@ them a status surface: a delete leaves a *receipt* on the page you
 deleted from (`Deleted "Grocery list"` · Undo · Got it — the
 receipt-card pattern, `comps/Receipts.svelte`); `/trash` lists what you
 deleted lately with one Restore per row, reached by the quiet `Trash`
-at the right of the well's crumb bar (the drawer entry is still to
-come); and the editor's toolbar has a history door to `/history/:id` —
+at the right of the well's crumb bar and by the drawer's Trash entry;
+and the editor's toolbar has a history door to `/history/:id` —
 the note's steps back, each opening to what that write changed, `Restore
 this` per step, the 32-step/30-day window said once at the top. Restore
 is a new version through the ordinary edit door, so undo an undo and
@@ -332,7 +332,7 @@ blockers are *decisions*, not code.
 | Move | Frontend-only? | Backend work | Open decision |
 |---|---|---|---|
 | Ghost labels | ✓ | — | — |
-| Trash, history door, delete receipts | **shipped** | — (`db::history` was already there) | drawer entry for `/trash`: pending |
+| Trash, history door, delete receipts | **shipped** | — (`db::history` was already there) | — |
 | Hover tint on halves | ✓ | — | — |
 | Reveal-not-open | mostly | maybe none | settled: most recent parent |
 | Ancestry scent + breadcrumb | ✗ | search payload + well view | settled: the canonical lineage |
@@ -353,7 +353,9 @@ What the research pinned down:
 
 - **The sync ladder is mostly built.** `web/common/utils/honesty.ts`
   is already the merged, tested brain (socket + bridge pending +
-  signed-out), rendered by `SyncStatus.svelte`. The bottom dot
+  signed-out) — since 2026-09-07 rendered by the machine's hue alone
+  inside the shell (`SyncStatus.svelte` survives only on the guest
+  page; `docs/ui/chrome.md` §"The gear is the status"). The bottom dot
   (`Status.svelte`) carries exactly one thing honesty doesn't: the
   last-action promise from `stores/status`. The work: teach
   `honesty_status` one transient rung (action in flight / failed),

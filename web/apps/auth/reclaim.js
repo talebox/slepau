@@ -16,8 +16,9 @@
  * the sentence itself.
  */
 
-/** The phrase only the departed-name refusal carries. */
-const DEPARTED = /belonged to somebody who left/
+/** The phrase only the departed-name refusal carries — `reclaim.test.js`
+ * reads new.rs to make sure the box still says it. */
+export const DEPARTED = /belonged to somebody who left/
 
 /** Is this refusal the box saying "somebody who left held this name"? */
 export const is_departed = (e) => DEPARTED.test(String(e))

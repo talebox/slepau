@@ -30,6 +30,8 @@
 		line_diff,
 		newer_of,
 		quoted,
+		rekeyed,
+		same_step,
 		step_line,
 		title_of,
 	} from "./history.js";
@@ -69,8 +71,22 @@
 		}
 	}
 	$: steps$ = id ? db.subscribeTo(`chunks/${id}/history`, { request_on: false }) : undefined;
-	$: if (Array.isArray($steps$)) steps = $steps$;
+	$: if (Array.isArray($steps$)) take($steps$);
 	$: if (none && !steps) steps = [];
+	/**
+	 * A fresh listing. Steps are numbered from the newest, so a write that
+	 * landed since renumbers every one of them: a text fetched under the old
+	 * numbers would show under another step's label, with "Restore this"
+	 * aimed at that other step. What no longer names the same step is
+	 * dropped, and the panel with it (`rekeyed`).
+	 */
+	function take(rows) {
+		values = rekeyed(values, steps, rows);
+		open = rekeyed(open, steps, rows);
+		steps = rows;
+	}
+	/** The row now listed under `n`, if any */
+	const at_n = (n) => steps?.find((s) => s.n === n);
 
 	// The live note — step 0 is diffed against it — and whether there is one
 	$: value$ = id ? db.subscribeTo(`chunks/${id}/value`) : undefined;
@@ -80,10 +96,17 @@
 
 	$: name = title_of(live) ?? steps?.[0]?.title;
 
-	/** One step's text, once — `GET /chunk/history/{id}/{n}` */
-	async function load(n) {
+	/**
+	 * One step's text, once — `GET /chunk/history/{id}/{n}`. Kept only if
+	 * `n` still names the step asked for by the time it answers: a write
+	 * that landed meanwhile moved the numbers, and the text is another
+	 * step's now.
+	 */
+	async function load(s) {
+		const n = s.n;
 		if (typeof values[n] === "string") return values[n];
 		const text = await fetchE(`/chunk/history/${id}/${n}`).then((r) => r.json());
+		if (!same_step(at_n(n), s)) return undefined;
 		values[n] = typeof text === "string" ? text : String(text ?? "");
 		return values[n];
 	}
@@ -96,8 +119,9 @@
 		}
 		open[n] = true;
 		try {
-			await load(n);
-			if (n > 0) await load(n - 1);
+			await load(s);
+			const newer = at_n(n - 1);
+			if (newer) await load(newer);
 		} catch (e) {
 			notifications.addError(`Couldn't read that version — ${e}`);
 			open[n] = false;

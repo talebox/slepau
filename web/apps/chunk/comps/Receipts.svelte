@@ -7,16 +7,18 @@
 	 * rows. The trash view keeps the durable copy; this is the moment right
 	 * after, on the page you deleted from. `store.js` files them.
 	 */
+	import { onDestroy } from "svelte";
 	import { slide } from "svelte/transition";
 	import { navigate } from "routing";
 	import { at } from "../base";
-	import { actions, receipts$ } from "../store";
+	import { actions, db, receipts$ } from "../store";
 	import notifications from "@stores/notifications";
 	import {
 		back_line,
 		deleted_line,
 		name_of,
 		receipts_drop,
+		receipts_prune,
 		receipts_settle,
 		step_of,
 		undo_rows,
@@ -30,6 +32,26 @@
 
 	let open = {};
 	let busy = false;
+
+	// The trash is the truth about what is still gone: a note brought back
+	// from the trash page (or anywhere else) leaves its receipt, or Undo
+	// would restore its step 0 — the version before whatever was written
+	// since — and call a live note "back". Watched only while a receipt is
+	// up: it is one more view to ask for otherwise, on every page.
+	let trash;
+	let watching;
+	$: if ($receipts$.length && !watching)
+		watching = db.subscribeTo("views/trash").subscribe((v) => (trash = v));
+	$: if (!$receipts$.length && watching) {
+		watching();
+		watching = undefined;
+		trash = undefined;
+	}
+	$: if (Array.isArray(trash)) {
+		const pruned = receipts_prune($receipts$, trash);
+		if (pruned !== $receipts$) receipts$.set(pruned);
+	}
+	onDestroy(() => watching?.());
 
 	/** Everything the receipt can bring back, one restore each; a refusal
 	 * stops the run and the rest stay on the receipt (and in the trash). */

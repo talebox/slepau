@@ -173,6 +173,34 @@ export const fold_diff = (diff, ctx = 2) => {
 	return out
 }
 
+// ── the listing moves under the page ──────────────────────────────────
+
+/**
+ * Do two rows name the same step? Steps are numbered from the newest, so
+ * a write that lands while the page is open renumbers every one of them —
+ * what was step n is step n+1 now — and a number alone says nothing
+ * across that. The stamps do: when the version was written, when it was
+ * replaced, by whom, how big it was.
+ */
+export const same_step = (a, b) =>
+	!!a && !!b && a.at === b.at && a.modified === b.modified && a.by === b.by && a.bytes === b.bytes
+
+/**
+ * What a cache keyed by step number may keep once the listing changed
+ * from `before` to `after`: the entries whose number still names the same
+ * step. A text fetched under a number that now means another version
+ * would show under that version's label — with "Restore this" aimed at
+ * it. Nothing dropped: the very same object, so nothing re-renders.
+ */
+export const rekeyed = (by_n, before, after) => {
+	const was = new Map((before ?? []).map((s) => [s.n, s]))
+	const now = new Map((after ?? []).map((s) => [s.n, s]))
+	const kept = Object.entries(by_n ?? {}).filter(([n]) =>
+		same_step(was.get(Number(n)), now.get(Number(n))),
+	)
+	return kept.length === Object.keys(by_n ?? {}).length ? by_n : Object.fromEntries(kept)
+}
+
 /** How many lines went and how many came */
 export const diff_counts = (diff) => {
 	let gone = 0
@@ -237,6 +265,29 @@ export const receipts_add = (list, receipt, max = RECEIPTS_MAX) =>
 
 /** Got it — the receipt goes away */
 export const receipts_drop = (list, key) => (list ?? []).filter((r) => r.key !== key)
+
+/**
+ * The trash is the truth about what is still gone. A note restored from
+ * there, or by another page, has left it — and its row leaves the receipt
+ * too: its step 0 is no longer the delete but the version before whatever
+ * was written since, and an Undo aimed at that would walk a live note
+ * back and call it "back". A receipt with nothing left to bring back
+ * leaves the page; one the trash never listed (its rows `gone`) is not
+ * the trash's to judge. `undefined` for a trash not read yet: nothing is
+ * known, nothing moves — and an untouched list is the very same object.
+ */
+export const receipts_prune = (list, trash) => {
+	if (!Array.isArray(trash)) return list ?? []
+	const still = new Set(trash.map((r) => r?.id))
+	let changed = false
+	const out = (list ?? []).flatMap((r) => {
+		const rows = r.rows.filter((row) => row.gone || still.has(row.id))
+		if (rows.length === r.rows.length) return [r]
+		changed = true
+		return undo_rows({ rows }).length ? [{ ...r, rows }] : []
+	})
+	return changed ? out : (list ?? [])
+}
 
 /**
  * After an Undo: the rows that came back leave the receipt; a receipt with

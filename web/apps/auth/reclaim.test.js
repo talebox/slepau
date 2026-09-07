@@ -2,13 +2,15 @@
  * Who gets the hand-over after a refusal (docs/auth_roles.md, Decision 5).
  *
  * The refusal shape is `fetchE`'s — `"<status> <body>"` — and the body is
- * `assert_name_free`'s sentence, verbatim from slepau/auth/src/db/new.rs.
- * A reworded sentence there fails the first test here, which is the point:
- * the phrase is the contract between the box and the button.
+ * `assert_name_free`'s sentence, from slepau/auth/src/db/new.rs. The phrase
+ * is the contract between the box and the button, so the last test reads
+ * new.rs itself: a sentence reworded there without this phrase goes red
+ * here, rather than quietly costing every super the hand-over.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { is_departed, offer_reclaim } from "./reclaim.js"
+import { readFileSync } from "node:fs"
+import { DEPARTED, is_departed, offer_reclaim } from "./reclaim.js"
 
 /** What `POST /auth/users` answers for a departed name, as the box writes it */
 const departed = (name) =>
@@ -36,4 +38,12 @@ test("any other refusal is just a refusal", () => {
 		assert.equal(is_departed(e), false, String(e))
 		assert.equal(offer_reclaim(e, true), false, String(e))
 	}
+})
+
+test("the phrase is the box's own — new.rs still says it", () => {
+	const src = readFileSync(
+		new URL("../../../slepau/auth/src/db/new.rs", import.meta.url),
+		"utf8",
+	)
+	assert.match(src, DEPARTED)
 })

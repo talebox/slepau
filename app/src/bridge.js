@@ -245,19 +245,26 @@
 			if (this.readyState !== 1) return
 			if (!this.carried) return this._refuse(String(text))
 			invoke("socket_send", { text: String(text), stream: this.stream }).catch(
-				(reason) =>
+				(reason) => {
 					console.warn("[talebox] the core refused a message:", reason)
+					// …and the caller hears it now, in the core's own words. A
+					// refusal that was only a log left `SocketDB` waiting out its
+					// generic 15s timeout with the one sentence that said why
+					// sitting in the console (robustness 2026-09-06, WEB-8c).
+					this._refuse(String(text), String(reason?.message ?? reason))
+				}
 			)
 		}
 		/**
-		 * A stream the core doesn't carry, answered in the node's own error
-		 * shape. Anything expecting a reply gets a sentence it can show; a
+		 * A message the core won't carry — a stream it doesn't hold, or a
+		 * `socket_send` it refused — answered in the node's own error shape.
+		 * Anything expecting a reply gets a sentence it can show; a
 		 * fire-and-forget subscription request simply stays empty, which is what
 		 * "the app doesn't do this yet" honestly looks like. Silence would strand
 		 * `SocketDB`'s callback until its 15s timeout, and a fake `Ok` would be
 		 * us inventing data.
 		 */
-		_refuse(text) {
+		_refuse(text, why) {
 			let m
 			try {
 				m = JSON.parse(text)
@@ -271,7 +278,7 @@
 				type: "Err",
 				resource: m.resource,
 				// JSON-encoded, the way `common::socket` sends error values
-				value: JSON.stringify(`The app doesn't carry ${service} yet`),
+				value: JSON.stringify(why ?? `The app doesn't carry ${service} yet`),
 			}
 			// A microtask, so the answer never lands before `send` returns
 			Promise.resolve().then(() => this._deliver(JSON.stringify(out)))

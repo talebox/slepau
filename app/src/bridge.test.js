@@ -225,6 +225,42 @@ test("a stream the core still doesn't carry refuses, and never lies", async () =
 	assert.deepEqual(closed, [])
 })
 
+test("a message the core refuses is answered with the core's sentence, not the 15 s timeout", async () => {
+	// `socket_send` rejecting is the core saying no — not signed in, a journal
+	// that can't take it. Logging it and letting `SocketDB` wait out its
+	// generic timeout hid the one sentence that said why (robustness
+	// 2026-09-06, WEB-8c).
+	const socket = bridge.make_socket("ws://tauri.localhost/chunk/stream")
+	const heard = []
+	socket.addEventListener("message", (e) => heard.push(JSON.parse(e.data)))
+	await tick()
+	const core = globalThis.__TAURI__.core.invoke
+	globalThis.__TAURI__.core.invoke = (cmd, args) =>
+		cmd === "socket_send" ? Promise.reject("Not signed in") : core(cmd, args)
+	try {
+		socket.send('{"id":7,"resource":"chunks/a/value","value":"x"}')
+		await tick()
+		assert.equal(heard.length, 1, "answered, now")
+		assert.equal(heard[0].id, 7)
+		assert.equal(heard[0].type, "Err")
+		assert.equal(heard[0].resource, "chunks/a/value", "echoed, the way the node echoes it")
+		// JSON-encoded, the way `common::socket` sends error values
+		assert.match(JSON.parse(heard[0].value), /Not signed in/)
+
+		// A fire-and-forget the core refuses has nobody to tell — and a fake
+		// reply would be invented data
+		socket.send('{"resource":"views/notes"}')
+		await tick()
+		assert.equal(heard.length, 1)
+	} finally {
+		globalThis.__TAURI__.core.invoke = core
+	}
+	// The refusal is still on the record
+	await tick()
+	const logs = calls.filter(([cmd]) => cmd === "log").map(([, a]) => a)
+	assert.ok(logs.some((l) => /refused a message/.test(l.message)))
+})
+
 test("closing an injected socket is a debug line, not a warning", async () => {
 	// The socket store's idle grace churns these (being fixed in parallel to
 	// not release injected sockets at all) — recurring noise, not an alarm

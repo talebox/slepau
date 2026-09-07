@@ -500,27 +500,20 @@ impl TreeRoom {
 	/// `ENOSPC`; a line that won't land is `EIO`.
 	fn journal_op(&mut self, op: &Op, ino: Option<u64>) -> Result<(), i32> {
 		let pushed = self.queue.lock().unwrap().push(op);
-		match pushed {
-			Ok(op_id) => {
-				if let Some(ino) = ino {
-					self.queued_ino.insert(op_id, ino);
-				}
-				// A listing on its way would land the tree as it was before
-				// this write; the next ask starts over once the queue is empty
-				self.waiting.drop_listings();
-				self.courier.nudge();
-				Ok(())
-			},
-			Err(err) => {
-				log::warn!("tree: couldn't journal a write: {err}");
-				// The journal's own refusal (its quota) speaks as `Other`; a
-				// full disk as `StorageFull`. Both are "no room": ENOSPC.
-				Err(match err.kind() {
-					std::io::ErrorKind::StorageFull | std::io::ErrorKind::Other => libc::ENOSPC,
-					_ => libc::EIO,
-				})
-			},
+		let op_id = pushed.map_err(|err| wont_land("journal a write", err))?;
+		self.journaled(op_id, ino);
+		Ok(())
+	}
+
+	/// A line is down: remember which node it names, and nudge the drainer.
+	fn journaled(&mut self, op_id: String, ino: Option<u64>) {
+		if let Some(ino) = ino {
+			self.queued_ino.insert(op_id, ino);
 		}
+		// A listing on its way would land the tree as it was before this
+		// write; the next ask starts over once the queue is empty
+		self.waiting.drop_listings();
+		self.courier.nudge();
 	}
 
 	// ── the read syscalls ──────────────────────────────────────────────
@@ -931,31 +924,25 @@ impl TreeRoom {
 		let hex = blake3::hash(&buf).to_hex().to_string();
 		let mtime = Self::now_ns();
 		let size = buf.len() as u64;
-		let upload = self.queue.lock().unwrap().spool(&buf).map_err(|err| {
-			log::warn!("tree: couldn't spool the file: {err}");
-			if err.kind() == std::io::ErrorKind::StorageFull {
-				libc::ENOSPC
-			} else {
-				libc::EIO
-			}
-		})?;
 		let rewrite = self.nodes.get(&ino).is_some_and(|n| n.id.is_some());
-		// The journal before anything local changes: a refused line leaves
-		// the old version standing, here and on the node (DACRU-5)
-		if let Err(errno) = self.journal_op(
-			&Op::Link {
+		// The bytes and the line naming them, in one hold of the queue — the
+		// drainer's sweep can't come between (it did, once). And the journal
+		// before anything local changes: a refused line leaves the old
+		// version standing, here and on the node (DACRU-5)
+		let pushed = self
+			.queue
+			.lock()
+			.unwrap()
+			.push_link(&buf, |upload| Op::Link {
 				path,
 				blake3: hex.clone(),
 				size,
 				mtime,
 				spool: upload.file.clone(),
 				rewrite,
-			},
-			Some(ino),
-		) {
-			self.queue.lock().unwrap().unspool(&upload);
-			return Err(errno);
-		}
+			});
+		let (_upload, op_id) = pushed.map_err(|err| wont_land("save the file", err))?;
+		self.journaled(op_id, Some(ino));
 		// A rewrite: the old id stops naming this inode; the ack brings the new
 		if let Some(id) = self.nodes.get_mut(&ino).and_then(|n| n.id.take()) {
 			self.ino_of.remove(&id);
@@ -984,6 +971,17 @@ fn read_at(path: &std::path::Path, offset: u64, size: u32) -> std::io::Result<Ve
 fn eio(err: String) -> i32 {
 	log::warn!("tree: {err}");
 	libc::EIO
+}
+
+/// A line (or the bytes it names) that won't land on disk, as errno. The
+/// journal's own refusal (its quota) speaks as `Other`; a full disk as
+/// `StorageFull`. Both are "no room": `ENOSPC`. Anything else is `EIO`.
+fn wont_land(what: &str, err: std::io::Error) -> i32 {
+	log::warn!("tree: couldn't {what}: {err}");
+	match err.kind() {
+		std::io::ErrorKind::StorageFull | std::io::ErrorKind::Other => libc::ENOSPC,
+		_ => libc::EIO,
+	}
 }
 
 #[cfg(test)]
@@ -1318,6 +1316,50 @@ mod tests {
 		assert_eq!(room.drain(), 1);
 		assert_eq!(room.pending_count(), 0);
 		assert_eq!(room.nodes[&ino].id.as_deref(), Some("new_id"));
+	}
+
+	/// DACRU-2 (a race the courier's drain opened): a birth spools its bytes
+	/// and then journals the line naming them, while the drainer — ending a
+	/// pass on its own thread — sweeps the spool to what queued links name.
+	/// A sweep between the two took the bytes of a file about to be named;
+	/// the link then drained as a local refusal ("couldn't read it here"),
+	/// was dropped, and `pending_count()` said 0 — the note gone, quietly.
+	/// The two must be one hold of the queue: the sweep waits.
+	#[test]
+	fn a_sweep_between_the_spool_and_the_line_cant_take_a_birth() {
+		let dir = TmpDir::new("dacru_canon", "sweep_race");
+		let door = Door::open(vec![
+			(200, r#"{"missing":["x"]}"#),
+			(200, r#"{"landed":["x"],"refused":[]}"#),
+			(200, r#"{"id":"n_id"}"#),
+		]);
+		let mut room = room_at(&door, &dir, None, PATIENT);
+		let queue = room.queue.clone();
+		room.queue.lock().unwrap().between_spool_and_line = Some(Box::new(move || {
+			// The drainer, on its thread, sweeps now — and is given ample time
+			let q = queue.clone();
+			std::thread::spawn(move || q.lock().unwrap().sweep_spool());
+			std::thread::sleep(Duration::from_millis(300));
+		}));
+		let (ino, released) = birth(&mut room, "n.txt", b"bytes");
+		assert_eq!(released, Ok(()));
+		assert_eq!(
+			spooled(&room),
+			1,
+			"the bytes about to be named survive the sweep"
+		);
+		room.drain();
+		assert_eq!(
+			door.asked(),
+			vec![
+				"/media/ingest/have",
+				"/media/ingest/blobs",
+				"/media/tree/link"
+			],
+			"the birth lands whole"
+		);
+		assert_eq!(room.nodes[&ino].id.as_deref(), Some("n_id"));
+		assert_eq!(room.pending_count(), 0);
 	}
 
 	/// What the last mount left in the queue goes first: a room opened

@@ -63,6 +63,10 @@ pub(crate) struct TreeQueue {
 	settled: Vec<Settled>,
 	/// Requests the drainer made since the room last counted.
 	requests: u64,
+	/// A seam for the tests: what another thread tries between a birth's
+	/// spool and its journal line — under the hold, so it waits.
+	#[cfg(test)]
+	pub(crate) between_spool_and_line: Option<Box<dyn FnMut() + Send>>,
 }
 
 impl TreeQueue {
@@ -79,6 +83,8 @@ impl TreeQueue {
 			spool: Spool::open(data.join("tree-spool"))?,
 			settled: Vec::new(),
 			requests: 0,
+			#[cfg(test)]
+			between_spool_and_line: None,
 		})
 	}
 
@@ -89,11 +95,29 @@ impl TreeQueue {
 		self.journal.push(&resource, &value, None)
 	}
 
-	/// Spools a dropped file's bytes, fsync'd, for a `link` to name.
-	pub fn spool(&self, bytes: &[u8]) -> io::Result<Upload> { self.spool.add(bytes, "") }
-
-	pub fn unspool(&self, upload: &Upload) {
-		fs::remove_file(self.spool.path(upload)).ok();
+	/// A birth, in one hold of the queue: the bytes spooled (fsync'd), then
+	/// the line naming them journaled. The drainer's [`Self::sweep_spool`]
+	/// keeps the spool to what queued links name and takes this same lock,
+	/// so it can never run between the two and take the bytes of a file
+	/// that was about to be named — which, on its own thread, it did. A
+	/// line that won't land unspools the bytes: nothing lingers unnamed.
+	pub fn push_link(
+		&mut self,
+		bytes: &[u8],
+		op: impl FnOnce(&Upload) -> Op,
+	) -> io::Result<(Upload, String)> {
+		let upload = self.spool.add(bytes, "")?;
+		#[cfg(test)]
+		if let Some(hook) = &mut self.between_spool_and_line {
+			hook();
+		}
+		match self.push(&op(&upload)) {
+			Ok(op_id) => Ok((upload, op_id)),
+			Err(err) => {
+				fs::remove_file(self.spool.path(&upload)).ok();
+				Err(err)
+			},
+		}
 	}
 
 	/// Ops still on their way home.
@@ -125,7 +149,9 @@ impl TreeQueue {
 	}
 
 	/// Keeps the spool to exactly the files queued `link` ops still name.
-	fn sweep_spool(&self) {
+	/// Only ever under the queue's lock — the hold [`Self::push_link`]
+	/// takes is what keeps a birth's bytes safe from it.
+	pub(crate) fn sweep_spool(&self) {
 		let keep: HashSet<String> = self
 			.journal
 			.iter()

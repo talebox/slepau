@@ -275,6 +275,18 @@ async fn deliver(rows: Vec<Registration>, audience: &Audience) -> usize {
 	poked
 }
 
+/// What a ping means to the pusher: news for named people, or a nudge.
+///
+/// The whole rule, in one place so it can be pinned. A message carrying
+/// `users` was already resolved at the emitter by the only code that knows
+/// who to tell, so it is news. One without names nobody — it is a cache
+/// nudge for whoever happens to be connected, and lanli's shelf pings are
+/// deliberately that shape: a shelf pass must never be a reason to buzz a
+/// phone in a pocket.
+fn news(message: &crate::socket::ResourceMessage) -> Option<Audience> {
+	message.users.clone().map(Audience::Users)
+}
+
 /// The adapter for socketed services: one more subscriber beside the
 /// socket loops.
 ///
@@ -289,8 +301,8 @@ pub fn subscribe(tx_resource: ResourceSender) {
 		loop {
 			match rx.recv().await {
 				Ok(message) => {
-					if let Some(users) = message.users {
-						wake(Audience::Users(users));
+					if let Some(audience) = news(&message) {
+						wake(audience);
 					}
 				},
 				// A wake we lagged past is a wake we don't owe: the device
@@ -445,6 +457,31 @@ mod tests {
 		);
 		assert_eq!(seen.load(Ordering::SeqCst), 0, "content-length: 0");
 		assert_eq!(body_len.load(Ordering::SeqCst), 0, "not one byte of body");
+	}
+
+	/// **lanli's shelf pings stay at the socket's edge.** An unaddressed
+	/// ping names nobody, so there is nobody to wake — the librarian
+	/// reading a shelf must never be a reason a phone buzzes. This is the
+	/// pin under `docs/notifications.md`'s withdrawn row: lanli's stream
+	/// carries no notification, by construction rather than by restraint.
+	#[test]
+	fn an_unaddressed_ping_is_a_nudge_and_wakes_nobody() {
+		let nudge = crate::socket::ResourceMessage::from("facets");
+		assert!(nudge.users.is_none(), "lanli's pings name nobody");
+		assert!(news(&nudge).is_none(), "so the pusher lets them pass");
+	}
+
+	/// The other half: a ping the emitter *did* address is news, and the
+	/// audience is exactly the set it named — the pusher invents nobody.
+	#[test]
+	fn an_addressed_ping_is_news_for_exactly_who_it_names() {
+		let told: std::collections::HashSet<String> =
+			["anna".to_string(), "john".to_string()].into();
+		let ping = crate::socket::ResourceMessage::from(("chunks", told.clone()));
+		match news(&ping) {
+			Some(Audience::Users(users)) => assert_eq!(users, told),
+			other => panic!("an addressed ping should be news: {other:?}"),
+		}
 	}
 
 	/// A distributor that's gone is not an error anybody hears about: the

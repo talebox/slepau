@@ -815,6 +815,7 @@ mod tests {
 			shutdown_rx,
 			resource_tx,
 			task_rx,
+			crate::db::task::swept(),
 		));
 		(task_tx, shutdown_tx)
 	}

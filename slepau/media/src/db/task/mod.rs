@@ -147,7 +147,14 @@ pub async fn conversion_service(
 	mut shutdown_rx: watch::Receiver<()>,
 	tx_resource: broadcast::Sender<ResourceMessage>,
 	mut task_rx: mpsc::Receiver<Task>,
+	mut swept: oneshot::Receiver<()>,
 ) {
+	// The boot sweeps' all-clear (MEDIA-2). Until it arrives the queue
+	// fills — the load's tasks, the doors' asks — and nothing starts, so
+	// a sweep never reaps a `.part` mid-write or moves a legacy input out
+	// from under a decode. A dropped sender counts as the all-clear: a
+	// maintenance task that died must not wedge every conversion after it.
+	let mut ready = false;
 	let mut handles = tokio::task::JoinSet::new();
 	// Slots currently taken, by task. Weights have to be released on *every*
 	// exit path, which is why the spawned future hands its reference back
@@ -165,7 +172,7 @@ pub async fn conversion_service(
 			.ok();
 	};
 	loop {
-		{
+		if ready {
 			let db_handle = db.clone();
 			let mut db = db.write().unwrap();
 			let mut spawned = false;
@@ -208,6 +215,10 @@ pub async fn conversion_service(
 		tokio::select! {
 			_ = shutdown_rx.changed() => {
 				break;
+			}
+			// Polled once: a finished oneshot panics on the next poll
+			_ = &mut swept, if !ready => {
+				ready = true;
 			}
 			r = handles.join_next(), if !handles.is_empty() => {
 				let joined = r.unwrap().map(|(_ref_done, result)| {
@@ -313,6 +324,14 @@ pub async fn conversion_service(
 	}
 
 	info!("Aborting all handles.");
+}
+
+/// The all-clear a service with no sweeps ahead of it starts on: tests.
+#[cfg(test)]
+pub fn swept() -> oneshot::Receiver<()> {
+	let (tx, rx) = oneshot::channel();
+	tx.send(()).ok();
+	rx
 }
 
 #[cfg(test)]
@@ -434,6 +453,7 @@ mod test {
 			shutdown_rx,
 			resource_tx,
 			task_rx,
+			swept(),
 		));
 
 		let (sender, receiver) = oneshot::channel();
@@ -450,6 +470,66 @@ mod test {
 			.await
 			.expect("shutdown answers, not hangs")
 			.ok();
+		service.await.unwrap();
+	}
+
+	/// MEDIA-2: the boot sweeps go first. The load fills the queue before
+	/// the sweeps have looked at the folders, so a task that started right
+	/// away could have its `.part` reaped as an orphan, or the legacy file
+	/// it reads moved out from under it. The service takes the all-clear:
+	/// it queues in the meantime, and starts nothing.
+	#[tokio::test]
+	async fn the_service_waits_for_the_boot_sweeps() {
+		let db = LockedAtomic::new(std::sync::RwLock::new(DB::default()));
+		let (task_tx, task_rx) = mpsc::channel(8);
+		let (shutdown_tx, shutdown_rx) = watch::channel(());
+		let (resource_tx, _) = broadcast::channel(16);
+		let (swept_tx, swept_rx) = oneshot::channel();
+		let service = tokio::spawn(conversion_service(
+			db.clone(),
+			shutdown_rx,
+			resource_tx,
+			task_rx,
+			swept_rx,
+		));
+
+		let (sender, mut receiver) = oneshot::channel();
+		let _ref = VersionReference::from((
+			MediaId::from(9u64),
+			VersionString::from("type=image/webp&max=500_2"),
+		));
+		task_tx
+			.send(Task::from((10, _ref.clone(), sender)))
+			.await
+			.unwrap();
+
+		tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+		assert!(
+			matches!(
+				receiver.try_recv(),
+				Err(oneshot::error::TryRecvError::Empty)
+			),
+			"nothing converts before the sweeps are done"
+		);
+		{
+			let db = db.read().unwrap();
+			let task = db
+				.task_queue
+				.iter()
+				.find(|t| t._ref == _ref)
+				.expect("queued meanwhile, not dropped");
+			assert!(task.started.is_none(), "queued, not started");
+		}
+
+		// The all-clear starts the backlog. This media doesn't exist, so
+		// the build answers an error — the point is that it answers now.
+		swept_tx.send(()).unwrap();
+		tokio::time::timeout(std::time::Duration::from_secs(5), receiver)
+			.await
+			.expect("the all-clear starts the queue")
+			.ok();
+
+		shutdown_tx.send(()).unwrap();
 		service.await.unwrap();
 	}
 }

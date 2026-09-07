@@ -6,7 +6,7 @@
 
 use std::{
 	sync::{Arc, RwLock},
-	time::Duration,
+	time::{Duration, SystemTime},
 };
 
 use axum::{
@@ -26,7 +26,7 @@ use common::{
 	socket::{ResourceMessage, SocketOpts},
 };
 use hyper::StatusCode;
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tower_http::timeout::TimeoutLayer;
 
 use crate::{attic, canon, db, ends, ingest, librarian, socket, timeline};
@@ -69,6 +69,12 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// savefile (or pool head, or legacy backup) imports into it exactly once
 	let db = db::spine::boot(conf);
 	let db = Arc::new(RwLock::new(db));
+	// The sweeps' all-clear: the conversion service queues but starts
+	// nothing until this fires (MEDIA-2). The load fills the queue before
+	// the folders have been looked at, and a conversion racing the sweeps
+	// had its `.part` reaped as an orphan or its legacy input moved away
+	// — failed tasks and 404s on exactly the boot after a big import.
+	let (swept_tx, swept_rx) = oneshot::channel();
 	let maintenance_handle;
 	{
 		let db = db.clone();
@@ -81,19 +87,24 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				// boot (`load_existing` demoted to a repair tool). What's
 				// left is cheap at any scale: crashed uploads' leftovers,
 				// the one-time move of pre-fanout originals into the blob
-				// store, cache orphans.
-				db::def::clean_parts();
+				// store, cache orphans. Anything written from here on is
+				// live work — the doors are open — and the sweeps leave it.
+				let since = SystemTime::now();
+				db::def::clean_parts(since);
 				db::def::migrate_legacy(&scan_db);
 				// The date ladder's backfill: records already carrying the
 				// facts (a stored probe date, a dated name) get their `taken`
 				// without re-reading a byte; the rest wait for the probe sweep
 				db::taken::backfill(&scan_db);
-				db::def::cache_sweep(&scan_db.read().unwrap());
+				db::def::cache_sweep(&scan_db.read().unwrap(), since);
 				// The op-log keeps its window (MEDIA_HISTORY_WINDOW_SECS)
 				scan_db.read().unwrap().trim_oplog();
 			})
 			.await
 			.ok();
+			// Sent even when a sweep panicked: a conversion service that
+			// never starts would be the worse outcome
+			swept_tx.send(()).ok();
 			// Legacy media get probed at boot; the same pass then stays
 			// parked for the attic's ingests (the probe-only pass —
 			// docs/lanli.md, ask #2), so their future requests can be
@@ -364,6 +375,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		shutdown_rx.clone(),
 		resource_tx.clone(),
 		task_rx,
+		swept_rx,
 	));
 
 	// The seal lane: checkpoint + ops-since into the pool, debounced on

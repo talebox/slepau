@@ -1,7 +1,8 @@
 use std::{
 	collections::{BTreeSet, HashMap, HashSet},
-	path::PathBuf,
+	path::{Path, PathBuf},
 	sync::{Arc, RwLock},
+	time::SystemTime,
 };
 
 use common::utils::{DbError, LockedAtomic, get_secs};
@@ -1433,16 +1434,32 @@ impl DB {
 	}
 }
 
-/// Reaps `*.part` leftovers from uploads that crashed mid-stream. Top
-/// level only — that's where uploads stage — so it stays cheap at any
-/// blob-store size.
-pub fn clean_parts() {
-	let Ok(entries) = std::fs::read_dir(std::path::Path::new(MEDIA_FOLDER.as_str())) else {
+/// Written before `since` — the line between a leftover and live work
+/// (MEDIA-2). The sweeps run with the doors open, so a file younger than
+/// the sweep's start is an upload or a conversion in flight, whatever the
+/// record index says about it. One whose time can't be read is gone
+/// already (a `.part` renamed into place between the listing and the
+/// look) and is left alone.
+fn older_than(entry: &std::fs::DirEntry, since: SystemTime) -> bool {
+	entry
+		.metadata()
+		.and_then(|m| m.modified())
+		.is_ok_and(|at| at < since)
+}
+
+/// Reaps `*.part` leftovers from uploads that crashed mid-stream — the
+/// ones written before `since`. Top level only — that's where uploads
+/// stage — so it stays cheap at any blob-store size.
+pub fn clean_parts(since: SystemTime) {
+	clean_parts_in(Path::new(MEDIA_FOLDER.as_str()), since)
+}
+pub fn clean_parts_in(folder: &Path, since: SystemTime) {
+	let Ok(entries) = std::fs::read_dir(folder) else {
 		return;
 	};
 	for entry in entries.flatten() {
 		let name = entry.file_name();
-		if name.to_str().is_some_and(|n| n.ends_with(".part")) {
+		if name.to_str().is_some_and(|n| n.ends_with(".part")) && older_than(&entry, since) {
 			info!(
 				"Removing leftover partial upload '{}'",
 				name.to_string_lossy()
@@ -1518,7 +1535,7 @@ pub fn migrate_legacy(db: &LockedAtomic<DB>) {
 /// crash that lost the savefile, a hand-copied file. Not run at boot; the
 /// DB is the truth about what exists.
 pub fn load_existing(db: LockedAtomic<DB>) {
-	clean_parts();
+	clean_parts(SystemTime::now());
 	let path = std::path::Path::new(MEDIA_FOLDER.as_str());
 	if let Ok(entries) = std::fs::read_dir(path) {
 		for entry in entries.flatten() {
@@ -1554,8 +1571,12 @@ pub fn load_existing(db: LockedAtomic<DB>) {
 }
 
 /// Removes cache files that no media version references anymore
-/// (orphans left by crashes, hash changes, ...).
-pub fn cache_sweep(db: &DB) {
+/// (orphans left by crashes, hash changes, ...) — the ones written
+/// before `since`; a younger one is a conversion finishing right now.
+pub fn cache_sweep(db: &DB, since: SystemTime) {
+	cache_sweep_in(Path::new(CACHE_FOLDER.as_str()), db, since)
+}
+pub fn cache_sweep_in(cache: &Path, db: &DB, since: SystemTime) {
 	let referenced: HashSet<String> = db
 		.media
 		.values()
@@ -1568,12 +1589,11 @@ pub fn cache_sweep(db: &DB) {
 		})
 		.collect();
 
-	let cache = std::path::Path::new(CACHE_FOLDER.as_str());
 	if let Ok(entries) = std::fs::read_dir(cache) {
 		for entry in entries.flatten() {
 			let name = entry.file_name();
 			if let Some(name) = name.to_str() {
-				if !referenced.contains(name) {
+				if !referenced.contains(name) && older_than(&entry, since) {
 					info!("Removing orphaned cache file '{}'", name);
 					std::fs::remove_file(entry.path()).ok();
 				}
@@ -2279,6 +2299,54 @@ mod test {
 		// A second run is the no-op that makes boot instant
 		migrate_legacy(&db);
 		assert_eq!(std::fs::read(&blob).unwrap(), data);
+	}
+
+	/// MEDIA-2: a sweep reaps what an earlier life left behind, never what
+	/// this one is writing right now. The line is the sweep's own start —
+	/// a `.part` or an artifact younger than it is a conversion or an
+	/// upload in flight, whatever the record index says.
+	#[test]
+	fn a_sweep_leaves_files_younger_than_its_start_alone() {
+		test_env::init();
+		let dir = test_env::TmpDir::new("media_sweep", "young");
+		let old = dir.join("old_artifact");
+		let old_part = dir.join("old.part");
+		std::fs::write(&old, b"stale").unwrap();
+		std::fs::write(&old_part, b"stale").unwrap();
+		// mtimes come off the kernel's coarse clock: a comfortable gap on
+		// both sides of the line, so old is old and young is young
+		std::thread::sleep(std::time::Duration::from_millis(50));
+		let since = SystemTime::now();
+		std::thread::sleep(std::time::Duration::from_millis(50));
+		let young = dir.join("young_artifact");
+		let young_part = dir.join("young.part");
+		std::fs::write(&young, b"live").unwrap();
+		std::fs::write(&young_part, b"live").unwrap();
+
+		// The upload staging sweep: parts only, by age
+		clean_parts_in(&dir, since);
+		assert!(
+			!old_part.exists(),
+			"a leftover from before the sweep began is reaped"
+		);
+		assert!(
+			young_part.exists(),
+			"a part written since is someone's live upload"
+		);
+		assert!(old.exists() && young.exists(), "parts only");
+
+		// The cache sweep: nothing here is referenced, age is the only line
+		let db = DB::default();
+		cache_sweep_in(&dir, &db, since);
+		assert!(
+			!old.exists(),
+			"an unreferenced artifact from before is an orphan"
+		);
+		assert!(
+			young.exists(),
+			"one written since is a conversion finishing"
+		);
+		assert!(young_part.exists(), "…and its part is one mid-write");
 	}
 
 	#[test]

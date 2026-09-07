@@ -43,6 +43,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::utils::get_secs;
 
 pub mod boot;
+pub mod config;
 pub mod seal;
 #[cfg(test)]
 pub(crate) mod toy;

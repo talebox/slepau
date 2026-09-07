@@ -78,10 +78,12 @@ impl Default for DBAuth {
 }
 
 /// The box settings — what a site's `max_age` and `claims` became
-/// (docs/auth_roles.md, Decision 1).
-#[derive(Serialize, Deserialize, Default)]
+/// (docs/auth_roles.md, Decision 1). What the admin door reads and
+/// writes, and the shape a commit restates the spine's config rows in.
+#[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(default)]
 pub struct Settings {
+	/// Seconds; `0` is the default — the binary's, not a frozen number.
 	pub max_age: usize,
 	pub claims: BTreeMap<String, Value>,
 }
@@ -411,7 +413,9 @@ impl DBAuth {
 	}
 
 	/// Sets the box settings. `max_age: 0` means the default — a box where
-	/// no login can last is a box nobody meant to configure.
+	/// no login can last is a box nobody meant to configure — and the
+	/// default is the binary's: it drops the row rather than freezing
+	/// today's number (docs/persistence.md, law 4).
 	pub fn mod_settings(&mut self, admin: &str, v: Settings) -> Result<(), DbError> {
 		self.assert_admin(admin)?;
 		let claims = modify::parse_claims(v.claims)?;
@@ -421,11 +425,14 @@ impl DBAuth {
 			v.max_age
 		};
 		self.claims = claims;
-		// The settings are config rows on the spine (docs/persistence.md,
-		// law 4) — restated here, plus the audit op, in one transaction.
+		// The settings are config rows on the spine — restated here as the
+		// door said them, plus the audit op, in one transaction.
 		self.commit(
 			Rows {
-				settings_put: Some((self.max_age, self.claims.clone())),
+				settings_put: Some(Settings {
+					max_age: v.max_age,
+					claims: self.claims.clone(),
+				}),
 				..Default::default()
 			},
 			vec![Op::SettingsSet {

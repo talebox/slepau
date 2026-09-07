@@ -1,17 +1,19 @@
 //! **`talebox spine <service> …`** — the inspection door for a stopped box.
 //!
 //! db.json was the inspection interface: anyone with the disk could read
-//! it. The spine (redb) took that away; these six verbs give it back, and
-//! they are the sanctioned config surface (docs/persistence.md, "The CLI
-//! door").
+//! it. The spine (redb) took that away; these verbs give it back, and
+//! `config` is the sanctioned knob (docs/persistence.md, law 4 and "The
+//! CLI door").
 //!
 //! ```text
-//! talebox spine auth ls              tables + row counts
-//! talebox spine auth cat john12      one record, greppable JSON
-//! talebox spine auth oplog 50        the newest 50 entries, oldest first
-//! talebox spine auth export          break-glass plaintext dump
-//! talebox spine auth verify          counts + cursor vs the pool's newest head
-//! talebox spine auth compact         reclaim redb's never-shrinking file
+//! talebox spine auth ls                    tables + row counts
+//! talebox spine auth cat john12            one record, greppable JSON
+//! talebox spine auth oplog 50              the newest 50 entries, oldest first
+//! talebox spine auth export                break-glass plaintext dump
+//! talebox spine auth verify                counts + cursor vs the pool's newest head
+//! talebox spine auth compact               reclaim redb's never-shrinking file
+//! talebox spine auth config                every policy row
+//! talebox spine auth config max_age 3600   turn one; --unset for the code default
 //! ```
 //!
 //! **Stopped-box mode only.** redb holds its file exclusively, so a
@@ -35,8 +37,9 @@ use std::{
 use clap::{Args, Subcommand};
 use common::{
 	conf::Conf,
-	spine::{Schema, Spine, seal},
+	spine::{Schema, Spine, config, seal},
 };
+use serde_json::Value;
 
 #[derive(Args, Clone, Debug)]
 pub struct SpineArgs {
@@ -67,6 +70,17 @@ pub enum Verb {
 	Verify,
 	/// Reclaim the file's free space — redb never shrinks on its own.
 	Compact,
+	/// The policy rows — the knobs. No key lists them all; a key reads
+	/// one; a key and a value sets it; --unset takes it back to the code
+	/// default.
+	Config {
+		key: Option<String>,
+		/// JSON (`3600`, `{"media_limit":1000}`); a bare word is a string.
+		value: Option<String>,
+		/// Back to the code default.
+		#[arg(long, conflicts_with = "value")]
+		unset: bool,
+	},
 }
 
 /// The service-name → schema dispatch. Each arm hands [`verb`] the
@@ -143,6 +157,7 @@ fn verb<S: Schema>(path: &Path, verb: Verb) -> Result<(), String> {
 			Ok(())
 		},
 		Verb::Verify => verify::<S>(path),
+		Verb::Config { key, value, unset } => knob::<S>(path, key, value, unset),
 		Verb::Compact => {
 			let before = size(path);
 			let mut spine = open::<S>(path)?;
@@ -153,6 +168,61 @@ fn verb<S: Schema>(path: &Path, verb: Verb) -> Result<(), String> {
 				false => println!("Nothing to reclaim ({}).", human(before)),
 			}
 			Ok(())
+		},
+	}
+}
+
+/// The knob (docs/persistence.md, law 4): every policy row, one row, set
+/// one, or drop one back to the code default. The core's own rows —
+/// `initialized`, `oplog_next_seq`, `checkpoints` — list but never turn:
+/// bookkeeping isn't a knob.
+///
+/// The CLI doesn't know a key's type; the service does. A value it can't
+/// read is, to it, the default — so `max_age` wants a number, and the
+/// service's `spine.rs` says what each key wants.
+fn knob<S: Schema>(
+	path: &Path,
+	key: Option<String>,
+	value: Option<String>,
+	unset: bool,
+) -> Result<(), String> {
+	let spine = open::<S>(path)?;
+	let Some(key) = key else {
+		for (key, value) in spine.config_ls()? {
+			println!("{key}\t{value}");
+		}
+		return Ok(());
+	};
+	if (unset || value.is_some()) && config::is_reserved(&key) {
+		return Err(format!(
+			"'{key}' is {}'s own bookkeeping, not a knob.",
+			S::SERVICE
+		));
+	}
+	if unset {
+		match spine.config_del(&[&key])? {
+			true => println!("{key}: back to the default."),
+			false => println!("{key} was already the default."),
+		}
+		return Ok(());
+	}
+	match value {
+		Some(text) => {
+			// JSON when it parses; a bare word is the string it looks like
+			let value = serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text));
+			spine.config_put(&key, &value)?;
+			println!("{key}\t{value}");
+			Ok(())
+		},
+		None => match spine.config_get::<Value>(&key) {
+			Some(value) => {
+				println!("{value}");
+				Ok(())
+			},
+			None => Err(format!(
+				"{} holds no '{key}' — it's on the default.",
+				S::SERVICE
+			)),
 		},
 	}
 }
@@ -299,6 +369,48 @@ mod tests {
 			.unwrap_err();
 			assert!(err.contains("--features zarci"), "{err}");
 		}
+	}
+
+	/// The knob (docs/persistence.md, law 4): a policy row set on a stopped
+	/// box from the CLI is what the box runs on at its next boot, `--unset`
+	/// hands it back to the binary's default, and the core's bookkeeping
+	/// isn't for turning.
+	#[test]
+	fn config_is_the_knob_a_stopped_box_turns() {
+		use auth::db::spine::{AuthSchema, Spine as AuthSpine, adopt, load};
+		let dir = common::test_env::TmpDir::new("talebox_spine", "config");
+		let path = dir.join("auth.spine.redb");
+		let mut db = auth::db::DBAuth::default();
+		adopt(&mut db, AuthSpine::open(&path).unwrap());
+		drop(db);
+
+		let set = |key: &str, value: &str| {
+			verb::<AuthSchema>(&path, Verb::Config {
+				key: Some(key.into()),
+				value: Some(value.into()),
+				unset: false,
+			})
+		};
+		set("max_age", "3600").unwrap();
+		let db = load(AuthSpine::open(&path).unwrap());
+		assert_eq!(db.max_age, 3600, "the box boots on what the CLI set");
+		drop(db);
+
+		let err = set("initialized", "false").unwrap_err();
+		assert!(err.contains("bookkeeping"), "{err}");
+
+		verb::<AuthSchema>(&path, Verb::Config {
+			key: Some("max_age".into()),
+			value: None,
+			unset: true,
+		})
+		.unwrap();
+		let db = load(AuthSpine::open(&path).unwrap());
+		assert_eq!(
+			db.max_age,
+			auth::db::MAX_AGE_DEFAULT,
+			"--unset is the code default"
+		);
 	}
 
 	#[test]

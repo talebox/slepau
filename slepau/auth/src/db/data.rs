@@ -1,11 +1,17 @@
 //! The DB's disk shape, and the one migration it knows.
 //!
 //! **Version 1** is the one-map household (docs/auth_roles.md): `users`
-//! with a `role` field, `max_age`/`claims` as box settings. **Version 0**
-//! — no `version` key — is the old sites+admins shape, folded on read and
-//! never written again: admins become `Role::Admin`/`Role::Super` by their
-//! `super` flag, site users become `Role::Member`, and the (single, in
-//! practice) site's `max_age` and `claims` become the box settings.
+//! with a `role` field. **Version 0** — no `version` key — is the old
+//! sites+admins shape, folded on read and never written again: admins
+//! become `Role::Admin`/`Role::Super` by their `super` flag, site users
+//! become `Role::Member`, and the (single, in practice) site's `max_age`
+//! and `claims` become the box settings.
+//!
+//! The box settings themselves — `max_age`, the default `claims` — are
+//! **read, never written** (docs/persistence.md, law 4): both versions
+//! carried them inline, and a blob that still does hands them to the
+//! spine's config rows at import, exactly once. Nothing written today
+//! carries them: not the savefile shape, not a pool head's checkpoint.
 //!
 //! A name held by two of the old records **refuses the boot loudly**, by
 //! panicking with both records printed: merging silently would guess at
@@ -35,8 +41,13 @@ pub struct DBAuthData {
 	pub version: u32,
 	#[serde(skip_serializing_if = "Vec::is_empty")]
 	pub users: Vec<User>,
+	/// The box settings, in memory only: the import lifts them into the
+	/// spine's config rows and the export reads them back out, so the
+	/// blob on disk (and the pool head) carries neither. Still *read*, so
+	/// a savefile written before that hands its settings over once.
+	#[serde(skip_serializing)]
 	pub max_age: usize,
-	#[serde(skip_serializing_if = "BTreeMap::is_empty")]
+	#[serde(skip_serializing)]
 	pub claims: BTreeMap<String, Value>,
 	/// Defaulted + skipped so a DB written before invites existed still
 	/// reads, and one with none written today looks unchanged.

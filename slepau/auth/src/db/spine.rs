@@ -17,9 +17,14 @@
 //! and plaintext only through the break-glass CLI export.
 //!
 //! **Policy leaves the data** (law 4): `max_age` and the box-default
-//! `claims` become config rows the admin door edits, not fields frozen
-//! into the savefile by whichever binary initialized it. They still ride
-//! `Data` for import/export/seal recovery.
+//! `claims` are config rows the admin door and the CLI's `config` verb
+//! turn, not fields frozen into the savefile by whichever binary
+//! initialized it. A value is a row; the default is *no row*, so a retuned
+//! default reaches every box nobody configured. `Data` carries them in
+//! memory only — the import lifts an old savefile's copy into the rows
+//! exactly once, the export reads them back for the load — and never on
+//! disk or in a pool head: a box restored from the pool comes back on the
+//! code default, and the knob is a CLI away.
 //!
 //! **Boot.** [`boot`] opens the spine beside the savefile. Initialized →
 //! it is the truth and the savefile is ignored. Not yet → the recovery
@@ -38,7 +43,7 @@ use std::{
 
 use common::{
 	conf::Conf,
-	spine::{Schema, config_get_txn, config_put_txn, json},
+	spine::{Schema, config::config_del_txn, config_get_txn, config_put_txn, json},
 };
 use log::info;
 use redb::{ReadTransaction, ReadableTableMetadata, TableDefinition, WriteTransaction};
@@ -46,7 +51,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-	DBAuth, MAX_AGE_DEFAULT,
+	DBAuth, MAX_AGE_DEFAULT, Settings,
 	data::{DB_VERSION, DBAuthData},
 	invite::{Invite, InviteId},
 	node::Join,
@@ -71,6 +76,28 @@ const DEPARTED: TableDefinition<&str, u64> = TableDefinition::new("departed");
 const K_MAX_AGE: &str = "max_age";
 const K_CLAIMS: &str = "claims";
 
+/// The two settings rows, written or dropped inside one transaction. A
+/// value is a row; the default — `0` at the admin door, or the default's
+/// own number — is no row, so the default stays the binary's instead of
+/// whichever number was current when the row was written.
+fn settings_rows_txn(
+	txn: &WriteTransaction,
+	max_age: usize,
+	claims: &BTreeMap<String, Value>,
+) -> Result<(), String> {
+	if matches!(max_age, 0 | MAX_AGE_DEFAULT) {
+		config_del_txn(txn, K_MAX_AGE)?;
+	} else {
+		config_put_txn(txn, K_MAX_AGE, &max_age)?;
+	}
+	if claims.is_empty() {
+		config_del_txn(txn, K_CLAIMS)?;
+	} else {
+		config_put_txn(txn, K_CLAIMS, claims)?;
+	}
+	Ok(())
+}
+
 /// Where the spine lives: beside the savefile the box used to write —
 /// `AUTH_DB_PATH`'s folder, `auth.spine.redb`.
 pub fn path(conf: &Conf) -> PathBuf {
@@ -92,8 +119,9 @@ pub struct Rows {
 	pub joins_del: Vec<InviteId>,
 	pub departed_put: Vec<(String, u64)>,
 	pub departed_del: Vec<String>,
-	/// The box settings restated — the `max_age` and `claims` config rows.
-	pub settings_put: Option<(usize, BTreeMap<String, Value>)>,
+	/// The box settings restated — the `max_age` and `claims` config rows,
+	/// as the admin door said them (`max_age: 0` is the default: no row).
+	pub settings_put: Option<Settings>,
 }
 
 impl Rows {
@@ -324,9 +352,8 @@ impl Schema for AuthSchema {
 		for (name, at) in &rows.departed_put {
 			departed.insert(name.as_str(), at).map_err(|e| err(&e))?;
 		}
-		if let Some((max_age, claims)) = &rows.settings_put {
-			config_put_txn(txn, K_MAX_AGE, max_age)?;
-			config_put_txn(txn, K_CLAIMS, claims)?;
+		if let Some(settings) = &rows.settings_put {
+			settings_rows_txn(txn, settings.max_age, &settings.claims)?;
 		}
 		Ok(())
 	}
@@ -380,9 +407,9 @@ impl Schema for AuthSchema {
 				));
 			}
 		}
-		// The box settings become config rows — policy leaves the data
-		config_put_txn(txn, K_MAX_AGE, &data.max_age)?;
-		config_put_txn(txn, K_CLAIMS, &data.claims)?;
+		// The lift: an old savefile's box settings become config rows in
+		// this same transaction — a value a row, the default no row
+		settings_rows_txn(txn, data.max_age, &data.claims)?;
 		Ok(())
 	}
 
@@ -635,10 +662,14 @@ mod tests {
 			.unwrap();
 		old.new_user("nina", "nina's pass", Role::Member).unwrap();
 		old.del_user("john12", "nina").unwrap();
-		let savefile = serde_json::to_string(&old).unwrap();
+		// A savefile-era binary wrote the box settings inline; today's
+		// serializer doesn't, so the fixture puts them back where they were
+		let mut savefile = serde_json::to_value(&old).unwrap();
+		savefile["max_age"] = json!(old.max_age);
+		savefile["claims"] = json!(old.claims);
 
 		// First boot: the ladder's parse, then the one-time import
-		let mut db: DBAuth = serde_json::from_str(&savefile).unwrap();
+		let mut db: DBAuth = serde_json::from_value(savefile).unwrap();
 		let spine = spine_at(&dir);
 		assert!(!spine.initialized(), "a fresh spine has no marker");
 		adopt(&mut db, spine);
@@ -805,5 +836,113 @@ mod tests {
 		let db = load(spine_at(&dir));
 		assert_eq!(db.max_age, 3600);
 		assert_eq!(db.claims.get("media_limit"), Some(&json!(1000)));
+	}
+
+	/// Law 4's first half: a box nobody configured runs on the binary's
+	/// default, and the spine freezes nothing — no `max_age` row, no
+	/// `claims` row — so a retuned default reaches every such box at its
+	/// next boot instead of the initializing binary's number, forever.
+	#[test]
+	fn a_box_nobody_configured_runs_on_the_code_default_and_freezes_nothing() {
+		test_env::init();
+		let dir = tmp("default");
+		let db = household(&dir);
+		let spine = db.spine().unwrap();
+		assert_eq!(
+			spine.config_get::<usize>("max_age"),
+			None,
+			"the import froze the default into a row"
+		);
+		assert_eq!(spine.config_get::<Value>("claims"), None);
+		drop(spine);
+		drop(db);
+
+		let db = load(spine_at(&dir));
+		assert_eq!(db.max_age, MAX_AGE_DEFAULT);
+		assert!(db.claims.is_empty());
+	}
+
+	/// The one-time lift: an old savefile's box settings become config
+	/// rows at import — in the import's own transaction — and a reboot
+	/// reads them off the rows. The blob is never read again.
+	#[test]
+	fn an_old_savefiles_settings_are_lifted_once_and_survive_a_reboot() {
+		test_env::init();
+		let dir = tmp("lift");
+		// What a savefile-era binary wrote: people, plus the settings inline
+		let mut old = DBAuth::default();
+		old.new_user("john12", "john12", Role::Super).unwrap();
+		let mut blob = serde_json::to_value(&old).unwrap();
+		blob["max_age"] = json!(3600);
+		blob["claims"] = json!({ "media_limit": 1000 });
+
+		let mut db: DBAuth = serde_json::from_value(blob).unwrap();
+		assert_eq!(
+			db.max_age, 3600,
+			"the old blob still reads, for this one boot"
+		);
+		adopt(&mut db, spine_at(&dir));
+		drop(db);
+
+		let db = load(spine_at(&dir));
+		assert_eq!(db.max_age, 3600, "the setting survived the reboot");
+		assert_eq!(db.claims.get("media_limit"), Some(&json!(1000)));
+		assert_eq!(
+			db.spine().unwrap().config_get::<usize>("max_age"),
+			Some(3600),
+			"…as a config row, where the knob lives"
+		);
+	}
+
+	/// Law 4's second half: the data blob — the savefile shape, a pool
+	/// head's checkpoint — carries neither setting. People and links ride;
+	/// the knob is a config row the admin door and the CLI turn.
+	#[test]
+	fn the_data_blob_never_carries_the_settings() {
+		test_env::init();
+		let dir = tmp("blob");
+		let mut db = household(&dir);
+		db.mod_settings("john12", Settings {
+			max_age: 3600,
+			claims: [("media_limit".into(), json!(1000))].into(),
+		})
+		.unwrap();
+
+		let blob = serde_json::to_value(DBAuthData::from(&db)).unwrap();
+		assert!(blob.get("max_age").is_none(), "{blob}");
+		assert!(blob.get("claims").is_none(), "{blob}");
+		// …and the spine's own export is the same shape
+		let blob = serde_json::to_value(db.spine().unwrap().export().unwrap()).unwrap();
+		assert!(blob.get("max_age").is_none(), "{blob}");
+		assert!(blob.get("claims").is_none(), "{blob}");
+	}
+
+	/// `max_age: 0` is "the default" at the admin door — and the default is
+	/// the binary's, so a reset drops the row rather than freezing today's
+	/// number under a new name.
+	#[test]
+	fn resetting_a_setting_lets_the_default_follow_the_binary() {
+		test_env::init();
+		let dir = tmp("reset");
+		let mut db = household(&dir);
+		db.mod_settings("john12", Settings {
+			max_age: 3600,
+			claims: [("media_limit".into(), json!(1000))].into(),
+		})
+		.unwrap();
+		db.mod_settings("john12", Settings {
+			max_age: 0,
+			claims: Default::default(),
+		})
+		.unwrap();
+		let spine = db.spine().unwrap();
+		assert_eq!(spine.config_get::<usize>("max_age"), None);
+		assert_eq!(spine.config_get::<Value>("claims"), None);
+		drop(spine);
+		drop(db);
+
+		let db = load(spine_at(&dir));
+		assert_eq!(db.max_age, MAX_AGE_DEFAULT);
+		assert!(db.claims.is_empty());
 	}
 }

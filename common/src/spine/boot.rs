@@ -5,10 +5,13 @@
 //!
 //! The one difference from [`crate::init`]'s ladder is the pool half: a
 //! spine service seals **checkpoint + ops-since** ([`seal`]), so its head
-//! goes through [`seal::from_pool_head`] — an envelope folds (Data now,
+//! goes through [`seal::fold_pool_head`] — an envelope folds (Data now,
 //! the ops handed back for the service to replay through its own apply),
 //! a legacy plain-Data head parses as it always did. Handing an envelope
-//! to Data's serde would quietly read it as an empty world.
+//! to Data's serde would quietly read it as an empty world — and a head
+//! that is there and won't fold, from a newer build or torn, stops the
+//! boot rather than walking on to the backups and the empty default
+//! ([`ladder`]'s `# Panics`).
 
 use log::{error, info};
 use pool::Pool;
@@ -22,10 +25,14 @@ use crate::{conf::Conf, init};
 ///
 /// # Panics
 ///
-/// On [`pool::PoolError::FromTheFuture`] — old code never loads a
-/// snapshot from the future, and it must not quietly boot empty over one
-/// either: an empty DB here would be sealed back over that head within
-/// the hour.
+/// On a pool head this build cannot fold: one sealed by a newer build
+/// ([`pool::PoolError::FromTheFuture`] from the pool layer, or
+/// [`seal::HeadError::FromTheFuture`] from the envelope inside it), or one
+/// that verified and still doesn't parse. Old code never loads a snapshot
+/// from the future, and a head that *exists* must never quietly become an
+/// empty DB: it would be sealed back over that head within the hour. The
+/// legacy backups and the empty default are for a box with no head at all
+/// ([`refuse`] is the whole of that rule).
 pub fn ladder<S: Schema>(conf: &'static Conf) -> (S::Data, Vec<OpEntry<S::Op>>)
 where
 	S::Data: Default,
@@ -64,14 +71,15 @@ where
 }
 
 /// The dataset's highest verified head: Data folded, the ops-since handed
-/// back for the caller to replay.
+/// back for the caller to replay. `None` is **no head** — a head that is
+/// there and can't be folded never comes back as `None`, see [`refuse`].
 fn pool_head<S: Schema>(
 	pool: &Pool,
 	dataset: &str,
 ) -> Option<(S::Data, Vec<OpEntry<S::Op>>)> {
 	let (seq, plain) = init::pool_head_bytes(pool, dataset)?;
-	match seal::from_pool_head::<S>(&plain) {
-		Ok((data, ops)) => {
+	match seal::fold_pool_head::<S>(&plain) {
+		Ok((data, ops, _)) => {
 			info!(
 				"Recovered '{dataset}' from the pool head at seq {seq} ({} op(s) to \
 				 replay).",
@@ -79,11 +87,31 @@ fn pool_head<S: Schema>(
 			);
 			Some((data, ops))
 		},
-		Err(err) => {
-			error!("The pool head for '{dataset}' doesn't parse: {err}");
-			None
-		},
+		Err(err) => refuse(dataset, seq, &err),
 	}
+}
+
+/// Refusing to boot is the whole point, so it says why in one breath —
+/// the same breath `init::pool_head_bytes` uses for a head the *pool*
+/// can't read. A head that verified and won't fold is never "nothing to
+/// recover from": falling through to the backups or the empty default
+/// would hand the seal loop an empty DB to write over it (P1).
+fn refuse(dataset: &str, seq: u64, err: &seal::HeadError) -> ! {
+	let message = match err {
+		seal::HeadError::FromTheFuture { .. } => format!(
+			"Pool dataset '{dataset}' (seq {seq}) was sealed by a newer build ({err}). \
+			 Refusing to boot: starting empty here would overwrite that snapshot \
+			 within the hour. Upgrade this node, or point it at another pool."
+		),
+		seal::HeadError::Parse(why) => format!(
+			"Pool dataset '{dataset}''s head at seq {seq} verified but doesn't fold: \
+			 {why}. Refusing to boot: starting empty here would overwrite that \
+			 snapshot within the hour. Have a look at that head, or point this node \
+			 at another pool."
+		),
+	};
+	error!("{message}");
+	panic!("{message}");
 }
 
 #[cfg(test)]
@@ -230,5 +258,65 @@ mod tests {
 		let (got, ops) = run(&dir, Some(&pool));
 		assert_eq!(got, ToyData::default());
 		assert!(ops.is_empty());
+	}
+
+	/// A real envelope with its inner format bumped — what a newer build
+	/// would seal, byte for byte, apart from the one number.
+	fn envelope_from_the_future(dir: &TmpDir) -> Vec<u8> {
+		let spine = Arc::new(Spine::<Toy>::open(&dir.join("spine.redb")).unwrap());
+		spine.import(&data(&[(1, "tomorrow's")])).unwrap();
+		let mut sealer = Sealer::new(spine.clone());
+		let bytes = sealer.envelope(get_secs()).unwrap();
+		let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+		value["spine_seal"] = serde_json::json!(seal::SPINE_SEAL_FORMAT + 1);
+		serde_json::to_vec(&value).unwrap()
+	}
+
+	/// **Old code never reads data from the future** — promise 10, one
+	/// layer inside the pool head. An envelope sealed by a newer build
+	/// stops the service, the same way a newer *pool* head does: booting
+	/// empty over it would seal an empty DB back over that head within the
+	/// hour (FED-8).
+	#[test]
+	#[should_panic(expected = "newer build")]
+	fn a_head_sealed_by_a_newer_build_refuses_to_boot_rather_than_starting_empty() {
+		let dir = tmp_dir("future");
+		let bytes = envelope_from_the_future(&dir);
+		let pool = tmp_pool(&dir);
+		pool.snapshot("toy", &bytes, &Budget::default()).unwrap();
+		run(&dir, Some(&pool));
+	}
+
+	/// A head that verified and still doesn't fold is not "no head": the
+	/// ladder must stop there, never fall through to an empty default the
+	/// seal loop would then write over the real one (FED-8, P1).
+	#[test]
+	#[should_panic(expected = "Refusing to boot")]
+	fn a_head_that_doesnt_parse_refuses_to_boot_rather_than_starting_empty() {
+		let dir = tmp_dir("corrupt_head");
+		let pool = tmp_pool(&dir);
+		let torn = br#"{"spine_seal":1,"checkpoint_seq":1,"data":{"notes":"no"},"ops":[]}"#;
+		pool.snapshot("toy", torn, &Budget::default()).unwrap();
+		run(&dir, Some(&pool));
+	}
+
+	/// …and the two refusals above are about a head that *exists*. With no
+	/// head at all the ladder still walks on to the legacy plaintext
+	/// backups, which is what keeps the pool an addition and never a
+	/// one-way door.
+	#[test]
+	fn a_legacy_backup_still_boots_a_box_with_no_head() {
+		let dir = tmp_dir("legacy_backup");
+		let pool = tmp_pool(&dir);
+		let backups = dir.join("back");
+		fs::create_dir_all(&backups).unwrap();
+		fs::write(
+			backups.join("19000.json"),
+			serde_json::to_string(&data(&[(3, "from the shelf")])).unwrap(),
+		)
+		.unwrap();
+		let (got, ops) = run(&dir, Some(&pool));
+		assert_eq!(got, data(&[(3, "from the shelf")]));
+		assert!(ops.is_empty(), "a plaintext backup carries no ops");
 	}
 }

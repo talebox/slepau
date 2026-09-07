@@ -13,7 +13,7 @@
 //! every clean restart is a fresh base. The trim (back to the
 //! second-newest checkpoint) lives in [`Spine::checkpoint_at`].
 
-use std::sync::Arc;
+use std::{fmt, sync::Arc};
 
 use log::info;
 use serde::{Deserialize, Serialize};
@@ -22,8 +22,10 @@ use serde_json::value::RawValue;
 use super::{Checkpoint, OpEntry, Schema, Spine};
 use crate::utils::SECS_IN_DAY;
 
-/// The envelope's format marker — its presence is also how a reader tells
-/// an envelope from a legacy plain-Data head.
+/// The envelope's format marker — its presence is how a reader tells an
+/// envelope from a legacy plain-Data head, and its value is the fence:
+/// [`fold_pool_head`] refuses a number above this one by name
+/// ([`HeadError::FromTheFuture`]), before it folds a single field.
 pub const SPINE_SEAL_FORMAT: u32 = 1;
 /// Checkpoint when this many ops accumulated since the last one.
 pub const CHECKPOINT_OPS: u64 = 10_000;
@@ -42,6 +44,9 @@ struct EnvelopeOut<'a, O> {
 
 /// What a boot reads back — `checkpoint_seq` rides along for
 /// [`from_pool_head_with_end`]'s cursor; the fold itself never needs it.
+/// `spine_seal` is not a field here on purpose: [`fold_pool_head`] has
+/// already read it off the raw value and refused the future before this
+/// shape is ever asked to parse.
 #[derive(Deserialize)]
 struct EnvelopeIn<D, O> {
 	checkpoint_seq: u64,
@@ -65,24 +70,72 @@ pub fn from_pool_head<S: Schema>(
 pub fn from_pool_head_with_end<S: Schema>(
 	bytes: &[u8],
 ) -> Result<(S::Data, Vec<OpEntry<S::Op>>, Option<u64>), String> {
-	let err = |e: &dyn std::fmt::Display| e.to_string();
+	fold_pool_head::<S>(bytes).map_err(|e| e.to_string())
+}
+
+/// Why a pool head's bytes didn't fold — the two refusals a boot has to
+/// tell apart from "no head at all", because neither may become an empty
+/// default (`boot::ladder`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeadError {
+	/// The envelope's format is newer than this build reads. Promise 10's
+	/// "old code never reads data from the future", one layer inside the
+	/// pool head: the head's own format fence (`pool::PoolError::
+	/// FromTheFuture`) guards the sealed bytes, this one guards what the
+	/// spine put in them.
+	FromTheFuture { format: u32, reads: u32 },
+	/// Bytes that verified and still fold as neither an envelope this
+	/// build reads nor plain Data.
+	Parse(String),
+}
+
+impl fmt::Display for HeadError {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		match self {
+			Self::FromTheFuture { format, reads } => write!(
+				f,
+				"this spine seal is format {format}, this build reads {reads} — a newer \
+				 build sealed it; upgrade first"
+			),
+			Self::Parse(why) => write!(f, "{why}"),
+		}
+	}
+}
+
+/// [`from_pool_head_with_end`] with the refusal typed, so a boot can
+/// refuse by name. The format number is read **before** the envelope is
+/// folded: a newer build's envelope may well parse under today's field
+/// names, and folding it anyway is exactly reading data from the future.
+pub fn fold_pool_head<S: Schema>(
+	bytes: &[u8],
+) -> Result<(S::Data, Vec<OpEntry<S::Op>>, Option<u64>), HeadError> {
+	let err = |e: &dyn fmt::Display| HeadError::Parse(e.to_string());
 	let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| err(&e))?;
-	if value.get("spine_seal").is_some() {
-		let env: EnvelopeIn<S::Data, S::Op> =
-			serde_json::from_value(value).map_err(|e| err(&e))?;
-		let end = env
-			.ops
-			.last()
-			.map(|entry| entry.seq + 1)
-			.unwrap_or(env.checkpoint_seq);
-		Ok((env.data, env.ops, Some(end)))
-	} else {
-		Ok((
+	let Some(format) = value.get("spine_seal") else {
+		return Ok((
 			serde_json::from_value(value).map_err(|e| err(&e))?,
 			Vec::new(),
 			None,
-		))
+		));
+	};
+	let format = format
+		.as_u64()
+		.and_then(|v| u32::try_from(v).ok())
+		.ok_or_else(|| HeadError::Parse(format!("`spine_seal` is {format}, not a format")))?;
+	if format > SPINE_SEAL_FORMAT {
+		return Err(HeadError::FromTheFuture {
+			format,
+			reads: SPINE_SEAL_FORMAT,
+		});
 	}
+	let env: EnvelopeIn<S::Data, S::Op> =
+		serde_json::from_value(value).map_err(|e| err(&e))?;
+	let end = env
+		.ops
+		.last()
+		.map(|entry| entry.seq + 1)
+		.unwrap_or(env.checkpoint_seq);
+	Ok((env.data, env.ops, Some(end)))
 }
 
 /// The seal lane's stateful half: the newest checkpoint's Data, serialized
@@ -353,5 +406,41 @@ mod tests {
 			before.len() + 1,
 			"a fresh base was cut"
 		);
+	}
+
+	/// The envelope carries its own format number, and a reader refuses one
+	/// from a newer build **by name** rather than folding whatever fields
+	/// it happens to recognise (FED-8). Today's shape with a bumped number
+	/// is the sharpest case: every field parses, and it must still refuse.
+	#[test]
+	fn an_envelope_from_a_newer_build_is_refused_by_name() {
+		let (_dir, spine) = setup("future");
+		put(&spine, 1, "a");
+		let mut sealer = Sealer::new(spine.clone());
+		let bytes = sealer.envelope(get_secs()).unwrap();
+		let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+		value["spine_seal"] = serde_json::json!(SPINE_SEAL_FORMAT + 1);
+		let future = serde_json::to_vec(&value).unwrap();
+
+		let err = from_pool_head::<Toy>(&future).expect_err("a newer format is refused");
+		assert!(
+			err.contains("newer") || err.contains("upgrade"),
+			"the refusal says what to do: {err}"
+		);
+		assert_eq!(
+			fold_pool_head::<Toy>(&future).unwrap_err(),
+			HeadError::FromTheFuture {
+				format: SPINE_SEAL_FORMAT + 1,
+				reads: SPINE_SEAL_FORMAT,
+			}
+		);
+
+		// …and torn bytes are the other refusal, told apart from the future
+		// so a boot can say which it hit.
+		let torn = br#"{"spine_seal":1,"checkpoint_seq":1,"data":{"notes":"no"},"ops":[]}"#;
+		assert!(matches!(
+			fold_pool_head::<Toy>(torn).unwrap_err(),
+			HeadError::Parse(_)
+		));
 	}
 }

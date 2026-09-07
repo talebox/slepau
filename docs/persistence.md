@@ -110,6 +110,13 @@ per commit — household RPO ≈ 0 — while total pool bytes go *down*.
 - One heuristic, one trim rule derived from it, no independent timers. The
   2-hour backup ritual retires; "the timer" becomes the checkpoint policy,
   which is data-driven.
+- **The envelope carries its own format number** (`spine_seal`), and the
+  boot ladder refuses one from a newer build by name — the same "old code
+  never reads data from the future" the pool head already enforces one
+  layer down — and equally refuses a head that verified and doesn't fold.
+  A head that *exists* never becomes an empty default: that DB would be
+  sealed back over the real one within the hour. The legacy plaintext
+  backups and the empty default are for a box with no head at all.
 
 Plaintext dumps survive only as an **explicit, on-demand CLI export** —
 break-glass against our own crypto bugs, eyes open — never a rotation writing

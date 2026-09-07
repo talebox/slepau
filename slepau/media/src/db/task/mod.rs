@@ -277,13 +277,19 @@ pub async fn conversion_service(
 							send_tasks(&db);
 						}
 
-						if let Some(task) = task {
+						// The artifact's fate: onto its record, or off the disk. A
+						// task the queue no longer has finished a file all the same
+						// — its media was deleted while the build ran (`DB::del`
+						// purges pending work and answers its waiters) — and that
+						// file belongs to nothing: it goes now, not at the next
+						// boot's sweep (MEDIA-5)
+						let mut stale = Vec::new();
+						if let Some(task) = &task {
 
 							let time = Instant::now() - task.started.expect("This task should have started before finishing :|");
 
 							// let meta: FileMeta = (&data).into();
 							// tokio::fs::write(out_path.clone(), data).await.unwrap();
-							let mut stale = Vec::new();
 							{
 								let db = db.read().unwrap();
 								if let Some(m) = db.get(task._ref.id) {
@@ -301,9 +307,13 @@ pub async fn conversion_service(
 									stale.extend(out_path);
 								}
 							}
-							for path in stale {
-								tokio::fs::remove_file(path).await.ok();
-							}
+						} else {
+							stale.extend(out_path);
+						}
+						for path in stale {
+							tokio::fs::remove_file(path).await.ok();
+						}
+						if let Some(task) = task {
 							// Notify
 							for callback in task.callbacks {
 								if let Some(err) = err.clone() {
@@ -614,6 +624,105 @@ mod test {
 			.expect("shutdown answers, not hangs")
 			.ok();
 		service.await.unwrap();
+	}
+
+	/// MEDIA-5: a record deleted while its conversion runs. The delete
+	/// purges the queue and answers the waiter at once; the artifact that
+	/// finishes afterwards belongs to nothing and goes at once too — not
+	/// at the next boot's sweep.
+	#[tokio::test]
+	async fn a_delete_mid_conversion_cleans_up_and_answers_the_waiter() {
+		crate::test_env::init();
+		let db = LockedAtomic::new(std::sync::RwLock::new(DB::default()));
+		// A still big enough that its decode outlasts the delete below; a
+		// record from before the store, so its original is its own flat file
+		let id = MediaId::from(5000u64);
+		let original = crate::db::blobs::legacy_path(id);
+		std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+		image::RgbImage::new(5000, 5000)
+			.save_with_format(&original, image::ImageFormat::Png)
+			.unwrap();
+		db.write().unwrap().add(
+			Media {
+				id,
+				meta: raster_meta(SourceKind::Raster, 5000, 5000),
+				tier: Tier::Kept,
+				..Default::default()
+			},
+			"alice".into(),
+		);
+
+		let (task_tx, task_rx) = mpsc::channel(8);
+		let (shutdown_tx, shutdown_rx) = watch::channel(());
+		let (resource_tx, mut resource_rx) = broadcast::channel(64);
+		let service = tokio::spawn(conversion_service(
+			db.clone(),
+			shutdown_rx,
+			resource_tx,
+			task_rx,
+			swept(),
+		));
+		let _ref =
+			VersionReference::from((id, VersionString::from("type=image/webp&max=500_2")));
+		let out = _ref.path_out();
+		let (sender, receiver) = oneshot::channel();
+		task_tx
+			.send(Task::from((10, _ref.clone(), sender)))
+			.await
+			.unwrap();
+
+		// In flight…
+		tokio::time::timeout(std::time::Duration::from_secs(10), async {
+			loop {
+				let started = db
+					.read()
+					.unwrap()
+					.task_queue
+					.iter()
+					.any(|t| t._ref == _ref && t.started.is_some());
+				if started {
+					break;
+				}
+				tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+			}
+		})
+		.await
+		.expect("the build starts");
+		// …and past its first look at the record (the build's opening
+		// step), into a decode that takes a good while longer than this
+		tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+		while resource_rx.try_recv().is_ok() {}
+
+		assert!(matches!(db.write().unwrap().del(id, "alice"), Ok(Some(_))));
+		let answer = tokio::time::timeout(std::time::Duration::from_secs(5), receiver)
+			.await
+			.expect("answered at once, not left hanging");
+		assert!(
+			matches!(answer, Ok(Err(DbError::NotFound))),
+			"the waiter gets the sentence: {answer:?}"
+		);
+
+		// The build finishes into nothing; the loop's next task count is it
+		tokio::time::timeout(std::time::Duration::from_secs(120), async {
+			loop {
+				match resource_rx.recv().await {
+					Ok(m) if m.message.resource == "tasks" => break,
+					Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {},
+					Err(_) => panic!("the service went away"),
+				}
+			}
+		})
+		.await
+		.expect("the build finishes");
+		assert!(
+			!out.exists(),
+			"a deleted record's artifact goes at once: {}",
+			out.display()
+		);
+
+		shutdown_tx.send(()).unwrap();
+		service.await.unwrap();
+		std::fs::remove_file(original).ok();
 	}
 
 	/// MEDIA-2: the boot sweeps go first. The load fills the queue before

@@ -18,6 +18,16 @@ Status:
   encoders; X-Accel offload, `type=auto` negotiation, `202 + Retry-After`,
   probe-driven frontend, scrub previews, cover art).
 - Deferred on purpose: decode-source selection (see the endgame section).
+- **2026-09-07** — the robustness pass (`docs/robustness_2026-09-06.md`
+  §3.6): boot self-healing grew the blob store's half — an orphan sweep
+  keyed on the record index, counted at once and collected past the
+  history window, with a vreji row (`media_orphans`); the doors settle
+  their upload temps under the index lock so a record born after its
+  bytes' last tenant left still has them (MEDIA-1b), and `have` answers
+  from the index so a crashed ingest heals on the next run; a delete
+  mid-conversion answers its waiters with a 410 and the finished artifact
+  goes at once (MEDIA-5); webp targets are fitted to libwebp's 16383 px
+  ceiling at plan time, with the encoder's own backstop (MEDIA-6).
 
 Sections tagged *(P4)* / *(P5)* / *(P6)* below are **as built** unless they say
 otherwise.
@@ -394,6 +404,11 @@ the request asked for "no more than 4k", which the source was already inside.
   version entry rather than nulling its error string: a failed entry has no
   file, so "no artifact, no entry" keeps the index honest and the request
   re-plans from scratch.
+- **Deleted mid-build** *(MEDIA-5)*: `DB::del` purges the record's queued
+  conversions and answers their waiters (`media_get` says `410 Gone`, "That
+  file was deleted while I was converting it."); a build already running
+  finishes into nothing, and the task loop removes the artifact it made
+  instead of leaving it for the next boot's `cache_sweep`.
 
 ### Properties pinned by tests
 
@@ -622,6 +637,8 @@ public API for CPU and disk unless bounded deliberately:
 | Versions per media | ✅ *(P4)* Hard cap (`plan::VERSIONS_CAP` = 64) as backstop, enforced in `DB::record_version` — the single place a finished conversion lands. On insert past the cap, evict the entry with the lowest `count` (tie: largest bytes — free the most disk), never a default key or the just-inserted one; its cache file comes back to the task loop to be deleted off the runtime. Protected keys are resolved *through the planner* (`protected_keys`), because a stored default (`c_v=h264&…`) and the fully-specified key it builds aren't the same string. |
 | `VersionInfo.count` | ✅ Bumped in `resolve_key` — the one path every artifact hit passes through — under the *media's own* write lock (the DB-level lock stays read-only; `_tick`'s once-per-boot resolution noise is negligible). Eviction needs real usage data more than it needs elegance. |
 | Image decode | ✅ `image::Limits` on every decode (1 GiB alloc, 32k per side; `convert::load_limited`) + source ceiling (>250MP raster → `Invalid` at *plan* time — rejected in the pure layer, not deep in a worker). The ceiling is checked where the plan would *build*, after the artifact search, so serving the original or an already-built version still costs no decode. A 60000×60000 PNG bomb was a process-OOM for every route in the binary. |
+| WebP dimension | ✅ *(MEDIA-6)* libwebp aborts past 16383 px on a side (`plan::WEBP_MAX_DIMENSION`) — a legal panorama well under the pixel ceiling used to take the conversion thread down and be retried, to the same end, every boot. `normalize` fits every `image/webp` target inside it (the fitted `max` is the key, idempotent like every other step); `save_webp_lossy` downscales as a backstop for a source the planner couldn't measure. |
+| Blob orphans | ✅ *(MEDIA-4)* A blob in the fanout no record holds (`by_hash`) is an orphan — a crash between a land and its add. `def::orphan_sweep` runs with the boot sweeps, before the conversion service: counted at once, collected past `MEDIA_HISTORY_WINDOW_SECS` (the anchor's invariant: GC's grace ≥ the history window); an empty index removes nothing (a lost spine, not a store of leftovers); the counts ride a `media_orphans` vreji row. `ingest::have` answers from the index, so an orphan is asked for again and gets its record back on the next run. |
 | Decode concurrency | ✅ *(MEDIA-3)* A still's slot price is its source pixels: ⌈pixels / 16 MP⌉ (`task::SLOT_PIXELS`), at least 1, at most `cpus` — so with the budget of `cpus` slots the aggregate decode peak is bounded at ~cpus × 128 MB (8 bytes a pixel: the RGBA decode plus the webp encoder's copy; 2 GB on a 16-core box). A 12 MP phone photo costs one slot, a 48 MP one three, the 250 MP ceiling every slot on a 16-core box (it runs alone). Unprobed stills cost one until the probe sweep sizes them; video/audio keep their `cpus / 4` share. Before this every raster cost one slot: sixteen 2 GB decodes at once. |
 | External tools | ✅ `db/tool.rs`: every spawn gets `nice -n 10` (rebuild storms must not starve the web server), stdin `/dev/null` + ffmpeg `-nostdin` (never block on a tty), stdout/stderr captured, and a **wall-clock kill** — `60s + 6×duration` capped at 1h for transcodes, `60s + duration` for remuxes (a faststart rewrite of a multi-GB camera file still moves real bytes), 60s for thumbnails, 15s for ffprobe. Generous multiples — the point is "never wedged forever", not tight SLAs. Poll `try_wait` + kill; no new dependency. |
 | Recorded errors | ✅ Cleared at boot (see error lifecycle) — bounded single retry, no permanent poison. |
@@ -1025,6 +1042,15 @@ frontend change at all. P6 is where the frontend finally reads the probe
 - **`.part` everywhere**: uploads and conversions; boot reaps stragglers;
   `cache_sweep` only trusts final names, and version keys are normalized at
   queue time so `filename_out` is stable.
+- **`blobs::land` keeps its temp when the store already holds the bytes**
+  — the door settles it (`blobs::settle`) under the same guard as its
+  record, so a last-owner delete in between can't leave a record at
+  nothing (MEDIA-1b). A door that lands and forgets to settle leaves a
+  `.part` for the next boot's `clean_parts`; sniff and probe from
+  `Landed::own()`, never from the store's copy.
+- **libwebp's 16383 px ceiling is an abort, not an error**: the `webp`
+  crate panics past it. The planner fits webp targets (`fit_webp`) and the
+  encoder downscales as a backstop; never hand libwebp a raw decode.
 - **Cache headers are safe**: responses cache for a year, but version URLs
   are content-hashed (`hash(id:version)`) — any param change is a new URL.
 - **`tick_all()` runs at every load** and clears the queue — initial

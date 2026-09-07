@@ -403,11 +403,11 @@ fn invert(
 			if tree.stat(*id).is_some() {
 				return Err(moved_since(*id));
 			}
-			// The re-link points at bytes the store still holds: there is no
-			// blob GC yet, and when one lands its grace period must be ≥ the
-			// history window (docs/anchor.md's invariant, checked beside
-			// `MEDIA_HISTORY_WINDOW_SECS`) — so a within-window undo can never
-			// point at collected bytes.
+			// The re-link points at bytes the store still holds — the door
+			// checked before rehearsing (`undo`): the blob GC's grace
+			// (`def::orphan_sweep`, `MEDIA_HISTORY_WINDOW_SECS`) is ≥ the
+			// history window, so within it only a delete can have taken
+			// them, and the door refuses those.
 			tree.restore(entry.clone(), *parent, name)
 		},
 		Op::TreeUpsert { .. } => {
@@ -515,6 +515,29 @@ pub async fn undo(
 			}
 		}
 
+		// The anchor's other invariant (docs/anchor.md): a record's tree
+		// names return only with its bytes. A last-owner delete unfiles its
+		// record's `tree/` names as journaled removals (`DB::unfile`) — and
+		// takes the bytes; putting such a name back before they're here
+		// again would be a name at nothing, through the delete door.
+		// Refused until they're back (a re-upload does it).
+		for e in &entries {
+			if let Op::TreeRm {
+				entry: Some(entry), ..
+			} = &e.op
+				&& let Some(b3) = entry.blob
+				&& !store::path(&b3).exists()
+			{
+				return Err((
+					StatusCode::CONFLICT,
+					format!(
+						"Change {}: its bytes aren't here anymore — bring the file back first.",
+						e.seq
+					),
+				));
+			}
+		}
+
 		// The rehearsal: every inversion on a copy, all-or-nothing
 		{
 			let spine = db.spine().expect("checked above");
@@ -593,7 +616,7 @@ mod tests {
 			std::path::Path::new(MEDIA_FOLDER.as_str()).join(format!("{}.part", b3.hex()));
 		fs::create_dir_all(temp.parent().unwrap()).unwrap();
 		fs::write(&temp, data).unwrap();
-		store::land(&temp, &b3).unwrap();
+		store::settle(&store::land(&temp, &b3).unwrap()).unwrap();
 		b3
 	}
 
@@ -1091,6 +1114,84 @@ mod tests {
 			"tree/ itself stays — its implicit birth isn't anyone's to unmake"
 		);
 		assert_eq!(put_back.undone.len(), 1, "the birth row was skipped");
+	}
+
+	/// The anchor's invariant through the delete door: a last-owner delete
+	/// unfiles its record's `tree/` names *and* takes the bytes, so the
+	/// journaled removals it leaves must not undo into a name at nothing.
+	/// Refused until the bytes are back; then the name returns with them.
+	#[tokio::test]
+	async fn undoing_the_unfiling_of_a_deleted_record_refuses_until_its_bytes_are_back() {
+		let (db, _dir) = spined("unfiled");
+		let data = b"a photo anna deleted";
+		let b3 = land(data);
+		let record = |db: &LockedAtomic<DB>, id: u64| {
+			let mut meta = crate::db::meta::FileMeta::from(&data.to_vec());
+			meta._type = "image/png".into();
+			db.write()
+				.unwrap()
+				.add(
+					crate::db::Media {
+						id: id.into(),
+						meta,
+						..Default::default()
+					},
+					"anna".into(),
+				)
+				.read()
+				.unwrap()
+				.id
+		};
+		let id = record(&db, 1);
+		let file = call(
+			&db,
+			"anna",
+			"link",
+			json!({"parent": "", "name": "photo.jpg", "blake3": b3}),
+		)
+		.await
+		.unwrap();
+
+		// The delete door: record, bytes and the tree/ name all go
+		let (tx, _rx) = tokio::sync::broadcast::channel(4);
+		let deleted = crate::ends::media_delete(
+			axum::extract::Path(id),
+			test_ip(),
+			Extension(user("anna")),
+			Extension(db.clone()),
+			Extension(tx),
+		)
+		.await;
+		assert!(deleted.is_ok());
+		assert!(!store::path(&b3).exists(), "the bytes went");
+		assert!(db.read().unwrap().tree().stat(file).is_none(), "unfiled");
+		let seq = db
+			.read()
+			.unwrap()
+			.spine()
+			.unwrap()
+			.oplog_since(0, usize::MAX)
+			.into_iter()
+			.find(|e| matches!(&e.op, Op::TreeRm { id, .. } if *id == file))
+			.map(|e| e.seq)
+			.expect("the unfiling is journaled as a removal");
+
+		let err = undo_call(&db, "anna", json!({"seq": seq}))
+			.await
+			.expect_err("a name at nothing");
+		assert_eq!(err.0, StatusCode::CONFLICT);
+		assert!(err.1.contains("bytes"), "{}", err.1);
+		assert!(db.read().unwrap().tree().stat(file).is_none());
+
+		// The bytes come back (a re-upload births their record); the name follows
+		assert_eq!(land(data), b3);
+		record(&db, 2);
+		undo_call(&db, "anna", json!({"seq": seq})).await.unwrap();
+		assert_eq!(
+			db.read().unwrap().tree().stat(file).and_then(|e| e.blob),
+			Some(b3),
+			"the name is back, on the same bytes"
+		);
 	}
 
 	#[tokio::test]

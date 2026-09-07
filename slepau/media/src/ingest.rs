@@ -59,10 +59,13 @@ pub struct HaveOut {
 
 /// The have-protocol: which of these hashes aren't anchored here yet?
 ///
-/// A stat on the blob's fanout path is the O(1) truth test — the store is
-/// write-once and verified, so presence of the file is presence of the
-/// bytes.
+/// Anchored means *on record*: the index (`by_hash`, one lookup a hash)
+/// is the truth, not a stat on the fanout. A blob the store holds with no
+/// record — a land whose add never came — is an orphan the boot sweep
+/// collects past its grace ([`crate::db::def::orphan_sweep`]); asking for
+/// it again is what gets it its record back on the very next run.
 pub async fn have(
+	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Json(body): Json<HaveIn>,
 ) -> Result<Json<HaveOut>, (StatusCode, String)> {
@@ -84,21 +87,14 @@ pub async fn have(
 			)
 		})?);
 	}
-	// Blocking fs (a stat per hash), so off the runtime
-	let missing = tokio::task::spawn_blocking(move || {
+	let missing = {
+		let db = db.read().unwrap();
 		hashes
 			.into_iter()
-			.filter(|b3| !store::path(b3).exists())
+			.filter(|b3| db.id_by_hash(b3).is_none())
 			.map(|b3| b3.hex())
 			.collect()
-	})
-	.await
-	.map_err(|e| {
-		(
-			StatusCode::INTERNAL_SERVER_ERROR,
-			format!("Couldn't check the store: {e}"),
-		)
-	})?;
+	};
 	Ok(Json(HaveOut { missing }))
 }
 
@@ -160,16 +156,20 @@ pub async fn blobs(
 		let filename = field.file_name().map(sanitize_filename).unwrap_or_default();
 
 		let dest = store::path(&b3);
+		// This door's land, when the store doesn't hold the bytes yet — and
+		// the guard on its temp, alive to the end of this part: a client
+		// dying mid-batch (dacru kill -9 — normal operation, not a corner)
+		// drops this future at an await point, and only a destructor runs
+		// then. After the settle below the temp is gone and the guard
+		// removes nothing.
+		let mut landing: Option<store::Landed> = None;
+		let mut _temp: Option<TempGuard> = None;
 		if !dest.exists() {
 			// Stream to a `.part` first (a crash never leaves a file that
 			// looks complete), then land verified — write-once, off the
 			// runtime because landing rehashes.
 			let temp = folder.join(format!("ingest_{}_{}.part", b3.hex(), MediaId::default()));
-			// The guard owns the temp until it lands: a client dying mid-batch
-			// (dacru kill -9 — normal operation, not a corner) drops this
-			// future at an await point, and only a destructor runs then. After
-			// a land the file has moved and the guard removes nothing.
-			let _temp = TempGuard(temp.clone());
+			_temp = Some(TempGuard(temp.clone()));
 			let write = async {
 				let mut file = tokio::fs::File::create(&temp)
 					.await
@@ -208,59 +208,103 @@ pub async fn blobs(
 						)
 					})?
 			};
-			if let Err(why) = land {
-				refused.push(Refused {
-					hash: b3.hex(),
-					why,
-				});
-				continue;
+			match land {
+				Ok(l) => landing = Some(l),
+				Err(why) => {
+					refused.push(Refused {
+						hash: b3.hex(),
+						why,
+					});
+					continue;
+				},
 			}
 		}
 
 		// The bytes are anchored — make sure the caller owns a record for
-		// them. Dedup semantics: existing content gains an owner, and a
+		// them, under one guard with the store's last word (MEDIA-1b): a
+		// record the look-up found can be gone by the join, and bytes the
+		// stat saw can be unlinked by their last owner's delete before the
+		// add. Index and file are checked together, so a record never
+		// points at nothing — and a kept temp steps in where the blob
+		// went. Dedup semantics: existing content gains an owner, and a
 		// record's tier is never flipped here — the gallery's stay in the
 		// gallery, fresh content is born `kept` (the attic: never ticked,
 		// no quota, no views).
-		let existing = db.read().unwrap().get_by_hash(&b3);
-		if let Some(existing) = existing {
-			let id = existing.read().unwrap().id;
-			if !filename.is_empty() && existing.read().unwrap().name.is_empty() {
-				// Through `DB::patch`, so the spine and the journal see it too
-				db.write()
-					.unwrap()
-					.patch(id, Some(filename), None, None)
-					.ok();
-			}
-			db.write().unwrap().add_owner(id, user_claims.user.clone());
-		} else {
-			let id = db.read().unwrap().new_id();
-			// Mime sniff + exif only — no probe, no pre-warm: the attic
-			// builds derivables on demand
-			let meta = {
-				let dest = dest.clone();
-				tokio::task::spawn_blocking(move || {
-					FileMeta::from_path_parts(&dest, Some(b3), None)
+		let existing = db.read().unwrap().id_by_hash(&b3);
+		// Mime sniff + exif only — no probe, no pre-warm: the attic builds
+		// derivables on demand. Only a fresh record needs it, read off the
+		// copy nobody can unlink under us where there is one
+		let meta = match existing {
+			Some(_) => None,
+			None => {
+				let own = landing
+					.as_ref()
+					.map(|l| l.own().to_path_buf())
+					.unwrap_or_else(|| dest.clone());
+				Some(
+					tokio::task::spawn_blocking(move || {
+						FileMeta::from_path_parts(&own, Some(b3), None)
+					})
+					.await
+					.map_err(|e| {
+						(
+							StatusCode::INTERNAL_SERVER_ERROR,
+							format!("Meta error: {e}"),
+						)
+					})?,
+				)
+			},
+		};
+		let recorded = {
+			let mut db = db.write().unwrap();
+			let joined = db
+				.id_by_hash(&b3)
+				.and_then(|id| {
+					if !filename.is_empty()
+						&& db
+							.get(id)
+							.is_some_and(|m| m.read().unwrap().name.is_empty())
+					{
+						// Through `DB::patch`, so the spine and the journal see it too
+						db.patch(id, Some(filename.clone()), None, None).ok();
+					}
+					db.add_owner(id, user_claims.user.clone())
 				})
-				.await
-				.map_err(|e| {
-					(
-						StatusCode::INTERNAL_SERVER_ERROR,
-						format!("Meta error: {e}"),
-					)
-				})?
-			};
-			db.write().unwrap().add(
-				Media {
-					id,
-					name: filename,
-					tier: Tier::Kept,
-					meta,
-					arrival: Some(arrival.clone()),
-					..Default::default()
-				},
-				user_claims.user.clone(),
-			);
+				.is_some();
+			let recorded = joined
+				|| match meta {
+					// Ours (fresh, or a kept temp about to step in), or still
+					// in the store: on record from here
+					Some(meta) if landing.is_some() || dest.exists() => {
+						let id = db.new_id();
+						db.add(
+							Media {
+								id,
+								name: filename,
+								tier: Tier::Kept,
+								meta,
+								arrival: Some(arrival.clone()),
+								..Default::default()
+							},
+							user_claims.user.clone(),
+						);
+						true
+					},
+					_ => false,
+				};
+			if let Some(l) = &landing
+				&& let Err(e) = store::settle(l)
+			{
+				log::error!("Couldn't settle the temp for blob {}: {e}", b3.hex());
+			}
+			recorded
+		};
+		if !recorded {
+			refused.push(Refused {
+				hash: b3.hex(),
+				why: "Those bytes left while you were sending them — send them again.".into(),
+			});
+			continue;
 		}
 		landed.push(b3.hex());
 	}
@@ -320,9 +364,10 @@ pub struct TreeOut {
 
 /// Takes a spooled `.part` with it on drop — including the drop nobody
 /// writes code after: the handler future dying with its client mid-stream.
-/// [`store::land`] moves or removes the file itself, so after it runs this
-/// is a no-op; every other exit is a crash this cleans up at once instead
-/// of leaving for the next boot's [`crate::db::def::clean_parts`].
+/// [`store::land`] moves the file, or keeps it for [`store::settle`] to
+/// move or remove under the record's guard; after either this is a no-op.
+/// Every other exit is a crash this cleans up at once instead of leaving
+/// for the next boot's [`crate::db::def::clean_parts`].
 struct TempGuard(std::path::PathBuf);
 impl Drop for TempGuard {
 	fn drop(&mut self) { std::fs::remove_file(&self.0).ok(); }
@@ -500,14 +545,15 @@ mod tests {
 
 	fn hex_of(data: &[u8]) -> String { blake3::hash(data).to_hex().to_string() }
 
-	/// Lands `data` in the store directly, like a finished upload did.
+	/// Lands `data` in the store directly, like a finished upload did — and
+	/// no record: what a crash between a land and its add leaves.
 	fn land(data: &[u8]) -> BlobHash {
 		let b3 = BlobHash::from(blake3::hash(data));
 		let temp =
 			std::path::Path::new(MEDIA_FOLDER.as_str()).join(format!("{}.part", b3.hex()));
 		fs::create_dir_all(temp.parent().unwrap()).unwrap();
 		fs::write(&temp, data).unwrap();
-		store::land(&temp, &b3).unwrap();
+		store::settle(&store::land(&temp, &b3).unwrap()).unwrap();
 		b3
 	}
 
@@ -574,40 +620,65 @@ mod tests {
 		.expect("the journal should be accepted")
 	}
 
+	/// Anchored means on record. Bytes in the store with no record — a land
+	/// whose add never came — are asked for again, and the re-send is what
+	/// gets them their record back (MEDIA-4's other half: an orphan heals
+	/// on the next run instead of waiting for the sweep).
 	#[tokio::test]
 	async fn have_answers_the_missing_subset() {
-		new_db();
-		let known = land(b"have: already anchored").hex();
+		let db = new_db();
+		let data = b"have: already anchored";
+		let known = hex_of(data);
+		post_blobs(&db, "ingester", &[(&known, None, data)]).await;
 		let unknown = hex_of(b"have: never sent");
+		let orphan_data = b"have: landed, never recorded";
+		let orphan = land(orphan_data).hex();
 
-		let Json(out) = have(
-			Extension(user("ingester")),
-			Json(HaveIn {
-				hashes: vec![known, unknown.clone()],
-			}),
-		)
-		.await
-		.unwrap();
-		assert_eq!(out.missing, vec![unknown], "only the unanchored half");
+		let ask = |hashes: Vec<String>| {
+			have(
+				Extension(db.clone()),
+				Extension(user("ingester")),
+				Json(HaveIn { hashes }),
+			)
+		};
+		let Json(out) = ask(vec![known, unknown.clone(), orphan.clone()])
+			.await
+			.unwrap();
+		assert_eq!(
+			out.missing,
+			vec![unknown, orphan.clone()],
+			"only the unrecorded half"
+		);
+
+		// The re-send births the orphan's record; then it's had
+		let out = post_blobs(&db, "ingester", &[(&orphan, None, orphan_data)]).await;
+		assert_eq!(out.landed, vec![orphan.clone()]);
+		assert!(
+			db.read()
+				.unwrap()
+				.id_by_hash(&orphan.parse().unwrap())
+				.is_some(),
+			"on record now"
+		);
+		let Json(out) = ask(vec![orphan]).await.unwrap();
+		assert!(out.missing.is_empty());
 
 		// And garbage is named, not guessed at
-		let err = have(
-			Extension(user("ingester")),
-			Json(HaveIn {
-				hashes: vec!["not-a-hash".into()],
-			}),
-		)
-		.await;
+		let err = ask(vec!["not-a-hash".into()]).await;
 		assert_eq!(err.err().map(|(s, _)| s), Some(StatusCode::BAD_REQUEST));
 	}
 
 	#[tokio::test]
 	async fn the_doors_need_a_login() {
 		let db = new_db();
-		let err = have(Extension(user("public")), Json(HaveIn { hashes: vec![] }))
-			.await
-			.err()
-			.map(|(s, _)| s);
+		let err = have(
+			Extension(db.clone()),
+			Extension(user("public")),
+			Json(HaveIn { hashes: vec![] }),
+		)
+		.await
+		.err()
+		.map(|(s, _)| s);
 		assert_eq!(err, Some(StatusCode::FORBIDDEN));
 
 		let err = blobs(

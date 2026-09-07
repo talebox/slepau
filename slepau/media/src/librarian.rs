@@ -680,7 +680,7 @@ mod tests {
 			.join(format!("{}.part", b3.hex()));
 		std::fs::create_dir_all(temp.parent().unwrap()).unwrap();
 		std::fs::write(&temp, data).unwrap();
-		store::land(&temp, &b3).unwrap();
+		store::settle(&store::land(&temp, &b3).unwrap()).unwrap();
 		b3
 	}
 

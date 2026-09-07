@@ -5,7 +5,7 @@ use std::{
 
 use common::utils::{DbError, LockedAtomic};
 use image::{DynamicImage, ImageFormat};
-use log::{error, info};
+use log::{error, info, warn};
 use media::CACHE_FOLDER;
 
 use crate::db::{
@@ -342,6 +342,28 @@ const WEBP_QUALITY: f32 = 80.0;
 /// pixels, while attacker-supplied bytes keep meeting the memory-safe readers
 /// in [`load_limited`].
 fn save_webp_lossy(img: &DynamicImage, path: &Path) -> Result<(), String> {
+	// libwebp's ceiling is a hard abort, not an error. The planner fits
+	// every webp target inside it (`plan::WEBP_MAX_DIMENSION`); this is the
+	// backstop for a source it couldn't measure — a smaller preview beats
+	// a dead conversion thread retried to the same end every boot
+	let limit = plan::WEBP_MAX_DIMENSION;
+	let fitted;
+	let img = if img.width() > limit || img.height() > limit {
+		let (tw, th) = plan::target_dims(
+			img.width(),
+			img.height(),
+			&Max::Absolute(Some(limit as usize), Some(limit as usize)),
+		);
+		warn!(
+			"{}×{} is past what webp can hold ({limit} a side) — fitting it to {tw}×{th}.",
+			img.width(),
+			img.height()
+		);
+		fitted = resize(img, tw, th)?;
+		&fitted
+	} else {
+		img
+	};
 	let bytes = if img.color().has_alpha() {
 		let rgba = img.to_rgba8();
 		webp::Encoder::from_rgba(&rgba, rgba.width(), rgba.height()).encode(WEBP_QUALITY)
@@ -1221,6 +1243,24 @@ mod test {
 		assert!(!dir.join("out.part.png").exists());
 		assert_eq!(meta_out._type, "image/webp");
 		dims_of(&path)
+	}
+
+	/// MEDIA-6: libwebp's encoder aborts past 16383 px on a side. The
+	/// planner keeps every webp target inside it; this is the encoder's
+	/// own backstop for a source the planner couldn't measure — a smaller
+	/// preview, never a dead conversion thread.
+	#[test]
+	fn the_webp_encoder_never_takes_a_side_past_libwebps_limit() {
+		let dir = temp_dir("webp_limit");
+		let out = dir.join("wide.webp");
+		let img = DynamicImage::new_rgb8(plan::WEBP_MAX_DIMENSION + 1, 2);
+		save_webp_lossy(&img, &out).unwrap();
+		let (w, h) = image::image_dimensions(&out).unwrap();
+		assert!(
+			w <= plan::WEBP_MAX_DIMENSION && h <= plan::WEBP_MAX_DIMENSION,
+			"{w}×{h}"
+		);
+		assert_eq!(h, 2, "the short side keeps its size");
 	}
 
 	#[test]

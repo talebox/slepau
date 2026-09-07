@@ -37,14 +37,36 @@ pub fn hash_file(path: &Path) -> std::io::Result<BlobHash> {
 	Ok(hasher.finalize().into())
 }
 
+/// What a [`land`] answers: where the bytes sit, and whether the temp is
+/// still this door's to settle.
+#[derive(Debug)]
+pub struct Landed {
+	/// The blob's path in the store.
+	pub dest: PathBuf,
+	/// The temp, still on disk — only when the store already held the
+	/// bytes. That copy is some other record's until this door's record is
+	/// on the index, and a last-owner delete can take it in between
+	/// (MEDIA-1b); [`settle`] closes that window.
+	pub temp: Option<PathBuf>,
+}
+impl Landed {
+	/// A copy nobody can unlink under this door: the temp while there is
+	/// one, the blob otherwise (a fresh blob has no record yet, so no
+	/// delete reaches it, and the orphan sweep leaves anything this young
+	/// alone). Sniff and probe from here.
+	pub fn own(&self) -> &Path { self.temp.as_deref().unwrap_or(&self.dest) }
+}
+
 /// Lands a finished temp file in the store as `b3` — the write-once door.
 ///
 /// The temp is rehashed and a mismatch is refused (temp removed): the
 /// stream was hashed as it arrived, but what's *stored* under a name must
 /// be what the name says, and this is the one moment that's cheap to prove.
 /// An already-present blob is never overwritten — identical content, first
-/// writer wins, the temp is just dropped.
-pub fn land(temp: &Path, b3: &BlobHash) -> Result<PathBuf, String> {
+/// writer wins — but the temp then *stays*, for [`settle`]: between this
+/// and the door's record, the last owner of the copy in the store can
+/// delete it (MEDIA-1b), and a record born after that needs its own bytes.
+pub fn land(temp: &Path, b3: &BlobHash) -> Result<Landed, String> {
 	let actual =
 		hash_file(temp).map_err(|e| format!("Couldn't read back the upload: {e}"))?;
 	if actual != *b3 {
@@ -57,13 +79,40 @@ pub fn land(temp: &Path, b3: &BlobHash) -> Result<PathBuf, String> {
 	}
 	let dest = path(b3);
 	if dest.exists() {
-		std::fs::remove_file(temp).ok();
-		return Ok(dest);
+		return Ok(Landed {
+			dest,
+			temp: Some(temp.to_path_buf()),
+		});
 	}
 	std::fs::create_dir_all(dest.parent().unwrap())
 		.map_err(|e| format!("Couldn't make room in the store: {e}"))?;
 	std::fs::rename(temp, &dest).map_err(|e| format!("Couldn't land the upload: {e}"))?;
-	Ok(dest)
+	Ok(Landed { dest, temp: None })
+}
+
+/// The door's last step — under the DB guard, right after its record is
+/// on the index: the kept temp goes *into* the store when the blob went
+/// missing meanwhile (its last tenant deleted between the land and the
+/// add; the index now says these bytes are held, so they had better be
+/// there), and *away* when the blob is where it should be. A fresh land
+/// has nothing to settle. Answers whether the temp had to step in.
+///
+/// Under the guard because that is what makes the order total: a
+/// last-owner delete unlinks under the same guard
+/// ([`super::DB::release_blob`]), so it happened either before this —
+/// and the temp steps in — or after, against a record this door now
+/// co-owns, which is no last owner.
+pub fn settle(landed: &Landed) -> std::io::Result<bool> {
+	let Some(temp) = &landed.temp else {
+		return Ok(false);
+	};
+	if landed.dest.exists() {
+		std::fs::remove_file(temp).ok();
+		return Ok(false);
+	}
+	std::fs::create_dir_all(landed.dest.parent().unwrap())?;
+	std::fs::rename(temp, &landed.dest)?;
+	Ok(true)
 }
 
 /// Links (or copies) an existing original into the store *without removing
@@ -109,20 +158,55 @@ mod test {
 		let b3 = b3_of(data);
 		let temp_path = temp("land", data);
 
-		let dest = land(&temp_path, &b3).unwrap();
+		let landed = land(&temp_path, &b3).unwrap();
+		let dest = landed.dest.clone();
 		// The fanout shape: blobs/ab/cd/<hex>, all derived from the hash
 		let hex = b3.hex();
 		assert_eq!(dest, path(&b3));
 		assert!(dest.ends_with(format!("blobs/{}/{}/{hex}", &hex[0..2], &hex[2..4])));
 		assert_eq!(std::fs::read(&dest).unwrap(), data);
 		assert!(!temp_path.exists(), "the temp moved, not copied");
+		assert!(landed.temp.is_none(), "nothing left to settle");
+		assert_eq!(landed.own(), dest, "a fresh blob is the door's own");
 
 		// Write-once: a second land of the same content leaves the first
-		// blob alone and just drops its temp
+		// blob alone — and keeps its temp for `settle` (MEDIA-1b), which
+		// drops it now that the blob is still there
 		let temp_path = temp("land_again", data);
-		assert_eq!(land(&temp_path, &b3).unwrap(), dest);
+		let again = land(&temp_path, &b3).unwrap();
+		assert_eq!(again.dest, dest);
+		assert_eq!(again.temp.as_deref(), Some(temp_path.as_path()));
+		assert_eq!(again.own(), temp_path, "the door reads its own copy");
+		assert!(temp_path.exists(), "kept until the record is on the index");
+		assert_eq!(std::fs::read(&dest).unwrap(), data);
+		assert!(
+			!settle(&again).unwrap(),
+			"the blob was there; the temp goes"
+		);
 		assert!(!temp_path.exists());
 		assert_eq!(std::fs::read(&dest).unwrap(), data);
+		assert!(!settle(&landed).unwrap(), "a fresh land settles as a no-op");
+	}
+
+	/// MEDIA-1b's window, at the store: the bytes landed as known (the
+	/// temp kept), their last tenant deleted them before this door's
+	/// record existed — the settle puts the temp in as the blob.
+	#[test]
+	fn settling_relands_the_temp_when_the_blob_went_meanwhile() {
+		test_env::init();
+		let data = b"settle: bytes that left and came back";
+		let b3 = b3_of(data);
+		land(&temp("settle_first", data), &b3).unwrap();
+		let temp_path = temp("settle_second", data);
+		let known = land(&temp_path, &b3).unwrap();
+		assert!(known.temp.is_some());
+
+		// The last tenant's delete, between the land and the add
+		std::fs::remove_file(&known.dest).unwrap();
+
+		assert!(settle(&known).unwrap(), "the temp stepped in");
+		assert_eq!(std::fs::read(&known.dest).unwrap(), data);
+		assert!(!temp_path.exists());
 	}
 
 	#[test]

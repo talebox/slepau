@@ -87,8 +87,9 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				// boot (`load_existing` demoted to a repair tool). What's
 				// left is cheap at any scale: crashed uploads' leftovers,
 				// the one-time move of pre-fanout originals into the blob
-				// store, cache orphans. Anything written from here on is
-				// live work — the doors are open — and the sweeps leave it.
+				// store, cache and blob orphans. Anything written from here
+				// on is live work — the doors are open — and the sweeps
+				// leave it.
 				let since = SystemTime::now();
 				db::def::clean_parts(since);
 				db::def::migrate_legacy(&scan_db);
@@ -97,6 +98,9 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				// without re-reading a byte; the rest wait for the probe sweep
 				db::taken::backfill(&scan_db);
 				db::def::cache_sweep(&scan_db.read().unwrap(), since);
+				// The blob store's half (MEDIA-4): blobs no record holds are
+				// counted, and collected past the history window
+				db::def::orphan_sweep(&scan_db.read().unwrap(), since);
 				// The op-log keeps its window (MEDIA_HISTORY_WINDOW_SECS)
 				scan_db.read().unwrap().trim_oplog();
 			})

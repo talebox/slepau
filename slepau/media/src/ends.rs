@@ -168,11 +168,26 @@ pub async fn media_get(
 					let (sender, receiver) = tokio::sync::oneshot::channel();
 					let task = Task::from((10, _ref.clone(), sender));
 					db.write().unwrap().queue(task);
+					// Answered one way or another: the build's result, the
+					// sentence a delete mid-build leaves (`DB::purge_tasks`,
+					// MEDIA-5), or a loop that went away
 					receiver
 						.await
-						.map_err(|_| "Receiver error".into())
-						.flatten()
-						.map_err(|e| e.into_response())?;
+						.map_err(|_| {
+							(
+								StatusCode::SERVICE_UNAVAILABLE,
+								"The conversion went away before it answered — try again.",
+							)
+								.into_response()
+						})?
+						.map_err(|e| match e {
+							DbError::NotFound => (
+								StatusCode::GONE,
+								"That file was deleted while I was converting it.",
+							)
+								.into_response(),
+							e => e.into_response(),
+						})?;
 					path = match db.read().unwrap().version_path(_ref) {
 						VersionPath::Ready(_path) => _path,
 						_ => {
@@ -219,7 +234,17 @@ pub async fn media_get(
 
 	let mut buf = [0u8; 64];
 	if let Ok(_buf_size) = file.read(&mut buf).await {
-		file.rewind().await.unwrap(); // Reset the counter to start of file
+		// Back to the start for the body. A seek that fails is an answer,
+		// not a panic that takes the connection's task with it
+		if let Err(err) = file.rewind().await {
+			return Err(
+				(
+					StatusCode::INTERNAL_SERVER_ERROR,
+					format!("Read error: {err}"),
+				)
+					.into_response(),
+			);
+		}
 		let _type = infer::get(&buf);
 
 		let mut headers = HeaderMap::new();
@@ -494,8 +519,8 @@ pub struct MediaDeleted {
 /// Deletes a removed record's bytes: every cache artifact, and the
 /// original — unless another record still holds those bytes (a twin from
 /// before dedup checked under the lock, a legacy file that hashed to known
-/// bytes), in which case the blob is theirs now and stays. Answers whether
-/// the original went.
+/// bytes, a record born since the delete), in which case the blob is
+/// theirs now and stays. Answers whether the original went.
 async fn remove_media_files(
 	db: &LockedAtomic<DB>,
 	media: &Media,
@@ -511,26 +536,18 @@ async fn remove_media_files(
 		})
 		.collect::<Vec<_>>();
 
-	let removes = join_all(removes);
+	// The original: under the guard, so the tenant check and the unlink
+	// are one step (MEDIA-1b) — `DB::release_blob`. A record from before
+	// the store has a flat file of its own, nobody's to share.
+	let original = match media.meta.b3() {
+		Some(b3) => db.read().unwrap().release_blob(&b3),
+		None => std::fs::remove_file(media.original_path())
+			.map(|_| true)
+			.map_err(|_| DbError::from("File not found")),
+	};
 
-	// The index counts a blob's tenants: a row still there means a record
-	// still holds these bytes
-	let held = media
-		.meta
-		.b3()
-		.is_some_and(|b3| db.read().unwrap().get_by_hash(&b3).is_some());
-	if held {
-		removes.await;
-		return Ok(false);
-	}
-
-	let original = tokio::fs::remove_file(media.original_path());
-
-	let (_removes, original) = join!(removes, original);
-
+	join_all(removes).await;
 	original
-		.map(|_| true)
-		.map_err(|_| DbError::from("File not found"))
 }
 
 pub async fn media_delete(
@@ -1049,11 +1066,14 @@ pub async fn media_post(
 	};
 	let b3 = BlobHash::from(hash);
 
-	// Dedup: identical content already stored? Reuse it, adding this user as an owner
-	// Note: bound first so the read guard drops before any await
+	// Dedup: identical content already stored? Reuse it, adding this user
+	// as an owner. The look-up and the join are two guards apart, and the
+	// record can leave in between — its last owner deleting it (MEDIA-1b):
+	// then this upload *is* the bytes' record, and goes on below with the
+	// temp it still has. Note: bound first so the read guard drops before
+	// any await
 	let existing = db.read().unwrap().get_by_hash(&b3);
-	if let Some(existing) = existing {
-		tokio::fs::remove_file(&temp_path).await.ok();
+	let joined = if let Some(existing) = existing {
 		let existing_id = existing.read().unwrap().id;
 		// Fill an empty name from this upload's filename — don't overwrite a
 		// name an owner already set. Through `DB::patch`, so the spine and
@@ -1066,11 +1086,17 @@ pub async fn media_post(
 		} else {
 			false
 		};
-		let media = db
-			.write()
+		db.write()
 			.unwrap()
 			.add_owner(existing_id, user_claims.user.clone())
-			.expect("Media was just found by hash");
+			.map(|media| (existing_id, media, filled_name))
+	} else {
+		None
+	};
+	if let Some((existing_id, media, filled_name)) = joined {
+		// The blob is that record's, and this upload co-owns it now: no
+		// last-owner delete can reach it, and the temp has nothing to add
+		tokio::fs::remove_file(&temp_path).await.ok();
 		let media = media.read().unwrap().clone();
 		db.read().unwrap().persist_barrier();
 		crate::serve::conf().notify_saved();
@@ -1104,8 +1130,9 @@ pub async fn media_post(
 
 	// Land in the content-addressed store: fanout dirs, write-once,
 	// verified — see `db::blobs`. Blocking fs work (a rehash), so off the
-	// runtime.
-	let path = {
+	// runtime. The temp stays when the store already had the bytes; it is
+	// settled under the add's guard below.
+	let landed = {
 		let temp_path = temp_path.clone();
 		tokio::task::spawn_blocking(move || blobs::land(&temp_path, &b3))
 			.await
@@ -1118,15 +1145,16 @@ pub async fn media_post(
 			.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
 	};
 
-	// Probe once, here, so every later request can be planned without IO.
-	// ffprobe blocks, keep it off the runtime.
-	let mut meta = FileMeta::from_path_parts(&path, Some(b3), Some(size));
+	// Probe once, here, so every later request can be planned without IO
+	// — off the copy that is this door's own, which nobody can unlink
+	// under it. ffprobe blocks, keep it off the runtime.
+	let own = landed.own().to_path_buf();
+	let mut meta = FileMeta::from_path_parts(&own, Some(b3), Some(size));
 	{
-		let path = path.clone();
 		let mime = meta._type.clone();
 		let exif = meta.exif.clone();
 		meta.probe =
-			tokio::task::spawn_blocking(move || probe::probe_path(&path, &mime, exif.as_ref()))
+			tokio::task::spawn_blocking(move || probe::probe_path(&own, &mime, exif.as_ref()))
 				.await
 				.ok()
 				.flatten();
@@ -1135,23 +1163,32 @@ pub async fn media_post(
 	// The date ladder, at the door: the fresh probe's capture date, or a
 	// name pattern — never mtime (`crate::db::taken`)
 	let taken = crate::db::taken::derive(&meta, &name);
-	let media = db.write().unwrap().add(
-		Media {
-			id,
-			name,
-			meta,
-			taken,
-			// What it came in with: one drag-and-drop is one batch — what
-			// "came in together" means to the librarian — and, for a dropped
-			// folder, where in it this file sat
-			arrival: Some(
-				crate::db::Arrival::dropped(crate::db::Arrival::batch_of(&headers))
-					.along(crate::db::Arrival::path_of(&headers)),
-			),
-			..Default::default()
-		},
-		user_claims.user.clone(),
-	);
+	let media = {
+		let mut db = db.write().unwrap();
+		let media = db.add(
+			Media {
+				id,
+				name,
+				meta,
+				taken,
+				// What it came in with: one drag-and-drop is one batch — what
+				// "came in together" means to the librarian — and, for a dropped
+				// folder, where in it this file sat
+				arrival: Some(
+					crate::db::Arrival::dropped(crate::db::Arrival::batch_of(&headers))
+						.along(crate::db::Arrival::path_of(&headers)),
+				),
+				..Default::default()
+			},
+			user_claims.user.clone(),
+		);
+		// The store's last word, under the same guard as the record
+		// (MEDIA-1b): the kept temp steps in where the blob went, or goes
+		if let Err(e) = blobs::settle(&landed) {
+			log::error!("Couldn't settle the upload's temp for {}: {e}", b3.hex());
+		}
+		media
+	};
 	let media = media.read().unwrap().clone();
 	// The add rode the batch lane — durable before the 200 says so
 	db.read().unwrap().persist_barrier();
@@ -1318,6 +1355,105 @@ mod tests {
 		.await;
 		assert!(deleted.is_ok(), "bob's delete is answered");
 		assert!(!blob.exists(), "nobody holds them now");
+	}
+
+	/// MEDIA-1b: bytes land while the store already holds them (another
+	/// record's), their last tenant deletes them before the newcomer's
+	/// record exists, and the newcomer's add finds no row and births a
+	/// fresh record. Its bytes must still be there to serve: the door
+	/// settles its kept temp under the index lock, which puts it back in
+	/// the store when the blob went meanwhile.
+	#[tokio::test]
+	async fn a_record_born_after_its_bytes_last_tenant_left_still_serves_them() {
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let a = seed(&db, 71, false);
+		let data = vec![71u8, 1, 2, 3]; // what `seed` wrote
+		let b3 = FileMeta::from(&data).b3().unwrap();
+
+		// B's door lands the same bytes: the store has them (A's), the temp stays
+		let temp = std::path::Path::new(MEDIA_FOLDER.as_str()).join("b_door.part");
+		fs::write(&temp, &data).unwrap();
+		let landing = blobs::land(&temp, &b3).unwrap();
+
+		// A's last owner deletes, through the door: record and bytes go
+		let (tx, _rx) = tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
+		let deleted = media_delete(
+			Path(a),
+			test_ip(),
+			Extension(user("alice")),
+			Extension(db.clone()),
+			Extension(tx),
+		)
+		.await;
+		assert!(deleted.is_ok());
+		assert!(!blobs::path(&b3).exists(), "the last tenant took the file");
+
+		// B's door, under one guard: the record, then the store's last word
+		let b = {
+			let mut db = db.write().unwrap();
+			let mut meta = FileMeta::from(&data);
+			meta._type = "image/png".into();
+			let b = db
+				.add(
+					Media {
+						id: 72u64.into(),
+						meta,
+						..Default::default()
+					},
+					"bob".into(),
+				)
+				.read()
+				.unwrap()
+				.id;
+			assert!(blobs::settle(&landing).unwrap(), "the temp stepped in");
+			b
+		};
+		let r = get(&db, b, "bob", MediaQuery {
+			raw: Some("true".into()),
+			..Default::default()
+		})
+		.await;
+		assert_eq!(r.status(), StatusCode::OK);
+		let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		assert_eq!(&body[..], &data[..], "readable, byte for byte");
+		assert!(!temp.exists());
+	}
+
+	/// MEDIA-6's other half: a seek that fails on the serve path is an
+	/// answer, not a panic that kills the connection's task. A named pipe
+	/// is the one file a rewind can't do.
+	#[tokio::test]
+	async fn a_rewind_that_fails_is_an_answer_not_a_dead_task() {
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = seed(&db, 61, false);
+		let path = db.read().unwrap().original_path(id);
+		crate::test_env::mkfifo(&path);
+		// Both ends at once never block (Linux); a writer present lets the
+		// handler's own open through, and the bytes give its sniff a read
+		let mut keeper = fs::OpenOptions::new()
+			.read(true)
+			.write(true)
+			.open(&path)
+			.unwrap();
+		std::io::Write::write_all(&mut keeper, b"not a seekable thing").unwrap();
+
+		let r = get(&db, id, "alice", MediaQuery {
+			raw: Some("true".into()),
+			..Default::default()
+		})
+		.await;
+		assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR);
+		let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		assert!(
+			String::from_utf8_lossy(&body).contains("Read error"),
+			"{body:?}"
+		);
+		drop(keeper);
+		fs::remove_file(&path).ok();
 	}
 
 	/// An upload records the bytes it moved — the fact that un-deads the

@@ -38,8 +38,9 @@ lazy_static! {
 	/// The history window, in seconds (default 90 days): op-log entries
 	/// older than this are trimmed at boot (`db::spine`). The anchor's
 	/// invariant — **blob GC's grace period ≥ this window** — lives here:
-	/// when GC arrives it must read this same constant, or a
-	/// retention-window undo restores a record pointing at collected bytes.
+	/// the orphan sweep (`db::def::orphan_sweep`, at boot) reads this same
+	/// constant as its grace, so a retention-window undo never restores a
+	/// name pointing at collected bytes.
 	pub static ref MEDIA_HISTORY_WINDOW_SECS: u64 = var("HISTORY_WINDOW_SECS")
 		.and_then(|v| v.trim().parse().ok())
 		.unwrap_or(90 * 24 * 60 * 60);

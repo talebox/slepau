@@ -2,12 +2,15 @@ use std::{
 	collections::{BTreeSet, HashMap, HashSet},
 	path::{Path, PathBuf},
 	sync::{Arc, RwLock},
-	time::SystemTime,
+	time::{Duration, SystemTime},
 };
 
-use common::utils::{DbError, LockedAtomic, get_secs};
+use common::{
+	utils::{DbError, LockedAtomic, get_secs},
+	vreji::log_node,
+};
 use log::info;
-use media::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_LEGACY_OWNER};
+use media::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_HISTORY_WINDOW_SECS, MEDIA_LEGACY_OWNER};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -689,6 +692,39 @@ impl DB {
 	pub fn id_by_hash(&self, hash: &super::meta::BlobHash) -> Option<MediaId> {
 		self.by_hash.get(hash).map(|t| t.id)
 	}
+	/// Unlinks a blob the index no longer holds — the delete's last step,
+	/// after [`DB::del`] took the last tenant off. The check and the unlink
+	/// are one critical section: call it under the guard (a read guard is
+	/// enough — [`DB::add`] and [`DB::add_owner`] need the write lock, so
+	/// no record for these bytes can be born, or joined, between the look
+	/// and the unlink). MEDIA-1b's ledger: the door used to look under one
+	/// guard and unlink after an await, and a record born in that gap
+	/// pointed at nothing; now that record's door settles its temp under
+	/// the same guard ([`blobs::settle`]), so the two orders are the only
+	/// two. Answers whether the file went.
+	pub fn release_blob(&self, b3: &super::meta::BlobHash) -> Result<bool, DbError> {
+		if self.by_hash.contains_key(b3) {
+			return Ok(false);
+		}
+		std::fs::remove_file(blobs::path(b3))
+			.map(|_| true)
+			.map_err(|_| DbError::from("File not found"))
+	}
+	/// Takes a record's pending conversions off the queue — with an answer
+	/// for anyone waiting on one (MEDIA-5): the door turns it into a 410,
+	/// where a dropped sender was a "Receiver error" 500. A build already
+	/// running finishes into nothing; the task loop removes what it made.
+	pub(crate) fn purge_tasks(&mut self, id: MediaId) {
+		let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.task_queue)
+			.into_iter()
+			.partition(|task| task._ref.id == id);
+		self.task_queue = kept.into();
+		for task in gone {
+			for callback in task.callbacks {
+				callback.send(Err(DbError::NotFound)).ok();
+			}
+		}
+	}
 
 	// ── the date ladder's index (super::taken) ───────────────────────
 
@@ -929,7 +965,7 @@ impl DB {
 		if self.claims.contains_key(&id) || self.has_user_owner(&media) {
 			return None;
 		}
-		self.task_queue.retain(|task| task._ref.id != id);
+		self.purge_tasks(id);
 		let media = self.media.remove(&id)?;
 		if let Some(b3) = media.read().unwrap().meta.b3() {
 			self.unindex_hash(&b3, id);
@@ -1175,8 +1211,9 @@ impl DB {
 			return Ok(None);
 		}
 
-		// No owners left: remove pending tasks and the media itself
-		self.task_queue.retain(|task| task._ref.id != id);
+		// No owners left: the media goes, and its pending work with it —
+		// answered, not dropped
+		self.purge_tasks(id);
 		let media = self
 			.media
 			.remove(&id)
@@ -1600,6 +1637,113 @@ pub fn cache_sweep_in(cache: &Path, db: &DB, since: SystemTime) {
 			}
 		}
 	}
+}
+
+/// What the orphan sweep found: blobs in the store no record holds.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct Orphans {
+	pub found: u64,
+	pub bytes: u64,
+	pub swept: u64,
+	pub swept_bytes: u64,
+}
+
+/// The blob GC's sweep (MEDIA-4): a blob in the fanout that `by_hash` — the
+/// one index every door keys on — doesn't hold is an orphan. The way one
+/// is made is a crash between a land and its add: the door's temp moved
+/// into the store, the record never came, and nothing ever looked at the
+/// fanout again — silent disk growth nobody could see.
+///
+/// An orphan is counted at once and collected only past the grace
+/// window, [`MEDIA_HISTORY_WINDOW_SECS`] — docs/anchor.md's invariant,
+/// GC's grace ≥ the history window, so a within-window undo never points
+/// at collected bytes; and, trivially, no in-flight land (seconds old) is
+/// ever raced. `hosts/` names hold no bytes (they are provenance, as the
+/// delete door already says), and a `tree/` name comes with a record
+/// (`ingest::have` asks for bytes again until one exists). An empty index
+/// is not a sweep, it's a lost spine: everything is counted, nothing is
+/// removed. Leaf `.part`s (a `stage` copy that crashed) go with this
+/// boot's sweep, like the top-level ones. The counts ride a vreji row,
+/// `media_orphans` — found, bytes, swept, bytes freed, grace — so the
+/// growth is seen.
+pub fn orphan_sweep(db: &DB, since: SystemTime) -> Orphans {
+	let grace = Duration::from_secs(*MEDIA_HISTORY_WINDOW_SECS);
+	let cutoff = since.checked_sub(grace).unwrap_or(SystemTime::UNIX_EPOCH);
+	let found = orphan_sweep_in(&blobs::dir(), db, since, cutoff);
+	log_node("media_orphans", [
+		found.found,
+		found.bytes,
+		found.swept,
+		found.swept_bytes,
+		grace.as_secs(),
+	]);
+	if found.found > 0 {
+		info!(
+			"{} orphaned blob(s) ({} bytes) in the store, {} past the grace window removed.",
+			found.found, found.bytes, found.swept
+		);
+	}
+	found
+}
+/// [`orphan_sweep`] over `store`: `.part`s from before `since` go, orphans
+/// from before `cutoff` go — when the index holds anything at all.
+pub fn orphan_sweep_in(
+	store: &Path,
+	db: &DB,
+	since: SystemTime,
+	cutoff: SystemTime,
+) -> Orphans {
+	let mut out = Orphans::default();
+	// No records, blobs on disk: a spine that didn't load, not a store
+	// full of leftovers. Count, say so, touch nothing.
+	let collect = !db.by_hash.is_empty();
+	let dirs = |path: &Path| {
+		std::fs::read_dir(path)
+			.into_iter()
+			.flatten()
+			.flatten()
+			.filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+	};
+	for leaf in dirs(store).flat_map(|d| dirs(&d.path())) {
+		let Ok(entries) = std::fs::read_dir(leaf.path()) else {
+			continue;
+		};
+		for entry in entries.flatten() {
+			let name = entry.file_name();
+			let Some(name) = name.to_str() else { continue };
+			if name.ends_with(".part") {
+				if older_than(&entry, since) {
+					info!("Removing leftover partial blob '{name}'");
+					std::fs::remove_file(entry.path()).ok();
+				}
+				continue;
+			}
+			// Anything that isn't a blob's name isn't this sweep's to judge
+			let Ok(b3) = name.parse::<super::meta::BlobHash>() else {
+				continue;
+			};
+			if db.by_hash.contains_key(&b3) {
+				continue;
+			}
+			let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+			out.found += 1;
+			out.bytes += size;
+			if collect && older_than(&entry, cutoff) {
+				info!("Removing orphaned blob '{name}' ({size} bytes)");
+				if std::fs::remove_file(entry.path()).is_ok() {
+					out.swept += 1;
+					out.swept_bytes += size;
+				}
+			}
+		}
+	}
+	if !collect && out.found > 0 {
+		log::error!(
+			"{} blob(s) in the store and no records at all — is the spine where it should be? Nothing removed.",
+			out.found
+		);
+	}
+	out
 }
 
 /// Undoes yesterday's transient failures at load time. Both fixes cost at most
@@ -2082,6 +2226,155 @@ mod test {
 		);
 		db.apply(&Op::MediaDel { id: 5u64.into() });
 		assert!(db.get_by_hash(&b3).is_none());
+	}
+
+	/// MEDIA-1b's unlink: the tenant check and the file's removal are one
+	/// step under the guard. Held bytes stay whoever asks; unheld ones go.
+	#[test]
+	fn a_blob_is_released_only_when_no_record_holds_it() {
+		test_env::init();
+		let mut db = DB::default();
+		let data = vec![80u8, 81, 82];
+		let b3 = FileMeta::from(&data).b3().unwrap();
+		let path = blobs::path(&b3);
+		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+		std::fs::write(&path, &data).unwrap();
+		let id = db
+			.add(test_media(1, &data), "alice".into())
+			.read()
+			.unwrap()
+			.id;
+
+		assert_eq!(db.release_blob(&b3), Ok(false), "held: nothing moves");
+		assert!(path.exists());
+		assert!(matches!(db.del(id, "alice"), Ok(Some(_))));
+		assert_eq!(db.release_blob(&b3), Ok(true), "the last tenant left");
+		assert!(!path.exists());
+		assert!(
+			db.release_blob(&b3).is_err(),
+			"nothing there to release is said, not hidden"
+		);
+	}
+
+	/// MEDIA-5: a delete purges the record's pending conversions — and
+	/// answers whoever was waiting on them. A dropped sender was a
+	/// "Receiver error" 500 at the door; an answer is a sentence.
+	#[test]
+	fn deleting_a_record_answers_its_conversions_waiters() {
+		test_env::init();
+		let mut db = DB::default();
+		let data = vec![70u8, 71, 72];
+		let id = db
+			.add(test_media(1, &data), "alice".into())
+			.read()
+			.unwrap()
+			.id;
+		let (tx, mut rx) = tokio::sync::oneshot::channel();
+		let _ref =
+			VersionReference::from((id, VersionString::from("type=image/webp&max=500_2")));
+		db.queue(Task::from((10, _ref, tx)));
+		let queued = db.tasks_len();
+
+		assert!(matches!(db.del(id, "alice"), Ok(Some(_))));
+		assert_eq!(db.tasks_len(), queued - 1, "the work went with the record");
+		assert!(
+			matches!(rx.try_recv(), Ok(Err(DbError::NotFound))),
+			"the waiter is told, not dropped"
+		);
+	}
+
+	/// A blob at `store/ab/cd/<hex>`, the way a land leaves one; answers its
+	/// path.
+	fn blob_in(store: &Path, data: &[u8]) -> PathBuf {
+		let hex = BlobHash::from(blake3::hash(data)).hex();
+		let path = store.join(&hex[0..2]).join(&hex[2..4]).join(&hex);
+		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+		std::fs::write(&path, data).unwrap();
+		path
+	}
+
+	/// Ages a file past the grace window.
+	fn age(path: &Path, by: Duration) {
+		std::fs::File::open(path)
+			.unwrap()
+			.set_modified(SystemTime::now() - by)
+			.unwrap();
+	}
+
+	/// MEDIA-4: a blob with no record is an orphan — counted at once,
+	/// collected only past the grace window; a blob a record holds never
+	/// is, however old. The counts are logged so the growth is seen.
+	#[test]
+	fn an_orphaned_blob_is_counted_then_swept_past_the_grace_window() {
+		test_env::init();
+		let since = common::test_env::log_db_since();
+		let dir = test_env::TmpDir::new("orphan_sweep", "grace");
+		let store = dir.join("blobs");
+		let grace = Duration::from_secs(*MEDIA_HISTORY_WINDOW_SECS);
+		let mut db = DB::default();
+		let held_data = vec![90u8, 91, 92];
+		db.add(test_media(1, &held_data), "alice".into());
+		let held = blob_in(&store, &held_data);
+		let orphan = blob_in(&store, b"nobody's bytes");
+		let now = SystemTime::now();
+		let cutoff = now - grace;
+
+		// Young: seen, left alone — an in-flight land is never raced
+		let found = orphan_sweep_in(&store, &db, now, cutoff);
+		assert_eq!(found, Orphans {
+			found: 1,
+			bytes: 14,
+			swept: 0,
+			swept_bytes: 0
+		});
+		assert!(orphan.exists());
+
+		// Past the window: collected. The held one is older still, and stays.
+		age(&orphan, grace + Duration::from_secs(86_400));
+		age(&held, grace * 2);
+		let found = orphan_sweep_in(&store, &db, now, cutoff);
+		assert_eq!(found, Orphans {
+			found: 1,
+			bytes: 14,
+			swept: 1,
+			swept_bytes: 14
+		});
+		assert!(!orphan.exists(), "collected");
+		assert!(held.exists(), "a referenced blob never is");
+		assert_eq!(
+			orphan_sweep_in(&store, &db, now, cutoff),
+			Orphans::default(),
+			"nothing left to find"
+		);
+
+		// The real entry point reads the window from the config and logs
+		// the counts; here it sees nothing (the store it sweeps is the
+		// test's shared one)
+		orphan_sweep(&db, now);
+		let rows = common::test_env::node_logged_since("media_orphans", since);
+		assert!(
+			rows.iter().any(|r| r[4] == grace.as_secs()),
+			"the sweep's row names its grace: {rows:?}"
+		);
+	}
+
+	/// A store full of blobs and an index with nothing in it is a spine
+	/// that didn't load, not a store full of orphans: the sweep counts and
+	/// removes nothing.
+	#[test]
+	fn a_sweep_against_an_empty_index_removes_nothing() {
+		test_env::init();
+		let dir = test_env::TmpDir::new("orphan_sweep", "empty_index");
+		let store = dir.join("blobs");
+		let grace = Duration::from_secs(*MEDIA_HISTORY_WINDOW_SECS);
+		let old = blob_in(&store, b"old and unowned");
+		age(&old, grace * 2);
+		let now = SystemTime::now();
+
+		let found = orphan_sweep_in(&store, &DB::default(), now, now - grace);
+		assert_eq!(found.found, 1);
+		assert_eq!(found.swept, 0);
+		assert!(old.exists(), "counted, kept");
 	}
 
 	fn claim(id: &str) -> ClaimSource {

@@ -497,10 +497,11 @@ impl Tree {
 	}
 
 	/// The unlink: the entry leaves the views, and that is all — never a
-	/// byte operation; blobs stay where they are for GC's grace window
-	/// (docs/anchor.md: GC is offline and explicitly invoked, never
-	/// automatic on unlink). A directory must be empty first, so nothing is
-	/// orphaned silently. Returns the removed entry.
+	/// byte operation; blobs stay where they are (docs/anchor.md: GC is
+	/// never a reaction to an unlink — the blob GC, `def::orphan_sweep`,
+	/// is a boot sweep of *record-less* blobs past a grace window, and a
+	/// tree entry doesn't touch records). A directory must be empty first,
+	/// so nothing is orphaned silently. Returns the removed entry.
 	pub fn rm(&mut self, id: EntryId) -> Result<Entry, String> {
 		let Some((parent, name)) = self.slots.get(&id).cloned() else {
 			return Err("That isn't something the tree can remove.".into());

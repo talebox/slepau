@@ -172,7 +172,7 @@ impl DB {
 				}
 			},
 			Op::MediaDel { id } => {
-				self.task_queue.retain(|task| task._ref.id != *id);
+				self.purge_tasks(*id);
 				if let Some(media) = self.media.remove(id) {
 					let (b3, taken) = {
 						let m = media.read().unwrap();

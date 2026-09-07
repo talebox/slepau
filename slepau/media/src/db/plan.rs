@@ -37,6 +37,16 @@ pub enum Plan {
 /// is refused.
 pub const MAX_SOURCE_PIXELS: u64 = 250_000_000;
 
+/// The widest a WebP can be on either side — libwebp's own ceiling
+/// (`WEBP_MAX_DIMENSION`), which its encoder enforces by aborting, not by
+/// answering an error. A 17000×100 panorama is a legal raster (1.7 MP,
+/// nowhere near [`MAX_SOURCE_PIXELS`]) that used to take the conversion
+/// thread down and be retried, to the same end, every boot (MEDIA-6). The
+/// planner keeps every webp target inside it ([`fit_webp`]), so the key
+/// says what gets built; the encoder keeps its own backstop for a source
+/// the planner couldn't measure.
+pub const WEBP_MAX_DIMENSION: u32 = 16383;
+
 /// Dimension ladder. Doubling steps keep it at six values, and `500`/`1000` are
 /// in it *exactly* because the gallery grid and the video poster are the
 /// highest-volume requests in the system — a ladder anchored elsewhere would
@@ -212,7 +222,38 @@ pub fn normalize(meta: &FileMeta, request: &Version) -> Result<Version, DbError>
 	)?;
 	quantize(&mut v);
 	tighten(&mut v, probe);
+	fit_webp(&mut v, probe);
 	Ok(v)
+}
+
+/// Step 7: a webp target never asks libwebp for a side past
+/// [`WEBP_MAX_DIMENSION`]. What the request would produce — the crop, or
+/// the source, through `max` — is measured; past the ceiling, `max`
+/// becomes a bound on the long side alone (aspect does the rest, and the
+/// fit is inside whatever the request asked, since it only ever shrinks
+/// it). The constant itself, one axis: above the ladder's top it
+/// quantizes to itself and below the source it tightens to itself, so the
+/// fitted version is its own normal form. Only rasters are decoded whole
+/// and handed to libwebp; a scalable source is already clamped to the
+/// ladder's top, and video posters are ffmpeg's to size.
+fn fit_webp(v: &mut Version, probe: &Probe) {
+	if v._type.as_deref() != Some("image/webp") || probe.kind != SourceKind::Raster {
+		return;
+	}
+	let Some((w, h)) = v.crop.map(|c| (c.w, c.h)).or_else(|| probe.dims()) else {
+		return;
+	};
+	let (tw, th) = v.max.as_ref().map_or((w, h), |m| target_dims(w, h, m));
+	if tw.max(th) <= WEBP_MAX_DIMENSION {
+		return;
+	}
+	let limit = Some(WEBP_MAX_DIMENSION as usize);
+	let bound = if tw >= th {
+		Max::Absolute(limit, None)
+	} else {
+		Max::Absolute(None, limit)
+	};
+	v.max = tighten_max(bound, w, h);
 }
 
 /// Step 1: one spelling per meaning, before anything is keyed on.
@@ -1353,6 +1394,58 @@ mod test {
 		));
 	}
 
+	/// MEDIA-6: libwebp aborts past 16383 px on a side — a legal panorama
+	/// well under the pixel ceiling used to take the conversion thread
+	/// down. The plan never asks for it: a webp target is fitted to the
+	/// limit whatever the request's own bound, the fitted key is stable,
+	/// and a png target (no such ceiling) is left alone.
+	#[test]
+	fn a_webp_plan_never_asks_for_a_side_past_libwebps_limit() {
+		let within = |v: &Version, w: u32, h: u32| {
+			let (tw, th) = v.max.as_ref().map_or((w, h), |m| target_dims(w, h, m));
+			assert!(
+				tw <= WEBP_MAX_DIMENSION && th <= WEBP_MAX_DIMENSION,
+				"{tw}×{th} from {:?}",
+				v.max
+			);
+			(tw, th)
+		};
+		let wide = raster_meta(17000, 100, "image/jpeg");
+		for req in [
+			"type=image/webp",
+			"type=image/webp&max=2000_2",
+			"type=image/webp&max=100000x",
+		] {
+			match plan(&wide, &request(req), &Default::default()) {
+				Plan::Transcode(v) => {
+					let (tw, th) = within(&v, 17000, 100);
+					assert!(
+						tw > 16000 && th >= 90,
+						"{req}: fitted, not shrunk: {tw}×{th}"
+					);
+				},
+				other => panic!("{req}: {other:?}"),
+			}
+		}
+		// Idempotent: the fitted version is its own normal form
+		let v = norm(&wide, "type=image/webp");
+		assert_eq!(normalize(&wide, &v).unwrap(), v);
+		// The tall and the square, and a crop that is itself too wide
+		let tall = raster_meta(100, 17000, "image/jpeg");
+		within(&norm(&tall, "type=image/webp"), 100, 17000);
+		let square = raster_meta(20000, 12000, "image/jpeg");
+		within(&norm(&square, "type=image/webp"), 20000, 12000);
+		let cropped = norm(&square, "type=image/webp&crop=17000x100+0+0");
+		within(&cropped, 17000, 100);
+		// A bound already inside the limit is left exactly as it was
+		assert_eq!(
+			norm(&wide, "type=image/webp&max=4000x").max,
+			Some(Max::Absolute(Some(4000), None))
+		);
+		// Other formats have no such ceiling
+		assert_eq!(norm(&wide, "type=image/png").max, None);
+	}
+
 	#[test]
 	fn target_dims_never_upscales() {
 		assert_eq!(
@@ -2111,10 +2204,12 @@ mod test {
 			Plan::ServeOriginal
 		));
 		// An artifact that somehow already exists costs no decode to serve
+		// — under the key the planner builds for this source (a webp target
+		// is fitted to libwebp's ceiling, MEDIA-6)
 		let mut versions: HashMap<VersionString, VersionInfo> = Default::default();
 		versions.insert(
-			VersionString::from("type=image/webp"),
-			raster_artifact("image/webp", 20_000, 20_000),
+			VersionString::from(&norm(&m, "type=image/webp")),
+			raster_artifact("image/webp", 16_383, 16_383),
 		);
 		assert!(matches!(
 			plan(&m, &request("type=image/webp"), &versions),

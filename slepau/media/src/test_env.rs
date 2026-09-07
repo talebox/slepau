@@ -43,6 +43,20 @@ pub fn init() {
 	});
 }
 
+/// A named pipe at `path` — the one "file" a read can't rewind and a
+/// decode can't reopen, which is what makes a serve-path seek fail on
+/// purpose. `mkfifo` is coreutils; open it `read(true).write(true)` from
+/// the test so neither end blocks (Linux), then hand the path to the code
+/// under test.
+pub fn mkfifo(path: &Path) {
+	std::fs::remove_file(path).ok();
+	let status = std::process::Command::new("mkfifo")
+		.arg(path)
+		.status()
+		.expect("mkfifo is coreutils");
+	assert!(status.success(), "mkfifo {}", path.display());
+}
+
 /// Where media's tests log: the workspace's one test log,
 /// [`common::test_env::log_db`] — emptied per run, `main` in place, writes
 /// inline so a test can read back what it just did.

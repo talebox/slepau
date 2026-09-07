@@ -887,7 +887,7 @@ mod tests {
 			std::path::Path::new(MEDIA_FOLDER.as_str()).join(format!("{}.part", b3.hex()));
 		fs::create_dir_all(temp.parent().unwrap()).unwrap();
 		fs::write(&temp, data).unwrap();
-		store::land(&temp, &b3).unwrap();
+		store::settle(&store::land(&temp, &b3).unwrap()).unwrap();
 		let id = db.read().unwrap().new_id();
 		let mut meta = crate::db::meta::FileMeta::from(&data.to_vec());
 		meta.set_b3(b3);

@@ -115,11 +115,25 @@ fn dispatch(
 	let mut res = m.resource.split('/').collect::<VecDeque<_>>();
 	let mut piece = res.pop_front();
 
+	// A tail the dispatcher doesn't know is refused, never answered as if
+	// it weren't there: a reply lands on whichever subscription shares its
+	// resource string, so a typo answered is a subscription that never
+	// hears its pings
+	let unknown = || -> Result<Option<SocketMessage>, String> {
+		Err(format!("Resource '{}' not recognized", m.resource))
+	};
+
 	if piece == Some("tasks") {
+		if !res.is_empty() {
+			return unknown();
+		}
 		return Ok(Some((&db.read().unwrap().tasks_len()).into()));
 	} else if piece == Some("media") {
 		let root_id = res.pop_front().map(MediaId::from_quint);
 		if let Some(Ok(id)) = root_id {
+			if !res.is_empty() {
+				return unknown();
+			}
 			return Ok(Some(
 				(&db.read().unwrap().get(id).map(crate::db::Media::from)).into(),
 			));
@@ -131,23 +145,38 @@ fn dispatch(
 		if piece == Some("all") {
 			piece = res.pop_front();
 			if piece == Some("paged") {
+				// The chrome's search overlay asks under its own name,
+				// `views/all/paged/search` — the same page, a distinct
+				// resource string, so its twenty hits land on its
+				// subscription and not the grid's
+				// (`web/apps/media/store.js`, `search`)
+				match res.pop_front() {
+					None | Some("search") if res.is_empty() => {},
+					_ => return unknown(),
+				}
 				let cursor_query = m
 					.value
-					.and_then(|value| serde_json::from_str::<CursorQuery>(&value).ok())
+					.as_deref()
+					.and_then(|value| serde_json::from_str::<CursorQuery>(value).ok())
 					.unwrap_or_default();
 				return Ok(Some((&get_paged(cursor_query)).into()));
 			}
-
+			if piece.is_some() {
+				return unknown();
+			}
 			return Ok(Some((&get_all()).into()));
 		}
 		return Err(format!("View '{piece:?}' not recognized"));
 	} else if piece == Some("user") {
+		if !res.is_empty() {
+			return unknown();
+		}
 		let stats = db.read().unwrap().user_stats(user);
 
 		return Ok(Some((&stats).into()));
 	}
 
-	Err(format!("Resource '{}' not recognized", m.resource))
+	unknown()
 }
 
 #[cfg(test)]
@@ -634,6 +663,54 @@ mod tests {
 		// Stats only cover the requesting user's media
 		let r = dispatch(msg("user"), &db, "poca").unwrap().unwrap();
 		assert_eq!(value_json(&r)["size"], json!(0));
+	}
+
+	/// The chrome's search overlay asks the paged view under its own name,
+	/// so the answer lands on its subscription and not the grid's — a
+	/// first-class resource, not a tail the server happens to ignore.
+	#[test]
+	fn the_search_overlays_resource_answers_the_page() {
+		let db = test_db();
+		add_media(&db, 1, "Cat Picture", "john", 1);
+		add_media(&db, 2, "Dog Photo", "john", 2);
+		add_media(&db, 3, "Wildcat", "john", 3);
+
+		let m = SocketMessage {
+			resource: "views/all/paged/search".into(),
+			value: Some(json!({"search": "cat", "limit": 20}).to_string()),
+			..Default::default()
+		};
+		let r = dispatch(m, &db, "john").unwrap().unwrap();
+		let v = value_json(&r);
+		let names = v["data"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.map(|m| m["name"].as_str().unwrap())
+			.collect::<Vec<_>>();
+		assert_eq!(names, ["Wildcat", "Cat Picture"]);
+		assert_eq!(v["query"]["limit"], 20, "the overlay's own page size");
+	}
+
+	/// A tail the dispatcher doesn't know is refused, never answered as
+	/// if it weren't there: a reply lands on whichever subscription shares
+	/// its resource string, so a typo answered is a subscription that
+	/// never hears its pings.
+	#[test]
+	fn a_tail_past_a_known_resource_is_refused() {
+		let db = test_db();
+		let id = add_media(&db, 1, "Portrait", "john", 1);
+		for resource in [
+			"views/all/paged/serach".to_string(),
+			"views/all/paged/search/again".into(),
+			"views/all/pages".into(),
+			"tasks/all".into(),
+			"user/john".into(),
+			format!("media/{id}/meta"),
+		] {
+			let err = dispatch(msg(&resource), &db, "john").expect_err(&resource);
+			assert!(err.contains(&resource), "{resource}: {err}");
+		}
 	}
 
 	#[test]

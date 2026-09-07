@@ -5,7 +5,7 @@
 //! per-service dev lane read the very same values out of
 //! `config/tavla/*.toml` / `config/talebox/*.toml`.
 
-use std::{path::PathBuf, sync::OnceLock};
+use std::{path::PathBuf, sync::OnceLock, time::Duration};
 
 use common::conf::Conf;
 
@@ -13,6 +13,17 @@ use crate::serve::SERVICE;
 
 /// One env read, through the service's prefix rule.
 fn var(name: &str) -> Option<String> { Conf::var(SERVICE, name) }
+
+/// A duration in whole seconds out of the env, `default` when unset or
+/// unreadable; zero is refused too — no deadline at all is the bug.
+fn secs(name: &str, default: u64) -> Duration {
+	Duration::from_secs(
+		var(name)
+			.and_then(|v| v.parse().ok())
+			.filter(|v| *v > 0)
+			.unwrap_or(default),
+	)
+}
 
 // ============================================================================
 // Path Utilities
@@ -39,7 +50,20 @@ pub fn data_dir() -> PathBuf {
 // Configuration
 // ============================================================================
 
-#[derive(Debug, Clone, Default)]
+/// How long a connection to the upstream may take to open. Lanli's
+/// number: a box that is there answers a SYN in milliseconds; one that
+/// black-holes it would otherwise hold the turn for the kernel's minutes.
+pub const UPSTREAM_CONNECT_SECS: u64 = 10;
+
+/// How long the upstream may say nothing — between the request and its
+/// headers, and between one chunk and the next — before the turn gives
+/// up on it. Not a total: a long answer streams for as long as it likes;
+/// silence is the hang. Five minutes because a household box processing
+/// a long prompt on CPU can sit that quiet before its first token, and
+/// lanli grants its model calls the same.
+pub const UPSTREAM_IDLE_SECS: u64 = 300;
+
+#[derive(Debug, Clone)]
 pub struct AppConfig {
 	/// The LLM upstream (`TAVLA_UPSTREAM_URL`). Empty means every chat turn
 	/// answers with an error — the service still boots, so a box without an
@@ -69,6 +93,31 @@ pub struct AppConfig {
 	/// remote shell is opt-in by name, never a default — and even named it
 	/// stays admin-only (see `tools::find`).
 	pub tool_whitelist: Vec<String>,
+	/// The upstream's deadlines ([`UPSTREAM_CONNECT_SECS`],
+	/// [`UPSTREAM_IDLE_SECS`]; `TAVLA_UPSTREAM_CONNECT_SECS` /
+	/// `TAVLA_UPSTREAM_IDLE_SECS` override them).
+	pub upstream_connect: Duration,
+	pub upstream_idle: Duration,
+}
+
+impl Default for AppConfig {
+	/// What a box that names nothing gets: no upstreams, every tool but
+	/// `execute`, the deadlines above.
+	fn default() -> Self {
+		Self {
+			upstream_url: String::new(),
+			upstream_small_url: String::new(),
+			image_gen_url: String::new(),
+			media_url: None,
+			lanli_url: None,
+			search_engines: default_search_engines(),
+			max_iterations: 12,
+			probe_host: None,
+			tool_whitelist: Vec::new(),
+			upstream_connect: Duration::from_secs(UPSTREAM_CONNECT_SECS),
+			upstream_idle: Duration::from_secs(UPSTREAM_IDLE_SECS),
+		}
+	}
 }
 
 fn default_search_engines() -> Vec<String> {
@@ -115,6 +164,8 @@ impl AppConfig {
 			tool_whitelist: var("TOOL_WHITELIST")
 				.map(|v| v.split(',').map(|s| s.trim().to_string()).collect())
 				.unwrap_or_default(),
+			upstream_connect: secs("UPSTREAM_CONNECT_SECS", UPSTREAM_CONNECT_SECS),
+			upstream_idle: secs("UPSTREAM_IDLE_SECS", UPSTREAM_IDLE_SECS),
 		}
 	}
 
@@ -136,11 +187,20 @@ impl AppConfig {
 
 /// Build the shared reqwest client used for upstream requests.
 /// Compression is disabled so SSE chunks pass through unmodified.
-pub fn build_http_client() -> reqwest::Client {
+///
+/// Patient, not infinite (lanli's discipline, `sweep.rs`): a connect
+/// deadline, and a read deadline that resets on every chunk — so a long
+/// answer streams for as long as it likes, while a half-open connection
+/// to a hung box, or a model that stops mid-sentence, ends the turn at
+/// `upstream_idle` instead of holding the conversation until restart.
+/// No total deadline on purpose: silence is the hang, length isn't.
+pub fn build_http_client(config: &AppConfig) -> reqwest::Client {
 	reqwest::Client::builder()
 		.no_gzip()
 		.no_brotli()
 		.no_deflate()
+		.connect_timeout(config.upstream_connect)
+		.read_timeout(config.upstream_idle)
 		.build()
 		.expect("failed to build HTTP client")
 }

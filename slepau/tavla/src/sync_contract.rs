@@ -104,14 +104,15 @@ async fn rig(bodies: Bodies, gate: Arc<Semaphore>) -> AppState {
 	.await;
 	let lanli =
 		serve_router(Router::new().route("/told", post(told)).with_state(gate)).await;
+	let config = AppConfig {
+		upstream_url: upstream,
+		lanli_url: Some(lanli),
+		max_iterations: 4,
+		..Default::default()
+	};
 	AppState {
-		config: Arc::new(AppConfig {
-			upstream_url: upstream,
-			lanli_url: Some(lanli),
-			max_iterations: 4,
-			..Default::default()
-		}),
-		client: build_http_client(),
+		client: build_http_client(&config),
+		config: Arc::new(config),
 		turns: Turns::new(),
 		resource_tx: broadcast::channel(64).0,
 	}

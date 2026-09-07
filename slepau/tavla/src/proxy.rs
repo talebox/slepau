@@ -230,8 +230,15 @@ impl TurnState {
 	/// displays and stores, so it has to exist in the tree too - otherwise the
 	/// transcript the user sees and the transcript the model reads disagree.
 	fn finish_with_note(&mut self, note: String) {
+		self.finish_with_partial(String::new(), note);
+	}
+
+	/// The same note, ending a turn that had already said something: the
+	/// partial stays ahead of the note — every device that watched has
+	/// that text, so the tree must too.
+	fn finish_with_partial(&mut self, said: String, note: String) {
 		self.turn.note(&note);
-		self.finish(Some(note));
+		self.finish(Some(said + &note));
 	}
 
 	/// The safety net: whatever path a loop took out, the turn ends closed.
@@ -630,6 +637,19 @@ fn resolve_effort(request: &mut ChatRequest, tree: &mut ConversationTree, user: 
 // Upstream Communication
 // ============================================================================
 
+/// What the device reads when the wire to the model fails — the detail
+/// goes to the log; the transcript gets one plain sentence.
+pub(crate) fn wire_sentence(e: &reqwest::Error) -> String {
+	log::warn!("upstream: {e}");
+	if e.is_connect() {
+		"Couldn't reach the model.".to_string()
+	} else if e.is_timeout() {
+		"The model went quiet, so I stopped waiting.".to_string()
+	} else {
+		"Lost the connection to the model.".to_string()
+	}
+}
+
 /// POST the request upstream, mapping transport and HTTP-status failures to errors.
 async fn post_upstream(
 	client: &Client,
@@ -641,7 +661,7 @@ async fn post_upstream(
 		.json(request)
 		.send()
 		.await
-		.map_err(|e| e.to_string())?;
+		.map_err(|e| wire_sentence(&e))?;
 
 	if !response.status().is_success() {
 		let status = response.status();
@@ -784,9 +804,11 @@ async fn run_stream_loop(mut state: TurnState) {
 				}
 			},
 
-			StreamOutcome::Error(e) => {
-				log::error!("conversation {} stream error: {}", state.tree.id, e);
-				state.finish_with_note(format!("\n\nStream error: {}", e));
+			// The wire broke or went quiet mid-answer: what was said stays,
+			// the sentence says why it stops there.
+			StreamOutcome::Error { said, what } => {
+				log::error!("conversation {} stream error: {}", state.tree.id, what);
+				state.finish_with_partial(said, format!("\n\n{what}"));
 				return;
 			},
 		}
@@ -811,7 +833,12 @@ enum StreamOutcome {
 	},
 	/// Somebody stopped the turn mid-stream; carries what was said so far.
 	Stopped(String),
-	Error(String),
+	/// The wire failed mid-stream — went quiet past the idle deadline, or
+	/// broke — with what was said so far and the sentence for it.
+	Error {
+		said: String,
+		what: String,
+	},
 }
 
 /// What to do with a single SSE line from upstream.
@@ -852,7 +879,12 @@ async fn process_upstream_stream(
 		};
 		let chunk = match chunk_result {
 			Ok(c) => c,
-			Err(e) => return StreamOutcome::Error(e.to_string()),
+			Err(e) => {
+				return StreamOutcome::Error {
+					said: content_accum,
+					what: wire_sentence(&e),
+				};
+			},
 		};
 		buf.push_str(&String::from_utf8_lossy(&chunk));
 
@@ -1773,7 +1805,7 @@ mod tests {
 		let anchor = Some(tree.nodes[idx].key.clone());
 		let turn = turns.start(user, id, anchor, tree.mint_key()).unwrap();
 		TurnState {
-			client: crate::config::build_http_client(),
+			client: crate::config::build_http_client(&AppConfig::default()),
 			upstream_url: String::new(),
 			request: request_with(serde_json::json!({})),
 			tree,

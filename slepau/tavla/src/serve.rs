@@ -74,8 +74,8 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(1024);
 	socket::set_sender(resource_tx.clone());
 	let state = AppState {
+		client: build_http_client(&config),
 		config: Arc::new(config),
-		client: build_http_client(),
 		turns: Turns::new(),
 		resource_tx,
 	};

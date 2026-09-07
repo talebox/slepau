@@ -90,19 +90,31 @@ fn cookie(user: &str) -> String {
 	format!("auth={token}")
 }
 
+/// A config over `upstream` with deadlines a test can wait out: a hang
+/// is a fraction of a second here, five minutes on a box.
+fn quick(upstream: &str) -> AppConfig {
+	AppConfig {
+		upstream_url: upstream.to_string(),
+		max_iterations: 4,
+		upstream_connect: Duration::from_secs(1),
+		upstream_idle: Duration::from_millis(500),
+		..Default::default()
+	}
+}
+
+fn state(config: AppConfig) -> AppState {
+	AppState {
+		client: build_http_client(&config),
+		config: Arc::new(config),
+		turns: Turns::new(),
+		resource_tx: broadcast::channel(64).0,
+	}
+}
+
 /// The real router over a state whose upstream is `upstream`.
 fn app(upstream: &str) -> (Router, AppState) {
 	keys();
-	let state = AppState {
-		config: Arc::new(AppConfig {
-			upstream_url: upstream.to_string(),
-			max_iterations: 4,
-			..Default::default()
-		}),
-		client: build_http_client(),
-		turns: Turns::new(),
-		resource_tx: broadcast::channel(64).0,
-	};
+	let state = state(quick(upstream));
 	(serve::router(state.clone(), watch::channel(()).1), state)
 }
 
@@ -246,16 +258,22 @@ async fn scripted(bodies: Bodies) -> AppState {
 			.with_state(bodies),
 	)
 	.await;
-	AppState {
-		config: Arc::new(AppConfig {
-			upstream_url: upstream,
-			max_iterations: 4,
-			..Default::default()
-		}),
-		client: build_http_client(),
-		turns: Turns::new(),
-		resource_tx: broadcast::channel(64).0,
-	}
+	state(quick(&upstream))
+}
+
+/// An upstream that accepts and never answers: every connection is held
+/// open, nothing read, nothing written — a hung GPU box.
+async fn black_hole() -> String {
+	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+	let addr = listener.local_addr().unwrap();
+	tokio::spawn(async move {
+		let mut held = Vec::new();
+		loop {
+			let (socket, _) = listener.accept().await.unwrap();
+			held.push(socket);
+		}
+	});
+	format!("http://{addr}")
 }
 
 fn bodies(rxs: impl IntoIterator<Item = mpsc::UnboundedReceiver<Bytes>>) -> Bodies {
@@ -325,6 +343,25 @@ async fn settled(app: &AppState, id: &str) {
 	);
 }
 
+/// Poll the view until `pred` holds. (The turn leaves the registry a hair
+/// before its finishing save lands; a fetch in that gap is complete and
+/// well-formed, but not yet the answer — so a test waits for the save.)
+async fn view_when(app: &AppState, id: &str, pred: impl Fn(&Value) -> bool) -> Value {
+	for _ in 0..600 {
+		let v = fetch(&app.turns, id);
+		if pred(&v) {
+			return v;
+		}
+		tokio::time::sleep(Duration::from_millis(5)).await;
+	}
+	panic!("never showed; last view:\n{}", fetch(&app.turns, id));
+}
+
+/// The turn is over and its answer saved: `pending` null, two messages.
+fn answered(v: &Value) -> bool {
+	v["pending"].is_null() && v["messages"].as_array().is_some_and(|m| m.len() == 2)
+}
+
 /// One whole non-streaming answer, in the OpenAI shape.
 fn whole_answer(text: &str) -> Bytes {
 	Bytes::from(
@@ -358,7 +395,7 @@ async fn a_client_that_hangs_up_mid_answer_still_gets_it_saved() {
 	// the model is done — and hangs up before it is.
 	let post = send(&app, &id, "one whole answer, please", false, false);
 	assert!(
-		tokio::time::timeout(Duration::from_millis(200), post)
+		tokio::time::timeout(Duration::from_millis(100), post)
 			.await
 			.is_err(),
 		"the model hasn't answered, so the POST is still open"
@@ -371,10 +408,8 @@ async fn a_client_that_hangs_up_mid_answer_still_gets_it_saved() {
 	// The model finishes; the answer lands although nobody is reading.
 	tx.send(whole_answer("forty-two")).unwrap();
 	drop(tx);
-	settled(&app, &id).await;
-	let v = fetch(&app.turns, &id);
+	let v = view_when(&app, &id, answered).await;
 	assert_eq!(v["messages"][1]["content"], "forty-two");
-	assert!(v["pending"].is_null());
 
 	// And the conversation takes the next question.
 	tx2.send(text_delta("ok")).unwrap();
@@ -410,12 +445,7 @@ async fn a_turn_silent_past_the_ttl_is_reaped() {
 
 #[tokio::test(start_paused = true)]
 async fn stop_frees_a_turn_that_wont_finish() {
-	let app = AppState {
-		config: Arc::new(AppConfig::default()),
-		client: build_http_client(),
-		turns: Turns::new(),
-		resource_tx: broadcast::channel(8).0,
-	};
+	let app = state(AppConfig::default());
 	// A turn with nothing behind it: whatever drove it is gone.
 	let id = "babab_dabab";
 	let turn = app.turns.start(USER, id, None, "bafab".into()).unwrap();
@@ -433,4 +463,44 @@ async fn stop_frees_a_turn_that_wont_finish() {
 		"Stop frees the conversation even when nothing answers the signal"
 	);
 	assert!(turn.is_done());
+}
+
+// ============================================================================
+// TAVLA-3: an upstream that hangs ends the turn, with a sentence
+// ============================================================================
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upstream_that_never_answers_ends_the_turn_with_a_sentence() {
+	let _keep_sender_alive = pings();
+	let id = fresh_id(0x11FE_0003);
+	let app = state(quick(&black_hole().await));
+
+	let res = send(&app, &id, "anyone there?", true, true).await;
+	assert_eq!(res.status(), StatusCode::ACCEPTED);
+	// Within the idle deadline — not for as long as the kernel keeps a
+	// half-open connection.
+	let v = view_when(&app, &id, answered).await;
+	let said = v["messages"][1]["content"].as_str().unwrap();
+	assert!(
+		said.contains("went quiet"),
+		"the device sees a sentence: {said:?}"
+	);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upstream_that_goes_silent_mid_answer_keeps_the_partial() {
+	let id = fresh_id(0x11FE_0004);
+	let (tx, rx) = mpsc::unbounded_channel::<Bytes>();
+	let app = scripted(bodies([rx])).await;
+
+	let res = send(&app, &id, "the answer?", true, true).await;
+	assert_eq!(res.status(), StatusCode::ACCEPTED);
+	tx.send(text_delta("42 is")).unwrap();
+	// …and then nothing, with the connection held open: the wire is
+	// alive, the model is not.
+	let v = view_when(&app, &id, answered).await;
+	let said = v["messages"][1]["content"].as_str().unwrap();
+	assert!(said.starts_with("42 is"), "what was said is kept: {said:?}");
+	assert!(said.contains("went quiet"), "{said:?}");
+	drop(tx);
 }

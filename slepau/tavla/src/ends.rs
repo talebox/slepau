@@ -26,6 +26,7 @@ use tokio_util::io::ReaderStream;
 use crate::{
 	config::data_dir,
 	conversation::{self, view},
+	proxy,
 	serve::AppState,
 	settings, socket,
 };
@@ -295,6 +296,8 @@ pub async fn forward(State(state): State<AppState>, req: Request) -> Response {
 					(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()
 				})
 		},
-		Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+		// The upstream, not this box, is what failed: a plain client reads
+		// the same sentence a device would.
+		Err(e) => (StatusCode::BAD_GATEWAY, proxy::wire_sentence(&e)).into_response(),
 	}
 }

@@ -155,8 +155,11 @@ impl RecordValues {
 				time,
 				ip: r.get::<String>(0),
 				// v2's actor column is always present: the session holder,
-				// never the subject of the action.
-				user: Some(r.get::<String>(1)),
+				// never the subject of the action. Present but empty is
+				// nobody — a refresh whose request named no user — and reads
+				// as absent, not as a user called "" (the promise the v1
+				// branch keeps by construction).
+				user: Some(r.get::<String>(1)).filter(|u| !u.is_empty()),
 				id,
 				bytes,
 				subject,
@@ -611,6 +614,22 @@ mod tests {
 		assert_eq!(v.id, None);
 		assert_eq!(v.bytes, None);
 		assert_eq!(v.subject, None);
+	}
+
+	/// An empty actor is nobody — a refresh whose request named no user.
+	/// It must read as absent, or vreji's `group=user` invents a person
+	/// called "" (the guard the v1 branch always had).
+	#[test]
+	fn parse_v2_empty_actor_is_absent() {
+		let dir = test_db("v2_empty_actor");
+		let mut t = CreateTx::new(&dir).unwrap();
+		t.add_record("auth_refresh_error", time(4500), record("1.2.3.4").add(""))
+			.unwrap();
+		t.commit().unwrap();
+
+		let v = parsed(&dir, "auth_refresh_error").unwrap();
+		assert_eq!(v.ip, "1.2.3.4");
+		assert_eq!(v.user, None);
 	}
 
 	/// v6 stays a real address under v2 — the whole point of the schema.

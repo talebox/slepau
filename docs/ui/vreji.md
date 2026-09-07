@@ -557,6 +557,7 @@ load averages aren't.
 | audit the auditor | **yes** — `vreji_query` |
 | lasna/zarci coverage | **deferred** — not built out yet |
 | top user honesty | solved by windowed `group=user` — no approximation shipped |
+| people vs sessions | **`group=user` counts people only** — service actors (the closed slepau set: the librarian filing, chunk/tavla telling media what they reference) and the logged-out `public` group as absent, filtered server-side so the `top=8` fold stays honest; an empty v2 actor reads as absent too, never as a person called "". Their traffic stays in `group=service`, the ledger, and behind an explicit `user=` chip |
 | filler columns | **read as absent** — a positional zero is not a fact (see "zero is absent") |
 | asserting on the log | one test log for the whole workspace (`common::test_env::log_db`), emptied per run, written **inline**, and read back through a `since` window — a test can only pass on a record its own run wrote |
 | band names on screen | **dropped** — plan vocabulary, not furniture; the three answer-lines are the headings |

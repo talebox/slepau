@@ -248,7 +248,8 @@ enum Group {
 }
 impl Group {
 	/// A record's group, or `None` when it lacks the dimension — a record
-	/// with no user is not a user group called "".
+	/// with no user is not a user group called "", and `group=user` counts
+	/// people only ([`is_person`]).
 	fn of(self, r: &RecordValues) -> Option<String> {
 		match self {
 			Group::None => Some("all".into()),
@@ -256,11 +257,23 @@ impl Group {
 			Group::Service => {
 				Some(r.key.split('_').next().unwrap_or(r.key.as_str()).to_owned())
 			},
-			Group::User => r.user.clone(),
+			Group::User => r.user.clone().filter(|u| is_person(u)),
 			Group::Ip => Some(r.ip.clone()),
 			Group::Id => r.id.clone(),
 		}
 	}
+}
+
+/// Some actors hold sessions without being people: a service token's name
+/// (the librarian filing under `lanli`, chunk and tavla telling media what
+/// they reference) and the logged-out `public` pseudo-user. `group=user`
+/// answers "which people", so they group as absent — the same call that
+/// keeps machine keys off the Alive canvas — and, filtered here, they
+/// can't eat one of the `top=8` slots either. Their traffic stays fully
+/// visible under `group=service`, in the ledger, and behind an explicit
+/// `user=` filter.
+fn is_person(actor: &str) -> bool {
+	actor != "public" && !common::conf::SERVICES.contains(&actor)
 }
 
 /// One group's aggregate. `buckets` is only in the JSON when a `period`
@@ -938,6 +951,44 @@ mod tests {
 		)
 		.await;
 		assert_eq!(v["groups"]["es"]["count"], json!(2));
+	}
+
+	/// `group=user` counts people only: a service token holds a session the
+	/// way a person does, so the librarian's filing and the logged-out
+	/// `public` pseudo-user land in the actor column — and must group as
+	/// absent, not as people who eat `top=N` slots. Filtered, not folded:
+	/// they never reach "other" either.
+	#[tokio::test]
+	async fn query_group_user_counts_people_only() {
+		let since = log_db_since();
+		let ip = std::net::IpAddr::from([192, 0, 2, 7]);
+		log_actor("eu_view", ip, "bob");
+		for service in ["lanli", "chunk", "tavla"] {
+			log_actor("eu_view", ip, service);
+			log_actor("eu_view", ip, service);
+		}
+		log_actor("eu_view", ip, "public");
+
+		let Json(v) = query(
+			RawQuery(Some("query_group_user_counts_people_only".into())),
+			Query(QueryParams {
+				from: since,
+				key: "eu_%".into(),
+				group: Group::User,
+				top: Some(2),
+				..Default::default()
+			}),
+			claims("caretaker"),
+			caller(),
+		)
+		.await;
+		let groups = v["groups"].as_object().unwrap();
+		assert_eq!(
+			groups.keys().collect::<Vec<_>>(),
+			vec!["bob"],
+			"services and public are sessions, not people: {groups:?}"
+		);
+		assert_eq!(groups["bob"]["count"], json!(1));
 	}
 
 	/// `top=N` keeps the N biggest and folds the tail into "other".

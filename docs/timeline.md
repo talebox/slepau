@@ -264,35 +264,72 @@ lane here opens a browser.
 Goal: the promises that cross boxes hold, and the key actually travels.
 Execute robustness **§4 Phase 4** with the ratified shapes:
 
-- **FED-1 per D1**: the family key travels sealed to the joiner's *node* key,
+- ✅ `084d8226` (merged `2a03060a`) **FED-1 per D1**: the family key travels sealed to the joiner's *node* key,
   over the enrolled wire, at approval time; delivery gated on the tier the
   just-signed doc records; the invite defaults to blind; the member approval
   says the consequence in ceremony voice. `keys_for` becomes honest by the
   key traveling. §6 item 1 (key-equality assertion) is the acceptance test.
-- FED-2 (fail closed on an unverifiable doc — `DocSource` philosophy at
-  boot), FED-3 (the one-line named-owner check), FED-4 (checkout nudges the
-  daemon synchronously; the flip confirms delivery from the *named* old
-  owner), FED-5 (beacon identity = authenticated `from`), FED-7 (fit-at-sign),
-  FED-8 (spine seal version fence; unparseable = refuse, never boot-empty —
-  §6 item 5 rides this), FED-9 (serialized sign/accept), FED-10 (monotonic
-  watermark counter; wire or delete `hops`).
-- **Promise 17 per D5**: the revocation watermark rides FED-10's counter on
-  the wire; the peer refuses the reconnection. Never queued behind promise 16.
-- Walkthrough 4's replay tail (the ex-owner's tail from sealed snapshots):
-  decide build-vs-keep-degraded *here*, alongside FED-4b — if kept degraded,
-  the doc and `test fed`'s pending line stay, re-ratified.
-- POOL-5/6/7/8, CLIENT-2/3/7, MEDIA-4/5/6, DACRU-7 per **D7** (EINVAL with
+  Two named shapes: a joiner is never on the wire at approval, so the beacon
+  is the retry (a key fingerprint rides it; the pen re-offers until they
+  agree); the minted key is retired beside the household's, not refused,
+  since a box seals empty DBs before any key can land. Found on the way,
+  FED-11: a product join records no addresses, so no wire forms until an
+  operator signs one in — its own row below.
+- ✅ FED-2 `80db06c0` (fail closed on an unverifiable doc — fenced, reads served:
+  `DocSource` philosophy at boot), FED-3 `cc695e29` (the one-line named-owner check), FED-4 `cc695e29` (checkout nudges the
+  daemon synchronously through its own gossip door; the flip fences the *named* old
+  owner before it signs; the lagged `close_all` closes), FED-5 `cc695e29` (beacon identity = authenticated `from`), FED-7 `80db06c0` (fit-at-sign;
+  seventeen realistic nodes is the ceiling), FED-8 `e9d3629b` (spine seal version fence; unparseable = refuse, never boot-empty —
+  §6 item 5 rode it), FED-9 `80db06c0` (serialized sign/accept, plus a stale-base refusal the lock alone didn't give), FED-10 `18acd3f4` (monotonic
+  watermark counter in the file body under a lock; `hops` kept and wired).
+- ✅ `18acd3f4` **Promise 17 per D5**: the revocation watermark rides FED-10's counter on
+  the union gossip hop (never beacons, never promise 16); its pending now says
+  exactly what travels and what the two-box lane still has to assert.
+- ✅ Walkthrough 4's replay tail: **kept degraded, re-ratified 2026-09-07** —
+  FED-4's confirmed delivery shrinks the window it covers; the doc and
+  `test fed`'s pending line say so.
+- ✅ POOL-5/6/7/8 `7794fd13`, CLIENT-2/3/7 `a3e7450a` `6fde1547` `e6eb5ece` (the ring cell's
+  edit half went red and chunk fixed it, `fb319bc6`), MEDIA-4/5/6 + 1b `32859459`, DACRU-7 per **D7** `4caa3d4e` (EINVAL with
   the carry-over tail, named in `docs/dacru.md`), D8 already named, CHUNK-5
-  per **D3** (`CSP: sandbox allow-scripts`, tradeoff named in docs),
-  WEB-7 (the navigate() lint in `agent web`/CI).
-- Persistence residuals: auth `max_age`/default claims out of data; the
-  retention sweep (vreji configurable, samn downsample) — small, this is
-  their seam.
+  per **D3** `eac08f9c` (`CSP: sandbox allow-scripts`, tradeoff named in docs; the
+  `/web/` block needed a CORS header the probe found; CHUNK-6 named: the
+  member app's own `{@html}` of raw notes — a decision, not taken),
+  WEB-7 `7e47d620` (the navigate() lint in `build web` + `yarn test`, and a dev-time `Link` refusal).
+- ✅ `87f8ea80` `ab763d1a` Persistence residuals: auth `max_age`/default claims out of data
+  (`talebox spine <service> config` is the knob; a box restored from a head
+  comes back on code defaults); the retention sweep (vreji by knob, samn to
+  five-minute means after a year).
+- ✅ `b615222c` Found by Phase 3: a local `/x/{id}` asks each kind's face in turn
+  and serves the first answer — media hits landed on chunk's page.
+- ✅ `c7265359` `d1fa45a0` FED-11 (found by FED-1): the join records addresses
+  so a wire forms without an operator's hand — the founder's door at epoch 1,
+  the joiner's in its join, `wired()` = "can a wire form", the screen prints
+  the road or says there is none; on the way, auth signs on the node's own
+  `Fed` (a click enrolls at once, not at the next re-read), and both flip
+  doors — the web flip and `doc checkout` — plan on the doc in force and
+  refuse when raced instead of tiebreaking an enrollment away.
 
-**Gate:** full ladder · **`test fed --m1` once, at the end, for the federation
-batch** (the stated reason: FED-1..10 + promise 17 change the wire). §6
-item 6's mutation spot-check discipline starts here: once per release, delete
-a mechanism, watch its promise test fail.
+**Gate:** ✅ 2026-09-07 — `agent check` + `agent fmt` clean · `cargo test
+--workspace` green (pool 129 · client 172 with `--features conn` · dacru 66+50 ·
+media 267 · chunk 129 · auth 118 · common 220 · vreji 50 · samn 15 · tavla 140 ·
+lanli 85 · talebox lib 232 + it 170) — one cell trailed its ping under
+full-workspace load, media's delete-mid-conversion, and was fixed by ordering (`caa45cef`),
+not by loosening · `yarn test` 520 incl. the new island lint · `agent web`
+built · `test matrix` 12 (the ring cell green on both legs) · `atlas render`
+unchanged · `promises.rs` green with promise 5 closed and 17 rewritten ·
+`agent nginx` every flavor · **`test fed --m1` once, at the end, for the
+federation batch** (the stated reason: FED-1..11 + promise 17 change the
+wire): nine of nine M1 checks on the merged tree. FED-1 landed on its own
+worktree branch (`084d8226`) and merged at `2a03060a` with two conflicts,
+both "both sides added"; the rest one commit per finding or per file-bound
+batch (`7e47d620`..`d1fa45a0`); two review passes with their fixes as their
+own seams (`00595965`, and FED-11's follow-ups in `c7265359` `d1fa45a0`).
+Named on the way and left for the owner: **CHUNK-6** (the member app's own
+`{@html}` of a raw note — sanitizer, sandboxed pane, or accept), zarci mounts
+no `Fence` on a fenced box, `init::pool_head_bytes` still reads a missing
+blob as "no head", media's own settings still ride its `Data`. §6 item 6's
+mutation spot-check discipline starts here: once per release, delete a
+mechanism, watch its promise test fail.
 
 *Named overlap:* Phase 5's Part 1 (the desktop tray — app-local, zero node
 changes) may ride alongside this phase in a disjoint wave.

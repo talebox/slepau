@@ -341,6 +341,27 @@ retroactively unbelieve history (keep a verified-at-accept record, or verify
 against the enrollment set *of the head's epoch*).
 *Red test:* flip one byte in a mid-history head → `gc()` refuses (or the blobs
 stay); unenroll a node → its old heads' blobs survive GC.
+*Fixed 2026-09-07 (`7794fd13`):* `Heads::read` sorts a head file into
+believed / unbelievable-with-reason / absent; `all_checked` hands both halves
+back, `all`/`latest` stay lenient for recovery. GC reads `all_checked`: the
+first unbelievable **owner** head gates every deletion in its dataset
+(`GcSkipped::UnbelievableHead`, counted in `GcResult::unbelievable`, warned
+with the file's path) while marking still runs; channel heads keep POOL-2's
+tolerance. Enrollment no longer retroactively unbelieves history:
+`<pool>/enrolled.json` records every key a doc ever enrolled, grown under the
+pool `DirLock` on each `enroll`/`enroll_exactly`, read at `Heads::new`
+(unreadable = error, P1); accept stays exact against the doc in force, reads
+verify against force ∪ ever — the cheaper honest option, since heads carry
+only `key_epoch`, and accept being exact already means a key's heads landed
+only while it was enrolled. Read-side `entitled` is dropped: a doc that moved
+a pen must not unbelieve what the old pen wrote. On the way:
+`reachable_lenient` counts unbelievable heads as its doc promised (P10),
+`datasets` ignores `.part` files, `head_paths` reads only `<seq>.json`.
+Pinned by `tests.rs::a_flipped_byte_in_a_mid_history_head_freezes_the_sweep`
+and `::an_unenrolled_nodes_history_still_stands`. The vreji half of "loudly"
+closed in the review pass: `init/backup.rs::report_gc` warns and writes a
+`pool_gc_frozen` node record with the count when an unbelievable owner head
+holds the sweep (its own key — a freeze is not a skip).
 
 **POOL-6 [SEC/DEATH · low-med] `tree::walk` follows symlinks with no cycle or escape guard.**
 `tree.rs:146-163`: `path.is_dir()` follows links; `loop -> ..` inside
@@ -350,18 +371,52 @@ family pool and every export.
 *Fix:* `symlink_metadata`, skip links (or same-filesystem+prefix check).
 *Red test:* a fixture with a cycle and an escape link → walk completes, seals
 neither.
+*Fixed 2026-09-07 (`7794fd13`):* `tree::walk` uses `symlink_metadata` and
+**skips links** (warned), cycle or not, rather than a same-filesystem/prefix
+check — a prefix check does not stop `loop -> ..`, and a tree has no entry for
+a link a restore could honour. Fifos, sockets and devices are skipped too
+(opening one would hold the packer for good). Pinned by
+`tests_exit.rs::a_folder_walk_follows_neither_a_cycle_nor_an_escape` (ELOOP
+and a foreign file in the header before).
 
 **POOL-7 [DEBT · low] Cross-process last-writer-wins on the small ledgers.**
 `HealLedger` whole-file RMW across a heal pass (`lib.rs:1137→1240`), no lock —
 concurrent pass loses sightings (safe direction). `Boots::read` resets on
 parse error (`release.rs:1349`) — erases `poisoned`, so a crash-looped version
 becomes stageable without `--force`. Fold into POOL-3's flock work.
+*Fixed 2026-09-07 (`7794fd13`):* `Boots::read -> PoolResult<Boots>` — fresh
+only on `NotFound`; torn/unreadable is logged and `Err`, never reset (POOL-1's
+discipline); every updater decision reads `Updater::read_boots()` and
+`should_roll_back` answers `None` on an unreadable state. `Updater::hold()`
+takes a `DirLock` on the binary's folder in every public entry point — two
+concurrent `promote`s both returned `Ok(Promotion)` before, each "finishing"
+the same journal. The heal ledger is read at pass start and folded under the
+pool lock at the end (`fold_heal_ledger`: this pass's verdict for the blobs it
+checked, the disk's word for everything else) instead of holding the lock
+across a paced pass. The old tail of `a_crash_loop_inside_the_window_rolls_back_and_the_poison_holds`
+asserted the bug and was flipped. The review pass then switched
+`talebox/src/main.rs` and `update.rs` to `read_boots()` — a state that won't
+read is one `error!` at each of the three sites (heal aftermath, start mark,
+release poll) and never a decision — and **deleted `Updater::boots()`**, so
+the lenient view can't come back by habit. Pinned by
+`tests_release.rs::a_torn_boot_state_never_makes_a_poisoned_build_stageable`,
+`::two_updaters_over_one_folder_never_both_flip` and
+`tests_place.rs::two_heal_passes_finishing_together_lose_no_sighting`.
 
 **POOL-8 [DATA · low] Stat-then-delete TOCTOU in the sweep.**
 `lib.rs:1353-1361` vs `put`'s dedup-touch (`store.rs:85-89`): a chunk
 re-referenced in exactly that gap is swept while its head lands moments later.
 Local loss, scrub-detectable, heal can't repair locally (heal only pushes
 outward, `lib.rs:1206`). *Fix rides POOL-3's flock; or re-stat under it.*
+*Fixed 2026-09-07 (`7794fd13`):* `Store::put`'s dedup-touch and the new
+`Store::delete_if_abandoned` (re-stat, then delete) both take a `DirLock` on
+**`blobs/`** — its own lock, so a seal's thousands of touches never queue
+behind a head write; the sweep's first look stays unlocked so only actual
+deletions pay; a touch that finds the file gone falls through to a fresh
+write. Pinned by `tests.rs::a_touch_between_the_sweeps_look_and_its_delete_keeps_the_blob`
+through a `#[cfg(test)]` seam between the first look and the lock. POOL-3's
+cosmetic tail rode along: `sweep_partials_in` reaps a crashed write's `.part`
+under `blobs/` and `heads/` (`keys/` is not the pool's folder).
 
 *Ugly but fine:* the 5 `expect`s are provably unreachable; poisoned-lock
 handling fails safe on the paths traced; `now_secs`'s expect; `draw`'s `-inf`
@@ -427,12 +482,32 @@ handful scale; brittle for a stage's accumulated carry.
 *Fix:* window the drain (N in flight, then read).
 *Red test:* a reunion with a few hundred queued ops against a small
 receive-window mock completes.
+*Fixed 2026-09-07 (`a3e7450a`):* the drain is a sliding window.
+`DRAIN_WINDOW = 32` journaled writes may sit unanswered; past that the session
+falls through to its `select!` and reads replies, and every answer makes room
+for one more send (`draining` stays set). 32 because the node answers each
+frame before it reads the next, so what wedges is *replies nobody reads*
+filling the node's send buffer — 32 replies are a few kilobytes, far under any
+socket buffer, and enough pipelining that a slow link doesn't pay a round trip
+per note. The mock grew a sized duplex pipe: 300 notes into 8 KiB wedged
+write-against-write on a wire that never went silent. Nothing else in the
+crate fires frames without reading. Pinned by
+`conn::tests::a_reunion_of_a_few_hundred_notes_drains_through_a_narrow_wire`
+(`--features conn`).
 
 **CLIENT-3 [DEBT · med-low] `AWAITING_MAX` isn't durable.** `journal.rs:1401-1412`
 trims in memory; replay (`:1580-1590`) rebuilds `awaiting` past the cap from
 disk unless compaction happened to run. The guardrail is illusory across a
 restart, and the redrain re-sends what was trimmed. *Fix:* record the trim (a
 `Record::Trimmed` line) or cap during replay.
+*Fixed 2026-09-07 (`6fde1547`):* the cap is applied during replay, per
+`Durable` record, through one shared `trim_tail` the running log's
+`trim_awaiting` also uses — the same drop in the same order `ack` made live,
+so a reopen lands on the tail the dead process was holding. Chosen over a
+`Record::Trimmed` line because a record of its own could tear, or never be
+written between the in-memory trim and a crash — and then the cap is a
+rumour again. No new record kind, nothing changes on disk, older builds keep
+reading it. Pinned by `journal/tests.rs::the_tail_stays_bounded_across_a_reopen_and_what_was_let_go_never_goes_again`.
 
 **CLIENT-4 [LIE · low] A renewed token is dropped if the socket dies between ask and answer.**
 `conn.rs:813, 1934-1937`: renewal on a detached spawn; session exit drops
@@ -481,6 +556,23 @@ failed fill removes its tmp and leaves the old file whole. Pinned by
 reconnect trusting per-user dedup; if the ring evicted them, the write
 double-applies. Small window; **name it** in a comment + a matrix cell rather
 than redesign now.
+*Named and hunted 2026-09-07 (`e6eb5ece`), then fixed in chunk (`fb319bc6`):*
+the window is real and not small — chunk's `op_seen` is a ring of the last 256
+ops per *user*, not per device, and `AWAITING_MAX` is the same 256, so a full
+tail plus one write from the person's other phone has already evicted the
+oldest tail op. Named at both redrain sites and on `AWAITING_MAX`. The matrix
+cell `redrain_past_the_ring` (floor A, `fed/tests/conn_driver.rs`, over the
+real wire): a create the ring forgot goes again and makes no second note —
+green by accident (the door says `IdTaken`, `conn::remint` never re-mints a
+tail entry); an edit the ring forgot went again and **minted a conflict copy
+of its own content** — two notes where nobody had a conflict. Fixed where it
+belongs: under CHUNK-3's guard, a stale base whose value *is* the note's
+current value lands as itself — `Landed` with an empty diff, no `set_chunk`,
+no history step, the socket answering `Applied` with a fresh `seq` and
+recording the op so a third resend is a plain `Duplicate`. Not a merge:
+nothing was combined; different words from the same stale base still
+conflict. Pinned by both legs of the cell and
+`chunk/src/db/tests.rs::a_stale_base_carrying_the_current_words_is_not_a_conflict`.
 
 *Ugly but fine:* infallible-serialization `expect`s; `Cache`'s whole-file
 rewrite ("costs a round trip, not data"); `Pocket::save` skipping fsync
@@ -668,6 +760,21 @@ silently; reads flip at release. *Decided (§5-D7):* refuse at `write()`
 with EINVAL — validate incrementally with a carry-over tail so a multi-byte
 char straddling two `write()`s doesn't false-positive. Contract named in
 `docs/dacru.md`.
+*Fixed 2026-09-07 (`4caa3d4e`):* `write()` and `truncate()` growth are judged
+**before** the buffer is touched, on the merged window: `stays_text(buf,
+offset, data)` walks back to the char before the splice (one a previous write
+may have left half-written), forward over the continuation bytes after it,
+pads one NUL for growth past the end, and `from_utf8`s that window — `Ok`, or
+an unfinished char that reaches the buffer's true end, is text; anything else
+is `EINVAL` and nothing moves, so `cp` of a binary into `chunks/` fails at its
+first bad write and births nothing. Linear in the write. The buffer invariant
+is stated: valid UTF-8 up to, at most, a char half-written at its very end;
+`commit`/`try_birth` use `text_of` (`from_utf8` + a debug assertion), no
+`lossy` left on the note path. One shape forced by the seams: `fs.rs::flush`
+is a no-op and the kernel ignores `release`'s errno, so a save takes the text
+it has and a half-written char waits in the buffer for the write that finishes
+it — one nobody finishes is dropped at the last close with a `warn!`. The
+tree room takes any bytes, pinned. Six `world.rs` cells, five red first.
 
 **DACRU-8 [LIE · low] Sync TOCTOU flicker + the value-ping's stale hash.**
 `sync.rs:357-391` (dirty-check, await, upsert — a local save in between is
@@ -722,6 +829,36 @@ records — no admin-carried kit, and **no interim patches**: `keys_for` gets
 honest by the key actually traveling, not by rewording. Rewrite the test to
 assert **key equality with the root's `family.k`**. `promises.toml` pending
 added (2026-09-06).
+*Fixed 2026-09-07 (`084d8226`, D1):* the wire carries a fifth message,
+`Wire::Key(SealedKey)` — the 32-byte family key sealed to the recipient's node
+key (ephemeral X25519 against the Ed25519 key in Montgomery form →
+`blake3::derive_key` → XChaCha20-Poly1305 with sender ‖ epoch ‖ recipient under
+the tag; `FamilyKey::seal_for`), the envelope Ed25519-signed under its own
+domain. No new dependency: `ed25519-dalek`'s `to_montgomery` and `mul_clamped`
+suffice. `Ceremony::approve` hands it to the wire right behind the doc **iff
+the tier the signed doc records is member/root** (`offer_family_key`) — a blind
+holder never has a message built. A joiner is never on the wire at approval
+(no doc to dial with), so **the retry is the beacon**: `Beacon::family_key`
+carries a keyed-blake3 fingerprint of the key the box seals under, and the box
+holding `root.k` answers any member-tier peer whose fingerprint differs with
+the sealed key on that connection (`Node::offer_key`, once per beacon, until
+they agree; the receipt is a beacon with the new id). `Node::take_key` believes
+only a sender the doc records at root tier, signed by the key the doc records,
+sealed to itself; a `root.k` holder never takes one. `Pool::take_family_key`
+installs it (tmp+rename, `0o600`, and in memory behind a `RwLock`) and
+**retires** the minted key as `family.k.retired` for unsealing only — refusing
+on a pool with history would strand every joiner, since a box seals empty DBs
+at boot before any key can land; a second, different key is refused out loud
+with a `fed_key` vreji record. `keys_for` lost its `wired` flag and its
+"workaround" comment; the invite defaults to blind and the approval screen
+says `This machine will be able to read everything in the pool.`; first boot
+prints `Family key: arrives over the wire, sealed to this box.` §6 item 1's
+acceptance test asserts byte equality with the root's `family.k` (red in
+1.56 s before). Pinned by twelve cells across `pool/src/seal/tests.rs`,
+`common/src/wire/tests.rs`, `slepau/talebox/src/fed/tests.rs`,
+`slepau/auth/src/fed/tests.rs` and the `it`. Found on the way — **FED-11**: a
+product join records no addresses in either doc entry, so no wire forms until
+an operator signs one in (every lane works around it by hand); see its entry.
 
 **FED-2 [SEC · high-blast/low-likelihood] An unverifiable doc at boot fails open.**
 `serve.rs:210-218`: any `fed::open` error (unreadable `root.pub`, torn
@@ -738,6 +875,23 @@ exists and can't be verified" (fail closed: boot refuses, or boots fenced
 read-only with a loud sentence).
 *Red test:* corrupt `doc.json` on an enrolled box → boot does not ack writes
 to signed-away datasets.
+*Fixed 2026-09-07 (`80db06c0`) — fenced, not refused:* `Fed::held_a_doc`
+says whether `fed/doc.json` or `fed/epoch.json` is anything but `NotFound`
+(unreadable is held, P1). On `fed::open`'s error with a held doc, `serve.rs`
+installs a `Plane` over `Fed::closed(pool_root, why)` and no wire: `doc()` is
+`None` (every id routes locally) and `Fence::check_dataset`/`verdict` refuse
+every write with `why` (a `Fenced.why` field, `Display`ed) — `DocSource`'s
+rule is "keep serving under the safe state, never widen who may write", and
+auth mounts no fence, so a fenced box is one you can still sign in to and
+read. One boot line in the ceremony voice, the same sentence in the 409. A
+box that never held a doc boots solo as before. Pinned by
+`tests/it/fed_boot.rs::a_doc_that_cant_be_read_boots_the_box_fenced_not_solo`
+(a real process; PUT answered 200 before) and two `federation/tests.rs`
+cells. Not done: no vreji row for the closed refusals; auth's federation
+screen calls a closed box "on its own" (named in `docs/ui/auth.md`); and
+zarci, on the spine but mounting no `Fence`, still takes writes on a fenced
+box — as it does on any pen move today, so not a regression, but the gap is
+its own.
 
 **FED-3 [SEC · high-blast] `fence_owner` accepts any enrolled responder as the old owner's confirmation.**
 `transport.rs:974-1009` (`push_to`): dials the old owner's addrs, returns
@@ -749,6 +903,12 @@ report "confirmed" (`transport.rs:922-935`) while the actual old owner never
 saw the doc — the two-pen outcome the `Took` type exists to prevent.
 *Fix: one comparison.* *Red test:* wrong peer answers the push → `checkout`
 does not report confirmed.
+*Fixed 2026-09-07 (`cc695e29`):* `push_to` takes the owner's name and refuses
+`peer.name != name` (the dialer's sentence shape); a confirming beacon must
+also carry `node == name`. Pinned by
+`fed/tests/identity.rs::a_checkout_is_confirmed_only_by_the_owner_it_named`
+(an enrolled impostor at the owner's address confirmed before) and
+`::the_owner_answering_its_own_address_confirms_the_checkout`.
 
 **FED-4 [DATA · med] The flip's fencing windows strand un-journaled writes.**
 (a) Same box: CLI `checkout` fences the *CLI* process (`doc.rs:1287-1295`
@@ -772,6 +932,44 @@ silently stranded.
 skipped `close_for_users` (a revocation moves the watermark, so `valid()` sees it) but
 **not** a skipped `close_all` from a pen move — nothing in `valid()` knows about the
 doc. Same window as (b); take it with FED-4.
+*Fixed 2026-09-07 (`cc695e29`), all three:* **(a)** the wire can't carry a
+self-nudge (`verify_proof` refuses our own key), so `checkout`'s quiet case
+POSTs the signed doc as a `Bundle{doc}` to the node's own union gossip door on
+loopback, signed with the node key like any hop; that runs `Node::take_doc` —
+accept, session close, demotion — and the answer's epoch is the confirmation
+(`Nudged::Took`), bounded at 15 s; nobody at the door → accept on disk and
+say "the node takes the doc at boot"; a node that answers and doesn't take it
+→ refused like an undeliverable peer (`--dead` overrides). Found and closed on
+the way: the beacon loop's re-read only *enrolled* — `Node::reread_doc` now
+closes moved sessions and demotes when the epoch moved, so `doc sign --file`
+from another process is a delivery too. **(b)** `Gossip` gained
+`fence_owner(name, doc, signed)` (`Node` implements it: the transport for a
+peer, in-process `take_doc` when the old owner is this box — also a hole in
+the one binary, where auth's own `Fed` is not the node's); `Ceremony::flip` is
+async, mints epoch+1 by hand, fences the *named* old owner, and only then
+accepts and pushes; a silent owner refuses with nothing written and nothing on
+the wire; attested `dead`, it dials nobody and says so (`FlipPlan.fenced` —
+made true in `c7265359`; the flip dialed first before that). The review pass
+then closed the FED-9 seam through this door: `flip` plans on the doc's own
+epoch and accepts through `Fed::accept_from_base` under the hold, refusing a
+doc that moved meanwhile instead of tiebreaking an approval away — and
+`Ceremony` shares the node's `Fed` now (FED-11), so "auth's own `Fed` is not
+the node's" no longer holds. The CLI's half followed: `doc checkout` plans on
+the doc in force, refuses before any dial if the fence moved, accepts from
+that base (raced, it names both epochs and says "run this again from the doc
+in force" — in the red run the checkout won the tiebreak and an enrollment
+vanished), and `--dead` dials nobody
+(`it/doc.rs::a_checkout_raced_by_an_approval_is_refused_and_nothing_is_forked`,
+`doc.rs::tests::dead_dials_nobody`). **(c)** a
+`PenWatch` (the owner of `conf.pool_dataset` at open vs now) joins the
+credential at the socket's three re-check points, so a pen move the socket
+lagged past still closes. Pinned by `it/doc.rs::checkout_fences_the_node_running_here_before_it_returns`
+(200 → 409), `fed/tests.rs::a_pen_that_moved_on_disk_closes_sessions_when_the_node_rereads_it`,
+`auth/src/fed/tests.rs::a_flip_whose_old_owner_never_confirms_signs_nothing`,
+`common/src/socket.rs::a_pen_move_the_socket_lagged_past_still_closes_it`, all
+red first. Not done, by ruling: the ex-owner's fence window still journals
+nothing — walkthrough 4's replay tail is kept degraded, re-ratified
+2026-09-07 in `talebox_federation.md` and `test fed`'s pending line.
 
 **FED-5 [SEC · med] Beacon identity is self-declared.**
 `fed/node.rs:306-316`: `heard()` keys peers by `beacon.node`, ignoring the
@@ -783,6 +981,11 @@ keep a dead node out of the down set (blocking stage journaling via `Reach`,
 release an owner ahead of its readers. Beacons/pings are also the two
 unsigned kinds — same applies to an on-path attacker on a plaintext hop.
 *Fix: one comparison in `heard` (beacon.node must equal authenticated from).*
+*Fixed 2026-09-07 (`cc695e29`):* `Node::heard(from, beacon)`: `beacon.node !=
+from` → warn, answer nothing, record nothing; peers are keyed by `from`.
+Pinned by `fed/tests/identity.rs::a_beacon_in_another_nodes_name_is_not_that_nodes_heartbeat`
+(red: `c` was filed off `b`'s link). FED-1's key offer rides the same arm
+with the authenticated `from`.
 
 **FED-6 [DEATH · med] A black-holed peer wedges its pair.**
 `transport.rs:296-379`: no write deadline, no keepalive (`:554` sets only
@@ -820,6 +1023,13 @@ at sign time (`federation.rs:807-819`), no test pins "a full doc fits". At
 ~10-12 nodes the fleet looks healthy (beacons flow) and stops converging on
 epochs. *Fix:* `fit()` at sign time (refuse or chunk the doc); a test that
 signs a max-fanout doc and asserts it encodes under the ceiling.
+*Fixed 2026-09-07 (`80db06c0`):* `SignedDoc::sign` (not only `Fed::sign` — it
+covers `checkout`'s direct call) ends with `fits_the_wire()`: a `Wire::Doc`
+over `WIRE_MAX_BYTES` is `Refused` naming the byte and node count, and
+`Fed::sign` refuses before writing (epoch and fence unchanged). Found on the
+way: **17 realistic nodes** (one addr, household, member) is the actual
+ceiling; the test pins ≥ 12, `wire.rs`'s "family-sized… room to spare".
+Pinned by `federation/tests.rs::a_doc_is_refused_at_signing_time_the_moment_it_outgrows_the_wire`.
 
 **FED-8 [DATA · low-now/high-when] The spine seal has no inner version fence; the boot ladder boots empty over what it can't parse.**
 `spine/seal.rs:70` treats any `spine_seal` value as v1 (`EnvelopeIn` doesn't
@@ -833,12 +1043,42 @@ envelope = refuse to boot that service (the panic the comment promises), never
 the empty-default fallthrough.
 *Red test:* seal an envelope with a bumped inner version → old code refuses;
 corrupt the envelope → boot refuses rather than reseals empty.
+*Fixed 2026-09-07 (`e9d3629b`):* `seal::fold_pool_head` reads `spine_seal`
+off the raw value **before** folding a field and refuses a number above
+`SPINE_SEAL_FORMAT` as `HeadError::FromTheFuture { format, reads }` (promise
+10's refusal, one layer inside the pool head); torn bytes are
+`HeadError::Parse`. `boot::pool_head` no longer answers `None` for a head it
+holds and can't fold: it refuses in `init::refuse_the_future`'s voice for both
+cases, so the ladder walks on to backups/default only for a box with **no**
+head — the `# Panics` doc now says exactly that (§6 item 5, P10). Pinned by
+`spine/seal.rs::an_envelope_from_a_newer_build_is_refused_by_name` and three
+`spine/boot.rs` cells (the legacy-backup path still boots a box with no head).
+The sibling `common/src/init/mod.rs::pool_head` (the plain ladder) closed in
+the review pass: `refuse_torn` panics in the same voice for a verified head
+that doesn't parse, so both ladders refuse a head that exists and can't be
+read and only a box with *no* head walks on to backups/default (pinned by
+`init/mod.rs::a_verified_head_that_doesnt_parse_refuses_to_boot_rather_than_starting_empty`).
+Still named, one layer down: `init::pool_head_bytes` answers `None` when
+`restore_head` fails for a reason other than the future (a missing blob, a
+wrong key) — the same P1 shape, for both ladders.
 
 **FED-9 [DEBT · low] `Fed::accept`/`sign` aren't serialized; concurrent approvals both sign epoch N+1.**
 `federation.rs:761-819`: no lock across `seen_epoch → write → adopt`; plus
 the fixed-name `.part` (`federation.rs:827`) is a CLI+daemon interleaving
 hazard feeding FED-2. One enrollment silently vanishes. *Fix:* serialize
 sign/accept behind one lock + unique part names (rides P4's flock work).
+*Fixed 2026-09-07 (`80db06c0`), with one addition:* `Fed::accept`/`sign` run
+under `Hold` (mutex, then `DirLock::take(<pool>/fed)` — `fed/`, not the pool
+root, or `apply → Heads` would self-deadlock on the second OFD); `write_json`
+uses `pool::store::part_of`. The lock alone left the harm intact — the second
+approval would sign N+2 *from a stale base* and the first enrollment still
+vanished — so `sign` also reads `doc.doc_epoch` as the base and refuses `base <
+epoch on disk` ("The placement doc moved to epoch N+1 while this change was
+being made… Start again from the doc in force."); `0` claims no base; no doc
+on disk takes anything. Pinned by four `federation/tests.rs` cells
+(`concurrent_approvals_never_both_sign_one_epoch_and_none_vanishes` — eight
+handles, eight rounds; `an_approval_based_on_a_doc_that_moved_is_refused_not_signed_over_it`;
+the part name; a wiped doc re-bootstraps above its fence).
 
 **FED-10 [DEBT · low] Gossip watermark counter is a file mtime; `Ping::hops` is inert.**
 `gossip.rs:189-195` + `<=` refusal on absorb (`:224`): a clock step-back or
@@ -846,6 +1086,67 @@ same-second rewrite strands the newest revocation at peers. `wire.rs:651-654`:
 nothing increments `hops`, so the documented loop "belt" catches nothing —
 loop safety rests wholly on the `Recent` set. *Fix:* a monotonic counter in
 the file body; either wire `hops` up or delete it and fix the comment (P10).
+*Fixed 2026-09-07 (`18acd3f4`), hops kept and wired:* `revoked.json` is
+`{"counter","table"}` (`gossip::Revoked`); a bare table still reads, its
+counter seeded once from the file's mtime — what the old pen handed out last,
+so the first counted write lands above every peer's held copy instead of at 1.
+`RevokedEdit` is the one read-modify-write: `flock` on `revoked.lock` beside
+the file (`std::fs::File::lock`, no new dep), held from read to rename;
+`write()` bumps, `write_at()` takes the absorb's `max(held, carried)`.
+`absorb_watermark` splits into the trust half and `absorb_verified`; it orders
+on the counter alone and max-merges the file's counter, so a pen that moves
+to another box hands out above the old one. `SignedWatermark.secs` → `counter`
+with `#[serde(alias = "secs")]` — the same eight bytes under the signature, so
+an old pen's watermark verifies at a new peer; a new pen's at an old peer is
+refused (delay, never rewind) until it upgrades. auth's `publish`/`merge` go
+through `RevokedEdit` (AUTH-2's seam is gone; `Revoked::fold` is the one
+max-fold), a fold that moves nothing writes nothing, and the reload stamp is
+`(mtime, ctime, ctime_nsec)`, so a `chmod` is a change and a failed read is
+retried. **Hops:** `ResourceMessage.hops` (0 born here, 1 after delivery),
+`From<Ping>` is the one increment, `broadcast_ping_from` refuses `hops > 0`
+whichever handle is asked — the belt holds where the delivered-id braces (one
+handle) don't. Pinned by six `gossip.rs` cells, `wire/tests.rs::a_delivered_ping_never_goes_back_out_past_a_handle_that_never_saw_it`
+and two `auth/validate/tests.rs` cells. Promise 17's pending now says exactly
+what travels: the close crosses at once as a wire ping; the refusal follows as
+the signed watermark on the **union gossip hop** (`union::gossip_sweep`, ≈ 5
+min idle) and every pocket exchange — never beacons, never promise 16.
+
+**FED-11 [DEBT · med] A product join records no addresses, so no wire forms without an operator's hand.** (found by FED-1, 2026-09-07)
+`Doc::bootstrap` wrote `addrs: vec![]` for the founder; `fed/join.rs::post_join`
+sent `"addrs": []` whatever the box knew; `transport.rs::should_dial` answers
+*false* both ways for two empty lists. So after a product join nobody dialed:
+no beacons, no heads, and the family key FED-1 just made travel never left.
+Every lane worked around it — the `it`'s `north_with_a_door` re-signed north's
+doc by `doc sign --file` and rebooted it, `scripts/fed.nu` writes addrs by
+hand. And `Ceremony::wired()` was `receiver_count() > 0`, false at every first
+approval (the joiner has no doc to dial with), so `Approved.delivered` was
+false and the screen told a fresh family to copy `doc.json`.
+*Fix:* the founder's entry carries its address at epoch 1; the joiner posts
+its own; `wired()` asks whether a wire *can* form; the screen prints the road,
+and says so in one sentence when there is none.
+*Red test:* the two-box `it` join with no by-hand `doc sign` forms a wire and
+the key arrives.
+*Fixed 2026-09-07 (`c7265359`):* `first_boot::my_addrs()` is what a box knows
+about its own door — `TALEBOX_ADDR` when set (the front door's URL; empty
+means none, a NAT'd box that dials out), else the bound `TALEBOX_WEB_SOCKET`
+when the bind names a host (every test lane; the shipped `0.0.0.0` names
+none). The founder writes it through `Doc::bootstrap_at` (first boot and `doc
+init` both print it, or `No address yet — set TALEBOX_ADDR…`); the joiner
+posts it. `Doc::wire_between(a, b)` is `should_dial`'s "does anybody" half;
+`Ceremony::wired()` = a transport **and** a road to some peer; `Approved.why`
+is the sentence the modal prints verbatim, and `NodeInviteLink.svelte` says
+`This box has no address yet — the wire can't form until one is signed in.`
+when the mint carries none. Found on the way, and the reason FED-1's keys cell
+failed two runs in three: `Ceremony::open()` opened a *second* `Fed` over the
+node's folder, so a signature in auth reached the node only on its 20 s
+`reread_doc` — it now shares `Plane::fed()`, and the click enrolls the new box
+at once (the hole the FED-4 entry named). The `it`'s by-hand `doc sign` is
+gone; pinned by `join_ceremony.rs::a_pasted_invite_and_one_click_enrol_a_second_box`
+(asserts `Wired to` on both boxes), `::a_household_with_no_address_anywhere_is_told_so_and_forms_no_wire`,
+four `auth/src/fed/tests.rs` cells, two `federation/tests.rs`, one each in
+`first_boot/tests.rs` and `fed/join/tests.rs`. Not done: `scripts/fed.nu`'s
+by-hand addrs stay (it enrols by editing the doc, not through the product
+join); a founded box signs a later address in with `doc sign --file`.
 
 *Also carried from promises.toml:* promise 17's cross-box revocation
 (watermark doesn't travel; close-ping never asserted across boxes) — see
@@ -1024,6 +1325,28 @@ raw HTML keeps rendering (the pinned test stands), scripts run in an opaque
 origin — no cookies, no same-origin API reach. Name the caveat in `docs/`:
 private `/media` embeds in pages lose credentials; if that matters someday,
 the upgrade is a separate cookie-less pages origin in `routes.toml`.
+*Fixed 2026-09-07 (`eac08f9c`):* every `/page/{id}` answer — the not-found
+page too — carries `Content-Security-Policy: sandbox allow-scripts`
+(`ends::PAGE_CSP`, one `page_response` helper for both arms); nothing in nginx
+or the node's proxy touches it, so `/x/{id}` carries it as well. The raw-HTML
+render test stands; the new cell serves a public note with a `<script>` and
+asserts the body still holds it — the header is the whole defense, probed in
+headless Chromium (origin `null`, cookie unreachable, a same-origin fetch
+CORS-refused, popups blocked, the navigation *to* the page still carrying the
+cookie). The probe found what D3 didn't foresee: the built template's module
+script and the emoji font are CORS-fetched and were blocked outright from the
+opaque origin — the `/web/` block `scripts/nginx.nu` renders now sends
+`Access-Control-Allow-Origin *` (public hashed bytes, identical for everyone;
+`nginx check` green on every flavor). Tradeoff named in `talebox_family.md` §F.
+The preview page (`preview.html`) is dead routing and cannot take the header
+(it needs the cookie for its socket) — a sanitizer if ever revived. **Found on
+the way — CHUNK-6:** the member app's editor pane, `Home.svelte` and the
+preview `{@html}` a note's raw HTML unsanitized on the app origin; `innerHTML`
+never runs `<script>` but does run `onerror`/`onload` handlers, so a shared
+note can act as its reader *inside the app*. A decision (sanitizer, a
+sandboxed iframe for the pane, or accept), not taken here. Beside it (WEB-5's
+find): chunk's socket refuses anything past `value` and `history/{n}` instead
+of answering the whole value under the tail's name.
 
 **AUTH-2 [SEC · med-low] Boot clobbers gossip-merged revocations; a missing file un-revokes.**
 `auth/serve.rs:77` republishes `db.revocations()` as a **full-table replace**
@@ -1104,6 +1427,20 @@ it touches the `.part`+rename semantics, an M-sized change. Rides Phase 4's
 MEDIA-4 orphan-sweep work (same refcount).
 *Red test:* interleave land(B) / del(A) / add(B) / unlink(A) by hand → B's
 bytes stay readable.
+*Fixed 2026-09-07 (`32859459`):* the unlink moved under the guard —
+`DB::release_blob` does the tenant check and the `remove_file` as one
+critical section, and `remove_media_files` calls it. `blobs::land` answers a
+`Landed { dest, temp }` and keeps its temp when the store already held the
+bytes; the doors sniff from `Landed::own()` (a copy nobody can unlink under
+them) and call `blobs::settle` under the *same* write guard as their `add` —
+the temp steps in as the blob when a last-owner delete took it in between, or
+goes. Siblings closed on the way: `media_post`'s fast path no longer
+`expect`s `add_owner`, and `ingest::blobs` does the index and the file check
+under one guard — a part whose bytes left mid-send is *refused* ("Those bytes
+left while you were sending them — send them again."), not reported landed
+with no record. Pinned by `ends.rs::a_record_born_after_its_bytes_last_tenant_left_still_serves_them`,
+`blobs.rs::settling_relands_the_temp_when_the_blob_went_meanwhile`,
+`def.rs::a_blob_is_released_only_when_no_record_holds_it`.
 
 **MEDIA-2 [DEATH · med] Boot maintenance races the already-running conversion service.**
 `serve.rs:77-103` spawns `clean_parts`/`migrate_legacy`/`cache_sweep`
@@ -1149,6 +1486,25 @@ invisible even to the repair tool. Acknowledged as future work (`lib.rs:40`
 "when GC arrives…") but it's silent, unbounded disk growth with no
 operator-visible signal. *Fix:* an orphan sweep keyed on `by_hash` (rides the
 MEDIA-1 refcount work), or at minimum a vreji counter so the growth is seen.
+*Fixed 2026-09-07 (`32859459`):* `def::orphan_sweep` walks the fanout with
+the boot sweeps (before the conversion service, inside MEDIA-2's gate): a blob
+`by_hash` doesn't hold is an orphan — counted at once, removed only past
+`MEDIA_HISTORY_WINDOW_SECS` (the anchor's invariant: GC's grace ≥ undo's
+window). An empty index removes nothing (a lost spine, not a store of
+leftovers — logged at error); leaf `.part`s from a crashed `stage` copy go with
+the boot's cutoff; unknown names are left alone. Counts ride a `media_orphans`
+vreji node row `[found, bytes, swept, freed, grace]`. Sibling: `ingest::have`
+answers from the index, not a stat — a crashed ingest's blob is asked for
+again and gets its record back on the next run instead of waiting ninety days
+to be collected. Seam named: `canon::link` accepts record-less bytes the
+sweep collects after the window. Pinned by `def.rs::an_orphaned_blob_is_counted_then_swept_past_the_grace_window`,
+`::a_sweep_against_an_empty_index_removes_nothing`, `ingest.rs::have_answers_the_missing_subset`.
+Phase 3's find rode along: undoing the unfiling of a deleted record refuses
+(409, "bring the file back first") until its bytes are back
+(`canon.rs::undoing_the_unfiling_of_a_deleted_record_refuses_until_its_bytes_are_back`),
+and `views/all/paged/search` is a first-class socket resource while every
+other tail past a known resource is refused (`views/all/pages` used to answer
+the whole listing).
 
 **MEDIA-5 [DEATH · low] Deleting media mid-conversion orphans the artifact and 500s waiters.**
 `del` purges queue entries (`def.rs:1092`) while the conversion runs on a
@@ -1157,6 +1513,15 @@ blocking thread; at completion the finish handler finds no task
 sweep (cleanup at `task/mod.rs:268-271` only fires when the *media* lookup
 fails), and `media_get` waiters' oneshots drop ("Receiver error").
 *Fix:* finish handler cleans up on task-miss too; waiters get a sentence.
+*Fixed 2026-09-07 (`32859459`):* `DB::purge_tasks` takes a record's queued
+work off with an answer — every callback gets `Err(NotFound)`, which
+`media_get` turns into `410 Gone` "That file was deleted while I was
+converting it." (a dropped sender is now `503` "The conversion went away
+before it answered — try again.", not "Receiver error" 500); `del`,
+`collect_orphan` and the op-log replay all use it. The task loop removes the
+finished artifact on a task-miss too, not only on a media-miss. Pinned by
+`task/mod.rs::a_delete_mid_conversion_cleans_up_and_answers_the_waiter` (a real
+25 MP decode, deleted while it runs) and `def.rs::deleting_a_record_answers_its_conversions_waiters`.
 
 **MEDIA-6 [DEATH · low] WebP encode panics on legal inputs; one raw `unwrap` on the serve path.**
 A raster >16383 px on a side but <250 MP passes the plan gate and
@@ -1166,6 +1531,19 @@ boot to the same panic**. And `ends.rs:222` `file.rewind().await.unwrap()`
 kills the connection task on an I/O hiccup.
 *Fix:* clamp/downscale to libwebp's dimension limit at plan time; `?` the
 rewind.
+*Fixed 2026-09-07 (`32859459`):* `WEBP_MAX_DIMENSION = 16383`; `normalize`
+fits every `image/webp` raster target (`fit_webp`, its step 7): when the
+crop/source through `max` would exceed the limit on a side, `max` becomes a
+bound on the long side alone — the constant itself, which quantizes and
+tightens to itself, so the fitted key is its own normal form (pinned
+idempotent); the encoder downscales as a backstop for a probe-less source.
+`ends.rs`'s rewind is `?` → a 500 "Read error", pinned with a FIFO at the
+original's path. Deviation: `huge_raster_is_rejected_before_decoding` stores
+its "existing artifact" under the key the planner now produces — the old
+literal key was a webp libwebp could never have made. Pinned by
+`plan.rs::a_webp_plan_never_asks_for_a_side_past_libwebps_limit`,
+`convert.rs::the_webp_encoder_never_takes_a_side_past_libwebps_limit`,
+`ends.rs::a_rewind_that_fails_is_an_answer_not_a_dead_task`.
 
 *Explicitly checked and solid (don't re-litigate):* `tool.rs` (wall-clock
 kills, pipe-drain threads, `nice`, `-nostdin` — no zombie/wedge path found);
@@ -1537,6 +1915,20 @@ the shell delegator's `e.defaultPrevented` check (`shell.js:123`) skips it.
 *Fix:* a grep-based check in `agent web`/CI (islands must not `<Link>` to
 another island's prefix), or teach `Link.svelte` to refuse cross-island
 `to`s at dev time.
+*Fixed 2026-09-07 (`7e47d620`), both halves:* `web/lint_islands.js` reads
+which prefixes are islands from `registry.js` (as text, like its own test),
+blanks comments, and over `web/apps/**` + `web/common/**` refuses a literal
+`<Link to>`/`navigate()` resolving to another island than the file's own, any
+`navigate(app_href(…))`/`<Link to={app_href(…)}>`, and a literal `href` into
+another island — told the exact `app_href` to write. One line per finding,
+silent when clean, exit 1. It runs first in `build web`, so every producer of
+`web/dist` refuses in ~50 ms, and in `yarn test`. The vendored
+`web/common/routing/Link.svelte` (not `web/deps/`) refuses a cross-island `to`
+at dev time inside the shell with the same sentence and no navigation; the
+production bundle carries neither the sentence nor the branch (verified on the
+dist). The real tree is clean, Search and Resolve included. Known gap by
+design: a *computed* `navigate(x)` into another island is caught by neither
+half. Fifteen cells in `web/lint_islands.test.js`.
 
 **WEB-8 [LIE · low] Small honesty seams, batched.** (a) First reconnect
 delay is a flat 10 s and backoff *starts* there (`socket.ts:121, 270`) —
@@ -1653,24 +2045,20 @@ surfaces that rode this phase are the timeline's (`docs/timeline.md` §Phase
 Order matters less; each is independent. **This is the only phase where
 `test fed --m1` is justified, once, at the end.**
 
-- **FED-1** family-key delivery (decided §5-D1: the wire message, sealed to
-  the joiner's node key, tier-gated by the signed doc; no interim `keys_for`
-  patch; the test asserts key equality with the root's `family.k`).
-- FED-2 fail-closed boot on unverifiable doc; FED-3 named-owner check
-  (one line — could also ride Phase 2); FED-4 checkout nudge + confirmed
-  delivery; FED-5 beacon identity (one line); FED-7 fit-at-sign;
-  FED-8 spine seal version fence; FED-9 serialized sign/accept;
-  FED-10 monotonic watermark + hops decision.
-- POOL-5 GC freeze on unbelievable heads; POOL-6 symlink guard; POOL-7/8
-  ride the flock.
-- CLIENT-2 windowed drain; CLIENT-3 durable trim; CLIENT-7 named matrix cell.
-- MEDIA-4 orphan sweep; MEDIA-5/6 small containments.
-- DACRU-7 EINVAL at `write()` (decided §5-D7); CHUNK-5 CSP sandbox on
-  `/page` (decided §5-D3).
-- WEB-7 navigate() lint in CI.
-- Promise 17 cross-box revocation (the watermark that travels) — decided
-  §5-D5: it rides FED-10's monotonic counter, never the promise-16
-  transport; keep it `pending` until the two-box lane asserts it.
+| Item | Scope | Effort |
+|---|---|---|
+| ✅ `084d8226` (merged `2a03060a`) **FED-1** family-key delivery (decided §5-D1: `Wire::Key` sealed to the joiner's node key, tier-gated by the signed doc, the beacon as the retry; no interim `keys_for` patch; the acceptance test asserts key equality with the root's `family.k`) | `pool/src/seal.rs`, `common/src/wire.rs`, `fed/{node,transport}.rs`, `auth/src/fed.rs` | L — its own worktree |
+| ✅ `80db06c0` FED-2 fail-closed boot on unverifiable doc (fenced, reads served); ✅ `cc695e29` FED-3 named-owner check; ✅ `cc695e29` FED-4 checkout nudge + confirmed delivery + the lagged `close_all`; ✅ `cc695e29` FED-5 beacon identity; ✅ `80db06c0` FED-7 fit-at-sign (ceiling: 17 realistic nodes); ✅ `e9d3629b` FED-8 spine seal version fence; ✅ `80db06c0` FED-9 serialized sign/accept + stale-base refusal; ✅ `18acd3f4` FED-10 monotonic watermark in the file body under a lock, hops wired | `common/src/{federation,fenced,gossip,wire,socket,spine/*}.rs`, `slepau/talebox/src/{serve,doc,union,fed/*}.rs`, `slepau/auth/src/{fed,revoke}.rs` | S each; FED-4 M |
+| ✅ `7794fd13` POOL-5 GC freeze on unbelievable owner heads + `enrolled.json`; POOL-6 links skipped; POOL-7 `Boots` never resets, the updater and the heal ledger take the lock; POOL-8 the touch under a `blobs/` lock | `pool/src/{head,lib,tree,release,store,scrub}.rs` | M |
+| ✅ `a3e7450a` CLIENT-2 windowed drain; ✅ `6fde1547` CLIENT-3 durable trim; ✅ `e6eb5ece` CLIENT-7 named + the matrix cell `redrain_past_the_ring` (its edit half was red → ✅ `fb319bc6` chunk lands a content-identical stale-base write as itself) | `client/src/{conn,journal}.rs`, `fed/tests/conn_driver.rs`, `chunk/src/db/def.rs` | S each |
+| ✅ `32859459` MEDIA-4 orphan sweep + `media_orphans` row; MEDIA-1b the unlink under the guard; MEDIA-5 a delete mid-conversion answers; MEDIA-6 webp's ceiling + the rewind; and Phase 3's finds (the tree undo refusal, the search resource) | `slepau/media/src/{db/*,ends,ingest,canon,socket}.rs` | M |
+| ✅ `4caa3d4e` DACRU-7 EINVAL at `write()` on the merged window (decided §5-D7); ✅ `eac08f9c` CHUNK-5 CSP sandbox on `/page` (decided §5-D3) + `/web/` CORS + the `value/<tail>` refusal | `dacru/src/world.rs`, `slepau/chunk/src/{ends,socket}.rs`, `scripts/nginx.nu` | S each |
+| ✅ `7e47d620` WEB-7 navigate() lint in `build web` + `yarn test`, and a dev-time `Link` refusal | `web/lint_islands.js`, `web/common/routing/Link.svelte`, `scripts/build.nu` | S |
+| ✅ `18acd3f4` Promise 17 cross-box revocation — decided §5-D5: the watermark rides FED-10's counter on the union gossip hop, never the promise-16 transport; stays `pending` (rewritten to say what travels) until the two-box lane asserts it | `common/src/gossip.rs` | — |
+| ✅ `b615222c` (found by Phase 3) a local `/x/{id}` asks each kind's face in turn — media hits landed on chunk's page | `slepau/talebox/src/web/resolve.rs` | S |
+| ✅ `87f8ea80` `ab763d1a` persistence residuals: auth's `max_age`/claims out of the data (`spine config` is the knob); one retention sweep (vreji by knob, samn to five-minute means) | `slepau/auth/src/db/*`, `common/src/sonnerie/retention.rs` | S-M |
+| ✅ `c7265359` `d1fa45a0` FED-11 (found by FED-1): a product join records addresses, so a wire forms without a hand; auth signs on the node's own `Fed`; both flip doors accept from their base — see §3.4 | `common/src/federation.rs`, `fed/join.rs`, `first_boot.rs`, `doc.rs`, `auth/src/fed.rs` | S-M |
+| ✅ `00595965` the review pass: a key swap that died finishes, a refused watermark redelivers, every boot-state reader refuses (`Updater::boots()` deleted), `pool_gc_frozen`, the plain ladder refuses a torn head | `pool/src/lib.rs`, `common/src/{gossip,init/*}.rs`, `talebox/src/{main,update}.rs` | S |
 
 Gate: full ladder, then `test fed --m1` once for the federation batch, with
 a stated reason.
@@ -1752,9 +2140,10 @@ All nine are decided. Execute them; don't re-litigate them.
 The single most corrosive pattern found (P9): a green test over a hole.
 Concrete repairs, cheapest first:
 
-1. `join_ceremony.rs:516` — assert the joiner's `family.k` **equals** the
-   root's, not `is_file()`. (Goes red today; that's correct — it pins FED-1
-   and becomes the acceptance test for D1.)
+1. ✅ (2026-09-07, `084d8226`) `join_ceremony.rs:516` — assert the joiner's `family.k` **equals** the
+   root's, not `is_file()`. (Went red in 1.56 s; it pinned FED-1 and was
+   the acceptance test for D1. A blind joiner's key is asserted *not* the
+   root's in the same cell.)
 2. ✅ (2026-09-07, `273608fe`) `tests_release.rs:1225` — the stranger's carrier head must carry a junk
    manifest address, not reuse the real one. (Goes red today against POOL-2.)
 3. ✅ (2026-09-07, `f594b00f`) `client/src/journal/tests.rs` — add the drain-path Fresh test (CLIENT-1's
@@ -1762,8 +2151,10 @@ Concrete repairs, cheapest first:
 4. ✅ (2026-09-07, `e7dd9510`) Delete or use `ever_opened` (`socket.ts:125`) — dead intelligence that
    *looks* like a safety net. Used: it decides "is this open a reconnect"
    for WEB-5's re-request; the test that read it now asserts `refused === 0`.
-5. `spine/boot.rs` — either implement the `# Panics` contract (FED-8) or
-   rewrite the comment; then pin whichever with a test.
+5. ✅ (2026-09-07, `e9d3629b`) `spine/boot.rs` — either implement the `# Panics` contract (FED-8) or
+   rewrite the comment; then pin whichever with a test. Implemented: a head
+   the box holds and can't fold refuses to boot; the comment says exactly
+   that; three cells pin it.
 6. Consider a `promises.toml` discipline extension: for each `covers` entry,
    a once-a-release mutation spot-check ("delete the mechanism, watch the
    test fail") — promise 5 survived precisely because nobody ever did this.

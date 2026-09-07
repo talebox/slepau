@@ -7,9 +7,10 @@
 #    only here, out loud, never silently in a mechanism section."
 #
 # Nothing enforced that. A promise could be weakened by deleting a call site
-# and the suite stayed green — which is what happened to promise 5:
-# `Ceremony::with_wire` has no production caller, so no key a tier promises is
-# ever delivered, and eighteen federation tests pass over the hole.
+# and the suite stayed green — which is what happened to promise 5 (until
+# 2026-09-07): `Ceremony::with_wire` had no production caller, no key a tier
+# promised was ever delivered, and eighteen federation tests passed over the
+# hole — the acceptance test asserted a file existed, true of the wrong key.
 #
 # `slepau/talebox/tests/it/promises.rs` reads this file and fails when the plan
 # lists a promise this file doesn't, when a promise has no test at all, or when
@@ -26,6 +27,7 @@ says = "a note made on your phone, anywhere, lands home and syncs everywhere"
 covers = [
 	"web/e2e/core.test.js:offline capture: queue with nobody home, drain on reunion",
 	"web/e2e/sync.test.js",
+	"client/src/conn.rs:a_reunion_of_a_few_hundred_notes_drains_through_a_narrow_wire",
 ]
 pending = [
 	"the *phone* half: every lane drives a headless Rust client or a node process, and no lane runs a webview. Unblocked by a lane that boots the Tauri shell under `--bundled` (see app/readme.md — `cargo tauri dev` is not what ships).",
@@ -51,6 +53,25 @@ covers = [
 	"dacru/src/canon.rs:a_sweep_between_the_spool_and_the_line_cant_take_a_birth",
 	"dacru/src/watch.rs:a_send_that_failed_goes_again_on_the_next_quiet_pass",
 	"dacru/src/world.rs:a_value_ping_moves_the_base_the_next_save_rides",
+	"dacru/src/world.rs:a_char_split_across_two_writes_lands_whole",
+	"dacru/src/world.rs:bytes_that_can_never_be_text_answer_einval_and_the_note_stands",
+	"dacru/src/world.rs:a_binary_copied_into_chunks_fails_at_the_first_bad_write_and_births_nothing",
+	"dacru/src/world.rs:an_overwrite_that_splits_a_char_is_judged_on_the_merged_buffer",
+	"dacru/src/world.rs:a_save_takes_the_text_it_has_and_a_half_written_char_waits_for_its_end",
+	"dacru/src/canon.rs:the_tree_room_takes_any_bytes",
+	"slepau/media/src/ends.rs:a_record_born_after_its_bytes_last_tenant_left_still_serves_them",
+	"slepau/media/src/db/blobs.rs:settling_relands_the_temp_when_the_blob_went_meanwhile",
+	"slepau/media/src/db/def.rs:a_blob_is_released_only_when_no_record_holds_it",
+	"slepau/media/src/canon.rs:undoing_the_unfiling_of_a_deleted_record_refuses_until_its_bytes_are_back",
+	"pool/src/tests.rs:a_flipped_byte_in_a_mid_history_head_freezes_the_sweep",
+	"pool/src/tests.rs:an_unenrolled_nodes_history_still_stands",
+	"pool/src/tests.rs:a_touch_between_the_sweeps_look_and_its_delete_keeps_the_blob",
+	"slepau/talebox/src/fed/tests/conn_driver.rs:a_create_the_ring_forgot_goes_again_and_makes_no_second_note",
+	"slepau/talebox/src/fed/tests/conn_driver.rs:an_edit_the_ring_forgot_goes_again_and_mints_no_copy",
+	"slepau/chunk/src/db/tests.rs:a_stale_base_carrying_the_current_words_is_not_a_conflict",
+	"slepau/talebox/src/fed/tests/identity.rs:a_checkout_is_confirmed_only_by_the_owner_it_named",
+	"slepau/talebox/src/fed/tests/identity.rs:a_beacon_in_another_nodes_name_is_offered_no_key",
+	"slepau/talebox/tests/it/fed_boot.rs:a_doc_that_cant_be_read_boots_the_box_fenced_not_solo",
 	"slepau/talebox/tests/it/durable_ack.rs:an_ack_is_not_durable_until_the_copies_the_policy_asked_for_exist",
 	"scripts/test.nu:fed_walk_3",
 	"scripts/test.nu:fed_walk_4",
@@ -89,11 +110,16 @@ says = "custody is key possession, chosen at invite time"
 covers = [
 	"slepau/auth/src/db/tests.rs:a_node_invite_carries_its_tier_to_the_join",
 	"slepau/auth/src/fed/tests.rs:a_blind_holder_invite_never_grants_member_caps",
+	"slepau/auth/src/fed/tests.rs:approving_a_member_sends_the_family_key_sealed_to_it",
+	"slepau/auth/src/fed/tests.rs:approving_a_blind_holder_sends_no_key_at_all",
+	"slepau/talebox/src/fed/tests.rs:the_pen_answers_a_members_beacon_with_the_family_key",
+	"slepau/talebox/src/fed/tests.rs:a_blind_holder_is_offered_nothing_and_only_the_pen_offers",
+	"slepau/talebox/src/fed/tests.rs:a_key_is_taken_only_from_the_pen_and_never_by_it",
+	"pool/src/seal/tests.rs:a_pool_takes_the_households_key_once_and_retires_its_own",
+	"pool/src/seal/tests.rs:a_swap_that_died_between_its_two_writes_still_takes_the_households_key",
+	"slepau/auth/src/fed/tests.rs:an_approval_on_a_box_with_an_address_says_the_wire_will_form",
 	"slepau/talebox/tests/it/join_ceremony.rs:the_tier_in_the_invite_is_the_tier_the_doc_grants",
 	"slepau/talebox/tests/it/join_ceremony.rs:an_enrolled_member_ends_up_holding_the_keys_its_tier_promises",
-]
-pending = [
-	"the key itself: `an_enrolled_member_ends_up_holding_the_keys_its_tier_promises` asserts only that a `family.k` file exists, and `ensure_pool` mints a fresh one on every joiner, so a member's key is never the household's and the member/blind distinction has no teeth (FED-1). Decided (robustness 2026-09-06 §5-D1): the key travels sealed to the joiner's node key over the enrolled wire at approval, gated on the tier the signed doc records — no interim `keys_for` rewording. Closed when the test asserts key equality with the root's `family.k`.",
 ]
 
 [[promise]]
@@ -151,6 +177,12 @@ covers = [
 	"slepau/talebox/tests/it/release.rs:a_rollback_cut_short_after_any_step_converges_at_the_next_boot",
 	"slepau/talebox/tests/it/one_binary.rs:a_head_from_the_future_stops_the_whole_node",
 	"slepau/talebox/src/fed/tests.rs:the_wave_orders_reader_before_owner",
+	"common/src/spine/seal.rs:an_envelope_from_a_newer_build_is_refused_by_name",
+	"common/src/spine/boot.rs:a_head_sealed_by_a_newer_build_refuses_to_boot_rather_than_starting_empty",
+	"common/src/spine/boot.rs:a_head_that_doesnt_parse_refuses_to_boot_rather_than_starting_empty",
+	"common/src/init/mod.rs:a_verified_head_that_doesnt_parse_refuses_to_boot_rather_than_starting_empty",
+	"pool/src/tests_release.rs:a_torn_boot_state_never_makes_a_poisoned_build_stageable",
+	"pool/src/tests_release.rs:two_updaters_over_one_folder_never_both_flip",
 ]
 
 [[promise]]
@@ -162,6 +194,9 @@ covers = [
 	"app/src/bridge.test.js",
 	"web/e2e/one_login.test.js",
 	"web/apps/login/view.test.js",
+	"slepau/talebox/src/web/tests.rs:a_universal_link_to_a_media_id_lands_on_medias_face",
+	"slepau/talebox/src/web/tests.rs:a_kind_that_couldnt_be_asked_is_never_read_as_nobody",
+	"slepau/talebox/src/web/tests.rs:every_kinds_face_is_a_proxy_on_this_door",
 ]
 pending = [
 	"the *install*: no lane runs a webview, so `tauri://localhost` storage, service workers and pushState are verified by hand. Unblocked by an `app check --bundled` lane.",
@@ -201,6 +236,7 @@ covers = [
 	"slepau/talebox/tests/it/doc.rs:the_recovery_kit_carries_the_key_that_signs_the_doc",
 	"slepau/talebox/tests/it/recovery.rs:a_kit_and_a_passphrase_rebuild_the_estate_on_blank_hardware",
 	"slepau/talebox/tests/it/recovery.rs:a_wrong_passphrase_leaves_the_blank_hardware_blank",
+	"slepau/auth/src/db/spine.rs:an_old_savefiles_settings_are_lifted_once_and_survive_a_reboot",
 ]
 
 [[promise]]
@@ -239,7 +275,17 @@ covers = [
 	"slepau/auth/src/validate/tests.rs:an_unreadable_revoked_file_keeps_the_last_set_in_force",
 	"slepau/auth/src/validate/tests.rs:a_deleted_revoked_file_un_revokes_nobody",
 	"slepau/auth/src/validate/tests.rs:a_boot_leaves_an_unreadable_file_alone_and_still_honours_the_db",
+	"common/src/gossip.rs:a_carried_watermark_is_ordered_by_its_counter_not_its_second",
+	"common/src/gossip.rs:a_rewrite_in_the_same_second_still_advances_the_counter",
+	"common/src/gossip.rs:a_carried_watermark_the_file_refused_folds_when_the_file_reads_again",
+	"slepau/auth/src/validate/tests.rs:a_publish_in_the_same_second_is_a_new_register_and_an_idle_boot_is_not",
+	"slepau/auth/src/validate/tests.rs:a_file_that_comes_back_readable_under_the_same_mtime_is_read_again",
+	"common/src/socket.rs:a_pen_move_the_socket_lagged_past_still_closes_it",
+	"slepau/talebox/src/fed/tests.rs:a_pen_that_moved_on_disk_closes_sessions_when_the_node_rereads_it",
+	"common/src/federation/tests.rs:an_accept_from_a_base_that_moved_is_refused_not_tiebroken",
+	"slepau/auth/src/fed/tests.rs:a_flip_that_raced_an_approval_is_refused_rather_than_forked",
+	"slepau/auth/src/fed/tests.rs:a_flip_attested_dead_dials_nobody",
 ]
 pending = [
-	"'on the wire's word', *across* boxes: revocation.rs asserts it on one box only. `common::node::close_sessions` puts the close on every carried service's fanout, and the fanout task does hand it to the wire as a ping carrying `close_for_users` — but nothing asserts it lands, and the watermark file it would have to agree with does not travel, so a user closed at a peer could reconnect there. Needs the two-box lane to assert the close across, and a revocation the wire itself carries so the peer refuses the reconnection too. Decided (robustness 2026-09-06 §5-D5): that carried revocation rides FED-10's monotonic gossip counter — never the promise-16 notification transport, which must stay inconsequential to revocation.",
+	"'on the wire's word', *across* boxes: revocation.rs asserts it on one box only. What travels (FED-10, 2026-09-07): the close crosses at once as a wire ping carrying close_for_users (Plane::close_sessions -> every carried fanout -> WireHandle::broadcast_ping_from -> the peer's deliver_ping), and the refusal of a reconnection follows as auth's signed watermark — common::gossip::SignedWatermark, ordered by the monotonic counter revoked.json now carries in its body, never its mtime — on the union gossip hop every non-pen box makes to auth's pen (talebox::union::gossip_sweep: every beacon tick while its spool carries, every fifteenth otherwise, ~5 min) and on every pocket exchange, max-merged under the file lock into the revoked.json every service's socket valid() and every authenticate reads. It does not ride beacons or pings. Unasserted: that the close ping lands at a peer, and that the peer refuses the reconnection once it has absorbed — the two-box lane's to assert (Phase 8); and the window between the close and the peer's next sweep (idle: up to ~5 min) in which a revoked token can still reconnect there — bounded and named, not pretend-instant. Decided (robustness 2026-09-06 §5-D5): rides FED-10's counter, never the promise-16 notification transport.",
 ]

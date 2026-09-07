@@ -163,9 +163,9 @@ if let Some(loop_) = updater.should_roll_back() {
 // …and once it is actually serving
 updater.mark_healthy(env!("CARGO_PKG_VERSION"))?;
 
-// on a timer — `boots()` is the lenient view, for the verdict's wording;
-// `stage` reads the state itself and refuses a poisoned or unreadable one
-let check = channel.check(env!("CARGO_PKG_VERSION"), Some(&updater.boots()));
+// on a timer — a boot state that won't read is an error here too, and
+// `stage` reads the state itself and refuses a poisoned one
+let check = channel.check(env!("CARGO_PKG_VERSION"), Some(&updater.read_boots()?));
 if check.actionable() {
   let staged = channel.stage(&updater, &Want::default())?;
   let promotion = updater.promote(&staged.version)?;
@@ -189,8 +189,9 @@ as fresh would let that build be staged again without `--force`.
 every decision in the module goes through it — `stage` included —
 `should_roll_back` answers nothing rather than roll back on a guess, and
 the bytes stay for a human to fix or delete once they know which build
-is in front; `boots()` is the lenient view for a report and nothing
-else. **The updater holds the binary's folder.** Every public entry —
+is in front; there is no lenient view any more — the node's three readers
+(the heal aftermath, the start mark, the release poll) each say so in one
+error line and decide nothing. **The updater holds the binary's folder.** Every public entry —
 `mark_started`, `mark_healthy`, `roll_back`, `promote`, `heal`, the
 staged write — takes one `DirLock` on `<dir>` for its duration, so the
 CLI beside a running node, or two supervisors' ticks, never both

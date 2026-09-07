@@ -15,7 +15,8 @@ reference; this doc generalizes what it proved.
 
 The grandfathered pattern was one hand-written `DBData` struct per service:
 mirror the whole in-memory DB into serde, write it as one JSON file (atomic
-tmp-then-rename, no fsync), on a 2-hour timer plus an exit hook, with a
+tmp-then-rename; no fsync until timeline Phase 1), on a 2-hour timer plus an
+exit hook, with a
 plaintext backup rotation (`backups/<days>.json`, 90d/12m) and a debounced
 encrypted **pool seal** riding the same whole-DB serialization. It was simple,
 debuggable, and wrong in four ways that only show up over time:
@@ -194,7 +195,10 @@ precious data call `notify_saved()` at minimum.
   the reclaim story.
 - **A seal is a snapshot too.** Killing db.json doesn't kill O(N)-per-save by
   itself — checkpoint+delta sealing does.
-- **`cache.json` is a plain `fs::write`** (not tmp-rename) and `save_db` does
-  not fsync before its rename — acceptable for caches, cheap wins if touched.
+- **`save_db` and `cache.json` share one atomic write** —
+  `common::init::write_atomic`: tmp → fsync → rename → fsync the directory,
+  a failed save takes its tmp with it. Reach for it before copying a
+  tmp-then-rename of your own; the older hand-rolled copies (auth's revoke
+  table, `reset_pass`, first boot) predate it.
 - **Trim serves two masters.** Undo depth and federation catch-up both read
   the op-log window; the second-newest-checkpoint rule is the floor for both.

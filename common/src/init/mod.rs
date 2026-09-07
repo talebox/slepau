@@ -1,5 +1,6 @@
 use std::{
 	fs,
+	io::{self, Write},
 	path::{Path, PathBuf},
 	sync::OnceLock,
 };
@@ -230,15 +231,47 @@ pub(crate) fn save_db_quiet<T: Serialize>(
 	let data = serde_json::to_string(&*db.read().unwrap()).unwrap();
 
 	let db_path = conf.db_path.clone();
-	// Write to a temp file first, then rename atomically so a crash
-	// mid-write can't leave a truncated DB behind
-	let tmp_path = format!("{db_path}.tmp");
-	match fs::write(&tmp_path, &data).and_then(|()| fs::rename(&tmp_path, &db_path)) {
+	match write_atomic(Path::new(&db_path), data.as_bytes()) {
 		Ok(()) => info!("DB saved on {db_path}"),
 		Err(e) => {
 			error!("Saving DB to path {db_path}: {e}");
 		},
 	};
+}
+
+/// **The one atomic write in the crate.** `bytes` go to `<path>.tmp`, are
+/// fsynced, renamed onto `path`, and the directory is fsynced — the rename
+/// is never durable before the bytes are, so a power cut can't leave a
+/// file that looks complete, or forget the file ever had its final name
+/// (the shape `pool::store::persist` has). A write or rename that fails
+/// takes its `.tmp` with it, and leaves whatever was at `path` alone.
+///
+/// What [`save_db`] and [`crate::Cache::save`] write through, and what to
+/// reach for before copying a tmp-then-rename of your own.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+	let mut tmp = path.as_os_str().to_owned();
+	tmp.push(".tmp");
+	let tmp = PathBuf::from(tmp);
+	let landed = fs::File::create(&tmp)
+		.and_then(|mut file| {
+			file.write_all(bytes)?;
+			file.sync_all()
+		})
+		.and_then(|()| fs::rename(&tmp, path));
+	if let Err(err) = landed {
+		fs::remove_file(&tmp).ok();
+		return Err(err);
+	}
+	// A bare file name has an empty parent; the directory is still here
+	#[cfg(unix)]
+	{
+		let dir = path
+			.parent()
+			.filter(|dir| !dir.as_os_str().is_empty())
+			.unwrap_or(Path::new("."));
+		fs::File::open(dir)?.sync_all()?;
+	}
+	Ok(())
 }
 
 /// Try loading the DB from the newest valid backup in `folder`
@@ -268,6 +301,8 @@ pub(crate) fn newest_backup<T: DeserializeOwned>(folder: &str) -> Option<T> {
 
 #[cfg(test)]
 mod tests {
+	use std::sync::{Arc, RwLock};
+
 	use pool::{
 		Budget,
 		head::{HEAD_FORMAT, Head, MANIFEST_FORMAT, Manifest, NodeKey},
@@ -453,5 +488,67 @@ mod tests {
 			"chunk",
 			backups.to_str().unwrap(),
 		);
+	}
+
+	// Saving: a whole file or nothing, and nothing left beside it
+
+	/// A [`Conf`] whose DB lives in `dir`, resolved from nothing else.
+	fn conf_in(dir: &Path) -> Conf {
+		let db_path = dir.join("chunk.db.json").to_string_lossy().into_owned();
+		Conf::resolve_from("chunk", |name| (name == "DB_PATH").then(|| db_path.clone()))
+	}
+
+	/// What's in `dir`, by name, sorted.
+	fn names(dir: &Path) -> Vec<String> {
+		let mut names: Vec<String> = fs::read_dir(dir)
+			.unwrap()
+			.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+			.collect();
+		names.sort();
+		names
+	}
+
+	/// **A save is a whole file or nothing.** The bytes go to a `.tmp`
+	/// beside the DB and are renamed onto it, so every save is a *new*
+	/// file — never a rewrite in place a crash could truncate — and a
+	/// finished save leaves no `.tmp` behind. The fsyncs before and after
+	/// the rename are the part a test can't see.
+	#[test]
+	fn a_save_is_a_new_file_and_leaves_no_tmp_behind() {
+		let dir = tmp_dir("save");
+		let conf = conf_in(&dir);
+		let held: LockedAtomic<Value> = Arc::new(RwLock::new(db("one")));
+		save_db_quiet(&conf, &held, false);
+		assert_eq!(read_db::<Value>(&conf.db_path), Some(db("one")));
+		let first = fs::metadata(&conf.db_path).unwrap();
+
+		*held.write().unwrap() = db("two");
+		save_db_quiet(&conf, &held, false);
+		assert_eq!(read_db::<Value>(&conf.db_path), Some(db("two")));
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::MetadataExt;
+			assert_ne!(
+				fs::metadata(&conf.db_path).unwrap().ino(),
+				first.ino(),
+				"replaced by a new file, not rewritten in place"
+			);
+		}
+		assert_eq!(names(&dir), vec!["chunk.db.json"], "no .tmp beside it");
+	}
+
+	/// **A save that fails takes its `.tmp` with it.** Here the rename
+	/// can't land — something is sitting where the DB goes — and what's
+	/// left is what was there before, not a stray `.tmp` beside it for the
+	/// next boot to wonder about.
+	#[test]
+	fn a_failed_save_takes_its_tmp_with_it() {
+		let dir = tmp_dir("save_fails");
+		let conf = conf_in(&dir);
+		// A directory where the file goes: `rename` won't put a file over it
+		fs::create_dir(&conf.db_path).unwrap();
+		let held: LockedAtomic<Value> = Arc::new(RwLock::new(db("lost")));
+		save_db_quiet(&conf, &held, false);
+		assert_eq!(names(&dir), vec!["chunk.db.json"], "no .tmp left behind");
 	}
 }

@@ -403,15 +403,17 @@ impl TreeRoom {
 						return Err(eio(e));
 					},
 				};
-				let done = !page.more;
-				after = page
-					.entries
-					.last()
-					.map(|r| r.name.clone())
-					.unwrap_or_default();
+				// The next page starts past this one's last name; a page that
+				// says "more" with nothing in it — or nothing *new* — is a door
+				// that would page forever, and the listing ends where it is
+				let next = match (page.more, page.entries.last()) {
+					(true, Some(last)) if last.name > after => Some(last.name.clone()),
+					_ => None,
+				};
 				listed.extend(page.entries);
-				if done {
-					break;
+				match next {
+					Some(name) => after = name,
+					None => break,
 				}
 			}
 		}
@@ -1119,6 +1121,16 @@ mod tests {
 
 	impl Door {
 		fn open(script: Vec<(u16, &'static str)>) -> Self {
+			Self::serve(Box::new(script.into_iter()))
+		}
+
+		/// A door that answers the same thing to every ask, forever — the
+		/// hostile pager, the node that never changes its mind.
+		fn forever(status: u16, body: &'static str) -> Self {
+			Self::serve(Box::new(std::iter::repeat((status, body))))
+		}
+
+		fn serve(script: Box<dyn Iterator<Item = (u16, &'static str)> + Send>) -> Self {
 			let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
 			let port = listener.local_addr().unwrap().port();
 			let asked = Arc::new(Mutex::new(Vec::new()));
@@ -1224,6 +1236,33 @@ mod tests {
 		let ino = room.create(TREE_ROOT_INO, name).expect("create").ino;
 		room.write(ino, 0, bytes).expect("write");
 		(ino, room.release(ino))
+	}
+
+	/// DACRU-9: a door that answers `more: true` with an empty page forever
+	/// — or the same page again and again — must not spin the listing
+	/// forever. The hosts room had the guard; the tree room lost it.
+	#[test]
+	fn a_hostile_pager_cant_spin_the_listing_forever() {
+		for (body, want) in [
+			(r#"{"entries":[],"more":true}"#, 0),
+			(
+				r#"{"entries":[{"name":"a","id":"x","kind":"file"}],"more":true}"#,
+				1,
+			),
+		] {
+			let dir = TmpDir::new("dacru_canon", "hostile_pager");
+			let door = Door::forever(200, body);
+			let mut room = room_at(&door, &dir, None);
+			room.fresh.clear(); // stale: the next readdir asks the node
+			let (tx, rx) = std::sync::mpsc::channel();
+			std::thread::spawn(move || {
+				tx.send(room.readdir(TREE_ROOT_INO)).ok();
+			});
+			let listed = rx
+				.recv_timeout(Duration::from_secs(10))
+				.expect("the listing returns");
+			assert_eq!(listed.map(|rows| rows.len()), Ok(want), "{body}");
+		}
 	}
 
 	/// DACRU-1, end to end: a birth drains into a door whose `link` answers

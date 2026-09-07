@@ -289,8 +289,10 @@ impl HostsRoom {
 						let child = self.register(ino, row);
 						rows.push((row.name.clone(), child));
 					}
+					// "More" with nothing in it — or nothing *new* — would page
+					// forever; the listing ends where it is
 					match (page.more, page.entries.last()) {
-						(true, Some(last)) => after = last.name.clone(),
+						(true, Some(last)) if last.name > after => after = last.name.clone(),
 						_ => break,
 					}
 				}

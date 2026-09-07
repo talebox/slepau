@@ -289,7 +289,13 @@ must not do). The pipeline, all deterministic, zero AI:
    - *git rule* — a clone with a remote is reproducible: record
      `remote + commit + dirty diff` in the receipt, skip the bytes.
      When progra lands, the same rule upgrades to "ingest natively" —
-     the receipt format is the seam, so nothing waits for it.
+     the receipt format is the seam, so nothing waits for it;
+   - *own-house rule* — the walk never enters dacru's own footprint:
+     the live mountpoint, the data dir (token, journal, the adoption
+     trash). `watch ~` beside a mount at `~/tale` mirrors the home,
+     never the box's render of it. Adopted windows are already safe —
+     a symlink is recorded, never followed. (Decided 2026-09-07; not
+     yet in code — rides the timeline's Phase 6.)
 3. **The have-protocol** — POST a batch of hashes, get back the
    missing set. On the *second* computer this is the whole trick: most
    of its files match content the first machine already sent, and the
@@ -599,8 +605,10 @@ lands; the risk is named where it lives.
     residue; proposals; the inbox; tavla review; budgeted, hash-cached.
     Requires the history window (the undo) — promoted with it.
 11. **M6 — `dacru adopt <dir>`.** The cutover ceremony: verify every
-    byte acked, swap the folder for the mount, originals to a local
-    trash until confidence. Per-folder, opt-in, reversible.
+    byte acked, swap the folder for a window, originals to a local
+    trash until confidence. Per-folder, opt-in, reversible. Cold
+    folders by doctrine — a live home is `watch`'s job
+    (`docs/dacru.md` §Open questions).
 12. **M7 — continuous mode.** Watch adopted and registered dirs; new
     files flow in; batch ceremony becomes standing sync. The personal
     cloud drive, complete.
@@ -632,6 +640,10 @@ talks to one node like any client, and nothing here touches placement.
 - **`hosts/` retention** — updated in place per run (receipts carry
   the history) or snapshotted per run? Lean: in place; receipts are
   the history.
+- **Whole-home adoption** — declined 2026-09-07: `watch ~` + adopted
+  cold subtrees is the posture (`docs/dacru.md` §Open questions holds
+  the reasoning); the verbs learn dacru's own footprint — mount, data
+  dir, trash — with the timeline's Phase 6 guardrails.
 Three former residents of this list moved out: attic thumbnails were
 promoted to **M2b**, the tier vocabulary was settled by the strain
 test (tiers invisible; places have names), and the blob door's birth

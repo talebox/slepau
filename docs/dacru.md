@@ -5,8 +5,9 @@
 > anchor's verbs** (`ingest`, `rehearse`, `adopt`, `trash`, `watch`, the
 > `hosts/`/`tree/`/facet rooms — `docs/anchor.md`). **Not built:** M3, the
 > media room (`dacru pin` answers "Not yet"), M4, the daemon —
-> `dacru mount` stays in the foreground — and the facet room's verbs
-> (§The facet room; lanli's seam 6, asks #2–#4 in `docs/lanli.md`).
+> `dacru mount` stays in the foreground — the facet room's verbs
+> (§The facet room; lanli's seam 6, asks #2–#4 in `docs/lanli.md`) —
+> and the house rule's refusals (§Shape; timeline Phase 6).
 
 *A mount, not a screen.* This document records the design settled in the
 2026-08-28 brainstorm: what dacru is, the chunk room's complete mapping,
@@ -49,7 +50,8 @@ Not a webview: the filesystem *is* the UI.
   (M3, not yet), `dacru rm <path>` (the explicit delete verb), the three
   that walk it back — `dacru history`, `dacru undo`, `dacru restore`
   (§History) — and the anchor's folder verbs, `dacru ingest <dir>`,
-  `dacru rehearse <dir>` (the dry run), `dacru adopt <dir>` (`--undo`),
+  `dacru rehearse <dir>` (the dry run), `dacru adopt <dir>` (`--undo`;
+  cold folders — a live `~` is `watch`'s job, §Open questions),
   `dacru trash`, `dacru watch <dirs…>` (`docs/anchor.md`). Against the
   dev lane: `dev dacru …`.
 - **UI surface:** placeholders, xattr badges
@@ -123,6 +125,19 @@ Not a webview: the filesystem *is* the UI.
   machine is made against the version the owner actually holds — no
   avoidable conflict fork. (Robustness 2026-09-06 DACRU-6, DACRU-8;
   landed 2026-09-07.)
+- **The verbs know the house.** dacru's own footprint is walls, not
+  files: the live mountpoint, the data dir (token, journal, the
+  adoption trash), and adopted windows. `ingest`, `rehearse` and
+  `watch` walk around all three — `watch ~` beside a mount at `~/tale`
+  mirrors the home, never the box's own render of it, and the token
+  never rides a manifest; `adopt` refuses a root that *contains* any
+  of them (the inverse of its inside-the-mount refusal — adopting `~`
+  would rename the trash into itself) and shouts, not whispers, when
+  receipted skips (git working trees especially) sit under a
+  `hosts/`-pointed target. Windows are already safe in any walk: a
+  symlink is recorded, never followed. (Decided 2026-09-07; the
+  refusals are not yet in code — they ride the timeline's Phase 6
+  hardening.)
 
 ## Rooms — the standardization that already exists
 
@@ -503,3 +518,14 @@ window is the owner's, not the cache's.
 - **vreji room:** read-only JSONL projections, after M3, if wanted.
 - **macOS/Windows doors:** File Provider / Cloud Filter are the real
   answers there; the FUSE-agnostic module split keeps them possible.
+- **Whole-home adoption — declined (2026-09-07).** The posture for a
+  home is `watch ~`, a mount at `~/tale`, and adopted *cold* subtrees:
+  the same guarantees byte for byte — anchored, deduped, sealed,
+  grep-able from the next machine — with none of the login-path risk.
+  The hot set (dotfiles, live databases, the current project) must
+  stay local anyway for offline and speed, so a whole-home window
+  reclaims almost nothing and prices it in a mount that must be up
+  before the session and a quiet-check a live home never passes. If
+  it ever returns it arrives as FUSE-passthrough writeback (kernel
+  6.9+) with a local-only lane and hot-set pinning — a second summit,
+  after 1.0, not a phase.

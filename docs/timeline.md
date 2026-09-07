@@ -374,6 +374,7 @@ fact, not a sentence. This is dacru's finish line plus the flagship importer.
 | dacru M4 — daemon polish | systemd user unit, status feeding the app's honesty widget (the gear, not a new surface), packaging | `docs/dacru.md` |
 | **Google Takeout importer** | Promise 9's named migration: albums + JSON-sidecar fixture, `by_hash` dedup means the re-run case is asserted too. Flips P9's pending | `promises.toml` P9 |
 | Bulk-ingest hardening | The end-to-end drill: a real multi-GB library through `ingest`/`watch` + media's pipeline on one box — paced against the rate limiter (or the lane sets `RATE_LIMIT_FACTOR` honestly), scrub green after, safety screen green after | AGENTS gotchas; `docs/media_planner.md` |
+| Verb self-awareness | The house rule (`docs/dacru.md` §Shape, decided 2026-09-07): `ingest`/`rehearse`/`watch` skip the live mount and the data dir — a token must never ride a manifest (today it would); `adopt` refuses a root containing mount/data/trash and shouts when receipted skips (git working trees) sit under a `hosts/`-pointed target. Red-first, per verb | `docs/dacru.md` §Shape |
 | Parked dacru calls | `mkdir` friendliness and the vreji room only if the drill makes them beg; macOS/Windows doors stay post-1.0 | `docs/dacru.md` §Open questions |
 | media decode-source selection | Named optional refinement — take it only if the drill shows conversion waste | `docs/media_planner.md` §Status |
 | pool re-seal CPU (#2) | The nonce→address index so an unchanged corpus skips sealing — zero protocol cost, *not* format-bound; take it when the drill shows the cadence re-sealing a multi-GB library that didn't change | `pool/TO_FIX.md` #2 |
@@ -476,6 +477,11 @@ with only re-ratified deferrals · camping trip passed · drill passed · then
 - **sorcu** — M0–M5 (`docs/sorcu.md`), including M0's `Recount` in zarci.
 - **Deeper taste passes** — the ones beyond *solid* (owner answer 2).
 - macOS/Windows dacru doors (File Provider / Cloud Filter); iOS.
+- **Whole-home adoption (`adopt ~`)** — declined 2026-09-07
+  (`docs/dacru.md` §Open questions): `watch ~` + a mount at `~/tale` +
+  adopted cold subtrees is the posture; if it ever returns it's
+  FUSE-passthrough writeback with hot-set pinning — a second summit,
+  not a phase.
 - Triggered deferrals, unchanged: `parity:k+m` (≥3 households),
   per-household sealing keys, guest pools, passkeys, client↔client
   discovery, pacman PGP signing.

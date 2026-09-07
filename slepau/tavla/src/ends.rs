@@ -154,9 +154,15 @@ pub async fn delete_conversation(
 	}
 }
 
+/// How long Stop gives the loop to write its last words before the
+/// conversation is taken back by force. Every arm of the loop answers a
+/// cancel at once, so a turn that takes longer has nothing behind it.
+const STOP_GRACE: Duration = Duration::from_secs(5);
+
 /// `DELETE /conversations/{id}/turn` — the Stop button, from any device.
 /// The partial answer is saved by the turn's own loop; the save's ping
-/// settles everyone.
+/// settles everyone. A turn whose loop doesn't answer the signal — gone,
+/// hung — is freed here, so Stop always leaves the conversation free.
 pub async fn stop_turn(
 	State(app): State<AppState>,
 	Extension(user): Extension<UserClaims>,
@@ -169,6 +175,16 @@ pub async fn stop_turn(
 		return (StatusCode::NOT_FOUND, "Nothing answering here right now.").into_response();
 	};
 	turn.cancel();
+	if tokio::time::timeout(STOP_GRACE, turn.finished())
+		.await
+		.is_err()
+	{
+		log::warn!("conversation {id}: stopped, but nothing answered; freeing it");
+		app.turns.finish(&turn);
+		turn.end();
+		socket::ping(&user.user, "conversations");
+		socket::ping(&user.user, &format!("conversations/{id}"));
+	}
 	StatusCode::OK.into_response()
 }
 

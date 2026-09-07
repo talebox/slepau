@@ -18,6 +18,12 @@
 //! The registry holds one turn per conversation per user: the second
 //! device asking the same conversation to answer while it already is gets
 //! a 409, and the file save is never raced.
+//!
+//! The record is also the pen: only the turn on it writes the file. A
+//! loop that panics or is torn down frees it on the way out
+//! (`proxy::TurnState`'s guard); Stop frees it after a grace when nothing
+//! answers the signal; the reaper frees whatever has been silent past
+//! [`TURN_TTL`]. A loop that lost the pen ends without writing.
 
 use std::{
 	collections::HashMap,
@@ -38,6 +44,17 @@ use crate::{
 /// Mid-turn pings ride `conversations/<id>` at most this often — the
 /// device-facing token rate is a refetch rate, so it is bounded here.
 const PING_EVERY: Duration = Duration::from_millis(250);
+
+/// A turn that has said nothing for this long is dead, whatever drove it:
+/// the upstream's idle deadline (`config::UPSTREAM_IDLE_SECS`) and every
+/// tool's own timeout are shorter, so a live loop can't be this quiet.
+/// The reaper takes it off the registry — without that, one leaked turn
+/// answers "still answering" for its conversation until a restart.
+pub const TURN_TTL: Duration = Duration::from_secs(15 * 60);
+
+/// How often the reaper looks. A leak is freed within a minute of the
+/// TTL; the sweep itself is a walk over a handful of entries.
+const REAP_EVERY: Duration = Duration::from_secs(60);
 
 /// A rate gate: opens at once the first time, then at most once per
 /// interval. No trailing edge — the caller's own final ping covers it.
@@ -95,6 +112,9 @@ pub struct Turn {
 	done: watch::Sender<bool>,
 	cancel: watch::Sender<bool>,
 	ping_gate: Throttle,
+	/// When the turn last said anything — a token, a note, a tool's
+	/// chip moving. What the reaper measures silence from.
+	progress: Mutex<Instant>,
 }
 
 impl std::fmt::Debug for Turn {
@@ -137,8 +157,14 @@ impl Turn {
 			done: watch::channel(false).0,
 			cancel: watch::channel(false).0,
 			ping_gate: Throttle::default(),
+			progress: Mutex::new(Instant::now()),
 		})
 	}
+
+	fn touch(&self) { *self.progress.lock().unwrap() = Instant::now(); }
+
+	/// How long since the turn last said anything.
+	pub fn idle(&self) -> Duration { self.progress.lock().unwrap().elapsed() }
 
 	/// The turn as the transcript view shows it (`Transcript::pending`).
 	pub fn pending(&self) -> Pending {
@@ -174,6 +200,8 @@ impl Turn {
 		content: Option<&str>,
 		thinking: Option<&str>,
 	) {
+		// Any frame from upstream is a sign of life, words in it or not.
+		self.touch();
 		self.frame(data);
 		let content = content.filter(|c| !c.is_empty());
 		let thinking = thinking.filter(|t| !t.is_empty());
@@ -194,6 +222,7 @@ impl Turn {
 
 	/// A proxy-made note: streamed like a token, part of the answer.
 	pub fn note(&self, text: &str) {
+		self.touch();
 		self.frame(&delta_json(text, false));
 		self.pending.lock().unwrap().push_text(text);
 		self.ping();
@@ -201,6 +230,7 @@ impl Turn {
 
 	/// A proxy-made aside ("[Using tools: …]"), streamed as thinking.
 	pub fn note_thinking(&self, text: &str) {
+		self.touch();
 		self.frame(&delta_json(text, true));
 		self.pending.lock().unwrap().thinking.push_str(text);
 		self.ping();
@@ -210,6 +240,7 @@ impl Turn {
 	/// still unfinished. Nothing rides the plain stream — the aside above
 	/// already said it in words.
 	pub fn tool_start(&self, calls: &[ToolCall]) {
+		self.touch();
 		{
 			let mut p = self.pending.lock().unwrap();
 			let tools = calls
@@ -246,6 +277,7 @@ impl Turn {
 	}
 
 	fn with_tool(&self, id: &str, f: impl FnOnce(&mut ToolView)) -> bool {
+		self.touch();
 		let mut p = self.pending.lock().unwrap();
 		let tool = p.msg.parts.iter_mut().rev().find_map(|part| match part {
 			Part::Tools { tools } => tools.iter_mut().find(|t| t.id == id && !t.done),
@@ -387,13 +419,71 @@ impl Turns {
 		self.get(user, conversation).is_some()
 	}
 
+	/// Is `turn` still the one on record for its conversation? The record
+	/// is the pen: a turn that was reaped or stopped past its grace has
+	/// lost it, and must not write the file any more.
+	pub fn holds(&self, turn: &Arc<Turn>) -> bool {
+		self
+			.inner
+			.lock()
+			.unwrap()
+			.get(&(turn.user.clone(), turn.conversation.clone()))
+			.is_some_and(|t| Arc::ptr_eq(t, turn))
+	}
+
 	/// Take `turn` off the registry — only if it is still the one there, so
-	/// a slow finish never evicts a successor.
-	pub fn finish(&self, turn: &Arc<Turn>) {
+	/// a slow finish never evicts a successor. Answers whether it was.
+	pub fn finish(&self, turn: &Arc<Turn>) -> bool {
 		let mut map = self.inner.lock().unwrap();
 		let key = (turn.user.clone(), turn.conversation.clone());
 		if map.get(&key).is_some_and(|t| Arc::ptr_eq(t, turn)) {
 			map.remove(&key);
+			return true;
+		}
+		false
+	}
+
+	/// Take every turn silent for `ttl` or longer off the registry: each
+	/// is told to stop (a loop still out there ends without the pen),
+	/// its followers are let go, and the user's devices refetch. Answers
+	/// what was reaped.
+	pub fn reap(&self, ttl: Duration) -> Vec<Arc<Turn>> {
+		let stale: Vec<Arc<Turn>> = {
+			let mut map = self.inner.lock().unwrap();
+			let keys: Vec<_> = map
+				.iter()
+				.filter(|(_, t)| t.idle() >= ttl)
+				.map(|(k, _)| k.clone())
+				.collect();
+			keys.iter().filter_map(|k| map.remove(k)).collect()
+		};
+		for turn in &stale {
+			log::warn!(
+				"conversation {} said nothing for {}s; freeing it",
+				turn.conversation,
+				turn.idle().as_secs()
+			);
+			turn.cancel();
+			turn.end();
+			socket::ping(&turn.user, "conversations");
+			socket::ping(&turn.user, &format!("conversations/{}", turn.conversation));
+		}
+		stale
+	}
+
+	/// The reaper: every [`REAP_EVERY`], [`reap`](Self::reap) what has
+	/// been silent for [`TURN_TTL`]. Runs until shutdown.
+	pub async fn reaper(self: Arc<Self>, mut shutdown_rx: watch::Receiver<()>) {
+		let mut tick = tokio::time::interval(REAP_EVERY);
+		// The first tick is immediate, and nothing is running at boot.
+		tick.tick().await;
+		loop {
+			tokio::select! {
+				_ = shutdown_rx.changed() => break,
+				_ = tick.tick() => {
+					self.reap(TURN_TTL);
+				},
+			}
 		}
 	}
 }

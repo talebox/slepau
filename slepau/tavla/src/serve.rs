@@ -83,9 +83,12 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// The reference registry's keeper: states what conversations reference
 	// to media, so GC keeps the generated images alive (docs/anchor.md M0d).
 	let claims = tokio::spawn(claims::claims_service(shutdown_rx.clone()));
+	// The turn reaper: a turn silent past `turns::TURN_TTL` leaves the
+	// registry, so a leak never locks its conversation until a restart.
+	let reaper = tokio::spawn(Turns::reaper(state.turns.clone(), shutdown_rx.clone()));
 
 	let app = router(state, shutdown_rx);
-	Slepau::bind(conf, app, vec![claims], Box::new(|| {})).await
+	Slepau::bind(conf, app, vec![claims, reaper], Box::new(|| {})).await
 }
 
 /// The most a request body may carry — the passthrough's, and (through

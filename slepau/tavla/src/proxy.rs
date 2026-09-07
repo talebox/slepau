@@ -10,7 +10,8 @@
 //! - Conversation tree management (synchronizing client history with server tree).
 
 use std::{
-	collections::HashMap, convert::Infallible, net::IpAddr, sync::Arc, time::Instant,
+	collections::HashMap, convert::Infallible, net::IpAddr, panic::AssertUnwindSafe,
+	sync::Arc, time::Instant,
 };
 
 use auth::UserClaims;
@@ -24,7 +25,7 @@ use axum::{
 use bytes::Bytes;
 use chrono::{Datelike, Timelike};
 use common::{client_ip::ClientIp, vreji};
-use futures::{Stream, StreamExt, stream::FuturesUnordered};
+use futures::{FutureExt, Stream, StreamExt, stream::FuturesUnordered};
 use reqwest::Client;
 use tokio::sync::mpsc;
 
@@ -160,7 +161,22 @@ impl TurnState {
 	/// Persist the tree with the head where this turn currently stands,
 	/// logging (rather than swallowing) failures. The save pings the user's
 	/// devices (`conversation::save_conversation`) and bumps `seq`.
+	///
+	/// Only while this turn holds the conversation: one that was reaped, or
+	/// stopped past Stop's grace, has lost the pen (`Turns::holds`), and a
+	/// write now would land over whatever turn took it.
 	fn save(&mut self) {
+		if !self.turns.holds(&self.turn) {
+			log::warn!(
+				"conversation {}: this turn was let go; not saving",
+				self.tree.id
+			);
+			return;
+		}
+		self.write();
+	}
+
+	fn write(&mut self) {
 		self.tree.set_head(self.current_node_idx);
 		if let Err(e) = save_conversation(&self.user, &mut self.tree) {
 			log::warn!("failed to save conversation {}: {}", self.tree.id, e);
@@ -176,23 +192,35 @@ impl TurnState {
 	/// transcript view, and the view a device then fetches must already say
 	/// `pending: null` with the answer in `messages` — the same node is
 	/// never shown twice.
+	///
+	/// A turn that had already been let go (reaped, or stopped past the
+	/// grace) records nothing: it lost the pen with its place on the
+	/// registry, and its last words are dropped rather than written over a
+	/// successor's. It still ends, so whoever followed it is let go.
 	fn finish(&mut self, content: Option<String>) {
-		if let Some(content) = content.filter(|c| !c.is_empty()) {
-			let idx = self
-				.tree
-				.add_node(self.current_node_idx, Message::assistant(Some(content)));
-			self.current_node_idx = Some(idx);
-		}
-		self.turns.finish(&self.turn);
 		self.closed = true;
-		self.save();
+		if self.turns.finish(&self.turn) {
+			if let Some(content) = content.filter(|c| !c.is_empty()) {
+				let idx = self
+					.tree
+					.add_node(self.current_node_idx, Message::assistant(Some(content)));
+				self.current_node_idx = Some(idx);
+			}
+			self.write();
+			vreji::log_actor("tavla_turn", self.ip, &self.user);
+			log::info!(
+				"conversation {} completed in {}",
+				self.tree.id,
+				format_duration(self.start_time.elapsed().as_millis())
+			);
+		} else {
+			log::warn!(
+				"conversation {}: the turn was let go before it finished; its last \
+				 words are dropped",
+				self.tree.id
+			);
+		}
 		self.turn.end();
-		vreji::log_actor("tavla_turn", self.ip, &self.user);
-		log::info!(
-			"conversation {} completed in {}",
-			self.tree.id,
-			format_duration(self.start_time.elapsed().as_millis())
-		);
 	}
 
 	/// Stream a proxy-generated note to the client *and* record it as this turn's
@@ -209,6 +237,22 @@ impl TurnState {
 	/// The safety net: whatever path a loop took out, the turn ends closed.
 	fn close_if_open(&mut self) {
 		if !self.closed {
+			self.finish(None);
+		}
+	}
+}
+
+/// The guard: whatever let go of the loop without finishing — a panic in
+/// it, a task torn down at shutdown — the turn leaves the registry and its
+/// followers are let go. Without this, the conversation answers "still
+/// answering" to every device until the box restarts.
+impl Drop for TurnState {
+	fn drop(&mut self) {
+		if !self.closed {
+			log::warn!(
+				"conversation {}: the turn's loop was dropped mid-answer; freeing it",
+				self.tree.id
+			);
 			self.finish(None);
 		}
 	}
@@ -329,7 +373,7 @@ pub async fn chat_endpoint(
 	// tells it where to look.
 	if state.request.detach {
 		let receipt = state.receipt();
-		tokio::spawn(run_stream_loop(state));
+		spawn_driver(state);
 		return (StatusCode::ACCEPTED, Json(receipt)).into_response();
 	}
 
@@ -622,8 +666,26 @@ async fn post_upstream(
 async fn handle_streaming_request(state: TurnState) -> Response {
 	// Subscribe before the loop says its first word: there is no replay.
 	let stream = state.turn.follow();
-	tokio::spawn(run_stream_loop(state));
+	spawn_driver(state);
 	sse_response(stream)
+}
+
+/// The turn's loop in its own task, its panic caught: a task's panic is
+/// otherwise silent, and by the time the loop unwinds its `TurnState`
+/// guard has already freed the conversation — this says so in the log.
+fn spawn_driver(state: TurnState) {
+	let id = state.tree.id.clone();
+	tokio::spawn(async move {
+		if AssertUnwindSafe(run_stream_loop(state))
+			.catch_unwind()
+			.await
+			.is_err()
+		{
+			log::error!(
+				"conversation {id}: the turn's loop panicked; the conversation is free"
+			);
+		}
+	});
 }
 
 /// An SSE body over any event stream.
@@ -904,14 +966,33 @@ fn process_sse_line(
 // Non-Streaming Handling
 // ============================================================================
 
-async fn handle_non_streaming_request(mut state: TurnState) -> Response {
-	let result = run_non_stream_loop(&mut state).await;
-	// An early `?` above left the turn open: close it, or the conversation
-	// reads as answering forever.
-	state.close_if_open();
-	match result {
-		Ok(response) => Json(response).into_response(),
-		Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+/// The plain client's one whole answer. The loop runs in its own task —
+/// as the streaming half's does — so a client that hangs up mid-answer
+/// doesn't take the turn down with it: the answer lands in the tree
+/// whether or not anyone is still reading.
+async fn handle_non_streaming_request(state: TurnState) -> Response {
+	let id = state.tree.id.clone();
+	let answer = tokio::spawn(async move {
+		let mut state = state;
+		let result = run_non_stream_loop(&mut state).await;
+		// An early `?` above left the turn open: close it, or the
+		// conversation reads as answering forever.
+		state.close_if_open();
+		result
+	})
+	.await;
+	match answer {
+		Ok(Ok(response)) => Json(response).into_response(),
+		Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+		// The loop panicked; its guard freed the conversation on the way out.
+		Err(e) => {
+			log::error!("conversation {id}: the turn's loop died: {e}");
+			(
+				StatusCode::INTERNAL_SERVER_ERROR,
+				"That answer broke off. Try again?",
+			)
+				.into_response()
+		},
 	}
 }
 
@@ -1682,5 +1763,58 @@ mod tests {
 		assert_eq!(format_duration(500), "500 ms");
 		assert_eq!(format_duration(1_500), "1.5 s");
 		assert_eq!(format_duration(90_000), "1.5 min");
+	}
+
+	/// A turn's loop state the way `chat_endpoint` builds one, over a tree
+	/// with one user message — enough to be dropped.
+	fn scaffold(turns: &Arc<Turns>, user: &str, id: &str) -> TurnState {
+		let mut tree = ConversationTree::new(id.to_string(), Default::default());
+		let idx = tree.add_node(None, Message::user("hi"));
+		let anchor = Some(tree.nodes[idx].key.clone());
+		let turn = turns.start(user, id, anchor, tree.mint_key()).unwrap();
+		TurnState {
+			client: crate::config::build_http_client(),
+			upstream_url: String::new(),
+			request: request_with(serde_json::json!({})),
+			tree,
+			current_node_idx: Some(idx),
+			start_time: Instant::now(),
+			config: Arc::new(AppConfig::default()),
+			user: user.to_string(),
+			admin: false,
+			ip: IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+			auth_cookie: None,
+			turn,
+			turns: turns.clone(),
+			closed: false,
+		}
+	}
+
+	#[tokio::test]
+	async fn a_dropped_or_panicked_loop_frees_its_conversation() {
+		let turns = Turns::new();
+		let (user, id) = ("drop_tester", "babab_dabab");
+		crate::conversation::delete_conversation(user, id).ok();
+
+		// Dropped: the loop's future went away without finishing.
+		let state = scaffold(&turns, user, id);
+		let turn = state.turn.clone();
+		drop(state);
+		assert!(
+			!turns.is_running(user, id),
+			"a dropped loop leaves the registry"
+		);
+		assert!(turn.is_done(), "and lets whoever followed it go");
+
+		// Panicked: the task unwinds, and the same guard runs on the way.
+		let state = scaffold(&turns, user, id);
+		let turn = state.turn.clone();
+		let job = tokio::spawn(async move {
+			let _state = state;
+			panic!("a bug in the loop");
+		});
+		assert!(job.await.unwrap_err().is_panic());
+		assert!(!turns.is_running(user, id));
+		assert!(turn.is_done());
 	}
 }

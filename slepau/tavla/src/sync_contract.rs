@@ -51,11 +51,11 @@ const B3: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 // The rig: a scripted upstream, a holdable librarian, the app state
 // ============================================================================
 
-type Bodies = Arc<Mutex<VecDeque<mpsc::UnboundedReceiver<Bytes>>>>;
+pub(super) type Bodies = Arc<Mutex<VecDeque<mpsc::UnboundedReceiver<Bytes>>>>;
 
 /// Each POST to the mock upstream answers with the next scripted body,
 /// streamed frame by frame as the test feeds its channel.
-async fn next_body(State(bodies): State<Bodies>) -> Response {
+pub(super) async fn next_body(State(bodies): State<Bodies>) -> Response {
 	let rx = bodies
 		.lock()
 		.unwrap()
@@ -75,7 +75,7 @@ async fn told(State(gate): State<Arc<Semaphore>>) -> Json<Value> {
 	Json(json!({ "text": "noted" }))
 }
 
-async fn serve_router(app: Router) -> String {
+pub(super) async fn serve_router(app: Router) -> String {
 	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
 	let addr = listener.local_addr().unwrap();
 	tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -84,7 +84,7 @@ async fn serve_router(app: Router) -> String {
 
 /// One pings channel for the whole test binary: `socket::set_sender` is a
 /// process-wide once, so every test taps the same stream and filters.
-fn pings() -> broadcast::Receiver<ResourceMessage> {
+pub(super) fn pings() -> broadcast::Receiver<ResourceMessage> {
 	static PINGS: OnceLock<broadcast::Sender<ResourceMessage>> = OnceLock::new();
 	PINGS
 		.get_or_init(|| {
@@ -161,7 +161,7 @@ async fn send(app: &AppState, id: &str, text: &str) -> (StatusCode, Value) {
 
 fn frame(v: &Value) -> Bytes { Bytes::from(format!("data: {v}\n\n")) }
 
-fn text_delta(s: &str) -> Bytes {
+pub(super) fn text_delta(s: &str) -> Bytes {
 	frame(&json!({ "choices": [{ "delta": { "content": s } }] }))
 }
 
@@ -178,7 +178,7 @@ fn librarian_call() -> Bytes {
 	}] } }] }))
 }
 
-const DONE: &[u8] = b"data: [DONE]\n\n";
+pub(super) const DONE: &[u8] = b"data: [DONE]\n\n";
 
 // ============================================================================
 // The view, checked on every look

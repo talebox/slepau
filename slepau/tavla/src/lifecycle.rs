@@ -11,31 +11,46 @@
 //! an upstream that is a socket the test controls — never the network.
 
 use std::{
+	collections::VecDeque,
 	fs,
+	net::{IpAddr, Ipv4Addr},
 	path::Path,
-	sync::{Arc, Once},
+	sync::{Arc, Mutex, Once},
+	time::Duration,
 };
 
+use auth::UserClaims;
 use axum::{
-	Router,
+	Extension, Json, Router,
 	body::{Body, to_bytes},
-	http::{Request, StatusCode},
+	extract::{Path as AxumPath, State},
+	http::{HeaderMap, Request, StatusCode},
 	response::Response,
+	routing::post,
 };
+use bytes::Bytes;
+use common::{client_ip::ClientIp, socket::SocketMessage};
 use pasetors::{
 	claims::Claims,
 	keys::{AsymmetricKeyPair, Generate},
 	public,
 	version4::V4,
 };
-use tokio::sync::{broadcast, watch};
+use serde_json::{Value, json};
+use tokio::sync::{broadcast, mpsc, watch};
 use tower::ServiceExt;
 
 use crate::{
 	config::{AppConfig, build_http_client},
+	conversation, ends, proxy,
 	serve::{self, AppState},
+	socket,
+	sync_contract::{Bodies, DONE, next_body, pings, serve_router, text_delta},
 	turns::Turns,
+	types::{ChatRequest, Message},
 };
+
+const USER: &str = "lifecycle_tester";
 
 // ============================================================================
 // The rig: the real router, a token minted here
@@ -215,4 +230,207 @@ async fn one_address_cannot_flood_the_door() {
 		.await
 		.unwrap();
 	assert_ne!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+// ============================================================================
+// The turn rig: a scripted upstream, sends through the real handler
+// ============================================================================
+
+/// The app over a scripted upstream: each POST answers with the next
+/// body, streamed as the test feeds its channel (sync_contract's rig).
+async fn scripted(bodies: Bodies) -> AppState {
+	let _keep_sender_alive = pings();
+	let upstream = serve_router(
+		Router::new()
+			.route("/v1/chat/completions", post(next_body))
+			.with_state(bodies),
+	)
+	.await;
+	AppState {
+		config: Arc::new(AppConfig {
+			upstream_url: upstream,
+			max_iterations: 4,
+			..Default::default()
+		}),
+		client: build_http_client(),
+		turns: Turns::new(),
+		resource_tx: broadcast::channel(64).0,
+	}
+}
+
+fn bodies(rxs: impl IntoIterator<Item = mpsc::UnboundedReceiver<Bytes>>) -> Bodies {
+	Arc::new(Mutex::new(VecDeque::from_iter(rxs)))
+}
+
+fn claims() -> UserClaims {
+	UserClaims {
+		user: USER.to_string(),
+		..Default::default()
+	}
+}
+
+/// A send through `proxy::chat_endpoint`, the way every door reaches it.
+/// `detach` is the web UI's shape; a plain client sets neither, or
+/// `stream: false` for one whole answer.
+fn send(
+	app: &AppState,
+	id: &str,
+	text: &str,
+	detach: bool,
+	stream: bool,
+) -> impl Future<Output = Response> {
+	let request = ChatRequest {
+		messages: vec![Message::user(text)],
+		tools: None,
+		conversation: Some(id.to_string()),
+		anchor: None,
+		detach,
+		extra: json!({ "stream": stream }).as_object().cloned().unwrap(),
+	};
+	proxy::chat_endpoint(
+		State(app.clone()),
+		Extension(claims()),
+		ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+		HeaderMap::new(),
+		Json(request),
+	)
+}
+
+/// The transcript view, as `/tavla/stream` answers it.
+fn fetch(turns: &Arc<Turns>, id: &str) -> Value {
+	let m = socket::dispatch(
+		SocketMessage {
+			resource: format!("conversations/{id}"),
+			..Default::default()
+		},
+		turns,
+		USER,
+	)
+	.expect("the transcript view answers")
+	.expect("with a value");
+	serde_json::from_str(m.value.as_deref().unwrap()).unwrap()
+}
+
+/// Poll until the conversation is free, or say what it was doing.
+async fn settled(app: &AppState, id: &str) {
+	for _ in 0..600 {
+		if !app.turns.is_running(USER, id) {
+			return;
+		}
+		tokio::time::sleep(Duration::from_millis(5)).await;
+	}
+	panic!(
+		"the turn never ended; the view says:\n{}",
+		fetch(&app.turns, id)
+	);
+}
+
+/// One whole non-streaming answer, in the OpenAI shape.
+fn whole_answer(text: &str) -> Bytes {
+	Bytes::from(
+		json!({
+			"id": "x", "object": "chat.completion", "created": 0, "model": "m",
+			"choices": [{ "index": 0, "finish_reason": "stop",
+				"message": { "role": "assistant", "content": text } }],
+		})
+		.to_string(),
+	)
+}
+
+fn fresh_id(n: u32) -> String {
+	let id = conversation::u32_to_proquint(n);
+	conversation::delete_conversation(USER, &id).ok();
+	id
+}
+
+// ============================================================================
+// TAVLA-2: a leaked turn never locks its conversation
+// ============================================================================
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_hangs_up_mid_answer_still_gets_it_saved() {
+	let id = fresh_id(0x11FE_0001);
+	let (tx, rx) = mpsc::unbounded_channel::<Bytes>();
+	let (tx2, rx2) = mpsc::unbounded_channel::<Bytes>();
+	let app = scripted(bodies([rx, rx2])).await;
+
+	// A plain client asks for one whole answer — the POST stays open until
+	// the model is done — and hangs up before it is.
+	let post = send(&app, &id, "one whole answer, please", false, false);
+	assert!(
+		tokio::time::timeout(Duration::from_millis(200), post)
+			.await
+			.is_err(),
+		"the model hasn't answered, so the POST is still open"
+	);
+	assert!(
+		app.turns.is_running(USER, &id),
+		"the turn is the box's, not the connection's"
+	);
+
+	// The model finishes; the answer lands although nobody is reading.
+	tx.send(whole_answer("forty-two")).unwrap();
+	drop(tx);
+	settled(&app, &id).await;
+	let v = fetch(&app.turns, &id);
+	assert_eq!(v["messages"][1]["content"], "forty-two");
+	assert!(v["pending"].is_null());
+
+	// And the conversation takes the next question.
+	tx2.send(text_delta("ok")).unwrap();
+	tx2.send(Bytes::from_static(DONE)).unwrap();
+	drop(tx2);
+	let res = send(&app, &id, "and now?", true, true).await;
+	assert_eq!(res.status(), StatusCode::ACCEPTED);
+	settled(&app, &id).await;
+}
+
+#[tokio::test]
+async fn a_turn_silent_past_the_ttl_is_reaped() {
+	let turns = Turns::new();
+	let stale = turns.start(USER, "babab", None, "bafab".into()).unwrap();
+	let fresh = turns.start(USER, "dabab", None, "bafab".into()).unwrap();
+	tokio::time::sleep(Duration::from_millis(30)).await;
+	fresh.note("still here");
+
+	let reaped = turns.reap(Duration::from_millis(10));
+	assert_eq!(reaped.len(), 1, "silence is what gets reaped, not age");
+	assert!(Arc::ptr_eq(&reaped[0], &stale));
+	assert!(!turns.is_running(USER, "babab"));
+	assert!(turns.is_running(USER, "dabab"));
+	// The reaped turn is told, and anyone following it is let go.
+	assert!(stale.is_cancelled());
+	assert!(stale.is_done());
+	// Its loop, if it is still out there, holds no pen: finishing it
+	// touches nothing.
+	assert!(!turns.finish(&stale));
+	// And the conversation takes a new turn.
+	assert!(turns.start(USER, "babab", None, "bafab".into()).is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_frees_a_turn_that_wont_finish() {
+	let app = AppState {
+		config: Arc::new(AppConfig::default()),
+		client: build_http_client(),
+		turns: Turns::new(),
+		resource_tx: broadcast::channel(8).0,
+	};
+	// A turn with nothing behind it: whatever drove it is gone.
+	let id = "babab_dabab";
+	let turn = app.turns.start(USER, id, None, "bafab".into()).unwrap();
+
+	let res = ends::stop_turn(
+		State(app.clone()),
+		Extension(claims()),
+		AxumPath(id.to_string()),
+	)
+	.await;
+	assert_eq!(res.status(), StatusCode::OK);
+	assert!(turn.is_cancelled());
+	assert!(
+		!app.turns.is_running(USER, id),
+		"Stop frees the conversation even when nothing answers the signal"
+	);
+	assert!(turn.is_done());
 }

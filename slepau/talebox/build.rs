@@ -283,8 +283,9 @@ fn routing(out_dir: &Path, table: &toml::Table) {
 	src.push_str(&node_route(
 		"x_local",
 		"X_LOCAL",
-		"/// Where a `/x/{id}` this node can answer is rewritten to\n\
-		 /// ([front].x_local), before re-entering the table above.\n",
+		"/// Where a `/x/{id}` this node can answer is asked first\n\
+		 /// ([front].x_local) — chunk's guest face; `web/resolve.rs` knocks\n\
+		 /// there, then on every other kind's face, and serves the first answer.\n",
 	));
 	src.push_str(&node_route(
 		"blob",

@@ -165,9 +165,12 @@ release = "/release/"
 # The door reads the id's first quint: a foreign node's is a 307 to its
 # owner, ours (or a prefix no doc knows) resolves here.
 x = "/x/"
-# …and where "resolves here" lands. The guest face, because that is the one
-# public resolver a replica can answer from while the owner is down. Must be
-# a prefix `public` above already routes, or a local `/x/` would 404.
+# …and where "resolves here" is asked first. The guest face, because that is
+# the one public resolver a replica can answer from while the owner is down;
+# the door knocks here, then on every other kind's face (media's `/media/`,
+# `slepau/talebox/src/web/resolve.rs`), and the first that answers is the
+# page. Must be a prefix `public` above already routes, or a local `/x/`
+# would 404.
 x_local = "/page/"
 
 # ── the blob plane (`slepau/talebox/src/blob.rs`) ──

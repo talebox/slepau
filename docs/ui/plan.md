@@ -121,6 +121,13 @@ One `routes.toml` edit, both consumers (the nginx flavors and
   logged-in visit quietly bounces to `/app` (whoami via
   `@stores/user`, the auth-home pattern); no cookie, no JS, no cap —
   the guest door renders, byte-stable.
+- `/x/{id}` is the one link for any resource (`[front].x`): a foreign
+  id 307s to its owner; a local one is asked of each slepau's public
+  face in turn — chunk's `/page/{id}` (`[front].x_local`), then media's
+  `/media/{id}` — with the caller's own cookie, and the first face that
+  answers is the page (`slepau/talebox/src/web/resolve.rs`). So a
+  search hit or a `Resolve` link on a media id lands on the picture,
+  not on chunk's 404; an id no slepau recognises gets one honest line.
 - The one rule the shell can't enforce at runtime — a cross-island link
   is an `<a href>` through `app_href`, never `<Link>`/`navigate()` — is
   linted: `web/lint_islands.js` (in `build web`, so `agent web` and a
@@ -231,11 +238,11 @@ app, the island's own first, ↑/↓/Enter walk them, and every row is an
 shell's delegator see the same link. The rules — scope, grouping, the
 cursor, which ask counts — are `@utils/search` under `search.test.js`,
 which also holds the manifest and the seams together. It is a takeover
-(the machine berths; docs/ui/chrome.md). Two things it does not do yet:
-the node's `/x/` resolves locally to chunk's `/page/` only
-(`[front].x_local`), so a media row's universal link 404s on the box
-that owns it until the resolver learns kinds — and Back does not close
-it (Escape, the ×, or a row do).
+(the machine berths; docs/ui/chrome.md). One thing it does not do yet:
+Back does not close it (Escape, the ×, or a row do). (A media row's
+universal link used to 404 on the box that owns it — the door rewrote
+every local `/x/` to chunk's `/page/`; since 2026-09-07 it asks each
+slepau's face in turn, see Routing above.)
 
 ## Resolve — content intertwines, not just navigation
 
@@ -262,8 +269,9 @@ had are every state that isn't the view:
   DOM): chunk mints `Proquint<u32>` — two quints — and media
   `Proquint<u64>` — four; a federated id carries its node's one quint
   before a dash (`north-babab_dabab`). Nothing else is asked, because
-  nothing else is agreed on by every door: the front door itself only
-  rewrites `/x/` to chunk's `/page/` today. The registry says who
+  nothing else is agreed on by every door — the front door has no shape
+  rule at all and asks each slepau's face in turn instead (Routing
+  above). The registry says who
   renders a kind — `inline: ["note"]` on chunk, `inline: ["media"]` on
   media — a label like `search`; the view is the seam's `Inline` export
   (`island.js`, beside `default` and `search`), so the guest door's

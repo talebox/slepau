@@ -32,7 +32,7 @@
 //! | `/fed/stream` | the federation wire ([`crate::fed`]) — the *node's* websocket, not a slepau's |
 //! | `/pool/blob/{address}` | the ciphertext if this box holds it, else `307` to a **member** holder |
 //! | any path holding a **foreign** id | `307` to the node the doc says owns it |
-//! | `/x/{id}` | the universal link: `307` to the owner, else rewritten to `/page/{id}` and re-routed here |
+//! | `/x/{id}` | the universal link: `307` to the owner, else each local kind's public face is asked in turn — chunk's `/page/{id}`, then media's `/media/{id}` — and the first that answers is the page |
 //!
 //! ## The runtime doc layer
 //!
@@ -103,19 +103,24 @@
 //! |---|---|
 //! | [`door`] | the build-time table: `routing.rs`, the dist, the pages, the loopback proxy — everything `config/routes.toml` alone decides |
 //! | [`plane`] | the runtime doc layer: blob placement, foreign ids, `/x/{id}`, the blind holder's refusal |
+//! | [`resolve`] | the one decision that takes a socket: which local slepau holds a universal link's id, asked face by face |
 //!
 //! [`route`] is the seam, and it is the whole of it: five doc-layer rules,
-//! then [`door::table`]. The line between the two files is the line
-//! `routing.rs` already draws — what can be rendered into an nginx config
-//! and what can only be known while running.
+//! then [`door::table`] — except a local `/x/`, which it hands back as
+//! [`Route::Resolve`] for [`serve`] to finish by asking. The line between
+//! the first two files is the line `routing.rs` already draws — what can
+//! be rendered into an nginx config and what can only be known while
+//! running; the third is what can only be known by knocking.
 
 mod door;
 mod plane;
+mod resolve;
 
 use std::{future::IntoFuture, net::SocketAddr, str::FromStr, sync::Arc};
 
 use axum::{
 	Router,
+	body::Body,
 	extract::Request,
 	http::{Method, StatusCode, header},
 	response::{IntoResponse, Response},
@@ -129,6 +134,7 @@ use log::{error, info};
 // so `route` below and the tests beside it read one namespace.
 use plane::*;
 use pool::seal::Address;
+use resolve::*;
 use tokio::{sync::watch, task::JoinHandle};
 
 /// Serves the front door on `TALEBOX_WEB_SOCKET` (default: `[web].port`
@@ -245,7 +251,7 @@ async fn serve(
 	client: &ProxyClient,
 	node: Option<&crate::fed::Node>,
 	blob: Option<&crate::blob::Plane>,
-	req: Request,
+	mut req: Request,
 ) -> Response {
 	let path = req.uri().path().to_owned();
 	let query = req.uri().query().map(str::to_owned);
@@ -284,6 +290,29 @@ async fn serve(
 	match route(&path, query.as_deref(), req.method(), placement) {
 		Route::File(rel) => file_response(dist, &rel, &req),
 		Route::Proxy { service, path } => proxy(client, service, &path, req).await,
+		Route::Resolve(id) => {
+			// Each knock carries what the caller sent — the cookie above all,
+			// so every service decides access for *this* caller — plus the
+			// door's forwarding headers, stamped once here: a rebuilt request
+			// has no peer to read them from. The body stays behind, and so do
+			// the headers that describe it; a universal link is a read.
+			forwarding_headers(&mut req);
+			let (parts, _body) = req.into_parts();
+			let parts = &parts;
+			resolve(&id, |service, at| {
+				Box::pin(async move {
+					let mut knock = Request::new(Body::empty());
+					*knock.method_mut() = parts.method.clone();
+					*knock.uri_mut() = parts.uri.clone();
+					*knock.headers_mut() = parts.headers.clone();
+					for about_the_body in [header::CONTENT_LENGTH, header::TRANSFER_ENCODING] {
+						knock.headers_mut().remove(about_the_body);
+					}
+					proxy(client, service, &at, knock).await
+				})
+			})
+			.await
+		},
 		Route::Redirect { permanent, to } => redirect(permanent, &to, req.uri().query()),
 		Route::Owner { node, to } => {
 			// Which box answered is the fact a family debugging a slow evening
@@ -348,6 +377,11 @@ enum Route {
 	/// A blob this box holds. [`crate::blob`] answers it off the store, to
 	/// an enrolled peer and to nobody else.
 	Blob(Address),
+	/// A universal link this box answers: `/x/{id}` with nothing in the doc
+	/// sending it elsewhere. *Which* slepau holds the id is asked at
+	/// request time ([`resolve`]) — the one decision on this door that
+	/// takes a socket, so the table stops here and [`serve`] finishes it.
+	Resolve(String),
 	/// `403`, with the reason in the body. The one thing that says no on
 	/// purpose rather than for want of a route.
 	Refused(&'static str),
@@ -366,9 +400,10 @@ enum Route {
 /// 3. A **foreign id anywhere in the path** → `307` to its owner. One rule
 ///    covers a page and an api call alike, which is what "the ID is the
 ///    route" means.
-/// 4. `/x/{id}` this box can answer → rewritten to `[front].x_local` and
-///    handed to [`table`], so a universal link resolves through the very
-///    routes everything else does instead of a second path to keep honest.
+/// 4. `/x/{id}` this box can answer → [`Route::Resolve`]: which slepau
+///    holds the id is asked at request time ([`resolve`]), each kind's
+///    public face in turn through the very routes everything else takes,
+///    so a universal link never has a second path to keep honest.
 /// 5. A blind-tier box proxies nothing. Last, so it fires on whatever the
 ///    rules above decided rather than on a path pattern somebody has to
 ///    remember to extend.
@@ -392,9 +427,11 @@ fn route(
 		return route;
 	}
 	let decided = if let Some(id) = path.strip_prefix(routing::X) {
+		// One segment and nothing else: an id has no slash in it, and a
+		// deeper path under the prefix is nobody's.
 		match clean(id) {
-			Some(id) => table(&format!("{}{id}", routing::X_LOCAL), method),
-			None => Route::NotFound,
+			Some(id) if !id.contains('/') => Route::Resolve(id),
+			_ => Route::NotFound,
 		}
 	} else {
 		table(path, method)
@@ -405,7 +442,7 @@ fn route(
 	// answer one with an empty page. It holds ciphertext and nothing else, so
 	// this is defense in depth rather than the only guard; the plan asks for
 	// it as a refusal all the same, and refusing beats rendering nothing.
-	if placement.blind && matches!(decided, Route::Proxy { .. }) {
+	if placement.blind && matches!(decided, Route::Proxy { .. } | Route::Resolve(_)) {
 		return Route::Refused(
 			"This node is a blind holder: it keeps this family's ciphertext and \
 			 holds no key to read it, so it serves no plaintext. Ask a member node.",

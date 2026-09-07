@@ -120,9 +120,10 @@ fn each_dialed_path_is_decided_by_one_door_and_not_two() {
 					 which means nothing above the fallback claims it",
 					row.dialed
 				);
-				// `/x/` is the exception that proves the rule: it is *rewritten*
-				// by `route()` and re-enters the table under `X_LOCAL`, so the
-				// table answering it is the design rather than a second door.
+				// `/x/` is the exception that proves the rule: `route()` hands it
+				// back as `Route::Resolve`, and `resolve` knocks on each kind's
+				// face *through* the table, so the table answering those faces
+				// is the design rather than a second door.
 				if !row.dialed.starts_with(routing::X) {
 					assert!(
 						matches!(table(&row.dialed, &method), Route::NotFound),

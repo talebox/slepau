@@ -364,18 +364,12 @@ fn the_dist_is_never_federated() {
 fn a_universal_link_resolves_locally() {
 	let f = Fixture::new();
 	let id = f.mine("dabab");
-	// The guest face is the one public resolver a node can answer from,
-	// so `/x/` rewrites to it and re-enters the very same table.
-	assert_eq!(f.get(&format!("/x/{id}")), Route::Proxy {
-		service: "chunk",
-		path: format!("/page/{id}")
-	});
+	// Ours: nothing in the doc sends it away, so it is asked of the kinds
+	// here (`resolve`) — the one decision `route` hands back unfinished.
+	assert_eq!(f.get(&format!("/x/{id}")), Route::Resolve(id.clone()));
 	// …and on a box with no federation at all, which is where most of
 	// them will be pasted.
-	assert_eq!(get("/x/babab-dabab"), Route::Proxy {
-		service: "chunk",
-		path: "/page/babab-dabab".into()
-	});
+	assert_eq!(get("/x/babab-dabab"), Route::Resolve("babab-dabab".into()));
 }
 
 #[test]
@@ -397,10 +391,7 @@ fn a_universal_link_falls_back_to_the_replica_while_the_owner_is_down() {
 	let mut f = Fixture::new();
 	let id = f.theirs("dabab");
 	f.down.insert(f.peer.clone());
-	assert_eq!(f.get(&format!("/x/{id}")), Route::Proxy {
-		service: "chunk",
-		path: format!("/page/{id}")
-	});
+	assert_eq!(f.get(&format!("/x/{id}")), Route::Resolve(id.clone()));
 	// The same fallback for an ordinary path, because it is the same rule.
 	assert_eq!(f.get(&format!("/chunk/chunks/{id}")), Route::Proxy {
 		service: "chunk",
@@ -415,13 +406,15 @@ fn an_owner_with_no_address_is_served_from_here() {
 	let mut f = Fixture::new();
 	f.doc.nodes.get_mut(&f.peer).unwrap().addrs.clear();
 	let id = f.theirs("dabab");
-	assert!(matches!(f.get(&format!("/x/{id}")), Route::Proxy { .. }));
+	assert!(matches!(f.get(&format!("/x/{id}")), Route::Resolve(_)));
 }
 
 #[test]
 fn a_universal_link_with_nothing_after_it_is_a_404() {
 	assert_eq!(get("/x/"), Route::NotFound);
 	assert_eq!(get("/x/../../etc/passwd"), Route::NotFound);
+	// An id is one segment; deeper under the prefix is nobody's.
+	assert_eq!(get("/x/babab-dabab/more"), Route::NotFound);
 }
 
 /// The wire is the node's, not a slepau's: it is an axum route on the
@@ -449,6 +442,141 @@ fn the_universal_links_local_target_is_a_route_that_exists() {
 		"[front].x_local ({}) must be one of [front].public's prefixes",
 		routing::X_LOCAL
 	);
+}
+
+// ── which local kind holds a universal link ───────────────────────
+
+/// A door whose slepau answer by script — `(service, status)` per kind,
+/// the body naming who spoke, `400` for anyone unscripted (the shape
+/// refusal a wrong-kinded id gets from `Path<ChunkId>`) — remembering
+/// every knock: who was asked, and at what path.
+async fn resolved(
+	id: &str,
+	script: &[(&str, StatusCode)],
+) -> (Response, Vec<(&'static str, String)>) {
+	let knocks = std::sync::Mutex::new(Vec::new());
+	let answer = resolve(id, |service, path| {
+		let knocks = &knocks;
+		Box::pin(async move {
+			knocks.lock().unwrap().push((service, path));
+			let status = script
+				.iter()
+				.find(|(who, _)| *who == service)
+				.map_or(StatusCode::BAD_REQUEST, |(_, status)| *status);
+			(status, service.to_owned()).into_response()
+		})
+	})
+	.await;
+	(answer, knocks.into_inner().unwrap())
+}
+
+async fn body(answer: Response) -> String {
+	let bytes = axum::body::to_bytes(answer.into_body(), usize::MAX)
+		.await
+		.unwrap();
+	String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+/// **The finding.** Every local `/x/` used to be rewritten to chunk's
+/// `/page/`, so a media id — half of what the search overlay and
+/// `Resolve.svelte` hand out — landed on chunk's "doesn't have access".
+#[tokio::test]
+async fn a_universal_link_to_a_media_id_lands_on_medias_face() {
+	let id = "todis_binap_samip_kiput";
+	let (answer, knocks) = resolved(id, &[
+		("chunk", StatusCode::BAD_REQUEST),
+		("media", StatusCode::OK),
+	])
+	.await;
+	assert_eq!(answer.status(), StatusCode::OK);
+	assert_eq!(body(answer).await, "media");
+	// chunk first, at the guest face; then media at its own door, the
+	// prefix stripped the way every `/media/` request arrives.
+	assert_eq!(knocks, vec![
+		("chunk", format!("/page/{id}")),
+		("media", format!("/{id}")),
+	]);
+}
+
+#[tokio::test]
+async fn a_universal_link_to_a_chunk_id_still_lands_on_chunks_face() {
+	let id = "babab_dabab";
+	let (answer, knocks) = resolved(id, &[("chunk", StatusCode::OK)]).await;
+	assert_eq!(answer.status(), StatusCode::OK);
+	assert_eq!(body(answer).await, "chunk");
+	// …and nobody else was bothered.
+	assert_eq!(knocks, vec![("chunk", format!("/page/{id}"))]);
+}
+
+#[tokio::test]
+async fn an_id_no_kind_recognises_is_an_honest_404() {
+	let (answer, _) = resolved("babab", &[]).await;
+	assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+	assert!(body(answer).await.contains("babab"));
+}
+
+/// A `404` from the kind that knows the id's shape is that kind's word,
+/// not the door's: chunk's page has the login button, media's line says
+/// to ask the owner for a link. The door's own sentence is only for an id
+/// no kind recognises at all.
+#[tokio::test]
+async fn a_refusal_comes_in_the_words_of_the_kind_that_knows_the_id() {
+	let (answer, _) = resolved("babab_dabab", &[("chunk", StatusCode::NOT_FOUND)]).await;
+	assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+	assert_eq!(body(answer).await, "chunk");
+	let (answer, _) = resolved("todis_binap_samip_kiput", &[(
+		"media",
+		StatusCode::NOT_FOUND,
+	)])
+	.await;
+	assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+	assert_eq!(body(answer).await, "media");
+}
+
+/// **Couldn't ask is not nobody has it** (P2). A kind that answered 429
+/// or 5xx — or that isn't running, which the proxy reports as 502 — never
+/// got to say whether the id is its; reading that as a 404 would send a
+/// human away from a page that exists.
+#[tokio::test]
+async fn a_kind_that_couldnt_be_asked_is_never_read_as_nobody() {
+	for status in [
+		StatusCode::BAD_GATEWAY,
+		StatusCode::TOO_MANY_REQUESTS,
+		StatusCode::INTERNAL_SERVER_ERROR,
+	] {
+		let (answer, _) = resolved("babab_dabab", &[("chunk", status)]).await;
+		assert_eq!(
+			answer.status(),
+			status,
+			"chunk said {status}; the door must not say 404"
+		);
+	}
+	// …but a kind that *did* answer wins over one that couldn't.
+	let (answer, _) = resolved("todis_binap_samip_kiput", &[
+		("chunk", StatusCode::BAD_GATEWAY),
+		("media", StatusCode::OK),
+	])
+	.await;
+	assert_eq!(body(answer).await, "media");
+}
+
+/// Every kind's face has to be a route the table proxies to that very
+/// service, or the door would knock where nobody lives and read the
+/// silence as "not here".
+#[test]
+fn every_kinds_face_is_a_proxy_on_this_door() {
+	assert!(
+		KINDS.iter().any(|kind| kind.service == "media"),
+		"media mints ids the overlay hands out; it has to be a kind"
+	);
+	for kind in KINDS {
+		match table(&(kind.face)("babab_dabab"), &Method::GET) {
+			Route::Proxy { service, .. } => {
+				assert_eq!(service, kind.service, "{}'s face", kind.service)
+			},
+			other => panic!("{}'s face routes to {other:?}, not a proxy", kind.service),
+		}
+	}
 }
 
 // ── the blob plane ────────────────────────────────────────────
@@ -669,7 +797,7 @@ fn a_blind_holder_refuses_a_plaintext_path_even_if_asked() {
 		// …and the same door, not blind, does serve it. Otherwise this test
 		// would pass just as well against a typo'd path.
 		assert!(
-			matches!(get(path), Route::Proxy { .. }),
+			matches!(get(path), Route::Proxy { .. } | Route::Resolve(_)),
 			"{path} should be a proxy on a member box"
 		);
 	}

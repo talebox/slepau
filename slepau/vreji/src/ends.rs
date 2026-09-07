@@ -86,24 +86,55 @@ fn coalesce(seen: &LockedAtomic<HashMap<String, u64>>, user: &str, now: u64) -> 
 /// responses are cached for this long.
 const CACHE_TTL_SECS: u64 = 30;
 
+/// The most answers the cache holds at once. A paint is nine questions and
+/// the open drawer five more, so this is a few caretakers' worth; what it
+/// refuses is the day of sliding windows that used to accumulate (VREJI-2).
+const CACHE_MAX: usize = 64;
+
+/// Raw query string → (when it was answered, the answer).
+type Cache = LockedAtomic<HashMap<String, (u64, Value)>>;
+
 lazy_static! {
-	static ref CACHE: LockedAtomic<HashMap<String, (u64, Value)>> =
-		Arc::new(RwLock::new(HashMap::new()));
+	static ref CACHE: Cache = Arc::new(RwLock::new(HashMap::new()));
 }
 
 /// Returns the cached value for `key` if fresh, computes and caches it otherwise.
 fn cached(key: &str, compute: impl FnOnce() -> Value) -> Value {
-	let now = get_secs();
-	if let Some((time, value)) = CACHE.read().unwrap().get(key) {
-		if now.saturating_sub(*time) < CACHE_TTL_SECS {
+	cached_in(&CACHE, key, get_secs(), compute)
+}
+
+/// [`cached`] with its map and its clock, so the rule can be tested without
+/// a 30 s wait — the endpoints pass [`CACHE`] and [`get_secs`].
+///
+/// Bounded by what's being asked *now*, not by everything that ever was:
+/// an insert drops every stale answer, and when the fresh ones alone would
+/// overflow [`CACHE_MAX`] — a window sliding every second is a new key
+/// every second — the oldest goes.
+fn cached_in(
+	cache: &Cache,
+	key: &str,
+	now: u64,
+	compute: impl FnOnce() -> Value,
+) -> Value {
+	let fresh = |time: u64| now.saturating_sub(time) < CACHE_TTL_SECS;
+	if let Some((time, value)) = cache.read().unwrap().get(key) {
+		if fresh(*time) {
 			return value.clone();
 		}
 	}
 	let value = compute();
-	CACHE
-		.write()
-		.unwrap()
-		.insert(key.into(), (now, value.clone()));
+	let mut cache = cache.write().unwrap();
+	cache.retain(|_, (time, _)| fresh(*time));
+	if cache.len() >= CACHE_MAX {
+		let oldest = cache
+			.iter()
+			.min_by_key(|(_, (time, _))| *time)
+			.map(|(key, _)| key.clone());
+		if let Some(oldest) = oldest {
+			cache.remove(&oldest);
+		}
+	}
+	cache.insert(key.into(), (now, value.clone()));
 	value
 }
 
@@ -785,6 +816,57 @@ mod tests {
 
 		// And a minute later bob is a visit again.
 		assert!(coalesce(&seen, "bob", t + QUERY_COALESCE_SECS));
+	}
+
+	/// The cache is bounded by what's being asked *now*: an insert drops
+	/// every answer past its TTL. A day of sliding windows — every
+	/// `from=`/`to=` pair its own key — used to sit in memory for the life
+	/// of the process, each holding up to a thousand records.
+	#[test]
+	fn a_stale_answer_leaves_the_cache_on_the_next_insert() {
+		let cache: Cache = Arc::new(RwLock::new(HashMap::new()));
+		let t = 1_786_894_800;
+		for i in 0..10 {
+			cached_in(&cache, &format!("query?from={i}"), t, || json!(i));
+		}
+		assert_eq!(cache.read().unwrap().len(), 10, "fresh answers are kept");
+
+		cached_in(&cache, "query?from=99", t + CACHE_TTL_SECS, || json!(99));
+		assert_eq!(
+			cache.read().unwrap().len(),
+			1,
+			"every stale answer went with the insert"
+		);
+	}
+
+	/// …and when the fresh answers alone would overflow it — a window
+	/// sliding every second is a new key every second — the oldest go, and
+	/// the newest stay.
+	#[test]
+	fn the_cache_holds_at_most_a_room_of_answers() {
+		let cache: Cache = Arc::new(RwLock::new(HashMap::new()));
+		let t = 1_786_894_800;
+		let n = CACHE_MAX as u64 + 10;
+		// Ten a second, so the ten oldest share a stamp and no tie-break
+		// can save one of them.
+		for i in 0..n {
+			cached_in(&cache, &format!("records?to={i}"), t + i / 10, || json!(i));
+		}
+
+		let cache = cache.read().unwrap();
+		assert_eq!(cache.len(), CACHE_MAX);
+		for i in 0..10 {
+			assert!(
+				!cache.contains_key(&format!("records?to={i}")),
+				"the oldest go first: {i} is still in"
+			);
+		}
+		for i in 10..n {
+			assert!(
+				cache.contains_key(&format!("records?to={i}")),
+				"a fresh answer was lost: {i}"
+			);
+		}
 	}
 
 	/// Counts per group, the window honoured, buckets oldest-first.

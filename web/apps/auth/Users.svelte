@@ -12,6 +12,7 @@
 	import { notifications } from "/common/stores/notifications";
 	import Loading from "@comps/Loading.svelte";
 	import InviteLink from "./InviteLink.svelte";
+	import { offer_reclaim } from "./reclaim";
 
 	/** A reset link we just minted, secret and all. */
 	let reset_link;
@@ -20,7 +21,7 @@
 	let selected;
 	let done = false;
 	// Showing delete confirm
-	let show_delete, show_new, show_reset_pass;
+	let show_delete, show_new, show_reset_pass, show_reclaim;
 
 	/** Only a super changes roles; the select below hides otherwise. */
 	let am_super = false;
@@ -130,9 +131,36 @@
 					show_new = false;
 					selected = undefined;
 				})
-				.catch(notifications.addError);
+				.catch((e) => {
+					// The box keeps no list of the departed; this refusal is how a
+					// super learns the name is one, so the hand-over follows it —
+					// same name, same password, one more question (reclaim.js).
+					if (offer_reclaim(e, am_super)) {
+						show_new = false;
+						show_reclaim = true;
+					} else notifications.addError(e);
+				});
 		} else {
 			show_new = false;
+			selected = undefined;
+		}
+	}
+	/// Hands a departed name to its next holder — the new record starts
+	/// with this password and the old holder's revocation watermark.
+	function on_reclaim_confirm(yes) {
+		if (yes && selected) {
+			const [username, pass] = selected;
+			actions
+				.reclaim_name(username, pass)
+				.then(() => refresh())
+				.then(() => {
+					notifications.add(`${username} handed over.`);
+					show_reclaim = false;
+					selected = undefined;
+				})
+				.catch(notifications.addError);
+		} else {
+			show_reclaim = false;
 			selected = undefined;
 		}
 	}
@@ -551,6 +579,10 @@
 		<h2 style="text-align: center;">
 			Delete user "{selected.user}"?
 		</h2>
+		<p class="hint" style="max-width:24em;text-align:center">
+			Their things keep the name, and nobody gets it next unless a super
+			hands it over.
+		</p>
 	</Confirm>
 {/if}
 {#if show_reset_pass}
@@ -587,6 +619,25 @@
 			Password:
 			<input type="password" bind:value={selected[1]} />
 		</label>
+	</Confirm>
+{/if}
+{#if show_reclaim}
+	<Confirm action={on_reclaim_confirm} inverted>
+		<h2 style="text-align: center;">Hand "{selected[0]}" over?</h2>
+		<p style="max-width:24em">
+			Somebody who left held this name, and their things still carry it.
+			The new <code>{selected[0]}</code> inherits the old one's tale —
+			notes, photos, their lines in the log. The old one's sign-ins stay
+			refused.
+		</p>
+		<label>
+			Password:
+			<input type="password" autocomplete="off" bind:value={selected[1]} />
+		</label>
+		<p class="hint" style="max-width:24em">
+			You'll know this password, and so will they. Mint a <b>Reset link</b>
+			after if they should pick their own.
+		</p>
 	</Confirm>
 {/if}
 

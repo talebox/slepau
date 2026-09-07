@@ -13,6 +13,12 @@ export const actions = {
 	new_user: (user) => fetchJson(`/auth/users`, { method: "POST", body: user }),
 	mod_user: (user_id, user) => fetchJson(`/auth/users/${user_id}`, { method: "PATCH", body: user }),
 	del_user: (user_id) => fetchE(`/auth/users/${user_id}`, { method: "DELETE" }),
+	// A departed name, handed to its next holder — super only, with the
+	// password the new holder starts with (docs/auth_roles.md, Decision 5).
+	// `fetchJson` sends a string body as-is and the door reads `Json<String>`,
+	// so the quotes go on here.
+	reclaim_name: (user_id, pass) =>
+		fetchJson(`/auth/users/${user_id}/reclaim`, { method: "POST", body: JSON.stringify(pass) }),
 
 	get_invites: () => fetchE(`/auth/invites`),
 	new_invite: (invite) => fetchJson(`/auth/invites`, { method: "POST", body: invite }),

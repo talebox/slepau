@@ -26,6 +26,26 @@ to be decided nowhere and enforced inconsistently.
 > (`Federation.svelte` mounts `NodeInvites`, `Flip`, `Pins`, `RootKey`);
 > `/fed/how` is the only other federation route. `docs/ui/atlas.md` has
 > the routes as built.
+>
+> **2026-09-07 — the hand-over is wired.** `POST /auth/users/{name}/reclaim`
+> (docs/auth_roles.md, Decision 5) reaches People: it follows the New-user
+> refusal for a departed name, super only — see "Users" below. And the
+> profile photo already lives in Account (`Account.svelte`, the plan.md
+> chore), not in chunk.
+>
+> **2026-09-07 — login's dead end is closed.** `/login` has a quiet
+> **Forgot?** beside the password field; it opens the forgot state on the
+> same page (`/login/reset`, the old Reset tab's URL) with the one true
+> sentence — ask an admin for a reset link, it opens here — and, folded
+> in beneath it, the change form for someone who still knows the old
+> password. The Reset tab is gone: the admin-minted link (People → *Reset
+> link*, `InviteLink.svelte`) lands on `/login/invite?i=&s=`, which
+> `Invite.svelte` already renders as the new-password-only form, so two
+> tabs would have been two roads to one room. The URL→form map is
+> `web/apps/login/view.js`, tested. The `login?path=` chore is done:
+> `login_href()` / `login()` in `@utils/utils` (samn's door, auth's
+> `Home.svelte`, and the `Gate` every island stands behind — media's
+> store bounces nowhere anymore). Login stays standalone and achromatic.
 
 ## The meaning
 
@@ -237,6 +257,21 @@ genuinely good detail work. Two upgrades pay their way:
   Decision 2): a badge on the row, a select in the detail, saved on
   the same endpoint as everything else. Only a super may change it,
   and no change may leave the box without an active super.
+- **A departed name has one door** (docs/auth_roles.md, Decision 5,
+  built 2026-09-07). The box keeps no list of the departed for the
+  page to read — data is keyed by name, so a deleted `bob` is a
+  tombstone, not a row — and the New-user refusal is how an admin
+  learns a name is one. So the hand-over follows that refusal: a
+  super who trips on it gets one more question, *Hand "bob" over?*,
+  with the consequence said (the new bob inherits the old one's
+  tale, the old one's sign-ins stay refused) and the password the
+  new holder starts with; Yes is `POST /auth/users/bob/reclaim`.
+  Everyone else keeps the sentence, which already names who to ask.
+  `reclaim.js` holds the who-sees-it decision, with its test. The
+  Delete confirm says the tombstone up front. Invites refuse the
+  same name with the same sentence and get no button — a reclaim
+  needs a password an invite never has; the super reclaims, then
+  mints a Reset link.
 
 ### Invites
 
@@ -345,10 +380,11 @@ All gated on the atoms playground (interiors.md, sequencing step 1
 — *play before you tokenize*). Nothing in this doc blocks on it,
 and no atoms appear on the desk while it has work to show.
 
-Two chores fold in as the files are touched (plan.md already lists
-them): the ad-hoc role colors in auth's `Home.svelte`
-(`super`/`admin`/`user`) fold into the hue vocabulary, and its
-hand-built `login?path=` joins the `@utils` helper.
+One chore folds in as the file is touched (plan.md already lists
+it): the ad-hoc role colors in auth's `Home.svelte`
+(`super`/`admin`/`user`) fold into the hue vocabulary. The other —
+its hand-built `login?path=` — is done: `Home.svelte` calls `login()`
+from `@utils/utils`, which builds the URL through `login_href()`.
 
 ## The endpoints
 

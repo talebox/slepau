@@ -98,11 +98,12 @@ The sentence's words all come off the view: the sharer is the row's
 Composition is local, always.
 
 One row is **withdrawn**, not quiet: *a question from the librarian*.
-The shelf design (`docs/lanli.md`) refuses questions outright — no
-cards, no counts, nothing to poll. The librarian's whole voice is one
-settle line on the home screen per arrival, and a strip is not a
-bubble. Nothing here carries lanli's stream; its pings stay
-unaddressed cache nudges, and the pusher rightly ignores them.
+The settled design (`docs/kurji.md`, `docs/lanli.md`, re-dated
+2026-09-08) refuses questions outright — no cards, no counts, nothing
+to poll. The librarian's whole voice is one settle line on the home
+screen per arrival, and a strip is not a bubble. Nothing here carries
+lanli's stream; its pings stay unaddressed cache nudges, and the
+pusher rightly ignores them.
 
 Two rows deliberately quiet in v1:
 

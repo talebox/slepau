@@ -93,12 +93,6 @@ fn dispatch(
 		sweep::nudge();
 		return Ok(None);
 	}
-	if resource == "proposals" {
-		// The inbox's view — same shape as `GET /proposals`, scoped to the
-		// asker; the "proposals" ping tells it when to re-request. The
-		// state flips stay HTTP doors (`crate::ends`).
-		return Ok(Some((&db.read().unwrap().proposal_groups(user)).into()));
-	}
 	if resource == "status" {
 		return Ok(Some((&DBStats::from(&*db.read().unwrap())).into()));
 	}

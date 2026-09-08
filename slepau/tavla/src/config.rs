@@ -77,8 +77,8 @@ pub struct AppConfig {
 	/// Where media listens — generated images land there as the user's own
 	/// records, never in tavla's data dir. See [`media_url`].
 	pub media_url: Option<String>,
-	/// Where lanli listens — `review_filing` reads the librarian's open
-	/// proposals there with the asking user's token. See [`lanli_url`].
+	/// Where lanli listens — `find_photos`/`tell_librarian` read and tell
+	/// it things there with the asking user's own token. See [`lanli_url`].
 	pub lanli_url: Option<String>,
 	/// Engines the embedded web_search metasearch queries (searxng-rs names).
 	/// `TAVLA_SEARCH_ENGINES`, comma-separated.
@@ -138,7 +138,8 @@ pub fn media_url() -> Option<String> {
 
 /// Where lanli listens, the same rule: `TAVLA_LANLI_URL`, `LANLI_URL`,
 /// else `LANLI_SOCKET` dressed as a loopback URL. `None` disables
-/// `review_filing` — a box with no librarian has nothing to review.
+/// `find_photos`/`tell_librarian` — a box with no librarian has nothing
+/// to find or tell.
 pub fn lanli_url() -> Option<String> {
 	var("LANLI_URL").or_else(|| {
 		var("LANLI_SOCKET").map(|v| format!("http://{}", v.replace("0.0.0.0", "127.0.0.1")))

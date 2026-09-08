@@ -18,7 +18,7 @@
 use chrono::NaiveDate;
 use serde_json::{Value, json};
 
-use super::review_filing::{patch_json, post_json};
+use super::lanli_client::{patch_json, post_json};
 use crate::engine::context::ToolContext;
 
 pub fn definition() -> Value {

@@ -10,7 +10,7 @@
 
 use serde_json::{Value, json};
 
-use super::review_filing::get_json;
+use super::lanli_client::get_json;
 use crate::engine::context::ToolContext;
 
 const DEFAULT_LIMIT: u64 = 12;

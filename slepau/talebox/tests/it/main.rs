@@ -52,7 +52,6 @@ mod door;
 mod durable_ack;
 mod exit_readable;
 mod fed_boot;
-mod filing;
 mod first_boot;
 mod ingest;
 mod join_ceremony;

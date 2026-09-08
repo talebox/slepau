@@ -1,14 +1,14 @@
-//! The semantic pass — evidence, judgment, receipts and the card
-//! derivation, run after every sweep, still zero cloud unless the
-//! household pointed the URLs somewhere else (the landlord clause, a
-//! config choice, watched through the meter).
+//! The semantic pass — evidence and judgment, run after every sweep,
+//! still zero cloud unless the household pointed the URLs somewhere else
+//! (the landlord clause, a config choice, watched through the meter).
 //!
 //! The honesty rules, enforced here:
 //!
 //! - **every judgment cached by input hash** — a second pass (or a second
 //!   machine with the same groups) re-derives nothing; a live group is
 //!   re-asked by [`crate::judge::wants_rejudge`]'s rule, never by every
-//!   new file;
+//!   new file — and an old description still stands across a
+//!   [`judge::JUDGE_VERSION`] bump ([`judge::PREVIOUS_VERSIONS`]);
 //! - **budgeted** — [`PassEnv::look_budget`] looks and reads,
 //!   [`PassEnv::hear_budget`] listens, [`PassEnv::judge_budget`]
 //!   judgments per sweep, metered to vreji (`lanli_look`, `lanli_hear`,
@@ -22,10 +22,10 @@
 //!   answer is a *named, cached* skip, never a retry loop;
 //! - **no model, no problem** — with no upstream configured, the looks
 //!   and the judgments idle; the stem rung of the clusters still runs,
-//!   free — and the deterministic date cards still derive;
-//! - **writes exactly what a card says** — the receipt pass files dated
-//!   members by their date through media's `lanli:file` door, receipted
-//!   with undo; nothing else moves without a person's token.
+//!   free, and the deterministic floor (`by-date/`, `by-kind/`) stands;
+//! - **describes, never writes** — `describe_group`'s reply becomes a
+//!   facet index (`render_labels`), never a move: the librarian holds no
+//!   pen (`docs/lanli.md`, seam 4 — media's `lanli:file` cap is withdrawn).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,10 +38,8 @@ use crate::{
 	db::{B3, DB, Judgment, PassStats},
 	groups::Group,
 	hear,
-	judge::{self, Judged, Verdict},
-	look,
-	proposals::{self, State},
-	tier2,
+	judge::{self, Judged, Shelf},
+	look, tier2,
 	vectors::{self, VectorFile},
 };
 
@@ -169,9 +167,6 @@ pub struct PassEnv {
 	pub hear_budget: u64,
 	/// `LANLI_BLOB_MAX` — the lease's size cap, bytes.
 	pub blob_max: u64,
-	/// `LANLI_FILE` — whether the receipt pass files dated members by
-	/// itself (on unless `0`; media still has to grant `lanli:file`).
-	pub file: bool,
 	/// The savefile's path — the vector sidecars live beside it.
 	pub db_path: String,
 }
@@ -200,7 +195,6 @@ impl PassEnv {
 			hear_key: set("HEAR_KEY"),
 			hear_budget: num("HEAR_BUDGET", DEFAULT_HEAR_BUDGET),
 			blob_max: num("BLOB_MAX", DEFAULT_BLOB_MAX),
-			file: set("FILE").as_deref() != Some("0"),
 			db_path: crate::serve::conf().db_path.clone(),
 		}
 	}
@@ -226,17 +220,18 @@ impl Nudges {
 }
 
 /// One whole pass: the looks and reads over unseen content, the
-/// embeddings over unvectored text, the judgments over the groups, the
-/// receipts, then the cluster ladder and the card derivation. Answers
-/// (stats, facets moved, cards moved) — the caller pings each surface off
-/// its own flag.
+/// embeddings over unvectored text, the judgments over the groups, then
+/// the cluster ladder. Answers (stats, facets moved) — the caller pings
+/// the facet surface off its own flag. Nothing here writes anywhere but
+/// this service's own cache: the librarian describes, it never files
+/// (`docs/lanli.md`, seam 4).
 pub async fn pass_once(
 	env: &PassEnv,
 	token: &str,
 	client: &reqwest::Client,
 	db: &LockedAtomic<DB>,
 	nudges: &Nudges,
-) -> (PassStats, bool, bool) {
+) -> (PassStats, bool) {
 	let start = std::time::Instant::now();
 	let mut stats = PassStats {
 		judge_budget: env.judge_budget,
@@ -280,29 +275,13 @@ pub async fn pass_once(
 	}
 	moved |= recluster(env, db, &mut stats);
 
-	// The derivation — always, model or no model: the dates alone fill
-	// the by-date receipt, and content organized since drops its open rows
-	let mut cards_moved = {
-		let derived = { proposals::derive(&db.read().unwrap(), get_secs()) };
-		let mut db = db.write().unwrap();
-		db.set_cards(derived.cards);
-		let (emitted, changed) = db.upsert_proposals(derived.rows);
-		stats.proposals = emitted;
-		changed
-	};
-	// What is deterministic and undoable, the librarian does alone
-	if env.file
-		&& let Some(media) = &env.media
-	{
-		cards_moved |= receipt_pass(media, token, client, db, &mut stats).await;
-	}
 	// What still stands on an older prompt's answer, after this pass
 	stats.standing = db.read().unwrap().standing_count();
 
 	stats.ms = start.elapsed().as_millis() as u64;
 	stats.when = get_secs();
 	db.write().unwrap().last_pass = Some(stats);
-	(stats, moved, cards_moved)
+	(stats, moved)
 }
 
 // ── the judgment ──────────────────────────────────────────────────────────
@@ -324,8 +303,9 @@ struct Candidate {
 
 /// Judge the groups: cache first, the rule for what stands, budget for
 /// the rest, labels out as facets. Parents before children, so a
-/// parent's verdict is the child's context; a leave covers its subtree
-/// this very pass. Never sits on the DB lock across a call.
+/// parent's description is the child's context; a `shelf: system`
+/// covers its subtree this very pass — nothing beneath is separately
+/// described. Never sits on the DB lock across a call.
 async fn judge_pass(
 	env: &PassEnv,
 	upstream: &str,
@@ -335,10 +315,14 @@ async fn judge_pass(
 	stats: &mut PassStats,
 ) -> bool {
 	let now = get_secs();
-	let (mut queue, mut left) = {
+	let (mut queue, mut left, standing_writes) = {
 		let db = db.read().unwrap();
 		let left = db.left_places();
 		let mut queue: Vec<Candidate> = Vec::new();
+		// Descriptions found only under an older `JUDGE_VERSION`'s key
+		// (`judge::standing_hashes`) — copied to the current key once the
+		// read lock is dropped, so the next check finds them directly.
+		let mut standing_writes: Vec<(String, Judgment)> = Vec::new();
 		for g in db.groups().values() {
 			if g.members.is_empty() || left.beneath(&g.id) {
 				continue;
@@ -391,16 +375,23 @@ async fn judge_pass(
 					continue;
 				}
 			}
-			match db.judgment(&key) {
-				Some(j) if j.refused().is_none() => {
-					// The same input, judged before (another machine, a
-					// re-derive): borrow it, and remember what it covers
+			match db.judgment_standing(&key, &judge::standing_hashes(&input)) {
+				Some((j, standing)) if j.refused().is_none() => {
+					// The same input, described before (another machine, a
+					// re-derive, or — standing — the same group under an
+					// older JUDGE_VERSION): borrow it, and remember what it
+					// covers. A version-standing hit is copied to the fresh
+					// key too, so the spending loop below finds it without
+					// walking the old versions again.
 					stats.judge_hits += 1;
+					if standing {
+						standing_writes.push((key.clone(), j.clone()));
+					}
 					queue.push(Candidate {
 						group: g.clone(),
 						input,
 						key,
-						standing: false,
+						standing,
 						nudged,
 						evidence,
 						told,
@@ -409,7 +400,7 @@ async fn judge_pass(
 					});
 					continue;
 				},
-				Some(j) if now.saturating_sub(j.when) < tier2::REFUSAL_TTL_SECS => continue,
+				Some((j, _)) if now.saturating_sub(j.when) < tier2::REFUSAL_TTL_SECS => continue,
 				_ => {},
 			}
 			let standing = db.group_judgment(g).is_some();
@@ -425,8 +416,14 @@ async fn judge_pass(
 				names,
 			});
 		}
-		(queue, left)
+		(queue, left, standing_writes)
 	};
+	if !standing_writes.is_empty() {
+		let mut db = db.write().unwrap();
+		for (key, j) in standing_writes {
+			db.remember(key, j);
+		}
+	}
 	// Nudged first, then what stands on an older answer (cheapest to
 	// lose, and the person sees continuity), parents before children,
 	// then the biggest drops and directories, newest first
@@ -548,24 +545,37 @@ async fn judge_pass(
 				when: now,
 			});
 		}
-		if judgment.verdict() == Some(Verdict::Leave)
-			&& !judge::leave_needs_a_person(&c.group)
-		{
+		if judgment.shelf() == Some(Shelf::System) {
 			left.insert(&c.group.id);
 		}
 	}
 
-	// Labels out, from every judgment that stands — none inside a left place
-	let labels = { render_labels(&db.read().unwrap()) };
-	db.write().unwrap().set_labels(labels) || landed
+	// Labels and events out, from every judgment that stands — none inside
+	// a left place
+	let (labels, events) = { render_labels(&db.read().unwrap()) };
+	let mut db = db.write().unwrap();
+	let labels_moved = db.set_labels(labels);
+	let events_moved = db.set_events(events);
+	labels_moved || events_moved || landed
 }
 
-/// The label facets: a `file` verdict's label covers the group's direct
-/// members (and a part's its members); `tuck` shelves them under
-/// `tucked`. A child with no judgment of its own inherits its parent's.
-pub fn render_labels(db: &DB) -> BTreeMap<String, BTreeSet<B3>> {
+/// The topic and event facets, from the description's own placard fields
+/// (`docs/lanli.md` §4; `docs/kurji.md`'s settlement — the vocabulary
+/// kurji's views will filter by): the group's own `label`/`event` cover
+/// its direct members (and a part's its members), gated by confidence at
+/// the top level the way the old `file` verdict was; `tuck` shelves
+/// members under `tucked` regardless of confidence, same as before. A
+/// child with no judgment of its own inherits its parent's label (never
+/// its event — an occasion isn't a child directory's to inherit).
+pub fn render_labels(
+	db: &DB,
+) -> (
+	BTreeMap<String, BTreeSet<B3>>,
+	BTreeMap<String, BTreeSet<B3>>,
+) {
 	let left = db.left_places();
 	let mut labels: BTreeMap<String, BTreeSet<B3>> = BTreeMap::new();
+	let mut events: BTreeMap<String, BTreeSet<B3>> = BTreeMap::new();
 	let mut inherited: BTreeMap<String, String> = BTreeMap::new();
 	// Parents before children: BTreeMap order puts `a` before `a/b`
 	for (id, g) in db.groups() {
@@ -573,45 +583,62 @@ pub fn render_labels(db: &DB) -> BTreeMap<String, BTreeSet<B3>> {
 			continue;
 		}
 		let own = db.group_judgment(g).map(|(j, _)| j);
-		let label: Option<String> = match own {
-			Some(j) => match j.verdict() {
-				Some(Verdict::File) => j
-					.label()
-					.filter(|(_, c)| *c >= tier2::LABEL_CONFIDENCE)
-					.map(|(l, _)| l.to_string()),
-				Some(Verdict::Tuck) => Some("tucked".into()),
-				Some(Verdict::Split) => {
-					let by_name = names_of(db, g);
-					for part in j.parts() {
-						let label = match part.verdict {
-							Verdict::File if !part.label.is_empty() => part.label.clone(),
-							Verdict::Tuck => "tucked".into(),
-							_ => continue,
+		// Members a part names carry that part's own placard instead of
+		// the group's; the group's own label/event never doubles up on them
+		let mut named: BTreeSet<B3> = BTreeSet::new();
+		if let Some(j) = &own {
+			if let Some(event) = j.event() {
+				events
+					.entry(event.to_string())
+					.or_default()
+					.extend(g.members.iter().cloned());
+			}
+			if !j.parts().is_empty() {
+				let by_name = names_of(db, g);
+				for part in j.parts() {
+					let part_label = match part.shelf {
+						Shelf::Tuck => Some("tucked".to_string()),
+						_ if !part.label.is_empty() => Some(part.label.clone()),
+						_ => None,
+					};
+					for name in &part.names {
+						let Some(b3s) = by_name.get(name) else {
+							continue;
 						};
-						for name in &part.names {
-							if let Some(b3s) = by_name.get(name) {
-								labels
-									.entry(label.clone())
-									.or_default()
-									.extend(b3s.iter().cloned());
-							}
+						named.extend(b3s.iter().cloned());
+						if let Some(part_label) = &part_label {
+							labels
+								.entry(part_label.clone())
+								.or_default()
+								.extend(b3s.iter().cloned());
+						}
+						if !part.event.is_empty() {
+							events
+								.entry(part.event.clone())
+								.or_default()
+								.extend(b3s.iter().cloned());
 						}
 					}
-					None
-				},
-				_ => None,
+				}
+			}
+		}
+		let label: Option<String> = match &own {
+			Some(j) => match j.shelf() {
+				Some(Shelf::Tuck) => Some("tucked".into()),
+				_ => j
+					.topic()
+					.filter(|_| j.confidence().unwrap_or(0.0) >= tier2::LABEL_CONFIDENCE)
+					.map(String::from),
 			},
 			None => g.parent.as_ref().and_then(|p| inherited.get(p).cloned()),
 		};
 		if let Some(label) = label {
-			labels
-				.entry(label.clone())
-				.or_default()
-				.extend(g.members.iter().cloned());
+			let uncovered = g.members.iter().filter(|b3| !named.contains(*b3)).cloned();
+			labels.entry(label.clone()).or_default().extend(uncovered);
 			inherited.insert(id.clone(), label);
 		}
 	}
-	labels
+	(labels, events)
 }
 
 /// A group's members by name — how a part or a flag names them.
@@ -1116,126 +1143,6 @@ async fn embed_one(
 		.ok_or_else(|| EmbedErr::Other("the reply held no embedding".into()))
 }
 
-// ── receipts ────────────────────────────────────────────────────────────
-
-/// What the librarian does alone: dated members file by their date, per
-/// owner, through media's `tree/` doors with the librarian's own token
-/// and `X-For: <owner>` — the ops a card lists, nothing else — and the
-/// journal seqs media answers are the receipt's undo. A media that
-/// doesn't grant `lanli:file` (403) says so once; the card stays an
-/// action a person can accept.
-async fn receipt_pass(
-	media: &str,
-	token: &str,
-	client: &reqwest::Client,
-	db: &LockedAtomic<DB>,
-	stats: &mut PassStats,
-) -> bool {
-	if db.read().unwrap().patience.no_file {
-		return false;
-	}
-	let by_owner: BTreeMap<String, Vec<proposals::Proposal>> = {
-		let db = db.read().unwrap();
-		let mut out: BTreeMap<String, Vec<proposals::Proposal>> = BTreeMap::new();
-		for p in db.proposals().values() {
-			if p.state != State::Open || p.batch != proposals::DATES {
-				continue;
-			}
-			// One owner runs it: the smallest name, deterministically
-			if let Some(owner) = p.owners.iter().next() {
-				out.entry(owner.clone()).or_default().push(p.clone());
-			}
-		}
-		out
-	};
-	let mut moved = false;
-	for (owner, rows) in by_owner {
-		let ops = proposals::ops_for(&rows);
-		let mut seqs: Vec<u64> = Vec::new();
-		let mut filed = 0u64;
-		let mut failed = false;
-		for op in &ops {
-			let door = op["door"].as_str().unwrap_or_default();
-			let res = client
-				.post(format!("{media}/tree/{door}"))
-				.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-				.header("x-for", &owner)
-				.header("x-real-ip", "127.0.0.1")
-				.json(&op["body"])
-				.send()
-				.await;
-			let res = match res {
-				Err(err) => {
-					warn!("Couldn't reach media's tree doors ({err}); the receipts wait.");
-					failed = true;
-					break;
-				},
-				Ok(res) => res,
-			};
-			match res.status() {
-				reqwest::StatusCode::FORBIDDEN => {
-					// Two refusals wear 403: the hand itself (no `lanli:file`
-					// on this media — the cards stay a person's until a
-					// restart) and this one owner's (no tree of their own yet,
-					// say — theirs waits, the rest go on)
-					let said = res.text().await.unwrap_or_default();
-					if said.contains("librarian's hand") {
-						warn!(
-							"media doesn't let the librarian file yet (no lanli:file); the cards stay yours."
-						);
-						db.write().unwrap().patience.no_file = true;
-						return moved;
-					}
-					warn!("media won't file for {owner} ({said}); theirs waits.");
-					failed = true;
-					break;
-				},
-				reqwest::StatusCode::CONFLICT if door == "mkdir" => continue, // already there
-				s if !s.is_success() => {
-					warn!("media said {s} to a {door}; the receipt waits.");
-					failed = true;
-					break;
-				},
-				_ => {},
-			}
-			if let Ok(v) = res.json::<Value>().await {
-				seqs.extend(
-					v["seqs"]
-						.as_array()
-						.into_iter()
-						.flatten()
-						.filter_map(Value::as_u64),
-				);
-			}
-			if door == "link" {
-				filed += 1;
-			}
-		}
-		if failed && filed == 0 {
-			continue;
-		}
-		// The links ran in row order and stopped at the first refusal, so
-		// the rows filed are the first `filed`; the rest stay open for the
-		// next pass, which adds to the same receipt
-		let ids: Vec<String> = rows
-			.iter()
-			.take(filed as usize)
-			.map(|p| p.id.clone())
-			.collect();
-		db.write().unwrap().receipt_filed(
-			&owner,
-			&ids,
-			seqs,
-			crate::serve::SERVICE,
-			get_secs(),
-		);
-		common::vreji::log_node("lanli_file", [filed, 0, 0, 0, 0]);
-		stats.filed += filed;
-		moved = true;
-	}
-	moved
-}
-
 // ── clusters ──────────────────────────────────────────────────────────────────
 
 /// The near-dup ladder over the current facts: stems always, cosine
@@ -1480,9 +1387,6 @@ mod tests {
 			hear_key: None,
 			hear_budget: DEFAULT_HEAR_BUDGET,
 			blob_max: DEFAULT_BLOB_MAX,
-			// The receipt pass dials media's tree doors; the fake box has
-			// none, so it stays off unless a test is about it
-			file: false,
 			db_path: dir.join("db.json").to_string_lossy().into_owned(),
 		}
 	}
@@ -1568,11 +1472,13 @@ mod tests {
 		db.group_judgment(g).map(|(j, _)| j.clone())
 	}
 
-	const GOOD: &str = r#"{"what": "scans of tax letters", "verdict": "file", "label": "home/taxes", "confidence": 0.9, "reason": "Scans of tax letters."}"#;
+	const GOOD: &str = r#"{"what": "scans of tax letters", "shelf": "keep", "label": "home/taxes", "confidence": 0.9, "reason": "Scans of tax letters."}"#;
 
-	const LEAVE: &str = r#"{"what": "a Go project checkout", "verdict": "leave", "confidence": 0.85, "reason": "A Go project checkout."}"#;
+	const SYSTEM: &str = r#"{"what": "a Go project checkout", "shelf": "system", "confidence": 0.85, "reason": "A Go project checkout."}"#;
 
-	const ASK: &str = r#"{"what": "a pile of scans with no date", "verdict": "ask", "when_guess": "1990s", "question": {"text": "When were these taken?", "answer": "date"}, "confidence": 0.8, "reason": "No date anywhere."}"#;
+	/// No "ask" exists any more — an undated pile just describes itself
+	/// humbly: a low confidence and an era guess, never a question.
+	const LOW_CONFIDENCE: &str = r#"{"what": "a pile of scans with no date", "shelf": "keep", "when_guess": "1990s", "confidence": 0.3, "reason": "No date anywhere."}"#;
 
 	#[tokio::test]
 	async fn the_budget_stops_the_calls_and_the_next_sweep_resumes() {
@@ -1592,11 +1498,11 @@ mod tests {
 		]);
 		let client = reqwest::Client::new();
 
-		let (p, moved, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, moved) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(p.judge_calls, 2, "the budget is the wall: {p:?}");
 		assert_eq!(p.judge_budget, 2, "…and status shows it");
 		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 2);
-		assert!(moved, "two judged dirs render as label facets");
+		assert!(moved, "two described dirs render as label facets");
 		assert_eq!(db.read().unwrap().judgments_len(), 2);
 
 		// The next sweep's pass: the third dir gets its call, the first
@@ -1611,11 +1517,9 @@ mod tests {
 		assert_eq!(db.read().unwrap().judgments_len(), 3);
 
 		// A third pass re-derives nothing at all
-		let (p, moved, cards_moved) =
-			pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, moved) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!((p.judge_calls, p.judge_hits), (0, 3));
 		assert!(!moved, "same judgments, same facets");
-		assert!(!cards_moved, "…and the same cards");
 
 		// …and the labels render, scoped to the owner
 		let facets = db
@@ -1731,7 +1635,7 @@ mod tests {
 			let then = &db.judged()["hosts/a/mess"];
 			let j = db.judgment(&then.key).unwrap();
 			assert_eq!(j.refused(), Some("the reply wasn't JSON"), "named");
-			assert_eq!(j.label(), None, "never a made-up label");
+			assert_eq!(j.topic(), None, "never a made-up label");
 			assert!(judgment_of_group(&db, "hosts/a/mess").is_none());
 		}
 
@@ -1760,6 +1664,66 @@ mod tests {
 			"stale refusals become questions again: {p:?}"
 		);
 		assert!(db.read().unwrap().facet("anna", "label/home/taxes").is_ok());
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// docs/lanli.md, seam 2: "an old description is borrowed, never
+	/// mixed" across a `JUDGE_VERSION` bump. A group whose canonical input
+	/// was already answered under the previous version — but that has no
+	/// `Judged` memory of its own yet (a fresh group, or one dedup found
+	/// the same input for on another machine) — stands on that answer via
+	/// `judge::standing_hashes` instead of spending a fresh call: a
+	/// re-describe of an unchanged group spends nothing, version bump or
+	/// not.
+	#[tokio::test]
+	async fn a_v2_answer_stands_for_an_unjudged_group_after_the_version_bump() {
+		let up = Arc::new(Upstream::default()); // no calls expected at all
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("v2_stands");
+		let mut env = env_at(&base, &dir);
+		env.chat = None;
+		let db = db_with(vec![("hosts/a/taxes", 4)]);
+		// Seed a v2-keyed answer for this exact group, as if it had been
+		// described before this migration — with no `Judged` entry, so the
+		// only path that can find it is the version-standing fallback.
+		let key_v2 = {
+			let db = db.read().unwrap();
+			let g = db.groups().get("hosts/a/taxes").unwrap().clone();
+			let input = judge::canonical_input(&db, &g, None);
+			judge::input_hash_versioned("lanli-judge-v2", &input)
+		};
+		db.write().unwrap().remember(key_v2, Judgment {
+			model: "old".into(),
+			output: json!({
+				"what": "scans of tax letters", "shelf": "keep",
+				"label": "home/taxes", "confidence": 0.9,
+				"reason": "Scans of tax letters.",
+			}),
+			tokens: 1,
+			when: 5,
+		});
+		let client = reqwest::Client::new();
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(
+			p.judge_calls, 0,
+			"a re-describe of an unchanged group spends nothing: {p:?}"
+		);
+		assert_eq!(
+			up.chat_calls.load(Ordering::SeqCst),
+			0,
+			"the box was never asked"
+		);
+		let facet = db
+			.read()
+			.unwrap()
+			.facet("anna", "label/home/taxes")
+			.unwrap();
+		assert_eq!(
+			facet["files"].as_array().unwrap().len(),
+			4,
+			"the v2 answer renders exactly as a fresh v3 one would: {facet}"
+		);
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
@@ -1795,7 +1759,7 @@ mod tests {
 			});
 		}
 
-		// No budget at all: the old answer still renders and proposes
+		// No budget at all: the old answer still renders as a facet
 		env.judge_budget = 0;
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(p.judge_calls, 0);
@@ -1807,130 +1771,88 @@ mod tests {
 			let db = db.read().unwrap();
 			let facet = db.facet("anna", "label/home/taxes").unwrap();
 			assert_eq!(facet["files"].as_array().unwrap().len(), 4, "{facet}");
-			let cards = db.proposal_groups("anna");
-			let g = &cards.as_array().unwrap()[0];
-			assert_eq!(g["group"], "hosts/a/old", "{cards}");
-			assert_eq!(g["kind"], "action");
-			assert_eq!(g["count"], 4);
-			assert_eq!(g["rows"].as_array().unwrap().len(), 4);
-			assert_eq!(g["more"], false);
-			let row = &g["rows"][0];
-			assert_eq!(row["kind"], "text");
-			assert!(row["name"].as_str().unwrap().starts_with("old_"), "{row}");
-			assert!(
-				row["to"].as_str().unwrap().starts_with("tree/home/taxes/"),
-				"{row}"
-			);
-			// …and the why door says the evidence stands on an older prompt
-			let why = db
-				.proposal_why("anna", row["id"].as_str().unwrap())
-				.unwrap();
-			assert_eq!(why["verdict"], "file");
-			assert_eq!(why["reason"], "Scans of tax letters.");
-			assert_eq!(why["standing"], true, "{why}");
-			assert_eq!(why["listing"].as_array().unwrap().len(), 4);
+			// …and the group itself says its evidence stands on an older
+			// prompt — the tier2 back-compat fallback (docs/lanli.md, seam 2)
+			let g = db.groups().get("hosts/a/old").unwrap();
+			let (j, standing) = db.group_judgment(g).unwrap();
+			assert_eq!(j.reason(), Some("Scans of tax letters."));
+			assert!(standing, "borrowed from the old directory prompt");
 		}
 
 		// One call's worth of budget: it goes to "old" — cheapest to lose,
 		// and the person sees continuity — not to the bigger "new"
 		env.judge_budget = 1;
-		let (p, _, cards_moved) =
-			pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, _moved) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(p.judge_calls, 1);
 		assert_eq!(p.standing, 0, "the fresh answer replaced the borrowed one");
-		{
-			let db = db.read().unwrap();
-			assert!(db.judged().contains_key("hosts/a/old"));
-			assert!(!db.judged().contains_key("hosts/a/new"));
-		}
-		assert!(
-			!cards_moved,
-			"the same card, the same ids — nothing flickered"
+		let db_r = db.read().unwrap();
+		assert!(db_r.judged().contains_key("hosts/a/old"));
+		assert!(!db_r.judged().contains_key("hosts/a/new"));
+		let g = db_r.groups().get("hosts/a/old").unwrap();
+		let (_, standing) = db_r.group_judgment(g).unwrap();
+		assert!(!standing, "the fresh describe_group answer replaced it");
+		let facet = db_r.facet("anna", "label/home/taxes").unwrap();
+		assert_eq!(
+			facet["files"].as_array().unwrap().len(),
+			4,
+			"the same four files, freshly described: {facet}"
 		);
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
-	/// The librarian may say "leave it" — and a leave is the place whole:
-	/// nothing beneath is asked about, nothing beneath is proposed, and
-	/// `/left` shows the unit with its count. A leave near a machine's
-	/// root is a question instead.
+	/// The librarian may describe a pile as `shelf: system` — and that
+	/// covers the place whole: nothing beneath is separately described,
+	/// nothing beneath ever rides a label facet. The old root-leave guard
+	/// retired with the pen it protected (`docs/lanli.md`, seam 2) — a
+	/// system shelf at a machine's own root covers exactly as freely as
+	/// one three folders deep; nothing needs a person's yes first.
 	#[tokio::test]
-	async fn a_leave_covers_the_place_whole_and_a_root_leave_asks() {
+	async fn a_system_shelf_covers_its_whole_subtree_with_nobody_asked() {
 		let up = Arc::new(Upstream {
-			chat_reply: RwLock::new(LEAVE.into()),
+			chat_reply: RwLock::new(SYSTEM.into()),
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
-		let dir = scratch("leave");
+		let dir = scratch("system_shelf");
 		let mut env = env_at(&base, &dir);
 		env.chat = None;
-		// A checkout and its fixtures beneath, deep enough that its leave
-		// needs nobody (two under hosts/ would); and the machine's root,
-		// whose leave is a question
-		let db = db_with(vec![
-			("hosts/a", 3),
-			("hosts/a/code/proj", 3),
-			("hosts/a/code/proj/testdata", 3),
-		]);
+		// The machine's own root (depth 2 — exactly what used to trip the
+		// root-leave guard) and a checkout two folders under it
+		let db = db_with(vec![("hosts/a", 3), ("hosts/a/code/proj", 3)]);
 		let client = reqwest::Client::new();
 
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
-		// The root is asked and says leave — a question, covering nothing;
-		// the checkout says leave and covers its fixtures
-		assert_eq!(p.judge_calls, 2, "{p:?}");
+		assert_eq!(
+			p.judge_calls, 1,
+			"the root's system shelf covers the checkout too, same pass: {p:?}"
+		);
 		{
 			let db = db.read().unwrap();
-			let proj = judgment_of_group(&db, "hosts/a/code/proj").unwrap();
-			assert_eq!(proj.verdict(), Some(Verdict::Leave));
+			let root = db.groups().get("hosts/a").unwrap();
+			let (j, _) = db.group_judgment(root).unwrap();
+			assert_eq!(j.shelf(), Some(judge::Shelf::System));
 			assert!(
-				judgment_of_group(&db, "hosts/a/code/proj/testdata").is_none(),
-				"a dir inside a left place is never a question"
-			);
-			let cards = db.proposal_groups("anna");
-			let rows = cards.as_array().unwrap();
-			assert_eq!(
-				rows.len(),
-				1,
-				"the root's leave is a card, the checkout's is not: {cards}"
-			);
-			let root = &rows[0];
-			assert_eq!(root["group"], "hosts/a");
-			assert_eq!(root["kind"], "question");
-			assert_eq!(root["answer"], json!({ "type": "yes_no" }));
-			assert!(
-				root["question"]
-					.as_str()
-					.unwrap()
-					.starts_with("Leave hosts/a alone?"),
-				"{root}"
+				judgment_of_group(&db, "hosts/a/code/proj").is_none(),
+				"a dir inside a system place is never separately described"
 			);
 			assert!(db.facet("anna", "label/home/taxes").is_err());
-
-			// What the librarian would leave, as units: the checkout with
-			// everything beneath folded in
-			let left = crate::proposals::left_view(&db, "anna");
-			let rows = left.as_array().unwrap();
-			assert_eq!(rows.len(), 1, "{left}");
-			assert_eq!(rows[0]["path"], "hosts/a/code/proj");
-			assert_eq!(rows[0]["name"], "proj");
-			assert_eq!(rows[0]["count"], 6, "the fixtures fold into the checkout");
-			assert_eq!(rows[0]["reason"], "A Go project checkout.");
-			assert_eq!(crate::proposals::left_view(&db, "bob"), json!([]), "scoped");
 		}
 
-		// The next pass re-asks nothing: a leave is a cached, named judgment
+		// The next pass re-asks nothing: a system shelf is a cached,
+		// named judgment, standing until the rule says otherwise
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
-		assert_eq!((p.judge_calls, p.judge_hits), (0, 2), "{p:?}");
-		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 2);
+		assert_eq!((p.judge_calls, p.judge_hits), (0, 1), "{p:?}");
+		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 1);
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
-	/// A drop of undated scans is one group and one question; the model's
-	/// era guess rides the card and never lands anywhere.
+	/// A drop of undated scans describes itself humbly — an era guess and a
+	/// low confidence, never a question, never a card — and a drop of
+	/// several things still splits into parts, each with its own placard.
 	#[tokio::test]
-	async fn a_drop_is_one_question_and_a_split_yields_parts() {
+	async fn a_drop_of_undated_scans_describes_itself_and_a_split_yields_parts() {
 		let up = Arc::new(Upstream {
-			chat_reply: RwLock::new(ASK.into()),
+			chat_reply: RwLock::new(LOW_CONFIDENCE.into()),
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
@@ -1961,25 +1883,22 @@ mod tests {
 		no_embeddings(&db);
 		let client = reqwest::Client::new();
 
-		let (p, _, cards_moved) =
-			pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(p.judge_calls, 2, "one call per drop: {p:?}");
-		assert!(cards_moved);
 		{
 			let db = db.read().unwrap();
-			let cards = db.proposal_groups("anna");
-			let one = cards
-				.as_array()
-				.unwrap()
-				.iter()
-				.find(|c| c["group"] == "drop/drop_one")
-				.unwrap();
-			assert_eq!(one["kind"], "question");
-			assert_eq!(one["question"], "When were these taken?");
-			assert_eq!(one["answer"], json!({ "type": "date" }));
-			assert_eq!(one["when_guess"], "1990s");
-			assert_eq!(one["what"], "a pile of scans with no date");
-			assert_eq!(one["count"], 3);
+			let g = db.groups().get("drop/drop_one").unwrap();
+			let (j, _) = db.group_judgment(g).unwrap();
+			assert_eq!(j.when_guess(), Some("1990s"));
+			assert_eq!(j.what().as_deref(), Some("a pile of scans with no date"));
+			assert!(
+				j.confidence().unwrap() < tier2::LABEL_CONFIDENCE,
+				"humble, not sure — and never a question"
+			);
+			assert!(
+				db.facet("anna", "label/home/taxes").is_err(),
+				"nothing filed anywhere"
+			);
 			for f in db.facts_iter().map(|(_, f)| f) {
 				assert_eq!(
 					f.source,
@@ -1990,9 +1909,9 @@ mod tests {
 		}
 
 		// The second drop is two things: told so, the model splits it, each
-		// part a card of its own (a nudge alone re-asks nothing — the same
+		// part its own placard (a nudge alone re-asks nothing — the same
 		// input has the same answer; a told text is a new input)
-		*up.chat_reply.write().unwrap() = r#"{"what": "a note and a photo", "verdict": "split", "confidence": 0.8, "reason": "", "parts": [{"names": ["notes.txt"], "what": "a note", "verdict": "file", "label": "notes"}, {"names": ["IMG_1.jpg"], "what": "a photo", "verdict": "ask", "question": {"text": "When?", "answer": "date"}}]}"#.into();
+		*up.chat_reply.write().unwrap() = r#"{"what": "a note and a photo", "shelf": "keep", "confidence": 0.8, "reason": "", "parts": [{"names": ["notes.txt"], "what": "a note", "shelf": "keep", "label": "notes"}, {"names": ["IMG_1.jpg"], "what": "a photo", "shelf": "keep", "when_guess": "1990s"}]}"#.into();
 		let nudges = Nudges {
 			paths: vec!["drop/drop_two".into()],
 			b3s: vec![],
@@ -2010,32 +1929,16 @@ mod tests {
 		);
 		{
 			let db = db.read().unwrap();
-			let cards = db.proposal_groups("anna");
-			let parts: Vec<&Value> = cards
-				.as_array()
-				.unwrap()
+			let g = db.groups().get("drop/drop_two").unwrap();
+			let (j, _) = db.group_judgment(g).unwrap();
+			let parts = j.parts();
+			assert_eq!(parts.len(), 2, "{parts:?}");
+			let photo = parts
 				.iter()
-				.filter(|c| c["group"].as_str().unwrap().starts_with("part/"))
-				.collect();
-			assert_eq!(parts.len(), 2, "{cards}");
-			let note = parts.iter().find(|c| c["kind"] == "action").unwrap();
-			assert!(
-				note["rows"][0]["to"]
-					.as_str()
-					.unwrap()
-					.starts_with("tree/notes/"),
-				"{note}"
-			);
-			let photo = parts.iter().find(|c| c["kind"] == "question").unwrap();
-			assert_eq!(photo["question"], "When?");
-			assert!(
-				cards
-					.as_array()
-					.unwrap()
-					.iter()
-					.all(|c| c["group"] != "drop/drop_two"),
-				"the parent of a split is no card: {cards}"
-			);
+				.find(|p| p.names.iter().any(|n| n == "IMG_1.jpg"))
+				.unwrap();
+			assert_eq!(photo.when_guess.as_deref(), Some("1990s"));
+			assert!(photo.label.is_empty(), "an undated photo is never filed");
 			let facet = db.facet("anna", "label/notes").unwrap();
 			assert_eq!(facet["files"].as_array().unwrap().len(), 1);
 		}
@@ -2144,7 +2047,7 @@ mod tests {
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
 
-		let (p, moved, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, moved) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(
 			p.embedded, 3,
 			"all three fetched through the lease and embedded"
@@ -2211,7 +2114,7 @@ mod tests {
 		let db = Arc::new(RwLock::new(db));
 		let client = reqwest::Client::new();
 
-		let (p, moved, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, moved) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(
 			(p.judge_calls, p.look_calls, p.embedded, p.blob_bytes),
 			(0, 0, 0, 0),
@@ -2259,7 +2162,7 @@ mod tests {
 			.insert(b_talk.clone(), b"RIFF....WAVEfmt ".to_vec());
 		let client = reqwest::Client::new();
 
-		let (p, moved, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, moved) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!((p.hear_calls, p.hear_refusals, p.hear_hits), (1, 1, 0));
 		assert_eq!(up.hear_calls.load(Ordering::SeqCst), 1);
 		assert!(moved, "the words landed on a facet leaf");
@@ -2284,7 +2187,7 @@ mod tests {
 
 		// Again: heard once is no candidate again, the final refusal stays
 		// quiet — no call
-		let (p, _, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!((p.hear_calls, p.hear_refusals, p.hear_hits), (0, 0, 0));
 		assert_eq!(up.hear_calls.load(Ordering::SeqCst), 1);
 
@@ -2292,7 +2195,7 @@ mod tests {
 		// its transcript, one call, cached like any look
 		env.chat = Some(base.clone());
 		*up.chat_reply.write().unwrap() = r#"{"caption": "A court hearing, Google versus Singular Computing.", "tags": ["hearing","patent","google"], "kind": "other"}"#.into();
-		let (p, _, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!((p.look_calls, p.hear_calls), (1, 0));
 		assert_eq!(
 			up.chat_calls.load(Ordering::SeqCst),
@@ -2331,7 +2234,7 @@ mod tests {
 			.unwrap()
 			.insert(b_hum.clone(), b"RIFF....WAVEfmt ".to_vec());
 		*up.hear_reply.write().unwrap() = r#"{"text":"[BLANK_AUDIO]"}"#.into();
-		let (p, _, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!((p.hear_calls, p.hear_refusals), (1, 1));
 		assert_eq!(
 			db.read()
@@ -2384,7 +2287,7 @@ mod tests {
 		let client = reqwest::Client::new();
 
 		// Budget one: the curated newest goes first, kept last
-		let (p, moved, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, moved) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!((p.look_calls, p.look_budget), (1, 1));
 		assert_eq!(up.look_calls.load(Ordering::SeqCst), 1);
 		assert!(moved, "a caption landed on a facet leaf");
@@ -2414,7 +2317,7 @@ mod tests {
 		}
 
 		// A third pass spends nothing: seen once, cached forever
-		let (p, moved, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, moved) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!((p.look_calls, p.look_refusals, p.look_hits), (0, 0, 0));
 		assert_eq!(up.look_calls.load(Ordering::SeqCst), 2);
 		assert!(!moved);

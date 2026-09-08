@@ -16,7 +16,7 @@ pub mod execute;
 pub mod find_photos;
 pub mod gen_chart;
 pub mod gen_image;
-pub mod review_filing;
+pub mod lanli_client;
 pub mod system_info;
 pub mod tell_librarian;
 pub mod weather;
@@ -104,15 +104,10 @@ pub static TOOLS: &[ToolSpec] = &[
 		definition: system_info::definition,
 		runner: Runner::Blocking(system_info::run),
 	},
-	// Not `execute`: it acts only with the user's own rights, on the
-	// user's own say-so — which is why it lives in the default whitelist.
-	ToolSpec {
-		name: "review_filing",
-		definition: review_filing::definition,
-		runner: Runner::Blocking(review_filing::run),
-	},
-	// Same footing: the librarian answers with the user's own token, so
-	// these only ever see (and say things about) what the user owns.
+	// The librarian answers with the user's own token, so these only ever
+	// see (and say things about) what the user owns. The cards tool
+	// (`review_filing`) never ships (docs/lanli.md, seam 4) — the
+	// librarian holds no pen to review a filing with any more.
 	ToolSpec {
 		name: "find_photos",
 		definition: find_photos::definition,

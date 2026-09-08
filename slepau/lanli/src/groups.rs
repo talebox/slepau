@@ -7,8 +7,8 @@
 //! it is looking at; the grouping does not pre-decide.
 //!
 //! Identity is the provenance key, derived every sweep, never persisted;
-//! answers, dismissals and receipts hang off it (`crate::db::DB::answers`)
-//! and survive re-derivation. A chain's key is its first member's
+//! a person's answers hang off it (`crate::db::DB::answers`) and survive
+//! re-derivation. A chain's key is its first member's
 //! arrival, so a late member joins without re-keying it. Groups nest —
 //! a directory under a directory, a folder inside a drop — and a parent's
 //! judgment is context for the child's.

@@ -1,27 +1,28 @@
 # lanli — the librarian
 
-> **Status: built as cards, being reshaped into shelves — and the
-> render layer superseded on 2026-09-08 by `docs/kurji.md`.** The
-> engine below (the floor, groups, evidence, judgment, told, the
-> budgets and caches) stands; what changed is where its output lands:
-> shelves as lanli-shaped organization retire in favor of kurji's
-> user-made views — *lanli writes placards, not shelves* — and the
-> mount contract shrinks to four doors. Read `docs/kurji.md` first
-> for the render layer, the mount contract, views, profiles and the
-> watch discipline; read on here for the engine. The code today is
-> `slepau/lanli/src/{rules,sweep,groups,judge,pass,proposals,
+> **Status: seams 2 and 4 built 2026-09-08; the render layer (seams
+> 1, 5, 6) superseded the same day by `docs/kurji.md`.** The engine
+> below (the floor, groups, evidence, judgment, told, the budgets and
+> caches) stands; what changed is where its output lands: shelves as
+> lanli-shaped organization never ship — kurji's user-made views take
+> that job — *lanli writes placards, not shelves* — and the mount
+> contract shrinks to four doors. The judgment now describes
+> (`describe_group`, seam 2) and the inbox is gone whole (seam 4: no
+> `/proposals*`, no receipts, no cards tool). Read `docs/kurji.md`
+> first for the render layer, the mount contract, views, profiles and
+> the watch discipline; read on here for the engine. The code today is
+> `slepau/lanli/src/{rules,sweep,groups,judge,pass,
 > clusters,vectors,tier2,look,hear,told,search,about,when}.rs`; port
 > 4009, `node = true`, front-routed (`config/routes.toml`); gated by
-> `slepau/talebox/tests/it/{lanli,filing,mount_facets}.rs` (the
-> `filing` suite retires with the inbox, seam 4). This document is the
-> design settled on 2026-09-06, after asking the 2026-09-05 card
-> design one question it had no good answer to: *what happens when a
-> whole home directory arrives?* That design — cards, accepts,
-> receipts, trust — lives in git history; its lessons live in the two
-> sections below. Companions: `docs/faces.md`, `docs/anchor.md`,
-> `docs/dacru.md`, `docs/kurji.md`. What the crate actually does
-> today, seam by seam, and which of its defects survive the reshape:
-> `docs/lanli_now.md`.
+> `slepau/talebox/tests/it/{lanli,mount_facets}.rs` (the `filing`
+> suite retired with the inbox, seam 4). This document is the design
+> settled on 2026-09-06, after asking the 2026-09-05 card design one
+> question it had no good answer to: *what happens when a whole home
+> directory arrives?* That design — cards, accepts, receipts, trust —
+> lives in git history; its lessons live in the two sections below.
+> Companions: `docs/faces.md`, `docs/anchor.md`, `docs/dacru.md`,
+> `docs/kurji.md`. What the crate actually does today, seam by seam,
+> and which of its defects survive the reshape: `docs/lanli_now.md`.
 
 The anchor plan (`docs/anchor.md`) ends with a corpus that is safe,
 deduped and mounted — and still a mess. lanli is the funnel's owner:
@@ -257,10 +258,14 @@ worth_a_look: members that outrank their pile: [{name, why}]
 confidence, reason
 ```
 
-The old verdicts map onto it, which is why seam 1 costs zero new
-calls: `leave` → `system`, `tuck` → `tuck`, `file`'s label → `label`,
-`ask` → a low confidence and a `when_guess` rendered approximate,
-`split` → `parts`, flags → `worth_a_look`.
+The old verdicts map onto it, which is why seam 2 costs zero new
+calls once a group is fresh: `leave` → `system`, `tuck` → `tuck`,
+`file`'s label → `label`, `ask` → a low confidence and a `when_guess`
+rendered approximate, `split` → `parts`, flags → `worth_a_look`. A
+group already judged under the old verdict shape keeps standing on
+that answer until the re-judgment rule fires — `JUDGE_VERSION` bumped,
+`PREVIOUS_VERSIONS` names the one it stood on — so the migration
+itself spent nothing either.
 
 - **`system`** — build output, caches, fixtures, app internals: the
   pile drops out of the default lenses, covers its subtree, and its
@@ -337,9 +342,11 @@ The doors keep their names for now (`facets`, `facets/date/2019/07`
 over the socket; `/search`, `/about`, `/told`, `/when` over HTTP).
 New: `GET /arrivals` (the last arrivals: `{when, source, files,
 dated, reading: n_of_m, settled}`), `GET /table` (the sorting
-table's ordering), `POST /correct` (below). `GET /left` folds into
-the system shelf; the `/proposals*` doors retire at seam 4. Renames
-(`facets` → `shelves`) are a seam, not a prerequisite.
+table's ordering), `POST /correct` (below). `GET /left` folded into
+the system shelf's job (a shelf, not a door, once kurji renders it);
+the `/proposals*` doors retired whole at seam 4 — built, gone, no
+successor door. Renames (`facets` → `shelves`) are a seam, not a
+prerequisite.
 
 ### 6. Memory — the floor nothing falls through
 
@@ -564,9 +571,9 @@ arrivals, `NEAR_DUP_BITS` for near-dups, `FACES` (off | on) with
 `FACE_CLUSTER_COS` for people, `BLOB_MAX` for the byte lease. A
 `JUDGE_BUDGET` of zero is the household's word whole: the big box is
 never touched — no judgment, and no asking whether it's awake.
-`TRUST_RATE`/`TRUST_MIN` retire with the machinery they tuned; the
-`TIER2_*`/`TIER4_*` names read as aliases until the seam that
-retires them.
+`FILE`/`lanli:file` retired at seam 4 with the receipt pass they
+gated. The `TIER2_*`/`TIER4_*` names read as aliases until the seam
+that retires them.
 
 ## Cost and scale — the honest table
 
@@ -593,49 +600,73 @@ have.
 ## Seams — each pays alone, in this order
 
 What is built: facts and rules, groups by provenance, the evidence
-passes (look, read, hear), `judge_group` with verdicts, the card
-machinery (proposals, accept/dismiss/undo, receipts, flags), told,
-search, about, the reader (`/when`), facets `by-date/`/`by-kind/`,
-the filing page, the home strip. What follows reshapes it, one seam
-at a time, each gated in-crate and by `tests/it/lanli.rs`:
+passes (look, read, hear), `describe_group` (seam 2), told, search,
+about, the reader (`/when`), facets `by-date/`/`by-kind/`. What died
+whole at seam 4: the card machinery (proposals, accept/dismiss/undo,
+receipts, flags), the filing page, the home strip's want-counts. What
+follows reshapes the rest, one seam at a time, each gated in-crate and
+by `tests/it/lanli.rs`:
 
-1. **Shelves stand up on what is cached.** `system/`, `tucked/`,
-   `around-<era>/` and `arrivals/` render from the judgments already
-   cached — `leave`→system, `tuck`→tucked, `ask`+`when_guess`→around
-   — zero new model calls; media's default lens drops the system
-   shelf; `GET /left` folds in. Gate: the 30-file corpus sits under
-   `system/` and search still finds every member; dropping the
-   savefile re-renders identical shelves.
-2. **The judgment describes.** `describe_group` replaces
-   `judge_group`'s verdicts; `JUDGE_VERSION` bumps with old answers
-   standing (`PREVIOUS_VERSIONS`); the root-leave guard retires; the
-   re-judgment rule and the nudge hold. Gate: the polaroids land on
-   `around-1990s/` with zero cards; the wedding JPEG surfaces on
-   `worth-a-look/`; a new file in a described directory spends
-   nothing.
+1. **Superseded (2026-09-08, `docs/kurji.md`).** Shelves as
+   lanli-shaped directories (`system/`, `tucked/`, `around-<era>/`,
+   `arrivals/`) never render — kurji's views (membership + layout +
+   fence) are the one render layer, and lanli's meaning (label, event,
+   shelf, `when_guess`, `worth_a_look`) is the vocabulary they filter
+   by. `GET /left` retired at seam 4 with the rest of the inbox; a
+   `shelf: system` group is invisible to `label`/`event` facets but
+   never to `kind`/`date` or search — never hidden, per the doctrine.
+2. **Built, 2026-09-08.** `describe_group` replaces `judge_group`'s
+   verdicts; `JUDGE_VERSION` bumped to v3 with v2 answers standing
+   (`PREVIOUS_VERSIONS`, `judge::input_hash_versioned`/
+   `standing_hashes`); the root-leave guard retired
+   (`leave_needs_a_person`, `LEAVE_ASKS_AT_DEPTH`/`SUBDIRS` deleted);
+   the re-judgment rule and the nudge hold unchanged.
+   `render_labels`/`render_events` carry the description's own
+   `label`/`event` into the facet index instead of mapping verdicts.
+   Gate: `pass::a_system_shelf_covers_its_whole_subtree_with_nobody_
+   asked` (a `shelf: system` at a machine's own root covers its
+   subtree with no card, no guard) and
+   `pass::a_v2_answer_stands_for_an_unjudged_group_after_the_version_
+   bump` prove it; a new file in a described directory still spends
+   nothing
+   (`anchor_blind_filing::a_new_file_in_a_judged_directory_spends_
+   nothing`).
 3. **Corrections land in place.** `POST /correct` (a told with
    structure); the reader behind it; date changes PATCHed to media
    by the client as the person; the shelf head's one field in the
    island beside the Inspector's tell field (built); hand moves keep
-   riding (built). Gate: "summer 1999 at the lake" typed on the
+   riding (built). Not yet built; its render surface (a shelf head)
+   is itself superseded by kurji's fence — a drop-in/drag-out on a
+   view — so this seam's shape is likely to move under kurji before
+   it lands. Gate: "summer 1999 at the lake" typed on the
    band dates 27 scans and the band dissolves; `DELETE /told/{id}`
    takes it back and the next render forgets.
-4. **The inbox dies.** The `/proposals*` doors, receipts, trust
-   counters, the DATES pass (the by-date shelf already renders it),
-   the filing inbox, the home strip's want-counts, the timeline's
-   ask lines, and the `lanli:file` cap — retired. The `filing`
-   it-suite retires with it; `docs/notifications.md` loses its
-   librarian row. Gate: a whole-home ingest mints zero cards and
-   zero notifications, and home says one settle line.
-5. **The sorting table.** The filing route reborn as the pull room:
-   `GET /table` orders shelves by what a confirmation improves most;
-   one field each. Gate: the table lists the biggest band first; one
-   tap confirms; nothing anywhere counts it.
-6. **The mount speaks.** dacru's facet room gains the verb matrix
-   (date, topic, person — `EPERM` with a sentence for the rest),
-   `.librarian`, xattrs, the status file (dacru asks #2–#4). Gate:
-   `mv` onto a year dates; a rename names a cluster; `rm` in a shelf
-   refuses politely.
+4. **Built, 2026-09-08 — the inbox dies.** The `/proposals*` doors,
+   receipts, trust counters (dead already — no code carried them),
+   the DATES pass (the by-date facet already renders it for free),
+   the filing inbox, the home strip's want-counts, the timeline's ask
+   lines, and the `lanli:file` cap — all retired; media's own
+   `librarian.rs` no longer has a hand to grant. tavla's `review_
+   filing` tool deleted (its shared HTTP helpers moved to `tools/
+   lanli_client.rs` for `find_photos`/`tell_librarian`, which stay).
+   The `filing` it-suite retired with it (named in no promise);
+   `docs/notifications.md` lost its librarian row. Gate: a whole-home
+   ingest mints zero cards and zero notifications, and home says one
+   settle line — proven by every remaining `anchor_blind_filing`
+   cell running with zero `/proposals` traffic (the door 404s) and
+   by `lanli::groups_are_judged_live_within_the_budget`'s exact facet
+   counts.
+5. **Superseded (2026-09-08, `docs/kurji.md`).** The sorting table —
+   a pull room over lanli-shaped shelves — is replaced by the view
+   builder's own review surface ("Reviewing lives in the builder and
+   nowhere else"): near-misses sit in the view being edited, not a
+   separate room fed by `GET /table`.
+6. **Superseded (2026-09-08, `docs/kurji.md`).** The mount's verb
+   matrix (`mv` onto a shelf dates it, etc.) assumed lanli-shaped
+   shelf directories to `mv` onto. kurji's mount contract owns the
+   verbs now, over views instead: drop-in/drag-out is the fence
+   (kurji seam 3), and the four-door contract (kurji seam 4) is what
+   dacru actually renders.
 7. **The settle line.** `GET /arrivals`, the home strip's one quiet
    sentence on settle, the counter's honesty line. Gate: an ingest
    ends in exactly one line, and silence after.
@@ -655,18 +686,27 @@ at a time, each gated in-crate and by `tests/it/lanli.rs`:
 
 Asks on other services:
 
-- **media #3** — the raw converter's absolute output path; EXIF from
-  CR2/DNG/HEIC surfacing as `taken` (the floor needs it).
+- **media #3** — landed (already true, confirmed 2026-09-08): the
+  raw converter's absolute output path (`extract_command`'s
+  `dcraw_emu` arm, `db/task/convert.rs`, proven by
+  `extract_commands_drive_their_tool`) and EXIF from CR2/DNG/HEIC
+  surfacing as `taken` (`probe.rs`'s `exif_taken` is generic over any
+  TIFF/EXIF container, so DNG rides the same path CR2 and HEIC do,
+  proven by `raws_and_heics_date_by_their_headers`).
 - **media #4** — *withdrawn.* The `lanli:file` cap and the scoped
   write path are no longer wanted; the librarian holds no pen.
-- **media #5** — `phash` on the probe: a 64-bit dHash of the
-  display-space raster, recorded once like dimensions are.
+- **media #5** — landed (2026-09-08): `phash` on the probe — a
+  64-bit dHash of the display-space raster, gated by a `phash_read`
+  flag exactly like `date_read`/`tags_read` so old records get one
+  re-sweep and are never retried forever. `FactsRow` carries it.
 - **media #6** — the face sidecar as an optional converter, `faces`
   on the probe versioned by `FACE_MODEL`, and the crop door so a
   shelf can show a chip without lanli holding a byte.
-- **media #7** — tree moves carry the mover on the ping — still
-  wanted, now for *attribution*: a hand move is a told, and told has
-  an author.
+- **media #7** — landed (2026-09-08): tree moves carry the mover on
+  the ping (`POST /tree/mv`'s broadcast), scoped to every household
+  name that already owns a record — `tree/` is one shared room, not
+  partitioned per user, so that's who could already see the move; an
+  anonymous share-link reader gets nothing.
 - **dacru #1** — the ingest run id on the wire (landed): the
   arrival's spine.
 - **dacru #2** — the facet room's verb matrix (date, topic, person;

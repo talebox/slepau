@@ -529,28 +529,23 @@ pub async fn sweep_service(
 								stats.ms,
 							]);
 						}
-						// The semantic pass — tiers 2–4 + proposals, budgeted,
+						// The semantic pass — evidence and judgment, budgeted,
 						// nudged dirs and hashes first. Idles without
-						// upstreams; the free cluster rung and the date
-						// proposals run regardless.
+						// upstreams; the free cluster rung and the
+						// deterministic floor stand regardless.
 						let nudges = take_nudges();
 						let token = auth::service::mint("lanli");
-						let (p, moved, proposals_moved) =
+						let (p, moved) =
 							pass::pass_once(&pass_env, &token, &client, &db, &nudges).await;
 						// Written down while it's fresh: a pass's judgments were
 						// paid for in model calls, and a told fact can't be
 						// recomputed at all — neither waits for a shutdown
-						let spent =
-							p.look_calls + p.hear_calls + p.judge_calls + p.embedded + p.filed;
-						if stats.changed > 0 || moved || proposals_moved || spent > 0 {
+						let spent = p.look_calls + p.hear_calls + p.judge_calls + p.embedded;
+						if stats.changed > 0 || moved || spent > 0 {
 							common::init::save_db(crate::serve::conf(), &db, false);
 						}
 						if moved {
 							resource_tx.send("facets".into()).ok();
-						}
-						if proposals_moved {
-							// The inbox re-requests off this
-							resource_tx.send("proposals".into()).ok();
 						}
 						if p.judge_calls + p.judge_hits + p.judge_refusals > 0 {
 							// The judgment's meter — the landlord clause,
@@ -594,10 +589,6 @@ pub async fn sweep_service(
 								p.clusters,
 								p.ms,
 							]);
-						}
-						if p.proposals > 0 {
-							// emitted; accepted/dismissed/undone ride the doors
-							log_node("lanli_proposals", [p.proposals, 0, 0, 0, 0]);
 						}
 						failing = false;
 						due = Some(tokio::time::Instant::now() + period());

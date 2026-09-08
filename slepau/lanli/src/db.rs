@@ -35,9 +35,8 @@ use serde_json::{Value, json};
 use crate::{
 	groups::{self, Group},
 	hear,
-	judge::{self, Judged, Verdict},
+	judge::{Judged, Shelf, Verdict},
 	look::{self, Look},
-	proposals::{Proposal, State},
 	rules::{DateSource, year_month},
 	tier2,
 	told::Told,
@@ -173,15 +172,6 @@ impl Judgment {
 		}
 	}
 
-	/// The label and its confidence, when the judgment places something.
-	/// A leave is never a place.
-	pub fn label(&self) -> Option<(&str, f64)> {
-		if self.verdict()? != Verdict::File {
-			return None;
-		}
-		Some((self.output.get("label")?.as_str()?, self.confidence()?))
-	}
-
 	pub fn confidence(&self) -> Option<f64> {
 		self.output.get("confidence").and_then(Value::as_f64)
 	}
@@ -196,10 +186,11 @@ impl Judgment {
 	}
 }
 
-/// The places the librarian said to leave where they are — every walked
-/// dir whose tier-2 verdict (current or standing) is a leave. A leave
-/// covers its whole subtree: the unit a person recognizes is the place,
-/// not the file, so nothing beneath is asked about or proposed.
+/// The places the librarian describes as out of the way (`shelf: system`,
+/// current or standing) — every walked dir whose judgment says so. A
+/// system place covers its whole subtree: the unit a person recognizes is
+/// the place, not the file, so nothing beneath is separately judged or
+/// labeled.
 #[derive(Default, Debug, Clone)]
 pub struct LeftPlaces {
 	dirs: BTreeSet<String>,
@@ -316,8 +307,6 @@ pub struct PassStats {
 	pub judge_calls: u64,
 	pub judge_hits: u64,
 	pub judge_refusals: u64,
-	/// Members the receipt pass filed by date this pass.
-	pub filed: u64,
 	/// Contents embedded this pass.
 	pub embedded: u64,
 	/// Contents skipped with a named reason (the lease said too big).
@@ -337,8 +326,6 @@ pub struct PassStats {
 	pub hear_calls: u64,
 	pub hear_hits: u64,
 	pub hear_refusals: u64,
-	/// Proposals emitted (fresh rows) by this pass's derivation.
-	pub proposals: u64,
 	/// Judgments currently borrowed from an older prompt version — the
 	/// answers that keep standing until the fresh ones land.
 	pub standing: u64,
@@ -356,9 +343,6 @@ pub struct PassStats {
 pub struct Patience {
 	/// `/v1/embeddings` answered 404: tier 3 is off until a restart.
 	pub no_embeddings: bool,
-	/// media answered 403 to the librarian's own filing: no `lanli:file`
-	/// there, the cards stay a person's until a restart.
-	pub no_file: bool,
 	/// The current wait, seconds — 0 until the first silence.
 	pub big_backoff_secs: u64,
 	/// Don't ask the big model before this, epoch seconds.
@@ -380,30 +364,30 @@ pub struct DB {
 	/// The groups (`crate::groups`) — derived from the facts and the dirs
 	/// whenever either lands, never persisted.
 	groups: BTreeMap<String, Group>,
-	/// What each open card says beyond its rows (`crate::proposals::
-	/// CardMeta`), by group id — derived with the rows, never persisted.
-	cards: BTreeMap<String, crate::proposals::CardMeta>,
-	/// Tier 2's rendered output: label → members. Derived every pass from
-	/// the judgment cache × the current dirs; never persisted.
+	/// The judgment cache's rendered topic labels: label → members.
+	/// Derived every pass from the judgment cache × the current dirs;
+	/// never persisted — the placard field survives, kurji's views (not
+	/// built here) will be the ones that filter by it.
 	labels: BTreeMap<String, BTreeSet<B3>>,
+	/// The judgment cache's rendered event names: event → members. Same
+	/// shape and lifecycle as `labels`, one placard field over.
+	events: BTreeMap<String, BTreeSet<B3>>,
 	/// Tier 3's rendered output: cluster name → members. Derived; never
 	/// persisted.
 	clusters: BTreeMap<String, BTreeSet<B3>>,
 	/// Vector offset maps, per model — these do ride the savefile.
 	vectors: BTreeMap<String, VecIndex>,
-	/// The M5 seam (`crate::proposals` holds the logic): proposed moves
-	/// into `tree/`, by stable id. Rides the savefile — the *open* set is
-	/// re-derived every pass, but a human's answers (accepted, dismissed,
-	/// undone) are the one thing here that isn't derivable.
-	proposals: BTreeMap<String, Proposal>,
 	/// What people said (`crate::told`), by id. Rides the savefile — the
 	/// one table here nothing could ever re-derive.
 	told: BTreeMap<String, Told>,
 	/// What each group was judged on, last time (`crate::judge::Judged`),
 	/// by group id — the re-judgment rule's memory. Rides the savefile.
 	judged: BTreeMap<String, Judged>,
-	/// A person's answer per group (`GroupAnswer`): answered, confirmed,
-	/// dismissed, done with its undo. Rides the savefile — not derivable.
+	/// A person's word on a group (`GroupAnswer`), by group id — no door
+	/// writes here since the inbox retired (seam 4); it rides the savefile
+	/// as memory `judge::answer_mark`/`canonical_input` still read into
+	/// the next judgment's prompt, and it is where a correction (seam 3,
+	/// not yet built) would land its own words.
 	answers: BTreeMap<String, GroupAnswer>,
 	pub last_sweep: Option<SweepStats>,
 	pub last_pass: Option<PassStats>,
@@ -474,51 +458,23 @@ impl DB {
 
 	// ── left places ───────────────────────────────────────────────────
 
-	/// Every group the librarian said to leave, current or standing — and,
-	/// where the leave sits near a machine's root, only once a person said
-	/// yes (`crate::judge::leave_needs_a_person`).
+	/// Every group whose judgment — current or standing — describes it as
+	/// `shelf: system` (or, from a directory that stands on the old tier-2
+	/// prompt, the old `leave` verdict): out of the default lenses, and its
+	/// subtree not separately judged or labeled. No root guard: nothing
+	/// files by itself now, so nothing needs a person's yes to cover a
+	/// place (`crate::judge::describe_group`, seam 2).
 	pub fn left_places(&self) -> LeftPlaces {
 		let mut left = LeftPlaces::default();
 		for (id, g) in &self.groups {
 			let Some((j, _)) = self.group_judgment(g) else {
 				continue;
 			};
-			if j.verdict() != Some(Verdict::Leave) {
-				continue;
-			}
-			let confirmed = self
-				.answers
-				.get(id)
-				.is_some_and(|a| a.state == AnswerState::Confirmed);
-			if !judge::leave_needs_a_person(g) || confirmed {
+			if j.shelf() == Some(Shelf::System) || j.verdict() == Some(Verdict::Leave) {
 				left.insert(id);
 			}
 		}
 		left
-	}
-
-	/// Contents that sit nowhere but inside left places — one copy in a
-	/// group that isn't left and the content is still somebody's.
-	pub fn left_files(&self, left: &LeftPlaces) -> BTreeSet<B3> {
-		if left.is_empty() {
-			return BTreeSet::new();
-		}
-		let mut inside: BTreeSet<B3> = BTreeSet::new();
-		let mut outside: BTreeSet<&B3> = BTreeSet::new();
-		for (id, g) in &self.groups {
-			if left.covers(id) {
-				inside.extend(g.members.iter().cloned());
-			} else {
-				outside.extend(g.members.iter());
-			}
-		}
-		for (path, dir) in &self.dirs {
-			if is_tree(path) {
-				outside.extend(dir.files.iter());
-			}
-		}
-		inside.retain(|b3| !outside.contains(b3));
-		inside
 	}
 
 	// ── the walked directories ──────────────────────────────
@@ -535,27 +491,9 @@ impl DB {
 	/// The groups, by id — the unit of judgment.
 	pub fn groups(&self) -> &BTreeMap<String, Group> { &self.groups }
 
-	/// What the derivation said about each card, beyond its rows.
-	pub(crate) fn cards(&self) -> &BTreeMap<String, crate::proposals::CardMeta> {
-		&self.cards
-	}
-
-	pub fn set_cards(&mut self, cards: BTreeMap<String, crate::proposals::CardMeta>) {
-		self.cards = cards;
-	}
-
-	/// What the proposal derivation walks (`crate::proposals::derive`).
+	/// Every walked directory, by path — how `crate::groups` derives the
+	/// grouping.
 	pub(crate) fn dirs(&self) -> &BTreeMap<String, DirInfo> { &self.dirs }
-
-	// ── proposals (the table; `crate::proposals` holds the machinery) ───
-
-	pub(crate) fn proposals(&self) -> &BTreeMap<String, Proposal> { &self.proposals }
-
-	pub(crate) fn proposals_mut(&mut self) -> &mut BTreeMap<String, Proposal> {
-		&mut self.proposals
-	}
-
-	pub fn proposals_len(&self) -> usize { self.proposals.len() }
 
 	// ── told (the table; `crate::told` holds the doors' logic) ─────────
 
@@ -743,25 +681,27 @@ impl DB {
 		out.into_iter().map(|(b3, ..)| b3.clone()).collect()
 	}
 
-	/// Open rows — the inbox's badge count, before scoping.
-	pub fn proposals_open(&self) -> usize {
-		self
-			.proposals
-			.values()
-			.filter(|p| p.state == State::Open)
-			.count()
-	}
-
 	// ── tier 2/3 output → facets ────────────────────────────────
 
-	/// Replaces tier 2's rendered labels wholesale (the pass re-derives
-	/// them from the cache × the current dirs — regenerable by
-	/// construction). Answers whether facets moved.
+	/// Replaces the rendered topic labels wholesale (the pass re-derives
+	/// them from the judgment cache — regenerable by construction).
+	/// Answers whether facets moved.
 	pub fn set_labels(&mut self, labels: BTreeMap<String, BTreeSet<B3>>) -> bool {
 		if labels == self.labels {
 			return false;
 		}
 		self.labels = labels;
+		self.rebuild_index();
+		true
+	}
+
+	/// Replaces the rendered event names wholesale — same lifecycle as
+	/// [`Self::set_labels`], one placard field over.
+	pub fn set_events(&mut self, events: BTreeMap<String, BTreeSet<B3>>) -> bool {
+		if events == self.events {
+			return false;
+		}
+		self.events = events;
 		self.rebuild_index();
 		true
 	}
@@ -871,9 +811,9 @@ impl DB {
 		keys
 	}
 
-	/// Regenerates the index from `facts`, `labels` and `clusters` —
-	/// called after a load and after every accepted derivation.
-	/// Idempotent, and cheap at facts' scale.
+	/// Regenerates the index from `facts`, `labels`, `events` and
+	/// `clusters` — called after a load and after every accepted
+	/// derivation. Idempotent, and cheap at facts' scale.
 	pub fn rebuild_index(&mut self) {
 		self.index.clear();
 		for (b3, facts) in &self.facts {
@@ -881,7 +821,11 @@ impl DB {
 				self.index.entry(key).or_default().insert(b3.clone());
 			}
 		}
-		for (prefix, map) in [("label", &self.labels), ("dups", &self.clusters)] {
+		for (prefix, map) in [
+			("label", &self.labels),
+			("event", &self.events),
+			("dups", &self.clusters),
+		] {
 			for (key, members) in map {
 				self
 					.index
@@ -904,9 +848,9 @@ impl DB {
 	}
 
 	/// `facets` — every facet and how much of it the asker may see. The
-	/// semantic facets (`label`, `dups`) list themselves only once they
-	/// hold something the asker owns — a box with no model configured
-	/// serves the deterministic two and nothing pretend.
+	/// semantic facets (`label`, `event`, `dups`) list themselves only
+	/// once they hold something the asker owns — a box with no model
+	/// configured serves the deterministic two and nothing pretend.
 	pub fn facets(&self, user: &str) -> Value {
 		let mine = self
 			.facts
@@ -935,6 +879,10 @@ impl DB {
 		if labeled > 0 {
 			out.push(json!({ "facet": "label", "count": labeled }));
 		}
+		let evented = owned(&self.events);
+		if evented > 0 {
+			out.push(json!({ "facet": "event", "count": evented }));
+		}
 		let dups = owned(&self.clusters);
 		if dups > 0 {
 			out.push(json!({ "facet": "dups", "count": dups }));
@@ -947,7 +895,7 @@ impl DB {
 	/// listing joins back to what the asker owns before anything leaves.
 	pub fn facet(&self, user: &str, path: &str) -> Result<Value, String> {
 		let facet = path.split('/').next().unwrap_or_default();
-		if !matches!(facet, "date" | "kind" | "label" | "dups") {
+		if !matches!(facet, "date" | "kind" | "label" | "event" | "dups") {
 			return Err(format!("There's no '{facet}' facet."));
 		}
 		// Full-depth key: a file listing
@@ -1055,9 +1003,6 @@ pub struct DBStats {
 	vectors: usize,
 	clusters: usize,
 	labels: usize,
-	/// Open proposals, household-wide — the honest count; the per-user
-	/// inbox scopes its own.
-	proposals_open: usize,
 	/// Things people told the librarian, household-wide.
 	told: usize,
 	last_sweep: Option<SweepStats>,
@@ -1072,7 +1017,6 @@ impl From<&DB> for DBStats {
 			vectors: db.vectors_len(),
 			clusters: db.clusters.len(),
 			labels: db.labels.len(),
-			proposals_open: db.proposals_open(),
 			told: db.told.len(),
 			last_sweep: db.last_sweep,
 			last_pass: db.last_pass,
@@ -1149,9 +1093,12 @@ pub struct GroupAnswer {
 /// How the DB crosses the savefile: the tables and a format mark, nothing
 /// derived. The index, dirs, labels and clusters never ride — they are
 /// rebuilt on load and by the next sweep + pass. Of the vectors, only the
-/// offset maps ride; the floats stay in the flat sidecars. Proposals ride
-/// whole: the open set is re-derived anyway, but the human's answers are
-/// non-derivable. So is everything people told it.
+/// offset maps ride; the floats stay in the flat sidecars. `answers` and
+/// everything people told it are non-derivable, so they ride whole.
+/// Format 6 drops `proposals` (the inbox retired, seam 4): an older
+/// savefile's `proposals` key is simply unread — serde ignores an unknown
+/// field by default — and nothing re-derives it, because nothing renders
+/// cards any more.
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 struct DBData {
@@ -1159,7 +1106,6 @@ struct DBData {
 	facts: BTreeMap<B3, Facts>,
 	judgments: BTreeMap<B3, Judgment>,
 	vectors: BTreeMap<String, VecIndex>,
-	proposals: BTreeMap<String, Proposal>,
 	told: BTreeMap<String, Told>,
 	judged: BTreeMap<String, Judged>,
 	answers: BTreeMap<String, GroupAnswer>,
@@ -1170,7 +1116,6 @@ impl From<DBData> for DB {
 			facts: data.facts,
 			judgments: data.judgments,
 			vectors: data.vectors,
-			proposals: data.proposals,
 			told: data.told,
 			judged: data.judged,
 			answers: data.answers,
@@ -1183,11 +1128,10 @@ impl From<DBData> for DB {
 impl From<&DB> for DBData {
 	fn from(db: &DB) -> Self {
 		Self {
-			format: 5,
+			format: 6,
 			facts: db.facts.clone(),
 			judgments: db.judgments.clone(),
 			vectors: db.vectors.clone(),
-			proposals: db.proposals.clone(),
 			told: db.told.clone(),
 			judged: db.judged.clone(),
 			answers: db.answers.clone(),

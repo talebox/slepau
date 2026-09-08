@@ -186,6 +186,16 @@ pub struct Shell {
 	/// Last-known values per resource, with our own queued writes laid over
 	/// them: what the UI sees when it opens with no network.
 	cache: Mutex<Cache>,
+	/// The owner's own last word per resource, without our writes over it —
+	/// the thing to fall back to when one of those writes turns out not to
+	/// have landed ([`Shell::retract`]).
+	///
+	/// In memory, and only for the primary stream: this exists to undo a
+	/// prediction made in this run, and a run that ended took its
+	/// predictions with it. Kept beside the cache rather than in it because
+	/// the cache is what the screen reads and the screen must keep showing
+	/// what the member typed.
+	confirmed: Mutex<HashMap<String, String>>,
 	/// The secondary streams' last-known answers, one namespace each:
 	/// resource names are per service (`user`, `views/…` exist on chunk,
 	/// media and tavla alike), so one map would answer each with another's
@@ -243,6 +253,7 @@ impl Shell {
 			node: Mutex::new(node),
 			cache: Mutex::new(cache),
 			caches: Mutex::new(caches),
+			confirmed: Mutex::new(HashMap::new()),
 			deletes: Mutex::new(deletes),
 			blobs: Mutex::new(blobs),
 			resyncing: AtomicBool::new(false),
@@ -598,7 +609,46 @@ impl Shell {
 	/// chunk values; anything that isn't a JSON string (views, `user`, …)
 	/// stays as-is, and `base_for` is never asked about those anyway.
 	pub fn cache_set_from_node(&self, resource: &str, wire: &str) {
-		self.cache_set(resource, &raw_from_wire(wire));
+		let raw = raw_from_wire(wire);
+		self
+			.confirmed
+			.lock()
+			.unwrap()
+			.insert(resource.to_owned(), raw.clone());
+		self.cache_set(resource, &raw);
+	}
+
+	/// **Take back a prediction the owner didn't take.**
+	///
+	/// A queued write is laid over the cache the moment it is queued, so
+	/// the screen shows what was typed and so the *next* write can be based
+	/// on it without waiting for an ack — typing runs ahead of the wire, and
+	/// that is the point. It is a prediction that the write will land, and
+	/// it is right almost always.
+	///
+	/// When it isn't — the owner refused the write, or took it as a copy —
+	/// the cache is left naming a version the owner never held, and
+	/// [`base_for`](Self::base_for) hands that to every later write. Each
+	/// one is then stale by construction, and a stale base with write access
+	/// is another conflict copy: one per save, for as long as somebody keeps
+	/// typing. That is how one refusal became fourteen copies of one note in
+	/// twenty-seven seconds on a real box.
+	///
+	/// So a prediction that failed is rolled back to the owner's own last
+	/// word. From memory, not from the wire: this runs on the ack of a write
+	/// that just failed, and asking the node again would put the fix behind
+	/// the very connection that might be gone. `false` when there is nothing
+	/// to roll back to — nothing of this resource was ever read here, which
+	/// makes the write a create, and creates are re-minted, not re-based.
+	pub fn retract(&self, resource: &str) -> bool {
+		let confirmed = self.confirmed.lock().unwrap().get(resource).cloned();
+		match confirmed {
+			Some(value) => {
+				self.cache_set(resource, &value);
+				true
+			},
+			None => false,
+		}
 	}
 
 	pub fn cache_flush(&self) {
@@ -645,6 +695,9 @@ impl Shell {
 		*self.node.lock().unwrap() = Some(node.clone());
 		*self.cache.lock().unwrap() = cache;
 		*self.caches.lock().unwrap() = caches;
+		// Whose last word it was is part of the answer: another node's
+		// values are not something to roll this one's writes back to
+		self.confirmed.lock().unwrap().clear();
 		// The delete queue and the media bytes are per node, like everything
 		// else under `nodes/`
 		*self.deletes.lock().unwrap() = read_deletes(&self.data, Some(&node));
@@ -917,6 +970,7 @@ async fn pump<R: Runtime>(
 			Event::Message(m) => on_message(&app, &shell, &stream, m),
 			Event::Acked {
 				op,
+				resource,
 				outcome,
 				id,
 				conflict_id,
@@ -926,6 +980,10 @@ async fn pump<R: Runtime>(
 				// addressed to us too, but this is the one that can't be
 				// missed — and the inbox is where it now lives.
 				if outcome == Outcome::Conflict {
+					// The copy is where our words went, so the note itself still
+					// holds the owner's. Roll the base back to those or the next
+					// save is stale again, and the one after that (`retract`).
+					shell.retract(&resource);
 					let app = app.clone();
 					tokio::spawn(async move { crate::notify::conflicts(&app).await });
 				}
@@ -934,6 +992,7 @@ async fn pump<R: Runtime>(
 					EV_ACKED,
 					serde_json::json!({
 						"op": op,
+						"resource": resource,
 						"outcome": outcome,
 						"id": id,
 						"conflict_id": conflict_id,
@@ -946,6 +1005,10 @@ async fn pump<R: Runtime>(
 				reason,
 			} => {
 				warn!("The node refused op {op} on {resource}: {reason}. It stays queued.");
+				// Refused is the other way a prediction fails: the words never
+				// landed, so what we laid over the cache is not what the owner
+				// holds and nothing later may be based on it.
+				shell.retract(&resource);
 				emit(
 					&app,
 					EV_REFUSED,
@@ -1640,6 +1703,77 @@ mod tests {
 		std::fs::remove_dir_all(&dir).ok();
 		std::fs::create_dir_all(&dir).unwrap();
 		Shell::open(dir)
+	}
+
+	/// **One failed write must not cost more than one copy.** A queued write
+	/// is laid over the cache so the next one can be based on it without
+	/// waiting — right nearly always, and when it isn't, every save after it
+	/// is stale by construction: a conflict copy each, for as long as
+	/// somebody keeps typing. A real box made fourteen that way.
+	#[test]
+	fn a_write_the_owner_didnt_take_gives_the_base_back() {
+		let shell = shell("retract");
+		let note = "chunks/niloj_muruz/value";
+		let theirs = "# THINGS TO DO\n\n- contact paper\n";
+		shell.cache_set_from_node(note, &serde_json::to_string(theirs).unwrap());
+		assert_eq!(shell.base_for(note), Some(fnv1a(theirs).to_string()));
+
+		// Typed, queued, laid over the cache — the prediction
+		shell.cache_set(note, "# Things to\n\n- contact paper\n");
+		assert_ne!(
+			shell.base_for(note),
+			Some(fnv1a(theirs).to_string()),
+			"a queued write is what the next one stands on"
+		);
+
+		// …which the owner didn't take. The words live in a copy now, and
+		// the note still holds theirs.
+		assert!(shell.retract(note));
+		assert_eq!(
+			shell.base_for(note),
+			Some(fnv1a(theirs).to_string()),
+			"the next save is based on what the owner actually holds"
+		);
+	}
+
+	/// From memory, never from the wire: the ack that says a write failed
+	/// may well be the last thing to arrive before the line goes, and a
+	/// rollback that needed the node would leave the base poisoned exactly
+	/// when it matters.
+	#[test]
+	fn a_retraction_needs_no_node_and_a_create_has_nothing_to_give_back() {
+		let shell = shell("retract_offline");
+		let fresh = "chunks/kajad_dokot/value";
+		// Nothing of this one was ever read here — it is a create, and
+		// creates are re-minted, not re-based
+		shell.cache_set(fresh, "# Fresh\n\ntyped offline");
+		assert!(!shell.retract(fresh));
+		assert_eq!(
+			shell.cached(fresh).as_deref(),
+			Some("# Fresh\n\ntyped offline"),
+			"and what was typed is still on the screen"
+		);
+	}
+
+	/// Only the owner's word is ever confirmed. A run of saves lays guess
+	/// over guess, and rolling back to one of those would be rolling back
+	/// to another version the owner never held — the same bug one step
+	/// along. What the member typed is not lost by this: on a conflict it
+	/// is in the copy, and the editor still holds it, so the next save
+	/// puts it on the note the base now names.
+	#[test]
+	fn a_node_value_is_confirmed_but_our_own_is_not() {
+		let shell = shell("retract_confirmed");
+		let note = "chunks/niloj_muruz/value";
+		shell.cache_set_from_node(note, &serde_json::to_string("one").unwrap());
+		shell.cache_set(note, "two");
+		shell.cache_set(note, "three");
+		assert!(shell.retract(note));
+		assert_eq!(
+			shell.cached(note).as_deref(),
+			Some("one"),
+			"the owner's last word, not the last thing we guessed"
+		);
 	}
 
 	#[test]

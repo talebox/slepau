@@ -257,6 +257,7 @@ fn report(ev: Event, token_store: &FileToken, cache: &mut Cache, pending: &mut P
 		},
 		Event::Acked {
 			op,
+			resource,
 			outcome,
 			id,
 			conflict_id,
@@ -264,6 +265,7 @@ fn report(ev: Event, token_store: &FileToken, cache: &mut Cache, pending: &mut P
 			out(json!({
 				"event": "acked",
 				"op": op,
+				"resource": resource,
 				"outcome": outcome,
 				"id": id,
 				"conflict_id": conflict_id,

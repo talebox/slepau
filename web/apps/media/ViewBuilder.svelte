@@ -10,13 +10,12 @@
 	 *
 	 * Three things happen here and only here:
 	 * 1. **Inventory-first.** Before a filter is chosen, what the corpus
-	 *    actually holds — kinds, how things arrived — each a tap that
-	 *    starts the membership (`docs/kurji.md`'s worked example: "3
-	 *    people named, 14 events guessed, 61 things that look like
-	 *    invoices"). Only lanli's aggregate line (labels, things told) is
-	 *    honestly available today — a named breakdown (3 *people*, not 3
-	 *    labels) needs a vocabulary door lanli doesn't have yet; see the
-	 *    report for the open question this leaves.
+	 *    actually holds — kinds, how things arrived, and now (`GET
+	 *    /lanli/vocabulary`, `docs/kurji.md`, seam 6's carried-along door)
+	 *    the named breakdown itself: "3 people named, 14 events guessed,
+	 *    61 things that look like invoices" — each a tap that starts the
+	 *    membership. Absent or failing, the kind/arrival probes still
+	 *    stand alone — never an error in the person's face.
 	 * 2. **Filters stack, with a live count and a live preview.** `all of /
 	 *    any of / none of` — one level, three words — debounced so a
 	 *    keystroke never becomes a request (`views.js`'s
@@ -161,11 +160,15 @@
 	}
 
 	/**
-	 * The corpus's own vocabulary, cheaply and honestly: each probe patches
-	 * the record to one candidate filter, reads its real count off the
-	 * count door, then restores whatever was there before. Real numbers
-	 * off real doors — no guessing, no fabricated breakdown. Sequential on
-	 * purpose: it mutates the one record it's showing.
+	 * The corpus's own vocabulary, cheaply and honestly: each kind/arrival
+	 * probe patches the record to one candidate filter, reads its real
+	 * count off the count door, then restores whatever was there before —
+	 * real numbers off real doors, no guessing. `GET /lanli/vocabulary`
+	 * answers the named breakdown (label/person/event) the same way,
+	 * already pre-counted, so those rows are additive: one plain GET,
+	 * appended, never touching the record under edit. Absent or failing
+	 * — no lanli, or it errors — just means today's rows only, never an
+	 * error surfaced to the person composing a view.
 	 */
 	async function load_inventory() {
 		if (inventory_loading || inventory.length) return
@@ -186,6 +189,12 @@
 			}
 		}
 		await patch_view(id, { membership: before }).catch(() => {})
+		try {
+			const vocabulary = await fetchE("/lanli/vocabulary", { quiet: true }).then((r) => r.json())
+			rows.push(...vocabulary)
+		} catch {
+			// no lanli, or it refused — the kind/arrival rows still stand
+		}
 		inventory = rows.filter((r) => r.count)
 		inventory_loading = false
 	}

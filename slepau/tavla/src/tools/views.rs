@@ -1,22 +1,21 @@
 //! `views` — what exhibitions this person has, and what one is made of
 //! (`docs/lanli.md`, seam 9's third tool: kurji's views supersede lanli's
 //! `shelves`, `docs/timeline.md` phase 7; `docs/kurji.md`'s views are
-//! "membership + layout + fence"). Two GETs to kurji's (media's) own view
+//! "membership + layout + fence"). GETs to kurji's (media's) own view
 //! doors, both with the asking user's own token — those doors already
 //! scope to the owner (`slepau/media/src/views.rs`'s `login_required` +
 //! per-owner lookups), so this tool adds nothing but a name lookup on
 //! top of what they already answer.
 //!
-//! What it can't answer yet: a view's actual *members* — the media ids
-//! to render as a picture strip for "show me what's in it". kurji only
-//! resolves those behind the socket's `views/{id}/paged`
-//! (`slepau/media/src/socket.rs`) or the FUSE mount; neither is a door
-//! this tool's blocking HTTP client can reach, and there is no REST
-//! mirror today. Until one lands (an ask on media, noted in the seam's
-//! report), this tool answers what a view *is* and how big it is —
-//! `GET /media/views` (list) and `GET /media/views/{id}` (one, with its
-//! resolved count) — enough for "grandma's photos" or "my tax stuff" to
-//! be a real answer, not the pictures themselves.
+//! **The members door landed** (`GET /media/views/{id}?after=<media_id>`,
+//! `slepau/media/src/views.rs`'s `views_get`): the same fence-aware
+//! `resolve_view` the count comes from, sliced to a page of media ids —
+//! up to 200, ascending, `after` an exclusive cursor. A named lookup
+//! rides it, so "what's in Grandma's photos" answers with the actual
+//! media ids, not just a size; `after` in the tool's own arguments pages
+//! a big view the same way. `GET /media/views` (list) still answers only
+//! names and counts — a page of every view's members would bloat a plain
+//! "what views do I have" answer for nothing the question asked.
 
 use serde_json::{Value, json};
 
@@ -28,13 +27,17 @@ pub fn definition() -> Value {
 		"type": "function",
 		"function": {
 			"name": "views",
-			"description": "List the user's own views — their saved photo collections, like 'Grandma's photos' or 'Tax stuff' — or look one up by name to see what it's made of and how many things are in it.",
+			"description": "List the user's own views — their saved photo collections, like 'Grandma's photos' or 'Tax stuff' — or look one up by name to see what it's made of, how many things are in it, and the media ids of what's actually inside.",
 			"parameters": {
 				"type": "object",
 				"properties": {
 					"name": {
 						"type": "string",
 						"description": "The view's name (or part of it) to look up. Omit to list every view the user has."
+					},
+					"after": {
+						"type": "string",
+						"description": "Only with `name`: page past this media id (the last one from a previous answer) to see more of a big view."
 					}
 				}
 			}
@@ -51,6 +54,10 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 	};
 	let media = media.trim_end_matches('/');
 	let name = args["name"]
+		.as_str()
+		.map(str::trim)
+		.filter(|s| !s.is_empty());
+	let after = args["after"]
 		.as_str()
 		.map(str::trim)
 		.filter(|s| !s.is_empty());
@@ -71,7 +78,7 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 			None => json!({
 				"error": format!("No view called '{name}' — say a name from your views."),
 			}),
-			Some(v) => with_count(v, get_count(media, v, cookie)),
+			Some(v) => with_members(v, get_view_page(media, v, cookie, after)),
 		},
 	}
 }
@@ -96,13 +103,29 @@ fn find_by_name<'a>(views: &'a [Value], name: &str) -> Option<&'a Value> {
 		})
 }
 
-/// One view's resolved count, from `GET /media/views/{id}` — `None` when
-/// the id is missing or the door refuses (never a guessed number).
-fn get_count(media: &str, view: &Value, cookie: &str) -> Option<u64> {
+/// `GET /media/views/{id}[?after=]`'s own answer, whole — `count`, a page
+/// of `members`, and `more` — or `None` when the id is missing or the
+/// door refuses (never a guessed number, never a fabricated list).
+fn get_view_page(
+	media: &str,
+	view: &Value,
+	cookie: &str,
+	after: Option<&str>,
+) -> Option<Value> {
 	let id = view["id"].as_str()?;
-	get_json(&format!("{media}/views/{id}"), cookie)
-		.ok()
-		.and_then(|v| v["count"].as_u64())
+	let mut path = format!("{media}/views/{id}");
+	if let Some(after) = after {
+		path.push_str("?after=");
+		path.push_str(after);
+	}
+	get_json(&path, cookie).ok()
+}
+
+/// One view's resolved count alone, from `GET /media/views/{id}` — the
+/// listing's own need, which never wants a member page for every view
+/// just to answer "what views do I have".
+fn get_count(media: &str, view: &Value, cookie: &str) -> Option<u64> {
+	get_view_page(media, view, cookie, None)?["count"].as_u64()
 }
 
 /// A view, trimmed to what the chat needs: its shape and its size, never
@@ -118,13 +141,29 @@ fn with_count(view: &Value, count: Option<u64>) -> Value {
 	})
 }
 
+/// A named lookup's answer: the view plus a page of its actual members —
+/// "show me what's in it", answerable for real now that the members door
+/// has landed. `members`/`more` mirror the page door's own honesty:
+/// absent when the page couldn't resolve, never a guessed list.
+fn with_members(view: &Value, page: Option<Value>) -> Value {
+	let count = page.as_ref().and_then(|p| p["count"].as_u64());
+	let mut out = with_count(view, count);
+	if let Some(page) = page {
+		out["members"] = page.get("members").cloned().unwrap_or(Value::Null);
+		if page.get("more") == Some(&json!(true)) {
+			out["more"] = json!(true);
+		}
+	}
+	out
+}
+
 #[cfg(test)]
 mod tests {
 	use std::sync::{Arc, Mutex};
 
 	use axum::{
 		Router,
-		extract::{Path, State},
+		extract::{Path, Query, State},
 		http::HeaderMap,
 		response::IntoResponse,
 		routing::get,
@@ -160,6 +199,19 @@ mod tests {
 		}
 	}
 
+	/// Every id a view holds, ascending, owner-scoped — the fake's own
+	/// `resolve_view`. Anna's runs to five so the paging test has
+	/// something to page through; a two-a-page limit stands in for the
+	/// real door's 200.
+	fn members_of(id: &str) -> &'static [&'static str] {
+		match id {
+			"aaaaa_bbbbb" => &["m1", "m2", "m3", "m4", "m5"],
+			"ccccc_ddddd" => &["t1"],
+			_ => &[],
+		}
+	}
+	const FAKE_PAGE_LIMIT: usize = 2;
+
 	async fn views_list_door(
 		State(b): State<Arc<FakeMedia>>,
 		headers: HeaderMap,
@@ -173,9 +225,15 @@ mod tests {
 		axum::Json(views_for(owner_of(&cookie)))
 	}
 
+	#[derive(serde::Deserialize, Default)]
+	struct AfterQuery {
+		after: Option<String>,
+	}
+
 	async fn views_get_door(
 		State(b): State<Arc<FakeMedia>>,
 		Path(id): Path<String>,
+		Query(q): Query<AfterQuery>,
 		headers: HeaderMap,
 	) -> axum::response::Response {
 		let cookie = headers
@@ -191,8 +249,26 @@ mod tests {
 			.iter()
 			.find(|v| v["id"].as_str() == Some(id.as_str()))
 		{
-			Some(v) => axum::Json(json!({ "count": 7, "id": v["id"], "name": v["name"] }))
-				.into_response(),
+			Some(v) => {
+				let all = members_of(&id);
+				let mut page: Vec<&str> = all
+					.iter()
+					.copied()
+					.filter(|m| q.after.as_deref().is_none_or(|after| *m > after))
+					.collect();
+				let more = page.len() > FAKE_PAGE_LIMIT;
+				page.truncate(FAKE_PAGE_LIMIT);
+				let mut out = json!({
+					"count": all.len(),
+					"id": v["id"],
+					"name": v["name"],
+					"members": page,
+				});
+				if more {
+					out["more"] = json!(true);
+				}
+				axum::Json(out).into_response()
+			},
 			None => (axum::http::StatusCode::NOT_FOUND, "No view like that.").into_response(),
 		}
 	}
@@ -231,10 +307,14 @@ mod tests {
 		let rows = out.as_array().unwrap();
 		assert_eq!(rows.len(), 1);
 		assert_eq!(rows[0]["name"], "Grandma's photos");
-		assert_eq!(rows[0]["count"], 7);
+		assert_eq!(rows[0]["count"], 5);
 		assert!(
 			rows[0].get("owner").is_none(),
 			"owner is redundant, dropped"
+		);
+		assert!(
+			rows[0].get("members").is_none(),
+			"a plain listing never pages every view's members — nobody asked \"what's in it\" yet"
 		);
 	}
 
@@ -249,7 +329,7 @@ mod tests {
 		)
 		.await;
 		assert_eq!(exact["id"], "aaaaa_bbbbb");
-		assert_eq!(exact["count"], 7);
+		assert_eq!(exact["count"], 5);
 
 		let partial = run_tool(json!({"name": "grandma"}), ctx_at(&base, "anna-token")).await;
 		assert_eq!(partial["id"], "aaaaa_bbbbb");
@@ -258,9 +338,41 @@ mod tests {
 		assert!(miss["error"].as_str().unwrap().contains("No view called"));
 	}
 
+	/// **The members gate**: "show me what's in it" answers with the
+	/// view's actual media ids now that `GET /media/views/{id}` carries
+	/// them, and a big view pages by `after` the way the door documents —
+	/// the tool's own `after` argument rides straight through.
+	#[tokio::test]
+	async fn a_named_lookup_answers_with_its_actual_members_paged_by_after() {
+		let b = Arc::new(FakeMedia::default());
+		let base = fake_media(b.clone()).await;
+
+		let first = run_tool(json!({"name": "grandma"}), ctx_at(&base, "anna-token")).await;
+		assert_eq!(first["count"], 5);
+		assert_eq!(first["members"], json!(["m1", "m2"]));
+		assert_eq!(first["more"], json!(true), "{first}");
+
+		let second = run_tool(
+			json!({"name": "grandma", "after": "m2"}),
+			ctx_at(&base, "anna-token"),
+		)
+		.await;
+		assert_eq!(second["members"], json!(["m3", "m4"]));
+		assert_eq!(second["more"], json!(true), "{second}");
+
+		let last = run_tool(
+			json!({"name": "grandma", "after": "m4"}),
+			ctx_at(&base, "anna-token"),
+		)
+		.await;
+		assert_eq!(last["members"], json!(["m5"]));
+		assert!(last.get("more").is_none(), "the end omits it: {last}");
+	}
+
 	/// The gate: a second member's own token, asked for the first
 	/// member's view by name, sees nothing of it — their own (empty or
-	/// unrelated) views, never the first member's.
+	/// unrelated) views, never the first member's, and that includes its
+	/// members.
 	#[tokio::test]
 	async fn a_second_member_sees_nothing_of_the_firsts_views() {
 		let b = Arc::new(FakeMedia::default());
@@ -279,6 +391,11 @@ mod tests {
 				.unwrap()
 				.contains("No view called")
 		);
+
+		// bob's own view, looked up by name, answers with only his own
+		// member — never anna's m1..m5
+		let bob_own = run_tool(json!({"name": "tax"}), ctx_at(&base, "bob-token")).await;
+		assert_eq!(bob_own["members"], json!(["t1"]), "{bob_own}");
 
 		let cookies = b.cookies.lock().unwrap();
 		assert!(cookies.iter().all(|c| c == "auth=bob-token"));

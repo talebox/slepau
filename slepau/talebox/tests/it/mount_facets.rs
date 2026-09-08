@@ -1,14 +1,24 @@
-//! **The facet rooms, live** (docs/anchor.md M4 "the mount", docs/lanli.md
-//! L2): a real lanli serving facet views over its socket **through the
-//! front door**, dacru's `FacetRooms` rendering them kernel-free — the
-//! same split every mount suite uses (the fuser glue above this surface is
-//! one `if` per syscall) — and a leaf faulting its bytes in through the
-//! shared blob cache off media's real blob door.
+//! **The views, live under `kurji/`** (docs/anchor.md M4 "the mount",
+//! docs/kurji.md seam 4): a real kurji view — membership + layout,
+//! `docs/kurji.md`'s own unit of organization — rendered kernel-free
+//! through `dacru::media::MediaRoom`'s views tier, the way `kurji/`'s own
+//! fallback chain reaches it (`dacru/src/fs.rs`: a real record's name
+//! wins, then a facet room's, then a view's). lanli's older derived
+//! views (`by-date`, `by-kind`, `docs/lanli.md`'s "the doors keep their
+//! names for now") render beside it off `dacru::facets::FacetRooms`, the
+//! same split every mount suite uses (the fuser glue above this surface
+//! is one `if` per syscall) — and a leaf faulting its bytes in through
+//! the shared blob cache off media's real blob door.
 //!
 //! The other half of the gate is the graceful path: **lanli absent means
-//! the rooms are absent and nothing else changes.** The librarian is
-//! killed mid-test and a fresh session finds no rooms, no error — while
-//! the hosts room beside it keeps reading the very same attic.
+//! its rooms are absent and nothing else changes.** The librarian is
+//! killed mid-test and a fresh session finds no facet rooms, no error —
+//! while the hosts room beside it keeps reading the very same attic, and
+//! — the honesty rule at the filesystem layer (`docs/kurji.md`,
+//! "Honesty") — a kurji view built on media's own facts (kind, arrival,
+//! date) needs no librarian at all: it renders on, lanli or no lanli,
+//! because kurji keeps the records and only a meaning filter (label,
+//! person, event, text) would ever need a placard.
 
 use std::{
 	fs,
@@ -20,13 +30,15 @@ use client::blobs::BlobCache;
 use dacru::{
 	facets::{FacetRooms, NodeFacets},
 	hosts::{HOSTS_ROOT_INO, HostsRoom},
+	media::MediaRoom,
 };
+use serde_json::json;
 
 use crate::{
 	ingest::{dacru_at, hostname, put, sign_in},
 	lanli::{ask, lanli_at, tiff_with_taken},
 	mount_hosts::door_config,
-	node::{self, Node, Spawn, poll},
+	node::{self, Node, Spawn, poll, request},
 	tmp::TmpDir,
 };
 
@@ -46,6 +58,28 @@ fn rooms_at(box_: &Node, cookie: &str, cache: Arc<Mutex<BlobCache>>) -> FacetRoo
 	)
 	.expect("a facet wire");
 	FacetRooms::new(Box::new(wire), cache)
+}
+
+/// A media room over the shared cache, exactly the shape `mount()`
+/// assembles: one courier of its own, dialing media's real `/media/stream`
+/// (`door_config`, the same door the flat counter and the views tier both
+/// ride). `data` is a scratch dir of its own for the dock's journal/spool
+/// — unused by this suite (nothing here drops a file into the counter),
+/// kept only because `MediaRoom::new` needs somewhere to put it.
+fn media_room_at(
+	box_: &Node,
+	cookie: &str,
+	cache: Arc<Mutex<BlobCache>>,
+	data: &std::path::Path,
+) -> MediaRoom {
+	fs::create_dir_all(data).unwrap();
+	MediaRoom::new(
+		door_config(box_),
+		Some(node::token_of(cookie).into()),
+		cache,
+		data,
+	)
+	.expect("a media room")
 }
 
 #[test]
@@ -70,6 +104,31 @@ fn the_rooms_render_lanlis_views_and_vanish_gracefully_without_it() {
 	sign_in(&data, &box_, &cookie);
 	let (ok, out) = dacru_at(&data, &root).wait_out();
 	assert!(ok, "the ingest finishes clean:\n{out}");
+
+	// A real kurji view — membership + layout, the doc's own unit of
+	// organization — over media's own real door. `kind: image` is
+	// `Filter::is_local`: media judges it off the probe alone, no lanli
+	// round trip, so this view's own rendering below never depends on the
+	// librarian being alive at all.
+	let (status, created) = request(
+		box_.ports.media,
+		"POST",
+		"/views",
+		Some(
+			&json!({
+				"name": "photos",
+				"membership": {
+					"all_of": [{ "type": "kind", "value": "image" }],
+					"any_of": [], "none_of": [], "folders": [],
+				},
+				"layout": { "shape": "flat", "name": "given" },
+			})
+			.to_string(),
+		),
+		Some(&cookie),
+	);
+	assert_eq!(status, 200, "the view is created: {created}");
+	let view_name = node::json(&created)["name"].as_str().unwrap().to_string();
 
 	// Let lanli settle first (through its own socket), so the rooms below
 	// assert rendering, not timing
@@ -147,9 +206,59 @@ fn the_rooms_render_lanlis_views_and_vanish_gracefully_without_it() {
 		"the cache holds the bytes now"
 	);
 
+	// The view itself, under `kurji/`'s own fallback chain (past real
+	// records and facet rooms — `dacru/src/fs.rs`), driven kernel-free the
+	// same way: one lookup, one readdir, one open — never a fake wire.
+	let mut media_room =
+		media_room_at(&box_, &cookie, cache.clone(), &scratch.join("media_room"));
+	let view_root = poll(SETTLE, Duration::from_millis(300), || {
+		media_room.root_view_lookup(&view_name).ok()
+	})
+	.expect("the view's own root renders under kurji/");
+	assert!(view_root.is_dir);
+	let members = poll(SETTLE, Duration::from_millis(300), || {
+		media_room.readdir(view_root.ino).ok()
+	})
+	.expect("the view's content lands");
+	// Just the one real member beside the view's own two synthetic files
+	// (`.librarian`, `.status`) — anchor-ingested content wears no name of
+	// its own in media's counter (that's lanli's own provenance knowledge,
+	// not media's `Media.name`), so `NameScheme::Given` renders it by id;
+	// the point here is the *content*, proven by the open below, not the
+	// dirname an unnamed record happens to wear.
+	let real: Vec<&dacru::hosts::Entry> = members
+		.iter()
+		.filter(|e| !e.name.starts_with('.'))
+		.collect();
+	assert_eq!(
+		real.len(),
+		1,
+		"the kind filter alone finds the one photo, no model, no lanli: {:?}",
+		members.iter().map(|e| &e.name).collect::<Vec<_>>()
+	);
+	let leaf_name = real[0].name.clone();
+	let leaf = media_room
+		.lookup(view_root.ino, &leaf_name)
+		.expect("the leaf renders inside the view");
+	// (Not asserting `is_placeholder` here: the blob cache is shared with
+	// the facet rooms above, `docs/dacru.md`'s real-mount shape, and the
+	// identical content already faulted in through `by-date/`'s own leaf —
+	// so this open reads the shared cache, the same content once, never
+	// twice, which is the point.)
+	media_room
+		.open(leaf.ino, false, false)
+		.expect("a read-open faults in");
+	assert_eq!(
+		media_room.read(leaf.ino, 0, 1 << 20).unwrap(),
+		tif,
+		"the view's own bytes, byte for byte, off the same blob cache the facet rooms share"
+	);
+	media_room.release(leaf.ino).ok();
+
 	// The graceful path: the box stops carrying lanli (the child dies; the
 	// front door now answers 502 for /lanli/*). A fresh session finds no
-	// rooms and no error — and the attic beside them reads on unbothered.
+	// facet rooms and no error — and the attic beside them reads on
+	// unbothered.
 	drop(librarian);
 	let mut fresh = rooms_at(&box_, &cookie, cache.clone());
 	assert!(
@@ -157,6 +266,26 @@ fn the_rooms_render_lanlis_views_and_vanish_gracefully_without_it() {
 		"no lanli, no rooms — one debug line, never an error"
 	);
 	assert!(fresh.lookup_room("by-date").is_none());
+
+	// **The honesty rule at the filesystem layer** (`docs/kurji.md`,
+	// "Honesty"): kurji's own view never needed a librarian to begin
+	// with, so it renders on exactly as before — a `kind` filter is
+	// media's own fact, never a placard lanli would have to write.
+	let mut still =
+		media_room_at(&box_, &cookie, cache.clone(), &scratch.join("media_room_2"));
+	let still_root = poll(SETTLE, Duration::from_millis(300), || {
+		still.root_view_lookup(&view_name).ok()
+	})
+	.expect("a local-only view survives the librarian's death");
+	let still_names: Vec<String> = poll(SETTLE, Duration::from_millis(300), || {
+		still.readdir(still_root.ino).ok()
+	})
+	.expect("…and still lists its member")
+	.into_iter()
+	.map(|e| e.name)
+	.filter(|n| !n.starts_with('.'))
+	.collect();
+	assert_eq!(still_names, [leaf_name]);
 
 	let mut hosts = HostsRoom::new(
 		door_config(&box_),

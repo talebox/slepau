@@ -1093,3 +1093,190 @@ fn correcting_reads_a_date_and_taking_it_back_forgets_it_everywhere() {
 	let (_, resolved) = resolve(&cookie);
 	assert_eq!(resolved["ids"], json!([]), "forgotten: {resolved}");
 }
+
+// ── the new join: a told label reaching a kurji view ───────────────────
+
+/// What this test's canned reader always answers `POST /correct`'s
+/// sentence with: no date, a place (the reader's cue for `Told.label`),
+/// the sentence as the note — enough to prove the join without needing
+/// the reader to actually parse English (`stub_when` above already pins
+/// that it sits behind the door; this one exists only to hand back a
+/// `place`, which `stub_when` never does).
+async fn stub_when_place(axum::Json(_body): axum::Json<Value>) -> axum::Json<Value> {
+	axum::Json(json!({
+		"choices": [ { "message": {
+			"content": null,
+			"tool_calls": [ { "id": "call_1", "type": "function",
+				"function": {
+					"name": "read_when",
+					"arguments": r#"{"date": null, "place": "wedding", "note": "put it in wedding"}"#,
+				} } ],
+		} } ],
+		"usage": { "total_tokens": 12 },
+	}))
+}
+
+fn stub_when_place_upstream(rt: &tokio::runtime::Runtime) -> String {
+	let app = axum::Router::new()
+		.route("/v1/chat/completions", axum::routing::post(stub_when_place));
+	let listener = rt
+		.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+		.unwrap();
+	let addr = listener.local_addr().unwrap();
+	rt.spawn(async move { axum::serve(listener, app).await.unwrap() });
+	format!("http://{addr}")
+}
+
+/// **The new join** (`docs/kurji.md`: "lanli writes the placards; the
+/// user's hands do all the placing" — and the placard still has to
+/// *reach* a view somehow): a label a person told through `POST
+/// /lanli/correct` resolves through `POST /lanli/resolve` into a real
+/// kurji view's own membership (`GET /media/views/{id}`, media's
+/// `Filter::Label` — the one meaning quartet member every other filter
+/// in `docs/kurji.md`'s table is `is_local` and never dials lanli at
+/// all). Media needs its own `LANLI_SOCKET` for this — the box carries
+/// it exactly the way `mount_facets.rs`'s rooms already prove works —
+/// and no model call rides the path once the correction landed: `POST
+/// /resolve` and `resolve_membership` both answer off the index and
+/// `told` alone.
+///
+/// This cell was written red and left red on purpose: the first time a
+/// meaning filter actually reached lanli over the wire, `GET
+/// /media/views/{id}` answered nothing at all. Two agents found it the
+/// same afternoon from opposite directions — this one writing the join,
+/// and a blind hunt that had never read the source — and the cause was a
+/// blocking `reqwest` client used inside an async handler with a DB read
+/// lock in hand. Fixed 2026-09-08: meaning filters are asked over an
+/// async client *before* any lock is taken. Green since.
+#[test]
+fn a_told_label_reaches_a_kurji_views_membership_through_resolve() {
+	let rt = tokio::runtime::Builder::new_multi_thread()
+		.enable_all()
+		.build()
+		.unwrap();
+	let upstream = stub_when_place_upstream(&rt);
+
+	let lanli_port = node::free_port();
+	let box_ = Spawn::new("lanli", "join")
+		.env("LANLI_SOCKET", format!("127.0.0.1:{lanli_port}"))
+		.start();
+	let cookie = node::super_cookie(&box_);
+	let scratch = TmpDir::new("lanli", "join_home");
+	let librarian = lanli_at(&box_, &scratch.join("librarian"), lanli_port, &[(
+		"LANLI_UPSTREAM_URL",
+		upstream.clone(),
+	)]);
+
+	let root = scratch.join("home");
+	fs::create_dir_all(&root).unwrap();
+	put(&root, "photos/one.png", PIXEL);
+	let b3 = blake3::hash(PIXEL).to_hex().to_string();
+	let data = scratch.join("dacru");
+	sign_in(&data, &box_, &cookie);
+	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
+	assert!(ok, "the ingest finishes clean:\n{out}");
+
+	// The floor lands with no model call at all
+	let media_id = poll(SETTLE, Duration::from_millis(250), || {
+		let images = ask(&rt, librarian.port, &cookie, "facets/kind/image").ok()?;
+		images["files"]
+			.as_array()?
+			.iter()
+			.find(|f| f["b3"] == json!(b3))?
+			.get("media")?
+			.as_str()
+			.map(String::from)
+	})
+	.expect("the floor never needs a model");
+
+	// "put it in wedding" — read into a label, the same door seam 3 gates
+	let body = json!({ "b3s": [b3], "text": "put it in wedding" });
+	let (code, corrected) = door(
+		&librarian,
+		"POST",
+		"/correct",
+		Some(&body.to_string()),
+		&cookie,
+	);
+	assert_eq!(code, 200, "{corrected}");
+	assert_eq!(corrected["label"], "wedding", "{corrected}");
+	let told_id = corrected["id"].as_str().unwrap().to_string();
+
+	// A real kurji view, membership naming the same word — media's own
+	// door, media's own `Filter::Label`, resolved through lanli
+	let make_view = |cookie: &str| {
+		request(
+			box_.ports.media,
+			"POST",
+			"/views",
+			Some(
+				&json!({
+					"name": "wedding photos",
+					"membership": {
+						"all_of": [{ "type": "label", "value": "wedding" }],
+						"any_of": [], "none_of": [], "folders": [],
+					},
+					"layout": { "shape": "flat", "name": "given" },
+				})
+				.to_string(),
+			),
+			Some(cookie),
+		)
+	};
+	let (status, created) = make_view(&cookie);
+	assert_eq!(status, 200, "the view is created: {created}");
+	let view_id = node::json(&created)["id"].as_str().unwrap().to_string();
+
+	// The join itself: the view's own count and members answer through
+	// what the person told the librarian, no re-save, no model call
+	let get_view = |id: &str, cookie: &str| {
+		request(
+			box_.ports.media,
+			"GET",
+			&format!("/views/{id}"),
+			None,
+			Some(cookie),
+		)
+	};
+	let settled = poll(SETTLE, Duration::from_millis(250), || {
+		let (_, v) = get_view(&view_id, &cookie);
+		let v = node::json(&v);
+		(v["count"] == json!(1)).then_some(v)
+	});
+	let Some(view) = settled else {
+		panic!("the view never picked up the told label through lanli's /resolve");
+	};
+	assert_eq!(view["members"], json!([media_id]), "{view}");
+
+	// Scoped: a second member's own view, same word, sees nothing of it —
+	// the meaning filter is resolved through lanli, and lanli's own
+	// scoping invariant holds all the way through
+	node::new_member(&box_, &cookie, "nadia4", "nadia4");
+	let nadia = node::login(&box_, "nadia4", "nadia4");
+	let (status, created2) = make_view(&nadia);
+	assert_eq!(status, 200, "{created2}");
+	let their_view_id = node::json(&created2)["id"].as_str().unwrap().to_string();
+	let (_, their_view) = get_view(&their_view_id, &nadia);
+	assert_eq!(
+		node::json(&their_view)["count"],
+		json!(0),
+		"nothing of the first member's word: {their_view}"
+	);
+
+	// Taking the word back forgets it retroactively — the view's own
+	// membership, never re-saved, answers empty on the very next ask
+	let (code, _) = door(
+		&librarian,
+		"DELETE",
+		&format!("/told/{told_id}"),
+		None,
+		&cookie,
+	);
+	assert_eq!(code, 200);
+	let (_, after) = get_view(&view_id, &cookie);
+	assert_eq!(
+		node::json(&after)["count"],
+		json!(0),
+		"the view forgets the moment lanli does: {after}"
+	);
+}

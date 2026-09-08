@@ -128,6 +128,17 @@ test("inventory_line speaks the corpus's own words for kind and arrival", () => 
 	assert.equal(inventory_line(make_filter("arrival", "drop"), 9), "9 added by hand")
 })
 
+// `GET /lanli/vocabulary`'s own rows (`docs/kurji.md`, "Where views are
+// born": "3 people named, 14 events guessed, 61 things that look like
+// invoices") are already `{filter, count}` — the exact shape
+// `inventory_line` renders, so the builder's wire is additive: no new
+// rendering path for a vocabulary row.
+test("inventory_line renders the vocabulary door's own label/person/event rows", () => {
+	assert.equal(inventory_line(make_filter("person", "rosa"), 3), '3 — Person "rosa"')
+	assert.equal(inventory_line(make_filter("event", "lake trip"), 14), '14 — Event "lake trip"')
+	assert.equal(inventory_line(make_filter("label", "invoices"), 61), '61 — Label "invoices"')
+})
+
 test("refusal_sentence keeps the sentence and drops only the wire's status code", () => {
 	assert.equal(
 		refusal_sentence("400 A date range filter can't be made true by a drop — try Added by hand instead."),

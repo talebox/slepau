@@ -182,9 +182,11 @@ const ARRIVAL_PLURAL = { drop: "added by hand", ingest: "ingested" }
  * One inventory row, in the corpus's own words — the builder's
  * "before any filter is chosen" line (`docs/kurji.md`'s worked example:
  * "3 people named, 14 events guessed, 61 things that look like
- * invoices"). Only `kind`/`arrival` are wired to a real count today
- * (media resolves both alone, no lanli round trip) — see the module doc
- * for why a named vocabulary breakdown waits on a lanli door.
+ * invoices"). `kind`/`arrival` rows are probed one at a time against the
+ * record under edit (media resolves both alone, no lanli round trip);
+ * `label`/`person`/`event` rows ride in pre-counted off `GET
+ * /lanli/vocabulary` (`ViewBuilder.svelte`'s `load_inventory`) — same
+ * `{filter, count}` shape, same rendering, one fewer round trip each.
  */
 export const inventory_line = (filter, count) => {
 	const n = count_word(count)

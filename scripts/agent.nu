@@ -14,6 +14,7 @@ use build.nu *
 # a pty, so tty detection (cargo's, libtest's, chalk's) colors for them.
 def --env agent_env [] {
 	load_env_dev
+	no_incremental
 	$env.CARGO_TERM_COLOR = "never"
 	$env.CARGO_TERM_PROGRESS_WHEN = "never"
 	$env.NO_COLOR = "1"

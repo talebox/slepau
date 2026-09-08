@@ -76,6 +76,7 @@ def node_tests [files: list<string>, suite_env: record]: nothing -> int {
 # `cargo test -p <package>`.
 export def "test unit" [package: string] {
 	load_env_dev
+	no_incremental
 
 	cargo test --package $package
 }
@@ -83,6 +84,7 @@ export def "test unit" [package: string] {
 # `cargo bench -p <package>`.
 export def "test bench" [package: string] {
 	load_env_dev
+	no_incremental
 
 	cargo bench --package $package -- --nocapture
 }
@@ -101,6 +103,7 @@ export def "test matrix" [
 	--cell: string # floor B: one named cell against real boxes (planned)
 ] {
 	load_env_dev
+	no_incremental
 
 	if ($cell | is-not-empty) {
 		error make {msg: $"floor B isn't built yet — no cell '($cell)' to run; the catalog and its build order are in docs/matrix.md"}
@@ -122,6 +125,7 @@ export def "test matrix" [
 # identical tests against one `talebox` process instead of three services.
 export def "test e2e" [--release, --one-binary] {
 	load_env_dev
+	no_incremental
 
 	let cargo = (cargo_profile $release)
 	print "[e2e] building the headless client…"
@@ -161,6 +165,7 @@ export def "test e2e" [--release, --one-binary] {
 # instrument 2, step 5).
 export def "test app" [--release] {
 	load_env_dev
+	no_incremental
 
 	let cargo = (cargo_profile $release)
 	print "[app] building the headless shell…"
@@ -244,6 +249,7 @@ export def "test drill" [
 	--keep # leave the box and the corpus standing
 ] {
 	load_env_dev
+	no_incremental
 
 	let cargo = (cargo_profile $release)
 	print "[drill] building dacru…"
@@ -534,6 +540,7 @@ export def "test fed" [
 	--m1 # stop after M1's acceptance; skip the five walkthroughs
 ] {
 	load_env_dev
+	no_incremental
 
 	let lane = (fed up --release=$release --label "fed")
 	let t = $lane.dir

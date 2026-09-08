@@ -60,8 +60,12 @@ tauri-plugin-fs = "2"
 notify-rust = "4"
 
 [profile.release]
-# Matches the root workspace: thin LTO, line tables generated then stripped
-# from the shipped binary — frames keep their names, they just lose file:line.
+# Matches the root workspace: thin LTO, no DWARF in the shipped binary —
+# frames keep their names, they just lose file:line.
 lto = "thin"
-debug = "line-tables-only"
+debug = 0
 strip = "debuginfo"
+
+# Matches the root workspace.
+[profile.dev]
+debug = "line-tables-only"

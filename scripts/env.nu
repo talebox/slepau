@@ -21,3 +21,13 @@ export def --env load_env_dev [] {
 	load_env
 	open "config/dev.toml" | load-env
 }
+
+# Cargo's incremental cache is a per-fingerprint pile that nothing ever
+# collects — two days of building left 26 GB in target/debug/incremental.
+# The batch lanes (agents, tests) compile once and throw the result away, so
+# it buys them nothing; the dev's interactive loop keeps it. Note this does
+# refingerprint workspace crates, so alternating a batch lane with `dev up`
+# rebuilds the leaf crates each way — deps are untouched either way.
+export def --env no_incremental [] {
+	$env.CARGO_INCREMENTAL = "0"
+}

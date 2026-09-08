@@ -66,7 +66,7 @@ is a `SignedRelease` — a JSON document, root-signed:
     "pool_format": 1,         // the head format the shipped build *writes*
     "built_secs": 1767556923,
     "artifacts": [{
-      "kind": "node",         // node | dacru | desktop | apk | arch
+      "kind": "node",         // node | dacru | desktop | apk | arch — open, see below
       "target": "x86_64-unknown-linux-gnu",
       "name": "talebox",
       "address": "…",         // blake3 of the SEALED bytes — the pool address
@@ -197,6 +197,50 @@ staged write — takes one `DirLock` on `<dir>` for its duration, so the
 CLI beside a running node, or two supervisors' ticks, never both
 "finish" one flip and both report success.
 
+### When the binary never reaches `main`
+
+Everything above is marked by the node itself, from inside its own
+process — which can only cover a binary that *starts*. One that dies in
+the dynamic linker (a symbol version this box's libc does not have, a bad
+interpreter, a torn write that still looks enough like an ELF to exec)
+marks nothing: systemd saw the start, we did not. The attempt list stays
+empty, the crash-loop never trips, and the rollback built for exactly
+this never fires. On 2026-09-07 a node self-updated into a build its libc
+could not load and sat in `activating` until a human noticed;
+`talebox.boots.json` read `"attempts": []` the whole time.
+
+The supervisor's half closes it, and it is a drop-in rather than code —
+`slepau/talebox/pkg/boot-contract.conf`, installed beside the unit:
+
+```ini
+ExecStopPost=-/bin/sh -c 'case "${EXIT_STATUS}" in 126|127|203) exec "${TALEBOX_HOME}/talebox.prev" release boot --into "${TALEBOX_HOME}" ;; esac'
+```
+
+The previous binary — by construction the last one that worked on this
+box — records the attempt on the front binary's behalf. Three of them and
+`release boot` moves `.prev` back into place and poisons the version, so
+the node will not re-stage the build that just broke it. The same file
+sets `StartLimitBurst`, because without one systemd restarts forever and
+a dead node looks busy; the burst has to outlast the rollback, which
+needs three strikes plus the start that runs the restored binary.
+
+Two things make it safe to run a second `talebox` beside a dead one. The
+`DirLock` above is already taken by every entry point, so the CLI and a
+node can never both "finish" one flip. And the exit codes are gated to
+the ones that mean *never reached `main`* — 127 the loader refused it,
+126 not executable, 203 systemd could not exec it — because any other
+code means the in-process mark already ran, and marking twice would count
+one bad start as two.
+
+`--version` is left out on purpose. The hook is running the *previous*
+binary, so its own version is the wrong answer, and wrong quietly:
+`mark_started` reads an unfamiliar version as a clean slate and relabels
+the ledger, after which the count climbs happily under the wrong name.
+The rollback still fires — it just blames, and poisons, the one build
+known to run on this box, and never names the one that actually broke.
+Omitted, `release boot` resolves it to whatever the ledger says is in
+front, which is what the promote wrote there.
+
 Every one of these returns plain data — `Rollback`, `Promotion`,
 `Staged`, `Check` — because `pool` does not know vreji exists. The
 caller writes the record; the doc requires one on rollback.
@@ -303,6 +347,27 @@ releases was the bug that taught us. Publishing *fewer* artifact kinds
 than the head before is legal and said out loud: `publish` prints a
 `⚠ carries no …` line per dropped `kind/target`, because it is usually
 a forgotten `--apk`.
+
+Publishing a *newer* kind is legal too, and this is the half that has to
+be built rather than merely allowed. `kind` is an open set: a name this
+build has no variant for parses to `Kind::Other` and is carried, shown
+and skipped — never staged, and never given the executable bit, because
+a build that cannot name a file cannot know it is safe to run. It keeps
+its bytes verbatim, which is what lets the root signature still verify
+over it: the preimage spells the kind out, so an unknown one has to
+round-trip exactly or nothing after it verifies either.
+
+Closed, it would not be a skipped artifact — it would be a refused
+*document*. The node fails to parse the whole release and stops seeing
+updates at all, over a file it was never going to install, and
+`RELEASE_FORMAT` never fires because the layout did not change. Adding
+`dacru` and `arch` on 2026-08-28 did exactly that to every node still on
+0.7.8: `unknown variant 'dacru', expected one of 'node', 'desktop',
+'apk'`, and the only way out was a hand-cut release carrying nothing but
+the kinds those nodes already knew. The strictness that is right for a
+maintainer typing `--artifact` is wrong for a document a stranger's
+newer build signed, so `FromStr` stays strict and only the wire is
+lenient.
 
 ## The household's pacman repo
 

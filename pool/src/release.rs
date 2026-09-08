@@ -244,8 +244,18 @@ pub fn root_public(path: &Path) -> PoolResult<[u8; 32]> {
 
 /// What a built file is for. The mode rides the kind: a node binary is
 /// executed, an APK is installed.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
+///
+/// **Open on purpose.** A release document is signed once and read by every
+/// node in the field, including ones built before the kind they are reading
+/// existed. A closed enum turns that into a refusal of the whole document —
+/// the node stops seeing releases at all, over an artifact it was never
+/// going to install. (This is not hypothetical: adding `dacru` and `arch`
+/// did exactly that to every node still on 0.7.8.) So an unknown name
+/// parses to [`Kind::Other`] and keeps its bytes verbatim, which is what
+/// lets the signature still verify — the preimage spells the kind, so
+/// round-tripping the name exactly is the difference between skipping one
+/// artifact and refusing the release that carries it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
 	/// The node binary, one per arch. What self-update replaces.
 	#[default]
@@ -262,24 +272,43 @@ pub enum Kind {
 	/// [`Kind::Desktop`] — one bundle per triple — so this kind carries only
 	/// what pacman reads to find it.
 	Arch,
+	/// A kind some newer build publishes and this one has no name for.
+	/// Carried, shown, and skipped — never staged, never executable.
+	Other(String),
 }
 
 impl Kind {
-	pub fn as_str(&self) -> &'static str {
+	/// The wire name. Borrowed, not `'static`: an unknown kind's name lives
+	/// in the value, and spelling it back exactly is what keeps the
+	/// signature verifiable.
+	pub fn as_str(&self) -> &str {
 		match self {
 			Self::Node => "node",
 			Self::Dacru => "dacru",
 			Self::Desktop => "desktop",
 			Self::Apk => "apk",
 			Self::Arch => "arch",
+			Self::Other(name) => name,
 		}
+	}
+
+	/// True when this build has no idea what the artifact is for.
+	pub fn is_unknown(&self) -> bool { matches!(self, Self::Other(_)) }
+
+	/// A kind name read off a signed document. Unknown is a *value* here,
+	/// not an error — see the type's own note. A known name never becomes
+	/// [`Self::Other`], so no two values can ever spell the same kind.
+	fn from_wire(v: &str) -> Self {
+		v.parse().unwrap_or_else(|_| Self::Other(v.to_owned()))
 	}
 
 	/// The permission bits a staged artifact gets.
 	pub fn mode(&self) -> u32 {
 		match self {
 			Self::Node | Self::Dacru => 0o755,
-			Self::Desktop | Self::Apk | Self::Arch => 0o644,
+			// An unknown kind never gets the executable bit. This build cannot
+			// know what the file is, and nothing here will run it.
+			Self::Desktop | Self::Apk | Self::Arch | Self::Other(_) => 0o644,
 		}
 	}
 
@@ -292,8 +321,27 @@ impl Kind {
 	}
 }
 
+// A hand-written codec rather than a derive, and the asymmetry is the
+// point: what a *publisher* types is checked, what a signed *document*
+// says is preserved. See [`Kind::Other`] and [`Kind::from_str`].
+impl Serialize for Kind {
+	fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+		s.serialize_str(self.as_str())
+	}
+}
+
+impl<'de> Deserialize<'de> for Kind {
+	fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+		Ok(Self::from_wire(&String::deserialize(d)?))
+	}
+}
+
 impl FromStr for Kind {
 	type Err = PoolError;
+	/// Strict, and deliberately so: this is what a maintainer types at
+	/// `--artifact` and what a `{kind}` URL segment carries. A typo there is
+	/// a mistake to refuse, not a kind to invent. Leniency belongs only
+	/// where a signed document from a newer build is speaking.
 	fn from_str(v: &str) -> PoolResult<Self> {
 		match v {
 			"node" => Ok(Self::Node),
@@ -429,11 +477,11 @@ pub struct Release {
 
 impl Release {
 	/// The artifact for one kind and target, if this release carries one.
-	pub fn pick(&self, kind: Kind, target: &str) -> Option<&Artifact> {
+	pub fn pick(&self, kind: &Kind, target: &str) -> Option<&Artifact> {
 		self
 			.artifacts
 			.iter()
-			.find(|a| a.kind == kind && a.target == target)
+			.find(|a| &a.kind == kind && a.target == target)
 	}
 
 	/// What the root key actually signs.
@@ -1184,7 +1232,7 @@ impl<'a> Channel<'a> {
 		}
 		let target = want.target.clone().unwrap_or_else(host_target);
 		let artifact = release
-			.pick(want.kind, &target)
+			.pick(&want.kind, &target)
 			.ok_or_else(|| {
 				PoolError::Refused(format!(
 					"{} {} carries no {} artifact for {target}",
@@ -1249,7 +1297,7 @@ impl<'a> Channel<'a> {
 		let (address, fresh) = self.pool.put_artifact(&self.dataset, &plain)?;
 		Ok((
 			Artifact {
-				kind: new.kind,
+				kind: new.kind.clone(),
 				target: new.target.clone(),
 				name,
 				address,

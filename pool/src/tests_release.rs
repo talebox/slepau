@@ -3,6 +3,7 @@
 use std::{
 	fs,
 	path::{Path, PathBuf},
+	str::FromStr,
 };
 
 use crate::{
@@ -1062,7 +1063,7 @@ fn a_channel_head_survives_gc_and_lands_in_a_sealed_export() {
 	assert_eq!(fs::read(&staged.path).unwrap(), node);
 	assert_eq!(
 		there
-			.artifact_bytes(release.pick(Kind::Apk, "android").unwrap())
+			.artifact_bytes(release.pick(&Kind::Apk, "android").unwrap())
 			.unwrap(),
 		apk,
 		"a phone installs the family's own APK from the node"
@@ -2036,4 +2037,206 @@ fn two_updaters_over_one_folder_never_both_flip() {
 		assert!(!updater.next().exists());
 		assert!(!updater.dir().join("talebox.flip.json").exists());
 	}
+}
+
+/// The shape of the bug this type is built around. A publisher on a newer
+/// build adds an artifact kind; every node already in the field reads that
+/// same signed document. Closed, the unknown name fails the parse of the
+/// *whole* release, and the node stops seeing updates at all — over a file
+/// it was never going to install. Not hypothetical: adding `dacru` and
+/// `arch` did exactly this to every node still on 0.7.8.
+#[test]
+fn a_kind_this_build_has_no_name_for_is_carried_not_refused() {
+	let (pool, dir) = pool("unknown_kind");
+	let node = program(7, 40_000);
+	let key = root(&dir);
+	let channel = Channel::open(&pool, key.public(), STABLE).unwrap();
+
+	// Standing in for a newer publisher: two files, one of which this build
+	// would have no name for if it were reading rather than writing.
+	channel
+		.publish(&key, &PublishOptions {
+			version: "0.2.0".into(),
+			artifacts: vec![
+				NewArtifact {
+					kind: Kind::Node,
+					target: host_target(),
+					path: built(&dir, "talebox-0.2.0", &node),
+					name: Some("talebox".into()),
+				},
+				NewArtifact {
+					kind: Kind::Other("flatpak".into()),
+					target: "x86_64".into(),
+					path: built(&dir, "talebox.flatpak", &program(8, 2_000)),
+					name: None,
+				},
+			],
+			notes: "two kinds, one of them from the future".into(),
+			..Default::default()
+		})
+		.unwrap();
+
+	// It parses, and the root signature still verifies over it — which is
+	// the whole trick. The preimage spells the kind out, so an unknown one
+	// has to come back byte for byte or nothing downstream verifies.
+	let release = channel.latest().unwrap().unwrap().release;
+	let odd = release
+		.artifacts
+		.iter()
+		.find(|a| a.kind.is_unknown())
+		.expect("the unknown kind survived the round trip");
+	assert_eq!(odd.kind, Kind::Other("flatpak".into()));
+	assert_eq!(odd.kind.as_str(), "flatpak");
+
+	// Never handed the executable bit: this build cannot know what the file
+	// is for, and nothing here is going to run it.
+	assert_eq!(odd.kind.mode(), 0o644);
+
+	// And the release it rode in on is still an ordinary release — the node
+	// finds its own binary and stages it, which is the part that broke.
+	assert_eq!(channel.check("0.1.0", None).verdict, Verdict::Update {
+		version: "0.2.0".into(),
+		rollback: false,
+	});
+	let updater = Updater::at(dir.join("bin"), "talebox");
+	let staged = channel.stage(&updater, &Want::default()).unwrap();
+	assert_eq!(fs::read(&staged.path).unwrap(), node);
+
+	// A maintainer typing that same word by hand is still refused. Leniency
+	// is for a signed document from a build that knows more than this one,
+	// never for `--artifact` and never for a `{kind}` URL segment.
+	let typo = Kind::from_str("flatpak").unwrap_err();
+	assert!(
+		typo.to_string().contains("is not an artifact kind"),
+		"{typo}"
+	);
+}
+
+/// A node on the head, then promoted onto a build that cannot be executed
+/// at all — not a program that exits non-zero, one the loader refuses, so
+/// nothing of ours runs and nothing of ours can mark the attempt.
+#[cfg(unix)]
+fn promoted_onto_a_build_that_cannot_run(test: &str) -> (Pool, RootKey, Updater, TmpDir) {
+	let (pool, dir) = pool(test);
+	let key = root(&dir);
+	let updater = Updater::at(dir.join("bin"), "talebox");
+	{
+		// Scoped: a `Channel` borrows the pool, and the caller wants both.
+		let channel = Channel::open(&pool, key.public(), STABLE).unwrap();
+		publish_one(&channel, &key, &dir, "0.1.0", &stand_in(0)).unwrap();
+		let staged = channel.stage(&updater, &Want::default()).unwrap();
+		updater.promote(&staged.version).unwrap();
+		assert!(supervise(&updater, "0.1.0"), "0.1.0 comes up");
+
+		publish_one(
+			&channel,
+			&key,
+			&dir,
+			"0.2.0",
+			b"\x7fELF and then nonsense\n",
+		)
+		.unwrap();
+		let staged = channel.stage(&updater, &Want::default()).unwrap();
+		updater.promote(&staged.version).unwrap();
+	}
+	assert!(
+		std::process::Command::new(updater.current())
+			.status()
+			.is_err(),
+		"the promoted build cannot be run at all"
+	);
+	assert_eq!(
+		updater.read_boots().unwrap().attempts.len(),
+		0,
+		"a build that never reaches main marks nothing itself"
+	);
+	(pool, key, updater, dir)
+}
+
+/// The hole `pkg/boot-contract.conf` closes. Every other start in this file
+/// is marked by the binary itself, from inside `main` — which can only
+/// happen for a binary that *reaches* `main`. One that dies in the dynamic
+/// linker marks nothing, so the attempt list stays empty, the crash-loop
+/// never trips, and the rollback built for exactly this never fires. A node
+/// did this on 2026-09-07 and sat in `activating` until a human noticed.
+#[test]
+#[cfg(unix)]
+fn a_binary_that_never_reaches_main_is_rolled_back_by_the_supervisor() {
+	let (pool, key, updater, _dir) = promoted_onto_a_build_that_cannot_run("never_starts");
+	let channel = Channel::open(&pool, key.public(), STABLE).unwrap();
+
+	// What the ledger knows, and all the supervisor needs it to know: which
+	// build is in front. This is what `release boot` resolves `--version`
+	// to when the hook leaves it out, because the hook cannot know it.
+	assert_eq!(updater.read_boots().unwrap().version, "0.2.0");
+
+	// The drop-in's whole job, in three lines: mark the build in front,
+	// ask, act.
+	let mut rolled = None;
+	for _ in 0..BOOT_TRIES + 2 {
+		let in_front = updater.read_boots().unwrap().version;
+		updater.mark_started(&in_front).unwrap();
+		if let Some(looping) = updater.should_roll_back() {
+			assert!(looping.can_roll_back, "{looping}");
+			rolled = Some(updater.roll_back().unwrap());
+			break;
+		}
+	}
+	let record = rolled.expect("the supervisor rolled it back, with no human");
+	assert_eq!(record.from, "0.2.0");
+	assert_eq!(record.to.as_deref(), Some("0.1.0"));
+	assert_eq!(record.attempts, BOOT_TRIES as usize);
+
+	// The box runs again, on the build that works — and it will not
+	// re-stage the one that broke it, which is what ends the loop rather
+	// than merely surviving one turn of it.
+	assert_eq!(fs::read(updater.current()).unwrap(), stand_in(0));
+	assert!(supervise(&updater, "0.1.0"), "the kept build is back");
+	assert_eq!(
+		channel
+			.check("0.1.0", Some(&updater.read_boots().unwrap()))
+			.verdict,
+		Verdict::Poisoned("0.2.0".into())
+	);
+}
+
+/// Why `release boot` defaults `--version` to the ledger rather than to the
+/// caller's own. The hook runs from `.prev` — the last binary that worked
+/// here — so naming *itself* is the obvious thing to write, and it does not
+/// fail loudly. `mark_started` reads an unfamiliar version as a clean slate,
+/// which relabels the ledger on the first mark; after that the count climbs
+/// perfectly well under the wrong name. So the rollback still fires. It
+/// just blames the wrong build — and poisons it, which is the lasting part:
+/// the node ends up refusing the only build that runs here while the one
+/// that cannot run is never named at all.
+#[test]
+#[cfg(unix)]
+fn a_supervisor_that_names_itself_poisons_the_build_that_works() {
+	let (_pool, _key, updater, _dir) =
+		promoted_onto_a_build_that_cannot_run("names_itself");
+
+	let mut rolled = None;
+	for _ in 0..BOOT_TRIES + 2 {
+		updater.mark_started("0.1.0").unwrap();
+		if updater.should_roll_back().is_some() {
+			rolled = Some(updater.roll_back().unwrap());
+			break;
+		}
+	}
+	let record = rolled.expect("it still trips — just not on the build that failed");
+
+	// The damage, and why the default is not a convenience.
+	assert_eq!(
+		record.from, "0.1.0",
+		"the build that works is the one blamed"
+	);
+	let boots = updater.read_boots().unwrap();
+	assert!(
+		boots.is_poisoned("0.1.0"),
+		"and poisoned: this node will now refuse the only build that runs on it"
+	);
+	assert!(
+		!boots.is_poisoned("0.2.0"),
+		"while the build that cannot run is never named at all"
+	);
 }

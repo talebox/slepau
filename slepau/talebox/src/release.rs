@@ -168,7 +168,7 @@ fn one(method: &Method, kind: Kind, target: &str) -> Response {
 		Ok(v) => v,
 		Err(res) => return res,
 	};
-	let Some(artifact) = release.pick(kind, target) else {
+	let Some(artifact) = release.pick(&kind, target) else {
 		return refused(PoolError::Refused(format!(
 			"{} {} carries no {kind} artifact for {target}; it ships {}",
 			channel.name(),
@@ -294,6 +294,7 @@ mod tests {
 	use super::*;
 
 	fn artifact(kind: Kind, name: &str) -> Artifact {
+		let mode = kind.mode();
 		Artifact {
 			kind,
 			target: ANDROID.into(),
@@ -301,7 +302,7 @@ mod tests {
 			address: Address::of(b"whatever"),
 			bytes: 8,
 			digest: [7u8; 32],
-			mode: kind.mode(),
+			mode,
 		}
 	}
 

@@ -434,9 +434,11 @@ pub struct ReleaseBootArgs {
 	pub into: PathBuf,
 	#[arg(long, default_value = "talebox", value_name = "NAME")]
 	pub binary: String,
-	/// The version starting now.
+	/// The version starting now. Left out, it is whatever the boot state
+	/// says is in front — the answer a supervisor hook wants, since the
+	/// binary it runs this with is not the binary that just failed.
 	#[arg(long, value_name = "VERSION")]
-	pub version: String,
+	pub version: Option<String>,
 	/// Report a crash-loop without acting on it.
 	#[arg(long)]
 	pub dry_run: bool,
@@ -724,7 +726,7 @@ fn release(cmd: ReleaseCmd) -> PoolResult<()> {
 				.release;
 			let kind = args.kind.parse::<Kind>()?;
 			let target = args.target.clone().unwrap_or_else(host_target);
-			let artifact = release.pick(kind, &target).ok_or_else(|| {
+			let artifact = release.pick(&kind, &target).ok_or_else(|| {
 				PoolError::Refused(format!(
 					"{} {} carries no {kind} artifact for {target}",
 					args.channel, release.version
@@ -752,11 +754,33 @@ fn release(cmd: ReleaseCmd) -> PoolResult<()> {
 		},
 		ReleaseCmd::Boot(args) => {
 			let updater = Updater::at(&args.into, &args.binary);
-			let boots = updater.mark_started(&args.version)?;
+			// A supervisor hook runs this from the *previous* binary, because
+			// the one in front is the one that will not start. So its own
+			// `VERSION` is the wrong answer, and quietly so: `mark_started`
+			// reads an unfamiliar version as a clean slate, which relabels
+			// the ledger on the first mark. The count then climbs happily
+			// under the wrong name and the rollback still fires — blaming,
+			// and poisoning, the one build known to run here, while the one
+			// that cannot run is never named. The ledger already records
+			// what was promoted; that is the version failing.
+			let version = match args.version.clone() {
+				Some(version) => version,
+				None => {
+					let in_front = updater.read_boots()?.version;
+					if in_front.is_empty() {
+						return Err(PoolError::NotFound(format!(
+							"{:?} was never promoted through here, so there is no version to \
+							 record a start against. Pass --version.",
+							updater.current()
+						)));
+					}
+					in_front
+				},
+			};
+			let boots = updater.mark_started(&version)?;
 			match updater.should_roll_back() {
 				None => println!(
-					"{} starting; {} start(s) on record inside the window.",
-					args.version,
+					"{version} starting; {} start(s) on record inside the window.",
 					boots.recent(updater.policy().grace_secs, crate::now_secs())
 				),
 				Some(looping) => {

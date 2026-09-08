@@ -191,6 +191,7 @@ impl DB {
 		b3s: &[B3],
 		group: Option<&str>,
 		text: &str,
+		label: Option<&str>,
 		reading: Option<crate::when::Reading>,
 		now: u64,
 	) -> Result<Told, String> {
@@ -228,7 +229,7 @@ impl DB {
 				(owned, None)
 			},
 		};
-		let (date, label, note) = match reading {
+		let (date, read_label, note) = match reading {
 			Some(r) => {
 				let note = if r.note.is_empty() {
 					text.to_string()
@@ -239,6 +240,15 @@ impl DB {
 			},
 			None => (None, None, text.to_string()),
 		};
+		// A label the caller named outright wins over one the reader found:
+		// they know what they meant, and a box with no model configured has
+		// no reader at all — which is exactly when a label a person put on
+		// something must still land (`docs/kurji.md`'s "always invertible").
+		let label = label
+			.map(str::trim)
+			.filter(|l| !l.is_empty())
+			.map(str::to_string)
+			.or(read_label);
 		let row = Told {
 			id: told_id(user, now, &note, &target_b3s, target_group.as_deref()),
 			b3s: target_b3s,
@@ -281,6 +291,19 @@ impl DB {
 			.filter(|t| t.covers(b3, groups))
 			.collect();
 		rows.sort_by(|a, b| a.when.cmp(&b.when).then(a.id.cmp(&b.id)));
+		rows
+	}
+
+	/// `GET /told` — the table, as its author: everything *you* have said,
+	/// newest first. `told_for` is the per-content lookup; this is the
+	/// dataset itself, and without it nothing can show a person their own
+	/// words, nor find the id `DELETE /told/{id}` wants (`docs/lanli.md`,
+	/// §Memory: "the one dataset nobody can re-derive … scoped to what you
+	/// own"). Author-scoped, like the delete: someone else's word about
+	/// your content is theirs to take back, not yours.
+	pub fn told_by(&self, user: &str) -> Vec<&Told> {
+		let mut rows: Vec<&Told> = self.told().values().filter(|t| t.by == user).collect();
+		rows.sort_by(|a, b| b.when.cmp(&a.when).then(a.id.cmp(&b.id)));
 		rows
 	}
 
@@ -353,6 +376,35 @@ mod tests {
 		assert_eq!(db.told_for("anna", &b).len(), 0, "nothing said about b");
 	}
 
+	/// `docs/lanli.md`, §Memory: told is "the one dataset nobody can
+	/// re-derive … scoped to what you own", and `DELETE /told/{id}` names
+	/// a row by an id. Without a listing of a person's own words there is
+	/// nothing to show them what they said and no way to learn that id —
+	/// so the table answers its author, newest first, and only ever their
+	/// own rows.
+	#[test]
+	fn the_told_table_answers_its_author_their_own_words_newest_first() {
+		let mut db = db();
+		let (a, c) = ("aa".repeat(32), "cc".repeat(32));
+		db.tell("anna", &[a.clone()], "the lake", 7).unwrap();
+		db.tell("anna", &[a.clone()], "grandma's trip", 9).unwrap();
+		db.tell("bob", &[c], "bob's own word", 8).unwrap();
+
+		let mine = db.told_by("anna");
+		assert_eq!(
+			mine.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
+			["grandma's trip", "the lake"],
+			"my own words, newest first"
+		);
+		assert!(
+			mine.iter().all(|t| t.by == "anna"),
+			"never someone else's word, even about my own content"
+		);
+		assert_eq!(db.told_by("nobody").len(), 0);
+		// And the id a listing hands back is the one the delete takes.
+		assert!(db.untell("anna", &mine[0].id.clone()).is_ok());
+	}
+
 	#[test]
 	fn only_the_author_takes_it_back_and_it_rides_the_savefile() {
 		let mut db = db();
@@ -421,6 +473,7 @@ mod tests {
 				&[],
 				Some(&group),
 				"summer 1999 at the lake",
+				None,
 				Some(reading(Some("1999"), None, "at the lake")),
 				7,
 			)
@@ -461,6 +514,7 @@ mod tests {
 				None,
 				"  grandma's lake trip  ",
 				None,
+				None,
 				7,
 			)
 			.unwrap();
@@ -480,6 +534,7 @@ mod tests {
 				&[a],
 				None,
 				"1999",
+				None,
 				Some(reading(Some("1999"), None, "")),
 				7,
 			)
@@ -493,22 +548,22 @@ mod tests {
 		let (mut db, group) = db_with_group();
 		// A group nobody's heard of
 		let err = db
-			.correct("anna", &[], Some("hosts/nowhere"), "1999", None, 7)
+			.correct("anna", &[], Some("hosts/nowhere"), "1999", None, None, 7)
 			.unwrap_err();
 		assert_eq!(err, "That group's gone — try the file itself.");
 		// A group that's real, but not bob's
 		let err = db
-			.correct("bob", &[], Some(&group), "1999", None, 7)
+			.correct("bob", &[], Some(&group), "1999", None, None, 7)
 			.unwrap_err();
 		assert_eq!(err, "None of that is yours to tell about.");
 		// Nothing said
 		let err = db
-			.correct("anna", &[], Some(&group), "   ", None, 7)
+			.correct("anna", &[], Some(&group), "   ", None, None, 7)
 			.unwrap_err();
 		assert_eq!(err, "Say something first.");
 		// A hash that isn't anna's, with no group
 		let err = db
-			.correct("anna", &["cc".repeat(32)], None, "not mine", None, 7)
+			.correct("anna", &["cc".repeat(32)], None, "not mine", None, None, 7)
 			.unwrap_err();
 		assert_eq!(err, "None of that is yours to tell about.");
 	}
@@ -541,6 +596,7 @@ mod tests {
 				&[],
 				Some(&group),
 				"put it in finances/taxes",
+				None,
 				Some(reading(None, Some("finances/taxes"), "")),
 				7,
 			)

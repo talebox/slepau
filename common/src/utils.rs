@@ -233,6 +233,17 @@ pub enum DbError {
 	InvalidPassword(&'static str),
 	InvalidChunk(&'static str),
 	Custom(String),
+	/// **No, and here is what to do instead** — a refusal in the house's
+	/// own voice (AGENTS.md, §"User-facing strings"), answered as a plain
+	/// `403` whose whole body is the sentence. `Custom` is the other
+	/// half of that pair and means the opposite: *we* broke, `500`, and
+	/// the string is for a log. A refusal answered as a fault teaches a
+	/// person nothing and reads as a bug; a refusal answered as a serde
+	/// blob (`{"InvalidSite":"…"}`, what every other variant here
+	/// serializes to) reads as a machine word. `web`'s own `fetchE`
+	/// renders `${status} ${body}`, so the bare sentence is what a person
+	/// actually sees.
+	Refused(String),
 	NotFound,
 }
 impl IntoResponse for DbError {
@@ -243,7 +254,7 @@ impl IntoResponse for DbError {
 				_ => StatusCode::FORBIDDEN,
 			},
 			(match self {
-				DbError::Custom(v) => v,
+				DbError::Custom(v) | DbError::Refused(v) => v,
 				v => serde_json::to_string(&v).unwrap(),
 			})
 			.to_string(),

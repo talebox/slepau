@@ -1843,9 +1843,23 @@ mod tests {
 			..Default::default()
 		})
 		.await;
-		assert!(
-			refused.is_err(),
-			"THE WALL IS CLIMBABLE: an attic record took the share bit"
+		let refused = match refused {
+			Ok(_) => panic!("THE WALL IS CLIMBABLE: an attic record took the share bit"),
+			Err(response) => response,
+		};
+		// …and it refuses like a refusal, not like a crash: the person is
+		// owed the sentence that names the door that works, at a status
+		// that says "no", not "we broke" (the blind hunt's third red —
+		// this used to be `DbError::Custom`, the one variant that answers
+		// 500 with the sentence hidden behind an empty body).
+		assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+		let why = axum::body::to_bytes(refused.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		assert_eq!(
+			String::from_utf8_lossy(&why),
+			"That one's in the attic — nobody put it out. Add it to a view first, then \
+			 you can share it."
 		);
 		assert!(
 			!db.read().unwrap().is_shared(id),

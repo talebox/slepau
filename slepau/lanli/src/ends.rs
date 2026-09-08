@@ -144,13 +144,22 @@ pub struct CorrectBody {
 	/// scan. Wins over `b3s` when both are sent.
 	group: Option<String>,
 	text: String,
+	/// The topic, named outright instead of left for the reader to find
+	/// in the sentence — what a caller with a label already in hand sends
+	/// (kurji's drop-in into a label view, `docs/kurji.md`'s write-
+	/// semantics table: a label is "always invertible"). It wins over
+	/// anything the reader pulls out of `text`, and it is what
+	/// `POST /resolve {label}` looks the content back up by.
+	label: Option<String>,
 }
 
-/// `POST /correct` `{b3s | group, text}` — a told that says what it is: a
-/// date, a topic, or just the words, read out of `text` by the same
-/// reader `/when` uses (`docs/lanli.md`, "Corrections"). The reader is an
-/// enhancement, never a requirement — with no model configured, or a
-/// reply that isn't the shape, the sentence still lands as a plain told.
+/// `POST /correct` `{b3s | group, text, label?}` — a told that says what
+/// it is: a date, a topic, or just the words, read out of `text` by the
+/// same reader `/when` uses (`docs/lanli.md`, "Corrections"). The reader
+/// is an enhancement, never a requirement — with no model configured, or
+/// a reply that isn't the shape, the sentence still lands as a plain
+/// told. A caller that already knows the topic says so in `label` and
+/// never depends on a model to find it again.
 /// Answers the row plus `members`: the b3s and media ids it covers right
 /// now, so the caller knows exactly what to PATCH. **lanli never applies
 /// a date anywhere** — when `date` comes back non-null, the caller
@@ -178,6 +187,7 @@ pub async fn correct(
 			&body.b3s,
 			body.group.as_deref(),
 			text,
+			body.label.as_deref(),
 			reading,
 			get_secs(),
 		)
@@ -201,22 +211,26 @@ pub async fn correct(
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct ToldQuery {
-	b3: String,
+	b3: Option<String>,
 }
 
-/// `GET /told?b3=` — everything said about one content you own.
+/// `GET /told?b3=` — everything said about one content you own; `GET
+/// /told` with no `b3` — the table itself, your own words, newest first
+/// (`docs/lanli.md`, §Memory). The bare listing is author-scoped, like
+/// `DELETE /told/{id}`: it is what makes that delete discoverable at all.
 pub async fn told_get(
 	Query(query): Query<ToldQuery>,
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> impl IntoResponse {
-	let rows: Vec<Value> = db
-		.read()
-		.unwrap()
-		.told_for(&user_claims.user, &query.b3)
-		.iter()
-		.map(|t| t.view())
-		.collect();
+	let db = db.read().unwrap();
+	let rows: Vec<Value> = match &query.b3 {
+		Some(b3) => db.told_for(&user_claims.user, b3),
+		None => db.told_by(&user_claims.user),
+	}
+	.iter()
+	.map(|t| t.view())
+	.collect();
 	Json(rows)
 }
 

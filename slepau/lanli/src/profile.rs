@@ -338,6 +338,7 @@ mod tests {
 			Some("hosts/oldlaptop"),
 			"actually this is my tax laptop",
 			None,
+			None,
 			7,
 		)
 		.unwrap();

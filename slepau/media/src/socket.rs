@@ -132,8 +132,16 @@ fn dispatch(
 	// rather than a plausible subset (`docs/kurji.md`, "What must not
 	// happen").
 	let get_view_paged = |view: &crate::db::views::View, query: CursorQuery| {
-		let ask = views::lanli_ask(auth_token);
-		let ids = match db.read().unwrap().resolve_view(user, view, &ask) {
+		// lanli is asked first, with no lock in hand (`views::lanli_resolve`'s
+		// doc: a network hop under `db.read()` is how the meaning half used
+		// to hang the door), then the resolution reads the answers back.
+		let ids = views::lanli_resolve_now(auth_token, &views::meaning_of(&view.membership))
+			.and_then(|answers| {
+				db.read()
+					.unwrap()
+					.resolve_view(user, view, &views::answered(&answers))
+			});
+		let ids = match ids {
 			Ok(ids) => ids,
 			Err(reason) => {
 				return json!({

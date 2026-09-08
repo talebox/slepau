@@ -14,6 +14,7 @@
 use std::collections::BTreeSet;
 
 use common::{proquint::Proquint, utils::get_secs};
+use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
 
 use super::{Arrived, DB, Media, MediaId, oplog::Op, spine, tree, view::KindFacet};
@@ -36,9 +37,9 @@ pub struct View {
 	#[serde(default)]
 	pub fence: Fence,
 	pub created: u64,
-	/// A worked example, minted the first time a person's views are asked
-	/// for ([`DB::ensure_starters`]) — deletable, and nothing breaks when
-	/// it goes: no code may assume a starter exists.
+	/// A worked example, minted the first time a person touches their
+	/// views at all ([`DB::ensure_starters`]) — deletable, and nothing
+	/// breaks when it goes: no code may assume a starter exists.
 	#[serde(default)]
 	pub starter: bool,
 }
@@ -187,11 +188,79 @@ pub struct Fence {
 }
 
 /// What lanli answers a meaning ask with, or why it can't — a closure so
-/// the crate's own tests can fake the door before `POST /lanli/resolve`
-/// exists (a different agent's seam, same wave): see
-/// [`DB::resolve_membership`]'s doc for the contract an implementation
-/// must uphold, and [`lanli_ask`] for the real one.
+/// the crate's own tests can fake the door, and so the real one can be
+/// asked *before* any lock is taken: see [`DB::resolve_membership`]'s doc
+/// for the contract an implementation must uphold, [`lanli_resolve`] for
+/// the real ask, and [`answered`] for the closure that reads it back.
 pub type AskLanli<'a> = dyn Fn(&[Filter]) -> Result<BTreeSet<MediaId>, String> + 'a;
+
+/// What lanli said about each meaning filter, asked once, off any lock.
+/// [`answered`] turns it into the [`AskLanli`] the resolvers want.
+pub type MeaningAnswers = Vec<(Filter, BTreeSet<MediaId>)>;
+
+/// Every meaning filter a membership carries, once each — what a door has
+/// to have lanli answer before it may resolve the view.
+pub fn meaning_of(membership: &Membership) -> Vec<Filter> {
+	let mut out: Vec<Filter> = Vec::new();
+	for f in membership
+		.all_of
+		.iter()
+		.chain(&membership.any_of)
+		.chain(&membership.none_of)
+	{
+		if !f.is_local() && !out.contains(f) {
+			out.push(f.clone());
+		}
+	}
+	out
+}
+
+/// …plus the one extra ask the honesty line's near-miss band makes
+/// ([`DB::view_edge`]): a label/event/person's band is the same word
+/// through lanli's weaker `Text` filter.
+pub fn meaning_of_edge(membership: &Membership) -> Vec<Filter> {
+	let mut out = meaning_of(membership);
+	for f in membership.all_of.iter().chain(&membership.any_of) {
+		if let Filter::Label(name) | Filter::Event(name) | Filter::Person(name) = f {
+			let text = Filter::Text(name.clone());
+			if !out.contains(&text) {
+				out.push(text);
+			}
+		}
+	}
+	out
+}
+
+/// Pre-fetched answers, read back as the closure [`DB::resolve_view`] and
+/// [`DB::view_edge`] ask through. A filter nobody pre-fetched is the
+/// honest-absent line (`docs/kurji.md`, "What must not happen"), never a
+/// silent empty set that would read as "this view is empty".
+pub fn answered(
+	answers: &MeaningAnswers,
+) -> impl Fn(&[Filter]) -> Result<BTreeSet<MediaId>, String> + '_ {
+	move |asked: &[Filter]| {
+		let mut out: Option<BTreeSet<MediaId>> = None;
+		for f in asked {
+			// lanli ANDs a whole request's filters together, so a slice of
+			// them intersects here — the resolvers only ever ask one at a
+			// time, and this keeps the two shapes honest with each other.
+			let ids = answers
+				.iter()
+				.find(|(seen, _)| seen == f)
+				.map(|(_, ids)| ids.clone())
+				.ok_or_else(|| {
+					"Meaning filters (label, person, event, text) need lanli, and it didn't \
+					 answer."
+						.to_string()
+				})?;
+			out = Some(match out.take() {
+				Some(prev) => prev.intersection(&ids).copied().collect(),
+				None => ids,
+			});
+		}
+		Ok(out.unwrap_or_default())
+	}
+}
 
 /// The `auth` cookie off a request's raw headers — the asker's own token,
 /// forwarded verbatim so lanli answers scoped to them
@@ -221,41 +290,68 @@ fn lanli_url() -> Option<String> {
 	})
 }
 
-/// The real door: `POST {lanli}/resolve {filters: […]} → {ids: […]}`
-/// (the shape the phase 7 brief ratified — B2 builds the lanli side of it
-/// in the same wave). A blocking call is fine here: view resolution is
-/// nowhere near the hot media-serving path, and both the socket dispatch
-/// and the REST handlers that call this are already synchronous.
+lazy_static! {
+	/// One client for the process — connection reuse, and one place the
+	/// timeout lives. A librarian that doesn't answer inside it is the
+	/// honest-absent line ([`DB::resolve_membership`]'s `Err`), never a
+	/// door that holds a browser open.
+	static ref LANLI: reqwest::Client = reqwest::Client::builder()
+		.timeout(std::time::Duration::from_secs(20))
+		.build()
+		.unwrap_or_default();
+}
+
+/// The real door: `POST {lanli}/resolve {filters: […]} → {ids: […]}`,
+/// asked once per distinct meaning filter — lanli ANDs a whole request's
+/// filters together, which is `all_of`'s job and not `any_of`'s, so a
+/// per-filter answer is what both groups fall out of.
+///
+/// **Asked before the DB lock is taken, and `async` on purpose.** This
+/// used to be a `reqwest::blocking` client called from inside axum's own
+/// async handlers, underneath a held `db.read()`: in a debug build that
+/// panics the moment the box actually has a lanli to reach ("cannot drop
+/// a runtime in a context where blocking is not allowed"), in a release
+/// build it blocks a runtime worker with the DB lock in hand — so the
+/// meaning half of views was dead exactly when a librarian existed, and
+/// looked healthy only because no shipped config named one.
 ///
 /// `token` is the asker's own `auth` cookie ([`auth_cookie`]) — an empty
 /// one still asks (a public/logged-out caller has views of their own to
 /// resolve against, same as any door), lanli's own auth decides the rest.
-pub fn lanli_ask(
+pub async fn lanli_resolve(
 	token: &str,
-) -> impl Fn(&[Filter]) -> Result<BTreeSet<MediaId>, String> + '_ {
-	move |filters: &[Filter]| {
-		let Some(base) = lanli_url() else {
-			return Err(
-				"Meaning filters (label, person, event, text) need lanli, and this box has \
-				 none configured."
-					.into(),
-			);
-		};
-		let body = serde_json::json!({
-			"filters": filters.iter().map(Filter::meaning_wire).collect::<Vec<_>>()
-		});
-		let res = reqwest::blocking::Client::new()
+	filters: &[Filter],
+) -> Result<MeaningAnswers, String> {
+	let mut answers: MeaningAnswers = Vec::new();
+	if filters.is_empty() {
+		return Ok(answers);
+	}
+	let Some(base) = lanli_url() else {
+		return Err(
+			"Meaning filters (label, person, event, text) need lanli, and this box has none \
+			 configured."
+				.into(),
+		);
+	};
+	for f in filters {
+		if answers.iter().any(|(seen, _)| seen == f) {
+			continue;
+		}
+		let body = serde_json::json!({ "filters": [f.meaning_wire()] });
+		let res = LANLI
 			.post(format!("{base}/resolve"))
 			.header(reqwest::header::COOKIE, format!("auth={token}"))
 			.header("x-real-ip", "127.0.0.1")
 			.json(&body)
 			.send()
+			.await
 			.map_err(|e| format!("lanli didn't answer: {e}"))?;
 		if !res.status().is_success() {
 			return Err(format!("lanli said no: {}", res.status()));
 		}
-		let value: serde_json::Value = res.json().map_err(|e| e.to_string())?;
-		Ok(
+		let value: serde_json::Value = res.json().await.map_err(|e| format!("lanli: {e}"))?;
+		answers.push((
+			f.clone(),
 			value["ids"]
 				.as_array()
 				.into_iter()
@@ -263,38 +359,91 @@ pub fn lanli_ask(
 				.filter_map(|v| v.as_str())
 				.filter_map(|s| MediaId::from_quint(s).ok())
 				.collect(),
-		)
+		));
 	}
+	Ok(answers)
+}
+
+/// [`lanli_resolve`] for a caller that has no `.await` to spend: the
+/// socket's dispatch is a plain `Fn` (`common::socket::handle_socket`'s
+/// handler), so its one ask has to be waited for right here. On a
+/// multi-thread runtime that's `block_in_place` — tokio hands this
+/// worker's other tasks to a sibling for the duration; anywhere else,
+/// a thread of its own with a runtime of its own. Either way the ask
+/// happens *before* the DB lock is taken, never underneath it.
+pub fn lanli_resolve_now(
+	token: &str,
+	filters: &[Filter],
+) -> Result<MeaningAnswers, String> {
+	use tokio::runtime::{Handle, RuntimeFlavor};
+	if filters.is_empty() {
+		return Ok(Vec::new());
+	}
+	match Handle::try_current() {
+		Ok(h) if matches!(h.runtime_flavor(), RuntimeFlavor::MultiThread) => {
+			tokio::task::block_in_place(|| h.block_on(lanli_resolve(token, filters)))
+		},
+		_ => std::thread::scope(|s| {
+			s.spawn(|| {
+				tokio::runtime::Builder::new_current_thread()
+					.enable_all()
+					.build()
+					.map_err(|e| format!("lanli couldn't be asked: {e}"))?
+					.block_on(lanli_resolve(token, filters))
+			})
+			.join()
+			.map_err(|_| "lanli couldn't be asked.".to_string())?
+		}),
+	}
+}
+
+/// One sentence a drop-in has to say, and the one structured hint lanli
+/// files it under. The hint is what makes `docs/kurji.md`'s "a label is
+/// **always invertible**" true: `POST /lanli/correct` only ever pulls a
+/// label out of a sentence when a model is configured, so a box with no
+/// model would keep the words and silently lose the word that made the
+/// drop true — the view would hold its member by fence alone and nothing
+/// else in the house would ever agree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Told {
+	pub text: String,
+	/// Sent as `label` to `POST /lanli/correct`, where it is what
+	/// `POST /lanli/resolve {label}` looks the record back up by.
+	pub label: Option<String>,
 }
 
 /// A drop-in's told, written *as the person* — never media's own service
 /// identity (`docs/kurji.md`'s write-semantics table). A closure, like
-/// [`AskLanli`], so the crate's own tests can fake the door before a real
-/// one is wired: `b3s` are the hashes the told is about, `text` is the
-/// sentence in the house voice ([`invert_filter`] composes it).
-pub type TellLanli<'a> = dyn Fn(&[String], &str) -> Result<(), String> + 'a;
+/// [`AskLanli`], so the crate's own tests can fake the door: `b3s` are
+/// the hashes the told is about, and the [`Told`] is the sentence in the
+/// house voice ([`invert_filter`] composes it).
+pub type TellLanli<'a> = dyn Fn(&[String], &Told) -> Result<(), String> + 'a;
 
-/// The real door: `POST {lanli}/correct {b3s, text} → the row` — this side
-/// only cares that it landed, not what lanli read out of it (`docs/
-/// lanli.md`: lanli holds no pen; the sentence itself is the whole ask).
-pub fn lanli_tell(token: &str) -> impl Fn(&[String], &str) -> Result<(), String> + '_ {
-	move |b3s: &[String], text: &str| {
-		let Some(base) = lanli_url() else {
-			return Err("Telling it needs lanli, and this box has none configured.".into());
-		};
-		let body = serde_json::json!({ "b3s": b3s, "text": text });
-		let res = reqwest::blocking::Client::new()
-			.post(format!("{base}/correct"))
-			.header(reqwest::header::COOKIE, format!("auth={token}"))
-			.header("x-real-ip", "127.0.0.1")
-			.json(&body)
-			.send()
-			.map_err(|e| format!("lanli didn't answer: {e}"))?;
-		if !res.status().is_success() {
-			return Err(format!("lanli said no: {}", res.status()));
-		}
-		Ok(())
+/// The real door: `POST {lanli}/correct {b3s, text, label?} → the row` —
+/// this side only cares that it landed, not what lanli read out of it
+/// (`docs/lanli.md`: lanli holds no pen; the sentence itself is the whole
+/// ask). Async, and called with no lock held, for [`lanli_resolve`]'s
+/// reasons exactly.
+pub async fn lanli_say(token: &str, b3s: &[String], told: &Told) -> Result<(), String> {
+	let Some(base) = lanli_url() else {
+		return Err("Telling it needs lanli, and this box has none configured.".into());
+	};
+	let mut body = serde_json::json!({ "b3s": b3s, "text": told.text });
+	if let Some(label) = &told.label {
+		body["label"] = serde_json::json!(label);
 	}
+	let res = LANLI
+		.post(format!("{base}/correct"))
+		.header(reqwest::header::COOKIE, format!("auth={token}"))
+		.header("x-real-ip", "127.0.0.1")
+		.json(&body)
+		.send()
+		.await
+		.map_err(|e| format!("lanli didn't answer: {e}"))?;
+	if !res.status().is_success() {
+		return Err(format!("lanli said no: {}", res.status()));
+	}
+	Ok(())
 }
 
 /// One filter's answer to "can a drop-in make this true?" — the
@@ -304,7 +453,7 @@ enum Invert {
 	/// Already true for this record — nothing to tell.
 	True,
 	/// A told, in the house voice, that would make it true.
-	Told(String),
+	Told(Told),
 	/// Can't — the sentence names the door that works.
 	Refuse(String),
 }
@@ -361,9 +510,18 @@ fn invert_filter(filter: &Filter, media: &Media) -> Invert {
 				Invert::Refuse("That's how it arrived; I can't rewrite that.".into())
 			}
 		},
-		Filter::Label(name) => Invert::Told(format!("This wears the {name} label.")),
-		Filter::Event(name) => Invert::Told(format!("This belongs to the {name} event.")),
-		Filter::Person(name) => Invert::Told(format!("{name} is in this one.")),
+		Filter::Label(name) => Invert::Told(Told {
+			text: format!("This wears the {name} label."),
+			label: Some(name.clone()),
+		}),
+		Filter::Event(name) => Invert::Told(Told {
+			text: format!("This belongs to the {name} event."),
+			label: None,
+		}),
+		Filter::Person(name) => Invert::Told(Told {
+			text: format!("{name} is in this one."),
+			label: None,
+		}),
 		Filter::Text(q) => Invert::Refuse(format!(
 			"I can't put words in it. Want to tag it {q} instead?"
 		)),
@@ -376,7 +534,7 @@ fn invert_filter(filter: &Filter, media: &Media) -> Invert {
 /// starter's shape) or folders-only (`research/`'s shape, `docs/kurji.md`)
 /// needs no told either way: the first matches everything already, and
 /// the second can only be entered by a real `mv`, which this door isn't.
-fn drop_plan(membership: &Membership, media: &Media) -> Result<Vec<String>, String> {
+fn drop_plan(membership: &Membership, media: &Media) -> Result<Vec<Told>, String> {
 	let groups_empty = membership.all_of.is_empty()
 		&& membership.any_of.is_empty()
 		&& membership.none_of.is_empty();
@@ -398,7 +556,7 @@ fn drop_plan(membership: &Membership, media: &Media) -> Result<Vec<String>, Stri
 		}
 	}
 	if !membership.any_of.is_empty() {
-		let mut satisfied: Option<Vec<String>> = None;
+		let mut satisfied: Option<Vec<Told>> = None;
 		let mut last_refuse = String::new();
 		for f in &membership.any_of {
 			match invert_filter(f, media) {
@@ -441,6 +599,29 @@ fn drop_plan(membership: &Membership, media: &Media) -> Result<Vec<String>, Stri
 pub struct Refusal {
 	pub id: MediaId,
 	pub why: String,
+}
+
+/// One drop-in's plan: which record, its hash, and every told that has to
+/// land before it may join the fence. [`DB::fence_plan`] decides it under
+/// a read lock; the caller says the tolds with **no** lock held, then
+/// [`DB::fence_commit`] takes the write lock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DropIn {
+	pub id: MediaId,
+	/// The record's blake3, hex — empty exactly when `tolds` is, because
+	/// a membership nothing has to be told about needs no hash either.
+	pub b3: String,
+	pub tolds: Vec<Told>,
+}
+
+impl DropIn {
+	/// Says every told this drop needs, answering the first refusal — the
+	/// synchronous composition [`DB::fence_view`] uses; the async door
+	/// awaits [`lanli_say`] over the same list.
+	pub fn say(&self, tell: &TellLanli) -> Option<String> {
+		let b3s = [self.b3.clone()];
+		self.tolds.iter().find_map(|told| tell(&b3s, told).err())
+	}
 }
 
 /// One `POST .../fence`'s drop-in half: which ids landed, and why the
@@ -507,9 +688,12 @@ impl DB {
 	pub(crate) fn apply_view_del(&mut self, id: ViewId) { self.views.remove(&id); }
 
 	/// The starter set (`docs/kurji.md`, "The starter set"): three worked
-	/// examples, minted once per person the first time their views are
-	/// asked for. Nothing else ever checks for their presence — deleting
-	/// one is exactly as safe as deleting any other.
+	/// examples, minted once per person the first time they touch their
+	/// views at all — the listing *or* a create (`views_post` asks first),
+	/// because a person whose first act was building their own view used
+	/// to get none of the worked examples, ever. Nothing else checks for
+	/// their presence — deleting one is exactly as safe as deleting any
+	/// other.
 	pub fn ensure_starters(&mut self, owner: &str) {
 		if self.views.values().any(|v| v.owner == owner) {
 			return;
@@ -837,58 +1021,92 @@ impl DB {
 		out_ids: &[MediaId],
 		tell: &TellLanli,
 	) -> Result<(View, FenceInResult), String> {
-		let mut view = self
+		let mut result = FenceInResult::default();
+		for outcome in self.fence_plan(owner, id, in_ids)? {
+			match outcome {
+				Err(refusal) => result.refused.push(refusal),
+				Ok(drop) => match drop.say(&|b3s, told| tell(b3s, told)) {
+					Some(why) => result.refused.push(Refusal { id: drop.id, why }),
+					None => result.added.push(drop.id),
+				},
+			}
+		}
+		let view = self.fence_commit(owner, id, &result.added, out_ids)?;
+		Ok((view, result))
+	}
+
+	/// [`DB::fence_view`]'s read half: what each dropped id would need
+	/// said, in the order it was asked for, decided under a read lock the
+	/// caller can then **drop** — the tolds are said over the network, as
+	/// the person, and nothing may hold a lock across that (the blind
+	/// hunt's first red). An `Err` is still the view itself being
+	/// unreachable; a per-id refusal is an `Err` inside the list.
+	pub fn fence_plan(
+		&self,
+		owner: &str,
+		id: ViewId,
+		in_ids: &[MediaId],
+	) -> Result<Vec<Result<DropIn, Refusal>>, String> {
+		let view = self
 			.get_view(id, owner)
 			.ok_or_else(|| "No view like that — it may have been deleted.".to_string())?;
-		let mut result = FenceInResult::default();
 		let owned: BTreeSet<MediaId> = self
 			.owned(owner)
 			.iter()
 			.map(|m| m.read().unwrap().id)
 			.collect();
-
-		for &mid in in_ids {
-			if !owned.contains(&mid) {
-				result.refused.push(Refusal {
-					id: mid,
-					why: "That's not yours to add.".into(),
-				});
-				continue;
-			}
-			let Some(media) = self.get(mid) else {
-				result.refused.push(Refusal {
-					id: mid,
-					why: "That one's gone.".into(),
-				});
-				continue;
-			};
-			let media = media.read().unwrap().clone();
-			match drop_plan(&view.membership, &media) {
-				Err(why) => result.refused.push(Refusal { id: mid, why }),
-				Ok(tolds) => {
-					let told_failure = if tolds.is_empty() {
-						None
-					} else {
-						match media.meta.b3() {
-							None => Some("This file has no hash yet — try again in a moment.".into()),
-							Some(b3) => {
-								let b3s = [b3.hex()];
-								tolds.iter().find_map(|text| tell(&b3s, text).err())
-							},
-						}
-					};
-					match told_failure {
-						Some(why) => result.refused.push(Refusal { id: mid, why }),
-						None => {
-							if !view.fence.in_.contains(&mid) {
-								view.fence.in_.push(mid);
-							}
-							view.fence.out.retain(|x| *x != mid);
-							result.added.push(mid);
-						},
+		let refuse = |id: MediaId, why: &str| {
+			Err(Refusal {
+				id,
+				why: why.into(),
+			})
+		};
+		Ok(
+			in_ids
+				.iter()
+				.map(|&mid| {
+					if !owned.contains(&mid) {
+						return refuse(mid, "That's not yours to add.");
 					}
-				},
+					let Some(media) = self.get(mid) else {
+						return refuse(mid, "That one's gone.");
+					};
+					let media = media.read().unwrap().clone();
+					let tolds = match drop_plan(&view.membership, &media) {
+						Err(why) => return Err(Refusal { id: mid, why }),
+						Ok(tolds) => tolds,
+					};
+					let b3 = match (tolds.is_empty(), media.meta.b3()) {
+						(true, _) => String::new(),
+						(false, None) => {
+							return refuse(mid, "This file has no hash yet — try again in a moment.");
+						},
+						(false, Some(b3)) => b3.hex(),
+					};
+					Ok(DropIn { id: mid, b3, tolds })
+				})
+				.collect(),
+		)
+	}
+
+	/// [`DB::fence_view`]'s write half: the ids whose tolds landed join
+	/// `fence.in_`, the drag-outs join `fence.out` — one short write lock,
+	/// with no network under it.
+	pub fn fence_commit(
+		&mut self,
+		owner: &str,
+		id: ViewId,
+		added: &[MediaId],
+		out_ids: &[MediaId],
+	) -> Result<View, String> {
+		let mut view = self
+			.get_view(id, owner)
+			.ok_or_else(|| "No view like that — it may have been deleted.".to_string())?;
+		for &mid in added {
+			if !view.fence.in_.contains(&mid) {
+				view.fence.in_.push(mid);
 			}
+			view.fence.out.retain(|x| *x != mid);
 		}
 		for &mid in out_ids {
 			if !view.fence.out.contains(&mid) {
@@ -897,7 +1115,7 @@ impl DB {
 			view.fence.in_.retain(|x| *x != mid);
 		}
 		self.persist_view(&view);
-		Ok((view, result))
+		Ok(view)
 	}
 
 	/// `GET /media/views/{id}/edge` — the honesty line (`docs/kurji.md`,
@@ -1364,8 +1582,8 @@ mod tests {
 	fn no_ask() -> impl Fn(&[Filter]) -> Result<BTreeSet<MediaId>, String> {
 		|_: &[Filter]| Ok(BTreeSet::new())
 	}
-	fn no_tell() -> impl Fn(&[String], &str) -> Result<(), String> {
-		|_: &[String], _: &str| Ok(())
+	fn no_tell() -> impl Fn(&[String], &Told) -> Result<(), String> {
+		|_: &[String], _: &Told| Ok(())
 	}
 
 	/// The seam's gate, half one: a drag-out always works, for a filter
@@ -1513,9 +1731,9 @@ mod tests {
 			},
 			flat(Membership::default()).layout,
 		);
-		let calls: std::cell::RefCell<Vec<(Vec<String>, String)>> = Default::default();
-		let tell = |b3s: &[String], text: &str| -> Result<(), String> {
-			calls.borrow_mut().push((b3s.to_vec(), text.to_string()));
+		let calls: std::cell::RefCell<Vec<(Vec<String>, Told)>> = Default::default();
+		let tell = |b3s: &[String], told: &Told| -> Result<(), String> {
+			calls.borrow_mut().push((b3s.to_vec(), told.clone()));
 			Ok(())
 		};
 		let ask = no_ask(); // lanli's index knows nothing about it yet
@@ -1529,7 +1747,13 @@ mod tests {
 		assert_eq!(view.fence.in_, vec![id]);
 		let told = calls.borrow();
 		assert_eq!(told.len(), 1);
-		assert_eq!(told[0].1, "This wears the wedding label.");
+		assert_eq!(told[0].1.text, "This wears the wedding label.");
+		assert_eq!(
+			told[0].1.label.as_deref(),
+			Some("wedding"),
+			"the label rides across as a label — the words alone are not \
+			 something `POST /lanli/resolve {{label}}` can ever find again"
+		);
 		assert!(
 			db.resolve_view("john", &view, &ask).unwrap().contains(&id),
 			"the fence makes it visible now, before lanli's next pass"

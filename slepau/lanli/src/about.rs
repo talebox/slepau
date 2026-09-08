@@ -215,6 +215,7 @@ mod tests {
 				&[],
 				Some(&group),
 				"summer 1999 at the lake",
+				None,
 				Some(crate::when::Reading {
 					date: Some("1999".into()),
 					place: None,

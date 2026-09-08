@@ -605,7 +605,10 @@ impl DB {
 			}
 			if let Some(v) = shared {
 				if v && !DB::on_the_counter(&m) {
-					return Err(DbError::Custom(
+					// A refusal, not a fault: `Custom` is the one variant that
+					// answers 500 (`common::utils`), and a person asking to share
+					// something is owed the sentence, not a server error.
+					return Err(DbError::Refused(
 						"That one's in the attic — nobody put it out. Add it to a \
 						 view first, then you can share it."
 							.into(),

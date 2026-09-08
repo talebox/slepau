@@ -15,7 +15,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::{
 	DB, MediaId,
-	views::{Layout, Membership, View, ViewId, auth_cookie, lanli_ask, lanli_tell},
+	views::{
+		FenceInResult, Layout, Membership, Refusal, View, ViewId, answered, auth_cookie,
+		lanli_resolve, lanli_say, meaning_of, meaning_of_edge,
+	},
 };
 
 fn refuse(status: StatusCode, msg: impl Into<String>) -> Response {
@@ -38,7 +41,9 @@ fn login_required(user: &UserClaims) -> Option<Response> {
 fn not_found(e: String) -> Response { refuse(StatusCode::NOT_FOUND, e) }
 
 /// `GET /media/views` — the asker's views, whole (they are small). Mints
-/// the starter set the first time this person is asked for.
+/// the starter set the first time this person touches their views —
+/// `POST /media/views` mints them too, so a person who builds their own
+/// view first still meets the worked examples.
 pub async fn views_list(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user): Extension<UserClaims>,
@@ -100,18 +105,24 @@ pub async fn views_get(
 	if let Some(r) = login_required(&user) {
 		return Err(r);
 	}
+	// The view first, under a lock that is dropped before lanli is asked
+	// anything: the meaning half is resolved over the network, and no DB
+	// lock may be held across that (the blind hunt's first red).
 	let view = db
 		.read()
 		.unwrap()
 		.get_view(id, &user.user)
 		.ok_or_else(|| not_found("No view like that — it may have been deleted.".into()))?;
 	let token = auth_cookie(&headers).unwrap_or_default();
-	let ask = lanli_ask(&token);
-	let resolved = db
-		.read()
-		.unwrap()
-		.resolve_view(&user.user, &view, &ask)
-		.ok();
+	let meaning = lanli_resolve(&token, &meaning_of(&view.membership)).await;
+	let resolved = match &meaning {
+		Err(_) => None,
+		Ok(answers) => db
+			.read()
+			.unwrap()
+			.resolve_view(&user.user, &view, &answered(answers))
+			.ok(),
+	};
 	let count = resolved.as_ref().map(|ids| ids.len());
 	let (members, more) = match &resolved {
 		None => (None, false),
@@ -153,7 +164,9 @@ fn clean_name(name: &str) -> Result<String, Response> {
 	Ok(name.to_string())
 }
 
-/// `POST /media/views` — create; `{name, membership, layout}`.
+/// `POST /media/views` — create; `{name, membership, layout}`. Mints the
+/// starter set first, on a person who has none yet
+/// ([`DB::ensure_starters`]).
 pub async fn views_post(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user): Extension<UserClaims>,
@@ -163,12 +176,15 @@ pub async fn views_post(
 		return Err(r);
 	}
 	let name = clean_name(&body.name)?;
-	let view = db.write().unwrap().create_view(
-		user.user.clone(),
-		name,
-		body.membership,
-		body.layout,
-	);
+	let view = {
+		let mut db = db.write().unwrap();
+		// First, so a person whose very first act is building a view of
+		// their own still meets the worked examples: `ensure_starters`
+		// bails the moment they hold any view at all, and this door used
+		// to be the one way to hold one without ever having listed.
+		db.ensure_starters(&user.user);
+		db.create_view(user.user.clone(), name, body.membership, body.layout)
+	};
 	Ok(Json(view))
 }
 
@@ -243,7 +259,9 @@ pub struct FenceBody {
 /// `POST /media/views/{id}/fence` — the two verbs (`docs/kurji.md`'s
 /// write-semantics table): drag-out always works; drop-in tells lanli
 /// what would make it true, as the person, and refuses one sentence at a
-/// time when nothing can. See [`DB::fence_view`] for the mechanism.
+/// time when nothing can. The mechanism is [`DB::fence_plan`] (what each
+/// id would need said) and [`DB::fence_commit`] (what landed), with the
+/// telling in between and no lock held across it.
 /// Broadcasts `views`, same as [`views_patch`], so a drop-in or drag-out
 /// reaches a second tab or the mount without a re-ask.
 pub async fn views_fence(
@@ -258,11 +276,39 @@ pub async fn views_fence(
 		return Err(r);
 	}
 	let token = auth_cookie(&headers).unwrap_or_default();
-	let tell = lanli_tell(&token);
-	let (view, result) = db
+	// Plan under a read lock, say the tolds with none held, commit under a
+	// write lock — a drop-in's told is a network hop, and the door that
+	// used to make it underneath `db.write()` blocked every other writer
+	// on the box for as long as lanli took to answer.
+	let plans = db
+		.read()
+		.unwrap()
+		.fence_plan(&user.user, id, &body.in_)
+		.map_err(not_found)?;
+	let mut result = FenceInResult::default();
+	for outcome in plans {
+		match outcome {
+			Err(refusal) => result.refused.push(refusal),
+			Ok(drop) => {
+				let b3s = [drop.b3.clone()];
+				let mut failed = None;
+				for told in &drop.tolds {
+					if let Err(why) = lanli_say(&token, &b3s, told).await {
+						failed = Some(why);
+						break;
+					}
+				}
+				match failed {
+					Some(why) => result.refused.push(Refusal { id: drop.id, why }),
+					None => result.added.push(drop.id),
+				}
+			},
+		}
+	}
+	let view = db
 		.write()
 		.unwrap()
-		.fence_view(&user.user, id, &body.in_, &body.out, &tell)
+		.fence_commit(&user.user, id, &result.added, &body.out)
 		.map_err(not_found)?;
 	tx_resource
 		.send(("views", [user.user.clone()].into()).into())
@@ -295,12 +341,16 @@ pub async fn views_edge(
 		.get_view(id, &user.user)
 		.ok_or_else(|| not_found("No view like that — it may have been deleted.".into()))?;
 	let token = auth_cookie(&headers).unwrap_or_default();
-	let ask = lanli_ask(&token);
-	let edge = db
-		.read()
-		.unwrap()
-		.view_edge(&user.user, &view, &ask)
-		.unwrap_or_default();
+	// Same order as `views_get`: the meaning half asked with no lock held,
+	// including the near-miss band's own extra ask (`meaning_of_edge`).
+	let edge = match lanli_resolve(&token, &meaning_of_edge(&view.membership)).await {
+		Err(_) => Default::default(),
+		Ok(answers) => db
+			.read()
+			.unwrap()
+			.view_edge(&user.user, &view, &answered(&answers))
+			.unwrap_or_default(),
+	};
 	Ok(Json(edge))
 }
 
@@ -352,6 +402,50 @@ mod tests {
 			.map(IntoResponse::into_response)
 			.unwrap_err();
 		assert_eq!(err.status(), StatusCode::UNAUTHORIZED);
+	}
+
+	/// …and a person whose *first* act is building a view of their own
+	/// still meets them: the starters used to mint on the listing alone,
+	/// so anyone who created before they listed never saw a worked
+	/// example again (`ensure_starters` bails the moment a person holds
+	/// any view at all).
+	#[tokio::test]
+	async fn creating_before_ever_listing_still_mints_the_starters() {
+		let db = test_db();
+		views_post(
+			Extension(db.clone()),
+			Extension(user("john")),
+			Json(ViewCreate {
+				name: "mine".into(),
+				membership: Membership::default(),
+				layout: flat_layout(),
+			}),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		let listed = views_list(Extension(db), Extension(user("john")))
+			.await
+			.map(IntoResponse::into_response)
+			.unwrap();
+		let listed = body_json(listed).await;
+		let names: Vec<&str> = listed
+			.as_array()
+			.unwrap()
+			.iter()
+			.map(|v| v["name"].as_str().unwrap())
+			.collect();
+		assert_eq!(
+			names.len(),
+			4,
+			"the three worked examples, and mine: {names:?}"
+		);
+		for expected in ["timeline", "added by hand", "recent arrivals", "mine"] {
+			assert!(
+				names.contains(&expected),
+				"{expected} missing from {names:?}"
+			);
+		}
 	}
 
 	/// Create, then read it back with its resolved count.

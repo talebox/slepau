@@ -292,6 +292,7 @@ mod tests {
 			&["bb".repeat(32)],
 			None,
 			"file it under home/taxes too",
+			None,
 			Some(crate::when::Reading {
 				date: None,
 				place: Some("home/taxes".into()),
@@ -308,6 +309,63 @@ mod tests {
 			}),
 		);
 		assert_eq!(ids, vec!["id_a".to_string(), "id_b".to_string()]);
+	}
+
+	/// The other half of `docs/kurji.md`'s "a label is **always
+	/// invertible**": a caller that already knows the label says so, and
+	/// the word lands **with no reader at all** — a box with no model
+	/// configured is exactly the box where a drop-in into a label view
+	/// must still be findable by that label afterwards. The `label` field
+	/// used to be accepted and silently dropped, so the drop-in wrote
+	/// words nothing could ever look up again.
+	#[test]
+	fn a_label_named_outright_lands_and_resolves_with_no_reader() {
+		let mut db = seeded();
+		let row = db
+			.correct(
+				"anna",
+				&["bb".repeat(32)],
+				None,
+				"This wears the wedding label.",
+				Some("wedding"),
+				None,
+				8,
+			)
+			.unwrap();
+		assert_eq!(row.label.as_deref(), Some("wedding"));
+		assert_eq!(
+			db.resolve(
+				"anna",
+				&filter(Filter {
+					label: Some("wedding".into()),
+					..Default::default()
+				}),
+			),
+			vec!["id_b".to_string()]
+		);
+	}
+
+	/// …and the caller's own word wins over the reader's guess: they know
+	/// what they meant.
+	#[test]
+	fn a_named_label_wins_over_the_one_the_reader_found() {
+		let mut db = seeded();
+		let row = db
+			.correct(
+				"anna",
+				&["bb".repeat(32)],
+				None,
+				"put it in finances",
+				Some("wedding"),
+				Some(crate::when::Reading {
+					date: None,
+					place: Some("finances".into()),
+					note: "put it in finances".into(),
+				}),
+				8,
+			)
+			.unwrap();
+		assert_eq!(row.label.as_deref(), Some("wedding"));
 	}
 
 	#[test]

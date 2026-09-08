@@ -946,3 +946,66 @@ fn a_create_is_the_check_for_its_own_id() {
 		Err(DbError::AuthError)
 	);
 }
+
+/// **The conflict storm, reproduced.** A note shared `w` refuses a title
+/// change (`DBChunk::try_clone_to`) — and that refusal is what poisons the
+/// base a journaled client writes against, because the client cached what
+/// it typed. Every save after it carries a base the node never held, and a
+/// stale base with write access is a conflict copy, one per save.
+///
+/// Rebuilt from what a real box recorded: applied edits, then fourteen
+/// conflict copies of one note in twenty-seven seconds, all owned by the
+/// sharee, the original untouched throughout.
+#[test]
+fn a_refused_title_change_turns_every_later_save_into_a_copy() {
+	let mut db = DB::default();
+	let body = "\nBATHROOM 1\n\n- contact paper\n\nshare: poca w";
+	let id = init_note(&mut db, &format!("# THINGS TO DO{body}"));
+
+	// What a client caches when it reads a note: the value, verbatim.
+	let mut base = fnv1a(&value_of(&db, id, "poca")).to_string();
+
+	// 1. A body edit by the sharee lands, and the base moves with it.
+	let edited = format!("# THINGS TO DO{body}\n- hang flowers");
+	assert!(
+		db.fast_forward((id, edited.as_str()).into(), "poca", &base)
+			.unwrap()
+			.is_some(),
+		"a write-access member may edit the body"
+	);
+	base = fnv1a(&edited).to_string();
+
+	// 2. Retyping the title is refused outright — not a conflict, an error.
+	let refused = format!("# Things to{body}\n- hang flowers");
+	assert_eq!(
+		db.fast_forward((id, refused.as_str()).into(), "poca", &base)
+			.err(),
+		Some(DbError::AuthError),
+		"a write-access member may not change the title"
+	);
+	assert_eq!(
+		value_of(&db, id, "poca"),
+		edited,
+		"and the note is untouched by the refusal"
+	);
+
+	// 3. The client cached what it typed, so its base now names a value the
+	// node never held. Every save from here is stale — and a stale base
+	// that isn't the words already there is the conflict path: a copy each.
+	base = fnv1a(&refused).to_string();
+	for typed in ["# Things to d", "# Things to do", "# Things to do b"] {
+		let value = format!("{typed}{body}\n- hang flowers");
+		assert!(
+			db.fast_forward((id, value.as_str()).into(), "poca", &base)
+				.unwrap()
+				.is_none(),
+			"stale base: '{typed}' takes the conflict path, one copy of its own"
+		);
+		base = fnv1a(&value).to_string();
+	}
+	assert_eq!(
+		value_of(&db, id, "poca"),
+		edited,
+		"the original never moved — every one of those was refused or copied"
+	);
+}

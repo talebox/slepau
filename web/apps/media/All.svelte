@@ -27,9 +27,9 @@
 	import { create_album, album_path } from "./albums";
 	import LensBar from "./LensBar.svelte";
 	import notifications from "@stores/notifications";
-	import { actions, db, editing_id$, lens$, search$, kind$, sort$, timeline_nudge$, timeline_page, view_list$, view_query, lanli_hits$, ask_librarian, PAGE } from "./store";
+	import { actions, db, editing_id$, lens$, search$, kind$, sort$, timeline_nudge$, timeline_page, view_list$, view_query, lanli_hits$, ask_librarian, ask_guesses, PAGE } from "./store";
 	import { thumb_href } from "./attic";
-	import { era_bands, when_label } from "./librarian";
+	import { era_bands, when_label, guess_targets, with_guesses } from "./librarian";
 	import { afterUpdate, onMount, onDestroy, tick } from "svelte";
 	import { fade, slide } from "svelte/transition";
 	import Media from "./Media.svelte";
@@ -363,6 +363,26 @@
 	) {
 		t_nudge_seen = $timeline_nudge$;
 		t_refresh({ top: !t_loaded });
+	}
+
+	// ─── Era guesses for the undated listing (`docs/lanli.md`'s
+	// `when_guess`) ───
+	// The timeline door carries no guess of its own — it's asked in bulk,
+	// once per page landing, off the librarian's own index (`POST
+	// /lanli/guesses`, `store.js`'s `ask_guesses`), never per item. A hash
+	// this session already asked about is never asked again: absence from
+	// a reply is "no guess", not "ask again" (`librarian.js`'s
+	// `guess_targets`) — without that guard, an entry the librarian has no
+	// opinion on would be re-asked on every render.
+	let guess_asked = new Set();
+	$: if ($lens$ === "timeline" && t_shown_undated && t_entries.length) fill_guesses(t_entries);
+	function fill_guesses(entries) {
+		const targets = guess_targets(entries, guess_asked);
+		if (!targets.length) return;
+		for (const b3 of targets) guess_asked.add(b3);
+		ask_guesses(targets).then((guesses) => {
+			if (guesses && Object.keys(guesses).length) t_entries = with_guesses(t_entries, guesses);
+		});
 	}
 
 	// Moments: the gallery's Images facet is time-narrated — day sections

@@ -23,6 +23,7 @@
 	import { post_progress } from "@utils/network";
 	import notifications from "@stores/notifications";
 	import { editing_id$, view_list$ } from "./store";
+	import { drops_from_data_transfer, path_headers } from "./drop_paths";
 	import {
 		VIEWS_PATH,
 		view_edit_path,
@@ -92,7 +93,14 @@
 		ev.preventDefault();
 	}
 	/**
-	 * A dropped file uploads into the corpus, then fences into this view.
+	 * A dropped file or folder uploads into the corpus, then fences into
+	 * this view. A folder is walked the same way the library-wide drop
+	 * walks one (`drop_paths.js`'s `drops_from_data_transfer`) — dropping
+	 * a folder into a view is an ordinary thing to do, and losing its
+	 * structure silently would be a quiet lie (`docs/kurji.md`) — each
+	 * file's path rides as `X-Path` so media can file the folder as one
+	 * group, same as the library-wide drop.
+	 *
 	 * The upload and the fence are two separate honesties: a file that
 	 * can't be fenced here (a PDF into a photo-kind view, an undated file
 	 * into a date range) still lands in the corpus — it just isn't a
@@ -102,11 +110,17 @@
 		ev.preventDefault();
 		ev.stopPropagation(); // this view's dropzone, not the library's
 		dragging = 0;
-		const files = [...(ev.dataTransfer?.files ?? [])];
-		if (!files.length) return;
-		for (const file of files) {
+		let drops;
+		try {
+			drops = await drops_from_data_transfer(ev.dataTransfer);
+		} catch {
+			notifications.add({ value: "Couldn't read that folder.", timeout: 5000 });
+			return;
+		}
+		if (!drops.length) return;
+		for (const { file, path } of drops) {
 			try {
-				const media = await post_progress("/media/media", file);
+				const media = await post_progress("/media/media", file, undefined, path_headers(path));
 				// The fence door answers 200 even on a refusal — one sentence
 				// per id that couldn't be made true, never a thrown error
 				// (`slepau/media/src/views.rs`'s `views_fence`).

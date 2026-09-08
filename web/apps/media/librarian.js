@@ -203,6 +203,36 @@ export const era_bands = (entries = []) => {
 }
 
 /**
+ * Which blake3 hashes among `entries` still need an era guess asked for
+ * (`POST /lanli/guesses`, `store.js`'s `ask_guesses`) — present, not
+ * already carrying a guess, and not already asked this session (`asked`,
+ * a `Set` the caller keeps across pages). Without `asked`, a hash the
+ * door answered with silence — unowned, unknown, or just not guessable —
+ * would be re-asked forever: absence from a reply means "no guess", not
+ * "not yet asked". Unique, order kept.
+ */
+export const guess_targets = (entries = [], asked = new Set()) => [
+	...new Set(
+		(Array.isArray(entries) ? entries : [])
+			.filter((e) => e?.blake3 && e.when_guess === undefined && !asked.has(e.blake3))
+			.map((e) => e.blake3),
+	),
+]
+
+/**
+ * `entries` with a batch of guesses folded in (`ask_guesses`'s reply,
+ * `{<b3>: "YYYY"|"YYYYs"}`) — an entry that already carries a date or a
+ * guess keeps it untouched; one absent from the reply stays guess-less,
+ * exactly as absent as it was. Never invents a guess, never overwrites one.
+ */
+export const with_guesses = (entries = [], guesses = {}) =>
+	(Array.isArray(entries) ? entries : []).map((e) =>
+		e?.blake3 && e.when_guess === undefined && guesses?.[e.blake3]
+			? { ...e, when_guess: guesses[e.blake3] }
+			: e,
+	)
+
+/**
  * What the picture says, or nothing: a small model answers "None" or
  * "null" as words when it saw no text, and those are not text.
  */

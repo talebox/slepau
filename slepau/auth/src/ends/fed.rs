@@ -109,10 +109,10 @@ pub fn member_routes() -> Router { Router::new().route("/fed", get(get_doc)) }
 /// The doc in force. Never an error: a box with no federation answers with
 /// the reason, because a ceremony screen that 404s teaches nobody anything.
 ///
-/// Carries the two counts the doc doesn't know (how many people, how many
-/// boxes waiting) so that "who is in this family" is one request rather than
-/// three. Same promise as the rest: a count this caller may not have is a
-/// zero, not a failure — which is exactly what makes the member tier safe:
+/// Carries what the doc doesn't know — the people (named, with their faces)
+/// and how many boxes are waiting — so that "who is in this family" is one
+/// request rather than one per member. Same promise as the rest: a count
+/// this caller may not have is a zero, not a failure — which is exactly what makes the member tier safe:
 /// `get_joins` refuses a non-admin at the DB, and the queue reads 0 here.
 pub async fn get_doc(
 	Extension(ceremony): Extension<Arc<Ceremony>>,
@@ -122,6 +122,7 @@ pub async fn get_doc(
 	let mut view = ceremony.view();
 	let db = db.read().unwrap();
 	view.people = db.people();
+	view.members = db.people_list();
 	view.waiting = db
 		.get_joins(&user_claims.user)
 		.map(|v| v.len())

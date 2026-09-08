@@ -26,7 +26,7 @@ Routes:
   - `BASE/fed/how` → How
 
 **Account** — `BASE/account`
-- Account.svelte — gate: logged_in · http: `POST /media/media`, `PATCH /auth/user` · links: `/#change-node`
+- Account.svelte — gate: logged_in · http: `POST /media/media`, `PATCH /auth/user` · links: `/chunk/export`, `/#change-node`
 - @utils/updates.js — http: `GET /release/latest`
 
 **AdminPanel** — `BASE`
@@ -165,7 +165,7 @@ Routes:
 
 Always on (root + everything every screen drags in):
 - Details.svelte — socket: `media/{_id}` · http: `GET /lanli/about`
-- Index.svelte — gate: logged_in · socket: `tasks`
+- Index.svelte — gate: logged_in · socket: `tasks` · http: `GET /lanli/stats`
 - Inspector.svelte — http: `POST /lanli/when`, `POST /lanli/told`, `DELETE /lanli/told/{told_id}`, `PATCH /media/media/{media.id}` · links: `/app/chunk/edit/{n.id}`, `/media/media/{media.id}?raw=true`
 - store.js — http: `GET /lanli/search`, `GET /media/timeline`, `DELETE /media/media/{id}`, `PATCH /media/media/{id}`, `GET /media/media/{id}/refs`, `POST /media/refs`, `GET /media/media/{id}/spots`, `GET /chunk/chunks/{id}`
 - @comps/Gate.svelte — links: `/app/auth/account`
@@ -240,7 +240,7 @@ Always on (root + everything every screen drags in):
 (BASE = `/app` — the shell is the only member door; the old `/talebox/app` shape redirects here)
 
 Always on (root + everything every screen drags in):
-- Home.svelte — links: `/app/chunk/conflicts`, `/app/media/filing`, `/app/auth`, `/chunk/export`, `/`
+- Home.svelte — links: `/app/chunk/conflicts`, `/app/media/filing`, `/app/auth`, `/`
 - Safety.svelte — links: `/app/vreji`
 - @comps/Identity.svelte — links: `/app/auth/account`
 - @comps/gears/Rim.svelte — links: `#rim-top`, `#rim-bottom`
@@ -267,7 +267,7 @@ Always on (root + everything every screen drags in):
 ### Shell.svelte — `shell.html`
 
 Always on (root + everything every screen drags in):
-- Home.svelte — links: `/app/chunk/conflicts`, `/app/media/filing`, `/app/auth`, `/chunk/export`, `/`
+- Home.svelte — links: `/app/chunk/conflicts`, `/app/media/filing`, `/app/auth`, `/`
 - Safety.svelte — links: `/app/vreji`
 - @comps/Identity.svelte — links: `/app/auth/account`
 - @comps/Machine.svelte — links: `#{arc_id}`

@@ -1263,6 +1263,7 @@ impl Ceremony {
 			// The DB's, not the doc's — `get_doc` fills them in.
 			people: 0,
 			waiting: 0,
+			members: vec![],
 			nodes: doc
 				.nodes
 				.iter()
@@ -1328,6 +1329,11 @@ pub struct DocView {
 	/// is a 429 waiting for a slow phone.
 	pub people: usize,
 	pub waiting: usize,
+	/// …and who they are. The family strip draws faces and names, not a
+	/// count, and a face per request is a budget the home island doesn't
+	/// have (auth answers 2/s per IP). Filled by the endpoint, like the
+	/// counts above; empty on a box whose caller never asked the DB.
+	pub members: Vec<crate::db::stats::Person>,
 	pub nodes: Vec<NodeView>,
 	/// Ownership *exceptions* only. An empty list is the healthy case:
 	/// nodes own what they mint.

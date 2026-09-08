@@ -166,11 +166,14 @@ endpoint every ~20s while the tab is visible and stops on
 `visibilitychange: hidden` — comfortably inside auth's 2/s-per-IP
 budget, and zero new machinery.
 
-**One truth, one place.** The home island's family line
-(`4 people · 3 boxes · 1 waiting`) and the chrome's future approval
-badge are *links to* the desk, never re-renderings of it. They read
-the same counts (`waiting` and `people` already ride `GET /fed` for
-exactly this reason); the queue itself renders in one room.
+**One truth, one place.** The home island's family line — faces and
+names on the left, the boxes as the map's own marks on the right,
+with `4 people · 3 boxes · 1 waiting` kept as the row's label for
+anyone reading by ear — and the chrome's future approval badge are
+*links to* the desk, never re-renderings of it. They read the same
+answer (`waiting`, `people` and the named `members` all ride
+`GET /fed` for exactly this reason: a face per request is a budget
+home doesn't have); the queue itself renders in one room.
 
 ## Who may stand where — the access matrix
 

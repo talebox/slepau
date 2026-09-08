@@ -26,6 +26,10 @@
 	 * in chunk's `local_settings$`, toggled in-situ; experimental_features,
 	 * lojban and the location setting were removed.
 	 *
+	 * **Your data** is the exit hatch's self-service half — the home strip
+	 * moved here, where the rest of what is yours already lives
+	 * (docs/ui/chrome.md, "Relocations").
+	 *
 	 * The **system strip** at the bottom is the device's row of the same page:
 	 * where home is (always the node's door — `share_origin`), and, inside the
 	 * app, the build you run, a "Check for updates" that shares the home
@@ -44,6 +48,7 @@
 	import { ua_pretty } from "@utils/ua";
 	import { in_app, app_info } from "@stores/bridge";
 	import { share_origin } from "@utils/origin";
+	import { app_href } from "@stores/registry";
 	import { check_update, linux_desktop, pacman_snippet } from "@utils/updates";
 	import { actions, refusal } from "./store";
 	import { parseDate } from "chrono-node";
@@ -239,6 +244,34 @@
 				</div>
 			</section>
 		{/if}
+
+		<!-- The exit hatch, the member's own half of it (`talebox_family.md`,
+		     workstream D): everything you wrote, materialized to one file,
+		     scoped to your read rights, no admin involved.
+
+		     It used to be a strip on home, and the sentence that put it there
+		     was "the exit hatch is a right, one tap from home". The *right* is
+		     discoverability; "one tap" was only its expression — and this is
+		     the room the identity card's Settings already points at, where
+		     the rest of what is yours lives (docs/ui/chrome.md, "Relocations").
+
+		     `download` is honoured in the path shape and ignored cross-origin
+		     (the subdomain shape), where the browser shows the JSON instead.
+		     Either way the bytes are yours. `app_href` is what lets a chunk
+		     endpoint be linked from an auth page at all. -->
+		<section class="strip fc">
+			<h2>Your data</h2>
+			<p class="hint">Everything you wrote, as one file.</p>
+			<div class="row">
+				<a
+					class="btn"
+					href={app_href("chunk", "/export")}
+					download="talebox-export.json"
+				>
+					Download my data
+				</a>
+			</div>
+		</section>
 
 		<!-- The system strip: where home is, what build you carry, and the way
 		     out. In a browser only the first and last rows mean anything, so

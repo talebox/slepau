@@ -998,7 +998,7 @@ Nothing further than the gear's own tip radius counts as a disengage.
 |---|---|---|---|
 | ~~Gear link hygiene (`:visited`, underline)~~ | ✓ | — | **written**; confirm in a browser |
 | ~~`--h` up to the `<a>`; etch + graffiti treatments~~ | ✓ | — | **built**; chroma loudness is a knob on `/play` |
-| Download my data → `Account.svelte` | ✓ | — | — |
+| ~~Download my data → `Account.svelte`~~ | ✓ | — | **built** — "Your data", between your sessions and your system |
 | ~~Machine → shell singleton (out of the home island)~~ | ✓ | — | **built** — `Shell.svelte` is the machine; the bar is gone |
 | ~~Serration component (rack pose, safety hue)~~ | ✓ | — | **built** — `Machine.svelte` (the shell's; `Chrome.svelte` is `/play`'s) |
 | ~~Safe-area variables + corner decree~~ | ✓ | — | **built**; `expose` lifts them to `:root` |

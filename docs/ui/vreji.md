@@ -74,8 +74,9 @@ verdicts** and loses the detail that's been squatting inside them:
   in the observatory.
 - Conflicts strip stays — its room is chunk's inbox, not vreji.
 - The family line stays — its room is auth's panel.
-- Download-my-data stays — the exit hatch is a right, not
-  observability.
+- Download-my-data is not vreji's either — the exit hatch is a right,
+  not observability. It has since left home for the account page
+  (docs/ui/chrome.md, "Relocations").
 - Identity stays.
 
 Home becomes purely: launcher + who you are + four one-line doors.

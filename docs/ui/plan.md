@@ -346,17 +346,24 @@ itself gets small — which is the point:
     undoes the whole point of a socket that is open exactly while
     something watches it (step 4). One quiet request on the island
     says the same thing and costs nothing to leave;
-  - **family line** (member-tier): `4 people · 3 nodes` for everyone —
-    belonging to the family means getting to know its shape, and the
-    doc is public at `/fed/doc` anyway. The admin's line additionally
+  - **family line** (member-tier): the people themselves — their faces
+    and their names — and the boxes as the federation map's marks, for
+    everyone. Belonging to the family means getting to know its shape,
+    and the doc is public at `/fed/doc` anyway. The sentence it used to
+    print (`4 people · 3 nodes`) stays as the row's label, so a screen
+    reader still hears it. The admin's line additionally
     carries `1 waiting` and is a door into auth's panel, where every
     ceremony already has its screen (`fed`, `fed/invites`, `fed/flip`,
     `fed/pins`, `sites/…`); a member's line is inert — the queue is a
     count you can't act on, i.e. a nag, so the server answers them 0.
     The pending-node badge is the one thing that must not be missable
     — a joining node is a human staring at `Waiting for approval…`;
-  - **Download my data** — the exit hatch is a right, one tap from
-    home (`talebox_family.md`, workstream D).
+  - ~~**Download my data**~~ — **moved** to the account page
+    (`Account.svelte`, "Your data"; docs/ui/chrome.md "Relocations").
+    The exit hatch is still a right (`talebox_family.md`, workstream
+    D); "one tap from home" was that right's expression, not the right
+    itself, and the room it belongs to is the one that already holds
+    the rest of what is yours.
 
 ## The revamp, per app
 

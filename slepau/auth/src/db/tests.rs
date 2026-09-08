@@ -92,6 +92,19 @@ fn visibility() {
 		revoked: 0,
 	});
 	assert_eq!(db.people(), 3, "an admin is a person, and always was");
+	// The family strip draws the same humans the count counts — the row and
+	// the number must never disagree about who lives here.
+	let people = db.people_list();
+	assert_eq!(people.len(), db.people());
+	assert_eq!(
+		people.iter().map(|p| p.user.as_str()).collect::<Vec<_>>(),
+		["john123", "john_s", "nico"],
+		"named, in the map's own order"
+	);
+	assert!(
+		people.iter().all(|p| p.photo.is_none()),
+		"nobody has set a face yet, and that is the normal state"
+	);
 }
 
 /// A super, and a member already in the house.

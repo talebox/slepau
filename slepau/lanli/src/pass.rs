@@ -103,9 +103,17 @@ pub const PROBE_SECS: u64 = 5;
 /// before this mattered) is never gated: only real evidence of youth can
 /// make something too young. The floor (facts, facets) never asks this
 /// question — only the three meaning passes below do.
-fn settled(f: &crate::db::Facts, now: u64) -> bool {
+///
+/// An mtime **ahead of the clock** — a camera set to 2050, a FAT drive
+/// read in the wrong timezone — is settled too. A broken clock is not
+/// youth, and the arithmetic below can never clear it on its own: one
+/// such file would hold its whole directory's judgment (`judge_pass`
+/// asks this of every member) for as many years as the stamp is wrong.
+pub(crate) fn settled(f: &crate::db::Facts, now: u64) -> bool {
+	let mtime = f.mtime / 1_000_000_000;
 	f.mtime == 0
-		|| now.saturating_sub(f.mtime / 1_000_000_000) >= crate::arrivals::settle_secs()
+		|| mtime > now
+		|| now.saturating_sub(mtime) >= crate::arrivals::settle_secs()
 }
 
 /// Every group a hash belongs to, by id — built once a pass so the look
@@ -2559,6 +2567,34 @@ mod tests {
 	}
 
 	// ── seam 7: watch discipline ─────────────────────────────────────────
+
+	/// **A broken clock is not youth.** An mtime ahead of this box's own
+	/// clock — a camera set to 2050, a FAT drive read in the wrong zone —
+	/// can never age past `SETTLE_SECS` by waiting, and `judge_pass` asks
+	/// this of *every* member of a group: one such file would hold its
+	/// whole directory's judgment for as many years as the stamp is wrong.
+	#[test]
+	fn a_stamp_ahead_of_the_clock_is_settled_never_forever_young() {
+		let now = 1_600_000_000u64;
+		let at = |secs: u64| Facts {
+			mtime: secs * 1_000_000_000,
+			..Default::default()
+		};
+		let window = crate::arrivals::settle_secs();
+		assert!(
+			settled(&at(now + 10 * 365 * 24 * 3600), now),
+			"a 2050 camera"
+		);
+		assert!(settled(&at(now + 1), now), "one second ahead is not youth");
+		// …and the gate it was built for still holds
+		assert!(!settled(&at(now), now), "just written: still landing");
+		assert!(
+			!settled(&at(now - window / 2), now),
+			"halfway: still landing"
+		);
+		assert!(settled(&at(now - window), now), "quiet long enough");
+		assert!(settled(&Facts::default(), now), "no mtime, never gated");
+	}
 
 	/// **Seam 7's gate, the look half** (`docs/kurji.md`, "The watched
 	/// home"): a hash younger than `SETTLE_SECS` — a build's own output,

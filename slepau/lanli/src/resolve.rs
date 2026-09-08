@@ -21,7 +21,7 @@
 //! id — the same shape `/search`'s existing precedent hands the web, so
 //! the caller plugs the answer straight into the door it already has.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -65,7 +65,7 @@ impl DB {
 				meet(self.label_members(v));
 			}
 			if let Some(v) = &f.event {
-				meet(self.index_members(&format!("event/{v}")));
+				meet(self.event_members(v));
 			}
 			if let Some(v) = &f.person {
 				meet(self.person_members(v));
@@ -90,30 +90,40 @@ impl DB {
 	/// with it").
 	pub(crate) fn label_members(&self, name: &str) -> BTreeSet<B3> {
 		let mut out = self.index_members(&format!("label/{name}"));
-		let groups = self.groups();
-		for t in self.told().values() {
-			if t.label.as_deref() != Some(name) {
-				continue;
-			}
-			if !t.b3s.is_empty() {
-				out.extend(t.b3s.iter().cloned());
-			} else if let Some(g) = t.group.as_deref().and_then(|g| groups.get(g)) {
-				out.extend(g.members.iter().cloned());
-			}
-		}
+		out.extend(self.told_members_named(|t| t.label.as_deref(), name));
 		out
 	}
 
-	/// A person's name, told (`docs/faces.md`'s naming, pull-only):
-	/// nothing yet writes `Told::person` (the mount's rename verb and the
-	/// island's naming field are their own seam), so this answers exactly
-	/// what has been said so far — honestly empty until it has, never a
-	/// guess standing in.
-	fn person_members(&self, name: &str) -> BTreeSet<B3> {
+	/// `event/<name>`'s rendered members (the judgment's own facet) plus
+	/// every told that names the same event outright — a drop-in into an
+	/// event view is a person's word, and it counts the instant it lands,
+	/// on a box with no model to render an event facet at all.
+	pub(crate) fn event_members(&self, name: &str) -> BTreeSet<B3> {
+		let mut out = self.index_members(&format!("event/{name}"));
+		out.extend(self.told_members_named(|t| t.event.as_deref(), name));
+		out
+	}
+
+	/// A person's name, told (`docs/faces.md`'s naming, pull-only): no
+	/// model ever guesses a face, so this answers exactly what has been
+	/// said — a drop-in into a person view, the island's naming field —
+	/// and is honestly empty until something has.
+	pub(crate) fn person_members(&self, name: &str) -> BTreeSet<B3> {
+		self.told_members_named(|t| t.person.as_deref(), name)
+	}
+
+	/// Every hash the told rows naming `name` under `field` cover —
+	/// their own hashes, or their group's live members. The one walk
+	/// behind label, person and event alike.
+	fn told_members_named(
+		&self,
+		field: impl Fn(&crate::told::Told) -> Option<&str>,
+		name: &str,
+	) -> BTreeSet<B3> {
 		let groups = self.groups();
 		let mut out = BTreeSet::new();
 		for t in self.told().values() {
-			if t.person.as_deref() != Some(name) {
+			if field(t) != Some(name) {
 				continue;
 			}
 			if !t.b3s.is_empty() {
@@ -187,29 +197,33 @@ impl DB {
 				}));
 			}
 		};
-		for name in self.labels().keys() {
-			push("label", name, &self.label_members(name));
-		}
-		for (name, members) in self.events() {
-			push("event", name, members);
-		}
-		// Person is told-only, same honesty `person_members` already keeps:
-		// nothing else names a face yet (`docs/faces.md`).
-		let mut people: BTreeMap<&str, BTreeSet<B3>> = BTreeMap::new();
-		let groups = self.groups();
+		// A name a person said counts as much as one the judge rendered —
+		// on a box with no model configured a told is the *only* way a
+		// label or an event exists at all, and the builder's inventory has
+		// to hold what a drop-in just made (`docs/kurji.md`, "Where views
+		// are born"). Person is told-only either way: no model ever
+		// guesses a face (`docs/faces.md`).
+		let mut names: BTreeSet<(&'static str, &str)> = BTreeSet::new();
+		names.extend(self.labels().keys().map(|n| ("label", n.as_str())));
+		names.extend(self.events().keys().map(|n| ("event", n.as_str())));
 		for t in self.told().values() {
-			let Some(person) = t.person.as_deref() else {
-				continue;
-			};
-			let entry = people.entry(person).or_default();
-			if !t.b3s.is_empty() {
-				entry.extend(t.b3s.iter().cloned());
-			} else if let Some(g) = t.group.as_deref().and_then(|g| groups.get(g)) {
-				entry.extend(g.members.iter().cloned());
+			for (kind, name) in [
+				("label", t.label.as_deref()),
+				("person", t.person.as_deref()),
+				("event", t.event.as_deref()),
+			] {
+				if let Some(name) = name.filter(|n| !n.is_empty()) {
+					names.insert((kind, name));
+				}
 			}
 		}
-		for (name, members) in &people {
-			push("person", name, members);
+		for (kind, name) in names {
+			let members = match kind {
+				"label" => self.label_members(name),
+				"person" => self.person_members(name),
+				_ => self.event_members(name),
+			};
+			push(kind, name, &members);
 		}
 		out.sort_by(|a, b| {
 			(a["filter"]["type"].as_str(), a["filter"]["value"].as_str())
@@ -224,7 +238,7 @@ mod tests {
 	use std::collections::BTreeMap;
 
 	use super::*;
-	use crate::db::Facts;
+	use crate::{db::Facts, told::Said};
 
 	fn filter(f: Filter) -> Vec<Filter> { vec![f] }
 
@@ -287,19 +301,21 @@ mod tests {
 	fn label_resolves_the_index_and_a_tolds_correction_together() {
 		let mut db = seeded();
 		db.set_labels([("home/taxes".to_string(), ["aa".repeat(32)].into())].into());
-		db.correct(
-			"anna",
-			&["bb".repeat(32)],
-			None,
-			"file it under home/taxes too",
-			None,
-			Some(crate::when::Reading {
-				date: None,
-				place: Some("home/taxes".into()),
-				note: "file it under home/taxes too".into(),
-			}),
-			8,
-		)
+		let row = db
+			.correct(
+				"anna",
+				&["bb".repeat(32)],
+				None,
+				"file it under home/taxes too",
+				Default::default(),
+				8,
+			)
+			.unwrap();
+		db.read_into("anna", &row.id, crate::when::Reading {
+			date: None,
+			place: Some("home/taxes".into()),
+			note: "file it under home/taxes too".into(),
+		})
 		.unwrap();
 		let ids = db.resolve(
 			"anna",
@@ -327,8 +343,10 @@ mod tests {
 				&["bb".repeat(32)],
 				None,
 				"This wears the wedding label.",
-				Some("wedding"),
-				None,
+				Said {
+					label: Some("wedding"),
+					..Default::default()
+				},
 				8,
 			)
 			.unwrap();
@@ -356,16 +374,148 @@ mod tests {
 				&["bb".repeat(32)],
 				None,
 				"put it in finances",
-				Some("wedding"),
-				Some(crate::when::Reading {
-					date: None,
-					place: Some("finances".into()),
-					note: "put it in finances".into(),
-				}),
+				Said {
+					label: Some("wedding"),
+					..Default::default()
+				},
 				8,
 			)
 			.unwrap();
+		let row = db
+			.read_into("anna", &row.id, crate::when::Reading {
+				date: None,
+				place: Some("finances".into()),
+				note: "put it in finances".into(),
+			})
+			.unwrap();
 		assert_eq!(row.label.as_deref(), Some("wedding"));
+	}
+
+	/// The other two rows of `docs/kurji.md`'s write-semantics table —
+	/// person "invertible today by name", event "always invertible". A
+	/// drop-in into a person or an event view sends the name **as a
+	/// field**, so what lands is meaning the whole house agrees with:
+	/// `POST /resolve` finds it by that name, and the builder's inventory
+	/// counts it. Before, kurji composed a sentence ("Rosa is in this
+	/// one.") and the structure fell on the floor — the drop joined that
+	/// one view's fence and nothing else in the house ever knew.
+	#[test]
+	fn a_person_and_an_event_named_outright_are_meaning_every_room_agrees_with() {
+		let mut db = seeded();
+		let (a, b) = ("aa".repeat(32), "bb".repeat(32));
+		// The judge rendered an event over anna's first photo…
+		db.set_events([("Rosa's wedding".to_string(), [a.clone()].into())].into());
+
+		let row = db
+			.correct(
+				"anna",
+				&[b.clone()],
+				None,
+				"Rosa is in this one.",
+				Said {
+					person: Some("Rosa"),
+					..Default::default()
+				},
+				8,
+			)
+			.unwrap();
+		assert_eq!(row.person.as_deref(), Some("Rosa"));
+		assert_eq!(
+			db.resolve(
+				"anna",
+				&filter(Filter {
+					person: Some("Rosa".into()),
+					..Default::default()
+				})
+			),
+			vec!["id_b".to_string()],
+			"a name told is a name the house can look up"
+		);
+
+		// …and a drop-in puts the second one under the same event: the
+		// facet's own members and the told word, together
+		let row = db
+			.correct(
+				"anna",
+				&[b.clone()],
+				None,
+				"This belongs to the Rosa's wedding event.",
+				Said {
+					event: Some("Rosa's wedding"),
+					..Default::default()
+				},
+				9,
+			)
+			.unwrap();
+		assert_eq!(row.event.as_deref(), Some("Rosa's wedding"));
+		assert_eq!(
+			db.resolve(
+				"anna",
+				&filter(Filter {
+					event: Some("Rosa's wedding".into()),
+					..Default::default()
+				})
+			),
+			vec!["id_a".to_string(), "id_b".to_string()],
+			"the rendered facet and the told word, one answer"
+		);
+
+		// The builder's inventory holds both, with real counts
+		assert_eq!(
+			json!(db.vocabulary("anna")),
+			serde_json::json!([
+				{ "filter": { "type": "event", "value": "Rosa's wedding" }, "count": 2 },
+				{ "filter": { "type": "person", "value": "Rosa" }, "count": 1 },
+			]),
+		);
+
+		// …and all of it rides the savefile, structure and all
+		let json = serde_json::to_string(&db).unwrap();
+		let loaded: DB = serde_json::from_str(&json).unwrap();
+		assert_eq!(
+			loaded.resolve(
+				"anna",
+				&filter(Filter {
+					person: Some("Rosa".into()),
+					..Default::default()
+				})
+			),
+			vec!["id_b".to_string()]
+		);
+	}
+
+	/// A label that exists **only** through `POST /correct {label}` — the
+	/// no-model box, the exact case the field exists for — resolves, so it
+	/// has to show up in the inventory the builder picks filters from
+	/// (`docs/kurji.md`, "Where views are born"). Enumerating the
+	/// judge-rendered labels alone made a drop-in's own label invisible to
+	/// the room that creates views.
+	#[test]
+	fn the_inventory_holds_a_label_that_only_a_person_ever_named() {
+		let mut db = seeded();
+		db.correct(
+			"anna",
+			&["bb".repeat(32)],
+			None,
+			"This wears the wedding label.",
+			Said {
+				label: Some("wedding"),
+				..Default::default()
+			},
+			8,
+		)
+		.unwrap();
+		assert!(
+			db.labels().is_empty(),
+			"no model here rendered anything at all"
+		);
+		assert_eq!(
+			json!(db.vocabulary("anna")),
+			serde_json::json!([
+				{ "filter": { "type": "label", "value": "wedding" }, "count": 1 },
+			]),
+		);
+		assert_eq!(db.vocabulary("bob"), Vec::<Value>::new(), "scoped, as ever");
 	}
 
 	#[test]

@@ -12,8 +12,12 @@
 //! **Seam 3** (`docs/lanli.md`, "Corrections") adds structure: a told may
 //! target a whole group instead of naming every member (the 27-scan gate
 //! — "summer 1999 at the lake" dates a pile in one word, not one per
-//! scan), and may carry a `date`/`label`/`person` the reader (`crate::
-//! when`) pulled out of the sentence, on top of the words themselves.
+//! scan), and may carry a `label`/`person`/`event` the caller named
+//! outright ([`Said`] — a drop-in into a view already knows the meaning)
+//! plus a `date`/`label` the reader (`crate::when`) pulled out of the
+//! sentence afterwards ([`DB::read_into`]), on top of the words
+//! themselves. The order is the promise: the word lands first, and the
+//! reader only ever sharpens a row already on the record.
 //! None of it is ever applied anywhere: a date rides back to the caller
 //! to PATCH into media, as the person, with the person's own token —
 //! lanli holds no pen (`docs/lanli.md`'s refusals; `docs/kurji.md`'s
@@ -59,6 +63,11 @@ pub struct Told {
 	/// never a model's guess (`docs/faces.md`).
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub person: Option<String>,
+	/// The occasion a person put it under ("Rosa's wedding") — named
+	/// outright, like `label`, so `POST /resolve {event}` finds it on a
+	/// box that has no model to render an event facet at all.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub event: Option<String>,
 	/// A hand move's own path — `filed by hand → <path>`, the strongest
 	/// word there is. Not written by any door yet; the shape rides ahead
 	/// of the mount's own seam.
@@ -93,6 +102,9 @@ impl Told {
 		if let Some(person) = &self.person {
 			obj.insert("person".into(), json!(person));
 		}
+		if let Some(event) = &self.event {
+			obj.insert("event".into(), json!(event));
+		}
 		if let Some(hand) = &self.hand {
 			obj.insert("hand".into(), json!(hand));
 		}
@@ -119,9 +131,48 @@ impl Told {
 	}
 }
 
+/// What a correction names **outright**, beside the words: the meaning a
+/// caller already holds. kurji's drop-in into a label, person or event
+/// view sends these as fields rather than composing a sentence for a
+/// reader to find them in again (`docs/kurji.md`'s write-semantics
+/// table: "always invertible") — a box with no model configured has no
+/// reader at all, and that is exactly the box where a drop-in must still
+/// be findable by the thing it was dropped into.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Said<'a> {
+	pub label: Option<&'a str>,
+	pub person: Option<&'a str>,
+	pub event: Option<&'a str>,
+}
+
+impl<'a> Said<'a> {
+	/// Whatever was actually said — blanks are nothing said.
+	fn trimmed(v: Option<&'a str>) -> Option<&'a str> {
+		v.map(str::trim).filter(|s| !s.is_empty())
+	}
+
+	/// Did the caller name any of it? True means the sentence beside it
+	/// is machine-composed ("This wears the wedding label.") — the door
+	/// hands that to no reader.
+	pub fn named(&self) -> bool {
+		Self::trimmed(self.label).is_some()
+			|| Self::trimmed(self.person).is_some()
+			|| Self::trimmed(self.event).is_some()
+	}
+}
+
 /// A stable-enough id: a quint of blake3 over who, when, what and about
 /// what — the same statement twice in one second is one row, on purpose.
-fn told_id(by: &str, when: u64, text: &str, b3s: &[B3], group: Option<&str>) -> String {
+/// The named meaning rides it too, so two drop-ins in the same second
+/// ("Rosa" here, "Ana" there) are two rows, not one overwriting the other.
+fn told_id(
+	by: &str,
+	when: u64,
+	text: &str,
+	b3s: &[B3],
+	group: Option<&str>,
+	said: &Said,
+) -> String {
 	let mut h = blake3::Hasher::new();
 	h.update(by.as_bytes()).update(b"\x00");
 	h.update(&when.to_le_bytes());
@@ -131,6 +182,9 @@ fn told_id(by: &str, when: u64, text: &str, b3s: &[B3], group: Option<&str>) -> 
 	}
 	if let Some(g) = group {
 		h.update(g.as_bytes()).update(b"\x00");
+	}
+	for named in [said.label, said.person, said.event].into_iter().flatten() {
+		h.update(named.as_bytes()).update(b"\x00");
 	}
 	quint_of(&h.finalize().to_hex())
 }
@@ -165,7 +219,7 @@ impl DB {
 			return Err("None of that is yours to tell about.".into());
 		}
 		let row = Told {
-			id: told_id(user, now, text, &b3s, None),
+			id: told_id(user, now, text, &b3s, None, &Said::default()),
 			b3s,
 			text: text.to_string(),
 			by: user.into(),
@@ -178,21 +232,20 @@ impl DB {
 
 	/// `POST /correct` — a told that says what it is, on explicit hashes
 	/// or a whole group at once (`b3s | group` — never both; a group wins
-	/// when named). `reading` is the `/when` reader's own output, when the
-	/// model had one to offer — an enhancement, never a requirement: with
-	/// no reading (no model configured, or a reply that wasn't the shape),
-	/// the sentence still lands as a plain told, exactly like `/told`
-	/// would have kept it. Never applies a date or a label anywhere:
-	/// lanli holds no pen, and the caller PATCHes media itself, as the
-	/// person, when `date` comes back.
+	/// when named). Whatever [`Said`] carries is the caller's own word and
+	/// lands as structure, no model in the loop; the sentence lands
+	/// verbatim beside it. The reader is a **second** step
+	/// ([`Self::read_into`]) precisely so a model that dawdles can never
+	/// cost a person their correction. Never applies a date or a label
+	/// anywhere: lanli holds no pen, and the caller PATCHes media itself,
+	/// as the person, when `date` comes back.
 	pub fn correct(
 		&mut self,
 		user: &str,
 		b3s: &[B3],
 		group: Option<&str>,
 		text: &str,
-		label: Option<&str>,
-		reading: Option<crate::when::Reading>,
+		said: Said,
 		now: u64,
 	) -> Result<Told, String> {
 		let text = text.trim();
@@ -229,33 +282,14 @@ impl DB {
 				(owned, None)
 			},
 		};
-		let (date, read_label, note) = match reading {
-			Some(r) => {
-				let note = if r.note.is_empty() {
-					text.to_string()
-				} else {
-					r.note
-				};
-				(r.date, r.place, note)
-			},
-			None => (None, None, text.to_string()),
-		};
-		// A label the caller named outright wins over one the reader found:
-		// they know what they meant, and a box with no model configured has
-		// no reader at all — which is exactly when a label a person put on
-		// something must still land (`docs/kurji.md`'s "always invertible").
-		let label = label
-			.map(str::trim)
-			.filter(|l| !l.is_empty())
-			.map(str::to_string)
-			.or(read_label);
 		let row = Told {
-			id: told_id(user, now, &note, &target_b3s, target_group.as_deref()),
+			id: told_id(user, now, text, &target_b3s, target_group.as_deref(), &said),
 			b3s: target_b3s,
 			group: target_group,
-			text: note,
-			date,
-			label,
+			text: text.to_string(),
+			label: Said::trimmed(said.label).map(str::to_string),
+			person: Said::trimmed(said.person).map(str::to_string),
+			event: Said::trimmed(said.event).map(str::to_string),
 			by: user.into(),
 			when: now,
 			..Default::default()
@@ -264,18 +298,49 @@ impl DB {
 		Ok(row)
 	}
 
-	/// The b3s a told's row covers right now — its own, or (for a group
-	/// target) the group's live members. What `POST /correct` hands back
-	/// so the caller knows exactly what to PATCH.
-	pub fn told_members(&self, t: &Told) -> Vec<B3> {
-		if !t.b3s.is_empty() {
-			return t.b3s.clone();
+	/// The reader's word, applied to a row already on the record — the
+	/// second half of `POST /correct`. The sentence lands first and this
+	/// only ever sharpens it: a date to hand back, a topic when the caller
+	/// named none (their own word always wins — they know what they
+	/// meant), and the reader's tidier note in place of the raw sentence.
+	/// The author's own row only, and `None` when there is no such row.
+	pub fn read_into(
+		&mut self,
+		user: &str,
+		id: &str,
+		reading: crate::when::Reading,
+	) -> Option<Told> {
+		let row = self.told_mut().get_mut(id).filter(|t| t.by == user)?;
+		row.date = row.date.take().or(reading.date);
+		row.label = row.label.take().or(reading.place);
+		let note = reading.note.trim();
+		if !note.is_empty() {
+			row.text = note.to_string();
 		}
-		t.group
-			.as_deref()
-			.and_then(|g| self.groups().get(g))
-			.map(|g| g.members.clone())
-			.unwrap_or_default()
+		Some(row.clone())
+	}
+
+	/// The b3s a told's row covers right now, **of the asker's own** — its
+	/// own hashes, or (for a group target) the group's live members. What
+	/// `POST /correct` hands back so the caller knows exactly what to
+	/// PATCH, and the PATCH goes out as the person: a group is owned by
+	/// any of its members' owners (`groups::owners_of`), so a shared
+	/// machine's directory holds housemates' content this asker may
+	/// neither see nor write. Scoped like every other read here.
+	pub fn told_members(&self, user: &str, t: &Told) -> Vec<B3> {
+		let all = if !t.b3s.is_empty() {
+			t.b3s.clone()
+		} else {
+			t.group
+				.as_deref()
+				.and_then(|g| self.groups().get(g))
+				.map(|g| g.members.clone())
+				.unwrap_or_default()
+		};
+		all
+			.into_iter()
+			.filter(|b3| self.get(b3).is_some_and(|f| f.owners.contains(user)))
+			.collect()
 	}
 
 	/// `GET /told?b3=` — everything said about one content the asker owns,
@@ -473,10 +538,12 @@ mod tests {
 				&[],
 				Some(&group),
 				"summer 1999 at the lake",
-				None,
-				Some(reading(Some("1999"), None, "at the lake")),
+				Said::default(),
 				7,
 			)
+			.unwrap();
+		let row = db
+			.read_into("anna", &row.id, reading(Some("1999"), None, "at the lake"))
 			.unwrap();
 		assert_eq!(row.b3s, Vec::<B3>::new(), "the group, not a listing");
 		assert_eq!(row.group.as_deref(), Some(group.as_str()));
@@ -491,7 +558,11 @@ mod tests {
 			assert_eq!(told.len(), 1, "{b3}");
 			assert_eq!(told[0].date.as_deref(), Some("1999"), "{b3}");
 		}
-		assert_eq!(db.told_members(&row), members, "what the caller PATCHes");
+		assert_eq!(
+			db.told_members("anna", &row),
+			members,
+			"what the caller PATCHes"
+		);
 
 		// DELETE takes it back completely: the next render forgets, for
 		// every member the band ever covered
@@ -513,8 +584,7 @@ mod tests {
 				&[a.clone()],
 				None,
 				"  grandma's lake trip  ",
-				None,
-				None,
+				Said::default(),
 				7,
 			)
 			.unwrap();
@@ -529,18 +599,140 @@ mod tests {
 		let mut db = db();
 		let a = "aa".repeat(32);
 		let row = db
-			.correct(
-				"anna",
-				&[a],
-				None,
-				"1999",
-				None,
-				Some(reading(Some("1999"), None, "")),
-				7,
-			)
+			.correct("anna", &[a], None, "1999", Said::default(), 7)
+			.unwrap();
+		let row = db
+			.read_into("anna", &row.id, reading(Some("1999"), None, ""))
 			.unwrap();
 		assert_eq!(row.text, "1999", "the whole sentence, not an empty note");
 		assert_eq!(row.date.as_deref(), Some("1999"));
+	}
+
+	/// A group is owned by **any** of its members' owners
+	/// (`groups::owners_of`) — a shared machine's folder holds a
+	/// housemate's photos too. What `/correct` hands back is exactly what
+	/// the caller then PATCHes, as the person and with the person's own
+	/// token: a hash that isn't theirs is neither theirs to see in the
+	/// answer nor theirs to write.
+	#[test]
+	fn a_group_corrections_answer_never_names_a_housemates_content() {
+		let mut db = DB::default();
+		let mut new = BTreeMap::new();
+		for (id, owner) in [("s1", "anna"), ("s2", "anna"), ("s3", "bob")] {
+			new.insert(id.repeat(32), Facts {
+				kind: "image".into(),
+				name: format!("{id}.jpg"),
+				media: format!("id_{id}"),
+				owners: [owner.to_string()].into(),
+				..Default::default()
+			});
+		}
+		db.replace_facts(new);
+		let group = "hosts/shared/photos".to_string();
+		let mut dirs = BTreeMap::new();
+		dirs.insert(group.clone(), DirInfo {
+			files: ["s1", "s2", "s3"].iter().map(|s| s.repeat(32)).collect(),
+			..Default::default()
+		});
+		db.set_dirs(dirs);
+		assert_eq!(
+			db.groups()[&group].owners,
+			["anna".to_string(), "bob".to_string()].into(),
+			"the folder is both of theirs"
+		);
+
+		let row = db
+			.correct(
+				"anna",
+				&[],
+				Some(&group),
+				"summer 1999 at the lake",
+				Said::default(),
+				7,
+			)
+			.unwrap();
+		assert_eq!(
+			db.told_members("anna", &row),
+			["s1".repeat(32), "s2".repeat(32)],
+			"anna's own, and only anna's"
+		);
+		assert_eq!(
+			db.told_members("bob", &row),
+			["s3".repeat(32)],
+			"and bob's answer is his own"
+		);
+	}
+
+	/// **The word lands before any model is asked.** The reader is "an
+	/// enhancement, never a requirement" (`docs/lanli.md`, "Corrections"),
+	/// so it cannot stand in front of the thing it enhances: `/correct`
+	/// writes the told, then lets a reading sharpen that very row — the
+	/// same id, never a second one — and a reader that never answers costs
+	/// nothing but the sharpening.
+	#[test]
+	fn a_correction_lands_first_and_a_reading_only_sharpens_it_after() {
+		let mut db = db();
+		let a = "aa".repeat(32);
+		let row = db
+			.correct(
+				"anna",
+				&[a.clone()],
+				None,
+				"summer 1999 at the lake",
+				Said::default(),
+				7,
+			)
+			.unwrap();
+		assert_eq!(db.told_len(), 1, "on the record with no model in sight");
+		assert_eq!(row.date, None, "and nothing invented");
+
+		let sharpened = db
+			.read_into("anna", &row.id, reading(Some("1999"), None, "at the lake"))
+			.unwrap();
+		assert_eq!(sharpened.id, row.id, "the same row, sharpened");
+		assert_eq!(db.told_len(), 1, "never a second row");
+		assert_eq!(sharpened.date.as_deref(), Some("1999"));
+		assert_eq!(db.told_for("anna", &a)[0].text, "at the lake");
+
+		// Someone else's word is not theirs to reread, and a row that
+		// never landed can't be sharpened into being
+		assert!(
+			db.read_into("bob", &row.id, reading(None, None, ""))
+				.is_none()
+		);
+		assert!(
+			db.read_into("anna", "nope", reading(None, None, ""))
+				.is_none()
+		);
+	}
+
+	/// A caller's own word always wins over the reader's guess — they know
+	/// what they meant — and a drop-in's named meaning is never overwritten
+	/// by something found in the sentence the drop-in itself composed.
+	#[test]
+	fn a_reading_never_overwrites_what_the_caller_named() {
+		let mut db = db();
+		let row = db
+			.correct(
+				"anna",
+				&["aa".repeat(32)],
+				None,
+				"This wears the wedding label.",
+				Said {
+					label: Some("wedding"),
+					person: Some("Rosa"),
+					event: Some("Rosa's wedding"),
+					..Default::default()
+				},
+				7,
+			)
+			.unwrap();
+		let row = db
+			.read_into("anna", &row.id, reading(None, Some("finances"), ""))
+			.unwrap();
+		assert_eq!(row.label.as_deref(), Some("wedding"));
+		assert_eq!(row.person.as_deref(), Some("Rosa"));
+		assert_eq!(row.event.as_deref(), Some("Rosa's wedding"));
 	}
 
 	#[test]
@@ -548,22 +740,36 @@ mod tests {
 		let (mut db, group) = db_with_group();
 		// A group nobody's heard of
 		let err = db
-			.correct("anna", &[], Some("hosts/nowhere"), "1999", None, None, 7)
+			.correct(
+				"anna",
+				&[],
+				Some("hosts/nowhere"),
+				"1999",
+				Said::default(),
+				7,
+			)
 			.unwrap_err();
 		assert_eq!(err, "That group's gone — try the file itself.");
 		// A group that's real, but not bob's
 		let err = db
-			.correct("bob", &[], Some(&group), "1999", None, None, 7)
+			.correct("bob", &[], Some(&group), "1999", Said::default(), 7)
 			.unwrap_err();
 		assert_eq!(err, "None of that is yours to tell about.");
 		// Nothing said
 		let err = db
-			.correct("anna", &[], Some(&group), "   ", None, None, 7)
+			.correct("anna", &[], Some(&group), "   ", Said::default(), 7)
 			.unwrap_err();
 		assert_eq!(err, "Say something first.");
 		// A hash that isn't anna's, with no group
 		let err = db
-			.correct("anna", &["cc".repeat(32)], None, "not mine", None, None, 7)
+			.correct(
+				"anna",
+				&["cc".repeat(32)],
+				None,
+				"not mine",
+				Said::default(),
+				7,
+			)
 			.unwrap_err();
 		assert_eq!(err, "None of that is yours to tell about.");
 	}
@@ -596,10 +802,11 @@ mod tests {
 				&[],
 				Some(&group),
 				"put it in finances/taxes",
-				None,
-				Some(reading(None, Some("finances/taxes"), "")),
+				Said::default(),
 				7,
 			)
+			.unwrap();
+		db.read_into("anna", &row.id, reading(None, Some("finances/taxes"), ""))
 			.unwrap();
 		let json = serde_json::to_string(&db).unwrap();
 		let loaded: DB = serde_json::from_str(&json).unwrap();
@@ -641,5 +848,6 @@ mod tests {
 		assert_eq!(told[0].text, "grandma's lake trip");
 		assert_eq!(told[0].date, None, "no structure, none invented");
 		assert_eq!(told[0].group, None);
+		assert_eq!(told[0].event, None, "a field that didn't exist then");
 	}
 }

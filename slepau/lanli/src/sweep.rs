@@ -522,7 +522,22 @@ pub async fn sweep_service(
 				due = Some(due.map_or(prompt, |d| d.min(prompt)));
 			},
 			_ = tokio::time::sleep_until(deadline), if due.is_some() => {
-				match sweep_once(&client, &base, &db).await {
+				// A round runs *inside* this arm, so nothing below is watching
+				// the shutdown any more — and a call to a busy household model
+				// is allowed 300s (`pass::REQUEST_SECS`) to answer. The lane
+				// gives a service 5s to go before SIGKILL, so a plain `.await`
+				// here is exactly the hostage the client's comment above swears
+				// off: TERM arrives, `Slepau::run` joins this task, and the
+				// process is killed mid-seal with `finish()` never run. Race
+				// both long awaits instead. Nothing earned is lost by losing
+				// the race: every judgment is `remember`ed into the db as it
+				// lands, and the in-flight call was already a transport
+				// failure's worth of work — asked again next boot.
+				let swept = tokio::select! {
+					_ = shutdown_rx.changed() => break,
+					r = sweep_once(&client, &base, &db) => r,
+				};
+				match swept {
 					Ok(stats) => {
 						if stats.changed > 0 {
 							// Facets moved — open views re-request off this
@@ -547,8 +562,10 @@ pub async fn sweep_service(
 						// deterministic floor stand regardless.
 						let nudges = take_nudges();
 						let token = auth::service::mint("lanli");
-						let (p, moved) =
-							pass::pass_once(&pass_env, &token, &client, &db, &nudges).await;
+						let (p, moved) = tokio::select! {
+							_ = shutdown_rx.changed() => break,
+							r = pass::pass_once(&pass_env, &token, &client, &db, &nudges) => r,
+						};
 						// Written down while it's fresh: a pass's judgments were
 						// paid for in model calls, and a told fact can't be
 						// recomputed at all — neither waits for a shutdown
@@ -723,6 +740,82 @@ mod tests {
 	}
 
 	const JULY4: u64 = 1_562_198_400;
+
+	/// **A shutdown is not a hostage.**
+	///
+	/// The sweep's client is patient on purpose — a household model answers
+	/// one request at a time, so `pass::REQUEST_SECS` gives it 300s. The
+	/// lane gives a service 5s to go before SIGKILL, and in the one binary
+	/// `talebox`'s `serve::run` waits for *every* carried service to join
+	/// before it writes anything or re-execs. So a round that runs to
+	/// completion inside its select arm holds the whole box down: `finish()`
+	/// never writes lanli's DB and cache, and a staged self-update never
+	/// takes its re-exec.
+	/// Key files for the service token the sweep mints on its way out the
+	/// door — `auth::validate::KP` panics without them, and a worktree has
+	/// none. tavla grows its own for the same reason (`tavla::lifecycle`):
+	/// auth's `test_env` is `pub(crate)` over there.
+	fn keys() {
+		static ONCE: std::sync::Once = std::sync::Once::new();
+		ONCE.call_once(|| {
+			use pasetors::{
+				keys::{AsymmetricKeyPair, Generate},
+				version4::V4,
+			};
+			let dir = std::path::Path::new(concat!(
+				env!("CARGO_MANIFEST_DIR"),
+				"/../../.tmp/test_lanli_keys"
+			));
+			std::fs::remove_dir_all(dir).ok();
+			std::fs::create_dir_all(dir).unwrap();
+			let kp = AsymmetricKeyPair::<V4>::generate().unwrap();
+			std::fs::write(dir.join("public.k"), kp.public.as_bytes()).unwrap();
+			std::fs::write(dir.join("secret.k"), kp.secret.as_bytes()).unwrap();
+			// FIXME: Audit that the environment access only happens in single-threaded code.
+			unsafe { std::env::set_var("K_PUBLIC", dir.join("public.k")) };
+			// FIXME: Audit that the environment access only happens in single-threaded code.
+			unsafe { std::env::set_var("K_SECRET", dir.join("secret.k")) };
+		});
+	}
+
+	#[tokio::test]
+	async fn a_shutdown_doesnt_wait_for_a_door_that_never_answers() {
+		keys();
+		// A door that accepts and then says nothing, ever. The sweep's first
+		// request stays pending until the client's own timeout, minutes off.
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let addr = listener.local_addr().unwrap();
+		let door = tokio::spawn(async move {
+			let mut open = Vec::new();
+			while let Ok((conn, _)) = listener.accept().await {
+				open.push(conn);
+			}
+		});
+		unsafe { std::env::set_var("LANLI_MEDIA_URL", format!("http://{addr}")) };
+
+		let db = std::sync::Arc::new(std::sync::RwLock::new(DB::default()));
+		let (resource_tx, _resource_rx) = tokio::sync::broadcast::channel(16);
+		let (shutdown_tx, shutdown_rx) = watch::channel(());
+		let sweeper = tokio::spawn(sweep_service(db, resource_tx, shutdown_rx));
+
+		// Long enough for the boot sweep to be hanging on that door — and
+		// checked, because a sweeper that fell over early would make the
+		// assertion below pass without ever proving anything.
+		tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+		assert!(
+			!sweeper.is_finished(),
+			"the sweep was supposed to be stuck on the silent door"
+		);
+
+		shutdown_tx.send(()).ok();
+		tokio::time::timeout(std::time::Duration::from_secs(5), sweeper)
+			.await
+			.expect("the sweep held the shutdown hostage")
+			.expect("the sweep panicked on the way down");
+
+		door.abort();
+		unsafe { std::env::remove_var("LANLI_MEDIA_URL") };
+	}
 
 	#[test]
 	fn derivation_joins_facts_with_the_tree_and_is_deterministic() {

@@ -289,8 +289,15 @@ fn a_repo_without_a_remote_is_preserved_and_clones_back_whole() {
 		.collect();
 	assert_eq!(bundles.len(), 1, "one record per bundle, ever");
 	let record = bundles[0];
+	// The attic, said the way the record says it now: the tier retired
+	// (docs/kurji.md seam 1), so what marks a bundle as nobody's exhibit
+	// is the provenance fact plus the absence of a hand on the counter.
 	assert_eq!(
-		record["tier"], "kept",
+		record["counted"], false,
+		"no hand put the bundle on the counter: {record}"
+	);
+	assert_eq!(
+		record["arrival"]["how"], "ingest",
 		"the bundle lives in the pusher's attic: {record}"
 	);
 	assert_eq!(record["name"], "proj.bundle");

@@ -950,65 +950,83 @@ fn a_create_is_the_check_for_its_own_id() {
 	);
 }
 
-/// **The conflict storm, reproduced.** A note shared `w` refuses a title
-/// change (`DBChunk::try_clone_to`) — and that refusal is what poisons the
-/// base a journaled client writes against, because the client cached what
-/// it typed. Every save after it carries a base the node never held, and a
-/// stale base with write access is a conflict copy, one per save.
+/// **Retyping a heading in somebody's shared note is writing, not a
+/// storm.** This is the cell a real box failed: a member with `w` retyped
+/// the title of a note shared to them and every save for the next
+/// twenty-seven seconds landed as a conflict copy — fourteen of them,
+/// owned by the sharee, the original never moving. The first save was
+/// refused for the title, which left the client basing every save after
+/// it on a value the node had never held.
 ///
-/// Rebuilt from what a real box recorded: applied edits, then fourteen
-/// conflict copies of one note in twenty-seven seconds, all owned by the
-/// sharee, the original untouched throughout.
+/// So the promise, end to end: a run of saves that walks a heading from
+/// one wording to another applies, every one of them, with nothing copied
+/// and nothing refused.
 #[test]
-fn a_refused_title_change_turns_every_later_save_into_a_copy() {
+fn a_write_member_retypes_a_heading_and_every_save_lands() {
 	let mut db = DB::default();
-	let body = "\nBATHROOM 1\n\n- contact paper\n\nshare: poca w";
+	let body = "\nBATHROOM 1\n\n- contact paper\n\nshare: poca w\n";
 	let id = init_note(&mut db, &format!("# THINGS TO DO{body}"));
-
-	// What a client caches when it reads a note: the value, verbatim.
 	let mut base = fnv1a(&value_of(&db, id, "poca")).to_string();
 
-	// 1. A body edit by the sharee lands, and the base moves with it.
-	let edited = format!("# THINGS TO DO{body}\n- hang flowers");
-	assert!(
-		db.fast_forward((id, edited.as_str()).into(), "poca", &base)
-			.unwrap()
-			.is_some(),
-		"a write-access member may edit the body"
-	);
-	base = fnv1a(&edited).to_string();
-
-	// 2. Retyping the title is refused outright — not a conflict, an error.
-	let refused = format!("# Things to{body}\n- hang flowers");
-	assert_eq!(
-		db.fast_forward((id, refused.as_str()).into(), "poca", &base)
-			.err(),
-		Some(DbError::AuthError),
-		"a write-access member may not change the title"
-	);
-	assert_eq!(
-		value_of(&db, id, "poca"),
-		edited,
-		"and the note is untouched by the refusal"
-	);
-
-	// 3. The client cached what it typed, so its base now names a value the
-	// node never held. Every save from here is stale — and a stale base
-	// that isn't the words already there is the conflict path: a copy each.
-	base = fnv1a(&refused).to_string();
-	for typed in ["# Things to d", "# Things to do", "# Things to do b"] {
-		let value = format!("{typed}{body}\n- hang flowers");
+	// The heading, typed across a dozen saves the way an editor sends them
+	for typed in [
+		"# T",
+		"# Things",
+		"# Things to",
+		"# Things to do",
+		"# Things befi Gigi",
+		"# Things before Gigi",
+		"# Things before Gigi&Diego",
+	] {
+		let value = format!("{typed}{body}");
 		assert!(
 			db.fast_forward((id, value.as_str()).into(), "poca", &base)
-				.unwrap()
-				.is_none(),
-			"stale base: '{typed}' takes the conflict path, one copy of its own"
+				.expect("a heading is writing, and `w` grants writing")
+				.is_some(),
+			"'{typed}' applied, so the next save has somewhere to stand"
 		);
 		base = fnv1a(&value).to_string();
 	}
 	assert_eq!(
 		value_of(&db, id, "poca"),
-		edited,
-		"the original never moved — every one of those was refused or copied"
+		format!("# Things before Gigi&Diego{body}"),
+		"the note carries what was typed — no copy, no refusal"
+	);
+}
+
+/// The two halves of line 1 that a `w` member still may not touch: where
+/// the note lives in somebody else's tree, and who may see it.
+#[test]
+fn a_write_member_may_not_move_a_note_or_reshare_it() {
+	let mut db = DB::default();
+	let parent = "lusab_babad";
+	let id = init_note(
+		&mut db,
+		&format!("# Mine -> {parent}\nbody\nshare: poca w\n"),
+	);
+
+	assert_eq!(
+		db.set_chunk(
+			(id, "# Mine -> dabab_babab\nbody\nshare: poca w\n").into(),
+			"poca"
+		),
+		Err(DbError::AuthError),
+		"parents is where the note lives in the owner's tree"
+	);
+	assert_eq!(
+		db.set_chunk(
+			(id, "# Mine -> lusab_babad\nbody\nshare: poca a\n").into(),
+			"poca"
+		),
+		Err(DbError::AuthError),
+		"and access is permission, not writing"
+	);
+	// …while the heading above them moves freely, parents kept
+	assert!(
+		db.set_chunk(
+			(id, "# Ours -> lusab_babad\nbody\nshare: poca w\n").into(),
+			"poca"
+		)
+		.is_ok()
 	);
 }

@@ -215,15 +215,16 @@ mod tests {
 				&[],
 				Some(&group),
 				"summer 1999 at the lake",
-				None,
-				Some(crate::when::Reading {
-					date: Some("1999".into()),
-					place: None,
-					note: "at the lake".into(),
-				}),
+				Default::default(),
 				9,
 			)
 			.unwrap();
+		db.read_into("anna", &row.id, crate::when::Reading {
+			date: Some("1999".into()),
+			place: None,
+			note: "at the lake".into(),
+		})
+		.unwrap();
 
 		for b3 in &members {
 			let v = db.about("anna", b3).unwrap();

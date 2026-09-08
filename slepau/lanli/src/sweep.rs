@@ -389,14 +389,30 @@ fn derive(
 			.filter(|n| !n.is_empty())
 			.or_else(|| Some(row.name.clone()).filter(|n| !n.is_empty()))
 			.unwrap_or_else(|| row.id.clone());
-		let mtime = spot.map(|s| s.mtime).unwrap_or(row.created * 1_000_000_000);
+		// The tree's own report, or nothing: a web drop, a phone upload, a
+		// tavla attachment has no spot and therefore no mtime — `created`
+		// is when media's *record* was made, which is "now" for every one
+		// of them. Lending it out as an mtime would tell `pass::settled`
+		// the bytes are newborn and hold every drop for `SETTLE_SECS`
+		// before a single look — verbatim the failure `docs/kurji.md`'s
+		// churn discipline says the gate avoids. A fact with no mtime is
+		// honestly `0`, and `0` is never gated.
+		let mtime = spot.map(|s| s.mtime).unwrap_or(0);
 		let verdict = rules::judge(&rules::Input {
 			name: &name,
 			dirs,
 			mime: &row.mime,
 			probe_kind: row.probe.as_ref().map(|p| p.kind.as_str()),
 			taken: row.taken(),
-			mtime_secs: mtime / 1_000_000_000,
+			// Dating is the one place `created` still stands in: EXIF and
+			// the name go first, and a drop with neither is better dated
+			// the day it arrived than at the epoch (`rules::judge`'s
+			// precedence, and `DateSource::Mtime` says it was the fallback).
+			mtime_secs: if mtime > 0 {
+				mtime / 1_000_000_000
+			} else {
+				row.created
+			},
 		});
 		out.insert(row.b3.clone(), Facts {
 			kind: verdict.kind.into(),
@@ -855,6 +871,51 @@ mod tests {
 
 		// Pure: the same join again is byte-identical
 		assert_eq!(facts, derive(&rows, &spots, &HashSet::new()));
+	}
+
+	/// **A drop is not newborn bytes.** Anything with no place in the
+	/// tree — a web drop, a phone upload, a tavla attachment — has no
+	/// mtime to report, and `created` is when media's *record* was made:
+	/// "now", every time. Lending that out as an mtime tells
+	/// `pass::settled` the bytes are still landing and holds the whole
+	/// drop for `SETTLE_SECS` (6 h) before one look, one listen or one
+	/// judgment — verbatim the failure `docs/kurji.md`'s churn discipline
+	/// says the gate avoids. So: no spot, no mtime, no gate. Dating still
+	/// falls back to the day it arrived — that is a *date*, not evidence
+	/// of youth.
+	#[test]
+	fn a_drop_with_no_place_in_the_tree_carries_no_mtime_and_waits_for_nothing() {
+		let now = 1_600_000_000; // `facts_row`'s own `created`
+		let mut row = facts_row("dd", "sunset.jpg", "image/jpeg", None);
+		row.arrival = Some(ArrivalIn {
+			how: "drop".into(),
+			batch: "drop_1".into(),
+			path: String::new(),
+		});
+		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
+		let d = &facts[&"dd".to_string()];
+		assert_eq!(d.mtime, 0, "nothing reported an mtime for it");
+		assert!(
+			crate::pass::settled(d, now),
+			"a drop waits for nothing — it looks, listens and judges at once"
+		);
+		// …and it is still dated the day it arrived, not the epoch
+		assert_eq!((d.date, d.source), (now, rules::DateSource::Mtime));
+
+		// The tree's own report is untouched: a real mtime still gates
+		let mut spots = HashMap::new();
+		spots.insert(
+			"dd".to_string(),
+			spot("hosts/laptop/pics/sunset.jpg", "e_dd", now * 1_000_000_000),
+		);
+		let facts = derive(
+			&[facts_row("dd", "sunset.jpg", "image/jpeg", None)],
+			&spots,
+			&HashSet::new(),
+		);
+		let d = &facts[&"dd".to_string()];
+		assert_eq!(d.mtime, now * 1_000_000_000);
+		assert!(!crate::pass::settled(d, now), "just written, still landing");
 	}
 
 	#[test]

@@ -978,17 +978,35 @@ impl DB {
 	/// so a burst of twelve reads as one row there. Folding is a render,
 	/// never a hiding: every member still answers its own `kind/…`, its
 	/// own `dups/<cluster>/` listing, and `/about?b3=` regardless.
+	///
+	/// And a member only ever folds into a row that actually stands **in
+	/// its own place**: the representative has to sit in the very same
+	/// `date/<year>/<month>` cell, and its owners have to cover the
+	/// member's. Otherwise the fold is a hiding after all — two
+	/// `IMG_1234.jpg` years apart would empty one month to fill another,
+	/// an undated representative would take its whole cluster off the
+	/// timeline, and a housemate's photo would stand in for one they
+	/// can't see.
 	pub fn rebuild_index(&mut self) {
 		self.index.clear();
-		let folded: BTreeSet<&B3> = self
+		// b3 → the cluster representative it folds under, if any
+		let folded: BTreeMap<&B3, &B3> = self
 			.clusters
 			.values()
 			.filter(|members| members.len() > 1)
-			.flat_map(|members| members.iter().skip(1))
+			.flat_map(|members| {
+				let rep = members.first().expect("len > 1");
+				members.iter().skip(1).map(move |b3| (b3, rep))
+			})
 			.collect();
 		for (b3, facts) in &self.facts {
 			for key in Self::keys_of(facts) {
-				if key.starts_with("date/") && folded.contains(b3) {
+				if key.starts_with("date/")
+					&& folded.get(b3).is_some_and(|rep| {
+						self.facts.get(*rep).is_some_and(|r| {
+							Self::keys_of(r).contains(&key) && facts.owners.is_subset(&r.owners)
+						})
+					}) {
 					continue;
 				}
 				self.index.entry(key).or_default().insert(b3.clone());
@@ -1575,6 +1593,76 @@ mod tests {
 		for b3 in &members {
 			assert!(db.get(b3).is_some(), "{b3}: still a row in facts");
 		}
+	}
+
+	/// `docs/lanli.md`, seam 8: **"folding is a render, never a hiding"**.
+	/// A member only folds into a row that stands *in its own place* — the
+	/// same `date/…` cell, under a representative its owner can actually
+	/// see. Two cameras both emit `IMG_1234.jpg`; the stem rung used to
+	/// union the two people's photos into one cluster, and the
+	/// hash-smaller one then took the other's photo off their timeline
+	/// with no row left to find it by.
+	#[test]
+	fn a_fold_never_takes_a_photo_off_its_own_owners_timeline() {
+		let mut db = DB::default();
+		let mut new = BTreeMap::new();
+		let (hers, his) = ("aa".repeat(32), "bb".repeat(32));
+		new.insert(hers.clone(), photo("IMG_1234.jpg", "id_a", "anna"));
+		new.insert(his.clone(), photo("IMG_1234.jpg", "id_b", "bob"));
+		db.replace_facts(new);
+		assert!(db.set_clusters(vec![[hers, his].into()]));
+
+		for (owner, media) in [("anna", "id_a"), ("bob", "id_b")] {
+			let july = db.facet(owner, "date/2019/07").unwrap();
+			assert_eq!(
+				july["files"].as_array().unwrap().len(),
+				1,
+				"{owner} kept their own July: {july}"
+			);
+			assert_eq!(july["files"][0]["media"], media, "{owner}");
+		}
+	}
+
+	/// Two different `IMG_1234.jpg` a month apart are one cluster by name
+	/// alone — and each month keeps its own row. A fold is one row where
+	/// twelve stood, never one month emptied to fill another.
+	#[test]
+	fn a_fold_never_empties_one_month_to_fill_another() {
+		let mut db = DB::default();
+		let mut new = BTreeMap::new();
+		let (july, august) = ("aa".repeat(32), "bb".repeat(32));
+		new.insert(july.clone(), photo("IMG_1234.jpg", "id_a", "anna"));
+		let mut later = photo("IMG_1234.jpg", "id_b", "anna");
+		later.date = JULY4 + 40 * 24 * 3600;
+		new.insert(august.clone(), later);
+		db.replace_facts(new);
+		assert!(db.set_clusters(vec![[july, august].into()]));
+
+		for key in ["date/2019/07", "date/2019/08"] {
+			let cell = db.facet("anna", key).unwrap();
+			assert_eq!(cell["files"].as_array().unwrap().len(), 1, "{key}: {cell}");
+		}
+	}
+
+	/// An mtime dates nothing (`keys_of`), so a representative dated only
+	/// by one sits in no `date/…` cell at all — folding into it would be
+	/// folding into nothing, and the whole cluster would leave the
+	/// timeline together.
+	#[test]
+	fn an_undated_representative_never_takes_its_cluster_off_the_timeline() {
+		let mut db = DB::default();
+		let mut new = BTreeMap::new();
+		let (rep, dated) = ("aa".repeat(32), "bb".repeat(32));
+		let mut undated = photo("IMG_1234.jpg", "id_a", "anna");
+		undated.source = DateSource::Mtime;
+		new.insert(rep.clone(), undated);
+		new.insert(dated.clone(), photo("IMG_1234.jpg", "id_b", "anna"));
+		db.replace_facts(new);
+		assert!(db.set_clusters(vec![[rep, dated].into()]));
+
+		let july = db.facet("anna", "date/2019/07").unwrap();
+		assert_eq!(july["files"].as_array().unwrap().len(), 1, "{july}");
+		assert_eq!(july["files"][0]["media"], "id_b");
 	}
 
 	/// A cluster of one member (nothing near it after all) folds nothing —

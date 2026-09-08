@@ -444,11 +444,21 @@ meaning filters — `label`, `person`, `event`, `text` — from the index
 and `told` alone, scoped like `/search`, never a model call. Filters in
 one request AND together; an `any_of` group asks once per filter and
 unions the answers itself. Answers media ids (`Facts::media`), matching
-media's own `CursorQuery::ids` carve-out. `person` is honestly empty
-today — nothing writes `Told::person` yet (`docs/faces.md`'s naming is
-its own seam); `event` has no told-correction path either, since
-`Told` carries no `event` field — only the judgment's own `event` (via
-the facet index) resolves it.
+media's own `CursorQuery::ids` carve-out.
+
+**All four resolve from the told as well as the index, since
+2026-09-08.** `POST /correct` takes `label`, `person` and `event`
+structured, `DB::correct` writes each to its own `Told` field, and
+`person`/`event` union the told with the judgment's facets exactly as
+`label` does. Before that, `person` was honestly empty and `Told` had no
+`event` field at all — which meant a Person or Event drop-in into a view
+joined that view's fence and nothing else in the house ever agreed with
+it: `/resolve` couldn't find it, `/search` couldn't, no second view
+could. The one thing a fence drop must never be is invisible to every
+room but the one it happened in.
+
+Naming a face from a photo is still its own seam (`docs/faces.md`) —
+this is the correction path, not the recogniser.
 
 **In the island:** the shelf head's one field (a date, a place, a
 word); the Inspector's tell-the-librarian field (built); the date

@@ -121,6 +121,16 @@ impl Filter {
 		}
 	}
 
+	/// The one word a tellable filter would put on a record — the word an
+	/// `any_of` refusal names back when there is more than one to choose
+	/// between ([`drop_plan`]). `None` for everything a told can't say.
+	fn told_word(&self) -> Option<&str> {
+		match self {
+			Filter::Label(v) | Filter::Person(v) | Filter::Event(v) => Some(v),
+			_ => None,
+		}
+	}
+
 	/// The wire shape lanli's `POST /resolve` reads
 	/// (`{filters: [{label|person|event|text: "…"}, …]}`,
 	/// `slepau/lanli/src/resolve.rs`) — only ever called with a meaning
@@ -397,19 +407,27 @@ pub fn lanli_resolve_now(
 	}
 }
 
-/// One sentence a drop-in has to say, and the one structured hint lanli
-/// files it under. The hint is what makes `docs/kurji.md`'s "a label is
+/// One sentence a drop-in has to say, and the structured hints lanli
+/// files it under. The hints are what make `docs/kurji.md`'s "a label is
 /// **always invertible**" true: `POST /lanli/correct` only ever pulls a
 /// label out of a sentence when a model is configured, so a box with no
 /// model would keep the words and silently lose the word that made the
 /// drop true — the view would hold its member by fence alone and nothing
 /// else in the house would ever agree.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// The same rule holds for a person and an event, and for the same
+/// reason: the words "Rosa is in this one." are not something
+/// `POST /lanli/resolve {person: "Rosa"}` can ever find again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Told {
 	pub text: String,
 	/// Sent as `label` to `POST /lanli/correct`, where it is what
 	/// `POST /lanli/resolve {label}` looks the record back up by.
 	pub label: Option<String>,
+	/// Sent as `person`, and read back by `POST /lanli/resolve {person}`.
+	pub person: Option<String>,
+	/// Sent as `event`, and read back by `POST /lanli/resolve {event}`.
+	pub event: Option<String>,
 }
 
 /// A drop-in's told, written *as the person* — never media's own service
@@ -419,19 +437,18 @@ pub struct Told {
 /// house voice ([`invert_filter`] composes it).
 pub type TellLanli<'a> = dyn Fn(&[String], &Told) -> Result<(), String> + 'a;
 
-/// The real door: `POST {lanli}/correct {b3s, text, label?} → the row` —
-/// this side only cares that it landed, not what lanli read out of it
-/// (`docs/lanli.md`: lanli holds no pen; the sentence itself is the whole
-/// ask). Async, and called with no lock held, for [`lanli_resolve`]'s
-/// reasons exactly.
+/// The real door: `POST {lanli}/correct {b3s, text, label?, person?,
+/// event?} → the row` — this side only cares that it landed, not what
+/// lanli read out of it (`docs/lanli.md`: lanli holds no pen; the
+/// sentence itself is the whole ask). The three structured fields are
+/// the part that survives a box with no model: a field is sent only when
+/// the filter named it, never as `null`. Async, and called with no lock
+/// held, for [`lanli_resolve`]'s reasons exactly.
 pub async fn lanli_say(token: &str, b3s: &[String], told: &Told) -> Result<(), String> {
 	let Some(base) = lanli_url() else {
 		return Err("Telling it needs lanli, and this box has none configured.".into());
 	};
-	let mut body = serde_json::json!({ "b3s": b3s, "text": told.text });
-	if let Some(label) = &told.label {
-		body["label"] = serde_json::json!(label);
-	}
+	let body = correct_body(b3s, told);
 	let res = LANLI
 		.post(format!("{base}/correct"))
 		.header(reqwest::header::COOKIE, format!("auth={token}"))
@@ -444,6 +461,24 @@ pub async fn lanli_say(token: &str, b3s: &[String], told: &Told) -> Result<(), S
 		return Err(format!("lanli said no: {}", res.status()));
 	}
 	Ok(())
+}
+
+/// [`lanli_say`]'s wire, alone, so it can be read without a lanli to
+/// answer: `{b3s, text}` always, plus whichever of `label` / `person` /
+/// `event` the filter named — a field absent means "not part of this
+/// told", which is not the same thing as `null`.
+fn correct_body(b3s: &[String], told: &Told) -> serde_json::Value {
+	let mut body = serde_json::json!({ "b3s": b3s, "text": told.text });
+	for (field, value) in [
+		("label", &told.label),
+		("person", &told.person),
+		("event", &told.event),
+	] {
+		if let Some(value) = value {
+			body[field] = serde_json::json!(value);
+		}
+	}
+	body
 }
 
 /// One filter's answer to "can a drop-in make this true?" — the
@@ -513,18 +548,31 @@ fn invert_filter(filter: &Filter, media: &Media) -> Invert {
 		Filter::Label(name) => Invert::Told(Told {
 			text: format!("This wears the {name} label."),
 			label: Some(name.clone()),
+			..Default::default()
 		}),
 		Filter::Event(name) => Invert::Told(Told {
 			text: format!("This belongs to the {name} event."),
-			label: None,
+			event: Some(name.clone()),
+			..Default::default()
 		}),
 		Filter::Person(name) => Invert::Told(Told {
 			text: format!("{name} is in this one."),
-			label: None,
+			person: Some(name.clone()),
+			..Default::default()
 		}),
 		Filter::Text(q) => Invert::Refuse(format!(
 			"I can't put words in it. Want to tag it {q} instead?"
 		)),
+	}
+}
+
+/// "dog", "dog or cat", "dog, cat or bird" — how a refusal reads a list
+/// of words back to a person.
+fn or_list(words: &[&str]) -> String {
+	match words {
+		[] => String::new(),
+		[one] => (*one).to_string(),
+		[rest @ .., last] => format!("{} or {last}", rest.join(", ")),
 	}
 }
 
@@ -534,6 +582,12 @@ fn invert_filter(filter: &Filter, media: &Media) -> Invert {
 /// starter's shape) or folders-only (`research/`'s shape, `docs/kurji.md`)
 /// needs no told either way: the first matches everything already, and
 /// the second can only be entered by a real `mv`, which this door isn't.
+///
+/// `any_of` is the one group with a choice in it, and this door never
+/// makes that choice: a filter the record already satisfies wins
+/// wherever it sits in the group, a lone tellable filter lands like it
+/// would in `all of`, and two or more tellable ones refuse by name
+/// ("Which is it — dog or cat?").
 fn drop_plan(membership: &Membership, media: &Media) -> Result<Vec<Told>, String> {
 	let groups_empty = membership.all_of.is_empty()
 		&& membership.any_of.is_empty()
@@ -556,24 +610,38 @@ fn drop_plan(membership: &Membership, media: &Media) -> Result<Vec<Told>, String
 		}
 	}
 	if !membership.any_of.is_empty() {
-		let mut satisfied: Option<Vec<Told>> = None;
+		// The whole group is read before anything is decided: an `any_of`
+		// is the person's own "either of these", so the door may never
+		// pick which — not by position, not by luck of the ordering.
+		let mut already_true = false;
+		let mut tellable: Vec<(&Filter, Told)> = Vec::new();
 		let mut last_refuse = String::new();
 		for f in &membership.any_of {
 			match invert_filter(f, media) {
-				Invert::True => {
-					satisfied = Some(Vec::new());
-					break;
-				},
-				Invert::Told(t) => {
-					satisfied = Some(vec![t]);
-					break;
-				},
+				Invert::True => already_true = true,
+				Invert::Told(t) => tellable.push((f, t)),
 				Invert::Refuse(why) => last_refuse = why,
 			}
 		}
-		match satisfied {
-			Some(ts) => tolds.extend(ts),
-			None => return Err(last_refuse),
+		if !already_true {
+			match tellable.len() {
+				// Nothing in the group can be made true by a told.
+				0 => return Err(last_refuse),
+				// One tellable filter is not a choice — it lands, exactly
+				// as the same filter in `all of` would.
+				1 => tolds.push(tellable.pop().unwrap().1),
+				// Two or more, and only the person knows which. Naming
+				// them back is the whole refusal: it's a question with an
+				// answer, not a wall.
+				_ => {
+					let words: Vec<&str> =
+						tellable.iter().filter_map(|(f, _)| f.told_word()).collect();
+					return Err(format!(
+						"Which is it — {}? Tag it and it lands.",
+						or_list(&words)
+					));
+				},
+			}
 		}
 	}
 	// A crisp `none_of` the record already trips can't be inverted by a
@@ -1013,6 +1081,10 @@ impl DB {
 	/// `Err` is reserved for the view itself being unreachable (deleted, or
 	/// not `owner`'s) — every per-id refusal lands in the `Ok` answer's
 	/// [`FenceInResult`], one sentence each, never a silent no-op.
+	///
+	/// The two *undoing* verbs (`unin`/`unout`) aren't here: they need no
+	/// telling and no plan, so they ride [`DB::fence_commit`] alone —
+	/// which is also how `crate::views::views_fence` reaches them.
 	pub fn fence_view(
 		&mut self,
 		owner: &str,
@@ -1031,7 +1103,7 @@ impl DB {
 				},
 			}
 		}
-		let view = self.fence_commit(owner, id, &result.added, out_ids)?;
+		let view = self.fence_commit(owner, id, &result.added, out_ids, &[], &[])?;
 		Ok((view, result))
 	}
 
@@ -1089,15 +1161,37 @@ impl DB {
 		)
 	}
 
-	/// [`DB::fence_view`]'s write half: the ids whose tolds landed join
-	/// `fence.in_`, the drag-outs join `fence.out` — one short write lock,
-	/// with no network under it.
+	/// [`DB::fence_view`]'s write half, and the whole of the fence's two
+	/// *erasing* verbs: the ids whose tolds landed join `fence.in_`, the
+	/// drag-outs join `fence.out`, and `unin`/`unout` take an id back off
+	/// whichever list it was on. One short write lock, no network under
+	/// it.
+	///
+	/// Erasure is the point of the last two. Before them the only way out
+	/// of `fence.out` was a drop-in — which on a meaning view *writes a
+	/// told* the person never said, so "never mind" cost them a sentence
+	/// in their own voice. `unout` removes the entry and nothing else:
+	/// the record goes back to whatever the membership says about it, and
+	/// no told is written either way.
+	///
+	/// `unin` is its mirror — it takes an id back off `fence.in_`. It
+	/// does **not** unsay the told a drop-in already wrote: that told is
+	/// lanli's, in the person's own voice, and this door has no pen for
+	/// it (`docs/lanli.md`). A record whose told still stands may
+	/// therefore be a member again on the membership's own terms after an
+	/// `unin` — which is honest: the person did say it.
+	///
+	/// Order within one call: `added` and `out_ids` first (each clearing
+	/// the opposite list, as before), then `unin`/`unout`. An id named by
+	/// both an adding and an erasing verb ends up erased.
 	pub fn fence_commit(
 		&mut self,
 		owner: &str,
 		id: ViewId,
 		added: &[MediaId],
 		out_ids: &[MediaId],
+		unin: &[MediaId],
+		unout: &[MediaId],
 	) -> Result<View, String> {
 		let mut view = self
 			.get_view(id, owner)
@@ -1114,6 +1208,11 @@ impl DB {
 			}
 			view.fence.in_.retain(|x| *x != mid);
 		}
+		// The erasing half — last, so it wins over an adding verb in the
+		// same call, and touching only its own list: an undo takes a word
+		// back, it never puts a different one in its place.
+		view.fence.in_.retain(|x| !unin.contains(x));
+		view.fence.out.retain(|x| !unout.contains(x));
 		self.persist_view(&view);
 		Ok(view)
 	}
@@ -1623,6 +1722,67 @@ mod tests {
 		assert!(!db.resolve_view("john", &view, &ask).unwrap().contains(&id));
 	}
 
+	/// …and it can be taken back. A drag-out's undo is **erasure**: the
+	/// `fence.out` entry goes and the record returns on the membership's
+	/// own terms. It is emphatically not "drop it back in", which on a
+	/// meaning view writes a told the person never said — so `unout`
+	/// leaves no told behind, and `unin` mirrors it on the other list.
+	#[test]
+	fn unout_and_unin_erase_the_fence_instead_of_asserting_a_told() {
+		let mut db = test_db();
+		let id = db
+			.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
+			.read()
+			.unwrap()
+			.id;
+		let view = db.create_view(
+			"john".into(),
+			"hand".into(),
+			Membership {
+				all_of: vec![Filter::Arrival(Arrived::Drop)],
+				..Default::default()
+			},
+			flat(Membership::default()).layout,
+		);
+		let ask = no_ask();
+
+		let view = db
+			.fence_commit("john", view.id, &[], &[id], &[], &[])
+			.unwrap();
+		assert_eq!(view.fence.out, vec![id]);
+		assert!(!db.resolve_view("john", &view, &ask).unwrap().contains(&id));
+
+		// Never mind.
+		let view = db
+			.fence_commit("john", view.id, &[], &[], &[], &[id])
+			.unwrap();
+		assert!(view.fence.out.is_empty(), "the drag-out is erased");
+		assert!(
+			view.fence.in_.is_empty(),
+			"and not swapped for an assertion the person never made"
+		);
+		assert!(
+			db.resolve_view("john", &view, &ask).unwrap().contains(&id),
+			"back on the membership's own terms"
+		);
+
+		// The mirror: `unin` takes a drop-in's entry back off `fence.in_`.
+		let view = db
+			.fence_commit("john", view.id, &[id], &[], &[], &[])
+			.unwrap();
+		assert_eq!(view.fence.in_, vec![id]);
+		let view = db
+			.fence_commit("john", view.id, &[], &[], &[id], &[])
+			.unwrap();
+		assert!(view.fence.in_.is_empty(), "the drop-in entry is erased");
+		assert!(view.fence.out.is_empty(), "and it is not a drag-out either");
+
+		// An erasure survives the round trip — it is the stored view that
+		// changed, not one caller's copy.
+		let stored = db.get_view(view.id, "john").unwrap();
+		assert!(stored.fence.in_.is_empty() && stored.fence.out.is_empty());
+	}
+
 	/// The seam's gate, half two, verbatim: an undated drop into a
 	/// date-range view refuses politely — one sentence, the field it
 	/// needs, never a silent no-op.
@@ -1758,6 +1918,144 @@ mod tests {
 			db.resolve_view("john", &view, &ask).unwrap().contains(&id),
 			"the fence makes it visible now, before lanli's next pass"
 		);
+	}
+
+	/// …and a person or an event rides across **structured**, exactly as
+	/// a label does. A composed sentence alone ("Rosa is in this one.")
+	/// only ever becomes meaning on a box with a model configured; on
+	/// every other box the drop would join *this* view's fence and
+	/// nothing else in the house would ever agree —
+	/// `POST /lanli/resolve {person: "Rosa"}` wouldn't find it, search
+	/// wouldn't, another view wouldn't.
+	#[test]
+	fn a_person_and_an_event_drop_ride_across_structured_not_just_as_words() {
+		let said = |filter: Filter| -> Told {
+			let mut db = test_db();
+			let id = db
+				.add(media(1, None, None), "john".into())
+				.read()
+				.unwrap()
+				.id;
+			let view = db.create_view(
+				"john".into(),
+				"meaning".into(),
+				Membership {
+					all_of: vec![filter],
+					..Default::default()
+				},
+				flat(Membership::default()).layout,
+			);
+			let calls: std::cell::RefCell<Vec<Told>> = Default::default();
+			let tell = |_: &[String], told: &Told| -> Result<(), String> {
+				calls.borrow_mut().push(told.clone());
+				Ok(())
+			};
+			let (_, result) = db.fence_view("john", view.id, &[id], &[], &tell).unwrap();
+			assert_eq!(result.added, vec![id], "{:?}", result.refused);
+			let told = calls.borrow().first().cloned().expect("one told said");
+			told
+		};
+
+		let person = said(Filter::Person("Rosa".into()));
+		assert_eq!(person.text, "Rosa is in this one.");
+		assert_eq!(
+			person.person.as_deref(),
+			Some("Rosa"),
+			"the person rides across as a person, not only as words"
+		);
+		assert_eq!(person.event, None);
+		assert_eq!(person.label, None);
+
+		let event = said(Filter::Event("Rosa's wedding".into()));
+		assert_eq!(event.text, "This belongs to the Rosa's wedding event.");
+		assert_eq!(
+			event.event.as_deref(),
+			Some("Rosa's wedding"),
+			"the event rides across as an event, not only as words"
+		);
+		assert_eq!(event.person, None);
+		assert_eq!(event.label, None);
+
+		// …and that is exactly what goes on the wire to lanli.
+		assert_eq!(
+			correct_body(&["b3".to_string()], &person),
+			serde_json::json!({
+				"b3s": ["b3"],
+				"text": "Rosa is in this one.",
+				"person": "Rosa",
+			})
+		);
+		assert_eq!(
+			correct_body(&["b3".to_string()], &event),
+			serde_json::json!({
+				"b3s": ["b3"],
+				"text": "This belongs to the Rosa's wedding event.",
+				"event": "Rosa's wedding",
+			})
+		);
+	}
+
+	/// An `any_of` group is the person's own "either of these" — so a
+	/// drop into one may never pick which. A filter the record already
+	/// satisfies wins wherever it sits in the group (nothing to tell); a
+	/// lone tellable one is not a choice and lands; two or more and the
+	/// door refuses, naming them, because writing "this wears the dog
+	/// label" onto a cat is putting words in the person's mouth.
+	#[test]
+	fn an_any_of_drop_never_picks_the_word_for_you() {
+		let drop_into = |any_of: Vec<Filter>, arrival: Option<Arrival>| {
+			let mut db = test_db();
+			let id = db
+				.add(media(1, arrival, None), "john".into())
+				.read()
+				.unwrap()
+				.id;
+			let view = db.create_view(
+				"john".into(),
+				"either".into(),
+				Membership {
+					any_of,
+					..Default::default()
+				},
+				flat(Membership::default()).layout,
+			);
+			let calls: std::cell::RefCell<Vec<Told>> = Default::default();
+			let (_, result) = {
+				let tell = |_: &[String], told: &Told| -> Result<(), String> {
+					calls.borrow_mut().push(told.clone());
+					Ok(())
+				};
+				db.fence_view("john", view.id, &[id], &[], &tell).unwrap()
+			};
+			(result, calls.into_inner())
+		};
+
+		let (result, said) = drop_into(
+			vec![Filter::Label("dog".into()), Filter::Label("cat".into())],
+			None,
+		);
+		assert!(said.is_empty(), "nothing said on the person's behalf");
+		assert_eq!(
+			result.refused.first().map(|r| r.why.as_str()),
+			Some("Which is it — dog or cat? Tag it and it lands."),
+			"the refusal names the choice instead of making it"
+		);
+
+		// A filter the record already satisfies wins wherever it sits —
+		// the group is true already, so there is nothing to tell.
+		let (result, said) = drop_into(
+			vec![Filter::Label("dog".into()), Filter::Arrival(Arrived::Drop)],
+			Some(Arrival::dropped("b1")),
+		);
+		assert!(result.refused.is_empty(), "{:?}", result.refused);
+		assert_eq!(result.added.len(), 1);
+		assert!(said.is_empty(), "already true — nothing to say: {said:?}");
+
+		// One tellable filter is not a choice: it lands, like `all of`.
+		let (result, said) = drop_into(vec![Filter::Label("dog".into())], None);
+		assert!(result.refused.is_empty(), "{:?}", result.refused);
+		assert_eq!(said.len(), 1);
+		assert_eq!(said[0].label.as_deref(), Some("dog"));
 	}
 
 	/// Free text is never invertible — a search hit isn't a sentence

@@ -45,6 +45,7 @@ mod adopt;
 mod anchor_blind_filing;
 mod anchor_blind_ingest;
 mod anchor_blind_progra;
+mod anchor_blind_views;
 mod cli;
 mod config_audit;
 mod doc;

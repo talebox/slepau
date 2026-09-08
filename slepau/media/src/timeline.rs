@@ -89,7 +89,7 @@ impl Entry {
 			kind: kind.word(),
 			taken: media.taken,
 			blake3: media.meta.b3().map(|b| b.hex()),
-			on_display: media.tier.is_curated(),
+			on_display: DB::on_the_counter(media),
 		}
 	}
 }
@@ -198,7 +198,6 @@ mod tests {
 
 	use super::*;
 	use crate::db::{
-		Tier,
 		meta::FileMeta,
 		taken::{Confidence, Taken},
 	};
@@ -210,14 +209,15 @@ mod tests {
 		}
 	}
 
-	/// A record with a chosen kind, tier and date, owned by `owner`.
+	/// A record with a chosen kind, counter status and date, owned by
+	/// `owner`.
 	fn add(
 		db: &LockedAtomic<DB>,
 		id: u64,
 		name: &str,
 		owner: &str,
 		mime: &str,
-		tier: Tier,
+		counted: bool,
 		ts: Option<i64>,
 	) -> MediaId {
 		let mut meta = FileMeta::default();
@@ -225,7 +225,7 @@ mod tests {
 		let media = Media {
 			id: id.into(),
 			name: name.into(),
-			tier,
+			counted,
 			meta,
 			taken: ts.map(|ts| Taken {
 				ts,
@@ -258,12 +258,11 @@ mod tests {
 	#[tokio::test]
 	async fn the_timeline_pages_newest_first_with_an_exclusive_cursor() {
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
-		let curated = Tier::Curated { shared: false };
-		add(&db, 1, "old", "john", "image/png", Tier::Kept, Some(100));
-		add(&db, 2, "mid", "john", "image/png", curated, Some(200));
-		add(&db, 3, "new", "john", "video/mp4", curated, Some(300));
-		add(&db, 4, "undated", "john", "image/png", curated, None);
-		add(&db, 5, "hers", "nina", "image/png", curated, Some(400));
+		add(&db, 1, "old", "john", "image/png", false, Some(100));
+		add(&db, 2, "mid", "john", "image/png", true, Some(200));
+		add(&db, 3, "new", "john", "video/mp4", true, Some(300));
+		add(&db, 4, "undated", "john", "image/png", true, None);
+		add(&db, 5, "hers", "nina", "image/png", true, Some(400));
 
 		let v = ask(&db, "john", q(json!({"limit": 2}))).await;
 		assert_eq!(names(&v), ["new", "mid"], "newest first, any wing");
@@ -294,13 +293,12 @@ mod tests {
 	#[tokio::test]
 	async fn undated_lists_in_stable_id_order_with_its_own_cursor() {
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
-		let curated = Tier::Curated { shared: false };
-		add(&db, 3, "c", "john", "image/png", curated, None);
-		add(&db, 1, "a", "john", "image/png", curated, None);
-		add(&db, 2, "b", "john", "audio/mpeg", Tier::Kept, None);
-		add(&db, 4, "dated", "john", "image/png", curated, Some(100));
+		add(&db, 3, "c", "john", "image/png", true, None);
+		add(&db, 1, "a", "john", "image/png", true, None);
+		add(&db, 2, "b", "john", "audio/mpeg", false, None);
+		add(&db, 4, "dated", "john", "image/png", true, Some(100));
 		// Not a media kind: a pdf isn't a memory, the timeline skips it
-		add(&db, 5, "doc", "john", "application/pdf", curated, None);
+		add(&db, 5, "doc", "john", "application/pdf", true, None);
 
 		let v = ask(&db, "john", q(json!({"undated": true, "limit": 2}))).await;
 		assert_eq!(names(&v), ["a", "b"], "stable id order");
@@ -320,9 +318,8 @@ mod tests {
 	#[tokio::test]
 	async fn kind_narrows_and_the_logged_out_are_refused() {
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
-		let curated = Tier::Curated { shared: false };
-		add(&db, 1, "pic", "john", "image/png", curated, Some(100));
-		add(&db, 2, "clip", "john", "video/mp4", curated, Some(200));
+		add(&db, 1, "pic", "john", "image/png", true, Some(100));
+		add(&db, 2, "clip", "john", "video/mp4", true, Some(200));
 
 		let v = ask(&db, "john", q(json!({"kind": "image"}))).await;
 		assert_eq!(names(&v), ["pic"]);

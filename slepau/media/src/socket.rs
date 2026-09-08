@@ -82,7 +82,7 @@ fn dispatch(
 			.filter(|v| {
 				let m = v.read().unwrap();
 				let named = naming && query.ids.contains(&m.id);
-				(m.tier.is_curated() || named)
+				(DB::on_the_counter(&m) || named)
 					&& query.kind.map_or(true, |k| k.matches(&m))
 					&& search.as_ref().map_or(true, |s| {
 						m.name.to_lowercase().contains(s.as_str())
@@ -109,6 +109,11 @@ fn dispatch(
 				.map(|f| f.read().unwrap().clone())
 				.collect::<Vec<_>>(),
 		};
+		// The demand signal (docs/kurji.md, seam 1): a page answered is a
+		// page about to render, so its derivables warm at background
+		// priority — never at add, never at boot, only here.
+		let ids: Vec<MediaId> = data.iter().map(|m| m.id).collect();
+		db.write().unwrap().prewarm(&ids);
 		json!({"query": query,"data":data})
 	};
 
@@ -282,7 +287,13 @@ mod tests {
 		let db = test_db();
 		add_media(&db, 1, "Gallery Cat", "john", 1); // size 10
 		let kept = add_media(&db, 2, "Attic Box", "john", 2); // size 20
-		db.read().unwrap().get(kept).unwrap().write().unwrap().tier = crate::db::Tier::Kept;
+		db.read()
+			.unwrap()
+			.get(kept)
+			.unwrap()
+			.write()
+			.unwrap()
+			.counted = false;
 
 		let r = dispatch(msg("views/all"), &db, "john").unwrap().unwrap();
 		let v = value_json(&r);
@@ -420,7 +431,10 @@ mod tests {
 		// answers from either wing — the librarian's hits are attic photos
 		// as often as not
 		let attic = add_media(&db, 6, "Autumn forest", "john", 6);
-		db.write().unwrap().set_curated(attic, false).unwrap();
+		db.write()
+			.unwrap()
+			.put_on_the_counter(attic, false)
+			.unwrap();
 		assert_eq!(
 			names(CursorQuery {
 				search: Some("autumn".into()),

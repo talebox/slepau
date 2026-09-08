@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
 	Breakdown, ClaimSource, DB, DEFAULT_VERSION, INITIAL_VERSIONS, MachineUse, Media,
-	MediaId, MediaStats, PersonUse, Tier, TierKind, VersionInfo, blobs,
+	MediaId, MediaStats, PersonUse, VersionInfo, blobs,
 	oplog::Op,
 	plan::{self, Plan, VERSIONS_CAP},
 	probe::SourceKind,
@@ -104,9 +104,11 @@ impl DB {
 	}
 
 	/// Ids of media the probe sweep still owes a visit: no probe yet
-	/// (legacy uploads, pre-sweep), or one from before dates or tags were
-	/// read ([`probe::Probe::date_read`], [`probe::Probe::tags_read`]) —
-	/// the tags matter to audio alone, so only audio goes back for them.
+	/// (legacy uploads, pre-sweep), or one from before dates, tags or the
+	/// phash were read ([`probe::Probe::date_read`],
+	/// [`probe::Probe::tags_read`], [`probe::Probe::phash_read`]) — tags
+	/// matter to audio alone and the phash to rasters alone, so only
+	/// their own kind goes back for them.
 	pub fn unprobed(&self) -> Vec<MediaId> {
 		self
 			.media
@@ -114,7 +116,9 @@ impl DB {
 			.filter(|m| {
 				let m = m.read().unwrap();
 				m.meta.probe.as_ref().map_or(true, |p| {
-					!p.date_read || (!p.tags_read && p.kind == SourceKind::Audio)
+					!p.date_read
+						|| (!p.tags_read && p.kind == SourceKind::Audio)
+						|| (!p.phash_read && p.kind == SourceKind::Raster)
 				})
 			})
 			.map(|m| m.read().unwrap().id)
@@ -185,12 +189,14 @@ impl DB {
 
 	/// Is this media published as a share link?
 	///
-	/// The whole of media's public tier hangs off this one question — and
-	/// only a curated record can even hold the bit; see [`super::Tier`].
+	/// `shared` is a custody fact of its own now (`docs/kurji.md`): any
+	/// record can hold it, on the counter or not — the old wall, where
+	/// only a curated record could even hold the bit, retired with the
+	/// tier it lived in.
 	pub fn is_shared(&self, id: MediaId) -> bool {
 		self
 			.get(id)
-			.map(|media| media.read().unwrap().tier.is_shared())
+			.map(|media| media.read().unwrap().shared)
 			.unwrap_or(false)
 	}
 
@@ -268,6 +274,7 @@ impl DB {
 		if let plan::Standin::Artifact(key) = &standin {
 			if let Some(info) = media.write().unwrap().versions.get_mut(key) {
 				info.count += 1;
+				info.last_hit = get_secs();
 			}
 			self.persist_media(&media, false);
 		}
@@ -327,7 +334,12 @@ impl DB {
 		}
 	}
 
-	fn _tick(&mut self, media: &LockedAtomic<Media>) {
+	/// This media's own policy-driven versions ([`INITIAL_VERSIONS`]),
+	/// queued at background priority if they aren't already servable.
+	/// Never called at birth or at boot anymore (`docs/kurji.md`,
+	/// "the scheduling job — survives, keyed by demand instead") — only
+	/// [`DB::prewarm`], on a view's or a mount's say-so.
+	fn _prewarm_one(&mut self, media: &LockedAtomic<Media>) {
 		let id = media.read().unwrap().id;
 
 		// Which criteria apply is decided up front, with the read guard scoped
@@ -335,11 +347,6 @@ impl DB {
 		// bump counts, and std locks aren't reentrant.
 		let wanted = {
 			let m = media.read().unwrap();
-			// The attic is never ticked: `kept` builds derivables on demand
-			// only, and promotion is what buys the pre-warm (docs/anchor.md)
-			if !m.tier.is_curated() {
-				return;
-			}
 			INITIAL_VERSIONS
 				.iter()
 				.filter(|(criteria, _)| criteria.matches(&m))
@@ -354,17 +361,26 @@ impl DB {
 			}
 		}
 	}
-	pub fn tick_all(&mut self) {
-		self.task_queue.clear();
-		let all = self.media.values().cloned().collect::<Vec<_>>();
-		all.iter().for_each(|m| self._tick(m));
+	/// The demand signal (`docs/kurji.md`'s seam 1 gate): a view's page or
+	/// a mount's fault-in asks for these ids' derivables, queued at
+	/// background priority — below a live viewer's own wait, above
+	/// nothing. Never at add, never at boot, and never gated on
+	/// [`DB::on_the_counter`]: whoever calls this already decided what's
+	/// worth warming (the gallery's page, a rendered view, a mount's
+	/// `open()`). An id nobody holds anymore is skipped, not an error.
+	pub fn prewarm(&mut self, ids: &[MediaId]) {
+		let medias: Vec<_> = ids.iter().filter_map(|id| self.get(*id)).collect();
+		for m in &medias {
+			self._prewarm_one(m);
+		}
 	}
 	pub fn get(&self, id: MediaId) -> Option<LockedAtomic<Media>> {
 		self.media.get(&id).map(|v| v.to_owned())
 	}
-	/// The gallery listing: curated only. The attic (`kept`) has no view
-	/// anywhere yet — its own read-only door is M2b — and every existing
-	/// view goes through here, which is what keeps that true.
+	/// The gallery listing: on the counter only. The rest (`docs/kurji.md`'s
+	/// backdrop) has no listing anywhere yet — its own read-only door is
+	/// M2b — and every existing view goes through here, which is what
+	/// keeps that true.
 	pub fn get_all(&self, user: &str) -> Vec<LockedAtomic<Media>> {
 		self
 			.by_owner
@@ -372,7 +388,7 @@ impl DB {
 			.map(|v| {
 				v.iter()
 					.filter_map(|v| v.upgrade())
-					.filter(|m| m.read().unwrap().tier.is_curated())
+					.filter(|m| Self::on_the_counter(&m.read().unwrap()))
 					.collect()
 			})
 			.unwrap_or_default()
@@ -428,7 +444,6 @@ impl DB {
 			}
 			_media = LockedAtomic::new(RwLock::new(media));
 			self.media.insert(id, _media.clone());
-			self._tick(&_media);
 		} else {
 			_media = self.media.get(&media.id).unwrap().to_owned();
 		}
@@ -480,36 +495,29 @@ impl DB {
 
 		_media
 	}
-	/// The tier flip (docs/anchor.md, "Curation is a bit flip"): promotion
-	/// (`kept → curated`) makes the record gallery-visible and shareable
-	/// and hands it to the planner to warm — zero bytes move. Demotion
-	/// tucks it back into the attic, and `shared` evaporates with the
-	/// variant: there is nowhere on a `kept` record to keep it.
-	pub fn set_curated(&mut self, id: MediaId, curated: bool) -> Result<(), DbError> {
+	/// The hand's verb (`docs/kurji.md`: "the record was put there by a
+	/// hand"): sets [`Media::counted`], one of the two facts
+	/// [`DB::on_the_counter`] checks. Zero bytes move either way, and
+	/// nothing here schedules a build anymore — warmth follows demand
+	/// ([`DB::prewarm`]), not this flag. `shared` is a fact of its own and
+	/// never moves with it.
+	pub fn put_on_the_counter(
+		&mut self,
+		id: MediaId,
+		counted: bool,
+	) -> Result<(), DbError> {
 		let media = self.get(id).ok_or(DbError::NotFound)?;
 		{
 			let mut m = media.write().unwrap();
-			if m.tier.is_curated() == curated {
+			if m.counted == counted {
 				return Ok(());
 			}
-			m.tier = if curated {
-				Tier::Curated { shared: false }
-			} else {
-				Tier::Kept
-			};
-		}
-		if curated {
-			self._tick(&media);
+			m.counted = counted;
 		}
 		if self.spine.is_some() {
 			let mut rows = Rows::default();
 			rows.records_put.push(media.read().unwrap().clone());
-			let tier = if curated {
-				TierKind::Curated
-			} else {
-				TierKind::Kept
-			};
-			self.spine_commit(rows, vec![Op::TierSet { id, tier }], "", true);
+			self.spine_commit(rows, vec![Op::CounterSet { id, counted }], "", true);
 		}
 		Ok(())
 	}
@@ -518,9 +526,9 @@ impl DB {
 	/// change, its row and its journal entry are one motion. `name` arrives
 	/// already sanitized.
 	///
-	/// Exactly the door's old semantics, wall included: `shared` on a
-	/// `kept` record refuses — there is nowhere to put the bit — while a
-	/// `name` in the same statement still lands, as it always has.
+	/// `shared` is a custody fact of its own (`docs/kurji.md`) — it always
+	/// lands, on or off the counter alike; the old wall ("nowhere on a
+	/// `kept` record to keep it") retired with the tier that drew it.
 	///
 	/// `taken` is the date ladder's hand-set rung (`super::taken`):
 	/// `Some(Some(date))` sets a told date, `Some(None)` clears it and
@@ -535,7 +543,6 @@ impl DB {
 		taken: Option<Option<Taken>>,
 	) -> Result<Media, DbError> {
 		let media = self.get(id).ok_or(DbError::NotFound)?;
-		let mut refused = false;
 		let (snapshot, old_taken, new_taken) = {
 			let mut m = media.write().unwrap();
 			let renamed = name.as_ref().is_some_and(|v| *v != m.name);
@@ -543,11 +550,7 @@ impl DB {
 				m.name = v.clone();
 			}
 			if let Some(v) = shared {
-				match &mut m.tier {
-					Tier::Curated { shared } => *shared = v,
-					// The wall: nothing in the attic is publishable
-					Tier::Kept => refused = true,
-				}
+				m.shared = v;
 			}
 			let old = m.taken;
 			let new = match taken {
@@ -579,7 +582,6 @@ impl DB {
 		} else {
 			vec![]
 		};
-		let shared = shared.filter(|_| !refused);
 		if name.is_some() || shared.is_some() || taken.is_some() {
 			let mut rows = Rows::default();
 			rows.records_put.push(snapshot.clone());
@@ -603,13 +605,6 @@ impl DB {
 				}],
 				"",
 				true,
-			);
-		}
-		if refused {
-			return Err(
-				"This file isn't in your gallery, so it can't be shared. Add it to \
-				 your gallery first."
-					.into(),
 			);
 		}
 		Ok(snapshot)
@@ -793,6 +788,15 @@ impl DB {
 			.collect()
 	}
 
+	/// Every household name that owns at least one record — the best
+	/// available answer to "who could already see `tree/`", since that
+	/// room is one shared space, not partitioned per user
+	/// (`docs/lanli.md`, media ask #7). An anonymous share-link viewer
+	/// never appears here.
+	pub(crate) fn known_users(&self) -> std::collections::HashSet<String> {
+		self.by_owner.keys().cloned().collect()
+	}
+
 	/// Sets a record's capture date: the record, the per-owner index and
 	/// the spine's rows move together. A date is derived from the bytes or
 	/// the name, so it rides the batch lane with no journal entry (like
@@ -897,20 +901,24 @@ impl DB {
 	}
 
 	/// Records a finished conversion, evicting the least useful artifact when the
-	/// per-media cap is hit.
+	/// per-media cap is hit, then checking the cache dir's own byte budget
+	/// ([`DB::evict_cache_to_budget`]) — the scheduling job's other half
+	/// (`docs/kurji.md`: "the cache dir evicts by LRU").
 	///
 	/// The cap is a backstop for the one request space that *can't* be quantized:
 	/// transforms. Least useful means lowest hit `count`, tie broken by largest
 	/// file (frees the most disk); never a default and never the entry we just
-	/// inserted. Returns the evicted artifact's cache file, for the caller to
+	/// inserted. Returns every evicted artifact's cache file, for the caller to
 	/// delete off the runtime.
 	pub fn record_version(
 		&self,
 		id: MediaId,
 		key: VersionString,
 		info: VersionInfo,
-	) -> Option<PathBuf> {
-		let media = self.get(id)?;
+	) -> Vec<PathBuf> {
+		let Some(media) = self.get(id) else {
+			return vec![];
+		};
 		let evicted = {
 			let mut media = media.write().unwrap();
 			media.versions.insert(key.clone(), info);
@@ -934,6 +942,80 @@ impl DB {
 		// A finished conversion is real work — its row goes durable at once.
 		// Derived, so no journal entry (see `super::oplog`).
 		self.persist_media(&media, true);
+		let mut evicted: Vec<PathBuf> = evicted.into_iter().collect();
+		evicted.extend(self.evict_cache_to_budget());
+		evicted
+	}
+
+	/// The cache dir's byte budget, enforced (`docs/kurji.md`'s seam 1:
+	/// "the cache dir evicts by LRU"). A budget of `0` — [`media::MEDIA_CACHE_MAX_BYTES`]'s
+	/// default — disables this pass entirely: the per-record
+	/// [`plan::VERSIONS_CAP`] and the orphan sweep are the only backstops,
+	/// same as before this knob existed.
+	///
+	/// Least-recently-hit first, across every record — not per media, the
+	/// per-media cap already does that — tie broken toward the bigger file
+	/// (frees the most disk fastest). Never a record's own protected keys
+	/// ([`DB::protected_keys`]): evicting a default just means rebuilding
+	/// it on the very next view of that media, forever.
+	fn evict_cache_to_budget(&self) -> Vec<PathBuf> {
+		self.evict_over_budget(*media::MEDIA_CACHE_MAX_BYTES)
+	}
+
+	/// [`DB::evict_cache_to_budget`]'s pass, taking the budget as a
+	/// parameter rather than reading the process-wide knob — so the
+	/// eviction order and the byte arithmetic are testable without
+	/// touching a `lazy_static` no test can vary mid-process.
+	fn evict_over_budget(&self, budget: u64) -> Vec<PathBuf> {
+		if budget == 0 {
+			return vec![];
+		}
+		struct Candidate {
+			id: MediaId,
+			key: VersionString,
+			size: u64,
+			last_hit: u64,
+		}
+		let mut total = 0u64;
+		let mut candidates = vec![];
+		for (id, media) in &self.media {
+			let media = media.read().unwrap();
+			let protected = self.protected_keys(&media);
+			for (key, info) in &media.versions {
+				total += info.meta.size;
+				if !protected.contains(key) {
+					candidates.push(Candidate {
+						id: *id,
+						key: key.clone(),
+						size: info.meta.size,
+						last_hit: info.last_hit,
+					});
+				}
+			}
+		}
+		if total <= budget {
+			return vec![];
+		}
+		candidates.sort_by_key(|c| (c.last_hit, std::cmp::Reverse(c.size)));
+		let mut evicted = vec![];
+		for c in candidates {
+			if total <= budget {
+				break;
+			}
+			let Some(media) = self.get(c.id) else {
+				continue;
+			};
+			let removed = media.write().unwrap().versions.remove(&c.key).is_some();
+			if removed {
+				total = total.saturating_sub(c.size);
+				self.persist_media(&media, true);
+				info!(
+					"Evicting version {} of {} over the {budget}-byte cache budget.",
+					c.key, c.id
+				);
+				evicted.push(VersionReference::from((c.id, c.key)).path_out());
+			}
+		}
 		evicted
 	}
 
@@ -1081,12 +1163,13 @@ impl DB {
 	// ── the share closure's media half: public-claim read grants ────────
 
 	/// May a logged-out request read this record? The owner's own share
-	/// bit ([`Tier::Curated`]'s `shared`), or a grant: the record is
-	/// claimed by a source its service declared public — a shared note
-	/// embedding this image. A grant is *not* the bit: the type-level wall
-	/// stands, a `kept` record stays unpublishable and unlisted, and the
-	/// read a grant opens is exactly the shared read — originals and
-	/// already-built artifacts, never new work ([`DB::public_version_path`]).
+	/// bit ([`Media::shared`], settable on any record now — off the
+	/// counter or on, `docs/kurji.md` retires the old wall), or a grant:
+	/// the record is claimed by a source its service declared public — a
+	/// shared note embedding this image. A grant is *not* the bit: it's a
+	/// separate mechanism, and the read it opens is exactly the shared
+	/// read — originals and already-built artifacts, never new work
+	/// ([`DB::public_version_path`]).
 	pub fn public_readable(&self, id: MediaId) -> bool {
 		if self.is_shared(id) {
 			return true;
@@ -1276,6 +1359,7 @@ impl DB {
 		if path.exists() {
 			if let Some(info) = media.write().unwrap().versions.get_mut(&_ref.version) {
 				info.count += 1;
+				info.last_hit = get_secs();
 			}
 			// A count is a hint: the row rides the batch lane, made durable
 			// by whichever durable commit comes next
@@ -1395,7 +1479,7 @@ impl DB {
 			let m = m.read().unwrap();
 			let versions: u64 = m.versions.values().map(|v| v.meta.size).sum();
 			out.places.conversions.size += versions;
-			let place = if m.tier.is_curated() {
+			let place = if Self::on_the_counter(&m) {
 				&mut out.places.gallery
 			} else {
 				&mut out.places.stowed
@@ -1415,7 +1499,7 @@ impl DB {
 				};
 				for m in medias.iter().filter_map(|w| w.upgrade()) {
 					let m = m.read().unwrap();
-					if m.tier.is_curated() {
+					if Self::on_the_counter(&m) {
 						row.gallery_size += m.meta.size;
 					} else {
 						row.stowed_size += m.meta.size;
@@ -1875,7 +1959,10 @@ impl From<DBData> for DB {
 			}
 		}
 
-		let mut db = Self {
+		// No pre-warm at load anymore (`docs/kurji.md`'s seam 1: conversion
+		// is demand-driven) — a boot mints zero conversions; `DB::prewarm`
+		// is the only door that queues one, on a view's or a mount's say-so.
+		Self {
 			allow_public_post: data.allow_public_post,
 			media,
 			by_owner,
@@ -1888,9 +1975,7 @@ impl From<DBData> for DB {
 			task_queue: Default::default(),
 			task_wake: Default::default(),
 			spine: None,
-		};
-		db.tick_all();
-		db
+		}
 	}
 }
 /**
@@ -3208,7 +3293,7 @@ mod test {
 		// crop(1) tie for least-used; the rest are busier.
 		assert!(
 			db.record_version(id, protected.clone(), entry(1, 9))
-				.is_none()
+				.is_empty()
 		);
 		for i in 0..VERSIONS_CAP - 1 {
 			let info = match i {
@@ -3217,7 +3302,7 @@ mod test {
 				_ => entry(10 + i, 10),
 			};
 			assert!(
-				db.record_version(id, crop(i), info).is_none(),
+				db.record_version(id, crop(i), info).is_empty(),
 				"nothing is evicted below the cap"
 			);
 		}
@@ -3226,10 +3311,9 @@ mod test {
 		// One past the cap: the tie is broken by freeing the most disk. The
 		// default has the lowest count of all but is exempt — evicting it just
 		// means rebuilding it on the next page load, forever.
-		assert_eq!(
-			db.record_version(id, crop(999), entry(0, 10)),
-			Some(VersionReference::from((id, crop(1))).path_out())
-		);
+		assert_eq!(db.record_version(id, crop(999), entry(0, 10)), vec![
+			VersionReference::from((id, crop(1))).path_out()
+		]);
 		let kept = versions(&db);
 		assert_eq!(kept.len(), VERSIONS_CAP, "the cap holds");
 		assert!(kept.contains(&protected), "defaults are never evicted");
@@ -3238,10 +3322,87 @@ mod test {
 		assert!(kept.contains(&crop(999)), "nor is the fresh entry");
 
 		// The freshest entry is exempt, but only until the *next* insert
-		assert_eq!(
-			db.record_version(id, crop(1000), entry(50, 10)),
-			Some(VersionReference::from((id, crop(999))).path_out())
+		assert_eq!(db.record_version(id, crop(1000), entry(50, 10)), vec![
+			VersionReference::from((id, crop(999))).path_out()
+		]);
+	}
+
+	/// `docs/kurji.md`'s seam 1: "the cache dir evicts by LRU" — across
+	/// every record, not per media (that's the cap above), oldest hit
+	/// first, a record's own default never touched. `0` (the knob's
+	/// default) disables the whole pass — the parameter form is what makes
+	/// that provable without a process-wide `lazy_static` in the way.
+	#[test]
+	fn the_cache_budget_evicts_the_least_recently_hit_first() {
+		let mut db = DB::default();
+		let a = png(&mut db, 60);
+		let b = png(&mut db, 61);
+		let default_key = VersionString::from("max=2000_2&type=image/webp");
+		let key = |i: usize| VersionString::from(&format!("crop=1x1+{i}+0")[..]);
+		let mut entry = |size: u64, last_hit: u64| {
+			let mut info = VersionInfo::default();
+			info.meta.size = size;
+			info.last_hit = last_hit;
+			info
+		};
+
+		// A protected default on each record, plus one evictable version
+		// each, at different ages
+		assert!(
+			db.record_version(a, default_key.clone(), entry(9, 1))
+				.is_empty()
 		);
+		assert!(
+			db.record_version(b, default_key.clone(), entry(9, 1))
+				.is_empty()
+		);
+		assert!(
+			db.record_version(a, key(0), entry(100, 10)).is_empty(),
+			"no budget yet"
+		);
+		assert!(db.record_version(b, key(0), entry(100, 20)).is_empty());
+
+		// Disabled at 0: nothing moves regardless of how far over some
+		// hypothetical budget the dir is
+		assert!(db.evict_over_budget(0).is_empty());
+
+		// Over a real budget: the older hit (a's) goes first, the default
+		// on either record is never touched, and eviction stops the moment
+		// it's back under budget — b's crop survives
+		let evicted = db.evict_over_budget(9 + 9 + 100);
+		assert_eq!(evicted, vec![
+			VersionReference::from((a, key(0))).path_out()
+		]);
+		assert!(
+			db.get(a)
+				.unwrap()
+				.read()
+				.unwrap()
+				.versions
+				.contains_key(&default_key),
+			"defaults are never evicted"
+		);
+		assert!(
+			!db
+				.get(a)
+				.unwrap()
+				.read()
+				.unwrap()
+				.versions
+				.contains_key(&key(0))
+		);
+		assert!(
+			db.get(b)
+				.unwrap()
+				.read()
+				.unwrap()
+				.versions
+				.contains_key(&key(0)),
+			"the newer hit survives — eviction stops once under budget"
+		);
+
+		// Comfortably under budget: nothing left to evict
+		assert!(db.evict_over_budget(1_000_000).is_empty());
 	}
 
 	#[test]
@@ -3272,52 +3433,58 @@ mod test {
 		.id
 	}
 
-	/// Tier's serde migration: a record from before tiers existed (a flat
-	/// `shared` bool, no `tier` key) loads as the curated record it was;
-	/// `kept` never holds a `shared` key — not even one a hand-edited
-	/// savefile smuggles in.
+	/// The tier's serde migration (`docs/kurji.md`): a record from before
+	/// tiers existed (a flat `shared` bool, no `tier` key) loads on the
+	/// counter, shared as it said; a plain record with neither key loads
+	/// on the counter too — what every record before this fact existed
+	/// was. An old `tier: "kept"` folds to off the counter, and a stray
+	/// `shared` on it survives (the old wall — "nowhere to land it" —
+	/// retired with the tier that drew it).
 	#[test]
-	fn a_savefile_from_before_tiers_loads_curated() {
+	fn a_savefile_from_before_the_counter_loads_unchanged() {
 		test_env::init();
 		let old: Media = serde_json::from_value(serde_json::json!({
 			"id": MediaId::from(1u64).to_quint(),
 			"shared": true,
 		}))
 		.unwrap();
-		assert_eq!(old.tier, Tier::Curated { shared: true });
+		assert!(DB::on_the_counter(&old));
+		assert!(old.shared);
 
 		let plain: Media = serde_json::from_value(serde_json::json!({
 			"id": MediaId::from(2u64).to_quint(),
 		}))
 		.unwrap();
-		assert_eq!(plain.tier, Tier::Curated { shared: false });
+		assert!(DB::on_the_counter(&plain));
+		assert!(!plain.shared);
 
-		// The wall holds on the wire too: a stray `shared` has nowhere to
-		// land on a kept record…
 		let kept: Media = serde_json::from_value(serde_json::json!({
 			"id": MediaId::from(3u64).to_quint(),
 			"tier": "kept",
 			"shared": true,
 		}))
 		.unwrap();
-		assert_eq!(kept.tier, Tier::Kept);
-		assert!(!kept.tier.is_shared());
-		// …and serializing one emits no `shared` key at all
-		let v = serde_json::to_value(&kept).unwrap();
-		assert_eq!(v["tier"], "kept");
-		assert!(v.get("shared").is_none());
+		assert!(!DB::on_the_counter(&kept), "kept folds to off the counter");
+		assert!(kept.shared, "the wall retired — the bit survives");
 
-		// A curated record keeps both keys, like it always had
+		// Serializing either emits the new wire, never the old `tier` key
+		let v = serde_json::to_value(&kept).unwrap();
+		assert!(v.get("tier").is_none());
+		assert_eq!(v["counted"], false);
+		assert_eq!(v["shared"], true);
+
 		let v = serde_json::to_value(&old).unwrap();
-		assert_eq!(v["tier"], "curated");
+		assert_eq!(v["counted"], true);
 		assert_eq!(v["shared"], true);
 	}
 
-	/// The attic is never ticked — `kept` builds derivables on demand only
-	/// — and promotion is the bit flip that buys the planner's warmth,
-	/// with zero bytes moving.
+	/// Nothing pre-warms at birth or at boot anymore, on the counter or
+	/// off it (`docs/kurji.md`'s seam 1: conversion is demand-driven) —
+	/// and putting a record on the counter (or taking it back off) is a
+	/// bit flip, zero bytes moving, that no longer schedules anything
+	/// either. On-demand building still answers regardless.
 	#[test]
-	fn the_attic_is_never_ticked_and_promotion_warms() {
+	fn nothing_pre_warms_at_birth_boot_or_promotion() {
 		test_env::init();
 		let mut db = DB::default();
 		let mut meta = FileMeta::from(&vec![50u8, 51]);
@@ -3327,7 +3494,7 @@ mod test {
 				Media {
 					id: 50u64.into(),
 					meta,
-					tier: Tier::Kept,
+					counted: false,
 					..Default::default()
 				},
 				"alice".into(),
@@ -3335,9 +3502,7 @@ mod test {
 			.read()
 			.unwrap()
 			.id;
-		assert_eq!(db.tasks_len(), 0, "nothing pre-warms for the attic");
-		db.tick_all();
-		assert_eq!(db.tasks_len(), 0, "not at boot either");
+		assert_eq!(db.tasks_len(), 0, "nothing pre-warms off the counter");
 
 		// On demand still answers: a specific request may queue its build
 		assert!(matches!(
@@ -3346,17 +3511,20 @@ mod test {
 		));
 
 		let original = db.original_path(id);
-		db.set_curated(id, true).unwrap();
-		assert!(db.tasks_len() > 0, "promotion hands it to the planner");
-		assert!(db.get(id).unwrap().read().unwrap().tier.is_curated());
+		db.put_on_the_counter(id, true).unwrap();
+		assert_eq!(db.tasks_len(), 0, "promotion doesn't schedule either");
+		assert!(DB::on_the_counter(&db.get(id).unwrap().read().unwrap()));
 		assert_eq!(db.original_path(id), original, "zero bytes moved");
 
-		// Demotion tucks it back, and a share evaporates with the variant —
-		// there is nowhere on a kept record to keep it
-		db.get(id).unwrap().write().unwrap().tier = Tier::Curated { shared: true };
-		db.set_curated(id, false).unwrap();
-		assert_eq!(db.get(id).unwrap().read().unwrap().tier, Tier::Kept);
-		assert!(!db.is_shared(id));
+		// Taking it back off the counter doesn't touch `shared` — they're
+		// independent facts now
+		db.get(id).unwrap().write().unwrap().shared = true;
+		db.put_on_the_counter(id, false).unwrap();
+		assert!(!DB::on_the_counter(&db.get(id).unwrap().read().unwrap()));
+		assert!(
+			db.is_shared(id),
+			"the counter and the share bit don't move together"
+		);
 	}
 
 	#[test]
@@ -3368,7 +3536,7 @@ mod test {
 		assert!(!db.is_shared(id), "an id is not a credential");
 		assert!(!db.is_shared(999u64.into()), "nor is a made-up one");
 
-		db.get(id).unwrap().write().unwrap().tier = Tier::Curated { shared: true };
+		db.get(id).unwrap().write().unwrap().shared = true;
 		assert!(db.is_shared(id));
 	}
 
@@ -3464,7 +3632,7 @@ mod test {
 		let mut db = DB::default();
 		let gallery = db.add(test_media(1, &vec![0u8; 10]), "john".into());
 		let kept = db.add(test_media(2, &vec![0u8; 20]), "john".into());
-		kept.write().unwrap().tier = Tier::Kept;
+		kept.write().unwrap().counted = false;
 		// A conversion on each wing
 		let artifact = |size: u64| {
 			let mut info = VersionInfo::default();
@@ -3498,7 +3666,7 @@ mod test {
 		let a = db.add(test_media(1, &shared_bytes), "john".into());
 		db.add_owner(1u64.into(), "nina".into()); // dedup: one record, two owners
 		let kept = db.add(test_media(2, &vec![2u8; 4]), "nina".into());
-		kept.write().unwrap().tier = Tier::Kept;
+		kept.write().unwrap().counted = false;
 		let mut info = VersionInfo::default();
 		info.meta.size = 3;
 		a.write()
@@ -3551,15 +3719,18 @@ mod test {
 		let mut db = DB::default();
 		let id: MediaId = 1u64.into();
 		db.add(test_media(1, &vec![1u8, 2]), "john".into());
-		db.get(id).unwrap().write().unwrap().tier = Tier::Kept;
-		assert!(!db.public_readable(id), "kept and unclaimed: dark");
+		db.get(id).unwrap().write().unwrap().counted = false;
+		assert!(
+			!db.public_readable(id),
+			"off the counter and unclaimed: dark"
+		);
 
 		// A claim alone grants nothing
 		db.set_claims(claim("note1"), [id].into());
 		assert!(!db.public_readable(id));
 
 		// The service says note1 is public: the read opens — and the
-		// record's own `shared` bit never moved (it has none: it's kept)
+		// record's own `shared` bit never moved (a grant is a separate fact)
 		db.reconcile_public(
 			"chunk",
 			&["note1".into()].into(),

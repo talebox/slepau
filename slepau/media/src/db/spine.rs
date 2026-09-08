@@ -638,7 +638,7 @@ mod test {
 			.read()
 			.unwrap()
 			.id;
-		old.set_curated(b, false).unwrap();
+		old.put_on_the_counter(b, false).unwrap();
 		old.set_claims(claim("babab_dabab"), [a].into());
 		let dir_id = old
 			.tree_mut()
@@ -739,7 +739,7 @@ mod test {
 			.read()
 			.unwrap()
 			.id;
-		db.set_curated(b, false).unwrap();
+		db.put_on_the_counter(b, false).unwrap();
 		let base = db
 			.tree_mut()
 			.ensure_path(Tree::root(), ["hosts", "laptop", "docs"], "alice")

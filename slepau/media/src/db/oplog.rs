@@ -29,7 +29,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-	ClaimSource, DB, Media, MediaId, Tier, TierKind,
+	ClaimSource, DB, Media, MediaId,
 	taken::Taken,
 	tree::{Entry, EntryId},
 };
@@ -60,9 +60,10 @@ pub enum Op {
 	OwnerDel { id: MediaId, owner: String },
 	/// The record itself is gone — nothing owned it, nothing claimed it.
 	MediaDel { id: MediaId },
-	/// The tier flip: promotion warms, demotion tucks away (and `shared`
-	/// evaporates with the variant — replay holds the same wall).
-	TierSet { id: MediaId, tier: TierKind },
+	/// The hand's fact: [`Media::counted`] set or cleared — an album, a
+	/// share or an explicit promotion touched this record (or let it go).
+	/// `shared` is a fact of its own and never moves with this one.
+	CounterSet { id: MediaId, counted: bool },
 	/// The owner-editable fields, as the patch stated them — and the date
 	/// ladder's outcome when the patch moved it: absent = untouched,
 	/// `null` = the record became undated, a date = what it became (a told
@@ -190,15 +191,9 @@ impl DB {
 					}
 				}
 			},
-			Op::TierSet { id, tier } => {
+			Op::CounterSet { id, counted } => {
 				let Some(media) = self.get(*id) else { return };
-				let mut m = media.write().unwrap();
-				if m.tier.is_curated() != (*tier == TierKind::Curated) {
-					m.tier = match tier {
-						TierKind::Curated => Tier::Curated { shared: false },
-						TierKind::Kept => Tier::Kept,
-					};
-				}
+				media.write().unwrap().counted = *counted;
 			},
 			Op::MediaPatch {
 				id,
@@ -213,10 +208,7 @@ impl DB {
 						m.name = v.clone();
 					}
 					if let Some(v) = shared {
-						// The wall held at write time; replay holds it again
-						if let Tier::Curated { shared } = &mut m.tier {
-							*shared = *v;
-						}
+						m.shared = *v;
 					}
 					let old = m.taken;
 					if let Some(new) = taken {

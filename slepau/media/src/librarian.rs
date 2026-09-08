@@ -634,7 +634,7 @@ mod tests {
 			crate::db::Media {
 				id: db.new_id(),
 				name: "box.bin".into(),
-				tier: crate::db::Tier::Kept,
+				counted: false,
 				meta,
 				..Default::default()
 			},
@@ -772,7 +772,7 @@ mod tests {
 		db.write().unwrap().add(
 			crate::db::Media {
 				id,
-				tier: crate::db::Tier::Kept,
+				counted: false,
 				meta,
 				..Default::default()
 			},

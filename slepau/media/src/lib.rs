@@ -44,6 +44,15 @@ lazy_static! {
 	pub static ref MEDIA_HISTORY_WINDOW_SECS: u64 = var("HISTORY_WINDOW_SECS")
 		.and_then(|v| v.trim().parse().ok())
 		.unwrap_or(90 * 24 * 60 * 60);
+	/// The cache dir's byte budget (`docs/kurji.md`: "the cache dir evicts
+	/// by LRU") — the scheduling job's other half, now that conversion is
+	/// demand-driven: bytes follow visibility, and this is the ceiling on
+	/// how much visibility gets to cost. `0` (the default) means no
+	/// budget — the per-record [`crate::db::plan::VERSIONS_CAP`] and the
+	/// orphan sweep are the only backstops, same as before this existed.
+	pub static ref MEDIA_CACHE_MAX_BYTES: u64 = var("CACHE_MAX_BYTES")
+		.and_then(|v| v.trim().parse().ok())
+		.unwrap_or(0);
 	/// Internal nginx location prefix to hand resolved files off to
 	/// (`X-Accel-Redirect`), e.g. `/_media/`.
 	///

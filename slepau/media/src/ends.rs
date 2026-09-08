@@ -758,15 +758,17 @@ pub async fn claims_post(
 #[serde(default)]
 pub struct MediaPatch {
 	name: Option<String>,
-	/// Publish/unpublish as a share link ([`Tier::Curated`]'s bit).
+	/// Publish/unpublish as a share link ([`Media::shared`]) — a custody
+	/// fact of its own now, settable on any record.
 	///
 	/// Owner-only, like every other patch here: publishing somebody
-	/// else's file is not a thing. And only for the gallery's records —
-	/// on a `kept` record there is no bit to set, so this refuses.
+	/// else's file is not a thing.
 	shared: Option<bool>,
-	/// The tier flip: `curated` promotes (gallery, planner warmth,
-	/// shareable — zero bytes move), `kept` tucks it back into the attic
-	/// (and any share evaporates with the variant).
+	/// The hand's verb: `curated` puts it on the counter
+	/// ([`DB::put_on_the_counter`], `docs/kurji.md`) — gallery-visible,
+	/// quota'd, zero bytes move, warmth follows demand — `kept` takes it
+	/// back off. `shared` no longer moves with this; it's a fact of its
+	/// own.
 	tier: Option<TierKind>,
 	/// The date ladder's hand-set rung (`crate::db::taken`): `{"ts": …}`
 	/// sets when this was taken, on your word; `null` clears it and puts
@@ -841,7 +843,7 @@ pub async fn media_patch(
 	if let Some(kind) = media_patch.tier {
 		db.write()
 			.unwrap()
-			.set_curated(id, kind == TierKind::Curated)
+			.put_on_the_counter(id, kind == TierKind::Curated)
 			.map_err(IntoResponse::into_response)?;
 	}
 
@@ -1228,7 +1230,7 @@ mod tests {
 	};
 
 	use super::*;
-	use crate::db::{Tier, meta::FileMeta, version::VersionString};
+	use crate::db::{meta::FileMeta, version::VersionString};
 
 	fn test_ip() -> ClientIp { ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
 
@@ -1252,7 +1254,7 @@ mod tests {
 		let media = db.write().unwrap().add(
 			Media {
 				id: id.into(),
-				tier: Tier::Curated { shared },
+				shared,
 				meta,
 				..Default::default()
 			},
@@ -1307,7 +1309,6 @@ mod tests {
 		db.write().unwrap().apply(&crate::db::oplog::Op::MediaAdd {
 			media: Box::new(Media {
 				id: b,
-				tier: Tier::Curated { shared: false },
 				meta,
 				..Default::default()
 			}),
@@ -1680,7 +1681,8 @@ mod tests {
 		let id = seed(&db, 41, true);
 		let key = VersionString::from("type=image/webp");
 
-		// The pre-warm queued at upload; a public read must not add to it
+		// Nothing pre-warms at upload anymore; a public read must not add
+		// work either — the baseline is zero either way
 		let queued = db.read().unwrap().tasks_len();
 
 		// The original, and a version that isn't built yet: both 200, both
@@ -1799,15 +1801,17 @@ mod tests {
 		assert_eq!(r.headers().get(header::CONTENT_LENGTH).unwrap(), "4");
 	}
 
-	/// The wall, exercised at the door: nothing in the attic can be
-	/// shared — the patch refuses — and promotion is what makes sharing
-	/// possible again.
+	/// The old wall retires (`docs/kurji.md`): `shared` is a custody fact
+	/// of its own now, and off-the-counter records can hold it exactly
+	/// like on-the-counter ones. Putting a record on the counter and
+	/// taking it back off no longer touches the share bit either — the
+	/// two facts don't interact.
 	#[tokio::test]
-	async fn nothing_in_the_attic_can_be_shared() {
+	async fn sharing_works_off_the_counter_too() {
 		crate::test_env::init();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let id = seed(&db, 46, false);
-		db.read().unwrap().get(id).unwrap().write().unwrap().tier = Tier::Kept;
+		db.read().unwrap().get(id).unwrap().write().unwrap().counted = false;
 		let (tx, _rx) = tokio::sync::broadcast::channel(4);
 
 		let patch = |p: MediaPatch| {
@@ -1827,25 +1831,8 @@ mod tests {
 				..Default::default()
 			})
 			.await
-			.is_err(),
-			"there is no shared bit on a kept record to set"
-		);
-		assert!(!db.read().unwrap().is_shared(id));
-		// …so a guest gets the 404 an unshared file always was
-		assert_eq!(
-			get(&db, id, "public", Default::default()).await.status(),
-			StatusCode::NOT_FOUND
-		);
-
-		// Promotion, then the share — in one statement, even
-		assert!(
-			patch(MediaPatch {
-				tier: Some(TierKind::Curated),
-				shared: Some(true),
-				..Default::default()
-			})
-			.await
-			.is_ok()
+			.is_ok(),
+			"shared is a fact of its own now — no wing gates it"
 		);
 		assert!(db.read().unwrap().is_shared(id));
 		assert_eq!(
@@ -1853,7 +1840,17 @@ mod tests {
 			StatusCode::OK
 		);
 
-		// Demotion tucks it away, and the share evaporates with the variant
+		// Putting it on the counter, then taking it back off: the share
+		// bit rides along untouched either way
+		assert!(
+			patch(MediaPatch {
+				tier: Some(TierKind::Curated),
+				..Default::default()
+			})
+			.await
+			.is_ok()
+		);
+		assert!(db.read().unwrap().is_shared(id));
 		assert!(
 			patch(MediaPatch {
 				tier: Some(TierKind::Kept),
@@ -1862,10 +1859,13 @@ mod tests {
 			.await
 			.is_ok()
 		);
-		assert!(!db.read().unwrap().is_shared(id));
+		assert!(
+			db.read().unwrap().is_shared(id),
+			"the counter and the share bit are independent facts"
+		);
 		assert_eq!(
 			get(&db, id, "public", Default::default()).await.status(),
-			StatusCode::NOT_FOUND
+			StatusCode::OK
 		);
 	}
 
@@ -1891,7 +1891,8 @@ mod tests {
 		assert!(posted.is_ok(), "the box said the public may post");
 		let media = db.read().unwrap().get_all("public").pop().map(Media::from);
 		let media = media.expect("the upload made a record");
-		assert_eq!(media.tier, Tier::Curated { shared: false });
+		assert!(DB::on_the_counter(&media), "an upload always stamps Drop");
+		assert!(!media.shared);
 	}
 
 	#[tokio::test]
@@ -2023,9 +2024,9 @@ mod tests {
 		crate::test_env::init();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let id = seed(&db, 46, false);
-		db.read().unwrap().get(id).unwrap().write().unwrap().tier = Tier::Kept;
+		db.read().unwrap().get(id).unwrap().write().unwrap().counted = false;
 
-		// Unclaimed kept: dark, raw included
+		// Unclaimed, off the counter: dark, raw included
 		assert_eq!(
 			get(&db, id, "public", Default::default()).await.status(),
 			StatusCode::NOT_FOUND
@@ -2059,7 +2060,7 @@ mod tests {
 		);
 		assert!(
 			!db.read().unwrap().is_shared(id),
-			"the wall stands: kept has no bit to flip"
+			"a grant opens the read; it never flips the owner's own share bit"
 		);
 
 		// Public flips off: closed

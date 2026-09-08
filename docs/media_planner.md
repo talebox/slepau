@@ -28,6 +28,16 @@ Status:
   mid-conversion answers its waiters with a 410 and the finished artifact
   goes at once (MEDIA-5); webp targets are fitted to libwebp's 16383 px
   ceiling at plan time, with the encoder's own backstop (MEDIA-6).
+- **2026-09-08** — `docs/kurji.md`'s seam 1: pre-warm retired from
+  `DB::add` and boot (an upload or an ingest now mints zero conversions on
+  its own) and became purely demand-driven through `DB::prewarm`, called
+  by the gallery's paged view and, later, a mount's fault-in. The
+  `curated`/`kept` tier this section's "gallery" language assumed also
+  retired from the record — `DB::on_the_counter` is the read now — with no
+  change to what gets built or when a version is servable. The per-media
+  `VERSIONS_CAP` eviction is joined by an off-by-default global cache byte
+  budget (`MEDIA_CACHE_MAX_BYTES`, `DB::evict_cache_to_budget`), evicting
+  least-recently-hit across every record.
 
 Sections tagged *(P4)* / *(P5)* / *(P6)* below are **as built** unless they say
 otherwise.
@@ -159,6 +169,15 @@ stream can't donate a bogus frame rate.
   same answer on every single boot.
 - Persisted with `#[serde(default)]`: old savefiles load, missing probe →
   conservative legacy path, heals at first conversion.
+- **`phash` (2026-09-08, `docs/lanli.md` media ask #5)**: a 64-bit dHash
+  of the display-space raster, decoded in-process and computed only for
+  `SourceKind::Raster` — a raw or heic's picture lives behind an
+  external converter the probe pass never shells out to. Keyed off the
+  content hash like everything else here (`Probe` lives on `FileMeta`,
+  which is per-`b3`), so it's computed once and never recomputed for
+  the same bytes. Gated by a `phash_read` flag, same shape as
+  `date_read`/`tags_read`: an old record gets one re-sweep visit and is
+  never retried forever. Carried to lanli as `FactsRow.phash`.
 
 ## Pillar 2 — The planner *(as built through P4)*
 
@@ -634,7 +653,7 @@ public API for CPU and disk unless bounded deliberately:
 |---|---|
 | Quality request space | ✅ *(P4)* Finite by quantization → **public may trigger builds** (bounded per media by the ladders; the common ones are pre-warmed anyway). Optional refinement: public-triggered builds queue at priority 0 instead of 10. |
 | Transform request space | ✅ *(P4)* Unbounded by nature → **creating** a transform-bearing version requires an authenticated non-`public` user (403 on the `Queue` branch of `media_get`). **Serving** an already-built one stays public — share links keep working because the owner built the artifact by previewing it. Exempt: versions the media's *own* policy wants (`DB::wants` → `protected_keys`), because the `ss=1` poster is a transform we requested, and 403-ing an anonymous viewer who merely arrived before the pre-warm finished is worse than making them wait. |
-| Versions per media | ✅ *(P4)* Hard cap (`plan::VERSIONS_CAP` = 64) as backstop, enforced in `DB::record_version` — the single place a finished conversion lands. On insert past the cap, evict the entry with the lowest `count` (tie: largest bytes — free the most disk), never a default key or the just-inserted one; its cache file comes back to the task loop to be deleted off the runtime. Protected keys are resolved *through the planner* (`protected_keys`), because a stored default (`c_v=h264&…`) and the fully-specified key it builds aren't the same string. |
+| Versions per media | ✅ *(P4)* Hard cap (`plan::VERSIONS_CAP` = 64) as backstop, enforced in `DB::record_version` — the single place a finished conversion lands. On insert past the cap, evict the entry with the lowest `count` (tie: largest bytes — free the most disk), never a default key or the just-inserted one; its cache file comes back to the task loop to be deleted off the runtime. Protected keys are resolved *through the planner* (`protected_keys`), because a stored default (`c_v=h264&…`) and the fully-specified key it builds aren't the same string. **2026-09-08**: the same call also runs `DB::evict_cache_to_budget` — a cache-dir-wide byte budget (`MEDIA_CACHE_MAX_BYTES`, `0` = off), evicting least-recently-hit versions across every record, never a protected key, until back under budget. |
 | `VersionInfo.count` | ✅ Bumped in `resolve_key` — the one path every artifact hit passes through — under the *media's own* write lock (the DB-level lock stays read-only; `_tick`'s once-per-boot resolution noise is negligible). Eviction needs real usage data more than it needs elegance. |
 | Image decode | ✅ `image::Limits` on every decode (1 GiB alloc, 32k per side; `convert::load_limited`) + source ceiling (>250MP raster → `Invalid` at *plan* time — rejected in the pure layer, not deep in a worker). The ceiling is checked where the plan would *build*, after the artifact search, so serving the original or an already-built version still costs no decode. A 60000×60000 PNG bomb was a process-OOM for every route in the binary. |
 | WebP dimension | ✅ *(MEDIA-6)* libwebp aborts past 16383 px on a side (`plan::WEBP_MAX_DIMENSION`) — a legal panorama well under the pixel ceiling used to take the conversion thread down and be retried, to the same end, every boot. `normalize` fits every `image/webp` target inside it (the fitted `max` is the key, idempotent like every other step); `save_webp_lossy` downscales as a backstop for a source the planner couldn't measure. |
@@ -669,13 +688,23 @@ nondeterministic. It now picks the **longest matching criteria**
 (`TaskCriteria::specificity`). `initial_versions` needs no such fix: it unions
 every matching entry rather than choosing one.
 
-Pre-warm (`initial_versions`) mirrors the defaults so the first viewer never
-eats the full original: image default **plus the `1000_2` middle rung** (the
-srcset candidate a DPR-2 grid cell actually picks — without it the browser's
-only honest choice ≥ its need was the 2000² artifact, 4× the pixels, for every
-cell on every phone); video poster
-`type=image/webp&max=1000_2` (+`ss=1` in P4) + video default. Normalization makes
-pre-warm free when the upload already qualifies — no task is even queued.
+Pre-warm (`initial_versions`) mirrors the defaults so a viewer never eats the
+full original: image default **plus the `1000_2` middle rung** (the srcset
+candidate a DPR-2 grid cell actually picks — without it the browser's only
+honest choice ≥ its need was the 2000² artifact, 4× the pixels, for every cell
+on every phone); video poster `type=image/webp&max=1000_2` (+`ss=1` in P4) +
+video default. Normalization makes pre-warm free when the upload already
+qualifies — no task is even queued.
+
+**2026-09-08 — kurji seam 1: pre-warm turned demand-driven.** `DB::add` and
+boot's `From<DBData> for DB` no longer call this pass eagerly — an upload or
+an ingest mints **zero** conversions on its own. `DB::prewarm(&[MediaId])` is
+the only door: the gallery's paged socket view calls it with the ids of the
+page it just answered (background priority), and a mount's fault-in is the
+same signal from the other surface (`docs/kurji.md`, "the scheduling job —
+survives, keyed by demand instead"). Every "pre-warmed" reference below still
+describes *what* gets built — `initial_versions`' key set is unchanged — just
+not *when* anymore.
 
 *(P5)* Kinds with no viewing default of their own still appear in the gallery,
 which asks **every** media for `type=image/webp&max=500_2` — so that exact key is

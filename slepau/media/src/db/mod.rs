@@ -37,15 +37,25 @@ pub mod view;
 /// As many as the neurons of 200 million humans combined.
 pub type MediaId = Proquint<u64>;
 
-#[derive(Serialize, Default, Deserialize, Clone, Debug)]
-#[serde(default)]
+#[derive(Serialize, Clone, Debug)]
 pub struct Media {
 	pub id: MediaId,
 	pub name: String,
-	/// Which wing of the house this record lives in — and, for the
-	/// gallery's records, whether it's published. See [`Tier`].
-	#[serde(flatten)]
-	pub tier: Tier,
+	/// Published as a share link — a genuine custody fact of its own, with
+	/// nothing to do with being on the counter (`docs/kurji.md`: the old
+	/// wall — "nowhere on a `kept` record to keep it" — retires with the
+	/// tier). Additive: an old savefile's curated-only `shared` key lands
+	/// here unchanged; a `kept` record's absent key defaults to `false`.
+	/// See [`DB::public_readable`], [`DB::on_the_counter`].
+	pub shared: bool,
+	/// Put on the counter by a hand ([`DB::put_on_the_counter`]) — one of
+	/// the two facts [`DB::on_the_counter`] checks, alongside
+	/// `arrival.how == Drop`. Not a wing, not a tier: a fact about
+	/// whether an album, a share or an explicit promotion touched this
+	/// record. Defaults to `true` — what every record before this fact
+	/// existed was, and what a freshly-constructed one with no arrival
+	/// stamp still is; an ingest always states its own `false`.
+	pub counted: bool,
 	pub meta: meta::FileMeta,
 	pub versions: HashMap<version::VersionString, VersionInfo>,
 
@@ -65,6 +75,67 @@ pub struct Media {
 	/// have none, and the librarian falls back to the clock for those.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub arrival: Option<Arrival>,
+}
+
+impl Default for Media {
+	fn default() -> Self {
+		Self {
+			id: Default::default(),
+			name: Default::default(),
+			shared: false,
+			counted: true,
+			meta: Default::default(),
+			versions: Default::default(),
+			created: Default::default(),
+			taken: None,
+			arrival: None,
+		}
+	}
+}
+
+/// The wire shape a [`Media`] deserializes from: today's fields, plus the
+/// wing this crate used to store custody in (`docs/kurji.md`'s tier),
+/// folded once on load and never written back out. Mirrors the
+/// `taken`/`arrival` shims beside it — additive, and a savefile from
+/// before any of this loads exactly as it always rendered.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct MediaWire {
+	id: MediaId,
+	name: String,
+	shared: Option<bool>,
+	counted: Option<bool>,
+	/// The retired wing: `curated` folds to `counted: true`, `kept` to
+	/// `false` — the exact fold `docs/kurji.md` asks for. Absent (a record
+	/// already on the new wire, or one from before tiers existed either)
+	/// falls back to `counted`'s own default.
+	tier: Option<TierKind>,
+	meta: meta::FileMeta,
+	versions: HashMap<version::VersionString, VersionInfo>,
+	created: u64,
+	taken: Option<taken::Taken>,
+	arrival: Option<Arrival>,
+}
+impl<'de> Deserialize<'de> for Media {
+	fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+		let w = MediaWire::deserialize(deserializer)?;
+		let counted = w.counted.unwrap_or(match w.tier {
+			Some(TierKind::Curated) => true,
+			Some(TierKind::Kept) => false,
+			None => true,
+		});
+		Ok(Media {
+			id: w.id,
+			name: w.name,
+			shared: w.shared.unwrap_or(false),
+			counted,
+			meta: w.meta,
+			versions: w.versions,
+			created: w.created,
+			taken: w.taken,
+			arrival: w.arrival,
+		})
+	}
 }
 
 /// How a record arrived, and with what. One drag-and-drop is one `batch`
@@ -174,55 +245,12 @@ fn tidy_path(raw: &str) -> String {
 		.to_string()
 }
 
-/// Where a record lives (docs/anchor.md, "Tiers"): the gallery
-/// ([`Tier::Curated`]) or the attic ([`Tier::Kept`]).
-///
-/// - `Curated` — today's media, exactly: ticked (pre-warmed by the
-///   planner), gallery-visible, shareable, quota'd.
-/// - `Kept` — the attic: never ticked, derivables on demand only,
-///   invisible to every listing and to the quota.
-///
-/// `shared` lives *inside* `Curated` because the wall between the public
-/// tier and the attic must be type-level, not convention: a `Kept` record
-/// has no `shared` bit to flip, so the most private wing can never leak a
-/// share link by accident. Promotion (`kept → curated`) is a bit flip —
-/// zero bytes move; the planner warms it and `shared` becomes possible.
-///
-/// These are **never user words**: UIs name the places (the gallery, the
-/// attic), not the tiers.
-///
-/// On `shared` itself — the one bit that lets a logged-out request read a
-/// file: media is otherwise an account's, and an id is not a credential.
-/// What "public" then *gets* is deliberately narrower than what an account
-/// gets; see [`DB::public_version_path`]. One consequence of `by_hash`
-/// dedup: a media can have several owners, and the bit belongs to the
-/// file, not to an owner — any of them publishing publishes *the bytes*,
-/// which each of them already holds and could have published by
-/// re-uploading. Per-owner shares would mean per-owner copies, i.e.
-/// undoing the dedup.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tier {
-	Curated { shared: bool },
-	Kept,
-}
-impl Default for Tier {
-	/// Curated and unshared — what every record from before tiers existed
-	/// was, and the only thing an upload can birth.
-	fn default() -> Self { Self::Curated { shared: false } }
-}
-impl Tier {
-	pub fn is_curated(&self) -> bool { matches!(self, Self::Curated { .. }) }
-	pub fn is_shared(&self) -> bool { matches!(self, Self::Curated { shared: true }) }
-	/// The wing alone, without the share bit.
-	pub fn kind(&self) -> TierKind {
-		match self {
-			Self::Curated { .. } => TierKind::Curated,
-			Self::Kept => TierKind::Kept,
-		}
-	}
-}
-
-/// The tier's name alone — what a patch says, and the shim's tag.
+/// The retired wing's name alone (`docs/kurji.md`, "the old castes die
+/// with the pen"): what a savefile's `tier` key used to spell, and what a
+/// patch or [`oplog::Op`] still says to flip [`Media::counted`] — the
+/// hand-fact half of [`DB::on_the_counter`]. Never a field of [`Media`]
+/// itself anymore, and never a user word: UIs name the places (the
+/// gallery, the attic), not this.
 #[derive(Serialize, Deserialize, Clone, Copy, Default, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum TierKind {
@@ -231,44 +259,6 @@ pub enum TierKind {
 	Kept,
 }
 
-/// How [`Tier`] crosses serde — flattened into [`Media`] as `tier` (plus
-/// `shared`, for curated), so a savefile from before tiers (flat
-/// `shared: bool`, no `tier` key) loads as a shared/unshared curated
-/// record. A `kept` entry carrying a stray `shared` key drops it: there is
-/// nowhere to put it, which is the wall doing its job on the wire too.
-#[derive(Serialize, Deserialize, Default)]
-#[serde(default)]
-struct TierData {
-	tier: TierKind,
-	#[serde(skip_serializing_if = "Option::is_none")]
-	shared: Option<bool>,
-}
-impl Serialize for Tier {
-	fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-		let data = match self {
-			Self::Curated { shared } => TierData {
-				tier: TierKind::Curated,
-				shared: Some(*shared),
-			},
-			Self::Kept => TierData {
-				tier: TierKind::Kept,
-				shared: None,
-			},
-		};
-		data.serialize(serializer)
-	}
-}
-impl<'de> Deserialize<'de> for Tier {
-	fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-		let data = TierData::deserialize(deserializer)?;
-		Ok(match data.tier {
-			TierKind::Curated => Self::Curated {
-				shared: data.shared.unwrap_or(false),
-			},
-			TierKind::Kept => Self::Kept,
-		})
-	}
-}
 /// One place's share of the ledger: how many records, how many original
 /// bytes.
 #[derive(Default, Serialize, Clone, Copy)]
@@ -325,7 +315,7 @@ impl From<&LockedWeak<Media>> for MediaStats {
 					count: 1,
 					size: v.meta.size,
 				};
-				let curated = v.tier.is_curated();
+				let curated = DB::on_the_counter(&v);
 				Self {
 					size: if curated { v.meta.size + versions } else { 0 },
 					gallery: if curated { place } else { Default::default() },
@@ -369,6 +359,13 @@ pub struct VersionInfo {
 	count: usize,
 	/// Did an error occour, and what was it.
 	error: Option<String>,
+	/// Seconds since epoch of the last hit ([`DB::resolve_key`],
+	/// [`DB::standin_path`]) — the LRU eviction's key
+	/// ([`DB::evict_cache_to_budget`]). `0` for a version from before this
+	/// field existed, or one never served past its own build: the oldest
+	/// possible age, first in line to go.
+	#[serde(default)]
+	pub(crate) last_hit: u64,
 }
 
 impl From<(MediaId, &PathBuf)> for Media {
@@ -507,6 +504,27 @@ impl DB {
 	pub fn tasks_len(&self) -> usize { self.task_queue.len() }
 	pub fn tree(&self) -> &tree::Tree { &self.tree }
 	pub fn tree_mut(&mut self) -> &mut tree::Tree { &mut self.tree }
+
+	/// The one predicate every gallery-shaped read now collapses to
+	/// (`docs/kurji.md`, "the tier's two jobs"): a person's own upload
+	/// (`arrival.how == Drop`), or a hand put it there
+	/// ([`Media::counted`], set by [`DB::put_on_the_counter`]). Replaces
+	/// every old `is_curated()`/`Tier::Curated` read — the gallery listing,
+	/// the quota, the timeline's `on_display`, the admin breakdown — with
+	/// no change to what any of them answer.
+	///
+	/// Seam 2 (views) replaces this function's *body* with membership in
+	/// the "added by hand" starter view — a filter over the same
+	/// `arrival` fact — and nothing about its callers moves.
+	pub fn on_the_counter(media: &Media) -> bool {
+		matches!(
+			media.arrival,
+			Some(Arrival {
+				how: Arrived::Drop,
+				..
+			})
+		) || media.counted
+	}
 }
 
 /// The caretaker's numbers (`GET /media/breakdown`): the household's

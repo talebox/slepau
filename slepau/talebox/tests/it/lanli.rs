@@ -469,8 +469,6 @@ struct Stub {
 	small_saw: Mutex<String>,
 }
 
-const ASKED: &str = r#"{"what": "a pile of scans with no date", "verdict": "ask", "when_guess": "1990s", "question": {"text": "When were these taken?", "answer": "date"}, "confidence": 0.8, "reason": "No date anywhere."}"#;
-
 const READ: &str =
 	r#"{"caption": "A till receipt.", "tags": ["receipt"], "kind": "document"}"#;
 
@@ -501,23 +499,19 @@ async fn stub_chat(
 		// The judgment: one group at a time, by what the listing shows
 		assert_eq!(
 			body["tools"][0]["function"]["name"],
-			json!("judge_group"),
+			json!("describe_group"),
 			"the judgment hands the model its one tool"
 		);
 		stub.big_calls.fetch_add(1, Ordering::SeqCst);
 		stub.big_saw.lock().unwrap().push_str(user);
-		if user.contains("Tax-Letter") {
-			r#"{"what": "a scanned tax letter", "verdict": "file", "label": "home/taxes", "confidence": 0.9, "reason": "A letter from the tax office."}"#
-		} else if user.contains("Scan-R1") {
-			ASKED
-		} else if user.contains("main.go") || user.contains("one by one") {
+		if user.contains("main.go") || user.contains("one by one") {
 			// (The paste has no name of its own — its group reads "one by
 			// one", a chain of one — and no content ever reaches this model.)
-			r#"{"what": "a source file nobody files", "verdict": "leave", "confidence": 0.9, "reason": "Code, not a keepsake."}"#
+			r#"{"what": "a source file nobody keeps", "shelf": "system", "confidence": 0.9, "reason": "Code, not a keepsake."}"#
 		} else if user.contains("/solo") {
-			r#"{"what": "a till receipt and an export", "verdict": "file", "label": "paperwork/receipts", "confidence": 0.8, "reason": "Reads like a till receipt."}"#
+			r#"{"what": "a till receipt and an export", "shelf": "keep", "label": "paperwork/receipts", "confidence": 0.8, "reason": "Reads like a till receipt."}"#
 		} else {
-			r#"{"what": "scans of tax letters", "verdict": "file", "label": "home/taxes", "confidence": 0.9, "reason": "Scans of tax letters."}"#
+			r#"{"what": "scans of tax letters", "shelf": "keep", "label": "home/taxes", "confidence": 0.9, "reason": "Scans of tax letters."}"#
 		}
 	} else {
 		// The read: a text's head, to the small model
@@ -572,17 +566,19 @@ fn stub_upstream(rt: &tokio::runtime::Runtime) -> (Arc<Stub>, String) {
 
 /// The one judgment's live half: the real pipeline — dacru → media →
 /// lanli — with the household models stubbed at the env seam. What must
-/// hold (docs/lanli.md, "Judgment"):
+/// hold (docs/lanli.md, "Judgment", seam 2's `describe_group`):
 ///
 /// - every group is judged once — three piles, a residue dir, a source
 ///   dir and a gallery paste: six calls ever, cached forever after — and
 ///   the budget is a wall *per sweep*;
-/// - a `file` verdict's label lands as a `label/…` facet over every
-///   member, and as one card per group;
+/// - a topic label lands as a `label/…` facet over every member it
+///   covers — never a move, never a card;
 /// - the reads see a text's head through media's real byte lease, and
 ///   the lease's cap holds: over-cap content is a named skip, its bytes
 ///   never seen by any upstream; the big model never sees content at all;
-/// - a `leave` is no card, and `/left` lists it as a unit.
+/// - a `shelf: system` description earns no topic label, but is never
+///   hidden either — it still counts in the facts table, findable by
+///   kind like everything else the librarian ever saw.
 #[test]
 fn groups_are_judged_live_within_the_budget() {
 	let rt = tokio::runtime::Builder::new_multi_thread()
@@ -601,6 +597,13 @@ fn groups_are_judged_live_within_the_budget() {
 		// Six groups against a budget of two: the wall has to show, and
 		// the next sweeps have to finish the job
 		("LANLI_JUDGE_BUDGET", "2".into()),
+		// This suite's fixture files are written fresh, so their mtime is
+		// "now" — the watch discipline gate (`docs/kurji.md`, seam 7) would
+		// otherwise hold every judgment back for a real `SETTLE_SECS`. Zero
+		// here keeps this test about the budget wall, not settling; the
+		// gate itself is pinned in `pass.rs`'s own unit tests against a
+		// controlled clock.
+		("LANLI_SETTLE_SECS", "0".into()),
 	]);
 
 	// The fixture: three undated photo piles, a residue dir holding one
@@ -657,15 +660,16 @@ fn groups_are_judged_live_within_the_budget() {
 			ask(&rt, librarian.port, &cookie, "facets/label/home/taxes").ok()?["files"]
 				.as_array()?
 				.len();
-		let cards = ask(&rt, librarian.port, &cookie, "proposals").ok()?;
-		let solo_carded = cards.as_array()?.iter().any(|g| {
-			g["group"].as_str().is_some_and(|k| k.ends_with("/solo"))
-				&& g["to"] == json!("tree/paperwork/receipts")
-				&& g["count"] == json!(2)
-		});
-		let (_, left) = door(&librarian, "GET", "/left", None, &cookie);
-		let left_two = left.as_array().is_some_and(|l| l.len() == 2);
-		(labeled == 9 && solo_carded && left_two).then_some(status)
+		let receipts = ask(
+			&rt,
+			librarian.port,
+			&cookie,
+			"facets/label/paperwork/receipts",
+		)
+		.ok()?["files"]
+			.as_array()?
+			.len();
+		(labeled == 9 && receipts == 2).then_some(status)
 	});
 	let Some(status) = settled else {
 		librarian.child.kill().ok();
@@ -722,38 +726,16 @@ fn groups_are_judged_live_within_the_budget() {
 		"every question and every refusal is a cached row: {status}"
 	);
 
-	// What was left: the source dir and the paste, as units, and neither
-	// is a card
-	let (code, left) = door(&librarian, "GET", "/left", None, &cookie);
-	assert_eq!(code, 200, "{left}");
-	let left_paths: Vec<&str> = left
-		.as_array()
-		.unwrap()
-		.iter()
-		.map(|r| r["path"].as_str().unwrap())
-		.collect();
-	assert!(
-		left_paths.iter().any(|p| p.ends_with("/src"))
-			&& left_paths.iter().any(|p| p.starts_with("chain/")),
-		"{left}"
-	);
-	let (_, cards) = door(&librarian, "GET", "/proposals", None, &cookie);
-	let groups: Vec<&str> = cards
-		.as_array()
-		.unwrap()
-		.iter()
-		.map(|g| g["group"].as_str().unwrap())
-		.collect();
-	assert_eq!(groups.len(), 4, "three piles and the residue: {cards}");
-	assert!(
-		groups
-			.iter()
-			.all(|g| !g.ends_with("/src") && !g.starts_with("chain/"))
-	);
+	// The source dir and the gallery paste were described `shelf: system`
+	// — they earn no topic label (the two facets above are exact: 9 and
+	// 2, with nothing spilling over) — but the librarian never hides what
+	// it saw: both still count in the facts table, findable by kind like
+	// everything else.
 	assert_eq!(
-		status["proposals_open"],
-		json!(11),
-		"nine labeled scans + the residue's two: {status}"
+		status["facts"].as_u64(),
+		Some(13),
+		"nine scans + the residue's two + the source file + the paste — \
+		 a system shelf is never a hidden one: {status}"
 	);
 }
 
@@ -794,11 +776,14 @@ fn the_look_remembers_and_answers_in_your_words() {
 	let box_ = Spawn::new("lanli", "look").start();
 	let cookie = node::super_cookie(&box_);
 	let scratch = TmpDir::new("lanli", "look_home");
-	let mut librarian =
-		lanli_at(&box_, &scratch.join("librarian"), node::free_port(), &[(
-			"LANLI_UPSTREAM_SMALL_URL",
-			upstream.clone(),
-		)]);
+	let mut librarian = lanli_at(&box_, &scratch.join("librarian"), node::free_port(), &[
+		("LANLI_UPSTREAM_SMALL_URL", upstream.clone()),
+		// A fresh fixture file's mtime is "now" — zero the watch-discipline
+		// window (`docs/kurji.md`, seam 7) so this stays a test about the
+		// look landing, not about settling; that gate has its own coverage
+		// in `pass.rs`'s unit tests.
+		("LANLI_SETTLE_SECS", "0".into()),
+	]);
 
 	// One real picture, ingested exactly as a human would
 	let root = scratch.join("home");
@@ -963,474 +948,335 @@ fn the_look_remembers_and_answers_in_your_words() {
 	assert_eq!(code, 404, "gone is gone");
 }
 
-// ── batches — the librarian asks ────────────────────────────────────
+// ── seam 3: corrections land in place ────────────────────────────────
 
-/// A drop of undated scans is ONE question (docs/lanli.md, "Batches — the
-/// librarian asks"): three pictures with no EXIF and no date in the name,
-/// ingested together, through the real pipeline. What must hold:
-///
-/// - the librarian asks once: one `batch/…` group, `kind: "question"`,
-///   `count: 3`, an answer shape — and never a date on the timeline by
-///   itself (the rows move nothing);
-/// - an accept without a date is refused in plain words; with one, the
-///   reply is `taken` ops (plus their undo) and, for the text, a told row;
-/// - the ops run against media with the user's own token land the date at
-///   `told` confidence, and the words are searchable;
-/// - the next sweep sees the dates: the batch is gone, and the date facet
-///   files the three under the year the person said.
-/// A drop of undated scans is one group and one question (docs/lanli.md,
-/// "Cards"): the judgment asks, the card carries the question and the
-/// guess, an answer dates the members through the person's own token and
-/// tells the librarian what they said — and, dated, the librarian files
-/// them by day on its own and hands back a receipt with undo.
-#[test]
-fn a_drop_of_undated_scans_is_one_question() {
-	let rt = tokio::runtime::Builder::new_multi_thread()
-		.enable_all()
-		.build()
-		.unwrap();
-	let (stub, upstream) = stub_upstream(&rt);
-	let box_ = Spawn::new("lanli", "drop").start();
-	let cookie = node::super_cookie(&box_);
-	let scratch = TmpDir::new("lanli", "drop_home");
-	let mut librarian =
-		lanli_at(&box_, &scratch.join("librarian"), node::free_port(), &[(
-			"LANLI_UPSTREAM_URL",
-			upstream.clone(),
-		)]);
-
-	// Three scans by hand into the gallery, seconds apart: no header, no
-	// date in the name, no stamp (a bare POST) — the clock chains them
-	let names = ["Scan-R1-026.jpg", "Scan-R1-027.jpg", "Scan-R1-028.jpg"];
-	let mut b3s: Vec<String> = Vec::new();
-	for name in names {
-		let bytes = magic(JPEG, name);
-		b3s.push(blake3::hash(&bytes).to_hex().to_string());
-		let res = node::request_bytes(
-			box_.ports.media,
-			"POST",
-			&format!("/media?filename={name}"),
-			Some(&bytes),
-			Some(&cookie),
-		);
-		assert_eq!(
-			res.status,
-			200,
-			"the drop lands: {}",
-			String::from_utf8_lossy(&res.body)
-		);
-		let body = String::from_utf8_lossy(&res.body).into_owned();
-		let id = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default()["id"]
-			.as_str()
-			.unwrap_or_else(|| panic!("the drop's reply names no id: {body}"))
-			.to_string();
-		let (code, _) = node::request(
-			box_.ports.media,
-			"PATCH",
-			&format!("/media/{id}"),
-			Some(&json!({ "name": name }).to_string()),
-			Some(&cookie),
-		);
-		assert_eq!(code, 200, "the drop takes its name");
-	}
-
-	// The question derives — an eventually: a sweep, a judgment
-	let settled = poll(SETTLE, Duration::from_millis(500), || {
-		let (code, cards) = door(&librarian, "GET", "/proposals", None, &cookie);
-		if code != 200 {
-			return None;
-		}
-		cards
-			.as_array()?
-			.iter()
-			.find(|g| {
-				g["group"].as_str().is_some_and(|b| b.starts_with("chain/"))
-					&& g["count"] == json!(3)
-			})
-			.cloned()
-	});
-	let Some(card) = settled else {
-		librarian.child.kill().ok();
-		panic!(
-			"the question never derived.\n— lanli said —\n{}\n— the box said —\n{}",
-			librarian.out.lock().unwrap(),
-			box_.output()
-		);
-	};
-	let group = card["group"].as_str().unwrap().to_string();
-	assert_eq!(card["kind"], "question", "{card}");
-	assert_eq!(card["question"], "When were these taken?");
-	assert_eq!(card["answer"], json!({ "type": "date" }));
-	assert_eq!(card["what"], "a pile of scans with no date", "{card}");
-	assert_eq!(
-		card["when_guess"], "1990s",
-		"a guess rides the card: {card}"
-	);
-	// One group, one question — and a call per time the sweep caught the
-	// drop mid-landing (media pings on every upload, so the chain may have
-	// been judged at one, two and three members): never more than that
-	let calls = stub.big_calls.load(Ordering::SeqCst);
-	assert!(
-		(1..=3).contains(&calls),
-		"one group, at most a call per landing: {calls}"
-	);
-	let rows = card["rows"].as_array().unwrap();
-	assert_eq!(rows.len(), 3);
-	let mut row_names: Vec<&str> =
-		rows.iter().map(|r| r["name"].as_str().unwrap()).collect();
-	row_names.sort();
-	assert_eq!(row_names, names);
-	assert!(
-		rows
-			.iter()
-			.all(|r| r["to"] == json!("") && r["kind"] == json!("image")),
-		"a question moves nothing: {rows:?}"
-	);
-	// Nothing dated by itself: no dates card, and the guess never landed
-	let (_, cards) = door(&librarian, "GET", "/proposals", None, &cookie);
-	assert!(
-		cards
-			.as_array()
-			.unwrap()
-			.iter()
-			.all(|g| g["group"] != json!("dates")),
-		"no date to file by yet: {cards}"
-	);
-
-	// A word back, first: the rows come down, the librarian reads the
-	// words and thinks again — and the question comes back wearing them
-	let (code, replied) = door(
-		&librarian,
-		"POST",
-		"/proposals/reply",
-		Some(&json!({ "group": group, "text": "polaroids from the lake" }).to_string()),
-		&cookie,
-	);
-	assert_eq!(code, 200, "{replied}");
-	assert_eq!(replied["count"], 3, "{replied}");
-	let back = poll(SETTLE, Duration::from_millis(500), || {
-		let (code, cards) = door(&librarian, "GET", "/proposals", None, &cookie);
-		if code != 200 {
-			return None;
-		}
-		cards
-			.as_array()?
-			.iter()
-			.find(|g| {
-				g["group"] == json!(group) && g["said"] == json!("polaroids from the lake")
-			})
-			.cloned()
-	});
-	let Some(back) = back else {
-		librarian.child.kill().ok();
-		panic!(
-			"the question never came back after a reply.\n— lanli said —\n{}",
-			librarian.out.lock().unwrap()
-		);
-	};
-	assert_eq!(back["kind"], "question", "{back}");
-	assert_eq!(back["count"], json!(3), "{back}");
-	assert!(
-		stub
-			.big_saw
-			.lock()
-			.unwrap()
-			.contains("told: \"polaroids from the lake\""),
-		"the words reached the model"
-	);
-	assert!(
-		back["from"]
-			.as_str()
-			.is_some_and(|f| f.starts_with("one by one, ")),
-		"a card says where its files came from: {back}"
-	);
-
-	// No answer at all: a refusal in plain words, nothing flipped
-	let (code, why) = request(
-		librarian.port,
-		"POST",
-		"/proposals/accept",
-		Some(&json!({ "group": group }).to_string()),
-		Some(&cookie),
-	);
-	assert_eq!(code, 400, "{why}");
-	assert!(why.contains("Say something"), "{why}");
-	let (code, _) = door(
-		&librarian,
-		"POST",
-		"/proposals/accept",
-		Some(&json!({ "group": group, "answer": { "date": "soon" } }).to_string()),
-		&cookie,
-	);
-	assert_eq!(code, 400);
-
-	// The answer: a month, and a few words
-	let (code, accepted) = door(
-		&librarian,
-		"POST",
-		"/proposals/accept",
-		Some(
-			&json!({
-				"group": group,
-				"answer": { "date": "1999-07", "text": "the lake trip" },
-			})
-			.to_string(),
-		),
-		&cookie,
-	);
-	assert_eq!(code, 200, "{accepted}");
-	assert_eq!(accepted["count"], 3);
-	let ops = accepted["ops"].as_array().unwrap();
-	assert_eq!(ops.len(), 3, "{accepted}");
-	// 1999-07-01, noon UTC
-	let ts = 930_787_200 + 12 * 3600;
-	assert!(
-		ops
-			.iter()
-			.all(|op| op["door"] == json!("taken")
-				&& op["body"] == json!({ "taken": { "ts": ts } })),
-		"{ops:?}"
-	);
-	let undo = accepted["undo_ops"].as_array().unwrap();
-	assert_eq!(undo.len(), 3);
-	let told = &accepted["told"];
-	assert_eq!(told["text"], "the lake trip", "{accepted}");
-	assert_eq!(told["by"], "john12");
-	let mut told_b3s: Vec<&str> = told["b3s"]
-		.as_array()
-		.unwrap()
-		.iter()
-		.map(|v| v.as_str().unwrap())
-		.collect();
-	told_b3s.sort();
-	let mut want = b3s.clone();
-	want.sort();
-	assert_eq!(told_b3s, want, "told about every member");
-	let (_, cards) = door(&librarian, "GET", "/proposals", None, &cookie);
-	assert_eq!(cards, json!([]), "asked and answered");
-
-	// The client runs the ops — the user's own token, media's record door.
-	// lanli never did: the records are still undated until now
-	for op in ops {
-		let id = op["media"].as_str().unwrap();
-		let (code, res) = request(
-			box_.ports.media,
-			"PATCH",
-			&format!("/{id}"),
-			Some(&op["body"].to_string()),
-			Some(&cookie),
-		);
-		assert_eq!(code, 200, "media takes the date:\n{res}");
-		let record = node::json(&res);
-		assert_eq!(record["taken"]["confidence"], "told", "{record}");
-		assert_eq!(record["taken"]["ts"], json!(ts));
-	}
-
-	// The words are searchable, over every member
-	let (code, hits) = door(&librarian, "GET", "/search?q=lake", None, &cookie);
-	assert_eq!(code, 200, "{hits}");
-	let mut hit_b3s: Vec<&str> = hits
-		.as_array()
-		.unwrap()
-		.iter()
-		.map(|h| h["b3"].as_str().unwrap())
-		.collect();
-	hit_b3s.sort();
-	assert_eq!(hit_b3s, want, "{hits}");
-
-	// The next sweep sees the dates: the three file under the year the
-	// person said, and — dated now — the librarian files them by day on
-	// its own: a receipt, with undo
-	let july = poll(SETTLE, Duration::from_millis(500), || {
-		let july = ask(&rt, librarian.port, &cookie, "facets/date/1999/07").ok()?;
-		(july["files"].as_array()?.len() == 3).then_some(july)
-	})
-	.expect("the told dates reach the librarian");
-	let mut filed: Vec<&str> = july["files"]
-		.as_array()
-		.unwrap()
-		.iter()
-		.map(|f| f["name"].as_str().unwrap())
-		.collect();
-	filed.sort();
-	assert_eq!(filed, names);
-	let receipt = poll(SETTLE, Duration::from_millis(500), || {
-		let (_, cards) = door(&librarian, "GET", "/proposals", None, &cookie);
-		cards
-			.as_array()?
-			.iter()
-			.find(|g| g["group"] == json!("dates") && g["kind"] == json!("receipt"))
-			.cloned()
-	})
-	.expect("the librarian files dated pictures by itself");
-	assert_eq!(receipt["count"], 3, "{receipt}");
-	assert!(
-		receipt["receipt"]["text"]
-			.as_str()
-			.unwrap()
-			.starts_with("Filed 3 by the day"),
-		"{receipt}"
-	);
-	assert_eq!(receipt["receipt"]["undo"], true);
-	assert!(
-		receipt["rows"][0]["to"]
-			.as_str()
-			.unwrap()
-			.starts_with("tree/photos/1999/07/"),
-		"{receipt}"
-	);
-	// One tap puts it back: the librarian's own undo, and the card is gone
-	let (code, undone) = door(
-		&librarian,
-		"POST",
-		"/proposals/undo",
-		Some(&json!({ "group": "dates" }).to_string()),
-		&cookie,
-	);
-	assert_eq!(code, 200, "{undone}");
-	assert_eq!(undone["count"], 3);
-	let (_, cards) = door(&librarian, "GET", "/proposals", None, &cookie);
-	assert!(
-		cards
-			.as_array()
-			.unwrap()
-			.iter()
-			.all(|g| g["group"] != json!("dates")),
-		"undone, and it remembers: {cards}"
-	);
+/// One canned answer to whatever `POST /correct` (through `/when`'s own
+/// reader) asks: a date, no place, and the sentence's rest — enough to
+/// prove the reader sits behind the door without re-implementing it.
+async fn stub_when(axum::Json(_body): axum::Json<Value>) -> axum::Json<Value> {
+	axum::Json(json!({
+		"choices": [ { "message": {
+			"content": null,
+			"tool_calls": [ { "id": "call_1", "type": "function",
+				"function": {
+					"name": "read_when",
+					"arguments": r#"{"date": "1999", "place": null, "note": "at the lake"}"#,
+				} } ],
+		} } ],
+		"usage": { "total_tokens": 12 },
+	}))
 }
 
-/// A place of your own: the librarian wanted `home/taxes`, the person says
-/// `letters/2019` — accept with `answer.to` files the card there instead,
-/// under `home/`, and the librarian remembers where this person files
-/// such things.
+fn stub_when_upstream(rt: &tokio::runtime::Runtime) -> String {
+	let app =
+		axum::Router::new().route("/v1/chat/completions", axum::routing::post(stub_when));
+	let listener = rt
+		.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+		.unwrap();
+	let addr = listener.local_addr().unwrap();
+	rt.spawn(async move { axum::serve(listener, app).await.unwrap() });
+	format!("http://{addr}")
+}
+
+/// **The seam 3 gate** (docs/lanli.md, "Corrections"): "summer 1999 at
+/// the lake" typed through `POST /correct` reads a date out of the
+/// sentence with the same reader `/when` uses, hands the caller exactly
+/// what to PATCH (lanli never applies it — no model is even asked to
+/// probe media, the correction only remembers the word), and `/resolve`
+/// — the door kurji's views ask meaning through — finds the photo by
+/// that word with no model call at all. `DELETE /told/{id}` takes it all
+/// back: the next `/about` and the next `/resolve` both forget.
 #[test]
-fn a_place_of_your_own_files_the_card_there() {
+fn correcting_reads_a_date_and_taking_it_back_forgets_it_everywhere() {
 	let rt = tokio::runtime::Builder::new_multi_thread()
 		.enable_all()
 		.build()
 		.unwrap();
-	let (_stub, upstream) = stub_upstream(&rt);
-	let box_ = Spawn::new("lanli", "place").start();
+	let upstream = stub_when_upstream(&rt);
+
+	let box_ = Spawn::new("lanli", "correct").start();
 	let cookie = node::super_cookie(&box_);
-	let scratch = TmpDir::new("lanli", "place_home");
-	let mut librarian =
-		lanli_at(&box_, &scratch.join("librarian"), node::free_port(), &[(
-			"LANLI_UPSTREAM_URL",
-			upstream.clone(),
-		)]);
+	let scratch = TmpDir::new("lanli", "correct_home");
+	let librarian = lanli_at(&box_, &scratch.join("librarian"), node::free_port(), &[(
+		"LANLI_UPSTREAM_URL",
+		upstream.clone(),
+	)]);
 
-	let name = "Tax-Letter-1.jpg";
-	let bytes = magic(JPEG, name);
-	let b3 = blake3::hash(&bytes).to_hex().to_string();
-	let res = node::request_bytes(
-		box_.ports.media,
-		"POST",
-		&format!("/media?filename={name}"),
-		Some(&bytes),
-		Some(&cookie),
-	);
-	assert_eq!(res.status, 200, "{}", String::from_utf8_lossy(&res.body));
-	let body = String::from_utf8_lossy(&res.body).into_owned();
-	let id = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default()["id"]
-		.as_str()
-		.unwrap_or_else(|| panic!("the drop's reply names no id: {body}"))
-		.to_string();
-	let (code, _) = node::request(
-		box_.ports.media,
-		"PATCH",
-		&format!("/media/{id}"),
-		Some(&json!({ "name": name }).to_string()),
-		Some(&cookie),
-	);
-	assert_eq!(code, 200);
+	let root = scratch.join("home");
+	fs::create_dir_all(&root).unwrap();
+	put(&root, "photos/one.png", PIXEL);
+	let b3 = blake3::hash(PIXEL).to_hex().to_string();
+	let data = scratch.join("dacru");
+	sign_in(&data, &box_, &cookie);
+	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
+	assert!(ok, "the ingest finishes clean:\n{out}");
 
-	// The librarian's own place: a card for home/taxes
-	let card = poll(SETTLE, Duration::from_millis(500), || {
-		let (code, cards) = door(&librarian, "GET", "/proposals", None, &cookie);
-		if code != 200 {
-			return None;
-		}
-		cards
+	// The floor lands with no model call at all
+	let media_id = poll(SETTLE, Duration::from_millis(250), || {
+		let images = ask(&rt, librarian.port, &cookie, "facets/kind/image").ok()?;
+		images["files"]
 			.as_array()?
 			.iter()
-			.find(|g| g["to"] == json!("tree/home/taxes") && g["count"] == json!(1))
-			.cloned()
-	});
-	let Some(card) = card else {
-		librarian.child.kill().ok();
-		panic!(
-			"the card never derived.\n— lanli said —\n{}",
-			librarian.out.lock().unwrap()
-		);
-	};
-	let group = card["group"].as_str().unwrap().to_string();
+			.find(|f| f["b3"] == json!(b3))?
+			.get("media")?
+			.as_str()
+			.map(String::from)
+	})
+	.expect("the floor never needs a model");
 
-	// Nowhere is a 400; somewhere files it there, as the person
-	let (code, why) = request(
-		librarian.port,
-		"POST",
-		"/proposals/accept",
-		Some(&json!({ "group": group, "answer": { "to": "/" } }).to_string()),
-		Some(&cookie),
-	);
-	assert_eq!(code, 400, "{why}");
-	let (code, accepted) = door(
+	// The correction: one sentence, read into a date and the rest — the
+	// caller learns exactly what to PATCH (media/media/{id}'s `taken`,
+	// as the person), never applied here
+	let body = json!({ "b3s": [b3], "text": "summer 1999 at the lake" });
+	let (code, corrected) = door(
 		&librarian,
 		"POST",
-		"/proposals/accept",
-		Some(&json!({ "group": group, "answer": { "to": "letters/2019" } }).to_string()),
+		"/correct",
+		Some(&body.to_string()),
 		&cookie,
 	);
-	assert_eq!(code, 200, "{accepted}");
-	assert_eq!(accepted["count"], 1, "{accepted}");
-	let ops = accepted["ops"].as_array().unwrap();
-	let dirs: Vec<String> = ops
-		.iter()
-		.filter(|op| op["door"] == json!("mkdir"))
-		.map(|op| {
-			let b = &op["body"];
-			format!(
-				"{}/{}",
-				b["parent"].as_str().unwrap(),
-				b["name"].as_str().unwrap()
-			)
-			.trim_start_matches('/')
-			.to_string()
-		})
-		.collect();
+	assert_eq!(code, 200, "{corrected}");
+	assert_eq!(corrected["date"], "1999");
+	assert_eq!(corrected["text"], "at the lake", "the reader's note");
 	assert_eq!(
-		dirs,
-		["home", "home/letters", "home/letters/2019"],
-		"{ops:?}"
+		corrected["members"],
+		json!([{ "b3": b3, "media": media_id }]),
+		"{corrected}"
 	);
-	let link = ops
-		.iter()
-		.find(|op| op["door"] == json!("link"))
-		.unwrap_or_else(|| panic!("no link op: {ops:?}"));
-	assert_eq!(link["body"]["parent"], "home/letters/2019", "{link}");
-	assert_eq!(link["body"]["name"], name, "{link}");
-	assert_eq!(link["body"]["blake3"], b3, "{link}");
+	let told_id = corrected["id"].as_str().unwrap().to_string();
 
-	// Gone from the cards; remembered against the file
-	let (_, cards) = door(&librarian, "GET", "/proposals", None, &cookie);
-	assert!(
-		cards
-			.as_array()
-			.unwrap()
+	let (_, about) = door(&librarian, "GET", &format!("/about?b3={b3}"), None, &cookie);
+	assert_eq!(about["told"][0]["date"], "1999", "{about}");
+
+	// /resolve — the door kurji's views ask meaning through — finds it by
+	// the word, from the index alone
+	let resolve = |cookie: &str| {
+		door(
+			&librarian,
+			"POST",
+			"/resolve",
+			Some(&json!({ "filters": [{ "text": "lake" }] }).to_string()),
+			cookie,
+		)
+	};
+	let (_, resolved) = resolve(&cookie);
+	assert_eq!(resolved["ids"], json!([media_id]), "{resolved}");
+
+	// Nothing you don't own can be corrected
+	let (code, why) = door(
+		&librarian,
+		"POST",
+		"/correct",
+		Some(&json!({ "b3s": ["ff".repeat(32)], "text": "nope" }).to_string()),
+		&cookie,
+	);
+	assert_eq!(code, 400, "{why}");
+
+	// Scoped: a second member finds nothing through /resolve either
+	node::new_member(&box_, &cookie, "nadia2", "nadia2");
+	let nadia = node::login(&box_, "nadia2", "nadia2");
+	let (_, resolved) = resolve(&nadia);
+	assert_eq!(resolved["ids"], json!([]));
+
+	// DELETE takes it back completely — the next render forgets, both in
+	// /about and in /resolve
+	let (code, _) = door(
+		&librarian,
+		"DELETE",
+		&format!("/told/{told_id}"),
+		None,
+		&cookie,
+	);
+	assert_eq!(code, 200);
+	let (_, about) = door(&librarian, "GET", &format!("/about?b3={b3}"), None, &cookie);
+	assert!(about.get("told").is_none(), "{about}");
+	let (_, resolved) = resolve(&cookie);
+	assert_eq!(resolved["ids"], json!([]), "forgotten: {resolved}");
+}
+
+// ── the new join: a told label reaching a kurji view ───────────────────
+
+/// What this test's canned reader always answers `POST /correct`'s
+/// sentence with: no date, a place (the reader's cue for `Told.label`),
+/// the sentence as the note — enough to prove the join without needing
+/// the reader to actually parse English (`stub_when` above already pins
+/// that it sits behind the door; this one exists only to hand back a
+/// `place`, which `stub_when` never does).
+async fn stub_when_place(axum::Json(_body): axum::Json<Value>) -> axum::Json<Value> {
+	axum::Json(json!({
+		"choices": [ { "message": {
+			"content": null,
+			"tool_calls": [ { "id": "call_1", "type": "function",
+				"function": {
+					"name": "read_when",
+					"arguments": r#"{"date": null, "place": "wedding", "note": "put it in wedding"}"#,
+				} } ],
+		} } ],
+		"usage": { "total_tokens": 12 },
+	}))
+}
+
+fn stub_when_place_upstream(rt: &tokio::runtime::Runtime) -> String {
+	let app = axum::Router::new()
+		.route("/v1/chat/completions", axum::routing::post(stub_when_place));
+	let listener = rt
+		.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+		.unwrap();
+	let addr = listener.local_addr().unwrap();
+	rt.spawn(async move { axum::serve(listener, app).await.unwrap() });
+	format!("http://{addr}")
+}
+
+/// **The new join** (`docs/kurji.md`: "lanli writes the placards; the
+/// user's hands do all the placing" — and the placard still has to
+/// *reach* a view somehow): a label a person told through `POST
+/// /lanli/correct` resolves through `POST /lanli/resolve` into a real
+/// kurji view's own membership (`GET /media/views/{id}`, media's
+/// `Filter::Label` — the one meaning quartet member every other filter
+/// in `docs/kurji.md`'s table is `is_local` and never dials lanli at
+/// all). Media needs its own `LANLI_SOCKET` for this — the box carries
+/// it exactly the way `mount_facets.rs`'s rooms already prove works —
+/// and no model call rides the path once the correction landed: `POST
+/// /resolve` and `resolve_membership` both answer off the index and
+/// `told` alone.
+///
+/// This cell was written red and left red on purpose: the first time a
+/// meaning filter actually reached lanli over the wire, `GET
+/// /media/views/{id}` answered nothing at all. Two agents found it the
+/// same afternoon from opposite directions — this one writing the join,
+/// and a blind hunt that had never read the source — and the cause was a
+/// blocking `reqwest` client used inside an async handler with a DB read
+/// lock in hand. Fixed 2026-09-08: meaning filters are asked over an
+/// async client *before* any lock is taken. Green since.
+#[test]
+fn a_told_label_reaches_a_kurji_views_membership_through_resolve() {
+	let rt = tokio::runtime::Builder::new_multi_thread()
+		.enable_all()
+		.build()
+		.unwrap();
+	let upstream = stub_when_place_upstream(&rt);
+
+	let lanli_port = node::free_port();
+	let box_ = Spawn::new("lanli", "join")
+		.env("LANLI_SOCKET", format!("127.0.0.1:{lanli_port}"))
+		.start();
+	let cookie = node::super_cookie(&box_);
+	let scratch = TmpDir::new("lanli", "join_home");
+	let librarian = lanli_at(&box_, &scratch.join("librarian"), lanli_port, &[(
+		"LANLI_UPSTREAM_URL",
+		upstream.clone(),
+	)]);
+
+	let root = scratch.join("home");
+	fs::create_dir_all(&root).unwrap();
+	put(&root, "photos/one.png", PIXEL);
+	let b3 = blake3::hash(PIXEL).to_hex().to_string();
+	let data = scratch.join("dacru");
+	sign_in(&data, &box_, &cookie);
+	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
+	assert!(ok, "the ingest finishes clean:\n{out}");
+
+	// The floor lands with no model call at all
+	let media_id = poll(SETTLE, Duration::from_millis(250), || {
+		let images = ask(&rt, librarian.port, &cookie, "facets/kind/image").ok()?;
+		images["files"]
+			.as_array()?
 			.iter()
-			.all(|g| g["group"] != json!(group)),
-		"{cards}"
+			.find(|f| f["b3"] == json!(b3))?
+			.get("media")?
+			.as_str()
+			.map(String::from)
+	})
+	.expect("the floor never needs a model");
+
+	// "put it in wedding" — read into a label, the same door seam 3 gates
+	let body = json!({ "b3s": [b3], "text": "put it in wedding" });
+	let (code, corrected) = door(
+		&librarian,
+		"POST",
+		"/correct",
+		Some(&body.to_string()),
+		&cookie,
 	);
-	let (code, about) = door(&librarian, "GET", &format!("/about?b3={b3}"), None, &cookie);
-	assert_eq!(code, 200, "{about}");
-	assert!(
-		about["told"]
-			.as_array()
-			.into_iter()
-			.flatten()
-			.any(|t| t["text"] == json!("→ home/letters/2019")),
-		"the place is told: {about}"
+	assert_eq!(code, 200, "{corrected}");
+	assert_eq!(corrected["label"], "wedding", "{corrected}");
+	let told_id = corrected["id"].as_str().unwrap().to_string();
+
+	// A real kurji view, membership naming the same word — media's own
+	// door, media's own `Filter::Label`, resolved through lanli
+	let make_view = |cookie: &str| {
+		request(
+			box_.ports.media,
+			"POST",
+			"/views",
+			Some(
+				&json!({
+					"name": "wedding photos",
+					"membership": {
+						"all_of": [{ "type": "label", "value": "wedding" }],
+						"any_of": [], "none_of": [], "folders": [],
+					},
+					"layout": { "shape": "flat", "name": "given" },
+				})
+				.to_string(),
+			),
+			Some(cookie),
+		)
+	};
+	let (status, created) = make_view(&cookie);
+	assert_eq!(status, 200, "the view is created: {created}");
+	let view_id = node::json(&created)["id"].as_str().unwrap().to_string();
+
+	// The join itself: the view's own count and members answer through
+	// what the person told the librarian, no re-save, no model call
+	let get_view = |id: &str, cookie: &str| {
+		request(
+			box_.ports.media,
+			"GET",
+			&format!("/views/{id}"),
+			None,
+			Some(cookie),
+		)
+	};
+	let settled = poll(SETTLE, Duration::from_millis(250), || {
+		let (_, v) = get_view(&view_id, &cookie);
+		let v = node::json(&v);
+		(v["count"] == json!(1)).then_some(v)
+	});
+	let Some(view) = settled else {
+		panic!("the view never picked up the told label through lanli's /resolve");
+	};
+	assert_eq!(view["members"], json!([media_id]), "{view}");
+
+	// Scoped: a second member's own view, same word, sees nothing of it —
+	// the meaning filter is resolved through lanli, and lanli's own
+	// scoping invariant holds all the way through
+	node::new_member(&box_, &cookie, "nadia4", "nadia4");
+	let nadia = node::login(&box_, "nadia4", "nadia4");
+	let (status, created2) = make_view(&nadia);
+	assert_eq!(status, 200, "{created2}");
+	let their_view_id = node::json(&created2)["id"].as_str().unwrap().to_string();
+	let (_, their_view) = get_view(&their_view_id, &nadia);
+	assert_eq!(
+		node::json(&their_view)["count"],
+		json!(0),
+		"nothing of the first member's word: {their_view}"
 	);
-	librarian.child.kill().ok();
+
+	// Taking the word back forgets it retroactively — the view's own
+	// membership, never re-saved, answers empty on the very next ask
+	let (code, _) = door(
+		&librarian,
+		"DELETE",
+		&format!("/told/{told_id}"),
+		None,
+		&cookie,
+	);
+	assert_eq!(code, 200);
+	let (_, after) = get_view(&view_id, &cookie);
+	assert_eq!(
+		node::json(&after)["count"],
+		json!(0),
+		"the view forgets the moment lanli does: {after}"
+	);
 }

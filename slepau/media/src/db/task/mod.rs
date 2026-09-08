@@ -14,7 +14,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use super::{
 	DB, Media,
-	probe::SourceKind,
+	probe::{self, SourceKind},
 	version::{VersionReference, VersionString},
 };
 
@@ -183,8 +183,8 @@ pub async fn conversion_service(
 
 	let cpus = num_cpus::get();
 	// Rung by `DB::queue` on every direct enqueue (media_get's wait path,
-	// stand-in upgrades, upload pre-warm) — the producers that don't go
-	// through `task_rx`. The sleep below is only a backstop.
+	// stand-in upgrades, `DB::prewarm`'s demand signal) — the producers
+	// that don't go through `task_rx`. The sleep below is only a backstop.
 	let wake = db.read().unwrap().task_wake.clone();
 	let send_tasks = |db: &DB| {
 		tx_resource
@@ -292,6 +292,14 @@ pub async fn conversion_service(
 							{
 								let db = db.read().unwrap();
 								if let Some(m) = db.get(task._ref.id) {
+									// A raw/heic's first display raster is the earliest point
+									// the in-process decoder can compute a phash at all (`docs/
+									// kurji.md`'s carried finding: the probe pass is raster-only,
+									// so a HEIC or a camera raw never got one) — off this build's
+									// output, once, before `meta` moves into the version row below.
+									if let (Some(path), Some(meta_out)) = (&out_path, &meta) {
+										probe::learn_phash_from_render(&m, path, meta_out);
+									}
 									// Only modify time/meta on versioninfo
 									let mut info = m.read().unwrap().versions.get(&task._ref.version).cloned().unwrap_or_default();
 									info.time = time.as_secs_f32();
@@ -371,7 +379,7 @@ pub fn swept() -> oneshot::Receiver<()> {
 #[cfg(test)]
 mod test {
 	use super::*;
-	use crate::db::{MediaId, Tier, meta::FileMeta, probe::Probe};
+	use crate::db::{MediaId, meta::FileMeta, probe::Probe};
 
 	fn db_with_media(mime: &str) -> (DB, MediaId) {
 		let mut db = DB::default();
@@ -467,7 +475,7 @@ mod test {
 				Media {
 					id: i.into(),
 					meta: raster_meta(SourceKind::Raster, 10_000, 5_000),
-					tier: Tier::Kept,
+					counted: false,
 					..Default::default()
 				},
 				"anna".into(),
@@ -558,13 +566,13 @@ mod test {
 				Media {
 					id: i.into(),
 					meta,
-					tier: Tier::Kept,
+					counted: false,
 					..Default::default()
 				},
 				"anna".into(),
 			);
 		}
-		assert_eq!(db.tasks_len(), 0, "kept records queue nothing at birth");
+		assert_eq!(db.tasks_len(), 0, "nothing pre-warms at birth anymore");
 		for i in 0..500u64 {
 			let _ref = VersionReference::from((
 				MediaId::from(i),
@@ -650,7 +658,7 @@ mod test {
 			Media {
 				id,
 				meta: raster_meta(SourceKind::Raster, 5000, 5000),
-				tier: Tier::Kept,
+				counted: false,
 				..Default::default()
 			},
 			"alice".into(),

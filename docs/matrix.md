@@ -500,6 +500,71 @@ of 200 holds). A `JUDGE_BUDGET` of zero still probes `/v1/models` each
 pass — not a model call, but a request to the box the household set to
 none.
 
+#### The render layer, hunted fresh (2026-09-08)
+
+Phase 7 reshaped the librarian into a placard-writer and stood views up
+beside it, so the gate asked for a hunt the reshape had to *earn*:
+a fresh agent, `docs/{kurji,lanli,dacru,anchor}.md` + `promises.toml` +
+the harness, and an explicit fence around every source file the phase
+touched — including this branch's own `git log`, which is the
+implementation wearing a different hat.
+
+`anchor_blind_views.rs`, 19 cells: **15 green, 4 red.** All four were
+real bugs — none was a wrong expectation, and none needed an assertion
+weakened. Fixed red-first the same day.
+
+- **A view with a meaning filter answered nothing at all.** The whole
+  point of views — `docs/kurji.md`: membership "in the user's own
+  vocabulary" — was dead the moment a librarian was actually reachable:
+  connection accepted, zero bytes, forever. `db/views.rs`'s `lanli_ask`
+  used a **blocking** `reqwest` client inside an async axum handler,
+  underneath a held `db.read()`. In debug that panics (reqwest's wait
+  builds and drops a shell runtime; dropping a runtime inside async is
+  refused) and the handler's task dies mid-connection. **In release it
+  would not panic — it would quietly block a runtime worker with the DB
+  lock in hand.** It read green everywhere because no shipped config
+  named a lanli, so no test had ever taken the path. Two agents found it
+  the same afternoon from opposite ends: this hunt, and the author of
+  the seam's own join cell. Fixed by asking each distinct meaning filter
+  over an async client *before any lock is taken*, and splitting the
+  fence into plan → ask → commit so a told is never a network hop under
+  `db.write()`. The dev lane now names a lanli, so the path is exercised.
+- **Nothing in the system ever wrote a `label` told.** `POST /correct`
+  accepted a `label` and silently discarded it, so `POST /resolve
+  {label}` answered nothing and the write-semantics table's "label —
+  always invertible" was false. Worst on a box with **no model**: the
+  `/when` reader was the only thing that ever set a label, so a drop-in
+  wrote a sentence nothing could look up again. `person` and `event`
+  stay honestly empty — those absences are named in `docs/lanli.md`.
+- **The attic's refusal was a 500 with an empty body.** The wall itself
+  held (its own cell is green), but the household got a server fault
+  instead of the sentence telling them what to do. `DbError::Custom` is
+  the one variant mapped to 500; a refusal is not a crash, so
+  `DbError::Refused` now exists — a 403 whose whole body is the
+  sentence. One instrument in the cell moved with it (the body is bare
+  text, not JSON, matching every other refusal door); the promise it
+  asserts did not.
+- **`GET /told` never answered an author their own words.** It answered
+  `[]` without a `?b3=`, so nothing could show a person what they had
+  said, and nothing could discover the id `DELETE /told/{id}` wants.
+  `docs/lanli.md` §Memory calls told a table; it is one now.
+
+Four things the hunt could not write a cell for, reported as findings
+because an ambiguity in a settled doc is its own bug: the starter set's
+middle member was named "people" in `docs/kurji.md` and "added by hand"
+everywhere else (the doc was wrong, and it minted nothing); starters
+minted only on `GET /views`, so a person whose first act was creating a
+view never met them; `GET /media/timeline` is counter-only while the doc
+called `by-date` "just a view over everything" (two surfaces, both
+right, the doc conflated them); and every dacru-ingested record carries
+`name: ""`, because `client::batch::multipart` frames its parts without
+a `filename=` — located, out of the wave's scope, left named.
+
+Still untestable through the public surface, and said so rather than
+faked: the mount half of seam 4 (four doors, the collapse, a view dir
+that never moves a file) needs a real FUSE mount, and `fs.rs`'s syscall
+dispatch has no test at that layer.
+
 #### Reconciled against the shelves design (2026-09-06)
 
 The three reds were fixed red-first the same morning against the groups

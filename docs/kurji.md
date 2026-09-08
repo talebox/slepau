@@ -1,6 +1,9 @@
 # kurji — the caretaker
 
-> **Status: design settled 2026-09-08, not built.** This document
+> **Status: design settled 2026-09-08. Seam 1 (the corpus widens), seam 2
+> (views stand up), seam 3 (the fence), seam 4 (the mount renders views),
+> seam 6 (profiles) and seam 7 (watch discipline) built 2026-09-08; seam 5
+> (the rename) not yet.** This document
 > records the brainstorm that asked `docs/lanli.md`'s shelf design one
 > question it had no good answer to: *who decides the shape a person's
 > library renders in?* Every answer that let the librarian shape
@@ -127,13 +130,33 @@ are a built-in `none of`. Membership may include the user's real
 folders *by reference*: a view can hold `quantum/` — the actual
 folder from the user's tree — whole.
 
+**Settled by seam 2's build:** an entirely blank membership (no
+groups, no folders — the `timeline` starter's shape) means
+*everything*; the moment anything is set, the filter groups stop
+being vacuously true and answer only what they actually say, with
+folders unioned on top. Without that rule a `research/`-only view
+(empty groups, one folder) would be indistinguishable from "the
+whole corpus, plus that folder" — the flat shape can't otherwise
+tell "nothing said yet" from "folders only" apart.
+
 **Layout** is a presentation spec, not a place: `flat | by-date |
 by-person | by-kind | group-by-<label>`, plus a naming scheme.
 The old facets stop being special — `by-date/` is just
 `view(everything, layout: by-date)` — and the starter set ships as
-exactly that: a few pre-made views (timeline, people, recent
+exactly that: a few pre-made views (timeline, added by hand, recent
 arrivals) that are worked examples, not fixtures; delete them and
-nothing breaks.
+nothing breaks. They mint on a person's first touch of their views,
+the listing or a create alike.
+
+Two lines of that are precise, not loose. The middle starter is
+**added by hand** (`arrival: drop` — the tier's meaning job, and what
+`DB::ensure_starters` builds); "people" was a typo for a view nothing
+mints. And `view(everything, layout: by-date)` is the *starter*, not
+the legacy `GET /media/timeline` door: the door is the counter's own
+listing and deliberately never sees the attic, while the `timeline`
+starter is a view over the whole corpus, attic included. Two
+surfaces, two jobs — the door is what the gallery pages, the view is
+what a renderer resolves.
 
 **The fence** is the view's corrections, and the reason it sharpens
 forever: dropping a file in is a told that makes the filter true;
@@ -141,6 +164,44 @@ dragging one out is a negative told (exceptions matter as much as
 additions); a filter a drop can't make true — a date range over an
 undated file — refuses with a sentence, never silently lies. The
 query is the seed; the fence is what the user grew.
+
+**Built 2026-09-08 — the write-semantics table.** The parked question
+below this section used to ask which filters a drop can invert; here
+is the answer, one row per filter kind, and the rule underneath it:
+*a drop-in is a told, and a told can only assert what a person could
+truthfully say — judgments and names are tellable, facts about how
+bytes arrived and what they are are not.*
+
+| filter kind | a drop in means | a drag out means | when it can't |
+|---|---|---|---|
+| label / tag | a told: this wears that label | a negative told (the fence's `none of`) | always invertible |
+| event | a told: this belongs to that event | negative told | always invertible |
+| person | a told-name on the record ("Rosa is in this one") | negative told | invertible today by name; the face half waits on `docs/faces.md` |
+| caption / free text | **not** invertible — a text match can't be forced without writing words nobody said | negative told (exceptions always work) | refuse, offering the label: "I can't put words in it. Want to tag it *wedding* instead?" |
+| seen text / told words | same as caption | negative told | same refusal |
+| date range | only via a real date — EXIF, or the person typing one | negative told | refuse with the field: "I don't know when this is from. Give it a date and it lands." |
+| kind (image/video/document) | **not** invertible — a drop can't change what a file is | negative told | refuse plainly: "That's a PDF and this view is photos. It'll stay where you put it." |
+| arrival (`how`, `batch`) | **not** invertible — provenance is a fact kurji keeps | negative told | refuse: "That's how it arrived; I can't rewrite that." |
+| folder by reference | a real `mv` into that folder — the user's own verb, not a told | `mv` out, likewise | refuse only if the path is not writable |
+
+Two invariants fall out of the table, and both are tested
+(`slepau/media/src/db/views.rs`): **a drag-out always works** — every
+kind's negative told is legal, for every member, always, because a
+view the user can't take something out of is a view that lies — and
+**a refusal names the door that works**, never "unsupported filter."
+`POST /media/views/{id}/fence {in: [id], out: [id]}` is the door: a
+drag-out appends to `fence.out` unconditionally (`DB::fence_view`); a
+drop-in runs the table above per filter in the view's membership,
+writes the told it needs through lanli's `POST /correct` **as the
+person** (their own token, never kurji's service identity), and only
+then joins `fence.in_` — visible at once, before lanli's next pass
+ever folds the told in. A label rides across as a *label*
+(`POST /correct {b3s, text, label}`), not only as the sentence: the
+reader that pulls a topic out of words needs a model, and "always
+invertible" has to hold on a box that has none — otherwise the drop
+lands in the fence and no other room in the house ever agrees. A folder-referenced view (`research/`'s shape)
+refuses a drop outright: entering it is a real `mv`, not this door's
+verb.
 
 ### Two renderers, one spec
 
@@ -167,6 +228,28 @@ sit right there — one tap in, one tap out, each a fence told. Once a
 view is built it never asks, never interrupts, never counts at
 anyone; the edge stays a passive line until the user next opens the
 view for editing. There is no separate review room.
+
+**Built 2026-09-08 — one confidence band out, defined per filter
+kind.** `GET /media/views/{id}/edge` answers `{in, close, near}` —
+`near` the ids, `close` its count — computed fresh on every call, a
+pull surface never maintained (`DB::view_edge`,
+`slepau/media/src/db/views.rs`):
+
+- **A date range's band is real days past either bound** (a week,
+  today — generous enough to catch a timezone-off EXIF stamp without
+  pulling in a different trip). Purely local: no lanli ask needed.
+- **A label, event or person's band is a plain text hit on the same
+  word, through a weaker field than the exact match uses** — lanli's
+  own `Text` filter over the same name, one extra `ask_lanli` call, no
+  new lanli door. A caption mentioning "Rosa" that no told has tagged
+  her name to yet is a near-miss on `Person("rosa")` this way; a label
+  nobody's indexed shows up the same way on `Label`.
+- **Kind, arrival and batch carry no band at all** — a file either is
+  a photo or it isn't, and a drop can't change what it is (the
+  write-semantics table, above), so "almost a photo" isn't a thing.
+- **Free text has no band beyond itself** — lanli's `Text` filter is
+  already the loosest match kurji has; there's no weaker field left to
+  widen into.
 
 ### Where views are born, and live
 
@@ -204,7 +287,7 @@ captions, transcripts, `when_guess` bands — becomes the vocabulary
 kurji's views filter by. The librarian still never asks, never moves,
 never notifies; now it also never *shapes*.
 
-Two additions from this settlement:
+Two additions from this settlement, **built 2026-09-08 (seam 6)**:
 
 - **The device profile.** `hosts/<machine>` is already a group; its
   judgment's `what` — sharpened as children's judgments land — is the
@@ -212,81 +295,203 @@ Two additions from this settlement:
   active 2014–2019"). Rhythm joins the evidence: mtime recency curves
   per subtree, zero-cost, the "day to day" axis no listing shows.
   Worn as the group's placard, corrected by a told, never announced.
+  `GET /devices` (`slepau/lanli/src/profile.rs::device_profiles`) answers
+  every machine the asker owns any of — `{machine, what, shelf, label,
+  when_guess, rhythm}` — from the judgment cache and `crate::rhythm`
+  alone; rhythm is a plain `active <year>` or `active <first>-<last>`
+  line off `Facts::mtime`, folded recursively over a group's own subtree
+  (`rhythm::subtree_members`). A told targeting the machine's own group
+  id already reaches its prompt through the correction mechanism seam 3
+  built (`judge::canonical_input`'s `told:` lines) — no new plumbing
+  needed for "corrected by a told, like everything else."
 - **The person profile.** Told facts about the *person* — how they
   want things filed, named, dated — brief every judgment, and tavla
   reads the same profile into its context, so the mouth and the
   memory are one entity to the user. lanli owns it (it is told data:
   non-regenerable, savefile-whole, author-deletable); tavla consumes.
+  `POST /profile {text}` / `GET /profile` / `DELETE /profile/{id}`
+  (`slepau/lanli/src/profile.rs`, `ProfileNote`) — the same shape
+  `told` gets, minus a `b3s`/`group` target, since it is said about the
+  person, not a content. `judge::canonical_input` carries a `profile:`
+  line per distinct thing an owner has said, newest first, capped like
+  `told:` — evidence for every group they own, never an instruction
+  (`judge::SYSTEM_PROMPT` says so explicitly). `JUDGE_VERSION` bumped to
+  v4 for both new evidence lines, v3 (and v2) still standing.
+
+  **A small vocabulary door rode along**, carried from the view
+  builder's own gap (`docs/kurji.md`'s "Where views are born" promises
+  "3 people named, 14 events guessed, 61 things that look like
+  invoices"): `GET /vocabulary` (`resolve.rs::vocabulary`) answers every
+  label/person/event name with a real count, scoped to the asker,
+  answered from the index and `told` alone — one `{filter: {type,
+  value}, count}` row per name, the exact shape `web/apps/media/views.js`
+  already renders (`inventory_line`). Never a model call.
 
 ## The watched home — churn discipline
 
-`dacru watch ~` makes the corpus a living thing, and two guards keep
-it from flooding meaning-spend (dacru's skip ladder already guards
-the byte-spend at the door):
+**Built 2026-09-08 (seam 7).** `dacru watch ~` makes the corpus a
+living thing, and two guards keep it from flooding meaning-spend
+(dacru's skip ladder already guards the byte-spend at the door),
+both in `slepau/lanli/src/pass.rs`:
 
 - **Evidence waits for stillness.** Every save is a new blake3; no
   look, read or listen is spent on a hash younger than `SETTLE_SECS`.
   The floor still renders new content instantly — only the meaning
-  spend waits for the file to sit still.
+  spend waits for the file to sit still. `SETTLE_SECS` is the one knob
+  `crate::arrivals` already minted for the settle line — shared, not
+  duplicated (`pass::settled`) — and the gate reads `Facts::mtime`, not
+  `created`: `created` is when media's *record* was made, which is
+  "now" for every file a bulk ingest ever touches, so gating on it
+  would delay a whole machine's first pass by `SETTLE_SECS` regardless
+  of the bytes' real age. `mtime` is the source machine's own report of
+  when the content last changed — an old drive settles on arrival, a
+  running build's own output never does, for as long as it keeps
+  rewriting it. Applied to `look_pass`'s and `hear_pass`'s candidate
+  queues and to `judge_pass`'s per-group wants-check (any member still
+  young holds the whole group back); a fact with no mtime at all is
+  never gated.
 - **Churn queues last.** A path that changed five times today is the
   desk, not the library; it goes to the back of the evidence queue
-  and the front of nobody's.
+  and the front of nobody's. `DB::mark_churn` (`db.rs`) fingerprints
+  every group's member set once a pass and counts how many times it's
+  changed since midnight UTC — runtime-only, like `Patience`: a
+  restart forgets today's count, which only ever costs a churny place
+  its demotion for the little while it takes to change once more.
+  `look_pass`/`hear_pass` weigh a candidate's own group's churn right
+  after the nudge; `judge_pass`'s queue sorts by it the same way.
 
 ## Seams — each pays alone
 
-1. **The corpus widens.** kurji (media) keeps records for everything
-   the pool holds, not just gallery kinds; the `curated`/`kept` tier
-   retires from the record — the "added by hand" starter view takes
-   its meaning job (provenance is a fact), demand-driven conversion
-   takes its scheduling job (thumb on request, pre-warm what views
-   render, probe budgeted attention-first). Gate: a whole-home ingest
-   leaves the gallery view identical and mints zero thumbs until a
-   view or mount asks.
-2. **Views stand up.** membership + layout + starter set, read-only:
-   the UI builder with live counts, the socket door dacru renders
-   from. Gate: the wedding view and the research view of this
-   document render in both surfaces from one definition.
-3. **The fence.** Drop-in/drag-out as tolds, refusals with a
-   sentence, the honesty line. Gate: a drag-out survives a re-sweep;
-   an undated drop into a date-range view refuses politely.
-4. **The mount contract.** `tree/` door retires into the root; views
-   render under `kurji/`; the single-view collapse with both forms
-   resolving. Gate: a fresh mount lists exactly four doors; the
-   user's root folders ride the old tree machinery unchanged.
-5. **The rename.** `media` → `kurji`: routes, targets, tokens, the
-   door's label — one seam, after the shape is proven under the old
-   name.
-6. **Profiles.** Rhythm evidence + the device profile placard; the
-   person profile read by tavla. Gate: the parlor answers "which
-   machine has my tax stuff" from the profile, scoped to the asker.
-7. **Watch discipline.** `SETTLE_SECS` on evidence, churn-last
-   ordering. Gate: a `watch ~` under a running build spends zero
-   looks on build artifacts' hashes.
+1. **The corpus widens — built 2026-09-08.** kurji (media) keeps
+   records for everything the pool holds, not just gallery kinds; the
+   `curated`/`kept` tier retires from the record — the "added by hand"
+   starter view takes its meaning job (provenance is a fact),
+   demand-driven conversion takes its scheduling job (thumb on
+   request, pre-warm what views render, probe budgeted
+   attention-first). Gate: a whole-home ingest leaves the gallery view
+   identical and mints zero thumbs until a view or mount asks.
+2. **Views stand up — built 2026-09-08.** membership + layout +
+   starter set, read-only: the UI builder with live counts, the
+   socket door dacru renders from. Gate: the wedding view and the
+   research view of this document render in both surfaces from one
+   definition — proven this far as one `DB::resolve_membership` behind
+   both a socket and a REST handler
+   (`slepau/media/src/socket.rs::the_socket_and_the_rest_door_agree_on_one_views_definition`);
+   the mount surface itself is seam 4.
+3. **The fence — built 2026-09-08.** Drop-in/drag-out as tolds,
+   refusals with a sentence, the honesty line. `DB::resolve_view`
+   folds the fence on top of `DB::resolve_membership` so a mount and a
+   web listing can never disagree; `DB::fence_view` is the two verbs,
+   `DB::view_edge` the honesty line (`slepau/media/src/db/views.rs`).
+   **Fixed 2026-09-08 (the blind hunt's first red):** every meaning
+   filter is asked of lanli *before* a DB lock is taken and over an
+   async client (`views::lanli_resolve`, `views::answered`), and a
+   drop-in's told is said between `DB::fence_plan` and
+   `DB::fence_commit` with no lock held. It used to be a blocking
+   client inside the async handlers, underneath a held read lock —
+   which meant the meaning half of every view answered *nothing at
+   all* on a box that actually had a librarian, and looked healthy
+   only because no shipped config named one (`config/media/dev.toml`
+   now does). Gate: a drag-out survives a re-sweep
+   (`db::views::tests::a_drag_out_always_works_and_survives_a_resweep`);
+   an undated drop into a date-range view refuses politely
+   (`db::views::tests::an_undated_drop_into_a_date_range_view_refuses_politely`).
+4. **The mount contract — built 2026-09-08.** `tree/` door retires
+   into the root; views render under `kurji/`; the single-view
+   collapse with both forms resolving. Gate: a fresh mount lists
+   exactly four doors; the user's root folders ride the old tree
+   machinery unchanged (first half, `docs/dacru.md`'s "The mount
+   contract"). Second half: every view a person has renders as
+   `kurji/<view>/` — the counter room's own placeholder/open/read
+   machinery reused wholesale, group layouts (`by-date`, `by-kind`)
+   as subdirectories, `Datetime` names off immutable facts with a
+   plain `_2` on collision, `.librarian` and a status file per view
+   root — proven in-crate against a fake wire
+   (`dacru/src/media.rs`'s views-tier tests), the same validation
+   shape M3's dock room already uses; a real kernel mount is still
+   the only thing that can prove the FUSE syscall wiring itself.
+   `by-person`/`group-by-<label>` degrade to one `ungrouped/` bucket
+   until dacru has a meaning door of its own — a follow-up, not a
+   silent misgroup.
+5. **The rename — deliberately not taken 2026-09-08, a named absence.**
+   `media` → `kurji`: routes, targets, tokens, the door's label — one
+   seam, after the shape is proven under the old name. Phase 7 built
+   every other seam and proved the shape at the API and crate level, but
+   not yet behind a real nginx-fronted stack; the rename touches 328
+   files, 38 config lines, the routing table, a parcel target, the island
+   registry, every `MEDIA_*` env var and the counter wire, and the lanes
+   that would catch that fallout (`test e2e`, `test app`, a real mount)
+   belong to phase 8. **Take it as phase 8's first item**, before those
+   lanes run, so they prove the renamed shape rather than proving one
+   shape and shipping another.
+6. **Profiles — built 2026-09-08.** Rhythm evidence
+   (`slepau/lanli/src/rhythm.rs`) + the device profile placard
+   (`GET /devices`); the person profile (`POST`/`GET`/`DELETE
+   /profile`, `slepau/lanli/src/profile.rs`) briefing every judgment
+   and read by tavla; the vocabulary door (`GET /vocabulary`) carried
+   along. `JUDGE_VERSION` v4. Gate: the parlor answers "which machine
+   has my tax stuff" from the profile, scoped to the asker — proven at
+   lanli's layer by
+   `profile::tests::the_device_profile_names_the_machine_with_tax_stuff_scoped_to_its_owner`
+   (a machine's judgment mentioning tax paperwork answers for its owner
+   and nobody else); tavla's own reading of the door is agent D2's seam.
+7. **Watch discipline — built 2026-09-08.** `SETTLE_SECS` on evidence
+   (`pass::settled`, gated on `Facts::mtime` not `created`), churn-last
+   ordering (`DB::mark_churn`/`churn_of`) — both in
+   `slepau/lanli/src/pass.rs`. Gate: a `watch ~` under a running build
+   spends zero looks on build artifacts' hashes — proven by
+   `pass::tests::a_look_waits_for_a_young_mtime_to_settle` (a hash whose
+   mtime is "now" gets zero looks; the same hash once quiet gets
+   exactly one) and
+   `pass::tests::a_group_with_one_young_member_waits_to_be_judged` (the
+   judgment half); churn ordering by
+   `pass::tests::a_churny_group_queues_behind_a_quiet_one_even_though_it_would_win_on_size`.
 
 ## Open questions — parked, not lost
 
-- **The write-semantics table.** Which filters are invertible by a
-  drop (label: yes; person: a told-name; date range: only via EXIF or
-  a refusal that offers the date field)? One table, per filter kind,
-  before seam 3.
-- **The terminal view grammar.** `dacru view 'dogs' kind:image
-  tag:dog` — how small can the grammar stay and still be worth
-  having?
-- **Carry cadence — the heavy desk.** The skip ladder only refuses
-  the provably rebuildable; a 60 GB VM image is precious *and*
-  brutal to seal on every write. A per-watched-target policy, the
-  user's word only: `live` (default, settle-gated) | `at-rest` (seal
-  after N quiet minutes) | `daily` (one snapshot, phone-chain style)
-  | `never` (a named wall, receipted like a skip). With it: does the
-  pool chunk large blobs, or is every version of a big file a
-  near-full re-seal? Both answered before `watch ~` is honest on a
-  dev box.
-- **The projects view.** Folders-by-reference wearing placards —
-  lanli's group judgment at project scale ("a rust workspace, active
-  daily") — with cross-machine freshness ("which box has the newer
-  checkout") folded by dedup. The device-profile machinery one level
-  down; likely the starter set's fifth member on any watched dev box.
-- **Sharing scope.** A shared view is scoped to the sharer's reads at
-  render time — does the recipient's fence write into the sharer's
-  view, their own overlay, or nothing?
+- **The write-semantics table — answered 2026-09-08.** Folded into
+  "The fence" section above, verbatim, ahead of seam 3's build.
+- **The terminal view grammar — post-1.0, 2026-09-08.**
+  `kurji/search/` (resolves, never lists, no state outliving the
+  readdir) is the terminal's real answer and already ships as a named
+  bonus rather than a milestone. A parse-a-query CLI on top of it
+  earns nothing 1.0 needs.
+- **Carry cadence — answered 2026-09-08.** The second half answers
+  the first: **the pool already chunks.** `pool/src/chunker.rs` is
+  FastCDC (16K/64K/256K, `CHUNKER_VERSION` in every manifest, a
+  streaming cut that holds one chunk at a time), so a rewritten 60 GB
+  image is never a near-full re-seal — it is the changed chunks. The
+  expensive part is the read-and-hash pass that discovers *which*
+  chunks changed, and that is the only thing a cadence policy can
+  spend or save.
+
+  So the four modes collapse to two composable knobs per watched
+  target, plus the wall we already have: **settle** (don't pay a pass
+  on a file whose content changed less than this ago — the same
+  `SETTLE_SECS` seam 7 gates meaning-spend with; one window, two
+  consumers) and **at most** (never pay a pass on this target more
+  often than this). `live` is settle at its default; `at-rest` is
+  settle with a longer window; `daily` is `at most: 24h`, for a file
+  that is *never* quiet, like a running VM's disk; `never` joins
+  `dacru/src/rules.rs`'s skip ladder as a hand-placed rule and is
+  receipted like every other refusal.
+
+  The settle half ships with seam 7. The `at most` ceiling and the
+  hand-placed `never` are a small dacru addition on top, and `watch ~`
+  is honest on a dev box without them: the skip ladder already refuses
+  build output, and the settle window already refuses the file being
+  written this second.
+- **The projects view — post-1.0, 2026-09-08.** It is the
+  device-profile machinery one level down, and its interesting half —
+  "which box has the newer checkout" — needs cross-machine freshness
+  folded by dedup, which 1.0 does not build. Named as the starter
+  set's likely fifth member on a watched dev box.
+- **Sharing scope — answered 2026-09-08: the recipient gets their own
+  overlay.** A shared view is scoped to the sharer's reads at render
+  time; a recipient's fence writes into *their own* overlay of it,
+  never into the sharer's. A view is one person's exhibition — a
+  recipient must be able to take something out of their own window
+  without editing somebody else's, and a recipient dropping *into*
+  another person's view would be placement by proxy, which this design
+  refuses everywhere else.
 

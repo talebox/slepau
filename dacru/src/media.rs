@@ -1,5 +1,8 @@
-//! The `media/` room — the loading dock (docs/dacru.md §The media room).
-//! *The counter, as files.*
+//! The `kurji/` room — the loading dock (docs/dacru.md §The media room).
+//! *The counter, as files.* Named `kurji/` at the mount since
+//! docs/kurji.md seam 4 (the crate and the wire stay `media` until seam
+//! 5's rename); the module and every doc comment below still say "the
+//! dock" for the same reason `chunks/` is still `World` underneath.
 //!
 //! Thinner than the others, and mostly reads. The gallery's records with
 //! their real names, sizes and dates, **flat**: the counter refuses
@@ -64,10 +67,13 @@ use crate::{
 /// tree room's, 61 the facet rooms', 60 the chunk door's; the notes
 /// themselves count upward from 1. Nobody meets anybody.
 pub const MEDIA_BIT: u64 = 1 << 59;
-/// The `media/` dir itself, at the mount root.
+/// The `kurji/` dir itself, at the mount root — the facet rooms
+/// (`by-date/`, `by-kind/`) render as its subdirectories now
+/// (docs/kurji.md seam 4: they're views, and views live under `kurji/`).
 pub const MEDIA_ROOT_INO: u64 = MEDIA_BIT | 1;
-/// Its name there — the room is the slepau's, like `chunks/`.
-pub const MEDIA_NAME: &str = "media";
+/// Its name there. The rename is FUSE-facing only — the slepau behind it
+/// is still `media`, like the wire and the routes (docs/kurji.md seam 5).
+pub const MEDIA_NAME: &str = "kurji";
 
 /// How long a listing keeps answering before the counter is asked again
 /// — the hosts room's TTL, and the bound within which a photo somebody
@@ -115,6 +121,13 @@ pub trait Counter: Send {
 	fn records(&mut self, wait: bool) -> Ask<Vec<Record>>;
 	/// The bytes behind a record's full blake3.
 	fn blob(&mut self, hex: &str) -> Ask<Option<Vec<u8>>>;
+	/// The asker's own views, whole — small enough for one ask
+	/// (docs/kurji.md seam 4, second half).
+	fn views(&mut self, wait: bool) -> Ask<Vec<wire::ViewMeta>>;
+	/// One view's own members, paged to the end. `complete: false` in the
+	/// answer is the honesty line: a meaning filter needed lanli and
+	/// couldn't get it — never a plausible subset rendered silently.
+	fn view_records(&mut self, id: &str, wait: bool) -> Ask<wire::Listing>;
 }
 
 /// The real counter: media's own paged view and its blob door, through
@@ -170,6 +183,24 @@ impl Counter for NodeCounter {
 	fn blob(&mut self, hex: &str) -> Ask<Option<Vec<u8>>> {
 		match self.ask(Fetch::Blob(hex.into()), true) {
 			Ask::Answered(Landed::Blob(bytes)) => Ask::Answered(bytes),
+			Ask::Answered(_) => Ask::Failed("the wire answered the wrong thing".into()),
+			Ask::Wait => Ask::Wait,
+			Ask::Failed(why) => Ask::Failed(why),
+		}
+	}
+
+	fn views(&mut self, wait: bool) -> Ask<Vec<wire::ViewMeta>> {
+		match self.ask(Fetch::Views, wait) {
+			Ask::Answered(Landed::Views(v)) => Ask::Answered(v),
+			Ask::Answered(_) => Ask::Failed("the wire answered the wrong thing".into()),
+			Ask::Wait => Ask::Wait,
+			Ask::Failed(why) => Ask::Failed(why),
+		}
+	}
+
+	fn view_records(&mut self, id: &str, wait: bool) -> Ask<wire::Listing> {
+		match self.ask(Fetch::ViewRecords(id.into()), wait) {
+			Ask::Answered(Landed::ViewRecords(l)) => Ask::Answered(l),
 			Ask::Answered(_) => Ask::Failed("the wire answered the wrong thing".into()),
 			Ask::Wait => Ask::Wait,
 			Ask::Failed(why) => Ask::Failed(why),
@@ -495,6 +526,70 @@ pub struct MediaRoom {
 	opened: HashMap<u64, PathBuf>,
 	next_ino: u64,
 	calls: u64,
+
+	// ── the views tier: `kurji/<view>/` (docs/kurji.md seam 4, second
+	// half) ─────────────────────────────────────────────────────────
+	/// The asker's own views, keyed by id — small, and refreshed whole.
+	views: HashMap<String, ViewEntry>,
+	/// The dirname each view wears at `kurji/`'s own top level → its id.
+	/// Sibling views sharing a name wear the clash suffix
+	/// ([`with_id`]); a name a real record or a facet room already
+	/// answers to is never fought over here — `fs.rs`'s merge skips it,
+	/// the same courtesy it gives a facet room.
+	view_by_name: HashMap<String, String>,
+	views_fresh: Option<Instant>,
+	/// Every directory the views tier ever minted — a view's own root,
+	/// or one of its group subdirectories (`by-date`, `by-kind`,
+	/// `group-by-<label>`) — keyed by inode. `lookup`/`readdir` on a
+	/// view answer out of here; nothing computes a filename twice.
+	dirs: HashMap<u64, Dir>,
+	/// A directory's synthetic files — `.librarian` and the status line
+	/// — regenerated whenever the view's content refreshes.
+	texts: HashMap<u64, Vec<u8>>,
+	/// Which view owns a directory the views tier minted — a view's own
+	/// root maps to itself; a group subdirectory maps to the view that
+	/// grouped it. Content always refreshes by view, whichever of its
+	/// directories a syscall named.
+	dir_owner: HashMap<u64, String>,
+	/// A grouping layout's own subdirectories: `(view id, group key)` →
+	/// inode, stable across a refresh so an open fd on `wedding/2024_08`
+	/// survives it.
+	group_ino_of: HashMap<(String, String), u64>,
+	/// `.librarian` and the status file's own inode, per view root —
+	/// stable across a refresh the same way.
+	dot_ino_of: HashMap<(u64, String), u64>,
+}
+
+/// One view, as the room renders it: enough to name its top and refresh
+/// its content on demand. Membership and the fence live in media; a
+/// rendering never re-derives them.
+struct ViewEntry {
+	/// The dirname the *view itself* carries — what `.librarian`
+	/// explains itself as; [`MediaRoom::view_by_name`] may wear a clash
+	/// suffix this doesn't.
+	name: String,
+	layout: wire::Layout,
+	/// The view's own root directory — always present once the view is
+	/// known, whether or not its content has been fetched yet.
+	root_ino: u64,
+	/// When this view's *content* (not just its name) last landed —
+	/// `None` until the first `lookup`/`readdir` actually descends into
+	/// it, the same lazy-content shape [`crate::facets`] uses.
+	fresh: Option<Instant>,
+	/// Whether the last content refresh was the honest whole
+	/// (`docs/kurji.md`'s rule: never a plausible subset, silently).
+	complete: bool,
+	/// Why not, when it wasn't — lanli down, or not configured at all.
+	reason: Option<String>,
+}
+
+/// One directory the views tier minted: a view's own root, or a group
+/// subdirectory under it. Never a real record's own dir — those don't
+/// exist; a member is always a plain row in one of these.
+#[derive(Default)]
+struct Dir {
+	rows: Vec<(String, u64, bool)>,
+	by_name: HashMap<String, u64>,
 }
 
 impl MediaRoom {
@@ -552,6 +647,14 @@ impl MediaRoom {
 			// 1 is the room's own root
 			next_ino: 2,
 			calls: 0,
+			views: HashMap::new(),
+			view_by_name: HashMap::new(),
+			views_fresh: None,
+			dirs: HashMap::new(),
+			texts: HashMap::new(),
+			dir_owner: HashMap::new(),
+			group_ino_of: HashMap::new(),
+			dot_ino_of: HashMap::new(),
 		})
 	}
 
@@ -662,11 +765,19 @@ impl MediaRoom {
 	}
 
 	fn meta_of(&self, ino: u64) -> Option<Meta> {
-		if ino == MEDIA_ROOT_INO {
+		if ino == MEDIA_ROOT_INO || self.dirs.contains_key(&ino) {
 			return Some(Meta {
 				ino,
 				is_dir: true,
 				size: 0,
+				mtime_ns: 0,
+			});
+		}
+		if let Some(text) = self.texts.get(&ino) {
+			return Some(Meta {
+				ino,
+				is_dir: false,
+				size: text.len() as u64,
 				mtime_ns: 0,
 			});
 		}
@@ -795,33 +906,63 @@ impl MediaRoom {
 	/// `lookup`. A held listing answers (yes or no) without the wire.
 	pub fn lookup(&mut self, parent: u64, name: &str) -> Result<Meta, i32> {
 		self.settle();
-		if parent != MEDIA_ROOT_INO {
-			return Err(libc::ENOTDIR);
+		if parent == MEDIA_ROOT_INO {
+			self.listing()?;
+			let ino = self.by_name.get(name).copied().ok_or(libc::ENOENT)?;
+			return self.meta_of(ino).ok_or(libc::ENOENT);
 		}
-		self.listing()?;
-		let ino = self.by_name.get(name).copied().ok_or(libc::ENOENT)?;
-		self.meta_of(ino).ok_or(libc::ENOENT)
+		if self.dirs.contains_key(&parent) {
+			self.ensure_view_content(parent)?;
+			let ino = self
+				.dirs
+				.get(&parent)
+				.and_then(|d| d.by_name.get(name))
+				.copied()
+				.ok_or(libc::ENOENT)?;
+			return self.meta_of(ino).ok_or(libc::ENOENT);
+		}
+		Err(libc::ENOTDIR)
 	}
 
-	/// `readdir`, whole — the kernel pages through it by offset. Flat: the
-	/// room's root is the only directory there is.
+	/// `readdir`, whole — the kernel pages through it by offset. The
+	/// room's own root is flat; a view (or one of its group
+	/// subdirectories) answers what [`Self::ensure_view_content`] built.
 	pub fn readdir(&mut self, ino: u64) -> Result<Vec<Entry>, i32> {
 		self.settle();
-		if ino != MEDIA_ROOT_INO {
-			return Err(libc::ENOTDIR);
+		if ino == MEDIA_ROOT_INO {
+			self.listing()?;
+			return Ok(
+				self
+					.rows
+					.iter()
+					.map(|(name, ino)| Entry {
+						name: name.clone(),
+						ino: *ino,
+						is_dir: false,
+					})
+					.collect(),
+			);
 		}
-		self.listing()?;
-		Ok(
-			self
-				.rows
-				.iter()
-				.map(|(name, ino)| Entry {
-					name: name.clone(),
-					ino: *ino,
-					is_dir: false,
-				})
-				.collect(),
-		)
+		if self.dirs.contains_key(&ino) {
+			self.ensure_view_content(ino)?;
+			return Ok(
+				self
+					.dirs
+					.get(&ino)
+					.map(|d| {
+						d.rows
+							.iter()
+							.map(|(name, ino, is_dir)| Entry {
+								name: name.clone(),
+								ino: *ino,
+								is_dir: *is_dir,
+							})
+							.collect()
+					})
+					.unwrap_or_default(),
+			);
+		}
+		Err(libc::ENOTDIR)
 	}
 
 	/// `mkdir` — `EPERM`, always. The counter refuses folders and so does
@@ -838,8 +979,13 @@ impl MediaRoom {
 	/// something the counter sells.
 	pub fn open(&mut self, ino: u64, write: bool, _trunc: bool) -> Result<(), i32> {
 		self.settle();
-		if ino == MEDIA_ROOT_INO {
+		if ino == MEDIA_ROOT_INO || self.dirs.contains_key(&ino) {
 			return Err(libc::EISDIR);
+		}
+		if self.texts.contains_key(&ino) {
+			// `.librarian`/the status line: generated bytes, never a birth —
+			// a write here isn't a thing a rendering sells
+			return if write { Err(libc::EPERM) } else { Ok(()) };
 		}
 		let k = self.known.get(&ino).ok_or(libc::ENOENT)?;
 		if write {
@@ -889,6 +1035,11 @@ impl MediaRoom {
 	/// from a human gesture and not from a crawler. A cache that moved
 	/// under an open file is refaulted once: that gesture already happened.
 	pub fn read(&mut self, ino: u64, offset: u64, size: u32) -> Result<Vec<u8>, i32> {
+		if let Some(text) = self.texts.get(&ino) {
+			let start = (offset as usize).min(text.len());
+			let end = start.saturating_add(size as usize).min(text.len());
+			return Ok(text[start..end].to_vec());
+		}
 		if let Some(buf) = self.bufs.get(&ino) {
 			let start = (offset as usize).min(buf.len());
 			let end = start.saturating_add(size as usize).min(buf.len());
@@ -935,6 +1086,16 @@ impl MediaRoom {
 	/// new photo under a new name.
 	pub fn create(&mut self, parent: u64, name: &str) -> Result<Meta, i32> {
 		self.settle();
+		if self.dirs.contains_key(&parent) {
+			// No verbs that move a user's file: a view renders, it doesn't
+			// take drops — that's the fence's drop-in, a told, not a write
+			// this room owns (`docs/kurji.md`, "What must not happen").
+			log::warn!(
+				"dock: {name} needs to land in your own tree — a view renders what's already \
+				 there; it doesn't take drops of its own."
+			);
+			return Err(libc::EPERM);
+		}
 		if parent != MEDIA_ROOT_INO {
 			return Err(libc::ENOTDIR);
 		}
@@ -1067,6 +1228,473 @@ impl MediaRoom {
 	pub fn unlink(&mut self, _parent: u64, _name: &str) -> Result<(), i32> {
 		Err(libc::EPERM)
 	}
+
+	// ── the views tier: `kurji/<view>/` ─────────────────────────────────
+	//
+	// docs/kurji.md seam 4, second half — the ratified contract at the
+	// phase 7 brief's `CONTRACT-views.md`. A view is membership + layout
+	// + fence; media resolves all three and answers the paged result
+	// (`views/{id}/paged`) the exact way the gallery already pages its
+	// own listing (`views/all/paged`) — this tier renders that answer,
+	// wholesale, through the same placeholder/open/read machinery the
+	// flat room above already has: a member's inode is the *same*
+	// inode whichever door found it, `known` and the blob cache neither
+	// know nor care that a syscall arrived through a view.
+
+	/// Is `ino` a directory this tier minted — a view's own root, or one
+	/// of its group subdirectories? `fs.rs`'s rename guard asks this to
+	/// log the fence's name before the generic media `EPERM`.
+	pub fn is_view_dir(&self, ino: u64) -> bool { self.dirs.contains_key(&ino) }
+
+	/// Refreshes the views *list* — id, name, layout; small, one ask, no
+	/// paging (`docs/kurji.md`: "the asker's views, whole"). Registers a
+	/// stable root inode per id and a clash-free dirname for each;
+	/// content itself (`ensure_view_content`) is fetched lazily, the
+	/// first time a syscall actually descends into one.
+	fn refresh_views(&mut self) -> Result<(), i32> {
+		if self.views_fresh.is_some_and(|at| at.elapsed() < FRESH) {
+			return Ok(());
+		}
+		let cold = self.views_fresh.is_none();
+		let mut list = match self.wire.views(cold) {
+			Ask::Answered(list) => {
+				self.calls += 1;
+				list
+			},
+			Ask::Wait if cold => return Err(libc::EAGAIN),
+			Ask::Wait => return Ok(()),
+			Ask::Failed(why) => {
+				self.calls += 1;
+				if cold {
+					return Err(eio(why));
+				}
+				log::debug!("dock: a views refresh didn't land ({why}); serving what's here.");
+				return Ok(());
+			},
+		};
+		list.sort_by_key(|v| v.created);
+		let live: HashSet<String> = list.iter().map(|v| v.id.clone()).collect();
+		let gone: Vec<String> = self
+			.views
+			.keys()
+			.filter(|id| !live.contains(*id))
+			.cloned()
+			.collect();
+		for id in gone {
+			self.views.remove(&id);
+			self.forget_view(&id);
+		}
+		self.view_by_name.clear();
+		let mut taken: HashSet<String> = HashSet::new();
+		for v in &list {
+			let root_ino = match self.views.get(&v.id) {
+				Some(entry) => entry.root_ino,
+				None => self.alloc_ino(),
+			};
+			self.dir_owner.insert(root_ino, v.id.clone());
+			self.dirs.entry(root_ino).or_default();
+			let entry = self.views.entry(v.id.clone()).or_insert_with(|| ViewEntry {
+				name: v.name.clone(),
+				layout: v.layout.clone(),
+				root_ino,
+				fresh: None,
+				complete: true,
+				reason: None,
+			});
+			entry.name = v.name.clone();
+			entry.layout = v.layout.clone();
+			let dirname = if taken.contains(&v.name) {
+				with_id(&v.name, &v.id)
+			} else {
+				v.name.clone()
+			};
+			taken.insert(dirname.clone());
+			self.view_by_name.insert(dirname, v.id.clone());
+		}
+		self.views_fresh = Some(Instant::now());
+		Ok(())
+	}
+
+	/// A view that's gone: every directory it minted (its own root, and
+	/// any group subdirectory) forgets its content. The member inodes
+	/// stay reserved for the session — [`Self::learn`]'s own rule for a
+	/// record the counter stops listing, applied here to a view instead.
+	fn forget_view(&mut self, id: &str) {
+		let dead: Vec<u64> = self
+			.dir_owner
+			.iter()
+			.filter(|(_, owner)| owner.as_str() == id)
+			.map(|(ino, _)| *ino)
+			.collect();
+		for ino in dead {
+			self.dir_owner.remove(&ino);
+			self.dirs.remove(&ino);
+			self.texts.remove(&ino);
+		}
+		self.group_ino_of.retain(|(vid, _), _| vid != id);
+	}
+
+	/// A view's own content — its root's rows and every group
+	/// subdirectory's — fetched once per [`FRESH`] window and rebuilt
+	/// wholesale, the same held-or-wait shape [`Self::listing`] gives the
+	/// flat room. `dir_ino` may be the view's own root or one of its
+	/// group subdirectories; either refreshes the whole view, since one
+	/// paged walk answers both at once.
+	fn ensure_view_content(&mut self, dir_ino: u64) -> Result<(), i32> {
+		let Some(id) = self.dir_owner.get(&dir_ino).cloned() else {
+			return Ok(());
+		};
+		let fresh = self.views.get(&id).and_then(|e| e.fresh);
+		if fresh.is_some_and(|at| at.elapsed() < FRESH) {
+			return Ok(());
+		}
+		let cold = fresh.is_none();
+		let listing = match self.wire.view_records(&id, cold) {
+			Ask::Answered(l) => {
+				self.calls += 1;
+				l
+			},
+			Ask::Wait if cold => return Err(libc::EAGAIN),
+			Ask::Wait => return Ok(()),
+			Ask::Failed(why) => {
+				self.calls += 1;
+				if cold {
+					return Err(eio(why));
+				}
+				log::debug!("dock: {id}'s refresh didn't land ({why}); serving what's here.");
+				return Ok(());
+			},
+		};
+		self.build_view(&id, listing);
+		Ok(())
+	}
+
+	/// Rebuilds one view's whole directory tree off a fresh paged answer
+	/// — the root's rows, every group subdirectory's, `.librarian` and
+	/// the status line. Member inodes come from the *same* `ino_of`/
+	/// `known` the flat room shares: a photo opened through a view is
+	/// the identical open the flat listing would have served.
+	fn build_view(&mut self, id: &str, listing: wire::Listing) {
+		let Some((name, layout, root_ino)) = self
+			.views
+			.get(id)
+			.map(|e| (e.name.clone(), e.layout.clone(), e.root_ino))
+		else {
+			return;
+		};
+		self.dirs.entry(root_ino).or_default();
+		if let Some(d) = self.dirs.get_mut(&root_ino) {
+			d.rows.clear();
+			d.by_name.clear();
+		}
+		let groups: Vec<u64> = self
+			.group_ino_of
+			.iter()
+			.filter(|((vid, _), _)| vid == id)
+			.map(|(_, ino)| *ino)
+			.collect();
+		for ino in groups {
+			if let Some(d) = self.dirs.get_mut(&ino) {
+				d.rows.clear();
+				d.by_name.clear();
+			}
+		}
+		for r in &listing.records {
+			let member_ino = self.ino_for_id(&r.id);
+			self.known.insert(member_ino, Known {
+				id: Some(r.id.clone()),
+				name: r.name.clone(),
+				size: r.meta.size,
+				mtime_ns: r.mtime_ns(),
+				b3: r.meta.b3.clone(),
+				mime: r.meta.mime.clone(),
+			});
+			let base = match layout.name {
+				wire::NameScheme::Given => file_name(&r.name, &r.id),
+				wire::NameScheme::Datetime => datetime_name(r.mtime_ns(), &r.name),
+			};
+			let numbered = matches!(layout.name, wire::NameScheme::Datetime);
+			let target = match group_key(&layout.shape, r) {
+				None => root_ino,
+				Some(key) => {
+					let gino = self.group_dir_ino(id, &key);
+					let already = self
+						.dirs
+						.get(&root_ino)
+						.is_some_and(|d| d.by_name.contains_key(&key));
+					if !already && let Some(d) = self.dirs.get_mut(&root_ino) {
+						d.by_name.insert(key.clone(), gino);
+						d.rows.push((key, gino, true));
+					}
+					gino
+				},
+			};
+			self.place_member(target, &base, member_ino, numbered, &r.id);
+		}
+		let librarian_ino = self.dot_ino(root_ino, VIEW_LIBRARIAN);
+		let status_ino = self.dot_ino(root_ino, VIEW_STATUS);
+		self.texts.insert(
+			librarian_ino,
+			librarian_text(&name, &layout, listing.records.len()),
+		);
+		self.texts.insert(
+			status_ino,
+			status_text(
+				listing.records.len(),
+				listing.complete,
+				listing.reason.as_deref(),
+			),
+		);
+		if let Some(d) = self.dirs.get_mut(&root_ino) {
+			d.by_name.insert(VIEW_LIBRARIAN.into(), librarian_ino);
+			d.rows.push((VIEW_LIBRARIAN.into(), librarian_ino, false));
+			d.by_name.insert(VIEW_STATUS.into(), status_ino);
+			d.rows.push((VIEW_STATUS.into(), status_ino, false));
+		}
+		if let Some(e) = self.views.get_mut(id) {
+			e.fresh = Some(Instant::now());
+			e.complete = listing.complete;
+			e.reason = listing.reason;
+		}
+	}
+
+	/// A grouping layout's own subdirectory, stable across a refresh.
+	fn group_dir_ino(&mut self, view_id: &str, key: &str) -> u64 {
+		if let Some(&ino) = self
+			.group_ino_of
+			.get(&(view_id.to_string(), key.to_string()))
+		{
+			return ino;
+		}
+		let ino = self.alloc_ino();
+		self
+			.group_ino_of
+			.insert((view_id.to_string(), key.to_string()), ino);
+		self.dir_owner.insert(ino, view_id.to_string());
+		self.dirs.entry(ino).or_default();
+		ino
+	}
+
+	/// `.librarian`/the status file's own inode, stable across a refresh.
+	fn dot_ino(&mut self, dir_ino: u64, name: &str) -> u64 {
+		if let Some(&ino) = self.dot_ino_of.get(&(dir_ino, name.to_string())) {
+			return ino;
+		}
+		let ino = self.alloc_ino();
+		self.dot_ino_of.insert((dir_ino, name.to_string()), ino);
+		ino
+	}
+
+	/// Places one member under `dir_ino` at `base`, or — on a clash — a
+	/// collision-free variant: `Given` names clash by id (chunk room's
+	/// suffix, [`with_id`]); `Datetime` names clash by a plain `_2`, `_3`
+	/// (`docs/kurji.md`: "collisions taking `_2` before the extension" —
+	/// two different photos can genuinely share a timestamp, and a
+	/// number says that plainer than another proquint would).
+	fn place_member(
+		&mut self,
+		dir_ino: u64,
+		base: &str,
+		member_ino: u64,
+		numbered: bool,
+		id: &str,
+	) {
+		let dir = self.dirs.entry(dir_ino).or_default();
+		if !dir.by_name.contains_key(base) {
+			dir.by_name.insert(base.to_string(), member_ino);
+			dir.rows.push((base.to_string(), member_ino, false));
+			return;
+		}
+		if numbered {
+			let mut n: u32 = 2;
+			loop {
+				let candidate = with_id(base, &n.to_string());
+				if !dir.by_name.contains_key(&candidate) {
+					dir.by_name.insert(candidate.clone(), member_ino);
+					dir.rows.push((candidate, member_ino, false));
+					return;
+				}
+				n += 1;
+			}
+		} else {
+			let candidate = with_id(base, id);
+			dir.by_name.insert(candidate.clone(), member_ino);
+			dir.rows.push((candidate, member_ino, false));
+		}
+	}
+
+	/// `kurji/`'s own top level, past real records and facet rooms
+	/// (`docs/dacru.md`'s fallback chain: "real record → facet room →
+	/// views → `ENOENT`"): a view's own dirname, or — with exactly one
+	/// view — straight into its content (the single-view collapse:
+	/// "`kurji/` *is* that view", both forms always resolving).
+	pub fn root_view_lookup(&mut self, name: &str) -> Result<Meta, i32> {
+		self.refresh_views()?;
+		if let Some(id) = self.view_by_name.get(name).cloned() {
+			let root_ino = self
+				.views
+				.get(&id)
+				.map(|e| e.root_ino)
+				.ok_or(libc::ENOENT)?;
+			return self.meta_of(root_ino).ok_or(libc::ENOENT);
+		}
+		if self.views.len() == 1 {
+			let root_ino = self.views.values().next().map(|e| e.root_ino).unwrap();
+			self.ensure_view_content(root_ino)?;
+			if let Some(ino) = self
+				.dirs
+				.get(&root_ino)
+				.and_then(|d| d.by_name.get(name))
+				.copied()
+			{
+				return self.meta_of(ino).ok_or(libc::ENOENT);
+			}
+		}
+		Err(libc::ENOENT)
+	}
+
+	/// The extra rows `kurji/`'s own readdir carries past real records
+	/// and facet rooms: every view's own dirname, plus — with exactly
+	/// one view — its content blended straight in.
+	pub fn root_view_rows(&mut self) -> Result<Vec<Entry>, i32> {
+		self.refresh_views()?;
+		let mut out: Vec<Entry> = self
+			.view_by_name
+			.iter()
+			.filter_map(|(dirname, id)| {
+				self.views.get(id).map(|e| Entry {
+					name: dirname.clone(),
+					ino: e.root_ino,
+					is_dir: true,
+				})
+			})
+			.collect();
+		if self.views.len() == 1 {
+			let root_ino = self.views.values().next().map(|e| e.root_ino).unwrap();
+			self.ensure_view_content(root_ino)?;
+			if let Some(d) = self.dirs.get(&root_ino) {
+				out.extend(d.rows.iter().map(|(name, ino, is_dir)| Entry {
+					name: name.clone(),
+					ino: *ino,
+					is_dir: *is_dir,
+				}));
+			}
+		}
+		Ok(out)
+	}
+}
+
+/// `.librarian` — a view explains itself, adapted from the shelf's own
+/// `{what, why, confidence}` (`docs/lanli.md`): a view has no inference
+/// to be confident *about* (a person made it), so the third field is a
+/// plain member count instead.
+const VIEW_LIBRARIAN: &str = ".librarian";
+/// The view root's honesty line (`docs/kurji.md`, "Honesty"): a pull
+/// surface, never a badge, never something that nags.
+const VIEW_STATUS: &str = ".status";
+
+fn librarian_text(name: &str, layout: &wire::Layout, count: usize) -> Vec<u8> {
+	let shape = match &layout.shape {
+		wire::Shape::Flat => "flat".to_string(),
+		wire::Shape::ByDate => "by-date".to_string(),
+		wire::Shape::ByKind => "by-kind".to_string(),
+		wire::Shape::ByPerson => "by-person".to_string(),
+		wire::Shape::GroupBy(label) => format!("group-by-{label}"),
+	};
+	let names = match layout.name {
+		wire::NameScheme::Given => "given",
+		wire::NameScheme::Datetime => "datetime",
+	};
+	serde_json::json!({
+		"what": name,
+		"why": format!("a view you made — {shape}, named {names}"),
+		"members": count,
+	})
+	.to_string()
+	.into_bytes()
+}
+
+/// The status file's one line — a pull surface, read only when a person
+/// looks (`docs/kurji.md`: "never a badge, never a count that nags").
+/// The near-miss half of the honesty line ("9 more look close") needs
+/// media's `/edge` door, not yet built as this seam lands; what's here
+/// is the half dacru can already say honestly: how many are in, and —
+/// when a meaning filter couldn't resolve — why the view might be short.
+fn status_text(count: usize, complete: bool, reason: Option<&str>) -> Vec<u8> {
+	let mut line = format!("{count} in this view.\n");
+	if !complete {
+		line.push_str(&format!(
+			"Part of it needs your librarian, and it's quiet right now{}.\n",
+			reason.map(|r| format!(": {r}")).unwrap_or_default()
+		));
+	}
+	line.into_bytes()
+}
+
+/// A view's grouping shape, as a subdirectory name — `docs/kurji.md`:
+/// "Layouts that group... render as subdirectories; flat does not."
+/// `ByPerson`/`GroupBy` need meaning data (people, labels) dacru has no
+/// door of its own for yet — everything lands in one bucket until that
+/// door exists (see the report's open item), which is honest-degraded,
+/// never a silent misgroup.
+fn group_key(shape: &wire::Shape, r: &Record) -> Option<String> {
+	match shape {
+		wire::Shape::Flat => None,
+		wire::Shape::ByDate => {
+			let days = (r.mtime_ns() / 1_000_000_000 / 86_400) as i64;
+			let (y, m, _d) = civil_from_days(days);
+			Some(format!("{y:04}_{m:02}"))
+		},
+		wire::Shape::ByKind => Some(mime_bucket(&r.meta.mime).to_string()),
+		wire::Shape::ByPerson | wire::Shape::GroupBy(_) => Some("ungrouped".to_string()),
+	}
+}
+
+fn mime_bucket(mime: &str) -> &'static str {
+	match mime.split('/').next().unwrap_or("") {
+		"image" => "image",
+		"video" => "video",
+		"audio" => "audio",
+		"text" | "application" => "document",
+		_ => "other",
+	}
+}
+
+/// Days since the Unix epoch → (year, month, day), UTC, no leap seconds
+/// — Howard Hinnant's `civil_from_days`
+/// (<http://howardhinnant.github.io/date_algorithms.html>), so a
+/// `Datetime` name doesn't need a new dependency for one calendar date.
+/// Every other epoch-seconds field in this codebase already means UTC;
+/// this keeps meaning the same thing.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+	let z = z + 719_468;
+	let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+	let doe = (z - era * 146_097) as u64;
+	let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+	let y = yoe as i64 + era * 400;
+	let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	let mp = (5 * doy + 2) / 153;
+	let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+	let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+	let y = if m <= 2 { y + 1 } else { y };
+	(y, m, d)
+}
+
+/// `2024_08_01_12_01_01.jpg` — the `Datetime` name scheme
+/// (`docs/kurji.md`, "Filenames"): the moment a person means (taken,
+/// falling back to created — [`Record::mtime_ns`]'s own rule), extension
+/// always kept.
+fn datetime_name(ts_ns: u64, given: &str) -> String {
+	let secs = (ts_ns / 1_000_000_000) as i64;
+	let days = secs.div_euclid(86_400);
+	let sod = secs.rem_euclid(86_400);
+	let (y, m, d) = civil_from_days(days);
+	let (hh, mm, ss) = (sod / 3600, (sod % 3600) / 60, sod % 60);
+	let stem = format!("{y:04}_{m:02}_{d:02}_{hh:02}_{mm:02}_{ss:02}");
+	match given.rsplit_once('.') {
+		Some((_, ext)) if !ext.is_empty() => format!("{stem}.{ext}"),
+		_ => stem,
+	}
 }
 
 /// Lands bytes in the shared cache, as errno. The quota being spent is
@@ -1189,6 +1817,7 @@ mod tests {
 
 	/// A counter that answers a fixed set of records, counts blob asks,
 	/// and can be told to stall (the wire still on its way) or to fail.
+	#[derive(Default)]
 	struct FakeCounter {
 		records: Vec<Record>,
 		blobs: HashMap<String, Vec<u8>>,
@@ -1197,6 +1826,11 @@ mod tests {
 		/// …and the same for the listing
 		list_stalls: u64,
 		asks: Arc<AtomicU64>,
+		/// The views tier's own fixtures — empty by default, so every
+		/// existing test (which never touches views) still compiles with
+		/// `..Default::default()`.
+		views: Vec<wire::ViewMeta>,
+		view_pages: HashMap<String, wire::Listing>,
 	}
 
 	fn record(id: &str, name: &str, bytes: &[u8], created: u64) -> Record {
@@ -1229,6 +1863,14 @@ mod tests {
 			}
 			self.asks.fetch_add(1, Ordering::Relaxed);
 			Ask::Answered(self.blobs.get(hex).cloned())
+		}
+
+		fn views(&mut self, _wait: bool) -> Ask<Vec<wire::ViewMeta>> {
+			Ask::Answered(self.views.clone())
+		}
+
+		fn view_records(&mut self, id: &str, _wait: bool) -> Ask<wire::Listing> {
+			Ask::Answered(self.view_pages.get(id).cloned().unwrap_or_default())
 		}
 	}
 
@@ -1268,6 +1910,7 @@ mod tests {
 			stalls,
 			list_stalls,
 			asks: asks.clone(),
+			..Default::default()
 		};
 		let room =
 			MediaRoom::with_wire(Box::new(wire), courier, cache, dir.path(), None).unwrap();
@@ -1275,6 +1918,60 @@ mod tests {
 			room,
 			asks,
 			_dir: dir,
+		}
+	}
+
+	/// A room whose views tier is pre-seeded — no courier, no listing
+	/// fetch: the views tier is driven entirely by `FakeCounter`'s own
+	/// `views`/`view_pages` fixtures, the same seam [`room_with`] gives
+	/// the flat listing.
+	fn room_with_views(
+		test: &str,
+		views: Vec<wire::ViewMeta>,
+		view_pages: HashMap<String, wire::Listing>,
+	) -> Room {
+		let dir = TmpDir::new("dacru_dock", test);
+		let cache = Arc::new(Mutex::new(
+			BlobCache::open(dir.join("blobs"), 1 << 20).expect("a blob cache dir"),
+		));
+		let wire = FakeCounter {
+			views,
+			view_pages,
+			..Default::default()
+		};
+		let room =
+			MediaRoom::with_wire(Box::new(wire), None, cache, dir.path(), None).unwrap();
+		Room {
+			room,
+			asks: Arc::new(AtomicU64::new(0)),
+			_dir: dir,
+		}
+	}
+
+	fn view_meta(
+		id: &str,
+		name: &str,
+		shape: wire::Shape,
+		scheme: wire::NameScheme,
+		created: u64,
+	) -> wire::ViewMeta {
+		wire::ViewMeta {
+			id: id.into(),
+			name: name.into(),
+			layout: wire::Layout {
+				shape,
+				name: scheme,
+			},
+			created,
+			starter: false,
+		}
+	}
+
+	fn complete(records: Vec<Record>) -> wire::Listing {
+		wire::Listing {
+			records,
+			complete: true,
+			reason: None,
 		}
 	}
 
@@ -1406,6 +2103,7 @@ mod tests {
 				stalls: 0,
 				list_stalls: 0,
 				asks: Arc::new(AtomicU64::new(0)),
+				..Default::default()
 			};
 			let mut room =
 				MediaRoom::with_wire(Box::new(wire), None, cache, dir.path(), None).unwrap();
@@ -1423,6 +2121,7 @@ mod tests {
 			stalls: 0,
 			list_stalls: 0,
 			asks: Arc::new(AtomicU64::new(0)),
+			..Default::default()
 		};
 		let mut room =
 			MediaRoom::with_wire(Box::new(wire), None, cache, dir.path(), None).unwrap();
@@ -1481,6 +2180,7 @@ mod tests {
 			stalls: 0,
 			list_stalls: 1,
 			asks: Arc::new(AtomicU64::new(0)),
+			..Default::default()
 		});
 		r.room.fresh = Some(Instant::now() - FRESH * 2);
 		let t0 = Instant::now();
@@ -1499,6 +2199,7 @@ mod tests {
 			stalls: 0,
 			list_stalls: 1,
 			asks: Arc::new(AtomicU64::new(0)),
+			..Default::default()
 		});
 		r.forget();
 		assert_eq!(r.readdir(MEDIA_ROOT_INO), Err(libc::EAGAIN));
@@ -1651,5 +2352,224 @@ mod tests {
 		assert_eq!(with_id("babab_dabab", "babab_dabab"), "babab_dabab");
 		let long = with_id(&format!("{}.jpg", "a".repeat(NAME_MAX - 4)), "babab_dabab");
 		assert!(long.len() <= NAME_MAX && long.ends_with("_babab_dabab.jpg"));
+	}
+
+	// ── the views tier: `kurji/<view>/` (docs/kurji.md seam 4, second
+	// half) ─────────────────────────────────────────────────────────
+
+	/// A view renders under `kurji/`, flat, with the record's own name —
+	/// and with exactly one view, the level collapses: its members
+	/// answer at `kurji/`'s own top too, both forms at once
+	/// (`docs/kurji.md`: "`kurji/` *is* that view").
+	#[test]
+	fn a_lone_view_renders_and_the_root_collapses_into_it() {
+		let wedding = view_meta(
+			"babab_dabab",
+			"wedding",
+			wire::Shape::Flat,
+			wire::NameScheme::Given,
+			0,
+		);
+		let mut pages = HashMap::new();
+		pages.insert("babab_dabab".to_string(), complete(two_records()));
+		let mut r = room_with_views("lone_view", vec![wedding], pages);
+
+		let dir = r.room.root_view_lookup("wedding").expect("the named form");
+		assert!(dir.is_dir);
+		let rows = r.room.readdir(dir.ino).expect("its own listing");
+		let names: HashSet<&str> = rows.iter().map(|e| e.name.as_str()).collect();
+		assert!(names.contains("lake.jpg") && names.contains("cabin.png"));
+		assert!(names.contains(VIEW_LIBRARIAN) && names.contains(VIEW_STATUS));
+
+		// The bare form: the same photo, straight at `kurji/`'s own top
+		let collapsed = r
+			.room
+			.root_view_lookup("lake.jpg")
+			.expect("the collapsed form");
+		assert!(!collapsed.is_dir);
+		assert_eq!(collapsed.size, LAKE.len() as u64);
+		let root_rows = r.room.root_view_rows().unwrap();
+		assert!(root_rows.iter().any(|e| e.name == "wedding" && e.is_dir));
+		assert!(root_rows.iter().any(|e| e.name == "lake.jpg" && !e.is_dir));
+	}
+
+	/// A second view is born: the first's own named path keeps resolving
+	/// exactly as it did, and the bare-root collapse — an affordance of
+	/// there being exactly one — retires on its own, honestly, rather
+	/// than guessing which of two views the bare name would mean
+	/// (`docs/kurji.md`: "view #2's birth adds paths without breaking
+	/// one").
+	#[test]
+	fn a_second_views_birth_never_breaks_the_firsts_own_path() {
+		let wedding = view_meta(
+			"babab_dabab",
+			"wedding",
+			wire::Shape::Flat,
+			wire::NameScheme::Given,
+			0,
+		);
+		let mut pages = HashMap::new();
+		pages.insert("babab_dabab".to_string(), complete(two_records()));
+		let mut r = room_with_views("one_view", vec![wedding.clone()], pages.clone());
+		let before = r.room.root_view_lookup("wedding").unwrap().ino;
+		assert!(
+			r.room.root_view_lookup("lake.jpg").is_ok(),
+			"collapsed while alone"
+		);
+
+		// Now the same room hears about a second view
+		let trip = view_meta(
+			"kolab_domur",
+			"trip",
+			wire::Shape::Flat,
+			wire::NameScheme::Given,
+			1,
+		);
+		pages.insert(
+			"kolab_domur".to_string(),
+			complete(vec![record("lusab_babad", "tent.jpg", b"tent", 5)]),
+		);
+		r.room.wire = Box::new(FakeCounter {
+			views: vec![wedding, trip],
+			view_pages: pages,
+			..Default::default()
+		});
+		r.room.views_fresh = None; // a fresh mount would ask again; force it here
+
+		let after = r.room.root_view_lookup("wedding").expect("still there").ino;
+		assert_eq!(after, before, "the same view, the same inode");
+		assert!(r.room.root_view_lookup("trip").unwrap().is_dir);
+		assert_eq!(
+			r.room.root_view_lookup("lake.jpg"),
+			Err(libc::ENOENT),
+			"the collapse was a one-view affordance, not a promise past it"
+		);
+	}
+
+	/// `Datetime` names come off immutable facts, extension kept; two
+	/// photos that land the same second wear a plain `_2`, never another
+	/// proquint (`docs/kurji.md`: "collisions taking `_2` before the
+	/// extension").
+	#[test]
+	fn datetime_names_are_fact_derived_and_collide_with_a_plain_number() {
+		let view = view_meta(
+			"babab_dabab",
+			"wedding",
+			wire::Shape::Flat,
+			wire::NameScheme::Datetime,
+			0,
+		);
+		let same_second = vec![
+			record("aaaaa_aaaaa", "IMG_0001.jpg", b"one", 0),
+			record("bbbbb_bbbbb", "IMG_0002.jpg", b"two", 0),
+		];
+		let mut pages = HashMap::new();
+		pages.insert("babab_dabab".to_string(), complete(same_second));
+		let mut r = room_with_views("datetime", vec![view], pages);
+		let dir = r.room.root_view_lookup("wedding").unwrap();
+		let rows = r.room.readdir(dir.ino).unwrap();
+		let mut names: Vec<&str> = rows
+			.iter()
+			.map(|e| e.name.as_str())
+			.filter(|n| n.starts_with("1970"))
+			.collect();
+		names.sort();
+		assert_eq!(names, [
+			"1970_01_01_00_00_00.jpg",
+			"1970_01_01_00_00_00_2.jpg"
+		]);
+	}
+
+	/// `ByDate` groups into month subdirectories — `docs/kurji.md`:
+	/// "Layouts that group... render as subdirectories."
+	#[test]
+	fn by_date_groups_into_month_subdirectories() {
+		let view = view_meta(
+			"babab_dabab",
+			"timeline",
+			wire::Shape::ByDate,
+			wire::NameScheme::Given,
+			0,
+		);
+		let records = vec![
+			record("aaaaa_aaaaa", "a.jpg", b"a", 0), // 1970-01-01
+			record("bbbbb_bbbbb", "b.jpg", b"b", 86_400 * 200), // ~2nd half of 1970
+		];
+		let mut pages = HashMap::new();
+		pages.insert("babab_dabab".to_string(), complete(records));
+		let mut r = room_with_views("bydate", vec![view], pages);
+		let dir = r.room.root_view_lookup("timeline").unwrap();
+		let rows = r.room.readdir(dir.ino).unwrap();
+		let month_dirs: Vec<&str> = rows
+			.iter()
+			.filter(|e| e.is_dir && e.name != VIEW_LIBRARIAN)
+			.map(|e| e.name.as_str())
+			.collect();
+		assert!(month_dirs.contains(&"1970_01"));
+		assert!(month_dirs.len() >= 2, "two different months, two dirs");
+		let jan = rows.iter().find(|e| e.name == "1970_01").unwrap();
+		let jan_rows = r.room.readdir(jan.ino).unwrap();
+		assert_eq!(
+			jan_rows.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+			["a.jpg"]
+		);
+	}
+
+	/// The status file is the honesty line: how many are in, and — when
+	/// a meaning filter couldn't resolve — why the view might be short.
+	/// `docs/kurji.md`: "a view that can't lie about its edges."
+	#[test]
+	fn the_status_file_says_how_many_and_when_it_could_be_short() {
+		let view = view_meta(
+			"babab_dabab",
+			"wedding",
+			wire::Shape::Flat,
+			wire::NameScheme::Given,
+			0,
+		);
+		let mut pages = HashMap::new();
+		pages.insert("babab_dabab".to_string(), wire::Listing {
+			records: vec![],
+			complete: false,
+			reason: Some("lanli isn't configured on this box".into()),
+		});
+		let mut r = room_with_views("honesty", vec![view], pages);
+		let dir = r.room.root_view_lookup("wedding").unwrap();
+		let status = r
+			.room
+			.lookup(dir.ino, VIEW_STATUS)
+			.expect(".status is a real, listed file");
+		r.room.open(status.ino, false, false).unwrap();
+		let bytes = r.room.read(status.ino, 0, 4096).unwrap();
+		let text = String::from_utf8(bytes).unwrap();
+		assert!(text.contains("0 in this view"));
+		assert!(text.contains("lanli isn't configured on this box"));
+
+		let librarian = r.room.lookup(dir.ino, VIEW_LIBRARIAN).unwrap();
+		r.room.open(librarian.ino, false, false).unwrap();
+		let bytes = r.room.read(librarian.ino, 0, 4096).unwrap();
+		assert!(String::from_utf8(bytes).unwrap().contains("wedding"));
+	}
+
+	/// No verbs that move a user's file: a view renders, it doesn't take
+	/// drops or make room for a hand-made subdirectory
+	/// (`docs/kurji.md`: "What must not happen").
+	#[test]
+	fn a_view_dir_refuses_every_write() {
+		let view = view_meta(
+			"babab_dabab",
+			"wedding",
+			wire::Shape::Flat,
+			wire::NameScheme::Given,
+			0,
+		);
+		let mut pages = HashMap::new();
+		pages.insert("babab_dabab".to_string(), complete(two_records()));
+		let mut r = room_with_views("refuse", vec![view], pages);
+		let dir = r.room.root_view_lookup("wedding").unwrap();
+		assert_eq!(r.room.create(dir.ino, "new.jpg"), Err(libc::EPERM));
+		assert_eq!(r.room.mkdir(dir.ino, "sub"), Err(libc::EPERM));
+		assert_eq!(r.room.unlink(dir.ino, "lake.jpg"), Err(libc::EPERM));
+		assert!(r.room.is_view_dir(dir.ino));
 	}
 }

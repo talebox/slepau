@@ -29,6 +29,7 @@ extern crate self as lanli;
 use common::conf::Conf;
 
 pub mod about;
+pub mod arrivals;
 pub mod clusters;
 pub mod db;
 pub mod ends;
@@ -37,7 +38,9 @@ pub mod hear;
 pub mod judge;
 pub mod look;
 pub mod pass;
-pub mod proposals;
+pub mod profile;
+pub mod resolve;
+pub mod rhythm;
 pub mod rules;
 pub mod search;
 pub mod serve;

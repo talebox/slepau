@@ -469,15 +469,43 @@ and fence — build none of them. Cross-service asks: media #3/#5/#7
 (#2's verbs become the fence), web #1–#2, tavla #1. **lanli seam 10
 (people) waits on faces — post-1.0.**
 
-**Gate:** `tests/it/{lanli,mount_facets}.rs` re-aimed at views (the
-`filing` suite retires with the inbox) + the matrix librarian cells stay
-green · kurji seam 1's gate holds under a whole-home ingest (gallery
-identical, zero thumbs unasked) · one *fresh blind hunt* over the reshaped
-librarian + views (the 2026-09-05 re-hunt found three reds; the reshape
-must earn a clean one) · the parked §Open questions of both docs
-re-triaged: each becomes a seam, a post-1.0 line, or a named refusal —
-kurji's carry-cadence question answered before `watch ~` ships on a dev
-box.
+**Gate:** ✅ 2026-09-08 — `tests/it/{lanli,mount_facets}.rs` re-aimed at
+views (the `filing` suite retired with the inbox, and `mount_facets` now
+drives a real view through the mount over a real network rather than a
+fake wire) · the matrix librarian cells green · kurji seam 1's gate holds
+under a whole-home ingest · the fresh blind hunt ran and the reshape did
+**not** earn a clean one — `anchor_blind_views.rs`, 19 cells, **15 green,
+4 red, all four real bugs**, fixed red-first the same day (`docs/matrix.md`
+§The render layer, hunted fresh) · both docs' §Open questions re-triaged,
+every one now a seam, a post-1.0 line or a named refusal, carry cadence
+answered (the pool already chunks; four modes collapse to two knobs) ·
+suites: media 318 · lanli 116 · tavla 146 · dacru 120+64 · talebox 232 lib
++ 185 it · web 535 + a real `agent web` build · `nginx check` all flavors ·
+`test matrix` 12.
+
+The hunt is the phase's real result. A view carrying any meaning filter
+answered **nothing at all** whenever a librarian was actually reachable —
+a blocking HTTP client inside an async handler, holding the DB lock — and
+it read green everywhere because no shipped config had ever named a lanli,
+so nothing had taken the path. Debug builds panic; release would have
+blocked a runtime worker with the lock held. An author who had read the
+source would have re-derived the source; a blind one asked the doc's
+question instead and the door said nothing back. The other three: a
+`label` told accepted and silently discarded (so the fence's own
+"always invertible" was false, worst on a box with no model), the attic's
+refusal answering 500-with-no-body instead of a sentence, and `GET /told`
+never answering an author their own words.
+
+**Seam 5 (the rename `media` → `kurji`) is deliberately NOT taken** — a
+named absence, not an oversight. `docs/kurji.md` gates it "after the shape
+is proven under the old name", and the shape is proven at the API and
+crate level but not yet behind a real nginx-fronted stack: it touches 328
+files, 38 config lines, the routing table, a parcel target, the island
+registry, every `MEDIA_*` env var and the counter wire, and the lanes that
+would catch that fallout (`test e2e`, `test app`, a real mount) are
+phase 8's, run once, with a reason. **Unblocker:** take it as the first
+item of phase 8, before the proving lanes run, so they prove the renamed
+shape rather than proving one shape and shipping another.
 
 *Named overlap:* Phase 8's lane scaffolding (fed.nu N-node, tcima per-link)
 is disjoint from lanli/kurji and may start here.

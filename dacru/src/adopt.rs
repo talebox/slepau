@@ -520,30 +520,31 @@ pub fn run_with(data: &Path, dir: &Path, undo: bool, mount: Option<PathBuf>) -> 
 	// named here — before the one question that moves files.
 	print!("{}", shout(&unwindowed(&outcome.receipt)));
 
-	// Where the window points: this machine's attic by default, or a spot
-	// you organized in tree/
-	let target = match ask(
-		"Point it at your machine's attic or your organized tree? [hosts]/tree: ",
-	) {
-		Some(v) if v.trim() == "tree" => {
-			let Some(rel) = ask("Where under tree/? (e.g. Photos/2019): ") else {
+	// Where the window points: this machine's attic by default, or a folder
+	// you organized yourself — which lives at the mount root now, not behind
+	// a `tree/` door (docs/kurji.md's four doors).
+	let target =
+		match ask("Point it at your machine's attic or a folder of your own? [hosts]/mine: ")
+		{
+			Some(v) if v.trim() == "mine" => {
+				let Some(rel) = ask("Which folder? (e.g. Photos/2019): ") else {
+					println!("Left alone.");
+					return 0;
+				};
+				mount.join(rel.trim())
+			},
+			Some(_) => {
+				let rel: PathBuf = root.components().skip(1).collect();
+				mount
+					.join(crate::hosts::HOSTS_NAME)
+					.join(send::hostname())
+					.join(rel)
+			},
+			None => {
 				println!("Left alone.");
 				return 0;
-			};
-			mount.join(crate::canon::TREE_NAME).join(rel.trim())
-		},
-		Some(_) => {
-			let rel: PathBuf = root.components().skip(1).collect();
-			mount
-				.join(crate::hosts::HOSTS_NAME)
-				.join(send::hostname())
-				.join(rel)
-		},
-		None => {
-			println!("Left alone.");
-			return 0;
-		},
-	};
+			},
+		};
 	if !target.is_dir() {
 		eprintln!(
 			"The mount doesn't show {} yet — nothing was moved.",

@@ -13,7 +13,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use super::{DB, MediaId, TierKind, probe::Probe, taken::Taken};
+use super::{DB, MediaId, probe::Probe, taken::Taken};
 
 /// Rows per page, and its cap — one bite, like the read doors'.
 pub const MAX_PAGE: usize = 10_000;
@@ -41,14 +41,16 @@ pub struct FactsRow {
 	/// metadata, or the name — with its rung; absent is "undated".
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub taken: Option<Taken>,
+	/// The probe's 64-bit dHash (`super::probe::Probe::phash`), pulled to
+	/// the top so near-dups (`docs/lanli.md`, media ask #5) never unwrap
+	/// `probe` for the one field they Hamming-compare. `None` for anything
+	/// with no raster to hash, or probed before the field existed.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub phash: Option<u64>,
 	/// How it arrived and with what (`super::Arrival`): a drop's batch id or
 	/// an ingest; absent on records from before the stamp.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub arrival: Option<super::Arrival>,
-	/// The gallery (`curated`) or the attic (`kept`), so the librarian
-	/// can prefer what a person has already picked out.
-	#[serde(default)]
-	pub tier: TierKind,
 }
 
 #[derive(Serialize, Deserialize, Default, Debug)]
@@ -96,8 +98,8 @@ impl DB {
 					probe: m.meta.probe.clone(),
 					owners: owners.remove(&m.id).unwrap_or_default(),
 					taken: m.taken,
+					phash: m.meta.probe.as_ref().and_then(|p| p.phash),
 					arrival: m.arrival.clone(),
-					tier: m.tier.kind(),
 				})
 			})
 			.collect();
@@ -111,7 +113,7 @@ impl DB {
 #[cfg(test)]
 mod test {
 	use super::*;
-	use crate::db::{Media, Tier, meta::FileMeta};
+	use crate::db::{Media, meta::FileMeta};
 
 	fn add(db: &mut DB, bytes: &[u8], name: &str, owner: &str, kept: bool) -> String {
 		let meta = FileMeta::from(&bytes.to_vec());
@@ -119,7 +121,7 @@ mod test {
 		let media = Media {
 			id: db.new_id(),
 			name: name.into(),
-			tier: if kept { Tier::Kept } else { Default::default() },
+			counted: !kept,
 			meta,
 			..Default::default()
 		};
@@ -156,9 +158,7 @@ mod test {
 		let one = all.rows.iter().find(|r| r.b3 == a).unwrap();
 		assert_eq!(one.owners, ["anna".to_string()].into());
 
-		// Each row says which wing it lives in, and what the ladder knows
-		assert_eq!(one.tier, TierKind::Kept);
-		assert_eq!(two.tier, TierKind::Curated);
+		// The feed carries what the ladder knows, off or on the counter alike
 		assert_eq!(two.taken, None, "undated is an honest absence");
 		let told = crate::db::taken::told(1_700_000_000).unwrap();
 		let two_id = two.id;
@@ -167,7 +167,6 @@ mod test {
 		let two = row.rows.iter().find(|r| r.b3 == b).unwrap();
 		assert_eq!(two.taken, Some(told));
 		let json = serde_json::to_value(two).unwrap();
-		assert_eq!(json["tier"], "curated");
 		assert_eq!(json["taken"]["confidence"], "told");
 	}
 }

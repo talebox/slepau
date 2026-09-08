@@ -29,7 +29,7 @@ use hyper::StatusCode;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tower_http::timeout::TimeoutLayer;
 
-use crate::{attic, canon, db, ends, ingest, librarian, socket, timeline};
+use crate::{attic, canon, db, ends, ingest, librarian, socket, timeline, views};
 
 pub const SERVICE: &str = "media";
 pub const GREETING: &str = "\
@@ -102,6 +102,12 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				// facts (a stored probe date, a dated name) get their `taken`
 				// without re-reading a byte; the rest wait for the probe sweep
 				db::taken::backfill(&scan_db);
+				// The counted bridge's migration (`docs/kurji.md`'s
+				// write-semantics table, seam 3): a hand promotion from
+				// before the fence existed folds into "added by hand" now,
+				// additively and idempotently, so an old box's view-based
+				// renderers agree with its gallery from this boot on
+				scan_db.write().unwrap().migrate_hand_promotions();
 				db::def::cache_sweep(&scan_db.read().unwrap(), since);
 				// The blob store's half (MEDIA-4): blobs no record holds are
 				// counted, and collected past the history window
@@ -187,6 +193,53 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		.route(
 			"/media/breakdown",
 			get(ends::breakdown).layer(short_timeout()),
+		)
+		// The view doors (`docs/kurji.md`'s seam 2): list/one/create/edit/
+		// delete over membership + layout — read-only resolution against
+		// the asker's own corpus, logged-in like the timeline.
+		.route(
+			"/views",
+			get(views::views_list)
+				.post(views::views_post)
+				.layer(short_timeout()),
+		)
+		.route(
+			"/media/views",
+			get(views::views_list)
+				.post(views::views_post)
+				.layer(short_timeout()),
+		)
+		.route(
+			"/views/{id}",
+			get(views::views_get)
+				.patch(views::views_patch)
+				.delete(views::views_delete)
+				.layer(short_timeout()),
+		)
+		.route(
+			"/media/views/{id}",
+			get(views::views_get)
+				.patch(views::views_patch)
+				.delete(views::views_delete)
+				.layer(short_timeout()),
+		)
+		// The fence (seam 3): the two verbs, and the honesty line —
+		// `docs/kurji.md`'s write-semantics table.
+		.route(
+			"/views/{id}/fence",
+			post(views::views_fence).layer(short_timeout()),
+		)
+		.route(
+			"/media/views/{id}/fence",
+			post(views::views_fence).layer(short_timeout()),
+		)
+		.route(
+			"/views/{id}/edge",
+			get(views::views_edge).layer(short_timeout()),
+		)
+		.route(
+			"/media/views/{id}/edge",
+			get(views::views_edge).layer(short_timeout()),
 		)
 		// The reference registry's write door (docs/anchor.md M0d): a sibling
 		// service states which media its records reference. Gated on a

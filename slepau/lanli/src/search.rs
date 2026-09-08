@@ -45,8 +45,9 @@ pub fn tokens(q: &str) -> Vec<String> {
 }
 
 /// Does any word of `field` start with `token`? (`lake` finds `lakes`,
-/// `paddle` finds `paddle boat`; `ake` finds nothing.)
-fn hits(field: &str, token: &str) -> bool {
+/// `paddle` finds `paddle boat`; `ake` finds nothing.) `pub(crate)`:
+/// `crate::resolve`'s text filter is the same match, one door over.
+pub(crate) fn hits(field: &str, token: &str) -> bool {
 	field
 		.to_lowercase()
 		.split(|c: char| !c.is_alphanumeric())
@@ -63,11 +64,20 @@ impl DB {
 		}
 		let limit = limit.clamp(1, LIMIT_MAX);
 		// The words people said, and the tier-2 labels, by content — built
-		// once per query; both are small next to facts
+		// once per query; both are small next to facts. A group-targeted
+		// correction (seam 3's `POST /correct`) expands to its live
+		// members here too — the words ride wherever the pile does.
+		let groups = self.groups();
 		let mut told: HashMap<&B3, Vec<&str>> = HashMap::new();
 		for t in self.told().values() {
-			for b3 in &t.b3s {
-				told.entry(b3).or_default().push(&t.text);
+			if !t.b3s.is_empty() {
+				for b3 in &t.b3s {
+					told.entry(b3).or_default().push(&t.text);
+				}
+			} else if let Some(g) = t.group.as_deref().and_then(|g| groups.get(g)) {
+				for b3 in &g.members {
+					told.entry(b3).or_default().push(&t.text);
+				}
 			}
 		}
 		let mut labels: HashMap<&B3, Vec<&str>> = HashMap::new();

@@ -38,3 +38,7 @@ kamadak-exif = "0.6"
 base64.workspace = true
 blake3.workspace = true
 redb.workspace = true
+# The view resolver's meaning half (`docs/kurji.md`'s seam 2): media asks
+# lanli's `POST /resolve` the same blocking way progra/tavla reach their
+# siblings — view resolution is nowhere near the hot media-serving path.
+reqwest.workspace = true

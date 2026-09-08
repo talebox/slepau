@@ -758,16 +758,24 @@ pub async fn claims_post(
 #[serde(default)]
 pub struct MediaPatch {
 	name: Option<String>,
-	/// Publish/unpublish as a share link ([`Tier::Curated`]'s bit).
+	/// Publish/unpublish as a share link ([`Media::shared`]) — a custody
+	/// fact of its own now, settable on any record.
 	///
 	/// Owner-only, like every other patch here: publishing somebody
-	/// else's file is not a thing. And only for the gallery's records —
-	/// on a `kept` record there is no bit to set, so this refuses.
+	/// else's file is not a thing.
 	shared: Option<bool>,
-	/// The tier flip: `curated` promotes (gallery, planner warmth,
-	/// shareable — zero bytes move), `kept` tucks it back into the attic
-	/// (and any share evaporates with the variant).
+	/// The retired wire word (`docs/kurji.md`: "curated now means: in
+	/// somebody's view"): `curated` puts it on the counter, `kept` takes
+	/// it back off. Kept working for an app already out there — send
+	/// [`Self::counted`] instead; when a body carries both, `counted`
+	/// wins and this is ignored.
 	tier: Option<TierKind>,
+	/// The hand's verb, its honest word: on the counter
+	/// ([`DB::put_on_the_counter`], `docs/kurji.md`) — gallery-visible,
+	/// quota'd, zero bytes move, warmth follows demand — or off it.
+	/// `shared` no longer moves with this; it's a fact of its own. The
+	/// word to send; `tier` is the compat spelling it superseded.
+	counted: Option<bool>,
 	/// The date ladder's hand-set rung (`crate::db::taken`): `{"ts": …}`
 	/// sets when this was taken, on your word; `null` clears it and puts
 	/// the record back on the ladder (capture metadata, the name, else
@@ -800,12 +808,13 @@ pub async fn media_patch(
 	Json(media_patch): Json<MediaPatch>,
 ) -> Result<impl IntoResponse, Response> {
 	// The librarian's hand (`librarian::for_user`) dates, and does nothing
-	// else: a name, a share or a tier is a person's to set
+	// else: a name, a share or a counted flip is a person's to set
 	if for_user.is_some() {
 		let dates_only = media_patch.taken.is_some()
 			&& media_patch.name.is_none()
 			&& media_patch.shared.is_none()
-			&& media_patch.tier.is_none();
+			&& media_patch.tier.is_none()
+			&& media_patch.counted.is_none();
 		if !dates_only {
 			return Err(
 				(
@@ -836,12 +845,17 @@ pub async fn media_patch(
 				.into_response()
 		})?)),
 	};
-	// The flip first, so `{"tier": "curated", "shared": true}` promotes and
-	// publishes in one statement
-	if let Some(kind) = media_patch.tier {
+	// The flip first, so `{"counted": true, "shared": true}` promotes and
+	// publishes in one statement. `counted` is the honest word; `tier` is
+	// the compat spelling an app already out there still sends — a body
+	// carrying both trusts `counted` and ignores `tier`.
+	let counted = media_patch
+		.counted
+		.or(media_patch.tier.map(|kind| kind == TierKind::Curated));
+	if let Some(counted) = counted {
 		db.write()
 			.unwrap()
-			.set_curated(id, kind == TierKind::Curated)
+			.put_on_the_counter(id, counted)
 			.map_err(IntoResponse::into_response)?;
 	}
 
@@ -1228,7 +1242,7 @@ mod tests {
 	};
 
 	use super::*;
-	use crate::db::{Tier, meta::FileMeta, version::VersionString};
+	use crate::db::{meta::FileMeta, version::VersionString};
 
 	fn test_ip() -> ClientIp { ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
 
@@ -1252,7 +1266,7 @@ mod tests {
 		let media = db.write().unwrap().add(
 			Media {
 				id: id.into(),
-				tier: Tier::Curated { shared },
+				shared,
 				meta,
 				..Default::default()
 			},
@@ -1307,7 +1321,6 @@ mod tests {
 		db.write().unwrap().apply(&crate::db::oplog::Op::MediaAdd {
 			media: Box::new(Media {
 				id: b,
-				tier: Tier::Curated { shared: false },
 				meta,
 				..Default::default()
 			}),
@@ -1680,7 +1693,8 @@ mod tests {
 		let id = seed(&db, 41, true);
 		let key = VersionString::from("type=image/webp");
 
-		// The pre-warm queued at upload; a public read must not add to it
+		// Nothing pre-warms at upload anymore; a public read must not add
+		// work either — the baseline is zero either way
 		let queued = db.read().unwrap().tasks_len();
 
 		// The original, and a version that isn't built yet: both 200, both
@@ -1799,15 +1813,18 @@ mod tests {
 		assert_eq!(r.headers().get(header::CONTENT_LENGTH).unwrap(), "4");
 	}
 
-	/// The wall, exercised at the door: nothing in the attic can be
-	/// shared — the patch refuses — and promotion is what makes sharing
-	/// possible again.
+	/// The tier retired; the wall it drew did not. `docs/anchor.md` calls
+	/// the attic "invisible, unpublishable" for a reason that outlives the
+	/// caste — a machine crawl lands a whole home directory, and nothing a
+	/// crawler swept in should be one PATCH away from a logged-out read.
+	/// So publishing follows the hand: put it on the counter, then share
+	/// it. The refusal says exactly that.
 	#[tokio::test]
-	async fn nothing_in_the_attic_can_be_shared() {
+	async fn the_attic_is_unpublishable_until_a_hand_puts_it_out() {
 		crate::test_env::init();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let id = seed(&db, 46, false);
-		db.read().unwrap().get(id).unwrap().write().unwrap().tier = Tier::Kept;
+		db.read().unwrap().get(id).unwrap().write().unwrap().counted = false;
 		let (tx, _rx) = tokio::sync::broadcast::channel(4);
 
 		let patch = |p: MediaPatch| {
@@ -1821,52 +1838,121 @@ mod tests {
 			)
 		};
 
-		assert!(
-			patch(MediaPatch {
-				shared: Some(true),
-				..Default::default()
-			})
+		let refused = patch(MediaPatch {
+			shared: Some(true),
+			..Default::default()
+		})
+		.await;
+		let refused = match refused {
+			Ok(_) => panic!("THE WALL IS CLIMBABLE: an attic record took the share bit"),
+			Err(response) => response,
+		};
+		// …and it refuses like a refusal, not like a crash: the person is
+		// owed the sentence that names the door that works, at a status
+		// that says "no", not "we broke" (the blind hunt's third red —
+		// this used to be `DbError::Custom`, the one variant that answers
+		// 500 with the sentence hidden behind an empty body).
+		assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+		let why = axum::body::to_bytes(refused.into_body(), usize::MAX)
 			.await
-			.is_err(),
-			"there is no shared bit on a kept record to set"
+			.unwrap();
+		assert_eq!(
+			String::from_utf8_lossy(&why),
+			"That one's in the attic — nobody put it out. Add it to a view first, then \
+			 you can share it."
 		);
-		assert!(!db.read().unwrap().is_shared(id));
-		// …so a guest gets the 404 an unshared file always was
+		assert!(
+			!db.read().unwrap().is_shared(id),
+			"a refused share must not have landed anyway"
+		);
 		assert_eq!(
 			get(&db, id, "public", Default::default()).await.status(),
-			StatusCode::NOT_FOUND
+			StatusCode::NOT_FOUND,
+			"the attic stays invisible to a logged-out read"
 		);
 
-		// Promotion, then the share — in one statement, even
+		// The road the refusal names: a hand puts it on the counter, and
+		// then sharing is an ordinary thing to do.
 		assert!(
 			patch(MediaPatch {
 				tier: Some(TierKind::Curated),
-				shared: Some(true),
 				..Default::default()
 			})
 			.await
 			.is_ok()
+		);
+		assert!(
+			patch(MediaPatch {
+				shared: Some(true),
+				..Default::default()
+			})
+			.await
+			.is_ok(),
+			"what a hand put out can be shared"
 		);
 		assert!(db.read().unwrap().is_shared(id));
 		assert_eq!(
 			get(&db, id, "public", Default::default()).await.status(),
 			StatusCode::OK
 		);
+	}
 
-		// Demotion tucks it away, and the share evaporates with the variant
+	/// The honest word (`docs/kurji.md`: "curated now means: in somebody's
+	/// view"): `counted` puts a record on the counter and takes it back
+	/// off exactly like the retired `tier` spelling did — and when a body
+	/// sends both, `counted` is the one that's trusted.
+	#[tokio::test]
+	async fn counted_is_the_honest_word_tier_still_works() {
+		crate::test_env::init();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = seed(&db, 48, false);
+		db.read().unwrap().get(id).unwrap().write().unwrap().counted = false;
+		let (tx, _rx) = tokio::sync::broadcast::channel(4);
+		let patch = |p: MediaPatch| {
+			media_patch(
+				Path(id),
+				Extension(db.clone()),
+				Extension(tx.clone()),
+				Extension(user("alice")),
+				None,
+				Json(p),
+			)
+		};
+		let on_counter =
+			|| DB::on_the_counter(&db.read().unwrap().get(id).unwrap().read().unwrap());
+
+		assert!(!on_counter(), "seeded off the counter");
 		assert!(
 			patch(MediaPatch {
+				counted: Some(true),
+				..Default::default()
+			})
+			.await
+			.is_ok()
+		);
+		assert!(on_counter(), "the honest word puts it on the counter");
+
+		assert!(
+			patch(MediaPatch {
+				counted: Some(false),
+				..Default::default()
+			})
+			.await
+			.is_ok()
+		);
+		assert!(!on_counter(), "and takes it back off");
+
+		// Both spellings in one body: `counted` wins, `tier` is ignored
+		assert!(
+			patch(MediaPatch {
+				counted: Some(true),
 				tier: Some(TierKind::Kept),
 				..Default::default()
 			})
 			.await
 			.is_ok()
 		);
-		assert!(!db.read().unwrap().is_shared(id));
-		assert_eq!(
-			get(&db, id, "public", Default::default()).await.status(),
-			StatusCode::NOT_FOUND
-		);
+		assert!(on_counter(), "counted overrules the compat spelling");
 	}
 
 	/// `allow_public_post` can only ever birth curated records: there is
@@ -1891,7 +1977,8 @@ mod tests {
 		assert!(posted.is_ok(), "the box said the public may post");
 		let media = db.read().unwrap().get_all("public").pop().map(Media::from);
 		let media = media.expect("the upload made a record");
-		assert_eq!(media.tier, Tier::Curated { shared: false });
+		assert!(DB::on_the_counter(&media), "an upload always stamps Drop");
+		assert!(!media.shared);
 	}
 
 	#[tokio::test]
@@ -2023,9 +2110,9 @@ mod tests {
 		crate::test_env::init();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let id = seed(&db, 46, false);
-		db.read().unwrap().get(id).unwrap().write().unwrap().tier = Tier::Kept;
+		db.read().unwrap().get(id).unwrap().write().unwrap().counted = false;
 
-		// Unclaimed kept: dark, raw included
+		// Unclaimed, off the counter: dark, raw included
 		assert_eq!(
 			get(&db, id, "public", Default::default()).await.status(),
 			StatusCode::NOT_FOUND
@@ -2059,7 +2146,7 @@ mod tests {
 		);
 		assert!(
 			!db.read().unwrap().is_shared(id),
-			"the wall stands: kept has no bit to flip"
+			"a grant opens the read; it never flips the owner's own share bit"
 		);
 
 		// Public flips off: closed

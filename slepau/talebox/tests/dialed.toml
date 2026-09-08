@@ -123,13 +123,15 @@ caller = "web/apps/auth/Invites.svelte"
 why = "a person redeems an invite link; no account yet, same as /fed/join"
 
 [[path]]
-dialed = "/lanli/proposals"
-mounted = "/proposals"
+dialed = "/lanli/search"
+mounted = "/search"
 answers = "lanli"
-caller = "web/apps/media/filing.js"
-why = """the filing room lists the librarian's open proposals. lanli is optional \
-but front-routed: on a box that doesn't carry it this is a 502 the room \
-degrades on, not a 404 pretending the door never existed."""
+caller = "web/apps/media/store.js"
+why = """the search overlay asks the librarian what it knows, and a view's \
+meaning filters resolve through the same service. lanli is optional but \
+front-routed: on a box that doesn't carry it this is a 502 the room degrades \
+on, not a 404 pretending the door never existed. (This entry named \
+`/lanli/proposals` until the inbox retired — docs/lanli.md seam 4.)"""
 
 [[path]]
 dialed = "/progra/repos/bundle"

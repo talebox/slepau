@@ -28,6 +28,99 @@ Status:
   mid-conversion answers its waiters with a 410 and the finished artifact
   goes at once (MEDIA-5); webp targets are fitted to libwebp's 16383 px
   ceiling at plan time, with the encoder's own backstop (MEDIA-6).
+- **2026-09-08** — `docs/kurji.md`'s seam 1: pre-warm retired from
+  `DB::add` and boot (an upload or an ingest now mints zero conversions on
+  its own) and became purely demand-driven through `DB::prewarm`, called
+  by the gallery's paged view and, later, a mount's fault-in. The
+  `curated`/`kept` tier this section's "gallery" language assumed also
+  retired from the record — `DB::on_the_counter` is the read now — with no
+  change to what gets built or when a version is servable. The per-media
+  `VERSIONS_CAP` eviction is joined by an off-by-default global cache byte
+  budget (`MEDIA_CACHE_MAX_BYTES`, `DB::evict_cache_to_budget`), evicting
+  least-recently-hit across every record.
+- **2026-09-08** — `docs/kurji.md`'s seam 2: views stand up
+  (`slepau/media/src/db/views.rs`) — `View { membership, layout, fence }`,
+  one JSON config key on the spine (`K_VIEWS`), an op-log entry
+  (`Op::ViewSet`/`Op::ViewDel`) per birth/edit/death. `DB::on_the_counter`
+  now routes its `Arrival(Drop)` half through the same `Filter::matches_local`
+  the general resolver uses, rather than a second copy of the match —
+  `media.counted`'s `||` stays as the hand-fact bridge until seam 3's fence
+  can carry a promotion as a told `fence.in_` instead. `DB::resolve_membership`
+  judges kind/date/arrival/batch/folder locally and detours label/person/
+  event/text through an injectable `AskLanli` — the production one
+  (`views::lanli_ask`) calls `POST {lanli}/resolve` with the asker's own
+  forwarded cookie, and answers `Err` (never a silent subset) when lanli
+  is unconfigured or down. New doors: `GET/POST /media/views`,
+  `GET/PATCH/DELETE /media/views/{id}`, socket `views` (the list) and
+  `views/{id}/paged` (members, `CursorQuery`'s cursor shape unchanged).
+  Pre-warm still only follows a page actually rendered — a view's paged
+  read calls `DB::prewarm` on exactly the ids it answers, same discipline
+  as the gallery's own paging.
+- **2026-09-08** — `docs/kurji.md`'s seam 3: the fence gets its two
+  verbs. `DB::fence_view` (`POST /media/views/{id}/fence
+  {in: [id], out: [id]}`) — a drag-out always appends to `fence.out`,
+  unconditionally, for every filter kind; a drop-in runs the
+  write-semantics table per filter in the view's membership, writes
+  the told it needs through lanli's `POST /correct` **as the person**
+  (their own forwarded token), and only then joins `fence.in_`. Every
+  id gets its own outcome (`FenceInResult { added, refused }`); one
+  id's refusal never blocks another's. `DB::resolve_view` folds the
+  fence on top of `DB::resolve_membership` — the door every renderer
+  (the REST doors, the socket's `views/{id}/paged`) now calls, so a
+  drag-out survives a re-sweep by construction. `DB::view_edge`
+  (`GET /media/views/{id}/edge` → `{in, close, near}`) is the honesty
+  line, a pull surface computed fresh each call: a date range's near
+  band is real days past either bound; a label/event/person's near
+  band is a plain text hit through lanli's own `Text` filter that the
+  exact match doesn't already cover (one extra `ask_lanli`, no new
+  lanli door); kind/arrival/batch and free text carry no band at all.
+  `media.counted`'s `||` in `DB::on_the_counter` was **not** retired —
+  it's read as a bare `Media` predicate in call sites with no owner or
+  `DB` in scope (`MediaStats`, `Entry::of`, `breakdown`'s per-record
+  scan, and a pinned pre-tier savefile test), and turning it into a
+  fence lookup needs both everywhere. Instead `DB::put_on_the_counter`
+  now mirrors every flip into the owner's "added by hand" fence too,
+  and `DB::migrate_hand_promotions` (called at boot, alongside
+  `taken::backfill`) folds every already-`counted: true` non-drop
+  record into that fence once, additively — so a view-based renderer
+  agrees with the legacy gallery predicate from day one, on an old box
+  included, without needing the person to ever open their views UI.
+  Carried finding, fixed alongside: the phash (`db::probe`) was
+  raster-only — a HEIC or camera raw never got one, since the probe
+  pass never shells out to the external converter those kinds need.
+  `probe::learn_phash_from_render` now computes one off a record's
+  *first rendered display raster* (the conversion path,
+  `db/task/mod.rs`'s completion hook) for exactly that gap — a no-op
+  once a record already has one, or for a kind the probe pass already
+  covers.
+- **2026-09-08** — phase 7 wave D4: the counter's honest word, a view
+  ping, and the wall audit. `MediaPatch` gained `counted: Option<bool>`
+  (`docs/kurji.md`: "curated now means: in somebody's view") alongside
+  the retired `tier: Option<TierKind>` spelling — `counted` wins when a
+  body sends both; the web should send `counted` from here on, `tier`
+  stays for an app already out there. `PATCH/DELETE /media/views/{id}`
+  and `POST /media/views/{id}/fence` now broadcast `views` (scoped to
+  the owner), so a rename, a delete or a fence edit reaches a second
+  tab or the mount without a re-ask. `GET /media/views/{id}` grew an
+  `after` cursor and a `members` field (up to 200 resolved ids past it,
+  `more: true` past the page) — the same honest-absent rule as `count`
+  — so tavla's HTTP-only tool can answer "what's in this view" through
+  `DB::resolve_view` without a second door mirroring the socket's
+  `views/{id}/paged`. Audited every path that can set `Media::shared`
+  or open a record to a logged-out read (`DB::patch`'s wall, the
+  op-log's `Op::MediaPatch` replay, `db::spine`'s boot ladder, ingest's
+  two doors, `media_post`'s dedup, the librarian's hand): the wall
+  (`DB::patch`, keyed on `DB::on_the_counter`) is the only place
+  `shared` is ever set from a live door, and every other candidate
+  either can't reach an off-counter record or already refuses. The one
+  other way an attic record opens to the public — a claim from a
+  publicly-declared referrer (`DB::public_readable`'s grant half) —
+  predates the tier system entirely (`101cef66`, before `ff00f9d3`'s
+  type-level wall existed) and is deliberate, separate, and already
+  pinned (`public_claims_grant_reads_and_die_with_their_claims`,
+  `a_public_claim_opens_a_kept_record_to_the_logged_out`): not a
+  regression the tier's retirement introduced, and out of this wave's
+  scope to close (it's chunk's note-sharing UX, not media's wall).
 
 Sections tagged *(P4)* / *(P5)* / *(P6)* below are **as built** unless they say
 otherwise.
@@ -159,6 +252,23 @@ stream can't donate a bogus frame rate.
   same answer on every single boot.
 - Persisted with `#[serde(default)]`: old savefiles load, missing probe →
   conservative legacy path, heals at first conversion.
+- **`phash` (2026-09-08, `docs/lanli.md` media ask #5)**: a 64-bit dHash
+  of the display-space raster, decoded in-process. Keyed off the
+  content hash like everything else here (`Probe` lives on `FileMeta`,
+  which is per-`b3`), so it's computed once and never recomputed for
+  the same bytes. Gated by a `phash_read` flag, same shape as
+  `date_read`/`tags_read`: an old record gets one re-sweep visit and is
+  never retried forever. Carried to lanli as `FactsRow.phash`.
+  Originally computed only for `SourceKind::Raster` at probe time — a
+  raw or heic's picture lives behind an external converter the probe
+  pass never shells out to, so most of a phone library (HEIC) and every
+  camera raw went without one, starving lanli's near-dup seam. Fixed
+  2026-09-08 (`docs/kurji.md` seam 3's carried finding):
+  `probe::learn_phash_from_render` computes it off the record's first
+  *rendered* display raster instead — the conversion path
+  (`db/task/mod.rs`'s completion hook) calls it the moment a build
+  produces an `image/*` output for a `Raw`-kind record with no phash
+  yet. The probe-time path is untouched for what it already covers.
 
 ## Pillar 2 — The planner *(as built through P4)*
 
@@ -634,7 +744,7 @@ public API for CPU and disk unless bounded deliberately:
 |---|---|
 | Quality request space | ✅ *(P4)* Finite by quantization → **public may trigger builds** (bounded per media by the ladders; the common ones are pre-warmed anyway). Optional refinement: public-triggered builds queue at priority 0 instead of 10. |
 | Transform request space | ✅ *(P4)* Unbounded by nature → **creating** a transform-bearing version requires an authenticated non-`public` user (403 on the `Queue` branch of `media_get`). **Serving** an already-built one stays public — share links keep working because the owner built the artifact by previewing it. Exempt: versions the media's *own* policy wants (`DB::wants` → `protected_keys`), because the `ss=1` poster is a transform we requested, and 403-ing an anonymous viewer who merely arrived before the pre-warm finished is worse than making them wait. |
-| Versions per media | ✅ *(P4)* Hard cap (`plan::VERSIONS_CAP` = 64) as backstop, enforced in `DB::record_version` — the single place a finished conversion lands. On insert past the cap, evict the entry with the lowest `count` (tie: largest bytes — free the most disk), never a default key or the just-inserted one; its cache file comes back to the task loop to be deleted off the runtime. Protected keys are resolved *through the planner* (`protected_keys`), because a stored default (`c_v=h264&…`) and the fully-specified key it builds aren't the same string. |
+| Versions per media | ✅ *(P4)* Hard cap (`plan::VERSIONS_CAP` = 64) as backstop, enforced in `DB::record_version` — the single place a finished conversion lands. On insert past the cap, evict the entry with the lowest `count` (tie: largest bytes — free the most disk), never a default key or the just-inserted one; its cache file comes back to the task loop to be deleted off the runtime. Protected keys are resolved *through the planner* (`protected_keys`), because a stored default (`c_v=h264&…`) and the fully-specified key it builds aren't the same string. **2026-09-08**: the same call also runs `DB::evict_cache_to_budget` — a cache-dir-wide byte budget (`MEDIA_CACHE_MAX_BYTES`, `0` = off), evicting least-recently-hit versions across every record, never a protected key, until back under budget. |
 | `VersionInfo.count` | ✅ Bumped in `resolve_key` — the one path every artifact hit passes through — under the *media's own* write lock (the DB-level lock stays read-only; `_tick`'s once-per-boot resolution noise is negligible). Eviction needs real usage data more than it needs elegance. |
 | Image decode | ✅ `image::Limits` on every decode (1 GiB alloc, 32k per side; `convert::load_limited`) + source ceiling (>250MP raster → `Invalid` at *plan* time — rejected in the pure layer, not deep in a worker). The ceiling is checked where the plan would *build*, after the artifact search, so serving the original or an already-built version still costs no decode. A 60000×60000 PNG bomb was a process-OOM for every route in the binary. |
 | WebP dimension | ✅ *(MEDIA-6)* libwebp aborts past 16383 px on a side (`plan::WEBP_MAX_DIMENSION`) — a legal panorama well under the pixel ceiling used to take the conversion thread down and be retried, to the same end, every boot. `normalize` fits every `image/webp` target inside it (the fitted `max` is the key, idempotent like every other step); `save_webp_lossy` downscales as a backstop for a source the planner couldn't measure. |
@@ -669,13 +779,23 @@ nondeterministic. It now picks the **longest matching criteria**
 (`TaskCriteria::specificity`). `initial_versions` needs no such fix: it unions
 every matching entry rather than choosing one.
 
-Pre-warm (`initial_versions`) mirrors the defaults so the first viewer never
-eats the full original: image default **plus the `1000_2` middle rung** (the
-srcset candidate a DPR-2 grid cell actually picks — without it the browser's
-only honest choice ≥ its need was the 2000² artifact, 4× the pixels, for every
-cell on every phone); video poster
-`type=image/webp&max=1000_2` (+`ss=1` in P4) + video default. Normalization makes
-pre-warm free when the upload already qualifies — no task is even queued.
+Pre-warm (`initial_versions`) mirrors the defaults so a viewer never eats the
+full original: image default **plus the `1000_2` middle rung** (the srcset
+candidate a DPR-2 grid cell actually picks — without it the browser's only
+honest choice ≥ its need was the 2000² artifact, 4× the pixels, for every cell
+on every phone); video poster `type=image/webp&max=1000_2` (+`ss=1` in P4) +
+video default. Normalization makes pre-warm free when the upload already
+qualifies — no task is even queued.
+
+**2026-09-08 — kurji seam 1: pre-warm turned demand-driven.** `DB::add` and
+boot's `From<DBData> for DB` no longer call this pass eagerly — an upload or
+an ingest mints **zero** conversions on its own. `DB::prewarm(&[MediaId])` is
+the only door: the gallery's paged socket view calls it with the ids of the
+page it just answered (background priority), and a mount's fault-in is the
+same signal from the other surface (`docs/kurji.md`, "the scheduling job —
+survives, keyed by demand instead"). Every "pre-warmed" reference below still
+describes *what* gets built — `initial_versions`' key set is unchanged — just
+not *when* anymore.
 
 *(P5)* Kinds with no viewing default of their own still appear in the gallery,
 which asks **every** media for `type=image/webp&max=500_2` — so that exact key is

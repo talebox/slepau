@@ -587,10 +587,11 @@ fn receipts_converge_into_the_attic_as_tree_entries() {
 	);
 }
 
-/// PROMISE (anchor §tiers + M0c/M2b gates): ingested files land `kept` —
-/// "invisible to the counter's views", and "the gallery still never shows
-/// kept records." The gallery's paged view must be empty even though the
-/// blobs are present.
+/// PROMISE (anchor §tiers + M0c/M2b gates, `docs/kurji.md`'s seam 1):
+/// ingested files land off the counter (`arrival {how: ingest}`, no hand
+/// involved) — "invisible to the counter's views", and "the gallery still
+/// never shows them." The gallery's paged view must be empty even though
+/// the blobs are present.
 #[test]
 fn ingested_files_stay_out_of_the_gallery_counter() {
 	let box_ = node::founded("anchor_tier", "tier", &[]);
@@ -616,8 +617,8 @@ fn ingested_files_stay_out_of_the_gallery_counter() {
 	let data_rows = view["data"].as_array().cloned().unwrap_or_default();
 	assert!(
 		data_rows.is_empty(),
-		"ingested files are kept-tier and must be invisible to the gallery \
-		 counter, but the paged view returned {} row(s): {view}",
+		"ingested files are off the counter and must be invisible to the \
+		 gallery, but the paged view returned {} row(s): {view}",
 		data_rows.len()
 	);
 }

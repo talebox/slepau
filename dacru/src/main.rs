@@ -397,7 +397,8 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 
 	// The rooms share one payload cache under the data dir (verified,
 	// size-bounded, ENOSPC when the quota's spent): hosts/ reads through
-	// it, tree/ reads and births through it
+	// it, the tree room (mounted at the root itself) reads and births
+	// through it
 	let blob_cache = match BlobCache::open(data.join("blobs"), client::blobs::DEFAULT_QUOTA)
 	{
 		Ok(c) => Arc::new(Mutex::new(c)),
@@ -429,8 +430,9 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 				return 1;
 			},
 		};
-	// The facet rooms (by-date/, by-kind/, …): lanli's derived views, when
-	// lanli answers — absent, they just don't appear
+	// The facet rooms (by-date/, by-kind/, …): lanli's derived views,
+	// rendered under kurji/ when lanli answers — absent, they just don't
+	// appear
 	let facet_rooms = Arc::new(Mutex::new(FacetRooms::new(
 		Box::new(NodeFacets::with_courier(courier.clone())),
 		blob_cache.clone(),
@@ -557,7 +559,8 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 	});
 
 	println!(
-		"Mounted at {} — chunks/, media/, hosts/, tree/ inside. Ctrl-C to unmount.",
+		"Mounted at {} — .by-id/, hosts/, chunks/, kurji/ inside, plus your own \
+		 folders. Ctrl-C to unmount.",
 		dir.display()
 	);
 	// The kernel has it now, so a `Type=notify` unit can stop waiting: this

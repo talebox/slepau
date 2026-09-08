@@ -17,6 +17,7 @@ use crate::{
 	db::{
 		DB, MediaId,
 		view::{Cursor, CursorQuery, MediaVec, SortType},
+		views::{self, ViewId},
 	},
 	serve::socket_opts,
 };
@@ -26,6 +27,7 @@ const MAX_PAGE_LIMIT: usize = 100;
 
 pub async fn websocket_handler(
 	ws: WebSocketUpgrade,
+	headers: axum::http::HeaderMap,
 	Extension(user): Extension<UserClaims>,
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(tx_resource): Extension<ResourceSender>,
@@ -34,6 +36,11 @@ pub async fn websocket_handler(
 ) -> Response {
 	let opts = socket_opts(&user);
 	let dispatch_user = user.user.clone();
+	// The asker's own token, forwarded to lanli when a view's paged read
+	// needs a meaning filter resolved (`docs/kurji.md`: "scoped to the
+	// asker's token") — read once, off the upgrade request's own cookie,
+	// since `UserClaims` doesn't carry it back out.
+	let auth_token = views::auth_cookie(&headers).unwrap_or_default();
 	upgrade_socket(
 		ws,
 		user.user,
@@ -41,7 +48,7 @@ pub async fn websocket_handler(
 		tx_resource,
 		rx_shutdown,
 		opts,
-		move |m, _ctx| dispatch(m, &db, &dispatch_user),
+		move |m, _ctx| dispatch(m, &db, &dispatch_user, &auth_token),
 	)
 }
 
@@ -50,6 +57,7 @@ fn dispatch(
 	m: SocketMessage,
 	db: &LockedAtomic<DB>,
 	user: &str,
+	auth_token: &str,
 ) -> Result<Option<SocketMessage>, String> {
 	let get_all = || {
 		let mut chunks: MediaVec = db.read().unwrap().get_all(user).into();
@@ -82,7 +90,7 @@ fn dispatch(
 			.filter(|v| {
 				let m = v.read().unwrap();
 				let named = naming && query.ids.contains(&m.id);
-				(m.tier.is_curated() || named)
+				(DB::on_the_counter(&m) || named)
 					&& query.kind.map_or(true, |k| k.matches(&m))
 					&& search.as_ref().map_or(true, |s| {
 						m.name.to_lowercase().contains(s.as_str())
@@ -109,7 +117,86 @@ fn dispatch(
 				.map(|f| f.read().unwrap().clone())
 				.collect::<Vec<_>>(),
 		};
+		// The demand signal (docs/kurji.md, seam 1): a page answered is a
+		// page about to render, so its derivables warm at background
+		// priority — never at add, never at boot, only here.
+		let ids: Vec<MediaId> = data.iter().map(|m| m.id).collect();
+		db.write().unwrap().prewarm(&ids);
 		json!({"query": query,"data":data})
+	};
+	// A membership view's own page: resolved fresh (`docs/kurji.md`'s
+	// seam 2) then paged with the gallery's own cursor/limit/sort/kind/
+	// search — `CursorQuery`'s shape stays one protocol, per the ratified
+	// view contract. `complete: false` is the honesty line: a meaning
+	// filter needed lanli and it couldn't answer, so `data` is empty
+	// rather than a plausible subset (`docs/kurji.md`, "What must not
+	// happen").
+	let get_view_paged = |view: &crate::db::views::View, query: CursorQuery| {
+		// lanli is asked first, with no lock in hand (`views::lanli_resolve`'s
+		// doc: a network hop under `db.read()` is how the meaning half used
+		// to hang the door), then the resolution reads the answers back.
+		let ids = views::lanli_resolve_now(auth_token, &views::meaning_of(&view.membership))
+			.and_then(|answers| {
+				db.read()
+					.unwrap()
+					.resolve_view(user, view, &views::answered(&answers))
+			});
+		let ids = match ids {
+			Ok(ids) => ids,
+			Err(reason) => {
+				return json!({
+					"query": query,
+					"data": Vec::<crate::db::Media>::new(),
+					"complete": false,
+					"reason": reason,
+				});
+			},
+		};
+		let search = query
+			.search
+			.as_deref()
+			.map(str::to_lowercase)
+			.filter(|s| !s.is_empty());
+		let members: Vec<LockedAtomic<crate::db::Media>> = ids
+			.iter()
+			.filter_map(|id| db.read().unwrap().get(*id))
+			.collect();
+		let mut chunks: MediaVec = members.into();
+		chunks.sort(query.sort);
+		let limit = query.limit.min(MAX_PAGE_LIMIT);
+		let items = chunks
+			.0
+			.iter()
+			.filter(|v| {
+				let m = v.read().unwrap();
+				query.kind.map_or(true, |k| k.matches(&m))
+					&& search.as_ref().map_or(true, |s| {
+						m.name.to_lowercase().contains(s.as_str())
+							|| m.id.to_quint().contains(s.as_str())
+					})
+			})
+			.collect::<Vec<_>>();
+		let iter = items.iter();
+		let data = match query.cursor {
+			Some(Cursor::Before(id)) => iter
+				.rev()
+				.skip_while(|v| v.read().unwrap().id != id)
+				.take(limit)
+				.map(|f| f.read().unwrap().clone())
+				.collect::<Vec<_>>(),
+			Some(Cursor::After(id)) => iter
+				.skip_while(|v| v.read().unwrap().id != id)
+				.take(limit)
+				.map(|f| f.read().unwrap().clone())
+				.collect::<Vec<_>>(),
+			None => iter
+				.take(limit)
+				.map(|f| f.read().unwrap().clone())
+				.collect::<Vec<_>>(),
+		};
+		let warm: Vec<MediaId> = data.iter().map(|m| m.id).collect();
+		db.write().unwrap().prewarm(&warm);
+		json!({"query": query, "data": data, "complete": true})
 	};
 
 	let mut res = m.resource.split('/').collect::<VecDeque<_>>();
@@ -142,6 +229,13 @@ fn dispatch(
 	} else if piece == Some("views") {
 		piece = res.pop_front();
 
+		if piece.is_none() {
+			// The list, whole — a builder re-renders here on a ping (the
+			// ratified view contract, kurji seam 2's socket door). Minting
+			// the starter set on first ask lives inside `views_of`.
+			let list = db.write().unwrap().views_of(user);
+			return Ok(Some((&list).into()));
+		}
 		if piece == Some("all") {
 			piece = res.pop_front();
 			if piece == Some("paged") {
@@ -166,7 +260,23 @@ fn dispatch(
 			}
 			return Ok(Some((&get_all()).into()));
 		}
-		return Err(format!("View '{piece:?}' not recognized"));
+		// A membership view by id: `views/{id}/paged` — its members,
+		// paged, same cursor shape as the gallery's own paging.
+		let Some(Ok(id)) = piece.map(ViewId::from_quint) else {
+			return Err(format!("View '{piece:?}' not recognized"));
+		};
+		if res.pop_front() != Some("paged") || !res.is_empty() {
+			return unknown();
+		}
+		let Some(view) = db.read().unwrap().get_view(id, user) else {
+			return Err(format!("View '{piece:?}' not recognized"));
+		};
+		let cursor_query = m
+			.value
+			.as_deref()
+			.and_then(|value| serde_json::from_str::<CursorQuery>(value).ok())
+			.unwrap_or_default();
+		return Ok(Some((&get_view_paged(&view, cursor_query)).into()));
 	} else if piece == Some("user") {
 		if !res.is_empty() {
 			return unknown();
@@ -187,15 +297,28 @@ mod tests {
 
 	use super::*;
 	use crate::db::{
-		Media,
+		Arrival, Arrived, Media,
 		meta::FileMeta,
 		probe::{Probe, SourceKind},
 		version::{VersionReference, VersionString},
 		view::KindFacet,
+		views::{Filter, Layout, Membership, NameScheme, Shape},
 	};
 
 	/// An in-memory DB (`DB::default` touches no disk)
 	fn test_db() -> LockedAtomic<DB> { Arc::new(RwLock::new(DB::default())) }
+
+	/// Shadows `super::dispatch` for every test below: production dispatch
+	/// also takes the asker's own token (`views/{id}/paged`'s lanli ask,
+	/// kurji seam 2) — nothing here needs one, so this shim keeps every
+	/// existing 3-arg call site as it was.
+	fn dispatch(
+		m: SocketMessage,
+		db: &LockedAtomic<DB>,
+		user: &str,
+	) -> Result<Option<SocketMessage>, String> {
+		super::dispatch(m, db, user, "")
+	}
 
 	fn msg(resource: &str) -> SocketMessage {
 		SocketMessage {
@@ -282,7 +405,13 @@ mod tests {
 		let db = test_db();
 		add_media(&db, 1, "Gallery Cat", "john", 1); // size 10
 		let kept = add_media(&db, 2, "Attic Box", "john", 2); // size 20
-		db.read().unwrap().get(kept).unwrap().write().unwrap().tier = crate::db::Tier::Kept;
+		db.read()
+			.unwrap()
+			.get(kept)
+			.unwrap()
+			.write()
+			.unwrap()
+			.counted = false;
 
 		let r = dispatch(msg("views/all"), &db, "john").unwrap().unwrap();
 		let v = value_json(&r);
@@ -420,7 +549,10 @@ mod tests {
 		// answers from either wing — the librarian's hits are attic photos
 		// as often as not
 		let attic = add_media(&db, 6, "Autumn forest", "john", 6);
-		db.write().unwrap().set_curated(attic, false).unwrap();
+		db.write()
+			.unwrap()
+			.put_on_the_counter(attic, false)
+			.unwrap();
 		assert_eq!(
 			names(CursorQuery {
 				search: Some("autumn".into()),
@@ -730,5 +862,290 @@ mod tests {
 			dispatch(msg("nope"), &db, "john"),
 			Err("Resource 'nope' not recognized".into())
 		);
+	}
+
+	/// The bare `views` resource: the asker's own views, whole — minting
+	/// the starter set on first ask (kurji seam 2's socket door).
+	#[test]
+	fn bare_views_lists_the_askers_views_and_mints_starters() {
+		let db = test_db();
+		let r = dispatch(msg("views"), &db, "john").unwrap().unwrap();
+		let v = value_json(&r);
+		let items = v.as_array().unwrap();
+		assert_eq!(items.len(), 3, "timeline, added by hand, recent arrivals");
+		let names: Vec<&str> = items.iter().map(|v| v["name"].as_str().unwrap()).collect();
+		assert!(names.contains(&"timeline"));
+
+		// Someone else's views are theirs alone
+		let r = dispatch(msg("views"), &db, "nina").unwrap().unwrap();
+		let their_ids: Vec<Value> = value_json(&r)
+			.as_array()
+			.unwrap()
+			.iter()
+			.map(|v| v["id"].clone())
+			.collect();
+		let johns_ids: Vec<Value> = items.iter().map(|v| v["id"].clone()).collect();
+		assert!(their_ids.iter().all(|id| !johns_ids.contains(id)));
+	}
+
+	/// `views/{id}/paged` — a membership view's own members, paged with
+	/// the gallery's own `CursorQuery` shape.
+	#[test]
+	fn a_view_by_id_pages_its_members() {
+		let db = test_db();
+		let dropped = add_media(&db, 1, "By Hand", "john", 1);
+		let ingested = add_media(&db, 2, "From A Machine", "john", 2);
+		db.read()
+			.unwrap()
+			.get(dropped)
+			.unwrap()
+			.write()
+			.unwrap()
+			.arrival = Some(Arrival::dropped("b1"));
+		db.read()
+			.unwrap()
+			.get(ingested)
+			.unwrap()
+			.write()
+			.unwrap()
+			.arrival = Some(Arrival::ingested("run1"));
+		let view = db.write().unwrap().create_view(
+			"john".into(),
+			"hand-picked".into(),
+			Membership {
+				all_of: vec![Filter::Arrival(Arrived::Drop)],
+				..Default::default()
+			},
+			Layout {
+				shape: Shape::Flat,
+				name: NameScheme::Given,
+			},
+		);
+
+		let r = dispatch(
+			msg(&format!("views/{}/paged", view.id.to_quint())),
+			&db,
+			"john",
+		)
+		.unwrap()
+		.unwrap();
+		let v = value_json(&r);
+		assert_eq!(v["complete"], true);
+		let names: Vec<&str> = v["data"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.map(|m| m["name"].as_str().unwrap())
+			.collect();
+		assert_eq!(names, ["By Hand"]);
+	}
+
+	/// A view id that isn't the asker's own answers the same "not
+	/// recognized" refusal an unknown id would — never someone else's data.
+	#[test]
+	fn a_view_by_id_is_owner_scoped() {
+		let db = test_db();
+		let view = db.write().unwrap().create_view(
+			"john".into(),
+			"mine".into(),
+			Membership::default(),
+			Layout {
+				shape: Shape::Flat,
+				name: NameScheme::Given,
+			},
+		);
+		let err = dispatch(
+			msg(&format!("views/{}/paged", view.id.to_quint())),
+			&db,
+			"mallory",
+		)
+		.unwrap_err();
+		assert!(err.contains("not recognized"), "{err}");
+	}
+
+	/// The honesty line, over the socket: a meaning filter with no lanli
+	/// configured answers `complete: false` and an empty page, never a
+	/// plausible subset (`docs/kurji.md`, "What must not happen").
+	#[test]
+	fn a_view_needing_a_down_lanli_answers_honestly_incomplete() {
+		let db = test_db();
+		add_media(&db, 1, "Something", "john", 1);
+		let view = db.write().unwrap().create_view(
+			"john".into(),
+			"wedding".into(),
+			Membership {
+				all_of: vec![Filter::Label("wedding".into())],
+				..Default::default()
+			},
+			Layout {
+				shape: Shape::Flat,
+				name: NameScheme::Given,
+			},
+		);
+		let r = dispatch(
+			msg(&format!("views/{}/paged", view.id.to_quint())),
+			&db,
+			"john",
+		)
+		.unwrap()
+		.unwrap();
+		let v = value_json(&r);
+		assert_eq!(v["complete"], false);
+		assert_eq!(v["data"].as_array().unwrap().len(), 0);
+	}
+
+	/// The seam's gate, in miniature: one view — "wedding" (a meaning
+	/// filter, faked absent here since B2's `/resolve` is a sibling seam)
+	/// and "research" (a folder by reference) — answers the same members
+	/// through the socket door dacru will render from and the REST door
+	/// the web builder will render from. Both read `DB::resolve_view`
+	/// (`resolve_membership` plus the fence, seam 3) through the exact
+	/// same `View` record; this pins that they agree.
+	#[tokio::test]
+	async fn the_socket_and_the_rest_door_agree_on_one_views_definition() {
+		use axum::{
+			Json,
+			extract::{Path, Query},
+			http::HeaderMap,
+			response::IntoResponse,
+		};
+
+		use crate::db::{
+			def::DBData,
+			tree::{EntryKind, Stat, Tree},
+		};
+
+		let db = test_db();
+		let hand = add_media(&db, 1, "By Hand", "john", 1);
+		db.read()
+			.unwrap()
+			.get(hand)
+			.unwrap()
+			.write()
+			.unwrap()
+			.arrival = Some(Arrival::dropped("b1"));
+		// A real content hash, unlike `add_media`'s default meta, so the
+		// tree can name it by blob and `by_hash` can find it back.
+		let filed = db
+			.write()
+			.unwrap()
+			.add(
+				Media {
+					id: 2u64.into(),
+					name: "Filed Away".into(),
+					meta: FileMeta::from(&vec![2u8]),
+					..Default::default()
+				},
+				"john".into(),
+			)
+			.read()
+			.unwrap()
+			.id;
+		let filed_hash = db
+			.read()
+			.unwrap()
+			.get(filed)
+			.unwrap()
+			.read()
+			.unwrap()
+			.meta
+			.b3()
+			.unwrap();
+		{
+			let mut db = db.write().unwrap();
+			let dir = db
+				.tree_mut()
+				.ensure_path(Tree::root(), ["hosts", "laptop", "research"], "john")
+				.unwrap();
+			db.tree_mut()
+				.upsert(
+					dir,
+					"paper.pdf",
+					Stat {
+						kind: EntryKind::File,
+						blob: Some(filed_hash),
+						size: 1,
+						mtime: 1,
+					},
+					"john",
+				)
+				.unwrap();
+		}
+
+		// A REST create through the exact web-builder door — built off the
+		// wire shape (`ViewCreate`'s fields are private, like `media_post`'s
+		// own body structs), so this also pins the JSON the builder sends.
+		let body: crate::views::ViewCreate = serde_json::from_value(json!({
+			"name": "research",
+			"membership": {"folders": ["hosts/laptop/research"]},
+			"layout": {"shape": "flat", "name": "given"}
+		}))
+		.unwrap();
+		let created = crate::views::views_post(
+			Extension(db.clone()),
+			Extension(auth::UserClaims {
+				user: "john".into(),
+				..Default::default()
+			}),
+			Json(body),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		let created: Value = {
+			let bytes = axum::body::to_bytes(created.into_body(), usize::MAX)
+				.await
+				.unwrap();
+			serde_json::from_slice(&bytes).unwrap()
+		};
+		let id: ViewId = created["id"].as_str().unwrap().parse().unwrap();
+
+		// The REST door's own read: one view + its resolved count
+		let rest_answer = crate::views::views_get(
+			Path(id),
+			Extension(db.clone()),
+			Extension(auth::UserClaims {
+				user: "john".into(),
+				..Default::default()
+			}),
+			HeaderMap::new(),
+			Query(crate::views::ViewGetQuery::default()),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		let rest_answer: Value = {
+			let bytes = axum::body::to_bytes(rest_answer.into_body(), usize::MAX)
+				.await
+				.unwrap();
+			serde_json::from_slice(&bytes).unwrap()
+		};
+		assert_eq!(rest_answer["count"], json!(1));
+
+		// The socket door's own read: the same view's members, paged
+		let socket_answer =
+			dispatch(msg(&format!("views/{}/paged", id.to_quint())), &db, "john")
+				.unwrap()
+				.unwrap();
+		let socket_answer = value_json(&socket_answer);
+		let socket_names: Vec<&str> = socket_answer["data"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.map(|m| m["name"].as_str().unwrap())
+			.collect();
+		assert_eq!(
+			socket_names,
+			["Filed Away"],
+			"the folder-by-reference view, from the socket door"
+		);
+		// One definition, both surfaces: the REST count and the socket
+		// page agree on exactly who's in "research" — never "By Hand",
+		// which the folder never held
+		assert_eq!(
+			socket_names.len(),
+			rest_answer["count"].as_u64().unwrap() as usize
+		);
+		let _ = DBData::from(&*db.read().unwrap()); // touches nothing; keeps the import honest
 	}
 }

@@ -9,6 +9,7 @@ import media from "../../common/stores/media"
 import { setStatus } from "../../common/stores/status"
 import { title_of } from "./refs"
 import { hit_ids } from "./librarian"
+import { ping_effects } from "./resource_ping"
 
 export const editing_id$ = writable()
 /** The room's *door*, not a place the user picks: "timeline" (the
@@ -55,6 +56,22 @@ export const ask_librarian = (text) => {
 		})
 		.catch(() => false)
 }
+
+/**
+ * The bulk era guess for a page of the undated timeline (`POST
+ * /lanli/guesses {b3s}` → `{<b3>: "YYYY"|"YYYYs"}`, `docs/lanli.md`'s
+ * `when_guess`) — the timeline's soft bands (`librarian.js`'s
+ * `era_bands`) asked for once per page, never per item. A hash that's
+ * unowned, unknown or already dated is simply absent from the reply,
+ * never an error; a box with no librarian, or one that's unreachable,
+ * answers `{}` the same way — silence, not a failure.
+ */
+export const ask_guesses = (b3s) =>
+	b3s.length
+		? fetchJson("/lanli/guesses", { body: { b3s }, quiet: true })
+				.then((v) => v.json())
+				.catch(() => ({}))
+		: Promise.resolve({})
 
 /** One comfortable screenful — the paging unit. */
 export const PAGE = 48
@@ -179,12 +196,10 @@ class MediaDB extends SocketDB {
 
 		// Resource changes
 		if (m.resource && typeof m.value === "undefined") {
-			if (m.resource === "media") {
-				this.maybe_request_views()
-				this.maybe_nudge_timeline()
-			} else if (m.resource.startsWith("media")) {
-				this.maybe_request_update(m.resource)
-			}
+			const eff = ping_effects(m.resource)
+			if (eff.views) this.maybe_request_views()
+			if (eff.timeline) this.maybe_nudge_timeline()
+			if (eff.record) this.maybe_request_update(eff.record)
 		}
 
 		return m
@@ -240,11 +255,15 @@ export const actions = {
 				v.json()
 			)
 		},
-		/** The quiet promotion. Tier is a cost tier (docs/anchor.md: tiers
-		 * stay underwater), so an act of curation — an album made, a link
-		 * shared — warms what it touches and never says a word about it.
-		 * `quiet`: not even the chrome's save tick; the act that called this
-		 * already reported itself. */
+		/** The quiet promotion. "Curated" retired as a UI word with the
+		 * tier (docs/kurji.md) — this puts a record on the counter
+		 * (`Media::counted`), a custody fact, not a cost caste — so an act
+		 * of curation (an album made, a link shared) warms what it touches
+		 * and never says a word about it. `tier: "curated"` is the wire's
+		 * own retained spelling of that fact for `PATCH /media/media/{id}`
+		 * (`MediaPatch`); nothing outside this door ever sees the word.
+		 * `quiet`: not even the chrome's save tick; the act that called
+		 * this already reported itself. */
 		warm_many: async (ids) => {
 			for (const id of ids)
 				await fetchJson(`/media/media/${id}`, {

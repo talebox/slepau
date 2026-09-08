@@ -110,11 +110,9 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				))
 				.layer(short_timeout()),
 		)
-		// The proposal doors (docs/lanli.md, "Proposals"): list, evidence,
-		// and the three state flips. Accept answers ops and executes
-		// nothing — the caller runs them against media with their own token.
-		// Beside them, the told doors and search — the asker's own token,
-		// scoped to what they own.
+		// The told doors and search — the asker's own token, scoped to what
+		// they own. The librarian never asks and never writes: no inbox
+		// door lives here (docs/lanli.md, seam 4).
 		.merge(user_routes(""))
 		.merge(user_routes("/lanli"))
 		.layer(axum::middleware::from_fn(auth::validate::authenticate))
@@ -155,44 +153,28 @@ fn user_routes(prefix: &str) -> Router {
 		)
 	};
 	Router::new()
-		.route(&format!("{prefix}/proposals"), get(ends::proposals))
-		.route(
-			&format!("{prefix}/proposals/reply"),
-			post(ends::proposals_reply),
-		)
-		.route(
-			&format!("{prefix}/proposals/accept"),
-			post(ends::proposals_accept),
-		)
-		.route(
-			&format!("{prefix}/proposals/dismiss"),
-			post(ends::proposals_dismiss),
-		)
-		.route(
-			&format!("{prefix}/proposals/undone"),
-			post(ends::proposals_undone),
-		)
-		.route(
-			&format!("{prefix}/proposals/undo"),
-			post(ends::proposals_undo),
-		)
-		.route(
-			&format!("{prefix}/proposals/seen"),
-			post(ends::proposals_seen),
-		)
-		.route(
-			&format!("{prefix}/proposals/{{id}}"),
-			get(ends::proposal_why),
-		)
-		.route(&format!("{prefix}/left"), get(ends::left))
 		.route(
 			&format!("{prefix}/told"),
 			get(ends::told_get).post(ends::told_post),
 		)
 		.route(&format!("{prefix}/told/{{id}}"), delete(ends::told_delete))
 		.route(&format!("{prefix}/about"), get(ends::about))
+		.route(&format!("{prefix}/guesses"), post(ends::guesses))
+		.route(&format!("{prefix}/arrivals"), get(ends::arrivals))
 		.route(&format!("{prefix}/search"), get(ends::search))
 		.route(&format!("{prefix}/when"), post(ends::when))
+		.route(&format!("{prefix}/correct"), post(ends::correct))
+		.route(&format!("{prefix}/resolve"), post(ends::resolve))
+		.route(&format!("{prefix}/vocabulary"), get(ends::vocabulary))
+		.route(&format!("{prefix}/devices"), get(ends::devices))
+		.route(
+			&format!("{prefix}/profile"),
+			get(ends::profile_get).post(ends::profile_post),
+		)
+		.route(
+			&format!("{prefix}/profile/{{id}}"),
+			delete(ends::profile_delete),
+		)
 		.layer((
 			from_fn(auth::validate::flow::auth_required),
 			short_timeout(),

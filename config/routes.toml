@@ -104,9 +104,10 @@ port = 4009
 node = true
 stream = true
 # The librarian (docs/lanli.md): derivable meaning over the household's
-# bytes. Still `optional` (a cargo feature), but front-routed since the
-# filing room landed: the media island calls `/lanli/proposals`, dacru's
-# facet rooms ask `/lanli/stream` — both through a front door.
+# bytes. Still `optional` (a cargo feature), but front-routed: the media
+# island calls `/lanli/search` and `/lanli/told`, kurji's views resolve
+# their meaning filters through `/lanli/resolve`, and dacru's rooms ask
+# `/lanli/stream` — all through a front door.
 optional = true
 
 [slepau.progra]

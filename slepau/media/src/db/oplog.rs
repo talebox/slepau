@@ -29,9 +29,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-	ClaimSource, DB, Media, MediaId, Tier, TierKind,
+	ClaimSource, DB, Media, MediaId,
 	taken::Taken,
 	tree::{Entry, EntryId},
+	views::{View, ViewId},
 };
 
 /// Serde folds a present `null` into an absent `Option`; an outcome needs
@@ -60,9 +61,10 @@ pub enum Op {
 	OwnerDel { id: MediaId, owner: String },
 	/// The record itself is gone — nothing owned it, nothing claimed it.
 	MediaDel { id: MediaId },
-	/// The tier flip: promotion warms, demotion tucks away (and `shared`
-	/// evaporates with the variant — replay holds the same wall).
-	TierSet { id: MediaId, tier: TierKind },
+	/// The hand's fact: [`Media::counted`] set or cleared — an album, a
+	/// share or an explicit promotion touched this record (or let it go).
+	/// `shared` is a fact of its own and never moves with this one.
+	CounterSet { id: MediaId, counted: bool },
 	/// The owner-editable fields, as the patch stated them — and the date
 	/// ladder's outcome when the patch moved it: absent = untouched,
 	/// `null` = the record became undated, a date = what it became (a told
@@ -96,6 +98,12 @@ pub enum Op {
 		service: String,
 		sources: BTreeSet<String>,
 	},
+	/// A view born, edited, or its `starter` set minted — carried whole,
+	/// like [`Op::MediaAdd`] (`docs/kurji.md`'s seam 2: views are small,
+	/// so create and edit both restate the full record).
+	ViewSet { view: View },
+	/// A view deleted — a starter deletes like any other.
+	ViewDel { id: ViewId },
 	/// A directory born (`mkdir`, or an ingest's implicit dir).
 	TreeMkdir {
 		entry: Entry,
@@ -190,15 +198,9 @@ impl DB {
 					}
 				}
 			},
-			Op::TierSet { id, tier } => {
+			Op::CounterSet { id, counted } => {
 				let Some(media) = self.get(*id) else { return };
-				let mut m = media.write().unwrap();
-				if m.tier.is_curated() != (*tier == TierKind::Curated) {
-					m.tier = match tier {
-						TierKind::Curated => Tier::Curated { shared: false },
-						TierKind::Kept => Tier::Kept,
-					};
-				}
+				media.write().unwrap().counted = *counted;
 			},
 			Op::MediaPatch {
 				id,
@@ -213,10 +215,7 @@ impl DB {
 						m.name = v.clone();
 					}
 					if let Some(v) = shared {
-						// The wall held at write time; replay holds it again
-						if let Tier::Curated { shared } = &mut m.tier {
-							*shared = *v;
-						}
+						m.shared = *v;
 					}
 					let old = m.taken;
 					if let Some(new) = taken {
@@ -252,6 +251,8 @@ impl DB {
 				);
 			},
 			Op::PublicSet { service, sources } => self.set_public_mem(service, sources.clone()),
+			Op::ViewSet { view } => self.apply_view_set(view),
+			Op::ViewDel { id } => self.apply_view_del(*id),
 			// The tree's rows are its own to move
 			_ => self.tree.apply(op),
 		}

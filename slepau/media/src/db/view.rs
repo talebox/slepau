@@ -64,7 +64,7 @@ pub enum SortType {
 /// matters to the extractors. Matching mirrors the frontend's `kind_of`
 /// (`web/common/utils/media.js`): the probe is authoritative when it's
 /// there, the mime is the fallback for media that predate probing.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum KindFacet {
 	Image,
@@ -92,6 +92,42 @@ impl KindFacet {
 			Self::Document => kind == SourceKind::Document,
 			Self::Other => kind == SourceKind::Unknown,
 		}
+	}
+
+	/// The word a fence refusal names this facet by ("this view is
+	/// *photos*") — `docs/kurji.md`'s write-semantics table: "That's a PDF
+	/// and this view is photos."
+	pub fn word(self) -> &'static str {
+		match self {
+			Self::Image => "photos",
+			Self::Video => "videos",
+			Self::Audio => "audio",
+			Self::Document => "documents",
+			Self::Other => "other files",
+		}
+	}
+
+	/// The words a refusal names *this record* by — the other half of the
+	/// same sentence ("That's *a PDF*...").
+	pub fn singular(self) -> &'static str {
+		match self {
+			Self::Image => "a photo",
+			Self::Video => "a video",
+			Self::Audio => "an audio file",
+			Self::Document => "a document",
+			Self::Other => "that kind of file",
+		}
+	}
+
+	/// Which facet a record's own kind names — the first of the four that
+	/// matches, `Other` when none does. Never called on the hot listing
+	/// path (that's [`KindFacet::matches`] alone); only a fence refusal
+	/// needs to say what a file *is*.
+	pub fn of(media: &Media) -> Self {
+		[Self::Image, Self::Video, Self::Audio, Self::Document]
+			.into_iter()
+			.find(|k| k.matches(media))
+			.unwrap_or(Self::Other)
 	}
 }
 

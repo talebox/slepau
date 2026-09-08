@@ -27,7 +27,7 @@ use tokio::io::AsyncWriteExt;
 
 use crate::{
 	db::{
-		DB, Media, MediaId, Tier, blobs as store,
+		DB, Media, MediaId, blobs as store,
 		meta::{BlobHash, FileMeta},
 		tree::{EntryKind, Stat, Tree},
 	},
@@ -226,10 +226,10 @@ pub async fn blobs(
 		// stat saw can be unlinked by their last owner's delete before the
 		// add. Index and file are checked together, so a record never
 		// points at nothing — and a kept temp steps in where the blob
-		// went. Dedup semantics: existing content gains an owner, and a
-		// record's tier is never flipped here — the gallery's stay in the
-		// gallery, fresh content is born `kept` (the attic: never ticked,
-		// no quota, no views).
+		// went. Dedup semantics: existing content gains an owner, and
+		// `on_the_counter` is never flipped here — a gallery record
+		// stays on the counter, fresh content is born off it (no quota,
+		// no gallery view, derivables on demand only).
 		let existing = db.read().unwrap().id_by_hash(&b3);
 		// Mime sniff + exif only — no probe, no pre-warm: the attic builds
 		// derivables on demand. Only a fresh record needs it, read off the
@@ -281,7 +281,7 @@ pub async fn blobs(
 							Media {
 								id,
 								name: filename,
-								tier: Tier::Kept,
+								counted: false,
 								meta,
 								arrival: Some(arrival.clone()),
 								..Default::default()
@@ -731,7 +731,7 @@ mod tests {
 			assert_eq!(fs::read(store::path(&b3)).unwrap(), data, "bytes anchored");
 			let media = db.get_by_hash(&b3).expect("a record was born");
 			let media = media.read().unwrap();
-			assert_eq!(media.tier, Tier::Kept, "born in the attic");
+			assert!(!DB::on_the_counter(&media), "born off the counter");
 			assert!(db.is_owner(media.id, "keeper"));
 		}
 		assert_eq!(
@@ -793,7 +793,7 @@ mod tests {
 			let db = db.read().unwrap();
 			let media = db.get_by_hash(&BlobHash::from(blake3::hash(data))).unwrap();
 			let id = media.read().unwrap().id;
-			assert_eq!(media.read().unwrap().tier, Tier::Kept);
+			assert!(!DB::on_the_counter(&media.read().unwrap()));
 			id
 		};
 
@@ -808,13 +808,13 @@ mod tests {
 		}
 
 		// Promote it, ingest the same bytes again — the gallery keeps it
-		db.write().unwrap().set_curated(id, true).unwrap();
+		db.write().unwrap().put_on_the_counter(id, true).unwrap();
 		let curated_data = data;
 		post_blobs(&db, "third", &[(&hex, None, curated_data)]).await;
 		let db = db.read().unwrap();
 		assert!(
-			db.get(id).unwrap().read().unwrap().tier.is_curated(),
-			"ingest never flips a tier"
+			DB::on_the_counter(&db.get(id).unwrap().read().unwrap()),
+			"ingest never takes a record off the counter"
 		);
 		assert!(db.is_owner(id, "third"));
 	}
@@ -952,6 +952,185 @@ mod tests {
 			ids("phone"),
 			vec![record],
 			"…and the same one for the phone"
+		);
+	}
+
+	/// `docs/kurji.md`'s seam 1, item 1: "kurji keeps records for
+	/// everything the pool holds, not just gallery kinds" — already true,
+	/// pinned rather than built. Neither door has ever gated by kind: a
+	/// `.rs`, a `.pdf` and a `.zip`, through the ingest door and the
+	/// upload door alike, each become a record with its facts.
+	#[tokio::test]
+	async fn every_kind_lands_through_both_doors_no_kind_gate() {
+		let db = new_db();
+		let files: [(&str, &[u8]); 3] = [
+			("main.rs", b"fn main() { println!(\"a source file\"); }"),
+			("doc.pdf", b"%PDF-1.4\nnot a real pdf, just bytes"),
+			("archive.zip", b"PK\x03\x04not a real zip, just bytes"),
+		];
+
+		// The ingest door: one batch, one part per kind
+		let hexes: Vec<String> = files.iter().map(|(_, data)| hex_of(data)).collect();
+		let parts: Vec<(&str, Option<&str>, &[u8])> = hexes
+			.iter()
+			.zip(&files)
+			.map(|(hex, (name, data))| (hex.as_str(), Some(*name), *data))
+			.collect();
+		let out = post_blobs(&db, "keeper", &parts).await;
+		assert_eq!(out.landed.len(), 3, "no kind was refused");
+		assert!(out.refused.is_empty());
+		for (_, data) in &files {
+			let b3 = BlobHash::from(blake3::hash(data));
+			let media = db
+				.read()
+				.unwrap()
+				.get_by_hash(&b3)
+				.expect("a record was born, whatever the kind");
+			assert!(
+				media.read().unwrap().arrival.is_some(),
+				"the provenance fact landed too"
+			);
+		}
+
+		// The upload door: the same three kinds, one at a time — distinct
+		// bytes from the ingest door's, so dedup doesn't fold this into
+		// the off-the-counter records just born above
+		let uploads: [(&str, &[u8]); 3] = [
+			(
+				"main.rs",
+				b"fn main() { println!(\"a different source file\"); }",
+			),
+			("doc.pdf", b"%PDF-1.4\na different not-really-a-pdf"),
+			("archive.zip", b"PK\x03\x04a different not-really-a-zip"),
+		];
+		let tx = resource_tx();
+		for (name, data) in &uploads {
+			let mut headers = axum::http::HeaderMap::new();
+			headers.insert(
+				axum::http::header::CONTENT_DISPOSITION,
+				format!("attachment; filename=\"{name}\"").parse().unwrap(),
+			);
+			let posted = crate::ends::media_post(
+				Extension(db.clone()),
+				Extension(tx.clone()),
+				Extension(user("uploader")),
+				test_ip(),
+				headers,
+				Body::from(data.to_vec()),
+			)
+			.await;
+			assert!(posted.is_ok(), "{name} was refused for its kind");
+		}
+		assert_eq!(
+			db.read().unwrap().get_all("uploader").len(),
+			3,
+			"all three landed as gallery records"
+		);
+	}
+
+	/// The seam's own gate, verbatim from `docs/kurji.md`: "a whole-home
+	/// ingest leaves the gallery view identical and mints zero thumbs
+	/// until a view or mount asks." A whole-home-shaped ingest (mixed
+	/// kinds, several files) changes nothing about what the uploader's
+	/// gallery already showed and mints nothing; one prewarm ask — the
+	/// demand signal a rendered page or a mount's fault-in sends — mints
+	/// exactly what was asked for, and nothing else.
+	#[tokio::test]
+	async fn a_whole_home_ingest_mints_nothing_until_asked() {
+		let db = new_db();
+
+		// The gallery already has one upload of its own
+		let tx = resource_tx();
+		let gallery_photo = b"the uploader's own photo".to_vec();
+		assert!(
+			crate::ends::media_post(
+				Extension(db.clone()),
+				Extension(tx.clone()),
+				Extension(user("keeper")),
+				test_ip(),
+				axum::http::HeaderMap::new(),
+				Body::from(gallery_photo),
+			)
+			.await
+			.is_ok(),
+			"the upload lands"
+		);
+		let gallery_before: Vec<MediaId> = db
+			.read()
+			.unwrap()
+			.get_all("keeper")
+			.iter()
+			.map(|m| m.read().unwrap().id)
+			.collect();
+		assert_eq!(gallery_before.len(), 1, "one gallery record to start");
+
+		// A whole-home-shaped ingest: many files, mixed kinds, all at once —
+		// nineteen plain files that sniff to no known kind, and one real
+		// picture, so the "one ask mints exactly what was asked for" half
+		// has something to mint
+		let mut png_bytes = std::io::Cursor::new(Vec::new());
+		image::ImageBuffer::from_pixel(8, 8, image::Rgb([200u8, 40, 10]))
+			.write_to(&mut png_bytes, image::ImageFormat::Png)
+			.unwrap();
+		let mut home: Vec<(String, Vec<u8>)> = (0..19)
+			.map(|i| {
+				let data = format!("home file #{i}, {}", "x".repeat(i)).into_bytes();
+				(hex_of(&data), data)
+			})
+			.collect();
+		let picture = png_bytes.into_inner();
+		home.push((hex_of(&picture), picture));
+		let parts: Vec<(&str, Option<&str>, &[u8])> = home
+			.iter()
+			.enumerate()
+			.map(|(i, (hex, data))| {
+				let name = if i == home.len() - 1 {
+					"photo.png"
+				} else {
+					"note.txt"
+				};
+				(hex.as_str(), Some(name), data.as_slice())
+			})
+			.collect();
+		let out = post_blobs(&db, "keeper", &parts).await;
+		assert_eq!(out.landed.len(), 20, "the whole home landed");
+
+		// The gate: the gallery view is identical, and nothing was minted
+		let gallery_after: Vec<MediaId> = db
+			.read()
+			.unwrap()
+			.get_all("keeper")
+			.iter()
+			.map(|m| m.read().unwrap().id)
+			.collect();
+		assert_eq!(
+			gallery_after, gallery_before,
+			"the gallery view is byte-identical after the ingest"
+		);
+		assert_eq!(
+			db.read().unwrap().tasks_len(),
+			0,
+			"zero conversions minted by the ingest"
+		);
+
+		// One ask — a view rendering a page, or a mount faulting in — mints
+		// exactly what was asked for: the picture's own two policy
+		// versions ([`INITIAL_VERSIONS`]'s "image" entry), nothing about
+		// the other nineteen home files or the gallery photo
+		let (asked_hex, _) = home.last().unwrap();
+		let asked_id = db
+			.read()
+			.unwrap()
+			.get_by_hash(&asked_hex.parse().unwrap())
+			.unwrap()
+			.read()
+			.unwrap()
+			.id;
+		db.write().unwrap().prewarm(&[asked_id]);
+		assert_eq!(
+			db.read().unwrap().tasks_len(),
+			2,
+			"exactly this record's own policy versions, nothing else"
 		);
 	}
 }

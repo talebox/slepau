@@ -416,7 +416,7 @@ mod tests {
 		assert_eq!((out.verdict, out.label.as_str()), (Verdict::Leave, ""));
 		let j = judgment_of("small", &out, 3, 9);
 		assert_eq!(j.verdict(), Some(Verdict::Leave));
-		assert_eq!(j.label(), None, "a leave is never a place");
+		assert_eq!(j.topic(), None, "a leave is never a place");
 		assert_eq!(j.reason(), Some("Go test fixtures, not a person's files."));
 		assert_eq!(j.confidence(), Some(0.8));
 		// A filing rides its label
@@ -425,7 +425,8 @@ mod tests {
 				.unwrap();
 		let j = judgment_of("small", &out, 3, 9);
 		assert_eq!(j.verdict(), Some(Verdict::File));
-		assert_eq!(j.label(), Some(("home/taxes", 0.9)));
+		assert_eq!(j.topic(), Some("home/taxes"));
+		assert_eq!(j.confidence(), Some(0.9));
 		// An unknown verdict is a refusal, and a file with no label still is
 		assert!(parse_reply(r#"{"verdict": "burn", "confidence": 0.9}"#).is_err());
 		assert!(parse_reply(r#"{"verdict": "file", "confidence": 0.9}"#).is_err());
@@ -486,6 +487,6 @@ mod tests {
 		let j = refusal("small", "the reply wasn't JSON", 7);
 		assert_eq!(j.refused(), Some("the reply wasn't JSON"));
 		assert_eq!((j.tokens, j.when), (0, 7));
-		assert_eq!(j.label(), None, "a refusal never labels");
+		assert_eq!(j.topic(), None, "a refusal never labels");
 	}
 }

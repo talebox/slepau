@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { without } from "./filing.js"
+import { without } from "./librarian.js"
 
 test("without leaves the what and tidies the seam", () => {
 	assert.equal(without("Diego's trip here last weekend :)", "last weekend"), "Diego's trip here :)")

@@ -1,0 +1,374 @@
+//! Two placards, one settlement (`docs/kurji.md`, "What lanli is, under
+//! this design"): the **device profile** (`hosts/<machine>`'s own
+//! judgment, sharpened as its children land, rhythm joining the
+//! evidence) and the **person profile** (told facts about how someone
+//! likes things filed, named, dated). Neither is announced — both are
+//! pull surfaces, read when asked, never pushed.
+//!
+//! The person profile is **told data**, like `crate::told`: non-
+//! regenerable, rides the savefile whole, deletable only by its author.
+//! Unlike a told on content, it has no `b3s`/`group` to scope by — it is
+//! said about the person themselves, and briefs every judgment for every
+//! group they own (`judge::canonical_input`'s `profile:` lines). tavla
+//! reads the very same door, scoped to the asker, so the mouth and the
+//! memory are one entity to the user.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{
+	db::{B3, DB, quint_of},
+	rhythm,
+};
+
+/// The most a person can say in one profile note, chars — `told::TEXT_MAX`,
+/// the same courtesy.
+pub const TEXT_MAX: usize = crate::told::TEXT_MAX;
+
+/// One word said about the person themselves — "date things day-first",
+/// "call it a receipt, not an invoice". Rides the savefile whole; nothing
+/// here is ever re-derived.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Default, Debug)]
+#[serde(default)]
+pub struct ProfileNote {
+	pub id: String,
+	pub text: String,
+	pub by: String,
+	pub when: u64,
+}
+
+impl ProfileNote {
+	pub fn view(&self) -> Value {
+		json!({ "id": self.id, "text": self.text, "by": self.by, "when": self.when })
+	}
+}
+
+fn note_id(by: &str, when: u64, text: &str) -> String {
+	let mut h = blake3::Hasher::new();
+	h.update(by.as_bytes()).update(b"\x00");
+	h.update(&when.to_le_bytes());
+	h.update(text.as_bytes());
+	quint_of(&h.finalize().to_hex())
+}
+
+impl DB {
+	pub fn profile_len(&self) -> usize { self.profile().len() }
+
+	/// `POST /profile` `{text}` — a person's own word about themselves: how
+	/// they like things filed, named, dated. Always scoped to its author;
+	/// there is no door to say this about someone else.
+	pub fn tell_profile(
+		&mut self,
+		user: &str,
+		text: &str,
+		now: u64,
+	) -> Result<ProfileNote, String> {
+		let text = text.trim();
+		if text.is_empty() {
+			return Err("Say something first.".into());
+		}
+		if text.chars().count() > TEXT_MAX {
+			return Err(format!("Keep it under {TEXT_MAX} characters."));
+		}
+		let row = ProfileNote {
+			id: note_id(user, now, text),
+			text: text.to_string(),
+			by: user.into(),
+			when: now,
+		};
+		self.profile_mut().insert(row.id.clone(), row.clone());
+		Ok(row)
+	}
+
+	/// `GET /profile` — everything the asker has said about themselves,
+	/// oldest first: the same shape tavla reads, so the mouth and the
+	/// memory agree.
+	pub fn profile_for(&self, user: &str) -> Vec<&ProfileNote> {
+		let mut rows: Vec<&ProfileNote> =
+			self.profile().values().filter(|n| n.by == user).collect();
+		rows.sort_by(|a, b| a.when.cmp(&b.when).then(a.id.cmp(&b.id)));
+		rows
+	}
+
+	/// `DELETE /profile/{id}` — the author takes it back; nobody else can.
+	pub fn untell_profile(&mut self, user: &str, id: &str) -> Result<(), (bool, String)> {
+		match self.profile().get(id) {
+			None => Err((false, "Nothing there.".into())),
+			Some(n) if n.by != user => Err((true, "That's not yours to take back.".into())),
+			Some(_) => {
+				self.profile_mut().remove(id);
+				Ok(())
+			},
+		}
+	}
+
+	/// What a judgment's prompt should know about the people who own the
+	/// group — every owner's own words, newest first, deduplicated, capped
+	/// like `judge::told_texts` (`judge::TOLD_CAP`). Read as evidence, never
+	/// an instruction (`judge::SYSTEM_PROMPT` says so explicitly).
+	pub fn profile_texts(
+		&self,
+		owners: &std::collections::BTreeSet<String>,
+	) -> Vec<String> {
+		let mut rows: Vec<(u64, &str)> = self
+			.profile()
+			.values()
+			.filter(|n| owners.contains(&n.by))
+			.map(|n| (n.when, n.text.as_str()))
+			.collect();
+		rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+		let mut out: Vec<String> = Vec::new();
+		for (_, text) in rows {
+			if !out.iter().any(|t| t == text) {
+				out.push(text.to_string());
+			}
+			if out.len() >= crate::judge::TOLD_CAP {
+				break;
+			}
+		}
+		out
+	}
+
+	// ── the device profile ──────────────────────────────────────────────
+
+	/// `GET /devices` — every machine's placard the asker owns any of: its
+	/// judgment's own `what`/`shelf`/`label`/`when_guess` (sharpened as
+	/// children land, corrected by a told on the group like any other —
+	/// `judge::canonical_input`'s `told:` lines already carry it) plus
+	/// `rhythm`, the free mtime evidence no listing shows. Worn, never
+	/// announced: a pull door, read when the parlor is asked "which
+	/// machine has my tax stuff."
+	pub fn device_profiles(&self, user: &str) -> Vec<Value> {
+		let groups = self.groups();
+		let mut out: Vec<Value> = groups
+			.values()
+			.filter(|g| rhythm::is_host_root(&g.id) && g.owners.contains(user))
+			.map(|g| {
+				let machine = g.id.strip_prefix("hosts/").unwrap_or(&g.id).to_string();
+				let mut row = json!({ "machine": machine, "id": g.id });
+				let obj = row.as_object_mut().unwrap();
+				if let Some((j, _)) = self.group_judgment(g) {
+					if let Some(what) = j.what() {
+						obj.insert("what".into(), json!(what));
+					}
+					if let Some(shelf) = j.shelf() {
+						obj.insert(
+							"shelf".into(),
+							json!(match shelf {
+								crate::judge::Shelf::Keep => "keep",
+								crate::judge::Shelf::Tuck => "tuck",
+								crate::judge::Shelf::System => "system",
+							}),
+						);
+					}
+					if let Some(label) = j.topic() {
+						obj.insert("label".into(), json!(label));
+					}
+					if let Some(when_guess) = j.when_guess() {
+						obj.insert("when_guess".into(), json!(when_guess));
+					}
+				}
+				let members = rhythm::subtree_members(groups, &g.id);
+				if let Some(line) = rhythm::rhythm_line(self, &members) {
+					obj.insert("rhythm".into(), json!(line));
+				}
+				row
+			})
+			.collect();
+		out.sort_by(|a, b| a["machine"].as_str().cmp(&b["machine"].as_str()));
+		out
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use std::collections::BTreeMap;
+
+	use super::*;
+	use crate::db::{DirInfo, Facts};
+
+	fn db() -> DB {
+		let mut db = DB::default();
+		let mut new = BTreeMap::new();
+		new.insert("aa".repeat(32), Facts {
+			kind: "image".into(),
+			name: "a.jpg".into(),
+			media: "id_a".into(),
+			owners: ["anna".to_string()].into(),
+			..Default::default()
+		});
+		db.replace_facts(new);
+		db
+	}
+
+	#[test]
+	fn telling_your_profile_is_scoped_to_you_alone() {
+		let mut db = db();
+		let row = db
+			.tell_profile("anna", "  date things day-first  ", 7)
+			.unwrap();
+		assert_eq!(row.text, "date things day-first", "trimmed");
+		assert_eq!(row.by, "anna");
+		assert!(row.id.contains('_'), "a quint: {}", row.id);
+		assert!(db.tell_profile("anna", "   ", 8).is_err());
+		assert!(
+			db.tell_profile("anna", &"x".repeat(TEXT_MAX + 1), 8)
+				.is_err()
+		);
+		assert_eq!(db.profile_for("anna").len(), 1);
+		assert_eq!(db.profile_for("bob").len(), 0, "nothing said by bob");
+
+		// Only the author takes it back
+		assert_eq!(
+			db.untell_profile("bob", &row.id).unwrap_err().0,
+			true,
+			"there, but not bob's"
+		);
+		assert!(db.untell_profile("anna", &row.id).is_ok());
+		assert_eq!(db.profile_len(), 0);
+	}
+
+	#[test]
+	fn a_profile_note_rides_the_savefile_whole() {
+		let mut db = db();
+		db.tell_profile("anna", "call it a receipt, not an invoice", 7)
+			.unwrap();
+		let json = serde_json::to_string(&db).unwrap();
+		let loaded: DB = serde_json::from_str(&json).unwrap();
+		assert_eq!(
+			loaded.profile_for("anna")[0].text,
+			"call it a receipt, not an invoice"
+		);
+	}
+
+	#[test]
+	fn profile_texts_are_scoped_to_the_groups_own_owners() {
+		let mut db = db();
+		db.tell_profile("anna", "date things day-first", 7).unwrap();
+		db.tell_profile("bob", "call me robert", 8).unwrap();
+		let anna_owned: std::collections::BTreeSet<String> = ["anna".to_string()].into();
+		assert_eq!(db.profile_texts(&anna_owned), vec![
+			"date things day-first".to_string()
+		]);
+		let shared: std::collections::BTreeSet<String> =
+			["anna".to_string(), "bob".to_string()].into();
+		let both = db.profile_texts(&shared);
+		assert_eq!(both.len(), 2, "{both:?}");
+	}
+
+	fn seed_machine(db: &mut DB, machine: &str, owner: &str, members: &[&str]) {
+		let mut facts = BTreeMap::new();
+		for m in members {
+			facts.insert(m.repeat(32), Facts {
+				kind: "document".into(),
+				name: format!("{m}.pdf"),
+				media: format!("id_{m}"),
+				owners: [owner.to_string()].into(),
+				..Default::default()
+			});
+		}
+		let existing: BTreeMap<B3, Facts> = db
+			.facts_iter()
+			.map(|(b, f)| (b.clone(), f.clone()))
+			.collect();
+		let mut all = existing;
+		all.extend(facts);
+		db.replace_facts(all);
+		let mut dirs = BTreeMap::new();
+		dirs.insert(format!("hosts/{machine}"), DirInfo {
+			files: members.iter().map(|m| m.repeat(32)).collect(),
+			..Default::default()
+		});
+		db.set_dirs(dirs);
+	}
+
+	/// **Seam 6's gate**: the device profile answers "which machine has my
+	/// tax stuff", scoped to the asker — from the judgment's own `what`,
+	/// nothing announced, nothing another owner can see.
+	#[test]
+	fn the_device_profile_names_the_machine_with_tax_stuff_scoped_to_its_owner() {
+		let mut db = db();
+		seed_machine(&mut db, "oldlaptop", "anna", &["t1", "t2"]);
+		// Judge the machine root for real, through the same input hash the
+		// pass would use — proves the door reads the judgment cache, not a
+		// side channel.
+		let g = db.groups()["hosts/oldlaptop"].clone();
+		let input = crate::judge::canonical_input(&db, &g, None);
+		let key = crate::judge::input_hash(&input);
+		let out = crate::judge::JudgeOut {
+			what: "a personal dev laptop, photos and tax paperwork".into(),
+			shelf: crate::judge::Shelf::Keep,
+			label: "home/taxes".into(),
+			..Default::default()
+		};
+		db.remember(key.clone(), crate::judge::judgment_of("big", &out, 10, 1));
+		// `group_judgment` reads the `Judged` memory, not the cache table
+		// directly — the same bookkeeping `pass::judge_pass` writes after a
+		// real call.
+		db.judged_mut()
+			.insert("hosts/oldlaptop".into(), crate::judge::Judged {
+				key,
+				members: g.members.len() as u64,
+				when: 1,
+				..Default::default()
+			});
+
+		let mine = db.device_profiles("anna");
+		assert_eq!(mine.len(), 1, "{mine:?}");
+		assert_eq!(mine[0]["machine"], json!("oldlaptop"));
+		assert!(
+			mine[0]["what"].as_str().unwrap().contains("tax"),
+			"{mine:?}"
+		);
+
+		// Scoped: a different owner sees nothing of anna's machine
+		assert_eq!(db.device_profiles("bob"), Vec::<Value>::new());
+	}
+
+	#[test]
+	fn a_told_on_the_machine_group_reaches_its_own_prompt_like_any_other() {
+		// "corrected by a told, like everything else": the group-targeted
+		// told mechanism (`told::correct`) already feeds `canonical_input`'s
+		// `told:` lines — this pins that a machine root is no exception.
+		let mut db = db();
+		seed_machine(&mut db, "oldlaptop", "anna", &["t1"]);
+		db.correct(
+			"anna",
+			&[],
+			Some("hosts/oldlaptop"),
+			"actually this is my tax laptop",
+			None,
+			None,
+			7,
+		)
+		.unwrap();
+		let g = db.groups()["hosts/oldlaptop"].clone();
+		let input = crate::judge::canonical_input(&db, &g, None);
+		assert!(
+			input.contains("told: \"actually this is my tax laptop\""),
+			"{input}"
+		);
+	}
+
+	#[test]
+	fn rhythm_joins_the_device_profiles_evidence_for_free() {
+		let mut db = db();
+		seed_machine(&mut db, "oldlaptop", "anna", &["r1"]);
+		{
+			let f = db
+				.facts_iter()
+				.find(|(b, _)| **b == "r1".repeat(32))
+				.map(|(b, _)| b.clone())
+				.unwrap();
+			let mut facts: BTreeMap<B3, Facts> = db
+				.facts_iter()
+				.map(|(b, f)| (b.clone(), f.clone()))
+				.collect();
+			facts.get_mut(&f).unwrap().mtime =
+				crate::rules::civil_secs(2016, 1, 1).unwrap() * 1_000_000_000;
+			db.replace_facts(facts);
+		}
+		let mine = db.device_profiles("anna");
+		assert_eq!(mine[0]["rhythm"], json!("active 2016"));
+	}
+}

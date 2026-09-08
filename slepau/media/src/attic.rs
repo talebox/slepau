@@ -755,7 +755,7 @@ mod tests {
 	use media::MEDIA_FOLDER;
 
 	use super::*;
-	use crate::db::{Media, Tier, tree::Stat};
+	use crate::db::{Media, tree::Stat};
 
 	fn test_ip() -> ClientIp { ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
 
@@ -894,7 +894,7 @@ mod tests {
 		db.write().unwrap().add(
 			Media {
 				id,
-				tier: Tier::Kept,
+				counted: false,
 				meta,
 				..Default::default()
 			},
@@ -1263,9 +1263,18 @@ mod tests {
 		bytes.into_inner()
 	}
 
-	/// The planner's second customer, end to end (docs/anchor.md, M2b): a
-	/// `kept` file's thumb derives on the first ask, caches for the second
-	/// — and the record never enters a tick queue or the quota on the way.
+	/// A reload — what boot does — through the same conversion every load
+	/// path uses, to prove nothing pre-warms on the way.
+	fn reload(db: &LockedAtomic<DB>) -> DB {
+		let data = crate::db::def::DBData::from(&*db.read().unwrap());
+		DB::from(data)
+	}
+
+	/// The planner's second customer, end to end (docs/anchor.md, M2b): an
+	/// off-the-counter file's thumb derives on the first ask, caches for
+	/// the second — and the record never enters a pre-warm queue or the
+	/// quota on the way (`docs/kurji.md`'s seam 1: conversion is
+	/// demand-driven, never a schedule).
 	#[tokio::test]
 	async fn a_kept_thumb_derives_on_demand_and_caches() {
 		let db = new_db();
@@ -1273,10 +1282,9 @@ mod tests {
 		assert_eq!(
 			db.read().unwrap().tasks_len(),
 			0,
-			"birth queues nothing for the attic"
+			"birth queues nothing off the counter"
 		);
-		db.write().unwrap().tick_all();
-		assert_eq!(db.read().unwrap().tasks_len(), 0, "not at boot either");
+		assert_eq!(reload(&db).tasks_len(), 0, "not at boot either");
 
 		let (task_tx, _shutdown) = service(&db);
 		let r = get_thumb(&db, &task_tx, "anna", &b3.hex()).await.unwrap();
@@ -1286,9 +1294,8 @@ mod tests {
 
 		// The one build was this request's, and it's done
 		assert_eq!(db.read().unwrap().tasks_len(), 0);
-		// Still the attic: a tick pass still finds nothing to warm…
-		db.write().unwrap().tick_all();
-		assert_eq!(db.read().unwrap().tasks_len(), 0, "on demand is not a tick");
+		// Still off the counter: a reload still finds nothing to warm…
+		assert_eq!(reload(&db).tasks_len(), 0, "on demand is not a tick");
 		// …and the quota never saw the record or its new derivable
 		assert_eq!(
 			db.read().unwrap().user_stats("anna").size,

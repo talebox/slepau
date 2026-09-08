@@ -1,27 +1,31 @@
 # lanli — the librarian
 
-> **Status: built as cards, being reshaped into shelves — and the
-> render layer superseded on 2026-09-08 by `docs/kurji.md`.** The
-> engine below (the floor, groups, evidence, judgment, told, the
-> budgets and caches) stands; what changed is where its output lands:
-> shelves as lanli-shaped organization retire in favor of kurji's
-> user-made views — *lanli writes placards, not shelves* — and the
-> mount contract shrinks to four doors. Read `docs/kurji.md` first
-> for the render layer, the mount contract, views, profiles and the
-> watch discipline; read on here for the engine. The code today is
-> `slepau/lanli/src/{rules,sweep,groups,judge,pass,proposals,
-> clusters,vectors,tier2,look,hear,told,search,about,when}.rs`; port
-> 4009, `node = true`, front-routed (`config/routes.toml`); gated by
-> `slepau/talebox/tests/it/{lanli,filing,mount_facets}.rs` (the
-> `filing` suite retires with the inbox, seam 4). This document is the
-> design settled on 2026-09-06, after asking the 2026-09-05 card
-> design one question it had no good answer to: *what happens when a
-> whole home directory arrives?* That design — cards, accepts,
-> receipts, trust — lives in git history; its lessons live in the two
-> sections below. Companions: `docs/faces.md`, `docs/anchor.md`,
-> `docs/dacru.md`, `docs/kurji.md`. What the crate actually does
-> today, seam by seam, and which of its defects survive the reshape:
-> `docs/lanli_now.md`.
+> **Status: seams 2, 3, 4, 7 and 8 built 2026-09-08; the render layer
+> (seams 1, 5, 6) superseded the same day by `docs/kurji.md`.** The engine
+> below (the floor, groups, evidence, judgment, told, the budgets and
+> caches) stands; what changed is where its output lands: shelves as
+> lanli-shaped organization never ship — kurji's user-made views take
+> that job — *lanli writes placards, not shelves* — and the mount
+> contract shrinks to four doors. The judgment now describes
+> (`describe_group`, seam 2), the inbox is gone whole (seam 4: no
+> `/proposals*`, no receipts, no cards tool), and `told` gained
+> structure (seam 3: `POST /correct`, `POST /resolve`, `b3s | group`
+> corrections — `docs/lanli.md` §Corrections, below). Read `docs/kurji.md`
+> first for the render layer, the mount contract, views, profiles and
+> the watch discipline; read on here for the engine. The code today is
+> `slepau/lanli/src/{rules,sweep,groups,judge,pass,
+> clusters,vectors,tier2,look,hear,told,resolve,search,about,when,
+> arrivals}.rs`;
+> port 4009, `node = true`, front-routed (`config/routes.toml`); gated
+> by `slepau/talebox/tests/it/{lanli,mount_facets}.rs` (the `filing`
+> suite retired with the inbox, seam 4). This document is the design
+> settled on 2026-09-06, after asking the 2026-09-05 card design one
+> question it had no good answer to: *what happens when a whole home
+> directory arrives?* That design — cards, accepts, receipts, trust —
+> lives in git history; its lessons live in the two sections below.
+> Companions: `docs/faces.md`, `docs/anchor.md`, `docs/dacru.md`,
+> `docs/kurji.md`. What the crate actually does today, seam by seam,
+> and which of its defects survive the reshape: `docs/lanli_now.md`.
 
 The anchor plan (`docs/anchor.md`) ends with a corpus that is safe,
 deduped and mounted — and still a mess. lanli is the funnel's owner:
@@ -240,7 +244,12 @@ One request per group, one tool call back, cached under
 blake3(`JUDGE_VERSION` ‖ canonical input), standing across version
 bumps (`PREVIOUS_VERSIONS`). The prompt carries the same summary as
 before — the group line, owner, parent's description, told words,
-sibling outcomes, the member listing to `LISTING_CAP`.
+sibling outcomes, the member listing to `LISTING_CAP` — plus, since
+`JUDGE_VERSION` v4 (`docs/kurji.md`'s profiles, seam 6, built
+2026-09-08), a `profile:` line per distinct thing an owning person has
+said about themselves and a `rhythm:` line, the group's own free mtime
+evidence (`crate::rhythm`); both are evidence, never an instruction,
+same as `told:`.
 
 **Out** — the one tool, `describe_group`, `tool_choice: required`.
 It *describes*; it wants nothing:
@@ -257,10 +266,14 @@ worth_a_look: members that outrank their pile: [{name, why}]
 confidence, reason
 ```
 
-The old verdicts map onto it, which is why seam 1 costs zero new
-calls: `leave` → `system`, `tuck` → `tuck`, `file`'s label → `label`,
-`ask` → a low confidence and a `when_guess` rendered approximate,
-`split` → `parts`, flags → `worth_a_look`.
+The old verdicts map onto it, which is why seam 2 costs zero new
+calls once a group is fresh: `leave` → `system`, `tuck` → `tuck`,
+`file`'s label → `label`, `ask` → a low confidence and a `when_guess`
+rendered approximate, `split` → `parts`, flags → `worth_a_look`. A
+group already judged under the old verdict shape keeps standing on
+that answer until the re-judgment rule fires — `JUDGE_VERSION` bumped,
+`PREVIOUS_VERSIONS` names the one it stood on — so the migration
+itself spent nothing either.
 
 - **`system`** — build output, caches, fixtures, app internals: the
   pile drops out of the default lenses, covers its subtree, and its
@@ -335,11 +348,17 @@ Properties, each load-bearing:
 
 The doors keep their names for now (`facets`, `facets/date/2019/07`
 over the socket; `/search`, `/about`, `/told`, `/when` over HTTP).
-New: `GET /arrivals` (the last arrivals: `{when, source, files,
-dated, reading: n_of_m, settled}`), `GET /table` (the sorting
-table's ordering), `POST /correct` (below). `GET /left` folds into
-the system shelf; the `/proposals*` doors retire at seam 4. Renames
-(`facets` → `shelves`) are a seam, not a prerequisite.
+New: `GET /arrivals` (built, seam 7 — the last arrivals: `{when,
+source, files, dated, reading: n_of_m, settled}`), `GET /table` (the
+sorting table's ordering, superseded — see seam 5), `POST /correct`
+(below). `POST /guesses` (built, a carried finding alongside seam 8):
+`{b3s}` → `{b3: when_guess}`, `/about`'s `when_guess` field answered in
+bulk so the web can band a whole page of thumbnails by era without one
+request per thumbnail — scoped exactly like `/about`, never a model
+call. `GET /left` folded into the system shelf's job (a shelf, not a
+door, once kurji renders it); the `/proposals*` doors retired whole at
+seam 4 — built, gone, no successor door. Renames (`facets` →
+`shelves`) are a seam, not a prerequisite.
 
 ### 6. Memory — the floor nothing falls through
 
@@ -354,6 +373,12 @@ told: ToldId → { b3s | group, text?, date?, label?, person?,
 - **Told** stays the one dataset nobody can re-derive, sealed with
   the savefile whole; scoped to what you own; `DELETE /told/{id}`
   (the author only) takes a word back and the next render forgets it.
+  It is a table, and it reads like one: `GET /told` with no `b3`
+  answers **your own words, newest first** (author-scoped, like the
+  delete it makes discoverable — without it nothing can show a person
+  what they said, nor learn the id that delete wants), while `GET
+  /told?b3=` stays the per-content lookup. Fixed 2026-09-08: the bare
+  listing used to answer `[]` for its own author.
 - **A hand move is the strongest word.** A person's move into
   `tree/<path>` is remembered against the file's group as `filed by
   hand → <path>` and rides into the next judgment — a `Downloads/`
@@ -371,26 +396,70 @@ told: ToldId → { b3s | group, text?, date?, label?, person?,
 
 ## Corrections — every room, its own verbs
 
+> **Built 2026-09-08 (seam 3).** `POST /correct`, the reader behind it
+> (reused, not forked, from `/when`), `DELETE /told/{id}` taking a
+> structured correction back whole, and `POST /resolve` — the door
+> kurji's views ask meaning through — all live in `slepau/lanli/src/
+> {told,ends,resolve}.rs`. The island's own fields and the mount's verb
+> matrix below are still design, not code — kurji's fence (its own
+> seam 3) is the drop-in/drag-out surface that will call this door.
+
 The reader survives whole: `POST /when` turns a sentence into
 `{date, place, note}` — the page's own parser first, the big model
 only when it finds nothing. On top of it, one correction door:
 
 ```
-POST /correct { b3s | group, text }     → told with structure
+POST /correct { b3s | group, text, label? }  → told with structure
 ```
 
-The client applies what changes facts: a date lands through media's
-`taken` door at told confidence, **run by the client as the person**
-— the page or dacru, the person's token, provenance honest. lanli
-remembers the word and the next render agrees with it.
+`label` is the topic named outright by a caller that already knows it
+— kurji's drop-in into a label view (`docs/kurji.md`'s "a label is
+**always invertible**") — and it wins over anything the reader pulls
+out of the sentence. It matters most on a box with **no model at
+all**: the reader is the only other way a `label` ever gets set, so
+without this field a drop-in wrote words that `POST /resolve
+{label}` could never find again. (Built 2026-09-08; the field used to
+be accepted and silently dropped.) `person` still has no such path —
+`docs/faces.md`'s naming is its own seam — and `event` has no told
+field at all; both stay honestly empty, by name, not by accident.
+
+A `group` targets a whole pile at once — the 27-scan gate: name the
+band, not each scan; resolved against the live groups at read time, so
+a pile that grows after the word still carries it. The reply carries
+`members`: the b3s and media ids it covers right now. The client
+applies what changes facts: a date lands through media's `taken` door
+at told confidence, **run by the client as the person** — the page or
+dacru, the person's token, provenance honest, one PATCH per member in
+`members`. lanli remembers the word and the next render agrees with it
+— `about()`'s `when_guess` drops out the instant a told date covers a
+content, before any sweep, and comes back the moment the told is taken
+back. A correction can only ever assert what a person could truthfully
+say: `Told`'s shape has no field for a fact media owns (kind, arrival),
+only a date, a label, a name or the words themselves — the
+write-semantics table's non-tellable rows never reach this door at all,
+by construction, not by a refusal branch.
+
+`POST /resolve` (`docs/kurji.md`'s view contract) answers a view's
+meaning filters — `label`, `person`, `event`, `text` — from the index
+and `told` alone, scoped like `/search`, never a model call. Filters in
+one request AND together; an `any_of` group asks once per filter and
+unions the answers itself. Answers media ids (`Facts::media`), matching
+media's own `CursorQuery::ids` carve-out. `person` is honestly empty
+today — nothing writes `Told::person` yet (`docs/faces.md`'s naming is
+its own seam); `event` has no told-correction path either, since
+`Told` carries no `event` field — only the judgment's own `event` (via
+the facet index) resolves it.
 
 **In the island:** the shelf head's one field (a date, a place, a
 word); the Inspector's tell-the-librarian field (built); the date
 field on the stage (built). You fix the thing where you met it.
 
-**In the mount** — the part the card design had nothing for. A
-person who lives in a terminal gets the corrections in the language
-they already speak (dacru asks #2–#4):
+**In the mount** — the part the card design had nothing for, and now
+superseded in turn by `docs/kurji.md`'s mount contract (seam 6): the
+shelf directories a person would `mv` onto below never render (seam 1
+is superseded too), so this table is the shape the idea takes, not a
+door that exists. A person who lives in a terminal would get the
+corrections in the language they already speak (dacru asks #2–#4):
 
 | she does | the librarian hears |
 |---|---|
@@ -443,16 +512,32 @@ how a pull system stays feeling instant without ever pushing.
 
 **Settling.** While an arrival (a drop, an ingest run, a chain's
 day) is still receiving files, the librarian judges freely and the
-shelves sharpen quietly. When it settles — the run ends, or no new
-member for `SETTLE_SECS` — the arrival is *in*: `GET /arrivals`
-flips it, and the home screen may say its one line. What "settled"
-means for arrivals that never end (`Downloads/`) is parked below.
+shelves sharpen quietly. When it settles — no new member for
+`SETTLE_SECS` — the arrival is *in*: `GET /arrivals` flips it, and the
+home screen may say its one line. **Built, 2026-09-08 (seam 7,
+`arrivals.rs`).** What "settled" means for arrivals that never end
+(`Downloads/`) was parked here; the ruling (dated under "Open
+questions", below) is that every arrival buckets a second time by
+calendar day, so a batch reused forever gets one row per day it
+actually carried something, never one row held open and never a
+repeated line.
 
 **Honesty about pace.** The first pass over a machine takes a day or
 two (the cost table below), and pretending otherwise would feel
 broken. `GET /arrivals` carries `reading: n_of_m`; the mount renders
 it as a status file at the shelf root, the counter as one quiet
 line: "still reading — 34,102 of 48,213."
+
+**`SETTLE_SECS` gates meaning-spend too — built 2026-09-08
+(`docs/kurji.md`'s watch discipline, `pass.rs`).** The knob above
+answers "has this arrival finished" for the home strip; the very same
+knob, gated on `Facts::mtime` instead of `created`, also answers "is
+this *content* still changing" for `look_pass`/`hear_pass`/
+`judge_pass`'s own candidate queues — a `dacru watch ~` under a
+running build spends no look, read or listen on a hash that keeps
+getting rewritten, without touching the deterministic floor at all.
+Churn (a group whose member set keeps changing) queues last, never
+blocks — see `docs/kurji.md`, "The watched home."
 
 ## A day with the librarian
 
@@ -525,16 +610,17 @@ facts:      BlobHash  → { kind, taken, labels, name, entry, media, size, clust
 judgments:  InputHash → { version, model, output (the tool call), tokens, when }
 told:       ToldId    → { b3s | group, text?, date?, label?, person?,
                           hand?: path, by, when }
+profile:    NoteId    → { text, by, when }                (docs/kurji.md, "profiles")
 people:     PersonId  → { name, by, when, forgotten? }          (docs/faces.md)
 vectors:    per model: flat f16 file, mmap'd; (BlobHash, n) → offset
 ```
 
 Persistence: the savefile pattern (~300k `facts` rows ≈ 40 MB,
 settle under a second; redb behind the same API past ~1M rows).
-`judgments` is the one table whose loss costs real recompute; `told`
-and `people` are the ones whose loss costs a person's words, so they
-seal with the rest. Shelves are never stored — they are renders, and
-losing them costs one sweep.
+`judgments` is the one table whose loss costs real recompute; `told`,
+`profile` and `people` are the ones whose loss costs a person's words,
+so they seal with the rest. Shelves are never stored — they are
+renders, and losing them costs one sweep.
 
 ## The models — two, by job
 
@@ -560,13 +646,13 @@ Config (`config/lanli/*.toml`, `LANLI_*` in the one binary):
 `JUDGE_MODEL`/`JUDGE_BUDGET` for judgment, `LISTING_CAP` for the
 prompt's member listing, `HEAR_*` for the listen,
 `GROUP_GAP_SECS`/`SINGLE_GAP_SECS` for the chains, `SETTLE_SECS` for
-arrivals, `NEAR_DUP_BITS` for near-dups, `FACES` (off | on) with
+arrivals, `FACES` (off | on) with
 `FACE_CLUSTER_COS` for people, `BLOB_MAX` for the byte lease. A
 `JUDGE_BUDGET` of zero is the household's word whole: the big box is
 never touched — no judgment, and no asking whether it's awake.
-`TRUST_RATE`/`TRUST_MIN` retire with the machinery they tuned; the
-`TIER2_*`/`TIER4_*` names read as aliases until the seam that
-retires them.
+`FILE`/`lanli:file` retired at seam 4 with the receipt pass they
+gated. The `TIER2_*`/`TIER4_*` names read as aliases until the seam
+that retires them.
 
 ## Cost and scale — the honest table
 
@@ -593,60 +679,138 @@ have.
 ## Seams — each pays alone, in this order
 
 What is built: facts and rules, groups by provenance, the evidence
-passes (look, read, hear), `judge_group` with verdicts, the card
-machinery (proposals, accept/dismiss/undo, receipts, flags), told,
-search, about, the reader (`/when`), facets `by-date/`/`by-kind/`,
-the filing page, the home strip. What follows reshapes it, one seam
-at a time, each gated in-crate and by `tests/it/lanli.rs`:
+passes (look, read, hear), `describe_group` (seam 2), told with
+structure and `POST /correct`/`POST /resolve` (seam 3), search, about,
+the reader (`/when`), facets `by-date/`/`by-kind/`. What died
+whole at seam 4: the card machinery (proposals, accept/dismiss/undo,
+receipts, flags), the filing page, the home strip's want-counts. What
+follows reshapes the rest, one seam at a time, each gated in-crate and
+by `tests/it/lanli.rs`:
 
-1. **Shelves stand up on what is cached.** `system/`, `tucked/`,
-   `around-<era>/` and `arrivals/` render from the judgments already
-   cached — `leave`→system, `tuck`→tucked, `ask`+`when_guess`→around
-   — zero new model calls; media's default lens drops the system
-   shelf; `GET /left` folds in. Gate: the 30-file corpus sits under
-   `system/` and search still finds every member; dropping the
-   savefile re-renders identical shelves.
-2. **The judgment describes.** `describe_group` replaces
-   `judge_group`'s verdicts; `JUDGE_VERSION` bumps with old answers
-   standing (`PREVIOUS_VERSIONS`); the root-leave guard retires; the
-   re-judgment rule and the nudge hold. Gate: the polaroids land on
-   `around-1990s/` with zero cards; the wedding JPEG surfaces on
-   `worth-a-look/`; a new file in a described directory spends
-   nothing.
-3. **Corrections land in place.** `POST /correct` (a told with
-   structure); the reader behind it; date changes PATCHed to media
-   by the client as the person; the shelf head's one field in the
-   island beside the Inspector's tell field (built); hand moves keep
-   riding (built). Gate: "summer 1999 at the lake" typed on the
-   band dates 27 scans and the band dissolves; `DELETE /told/{id}`
-   takes it back and the next render forgets.
-4. **The inbox dies.** The `/proposals*` doors, receipts, trust
-   counters, the DATES pass (the by-date shelf already renders it),
-   the filing inbox, the home strip's want-counts, the timeline's
-   ask lines, and the `lanli:file` cap — retired. The `filing`
-   it-suite retires with it; `docs/notifications.md` loses its
-   librarian row. Gate: a whole-home ingest mints zero cards and
-   zero notifications, and home says one settle line.
-5. **The sorting table.** The filing route reborn as the pull room:
-   `GET /table` orders shelves by what a confirmation improves most;
-   one field each. Gate: the table lists the biggest band first; one
-   tap confirms; nothing anywhere counts it.
-6. **The mount speaks.** dacru's facet room gains the verb matrix
-   (date, topic, person — `EPERM` with a sentence for the rest),
-   `.librarian`, xattrs, the status file (dacru asks #2–#4). Gate:
-   `mv` onto a year dates; a rename names a cluster; `rm` in a shelf
-   refuses politely.
-7. **The settle line.** `GET /arrivals`, the home strip's one quiet
-   sentence on settle, the counter's honesty line. Gate: an ingest
-   ends in exactly one line, and silence after.
-8. **Near-dups.** `phash` from media (ask #5), the Hamming cluster,
-   one look and one row per cluster, folded rows in `by-date/`.
-   Gate: a burst of twelve is one row, and all twelve are still
-   found by `/about`.
-9. **tavla's tools.** `search`, `about` and `shelves` as
-   claims-gated tools, called with the asker's token (the cards tool
-   never ships). Gate: a question in the chat returns media ids the
-   asker can read and none they can't.
+1. **Superseded (2026-09-08, `docs/kurji.md`).** Shelves as
+   lanli-shaped directories (`system/`, `tucked/`, `around-<era>/`,
+   `arrivals/`) never render — kurji's views (membership + layout +
+   fence) are the one render layer, and lanli's meaning (label, event,
+   shelf, `when_guess`, `worth_a_look`) is the vocabulary they filter
+   by. `GET /left` retired at seam 4 with the rest of the inbox; a
+   `shelf: system` group is invisible to `label`/`event` facets but
+   never to `kind`/`date` or search — never hidden, per the doctrine.
+2. **Built, 2026-09-08.** `describe_group` replaces `judge_group`'s
+   verdicts; `JUDGE_VERSION` bumped to v3 with v2 answers standing
+   (`PREVIOUS_VERSIONS`, `judge::input_hash_versioned`/
+   `standing_hashes`); the root-leave guard retired
+   (`leave_needs_a_person`, `LEAVE_ASKS_AT_DEPTH`/`SUBDIRS` deleted);
+   the re-judgment rule and the nudge hold unchanged.
+   `render_labels`/`render_events` carry the description's own
+   `label`/`event` into the facet index instead of mapping verdicts.
+   Gate: `pass::a_system_shelf_covers_its_whole_subtree_with_nobody_
+   asked` (a `shelf: system` at a machine's own root covers its
+   subtree with no card, no guard) and
+   `pass::a_v2_answer_stands_for_an_unjudged_group_after_the_version_
+   bump` prove it; a new file in a described directory still spends
+   nothing
+   (`anchor_blind_filing::a_new_file_in_a_judged_directory_spends_
+   nothing`).
+3. **Built, 2026-09-08.** `POST /correct` (`told.rs`/`ends.rs`): `told`
+   gained structure (`b3s | group`, `date?`, `label?`, `person?`,
+   `hand?`) additively — old rows still load and mean what they meant
+   (`told::an_old_told_with_no_structure_still_loads`); the reader
+   (`/when`) sits behind it, reused not forked
+   (`ends::read_sentence`); date/label changes ride back to the
+   caller as `members: [{b3, media}]` to PATCH, never applied here;
+   `DELETE /told/{id}` takes a structured correction back whole,
+   group target included. `POST /resolve` (`resolve.rs`) answers
+   kurji's views' `label`/`person`/`event`/`text` filters from the
+   index and `told` alone, never a model call. The island's own
+   fields and the mount's verb matrix are not built — that render
+   surface is superseded by kurji's fence (a drop-in/drag-out on a
+   view), so they land under kurji's own seam. Gate:
+   `about::a_dated_correction_dissolves_the_when_guess_band_and_
+   undoing_it_restores` — "summer 1999 at the lake" typed on a group
+   dates every scan in it and the `when_guess` band dissolves with no
+   model call; `DELETE /told/{id}` takes it back and the next render
+   forgets, for every member — proven again end-to-end by
+   `tests/it/lanli.rs`'s
+   `correcting_reads_a_date_and_taking_it_back_forgets_it_everywhere`.
+4. **Built, 2026-09-08 — the inbox dies.** The `/proposals*` doors,
+   receipts, trust counters (dead already — no code carried them),
+   the DATES pass (the by-date facet already renders it for free),
+   the filing inbox, the home strip's want-counts, the timeline's ask
+   lines, and the `lanli:file` cap — all retired; media's own
+   `librarian.rs` no longer has a hand to grant. tavla's `review_
+   filing` tool deleted (its shared HTTP helpers moved to `tools/
+   lanli_client.rs` for `find_photos`/`tell_librarian`, which stay).
+   The `filing` it-suite retired with it (named in no promise);
+   `docs/notifications.md` lost its librarian row. Gate: a whole-home
+   ingest mints zero cards and zero notifications, and home says one
+   settle line — proven by every remaining `anchor_blind_filing`
+   cell running with zero `/proposals` traffic (the door 404s) and
+   by `lanli::groups_are_judged_live_within_the_budget`'s exact facet
+   counts.
+5. **Superseded (2026-09-08, `docs/kurji.md`).** The sorting table —
+   a pull room over lanli-shaped shelves — is replaced by the view
+   builder's own review surface ("Reviewing lives in the builder and
+   nowhere else"): near-misses sit in the view being edited, not a
+   separate room fed by `GET /table`.
+6. **Superseded (2026-09-08, `docs/kurji.md`).** The mount's verb
+   matrix (`mv` onto a shelf dates it, etc.) assumed lanli-shaped
+   shelf directories to `mv` onto. kurji's mount contract owns the
+   verbs now, over views instead: drop-in/drag-out is the fence
+   (kurji seam 3), and the four-door contract (kurji seam 4) is what
+   dacru actually renders.
+7. **Built, 2026-09-08.** The settle line: `GET /arrivals`
+   (`arrivals.rs`) answers every arrival the asker owns any of, most
+   recent day first — `{id, when, source, files, dated, reading,
+   settled}`, an arrival being a drop's batch, an ingest run's batch,
+   or (unstamped records) one owner's day, each bucketed a second time
+   by calendar day so a batch a live watch reuses forever never holds
+   one row open (the parked question, settled above). Settling is
+   `now.saturating_sub(newest) >= SETTLE_SECS` alone — no push, no
+   count, read only when a person looks. Gate: an ingest ends in
+   exactly one line, and silence after — proven by
+   `arrivals::tests::a_never_ending_ingest_gets_one_row_per_day_it_
+   actually_carried_something` (one settled row per day that actually
+   carried something, asking again later never changes it) and
+   `arrivals::tests::an_arrival_settles_only_once_the_quiet_window_
+   has_passed`.
+8. **Built, 2026-09-08.** Near-dups: the Hamming rung
+   (`clusters::HAMMING_BITS`, keyed per owner) joins the stem/cosine
+   ladder in `clusters.rs`'s one union-find, over `phash` from media
+   (ask #5). A cluster folds to one row on the timeline
+   (`db.rs::rebuild_index` drops every member but the hash-smallest
+   from `date/…`) while every member keeps answering its own `kind/…`,
+   its `dups/<cluster>/` listing and `/about?b3=` — folding is a
+   render, never a hiding. The look pass borrows the representative's
+   caption for the rest (`DB::look_of`, `DB::borrows_a_look`), so a
+   burst spends one look, never twelve. Gate: a burst of twelve is one
+   row, and all twelve are still found by `/about` — proven by
+   `db::tests::a_burst_of_twelve_is_one_row_on_the_timeline_and_all_
+   twelve_still_answer`; the one-look budget saving by
+   `db::tests::a_near_dup_borrows_its_representatives_look_and_never_
+   queues_for_its_own`.
+9. **Built, 2026-09-08 — `shelves` superseded by kurji's `views`
+   (`docs/kurji.md`).** tavla's tools (`slepau/tavla/src/tools/`):
+   `find_photos` already was `search` over `GET /search` and stands as
+   named; `about.rs` (net-new) is one GET to `/about?b3=`; `views.rs`
+   (net-new) is GETs to kurji's `/media/views` and `/media/views/{id}`,
+   a name lookup folded on top. Every one is a plain GET with the
+   asker's own cookie, never tavla's service identity — the cards tool
+   still never ships. **Phase 7 landed the members door** (`GET
+   /media/views/{id}?after=<media_id>`, `slepau/media/src/views.rs`)
+   and `views` rides it on a named lookup: "show me what's in it" now
+   answers real media ids, paged by the tool's own `after` argument —
+   the plain listing (no name) still answers only names and counts, so
+   asking "what views do I have" never pages every view's members for
+   nothing the question asked. Gate: a question in the chat returns
+   media ids the asker can read and none they can't — proven by
+   `tools::about::tests::a_second_member_sees_nothing_of_the_firsts`
+   and `tools::views::tests::a_second_member_sees_nothing_of_the_firsts_
+   views` (a second member's own token, asked about the first's content
+   or views, gets nothing of theirs — extended by
+   `a_second_member_sees_nothing_of_the_firsts_views`'s own named-lookup
+   leg for the new members page) and
+   `tools::views::tests::a_named_lookup_answers_with_its_actual_members_
+   paged_by_after`, alongside `find_photos`' existing scoping.
 10. **People.** `docs/faces.md`, pull-only: the sidecar and `faces`
     on media (ask #6), the cluster pass, `by-person/`, naming by
     rename or field. Gate: forty faces of one person become one
@@ -655,18 +819,27 @@ at a time, each gated in-crate and by `tests/it/lanli.rs`:
 
 Asks on other services:
 
-- **media #3** — the raw converter's absolute output path; EXIF from
-  CR2/DNG/HEIC surfacing as `taken` (the floor needs it).
+- **media #3** — landed (already true, confirmed 2026-09-08): the
+  raw converter's absolute output path (`extract_command`'s
+  `dcraw_emu` arm, `db/task/convert.rs`, proven by
+  `extract_commands_drive_their_tool`) and EXIF from CR2/DNG/HEIC
+  surfacing as `taken` (`probe.rs`'s `exif_taken` is generic over any
+  TIFF/EXIF container, so DNG rides the same path CR2 and HEIC do,
+  proven by `raws_and_heics_date_by_their_headers`).
 - **media #4** — *withdrawn.* The `lanli:file` cap and the scoped
   write path are no longer wanted; the librarian holds no pen.
-- **media #5** — `phash` on the probe: a 64-bit dHash of the
-  display-space raster, recorded once like dimensions are.
+- **media #5** — landed (2026-09-08): `phash` on the probe — a
+  64-bit dHash of the display-space raster, gated by a `phash_read`
+  flag exactly like `date_read`/`tags_read` so old records get one
+  re-sweep and are never retried forever. `FactsRow` carries it.
 - **media #6** — the face sidecar as an optional converter, `faces`
   on the probe versioned by `FACE_MODEL`, and the crop door so a
   shelf can show a chip without lanli holding a byte.
-- **media #7** — tree moves carry the mover on the ping — still
-  wanted, now for *attribution*: a hand move is a told, and told has
-  an author.
+- **media #7** — landed (2026-09-08): tree moves carry the mover on
+  the ping (`POST /tree/mv`'s broadcast), scoped to every household
+  name that already owns a record — `tree/` is one shared room, not
+  partitioned per user, so that's who could already see the move; an
+  anonymous share-link reader gets nothing.
 - **dacru #1** — the ingest run id on the wire (landed): the
   arrival's spine.
 - **dacru #2** — the facet room's verb matrix (date, topic, person;
@@ -690,44 +863,69 @@ against a real media. The fed lanes are not for this.
 
 ## Open questions — parked, not lost
 
-- **Settling for arrivals that never end** — a `Downloads/` that
-  gets a file a day, a phone chain: is it one open arrival forever,
-  or a day at a time (`SINGLE_GAP_SECS` says a day)? The settle line
-  must not fire daily for a drip.
-- **`by-topic/`'s vocabulary** — open label set from descriptions vs
-  a household taxonomy. Lean open: people correcting labels *is* the
-  taxonomy emerging, and hand moves feed it without a card.
-- **`search/` as a directory** — `ls 'search/rental contract/'`
-  materializing the folded search as symlinks: the smart-folder
-  trick, legitimate under the discipline rule (the view exists), and
-  the single most alive thing a terminal user could meet. Parked on
-  its costs: query-as-dirname encoding (slashes), cache, readdir
-  latency.
-- **Rendered shelf filenames** — captions as filenames
-  (`2019-07-04 lake dock.jpg`) would make `ls` read like an album,
-  and name churn breaks rsync and scripts. Leaned: xattrs deliver
-  most of it with none of the churn; park the renames.
-- **`mv` shelf → `tree/`** — "render becomes filing" is one verb
-  away and deliberately not taken: it re-opens the door between
-  views and placement this design just closed. Revisit only with a
-  person asking for it.
-- **The image-embedding pick and tier 3** — vectors as evidence for
-  semantic search; the criterion stands (≥10 images/s on a household
-  CPU, ≤500 MB weights, sidecar only). Off until a box serves
-  embeddings.
-- **Contact sheets for the look** — tile 9–16 thumbs into one image,
-  caption the sheet in one small call, individual looks on nudge or
-  when the sheet says the members differ. Try after near-dups land.
-- **A golden set** — the 33-file corpus, the polaroids, the wedding
-  JPEG, frozen with expected *descriptions* and a non-gating bench
-  printing agreement per `JUDGE_VERSION`.
-- **Quiet hours** — `JUDGE_BUDGET` caps count, not when; a window
-  ("only when the big box's queue is empty") turns the first pass
-  into nights.
-- **Nudge from observation** — media accesses nudging implicitly via
-  vreji instead of callers calling the door. Explicit door first.
-- **Cross-node fanout** — the wire's chapter; the ping shape is the
-  contract.
+- **Settling for arrivals that never end — settled 2026-09-08, seam
+  7.** The question: a `Downloads/` that gets a file a day, a phone
+  chain — is it one open arrival forever, or a day at a time
+  (`SINGLE_GAP_SECS` says a day)? The settle line must not fire daily
+  for a drip. **The ruling:** a day at a time, and the line only says
+  something when that day actually carried something new. Every
+  arrival — a drop's batch, an ingest run's batch, or (for records from
+  before either stamp) one owner's unstamped chain — buckets a second
+  time by the calendar day its members were recorded
+  (`Facts::created`, UTC), so a batch a live watch reuses forever still
+  gets exactly one row per day it carried something, never a row for a
+  quiet day and never one row held open. `SETTLE_SECS` sits at or above
+  the chain gaps (`GROUP_GAP_SECS`/`SINGLE_GAP_SECS`) on purpose, so a
+  settled day can never regain a member under its own id and the line
+  is never said twice. Built in `slepau/lanli/src/arrivals.rs`; gated
+  by `arrivals::tests::a_never_ending_ingest_gets_one_row_per_day_it_
+  actually_carried_something`.
+- **`by-topic/`'s vocabulary — moot, 2026-09-08.** There is no
+  `by-topic/` shelf to give a vocabulary to: a topic is
+  `group-by-<label>` as a *layout* over whatever labels exist
+  (`docs/kurji.md`). The open-set lean needed no decision in the end —
+  people correcting labels is the taxonomy emerging, and a correction
+  now reaches `POST /resolve` immediately rather than waiting for a
+  pass.
+- **`search/` as a directory — a seam, as a named bonus.**
+  `docs/kurji.md` settles the shape: `kurji/search/` resolves and never
+  lists, materializing a transient view per readdir with no state
+  after. It ships when its costs (query-as-dirname encoding, readdir
+  latency) are paid — a bonus, never a milestone.
+- **Rendered shelf filenames — answered by kurji, 2026-09-08.** Names
+  derive from **immutable facts** (datetime + hash tiebreak, extension
+  always kept), never from a caption. Churn only bites when a name
+  derives from a *mutable* judgment; a fact-derived name is
+  rsync-stable forever. The caption renames stay parked for good;
+  xattrs carry the rest.
+- **`mv` shelf → `tree/` — a named refusal, permanently.**
+  `docs/kurji.md` closed this door on purpose, and the mount now
+  refuses the verb with a sentence rather than moving a file. It
+  re-opens the boundary between views and placement that the whole
+  design exists to hold. Revisit only with a person asking for it, and
+  then as a design question, not a patch.
+- **The image-embedding pick and tier 3 — post-1.0.** The criterion
+  stands (≥10 images/s on a household CPU, ≤500 MB weights, sidecar
+  only). Off until a box serves embeddings.
+- **Contact sheets for the look — post-1.0.** Try after near-dups,
+  which have now landed: the Hamming cluster is the natural unit for a
+  sheet, so this is strictly cheaper than it was.
+- **A golden set — post-1.0, named.** With `describe_group` replacing
+  verdicts, a frozen corpus with expected *descriptions* is the only
+  honest way to know a `JUDGE_VERSION` bump improved anything — but it
+  needs a real model and real money per run, and 1.0 must not gate on
+  model quality. Named as the thing that should exist before the prompt
+  is tuned again.
+- **Quiet hours — post-1.0.** `JUDGE_BUDGET` caps count, not when; a
+  window ("only when the big box's queue is empty") is a comfort, not a
+  correctness need. Watch discipline (seam 7) took the case that
+  actually mattered: nothing is spent on a file still being written.
+- **Nudge from observation — a named refusal, for now.** The explicit
+  door ships and stands; nudging implicitly from vreji accesses is a
+  second mechanism doing the first one's job, and would spend the look
+  budget on whatever a crawler touched.
+- **Cross-node fanout — post-1.0.** The wire's chapter; the ping shape
+  is the contract, and nothing in the render layer needs the fanout.
 
 Retired, not parked: `_proposed/` staging dirs in the mount — the
 facet verbs are that idea done right (the `mv` *is* the answer).

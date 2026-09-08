@@ -28,7 +28,7 @@
 	import All from "./All.svelte";
 	import Albums from "./Albums.svelte";
 	import Attic from "./Attic.svelte";
-	import Filing from "./Filing.svelte";
+	import Views from "./Views.svelte";
 	import { actions, db, editing_id$, lens$, search$, kind$, sort$, view_list$ } from "./store";
 	import Details from "./Details.svelte";
 	import notifications from "@stores/notifications";
@@ -36,7 +36,7 @@
 	import { identity$ } from "@stores/chrome";
 	import { user_assert_logged_in, user_claims } from "@stores/user";
 	import { bytes_to_pretty } from "@utils/utils";
-	import { drop_dir } from "./drop_paths";
+	import { drops_from_data_transfer } from "./drop_paths";
 	import { filing_line } from "./librarian";
 	import { fetchE } from "@utils/network";
 
@@ -161,58 +161,24 @@
 	 * sat — `{file, path}`, path relative to the drop root with the folder's
 	 * own name first (`Photos 2019/june`; a file dropped bare is `""`) — so
 	 * media can file the folder as one group (docs/lanli.md, Groups). The
-	 * items must be read before the first `await`: the list empties once the
-	 * event is over.
+	 * walk itself is `drop_paths.js`'s `drops_from_data_transfer`, shared
+	 * with a view's own drop (`ViewPage.svelte`) — the items are read
+	 * before the first `await` inside it: the list empties once the event
+	 * is over.
 	 */
 	async function drop(ev) {
 		// Prevent default behavior (Prevent file from being opened)
 		ev.preventDefault();
 		dragging = 0;
 
-		let drops = [];
-
-		if (ev.dataTransfer.items) {
-			// Use DataTransferItemList interface to access the file(s)
-			const taken = [...ev.dataTransfer.items]
-				.filter((v) => v.kind === "file")
-				.map((v) => ({ entry: v.webkitGetAsEntry?.() ?? null, file: v.getAsFile() }));
-			try {
-				drops = (
-					await Promise.all(
-						taken.map(({ entry, file }) =>
-							entry ? walk(entry) : file ? [{ file, path: "" }] : [],
-						),
-					)
-				).flat();
-			} catch {
-				notifications.add({ value: "Couldn't read that folder.", timeout: 5000 });
-				return;
-			}
-		} else {
-			// Use DataTransfer interface to access the file(s)
-			drops = [...ev.dataTransfer.files].map((file) => ({ file, path: "" }));
+		let drops;
+		try {
+			drops = await drops_from_data_transfer(ev.dataTransfer);
+		} catch {
+			notifications.add({ value: "Couldn't read that folder.", timeout: 5000 });
+			return;
 		}
 		if (drops.length) actions.media.post_many(drops);
-	}
-
-	/**
-	 * Every file under an entry, with where it sat. `readEntries` answers a
-	 * batch at a time — it's done when a batch comes back empty.
-	 */
-	async function walk(entry) {
-		if (entry.isFile) {
-			const file = await new Promise((res, rej) => entry.file(res, rej));
-			return [{ file, path: drop_dir(entry.fullPath) }];
-		}
-		if (!entry.isDirectory) return [];
-		const reader = entry.createReader();
-		const out = [];
-		for (;;) {
-			const batch = await new Promise((res, rej) => reader.readEntries(res, rej));
-			if (!batch.length) break;
-			for (const child of batch) out.push(...(await walk(child)));
-		}
-		return out;
 	}
 </script>
 
@@ -237,10 +203,10 @@
 		<!-- Albums (anchor wave 2c): notes surfaced as galleries — the shelf,
 		     and one album open at `/albums/<note id>`. -->
 		<Route path="albums/*rest" component={Albums} />
-		<!-- Filing (M5): the librarian's suggestions — the inbox's media room.
-		     Home's strip lands here; accept runs with your session, undo is
-		     one tap. -->
-		<Route path="filing" component={Filing} />
+		<!-- Views (docs/kurji.md): the builder and the built page both live
+		     under one splat — a room beside Library/Albums/Attic, not a new
+		     island (the phase 7 brief). -->
+		<Route path="views/*rest" component={Views} />
 		<Route component={All} />
 	</Router>
 

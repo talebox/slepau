@@ -79,3 +79,91 @@ fn a_savefile_boots_into_the_spine_and_the_second_boot_never_reads_it() {
 	assert!(body.contains("hello spine"));
 	box_.shut_down();
 }
+
+/// `docs/kurji.md`'s seam 1, migration half: a savefile from before the
+/// tier retired — `tier: "curated"|"kept"` plus curated-only `shared` —
+/// still loads, and the gallery it renders is unchanged. `curated` folds
+/// to on the counter, `kept` off; the old wall's absence of a `shared` key
+/// on `kept` folds to `false`, same as the field always defaulted.
+#[test]
+fn an_old_tier_field_folds_and_the_gallery_stays_the_same() {
+	let spawn = Spawn::new("media_spine", "tier_fold");
+
+	let curated_id = media::db::MediaId::from(43u64).to_quint();
+	let kept_id = media::db::MediaId::from(44u64).to_quint();
+	fs::write(
+		spawn.path(&format!("media/{curated_id}")),
+		b"on the counter",
+	)
+	.unwrap();
+	fs::write(spawn.path(&format!("media/{kept_id}")), b"off the counter").unwrap();
+	fs::write(
+		spawn.path("media.db.json"),
+		json!({
+			"media": [
+				{
+					"id": curated_id,
+					"name": "gallery.png",
+					"tier": "curated",
+					"shared": true,
+					"meta": { "type": "image/png" },
+				},
+				{
+					"id": kept_id,
+					"name": "attic.png",
+					"tier": "kept",
+					"meta": { "type": "image/png" },
+				},
+			],
+			"by_owner": { "john12": [&curated_id, &kept_id] },
+		})
+		.to_string(),
+	)
+	.unwrap();
+
+	let mut box_ = spawn.start();
+	let cookie = node::super_admin(&box_, "john12", "john12");
+
+	// The gallery, as the owner sees it (`on_display` is `DB::on_the_counter`,
+	// the same predicate the paged gallery view filters on): the old
+	// `curated` record still shows, the old `kept` one still doesn't.
+	let (status, body) = request(
+		box_.ports.media,
+		"GET",
+		"/timeline?undated=true",
+		None,
+		Some(&cookie),
+	);
+	assert_eq!(status, 200, "{body}");
+	let timeline: serde_json::Value =
+		serde_json::from_str(body.split_once("\r\n\r\n").unwrap().1).expect("a json body");
+	let entries = timeline["entries"].as_array().expect("entries");
+	let on_display = |id: &str| {
+		entries
+			.iter()
+			.find(|e| e["id"] == id)
+			.unwrap_or_else(|| panic!("{id} missing from the timeline: {entries:?}"))["on_display"]
+			.as_bool()
+			.unwrap()
+	};
+	assert!(
+		on_display(&curated_id),
+		"the old curated record is on the counter still"
+	);
+	assert!(!on_display(&kept_id), "the old kept record is still off it");
+
+	// The old `shared` bit survived the fold onto the new plain field too
+	let (status, body) = request(
+		box_.ports.media,
+		"GET",
+		&format!("/{curated_id}?raw=true"),
+		None,
+		None,
+	);
+	assert_eq!(
+		status, 200,
+		"the shared record reads out logged-out: {body}"
+	);
+
+	box_.shut_down();
+}

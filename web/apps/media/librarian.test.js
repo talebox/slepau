@@ -7,11 +7,15 @@ import { reads_label,
 	day_of,
 	ts_of_day,
 	when_label,
+	when_of,
 	by_label,
 	heard_excerpt,
 	heard_rows,
 	HEARD_EXCERPT,
 	filing_line,
+	era_bands,
+	guess_targets,
+	with_guesses,
 } from "./librarian.js"
 
 test("the librarian's hits become a unique id list, rank kept", () => {
@@ -102,4 +106,79 @@ test("the filing line says what is searchable, and stays quiet when there's noth
 		filing_line({ facts: 1027 }, { settled: true }),
 		"Librarian: 1,027 filed. Everything's searchable.",
 	)
+})
+
+test("when_of reads a date the way a person writes it", () => {
+	assert.equal(when_of("1999"), "1999")
+	assert.equal(when_of("1999-7"), "1999-07")
+	assert.equal(when_of("1999/07/04"), "1999-07-04")
+	assert.equal(when_of("July 1999"), "1999-07")
+	assert.equal(when_of("jul 1999"), "1999-07")
+	assert.equal(when_of("1999 october"), "1999-10")
+	assert.equal(when_of("summer 1999"), "1999-07")
+	assert.equal(when_of("Fall 2003"), "2003-10")
+	assert.equal(when_of("July 4th 1999"), "1999-07-04")
+	assert.equal(when_of("4 july 1999"), "1999-07-04")
+	assert.equal(when_of("nonsense"), null)
+	assert.equal(when_of("1999-13"), null)
+	assert.equal(when_of(""), null)
+})
+
+test("era_bands bands a run of the same guess, and never counts anything", () => {
+	const e = (id, when_guess) => ({ id, when_guess })
+	const out = era_bands([
+		e(1, "1990s"),
+		e(2, "1990s"),
+		e(3, undefined),
+		e(4, "1990s"),
+		e(5, "1994"),
+	])
+	// A run collapses to one band head; a gap re-opens the same guess as a
+	// fresh band instead of silently re-joining it; a plain entry between
+	// two guessed ones carries no guess of its own.
+	assert.deepEqual(
+		out.map((v) => v.guess ?? `#${v.entry.id}`),
+		["1990s", "#1", "#2", "#3", "1990s", "#4", "1994", "#5"],
+	)
+	// No band, no count, anywhere in the shape — just heads and entries
+	for (const v of out) assert.ok(("guess" in v) !== ("entry" in v))
+	assert.deepEqual(era_bands([]), [])
+	assert.deepEqual(
+		era_bands([e(1, undefined)]).map((v) => v.guess ?? `#${v.entry.id}`),
+		["#1"],
+	)
+})
+
+test("guess_targets asks for a hash once — present, undecided, and not already asked", () => {
+	const entries = [
+		{ id: 1, blake3: "aaa" },
+		{ id: 2, blake3: "bbb", when_guess: "1990s" }, // already carries a guess
+		{ id: 3 }, // no hash at all — not a candidate
+		{ id: 4, blake3: "aaa" }, // same hash as #1, asked once
+	]
+	assert.deepEqual(guess_targets(entries), ["aaa"])
+	// A hash this session already asked about doesn't come back, even
+	// though it still carries no guess — absence is an answer, not a gap
+	assert.deepEqual(guess_targets(entries, new Set(["aaa"])), [])
+	assert.deepEqual(guess_targets([]), [])
+	assert.deepEqual(guess_targets(undefined), [])
+})
+
+test("with_guesses folds a batch in without inventing or overwriting a guess", () => {
+	const entries = [
+		{ id: 1, blake3: "aaa" },
+		{ id: 2, blake3: "bbb", when_guess: "1970s" },
+		{ id: 3, blake3: "ccc" }, // the reply says nothing about this one
+		{ id: 4 },
+	]
+	const out = with_guesses(entries, { aaa: "1990s", bbb: "2000s" })
+	assert.deepEqual(
+		out.map((v) => v.when_guess),
+		["1990s", "1970s", undefined, undefined],
+	)
+	// Untouched entries are the same objects — no needless churn
+	assert.equal(out[1], entries[1])
+	assert.equal(out[3], entries[3])
+	assert.deepEqual(with_guesses(entries, {}), entries)
+	assert.deepEqual(with_guesses([], { aaa: "1990s" }), [])
 })

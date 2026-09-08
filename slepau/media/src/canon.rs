@@ -33,10 +33,15 @@
 //!   change touched refuses and names that change's seq; a batch is
 //!   all-or-nothing (rehearsed on a copy before a row moves).
 
+use std::collections::HashSet;
+
 use auth::UserClaims;
 use axum::{Extension, Json};
 use common::{
-	client_ip::ClientIp, socket::ResourceSender, utils::LockedAtomic, vreji::log_actor_id,
+	client_ip::ClientIp,
+	socket::{ResourceMessage, ResourceSender},
+	utils::LockedAtomic,
+	vreji::log_actor_id,
 };
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -182,7 +187,7 @@ pub async fn mv(
 	Json(body): Json<MvIn>,
 ) -> Result<Json<Done>, (StatusCode, String)> {
 	logged_in(&user_claims)?;
-	let (id, seqs) = {
+	let (id, seqs, witnesses) = {
 		let mut db = db.write().unwrap();
 		let user = user_claims.user.clone();
 		let tree = db.tree_mut();
@@ -195,11 +200,22 @@ pub async fn mv(
 			.mv(id, new_parent, body.new_name.as_deref())
 			.map_err(|e| (StatusCode::CONFLICT, e))?;
 		let seqs = db.flush_tree(&user);
-		(id, seqs)
+		// `tree/` is one shared room, not partitioned per user — every
+		// household name that has ever owned a record already sees it, and
+		// that's who a hand move is a told *for* (docs/lanli.md, media #7).
+		// An anonymous share-link viewer never appears here, and gets nothing.
+		let witnesses: HashSet<String> = db.known_users();
+		(id, seqs, witnesses)
 	};
 	crate::serve::conf().notify_saved();
 	log_actor_id("media_tree_mv", ip.0, &user_claims.user, id.inner());
-	tx_resource.send("tree".into()).ok();
+	tx_resource
+		.send(ResourceMessage::from((
+			"tree",
+			witnesses,
+			&user_claims.user,
+		)))
+		.ok();
 	Ok(Json(Done { id, seqs }))
 }
 
@@ -590,7 +606,7 @@ mod tests {
 	use serde_json::{Value, json};
 
 	use super::*;
-	use crate::db::{Media, Tier};
+	use crate::db::Media;
 
 	fn test_ip() -> ClientIp { ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
 
@@ -907,7 +923,7 @@ mod tests {
 			w.add(
 				Media {
 					id,
-					tier: Tier::Kept,
+					counted: false,
 					meta,
 					..Default::default()
 				},
@@ -983,6 +999,77 @@ mod tests {
 		let base = tree.lookup(Tree::root(), "tree").unwrap();
 		assert_eq!(tree.lookup(base, "pictures"), Some(dir));
 		assert_eq!(tree.lookup(dir, "img.jpg"), Some(child));
+	}
+
+	/// media #7 — a hand move is a told, and a told has an author: the
+	/// mover rides the ping so lanli can credit it. `tree/` is one shared
+	/// room, so scoping means "every household name that could already see
+	/// it" — never an anonymous share-link reader.
+	#[tokio::test]
+	async fn a_move_names_its_mover_and_reaches_only_who_could_already_see_it() {
+		let db = new_db();
+		{
+			let mut w = db.write().unwrap();
+			let id = w.new_id();
+			w.add(
+				Media {
+					id,
+					name: "keepsake.jpg".into(),
+					meta: crate::db::meta::FileMeta::from(&b"keepsake".to_vec()),
+					..Default::default()
+				},
+				"anna".into(),
+			);
+			let id = w.new_id();
+			w.add(
+				Media {
+					id,
+					name: "album.jpg".into(),
+					meta: crate::db::meta::FileMeta::from(&b"album".to_vec()),
+					..Default::default()
+				},
+				"bob".into(),
+			);
+		}
+		let a = call(&db, "anna", "mkdir", json!({"parent": "", "name": "a"}))
+			.await
+			.unwrap();
+		let b = call(&db, "anna", "mkdir", json!({"parent": "", "name": "b"}))
+			.await
+			.unwrap();
+
+		let (tx, mut rx) = tokio::sync::broadcast::channel(8);
+		mv(
+			test_ip(),
+			Extension(db.clone()),
+			Extension(user("anna")),
+			Extension(tx),
+			Json(MvIn {
+				id: a.to_quint(),
+				new_parent: b.to_quint(),
+				new_name: None,
+			}),
+		)
+		.await
+		.unwrap();
+
+		let msg = rx.try_recv().expect("the move pings");
+		assert_eq!(msg.message.resource, "tree");
+		let mover: String =
+			serde_json::from_str(msg.message.value.as_deref().unwrap()).unwrap();
+		assert_eq!(
+			mover, "anna",
+			"the ping names who moved it — a told's author"
+		);
+		let witnesses = msg.users.expect("scoped, not a bare broadcast");
+		assert!(
+			witnesses.contains("anna") && witnesses.contains("bob"),
+			"household names who could already see the tree get the ping: {witnesses:?}"
+		);
+		assert!(
+			!witnesses.contains("public"),
+			"an anonymous reader gets nothing"
+		);
 	}
 
 	#[tokio::test]

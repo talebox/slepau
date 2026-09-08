@@ -11,14 +11,16 @@
 //! name to both its schema and its runner. Adding a tool means writing the
 //! module and adding one `ToolSpec` entry here.
 
+pub mod about;
 pub mod basic;
 pub mod execute;
 pub mod find_photos;
 pub mod gen_chart;
 pub mod gen_image;
-pub mod review_filing;
+pub mod lanli_client;
 pub mod system_info;
 pub mod tell_librarian;
+pub mod views;
 pub mod weather;
 pub mod web_search;
 
@@ -104,15 +106,10 @@ pub static TOOLS: &[ToolSpec] = &[
 		definition: system_info::definition,
 		runner: Runner::Blocking(system_info::run),
 	},
-	// Not `execute`: it acts only with the user's own rights, on the
-	// user's own say-so — which is why it lives in the default whitelist.
-	ToolSpec {
-		name: "review_filing",
-		definition: review_filing::definition,
-		runner: Runner::Blocking(review_filing::run),
-	},
-	// Same footing: the librarian answers with the user's own token, so
-	// these only ever see (and say things about) what the user owns.
+	// The librarian answers with the user's own token, so these only ever
+	// see (and say things about) what the user owns. The cards tool
+	// (`review_filing`) never ships (docs/lanli.md, seam 4) — the
+	// librarian holds no pen to review a filing with any more.
 	ToolSpec {
 		name: "find_photos",
 		definition: find_photos::definition,
@@ -122,6 +119,20 @@ pub static TOOLS: &[ToolSpec] = &[
 		name: "tell_librarian",
 		definition: tell_librarian::definition,
 		runner: Runner::Blocking(tell_librarian::run),
+	},
+	// Seam 9's trio: `search` (find_photos, above), `about` and `views` —
+	// each a plain GET with the asker's own token, never tavla's service
+	// identity, never proposing or acting (docs/lanli.md, seam 9;
+	// `shelves` superseded by kurji's `views`, docs/timeline.md phase 7).
+	ToolSpec {
+		name: "about",
+		definition: about::definition,
+		runner: Runner::Blocking(about::run),
+	},
+	ToolSpec {
+		name: "views",
+		definition: views::definition,
+		runner: Runner::Blocking(views::run),
 	},
 ];
 

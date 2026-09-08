@@ -23,8 +23,9 @@ pub struct ToolContext {
 	/// Where media listens; generated images land there. `None` = no media
 	/// on this box, `gen_image` refuses.
 	pub media_url: Option<String>,
-	/// Where lanli listens; `review_filing` reads (and answers) the
-	/// librarian's proposals there. `None` = no librarian, the tool refuses.
+	/// Where lanli listens; `find_photos`/`tell_librarian` read and tell it
+	/// things with the asking user's own token. `None` = no librarian, the
+	/// tools refuse.
 	pub lanli_url: Option<String>,
 	/// Engines the embedded metasearch queries (searxng-rs engine names).
 	pub search_engines: Vec<String>,

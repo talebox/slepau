@@ -145,6 +145,11 @@ struct FactsRowIn {
 	tier: String,
 	/// How it arrived: `{how: "drop"|"ingest", batch}` — media's stamp.
 	arrival: Option<ArrivalIn>,
+	/// The probe's 64-bit dHash (media's `FactsRow::phash`, ask #5) —
+	/// pulled to the row's own top the same way media hands it over, so
+	/// the near-dup rung never unwraps `probe` for the one field it reads
+	/// (`crate::clusters`, seam 8).
+	phash: Option<u64>,
 }
 
 #[derive(Deserialize, Default, Debug, Clone)]
@@ -424,6 +429,13 @@ fn derive(
 				.filter(|a| a.how == "drop")
 				.map(|a| a.path.clone())
 				.unwrap_or_default(),
+			ingest: row
+				.arrival
+				.as_ref()
+				.filter(|a| a.how == "ingest")
+				.map(|a| a.batch.clone())
+				.unwrap_or_default(),
+			phash: row.phash,
 			pixels: row
 				.probe
 				.as_ref()
@@ -529,28 +541,23 @@ pub async fn sweep_service(
 								stats.ms,
 							]);
 						}
-						// The semantic pass — tiers 2–4 + proposals, budgeted,
+						// The semantic pass — evidence and judgment, budgeted,
 						// nudged dirs and hashes first. Idles without
-						// upstreams; the free cluster rung and the date
-						// proposals run regardless.
+						// upstreams; the free cluster rung and the
+						// deterministic floor stand regardless.
 						let nudges = take_nudges();
 						let token = auth::service::mint("lanli");
-						let (p, moved, proposals_moved) =
+						let (p, moved) =
 							pass::pass_once(&pass_env, &token, &client, &db, &nudges).await;
 						// Written down while it's fresh: a pass's judgments were
 						// paid for in model calls, and a told fact can't be
 						// recomputed at all — neither waits for a shutdown
-						let spent =
-							p.look_calls + p.hear_calls + p.judge_calls + p.embedded + p.filed;
-						if stats.changed > 0 || moved || proposals_moved || spent > 0 {
+						let spent = p.look_calls + p.hear_calls + p.judge_calls + p.embedded;
+						if stats.changed > 0 || moved || spent > 0 {
 							common::init::save_db(crate::serve::conf(), &db, false);
 						}
 						if moved {
 							resource_tx.send("facets".into()).ok();
-						}
-						if proposals_moved {
-							// The inbox re-requests off this
-							resource_tx.send("proposals".into()).ok();
 						}
 						if p.judge_calls + p.judge_hits + p.judge_refusals > 0 {
 							// The judgment's meter — the landlord clause,
@@ -594,10 +601,6 @@ pub async fn sweep_service(
 								p.clusters,
 								p.ms,
 							]);
-						}
-						if p.proposals > 0 {
-							// emitted; accepted/dismissed/undone ride the doors
-							log_node("lanli_proposals", [p.proposals, 0, 0, 0, 0]);
 						}
 						failing = false;
 						due = Some(tokio::time::Instant::now() + period());
@@ -784,6 +787,39 @@ mod tests {
 		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
 		assert_eq!(facts[&"ff".to_string()].source, rules::DateSource::Mtime);
 		assert!(!facts[&"ff".to_string()].kept, "missing tier is curated");
+	}
+
+	/// media's `arrival.batch` is the ingest run's own stamp
+	/// (`ingest_<ts>_<rand>`) exactly as it is the drop's — `crate::
+	/// arrivals` (seam 7) needs it to tell one ingest run from another,
+	/// which the join dropped silently before this seam (only a drop's
+	/// batch rode `Facts::drop`). The phash rides too, untouched, for the
+	/// near-dup rung (seam 8).
+	#[test]
+	fn an_ingest_batch_and_a_phash_ride_the_row() {
+		let mut row = facts_row("gg", "shot.jpg", "image/jpeg", None);
+		row.arrival = Some(ArrivalIn {
+			how: "ingest".into(),
+			batch: "ingest_1_abc".into(),
+			path: String::new(),
+		});
+		row.phash = Some(0xDEAD_BEEF);
+		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
+		let g = &facts[&"gg".to_string()];
+		assert_eq!(g.arrived, "ingest");
+		assert_eq!(g.ingest, "ingest_1_abc");
+		assert!(g.drop.is_empty(), "an ingest never wears a drop batch");
+		assert_eq!(g.phash, Some(0xDEAD_BEEF));
+
+		// A drop never wears an ingest batch either
+		let mut row = facts_row("hh", "shot2.jpg", "image/jpeg", None);
+		row.arrival = Some(ArrivalIn {
+			how: "drop".into(),
+			batch: "drop_1".into(),
+			path: String::new(),
+		});
+		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
+		assert!(facts[&"hh".to_string()].ingest.is_empty());
 	}
 
 	#[test]

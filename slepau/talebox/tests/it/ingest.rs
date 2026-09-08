@@ -428,10 +428,13 @@ impl TreeView {
 	}
 }
 
-/// Every ingest-born record is `kept` — the attic, invisible to the
-/// gallery, the pages and the quota by construction (`DB::get_all` filters
-/// on the tier; media's own suites pin the views). One record per unique
-/// hash, all owned by `owner`.
+/// Every ingest-born record is off the counter (`docs/kurji.md`'s
+/// `DB::on_the_counter`) — invisible to the gallery, the pages and the
+/// quota by construction (`DB::get_all` filters on it; media's own suites
+/// pin the views). The provenance fact says so on its own — an ingest
+/// stamps `arrival {how: ingest}` and never puts a hand on the counter —
+/// so that fact, not a retired tier field, is what this checks. One
+/// record per unique hash, all owned by `owner`.
 fn assert_kept(db: &Value, blobs: &HashMap<String, Vec<u8>>, owner: &str) {
 	let media = db["media"]
 		.as_array()
@@ -457,16 +460,17 @@ fn assert_kept(db: &Value, blobs: &HashMap<String, Vec<u8>>, owner: &str) {
 			"{hex} is a record with no fixture file"
 		);
 		assert_eq!(
-			record["tier"], "kept",
-			"an ingested blob lives in the attic: {record}"
+			record["counted"], false,
+			"no hand put an ingested blob on the counter: {record}"
 		);
-		assert!(
-			record.get("shared").is_none_or(|v| v.is_null()),
-			"a kept record has no shared bit to leak: {record}"
+		assert_eq!(
+			record["shared"], false,
+			"nothing ingested is shared by default: {record}"
 		);
 		// Stamped with its run (docs/lanli.md, Groups): dacru's
 		// `ingest_<ts36>_<rand>` rides `X-Batch` and media keeps it as
-		// `arrival {how: ingest, batch}`
+		// `arrival {how: ingest, batch}` — the provenance fact
+		// `DB::on_the_counter` reads instead of a stored tier
 		assert_eq!(
 			record["arrival"]["how"], "ingest",
 			"an ingested record knows how it came: {record}"

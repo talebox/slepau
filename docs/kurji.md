@@ -143,9 +143,20 @@ tell "nothing said yet" from "folders only" apart.
 by-person | by-kind | group-by-<label>`, plus a naming scheme.
 The old facets stop being special — `by-date/` is just
 `view(everything, layout: by-date)` — and the starter set ships as
-exactly that: a few pre-made views (timeline, people, recent
+exactly that: a few pre-made views (timeline, added by hand, recent
 arrivals) that are worked examples, not fixtures; delete them and
-nothing breaks.
+nothing breaks. They mint on a person's first touch of their views,
+the listing or a create alike.
+
+Two lines of that are precise, not loose. The middle starter is
+**added by hand** (`arrival: drop` — the tier's meaning job, and what
+`DB::ensure_starters` builds); "people" was a typo for a view nothing
+mints. And `view(everything, layout: by-date)` is the *starter*, not
+the legacy `GET /media/timeline` door: the door is the counter's own
+listing and deliberately never sees the attic, while the `timeline`
+starter is a view over the whole corpus, attic included. Two
+surfaces, two jobs — the door is what the gallery pages, the view is
+what a renderer resolves.
 
 **The fence** is the view's corrections, and the reason it sharpens
 forever: dropping a file in is a told that makes the filter true;
@@ -184,7 +195,11 @@ drop-in runs the table above per filter in the view's membership,
 writes the told it needs through lanli's `POST /correct` **as the
 person** (their own token, never kurji's service identity), and only
 then joins `fence.in_` — visible at once, before lanli's next pass
-ever folds the told in. A folder-referenced view (`research/`'s shape)
+ever folds the told in. A label rides across as a *label*
+(`POST /correct {b3s, text, label}`), not only as the sentence: the
+reader that pulls a topic out of words needs a model, and "always
+invertible" has to hold on a box that has none — otherwise the drop
+lands in the fence and no other room in the house ever agrees. A folder-referenced view (`research/`'s shape)
 refuses a drop outright: entering it is a real `mv`, not this door's
 verb.
 
@@ -368,7 +383,16 @@ both in `slepau/lanli/src/pass.rs`:
    folds the fence on top of `DB::resolve_membership` so a mount and a
    web listing can never disagree; `DB::fence_view` is the two verbs,
    `DB::view_edge` the honesty line (`slepau/media/src/db/views.rs`).
-   Gate: a drag-out survives a re-sweep
+   **Fixed 2026-09-08 (the blind hunt's first red):** every meaning
+   filter is asked of lanli *before* a DB lock is taken and over an
+   async client (`views::lanli_resolve`, `views::answered`), and a
+   drop-in's told is said between `DB::fence_plan` and
+   `DB::fence_commit` with no lock held. It used to be a blocking
+   client inside the async handlers, underneath a held read lock —
+   which meant the meaning half of every view answered *nothing at
+   all* on a box that actually had a librarian, and looked healthy
+   only because no shipped config named one (`config/media/dev.toml`
+   now does). Gate: a drag-out survives a re-sweep
    (`db::views::tests::a_drag_out_always_works_and_survives_a_resweep`);
    an undated drop into a date-range view refuses politely
    (`db::views::tests::an_undated_drop_into_a_date_range_view_refuses_politely`).
@@ -389,9 +413,17 @@ both in `slepau/lanli/src/pass.rs`:
    `by-person`/`group-by-<label>` degrade to one `ungrouped/` bucket
    until dacru has a meaning door of its own — a follow-up, not a
    silent misgroup.
-5. **The rename.** `media` → `kurji`: routes, targets, tokens, the
-   door's label — one seam, after the shape is proven under the old
-   name.
+5. **The rename — deliberately not taken 2026-09-08, a named absence.**
+   `media` → `kurji`: routes, targets, tokens, the door's label — one
+   seam, after the shape is proven under the old name. Phase 7 built
+   every other seam and proved the shape at the API and crate level, but
+   not yet behind a real nginx-fronted stack; the rename touches 328
+   files, 38 config lines, the routing table, a parcel target, the island
+   registry, every `MEDIA_*` env var and the counter wire, and the lanes
+   that would catch that fallout (`test e2e`, `test app`, a real mount)
+   belong to phase 8. **Take it as phase 8's first item**, before those
+   lanes run, so they prove the renamed shape rather than proving one
+   shape and shipping another.
 6. **Profiles — built 2026-09-08.** Rhythm evidence
    (`slepau/lanli/src/rhythm.rs`) + the device profile placard
    (`GET /devices`); the person profile (`POST`/`GET`/`DELETE
@@ -419,24 +451,47 @@ both in `slepau/lanli/src/pass.rs`:
 
 - **The write-semantics table — answered 2026-09-08.** Folded into
   "The fence" section above, verbatim, ahead of seam 3's build.
-- **The terminal view grammar.** `dacru view 'dogs' kind:image
-  tag:dog` — how small can the grammar stay and still be worth
-  having?
-- **Carry cadence — the heavy desk.** The skip ladder only refuses
-  the provably rebuildable; a 60 GB VM image is precious *and*
-  brutal to seal on every write. A per-watched-target policy, the
-  user's word only: `live` (default, settle-gated) | `at-rest` (seal
-  after N quiet minutes) | `daily` (one snapshot, phone-chain style)
-  | `never` (a named wall, receipted like a skip). With it: does the
-  pool chunk large blobs, or is every version of a big file a
-  near-full re-seal? Both answered before `watch ~` is honest on a
-  dev box.
-- **The projects view.** Folders-by-reference wearing placards —
-  lanli's group judgment at project scale ("a rust workspace, active
-  daily") — with cross-machine freshness ("which box has the newer
-  checkout") folded by dedup. The device-profile machinery one level
-  down; likely the starter set's fifth member on any watched dev box.
-- **Sharing scope.** A shared view is scoped to the sharer's reads at
-  render time — does the recipient's fence write into the sharer's
-  view, their own overlay, or nothing?
+- **The terminal view grammar — post-1.0, 2026-09-08.**
+  `kurji/search/` (resolves, never lists, no state outliving the
+  readdir) is the terminal's real answer and already ships as a named
+  bonus rather than a milestone. A parse-a-query CLI on top of it
+  earns nothing 1.0 needs.
+- **Carry cadence — answered 2026-09-08.** The second half answers
+  the first: **the pool already chunks.** `pool/src/chunker.rs` is
+  FastCDC (16K/64K/256K, `CHUNKER_VERSION` in every manifest, a
+  streaming cut that holds one chunk at a time), so a rewritten 60 GB
+  image is never a near-full re-seal — it is the changed chunks. The
+  expensive part is the read-and-hash pass that discovers *which*
+  chunks changed, and that is the only thing a cadence policy can
+  spend or save.
+
+  So the four modes collapse to two composable knobs per watched
+  target, plus the wall we already have: **settle** (don't pay a pass
+  on a file whose content changed less than this ago — the same
+  `SETTLE_SECS` seam 7 gates meaning-spend with; one window, two
+  consumers) and **at most** (never pay a pass on this target more
+  often than this). `live` is settle at its default; `at-rest` is
+  settle with a longer window; `daily` is `at most: 24h`, for a file
+  that is *never* quiet, like a running VM's disk; `never` joins
+  `dacru/src/rules.rs`'s skip ladder as a hand-placed rule and is
+  receipted like every other refusal.
+
+  The settle half ships with seam 7. The `at most` ceiling and the
+  hand-placed `never` are a small dacru addition on top, and `watch ~`
+  is honest on a dev box without them: the skip ladder already refuses
+  build output, and the settle window already refuses the file being
+  written this second.
+- **The projects view — post-1.0, 2026-09-08.** It is the
+  device-profile machinery one level down, and its interesting half —
+  "which box has the newer checkout" — needs cross-machine freshness
+  folded by dedup, which 1.0 does not build. Named as the starter
+  set's likely fifth member on a watched dev box.
+- **Sharing scope — answered 2026-09-08: the recipient gets their own
+  overlay.** A shared view is scoped to the sharer's reads at render
+  time; a recipient's fence writes into *their own* overlay of it,
+  never into the sharer's. A view is one person's exhibition — a
+  recipient must be able to take something out of their own window
+  without editing somebody else's, and a recipient dropping *into*
+  another person's view would be placement by proxy, which this design
+  refuses everywhere else.
 

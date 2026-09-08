@@ -373,6 +373,12 @@ told: ToldId → { b3s | group, text?, date?, label?, person?,
 - **Told** stays the one dataset nobody can re-derive, sealed with
   the savefile whole; scoped to what you own; `DELETE /told/{id}`
   (the author only) takes a word back and the next render forgets it.
+  It is a table, and it reads like one: `GET /told` with no `b3`
+  answers **your own words, newest first** (author-scoped, like the
+  delete it makes discoverable — without it nothing can show a person
+  what they said, nor learn the id that delete wants), while `GET
+  /told?b3=` stays the per-content lookup. Fixed 2026-09-08: the bare
+  listing used to answer `[]` for its own author.
 - **A hand move is the strongest word.** A person's move into
   `tree/<path>` is remembered against the file's group as `filed by
   hand → <path>` and rides into the next judgment — a `Downloads/`
@@ -403,8 +409,19 @@ The reader survives whole: `POST /when` turns a sentence into
 only when it finds nothing. On top of it, one correction door:
 
 ```
-POST /correct { b3s | group, text }     → told with structure
+POST /correct { b3s | group, text, label? }  → told with structure
 ```
+
+`label` is the topic named outright by a caller that already knows it
+— kurji's drop-in into a label view (`docs/kurji.md`'s "a label is
+**always invertible**") — and it wins over anything the reader pulls
+out of the sentence. It matters most on a box with **no model at
+all**: the reader is the only other way a `label` ever gets set, so
+without this field a drop-in wrote words that `POST /resolve
+{label}` could never find again. (Built 2026-09-08; the field used to
+be accepted and silently dropped.) `person` still has no such path —
+`docs/faces.md`'s naming is its own seam — and `event` has no told
+field at all; both stay honestly empty, by name, not by accident.
 
 A `group` targets a whole pile at once — the 27-scan gate: name the
 band, not each scan; resolved against the live groups at read time, so
@@ -775,20 +792,25 @@ by `tests/it/lanli.rs`:
    (`docs/kurji.md`).** tavla's tools (`slepau/tavla/src/tools/`):
    `find_photos` already was `search` over `GET /search` and stands as
    named; `about.rs` (net-new) is one GET to `/about?b3=`; `views.rs`
-   (net-new) is two GETs to kurji's `/media/views` and
-   `/media/views/{id}`, a name lookup folded on top. Every one is a
-   plain GET with the asker's own cookie, never tavla's service
-   identity — the cards tool still never ships. `views` can answer what
-   an exhibition is and how big it is, not yet list its members as
-   pictures: kurji resolves those behind the socket's `views/{id}/paged`
-   or the FUSE mount, and no REST door mirrors that yet (an ask on
-   media, seam 9's report). Gate: a question in the chat returns media
-   ids the asker can read and none they can't — proven by
+   (net-new) is GETs to kurji's `/media/views` and `/media/views/{id}`,
+   a name lookup folded on top. Every one is a plain GET with the
+   asker's own cookie, never tavla's service identity — the cards tool
+   still never ships. **Phase 7 landed the members door** (`GET
+   /media/views/{id}?after=<media_id>`, `slepau/media/src/views.rs`)
+   and `views` rides it on a named lookup: "show me what's in it" now
+   answers real media ids, paged by the tool's own `after` argument —
+   the plain listing (no name) still answers only names and counts, so
+   asking "what views do I have" never pages every view's members for
+   nothing the question asked. Gate: a question in the chat returns
+   media ids the asker can read and none they can't — proven by
    `tools::about::tests::a_second_member_sees_nothing_of_the_firsts`
    and `tools::views::tests::a_second_member_sees_nothing_of_the_firsts_
    views` (a second member's own token, asked about the first's content
-   or views, gets nothing of theirs), alongside `find_photos`' existing
-   scoping.
+   or views, gets nothing of theirs — extended by
+   `a_second_member_sees_nothing_of_the_firsts_views`'s own named-lookup
+   leg for the new members page) and
+   `tools::views::tests::a_named_lookup_answers_with_its_actual_members_
+   paged_by_after`, alongside `find_photos`' existing scoping.
 10. **People.** `docs/faces.md`, pull-only: the sidecar and `faces`
     on media (ask #6), the cluster pass, `by-person/`, naming by
     rename or field. Gate: forty faces of one person become one
@@ -858,40 +880,52 @@ against a real media. The fed lanes are not for this.
   is never said twice. Built in `slepau/lanli/src/arrivals.rs`; gated
   by `arrivals::tests::a_never_ending_ingest_gets_one_row_per_day_it_
   actually_carried_something`.
-- **`by-topic/`'s vocabulary** — open label set from descriptions vs
-  a household taxonomy. Lean open: people correcting labels *is* the
-  taxonomy emerging, and hand moves feed it without a card.
-- **`search/` as a directory** — `ls 'search/rental contract/'`
-  materializing the folded search as symlinks: the smart-folder
-  trick, legitimate under the discipline rule (the view exists), and
-  the single most alive thing a terminal user could meet. Parked on
-  its costs: query-as-dirname encoding (slashes), cache, readdir
-  latency.
-- **Rendered shelf filenames** — captions as filenames
-  (`2019-07-04 lake dock.jpg`) would make `ls` read like an album,
-  and name churn breaks rsync and scripts. Leaned: xattrs deliver
-  most of it with none of the churn; park the renames.
-- **`mv` shelf → `tree/`** — "render becomes filing" is one verb
-  away and deliberately not taken: it re-opens the door between
-  views and placement this design just closed. Revisit only with a
-  person asking for it.
-- **The image-embedding pick and tier 3** — vectors as evidence for
-  semantic search; the criterion stands (≥10 images/s on a household
-  CPU, ≤500 MB weights, sidecar only). Off until a box serves
-  embeddings.
-- **Contact sheets for the look** — tile 9–16 thumbs into one image,
-  caption the sheet in one small call, individual looks on nudge or
-  when the sheet says the members differ. Try after near-dups land.
-- **A golden set** — the 33-file corpus, the polaroids, the wedding
-  JPEG, frozen with expected *descriptions* and a non-gating bench
-  printing agreement per `JUDGE_VERSION`.
-- **Quiet hours** — `JUDGE_BUDGET` caps count, not when; a window
-  ("only when the big box's queue is empty") turns the first pass
-  into nights.
-- **Nudge from observation** — media accesses nudging implicitly via
-  vreji instead of callers calling the door. Explicit door first.
-- **Cross-node fanout** — the wire's chapter; the ping shape is the
-  contract.
+- **`by-topic/`'s vocabulary — moot, 2026-09-08.** There is no
+  `by-topic/` shelf to give a vocabulary to: a topic is
+  `group-by-<label>` as a *layout* over whatever labels exist
+  (`docs/kurji.md`). The open-set lean needed no decision in the end —
+  people correcting labels is the taxonomy emerging, and a correction
+  now reaches `POST /resolve` immediately rather than waiting for a
+  pass.
+- **`search/` as a directory — a seam, as a named bonus.**
+  `docs/kurji.md` settles the shape: `kurji/search/` resolves and never
+  lists, materializing a transient view per readdir with no state
+  after. It ships when its costs (query-as-dirname encoding, readdir
+  latency) are paid — a bonus, never a milestone.
+- **Rendered shelf filenames — answered by kurji, 2026-09-08.** Names
+  derive from **immutable facts** (datetime + hash tiebreak, extension
+  always kept), never from a caption. Churn only bites when a name
+  derives from a *mutable* judgment; a fact-derived name is
+  rsync-stable forever. The caption renames stay parked for good;
+  xattrs carry the rest.
+- **`mv` shelf → `tree/` — a named refusal, permanently.**
+  `docs/kurji.md` closed this door on purpose, and the mount now
+  refuses the verb with a sentence rather than moving a file. It
+  re-opens the boundary between views and placement that the whole
+  design exists to hold. Revisit only with a person asking for it, and
+  then as a design question, not a patch.
+- **The image-embedding pick and tier 3 — post-1.0.** The criterion
+  stands (≥10 images/s on a household CPU, ≤500 MB weights, sidecar
+  only). Off until a box serves embeddings.
+- **Contact sheets for the look — post-1.0.** Try after near-dups,
+  which have now landed: the Hamming cluster is the natural unit for a
+  sheet, so this is strictly cheaper than it was.
+- **A golden set — post-1.0, named.** With `describe_group` replacing
+  verdicts, a frozen corpus with expected *descriptions* is the only
+  honest way to know a `JUDGE_VERSION` bump improved anything — but it
+  needs a real model and real money per run, and 1.0 must not gate on
+  model quality. Named as the thing that should exist before the prompt
+  is tuned again.
+- **Quiet hours — post-1.0.** `JUDGE_BUDGET` caps count, not when; a
+  window ("only when the big box's queue is empty") is a comfort, not a
+  correctness need. Watch discipline (seam 7) took the case that
+  actually mattered: nothing is spent on a file still being written.
+- **Nudge from observation — a named refusal, for now.** The explicit
+  door ships and stands; nudging implicitly from vreji accesses is a
+  second mechanism doing the first one's job, and would spend the look
+  budget on whatever a crawler touched.
+- **Cross-node fanout — post-1.0.** The wire's chapter; the ping shape
+  is the contract, and nothing in the render layer needs the fanout.
 
 Retired, not parked: `_proposed/` staging dirs in the mount — the
 facet verbs are that idea done right (the `mv` *is* the answer).

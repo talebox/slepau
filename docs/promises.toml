@@ -232,6 +232,8 @@ covers = [
 	"dacru/src/status.rs:the_mount_is_in_the_lines_and_in_the_json",
 	"dacru/src/status.rs:the_json_is_a_shape_a_reader_can_rely_on",
 	"dacru/src/rules.rs:a_crashed_mount_is_nowhere_to_point_a_window",
+	"slepau/talebox/tests/it/anchor_blind_views.rs:a_view_whose_meaning_half_cannot_resolve_counts_null_and_never_a_subset",
+	"slepau/talebox/tests/it/anchor_blind_views.rs:a_view_with_a_meaning_filter_resolves_when_the_librarian_is_up",
 ]
 
 [[promise]]

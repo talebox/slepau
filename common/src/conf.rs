@@ -62,6 +62,19 @@ pub const SERVICES: [&str; 10] = [
 	"auth", "chunk", "media", "vreji", "samn", "zarci", "lasna", "tavla", "progra", "lanli",
 ];
 
+/// **The ones on the spine** — every slepau that seals a dataset into the
+/// pool, and therefore every `<service>` half a dataset name can have.
+///
+/// The list a ceremony screen offers to pick from: a box that has never
+/// sealed its media still has a `<node>/media` to give the pen to, and a
+/// picker built only from the heads on this disk would offer the future
+/// nothing. Alphabetical, so the option list is stable between two answers.
+///
+/// Kept beside [`SERVICES`] because it is the same fact narrowed: a service
+/// is here exactly when it runs [`crate::init::backup::spine_backup_service`]
+/// with a `db/spine.rs` of its own.
+pub const SEALS: [&str; 4] = ["auth", "chunk", "media", "zarci"];
+
 /// One service's slice of the process environment, plus the per-service
 /// state that used to be a global static. Resolved once, on [`Conf::of`].
 pub struct Conf {

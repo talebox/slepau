@@ -805,6 +805,63 @@ async fn a_flip_needs_a_pen_and_a_node_to_give_it_to() {
 	assert!(refused.why.contains("already holds"), "{refused:?}");
 }
 
+/// **The picker's universe** (docs/auth_super.md, §12).
+///
+/// `datasets` is exceptions only — right for the "pens moved" table, and
+/// useless for a screen offering a choice: on a healthy federation it is
+/// empty, and the old `<datalist>` guessed `<node>/chunk` and
+/// `<node>/media` in the browser. `known` is the box's own answer, so the
+/// web computes nothing.
+#[test]
+fn the_doc_view_offers_every_dataset_a_ceremony_could_name() {
+	let (_, ceremony) = founded("known", key(1));
+	let me = ceremony.me().unwrap();
+	let peer = join(key(21), grant(Tier::Member, "south"));
+	ceremony.approve(&peer).unwrap();
+
+	let view = ceremony.view();
+
+	// Every box in force, crossed with every slepau on the spine — a box
+	// that has sealed nothing yet still has a pen to give.
+	for node in [&me, &peer.name] {
+		for service in common::conf::SEALS {
+			let want = format!("{node}/{service}");
+			assert!(
+				view.known.contains(&want),
+				"{want} is a name a flip could say: {:?}",
+				view.known
+			);
+		}
+	}
+
+	// The box's own turned settings are not a pen anybody moves.
+	assert!(
+		!view.known.iter().any(|d| d.ends_with("/knobs")),
+		"a pen on another box's choices means nothing: {:?}",
+		view.known
+	);
+
+	// Sorted and deduplicated: two answers to one screen list the same
+	// options in the same order, so a row somebody is about to revoke does
+	// not move under their thumb.
+	let mut sorted = view.known.clone();
+	sorted.sort();
+	sorted.dedup();
+	assert_eq!(sorted, view.known);
+
+	// And `datasets` stays what it is — exceptions, none of them yet.
+	assert!(view.datasets.is_empty());
+}
+
+/// A box with no federation offers nothing rather than guessing: there are
+/// no nodes to cross, and the screens it feeds don't render either.
+#[test]
+fn an_unfederated_box_offers_no_datasets_to_pick() {
+	let dir = tmp("known_unfederated");
+	let ceremony = Ceremony::at(&dir, &dir.join("root.pub"), &dir.join("root.k"), key(1));
+	assert!(ceremony.view().known.is_empty());
+}
+
 #[test]
 fn a_pin_says_whether_its_closure_is_whole() {
 	let (_, ceremony) = founded("pins", key(1));

@@ -8,6 +8,7 @@
 	 * (`dry_run`) — never computed here.
 	 */
 	import Confirm from "@comps/Confirm.svelte";
+	import DatasetPick from "./DatasetPick.svelte";
 	import { notifications } from "@stores/notifications";
 	import { debounce } from "@utils/timeout";
 	import { actions, refusal } from "./store";
@@ -26,12 +27,6 @@
 	let attest = "";
 	let confirming;
 
-	$: suggestions = doc
-		? [
-				...doc.datasets.map((d) => d.dataset),
-				...doc.nodes.flatMap((n) => [`${n.name}/chunk`, `${n.name}/media`]),
-			]
-		: [];
 	$: attested = plan && attest.trim() === plan.from;
 	$: ready = plan && (plan.deliverable.ok || attested);
 	/**
@@ -91,16 +86,15 @@
 
 <label>
 	Dataset
-	<input
-		class="border"
-		list="datasets"
+	<!-- The box knows every name this could be, so nobody types one
+	     (docs/auth_super.md, §12). -->
+	<DatasetPick
+		known={doc?.known}
+		nodes={doc?.nodes}
 		bind:value={dataset}
-		placeholder="lusab/chunk"
+		placeholder="pick one…"
 	/>
 </label>
-<datalist id="datasets">
-	{#each suggestions as s}<option value={s} />{/each}
-</datalist>
 
 <label>
 	Give the pen to

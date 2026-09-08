@@ -340,6 +340,20 @@ morph focused on the two boxes the pen crosses. Voice nits only —
 and, since 2026-09-07, the old owner's own word rides the plan as
 `fenced` (the header note); the aftermath is where it belongs.
 
+**Pick, don't type** (2026-09-08, `docs/auth_super.md` §12). The
+dataset was an `<input list="datasets">`, and the diagnosis was not
+CSS: **Android Chrome renders a `<datalist>`'s options in the
+keyboard's suggestion strip**, not as a dropdown — which is where
+the suggestions went. It is a `<select>` now (`DatasetPick.svelte`,
+shared with Pins), an `<optgroup>` per box, and Android draws a
+native select as a bottom-sheet picker. The options are the server's:
+`DocView.known` is the pool's heads ∪ `<node>/<service>` for every
+node in force and every slepau on the spine, minus `<node>/knobs`
+— a pen on another box's own settings means nothing. The web
+computes nothing, and a name the doc doesn't know is not offered,
+because `PinView::of` would call that pin incomplete and offering it
+is offering a mistake.
+
 ### Hand over the root key — the orphan
 
 `RootKey.svelte` is a complete, correct ceremony page — same grammar
@@ -374,6 +388,12 @@ of obligation:
    the page can say what changes — which datasets gain or lose a
    copy on which box — and the map can highlight them, before the
    signature.
+
+Since 2026-09-08 the dataset is picked, not typed: the same
+`DatasetPick.svelte` Flip uses, offered over what is *not* yet on
+that node's list, so the row lands valid. And `closure` — a
+checkbox wearing a jargon word — reads **and what it reaches**; the
+hint paragraph above the list still explains what that means.
 
 ### How this family works
 

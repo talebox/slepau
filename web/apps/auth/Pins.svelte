@@ -9,6 +9,7 @@
 	 * changed about it is the plan's job, not the reader's.
 	 */
 	import Confirm from "@comps/Confirm.svelte";
+	import DatasetPick from "./DatasetPick.svelte";
 	import { notifications } from "@stores/notifications";
 	import { debounce } from "@utils/timeout";
 	import { actions, refusal } from "./store";
@@ -75,6 +76,10 @@
 		edits[name] = [...(edits[name] || []), { dataset: "", closure: true }];
 		touched(name);
 	}
+
+	/** What this node's other rows already pin, so the picker won't offer it twice. */
+	const taken = (rows, i) =>
+		(rows || []).filter((_, j) => j !== i).map((p) => p.dataset);
 	function drop(name, i) {
 		edits[name] = edits[name].filter((_, j) => j !== i);
 		touched(name);
@@ -141,11 +146,15 @@
 			{@const said = verdict(plan, node, pin.dataset)}
 			<div class="pin">
 				<div class="row">
-					<input
-						class="border"
+					<!-- Over what is not already on this node's list, so the row
+					     lands valid (docs/auth_super.md, §12). -->
+					<DatasetPick
+						known={doc?.known}
+						nodes={doc?.nodes}
 						bind:value={pin.dataset}
-						on:input={() => touched(node.name)}
-						placeholder="lusab/chunk"
+						exclude={taken(edits[node.name], i)}
+						placeholder="pick one…"
+						on:change={() => touched(node.name)}
 					/>
 					<label class="row">
 						<input
@@ -153,7 +162,7 @@
 							bind:checked={pin.closure}
 							on:change={() => touched(node.name)}
 						/>
-						closure
+						and what it reaches
 					</label>
 					<button class="bad" on:click={() => drop(node.name, i)}>–</button>
 				</div>

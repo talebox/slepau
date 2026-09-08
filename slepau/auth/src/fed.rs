@@ -1228,6 +1228,31 @@ impl Ceremony {
 	// ── what the screens read ────────────────────────────────────────────
 
 	/// The doc in force, shaped for a page rather than for a parser.
+	/// Every dataset name a ceremony may name — see [`DocView::known`].
+	///
+	/// The heads first, because a pool holding something the doc never
+	/// predicted (a rename mid-migration, a dataset from a chapter that is
+	/// gone) is still a dataset somebody may need to move a pen for; then
+	/// the doc's own product, because a box that has not sealed its media
+	/// yet still has a `<node>/media` to place. Deduplicated and sorted, so
+	/// two answers to the same screen list the same options in the same
+	/// order.
+	fn known(&self, doc: &Doc) -> Vec<String> {
+		let mut out: BTreeSet<String> = self
+			.pool
+			.and_then(|pool| pool.datasets().ok())
+			.unwrap_or_default()
+			.into_iter()
+			.collect();
+		for name in doc.nodes.keys() {
+			for service in common::conf::SEALS {
+				out.insert(format!("{name}/{service}"));
+			}
+		}
+		out.retain(|d| d.rsplit('/').next() != Some(NOT_A_PEN));
+		out.into_iter().collect()
+	}
+
 	pub fn view(&self) -> DocView {
 		let Some(fed) = &self.fed else {
 			return DocView {
@@ -1280,6 +1305,7 @@ impl Ceremony {
 					pins: entry.pin.iter().map(|p| PinView::of(&doc, p)).collect(),
 				})
 				.collect(),
+			known: self.known(&doc),
 			datasets: doc
 				.datasets
 				.iter()
@@ -1338,7 +1364,25 @@ pub struct DocView {
 	/// Ownership *exceptions* only. An empty list is the healthy case:
 	/// nodes own what they mint.
 	pub datasets: Vec<DatasetView>,
+	/// **Every dataset name this federation could mean** — what the flip and
+	/// pin screens offer to pick from, sorted.
+	///
+	/// [`Self::datasets`] is the wrong list for a picker and right for what
+	/// it is: exceptions, the "pens moved" table. A screen built from it
+	/// would offer nothing on a healthy box. So this one is the union of
+	/// what the pool has actually sealed and what the doc makes possible —
+	/// `<node>/<service>` for every node in force and every slepau on the
+	/// spine ([`common::conf::SEALS`]) — which is exactly the set a flip or
+	/// a pin can name without `PinView::of` calling it incomplete.
+	///
+	/// The box's own choices (`<node>/knobs`) are left out: a pen on another
+	/// box's settings means nothing, so offering to move one is offering a
+	/// mistake.
+	pub known: Vec<String>,
 }
+
+/// The one dataset the pickers never offer: a box's own turned settings.
+const NOT_A_PEN: &str = "knobs";
 
 #[derive(Serialize)]
 pub struct NodeView {

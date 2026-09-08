@@ -4,6 +4,7 @@
  * and look block say. Days are UTC on both sides (shown and saved), so the
  * day you pick is the day the record keeps, wherever you are.
  */
+import { parseDate, parse, casual } from "chrono-node"
 
 /** Which media ids the librarian's hits name — unique, in rank order. */
 export const hit_ids = (rows) => [
@@ -57,9 +58,149 @@ export const ts_of_when = (when) => {
 	return Number.isFinite(ts) ? ts : undefined
 }
 
+/** What the date field suggests — a year is enough, a month is nicer. */
+export const WHEN_HINT = "1999, July 1999, or July 4th 1999"
+
+const MONTHS = {
+	jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4,
+	may: 5, jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8, sep: 9, sept: 9,
+	september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12,
+}
+/** A season is a month, near enough: the middle of it. */
+const SEASONS = { spring: 4, summer: 7, autumn: 10, fall: 10, winter: 1 }
+
+/**
+ * A date the way a person writes it, tidied to the three shapes the Inspector's
+ * date field takes: `1999`, `1999-07`, `1999-07-04`. Years, `1999-7`,
+ * `1999/07/04`, "July 1999", "summer 1999" keep their own precision; any
+ * other phrase ("July 4th 1999", "last Christmas") goes through chrono, the
+ * same parser the account page reads a birthday with, and comes back as a
+ * day. `null` when it isn't a date (a word, a 13th month, a February 30th).
+ */
+export const when_of = (text) => {
+	const t = String(text ?? "").trim()
+	if (!t) return null
+	// "July 1999", "summer 1999": a month's worth of precision, kept
+	const named = t.match(/^([a-z]+)\.?,?\s+(\d{4})$/i) || t.match(/^(\d{4})\s+([a-z]+)$/i)
+	if (named) {
+		const [word, year] = /^\d/.test(named[1]) ? [named[2], named[1]] : [named[1], named[2]]
+		const month = MONTHS[word.toLowerCase()] ?? SEASONS[word.toLowerCase()]
+		if (month) return `${year}-${String(month).padStart(2, "0")}`
+	}
+	const m = t.match(/^(\d{4})(?:[-/.](\d{1,2})(?:[-/.](\d{1,2}))?)?$/)
+	if (!m) {
+		const d = parseDate(t)
+		if (!(d instanceof Date) || Number.isNaN(d.getTime())) return null
+		const y = d.getFullYear()
+		if (y < 1000) return null
+		return `${y}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+	}
+	const [, y, mo, d] = m
+	if (mo === undefined) return y
+	const month = Number(mo)
+	if (month < 1 || month > 12) return null
+	const mm = String(month).padStart(2, "0")
+	if (d === undefined) return `${y}-${mm}`
+	const day = Number(d)
+	const days = new Date(Date.UTC(Number(y), month, 0)).getUTCDate()
+	if (day < 1 || day > days) return null
+	return `${y}-${mm}-${String(day).padStart(2, "0")}`
+}
+
+/**
+ * A when inside a whole sentence ("Diego's trip in july 1999 :)"), at the
+ * precision the words carry: the tidy shapes first, then a month or a
+ * season with a year, a year-month-day, a bare year — and chrono's casual
+ * reading ("two weeks ago", "yesterday") for the rest. `{date, words}`, or
+ * `null` when the sentence names no time the page can read; that's when
+ * the librarian is asked (`POST /lanli/when`).
+ */
+export const when_in = (text) => {
+	const t = String(text ?? "").trim()
+	if (!t) return null
+	const named = t.match(/\b([A-Za-z]+)\.?,?\s+((?:19|20)\d{2})\b/) || t.match(/\b((?:19|20)\d{2})\s+([A-Za-z]+)\b/)
+	if (named) {
+		const date = when_of(named[0])
+		if (date) return { date, words: named[0] }
+	}
+	const ymd = t.match(/\b((?:19|20)\d{2})[-/.](\d{1,2})(?:[-/.](\d{1,2}))?\b/)
+	if (ymd) {
+		const date = when_of(ymd[0])
+		if (date) return { date, words: ymd[0] }
+	}
+	// A full day spelled out inside the sentence ("july 4th 1999") beats a
+	// bare year
+	const spelled = parse(t)[0]
+	if (spelled && spelled.start.isCertain("day")) {
+		const day = spelled.start.date()
+		const date = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`
+		return { date, words: spelled.text }
+	}
+	const year = t.match(/\b((?:19|20)\d{2})\b/)
+	if (year) return { date: year[1], words: year[0] }
+	// The whole sentence as one date ("July 4th 1999"), then chrono's casual
+	// reading of a phrase inside it ("two weeks ago")
+	const whole = when_of(t)
+	if (whole) return { date: whole, words: t }
+	const r = casual.parse(t)[0]
+	if (r) {
+		const d = r.start
+		const day = d.date()
+		const y = day.getFullYear()
+		const mm = String(day.getMonth() + 1).padStart(2, "0")
+		const dd = String(day.getDate()).padStart(2, "0")
+		const relative = !d.isCertain("year") && !d.isCertain("month") && !d.isCertain("day")
+		const date = d.isCertain("day") || relative ? `${y}-${mm}-${dd}` : d.isCertain("month") ? `${y}-${mm}` : `${y}`
+		return { date, words: r.text }
+	}
+	return null
+}
+
+/**
+ * The sentence without the words that named its date — the note is the
+ * what, the date lives where dates live. Tidies the seam it leaves
+ * ("trip here last weekend :)" → "trip here :)").
+ */
+export const without = (sentence, words) => {
+	const s = String(sentence ?? "")
+	if (!words) return s.trim()
+	const i = s.toLowerCase().indexOf(String(words).toLowerCase())
+	if (i < 0) return s.trim()
+	// The preposition that led into the date goes with it: "in july 1999" → ""
+	const left = s.slice(0, i).replace(/\b(in|on|at|from|around|since|during|the)\s*$/i, "")
+	let out = left + s.slice(i + words.length)
+	out = out
+		.replace(/\s{2,}/g, " ")
+		.replace(/\s+([,.;!?])/g, "$1")
+		.replace(/^[\s,;:.-]+|[\s,;:.-]+$/g, "")
+	return out.trim() || s.trim()
+}
+
 /** "looks like the 1990s" / "looks like 1994" — mid-sentence; nothing for no guess. */
 export const when_label = (guess) =>
 	!guess ? "" : /s$/.test(guess) ? `looks like the ${guess}` : `looks like ${guess}`
+
+/**
+ * The timeline's approximate runs (`docs/lanli.md`, `when_guess`): a
+ * consecutive stretch of entries sharing one era guess becomes one soft
+ * band, the way a real month becomes a heading — except a guess is worn as
+ * a guess. An entry with no guess gets no band; two different guesses
+ * back to back start a new one; a gap of guess-less entries between two
+ * equal guesses starts a new one too, on purpose — a band is a run, not a
+ * tally. Nothing here counts anything or asks anything: it only says what
+ * a stretch of the pile looks like.
+ */
+export const era_bands = (entries = []) => {
+	const out = []
+	let last
+	for (const entry of entries) {
+		const guess = entry?.when_guess || undefined
+		if (guess && guess !== last) out.push({ key: `e:${out.length}:${guess}`, guess })
+		out.push({ key: entry.id, entry })
+		last = guess
+	}
+	return out
+}
 
 /**
  * What the picture says, or nothing: a small model answers "None" or

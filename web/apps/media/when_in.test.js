@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { when_in } from "./filing.js"
+import { when_in } from "./librarian.js"
 
 test("when_in reads a when out of a whole sentence, at its precision", () => {
 	assert.deepEqual(when_in("Diego's trip in july 1999 :)"), { date: "1999-07", words: "july 1999" })

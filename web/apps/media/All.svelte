@@ -9,24 +9,27 @@
 	 * and those swing the same grid onto the `views/all` socket view
 	 * instead. The person only ever taps chips; which door answers is
 	 * plumbing (`sync_door`). Moments is not another room: it's the
-	 * Images facet growing day sections.
+	 * Images facet growing day sections. The undated listing gets its own
+	 * soft bands where the librarian ventured an era guess (`when_guess`,
+	 * `era_bands` in `librarian.js`) — never a date heading, always worn
+	 * as a guess (`docs/lanli.md`).
 	 *
-	 * What it refuses: tier words. curated/kept is a cost tier the
-	 * server runs (docs/anchor.md: "tiers stay underwater") — nothing
-	 * here names it, flips it, or marks it; acts of curation (an album,
-	 * a share) warm records on their own. And file-manager features: no
-	 * folders, no move-into — hierarchy is chunk's job; the room stays
-	 * flat with chips.
+	 * What it refuses: tier words. "Curated" retired with the pen
+	 * (docs/kurji.md): it named a custody fact the record itself keeps
+	 * (`counted`, "put on the counter"), never a word this room shows —
+	 * acts of curation (an album, a share) warm records on their own. And
+	 * file-manager features: no folders, no move-into — hierarchy is
+	 * chunk's job; the room stays flat with chips.
 	 */
 	import SelectedButtons from "@comps/SelectedButtons.svelte";
 	import { navigate } from "routing";
-	import { fetchE } from "@utils/network";
 	import { at } from "./base";
 	import { create_album, album_path } from "./albums";
 	import LensBar from "./LensBar.svelte";
 	import notifications from "@stores/notifications";
 	import { actions, db, editing_id$, lens$, search$, kind$, sort$, timeline_nudge$, timeline_page, view_list$, view_query, lanli_hits$, ask_librarian, PAGE } from "./store";
 	import { thumb_href } from "./attic";
+	import { era_bands, when_label } from "./librarian";
 	import { afterUpdate, onMount, onDestroy, tick } from "svelte";
 	import { fade, slide } from "svelte/transition";
 	import Media from "./Media.svelte";
@@ -287,20 +290,6 @@
 	let t_shown_undated = false;
 	/** Answers landing after another ask started are dropped. */
 	let t_stamp = 0;
-	/**
-	 * The librarian's questions about what's on the shelf: batches that came
-	 * in together with no date (`/lanli/proposals`, `kind: "question"`).
-	 * Asked when the undated listing shows; one line each, answered on the
-	 * filing page. No librarian, no lines.
-	 */
-	let t_asks = [];
-	const t_load_asks = () =>
-		fetchE("/lanli/proposals")
-			.then((r) => r.json())
-			.then((v) => {
-				t_asks = Array.isArray(v) ? v.filter((g) => g?.kind === "question") : [];
-			})
-			.catch(() => (t_asks = []));
 	/** Hashes whose thumb answered "nothing to show" (a 204, a failed
 	 * build): those cells keep their glyph. Reassigned to tell Svelte. */
 	let no_thumb = new Set();
@@ -332,8 +321,6 @@
 				t_next = page.next;
 				t_undated_count = page.undated_count;
 				t_shown_undated = und;
-				if (und) t_load_asks();
-				else t_asks = [];
 			};
 			// The answer may land after a hop to the gallery — apply quietly then
 			if ($lens$ === "timeline") {
@@ -430,10 +417,13 @@
 	/**
 	 * The timeline's sections: month headers from `taken.ts` — the day it
 	 * was taken, never the day it arrived. The undated listing gets no
-	 * headers at all: a date we don't have is a date we don't show.
+	 * date headers — a date we don't have is a date we don't show — but a
+	 * run the librarian ventured an era for (`when_guess`) still gets its
+	 * own soft band (`era_bands`, `librarian.js`): a guess, worn as one,
+	 * never a heading.
 	 */
 	function make_t_items(entries, undated) {
-		if (undated) return entries.map((entry) => ({ key: entry.id, entry }));
+		if (undated) return era_bands(entries);
 		const out = [];
 		let last_month;
 		for (const entry of entries) {
@@ -478,8 +468,8 @@
 		try {
 			const ids = selected;
 			const id = await create_album(title.trim() || "New album", ids);
-			// An album is an act of curation — it warms its members quietly
-			// (tier is a cost tier; docs/anchor.md keeps it underwater).
+			// An album is an act of curation — it puts its members on the
+			// counter quietly (`docs/kurji.md`: a custody fact, not a tier).
 			actions.media.warm_many(ids);
 			selected = undefined;
 			navigate(at(album_path(id)));
@@ -689,22 +679,6 @@
 		</p>
 	{/if}
 
-	<!-- The undated shelf's questions: a batch the librarian noticed, one
-	     line each, answered on the filing page — a plain in-island link
-	     (`at`), the way Details' spots link, never `navigate()` alone. -->
-	{#if $lens$ === "timeline" && t_shown_undated}
-		{#each t_asks as g (g.batch)}
-			<a class="librarian-line batch-line" href={at("/filing")} transition:slide={{ duration: 150 }}>
-				<span>
-					{g.count ?? g.rows?.length ?? 0} of these came in together{g.when_guess
-						? `, and look like the ${g.when_guess}`
-						: ""}. What are they, and when?
-				</span>
-				<span class="batch-go">Say when →</span>
-			</a>
-		{/each}
-	{/if}
-
 	<!-- Justified rows: each cell's width is its aspect ratio × the row height
 	     (flex-basis), and rows fill the container because every cell grows in
 	     proportion to that same ratio — one scale factor per row, so the row
@@ -735,6 +709,15 @@
 					<h2 class="month-h">{item.month}</h2>
 				{:else if item.day}
 					<h3 class="day-h">{item.day}</h3>
+				{:else if item.guess}
+					<!-- The approximate band (`docs/lanli.md`, `when_guess`): a guess
+					     worn as one — a soft dashed edge, a question mark, never a
+					     count. Nothing to tap; correcting it happens on the item
+					     itself, once that lands. -->
+					<h2 class="era-h" title="A guess, not a fact — say when and this goes away.">
+						<span class="era-q" aria-hidden="true">?</span>
+						{when_label(item.guess)}
+					</h2>
 				{:else if item.entry}
 					<!-- A timeline cell: the machines' thumb door by content hash
 					     (`/media/blob/{hash}/thumb`, built on first look), and the
@@ -938,21 +921,6 @@
 		font-size: 0.85em;
 		color: var(--text-muted);
 	}
-	/* A question is a door, not a whisper: the line's own colour, a hand. */
-	.batch-line {
-		display: flex;
-		gap: 0.6em;
-		align-items: baseline;
-		color: var(--text-main);
-		text-decoration: none;
-	}
-	.batch-line:hover {
-		text-decoration: underline;
-	}
-	.batch-go {
-		flex: none;
-		color: var(--text-muted);
-	}
 	.flow {
 		--row-h: 170px;
 		display: flex;
@@ -987,6 +955,32 @@
 		margin: 0.4em 0 0.2em;
 		font-size: 0.9em;
 		color: var(--text-muted);
+	}
+	/* The approximate band: same slot as a month heading, none of its
+	   confidence — muted, italic, a dashed underline instead of a hard
+	   rule, so a guess reads as unfinished rather than official. */
+	.era-h {
+		display: flex;
+		align-items: center;
+		gap: 0.5em;
+		margin: 0.8em 0 0.2em;
+		padding-bottom: 0.25em;
+		font-weight: normal;
+		font-style: italic;
+		color: var(--text-muted);
+		border-bottom: 1px dashed var(--border);
+	}
+	.era-q {
+		display: inline-flex;
+		flex: none;
+		align-items: center;
+		justify-content: center;
+		width: 1.2em;
+		height: 1.2em;
+		font-style: normal;
+		font-size: 0.75em;
+		border: 1px dashed var(--border);
+		border-radius: 50%;
 	}
 	.scroll-hint {
 		margin-block: 1em;

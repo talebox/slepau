@@ -28,7 +28,6 @@
 	import All from "./All.svelte";
 	import Albums from "./Albums.svelte";
 	import Attic from "./Attic.svelte";
-	import Filing from "./Filing.svelte";
 	import { actions, db, editing_id$, lens$, search$, kind$, sort$, view_list$ } from "./store";
 	import Details from "./Details.svelte";
 	import notifications from "@stores/notifications";
@@ -237,10 +236,6 @@
 		<!-- Albums (anchor wave 2c): notes surfaced as galleries — the shelf,
 		     and one album open at `/albums/<note id>`. -->
 		<Route path="albums/*rest" component={Albums} />
-		<!-- Filing (M5): the librarian's suggestions — the inbox's media room.
-		     Home's strip lands here; accept runs with your session, undo is
-		     one tap. -->
-		<Route path="filing" component={Filing} />
 		<Route component={All} />
 	</Router>
 

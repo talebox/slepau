@@ -240,11 +240,15 @@ export const actions = {
 				v.json()
 			)
 		},
-		/** The quiet promotion. Tier is a cost tier (docs/anchor.md: tiers
-		 * stay underwater), so an act of curation — an album made, a link
-		 * shared — warms what it touches and never says a word about it.
-		 * `quiet`: not even the chrome's save tick; the act that called this
-		 * already reported itself. */
+		/** The quiet promotion. "Curated" retired as a UI word with the
+		 * tier (docs/kurji.md) — this puts a record on the counter
+		 * (`Media::counted`), a custody fact, not a cost caste — so an act
+		 * of curation (an album made, a link shared) warms what it touches
+		 * and never says a word about it. `tier: "curated"` is the wire's
+		 * own retained spelling of that fact for `PATCH /media/media/{id}`
+		 * (`MediaPatch`); nothing outside this door ever sees the word.
+		 * `quiet`: not even the chrome's save tick; the act that called
+		 * this already reported itself. */
 		warm_many: async (ids) => {
 			for (const id of ids)
 				await fetchJson(`/media/media/${id}`, {

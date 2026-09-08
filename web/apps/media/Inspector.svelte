@@ -42,8 +42,11 @@
 		heard_excerpt,
 		heard_rows,
 		HEARD_EXCERPT,
+		when_of,
+		when_in,
+		without,
+		WHEN_HINT,
 	} from "./librarian"
-	import { when_of, when_in, without, WHEN_HINT } from "./filing"
 
 	/** The item on show, whole: `{id, media, look, spots, used_by}` */
 	export let item
@@ -142,6 +145,9 @@
 	let date_text = ""
 	$: parsed = when_of(date_text)
 	$: note = taken_note(media?.taken, look?.when_guess)
+	// A guess, never a fact — the one thing this field must never let
+	// blend in with a real date (`docs/lanli.md`, `when_guess`).
+	$: guessed = !media?.taken && !!look?.when_guess
 	function edit_date() {
 		date_text = media.taken?.ts ? day_of(media.taken.ts) : ""
 		date_editing = true
@@ -164,14 +170,10 @@
 		if (ts !== undefined) patch_taken({ ts })
 	}
 
-	// Sharing. On is the one promote-and-publish statement (tier is a cost
-	// tier, underwater by doctrine — docs/anchor.md — so the wall, no share
-	// bit on a kept record, is walked around through the front door). Off
-	// is just the bit: unsharing never demotes anything anywhere.
-	const share = (on) =>
-		actions.media.patch(
-			on ? { id: media.id, tier: "curated", shared: true } : { id: media.id, shared: false }
-		)
+	// Sharing. `shared` is a custody fact of its own now (docs/kurji.md) —
+	// on any record, counted or not — so this just flips the bit; on
+	// leaves other fields alone.
+	const share = (on) => actions.media.patch({ id: media.id, shared: on })
 	function copy_link() {
 		// Copying a link IS meaning to share it — a checkbox would only ask
 		// what the copy already said, so it flips on quietly. Absolute, from
@@ -212,7 +214,12 @@
 <aside class="inspector">
 	<div class="facts" class:stale in:fade={{ duration: 320 }}>
 		<dl class="lines">
-			<dt>When</dt>
+			<dt
+				>When{#if guessed}<span
+						class="q"
+						title="A guess, not a fact — set the real date and it goes away.">?</span
+					>{/if}</dt
+			>
 			<dd>
 				{#if date_editing}
 					<form class="field" on:submit|preventDefault={save_date}>
@@ -243,7 +250,7 @@
 					<button class="quiet act" title="Set it by hand" on:click={edit_date}
 						>{media.taken ? "Edit" : "Set one"}</button
 					>
-					{#if note}<small class="hint">{note}</small>{/if}
+					{#if note}<small class="hint" class:approx={guessed}>{note}</small>{/if}
 				{/if}
 			</dd>
 			{#if spots.length}
@@ -539,6 +546,24 @@
 	.hint {
 		display: block;
 		margin: 0.15em 0;
+		color: var(--text-muted);
+	}
+	/* The approximate band: a guess wears a soft dashed edge instead of
+	   sitting as plain text, so it never reads as settled. */
+	.hint.approx {
+		display: inline-block;
+		padding: 1px 8px;
+		border: 1px dashed #ffffff2a;
+		border-radius: 999px;
+	}
+	/* The question-mark head: on the "When" label itself, the moment the
+	   date on show is a guess rather than a fact. Small on purpose — a
+	   mark, not a badge. */
+	.q {
+		margin-left: 0.2em;
+		font-style: normal;
+		text-transform: none;
+		letter-spacing: normal;
 		color: var(--text-muted);
 	}
 

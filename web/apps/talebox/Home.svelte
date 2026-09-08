@@ -68,10 +68,6 @@
 	let safety = undefined;
 	/** Chunk's `{copies, last_at}` — the caller's own live conflict count. */
 	let inbox = undefined;
-	/** lanli's open proposal groups — the librarian's side of the inbox.
-	 * Same silence rules as conflicts: no librarian (or none routed yet),
-	 * no strip. */
-	let filing = undefined;
 	/** A build newer (or deliberately older) than this shell, if the node
 	 * published one: `{version, running, href?, name?}`. In-app only. */
 	let update = undefined;
@@ -108,7 +104,6 @@
 		if (door) return;
 		quiet("/vreji/safety").then((v) => (safety = v));
 		quiet("/chunk/conflicts").then((v) => (inbox = v));
-		quiet("/lanli/proposals").then((v) => (filing = v));
 		quiet("/auth/fed").then((v) => (doc = v));
 		// The app updating itself, half one: *knowing*. In a browser the UI is
 		// whatever the node serves, so there is nothing to compare — but an
@@ -196,26 +191,6 @@
 	// answering has already broken every screen that matters more than a
 	// badge, and "can't count your conflicts" is not a line anybody needs.
 	$: conflicts = inbox === UNREACHABLE ? 0 : (inbox?.copies ?? 0);
-	// Open rows across groups: the sure counts plus the unsure tails, split
-	// by what the librarian wants — to file them, or (`kind: "question"`,
-	// a batch with no date) to ask about them. The wording is the same as
-	// media's `strip_line` (`web/apps/media/filing.js`), which is the one
-	// that is tested. Like conflicts, unreachable stays silent — a
-	// suggestion is never urgent.
-	$: filing_split = !Array.isArray(filing)
-		? { files: 0, asks: 0, filed: 0 }
-		: filing.reduce(
-				(s, g) => {
-					const n = (g.count ?? g.rows?.length ?? 0) + (g.unsure?.length ?? 0);
-					// A receipt is what it did alone (undo waits there), not a want
-					if (g.kind === "receipt") s.filed += n;
-					else if (g.kind === "question") s.asks += n;
-					else s.files += n;
-					return s;
-				},
-				{ files: 0, asks: 0, filed: 0 },
-			);
-	$: filing_count = filing_split.files + filing_split.asks + filing_split.filed;
 	// One sentence out of one payload. A box on its own says so — that is the
 	// moment the federation question is live, and the panel is where it's asked.
 	$: family = !doc
@@ -310,30 +285,11 @@
 					</a>
 				{/if}
 
-				<!-- The librarian's suggestions (M5). Not a warning — nothing is
-				     wrong, somebody just tidied — so no dot, quieter voice. The
-				     room is media's filing page; nothing moves until it's
-				     answered there. -->
-				{#if filing_count}
-					<a class="strip line" href={app_href("media", "/app/filing")}>
-						<span>
-							{#if !filing_split.files && !filing_split.asks}
-								The librarian filed {filing_split.filed.toLocaleString()}
-								{filing_split.filed === 1 ? "file" : "files"} by the day they were taken
-							{:else if !filing_split.files}
-								The librarian has a question about {filing_split.asks.toLocaleString()}
-								{filing_split.asks === 1 ? "file" : "files"}
-							{:else}
-								The librarian wants to file {filing_split.files.toLocaleString()}
-								{filing_split.files === 1 ? "file" : "files"}{filing_split.asks
-									? " and has a question"
-									: ""}
-							{/if}
-						</span>
-						<div class="grow" />
-						<span class="go">Look →</span>
-					</a>
-				{/if}
+				<!-- The librarian's strip used to live here (M5's want-counts,
+				     retired at lanli seam 4 — docs/lanli.md). Left empty on
+				     purpose: seam 7 gives this spot one quiet settle line off
+				     `GET /arrivals`, and that door doesn't exist yet — a
+				     placeholder here would be a promise this screen can't keep. -->
 
 				<!-- One truth, one place: this line *links to* the front desk and
 				     never re-renders it. The queue lives in one room (auth's

@@ -1153,21 +1153,33 @@ fn recluster(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) -> boo
 	let map = vf.map();
 
 	// Snapshot the projection, then cluster without the lock
+	type Row = (B3, String, String, u64, Option<u64>, BTreeSet<String>);
 	let (rows, index) = {
 		let db = db.read().unwrap();
-		let rows: Vec<(B3, String, String, u64)> = db
+		let rows: Vec<Row> = db
 			.facts_iter()
-			.map(|(b3, f)| (b3.clone(), f.kind.clone(), f.name.clone(), f.size))
+			.map(|(b3, f)| {
+				(
+					b3.clone(),
+					f.kind.clone(),
+					f.name.clone(),
+					f.size,
+					f.phash,
+					f.owners.clone(),
+				)
+			})
 			.collect();
 		(rows, db.vec_index(&env.embed_model).cloned())
 	};
 	let members: Vec<Member> = rows
 		.iter()
-		.map(|(b3, kind, name, size)| Member {
+		.map(|(b3, kind, name, size, phash, owners)| Member {
 			b3,
 			kind,
 			name,
 			size: *size,
+			phash: *phash,
+			owners,
 		})
 		.collect();
 	let lookup = |b3: &str| -> Option<Vec<f32>> {

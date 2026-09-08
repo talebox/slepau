@@ -1,6 +1,13 @@
-//! Tier 3's near-dup ladder (`docs/lanli.md`, "Tier 3"), cheapest rung
+//! The near-dup ladder (`docs/lanli.md`, "Evidence"/seam 8), cheapest rung
 //! first:
 //!
+//! 0. **Hamming near-dup pictures** — a burst, a retake, a resave: same
+//!    owner, different bytes, dHashes a few bits apart
+//!    (`crate::db::Facts::phash`, media's ask #5). Catches what neither
+//!    rung below can: two photos never share a name and are rarely close
+//!    in size, but a burst's frames are visually identical. Free, no
+//!    model, gated to pairs sharing an owner so two households' unrelated
+//!    photos never fold into one.
 //! 1. **Exact dup** — already solved: same hash, one `facts` row.
 //! 2. **Name-stem clustering** — free, deterministic: normalize the stem
 //!    (strip `_final`, `_v2`, `(1)`, `copy`, case), group within kind.
@@ -12,6 +19,11 @@
 //!    a size-sorted sliding window, so the scan never goes quadratic on
 //!    the whole corpus.
 //!
+//! All three rungs land in the same union-find, so a document caught by
+//! its stem and a photo caught by its dHash come out of [`cluster`] as one
+//! undifferentiated list of groups — `crate::db::DB::set_clusters` names
+//! and stores them the same way regardless of which rung found them.
+//!
 //! Pure — the vector lookup comes in as a closure, so the whole ladder is
 //! testable with fixture vectors and no file, no model, no service.
 
@@ -21,6 +33,19 @@ use lazy_static::lazy_static;
 use regex::Regex;
 
 use crate::vectors::cosine;
+
+/// Two rasters are the same shot — a burst frame, a retake, a resave —
+/// when their 64-bit dHashes differ in at most this many bits. Get it
+/// wrong low and a burst's own frames scatter back into separate looks
+/// and separate timeline rows — the very budget this rung exists to
+/// save. Get it wrong high and two genuinely different photos fold into
+/// one row and one look; not destructive (folding is a render, and every
+/// member still answers its own `/about` and `dups/<cluster>/` listing —
+/// `docs/lanli.md`, seam 8's gate), just a mislabeled contact sheet until
+/// a person opens it. 10 of 64 bits sits well inside the usual gap
+/// between "the same picture, re-encoded" (single digits) and "two
+/// different pictures of the same subject" (20+).
+pub const HAMMING_BITS: u32 = 10;
 
 /// Two same-kind, similar-sized files are one document when their
 /// embeddings agree this hard. MiniLM-class text vectors put true
@@ -63,6 +88,13 @@ pub struct Member<'a> {
 	pub kind: &'a str,
 	pub name: &'a str,
 	pub size: u64,
+	/// The raster's dHash, when it has one — the Hamming rung's whole
+	/// input. `None` skips the rung entirely (nothing to compare).
+	pub phash: Option<u64>,
+	/// Who may see this content — the Hamming rung's gate: two members
+	/// fold only when they share an owner (`docs/lanli.md`'s scoping
+	/// invariant carried into a derived render, not just query time).
+	pub owners: &'a BTreeSet<String>,
 }
 
 struct UnionFind(Vec<usize>);
@@ -83,15 +115,46 @@ impl UnionFind {
 	}
 }
 
-/// The whole ladder: rung 2 (stems) always, rung 3 (cosine) wherever
-/// `vector` answers. Returns groups of ≥ 2 members, deterministically
-/// ordered.
+/// The whole ladder: the Hamming rung over pictures always, rung 2
+/// (stems) always, rung 3 (cosine) wherever `vector` answers. Returns
+/// groups of ≥ 2 members, deterministically ordered.
 pub fn cluster(
 	members: &[Member],
 	vector: impl Fn(&str) -> Option<Vec<f32>>,
 	threshold: f32,
 ) -> Vec<BTreeSet<String>> {
 	let mut uf = UnionFind::new(members.len());
+
+	// Rung 0: same owner, dHashes close — a burst, a retake, a resave.
+	// Bucketed by owner first: both the correctness gate (never fold
+	// across owners) and the whole of this rung's performance budget —
+	// the comparison is quadratic in one owner's own raster count, never
+	// the household's.
+	let mut by_owner: HashMap<&str, Vec<usize>> = HashMap::new();
+	for (i, m) in members.iter().enumerate() {
+		if m.phash.is_none() {
+			continue;
+		}
+		for owner in m.owners {
+			by_owner.entry(owner.as_str()).or_default().push(i);
+		}
+	}
+	for idx in by_owner.into_values() {
+		for a in 0..idx.len() {
+			for b in a + 1..idx.len() {
+				let (i, j) = (idx[a], idx[b]);
+				if uf.find(i) == uf.find(j) {
+					continue;
+				}
+				let (Some(pi), Some(pj)) = (members[i].phash, members[j].phash) else {
+					continue;
+				};
+				if (pi ^ pj).count_ones() <= HAMMING_BITS {
+					uf.union(i, j);
+				}
+			}
+		}
+	}
 
 	// Rung 2: same kind, same normalized stem — free
 	let mut by_stem: HashMap<(&str, String), usize> = HashMap::new();
@@ -185,12 +248,18 @@ mod tests {
 		assert_ne!(norm_stem("IMG_1234.jpg"), norm_stem("IMG_1235.jpg"));
 	}
 
+	lazy_static! {
+		static ref NOBODY: BTreeSet<String> = BTreeSet::new();
+	}
+
 	fn member<'a>(b3: &'a str, kind: &'a str, name: &'a str, size: u64) -> Member<'a> {
 		Member {
 			b3,
 			kind,
 			name,
 			size,
+			phash: None,
+			owners: &NOBODY,
 		}
 	}
 
@@ -257,5 +326,71 @@ mod tests {
 		];
 		let same = |_: &str| Some(vec![1.0, 0.0, 0.0]);
 		assert!(cluster(&twins, same, COSINE_THRESHOLD).is_empty());
+	}
+
+	fn picture<'a>(
+		b3: &'a str,
+		name: &'a str,
+		phash: u64,
+		owners: &'a BTreeSet<String>,
+	) -> Member<'a> {
+		Member {
+			b3,
+			kind: "image",
+			name,
+			size: 4_000_000,
+			phash: Some(phash),
+			owners,
+		}
+	}
+
+	/// **Seam 8's gate, half one**: a burst of twelve near-identical shots
+	/// — one bit flipped each time, well under [`HAMMING_BITS`] — is one
+	/// cluster, with no name, no size and no model in common to have
+	/// caught it.
+	#[test]
+	fn a_burst_of_twelve_near_identical_shots_is_one_cluster() {
+		let anna: BTreeSet<String> = ["anna".to_string()].into();
+		let b3s: Vec<String> = (0..12).map(|i| format!("{i:02}").repeat(32)).collect();
+		let members: Vec<Member> = (0..12)
+			.map(|i| picture(&b3s[i], "burst.jpg", i as u64, &anna)) // i flipped low bits
+			.collect();
+		let groups = cluster(&members, |_| None, COSINE_THRESHOLD);
+		assert_eq!(groups.len(), 1, "{groups:?}");
+		assert_eq!(
+			groups[0].len(),
+			12,
+			"one look would have covered all twelve"
+		);
+	}
+
+	#[test]
+	fn near_dup_pictures_never_fold_across_owners() {
+		let anna: BTreeSet<String> = ["anna".to_string()].into();
+		let bob: BTreeSet<String> = ["bob".to_string()].into();
+		let (a1, b1) = ("a1".repeat(32), "b1".repeat(32));
+		let members = vec![
+			picture(&a1, "img1.jpg", 0, &anna),
+			// Identical dHash, a different household member: dedup already
+			// caught the one true exact match; a coincidence across owners
+			// is never this rung's to fold
+			picture(&b1, "img2.jpg", 0, &bob),
+		];
+		assert!(
+			cluster(&members, |_| None, COSINE_THRESHOLD).is_empty(),
+			"never fold across owners"
+		);
+	}
+
+	#[test]
+	fn a_hamming_distance_past_the_bit_budget_never_clusters() {
+		let anna: BTreeSet<String> = ["anna".to_string()].into();
+		let (c1, c2) = ("c1".repeat(32), "c2".repeat(32));
+		let members = vec![
+			picture(&c1, "a.jpg", 0, &anna),
+			// Differs in 11 low bits — one past HAMMING_BITS
+			picture(&c2, "b.jpg", 0b0111_1111_1111, &anna),
+		];
+		assert!(cluster(&members, |_| None, COSINE_THRESHOLD).is_empty());
 	}
 }

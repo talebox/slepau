@@ -306,6 +306,51 @@ pub async fn search(
 	Ok(Json(rows))
 }
 
+// ── arrivals ─────────────────────────────────────────────────────────────
+
+/// `GET /arrivals` — what's arrived, in the person's own words: a drop's
+/// batch, an ingest run's, or one owner's day among the unstamped, most
+/// recent first (`docs/lanli.md`, seam 7). The home strip's whole budget:
+/// one quiet sentence for whichever just settled, then silence — nothing
+/// here pushes, counts or badges, and nothing here is ever asked twice a
+/// day about the same thing.
+pub async fn arrivals(
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Json<Value> {
+	let rows: Vec<Value> = db
+		.read()
+		.unwrap()
+		.arrivals(&user_claims.user, get_secs())
+		.iter()
+		.map(crate::arrivals::Arrival::view)
+		.collect();
+	Json(json!(rows))
+}
+
+// ── guesses ──────────────────────────────────────────────────────────────
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct GuessesBody {
+	b3s: Vec<B3>,
+}
+
+/// `POST /guesses` `{b3s}` — the bulk `when_guess`, scoped like `/about`:
+/// the web needs to band a whole page of thumbnails by era, never one
+/// `/about` per thumbnail. Answers `{b3: "YYYY"|"YYYYs"}` for whatever of
+/// `b3s` the asker owns and still wears the mark; everything else — not
+/// yours, never heard of, already dated by a told word — is simply
+/// missing from the reply, never an error.
+pub async fn guesses(
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	Json(body): Json<GuessesBody>,
+) -> Json<Value> {
+	let out = db.read().unwrap().guesses(&user_claims.user, &body.b3s);
+	Json(json!(out))
+}
+
 // ── resolve ──────────────────────────────────────────────────────────────
 
 #[derive(Deserialize, Default)]

@@ -159,6 +159,8 @@ fn user_routes(prefix: &str) -> Router {
 		)
 		.route(&format!("{prefix}/told/{{id}}"), delete(ends::told_delete))
 		.route(&format!("{prefix}/about"), get(ends::about))
+		.route(&format!("{prefix}/guesses"), post(ends::guesses))
+		.route(&format!("{prefix}/arrivals"), get(ends::arrivals))
 		.route(&format!("{prefix}/search"), get(ends::search))
 		.route(&format!("{prefix}/when"), post(ends::when))
 		.route(&format!("{prefix}/correct"), post(ends::correct))

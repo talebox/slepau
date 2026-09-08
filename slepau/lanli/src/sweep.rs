@@ -145,6 +145,11 @@ struct FactsRowIn {
 	tier: String,
 	/// How it arrived: `{how: "drop"|"ingest", batch}` — media's stamp.
 	arrival: Option<ArrivalIn>,
+	/// The probe's 64-bit dHash (media's `FactsRow::phash`, ask #5) —
+	/// pulled to the row's own top the same way media hands it over, so
+	/// the near-dup rung never unwraps `probe` for the one field it reads
+	/// (`crate::clusters`, seam 8).
+	phash: Option<u64>,
 }
 
 #[derive(Deserialize, Default, Debug, Clone)]
@@ -424,6 +429,13 @@ fn derive(
 				.filter(|a| a.how == "drop")
 				.map(|a| a.path.clone())
 				.unwrap_or_default(),
+			ingest: row
+				.arrival
+				.as_ref()
+				.filter(|a| a.how == "ingest")
+				.map(|a| a.batch.clone())
+				.unwrap_or_default(),
+			phash: row.phash,
 			pixels: row
 				.probe
 				.as_ref()
@@ -775,6 +787,39 @@ mod tests {
 		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
 		assert_eq!(facts[&"ff".to_string()].source, rules::DateSource::Mtime);
 		assert!(!facts[&"ff".to_string()].kept, "missing tier is curated");
+	}
+
+	/// media's `arrival.batch` is the ingest run's own stamp
+	/// (`ingest_<ts>_<rand>`) exactly as it is the drop's — `crate::
+	/// arrivals` (seam 7) needs it to tell one ingest run from another,
+	/// which the join dropped silently before this seam (only a drop's
+	/// batch rode `Facts::drop`). The phash rides too, untouched, for the
+	/// near-dup rung (seam 8).
+	#[test]
+	fn an_ingest_batch_and_a_phash_ride_the_row() {
+		let mut row = facts_row("gg", "shot.jpg", "image/jpeg", None);
+		row.arrival = Some(ArrivalIn {
+			how: "ingest".into(),
+			batch: "ingest_1_abc".into(),
+			path: String::new(),
+		});
+		row.phash = Some(0xDEAD_BEEF);
+		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
+		let g = &facts[&"gg".to_string()];
+		assert_eq!(g.arrived, "ingest");
+		assert_eq!(g.ingest, "ingest_1_abc");
+		assert!(g.drop.is_empty(), "an ingest never wears a drop batch");
+		assert_eq!(g.phash, Some(0xDEAD_BEEF));
+
+		// A drop never wears an ingest batch either
+		let mut row = facts_row("hh", "shot2.jpg", "image/jpeg", None);
+		row.arrival = Some(ArrivalIn {
+			how: "drop".into(),
+			batch: "drop_1".into(),
+			path: String::new(),
+		});
+		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
+		assert!(facts[&"hh".to_string()].ingest.is_empty());
 	}
 
 	#[test]

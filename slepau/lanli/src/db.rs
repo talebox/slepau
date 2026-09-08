@@ -97,6 +97,13 @@ pub struct Facts {
 	/// is the path it has after all.
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub drop_path: String,
+	/// The ingest run this arrived with (media's `X-Batch`, dacru's stamp,
+	/// `ingest_<ts>_<rand>`) when `arrived == "ingest"` — the arrivals
+	/// shelf's own unit (`crate::arrivals`, seam 7), distinct from the
+	/// directory, which stays the judgment unit (`crate::groups`). Empty on
+	/// records from before the stamp; the clock chain stands in for those.
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub ingest: String,
 	/// What the file says about itself: an audio track's tags, as one
 	/// line ("Title — Artist · Album"). A fact from media, not a look.
 	#[serde(skip_serializing_if = "String::is_empty")]
@@ -122,6 +129,12 @@ pub struct Facts {
 	/// photo, screenshot, document, scan, art, other — what the model saw.
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub look_kind: String,
+	/// The probe's 64-bit dHash (media's `FactsRow::phash`, ask #5) — the
+	/// Hamming rung's whole input (`crate::clusters`, seam 8). `None` for
+	/// anything with no raster to hash, or probed before the field existed;
+	/// never retried forever, same story as media's own `phash_read`.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub phash: Option<u64>,
 }
 
 fn is_zero(v: &u64) -> bool { *v == 0 }
@@ -547,14 +560,33 @@ impl DB {
 	// ── the look ───────────────────────────────────────────────────
 
 	/// The cached look for one content, when the model has seen it — under
-	/// the current prompt, else the one still standing from an older one.
+	/// the current prompt, else the one still standing from an older one,
+	/// else — pictures only — borrowed from its near-dup cluster's own
+	/// representative: twelve near-identical shots cost one look, never
+	/// twelve (`crate::clusters`, seam 8). Borrowing never touches the
+	/// cache itself, so a fresh look on any single member, or the
+	/// representative changing hands on a re-cluster, starts clean.
 	pub fn look_of(&self, kind: &str, b3: &str) -> Option<Look> {
 		if kind == "audio" {
 			// The sound read has one version and no standing older one
 			return self.judgment(&look::key_of(kind, b3))?.look();
 		}
+		if let Some((j, _)) =
+			self.judgment_standing(&look::input_hash(b3), &look::standing_hashes(b3))
+			&& let Some(look) = j.look()
+		{
+			return Some(look);
+		}
+		if kind != "image" {
+			return None;
+		}
+		let (_, members) = self.dup_of(b3)?;
+		let rep = members.iter().next()?;
+		if rep == b3 {
+			return None;
+		}
 		self
-			.judgment_standing(&look::input_hash(b3), &look::standing_hashes(b3))?
+			.judgment_standing(&look::input_hash(rep), &look::standing_hashes(rep))?
 			.0
 			.look()
 	}
@@ -564,6 +596,35 @@ impl DB {
 		self
 			.judgment_standing(&look::input_hash(b3), &look::standing_hashes(b3))
 			.is_some_and(|(j, standing)| standing && j.look().is_some())
+	}
+
+	/// The near-dup cluster `b3` sits in, when it does — its name and
+	/// every member, whole (`crate::clusters`, seam 8). `None` outside any
+	/// cluster: no phash, nothing close enough, or no company at all.
+	fn dup_of(&self, b3: &str) -> Option<(&str, &BTreeSet<B3>)> {
+		self
+			.clusters
+			.iter()
+			.find(|(_, members)| members.contains(b3))
+			.map(|(name, members)| (name.as_str(), members))
+	}
+
+	/// Does a fresh look never pay for `b3`? True for a near-dup cluster's
+	/// non-representative member once the representative already answers —
+	/// [`Self::look_of`] already stands in for it forever, so a candidate
+	/// queue asking for one anyway would spend the budget this rung exists
+	/// to save.
+	fn borrows_a_look(&self, b3: &str) -> bool {
+		let Some((_, members)) = self.dup_of(b3) else {
+			return false;
+		};
+		let Some(rep) = members.iter().next() else {
+			return false;
+		};
+		rep != b3
+			&& self
+				.judgment_standing(&look::input_hash(rep), &look::standing_hashes(rep))
+				.is_some_and(|(j, _)| j.look().is_some())
 	}
 
 	/// The words a transcriber heard in this content, from the cache.
@@ -654,8 +715,12 @@ impl DB {
 	/// The look's queue: images the current prompt hasn't seen — the ones
 	/// standing on an older look first (the caption a person sees stays
 	/// while the fresh one comes), then curated before kept, newest
-	/// `created` first, hash as the tie. Cloned on purpose: the caller
-	/// looks over the network and must not sit on the lock.
+	/// `created` first, hash as the tie. A near-dup cluster's
+	/// non-representative members drop out the moment the representative
+	/// has a look — [`Self::look_of`] already answers for them, so nothing
+	/// here is ever a look worth asking for (seam 8's budget saving).
+	/// Cloned on purpose: the caller looks over the network and must not
+	/// sit on the lock.
 	pub fn look_candidates(&self) -> Vec<B3> {
 		let told: BTreeSet<&B3> = self.told.values().flat_map(|t| t.b3s.iter()).collect();
 		let mut out: Vec<(&B3, &Facts, bool)> = self
@@ -669,6 +734,7 @@ impl DB {
 						.get(&look::key_of(&f.kind, b3))
 						.and_then(|j| j.look())
 						.is_none()
+					&& !self.borrows_a_look(b3)
 			})
 			.map(|(b3, f)| (b3, f, self.look_standing(b3)))
 			.collect();
@@ -821,10 +887,26 @@ impl DB {
 	/// Regenerates the index from `facts`, `labels`, `events` and
 	/// `clusters` — called after a load and after every accepted
 	/// derivation. Idempotent, and cheap at facts' scale.
+	///
+	/// A near-dup cluster (`crate::clusters`, seam 8) folds to one row on
+	/// the timeline: every member but the hash-smallest — the same one
+	/// [`Self::set_clusters`] names the cluster off — sits out of `date/…`
+	/// so a burst of twelve reads as one row there. Folding is a render,
+	/// never a hiding: every member still answers its own `kind/…`, its
+	/// own `dups/<cluster>/` listing, and `/about?b3=` regardless.
 	pub fn rebuild_index(&mut self) {
 		self.index.clear();
+		let folded: BTreeSet<&B3> = self
+			.clusters
+			.values()
+			.filter(|members| members.len() > 1)
+			.flat_map(|members| members.iter().skip(1))
+			.collect();
 		for (b3, facts) in &self.facts {
 			for key in Self::keys_of(facts) {
+				if key.starts_with("date/") && folded.contains(b3) {
+					continue;
+				}
 				self.index.entry(key).or_default().insert(b3.clone());
 			}
 		}
@@ -968,6 +1050,16 @@ impl DB {
 				let told: Vec<Value> = self.told_for(user, b3).iter().map(|t| t.leaf()).collect();
 				if !told.is_empty() {
 					leaf["told"] = Value::Array(told);
+				}
+				// A near-dup cluster's own name and size — how a client finds
+				// the eleven a `date/…` row folded away (`dups/<cluster>/`,
+				// or `/about` on any one of them): folding is a render, never
+				// a hiding (seam 8's gate, the second half).
+				if let Some((cluster, members)) = self.dup_of(b3)
+					&& members.len() > 1
+				{
+					leaf["dup_cluster"] = json!(cluster);
+					leaf["dup_count"] = json!(members.len());
 				}
 				out.push(leaf);
 			}
@@ -1344,5 +1436,132 @@ mod tests {
 		assert!(quint_suffixed("noext", &b3).starts_with("noext_"));
 		let s = quint_suffixed(".hidden", &b3);
 		assert!(s.starts_with(".hidden_"), "{s}: a dotfile has no extension");
+	}
+
+	// ── seam 8: near-dup folding ─────────────────────────────────────────
+
+	fn photo(name: &str, media: &str, owner: &str) -> Facts {
+		Facts {
+			kind: "image".into(),
+			date: JULY4,
+			source: DateSource::Name,
+			name: name.into(),
+			media: media.into(),
+			size: 10,
+			owners: [owner.to_string()].into(),
+			..Default::default()
+		}
+	}
+
+	/// **Seam 8's gate, both halves.** A burst of twelve near-identical
+	/// shots is one row on the timeline — the budget saving — and every
+	/// one of the twelve still answers on its own hash: folding is a
+	/// render, `facts` never loses a row.
+	#[test]
+	fn a_burst_of_twelve_is_one_row_on_the_timeline_and_all_twelve_still_answer() {
+		let mut db = DB::default();
+		let mut new = BTreeMap::new();
+		for i in 0..12 {
+			let b3 = format!("{i:02}").repeat(32);
+			new.insert(
+				b3.clone(),
+				photo(&format!("IMG_{i:04}.jpg"), &format!("id_{i}"), "anna"),
+			);
+		}
+		db.replace_facts(new);
+		let members: BTreeSet<B3> = (0..12).map(|i| format!("{i:02}").repeat(32)).collect();
+		assert!(db.set_clusters(vec![members.clone()]));
+
+		// One row on the timeline…
+		let july = db.facet("anna", "date/2019/07").unwrap();
+		assert_eq!(july["files"].as_array().unwrap().len(), 1, "{july}");
+		let leaf = &july["files"][0];
+		assert_eq!(leaf["dup_count"], 12);
+
+		// …but by-kind still lists every unique content, and every one of
+		// the twelve still answers `about()` on its own hash — folding
+		// never hides
+		let kind = db.facet("anna", "kind/image").unwrap();
+		assert_eq!(kind["files"].as_array().unwrap().len(), 12, "{kind}");
+		for b3 in &members {
+			assert!(db.get(b3).is_some(), "{b3}: still a row in facts");
+		}
+	}
+
+	/// A cluster of one member (nothing near it after all) folds nothing —
+	/// the fold only applies once there is company to fold into.
+	#[test]
+	fn a_cluster_of_one_folds_nothing() {
+		let mut db = DB::default();
+		let mut new = BTreeMap::new();
+		new.insert("aa".repeat(32), photo("a.jpg", "id_a", "anna"));
+		db.replace_facts(new);
+		let solo: BTreeSet<B3> = ["aa".repeat(32)].into();
+		db.set_clusters(vec![solo]);
+		let july = db.facet("anna", "date/2019/07").unwrap();
+		assert_eq!(july["files"].as_array().unwrap().len(), 1);
+		assert!(july["files"][0].get("dup_count").is_none());
+	}
+
+	/// A photo with no look of its own borrows its cluster representative's
+	/// caption — the look pass never has to spend a call on it, and the
+	/// candidate queue agrees there is nothing left to ask for.
+	#[test]
+	fn a_near_dup_borrows_its_representatives_look_and_never_queues_for_its_own() {
+		let mut db = DB::default();
+		let mut new = BTreeMap::new();
+		let (rep, other) = ("aa".repeat(32), "bb".repeat(32));
+		new.insert(rep.clone(), photo("a.jpg", "id_a", "anna"));
+		new.insert(other.clone(), photo("b.jpg", "id_b", "anna"));
+		db.replace_facts(new);
+		let cluster: BTreeSet<B3> = [rep.clone(), other.clone()].into();
+		db.set_clusters(vec![cluster]);
+
+		// Nobody has a look yet: both still queue
+		let queue = db.look_candidates();
+		assert!(queue.contains(&rep) && queue.contains(&other));
+		assert!(db.look_of("image", &other).is_none());
+
+		// The representative gets looked at…
+		db.remember(
+			crate::look::input_hash(&rep),
+			crate::look::judgment_of(
+				"m",
+				&crate::look::Look {
+					caption: "a lake".into(),
+					..Default::default()
+				},
+				0,
+				1,
+			),
+		);
+
+		// …and the other member's look is answered for free, and never
+		// queued again — the budget saving the seam exists for
+		assert_eq!(db.look_of("image", &other).unwrap().caption, "a lake");
+		let queue = db.look_candidates();
+		assert!(!queue.contains(&other), "{queue:?}");
+		assert!(
+			!queue.contains(&rep),
+			"the representative has its own look now too"
+		);
+	}
+
+	/// A format-6 savefile predates `phash` and `ingest` — both new,
+	/// additive fields must default cleanly, never poison the load.
+	#[test]
+	fn an_old_savefile_with_no_phash_or_ingest_still_loads() {
+		let a = "aa".repeat(32);
+		let old = format!(
+			r#"{{"format":6,"facts":{{"{a}":{{
+				"kind":"image","name":"a.jpg","media":"id_a",
+				"owners":["anna"]
+			}}}}}}"#
+		);
+		let db: DB = serde_json::from_str(&old).unwrap();
+		let f = db.get(&a).unwrap();
+		assert_eq!(f.phash, None);
+		assert_eq!(f.ingest, "");
+		assert_eq!(f.name, "a.jpg");
 	}
 }

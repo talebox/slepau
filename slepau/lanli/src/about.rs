@@ -15,9 +15,11 @@
 //! lands, with no sweep and no model call, and comes back the instant
 //! `DELETE /told/{id}` takes the word back.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Map, Value, json};
 
-use crate::db::DB;
+use crate::db::{B3, DB};
 
 impl DB {
 	/// The librarian's view of one content the asker owns; `None` when it
@@ -47,11 +49,10 @@ impl DB {
 		}
 		// `told_for` answers oldest first; a person reads the latest word first
 		let told_rows = self.told_for(user, b3);
-		let dated = told_rows.iter().any(|t| t.date.is_some());
 		// The band dissolves the instant a person's date lands — no sweep,
 		// no model call — and a taken-back told brings the guess right back
-		if !f.when_guess.is_empty() && !dated {
-			out.insert("when_guess".into(), f.when_guess.as_str().into());
+		if let Some(guess) = self.when_guess_for(user, b3) {
+			out.insert("when_guess".into(), guess.into());
 		}
 		if !f.look_kind.is_empty() {
 			out.insert("look_kind".into(), f.look_kind.as_str().into());
@@ -78,6 +79,34 @@ impl DB {
 			out.insert("told".into(), Value::Array(told));
 		}
 		Some(Value::Object(out))
+	}
+
+	/// The approximate era a content still wears, when it does: a model's
+	/// guess (`Facts::when_guess`), withdrawn the instant a told date lands
+	/// for the asker to see — the same rule `about()` renders by, read
+	/// fresh every time so a taken-back told brings the guess right back.
+	/// `None` for anything not the asker's, never guessed, or already
+	/// dated by a person's word.
+	fn when_guess_for(&self, user: &str, b3: &str) -> Option<&str> {
+		let f = self.get(b3).filter(|f| f.owners.contains(user))?;
+		if f.when_guess.is_empty() {
+			return None;
+		}
+		let dated = self.told_for(user, b3).iter().any(|t| t.date.is_some());
+		(!dated).then_some(f.when_guess.as_str())
+	}
+
+	/// `POST /guesses` — the bulk sibling of `/about`'s `when_guess` field
+	/// (a carried finding: the web bands a whole page of thumbnails by
+	/// era, and one `/about` per thumbnail would be this door misused as
+	/// a list). Scoped exactly like `/about`: an unowned hash, one never
+	/// heard of, or one already dated by a told word is simply absent
+	/// from the reply — never an error, never a placeholder.
+	pub fn guesses(&self, user: &str, b3s: &[B3]) -> BTreeMap<B3, String> {
+		b3s
+			.iter()
+			.filter_map(|b3| Some((b3.clone(), self.when_guess_for(user, b3)?.to_string())))
+			.collect()
 	}
 }
 

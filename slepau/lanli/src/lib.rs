@@ -29,6 +29,7 @@ extern crate self as lanli;
 use common::conf::Conf;
 
 pub mod about;
+pub mod arrivals;
 pub mod clusters;
 pub mod db;
 pub mod ends;

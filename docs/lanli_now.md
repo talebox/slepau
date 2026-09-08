@@ -9,7 +9,11 @@
 > "card that prompted this" section below is now history, not a live
 > defect. Read it for the lesson (a summary line can lie about a batch
 > of moves), not as a description of anything the crate still does — the
-> whole card apparatus it describes is gone (seam 4).
+> whole card apparatus it describes is gone (seam 4). **Updated again,
+> same day** — seams 7 and 8 landed: `GET /arrivals` (`arrivals.rs`) and
+> the Hamming near-dup rung (`clusters.rs`), plus a small carried finding,
+> `POST /guesses`, the bulk sibling of `/about`'s `when_guess` field the
+> web needs to band a page of thumbnails at once.
 
 ## The card that prompted this (historical — the inbox is gone)
 
@@ -69,7 +73,7 @@ let room = match f.kind.as_str() { "image" => "photos", "video" => "videos", _ =
 Kind alone decides the room. A *correctly* labelled screenshot would
 still be proposed into `photos/`.
 
-## Seam status — 3 of 10 landed, 3 superseded before they started
+## Seam status — 5 of 10 landed, 3 superseded before they started
 
 `docs/lanli.md`'s seam list was the plan; `docs/kurji.md` (2026-09-08)
 replaced seams 1, 5 and 6 with its own render layer before any of the
@@ -85,15 +89,16 @@ views today.
 | 4 | The inbox dies | **built** | `/proposals*`, receipts, the DATES pass, the filing page and the home strip's want-counts are gone; media's `lanli:file` cap withdrawn |
 | 5 | The sorting table | **superseded** (`docs/kurji.md`) | never built; the view builder's own review surface takes its job |
 | 6 | The mount speaks | **superseded** (`docs/kurji.md`) | never built; kurji's mount contract (four doors, the fence's verbs) owns this now |
-| 7 | The settle line | **absent** | no `GET /arrivals` |
-| 8 | Near-dups | **absent** | `phash` lands on media's probe (media ask #5); the Hamming cluster pass itself is unbuilt |
+| 7 | The settle line | **built** | `GET /arrivals` (`arrivals.rs`): a drop, an ingest run, or a chain's day, most recent first, each with `{when, source, files, dated, reading, settled}`; settling is time alone (`SETTLE_SECS`, ≥ the chain gaps so a settled row can never reopen) |
+| 8 | Near-dups | **built** | the Hamming rung over `phash` (media ask #5) joins the stem/cosine ladder in `clusters.rs`, keyed per owner; a cluster folds to one row on `date/…` (`db.rs::rebuild_index`) while every member still answers `/about` and its own `dups/<cluster>/` listing; the look pass borrows the representative's caption for the rest, so a burst costs one look |
 | 9 | tavla's tools | **absent** | — |
 | 10 | People | **absent** | no `faces`, no `by-person/`; `Told::person` exists in the schema (seam 3) but nothing writes it yet |
 
 Served today: `facets`, `facets/date/**`, `facets/kind/**`, `status`,
 `nudge` (socket); `/stats`, `/told*`, `/correct`, `/resolve`, `/about`,
-`/search`, `/when` (HTTP). `/proposals*` and `/left` are gone — the
-first 404s, the second folded into the system shelf's job.
+`/guesses`, `/arrivals`, `/search`, `/when` (HTTP). `/proposals*` and
+`/left` are gone — the first 404s, the second folded into the system
+shelf's job.
 
 ## The design's own refusals, then and now
 
@@ -104,8 +109,9 @@ and where things stand today:
   a want-count on the home strip. Gone at seam 4: `/proposals*` 404s,
   there is no strip count, and `describe_group` (seam 2) never asks
   anything — it describes.
-- **Never notifies.** Gone the same way: no card, no strip line beyond
-  the one settle line seam 7 still owes, no per-photo loop.
+- **Never notifies.** Gone the same way: no card, no per-photo loop —
+  `GET /arrivals` (seam 7) carries exactly one settled row a person
+  reads when they look, never a push.
 - **Never invents a date.** Held true then and now — the floor's dates
   come from EXIF, a name, or a person's word; a `POST /correct` (seam
   3) only ever *reads* a date out of a sentence for the caller to
@@ -140,9 +146,9 @@ seam 2's own describing:
   describes; the floor's own `kind` facet still exists for what no
   judgment has reached yet, by design (`docs/lanli.md`'s stance:
   unknown is a shelf, not a question).
-- **What's actually next**: seams 7–10 (the settle line, near-dups,
-  tavla's tools, people) are the only ones left unbuilt under this
-  doc's own numbering; 1, 5 and 6 are `docs/kurji.md`'s to build now.
+- **What's actually next**: seams 9 and 10 (tavla's tools, people) are
+  the only ones left unbuilt under this doc's own numbering; 1, 5 and 6
+  are `docs/kurji.md`'s to build now.
 
 Nothing here needs a fed lane. `rules.rs`, grouping and the facet index
 are pure; `tests/it/lanli.rs` gates the door.

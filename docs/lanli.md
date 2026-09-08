@@ -1,7 +1,7 @@
 # lanli — the librarian
 
-> **Status: seams 2, 3 and 4 built 2026-09-08; the render layer (seams
-> 1, 5, 6) superseded the same day by `docs/kurji.md`.** The engine
+> **Status: seams 2, 3, 4, 7 and 8 built 2026-09-08; the render layer
+> (seams 1, 5, 6) superseded the same day by `docs/kurji.md`.** The engine
 > below (the floor, groups, evidence, judgment, told, the budgets and
 > caches) stands; what changed is where its output lands: shelves as
 > lanli-shaped organization never ship — kurji's user-made views take
@@ -14,7 +14,8 @@
 > first for the render layer, the mount contract, views, profiles and
 > the watch discipline; read on here for the engine. The code today is
 > `slepau/lanli/src/{rules,sweep,groups,judge,pass,
-> clusters,vectors,tier2,look,hear,told,resolve,search,about,when}.rs`;
+> clusters,vectors,tier2,look,hear,told,resolve,search,about,when,
+> arrivals}.rs`;
 > port 4009, `node = true`, front-routed (`config/routes.toml`); gated
 > by `slepau/talebox/tests/it/{lanli,mount_facets}.rs` (the `filing`
 > suite retired with the inbox, seam 4). This document is the design
@@ -342,13 +343,17 @@ Properties, each load-bearing:
 
 The doors keep their names for now (`facets`, `facets/date/2019/07`
 over the socket; `/search`, `/about`, `/told`, `/when` over HTTP).
-New: `GET /arrivals` (the last arrivals: `{when, source, files,
-dated, reading: n_of_m, settled}`), `GET /table` (the sorting
-table's ordering), `POST /correct` (below). `GET /left` folded into
-the system shelf's job (a shelf, not a door, once kurji renders it);
-the `/proposals*` doors retired whole at seam 4 — built, gone, no
-successor door. Renames (`facets` → `shelves`) are a seam, not a
-prerequisite.
+New: `GET /arrivals` (built, seam 7 — the last arrivals: `{when,
+source, files, dated, reading: n_of_m, settled}`), `GET /table` (the
+sorting table's ordering, superseded — see seam 5), `POST /correct`
+(below). `POST /guesses` (built, a carried finding alongside seam 8):
+`{b3s}` → `{b3: when_guess}`, `/about`'s `when_guess` field answered in
+bulk so the web can band a whole page of thumbnails by era without one
+request per thumbnail — scoped exactly like `/about`, never a model
+call. `GET /left` folded into the system shelf's job (a shelf, not a
+door, once kurji renders it); the `/proposals*` doors retired whole at
+seam 4 — built, gone, no successor door. Renames (`facets` →
+`shelves`) are a seam, not a prerequisite.
 
 ### 6. Memory — the floor nothing falls through
 
@@ -485,10 +490,15 @@ how a pull system stays feeling instant without ever pushing.
 
 **Settling.** While an arrival (a drop, an ingest run, a chain's
 day) is still receiving files, the librarian judges freely and the
-shelves sharpen quietly. When it settles — the run ends, or no new
-member for `SETTLE_SECS` — the arrival is *in*: `GET /arrivals`
-flips it, and the home screen may say its one line. What "settled"
-means for arrivals that never end (`Downloads/`) is parked below.
+shelves sharpen quietly. When it settles — no new member for
+`SETTLE_SECS` — the arrival is *in*: `GET /arrivals` flips it, and the
+home screen may say its one line. **Built, 2026-09-08 (seam 7,
+`arrivals.rs`).** What "settled" means for arrivals that never end
+(`Downloads/`) was parked here; the ruling (dated under "Open
+questions", below) is that every arrival buckets a second time by
+calendar day, so a batch reused forever gets one row per day it
+actually carried something, never one row held open and never a
+repeated line.
 
 **Honesty about pace.** The first pass over a machine takes a day or
 two (the cost table below), and pretending otherwise would feel
@@ -602,7 +612,7 @@ Config (`config/lanli/*.toml`, `LANLI_*` in the one binary):
 `JUDGE_MODEL`/`JUDGE_BUDGET` for judgment, `LISTING_CAP` for the
 prompt's member listing, `HEAR_*` for the listen,
 `GROUP_GAP_SECS`/`SINGLE_GAP_SECS` for the chains, `SETTLE_SECS` for
-arrivals, `NEAR_DUP_BITS` for near-dups, `FACES` (off | on) with
+arrivals, `FACES` (off | on) with
 `FACE_CLUSTER_COS` for people, `BLOB_MAX` for the byte lease. A
 `JUDGE_BUDGET` of zero is the household's word whole: the big box is
 never touched — no judgment, and no asking whether it's awake.
@@ -714,13 +724,36 @@ by `tests/it/lanli.rs`:
    verbs now, over views instead: drop-in/drag-out is the fence
    (kurji seam 3), and the four-door contract (kurji seam 4) is what
    dacru actually renders.
-7. **The settle line.** `GET /arrivals`, the home strip's one quiet
-   sentence on settle, the counter's honesty line. Gate: an ingest
-   ends in exactly one line, and silence after.
-8. **Near-dups.** `phash` from media (ask #5), the Hamming cluster,
-   one look and one row per cluster, folded rows in `by-date/`.
-   Gate: a burst of twelve is one row, and all twelve are still
-   found by `/about`.
+7. **Built, 2026-09-08.** The settle line: `GET /arrivals`
+   (`arrivals.rs`) answers every arrival the asker owns any of, most
+   recent day first — `{id, when, source, files, dated, reading,
+   settled}`, an arrival being a drop's batch, an ingest run's batch,
+   or (unstamped records) one owner's day, each bucketed a second time
+   by calendar day so a batch a live watch reuses forever never holds
+   one row open (the parked question, settled above). Settling is
+   `now.saturating_sub(newest) >= SETTLE_SECS` alone — no push, no
+   count, read only when a person looks. Gate: an ingest ends in
+   exactly one line, and silence after — proven by
+   `arrivals::tests::a_never_ending_ingest_gets_one_row_per_day_it_
+   actually_carried_something` (one settled row per day that actually
+   carried something, asking again later never changes it) and
+   `arrivals::tests::an_arrival_settles_only_once_the_quiet_window_
+   has_passed`.
+8. **Built, 2026-09-08.** Near-dups: the Hamming rung
+   (`clusters::HAMMING_BITS`, keyed per owner) joins the stem/cosine
+   ladder in `clusters.rs`'s one union-find, over `phash` from media
+   (ask #5). A cluster folds to one row on the timeline
+   (`db.rs::rebuild_index` drops every member but the hash-smallest
+   from `date/…`) while every member keeps answering its own `kind/…`,
+   its `dups/<cluster>/` listing and `/about?b3=` — folding is a
+   render, never a hiding. The look pass borrows the representative's
+   caption for the rest (`DB::look_of`, `DB::borrows_a_look`), so a
+   burst spends one look, never twelve. Gate: a burst of twelve is one
+   row, and all twelve are still found by `/about` — proven by
+   `db::tests::a_burst_of_twelve_is_one_row_on_the_timeline_and_all_
+   twelve_still_answer`; the one-look budget saving by
+   `db::tests::a_near_dup_borrows_its_representatives_look_and_never_
+   queues_for_its_own`.
 9. **tavla's tools.** `search`, `about` and `shelves` as
    claims-gated tools, called with the asker's token (the cards tool
    never ships). Gate: a question in the chat returns media ids the
@@ -777,10 +810,23 @@ against a real media. The fed lanes are not for this.
 
 ## Open questions — parked, not lost
 
-- **Settling for arrivals that never end** — a `Downloads/` that
-  gets a file a day, a phone chain: is it one open arrival forever,
-  or a day at a time (`SINGLE_GAP_SECS` says a day)? The settle line
-  must not fire daily for a drip.
+- **Settling for arrivals that never end — settled 2026-09-08, seam
+  7.** The question: a `Downloads/` that gets a file a day, a phone
+  chain — is it one open arrival forever, or a day at a time
+  (`SINGLE_GAP_SECS` says a day)? The settle line must not fire daily
+  for a drip. **The ruling:** a day at a time, and the line only says
+  something when that day actually carried something new. Every
+  arrival — a drop's batch, an ingest run's batch, or (for records from
+  before either stamp) one owner's unstamped chain — buckets a second
+  time by the calendar day its members were recorded
+  (`Facts::created`, UTC), so a batch a live watch reuses forever still
+  gets exactly one row per day it carried something, never a row for a
+  quiet day and never one row held open. `SETTLE_SECS` sits at or above
+  the chain gaps (`GROUP_GAP_SECS`/`SINGLE_GAP_SECS`) on purpose, so a
+  settled day can never regain a member under its own id and the line
+  is never said twice. Built in `slepau/lanli/src/arrivals.rs`; gated
+  by `arrivals::tests::a_never_ending_ingest_gets_one_row_per_day_it_
+  actually_carried_something`.
 - **`by-topic/`'s vocabulary** — open label set from descriptions vs
   a household taxonomy. Lean open: people correcting labels *is* the
   taxonomy emerging, and hand moves feed it without a card.

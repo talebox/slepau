@@ -378,6 +378,13 @@ rule holds: every field comes from a view the app already renders.
 
 ## The facet room — the shelves speak
 
+> **Superseded (2026-09-08, `docs/kurji.md`):** shelves retire in
+> favor of kurji's user-made views, and the mount contract shrinks to
+> four doors (`.by-id/`, `hosts/`, `chunks/`, `kurji/`) with the root
+> itself as the user's tree — the `tree/` door retires into it. The
+> verb idea below survives whole as the views' *fence* (drop-in /
+> drag-out as tolds); the room it lands in is `kurji/<view>/`.
+
 The shelves were read-only renders while lanli answered. The shelf
 design (`docs/lanli.md`) grows the set and gives the room a voice:
 corrections in the language a terminal person already speaks. Not

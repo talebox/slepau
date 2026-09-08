@@ -1,7 +1,15 @@
 # lanli — the librarian
 
-> **Status: built as cards, being reshaped into shelves.** The code
-> today is `slepau/lanli/src/{rules,sweep,groups,judge,pass,proposals,
+> **Status: built as cards, being reshaped into shelves — and the
+> render layer superseded on 2026-09-08 by `docs/kurji.md`.** The
+> engine below (the floor, groups, evidence, judgment, told, the
+> budgets and caches) stands; what changed is where its output lands:
+> shelves as lanli-shaped organization retire in favor of kurji's
+> user-made views — *lanli writes placards, not shelves* — and the
+> mount contract shrinks to four doors. Read `docs/kurji.md` first
+> for the render layer, the mount contract, views, profiles and the
+> watch discipline; read on here for the engine. The code today is
+> `slepau/lanli/src/{rules,sweep,groups,judge,pass,proposals,
 > clusters,vectors,tier2,look,hear,told,search,about,when}.rs`; port
 > 4009, `node = true`, front-routed (`config/routes.toml`); gated by
 > `slepau/talebox/tests/it/{lanli,filing,mount_facets}.rs` (the
@@ -11,8 +19,9 @@
 > whole home directory arrives?* That design — cards, accepts,
 > receipts, trust — lives in git history; its lessons live in the two
 > sections below. Companions: `docs/faces.md`, `docs/anchor.md`,
-> `docs/dacru.md`. What the crate actually does today, seam by seam,
-> and which of its defects survive the reshape: `docs/lanli_now.md`.
+> `docs/dacru.md`, `docs/kurji.md`. What the crate actually does
+> today, seam by seam, and which of its defects survive the reshape:
+> `docs/lanli_now.md`.
 
 The anchor plan (`docs/anchor.md`) ends with a corpus that is safe,
 deduped and mounted — and still a mess. lanli is the funnel's owner:
@@ -279,6 +288,14 @@ renamed. A nudge steps around the rule and re-reads the group as it
 stands; the cache is by input, so an unchanged group answers free.
 
 ### 5. Shelves — organization renders as directories
+
+> **Superseded (2026-09-08, `docs/kurji.md`):** shelves as a set of
+> lanli-shaped renders retire. Organization is kurji's user-made
+> views (membership + layout + fence); lanli's meaning is the
+> vocabulary they filter by; the old facets survive as layout
+> presets and starter views. The properties below (idempotent,
+> regenerable, scoped, self-explaining) carry over to views intact —
+> they were the load-bearing part.
 
 The facet doctrine, promoted from sideshow to the product:
 *organization renders as directories without ever being

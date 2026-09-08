@@ -452,24 +452,35 @@ not the cadence's cost at this scale.
 
 ---
 
-### Phase 7 — the librarian's shelves (≈2–4 weeks)
+### Phase 7 — placards and views (kurji) (≈2–4 weeks)
 
-Goal: lanli stops being cards and becomes shelves; tavla gets its tools; the
-system starts *feeling* smart instead of noisy. Execute `docs/lanli.md`
-§Seams **1–9 in their stated order** (shelves from cached judgments →
-`describe_group` → `POST /correct` → the inbox dies → sorting table → mount
-verb matrix/xattrs → settle line → near-dups `phash` → tavla tools), plus the
-cross-service asks it names (media #3/#5/#6/#7, dacru #2–#4, web #1–#2,
-tavla #1). **Seam 10 (people) waits on faces — post-1.0.**
+Goal: the render layer lands as `docs/kurji.md` settled it (2026-09-08) —
+lanli writes placards, kurji hangs the exhibitions, the user's hands do all
+the placing — and the system starts *feeling* smart instead of noisy.
+Execute **`docs/kurji.md` §Seams 1–7 in their stated order** (the corpus
+widens → views stand up → the fence → the mount contract's four doors →
+the rename → profiles → watch discipline) interleaved with the **engine
+half of `docs/lanli.md` §Seams that survives: 2–4 and 7–9**
+(`describe_group` → `POST /correct` → the inbox dies → settle line →
+near-dups `phash` → tavla tools). lanli seams 1, 5 and 6 (shelves, the
+sorting table, the shelf verb matrix) are **superseded** by kurji's views
+and fence — build none of them. Cross-service asks: media #3/#5/#7
+(#4 withdrawn, #6 waits on faces), dacru #3–#4 re-aimed at `kurji/<view>/`
+(#2's verbs become the fence), web #1–#2, tavla #1. **lanli seam 10
+(people) waits on faces — post-1.0.**
 
-**Gate:** `tests/it/{lanli,filing,mount_facets}.rs` + the matrix librarian
-cells stay green · one *fresh blind hunt* over the reshaped librarian (the
-2026-09-05 re-hunt found three reds; the reshape must earn a clean one) ·
-the parked §Open questions re-triaged: each becomes a seam, a post-1.0 line,
-or a named refusal.
+**Gate:** `tests/it/{lanli,mount_facets}.rs` re-aimed at views (the
+`filing` suite retires with the inbox) + the matrix librarian cells stay
+green · kurji seam 1's gate holds under a whole-home ingest (gallery
+identical, zero thumbs unasked) · one *fresh blind hunt* over the reshaped
+librarian + views (the 2026-09-05 re-hunt found three reds; the reshape
+must earn a clean one) · the parked §Open questions of both docs
+re-triaged: each becomes a seam, a post-1.0 line, or a named refusal —
+kurji's carry-cadence question answered before `watch ~` ships on a dev
+box.
 
 *Named overlap:* Phase 8's lane scaffolding (fed.nu N-node, tcima per-link)
-is disjoint from lanli and may start here.
+is disjoint from lanli/kurji and may start here.
 
 ---
 
@@ -573,13 +584,13 @@ P3  honesty + last-mile UI         1-2w
 P4  federation seams               2-3w   ┐
 P5  notifications                  2-3w   ┘ P5 part 1 (tray) rides P4
 P6  the library moves in           1-2w + drill
-P7  the librarian's shelves        2-4w   ┐
+P7  placards + views (kurji)       2-4w   ┐
 P8  proving lanes                  2-3w   ┘ P8 scaffolding rides P7
 P9  taste + camping trip           1-2w + hardware
 ```
 
 Call the whole trace a season and a half of focused solo-plus-agents work,
 not a fortnight — the two structural rewrites (D2 chunk, D9 dacru) and the
-three greenfield stacks (notifications, dacru M3/M4 + importer, lanli
-shelves) are the mass; everything else is disciplined small work the ledgers
+three greenfield stacks (notifications, dacru M3/M4 + importer, kurji
+views) are the mass; everything else is disciplined small work the ledgers
 have already specified to the line number.

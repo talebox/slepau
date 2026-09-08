@@ -67,34 +67,57 @@ pub struct ViewGetQuery {
 	/// `timeline`'s `before`. `resolve_view`'s `BTreeSet` gives a stable
 	/// order to page over without a socket.
 	after: Option<MediaId>,
+	/// `?count=0` (or `false`) — don't resolve the view at all. Absent,
+	/// or anything else, counts as before.
+	count: Option<String>,
+}
+
+impl ViewGetQuery {
+	fn wants_count(&self) -> bool {
+		!matches!(self.count.as_deref(), Some("0") | Some("false"))
+	}
 }
 
 #[derive(Serialize)]
 pub struct ViewAnswer {
 	#[serde(flatten)]
 	view: View,
-	/// `null` when a meaning filter needed lanli and it couldn't answer —
-	/// the honest-absent line (`docs/kurji.md`), never a guessed number.
-	count: Option<usize>,
+	/// The resolved count, or `null` when a meaning filter needed lanli
+	/// and it couldn't answer — the honest-absent line
+	/// (`docs/kurji.md`), never a guessed number. **Left out of the
+	/// answer entirely** (not `null`) when the caller asked `?count=0`:
+	/// "you didn't ask" and "it couldn't be had" are different answers.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	count: Option<Option<usize>>,
 	/// Up to [`MEMBERS_PAGE_LIMIT`] resolved ids past `after`, ascending —
-	/// the same honest-absent rule as `count` (`null`, never a guessed
-	/// subset). Through [`DB::resolve_view`] (fence-aware, seam 3), so a
-	/// page here can only ever hold ids the asker's own corpus and fence
-	/// already say are theirs to see.
-	members: Option<Vec<MediaId>>,
+	/// the same two absences as `count` (`null` for "lanli couldn't
+	/// answer", gone for "`?count=0`"), never a guessed subset. Through
+	/// [`DB::resolve_view`] (fence-aware, seam 3), so a page here can
+	/// only ever hold ids the asker's own corpus and fence already say
+	/// are theirs to see.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	members: Option<Option<Vec<MediaId>>>,
 	/// `true` when `members` stopped at the page limit, not the view's
 	/// own end — pass the last id back as `after` for the next page.
 	#[serde(skip_serializing_if = "std::ops::Not::not")]
 	more: bool,
 }
 
-/// `GET /media/views/{id}[?after=<id>]` — one view, its resolved count,
-/// and a page of its own members (`docs/kurji.md`'s seam 2). The count is
-/// `null`, not `0`, when the meaning half of the membership couldn't be
-/// resolved — `0` would read as "empty view", which is a lie; `members`
-/// carries the same honesty. `after` pages a large view without a socket
-/// — ascending id order, exclusive cursor, same shape as `timeline`'s
-/// `before`.
+/// `GET /media/views/{id}[?after=<id>][&count=0]` — one view, its
+/// resolved count, and a page of its own members (`docs/kurji.md`'s
+/// seam 2). The count is `null`, not `0`, when the meaning half of the
+/// membership couldn't be resolved — `0` would read as "empty view",
+/// which is a lie; `members` carries the same honesty. `after` pages a
+/// large view without a socket — ascending id order, exclusive cursor,
+/// same shape as `timeline`'s `before`.
+///
+/// `?count=0` (or `count=false`) is the escape for a caller that only
+/// wants the record — a save, a rename, a fence tap, anything that then
+/// re-reads the view to show its name and membership back. Resolving a
+/// view means walking the corpus and, for a meaning membership, a lanli
+/// round trip; `count=0` skips all of it, and `count`/`members` are then
+/// **absent from the answer** rather than `null`. Anything else, or no
+/// `count` at all, behaves exactly as before.
 pub async fn views_get(
 	Path(id): Path<ViewId>,
 	Extension(db): Extension<LockedAtomic<DB>>,
@@ -113,6 +136,14 @@ pub async fn views_get(
 		.unwrap()
 		.get_view(id, &user.user)
 		.ok_or_else(|| not_found("No view like that — it may have been deleted.".into()))?;
+	if !query.wants_count() {
+		return Ok(Json(ViewAnswer {
+			view,
+			count: None,
+			members: None,
+			more: false,
+		}));
+	}
 	let token = auth_cookie(&headers).unwrap_or_default();
 	let meaning = lanli_resolve(&token, &meaning_of(&view.membership)).await;
 	let resolved = match &meaning {
@@ -142,8 +173,8 @@ pub async fn views_get(
 	};
 	Ok(Json(ViewAnswer {
 		view,
-		count,
-		members,
+		count: Some(count),
+		members: Some(members),
 		more,
 	}))
 }
@@ -254,16 +285,44 @@ pub struct FenceBody {
 	#[serde(rename = "in")]
 	in_: Vec<MediaId>,
 	out: Vec<MediaId>,
+	/// Undo of a drop-in: take these ids back off `fence.in_`.
+	unin: Vec<MediaId>,
+	/// Undo of a drag-out: take these ids back off `fence.out`.
+	unout: Vec<MediaId>,
 }
 
-/// `POST /media/views/{id}/fence` — the two verbs (`docs/kurji.md`'s
-/// write-semantics table): drag-out always works; drop-in tells lanli
-/// what would make it true, as the person, and refuses one sentence at a
-/// time when nothing can. The mechanism is [`DB::fence_plan`] (what each
-/// id would need said) and [`DB::fence_commit`] (what landed), with the
+/// `POST /media/views/{id}/fence` — the fence's verbs
+/// (`docs/kurji.md`'s write-semantics table). Body, every field
+/// optional, every one a list of media ids:
+///
+/// ```json
+/// {"in": [], "out": [], "unin": [], "unout": []}
+/// ```
+///
+/// - `in` — drop-in. Tells lanli what would make the membership true,
+///   as the person, and refuses one sentence at a time when nothing can.
+/// - `out` — drag-out. Always works, for every filter kind, always.
+/// - `unout` — **undo of a drag-out**: erases the entry, so the record
+///   goes back to whatever the membership says. Nothing is told, and no
+///   sentence is written in the person's voice. This is what a "Taken
+///   out — Undo" toast calls; the old way round (dropping it back in)
+///   asserted a told the person never said.
+/// - `unin` — undo of a drop-in: erases the `fence.in_` entry. It does
+///   **not** unsay the told the drop-in wrote (that is lanli's, in the
+///   person's voice) — so a record can still be a member on the
+///   membership's own terms afterwards. See [`DB::fence_commit`].
+///
+/// Answers `{view, added, refused, out, unin, unout}`: `added` are the
+/// ids that landed, `refused` is `[{id, why}]` with one sentence each
+/// (never a silent no-op), and the last three echo what was asked so a
+/// caller can pair a toast with its undo. Erasing verbs never refuse —
+/// there is no told to fail — so they carry no per-id answer.
+///
+/// The mechanism is [`DB::fence_plan`] (what each id would need said)
+/// and [`DB::fence_commit`] (what landed and what was erased), with the
 /// telling in between and no lock held across it.
-/// Broadcasts `views`, same as [`views_patch`], so a drop-in or drag-out
-/// reaches a second tab or the mount without a re-ask.
+/// Broadcasts `views`, same as [`views_patch`], so a drop-in, drag-out
+/// or undo reaches a second tab or the mount without a re-ask.
 pub async fn views_fence(
 	Path(id): Path<ViewId>,
 	Extension(db): Extension<LockedAtomic<DB>>,
@@ -308,7 +367,14 @@ pub async fn views_fence(
 	let view = db
 		.write()
 		.unwrap()
-		.fence_commit(&user.user, id, &result.added, &body.out)
+		.fence_commit(
+			&user.user,
+			id,
+			&result.added,
+			&body.out,
+			&body.unin,
+			&body.unout,
+		)
 		.map_err(not_found)?;
 	tx_resource
 		.send(("views", [user.user.clone()].into()).into())
@@ -318,6 +384,8 @@ pub async fn views_fence(
 		"added": result.added,
 		"refused": result.refused,
 		"out": body.out,
+		"unin": body.unin,
+		"unout": body.unout,
 	})))
 }
 
@@ -532,6 +600,7 @@ mod tests {
 					HeaderMap::new(),
 					Query(ViewGetQuery {
 						after: after.map(MediaId::from),
+						..Default::default()
 					}),
 				)
 				.await
@@ -593,6 +662,61 @@ mod tests {
 		let got = body_json(got).await;
 		assert_eq!(got["count"], Value::Null, "no guessed count");
 		assert_eq!(got["members"], Value::Null, "no guessed subset either");
+	}
+
+	/// `?count=0` is the escape for a caller that only wants the record:
+	/// no resolve, no lanli round trip, and `count`/`members` left out of
+	/// the answer entirely — *absent*, which is a different thing from
+	/// the `null` that means "asked, and it couldn't be answered". The
+	/// default is untouched.
+	#[tokio::test]
+	async fn count_zero_skips_the_resolve_and_leaves_the_fields_out() {
+		let db = test_db();
+		db.write().unwrap().add(
+			crate::db::Media {
+				id: 1u64.into(),
+				meta: crate::db::meta::FileMeta::from(&vec![1u8]),
+				..Default::default()
+			},
+			"john".into(),
+		);
+		let view = db.write().unwrap().create_view(
+			"john".into(),
+			"everything".into(),
+			Membership::default(),
+			flat_layout(),
+		);
+		let get = |count: Option<&str>| {
+			let (db, count) = (db.clone(), count.map(str::to_string));
+			async move {
+				let r = views_get(
+					Path(view.id),
+					Extension(db),
+					Extension(user("john")),
+					HeaderMap::new(),
+					Query(ViewGetQuery { after: None, count }),
+				)
+				.await
+				.map(IntoResponse::into_response)
+				.unwrap();
+				body_json(r).await
+			}
+		};
+
+		let cheap = get(Some("0")).await;
+		assert_eq!(cheap["name"], "everything", "the record itself still comes");
+		assert!(
+			cheap.get("count").is_none(),
+			"absent, not null: {cheap:#} — a caller that didn't ask isn't \
+			 being told the count couldn't be had"
+		);
+		assert!(cheap.get("members").is_none(), "{cheap:#}");
+
+		let default = get(None).await;
+		assert_eq!(default["count"], json!(1), "the default is unchanged");
+		assert_eq!(default["members"], json!([MediaId::from(1u64).to_quint()]));
+		let on = get(Some("1")).await;
+		assert_eq!(on["count"], json!(1), "anything but 0/false still counts");
 	}
 
 	/// A blank name refuses instead of minting an unnamed view.
@@ -710,8 +834,8 @@ mod tests {
 			Extension(user("john")),
 			HeaderMap::new(),
 			Json(FenceBody {
-				in_: vec![],
 				out: vec![media_id],
+				..Default::default()
 			}),
 		)
 		.await
@@ -721,6 +845,90 @@ mod tests {
 		let ping = rx.try_recv().expect("a fence edit pings");
 		assert_eq!(ping.message.resource, "views");
 		assert_eq!(ping.users, Some(["john".to_string()].into()));
+	}
+
+	/// …and the door offers a real "never mind": `unout` erases the
+	/// drag-out (the record comes back on the membership's own terms) and
+	/// `unin` erases a drop-in's entry — neither writes a told, and the
+	/// answer echoes both so a toast can pair itself with its undo.
+	#[tokio::test]
+	async fn fence_unout_takes_a_drag_out_back() {
+		let db = test_db();
+		let tx = resource_tx();
+		let media_id: MediaId = 1u64.into();
+		db.write().unwrap().add(
+			crate::db::Media {
+				id: media_id,
+				meta: crate::db::meta::FileMeta::from(&vec![1u8]),
+				..Default::default()
+			},
+			"john".into(),
+		);
+		let view = db.write().unwrap().create_view(
+			"john".into(),
+			"mine".into(),
+			Membership::default(),
+			flat_layout(),
+		);
+		let fence = |body: FenceBody| {
+			let (db, tx) = (db.clone(), tx.clone());
+			async move {
+				let r = views_fence(
+					Path(view.id),
+					Extension(db),
+					Extension(tx),
+					Extension(user("john")),
+					HeaderMap::new(),
+					Json(body),
+				)
+				.await
+				.map(IntoResponse::into_response)
+				.unwrap();
+				body_json(r).await
+			}
+		};
+
+		let out = fence(FenceBody {
+			out: vec![media_id],
+			..Default::default()
+		})
+		.await;
+		assert_eq!(out["view"]["fence"]["out"].as_array().unwrap().len(), 1);
+
+		let back = fence(FenceBody {
+			unout: vec![media_id],
+			..Default::default()
+		})
+		.await;
+		assert_eq!(
+			back["view"]["fence"]["out"],
+			json!([]),
+			"the drag-out is erased, not answered with a told"
+		);
+		assert_eq!(
+			back["view"]["fence"]["in"],
+			json!([]),
+			"undo never asserts membership"
+		);
+		assert_eq!(
+			back["unout"],
+			json!([media_id.to_quint()]),
+			"the answer echoes the undo so a toast can pair with it"
+		);
+
+		let dropped = fence(FenceBody {
+			in_: vec![media_id],
+			..Default::default()
+		})
+		.await;
+		assert_eq!(dropped["added"], json!([media_id.to_quint()]));
+		let unin = fence(FenceBody {
+			unin: vec![media_id],
+			..Default::default()
+		})
+		.await;
+		assert_eq!(unin["view"]["fence"]["in"], json!([]));
+		assert_eq!(unin["unin"], json!([media_id.to_quint()]));
 	}
 
 	/// A stranger's edit/delete never touches someone else's view, and

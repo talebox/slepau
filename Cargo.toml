@@ -23,7 +23,7 @@ exclude = ["app"]
 resolver = "2"
 
 [workspace.package]
-version = "0.7.9"
+version = "0.7.12"
 edition = "2024"
 license = "MIT"
 

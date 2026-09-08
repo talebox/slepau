@@ -93,6 +93,34 @@ Status:
   `db/task/mod.rs`'s completion hook) for exactly that gap — a no-op
   once a record already has one, or for a kind the probe pass already
   covers.
+- **2026-09-08** — phase 7 wave D4: the counter's honest word, a view
+  ping, and the wall audit. `MediaPatch` gained `counted: Option<bool>`
+  (`docs/kurji.md`: "curated now means: in somebody's view") alongside
+  the retired `tier: Option<TierKind>` spelling — `counted` wins when a
+  body sends both; the web should send `counted` from here on, `tier`
+  stays for an app already out there. `PATCH/DELETE /media/views/{id}`
+  and `POST /media/views/{id}/fence` now broadcast `views` (scoped to
+  the owner), so a rename, a delete or a fence edit reaches a second
+  tab or the mount without a re-ask. `GET /media/views/{id}` grew an
+  `after` cursor and a `members` field (up to 200 resolved ids past it,
+  `more: true` past the page) — the same honest-absent rule as `count`
+  — so tavla's HTTP-only tool can answer "what's in this view" through
+  `DB::resolve_view` without a second door mirroring the socket's
+  `views/{id}/paged`. Audited every path that can set `Media::shared`
+  or open a record to a logged-out read (`DB::patch`'s wall, the
+  op-log's `Op::MediaPatch` replay, `db::spine`'s boot ladder, ingest's
+  two doors, `media_post`'s dedup, the librarian's hand): the wall
+  (`DB::patch`, keyed on `DB::on_the_counter`) is the only place
+  `shared` is ever set from a live door, and every other candidate
+  either can't reach an off-counter record or already refuses. The one
+  other way an attic record opens to the public — a claim from a
+  publicly-declared referrer (`DB::public_readable`'s grant half) —
+  predates the tier system entirely (`101cef66`, before `ff00f9d3`'s
+  type-level wall existed) and is deliberate, separate, and already
+  pinned (`public_claims_grant_reads_and_die_with_their_claims`,
+  `a_public_claim_opens_a_kept_record_to_the_logged_out`): not a
+  regression the tier's retirement introduced, and out of this wave's
+  scope to close (it's chunk's note-sharing UX, not media's wall).
 
 Sections tagged *(P4)* / *(P5)* / *(P6)* below are **as built** unless they say
 otherwise.

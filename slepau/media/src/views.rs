@@ -6,11 +6,11 @@
 use auth::UserClaims;
 use axum::{
 	Extension, Json,
-	extract::Path,
+	extract::{Path, Query},
 	http::{HeaderMap, StatusCode},
 	response::{IntoResponse, Response},
 };
-use common::utils::LockedAtomic;
+use common::{socket::ResourceSender, utils::LockedAtomic};
 use serde::{Deserialize, Serialize};
 
 use crate::db::{
@@ -49,6 +49,21 @@ pub async fn views_list(
 	Ok(Json(db.write().unwrap().views_of(&user.user)))
 }
 
+/// A page of a view's own resolved ids is cheap here because the count
+/// already resolved them — a REST caller with no socket (tavla's HTTP
+/// client, `docs/kurji.md`'s "views are the sharing unit") gets a listing
+/// without a second door mirroring `views/{id}/paged`.
+const MEMBERS_PAGE_LIMIT: usize = 200;
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct ViewGetQuery {
+	/// The last id the previous page ended on — exclusive, like
+	/// `timeline`'s `before`. `resolve_view`'s `BTreeSet` gives a stable
+	/// order to page over without a socket.
+	after: Option<MediaId>,
+}
+
 #[derive(Serialize)]
 pub struct ViewAnswer {
 	#[serde(flatten)]
@@ -56,16 +71,31 @@ pub struct ViewAnswer {
 	/// `null` when a meaning filter needed lanli and it couldn't answer —
 	/// the honest-absent line (`docs/kurji.md`), never a guessed number.
 	count: Option<usize>,
+	/// Up to [`MEMBERS_PAGE_LIMIT`] resolved ids past `after`, ascending —
+	/// the same honest-absent rule as `count` (`null`, never a guessed
+	/// subset). Through [`DB::resolve_view`] (fence-aware, seam 3), so a
+	/// page here can only ever hold ids the asker's own corpus and fence
+	/// already say are theirs to see.
+	members: Option<Vec<MediaId>>,
+	/// `true` when `members` stopped at the page limit, not the view's
+	/// own end — pass the last id back as `after` for the next page.
+	#[serde(skip_serializing_if = "std::ops::Not::not")]
+	more: bool,
 }
 
-/// `GET /media/views/{id}` — one view plus its resolved count. The count
-/// is `null`, not `0`, when the meaning half of the membership couldn't
-/// be resolved — `0` would read as "empty view", which is a lie.
+/// `GET /media/views/{id}[?after=<id>]` — one view, its resolved count,
+/// and a page of its own members (`docs/kurji.md`'s seam 2). The count is
+/// `null`, not `0`, when the meaning half of the membership couldn't be
+/// resolved — `0` would read as "empty view", which is a lie; `members`
+/// carries the same honesty. `after` pages a large view without a socket
+/// — ascending id order, exclusive cursor, same shape as `timeline`'s
+/// `before`.
 pub async fn views_get(
 	Path(id): Path<ViewId>,
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user): Extension<UserClaims>,
 	headers: HeaderMap,
+	Query(query): Query<ViewGetQuery>,
 ) -> Result<impl IntoResponse, Response> {
 	if let Some(r) = login_required(&user) {
 		return Err(r);
@@ -77,13 +107,34 @@ pub async fn views_get(
 		.ok_or_else(|| not_found("No view like that — it may have been deleted.".into()))?;
 	let token = auth_cookie(&headers).unwrap_or_default();
 	let ask = lanli_ask(&token);
-	let count = db
+	let resolved = db
 		.read()
 		.unwrap()
 		.resolve_view(&user.user, &view, &ask)
-		.ok()
-		.map(|ids| ids.len());
-	Ok(Json(ViewAnswer { view, count }))
+		.ok();
+	let count = resolved.as_ref().map(|ids| ids.len());
+	let (members, more) = match &resolved {
+		None => (None, false),
+		Some(ids) => {
+			// One past the limit, so its mere presence answers `more`
+			// without a second pass over the set.
+			let mut page: Vec<MediaId> = ids
+				.iter()
+				.filter(|id| query.after.is_none_or(|after| **id > after))
+				.copied()
+				.take(MEMBERS_PAGE_LIMIT + 1)
+				.collect();
+			let more = page.len() > MEMBERS_PAGE_LIMIT;
+			page.truncate(MEMBERS_PAGE_LIMIT);
+			(Some(page), more)
+		},
+	};
+	Ok(Json(ViewAnswer {
+		view,
+		count,
+		members,
+		more,
+	}))
 }
 
 #[derive(Deserialize)]
@@ -130,10 +181,14 @@ pub struct ViewEdit {
 }
 
 /// `PATCH /media/views/{id}` — edit membership/layout/name; absent
-/// fields are untouched, exactly like `media_patch`.
+/// fields are untouched, exactly like `media_patch`. Broadcasts `views`
+/// (scoped to the owner — a view is one person's, `CONTRACT-views.md`) so
+/// a second tab or the mount re-asks instead of showing a stale rename or
+/// membership.
 pub async fn views_patch(
 	Path(id): Path<ViewId>,
 	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(tx_resource): Extension<ResourceSender>,
 	Extension(user): Extension<UserClaims>,
 	Json(body): Json<ViewEdit>,
 ) -> Result<impl IntoResponse, Response> {
@@ -149,13 +204,19 @@ pub async fn views_patch(
 		.unwrap()
 		.edit_view(id, &user.user, name, body.membership, body.layout)
 		.map_err(not_found)?;
+	tx_resource
+		.send(("views", [user.user.clone()].into()).into())
+		.ok();
 	Ok(Json(view))
 }
 
 /// `DELETE /media/views/{id}` — a starter deletes like any other.
+/// Broadcasts `views`, same as [`views_patch`], so a gone view stops
+/// rendering everywhere the asker has it open.
 pub async fn views_delete(
 	Path(id): Path<ViewId>,
 	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(tx_resource): Extension<ResourceSender>,
 	Extension(user): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, Response> {
 	if let Some(r) = login_required(&user) {
@@ -165,6 +226,9 @@ pub async fn views_delete(
 		.unwrap()
 		.delete_view(id, &user.user)
 		.map_err(not_found)?;
+	tx_resource
+		.send(("views", [user.user.clone()].into()).into())
+		.ok();
 	Ok(StatusCode::NO_CONTENT)
 }
 
@@ -180,9 +244,12 @@ pub struct FenceBody {
 /// write-semantics table): drag-out always works; drop-in tells lanli
 /// what would make it true, as the person, and refuses one sentence at a
 /// time when nothing can. See [`DB::fence_view`] for the mechanism.
+/// Broadcasts `views`, same as [`views_patch`], so a drop-in or drag-out
+/// reaches a second tab or the mount without a re-ask.
 pub async fn views_fence(
 	Path(id): Path<ViewId>,
 	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(tx_resource): Extension<ResourceSender>,
 	Extension(user): Extension<UserClaims>,
 	headers: HeaderMap,
 	Json(body): Json<FenceBody>,
@@ -197,6 +264,9 @@ pub async fn views_fence(
 		.unwrap()
 		.fence_view(&user.user, id, &body.in_, &body.out, &tell)
 		.map_err(not_found)?;
+	tx_resource
+		.send(("views", [user.user.clone()].into()).into())
+		.ok();
 	Ok(Json(serde_json::json!({
 		"view": view,
 		"added": result.added,
@@ -317,12 +387,118 @@ mod tests {
 			Extension(db),
 			Extension(user("john")),
 			HeaderMap::new(),
+			Query(ViewGetQuery::default()),
 		)
 		.await
 		.map(IntoResponse::into_response)
 		.unwrap();
 		let got = body_json(got).await;
 		assert_eq!(got["count"], json!(1));
+		assert_eq!(
+			got["members"],
+			json!([MediaId::from(1u64).to_quint()]),
+			"a page of the view's own members rides along with the count"
+		);
+		assert_eq!(
+			got["more"],
+			Value::Null,
+			"one member, nothing past the page"
+		);
+	}
+
+	/// `after` pages ascending id order without a socket — the same
+	/// exclusive-cursor shape `timeline`'s `before` uses. tavla's HTTP
+	/// tool (no socket) is the caller this earns its keep for.
+	#[tokio::test]
+	async fn views_get_pages_members_with_after() {
+		let db = test_db();
+		for id in [1u64, 2, 3] {
+			db.write().unwrap().add(
+				crate::db::Media {
+					id: id.into(),
+					meta: crate::db::meta::FileMeta::from(&vec![id as u8]),
+					..Default::default()
+				},
+				"john".into(),
+			);
+		}
+		let view = db.write().unwrap().create_view(
+			"john".into(),
+			"everything".into(),
+			Membership::default(),
+			flat_layout(),
+		);
+		let page = |after: Option<u64>| {
+			let db = db.clone();
+			async move {
+				let got = views_get(
+					Path(view.id),
+					Extension(db),
+					Extension(user("john")),
+					HeaderMap::new(),
+					Query(ViewGetQuery {
+						after: after.map(MediaId::from),
+					}),
+				)
+				.await
+				.map(IntoResponse::into_response)
+				.unwrap();
+				body_json(got).await
+			}
+		};
+		let ids = |v: &Value| -> Vec<String> {
+			v["members"]
+				.as_array()
+				.unwrap()
+				.iter()
+				.map(|s| s.as_str().unwrap().to_string())
+				.collect()
+		};
+		let quint = |id: u64| MediaId::from(id).to_quint();
+
+		let first = page(None).await;
+		assert_eq!(ids(&first), vec![quint(1), quint(2), quint(3)]);
+		assert_eq!(first["more"], Value::Null);
+
+		let rest = page(Some(1)).await;
+		assert_eq!(
+			ids(&rest),
+			vec![quint(2), quint(3)],
+			"excludes the cursor itself"
+		);
+
+		let none_left = page(Some(3)).await;
+		assert!(ids(&none_left).is_empty());
+	}
+
+	/// A meaning filter with no lanli configured leaves `members` (and
+	/// `count`) honestly absent — never a plausible subset
+	/// (`docs/kurji.md`, "What must not happen").
+	#[tokio::test]
+	async fn views_get_members_are_honestly_absent_when_meaning_cant_resolve() {
+		let db = test_db();
+		let view = db.write().unwrap().create_view(
+			"john".into(),
+			"wedding".into(),
+			Membership {
+				all_of: vec![crate::db::views::Filter::Label("wedding".into())],
+				..Default::default()
+			},
+			flat_layout(),
+		);
+		let got = views_get(
+			Path(view.id),
+			Extension(db),
+			Extension(user("john")),
+			HeaderMap::new(),
+			Query(ViewGetQuery::default()),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		let got = body_json(got).await;
+		assert_eq!(got["count"], Value::Null, "no guessed count");
+		assert_eq!(got["members"], Value::Null, "no guessed subset either");
 	}
 
 	/// A blank name refuses instead of minting an unnamed view.
@@ -344,10 +520,16 @@ mod tests {
 		assert_eq!(err.status(), StatusCode::BAD_REQUEST);
 	}
 
-	/// Edit changes only what it names; delete then makes the id 404.
+	fn resource_tx() -> ResourceSender { tokio::sync::broadcast::channel(8).0 }
+
+	/// Edit changes only what it names; delete then makes the id 404. Both
+	/// broadcast `views`, scoped to the owner, so a second tab or the mount
+	/// re-asks (item 2, phase 7's `CONTRACT-views.md`).
 	#[tokio::test]
 	async fn edit_touches_only_named_fields_then_delete_removes_it() {
 		let db = test_db();
+		let tx = resource_tx();
+		let mut rx = tx.subscribe();
 		let view = db.write().unwrap().create_view(
 			"john".into(),
 			"mine".into(),
@@ -358,6 +540,7 @@ mod tests {
 		let edited = views_patch(
 			Path(view.id),
 			Extension(db.clone()),
+			Extension(tx.clone()),
 			Extension(user("john")),
 			Json(ViewEdit {
 				membership: Some(Membership {
@@ -372,22 +555,29 @@ mod tests {
 		.unwrap();
 		let edited = body_json(edited).await;
 		assert_eq!(edited["name"], "mine", "untouched");
+		let ping = rx.try_recv().expect("the edit pings");
+		assert_eq!(ping.message.resource, "views");
+		assert_eq!(ping.users, Some(["john".to_string()].into()));
 
 		let deleted = views_delete(
 			Path(view.id),
 			Extension(db.clone()),
+			Extension(tx.clone()),
 			Extension(user("john")),
 		)
 		.await
 		.map(IntoResponse::into_response)
 		.unwrap();
 		assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+		let ping = rx.try_recv().expect("the delete pings too");
+		assert_eq!(ping.message.resource, "views");
 
 		let err = views_get(
 			Path(view.id),
 			Extension(db),
 			Extension(user("john")),
 			HeaderMap::new(),
+			Query(ViewGetQuery::default()),
 		)
 		.await
 		.map(IntoResponse::into_response)
@@ -395,10 +585,57 @@ mod tests {
 		assert_eq!(err.status(), StatusCode::NOT_FOUND);
 	}
 
-	/// A stranger's edit/delete never touches someone else's view.
+	/// A drag-out always works (`docs/kurji.md`'s write-semantics table)
+	/// and pings `views` too, so the fence door isn't the one that reaches
+	/// nobody.
+	#[tokio::test]
+	async fn fence_drag_out_pings_views() {
+		let db = test_db();
+		let tx = resource_tx();
+		let mut rx = tx.subscribe();
+		let media_id: MediaId = 1u64.into();
+		db.write().unwrap().add(
+			crate::db::Media {
+				id: media_id,
+				meta: crate::db::meta::FileMeta::from(&vec![1u8]),
+				..Default::default()
+			},
+			"john".into(),
+		);
+		let view = db.write().unwrap().create_view(
+			"john".into(),
+			"mine".into(),
+			Membership::default(),
+			flat_layout(),
+		);
+
+		let fenced = views_fence(
+			Path(view.id),
+			Extension(db.clone()),
+			Extension(tx.clone()),
+			Extension(user("john")),
+			HeaderMap::new(),
+			Json(FenceBody {
+				in_: vec![],
+				out: vec![media_id],
+			}),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		assert_eq!(fenced.status(), StatusCode::OK);
+		let ping = rx.try_recv().expect("a fence edit pings");
+		assert_eq!(ping.message.resource, "views");
+		assert_eq!(ping.users, Some(["john".to_string()].into()));
+	}
+
+	/// A stranger's edit/delete never touches someone else's view, and
+	/// never pings either — nothing happened for a ping to announce.
 	#[tokio::test]
 	async fn strangers_cannot_edit_or_delete_someone_elses_view() {
 		let db = test_db();
+		let tx = resource_tx();
+		let mut rx = tx.subscribe();
 		let view = db.write().unwrap().create_view(
 			"john".into(),
 			"mine".into(),
@@ -408,6 +645,7 @@ mod tests {
 		let err = views_patch(
 			Path(view.id),
 			Extension(db.clone()),
+			Extension(tx.clone()),
 			Extension(user("mallory")),
 			Json(ViewEdit::default()),
 		)
@@ -418,11 +656,13 @@ mod tests {
 		let err = views_delete(
 			Path(view.id),
 			Extension(db.clone()),
+			Extension(tx.clone()),
 			Extension(user("mallory")),
 		)
 		.await
 		.map(IntoResponse::into_response)
 		.unwrap_err();
+		assert!(rx.try_recv().is_err(), "a refused edit/delete pings nobody");
 		assert_eq!(err.status(), StatusCode::NOT_FOUND);
 		assert!(db.read().unwrap().get_view(view.id, "john").is_some());
 	}

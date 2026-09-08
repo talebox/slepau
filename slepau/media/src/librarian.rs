@@ -1235,12 +1235,14 @@ mod tests {
 			taken().map(|t| (t.ts, t.confidence)),
 			Some((1_562_243_400, crate::db::taken::Confidence::Told))
 		);
-		// A name, a share, a tier: not the hand's to set, date or no date
+		// A name, a share, a counted flip (either spelling): not the
+		// hand's to set, date or no date
 		for body in [
 			serde_json::json!({"name": "renamed.jpg"}),
 			serde_json::json!({"taken": null, "name": "renamed.jpg"}),
 			serde_json::json!({"taken": null, "shared": true}),
 			serde_json::json!({"tier": "curated"}),
+			serde_json::json!({"counted": true}),
 			serde_json::json!({}),
 		] {
 			let (status, _) = knock(&hand, "PATCH", &uri, Some("anna"), body.clone()).await;

@@ -995,7 +995,12 @@ mod tests {
 	/// same `View` record; this pins that they agree.
 	#[tokio::test]
 	async fn the_socket_and_the_rest_door_agree_on_one_views_definition() {
-		use axum::{Json, extract::Path, http::HeaderMap, response::IntoResponse};
+		use axum::{
+			Json,
+			extract::{Path, Query},
+			http::HeaderMap,
+			response::IntoResponse,
+		};
 
 		use crate::db::{
 			def::DBData,
@@ -1096,6 +1101,7 @@ mod tests {
 				..Default::default()
 			}),
 			HeaderMap::new(),
+			Query(crate::views::ViewGetQuery::default()),
 		)
 		.await
 		.map(IntoResponse::into_response)

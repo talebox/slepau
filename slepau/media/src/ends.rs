@@ -764,12 +764,18 @@ pub struct MediaPatch {
 	/// Owner-only, like every other patch here: publishing somebody
 	/// else's file is not a thing.
 	shared: Option<bool>,
-	/// The hand's verb: `curated` puts it on the counter
-	/// ([`DB::put_on_the_counter`], `docs/kurji.md`) — gallery-visible,
-	/// quota'd, zero bytes move, warmth follows demand — `kept` takes it
-	/// back off. `shared` no longer moves with this; it's a fact of its
-	/// own.
+	/// The retired wire word (`docs/kurji.md`: "curated now means: in
+	/// somebody's view"): `curated` puts it on the counter, `kept` takes
+	/// it back off. Kept working for an app already out there — send
+	/// [`Self::counted`] instead; when a body carries both, `counted`
+	/// wins and this is ignored.
 	tier: Option<TierKind>,
+	/// The hand's verb, its honest word: on the counter
+	/// ([`DB::put_on_the_counter`], `docs/kurji.md`) — gallery-visible,
+	/// quota'd, zero bytes move, warmth follows demand — or off it.
+	/// `shared` no longer moves with this; it's a fact of its own. The
+	/// word to send; `tier` is the compat spelling it superseded.
+	counted: Option<bool>,
 	/// The date ladder's hand-set rung (`crate::db::taken`): `{"ts": …}`
 	/// sets when this was taken, on your word; `null` clears it and puts
 	/// the record back on the ladder (capture metadata, the name, else
@@ -802,12 +808,13 @@ pub async fn media_patch(
 	Json(media_patch): Json<MediaPatch>,
 ) -> Result<impl IntoResponse, Response> {
 	// The librarian's hand (`librarian::for_user`) dates, and does nothing
-	// else: a name, a share or a tier is a person's to set
+	// else: a name, a share or a counted flip is a person's to set
 	if for_user.is_some() {
 		let dates_only = media_patch.taken.is_some()
 			&& media_patch.name.is_none()
 			&& media_patch.shared.is_none()
-			&& media_patch.tier.is_none();
+			&& media_patch.tier.is_none()
+			&& media_patch.counted.is_none();
 		if !dates_only {
 			return Err(
 				(
@@ -838,12 +845,17 @@ pub async fn media_patch(
 				.into_response()
 		})?)),
 	};
-	// The flip first, so `{"tier": "curated", "shared": true}` promotes and
-	// publishes in one statement
-	if let Some(kind) = media_patch.tier {
+	// The flip first, so `{"counted": true, "shared": true}` promotes and
+	// publishes in one statement. `counted` is the honest word; `tier` is
+	// the compat spelling an app already out there still sends — a body
+	// carrying both trusts `counted` and ignores `tier`.
+	let counted = media_patch
+		.counted
+		.or(media_patch.tier.map(|kind| kind == TierKind::Curated));
+	if let Some(counted) = counted {
 		db.write()
 			.unwrap()
-			.put_on_the_counter(id, kind == TierKind::Curated)
+			.put_on_the_counter(id, counted)
 			.map_err(IntoResponse::into_response)?;
 	}
 
@@ -1869,6 +1881,64 @@ mod tests {
 			get(&db, id, "public", Default::default()).await.status(),
 			StatusCode::OK
 		);
+	}
+
+	/// The honest word (`docs/kurji.md`: "curated now means: in somebody's
+	/// view"): `counted` puts a record on the counter and takes it back
+	/// off exactly like the retired `tier` spelling did — and when a body
+	/// sends both, `counted` is the one that's trusted.
+	#[tokio::test]
+	async fn counted_is_the_honest_word_tier_still_works() {
+		crate::test_env::init();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = seed(&db, 48, false);
+		db.read().unwrap().get(id).unwrap().write().unwrap().counted = false;
+		let (tx, _rx) = tokio::sync::broadcast::channel(4);
+		let patch = |p: MediaPatch| {
+			media_patch(
+				Path(id),
+				Extension(db.clone()),
+				Extension(tx.clone()),
+				Extension(user("alice")),
+				None,
+				Json(p),
+			)
+		};
+		let on_counter =
+			|| DB::on_the_counter(&db.read().unwrap().get(id).unwrap().read().unwrap());
+
+		assert!(!on_counter(), "seeded off the counter");
+		assert!(
+			patch(MediaPatch {
+				counted: Some(true),
+				..Default::default()
+			})
+			.await
+			.is_ok()
+		);
+		assert!(on_counter(), "the honest word puts it on the counter");
+
+		assert!(
+			patch(MediaPatch {
+				counted: Some(false),
+				..Default::default()
+			})
+			.await
+			.is_ok()
+		);
+		assert!(!on_counter(), "and takes it back off");
+
+		// Both spellings in one body: `counted` wins, `tier` is ignored
+		assert!(
+			patch(MediaPatch {
+				counted: Some(true),
+				tier: Some(TierKind::Kept),
+				..Default::default()
+			})
+			.await
+			.is_ok()
+		);
+		assert!(on_counter(), "counted overrules the compat spelling");
 	}
 
 	/// `allow_public_post` can only ever birth curated records: there is

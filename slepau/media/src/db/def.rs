@@ -1223,13 +1223,26 @@ impl DB {
 
 	// ── the share closure's media half: public-claim read grants ────────
 
-	/// May a logged-out request read this record? The owner's own share
-	/// bit ([`Media::shared`], settable on any record now — off the
-	/// counter or on, `docs/kurji.md` retires the old wall), or a grant:
-	/// the record is claimed by a source its service declared public — a
-	/// shared note embedding this image. A grant is *not* the bit: it's a
-	/// separate mechanism, and the read it opens is exactly the shared
-	/// read — originals and already-built artifacts, never new work
+	/// May a logged-out request read this record? Two doors, and they are
+	/// deliberately separate.
+	///
+	/// The owner's own share bit ([`Media::shared`]), which [`DB::patch`]
+	/// will only set on a record that is **on the counter** — the attic is
+	/// unpublishable until a hand puts something out, because a crawl
+	/// lands a whole home directory and none of it should be one PATCH
+	/// from the open web.
+	///
+	/// Or a grant: the record is claimed by a source its service declared
+	/// public — a shared note embedding this image. A grant is *not* the
+	/// bit, and it deliberately does **not** ask the counter: embedding a
+	/// picture in a note and then sharing that note is itself the hand act
+	/// the counter stands for, and it can only ever reach what a person
+	/// actually reached for. (It predates the tier by two features and was
+	/// never covered by the type-level wall either — audited 2026-09-08,
+	/// pinned by `ends::tests::a_public_claim_opens_a_kept_record_to_the_logged_out`.)
+	///
+	/// Either way the read it opens is exactly the shared read — originals
+	/// and already-built artifacts, never new work
 	/// ([`DB::public_version_path`]).
 	pub fn public_readable(&self, id: MediaId) -> bool {
 		if self.is_shared(id) {

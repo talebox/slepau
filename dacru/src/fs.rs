@@ -372,14 +372,29 @@ impl Filesystem for DacruFs {
 			// views (docs/kurji.md seam 4) — the fallback chain: a real
 			// record's own name wins over a same-named facet room, which
 			// wins over a same-named view.
-			match self.media.lock().unwrap().lookup(parent.0, name) {
+			// Each rung is *bound* before it is matched on. A guard taken in
+			// a `match` scrutinee lives as long as the whole `match`, so
+			// `match self.media.lock()… { … self.media.lock() … }` is a
+			// thread deadlocking against itself on a mutex that is not
+			// reentrant — and fuser dispatches on one thread, so it takes
+			// the whole mount with it, for every process, until it is
+			// remounted. `ls -l kurji/` did exactly that: readdir names the
+			// facet rooms, then the kernel looks each one up, and every one
+			// of them misses the flat room and falls to this arm. The same
+			// footgun is dodged the same way at the tree room's readdir.
+			let found = self.media.lock().unwrap().lookup(parent.0, name);
+			match found {
 				Ok(meta) => reply.entry(&TTL, &self.media_attr(meta), Generation(0)),
 				Err(libc::ENOENT) if parent.0 == media::MEDIA_ROOT_INO => {
-					match self.facets.lock().unwrap().lookup_room(name) {
+					let room = self.facets.lock().unwrap().lookup_room(name);
+					match room {
 						Some(meta) => reply.entry(&TTL, &self.hosts_attr(meta), Generation(0)),
-						None => match self.media.lock().unwrap().root_view_lookup(name) {
-							Ok(meta) => reply.entry(&TTL, &self.media_attr(meta), Generation(0)),
-							Err(errno) => reply.error(Errno::from_i32(errno)),
+						None => {
+							let view = self.media.lock().unwrap().root_view_lookup(name);
+							match view {
+								Ok(meta) => reply.entry(&TTL, &self.media_attr(meta), Generation(0)),
+								Err(errno) => reply.error(Errno::from_i32(errno)),
+							}
 						},
 					}
 				},
@@ -1556,5 +1571,83 @@ mod tests {
 		);
 		assert_eq!(unshadow_root_name("hostsomething"), None);
 		assert_eq!(unshadow_root_name("photos"), None);
+	}
+
+	/// **One thread, one guard.** A lock taken in a `match` scrutinee is a
+	/// temporary, and a temporary in a scrutinee lives until the whole
+	/// `match` ends — so an arm that locks the *same* room again is a
+	/// thread waiting on itself. `std::sync::Mutex` is not reentrant, and
+	/// fuser dispatches every syscall on one thread, so the wait is not one
+	/// process hanging: it is the mount dead for everything, until it is
+	/// remounted. `PATIENCE` cannot save it either, because the hang is a
+	/// lock and not the wire.
+	///
+	/// This shipped. `readdir(kurji/)` names the facet rooms, the kernel
+	/// then looks each one up, every one misses the flat room, and the miss
+	/// arm re-locked `media` — so `ls -l kurji/` wedged the mount.
+	///
+	/// Scanned from the source rather than exercised: driving `lookup`
+	/// needs a real kernel mount, since `ReplyEntry` has no constructor
+	/// outside fuser — the same reason the four-doors test above checks the
+	/// set instead of the syscall. A different room in an arm is fine and
+	/// deliberate (the facet-room rung), so only self-re-entry is refused.
+	#[test]
+	fn no_match_on_a_room_lock_takes_that_room_again() {
+		// Comments go first, or the paragraph above `lookup` — which spells
+		// the bug out on purpose — reads as the bug. Line structure is kept
+		// so the offsets below still name real lines.
+		let src: String = include_str!("fs.rs")
+			.lines()
+			.map(|l| l.split("//").next().unwrap_or(""))
+			.collect::<Vec<_>>()
+			.join("\n");
+		let src = src.as_str();
+		let bytes = src.as_bytes();
+		let mut offenders = Vec::new();
+
+		for (at, _) in src.match_indices("match self.") {
+			let rest = &src[at + "match self.".len()..];
+			let Some(dot) = rest.find('.') else { continue };
+			let room = &rest[..dot];
+			if !rest[dot..].starts_with(".lock()") {
+				continue;
+			}
+			// The match body: from its opening brace to the one that closes
+			// it. Format strings in here (`{}`, `{:?}`) are balanced, so
+			// plain brace counting is enough.
+			let Some(open) = src[at..].find(" {").map(|o| at + o + 1) else {
+				continue;
+			};
+			let mut depth = 0usize;
+			let mut end = open;
+			for (i, b) in bytes.iter().enumerate().skip(open) {
+				match b {
+					b'{' => depth += 1,
+					b'}' => {
+						depth -= 1;
+						if depth == 0 {
+							end = i;
+							break;
+						}
+					},
+					_ => {},
+				}
+			}
+			let body = &src[open..end];
+			if body.contains(&format!("self.{room}.lock()")) {
+				let line = src[..at].lines().count();
+				offenders.push(format!(
+					"fs.rs:{line}: match on self.{room}.lock() re-locks it"
+				));
+			}
+		}
+
+		assert!(
+			offenders.is_empty(),
+			"a `match` arm re-locks the room its own scrutinee still holds, \
+			 which deadlocks the whole mount. Bind the result first \
+			 (`let found = self.{{room}}.lock().unwrap().…;` then `match found`):\n{}",
+			offenders.join("\n")
+		);
 	}
 }

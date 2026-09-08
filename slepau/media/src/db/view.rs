@@ -64,7 +64,7 @@ pub enum SortType {
 /// matters to the extractors. Matching mirrors the frontend's `kind_of`
 /// (`web/common/utils/media.js`): the probe is authoritative when it's
 /// there, the mime is the fallback for media that predate probing.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum KindFacet {
 	Image,

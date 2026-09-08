@@ -29,7 +29,7 @@ use hyper::StatusCode;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tower_http::timeout::TimeoutLayer;
 
-use crate::{attic, canon, db, ends, ingest, librarian, socket, timeline};
+use crate::{attic, canon, db, ends, ingest, librarian, socket, timeline, views};
 
 pub const SERVICE: &str = "media";
 pub const GREETING: &str = "\
@@ -187,6 +187,35 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		.route(
 			"/media/breakdown",
 			get(ends::breakdown).layer(short_timeout()),
+		)
+		// The view doors (`docs/kurji.md`'s seam 2): list/one/create/edit/
+		// delete over membership + layout — read-only resolution against
+		// the asker's own corpus, logged-in like the timeline.
+		.route(
+			"/views",
+			get(views::views_list)
+				.post(views::views_post)
+				.layer(short_timeout()),
+		)
+		.route(
+			"/media/views",
+			get(views::views_list)
+				.post(views::views_post)
+				.layer(short_timeout()),
+		)
+		.route(
+			"/views/{id}",
+			get(views::views_get)
+				.patch(views::views_patch)
+				.delete(views::views_delete)
+				.layer(short_timeout()),
+		)
+		.route(
+			"/media/views/{id}",
+			get(views::views_get)
+				.patch(views::views_patch)
+				.delete(views::views_delete)
+				.layer(short_timeout()),
 		)
 		// The reference registry's write door (docs/anchor.md M0d): a sibling
 		// service states which media its records reference. Gated on a

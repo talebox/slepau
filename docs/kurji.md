@@ -1,6 +1,7 @@
 # kurji — the caretaker
 
-> **Status: design settled 2026-09-08, not built.** This document
+> **Status: design settled 2026-09-08. Seam 1 (the corpus widens) and
+> seam 2 (views stand up) built 2026-09-08; seams 3–7 not yet.** This document
 > records the brainstorm that asked `docs/lanli.md`'s shelf design one
 > question it had no good answer to: *who decides the shape a person's
 > library renders in?* Every answer that let the librarian shape
@@ -127,6 +128,15 @@ are a built-in `none of`. Membership may include the user's real
 folders *by reference*: a view can hold `quantum/` — the actual
 folder from the user's tree — whole.
 
+**Settled by seam 2's build:** an entirely blank membership (no
+groups, no folders — the `timeline` starter's shape) means
+*everything*; the moment anything is set, the filter groups stop
+being vacuously true and answer only what they actually say, with
+folders unioned on top. Without that rule a `research/`-only view
+(empty groups, one folder) would be indistinguishable from "the
+whole corpus, plus that folder" — the flat shape can't otherwise
+tell "nothing said yet" from "folders only" apart.
+
 **Layout** is a presentation spec, not a place: `flat | by-date |
 by-person | by-kind | group-by-<label>`, plus a naming scheme.
 The old facets stop being special — `by-date/` is just
@@ -234,18 +244,22 @@ the byte-spend at the door):
 
 ## Seams — each pays alone
 
-1. **The corpus widens.** kurji (media) keeps records for everything
-   the pool holds, not just gallery kinds; the `curated`/`kept` tier
-   retires from the record — the "added by hand" starter view takes
-   its meaning job (provenance is a fact), demand-driven conversion
-   takes its scheduling job (thumb on request, pre-warm what views
-   render, probe budgeted attention-first). Gate: a whole-home ingest
-   leaves the gallery view identical and mints zero thumbs until a
-   view or mount asks.
-2. **Views stand up.** membership + layout + starter set, read-only:
-   the UI builder with live counts, the socket door dacru renders
-   from. Gate: the wedding view and the research view of this
-   document render in both surfaces from one definition.
+1. **The corpus widens — built 2026-09-08.** kurji (media) keeps
+   records for everything the pool holds, not just gallery kinds; the
+   `curated`/`kept` tier retires from the record — the "added by hand"
+   starter view takes its meaning job (provenance is a fact),
+   demand-driven conversion takes its scheduling job (thumb on
+   request, pre-warm what views render, probe budgeted
+   attention-first). Gate: a whole-home ingest leaves the gallery view
+   identical and mints zero thumbs until a view or mount asks.
+2. **Views stand up — built 2026-09-08.** membership + layout +
+   starter set, read-only: the UI builder with live counts, the
+   socket door dacru renders from. Gate: the wedding view and the
+   research view of this document render in both surfaces from one
+   definition — proven this far as one `DB::resolve_membership` behind
+   both a socket and a REST handler
+   (`slepau/media/src/socket.rs::the_socket_and_the_rest_door_agree_on_one_views_definition`);
+   the mount surface itself is seam 4.
 3. **The fence.** Drop-in/drag-out as tolds, refusals with a
    sentence, the honesty line. Gate: a drag-out survives a re-sweep;
    an undated drop into a date-range view refuses politely.

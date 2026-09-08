@@ -38,6 +38,24 @@ Status:
   `VERSIONS_CAP` eviction is joined by an off-by-default global cache byte
   budget (`MEDIA_CACHE_MAX_BYTES`, `DB::evict_cache_to_budget`), evicting
   least-recently-hit across every record.
+- **2026-09-08** — `docs/kurji.md`'s seam 2: views stand up
+  (`slepau/media/src/db/views.rs`) — `View { membership, layout, fence }`,
+  one JSON config key on the spine (`K_VIEWS`), an op-log entry
+  (`Op::ViewSet`/`Op::ViewDel`) per birth/edit/death. `DB::on_the_counter`
+  now routes its `Arrival(Drop)` half through the same `Filter::matches_local`
+  the general resolver uses, rather than a second copy of the match —
+  `media.counted`'s `||` stays as the hand-fact bridge until seam 3's fence
+  can carry a promotion as a told `fence.in_` instead. `DB::resolve_membership`
+  judges kind/date/arrival/batch/folder locally and detours label/person/
+  event/text through an injectable `AskLanli` — the production one
+  (`views::lanli_ask`) calls `POST {lanli}/resolve` with the asker's own
+  forwarded cookie, and answers `Err` (never a silent subset) when lanli
+  is unconfigured or down. New doors: `GET/POST /media/views`,
+  `GET/PATCH/DELETE /media/views/{id}`, socket `views` (the list) and
+  `views/{id}/paged` (members, `CursorQuery`'s cursor shape unchanged).
+  Pre-warm still only follows a page actually rendered — a view's paged
+  read calls `DB::prewarm` on exactly the ids it answers, same discipline
+  as the gallery's own paging.
 
 Sections tagged *(P4)* / *(P5)* / *(P6)* below are **as built** unless they say
 otherwise.

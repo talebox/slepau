@@ -79,6 +79,9 @@ const K_DEFAULT_VERSION: &str = "default_version";
 /// The public-claim grants (`DB::public_sources`), whole — the set is
 /// small (one row per publicly shared referrer).
 const K_PUBLIC_SOURCES: &str = "public_sources";
+/// The views (`docs/kurji.md`'s seam 2), whole — small and per-person,
+/// same courtesy as `K_PUBLIC_SOURCES`: one JSON blob, not a table.
+const K_VIEWS: &str = "views";
 
 /// Where the spine lives: under the media data folder, beside the blobs.
 pub fn path() -> PathBuf { Path::new(MEDIA_FOLDER.as_str()).join("spine.redb") }
@@ -101,6 +104,8 @@ pub struct Rows {
 	pub taken_del: Vec<(String, i64, MediaId)>,
 	/// The whole grants set, re-stated — [`K_PUBLIC_SOURCES`]'s new value.
 	pub public_put: Option<Vec<u8>>,
+	/// The whole views map, re-stated — [`K_VIEWS`]'s new value.
+	pub views_put: Option<Vec<u8>>,
 }
 
 impl Rows {
@@ -118,6 +123,7 @@ impl Rows {
 			&& self.taken_put.is_empty()
 			&& self.taken_del.is_empty()
 			&& self.public_put.is_none()
+			&& self.views_put.is_none()
 	}
 }
 
@@ -197,6 +203,9 @@ impl Schema for MediaSchema {
 		}
 		if let Some(value) = &rows.public_put {
 			config_put_raw_txn(txn, K_PUBLIC_SOURCES, value)?;
+		}
+		if let Some(value) = &rows.views_put {
+			config_put_raw_txn(txn, K_VIEWS, value)?;
 		}
 		Ok(())
 	}
@@ -296,6 +305,9 @@ impl Schema for MediaSchema {
 		if !data.public_sources.is_empty() {
 			config_put_txn(txn, K_PUBLIC_SOURCES, &data.public_sources)?;
 		}
+		if !data.views.is_empty() {
+			config_put_txn(txn, K_VIEWS, &data.views)?;
+		}
 		Ok(())
 	}
 
@@ -309,6 +321,7 @@ impl Schema for MediaSchema {
 			..Default::default()
 		};
 		data.public_sources = config_get_txn(txn, K_PUBLIC_SOURCES).unwrap_or_default();
+		data.views = config_get_txn(txn, K_VIEWS).unwrap_or_default();
 
 		let records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
 		for row in records.range::<u64>(..).map_err(|e| err(&e))? {
@@ -615,6 +628,45 @@ mod test {
 		let txn = spine.read_txn().unwrap();
 		let table = txn.open_table(TAKEN).unwrap();
 		assert_eq!(table.len().unwrap(), 3);
+	}
+
+	/// A view (`docs/kurji.md`'s seam 2) rides the savefile whole — one
+	/// JSON config key (`K_VIEWS`), the same courtesy as `public_sources`
+	/// — and survives create, edit and a reload through the real spine.
+	#[test]
+	fn views_survive_create_edit_and_the_spine() {
+		use crate::db::views::{Layout, Membership, NameScheme, Shape};
+
+		test_env::init();
+		let dir = tmp("views");
+		let mut db = DB::default();
+		adopt(&mut db, spine_at(&dir));
+
+		let view = db.create_view(
+			"anna".into(),
+			"quantum".into(),
+			Membership {
+				folders: vec!["hosts/laptop/quantum".into()],
+				..Default::default()
+			},
+			Layout {
+				shape: Shape::Flat,
+				name: NameScheme::Given,
+			},
+		);
+		db.edit_view(view.id, "anna", Some("renamed".into()), None, None)
+			.unwrap();
+		drop(db);
+
+		let mut db = load(spine_at(&dir));
+		let views = db.views_of("anna");
+		assert_eq!(views.len(), 1, "the edit replaced it, not doubled it");
+		assert_eq!(views[0].name, "renamed");
+		assert_eq!(views[0].membership.folders, vec![
+			"hosts/laptop/quantum".to_string()
+		]);
+		db.delete_view(views[0].id, "anna").unwrap();
+		assert!(db.get_view(views[0].id, "anna").is_none());
 	}
 
 	/// M0b's boot-migration gate, in-crate: a savefile built the old way

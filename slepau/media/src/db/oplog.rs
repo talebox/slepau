@@ -32,6 +32,7 @@ use super::{
 	ClaimSource, DB, Media, MediaId,
 	taken::Taken,
 	tree::{Entry, EntryId},
+	views::{View, ViewId},
 };
 
 /// Serde folds a present `null` into an absent `Option`; an outcome needs
@@ -97,6 +98,12 @@ pub enum Op {
 		service: String,
 		sources: BTreeSet<String>,
 	},
+	/// A view born, edited, or its `starter` set minted — carried whole,
+	/// like [`Op::MediaAdd`] (`docs/kurji.md`'s seam 2: views are small,
+	/// so create and edit both restate the full record).
+	ViewSet { view: View },
+	/// A view deleted — a starter deletes like any other.
+	ViewDel { id: ViewId },
 	/// A directory born (`mkdir`, or an ingest's implicit dir).
 	TreeMkdir {
 		entry: Entry,
@@ -244,6 +251,8 @@ impl DB {
 				);
 			},
 			Op::PublicSet { service, sources } => self.set_public_mem(service, sources.clone()),
+			Op::ViewSet { view } => self.apply_view_set(view),
+			Op::ViewDel { id } => self.apply_view_del(*id),
 			// The tree's rows are its own to move
 			_ => self.tree.apply(op),
 		}

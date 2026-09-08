@@ -32,6 +32,7 @@ pub mod tool;
 pub mod tree;
 pub mod version;
 pub mod view;
+pub mod views;
 
 /// MediaId uses u64 for a max of 2^64 combinations for less collisions.
 /// As many as the neurons of 200 million humans combined.
@@ -489,6 +490,12 @@ pub struct DB {
 	/// this wave, `tree/` (the canonical, human-owned one) in M3.
 	tree: tree::Tree,
 
+	/// The views (`docs/kurji.md`'s seam 2): membership + layout + fence,
+	/// one person's each. Small and per-person, so it lives in memory
+	/// beside the records and rides the savefile whole — see
+	/// `views.rs`'s `DB::persist_view` and `db::spine`'s `K_VIEWS`.
+	views: HashMap<views::ViewId, views::View>,
+
 	task_queue: VecDeque<task::Task>,
 	/// Rung by [`DB::queue`] whenever new work lands, so the conversion
 	/// service starts it now instead of at its next poll. An `Arc` because
@@ -513,17 +520,17 @@ impl DB {
 	/// the quota, the timeline's `on_display`, the admin breakdown — with
 	/// no change to what any of them answer.
 	///
-	/// Seam 2 (views) replaces this function's *body* with membership in
-	/// the "added by hand" starter view — a filter over the same
-	/// `arrival` fact — and nothing about its callers moves.
+	/// Seam 2 (views) routes the arrival half through the same filter the
+	/// "added by hand" starter view is built from
+	/// ([`views::Filter::Arrival`]) — one predicate, not two copies of it
+	/// drifting apart. `counted` stays the hand-fact bridge until seam 3's
+	/// fence lands: a hand promotion (`DB::put_on_the_counter`) has
+	/// nowhere else to record itself yet — once the fence exists, an
+	/// existing `counted: true` record folds into "added by hand"'s
+	/// `fence.in_` and this `||` retires. Behaviour is unchanged; nothing
+	/// about its callers moves.
 	pub fn on_the_counter(media: &Media) -> bool {
-		matches!(
-			media.arrival,
-			Some(Arrival {
-				how: Arrived::Drop,
-				..
-			})
-		) || media.counted
+		views::Filter::Arrival(Arrived::Drop).matches_local(media) || media.counted
 	}
 }
 

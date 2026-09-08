@@ -1375,7 +1375,7 @@ impl DB {
 	/// Hands rows + ops to the spine, when there is one, and answers the
 	/// op-log seqs it wrote. `DB`s without a spine (every unit test, exactly
 	/// the savefile-era shape) skip it and answer nothing.
-	fn spine_commit(
+	pub(crate) fn spine_commit(
 		&self,
 		rows: Rows,
 		ops: Vec<Op>,
@@ -1896,6 +1896,10 @@ pub struct DBData {
 	/// Same courtesy for the tree: nothing journaled, nothing written.
 	#[serde(skip_serializing_if = "tree::Tree::is_empty")]
 	pub(crate) tree: tree::Tree,
+	/// The views (`docs/kurji.md`'s seam 2) — small and per-person, so
+	/// they ride the savefile whole, same courtesy as `claims`.
+	#[serde(skip_serializing_if = "HashMap::is_empty")]
+	pub(crate) views: HashMap<super::views::ViewId, super::views::View>,
 }
 
 /**
@@ -1972,6 +1976,7 @@ impl From<DBData> for DB {
 			public_sources: data.public_sources,
 			by_taken,
 			tree: data.tree,
+			views: data.views,
 			task_queue: Default::default(),
 			task_wake: Default::default(),
 			spine: None,
@@ -2007,6 +2012,7 @@ impl From<&DB> for DBData {
 			claims: db.claims.clone(),
 			public_sources: db.public_sources.clone(),
 			tree: db.tree.clone(),
+			views: db.views.clone(),
 		}
 	}
 }

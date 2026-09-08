@@ -1801,13 +1801,14 @@ mod tests {
 		assert_eq!(r.headers().get(header::CONTENT_LENGTH).unwrap(), "4");
 	}
 
-	/// The old wall retires (`docs/kurji.md`): `shared` is a custody fact
-	/// of its own now, and off-the-counter records can hold it exactly
-	/// like on-the-counter ones. Putting a record on the counter and
-	/// taking it back off no longer touches the share bit either — the
-	/// two facts don't interact.
+	/// The tier retired; the wall it drew did not. `docs/anchor.md` calls
+	/// the attic "invisible, unpublishable" for a reason that outlives the
+	/// caste — a machine crawl lands a whole home directory, and nothing a
+	/// crawler swept in should be one PATCH away from a logged-out read.
+	/// So publishing follows the hand: put it on the counter, then share
+	/// it. The refusal says exactly that.
 	#[tokio::test]
-	async fn sharing_works_off_the_counter_too() {
+	async fn the_attic_is_unpublishable_until_a_hand_puts_it_out() {
 		crate::test_env::init();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let id = seed(&db, 46, false);
@@ -1825,23 +1826,27 @@ mod tests {
 			)
 		};
 
+		let refused = patch(MediaPatch {
+			shared: Some(true),
+			..Default::default()
+		})
+		.await;
 		assert!(
-			patch(MediaPatch {
-				shared: Some(true),
-				..Default::default()
-			})
-			.await
-			.is_ok(),
-			"shared is a fact of its own now — no wing gates it"
+			refused.is_err(),
+			"THE WALL IS CLIMBABLE: an attic record took the share bit"
 		);
-		assert!(db.read().unwrap().is_shared(id));
+		assert!(
+			!db.read().unwrap().is_shared(id),
+			"a refused share must not have landed anyway"
+		);
 		assert_eq!(
 			get(&db, id, "public", Default::default()).await.status(),
-			StatusCode::OK
+			StatusCode::NOT_FOUND,
+			"the attic stays invisible to a logged-out read"
 		);
 
-		// Putting it on the counter, then taking it back off: the share
-		// bit rides along untouched either way
+		// The road the refusal names: a hand puts it on the counter, and
+		// then sharing is an ordinary thing to do.
 		assert!(
 			patch(MediaPatch {
 				tier: Some(TierKind::Curated),
@@ -1850,19 +1855,16 @@ mod tests {
 			.await
 			.is_ok()
 		);
-		assert!(db.read().unwrap().is_shared(id));
 		assert!(
 			patch(MediaPatch {
-				tier: Some(TierKind::Kept),
+				shared: Some(true),
 				..Default::default()
 			})
 			.await
-			.is_ok()
+			.is_ok(),
+			"what a hand put out can be shared"
 		);
-		assert!(
-			db.read().unwrap().is_shared(id),
-			"the counter and the share bit are independent facts"
-		);
+		assert!(db.read().unwrap().is_shared(id));
 		assert_eq!(
 			get(&db, id, "public", Default::default()).await.status(),
 			StatusCode::OK

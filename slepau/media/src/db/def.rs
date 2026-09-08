@@ -14,8 +14,8 @@ use media::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_HISTORY_WINDOW_SECS, MEDIA_LEGACY_
 use serde::{Deserialize, Serialize};
 
 use super::{
-	Breakdown, ClaimSource, DB, DEFAULT_VERSION, INITIAL_VERSIONS, MachineUse, Media,
-	MediaId, MediaStats, PersonUse, VersionInfo, blobs,
+	Arrived, Breakdown, ClaimSource, DB, DEFAULT_VERSION, INITIAL_VERSIONS, MachineUse,
+	Media, MediaId, MediaStats, PersonUse, VersionInfo, blobs,
 	oplog::Op,
 	plan::{self, Plan, VERSIONS_CAP},
 	probe::SourceKind,
@@ -24,6 +24,7 @@ use super::{
 	task::Task,
 	tree,
 	version::{VersionPath, VersionReference, VersionString},
+	views,
 };
 
 /// One blob's row in the dedup index: the record a hash lookup answers
@@ -501,6 +502,17 @@ impl DB {
 	/// nothing here schedules a build anymore — warmth follows demand
 	/// ([`DB::prewarm`]), not this flag. `shared` is a fact of its own and
 	/// never moves with it.
+	///
+	/// **The fence's write-time half of the promotion, too** (`docs/
+	/// kurji.md`'s write-semantics table): every current owner's "added by
+	/// hand" starter gets `id` fenced in (or out) right alongside the flag
+	/// — a hand promotion has somewhere to record itself that a
+	/// view-based renderer (a mount, a view's `/edge`) can see, not only
+	/// the legacy gallery predicate. `on_the_counter` itself still reads
+	/// `counted` (it's exercised as a bare-`Media`, DB-free predicate
+	/// elsewhere — see its own doc), so this keeps the two in step rather
+	/// than retiring one; ids `owner` no longer holds are skipped, same as
+	/// [`DB::resolve_view`]'s own guard.
 	pub fn put_on_the_counter(
 		&mut self,
 		id: MediaId,
@@ -519,6 +531,42 @@ impl DB {
 			rows.records_put.push(media.read().unwrap().clone());
 			self.spine_commit(rows, vec![Op::CounterSet { id, counted }], "", true);
 		}
+		for owner in self.owners_of(id) {
+			self.ensure_starters(&owner);
+			let Some(mut view) = self
+				.views
+				.values()
+				.find(|v| v.owner == owner && v.starter && v.name == "added by hand")
+				.cloned()
+			else {
+				continue;
+			};
+			let mut changed = false;
+			if counted {
+				if !view.fence.in_.contains(&id) {
+					view.fence.in_.push(id);
+					changed = true;
+				}
+				if view.fence.out.contains(&id) {
+					view.fence.out.retain(|x| *x != id);
+					changed = true;
+				}
+			} else {
+				if view.fence.in_.contains(&id) {
+					view.fence.in_.retain(|x| *x != id);
+					changed = true;
+				}
+				if views::Filter::Arrival(Arrived::Drop).matches_local(&media.read().unwrap())
+					&& !view.fence.out.contains(&id)
+				{
+					view.fence.out.push(id);
+					changed = true;
+				}
+			}
+			if changed {
+				self.persist_view(&view);
+			}
+		}
 		Ok(())
 	}
 
@@ -526,9 +574,15 @@ impl DB {
 	/// change, its row and its journal entry are one motion. `name` arrives
 	/// already sanitized.
 	///
-	/// `shared` is a custody fact of its own (`docs/kurji.md`) — it always
-	/// lands, on or off the counter alike; the old wall ("nowhere on a
-	/// `kept` record to keep it") retired with the tier that drew it.
+	/// `shared` is a custody fact of its own (`docs/kurji.md`), but it is
+	/// **only reachable on a record that is on the counter**. The tier that
+	/// used to draw that wall is gone; the wall is not, because it was never
+	/// really about the tier. `docs/anchor.md` calls the attic "invisible,
+	/// unpublishable" for a safety reason that outlives the caste: a machine
+	/// crawl lands a whole home directory, and nothing a crawler swept in
+	/// should ever be one PATCH away from a logged-out read. Worth lives in
+	/// what a person made visible, so publishing follows the same hand — put
+	/// it on the counter (a view's drop-in), then share it.
 	///
 	/// `taken` is the date ladder's hand-set rung (`super::taken`):
 	/// `Some(Some(date))` sets a told date, `Some(None)` clears it and
@@ -550,6 +604,13 @@ impl DB {
 				m.name = v.clone();
 			}
 			if let Some(v) = shared {
+				if v && !DB::on_the_counter(&m) {
+					return Err(DbError::Custom(
+						"That one's in the attic — nobody put it out. Add it to a \
+						 view first, then you can share it."
+							.into(),
+					));
+				}
 				m.shared = v;
 			}
 			let old = m.taken;

@@ -937,3 +937,149 @@ fn the_look_remembers_and_answers_in_your_words() {
 	);
 	assert_eq!(code, 404, "gone is gone");
 }
+
+// ── seam 3: corrections land in place ────────────────────────────────
+
+/// One canned answer to whatever `POST /correct` (through `/when`'s own
+/// reader) asks: a date, no place, and the sentence's rest — enough to
+/// prove the reader sits behind the door without re-implementing it.
+async fn stub_when(axum::Json(_body): axum::Json<Value>) -> axum::Json<Value> {
+	axum::Json(json!({
+		"choices": [ { "message": {
+			"content": null,
+			"tool_calls": [ { "id": "call_1", "type": "function",
+				"function": {
+					"name": "read_when",
+					"arguments": r#"{"date": "1999", "place": null, "note": "at the lake"}"#,
+				} } ],
+		} } ],
+		"usage": { "total_tokens": 12 },
+	}))
+}
+
+fn stub_when_upstream(rt: &tokio::runtime::Runtime) -> String {
+	let app =
+		axum::Router::new().route("/v1/chat/completions", axum::routing::post(stub_when));
+	let listener = rt
+		.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+		.unwrap();
+	let addr = listener.local_addr().unwrap();
+	rt.spawn(async move { axum::serve(listener, app).await.unwrap() });
+	format!("http://{addr}")
+}
+
+/// **The seam 3 gate** (docs/lanli.md, "Corrections"): "summer 1999 at
+/// the lake" typed through `POST /correct` reads a date out of the
+/// sentence with the same reader `/when` uses, hands the caller exactly
+/// what to PATCH (lanli never applies it — no model is even asked to
+/// probe media, the correction only remembers the word), and `/resolve`
+/// — the door kurji's views ask meaning through — finds the photo by
+/// that word with no model call at all. `DELETE /told/{id}` takes it all
+/// back: the next `/about` and the next `/resolve` both forget.
+#[test]
+fn correcting_reads_a_date_and_taking_it_back_forgets_it_everywhere() {
+	let rt = tokio::runtime::Builder::new_multi_thread()
+		.enable_all()
+		.build()
+		.unwrap();
+	let upstream = stub_when_upstream(&rt);
+
+	let box_ = Spawn::new("lanli", "correct").start();
+	let cookie = node::super_cookie(&box_);
+	let scratch = TmpDir::new("lanli", "correct_home");
+	let librarian = lanli_at(&box_, &scratch.join("librarian"), node::free_port(), &[(
+		"LANLI_UPSTREAM_URL",
+		upstream.clone(),
+	)]);
+
+	let root = scratch.join("home");
+	fs::create_dir_all(&root).unwrap();
+	put(&root, "photos/one.png", PIXEL);
+	let b3 = blake3::hash(PIXEL).to_hex().to_string();
+	let data = scratch.join("dacru");
+	sign_in(&data, &box_, &cookie);
+	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
+	assert!(ok, "the ingest finishes clean:\n{out}");
+
+	// The floor lands with no model call at all
+	let media_id = poll(SETTLE, Duration::from_millis(250), || {
+		let images = ask(&rt, librarian.port, &cookie, "facets/kind/image").ok()?;
+		images["files"]
+			.as_array()?
+			.iter()
+			.find(|f| f["b3"] == json!(b3))?
+			.get("media")?
+			.as_str()
+			.map(String::from)
+	})
+	.expect("the floor never needs a model");
+
+	// The correction: one sentence, read into a date and the rest — the
+	// caller learns exactly what to PATCH (media/media/{id}'s `taken`,
+	// as the person), never applied here
+	let body = json!({ "b3s": [b3], "text": "summer 1999 at the lake" });
+	let (code, corrected) = door(
+		&librarian,
+		"POST",
+		"/correct",
+		Some(&body.to_string()),
+		&cookie,
+	);
+	assert_eq!(code, 200, "{corrected}");
+	assert_eq!(corrected["date"], "1999");
+	assert_eq!(corrected["text"], "at the lake", "the reader's note");
+	assert_eq!(
+		corrected["members"],
+		json!([{ "b3": b3, "media": media_id }]),
+		"{corrected}"
+	);
+	let told_id = corrected["id"].as_str().unwrap().to_string();
+
+	let (_, about) = door(&librarian, "GET", &format!("/about?b3={b3}"), None, &cookie);
+	assert_eq!(about["told"][0]["date"], "1999", "{about}");
+
+	// /resolve — the door kurji's views ask meaning through — finds it by
+	// the word, from the index alone
+	let resolve = |cookie: &str| {
+		door(
+			&librarian,
+			"POST",
+			"/resolve",
+			Some(&json!({ "filters": [{ "text": "lake" }] }).to_string()),
+			cookie,
+		)
+	};
+	let (_, resolved) = resolve(&cookie);
+	assert_eq!(resolved["ids"], json!([media_id]), "{resolved}");
+
+	// Nothing you don't own can be corrected
+	let (code, why) = door(
+		&librarian,
+		"POST",
+		"/correct",
+		Some(&json!({ "b3s": ["ff".repeat(32)], "text": "nope" }).to_string()),
+		&cookie,
+	);
+	assert_eq!(code, 400, "{why}");
+
+	// Scoped: a second member finds nothing through /resolve either
+	node::new_member(&box_, &cookie, "nadia2", "nadia2");
+	let nadia = node::login(&box_, "nadia2", "nadia2");
+	let (_, resolved) = resolve(&nadia);
+	assert_eq!(resolved["ids"], json!([]));
+
+	// DELETE takes it back completely — the next render forgets, both in
+	// /about and in /resolve
+	let (code, _) = door(
+		&librarian,
+		"DELETE",
+		&format!("/told/{told_id}"),
+		None,
+		&cookie,
+	);
+	assert_eq!(code, 200);
+	let (_, about) = door(&librarian, "GET", &format!("/about?b3={b3}"), None, &cookie);
+	assert!(about.get("told").is_none(), "{about}");
+	let (_, resolved) = resolve(&cookie);
+	assert_eq!(resolved["ids"], json!([]), "forgotten: {resolved}");
+}

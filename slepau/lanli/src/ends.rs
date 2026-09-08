@@ -26,13 +26,42 @@ use serde_json::{Value, json};
 
 use crate::{
 	db::{B3, DB, DBStats},
-	search, when,
+	resolve, search, when,
 };
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct WhenBody {
 	text: String,
+}
+
+/// The reading step behind `/when` and `/correct` (`docs/lanli.md`,
+/// "Corrections": "the reader sits behind it"). The big model reads a
+/// sentence into a when and a where — dates from words is where a small
+/// model slips — and the small one stands in when there is no big one;
+/// `Err` names why there's no reading (no model configured, or a reply
+/// that wasn't the shape), never a made-up date.
+async fn read_sentence(text: &str) -> Result<when::Reading, String> {
+	let env = crate::pass::PassEnv::from_env();
+	let (chat, model) = match (env.upstream.as_deref(), env.chat.as_deref()) {
+		(Some(big), _) => (big, env.big_model.as_str()),
+		(None, Some(small)) => (small, env.small_model.as_str()),
+		(None, None) => return Err("No model here to read it — a year will do.".into()),
+	};
+	let client = reqwest::Client::builder()
+		.connect_timeout(std::time::Duration::from_secs(5))
+		.timeout(std::time::Duration::from_secs(30))
+		.build()
+		.expect("a plain http client builds");
+	let today = when::today_line(get_secs());
+	let reply =
+		crate::pass::ask_chat(&client, chat, &when::request_body(model, &today, text))
+			.await
+			.map_err(|err| format!("The model didn't answer: {err}"))?;
+	crate::pass::answer_text(&reply)
+		.ok_or("the reply had no content".to_string())
+		.and_then(|c| when::parse_reply(&c))
+		.map_err(|why| format!("I couldn't read that: {why}"))
 }
 
 /// `POST /when` `{text}` — the librarian reads a when and a where out of
@@ -50,44 +79,15 @@ pub async fn when(
 	if text.is_empty() {
 		return Err((StatusCode::BAD_REQUEST, "Say something first.".into()));
 	}
-	// The big model reads this one — dates from words is where a small
-	// model slips — and the small one stands in when there is no big one
-	let env = crate::pass::PassEnv::from_env();
-	let (chat, model) = match (env.upstream.as_deref(), env.chat.as_deref()) {
-		(Some(big), _) => (big, env.big_model.as_str()),
-		(None, Some(small)) => (small, env.small_model.as_str()),
-		(None, None) => {
-			return Err((
-				StatusCode::SERVICE_UNAVAILABLE,
-				"No model here to read it — a year will do.".into(),
-			));
-		},
-	};
-	let client = reqwest::Client::builder()
-		.connect_timeout(std::time::Duration::from_secs(5))
-		.timeout(std::time::Duration::from_secs(30))
-		.build()
-		.expect("a plain http client builds");
 	log_actor("lanli_when", ip.0, &user_claims.user);
-	let today = when::today_line(get_secs());
-	let reply =
-		crate::pass::ask_chat(&client, chat, &when::request_body(model, &today, &text))
-			.await
-			.map_err(|err| {
-				(
-					StatusCode::BAD_GATEWAY,
-					format!("The model didn't answer: {err}"),
-				)
-			})?;
-	let reading = crate::pass::answer_text(&reply)
-		.ok_or("the reply had no content".to_string())
-		.and_then(|c| when::parse_reply(&c))
-		.map_err(|why| {
-			(
-				StatusCode::BAD_GATEWAY,
-				format!("I couldn't read that: {why}"),
-			)
-		})?;
+	let reading = read_sentence(&text).await.map_err(|why| {
+		let status = if why.starts_with("No model") {
+			StatusCode::SERVICE_UNAVAILABLE
+		} else {
+			StatusCode::BAD_GATEWAY
+		};
+		(status, why)
+	})?;
 	let note = if reading.note.is_empty() {
 		text.clone()
 	} else {
@@ -134,6 +134,68 @@ pub async fn told_post(
 	// The leaves carry what was said — open views re-request off this
 	tx_resource.send("facets".into()).ok();
 	Ok(Json(row.view()))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct CorrectBody {
+	b3s: Vec<B3>,
+	/// A whole group at once — the 27-scan gate: name the pile, not each
+	/// scan. Wins over `b3s` when both are sent.
+	group: Option<String>,
+	text: String,
+}
+
+/// `POST /correct` `{b3s | group, text}` — a told that says what it is: a
+/// date, a topic, or just the words, read out of `text` by the same
+/// reader `/when` uses (`docs/lanli.md`, "Corrections"). The reader is an
+/// enhancement, never a requirement — with no model configured, or a
+/// reply that isn't the shape, the sentence still lands as a plain told.
+/// Answers the row plus `members`: the b3s and media ids it covers right
+/// now, so the caller knows exactly what to PATCH. **lanli never applies
+/// a date anywhere** — when `date` comes back non-null, the caller
+/// PATCHes `media/media/{id}` (`taken`) for each of `members`, as the
+/// person, with the person's own token; lanli only remembers the word.
+pub async fn correct(
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	Extension(tx_resource): Extension<ResourceSender>,
+	ip: ClientIp,
+	Json(body): Json<CorrectBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+	let text = body.text.trim();
+	if text.is_empty() {
+		return Err((StatusCode::BAD_REQUEST, "Say something first.".into()));
+	}
+	// Best-effort: a correction never needs the model to land (`docs/
+	// lanli.md`'s stance — unknown is a shelf, not a question); it only
+	// needs one to come back structured
+	let reading = read_sentence(text).await.ok();
+	let row = {
+		let mut db = db.write().unwrap();
+		db.correct(
+			&user_claims.user,
+			&body.b3s,
+			body.group.as_deref(),
+			text,
+			reading,
+			get_secs(),
+		)
+		.map_err(|why| (StatusCode::BAD_REQUEST, why))?
+	};
+	log_actor("lanli_correct", ip.0, &user_claims.user);
+	write_down(&db).await;
+	tx_resource.send("facets".into()).ok();
+	let members: Vec<Value> = {
+		let db = db.read().unwrap();
+		db.told_members(&row)
+			.iter()
+			.filter_map(|b3| db.get(b3).map(|f| json!({ "b3": b3, "media": f.media })))
+			.collect()
+	};
+	let mut view = row.view();
+	view["members"] = json!(members);
+	Ok(Json(view))
 }
 
 #[derive(Deserialize, Default)]
@@ -242,4 +304,26 @@ pub async fn search(
 	);
 	log_actor("lanli_search", ip.0, &user_claims.user);
 	Ok(Json(rows))
+}
+
+// ── resolve ──────────────────────────────────────────────────────────────
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct ResolveBody {
+	filters: Vec<resolve::Filter>,
+}
+
+/// `POST /resolve` `{filters: [{label|person|event|text: "…"}, …]}` — the
+/// door kurji's views ask meaning through (the view contract): every
+/// filter must hold (AND), answered from the index and `told` alone,
+/// scoped to the asker like `/search`. Never a model call — this sits on
+/// the render path. Answers `{ids: [<media id>, …]}`.
+pub async fn resolve(
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	Json(body): Json<ResolveBody>,
+) -> Json<Value> {
+	let ids = db.read().unwrap().resolve(&user_claims.user, &body.filters);
+	Json(json!({ "ids": ids }))
 }

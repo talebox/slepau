@@ -161,6 +161,8 @@ fn user_routes(prefix: &str) -> Router {
 		.route(&format!("{prefix}/about"), get(ends::about))
 		.route(&format!("{prefix}/search"), get(ends::search))
 		.route(&format!("{prefix}/when"), post(ends::when))
+		.route(&format!("{prefix}/correct"), post(ends::correct))
+		.route(&format!("{prefix}/resolve"), post(ends::resolve))
 		.layer((
 			from_fn(auth::validate::flow::auth_required),
 			short_timeout(),

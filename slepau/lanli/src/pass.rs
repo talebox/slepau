@@ -345,7 +345,7 @@ async fn judge_pass(
 			let input = judge::canonical_input(&db, g, parent);
 			let key = judge::input_hash(&input);
 			let evidence = judge::evidence_count(&db, &g.members);
-			let told = judge::told_texts(&db, &g.members).len() as u64;
+			let told = judge::told_texts(&db, &g.id, &g.members).len() as u64;
 			let answer = judge::answer_mark(&db, &g.id);
 			let names = judge::names_mark(&db, &g.members);
 			let nudged = nudges.covers(&g.id);

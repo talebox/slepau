@@ -184,7 +184,7 @@ pub fn canonical_input(db: &DB, g: &Group, parent: Option<&Judgment>) -> String 
 			cap(&what, LINE_CAP)
 		));
 	}
-	for text in told_texts(db, &g.members) {
+	for text in told_texts(db, &g.id, &g.members) {
 		out.push_str(&format!("told: \"{}\"\n", cap(&text, LINE_CAP)));
 	}
 	// The people's answers: on the group itself, and on the cards its
@@ -290,14 +290,17 @@ fn shelf_word(s: Shelf) -> &'static str {
 	}
 }
 
-/// What people said about any member — distinct texts, newest first, at
-/// most [`TOLD_CAP`].
-pub fn told_texts(db: &DB, members: &[B3]) -> Vec<String> {
+/// What people said about any member, or about the group itself (a
+/// correction typed on the whole pile, seam 3) — distinct texts, newest
+/// first, at most [`TOLD_CAP`].
+pub fn told_texts(db: &DB, group_id: &str, members: &[B3]) -> Vec<String> {
 	let set: std::collections::BTreeSet<&B3> = members.iter().collect();
 	let mut rows: Vec<(u64, &str)> = db
 		.told()
 		.values()
-		.filter(|t| t.b3s.iter().any(|b3| set.contains(b3)))
+		.filter(|t| {
+			t.b3s.iter().any(|b3| set.contains(b3)) || t.group.as_deref() == Some(group_id)
+		})
 		.map(|t| (t.when, t.text.as_str()))
 		.collect();
 	rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));

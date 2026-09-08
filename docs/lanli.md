@@ -1,20 +1,22 @@
 # lanli — the librarian
 
-> **Status: seams 2 and 4 built 2026-09-08; the render layer (seams
+> **Status: seams 2, 3 and 4 built 2026-09-08; the render layer (seams
 > 1, 5, 6) superseded the same day by `docs/kurji.md`.** The engine
 > below (the floor, groups, evidence, judgment, told, the budgets and
 > caches) stands; what changed is where its output lands: shelves as
 > lanli-shaped organization never ship — kurji's user-made views take
 > that job — *lanli writes placards, not shelves* — and the mount
 > contract shrinks to four doors. The judgment now describes
-> (`describe_group`, seam 2) and the inbox is gone whole (seam 4: no
-> `/proposals*`, no receipts, no cards tool). Read `docs/kurji.md`
+> (`describe_group`, seam 2), the inbox is gone whole (seam 4: no
+> `/proposals*`, no receipts, no cards tool), and `told` gained
+> structure (seam 3: `POST /correct`, `POST /resolve`, `b3s | group`
+> corrections — `docs/lanli.md` §Corrections, below). Read `docs/kurji.md`
 > first for the render layer, the mount contract, views, profiles and
 > the watch discipline; read on here for the engine. The code today is
 > `slepau/lanli/src/{rules,sweep,groups,judge,pass,
-> clusters,vectors,tier2,look,hear,told,search,about,when}.rs`; port
-> 4009, `node = true`, front-routed (`config/routes.toml`); gated by
-> `slepau/talebox/tests/it/{lanli,mount_facets}.rs` (the `filing`
+> clusters,vectors,tier2,look,hear,told,resolve,search,about,when}.rs`;
+> port 4009, `node = true`, front-routed (`config/routes.toml`); gated
+> by `slepau/talebox/tests/it/{lanli,mount_facets}.rs` (the `filing`
 > suite retired with the inbox, seam 4). This document is the design
 > settled on 2026-09-06, after asking the 2026-09-05 card design one
 > question it had no good answer to: *what happens when a whole home
@@ -378,6 +380,14 @@ told: ToldId → { b3s | group, text?, date?, label?, person?,
 
 ## Corrections — every room, its own verbs
 
+> **Built 2026-09-08 (seam 3).** `POST /correct`, the reader behind it
+> (reused, not forked, from `/when`), `DELETE /told/{id}` taking a
+> structured correction back whole, and `POST /resolve` — the door
+> kurji's views ask meaning through — all live in `slepau/lanli/src/
+> {told,ends,resolve}.rs`. The island's own fields and the mount's verb
+> matrix below are still design, not code — kurji's fence (its own
+> seam 3) is the drop-in/drag-out surface that will call this door.
+
 The reader survives whole: `POST /when` turns a sentence into
 `{date, place, note}` — the page's own parser first, the big model
 only when it finds nothing. On top of it, one correction door:
@@ -386,18 +396,43 @@ only when it finds nothing. On top of it, one correction door:
 POST /correct { b3s | group, text }     → told with structure
 ```
 
-The client applies what changes facts: a date lands through media's
-`taken` door at told confidence, **run by the client as the person**
-— the page or dacru, the person's token, provenance honest. lanli
-remembers the word and the next render agrees with it.
+A `group` targets a whole pile at once — the 27-scan gate: name the
+band, not each scan; resolved against the live groups at read time, so
+a pile that grows after the word still carries it. The reply carries
+`members`: the b3s and media ids it covers right now. The client
+applies what changes facts: a date lands through media's `taken` door
+at told confidence, **run by the client as the person** — the page or
+dacru, the person's token, provenance honest, one PATCH per member in
+`members`. lanli remembers the word and the next render agrees with it
+— `about()`'s `when_guess` drops out the instant a told date covers a
+content, before any sweep, and comes back the moment the told is taken
+back. A correction can only ever assert what a person could truthfully
+say: `Told`'s shape has no field for a fact media owns (kind, arrival),
+only a date, a label, a name or the words themselves — the
+write-semantics table's non-tellable rows never reach this door at all,
+by construction, not by a refusal branch.
+
+`POST /resolve` (`docs/kurji.md`'s view contract) answers a view's
+meaning filters — `label`, `person`, `event`, `text` — from the index
+and `told` alone, scoped like `/search`, never a model call. Filters in
+one request AND together; an `any_of` group asks once per filter and
+unions the answers itself. Answers media ids (`Facts::media`), matching
+media's own `CursorQuery::ids` carve-out. `person` is honestly empty
+today — nothing writes `Told::person` yet (`docs/faces.md`'s naming is
+its own seam); `event` has no told-correction path either, since
+`Told` carries no `event` field — only the judgment's own `event` (via
+the facet index) resolves it.
 
 **In the island:** the shelf head's one field (a date, a place, a
 word); the Inspector's tell-the-librarian field (built); the date
 field on the stage (built). You fix the thing where you met it.
 
-**In the mount** — the part the card design had nothing for. A
-person who lives in a terminal gets the corrections in the language
-they already speak (dacru asks #2–#4):
+**In the mount** — the part the card design had nothing for, and now
+superseded in turn by `docs/kurji.md`'s mount contract (seam 6): the
+shelf directories a person would `mv` onto below never render (seam 1
+is superseded too), so this table is the shape the idea takes, not a
+door that exists. A person who lives in a terminal would get the
+corrections in the language they already speak (dacru asks #2–#4):
 
 | she does | the librarian hears |
 |---|---|
@@ -600,8 +635,9 @@ have.
 ## Seams — each pays alone, in this order
 
 What is built: facts and rules, groups by provenance, the evidence
-passes (look, read, hear), `describe_group` (seam 2), told, search,
-about, the reader (`/when`), facets `by-date/`/`by-kind/`. What died
+passes (look, read, hear), `describe_group` (seam 2), told with
+structure and `POST /correct`/`POST /resolve` (seam 3), search, about,
+the reader (`/when`), facets `by-date/`/`by-kind/`. What died
 whole at seam 4: the card machinery (proposals, accept/dismiss/undo,
 receipts, flags), the filing page, the home strip's want-counts. What
 follows reshapes the rest, one seam at a time, each gated in-crate and
@@ -631,16 +667,27 @@ by `tests/it/lanli.rs`:
    nothing
    (`anchor_blind_filing::a_new_file_in_a_judged_directory_spends_
    nothing`).
-3. **Corrections land in place.** `POST /correct` (a told with
-   structure); the reader behind it; date changes PATCHed to media
-   by the client as the person; the shelf head's one field in the
-   island beside the Inspector's tell field (built); hand moves keep
-   riding (built). Not yet built; its render surface (a shelf head)
-   is itself superseded by kurji's fence — a drop-in/drag-out on a
-   view — so this seam's shape is likely to move under kurji before
-   it lands. Gate: "summer 1999 at the lake" typed on the
-   band dates 27 scans and the band dissolves; `DELETE /told/{id}`
-   takes it back and the next render forgets.
+3. **Built, 2026-09-08.** `POST /correct` (`told.rs`/`ends.rs`): `told`
+   gained structure (`b3s | group`, `date?`, `label?`, `person?`,
+   `hand?`) additively — old rows still load and mean what they meant
+   (`told::an_old_told_with_no_structure_still_loads`); the reader
+   (`/when`) sits behind it, reused not forked
+   (`ends::read_sentence`); date/label changes ride back to the
+   caller as `members: [{b3, media}]` to PATCH, never applied here;
+   `DELETE /told/{id}` takes a structured correction back whole,
+   group target included. `POST /resolve` (`resolve.rs`) answers
+   kurji's views' `label`/`person`/`event`/`text` filters from the
+   index and `told` alone, never a model call. The island's own
+   fields and the mount's verb matrix are not built — that render
+   surface is superseded by kurji's fence (a drop-in/drag-out on a
+   view), so they land under kurji's own seam. Gate:
+   `about::a_dated_correction_dissolves_the_when_guess_band_and_
+   undoing_it_restores` — "summer 1999 at the lake" typed on a group
+   dates every scan in it and the `when_guess` band dissolves with no
+   model call; `DELETE /told/{id}` takes it back and the next render
+   forgets, for every member — proven again end-to-end by
+   `tests/it/lanli.rs`'s
+   `correcting_reads_a_date_and_taking_it_back_forgets_it_everywhere`.
 4. **Built, 2026-09-08 — the inbox dies.** The `/proposals*` doors,
    receipts, trust counters (dead already — no code carried them),
    the DATES pass (the by-date facet already renders it for free),

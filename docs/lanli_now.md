@@ -1,17 +1,26 @@
 # lanli — the librarian today, against its design
 
-> Companion to `docs/lanli.md` (the design settled 2026-09-06). That
-> doc says what the librarian *should* do and lists the ten seams that
-> get it there. This one says what the crate does **today**, seam by
-> seam, and separates the defects that die with the reshape from the
-> ones that survive it. Established 2026-09-07 by reading
-> `slepau/lanli/src/` and one real ingest of 1,027 files, not by
-> reading the plan.
+> Companion to `docs/lanli.md` (the design settled 2026-09-06, updated
+> 2026-09-08 for `docs/kurji.md`'s render layer). That doc says what the
+> librarian *should* do and lists the ten seams that get it there. This
+> one says what the crate does **today**, seam by seam. Established
+> 2026-09-07 by reading `slepau/lanli/src/` and one real ingest of 1,027
+> files; **updated 2026-09-08** — seams 2, 3 and 4 landed since, and the
+> "card that prompted this" section below is now history, not a live
+> defect. Read it for the lesson (a summary line can lie about a batch
+> of moves), not as a description of anything the crate still does — the
+> whole card apparatus it describes is gone (seam 4).
 
-## The card that prompted this
+## The card that prompted this (historical — the inbox is gone)
+
+> Everything in this section describes `/proposals*`, `Filing.svelte`
+> and the DATES pass — retired whole at seam 4, 2026-09-08. No door
+> below still exists (`/proposals*` 404s; `filing`'s it-suite is gone
+> with it). Kept for the lesson: a card that summarizes a batch by its
+> first member can lie about the other 21.
 
 A whole-home ingest of `~/screens` (1,027 screenshots) produced one
-card in the filing inbox:
+card in the filing inbox, back when there was one:
 
 ```
 1,021 pictures → photos/2025/09          [File them]  [Leave them]
@@ -60,86 +69,80 @@ let room = match f.kind.as_str() { "image" => "photos", "video" => "videos", _ =
 Kind alone decides the room. A *correctly* labelled screenshot would
 still be proposed into `photos/`.
 
-## Seam status — 0 of 10 started
+## Seam status — 3 of 10 landed, 3 superseded before they started
 
-`docs/lanli.md`'s seam list is the plan; none of it has landed. What
-exists is the design the 2026-09-06 revision was written to replace.
+`docs/lanli.md`'s seam list was the plan; `docs/kurji.md` (2026-09-08)
+replaced seams 1, 5 and 6 with its own render layer before any of the
+three were built, so they never leave "absent" under this doc's own
+numbering — read `docs/kurji.md`'s seam list for what actually renders
+views today.
 
-| # | seam | status | what is there instead |
+| # | seam | status | what is there |
 |---|---|---|---|
-| 1 | Shelves stand up on what is cached | **absent** | no `shelves.rs`; `facets/date` and `facets/kind` only. `tucked` exists as a verdict→path fragment in `pass.rs`, rendered nowhere; no `system/`, no `around-<era>/`, no `arrivals/` |
-| 2 | The judgment describes | **absent** | `judge_group` with verdicts (`judge.rs`); no `describe_group` |
-| 3 | Corrections land in place | **absent** | no `POST /correct`; `told` and `/when` carry the weight |
-| 4 | The inbox dies | **absent** | the whole card machinery is live — `/proposals*`, receipts, the DATES pass, the filing page, the home strip's want-counts. This is the card above |
-| 5 | The sorting table | **absent** | no `GET /table` |
-| 6 | The mount speaks | **absent** | no verb matrix, no `.librarian`, no status file |
+| 1 | Shelves stand up on what is cached | **superseded** (`docs/kurji.md`) | never built; kurji's views (membership + layout + fence) are the one render layer now |
+| 2 | The judgment describes | **built** | `describe_group` (`judge.rs`), `JUDGE_VERSION` v3, v2 answers standing; the root-leave guard retired |
+| 3 | Corrections land in place | **built** | `POST /correct` (`told.rs`, `ends.rs`) — a told with structure (`b3s \| group`, `date?`, `label?`, `person?`, `hand?`), the `/when` reader behind it, `DELETE /told/{id}` takes a correction back whole; `POST /resolve` answers kurji's views' meaning filters from the index, no model call |
+| 4 | The inbox dies | **built** | `/proposals*`, receipts, the DATES pass, the filing page and the home strip's want-counts are gone; media's `lanli:file` cap withdrawn |
+| 5 | The sorting table | **superseded** (`docs/kurji.md`) | never built; the view builder's own review surface takes its job |
+| 6 | The mount speaks | **superseded** (`docs/kurji.md`) | never built; kurji's mount contract (four doors, the fence's verbs) owns this now |
 | 7 | The settle line | **absent** | no `GET /arrivals` |
-| 8 | Near-dups | **absent** | no `phash` anywhere (media ask #5 unlanded) |
+| 8 | Near-dups | **absent** | `phash` lands on media's probe (media ask #5); the Hamming cluster pass itself is unbuilt |
 | 9 | tavla's tools | **absent** | — |
-| 10 | People | **absent** | no `faces`, no `by-person/` |
+| 10 | People | **absent** | no `faces`, no `by-person/`; `Told::person` exists in the schema (seam 3) but nothing writes it yet |
 
 Served today: `facets`, `facets/date/**`, `facets/kind/**`, `status`,
-`nudge` (socket); `/stats`, `/proposals*`, `/told*`, `/about`,
-`/search`, `/when`, `/left` (HTTP).
+`nudge` (socket); `/stats`, `/told*`, `/correct`, `/resolve`, `/about`,
+`/search`, `/when` (HTTP). `/proposals*` and `/left` are gone — the
+first 404s, the second folded into the system shelf's job.
 
-## The design's own refusals, as the card breaks them
+## The design's own refusals, then and now
 
-`docs/lanli.md`, "What lanli is not":
+`docs/lanli.md`, "What lanli is not" — how the retired card broke it,
+and where things stand today:
 
-- **Never asks first.** *"No question cards, no inbox, no badge, no
-  count of wants anywhere."* The card is a question card in an inbox,
-  with a want-count on the home strip.
-- **Never notifies.** *"At most one settle line per arrival, then
-  silence."* An ingest produces a card, a strip line and (until
-  2026-09-07) a per-photo notification loop.
-- **Never invents a date.** Kept — the dates came from names, and the
-  6 mtime-dated files were skipped rather than guessed at. The floor
-  is honest; only its summary isn't.
+- **Never asks first.** The card was a question card in an inbox, with
+  a want-count on the home strip. Gone at seam 4: `/proposals*` 404s,
+  there is no strip count, and `describe_group` (seam 2) never asks
+  anything — it describes.
+- **Never notifies.** Gone the same way: no card, no strip line beyond
+  the one settle line seam 7 still owes, no per-photo loop.
+- **Never invents a date.** Held true then and now — the floor's dates
+  come from EXIF, a name, or a person's word; a `POST /correct` (seam
+  3) only ever *reads* a date out of a sentence for the caller to
+  confirm and PATCH itself. lanli has never applied one.
+- **Never writes.** True before seam 3 by absence (there was nothing to
+  write with); true after seam 3 by construction — `Told`'s shape has
+  no field for a fact media owns (kind, arrival), only what a person
+  could truthfully say (a date, a label, a name, the words themselves).
 
-Seam 4's gate is written for precisely this ingest: *"a whole-home
-ingest mints zero cards and zero notifications, and home says one
-settle line."* Today it mints one card standing for 1,021 moves.
+Seam 4's gate — *"a whole-home ingest mints zero cards and zero
+notifications, and home says one settle line"* — is proven today by
+`anchor_blind_filing`'s cells running with zero `/proposals` traffic.
 
-## Which defects survive the reshape
+## Where to start (updated 2026-09-08)
 
-The distinction that matters, because most of what is wrong above is
-scheduled for deletion and should not be repaired.
+What was live and screenshot-shaped when this doc was written is gone
+with the inbox; the rule that survived the reshape did land, inside
+seam 2's own describing:
 
-**Dies with seam 4 — do not fix:**
+- **The screenshot rule is still name-shaped, not fact-shaped**
+  (`rules.rs::screenshot`) — a filename prefix or a `Screenshots`
+  ancestor, nothing about the bytes. `describe_group`'s `shelf`/`label`
+  fields (seam 2) now carry a directory's verdict into kurji's views,
+  so a mis-typed screenshot pile still lands as an ordinary photo pile
+  there, exactly as it would have in a shelf. Candidate signals,
+  cheapest first, unchanged: a name that is *only* a timestamp; a
+  `screens`/`screenshots`/`captures` ancestor, case-folded; the image's
+  own dimensions matching a known screen size; media's probe metadata
+  (`Software`, `pixels`).
+- **Labels already ride the facet index** (seam 2's `render_labels`),
+  so "room chosen by kind alone" is resolved for anything a judgment
+  describes; the floor's own `kind` facet still exists for what no
+  judgment has reached yet, by design (`docs/lanli.md`'s stance:
+  unknown is a shelf, not a question).
+- **What's actually next**: seams 7–10 (the settle line, near-dups,
+  tavla's tools, people) are the only ones left unbuilt under this
+  doc's own numbering; 1, 5 and 6 are `docs/kurji.md`'s to build now.
 
-- the card's one-destination summary (`sure.first()`). Real, and a
-  consent defect while the inbox lives, but the inbox is retired
-  whole. Worth a one-line honest fallback (`→ 22 places`) only if the
-  inbox is going to stand for another month.
-- receipts, trust counters, the want-count, the DATES pass itself.
-
-**Survives — the floor, which everything above only sharpens:**
-
-- **The screenshot rule is name-shaped, not fact-shaped.**
-  `rules.rs::screenshot` is a filename prefix and one directory name.
-  Every screenshot tool that writes a timestamp — and every folder not
-  called `Screenshots` — is invisible to it. Seam 1 renders `system/`
-  from the same signal, so 1,019 screenshots land wrong in *shelves*
-  too, exactly as they land wrong in cards today. This is the cheapest
-  high-value fix in the crate and it is owed before seam 1, not after.
-  Candidate signals, cheapest first: a name that is *only* a
-  timestamp; a `screens`/`screenshots`/`captures` ancestor, case-
-  folded; the PNG's own dimensions matching a known screen size;
-  media's probe metadata (`Software`, `pixels`).
-- **Room is chosen by `kind` alone.** Labels exist and are computed;
-  nothing downstream consults them. Under shelves the same shortcut
-  becomes "every image is a photograph", which is the claim the
-  `system/` shelf exists to deny.
-
-## Where to start
-
-1. **Widen the screenshot rule** (floor, survives, ~an afternoon,
-   unit-testable in-crate — `rules.rs` is pure).
-2. **Let labels pick the room**, not `kind` — under cards now, under
-   shelves later.
-3. **Seam 1**, which makes the card above disappear for the right
-   reason: the screenshots render under `system/`, no question asked,
-   and search still finds every one of them.
-
-Nothing here needs a fed lane. `rules.rs`, grouping and the shelf
-render are pure; `tests/it/lanli.rs` gates the door.
+Nothing here needs a fed lane. `rules.rs`, grouping and the facet index
+are pure; `tests/it/lanli.rs` gates the door.

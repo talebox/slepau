@@ -37,6 +37,7 @@ pub mod hear;
 pub mod judge;
 pub mod look;
 pub mod pass;
+pub mod resolve;
 pub mod rules;
 pub mod search;
 pub mod serve;

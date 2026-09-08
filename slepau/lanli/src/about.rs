@@ -7,6 +7,13 @@
 //!
 //! Scoped like `/told`: content the asker doesn't own is "nothing there",
 //! same as content the librarian hasn't heard of.
+//!
+//! **Seam 3's gate lives here.** `when_guess` is a model's guess, worn as
+//! a mark — the approximate band a pile like this one renders under.
+//! A told `date` (`crate::told`, direct or through the group it covers)
+//! outranks it on sight: the band dissolves the instant a person's word
+//! lands, with no sweep and no model call, and comes back the instant
+//! `DELETE /told/{id}` takes the word back.
 
 use serde_json::{Map, Value, json};
 
@@ -38,18 +45,34 @@ impl DB {
 		if let Some(people) = f.people {
 			out.insert("people".into(), people.into());
 		}
-		if !f.when_guess.is_empty() {
+		// `told_for` answers oldest first; a person reads the latest word first
+		let told_rows = self.told_for(user, b3);
+		let dated = told_rows.iter().any(|t| t.date.is_some());
+		// The band dissolves the instant a person's date lands — no sweep,
+		// no model call — and a taken-back told brings the guess right back
+		if !f.when_guess.is_empty() && !dated {
 			out.insert("when_guess".into(), f.when_guess.as_str().into());
 		}
 		if !f.look_kind.is_empty() {
 			out.insert("look_kind".into(), f.look_kind.as_str().into());
 		}
-		// `told_for` answers oldest first; a person reads the latest word first
-		let told: Vec<Value> = self
-			.told_for(user, b3)
+		let told: Vec<Value> = told_rows
 			.into_iter()
 			.rev()
-			.map(|t| json!({ "id": t.id, "text": t.text, "by": t.by, "when": t.when }))
+			.map(|t| {
+				let mut row = json!({ "id": t.id, "text": t.text, "by": t.by, "when": t.when });
+				let obj = row.as_object_mut().unwrap();
+				if let Some(date) = &t.date {
+					obj.insert("date".into(), json!(date));
+				}
+				if let Some(label) = &t.label {
+					obj.insert("label".into(), json!(label));
+				}
+				if let Some(person) = &t.person {
+					obj.insert("person".into(), json!(person));
+				}
+				row
+			})
 			.collect();
 		if !told.is_empty() {
 			out.insert("told".into(), Value::Array(told));
@@ -117,5 +140,75 @@ mod tests {
 			db.about("anna", &"ff".repeat(32)).is_none(),
 			"never heard of it"
 		);
+	}
+
+	/// **The seam 3 gate**: "summer 1999 at the lake" typed on the band
+	/// dates 27 scans (three stand in) and the band dissolves;
+	/// `DELETE /told/{id}` takes it back and the next render forgets —
+	/// with no model call, no sweep, just `about()` reading `told` fresh.
+	#[test]
+	fn a_dated_correction_dissolves_the_when_guess_band_and_undoing_it_restores() {
+		use crate::db::DirInfo;
+
+		let mut db = DB::default();
+		let mut new = BTreeMap::new();
+		for id in ["s1", "s2", "s3"] {
+			new.insert(id.repeat(32), Facts {
+				kind: "image".into(),
+				name: format!("{id}.jpg"),
+				media: format!("id_{id}"),
+				owners: ["anna".to_string()].into(),
+				when_guess: "1990s".into(),
+				..Default::default()
+			});
+		}
+		db.replace_facts(new);
+		let group = "hosts/laptop/scans".to_string();
+		let mut dirs = BTreeMap::new();
+		dirs.insert(group.clone(), DirInfo {
+			files: ["s1", "s2", "s3"].iter().map(|s| s.repeat(32)).collect(),
+			..Default::default()
+		});
+		db.set_dirs(dirs);
+
+		let members: Vec<String> = ["s1", "s2", "s3"].iter().map(|s| s.repeat(32)).collect();
+		for b3 in &members {
+			assert_eq!(
+				db.about("anna", b3).unwrap()["when_guess"],
+				"1990s",
+				"the band, before anyone's said a word"
+			);
+		}
+
+		let row = db
+			.correct(
+				"anna",
+				&[],
+				Some(&group),
+				"summer 1999 at the lake",
+				Some(crate::when::Reading {
+					date: Some("1999".into()),
+					place: None,
+					note: "at the lake".into(),
+				}),
+				9,
+			)
+			.unwrap();
+
+		for b3 in &members {
+			let v = db.about("anna", b3).unwrap();
+			assert!(v.get("when_guess").is_none(), "{b3}: the band dissolved");
+			assert_eq!(v["told"][0]["date"], "1999", "{b3}");
+			assert_eq!(v["told"][0]["text"], "at the lake", "{b3}");
+		}
+
+		db.untell("anna", &row.id).unwrap();
+		for b3 in &members {
+			assert_eq!(
+				db.about("anna", b3).unwrap()["when_guess"],
+				"1990s",
+				"{b3}: the next render forgets, and the guess is back"
+			);
+		}
 	}
 }

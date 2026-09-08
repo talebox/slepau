@@ -64,11 +64,6 @@ UPSTREAM_URL="http://tarak:8079"
 # cached reason (media answers 413 past it).
 #BLOB_MAX="262144"
 
-# Whether the librarian files dated pictures by day on its own — a
-# receipt with undo, through media's lanli:file door. "0" keeps every
-# card a person's to accept.
-#FILE="1"
-
 # The clock chains, seconds: records from before the drop stamp chain
 # within GROUP_GAP_SECS; one-file drops (a phone's day) within
 # SINGLE_GAP_SECS. (The TIER2_*/TIER4_* names still read as aliases.)

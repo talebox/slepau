@@ -537,6 +537,13 @@ impl DB {
 	/// Tier 2's rendered labels, label → members (`crate::search` reads them).
 	pub(crate) fn labels(&self) -> &BTreeMap<String, BTreeSet<B3>> { &self.labels }
 
+	/// One full-depth index key's members, household-wide and unscoped —
+	/// `crate::resolve`'s raw material before it joins back to what the
+	/// asker owns, same rule `facet()` already follows.
+	pub(crate) fn index_members(&self, key: &str) -> BTreeSet<B3> {
+		self.index.get(key).cloned().unwrap_or_default()
+	}
+
 	// ── the look ───────────────────────────────────────────────────
 
 	/// The cached look for one content, when the model has seen it — under
@@ -1122,6 +1129,12 @@ impl From<DBData> for DB {
 			..Default::default()
 		};
 		db.rebuild_index();
+		// Drop and chain groups are derivable from `facts` alone — no
+		// walk needed — so a group-targeted told (seam 3) covers its
+		// members again the instant the savefile loads, not only after
+		// the next sweep populates `dirs` and re-groups anyway. Ingested
+		// directories still wait for that walk, same as before.
+		db.regroup();
 		db
 	}
 }

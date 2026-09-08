@@ -11,6 +11,7 @@
 //! name to both its schema and its runner. Adding a tool means writing the
 //! module and adding one `ToolSpec` entry here.
 
+pub mod about;
 pub mod basic;
 pub mod execute;
 pub mod find_photos;
@@ -19,6 +20,7 @@ pub mod gen_image;
 pub mod lanli_client;
 pub mod system_info;
 pub mod tell_librarian;
+pub mod views;
 pub mod weather;
 pub mod web_search;
 
@@ -117,6 +119,20 @@ pub static TOOLS: &[ToolSpec] = &[
 		name: "tell_librarian",
 		definition: tell_librarian::definition,
 		runner: Runner::Blocking(tell_librarian::run),
+	},
+	// Seam 9's trio: `search` (find_photos, above), `about` and `views` —
+	// each a plain GET with the asker's own token, never tavla's service
+	// identity, never proposing or acting (docs/lanli.md, seam 9;
+	// `shelves` superseded by kurji's `views`, docs/timeline.md phase 7).
+	ToolSpec {
+		name: "about",
+		definition: about::definition,
+		runner: Runner::Blocking(about::run),
+	},
+	ToolSpec {
+		name: "views",
+		definition: views::definition,
+		runner: Runner::Blocking(views::run),
 	},
 ];
 

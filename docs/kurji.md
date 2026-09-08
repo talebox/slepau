@@ -1,8 +1,9 @@
 # kurji — the caretaker
 
 > **Status: design settled 2026-09-08. Seam 1 (the corpus widens), seam 2
-> (views stand up), seam 3 (the fence) and seam 4 (the mount renders
-> views) built 2026-09-08; seams 5–7 not yet.** This document
+> (views stand up), seam 3 (the fence), seam 4 (the mount renders views),
+> seam 6 (profiles) and seam 7 (watch discipline) built 2026-09-08; seam 5
+> (the rename) not yet.** This document
 > records the brainstorm that asked `docs/lanli.md`'s shelf design one
 > question it had no good answer to: *who decides the shape a person's
 > library renders in?* Every answer that let the librarian shape
@@ -271,7 +272,7 @@ captions, transcripts, `when_guess` bands — becomes the vocabulary
 kurji's views filter by. The librarian still never asks, never moves,
 never notifies; now it also never *shapes*.
 
-Two additions from this settlement:
+Two additions from this settlement, **built 2026-09-08 (seam 6)**:
 
 - **The device profile.** `hosts/<machine>` is already a group; its
   judgment's `what` — sharpened as children's judgments land — is the
@@ -279,25 +280,70 @@ Two additions from this settlement:
   active 2014–2019"). Rhythm joins the evidence: mtime recency curves
   per subtree, zero-cost, the "day to day" axis no listing shows.
   Worn as the group's placard, corrected by a told, never announced.
+  `GET /devices` (`slepau/lanli/src/profile.rs::device_profiles`) answers
+  every machine the asker owns any of — `{machine, what, shelf, label,
+  when_guess, rhythm}` — from the judgment cache and `crate::rhythm`
+  alone; rhythm is a plain `active <year>` or `active <first>-<last>`
+  line off `Facts::mtime`, folded recursively over a group's own subtree
+  (`rhythm::subtree_members`). A told targeting the machine's own group
+  id already reaches its prompt through the correction mechanism seam 3
+  built (`judge::canonical_input`'s `told:` lines) — no new plumbing
+  needed for "corrected by a told, like everything else."
 - **The person profile.** Told facts about the *person* — how they
   want things filed, named, dated — brief every judgment, and tavla
   reads the same profile into its context, so the mouth and the
   memory are one entity to the user. lanli owns it (it is told data:
   non-regenerable, savefile-whole, author-deletable); tavla consumes.
+  `POST /profile {text}` / `GET /profile` / `DELETE /profile/{id}`
+  (`slepau/lanli/src/profile.rs`, `ProfileNote`) — the same shape
+  `told` gets, minus a `b3s`/`group` target, since it is said about the
+  person, not a content. `judge::canonical_input` carries a `profile:`
+  line per distinct thing an owner has said, newest first, capped like
+  `told:` — evidence for every group they own, never an instruction
+  (`judge::SYSTEM_PROMPT` says so explicitly). `JUDGE_VERSION` bumped to
+  v4 for both new evidence lines, v3 (and v2) still standing.
+
+  **A small vocabulary door rode along**, carried from the view
+  builder's own gap (`docs/kurji.md`'s "Where views are born" promises
+  "3 people named, 14 events guessed, 61 things that look like
+  invoices"): `GET /vocabulary` (`resolve.rs::vocabulary`) answers every
+  label/person/event name with a real count, scoped to the asker,
+  answered from the index and `told` alone — one `{filter: {type,
+  value}, count}` row per name, the exact shape `web/apps/media/views.js`
+  already renders (`inventory_line`). Never a model call.
 
 ## The watched home — churn discipline
 
-`dacru watch ~` makes the corpus a living thing, and two guards keep
-it from flooding meaning-spend (dacru's skip ladder already guards
-the byte-spend at the door):
+**Built 2026-09-08 (seam 7).** `dacru watch ~` makes the corpus a
+living thing, and two guards keep it from flooding meaning-spend
+(dacru's skip ladder already guards the byte-spend at the door),
+both in `slepau/lanli/src/pass.rs`:
 
 - **Evidence waits for stillness.** Every save is a new blake3; no
   look, read or listen is spent on a hash younger than `SETTLE_SECS`.
   The floor still renders new content instantly — only the meaning
-  spend waits for the file to sit still.
+  spend waits for the file to sit still. `SETTLE_SECS` is the one knob
+  `crate::arrivals` already minted for the settle line — shared, not
+  duplicated (`pass::settled`) — and the gate reads `Facts::mtime`, not
+  `created`: `created` is when media's *record* was made, which is
+  "now" for every file a bulk ingest ever touches, so gating on it
+  would delay a whole machine's first pass by `SETTLE_SECS` regardless
+  of the bytes' real age. `mtime` is the source machine's own report of
+  when the content last changed — an old drive settles on arrival, a
+  running build's own output never does, for as long as it keeps
+  rewriting it. Applied to `look_pass`'s and `hear_pass`'s candidate
+  queues and to `judge_pass`'s per-group wants-check (any member still
+  young holds the whole group back); a fact with no mtime at all is
+  never gated.
 - **Churn queues last.** A path that changed five times today is the
   desk, not the library; it goes to the back of the evidence queue
-  and the front of nobody's.
+  and the front of nobody's. `DB::mark_churn` (`db.rs`) fingerprints
+  every group's member set once a pass and counts how many times it's
+  changed since midnight UTC — runtime-only, like `Patience`: a
+  restart forgets today's count, which only ever costs a churny place
+  its demotion for the little while it takes to change once more.
+  `look_pass`/`hear_pass` weigh a candidate's own group's churn right
+  after the nudge; `judge_pass`'s queue sorts by it the same way.
 
 ## Seams — each pays alone
 
@@ -346,12 +392,28 @@ the byte-spend at the door):
 5. **The rename.** `media` → `kurji`: routes, targets, tokens, the
    door's label — one seam, after the shape is proven under the old
    name.
-6. **Profiles.** Rhythm evidence + the device profile placard; the
-   person profile read by tavla. Gate: the parlor answers "which
-   machine has my tax stuff" from the profile, scoped to the asker.
-7. **Watch discipline.** `SETTLE_SECS` on evidence, churn-last
-   ordering. Gate: a `watch ~` under a running build spends zero
-   looks on build artifacts' hashes.
+6. **Profiles — built 2026-09-08.** Rhythm evidence
+   (`slepau/lanli/src/rhythm.rs`) + the device profile placard
+   (`GET /devices`); the person profile (`POST`/`GET`/`DELETE
+   /profile`, `slepau/lanli/src/profile.rs`) briefing every judgment
+   and read by tavla; the vocabulary door (`GET /vocabulary`) carried
+   along. `JUDGE_VERSION` v4. Gate: the parlor answers "which machine
+   has my tax stuff" from the profile, scoped to the asker — proven at
+   lanli's layer by
+   `profile::tests::the_device_profile_names_the_machine_with_tax_stuff_scoped_to_its_owner`
+   (a machine's judgment mentioning tax paperwork answers for its owner
+   and nobody else); tavla's own reading of the door is agent D2's seam.
+7. **Watch discipline — built 2026-09-08.** `SETTLE_SECS` on evidence
+   (`pass::settled`, gated on `Facts::mtime` not `created`), churn-last
+   ordering (`DB::mark_churn`/`churn_of`) — both in
+   `slepau/lanli/src/pass.rs`. Gate: a `watch ~` under a running build
+   spends zero looks on build artifacts' hashes — proven by
+   `pass::tests::a_look_waits_for_a_young_mtime_to_settle` (a hash whose
+   mtime is "now" gets zero looks; the same hash once quiet gets
+   exactly one) and
+   `pass::tests::a_group_with_one_young_member_waits_to_be_judged` (the
+   judgment half); churn ordering by
+   `pass::tests::a_churny_group_queues_behind_a_quiet_one_even_though_it_would_win_on_size`.
 
 ## Open questions — parked, not lost
 

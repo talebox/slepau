@@ -13,7 +13,11 @@
 > same day** — seams 7 and 8 landed: `GET /arrivals` (`arrivals.rs`) and
 > the Hamming near-dup rung (`clusters.rs`), plus a small carried finding,
 > `POST /guesses`, the bulk sibling of `/about`'s `when_guess` field the
-> web needs to band a page of thumbnails at once.
+> web needs to band a page of thumbnails at once. **Updated again**
+> — `docs/kurji.md`'s own seams 6 (profiles: the device placard's
+> rhythm evidence, the person profile, `JUDGE_VERSION` v4) and 7 (watch
+> discipline: `SETTLE_SECS` on mtime, churn-last ordering) landed; see
+> its seam list, not this doc's numbering, for those two.
 
 ## The card that prompted this (historical — the inbox is gone)
 
@@ -95,10 +99,10 @@ views today.
 | 10 | People | **absent** | no `faces`, no `by-person/`; `Told::person` exists in the schema (seam 3) but nothing writes it yet |
 
 Served today: `facets`, `facets/date/**`, `facets/kind/**`, `status`,
-`nudge` (socket); `/stats`, `/told*`, `/correct`, `/resolve`, `/about`,
-`/guesses`, `/arrivals`, `/search`, `/when` (HTTP). `/proposals*` and
-`/left` are gone — the first 404s, the second folded into the system
-shelf's job.
+`nudge` (socket); `/stats`, `/told*`, `/correct`, `/resolve`,
+`/vocabulary`, `/devices`, `/profile*`, `/about`, `/guesses`,
+`/arrivals`, `/search`, `/when` (HTTP). `/proposals*` and `/left` are
+gone — the first 404s, the second folded into the system shelf's job.
 
 ## The design's own refusals, then and now
 

@@ -402,8 +402,33 @@ pub struct DB {
 	/// the next judgment's prompt, and it is where a correction (seam 3,
 	/// not yet built) would land its own words.
 	answers: BTreeMap<String, GroupAnswer>,
+	/// What a person said about *themselves* — how they like things filed,
+	/// named, dated (`crate::profile`). Told data like `told`, and like it,
+	/// non-regenerable: rides the savefile whole, deletable only by its
+	/// author.
+	profile: BTreeMap<String, crate::profile::ProfileNote>,
 	pub last_sweep: Option<SweepStats>,
 	pub last_pass: Option<PassStats>,
+	/// Today's churn per group (`crate::pass`'s watch discipline, "churn
+	/// queues last") — a member-set fingerprint and how many times it's
+	/// changed since midnight UTC. Derived, and runtime-only like
+	/// [`Patience`]: a restart forgets today's count, which only ever
+	/// costs a churny place its demotion for the little while it takes to
+	/// change once more.
+	churn: BTreeMap<String, Churn>,
+}
+
+/// One group's churn mark — see [`DB::mark_churn`].
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+struct Churn {
+	/// The calendar day (UTC, `secs / 86_400`) this count is for.
+	day: u64,
+	/// Distinct member-set states seen today, including the first — 1
+	/// means "seen once today," which is not churn; only 2 or more is.
+	count: u64,
+	/// A cheap fingerprint (first 8 bytes of blake3 over the sorted
+	/// member hashes) of the last member-set seen.
+	key: u64,
 }
 
 impl DB {
@@ -469,6 +494,49 @@ impl DB {
 		(groups + looks) as u64
 	}
 
+	// ── churn (`crate::pass`'s watch discipline, "churn queues last") ────
+
+	/// Marks today's churn for every current group: a cheap fingerprint of
+	/// each group's own member set, compared to the last one seen. The
+	/// same set again costs nothing; a changed one bumps the day's count.
+	/// Meant to be called once per pass, before any candidate queue is
+	/// built (`crate::pass::pass_once`) — idempotent, so more than one
+	/// pass calling it in the same sweep never double-counts. Cost: one
+	/// blake3 over each group's member hashes, once a pass — the same
+	/// shape [`crate::judge::names_mark`] already pays per judged group,
+	/// paid here for every group instead.
+	pub fn mark_churn(&mut self, now: u64) {
+		let day = now / 86_400;
+		let ids: Vec<String> = self.groups.keys().cloned().collect();
+		for id in &ids {
+			let key = {
+				let g = &self.groups[id];
+				let mut h = blake3::Hasher::new();
+				for b3 in &g.members {
+					h.update(b3.as_bytes()).update(b"\x00");
+				}
+				let hex = h.finalize();
+				u64::from_le_bytes(hex.as_bytes()[..8].try_into().expect("8 of 32"))
+			};
+			let mark = self.churn.entry(id.clone()).or_default();
+			if mark.day != day {
+				*mark = Churn { day, count: 1, key };
+			} else if mark.key != key {
+				mark.count += 1;
+				mark.key = key;
+			}
+		}
+		self.churn.retain(|id, _| self.groups.contains_key(id));
+	}
+
+	/// Today's churn count for a group: 0 or 1 is "not churn" (never seen,
+	/// or seen once today); 2 or more means its member set has visibly
+	/// changed since midnight. A group `mark_churn` has never seen reads
+	/// as 0 — never observed changing is never demoted.
+	pub fn churn_of(&self, group: &str) -> u64 {
+		self.churn.get(group).map_or(0, |c| c.count)
+	}
+
 	// ── left places ───────────────────────────────────────────────────
 
 	/// Every group whose judgment — current or standing — describes it as
@@ -514,6 +582,18 @@ impl DB {
 
 	pub(crate) fn told_mut(&mut self) -> &mut BTreeMap<String, Told> { &mut self.told }
 
+	// ── the person profile (`crate::profile`) — told data, non-regenerable ──
+
+	pub(crate) fn profile(&self) -> &BTreeMap<String, crate::profile::ProfileNote> {
+		&self.profile
+	}
+
+	pub(crate) fn profile_mut(
+		&mut self,
+	) -> &mut BTreeMap<String, crate::profile::ProfileNote> {
+		&mut self.profile
+	}
+
 	// ── groups: what was judged, what was answered ─────────────────────
 
 	pub(crate) fn judged(&self) -> &BTreeMap<String, Judged> { &self.judged }
@@ -549,6 +629,10 @@ impl DB {
 
 	/// Tier 2's rendered labels, label → members (`crate::search` reads them).
 	pub(crate) fn labels(&self) -> &BTreeMap<String, BTreeSet<B3>> { &self.labels }
+
+	/// The judgment cache's rendered event names, event → members — the
+	/// vocabulary door's other half (`crate::resolve::vocabulary`).
+	pub(crate) fn events(&self) -> &BTreeMap<String, BTreeSet<B3>> { &self.events }
 
 	/// One full-depth index key's members, household-wide and unscoped —
 	/// `crate::resolve`'s raw material before it joins back to what the
@@ -1197,7 +1281,9 @@ pub struct GroupAnswer {
 /// Format 6 drops `proposals` (the inbox retired, seam 4): an older
 /// savefile's `proposals` key is simply unread — serde ignores an unknown
 /// field by default — and nothing re-derives it, because nothing renders
-/// cards any more.
+/// cards any more. Format 7 adds `profile` — the person profile
+/// (`crate::profile`), told data like `told`: additive, so an older
+/// savefile with no such key simply has nobody's profile yet.
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 struct DBData {
@@ -1208,6 +1294,7 @@ struct DBData {
 	told: BTreeMap<String, Told>,
 	judged: BTreeMap<String, Judged>,
 	answers: BTreeMap<String, GroupAnswer>,
+	profile: BTreeMap<String, crate::profile::ProfileNote>,
 }
 impl From<DBData> for DB {
 	fn from(data: DBData) -> Self {
@@ -1218,6 +1305,7 @@ impl From<DBData> for DB {
 			told: data.told,
 			judged: data.judged,
 			answers: data.answers,
+			profile: data.profile,
 			..Default::default()
 		};
 		db.rebuild_index();
@@ -1233,13 +1321,14 @@ impl From<DBData> for DB {
 impl From<&DB> for DBData {
 	fn from(db: &DB) -> Self {
 		Self {
-			format: 6,
+			format: 7,
 			facts: db.facts.clone(),
 			judgments: db.judgments.clone(),
 			vectors: db.vectors.clone(),
 			told: db.told.clone(),
 			judged: db.judged.clone(),
 			answers: db.answers.clone(),
+			profile: db.profile.clone(),
 		}
 	}
 }
@@ -1563,5 +1652,22 @@ mod tests {
 		assert_eq!(f.phash, None);
 		assert_eq!(f.ingest, "");
 		assert_eq!(f.name, "a.jpg");
+	}
+
+	/// Format 6 predates the person profile (`crate::profile`, kurji seam
+	/// 6) — no `profile` key at all. Additive, like `phash`/`ingest`: an
+	/// old savefile simply has nobody's profile yet, never a poisoned load.
+	#[test]
+	fn a_format_6_savefile_with_no_profile_key_still_loads() {
+		let a = "aa".repeat(32);
+		let old = format!(
+			r#"{{"format":6,"facts":{{"{a}":{{
+				"kind":"image","name":"a.jpg","media":"id_a",
+				"owners":["anna"]
+			}}}}}}"#
+		);
+		let db: DB = serde_json::from_str(&old).unwrap();
+		assert_eq!(db.profile_len(), 0);
+		assert_eq!(db.profile_for("anna").len(), 0);
 	}
 }

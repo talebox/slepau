@@ -83,6 +83,42 @@ pub const CONNECT_SECS: u64 = 10;
 /// this pass rather than queue the whole loop behind it.
 pub const PROBE_SECS: u64 = 5;
 
+/// Is this fact's own hash old enough for a look, a read, a listen or a
+/// judgment to spend on it (`docs/kurji.md`, "The watched home — churn
+/// discipline"): every save mints a new blake3, and no meaning pass
+/// spends on one younger than `SETTLE_SECS` — the very knob
+/// [`crate::arrivals::settle_secs`] gates the settle line on, shared
+/// rather than duplicated (one window, two consumers).
+///
+/// Gated on the file's own **mtime**, never `created`: `created` is when
+/// media's *record* was made, which is "now" for every file a bulk ingest
+/// ever touches, old drive or not — gating on it would delay a whole
+/// machine's first pass by `SETTLE_SECS` regardless of the bytes' real
+/// age. `mtime` is the source machine's own report of when the *content*
+/// last changed: an old drive's files carry old mtimes and settle the
+/// instant they land (day one stays the floor), while a live build's
+/// output keeps resetting its mtime for as long as the build keeps
+/// running (so it never settles while the build runs). A fact with no
+/// mtime at all (`0` — a drop with nothing to report, every fixture from
+/// before this mattered) is never gated: only real evidence of youth can
+/// make something too young. The floor (facts, facets) never asks this
+/// question — only the three meaning passes below do.
+fn settled(f: &crate::db::Facts, now: u64) -> bool {
+	f.mtime == 0
+		|| now.saturating_sub(f.mtime / 1_000_000_000) >= crate::arrivals::settle_secs()
+}
+
+/// Every group a hash belongs to, by id — built once a pass so the look
+/// and hear queues can weigh churn without walking every group per
+/// candidate. Cost: one pass over every group's members, once a pass —
+/// the same shape building the candidate queues themselves already pays.
+fn group_of_map(db: &DB) -> std::collections::HashMap<B3, String> {
+	db.groups()
+		.values()
+		.flat_map(|g| g.members.iter().map(move |b3| (b3.clone(), g.id.clone())))
+		.collect()
+}
+
 /// The room a silent or timed-out big model gets before the next try:
 /// this at first, doubling every time, never more than [`ROOM_MAX_SECS`].
 /// One answer resets it. The household's box is a person's first, the
@@ -241,6 +277,12 @@ pub async fn pass_once(
 	};
 	let mut moved = false;
 
+	// Churn discipline's other half (`docs/kurji.md`): mark today's churn
+	// before any candidate queue is built, so all three meaning passes see
+	// the same fresh counts. Idempotent — an unchanged corpus costs one
+	// fingerprint comparison per group and bumps nothing.
+	db.write().unwrap().mark_churn(get_secs());
+
 	if let (Some(chat), Some(media)) = (&env.chat, &env.media) {
 		moved |= look_pass(env, media, chat, token, client, db, nudges, &mut stats).await;
 	}
@@ -299,6 +341,10 @@ struct Candidate {
 	told: u64,
 	answer: u64,
 	names: u64,
+	/// Today's churn (`DB::churn_of`) — a churny group sorts toward the
+	/// back of the queue, never the budget's front (`docs/kurji.md`,
+	/// "churn queues last").
+	churn: u64,
 }
 
 /// Judge the groups: cache first, the rule for what stands, budget for
@@ -336,6 +382,18 @@ async fn judge_pass(
 			if !wants {
 				continue;
 			}
+			// Watch discipline (`docs/kurji.md`): a directory whose own
+			// members are still landing (a running build's output, a live
+			// copy) waits — the big model's ~20s call is exactly the spend
+			// the settle window exists to protect. A group with no young
+			// member judges on schedule, same as always.
+			let settled_group = g
+				.members
+				.iter()
+				.all(|b3| db.get(b3).is_some_and(|f| settled(f, now)));
+			if !settled_group {
+				continue;
+			}
 			let parent = g
 				.parent
 				.as_deref()
@@ -349,6 +407,7 @@ async fn judge_pass(
 			let answer = judge::answer_mark(&db, &g.id);
 			let names = judge::names_mark(&db, &g.members);
 			let nudged = nudges.covers(&g.id);
+			let churn = db.churn_of(&g.id);
 			// The rule: what it was judged on last time still covers it,
 			// unless something the rule watches moved — or a person is
 			// looking at it right now (the nudge), in which case the group
@@ -397,6 +456,7 @@ async fn judge_pass(
 						told,
 						answer,
 						names,
+						churn,
 					});
 					continue;
 				},
@@ -414,6 +474,7 @@ async fn judge_pass(
 				told,
 				answer,
 				names,
+				churn,
 			});
 		}
 		(queue, left, standing_writes)
@@ -424,12 +485,15 @@ async fn judge_pass(
 			db.remember(key, j);
 		}
 	}
-	// Nudged first, then what stands on an older answer (cheapest to
-	// lose, and the person sees continuity), parents before children,
-	// then the biggest drops and directories, newest first
+	// Nudged first, then the quiet over the churny (`docs/kurji.md`,
+	// "churn queues last" — a busy directory goes to the back of the
+	// budget, never the front of it), then what stands on an older answer
+	// (cheapest to lose, and the person sees continuity), parents before
+	// children, then the biggest drops and directories, newest first
 	queue.sort_by(|a, b| {
 		b.nudged
 			.cmp(&a.nudged)
+			.then(a.churn.cmp(&b.churn))
 			.then(b.standing.cmp(&a.standing))
 			.then(a.group.depth.cmp(&b.group.depth))
 			.then(b.group.total_files.cmp(&a.group.total_files))
@@ -704,8 +768,31 @@ async fn look_pass(
 	nudges: &Nudges,
 	stats: &mut PassStats,
 ) -> bool {
-	let mut queue = { db.read().unwrap().look_candidates() };
-	queue.sort_by_key(|b3| !nudges.b3s.contains(b3));
+	let now0 = get_secs();
+	let mut queue: Vec<(B3, u64)> = {
+		let db = db.read().unwrap();
+		let group_of = group_of_map(&db);
+		db.look_candidates()
+			.into_iter()
+			.filter(|b3| db.get(b3).is_some_and(|f| settled(f, now0)))
+			.map(|b3| {
+				let churn = group_of.get(&b3).map_or(0, |g| db.churn_of(g));
+				(b3, churn)
+			})
+			.collect()
+	};
+	// Nudged first; among the rest, the quiet over the churny (`docs/
+	// kurji.md`, "churn queues last") — a build's own output never beats a
+	// quiet photo to the small model's budget. Stable, so `look_candidates`'
+	// own order (standing, told, gallery, newest) still breaks every tie.
+	queue.sort_by(|a, b| {
+		nudges
+			.b3s
+			.contains(&b.0)
+			.cmp(&nudges.b3s.contains(&a.0))
+			.then(a.1.cmp(&b.1))
+	});
+	let queue: Vec<B3> = queue.into_iter().map(|(b3, _)| b3).collect();
 	let mut landed = false;
 
 	for b3 in queue {
@@ -891,8 +978,29 @@ async fn hear_pass(
 	nudges: &Nudges,
 	stats: &mut PassStats,
 ) -> bool {
-	let mut queue = { db.read().unwrap().hear_candidates() };
-	queue.sort_by_key(|b3| !nudges.b3s.contains(b3));
+	let now0 = get_secs();
+	let mut queue: Vec<(B3, u64)> = {
+		let db = db.read().unwrap();
+		let group_of = group_of_map(&db);
+		db.hear_candidates()
+			.into_iter()
+			.filter(|b3| db.get(b3).is_some_and(|f| settled(f, now0)))
+			.map(|b3| {
+				let churn = group_of.get(&b3).map_or(0, |g| db.churn_of(g));
+				(b3, churn)
+			})
+			.collect()
+	};
+	// Same discipline as the look's queue: nudge first, then quiet over
+	// churny, ties broken by `hear_candidates`' own order.
+	queue.sort_by(|a, b| {
+		nudges
+			.b3s
+			.contains(&b.0)
+			.cmp(&nudges.b3s.contains(&a.0))
+			.then(a.1.cmp(&b.1))
+	});
+	let queue: Vec<B3> = queue.into_iter().map(|(b3, _)| b3).collect();
 	let mut landed = false;
 	let model = env
 		.hear_model
@@ -2448,5 +2556,183 @@ mod tests {
 		assert_eq!(f.caption, "A rental contract for Hauptstr. 5.");
 		assert_eq!(f.look_kind, "document");
 		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	// ── seam 7: watch discipline ─────────────────────────────────────────
+
+	/// **Seam 7's gate, the look half** (`docs/kurji.md`, "The watched
+	/// home"): a hash younger than `SETTLE_SECS` — a build's own output,
+	/// still being rewritten — spends no look at all; the same content
+	/// once its mtime goes quiet is looked at on the very next pass.
+	#[tokio::test]
+	async fn a_look_waits_for_a_young_mtime_to_settle() {
+		let up = Arc::new(Upstream {
+			look_reply: RwLock::new(LOOKED.into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("settle_look");
+		let mut env = env_at(&base, &dir);
+		env.upstream = None; // the look alone
+		let client = reqwest::Client::new();
+
+		let b3 = "aa".repeat(32);
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		let now = get_secs();
+		facts.insert(b3.clone(), Facts {
+			kind: "image".into(),
+			name: "shot.jpg".into(),
+			media: "id_a".into(),
+			owners: ["anna".to_string()].into(),
+			mtime: now * 1_000_000_000, // just written — the desk, not the library
+			..Default::default()
+		});
+		db.replace_facts(facts);
+		let db = Arc::new(RwLock::new(db));
+		up.thumbs
+			.write()
+			.unwrap()
+			.insert(b3.clone(), b"\xFF\xD8\xFFjpeg".to_vec());
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p.look_calls, 0, "too young to spend a look on: {p:?}");
+		assert_eq!(up.look_calls.load(Ordering::SeqCst), 0);
+
+		// The same hash, quiet for a while now — it's looked at like anything
+		// else, no different call, no second stamp
+		let mut facts = BTreeMap::new();
+		facts.insert(b3.clone(), Facts {
+			kind: "image".into(),
+			name: "shot.jpg".into(),
+			media: "id_a".into(),
+			owners: ["anna".to_string()].into(),
+			mtime: (now.saturating_sub(crate::arrivals::settle_secs() + 10)) * 1_000_000_000,
+			..Default::default()
+		});
+		db.write().unwrap().replace_facts(facts);
+		let (p2, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p2.look_calls, 1, "{p2:?}");
+		assert_eq!(up.look_calls.load(Ordering::SeqCst), 1);
+	}
+
+	/// A fact with no mtime at all (a drop with nothing to report, or every
+	/// fixture from before this mattered) is never gated — only real
+	/// evidence of youth can make something too young.
+	#[tokio::test]
+	async fn a_hash_with_no_mtime_is_never_gated() {
+		let up = Arc::new(Upstream {
+			look_reply: RwLock::new(LOOKED.into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("settle_no_mtime");
+		let mut env = env_at(&base, &dir);
+		env.upstream = None;
+		let client = reqwest::Client::new();
+
+		let b3 = "aa".repeat(32);
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		facts.insert(b3.clone(), fact("image", "shot.jpg", 10));
+		db.replace_facts(facts);
+		let db = Arc::new(RwLock::new(db));
+		up.thumbs
+			.write()
+			.unwrap()
+			.insert(b3.clone(), b"\xFF\xD8\xFFjpeg".to_vec());
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p.look_calls, 1, "no mtime, no gate: {p:?}");
+	}
+
+	/// **Seam 7's gate, the judgment half**: one member still landing holds
+	/// the whole group back — the pile isn't finished arriving — and the
+	/// same group judges on schedule the moment every member has gone
+	/// quiet.
+	#[tokio::test]
+	async fn a_group_with_one_young_member_waits_to_be_judged() {
+		let up = Arc::new(Upstream {
+			chat_reply: RwLock::new(GOOD.into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("settle_judge");
+		let mut env = env_at(&base, &dir);
+		env.chat = None; // the judgment alone
+		let db = db_with(vec![("hosts/a/taxes", 4)]);
+		let client = reqwest::Client::new();
+
+		let age_all_but_one = |db: &LockedAtomic<DB>, young: bool| {
+			let mut db = db.write().unwrap();
+			let now = get_secs();
+			let old = now.saturating_sub(crate::arrivals::settle_secs() + 10) * 1_000_000_000;
+			let mut facts: BTreeMap<B3, Facts> = db
+				.facts_iter()
+				.map(|(b, f)| (b.clone(), f.clone()))
+				.collect();
+			for (i, f) in facts.values_mut().enumerate() {
+				f.mtime = if young && i == 0 {
+					now * 1_000_000_000
+				} else {
+					old
+				};
+			}
+			db.replace_facts(facts);
+		};
+		age_all_but_one(&db, true);
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p.judge_calls, 0, "one young member holds the pile: {p:?}");
+
+		age_all_but_one(&db, false);
+		let (p2, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p2.judge_calls, 1, "{p2:?}");
+	}
+
+	/// **Churn queues last**: a directory whose own member set keeps
+	/// changing sorts behind a quiet one, even though it would win on size
+	/// alone — the desk, not the library, gets the back of the budget.
+	#[tokio::test]
+	async fn a_churny_group_queues_behind_a_quiet_one_even_though_it_would_win_on_size() {
+		let up = Arc::new(Upstream {
+			chat_reply: RwLock::new(GOOD.into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("churn");
+		let mut env = env_at(&base, &dir);
+		env.chat = None; // the judgment alone
+		env.judge_budget = 1;
+		let db = db_with(vec![("hosts/a/big", 8), ("hosts/a/small", 3)]);
+
+		// First observation: both seen once today, neither churny yet. Real
+		// time on purpose — `pass_once` marks churn itself on every call
+		// (with `get_secs()`), and a mismatched day would reset these counts
+		// out from under the test the moment it runs.
+		db.write().unwrap().mark_churn(get_secs());
+
+		// "big" loses a member under our nose — a build rewriting its own
+		// output, say — while "small" sits still
+		{
+			let mut db = db.write().unwrap();
+			let mut dirs = db.dirs().clone();
+			let big = dirs.get_mut("hosts/a/big").unwrap();
+			let gone = big.files.iter().next().cloned().unwrap();
+			big.files.remove(&gone);
+			big.total_files -= 1;
+			db.set_dirs(dirs);
+		}
+		db.write().unwrap().mark_churn(get_secs()); // same day: bumps "big" to 2
+
+		let client = reqwest::Client::new();
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p.judge_calls, 1);
+		let db_r = db.read().unwrap();
+		assert!(
+			db_r.judged().contains_key("hosts/a/small")
+				&& !db_r.judged().contains_key("hosts/a/big"),
+			"the churny one queues behind the quiet one, size be damned"
+		);
 	}
 }

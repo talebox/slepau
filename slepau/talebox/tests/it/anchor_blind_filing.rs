@@ -1918,6 +1918,13 @@ fn a_stampless_drop_a_minute_apart_is_two_groups() {
 	let mut env = judging(&stub, 8);
 	env.push(("SWEEP_SECS", "3".into()));
 	env.push(("GROUP_GAP_SECS", "2".into()));
+	// `drop_one` posts real bytes through media's own drop door, so its
+	// mtime is media's own probe time (now) — not `picture`'s `mtime_secs`
+	// argument, which only reaches the synthetic `ingest()` path. Zero the
+	// watch-discipline window (`docs/kurji.md`, seam 7) so this test stays
+	// about chain grouping, not settling; that gate has its own coverage
+	// in `pass.rs`'s unit tests.
+	env.push(("LANLI_SETTLE_SECS", "0".into()));
 	let l = librarian(&box_, &env);
 	wait_uniques(&l, &cookie, 3);
 	wait_pass(&l, &cookie);

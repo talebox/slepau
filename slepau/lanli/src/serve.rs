@@ -165,6 +165,16 @@ fn user_routes(prefix: &str) -> Router {
 		.route(&format!("{prefix}/when"), post(ends::when))
 		.route(&format!("{prefix}/correct"), post(ends::correct))
 		.route(&format!("{prefix}/resolve"), post(ends::resolve))
+		.route(&format!("{prefix}/vocabulary"), get(ends::vocabulary))
+		.route(&format!("{prefix}/devices"), get(ends::devices))
+		.route(
+			&format!("{prefix}/profile"),
+			get(ends::profile_get).post(ends::profile_post),
+		)
+		.route(
+			&format!("{prefix}/profile/{{id}}"),
+			delete(ends::profile_delete),
+		)
 		.layer((
 			from_fn(auth::validate::flow::auth_required),
 			short_timeout(),

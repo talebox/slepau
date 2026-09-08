@@ -372,3 +372,99 @@ pub async fn resolve(
 	let ids = db.read().unwrap().resolve(&user_claims.user, &body.filters);
 	Json(json!({ "ids": ids }))
 }
+
+/// `GET /vocabulary` — the corpus's own label/person/event vocabulary,
+/// scoped to the asker, each with a real count (`docs/kurji.md`, "Where
+/// views are born"): the view builder's inventory, before any filter is
+/// even picked. Never a model call.
+pub async fn vocabulary(
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Json<Value> {
+	Json(json!(db.read().unwrap().vocabulary(&user_claims.user)))
+}
+
+// ── the device profile ─────────────────────────────────────────────────────
+
+/// `GET /devices` — every machine's placard the asker owns any of: what
+/// its judgment says it is, sharpened as its children's judgments land,
+/// plus `rhythm` — free mtime evidence no listing shows
+/// (`docs/kurji.md`, "The device profile"). A pull surface, never
+/// announced.
+pub async fn devices(
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Json<Value> {
+	Json(json!(db.read().unwrap().device_profiles(&user_claims.user)))
+}
+
+// ── the person profile ───────────────────────────────────────────────────
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct ProfileBody {
+	text: String,
+}
+
+/// `POST /profile` `{text}` — a person's own word about themselves: how
+/// they like things filed, named, dated (`docs/kurji.md`, "The person
+/// profile"). Told data, like `/told`: rides the savefile whole, briefs
+/// every judgment for a group this person owns, and is the same door
+/// tavla reads into its own context.
+pub async fn profile_post(
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	Extension(tx_resource): Extension<ResourceSender>,
+	ip: ClientIp,
+	Json(body): Json<ProfileBody>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+	let row = db
+		.write()
+		.unwrap()
+		.tell_profile(&user_claims.user, &body.text, get_secs())
+		.map_err(|why| (StatusCode::BAD_REQUEST, why))?;
+	log_actor("lanli_profile", ip.0, &user_claims.user);
+	write_down(&db).await;
+	tx_resource.send("facets".into()).ok();
+	Ok(Json(row.view()))
+}
+
+/// `GET /profile` — everything the asker has said about themselves,
+/// oldest first: the exact door tavla reads, so the mouth and the memory
+/// stay one entity to the user.
+pub async fn profile_get(
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Json<Value> {
+	let rows: Vec<Value> = db
+		.read()
+		.unwrap()
+		.profile_for(&user_claims.user)
+		.iter()
+		.map(|n| n.view())
+		.collect();
+	Json(json!(rows))
+}
+
+/// `DELETE /profile/{id}` — the author takes it back; nobody else can.
+pub async fn profile_delete(
+	Path(id): Path<String>,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+	db.write()
+		.unwrap()
+		.untell_profile(&user_claims.user, &id)
+		.map_err(|(there, why)| {
+			(
+				if there {
+					StatusCode::FORBIDDEN
+				} else {
+					StatusCode::NOT_FOUND
+				},
+				why,
+			)
+		})?;
+	write_down(&db).await;
+	Ok(Json(json!({ "id": id })))
+}

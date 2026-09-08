@@ -244,7 +244,12 @@ One request per group, one tool call back, cached under
 blake3(`JUDGE_VERSION` ‖ canonical input), standing across version
 bumps (`PREVIOUS_VERSIONS`). The prompt carries the same summary as
 before — the group line, owner, parent's description, told words,
-sibling outcomes, the member listing to `LISTING_CAP`.
+sibling outcomes, the member listing to `LISTING_CAP` — plus, since
+`JUDGE_VERSION` v4 (`docs/kurji.md`'s profiles, seam 6, built
+2026-09-08), a `profile:` line per distinct thing an owning person has
+said about themselves and a `rhythm:` line, the group's own free mtime
+evidence (`crate::rhythm`); both are evidence, never an instruction,
+same as `told:`.
 
 **Out** — the one tool, `describe_group`, `tool_choice: required`.
 It *describes*; it wants nothing:
@@ -506,6 +511,17 @@ broken. `GET /arrivals` carries `reading: n_of_m`; the mount renders
 it as a status file at the shelf root, the counter as one quiet
 line: "still reading — 34,102 of 48,213."
 
+**`SETTLE_SECS` gates meaning-spend too — built 2026-09-08
+(`docs/kurji.md`'s watch discipline, `pass.rs`).** The knob above
+answers "has this arrival finished" for the home strip; the very same
+knob, gated on `Facts::mtime` instead of `created`, also answers "is
+this *content* still changing" for `look_pass`/`hear_pass`/
+`judge_pass`'s own candidate queues — a `dacru watch ~` under a
+running build spends no look, read or listen on a hash that keeps
+getting rewritten, without touching the deterministic floor at all.
+Churn (a group whose member set keeps changing) queues last, never
+blocks — see `docs/kurji.md`, "The watched home."
+
 ## A day with the librarian
 
 Three people, no notifications.
@@ -577,16 +593,17 @@ facts:      BlobHash  → { kind, taken, labels, name, entry, media, size, clust
 judgments:  InputHash → { version, model, output (the tool call), tokens, when }
 told:       ToldId    → { b3s | group, text?, date?, label?, person?,
                           hand?: path, by, when }
+profile:    NoteId    → { text, by, when }                (docs/kurji.md, "profiles")
 people:     PersonId  → { name, by, when, forgotten? }          (docs/faces.md)
 vectors:    per model: flat f16 file, mmap'd; (BlobHash, n) → offset
 ```
 
 Persistence: the savefile pattern (~300k `facts` rows ≈ 40 MB,
 settle under a second; redb behind the same API past ~1M rows).
-`judgments` is the one table whose loss costs real recompute; `told`
-and `people` are the ones whose loss costs a person's words, so they
-seal with the rest. Shelves are never stored — they are renders, and
-losing them costs one sweep.
+`judgments` is the one table whose loss costs real recompute; `told`,
+`profile` and `people` are the ones whose loss costs a person's words,
+so they seal with the rest. Shelves are never stored — they are
+renders, and losing them costs one sweep.
 
 ## The models — two, by job
 
@@ -754,10 +771,24 @@ by `tests/it/lanli.rs`:
    twelve_still_answer`; the one-look budget saving by
    `db::tests::a_near_dup_borrows_its_representatives_look_and_never_
    queues_for_its_own`.
-9. **tavla's tools.** `search`, `about` and `shelves` as
-   claims-gated tools, called with the asker's token (the cards tool
-   never ships). Gate: a question in the chat returns media ids the
-   asker can read and none they can't.
+9. **Built, 2026-09-08 — `shelves` superseded by kurji's `views`
+   (`docs/kurji.md`).** tavla's tools (`slepau/tavla/src/tools/`):
+   `find_photos` already was `search` over `GET /search` and stands as
+   named; `about.rs` (net-new) is one GET to `/about?b3=`; `views.rs`
+   (net-new) is two GETs to kurji's `/media/views` and
+   `/media/views/{id}`, a name lookup folded on top. Every one is a
+   plain GET with the asker's own cookie, never tavla's service
+   identity — the cards tool still never ships. `views` can answer what
+   an exhibition is and how big it is, not yet list its members as
+   pictures: kurji resolves those behind the socket's `views/{id}/paged`
+   or the FUSE mount, and no REST door mirrors that yet (an ask on
+   media, seam 9's report). Gate: a question in the chat returns media
+   ids the asker can read and none they can't — proven by
+   `tools::about::tests::a_second_member_sees_nothing_of_the_firsts`
+   and `tools::views::tests::a_second_member_sees_nothing_of_the_firsts_
+   views` (a second member's own token, asked about the first's content
+   or views, gets nothing of theirs), alongside `find_photos`' existing
+   scoping.
 10. **People.** `docs/faces.md`, pull-only: the sidecar and `faces`
     on media (ask #6), the cluster pass, `by-person/`, naming by
     rename or field. Gate: forty faces of one person become one

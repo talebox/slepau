@@ -597,6 +597,13 @@ fn groups_are_judged_live_within_the_budget() {
 		// Six groups against a budget of two: the wall has to show, and
 		// the next sweeps have to finish the job
 		("LANLI_JUDGE_BUDGET", "2".into()),
+		// This suite's fixture files are written fresh, so their mtime is
+		// "now" — the watch discipline gate (`docs/kurji.md`, seam 7) would
+		// otherwise hold every judgment back for a real `SETTLE_SECS`. Zero
+		// here keeps this test about the budget wall, not settling; the
+		// gate itself is pinned in `pass.rs`'s own unit tests against a
+		// controlled clock.
+		("LANLI_SETTLE_SECS", "0".into()),
 	]);
 
 	// The fixture: three undated photo piles, a residue dir holding one
@@ -769,11 +776,14 @@ fn the_look_remembers_and_answers_in_your_words() {
 	let box_ = Spawn::new("lanli", "look").start();
 	let cookie = node::super_cookie(&box_);
 	let scratch = TmpDir::new("lanli", "look_home");
-	let mut librarian =
-		lanli_at(&box_, &scratch.join("librarian"), node::free_port(), &[(
-			"LANLI_UPSTREAM_SMALL_URL",
-			upstream.clone(),
-		)]);
+	let mut librarian = lanli_at(&box_, &scratch.join("librarian"), node::free_port(), &[
+		("LANLI_UPSTREAM_SMALL_URL", upstream.clone()),
+		// A fresh fixture file's mtime is "now" — zero the watch-discipline
+		// window (`docs/kurji.md`, seam 7) so this stays a test about the
+		// look landing, not about settling; that gate has its own coverage
+		// in `pass.rs`'s unit tests.
+		("LANLI_SETTLE_SECS", "0".into()),
+	]);
 
 	// One real picture, ingested exactly as a human would
 	let root = scratch.join("home");

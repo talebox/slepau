@@ -976,7 +976,8 @@ pub async fn media_post(
 		.and_then(filename_from_disposition)
 		.map(|n| sanitize_filename(&n))
 		.unwrap_or_default();
-	if user_claims.user == "public" && !db.read().unwrap().allow_public_post {
+	let legacy_row = db.read().unwrap().allow_public_post;
+	if user_claims.user == "public" && !media::guest_posts(legacy_row) {
 		// body.count().await;
 		return Err((
 			StatusCode::FORBIDDEN,

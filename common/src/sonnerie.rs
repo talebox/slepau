@@ -171,8 +171,14 @@ mod tests {
 /// `main` and drops them. Both are disk work on the blocking pool: a first
 /// sweep over years of readings must not stall the runtime the door
 /// answers on.
+/// `sweep` is a **function**, asked at every upkeep rather than taken once.
+///
+/// Retention is a setting now (`storage.log_keep`, docs/auth_super.md §9),
+/// and a setting the box only notices at boot is a setting a phone cannot
+/// turn. Two hours is the longest it takes to land; `common::knobs` is
+/// mtime-cached at a second, so asking costs a `stat` twelve times a day.
 pub async fn maintenance_service(
-	sweep: retention::Sweep,
+	sweep: impl Fn() -> retention::Sweep,
 	mut shutdown_rx: tokio::sync::watch::Receiver<()>,
 ) {
 	let wait = Duration::from_secs(SECS_IN_HOUR * 2);
@@ -189,7 +195,7 @@ pub async fn maintenance_service(
 				 break;
 			}
 		}
-		let sweep = sweep.clone();
+		let sweep = sweep();
 		let dir = log_dir_set();
 		let upkeep = tokio::task::spawn_blocking(move || {
 			match sweep.run(&dir, crate::utils::get_secs()) {

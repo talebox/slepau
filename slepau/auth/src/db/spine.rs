@@ -626,6 +626,7 @@ mod tests {
 	/// second boot reads the spine and never the savefile.
 	#[test]
 	fn a_savefile_imports_once_then_the_spine_is_the_truth() {
+		let _knobs = test_env::knobs_guard();
 		let _revoked = test_env::revoked_guard();
 		let _devices = test_env::devices_guard();
 		let dir = tmp("import");
@@ -636,12 +637,13 @@ mod tests {
 		old
 			.new_user("grandma", "grandma's pass", Role::Member)
 			.unwrap();
-		old
-			.mod_settings("john12", Settings {
-				max_age: 3600,
-				claims: [("media_limit".into(), json!(1000))].into(),
-			})
-			.unwrap();
+		// The settings as a savefile-era auth held them: two fields on the
+		// blob. They become config rows at import, and this test is about
+		// that transplant — the *door* writes them to the one settings store
+		// now (`settings_live_in_the_one_store`), which is a different
+		// question.
+		old.max_age = 3600;
+		old.claims = [("media_limit".into(), json!(1000))].into();
 		old.new_invite("john12", InviteSet::default()).unwrap();
 		let minted = old
 			.new_node_invite("john12", NodeInviteSet {
@@ -706,6 +708,7 @@ mod tests {
 	/// pool head recoverable.
 	#[test]
 	fn mutations_replay_from_the_op_log_to_the_same_state() {
+		let _knobs = test_env::knobs_guard();
 		let _revoked = test_env::revoked_guard();
 		let _devices = test_env::devices_guard();
 		crate::revoke::publish(Default::default());
@@ -735,11 +738,8 @@ mod tests {
 		db.revoke("john12", "grandma").unwrap();
 		db.revoke_self("grandma").unwrap();
 		db.reset("grandma", "a third pass", None).unwrap();
-		db.mod_settings("john12", Settings {
-			max_age: 120,
-			claims: [("media_limit".into(), json!(9))].into(),
-		})
-		.unwrap();
+		db.set_settings("john12", 120, [("media_limit".into(), json!(9))].into())
+			.unwrap();
 		let out = db
 			.new_invite("john12", InviteSet {
 				user: "nina".into(),
@@ -802,26 +802,38 @@ mod tests {
 	}
 
 	/// The policy cure (docs/persistence.md, law 4): the box settings live
-	/// in config rows the admin door writes, not in a data blob frozen at
-	/// import — and a reload reads them back.
+	/// in the one settings store the keeper's door writes, not in a data blob
+	/// frozen at import — and a reload reads them back.
+	///
+	/// **The store moved** (docs/auth_super.md, §9): they were auth's own
+	/// spine config rows, which was the right answer until every *other*
+	/// service on the box needed to read a setting too — and the spine's
+	/// export deliberately never carries them
+	/// ([`the_data_blob_never_carries_the_settings`]), so sealing them there
+	/// would have reversed that law for one service. They are `knobs.json`
+	/// now: one file, beside the pool, that every service reads and only
+	/// auth writes.
 	#[test]
-	fn settings_live_in_config_rows() {
-		test_env::init();
+	fn settings_live_in_the_one_store() {
+		let _knobs = test_env::knobs_guard();
 		let dir = tmp("settings");
 		let mut db = household(&dir);
-		db.mod_settings("john12", Settings {
-			max_age: 3600,
-			claims: [("media_limit".into(), json!(1000))].into(),
-		})
-		.unwrap();
+		db.set_settings("john12", 3600, [("media_limit".into(), json!(1000))].into())
+			.unwrap();
 
-		let spine = db.spine().unwrap();
-		assert_eq!(spine.config_get::<usize>("max_age"), Some(3600));
+		assert_eq!(common::knobs::secs(crate::knobs::LASTS), 3600);
 		assert_eq!(
-			spine.config_get::<BTreeMap<String, Value>>("claims"),
-			Some([("media_limit".into(), json!(1000))].into()),
-			"the claims row holds the box defaults"
+			common::knobs::value(crate::knobs::EVERYONE),
+			json!({ "media_limit": 1000 }),
+			"the household's defaults, where every service can read them"
 		);
+		let spine = db.spine().unwrap();
+		assert_eq!(
+			spine.config_get::<usize>("max_age"),
+			None,
+			"and not on the spine any more — one store, not two"
+		);
+		assert_eq!(spine.config_get::<Value>("claims"), None);
 		assert!(
 			spine
 				.oplog_since(0, usize::MAX)
@@ -833,7 +845,9 @@ mod tests {
 		drop(spine);
 		drop(db);
 
-		let db = load(spine_at(&dir));
+		// A reboot reads the one store, the way `serve::build` does.
+		let mut db = load(spine_at(&dir));
+		db.read_settings();
 		assert_eq!(db.max_age, 3600);
 		assert_eq!(db.claims.get("media_limit"), Some(&json!(1000)));
 	}
@@ -899,14 +913,12 @@ mod tests {
 	/// the knob is a config row the admin door and the CLI turn.
 	#[test]
 	fn the_data_blob_never_carries_the_settings() {
+		let _knobs = test_env::knobs_guard();
 		test_env::init();
 		let dir = tmp("blob");
 		let mut db = household(&dir);
-		db.mod_settings("john12", Settings {
-			max_age: 3600,
-			claims: [("media_limit".into(), json!(1000))].into(),
-		})
-		.unwrap();
+		db.set_settings("john12", 3600, [("media_limit".into(), json!(1000))].into())
+			.unwrap();
 
 		let blob = serde_json::to_value(DBAuthData::from(&db)).unwrap();
 		assert!(blob.get("max_age").is_none(), "{blob}");
@@ -917,32 +929,111 @@ mod tests {
 		assert!(blob.get("claims").is_none(), "{blob}");
 	}
 
-	/// `max_age: 0` is "the default" at the admin door — and the default is
-	/// the binary's, so a reset drops the row rather than freezing today's
-	/// number under a new name.
+	/// **Back to default is the row going away** — the default stays the
+	/// binary's instead of freezing today's number under a new name, and
+	/// what is left underneath is whatever the box's own config said (law 4,
+	/// docs/auth_super.md §9).
 	#[test]
 	fn resetting_a_setting_lets_the_default_follow_the_binary() {
-		test_env::init();
+		let _knobs = test_env::knobs_guard();
 		let dir = tmp("reset");
 		let mut db = household(&dir);
-		db.mod_settings("john12", Settings {
-			max_age: 3600,
-			claims: [("media_limit".into(), json!(1000))].into(),
-		})
-		.unwrap();
-		db.mod_settings("john12", Settings {
-			max_age: 0,
-			claims: Default::default(),
-		})
-		.unwrap();
-		let spine = db.spine().unwrap();
-		assert_eq!(spine.config_get::<usize>("max_age"), None);
-		assert_eq!(spine.config_get::<Value>("claims"), None);
-		drop(spine);
+		db.set_settings("john12", 3600, [("media_limit".into(), json!(1000))].into())
+			.unwrap();
+		assert!(common::knobs::turned().contains_key(crate::knobs::LASTS));
+
+		db.set_settings("john12", 0, Default::default()).unwrap();
+		let turned = common::knobs::turned();
+		assert!(
+			!turned.contains_key(crate::knobs::LASTS)
+				&& !turned.contains_key(crate::knobs::EVERYONE),
+			"a knob is a row only while it is turned: {turned:?}"
+		);
+		assert_eq!(db.max_age, MAX_AGE_DEFAULT, "…and the field follows it");
+		assert!(db.claims.is_empty());
 		drop(db);
 
-		let db = load(spine_at(&dir));
+		// A reboot reads the one store, finds nothing turned, and is the
+		// binary's own answer again.
+		let mut db = load(spine_at(&dir));
+		db.read_settings();
 		assert_eq!(db.max_age, MAX_AGE_DEFAULT);
 		assert!(db.claims.is_empty());
+	}
+
+	/// **The one-time lift**: a box upgrading has its settings on the spine,
+	/// where they lived before every service needed to read one. The first
+	/// boot that knows about knobs carries them into the one store and drops
+	/// the rows, so nothing is read from two places and nothing is lost.
+	#[test]
+	fn an_upgrading_boxs_settings_are_carried_into_the_one_store_once() {
+		let _knobs = test_env::knobs_guard();
+		let dir = tmp("lift_knobs");
+		// A pre-knobs box: the settings are config rows, as they were.
+		{
+			let mut db = household(&dir);
+			let spine = db.spine().unwrap();
+			spine.config_put("max_age", &3600usize).unwrap();
+			spine
+				.config_put::<BTreeMap<String, Value>>(
+					"claims",
+					&[("media_limit".to_owned(), json!(1000))].into(),
+				)
+				.unwrap();
+			drop(spine);
+			db.max_age = 3600;
+		}
+
+		let mut db = load(spine_at(&dir));
+		assert_eq!(db.max_age, 3600, "off the config rows, for this one boot");
+		db.lift_settings();
+		db.read_settings();
+
+		assert_eq!(
+			common::knobs::secs(crate::knobs::LASTS),
+			3600,
+			"carried into the one store"
+		);
+		assert_eq!(
+			common::knobs::value(crate::knobs::EVERYONE),
+			json!({ "media_limit": 1000 })
+		);
+		let spine = db.spine().unwrap();
+		assert_eq!(
+			spine.config_get::<usize>("max_age"),
+			None,
+			"and dropped from the spine in the same breath"
+		);
+		assert_eq!(db.max_age, 3600, "the box did not lose its setting");
+
+		// Idempotent: a second boot finds the rows gone and the store full,
+		// and changes nothing.
+		drop(spine);
+		db.lift_settings();
+		assert_eq!(common::knobs::secs(crate::knobs::LASTS), 3600);
+	}
+
+	/// …and a lift never overwrites a keeper who has already turned one
+	/// here: they hold the newer answer, and undoing a save would be worse
+	/// than leaving a stale row on the spine.
+	#[test]
+	fn a_lift_never_undoes_a_save() {
+		let _knobs = test_env::knobs_guard();
+		let dir = tmp("lift_saved");
+		let mut db = household(&dir);
+		db.set_settings("john12", 120, Default::default()).unwrap();
+		// A stale row from before the store moved.
+		db.spine()
+			.unwrap()
+			.config_put("max_age", &3600usize)
+			.unwrap();
+		db.max_age = 3600;
+
+		db.lift_settings();
+		assert_eq!(
+			common::knobs::secs(crate::knobs::LASTS),
+			120,
+			"what the keeper turned, not what the spine remembered"
+		);
 	}
 }

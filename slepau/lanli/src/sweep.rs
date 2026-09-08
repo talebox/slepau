@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use common::{
+	knobs,
 	socket::ResourceSender,
 	utils::{LockedAtomic, get_secs},
 	vreji::log_node,
@@ -73,14 +74,33 @@ pub fn nudge_b3(b3: &str) {
 /// nudged for the next.
 fn take_nudges() -> Nudges { std::mem::take(&mut *NUDGED.lock().unwrap()) }
 
-/// The periodic full sweep's cadence — the honest half of the loop
-/// (pings make it prompt). `LANLI_SWEEP_SECS` tunes it.
-fn period() -> std::time::Duration {
-	std::time::Duration::from_secs(
-		crate::var("SWEEP_SECS")
-			.and_then(|v| v.parse().ok())
-			.unwrap_or(300),
-	)
+/// The knob the cadence sits on.
+const SWEEP_EVERY: &str = "librarian.sweep_every";
+
+/// The periodic full sweep's cadence — the honest half of the loop (pings
+/// make it prompt), asked **every tick**, so a keeper who slows the
+/// librarian down is heard on the next one rather than at the next
+/// restart.
+fn period() -> std::time::Duration { every(knobs::secs(SWEEP_EVERY)) }
+
+/// [`period`]'s rule over a number of seconds, so the zero case is pinned
+/// without a test having to touch the process's environment.
+///
+/// Zero is the resting value of every count `common::knobs` hands out, and
+/// each caller says what it means for them. For a cadence it can only mean
+/// *however often the table says*: a sweep every no-seconds is a hot loop,
+/// which is nobody's intent — so the table's own answer stands, and the
+/// default still lives in `config/knobs.toml` and nowhere else.
+fn every(secs: u64) -> std::time::Duration {
+	let secs = if secs > 0 {
+		secs
+	} else {
+		knobs::schema()
+			.of(SWEEP_EVERY)
+			.and_then(|k| k.default.as_u64())
+			.unwrap_or(300)
+	};
+	std::time::Duration::from_secs(secs)
 }
 
 // ── what media answers, as lanli reads it ───────────────────────────────
@@ -503,9 +523,6 @@ pub async fn sweep_service(
 		.timeout(std::time::Duration::from_secs(pass::REQUEST_SECS))
 		.build()
 		.expect("a plain http client builds");
-	// Tiers 2–3's knobs — read once; a URL change is a restart, like every
-	// other config here.
-	let pass_env = PassEnv::from_env();
 	// When the next pass is due; the boot sweep is immediate.
 	let mut due = Some(tokio::time::Instant::now());
 	// Failures repeat on the retry cadence; say so once, not once per try.
@@ -562,6 +579,10 @@ pub async fn sweep_service(
 						// deterministic floor stand regardless.
 						let nudges = take_nudges();
 						let token = auth::service::mint("lanli");
+						// Tiers 2–3's settings, asked fresh every sweep: a keeper
+						// who points the big model somewhere else from a phone
+						// is heard on the next one, with nothing to restart.
+						let pass_env = PassEnv::from_env();
 						let (p, moved) = tokio::select! {
 							_ = shutdown_rx.changed() => break,
 							r = pass::pass_once(&pass_env, &token, &client, &db, &nudges) => r,
@@ -708,6 +729,34 @@ pub async fn watch_service(mut shutdown_rx: watch::Receiver<()>) {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// Zero seconds is not a hot loop. It is the resting value of every
+	/// count the box hands out, and for a cadence it can only mean
+	/// *however often the table says*.
+	#[test]
+	fn a_cadence_of_no_seconds_is_the_tables_own() {
+		assert_eq!(every(0), std::time::Duration::from_secs(300));
+		assert_eq!(every(0), every(300), "and 300 is what the table says");
+		assert_eq!(every(60), std::time::Duration::from_secs(60));
+		assert_eq!(every(3600), std::time::Duration::from_secs(3600));
+	}
+
+	/// …and the 300 above is the table's, not a second copy living here.
+	#[test]
+	fn the_cadences_default_lives_in_the_table() {
+		let (value, origin) = knobs::resolve_from(SWEEP_EVERY, &BTreeMap::new(), |_| None);
+		assert_eq!(value, serde_json::json!(300));
+		assert_eq!(origin, knobs::Origin::Default);
+		// The installer's spelling still reaches it.
+		let (value, origin) = knobs::resolve_from(SWEEP_EVERY, &BTreeMap::new(), |asked| {
+			(asked == "LANLI_SWEEP_SECS").then(|| "900".to_string())
+		});
+		assert_eq!(value, serde_json::json!(900));
+		assert_eq!(origin, knobs::Origin::Env {
+			name: "LANLI_SWEEP_SECS".into(),
+		});
+		assert_eq!(every(900), std::time::Duration::from_secs(900));
+	}
 
 	fn facts_row(b3: &str, name: &str, mime: &str, taken: Option<u64>) -> FactsRowIn {
 		FactsRowIn {

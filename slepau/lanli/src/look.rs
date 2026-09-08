@@ -10,7 +10,7 @@
 //! - **cached by content hash** — blake3([`LOOK_VERSION`] ‖ b3): the
 //!   input *is* the picture, and a picture can't change under its hash.
 //!   One look forever, on any machine.
-//! - **budgeted** — [`crate::pass::DEFAULT_LOOK_BUDGET`] looks per sweep,
+//! - **budgeted** — `librarian.looks_per_sweep` looks per sweep,
 //!   curated before kept, newest first; metered as `lanli_look`.
 //! - **refusals are named** — no picture to look at ([`NO_PICTURE`]: the
 //!   thumb door said 415), too big to look at ([`TOO_BIG`]) — both final;

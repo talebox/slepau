@@ -26,10 +26,16 @@ export const actions = {
 
 	new_service: (service) => fetchJson(`/auth/services`, { method: "POST", body: service }),
 
-	// The box settings — how long a login lasts, and the household's default
-	// claims. What the old per-site settings became.
+	// The box's settings — the whole schema in one answer: the groups, the
+	// knobs, what each one is in force at, and where that came from
+	// (docs/CONTRACT-knobs.md, "The door"). The page draws itself from this.
 	get_settings: () => fetchE(`/auth/settings`),
-	set_settings: (settings) => fetchJson(`/auth/settings`, { method: "PUT", body: settings }),
+	// One group at a time back, so a phone saving the models can't clobber the
+	// sign-ins. `values` carries only what somebody actually turned; `null` for
+	// a knob means back to default — the row is dropped and whatever the box
+	// was installed with is underneath again.
+	set_settings: (group, values) =>
+		fetchJson(`/auth/settings`, { method: "PUT", body: { group, values } }),
 
 	// The four ceremonies. Every write below signs the placement doc at
 	// epoch+1 with the family root key — the click *is* the signature.
@@ -137,3 +143,80 @@ export const WEIGHT_SAYS = [
 	"Three times a normal share.",
 	"Four times a normal share.",
 ];
+
+/** The sizes worth a tap. `0` is no limit — the binary's own answer. */
+export const SIZES = [
+	[0, "no limit"],
+	[1 * 2 ** 30, "1 GB"],
+	[5 * 2 ** 30, "5 GB"],
+	[20 * 2 ** 30, "20 GB"],
+	[100 * 2 ** 30, "100 GB"],
+];
+
+/** The counts worth a tap, for a budget that runs every sweep. */
+export const COUNTS = [
+	[0, "none"],
+	[8, "8"],
+	[16, "16"],
+	[32, "32"],
+	[64, "64"],
+	[128, "128"],
+];
+
+/** The spans worth a tap when a knob hasn't asked for its own ladder. */
+export const SPANS = [
+	[0, "zero"],
+	[60, "1m"],
+	[60 * 60, "1h"],
+	[60 * 60 * 24, "1d"],
+	[60 * 60 * 24 * 7, "1w"],
+];
+
+/**
+ * Which taps are worth offering, per knob.
+ *
+ * The settings page draws itself from the schema — the door says what the
+ * knobs are, and the kind says which control each one wants — so this is the
+ * one place on the web side that names a knob, and all it ever chooses is
+ * *presets*. A knob with no line here gets its kind's ladder above and is
+ * none the worse for it: the box beside the presets takes any value.
+ */
+export const KNOB_PRESETS = {
+	"signin.lasts": LOGIN_AGES,
+	"librarian.sweep_every": [
+		[60, "1m"],
+		[60 * 5, "5m"],
+		[60 * 15, "15m"],
+		[60 * 60, "1h"],
+	],
+	"storage.log_keep": [
+		[0, "forever"],
+		[60 * 60 * 24 * 90, "90d"],
+		[60 * 60 * 24 * 365, "1y"],
+	],
+	"storage.scrub_every": [
+		[60 * 60 * 24, "daily"],
+		[60 * 60 * 24 * 7, "weekly"],
+	],
+};
+
+const LADDERS = { secs: SPANS, bytes: SIZES, count: COUNTS };
+
+/** The taps this knob offers — its own, else its kind's. */
+export const presets_for = (knob) =>
+	KNOB_PRESETS[knob.name] || LADDERS[knob.kind] || [];
+
+/**
+ * The knobs that stand apart and are asked about before they go on.
+ *
+ * A shell is the keeper's (docs/auth_super.md, §10), so it is not one more
+ * toggle in a list of tools and it does not flip on a stray tap. Keyed by
+ * knob name here, for the same reason the presets are: the page itself knows
+ * no names.
+ */
+export const GUARDED = {
+	"assistant.shell": {
+		title: "A shell on this box?",
+		says: "Real commands, on this machine, in the assistant's hands. Off is right for almost every box.",
+	},
+};

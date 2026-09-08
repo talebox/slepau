@@ -10,6 +10,7 @@ use auth::validate::KP;
 use axum::{Extension, Router, error_handling::HandleErrorLayer, routing::get};
 use common::{
 	conf::Conf,
+	knobs,
 	node::Slepau,
 	sonnerie::{
 		maintenance_service,
@@ -39,15 +40,30 @@ pub const GREETING: &str = "\
 /// needs it to be.
 pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 
-/// The one retention knob (docs/persistence.md, "Retention"):
-/// `LOG_RETENTION_DAYS` (or `VREJI_LOG_RETENTION_DAYS`), unset or `0`
-/// keeps every activity record forever — the default, because old
-/// records are the ones people grep — and `N` keeps the last N days.
-pub fn retention() -> Sweep {
-	Sweep::vreji(Policy::window_days(Conf::var(
-		SERVICE,
-		"LOG_RETENTION_DAYS",
-	)))
+/// The knob the log's window sits on.
+const LOG_KEEP: &str = "storage.log_keep";
+
+/// How far back the log goes (docs/persistence.md, "Retention"):
+/// `storage.log_keep`, where **zero is forever** — the default, because
+/// old records are the ones people go looking for.
+pub fn retention() -> Sweep { Sweep::vreji(keeping(knobs::secs(LOG_KEEP))) }
+
+/// [`retention`]'s rule over a number of seconds, so the one conversion
+/// worth getting right is pinned by a test rather than by a running box.
+///
+/// **The knob is seconds; the old spelling was days.** `LOG_RETENTION_DAYS`
+/// lives on only as this knob's installer alias, so a box that says `90`
+/// there now means ninety *seconds* — which the sweep floors at a day
+/// ([`Policy::Window`]) rather than hiding the whole log between two
+/// compactions. Nothing in `config/` ships that spelling set; a box that
+/// does wants `storage.log_keep` in seconds instead.
+fn keeping(secs: u64) -> Policy {
+	match secs {
+		0 => Policy::Keep,
+		keep => Policy::Window {
+			keep: Duration::from_secs(keep),
+		},
+	}
 }
 
 pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
@@ -87,7 +103,10 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				.layer(Extension(shutdown_rx.clone())), // .layer(Extension(resource_tx.clone())),
 		);
 
-	let compact = tokio::spawn(maintenance_service(retention(), shutdown_rx.clone()));
+	// `retention`, not `retention()`: the sweep is asked at every upkeep, so
+	// a keeper shortening how long the log is kept is obeyed within two
+	// hours rather than at the next restart.
+	let compact = tokio::spawn(maintenance_service(retention, shutdown_rx.clone()));
 	// The disk trend. vreji writes no records about other people's work —
 	// but this one is nobody else's: it is the box's own free space, and
 	// the screen that asks "am I running out" is the only thing that reads
@@ -99,4 +118,58 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let pulse = tokio::spawn(pulse::service(pulse::Clock::new(), shutdown_rx.clone()));
 
 	Slepau::bind(conf, app, vec![compact, disk, pulse], Box::new(|| {})).await
+}
+
+#[cfg(test)]
+mod tests {
+	use std::collections::BTreeMap;
+
+	use common::utils::SECS_IN_DAY;
+
+	use super::*;
+
+	/// Nobody has said anything: the log keeps everything, which is what a
+	/// box has always done and what people expect of a record.
+	#[test]
+	fn nothing_said_keeps_every_record_forever() {
+		let (value, origin) = knobs::resolve_from(LOG_KEEP, &BTreeMap::new(), |_| None);
+		assert_eq!(value, serde_json::json!(0), "the table's own answer");
+		assert_eq!(origin, knobs::Origin::Default);
+		assert_eq!(keeping(0), Policy::Keep);
+	}
+
+	/// **Seconds in, seconds out.** The knob used to be a number of days
+	/// and is now a number of seconds; a slip here doesn't fail loudly, it
+	/// quietly eats the activity log — so it is pinned rather than trusted.
+	#[test]
+	fn a_window_is_seconds_not_days() {
+		let window = |secs| Policy::Window {
+			keep: Duration::from_secs(secs),
+		};
+		assert_eq!(keeping(90 * SECS_IN_DAY), window(7_776_000), "90 days");
+		assert_eq!(keeping(365 * SECS_IN_DAY), window(31_536_000), "a year");
+		assert_eq!(keeping(SECS_IN_DAY), window(86_400), "a day");
+	}
+
+	/// The installer's old spelling is an alias now, and it is read as
+	/// **seconds**: a box that ships `LOG_RETENTION_DAYS=90` means a minute
+	/// and a half by it, not three months. Nothing in `config/` sets it —
+	/// this pins what a box that did would get, so the day it bites nobody
+	/// has to guess. A window that short is floored at a day by the sweep
+	/// (`Policy::Window`), which is the only thing between the alias and a
+	/// very bad afternoon.
+	#[test]
+	/// **The old spelling counted days and this counts seconds**, so it is
+	/// deliberately not an alias: reading it would turn an installer's
+	/// "keep ninety days" into "keep ninety seconds" and eat the log. A box
+	/// that still sets it keeps everything — this knob's own default, and
+	/// the safe direction to fail in.
+	fn the_old_days_spelling_is_not_read_as_seconds() {
+		let (value, origin) = knobs::resolve_from(LOG_KEEP, &BTreeMap::new(), |asked| {
+			(asked == "LOG_RETENTION_DAYS").then(|| "90".to_string())
+		});
+		assert_eq!(value, serde_json::json!(0), "not ninety of anything");
+		assert_eq!(origin, knobs::Origin::Default);
+		assert_eq!(keeping(0), Policy::Keep, "so the log is kept whole");
+	}
 }

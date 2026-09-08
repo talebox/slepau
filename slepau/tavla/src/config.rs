@@ -1,13 +1,22 @@
 //! Paths, configuration, and the shared HTTP client.
 //!
-//! Env config in the `common::conf` shape: every name resolves as
-//! `TAVLA_{NAME}` first and `{NAME}` second, so the one binary and the
-//! per-service dev lane read the very same values out of
-//! `config/tavla/*.toml` / `config/talebox/*.toml`.
+//! Two kinds of thing live here, and the split is the whole point.
+//!
+//! **Plumbing** — where things are: the data folder, media's and lanli's
+//! addresses, the deadlines, the tool budget. Env config in the
+//! `common::conf` shape: every name resolves as `TAVLA_{NAME}` first and
+//! `{NAME}` second, so the one binary and the per-service dev lane read the
+//! very same values out of `config/tavla/*.toml` / `config/talebox/*.toml`.
+//!
+//! **Settings** — what a keeper turns: the model addresses, the engines,
+//! the tools. Those come from [`common::knobs`] by name, and they are read
+//! **at the moment of use**, never at boot. A super who types a model
+//! address on a phone gets it on the next turn, without anybody restarting
+//! the box (`docs/auth_super.md`, §9).
 
-use std::{path::PathBuf, sync::OnceLock, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
-use common::conf::Conf;
+use common::{conf::Conf, knobs};
 
 use crate::serve::SERVICE;
 
@@ -29,7 +38,11 @@ fn secs(name: &str, default: u64) -> Duration {
 // Path Utilities
 // ============================================================================
 
-/// Runtime data directory (conversations, charts, system_prompt.md).
+/// Runtime data directory (conversations, charts, per-user settings).
+///
+/// `system_prompt.md` used to live here and doesn't any more: what a
+/// household wants of its assistant is `assistant.house_rules`, a textarea
+/// in Settings, appended to what the assistant already knows about itself.
 ///
 /// `TAVLA_DATA_FOLDER` overrides. The debug default keeps savefiles under
 /// the repo's `.tmp/`, where every other slepau's dev lane puts them; a
@@ -63,36 +76,44 @@ pub const UPSTREAM_CONNECT_SECS: u64 = 10;
 /// lanli grants its model calls the same.
 pub const UPSTREAM_IDLE_SECS: u64 = 300;
 
+// ============================================================================
+// The settings a keeper turns
+// ============================================================================
+
+/// Where the model that does the thinking answers — `models.big`, asked
+/// **now** rather than at boot. Empty means this box has none yet, and a
+/// turn says so (`proxy::NO_MODEL`) instead of dialling nothing.
+pub fn model_big() -> String { knobs::url("models.big").unwrap_or_default() }
+
+/// The quick one, for the odd job beside a turn (`gen_image`'s rewrite) —
+/// `models.small`. Empty and the job goes without it.
+pub fn model_small() -> String { knobs::url("models.small").unwrap_or_default() }
+
+/// Where pictures are made — `models.images`. Empty and `gen_image`
+/// refuses, which is the honest answer on a box with nowhere to draw.
+pub fn model_images() -> String { knobs::url("models.images").unwrap_or_default() }
+
+/// Which engines the web search asks — `assistant.search_engines`.
+pub fn search_engines() -> Vec<String> { knobs::list("assistant.search_engines") }
+
 #[derive(Debug, Clone)]
 pub struct AppConfig {
-	/// The LLM upstream (`TAVLA_UPSTREAM_URL`). Empty means every chat turn
-	/// answers with an error — the service still boots, so a box without an
-	/// inference URL isn't a boot failure.
+	/// A model address pinned for **this process**, and empty everywhere but
+	/// a test: a knob belongs to the whole box and the tests share one, so a
+	/// test that runs its own model on a port says so here. Everything else
+	/// asks [`AppConfig::upstream_url`], which asks `models.big`.
 	pub upstream_url: String,
-	/// Smaller/faster model endpoint, used for auxiliary tasks (e.g. prompt
-	/// rewriting). `TAVLA_UPSTREAM_SMALL_URL`.
-	pub upstream_small_url: String,
-	/// ComfyUI, for `gen_image`. `TAVLA_IMAGE_GEN_URL`.
-	pub image_gen_url: String,
 	/// Where media listens — generated images land there as the user's own
 	/// records, never in tavla's data dir. See [`media_url`].
 	pub media_url: Option<String>,
 	/// Where lanli listens — `find_photos`/`tell_librarian` read and tell
 	/// it things there with the asking user's own token. See [`lanli_url`].
 	pub lanli_url: Option<String>,
-	/// Engines the embedded web_search metasearch queries (searxng-rs names).
-	/// `TAVLA_SEARCH_ENGINES`, comma-separated.
-	pub search_engines: Vec<String>,
 	/// Maximum number of tool-execution round-trips per turn.
 	pub max_iterations: u8,
 	/// Host whose reachability `system_info` probes (defaults to the
 	/// upstream host).
 	pub probe_host: Option<String>,
-	/// Whitelist of tool names exposed to the LLM (`TAVLA_TOOL_WHITELIST`,
-	/// comma-separated). Empty means every tool **except `execute`**: a
-	/// remote shell is opt-in by name, never a default — and even named it
-	/// stays the keeper's, a super's turn only (see `tools::find`).
-	pub tool_whitelist: Vec<String>,
 	/// The upstream's deadlines ([`UPSTREAM_CONNECT_SECS`],
 	/// [`UPSTREAM_IDLE_SECS`]; `TAVLA_UPSTREAM_CONNECT_SECS` /
 	/// `TAVLA_UPSTREAM_IDLE_SECS` override them).
@@ -101,29 +122,19 @@ pub struct AppConfig {
 }
 
 impl Default for AppConfig {
-	/// What a box that names nothing gets: no upstreams, every tool but
-	/// `execute`, the deadlines above.
+	/// What a box that names nothing gets: nothing pinned — so the knobs
+	/// answer for every model — media and lanli absent, the deadlines above.
 	fn default() -> Self {
 		Self {
 			upstream_url: String::new(),
-			upstream_small_url: String::new(),
-			image_gen_url: String::new(),
 			media_url: None,
 			lanli_url: None,
-			search_engines: default_search_engines(),
 			max_iterations: 12,
 			probe_host: None,
-			tool_whitelist: Vec::new(),
 			upstream_connect: Duration::from_secs(UPSTREAM_CONNECT_SECS),
 			upstream_idle: Duration::from_secs(UPSTREAM_IDLE_SECS),
 		}
 	}
-}
-
-fn default_search_engines() -> Vec<String> {
-	["duckduckgo", "brave", "wikipedia"]
-		.map(String::from)
-		.to_vec()
 }
 
 /// Where media listens, if this box knows: `TAVLA_MEDIA_URL`, `MEDIA_URL`
@@ -147,35 +158,40 @@ pub fn lanli_url() -> Option<String> {
 }
 
 impl AppConfig {
-	/// Resolve out of the environment, once per process.
+	/// The plumbing, out of the environment, once per process. **The
+	/// settings are not here on purpose** — they are read where they are
+	/// used, so a phone can turn one and the box notices.
 	pub fn from_env() -> Self {
 		Self {
-			upstream_url: var("UPSTREAM_URL").unwrap_or_default(),
-			upstream_small_url: var("UPSTREAM_SMALL_URL").unwrap_or_default(),
-			image_gen_url: var("IMAGE_GEN_URL").unwrap_or_default(),
+			upstream_url: String::new(),
 			media_url: media_url(),
 			lanli_url: lanli_url(),
-			search_engines: var("SEARCH_ENGINES")
-				.map(|v| v.split(',').map(|s| s.trim().to_string()).collect())
-				.unwrap_or_else(default_search_engines),
 			max_iterations: var("MAX_ITERATIONS")
 				.and_then(|v| v.parse().ok())
 				.unwrap_or(12),
 			probe_host: var("PROBE_HOST"),
-			tool_whitelist: var("TOOL_WHITELIST")
-				.map(|v| v.split(',').map(|s| s.trim().to_string()).collect())
-				.unwrap_or_default(),
 			upstream_connect: secs("UPSTREAM_CONNECT_SECS", UPSTREAM_CONNECT_SECS),
 			upstream_idle: secs("UPSTREAM_IDLE_SECS", UPSTREAM_IDLE_SECS),
 		}
 	}
 
-	/// Host to probe in `system_info`: explicit config or the upstream host.
+	/// Where the thinking model answers: this process's pin if it has one,
+	/// else `models.big` as it stands **right now** — so the address a super
+	/// just typed is the one the next turn dials.
+	pub fn upstream_url(&self) -> String {
+		if self.upstream_url.is_empty() {
+			model_big()
+		} else {
+			self.upstream_url.clone()
+		}
+	}
+
+	/// Host to probe in `system_info`: explicit config or the model's host.
 	pub fn probe_host(&self) -> String {
 		if let Some(host) = &self.probe_host {
 			return host.clone();
 		}
-		url::Url::parse(&self.upstream_url)
+		url::Url::parse(&self.upstream_url())
 			.ok()
 			.and_then(|u| u.host_str().map(|h| h.to_string()))
 			.unwrap_or_default()
@@ -219,11 +235,6 @@ pub fn auth_cookie(headers: &axum::http::HeaderMap) -> Option<String> {
 		.map(|(_, v)| v.to_string())
 }
 
-static CONFIG: OnceLock<AppConfig> = OnceLock::new();
-
-/// The process-wide config handle, resolved on first use.
-pub fn config() -> &'static AppConfig { CONFIG.get_or_init(AppConfig::from_env) }
-
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -243,5 +254,45 @@ mod tests {
 		);
 		assert_eq!(auth_cookie(&headers).as_deref(), Some("v4.public.token"));
 		assert_eq!(auth_cookie(&Default::default()), None);
+	}
+
+	#[test]
+	fn a_pinned_model_is_a_test_s_own_and_the_probe_follows_it() {
+		// Nothing is pinned in production, so `models.big` is the answer —
+		// asked here and not at boot, which is the whole point of the lift.
+		let boxed = AppConfig::from_env();
+		assert_eq!(boxed.upstream_url, "", "nothing is frozen at boot");
+		assert_eq!(boxed.upstream_url(), model_big());
+
+		// A test running its own model on a port says so, and everything
+		// that follows the address — the probe included — follows the pin.
+		let pinned = AppConfig {
+			upstream_url: "http://here:9000".into(),
+			..Default::default()
+		};
+		assert_eq!(pinned.upstream_url(), "http://here:9000");
+		assert_eq!(pinned.probe_host(), "here");
+	}
+
+	#[test]
+	fn the_defaults_live_in_the_table_and_nowhere_here() {
+		// What this file used to hold as consts, config/knobs.toml holds now
+		// — and nowhere else (docs/auth_super.md, §9).
+		let schema = knobs::schema();
+		let engines = &schema.of("assistant.search_engines").unwrap().default;
+		assert_eq!(
+			engines,
+			&serde_json::json!(["duckduckgo", "brave", "wikipedia"])
+		);
+		// A box with no model has none. The refusal is at the turn, so
+		// nothing here guesses an address to dial.
+		assert_eq!(
+			schema.of("models.big").unwrap().default,
+			serde_json::json!("")
+		);
+		assert_eq!(
+			schema.of("models.images").unwrap().default,
+			serde_json::json!("")
+		);
 	}
 }

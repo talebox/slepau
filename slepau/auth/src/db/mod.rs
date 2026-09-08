@@ -456,35 +456,39 @@ impl DBAuth {
 		}
 	}
 
-	/// Sets the box settings. `max_age: 0` means the default — a box where
-	/// no login can last is a box nobody meant to configure — and the
-	/// default is the binary's: it drops the row rather than freezing
-	/// today's number (docs/persistence.md, law 4).
+	/// **Saves one group of the box's settings** — the door's whole write
+	/// (docs/auth_super.md, §9).
 	///
-	/// **The keeper's** (docs/auth_super.md, Decision 5). Both halves are
-	/// box-wide defaults: how long every sign-in lasts, and what every
-	/// member's token carries. Neither is about who is in the house, and an
-	/// admin who could set `everyone gets media_limit: 0` would be running
-	/// the box through the roster's door.
-	pub fn mod_settings(&mut self, keeper: &str, v: Settings) -> Result<(), DbError> {
+	/// The values land in `knobs.json`, which every service on this box
+	/// reads off the disk; auth is the only writer, and it seals what it
+	/// wrote as `<node>/knobs` so a restored box comes back with its
+	/// choices. Two of the knobs are auth's own — how long a sign-in lasts
+	/// and what everyone gets — so this re-reads them into the fields the
+	/// mint path uses, in the same breath.
+	///
+	/// **The keeper's** (Decision 5). Both are box-wide defaults: an admin
+	/// who could set `everyone gets media_limit: 0` would be running the box
+	/// through the roster's door.
+	///
+	/// The audit op stays what it always was: a record that a keeper turned
+	/// the box's settings, in the log, next to everything else they did.
+	pub fn mod_knobs(
+		&mut self,
+		keeper: &str,
+		node: &str,
+		set: &crate::knobs::GroupSet,
+	) -> Result<(), DbError> {
 		self.assert_super(keeper)?;
-		let claims = modify::parse_claims(v.claims)?;
-		self.max_age = if v.max_age == 0 {
-			MAX_AGE_DEFAULT
-		} else {
-			v.max_age
-		};
-		self.claims = claims;
-		// The settings are config rows on the spine — restated here as the
-		// door said them, plus the audit op, in one transaction.
+		// The claims group is the one whose *shape* auth knows, so it is
+		// refused at the keyboard rather than at somebody's next login.
+		if let Some(Value::Object(map)) = set.values.get(crate::knobs::EVERYONE) {
+			modify::parse_claims(map.clone().into_iter().collect())?;
+		}
+		let rows = crate::knobs::save(set).map_err(DbError::Custom)?;
+		self.read_settings();
+		crate::knobs::seal(common::init::pool(), node, &rows);
 		self.commit(
-			Rows {
-				settings_put: Some(Settings {
-					max_age: v.max_age,
-					claims: self.claims.clone(),
-				}),
-				..Default::default()
-			},
+			Default::default(),
 			vec![Op::SettingsSet {
 				max_age: self.max_age,
 				claims: self.claims.clone(),
@@ -492,6 +496,108 @@ impl DBAuth {
 			keeper,
 		);
 		Ok(())
+	}
+
+	/// **Auth's own two knobs, into the fields the mint path reads.**
+	///
+	/// Kept as fields rather than asked per login because `mint` takes the
+	/// household claims by reference and `login` answers with a `max_age`;
+	/// re-read here, at boot and after every save, which are the only two
+	/// moments they can have changed — auth is the only writer.
+	pub(crate) fn read_settings(&mut self) {
+		let lasts = common::knobs::secs(crate::knobs::LASTS) as usize;
+		self.max_age = if lasts == 0 { MAX_AGE_DEFAULT } else { lasts };
+		self.claims = match common::knobs::value(crate::knobs::EVERYONE) {
+			Value::Object(map) => map.into_iter().collect(),
+			_ => Default::default(),
+		};
+	}
+
+	/// **The one-time lift** out of the spine's config rows and into
+	/// `knobs.json` (docs/auth_super.md, §9: one store).
+	///
+	/// A box upgrading has its `max_age` and its household claims on the
+	/// spine, where they were the right answer until every *other* service
+	/// needed to read a setting too. Carried over once, on the first boot
+	/// that knows about knobs, and the rows dropped — so nothing is read
+	/// from two places and nothing is lost.
+	///
+	/// Only when `knobs.json` has nothing to say about them: a keeper who
+	/// has already turned one on this box holds the newer answer, and a lift
+	/// that overwrote it would undo a save.
+	pub(crate) fn lift_settings(&mut self) {
+		let turned = common::knobs::turned();
+		let already = turned.contains_key(crate::knobs::LASTS)
+			|| turned.contains_key(crate::knobs::EVERYONE);
+		let on_the_spine = self.max_age != MAX_AGE_DEFAULT || !self.claims.is_empty();
+		if already || !on_the_spine {
+			return;
+		}
+		let mut rows = turned;
+		if self.max_age != MAX_AGE_DEFAULT {
+			rows.insert(crate::knobs::LASTS.into(), self.max_age.into());
+		}
+		if !self.claims.is_empty() {
+			rows.insert(
+				crate::knobs::EVERYONE.into(),
+				Value::Object(self.claims.clone().into_iter().collect()),
+			);
+		}
+		if let Err(err) = common::knobs::write(&rows) {
+			log::error!("Couldn't carry the box settings over: {err}");
+			return;
+		}
+		// Dropped from the spine in the same breath, so the next boot reads
+		// them from the one store and this never runs again.
+		self.commit(
+			Rows {
+				settings_put: Some(Settings::default()),
+				..Default::default()
+			},
+			vec![],
+			"talebox",
+		);
+		log::info!("Carried this box's settings into the one settings store.");
+	}
+
+	/// The two settings a keeper used to set in one call, still set in one
+	/// call — through the door, one group at a time, the way the page does.
+	///
+	/// Tests only: the shipped path is [`Self::mod_knobs`], and a *screen*
+	/// that posted both bands at once would be the last-writer-wins that the
+	/// group-at-a-time shape exists to prevent.
+	#[cfg(test)]
+	pub(crate) fn set_settings(
+		&mut self,
+		keeper: &str,
+		max_age: usize,
+		claims: BTreeMap<String, Value>,
+	) -> Result<(), DbError> {
+		use crate::knobs::{EVERYONE, GroupSet, LASTS};
+		self.mod_knobs(keeper, "", &GroupSet {
+			group: "signin".into(),
+			values: [(
+				LASTS.to_owned(),
+				if max_age == 0 {
+					Value::Null
+				} else {
+					max_age.into()
+				},
+			)]
+			.into(),
+		})?;
+		self.mod_knobs(keeper, "", &GroupSet {
+			group: "everyone".into(),
+			values: [(
+				EVERYONE.to_owned(),
+				if claims.is_empty() {
+					Value::Null
+				} else {
+					Value::Object(claims.into_iter().collect())
+				},
+			)]
+			.into(),
+		})
 	}
 }
 

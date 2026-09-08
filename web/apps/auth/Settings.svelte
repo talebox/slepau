@@ -1,33 +1,146 @@
 <script>
 	/**
-	 * The box settings — what the old per-site settings became when sites
-	 * left (docs/auth_roles.md, Decision 1): how long a sign-in lasts, and
-	 * the household's default claims, layered under each member's own at
-	 * login.
+	 * The box's settings — everything a keeper may turn, drawn from the schema
+	 * the door hands over (docs/CONTRACT-knobs.md, "The door";
+	 * docs/auth_super.md §9-10).
+	 *
+	 * **Nothing here knows a knob by name.** `GET /auth/settings` says what the
+	 * groups are, what is in each, which control each one wants and where its
+	 * value came from; this draws that, in the order it was sent. A knob added
+	 * to `config/knobs.toml` shows up here on its own.
+	 *
+	 * **A group is saved on its own** — a phone saving the models cannot
+	 * clobber the sign-ins — and only what somebody actually turned goes in the
+	 * body, so a knob stays a row only while it is turned. The `×` beside a
+	 * turned knob sends `null` for it: the row is dropped and whatever the box
+	 * was installed with is underneath again.
+	 *
+	 * The page is already behind the super's gate in `AdminPanel.svelte`, so
+	 * there is no second one here.
 	 */
-	import { actions, LOGIN_AGES, refusal } from "./store";
-	import Duration from "./Duration.svelte";
-	import { second_to_pretty } from "@utils/utils";
+	import { actions, refusal, GUARDED } from "./store";
+	import Knob from "./Knob.svelte";
+	import { second_to_pretty, bytes_to_pretty } from "@utils/utils";
 	import { notifications } from "/common/stores/notifications";
 
-	let settings;
+	/** `{ groups, knobs }`, as the door answered. */
+	let schema;
+	/** What every knob would be after Save, seeded from what's in force. */
+	let values = {};
+	/** …and what it was, so Save sends only what changed. */
+	let was = {};
+	/** Bumped on every refresh, so the boxes below remount honest. */
+	let nonce = 0;
+	/** The group with a Save in flight. */
+	let saving = "";
+
+	const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+	function seed(answer) {
+		values = {};
+		was = {};
+		for (const k of answer.knobs ?? []) {
+			// A secret answers `set` / `not set`, never a value — so untouched
+			// is nothing at all, and only one somebody typed goes in the PUT.
+			values[k.name] = k.kind === "secret" ? undefined : k.value;
+			was[k.name] = values[k.name];
+		}
+		schema = answer;
+		nonce++;
+	}
 
 	function refresh() {
 		return actions
 			.get_settings()
 			.then((v) => v.json())
-			.then((v) => (settings = v))
+			.then(seed)
 			.catch((e) => notifications.addError(refusal(e)));
 	}
-	function save() {
+
+	$: groups = schema?.groups ?? [];
+	$: in_group = groups.map((g) =>
+		(schema?.knobs ?? []).filter((k) => k.group === g.name)
+	);
+	$: turned = in_group.map((ks) =>
+		ks.filter((k) => !same(values[k.name], was[k.name]))
+	);
+	$: summary = groups.map((g, i) => digest(g, in_group[i], values));
+
+	/**
+	 * A group's summary line: what it says right now, never how many things
+	 * are in it. What somebody set comes first — that is the answer to "did I
+	 * change this?" — and a group nobody has touched says its firsts.
+	 */
+	function digest(g, ks, values) {
+		const set = ks.filter((k) => k.origin?.from !== "default");
+		return (set.length ? set : ks)
+			.slice(0, 3)
+			.map((k) => `${plain(g, k.title)}${said(k, values[k.name])}`)
+			.join(" · ");
+	}
+	/**
+	 * `…called` is a continuation of the row above it, and a summary has no
+	 * above; a knob that already carries its group's name says it once.
+	 */
+	const plain = (g, t) =>
+		t.toLowerCase() === g.title.toLowerCase()
+			? ""
+			: t.replace(/^…/, "").replace(/^./, (c) => c.toLowerCase()) + " ";
+
+	/** One knob's value, said. */
+	function said(k, v) {
+		switch (k.kind) {
+			case "secret":
+				if (v === undefined) return k.value ? "set" : "not set";
+				return v ? "will be set" : "will be cleared";
+			case "bool":
+				return v ? "on" : "off";
+			case "secs":
+				return v ? second_to_pretty(v) : "zero";
+			case "bytes":
+				return v ? bytes_to_pretty(v) : "no limit";
+			case "count":
+				return String(v ?? 0);
+			case "set_of":
+				return v?.length ? v.join(", ") : "all";
+			case "claims":
+				return Object.keys(v ?? {}).length
+					? Object.keys(v).join(", ")
+					: "nothing yet";
+			case "text_long":
+				return v ? short(v) : "nothing";
+			default:
+				return v || "none";
+		}
+	}
+	const short = (v) => {
+		const s = v.replace(/\s+/g, " ").trim();
+		return s.length > 40 ? s.slice(0, 40) + "…" : s;
+	};
+
+	/** A shell stands apart from the tools — see `GUARDED` in store.js. */
+	const guarded = (k) => k.name in GUARDED;
+
+	function save(g, i) {
+		const changed = turned[i];
+		if (!changed.length) return notifications.add("Nothing changed.");
+		const body = {};
+		for (const k of changed) body[k.name] = values[k.name];
+		saving = g.name;
 		actions
-			.set_settings(settings)
+			.set_settings(g.name, body)
 			.then(refresh)
 			.then(() => notifications.add("Saved."))
-			.catch((e) => notifications.addError(refusal(e)));
+			.catch((e) => notifications.addError(refusal(e)))
+			.finally(() => (saving = ""));
 	}
-	function reset() {
-		refresh().then(() => notifications.add("Changes reset."));
+
+	function to_default(g, knob) {
+		actions
+			.set_settings(g.name, { [knob.name]: null })
+			.then(refresh)
+			.then(() => notifications.add("Back to default."))
+			.catch((e) => notifications.addError(refusal(e)));
 	}
 
 	refresh();
@@ -36,101 +149,86 @@
 <!-- Starts past the gear's corner — the notch discipline, docs/ui/chrome.md. -->
 <h1 class="notch-clear">Settings</h1>
 <div class="container">
-	{#if settings}
-		<details class="slice" open>
-			<summary
-				>Sign-ins last: <code>{second_to_pretty(settings.max_age)}</code
-				></summary
-			>
-			<p>How long a sign-in lasts before the browser forgets it.</p>
-			<Duration bind:value={settings.max_age} presets={LOGIN_AGES} custom />
-			<p class="hint">
-				The box takes seconds, or a shorthand like <code>12d</code>.
-			</p>
-		</details>
+	{#if schema}
+		{#each groups as g, i (g.name)}
+			<details class="slice">
+				<summary>
+					<b>{g.title}</b>
+					<span class="said">{summary[i]}</span>
+					{#if turned[i].length}
+						<span class="unsaved">unsaved</span>
+					{/if}
+				</summary>
 
-		<details class="slice">
-			<summary>
-				Household claims: <code
-					>{Object.entries(settings.claims).length}</code
-				>
-			</summary>
-			<p>
-				Claims everyone gets on login — a member's own claims override
-				them.
-			</p>
-			<p>
-				Values are parsed as JSON, so lists and objects work:
-				<code>groups: ["expert", "founder"]</code>.
-				<code>user</code> and <code>role</code> are ours and get
-				overwritten.
-			</p>
-			{#each Object.entries(settings.claims) as [k, v], i}
-				<div style="display:flex;gap:1em;align-items:center">
-					<span
-						><code style="width: 10em;display:inline-block">{k}</code
-						>:</span
-					>
-					<input
-						class="border"
-						bind:value={settings.claims[k]}
-						placeholder="value"
+				{#if g.sentence}<p class="hint">{g.sentence}</p>{/if}
+
+				{#each in_group[i].filter((k) => !guarded(k)) as knob (knob.name + "#" + nonce)}
+					<Knob
+						{knob}
+						value={values[knob.name]}
+						edited={!same(values[knob.name], was[knob.name])}
+						on:change={(e) => (values[knob.name] = e.detail)}
+						on:default={() => to_default(g, knob)}
 					/>
-					<button
-						class="icon delete"
-						on:click={() => {
-							delete settings.claims[k];
-							settings.claims = settings.claims;
-						}}
-					>
-						<svg fill="currentColor" viewBox="0 0 16 16">
-							<path
-								d="M2.037 3.225A.703.703 0 0 1 2 3c0-1.105 2.686-2 6-2s6 .895 6 2a.702.702 0 0 1-.037.225l-1.684 10.104A2 2 0 0 1 10.305 15H5.694a2 2 0 0 1-1.973-1.671L2.037 3.225zm9.89-.69C10.966 2.214 9.578 2 8 2c-1.58 0-2.968.215-3.926.534-.477.16-.795.327-.975.466.18.14.498.307.975.466C5.032 3.786 6.42 4 8 4s2.967-.215 3.926-.534c.477-.16.795-.327.975-.466-.18-.14-.498-.307-.975-.466z"
-							/>
-						</svg>
-					</button>
-				</div>
-			{/each}
-			<input
-				style="border: 1px dashed grey;margin-top:.5em"
-				on:blur={(e) => {
-					if (!e.target.value) return;
-					if (typeof settings.claims[e.target.value] !== "undefined")
-						return;
-					settings.claims[e.target.value] = "";
-					settings.claims = settings.claims;
-					e.target.value = "";
-				}}
-				placeholder="key"
-			/>
-		</details>
+				{/each}
 
-		<div style="margin:auto;width:max-content">
-			<button class="bad" on:click={reset}>Reset changes</button>
-			<button class="good" on:click={save}>Save</button>
-		</div>
+				{#each in_group[i].filter(guarded) as knob (knob.name + "#" + nonce)}
+					<hr />
+					<Knob
+						{knob}
+						value={values[knob.name]}
+						edited={!same(values[knob.name], was[knob.name])}
+						on:change={(e) => (values[knob.name] = e.detail)}
+						on:default={() => to_default(g, knob)}
+					/>
+				{/each}
+
+				<div class="actions">
+					<button
+						class="good"
+						disabled={saving === g.name}
+						on:click={() => save(g, i)}>Save {g.title}</button
+					>
+				</div>
+			</details>
+		{/each}
 	{/if}
 </div>
 
 <style>
-	.hint {
-		font-size: 0.85em;
-		opacity: 0.75;
-	}
-	button.icon {
-		width: 2.4em;
-		height: 2.4em;
-		padding: 0.5em 0.5em;
-		background: transparent;
-		border-radius: 12px;
-		margin: 0;
-	}
-	button.icon.delete:hover {
-		background: color-mix(in oklch, var(--tone-bad) 45%, transparent);
-	}
 	.container {
 		display: flex;
 		flex-flow: column;
 		gap: 1em;
+	}
+	/* One line for status, not a paragraph: it says the value and stops. */
+	.said {
+		opacity: 0.7;
+		font-size: 0.9em;
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.unsaved {
+		font-size: 0.8em;
+		color: var(--tone-warn, orange);
+	}
+	.hint {
+		font-size: 0.85em;
+		opacity: 0.75;
+		max-width: 44em;
+	}
+	hr {
+		width: 100%;
+		border: none;
+		border-top: 1px solid var(--border);
+		margin: 0.5em 0 0;
+	}
+	.actions {
+		display: flex;
+		justify-content: flex-end;
+		margin-top: 1em;
 	}
 </style>

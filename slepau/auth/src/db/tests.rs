@@ -514,22 +514,16 @@ fn deletion_revokes_and_the_name_is_not_reusable() {
 
 #[test]
 fn settings_are_the_boxs_and_reach_every_login() {
+	let _knobs = test_env::knobs_guard();
 	let mut db = household();
 	assert_eq!(db.settings().max_age, MAX_AGE_DEFAULT);
 
 	assert!(
-		db.mod_settings("grandma", Settings {
-			max_age: 60,
-			claims: Default::default(),
-		})
-		.is_err(),
+		db.set_settings("grandma", 60, Default::default()).is_err(),
 		"a member doesn't set the house rules"
 	);
-	db.mod_settings("john12", Settings {
-		max_age: 60,
-		claims: [("media_limit".into(), json!(1000))].into(),
-	})
-	.unwrap();
+	db.set_settings("john12", 60, [("media_limit".into(), json!(1000))].into())
+		.unwrap();
 
 	let (_, max_age) = db.login("grandma", "grandma's pass").unwrap();
 	assert_eq!(max_age, 60, "the box says how long a login lasts");
@@ -568,12 +562,10 @@ fn home_round_trips_and_absent_is_chapter_two() {
 
 #[test]
 fn a_box_wide_home_is_a_default_the_member_overrides() {
+	let _knobs = test_env::knobs_guard();
 	let mut db = household();
-	db.mod_settings("john12", Settings {
-		max_age: 60,
-		claims: [(CLAIM_HOME.into(), json!("lusab"))].into(),
-	})
-	.unwrap();
+	db.set_settings("john12", 60, [(CLAIM_HOME.into(), json!("lusab"))].into())
+		.unwrap();
 	assert_eq!(
 		db.user_home("grandma").as_deref(),
 		Some("lusab"),
@@ -594,6 +586,7 @@ fn a_box_wide_home_is_a_default_the_member_overrides() {
 
 #[test]
 fn a_home_that_isnt_a_node_name_is_refused_at_the_write() {
+	let _knobs = test_env::knobs_guard();
 	let mut db = household();
 	let set = |v: serde_json::Value| UserSet {
 		claims: Some([(CLAIM_HOME.into(), v)].into()),
@@ -610,11 +603,8 @@ fn a_home_that_isnt_a_node_name_is_refused_at_the_write() {
 
 	// The box claims meet the same refusal.
 	assert!(
-		db.mod_settings("john12", Settings {
-			max_age: 60,
-			claims: [(CLAIM_HOME.into(), json!("nowhere"))].into(),
-		})
-		.is_err()
+		db.set_settings("john12", 60, [(CLAIM_HOME.into(), json!("nowhere"))].into())
+			.is_err()
 	);
 }
 
@@ -627,6 +617,7 @@ fn a_home_that_isnt_a_node_name_is_refused_at_the_write() {
 /// writes claims through all say no, with the claim's name in the sentence.
 #[test]
 fn a_claim_that_wouldnt_read_back_is_refused_at_the_write() {
+	let _knobs = test_env::knobs_guard();
 	let mut db = household();
 	for (name, bad) in [
 		("media_limit", json!("10gb")),
@@ -642,11 +633,8 @@ fn a_claim_that_wouldnt_read_back_is_refused_at_the_write() {
 			"'{name}: {bad}' on a member"
 		);
 		assert!(
-			db.mod_settings("john12", Settings {
-				max_age: 60,
-				claims: [(name.into(), bad.clone())].into(),
-			})
-			.is_err(),
+			db.set_settings("john12", 60, [(name.into(), bad.clone())].into())
+				.is_err(),
 			"'{name}: {bad}' on the box"
 		);
 		assert!(
@@ -662,24 +650,24 @@ fn a_claim_that_wouldnt_read_back_is_refused_at_the_write() {
 	assert!(db.settings().claims.is_empty(), "and none of them stuck");
 
 	// The refusal is a sentence naming the claim, not a code.
-	let Err(DbError::Custom(why)) = db.mod_settings("john12", Settings {
-		max_age: 60,
-		claims: [("media_limit".into(), json!("10gb"))].into(),
-	}) else {
+	let Err(DbError::Custom(why)) =
+		db.set_settings("john12", 60, [("media_limit".into(), json!("10gb"))].into())
+	else {
 		panic!("a refusal the admin can read")
 	};
 	assert!(why.contains("media_limit"), "{why}");
 
 	// The same names in the right shape land — and a claim auth has never
 	// heard of is the services' business, exactly as before.
-	db.mod_settings("john12", Settings {
-		max_age: 60,
-		claims: [
+	db.set_settings(
+		"john12",
+		60,
+		[
 			("media_limit".into(), json!(10_000_000_000u64)),
 			("tavla_voice".into(), json!({ "pitch": "low" })),
 		]
 		.into(),
-	})
+	)
 	.unwrap();
 	assert_eq!(
 		db.settings().claims.get("media_limit"),

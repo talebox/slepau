@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use common::proquint::Quintable;
+use common::{knobs, proquint::Quintable};
 use phf::phf_map;
 use rand::RngExt;
 use serde_json::{Map, Value, json};
@@ -17,7 +17,7 @@ use url::Url;
 use uuid::Uuid;
 
 use super::http_client;
-use crate::engine::context::ToolContext;
+use crate::{engine::context::ToolContext, proxy::wire_sentence};
 
 // ============================================================================
 // Tool Definition
@@ -222,6 +222,13 @@ pub fn gen_image(params: &GenImageParams, ctx: &ToolContext) -> Value {
 		.json(&prompt_payload)
 		.send();
 
+	// What the image model last said, for the settings page to report. An
+	// unhappy answer is still an answer; a refused connection is not.
+	match &res {
+		Ok(_) => knobs::record("models.images", true, ""),
+		Err(e) => knobs::record("models.images", false, &wire_sentence(e)),
+	}
+
 	let prompt_id = match res {
 		Ok(r) => {
 			if !r.status().is_success() {
@@ -424,8 +431,14 @@ Be explicit and descriptive. Use positive phrasing only. Output a single paragra
 		.post(&endpoint)
 		.json(&body)
 		.timeout(std::time::Duration::from_secs(120))
-		.send()
-		.map_err(|e| format!("rewrite request failed: {e}"))?;
+		.send();
+
+	// The small model's last word, the same way.
+	match &resp {
+		Ok(_) => knobs::record("models.small", true, ""),
+		Err(e) => knobs::record("models.small", false, &wire_sentence(e)),
+	}
+	let resp = resp.map_err(|e| format!("rewrite request failed: {e}"))?;
 
 	if !resp.status().is_success() {
 		return Err(format!("rewrite upstream returned {}", resp.status()));

@@ -1012,8 +1012,8 @@ impl DB {
 	}
 
 	/// The cache dir's byte budget, enforced (`docs/kurji.md`'s seam 1:
-	/// "the cache dir evicts by LRU"). A budget of `0` — [`media::MEDIA_CACHE_MAX_BYTES`]'s
-	/// default — disables this pass entirely: the per-record
+	/// "the cache dir evicts by LRU"). A budget of `0` — [`media::cache_max_bytes`]'s
+	/// resting value — disables this pass entirely: the per-record
 	/// [`plan::VERSIONS_CAP`] and the orphan sweep are the only backstops,
 	/// same as before this knob existed.
 	///
@@ -1023,13 +1023,13 @@ impl DB {
 	/// ([`DB::protected_keys`]): evicting a default just means rebuilding
 	/// it on the very next view of that media, forever.
 	fn evict_cache_to_budget(&self) -> Vec<PathBuf> {
-		self.evict_over_budget(*media::MEDIA_CACHE_MAX_BYTES)
+		self.evict_over_budget(media::cache_max_bytes())
 	}
 
 	/// [`DB::evict_cache_to_budget`]'s pass, taking the budget as a
-	/// parameter rather than reading the process-wide knob — so the
-	/// eviction order and the byte arithmetic are testable without
-	/// touching a `lazy_static` no test can vary mid-process.
+	/// parameter rather than asking the knob — so the eviction order and
+	/// the byte arithmetic are testable without a setting no test can vary
+	/// mid-process.
 	fn evict_over_budget(&self, budget: u64) -> Vec<PathBuf> {
 		if budget == 0 {
 			return vec![];

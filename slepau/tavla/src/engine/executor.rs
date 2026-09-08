@@ -39,7 +39,7 @@ pub async fn execute_tool_call(
 		Err(e) => return format!("Error parsing arguments: {}", e),
 	};
 
-	let Some(spec) = find(&call.function.name, &ctx.tool_whitelist, ctx.keeper) else {
+	let Some(spec) = find(&call.function.name, ctx.keeper) else {
 		return format!("Error: Tool '{}' not found", call.function.name);
 	};
 

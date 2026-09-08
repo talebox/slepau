@@ -105,6 +105,39 @@ export function bytes_to_pretty(bytes, precision = 0) {
 	}
 }
 
+/** What a person may type for a size, in any case. `parse_bytes`'s side of
+ * `bytes_to_pretty`, plus the shorthands nobody should have to spell out. */
+const BYTES_IN = {
+	b: 1,
+	k: 2 ** 10, kb: 2 ** 10, kib: 2 ** 10,
+	m: 2 ** 20, mb: 2 ** 20, mib: 2 ** 20,
+	g: 2 ** 30, gb: 2 ** 30, gib: 2 ** 30,
+	t: 2 ** 40, tb: 2 ** 40, tib: 2 ** 40,
+}
+
+/**
+ * Turns `<n><unit>` into bytes, where unit is one of `b k m g t` with or
+ * without the `b` and in any case. Ex `12gb` -> `12884901888`, `1.5 GB` ->
+ * `1610612736`. A bare number is already bytes and comes back as-is, so a
+ * keeper can type either — the sibling of `parse_seconds`, same forgiveness.
+ * If `_default` is supplied, it comes back when the string can't be read.
+ */
+export function parse_bytes(v, _default = undefined) {
+	if (_default === undefined) _default = v
+	if (typeof v !== "string") return v
+	const s = v.trim()
+	const match = /^(\d+(?:\.\d+)?)\s*([a-zA-Z]+)$/.exec(s)
+	if (match) {
+		const n = Number(match[1])
+		const m = BYTES_IN[match[2].toLowerCase()]
+		if (m && Number.isFinite(n)) return Math.round(n * m)
+	}
+	// No unit: it's already bytes.
+	const n = Number(s)
+	if (s !== "" && Number.isFinite(n)) return Math.round(n)
+	return _default
+}
+
 const SI_PREFIX = {
 	Y: 10 ** 24,
 	Z: 10 ** 21,

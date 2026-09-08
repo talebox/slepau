@@ -670,3 +670,152 @@ fn prod_carries_the_same_prefixes_dev_does() {
 		);
 	}
 }
+
+// ── the settings table, and the two files that name the same registry ──────
+//
+// `config/knobs.toml` is the list of what is a setting (docs/auth_super.md,
+// §9) and `config/claims.toml` the list of what a person's token may carry
+// (§11). Both cross Rust and the screens, both hold a default the code no
+// longer holds, and both name the assistant's tool registry — which lives a
+// third time, in tavla. Three lists is two chances to drift, so the drift is
+// a failing test rather than a keeper's afternoon.
+
+/// Every tool tavla actually has, minus the shell.
+///
+/// `execute` is deliberately not a tool anybody toggles: it is
+/// `assistant.shell`, and a super's turn (docs/auth_super.md, §10).
+fn tavla_tools() -> BTreeSet<String> {
+	read("slepau/tavla/src/tools/mod.rs")
+		.lines()
+		.filter_map(|line| line.trim().strip_prefix("name: \""))
+		.filter_map(|rest| rest.split('"').next())
+		.filter(|name| *name != "execute")
+		.map(str::to_owned)
+		.collect()
+}
+
+/// The `options` of one `set_of` in one of the two schema files.
+fn options_of(file: &str, knob: &str) -> BTreeSet<String> {
+	let text = read(file);
+	let at = text
+		.find(&format!("name = \"{knob}\""))
+		.unwrap_or_else(|| panic!("{file} should declare {knob}"));
+	let rest = &text[at..];
+	let open = rest
+		.find("options = [")
+		.unwrap_or_else(|| panic!("{file}'s {knob} should offer options"));
+	let close = rest[open..]
+		.find("\n]")
+		.unwrap_or_else(|| panic!("{file}'s {knob} options should close"));
+	rest[open..open + close]
+		.lines()
+		.filter_map(|line| line.trim().strip_prefix("{ name = \""))
+		.filter_map(|rest| rest.split('"').next())
+		.map(str::to_owned)
+		.collect()
+}
+
+/// **One registry, named in three files.** A tool added to tavla and not to
+/// the two tables is a tool no keeper can turn off and no parent can take
+/// away from a kid; a name in a table that tavla doesn't have is a toggle
+/// that does nothing. Both are silent, so both fail here.
+#[test]
+fn the_tool_registry_is_the_same_list_in_all_three_places() {
+	let tavla = tavla_tools();
+	assert!(!tavla.is_empty(), "the registry should have been readable");
+
+	let boxes = options_of("config/knobs.toml", "assistant.tools");
+	assert_eq!(
+		boxes, tavla,
+		"config/knobs.toml's assistant.tools and tavla's TOOLS have drifted"
+	);
+
+	let people = options_of("config/claims.toml", "tools");
+	assert_eq!(
+		people, tavla,
+		"config/claims.toml's tools and tavla's TOOLS have drifted"
+	);
+
+	// The shell is not a toggle in either list — it has its own knob, its
+	// own confirm, and a gate no whitelist can open.
+	assert!(!boxes.contains("execute") && !people.contains("execute"));
+}
+
+/// **Every grant the code names is a grant somebody can give.** A `CAP_*`
+/// const with no row in `config/claims.toml` is a capability that exists in
+/// Rust and on no screen — which is how `status:read` sat un-grantable
+/// behind an admin's ambient short-circuit for a year.
+#[test]
+fn every_cap_the_code_names_is_an_option_on_the_claims_control() {
+	let named: BTreeSet<String> = read("slepau/auth/src/lib.rs")
+		.lines()
+		.filter_map(|line| line.trim().strip_prefix("pub const CAP_"))
+		.filter_map(|rest| rest.split_once("= \""))
+		.filter_map(|(_, v)| v.split('"').next())
+		.map(str::to_owned)
+		.collect();
+	assert!(!named.is_empty(), "the caps should have been readable");
+
+	let offered = options_of("config/claims.toml", "caps");
+	assert_eq!(
+		offered, named,
+		"config/claims.toml's caps and auth's CAP_* consts have drifted"
+	);
+}
+
+/// **A knob's installer aliases are aliases, not a second reader.** Once a
+/// name is a setting, the code reads it by its knob name; a service still
+/// reaching for the env spelling would be a box where the settings page
+/// saves a value nothing obeys.
+///
+/// The shipped configs keep naming them — that is the whole point of an
+/// alias — so this checks the *readers*, not the configs.
+#[test]
+fn nothing_still_reads_a_lifted_setting_by_its_env_name() {
+	let aliases: BTreeSet<String> = read("config/knobs.toml")
+		.lines()
+		.filter_map(|line| line.trim().strip_prefix("env = ["))
+		.flat_map(|rest| {
+			rest
+				.trim_end_matches(']')
+				.split(',')
+				.map(|v| v.trim().trim_matches('"').to_owned())
+				.collect::<Vec<_>>()
+		})
+		.filter(|v| !v.is_empty())
+		.collect();
+	assert!(!aliases.is_empty(), "the aliases should have been readable");
+
+	// Where a lifted name may still legitimately appear: `common::knobs`
+	// resolves through them (that IS the alias mechanism), and the shipped
+	// configs and this audit name them as strings.
+	let allowed = [
+		"common/src/knobs.rs",
+		"config/",
+		"slepau/talebox/tests/it/config_audit.rs",
+	];
+
+	let mut still: Vec<String> = vec![];
+	for (path, text) in crate::audit::rust_sources() {
+		if allowed.iter().any(|ok| path.contains(ok)) {
+			continue;
+		}
+		for alias in &aliases {
+			// Exactly the read shapes, so a name merely *mentioned* — in a
+			// comment, in a test's fixture — is not mistaken for a read:
+			// `var("NAME")` covers `env::var` and each service's own helper,
+			// and `, "NAME")` covers `Conf::var(SERVICE, "NAME")`.
+			for shape in [format!("var(\"{alias}\")"), format!(", \"{alias}\")")] {
+				if text.contains(&shape) {
+					still.push(format!("{path} still reads {alias}"));
+					break;
+				}
+			}
+		}
+	}
+	assert!(
+		still.is_empty(),
+		"a lifted setting is read by its knob name, never its env spelling:\n{}",
+		still.join("\n")
+	);
+}

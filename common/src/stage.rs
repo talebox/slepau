@@ -103,7 +103,7 @@ use crate::{
 };
 
 /// The one switch. Anything but unset/`0`/`off`/`false`/`no` turns shared-
-/// stage mode on, matching `talebox::update::channel_from_env`.
+/// stage mode on, matching `talebox::update::channel`.
 pub const STAGE_VAR: &str = "TALEBOX_STAGE";
 
 // ── the decision ───────────────────────────────────────────────────────

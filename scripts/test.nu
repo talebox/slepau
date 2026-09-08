@@ -209,9 +209,10 @@ export def "test app" [--release] {
 const DRILL_USER = "ada"
 const DRILL_PASS = "ada-pass-1"
 
-# The scrub is daily by default (`common::init::backup::POOL_SCRUB_EVERY_SECS`)
-# and the drill has to watch one finish. The knob changes the schedule and
-# nothing else — the pass it runs is the pass a family's box runs.
+# The scrub is daily by default (the `storage.scrub_every` setting, whose
+# installer alias is still POOL_SCRUB_EVERY_SECS) and the drill has to watch
+# one finish. The setting changes the schedule and nothing else — the pass it
+# runs is the pass a family's box runs.
 const DRILL_SCRUB_SECS = "45"
 
 # How long the screen may take to come round. A scrub every 45s, and the

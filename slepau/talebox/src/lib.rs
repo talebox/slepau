@@ -43,6 +43,7 @@ pub mod first_boot;
 pub mod heal;
 pub mod release;
 pub mod serve;
+pub mod settings;
 pub mod spine;
 pub mod status;
 pub mod union;

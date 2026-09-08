@@ -69,6 +69,11 @@ const CHILDREN: TableDefinition<(u64, &str), u64> = TableDefinition::new("tree_c
 /// future lazy read path can page it straight off disk.
 const TAKEN: TableDefinition<(&str, i64, u64), ()> = TableDefinition::new("taken");
 
+/// May guests post? The row an older box was set up with — and still the
+/// floor under `media.guest_posts` ([`media::guest_posts`]), because auth
+/// is the only writer of `knobs.json` and media may not lift it across.
+/// `talebox spine media config allow_public_post true` still turns it; the
+/// settings page takes over the moment anybody saves there.
 const K_PUBLIC_POST: &str = "allow_public_post";
 /// Legacy rows: the version policies used to be stamped in at import,
 /// freezing the initializing binary's defaults into every box — policy is

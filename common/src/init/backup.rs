@@ -26,12 +26,16 @@
 //! They stay, and they stop accumulating. `DB_BACKUP_FOLDER` keeps its
 //! 2-hourly plaintext JSON dump and [`super::init`] still reads them, so
 //! the pool is an addition and never a one-way door. What is new is that
-//! the same retention the pool prunes heads with (`DB_BACKUP_KEEP`,
+//! the same retention the pool prunes heads with ([`plaintext_keep`],
 //! default `90d,12m`) now prunes them, so plaintext beside an encrypted
-//! pool is bounded instead of forever. An operator who has come to trust
-//! the pool sets `DB_BACKUP_LEGACY=0` and they stop appearing; nothing
-//! deletes them for anybody automatically, because the honest moment to
-//! earn that is M2's exit hatch, not a flag flip.
+//! pool is bounded instead of forever. A keeper who has come to trust the
+//! pool turns [`plaintext_copies`] off in Settings and they stop
+//! appearing; nothing deletes them for anybody automatically, because the
+//! honest moment to earn that is M2's exit hatch, not a flag flip.
+//!
+//! Those two, and [`scrub_every`], are knobs (`common::knobs`) and this
+//! loop asks them **every pass**: turn one from a phone and the box has it
+//! by the next wake, with no restart.
 //!
 //! ## The spine lane ([`spine_backup_service`])
 //!
@@ -50,7 +54,7 @@ use log::{error, info, warn};
 use pool::{
 	Budget, Node, Policy, Pool, PoolError,
 	head::{Applied, SignedHead},
-	scrub::{GC_GRACE_SECS, GcResult},
+	scrub::{GC_GRACE_SECS, GcResult, Retention},
 	seal::Address,
 };
 use serde::Serialize;
@@ -59,10 +63,8 @@ use tokio::{sync::watch, time};
 use crate::{
 	Cache,
 	conf::Conf,
-	utils::{
-		DB_BACKUP_KEEP, DB_BACKUP_LEGACY, LockedAtomic, SECS_IN_DAY, SECS_IN_HOUR,
-		SECS_START_OF_TALEBOX, get_secs,
-	},
+	knobs,
+	utils::{LockedAtomic, SECS_IN_DAY, SECS_IN_HOUR, SECS_START_OF_TALEBOX, get_secs},
 	vreji::log_node,
 };
 
@@ -94,15 +96,53 @@ lazy_static::lazy_static! {
 		.ok()
 		.and_then(|v| v.parse().ok())
 		.unwrap_or(0);
-	/// Re-hash every blob this often. Daily: cheap on a family-sized pool,
-	/// and a day is the longest anybody should be storing a corrupt blob
-	/// without knowing. A knob so a test lane can watch a scrub find one
-	/// (`tests/it/durable_ack.rs`) — never at boot either way, see below.
-	pub static ref POOL_SCRUB_EVERY_SECS: u64 = std::env::var("POOL_SCRUB_EVERY_SECS")
-		.ok()
-		.and_then(|v| v.parse().ok())
-		.filter(|&secs| secs > 0)
-		.unwrap_or(SECS_IN_DAY);
+}
+
+// ── the three settings this loop asks about, every pass ─────────────────
+//
+// Asked at the moment of use and never pinned into a static: the whole
+// point of a knob is that a keeper turns it from a phone and the box
+// notices, without a restart. Each read is `knobs`' mtime cache, so a
+// loop that wakes every few seconds costs one `stat`.
+
+/// Re-hash every blob this often. Daily: cheap on a family-sized pool, and
+/// a day is the longest anybody should be storing a corrupt blob without
+/// knowing. Never at boot either way, see below.
+///
+/// `0` is a bad answer rather than a resting one — it would re-hash the
+/// whole pool on every wake — so it falls back to the day.
+fn scrub_every() -> u64 { every(knobs::secs("storage.scrub_every")) }
+
+/// [`scrub_every`]'s rule over a number somebody else read, so the guard
+/// is testable without a setting no test can vary mid-process.
+fn every(said: u64) -> u64 {
+	match said {
+		0 => SECS_IN_DAY,
+		secs => secs,
+	}
+}
+
+/// Keep writing the 2-hourly plaintext JSON dumps into
+/// [`crate::conf::Conf::db_backup_folder`]. On, until a keeper has come to
+/// trust the pool and turns it off; then the plaintext beside the
+/// ciphertext stops appearing, and the dumps already written stay.
+fn plaintext_copies() -> bool { knobs::flag("storage.plaintext_copies") }
+
+/// How long those dumps are kept, in the pool's own `"<n>d,<n>m"`
+/// retention shape — one policy, read in two places.
+fn plaintext_keep() -> Retention { keep(&knobs::text("storage.plaintext_keep")) }
+
+/// [`plaintext_keep`]'s rule, likewise separable. An answer that won't
+/// parse is said once and then the default's: a typo must not quietly mean
+/// *keep nothing*.
+fn keep(said: &str) -> Retention {
+	if said.trim().is_empty() {
+		return Retention::default();
+	}
+	said
+		.parse()
+		.map_err(|err| error!("storage.plaintext_keep: {err}"))
+		.unwrap_or_default()
 }
 
 fn budget() -> Budget {
@@ -129,16 +169,15 @@ pub async fn backup_service<T: Serialize>(
 	publish_high_water(conf, pool, &dataset);
 
 	let backup_folder = Path::new(conf.db_backup_folder.as_str());
-	if *DB_BACKUP_LEGACY && !backup_folder.is_dir() {
-		match fs::create_dir_all(backup_folder) {
-			Ok(()) => info!("Created {backup_folder:?}."),
-			Err(err) => error!("Couldn't create {backup_folder:?}: {err}"),
-		}
+	if plaintext_copies() {
+		ensure_folder(backup_folder);
 	}
 
 	// Neither of these runs at boot: a scrub of a big pool the moment the
-	// service comes up is the "looks like a hang" failure again
-	let mut next_scrub = get_secs() + *POOL_SCRUB_EVERY_SECS;
+	// service comes up is the "looks like a hang" failure again. `last_scrub`
+	// and not `next_scrub`, because the interval is asked for again every
+	// pass — a keeper who shortens it shouldn't wait out the old one first.
+	let mut last_scrub = get_secs();
 	let mut next_gc = get_secs() + GC_EVERY_SECS;
 	// A seal that is owed but not yet due: the debounce, and the resume
 	// after a budget ran out
@@ -163,16 +202,16 @@ pub async fn backup_service<T: Serialize>(
 				_ => None,
 			};
 		}
-		if now >= next_scrub {
+		if now >= last_scrub + scrub_every() {
 			scrub(pool).await;
-			next_scrub = get_secs() + *POOL_SCRUB_EVERY_SECS;
+			last_scrub = get_secs();
 		}
 		if now >= next_gc {
 			gc(pool).await;
 			next_gc = get_secs() + GC_EVERY_SECS;
 		}
 
-		let wake = [next_backup, next_scrub, next_gc]
+		let wake = [next_backup, last_scrub + scrub_every(), next_gc]
 			.into_iter()
 			.chain(seal_at)
 			.min()
@@ -215,7 +254,8 @@ pub async fn spine_backup_service<S: crate::spine::Schema>(
 	publish_high_water(conf, pool, &dataset);
 
 	let mut sealer = crate::spine::seal::Sealer::new(spine);
-	let mut next_scrub = get_secs() + *POOL_SCRUB_EVERY_SECS;
+	// See [`backup_service`]: the interval is a knob, asked every pass.
+	let mut last_scrub = get_secs();
 	let mut next_gc = get_secs() + GC_EVERY_SECS;
 	let mut seal_at: Option<u64> = None;
 
@@ -234,16 +274,16 @@ pub async fn spine_backup_service<S: crate::spine::Schema>(
 				_ => None,
 			};
 		}
-		if now >= next_scrub {
+		if now >= last_scrub + scrub_every() {
 			scrub(pool).await;
-			next_scrub = get_secs() + *POOL_SCRUB_EVERY_SECS;
+			last_scrub = get_secs();
 		}
 		if now >= next_gc {
 			gc(pool).await;
 			next_gc = get_secs() + GC_EVERY_SECS;
 		}
 
-		let wake = [next_tick, next_scrub, next_gc]
+		let wake = [next_tick, last_scrub + scrub_every(), next_gc]
 			.into_iter()
 			.chain(seal_at)
 			.min()
@@ -614,11 +654,25 @@ fn report_gc(r: &GcResult) {
 	}
 }
 
-/// The 2-hourly plaintext dump, and the retention that now bounds it.
-fn legacy_backup<T: Serialize>(db: &LockedAtomic<T>, folder: &Path, now: u64) {
-	if !*DB_BACKUP_LEGACY {
+/// The dump folder, made if it isn't there yet.
+fn ensure_folder(folder: &Path) {
+	if folder.is_dir() {
 		return;
 	}
+	match fs::create_dir_all(folder) {
+		Ok(()) => info!("Created {folder:?}."),
+		Err(err) => error!("Couldn't create {folder:?}: {err}"),
+	}
+}
+
+/// The 2-hourly plaintext dump, and the retention that now bounds it.
+fn legacy_backup<T: Serialize>(db: &LockedAtomic<T>, folder: &Path, now: u64) {
+	if !plaintext_copies() {
+		return;
+	}
+	// Again here and not only at boot: turning the copies back on months
+	// later must not need a restart to find a folder to write into.
+	ensure_folder(folder);
 	let file = folder.join(format!(
 		"{}.json",
 		(now - SECS_START_OF_TALEBOX) / SECS_IN_DAY /*Closest number to days since EPOCH to lower that to something more readable */
@@ -638,7 +692,7 @@ fn legacy_backup<T: Serialize>(db: &LockedAtomic<T>, folder: &Path, now: u64) {
 	prune_backups(folder);
 }
 
-/// Applies `DB_BACKUP_KEEP` to the plaintext dumps, with the pool's own
+/// Applies [`plaintext_keep`] to the plaintext dumps, with the pool's own
 /// retention arithmetic — one policy read in two places.
 ///
 /// Their file names are days-since-talebox, which is a sequence and a
@@ -659,13 +713,14 @@ fn prune_backups(folder: &Path) {
 		.iter()
 		.map(|(days, _)| (*days, SECS_START_OF_TALEBOX + days * SECS_IN_DAY))
 		.collect();
-	let keep = DB_BACKUP_KEEP.select(&ages);
+	let policy = plaintext_keep();
+	let keep = policy.select(&ages);
 	for (days, path) in files {
 		if keep.contains(&days) {
 			continue;
 		}
 		match fs::remove_file(&path) {
-			Ok(()) => info!("Retention ({}) dropped {path:?}.", *DB_BACKUP_KEEP),
+			Ok(()) => info!("Retention ({policy}) dropped {path:?}."),
 			Err(err) => error!("Couldn't drop {path:?}: {err}"),
 		}
 	}
@@ -681,6 +736,45 @@ mod tests {
 
 	/// Days-since-talebox for a timestamp, i.e. a backup's file name.
 	fn day(secs: u64) -> u64 { (secs - SECS_START_OF_TALEBOX) / SECS_IN_DAY }
+
+	/// The three settings this loop asks about, at rest. Nobody has turned
+	/// anything on a test box, so each one must answer exactly what the
+	/// code said before they were settings — that is the whole promise of
+	/// the lift.
+	#[test]
+	fn an_unturned_box_backs_up_exactly_as_it_always_did() {
+		assert!(plaintext_copies(), "the plain copies are still written");
+		assert_eq!(
+			plaintext_keep(),
+			Retention::default(),
+			"…and 90d,12m of them"
+		);
+		assert_eq!(
+			scrub_every(),
+			SECS_IN_DAY,
+			"and the pool is read back daily"
+		);
+	}
+
+	/// A number that would make the loop re-hash the pool on every wake is
+	/// not an interval, and a retention that won't parse is not a policy.
+	/// Both fall back rather than doing the destructive thing.
+	#[test]
+	fn a_nonsense_answer_falls_back_instead_of_biting() {
+		assert_eq!(every(0), SECS_IN_DAY);
+		assert_eq!(every(3), 3, "a test lane may still ask for three seconds");
+		assert_eq!(keep(""), Retention::default(), "nobody has said");
+		assert_eq!(keep("  "), Retention::default());
+		assert_eq!(
+			keep("tomorrow"),
+			Retention::default(),
+			"a typo keeps 90d,12m"
+		);
+		assert_eq!(keep("7d,2m"), Retention {
+			daily: 7,
+			monthly: 2
+		});
+	}
 
 	#[test]
 	fn retention_bounds_the_plaintext_dumps() {

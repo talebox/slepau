@@ -26,6 +26,7 @@ pub mod web_search;
 
 use std::{future::Future, pin::Pin, sync::OnceLock, time::Duration};
 
+use common::knobs;
 use serde_json::Value;
 
 use crate::engine::context::ToolContext;
@@ -136,40 +137,65 @@ pub static TOOLS: &[ToolSpec] = &[
 	},
 ];
 
-/// May this tool exist for this request?
+/// The shell. Named once, because two settings turn on the same word.
+const EXECUTE: &str = "execute";
+
+/// **The rule**, over the two settings rather than off the box's own — so a
+/// test can ask it without turning a knob every other test in the process
+/// shares.
 ///
-/// The whitelist rule: empty means every tool **except `execute`**. A
-/// remote shell is never a default — it has to be named in
-/// `TAVLA_TOOL_WHITELIST`, and even named it only exists for a **keeper's**
-/// turn: a shell on this box is the super's, by the rule the whole ladder
-/// is drawn from (docs/auth_super.md, "The rule" — could the keeper do it
-/// anyway with a shell on the machine? then it is super's). An admin runs
-/// the people, and the assistant handing them a shell would be the box
-/// arriving by the back door.
-fn allowed(t: &ToolSpec, whitelist: &[String], keeper: bool) -> bool {
-	let named = whitelist.iter().any(|w| w == t.name);
-	if t.name == "execute" {
-		return named && keeper;
+/// Two questions, and they have opposite answers. Every tool but the shell
+/// is **on until somebody turns it off**: `assistant.tools` is a set where
+/// empty means all of them, so a box nobody has opened Settings on has the
+/// lot. The shell is the other way round — off until this box says yes
+/// (`assistant.shell`), and even then it exists only for a **keeper's**
+/// turn: a shell here is the super's, by the rule the whole ladder is drawn
+/// from (docs/auth_super.md, "The rule" — could the keeper do it anyway
+/// with a shell on the machine? then it is super's). An admin runs the
+/// people, and the assistant handing them a shell would be the box arriving
+/// by the back door.
+fn allowed_by(
+	name: &str,
+	may_use: impl Fn(&str) -> bool,
+	shell: bool,
+	keeper: bool,
+) -> bool {
+	if name == EXECUTE {
+		// Not a tool anybody turns on with the rest — it is not even in
+		// `assistant.tools`' options.
+		return shell && keeper;
 	}
-	whitelist.is_empty() || named
+	may_use(name)
 }
 
-/// Look up a tool by name, respecting the whitelist and the shell gate.
-pub fn find(name: &str, whitelist: &[String], keeper: bool) -> Option<&'static ToolSpec> {
+/// May this tool exist for this request? [`allowed_by`] over what this box
+/// says right now — read per call, so a super turning the shell off has it
+/// gone from the next turn without a restart.
+fn allowed(t: &ToolSpec, keeper: bool) -> bool {
+	allowed_by(
+		t.name,
+		|name| knobs::allows("assistant.tools", name),
+		knobs::flag("assistant.shell"),
+		keeper,
+	)
+}
+
+/// Look up a tool by name, respecting what the box allows and the shell gate.
+pub fn find(name: &str, keeper: bool) -> Option<&'static ToolSpec> {
 	TOOLS
 		.iter()
 		.find(|t| t.name == name)
-		.filter(|t| allowed(t, whitelist, keeper))
+		.filter(|t| allowed(t, keeper))
 }
 
 /// All tool schemas this request may see, in registry order.
 ///
 /// The `woman` style is always stripped from `gen_image`'s schema: nsfw is
 /// a claim someday, not a server config, so today it is off for everyone.
-pub fn get_tool_definitions(whitelist: &[String], keeper: bool) -> Vec<Value> {
+pub fn get_tool_definitions(keeper: bool) -> Vec<Value> {
 	TOOLS
 		.iter()
-		.filter(|t| allowed(t, whitelist, keeper))
+		.filter(|t| allowed(t, keeper))
 		.map(|t| {
 			let def = (t.definition)();
 			if t.name == "gen_image" {
@@ -241,52 +267,94 @@ mod tests {
 		}
 	}
 
+	/// Every tool on, which is what a box nobody has touched says.
+	fn all(_: &str) -> bool { true }
+	/// …and a box that has turned every one of them off.
+	fn none(_: &str) -> bool { false }
+
 	#[test]
 	fn test_find() {
-		let all: Vec<String> = Vec::new();
-		assert!(find("weather", &all, false).is_some());
-		assert!(find("nope", &all, false).is_none());
+		assert!(find("nope", false).is_none());
+		assert!(find("weather", false).is_some());
 
-		let restricted = vec!["weather".to_string()];
-		assert!(find("weather", &restricted, false).is_some());
-		assert!(find("execute", &restricted, false).is_none());
+		// One tool turned off is one tool gone; the rest stay.
+		let only_weather = |name: &str| name == "weather";
+		assert!(allowed_by("weather", only_weather, false, false));
+		assert!(!allowed_by("web_search", only_weather, false, false));
+
+		// Empty means all of them, and that is the table's own answer — a
+		// keeper who never opens Settings has every tool.
+		assert_eq!(
+			knobs::schema().of("assistant.tools").unwrap().default,
+			Value::Array(vec![]),
+		);
 	}
 
 	#[test]
 	fn execute_is_the_keepers_only_and_never_a_default() {
-		let all: Vec<String> = Vec::new();
-		// Out of the default whitelist, even for the keeper of the box
-		assert!(find("execute", &all, true).is_none());
-		assert!(find("execute", &all, false).is_none());
+		// The box's switch is off out of the box, so even its keeper gets no
+		// shell until a super says so in Settings.
+		assert_eq!(
+			knobs::schema().of("assistant.shell").unwrap().default,
+			Value::Bool(false),
+			"a shell is off, and off is right"
+		);
+		assert!(!allowed_by(EXECUTE, all, false, true));
+		assert!(!allowed_by(EXECUTE, all, false, false));
 
-		// Named in the whitelist: still only a keeper's tool
-		let named = vec!["execute".to_string()];
-		assert!(find("execute", &named, true).is_some());
-		assert!(find("execute", &named, false).is_none());
+		// Turned on, it is still only a keeper's turn: a shell here is the
+		// super's, and an admin runs the people, not the machine.
+		assert!(allowed_by(EXECUTE, all, true, true));
+		assert!(!allowed_by(EXECUTE, all, true, false));
 
-		// …and the schema handed to the model says the same thing
+		// The tools set has no say either way — `assistant.shell` replaced
+		// "named in the whitelist", and `execute` is not one of the tools a
+		// keeper can toggle with the rest.
+		assert!(allowed_by(EXECUTE, none, true, true));
+		assert!(
+			!knobs::schema()
+				.of("assistant.tools")
+				.unwrap()
+				.options
+				.iter()
+				.any(|o| o.name == EXECUTE),
+			"a shell is never offered beside the tools"
+		);
+
+		// …and the schema handed to the model says the same thing.
 		let names = |defs: Vec<Value>| {
 			defs
 				.iter()
 				.map(|d| d["function"]["name"].as_str().unwrap().to_owned())
 				.collect::<Vec<_>>()
 		};
-		assert!(!names(get_tool_definitions(&all, true)).contains(&"execute".into()));
-		assert!(names(get_tool_definitions(&named, true)).contains(&"execute".into()));
-		assert!(!names(get_tool_definitions(&named, false)).contains(&"execute".into()));
+		assert!(!names(get_tool_definitions(false)).contains(&EXECUTE.into()));
 	}
 
 	#[test]
 	fn the_woman_style_is_always_stripped() {
-		// nsfw is a claim someday, not a server config — no request sees it
-		let defs = get_tool_definitions(&[], true);
-		let gen_def = defs
-			.iter()
-			.find(|d| d["function"]["name"] == "gen_image")
-			.unwrap();
-		let styles = gen_def["function"]["parameters"]["properties"]["style"]["enum"]
-			.as_array()
-			.unwrap();
-		assert!(!styles.iter().any(|v| v == "woman"));
+		// nsfw is a claim someday, not a server config — no turn sees it
+		let styles = |def: &Value| {
+			def["function"]["parameters"]["properties"]["style"]["enum"]
+				.as_array()
+				.cloned()
+				.unwrap_or_default()
+		};
+		let raw = gen_image::definition();
+		assert!(
+			styles(&raw).iter().any(|v| v == "woman"),
+			"the raw schema still has one to strip"
+		);
+		assert!(
+			!styles(&strip_woman_style(&raw))
+				.iter()
+				.any(|v| v == "woman")
+		);
+		assert!(
+			get_tool_definitions(true)
+				.iter()
+				.all(|d| !styles(d).iter().any(|v| v == "woman")),
+			"and nothing a turn is handed carries it"
+		);
 	}
 }

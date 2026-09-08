@@ -10,6 +10,13 @@ use tokio::sync::mpsc::UnboundedSender;
 /// with the user's own token, so the image is their record, and vreji logs
 /// name them.
 ///
+/// The addresses and the engines are the box's settings as they stood when
+/// this turn began (`config::model_images`, `config::model_small`,
+/// `config::search_engines`) — built here per turn rather than pinned at
+/// boot, so a super who types a new one on a phone is answered on the next
+/// one. Which tools exist is asked later still, at the call itself
+/// (`tools::allowed`).
+///
 /// `progress` is an optional channel for tools to report multi-step status
 /// updates mid-execution (e.g. "rewriting prompt…", "generating image…").
 /// Each update is a JSON object sent as a `tool_progress` SSE event.
@@ -31,8 +38,6 @@ pub struct ToolContext {
 	pub search_engines: Vec<String>,
 	/// Host whose reachability `system_info` reports.
 	pub probe_host: String,
-	/// Whitelist of tool names (see `tools::find` for the rule).
-	pub tool_whitelist: Vec<String>,
 	/// Who is asking, off the verified token.
 	pub user: String,
 	/// …and whether they keep this box — a super's turn, the only one a
@@ -57,7 +62,6 @@ impl std::fmt::Debug for ToolContext {
 			.field("lanli_url", &self.lanli_url)
 			.field("search_engines", &self.search_engines)
 			.field("probe_host", &self.probe_host)
-			.field("tool_whitelist", &self.tool_whitelist)
 			.field("user", &self.user)
 			.field("keeper", &self.keeper)
 			.field("ip", &self.ip)

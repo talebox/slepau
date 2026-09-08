@@ -11,7 +11,7 @@
 //! - **cached by content hash** — blake3([`HEAR_VERSION`] ‖ b3): the
 //!   input *is* the sound, and it can't change under its hash. One
 //!   listen forever, on any machine.
-//! - **budgeted** — [`crate::pass::DEFAULT_HEAR_BUDGET`] listens per
+//! - **budgeted** — `librarian.listens_per_sweep` listens per
 //!   sweep, spoken-about first, the gallery before the attic, newest
 //!   first; metered as `lanli_hear`.
 //! - **refusals are named** — nothing to hear ([`NO_SOUND`]: the door

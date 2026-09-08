@@ -11,6 +11,7 @@ use std::sync::{Mutex, MutexGuard, Once, RwLock, RwLockReadGuard, RwLockWriteGua
 static ONCE: Once = Once::new();
 static REVOKED: RwLock<()> = RwLock::new(());
 static DEVICES: Mutex<()> = Mutex::new(());
+static KNOBS: Mutex<()> = Mutex::new(());
 
 /// Points `K_PUBLIC`/`K_SECRET`/`REVOKED_PATH`/`DEVICES_PATH`/`PUSH_PATH`
 /// at a freshly generated keypair in a temp dir, and the activity log at
@@ -68,6 +69,13 @@ pub fn init() {
 		// would publish capability URLs into the repo's real `keys/`.
 		// FIXME: Audit that the environment access only happens in single-threaded code.
 		unsafe { std::env::set_var("PUSH_PATH", dir.join("push.json")) };
+		// The box's own settings, for the same reason: auth is the only
+		// writer of `knobs.json`, and a test that saved one must not write
+		// into the dev box's real store.
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("KNOBS_PATH", dir.join("knobs.json")) };
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("KNOBS_STATE_PATH", dir.join("knobs.state.json")) };
 
 		common::test_env::log_db();
 	});
@@ -106,4 +114,14 @@ pub fn unrevoked_guard() -> RwLockReadGuard<'static, ()> {
 pub fn devices_guard() -> MutexGuard<'static, ()> {
 	init();
 	DEVICES.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+/// …and for the box's settings. One `knobs.json` per process, and the whole
+/// point of it is that every reader on the box sees the same file — so a
+/// test turning a knob holds this, and leaves the file empty behind it.
+pub fn knobs_guard() -> MutexGuard<'static, ()> {
+	init();
+	let guard = KNOBS.lock().unwrap_or_else(|err| err.into_inner());
+	common::knobs::write(&Default::default()).ok();
+	guard
 }

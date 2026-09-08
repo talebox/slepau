@@ -1,0 +1,369 @@
+# The box's settings — what a keeper may turn, and what each one means.
+#
+# **This file is the list of what is a setting.** A name that is not here is
+# not a setting: plumbing (where things are — paths, sockets, keys, folders)
+# stays env and is read through `Conf::var`, untouched; a tuning constant
+# nobody outside a test lane touches stays a code default with an env
+# override and no UI (docs/auth_super.md, §8).
+#
+# The sorting rule that decided every row below:
+#
+#   Would the keeper change it *after* install, from a phone, and does the
+#   box keep working — degrading, not dying — at any value? Then it is a
+#   setting. Is it *where things are*? Then it is plumbing. Is it a tuning
+#   constant? Then it is code.
+#
+# **The default is written here and nowhere else.** `common::knobs` resolves
+#
+#     knobs.json row  →  env, each spelling in `env` order  →  the default here
+#
+# so a row beats env (the phone wins over what the installer shipped), and
+# *back to default* drops the row so the env underneath is what is left. Code
+# reads a setting by its knob name — `knobs::url("models.big")` — never by an
+# env spelling; the env names live on only as installers' aliases in
+# `config/*/*.toml`.
+#
+# Groups are what a setting is *about*, not which slepau reads it: the model
+# address is one household fact that tavla and the librarian both ask for, and
+# a page that asked for it twice is a page that gets two different answers by
+# accident.
+#
+# `kind` is a control, once, everywhere it appears:
+#
+#   url        a field, with the last-outcome line under it
+#   text       a field · text_long a textarea · secret write-only, `set`/`not set`
+#   secs       Duration.svelte · bytes Size.svelte · count the same shape
+#   retention  two counts — dailies, then monthlies
+#   bool       a toggle
+#   one_of     chips, over `options`
+#   set_of     a toggle per option, over `options`; empty means all of them
+#   claims     the claims control (docs/auth_super.md, §11)
+
+# ── the groups, in the order the page draws them ────────────────────────────
+
+[[group]]
+name = "signin"
+title = "Sign-ins"
+
+[[group]]
+name = "everyone"
+title = "Everyone gets"
+sentence = "Claims every member's token carries. Their own override these."
+
+[[group]]
+name = "models"
+title = "Models"
+sentence = "One household fact, asked by the assistant and the librarian both."
+
+[[group]]
+name = "assistant"
+title = "Assistant"
+
+[[group]]
+name = "librarian"
+title = "Librarian"
+
+[[group]]
+name = "media"
+title = "Media"
+
+[[group]]
+name = "storage"
+title = "Storage"
+sentence = "The pool and the log."
+
+[[group]]
+name = "updates"
+title = "Updates"
+
+# ── Sign-ins ────────────────────────────────────────────────────────────────
+
+[[knob]]
+name = "signin.lasts"
+group = "signin"
+title = "A sign-in lasts"
+kind = "secs"
+default = 0
+sentence = "How long before somebody has to type their password again. Zero is the binary's own answer, and the box caps it at a week whatever this says."
+
+# ── Everyone gets ───────────────────────────────────────────────────────────
+
+[[knob]]
+name = "everyone.claims"
+group = "everyone"
+title = "Everyone gets"
+kind = "claims"
+default = {}
+sentence = "What every member's token carries before their own record says anything."
+
+# ── Models ──────────────────────────────────────────────────────────────────
+
+[[knob]]
+name = "models.big"
+group = "models"
+title = "Big model"
+kind = "url"
+default = ""
+sentence = "Where the model that does the thinking answers. Empty means there isn't one — the assistant says so and the librarian idles."
+env = ["TAVLA_UPSTREAM_URL", "LANLI_UPSTREAM_URL", "UPSTREAM_URL"]
+
+[[knob]]
+name = "models.big_name"
+group = "models"
+title = "…called"
+kind = "text"
+default = "household-big"
+sentence = "The name to ask it by."
+env = ["LANLI_JUDGE_MODEL", "JUDGE_MODEL", "LANLI_TIER4_MODEL", "TIER4_MODEL"]
+
+[[knob]]
+name = "models.small"
+group = "models"
+title = "Small model"
+kind = "url"
+default = ""
+sentence = "Where the quick one answers — rewrites, titles, the librarian's first pass."
+env = ["TAVLA_UPSTREAM_SMALL_URL", "LANLI_UPSTREAM_SMALL_URL", "UPSTREAM_SMALL_URL"]
+
+[[knob]]
+name = "models.small_name"
+group = "models"
+title = "…called"
+kind = "text"
+default = "household-small"
+sentence = "The name to ask it by."
+env = ["LANLI_SMALL_MODEL", "SMALL_MODEL", "LANLI_TIER2_MODEL", "TIER2_MODEL"]
+
+[[knob]]
+name = "models.embed_name"
+group = "models"
+title = "Embedding model"
+kind = "text"
+default = "household-embed"
+sentence = "What the librarian turns words into numbers with, on the big model's address."
+env = ["LANLI_EMBED_MODEL", "EMBED_MODEL"]
+
+[[knob]]
+name = "models.transcriber"
+group = "models"
+title = "Transcriber"
+kind = "url"
+default = ""
+sentence = "Where speech becomes words. Empty means the librarian never listens."
+env = ["LANLI_HEAR_URL", "HEAR_URL"]
+
+[[knob]]
+name = "models.transcriber_name"
+group = "models"
+title = "…called"
+kind = "text"
+default = ""
+sentence = "The name to ask the transcriber by."
+env = ["LANLI_HEAR_MODEL", "HEAR_MODEL"]
+
+[[knob]]
+name = "models.transcriber_key"
+group = "models"
+title = "…key"
+kind = "secret"
+default = ""
+sentence = "If the transcriber wants one. Write-only: the box will say whether it has one, never what it is."
+env = ["LANLI_HEAR_KEY", "HEAR_KEY"]
+
+[[knob]]
+name = "models.images"
+group = "models"
+title = "Image model"
+kind = "url"
+default = ""
+sentence = "Where pictures are made. Empty means the assistant refuses to draw."
+env = ["TAVLA_IMAGE_GEN_URL", "IMAGE_GEN_URL"]
+
+# ── Assistant ───────────────────────────────────────────────────────────────
+
+[[knob]]
+name = "assistant.name"
+group = "assistant"
+title = "Its name"
+kind = "text"
+default = "Lyra"
+sentence = "What the assistant calls itself. It learns the box's name from the placement document, not from here."
+
+[[knob]]
+name = "assistant.house_rules"
+group = "assistant"
+title = "House rules"
+kind = "text_long"
+default = ""
+sentence = "Added to what the assistant already knows about itself. Say what this household wants, not how the tools work — that part stays true on its own as the tools change."
+
+[[knob]]
+name = "assistant.tools"
+group = "assistant"
+title = "Tools it may use"
+kind = "set_of"
+default = []
+sentence = "Every tool is on unless you turn one off. A shell is not in this list — see below."
+env = ["TAVLA_TOOL_WHITELIST", "TOOL_WHITELIST"]
+# Every tool the assistant has, and nothing else — `execute` is not one of
+# them here: a shell is `assistant.shell`, below, and a super's turn.
+# `tests/it/config_audit.rs` holds this list and tavla's own `TOOLS` equal, so
+# a new tool that forgets a sentence fails the build and not the keeper.
+options = [
+	{ name = "get_random_number", sentence = "Rolls a die." },
+	{ name = "get_current_time", sentence = "Checks the clock." },
+	{ name = "generate_uuid", sentence = "Makes up an identifier." },
+	{ name = "calculate_expression", sentence = "Does the arithmetic." },
+	{ name = "web_search", sentence = "Searches the web, through the engines below." },
+	{ name = "weather", sentence = "Looks up the forecast." },
+	{ name = "gen_image", sentence = "Draws a picture, on the image model." },
+	{ name = "gen_chart", sentence = "Draws a chart of some numbers." },
+	{ name = "system_info", sentence = "Says how this box is doing." },
+	{ name = "find_photos", sentence = "Asks the librarian for photos." },
+	{ name = "tell_librarian", sentence = "Tells the librarian something worth keeping." },
+	{ name = "about", sentence = "Explains what Talebox is." },
+	{ name = "views", sentence = "Builds a view of the library." },
+]
+
+[[knob]]
+name = "assistant.shell"
+group = "assistant"
+title = "A shell on this box"
+kind = "bool"
+default = false
+sentence = "Lets the assistant run commands on this machine. Off, and off is right. Even on it exists only for a super's turn — a shell is the keeper's."
+
+[[knob]]
+name = "assistant.search_engines"
+group = "assistant"
+title = "Search engines"
+kind = "set_of"
+default = ["duckduckgo", "brave", "wikipedia"]
+sentence = "Which engines the web search asks."
+env = ["TAVLA_SEARCH_ENGINES", "SEARCH_ENGINES"]
+options = [
+	{ name = "duckduckgo", sentence = "" },
+	{ name = "brave", sentence = "" },
+	{ name = "wikipedia", sentence = "" },
+	{ name = "google", sentence = "" },
+	{ name = "bing", sentence = "" },
+	{ name = "startpage", sentence = "" },
+]
+
+# ── Librarian ───────────────────────────────────────────────────────────────
+
+[[knob]]
+name = "librarian.looks_per_sweep"
+group = "librarian"
+title = "Photos looked at"
+kind = "count"
+default = 64
+sentence = "How many pictures the librarian looks at each time it wakes."
+env = ["LANLI_LOOK_BUDGET", "LOOK_BUDGET"]
+
+[[knob]]
+name = "librarian.judgments_per_sweep"
+group = "librarian"
+title = "Judgments made"
+kind = "count"
+default = 8
+sentence = "How many things it thinks hard about each time. The dear one."
+env = ["LANLI_JUDGE_BUDGET", "JUDGE_BUDGET"]
+
+[[knob]]
+name = "librarian.listens_per_sweep"
+group = "librarian"
+title = "Recordings heard"
+kind = "count"
+default = 32
+sentence = "How many recordings it transcribes each time."
+env = ["LANLI_HEAR_BUDGET", "HEAR_BUDGET"]
+
+[[knob]]
+name = "librarian.sweep_every"
+group = "librarian"
+title = "It wakes every"
+kind = "secs"
+default = 300
+sentence = "How often the librarian goes round the shelves."
+env = ["LANLI_SWEEP_SECS", "SWEEP_SECS"]
+
+# ── Media ───────────────────────────────────────────────────────────────────
+
+[[knob]]
+name = "media.guest_posts"
+group = "media"
+title = "May guests post media?"
+kind = "bool"
+default = false
+sentence = "Lets somebody with no account add a photo. Off, unless this box is a guestbook."
+
+[[knob]]
+name = "media.cache_max"
+group = "media"
+title = "Room for built versions"
+kind = "bytes"
+default = 0
+sentence = "How much disk the thumbnails and re-encodes may take before the oldest go. Zero is the binary's own answer."
+env = ["MEDIA_CACHE_MAX_BYTES", "CACHE_MAX_BYTES"]
+
+# ── Storage ─────────────────────────────────────────────────────────────────
+
+[[knob]]
+name = "storage.log_keep"
+group = "storage"
+title = "Keep the activity log"
+kind = "secs"
+default = 0
+sentence = "How far back the log goes. Zero is forever, which is the default — old records are the ones people go looking for."
+# **No alias for `LOG_RETENTION_DAYS`, on purpose.** It counted days and this
+# counts seconds, and nothing here converts units: a box whose installer
+# shipped `LOG_RETENTION_DAYS=90` would silently go from ninety days to ninety
+# seconds and eat the log it was asked to keep. An alias whose meaning is not
+# the knob's meaning is worse than no alias — the installer's line simply stops
+# being read, and the box keeps everything, which is this knob's own default
+# and the safe direction to fail in.
+env = []
+
+[[knob]]
+name = "storage.plaintext_copies"
+group = "storage"
+title = "Plain copies beside the pool"
+kind = "bool"
+default = true
+sentence = "Plain JSON dumps beside the encrypted pool. Turn it off once you trust the pool."
+env = ["DB_BACKUP_LEGACY"]
+
+[[knob]]
+name = "storage.plaintext_keep"
+group = "storage"
+title = "…and keep"
+kind = "retention"
+default = "90d,12m"
+sentence = "How many of those plain copies to keep — dailies, then monthlies."
+env = ["DB_BACKUP_KEEP"]
+
+[[knob]]
+name = "storage.scrub_every"
+group = "storage"
+title = "Check the pool every"
+kind = "secs"
+default = 86400
+sentence = "How often the box reads its own sealed copies back to make sure they are still there and still whole."
+env = ["POOL_SCRUB_EVERY_SECS"]
+
+# ── Updates ─────────────────────────────────────────────────────────────────
+
+[[knob]]
+name = "updates.channel"
+group = "updates"
+title = "Updates"
+kind = "one_of"
+default = "off"
+sentence = "Where this box looks for a newer version of itself."
+env = ["TALEBOX_UPDATE"]
+options = [
+	{ name = "off", sentence = "Nothing arrives on its own." },
+	{ name = "stable", sentence = "Releases, once they have settled." },
+	{ name = "canary", sentence = "Every release the moment it is cut — the box that finds the bugs first." },
+]

@@ -66,17 +66,19 @@ pub fn login(box_: &Node, user: &str, pass: &str) -> String {
 
 /// How long a token minted here lives.
 ///
-/// There is no env var for this: `mint` takes the box's `max_age`, which
-/// defaults to 24 hours. So a test that wants a TTL it can wait out has to
-/// set it the way the admin screen does — the whole `Settings`, because the
-/// endpoint is a PUT and not a patch.
-pub fn set_max_age(box_: &Node, admin: &str, secs: usize) {
+/// There is no env var for this: `mint` takes the box's `signin.lasts`,
+/// which defaults to 24 hours. So a test that wants a TTL it can wait out
+/// has to set it the way the settings page does — one group's worth
+/// (docs/auth_super.md, §9), which is what the door takes.
+///
+/// The keeper's door, so `admin` here has to be a super's cookie.
+pub fn set_max_age(box_: &Node, keeper: &str, secs: usize) {
 	let (status, res) = request(
 		box_.ports.auth,
 		"PUT",
 		"/settings",
-		Some(&j!({ "max_age": secs, "claims": {} }).to_string()),
-		Some(admin),
+		Some(&j!({ "group": "signin", "values": { "signin.lasts": secs } }).to_string()),
+		Some(keeper),
 	);
 	assert!(
 		status == 200 || status == 204,

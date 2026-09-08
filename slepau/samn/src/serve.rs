@@ -108,7 +108,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	));
 	// The readings' retention (docs/persistence.md): a year raw, then
 	// 5-minute means — swept on the same 2-hourly beat as the compaction
-	let compact = tokio::spawn(maintenance_service(Sweep::samn(), shutdown_rx.clone()));
+	let compact = tokio::spawn(maintenance_service(Sweep::samn, shutdown_rx.clone()));
 	let radio = tokio::spawn(radio::radio_service(
 		db.clone(),
 		shutdown_rx.clone(),

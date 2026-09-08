@@ -37,6 +37,12 @@ TAVLA_SOCKET="0.0.0.0:4008"
 TAVLA_URL="http://localhost:4008"
 TAVLA_DATA_FOLDER=".tmp/node/tavla"
 # Inference stays a configured URL, never a placement concern.
+#
+# **The installer's default, turned in Settings.** These three are the
+# `models.big` / `models.small` / `models.images` settings now
+# (`config/knobs.toml`); the spellings below are the aliases a knob nobody
+# has turned falls back to, and a keeper turning one from a phone wins over
+# them without this file changing (docs/auth_super.md, §9).
 TAVLA_UPSTREAM_URL="http://tarak:8079"
 TAVLA_UPSTREAM_SMALL_URL="http://rubendpc:8078"
 TAVLA_IMAGE_GEN_URL="http://rubendpc:8188"
@@ -72,6 +78,7 @@ LANLI_DB_BACKUP_FOLDER=".tmp/node/lanli_back"
 LANLI_UPSTREAM_SMALL_URL="http://rubendpc:8078"
 LANLI_UPSTREAM_URL="http://tarak:8079"
 # The transcriber (whisper.cpp's server): the listens. Unset means no ears.
+# The installer's default for `models.transcriber`, turned in Settings.
 LANLI_HEAR_URL="http://rubendpc:8077/inference"
 
 PROGRA_SOCKET="0.0.0.0:4010"
@@ -89,9 +96,11 @@ POOL_FOLDER=".tmp/node/pool"
 POCKET_DIR=".tmp/node/pocket"
 
 # One activity log for the box, which is what vreji's safety screen wants
-# to be reading. Its retention knob is VREJI_LOG_RETENTION_DAYS (a bare
-# LOG_RETENTION_DAYS reads too): unset or 0 keeps every record — the default,
-# and this lane's — N keeps the last N days. docs/persistence.md "Retention".
+# to be reading. How far back it goes is the `storage.log_keep` setting,
+# turned in Settings and counted in **seconds**: 0 keeps every record, which
+# is the default and this lane's. The old `LOG_RETENTION_DAYS` counted days,
+# so it is deliberately not an alias — reading it would turn "keep ninety
+# days" into "keep ninety seconds" (docs/persistence.md, "Retention").
 DB_PATH_LOG=".tmp/node/vreji_db"
 
 # The embedded dist, on the one port in the 400x block no slepau uses.

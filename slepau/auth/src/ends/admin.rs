@@ -199,25 +199,41 @@ pub async fn put_user(
 	Ok(())
 }
 
-// The box settings — what the site's `max_age` and `claims` became. The
-// keeper's, both halves (docs/auth_super.md, Decision 5): the route is in
-// the super block and the DB says so too, so a token that got past the
-// router is refused here.
+/// **The box settings** — the whole page in one answer: the schema, what is
+/// in force, where each value came from, and what each address said last
+/// time somebody dialled it (docs/auth_super.md, §9).
+///
+/// The keeper's, all of it (Decision 5): the route is in the super block and
+/// the DB says so too, so a token that got past the router is refused here.
+/// One request because the page is one page — and because auth answers 2/s
+/// per IP, so a screen that asked a door per band would 429 on a slow phone.
 pub async fn get_settings(
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
-	let db = db.read().unwrap();
-	db.assert_super(&user_claims.user)?;
-	Ok(Json(db.settings()))
+	db.read().unwrap().assert_super(&user_claims.user)?;
+	Ok(Json(auth::knobs::view()))
 }
+
+/// **One group at a time.** A phone saving the models must not clobber the
+/// sign-ins somebody set on the kitchen tablet a minute ago, and a page that
+/// posted the whole table would make every save a last-writer-wins.
+///
+/// A `null` is *back to default*: the row goes and whatever the installer's
+/// env said is what is underneath again (law 4 — a knob is a row only while
+/// it is turned).
 pub async fn put_settings(
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	Extension(ceremony): Extension<std::sync::Arc<auth::fed::Ceremony>>,
 	Extension(user_claims): Extension<UserClaims>,
-	Json(v): Json<Settings>,
+	ip: ClientIp,
+	Json(v): Json<auth::knobs::GroupSet>,
 ) -> Result<impl IntoResponse, DbError> {
-	db.write().unwrap().mod_settings(&user_claims.user, v)?;
+	let node = ceremony.me().unwrap_or_default();
+	let mut db = db.write().unwrap();
+	db.mod_knobs(&user_claims.user, &node, &v)?;
 	auth::serve::conf().notify_saved();
+	log_actor("auth_settings", ip.0, &user_claims.user);
 	Ok(())
 }
 

@@ -58,10 +58,10 @@ pub fn routes() -> Router {
 		.route("/release/arch/{file}", get(arch))
 }
 
-/// The channel these routes read. `TALEBOX_UPDATE`, defaulting to
-/// `stable` — see [`update::channel_from_env`] for why the default
-/// differs from the self-update loop's.
-fn name() -> String { update::channel_from_env().unwrap_or_else(|| STABLE.into()) }
+/// The channel these routes read. `updates.channel`, defaulting to
+/// `stable` — see [`update::channel`] for why the default differs from the
+/// self-update loop's.
+fn name() -> String { update::channel().unwrap_or_else(|| STABLE.into()) }
 
 /// This node's channel, or the response saying why it hasn't got one.
 fn channel() -> Result<Channel<'static>, Response> {

@@ -10,6 +10,7 @@ pub mod fenced;
 pub mod gossip;
 pub mod http;
 pub mod init;
+pub mod knobs;
 pub mod node;
 pub mod proquint;
 pub mod push;

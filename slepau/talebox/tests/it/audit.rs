@@ -20,3 +20,43 @@ pub(crate) fn read(rest: &str) -> String {
 	fs::read_to_string(repo(rest))
 		.unwrap_or_else(|err| panic!("{rest} should be readable: {err}"))
 }
+
+/// **Every `.rs` in the workspace**, as `(repo-relative path, text)`.
+///
+/// For the audits that ask "does anything still do X?" — a question a grep
+/// answers in a shell and nothing answers in CI. Skips `target/` and the
+/// app's own workspace, which are build output and not this workspace's
+/// source.
+pub(crate) fn rust_sources() -> Vec<(String, String)> {
+	fn walk(dir: &PathBuf, root: &PathBuf, out: &mut Vec<(String, String)>) {
+		let Ok(entries) = fs::read_dir(dir) else {
+			return;
+		};
+		for entry in entries.flatten() {
+			let path = entry.path();
+			let name = entry.file_name();
+			let name = name.to_string_lossy();
+			if path.is_dir() {
+				if matches!(
+					name.as_ref(),
+					"target" | ".git" | "node_modules" | "app" | ".tmp"
+				) {
+					continue;
+				}
+				walk(&path, root, out);
+			} else if name.ends_with(".rs")
+				&& let Ok(text) = fs::read_to_string(&path)
+			{
+				let rel = path
+					.strip_prefix(root)
+					.map(|p| p.to_string_lossy().into_owned())
+					.unwrap_or_else(|_| path.to_string_lossy().into_owned());
+				out.push((rel, text));
+			}
+		}
+	}
+	let root = repo("");
+	let mut out = vec![];
+	walk(&root, &root, &mut out);
+	out
+}

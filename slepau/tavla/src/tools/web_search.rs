@@ -87,7 +87,7 @@ pub async fn run(args: Value, ctx: &ToolContext) -> Value {
 		.map(|name| EngineRef::new(name.as_str(), "general"))
 		.collect();
 	if engine_refs.is_empty() {
-		return json!({"error": "No search engines configured (tools.search_engines)"});
+		return json!({"error": "No search engines are on — a super turns some on in Settings."});
 	}
 
 	let search_query = SearchQuery {

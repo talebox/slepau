@@ -20,7 +20,7 @@
 
 use clap::{Parser, Subcommand};
 use env_logger::Env;
-use talebox::{VERSION, doc, first_boot, serve, spine, status, update};
+use talebox::{VERSION, doc, first_boot, serve, settings, spine, status, update};
 
 #[derive(Parser)]
 #[command(
@@ -51,6 +51,9 @@ enum Cmd {
 	/// A stopped box's spine, read straight off the file: ls / cat / oplog /
 	/// export / verify / compact — the inspection door db.json used to be.
 	Spine(spine::SpineArgs),
+	/// The box's settings, from a shell — list them, read one, turn one, or
+	/// put one back to the default. A running box is turned from the page.
+	Settings(settings::SettingsArgs),
 	/// Move a dataset's pen to another node — the spelling the plan uses.
 	///
 	/// The same command as `talebox doc checkout`, which is where the code
@@ -100,6 +103,16 @@ fn main() {
 		Some(Cmd::Spine(args)) => {
 			first_boot::node_env();
 			if let Err(err) = spine::run(args) {
+				eprintln!("{err}");
+				std::process::exit(1);
+			}
+		},
+		// The same, for the one file every service on the box reads its
+		// settings from. `node_env` for the same reason: `KNOBS_PATH` sits
+		// beside *this box's* pool.
+		Some(Cmd::Settings(args)) => {
+			first_boot::node_env();
+			if let Err(err) = settings::run(args) {
 				eprintln!("{err}");
 				std::process::exit(1);
 			}

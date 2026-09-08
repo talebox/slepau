@@ -29,7 +29,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::utils::{LockedAtomic, get_secs};
+use common::{
+	knobs,
+	utils::{LockedAtomic, get_secs},
+};
 use log::warn;
 use serde_json::{Value, json};
 
@@ -42,24 +45,6 @@ use crate::{
 	look, tier2,
 	vectors::{self, VectorFile},
 };
-
-/// The judgment's default per-sweep call cap: the big model answers one
-/// request at a time, ~20 s each, and a person's own question outranks
-/// the librarian's. Eight per five-minute sweep is a machine's first
-/// pass in a day or two, cached forever after. (`LANLI_JUDGE_BUDGET`
-/// tunes it; no `LANLI_UPSTREAM_URL` means zero calls regardless.)
-pub const DEFAULT_JUDGE_BUDGET: u64 = 8;
-
-/// The look's default per-sweep cap — one thumb a second on a household
-/// box, so a sweep's looks fit inside the sweep's own cadence.
-/// (`LANLI_LOOK_BUDGET` tunes it; no `LANLI_UPSTREAM_SMALL_URL` means zero
-/// looks regardless.)
-pub const DEFAULT_LOOK_BUDGET: u64 = 64;
-
-/// The listen's default per-sweep cap — a minute of sound is half a
-/// second on a household's whisper box, and the excerpt itself is one
-/// ffmpeg run; a drop of a hundred tracks clears in a few sweeps.
-pub const DEFAULT_HEAR_BUDGET: u64 = 32;
 
 /// The byte lease's default cap — text worth embedding fits in 256 KiB;
 /// what doesn't is skipped with a named reason, never streamed whole.
@@ -160,12 +145,67 @@ pub fn room_taken(db: &LockedAtomic<DB>) {
 /// 404 from a box that doesn't serve `/v1/models` — only silence (a
 /// timeout, a refused connection) says no.
 pub async fn awake(client: &reqwest::Client, upstream: &str) -> bool {
-	client
+	let said = client
 		.get(format!("{}/v1/models", upstream.trim_end_matches('/')))
 		.timeout(std::time::Duration::from_secs(PROBE_SECS))
 		.send()
-		.await
-		.is_ok()
+		.await;
+	// The probe is a dial like any other: what it heard is what the
+	// settings page reports, so nobody needs a door that dials on request.
+	match &said {
+		Ok(_) => knobs::record(BIG, true, ""),
+		Err(err) => knobs::record(BIG, false, &why(err)),
+	}
+	said.is_ok()
+}
+
+/// The three addresses lanli dials, by knob name — one spelling, not one
+/// per call site.
+pub const BIG: &str = "models.big";
+pub const SMALL: &str = "models.small";
+pub const TRANSCRIBER: &str = "models.transcriber";
+
+/// A transport failure in one line, for the settings page: reqwest says
+/// the whole chain of causes, and the page has room for a sentence.
+fn why(err: &reqwest::Error) -> String {
+	let mut source: &dyn std::error::Error = err;
+	while let Some(next) = source.source() {
+		source = next;
+	}
+	source.to_string()
+}
+
+/// What an address said this pass, written through
+/// [`knobs::record`] so the settings page can say *answered 3 min ago*
+/// without any service growing a door that dials on request.
+///
+/// **Answering is not agreeing**: a 500 from a model that is *there* is an
+/// answer, and only silence — a refused connection, a timeout — is not. A
+/// silence is always written, because a pass that went well and then lost
+/// the box should carry the losing; an answer is written once a pass,
+/// since sixty-four looks are one address's word, not sixty-four rows.
+struct Dial {
+	knob: &'static str,
+	answered: bool,
+}
+
+impl Dial {
+	fn on(knob: &'static str) -> Self {
+		Self {
+			knob,
+			answered: false,
+		}
+	}
+
+	/// It said something — any status at all.
+	fn answered(&mut self) {
+		if !std::mem::replace(&mut self.answered, true) {
+			knobs::record(self.knob, true, "");
+		}
+	}
+
+	/// It said nothing, and this is the one line why.
+	fn silent(&self, why: &str) { knobs::record(self.knob, false, why); }
 }
 
 /// Everything the pass needs from outside, so tests can point it at fake
@@ -173,64 +213,72 @@ pub async fn awake(client: &reqwest::Client, upstream: &str) -> bool {
 #[derive(Clone, Default)]
 pub struct PassEnv {
 	/// Where media listens — the byte lease's and the thumb's base, and
-	/// the receipt pass's doors.
+	/// the receipt pass's doors. Plumbing, not a setting: it is *where the
+	/// box's own service is*, and it stays on the environment.
 	pub media: Option<String>,
-	/// The small model's chat upstream (`LANLI_UPSTREAM_SMALL_URL`),
-	/// OpenAI-shaped, multimodal: the looks and the reads.
+	/// The small model's chat upstream (`models.small`), OpenAI-shaped,
+	/// multimodal: the looks and the reads.
 	pub chat: Option<String>,
-	/// The household's big model box (`LANLI_UPSTREAM_URL`): the
-	/// judgments, the answer reader, and `/v1/embeddings` when it has
-	/// them. The landlord clause lives here — a cloud URL is the
-	/// household's config choice; lanli treats it as a URL and meters it
-	/// visibly.
+	/// The household's big model box (`models.big`): the judgments, the
+	/// answer reader, and `/v1/embeddings` when it has them. The landlord
+	/// clause lives here — a cloud URL is the household's own choice;
+	/// lanli treats it as a URL and meters it visibly.
 	pub upstream: Option<String>,
+	/// `models.small_name` — what to ask the small one by.
 	pub small_model: String,
+	/// `models.embed_name` — what turns words into numbers.
 	pub embed_model: String,
+	/// `models.big_name` — what to ask the big one by.
 	pub big_model: String,
-	/// `LANLI_JUDGE_BUDGET` — group judgments per sweep.
+	/// `librarian.judgments_per_sweep` — group judgments per sweep.
 	pub judge_budget: u64,
-	/// `LANLI_LOOK_BUDGET` — looks and reads per sweep.
+	/// `librarian.looks_per_sweep` — looks and reads per sweep.
 	pub look_budget: u64,
-	/// The transcriber's door (`LANLI_HEAR_URL`), the whole URL —
+	/// The transcriber's door (`models.transcriber`), the whole URL —
 	/// whisper.cpp's `/inference` or an OpenAI-shaped
 	/// `/v1/audio/transcriptions`: the listens. Unset means no ears.
 	pub hear: Option<String>,
-	/// `LANLI_HEAR_MODEL` — named in the form when the door wants one.
+	/// `models.transcriber_name` — named in the form when the door wants
+	/// one.
 	pub hear_model: Option<String>,
-	/// `LANLI_HEAR_KEY` — a bearer token, when the door wants one.
+	/// `models.transcriber_key` — a bearer token, when the door wants one.
 	pub hear_key: Option<String>,
-	/// `LANLI_HEAR_BUDGET` — listens per sweep.
+	/// `librarian.listens_per_sweep` — listens per sweep.
 	pub hear_budget: u64,
-	/// `LANLI_BLOB_MAX` — the lease's size cap, bytes.
+	/// `LANLI_BLOB_MAX` — the lease's size cap, bytes. A tuning constant,
+	/// not a setting: it stays on the environment.
 	pub blob_max: u64,
 	/// The savefile's path — the vector sidecars live beside it.
 	pub db_path: String,
 }
 
 impl PassEnv {
+	/// The settings this pass runs on, **read fresh every sweep**
+	/// (`common::knobs`, mtime-cached at a second): a keeper who points the
+	/// big model somewhere else from a phone is heard on the next sweep,
+	/// with nothing to restart. The paths around it — media's address, the
+	/// savefile, the lease's cap — are plumbing and tuning, and stay where
+	/// they were.
 	pub fn from_env() -> Self {
-		let set = |name: &str| crate::var(name).filter(|v| !v.is_empty());
-		let num = |name: &str, default: u64| {
-			set(name).and_then(|v| v.parse().ok()).unwrap_or(default)
-		};
+		// Empty is "nobody has said" for these two, the same as an address:
+		// the transcriber's form simply leaves the field out.
+		let said = |v: String| Some(v).filter(|v| !v.is_empty());
 		Self {
 			media: crate::media_url(),
-			chat: set("UPSTREAM_SMALL_URL"),
-			upstream: set("UPSTREAM_URL"),
-			small_model: set("SMALL_MODEL")
-				.or_else(|| set("TIER2_MODEL"))
-				.unwrap_or_else(|| "household-small".into()),
-			embed_model: set("EMBED_MODEL").unwrap_or_else(|| "household-embed".into()),
-			big_model: set("JUDGE_MODEL")
-				.or_else(|| set("TIER4_MODEL"))
-				.unwrap_or_else(|| "household-big".into()),
-			judge_budget: num("JUDGE_BUDGET", DEFAULT_JUDGE_BUDGET),
-			look_budget: num("LOOK_BUDGET", DEFAULT_LOOK_BUDGET),
-			hear: set("HEAR_URL"),
-			hear_model: set("HEAR_MODEL"),
-			hear_key: set("HEAR_KEY"),
-			hear_budget: num("HEAR_BUDGET", DEFAULT_HEAR_BUDGET),
-			blob_max: num("BLOB_MAX", DEFAULT_BLOB_MAX),
+			chat: knobs::url("models.small"),
+			upstream: knobs::url("models.big"),
+			small_model: knobs::text("models.small_name"),
+			embed_model: knobs::text("models.embed_name"),
+			big_model: knobs::text("models.big_name"),
+			judge_budget: knobs::count("librarian.judgments_per_sweep"),
+			look_budget: knobs::count("librarian.looks_per_sweep"),
+			hear: knobs::url("models.transcriber"),
+			hear_model: said(knobs::text("models.transcriber_name")),
+			hear_key: said(knobs::text("models.transcriber_key")),
+			hear_budget: knobs::count("librarian.listens_per_sweep"),
+			blob_max: crate::var("BLOB_MAX")
+				.and_then(|v| v.parse().ok())
+				.unwrap_or(DEFAULT_BLOB_MAX),
 			db_path: crate::serve::conf().db_path.clone(),
 		}
 	}
@@ -503,6 +551,7 @@ async fn judge_pass(
 
 	let mut landed = false;
 	let mut upstream_down = false;
+	let mut dial = Dial::on(BIG);
 	for c in queue {
 		if left.beneath(&c.group.id) {
 			continue; // a leave landed above it this very pass
@@ -525,6 +574,12 @@ async fn judge_pass(
 						.json(&judge::request_body(&env.big_model, &c.input))
 						.send()
 						.await;
+					// The address's last word, for the settings page. A 500 is
+					// still a word; only a silence isn't.
+					match &reply {
+						Ok(_) => dial.answered(),
+						Err(err) => dial.silent(&why(err)),
+					}
 					let reply = match reply {
 						Err(err) => {
 							// A timeout is the usual shape: the call sat behind
@@ -728,22 +783,38 @@ pub fn answer_text(reply: &Value) -> Option<String> {
 	message["content"].as_str().map(str::to_string)
 }
 
-pub(crate) async fn ask_chat(
+/// One chat call, and whether the address said anything at all — the
+/// distinction [`Dial`] is about, which a plain error string loses: `Err`
+/// carries `true` when the model spoke and the answer was no good, `false`
+/// when nothing spoke.
+pub(crate) async fn ask_chat_heard(
 	client: &reqwest::Client,
 	base: &str,
 	body: &Value,
-) -> Result<Value, String> {
+) -> Result<Value, (bool, String)> {
 	let url = format!("{}/v1/chat/completions", base.trim_end_matches('/'));
 	let res = client
 		.post(&url)
 		.json(body)
 		.send()
 		.await
-		.map_err(|err| err.to_string())?;
+		.map_err(|err| (false, why(&err)))?;
 	if !res.status().is_success() {
-		return Err(format!("{url}: {}", res.status()));
+		return Err((true, format!("{url}: {}", res.status())));
 	}
-	res.json().await.map_err(|err| err.to_string())
+	res.json().await.map_err(|err| (true, err.to_string()))
+}
+
+/// The same call with only the reason kept — what the `/when` reader
+/// wants, since its address is the big model as often as the small one.
+pub(crate) async fn ask_chat(
+	client: &reqwest::Client,
+	base: &str,
+	body: &Value,
+) -> Result<Value, String> {
+	ask_chat_heard(client, base, body)
+		.await
+		.map_err(|(_, why)| why)
 }
 
 // ── the look ────────────────────────────────────────────────────────────
@@ -794,6 +865,7 @@ async fn look_pass(
 	});
 	let queue: Vec<B3> = queue.into_iter().map(|(b3, _)| b3).collect();
 	let mut landed = false;
+	let mut dial = Dial::on(SMALL);
 
 	for b3 in queue {
 		let (kind, name, tagged, heard) = {
@@ -932,12 +1004,22 @@ async fn look_pass(
 		};
 
 		stats.look_calls += 1;
-		let reply = match ask_chat(client, chat, &body).await {
-			Err(err) => {
+		let reply = match ask_chat_heard(client, chat, &body).await {
+			Err((answered, err)) => {
+				// It spoke and refused, or it never spoke: the page shows the
+				// difference, so record it before we give up on this sweep.
+				if answered {
+					dial.answered();
+				} else {
+					dial.silent(&err);
+				}
 				warn!("Couldn't reach the household model ({err}); the rest waits.");
 				return landed;
 			},
-			Ok(reply) => reply,
+			Ok(reply) => {
+				dial.answered();
+				reply
+			},
 		};
 		let content = answer_text(&reply);
 		let tokens = reply["usage"]["total_tokens"].as_u64().unwrap_or(0);
@@ -1002,6 +1084,7 @@ async fn hear_pass(
 	});
 	let queue: Vec<B3> = queue.into_iter().map(|(b3, _)| b3).collect();
 	let mut landed = false;
+	let mut dial = Dial::on(TRANSCRIBER);
 	let model = env
 		.hear_model
 		.clone()
@@ -1088,10 +1171,15 @@ async fn hear_pass(
 		stats.hear_calls += 1;
 		let res = match req.send().await {
 			Err(err) => {
+				dial.silent(&why(&err));
 				warn!("Couldn't reach the transcriber ({err}); the rest waits.");
 				return landed;
 			},
-			Ok(res) => res,
+			Ok(res) => {
+				// It is there, whatever it thinks of this minute of sound.
+				dial.answered();
+				res
+			},
 		};
 		if !res.status().is_success() {
 			warn!(
@@ -1341,6 +1429,80 @@ mod tests {
 		assert_eq!(db.read().unwrap().patience, crate::db::Patience::default());
 	}
 
+	/// Every name the pass asks the box for is a name the box's table has.
+	/// A typo would resolve to nothing at all — quietly, forever, with the
+	/// librarian idling and nobody able to say why.
+	#[test]
+	fn every_setting_the_pass_asks_for_is_in_the_table() {
+		for name in [
+			"models.big",
+			"models.big_name",
+			"models.small",
+			"models.small_name",
+			"models.embed_name",
+			"models.transcriber",
+			"models.transcriber_name",
+			"models.transcriber_key",
+			"librarian.judgments_per_sweep",
+			"librarian.looks_per_sweep",
+			"librarian.listens_per_sweep",
+		] {
+			assert!(
+				common::knobs::schema().of(name).is_some(),
+				"{name} isn't a setting"
+			);
+		}
+	}
+
+	/// A box nobody has told about a model: three empty addresses, so the
+	/// looks, the listens and the judgments all idle — and the names and
+	/// the budgets are already there for the day one arrives. Pinned off
+	/// the table rather than off the environment, since these are the very
+	/// defaults the code no longer carries.
+	#[test]
+	fn nothing_said_is_three_empty_addresses_and_the_tables_budgets() {
+		let none = std::collections::BTreeMap::new();
+		let said = |name: &str| common::knobs::resolve_from(name, &none, |_| None).0;
+		for address in ["models.big", "models.small", "models.transcriber"] {
+			assert_eq!(said(address), json!(""), "{address}");
+		}
+		assert_eq!(said("models.big_name"), json!("household-big"));
+		assert_eq!(said("models.small_name"), json!("household-small"));
+		assert_eq!(said("models.embed_name"), json!("household-embed"));
+		assert_eq!(said("librarian.judgments_per_sweep"), json!(8));
+		assert_eq!(said("librarian.looks_per_sweep"), json!(64));
+		assert_eq!(said("librarian.listens_per_sweep"), json!(32));
+	}
+
+	/// The installer's old spellings still reach the same settings — a
+	/// shipped box boots off them, and `TIER2_MODEL`/`TIER4_MODEL` are the
+	/// two the code used to fall back to by hand.
+	#[test]
+	fn the_installers_old_spellings_still_reach_the_same_settings() {
+		let none = std::collections::BTreeMap::new();
+		let from = |name: &'static str, spelling: &'static str, raw: &'static str| {
+			common::knobs::resolve_from(name, &none, move |asked| {
+				(asked == spelling).then(|| raw.to_string())
+			})
+		};
+		for (name, spelling, raw) in [
+			("models.big", "LANLI_UPSTREAM_URL", "http://tarak:8080"),
+			("models.small_name", "TIER2_MODEL", "qwen-small"),
+			("models.big_name", "TIER4_MODEL", "qwen-big"),
+			(
+				"models.transcriber",
+				"HEAR_URL",
+				"http://tarak:8081/inference",
+			),
+		] {
+			let (value, origin) = from(name, spelling, raw);
+			assert_eq!(value, json!(raw), "{name} off {spelling}");
+			assert_eq!(origin, common::knobs::Origin::Env {
+				name: spelling.into(),
+			});
+		}
+	}
+
 	use std::sync::{
 		Arc, RwLock,
 		atomic::{AtomicUsize, Ordering},
@@ -1500,12 +1662,15 @@ mod tests {
 			small_model: "fake-small".into(),
 			embed_model: "fake-embed".into(),
 			big_model: "fake-big".into(),
-			judge_budget: DEFAULT_JUDGE_BUDGET,
-			look_budget: DEFAULT_LOOK_BUDGET,
+			// The table's own numbers, written out: a test that read the
+			// knobs would be a test of whatever this box happens to be set
+			// to (`config/knobs.toml`, the librarian's three budgets).
+			judge_budget: 8,
+			look_budget: 64,
 			hear: Some(format!("{base}/inference")),
 			hear_model: None,
 			hear_key: None,
-			hear_budget: DEFAULT_HEAR_BUDGET,
+			hear_budget: 32,
 			blob_max: DEFAULT_BLOB_MAX,
 			db_path: dir.join("db.json").to_string_lossy().into_owned(),
 		}

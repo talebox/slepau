@@ -1,8 +1,6 @@
 use axum::response::IntoResponse;
 use hyper::StatusCode;
 use lazy_static::lazy_static;
-use log::error;
-use pool::scrub::Retention;
 use proquint::Quintable;
 use rand::random;
 use regex::Regex;
@@ -99,19 +97,11 @@ lazy_static! {
 		.unwrap_or_else(|_| default_pool_folder(
 			&env::var("DB_PATH").unwrap_or_else(|_| "db.json".into())
 		));
-	/// Keep writing the 2-hourly plaintext JSON dumps into
-	/// [`DB_BACKUP_FOLDER`]. On by default; an operator who trusts the
-	/// pool sets `DB_BACKUP_LEGACY=0` and the plaintext beside the
-	/// ciphertext stops appearing.
-	pub static ref DB_BACKUP_LEGACY: bool = env::var("DB_BACKUP_LEGACY")
-		.map(|v| !matches!(v.trim(), "" | "0" | "false" | "no" | "off"))
-		.unwrap_or(true);
-	/// How long those plaintext dumps are kept, in the pool's own
-	/// `"<n>d,<n>m"` retention shape — one policy, read in two places.
-	pub static ref DB_BACKUP_KEEP: Retention = env::var("DB_BACKUP_KEEP")
-		.ok()
-		.and_then(|v| v.parse().map_err(|err| error!("DB_BACKUP_KEEP: {err}")).ok())
-		.unwrap_or_default();
+	// The plaintext dumps' two settings — whether to write them and how
+	// long to keep them — used to be `DB_BACKUP_LEGACY`/`DB_BACKUP_KEEP`
+	// statics here. They are knobs now (`storage.plaintext_copies`,
+	// `storage.plaintext_keep`), read per pass by the one loop that owns
+	// them: `crate::init::backup`.
 }
 
 /// Deliberately *not* [`standardize`]: dataset names persist in pool

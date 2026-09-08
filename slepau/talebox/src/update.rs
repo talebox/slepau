@@ -54,10 +54,17 @@
 //!
 //! ## Configuration
 //!
+//! The channel is a **setting**, not an env var: `updates.channel`
+//! (`config/knobs.toml`), asked once a tick by [`channel`]. `off` — the
+//! default, and what a dev run wants — means the tick does nothing, and
+//! the loop is still there, so a box that shipped `off` can be turned on
+//! from a phone without anybody finding a shell. `TALEBOX_UPDATE` is the
+//! installer's spelling of the same thing and still works.
+//!
 //! | env | default | meaning |
 //! |---|---|---|
-//! | `TALEBOX_UPDATE` | unset | the channel to follow (`stable`, `canary`). Unset or `off`/`0` and the loop never spawns — which is what a dev run wants |
-//! | `TALEBOX_UPDATE_SECS` | `3600` | how often to look |
+//! | `TALEBOX_UPDATE` | `off` | the installer's alias for `updates.channel` (`stable`, `canary`) |
+//! | `TALEBOX_UPDATE_SECS` | `3600` | how often to look; tuning, no UI |
 //! | `TALEBOX_BINARY` | `current_exe()` | the binary to re-exec, for a supervisor that puts it somewhere else |
 
 use std::{
@@ -311,18 +318,30 @@ pub fn request_restart(shutdown_tx: &watch::Sender<()>, why: &str) {
 /// Whether the shutdown now finishing was a restart rather than a stop.
 pub fn restart_pending() -> bool { RESTART.load(Ordering::SeqCst) }
 
-/// The channel this node follows, or `None` for a node that follows none.
+/// The channel this node follows **right now**, or `None` for a node that
+/// follows none.
+///
+/// Asked per tick, never kept: `updates.channel` is a setting, and the
+/// point of it being one is that a keeper turns updates on from a phone and
+/// the box is following the channel by the next look.
 ///
 /// [`crate::release`] reads the same name but treats `None` as `stable`:
 /// handing a phone the family's APK is not the same decision as replacing
 /// this box's own binary, and a node that has opted out of the second
 /// still serves the first.
-pub fn channel_from_env() -> Option<String> {
-	match env::var("TALEBOX_UPDATE") {
-		Ok(v) if !matches!(v.trim(), "" | "0" | "off" | "false" | "no") => {
-			Some(v.trim().to_owned())
-		},
-		_ => None,
+pub fn channel() -> Option<String> { named(&common::knobs::text("updates.channel")) }
+
+/// [`channel`]'s rule over an answer somebody else read — separable so the
+/// spellings are pinned by a test that isn't racing every other test in the
+/// process for one env var.
+///
+/// `off` is the schema's default and the word the page shows; the rest are
+/// what installers have written into `TALEBOX_UPDATE` over the years and
+/// what a hand-edited file might still say.
+fn named(said: &str) -> Option<String> {
+	match said.trim() {
+		"" | "0" | "off" | "false" | "no" => None,
+		v => Some(v.to_owned()),
 	}
 }
 
@@ -356,7 +375,7 @@ pub fn reexec(paths: &Paths) -> std::io::Error {
 	err
 }
 
-/// The poll loop, or `None` when this node doesn't follow a channel.
+/// The poll loop, with nothing standing in front of it.
 ///
 /// [`spawn_gated`] with nothing to wait for. A single-node box, and a
 /// federated one whose release carries no gate, take a new build the moment
@@ -384,12 +403,16 @@ pub fn spawn(
 /// The predicate is a plain `Fn`, so anything it wants to remember across
 /// ticks it must own — the loop keeps no state on its behalf beyond the
 /// version it has staged.
+///
+/// **It always spawns.** A box following no channel gets a loop whose every
+/// tick does nothing, which costs one sleeping task and buys the thing a
+/// shipped `off` used to make impossible: somebody turns updates on in
+/// Settings, and this box starts looking without a restart.
 pub fn spawn_gated(
 	shutdown_tx: watch::Sender<()>,
 	mut shutdown_rx: watch::Receiver<()>,
 	may_install: impl Fn(&Release) -> bool + Send + Sync + 'static,
 ) -> Option<JoinHandle<()>> {
-	let channel = channel_from_env()?;
 	let paths = match Paths::resolve() {
 		Ok(v) => v,
 		Err(err) => {
@@ -399,16 +422,24 @@ pub fn spawn_gated(
 			return None;
 		},
 	};
+	// Tuning, so it stays env: nobody turns the poll interval from a phone.
 	let secs = env::var("TALEBOX_UPDATE_SECS")
 		.ok()
 		.and_then(|v| v.parse().ok())
 		.filter(|v| *v > 0)
 		.unwrap_or(CHECK_SECS);
 
-	info!(
-		"[talebox] Following the '{channel}' channel, every {secs}s ({:?}).",
-		paths.current
-	);
+	// What the channel says now, so the box announces itself at boot exactly
+	// as it always did — and says a word later only when the answer changes.
+	// A box with updates off says nothing, which is what a dev run wants.
+	let mut following = channel();
+	if let Some(name) = &following {
+		info!(
+			"[talebox] Following the '{name}' channel, every {secs}s ({:?}).",
+			paths.current
+		);
+	}
+
 	Some(tokio::spawn(async move {
 		// The deploy's nudge: `release deploy` sends a SIGHUP after its
 		// import, and the sleep ends now instead of at the next tick.
@@ -438,7 +469,28 @@ pub fn spawn_gated(
 				_ = tokio::time::sleep(Duration::from_secs(wait)) => {},
 				_ = nudged => info!("[talebox] Nudged; checking the channel now."),
 			}
-			match poll_once(&paths, &channel, &may_install, &mut staged).await {
+			// The setting, every tick. Turn updates on from a phone and the
+			// next look is against the channel you picked; turn them off and
+			// this loop goes back to costing one sleeping task.
+			let said = channel();
+			if said != following {
+				match &said {
+					Some(name) => info!(
+						"[talebox] Following the '{name}' channel, every {secs}s ({:?}).",
+						paths.current
+					),
+					None => info!("[talebox] Updates are off; nothing arrives on its own."),
+				}
+				following = said;
+				// A build staged off the channel we just left isn't an answer
+				// to the one we're on now.
+				staged = None;
+				announced = None;
+			}
+			let Some(name) = following.as_deref() else {
+				continue;
+			};
+			match poll_once(&paths, name, &may_install, &mut staged).await {
 				Outcome::Unchanged => announced = None,
 				Outcome::Staged(version) => {
 					// Once per build, not once a tick: a held node saying the
@@ -645,6 +697,26 @@ mod tests {
 		assert_eq!(paths.dir, PathBuf::from("/opt/node"));
 		assert_eq!(paths.binary, "talebox-arm");
 		unsafe { env::remove_var("TALEBOX_BINARY") };
+	}
+
+	/// The loop is always there now, so `off` has to be a word the tick
+	/// understands rather than a reason not to exist. Every spelling an
+	/// installer has ever written into `TALEBOX_UPDATE` means the same
+	/// thing, and the schema's own default — `off` — is one of them.
+	#[test]
+	fn off_is_a_channel_the_tick_does_nothing_about() {
+		for said in ["off", "", "  ", "0", "false", "no"] {
+			assert_eq!(named(said), None, "'{said}' is not a channel");
+		}
+		assert_eq!(named("stable"), Some("stable".into()));
+		assert_eq!(named(" canary "), Some("canary".into()), "typed by hand");
+	}
+
+	/// …and a box nobody has turned follows none, which is what keeps a
+	/// dev run and this very test binary from looking for a release.
+	#[test]
+	fn an_unturned_box_follows_no_channel() {
+		assert_eq!(channel(), None);
 	}
 
 	#[test]

@@ -60,8 +60,10 @@ pub struct AppState {
 pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let conf = conf();
 	let config = AppConfig::from_env();
-	if config.upstream_url.is_empty() {
-		warn!("No TAVLA_UPSTREAM_URL; chat turns will answer with an error.");
+	// A box with no model still boots — the refusal is at the turn, and a
+	// super can name one from Settings without restarting anything.
+	if config.upstream_url().is_empty() {
+		warn!("No model yet; chats say so until a super sets one up in Settings.");
 	}
 	if config.media_url.is_none() {
 		warn!(

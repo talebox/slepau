@@ -252,7 +252,7 @@ pub async fn forward(State(state): State<AppState>, req: Request) -> Response {
 		.map(|pq| pq.as_str())
 		.unwrap_or("");
 	let path = path.strip_prefix("/tavla").unwrap_or(path);
-	let upstream = format!("{}{}", state.config.upstream_url, path);
+	let upstream = format!("{}{}", state.config.upstream_url(), path);
 	let method = req.method().clone();
 
 	// Prepare headers: drop host and content-length (reqwest recomputes them)

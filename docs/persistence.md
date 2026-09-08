@@ -55,11 +55,28 @@ the batch lane), verified one-time import, ≈0 acked loss. That is the model.
    optimization *of* the log, not the storage model.
 4. **Policy is code, config is a CLI away, data is neither.** Defaults ship in
    the binary and retune with it; the sanctioned knobs live behind the CLI/
-   admin door; neither rides inside the data store. A knob is a config row
-   *only while it's turned*: auth's `max_age` reset to "the default" drops
-   its row, so every box nobody configured follows the binary — and a box
-   restored from a pool head comes back on the code default, its knobs a
-   `talebox spine <service> config` away.
+   admin door; neither rides inside the data store. A knob is a row *only
+   while it's turned*: a setting put back to "the default" drops its row, so
+   every box nobody configured follows the binary.
+
+   **Amended 2026-09-08** (`docs/auth_super.md`, §9). The knobs are now one
+   store, `knobs.json`, beside the pool — `config/knobs.toml` says what a
+   setting *is* and holds every default, and `common::knobs` resolves
+   `row → env → default`, so a keeper's phone beats what the installer
+   shipped and *back to default* uncovers the env underneath rather than
+   freezing today's number. Every service reads that file off the disk the
+   way it reads `keys/`; **auth is the only writer**, which is what keeps it
+   out of the data store and out of the wire both. The defaults still ship in
+   the binary — they ship in the table the binary bakes in.
+
+   And the half that changes: **a box restored from a head comes back with
+   its choices, not on the code default.** Auth seals `knobs.json` as
+   `<node>/knobs` on every save and materializes it at boot when the disk has
+   none. Knobs are neither policy nor data — they are the box's *choices* —
+   and the keeper who set eight things up on a Sunday should not do it again
+   after a restore. The prefix rule fences `knobs` to its own node, and the
+   dataset pickers leave it out: a pen on another box's choices means
+   nothing.
 5. **Transactional container, greppable rows, swappable encoding.** The
    problem with JSON was never JSON — it was one giant JSON file as a write
    unit. JSON rows inside redb keep atomic partial writes and human-readable

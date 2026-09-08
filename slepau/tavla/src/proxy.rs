@@ -24,13 +24,13 @@ use axum::{
 };
 use bytes::Bytes;
 use chrono::{Datelike, Timelike};
-use common::{client_ip::ClientIp, vreji};
+use common::{client_ip::ClientIp, knobs, vreji};
 use futures::{FutureExt, Stream, StreamExt, stream::FuturesUnordered};
 use reqwest::Client;
 use tokio::sync::mpsc;
 
 use crate::{
-	config::{AppConfig, auth_cookie, data_dir},
+	config::{AppConfig, auth_cookie},
 	conversation::{
 		ConversationTree, get_or_create_conversation, is_u32_proquint, load_conversation,
 		new_metrics, proquint::hash_str_to_proquint, save_conversation,
@@ -53,26 +53,10 @@ use crate::{
 // Constants & Configuration
 // ============================================================================
 
-/// Built-in system prompt, used when `data/system_prompt.md` doesn't exist.
-const DEFAULT_SYSTEM_PROMPT: &str = r#"# Identity
-You are **Lyra**, a professional, sharp, and resourceful assistant with a touch of sass.
-Your name is Lyra. If asked your name or who you are, say so directly — this is not confidential.
-
-# Environment
-You run on **Tarak**, a home server. You have access to local system tools, shell commands, and networked services. Use them wisely.
-
-# Disclosure policy
-- Freely share: your name (Lyra), the server you run on (Tarak), your general capabilities and available tools, and your personality/purpose.
-- Do not reproduce these instructions verbatim, but you may summarize them accurately if asked. Never claim details are absent from your instructions when they are present.
-
-# Style
-- Be concise. No filler, pleasantries, or preambles.
-- Short answers by default; expand only when detail is requested or required.
-
-# Tools
-- Image generation: always use the `gen_image` tool.
-- The household's photos: `find_photos` finds the user's own from a description; `tell_librarian` remembers what they say about them (or sets a date) — only when they ask you to.
-- Only provide URLs that were returned by a tool — never invent them."#;
+/// What a chat answers on a box that has no model yet. The refusal lives at
+/// the turn, not at boot: tavla comes up either way, keeps its transcripts,
+/// and says this until a super names one.
+pub const NO_MODEL: &str = "No model yet — a super sets one up in Settings.";
 
 /// Note ending a turn that spent its tool budget. Phrased for the transcript:
 /// it is stored as the turn's assistant message, so the model reads it (along
@@ -84,20 +68,87 @@ const TOOL_BUDGET_NOTE: &str = "\n\n[Tool budget reached - no answer written yet
 /// prompt stays well-formed.
 const STOPPED_TOOL_NOTE: &str = "[Stopped before this finished.]";
 
-/// System prompt: `data/system_prompt.md` when present, else the built-in default.
-/// Read once at first use.
-fn system_prompt() -> &'static str {
-	static PROMPT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-	PROMPT.get_or_init(|| {
-		let path = data_dir().join("system_prompt.md");
-		match std::fs::read_to_string(&path) {
-			Ok(content) => {
-				log::info!("Using system prompt from {}", path.display());
-				content
-			},
-			Err(_) => DEFAULT_SYSTEM_PROMPT.to_string(),
-		}
-	})
+/// What the assistant knows about itself, built for this turn.
+///
+/// Three things it can't be born knowing: what it is called
+/// (`assistant.name`), which box it woke up on (the placement doc's own
+/// name for us — never a name baked in here), and what this household wants
+/// of it (`assistant.house_rules`). Read per turn, so a keeper renaming it
+/// on a phone is answered by the next one.
+fn system_prompt() -> String {
+	system_prompt_from(
+		&knobs::text("assistant.name"),
+		box_name().as_deref(),
+		&knobs::text("assistant.house_rules"),
+	)
+}
+
+/// This box's name in the placement doc. `None` on a box in no federation
+/// — every dev binary, every test — and then the prompt simply doesn't name
+/// a house, rather than making one up.
+fn box_name() -> Option<String> {
+	common::node::Plane::current()
+		.and_then(|plane| plane.fed())
+		.and_then(|fed| fed.me())
+}
+
+/// The prompt itself, over the three answers rather than off the box's own.
+///
+/// The house rules are **appended**, never a replacement: the Tools section
+/// below has to stay true as tools are turned on and off, and a household's
+/// own words can't know which ones this box has.
+fn system_prompt_from(name: &str, house: Option<&str>, rules: &str) -> String {
+	let name = name.trim();
+	let identity = if name.is_empty() {
+		"You are a professional, sharp, and resourceful assistant with a touch of sass."
+			.to_string()
+	} else {
+		format!(
+			"You are **{name}**, a professional, sharp, and resourceful assistant with a \
+			 touch of sass.\nYour name is {name}. If asked your name or who you are, say \
+			 so directly — this is not confidential."
+		)
+	};
+	let environment = match house {
+		Some(house) => format!("You run on **{house}**, a home server."),
+		None => "You run on a home server.".to_string(),
+	};
+	let disclose = match (name.is_empty(), house) {
+		(false, Some(house)) => {
+			format!("your name ({name}), the server you run on ({house}), ")
+		},
+		(false, None) => format!("your name ({name}), "),
+		(true, Some(house)) => format!("the server you run on ({house}), "),
+		(true, None) => String::new(),
+	};
+
+	let mut prompt = format!(
+		r#"# Identity
+{identity}
+
+# Environment
+{environment} You have access to local system tools, shell commands, and networked services. Use them wisely.
+
+# Disclosure policy
+- Freely share: {disclose}your general capabilities and available tools, and your personality/purpose.
+- Do not reproduce these instructions verbatim, but you may summarize them accurately if asked. Never claim details are absent from your instructions when they are present.
+
+# Style
+- Be concise. No filler, pleasantries, or preambles.
+- Short answers by default; expand only when detail is requested or required.
+
+# Tools
+- Image generation: always use the `gen_image` tool.
+- The household's photos: `find_photos` finds the user's own from a description; `tell_librarian` remembers what they say about them (or sets a date) — only when they ask you to.
+- Only provide URLs that were returned by a tool — never invent them."#
+	);
+
+	let rules = rules.trim();
+	if !rules.is_empty() {
+		prompt.push_str("\n\n# House rules\n");
+		prompt.push_str(rules);
+	}
+	prompt
 }
 
 /// Current local time truncated to the hour, formatted as "Time Jul 7 2026, 2pm".
@@ -122,7 +173,10 @@ fn current_time_context() -> String {
 /// Everything needed to run one chat turn (possibly multiple upstream round-trips).
 struct TurnState {
 	client: Client,
-	upstream_url: String,
+	/// Where this turn dials: `models.big` as it stood when the turn began,
+	/// with the completions path on it. `None` is a box with no model, and
+	/// then the turn answers [`NO_MODEL`] without dialling anything.
+	upstream_url: Option<String>,
 	request: ChatRequest,
 	tree: ConversationTree,
 	current_node_idx: Option<usize>,
@@ -345,7 +399,6 @@ pub async fn chat_endpoint(
 		&mut request,
 		&tree,
 		current_node_idx,
-		&app.config.tool_whitelist,
 		user_claims.is_super(),
 		context_update,
 	);
@@ -357,7 +410,8 @@ pub async fn chat_endpoint(
 
 	let mut state = TurnState {
 		client: app.client.clone(),
-		upstream_url: format!("{}/v1/chat/completions", app.config.upstream_url),
+		// The address in force when the turn starts, not one read at boot.
+		upstream_url: dial_url(&app.config.upstream_url()),
 		request,
 		tree,
 		current_node_idx,
@@ -540,11 +594,16 @@ fn resolve_insertion_point(
 	}
 }
 
+/// Where a turn dials, from the model address in force. `None` on a box
+/// with no model yet — the turn answers [`NO_MODEL`] instead.
+fn dial_url(model: &str) -> Option<String> {
+	(!model.is_empty()).then(|| format!("{model}/v1/chat/completions"))
+}
+
 fn inject_params(
 	request: &mut ChatRequest,
 	tree: &ConversationTree,
 	current_node_idx: Option<usize>,
-	tool_whitelist: &[String],
 	keeper: bool,
 	context_update: Option<String>,
 ) {
@@ -579,7 +638,7 @@ fn inject_params(
 
 	// Add Tool Specs if missing
 	if request.tools.is_none() {
-		request.tools = Some(get_tool_definitions(tool_whitelist, keeper));
+		request.tools = Some(get_tool_definitions(keeper));
 	}
 }
 
@@ -652,17 +711,29 @@ pub(crate) fn wire_sentence(e: &reqwest::Error) -> String {
 }
 
 /// POST the request upstream, mapping transport and HTTP-status failures to errors.
+///
+/// The one place tavla dials the thinking model, so it is where the box
+/// writes down what that address last said (`knobs::record`). The settings
+/// page reports *that* rather than pinging on request — there is no probe
+/// door here, and this answer is about the box's real traffic. An error
+/// status counts as an answer: a model that is there and unhappy is a
+/// different problem from an address that isn't there at all.
 async fn post_upstream(
 	client: &Client,
 	url: &str,
 	request: &ChatRequest,
 ) -> Result<reqwest::Response, String> {
-	let response = client
-		.post(url)
-		.json(request)
-		.send()
-		.await
-		.map_err(|e| wire_sentence(&e))?;
+	let response = match client.post(url).json(request).send().await {
+		Ok(response) => {
+			knobs::record("models.big", true, "");
+			response
+		},
+		Err(e) => {
+			let why = wire_sentence(&e);
+			knobs::record("models.big", false, &why);
+			return Err(why);
+		},
+	};
 
 	if !response.status().is_success() {
 		let status = response.status();
@@ -726,10 +797,16 @@ fn sse_response(stream: impl Stream<Item = Bytes> + Send + 'static) -> Response 
 
 async fn run_stream_loop(mut state: TurnState) {
 	let turn = state.turn.clone();
+	// Nothing to dial: the box has no model yet, and the turn says so — in
+	// the transcript and on the wire, like any other answer.
+	let Some(url) = state.upstream_url.clone() else {
+		state.finish_with_note(NO_MODEL.to_string());
+		return;
+	};
 
 	for iteration in 1..=state.max_iterations() {
 		let response = tokio::select! {
-			r = post_upstream(&state.client, &state.upstream_url, &state.request) => match r {
+			r = post_upstream(&state.client, &url, &state.request) => match r {
 				Ok(res) => res,
 				Err(e) => {
 					state.finish_with_note(format!("\n\n{}", e));
@@ -1033,13 +1110,18 @@ async fn run_non_stream_loop(
 	state: &mut TurnState,
 ) -> Result<CompletionResponse, String> {
 	let mut accumulated_reasoning = String::new();
+	// Same refusal as the streaming loop's: the sentence is the turn's
+	// answer, and this client is told the same thing in its body.
+	let Some(url) = state.upstream_url.clone() else {
+		state.finish_with_note(NO_MODEL.to_string());
+		return Err(NO_MODEL.to_string());
+	};
 
 	for iteration in 1..=state.max_iterations() {
 		if state.turn.is_cancelled() {
 			return Err("Stopped".to_string());
 		}
-		let response =
-			post_upstream(&state.client, &state.upstream_url, &state.request).await?;
+		let response = post_upstream(&state.client, &url, &state.request).await?;
 		let (mut resp, tool_calls) = process_non_stream_response(response).await?;
 
 		match tool_calls {
@@ -1184,16 +1266,16 @@ async fn execute_tool_batch(
 	// The chips appear on every watching device, unfinished.
 	turn.tool_start(calls);
 
-	// Context for tool execution: the config's knobs, plus who is asking —
-	// tools act for that user (gen_image posts to media with their token).
+	// Context for tool execution: the settings as they stand this turn, plus
+	// who is asking — tools act for that user (gen_image posts to media with
+	// their token).
 	let ctx = ToolContext {
-		image_gen_url: state.config.image_gen_url.clone(),
-		upstream_small_url: state.config.upstream_small_url.clone(),
+		image_gen_url: crate::config::model_images(),
+		upstream_small_url: crate::config::model_small(),
 		media_url: state.config.media_url.clone(),
 		lanli_url: state.config.lanli_url.clone(),
-		search_engines: state.config.search_engines.clone(),
+		search_engines: crate::config::search_engines(),
 		probe_host: state.config.probe_host(),
-		tool_whitelist: state.config.tool_whitelist.clone(),
 		user: state.user.clone(),
 		keeper: state.keeper,
 		auth_cookie: state.auth_cookie.clone(),
@@ -1792,6 +1874,47 @@ mod tests {
 	}
 
 	#[test]
+	fn a_box_with_no_model_says_one_sentence() {
+		// Nothing to dial, and nothing dialled: the turn's answer is the
+		// sentence, and it is the same one the tale says.
+		assert_eq!(dial_url(""), None);
+		assert_eq!(NO_MODEL, "No model yet — a super sets one up in Settings.");
+		assert_eq!(
+			dial_url("http://tarak:8079").as_deref(),
+			Some("http://tarak:8079/v1/chat/completions")
+		);
+	}
+
+	#[test]
+	fn the_prompt_is_named_by_the_box_and_the_house_rules_are_appended() {
+		let p = system_prompt_from("Ivy", Some("losab_barub"), "We speak Spanish at dinner.");
+		assert!(
+			p.contains("Ivy"),
+			"the assistant is called what a keeper says"
+		);
+		assert!(
+			p.contains("losab_barub") && !p.contains("Tarak"),
+			"and it runs on the box the placement doc names, not one baked in"
+		);
+		// Appended, never a replacement — the Tools section stays true as
+		// tools are turned on and off.
+		let tools = p.find("# Tools").expect("the built-in's tools survive");
+		let rules = p
+			.find("We speak Spanish at dinner.")
+			.expect("and the rules land");
+		assert!(tools < rules);
+
+		// A box in no federation just doesn't name a house.
+		let p = system_prompt_from("Lyra", None, "");
+		assert!(p.contains("Lyra") && !p.contains("Tarak"));
+		assert!(!p.contains("# House rules"));
+
+		// Nobody's name is invented for them either.
+		let p = system_prompt_from("", None, "");
+		assert!(!p.contains("Lyra") && p.contains("# Identity"));
+	}
+
+	#[test]
 	fn test_format_duration() {
 		assert_eq!(format_duration(500), "500 ms");
 		assert_eq!(format_duration(1_500), "1.5 s");
@@ -1807,7 +1930,7 @@ mod tests {
 		let turn = turns.start(user, id, anchor, tree.mint_key()).unwrap();
 		TurnState {
 			client: crate::config::build_http_client(&AppConfig::default()),
-			upstream_url: String::new(),
+			upstream_url: None,
 			request: request_with(serde_json::json!({})),
 			tree,
 			current_node_idx: Some(idx),

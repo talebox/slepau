@@ -14,8 +14,8 @@ use common::utils::LockedAtomic;
 use serde::{Deserialize, Serialize};
 
 use crate::db::{
-	DB,
-	views::{Layout, Membership, View, ViewId, auth_cookie, lanli_ask},
+	DB, MediaId,
+	views::{Layout, Membership, View, ViewId, auth_cookie, lanli_ask, lanli_tell},
 };
 
 fn refuse(status: StatusCode, msg: impl Into<String>) -> Response {
@@ -80,7 +80,7 @@ pub async fn views_get(
 	let count = db
 		.read()
 		.unwrap()
-		.resolve_membership(&user.user, &view.membership, &ask)
+		.resolve_view(&user.user, &view, &ask)
 		.ok()
 		.map(|ids| ids.len());
 	Ok(Json(ViewAnswer { view, count }))
@@ -166,6 +166,72 @@ pub async fn views_delete(
 		.delete_view(id, &user.user)
 		.map_err(not_found)?;
 	Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct FenceBody {
+	#[serde(rename = "in")]
+	in_: Vec<MediaId>,
+	out: Vec<MediaId>,
+}
+
+/// `POST /media/views/{id}/fence` — the two verbs (`docs/kurji.md`'s
+/// write-semantics table): drag-out always works; drop-in tells lanli
+/// what would make it true, as the person, and refuses one sentence at a
+/// time when nothing can. See [`DB::fence_view`] for the mechanism.
+pub async fn views_fence(
+	Path(id): Path<ViewId>,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user): Extension<UserClaims>,
+	headers: HeaderMap,
+	Json(body): Json<FenceBody>,
+) -> Result<impl IntoResponse, Response> {
+	if let Some(r) = login_required(&user) {
+		return Err(r);
+	}
+	let token = auth_cookie(&headers).unwrap_or_default();
+	let tell = lanli_tell(&token);
+	let (view, result) = db
+		.write()
+		.unwrap()
+		.fence_view(&user.user, id, &body.in_, &body.out, &tell)
+		.map_err(not_found)?;
+	Ok(Json(serde_json::json!({
+		"view": view,
+		"added": result.added,
+		"refused": result.refused,
+		"out": body.out,
+	})))
+}
+
+/// `GET /media/views/{id}/edge` — the honesty line: `{in, close, near}`.
+/// `null` fields are the same honest-absent line the view's own count
+/// carries, never a guessed number (`docs/kurji.md`, "What must not
+/// happen"). See [`DB::view_edge`] for the mechanism and the per-filter
+/// near-miss definitions.
+pub async fn views_edge(
+	Path(id): Path<ViewId>,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user): Extension<UserClaims>,
+	headers: HeaderMap,
+) -> Result<impl IntoResponse, Response> {
+	if let Some(r) = login_required(&user) {
+		return Err(r);
+	}
+	let view = db
+		.read()
+		.unwrap()
+		.get_view(id, &user.user)
+		.ok_or_else(|| not_found("No view like that — it may have been deleted.".into()))?;
+	let token = auth_cookie(&headers).unwrap_or_default();
+	let ask = lanli_ask(&token);
+	let edge = db
+		.read()
+		.unwrap()
+		.view_edge(&user.user, &view, &ask)
+		.unwrap_or_default();
+	Ok(Json(edge))
 }
 
 #[cfg(test)]

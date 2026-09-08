@@ -14,7 +14,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use super::{
 	DB, Media,
-	probe::SourceKind,
+	probe::{self, SourceKind},
 	version::{VersionReference, VersionString},
 };
 
@@ -292,6 +292,14 @@ pub async fn conversion_service(
 							{
 								let db = db.read().unwrap();
 								if let Some(m) = db.get(task._ref.id) {
+									// A raw/heic's first display raster is the earliest point
+									// the in-process decoder can compute a phash at all (`docs/
+									// kurji.md`'s carried finding: the probe pass is raster-only,
+									// so a HEIC or a camera raw never got one) — off this build's
+									// output, once, before `meta` moves into the version row below.
+									if let (Some(path), Some(meta_out)) = (&out_path, &meta) {
+										probe::learn_phash_from_render(&m, path, meta_out);
+									}
 									// Only modify time/meta on versioninfo
 									let mut info = m.read().unwrap().versions.get(&task._ref.version).cloned().unwrap_or_default();
 									info.time = time.as_secs_f32();

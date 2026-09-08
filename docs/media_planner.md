@@ -56,6 +56,43 @@ Status:
   Pre-warm still only follows a page actually rendered — a view's paged
   read calls `DB::prewarm` on exactly the ids it answers, same discipline
   as the gallery's own paging.
+- **2026-09-08** — `docs/kurji.md`'s seam 3: the fence gets its two
+  verbs. `DB::fence_view` (`POST /media/views/{id}/fence
+  {in: [id], out: [id]}`) — a drag-out always appends to `fence.out`,
+  unconditionally, for every filter kind; a drop-in runs the
+  write-semantics table per filter in the view's membership, writes
+  the told it needs through lanli's `POST /correct` **as the person**
+  (their own forwarded token), and only then joins `fence.in_`. Every
+  id gets its own outcome (`FenceInResult { added, refused }`); one
+  id's refusal never blocks another's. `DB::resolve_view` folds the
+  fence on top of `DB::resolve_membership` — the door every renderer
+  (the REST doors, the socket's `views/{id}/paged`) now calls, so a
+  drag-out survives a re-sweep by construction. `DB::view_edge`
+  (`GET /media/views/{id}/edge` → `{in, close, near}`) is the honesty
+  line, a pull surface computed fresh each call: a date range's near
+  band is real days past either bound; a label/event/person's near
+  band is a plain text hit through lanli's own `Text` filter that the
+  exact match doesn't already cover (one extra `ask_lanli`, no new
+  lanli door); kind/arrival/batch and free text carry no band at all.
+  `media.counted`'s `||` in `DB::on_the_counter` was **not** retired —
+  it's read as a bare `Media` predicate in call sites with no owner or
+  `DB` in scope (`MediaStats`, `Entry::of`, `breakdown`'s per-record
+  scan, and a pinned pre-tier savefile test), and turning it into a
+  fence lookup needs both everywhere. Instead `DB::put_on_the_counter`
+  now mirrors every flip into the owner's "added by hand" fence too,
+  and `DB::migrate_hand_promotions` (called at boot, alongside
+  `taken::backfill`) folds every already-`counted: true` non-drop
+  record into that fence once, additively — so a view-based renderer
+  agrees with the legacy gallery predicate from day one, on an old box
+  included, without needing the person to ever open their views UI.
+  Carried finding, fixed alongside: the phash (`db::probe`) was
+  raster-only — a HEIC or camera raw never got one, since the probe
+  pass never shells out to the external converter those kinds need.
+  `probe::learn_phash_from_render` now computes one off a record's
+  *first rendered display raster* (the conversion path,
+  `db/task/mod.rs`'s completion hook) for exactly that gap — a no-op
+  once a record already has one, or for a kind the probe pass already
+  covers.
 
 Sections tagged *(P4)* / *(P5)* / *(P6)* below are **as built** unless they say
 otherwise.
@@ -188,14 +225,22 @@ stream can't donate a bogus frame rate.
 - Persisted with `#[serde(default)]`: old savefiles load, missing probe →
   conservative legacy path, heals at first conversion.
 - **`phash` (2026-09-08, `docs/lanli.md` media ask #5)**: a 64-bit dHash
-  of the display-space raster, decoded in-process and computed only for
-  `SourceKind::Raster` — a raw or heic's picture lives behind an
-  external converter the probe pass never shells out to. Keyed off the
+  of the display-space raster, decoded in-process. Keyed off the
   content hash like everything else here (`Probe` lives on `FileMeta`,
   which is per-`b3`), so it's computed once and never recomputed for
   the same bytes. Gated by a `phash_read` flag, same shape as
   `date_read`/`tags_read`: an old record gets one re-sweep visit and is
   never retried forever. Carried to lanli as `FactsRow.phash`.
+  Originally computed only for `SourceKind::Raster` at probe time — a
+  raw or heic's picture lives behind an external converter the probe
+  pass never shells out to, so most of a phone library (HEIC) and every
+  camera raw went without one, starving lanli's near-dup seam. Fixed
+  2026-09-08 (`docs/kurji.md` seam 3's carried finding):
+  `probe::learn_phash_from_render` computes it off the record's first
+  *rendered* display raster instead — the conversion path
+  (`db/task/mod.rs`'s completion hook) calls it the moment a build
+  produces an `image/*` output for a `Raw`-kind record with no phash
+  yet. The probe-time path is untouched for what it already covers.
 
 ## Pillar 2 — The planner *(as built through P4)*
 

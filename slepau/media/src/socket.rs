@@ -133,11 +133,7 @@ fn dispatch(
 	// happen").
 	let get_view_paged = |view: &crate::db::views::View, query: CursorQuery| {
 		let ask = views::lanli_ask(auth_token);
-		let ids = match db
-			.read()
-			.unwrap()
-			.resolve_membership(user, &view.membership, &ask)
-		{
+		let ids = match db.read().unwrap().resolve_view(user, view, &ask) {
 			Ok(ids) => ids,
 			Err(reason) => {
 				return json!({
@@ -994,8 +990,9 @@ mod tests {
 	/// filter, faked absent here since B2's `/resolve` is a sibling seam)
 	/// and "research" (a folder by reference) — answers the same members
 	/// through the socket door dacru will render from and the REST door
-	/// the web builder will render from. Both read `DB::resolve_membership`
-	/// through the exact same `View` record; this pins that they agree.
+	/// the web builder will render from. Both read `DB::resolve_view`
+	/// (`resolve_membership` plus the fence, seam 3) through the exact
+	/// same `View` record; this pins that they agree.
 	#[tokio::test]
 	async fn the_socket_and_the_rest_door_agree_on_one_views_definition() {
 		use axum::{Json, extract::Path, http::HeaderMap, response::IntoResponse};

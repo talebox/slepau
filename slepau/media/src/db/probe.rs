@@ -6,7 +6,11 @@ use log::info;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 
-use super::{DB, extract, meta::Exif, tool};
+use super::{
+	DB, Media, extract,
+	meta::{Exif, FileMeta},
+	tool,
+};
 
 /// What family a source file belongs to: determines which extractor handles
 /// it and which version constraints are meaningful for it.
@@ -241,6 +245,65 @@ fn phash_of(path: &Path, exif: Option<&Exif>) -> Option<u64> {
 		.decode()
 		.ok()?;
 	let img = bake_orientation(img, exif);
+	Some(dhash(&img))
+}
+
+/// A raw/heic's phash, computed off its *first display raster* instead of
+/// the source bytes (`docs/kurji.md`'s carried finding: the probe pass is
+/// raster-only, so a HEIC or a camera raw — most of a phone library's
+/// corpus, and lanli's near-dup seam's whole input — never got one).
+/// `db/task/mod.rs`'s conversion completion calls this the moment the
+/// pipeline (`db/task/convert.rs`) has produced a raster the in-process
+/// decoder *can* open, since the probe pass itself never shells out to the
+/// external converter those kinds need (heif-convert, dcraw_emu, ...).
+/// Already display-oriented by the conversion that built it (`raster_pass`
+/// bakes EXIF orientation before its own crop/resize) — no baking here.
+pub(crate) fn phash_of_rendered(path: &Path) -> Option<u64> {
+	let img = image::ImageReader::open(path)
+		.ok()?
+		.with_guessed_format()
+		.ok()?
+		.decode()
+		.ok()?;
+	Some(dhash(&img))
+}
+
+/// The conversion completion's hook (`db/task/mod.rs`): a build that just
+/// produced a raster (`meta_out._type` starts with `image/`) for a record
+/// whose probe is [`SourceKind::Raw`] (a camera raw or HEIC) and has no
+/// phash yet gets one, off that output — a no-op once it already has one,
+/// or for anything that isn't a raw/heic in the first place (a plain
+/// raster already got its phash at probe time).
+pub(crate) fn learn_phash_from_render(
+	media: &LockedAtomic<Media>,
+	out_path: &Path,
+	meta_out: &FileMeta,
+) {
+	if !meta_out._type.starts_with("image/") {
+		return;
+	}
+	let needs_it = media
+		.read()
+		.unwrap()
+		.meta
+		.probe
+		.as_ref()
+		.is_some_and(|p| p.kind == SourceKind::Raw && p.phash.is_none());
+	if !needs_it {
+		return;
+	}
+	if let Some(hash) = phash_of_rendered(out_path)
+		&& let Some(p) = media.write().unwrap().meta.probe.as_mut()
+	{
+		p.phash = Some(hash);
+	}
+}
+
+/// The dHash's math alone, off an already-decoded, already-oriented image
+/// — shared by [`phash_of`] (bakes EXIF orientation itself first) and
+/// [`phash_of_rendered`] (already oriented by the conversion that built
+/// its input).
+fn dhash(img: &image::DynamicImage) -> u64 {
 	let small =
 		image::imageops::resize(&img.to_luma8(), 9, 8, image::imageops::FilterType::Triangle);
 	let mut hash = 0u64;
@@ -253,7 +316,7 @@ fn phash_of(path: &Path, exif: Option<&Exif>) -> Option<u64> {
 			}
 		}
 	}
-	Some(hash)
+	hash
 }
 
 /// EXIF orientation baked into the pixels themselves. A dHash is a
@@ -871,7 +934,7 @@ mod test {
 		let path = dir.join("shot.tif");
 		std::fs::write(&path, tiff_with_taken("2019:07:04 12:30:00")).unwrap();
 
-		let meta = super::super::meta::FileMeta::from_path(&path);
+		let meta = FileMeta::from_path(&path);
 		assert_eq!(meta._type, "image/tiff", "the sniffer reads the container");
 		assert!(meta.exif.is_some(), "the exif reader reads it too");
 
@@ -901,7 +964,7 @@ mod test {
 		] {
 			let path = dir.join(name);
 			std::fs::write(&path, bytes).unwrap();
-			let meta = super::super::meta::FileMeta::from_path(&path);
+			let meta = FileMeta::from_path(&path);
 			assert_eq!(meta._type, mime, "{name}: the sniffer names the container");
 			assert!(meta.exif.is_some(), "{name}: the exif reader reads it");
 			let probe = probe_path(&path, &meta._type, meta.exif.as_ref()).unwrap();
@@ -920,7 +983,7 @@ mod test {
 		let dir = tmp("dng_size");
 		let path = dir.join("shot.dng");
 		std::fs::write(&path, super::super::tiff::tests::dng_bytes()).unwrap();
-		let meta = super::super::meta::FileMeta::from_path(&path);
+		let meta = FileMeta::from_path(&path);
 		assert_eq!(meta._type, "image/tiff", "the sniffer sees a tiff");
 		let probe = probe_path(&path, &meta._type, None).unwrap();
 		assert_eq!(probe.kind, SourceKind::Raw);
@@ -945,7 +1008,7 @@ mod test {
 		crate::test_env::init();
 		crate::test_env::log_db();
 		let bytes = cr2_with_taken("2022:09:13 08:56:24");
-		let mut meta = super::super::meta::FileMeta::from(&bytes);
+		let mut meta = FileMeta::from(&bytes);
 		let blob = crate::db::blobs::path(&meta.b3().unwrap());
 		std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
 		std::fs::write(&blob, &bytes).unwrap();
@@ -1296,7 +1359,7 @@ mod test {
 		gradient(64, 64).save(&img_path).unwrap();
 		let bytes = std::fs::read(&img_path).unwrap();
 
-		let mut meta = super::super::meta::FileMeta::from(&bytes);
+		let mut meta = FileMeta::from(&bytes);
 		let blob = crate::db::blobs::path(&meta.b3().unwrap());
 		std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
 		std::fs::write(&blob, &bytes).unwrap();
@@ -1347,5 +1410,96 @@ mod test {
 		assert!(probe.phash_read);
 		assert_eq!(probe.dims(), Some((64, 64)), "the old facts still stand");
 		assert!(db.read().unwrap().unprobed().is_empty(), "once is enough");
+	}
+
+	/// The raster hash and the "rendered" hash are the same math — a
+	/// display raster with no orientation to bake hashes identically
+	/// either way this crate reaches it.
+	#[test]
+	fn phash_of_rendered_agrees_with_the_probes_own_dhash() {
+		let dir = tmp("phash_rendered_agrees");
+		let png = dir.join("shot.png");
+		gradient(64, 64).save(&png).unwrap();
+		let from_probe = probe_path(&png, "image/png", None).unwrap().phash;
+		let from_render = phash_of_rendered(&png);
+		assert!(from_render.is_some());
+		assert_eq!(from_probe, from_render);
+	}
+
+	/// The carried finding's fix, at the unit that matters: a record whose
+	/// probe already says `Raw` (a HEIC or camera raw — the probe pass
+	/// never shells out to the external converter those kinds need, so it
+	/// never gets one) learns a phash the moment a display raster renders
+	/// for it — the conversion path's hook, exercised directly. Nothing
+	/// happens for a kind that already got its phash at probe time
+	/// (`Raster`), and nothing happens twice.
+	#[test]
+	fn a_raw_records_phash_learns_from_its_first_rendered_raster() {
+		use std::sync::{Arc, RwLock};
+
+		let dir = tmp("phash_learn_from_render");
+		let rendered = dir.join("thumb.webp");
+		gradient(32, 32).save(&rendered).unwrap();
+		let expected = phash_of_rendered(&rendered).unwrap();
+
+		let mut meta = FileMeta::from(&vec![1u8, 2, 3]);
+		meta.probe = Some(Probe {
+			kind: SourceKind::Raw,
+			..Default::default()
+		});
+		let media: LockedAtomic<Media> = Arc::new(RwLock::new(Media {
+			meta,
+			..Default::default()
+		}));
+		let mut meta_out = FileMeta::from(&vec![4u8, 5, 6]);
+		meta_out._type = "image/webp".into();
+		learn_phash_from_render(&media, &rendered, &meta_out);
+		assert_eq!(
+			media.read().unwrap().meta.probe.as_ref().unwrap().phash,
+			Some(expected)
+		);
+
+		// A second render (a different version, same source) doesn't
+		// overwrite an existing phash — it's a "first render" fact, not a
+		// maintained one
+		let other = dir.join("other.webp");
+		gradient(8, 8).save(&other).unwrap();
+		learn_phash_from_render(&media, &other, &meta_out);
+		assert_eq!(
+			media.read().unwrap().meta.probe.as_ref().unwrap().phash,
+			Some(expected),
+			"already has one — not re-learned from a different render"
+		);
+	}
+
+	/// A plain raster's probe already has its phash from probe time — the
+	/// render hook is a no-op for it, so a thumbnail build never redoes
+	/// work the probe pass already did.
+	#[test]
+	fn a_raster_records_phash_is_untouched_by_the_render_hook() {
+		use std::sync::{Arc, RwLock};
+
+		let dir = tmp("phash_learn_skips_raster");
+		let rendered = dir.join("thumb.webp");
+		gradient(16, 16).save(&rendered).unwrap();
+
+		let mut meta = FileMeta::from(&vec![1u8, 2, 3]);
+		meta.probe = Some(Probe {
+			kind: SourceKind::Raster,
+			phash: None,
+			..Default::default()
+		});
+		let media: LockedAtomic<Media> = Arc::new(RwLock::new(Media {
+			meta,
+			..Default::default()
+		}));
+		let mut meta_out = FileMeta::from(&vec![4u8, 5, 6]);
+		meta_out._type = "image/webp".into();
+		learn_phash_from_render(&media, &rendered, &meta_out);
+		assert_eq!(
+			media.read().unwrap().meta.probe.as_ref().unwrap().phash,
+			None,
+			"a plain raster's phash comes from the probe pass, not this hook"
+		);
 	}
 }

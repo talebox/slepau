@@ -4,9 +4,12 @@
 //! fence — kurji resolves the filters it owns (kind, date, arrival,
 //! batch, folder) over its own facts; meaning filters (label, person,
 //! event, text) are lanli's, resolved through `POST /lanli/resolve` and
-//! folded in by set arithmetic. **Seam 2** builds membership + layout +
-//! the starter set, read-only; the fence (seam 3) is defined here so
-//! views round-trip with an empty one, with no verbs yet.
+//! folded in by set arithmetic. **Seam 2** built membership + layout +
+//! the starter set, read-only. **Seam 3** gives the fence its two verbs
+//! (`DB::fence_view`) and the honesty line (`DB::view_edge`) — both live
+//! on `DB::resolve_view`, which folds the fence on top of
+//! `DB::resolve_membership` so a mount and a web listing can never
+//! disagree.
 
 use std::collections::BTreeSet;
 
@@ -170,13 +173,13 @@ pub enum NameScheme {
 	Datetime,
 }
 
-/// The view's accumulated human words — seam 3, defined here so a view
-/// round-trips with an empty one (`docs/kurji.md`: "define Fence in the
-/// record so the shape is there... build no verbs for it").
+/// The view's accumulated human words (`docs/kurji.md`, "The fence"),
+/// written by [`DB::fence_view`]'s two verbs and folded on top of
+/// [`DB::resolve_membership`] by [`DB::resolve_view`].
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(default)]
 pub struct Fence {
-	/// Hand-added — a drop-in's told, once seam 3 writes one.
+	/// Hand-added — a drop-in's told, and the id that made it true.
 	#[serde(rename = "in")]
 	pub in_: Vec<MediaId>,
 	/// Hand-removed — the built-in `none of`.
@@ -264,6 +267,202 @@ pub fn lanli_ask(
 	}
 }
 
+/// A drop-in's told, written *as the person* — never media's own service
+/// identity (`docs/kurji.md`'s write-semantics table). A closure, like
+/// [`AskLanli`], so the crate's own tests can fake the door before a real
+/// one is wired: `b3s` are the hashes the told is about, `text` is the
+/// sentence in the house voice ([`invert_filter`] composes it).
+pub type TellLanli<'a> = dyn Fn(&[String], &str) -> Result<(), String> + 'a;
+
+/// The real door: `POST {lanli}/correct {b3s, text} → the row` — this side
+/// only cares that it landed, not what lanli read out of it (`docs/
+/// lanli.md`: lanli holds no pen; the sentence itself is the whole ask).
+pub fn lanli_tell(token: &str) -> impl Fn(&[String], &str) -> Result<(), String> + '_ {
+	move |b3s: &[String], text: &str| {
+		let Some(base) = lanli_url() else {
+			return Err("Telling it needs lanli, and this box has none configured.".into());
+		};
+		let body = serde_json::json!({ "b3s": b3s, "text": text });
+		let res = reqwest::blocking::Client::new()
+			.post(format!("{base}/correct"))
+			.header(reqwest::header::COOKIE, format!("auth={token}"))
+			.header("x-real-ip", "127.0.0.1")
+			.json(&body)
+			.send()
+			.map_err(|e| format!("lanli didn't answer: {e}"))?;
+		if !res.status().is_success() {
+			return Err(format!("lanli said no: {}", res.status()));
+		}
+		Ok(())
+	}
+}
+
+/// One filter's answer to "can a drop-in make this true?" — the
+/// write-semantics table (`docs/kurji.md`, folded 2026-09-08), read one
+/// filter at a time.
+enum Invert {
+	/// Already true for this record — nothing to tell.
+	True,
+	/// A told, in the house voice, that would make it true.
+	Told(String),
+	/// Can't — the sentence names the door that works.
+	Refuse(String),
+}
+
+/// A date band's own "one confidence band out", both for a drop-in's
+/// leniency check and the honesty line's near-miss band: real days past
+/// either bound. `docs/kurji.md`'s "Honesty" section names the rule; a
+/// week is generous enough to catch a timezone-off EXIF stamp without
+/// pulling in a whole different trip.
+const NEAR_DATE_BAND_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// [`Invert`] for one filter against one record — the write-semantics
+/// table, verbatim: kind/arrival/batch are facts a told can't rewrite;
+/// date range needs a real date; label/event/person are tellable; free
+/// text never is (a search hit isn't a sentence anyone said).
+fn invert_filter(filter: &Filter, media: &Media) -> Invert {
+	match filter {
+		Filter::Kind(k) => {
+			if k.matches(media) {
+				Invert::True
+			} else {
+				Invert::Refuse(format!(
+					"That's {} and this view is {}. It'll stay where you put it.",
+					KindFacet::of(media).singular(),
+					k.word()
+				))
+			}
+		},
+		Filter::DateRange { from, to } => {
+			let in_range = media.taken.is_some_and(|t| {
+				t.ts >= 0
+					&& from.is_none_or(|f| t.ts as u64 >= f)
+					&& to.is_none_or(|t2| (t.ts as u64) <= t2)
+			});
+			if in_range {
+				Invert::True
+			} else {
+				Invert::Refuse(
+					"I don't know when this is from. Give it a date and it lands.".into(),
+				)
+			}
+		},
+		Filter::Arrival(how) => {
+			if media.arrival.as_ref().is_some_and(|a| a.how == *how) {
+				Invert::True
+			} else {
+				Invert::Refuse("That's how it arrived; I can't rewrite that.".into())
+			}
+		},
+		Filter::Batch(b) => {
+			if media.arrival.as_ref().is_some_and(|a| &a.batch == b) {
+				Invert::True
+			} else {
+				Invert::Refuse("That's how it arrived; I can't rewrite that.".into())
+			}
+		},
+		Filter::Label(name) => Invert::Told(format!("This wears the {name} label.")),
+		Filter::Event(name) => Invert::Told(format!("This belongs to the {name} event.")),
+		Filter::Person(name) => Invert::Told(format!("{name} is in this one.")),
+		Filter::Text(q) => Invert::Refuse(format!(
+			"I can't put words in it. Want to tag it {q} instead?"
+		)),
+	}
+}
+
+/// What a drop into `membership` needs, for one record: every told to
+/// write, in order — or the first refusal a filter that can't be inverted
+/// hands back. A membership with nothing set at all (the timeline
+/// starter's shape) or folders-only (`research/`'s shape, `docs/kurji.md`)
+/// needs no told either way: the first matches everything already, and
+/// the second can only be entered by a real `mv`, which this door isn't.
+fn drop_plan(membership: &Membership, media: &Media) -> Result<Vec<String>, String> {
+	let groups_empty = membership.all_of.is_empty()
+		&& membership.any_of.is_empty()
+		&& membership.none_of.is_empty();
+	if groups_empty {
+		if membership.folders.is_empty() {
+			return Ok(Vec::new());
+		}
+		return Err(
+			"That's a real folder — move the file into it and it'll show up here.".into(),
+		);
+	}
+
+	let mut tolds = Vec::new();
+	for f in &membership.all_of {
+		match invert_filter(f, media) {
+			Invert::True => {},
+			Invert::Told(t) => tolds.push(t),
+			Invert::Refuse(why) => return Err(why),
+		}
+	}
+	if !membership.any_of.is_empty() {
+		let mut satisfied: Option<Vec<String>> = None;
+		let mut last_refuse = String::new();
+		for f in &membership.any_of {
+			match invert_filter(f, media) {
+				Invert::True => {
+					satisfied = Some(Vec::new());
+					break;
+				},
+				Invert::Told(t) => {
+					satisfied = Some(vec![t]);
+					break;
+				},
+				Invert::Refuse(why) => last_refuse = why,
+			}
+		}
+		match satisfied {
+			Some(ts) => tolds.extend(ts),
+			None => return Err(last_refuse),
+		}
+	}
+	// A crisp `none_of` the record already trips can't be inverted by a
+	// positive told either — only local facts are checked here; a meaning
+	// `none_of` would need a negative told this door doesn't build yet.
+	for f in &membership.none_of {
+		if f.is_local() && f.matches_local(media) {
+			return Err(match f {
+				Filter::Kind(k) => format!(
+					"That's {} and this view excludes {}. It'll stay where you put it.",
+					KindFacet::of(media).singular(),
+					k.word()
+				),
+				_ => "This view rules that out; dragging it in won't change that.".into(),
+			});
+		}
+	}
+	Ok(tolds)
+}
+
+/// One refused id, and the one sentence naming the door that works.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+	pub id: MediaId,
+	pub why: String,
+}
+
+/// One `POST .../fence`'s drop-in half: which ids landed, and why the
+/// rest didn't — never a silent no-op, and one id's refusal never blocks
+/// another's success.
+#[derive(Default, Serialize, Debug, PartialEq)]
+pub struct FenceInResult {
+	pub added: Vec<MediaId>,
+	pub refused: Vec<Refusal>,
+}
+
+/// The honesty line (`GET .../edge`): how many are in, how many *look
+/// close*, and which. `None` is the same honest-absent line a view's own
+/// count carries — a meaning filter needed lanli and it couldn't answer.
+#[derive(Serialize, Debug, PartialEq, Default)]
+pub struct Edge {
+	#[serde(rename = "in")]
+	pub in_: Option<usize>,
+	pub close: Option<usize>,
+	pub near: Vec<MediaId>,
+}
+
 impl DB {
 	fn new_view_id(&self) -> ViewId {
 		let mut id;
@@ -286,7 +485,7 @@ impl DB {
 	/// there is no partial row worth patching. Rides the savefile whole,
 	/// one JSON config key on the spine (`db::spine`'s `K_VIEWS`), same
 	/// courtesy as `public_sources`.
-	fn persist_view(&mut self, view: &View) {
+	pub(super) fn persist_view(&mut self, view: &View) {
 		self.views.insert(view.id, view.clone());
 		if self.spine.is_some() {
 			let mut rows = spine::Rows::default();
@@ -583,6 +782,263 @@ impl DB {
 			cur = self.tree.lookup(cur, seg)?;
 		}
 		Some(cur)
+	}
+
+	/// The door every renderer should call — [`DB::resolve_membership`]'s
+	/// query, with the fence folded on top: hand-added ids join, hand-
+	/// removed ids drop, so a mount listing and a web listing can never
+	/// disagree (`docs/kurji.md`, "The fence"; the phase 7 view contract).
+	/// `resolve_membership` alone is the query's own answer, unfenced —
+	/// this is the fenced one, and the one every caller (the REST doors,
+	/// the socket's `views/{id}/paged`, dacru's mount) should use from
+	/// here on.
+	pub fn resolve_view(
+		&self,
+		owner: &str,
+		view: &View,
+		ask_lanli: &AskLanli,
+	) -> Result<BTreeSet<MediaId>, String> {
+		let mut ids = self.resolve_membership(owner, &view.membership, ask_lanli)?;
+		if !view.fence.in_.is_empty() {
+			let owned: BTreeSet<MediaId> = self
+				.owned(owner)
+				.iter()
+				.map(|m| m.read().unwrap().id)
+				.collect();
+			// Still owner-checked here, even though `fence_view` only ever
+			// writes ids `owner` held at the time — a deleted record's
+			// stale fence entry must never resurrect a phantom row.
+			ids.extend(view.fence.in_.iter().filter(|id| owned.contains(id)));
+		}
+		for id in &view.fence.out {
+			ids.remove(id);
+		}
+		Ok(ids)
+	}
+
+	/// `POST /media/views/{id}/fence` — the two verbs (`docs/kurji.md`'s
+	/// write-semantics table, folded in dated 2026-09-08). A drag-out
+	/// always works, for every filter kind, always: it appends to
+	/// `fence.out`, view-owned, so it survives a re-sweep by construction
+	/// — half the seam's gate. A drop-in tries to make the membership
+	/// *true*: [`drop_plan`] decides what a told would have to say, `tell`
+	/// says it (as the person — their own token, never media's service
+	/// identity), and only then does the id join `fence.in_`. Each id gets
+	/// its own outcome; one's refusal never blocks another's success.
+	///
+	/// `Err` is reserved for the view itself being unreachable (deleted, or
+	/// not `owner`'s) — every per-id refusal lands in the `Ok` answer's
+	/// [`FenceInResult`], one sentence each, never a silent no-op.
+	pub fn fence_view(
+		&mut self,
+		owner: &str,
+		id: ViewId,
+		in_ids: &[MediaId],
+		out_ids: &[MediaId],
+		tell: &TellLanli,
+	) -> Result<(View, FenceInResult), String> {
+		let mut view = self
+			.get_view(id, owner)
+			.ok_or_else(|| "No view like that — it may have been deleted.".to_string())?;
+		let mut result = FenceInResult::default();
+		let owned: BTreeSet<MediaId> = self
+			.owned(owner)
+			.iter()
+			.map(|m| m.read().unwrap().id)
+			.collect();
+
+		for &mid in in_ids {
+			if !owned.contains(&mid) {
+				result.refused.push(Refusal {
+					id: mid,
+					why: "That's not yours to add.".into(),
+				});
+				continue;
+			}
+			let Some(media) = self.get(mid) else {
+				result.refused.push(Refusal {
+					id: mid,
+					why: "That one's gone.".into(),
+				});
+				continue;
+			};
+			let media = media.read().unwrap().clone();
+			match drop_plan(&view.membership, &media) {
+				Err(why) => result.refused.push(Refusal { id: mid, why }),
+				Ok(tolds) => {
+					let told_failure = if tolds.is_empty() {
+						None
+					} else {
+						match media.meta.b3() {
+							None => Some("This file has no hash yet — try again in a moment.".into()),
+							Some(b3) => {
+								let b3s = [b3.hex()];
+								tolds.iter().find_map(|text| tell(&b3s, text).err())
+							},
+						}
+					};
+					match told_failure {
+						Some(why) => result.refused.push(Refusal { id: mid, why }),
+						None => {
+							if !view.fence.in_.contains(&mid) {
+								view.fence.in_.push(mid);
+							}
+							view.fence.out.retain(|x| *x != mid);
+							result.added.push(mid);
+						},
+					}
+				},
+			}
+		}
+		for &mid in out_ids {
+			if !view.fence.out.contains(&mid) {
+				view.fence.out.push(mid);
+			}
+			view.fence.in_.retain(|x| *x != mid);
+		}
+		self.persist_view(&view);
+		Ok((view, result))
+	}
+
+	/// `GET /media/views/{id}/edge` — the honesty line (`docs/kurji.md`,
+	/// "Honesty"): how many are in, how many *look close*, one confidence
+	/// band out. A pull surface, computed fresh on every call and never
+	/// maintained — cheap because a view has few filters, not because
+	/// anything here is cached.
+	///
+	/// "One band out" is defined per filter kind (folded into `docs/
+	/// kurji.md` alongside the write-semantics table): a date range's band
+	/// is real days past either bound ([`NEAR_DATE_BAND_SECS`]); a
+	/// label/event/person's band is a plain text hit on the same word,
+	/// through the weaker field lanli's own `Text` filter already reaches
+	/// (a caption mentioning a name lanli hasn't tagged yet, a label
+	/// nobody's indexed) — one extra `ask_lanli` call, not a new lanli
+	/// door. Kind/arrival/batch carry no band: a file either is a photo or
+	/// it isn't, and free text is already the loosest match there is.
+	pub fn view_edge(
+		&self,
+		owner: &str,
+		view: &View,
+		ask_lanli: &AskLanli,
+	) -> Result<Edge, String> {
+		let in_ids = self.resolve_view(owner, view, ask_lanli)?;
+		let mut near: BTreeSet<MediaId> = BTreeSet::new();
+
+		for (i, f) in view.membership.all_of.iter().enumerate() {
+			let mut relaxed = view.membership.clone();
+			relaxed.all_of.remove(i);
+			let base = self.resolve_membership(owner, &relaxed, ask_lanli)?;
+			self.near_for(f, &base, &in_ids, ask_lanli, &mut near)?;
+		}
+		if !view.membership.any_of.is_empty() {
+			let mut relaxed = view.membership.clone();
+			relaxed.any_of.clear();
+			let base = self.resolve_membership(owner, &relaxed, ask_lanli)?;
+			for f in &view.membership.any_of {
+				self.near_for(f, &base, &in_ids, ask_lanli, &mut near)?;
+			}
+		}
+		near.retain(|id| !view.fence.out.contains(id) && !in_ids.contains(id));
+
+		Ok(Edge {
+			in_: Some(in_ids.len()),
+			close: Some(near.len()),
+			near: near.into_iter().collect(),
+		})
+	}
+
+	/// One filter's near-miss contribution to [`DB::view_edge`]: `base` is
+	/// everyone who satisfies the rest of the membership already (`f`
+	/// relaxed out), so `base \ in_ids` is exactly who fails `f` alone —
+	/// this narrows that down to who fails it by one band, per `f`'s own
+	/// kind.
+	fn near_for(
+		&self,
+		f: &Filter,
+		base: &BTreeSet<MediaId>,
+		in_ids: &BTreeSet<MediaId>,
+		ask_lanli: &AskLanli,
+		near: &mut BTreeSet<MediaId>,
+	) -> Result<(), String> {
+		let candidates: BTreeSet<MediaId> = base.difference(in_ids).cloned().collect();
+		if candidates.is_empty() {
+			return Ok(());
+		}
+		match f {
+			Filter::DateRange { from, to } => {
+				for id in &candidates {
+					let Some(media) = self.get(*id) else { continue };
+					let m = media.read().unwrap();
+					let Some(t) = m.taken else { continue };
+					if t.ts < 0 {
+						continue;
+					}
+					let ts = t.ts as u64;
+					let near_from = from.is_none_or(|bound| ts + NEAR_DATE_BAND_SECS >= bound);
+					let near_to = to.is_none_or(|bound| ts <= bound + NEAR_DATE_BAND_SECS);
+					if near_from && near_to {
+						near.insert(*id);
+					}
+				}
+			},
+			Filter::Label(name) | Filter::Event(name) | Filter::Person(name) => {
+				let text_ids = ask_lanli(std::slice::from_ref(&Filter::Text(name.clone())))?;
+				near.extend(text_ids.intersection(&candidates));
+			},
+			// Crisp facts (kind, arrival, batch) have no "almost"; free
+			// text is already the loosest match lanli offers.
+			Filter::Kind(_) | Filter::Arrival(_) | Filter::Batch(_) | Filter::Text(_) => {},
+		}
+		Ok(())
+	}
+
+	/// The counted bridge's migration (`docs/kurji.md`'s write-semantics
+	/// table, seam 3): every owner with a hand-promoted record from before
+	/// the fence existed — `counted: true` that isn't itself an
+	/// `Arrival::Drop` match, the exact case `DB::on_the_counter`'s old
+	/// `||` covered — gets it folded into their "added by hand" starter's
+	/// `fence.in_`, so a view-based renderer (a mount, a view's `/edge`)
+	/// agrees with the legacy gallery from day one. Additive (an id
+	/// already fenced in is skipped) and safe to call every boot: once
+	/// folded, a record's next pass finds nothing left to add. Mints the
+	/// starter set for an owner who has never asked for their views yet —
+	/// the one deviation from "starters mint lazily, on first ask" this
+	/// migration needs, so a box that predates the arrival stamp doesn't
+	/// wait for a UI visit to keep its old promotions visible to a view.
+	pub fn migrate_hand_promotions(&mut self) {
+		let owners: Vec<String> = self.by_owner.keys().cloned().collect();
+		for owner in owners {
+			let hand_ids: Vec<MediaId> = self
+				.owned(&owner)
+				.iter()
+				.filter_map(|m| {
+					let m = m.read().unwrap();
+					(m.counted && !Filter::Arrival(Arrived::Drop).matches_local(&m)).then_some(m.id)
+				})
+				.collect();
+			if hand_ids.is_empty() {
+				continue;
+			}
+			self.ensure_starters(&owner);
+			let Some(mut view) = self
+				.views
+				.values()
+				.find(|v| v.owner == owner && v.starter && v.name == "added by hand")
+				.cloned()
+			else {
+				continue;
+			};
+			let existing: BTreeSet<MediaId> = view.fence.in_.iter().cloned().collect();
+			let new: Vec<MediaId> = hand_ids
+				.into_iter()
+				.filter(|id| !existing.contains(id))
+				.collect();
+			if new.is_empty() {
+				continue;
+			}
+			view.fence.in_.extend(new);
+			self.persist_view(&view);
+		}
 	}
 }
 
@@ -885,5 +1341,472 @@ mod tests {
 		assert_eq!(edited.layout.shape, Shape::Flat, "untouched field stays");
 		db.delete_view(view.id, "john").unwrap();
 		assert!(db.get_view(view.id, "john").is_none());
+	}
+
+	// ── the fence (seam 3) ──────────────────────────────────────────────
+
+	fn flat(membership: Membership) -> View {
+		View {
+			id: Default::default(),
+			name: "test".into(),
+			owner: "john".into(),
+			membership,
+			layout: Layout {
+				shape: Shape::Flat,
+				name: NameScheme::Given,
+			},
+			fence: Fence::default(),
+			created: 0,
+			starter: false,
+		}
+	}
+
+	fn no_ask() -> impl Fn(&[Filter]) -> Result<BTreeSet<MediaId>, String> {
+		|_: &[Filter]| Ok(BTreeSet::new())
+	}
+	fn no_tell() -> impl Fn(&[String], &str) -> Result<(), String> {
+		|_: &[String], _: &str| Ok(())
+	}
+
+	/// The seam's gate, half one: a drag-out always works, for a filter
+	/// kind that isn't even in the membership, and the view's next fresh
+	/// resolution (a "re-sweep") still leaves it out — `fence.out` is
+	/// view-owned, not a one-time patch to the current page.
+	#[test]
+	fn a_drag_out_always_works_and_survives_a_resweep() {
+		let mut db = test_db();
+		let id = db
+			.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
+			.read()
+			.unwrap()
+			.id;
+		let view = db.create_view(
+			"john".into(),
+			"hand".into(),
+			Membership {
+				all_of: vec![Filter::Arrival(Arrived::Drop)],
+				..Default::default()
+			},
+			flat(Membership::default()).layout,
+		);
+		let ask = no_ask();
+		assert!(
+			db.resolve_view("john", &view, &ask).unwrap().contains(&id),
+			"in before the drag-out"
+		);
+		let (view, result) = db
+			.fence_view("john", view.id, &[], &[id], &no_tell())
+			.unwrap();
+		assert!(result.added.is_empty());
+		assert!(result.refused.is_empty());
+		assert_eq!(view.fence.out, vec![id]);
+		// A fresh resolution — the "re-sweep" — still leaves it out
+		let view = db.get_view(view.id, "john").unwrap();
+		assert!(!db.resolve_view("john", &view, &ask).unwrap().contains(&id));
+	}
+
+	/// The seam's gate, half two, verbatim: an undated drop into a
+	/// date-range view refuses politely — one sentence, the field it
+	/// needs, never a silent no-op.
+	#[test]
+	fn an_undated_drop_into_a_date_range_view_refuses_politely() {
+		let mut db = test_db();
+		let id = db
+			.add(media(1, None, None), "john".into())
+			.read()
+			.unwrap()
+			.id;
+		let view = db.create_view(
+			"john".into(),
+			"recent".into(),
+			Membership {
+				all_of: vec![Filter::DateRange {
+					from: Some(1_000),
+					to: None,
+				}],
+				..Default::default()
+			},
+			flat(Membership::default()).layout,
+		);
+		let (view, result) = db
+			.fence_view("john", view.id, &[id], &[], &no_tell())
+			.unwrap();
+		assert!(result.added.is_empty());
+		assert_eq!(result.refused.len(), 1);
+		assert_eq!(
+			result.refused[0].why,
+			"I don't know when this is from. Give it a date and it lands."
+		);
+		assert!(view.fence.in_.is_empty(), "never a silent no-op write");
+	}
+
+	/// A `kind` filter is provenance-adjacent: a told can't change what a
+	/// file *is*, so a drop refuses, naming both sides.
+	#[test]
+	fn a_kind_mismatch_refuses_naming_what_it_is_and_what_the_view_wants() {
+		let mut db = test_db();
+		let mut doc = media(1, Some(Arrival::dropped("b1")), None);
+		doc.meta._type = "application/pdf".into();
+		let id = db.add(doc, "john".into()).read().unwrap().id;
+		let view = db.create_view(
+			"john".into(),
+			"photos".into(),
+			Membership {
+				all_of: vec![Filter::Kind(KindFacet::Image)],
+				..Default::default()
+			},
+			flat(Membership::default()).layout,
+		);
+		let (_, result) = db
+			.fence_view("john", view.id, &[id], &[], &no_tell())
+			.unwrap();
+		assert_eq!(result.added.len(), 0);
+		let why = &result.refused[0].why;
+		assert!(why.contains("document"), "{why}");
+		assert!(why.contains("photos"), "{why}");
+	}
+
+	/// `arrival` is a fact kurji keeps, never a told's to rewrite.
+	#[test]
+	fn an_arrival_mismatch_refuses_plainly() {
+		let mut db = test_db();
+		let id = db
+			.add(media(1, Some(Arrival::ingested("r1")), None), "john".into())
+			.read()
+			.unwrap()
+			.id;
+		let view = db.create_view(
+			"john".into(),
+			"hand".into(),
+			Membership {
+				all_of: vec![Filter::Arrival(Arrived::Drop)],
+				..Default::default()
+			},
+			flat(Membership::default()).layout,
+		);
+		let (_, result) = db
+			.fence_view("john", view.id, &[id], &[], &no_tell())
+			.unwrap();
+		assert_eq!(
+			result.refused[0].why,
+			"That's how it arrived; I can't rewrite that."
+		);
+	}
+
+	/// Label/event/person are tellable: a drop-in writes the told, as the
+	/// person, and the id joins `fence.in_` — visible *now*, whatever
+	/// lanli's own index (faked absent here) still thinks.
+	#[test]
+	fn label_person_event_drops_write_a_told_and_land_at_once() {
+		let mut db = test_db();
+		let id = db
+			.add(media(1, None, None), "john".into())
+			.read()
+			.unwrap()
+			.id;
+		let view = db.create_view(
+			"john".into(),
+			"wedding".into(),
+			Membership {
+				all_of: vec![Filter::Label("wedding".into())],
+				..Default::default()
+			},
+			flat(Membership::default()).layout,
+		);
+		let calls: std::cell::RefCell<Vec<(Vec<String>, String)>> = Default::default();
+		let tell = |b3s: &[String], text: &str| -> Result<(), String> {
+			calls.borrow_mut().push((b3s.to_vec(), text.to_string()));
+			Ok(())
+		};
+		let ask = no_ask(); // lanli's index knows nothing about it yet
+		assert!(
+			!db.resolve_view("john", &view, &ask).unwrap().contains(&id),
+			"not a member before the drop"
+		);
+		let (view, result) = db.fence_view("john", view.id, &[id], &[], &tell).unwrap();
+		assert_eq!(result.added, vec![id]);
+		assert!(result.refused.is_empty());
+		assert_eq!(view.fence.in_, vec![id]);
+		let told = calls.borrow();
+		assert_eq!(told.len(), 1);
+		assert_eq!(told[0].1, "This wears the wedding label.");
+		assert!(
+			db.resolve_view("john", &view, &ask).unwrap().contains(&id),
+			"the fence makes it visible now, before lanli's next pass"
+		);
+	}
+
+	/// Free text is never invertible — a search hit isn't a sentence
+	/// anyone said — and the refusal offers the door that works: tagging.
+	#[test]
+	fn a_text_filter_drop_refuses_offering_a_tag_instead() {
+		let mut db = test_db();
+		let id = db
+			.add(media(1, None, None), "john".into())
+			.read()
+			.unwrap()
+			.id;
+		let view = db.create_view(
+			"john".into(),
+			"cake".into(),
+			Membership {
+				all_of: vec![Filter::Text("cake".into())],
+				..Default::default()
+			},
+			flat(Membership::default()).layout,
+		);
+		let (_, result) = db
+			.fence_view("john", view.id, &[id], &[], &no_tell())
+			.unwrap();
+		let why = &result.refused[0].why;
+		assert!(why.contains("can't put words in it"), "{why}");
+		assert!(why.contains("cake"), "{why}");
+	}
+
+	/// Folders-by-reference are entered by a real `mv`, the user's own
+	/// verb — not this door's, so a folder-only view refuses a drop
+	/// instead of quietly accepting an id the folder never held.
+	#[test]
+	fn a_folder_only_view_refuses_a_drop_a_move_is_the_verb() {
+		let mut db = test_db();
+		let id = db
+			.add(media(1, None, None), "john".into())
+			.read()
+			.unwrap()
+			.id;
+		let view = db.create_view(
+			"john".into(),
+			"research".into(),
+			Membership {
+				folders: vec!["hosts/laptop/research".into()],
+				..Default::default()
+			},
+			flat(Membership::default()).layout,
+		);
+		let (_, result) = db
+			.fence_view("john", view.id, &[id], &[], &no_tell())
+			.unwrap();
+		assert!(result.added.is_empty());
+		assert!(result.refused[0].why.contains("folder"));
+	}
+
+	/// A stranger can't fence a view that isn't theirs.
+	#[test]
+	fn a_strangers_fence_refuses_the_whole_view() {
+		let mut db = test_db();
+		let view = db.create_view(
+			"john".into(),
+			"mine".into(),
+			Membership::default(),
+			flat(Membership::default()).layout,
+		);
+		assert!(
+			db.fence_view("mallory", view.id, &[], &[], &no_tell())
+				.is_err()
+		);
+	}
+
+	/// An id you don't own can't be dropped into your own view either.
+	#[test]
+	fn an_id_you_dont_own_cannot_be_dropped_in() {
+		let mut db = test_db();
+		let theirs = db
+			.add(media(1, None, None), "mallory".into())
+			.read()
+			.unwrap()
+			.id;
+		let view = db.create_view(
+			"john".into(),
+			"mine".into(),
+			Membership::default(),
+			flat(Membership::default()).layout,
+		);
+		let (_, result) = db
+			.fence_view("john", view.id, &[theirs], &[], &no_tell())
+			.unwrap();
+		assert!(result.added.is_empty());
+		assert_eq!(result.refused[0].id, theirs);
+	}
+
+	/// The counted bridge's migration: a legacy hand promotion —
+	/// `counted: true` on an ingested record, from before the fence
+	/// existed — folds into "added by hand"'s `fence.in_`, additively and
+	/// idempotently, without needing the person to ever open their views.
+	#[test]
+	fn migrate_hand_promotions_folds_old_counted_records_in() {
+		let mut db = test_db();
+		let hand = db
+			.add(
+				Media {
+					counted: true,
+					..media(1, Some(Arrival::ingested("r1")), None)
+				},
+				"john".into(),
+			)
+			.read()
+			.unwrap()
+			.id;
+		// Never touched by hand: stays out.
+		let untouched = db
+			.add(
+				Media {
+					counted: false,
+					..media(2, Some(Arrival::ingested("r1")), None)
+				},
+				"john".into(),
+			)
+			.read()
+			.unwrap()
+			.id;
+		db.migrate_hand_promotions();
+		let view = db
+			.views_of("john")
+			.into_iter()
+			.find(|v| v.name == "added by hand")
+			.unwrap();
+		assert_eq!(view.fence.in_, vec![hand]);
+		assert!(!view.fence.in_.contains(&untouched));
+		// Idempotent: running it again adds nothing new
+		db.migrate_hand_promotions();
+		let view = db
+			.views_of("john")
+			.into_iter()
+			.find(|v| v.name == "added by hand")
+			.unwrap();
+		assert_eq!(view.fence.in_, vec![hand]);
+	}
+
+	/// `put_on_the_counter` mirrors its flip into the fence too, so a
+	/// view-based renderer agrees with the legacy toggle at once.
+	#[test]
+	fn put_on_the_counter_mirrors_into_the_fence() {
+		let mut db = test_db();
+		let id = db
+			.add(
+				Media {
+					counted: false,
+					..media(1, Some(Arrival::ingested("r1")), None)
+				},
+				"john".into(),
+			)
+			.read()
+			.unwrap()
+			.id;
+		db.put_on_the_counter(id, true).unwrap();
+		let view = db
+			.views_of("john")
+			.into_iter()
+			.find(|v| v.name == "added by hand")
+			.unwrap();
+		assert!(view.fence.in_.contains(&id));
+		db.put_on_the_counter(id, false).unwrap();
+		let view = db
+			.views_of("john")
+			.into_iter()
+			.find(|v| v.name == "added by hand")
+			.unwrap();
+		assert!(!view.fence.in_.contains(&id));
+	}
+
+	// ── the honesty line ─────────────────────────────────────────────────
+
+	/// A date just past the range's edge — within the band — counts as
+	/// close; one thirty days out doesn't.
+	#[test]
+	fn view_edge_counts_a_date_just_past_the_bound_as_close() {
+		let mut db = test_db();
+		let in_range = db
+			.add(media(1, None, Some(2_000)), "john".into())
+			.read()
+			.unwrap()
+			.id;
+		let near = db
+			.add(media(2, None, Some(999)), "john".into())
+			.read()
+			.unwrap()
+			.id;
+		let far = db
+			.add(
+				media(3, None, Some(1_000 - 40 * 24 * 60 * 60)),
+				"john".into(),
+			)
+			.read()
+			.unwrap()
+			.id;
+		let view = db.create_view(
+			"john".into(),
+			"recent".into(),
+			Membership {
+				all_of: vec![Filter::DateRange {
+					from: Some(1_000),
+					to: None,
+				}],
+				..Default::default()
+			},
+			flat(Membership::default()).layout,
+		);
+		let edge = db.view_edge("john", &view, &no_ask()).unwrap();
+		assert_eq!(edge.in_, Some(1));
+		assert!(!edge.near.contains(&in_range), "already in, not near");
+		assert!(edge.near.contains(&near), "one second inside the band");
+		assert!(!edge.near.contains(&far), "thirty days out is not a band");
+		assert_eq!(edge.close, Some(1));
+	}
+
+	/// A label's near-miss is a plain text hit lanli's broader search
+	/// already reaches, that the exact label match doesn't cover — one
+	/// extra ask, no new lanli door.
+	#[test]
+	fn view_edge_label_near_via_a_weaker_text_hit() {
+		let mut db = test_db();
+		let tagged = db
+			.add(media(1, None, None), "john".into())
+			.read()
+			.unwrap()
+			.id;
+		let mentioned = db
+			.add(media(2, None, None), "john".into())
+			.read()
+			.unwrap()
+			.id;
+		let unrelated = db
+			.add(media(3, None, None), "john".into())
+			.read()
+			.unwrap()
+			.id;
+		let view = db.create_view(
+			"john".into(),
+			"wedding".into(),
+			Membership {
+				all_of: vec![Filter::Label("wedding".into())],
+				..Default::default()
+			},
+			flat(Membership::default()).layout,
+		);
+		let ask = move |filters: &[Filter]| -> Result<BTreeSet<MediaId>, String> {
+			match filters {
+				[Filter::Label(l)] if l == "wedding" => Ok([tagged].into()),
+				[Filter::Text(t)] if t == "wedding" => Ok([tagged, mentioned].into()),
+				_ => Ok(BTreeSet::new()),
+			}
+		};
+		let edge = db.view_edge("john", &view, &ask).unwrap();
+		assert_eq!(edge.in_, Some(1), "tagged is in");
+		assert_eq!(edge.near, vec![mentioned]);
+		assert!(!edge.near.contains(&unrelated));
+	}
+
+	/// The honesty line never fabricates a count when lanli can't answer.
+	#[test]
+	fn view_edge_is_honestly_absent_when_lanli_cant_answer() {
+		let db = test_db();
+		let view = flat(Membership {
+			all_of: vec![Filter::Label("wedding".into())],
+			..Default::default()
+		});
+		let ask = |_: &[Filter]| -> Result<BTreeSet<MediaId>, String> {
+			Err("lanli didn't answer".into())
+		};
+		assert!(db.view_edge("john", &view, &ask).is_err());
 	}
 }

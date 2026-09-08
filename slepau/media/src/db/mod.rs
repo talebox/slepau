@@ -55,7 +55,11 @@ pub struct Media {
 	/// whether an album, a share or an explicit promotion touched this
 	/// record. Defaults to `true` — what every record before this fact
 	/// existed was, and what a freshly-constructed one with no arrival
-	/// stamp still is; an ingest always states its own `false`.
+	/// stamp still is; an ingest always states its own `false`. Since
+	/// seam 3, `put_on_the_counter` mirrors every flip into the owner's
+	/// "added by hand" view fence too (`docs/kurji.md`'s write-semantics
+	/// table) — this field stays the fast, DB-free half `on_the_counter`
+	/// reads; the fence is the half a view-based renderer reads.
 	pub counted: bool,
 	pub meta: meta::FileMeta,
 	pub versions: HashMap<version::VersionString, VersionInfo>,
@@ -523,12 +527,24 @@ impl DB {
 	/// Seam 2 (views) routes the arrival half through the same filter the
 	/// "added by hand" starter view is built from
 	/// ([`views::Filter::Arrival`]) — one predicate, not two copies of it
-	/// drifting apart. `counted` stays the hand-fact bridge until seam 3's
-	/// fence lands: a hand promotion (`DB::put_on_the_counter`) has
-	/// nowhere else to record itself yet — once the fence exists, an
-	/// existing `counted: true` record folds into "added by hand"'s
-	/// `fence.in_` and this `||` retires. Behaviour is unchanged; nothing
-	/// about its callers moves.
+	/// drifting apart.
+	///
+	/// **Seam 3 gave the hand-promotion half a second home, not a
+	/// replacement.** A view's fence (`Fence::in_`/`out`) is now the
+	/// write-time truth `DB::put_on_the_counter` records into — every
+	/// current owner's "added by hand" starter, kept in step alongside
+	/// `counted` — so a view-based renderer (a mount, a view's `/edge`)
+	/// sees a hand promotion too, not only this predicate. This function
+	/// stays a bare-`Media`, DB-free read of `counted` on purpose: it's
+	/// exercised that way (`a_savefile_from_before_the_counter_loads_
+	/// unchanged`, `MediaStats`/`Entry::of`/`breakdown`'s per-record
+	/// scans, none of which carry an owner or a `DB`), and turning it into
+	/// a fence lookup would need both at every one of those call sites —
+	/// a larger seam than this one. `DB::migrate_hand_promotions` folds
+	/// every *already*-`counted: true` record (that isn't itself an
+	/// `Arrival::Drop` match) into its owners' fences once, so an old box
+	/// agrees with both readings from boot, not just this one. Behaviour
+	/// here is unchanged; nothing about its callers moves.
 	pub fn on_the_counter(media: &Media) -> bool {
 		views::Filter::Arrival(Arrived::Drop).matches_local(media) || media.counted
 	}

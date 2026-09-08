@@ -188,12 +188,32 @@ async fn poll_once(
 			return Outcome::Unchanged;
 		},
 	};
-	poll_channel(
-		&chan,
-		&Updater::at(&paths.dir, &paths.binary),
-		may_install,
-		staged,
-	)
+	// `poll_channel` is sync, and not briefly so: a stage unseals, hashes
+	// and writes the whole node binary, and the promote reads and hashes it
+	// twice more to check what it is about to rename. That is gigabytes of
+	// disk and blake3 for one tick — a couple of seconds on a laptop, most
+	// of a minute on the ARM boxes this ships to. Left on a runtime worker
+	// it starves every task that worker was carrying, which on a four-core
+	// Pi is a quarter of the box's HTTP.
+	//
+	// `block_in_place` moves the rest of that worker's work aside instead.
+	// It needs the multi-thread runtime, which is the one `main` builds
+	// (`new_multi_thread`) — the tests here never come through this
+	// function, they call `poll_channel` directly.
+	//
+	// The shutdown deliberately still waits for this. There is nothing to
+	// cancel — no `.await` inside — and waiting is the right answer anyway:
+	// the wait is local I/O rather than a network timeout, and a promote
+	// cut short is finished by the flip journal at the next boot regardless
+	// (`pool::release::Updater::heal`).
+	tokio::task::block_in_place(|| {
+		poll_channel(
+			&chan,
+			&Updater::at(&paths.dir, &paths.binary),
+			may_install,
+			staged,
+		)
+	})
 }
 
 /// [`poll_once`] against a channel somebody else opened — the decision

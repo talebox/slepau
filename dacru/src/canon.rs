@@ -1,6 +1,9 @@
-//! The `tree/` room — the canonical, human-owned root, writable from the
+//! The tree room — the canonical, human-owned root, writable from the
 //! mount (docs/anchor.md M3). *Organize by hand with a file manager, once,
-//! for every machine.*
+//! for every machine.* Since docs/kurji.md seam 4 it mounts at the root
+//! itself, not behind a `tree/` name: the four doors (`.by-id/`, `hosts/`,
+//! `chunks/`, `kurji/`) are carved out of its namespace and everything
+//! else at the root is this room, unchanged (`dacru/src/fs.rs`).
 //!
 //! Reads are the hosts room's rules verbatim: placeholders with correct
 //! sizes, payloads move on `open()` through the shared blob cache, never
@@ -60,9 +63,14 @@ use crate::{
 /// The room's inode range: bit 62 set (and 63 clear — that's the hosts
 /// room's). The chunk room counts upward from 1; nobody meets anybody.
 pub const TREE_BIT: u64 = 1 << 62;
-/// The `tree/` dir itself, at the mount root.
+/// The room's own root — no longer named at the mount (the `tree/` door
+/// retired into the root itself, docs/kurji.md seam 4); `fs.rs` still
+/// gives this inode a value distinct from the FUSE root's so the two can
+/// be told apart, exactly the way `CHUNKS_INO` shadows the world's root.
 pub const TREE_ROOT_INO: u64 = TREE_BIT | 1;
-/// Its name there.
+/// The name the **wire** still asks by (`Fetch::RootId`, below) — the
+/// node's own name for its canonical tree root. Unrelated to how the
+/// FUSE surface presents this room now; that naming is `fs.rs`'s call.
 pub const TREE_NAME: &str = "tree";
 
 /// How long a listing keeps answering before the node is asked again —

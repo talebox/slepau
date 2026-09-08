@@ -1,7 +1,9 @@
 //! The facet rooms — lanli's derived views, rendered as read-only
-//! directories beside `hosts/` and `tree/` (docs/anchor.md M4, "the
-//! mount": *organization renders as directories without ever being
-//! directories*).
+//! directories under `kurji/` (docs/anchor.md M4, "the mount":
+//! *organization renders as directories without ever being
+//! directories*; moved from the mount root under docs/kurji.md seam 4 —
+//! the old facets aren't doors, they're views, and views live where
+//! `kurji/` lives).
 //!
 //! `by-date/` and `by-kind/` (and `dups/`, `by-label/` once lanli holds
 //! them) list straight from lanli's facet views over its socket
@@ -13,7 +15,7 @@
 //! hosts TTL pattern) and re-asked, never persisted.
 //!
 //! lanli is optional. When nobody answers the probe, the rooms just
-//! don't appear at the mount root — one debug line, no error — and
+//! don't appear under `kurji/` — one debug line, no error — and
 //! [`ABSENT`] keeps the mount from re-asking a dead door on every
 //! `readdir`. The wire is the [`Courier`]'s (D9): an ask the room can't
 //! answer from what it holds waits bounded, and a held answer is served
@@ -59,7 +61,7 @@ pub fn in_room(ino: u64) -> bool {
 	ino & FACET_BIT != 0 && ino & (HOSTS_BIT | TREE_BIT) == 0
 }
 
-/// The name a facet wears at the mount root: `date` → `by-date`.
+/// The name a facet wears under `kurji/`: `date` → `by-date`.
 pub fn room_name(facet: &str) -> String {
 	match facet {
 		"date" => "by-date".into(),
@@ -195,7 +197,7 @@ pub struct FacetRooms {
 	ino_of: HashMap<String, u64>,
 	known: HashMap<u64, Known>,
 	dirs: HashMap<u64, Listing>,
-	/// The rooms at the mount root: `(name there, ino)`.
+	/// The rooms under `kurji/`: `(name there, ino)`.
 	rooms: Vec<(String, u64)>,
 	/// When the probe last answered, and how long that answer holds —
 	/// [`ABSENT`] after a silence, [`FRESH`] otherwise.
@@ -304,7 +306,7 @@ impl FacetRooms {
 		}
 	}
 
-	/// The rooms at the mount root — empty when lanli isn't there.
+	/// The rooms under `kurji/` — empty when lanli isn't there.
 	pub fn rooms(&mut self) -> Vec<Entry> {
 		self.refresh_rooms();
 		self
@@ -318,7 +320,7 @@ impl FacetRooms {
 			.collect()
 	}
 
-	/// A mount-root lookup: is `name` one of the rooms?
+	/// A lookup under `kurji/`'s own root: is `name` one of the rooms?
 	pub fn lookup_room(&mut self, name: &str) -> Option<Meta> {
 		self.refresh_rooms();
 		let ino = self.rooms.iter().find(|(n, _)| n == name)?.1;

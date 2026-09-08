@@ -94,7 +94,10 @@ fn the_rooms_render_lanlis_views_and_vanish_gracefully_without_it() {
 		);
 	}
 
-	// The rooms at the mount root, straight off lanli's probe
+	// The rooms under `kurji/` (docs/kurji.md seam 4 moved them off the
+	// mount root; `FacetRooms` itself doesn't know or care where `fs.rs`
+	// nests it — that's exactly the point of driving it kernel-free here),
+	// straight off lanli's probe
 	let cache = Arc::new(Mutex::new(
 		BlobCache::open(&scratch.join("blobcache"), 64 * 1024 * 1024)
 			.expect("a blob cache dir"),
@@ -103,7 +106,7 @@ fn the_rooms_render_lanlis_views_and_vanish_gracefully_without_it() {
 	let names: Vec<String> = rooms.rooms().into_iter().map(|e| e.name).collect();
 	assert!(
 		names.contains(&"by-date".to_string()) && names.contains(&"by-kind".to_string()),
-		"the derived rooms wear their names at the mount root: {names:?}"
+		"the derived rooms wear their names under kurji/: {names:?}"
 	);
 
 	// Walk by-date/2019/07/shot.tif the way a kernel would — one lookup

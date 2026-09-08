@@ -1,16 +1,21 @@
 //! The fuser glue: syscalls in, [`World`] answers out — and, since M2,
 //! the [`HostsRoom`] beside it: every inode with [`hosts::HOSTS_BIT`] set
 //! belongs to the attic, which is read-only (`EROFS` on every mutation)
-//! and answers its own reads. Since M3 the [`TreeRoom`] sits there too
-//! ([`canon::TREE_BIT`]): the canonical root, writable — its mutations
-//! journal locally and drain to the node's tree doors. Since M4 the
-//! [`FacetRooms`] render beside them ([`facets::FACET_BIT`]): lanli's
-//! derived views as read-only directories, appearing at the root only
-//! when lanli answers. Since M3's dock the [`MediaRoom`] is there too
-//! ([`media::MEDIA_BIT`]): the counter as files — flat, mostly reads,
-//! and a dropped file is a birth. The notes themselves sit behind one
-//! more door, `chunks/` ([`CHUNKS_INO`]): the mount root is rooms,
-//! nothing else.
+//! and answers its own reads. Since M3's dock the [`MediaRoom`] is there
+//! too ([`media::MEDIA_BIT`]): the counter as files — flat, mostly
+//! reads, and a dropped file is a birth. The notes themselves sit behind
+//! one more door, `chunks/` ([`CHUNKS_INO`]).
+//!
+//! Since seam 4 (docs/kurji.md "The mount contract") the root is exactly
+//! four doors — `.by-id/`, `hosts/`, `chunks/`, `kurji/` — and nothing
+//! else of ours: the `tree/` name retired, and what it named, the
+//! [`TreeRoom`] ([`canon::TREE_BIT`], the canonical, writable,
+//! human-organized tree whose mutations journal locally and drain to the
+//! node's tree doors), mounts at the root itself, behind a blocklist of
+//! those four names ([`is_door_name`]). The [`FacetRooms`]
+//! ([`facets::FACET_BIT`]) — lanli's derived views, read-only, appearing
+//! only when lanli answers — render under `kurji/` now, not beside the
+//! doors.
 //!
 //! Deliberately thin — every decision (names, clashes, hard links,
 //! grace, scratch, quota, the crawler rule) already happened in [`World`]
@@ -22,6 +27,7 @@
 //! bounded — see `dacru::courier`.
 
 use std::{
+	collections::HashSet,
 	ffi::OsStr,
 	sync::{Arc, Mutex},
 	time::{Duration, SystemTime, UNIX_EPOCH},
@@ -42,21 +48,62 @@ use fuser::{
 
 use crate::{
 	outbox::Outbox,
-	world::{Action, BY_ID_INO, Entry, ROOT_INO, World},
+	world::{Action, BY_ID_INO, BY_ID_NAME, Entry, ROOT_INO, World},
 };
 
 /// The chunk room's door at the mount root. The notes were the whole
-/// root once; now they live under `chunks/` beside `hosts/`, `tree/` and
-/// the facet rooms, and the root holds rooms only. One inode outside
-/// every allocation range (bit 60; the rooms hold 61–63), translated at
-/// this seam and nowhere else — the world keeps calling its own root
-/// [`ROOT_INO`].
+/// root once; now they live under `chunks/`, one of the four doors
+/// beside `.by-id/`, `hosts/` and `kurji/` — everything else at the root
+/// is the user's own tree. One inode outside every allocation range (bit
+/// 60; the rooms hold 61–63), translated at this seam and nowhere else —
+/// the world keeps calling its own root [`ROOT_INO`].
 pub const CHUNKS_BIT: u64 = 1 << 60;
 pub const CHUNKS_INO: u64 = CHUNKS_BIT | 1;
 pub const CHUNKS_NAME: &str = "chunks";
 
 /// The world's inode behind a FUSE one: the door is the world's root.
 fn to_world(ino: u64) -> u64 { if ino == CHUNKS_INO { ROOT_INO } else { ino } }
+
+/// The mount contract's four doors, in the order `docs/kurji.md` lists
+/// them. Nothing else may win one of these names at the root, ever — a
+/// person who wants a fifth makes a symlink, their own verb.
+fn root_doors() -> [&'static str; 4] {
+	[
+		BY_ID_NAME,
+		hosts::HOSTS_NAME,
+		CHUNKS_NAME,
+		media::MEDIA_NAME,
+	]
+}
+
+/// Is `name` one of the four doors?
+fn is_door_name(name: &str) -> bool { root_doors().contains(&name) }
+
+/// A door's bare name, already claimed by a folder from the user's own
+/// tree (a real case: `hosts/` predates the doors, and people ingest
+/// home directories). The door still wins the name at the root — never a
+/// silent shadow — so the folder keeps its place under its own name with
+/// its id folded in, honestly reachable under a name nothing else can
+/// mint. `id` is `None` for a folder this device made that the node
+/// hasn't acked yet; it turns into the real suffix on the next listing
+/// once it lands (docs/dacru.md §Rooms).
+fn shadow_root_name(door: &str, id: Option<&str>) -> String {
+	match id {
+		Some(id) => format!("{door}_{id}"),
+		None => format!("{door}_pending"),
+	}
+}
+
+/// Reverses [`shadow_root_name`]: does `name` look like a door's name
+/// shadowed off by a same-named folder, and if so, which door.
+fn unshadow_root_name(name: &str) -> Option<&'static str> {
+	root_doors().into_iter().find(|door| {
+		name
+			.strip_prefix(door)
+			.and_then(|rest| rest.strip_prefix('_'))
+			.is_some_and(|rest| !rest.is_empty())
+	})
+}
 
 /// Kernel cache TTL: short, because a resource ping can rename anything
 const TTL: Duration = Duration::from_secs(1);
@@ -247,13 +294,31 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::ENOENT);
 			return;
 		};
-		// The mount root is the rooms' doors and nothing else — a note
-		// titled "hosts" lives behind `chunks/`, never beside it
+		// The mount root is exactly the four doors, then the user's own
+		// tree — a note titled "hosts" lives behind `chunks/`, never beside
+		// it, and the tree room mounts here directly now that `tree/`
+		// retired (docs/kurji.md "The mount contract").
+		if parent.0 == ROOT_INO && name == BY_ID_NAME {
+			let world = self.world.lock().unwrap();
+			match self.world_attr(&world, BY_ID_INO) {
+				Some(attr) => reply.entry(&TTL, &attr, Generation(0)),
+				None => reply.error(Errno::ENOENT),
+			}
+			return;
+		}
 		if parent.0 == ROOT_INO && name == hosts::HOSTS_NAME {
 			let meta = self.hosts.lock().unwrap().attr(hosts::HOSTS_ROOT_INO);
 			match meta {
 				Ok(meta) => reply.entry(&TTL, &self.hosts_attr(meta), Generation(0)),
 				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
+			return;
+		}
+		if parent.0 == ROOT_INO && name == CHUNKS_NAME {
+			let world = self.world.lock().unwrap();
+			match self.world_attr(&world, CHUNKS_INO) {
+				Some(attr) => reply.entry(&TTL, &attr, Generation(0)),
+				None => reply.error(Errno::ENOENT),
 			}
 			return;
 		}
@@ -265,31 +330,33 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
-		if parent.0 == ROOT_INO && name == canon::TREE_NAME {
-			let meta = self.tree.lock().unwrap().attr(canon::TREE_ROOT_INO);
-			match meta {
-				Ok(meta) => reply.entry(&TTL, &self.tree_attr(meta), Generation(0)),
-				Err(errno) => reply.error(Errno::from_i32(errno)),
-			}
-			return;
-		}
-		// The facet rooms only own root names while lanli answers — absent,
-		// the name is nobody's
-		if parent.0 == ROOT_INO
-			&& let Some(meta) = self.facets.lock().unwrap().lookup_room(name)
-		{
-			reply.entry(&TTL, &self.hosts_attr(meta), Generation(0));
-			return;
-		}
 		if parent.0 == ROOT_INO {
-			let world = self.world.lock().unwrap();
-			let door = (name == CHUNKS_NAME)
-				.then(|| self.world_attr(&world, CHUNKS_INO))
-				.flatten();
-			match door {
-				Some(attr) => reply.entry(&TTL, &attr, Generation(0)),
-				None => reply.error(Errno::ENOENT),
+			// Everything else at the root is the user's own tree.
+			match self.tree.lock().unwrap().lookup(canon::TREE_ROOT_INO, name) {
+				Ok(meta) => {
+					reply.entry(&TTL, &self.tree_attr(meta), Generation(0));
+					return;
+				},
+				Err(libc::ENOENT) => {},
+				Err(errno) => {
+					reply.error(Errno::from_i32(errno));
+					return;
+				},
 			}
+			// Not a bare tree name — maybe it's a folder the tree already
+			// held under a door's name, shadowed so the door could win it
+			// without hiding the folder (docs/dacru.md §Rooms)
+			if let Some(door) = unshadow_root_name(name) {
+				let real = self.tree.lock().unwrap().lookup(canon::TREE_ROOT_INO, door);
+				if let Ok(meta) = real {
+					let id = self.tree.lock().unwrap().id_of(meta.ino);
+					if shadow_root_name(door, id.as_deref()) == name {
+						reply.entry(&TTL, &self.tree_attr(meta), Generation(0));
+						return;
+					}
+				}
+			}
+			reply.error(Errno::ENOENT);
 			return;
 		}
 		if facets::in_room(parent.0) {
@@ -300,8 +367,18 @@ impl Filesystem for DacruFs {
 			return;
 		}
 		if media::in_room(parent.0) {
+			// `kurji/`'s own top level also carries the facet rooms
+			// (`by-date/`, `by-kind/`, …) — moved here, under views, since
+			// they're not doors (docs/kurji.md). A record's own name wins
+			// over a same-named facet room.
 			match self.media.lock().unwrap().lookup(parent.0, name) {
 				Ok(meta) => reply.entry(&TTL, &self.media_attr(meta), Generation(0)),
+				Err(libc::ENOENT) if parent.0 == media::MEDIA_ROOT_INO => {
+					match self.facets.lock().unwrap().lookup_room(name) {
+						Some(meta) => reply.entry(&TTL, &self.hosts_attr(meta), Generation(0)),
+						None => reply.error(Errno::ENOENT),
+					}
+				},
 				Err(errno) => reply.error(Errno::from_i32(errno)),
 			}
 			return;
@@ -483,7 +560,16 @@ impl Filesystem for DacruFs {
 			return;
 		}
 		if parent.0 == ROOT_INO {
-			reply.error(Errno::EPERM); // the root is rooms; notes go in chunks/
+			// A door's name is never a file's to take — the door already
+			// owns it. Everything else is the user's own tree.
+			if is_door_name(name) {
+				reply.error(Errno::EEXIST);
+				return;
+			}
+			match self.tree.lock().unwrap().create(canon::TREE_ROOT_INO, name) {
+				Ok(meta) => reply.entry(&TTL, &self.tree_attr(meta), Generation(0)),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
 			return;
 		}
 		let mut world = self.world.lock().unwrap();
@@ -514,13 +600,24 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::EPERM);
 			return;
 		}
-		// The tree room is the one place mkdir means mkdir
-		if canon::in_room(_parent.0) {
+		// The tree room is the one place mkdir means mkdir — including at
+		// the root itself now that `tree/` retired into it
+		if canon::in_room(_parent.0) || _parent.0 == ROOT_INO {
 			let Some(name) = _name.to_str() else {
 				reply.error(Errno::EINVAL);
 				return;
 			};
-			match self.tree.lock().unwrap().mkdir(_parent.0, name) {
+			if _parent.0 == ROOT_INO && is_door_name(name) {
+				// A door's name is never a folder's to take
+				reply.error(Errno::EEXIST);
+				return;
+			}
+			let tree_parent = if _parent.0 == ROOT_INO {
+				canon::TREE_ROOT_INO
+			} else {
+				_parent.0
+			};
+			match self.tree.lock().unwrap().mkdir(tree_parent, name) {
 				Ok(meta) => reply.entry(&TTL, &self.tree_attr(meta), Generation(0)),
 				Err(errno) => reply.error(Errno::from_i32(errno)),
 			}
@@ -556,7 +653,19 @@ impl Filesystem for DacruFs {
 			return;
 		}
 		if parent.0 == ROOT_INO {
-			reply.error(Errno::EPERM);
+			// A door isn't a real tree entry to unlink. `unshadow_root_name`
+			// is `lookup`'s reverse-resolution only, this wave — a rare
+			// folder shadowed off a door's bare name (docs/dacru.md §Rooms)
+			// reads and opens fine under its shadowed name, but isn't
+			// unlinkable by it yet: `name` here must be its real one.
+			if is_door_name(name) {
+				reply.error(Errno::EPERM);
+				return;
+			}
+			match self.tree.lock().unwrap().unlink(canon::TREE_ROOT_INO, name) {
+				Ok(()) => reply.ok(),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
 			return;
 		}
 		let actions = {
@@ -590,7 +699,14 @@ impl Filesystem for DacruFs {
 			return;
 		}
 		if parent.0 == ROOT_INO {
-			reply.error(Errno::EPERM);
+			if is_door_name(name) {
+				reply.error(Errno::EPERM);
+				return;
+			}
+			match self.tree.lock().unwrap().rmdir(canon::TREE_ROOT_INO, name) {
+				Ok(()) => reply.ok(),
+				Err(errno) => reply.error(Errno::from_i32(errno)),
+			}
 			return;
 		}
 		let mut world = self.world.lock().unwrap();
@@ -636,15 +752,40 @@ impl Filesystem for DacruFs {
 		};
 		// Inside the tree room a rename is a metadata op — instant, no
 		// bytes. Across a room boundary it isn't expressible: EXDEV, and
-		// `mv` falls back to copy+delete, which is a birth (correct).
-		match (canon::in_room(parent.0), canon::in_room(newparent.0)) {
+		// `mv` falls back to copy+delete, which is a birth (correct). The
+		// mount root counts as the tree room's own now that `tree/`
+		// retired into it — `mv ~/tale/a ~/tale/b` is exactly `mv
+		// ~/tale/tree/a ~/tale/tree/b` used to be.
+		let parent_in_tree = canon::in_room(parent.0) || parent.0 == ROOT_INO;
+		let newparent_in_tree = canon::in_room(newparent.0) || newparent.0 == ROOT_INO;
+		match (parent_in_tree, newparent_in_tree) {
 			(true, true) => {
+				// A door is never a source (nothing to move) or a
+				// destination (the name's taken) for a plain rename
+				if parent.0 == ROOT_INO && is_door_name(name) {
+					reply.error(Errno::EPERM);
+					return;
+				}
+				if newparent.0 == ROOT_INO && is_door_name(newname) {
+					reply.error(Errno::EEXIST);
+					return;
+				}
+				let tree_parent = if parent.0 == ROOT_INO {
+					canon::TREE_ROOT_INO
+				} else {
+					parent.0
+				};
+				let tree_newparent = if newparent.0 == ROOT_INO {
+					canon::TREE_ROOT_INO
+				} else {
+					newparent.0
+				};
 				let moved =
 					self
 						.tree
 						.lock()
 						.unwrap()
-						.rename(parent.0, name, newparent.0, newname);
+						.rename(tree_parent, name, tree_newparent, newname);
 				match moved {
 					Ok(()) => reply.ok(),
 					Err(errno) => reply.error(Errno::from_i32(errno)),
@@ -656,10 +797,6 @@ impl Filesystem for DacruFs {
 				reply.error(Errno::EXDEV);
 				return;
 			},
-		}
-		if parent.0 == ROOT_INO || newparent.0 == ROOT_INO {
-			reply.error(Errno::EPERM); // nothing of the root's moves
-			return;
 		}
 		let (parent, newparent) = (to_world(parent.0), to_world(newparent.0));
 		let actions = {
@@ -712,10 +849,20 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
-		// Dropping a file into tree/ is a birth: buffered now, spooled +
-		// journaled + linked on the last close
-		if canon::in_room(parent.0) {
-			match self.tree.lock().unwrap().create(parent.0, name) {
+		// Dropping a file into the tree room is a birth: buffered now,
+		// spooled + journaled + linked on the last close — the root
+		// included, now that `tree/` retired into it
+		if canon::in_room(parent.0) || parent.0 == ROOT_INO {
+			if parent.0 == ROOT_INO && is_door_name(name) {
+				reply.error(Errno::EEXIST);
+				return;
+			}
+			let tree_parent = if parent.0 == ROOT_INO {
+				canon::TREE_ROOT_INO
+			} else {
+				parent.0
+			};
+			match self.tree.lock().unwrap().create(tree_parent, name) {
 				Ok(meta) => reply.created(
 					&TTL,
 					&self.tree_attr(meta),
@@ -725,10 +872,6 @@ impl Filesystem for DacruFs {
 				),
 				Err(errno) => reply.error(Errno::from_i32(errno)),
 			}
-			return;
-		}
-		if parent.0 == ROOT_INO {
-			reply.error(Errno::EPERM); // the root is rooms; notes go in chunks/
 			return;
 		}
 		let mut world = self.world.lock().unwrap();
@@ -997,13 +1140,25 @@ impl Filesystem for DacruFs {
 			} else {
 				self.facets.lock().unwrap().readdir(ino.0)
 			};
-			let rows = match listed {
+			let mut rows = match listed {
 				Ok(rows) => rows,
 				Err(errno) => {
 					reply.error(Errno::from_i32(errno));
 					return;
 				},
 			};
+			// `kurji/`'s own top level also carries the facet rooms
+			// (`by-date/`, `by-kind/`, …) — the old facets, now living
+			// where views live (docs/kurji.md). A record's own name always
+			// wins a same-named facet room.
+			if ino.0 == media::MEDIA_ROOT_INO {
+				let have: HashSet<String> = rows.iter().map(|e| e.name.clone()).collect();
+				for room in self.facets.lock().unwrap().rooms() {
+					if !have.contains(&room.name) {
+						rows.push(room);
+					}
+				}
+			}
 			let head = [
 				(ino.0, FileType::Directory, ".".to_string()),
 				(ROOT_INO, FileType::Directory, "..".to_string()),
@@ -1028,8 +1183,8 @@ impl Filesystem for DacruFs {
 			return;
 		}
 		let world = self.world.lock().unwrap();
-		// The mount root lists the rooms' doors and nothing else; the notes
-		// list behind `chunks/`, whose inside is the world's root
+		// The mount root lists the four doors, then the user's own tree —
+		// the notes list behind `chunks/`, whose inside is the world's root
 		let at_root = ino.0 == ROOT_INO;
 		let entries: &[Entry] = if at_root {
 			&[]
@@ -1064,50 +1219,69 @@ impl Filesystem for DacruFs {
 			(ino.0, FileType::Directory, ".".to_string()),
 			(up, FileType::Directory, "..".to_string()),
 		];
-		// The mount root carries the rooms' doors
-		let chunks_row =
-			at_root.then(|| (CHUNKS_INO, FileType::Directory, CHUNKS_NAME.to_string()));
-		let hosts_row = (ino.0 == ROOT_INO).then(|| {
+		// The mount root carries the four doors: `.by-id/`, `hosts/`,
+		// `chunks/`, `kurji/` — the same names `lookup` answers by
+		let by_id_row =
+			at_root.then(|| (BY_ID_INO, FileType::Directory, BY_ID_NAME.to_string()));
+		let hosts_row = at_root.then(|| {
 			(
 				hosts::HOSTS_ROOT_INO,
 				FileType::Directory,
 				hosts::HOSTS_NAME.to_string(),
 			)
 		});
-		let tree_row = (ino.0 == ROOT_INO).then(|| {
-			(
-				canon::TREE_ROOT_INO,
-				FileType::Directory,
-				canon::TREE_NAME.to_string(),
-			)
-		});
-		let media_row = (ino.0 == ROOT_INO).then(|| {
+		let chunks_row =
+			at_root.then(|| (CHUNKS_INO, FileType::Directory, CHUNKS_NAME.to_string()));
+		let media_row = at_root.then(|| {
 			(
 				media::MEDIA_ROOT_INO,
 				FileType::Directory,
 				media::MEDIA_NAME.to_string(),
 			)
 		});
-		// …and the facet rooms, while lanli answers (empty when it doesn't)
-		let facet_rows: Vec<_> = if ino.0 == ROOT_INO {
-			self
-				.facets
-				.lock()
-				.unwrap()
-				.rooms()
-				.into_iter()
-				.map(|e| (e.ino, FileType::Directory, e.name))
-				.collect()
+		// …and, past the four doors, the user's own tree — the `tree/`
+		// door retired into the root itself (docs/kurji.md): whatever a
+		// person organized rides here under its own names, unless one
+		// collides with a door's, which the door wins honestly
+		// ([`shadow_root_name`]).
+		let tree_rows: Vec<(u64, FileType, String)> = if at_root {
+			// Bound, not matched on directly: a `match` on a lock guard's own
+			// expression would hold it through every arm, and the `Ok` arm
+			// below re-locks `self.tree` per shadowed name — a deadlock this
+			// avoids by dropping the guard before the map runs.
+			let listed = self.tree.lock().unwrap().readdir(canon::TREE_ROOT_INO);
+			match listed {
+				Ok(rows) => rows
+					.into_iter()
+					.map(|e| {
+						let name = if is_door_name(&e.name) {
+							let id = self.tree.lock().unwrap().id_of(e.ino);
+							shadow_root_name(&e.name, id.as_deref())
+						} else {
+							e.name
+						};
+						let kind = if e.is_dir {
+							FileType::Directory
+						} else {
+							FileType::RegularFile
+						};
+						(e.ino, kind, name)
+					})
+					.collect(),
+				// Never a frozen root: a tree still on its way (or offline)
+				// shows just the four doors, refreshed behind the answer
+				Err(_) => Vec::new(),
+			}
 		} else {
 			Vec::new()
 		};
 		let rows = head
 			.into_iter()
-			.chain(chunks_row)
+			.chain(by_id_row)
 			.chain(hosts_row)
-			.chain(tree_row)
+			.chain(chunks_row)
 			.chain(media_row)
-			.chain(facet_rows)
+			.chain(tree_rows)
 			.chain(entries.iter().map(|e| {
 				(
 					e.ino,
@@ -1299,5 +1473,55 @@ impl Filesystem for DacruFs {
 			names.push('\0');
 		}
 		xattr_reply(reply, size, names.as_bytes());
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// **Seam 4's gate** (docs/kurji.md): "a fresh mount lists exactly four
+	/// doors" — the part provable with no kernel. The syscall wiring around
+	/// this (`lookup`/`readdir` at `ROOT_INO`) can't run without a real
+	/// mount, but the set they consult, and the blocklist that keeps a
+	/// user's own tree from losing one of these names silently, are pure.
+	#[test]
+	fn the_root_lists_four_doors_and_everything_else_is_yours() {
+		let doors = root_doors();
+		assert_eq!(doors, [".by-id", "hosts", "chunks", "kurji"]);
+		for door in doors {
+			assert!(is_door_name(door), "{door} is a door");
+		}
+		// A person's own folder is never one of these, whatever it's named
+		assert!(!is_door_name("photos"));
+		assert!(!is_door_name("quantum"));
+		assert!(!is_door_name(""));
+	}
+
+	/// A folder the user's tree already held under a door's bare name (the
+	/// real case: `hosts/` predates the doors) is never silently hidden —
+	/// the door wins the name, the folder keeps its place under a name
+	/// nothing else can mint, and the transform is exactly reversible so
+	/// `lookup` can walk back to it.
+	#[test]
+	fn a_same_named_folder_is_shadowed_never_hidden() {
+		assert_eq!(
+			shadow_root_name("hosts", Some("babab_dabab")),
+			"hosts_babab_dabab"
+		);
+		assert_eq!(shadow_root_name("hosts", None), "hosts_pending");
+		assert_eq!(unshadow_root_name("hosts_babab_dabab"), Some("hosts"));
+		assert_eq!(unshadow_root_name("hosts_pending"), Some("hosts"));
+		assert_eq!(unshadow_root_name("kurji_x"), Some("kurji"));
+		assert_eq!(unshadow_root_name(".by-id_x"), Some(".by-id"));
+		// A bare door name, or a name that merely starts with one, is not
+		// a collision — nothing to reverse
+		assert_eq!(
+			unshadow_root_name("chunks"),
+			None,
+			"the bare name isn't shadowed"
+		);
+		assert_eq!(unshadow_root_name("hostsomething"), None);
+		assert_eq!(unshadow_root_name("photos"), None);
 	}
 }

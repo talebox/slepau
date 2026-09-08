@@ -5,9 +5,15 @@
 > placeholders, fault-in on `open()`, `dacru pin`, upload births) **plus
 > §History, the anchor's verbs** (`ingest`, `takeout`, `rehearse`, `adopt`,
 > `trash`, `watch`, the `hosts/`/`tree/`/facet rooms — `docs/anchor.md`)
-> **and the house rule's refusals** (§Shape). **Not built:** M4, the daemon
-> — `dacru mount` stays in the foreground — and the facet room's verbs
-> (§The facet room; lanli's seam 6, asks #2–#4 in `docs/lanli.md`).
+> **and the house rule's refusals** (§Shape). **Updated 2026-09-08**
+> (`docs/kurji.md` seam 4, first half): the mount contract is now four
+> doors — `.by-id/`, `hosts/`, `chunks/`, `kurji/` — the `tree/` door
+> retired into the root itself, and the facet rooms moved under `kurji/`
+> (§The mount contract). **Not built:** M4, the daemon — `dacru mount`
+> stays in the foreground — seam 4's second half (real views rendering
+> under `kurji/`, not just the counter's flat top level), and the facet
+> room's verbs (§The facet room; lanli's seam 6, asks #2–#4 in
+> `docs/lanli.md`).
 
 *A mount, not a screen.* This document records the design settled in the
 2026-08-28 brainstorm: what dacru is, the chunk room's complete mapping,
@@ -180,6 +186,39 @@ app wanted it too) — never a dacru-special endpoint.
 as read-only projections (JSONL per day); auth, samn, zarci have no
 file-shaped story and dacru owes them no directory.
 
+### The mount contract — four doors, landed 2026-09-08
+
+`docs/kurji.md` "The mount contract" is built (its seam 4, first half):
+a fresh mount's root lists exactly `.by-id/`, `hosts/`, `chunks/`,
+`kurji/` — nothing else of ours. The `tree/` door retired: the tree
+room (journal, clashes, multi-device merge, unchanged internally) now
+mounts **at the root itself**, behind a blocklist of the four door
+names (`dacru/src/fs.rs`'s `root_doors`/`is_door_name`). `lookup` and
+`readdir` at the root try the four doors by literal name first and
+fall through to the tree room for everything else — the same shape as
+before, minus the `tree/` name in between. `kurji/` is `media/`'s new
+FUSE name only (the slepau, the wire, the routes stay `media` until
+kurji's seam 5 rename); the facet rooms (`by-date/`, `by-kind/`) moved
+under it as `kurji/by-date/`, `kurji/by-kind/` — they're views now
+(`docs/kurji.md`), and views live where `kurji/` lives. `.by-id/` is
+still `World`'s own directory (`world.rs`'s `BY_ID_INO`); the root
+merely wears its name too, so `~/tale/.by-id/` and `~/tale/chunks/.by-id/`
+are the same inode.
+
+**The collision rule.** A door always wins its bare name at the root —
+`hosts/` predates the doors, and people ingest whole home directories,
+so this is a real case, not a hypothetical. A user's own top-level
+folder that happens to be named `hosts`, `chunks`, `kurji` or `.by-id`
+is never hidden: it keeps its place under `<name>_<id>` (its own
+node-side id, once the node has acked it; `<name>_pending` for the rare
+window before that), so it's still there, still `cd`-able, just not
+under the bare name anymore. The transform lives beside the blocklist
+(`shadow_root_name`/`unshadow_root_name`, `dacru/src/fs.rs`) and is
+exactly reversible, so a shadowed name still resolves. This is a
+first-pass mechanism — a renamed folder is a real, if rare, surprise —
+and the second half of seam 4 (view rendering under `kurji/`) doesn't
+touch it.
+
 ## The chunk room
 
 A slepau is mountable when its canonical value already reads like a
@@ -219,12 +258,13 @@ between wire, storage, and `$EDITOR`.
 - Multi-parent notes appear under each parent as **hard links** — same
   inode, `st_nlink` counts the edges. Chunk forbids cycles
   (`Graph::put`, since D2), so the DAG walk terminates.
-- The mount root is the rooms' doors and nothing else: `chunks/` (the
-  notes), `media/` (the counter), `hosts/` (the attic), `tree/` (the
-  canonical root) and, while
-  lanli answers, the shelves — `by-date/`, `by-kind/`, `dups/` today;
-  the set grows with `docs/lanli.md` (`around-<era>/`, `by-topic/`,
-  `by-person/`…). Nothing is born at the root (`EPERM`).
+- The mount root is exactly the four doors — `.by-id/`, `hosts/`,
+  `chunks/` (the notes), `kurji/` (the counter) — and, past them, the
+  user's own tree: the canonical root, mounted here directly since the
+  `tree/` door retired (§The mount contract, above). While lanli
+  answers, the shelves render under `kurji/` — `by-date/`, `by-kind/`,
+  `dups/` today; the set grows with `docs/lanli.md` (`around-<era>/`,
+  `by-topic/`, `by-person/`…). Nothing is born at the root (`EPERM`).
 - `chunks/` = parentless notes, exactly chunk's own root rule
   (`parents.is_empty()`).
 - **`.by-id/`** inside `chunks/`: `konud_gabov.md` hardlinks to the
@@ -271,7 +311,7 @@ orphaned upward, never cascaded. No special-casing.
   finishes is dropped at the last close, with a line in the log. `cp`
   of a binary into `chunks/` failing at the first bad write, honestly,
   is the feature working — binaries don't belong among the notes; the
-  `tree/` room takes any bytes, as a file should. (Robustness
+  tree room takes any bytes, as a file should. (Robustness
   2026-09-06 §5-D7; built 2026-09-07.)
 
 ### Clashes — `<name>_<id>.md`
@@ -338,8 +378,10 @@ any of it happened; the journal sees ordinary value edits.
 
 ## The media room — the loading dock
 
-Thinner, and mostly reads. `media/` at the mount root, the counter's
-curated wing as files: real `name`, `size`, and the date a person means
+Thinner, and mostly reads. `kurji/` at the mount root (the FUSE name
+since docs/kurji.md seam 4 — the slepau and the wire are still `media`
+until kurji's seam 5 rename), the counter's curated wing as files: real
+`name`, `size`, and the date a person means
 (`taken` when the record is dated, `created` otherwise); **flat** — the
 counter refuses folders and so does the dock (`docs/ui/interiors.md`);
 hierarchy over matter is chunk's job, and `mkdir` here is `EPERM`. Two
@@ -415,8 +457,9 @@ Three rules keep it honest:
   pushing. While a first pass runs, the shelf root carries a status
   file: "still reading — 34,102 of 48,213."
 
-`tree/` needs none of this — it stays one hundred percent human, and
-a hand move there is already the strongest word the librarian hears
+The user's own tree needs none of this — it stays one hundred percent
+human (mounted at the root itself since the `tree/` door retired, above),
+and a hand move there is already the strongest word the librarian hears
 (media ask #7: the move carries its mover).
 
 ## The chunk-side PR — regex tune + unicode `standardize`

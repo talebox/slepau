@@ -1,5 +1,8 @@
-//! The `media/` room — the loading dock (docs/dacru.md §The media room).
-//! *The counter, as files.*
+//! The `kurji/` room — the loading dock (docs/dacru.md §The media room).
+//! *The counter, as files.* Named `kurji/` at the mount since
+//! docs/kurji.md seam 4 (the crate and the wire stay `media` until seam
+//! 5's rename); the module and every doc comment below still say "the
+//! dock" for the same reason `chunks/` is still `World` underneath.
 //!
 //! Thinner than the others, and mostly reads. The gallery's records with
 //! their real names, sizes and dates, **flat**: the counter refuses
@@ -64,10 +67,13 @@ use crate::{
 /// tree room's, 61 the facet rooms', 60 the chunk door's; the notes
 /// themselves count upward from 1. Nobody meets anybody.
 pub const MEDIA_BIT: u64 = 1 << 59;
-/// The `media/` dir itself, at the mount root.
+/// The `kurji/` dir itself, at the mount root — the facet rooms
+/// (`by-date/`, `by-kind/`) render as its subdirectories now
+/// (docs/kurji.md seam 4: they're views, and views live under `kurji/`).
 pub const MEDIA_ROOT_INO: u64 = MEDIA_BIT | 1;
-/// Its name there — the room is the slepau's, like `chunks/`.
-pub const MEDIA_NAME: &str = "media";
+/// Its name there. The rename is FUSE-facing only — the slepau behind it
+/// is still `media`, like the wire and the routes (docs/kurji.md seam 5).
+pub const MEDIA_NAME: &str = "kurji";
 
 /// How long a listing keeps answering before the counter is asked again
 /// — the hosts room's TTL, and the bound within which a photo somebody

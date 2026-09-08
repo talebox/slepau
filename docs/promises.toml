@@ -192,6 +192,9 @@ covers = [
 	"common/src/init/mod.rs:a_verified_head_that_doesnt_parse_refuses_to_boot_rather_than_starting_empty",
 	"pool/src/tests_release.rs:a_torn_boot_state_never_makes_a_poisoned_build_stageable",
 	"pool/src/tests_release.rs:two_updaters_over_one_folder_never_both_flip",
+	"pool/src/tests_release.rs:a_kind_this_build_has_no_name_for_is_carried_not_refused",
+	"pool/src/tests_release.rs:a_binary_that_never_reaches_main_is_rolled_back_by_the_supervisor",
+	"pool/src/tests_release.rs:a_supervisor_that_names_itself_poisons_the_build_that_works",
 ]
 
 [[promise]]

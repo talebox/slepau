@@ -219,6 +219,64 @@ first-pass mechanism — a renamed folder is a real, if rare, surprise —
 and the second half of seam 4 (view rendering under `kurji/`) doesn't
 touch it.
 
+### The views tier — `kurji/<view>/`, built 2026-09-08
+
+The mount contract's second half (`docs/kurji.md` seam 4): every view
+the asker has renders as a directory under `kurji/`, past real records
+and the facet rooms in the fallback chain (`fs.rs`'s `kurji/` lookup:
+real record → facet room → view → `ENOENT`). Nothing new renders a
+byte — the counter room's own placeholder/open/read machinery (`dacru
+ask #3`'s pattern) answers a view's members exactly the way it answers
+the flat listing, because they're the same inode either way: `known`
+and the shared blob cache neither know nor care which door a syscall
+walked in through.
+
+- **Fetched in two sizes.** `client::counter::views` asks the small
+  list (id/name/layout) whole; a view's own members page off
+  `views/{id}/paged` — the *same* `CursorQuery` cursor
+  `views/all/paged` already uses, one optional `view` parameter grown
+  onto `client::counter::records_of` rather than a second protocol.
+  Content fetches lazily, the first time a syscall actually descends
+  into a view — the root listing's own held-or-`EAGAIN` shape, once
+  per view.
+- **The single-view collapse.** With exactly one view, its members
+  also answer straight at `kurji/`'s own top (`root_view_lookup`/
+  `root_view_rows`) — both forms resolve at once. A second view's
+  birth never disturbs the first's own `kurji/<name>/` path; the
+  bare-root blend is an affordance of there being exactly one, and
+  retires on its own once there are two, rather than guessing which
+  view a bare name would mean.
+- **Filenames from immutable facts.** `Layout.name = Given` reuses the
+  flat room's own naming; `Datetime` renders
+  `2024_08_01_12_01_01.jpg` — extension always kept — off `taken`
+  (falling back to `created`), with a **plain `_2`** on collision
+  (`with_id`'s suffix-before-extension shape, reused, not a proquint:
+  two different photos can genuinely share a timestamp). `by-date`
+  groups into `YYYY_MM/` subdirectories and `by-kind` into a mime
+  family (`image/`, `video/`, `audio/`, `document/`, `other/`);
+  `by-person`/`group-by-<label>` need meaning data dacru has no door
+  of its own for yet, so everything lands in one `ungrouped/` bucket
+  — honestly degraded, never a silent misgroup (a follow-up once
+  dacru can ask lanli directly).
+- **`.librarian` and `.status`, per view root** (dacru asks #3, #4 —
+  re-aimed at views): `.librarian` explains the view itself (name,
+  layout, member count) the way a shelf explains its inference;
+  `.status` carries the honesty line — how many members are in, and,
+  when a meaning filter couldn't resolve, why. The near-miss half of
+  the honesty line ("9 more look close") needs media's `/edge` door,
+  not built as this seam lands; `.status` says what's already honest
+  without it.
+- **No verbs that move a user's file.** `create`/`mkdir`/`unlink` under
+  a view dir refuse (`EPERM`, one sentence logged); `mv` into or out of
+  a view is the generic media-room rename refusal, extended with a
+  line naming the fence as the door that will eventually take a
+  drop-in — not wired this wave, since the fence itself is seam 3.
+
+Validated in-crate against a fake wire, the same shape M3's dock room
+already uses (`dacru/src/media.rs`'s views-tier tests) — a real kernel
+mount is still the only thing that can prove the FUSE syscall wiring
+above this surface.
+
 ## The chunk room
 
 A slepau is mountable when its canonical value already reads like a
@@ -387,7 +445,11 @@ counter refuses folders and so does the dock (`docs/ui/interiors.md`);
 hierarchy over matter is chunk's job, and `mkdir` here is `EPERM`. Two
 records with one name are the chunk room's clash rule again, per device:
 the incumbent keeps `IMG_1234.jpg`, the arriving one wears
-`IMG_1234_<id>.jpg`, and an unnamed record wears its id.
+`IMG_1234_<id>.jpg`, and an unnamed record wears its id. This is the
+room's own flat listing — "the curated wing" is the pre-views name for
+what's now one starter view among others (`docs/kurji.md`: "curated"
+now means "in somebody's view"); the asker's own views render beside
+it, one directory each, per "The views tier" above.
 
 Placeholders carry correct `st_size`; `open()` is the human gesture that
 faults the payload in through the blob cache, and a `read` on a file

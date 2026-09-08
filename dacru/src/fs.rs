@@ -368,15 +368,19 @@ impl Filesystem for DacruFs {
 		}
 		if media::in_room(parent.0) {
 			// `kurji/`'s own top level also carries the facet rooms
-			// (`by-date/`, `by-kind/`, …) — moved here, under views, since
-			// they're not doors (docs/kurji.md). A record's own name wins
-			// over a same-named facet room.
+			// (`by-date/`, `by-kind/`, …) and, past those, the asker's own
+			// views (docs/kurji.md seam 4) — the fallback chain: a real
+			// record's own name wins over a same-named facet room, which
+			// wins over a same-named view.
 			match self.media.lock().unwrap().lookup(parent.0, name) {
 				Ok(meta) => reply.entry(&TTL, &self.media_attr(meta), Generation(0)),
 				Err(libc::ENOENT) if parent.0 == media::MEDIA_ROOT_INO => {
 					match self.facets.lock().unwrap().lookup_room(name) {
 						Some(meta) => reply.entry(&TTL, &self.hosts_attr(meta), Generation(0)),
-						None => reply.error(Errno::ENOENT),
+						None => match self.media.lock().unwrap().root_view_lookup(name) {
+							Ok(meta) => reply.entry(&TTL, &self.media_attr(meta), Generation(0)),
+							Err(errno) => reply.error(Errno::from_i32(errno)),
+						},
 					}
 				},
 				Err(errno) => reply.error(Errno::from_i32(errno)),
@@ -737,8 +741,19 @@ impl Filesystem for DacruFs {
 			return;
 		}
 		// A record's name is the counter's, and renaming it here would be a
-		// mutation the counter doesn't sell. Rename it in the gallery.
+		// mutation the counter doesn't sell. Rename it in the gallery. A
+		// view dir is the same refusal for a different reason: a view
+		// renders a query, it doesn't take a drop-in by `mv` — that's the
+		// fence's own verb (`docs/kurji.md`), not wired to this room yet.
 		if media::in_room(parent.0) || media::in_room(newparent.0) {
+			let media = self.media.lock().unwrap();
+			if media.is_view_dir(parent.0) || media.is_view_dir(newparent.0) {
+				log::info!(
+					"dock: a view renders a query — it doesn't take a drop-in by `mv` yet. \
+					 Move the file in your own tree; the view picks it up if it matches."
+				);
+			}
+			drop(media);
 			reply.error(Errno::EPERM);
 			return;
 		}
@@ -1149,14 +1164,32 @@ impl Filesystem for DacruFs {
 			};
 			// `kurji/`'s own top level also carries the facet rooms
 			// (`by-date/`, `by-kind/`, …) — the old facets, now living
-			// where views live (docs/kurji.md). A record's own name always
-			// wins a same-named facet room.
+			// where views live (docs/kurji.md) — and, past those, the
+			// asker's own views: their own dirname always, plus — with
+			// exactly one view — its content blended straight in (the
+			// single-view collapse). A record's own name always wins a
+			// same-named facet room or view.
 			if ino.0 == media::MEDIA_ROOT_INO {
-				let have: HashSet<String> = rows.iter().map(|e| e.name.clone()).collect();
+				let mut have: HashSet<String> = rows.iter().map(|e| e.name.clone()).collect();
 				for room in self.facets.lock().unwrap().rooms() {
 					if !have.contains(&room.name) {
+						have.insert(room.name.clone());
 						rows.push(room);
 					}
+				}
+				match self.media.lock().unwrap().root_view_rows() {
+					Ok(extra) => {
+						for row in extra {
+							if !have.contains(&row.name) {
+								have.insert(row.name.clone());
+								rows.push(row);
+							}
+						}
+					},
+					Err(errno) => log::debug!(
+						"dock: the views tier didn't answer this readdir ({errno}); the rest \
+						 of the mount still does."
+					),
 				}
 			}
 			let head = [

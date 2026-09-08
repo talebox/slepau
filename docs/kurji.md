@@ -1,7 +1,8 @@
 # kurji — the caretaker
 
-> **Status: design settled 2026-09-08. Seam 1 (the corpus widens) and
-> seam 2 (views stand up) built 2026-09-08; seams 3–7 not yet.** This document
+> **Status: design settled 2026-09-08. Seam 1 (the corpus widens), seam 2
+> (views stand up), seam 3 (the fence) and seam 4 (the mount renders
+> views) built 2026-09-08; seams 5–7 not yet.** This document
 > records the brainstorm that asked `docs/lanli.md`'s shelf design one
 > question it had no good answer to: *who decides the shape a person's
 > library renders in?* Every answer that let the librarian shape
@@ -152,6 +153,40 @@ additions); a filter a drop can't make true — a date range over an
 undated file — refuses with a sentence, never silently lies. The
 query is the seed; the fence is what the user grew.
 
+**Built 2026-09-08 — the write-semantics table.** The parked question
+below this section used to ask which filters a drop can invert; here
+is the answer, one row per filter kind, and the rule underneath it:
+*a drop-in is a told, and a told can only assert what a person could
+truthfully say — judgments and names are tellable, facts about how
+bytes arrived and what they are are not.*
+
+| filter kind | a drop in means | a drag out means | when it can't |
+|---|---|---|---|
+| label / tag | a told: this wears that label | a negative told (the fence's `none of`) | always invertible |
+| event | a told: this belongs to that event | negative told | always invertible |
+| person | a told-name on the record ("Rosa is in this one") | negative told | invertible today by name; the face half waits on `docs/faces.md` |
+| caption / free text | **not** invertible — a text match can't be forced without writing words nobody said | negative told (exceptions always work) | refuse, offering the label: "I can't put words in it. Want to tag it *wedding* instead?" |
+| seen text / told words | same as caption | negative told | same refusal |
+| date range | only via a real date — EXIF, or the person typing one | negative told | refuse with the field: "I don't know when this is from. Give it a date and it lands." |
+| kind (image/video/document) | **not** invertible — a drop can't change what a file is | negative told | refuse plainly: "That's a PDF and this view is photos. It'll stay where you put it." |
+| arrival (`how`, `batch`) | **not** invertible — provenance is a fact kurji keeps | negative told | refuse: "That's how it arrived; I can't rewrite that." |
+| folder by reference | a real `mv` into that folder — the user's own verb, not a told | `mv` out, likewise | refuse only if the path is not writable |
+
+Two invariants fall out of the table, and both are tested
+(`slepau/media/src/db/views.rs`): **a drag-out always works** — every
+kind's negative told is legal, for every member, always, because a
+view the user can't take something out of is a view that lies — and
+**a refusal names the door that works**, never "unsupported filter."
+`POST /media/views/{id}/fence {in: [id], out: [id]}` is the door: a
+drag-out appends to `fence.out` unconditionally (`DB::fence_view`); a
+drop-in runs the table above per filter in the view's membership,
+writes the told it needs through lanli's `POST /correct` **as the
+person** (their own token, never kurji's service identity), and only
+then joins `fence.in_` — visible at once, before lanli's next pass
+ever folds the told in. A folder-referenced view (`research/`'s shape)
+refuses a drop outright: entering it is a real `mv`, not this door's
+verb.
+
 ### Two renderers, one spec
 
 | | dacru (the mount) | the web UI |
@@ -177,6 +212,28 @@ sit right there — one tap in, one tap out, each a fence told. Once a
 view is built it never asks, never interrupts, never counts at
 anyone; the edge stays a passive line until the user next opens the
 view for editing. There is no separate review room.
+
+**Built 2026-09-08 — one confidence band out, defined per filter
+kind.** `GET /media/views/{id}/edge` answers `{in, close, near}` —
+`near` the ids, `close` its count — computed fresh on every call, a
+pull surface never maintained (`DB::view_edge`,
+`slepau/media/src/db/views.rs`):
+
+- **A date range's band is real days past either bound** (a week,
+  today — generous enough to catch a timezone-off EXIF stamp without
+  pulling in a different trip). Purely local: no lanli ask needed.
+- **A label, event or person's band is a plain text hit on the same
+  word, through a weaker field than the exact match uses** — lanli's
+  own `Text` filter over the same name, one extra `ask_lanli` call, no
+  new lanli door. A caption mentioning "Rosa" that no told has tagged
+  her name to yet is a near-miss on `Person("rosa")` this way; a label
+  nobody's indexed shows up the same way on `Label`.
+- **Kind, arrival and batch carry no band at all** — a file either is
+  a photo or it isn't, and a drop can't change what it is (the
+  write-semantics table, above), so "almost a photo" isn't a thing.
+- **Free text has no band beyond itself** — lanli's `Text` filter is
+  already the loosest match kurji has; there's no weaker field left to
+  widen into.
 
 ### Where views are born, and live
 
@@ -260,13 +317,32 @@ the byte-spend at the door):
    both a socket and a REST handler
    (`slepau/media/src/socket.rs::the_socket_and_the_rest_door_agree_on_one_views_definition`);
    the mount surface itself is seam 4.
-3. **The fence.** Drop-in/drag-out as tolds, refusals with a
-   sentence, the honesty line. Gate: a drag-out survives a re-sweep;
-   an undated drop into a date-range view refuses politely.
-4. **The mount contract.** `tree/` door retires into the root; views
-   render under `kurji/`; the single-view collapse with both forms
-   resolving. Gate: a fresh mount lists exactly four doors; the
-   user's root folders ride the old tree machinery unchanged.
+3. **The fence — built 2026-09-08.** Drop-in/drag-out as tolds,
+   refusals with a sentence, the honesty line. `DB::resolve_view`
+   folds the fence on top of `DB::resolve_membership` so a mount and a
+   web listing can never disagree; `DB::fence_view` is the two verbs,
+   `DB::view_edge` the honesty line (`slepau/media/src/db/views.rs`).
+   Gate: a drag-out survives a re-sweep
+   (`db::views::tests::a_drag_out_always_works_and_survives_a_resweep`);
+   an undated drop into a date-range view refuses politely
+   (`db::views::tests::an_undated_drop_into_a_date_range_view_refuses_politely`).
+4. **The mount contract — built 2026-09-08.** `tree/` door retires
+   into the root; views render under `kurji/`; the single-view
+   collapse with both forms resolving. Gate: a fresh mount lists
+   exactly four doors; the user's root folders ride the old tree
+   machinery unchanged (first half, `docs/dacru.md`'s "The mount
+   contract"). Second half: every view a person has renders as
+   `kurji/<view>/` — the counter room's own placeholder/open/read
+   machinery reused wholesale, group layouts (`by-date`, `by-kind`)
+   as subdirectories, `Datetime` names off immutable facts with a
+   plain `_2` on collision, `.librarian` and a status file per view
+   root — proven in-crate against a fake wire
+   (`dacru/src/media.rs`'s views-tier tests), the same validation
+   shape M3's dock room already uses; a real kernel mount is still
+   the only thing that can prove the FUSE syscall wiring itself.
+   `by-person`/`group-by-<label>` degrade to one `ungrouped/` bucket
+   until dacru has a meaning door of its own — a follow-up, not a
+   silent misgroup.
 5. **The rename.** `media` → `kurji`: routes, targets, tokens, the
    door's label — one seam, after the shape is proven under the old
    name.
@@ -279,10 +355,8 @@ the byte-spend at the door):
 
 ## Open questions — parked, not lost
 
-- **The write-semantics table.** Which filters are invertible by a
-  drop (label: yes; person: a told-name; date range: only via EXIF or
-  a refusal that offers the date field)? One table, per filter kind,
-  before seam 3.
+- **The write-semantics table — answered 2026-09-08.** Folded into
+  "The fence" section above, verbatim, ahead of seam 3's build.
 - **The terminal view grammar.** `dacru view 'dogs' kind:image
   tag:dog` — how small can the grammar stay and still be worth
   having?

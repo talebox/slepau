@@ -18,6 +18,14 @@
 //!
 //! The bytes behind a record come from the blob door by `b3`
 //! ([`crate::hosts::blob`]), like everything else the mount faults in.
+//!
+//! **Views** (`docs/kurji.md` seam 4, second half — the ratified contract
+//! at the phase 7 brief's `CONTRACT-views.md`) ride the same protocol:
+//! [`views`] asks the bare `views` resource — the asker's own views,
+//! whole, small enough for one frame — and [`records_of`] pages a named
+//! view's own members off `views/{id}/paged`, **the same cursor shape**
+//! [`records`] already walks against `views/all/paged`. One optional
+//! parameter, not a second protocol.
 
 use serde::Deserialize;
 
@@ -89,11 +97,89 @@ impl Record {
 	}
 }
 
-/// One page of the counter's view.
+/// One page of the counter's view — or a view's own. `complete` and
+/// `reason` only ever carry meaning on a view's page (`views/{id}/paged`,
+/// `slepau/media/src/socket.rs::get_view_paged`); the root listing never
+/// sets them, so they default true/absent — the honest shape for a
+/// listing that never needed lanli in the first place.
 #[derive(Debug, Default, Deserialize)]
 struct Paged {
 	#[serde(default)]
 	data: Vec<Record>,
+	#[serde(default = "complete_default")]
+	complete: bool,
+	#[serde(default)]
+	reason: Option<String>,
+}
+
+fn complete_default() -> bool { true }
+
+/// A view's own layout — presentation, not a place
+/// (`docs/kurji.md`, "Layout is a spec, not a place"): the shape decides
+/// whether the mount groups a view's members into subdirectories, and
+/// `name` decides what a member's filename is derived from.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Shape {
+	Flat,
+	ByDate,
+	ByPerson,
+	ByKind,
+	/// `group-by-<label>` — the label named, not the word "label".
+	GroupBy(String),
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum NameScheme {
+	/// The name the file already carries.
+	Given,
+	/// Derived from immutable facts: taken time, extension kept, `_2` on
+	/// collision, never a caption — rsync-stable forever.
+	Datetime,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct Layout {
+	pub shape: Shape,
+	pub name: NameScheme,
+}
+
+/// One of the asker's views, as the mount needs it: enough to render
+/// `kurji/<view>/` and nothing of the membership/fence a rendering never
+/// asks about (media resolves those; the mount just walks the paged
+/// answer).
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct ViewMeta {
+	pub id: String,
+	pub name: String,
+	pub layout: Layout,
+	/// So the mount can order views stably, the way `views_of` already
+	/// does — oldest first, the starter set leading.
+	#[serde(default)]
+	pub created: u64,
+	#[serde(default)]
+	pub starter: bool,
+}
+
+/// What a view's own listing carries besides its rows: whether it's the
+/// honest whole, or a meaning filter (label/person/event/text) lanli
+/// couldn't resolve — `docs/kurji.md`'s rule that a view never renders a
+/// plausible subset silently. The root listing is always complete.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Listing {
+	pub records: Vec<Record>,
+	pub complete: bool,
+	pub reason: Option<String>,
+}
+
+/// Which resource one page rides — the root listing's own, or a named
+/// view's. Pure, so the choice is pinned without a server.
+fn page_resource(view: Option<&str>) -> String {
+	match view {
+		Some(id) => format!("views/{id}/paged"),
+		None => "views/all/paged".into(),
+	}
 }
 
 /// What the upload door said, once it said anything. The distinction a
@@ -240,7 +326,22 @@ mod wire {
 	/// nothing new ends the walk: a door that pages forever must not
 	/// become a mount that lists forever.
 	pub async fn records(cfg: &Config, token: Option<&str>) -> Result<Vec<Record>, String> {
-		tokio::time::timeout(PATIENCE, records_inner(cfg, token))
+		records_of(cfg, token, None).await.map(|l| l.records)
+	}
+
+	/// The root listing (`view: None`), or one view's own members
+	/// (`view: Some(id)`) — same page walk, same cursor shape, only the
+	/// resource string differs (`docs/kurji.md` seam 4: "client::counter
+	/// grows one optional view parameter rather than a second protocol").
+	/// A view whose meaning half lanli couldn't resolve answers one empty
+	/// page with `complete: false` and `reason` set — never a walk that
+	/// quietly stops early.
+	pub async fn records_of(
+		cfg: &Config,
+		token: Option<&str>,
+		view: Option<&str>,
+	) -> Result<Listing, String> {
+		tokio::time::timeout(PATIENCE, records_inner(cfg, token, view))
 			.await
 			.map_err(|_| "the counter took too long".to_string())?
 	}
@@ -248,17 +349,23 @@ mod wire {
 	async fn records_inner(
 		cfg: &Config,
 		token: Option<&str>,
-	) -> Result<Vec<Record>, String> {
+		view: Option<&str>,
+	) -> Result<Listing, String> {
+		let resource = page_resource(view);
 		let mut asking = Asking::open(cfg, token).await?;
 		let mut out: Vec<Record> = Vec::new();
 		let mut after: Option<String> = None;
+		let mut complete = true;
+		let mut reason = None;
 		for _ in 0..MAX_PAGES {
 			let body = page_query(after.as_deref(), PAGE);
-			let Some(answer) = asking.ask("views/all/paged", Some(body)).await? else {
+			let Some(answer) = asking.ask(&resource, Some(body)).await? else {
 				asking.close().await;
-				return Err("the counter wouldn't answer views/all/paged".into());
+				return Err(format!("the counter wouldn't answer {resource}"));
 			};
 			let page: Paged = serde_json::from_str(&answer).map_err(garbled)?;
+			complete = page.complete;
+			reason = page.reason;
 			let fresh: Vec<Record> = page
 				.data
 				.into_iter()
@@ -271,7 +378,28 @@ mod wire {
 			after = Some(last);
 		}
 		asking.close().await;
-		Ok(out)
+		Ok(Listing {
+			records: out,
+			complete,
+			reason,
+		})
+	}
+
+	/// The asker's own views, whole — small enough that a builder (or a
+	/// mount) just asks once, no paging.
+	pub async fn views(cfg: &Config, token: Option<&str>) -> Result<Vec<ViewMeta>, String> {
+		let answer = tokio::time::timeout(PATIENCE, async {
+			let mut asking = Asking::open(cfg, token).await?;
+			let answer = asking.ask("views", None).await;
+			asking.close().await;
+			answer
+		})
+		.await
+		.map_err(|_| "the counter took too long".to_string())??;
+		match answer.as_deref() {
+			None | Some("null") => Ok(Vec::new()),
+			Some(v) => serde_json::from_str(v).map_err(garbled),
+		}
 	}
 
 	/// One record by id. `Ok(None)` when the counter holds no such thing.
@@ -321,7 +449,7 @@ mod wire {
 }
 
 #[cfg(feature = "conn")]
-pub use wire::{post, record, records};
+pub use wire::{post, record, records, records_of, views};
 
 #[cfg(test)]
 mod tests {
@@ -352,6 +480,59 @@ mod tests {
 		.unwrap();
 		assert!(r.meta.b3.is_none() && r.name.is_empty() && r.taken.is_none());
 		assert_eq!(r.mtime_ns(), 9_000_000_000);
+	}
+
+	#[test]
+	fn a_view_page_rides_the_named_resource_the_root_its_own() {
+		assert_eq!(page_resource(None), "views/all/paged");
+		assert_eq!(
+			page_resource(Some("babab_dabab")),
+			"views/babab_dabab/paged"
+		);
+	}
+
+	#[test]
+	fn a_view_reads_the_wire_shape_media_sends() {
+		let v: ViewMeta = serde_json::from_str(
+			r#"{"id":"babab_dabab","name":"wedding","owner":"john",
+			    "membership":{},"layout":{"shape":"by-date","name":"datetime"},
+			    "fence":{},"created":7,"starter":false}"#,
+		)
+		.unwrap();
+		assert_eq!(v.name, "wedding");
+		assert_eq!(v.layout.shape, Shape::ByDate);
+		assert_eq!(v.layout.name, NameScheme::Datetime);
+		assert!(!v.starter);
+
+		// The grouping shape carries its label
+		let v: ViewMeta = serde_json::from_str(
+			r#"{"id":"a","name":"trip","owner":"john","membership":{},
+			    "layout":{"shape":{"group-by":"trip"},"name":"given"},
+			    "created":1}"#,
+		)
+		.unwrap();
+		assert_eq!(v.layout.shape, Shape::GroupBy("trip".into()));
+		assert_eq!(v.layout.name, NameScheme::Given);
+	}
+
+	/// The root listing never carries an honesty half; a view's own page
+	/// does, and an unresolved meaning filter says so rather than looking
+	/// like an empty view.
+	#[test]
+	fn a_pages_honesty_half_defaults_true_and_a_view_can_say_no() {
+		let root: Paged = serde_json::from_str(r#"{"query":{},"data":[]}"#).unwrap();
+		assert!(root.complete && root.reason.is_none());
+
+		let unresolved: Paged = serde_json::from_str(
+			r#"{"query":{},"data":[],"complete":false,
+			    "reason":"lanli isn't configured on this box"}"#,
+		)
+		.unwrap();
+		assert!(!unresolved.complete);
+		assert_eq!(
+			unresolved.reason.as_deref(),
+			Some("lanli isn't configured on this box")
+		);
 	}
 
 	#[test]

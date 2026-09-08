@@ -83,6 +83,12 @@ pub enum Fetch {
 	Listing { dir_id: String },
 	/// What's on the counter — the media room's flat listing.
 	Records,
+	/// The asker's own views, whole (`docs/kurji.md` seam 4) — small, one
+	/// ask, no paging.
+	Views,
+	/// One view's own members, paged to the end — `docs/kurji.md`'s
+	/// honesty rule rides along in the [`Landed::ViewRecords`] it lands.
+	ViewRecords(String),
 	/// Which facets lanli holds — the room probe.
 	Facets,
 	/// One facet view by path (`date/2019/07`).
@@ -98,6 +104,8 @@ pub enum Landed {
 	Lookup(Option<Row>),
 	Listing(Option<Vec<Row>>),
 	Records(Vec<Record>),
+	Views(Vec<counter_wire::ViewMeta>),
+	ViewRecords(counter_wire::Listing),
 	Facets(Vec<Facet>),
 	View(Option<View>),
 	Blob(Option<Vec<u8>>),
@@ -520,6 +528,16 @@ async fn perform(
 			counter_wire::records(media, token)
 				.await
 				.map(Landed::Records),
+			1,
+		),
+		Fetch::Views => (
+			counter_wire::views(media, token).await.map(Landed::Views),
+			1,
+		),
+		Fetch::ViewRecords(id) => (
+			counter_wire::records_of(media, token, Some(id))
+				.await
+				.map(Landed::ViewRecords),
 			1,
 		),
 		Fetch::Facets => match lanli {

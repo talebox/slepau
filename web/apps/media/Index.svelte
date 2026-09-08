@@ -28,6 +28,7 @@
 	import All from "./All.svelte";
 	import Albums from "./Albums.svelte";
 	import Attic from "./Attic.svelte";
+	import Views from "./Views.svelte";
 	import { actions, db, editing_id$, lens$, search$, kind$, sort$, view_list$ } from "./store";
 	import Details from "./Details.svelte";
 	import notifications from "@stores/notifications";
@@ -236,6 +237,10 @@
 		<!-- Albums (anchor wave 2c): notes surfaced as galleries — the shelf,
 		     and one album open at `/albums/<note id>`. -->
 		<Route path="albums/*rest" component={Albums} />
+		<!-- Views (docs/kurji.md): the builder and the built page both live
+		     under one splat — a room beside Library/Albums/Attic, not a new
+		     island (the phase 7 brief). -->
+		<Route path="views/*rest" component={Views} />
 		<Route component={All} />
 	</Router>
 

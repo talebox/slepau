@@ -16,6 +16,7 @@
 	import { at } from "./base";
 	import { ALBUMS_PATH } from "./albums";
 	import { ATTIC_PATH } from "./attic";
+	import { VIEWS_PATH } from "./views";
 
 	/** "library" | "albums" | "attic" — the room wearing the bar. */
 	export let active = "library";
@@ -31,6 +32,7 @@
 			ATTIC_PATH,
 			"The attic — your machines' files, as they came",
 		],
+		["views", "Views", VIEWS_PATH, "Views — build one from what you already have"],
 	];
 	const home = (path) => (on_home ? on_home() : navigate(at(path)));
 

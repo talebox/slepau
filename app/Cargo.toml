@@ -60,6 +60,8 @@ tauri-plugin-fs = "2"
 notify-rust = "4"
 
 [profile.release]
-# Matches the root workspace: thin LTO, line tables for real backtraces.
+# Matches the root workspace: thin LTO, line tables generated then stripped
+# from the shipped binary — frames keep their names, they just lose file:line.
 lto = "thin"
 debug = "line-tables-only"
+strip = "debuginfo"

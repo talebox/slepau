@@ -134,6 +134,11 @@ redb = "4"
 [profile.release]
 # Thin LTO: most of the benefit of full LTO, parallelized and much faster.
 lto = "thin"
-# Keep line tables for backtraces (was full debug info, which made
-# builds slow and binaries huge).
+# Line tables are generated, then dropped from the shipped binary. What
+# survives is the symbol table (~14 MB), so a backtrace still names every
+# frame; what goes is the `at file:line` under each frame and the expansion
+# of inlined ones. That trade is 277 MB -> 80 MB. The panic line itself
+# (`panicked at src/foo.rs:12:5`) is a static string, not debug info, and
+# is unaffected either way.
 debug = "line-tables-only"
+strip = "debuginfo"

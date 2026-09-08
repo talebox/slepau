@@ -56,11 +56,7 @@ pub async fn chunks_get_id(
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
-	match if user_claims._super {
-		db::read(&db).get_chunk_(id)
-	} else {
-		db::read(&db).get_chunk(id, &user_claims.user)
-	} {
+	match db::read(&db).get_chunk(id, &user_claims.user) {
 		Some(chunk) => {
 			log_actor_id("chunk_get_id", ip.0, &user_claims.user, id.inner().into());
 			Ok(Json(chunk.chunk().clone()))
@@ -144,19 +140,19 @@ fn page_response(status: StatusCode, page: String) -> impl IntoResponse {
 		page,
 	)
 }
-/// Returns an html page
-/// Supers will be able to see any page they have the id to
+/// Returns an html page.
+///
+/// Every caller goes through `get_chunk(id, &user)` — a super included.
+/// Reach inside a person's chunks is explicit and logged when it lands
+/// (docs/auth_super.md, Decisions 4 and 7), never a cookie that quietly
+/// reads: a shell on the machine is a ceremony, a cookie is not.
 pub async fn page_get_id(
 	Path(id): Path<ChunkId>,
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
-	match if user_claims._super {
-		db::read(&db).get_chunk_(id)
-	} else {
-		db::read(&db).get_chunk(id, &user_claims.user)
-	} {
+	match db::read(&db).get_chunk(id, &user_claims.user) {
 		Some(chunk) => {
 			let title: String = chunk.get_prop("title").unwrap_or_else(|| "Page".into());
 			let html = value_to_html(&chunk.chunk().value);

@@ -33,7 +33,20 @@
 	import { notifications } from "@stores/notifications";
 	import { plural, second_to_pretty } from "@utils/utils";
 	import { demo } from "@utils/demo";
+	import { user_promise } from "@stores/user";
+	import { is_super } from "@utils/standing";
 	import { actions, refusal } from "./store";
+
+	/**
+	 * **Admins see nothing they cannot act on** (docs/auth_super.md,
+	 * Decision 3). The queue and the node links already arrive empty for an
+	 * admin — `GET /auth/desk` doesn't hand over a row they'd be refused on
+	 * — so the only thing left for the screen to decide is which doors to
+	 * draw. The house line stays for everyone: `N boxes · epoch E` is a
+	 * fact, not a door.
+	 */
+	let keeper = false;
+	user_promise.then((u) => (keeper = is_super(u.claims))).catch(() => {});
 
 	let desk;
 
@@ -263,8 +276,10 @@
 					     (super-only to change), so there is no Admins room. -->
 					<Link class="door" to={at("/users")}>People →</Link>
 					<Link class="door" to={at("/invites")}>Invites →</Link>
-					<Link class="door" to={at("/fed")}>Federation →</Link>
-					<Link class="door" to={at("/settings")}>Settings →</Link>
+					{#if keeper}
+						<Link class="door" to={at("/fed")}>Federation →</Link>
+						<Link class="door" to={at("/settings")}>Settings →</Link>
+					{/if}
 				</span>
 			</div>
 		</div>

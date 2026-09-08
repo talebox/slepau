@@ -448,7 +448,7 @@ impl DBAuth {
 			.ok_or(DbError::NotFound)
 	}
 
-	/// The box settings, for the admin screen.
+	/// The box settings, for the keeper's screen.
 	pub fn settings(&self) -> Settings {
 		Settings {
 			max_age: self.max_age,
@@ -460,8 +460,14 @@ impl DBAuth {
 	/// no login can last is a box nobody meant to configure — and the
 	/// default is the binary's: it drops the row rather than freezing
 	/// today's number (docs/persistence.md, law 4).
-	pub fn mod_settings(&mut self, admin: &str, v: Settings) -> Result<(), DbError> {
-		self.assert_admin(admin)?;
+	///
+	/// **The keeper's** (docs/auth_super.md, Decision 5). Both halves are
+	/// box-wide defaults: how long every sign-in lasts, and what every
+	/// member's token carries. Neither is about who is in the house, and an
+	/// admin who could set `everyone gets media_limit: 0` would be running
+	/// the box through the roster's door.
+	pub fn mod_settings(&mut self, keeper: &str, v: Settings) -> Result<(), DbError> {
+		self.assert_super(keeper)?;
 		let claims = modify::parse_claims(v.claims)?;
 		self.max_age = if v.max_age == 0 {
 			MAX_AGE_DEFAULT
@@ -483,7 +489,7 @@ impl DBAuth {
 				max_age: self.max_age,
 				claims: self.claims.clone(),
 			}],
-			admin,
+			keeper,
 		);
 		Ok(())
 	}

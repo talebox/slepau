@@ -191,8 +191,20 @@ The matrix as audited (2026-08):
 | `/app/media` | **no gate** — same failure | works | → | → |
 | `/app/vreji` | shrug + "Sign in as someone else" | same shrug | same shrug | works |
 | `/app/auth/account` | **no gate** — phantom settings page | works | → | → |
-| `/app/auth/…` panel | gate refusal | refusal, no signpost | works | + role edits |
+| `/app/auth/…` panel | gate refusal | refusal, no signpost | desk, People, Invites | + role edits |
+| `/app/auth/fed`, `/app/auth/settings` | gate refusal | gate refusal | gate refusal | works |
 | `/login` | the threshold | → | → | → |
+
+**Super has the box, admin runs the people** (`docs/auth_super.md`).
+The family page and the box settings are whole rooms of the keeper's,
+never half-pages an admin reads: every ceremony on `/app/auth/fed`
+enrols or places a *box*, and both halves of `/settings` — how long a
+sign-in lasts, what every member's token carries — are household-wide
+defaults. The desk follows the same rule from the server side: an
+admin's `GET /auth/desk` carries no joins, `waiting` is 0, and node
+invites are not in their list, because **admins see nothing they
+cannot act on**. The house line (`N boxes · epoch E`) stays for
+everyone — a fact, not a door.
 
 Four holes, one principle. The principle first: **every island
 declares its gate, and every gate is a door, not a wall.** No island

@@ -50,7 +50,7 @@ use super::{
 const ADDRS_MAX: usize = 4;
 const ADDR_LEN_MAX: usize = 200;
 
-/// What the admin posts to mint a node invite.
+/// What the keeper posts to mint a node invite.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct NodeInviteSet {
@@ -59,7 +59,7 @@ pub struct NodeInviteSet {
 	pub max_age: u64,
 }
 
-/// What the admin gets back once, at creation. The only time the secret
+/// What the keeper gets back once, at creation. The only time the secret
 /// leaves the DB.
 #[derive(Serialize)]
 pub struct NodeInviteSecret {
@@ -139,10 +139,10 @@ impl DBAuth {
 	/// signature later, after the link had already been handed out.
 	pub fn new_node_invite(
 		&mut self,
-		admin: &str,
+		keeper: &str,
 		v: NodeInviteSet,
 	) -> Result<NodeInviteSecret, DbError> {
-		self.assert_admin(admin)?;
+		self.assert_super(keeper)?;
 		let household = v.grant.household.trim().to_owned();
 		if household.is_empty() {
 			return Err(DbError::Custom(
@@ -166,7 +166,7 @@ impl DBAuth {
 			user: Default::default(),
 			claims: Default::default(),
 			node: grant.clone(),
-			issuer: admin.into(),
+			issuer: keeper.into(),
 			created: now,
 			expires: now + invite_age(v.max_age),
 		};
@@ -187,16 +187,16 @@ impl DBAuth {
 			vec![Op::NodeInviteNew {
 				invite: invite.into(),
 			}],
-			admin,
+			keeper,
 		);
 		Ok(out)
 	}
 
 	pub fn get_node_invites(
 		&self,
-		admin: &str,
+		keeper: &str,
 	) -> Result<DataSlice<NodeInviteView>, DbError> {
-		self.assert_admin(admin)?;
+		self.assert_super(keeper)?;
 		let now = get_secs();
 		let invites = self
 			.invites
@@ -208,8 +208,8 @@ impl DBAuth {
 		})
 	}
 
-	pub fn del_node_invite(&mut self, admin: &str, id: InviteId) -> Result<(), DbError> {
-		self.assert_admin(admin)?;
+	pub fn del_node_invite(&mut self, keeper: &str, id: InviteId) -> Result<(), DbError> {
+		self.assert_super(keeper)?;
 		self
 			.invites
 			.get(&id)
@@ -222,7 +222,7 @@ impl DBAuth {
 				..Default::default()
 			},
 			vec![Op::NodeInviteDel { id }],
-			admin,
+			keeper,
 		);
 		Ok(())
 	}
@@ -275,23 +275,28 @@ impl DBAuth {
 	}
 
 	/// Joins waiting on a human, oldest first — the order a queue is worked.
-	pub fn get_joins(&self, admin: &str) -> Result<Vec<Join>, DbError> {
-		self.assert_admin(admin)?;
+	///
+	/// **The keeper's**, not the roster's: a join enrols a *box*, and boxes
+	/// are the super's half of the ladder (docs/auth_super.md, Decision 3).
+	/// An admin asking gets the refusal here, at the DB, so the desk's
+	/// "waiting" reads zero for them without the screen deciding anything.
+	pub fn get_joins(&self, keeper: &str) -> Result<Vec<Join>, DbError> {
+		self.assert_super(keeper)?;
 		let mut joins: Vec<Join> = self.joins.values().cloned().collect();
 		joins.sort_by_key(|j| j.at);
 		Ok(joins)
 	}
 
-	pub fn get_join(&self, admin: &str, id: InviteId) -> Result<Join, DbError> {
-		self.assert_admin(admin)?;
+	pub fn get_join(&self, keeper: &str, id: InviteId) -> Result<Join, DbError> {
+		self.assert_super(keeper)?;
 		self.joins.get(&id).cloned().ok_or(DbError::NotFound)
 	}
 
-	/// **Is this join still booked?** No admin, and no record either — the
-	/// answer is one bit.
+	/// **Is this join still booked?** Nobody's cookie, and no record either —
+	/// the answer is one bit.
 	///
 	/// The joining box has no account, so it cannot ask [`Self::get_join`];
-	/// and until it can ask *something*, a decline and an admin who hasn't
+	/// and until it can ask *something*, a decline and a keeper who hasn't
 	/// clicked yet are the same 404 on `/fed/doc`. Existence is all it needs
 	/// to tell those apart, and existence is all this gives: the id was minted
 	/// onto a link that already travelled by text message, and the secret
@@ -300,8 +305,8 @@ impl DBAuth {
 
 	/// Forgets a join — after it was signed into the doc, or because a human
 	/// declined it. Either way the secret is already gone.
-	pub fn del_join(&mut self, admin: &str, id: InviteId) -> Result<(), DbError> {
-		self.assert_admin(admin)?;
+	pub fn del_join(&mut self, keeper: &str, id: InviteId) -> Result<(), DbError> {
+		self.assert_super(keeper)?;
 		self.joins.remove(&id).ok_or(DbError::NotFound)?;
 		self.commit(
 			Rows {
@@ -309,7 +314,7 @@ impl DBAuth {
 				..Default::default()
 			},
 			vec![Op::JoinDel { id }],
-			admin,
+			keeper,
 		);
 		Ok(())
 	}

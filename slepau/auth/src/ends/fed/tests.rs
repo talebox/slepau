@@ -1,6 +1,6 @@
 //! The ceremony doors, through the router that serves them.
 //!
-//! [`super::admin_routes`] is mounted here behind the same `only_admins`
+//! [`super::super_routes`] is mounted here behind the same `only_supers`
 //! layer `serve` puts it behind, so a route added to the ceremony set is a
 //! route this gating test covers without anybody remembering to add it.
 
@@ -103,8 +103,8 @@ pub(crate) fn household_at(
 fn app(db: LockedAtomic<DBAuth>, ceremony: Arc<Ceremony>) -> Router {
 	Router::new()
 		.merge(
-			super::admin_routes()
-				.layer(axum::middleware::from_fn(auth::validate::flow::only_admins)),
+			super::super_routes()
+				.layer(axum::middleware::from_fn(auth::validate::flow::only_supers)),
 		)
 		.merge(super::member_routes().layer(axum::middleware::from_fn(
 			auth::validate::flow::auth_required,
@@ -229,11 +229,21 @@ fn with_body(
 		.unwrap()
 }
 
+/// **Every ceremony is the keeper's** (docs/auth_super.md, Decision 3).
+///
+/// The one that changed: an admin is refused here too. They enrol and place
+/// *boxes* — a person never passes through them — and a shell on this
+/// machine is what the whole rung is drawn from.
 #[tokio::test]
-async fn only_an_admin_reaches_a_ceremony() {
+async fn only_the_keeper_reaches_a_ceremony() {
 	let (db, ceremony, _unrevoked) = household("gate");
+	db.write()
+		.unwrap()
+		.new_user("bob", "bob's pass", Role::Admin)
+		.unwrap();
 	let capless = login_as(&db, &ceremony, "grandma", "grandma's pass").await;
-	let admin = login_as(&db, &ceremony, "john12", "john12").await;
+	let admin = login_as(&db, &ceremony, "bob", "bob's pass").await;
+	let keeper = login_as(&db, &ceremony, "john12", "john12").await;
 
 	for (method, uri, body) in ceremonies() {
 		let anonymous = call(&db, &ceremony, with_body(method, uri, &body, None)).await;
@@ -255,14 +265,22 @@ async fn only_an_admin_reaches_a_ceremony() {
 			"a member without the role: {method} {uri}"
 		);
 
-		// The admin gets *past the gate*. Some of these then refuse on
+		let ran_the_people =
+			call(&db, &ceremony, with_body(method, uri, &body, Some(&admin))).await;
+		assert_eq!(
+			ran_the_people.status(),
+			StatusCode::FORBIDDEN,
+			"an admin runs the people, not the boxes: {method} {uri}"
+		);
+
+		// The keeper gets *past the gate*. Some of these then refuse on
 		// their own merits (409, a doc that doesn't name 'lusab'), which is
 		// the ceremony answering rather than the door being shut.
-		let res = call(&db, &ceremony, with_body(method, uri, &body, Some(&admin))).await;
+		let res = call(&db, &ceremony, with_body(method, uri, &body, Some(&keeper))).await;
 		assert_ne!(
 			res.status(),
 			StatusCode::FORBIDDEN,
-			"an admin is not turned away at {method} {uri}"
+			"the keeper is not turned away at {method} {uri}"
 		);
 	}
 }

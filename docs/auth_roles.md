@@ -104,15 +104,21 @@ struct User {
 |---|---|---|
 | guest | no record | read public chunks/media; redeem an invite |
 | member | `Role::Member` | their own account, sessions, devices; the apps |
-| admin | `Role::Admin` | the desk: users, invites, federation ceremonies |
-| super | `Role::Super` | + manage roles, + vreji |
+| admin | `Role::Admin` | the desk: users, invites, reset links |
+| super | `Role::Super` | + the box: roles, ceremonies, settings, vreji |
 | service | a member whose claims carry `caps` | exactly its grants — unchanged, no second user type |
 
 - `caps` stay orthogonal to role, exactly as built: a capability is a
-  grant, a role is a standing, and `UserClaims::can` already
-  short-circuits for admins/supers.
-- Tokens keep carrying `admin`/`super` decided at login; the serde
-  shape follows the existing skip-if-default pattern (`style.md`,
+  grant, a role is a standing. **Superseded by `docs/auth_super.md`,
+  Decision 2**: `UserClaims::can` short-circuits for a super only —
+  the owner of the box holds every grant because a shell on the
+  machine opens the same doors, while an admin holds exactly the ones
+  somebody wrote down. And the federation ceremonies moved with it:
+  they enrol *boxes*, so they are the keeper's, not the desk's.
+- Tokens keep carrying the standing decided at login — since
+  `docs/auth_super.md` Decision 1 as one `role` word rather than two
+  bools; the serde shape follows the existing skip-if-default pattern
+  (`style.md`,
   debug/release serialization).
 - The username is the person, across both the old namespaces and every
   slepau. One map makes uniqueness the key constraint it always should

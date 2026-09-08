@@ -9,6 +9,13 @@
 	 * whole component, so a member landing on `/app/auth/` is told which room
 	 * this is and pointed at the one that's theirs — never silently redirected.
 	 *
+	 * **Two rooms, one panel** (docs/auth_super.md, §13). Admins run the
+	 * people: the desk, People, Invites. The family page and the box settings
+	 * are the keeper's, so they carry a second `Gate` of their own — a whole
+	 * page each, never half of one. An admin who follows a stray link to
+	 * `/fed` is told which room it is, the same way a member is told at the
+	 * panel's own door.
+	 *
 	 * The panel's own door is the **front desk** (`Desk.svelte`): the landing
 	 * owes you the queue, and the inventory is a room you walk into
 	 * (docs/ui/auth.md). People and Invites are top-level — the box is one
@@ -23,13 +30,16 @@
 	import { Router, Route } from "routing";
 	import { BASE } from "./base";
 	import Gate from "@comps/Gate.svelte";
-	import { user_assert_admin } from "@stores/user";
+	import { user_assert_admin, user_assert_super } from "@stores/user";
 	import Desk from "./Desk.svelte";
 	import Users from "./Users.svelte";
 	import Invites from "./Invites.svelte";
 	import Settings from "./Settings.svelte";
 	import Federation from "./Federation.svelte";
 	import How from "./How.svelte";
+
+	/** One sentence for both of the keeper's rooms, so they refuse alike. */
+	const SUPERS_ROOM = "This is the super's room \u2014 the box, its boxes and its settings.";
 </script>
 
 <Gate assert={user_assert_admin} what="This is the admins' desk.">
@@ -40,11 +50,27 @@
 			<Route component={Desk} />
 			<Route path="users" component={Users} />
 			<Route path="invites" component={Invites} />
-			<Route path="settings" component={Settings} />
+			<!-- The keeper's two rooms. Both halves of the settings are
+			     box-wide defaults, and every ceremony on the family page
+			     enrols or places a *box* — neither is about who is in the
+			     house (docs/auth_super.md, Decisions 3 and 5). -->
+			<Route path="settings">
+				<Gate assert={user_assert_super} what={SUPERS_ROOM}>
+					<Settings />
+				</Gate>
+			</Route>
 			<!-- The family page holds every ceremony; the tutorial is the one
 			     other federation room — see web/apps/auth/Federation.svelte. -->
-			<Route path="fed" component={Federation} />
-			<Route path="fed/how" component={How} />
+			<Route path="fed">
+				<Gate assert={user_assert_super} what={SUPERS_ROOM}>
+					<Federation />
+				</Gate>
+			</Route>
+			<Route path="fed/how">
+				<Gate assert={user_assert_super} what={SUPERS_ROOM}>
+					<How />
+				</Gate>
+			</Route>
 		</Router>
 	</div>
 </Gate>

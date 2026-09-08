@@ -353,10 +353,11 @@
 					<details>
 						<summary>Role: <code><b>{user.role}</b></code></summary>
 						<p>
-							A <b>member</b> uses the apps. An <b>admin</b> holds the
-							desk — people, invites, the family ceremonies. A
-							<b>super</b> also hands out roles and reads the activity
-							log. One record either way: promoting someone keeps their
+							A <b>member</b> uses the apps. An <b>admin</b> runs the
+							people — the roster, invites, reset links. A
+							<b>super</b> has the box: its boxes, its keys, its
+							settings, its activity log, and who is an admin. One
+							record either way: promoting someone keeps their
 							password, their things, their devices.
 						</p>
 						{#if am_super}

@@ -11,9 +11,14 @@
 //! draws (docs/ui/auth.md, "The desk"):
 //!
 //! - `joins` — boxes waiting on a human, oldest first: the order a queue is
-//!   worked, and the one thing that must not be missable.
-//! - `invites` — every live link this admin may see, both kinds merged,
-//!   soonest to lapse first. A minted invite is a promise with a fuse on it.
+//!   worked, and the one thing that must not be missable. **The keeper's
+//!   band**: a join enrols a box, and an admin cannot approve one, so for
+//!   them it is empty and `waiting` is 0 (docs/auth_super.md, Decision 3) —
+//!   the same "a count this caller may not have is a zero" `get_doc`
+//!   already applies. Admins see nothing they cannot act on.
+//! - `invites` — every live link this admin may see, soonest to lapse
+//!   first. A minted invite is a promise with a fuse on it. Node invites are
+//!   in the list only for a super, for the same reason.
 //! - `counts` — the house line beneath the work, plus the two facts that
 //!   decide whether the ceremony a row links to can happen here at all.
 //!
@@ -78,7 +83,9 @@ pub async fn get_desk(
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<DeskView>, DbError> {
 	let db = db.read().unwrap();
-	let joins = db.get_joins(&user_claims.user)?;
+	// A queue this caller may not work is empty, not a refusal: the desk is
+	// the admin's landing screen and it has to render for them.
+	let joins = db.get_joins(&user_claims.user).unwrap_or_default();
 	let invites = db.get_all_invites(&user_claims.user)?;
 	// The doc's half. Read once: `nodes` and `doc_epoch` are two questions
 	// about one file, and asking twice is how a screen prints an epoch that

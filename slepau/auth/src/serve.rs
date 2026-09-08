@@ -120,7 +120,31 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 
 	// Build router
 	let app = Router::new()
-		// Admin Actions V
+		// **The box's own doors.** Everything here is a machine, a key or a
+		// box-wide default — the half of the ladder a shell on this hardware
+		// would open anyway (docs/auth_super.md, "The rule").
+		.merge(
+			Router::new()
+				// A departed name, handed to its next holder: identity, and
+				// identity is the box's, not the roster's.
+				.route("/users/{id}/reclaim", post(ends::admin::post_reclaim))
+				// The box settings — what the old site's max_age/claims became.
+				// Both halves are household-wide defaults (Decision 5).
+				.route(
+					"/settings",
+					get(ends::admin::get_settings).put(ends::admin::put_settings),
+				)
+				// The ceremonies. Thin endpoints over `crate::fed`, which is
+				// thin over `common::federation` — the click that lands on any
+				// of these *is* the doc signature. They enrol *boxes*; a person
+				// never passes through them.
+				.merge(ends::fed::super_routes())
+				// Only Supers ^
+				.layer(axum::middleware::from_fn(
+					crate::validate::flow::only_supers,
+				)),
+		)
+		// **The roster's doors.** Who is in the house.
 		.merge(
 			Router::new()
 				// The one people list; role edits ride `put_user` and the DB
@@ -134,8 +158,6 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 					patch(ends::admin::put_user).delete(ends::admin::del_user),
 				)
 				.route("/users/{id}/revoke", post(ends::admin::post_revoke_user))
-				// A departed name, handed to its next holder (super only).
-				.route("/users/{id}/reclaim", post(ends::admin::post_reclaim))
 				// Service accounts, and the single-use enrollment links
 				.route("/services", post(ends::admin::post_service))
 				.route(
@@ -143,15 +165,6 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 					get(ends::admin::get_invites).post(ends::admin::post_invite),
 				)
 				.route("/invites/{id}", delete(ends::admin::del_invite))
-				// The box settings — what the old site's max_age/claims became.
-				.route(
-					"/settings",
-					get(ends::admin::get_settings).put(ends::admin::put_settings),
-				)
-				// The three ceremonies. Thin endpoints over `crate::fed`,
-				// which is thin over `common::federation` — the click that
-				// lands on any of these *is* the doc signature.
-				.merge(ends::fed::admin_routes())
 				// The front desk: who's waiting on a human, in one request.
 				// Polled, so it aggregates server-side — see `ends::desk`.
 				.merge(ends::desk::admin_routes())

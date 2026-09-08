@@ -89,8 +89,8 @@ flowchart TD
 |---|---|---|---|---|
 | Shared with you | `chunks` — chunk, the recipients (already scoped) | `views/notes` | id not in the mirror's `/talebox/ids`, not a pending create of ours, `owner != me` | told-set (informational) |
 | Conflict copy | `chunks` — chunk, the authors (already scoped); own writes also arrive as `Event::Acked { outcome: Conflict }` | `views/conflicts` / `GET /chunk/conflicts` | count rose vs cached | **resolving the copy** — self-clears |
-| Node awaiting approval | wake at the moment `redeem_node_invite` books the join — auth, `@admins` | `GET /auth/fed/joins` | a booking not cached | **approve/decline** — self-clears |
-| Safety red (and amber 3+ days) | wake on a state *transition* — vreji, `@admins` | `GET /vreji/safety` | state worsened vs cached | **going green** — self-clears |
+| Node awaiting approval | wake at the moment `redeem_node_invite` books the join — auth, `@supers` | `GET /auth/fed/joins` | a booking not cached | **approve/decline** — self-clears |
+| Safety red (and amber 3+ days) | wake on a state *transition* — vreji, `@supers` | `GET /vreji/safety` | state worsened vs cached | **going green** — self-clears |
 | Update available | none in v1 (below) | `GET /release/latest` | `version != env!("CARGO_PKG_VERSION")` | told-set (informational) |
 
 The sentence's words all come off the view: the sharer is the row's
@@ -142,14 +142,18 @@ auth then publishes `keys/push.json` beside `devices.json` and
 cache, stale by at most a second (`slepau/auth/src/device.rs`):
 
 ```jsonc
-[ { "user": "john", "admin": false, "endpoint": "https://…", "kind": "unifiedpush" }, … ]
+[ { "user": "john", "role": "member", "endpoint": "https://…", "kind": "unifiedpush" }, … ]
 ```
 
-`admin` rides along because auth is the only service that knows roles —
-so **the audience resolver promise 16 asks for is this file plus ten
-lines in the pusher**: names resolve to their endpoints, `@admins`
-filters on the flag. No service ever asks another service who someone
-is. The file holds bare endpoints, which are capability URLs — `keys/`
+`role` rides along because auth is the only service that knows
+standings — so **the audience resolver promise 16 asks for is this file
+plus ten lines in the pusher**: names resolve to their endpoints,
+`@supers` and `@admins` filter on the word. The word and not a bool
+because the two audiences are one ordered ladder: an admin's wake
+reaches a super, a super's does not reach an admin. Both wakes this
+system has are `@supers` — a box booked a join, safety turned red —
+because both are the machine's business (`docs/auth_super.md`,
+Decision 3). No service ever asks another service who someone is. The file holds bare endpoints, which are capability URLs — `keys/`
 is already the folder with that duty, gitignored and owner-only.
 
 ### The pusher — `common/src/push.rs`
@@ -175,7 +179,7 @@ plane via `Slepau::with_resource`):
   arrives within minutes, and "must not be muted" is the client's rule
   about bubbles, not a latency guarantee.
 - Emitters without a socket layer call `wake` directly: auth at the
-  join booking (`redeem_node_invite` commits, then `wake(@admins)`),
+  join booking (`redeem_node_invite` commits, then `wake(@supers)`),
   vreji's watcher below.
 
 The vreji record for the whole feature is one key, `node_wake`
@@ -189,7 +193,7 @@ watched it over time (promise 15's pending said exactly this).
 `slepau/vreji/src/pulse.rs` is the task that does. It recomputes on a
 five-minute cadence, keeps the last verdict in memory, and on a
 transition into `Red` — or on an `Amber` that has held three days,
-measured on a clock a test can move — calls `wake(@admins)`. Whatever
+measured on a clock a test can move — calls `wake(@supers)`. Whatever
 socket this box is holding hears an unaddressed `safety` ping the same
 moment, so a screen already open never needs waking; it carries
 `hops: 1`, so it never crosses the wire, because every node computes its
@@ -304,7 +308,7 @@ no counts of bytes.
 | `slepau/auth/src/device.rs` (or sibling `push.rs`) | publish `keys/push.json` beside `devices.json` |
 | `common/src/push.rs` | new: `wake`, `subscribe`, debounce, the empty POST |
 | `slepau/{chunk,media,tavla}/src/serve.rs` | one line each: `push::subscribe(resource_tx.clone())` |
-| `slepau/auth/src/ends/fed.rs` | `wake(@admins)` at the booking |
+| `slepau/auth/src/ends/fed.rs` | `wake(@supers)` at the booking |
 | `slepau/vreji/src/safety.rs` | the transition watcher, clock injectable |
 | `app/src-tauri/src/{lib,tray,notify}.rs` | stay-up + tray; compose/budget/deliver |
 | `app/src-tauri/src/core.rs` | ping hooks; `resync_walk` returns its diff |
@@ -317,8 +321,8 @@ no counts of bytes.
 
 | Layer | What | Where |
 |---|---|---|
-| Unit (seconds) | pusher: audience resolution from a fixture `push.json`, `@admins` filtering, debounce window, **the POST has no body** (a recording endpoint asserts `content-length: 0`); auth: enrollment round-trips `push`, `push.json` written, capped with devices; client: told-set once-per-thing, rise-only, coalescing, in-front suppression, the walk's diff, the shell paths pinned to `island_prefix` | each crate |
-| `tests/it` (seconds per suite) | a booking wakes a local endpoint listener as `@admins` and an approve clears the joins view; a safety transition wakes once, holding red wakes zero more | `slepau/talebox/tests/it/` |
+| Unit (seconds) | pusher: audience resolution from a fixture `push.json`, `@supers`/`@admins` filtering, debounce window, **the POST has no body** (a recording endpoint asserts `content-length: 0`); auth: enrollment round-trips `push`, `push.json` written, capped with devices; client: told-set once-per-thing, rise-only, coalescing, in-front suppression, the walk's diff, the shell paths pinned to `island_prefix` | each crate |
+| `tests/it` (seconds per suite) | a booking wakes a local endpoint listener as `@supers` and an approve clears the joins view; a safety transition wakes once, holding red wakes zero more | `slepau/talebox/tests/it/` |
 | Headless lane (`test app`, minutes) | Anna shares → John's `app_headless` prints one `notice` and a re-edit prints none; a stale-base write → `conflict` notice; resolving zeroes `views/conflicts` with no further notice | `web/e2e/shell.test.js` |
 | Device checklist (nothing provable at a desk) | UP registration against a real ntfy; a wake with the app killed; the OS channel's bubble; a click landing on the inbox; battery over a week of family-normal traffic | `app/TO_FIX.md` list |
 

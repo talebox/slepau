@@ -57,9 +57,13 @@ ladder. The boundary case: `auth_login_error` from a strange IP is
 - **Gears filter by access**: a member sees only the islands they can
   enter; all gears show only to the signed-out (the pitch). vreji
   never appears on a non-super's Home.
-- **Non-supers who hold `CAP_STATUS_READ`** get exactly the one-line
-  safety strip on Home. No expansion, no link. That's the whole
-  contract for that reader.
+- **Whoever holds `CAP_STATUS_READ`** gets exactly the one-line safety
+  strip on Home. No expansion, no link. That's the whole contract for
+  that reader — and it is the *status account's* contract, not the
+  admins': `can()` short-circuits for a super and no longer for an
+  admin (`docs/auth_super.md`, Decision 2), so an admin holds the grant
+  only if somebody wrote it down. The strip renders nothing on a
+  refusal, so an admin simply stops seeing it.
 
 ### Home demotes, vreji absorbs
 
@@ -552,7 +556,7 @@ load averages aren't.
 | uptime lanes | count-as-presence paint, no feature |
 | home strips | **demote and link** — headline on Home, table in vreji |
 | auth safety screen | **no** — evidence/action boundary |
-| gate | super-only island; gears filter by access; `CAP_STATUS_READ` gets Home's one line only |
+| gate | super-only island; gears filter by access; `CAP_STATUS_READ` gets Home's one line only — the grant is the status account's, never an admin's ambient one |
 | schema v2 | **yes** — `ssUUs`, trailing-optional, self-describing dispatch |
 | chunk socket views | **logged** — the story must not be fiction |
 | audit the auditor | **yes** — `vreji_query` |

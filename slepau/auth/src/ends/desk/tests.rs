@@ -162,10 +162,17 @@ async fn the_desk_answers_the_queue_the_links_and_the_house() {
 	assert_eq!(counts["signers"][0], ceremony.me().unwrap());
 }
 
-/// **The household has one list of links**, and every admin sees all of it
-/// — a promise burning down is the desk's business, whoever minted it.
+/// **The household has one list of people-links**, and every admin sees all
+/// of it — a promise burning down is the desk's business, whoever minted it.
+///
+/// The other half is the rule underneath the whole screen: **admins see
+/// nothing they cannot act on** (docs/auth_super.md, Decision 3). A node
+/// invite is revoked on a door an admin is refused at, so it is not in
+/// their list; the joins band and its `waiting` count are the keeper's for
+/// the same reason. Neither is hidden by the screen — the door does not
+/// hand them over.
 #[tokio::test]
-async fn every_admin_sees_the_houses_links() {
+async fn every_admin_sees_the_houses_links_and_none_of_the_boxes() {
 	let (db, ceremony, _unrevoked) = household("desk_scope");
 	db.write()
 		.unwrap()
@@ -174,14 +181,45 @@ async fn every_admin_sees_the_houses_links() {
 
 	member_link(&db, "john12", "cousin", 60 * 60);
 	node_link(&db, "john12", 60 * 60 * 2);
+	// A box knocking, so the queue is not empty for reasons of its own —
+	// otherwise "an admin sees no joins" would pass on an empty house.
+	let (spent, secret) = node_link(&db, "john12", 60 * 60 * 3);
+	db.write()
+		.unwrap()
+		.redeem_node_invite(JoinRequest {
+			id: spent.parse().unwrap(),
+			secret,
+			node_pk: "09".repeat(32),
+			addrs: vec!["10.0.0.11:4000".into()],
+		})
+		.unwrap();
 
 	let bob = login_as(&db, &ceremony, "bob", "bob's pass").await;
-	let (_, desk) = knock(&db, &ceremony, Some(&bob)).await;
-	assert_eq!(desk["invites"].as_array().unwrap().len(), 2);
+	let (status, desk) = knock(&db, &ceremony, Some(&bob)).await;
+	assert_eq!(status, StatusCode::OK, "the desk is the admin's landing");
+	let bobs: Vec<&str> = desk["invites"]
+		.as_array()
+		.unwrap()
+		.iter()
+		.map(|i| i["kind"].as_str().unwrap())
+		.collect();
+	assert_eq!(bobs, ["enroll"], "the cousin's link, and not the box's");
 	assert_eq!(desk["counts"]["people"], 3, "bob is a person too");
+	assert_eq!(
+		desk["joins"].as_array().unwrap().len(),
+		0,
+		"an admin cannot approve a box, so no box is waiting on them"
+	);
+	assert_eq!(desk["counts"]["waiting"], 0);
+	assert_eq!(
+		desk["counts"]["boxes"], 1,
+		"the house line is a fact, not a door"
+	);
 
-	// The super sees the same desk — same door, same request.
+	// The keeper sees the whole desk — same door, same request.
 	let john = login_as(&db, &ceremony, "john12", "john12").await;
 	let (_, desk) = knock(&db, &ceremony, Some(&john)).await;
 	assert_eq!(desk["invites"].as_array().unwrap().len(), 2);
+	assert_eq!(desk["joins"].as_array().unwrap().len(), 1);
+	assert_eq!(desk["counts"]["waiting"], 1);
 }

@@ -220,7 +220,7 @@ fn nudge_screens() {
 /// already open on the kitchen tablet.
 fn alert(state: State) {
 	info!("Safety went {state:?} — letting the admins know.");
-	push::wake(Audience::Admins);
+	push::wake(Audience::Supers);
 	nudge_screens();
 }
 

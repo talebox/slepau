@@ -199,13 +199,16 @@ pub async fn put_user(
 	Ok(())
 }
 
-// The box settings — what the site's `max_age` and `claims` became.
+// The box settings — what the site's `max_age` and `claims` became. The
+// keeper's, both halves (docs/auth_super.md, Decision 5): the route is in
+// the super block and the DB says so too, so a token that got past the
+// router is refused here.
 pub async fn get_settings(
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
 	let db = db.read().unwrap();
-	db.assert_admin(&user_claims.user)?;
+	db.assert_super(&user_claims.user)?;
 	Ok(Json(db.settings()))
 }
 pub async fn put_settings(

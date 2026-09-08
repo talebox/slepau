@@ -3,19 +3,26 @@
 //!
 //! ```text
 //! GET    /fed                      the doc in force, shaped for a page (any member)
-//! POST   /fed/invites              mint a node invite  (admin)
-//! GET    /fed/invites              outstanding ones    (admin)
-//! DELETE /fed/invites/{id}         revoke one          (admin)
+//! POST   /fed/invites              mint a node invite  (super)
+//! GET    /fed/invites              outstanding ones    (super)
+//! DELETE /fed/invites/{id}         revoke one          (super)
 //! POST   /fed/join                 PUBLIC: a box redeems its secret
 //! GET    /fed/doc                  PUBLIC: the signed doc — a joiner's first
 //! GET    /fed/joins/{id}           PUBLIC: is my booking still there
-//! GET    /fed/joins                boxes waiting on a human   (admin)
-//! POST   /fed/joins/{id}/approve   the click *is* the signature (admin)
-//! DELETE /fed/joins/{id}           decline                     (admin)
-//! POST   /fed/flip                 checkout/return, or a dry run (admin)
-//! POST   /fed/root/handover        another box may sign         (admin)
-//! PUT    /fed/nodes/{name}/pins    rewrite a node's pins, or a dry run (admin)
+//! GET    /fed/joins                boxes waiting on a human   (super)
+//! POST   /fed/joins/{id}/approve   the click *is* the signature (super)
+//! DELETE /fed/joins/{id}           decline                     (super)
+//! POST   /fed/flip                 checkout/return, or a dry run (super)
+//! POST   /fed/root/handover        another box may sign         (super)
+//! PUT    /fed/nodes/{name}/pins    rewrite a node's pins, or a dry run (super)
 //! ```
+//!
+//! **The ceremonies are the keeper's** (docs/auth_super.md, Decision 3).
+//! Every one of them enrols or places a *box*: a person never passes through
+//! here — people arrive on `/auth/invites`, redemption lands them logged in,
+//! and nothing about them is "approved". An admin runs the people; a shell
+//! on this machine could do all of the above anyway, which is exactly the
+//! rule that puts it on this rung.
 //!
 //! `/fed/join` and `/fed/doc` are the public doors, and they are public for
 //! the same reason `/invite` is: the thing presenting the secret has no
@@ -67,11 +74,11 @@ use serde::Serialize;
 
 /// Every ceremony door, **minus the gate**.
 ///
-/// `serve` mounts this inside auth's `only_admins` layer and the tests
+/// `serve` mounts this inside auth's `only_supers` layer and the tests
 /// mount it inside the same one, so "which doors are ceremonies" is written
 /// down once. A route that grew here and not in the gating test would be a
 /// ceremony anybody could reach.
-pub fn admin_routes() -> Router {
+pub fn super_routes() -> Router {
 	Router::new()
 		.route("/fed/invites", get(get_node_invites).post(post_node_invite))
 		.route("/fed/invites/{id}", delete(del_node_invite))
@@ -112,8 +119,9 @@ pub fn member_routes() -> Router { Router::new().route("/fed", get(get_doc)) }
 /// Carries what the doc doesn't know — the people (named, with their faces)
 /// and how many boxes are waiting — so that "who is in this family" is one
 /// request rather than one per member. Same promise as the rest: a count
-/// this caller may not have is a zero, not a failure — which is exactly what makes the member tier safe:
-/// `get_joins` refuses a non-admin at the DB, and the queue reads 0 here.
+/// this caller may not have is a zero, not a failure — which is exactly what
+/// makes the member tier safe: `get_joins` refuses anyone but the keeper at
+/// the DB, and the queue reads 0 here.
 pub async fn get_doc(
 	Extension(ceremony): Extension<Arc<Ceremony>>,
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
@@ -192,7 +200,7 @@ pub async fn del_node_invite(
 /// that thinks it joined and then can't read anything will be debugged as a
 /// key problem for an afternoon.
 ///
-/// And the admins are woken, because the other end of this is a person
+/// And the keepers are woken, because the other end of this is a person
 /// standing at a new box watching a spinner: a booking only a screen
 /// nobody has open would show is a ceremony that waits out its timeout for
 /// no reason (`docs/notifications.md`, promise 16). After the commit, never
@@ -211,7 +219,7 @@ pub async fn post_join(
 		join.name
 	);
 	log_actor("auth_fed_join", ip.0, "public");
-	wake(Audience::Admins);
+	wake(Audience::Supers);
 	Ok(Json(join))
 }
 
@@ -227,7 +235,7 @@ pub async fn post_join(
 ///
 /// 404 when this box has no doc (a federation of zero, or no federation at
 /// all): a joining box polling before its approval has landed gets a 404,
-/// keeps polling, and takes the doc the moment the admin's click signs it.
+/// keeps polling, and takes the doc the moment the keeper's click signs it.
 pub async fn get_signed_doc(
 	Extension(ceremony): Extension<Arc<Ceremony>>,
 ) -> Result<impl IntoResponse, Refused> {

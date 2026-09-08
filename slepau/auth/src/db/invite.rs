@@ -399,14 +399,22 @@ impl DBAuth {
 	/// revokes the wrong row of. The id breaks ties for the same reason —
 	/// `invites` is a `HashMap`, so equal expiries would otherwise come back
 	/// in whatever order the map felt like.
+	///
+	/// **A node invite is only in an admin's list if they can revoke it, and
+	/// they can't**: enrolling a box is the keeper's (docs/auth_super.md,
+	/// Decision 3). The kind is dropped here rather than hidden on the
+	/// screen, so no answer this door gives carries a row its caller would
+	/// be refused on.
 	pub fn get_all_invites(&self, admin: &str) -> Result<Vec<DeskInvite>, DbError> {
 		self.assert_admin(admin)?;
+		let boxes_too = self.assert_super(admin).is_ok();
 		let now = get_secs();
 
 		let mut out: Vec<DeskInvite> = self
 			.invites
 			.values()
 			.filter(|i| !i.expired(now))
+			.filter(|i| boxes_too || i.kind != InviteKind::Node)
 			.map(|i| DeskInvite {
 				id: i.id,
 				kind: i.kind,

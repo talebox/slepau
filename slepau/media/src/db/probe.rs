@@ -1,6 +1,7 @@
 use std::{collections::HashMap, path::Path, sync::OnceLock, time::Duration};
 
 use common::{socket::ResourceSender, utils::LockedAtomic};
+use image::GenericImageView;
 use log::info;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
@@ -136,14 +137,25 @@ pub struct Probe {
 	/// tags: a probe from before them says nothing, and the sweep revisits
 	/// it once. Absent on old rows, i.e. false.
 	pub tags_read: bool,
+	/// A 64-bit dHash of the display-space raster (`docs/lanli.md`, media
+	/// ask #5) — near-dups fold on this without lanli ever touching a
+	/// pixel. `None` for anything the in-process decoder can't open
+	/// (a raw, a video, a document…) — those never had a raster to hash.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub phash: Option<u64>,
+	/// Was a phash attempted at all? Same story as `date_read`: a probe
+	/// from before this field existed says nothing, and the sweep
+	/// revisits it once. Absent on old rows, i.e. false.
+	pub phash_read: bool,
 }
 impl Probe {
-	/// What a file nothing here can read gets: no facts, and the date pass
+	/// What a file nothing here can read gets: no facts, and every pass
 	/// marked done, so the sweep doesn't come back for it at every boot.
 	pub fn unreadable() -> Self {
 		Self {
 			date_read: true,
 			tags_read: true,
+			phash_read: true,
 			..Default::default()
 		}
 	}
@@ -199,8 +211,86 @@ pub fn probe_path(path: &Path, mime: &str, exif: Option<&Exif>) -> Option<Probe>
 		p.taken = exif.and_then(exif_taken).or(p.taken);
 		p.date_read = true;
 		p.tags_read = true;
+		// Only a kind the in-process decoder resolved to a raster has one to
+		// hash — a raw or heic's picture lives behind an external converter
+		// the probe pass doesn't invoke (see `phash_of`).
+		if p.kind == SourceKind::Raster {
+			p.phash = phash_of(path, exif);
+		}
+		p.phash_read = true;
 		p
 	})
+}
+
+/// A 64-bit dHash of the display-space raster (`docs/lanli.md`, media ask
+/// #5): downscale to 9×8 grayscale and record, for each row, whether each
+/// pixel is darker than its right neighbour — the classic horizontal-
+/// gradient dHash, 64 bits. A re-encode that keeps the picture keeps the
+/// hash (the gradient survives recompression); two unrelated pictures
+/// differ in roughly half their bits.
+///
+/// Decoded in-process with the crate's existing `image` dependency — no
+/// new one added. Only ever called for [`SourceKind::Raster`]: a raw or a
+/// heic would need the same external converter the thumbnail pipeline
+/// calls (`db/task/convert.rs`), which the probe pass never shells out to.
+fn phash_of(path: &Path, exif: Option<&Exif>) -> Option<u64> {
+	let img = image::ImageReader::open(path)
+		.ok()?
+		.with_guessed_format()
+		.ok()?
+		.decode()
+		.ok()?;
+	let img = bake_orientation(img, exif);
+	let small =
+		image::imageops::resize(&img.to_luma8(), 9, 8, image::imageops::FilterType::Triangle);
+	let mut hash = 0u64;
+	for y in 0..8u32 {
+		for x in 0..8u32 {
+			let left = small.get_pixel(x, y).0[0];
+			let right = small.get_pixel(x + 1, y).0[0];
+			if left < right {
+				hash |= 1 << (y * 8 + x);
+			}
+		}
+	}
+	Some(hash)
+}
+
+/// EXIF orientation baked into the pixels themselves. A dHash is a
+/// bit-pattern over pixel *positions*, so a sideways capture must be
+/// turned upright before it means anything — the same tags
+/// `db/task/convert.rs`'s `raster_pass` bakes before its own crop/resize,
+/// duplicated here (not shared) since the probe pass never touches an
+/// on-disk artifact and has nothing to hand that path.
+fn bake_orientation(
+	mut img: image::DynamicImage,
+	exif: Option<&Exif>,
+) -> image::DynamicImage {
+	let Some(v) = exif
+		.and_then(|e| e.to_exif())
+		.and_then(|e| {
+			e.get_field(exif::Tag::Orientation, exif::In::PRIMARY)
+				.cloned()
+		})
+		.and_then(|f| f.value.get_uint(0))
+	else {
+		return img;
+	};
+	if [2, 4].contains(&v) {
+		img = img.fliph();
+	} else if [5, 7].contains(&v) {
+		img = img.flipv();
+	}
+	if [5, 6].contains(&v) {
+		img = img.rotate90();
+	}
+	if [3, 4].contains(&v) {
+		img = img.rotate180();
+	}
+	if [8, 7].contains(&v) {
+		img = img.rotate270();
+	}
+	img
 }
 
 /// EXIF `DateTimeOriginal` as seconds since epoch. The camera's clock
@@ -501,6 +591,9 @@ fn probe_av(path: &Path, kind: SourceKind) -> Option<Probe> {
 		// `probe_path` marks the passes done, whatever the kind
 		date_read: false,
 		tags_read: false,
+		// Never a raster — nothing here for a dHash to measure
+		phash: None,
+		phash_read: false,
 	})
 }
 
@@ -569,16 +662,18 @@ pub async fn probe_sweep(
 							m.meta.probe = Some(probed.unwrap_or_else(Probe::unreadable));
 							filled = true;
 						},
-						// Probed before anyone looked for a date: the date joins,
-						// nothing else moves
+						// Probed before anyone looked for a date: the date (and,
+						// where it applies, the phash) joins, nothing else moves
 						Some(old) if !old.date_read => {
 							let fresh = probed.unwrap_or_default();
 							old.taken = fresh.taken;
 							old.title = fresh.title;
 							old.artist = fresh.artist;
 							old.album = fresh.album;
+							old.phash = fresh.phash;
 							old.date_read = true;
 							old.tags_read = true;
+							old.phash_read = true;
 							filled = true;
 						},
 						// Probed before anyone read the tags: those join
@@ -588,6 +683,13 @@ pub async fn probe_sweep(
 							old.artist = fresh.artist;
 							old.album = fresh.album;
 							old.tags_read = true;
+							filled = true;
+						},
+						// Probed before the phash existed: one pass, Raster only
+						Some(old) if !old.phash_read => {
+							let fresh = probed.unwrap_or_default();
+							old.phash = fresh.phash;
+							old.phash_read = true;
 							filled = true;
 						},
 						Some(_) => {},
@@ -1074,5 +1176,176 @@ mod test {
 		assert_eq!(parse_rate("0/0"), None);
 		assert_eq!(parse_rate("25/0"), None);
 		assert_eq!(parse_rate("banana"), None);
+	}
+
+	// ── media #5 — phash ──────────────────────────────────────────────
+
+	/// A diagonal gradient: distinctive enough that another picture won't
+	/// hash the same by accident, plain enough that a lossless re-encode
+	/// reproduces its pixels exactly.
+	fn gradient(w: u32, h: u32) -> image::RgbImage {
+		image::ImageBuffer::from_fn(w, h, |x, y| {
+			let v = (((x + y) * 255) / (w + h)) as u8;
+			image::Rgb([v, v, v])
+		})
+	}
+
+	fn hamming(a: u64, b: u64) -> u32 { (a ^ b).count_ones() }
+
+	#[test]
+	fn a_dhash_is_stable_across_a_reprobe_and_a_lossless_reencode() {
+		let dir = tmp("phash_stable");
+		let img = gradient(64, 64);
+		let png = dir.join("shot.png");
+		img.save(&png).unwrap();
+
+		let first = probe_path(&png, "image/png", None).unwrap().phash;
+		assert!(first.is_some(), "a raster gets a phash");
+		let second = probe_path(&png, "image/png", None).unwrap().phash;
+		assert_eq!(first, second, "re-probing the same bytes hashes the same");
+
+		// A lossless re-encode of the same picture — same pixels, a
+		// different container — must not move the hash
+		let bmp = dir.join("shot.bmp");
+		img.save(&bmp).unwrap();
+		let reencoded = probe_path(&bmp, "image/bmp", None).unwrap().phash;
+		assert_eq!(first, reencoded, "a lossless re-encode keeps the hash");
+	}
+
+	#[test]
+	fn near_duplicate_pictures_hash_close_unrelated_ones_dont() {
+		let dir = tmp("phash_distance");
+		let base = gradient(64, 64);
+		let base_path = dir.join("base.png");
+		base.save(&base_path).unwrap();
+
+		// A re-save with a little per-pixel jitter — the same shot, not the
+		// same bytes: a phone's recompress, not a byte-identical copy
+		let jittered = image::ImageBuffer::from_fn(64, 64, |x, y| {
+			let v = base.get_pixel(x, y).0[0] as i16;
+			let n = ((x * 7 + y * 13) % 5) as i16 - 2; // -2..=2, zero-mean
+			image::Rgb([(v + n).clamp(0, 255) as u8; 3])
+		});
+		let jittered_path = dir.join("jittered.png");
+		jittered.save(&jittered_path).unwrap();
+
+		// A different picture entirely: the gradient runs the other axis
+		let unrelated = image::ImageBuffer::from_fn(64, 64, |_x, y| {
+			let v = ((y * 255) / 63) as u8;
+			image::Rgb([v, v, v])
+		});
+		let unrelated_path = dir.join("unrelated.png");
+		unrelated.save(&unrelated_path).unwrap();
+
+		let base_hash = probe_path(&base_path, "image/png", None)
+			.unwrap()
+			.phash
+			.unwrap();
+		let near_hash = probe_path(&jittered_path, "image/png", None)
+			.unwrap()
+			.phash
+			.unwrap();
+		let unrelated_hash = probe_path(&unrelated_path, "image/png", None)
+			.unwrap()
+			.phash
+			.unwrap();
+
+		let near_dist = hamming(base_hash, near_hash);
+		let unrelated_dist = hamming(base_hash, unrelated_hash);
+		assert!(
+			near_dist <= 8,
+			"a re-saved near-duplicate should hash close: {near_dist} bits apart"
+		);
+		assert!(
+			unrelated_dist >= 24,
+			"an unrelated picture should hash far: only {unrelated_dist} bits apart"
+		);
+		assert!(
+			unrelated_dist > near_dist,
+			"the near-duplicate must be closer than the unrelated shot"
+		);
+	}
+
+	#[test]
+	fn a_non_image_records_no_phash_and_is_never_retried() {
+		let dir = tmp("phash_none");
+		let path = dir.join("notes.bin");
+		std::fs::write(&path, b"binary blob, not a picture").unwrap();
+		let probe = probe_path(&path, "application/octet-stream", None).unwrap();
+		assert_eq!(probe.kind, SourceKind::Unknown);
+		assert_eq!(probe.phash, None, "nothing here for a dHash to measure");
+		assert!(
+			probe.phash_read,
+			"the pass ran and found nothing — not retried forever"
+		);
+	}
+
+	/// A record probed before the phash field existed — every raster
+	/// uploaded before this ask landed — gets one more visit from the
+	/// sweep, for the phash alone: everything else it already had stands.
+	#[tokio::test]
+	async fn the_sweep_revisits_rasters_that_never_had_a_phash() {
+		use std::sync::{Arc, RwLock};
+
+		use crate::db::Media;
+		crate::test_env::init();
+		crate::test_env::log_db();
+
+		let dir = tmp("phash_sweep");
+		let img_path = dir.join("old.png");
+		gradient(64, 64).save(&img_path).unwrap();
+		let bytes = std::fs::read(&img_path).unwrap();
+
+		let mut meta = super::super::meta::FileMeta::from(&bytes);
+		let blob = crate::db::blobs::path(&meta.b3().unwrap());
+		std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+		std::fs::write(&blob, &bytes).unwrap();
+		// The probe an older binary recorded: dims and dates, no phash yet
+		meta.probe = Some(Probe {
+			kind: SourceKind::Raster,
+			width: Some(64),
+			height: Some(64),
+			date_read: true,
+			tags_read: true,
+			..Default::default()
+		});
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = db.read().unwrap().new_id();
+		db.write().unwrap().add(
+			Media {
+				id,
+				name: "old.png".into(),
+				meta,
+				..Default::default()
+			},
+			"anna".into(),
+		);
+		assert_eq!(
+			db.read().unwrap().unprobed(),
+			vec![id],
+			"it's owed a phash visit"
+		);
+
+		let (tx, mut rx) = tokio::sync::broadcast::channel(8);
+		let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(());
+		let sweep = {
+			let db = db.clone();
+			tokio::spawn(async move { probe_sweep(db, tx, &mut shutdown_rx).await })
+		};
+		let heard = tokio::time::timeout(Duration::from_secs(20), rx.recv())
+			.await
+			.expect("the sweep reaches the record")
+			.unwrap();
+		assert_eq!(heard.message.resource, format!("media/{id}"));
+		shutdown_tx.send(()).unwrap();
+		sweep.await.unwrap();
+
+		let m = db.read().unwrap().get(id).unwrap();
+		let m = m.read().unwrap();
+		let probe = m.meta.probe.as_ref().unwrap();
+		assert!(probe.phash.is_some(), "the phash joined");
+		assert!(probe.phash_read);
+		assert_eq!(probe.dims(), Some((64, 64)), "the old facts still stand");
+		assert!(db.read().unwrap().unprobed().is_empty(), "once is enough");
 	}
 }

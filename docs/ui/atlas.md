@@ -115,7 +115,7 @@ Always on (root + everything every screen drags in):
 **Edit** — `BASE/edit/:id`
 - comps/ChunkDetails.svelte — socket: `chunks/{id}`
 - pages/Edit.svelte — socket: `chunks/{_id}/value`, `chunks/{_id}/value/diff`, `chunks/{_id}` · links: `BASE/edit/{id}`, `BASE/history/{_id}`
-- store.js — http: `GET /lanli/search`, `GET /media/timeline`, `DELETE /media/media/{id}`, `PATCH /media/media/{id}`, `GET /media/media/{id}/refs`, `POST /media/refs`, `GET /media/media/{id}/spots`, `GET /chunk/chunks/{id}`
+- store.js — http: `GET /lanli/search`, `POST /lanli/guesses`, `GET /media/timeline`, `DELETE /media/media/{id}`, `PATCH /media/media/{id}`, `GET /media/media/{id}/refs`, `POST /media/refs`, `GET /media/media/{id}/spots`, `GET /chunk/chunks/{id}`
 - @comps/AllSelectable.svelte — socket: `views/all/paged`
 
 Shared by several screens:
@@ -160,14 +160,14 @@ Always on (root + everything every screen drags in):
 Routes:
 - `BASE/attic/*rest` → Attic
 - `BASE/albums/*rest` → Albums
-- `BASE/filing` → Filing
+- `BASE/views/*rest` → Views
 - `BASE` → All
 
 Always on (root + everything every screen drags in):
 - Details.svelte — socket: `media/{_id}` · http: `GET /lanli/about`
-- Index.svelte — gate: logged_in · socket: `tasks`
+- Index.svelte — gate: logged_in · socket: `tasks` · http: `GET /lanli/stats`
 - Inspector.svelte — http: `POST /lanli/when`, `POST /lanli/told`, `DELETE /lanli/told/{told_id}`, `PATCH /media/media/{media.id}` · links: `/app/chunk/edit/{n.id}`, `/media/media/{media.id}?raw=true`
-- store.js — http: `GET /lanli/search`, `GET /media/timeline`, `DELETE /media/media/{id}`, `PATCH /media/media/{id}`, `GET /media/media/{id}/refs`, `POST /media/refs`, `GET /media/media/{id}/spots`, `GET /chunk/chunks/{id}`
+- store.js — http: `GET /lanli/search`, `POST /lanli/guesses`, `GET /media/timeline`, `DELETE /media/media/{id}`, `PATCH /media/media/{id}`, `GET /media/media/{id}/refs`, `POST /media/refs`, `GET /media/media/{id}/spots`, `GET /chunk/chunks/{id}`
 - @comps/Gate.svelte — links: `/app/auth/account`
 - @comps/Identity.svelte — links: `/app/auth/account`
 - @stores/media.ts — http: `POST /media/media`
@@ -178,11 +178,16 @@ Always on (root + everything every screen drags in):
 **Albums** — `BASE/albums/*rest`
 - Albums.svelte — links: `/app/chunk/edit/{album_id}`
 
+**Views** — `BASE/views/*rest`
+- ViewBuilder.svelte — http: `GET /lanli/stats`, `GET /lanli/vocabulary`
+- Views.svelte — socket: `views`
+
 **All** — `BASE`
-- All.svelte — socket: `views/all/paged` · http: `GET /lanli/proposals` · links: `BASE/filing`
+- All.svelte — socket: `views/all/paged`
 
 Shared by several screens:
 - albums.js — http: `POST /chunk/search`, `GET /chunk/chunks/{id}`, `GET /chunk/chunks/{candidate}`, `PUT /chunk/chunks`
+- views.js — http: `GET /media/views`, `GET /media/views/{id}`, `POST /media/views`, `PATCH /media/views/{id}`, `DELETE /media/views/{id}`, `POST /media/views/{id}/fence`, `GET /media/views/{id}/edge`
 
 ## play
 
@@ -240,7 +245,7 @@ Always on (root + everything every screen drags in):
 (BASE = `/app` — the shell is the only member door; the old `/talebox/app` shape redirects here)
 
 Always on (root + everything every screen drags in):
-- Home.svelte — links: `/app/chunk/conflicts`, `/app/media/filing`, `/app/auth`, `/chunk/export`, `/`
+- Home.svelte — links: `/app/chunk/conflicts`, `/app/auth`, `/chunk/export`, `/`
 - Safety.svelte — links: `/app/vreji`
 - @comps/Identity.svelte — links: `/app/auth/account`
 - @comps/gears/Rim.svelte — links: `#rim-top`, `#rim-bottom`
@@ -267,7 +272,7 @@ Always on (root + everything every screen drags in):
 ### Shell.svelte — `shell.html`
 
 Always on (root + everything every screen drags in):
-- Home.svelte — links: `/app/chunk/conflicts`, `/app/media/filing`, `/app/auth`, `/chunk/export`, `/`
+- Home.svelte — links: `/app/chunk/conflicts`, `/app/auth`, `/chunk/export`, `/`
 - Safety.svelte — links: `/app/vreji`
 - @comps/Identity.svelte — links: `/app/auth/account`
 - @comps/Machine.svelte — links: `#{arc_id}`

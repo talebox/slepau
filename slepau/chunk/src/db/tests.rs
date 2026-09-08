@@ -592,9 +592,9 @@ fn init_note(db: &mut DB, value: &str) -> Id {
 	id
 }
 
-/// **Restore is a new version, never a rewrite of history.** Two edits
-/// leave two steps; undo (step 0) brings the value back and is itself the
-/// next step, so undoing the undo lands where you were.
+/// **Restore is a new version, never a rewrite of history.** One sitting
+/// leaves one step, back to the version it started from; undo is itself
+/// the next step, so undoing the undo lands where you were.
 #[test]
 fn an_undo_is_a_new_version_and_undoes_itself() {
 	let mut db = DB::default();
@@ -602,27 +602,30 @@ fn an_undo_is_a_new_version_and_undoes_itself() {
 	db.set_chunk((id, "# Notes\ntwo").into(), "john").unwrap();
 	db.set_chunk((id, "# Notes\nthree").into(), "john").unwrap();
 
+	// Both edits are one person in one sitting, so they fold: the step back
+	// is where the sitting started, not where it paused (`History::supersede`)
 	let steps = db.history(id, "john").unwrap();
-	assert_eq!(steps.len(), 2, "two values were replaced");
-	assert_eq!(steps[0].was.value, "# Notes\ntwo", "newest first");
-	assert_eq!(steps[1].was.value, "# Notes\none");
+	assert_eq!(steps.len(), 1, "one sitting, one step");
+	assert_eq!(steps[0].was.value, "# Notes\none");
 	assert_eq!(steps[0].by, "john");
 
-	// Undo: back to "two" — and "three" is now what step 0 remembers
+	// Undo: back to "one" — and "three" is now what step 0 remembers. A
+	// return is never folded into the run it undoes, or there would be no
+	// way forward again
 	db.restore_chunk(id, 0, "john").unwrap();
-	assert_eq!(value_of(&db, id, "john"), "# Notes\ntwo");
+	assert_eq!(value_of(&db, id, "john"), "# Notes\none");
 	let steps = db.history(id, "john").unwrap();
-	assert_eq!(steps.len(), 3);
-	assert_eq!(steps[0].was.value, "# Notes\nthree");
+	assert_eq!(steps.len(), 2);
+	assert_eq!(steps[0].was.value, "# Notes\nthree", "newest first");
 
 	// Undo the undo: forward again, still by adding, never by erasing
 	db.restore_chunk(id, 0, "john").unwrap();
 	assert_eq!(value_of(&db, id, "john"), "# Notes\nthree");
-	assert_eq!(db.history(id, "john").unwrap().len(), 4);
+	assert_eq!(db.history(id, "john").unwrap().len(), 3);
 
 	// A save that changed nothing is not a step
 	db.set_chunk((id, "# Notes\nthree").into(), "john").unwrap();
-	assert_eq!(db.history(id, "john").unwrap().len(), 4);
+	assert_eq!(db.history(id, "john").unwrap().len(), 3);
 
 	// Reaching past the window is NotFound, not a panic
 	assert!(matches!(
@@ -944,5 +947,86 @@ fn a_create_is_the_check_for_its_own_id() {
 			"public"
 		),
 		Err(DbError::AuthError)
+	);
+}
+
+/// **Retyping a heading in somebody's shared note is writing, not a
+/// storm.** This is the cell a real box failed: a member with `w` retyped
+/// the title of a note shared to them and every save for the next
+/// twenty-seven seconds landed as a conflict copy — fourteen of them,
+/// owned by the sharee, the original never moving. The first save was
+/// refused for the title, which left the client basing every save after
+/// it on a value the node had never held.
+///
+/// So the promise, end to end: a run of saves that walks a heading from
+/// one wording to another applies, every one of them, with nothing copied
+/// and nothing refused.
+#[test]
+fn a_write_member_retypes_a_heading_and_every_save_lands() {
+	let mut db = DB::default();
+	let body = "\nBATHROOM 1\n\n- contact paper\n\nshare: poca w\n";
+	let id = init_note(&mut db, &format!("# THINGS TO DO{body}"));
+	let mut base = fnv1a(&value_of(&db, id, "poca")).to_string();
+
+	// The heading, typed across a dozen saves the way an editor sends them
+	for typed in [
+		"# T",
+		"# Things",
+		"# Things to",
+		"# Things to do",
+		"# Things befi Gigi",
+		"# Things before Gigi",
+		"# Things before Gigi&Diego",
+	] {
+		let value = format!("{typed}{body}");
+		assert!(
+			db.fast_forward((id, value.as_str()).into(), "poca", &base)
+				.expect("a heading is writing, and `w` grants writing")
+				.is_some(),
+			"'{typed}' applied, so the next save has somewhere to stand"
+		);
+		base = fnv1a(&value).to_string();
+	}
+	assert_eq!(
+		value_of(&db, id, "poca"),
+		format!("# Things before Gigi&Diego{body}"),
+		"the note carries what was typed — no copy, no refusal"
+	);
+}
+
+/// The two halves of line 1 that a `w` member still may not touch: where
+/// the note lives in somebody else's tree, and who may see it.
+#[test]
+fn a_write_member_may_not_move_a_note_or_reshare_it() {
+	let mut db = DB::default();
+	let parent = "lusab_babad";
+	let id = init_note(
+		&mut db,
+		&format!("# Mine -> {parent}\nbody\nshare: poca w\n"),
+	);
+
+	assert_eq!(
+		db.set_chunk(
+			(id, "# Mine -> dabab_babab\nbody\nshare: poca w\n").into(),
+			"poca"
+		),
+		Err(DbError::AuthError),
+		"parents is where the note lives in the owner's tree"
+	);
+	assert_eq!(
+		db.set_chunk(
+			(id, "# Mine -> lusab_babad\nbody\nshare: poca a\n").into(),
+			"poca"
+		),
+		Err(DbError::AuthError),
+		"and access is permission, not writing"
+	);
+	// …while the heading above them moves freely, parents kept
+	assert!(
+		db.set_chunk(
+			(id, "# Ours -> lusab_babad\nbody\nshare: poca w\n").into(),
+			"poca"
+		)
+		.is_ok()
 	);
 }

@@ -225,6 +225,11 @@ pub enum Event {
 	/// The owner spoke about a queued write, which has left the journal
 	Acked {
 		op: String,
+		/// What the write was addressed to, as it was sent. The host needs
+		/// it to know which of its own predictions this answer settles —
+		/// an outcome that isn't `Applied` means the value the host laid
+		/// over this resource is one the owner never took.
+		resource: String,
 		outcome: Outcome,
 		/// The chunk it landed on
 		id: Option<String>,
@@ -1482,6 +1487,7 @@ fn on_posted(
 				ev_tx
 					.send(Event::Acked {
 						op,
+						resource: resource.clone(),
 						outcome,
 						id,
 						conflict_id: None,
@@ -1685,6 +1691,7 @@ fn on_message(
 				ev_tx
 					.send(Event::Acked {
 						op,
+						resource,
 						outcome,
 						id,
 						conflict_id,

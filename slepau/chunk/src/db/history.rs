@@ -10,6 +10,12 @@
 //! record it took goes in as the newest step, which is what makes a
 //! deleted note a trash entry rather than a hole.
 //!
+//! [`KEEP`] counts **sittings, not saves**. The editor autosaves every
+//! half second of typing, and a step per save would spend a note's whole
+//! month on one paragraph — so one person's run of writes folds into the
+//! step it started from ([`History::supersede`], [`FOLD_SECS`]). Reach is
+//! the point of this file, and reach is what counting keystrokes cost.
+//!
 //! Bounded on purpose — a log that grows forever is a box lying about its
 //! size. Both knobs trim on the way in, so a ring is never wider than the
 //! last write left it, and [`History::sweep`] walks the whole map at boot
@@ -38,6 +44,10 @@ use super::{
 pub const KEEP: usize = 32;
 /// How far back a step may reach: thirty days.
 pub const WINDOW_SECS: u64 = 30 * 24 * 3600;
+/// How long one person's saves keep counting as the same sitting. Five
+/// minutes: long enough that thinking mid-note doesn't split a step,
+/// short enough that coming back after lunch starts a new one.
+pub const FOLD_SECS: u64 = 5 * 60;
 
 /// One step back: the record a write replaced, and the write that did it.
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -95,12 +105,47 @@ impl History {
 	pub fn is_empty(&self) -> bool { self.0.is_empty() }
 
 	/// A write replaced `was` with `now`. A save that changed nothing is not
-	/// a step — there is nothing to walk back to. `true` when a step landed.
+	/// a step — there is nothing to walk back to. `true` when the row moved.
+	///
+	/// **A run of saves by one person is one step, not one per save.** The
+	/// editor autosaves every half second of typing, so a paragraph is a
+	/// dozen writes; counted one apiece they would fill [`KEEP`] in half a
+	/// minute and push a note's whole month off the back of the ring. What
+	/// a human means by a step back is the version before they started, so
+	/// a save that lands within [`FOLD_SECS`] of the same person's last one
+	/// folds into it: the step keeps the value the run began from and only
+	/// its `at` — when the run last touched it — moves.
+	///
+	/// Somebody else's write is never folded into: `by` is a name on the
+	/// step, and two people's edits are two acts however close together.
+	///
+	/// Neither is a **return** — a write that puts back a version this note
+	/// already keeps a step for, which is what [`DB::restore_chunk`] does.
+	/// A return has to be its own step or you could never leave it again:
+	/// folded, an undo would swallow itself into the run it was undoing and
+	/// there would be no way back to what you undid. Deciding it off the
+	/// ring rather than off a flag is what keeps a replay honest — the same
+	/// folds happen when a pool head is walked back into a db, because
+	/// nothing about them is known only to the writer.
+	///
+	/// [`DB::restore_chunk`]: super::DB::restore_chunk
 	pub(crate) fn supersede(&mut self, was: Chunk, now: &Chunk, by: &str) -> bool {
 		if was.value == now.value {
 			return false;
 		}
 		let at = now.modified;
+		if let Some(ring) = self.0.get_mut(&was.id)
+			&& ring
+				.back()
+				.is_some_and(|s| s.by == by && at.saturating_sub(s.at) <= FOLD_SECS)
+			&& !ring.iter().any(|s| s.was.value == now.value)
+		{
+			// The step already holds the version this run started from; only
+			// when the run last touched it moves.
+			ring.back_mut().expect("checked just above").at = at;
+			trim(ring, at);
+			return true;
+		}
 		self.push(was, at, by);
 		true
 	}
@@ -209,19 +254,138 @@ mod tests {
 		assert_eq!(steps[0].by, "john");
 	}
 
+	/// Sittings, not saves — so each write here is its own, a good hour
+	/// after the last (see the fold below for what a run does instead).
 	#[test]
 	fn steps_come_newest_first_and_the_ring_forgets_the_oldest() {
 		let mut h = History::default();
 		let id: ChunkId = "lusab_babad".parse().unwrap();
+		let sitting = |i: u64| (i + 1) * (FOLD_SECS + 1);
 		for i in 0..(KEEP as u64 + 3) {
-			let was = record("lusab_babad", &format!("v{i}"), i);
-			let now = record("lusab_babad", &format!("v{}", i + 1), i + 1);
+			let was = record("lusab_babad", &format!("v{i}"), sitting(i));
+			let now = record("lusab_babad", &format!("v{}", i + 1), sitting(i + 1));
 			h.supersede(was, &now, "john");
 		}
 		let steps: Vec<_> = h.steps(id).map(|s| s.was.value.clone()).collect();
 		assert_eq!(steps.len(), KEEP);
 		assert_eq!(steps[0], format!("v{}", KEEP + 2), "newest first");
 		assert_eq!(steps[KEEP - 1], "v3", "v0..v2 fell off the back");
+	}
+
+	/// **The one that pays for the whole file.** A minute of typing used to
+	/// be a minute of steps, which at [`KEEP`] meant a note's month of
+	/// history went off the back of the ring in half a minute of one
+	/// paragraph. A run is one step now, and it is the version the run
+	/// started from — what "undo" means to the person who typed it.
+	#[test]
+	fn a_run_of_saves_is_one_step_back_to_where_it_started() {
+		let mut h = History::default();
+		let id: ChunkId = "lusab_babad".parse().unwrap();
+		let mut value = "# Notes\nbefore the sitting".to_string();
+		// Sixty saves, a second apart — the editor's autosave, roughly.
+		for i in 1..=60u64 {
+			let next = format!("# Notes\ntyping {i}");
+			assert!(h.supersede(
+				record("lusab_babad", &value, i - 1),
+				&record("lusab_babad", &next, i),
+				"john"
+			));
+			value = next;
+		}
+		let steps: Vec<_> = h.steps(id).collect();
+		assert_eq!(steps.len(), 1, "one sitting, one step");
+		assert_eq!(steps[0].was.value, "# Notes\nbefore the sitting");
+		assert_eq!(steps[0].at, 60, "stamped when the run last touched it");
+	}
+
+	#[test]
+	fn a_new_sitting_and_another_persons_write_are_their_own_steps() {
+		let mut h = History::default();
+		let id: ChunkId = "lusab_babad".parse().unwrap();
+		h.supersede(
+			record("lusab_babad", "one", 0),
+			&record("lusab_babad", "two", 1),
+			"john",
+		);
+		// Nina, a second later: a different name is a different act
+		h.supersede(
+			record("lusab_babad", "two", 1),
+			&record("lusab_babad", "three", 2),
+			"nina",
+		);
+		// John again, past the window: a new sitting
+		h.supersede(
+			record("lusab_babad", "three", 2),
+			&record("lusab_babad", "four", FOLD_SECS + 3),
+			"john",
+		);
+		let steps: Vec<_> = h
+			.steps(id)
+			.map(|s| (s.was.value.clone(), s.by.clone()))
+			.collect();
+		assert_eq!(steps, vec![
+			("three".to_string(), "john".to_string()),
+			("two".to_string(), "nina".to_string()),
+			("one".to_string(), "john".to_string()),
+		]);
+	}
+
+	/// The fold must never swallow an undo: a write that puts back a version
+	/// the ring already holds is a return, and a return is its own step, so
+	/// there is always a way back out of it.
+	#[test]
+	fn a_return_to_a_kept_version_is_its_own_step_so_undo_can_be_undone() {
+		let mut h = History::default();
+		let id: ChunkId = "lusab_babad".parse().unwrap();
+		// A sitting: two saves a second apart, folded into one step back
+		h.supersede(
+			record("lusab_babad", "one", 0),
+			&record("lusab_babad", "two", 1),
+			"john",
+		);
+		h.supersede(
+			record("lusab_babad", "two", 1),
+			&record("lusab_babad", "three", 2),
+			"john",
+		);
+		assert_eq!(h.steps(id).count(), 1, "the sitting is one step");
+
+		// Undo, in the same breath: back to "one", and the step it leaves is
+		// "three" — the thing to come back to
+		assert!(h.supersede(
+			record("lusab_babad", "three", 2),
+			&record("lusab_babad", "one", 3),
+			"john"
+		));
+		let steps: Vec<_> = h.steps(id).map(|s| s.was.value.clone()).collect();
+		assert_eq!(steps, vec!["three".to_string(), "one".to_string()]);
+
+		// …and undoing the undo lands back where we were
+		assert!(h.supersede(
+			record("lusab_babad", "one", 3),
+			&record("lusab_babad", "three", 4),
+			"john"
+		));
+		assert_eq!(
+			h.steps(id).next().map(|s| s.was.value.clone()),
+			Some("one".to_string()),
+			"the newest step is the version the redo left"
+		);
+	}
+
+	/// A delete is always its own step, however close it lands to the
+	/// typing before it — that step is the trash entry.
+	#[test]
+	fn a_delete_is_never_folded_into_the_typing_before_it() {
+		let mut h = History::default();
+		let id: ChunkId = "lusab_babad".parse().unwrap();
+		h.supersede(
+			record("lusab_babad", "one", 0),
+			&record("lusab_babad", "two", 1),
+			"john",
+		);
+		h.delete(record("lusab_babad", "two", 1), 2, "john");
+		assert_eq!(h.steps(id).count(), 2);
 	}
 
 	#[test]

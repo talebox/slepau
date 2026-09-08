@@ -244,13 +244,19 @@ impl DBChunk {
 					// Not quite, they still have to be admins, to prevent them removing their own access by mistake
 					return other.has_access(&(user.to_string(), Access::Admin).into());
 				} else if access.contains(&(user.to_string(), Access::Write).into()) {
-					// Write users can change anything... but access, title, and parents
+					// Write users can change anything... but access and parents.
+					//
+					// Not the title. A title is the words on line 1 — the note's
+					// own first sentence, and the thing you fix a typo in. It used
+					// to be locked with the two below it because it shares their
+					// line, and the cost was not a refusal anybody could see: the
+					// editor is a whole-value write, so retyping a heading in a
+					// note shared to you failed with a bare AuthError while the
+					// screen said "Saved". Access is permission and parents is
+					// where the note lives in somebody else's tree; both stay. The
+					// heading is just writing, which is what `w` grants.
 					if self.get_prop::<HashSet<UserAccess>>("access") != other.get_prop("access") {
 						print_err("access doesn't match");
-						return false;
-					}
-					if self.get_prop::<Value>("title") != other.get_prop("title") {
-						print_err("title doesn't match");
 						return false;
 					}
 					if self.get_prop::<Value>("parents") != other.get_prop("parents") {

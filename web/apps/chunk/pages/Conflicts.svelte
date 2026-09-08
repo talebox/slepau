@@ -2,9 +2,18 @@
 	/**
 	 * Conflicts inbox.
 	 *
-	 * A conflict copy is a real chunk carrying `conflict_of: <original>`. This
-	 * page lists them and opens each one beside its original. Resolving is
-	 * human: edit the original, delete the copy. Nothing merges itself, ever.
+	 * A conflict copy is a real chunk carrying `conflict_of: <original>`.
+	 * Resolving is human: nothing merges itself, ever. What this page owes
+	 * the human is the decision, not the diffing — so copies gather under
+	 * the note they forked from, one card per note, and the card asks one
+	 * question with an answer on it.
+	 *
+	 * It used to be a row per copy, opening a two-column pair of whole
+	 * texts to compare by eye. That is a desktop diff viewer wearing an
+	 * inbox's clothes, and it scaled the wrong way: a stale base collects
+	 * copies at the rate its owner types, so the day it mattered there
+	 * were fourteen of one note and fourteen times the same question. One
+	 * column throughout, and what changed rather than what it all says.
 	 */
 	import { slide } from "svelte/transition";
 	import { actions, conflicts$, db, editing_id$ } from "../store";
@@ -12,59 +21,147 @@
 	import Confirm from "@comps/Confirm.svelte";
 	import Receipts from "../comps/Receipts.svelte";
 	import notifications from "@stores/notifications";
-	import { REGEX_TITLE } from "@utils/utils";
+	import { setStatus } from "@stores/status";
+	import { change_line, fold_diff, line_diff, title_of } from "./history.js";
+	import {
+		copies_line,
+		copy_title,
+		group_copies,
+		group_line,
+		keep_value,
+	} from "./conflicts.js";
 
-	/** Which copy is open beside its original */
-	let open_id = undefined;
-	/** Which copy the user is about to delete */
-	let deleting_id = undefined;
+	/** Which note's card is open */
+	let open_group = undefined;
+	/** Which copy inside it is showing its changes */
+	let open_copy = undefined;
+	/** The decision waiting on a yes */
+	let asking = undefined;
+	/** Values fetched to show a diff, by chunk id */
+	let values = {};
+	/** A card mid-write, so its buttons can't be pressed twice */
+	let working = undefined;
 
-	$: conflicts = Array.isArray($conflicts$) ? $conflicts$ : [];
-	$: open = conflicts.find((v) => v.id === open_id);
-	// The server lifts the marker out of `props` too, so even the
-	// prop-less Notes view can mark a copy in place
-	$: original_id = open?.conflict_of ?? open?.props?.conflict_of;
+	$: groups = group_copies($conflicts$);
 
-	let copy_value$, original_value$;
-	$: copy_value$ = open ? db.subscribeTo(`chunks/${open.id}/value`) : undefined;
-	$: original_value$ = original_id
-		? db.subscribeTo(`chunks/${original_id}/value`)
-		: undefined;
-
-	$: copy_value = copy_value$ ? $copy_value$ : undefined;
-	$: original_value = original_value$ ? $original_value$ : undefined;
-
-	const title = (v) => v?.props?.title ?? "Untitled";
-	/** The original arrives as a value, not a view, so read its heading */
-	const title_of = (value) => value?.match(REGEX_TITLE)?.[1]?.trim();
-
-	function toggle(id) {
-		open_id = open_id === id ? undefined : id;
+	function toggle_group(group) {
+		open_group = open_group === group.key ? undefined : group.key;
+		open_copy = undefined;
+		// The note itself, once — it names the card and every diff under it
+		if (open_group) value_of(group.original);
 	}
-	function delete_copy(id) {
-		actions.chunks.del([id]).then(() => {
-			if (open_id === id) open_id = undefined;
+
+	/**
+	 * A value, once. Reads go through the socket like everything else, so
+	 * this is also what the app's cache learns the note from — which is
+	 * what the next write's base is made of.
+	 */
+	function value_of(id) {
+		if (!id) return Promise.resolve(undefined);
+		if (values[id] !== undefined) return Promise.resolve(values[id]);
+		return db.send_promise({ resource: `chunks/${id}/value` }).then(
+			([v]) => {
+				values = { ...values, [id]: v };
+				return v;
+			},
+			() => undefined,
+		);
+	}
+
+	function show_copy(group, copy) {
+		open_copy = open_copy === copy.id ? undefined : copy.id;
+		if (open_copy) {
+			value_of(copy.id);
+			value_of(group.original);
+		}
+	}
+
+	/**
+	 * **The verb the inbox was missing.** One copy's words go back onto the
+	 * note, through the ordinary edit door — a new version, never a rewrite
+	 * — and the pile that came with it goes to the trash, where Undo can
+	 * still reach all of it.
+	 */
+	function keep(group, copy) {
+		working = group.key;
+		Promise.all([value_of(copy.id), value_of(group.original)])
+			.then(([copy_value, original_value]) => {
+				const value = keep_value(copy_value, original_value);
+				if (!value) {
+					return Promise.reject(
+						"Couldn't read both versions — open the copy and copy its text out.",
+					);
+				}
+				return setStatus(
+					db.send_promise({
+						resource: `chunks/${group.original}/value`,
+						value,
+					}),
+				).then(() => discard(group));
+			})
+			.then(
+				() => notifications.add("Kept. The copies are in the trash."),
+				(err) => notifications.addError(String(err ?? "Couldn't keep that one.")),
+			)
+			.finally(() => (working = undefined));
+	}
+
+	/** Every copy in the pile to the trash; the note itself stays as it is */
+	function discard(group) {
+		return actions.chunks.del(group.copies.map((c) => c.id)).then(() => {
+			open_group = undefined;
+			open_copy = undefined;
 			db.maybe_request_views();
 		});
 	}
+
+	function discard_only(id) {
+		return actions.chunks.del([id]).then(() => {
+			if (open_copy === id) open_copy = undefined;
+			db.maybe_request_views();
+		});
+	}
+
 	function copy_text(v) {
 		navigator.clipboard.writeText(v ?? "").then(
 			() => notifications.add("The copy's text is in your clipboard."),
 			() => notifications.addError("Couldn't copy, select it by hand."),
 		);
 	}
+
+	/**
+	 * What the card calls the note. The note's own heading once we've read
+	 * it — but the copies carry one too, and that one costs no round trip,
+	 * so a card is never nameless while it waits.
+	 */
+	const card_name = (group) =>
+		title_of(values[group.original]) ||
+		copy_title(group.newest?.props?.title) ||
+		group.original ||
+		"a note";
+
+	function answer(yes) {
+		const it = asking;
+		asking = undefined;
+		if (!yes || !it) return;
+		if (it.what === "keep") keep(it.group, it.copy);
+		else if (it.what === "discard") discard(it.group);
+		else if (it.what === "one") discard_only(it.id);
+	}
 </script>
 
 <!-- The page pads the serration and says how far in it stands; the heading is
      the one line that would hit the corner (docs/ui/chrome.md). -->
 <div class="conflicts page serration-pad">
-	<h2 class="notch-clear">Conflicts {conflicts.length ? `(${conflicts.length})` : ""}</h2>
+	<h2 class="notch-clear">
+		Conflicts {groups.length ? `(${$conflicts$?.length ?? 0})` : ""}
+	</h2>
 	<!-- A deleted copy's receipt: Undo brings the copy back, like any note -->
 	<Receipts bare />
 
 	{#if !$conflicts$}
 		<p class="detail">Asking the server…</p>
-	{:else if !conflicts.length}
+	{:else if !groups.length}
 		<div class="tip fc">
 			<span>Nothing to resolve 🎉</span>
 			<span class="detail">
@@ -73,51 +170,85 @@
 			</span>
 		</div>
 	{:else}
-		<p class="detail">
-			Two edits met. Nothing was merged — you decide what stays.
-		</p>
-
-		{#each conflicts as c (c.id)}
+		{#each groups as group (group.key)}
+			{@const busy = working === group.key}
 			<div class="entry" transition:slide>
-				<button class="head fr fac" on:click={() => toggle(c.id)}>
-					<span style="flex-grow:1;text-align:left">{title(c)}</span>
-					<span class="detail">copy of {c.conflict_of ?? c.props?.conflict_of ?? "?"}</span>
-					{#if c.modified}
-						<span class="detail"><PassedSince epoch_seconds={c.modified} /></span>
-					{/if}
+				<button class="head fr fac" on:click={() => toggle_group(group)}>
+					<span class="name">{card_name(group)}</span>
+					<span class="detail">{copies_line(group.copies.length)}</span>
+					<span class="detail"><PassedSince epoch_seconds={group.at} /></span>
 				</button>
 
-				{#if c.id === open_id}
-					<div class="pair" transition:slide>
-						<div class="side">
-							<h4>
-								Original
-								<span class="detail">
-									{title_of(original_value) ?? original_id ?? ""}
-								</span>
-							</h4>
-							<pre>{original_value ?? "…"}</pre>
-							<div class="actions fr">
-								<button on:click={() => ($editing_id$ = original_id)}>
-									Edit the original
-								</button>
-							</div>
-						</div>
+				<!-- The decision, on the card. A pile is one question, and the
+				     newest copy is almost always the answer to it. -->
+				<div class="decide fr fac">
+					<button
+						class="keep"
+						disabled={busy || !group.original}
+						on:click={() =>
+							(asking = { what: "keep", group, copy: group.newest })}
+					>
+						Keep the newest
+					</button>
+					<button
+						disabled={busy}
+						on:click={() => (asking = { what: "discard", group })}
+					>
+						Keep the note as it is
+					</button>
+					{#if group.original}
+						<button class="plain" on:click={() => ($editing_id$ = group.original)}>
+							Open the note
+						</button>
+					{/if}
+				</div>
 
-						<div class="side">
-							<h4>
-								Copy <span class="detail">{title(c)}</span>
-							</h4>
-							<pre>{copy_value ?? "…"}</pre>
-							<div class="actions fr">
-								<button on:click={() => copy_text(copy_value)}>
-									Copy its text
+				{#if open_group === group.key}
+					<div class="copies" transition:slide>
+						<p class="detail">{group_line(group.copies.length)}</p>
+						{#each group.copies as c (c.id)}
+							<div class="copy">
+								<button class="copy-head fr fac" on:click={() => show_copy(group, c)}>
+									<span class="name">{copy_title(c.props?.title) || c.id}</span>
+									<span class="detail"><PassedSince epoch_seconds={c.modified} /></span>
 								</button>
-								<button class="bad" on:click={() => (deleting_id = c.id)}>
-									Delete the copy
-								</button>
+
+								{#if open_copy === c.id}
+									<div class="panel" transition:slide>
+										{#if values[c.id] === undefined || (group.original && values[group.original] === undefined)}
+											<p class="detail">Reading…</p>
+										{:else}
+											{@const full = line_diff(values[group.original], values[c.id])}
+											{@const diff = fold_diff(full)}
+											<p class="detail">
+												What this copy would change · {change_line(full)}
+											</p>
+											{#if diff.length}
+												<pre class="diff">{#each diff as [op, line]}{#if op === "…"}<span class="fold">… {line} unchanged {line === 1 ? "line" : "lines"}</span>{:else}<span class:came={op === "+"} class:gone={op === "-"}>{op === " " ? "  " : `${op} `}{line}</span>{/if}{"\n"}{/each}</pre>
+											{/if}
+										{/if}
+										<div class="actions fr">
+											<button
+												class="keep"
+												disabled={busy || !group.original}
+												on:click={() => (asking = { what: "keep", group, copy: c })}
+											>
+												Keep this one
+											</button>
+											<button on:click={() => copy_text(values[c.id])}>
+												Copy its text
+											</button>
+											<button
+												class="bad"
+												on:click={() => (asking = { what: "one", id: c.id })}
+											>
+												Delete this copy
+											</button>
+										</div>
+									</div>
+								{/if}
 							</div>
-						</div>
+						{/each}
 					</div>
 				{/if}
 			</div>
@@ -125,15 +256,19 @@
 	{/if}
 </div>
 
-{#if deleting_id}
-	<Confirm
-		inverted
-		action={(yes) => {
-			if (yes) delete_copy(deleting_id);
-			deleting_id = undefined;
-		}}
-	>
-		Delete this conflict copy? The original stays exactly as it is.
+{#if asking}
+	<Confirm inverted action={answer}>
+		{#if asking.what === "keep"}
+			Put this copy's words on the note? The {copies_line(
+				asking.group.copies.length,
+			)} go to the trash — Undo brings them back.
+		{:else if asking.what === "discard"}
+			The note stays exactly as it is and the {copies_line(
+				asking.group.copies.length,
+			)} go to the trash. Undo brings them back.
+		{:else}
+			Delete this conflict copy? The note stays exactly as it is.
+		{/if}
 	</Confirm>
 {/if}
 
@@ -167,34 +302,65 @@
 		border-radius: 0;
 		background: var(--background-alt);
 	}
-	.pair {
-		display: grid;
-		grid-template-columns: 1fr;
-		gap: 1em;
-		padding: 1em;
+	/* The name takes the room; the two counts keep their own width so a
+	   long heading never pushes them off a narrow screen. */
+	.name {
+		flex-grow: 1;
+		text-align: left;
+		overflow-wrap: anywhere;
 	}
-	@media (min-width: 56rem) {
-		.pair {
-			grid-template-columns: 1fr 1fr;
-		}
+	.decide {
+		flex-wrap: wrap;
+		gap: 0.5em;
+		padding: 0.6em 0.8em;
 	}
-	.side h4 {
-		margin: 0 0 0.4em 0;
+	.decide button,
+	.actions button {
+		margin: 0;
 	}
-	.side pre {
+	.keep {
+		font-weight: 600;
+	}
+	.plain {
+		opacity: 0.8;
+	}
+	.copies {
+		padding: 0 0.8em 0.8em;
+	}
+	.copy {
+		border-top: 1px solid var(--border);
+	}
+	.copy-head {
+		width: 100%;
+		margin: 0;
+		gap: 0.7em;
+		border-radius: 0;
+		background: none;
+	}
+	.panel {
+		padding-bottom: 0.6em;
+	}
+	/* Wide content scrolls inside its own box — the page never does */
+	.diff {
 		max-height: 40vh;
 		overflow: auto;
-		white-space: pre-wrap;
-		overflow-wrap: anywhere;
-		margin: 0;
+		white-space: pre;
+		margin: 0 0 0.5em 0;
+		font-size: 0.9em;
+	}
+	.came {
+		color: var(--tone-ok, #39a33c);
+	}
+	.gone {
+		color: #b93737;
+		opacity: 0.85;
+	}
+	.fold {
+		opacity: 0.6;
 	}
 	.actions {
 		flex-wrap: wrap;
 		gap: 0.5em;
-		margin-top: 0.5em;
-	}
-	.actions button {
-		margin: 0;
 	}
 	.bad {
 		color: #b93737;

@@ -401,11 +401,11 @@ red-first:
   converges the final receipt (refusals and all) after the send —
   content-keyed blob, upserted entry `hosts/<host>/.receipts/
   <root-key>.txt`, so a re-run with an identical receipt moves nothing;
-  media's tree door logs `media_ingest_receipt` with the blob hash for
+  kurji's tree door logs `media_ingest_receipt` with the blob hash for
   entries filed under that corner. Best-effort: a failed convergence
   warns and the next run heals it, never a failed ingest.
 - **The faithful mirror dropped symlinks.** anchor §spine calls
-  `hosts/` "faithful, unjudged", media's tree already had
+  `hosts/` "faithful, unjudged", kurji's tree already had
   `EntryKind::Symlink` and the attic UI a renderer for it — but dacru's
   walk sent nothing: name and target lived only in the receipt line.
   Fixed: the link's *name* rides the manifest as a `symlink` entry (no
@@ -465,7 +465,7 @@ The reds, each the doc's promise against the door's answer:
   one owner's drops whose `created` sit within `GROUP_GAP_SECS`" — the
   stamped one-file rule (`SINGLE_GAP_SECS`, hours) is the other clause.
   Observed (`a_stampless_drop_a_minute_apart_is_two_groups`): three
-  single uploads through the web's `POST /media` with no `X-Batch`, the
+  single uploads through the web's `POST /kurji` with no `X-Batch`, the
   third 3.5 s after the second under `GROUP_GAP_SECS=2`, judged as ONE
   pile: `group: one by one around 2026-09-05 08:32 (3 files)` listing
   `pic-a.jpg`, `pic-b.jpg`, `pic-c.jpg`. The "one by one" chain is the
@@ -554,7 +554,7 @@ because an ambiguity in a settled doc is its own bug: the starter set's
 middle member was named "people" in `docs/kurji.md` and "added by hand"
 everywhere else (the doc was wrong, and it minted nothing); starters
 minted only on `GET /views`, so a person whose first act was creating a
-view never met them; `GET /media/timeline` is counter-only while the doc
+view never met them; `GET /kurji/timeline` is counter-only while the doc
 called `by-date` "just a view over everything" (two surfaces, both
 right, the doc conflated them); and every dacru-ingested record carries
 `name: ""`, because `client::batch::multipart` frames its parts without

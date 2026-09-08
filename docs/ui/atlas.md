@@ -26,7 +26,7 @@ Routes:
   - `BASE/fed/how` → How
 
 **Account** — `BASE/account`
-- Account.svelte — gate: logged_in · http: `POST /media/media`, `PATCH /auth/user` · links: `/chunk/export`, `/#change-node`
+- Account.svelte — gate: logged_in · http: `POST /kurji/kurji`, `PATCH /auth/user` · links: `/chunk/export`, `/#change-node`
 - @utils/updates.js — http: `GET /release/latest`
 
 **AdminPanel** — `BASE`
@@ -83,7 +83,7 @@ Always on (root + everything every screen drags in):
 - Index.svelte — gate: logged_in
 - store.js — socket: `views/conflicts` · http: `DELETE /chunk/chunks`, `POST /chunk/search`, `PUT /chunk/chunks`, `GET /auth/user/{user}/photo`
 - @comps/Gate.svelte — links: `/app/auth/account`
-- @stores/media.ts — http: `POST /media/media`
+- @stores/media.ts — http: `POST /kurji/kurji`
 - @stores/socket.ts — socket: `user` · http: `GET /auth/user`
 - @stores/user.ts — http: `GET /auth/user`
 - @utils/utils.js — http: `GET /auth/logout`
@@ -112,7 +112,7 @@ Always on (root + everything every screen drags in):
 **Edit** — `BASE/edit/:id`
 - comps/ChunkDetails.svelte — socket: `chunks/{id}`
 - pages/Edit.svelte — socket: `chunks/{_id}/value`, `chunks/{_id}/value/diff`, `chunks/{_id}` · links: `BASE/edit/{id}`, `BASE/history/{_id}`
-- store.js — http: `GET /lanli/search`, `POST /lanli/guesses`, `GET /media/timeline`, `DELETE /media/media/{id}`, `PATCH /media/media/{id}`, `GET /media/media/{id}/refs`, `POST /media/refs`, `GET /media/media/{id}/spots`, `GET /chunk/chunks/{id}`
+- store.js — http: `GET /lanli/search`, `POST /lanli/guesses`, `GET /kurji/timeline`, `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /chunk/chunks/{id}`
 - @comps/AllSelectable.svelte — socket: `views/all/paged`
 
 Shared by several screens:
@@ -130,7 +130,7 @@ Routes:
 **Preview** — `BASE/preview/:id`
 - pages/Preview.svelte — socket: `chunks/{id}/value` · links: `BASE/edit/{id}`
 - store.js — socket: `views/conflicts` · http: `DELETE /chunk/chunks`, `POST /chunk/search`, `PUT /chunk/chunks`, `GET /auth/user/{user}/photo`
-- @stores/media.ts — http: `POST /media/media`
+- @stores/media.ts — http: `POST /kurji/kurji`
 - @stores/socket.ts — socket: `user` · http: `GET /auth/user`
 - @utils/utils.js — http: `GET /auth/logout`
 
@@ -141,18 +141,10 @@ Routes:
 Routes:
 - `BASE` → Emojis
 
-## login
+## kurji
 
-### Login.svelte — `index.html`
-
-Always on (root + everything every screen drags in):
-- Invite.svelte — http: `GET /auth/invite`, `POST /auth/invite`
-- Login.svelte — http: `POST /auth/login`, `POST /auth/reset` · links: `/login`, `/login/reset`
-
-## media
-
-### Index.svelte — island `/app/media`
-(BASE = `/app/media` — the shell is the only member door; the old `/media/app` shape redirects here)
+### Index.svelte — island `/app/kurji`
+(BASE = `/app/kurji` — the shell is the only member door; the old `/kurji/app` shape redirects here)
 
 Routes:
 - `BASE/attic/*rest` → Attic
@@ -163,11 +155,11 @@ Routes:
 Always on (root + everything every screen drags in):
 - Details.svelte — socket: `media/{_id}` · http: `GET /lanli/about`
 - Index.svelte — gate: logged_in · socket: `tasks` · http: `GET /lanli/stats`
-- Inspector.svelte — http: `POST /lanli/when`, `POST /lanli/told`, `DELETE /lanli/told/{told_id}`, `PATCH /media/media/{media.id}` · links: `/app/chunk/edit/{n.id}`, `/media/media/{media.id}?raw=true`
-- store.js — http: `GET /lanli/search`, `POST /lanli/guesses`, `GET /media/timeline`, `DELETE /media/media/{id}`, `PATCH /media/media/{id}`, `GET /media/media/{id}/refs`, `POST /media/refs`, `GET /media/media/{id}/spots`, `GET /chunk/chunks/{id}`
+- Inspector.svelte — http: `POST /lanli/when`, `POST /lanli/told`, `DELETE /lanli/told/{told_id}`, `PATCH /kurji/kurji/{media.id}` · links: `/app/chunk/edit/{n.id}`, `/kurji/kurji/{media.id}?raw=true`
+- store.js — http: `GET /lanli/search`, `POST /lanli/guesses`, `GET /kurji/timeline`, `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /chunk/chunks/{id}`
 - @comps/Gate.svelte — links: `/app/auth/account`
 - @comps/Identity.svelte — links: `/app/auth/account`
-- @stores/media.ts — http: `POST /media/media`
+- @stores/media.ts — http: `POST /kurji/kurji`
 - @stores/socket.ts — socket: `user` · http: `GET /auth/user`
 - @stores/user.ts — http: `GET /auth/user`
 - @utils/utils.js — http: `GET /auth/logout`
@@ -184,7 +176,15 @@ Always on (root + everything every screen drags in):
 
 Shared by several screens:
 - albums.js — http: `POST /chunk/search`, `GET /chunk/chunks/{id}`, `GET /chunk/chunks/{candidate}`, `PUT /chunk/chunks`
-- views.js — http: `GET /media/views`, `GET /media/views/{id}`, `POST /media/views`, `PATCH /media/views/{id}`, `DELETE /media/views/{id}`, `POST /media/views/{id}/fence`, `GET /media/views/{id}/edge`
+- views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`
+
+## login
+
+### Login.svelte — `index.html`
+
+Always on (root + everything every screen drags in):
+- Invite.svelte — http: `GET /auth/invite`, `POST /auth/invite`
+- Login.svelte — http: `POST /auth/login`, `POST /auth/reset` · links: `/login`, `/login/reset`
 
 ## play
 
@@ -300,7 +300,7 @@ Always on (root + everything every screen drags in):
 Always on (root + everything every screen drags in):
 - Index.svelte — gate: super
 - Watch.svelte — links: `/app/auth`
-- store.js — http: `GET /vreji/safety`, `GET /vreji/query`, `GET /vreji/series`, `GET /vreji/records`, `GET {door_of("media")}/breakdown`
+- store.js — http: `GET /vreji/safety`, `GET /vreji/query`, `GET /vreji/series`, `GET /vreji/records`, `GET {door_of("kurji")}/breakdown`
 - @comps/Gate.svelte — links: `/app/auth/account`
 - @stores/user.ts — http: `GET /auth/user`
 - @utils/utils.js — http: `GET /auth/logout`
@@ -316,7 +316,7 @@ Routes:
 
 Always on (root + everything every screen drags in):
 - Index.svelte — links: `products/nrf24`, `/`, `cart`
-- @stores/media.ts — http: `POST /media/media`
+- @stores/media.ts — http: `POST /kurji/kurji`
 - @stores/socket.ts — socket: `user` · http: `GET /auth/user`
 - @utils/utils.js — http: `GET /auth/logout`
 

@@ -42,7 +42,7 @@ toml.workspace = true
 [dependencies]
 auth = { path = "../auth" }
 chunk = { path = "../chunk" }
-media = { path = "../media" }
+kurji = { path = "../kurji" }
 tavla = { path = "../tavla" }
 vreji = { path = "../vreji" }
 samn = { path = "../samn", optional = true }

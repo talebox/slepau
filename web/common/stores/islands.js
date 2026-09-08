@@ -68,7 +68,7 @@ const ISLANDS = {
 	talebox: async () => ({ default: Home }),
 	auth: () => import("../../apps/auth/island.js"),
 	chunk: () => import("../../apps/chunk/island.js"),
-	media: () => import("../../apps/media/island.js"),
+	kurji: () => import("../../apps/kurji/island.js"),
 	tavla: () => import("../../apps/tavla/island.js"),
 	vreji: () => import("../../apps/vreji/island.js"),
 };

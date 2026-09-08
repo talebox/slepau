@@ -65,7 +65,7 @@ function host() {
 	return h
 }
 
-const entry = { name: "media", hue_offset: 30 }
+const entry = { name: "kurji", hue_offset: 30 }
 
 /** the deps, with everything that touches the page recorded */
 function deps(over = {}) {

@@ -90,11 +90,11 @@ views today.
 | 1 | Shelves stand up on what is cached | **superseded** (`docs/kurji.md`) | never built; kurji's views (membership + layout + fence) are the one render layer now |
 | 2 | The judgment describes | **built** | `describe_group` (`judge.rs`), `JUDGE_VERSION` v3, v2 answers standing; the root-leave guard retired |
 | 3 | Corrections land in place | **built** | `POST /correct` (`told.rs`, `ends.rs`) — a told with structure (`b3s \| group`, `date?`, `label?`, `person?`, `hand?`), the `/when` reader behind it, `DELETE /told/{id}` takes a correction back whole; `POST /resolve` answers kurji's views' meaning filters from the index, no model call |
-| 4 | The inbox dies | **built** | `/proposals*`, receipts, the DATES pass, the filing page and the home strip's want-counts are gone; media's `lanli:file` cap withdrawn |
+| 4 | The inbox dies | **built** | `/proposals*`, receipts, the DATES pass, the filing page and the home strip's want-counts are gone; kurji's `lanli:file` cap withdrawn |
 | 5 | The sorting table | **superseded** (`docs/kurji.md`) | never built; the view builder's own review surface takes its job |
 | 6 | The mount speaks | **superseded** (`docs/kurji.md`) | never built; kurji's mount contract (four doors, the fence's verbs) owns this now |
 | 7 | The settle line | **built** | `GET /arrivals` (`arrivals.rs`): a drop, an ingest run, or a chain's day, most recent first, each with `{when, source, files, dated, reading, settled}`; settling is time alone (`SETTLE_SECS`, ≥ the chain gaps so a settled row can never reopen) |
-| 8 | Near-dups | **built** | the Hamming rung over `phash` (media ask #5) joins the stem/cosine ladder in `clusters.rs`, keyed per owner; a cluster folds to one row on `date/…` (`db.rs::rebuild_index`) while every member still answers `/about` and its own `dups/<cluster>/` listing; the look pass borrows the representative's caption for the rest, so a burst costs one look |
+| 8 | Near-dups | **built** | the Hamming rung over `phash` (kurji ask #5) joins the stem/cosine ladder in `clusters.rs`, keyed per owner; a cluster folds to one row on `date/…` (`db.rs::rebuild_index`) while every member still answers `/about` and its own `dups/<cluster>/` listing; the look pass borrows the representative's caption for the rest, so a burst costs one look |
 | 9 | tavla's tools | **absent** | — |
 | 10 | People | **absent** | no `faces`, no `by-person/`; `Told::person` exists in the schema (seam 3) but nothing writes it yet |
 
@@ -122,7 +122,7 @@ and where things stand today:
   confirm and PATCH itself. lanli has never applied one.
 - **Never writes.** True before seam 3 by absence (there was nothing to
   write with); true after seam 3 by construction — `Told`'s shape has
-  no field for a fact media owns (kind, arrival), only what a person
+  no field for a fact kurji owns (kind, arrival), only what a person
   could truthfully say (a date, a label, a name, the words themselves).
 
 Seam 4's gate — *"a whole-home ingest mints zero cards and zero
@@ -143,7 +143,7 @@ seam 2's own describing:
   there, exactly as it would have in a shelf. Candidate signals,
   cheapest first, unchanged: a name that is *only* a timestamp; a
   `screens`/`screenshots`/`captures` ancestor, case-folded; the image's
-  own dimensions matching a known screen size; media's probe metadata
+  own dimensions matching a known screen size; kurji's probe metadata
   (`Software`, `pixels`).
 - **Labels already ride the facet index** (seam 2's `render_labels`),
   so "room chosen by kind alone" is resolved for anything a judgment

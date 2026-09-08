@@ -60,7 +60,7 @@ const FRAMES = 40;
 const KISS = 2 * ADD; // tip circle on tip circle — below it, teeth interleave
 const CASES = [
 	// The machine the chrome actually draws, in the order it actually chains
-	// them: auth, chunk, media, vreji (`Home.svelte`, and `/play`). Sorting it
+	// them: auth, chunk, kurji, vreji (`Home.svelte`, and `/play`). Sorting it
 	// is not the same machine — the chain alternates direction, so the order
 	// decides which pairs *co-rotate*, and a co-rotating carrier is the case
 	// the drive term is worst at. The suite used to carry only the sorted

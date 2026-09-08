@@ -56,7 +56,7 @@ mount unusable after.
 `docs/kurji.md`'s write-semantics table: person is "invertible today by
 name", event "always invertible". Reality:
 
-- `slepau/media/src/db/views.rs::invert_filter` composes tolds
+- `slepau/kurji/src/db/views.rs::invert_filter` composes tolds
   ("Rosa is in this one." / "This belongs to the X event.") with
   `label: None`;
 - `slepau/lanli/src/ends.rs::CorrectBody` has **no `person` field**,
@@ -232,7 +232,7 @@ A card = name + **count** + a 3–4 thumb strip + one muted line
 ("by date · 1,029" / "wedding AND 2024"). Tap = open; Edit inside the
 view; **Delete demoted** to the builder (or an overflow), never co-equal
 with Edit on the shelf. Counts need one cheap door: either
-`GET /media/views?counts=1` answering local-only counts (`null` for
+`GET /kurji/views?counts=1` answering local-only counts (`null` for
 meaning views — honest, and cheap: no lanli on the listing), or the card
 lazily asks its view once. Starters stay visually identical by decree
 (kurji.md), which the current UI already gets right.
@@ -263,9 +263,9 @@ rail. The rail:
 ### 4.3 Inventory is read-only
 
 Kill the patch-probe (§2.6). "What you've got" = one `GET
-/lanli/vocabulary` + the kind/arrival counts off media's existing
-breakdown/timeline stats doors (or one new `GET /media/views/inventory`
-answering `{filter, count}` rows media can compute locally). Zero writes,
+/lanli/vocabulary` + the kind/arrival counts off kurji's existing
+breakdown/timeline stats doors (or one new `GET /kurji/views/inventory`
+answering `{filter, count}` rows kurji can compute locally). Zero writes,
 zero pings, one round trip each. And don't hide the chips the moment one
 filter lands — keep the rail's suggestions alive (they're the vocabulary,
 not a one-shot onboarding).

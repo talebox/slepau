@@ -57,7 +57,7 @@ pub fn save_conversation(user: &str, tree: &mut ConversationTree) -> std::io::Re
 	tree.metrics.seq += 1;
 	write_atomic(&md_path, to_markdown(tree).as_bytes())?;
 
-	// The reference registry rides the save: media learns what this
+	// The reference registry rides the save: kurji learns what this
 	// conversation now points at (crate::claims).
 	crate::claims::notify_saved();
 	// And so do the user's other devices: the sidebar and this transcript
@@ -106,8 +106,8 @@ pub fn list_conversations(user: &str) -> Vec<ConversationTree> {
 	trees
 }
 
-/// Remove a conversation for good. Its generated images are media's
-/// records and follow media's own rules (the registry is restated, so
+/// Remove a conversation for good. Its generated images are kurji's
+/// records and follow kurji's own rules (the registry is restated, so
 /// their claim lapses); the transcript itself is gone.
 pub fn delete_conversation(user: &str, id: &str) -> std::io::Result<()> {
 	if id.is_empty() || id.contains(['/', '\\', '.']) {

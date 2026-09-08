@@ -1,7 +1,7 @@
 /**
  * Reading a media item's probe.
  *
- * The media service measures every upload once (dimensions, duration, codecs,
+ * kurji measures every upload once (dimensions, duration, codecs,
  * page count, kind) and ships the result in `meta.probe`, so the UI can stop
  * guessing from the mime type: a real `srcset`, honest duration badges, and the
  * right element for the file.
@@ -128,7 +128,7 @@ export function srcset_for(id, media, query) {
 		const width = fit_width(w, h, step)
 		if (seen.has(width)) continue
 		seen.add(width)
-		out.push(`/media/media/${id}?type=image/webp&max=${step}_2 ${width}w`)
+		out.push(`/kurji/kurji/${id}?type=image/webp&max=${step}_2 ${width}w`)
 		// The source is the ceiling — bigger bounds resolve to this same artifact
 		if (width >= w) break
 	}
@@ -165,4 +165,4 @@ export function tile_at(t, duration) {
  * so this is only ever asked for where an owner is already looking.
  */
 export const sprite_url = (id) =>
-	id ? `/media/media/${id}?type=image/webp&sprite=${SPRITE_TILE}` : undefined
+	id ? `/kurji/kurji/${id}?type=image/webp&sprite=${SPRITE_TILE}` : undefined

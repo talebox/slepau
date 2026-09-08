@@ -7,6 +7,6 @@ DB_PATH=".tmp/progra.db.json"
 SOCKET="0.0.0.0:4010"
 URL="http://localhost:4010"
 
-# Bundles land in media as the pushing user's own kept records —
-# MEDIA_SOCKET from config/media/dev.toml is how progra finds it here.
-MEDIA_SOCKET="0.0.0.0:4003"
+# Bundles land in kurji as the pushing user's own kept records —
+# SOCKET from config/kurji/dev.toml is how progra finds it here.
+KURJI_SOCKET="0.0.0.0:4003"

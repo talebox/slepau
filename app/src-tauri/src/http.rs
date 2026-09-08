@@ -151,7 +151,7 @@ pub async fn forward<R: Runtime>(
 		Ok(reply) => reply,
 		// Nobody answered, or the answer was lost on the way back. For a
 		// photo that is not a failure, it is a queue: the bytes go to the
-		// journal's spool and the grey check counts them. media's `by_hash`
+		// journal's spool and the grey check counts them. kurji's `by_hash`
 		// is what makes the retry that follows harmless — including after
 		// the ambiguous case, where the node took it and we never heard.
 		Err(err) => {
@@ -447,7 +447,7 @@ fn media_key(
 	url: &str,
 	headers: &[(String, String)],
 ) -> Option<String> {
-	if method != reqwest::Method::GET || !path_of(url).starts_with("/media/media/") {
+	if method != reqwest::Method::GET || !path_of(url).starts_with("/kurji/kurji/") {
 		return None;
 	}
 	if headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("range")) {
@@ -494,7 +494,7 @@ async fn queue_upload(
 	})
 }
 
-/// Is this the webview handing us a photo? Only media's upload endpoint
+/// Is this the webview handing us a photo? Only kurji's upload endpoint
 /// counts, and only with bytes on it: a PATCH is a request that means
 /// nothing once it's stale, and journaling it would be us inventing a
 /// queue nobody asked for.
@@ -613,7 +613,7 @@ pub async fn drain_deletes<R: Runtime>(app: tauri::AppHandle<R>) {
 /// going either way, is allowed to take a while. Everything else answers in
 /// API time or doesn't — a wedged node must not pin an `<img>` for minutes.
 fn timeout_for(url: &str) -> Duration {
-	if path_of(url).starts_with("/media/") {
+	if path_of(url).starts_with("/kurji/") {
 		UPLOAD_TIMEOUT
 	} else {
 		TIMEOUT
@@ -872,16 +872,16 @@ mod tests {
 	#[test]
 	fn only_media_waits_like_an_upload() {
 		assert_eq!(
-			timeout_for("/media/media/babab_dabab?max=500"),
+			timeout_for("/kurji/kurji/babab_dabab?max=500"),
 			UPLOAD_TIMEOUT
 		);
 		assert_eq!(
-			timeout_for("https://talebox.example/media/babab_dabab"),
+			timeout_for("https://talebox.example/kurji/babab_dabab"),
 			UPLOAD_TIMEOUT
 		);
 		assert_eq!(timeout_for("/auth/user"), TIMEOUT);
 		assert_eq!(timeout_for("/chunk/chunks"), TIMEOUT);
-		assert_eq!(timeout_for("/media"), TIMEOUT);
+		assert_eq!(timeout_for("/kurji"), TIMEOUT);
 	}
 
 	fn req(method: &str, url: &str, bytes: bool) -> HttpRequest {
@@ -897,20 +897,20 @@ mod tests {
 	#[test]
 	fn only_a_photo_post_is_worth_queueing() {
 		// The one request whose failure means "later", not "no"
-		assert!(is_upload(&req("POST", "/media/media", true)));
-		assert!(is_upload(&req("post", "/media/media/", true)));
+		assert!(is_upload(&req("POST", "/kurji/kurji", true)));
+		assert!(is_upload(&req("post", "/kurji/kurji/", true)));
 		assert!(is_upload(&req(
 			"POST",
-			"tauri://localhost/media/media",
+			"tauri://localhost/kurji/kurji",
 			true
 		)));
 		// A GET, a PATCH, a DELETE: stale the moment they fail, and a queue
 		// for them would be one we invented
-		assert!(!is_upload(&req("GET", "/media/media", true)));
-		assert!(!is_upload(&req("PATCH", "/media/media/babab_dabab", true)));
+		assert!(!is_upload(&req("GET", "/kurji/kurji", true)));
+		assert!(!is_upload(&req("PATCH", "/kurji/kurji/babab_dabab", true)));
 		// A POST somewhere else, and a POST with no bytes
 		assert!(!is_upload(&req("POST", "/auth/login", true)));
-		assert!(!is_upload(&req("POST", "/media/media", false)));
+		assert!(!is_upload(&req("POST", "/kurji/kurji", false)));
 	}
 
 	#[test]
@@ -924,7 +924,7 @@ mod tests {
 			false
 		)));
 		// A delete of anything else fails honestly, like it always did
-		assert!(!is_chunk_delete(&req("DELETE", "/media/media", false)));
+		assert!(!is_chunk_delete(&req("DELETE", "/kurji/kurji", false)));
 		assert!(!is_chunk_delete(&req("PUT", "/chunk/chunks", false)));
 
 		// The search: answered from the mirror when the node can't be asked
@@ -939,24 +939,24 @@ mod tests {
 		// Path and query, origin-independent: a version (`?max=500`) is its
 		// own bytes
 		assert_eq!(
-			media_key(&get, "/media/media/babab_dabab?max=500", &[]).as_deref(),
-			Some("/media/media/babab_dabab?max=500")
+			media_key(&get, "/kurji/kurji/babab_dabab?max=500", &[]).as_deref(),
+			Some("/kurji/kurji/babab_dabab?max=500")
 		);
 		assert_eq!(
-			media_key(&get, "https://talebox.example/media/media/babab_dabab", &[]).as_deref(),
-			Some("/media/media/babab_dabab")
+			media_key(&get, "https://talebox.example/kurji/kurji/babab_dabab", &[]).as_deref(),
+			Some("/kurji/kurji/babab_dabab")
 		);
 		// A fragment is the webview's business, an empty query is no query
 		assert_eq!(
-			media_key(&get, "/media/media/babab_dabab?max=500#x", &[]).as_deref(),
-			Some("/media/media/babab_dabab?max=500")
+			media_key(&get, "/kurji/kurji/babab_dabab?max=500#x", &[]).as_deref(),
+			Some("/kurji/kurji/babab_dabab?max=500")
 		);
 		// A Range is a window of a stream, not the file
 		let range = [("Range".to_owned(), "bytes=0-1".to_owned())];
-		assert_eq!(media_key(&get, "/media/media/babab_dabab", &range), None);
+		assert_eq!(media_key(&get, "/kurji/kurji/babab_dabab", &range), None);
 		// Only GETs of media content
 		assert_eq!(
-			media_key(&reqwest::Method::POST, "/media/media/babab_dabab", &[]),
+			media_key(&reqwest::Method::POST, "/kurji/kurji/babab_dabab", &[]),
 			None
 		);
 		assert_eq!(media_key(&get, "/chunk/chunks", &[]), None);
@@ -964,10 +964,10 @@ mod tests {
 
 	#[test]
 	fn a_path_is_read_without_its_query() {
-		assert_eq!(path_of("/media/media?max=500"), "/media/media");
+		assert_eq!(path_of("/kurji/kurji?max=500"), "/kurji/kurji");
 		assert_eq!(
-			path_of("https://talebox.example/media/media"),
-			"/media/media"
+			path_of("https://talebox.example/kurji/kurji"),
+			"/kurji/kurji"
 		);
 		assert_eq!(path_of("tauri://localhost/chunk/app#x"), "/chunk/app");
 		assert_eq!(path_of("https://talebox.example"), "/");
@@ -975,7 +975,7 @@ mod tests {
 
 	#[test]
 	fn a_download_is_named_after_the_link() {
-		assert_eq!(filename_of("/media/babab_dabab?raw=true"), "babab_dabab");
+		assert_eq!(filename_of("/kurji/babab_dabab?raw=true"), "babab_dabab");
 		assert_eq!(
 			filename_of("https://talebox.example/a/b/photo.jpg"),
 			"photo.jpg"

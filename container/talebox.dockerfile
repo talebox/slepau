@@ -1,6 +1,6 @@
 # The node, as one image — the only dockerfile left.
 #
-# One binary carrying auth, chunk, media, vreji and tavla, with the web dist
+# One binary carrying auth, chunk, kurji, vreji and tavla, with the web dist
 # baked in (`build node`, feature `embed-web`), so the image is a base
 # plus one file.
 #
@@ -9,7 +9,7 @@
 # in scripts/nginx.nu, first_boot's generated defaults); this EXPOSE list
 # and comment are a copy for a reader (docs/dedup_2026-08-30.md 3.6):
 #   4000  the embedded web dist (TALEBOX_WEB_SOCKET)
-#   4001  auth   4002 chunk   4003 media   4004 vreji   4008 tavla
+#   4001  auth   4002 chunk   4003 kurji   4004 vreji   4008 tavla
 #
 # Everything per-service in the environment carries the service's prefix
 # ({SERVICE}_{NAME}, then {NAME}); config/talebox/prod.toml is the list.
@@ -19,7 +19,7 @@ run pacman-key --init
 run pacman -Sy --noconfirm archlinux-keyring
 run pacman -Syu --noconfirm
 
-# ffmpeg is media's converter floor; the optional ones (poppler,
+# ffmpeg is kurji's converter floor; the optional ones (poppler,
 # rsvg-convert, heif-convert, dcraw_emu, magick) unlock more source kinds
 # and are picked up from PATH at boot, so adding them here is enough.
 run pacman -Sy --noconfirm --needed openssl ffmpeg

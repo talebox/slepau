@@ -37,7 +37,7 @@ use crate::ingest::{Entry, GitFacts, Outcome, fmt_bytes, fmt_count};
 pub(crate) fn config(node: String) -> Config {
 	Config {
 		node,
-		stream: "/media/stream".into(),
+		stream: "/kurji/stream".into(),
 		brotli: false,
 		primary: false,
 		pocket: None,

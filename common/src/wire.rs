@@ -270,7 +270,7 @@ pub struct Ping {
 	/// [`crate::conf::SERVICES`].
 	///
 	/// A resource name is service-local (`chunks` is chunk's, `media` is
-	/// media's) and one node carries several services, so the name alone
+	/// kurji's) and one node carries several services, so the name alone
 	/// does not say which channel to put a ping on. Guessing would wake the
 	/// wrong app's clients and leave the right one's asking nothing.
 	///

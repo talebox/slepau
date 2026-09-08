@@ -59,8 +59,38 @@ use crate::utils::pool_dataset;
 /// Every slepau there is. [`Conf::of`] accepts these names and no others,
 /// so `CHNUK_DB_PATH` fails loudly instead of silently defaulting.
 pub const SERVICES: [&str; 10] = [
-	"auth", "chunk", "media", "vreji", "samn", "zarci", "lasna", "tavla", "progra", "lanli",
+	"auth", "chunk", "kurji", "vreji", "samn", "zarci", "lasna", "tavla", "progra", "lanli",
 ];
+
+/// A dataset whose name isn't its service's, as `(dataset, service)`.
+///
+/// One entry, and it is the whole reason this exists. `kurji` was called
+/// `media` until `docs/kurji.md`'s seam 5, and that rename deliberately
+/// stopped at the code: a pool dataset takes its name from `DB_PATH`'s
+/// *filename*, every box in the field points that at `…/media.db.json`, and
+/// renaming the file would orphan every head already sealed under the old
+/// name. So the data at rest is still `media`, and this says whose it is.
+pub const DATASET_ALIASES: [(&str, &str); 1] = [("media", "kurji")];
+
+/// Which slepau a dataset belongs to — its name, or an alias of it.
+///
+/// `<node>/<service>` by construction, so the suffix is the name that
+/// matters; an unprefixed chapter-2 name (`auth`) is its own. `None` is a
+/// name no slepau answers for, which the callers read as "not a channel
+/// this box has" rather than guessing.
+pub fn service_of_dataset(dataset: &str) -> Option<&'static str> {
+	let tail = dataset.rsplit('/').next()?;
+	SERVICES
+		.iter()
+		.find(|service| **service == tail)
+		.copied()
+		.or_else(|| {
+			DATASET_ALIASES
+				.iter()
+				.find(|(alias, _)| *alias == tail)
+				.map(|(_, service)| *service)
+		})
+}
 
 /// One service's slice of the process environment, plus the per-service
 /// state that used to be a global static. Resolved once, on [`Conf::of`].
@@ -120,8 +150,8 @@ impl Conf {
 	}
 
 	/// `{SERVICE}_{name}`, then `{name}`. An empty prefixed value is no
-	/// value: a config that sets `MEDIA_XACCEL=""` means "unset for
-	/// media", not "shadow the shared one with nothing".
+	/// value: a config that sets `KURJI_XACCEL=""` means "unset for
+	/// kurji", not "shadow the shared one with nothing".
 	pub fn var(service: &str, name: &str) -> Option<String> {
 		Conf::var_from(service, name, |key| env::var(key).ok())
 	}
@@ -289,15 +319,15 @@ mod tests {
 		// FIXME: Audit that the environment access only happens in single-threaded code.
 		unsafe { env::set_var("EMPTY_CONFTEST", "shared") };
 		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { env::set_var("MEDIA_EMPTY_CONFTEST", "") };
+		unsafe { env::set_var("KURJI_EMPTY_CONFTEST", "") };
 		assert_eq!(
-			Conf::var("media", "EMPTY_CONFTEST").as_deref(),
+			Conf::var("kurji", "EMPTY_CONFTEST").as_deref(),
 			Some("shared")
 		);
 		// FIXME: Audit that the environment access only happens in single-threaded code.
 		unsafe { env::remove_var("EMPTY_CONFTEST") };
 		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { env::remove_var("MEDIA_EMPTY_CONFTEST") };
+		unsafe { env::remove_var("KURJI_EMPTY_CONFTEST") };
 	}
 
 	#[test]

@@ -166,11 +166,11 @@
 	// ── the socket ──────────────────────────────────────────────────────────
 	/**
 	 * The streams the core carries — `STREAM` and `SECONDARY_STREAMS`
-	 * (media's and tavla's) in `src-tauri/src/core.rs`.
+	 * (kurji's and tavla's) in `src-tauri/src/core.rs`.
 	 *
 	 * A page holds more than one `SocketDB`: chunk's editor pulls in
-	 * `AllSelectable.svelte`, which brings media's store and its
-	 * `/media/stream`. They can't simply share one channel — every core
+	 * `AllSelectable.svelte`, which brings kurji's store and its
+	 * `/kurji/stream`. They can't simply share one channel — every core
 	 * message reaches every bridge socket, and two `SocketDB`s each
 	 * numbering their ids from 1 would answer each other's requests. So
 	 * every message names its **stream**, in both directions: `socket_send`
@@ -180,7 +180,7 @@
 	 * A stream we still don't carry (vreji, samn, zarci) gets a socket that
 	 * refuses (see `_refuse`) rather than one that lies in either direction.
 	 */
-	const CARRIED = ["/chunk/stream", "/media/stream", "/tavla/stream"]
+	const CARRIED = ["/chunk/stream", "/kurji/stream", "/tavla/stream"]
 	/** Which carried stream a url is, or `undefined` for one we don't hold */
 	const stream_of = (url) => {
 		const path = path_of(url)
@@ -356,7 +356,7 @@
 	 * differently depending on which element made it. An init script can't
 	 * read the table at runtime, so `bridge.test.js` pins these to it.
 	 */
-	const NODE_PATH = /^\/(auth|chunk|media|tavla|vreji|samn|zarci|lanli|progra)\//
+	const NODE_PATH = /^\/(auth|chunk|kurji|tavla|vreji|samn|zarci|lanli|progra)\//
 	const GUEST_PATH = /^\/(chunk)\/$/
 	// The node's own lanes ([front].release in the table): not a slepau, but
 	// the node answers — the update strip reads `/release/latest` and saves
@@ -501,7 +501,7 @@
 	resolve_node_origin()
 	/**
 	 * Is this url ours to route at all? Relative, the page's own origin, or
-	 * the node's. `fetch("https://example.com/media/x")` matches NODE_PATH by
+	 * the node's. `fetch("https://example.com/kurji/x")` matches NODE_PATH by
 	 * path alone, and over the core it would come back a fabricated 503 — a
 	 * foreign origin belongs to the real fetch, untouched.
 	 */
@@ -536,7 +536,7 @@
 	/**
 	 * An `<a download>` is not a `fetch` — it never reaches the patch above —
 	 * and wry has no Android download support at all, so the tap would be a
-	 * silent no-op (Home's "Download my data", media's `?raw=true` links).
+	 * silent no-op (Home's "Download my data", kurji's `?raw=true` links).
 	 * So the tap goes to the core instead, which does what a browser would
 	 * have: fetch the bytes with its own cookie, ask the member where, write
 	 * them there. Capture phase, so a bundle's own click handling can't

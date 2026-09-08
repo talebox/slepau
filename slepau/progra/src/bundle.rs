@@ -190,7 +190,7 @@ mod tests {
 		assert!(parsed.refs.contains_key("refs/tags/v1"));
 
 		// The round-trip's other half: a bundle that parses here is one git
-		// can clone whole — the bytes media hands back are these, verbatim
+		// can clone whole — the bytes kurji hands back are these, verbatim
 		// (content-addressed, verified on land)
 		let clone = dir.join("clone");
 		sh_git(&dir, &["clone", "-q", &bundle_str, clone.to_str().unwrap()]);

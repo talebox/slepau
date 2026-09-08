@@ -7,7 +7,7 @@
  * id — the overlay shows something you can read back either way.
  *
  * Loaded through `island.js` beside the root, so a member searching
- * "Everything" from media pays chunk's bundle once, not on every keystroke.
+ * "Everything" from kurji pays chunk's bundle once, not on every keystroke.
  */
 import { actions } from "./store";
 import { first_line } from "@utils/search";

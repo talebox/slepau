@@ -3,7 +3,7 @@
 > **Status: review 2026-09-06; Phases 1 and 2 landed 2026-09-07** (§4's tables
 > mark each row, §3's entries carry their commit and test). Produced 2026-09-06 at
 > commit `e887d5d3` by eight parallel deep-dives (pool, client, dacru,
-> federation/wire/spine, auth+chunk+socket loop, media, the small services,
+> federation/wire/spine, auth+chunk+socket loop, kurji, the small services,
 > web). `samn` and `zarci` were excluded (not built out). Every finding below
 > was grounded in file+line evidence at the pinned commit and the three most
 > consequential were re-verified by hand; **line numbers will drift — grep the
@@ -68,7 +68,7 @@ contention can poison or deadlock the whole notes service).
 |---|---|---|---|
 | `auth` | Identity: PASETO v4 mint/verify, sessions, roles/claims, invites, revocation watermarks, blacklist | `ends/mod.rs` (mint), `validate/mod.rs` (authenticate middleware), `db/modify.rs` (claims), `revoke.rs`, `user/blacklist.rs`, `serve.rs` | **A−.** Defense-in-depth is real (token bit *and* live DB role; admin endpoints re-check the DB). Two holes: free-form claims reach an `unwrap` in every service's middleware (AUTH-1), and boot clobbers gossip-merged revocations on non-pen boxes (AUTH-2). |
 | `chunk` | The notes graph: per-chunk `RwLock`s in a parent/child graph, views, diffs, journaled fast-forward, brotli socket replies | `socket.rs` (2763 — resource dispatch), `db/def.rs`, `db/dbchunk.rs` (props memo, invalidate), `ends.rs`, `format.rs` | **C+.** The weakest locking model in the repo: hand-rolled recursive per-chunk locks navigated in both directions, `unwrap()` discipline everywhere, view-building outside the DB guard. Three findings share one root (CHUNK-1/2/4); fix the model, not the instances. |
-| `media` | Ingest→probe→plan→convert pipeline: dedup by blake3, planner (normalize→quantize→tighten), converter pool (ffmpeg + PATH-discovered tools, wall-clock kills), attic/librarian storage, X-Accel serving | `db/def.rs` (⅓ tests), `db/plan.rs` (genuinely clean), `db/task/convert.rs`, `tool.rs`, `attic.rs`, `librarian.rs`, `ingest.rs`, `ends.rs`, `serve.rs` | **B+.** Planner and tool harness are solid (no zombie path found; X-Accel traversal-proof). One data-destroying race (MEDIA-1: dedup TOCTOU + delete), boot-vs-service races, unbounded aggregate decode memory. |
+| `kurji` | Ingest→probe→plan→convert pipeline: dedup by blake3, planner (normalize→quantize→tighten), converter pool (ffmpeg + PATH-discovered tools, wall-clock kills), attic/librarian storage, X-Accel serving | `db/def.rs` (⅓ tests), `db/plan.rs` (genuinely clean), `db/task/convert.rs`, `tool.rs`, `attic.rs`, `librarian.rs`, `ingest.rs`, `ends.rs`, `serve.rs` | **B+.** Planner and tool harness are solid (no zombie path found; X-Accel traversal-proof). One data-destroying race (MEDIA-1: dedup TOCTOU + delete), boot-vs-service races, unbounded aggregate decode memory. |
 | `vreji` | Time-series activity log on Sonnerie + the **safety screen** (promise 15) | `safety.rs` (pure `read(db, now)`, injected clock, gaps = amber, 110 tests), `fed.rs`, `ends.rs`; writer in `common/src/vreji.rs` | **A−.** The most defensive service; flaws are performance-shaped, not correctness-shaped (VREJI-1: `/safety` does O(everything) inline). |
 | `tavla` | LLM proxy: turn registry (one answer per conversation), streaming, markdown conversations on disk | `proxy.rs`, `turns.rs`, `config.rs`, `ends.rs`, `conversation/` | **C — under rewrite.** Excellent turn-replay design undermined at every lifecycle edge: no timeouts, no drop-guard, no reaper, one auth hole (TAVLA-1..4). **Fold into `docs/tavla_sync.md`'s rewrite.** |
 | `lanli` | Pass/sweep/judge/proposals (model-driven review) | `pass.rs` (half tests), `sweep.rs`, `proposals.rs`, `judge.rs`, `db.rs` | **A−.** Impressively disciplined: budgets + backoff on every model door, locks never held across awaits, atomic saves before replies. Copy its wire hygiene into tavla. |
@@ -723,7 +723,7 @@ and the orphaned `Rm` still drains — the server deletes the old version, the
 new one never existed. *Fix:* journal `Link` first (or a single compound op);
 only journal `Rm` after `Link` durably landed.
 *Red test:* inject journal failure between the two → old version survives.
-*Fixed 2026-09-07 (`975172b6`):* Link-first is not viable — media's `tree/link`
+*Fixed 2026-09-07 (`975172b6`):* Link-first is not viable — kurji's `tree/link`
 answers 409 on an existing name — so it is the compound op:
 `Op::Link { rewrite: bool }` (serde-default, skip-if-false; old journals read
 unchanged), drained bytes → `rm` (refusal tolerated) → `link`; in `release` the
@@ -1387,7 +1387,7 @@ drift is actively defended (BTreeSet caps, skip-if-default); the blacklist
 rejecting "maddie" (`contains("add")`) is Scunthorpe, not a bug. One NAT'd
 family sharing a 1-req/2s bucket will produce mystery 429s someday — watch it.
 
-### 3.6 media/
+### 3.6 kurji/
 
 **MEDIA-1 [DATA · high] Dedup TOCTOU creates shared-blob records; delete destroys the survivor's bytes.**
 `ends.rs:1030` (`get_by_hash` under a read guard) → seconds of awaits
@@ -1398,7 +1398,7 @@ shared blob unconditionally (`ends.rs:507` `remove_file(original_path())`,
 claims-GC `ends.rs:710`), and `del` (`def.rs:1097`) removes the `by_hash`
 entry the other record still needs. Two dacru machines ingesting the same
 photo → two records, one blob → user deletes one → the survivor 404s
-forever. The one path in media where a race is *permanent, silent loss of an
+forever. The one path in kurji where a race is *permanent, silent loss of an
 original* — everything else self-heals.
 *Fix:* re-check `by_hash` inside `add` under the write lock (return the
 existing id); count same-`b3` records before deleting the file.
@@ -1474,7 +1474,7 @@ cpus)` for `Raster | Raw`, `SLOT_PIXELS = 16 MP` — ~8 B/px peak (RGBA decode p
 webp encoder's copy) makes a slot ≈ 128 MB, so the aggregate is ≤ cpus × 128 MB (2 GB
 on 16 cores); the 250 MP ceiling costs every slot and runs alone via `pick_task`'s idle
 rule (which now also means a huge still can wait on a box that never idles — the
-pre-existing shape for video). Video/audio untouched; a row in `docs/media_planner.md`
+pre-existing shape for video). Video/audio untouched; a row in `docs/kurji_planner.md`
 "Bounded resources". Pinned by `raster_decodes_are_priced_by_their_pixels` and
 `a_burst_of_big_rasters_stays_inside_the_decode_budget` (20 × 50 MP on 16 cpus → exactly
 4 in flight; red before with 16).
@@ -1989,7 +1989,7 @@ across crates (disjoint write scopes), serialize within one file.
 | ✅ `58cf1338` DACRU-1 4xx taxonomy carve-out | `client/src/canon.rs` (+ dacru ack path) | XS — five lines |
 | ✅ `49f6e3ec` DACRU-3 journal before ack; journal opens before mount | `dacru/src/fs.rs`, `main.rs`, `sync.rs` | M |
 | ✅ `975172b6` DACRU-5 Link-before-Rm ordering (landed as one compound op) | `dacru/src/canon.rs` | S |
-| ✅ `02a958ab` MEDIA-1 dedup under the write lock + refcounted delete | `slepau/media/src/db/def.rs`, `ends.rs`, `ingest.rs` | S-M |
+| ✅ `02a958ab` MEDIA-1 dedup under the write lock + refcounted delete | `slepau/kurji/src/db/def.rs`, `ends.rs`, `ingest.rs` | S-M |
 | ✅ `6a820e49` POOL-1 strict `read_key` + no-mint-on-nonempty | `pool/src/seal.rs`, `head.rs`, `release.rs`, `escrow.rs` | S |
 | ✅ `4a880460` POOL-3 flock + unique part names + high.json recovery | `pool/src/head.rs`, `store.rs` (decided §5-D4: `rustix` flock — already in the lockfile) | M |
 | ✅ `a80b4cb5` CHUNK-3 re-check base in the critical section | `slepau/chunk/src/socket.rs` | S |
@@ -1998,7 +1998,7 @@ across crates (disjoint write scopes), serialize within one file.
 | ✅ `d4b73fcc` CLIENT-8 covered ops leave the queue when their head drains (found in flight) | `client/src/journal.rs` | XS |
 | ✅ `51ae86b6` riders: `common::init::write_atomic` (fsync before rename) for `save_db` and the services' `cache.json` | `common/src/init/mod.rs`, `cache.rs` | XS |
 
-Gate: `cargo test -p pool -p client -p media -p chunk`, dacru's suite,
+Gate: `cargo test -p pool -p client -p kurji -p chunk`, dacru's suite,
 `test matrix`.
 
 ### Phase 2 — stop dying (the [DEATH] criticals/highs)
@@ -2014,7 +2014,7 @@ Gate: `cargo test -p pool -p client -p media -p chunk`, dacru's suite,
 | ✅ `0687949c` DACRU-4 metered buffers + checked arithmetic | `dacru/src/world.rs`, `canon.rs` | S |
 | ✅ `5671e63a` DACRU-9 pagination guard | `dacru/src/canon.rs` | XS |
 | ✅ `8ddcc3c4` `c4a69a46` `b9ddd22b` `2e7c3f39` (+ docs `4f159595`) TAVLA-1/2/3/4 auth + drop-guard/reaper + timeouts + atomic saves | `slepau/tavla` (the rewrite absorbed only 2's streaming half; the rest landed here) | S each |
-| ✅ `85cfb258` `fea702fb` MEDIA-2 sequence boot sweeps; MEDIA-3 pixel-priced weights | `slepau/media` | S each |
+| ✅ `85cfb258` `fea702fb` MEDIA-2 sequence boot sweeps; MEDIA-3 pixel-priced weights | `slepau/kurji` | S each |
 | ✅ `5f59e4ac` VREJI-1 spawn_blocking + cache + bounded reads | `slepau/vreji` | S |
 | ✅ `272fb75d` FED-6 keepalive + write deadline + link replacement | `slepau/talebox/src/fed/transport.rs` | S-M |
 | ✅ `a7aef78a` WEB-3 catch the island import | `web/apps/talebox/shell.js`, `islands.js` | S |
@@ -2051,11 +2051,11 @@ Order matters less; each is independent. **This is the only phase where
 | ✅ `80db06c0` FED-2 fail-closed boot on unverifiable doc (fenced, reads served); ✅ `cc695e29` FED-3 named-owner check; ✅ `cc695e29` FED-4 checkout nudge + confirmed delivery + the lagged `close_all`; ✅ `cc695e29` FED-5 beacon identity; ✅ `80db06c0` FED-7 fit-at-sign (ceiling: 17 realistic nodes); ✅ `e9d3629b` FED-8 spine seal version fence; ✅ `80db06c0` FED-9 serialized sign/accept + stale-base refusal; ✅ `18acd3f4` FED-10 monotonic watermark in the file body under a lock, hops wired | `common/src/{federation,fenced,gossip,wire,socket,spine/*}.rs`, `slepau/talebox/src/{serve,doc,union,fed/*}.rs`, `slepau/auth/src/{fed,revoke}.rs` | S each; FED-4 M |
 | ✅ `7794fd13` POOL-5 GC freeze on unbelievable owner heads + `enrolled.json`; POOL-6 links skipped; POOL-7 `Boots` never resets, the updater and the heal ledger take the lock; POOL-8 the touch under a `blobs/` lock | `pool/src/{head,lib,tree,release,store,scrub}.rs` | M |
 | ✅ `a3e7450a` CLIENT-2 windowed drain; ✅ `6fde1547` CLIENT-3 durable trim; ✅ `e6eb5ece` CLIENT-7 named + the matrix cell `redrain_past_the_ring` (its edit half was red → ✅ `fb319bc6` chunk lands a content-identical stale-base write as itself) | `client/src/{conn,journal}.rs`, `fed/tests/conn_driver.rs`, `chunk/src/db/def.rs` | S each |
-| ✅ `32859459` MEDIA-4 orphan sweep + `media_orphans` row; MEDIA-1b the unlink under the guard; MEDIA-5 a delete mid-conversion answers; MEDIA-6 webp's ceiling + the rewind; and Phase 3's finds (the tree undo refusal, the search resource) | `slepau/media/src/{db/*,ends,ingest,canon,socket}.rs` | M |
+| ✅ `32859459` MEDIA-4 orphan sweep + `media_orphans` row; MEDIA-1b the unlink under the guard; MEDIA-5 a delete mid-conversion answers; MEDIA-6 webp's ceiling + the rewind; and Phase 3's finds (the tree undo refusal, the search resource) | `slepau/kurji/src/{db/*,ends,ingest,canon,socket}.rs` | M |
 | ✅ `4caa3d4e` DACRU-7 EINVAL at `write()` on the merged window (decided §5-D7); ✅ `eac08f9c` CHUNK-5 CSP sandbox on `/page` (decided §5-D3) + `/web/` CORS + the `value/<tail>` refusal | `dacru/src/world.rs`, `slepau/chunk/src/{ends,socket}.rs`, `scripts/nginx.nu` | S each |
 | ✅ `7e47d620` WEB-7 navigate() lint in `build web` + `yarn test`, and a dev-time `Link` refusal | `web/lint_islands.js`, `web/common/routing/Link.svelte`, `scripts/build.nu` | S |
 | ✅ `18acd3f4` Promise 17 cross-box revocation — decided §5-D5: the watermark rides FED-10's counter on the union gossip hop, never the promise-16 transport; stays `pending` (rewritten to say what travels) until the two-box lane asserts it | `common/src/gossip.rs` | — |
-| ✅ `b615222c` (found by Phase 3) a local `/x/{id}` asks each kind's face in turn — media hits landed on chunk's page | `slepau/talebox/src/web/resolve.rs` | S |
+| ✅ `b615222c` (found by Phase 3) a local `/x/{id}` asks each kind's face in turn — kurji hits landed on chunk's page | `slepau/talebox/src/web/resolve.rs` | S |
 | ✅ `87f8ea80` `ab763d1a` persistence residuals: auth's `max_age`/claims out of the data (`spine config` is the knob); one retention sweep (vreji by knob, samn to five-minute means) | `slepau/auth/src/db/*`, `common/src/sonnerie/retention.rs` | S-M |
 | ✅ `c7265359` `d1fa45a0` FED-11 (found by FED-1): a product join records addresses, so a wire forms without a hand; auth signs on the node's own `Fed`; both flip doors accept from their base — see §3.4 | `common/src/federation.rs`, `fed/join.rs`, `first_boot.rs`, `doc.rs`, `auth/src/fed.rs` | S-M |
 | ✅ `00595965` the review pass: a key swap that died finishes, a refused watermark redelivers, every boot-state reader refuses (`Updater::boots()` deleted), `pool_gc_frozen`, the plain ladder refuses a torn head | `pool/src/lib.rs`, `common/src/{gossip,init/*}.rs`, `talebox/src/{main,update}.rs` | S |
@@ -2203,7 +2203,7 @@ message level, but both of its liveness assumptions (the ping timer fires;
 broadcasts are never dropped) are false under load — and promise 17 leans on
 exactly those two in every deployment that isn't the one binary.
 
-**media/** — The planner is genuinely clean and the promised bounds are
+**kurji/** — The planner is genuinely clean and the promised bounds are
 implemented; `def.rs`'s size is disciplined accretion. The remaining
 brittleness is async handlers meeting the sync DB across await gaps — and
 the dedup race is the one instance where that destroys data rather than

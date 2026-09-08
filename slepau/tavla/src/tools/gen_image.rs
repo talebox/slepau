@@ -1,10 +1,10 @@
 //! Image generation tool using ComfyUI.
 //!
 //! Generated images are not derivable — same prompt, different image — so
-//! they never land in tavla's data dir. Each one is POSTed to media **with
+//! they never land in tavla's data dir. Each one is POSTed to kurji **with
 //! the asking user's own token**: the image becomes that user's curated
-//! media record, the conversation references it as `/media/<id>`, and the
-//! claims reconciler (`crate::claims`) keeps media's GC off the bytes.
+//! kurji record, the conversation references it as `/kurji/<id>`, and the
+//! claims reconciler (`crate::claims`) keeps kurji's GC off the bytes.
 
 use std::collections::HashMap;
 
@@ -145,8 +145,8 @@ pub fn gen_image(params: &GenImageParams, ctx: &ToolContext) -> Value {
 	if image_gen_url.is_empty() {
 		return json!({"error": "Image generation URL is not configured."});
 	}
-	let Some(media_url) = ctx.media_url.as_deref() else {
-		return json!({"error": "No media service on this box; an image needs a media record to live in."});
+	let Some(kurji_url) = ctx.kurji_url.as_deref() else {
+		return json!({"error": "No kurji on this box; an image needs a media record to live in."});
 	};
 	let Some(auth_cookie) = ctx.auth_cookie.as_deref() else {
 		return json!({"error": "No session to own the image."});
@@ -296,7 +296,7 @@ pub fn gen_image(params: &GenImageParams, ctx: &ToolContext) -> Value {
 	for (i, img_bytes) in images_output.iter().enumerate() {
 		let size = img_bytes.len() as u64;
 		let res = http_client()
-			.post(format!("{}/media", media_url.trim_end_matches('/')))
+			.post(format!("{}/kurji", kurji_url.trim_end_matches('/')))
 			.header(reqwest::header::COOKIE, format!("auth={auth_cookie}"))
 			.header(
 				reqwest::header::CONTENT_DISPOSITION,
@@ -310,7 +310,7 @@ pub fn gen_image(params: &GenImageParams, ctx: &ToolContext) -> Value {
 		let media: Value = match res.and_then(|r| r.error_for_status()) {
 			Ok(r) => r.json().unwrap_or_default(),
 			Err(e) => {
-				log::error!("couldn't hand a generated image to media: {e}");
+				log::error!("couldn't hand a generated image to kurji: {e}");
 				result_images.push(json!({"error": format!("Couldn't save the image: {e}")}));
 				continue;
 			},
@@ -324,8 +324,8 @@ pub fn gen_image(params: &GenImageParams, ctx: &ToolContext) -> Value {
 		}
 		result_images.push(json!({
 			"id": id,
-			// Relative URL: every door routes media on the same origin
-			"url": format!("/media/{}", id)
+			// Relative URL: every door routes kurji on the same origin
+			"url": format!("/kurji/{}", id)
 		}));
 	}
 

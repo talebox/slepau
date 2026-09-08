@@ -2,10 +2,10 @@
 //!
 //! - **`facts`** — the deterministic tier's output, one row per unique
 //!   content, keyed by the full blake3 (lowercase hex, the same address
-//!   media's blob store uses). Dedup already matched the second machine's
+//!   kurji's blob store uses). Dedup already matched the second machine's
 //!   files to content the first machine judged, so a hash-keyed row
 //!   transfers across machines, hosts trees and renames for free.
-//!   `name`/`entry`/`media` are denormalized from media's tree at
+//!   `name`/`entry`/`media` are denormalized from kurji's tree at
 //!   derivation time and healed on the next sweep.
 //! - **`judgments`** — the model-output cache, keyed by the input's hash:
 //!   tier 2 rows under blake3(prompt-version ‖ canonical listing), tier
@@ -71,33 +71,33 @@ pub struct Facts {
 	pub pixels: u64,
 	/// Nanoseconds since epoch, as the source machine reported it.
 	pub mtime: u64,
-	/// Who may see this content in a facet answer — media's owners,
+	/// Who may see this content in a facet answer — kurji's owners,
 	/// denormalized. The scoping invariant's join key.
 	#[serde(skip_serializing_if = "BTreeSet::is_empty")]
 	pub owners: BTreeSet<String>,
 	/// Provenance: the rule names that fired.
 	#[serde(skip_serializing_if = "Vec::is_empty")]
 	pub rules: Vec<String>,
-	/// media's record creation, seconds — the look's "newest first".
+	/// kurji's record creation, seconds — the look's "newest first".
 	#[serde(skip_serializing_if = "is_zero")]
 	pub created: u64,
-	/// media's `kept` tier (the attic's bulk) — the look takes curated
+	/// kurji's `kept` tier (the attic's bulk) — the look takes curated
 	/// content first.
 	#[serde(skip_serializing_if = "is_false")]
 	pub kept: bool,
 	/// How it arrived — `drop` (a person, by hand) or `ingest` — and the
-	/// drop it came with (media's `X-Batch`): what "came in together"
+	/// drop it came with (kurji's `X-Batch`): what "came in together"
 	/// means. Empty on records from before the stamp; the clock stands in.
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub arrived: String,
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub drop: String,
-	/// The folder inside the drop, when a whole folder was dropped (media's
+	/// The folder inside the drop, when a whole folder was dropped (kurji's
 	/// `X-Path`, sanitized): a drop is a directory without a path, and this
 	/// is the path it has after all.
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub drop_path: String,
-	/// The ingest run this arrived with (media's `X-Batch`, dacru's stamp,
+	/// The ingest run this arrived with (kurji's `X-Batch`, dacru's stamp,
 	/// `ingest_<ts>_<rand>`) when `arrived == "ingest"` — the arrivals
 	/// shelf's own unit (`crate::arrivals`, seam 7), distinct from the
 	/// directory, which stays the judgment unit (`crate::groups`). Empty on
@@ -129,10 +129,10 @@ pub struct Facts {
 	/// photo, screenshot, document, scan, art, other — what the model saw.
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub look_kind: String,
-	/// The probe's 64-bit dHash (media's `FactsRow::phash`, ask #5) — the
+	/// The probe's 64-bit dHash (kurji's `FactsRow::phash`, ask #5) — the
 	/// Hamming rung's whole input (`crate::clusters`, seam 8). `None` for
 	/// anything with no raster to hash, or probed before the field existed;
-	/// never retried forever, same story as media's own `phash_read`.
+	/// never retried forever, same story as kurji's own `phash_read`.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub phash: Option<u64>,
 }
@@ -1268,7 +1268,7 @@ pub struct GroupAnswer {
 	pub text: String,
 	pub by: String,
 	pub when: u64,
-	/// A receipt's undo: media's journal seqs, and the ops that clear
+	/// A receipt's undo: kurji's journal seqs, and the ops that clear
 	/// what else it set.
 	#[serde(skip_serializing_if = "Vec::is_empty")]
 	pub seqs: Vec<u64>,

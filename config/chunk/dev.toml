@@ -8,7 +8,7 @@ URL="http://localhost:4002"
 # Where the claims reconciler states note->media references (the reference
 # registry, docs/anchor.md M0d). The one binary sets this itself
 # (config/talebox/*.toml); the separate-process dev lane says it here.
-MEDIA_URL="http://localhost:4003"
+KURJI_URL="http://localhost:4003"
 
 # `/page/<id>` is rendered from a template baked into the binary from the
 # prod build (CHUNK_PAGE_PATH, scripts/env.nu). This lane's nginx serves

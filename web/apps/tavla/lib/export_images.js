@@ -8,7 +8,7 @@
  *
  * inline_charts replaces <img> → <svg> asynchronously; this action's
  * observer catches the new svg.chart and wraps it. Regular <img>s
- * (e.g. /media/<id>) are wrapped on the first pass.
+ * (e.g. /kurji/kurji/<id>) are wrapped on the first pass.
  */
 
 /**
@@ -23,7 +23,7 @@ function safe_name(raw) {
 	return cleaned || "untitled"
 }
 
-/** Download an <img> by fetching its src (works for same-origin /tavla/charts, /media). */
+/** Download an <img> by fetching its src (works for same-origin /tavla/charts, /kurji). */
 async function download_img(img) {
 	const src = img.getAttribute("src")
 	if (!src) return

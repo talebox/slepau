@@ -88,12 +88,12 @@ Three scope honesty lines, said here rather than discovered later:
 - `slepau/chunk` — `share: public` prop, `is_public()`, the public
   `/page/{id}` route, and a test suite already pinning what public
   *cannot* see: the public tier's seed.
-- `slepau/media` — `by_hash` content dedup (retries are already
+- `slepau/kurji` — `by_hash` content dedup (retries are already
   harmless), `MEDIA_FOLDER` originals (precious → pool), `CACHE_FOLDER`
   conversions (derivable — the planner rebuilds them; never pooled).
 - `client/` — journal, cache, conn, proto, secret; the headless test
   binary; op-id dedupe making re-drains safe by construction. The
-  bridge deliberately refuses media's stream with *"The app doesn't
+  bridge deliberately refuses kurji's stream with *"The app doesn't
   carry media yet"* (pinned by `app/src/bridge.test.js`) — workstream G
   is the planned removal of that refusal.
 - `blake3` is already a workspace dependency; vreji already records
@@ -106,7 +106,7 @@ Three scope honesty lines, said here rather than discovered later:
 
 ```
 	           ┌── talebox (one binary) ──────────────┐
-	nginx ──── │ auth ▪ chunk ▪ media ▪ vreji ▪ …      │
+	nginx ──── │ auth ▪ chunk ▪ kurji ▪ vreji ▪ …      │
 	           │        │ save / 2h tick               │
 	           │        ▼                              │
 	           │ pool: seal → verify → scrub → GC      │
@@ -163,7 +163,7 @@ and nothing about it may leak into `client` (the app never seals).
   chunker (FastCDC), `argon2` (workstream C). Chosen versions ride
   `[workspace.dependencies]` per repo convention.
 - **Store layout**: content-addressed files under a pool folder
-  (fan-out subdirs), written `.part`-then-rename like media's uploads —
+  (fan-out subdirs), written `.part`-then-rename like kurji's uploads —
   a crash never leaves a blob that looks complete.
 - **Chunked snapshots.** The owner serializes its DB graph, cuts it
   with content-defined chunking, seals the chunks, writes a manifest;
@@ -274,7 +274,7 @@ $ talebox drill --kit family.tale             # yearly; prints what you'd get ba
   user a materialized export scoped to their read rights — a right,
   not an admin favor.
 - Honesty line, carried over: a cut across datasets is per-dataset
-  consistent, never transactional — a chunk→media reference can dangle
+  consistent, never transactional — a chunk→kurji reference can dangle
   by one head cadence. Accepted, stated.
 
 ### E. Releases — the system updates itself
@@ -353,7 +353,7 @@ $ talebox drill --kit family.tale             # yearly; prints what you'd get ba
   spools the file into its data dir, journals an upload entry
   referencing it, drains over the bridge's HTTP path on reconnect;
   the bridge's *"doesn't carry media yet"* refusal comes out, and
-  media's `SocketDB` rides the core's connection. Grey checks on
+  kurji's `SocketDB` rides the core's connection. Grey checks on
   pending photos, same widget, no new UX invented.
 - **iOS store lane.** External dependency (account, review, signing),
   zero architectural feedback — nothing inside the app changes. The
@@ -399,7 +399,7 @@ screen is amber (one household) and says why.
 
 **M5 — the leftovers.** Media offline + iOS lane underway. *Accept:*
 airplane-mode photo lands home when the network returns, no duplicate
-on retry; the media stream rides the core instead of the refusal.
+on retry; kurji's stream rides the core instead of the refusal.
 
 ## Acceptance — the weekend test
 

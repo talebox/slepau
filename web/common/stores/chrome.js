@@ -4,7 +4,7 @@
  * An island is its own Svelte root, so it cannot slot a component into the
  * chrome's tree (docs/ui/plan.md, "The shape"). But some of what the chrome
  * shows is a fact only the island holds — chunk knows how many chunks you can
- * see, media knows your quota — and those belong in the identity popover, not
+ * see, kurji knows your quota — and those belong in the identity popover, not
  * in a third copy of a user card per app.
  *
  * So: one store, written by the island, read by the chrome. Nothing else goes
@@ -63,7 +63,7 @@ export const work$ = writable({ inflight: 0, ticks: 0, remotes: 0, jams: 0 });
  * cannot answer. That discipline is for an island's *standing* furniture — a
  * breadcrumb, a toolbar, a heading — which lays out around the machine because
  * the machine is the room's edge and the furniture is in the room. A takeover
- * is not furniture: chunk's editor, media's lightbox, a drawer, any modal.
+ * is not furniture: chunk's editor, kurji's lightbox, a drawer, any modal.
  * It replaces the room. Making one of those pad around the corner gear is the
  * wrong answer twice over — it shifts a screen that had nothing to dodge, and
  * it leaves the gear painted over a surface that is supposed to be the only
@@ -71,7 +71,7 @@ export const work$ = writable({ inflight: 0, ticks: 0, remotes: 0, jams: 0 });
  *
  * Hiding the machine instead was the wrong answer once more. The surfaces that
  * take the screen are the ones *making the news*: chunk's editor is where the
- * autosave lands, media's lightbox is where renames and shares land. Standing
+ * autosave lands, kurji's lightbox is where renames and shares land. Standing
  * the machine down for their whole duration throws away the one indicator the
  * system exists to show, for exactly as long as you are doing the thing it
  * reports on.

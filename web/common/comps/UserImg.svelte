@@ -71,10 +71,10 @@
 		in:fade
 		alt={subject.user ?? "user"}
 		style={`width:${size}px;height:${size}px;--mark-h:${hue};`}
-		src={`/media/media/${subject.photo}?max=125_2`}
-		srcset={`/media/media/${subject.photo}?max=125_2,
-			/media/media/${subject.photo}?max=250_2 2x,
-			/media/media/${subject.photo}?max=500_2 3x`}
+		src={`/kurji/kurji/${subject.photo}?max=125_2`}
+		srcset={`/kurji/kurji/${subject.photo}?max=125_2,
+			/kurji/kurji/${subject.photo}?max=250_2 2x,
+			/kurji/kurji/${subject.photo}?max=500_2 3x`}
 	/>
 {:else}
 	<svg

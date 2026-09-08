@@ -5,7 +5,7 @@
 > The code excerpts below are illustrations of *shape*, lifted when auth
 > still had sites and every service kept a `db.json` savefile. Both are
 > gone — auth has one users map with a `role` field (`docs/auth_roles.md`),
-> and auth, chunk, media and zarci persist through `common::spine`
+> and auth, chunk, kurji and zarci persist through `common::spine`
 > (`docs/persistence.md`). The patterns (View/Set/Data, `LockedAtomic`,
 > `lazy_static` config, handler ordering, serde rules) still hold; read
 > the crate for today's names.
@@ -45,7 +45,7 @@
 │      │                          │
 │  ┌───▼───┐   ┌─────────────┐   │
 │  │ Auth  │◄──┤   Services  │   │
-│  │(PASETO)│   │ chunk/media │   │
+│  │(PASETO)│   │ chunk/kurji │   │
 │  └───┬───┘   │ samn/zarci  │   │
 │      │       └──────┬──────┘   │
 │  ┌───▼───┐          │          │
@@ -867,4 +867,4 @@ setStatus(
 
 ---
 
-*This style guide reflects patterns observed across auth, vreji, chunk, media, samn, zarci, lasna, and shared common code as of version 0.7.0.*
+*This style guide reflects patterns observed across auth, vreji, chunk, kurji, samn, zarci, lasna, and shared common code as of version 0.7.0.*

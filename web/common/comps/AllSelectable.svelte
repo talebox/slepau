@@ -1,9 +1,9 @@
 <script>
 	/** Major difference here is selected will be of the
 	 * entire media object, not just the id*/
-	import { db } from "../../apps/media/store";
+	import { db } from "../../apps/kurji/store";
 	import { flip } from "svelte/animate";
-	import Media from "../../apps/media/Media.svelte";
+	import Media from "../../apps/kurji/Media.svelte";
 	import Loading from "@comps/Loading.svelte";
 
 	export let selected = [];

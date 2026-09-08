@@ -1,5 +1,5 @@
 //! The `tree/` write client (docs/anchor.md M3) — how a mount's journaled
-//! ops drain into media's `tree/` write doors (`media/src/canon.rs`):
+//! ops drain into kurji's `tree/` write doors (`slepau/kurji/src/canon.rs`):
 //! mkdir, mv, rm, link, each one small JSON body over the same hand-rolled
 //! HTTP the rest of the core uses.
 //!
@@ -17,10 +17,10 @@
 use serde::Deserialize;
 
 /// Where the doors are on a monolithic node, like `crate::batch`'s.
-pub const MKDIR: &str = "/media/tree/mkdir";
-pub const MV: &str = "/media/tree/mv";
-pub const RM: &str = "/media/tree/rm";
-pub const LINK: &str = "/media/tree/link";
+pub const MKDIR: &str = "/kurji/tree/mkdir";
+pub const MV: &str = "/kurji/tree/mv";
+pub const RM: &str = "/kurji/tree/rm";
+pub const LINK: &str = "/kurji/tree/link";
 
 /// What a door said, once it said anything.
 #[derive(Debug, Clone, PartialEq, Eq)]

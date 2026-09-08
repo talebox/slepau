@@ -11,7 +11,7 @@
 //! exactly the URL a `dacru login` would have saved.
 //!
 //! What the wire proves live here; what each door does alone is pinned in
-//! `media/src/ingest.rs`'s own tests (kept-invisible-to-views included —
+//! `slepau/kurji/src/ingest.rs`'s own tests (kept-invisible-to-views included —
 //! this suite re-asserts it on the savefile, where the tier is written).
 
 use std::{
@@ -332,14 +332,14 @@ fn run_dir(data: &Path) -> PathBuf {
 
 // ── the spine, read back ────────────────────────────────────────────────
 
-/// media's DB, after [`Node::shut_down`] — the tiers, the owners and the
+/// kurji's DB, after [`Node::shut_down`] — the tiers, the owners and the
 /// tree, exactly as the box will boot them next time. Since M0b that is
 /// the spine (`media_/spine.redb`), not a savefile: every mutation was
 /// committed as it happened, so a stopped box's truth is already on disk.
 /// Shared with `progra`, which reads the bundle's record and claim off it.
 pub(crate) fn media_db(box_: &Node) -> Value {
-	media::db::spine::export_json(&box_.file("media").join("spine.redb"))
-		.expect("media's spine reads back")
+	kurji::db::spine::export_json(&box_.file("media").join("spine.redb"))
+		.expect("kurji's spine reads back")
 }
 
 /// The savefile's tree, resolvable: `(parent id, name) → child id`.
@@ -430,7 +430,7 @@ impl TreeView {
 
 /// Every ingest-born record is off the counter (`docs/kurji.md`'s
 /// `DB::on_the_counter`) — invisible to the gallery, the pages and the
-/// quota by construction (`DB::get_all` filters on it; media's own suites
+/// quota by construction (`DB::get_all` filters on it; kurji's own suites
 /// pin the views). The provenance fact says so on its own — an ingest
 /// stamps `arrival {how: ingest}` and never puts a hand on the counter —
 /// so that fact, not a retired tier field, is what this checks. One

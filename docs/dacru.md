@@ -166,10 +166,10 @@ No server-side "VFS trait." The genres are real
 universal contract would flatten them. The standard surface is the one
 every client already eats: socket resources/views + resource pings,
 and the client core's verbs. Per slepau, dacru holds a **client-side
-`Room`** (`rooms/chunk.rs`, `rooms/media.rs`) that maps views to the
+`Room`** (`rooms/chunk.rs`, `rooms/kurji.rs`) that maps views to the
 six answers a filesystem needs:
 
-| question | syscall | chunk | media |
+| question | syscall | chunk | kurji |
 |---|---|---|---|
 | stable id | inode | proquint `ChunkId` | proquint |
 | human name | filename | `ref` = `standardize(title)` | `name` on the record |
@@ -182,7 +182,7 @@ six answers a filesystem needs:
 also render. A room missing a field means the view gets richer (the
 app wanted it too) — never a dacru-special endpoint.
 
-**Scope:** chunk and media are the v1 rooms. vreji is plausible later
+**Scope:** chunk and kurji are the v1 rooms. vreji is plausible later
 as read-only projections (JSONL per day); auth, samn, zarci have no
 file-shaped story and dacru owes them no directory.
 
@@ -196,9 +196,10 @@ mounts **at the root itself**, behind a blocklist of the four door
 names (`dacru/src/fs.rs`'s `root_doors`/`is_door_name`). `lookup` and
 `readdir` at the root try the four doors by literal name first and
 fall through to the tree room for everything else — the same shape as
-before, minus the `tree/` name in between. `kurji/` is `media/`'s new
-FUSE name only (the slepau, the wire, the routes stay `media` until
-kurji's seam 5 rename); the facet rooms (`by-date/`, `by-kind/`) moved
+before, minus the `tree/` name in between. `kurji/` was `media/`'s new
+FUSE name first; the slepau, the wire and the routes caught up with
+kurji's seam 5 rename (2026-09-08) — `/kurji/*` and nothing else, since
+dacru ships with the box it talks to. The facet rooms (`by-date/`, `by-kind/`) moved
 under it as `kurji/by-date/`, `kurji/by-kind/` — they're views now
 (`docs/kurji.md`), and views live where `kurji/` lives. `.by-id/` is
 still `World`'s own directory (`world.rs`'s `BY_ID_INO`); the root
@@ -263,17 +264,17 @@ walked in through.
   layout, member count) the way a shelf explains its inference;
   `.status` carries the honesty line — how many members are in, and,
   when a meaning filter couldn't resolve, why. The near-miss half of
-  the honesty line ("9 more look close") needs media's `/edge` door,
+  the honesty line ("9 more look close") needs kurji's `/edge` door,
   not built as this seam lands; `.status` says what's already honest
   without it.
 - **No verbs that move a user's file.** `create`/`mkdir`/`unlink` under
   a view dir refuse (`EPERM`, one sentence logged); `mv` into or out of
-  a view is the generic media-room rename refusal, extended with a
+  a view is the generic kurji-room rename refusal, extended with a
   line naming the fence as the door that will eventually take a
   drop-in — not wired this wave, since the fence itself is seam 3.
 
 Validated in-crate against a fake wire, the same shape M3's dock room
-already uses (`dacru/src/media.rs`'s views-tier tests) — a real kernel
+already uses (`dacru/src/kurji.rs`'s views-tier tests) — a real kernel
 mount is still the only thing that can prove the FUSE syscall wiring
 above this surface.
 
@@ -434,11 +435,11 @@ All of this lives in dacru's path-map module — the (dir, name) → id
 table with a `grace` flag and a per-device tiebreak. Chunk never learns
 any of it happened; the journal sees ordinary value edits.
 
-## The media room — the loading dock
+## The kurji room — the loading dock
 
 Thinner, and mostly reads. `kurji/` at the mount root (the FUSE name
-since docs/kurji.md seam 4 — the slepau and the wire are still `media`
-until kurji's seam 5 rename), the counter's curated wing as files: real
+since docs/kurji.md seam 4; the slepau, the wire and the routes followed
+in seam 5), the counter's curated wing as files: real
 `name`, `size`, and the date a person means
 (`taken` when the record is dated, `created` otherwise); **flat** — the
 counter refuses folders and so does the dock (`docs/ui/interiors.md`);
@@ -474,7 +475,7 @@ The blob cache itself (content-addressed local store, fault-in,
 pinning under a quota) is **`client`'s to grow, not dacru's**: the app
 wants it for offline media too. Dacru wires `open()` to it. The counter's
 own view is `client::counter` — the gallery's `views/all/paged` walked
-flat over one socket, and `POST /media/media` for a birth. media serves
+flat over one socket, and `POST /kurji/media` for a birth. kurji serves
 no HTTP listing of its records, so the ask had to be a socket ask and
 therefore had to live in `client`; that is a missing client module, the
 twin of `client::facets`, and not a dacru-special door. The discipline
@@ -511,7 +512,7 @@ Three rules keep it honest:
   the web's affordances exactly. Nobody is taught it; it is what `mv`
   already means.
 - **dacru signs as the person.** A verb that changes a fact (a date)
-  is the person's own PATCH through media's `taken` door with their
+  is the person's own PATCH through kurji's `taken` door with their
   token — lanli holds no pen, provenance stays honest — and the word
   itself goes to `POST /correct`, so the next render agrees.
 - **`readdir` is a nudge.** Opening a shelf tells lanli to look there
@@ -522,7 +523,7 @@ Three rules keep it honest:
 The user's own tree needs none of this — it stays one hundred percent
 human (mounted at the root itself since the `tree/` door retired, above),
 and a hand move there is already the strongest word the librarian hears
-(media ask #7: the move carries its mover).
+(kurji ask #7: the move carries its mover).
 
 ## The chunk-side PR — regex tune + unicode `standardize`
 
@@ -596,9 +597,9 @@ run-collapsing, and macOS NFC/NFD normalization pinned one way (NFC).
    rename-on-quiescence, `rm` semantics, `ENOSPC`. Gate: the editor
    torture script (vim, VSCode, `sed -i`, atomic-save dance, retitle
    between saves) against a real node; kill -9 mid-queue and remount.
-4. **M3 — the media room.** Blob cache in `client`, placeholders,
+4. **M3 — the kurji room.** Blob cache in `client`, placeholders,
    fault-in on open, `dacru pin`, upload births. **Built 2026-09-07.**
-   Gate: in-crate, no kernel and no node — `dacru/src/media.rs`'s thirteen
+   Gate: in-crate, no kernel and no node — `dacru/src/kurji.rs`'s thirteen
    (a flat listing with real sizes and dates, `mkdir` refused, a crawler
    that moves no bytes, `open()` faulting in once, `EAGAIN` on a slow
    fetch, `ENOSPC` with the pin holding, a pin outliving the room, the
@@ -671,7 +672,7 @@ state of its own.
   refreshes the file like any other edit. `dacru rm` still asks, and
   now tells the truth: the owner keeps the note thirty days.
 
-Left out on purpose: history for the media room (the counter sells no
+Left out on purpose: history for the kurji room (the counter sells no
 mutation, so there is nothing to walk back), and an offline undo — the
 window is the owner's, not the cache's.
 

@@ -122,14 +122,14 @@ test("chunk's stream is carried: it reaches the core, and hears it", async () =>
 	assert.deepEqual(heard, ['{"id":1,"type":"Ok","resource":"chunks"}'])
 })
 
-test("media's stream rides the core, and the two never cross", async () => {
-	// chunk's editor pulls media's store in through AllSelectable.svelte, so
-	// this socket exists on the notes page as well as on media's own. It used
-	// to be refused ("the app doesn't carry media yet"); it is carried now,
+test("kurji's stream rides the core, and the two never cross", async () => {
+	// chunk's editor pulls kurji's store in through AllSelectable.svelte, so
+	// this socket exists on the notes page as well as on kurji's own. It used
+	// to be refused ("the app doesn't carry kurji yet"); it is carried now,
 	// and what keeps the two apart is the *stream* on every message — both
 	// SocketDBs number their ids from 1, and one IPC channel feeds them both.
 	const notes = bridge.make_socket("ws://tauri.localhost/chunk/stream")
-	const photos = bridge.make_socket("ws://tauri.localhost/media/stream")
+	const photos = bridge.make_socket("ws://tauri.localhost/kurji/stream")
 	const heard = { notes: [], photos: [] }
 	const closed = []
 	notes.addEventListener("message", (e) => heard.notes.push(e.data))
@@ -139,7 +139,7 @@ test("media's stream rides the core, and the two never cross", async () => {
 
 	assert.equal(photos.readyState, 1)
 	assert.equal(photos.carried, true, "no refusal any more")
-	assert.equal(photos.stream, "/media/stream")
+	assert.equal(photos.stream, "/kurji/stream")
 
 	calls.length = 0
 	photos.send('{"id":1,"resource":"views/all"}')
@@ -150,7 +150,7 @@ test("media's stream rides the core, and the two never cross", async () => {
 		[
 			[
 				"socket_send",
-				{ text: '{"id":1,"resource":"views/all"}', stream: "/media/stream" },
+				{ text: '{"id":1,"resource":"views/all"}', stream: "/kurji/stream" },
 			],
 			[
 				"socket_send",
@@ -161,13 +161,13 @@ test("media's stream rides the core, and the two never cross", async () => {
 	)
 
 	// Same id, two answers: each reaches exactly the socket that asked
-	deliver("/media/stream", '{"id":1,"type":"Ok","resource":"views/all"}')
+	deliver("/kurji/stream", '{"id":1,"type":"Ok","resource":"views/all"}')
 	deliver("/chunk/stream", '{"id":1,"type":"Ok","resource":"views/notes"}')
 	assert.deepEqual(heard.photos, ['{"id":1,"type":"Ok","resource":"views/all"}'])
 	assert.deepEqual(heard.notes, ['{"id":1,"type":"Ok","resource":"views/notes"}'])
 
 	// A broadcast on one stream is not news on the other
-	deliver("/media/stream", '{"resource":"media"}')
+	deliver("/kurji/stream", '{"resource":"media"}')
 	assert.equal(heard.notes.length, 1)
 	assert.equal(heard.photos.length, 2)
 
@@ -177,7 +177,7 @@ test("media's stream rides the core, and the two never cross", async () => {
 
 test("tavla's stream is carried too, on its own connection", async () => {
 	// The chat's views (the sidebar, a transcript, what's answering) ride
-	// the core like media's do — read-only, and told apart by stream.
+	// the core like kurji's do — read-only, and told apart by stream.
 	const chat = bridge.make_socket("ws://tauri.localhost/tavla/stream")
 	const heard = []
 	chat.addEventListener("message", (e) => heard.push(e.data))
@@ -195,8 +195,8 @@ test("tavla's stream is carried too, on its own connection", async () => {
 			{ text: '{"id":1,"resource":"conversations"}', stream: "/tavla/stream" },
 		],
 	])
-	// An answer on media's stream with the same id is not this socket's
-	deliver("/media/stream", '{"id":1,"type":"Ok","resource":"views/all"}')
+	// An answer on kurji's stream with the same id is not this socket's
+	deliver("/kurji/stream", '{"id":1,"type":"Ok","resource":"views/all"}')
 	deliver("/tavla/stream", '{"id":1,"type":"Ok","resource":"conversations"}')
 	assert.deepEqual(heard, ['{"id":1,"type":"Ok","resource":"conversations"}'])
 })
@@ -298,7 +298,7 @@ test("closing an injected socket is a debug line, not a warning", async () => {
 test("an upload rides as bytes, with the type the Blob knows", async () => {
 	calls.length = 0
 	const bytes = Uint8Array.from([0, 1, 250, 255])
-	const reply = await bridge.fetch("/media/media", {
+	const reply = await bridge.fetch("/kurji/kurji", {
 		method: "POST",
 		body: new Blob([bytes], { type: "image/png" }),
 	})
@@ -327,7 +327,7 @@ test("a text body is still text, and its content-type is left alone", async () =
 
 test("a body that is neither says so, and says what it was", async () => {
 	await assert.rejects(
-		() => bridge.fetch("/media/media", { method: "POST", body: new FormData() }),
+		() => bridge.fetch("/kurji/kurji", { method: "POST", body: new FormData() }),
 		/carries text and bytes, not FormData/
 	)
 })
@@ -366,7 +366,7 @@ test("a binary reply comes back as the bytes the node sent", async () => {
 		body: "",
 		body_base64: Buffer.from(bytes).toString("base64"),
 	}
-	const reply = await bridge.fetch("/media/media/babab_dabab")
+	const reply = await bridge.fetch("/kurji/kurji/babab_dabab")
 	assert.deepEqual(new Uint8Array(await reply.arrayBuffer()), bytes)
 	next_reply = undefined
 })
@@ -379,8 +379,8 @@ test("the patched global routes the table the front door routes", async () => {
 	calls.length = 0
 	passed.length = 0
 	const node = [
-		"/media/babab_dabab",
-		"/media/media/babab_dabab?max=21x21",
+		"/kurji/babab_dabab",
+		"/kurji/kurji/babab_dabab?max=21x21",
 		"/auth/user/babab_dabab/photo",
 		"/chunk/chunks",
 		"/vreji/logs",
@@ -406,16 +406,16 @@ test("an absolute url is only ours on our origins", async () => {
 	calls.length = 0
 	passed.length = 0
 	await globalThis.fetch("http://tauri.localhost/chunk/chunks")
-	await globalThis.fetch("http://node.example:8000/media/babab_dabab")
-	await globalThis.fetch("https://example.com/media/babab_dabab")
+	await globalThis.fetch("http://node.example:8000/kurji/babab_dabab")
+	await globalThis.fetch("https://example.com/kurji/babab_dabab")
 	assert.deepEqual(
 		calls.filter(([cmd]) => cmd === "http_fetch").map(([, a]) => a.request.url),
 		[
 			"http://tauri.localhost/chunk/chunks",
-			"http://node.example:8000/media/babab_dabab",
+			"http://node.example:8000/kurji/babab_dabab",
 		]
 	)
-	assert.deepEqual(passed, ["https://example.com/media/babab_dabab"])
+	assert.deepEqual(passed, ["https://example.com/kurji/babab_dabab"])
 })
 
 test("the bridge's regexes are the routing table's", () => {
@@ -496,13 +496,13 @@ test("the member's place is remembered — but only a place in the shell", async
 	stored.clear()
 	globalThis.history.pushState(null, "", "/app/chunk/notes?q=1#top")
 	assert.equal(stored.get("talebox:last_path"), "/app/chunk/notes?q=1#top")
-	globalThis.history.replaceState(null, "", "/app/media")
-	assert.equal(stored.get("talebox:last_path"), "/app/media")
+	globalThis.history.replaceState(null, "", "/app/kurji")
+	assert.equal(stored.get("talebox:last_path"), "/app/kurji")
 	// `/login` mid-flow isn't a place, and neither is anything outside /app
 	// (`/apple` included — "under /app" is a segment, not a prefix)
 	for (const url of ["/login", "/login/reset", "/logout", "/", "/apple/pie"])
 		globalThis.history.pushState(null, "", url)
-	assert.equal(stored.get("talebox:last_path"), "/app/media")
+	assert.equal(stored.get("talebox:last_path"), "/app/kurji")
 	// The shell's own front page counts, and an absolute url resolves
 	globalThis.history.pushState(null, "", "http://tauri.localhost/app")
 	assert.equal(stored.get("talebox:last_path"), "/app")

@@ -106,7 +106,7 @@
 	function photoUpload() {
 		if (!photoInput.files.length) return;
 		const file = photoInput.files[0];
-		fetchE("/media/media", { method: "POST", body: file })
+		fetchE("/kurji/kurji", { method: "POST", body: file })
 			.then((r) => r.json())
 			.then((media) =>
 				fetchJson("/auth/user", {

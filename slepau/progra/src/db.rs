@@ -1,5 +1,5 @@
 //! The repo dataset — tiny, deliberately: refs are heads, the bytes live
-//! in media's anchor. One savefile in the `common::init` shape, like every
+//! in kurji's anchor. One savefile in the `common::init` shape, like every
 //! slepau's.
 
 use std::collections::BTreeMap;
@@ -23,11 +23,11 @@ pub struct Repo {
 	/// ref name → commit, straight off the bundle's header
 	#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
 	pub refs: BTreeMap<String, String>,
-	/// blake3 (64 hex) of the current bundle, anchored in media
+	/// blake3 (64 hex) of the current bundle, anchored in kurji
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub bundle: Option<String>,
 	/// The media record holding those bytes — what the claim points at.
-	/// `None` until media has named it (see `ends`' healing on re-push).
+	/// `None` until kurji has named it (see `ends`' healing on re-push).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub media: Option<String>,
 	#[serde(default)]
@@ -106,7 +106,7 @@ impl DB {
 	}
 
 	/// Points a repo at a new bundle: refs and pointer move together.
-	/// Idempotent — the same bundle (same b3, media already named) is
+	/// Idempotent — the same bundle (same b3, kurji already named) is
 	/// [`Push::Unchanged`], never an error.
 	pub fn set_bundle(
 		&mut self,

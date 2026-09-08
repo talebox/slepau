@@ -5,7 +5,7 @@
 //! and `/tmp` is tmpfs here, i.e. RAM held for the rest of the boot.
 //!
 //! Public because [`log_db`] has to be *one* thing: there were six copies
-//! of it (auth, chunk, media, samn, vreji, and this crate), six folders,
+//! of it (auth, chunk, kurji, samn, vreji, and this crate), six folders,
 //! and six chances to get the path or the ordering wrong. Five of them
 //! were also wrong about `../..`, and one wrote outside the repo.
 

@@ -2,7 +2,7 @@
  * The app shell, headless, over the real stack (docs/app_testing.md, lane 1).
  *
  * Drives `app_headless` — the real Shell: core.rs, commands.rs, http.rs,
- * blob_cache — against the stack lane's nginx + auth/chunk/media, with
+ * blob_cache — against the stack lane's nginx + auth/chunk/kurji, with
  * airplane mode as a scenario step: the harness owns the door (door.mjs),
  * so "the node goes dark" happens *mid-session*, against caches the shell
  * already holds — which `TALEBOX_NODE=http://127.0.0.1:1` can never
@@ -29,11 +29,11 @@ const USER = process.env.E2E_USER || "ada"
 const PASS = process.env.E2E_PASS || "ada-pass-1"
 
 const CHUNK_STREAM = "/chunk/stream"
-const MEDIA_STREAM = "/media/stream"
+const KURJI_STREAM = "/kurji/stream"
 /** `SocketDB.timeout_ms`: an answer slower than this is a hang to the UI */
 const SOCKET_TIMEOUT = 15000
 
-/** A real 1×1 PNG, so media's planner has an image and not just bytes */
+/** A real 1×1 PNG, so kurji's planner has an image and not just bytes */
 const PNG = Buffer.from(
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
 	"base64"
@@ -222,7 +222,7 @@ before(async () => {
 	await login(jar, USER, PASS)
 	// A photo at home, for the media scenarios
 	const posted = await read(
-		await req(jar, "/media/media", {
+		await req(jar, "/kurji/kurji", {
 			method: "POST",
 			headers: { "content-type": "image/png" },
 			body: PNG,
@@ -281,15 +281,15 @@ test("online: the shell signs in and primes every mirror", async () => {
 		`views/notes lists ${idA}: ${JSON.stringify(notes)}`
 	)
 
-	// media's stream answers its view once, so its cache holds a last-known
-	const all = rows_of(await shell.request("views/all", { stream: MEDIA_STREAM }))
+	// kurji's stream answers its view once, so its cache holds a last-known
+	const all = rows_of(await shell.request("views/all", { stream: KURJI_STREAM }))
 	assert.ok(
 		all.some((row) => row.id === media_id),
 		`views/all lists ${media_id}: ${JSON.stringify(all)}`
 	)
 
 	// The photo's bytes through the front door, as an <img> would get them
-	const seen = await shell.door("GET", `/media/media/${media_id}?raw=true`)
+	const seen = await shell.door("GET", `/kurji/kurji/${media_id}?raw=true`)
 	assert.equal(seen.status, 200, `media bytes: ${JSON.stringify(seen)}`)
 	assert.equal(seen.bytes, PNG.length, "the original, byte for byte")
 	assert.ok(!seen.cached, "a live answer, not a replay")
@@ -376,7 +376,7 @@ test("door dark: a queued delete leaves the views at once", async () => {
 test("door dark: a media view answers last-known, within the timeout", async () => {
 	const t0 = Date.now()
 	const reply = await shell.request("views/all", {
-		stream: MEDIA_STREAM,
+		stream: KURJI_STREAM,
 		ms: 45000,
 	})
 	const elapsed = Date.now() - t0
@@ -392,7 +392,7 @@ test("door dark: a media view answers last-known, within the timeout", async () 
 })
 
 test("door dark: seen photo bytes still serve", async () => {
-	const seen = await shell.door("GET", `/media/media/${media_id}?raw=true`)
+	const seen = await shell.door("GET", `/kurji/kurji/${media_id}?raw=true`)
 	assert.equal(seen.status, 200, `a seen photo shows offline: ${JSON.stringify(seen)}`)
 	assert.equal(seen.cached, true, "and says it's a replay (x-talebox-cached)")
 	assert.equal(seen.bytes, PNG.length, "the same bytes it saw online")
@@ -492,7 +492,7 @@ test("silent wire: a notes read answers from the mirror before the UI gives up",
 test("silent wire: a media view answers from the mirror before the UI gives up", async () => {
 	const t0 = Date.now()
 	const reply = await shell.request("views/all", {
-		stream: MEDIA_STREAM,
+		stream: KURJI_STREAM,
 		ms: 90000,
 	})
 	const elapsed = Date.now() - t0
@@ -513,7 +513,7 @@ test("silent wire: seen photo bytes still serve, not in five minutes", async () 
 	// come from the blob cache in API time.
 	const t0 = Date.now()
 	const seen = await shell
-		.door("GET", `/media/media/${media_id}?raw=true`, 30000)
+		.door("GET", `/kurji/kurji/${media_id}?raw=true`, 30000)
 		.catch(() => null)
 	const elapsed = Date.now() - t0
 	assert.ok(

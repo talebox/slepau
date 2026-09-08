@@ -16,8 +16,8 @@
 //! `any_of` are two different loops over the same door in media.
 //!
 //! Answers **media ids**, not b3s: `Facts::media` is already the
-//! denormalized route to the bytes, and media's own carve-out
-//! (`CursorQuery::ids`, `slepau/media/src/socket.rs`) is keyed by media
+//! denormalized route to the bytes, and kurji's own carve-out
+//! (`CursorQuery::ids`, `slepau/kurji/src/socket.rs`) is keyed by media
 //! id — the same shape `/search`'s existing precedent hands the web, so
 //! the caller plugs the answer straight into the door it already has.
 
@@ -181,7 +181,7 @@ impl DB {
 	/// invoices" (`docs/kurji.md`, "Where views are born"). Answered from
 	/// the index and `told` alone, exactly like `/resolve` — never a model
 	/// call, safe on every keystroke. One row per `{type, value}`
-	/// (`web/apps/media/views.js`'s `make_filter`/`filter_label` shape),
+	/// (`web/apps/kurji/views.js`'s `make_filter`/`filter_label` shape),
 	/// empty names and zero counts never surfacing.
 	pub fn vocabulary(&self, user: &str) -> Vec<Value> {
 		let mut out = Vec::new();

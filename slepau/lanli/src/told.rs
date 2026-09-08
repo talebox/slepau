@@ -51,7 +51,7 @@ pub struct Told {
 	pub group: Option<String>,
 	pub text: String,
 	/// A date the reader found in the sentence, or a person typed
-	/// directly — the caller's cue to PATCH media's `taken`, never
+	/// directly — the caller's cue to PATCH kurji's `taken`, never
 	/// applied here.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub date: Option<String>,

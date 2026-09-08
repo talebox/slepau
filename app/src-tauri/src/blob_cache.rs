@@ -140,23 +140,23 @@ mod tests {
 	#[test]
 	fn a_stored_blob_answers_with_its_type() {
 		let cache = BlobCache::new(tmp());
-		cache.put("/media/media/babab_dabab?max=500", "image/webp", b"bytes");
-		let (mime, bytes) = cache.get("/media/media/babab_dabab?max=500").unwrap();
+		cache.put("/kurji/kurji/babab_dabab?max=500", "image/webp", b"bytes");
+		let (mime, bytes) = cache.get("/kurji/kurji/babab_dabab?max=500").unwrap();
 		assert_eq!(
 			(mime.as_str(), bytes.as_slice()),
 			("image/webp", &b"bytes"[..])
 		);
 		// A different query is a different version, and a miss
-		assert!(cache.get("/media/media/babab_dabab?max=900").is_none());
+		assert!(cache.get("/kurji/kurji/babab_dabab?max=900").is_none());
 	}
 
 	#[test]
 	fn an_oversized_body_is_not_worth_half_the_cache() {
 		let cache = BlobCache::new(tmp());
-		cache.put("/media/media/kajad_dokot", "video/mp4", &vec![
+		cache.put("/kurji/kurji/kajad_dokot", "video/mp4", &vec![
 			0u8;
 			ENTRY_MAX + 1
 		]);
-		assert!(cache.get("/media/media/kajad_dokot").is_none());
+		assert!(cache.get("/kurji/kurji/kajad_dokot").is_none());
 	}
 }

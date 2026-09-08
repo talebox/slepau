@@ -45,23 +45,23 @@ pub fn value_transform(value: &str) -> String {
 			(REGEX_ACCESS.clone(), ""),
 			(
 				Regex::new(concat!(r"\(media/(", env!("REGEX_PROQUINT"), r")\)")).unwrap(),
-				"(/media/media/$1)"
+				"(/kurji/kurji/$1)"
 			),
-			// Media keys here are *the media service's ladder values and defaults*,
+			// Media keys here are *kurji's own ladder values and defaults*,
 			// verbatim. Bounds are quantized up (`480x` → `500x`), so off-ladder numbers
 			// only ever made the `w` descriptors lie about the artifact the browser
 			// would get; and a codec/bitrate that isn't the stored default is a second
 			// full transcode of every embedded video. Keep this in step with
-			// `web/common/utils/formatting.js` and media's `default_version`.
+			// `web/common/utils/formatting.js` and kurji's `default_version`.
 			(
 				Regex::new(concat!(r"\(image/(", env!("REGEX_PROQUINT"), r")\)")).unwrap(),
 				r#"<img
 	style="display: block"
-	src="/media/media/$1?max=1000x"
+	src="/kurji/kurji/$1?max=1000x"
 	srcset="
-		/media/media/$1?max=500x   500w,
-		/media/media/$1?max=1000x 1000w,
-		/media/media/$1?max=2000x 2000w
+		/kurji/kurji/$1?max=500x   500w,
+		/kurji/kurji/$1?max=1000x 1000w,
+		/kurji/kurji/$1?max=2000x 2000w
 	"
 	sizes="(min-width:800px) 800px, 100vw"
 />"#
@@ -73,10 +73,10 @@ pub fn value_transform(value: &str) -> String {
 				// version. A webm alternative used to come first, which meant a vp9
 				// encode of every video for browsers that all play h264 anyway.
 				"\
-	<video controls poster=\"/media/media/$1?type=image/webp&max=1000_2&ss=1\"> \
-	<source src=\"/media/media/$1?type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k\" type=\"video/mp4\" /> \
+	<video controls poster=\"/kurji/kurji/$1?type=image/webp&max=1000_2&ss=1\"> \
+	<source src=\"/kurji/kurji/$1?type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k\" type=\"video/mp4\" /> \
 	Your browser doesn't support HTML video. Click to download \
-	<a href=\"/media/media/$1?type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k\">$1</a> instead. \
+	<a href=\"/kurji/kurji/$1?type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k\">$1</a> instead. \
 	</video>"
 			),
 			(
@@ -151,7 +151,7 @@ mod test {
 		// Plain media links are untouched paths, not versions
 		assert_eq!(
 			value_transform("(media/babab_babab_babab_babab)"),
-			"(/media/media/babab_babab_babab_babab)"
+			"(/kurji/kurji/babab_babab_babab_babab)"
 		);
 	}
 

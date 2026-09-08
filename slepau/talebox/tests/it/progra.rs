@@ -57,7 +57,7 @@ fn progra_child() {
 
 /// A running code shelf: a real child process anchoring into `box_`'s
 /// media, wearing the box's keys — same keys, same box, which is what
-/// lets its service token state claims at media's registry.
+/// lets its service token state claims at kurji's registry.
 struct Progra {
 	child: Child,
 	out: Arc<Mutex<String>>,
@@ -84,11 +84,11 @@ fn progra_at(box_: &Node, dir: &Path, port: u16) -> Progra {
 		.env("PROGRA_CACHE_PATH", p("progra.cache.json"))
 		.env("PROGRA_DB_BACKUP_FOLDER", p("progra_back"))
 		.env(
-			"PROGRA_MEDIA_URL",
-			format!("http://127.0.0.1:{}", box_.ports.media),
+			"PROGRA_KURJI_URL",
+			format!("http://127.0.0.1:{}", box_.ports.kurji),
 		)
 		// The box's identity: same keys = same box — the user's cookie
-		// verifies here, and progra's own claim verifies at media
+		// verifies here, and progra's own claim verifies at kurji
 		.env("K_PUBLIC", box_.dir.join("public.k"))
 		.env("K_SECRET", box_.dir.join("secret.k"))
 		.env("REVOKED_PATH", box_.dir.join("revoked.json"))

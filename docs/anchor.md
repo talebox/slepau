@@ -1,9 +1,9 @@
-# The anchor — media grows tiers, bytes converge
+# The anchor — kurji grows tiers, bytes converge
 
 > **Status: built, M0a through M7** — the spine, tiers, the reference
-> registry (`slepau/chunk/src/claims.rs`, `slepau/media/src/db/tree.rs`),
+> registry (`slepau/chunk/src/claims.rs`, `slepau/kurji/src/db/tree.rs`),
 > `dacru ingest`/`adopt`/`watch`, the `hosts/` and `tree/` rooms, the
-> attic and filing rooms in the media island, lanli's tiers (`docs/lanli.md`).
+> attic and filing rooms in the kurji island, lanli's tiers (`docs/lanli.md`).
 > Gated by `slepau/talebox/tests/it/{ingest,adopt,mount_*,filing,lanli,
 > progra,anchor_blind_*}.rs`. The history window it parks lives in
 > `docs/dacru.md` §History. Kept as the record of why.
@@ -16,7 +16,7 @@ anchor, and a census of interoperability seams — each kept only because
 it has multiple customers. It supersedes the same-day `sorcu` draft (a
 separate archive slepau), reversed below with reasons. Companions:
 `docs/dacru.md` (the mount this feeds, and §History — the retention
-window promoted from parked here), `docs/media_planner.md` (the planner
+window promoted from parked here), `docs/kurji_planner.md` (the planner
 this deliberately does *not* touch).
 
 The founding itch, in one move: **invert ownership.** Today a personal
@@ -54,7 +54,7 @@ The doctrine, stated once:
 
 > **Bytes converge; meaning stays home; derived rebuilds.**
 
-All immutable bytes flow into media — the closure anchor
+All immutable bytes flow into kurji — the closure anchor
 (`docs/ui/interiors.md`) finally living up to the name. Every service
 keeps its own journaled record dataset: records are small, and small
 things federate. Anything derivable is never replicated, only rebuilt.
@@ -69,19 +69,19 @@ directories, and why every closure below is a walk.
 
 Each slepau then earns its keep with the one thing that is *not*
 storage: chunk with extraction and the graph, tavla with the
-inference/tool gateway, media with the anchor plus the planner, lanli
+inference/tool gateway, kurji with the anchor plus the planner, lanli
 with recomputable meaning, dacru with the syscall boundary. A service
 that would earn its keep only by holding bytes does not get to exist —
 which is exactly what killed the sorcu draft.
 
 What "backend" therefore means, split so the trick question stays
-answered: chunk and tavla anchor their *bytes* in media by reference
+answered: chunk and tavla anchor their *bytes* in kurji by reference
 (they already do — chunk embeds media ids, tavla's images were headed
 here by plan). Their *records* never move: pushing constantly-edited
 KB texts through a content-addressed immutable store buys nothing
 (content addressing pays on stable content) and builds the broker the
 reflex exists to kill. References cross services; reads don't hop —
-the client resolves ids (`/x/{id}`, `Resolve.svelte`), and media being
+the client resolves ids (`/x/{id}`, `Resolve.svelte`), and kurji being
 the byte anchor must never make it a runtime dependency for chunk
 serving a note.
 
@@ -92,12 +92,12 @@ bursts; tavla-conversations-as-chunks — conversations have their own
 semantics (roles, tool calls, streaming) that chunk's extractor would
 mangle, and tavla earns its keep with the gateway regardless.
 
-## Why media — the reversal, recorded honestly
+## Why kurji — the reversal, recorded honestly
 
 The first draft made the archive its own slepau, off four facts read
-in `media/src/db/`:
+in `kurji/src/db/`:
 
-| media fact | archive requirement |
+| kurji fact | archive requirement |
 |---|---|
 | `_tick` pre-warms thumbnails + transcodes on every `add` | 200k photos must **not** enqueue weeks of CPU |
 | `DBData { media: Vec<Media> }` savefile; `backup_service` seals the whole serialized DB per settle | 2M records need journal-shaped persistence |
@@ -109,7 +109,7 @@ separation is a **forever cost**: two dedup domains (the same photo in
 the gallery and the sweep, twice, under two ids), promotion as
 byte-copying machinery between services, and two identity spaces for
 the same matter — the closure anchor split in half, with exports, pins
-and `/x/{id}` following both forever. Resolved inside media instead:
+and `/x/{id}` following both forever. Resolved inside kurji instead:
 
 - `_tick` gates on **tier** — it already filters by `TaskCriteria`;
   tier is one more criterion, not surgery.
@@ -122,7 +122,7 @@ and `/x/{id}` following both forever. Resolved inside media instead:
 
 One doctrine refinement, stated rather than snuck: "the counter refuses
 folders — hierarchy over matter is chunk's job" (`docs/dacru.md`)
-remains true **at the counter**. The gallery views and dacru's media
+remains true **at the counter**. The gallery views and dacru's kurji
 room stay flat; hierarchy over *curated* matter stays chunk's (albums
 are chunks — see the seam census). The attic wing holds trees because
 its hierarchy is the artifact being archived: a filesystem's tree is
@@ -207,7 +207,7 @@ Two roots, different contracts:
 
 Blob GC is mark-and-sweep from both roots plus receipts plus the
 reference registry (next section), and never automatic on unlink. As
-built (2026-09-07) it is media's orphan sweep, `db::def::orphan_sweep`,
+built (2026-09-07) it is kurji's orphan sweep, `db::def::orphan_sweep`,
 run with the other boot sweeps and keyed on the record index: a blob no
 record holds is counted at once and removed only once it has sat past
 the history window, and each pass writes one `media_orphans` row —
@@ -232,7 +232,7 @@ claim this box holds the bytes.
 
 ## The reference registry — the mega-seam
 
-Media's dedup already gives a record **multiple owners** (`add_owner`,
+kurji's dedup already gives a record **multiple owners** (`add_owner`,
 used when an upload dedups to existing content). Generalize owner from
 "user" to "user *or* service claim": when chunk persists a value
 embedding `babab_dabab`, chunk registers as an owner; when the
@@ -270,7 +270,7 @@ nobody implements anything, the walker just reads tables.
 
 Honesty line, inherited: the cross-service cut is per-dataset
 consistent, never transactional — a reference can dangle by one head
-cadence (`talebox_plan.md` accepts this for tavla→media already).
+cadence (`talebox_plan.md` accepts this for tavla→kurji already).
 Anchoring more bytes widens where that's true; owner registration is
 what keeps it bounded and repairable.
 
@@ -312,16 +312,17 @@ Throughput honesty: hashing is disk-bound; a LAN moves 100MB/s–1GB/s.
 A 1TB first ingest is an overnight job, once per machine, resumable at
 any interruption. Every later run is incremental by the have-protocol.
 
-## The mount — the attic in dacru's media room
+## The mount — the attic in dacru's kurji room
 
 The room maps 1:1 because the tree is already FS-shaped: `readdir` is
 the range scan, `stat` the point lookup, xattr badges carry ids like
 the chunk room. Per root:
 
-- **the counter** — `media/`, flat, curated tier only: the gallery's own
-  paged view as files, placeholders that fault in on `open()`, births
-  through the gallery's upload door, and `dacru pin` to fetch ahead
-  (`docs/dacru.md` §The media room; built 2026-09-07).
+- **the counter** — `kurji/` (`media/` when this was written), flat,
+  curated tier only: the gallery's own paged view as files, placeholders
+  that fault in on `open()`, births through the gallery's upload door,
+  and `dacru pin` to fetch ahead
+  (`docs/dacru.md` §The kurji room; built 2026-09-07).
 - **`hosts/`** — read-only; placeholders with correct `st_size`;
   fault-in on `open()` through the client blob cache (dacru M3's
   machinery, shared). *Your old laptop, grep-able from your new one.*
@@ -393,7 +394,7 @@ Cheap doctrine wins, no machinery:
 
 - **Albums are chunks.** "Hierarchy over curated matter is chunk's
   job" taken literally: an album/playlist is a note embedding media
-  ids, rendered as a gallery by Resolve. Media stays flat; no new
+  ids, rendered as a gallery by Resolve. kurji stays flat; no new
   dataset. (Zarci's product pages are already this pattern.)
 - **Receipts are bytes.** A receipt never changes, so it converges: an
   immutable blob in the anchor, a tree entry under
@@ -511,7 +512,7 @@ underwater; only places and verbs surface.
   Anna-on-Linux-with-FUSE; her brother on a phone couldn't *see* the
   attic at all, and "why isn't my ingested photo in my gallery?" reads
   as a bug to anyone whose mental model is "my photos." Disposition:
-  **M2b** — a humble read-only attic browser in the media island
+  **M2b** — a humble read-only attic browser in the kurji island
   (tree + facets), with on-demand thumbnails. Never mass-promotion,
   which would re-trigger the pre-warm avalanche the tiers exist to
   prevent. The parked thumbnail question became load-bearing.
@@ -554,7 +555,7 @@ at M0b, not bolted on at M5. Until it lands: **v1's honest promise is "your file
 are off the laptops, deduped, receipted, on the household's biggest
 disk"** — already more backup than the status quo — and box-loss
 protection for the attic arrives with the pool blob story, named as
-the gap it is. Single-writer holds throughout: one media owns the
+the gap it is. Single-writer holds throughout: one kurji owns the
 anchor; every dacru journals to it like any client.
 
 ## Milestones — each pays alone
@@ -564,8 +565,8 @@ lands; the risk is named where it lives.
 
 1. **M0a — blobs grow up.** Fanout dirs, full blake3 on records
    (boot sweep rehashes; `digest_to_quint` stays for filenames), boot
-   scan demoted to repair tool. Media boots instantly at any scale.
-   Gate: `agent test media`; existing uploads/serving unchanged.
+   scan demoted to repair tool. kurji boots instantly at any scale.
+   Gate: `agent test kurji`; existing uploads/serving unchanged.
 2. **M0b — the spine transplant.** redb behind the existing `DB` API;
    savefile imported on first boot. The mutation log rides the
    transplant: an op-log table beside the state tables, written from
@@ -573,7 +574,7 @@ lands; the risk is named where it lives.
    both read it, and retrofitting a journal onto snapshot-shaped
    state would be a second transplant. **The one step that can
    regress a working service** — the planner, stand-ins, public tier
-   and xaccel are subtle; the media tests plus the `it` suites are
+   and xaccel are subtle; kurji's tests plus the `it` suites are
    the gate, and the API staying fixed is the mitigation.
 3. **M0c — tiers.** The field, tick-gating, view-gating, the `shared`
    wall (type-level), public-post births curated only. Gate: a `kept`
@@ -591,7 +592,7 @@ lands; the risk is named where it lives.
    fault-in on open (shares dacru M3's blob cache). Gate: grep the old
    laptop from the new one; a file manager browses 100k-file dirs
    without stutter.
-7. **M2b — the attic's web door.** A read-only browser in the media
+7. **M2b — the attic's web door.** A read-only browser in the kurji
    island: the tree, the facets, on-demand thumbnails (the planner's
    second customer arrives — decide lift-as-crate vs a minimal
    resizer here, closing that parked question). The strain test's
@@ -621,7 +622,7 @@ every sync tool ever built. M5 is the only research-flavored piece,
 and it arrives holding an undo button and a budget.
 
 Validation stays cheap: the spine, tree ops, ladder and registry are
-pure and unit-testable in-crate; `agent test media` plus the `it`
+pure and unit-testable in-crate; `agent test kurji` plus the `it`
 suites gate the transplant. The fed lanes are not for this — dacru
 talks to one node like any client, and nothing here touches placement.
 

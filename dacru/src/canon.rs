@@ -19,7 +19,7 @@
 //! [`Op`] per fsync'd line, paths not ids, since server ids don't exist
 //! until an op lands — and the syscall answers there: **the ack is the
 //! journal**. The bracketed half is the courier's ([`crate::drain`]):
-//! FIFO into media's `tree/` write doors, offline just a slower drain,
+//! FIFO into kurji's `tree/` write doors, offline just a slower drain,
 //! a refused op (a collision another machine won) surfaced, dropped, and
 //! the view converging back on the node's truth. What the drainer
 //! settles, the room folds in at its next syscall ([`Self::settle`]).
@@ -1229,7 +1229,7 @@ mod tests {
 		// The drainer's first pass, nudged by the close: have, then the name
 		assert!(room.courier.settle(PATIENT), "the pass ends");
 		room.settle();
-		assert_eq!(door.asked(), vec!["/media/ingest/have", "/media/tree/link"]);
+		assert_eq!(door.asked(), vec!["/kurji/ingest/have", "/kurji/tree/link"]);
 		assert_eq!(room.pending_count(), 1, "the 401 must not drop the op");
 		assert_eq!(spooled(&room), 1, "…nor sweep its bytes");
 		assert_eq!(room.nodes[&ino].id, None, "nothing landed yet");
@@ -1296,9 +1296,9 @@ mod tests {
 		assert_eq!(room.release(ino), Ok(()));
 		assert_eq!(room.drain(), 1);
 		assert_eq!(door.asked(), vec![
-			"/media/ingest/have",
-			"/media/tree/rm",
-			"/media/tree/link"
+			"/kurji/ingest/have",
+			"/kurji/tree/rm",
+			"/kurji/tree/link"
 		]);
 		assert_eq!(room.pending_count(), 0);
 		assert_eq!(room.nodes[&ino].id.as_deref(), Some("new_id"));
@@ -1360,9 +1360,9 @@ mod tests {
 		assert_eq!(
 			door.asked(),
 			vec![
-				"/media/ingest/have",
-				"/media/ingest/blobs",
-				"/media/tree/link"
+				"/kurji/ingest/have",
+				"/kurji/ingest/blobs",
+				"/kurji/tree/link"
 			],
 			"the birth lands whole"
 		);
@@ -1384,7 +1384,7 @@ mod tests {
 		let room = room_at(&door, &dir, None, PATIENT);
 		assert!(room.courier.drain(PATIENT));
 		assert_eq!(room.pending_count(), 0, "carried out at the next mount");
-		assert_eq!(door.asked(), vec!["/media/tree/mkdir"]);
+		assert_eq!(door.asked(), vec!["/kurji/tree/mkdir"]);
 	}
 
 	/// DACRU-7 is the chunks room's rule alone: this room carries files,

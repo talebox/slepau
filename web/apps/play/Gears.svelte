@@ -105,9 +105,9 @@
 
 	// ── scene 2: the machine ──
 
-	const APPS = ["auth", "chunk", "media", "vreji"];
+	const APPS = ["auth", "chunk", "kurji", "vreji"];
 	// the sizes the machine is drawn at today (Home.svelte), as gear ratios
-	const SIZES = { vreji: 18 / 26, auth: 20 / 26, chunk: 24 / 26, media: 1 };
+	const SIZES = { vreji: 18 / 26, auth: 20 / 26, chunk: 24 / 26, kurji: 1 };
 	let jams = [];
 	let stop = false;
 	let m_safety = "ok";

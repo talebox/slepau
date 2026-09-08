@@ -137,7 +137,7 @@ app run              # build web + app_dist + cargo tauri dev, on the front door
 app run --node http://localhost:8000 --data .tmp/app
 app run --dev-server # the CLI's :1430 server instead (no node paths)
 app run --bundled    # build a real binary and run *that* (asset protocol)
-stack up / stack down  # the throwaway node: auth + chunk + media + nginx :8123
+stack up / stack down  # the throwaway node: auth + chunk + kurji + nginx :8123
 app build            # release binary; `release publish --desktop` wraps it
                      # into a pacman package (app/pkg/PKGBUILD)
 app android          # APK; --debug for an unsigned sideload
@@ -175,7 +175,7 @@ panic inside `generate_context!`), and `**/dist/**` is gitignored. So:
 	| `/web/…` | `web/dist/…` (every hashed asset, untouched) |
 
 	**`/app` is where the app lands**, once there's a node and a token — the
-	same front door a browser gets, with chunk and media as islands inside it
+	same front door a browser gets, with chunk and kurji as islands inside it
 	rather than doors of their own. Their standalone pages stay embedded: they
 	are what `?path=` and an old link still resolve to.
 
@@ -195,13 +195,13 @@ panic inside `generate_context!`), and `**/dist/**` is gitignored. So:
 	in the tree where routing lives twice. Everything the two copies disagree
 	about shows up as a puzzle:
 
-	- a page we *don't* embed (vreji, samn, zarci, and auth and media until
+	- a page we *don't* embed (vreji, samn, zarci, and auth and kurji until
 	  they are islands) arrives from the node referring to the node's assets,
 	  and in the dev lane those aren't even the same files — nginx serves
 	  `web/dist_watch`, the binary embeds `web/dist`, so the hashes differ.
 	  The bundle answers `index.html` to the miss and the webview gets HTML
 	  where it expected a module: `SyntaxError: Unexpected token '<'`;
-	- `PAGES` in `protocol.rs` lists `/auth/app` and `/media/app` as ours
+	- `PAGES` in `protocol.rs` lists `/auth/app` and `/kurji/app` as ours
 	  while `app_dist` embeds neither, so they fall through to the root
 	  `index.html` — the first-run screen, which is signed in, which hands
 	  over to `/app`. An app that bounces you home for no visible reason.
@@ -226,25 +226,25 @@ and to route the same table nginx does:
 
 | Request | Answered by |
 |---|---|
-| `/auth/…`, `/chunk/…`, `/media/…`, `/vreji/…`, `/zarci/…`, `/samn/…` | the node, over `client`'s HTTP client, with the core's cookie |
-| …minus `/chunk/app`, `/chunk/`, `/auth/app`, `/media/app` | the embedded bundle — these are pages we host |
+| `/auth/…`, `/chunk/…`, `/kurji/…`, `/vreji/…`, `/zarci/…`, `/samn/…` | the node, over `client`'s HTTP client, with the core's cookie |
+| …minus `/chunk/app`, `/chunk/`, `/auth/app`, `/kurji/app` | the embedded bundle — these are pages we host |
 | everything else | the embedded bundle, resolved exactly as before |
 
 The reason it lives here and not in the bridge is that **an element load is
-not a `fetch`**. `<img src="/media/…">` never reaches `globalThis.fetch`, and
+not a `fetch`**. `<img src="/kurji/…">` never reaches `globalThis.fetch`, and
 neither does `srcset`, `<source>`, `<video poster>`, `<audio src>`,
 `<object data>`, a CSS `background-image: url(…)`, a `<a download>` click,
 `EventSource`, an XHR, or a `Request` object the fetch patch deliberately
 declines to touch. Patching each of those is a list to keep up with; owning
 the protocol is not a list at all. It is also every slepau at once rather than
-just media — `/auth/user/<id>/photo` and anything vreji or zarci embeds ride
+just kurji — `/auth/user/<id>/photo` and anything vreji or zarci embeds ride
 the same door.
 
 What it does with a request:
 
 - **Method, query and headers travel.** `Range` and the conditional headers go
   out as they came in, so seeking a video and revalidating a thumbnail behave
-  the way they do in a browser, and the status comes back untouched — media's
+  the way they do in a browser, and the status comes back untouched — kurji's
   `202 Accepted` + `Retry-After` for a build it predicts will be slow still
   reaches `Media.svelte`'s `on_error`/`retry_after` loop.
 - **`accept-encoding` is dropped.** This client is built without the gzip and
@@ -293,22 +293,22 @@ Two decisions worth knowing:
   text over IPC and the bridge delivers `{data: <string>}`. `on_message(text)`
   and chunk's `store.js` override behave exactly as in a browser, and the
   brotli path stays load-bearing there, where the node really does send bytes.
-- **The core carries chunk's stream, media's and tavla's; the rest are
+- **The core carries chunk's stream, kurji's and tavla's; the rest are
   refused, not re-pointed.** A page holds more than one `SocketDB`: chunk's
-  editor pulls in `AllSelectable.svelte`, which brings media's store and its
-  `/media/stream`, and the chat island holds `/tavla/stream` for the views
+  editor pulls in `AllSelectable.svelte`, which brings kurji's store and its
+  `/kurji/stream`, and the chat island holds `/tavla/stream` for the views
   every device of a member shares (`slepau/tavla/readme.md`). All are
   carried, and **every message names its stream** in both directions
   — `socket_send(text, stream)` on the way out, `{stream, text}` on
   `talebox://socket` on the way back. That is not decoration: every core
   message reaches every bridge socket, and two `SocketDB`s each numbering
-  their ids from 1 would otherwise answer each other's requests. media's and
+  their ids from 1 would otherwise answer each other's requests. kurji's and
   tavla's are *secondary* connections (`Config::primary` is false,
   `SECONDARY_STREAMS`): they carry reads, skip the whoami probe and the seal
   poll, and each feeds its **own** cache (`media_cache.json`,
   `tavla_cache.json`) — `user` and `views/…` exist on every service, and one
   map would hand the editor somebody's photo stats as a note. A namespace
-  each is what lets media's lists and tavla's transcripts answer last-known
+  each is what lets kurji's lists and tavla's transcripts answer last-known
   offline the way chunk's notes do (docs/offline.md). tavla's writes are
   doors (PATCH/DELETE) and its tokens are SSE, both through the bridge's
   `fetch` and the front door, so nothing on its stream is ever a write.
@@ -327,7 +327,7 @@ Two decisions worth knowing:
   is `pending().state`, which the honesty widget renders — it can say
   "offline" without anybody spinning.
 - The bridge also patches the **global `fetch`** for node paths only
-  (`/auth/…`, `/chunk/…`, `/media/…`, minus the pages the shell serves).
+  (`/auth/…`, `/chunk/…`, `/kurji/…`, minus the pages the shell serves).
   `web/common/stores/user.ts` calls the bare global, and inside the shell that
   would otherwise hit Tauri's asset protocol and get `index.html` back with a
   cheerful 200. Asset requests keep the real `fetch`; `Request` objects do
@@ -416,9 +416,9 @@ full value rather than re-implementing chunk's diff, so the next write's
 
 The journal's second consumer, and the first that isn't a note. It was chosen
 because it is stage-proof by construction: immutable content can't conflict,
-and media's `by_hash` dedup already makes a re-POST a no-op.
+and kurji's `by_hash` dedup already makes a re-POST a no-op.
 
-An upload is a `POST /media/media`, so it goes through the bridge's `fetch`
+An upload is a `POST /kurji/media`, so it goes through the bridge's `fetch`
 like every other request. The change is what happens when that POST *doesn't
 come back*:
 
@@ -447,11 +447,11 @@ come back*:
 
 Retrying is the point, not the risk. Before each POST the core writes a
 `<file>.try` marker, so a retry after a lost answer *knows* it is one and the
-app is told `duplicate` rather than `created` — media answers a `by_hash` hit
+app is told `duplicate` rather than `created` — kurji answers a `by_hash` hit
 exactly as it answers a store, so it can't tell us. The journal's op id rides
 along as `x-talebox-op`, which makes the two attempts one request wherever
 anybody is reading logs. Acceptance item 8 (`web/e2e/media_offline.test.js`)
-drives the whole thing against a live media: airplane mode, kill -9, reconnect,
+drives the whole thing against a live kurji: airplane mode, kill -9, reconnect,
 retry, one photo.
 
 ## Data on disk
@@ -465,12 +465,17 @@ nodes/<node-slug>/journal         the queue (append-only, fsync per append)
 nodes/<node-slug>/cache.json
 nodes/<node-slug>/token           owner-only file (client::secret::FileToken)
 nodes/<node-slug>/spool/          queued photos' bytes, one file per upload
-nodes/<node-slug>/media.journal   media's connection needs one; it stays empty
-nodes/<node-slug>/media_cache.json  media's last-known answers, its own namespace
+nodes/<node-slug>/media.journal   kurji's connection needs one; it stays empty
+nodes/<node-slug>/media_cache.json  kurji's last-known answers, its own namespace
 nodes/<node-slug>/deletes.json    notes deleted offline, waiting for the node
 nodes/<node-slug>/notices.json    what this device has already said (told-set)
 nodes/<node-slug>/media_blobs/    viewed media bytes, a capped LRU (256 MiB)
 ```
+
+The three `media*` names are **on disk and stay spelled that way** — the
+service renamed to `kurji`, its data at rest did not. Renaming them would
+make every installed app throw away the cache and blobs it already has for
+nothing.
 
 One directory per node, so pointing the app somewhere else never mixes two
 queues, two caches or two tokens — and never hands one node's cookie to
@@ -497,7 +502,7 @@ The token is a file behind whatever full-disk encryption the device has —
 
 ```nu
 source scripts/source.nu
-app stack            # nginx + auth + chunk + media under .tmp/app_stack, then the app
+app stack            # nginx + auth + chunk + kurji under .tmp/app_stack, then the app
 app stack --bundled  # …running the app we *ship*, not the dev loop (read on)
 ```
 
@@ -520,7 +525,7 @@ It does **not** write its own nginx config, and it doesn't template anybody
 else's either: it calls `nginx render stack`, the same renderer every other
 lane uses, which turns `config/routes.toml` into a complete disposable prefix
 dir under `.tmp/app_stack/`. Same front-door layout, ports from the table's
-`stack` lane (+120: auth 4121, chunk 4122, media 4123, vreji 4124), nginx
+`stack` lane (+120: auth 4121, chunk 4122, kurji 4123, vreji 4124), nginx
 unprivileged on 8123 — so a dev stack on 4001-4003 can keep running. No
 tracked file is touched.
 
@@ -539,7 +544,7 @@ cached the bad responses under the same hashed URLs.)
 or against the ordinary dev loop, which is one command now:
 
 ```nu
-dev up         # terminal 1 — web watch + nginx :8000 + auth/chunk/media
+dev up         # terminal 1 — web watch + nginx :8000 + auth/chunk/kurji
 app run        # terminal 2 — node defaults to http://localhost:8000
 ```
 
@@ -554,7 +559,7 @@ With no `devUrl` in `tauri.conf.json`, the Tauri CLI starts **its own dev
 server** and points the webview at it — `http://127.0.0.1:1430`, an origin the
 front door never sees. Every difference below followed from that, and the last
 one is fatal now that the door exists: a custom protocol handler is not
-reached from an http origin, so `<img src="/media/…">` cannot resolve there at
+reached from an http origin, so `<img src="/kurji/…">` cannot resolve there at
 all.
 
 So `app run` passes **`--no-dev-server`**: the webview loads
@@ -619,15 +624,15 @@ from the browser.
   `client/src/conn.rs` (`generate_key()` + four headers) and covered
   end-to-end by `web/e2e/core.test.js`, which drives the same `conn` against
   a live chunk.
-- ~~**Media bytes.** `<img src="/media/…">` is an element load, not a `fetch`,
+- ~~**Media bytes.** `<img src="/kurji/…">` is an element load, not a `fetch`,
   so it hits the asset protocol and doesn't resolve.~~ Fixed by owning the
-  protocol instead of shimming the elements — see "The front door". Media's
+  protocol instead of shimming the elements — see "The front door". kurji's
   stream, its uploads and now its pixels are all carried, and so is every
   other slepau's.
-- ~~**Offline media reads.** media's connection feeds no cache — resource names
+- ~~**Offline media reads.** kurji's connection feeds no cache — resource names
   collide with chunk's — so a photo *list* fails honestly with no network
   instead of showing the last one, and the front door answers an `<img>` with
-  a `503` rather than the bytes it fetched last week.~~ Fixed by giving media
+  a `503` rather than the bytes it fetched last week.~~ Fixed by giving kurji
   its own cache namespace (`media_cache.json`) and viewed bytes a capped disk
   LRU (`blob_cache.rs`, keyed by path + query, 256 MiB, ranges never cached) —
   see docs/offline.md. Bytes never seen from this device still need the node.

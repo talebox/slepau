@@ -90,14 +90,14 @@ async fn a_service_broadcast_is_tagged_with_that_service() {
 	let plane = plane();
 	let mut peer = plane.wire().subscribe();
 	let (_shutdown, shutdown_rx) = watch::channel(());
-	let media: ResourceSender = broadcast::channel(8).0;
-	plane.join("media", media.clone(), shutdown_rx);
+	let kurji: ResourceSender = broadcast::channel(8).0;
+	plane.join("kurji", kurji.clone(), shutdown_rx);
 
-	media.send(ResourceMessage::from("media")).unwrap();
+	kurji.send(ResourceMessage::from("media")).unwrap();
 	let Some(Wire::Ping(ping)) = out(&mut peer).await else {
-		panic!("media's broadcast never crossed")
+		panic!("kurji's broadcast never crossed")
 	};
-	assert_eq!(ping.service, "media");
+	assert_eq!(ping.service, "kurji");
 }
 
 // ── inbound: the right service, and no further ─────────────────────────
@@ -107,17 +107,17 @@ async fn a_peer_ping_lands_on_the_right_services_fanout() {
 	let plane = plane();
 	let (_shutdown, shutdown_rx) = watch::channel(());
 	let chunk: ResourceSender = broadcast::channel(8).0;
-	let media: ResourceSender = broadcast::channel(8).0;
-	let (mut to_chunk, mut to_media) = (chunk.subscribe(), media.subscribe());
+	let kurji: ResourceSender = broadcast::channel(8).0;
+	let (mut to_chunk, mut to_kurji) = (chunk.subscribe(), kurji.subscribe());
 	plane.join("chunk", chunk, shutdown_rx.clone());
-	plane.join("media", media, shutdown_rx);
+	plane.join("kurji", kurji, shutdown_rx);
 
 	let ping = crossed(Ping::of("chunk", &ResourceMessage::from("chunks")));
 	assert_eq!(plane.deliver_ping(ping), Delivered::Applied);
 
 	assert_eq!(to_chunk.try_recv().unwrap().message.resource, "chunks");
 	assert!(
-		to_media.try_recv().is_err(),
+		to_kurji.try_recv().is_err(),
 		"a ping on the wrong channel wakes an app that has nothing to \
 		 re-request, and leaves the one that does asking nothing"
 	);
@@ -262,16 +262,16 @@ async fn a_revoke_closes_that_users_sockets_on_every_carried_service() {
 	let plane = plane();
 	let (_shutdown, shutdown_rx) = watch::channel(());
 	let chunk: ResourceSender = broadcast::channel(8).0;
-	let media: ResourceSender = broadcast::channel(8).0;
-	let (mut to_chunk, mut to_media) = (chunk.subscribe(), media.subscribe());
+	let kurji: ResourceSender = broadcast::channel(8).0;
+	let (mut to_chunk, mut to_kurji) = (chunk.subscribe(), kurji.subscribe());
 	plane.join("chunk", chunk, shutdown_rx.clone());
-	plane.join("media", media, shutdown_rx);
+	plane.join("kurji", kurji, shutdown_rx);
 
 	plane.close_sessions(users(&["grandma"]));
 
 	// Both, because a token carries a username and nothing else: whichever
 	// app the stolen phone has open is the one that has to let go.
-	for (service, rx) in [("chunk", &mut to_chunk), ("media", &mut to_media)] {
+	for (service, rx) in [("chunk", &mut to_chunk), ("kurji", &mut to_kurji)] {
 		let m = rx
 			.try_recv()
 			.unwrap_or_else(|err| panic!("{service} heard nothing: {err}"));

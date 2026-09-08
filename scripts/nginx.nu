@@ -182,21 +182,21 @@ location /login {
 }"
 }
 
-# The one include both media-routing hosts emit; the file itself is rendered
+# The one include both kurji-routing hosts emit; the file itself is rendered
 # once per prefix (docs/dedup_2026-08-30.md 2.11).
 def media_internal_include []: nothing -> string {
-	$"# Internal-only sendfile\(\) targets, inert unless media sets MEDIA_XACCEL\ninclude sites/media.internal;"
+	$"# Internal-only sendfile\(\) targets, inert unless kurji sets MEDIA_XACCEL\ninclude sites/media.internal;"
 }
 
-# Media's routes on a host that isn't media's own — the same api + stream
-# blocks media's own door gets (docs/dedup_2026-08-30.md 2.11), so a
+# kurji's routes on a host that isn't kurji's own — the same api + stream
+# blocks kurji's own door gets (docs/dedup_2026-08-30.md 2.11), so a
 # header or timeout fix lands on every host that embeds photos.
-def media_locations [ctx: record]: nothing -> string {
-	let media = $ctx.routes.slepau.media
-	let up = $"http://127.0.0.1:($media.port + $ctx.offset)"
+def kurji_locations [ctx: record]: nothing -> string {
+	let kurji = $ctx.routes.slepau.kurji
+	let up = $"http://127.0.0.1:($kurji.port + $ctx.offset)"
 	join_blocks [
-		$"# Media, for the photos embedded in a page\n(api_location $media '/media' $ctx)"
-		(stream_location "= /media/stream" $up --rewrite "/stream")
+		$"# kurji, for the photos embedded in a page\n(api_location $kurji '/kurji' $ctx)"
+		(stream_location "= /kurji/stream" $up --rewrite "/stream")
 		(media_internal_include)
 	]
 }
@@ -240,8 +240,8 @@ def subdomain_host [name: string, svc: record, ctx: record]: nothing -> string {
 	if $name != "auth" { $blocks = ($blocks | append (auth_location $ctx)) }
 	$blocks = ($blocks | append (web_location $ctx))
 	$blocks = ($blocks | append (login_location $ctx))
-	if ($svc | get -o media | default false) {
-		$blocks = ($blocks | append (media_locations $ctx))
+	if ($svc | get -o kurji | default false) {
+		$blocks = ($blocks | append (kurji_locations $ctx))
 	}
 	server_block $name $"~^($name)" false (join_blocks $blocks) $ctx
 }
@@ -255,13 +255,13 @@ def front_host [ctx: record]: nothing -> string {
 		$blocks = ($blocks | append (page_block $page.matcher $page.file $ctx.web))
 	}
 
-	mut has_media = false
+	mut has_kurji = false
 	for name in ($front | get -o slepau | default []) {
 		let svc = ($ctx.routes.slepau | get $name)
 		$blocks = ($blocks | append $"# ── ($name) ──\n(svc_locations $name $svc $"/($name)" $ctx)")
-		if $name == "media" { $has_media = true }
+		if $name == "kurji" { $has_kurji = true }
 	}
-	if $has_media {
+	if $has_kurji {
 		$blocks = ($blocks | append (media_internal_include))
 	}
 
@@ -358,7 +358,7 @@ def relay_host [ctx: record]: nothing -> string {
 	let lasna = $ctx.routes.slepau.lasna
 	let up = $"http://127.0.0.1:($lasna.relay.client)"
 	# A *regex* here on purpose: what travels this server is another box's
-	# whole path shape, so `/chunk/stream` and `/media/stream` upgrade too.
+	# whole path shape, so `/chunk/stream` and `/kurji/stream` upgrade too.
 	let body = $"location / {
 	proxy_pass ($up);
 	include sites/slepau.part;
@@ -450,12 +450,12 @@ export def "nginx render" [
 	let web_root = ($web | default $base.web)
 
 	# Absolute: nginx resolves an alias against its prefix, not the service's cwd.
-	let media_conf = if $flavor == "dev" { (open config/media/dev.toml) } else { {} }
+	let kurji_conf = if $flavor == "dev" { (open config/kurji/dev.toml) } else { {} }
 	let m_dir = ($media_dir | default (
-		if $flavor == "dev" { $"($root)/($media_conf.MEDIA_FOLDER)" } else { "/srv/media" }
+		if $flavor == "dev" { $"($root)/($kurji_conf.MEDIA_FOLDER)" } else { "/srv/media" }
 	))
 	let m_cache = ($media_cache_dir | default (
-		if $flavor == "dev" { $"($root)/($media_conf.CACHE_FOLDER)" } else { "/srv/media_cache" }
+		if $flavor == "dev" { $"($root)/($kurji_conf.CACHE_FOLDER)" } else { "/srv/media_cache" }
 	))
 
 	# A box without the module degrades instead of refusing to start: Parcel
@@ -492,10 +492,10 @@ export def "nginx render" [
 
 	let banner = $"# Rendered by scripts/nginx.nu from config/routes.toml \(flavor: ($flavor)\).\n# Do not edit — edit the table.\n"
 
-	$"($banner)client_max_body_size ($routes.slepau.media.max_body);\n"
+	$"($banner)client_max_body_size ($routes.slepau.kurji.max_body);\n"
 	| save --force $"($dir)/sites/media.part"
 
-	$"($banner)# X-Accel-Redirect targets for the media service \(docs/media-planner.md\).
+	$"($banner)# X-Accel-Redirect targets for the kurji service \(docs/kurji_planner.md\).
 #
 # `internal` means neither is reachable from outside; only an upstream
 # redirect can enter them. Two of them, because originals and artifacts are

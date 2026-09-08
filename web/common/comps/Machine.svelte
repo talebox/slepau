@@ -764,7 +764,7 @@
 	/**
 	 * A takeover owns the screen, and the machine gets out of its way — but not
 	 * by going dark. The surfaces that take the screen are the ones *making the
-	 * news* (chunk's editor is where the autosave lands; media's lightbox is
+	 * news* (chunk's editor is where the autosave lands; kurji's lightbox is
 	 * where a rename does), so hiding the machine there would withhold the one
 	 * fact it exists to carry for exactly as long as you are producing it.
 	 *
@@ -1907,7 +1907,7 @@
 		z-index: 3;
 		pointer-events: none;
 		/* An island's view transitions play in the top layer, above every z this
-		   document can ask for — so a grid swap (media's) would bury the gear for
+		   document can ask for — so a grid swap (kurji's) would bury the gear for
 		   its whole beat, which is exactly when the gear has news: the save that
 		   triggered the swap is the save the gear rolls in to report. A name makes
 		   this layer a group of its own up there (the SelectedButtons rule); the

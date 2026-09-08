@@ -3,7 +3,7 @@
 //!
 //! 0. **Hamming near-dup pictures** — a burst, a retake, a resave: same
 //!    owner, different bytes, dHashes a few bits apart
-//!    (`crate::db::Facts::phash`, media's ask #5). Catches what neither
+//!    (`crate::db::Facts::phash`, kurji's ask #5). Catches what neither
 //!    rung below can: two photos never share a name and are rarely close
 //!    in size, but a burst's frames are visually identical. Free, no
 //!    model, gated to pairs sharing an owner so two households' unrelated

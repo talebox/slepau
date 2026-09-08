@@ -1,6 +1,6 @@
 //! Groups — the unit of judgment (`docs/lanli.md`, "Groups"). Every
 //! content belongs to one group by **provenance**: the drop it came in
-//! with (media's `X-Batch` stamp, and the folder inside the drop when a
+//! with (kurji's `X-Batch` stamp, and the folder inside the drop when a
 //! whole folder was dropped), the ingested directory it sits in, or — for
 //! records that predate the stamp, and for one-file drops — a chain on
 //! the clock. No minimum size, no kind filter: the judgment decides what
@@ -45,7 +45,7 @@ pub fn gaps() -> (u64, u64) {
 /// Where a group came from — its key's shape.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Provenance {
-	/// A person's drop, by media's stamp; `path` is the folder inside the
+	/// A person's drop, by kurji's stamp; `path` is the folder inside the
 	/// drop (empty at the drop's root).
 	Drop { batch: String, path: String },
 	/// An ingested directory — the walked path (`hosts/<machine>/…`).

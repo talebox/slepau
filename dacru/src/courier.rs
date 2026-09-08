@@ -54,7 +54,7 @@ use tokio::sync::{
 
 use crate::{
 	drain::{self, Nudge, TreeQueue, Wake},
-	media as dock,
+	kurji as dock,
 };
 
 /// The longest a syscall may hold the FUSE dispatch thread waiting for
@@ -682,8 +682,8 @@ mod tests {
 			other => panic!("{other:?}"),
 		}
 		assert_eq!(door.asked(), vec![
-			"/media/tree/d/list?limit=10000&after=",
-			"/media/tree/d/list?limit=10000&after=a"
+			"/kurji/tree/d/list?limit=10000&after=",
+			"/kurji/tree/d/list?limit=10000&after=a"
 		]);
 
 		let door = Door::forever(200, r#"{"entries":[],"more":true}"#);
@@ -704,7 +704,7 @@ mod tests {
 			("hosts.rs", include_str!("hosts.rs")),
 			("canon.rs", include_str!("canon.rs")),
 			("facets.rs", include_str!("facets.rs")),
-			("media.rs", include_str!("media.rs")),
+			("kurji.rs", include_str!("kurji.rs")),
 			("fs.rs", include_str!("fs.rs")),
 			("world.rs", include_str!("world.rs")),
 		] {

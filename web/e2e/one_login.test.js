@@ -4,7 +4,7 @@
  * "Universal links — one scheme, any node").
  *
  * One POST to `/login`, one cookie, and then nothing logs in again: auth,
- * chunk and media are asked in turn at the same front door, and the token is
+ * chunk and kurji are asked in turn at the same front door, and the token is
  * checked afterwards to prove none of them quietly issued a new one.
  */
 import { test, before } from "node:test"
@@ -59,7 +59,7 @@ const write_note = async (s, value) => {
 	return id
 }
 
-test("one login is honoured by auth, chunk and media at the same door", async (t) => {
+test("one login is honoured by auth, chunk and kurji at the same door", async (t) => {
 	// auth
 	const me = await read(await req(jar, "/auth/user"))
 	assert.equal(me.status, 200, `auth: ${me.text}`)
@@ -74,12 +74,12 @@ test("one login is honoured by auth, chunk and media at the same door", async (t
 	const got = await read(await req(jar, `/chunk/chunks/${id}`))
 	assert.equal(got.status, 200, `chunk: ${got.text}`)
 
-	// media. `/stats` is behind `auth_required`, so it answers a token and
+	// kurji. `/stats` is behind `auth_required`, so it answers a token and
 	// refuses the absence of one — which is the whole claim being made here.
-	const stats = await read(await req(jar, "/media/stats"))
-	assert.equal(stats.status, 200, `media: ${stats.text}`)
+	const stats = await read(await req(jar, "/kurji/stats"))
+	assert.equal(stats.status, 200, `kurji: ${stats.text}`)
 	const logged_out = new CookieJar()
-	assert.notEqual((await read(await req(logged_out, "/media/stats"))).status, 200)
+	assert.notEqual((await read(await req(logged_out, "/kurji/stats"))).status, 200)
 	assert.equal((await read(await req(logged_out, "/auth/user"))).json.user, "public")
 
 	// Three slepau, still one login: nobody handed out a fresh token on the
@@ -94,7 +94,7 @@ test(
 			? false
 			: "`/x/` is proxied to the node's own front door ([web].port + the lane " +
 				"offset) and this lane answered 502/504 there: `stack up` spawns " +
-				"auth/chunk/media directly and only the one-binary lane runs the door " +
+				"auth/chunk/kurji directly and only the one-binary lane runs the door " +
 				"that decides where an id resolves. Reachable now with `test e2e " +
 				"--one-binary`, and everywhere once the lane can start the talebox " +
 				"binary alongside the services.",

@@ -3,7 +3,7 @@
  *
  * A departed name is identity, not inventory: data is keyed by name
  * everywhere, so whoever gets `bob` next inherits the old bob's chunks,
- * media and vreji lines. `POST /auth/users` therefore refuses a departed
+ * kurji and vreji lines. `POST /auth/users` therefore refuses a departed
  * name for everyone, and `POST /auth/users/{name}/reclaim` hands it over —
  * super only, deliberate, with the password the next holder starts with.
  *

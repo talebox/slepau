@@ -1,7 +1,7 @@
 //! The front door, inside the app.
 //!
 //! Tauri's own `tauri://localhost` handler only knows the embedded bundle, so
-//! `<img src="/media/…">` — an element load, not a `fetch` — used to get
+//! `<img src="/kurji/…">` — an element load, not a `fetch` — used to get
 //! `index.html` back with a cheerful 200. This replaces that handler
 //! (registering `tauri` ourselves makes Tauri skip its own) and routes the
 //! same table nginx does: a **node path** is proxied to the configured node
@@ -78,12 +78,12 @@ const MEDIA_WINDOW: u64 = 4 * 1024 * 1024;
 
 /// Caps an open-ended `Range` on a media GET to [`MEDIA_WINDOW`] bytes.
 ///
-/// Only `/media/…`, only a GET, and only a `Range` that is already there and
+/// Only `/kurji/…`, only a GET, and only a `Range` that is already there and
 /// open-ended: an `<img>` or a download sends no `Range` at all and expects
 /// the whole answer it always got, and a bounded range is the player already
 /// asking for exactly what it wants.
 fn cap_media_range(method: &str, path: &str, headers: &mut [(String, String)]) {
-	if method != "GET" || !path.starts_with("/media/") {
+	if method != "GET" || !path.starts_with("/kurji/") {
 		return;
 	}
 	for (k, v) in headers {
@@ -371,9 +371,9 @@ mod tests {
 	fn the_door_routes_what_nginx_routes() {
 		// The pixels this whole module exists for, in every shape the bundles
 		// ask for them (`UserPhotos.svelte`, `Media.svelte`, `formatting.js`)
-		assert!(is_node_path("/media/babab_dabab"));
-		assert!(is_node_path("/media/media/babab_dabab"));
-		assert!(is_node_path("/media/stream"));
+		assert!(is_node_path("/kurji/babab_dabab"));
+		assert!(is_node_path("/kurji/kurji/babab_dabab"));
+		assert!(is_node_path("/kurji/stream"));
 		// And every other service the door carries, not just media
 		assert!(is_node_path("/auth/user/babab_dabab/photo"));
 		assert!(is_node_path("/chunk/chunks"));
@@ -406,11 +406,11 @@ mod tests {
 		assert!(is_node_path("/chunk/app/babab_dabab"));
 		// The homes the bundle doesn't hold are the node's too
 		assert!(is_node_path("/auth/"));
-		assert!(is_node_path("/media/"));
+		assert!(is_node_path("/kurji/"));
 		// …with or without the trailing slash: `/auth` falling through to the
 		// bundle's index.html was a 200 that lied
 		assert!(is_node_path("/auth"));
-		assert!(is_node_path("/media"));
+		assert!(is_node_path("/kurji"));
 	}
 
 	#[test]
@@ -430,7 +430,7 @@ mod tests {
 			))
 		);
 		// One hop only: a location that is another node path answers for itself
-		assert_eq!(bundle_redirect(&redirect(302, "/media/babab_dabab")), None);
+		assert_eq!(bundle_redirect(&redirect(302, "/kurji/babab_dabab")), None);
 		// An absolute Location is another origin's business
 		assert_eq!(
 			bundle_redirect(&redirect(302, "https://elsewhere/app")),
@@ -512,18 +512,18 @@ mod tests {
 		// full span as a plain 200 — the entire video in this hop's memory.
 		// Capped, it's a 206 the player reads and asks past.
 		assert_eq!(
-			capped("GET", "/media/media/babab_dabab", "bytes=0-"),
+			capped("GET", "/kurji/kurji/babab_dabab", "bytes=0-"),
 			format!("bytes=0-{}", MEDIA_WINDOW - 1)
 		);
 		// A seek's open end gets the same window, from where it starts
 		assert_eq!(
-			capped("GET", "/media/media/babab_dabab", "bytes=1000-"),
+			capped("GET", "/kurji/kurji/babab_dabab", "bytes=1000-"),
 			format!("bytes=1000-{}", 1000 + MEDIA_WINDOW - 1)
 		);
 		// Already bounded, a suffix, or a multi-range: the player asked for
 		// exactly that, and it travels as it came
 		for range in ["bytes=0-1023", "bytes=-500", "bytes=0-1,5-"] {
-			assert_eq!(capped("GET", "/media/media/babab_dabab", range), range);
+			assert_eq!(capped("GET", "/kurji/kurji/babab_dabab", range), range);
 		}
 		// Not media, or not a GET: not this door's business
 		assert_eq!(
@@ -531,19 +531,19 @@ mod tests {
 			"bytes=0-"
 		);
 		assert_eq!(
-			capped("HEAD", "/media/media/babab_dabab", "bytes=0-"),
+			capped("HEAD", "/kurji/kurji/babab_dabab", "bytes=0-"),
 			"bytes=0-"
 		);
 		// No `Range` at all stays that way: an `<img>` or a download expects
 		// the whole 200 it always got
 		let mut headers: Vec<(String, String)> = vec![];
-		cap_media_range("GET", "/media/media/babab_dabab", &mut headers);
+		cap_media_range("GET", "/kurji/kurji/babab_dabab", &mut headers);
 		assert!(headers.is_empty());
 	}
 
 	#[test]
 	fn the_node_answers_for_itself_but_never_hands_over_the_token() {
-		// media's "not yet": the status and Retry-After are the whole message,
+		// kurji's "not yet": the status and Retry-After are the whole message,
 		// and `Media.svelte`'s on_error loop reads them through `retry_after`
 		let out = node_response(http::BytesReply {
 			status: 202,

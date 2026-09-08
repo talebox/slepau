@@ -201,17 +201,17 @@ edge-cropping — both elements are mostly *outside the screen*:
 
 Real tooth counts (`BASE_TEETH = 26`, clamped 10–64,
 `Gears.svelte:76-85`, `:150-153`; sizes hardcoded at
-`Home.svelte:89-104`): **vreji 18, auth 20, chunk 24, media 26**.
+`Home.svelte:89-104`): **vreji 18, auth 20, chunk 24, kurji 26**.
 Ring: `ring_teeth` (`gears.js:88-98`) floors at 55 and planet spacing
 pushes it to **≈70**. Pixel sizes at radius = N·pitch/2π:
 
-| tooth pitch | serration | vreji 18t (r / half-gear) | media 26t (r / half-gear) |
+| tooth pitch | serration | vreji 18t (r / half-gear) | kurji 26t (r / half-gear) |
 |---|---|---|---|
 | 10px | ~6px | 29px / 29×57px | 41px / 41×83px |
 | 14px | ~8px | 40px / 40×80px | 58px / 58×116px |
 | **15px — settled** | **~9px** | **43px / 43×86px** | **62px / 62×124px** |
 
-One tick = one pitch = 360/N of rotation (media 13.8°, vreji 20°) and
+One tick = one pitch = 360/N of rotation (kurji 13.8°, vreji 20°) and
 one pitch of serration travel. Pitch was the one scale **knob** and it
 settled at **15px**, near the top of the 8–16px this doc guessed at.
 Small teeth read as noise
@@ -323,13 +323,13 @@ or tints the machine; if it needs *reading*, it arrives as a card.
   the server already declines to echo to the connection that caused it
   (`SocketCtx::own_ids`), so your own save can never tick twice.
 - **Homework doesn't tick — built.** A remote tick is *someone editing
-  in another room*, and the box working on its own is nobody. media
+  in another room*, and the box working on its own is nobody. kurji
   pings `media/<id>` when a derive task finishes a webp and when a
   probe reads a file's metadata: ingest a thousand photos and that is a
   thousand pitches about work no person did — the gear turning for
   eight minutes, which reads as stuck rather than ambient. So a socket
   carries `quiet_resources`, prefixes whose pings refresh the views
-  that asked for them and tick nothing (media declares `media/`). Same
+  that asked for them and tick nothing (kurji declares `media/`). Same
   idea as `quiet: true` on a read that must be a POST, and the same
   rule: the app declares its own noise, the chrome learns no app's
   vocabulary.
@@ -394,7 +394,7 @@ breadcrumb, a toolbar, a heading. Furniture lays out around the machine
 because the machine is the room's edge and the furniture is in the room.
 
 A **takeover** is not furniture — it replaces the room. Chunk's editor
-and its search, media's lightbox, a drawer, any modal. For those the
+and its search, kurji's lightbox, a drawer, any modal. For those the
 notch discipline is the wrong answer twice: it shifts a screen that had
 nothing to dodge, and it still leaves the gear painted on top of the one
 surface that is supposed to be the only thing you can see or touch.
@@ -876,7 +876,7 @@ by design, so per-node numbers are self-reported and gossiped, and
 live polling is a protocol change; auth's `DocView` is a pure
 projection of the signed doc, so join client-side rather than teaching
 auth to read vreji's database; and label the number as pool-only —
-`pool_bytes` walks `POOL_FOLDER`, media never seals, and on a photo
+`pool_bytes` walks `POOL_FOLDER`, kurji never seals, and on a photo
 box the pool is a small fraction of the truth.
 
 The onward link is nearly free (`GET /vreji/pool_scrub` is a per-pass

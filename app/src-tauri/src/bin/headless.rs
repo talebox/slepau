@@ -56,7 +56,7 @@ enum Cmd {
 		#[serde(default)]
 		tag: Option<String>,
 		method: String,
-		/// Path with its query (`/media/media/babab_dabab?max=500`)
+		/// Path with its query (`/kurji/kurji/babab_dabab?max=500`)
 		path: String,
 		#[serde(default)]
 		headers: Vec<(String, String)>,

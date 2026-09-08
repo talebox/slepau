@@ -2,7 +2,7 @@
 //! came from inside the box.
 //!
 //! The reference registry's transport half (`docs/anchor.md`, M0d): chunk
-//! telling media "this note references these files". Every service on a box
+//! telling kurji "this note references these files". Every service on a box
 //! already loads the box's keypair to *verify* logins ([`KP`] holds both
 //! halves, because `K_SECRET` lives beside `K_PUBLIC` in the same `keys/`
 //! folder), so possession of the signing key is what "inside the box"

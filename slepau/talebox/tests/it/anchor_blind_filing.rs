@@ -149,7 +149,7 @@ fn librarian(box_: &Node, extra: &[(&str, String)]) -> Librarian {
 		.env("K_PUBLIC", p("public.k"))
 		.env("K_SECRET", p("secret.k"));
 
-	// The parent test process runs under the dev env (MEDIA_SOCKET and
+	// The parent test process runs under the dev env (KURJI_SOCKET and
 	// friends point at the dev lane) — scrub every name this child reads
 	// before setting the ones this cell means.
 	for k in [
@@ -158,8 +158,8 @@ fn librarian(box_: &Node, extra: &[(&str, String)]) -> Librarian {
 		"DB_PATH",
 		"CACHE_PATH",
 		"DB_BACKUP_FOLDER",
-		"MEDIA_SOCKET",
-		"MEDIA_URL",
+		"KURJI_SOCKET",
+		"KURJI_URL",
 		"SWEEP_SECS",
 		"UPSTREAM_SMALL_URL",
 		"UPSTREAM_URL",
@@ -203,12 +203,12 @@ fn librarian(box_: &Node, extra: &[(&str, String)]) -> Librarian {
 		("K_NODE".into(), p("lanli_node.k")),
 		("DB_PATH_LOG".into(), p("lanli_vreji_db")),
 		(
-			"MEDIA_URL".into(),
-			format!("http://127.0.0.1:{}", box_.ports.media),
+			"KURJI_URL".into(),
+			format!("http://127.0.0.1:{}", box_.ports.kurji),
 		),
 		(
-			"MEDIA_SOCKET".into(),
-			format!("127.0.0.1:{}", box_.ports.media),
+			"KURJI_SOCKET".into(),
+			format!("127.0.0.1:{}", box_.ports.kurji),
 		),
 		// Cells that want the periodic sweep say so; the default is "only
 		// the boot sweep", so call counting has one pass to count.
@@ -443,7 +443,7 @@ fn groups_judged(stub: &Stub) -> Vec<String> {
 		.collect()
 }
 
-// ── the corpus, through media's public doors ───────────────────────────
+// ── the corpus, through kurji's public doors ───────────────────────────
 
 /// An 8×8 red JPEG, 287 bytes — a real picture for media to probe.
 const JPEG_8X8: &[u8] = &[
@@ -519,7 +519,7 @@ fn ingest(box_: &Node, cookie: &str, host: &str, files: &[F]) -> Vec<String> {
 		let mp =
 			client::batch::multipart(chunk.iter().map(|(h, b)| (h.as_str(), b.as_slice())));
 		let (status, res) = request_raw(
-			box_.ports.media,
+			box_.ports.kurji,
 			"POST",
 			"/ingest/blobs",
 			&mp.content_type,
@@ -542,7 +542,7 @@ fn ingest(box_: &Node, cookie: &str, host: &str, files: &[F]) -> Vec<String> {
 		.collect();
 	for body in client::batch::tree_bodies(host, "disk", &entries) {
 		let (status, res) = node::request(
-			box_.ports.media,
+			box_.ports.kurji,
 			"POST",
 			"/ingest/tree",
 			Some(&body),
@@ -572,9 +572,9 @@ fn drop_one(
 	if let Some(b) = batch {
 		headers.push(("X-Batch".into(), b.into()));
 	}
-	for path in ["/media", "/media/media"] {
+	for path in ["/kurji", "/kurji/kurji"] {
 		let (status, res) = request_headed(
-			box_.ports.media,
+			box_.ports.kurji,
 			"POST",
 			path,
 			"image/jpeg",
@@ -587,11 +587,11 @@ fn drop_one(
 		}
 		assert!(
 			(200..300).contains(&status),
-			"dropping {name} at media's {path} (the web's post door):\n{res}"
+			"dropping {name} at kurji's {path} (the web's post door):\n{res}"
 		);
 		return blake3::hash(bytes).to_hex().to_string();
 	}
-	panic!("no drop door answered at media's port for {name}");
+	panic!("no drop door answered at kurji's port for {name}");
 }
 
 /// [`node::request`] with a caller-chosen content type and a byte body —
@@ -1918,8 +1918,8 @@ fn a_stampless_drop_a_minute_apart_is_two_groups() {
 	let mut env = judging(&stub, 8);
 	env.push(("SWEEP_SECS", "3".into()));
 	env.push(("GROUP_GAP_SECS", "2".into()));
-	// `drop_one` posts real bytes through media's own drop door, so its
-	// mtime is media's own probe time (now) — not `picture`'s `mtime_secs`
+	// `drop_one` posts real bytes through kurji's own drop door, so its
+	// mtime is kurji's own probe time (now) — not `picture`'s `mtime_secs`
 	// argument, which only reaches the synthetic `ingest()` path. Zero the
 	// watch-discipline window (`docs/kurji.md`, seam 7) so this test stays
 	// about chain grouping, not settling; that gate has its own coverage

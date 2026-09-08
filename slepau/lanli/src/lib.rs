@@ -3,13 +3,13 @@
 //!
 //! > media states facts about bytes; lanli derives meaning from facts.
 //!
-//! lanli reads media's facts through views (its service token,
+//! lanli reads kurji's facts through views (its service token,
 //! `lanli:read`), runs the deterministic rules of tiers 0–1 over them,
 //! and serves the result back as facet views any app can render —
 //! `by-date/`, `by-kind/` — scoped at query time to what the asker's own
 //! token can read. Tiers 2–3 sit on top, still zero cloud: ambiguous
 //! directory *listings* (never contents) go to the household model,
-//! text goes — through media's size-capped byte lease, the one narrow
+//! text goes — through kurji's size-capped byte lease, the one narrow
 //! exception to "never holds a byte", counted and size-capped — to the
 //! household embeddings endpoint, and near-dups cluster by stem and
 //! cosine. Every judgment is cached by input hash, every call budgeted
@@ -54,12 +54,12 @@ pub mod when;
 /// `LANLI_<NAME>`, else `<NAME>` — [`common::conf::Conf`]'s rule.
 pub(crate) fn var(name: &str) -> Option<String> { Conf::var(serve::SERVICE, name) }
 
-/// Where media listens, if this box knows: `LANLI_MEDIA_URL`, `MEDIA_URL`
-/// (the one binary's config and the stack set it), else `MEDIA_SOCKET`
+/// Where media listens, if this box knows: `LANLI_KURJI_URL`, `KURJI_URL`
+/// (the one binary's config and the stack set it), else `KURJI_SOCKET`
 /// dressed as a loopback URL. `None` means there are no facts to read —
 /// the librarian idles instead of erroring.
-pub fn media_url() -> Option<String> {
-	var("MEDIA_URL").or_else(|| {
-		var("MEDIA_SOCKET").map(|v| format!("http://{}", v.replace("0.0.0.0", "127.0.0.1")))
+pub fn kurji_url() -> Option<String> {
+	var("KURJI_URL").or_else(|| {
+		var("KURJI_SOCKET").map(|v| format!("http://{}", v.replace("0.0.0.0", "127.0.0.1")))
 	})
 }

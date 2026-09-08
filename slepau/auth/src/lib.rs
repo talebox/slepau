@@ -33,14 +33,14 @@ pub fn token_max_age(site_max_age: usize) -> usize { site_max_age.min(TOKEN_MAX_
 /// what a capability is for: tavla's tool whitelist (`tavla:tool:<name>`).
 pub const CAP_STATUS_READ: &str = "status:read";
 
-/// Read-only access to media's facts — the tree walk and the records'
+/// Read-only access to kurji's facts — the tree walk and the records'
 /// meta — for the librarian (`docs/lanli.md`, ask #1).
 ///
 /// Held by lanli, which builds its index with this and **never** gets a
-/// write: facts flow media → lanli, judgments flow back as lanli's own
+/// write: facts flow kurji → lanli, judgments flow back as lanli's own
 /// views, and every facet answer is re-scoped at query time to what the
 /// asker's own token can read. In the interim lanli proves itself with a
-/// service token ([`service::mint`]`("lanli")`), which media reads as
+/// service token ([`service::mint`]`("lanli")`), which kurji reads as
 /// carrying exactly this cap; a user granted `lanli:read` in their claims
 /// gets the same doors.
 pub const CAP_LANLI_READ: &str = "lanli:read";
@@ -48,7 +48,7 @@ pub const CAP_LANLI_READ: &str = "lanli:read";
 /// The librarian's write hand (`docs/lanli.md`, receipts; media ask #4):
 /// the ops a card lists, done *for* a member and nothing else.
 ///
-/// Held beside [`CAP_LANLI_READ`] by lanli. media takes it on the tree's
+/// Held beside [`CAP_LANLI_READ`] by lanli. kurji takes it on the tree's
 /// write doors and the record patch only when the request names who it
 /// is for (`X-For: <user>`), runs the op exactly as that member would
 /// have, and logs it as the librarian's own hand (`lanli_file`). The

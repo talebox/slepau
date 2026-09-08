@@ -24,7 +24,7 @@ Ratified by the owner, 2026-09-06. Every gate below serves one of these:
 2. **The library moves in.** A day-one user ingests an entire photo/notes
    library through any door — `dacru ingest/watch`, the app, the Takeout
    importer — without babysitting it, and the safety screen is green after.
-3. **Every slepau just works.** chunk, media, tavla, lanli, dacru, auth,
+3. **Every slepau just works.** chunk, kurji, tavla, lanli, dacru, auth,
    vreji, progra: the day-to-day paths are seamless, no dead ends (a
    forgotten password has a road; deleted notes have a trash; history has a
    door). Rollback/history is carried into the UI *tastefully* where a
@@ -55,7 +55,7 @@ bureaucratic.
 
 - Built and recorded: plan chapters 1–3, federation M0–M5, anchor M0a–M7,
   auth roles, recovery/escrow/exit hatch, release lane incl. the gate wave,
-  media planner phases 1–6, app offline story, dacru M0–M2 + history.
+  the kurji planner phases 1–6, app offline story, dacru M0–M2 + history.
 - Promises: 8 kept, 8 covered-with-named-pendings, 1 (16, notifications)
   entirely open.
 - The robustness review just landed — **review only, nothing fixed yet**
@@ -143,7 +143,7 @@ revert the editor on transient failure), CLIENT-6 (tmp+rename for secrets).
 Riders (XS, same theme, from `persistence.md` §Gotchas): `cache.json` gets
 tmp+rename; `save_db` fsyncs before rename.
 
-**Gate:** ✅ 2026-09-07 — `cargo test -p pool -p client -p media -p chunk`
+**Gate:** ✅ 2026-09-07 — `cargo test -p pool -p client -p kurji -p chunk`
 (111 · 135 · 250 · 117) · dacru's suite (91) plus the `mount_*` its · `test
 matrix` (10) · `agent fmt` + `agent check` clean · `promises.rs` green with the
 new covers. Every row landed red-first, one commit per finding
@@ -151,7 +151,7 @@ new covers. Every row landed red-first, one commit per finding
 §3's entries the tests). Two riders on the way: CLIENT-8 (a run's covered ops
 never left the queue — a conflict copy per draft on reunion) found and fixed
 in flight; MEDIA-1b (delete-vs-add ordering) found, named, parked for Phase 4.
-DACRU-5 landed as one compound op (link-first was never viable: media answers
+DACRU-5 landed as one compound op (link-first was never viable: kurji answers
 409 on an existing name). §6 item 3 landed inside CLIENT-1; §6 item 2 (the
 junk-manifest release test) lands inside POOL-2's fix in Phase 2, where the
 robustness doc's own table puts it.
@@ -180,7 +180,7 @@ ratified shapes:
 | TAVLA-1..4 | ✅ 2026-09-07 (`8ddcc3c4` `c4a69a46` `b9ddd22b` `2e7c3f39`). Phase 0's verify (2026-09-06): the rewrite absorbed only 2's streaming-disconnect half (the driver runs in its own task). Still open — 1 whole: `/v1/{*rest}` reaches the upstream logged-out (`forward` never rejects `public`), bodies buffer at `usize::MAX`, no rate limiter; 2's tail: no `Drop` guard on `TurnState`, no TTL reaper, the non-streaming handler runs inline so a client disconnect leaks the turn (its `post_upstream` await has no cancel arm; spawned drivers uncaught on panic); 3 whole: the upstream chat client has no connect/idle timeouts — lanli's is the reference; 4 whole: `save_conversation` writes in place, and `get_or_create_conversation` reuses an `InvalidData` id so the next save overwrites the truncated transcript |
 
 **Gate:** ✅ 2026-09-07 — per-crate tests (pool 119 · client 135 · dacru 105 ·
-media 254 · chunk 126 · auth 97 · common 181 · vreji 48 · tavla 140 · lanli 85 ·
+kurji 254 · chunk 126 · auth 97 · common 181 · vreji 48 · tavla 140 · lanli 85 ·
 web 409) · `cargo test -p talebox` lib + it, 166, POOL-4's real-process
 kill-injection included · `test matrix` (10) · `agent fmt` + `agent check`
 clean · `promises.rs` green with promise 17's socket floor closed and the new
@@ -229,12 +229,12 @@ entries the tests and the deviations).
 
 | Surface | What lands | Refs |
 |---|---|---|
-| ✅ `b50546df` **chunk trash + history** | The flagship of the owner's "carry rollback/history into the UI tastefully" rule: a trash view with restore (`/trash`), a history door on the editor (`/history/{id}`, the 32-step/30-day window), undo receipts following the lanli/media receipt-card pattern (`6da8dc63`). Landed as drawn: `/trash` watches `views/trash` with one Restore per row, the editor's toolbar grew one quiet icon that lands on the steps back (each opening to a folded diff of what that write changed, `Restore this`), a delete files a receipt (`Deleted "Grocery list"` — Undo, Got it) in Well, Graph and Conflicts; Tab indents, Test.svelte is gone | `slepau/chunk/src/serve.rs`; dacru already has the verbs |
-| ✗ media's history seams | Same pattern only where it earns itself (deleted-media receipt with restore window if the backend allows; otherwise stop) — chunk first, media second, nobody else begs. **Stopped 2026-09-07, named refusal:** media has no restore window — a last-owner delete drops the row and unlinks the bytes at once (`DB::del`, `media_delete`), no tombstone, no grace; the only undo is `POST /tree/undo` over tree names, and `docs/anchor.md` names a record's own delete as the exception. A receipt with Undo would lie. Found on the way (Phase 4's media row): a tree undo after a last-owner delete re-links a name at nothing | owner answer 5 |
+| ✅ `b50546df` **chunk trash + history** | The flagship of the owner's "carry rollback/history into the UI tastefully" rule: a trash view with restore (`/trash`), a history door on the editor (`/history/{id}`, the 32-step/30-day window), undo receipts following the lanli/kurji receipt-card pattern (`6da8dc63`). Landed as drawn: `/trash` watches `views/trash` with one Restore per row, the editor's toolbar grew one quiet icon that lands on the steps back (each opening to a folded diff of what that write changed, `Restore this`), a delete files a receipt (`Deleted "Grocery list"` — Undo, Got it) in Well, Graph and Conflicts; Tab indents, Test.svelte is gone | `slepau/chunk/src/serve.rs`; dacru already has the verbs |
+| ✗ kurji's history seams | Same pattern only where it earns itself (deleted-media receipt with restore window if the backend allows; otherwise stop) — chunk first, kurji second, nobody else begs. **Stopped 2026-09-07, named refusal:** kurji has no restore window — a last-owner delete drops the row and unlinks the bytes at once (`DB::del`, `media_delete`), no tombstone, no grace; the only undo is `POST /tree/undo` over tree names, and `docs/anchor.md` names a record's own delete as the exception. A receipt with Undo would lie. Found on the way (Phase 4's kurji row): a tree undo after a last-owner delete re-links a name at nothing | owner answer 5 |
 | ✅ `74080f6e` login's dead end | "Forgot?" path on `/login` pointing at the admin-minted reset link — the road existed end to end (People → Reset link → `/login/invite`'s new-password form); a quiet Forgot? now opens `/login/reset` with the one true sentence, and the old Reset tab folded into it | `docs/ui/plan.md` L293 |
 | ✅ `fcf535d6` `reclaim` wiring | `users/{id}/reclaim` exists server-side; wire it into Users — the box lists no departed names, so the hand-over confirm lives where a departed name's refusal already lands (the New-user dialog), super only | atlas gap B6 |
-| ✅ `1b2e8738` chrome search overlay | `docs/ui/plan.md` step 7 — the planned, unbuilt chrome piece. Landed: one overlay mounted by the shell, Ctrl-F anywhere, `Here` ↔ `Everything`, sources a lazy export beside `default` in each island's seam, every hit an `/x/{id}` link; chunk's own Search.svelte is gone. Two seams it exposed ride Phase 4: a local `/x/{id}` routes every id to chunk's page (media hits land wrong), and media's search asks a resource tail the server ignores rather than knows | `docs/ui/plan.md` |
-| ✅ `Resolve.svelte` | step 8 — local-first (the 307-following phase waits for the doc layer). Landed: the id's shape says its kind (two quints chunk, four media), the registry's `inline` says who renders it, the view is a lazy `Inline` export beside `default` in the island's seam; `resolve_links` mounts it *inside* the existing anchor on chunk's rendered page, so the link's own words are the loading state and the fallback — never a hole; `InlineNote` over HTTP with a one-minute cache, `InlineMedia` on the pre-warmed tile key | `docs/ui/plan.md` |
+| ✅ `1b2e8738` chrome search overlay | `docs/ui/plan.md` step 7 — the planned, unbuilt chrome piece. Landed: one overlay mounted by the shell, Ctrl-F anywhere, `Here` ↔ `Everything`, sources a lazy export beside `default` in each island's seam, every hit an `/x/{id}` link; chunk's own Search.svelte is gone. Two seams it exposed ride Phase 4: a local `/x/{id}` routes every id to chunk's page (kurji hits land wrong), and kurji's search asks a resource tail the server ignores rather than knows | `docs/ui/plan.md` |
+| ✅ `Resolve.svelte` | step 8 — local-first (the 307-following phase waits for the doc layer). Landed: the id's shape says its kind (two quints chunk, four kurji), the registry's `inline` says who renders it, the view is a lazy `Inline` export beside `default` in the island's seam; `resolve_links` mounts it *inside* the existing anchor on chunk's rendered page, so the link's own words are the loading state and the fallback — never a hole; `InlineNote` over HTTP with a one-minute cache, `InlineMedia` on the pre-warmed tile key | `docs/ui/plan.md` |
 | ✅ `6da2c775` **tavla performance** | Faster-than-4 Hz *feel*: letter-reveal animation over the throttle (or raise the cadence), and incremental markdown rendering so long answers — ``` code blocks especially — never crawl or jump the screen. Landed client-side only: `lib/reveal.js` reveals the tail between two states a few characters a frame, paced to the measured cadence, always a prefix of what the box sent (decoration, per `tavla_sync.md`); `lib/markdown.js` keys blocks by offset and re-lexes only the tail; `PING_EVERY` stays 250 ms; 21 tests | owner answer 3 |
 | ✅ chores | `Edit.svelte:344` not-implemented action (it was Tab itself — now indents/outdents a selection, `b50546df`); remove/route `Test.svelte` (removed); the three `docs/ui/plan.md` L301 dedups — login?path= (already one helper, `login_href`), profile-photo upload out of chunk Settings (already in auth's Account), drawer/user-card (`c6f36dcf`: the standalone-door identity block lives once in the chrome's drawer); vreji dash reorder (already matches `docs/ui/vreji.md`); vreji countries: already dropped, no code remains | inventory C |
 
@@ -250,9 +250,9 @@ and the new covers (2, 11, 12, 17). One frontend wave (`12df38b2`..`1b2e8738`,
 step, history panels keyed by a number that shifts, a stale 401 after a
 reconnect, a write while signed out, the pins sidecar's fsync, a one-off
 write's let-go). Named on the way, all for Phase 4: chunk's `value/<anything>`
-and media's `paged/<anything>` tails are ignored rather than known; a local
+and kurji's `paged/<anything>` tails are ignored rather than known; a local
 `/x/{id}` routes every id to chunk's page; the revocation fold has no lock
-across its RMW; media's tree undo after a last-owner delete. One rider stays
+across its RMW; kurji's tree undo after a last-owner delete. One rider stays
 the owner's: the by-hand pass through every door (app, browser, dacru) with
 the wire pulled — the gear says so, nothing lies, nothing typed is lost — no
 lane here opens a browser.
@@ -300,7 +300,7 @@ Execute robustness **§4 Phase 4** with the ratified shapes:
   comes back on code defaults); the retention sweep (vreji by knob, samn to
   five-minute means after a year).
 - ✅ `b615222c` Found by Phase 3: a local `/x/{id}` asks each kind's face in turn
-  and serves the first answer — media hits landed on chunk's page.
+  and serves the first answer — kurji hits landed on chunk's page.
 - ✅ `c7265359` `d1fa45a0` FED-11 (found by FED-1): the join records addresses
   so a wire forms without an operator's hand — the founder's door at epoch 1,
   the joiner's in its join, `wired()` = "can a wire form", the screen prints
@@ -311,9 +311,9 @@ Execute robustness **§4 Phase 4** with the ratified shapes:
 
 **Gate:** ✅ 2026-09-07 — `agent check` + `agent fmt` clean · `cargo test
 --workspace` green (pool 129 · client 172 with `--features conn` · dacru 66+50 ·
-media 267 · chunk 129 · auth 118 · common 220 · vreji 50 · samn 15 · tavla 140 ·
+kurji 267 · chunk 129 · auth 118 · common 220 · vreji 50 · samn 15 · tavla 140 ·
 lanli 85 · talebox lib 232 + it 170) — one cell trailed its ping under
-full-workspace load, media's delete-mid-conversion, and was fixed by ordering (`caa45cef`),
+full-workspace load, kurji's delete-mid-conversion, and was fixed by ordering (`caa45cef`),
 not by loosening · `yarn test` 520 incl. the new island lint · `agent web`
 built · `test matrix` 12 (the ring cell green on both legs) · `atlas render`
 unchanged · `promises.rs` green with promise 5 closed and 17 rewritten ·
@@ -327,7 +327,7 @@ own seams (`00595965`, and FED-11's follow-ups in `c7265359` `d1fa45a0`).
 Named on the way and left for the owner: **CHUNK-6** (the member app's own
 `{@html}` of a raw note — sanitizer, sandboxed pane, or accept), zarci mounts
 no `Fence` on a fenced box, `init::pool_head_bytes` still reads a missing
-blob as "no head", media's own settings still ride its `Data`. §6 item 6's
+blob as "no head", kurji's own settings still ride its `Data`. §6 item 6's
 mutation spot-check discipline starts here: once per release, delete a
 mechanism, watch its promise test fail.
 
@@ -410,13 +410,13 @@ fact, not a sentence. This is dacru's finish line plus the flagship importer.
 
 | Item | What | Refs |
 |---|---|---|
-| ✅ dacru M3 — the media room `4bf367b5` | `media/` at the mount root, the counter's curated wing as files: placeholders with real sizes and dates, `open()` faulting in through the shared blob cache, `EBADF` for a read nobody opened (the crawler rule, made strict), `dacru pin`/`--off`, and births that spool and journal before the syscall answers. `client::counter` is the wire — media serves no HTTP listing, so the ask had to be a socket ask | `docs/dacru.md` §Milestones |
+| ✅ dacru M3 — the media room `4bf367b5` | `media/` at the mount root, the counter's curated wing as files: placeholders with real sizes and dates, `open()` faulting in through the shared blob cache, `EBADF` for a read nobody opened (the crawler rule, made strict), `dacru pin`/`--off`, and births that spool and journal before the syscall answers. `client::counter` is the wire — kurji serves no HTTP listing, so the ask had to be a socket ask | `docs/dacru.md` §Milestones |
 | ✅ dacru M4 — daemon polish `acb3a446` `5caf22d5` | The systemd user unit (`Type=notify`, so a mount is only started once the kernel has it; a flap that gives up rather than restart-loops; a lazy unmount at stop), `dacru daemon [dir]`/`--off` to install and enable it, and `dacru status` grown a mount line plus `--json` for the gear. The mount question goes to the kernel, not to a marker — which fixed `adopt` pointing a window at a dead path after a crash. **Left:** the app's gear actually reading it (three files, named in the report) | `docs/dacru.md` |
 | ✅ **Google Takeout importer** `becc1069` | `dacru takeout <dir>` — a folder drop, not an ingest, so photos land in the gallery rather than the attic: albums ride `X-Path`, the sidecar's `photoTakenTime` rides the told rung, `Photos from <year>` buckets are not albums, `-edited` inherits. Both re-run cases asserted (same data dir → one have-check; forgotten data dir → no second record). Facts with nowhere to land are receipted, not invented | `promises.toml` P9 |
-| ✅ Bulk-ingest hardening `2edd06c4` | Landed as `test drill` (`scripts/drill.nu`): a generated library (`--gb`, default ~300 MB / 2,100 files; 2.0 GB / 13,849 files verified) or a real one (`--from`) through `ingest`/`watch`/`takeout` on one box, then judged in eleven checks. Unpaced by construction, and it says so: media carries no per-IP limiter at all (`common::utils::rate_limit` is chunk's and auth's only), so the timeline's pacing clause only ever applied to the one login — the lane prints that, and asserts zero 429s | AGENTS gotchas; `docs/media_planner.md` |
+| ✅ Bulk-ingest hardening `2edd06c4` | Landed as `test drill` (`scripts/drill.nu`): a generated library (`--gb`, default ~300 MB / 2,100 files; 2.0 GB / 13,849 files verified) or a real one (`--from`) through `ingest`/`watch`/`takeout` on one box, then judged in eleven checks. Unpaced by construction, and it says so: kurji carries no per-IP limiter at all (`common::utils::rate_limit` is chunk's and auth's only), so the timeline's pacing clause only ever applied to the one login — the lane prints that, and asserts zero 429s | AGENTS gotchas; `docs/kurji_planner.md` |
 | ✅ Verb self-awareness `f767706c` | The house rule (`docs/dacru.md` §Shape, decided 2026-09-07): `ingest`/`rehearse`/`watch` skip the live mount and the data dir — a token must never ride a manifest (today it would); `adopt` refuses a root containing mount/data/trash and shouts when receipted skips (git working trees) sit under a `hosts/`-pointed target. Red-first, per verb. **Done** — a wall is matched by device and inode, never by name, and the live mount comes from `/proc/self/mountinfo`, which forgets an unmount by itself. The shout ended up ungated: a `tree/`-pointed window loses the same bytes, so the doc followed the code | `docs/dacru.md` §Shape |
 | Parked dacru calls | `mkdir` friendliness and the vreji room only if the drill makes them beg; macOS/Windows doors stay post-1.0 | `docs/dacru.md` §Open questions |
-| media decode-source selection | Named optional refinement — take it only if the drill shows conversion waste | `docs/media_planner.md` §Status |
+| kurji decode-source selection | Named optional refinement — take it only if the drill shows conversion waste | `docs/kurji_planner.md` §Status |
 | pool re-seal CPU (#2) | The nonce→address index so an unchanged corpus skips sealing — zero protocol cost, *not* format-bound; take it when the drill shows the cadence re-sealing a multi-GB library that didn't change | `pool/TO_FIX.md` #2 |
 
 **Gate:** ✅ 2026-09-07 — the drill itself (`test drill`, `scripts/drill.nu`):
@@ -445,7 +445,7 @@ node, so `arrival.path` and the told rung stop being the scripted fake's
 promises; and the multi-GB run against a genuine family library, which is
 the owner's — the lane prints "generated" in its own output so a passing run
 is never mistaken for one. The three optional riders (parked dacru calls,
-media decode-source selection, pool re-seal CPU #2) were all conditional on
+kurji decode-source selection, pool re-seal CPU #2) were all conditional on
 "if the drill shows it", and it did not: the drill never begged for `mkdir`,
 conversion waste never surfaced, and a re-seal of an unchanged corpus was
 not the cadence's cost at this scale.
@@ -464,7 +464,7 @@ half of `docs/lanli.md` §Seams that survives: 2–4 and 7–9**
 (`describe_group` → `POST /correct` → the inbox dies → settle line →
 near-dups `phash` → tavla tools). lanli seams 1, 5 and 6 (shelves, the
 sorting table, the shelf verb matrix) are **superseded** by kurji's views
-and fence — build none of them. Cross-service asks: media #3/#5/#7
+and fence — build none of them. Cross-service asks: kurji #3/#5/#7
 (#4 withdrawn, #6 waits on faces), dacru #3–#4 re-aimed at `kurji/<view>/`
 (#2's verbs become the fence), web #1–#2, tavla #1. **lanli seam 10
 (people) waits on faces — post-1.0.**
@@ -479,7 +479,7 @@ under a whole-home ingest · the fresh blind hunt ran and the reshape did
 §The render layer, hunted fresh) · both docs' §Open questions re-triaged,
 every one now a seam, a post-1.0 line or a named refusal, carry cadence
 answered (the pool already chunks; four modes collapse to two knobs) ·
-suites: media 318 · lanli 116 · tavla 146 · dacru 120+64 · talebox 232 lib
+suites: kurji 318 · lanli 116 · tavla 146 · dacru 120+64 · talebox 232 lib
 + 185 it · web 535 + a real `agent web` build · `nginx check` all flavors ·
 `test matrix` 12.
 
@@ -496,15 +496,15 @@ question instead and the door said nothing back. The other three: a
 refusal answering 500-with-no-body instead of a sentence, and `GET /told`
 never answering an author their own words.
 
-**Seam 5 (the rename `media` → `kurji`) is deliberately NOT taken** — a
-named absence, not an oversight. `docs/kurji.md` gates it "after the shape
-is proven under the old name", and the shape is proven at the API and
+**Seam 5 (the rename `media` → `kurji`) was deliberately NOT taken here** —
+a named absence, not an oversight. `docs/kurji.md` gates it "after the shape
+is proven under the old name", and the shape was proven at the API and
 crate level but not yet behind a real nginx-fronted stack: it touches 328
 files, 38 config lines, the routing table, a parcel target, the island
 registry, every `MEDIA_*` env var and the counter wire, and the lanes that
 would catch that fallout (`test e2e`, `test app`, a real mount) are
-phase 8's, run once, with a reason. **Unblocker:** take it as the first
-item of phase 8, before the proving lanes run, so they prove the renamed
+phase 8's, run once, with a reason. **Unblocked as phase 8's first item**
+(K5, below), taken before the proving lanes ran so they prove the renamed
 shape rather than proving one shape and shipping another.
 
 *Named overlap:* Phase 8's lane scaffolding (fed.nu N-node, tcima per-link)
@@ -521,6 +521,7 @@ docs + harness API only.
 
 | Item | Closes | Refs |
 |---|---|---|
+| **K5 — the rename `media` → `kurji`** (first, before any lane runs): the crate, the web app and its parcel target, `config/kurji/`, the routing table, the `KURJI_*` env prefix, the docs. A **clean cut** at the door — `/kurji/*` only, no `/media/*` alias, because everything on a box updates together — and the opposite call underneath it: **data at rest does not rename**. `KURJI_DB_PATH` still reads `node/media.db.json`, because `pool_dataset` derives a box's dataset from that filename and moving it would orphan every sealed head (pinned by `tests/it/config_audit.rs`; the wiped-every-run stack/e2e/drill/fed homes genuinely do get a `kurji` dataset, since `stack.nu` derives `DB_PATH` from the service name) | `docs/kurji.md` seam 5 | `docs/kurji.md`, `docs/persistence.md` |
 | App lanes 2–3: webview seam (`webview.test.js`) + pixels (Playwright, 3 viewports, `test pixels`) | P1 (the phone half), P11 (the install), P15a | `docs/app_testing.md` §Build order 5–7 |
 | Three-box lane | P3 (K−1 kills a holder, then *opens the photo*) | `promises.toml` P3 |
 | Blind-disk fixture | P4 (no plaintext on a blind holder's disk — walk the pool) | `promises.toml` P4 |

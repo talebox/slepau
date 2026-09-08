@@ -10,7 +10,7 @@
  * declares which islands have one (`search: label`, `@stores/registry`);
  * `@stores/islands` loads each lazily through the island's `island.js` seam.
  * Nothing here knows how a source finds things — chunk greps values on the
- * server, media asks its socket view for names — only how to ask several at
+ * server, kurji asks its socket view for names — only how to ask several at
  * once and lay the answers out.
  */
 

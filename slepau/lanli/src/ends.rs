@@ -99,7 +99,7 @@ pub async fn when(
 }
 
 /// `GET /stats` — the two tables' sizes and the last sweep's account.
-/// Logged-in, like media's.
+/// Logged-in, like kurji's.
 pub async fn stats(Extension(db): Extension<LockedAtomic<DB>>) -> impl IntoResponse {
 	Json(DBStats::from(&*db.read().unwrap()))
 }
@@ -228,7 +228,7 @@ where
 /// Answers the row plus `members`: the b3s and media ids **of the
 /// asker's own** it covers right now, so the caller knows exactly what to
 /// PATCH. **lanli never applies a date anywhere** — when `date` comes
-/// back non-null, the caller PATCHes `media/media/{id}` (`taken`) for
+/// back non-null, the caller PATCHes `kurji/kurji/{id}` (`taken`) for
 /// each of `members`, as the person, with the person's own token; lanli
 /// only remembers the word.
 pub async fn correct(

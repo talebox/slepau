@@ -18,7 +18,7 @@
 //!   cools off for [`crate::tier2::REFUSAL_TTL_SECS`] and is asked again.
 //!   Never a made-up caption.
 //! - **JPEG, never WebP** — the llama.cpp image loader can't decode WebP
-//!   and hallucinates silently; media's thumb door is JPEG by contract
+//!   and hallucinates silently; kurji's thumb door is JPEG by contract
 //!   and a reply with another content type is refused ([`NOT_A_PICTURE`]).
 //!
 //! Everything here is pure (prompt, hashing, parsing, finality); the HTTP

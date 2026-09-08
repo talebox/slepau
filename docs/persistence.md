@@ -1,19 +1,40 @@
 # Persistence
 
 > **Status: built** (2026-09-07). `common::spine` carries auth, chunk,
-> media and zarci (`slepau/*/src/db/spine.rs`,
+> kurji and zarci (`slepau/*/src/db/spine.rs`,
 > `slepau/zarci/src/store/spine.rs`); samn's schedule left the data blob
 > (`schedule.txt`); auth's `max_age`/default claims left it too (spine
 > config rows, no row = the code default); the CLI door is `talebox spine
-> <auth|chunk|media|zarci> ls|cat|oplog|export|verify|compact|config`
+> <auth|chunk|kurji|zarci> ls|cat|oplog|export|verify|compact|config`
 > (`slepau/talebox/src/spine.rs`), `config` being the knob; the retention
 > sweep is one implementation (`common::sonnerie::retention`) run by
 > samn's and vreji's 2-hourly upkeep. Kept as the laws and the record of
 > why.
+>
+> **A naming note (2026-09-08).** `media` was renamed `kurji`
+> (`docs/kurji.md` seam 5). The doors took the new name cleanly —
+> `/kurji/*` and nothing else, no alias — and the **data at rest did
+> not**: `KURJI_DB_PATH` still reads `node/media.db.json`, and the folders
+> are still `node/media` / `node/media_cache`. That asymmetry is the
+> deliberate part. `common::utils::pool_dataset` takes a box's pool
+> dataset name from the DB file's *filename*, so a renamed file boots a
+> fresh empty spine and orphans every sealed head the box already holds —
+> a blank gallery. A rename that loses the records is not a rename. The
+> env var *names* move (`MEDIA_DB_PATH` → `KURJI_DB_PATH`); their path
+> *values* do not, and `slepau/talebox/tests/it/config_audit.rs` pins it
+> so nobody "fixes" it later.
+>
+> The throwaway lanes are the one honest exception: `scripts/stack.nu`
+> derives `DB_PATH` from the service name, so a stack, e2e, drill or fed
+> box really does carry a `kurji` dataset. Those homes are wiped at the
+> start of every run, so there is no head there to orphan.
+>
+> Renaming real data at rest is its own migration seam — one that has to
+> move the dataset with the file — and nobody has asked for it.
 
 How anything in Slepau that holds data across a restart should behave — the
 laws, the stores, the budgets, and the migration out of what we have now.
-Media's spine (`docs/media_planner.md`, `docs/anchor.md` M0b) is the built
+kurji's spine (`docs/kurji_planner.md`, `docs/anchor.md` M0b) is the built
 reference; this doc generalizes what it proved.
 
 ## Background: what this replaces
@@ -28,17 +49,17 @@ debuggable, and wrong in four ways that only show up over time:
 
 - **The crash window.** auth and zarci saved every 2 h + on exit — `kill -9`
   and up to two hours of *logins* and *sales* are gone. The ack was a lie.
-- **Write amplification.** A media box with 100MB of metadata rewrote it 12×/day
+- **Write amplification.** A kurji box with 100MB of metadata rewrote it 12×/day
   — ~1.2GB/day of writes carrying zero new information, on SD-card boxes.
 - **A real bug.** chunk sealed to the pool ~5 s after every write, but the boot
   ladder preferred the db.json file, which only rewrote every 2 h. A hard crash
   left a pool head newer than the file — and boot silently took the stale file.
 - **Policy in data.** Config maps rode inside `DBData`, freezing the
   initializing binary's defaults into every box with no interface to change
-  them (see the media planner's "Defaults, retuned" — cured there, then in
+  them (see the planner's "Defaults, retuned" — cured there, then in
   samn's schedule and auth's `max_age`/default claims; no carrier is left).
 
-Media already left: `spine.redb`, write-through per mutation, an op-log,
+kurji already left: `spine.redb`, write-through per mutation, an op-log,
 two-speed durability (fsync on precious commits, one barrier per request on
 the batch lane), verified one-time import, ≈0 acked loss. That is the model.
 
@@ -71,7 +92,7 @@ the batch lane), verified one-time import, ≈0 acked loss. That is the model.
 > **Truth goes in the spine. Observations go in sonnerie. The op-log is the
 > spine's delta mechanism, never a data store.**
 
-- **The spine** (`redb`, per service — extraction of media's into
+- **The spine** (`redb`, per service — extraction of kurji's into
   `common::spine`): rows + config + op-log, write-through, two-speed
   durability. Holds everything anyone needs in five years.
 - **Sonnerie** holds *retained observations* — samn's sensor readings,
@@ -132,7 +153,7 @@ and crash windows, not read volume — which is why redb + sonnerie, not sqlite.
 |---|---|---|---|
 | auth | 10s of users, 100s of invites/sessions — **low MBs, forever** | tiny rows + audit ops | spine ✅ |
 | chunk | decades of writing, 10–100k chunks — **10–200MB** + edit history (`db/history.rs`, the 32-step / 30-day window) | doc rows + op-log | spine ✅ |
-| media | 50–500k records — **50–500MB** metadata (blobs separate) | rows + op-log | spine ✅ |
+| kurji | 50–500k records — **50–500MB** metadata (blobs separate) | rows + op-log | spine ✅ |
 | zarci | sales/inventory events, unbounded by design | **pure event log**; `Store` is a fold | spine ✅ |
 | samn | sonnerie history + KBs of config | time-series + config | sonnerie (a year raw, then 5-min means ✅) + `schedule.txt` ✅ |
 | vreji | activity records, unbounded | time-series | sonnerie (kept, or `LOG_RETENTION_DAYS` ✅) |
@@ -208,12 +229,12 @@ end no longer applies to any service.
    `Store` becomes a fold rebuilt at boot.
 3. **chunk.** The `OpRing` inside the savefile moves into its real home;
    per-commit pool deltas are the prize (household RPO ≈ 0 for the writing).
-4. **samn's schedule** moves out of the data blob — same disease media's
+4. **samn's schedule** moves out of the data blob — same disease kurji's
    policy had, same cure (code default + a knob outside the data). Landed
    as `schedule.txt`; auth's `max_age`/default claims took the same cure
    after it (config rows the admin door and `spine auth config` turn, no
    row = the code default, an old savefile's copy lifted at import once).
-5. media is done; lanli, vreji, lasna stay as they are.
+5. kurji is done; lanli, vreji, lasna stay as they are.
 
 Until a service migrates, the interim rule stands: the boot ladder must
 prefer **the newest of file vs. pool head** (the chunk bug), and mutations to

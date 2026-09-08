@@ -74,9 +74,9 @@ pub struct AppConfig {
 	pub upstream_small_url: String,
 	/// ComfyUI, for `gen_image`. `TAVLA_IMAGE_GEN_URL`.
 	pub image_gen_url: String,
-	/// Where media listens — generated images land there as the user's own
-	/// records, never in tavla's data dir. See [`media_url`].
-	pub media_url: Option<String>,
+	/// Where kurji listens — generated images land there as the user's own
+	/// records, never in tavla's data dir. See [`kurji_url`].
+	pub kurji_url: Option<String>,
 	/// Where lanli listens — `find_photos`/`tell_librarian` read and tell
 	/// it things there with the asking user's own token. See [`lanli_url`].
 	pub lanli_url: Option<String>,
@@ -108,7 +108,7 @@ impl Default for AppConfig {
 			upstream_url: String::new(),
 			upstream_small_url: String::new(),
 			image_gen_url: String::new(),
-			media_url: None,
+			kurji_url: None,
 			lanli_url: None,
 			search_engines: default_search_engines(),
 			max_iterations: 12,
@@ -126,13 +126,13 @@ fn default_search_engines() -> Vec<String> {
 		.to_vec()
 }
 
-/// Where media listens, if this box knows: `TAVLA_MEDIA_URL`, `MEDIA_URL`
-/// (the one binary's config and the stack set it), else `MEDIA_SOCKET`
+/// Where kurji listens, if this box knows: `TAVLA_KURJI_URL`, `KURJI_URL`
+/// (the one binary's config and the stack set it), else `KURJI_SOCKET`
 /// dressed as a loopback URL. `None` disables `gen_image` and the claims
-/// reconciler — a box with no media has nowhere to put an image.
-pub fn media_url() -> Option<String> {
-	var("MEDIA_URL").or_else(|| {
-		var("MEDIA_SOCKET").map(|v| format!("http://{}", v.replace("0.0.0.0", "127.0.0.1")))
+/// reconciler — a box with no kurji has nowhere to put an image.
+pub fn kurji_url() -> Option<String> {
+	var("KURJI_URL").or_else(|| {
+		var("KURJI_SOCKET").map(|v| format!("http://{}", v.replace("0.0.0.0", "127.0.0.1")))
 	})
 }
 
@@ -153,7 +153,7 @@ impl AppConfig {
 			upstream_url: var("UPSTREAM_URL").unwrap_or_default(),
 			upstream_small_url: var("UPSTREAM_SMALL_URL").unwrap_or_default(),
 			image_gen_url: var("IMAGE_GEN_URL").unwrap_or_default(),
-			media_url: media_url(),
+			kurji_url: kurji_url(),
 			lanli_url: lanli_url(),
 			search_engines: var("SEARCH_ENGINES")
 				.map(|v| v.split(',').map(|s| s.trim().to_string()).collect())

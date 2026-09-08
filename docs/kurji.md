@@ -1,18 +1,19 @@
 # kurji — the caretaker
 
-> **Status: design settled 2026-09-08. Seam 1 (the corpus widens), seam 2
-> (views stand up), seam 3 (the fence), seam 4 (the mount renders views),
-> seam 6 (profiles) and seam 7 (watch discipline) built 2026-09-08; seam 5
-> (the rename) not yet.** This document
+> **Status: design settled 2026-09-08. Every seam built 2026-09-08 —
+> seam 1 (the corpus widens), seam 2 (views stand up), seam 3 (the fence),
+> seam 4 (the mount renders views), seam 5 (the rename), seam 6 (profiles)
+> and seam 7 (watch discipline).** This document
 > records the brainstorm that asked `docs/lanli.md`'s shelf design one
 > question it had no good answer to: *who decides the shape a person's
 > library renders in?* Every answer that let the librarian shape
 > folders — a bespoke taxonomy, adaptive roots, commissioned tidying —
 > died on the table; their lessons live in the sections below. What
 > survives is a smaller, harder stance: **annotation over placement,
-> fully committed.** The slepau this names is today's `media`, renamed
-> for what it evolved into; the crate keeps its name until the rename
-> seam. Parents: `docs/anchor.md`, `docs/lanli.md` (meaning),
+> fully committed.** The slepau this names was `media`, renamed for what
+> it evolved into; the crate, the door and the env prefix carry the new
+> name as of seam 5 — the data at rest deliberately does not (see seam 5).
+> Parents: `docs/anchor.md`, `docs/lanli.md` (meaning),
 > `docs/dacru.md` (the mount that renders this design).
 
 The division of labor, restated for three parties now:
@@ -152,7 +153,7 @@ Two lines of that are precise, not loose. The middle starter is
 **added by hand** (`arrival: drop` — the tier's meaning job, and what
 `DB::ensure_starters` builds); "people" was a typo for a view nothing
 mints. And `view(everything, layout: by-date)` is the *starter*, not
-the legacy `GET /media/timeline` door: the door is the counter's own
+the legacy `GET /kurji/timeline` door: the door is the counter's own
 listing and deliberately never sees the attic, while the `timeline`
 starter is a view over the whole corpus, attic included. Two
 surfaces, two jobs — the door is what the gallery pages, the view is
@@ -185,11 +186,11 @@ bytes arrived and what they are are not.*
 | folder by reference | a real `mv` into that folder — the user's own verb, not a told | `mv` out, likewise | refuse only if the path is not writable |
 
 Two invariants fall out of the table, and both are tested
-(`slepau/media/src/db/views.rs`): **a drag-out always works** — every
+(`slepau/kurji/src/db/views.rs`): **a drag-out always works** — every
 kind's negative told is legal, for every member, always, because a
 view the user can't take something out of is a view that lies — and
 **a refusal names the door that works**, never "unsupported filter."
-`POST /media/views/{id}/fence {in: [id], out: [id]}` is the door: a
+`POST /kurji/views/{id}/fence {in: [id], out: [id]}` is the door: a
 drag-out appends to `fence.out` unconditionally (`DB::fence_view`); a
 drop-in runs the table above per filter in the view's membership,
 writes the told it needs through lanli's `POST /correct` **as the
@@ -230,10 +231,10 @@ anyone; the edge stays a passive line until the user next opens the
 view for editing. There is no separate review room.
 
 **Built 2026-09-08 — one confidence band out, defined per filter
-kind.** `GET /media/views/{id}/edge` answers `{in, close, near}` —
+kind.** `GET /kurji/views/{id}/edge` answers `{in, close, near}` —
 `near` the ids, `close` its count — computed fresh on every call, a
 pull surface never maintained (`DB::view_edge`,
-`slepau/media/src/db/views.rs`):
+`slepau/kurji/src/db/views.rs`):
 
 - **A date range's band is real days past either bound** (a week,
   today — generous enough to catch a timezone-off EXIF stamp without
@@ -324,7 +325,7 @@ Two additions from this settlement, **built 2026-09-08 (seam 6)**:
   invoices"): `GET /vocabulary` (`resolve.rs::vocabulary`) answers every
   label/person/event name with a real count, scoped to the asker,
   answered from the index and `told` alone — one `{filter: {type,
-  value}, count}` row per name, the exact shape `web/apps/media/views.js`
+  value}, count}` row per name, the exact shape `web/apps/kurji/views.js`
   already renders (`inventory_line`). Never a model call.
 
 ## The watched home — churn discipline
@@ -340,7 +341,7 @@ both in `slepau/lanli/src/pass.rs`:
   spend waits for the file to sit still. `SETTLE_SECS` is the one knob
   `crate::arrivals` already minted for the settle line — shared, not
   duplicated (`pass::settled`) — and the gate reads `Facts::mtime`, not
-  `created`: `created` is when media's *record* was made, which is
+  `created`: `created` is when kurji's *record* was made, which is
   "now" for every file a bulk ingest ever touches, so gating on it
   would delay a whole machine's first pass by `SETTLE_SECS` regardless
   of the bytes' real age. `mtime` is the source machine's own report of
@@ -362,7 +363,7 @@ both in `slepau/lanli/src/pass.rs`:
 
 ## Seams — each pays alone
 
-1. **The corpus widens — built 2026-09-08.** kurji (media) keeps
+1. **The corpus widens — built 2026-09-08.** kurji keeps
    records for everything the pool holds, not just gallery kinds; the
    `curated`/`kept` tier retires from the record — the "added by hand"
    starter view takes its meaning job (provenance is a fact),
@@ -376,13 +377,13 @@ both in `slepau/lanli/src/pass.rs`:
    research view of this document render in both surfaces from one
    definition — proven this far as one `DB::resolve_membership` behind
    both a socket and a REST handler
-   (`slepau/media/src/socket.rs::the_socket_and_the_rest_door_agree_on_one_views_definition`);
+   (`slepau/kurji/src/socket.rs::the_socket_and_the_rest_door_agree_on_one_views_definition`);
    the mount surface itself is seam 4.
 3. **The fence — built 2026-09-08.** Drop-in/drag-out as tolds,
    refusals with a sentence, the honesty line. `DB::resolve_view`
    folds the fence on top of `DB::resolve_membership` so a mount and a
    web listing can never disagree; `DB::fence_view` is the two verbs,
-   `DB::view_edge` the honesty line (`slepau/media/src/db/views.rs`).
+   `DB::view_edge` the honesty line (`slepau/kurji/src/db/views.rs`).
    **Fixed 2026-09-08 (the blind hunt's first red):** every meaning
    filter is asked of lanli *before* a DB lock is taken and over an
    async client (`views::lanli_resolve`, `views::answered`), and a
@@ -391,7 +392,7 @@ both in `slepau/lanli/src/pass.rs`:
    client inside the async handlers, underneath a held read lock —
    which meant the meaning half of every view answered *nothing at
    all* on a box that actually had a librarian, and looked healthy
-   only because no shipped config named one (`config/media/dev.toml`
+   only because no shipped config named one (`config/kurji/dev.toml`
    now does). Gate: a drag-out survives a re-sweep
    (`db::views::tests::a_drag_out_always_works_and_survives_a_resweep`);
    an undated drop into a date-range view refuses politely
@@ -407,23 +408,46 @@ both in `slepau/lanli/src/pass.rs`:
    as subdirectories, `Datetime` names off immutable facts with a
    plain `_2` on collision, `.librarian` and a status file per view
    root — proven in-crate against a fake wire
-   (`dacru/src/media.rs`'s views-tier tests), the same validation
+   (`dacru/src/kurji.rs`'s views-tier tests), the same validation
    shape M3's dock room already uses; a real kernel mount is still
    the only thing that can prove the FUSE syscall wiring itself.
    `by-person`/`group-by-<label>` degrade to one `ungrouped/` bucket
    until dacru has a meaning door of its own — a follow-up, not a
    silent misgroup.
-5. **The rename — deliberately not taken 2026-09-08, a named absence.**
-   `media` → `kurji`: routes, targets, tokens, the door's label — one
-   seam, after the shape is proven under the old name. Phase 7 built
-   every other seam and proved the shape at the API and crate level, but
-   not yet behind a real nginx-fronted stack; the rename touches 328
-   files, 38 config lines, the routing table, a parcel target, the island
-   registry, every `MEDIA_*` env var and the counter wire, and the lanes
-   that would catch that fallout (`test e2e`, `test app`, a real mount)
-   belong to phase 8. **Take it as phase 8's first item**, before those
-   lanes run, so they prove the renamed shape rather than proving one
-   shape and shipping another.
+5. **The rename — built 2026-09-08, phase 8's first item.** `media` →
+   `kurji`: the crate (`slepau/kurji`), the web app
+   (`web/apps/kurji`, its parcel target and island-registry entry), the
+   config folder (`config/kurji/`), the routing table's own entry, the
+   door's label, and the env prefix (`MEDIA_DB_PATH` → `KURJI_DB_PATH`;
+   the old doubling `MEDIA_MEDIA_FOLDER` reads `KURJI_MEDIA_FOLDER` now).
+   Seam 5 was deliberately held back through phase 7 so the shape could be
+   proven under the old name first, and taken *before* phase 8's expensive
+   lanes (`test e2e`, `test app`, a real mount) so they prove the renamed
+   shape rather than proving one shape and shipping another.
+
+   **A clean cut at the door, and one asymmetry underneath it.**
+
+   - **`/kurji/*` is the only prefix.** No alias, no deprecation window,
+     no `/media/*` still answering quietly. Everything on a box — the
+     node, the web dist, dacru, the app — updates to the same binary
+     together, so there is no older client to stay compatible with, and a
+     second spelling would only be a second thing to keep true.
+   - **The data at rest did not rename.** `KURJI_DB_PATH` still reads
+     `node/media.db.json`; the folders are still `node/media` and
+     `node/media_cache`; `MEDIA_FOLDER`/`CACHE_FOLDER` keep their base
+     names; the vreji rows stay `media_*`. `common::utils::pool_dataset`
+     derives a box's pool dataset name from the DB file's *filename*, so
+     changing the value would boot a fresh empty spine on every existing
+     box and orphan every sealed head it holds — a blank gallery. Names
+     change; values do not, and a test pins it
+     (`slepau/talebox/tests/it/config_audit.rs`). Moving data at rest is
+     its own migration seam (`docs/persistence.md`), and nobody has asked
+     for it.
+
+     The throwaway lanes are the honest exception: `scripts/stack.nu`
+     derives `DB_PATH` from the service name, so stack/e2e/drill/fed
+     boxes really do carry a `kurji` dataset. Their homes are wiped at
+     the start of every run, so there is nothing to orphan.
 6. **Profiles — built 2026-09-08.** Rhythm evidence
    (`slepau/lanli/src/rhythm.rs`) + the device profile placard
    (`GET /devices`); the person profile (`POST`/`GET`/`DELETE

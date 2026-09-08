@@ -3,7 +3,7 @@
 //!
 //! Authored against the contract and nothing else: `docs/kurji.md`,
 //! `docs/lanli.md`, `docs/dacru.md`, the ratified view contract, and the
-//! `node` harness. No line of `slepau/media/src`, `slepau/lanli/src`,
+//! `node` harness. No line of `slepau/kurji/src`, `slepau/lanli/src`,
 //! `dacru/src` or any existing cell was read while writing this file —
 //! *"an author who has read `accept_locked` can only re-derive
 //! `accept_locked`."*
@@ -13,7 +13,7 @@
 //! deliverable: it is a finding to be judged bug-vs-doc, never something to
 //! be talked down by weakening the assertion.
 //!
-//! The doors under test are media's view doors (`/views*`, `/media`,
+//! The doors under test are kurji's view doors (`/views*`, `/kurji`,
 //! `/timeline`) at the box's own media port and, where a cell needs
 //! meaning, a real `lanli` child beside the box (`crate::lanli::lanli_at`,
 //! the same re-exec trick `ingest` uses for dacru).
@@ -102,7 +102,7 @@ fn media_json(
 	path: &str,
 	body: Option<&str>,
 ) -> (u16, Value) {
-	let (status, res) = request(box_.ports.media, method, path, body, Some(cookie));
+	let (status, res) = request(box_.ports.kurji, method, path, body, Some(cookie));
 	(status, json(&res))
 }
 
@@ -110,7 +110,7 @@ fn get(box_: &Node, cookie: &str, path: &str) -> (u16, Value) {
 	media_json(box_, cookie, "GET", path, None)
 }
 
-/// `POST /media` the way the web's uploader does it
+/// `POST /kurji` the way the web's uploader does it
 /// (`web/common/stores/media.ts`): the bytes raw, the filename in a
 /// `Content-Disposition`, a drop's id in `X-Batch`. The harness's own
 /// `request` pins `Content-Type: application/json` and carries no extra
@@ -132,7 +132,7 @@ fn post_media(
 		.map(|v| format!("X-Batch: {v}\r\n"))
 		.unwrap_or_default();
 	let head = format!(
-		"POST /media HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+		"POST /kurji HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
 		 X-Real-IP: 127.0.0.1\r\nCookie: {cookie}\r\n\
 		 Content-Disposition: attachment; filename*=UTF-8''{name}\r\n{batch}\
 		 Content-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",
@@ -154,7 +154,7 @@ fn post_media(
 
 /// One upload, answering the record's id.
 fn upload(box_: &Node, cookie: &str, name: &str, bytes: &[u8]) -> String {
-	let (status, body) = post_media(box_.ports.media, cookie, name, bytes, None);
+	let (status, body) = post_media(box_.ports.kurji, cookie, name, bytes, None);
 	assert!(
 		(200..300).contains(&status),
 		"uploading {name}: {status}\n{body}"
@@ -168,16 +168,16 @@ fn upload(box_: &Node, cookie: &str, name: &str, bytes: &[u8]) -> String {
 	id_by_name(box_, cookie, name).unwrap_or_else(|| panic!("no id for {name} in {body}"))
 }
 
-/// One record, whole — media's own socket resource `media/{id}`, the read
-/// the island does. `GET /media/{id}` serves bytes, and `GET /timeline`
+/// One record, whole — kurji's own socket resource `media/{id}`, the read
+/// the island does. `GET /kurji/{id}` serves bytes, and `GET /timeline`
 /// only answers the counter's wing, so this is the only door that answers
 /// for an ingested record.
 fn record(rt: &tokio::runtime::Runtime, box_: &Node, cookie: &str, id: &str) -> Value {
-	crate::lanli::ask(rt, box_.ports.media, cookie, &format!("media/{id}"))
+	crate::lanli::ask(rt, box_.ports.kurji, cookie, &format!("media/{id}"))
 		.unwrap_or_else(|why| panic!("reading the record {id}: {why}"))
 }
 
-/// Every record on the **counter** — `GET /media/timeline`. The attic is
+/// Every record on the **counter** — `GET /kurji/timeline`. The attic is
 /// deliberately not here (`docs/anchor.md`: "the counter queries `curated`
 /// and never sees the attic"), so ingested records are found through a
 /// view instead.
@@ -224,7 +224,7 @@ fn blank_membership() -> Value { membership(j!([]), j!([]), j!([])) }
 
 fn flat() -> Value { j!({ "shape": "flat", "name": "given" }) }
 
-/// `POST /media/views` — `{name, membership, layout}` (the view contract's
+/// `POST /kurji/views` — `{name, membership, layout}` (the view contract's
 /// own table).
 fn make_view(box_: &Node, cookie: &str, name: &str, membership: Value) -> String {
 	let body = j!({ "name": name, "membership": membership, "layout": flat() });
@@ -250,7 +250,7 @@ fn view_of(box_: &Node, cookie: &str, id: &str) -> Value {
 	view
 }
 
-/// A view's members, as ids — `GET /media/views/{id}`'s `members` page.
+/// A view's members, as ids — `GET /kurji/views/{id}`'s `members` page.
 fn members_of(box_: &Node, cookie: &str, id: &str) -> Vec<String> {
 	member_ids(&view_of(box_, cookie, id))
 }
@@ -273,7 +273,7 @@ fn member_ids(view: &Value) -> Vec<String> {
 		.unwrap_or_default()
 }
 
-/// `POST /media/views/{id}/fence {in: [id], out: [id]}` — the two verbs.
+/// `POST /kurji/views/{id}/fence {in: [id], out: [id]}` — the two verbs.
 fn fence(box_: &Node, cookie: &str, id: &str, body: Value) -> (u16, Value) {
 	media_json(
 		box_,
@@ -316,7 +316,7 @@ fn patch_media(box_: &Node, cookie: &str, id: &str, patch: Value) -> (u16, Value
 		box_,
 		cookie,
 		"PATCH",
-		&format!("/media/{id}"),
+		&format!("/kurji/{id}"),
 		Some(&patch.to_string()),
 	)
 }
@@ -331,9 +331,9 @@ fn patch_media(box_: &Node, cookie: &str, id: &str, patch: Value) -> (u16, Value
 /// non-JSON body into `null`. The promise it asserts is unchanged.)
 fn patch_media_raw(box_: &Node, cookie: &str, id: &str, patch: Value) -> (u16, String) {
 	let (status, raw) = request(
-		box_.ports.media,
+		box_.ports.kurji,
 		"PATCH",
-		&format!("/media/{id}"),
+		&format!("/kurji/{id}"),
 		Some(&patch.to_string()),
 		Some(cookie),
 	);
@@ -787,7 +787,7 @@ fn a_view_whose_meaning_half_cannot_resolve_counts_null_and_never_a_subset() {
 	);
 }
 
-/// `docs/kurji.md`, Honesty: `GET /media/views/{id}/edge` answers
+/// `docs/kurji.md`, Honesty: `GET /kurji/views/{id}/edge` answers
 /// `{in, close, near}`; *"Kind, arrival and batch carry no band at all"*,
 /// while *"a date range's band is real days past either bound (a week,
 /// today)"*.
@@ -1082,7 +1082,7 @@ fn box_with_a_librarian(
 	let box_ = Spawn::new("blind_views", test)
 		.env("LANLI_SOCKET", format!("127.0.0.1:{port}"))
 		.env("LANLI_URL", format!("http://127.0.0.1:{port}"))
-		.env("MEDIA_LANLI_URL", format!("http://127.0.0.1:{port}"))
+		.env("KURJI_LANLI_URL", format!("http://127.0.0.1:{port}"))
 		.start();
 	box_.waits_up();
 	let cookie = node::super_cookie(&box_);
@@ -1147,7 +1147,7 @@ fn the_librarian_holds_no_pen_over_a_dated_correction() {
 		"a correction hands the caller the members to PATCH:\n{answer}"
 	);
 
-	// The pen stays with the person: media's record must be untouched until
+	// The pen stays with the person: kurji's record must be untouched until
 	// *the client* patches it.
 	let after = poll(Duration::from_secs(5), Duration::from_millis(500), || {
 		record_of(&box_, &admin, &id).filter(|v| !v["taken"].is_null())
@@ -1188,7 +1188,7 @@ fn a_view_with_a_meaning_filter_resolves_when_the_librarian_is_up() {
 		"telling the librarian: {status}\n{told}"
 	);
 	// The librarian's own door agrees, so anything media answers below is
-	// media's half of the deal, not a missing told.
+	// kurji's half of the deal, not a missing told.
 	let (status, resolved) = lanli_post(
 		port,
 		&admin,

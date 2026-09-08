@@ -541,6 +541,9 @@ export def "fed up" [
 	for box in $FED_BOXES {
 		let home = (fed_home $t $box)
 		fed_nginx_render $t $box
+		# `media`/`media_cache` are KURJI_MEDIA_FOLDER/KURJI_CACHE_FOLDER's
+		# *values* (stack.nu's `node_service_env`) — the rename moved the env
+		# prefix and left every path alone.
 		mkdir $"($home)/logs" $"($home)/vreji_db" $"($home)/media" $"($home)/media_cache"
 	}
 	# One PASETO keyring for the family: a session minted at either door

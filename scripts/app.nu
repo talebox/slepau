@@ -9,7 +9,7 @@
 #
 #   app run                # dev loop against the :8000 door
 #   app run --bundled      # the binary we ship, on Tauri's asset protocol
-#   app stack              # throwaway auth+chunk+media+nginx, then the app
+#   app stack              # throwaway auth+chunk+kurji+nginx, then the app
 #   app android-sdk        # the toolchain, once (~2.8 GB, mostly the NDK)
 #   app android --debug    # an unsigned APK you can sideload
 
@@ -81,7 +81,7 @@ export def app_dist [] {
 
 	# The pages, at the paths their routers expect
 	# /app — the shell, which is where the app lands. Its islands live one
-	# segment deeper (/app/chunk, /app/media); `protocol.rs` walks up to this
+	# segment deeper (/app/chunk, /app/kurji); `protocol.rs` walks up to this
 	# file for all of them, the way nginx's `~ ^/app` does.
 	$n = $n + (if (copy_if_changed web/dist/shell/shell.html app/dist/app/index.html) { 1 } else { 0 })
 	$made = ($made | append "app/dist/app/index.html")
@@ -167,7 +167,7 @@ export def app_dist [] {
 # the front door in `src-tauri/src/protocol.rs` — the same door a release uses.
 # The frontend here is static and already built by `app_dist`, so the CLI's
 # dev server bought only a reload-without-rebuild, and cost a lane where
-# `<img src="/media/…">` couldn't resolve (the protocol handler isn't reached
+# `<img src="/kurji/…">` couldn't resolve (the protocol handler isn't reached
 # from an http origin). `--dev-server` puts it back.
 #
 # `--bundled` is still a different environment: a release embeds the bundle
@@ -204,7 +204,7 @@ export def "app run" [
 	}
 }
 
-# Brings up a throwaway nginx + auth + chunk + media on :8123 and runs the app
+# Brings up a throwaway nginx + auth + chunk + kurji on :8123 and runs the app
 # against them, tearing the stack down on exit — including Ctrl-C.
 export def "app stack" [
 	--release

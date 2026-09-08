@@ -44,7 +44,7 @@ to be decided nowhere and enforced inconsistently.
 > tabs would have been two roads to one room. The URL→form map is
 > `web/apps/login/view.js`, tested. The `login?path=` chore is done:
 > `login_href()` / `login()` in `@utils/utils` (samn's door, auth's
-> `Home.svelte`, and the `Gate` every island stands behind — media's
+> `Home.svelte`, and the `Gate` every island stands behind — kurji's
 > store bounces nowhere anymore). Login stays standalone and achromatic.
 >
 > **2026-09-07 — the flip fences before it signs** (FED-4b). `POST
@@ -177,7 +177,7 @@ home doesn't have); the queue itself renders in one room.
 
 ## Who may stand where — the access matrix
 
-This section is system-wide — it touches chunk, media and the shell
+This section is system-wide — it touches chunk, kurji and the shell
 — but auth owns *people*, so auth's doc owns "who may stand where".
 Other islands' docs reference it.
 
@@ -188,7 +188,7 @@ The matrix as audited (2026-08):
 | `/` guest door | renders, **no sign-in affordance** | bounce to `/app` | → | → |
 | `/app` home | mounts; strips silently absent | strips per capability | + family line | → |
 | `/app/chunk` | **no gate** — empty well, 403 on write | works | → | → |
-| `/app/media` | **no gate** — same failure | works | → | → |
+| `/app/kurji` | **no gate** — same failure | works | → | → |
 | `/app/vreji` | shrug + "Sign in as someone else" | same shrug | same shrug | works |
 | `/app/auth/account` | **no gate** — phantom settings page | works | → | → |
 | `/app/auth/…` panel | gate refusal | refusal, no signpost | works | + role edits |
@@ -222,7 +222,7 @@ vreji is out of scope here (vreji.md: super-only stands).
 
 ### The doors that were open by accident
 
-- **chunk and media gain `Gate(logged_in)`.** A guest walking
+- **chunk and kurji gain `Gate(logged_in)`.** A guest walking
   through a gear currently lands in a dead room — an empty well
   that 403s on the first write — and diagnoses a broken app, not a
   locked one. Chunk *has* a future guest story (public chunks exist
@@ -463,7 +463,7 @@ and self-revoke on `/auth/user`.
 
 1. **Route `fed/root`.** One import, one route; a whole ceremony
    returns. No reason it waits for anything.
-2. **Gate the open doors** — chunk, media, Account get
+2. **Gate the open doors** — chunk, kurji, Account get
    `Gate(logged_in)`; Gate learns its two sentences; the guest door
    gains its static Sign in link. System-wide honesty, no backend.
 3. **`GET /auth/desk`** — the db method, the endpoint, tests. The

@@ -37,7 +37,7 @@ mod tests {
 	fn a_cache_save_is_a_new_file_and_leaves_no_tmp_behind() {
 		let dir = TmpDir::new("common_cache", "save");
 		let cache_path = dir.join("cache.json").to_string_lossy().into_owned();
-		let conf = Conf::resolve_from("media", |name| {
+		let conf = Conf::resolve_from("kurji", |name| {
 			(name == "CACHE_PATH").then(|| cache_path.clone())
 		});
 

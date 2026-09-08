@@ -17,7 +17,7 @@ customer, the inbox contract, proposals-never-actions),
 line "a service that would earn its keep only by holding bytes does
 not get to exist." That kill stands — this sorcu is a different
 service wearing the name honestly. It holds almost no bytes: receipt
-photos live in media, extraction facts live in lanli, and its own
+photos live in kurji, extraction facts live in lanli, and its own
 truth is a tiny event ledger plus a catalog. It earns its keep with
 the fold, the views, the gesture door and the loop. *Sorcu* the noun —
 the stock, the reserve — not sorcu the byte-warehouse. The lojban
@@ -37,7 +37,7 @@ arguing with reality at the moment of entry.
 ## What sorcu is not — the refusals, up front
 
 - **Never a byte-holder.** Receipt photos and product pictures land in
-  media (`kept`, sorcu registers the claim); sorcu stores ids.
+  kurji (`kept`, sorcu registers the claim); sorcu stores ids.
 - **Never an extractor.** lanli derives line items from receipt bytes
   — a hash-cached, re-sweepable fact. sorcu reads facts and renders
   proposals; it sends no vision requests itself.
@@ -63,11 +63,11 @@ Three layers, each strictly narrower:
 
 | layer | who | owns |
 |---|---|---|
-| `common::spine` | media, auth, chunk, zarci, sorcu… | the container: tables, op-log, durability, seals, boot ladder |
+| `common::spine` | kurji, auth, chunk, zarci, sorcu… | the container: tables, op-log, durability, seals, boot ladder |
 | `Ledger<D>` | fold-shaped services only: zarci, sorcu, future domains | events-as-truth-rows, the total fold, admit, `Recount` |
 | domain `D` | each consumer | vocabulary, catalog shape, folded shape, admit policy |
 
-chunk, media and auth have row-shaped truth — no fold, so nothing to
+chunk, kurji and auth have row-shaped truth — no fold, so nothing to
 admit against and nothing to recount. The kernel belongs to the
 inventory family alone.
 
@@ -194,7 +194,7 @@ The doctrine, four moves, each leaning on the event+fold shape:
 
 ## The receipt lane — existing seams, no new machinery
 
-photo → **media** (`kept`, sorcu claims it through the reference
+photo → **kurji** (`kept`, sorcu claims it through the reference
 registry, so GC knows) → ping → **lanli** sweeps and extracts line
 items — a hash-cached fact, recomputable at inference cost, re-swept
 better when models improve (lanli sends its own requests to a
@@ -228,7 +228,7 @@ space (anchor.md's "one embedding space" seam) instead of prompt-only.
 
 ```mermaid
 flowchart TD
-    A[Receipt photo / GTIN scan] --> M[media: bytes, kept, sorcu claims]
+    A[Receipt photo / GTIN scan] --> M[kurji: bytes, kept, sorcu claims]
     M -->|ping| L[lanli: line items - hash-cached fact]
     L --> C[sorcu inbox: proposed Stocked - not in spine]
     C -->|one-tap accept| D[ledger: one commit per gesture]
@@ -306,7 +306,7 @@ glance saw the truer shelf. No CRDT, no ceremony.
 3. **M2 — the MVP.** Catalog + the four events, the shelf, three-state
    tracking, shopping list with the coming-home batch, item history.
    Usable — and useful — with zero inference anywhere.
-4. **M3 — the receipt lane.** Media claim, lanli's extraction fact,
+4. **M3 — the receipt lane.** The kurji claim, lanli's extraction fact,
    the inbox card, GTIN memory.
 5. **M4 — the recipe loop.** SSE door, live badges, "made it",
    the reconciliation strip.

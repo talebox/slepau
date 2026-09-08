@@ -38,7 +38,7 @@
 		// The door shape, read off the path — same line everywhere, see
 		// @utils/base.js. The shell lives at the front door root, so this is
 		// "": /app/chunk starts with no slepau's name, which is the point.
-		globalThis.PREFIX = location.pathname.match(/^\/(?:auth|chunk|media|vreji|samn|lasna|zarci)(?=\/|$)/)?.[0] ?? "";
+		globalThis.PREFIX = location.pathname.match(/^\/(?:auth|chunk|kurji|vreji|samn|lasna|zarci)(?=\/|$)/)?.[0] ?? "";
 		// An island's routes sit one segment deeper here than they do behind the
 		// app's own door (/app/chunk/… vs /app/…), and an island has to know
 		// before its router is built. Classic script, beside PREFIX and for the

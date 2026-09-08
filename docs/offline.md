@@ -27,7 +27,7 @@ What that means concretely, per verb:
 | search | works over what's here | local fallback over the mirror |
 | upload a photo | works | spool (unchanged) |
 | view a photo | works if seen before | media blob cache (below) |
-| media lists/stats | last-known | media's own cache namespace |
+| kurji lists/stats | last-known | kurji's own cache namespace |
 
 ## The mirror
 
@@ -98,18 +98,18 @@ walk over the mirrored values, answered in the shape the search page eats
 `x-talebox-cached: 1`. The node's real index (and its ranking) wins
 whenever it can be asked.
 
-## Media
+## kurji
 
 Two different problems, two answers:
 
-- **Bytes** (`GET /media/media/<id>…`): content-addressed and immutable per
-  `(id, version)` — media dedups by blake3 — so viewed media goes into a
+- **Bytes** (`GET /kurji/media/<id>…`): content-addressed and immutable per
+  `(id, version)` — kurji dedups by blake3 — so viewed media goes into a
   capped disk LRU (256 MiB, entries ≤ 32 MiB, evicted oldest-first).
   Offline, the same GET answers from it. Range requests (video playback)
   are never cached: a window of a stream is not the file.
-- **Views** (media's stream): these were deliberately uncached because
+- **Views** (kurji's stream): these were deliberately uncached because
   resource names collide across services (`user`, `views/…` exist on both
-  chunk and media) in one map. media now has its **own cache namespace**
+  chunk and kurji) in one map. kurji now has its **own cache namespace**
   (`media_cache.json` per node), so its lists and stats answer last-known
   offline like chunk's do.
 

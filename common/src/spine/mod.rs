@@ -1,7 +1,7 @@
 //! The spine (docs/persistence.md): redb as a service's truth on disk,
 //! behind that service's existing in-memory API.
 //!
-//! Extracted from media's spine — the built reference (docs/anchor.md,
+//! Extracted from kurji's spine — the built reference (docs/anchor.md,
 //! M0b) — because the container is the same for every service: rows +
 //! config + op-log, write-through per mutation, a one-time verified
 //! import, two-speed durability. What varies is the [`Schema`]: the state

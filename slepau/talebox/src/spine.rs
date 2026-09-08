@@ -43,7 +43,7 @@ use serde_json::Value;
 
 #[derive(Args, Clone, Debug)]
 pub struct SpineArgs {
-	/// Whose spine: auth, chunk, media or zarci.
+	/// Whose spine: auth, chunk, kurji or zarci.
 	pub service: String,
 	#[command(subcommand)]
 	pub verb: Verb,
@@ -84,7 +84,7 @@ pub enum Verb {
 }
 
 /// The service-name → schema dispatch. Each arm hands [`verb`] the
-/// service's own spine path — media's takes no conf, the others resolve
+/// service's own spine path — kurji's takes no conf, the others resolve
 /// beside their `DB_PATH`.
 pub fn run(args: SpineArgs) -> Result<(), String> {
 	match args.service.as_str() {
@@ -96,8 +96,8 @@ pub fn run(args: SpineArgs) -> Result<(), String> {
 			&chunk::db::spine::path(Conf::of("chunk")),
 			args.verb,
 		),
-		"media" => {
-			verb::<media::db::spine::MediaSchema>(&media::db::spine::path(), args.verb)
+		"kurji" => {
+			verb::<kurji::db::spine::KurjiSchema>(&kurji::db::spine::path(), args.verb)
 		},
 		#[cfg(feature = "zarci")]
 		"zarci" => verb::<zarci::store::spine::ZarciSchema>(
@@ -109,7 +109,7 @@ pub fn run(args: SpineArgs) -> Result<(), String> {
 			Err("This build doesn't carry zarci — rebuild with --features zarci.".into())
 		},
 		other => Err(format!(
-			"No spine for '{other}' — auth, chunk, media or zarci."
+			"No spine for '{other}' — auth, chunk, kurji or zarci."
 		)),
 	}
 }
@@ -358,7 +358,7 @@ mod tests {
 			verb: Verb::Ls,
 		})
 		.unwrap_err();
-		assert!(err.contains("auth, chunk, media or zarci"), "{err}");
+		assert!(err.contains("auth, chunk, kurji or zarci"), "{err}");
 
 		#[cfg(not(feature = "zarci"))]
 		{

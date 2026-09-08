@@ -3,7 +3,7 @@
 //!
 //! media keeps no HTTP door for "what have I got": the listing is the
 //! socket view the gallery itself renders, `views/all/paged`
-//! (`slepau/media/src/socket.rs`), curated wing only, newest first, one
+//! (`slepau/kurji/src/socket.rs`), curated wing only, newest first, one
 //! page at a time. So this client is request/reply over that socket, the
 //! way [`crate::facets`] speaks to lanli — except that a room is many
 //! pages, so the pages ride **one** connection: connect, ask until the
@@ -12,7 +12,7 @@
 //! - [`records`] — every record the person can see, flat.
 //! - [`record`] — one by id (`media/<id>`), for a verb that was handed a
 //!   path and needs the hash behind it.
-//! - [`post`] — a birth: the same `POST /media/media` the gallery's
+//! - [`post`] — a birth: the same `POST /kurji/kurji` the gallery's
 //!   uploads use, with the file's name on it, answering the record the
 //!   node made.
 //!
@@ -29,11 +29,11 @@
 
 use serde::Deserialize;
 
-/// Where media's stream is on a monolithic node, like [`crate::hosts`]'s
+/// Where kurji's stream is on a monolithic node, like [`crate::hosts`]'s
 /// doors.
-pub const STREAM: &str = "/media/stream";
+pub const STREAM: &str = "/kurji/stream";
 /// The gallery's own upload door — a birth is not a special one.
-pub const POST: &str = "/media/media";
+pub const POST: &str = "/kurji/kurji";
 
 /// Rows per page. media caps a page at 100 (`MAX_PAGE_LIMIT`), so asking
 /// for more only makes the counter shorten it.
@@ -44,7 +44,7 @@ pub const PAGE: usize = 100;
 /// that pages forever must not become a mount that lists forever.
 const MAX_PAGES: usize = 1_000;
 
-/// What a record's bytes are — media's own `meta`.
+/// What a record's bytes are — kurji's own `meta`.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 pub struct Meta {
 	#[serde(default)]
@@ -58,7 +58,7 @@ pub struct Meta {
 	pub b3: Option<String>,
 }
 
-/// When a photo was taken, off media's date ladder.
+/// When a photo was taken, off kurji's date ladder.
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 pub struct Taken {
 	/// Seconds since epoch.
@@ -99,7 +99,7 @@ impl Record {
 
 /// One page of the counter's view — or a view's own. `complete` and
 /// `reason` only ever carry meaning on a view's page (`views/{id}/paged`,
-/// `slepau/media/src/socket.rs::get_view_paged`); the root listing never
+/// `slepau/kurji/src/socket.rs::get_view_paged`); the root listing never
 /// sets them, so they default true/absent — the honest shape for a
 /// listing that never needed lanli in the first place.
 #[derive(Debug, Default, Deserialize)]
@@ -320,7 +320,7 @@ mod wire {
 	/// Every record the person can see, flat and newest first — the
 	/// gallery's own view, walked to its end on one connection.
 	///
-	/// media's cursor is inclusive (a page begins *at* the row it was
+	/// kurji's cursor is inclusive (a page begins *at* the row it was
 	/// given), so the first row of every page after the first is the last
 	/// row of the one before, and it's dropped here. A page that adds
 	/// nothing new ends the walk: a door that pages forever must not

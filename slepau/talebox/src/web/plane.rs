@@ -48,7 +48,7 @@ pub(super) struct Placement<'a> {
 /// answers even though both keep the request local: `Unknown` means "not an
 /// id, keep reading the path", `Here` means "this is the resource being
 /// asked for and it is ours". Collapsing them would let a *reference*
-/// deeper in the path hijack the route — `/chunk/chunks/<ours>/media/
+/// deeper in the path hijack the route — `/chunk/chunks/<ours>/kurji/
 /// <theirs>` is a chunk of ours that embeds a photo of theirs, and it must
 /// not become a chunk read sent to the wrong household.
 #[derive(Debug, PartialEq, Eq)]
@@ -180,7 +180,7 @@ pub(super) fn dataset(query: Option<&str>) -> &str {
 /// says another node owns sends the whole request there, path and query
 /// intact.
 ///
-/// The *first* rather than the last: `/chunk/chunks/tuvok-babab/media/
+/// The *first* rather than the last: `/chunk/chunks/tuvok-babab/kurji/
 /// kilim-dabab` is a chunk of tuvok's that happens to reference a photo of
 /// kilim's, and the resource being asked for is the chunk. Taking the last
 /// would send a chunk read to the wrong household — which is why the scan

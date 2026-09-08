@@ -51,13 +51,13 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 
 	let anchor = Anchor::from_env();
 	if anchor.is_none() {
-		warn!("No MEDIA_URL/MEDIA_SOCKET; bundles have nowhere to live, pushes will refuse.");
+		warn!("No KURJI_URL/KURJI_SOCKET; bundles have nowhere to live, pushes will refuse.");
 	}
 
 	let cache = Arc::new(RwLock::new(Cache::init(conf)));
 	let db = Arc::new(RwLock::new(common::init::init::<db::DB>(conf).await));
 
-	// Bundles are big and slow like media's uploads; nginx caps bodies at
+	// Bundles are big and slow like kurji's uploads; nginx caps bodies at
 	// 200M and axum's own 2MB default would refuse them before us. The
 	// meta doors stay short.
 	let bundle_limits = || {
@@ -73,7 +73,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(30))
 	};
 
-	// Both spellings, like media: nginx and the front door strip
+	// Both spellings, like kurji: nginx and the front door strip
 	// `/progra/`, a direct dev port doesn't.
 	let app = Router::new()
 		.route(

@@ -45,14 +45,14 @@ test("in the shell an upload goes through the bridge, not XHR", async () => {
 	const file = new Blob([bytes], { type: "image/png" })
 	const progress = []
 
-	const answer = await post_progress("/media/media", file, (loaded, total) =>
+	const answer = await post_progress("/kurji/kurji", file, (loaded, total) =>
 		progress.push([loaded, total])
 	)
 
 	assert.deepEqual(answer, { id: "babab_dabab" }, "the parsed JSON body")
 	assert.equal(sent.length, 1)
 	const [input, init] = sent[0]
-	assert.equal(input, "/media/media")
+	assert.equal(input, "/kurji/kurji")
 	assert.equal(init.method, "POST")
 	assert.equal(init.body, file, "the Blob itself; the bridge encodes it")
 	// Once, at the end: the IPC hands the core a whole body, so a curve would
@@ -102,7 +102,7 @@ test("a refusal is the same error string the XHR path rejects with", async () =>
 	// A string, not an Error — the shape `setStatus`/`notifications` render
 	let reason
 	try {
-		await post_progress("/media/media", new Blob(["x"]))
+		await post_progress("/kurji/kurji", new Blob(["x"]))
 	} catch (err) {
 		reason = err
 	}

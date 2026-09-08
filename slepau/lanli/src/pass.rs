@@ -15,7 +15,7 @@
 //!   `lanli_judge`) and visible in `status`;
 //! - **the nudge jumps the queue** — a nudged path's groups are judged
 //!   first, a nudged hash is looked at and embedded first;
-//! - **content stays size-capped** — the only byte paths are media's
+//! - **content stays size-capped** — the only byte paths are kurji's
 //!   lease (`/librarian/blob/{hash}?max=…`), its thumb
 //!   (`/librarian/thumb/{hash}?max=…`) and its excerpt
 //!   (`/librarian/hear/{hash}?secs=…`), all the same gate; an over-cap
@@ -25,7 +25,7 @@
 //!   free, and the deterministic floor (`by-date/`, `by-kind/`) stands;
 //! - **describes, never writes** — `describe_group`'s reply becomes a
 //!   facet index (`render_labels`), never a move: the librarian holds no
-//!   pen (`docs/lanli.md`, seam 4 — media's `lanli:file` cap is withdrawn).
+//!   pen (`docs/lanli.md`, seam 4 — kurji's `lanli:file` cap is withdrawn).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -91,7 +91,7 @@ pub const PROBE_SECS: u64 = 5;
 /// rather than duplicated (one window, two consumers).
 ///
 /// Gated on the file's own **mtime**, never `created`: `created` is when
-/// media's *record* was made, which is "now" for every file a bulk ingest
+/// kurji's *record* was made, which is "now" for every file a bulk ingest
 /// ever touches, old drive or not — gating on it would delay a whole
 /// machine's first pass by `SETTLE_SECS` regardless of the bytes' real
 /// age. `mtime` is the source machine's own report of when the *content*
@@ -222,7 +222,7 @@ impl PassEnv {
 			set(name).and_then(|v| v.parse().ok()).unwrap_or(default)
 		};
 		Self {
-			media: crate::media_url(),
+			media: crate::kurji_url(),
 			chat: set("UPSTREAM_SMALL_URL"),
 			upstream: set("UPSTREAM_URL"),
 			small_model: set("SMALL_MODEL")
@@ -756,7 +756,7 @@ pub(crate) async fn ask_chat(
 
 // ── the look ────────────────────────────────────────────────────────────
 
-/// Show unseen content to the small model: media's JPEG thumb for
+/// Show unseen content to the small model: kurji's JPEG thumb for
 /// anything with a picture, the head of the bytes for a text, the words
 /// the listen heard for sound — a caption and tags out, cached by
 /// content hash forever. The order is the
@@ -865,7 +865,7 @@ async fn look_pass(
 				.await;
 			let res = match res {
 				Err(err) => {
-					warn!("Couldn't reach media's byte lease ({err}); the rest waits.");
+					warn!("Couldn't reach kurji's byte lease ({err}); the rest waits.");
 					return landed;
 				},
 				Ok(res) => res,
@@ -899,7 +899,7 @@ async fn look_pass(
 				.await;
 			let res = match res {
 				Err(err) => {
-					warn!("Couldn't reach media's thumbs ({err}); the rest waits.");
+					warn!("Couldn't reach kurji's thumbs ({err}); the rest waits.");
 					return landed;
 				},
 				Ok(res) => res,
@@ -968,7 +968,7 @@ async fn look_pass(
 
 // ── the listen ──────────────────────────────────────────────────────────
 
-/// Send unheard sound to the transcriber: media's first-minute WAV for
+/// Send unheard sound to the transcriber: kurji's first-minute WAV for
 /// anything with a soundtrack — the words out, cached by content hash
 /// forever. The order is the candidates' (nudged, spoken about, the
 /// gallery, the newest); a kind the door won't excerpt (415) and a minute
@@ -1051,7 +1051,7 @@ async fn hear_pass(
 			.await;
 		let res = match res {
 			Err(err) => {
-				warn!("Couldn't reach media's excerpts ({err}); the rest waits.");
+				warn!("Couldn't reach kurji's excerpts ({err}); the rest waits.");
 				return landed;
 			},
 			Ok(res) => res,
@@ -1158,7 +1158,7 @@ async fn tier3_pass(
 			.await;
 		let res = match res {
 			Err(err) => {
-				warn!("Couldn't reach media's byte lease ({err}); the rest waits.");
+				warn!("Couldn't reach kurji's byte lease ({err}); the rest waits.");
 				return;
 			},
 			Ok(res) => res,
@@ -2274,7 +2274,7 @@ mod tests {
 		env.upstream = None;
 		env.chat = None;
 
-		// A hearing with an excerpt behind media's door, a track media has
+		// A hearing with an excerpt behind kurji's door, a track media has
 		// nothing to hear in, and a picture — which isn't sound at all
 		let (b_talk, b_mute, b_pic) = ("44".repeat(32), "55".repeat(32), "66".repeat(32));
 		let mut db = DB::default();
@@ -2390,7 +2390,7 @@ mod tests {
 		env.look_budget = 1;
 
 		// Three images: a kept old one, a curated new one, a curated older
-		// one — and only two have a thumb behind media's door
+		// one — and only two have a thumb behind kurji's door
 		let (b_kept, b_new, b_old) = ("11".repeat(32), "22".repeat(32), "33".repeat(32));
 		let mut db = DB::default();
 		let mut facts = BTreeMap::new();

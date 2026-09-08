@@ -1,7 +1,7 @@
 # Interiors — what each island is like inside
 
 > **Status: plan, partly built** — the route table at the bottom says
-> which move landed (media's facets, time sections and the Moments lens;
+> which move landed (kurji's facets, time sections and the Moments lens;
 > the atoms playground at `/play/atoms`; vreji's reorder via
 > `docs/ui/vreji.md`; auth's desk via `docs/ui/auth.md`) and which are
 > still open (chunk's ghost labels, reveal and ancestry, the sync-ladder
@@ -48,14 +48,14 @@ opened the same wrong way and nobody had words for it.
 | slepau | owns | genre | arrival |
 |---|---|---|---|
 | chunk | **thought** — structured text, the graph | studio | resumption: *what was I doing?* |
-| media | **matter** — bytes: images, audio, docs, binaries | warehouse | the counter: *find, drop, take stock* |
+| kurji | **matter** — bytes: images, audio, docs, binaries | warehouse | the counter: *find, drop, take stock* |
 | vreji | **events** — what happened, when, by whom | observatory | the story: *does my box live?* |
 | auth | **people** — identity, keys, invitations | front desk | the queue: *who's waiting on me?* |
 | tavla | conversations | parlor | (when it lands) |
 | lanli | **meaning** — derived, owns nothing primary | the librarian | (no door of its own) |
 | dacru | nothing — it is a door, not a room | the drawer | (a mount, not a screen) |
 
-Everything else stores structure; media stores matter — and it is
+Everything else stores structure; kurji stores matter — and it is
 the **closure anchor**: the service everything points into and that
 points at nothing. chunk embeds media ids, tavla will store generated
 images there, exports and pins must follow references in
@@ -118,12 +118,12 @@ you're where you were. The logic is `pages/history.js`, tested without
 a DOM; the doors are chunk's `views/trash`, `chunks/<id>/history` and
 `/chunk/history/{id}/{n}` — the same verbs dacru speaks.
 
-## media — the warehouse
+## kurji — the warehouse
 
 Not an album, and it must not fake being one: most matter arrives
 and is consumed *through other apps*. The web grid is the
 warehouse's **front counter**; dacru's mount is the **loading dock**
-— two doors, one warehouse, media the single place bytes live. A
+— two doors, one warehouse, kurji the single place bytes live. A
 counter has exactly three jobs, and they are the whole UI:
 
 1. **Find** — search (exists), plus kind facets (Images / Audio /
@@ -141,7 +141,7 @@ first-page thumb *plus filename*, binaries as name + size + kind
 chip. Uniform squares of mystery matter were the problem, not the
 grid.
 
-**Moments** — the album experience — lands as a *lens inside media*:
+**Moments** — the album experience — lands as a *lens inside kurji*:
 an images-only view beside All, time-narrated (day sections, month
 headers). The family album is a lens on the warehouse, not another
 room.
@@ -203,7 +203,7 @@ noun:
 | island | the atoms… | reading |
 |---|---|---|
 | chunk | drift inward and cluster | a thought forming *(exists)* |
-| media | settle into a grid | matter finding its shelf |
+| kurji | settle into a grid | matter finding its shelf |
 | vreji | stream past, each leaving a mark | time, recorded — the trace becomes the sparkline |
 | auth | pair — two arcs meet, a link closes into a ring | the handshake |
 | tavla | alternate sides | conversation *(later)* |
@@ -211,7 +211,7 @@ noun:
 **Two altitudes, one meeting point.** Atoms say *what this app does
 with your stuff*; they live at each island's **thresholds** — its
 guest-door hero, its empty state, a loading moment. (The empty state
-*is* the identity animation: media's "No media yet 🌱" is atoms
+*is* the identity animation: kurji's "No media yet 🌱" is atoms
 not-yet-settled.) Gears say *how the apps mesh into one machine*;
 they live at the **seams** — the front door, the launcher, the
 chrome's mark. The two vocabularies meet in exactly one place, which
@@ -307,7 +307,7 @@ keep — the mark of a safe bet.
 
 - **Full-screen tutorials and first-run tours.** Scaffolding decays
   at the gesture or doesn't ship.
-- **A file manager in media's counter.** The loading dock exists.
+- **A file manager in kurji's counter.** The loading dock exists.
 - **Two status indicators for one ladder.**
 - **A dashboard that opens with its menu.**
 - **An album app.** Moments is a lens; the warehouse stays flat.
@@ -362,7 +362,7 @@ What the research pinned down:
   render it, retire `Status.svelte` — and reverse the "complements
   Status.svelte instead of replacing it" comment, which is the
   sentence this move deletes.
-- **Media's cells are frontend-only.** The socket sends whole
+- **kurji's cells are frontend-only.** The socket sends whole
   `Media` structs — `name`, `type`, `size`, `created`, and `probe`
   with width/height/duration/codecs. Kind detection, duration
   badges, filename chips, time sections: all already in the grid's

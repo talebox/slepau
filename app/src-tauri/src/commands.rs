@@ -75,7 +75,7 @@ pub fn log(level: String, message: String) {
 /// cache as the answer of last resort).
 ///
 /// `stream` names which connection the message belongs on — the app
-/// carries chunk's, media's and tavla's, and a page holds a `SocketDB` for
+/// carries chunk's, kurji's and tavla's, and a page holds a `SocketDB` for
 /// each. All of them number their request ids from 1, so the stream is the
 /// only thing that keeps one from answering another's questions.
 #[tauri::command]
@@ -90,7 +90,7 @@ pub async fn socket_send<R: Runtime>(
 	let Some(m) = proto::from_text(&text) else {
 		return Err(format!("The shell couldn't read '{text}' as a message"));
 	};
-	// Only chunk has socket writes. media's are uploads — a POST through the
+	// Only chunk has socket writes. kurji's are uploads — a POST through the
 	// bridge's `fetch` (see `http::queue_upload`) — and tavla's are doors
 	// (PATCH/DELETE through the same `fetch`).
 	let is_write = !core::is_secondary(&stream) && core::is_write(&m);

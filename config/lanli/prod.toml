@@ -5,9 +5,9 @@ DB_PATH="lanli.db.json"
 
 SOCKET="0.0.0.0:4009"
 
-# Where media listens — lanli reads facts through media's views and holds
+# Where kurji listens — lanli reads facts through kurji's views and holds
 # a client socket on its /stream.
-MEDIA_SOCKET="0.0.0.0:4003"
+KURJI_SOCKET="0.0.0.0:4003"
 
 # Tiers 2–4's household model — unset means no calls, ever; the
 # deterministic tiers and stem clusters still work. See config/lanli/dev.toml

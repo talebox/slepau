@@ -116,7 +116,7 @@ pub fn pin(data: &Path, what: &Path, off: bool) -> i32 {
 	0
 }
 
-/// A media-door config: the same node, media's own stream and blobs.
+/// A media-door config: the same node, kurji's own stream and blobs.
 /// Written here rather than borrowed from the binary so the verb works
 /// wherever the library is driven.
 fn media_config(node: String) -> Config {
@@ -134,12 +134,12 @@ mod tests {
 	use super::*;
 
 	/// The routing decision, pinned where it lives: the counter is asked
-	/// over media's own stream, not chunk's — the same door
+	/// over kurji's own stream, not chunk's — the same door
 	/// `dacru/src/main.rs` builds for the media room.
 	#[test]
 	fn the_verb_asks_media_not_chunk() {
 		let cfg = media_config("http://tale.example".into());
-		assert_eq!(cfg.stream, "/media/stream");
+		assert_eq!(cfg.stream, "/kurji/stream");
 		assert!(!cfg.brotli, "only chunk speaks brotli replies");
 		assert!(!cfg.primary, "a one-shot verb is nobody's home node");
 	}

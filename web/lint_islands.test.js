@@ -49,19 +49,19 @@ test("a <Link to> into another island is reported with file:line and the rule", 
 	import { Link } from "routing";
 </script>
 <Link class="crumb" to="/app/chunk/edit/{id}">the note</Link>`
-	const f = only(lint_source("web/apps/media/Albums.svelte", src))
-	assert.match(f, /^web\/apps\/media\/Albums\.svelte:4: /)
-	assert.match(f, /<Link to="\/app\/chunk\/edit\/\{id\}"> reaches chunk from media/)
+	const f = only(lint_source("web/apps/kurji/Albums.svelte", src))
+	assert.match(f, /^web\/apps\/kurji\/Albums\.svelte:4: /)
+	assert.match(f, /<Link to="\/app\/chunk\/edit\/\{id\}"> reaches chunk from kurji/)
 	assert.ok(f.endsWith(RULE), f)
 })
 
 test("a multi-line <Link> reports the line its `to` is on", () => {
 	const src = `<Link
 	class="crumb"
-	to={"/app/media/filing"}>Filing</Link>`
+	to={"/app/kurji/filing"}>Filing</Link>`
 	const f = only(lint_source("web/apps/chunk/pages/Well.svelte", src))
 	assert.match(f, /^web\/apps\/chunk\/pages\/Well\.svelte:3: /)
-	assert.match(f, /reaches media from chunk/)
+	assert.match(f, /reaches kurji from chunk/)
 })
 
 test("a navigate() into another island is reported", () => {
@@ -79,7 +79,7 @@ test("navigate(app_href(…)) and <Link to={app_href(…)}> are crossings too", 
 	)
 	assert.match(nav, /:1: navigate\(app_href\(…\)\) — /)
 	const link = only(
-		lint_source("web/apps/media/Inspector.svelte", `<Link to={app_href("chunk", "/app/edit/x")}>x</Link>`)
+		lint_source("web/apps/kurji/Inspector.svelte", `<Link to={app_href("chunk", "/app/edit/x")}>x</Link>`)
 	)
 	assert.match(link, /:1: <Link to=\{app_href\(…\)\}> — /)
 	assert.ok(link.endsWith(RULE), link)
@@ -97,10 +97,10 @@ test("a literal cross-island href is told to go through app_href", () => {
 
 test("a template literal resolves by its literal head", () => {
 	const src = "<Link to={`/app/chunk/edit/${id}`}>note</Link>"
-	const f = only(lint_source("web/apps/media/Albums.svelte", src))
-	assert.match(f, /reaches chunk from media/)
+	const f = only(lint_source("web/apps/kurji/Albums.svelte", src))
+	assert.match(f, /reaches chunk from kurji/)
 	assert.deepEqual(
-		lint_source("web/apps/media/Albums.svelte", "<Link to={`${BASE}/well/${id}`}>x</Link>"),
+		lint_source("web/apps/kurji/Albums.svelte", "<Link to={`${BASE}/well/${id}`}>x</Link>"),
 		[],
 		"a head that is not a path says nothing"
 	)
@@ -124,7 +124,7 @@ test("a link into the island's own route space is not a crossing", () => {
 <Link to="../well">up</Link>
 <Link to="cart">cart</Link>
 <a href="/app/chunk/well">own, by literal</a>
-<a href={app_href("media", "/app/filing")}>the blessed shape</a>
+<a href={app_href("kurji", "/app/filing")}>the blessed shape</a>
 <a href="https://example.org/app/chunk">elsewhere</a>
 <a href="/chunk/export">a real endpoint</a>
 <Link to={"/app/chunk/graph"}>own</Link>`
@@ -143,14 +143,14 @@ test("a commented-out crossing is not a live one", () => {
 		Calendar</button> -->
 <script>
 	// navigate("/app/notes/");
-	/* <Link to="/app/media/filing">filing</Link>
+	/* <Link to="/app/kurji/filing">filing</Link>
 	   <a href="/app/auth/account">settings</a> */
 	const live = 1;
 </script>`
 	assert.deepEqual(lint_source("web/apps/chunk/comps/Drawer.svelte", src), [])
 	// …and the blanks keep the line count, so a finding after one lands right.
 	assert.equal(strip_comments(src).split("\n").length, src.split("\n").length)
-	const after = src + `\n<Link to="/app/media/filing">now live</Link>`
+	const after = src + `\n<Link to="/app/kurji/filing">now live</Link>`
 	assert.match(only(lint_source("web/apps/chunk/comps/Drawer.svelte", after)), /:9: /)
 })
 

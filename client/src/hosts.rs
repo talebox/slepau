@@ -1,6 +1,6 @@
 //! The tree read client (docs/anchor.md M2) — how a mount walks the
 //! `hosts/` provenance trees and faults bytes in. Speaks the doors
-//! media's `attic` module serves, under the logged-in token, over the
+//! kurji's `attic` module serves, under the logged-in token, over the
 //! same hand-rolled HTTP the rest of the core uses:
 //!
 //! - [`stat`] — one entry by id (`root` is the fixed top).
@@ -14,8 +14,8 @@
 use serde::Deserialize;
 
 /// Where the doors are on a monolithic node, like `crate::batch`'s.
-pub const TREE: &str = "/media/tree";
-pub const BLOB: &str = "/media/blob";
+pub const TREE: &str = "/kurji/tree";
+pub const BLOB: &str = "/kurji/blob";
 /// The fixed top of every walk — the doors take it in place of an id.
 pub const ROOT: &str = "root";
 

@@ -36,7 +36,7 @@ pub mod facets;
 pub mod history;
 pub mod hosts;
 pub mod ingest;
-pub mod media;
+pub mod kurji;
 pub mod pin;
 pub mod rehearse;
 pub mod rules;

@@ -38,6 +38,7 @@
 	 * that can re-point the app. Sign out (this device) lives here too.
 	 */
 	import { user_claims, user_promise, user_assert_logged_in } from "@stores/user";
+	import { standing } from "@utils/standing";
 	import { notifications } from "/common/stores/notifications";
 	import { fetchE, fetchJson } from "@utils/network";
 	import Confirm from "@comps/Confirm.svelte";
@@ -173,7 +174,9 @@
 				<span class="add">+</span>
 			</button>
 			<code class="name">{claims.user}</code>
-			{#if claims.admin}<span class="tag">admin</span>{/if}
+			{#if standing(claims) !== "member"}<span class="tag"
+					>{standing(claims)}</span
+				>{/if}
 			<input
 				bind:this={photoInput}
 				on:change={photoUpload}

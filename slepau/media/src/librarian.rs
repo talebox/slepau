@@ -615,13 +615,21 @@ mod tests {
 			"Bearer not.a.token".parse().unwrap(),
 		);
 		assert!(!is_librarian(&member("anna"), &garbage));
-		// The cap says yes, and admins short-circuit like everywhere
+		// The cap says yes.
 		let mut capped = member("watcher");
 		capped.caps = [auth::CAP_LANLI_READ.to_string()].into();
 		assert!(is_librarian(&capped, &HeaderMap::new()));
+		// An admin is no longer an ambient librarian: reach inside a
+		// person's shelves is explicit, and running the people is not
+		// reading their things (docs/auth_super.md, Decision 2).
 		let mut admin = member("boss");
-		admin.admin = true;
-		assert!(is_librarian(&admin, &HeaderMap::new()));
+		admin.role = auth::user::Role::Admin;
+		assert!(!is_librarian(&admin, &HeaderMap::new()));
+		// The keeper of the box holds every grant — a shell on the machine
+		// reads the same files.
+		let mut keeper = member("nina");
+		keeper.role = auth::user::Role::Super;
+		assert!(is_librarian(&keeper, &HeaderMap::new()));
 	}
 
 	#[tokio::test]

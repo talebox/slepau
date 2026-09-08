@@ -10,9 +10,10 @@ use pasetors::claims::Claims;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::user::Role;
+
 // use serde_json::json;
 
-fn is_false(v: &bool) -> bool { !(*v) }
 fn is_zero(v: &u64) -> bool { *v == 0 }
 
 /// Upper bound on a minted token's lifetime, in seconds (7 days).
@@ -115,7 +116,10 @@ pub fn caps_parse(v: &Value) -> BTreeSet<String> {
 pub fn claim_shape(name: &str, v: &Value) -> Result<(), String> {
 	let (want, ok) = match name {
 		"user" | "photo" | "birthday" | "iat" | "exp" => ("text in quotes", v.is_string()),
-		"admin" | "super" => ("true or false", v.is_boolean()),
+		"role" => (
+			"one of 'member', 'admin' or 'super'",
+			v.as_str().and_then(Role::named).is_some(),
+		),
 		"media_limit" => ("a number of bytes, like 5000000000", v.is_u64()),
 		"caps" => (
 			"a list of grants, like [\"status:read\"]",
@@ -132,7 +136,7 @@ pub fn claim_shape(name: &str, v: &Value) -> Result<(), String> {
 				Ok(())
 			} else {
 				Err(format!(
-					"'home' is a node name \u{2014} one proquint like 'lusab', which becomes \
+					"'home' is a node name — one proquint like 'lusab', which becomes \
 					 the first quint of every id this member mints. '{name}' isn't one."
 				))
 			};
@@ -163,10 +167,19 @@ pub struct UserClaims {
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub birthday: String,
 
-	#[serde(skip_serializing_if = "is_false")]
-	pub admin: bool,
-	#[serde(rename = "super", skip_serializing_if = "is_false")]
-	pub _super: bool,
+	/// **What this person is to the household** — the one standing, carried
+	/// as a word (`member` · `admin` · `super`) instead of the two
+	/// bools it replaces (docs/auth_super.md, Decision 1).
+	///
+	/// One field because there is one ladder: two bools could say
+	/// "super but not admin", which the record can't mean and no door
+	/// wanted to read. Skipped when it is `member` and defaulted on the way
+	/// in, like every other claim added after tokens existed — which is
+	/// also the whole migration: a token minted before this reads back as a
+	/// member until its holder signs in again. Deliberate, and cheap: the
+	/// TTL is the revocation latency everywhere else too.
+	#[serde(skip_serializing_if = "Role::is_member")]
+	pub role: Role,
 
 	/// Capability grants, `domain:verb` strings (see [`CAP_STATUS_READ`]).
 	///
@@ -177,7 +190,7 @@ pub struct UserClaims {
 	/// pretty in debug and compact in release (`style.md`, "Debug vs
 	/// Release Serialization"), so the same grant has to mint the same
 	/// claim under both. Empty is skipped on the way out and defaulted
-	/// on the way in, exactly like `admin`/`super`, so every token,
+	/// on the way in, exactly like `role`, so every token,
 	/// record and DB entry minted before this existed still reads.
 	#[serde(skip_serializing_if = "BTreeSet::is_empty")]
 	pub caps: BTreeSet<String>,
@@ -196,7 +209,7 @@ pub struct UserClaims {
 	/// Empty is absent, and absent is chapter 2 exactly: a federation of one
 	/// has no ambiguity about whose prefix anything carries, so no DB written
 	/// before this existed needs touching. Skipped on the way out and
-	/// defaulted on the way in like `admin`/`super`/`caps` — which matters
+	/// defaulted on the way in like `role`/`caps` — which matters
 	/// more than it looks, because the DB is written pretty in debug and
 	/// compact in release (`style.md`, "Debug vs Release Serialization"), and
 	/// a field that is *absent* under both is a field the two builds cannot
@@ -240,13 +253,23 @@ impl TryFrom<&Claims> for UserClaims {
 	}
 }
 impl UserClaims {
+	/// **Is this an admin (or a super)?** The ladder is ordered, so an
+	/// admin's door opens for a super too.
+	pub fn is_admin(&self) -> bool { self.role.is_admin() }
+
+	/// **Is this the keeper of the box?**
+	pub fn is_super(&self) -> bool { self.role.is_super() }
+
 	/// Does this token carry `cap`?
 	///
-	/// Admins and supers short-circuit true, the same way `only_admins`
-	/// and every other gate in the codebase treats them.
-	pub fn can(&self, cap: &str) -> bool {
-		self.admin || self._super || self.caps.contains(cap)
-	}
+	/// **A super short-circuits true; an admin does not** (docs/auth_super.md,
+	/// Decision 2). The owner of the box holds every grant — anything a
+	/// grant opens, a shell on the machine opens anyway — while an admin
+	/// holds their role's doors plus exactly the grants somebody wrote down.
+	/// The two that changed hands here are `status:read` (the safety screen)
+	/// and `lanli:read` (media's librarian): both are the box's business, not
+	/// the roster's.
+	pub fn can(&self, cap: &str) -> bool { self.role.is_super() || self.caps.contains(cap) }
 
 	/// **Which prefix does this user mint under?** The one read path other
 	/// slepau use; [`crate::db::DBAuth::user_home`] is the same answer asked

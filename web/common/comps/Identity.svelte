@@ -25,6 +25,7 @@
 	 * cannot slot into this one. See `@stores/chrome`.
 	 */
 	import { user_promise } from "@stores/user";
+	import { standing } from "@utils/standing";
 	import { identity$ } from "@stores/chrome";
 	import { logout, login, bytes_to_pretty } from "@utils/utils";
 	import { app_href } from "@stores/registry";
@@ -122,7 +123,9 @@
 				<UserImg />
 				<div class="fc facs">
 					<code class="name">{claims.user}</code>
-					{#if claims.admin}<span class="tag">admin</span>{/if}
+					{#if standing(claims) !== "member"}<span class="tag"
+							>{standing(claims)}</span
+						>{/if}
 				</div>
 				<div class="grow" />
 				<div class="acts">

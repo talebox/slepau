@@ -81,11 +81,14 @@ impl Minted {
 /// Every door that logs someone in goes through here — `/login` and invite
 /// redemption both — so a member who arrived by link ends up holding a
 /// token indistinguishable from one who typed a password.
+/// `role` is passed rather than read off `user` because the two are not
+/// always the same answer: a password says what you are, and the doors that
+/// do *not* take one — a device's refresh ([`crate::refresh`]), a redeemed
+/// link — mint a plain member session whatever the record says.
 pub(crate) fn mint(
 	user: &User,
 	box_claims: &BTreeMap<String, Value>,
-	is_admin: bool,
-	is_super: bool,
+	role: Role,
 	max_age: usize,
 ) -> Minted {
 	// The box says how long, the cap says how long at most.
@@ -97,13 +100,11 @@ pub(crate) fn mint(
 	// Set Audience, the literal, not the host. Tokens bind to the key.
 	claims.audience("talebox").unwrap();
 
-	// 'admin' and 'super' are decided by the login, never copied; 'caps' is
-	// unioned below instead of the user's map silently replacing the box's,
-	// because a household-wide grant and a personal one are both grants;
-	// 'home' is layered below, so a bad value can never reach a token.
-	fn copied(k: &str) -> bool {
-		k != "admin" && k != "super" && k != "caps" && k != CLAIM_HOME
-	}
+	// 'role' is decided by the login, never copied; 'caps' is unioned below
+	// instead of the user's map silently replacing the box's, because a
+	// household-wide grant and a personal one are both grants; 'home' is
+	// layered below, so a bad value can never reach a token.
+	fn copied(k: &str) -> bool { k != "role" && k != "caps" && k != CLAIM_HOME }
 
 	let mut caps: BTreeSet<String> = Default::default();
 	let mut home: Option<String> = None;
@@ -138,11 +139,10 @@ pub(crate) fn mint(
 
 	claims.add_additional("user", user.user.to_owned()).unwrap();
 
-	if is_admin {
-		claims.add_additional("admin", is_admin).unwrap();
-	}
-	if is_super {
-		claims.add_additional("super", is_super).unwrap();
+	// A member's standing is the absence of a claim, the same way every
+	// other resting value is: the word only rides a token that means it.
+	if !role.is_member() {
+		claims.add_additional("role", role.name()).unwrap();
 	}
 	if !caps.is_empty() {
 		claims.add_additional("caps", json!(caps)).unwrap();
@@ -214,13 +214,7 @@ pub async fn login(
 	db.login(&user, &pass)
 		.map(|(user, max_age)| {
 			// One name, one password — the record says what you are.
-			let minted = mint(
-				&user,
-				&db.claims,
-				user.role.is_admin(),
-				user.role.is_super(),
-				max_age,
-			);
+			let minted = mint(&user, &db.claims, user.role, max_age);
 			// So auth's admin can list — and revoke — what we just handed out.
 			db.record_session(
 				&user.user,
@@ -326,7 +320,10 @@ pub async fn invite_redeem(
 
 	redeemed
 		.map(|(user, max_age)| {
-			let minted = mint(&user, &db.claims, false, false, max_age);
+			// A member session, whichever record the link landed on: an
+			// enrollment mints a member anyway, and a reset link is a link —
+			// standing is a password's to say (see [`mint`]).
+			let minted = mint(&user, &db.claims, Role::Member, max_age);
 			db.record_session(
 				&user.user,
 				minted.at,
@@ -852,7 +849,7 @@ mod tests {
 		assert_eq!(rows[0].user, "grandma");
 		assert_eq!(rows[0].endpoint, "https://up.example/gran");
 		assert_eq!(rows[0].kind, "unifiedpush");
-		assert!(!rows[0].admin);
+		assert_eq!(rows[0].role, "member");
 
 		// The same key with a new address moves house — a login re-enrols, so
 		// a distributor that handed out a fresh URL must not leave the old one
@@ -1185,7 +1182,7 @@ mod tests {
 		// john12 (the house's super) revokes grandma.
 		let claims = auth::UserClaims {
 			user: "john12".into(),
-			admin: true,
+			role: Role::Super,
 			..Default::default()
 		};
 		let ip = ClientIp(std::net::IpAddr::from([203, 0, 113, 7]));

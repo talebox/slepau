@@ -3,6 +3,8 @@
 // its loading screen with `innerHTML`, and the shell's `@comps/Gate.svelte`
 // renders them as text — so the one thing they must not carry is a tag with a
 // username interpolated into it.
+import { is_admin, is_super } from "@utils/standing";
+
 export let user_claims = {};
 export let user_promise = fetch("/auth/user")
 	.then((r) => r.ok ? r.json() : Promise.reject(`Error ${r.status}`))
@@ -29,13 +31,12 @@ export let user_assert_logged_in = () => user_promise.then(u =>
 		: Promise.reject("You're not logged in (⊙_⊙')")
 )
 export let user_assert_admin = () => user_promise.then(u =>
-	u.claims.admin ?
+	is_admin(u.claims) ?
 		Promise.resolve(`Hello ${u.claims.user} (ʘ‿ʘ)╯`)
 		: Promise.reject(`${u.claims.user} isn't an admin (⊙_⊙')`)
 )
 export let user_assert_super = () =>  user_promise.then(u =>
-	u.claims.super ?
+	is_super(u.claims) ?
 		Promise.resolve(`Hello ${u.claims.user} (ʘ‿ʘ)╯`)
-		: Promise.reject(`${u.claims.user} isn't a super admin (⊙_⊙')`)
-
+		: Promise.reject(`${u.claims.user} isn't the super (⊙_⊙')`)
 )

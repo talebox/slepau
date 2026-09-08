@@ -682,7 +682,7 @@ pub async fn breakdown(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
-	if !user_claims.admin {
+	if !user_claims.is_admin() {
 		return Err(DbError::AuthError);
 	}
 	log_actor("media_breakdown", ip.0, &user_claims.user);
@@ -2273,7 +2273,7 @@ mod tests {
 		assert!(ask(user("public")).await.is_err());
 
 		let mut admin = user("boss");
-		admin.admin = true;
+		admin.role = auth::user::Role::Admin;
 		let r = ask(admin).await.unwrap().into_response();
 		assert_eq!(r.status(), StatusCode::OK);
 		let body = axum::body::to_bytes(r.into_body(), usize::MAX)

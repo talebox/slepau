@@ -1061,11 +1061,11 @@ fn the_push_registry_says_who_is_an_admin_and_falls_off_with_the_key() {
 	let grandma = rows.iter().find(|r| r.user == "grandma").unwrap();
 	assert_eq!(grandma.endpoint, "https://up.example/grandma");
 	assert_eq!(grandma.kind, "unifiedpush");
-	assert!(!grandma.admin, "a member is not who a join wakes");
-	assert!(
-		rows.iter().find(|r| r.user == "john12").unwrap().admin,
-		"a super is an admin — they are the ones who can answer a join or a \
-		 red safety screen"
+	assert_eq!(grandma.role, "member", "a member is not who a join wakes");
+	assert_eq!(
+		rows.iter().find(|r| r.user == "john12").unwrap().role,
+		"super",
+		"the keeper of the box is who a join or a red safety screen wakes"
 	);
 
 	// A device that never registered an endpoint is a device nothing can

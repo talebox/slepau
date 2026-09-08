@@ -16,6 +16,7 @@ use tower::ServiceExt;
 use super::{KP, authenticate};
 use crate::{
 	CAP_STATUS_READ, TOKEN_MAX_AGE_CAP, UserClaims, revoke, test_env, token_max_age,
+	user::Role,
 };
 
 fn app() -> Router {
@@ -42,14 +43,14 @@ fn rfc3339(secs: u64) -> String {
 
 /// Builds the same claims `ends::login` does.
 fn claims(user: &str, audience: &str, max_age: usize) -> Claims {
-	claims_full(user, audience, max_age, true, &[], get_secs())
+	claims_full(user, audience, max_age, Role::Super, &[], get_secs())
 }
 
 fn claims_full(
 	user: &str,
 	audience: &str,
 	max_age: usize,
-	admin: bool,
+	role: Role,
 	caps: &[&str],
 	at: u64,
 ) -> Claims {
@@ -57,8 +58,8 @@ fn claims_full(
 	claims.issuer("talebox").unwrap();
 	claims.audience(audience).unwrap();
 	claims.add_additional("user", user).unwrap();
-	if admin {
-		claims.add_additional("admin", true).unwrap();
+	if !role.is_member() {
+		claims.add_additional("role", role.name()).unwrap();
 	}
 	if !caps.is_empty() {
 		claims.add_additional("caps", json!(caps)).unwrap();
@@ -79,13 +80,20 @@ fn mint(user: &str, audience: &str, max_age: usize) -> String {
 
 /// A plain member, no roles, carrying `caps`.
 fn mint_caps(user: &str, caps: &[&str]) -> String {
-	let claims = claims_full(user, "talebox", 60 * 60, false, caps, get_secs());
+	let claims = claims_full(user, "talebox", 60 * 60, Role::Member, caps, get_secs());
 	public::sign(&keys().secret, &claims, None, None).unwrap()
 }
 
 /// A token that says it was issued `age` seconds ago.
 fn mint_aged(user: &str, age: u64) -> String {
-	let claims = claims_full(user, "talebox", 60 * 60 * 24, true, &[], get_secs() - age);
+	let claims = claims_full(
+		user,
+		"talebox",
+		60 * 60 * 24,
+		Role::Super,
+		&[],
+		get_secs() - age,
+	);
 	public::sign(&keys().secret, &claims, None, None).unwrap()
 }
 
@@ -100,7 +108,7 @@ fn mint_local(user: &str, audience: &str, max_age: usize) -> String {
 /// an admin's box settings put there, signed the way we sign. Good for a
 /// day, so one issued an hour ago is a revocation question, not an expiry.
 fn mint_shaped(user: &str, at: u64, extra: &[(&str, serde_json::Value)]) -> String {
-	let mut claims = claims_full(user, "talebox", 60 * 60 * 24, false, &[], at);
+	let mut claims = claims_full(user, "talebox", 60 * 60 * 24, Role::Member, &[], at);
 	for (k, v) in extra {
 		claims.add_additional(k, v.clone()).unwrap();
 	}
@@ -161,7 +169,10 @@ async fn mint_verify_round_trip() {
 	let claims = resolve(Some(&token)).await;
 
 	assert_eq!(claims.user, "john12");
-	assert!(claims.admin, "Additional claims survive the round trip");
+	assert!(
+		claims.role.is_super(),
+		"Additional claims survive the round trip"
+	);
 	assert!(!claims.exp.is_empty());
 }
 
@@ -197,7 +208,7 @@ async fn caps_round_trip() {
 	.await;
 
 	assert_eq!(claims.user, "nina");
-	assert!(!claims.admin && !claims._super);
+	assert!(claims.role.is_member());
 	assert!(
 		claims.can(CAP_STATUS_READ),
 		"A cap survives mint -> verify -> UserClaims"
@@ -220,19 +231,52 @@ async fn caps_default_to_empty() {
 	);
 }
 
+/// **A grant is a grant, and only the keeper of the box holds them all**
+/// (docs/auth_super.md, Decision 2). An admin runs the people; anything a
+/// grant opens on the machine, a shell opens anyway — so the short-circuit
+/// belongs to super and to nobody else.
 #[tokio::test]
-async fn admins_and_supers_can_anything() {
+async fn only_supers_can_anything() {
 	let _unrevoked = test_env::unrevoked_guard();
-	// `mint` sets admin, the same short-circuit `only_admins` relies on.
+	// The round trip a real login makes: `mint` writes the word, the verify
+	// door reads it back.
 	let claims = resolve(Some(&mint("john12", "talebox", 60 * 60))).await;
-	assert!(claims.admin && claims.caps.is_empty());
-	assert!(claims.can(CAP_STATUS_READ), "admins short-circuit true");
+	assert!(claims.role.is_super() && claims.caps.is_empty());
+	assert!(claims.can(CAP_STATUS_READ), "supers short-circuit true");
 
-	let _super = UserClaims {
-		_super: true,
+	let admin = UserClaims {
+		role: Role::Admin,
 		..Default::default()
 	};
-	assert!(_super.can(CAP_STATUS_READ), "supers do too");
+	assert!(
+		!admin.can(CAP_STATUS_READ),
+		"an admin holds exactly the grants somebody wrote down"
+	);
+	assert!(admin.is_admin() && !admin.is_super());
+
+	let mut granted = admin.clone();
+	granted.caps = [CAP_STATUS_READ.to_string()].into();
+	assert!(granted.can(CAP_STATUS_READ), "…and those, it holds");
+}
+
+/// **A token minted before standings had a name reads as a member.** No
+/// forced revocation, on purpose (docs/auth_super.md, Decision 1): the
+/// person signs in again and the word arrives, and until then the TTL is
+/// the latency it is everywhere else.
+#[test]
+fn a_pre_role_token_reads_as_a_member() {
+	let old: UserClaims = serde_json::from_value(json!({
+		"user": "john12",
+		"admin": true,
+		"super": true,
+		"iat": "2026-01-01T00:00:00Z",
+		"exp": "2026-01-08T00:00:00Z",
+	}))
+	.expect("a pre-role payload still reads");
+
+	assert!(old.role.is_member(), "the two bools mean nothing now");
+	assert!(!old.is_admin() && !old.is_super());
+	assert!(!old.can(CAP_STATUS_READ));
 }
 
 #[test]

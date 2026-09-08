@@ -131,7 +131,8 @@ struct TurnState {
 	/// Whose turn this is — whose conversations load, whose tools exist,
 	/// whose media records the images become.
 	user: String,
-	admin: bool,
+	/// Whether this turn is the keeper's: the one gate `execute` has.
+	keeper: bool,
 	ip: IpAddr,
 	/// The user's own token, forwarded when a tool acts for them.
 	auth_cookie: Option<String>,
@@ -345,7 +346,7 @@ pub async fn chat_endpoint(
 		&tree,
 		current_node_idx,
 		&app.config.tool_whitelist,
-		user_claims.admin,
+		user_claims.is_super(),
 		context_update,
 	);
 
@@ -363,7 +364,7 @@ pub async fn chat_endpoint(
 		start_time,
 		config: app.config,
 		user: user_claims.user.clone(),
-		admin: user_claims.admin,
+		keeper: user_claims.is_super(),
 		ip: ip.0,
 		auth_cookie: auth_cookie(&headers),
 		turn,
@@ -544,7 +545,7 @@ fn inject_params(
 	tree: &ConversationTree,
 	current_node_idx: Option<usize>,
 	tool_whitelist: &[String],
-	admin: bool,
+	keeper: bool,
 	context_update: Option<String>,
 ) {
 	// Re-construct history from tree to ensure consistency
@@ -578,7 +579,7 @@ fn inject_params(
 
 	// Add Tool Specs if missing
 	if request.tools.is_none() {
-		request.tools = Some(get_tool_definitions(tool_whitelist, admin));
+		request.tools = Some(get_tool_definitions(tool_whitelist, keeper));
 	}
 }
 
@@ -1194,7 +1195,7 @@ async fn execute_tool_batch(
 		probe_host: state.config.probe_host(),
 		tool_whitelist: state.config.tool_whitelist.clone(),
 		user: state.user.clone(),
-		admin: state.admin,
+		keeper: state.keeper,
 		auth_cookie: state.auth_cookie.clone(),
 		ip: Some(state.ip),
 		progress: None,
@@ -1813,7 +1814,7 @@ mod tests {
 			start_time: Instant::now(),
 			config: Arc::new(AppConfig::default()),
 			user: user.to_string(),
-			admin: false,
+			keeper: false,
 			ip: IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
 			auth_cookie: None,
 			turn,

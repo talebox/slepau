@@ -29,6 +29,34 @@ impl Role {
 	pub fn is_member(&self) -> bool { *self == Self::Member }
 	pub fn is_admin(&self) -> bool { *self >= Self::Admin }
 	pub fn is_super(&self) -> bool { *self == Self::Super }
+
+	/// The one word a standing is written as, everywhere it leaves Rust —
+	/// the token's `role` claim, the push registry's rows, the screens.
+	///
+	/// Paired with [`Role::named`] and kept beside the `rename_all`
+	/// attribute above so the three spellings can never drift: this is the
+	/// serde name, said out loud for the places that want a `&str` rather
+	/// than a `Value`.
+	pub fn name(&self) -> &'static str {
+		match self {
+			Self::Member => "member",
+			Self::Admin => "admin",
+			Self::Super => "super",
+		}
+	}
+
+	/// The word back into a standing, or nothing.
+	///
+	/// The claim table ([`crate::claim_shape`]) asks this, so the sentence it
+	/// refuses with and the set it accepts are one list.
+	pub fn named(name: &str) -> Option<Self> {
+		match name {
+			"member" => Some(Self::Member),
+			"admin" => Some(Self::Admin),
+			"super" => Some(Self::Super),
+			_ => None,
+		}
+	}
 }
 
 /// A token we handed out that hasn't expired or been revoked yet.

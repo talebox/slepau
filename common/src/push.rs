@@ -85,12 +85,17 @@ const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// One device's registration, as auth publishes it.
 ///
-/// `admin` rides along because auth is the only service that knows roles.
+/// `role` rides along because auth is the only service that knows standings
+/// — as the word auth serializes (`member` · `admin` · `super`), since this
+/// crate cannot see `auth::user::Role` and a bool could not tell an admin
+/// from a super. Defaulted, so a registry file written before standings had
+/// a name reads as a household of members until auth rewrites it, which it
+/// does at every boot ([`auth::serve`] publishes the whole registry).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Registration {
 	pub user: String,
 	#[serde(default)]
-	pub admin: bool,
+	pub role: String,
 	/// The capability URL the device handed us at enrollment.
 	pub endpoint: String,
 	/// `unifiedpush` today; `webpush` and `apns` are named in the design and
@@ -100,12 +105,17 @@ pub struct Registration {
 
 /// Who a wake is for.
 ///
-/// Deliberately closed: these are the two shapes the design has, and a
-/// third one would be a new audience nobody decided on.
+/// Deliberately closed: these are the shapes the design has, and a fourth
+/// one would be a new audience nobody decided on.
 #[derive(Debug, Clone)]
 pub enum Audience {
-	/// The admins — the two rows only an admin can answer (a box booked a
-	/// join, safety turned red).
+	/// The keepers of the box — a box booked a join, safety turned red.
+	/// Both are the machine's business, not the roster's
+	/// (docs/auth_super.md, Decision 3).
+	Supers,
+	/// Everyone who runs the people, supers included: the ladder is ordered
+	/// and an admin's audience is an admin's doors. Nothing wakes it today;
+	/// it stays because the roster half of the box will want it.
 	Admins,
 	/// These members by name — what a [`crate::socket::ResourceMessage`]'s
 	/// `users` set resolves to.
@@ -181,7 +191,8 @@ fn pick(rows: &[Registration], audience: &Audience) -> Vec<Registration> {
 	rows
 		.iter()
 		.filter(|row| match audience {
-			Audience::Admins => row.admin,
+			Audience::Supers => row.role == "super",
+			Audience::Admins => matches!(row.role.as_str(), "admin" | "super"),
 			Audience::Users(users) => users.contains(&row.user),
 		})
 		.cloned()
@@ -257,7 +268,7 @@ async fn deliver(rows: Vec<Registration>, audience: &Audience) -> usize {
 	// which kind of audience. Not who, not why — those aren't the log's
 	// business, and a notice has never existed as data to log anyway.
 	let (admins, members) = match audience {
-		Audience::Admins => (rows.len() as u64, 0),
+		Audience::Supers | Audience::Admins => (rows.len() as u64, 0),
 		Audience::Users(_) => (0, rows.len() as u64),
 	};
 	log_node("node_wake", [admins, members, 0, 0, 0]);
@@ -336,10 +347,10 @@ mod tests {
 	use super::*;
 	use crate::test_env::TmpDir;
 
-	fn row(user: &str, admin: bool, endpoint: &str) -> Registration {
+	fn row(user: &str, role: &str, endpoint: &str) -> Registration {
 		Registration {
 			user: user.into(),
-			admin,
+			role: role.into(),
 			endpoint: endpoint.into(),
 			kind: "unifiedpush".into(),
 		}
@@ -355,20 +366,58 @@ mod tests {
 	#[test]
 	fn admins_resolve_to_the_admins_and_nobody_else() {
 		let rows = [
-			row("anna", true, "https://up.example/anna"),
-			row("john", false, "https://up.example/john"),
+			row("anna", "admin", "https://up.example/anna"),
+			row("john", "member", "https://up.example/john"),
 		];
 		let got = pick(&rows, &Audience::Admins);
 		assert_eq!(got.len(), 1);
 		assert_eq!(got[0].user, "anna");
 	}
 
+	/// **The two audiences are one ladder, not two lists.** A super runs the
+	/// people too, so an admin's wake reaches them; an admin does not have
+	/// the box, so a super's wake does not reach an admin
+	/// (docs/auth_super.md, Decision 3).
+	#[test]
+	fn supers_are_woken_alone_and_admins_wake_them_too() {
+		let rows = [
+			row("nina", "super", "https://up.example/nina"),
+			row("anna", "admin", "https://up.example/anna"),
+			row("john", "member", "https://up.example/john"),
+		];
+
+		let supers = pick(&rows, &Audience::Supers);
+		assert_eq!(supers.len(), 1, "only the keeper of the box");
+		assert_eq!(supers[0].user, "nina");
+
+		let admins = pick(&rows, &Audience::Admins);
+		assert_eq!(
+			admins.iter().map(|r| r.user.as_str()).collect::<Vec<_>>(),
+			["nina", "anna"],
+			"the ladder is ordered: a super holds an admin's doors"
+		);
+	}
+
+	/// A registry written before standings had a name reads as a household
+	/// of members: nobody is woken by a role audience until auth republishes
+	/// it, which it does at every boot. The alternative — guessing — would
+	/// ring the wrong phone.
+	#[test]
+	fn a_row_with_no_standing_is_nobodys_admin() {
+		let old: Registration =
+			serde_json::from_str(r#"{"user":"anna","admin":true,"endpoint":"https://up.example/anna","kind":"unifiedpush"}"#)
+				.expect("a pre-role row still reads");
+		assert_eq!(old.role, "");
+		assert!(pick(&[old.clone()], &Audience::Admins).is_empty());
+		assert!(pick(&[old], &Audience::Supers).is_empty());
+	}
+
 	#[test]
 	fn a_named_audience_resolves_to_that_persons_devices_and_stops_there() {
 		let rows = [
-			row("anna", true, "https://up.example/anna-phone"),
-			row("anna", true, "https://up.example/anna-tablet"),
-			row("john", false, "https://up.example/john"),
+			row("anna", "admin", "https://up.example/anna-phone"),
+			row("anna", "admin", "https://up.example/anna-tablet"),
+			row("john", "member", "https://up.example/john"),
 		];
 		let got = pick(&rows, &Audience::Users(["anna".to_string()].into()));
 		assert_eq!(got.len(), 2);
@@ -393,7 +442,7 @@ mod tests {
 	#[test]
 	fn a_half_written_registry_keeps_the_last_one_in_force() {
 		let dir = TmpDir::new("push", "torn");
-		let path = write_registry(&dir, &[row("anna", true, "https://up.example/anna")]);
+		let path = write_registry(&dir, &[row("anna", "admin", "https://up.example/anna")]);
 
 		let mut cache = Cache::default();
 		reload(&mut cache, &path, 1);
@@ -408,7 +457,7 @@ mod tests {
 	#[test]
 	fn one_wake_per_endpoint_per_window() {
 		let now = 1_000_000;
-		let rows = vec![row("anna", true, "https://up.example/debounce-a")];
+		let rows = vec![row("anna", "admin", "https://up.example/debounce-a")];
 		assert_eq!(due(rows.clone(), now).len(), 1);
 		assert_eq!(due(rows.clone(), now + 1).len(), 0);
 		assert_eq!(due(rows.clone(), now + *DEBOUNCE_SECS - 1).len(), 0);
@@ -450,7 +499,7 @@ mod tests {
 		tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
 		let poked = deliver(
-			vec![row("anna", true, &format!("http://{addr}/wake"))],
+			vec![row("anna", "admin", &format!("http://{addr}/wake"))],
 			&Audience::Admins,
 		)
 		.await;
@@ -495,7 +544,7 @@ mod tests {
 	#[tokio::test]
 	async fn a_dead_distributor_costs_nothing_but_the_wake() {
 		let poked = deliver(
-			vec![row("anna", true, "http://127.0.0.1:1/nobody-home")],
+			vec![row("anna", "admin", "http://127.0.0.1:1/nobody-home")],
 			&Audience::Admins,
 		)
 		.await;

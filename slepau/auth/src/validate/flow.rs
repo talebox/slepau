@@ -9,7 +9,8 @@ use pasetors::token::TrustedToken;
 
 use crate::UserClaims;
 
-/// Checks user_claim to see if user is super admin, else throw AuthError
+/// **The box's own doors** — federation, keys, placement, its settings, its
+/// log (docs/auth_super.md: super has the box).
 pub async fn only_supers(
 	req: Request,
 	next: Next,
@@ -17,7 +18,7 @@ pub async fn only_supers(
 	if !req
 		.extensions()
 		.get::<UserClaims>()
-		.map(|claims| claims._super)
+		.map(UserClaims::is_super)
 		.unwrap_or(false)
 	{
 		Err(DbError::AuthError)
@@ -26,7 +27,8 @@ pub async fn only_supers(
 	}
 }
 
-/// Checks user_claim to see if user is admin, else throw AuthError
+/// **The roster's doors** — who is in the house (docs/auth_super.md: admin
+/// runs the people). A super passes too; the ladder is ordered.
 pub async fn only_admins(
 	req: Request,
 	next: Next,
@@ -34,7 +36,7 @@ pub async fn only_admins(
 	if !req
 		.extensions()
 		.get::<UserClaims>()
-		.map(|claims| claims.admin)
+		.map(UserClaims::is_admin)
 		.unwrap_or(false)
 	{
 		Err(DbError::AuthError)

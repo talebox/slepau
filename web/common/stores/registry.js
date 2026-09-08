@@ -10,6 +10,7 @@
 // front door, so the shell's origin can't reach their apis — they keep
 // their own standalone doors instead.
 import { APP, IN_SHELL, island_prefix } from "@utils/base";
+import { reaches } from "@utils/standing";
 
 // `prefix` is never written out: `island_prefix` is the same function the app
 // itself calls to build its `BASE` (`@utils/base`), so the shell and the island
@@ -157,7 +158,7 @@ const permits = (e, claims) =>
 	!e.requires ||
 	!claims?.user ||
 	claims.user === "public" ||
-	!!claims[e.requires];
+	reaches(claims, e.requires);
 
 /**
  * The islands this box actually carries — one gear each, in registry order.

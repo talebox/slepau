@@ -62,8 +62,8 @@
 			<p>
 				Values are parsed as JSON, so lists and objects work:
 				<code>groups: ["expert", "founder"]</code>.
-				<code>user</code>, <code>admin</code> and <code>super</code> are
-				ours and get overwritten.
+				<code>user</code> and <code>role</code> are ours and get
+				overwritten.
 			</p>
 			{#each Object.entries(settings.claims) as [k, v], i}
 				<div style="display:flex;gap:1em;align-items:center">

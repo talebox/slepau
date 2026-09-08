@@ -91,7 +91,7 @@ pub struct AppConfig {
 	/// Whitelist of tool names exposed to the LLM (`TAVLA_TOOL_WHITELIST`,
 	/// comma-separated). Empty means every tool **except `execute`**: a
 	/// remote shell is opt-in by name, never a default — and even named it
-	/// stays admin-only (see `tools::find`).
+	/// stays the keeper's, a super's turn only (see `tools::find`).
 	pub tool_whitelist: Vec<String>,
 	/// The upstream's deadlines ([`UPSTREAM_CONNECT_SECS`],
 	/// [`UPSTREAM_IDLE_SECS`]; `TAVLA_UPSTREAM_CONNECT_SECS` /

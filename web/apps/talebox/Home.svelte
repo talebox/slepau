@@ -59,6 +59,7 @@
 	import { plural } from "@utils/utils";
 	import { app_href, HOME, SIZES } from "@stores/registry";
 	import { user_promise } from "@stores/user";
+	import { is_admin as admin_of } from "@utils/standing";
 	import { in_app } from "@stores/bridge";
 	import { check_update, linux_desktop, pacman_snippet } from "@utils/updates";
 	import { share_origin } from "@utils/origin";
@@ -93,7 +94,7 @@
 	let me = "";
 	user_promise
 		.then((u) => {
-			is_admin = !!u.claims.admin;
+			is_admin = admin_of(u.claims);
 			me = u.claims.user ?? "";
 		})
 		.catch(() => {});

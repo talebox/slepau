@@ -2,6 +2,7 @@
 	import { navigate } from "routing";
 	import { BASE, at } from "./base";
 	import { user_promise } from "@stores/user";
+	import { is_super } from "@utils/standing";
 	import Confirm from "@comps/Confirm.svelte";
 	import Modal from "@comps/Modal.svelte";
 	import PassedSince from "@comps/PassedSince.svelte";
@@ -25,7 +26,7 @@
 
 	/** Only a super changes roles; the select below hides otherwise. */
 	let am_super = false;
-	user_promise.then((u) => (am_super = !!u.claims.super)).catch(() => {});
+	user_promise.then((u) => (am_super = is_super(u.claims))).catch(() => {});
 
 	/** The one claim auth knows the shape of. */
 	const HOME = "home";
@@ -434,8 +435,8 @@
 							The claims this user carries. Values are parsed as
 							JSON, so lists and objects work:
 							<code>groups: ["expert", "founder"]</code>.
-							<code>user</code>, <code>admin</code> and
-							<code>super</code> are ours and get overwritten.
+							<code>user</code> and <code>role</code> are ours and
+							get overwritten.
 						</p>
 						<p>
 							<code>home</code> names the box this member's new ids

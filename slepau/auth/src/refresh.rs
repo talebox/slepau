@@ -44,7 +44,7 @@ use common::{
 };
 use log::info;
 
-use crate::{db::DBAuth, ends, revoke};
+use crate::{db::DBAuth, ends, revoke, user::Role};
 
 /// Auth's answer to a mint-request — registered on the node plane at
 /// `serve::build`, asked by `common::gossip::exchange` wherever a request
@@ -107,8 +107,8 @@ pub fn answer(
 	if !user.active {
 		return Err("that member is deactivated".into());
 	}
-	// A plain member session: admin and super are a password's to say.
-	let minted = ends::mint(&user, &db.claims, false, false, db.max_age);
+	// A plain member session: standing is a password's to say.
+	let minted = ends::mint(&user, &db.claims, Role::Member, db.max_age);
 	if !revoke::accepts(&user.user, &ends::rfc3339(minted.at)) {
 		return Err("that member is revoked".into());
 	}

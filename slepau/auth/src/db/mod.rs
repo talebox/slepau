@@ -341,8 +341,13 @@ impl DBAuth {
 		out
 	}
 
-	/// Every device that asked to be woken, with the role of whoever holds
-	/// it — the registry [`common::push`] resolves an audience against.
+	/// Every device that asked to be woken, with the standing of whoever
+	/// holds it — the registry [`common::push`] resolves an audience against.
+	///
+	/// The word and not a bool: an audience of supers and an audience of
+	/// admins are two different rows to pick, and `common` cannot see
+	/// [`Role`] — so auth writes the name it serializes under and the
+	/// pusher matches on it.
 	///
 	/// A sibling of [`Self::devices`] and deliberately built the same way:
 	/// one walk of the same records, so the two files can never disagree
@@ -357,7 +362,7 @@ impl DBAuth {
 				let Some(push) = &device.push else { continue };
 				out.push(Registration {
 					user: user.user.clone(),
-					admin: user.role.is_admin(),
+					role: user.role.name().to_owned(),
 					endpoint: push.endpoint.clone(),
 					kind: push.kind.clone(),
 				});

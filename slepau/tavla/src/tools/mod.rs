@@ -140,32 +140,36 @@ pub static TOOLS: &[ToolSpec] = &[
 ///
 /// The whitelist rule: empty means every tool **except `execute`**. A
 /// remote shell is never a default — it has to be named in
-/// `TAVLA_TOOL_WHITELIST`, and even named it only exists for an admin's
-/// token (docs/talebox_plan.md: "`execute` admin-only or nobody").
-fn allowed(t: &ToolSpec, whitelist: &[String], admin: bool) -> bool {
+/// `TAVLA_TOOL_WHITELIST`, and even named it only exists for a **keeper's**
+/// turn: a shell on this box is the super's, by the rule the whole ladder
+/// is drawn from (docs/auth_super.md, "The rule" — could the keeper do it
+/// anyway with a shell on the machine? then it is super's). An admin runs
+/// the people, and the assistant handing them a shell would be the box
+/// arriving by the back door.
+fn allowed(t: &ToolSpec, whitelist: &[String], keeper: bool) -> bool {
 	let named = whitelist.iter().any(|w| w == t.name);
 	if t.name == "execute" {
-		return named && admin;
+		return named && keeper;
 	}
 	whitelist.is_empty() || named
 }
 
-/// Look up a tool by name, respecting the whitelist and the admin gate.
-pub fn find(name: &str, whitelist: &[String], admin: bool) -> Option<&'static ToolSpec> {
+/// Look up a tool by name, respecting the whitelist and the shell gate.
+pub fn find(name: &str, whitelist: &[String], keeper: bool) -> Option<&'static ToolSpec> {
 	TOOLS
 		.iter()
 		.find(|t| t.name == name)
-		.filter(|t| allowed(t, whitelist, admin))
+		.filter(|t| allowed(t, whitelist, keeper))
 }
 
 /// All tool schemas this request may see, in registry order.
 ///
 /// The `woman` style is always stripped from `gen_image`'s schema: nsfw is
 /// a claim someday, not a server config, so today it is off for everyone.
-pub fn get_tool_definitions(whitelist: &[String], admin: bool) -> Vec<Value> {
+pub fn get_tool_definitions(whitelist: &[String], keeper: bool) -> Vec<Value> {
 	TOOLS
 		.iter()
-		.filter(|t| allowed(t, whitelist, admin))
+		.filter(|t| allowed(t, whitelist, keeper))
 		.map(|t| {
 			let def = (t.definition)();
 			if t.name == "gen_image" {
@@ -249,13 +253,13 @@ mod tests {
 	}
 
 	#[test]
-	fn execute_is_admin_only_and_never_a_default() {
+	fn execute_is_the_keepers_only_and_never_a_default() {
 		let all: Vec<String> = Vec::new();
-		// Out of the default whitelist, even for an admin
+		// Out of the default whitelist, even for the keeper of the box
 		assert!(find("execute", &all, true).is_none());
 		assert!(find("execute", &all, false).is_none());
 
-		// Named in the whitelist: still only an admin's tool
+		// Named in the whitelist: still only a keeper's tool
 		let named = vec!["execute".to_string()];
 		assert!(find("execute", &named, true).is_some());
 		assert!(find("execute", &named, false).is_none());

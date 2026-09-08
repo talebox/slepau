@@ -1,5 +1,6 @@
 <script>
 	import { user_promise } from "@stores/user";
+	import { is_admin, is_super, standing } from "@utils/standing";
 	import { login } from "@utils/utils";
 	import { BASE } from "./base";
 
@@ -29,11 +30,12 @@
 		logged_in = v.logged_in;
 	});
 
-	// The role's tone, from the shared vocabulary (water.css): a super admin
-	// carries the warn tone (weight), an admin the accent, a user the ok tone.
-	$: color = claims?.super
+	// The standing's tone, from the shared vocabulary (water.css): a super
+	// carries the warn tone (weight), an admin the accent, a member the ok
+	// tone.
+	$: color = is_super(claims)
 		? "var(--tone-warn)"
-		: claims?.admin
+		: is_admin(claims)
 			? "var(--links)"
 			: "var(--tone-ok)";
 
@@ -155,7 +157,7 @@
 					color,
 					40
 				)};border-radius:6px`}
-				>{claims.super ? "super admin" : claims.admin ? "admin" : "user"}</span
+				>{standing(claims)}</span
 			> <code>{claims.user}</code></b
 		><br />
 		Every app on <b>Talebox</b> knows you by this one key.
@@ -165,7 +167,7 @@
 	{/if}
 </p>
 
-{#if claims.admin}
+{#if is_admin(claims)}
 	<a href={BASE}>
 		<button style:background={color_alpha(color, 55)}>
 			Open the panel <svg

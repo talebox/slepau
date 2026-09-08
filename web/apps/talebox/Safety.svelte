@@ -22,6 +22,7 @@
 	import PassedSince from "@comps/PassedSince.svelte";
 	import { app_href } from "@stores/registry";
 	import { user_promise } from "@stores/user";
+	import { is_super as super_of } from "@utils/standing";
 
 	/** The `/vreji/safety` payload, or undefined — see above. */
 	export let safety = undefined;
@@ -34,7 +35,7 @@
 	// in"), so only a super's strip is the link. `user_claims` is a plain
 	// object with no moment to subscribe at; the promise is the answer.
 	let is_super = false;
-	user_promise.then((u) => (is_super = !!u.claims.super)).catch(() => {});
+	user_promise.then((u) => (is_super = super_of(u.claims))).catch(() => {});
 </script>
 
 {#if down}

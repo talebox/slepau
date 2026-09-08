@@ -5,7 +5,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 /// Context provided to tools during execution.
 ///
-/// Carries who is asking (`user`, `ip`, `admin`, their `auth_cookie`)
+/// Carries who is asking (`user`, `ip`, `keeper`, their `auth_cookie`)
 /// because tools act *for* that user: `gen_image` posts its output to media
 /// with the user's own token, so the image is their record, and vreji logs
 /// name them.
@@ -35,8 +35,9 @@ pub struct ToolContext {
 	pub tool_whitelist: Vec<String>,
 	/// Who is asking, off the verified token.
 	pub user: String,
-	/// …and whether their token carries the admin flag (gates `execute`).
-	pub admin: bool,
+	/// …and whether they keep this box — a super's turn, the only one a
+	/// shell exists for (`tools::allowed`, docs/auth_super.md).
+	pub keeper: bool,
 	/// The user's own `auth` token, forwarded when tavla acts for them.
 	pub auth_cookie: Option<String>,
 	/// The client address, for vreji records.
@@ -58,7 +59,7 @@ impl std::fmt::Debug for ToolContext {
 			.field("probe_host", &self.probe_host)
 			.field("tool_whitelist", &self.tool_whitelist)
 			.field("user", &self.user)
-			.field("admin", &self.admin)
+			.field("keeper", &self.keeper)
 			.field("ip", &self.ip)
 			.field("progress", &self.progress.is_some())
 			.finish()

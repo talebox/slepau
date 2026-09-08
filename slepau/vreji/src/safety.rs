@@ -657,9 +657,13 @@ pub async fn disk_service(mut shutdown_rx: tokio::sync::watch::Receiver<()>) {
 /// Gated on a capability and not on `only_supers` (which every other
 /// route here uses) on purpose: the read-only status account is the one
 /// real in-repo consumer of the `caps` claim, and it exists precisely so
-/// this screen doesn't need an admin's token to render. `can()` short
-/// circuits for admins and supers, so an admin browsing the front door
-/// still sees it.
+/// this screen doesn't need a person's token to render at all.
+///
+/// `can()` short-circuits for a super and no longer for an admin
+/// (docs/auth_super.md, Decision 2), so the screen is the keeper's and the
+/// account's. The safety strip renders nothing on a refusal, so an admin
+/// simply stops seeing it — which is the rule: admins see nothing they
+/// cannot act on.
 pub async fn safety(
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
@@ -1432,13 +1436,25 @@ mod tests {
 		});
 		assert!(safety(Extension(screen)).await.is_ok());
 
-		let admin = claims(|c| {
+		let keeper = claims(|c| {
 			c.user = "john".into();
-			c.admin = true;
+			c.role = auth::user::Role::Super;
 		});
 		assert!(
-			safety(Extension(admin)).await.is_ok(),
-			"an admin browsing the front door still sees it"
+			safety(Extension(keeper)).await.is_ok(),
+			"the keeper of the box browsing the front door still sees it"
+		);
+
+		// The half that changed: a grant is a grant, and an admin holds
+		// exactly the ones somebody wrote down (docs/auth_super.md,
+		// Decision 2). The box's health is the box's business.
+		let admin = claims(|c| {
+			c.user = "anna".into();
+			c.role = auth::user::Role::Admin;
+		});
+		assert!(
+			safety(Extension(admin)).await.is_err(),
+			"an admin has no ambient status:read"
 		);
 	}
 

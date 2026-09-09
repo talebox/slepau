@@ -131,6 +131,20 @@ fn dispatch(
 	// filter needed lanli and it couldn't answer, so `data` is empty
 	// rather than a plausible subset (`docs/kurji.md`, "What must not
 	// happen").
+	//
+	// Two fields ride beside the records, both about *this page* and
+	// neither on the record itself:
+	//
+	// - `places` — where each record lives, one slash path per place, and
+	//   several per record when the same bytes sit on several machines
+	//   (item 5's tree layout, `DB::places_of`). Only when the query asks:
+	//   the answer costs one walk of the tree and a flat grid wants none
+	//   of it.
+	// - `order` and, when it fell back, `reason` — what the page is
+	//   *actually* sorted in. A `closest` that couldn't reach the
+	//   librarian is newest and says so, with the reason attached;
+	//   `complete` stays true because the membership is whole, and only
+	//   the render fell back.
 	let get_view_paged = |view: &crate::db::views::View, query: CursorQuery| {
 		// lanli is asked first, with no lock in hand (`views::lanli_resolve`'s
 		// doc: a network hop under `db.read()` is how the meaning half used
@@ -158,13 +172,13 @@ fn dispatch(
 		// already decided above, never a second gate, and an order lanli
 		// can't answer degrades to newest rather than refusing the page:
 		// a render falls back, a question does not.
-		let order = view.effective_order();
-		let ranked = if order == views::Order::Closest {
+		let asked = view.effective_order();
+		let answered = if asked == views::Order::Closest {
 			views::lanli_closest_now(auth_token, &views::meaning_of(&view.membership))
-				.unwrap_or_default()
 		} else {
-			Default::default()
+			Ok(Default::default())
 		};
+		let (ordered, ranked, order_reason) = views::ordered_page(asked, answered);
 		let search = query
 			.search
 			.as_deref()
@@ -212,20 +226,29 @@ fn dispatch(
 		};
 		let warm: Vec<MediaId> = data.iter().map(|m| m.id).collect();
 		db.write().unwrap().prewarm(&warm);
-		// What the page is *actually* in, which is not always what the
-		// view asked for: `closest` needs a librarian, and a page that
-		// says "closest" while showing newest is a page that lies.
-		let ordered = if ranked.is_empty() {
-			views::Order::Newest
-		} else {
-			order
-		};
-		json!({
+		// Where each record on this page lives (item 5), when the render
+		// asked: one walk of the tree per page, never one ask per record
+		// (`DB::places_of`).
+		let places = query
+			.places
+			.then(|| db.read().unwrap().places_of(user, &warm));
+		let mut answer = json!({
 			"query": query,
 			"data": data,
 			"complete": true,
 			"order": String::from(ordered),
-		})
+		});
+		if let Some(places) = places {
+			answer["places"] = json!(places);
+		}
+		// A fallback with no reason is a fallback nobody can act on: the
+		// membership here is whole (`complete` stays true — the *records*
+		// are all of them), and this says why the order isn't the one
+		// asked for.
+		if let Some(why) = order_reason {
+			answer["reason"] = json!(why);
+		}
+		answer
 	};
 
 	let mut res = m.resource.split('/').collect::<VecDeque<_>>();
@@ -377,6 +400,26 @@ mod tests {
 		let locked = db.write().unwrap().add(media, owner.into());
 		locked.write().unwrap().created = created;
 		id.into()
+	}
+
+	/// Like [`add_media`], with real bytes behind it — the tree names a
+	/// record by its blake3, and `FileMeta::default` has none.
+	fn add_blobbed(db: &LockedAtomic<DB>, id: u64, name: &str, owner: &str) -> MediaId {
+		let media = Media {
+			id: id.into(),
+			name: name.into(),
+			meta: FileMeta::from(&vec![id as u8]),
+			..Default::default()
+		};
+		db.write().unwrap().add(media, owner.into());
+		id.into()
+	}
+
+	fn flat_layout() -> Layout {
+		Layout {
+			shape: Shape::Flat,
+			name: NameScheme::Given,
+		}
 	}
 
 	/// Parses a reply's value as JSON
@@ -1019,6 +1062,129 @@ mod tests {
 		assert_eq!(
 			closest["order"], "newest",
 			"nothing to be close to, so the page says what it actually did"
+		);
+	}
+
+	/// **Item 5's tree half: a record on a view's page says where it
+	/// lives.** `Shape::Tree` was on the wire with nothing to build it
+	/// from — a `Media` carries no path, and the only other answer was
+	/// `GET /{id}/spots`, one request per record.
+	///
+	/// The headline the play room found is the assertion that matters:
+	/// the same bytes on three machines are **three places, one record**,
+	/// so this is a list. And the two scopes hold — an entry someone else
+	/// journaled never leaks their folder layout, and `.receipts` is an
+	/// ingest's audit trail rather than a place.
+	#[test]
+	fn a_views_page_says_where_each_record_lives() {
+		let db = test_db();
+		let travelling = add_blobbed(&db, 1, "a.bin", "john");
+		let home = add_blobbed(&db, 2, "b.bin", "john");
+		add_blobbed(&db, 3, "c.bin", "john"); // no tree ever names it
+		let b3 = |id: MediaId| {
+			db.read()
+				.unwrap()
+				.get(id)
+				.unwrap()
+				.read()
+				.unwrap()
+				.meta
+				.b3()
+				.unwrap()
+		};
+		// The same bytes on three machines, plus the same record twice on
+		// one of them.
+		for (machine, dir, name, id, who) in [
+			("laptop", "Downloads", "a.bin", travelling, "john"),
+			("desktop", "Downloads", "a.bin", travelling, "john"),
+			("phone", "Download", "a.bin", travelling, "john"),
+			("laptop", "Documents", "copy.bin", travelling, "john"),
+			("laptop", "Documents", "b.bin", home, "john"),
+			// Nina's own journal of the same blob, and an ingest receipt:
+			// neither is a place this asker may see.
+			("laptop", "Secrets", "hers.bin", home, "nina"),
+			("laptop", ".receipts", "run.json", home, "john"),
+		] {
+			// The blob first, and out of the way: `b3` takes a read guard,
+			// and `RwLock` is not reentrant — reading it inside the write
+			// statement below is a deadlock, not a nesting.
+			let blob = Some(b3(id));
+			let parent = db
+				.write()
+				.unwrap()
+				.tree_mut()
+				.ensure_path(crate::db::tree::Tree::root(), ["hosts", machine, dir], who)
+				.unwrap();
+			db.write()
+				.unwrap()
+				.tree_mut()
+				.upsert(
+					parent,
+					name,
+					crate::db::tree::Stat {
+						kind: crate::db::tree::EntryKind::File,
+						blob,
+						size: 1,
+						mtime: 1,
+					},
+					who,
+				)
+				.unwrap();
+		}
+
+		let view = db.write().unwrap().create_view(
+			"john".into(),
+			"everything".into(),
+			Membership::default(),
+			flat_layout(),
+			Order::default(),
+		);
+		let page = |places: bool| {
+			let r = dispatch(
+				SocketMessage {
+					resource: format!("views/{}/paged", view.id.to_quint()),
+					value: Some(
+						serde_json::to_string(&CursorQuery {
+							limit: 50,
+							places,
+							..Default::default()
+						})
+						.unwrap(),
+					),
+					..Default::default()
+				},
+				&db,
+				"john",
+			)
+			.unwrap()
+			.unwrap();
+			value_json(&r)
+		};
+
+		// Not asking leaves the key out entirely — "you didn't ask" and
+		// "nothing named it" are different answers.
+		assert!(page(false).get("places").is_none());
+
+		let v = page(true);
+		let places = &v["places"];
+		assert_eq!(
+			places[travelling.to_quint()],
+			json!([
+				"hosts/desktop/Downloads/a.bin",
+				"hosts/laptop/Documents/copy.bin",
+				"hosts/laptop/Downloads/a.bin",
+				"hosts/phone/Download/a.bin",
+			]),
+			"three machines' Downloads are one record — four places, smallest first"
+		);
+		assert_eq!(
+			places[home.to_quint()],
+			json!(["hosts/laptop/Documents/b.bin"]),
+			"nina's journal of the same bytes is hers, and a receipt is not a place"
+		);
+		assert!(
+			places.get("dabab_zajob").is_none() && places.as_object().unwrap().len() == 2,
+			"a record no tree names is absent — a loose cell, never an empty lie"
 		);
 	}
 

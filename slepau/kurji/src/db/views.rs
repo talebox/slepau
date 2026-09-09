@@ -44,7 +44,7 @@ use common::{
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize, ser::SerializeStruct};
 
-use super::{Arrived, DB, Media, MediaId, oplog::Op, spine, tree, view::KindFacet};
+use super::{Arrived, DB, Media, MediaId, meta, oplog::Op, spine, tree, view::KindFacet};
 
 /// A view's own id — a proquint, like every other id
 /// ([`docs/anchor.md`]'s convention; see [`MediaId`]).
@@ -528,6 +528,16 @@ impl Filter {
 /// The `date_range` dimension, named once: the When strip scopes itself
 /// by it exactly as a date chip does.
 const DIM_DATE: &str = "date_range";
+
+/// The most ids one candidate answers with ([`IdsFor`]). A grid holds a
+/// page; this is room for a paint several pages deep, and past it the
+/// answer says `more` rather than pretending.
+pub const MAX_CANDIDATE_IDS: usize = 1_000;
+
+/// The most places one record answers with ([`DB::places_of`]) — the
+/// same number `attic::spots` caps its own list at, and plenty for a box
+/// per folder. A blob linked a thousand times is a box, not a shape.
+const MAX_PLACES: usize = 12;
 
 /// A relative bound on a date range — the half of item 1 that makes a
 /// window *roll*. Serialized as the plain word a human can read in a view
@@ -1424,6 +1434,36 @@ pub fn lanli_closest_now(
 	ask_now(lanli_closest(token, filters))
 }
 
+/// What a page is **actually** ordered in, what to rank it by, and — when
+/// that isn't what was asked for — why.
+///
+/// `Newest` is the default and the fallback (`docs/kurji.md`, item 9),
+/// and the rule that matters is that a fallback is never silent. Three
+/// answers, and only one of them is a failure:
+///
+/// - the person asked for newest, or asked for closest with nothing to be
+///   close to ([`View::can_order_closest`] already folded that to
+///   newest) — newest, no reason, nothing happened;
+/// - closest, and lanli ranked something — closest;
+/// - closest, and lanli ranked **nothing**: an empty rank moves no
+///   record, so the page is newest and says newest. Not a failure — the
+///   librarian answered, it just had nothing to say;
+/// - closest, and lanli **couldn't be asked** — newest, *with the
+///   reason*. A page that claims an order it didn't apply is a page that
+///   lies, and one that falls back with nothing said is one nobody can
+///   act on. The membership is untouched either way: an order is a
+///   render and a render falls back, while a question does not.
+pub fn ordered_page(
+	asked: Order,
+	ranked: Result<HashMap<MediaId, f32>, String>,
+) -> (Order, HashMap<MediaId, f32>, Option<String>) {
+	match (asked, ranked) {
+		(Order::Closest, Ok(r)) if !r.is_empty() => (Order::Closest, r, None),
+		(Order::Closest, Err(why)) => (Order::Newest, HashMap::new(), Some(why)),
+		_ => (Order::Newest, HashMap::new(), None),
+	}
+}
+
 /// [`Order::Closest`], applied — and item 11's binding rule in one
 /// place: **a union rank, never a gate.**
 ///
@@ -1826,6 +1866,31 @@ pub struct Buckets {
 	pub n: usize,
 }
 
+/// The one candidate a counts request may also ask the **ids** behind
+/// ([`DB::view_counts`]) — the half a chip needs to paint.
+///
+/// A strip can paint its dimension from the page alone: a record carries
+/// its own clocks and its own kind. A chip cannot — "which of these
+/// carry the word *dog*" is lanli's to answer, and the counts door was
+/// giving the number without the records behind it. One candidate per
+/// request on purpose: a rail of sixty chips must not become sixty id
+/// lists.
+#[derive(Deserialize, Debug)]
+pub struct IdsFor {
+	/// The candidate to answer ids for. It does not have to be in
+	/// `candidates` — one that isn't is priced like any other and its row
+	/// joins the end of `counts`, so the numbers and the ids always come
+	/// out of the same pass and can never disagree.
+	pub filter: Filter,
+	/// Narrow the answer to these records — **the ids the grid is
+	/// holding**. This is the shape a paint wants: the answer is then
+	/// exact, no cap can bite it, and it costs the page rather than the
+	/// corpus. Empty asks over the whole corpus, capped at
+	/// [`MAX_CANDIDATE_IDS`].
+	#[serde(default)]
+	pub of: Vec<MediaId>,
+}
+
 /// One candidate filter's answer: what it would leave standing, and what
 /// it would let in. `null` for either is the honest-absent line — never a
 /// `0` that reads as "nothing matches".
@@ -1838,6 +1903,40 @@ pub struct CandidateCount {
 	/// How many of `count` the full membership doesn't already hold — the
 	/// builder's `+250` pill. Zero for a chip already in the question.
 	pub add: Option<usize>,
+}
+
+/// The records behind one candidate's numbers ([`IdsFor`]) — what lets
+/// a chip paint instead of only counting.
+///
+/// **Both lists mean exactly what the numbers beside them mean**, because
+/// they are collected in the same pass under the same conditions: `ids`
+/// is what `count` counts (the membership with this candidate's own
+/// dimension lifted out, and the candidate applied — "everything but
+/// me"), and `add` is what `add` counts (those of them the question
+/// doesn't already hold). A paint that disagreed with its own pill would
+/// be worse than no paint.
+///
+/// `null` for either is the same honest-absent line the numbers carry: a
+/// meaning filter needed lanli and it couldn't answer. Never an empty
+/// list standing in for "I couldn't ask".
+#[derive(Serialize, Debug, PartialEq)]
+pub struct CandidateIds {
+	pub filter: Filter,
+	/// Exactly the records `count` counts. What a renderer intersects
+	/// with the cells it is holding.
+	pub ids: Option<Vec<MediaId>>,
+	/// Of those, the ones the question doesn't already hold — the
+	/// builder's `+250` pill, spelled out. Empty by construction when
+	/// [`IdsFor::of`] named the page: what a chip would *add* is off that
+	/// page, always.
+	pub add: Option<Vec<MediaId>>,
+	/// True when either list stopped at [`MAX_CANDIDATE_IDS`] rather than
+	/// at its own end — the cut is by the corpus walk's own order, so a
+	/// caller that needs an exact answer names the records it cares about
+	/// in [`IdsFor::of`] instead. Never a truncation nobody was told
+	/// about.
+	#[serde(skip_serializing_if = "std::ops::Not::not")]
+	pub more: bool,
 }
 
 /// What each clock costs, over the membership as it stands: how many of
@@ -1986,6 +2085,12 @@ pub struct Counts {
 	/// say, and `null` for the same reasons.
 	pub total: Option<usize>,
 	pub counts: Vec<CandidateCount>,
+	/// The records behind one candidate's numbers, when the request named
+	/// one ([`IdsFor`]). Absent entirely when it didn't — "you didn't
+	/// ask" and "it couldn't be had" are different answers, and the
+	/// second one is a `null` *inside* this.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub ids: Option<CandidateIds>,
 	pub undated: Option<Undated>,
 	/// Absent entirely when no `buckets` was asked for; `null` when one
 	/// was and the membership couldn't be resolved. "You didn't ask" and
@@ -2453,6 +2558,76 @@ impl DB {
 		out
 	}
 
+	/// **Where each of these records lives** — the tree half of
+	/// [`Shape::Tree`] (`docs/kurji.md`, item 5), one slash path per
+	/// place, one walk for a whole page.
+	///
+	/// A record can sit in **several** places at once: the same bytes on
+	/// three machines is the play's own headline ("three machines'
+	/// `Downloads` are one box"), so this is a list per record and never a
+	/// scalar. Paths are the tree's own words —
+	/// `hosts/<machine>/<dirs…>/<name>`, the same keying
+	/// [`Filter::Machine`] and a folder reference already read — so a
+	/// renderer splits one string into the machine, the folders and the
+	/// leaf, and a record no tree names is simply absent (a loose cell).
+	///
+	/// **One pass, whatever the page holds.** The tree's `blob → entry`
+	/// direction has no index — [`tree::Tree::named`] says so in its own
+	/// doc — and a per-record ask would be 96 scans of every entry the box
+	/// holds for one page. So this inverts it once, exactly the way
+	/// [`DB::mtimes_by_record`] does, and for the same reason agent K1
+	/// found for `Machine`: `tree_mut()` hands `&mut Tree` to four
+	/// callers, so there is no chokepoint a maintained index could be
+	/// kept honest at.
+	///
+	/// Scoped twice, like `attic::spots` which it replaces for a page:
+	/// only entries **this asker journaled** (`provenance`), so a shared
+	/// blob never leaks another person's folder layout, and never a
+	/// `.receipts` subtree — an ingest's audit trail is machine matter,
+	/// not a place. Smallest paths first, capped at [`MAX_PLACES`] per
+	/// record, so a cut is deterministic rather than whichever entry the
+	/// walk reached first.
+	pub fn places_of(&self, owner: &str, ids: &[MediaId]) -> HashMap<MediaId, Vec<String>> {
+		// The page's own blobs, looked up once: the walk below then asks a
+		// map of ninety-six rather than the box's whole `by_hash`, which is
+		// the difference between a cache-resident probe and a miss per
+		// entry. A blob addresses exactly one record (`DB::add`'s dedup),
+		// so this can't collide.
+		let mut want: HashMap<meta::BlobHash, MediaId> = HashMap::new();
+		for id in ids {
+			if !self.is_owner(*id, owner) {
+				continue;
+			}
+			if let Some(b3) = self.get(*id).and_then(|m| m.read().unwrap().meta.b3()) {
+				want.insert(b3, *id);
+			}
+		}
+		let mut out: HashMap<MediaId, Vec<String>> = HashMap::new();
+		if want.is_empty() {
+			return out;
+		}
+		for entry in self.tree.files() {
+			let Some(id) = entry.blob.and_then(|b3| want.get(&b3)) else {
+				continue;
+			};
+			if entry.provenance != owner {
+				continue;
+			}
+			let Some(path) = self.tree.path_of(entry.id) else {
+				continue;
+			};
+			if path.split('/').any(|seg| seg == ".receipts") {
+				continue;
+			}
+			out.entry(*id).or_default().push(path);
+		}
+		for places in out.values_mut() {
+			places.sort_by(|a, b| (a.split('/').count(), a).cmp(&(b.split('/').count(), b)));
+			places.truncate(MAX_PLACES);
+		}
+		out
+	}
+
 	/// Walks `a/b/c` from the tree's root, one [`tree::Tree::lookup`] per
 	/// segment — `None` the moment a segment doesn't exist.
 	fn resolve_tree_path(&self, path: &str) -> Option<tree::EntryId> {
@@ -2841,15 +3016,42 @@ impl DB {
 	/// all of them). It reads and never writes: the builder it replaces
 	/// used to PATCH the real view once per candidate, eight spine writes
 	/// to read seven counts.
+	///
+	/// `ids_for` names **one** candidate to answer the *records* behind
+	/// too ([`IdsFor`], [`CandidateIds`]) — the half a chip needs to
+	/// paint, since a strip can read a record's own clocks off the page
+	/// and a chip cannot read its meaning. Same pass, same conditions, so
+	/// the ids and the numbers beside them can never disagree; one
+	/// candidate, so a rail of sixty chips never becomes sixty id lists.
 	pub fn view_counts(
 		&self,
 		owner: &str,
 		membership: &Membership,
 		candidates: &[Filter],
 		buckets: Option<Buckets>,
+		ids_for: Option<&IdsFor>,
 		ask_lanli: &AskLanli,
 	) -> Counts {
 		let mut reasons: Vec<String> = Vec::new();
+
+		// A candidate asked for ids is priced like any other, so its
+		// numbers and its ids can only ever come out of the same pass. One
+		// that isn't already in the rail joins the end of it.
+		let mut owned_candidates: Vec<Filter>;
+		let candidates = match ids_for {
+			Some(w) if !candidates.contains(&w.filter) => {
+				owned_candidates = candidates.to_vec();
+				owned_candidates.push(w.filter.clone());
+				owned_candidates.as_slice()
+			},
+			_ => candidates,
+		};
+		let painted = ids_for.and_then(|w| candidates.iter().position(|f| *f == w.filter));
+		// The page a paint is over, when the caller named one: an exact
+		// answer, bounded by the grid rather than by a cap.
+		let only: Option<BTreeSet<MediaId>> = ids_for
+			.map(|w| w.of.iter().copied().collect::<BTreeSet<_>>())
+			.filter(|of| !of.is_empty());
 
 		// Every distinct filter in play, answered once. A meaning filter
 		// that can't be answered keeps its `Err` — it is not the same
@@ -2920,6 +3122,9 @@ impl DB {
 		let mut undated: Option<Undated> = Some(Undated::default());
 		let mut counts: Vec<Option<usize>> = vec![Some(0); candidates.len()];
 		let mut adds: Vec<Option<usize>> = vec![Some(0); candidates.len()];
+		let mut painted_ids: Vec<MediaId> = Vec::new();
+		let mut painted_add: Vec<MediaId> = Vec::new();
+		let mut painted_more = false;
 		let hist_clock = buckets.as_ref().map(|b| b.clock).unwrap_or_default();
 		let mut stamps: Option<Vec<u64>> = buckets.as_ref().map(|_| Vec::new());
 
@@ -3007,10 +3212,31 @@ impl DB {
 				match inside {
 					Some(true) => {
 						counts[i] = counts[i].map(|n| n + 1);
+						// The ids behind the numbers, gathered under exactly
+						// the same conditions — this is the whole of "the
+						// paint and the pill must agree".
+						let paint =
+							painted == Some(i) && only.as_ref().is_none_or(|of| of.contains(&media.id));
+						if paint {
+							if painted_ids.len() < MAX_CANDIDATE_IDS {
+								painted_ids.push(media.id);
+							} else {
+								painted_more = true;
+							}
+						}
 						// `add` is what this chip would let in that the
 						// question doesn't already hold.
 						match member {
-							Some(false) => adds[i] = adds[i].map(|n| n + 1),
+							Some(false) => {
+								adds[i] = adds[i].map(|n| n + 1);
+								if paint {
+									if painted_add.len() < MAX_CANDIDATE_IDS {
+										painted_add.push(media.id);
+									} else {
+										painted_more = true;
+									}
+								}
+							},
 							Some(true) => {},
 							None => adds[i] = None,
 						}
@@ -3043,6 +3269,14 @@ impl DB {
 					add: adds[i],
 				})
 				.collect(),
+			// A list nobody could finish is `null`, not the prefix it
+			// managed — the same line the number beside it holds.
+			ids: painted.map(|i| CandidateIds {
+				filter: candidates[i].clone(),
+				ids: counts[i].map(|_| painted_ids),
+				add: adds[i].map(|_| painted_add),
+				more: painted_more,
+			}),
 			undated,
 			histogram: buckets
 				.map(|b| stamps.map(|stamps| Histogram::of(hist_clock, &stamps, b.n))),
@@ -4416,7 +4650,8 @@ mod tests {
 		db.add(media(1, None, None), "john".into());
 		db.add(media(2, None, None), "john".into());
 		db.add(media(3, None, Some(1_500)), "john".into());
-		let counts = db.view_counts("john", &Membership::default(), &[], None, &no_ask());
+		let counts =
+			db.view_counts("john", &Membership::default(), &[], None, None, &no_ask());
 		assert_eq!(counts.total, Some(3));
 		let undated = counts.undated.expect("the cost line is always answered");
 		assert_eq!(undated.taken, 2, "two of them have no taken date");
@@ -4814,6 +5049,42 @@ mod tests {
 		);
 	}
 
+	/// **A fallback is never silent.** `Closest` needs a librarian, and a
+	/// box that can't reach one falls back to `Newest` — the default and
+	/// the fallback (item 9). What it must not do is show newest while
+	/// saying closest, or fall back with nothing said: the first is a
+	/// page that lies and the second is one nobody can act on.
+	///
+	/// The membership never enters into it. An order is half question and
+	/// half render, and only the render half falls back.
+	#[test]
+	fn an_order_that_couldnt_be_had_falls_back_to_newest_and_says_why() {
+		let scored: HashMap<MediaId, f32> =
+			[(MediaId::from(1u64), 0.4f32)].into_iter().collect();
+
+		let (order, ranked, why) = ordered_page(Order::Closest, Ok(scored.clone()));
+		assert_eq!((order, why), (Order::Closest, None));
+		assert_eq!(ranked, scored, "and the numbers it will actually sort by");
+
+		// The librarian answered and had nothing to say. Nothing moved, so
+		// the page is newest — but nothing went wrong, so there is no
+		// reason to give.
+		let (order, ranked, why) = ordered_page(Order::Closest, Ok(HashMap::new()));
+		assert_eq!((order, why), (Order::Newest, None));
+		assert!(ranked.is_empty());
+
+		// The librarian couldn't be reached. Same order, and now a reason.
+		let (order, ranked, why) =
+			ordered_page(Order::Closest, Err("lanli didn't answer".into()));
+		assert_eq!(order, Order::Newest);
+		assert_eq!(why.as_deref(), Some("lanli didn't answer"));
+		assert!(ranked.is_empty(), "and nothing to rank by — never a guess");
+
+		// Newest was never going to ask anyone anything.
+		let (order, _, why) = ordered_page(Order::Newest, Ok(scored));
+		assert_eq!((order, why), (Order::Newest, None));
+	}
+
 	/// **The one absence lanli's answer shape can't carry.**
 	/// `POST /members` answers a scored set, so a seed it never found and
 	/// a seed nothing is close to come back identical — an empty set. A
@@ -4884,6 +5155,7 @@ mod tests {
 			"john",
 			&Membership::default(),
 			&[missing, Filter::Kind(KindFacet::Image)],
+			None,
 			None,
 			&no_ask(),
 		);
@@ -4994,7 +5266,7 @@ mod tests {
 				clock: None,
 			},
 		];
-		let counts = db.view_counts("john", &membership, &candidates, None, &no_ask());
+		let counts = db.view_counts("john", &membership, &candidates, None, None, &no_ask());
 		assert_eq!(counts.total, Some(1), "one early photo");
 		assert_eq!(
 			counts.total,
@@ -5026,6 +5298,137 @@ mod tests {
 		);
 	}
 
+	/// **A chip's ids agree with its numbers, or the paint lies.** The
+	/// counts door answered a number with nothing behind it, so a chip
+	/// could price itself but never paint — *a strip is a lens before
+	/// it's a filter*, and only the strips could keep that promise.
+	///
+	/// Both lists come out of the same pass under the same conditions as
+	/// the numbers beside them, and this is the test that says so: same
+	/// scoping ("everything but me"), same membership, and `add` is
+	/// exactly the part the question doesn't already hold.
+	#[test]
+	fn a_candidates_ids_are_the_records_behind_its_own_numbers() {
+		let mut db = test_db();
+		let img = |id: u64, taken: i64| {
+			let mut m = media(id, None, Some(taken));
+			m.name = format!("{id}.jpg");
+			m.meta._type = "image/jpeg".into();
+			m
+		};
+		let doc = |id: u64, taken: i64| {
+			let mut m = media(id, None, Some(taken));
+			m.name = format!("{id}.pdf");
+			m.meta._type = "application/pdf".into();
+			m
+		};
+		let early_photo = db.add(img(1, 1_000), "john".into()).read().unwrap().id;
+		db.add(img(2, 5_000), "john".into());
+		let early_doc = db.add(doc(3, 1_000), "john".into()).read().unwrap().id;
+		db.add(doc(4, 5_000), "john".into());
+
+		// The question so far: photos, from the early window — the same
+		// one `a_chips_count_excludes_its_own_dimension` prices.
+		let membership = Membership {
+			all_of: vec![Filter::Kind(KindFacet::Image), Filter::DateRange {
+				from: Some(0),
+				to: Some(2_000),
+				within: None,
+				clock: None,
+			}],
+			..Default::default()
+		};
+		let doc_chip = Filter::Kind(KindFacet::Document);
+		let counts = db.view_counts(
+			"john",
+			&membership,
+			&[doc_chip.clone()],
+			None,
+			Some(&IdsFor {
+				filter: doc_chip.clone(),
+				of: vec![],
+			}),
+			&no_ask(),
+		);
+		let row = &counts.counts[0];
+		let ids = counts.ids.as_ref().expect("asked for");
+		assert_eq!(ids.filter, doc_chip, "the chip it was asked about");
+		assert_eq!(
+			ids.ids.as_deref(),
+			Some([early_doc].as_slice()),
+			"the kind filter lifted out, this chip applied: the early document"
+		);
+		assert_eq!(
+			ids.ids.as_ref().map(Vec::len),
+			row.count,
+			"the ids are the records `count` counted"
+		);
+		assert_eq!(
+			ids.add.as_ref().map(Vec::len),
+			row.add,
+			"and `add` is the part the question doesn't already hold"
+		);
+		assert_eq!(ids.add.as_deref(), Some([early_doc].as_slice()));
+		assert!(!ids.more, "nothing was cut");
+		let held = db
+			.resolve_membership("john", &membership, &no_ask())
+			.unwrap();
+		assert!(
+			ids
+				.add
+				.as_ref()
+				.unwrap()
+				.iter()
+				.all(|id| !held.contains(id)),
+			"nothing already standing is counted as an addition"
+		);
+
+		// Naming the page bounds the answer to it — the shape a paint
+		// wants, exact and cheap. The early photo *is* on the page and is
+		// not a document, so it lights nothing.
+		let counts = db.view_counts(
+			"john",
+			&membership,
+			&[],
+			None,
+			Some(&IdsFor {
+				filter: doc_chip.clone(),
+				of: vec![early_photo],
+			}),
+			&no_ask(),
+		);
+		let ids = counts.ids.as_ref().unwrap();
+		assert_eq!(ids.ids.as_deref(), Some([].as_slice()));
+		assert_eq!(
+			counts.counts.len(),
+			1,
+			"a chip that wasn't in the rail joins the end of it, so its number 			 always rides beside its ids"
+		);
+		assert_eq!(
+			counts.counts[0].count,
+			Some(1),
+			"…and it is the whole count"
+		);
+
+		// A chip nobody could answer is `null`, never an empty list that
+		// would paint the grid blank and read as "none of these".
+		let counts = db.view_counts(
+			"john",
+			&Membership::default(),
+			&[],
+			None,
+			Some(&IdsFor {
+				filter: Filter::Label("dog".into()),
+				of: vec![],
+			}),
+			&|_: &[Filter]| Err("lanli didn't answer".into()),
+		);
+		let ids = counts.ids.as_ref().unwrap();
+		assert_eq!(ids.ids, None, "I couldn't ask — never an empty answer");
+		assert_eq!(ids.add, None);
+		assert!(!counts.whole && counts.reason.is_some());
+	}
+
 	/// The same door, over a whole-corpus question: with nothing asked
 	/// yet, every chip prices against everything.
 	#[test]
@@ -5039,8 +5442,14 @@ mod tests {
 			Filter::Arrival(Arrived::Ingest),
 			Filter::Batch("r1".into()),
 		];
-		let counts =
-			db.view_counts("john", &Membership::default(), &candidates, None, &no_ask());
+		let counts = db.view_counts(
+			"john",
+			&Membership::default(),
+			&candidates,
+			None,
+			None,
+			&no_ask(),
+		);
 		assert_eq!(counts.total, Some(3));
 		assert_eq!(counts.counts[0].count, Some(1));
 		assert_eq!(counts.counts[1].count, Some(2));
@@ -5063,7 +5472,14 @@ mod tests {
 				_ => Ok(BTreeSet::new()),
 			}
 		};
-		let counts = db.view_counts("john", &Membership::default(), &candidates, None, &ask);
+		let counts = db.view_counts(
+			"john",
+			&Membership::default(),
+			&candidates,
+			None,
+			None,
+			&ask,
+		);
 		assert_eq!(counts.total, Some(1));
 		assert_eq!(counts.counts[0].count, Some(1));
 		assert_eq!(
@@ -5103,7 +5519,7 @@ mod tests {
 				_ => Ok(BTreeSet::new()),
 			}
 		};
-		let counts = db.view_counts("john", &membership, &candidates, None, &ask);
+		let counts = db.view_counts("john", &membership, &candidates, None, None, &ask);
 		assert_eq!(counts.total, None, "the question itself can't be answered");
 		assert_eq!(
 			counts.counts[0].count,
@@ -5150,6 +5566,7 @@ mod tests {
 				clock: Clock::Taken,
 				n: 2,
 			}),
+			None,
 			&no_ask(),
 		);
 		assert_eq!(counts.total, Some(1), "the membership itself is narrow");

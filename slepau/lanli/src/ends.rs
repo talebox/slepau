@@ -531,11 +531,21 @@ pub struct ColoursBody {
 	ids: Vec<String>,
 	/// Folder paths, coloured off the mean of their members' vectors.
 	places: Vec<String>,
+	/// Bare words — a label, a person, an event, whatever a slab is
+	/// wearing. One embed each, no corpus involved.
+	words: Vec<String>,
 }
 
-/// `POST /colours` `{ids?: […], places?: […]}` — where records and
-/// folders sit against the fixed basis: `[<id>, <anchor key>, <purity>]`
-/// each.
+/// How many words one ask may colour. A rail is sixty slabs; a caller
+/// sending thousands is asking this box to run the model thousands of
+/// times for one hover, which is the cost the whole one-walk shape
+/// exists to remove.
+const MAX_COLOUR_WORDS: usize = 128;
+
+/// `POST /colours` `{ids?: […], places?: […], words?: […]}` — where
+/// records, folders and bare words sit against the fixed basis:
+/// `[<id|path|word>, <anchor key>, <purity>]` each, under `records`,
+/// `places` and `words`.
 ///
 /// **Hue is the anchor, chroma is the purity, and a mixed folder comes
 /// out grey rather than lying** (item 10): blending two anchor hues lands
@@ -544,11 +554,26 @@ pub struct ColoursBody {
 ///
 /// A record with no vector yet is simply absent from the answer — "not
 /// swept", never "no colour". Scoped to the asker like every other door.
+///
+/// **A word is embedded, never looked up** ([`near::anchor_of_word`]):
+/// the basis is ten phrases in the source, so a word needs no corpus and
+/// no sweep to be placed, and a word nothing in this model can say comes
+/// back absent rather than tinted. That is what lets a People or Places
+/// slab wear the same hue its records wear instead of a distinguisher
+/// colour that claims a meaning nobody computed — and it is **one
+/// request for a rail**, never one per slab, which is the same rule the
+/// `ids` half already follows.
 pub async fn colours(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Json(body): Json<ColoursBody>,
-) -> Json<Value> {
+) -> Result<Json<Value>, (StatusCode, String)> {
+	if body.words.len() > MAX_COLOUR_WORDS {
+		return Err((
+			StatusCode::BAD_REQUEST,
+			format!("That's more than {MAX_COLOUR_WORDS} words to colour at once."),
+		));
+	}
 	let db = db.read().unwrap();
 	let vecs = db.vectors(&crate::serve::conf().db_path);
 	let user = &user_claims.user;
@@ -582,7 +607,19 @@ pub async fn colours(
 			Some(row(path, p))
 		})
 		.collect();
-	Json(json!({ "records": records, "places": places }))
+	// One embed per *distinct* word: a rail can name the same word in two
+	// bars, and the model has better things to do than say it twice.
+	let mut seen: HashSet<&str> = HashSet::new();
+	let words: Vec<Value> = body
+		.words
+		.iter()
+		.map(String::as_str)
+		.filter(|w| !w.trim().is_empty() && seen.insert(*w))
+		.filter_map(|w| Some(row(w, near::anchor_of_word(w)?)))
+		.collect();
+	Ok(Json(
+		json!({ "records": records, "places": places, "words": words }),
+	))
 }
 
 /// `GET /vocabulary` — the corpus's own label/person/event vocabulary,
@@ -707,6 +744,62 @@ mod tests {
 		});
 		db.replace_facts(new);
 		Arc::new(RwLock::new(db))
+	}
+
+	/// **One request for a rail, never one per slab.** The Places and
+	/// People bars want the same anchor a record wears; without it a slab
+	/// wearing a hue would be claiming a meaning nobody computed, so the
+	/// builder correctly used a plain distinguisher colour instead.
+	///
+	/// A word needs no corpus: nothing under this db has been swept, and
+	/// every word still places. A word the model has nothing for is
+	/// absent from the answer, the way a record with no vector is —
+	/// never a tint standing in for "I couldn't say".
+	#[tokio::test]
+	async fn the_colours_door_places_a_rail_of_bare_words_in_one_ask() {
+		let db = db();
+		let ask = async |words: Vec<&str>| {
+			colours(
+				Extension(db.clone()),
+				Extension(UserClaims {
+					user: "anna".into(),
+					..Default::default()
+				}),
+				Json(ColoursBody {
+					words: words.into_iter().map(String::from).collect(),
+					..Default::default()
+				}),
+			)
+			.await
+		};
+
+		let v = ask(vec!["guitar", "invoice", "guitar", "", "\u{1f389}"])
+			.await
+			.unwrap()
+			.0;
+		let words = v["words"].as_array().unwrap();
+		assert_eq!(
+			words.len(),
+			2,
+			"the repeat is embedded once, and the two the model can't say are absent"
+		);
+		assert_eq!(words[0][0], "guitar");
+		assert_eq!(words[0][1], "music");
+		assert!(words[0][2].as_f64().unwrap() > 0.0, "a real purity");
+		assert_eq!(words[1][0], "invoice");
+		assert_eq!(words[1][1], "finances");
+		// The other two halves still answer, and an ask with no words at
+		// all is exactly the answer it always was.
+		assert!(v["records"].is_array() && v["places"].is_array());
+		let v = ask(vec![]).await.unwrap().0;
+		assert_eq!(v["words"], json!([]));
+
+		// A rail is sixty slabs; thousands is a model run per slab and a
+		// refusal that says so.
+		let too_many: Vec<&str> = std::iter::repeat_n("x", MAX_COLOUR_WORDS + 1).collect();
+		let (status, why) = ask(too_many).await.unwrap_err();
+		assert_eq!(status, StatusCode::BAD_REQUEST);
+		assert!(why.contains("words to colour at once"), "{why}");
 	}
 
 	fn body(text: &str, label: Option<&str>) -> CorrectBody {

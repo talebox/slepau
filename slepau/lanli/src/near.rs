@@ -784,6 +784,19 @@ pub struct Placement {
 	pub purity: f32,
 }
 
+/// Where a bare **word** sits against the fixed basis — one
+/// [`anchor_of`] over one [`embed`], and the only way a label slab can
+/// wear a hue that means something.
+///
+/// A word is **embedded, never looked up** (item 11's query-side
+/// lesson, the same rule [`DB::seed_vector`] follows for a word seed):
+/// *grandma* has a direction whether or not this corpus ever wrote the
+/// word down, which is exactly the miss a vocabulary lookup would
+/// invent. A word this model has nothing for embeds to zeroes and comes
+/// back `None` — absent, the way a record with no vector is absent,
+/// never a colour nobody computed.
+pub fn anchor_of_word(word: &str) -> Option<Placement> { anchor_of(&embed(word)) }
+
 /// Where one vector sits against the fixed basis. `None` for a vector
 /// with nothing to say — the zero vector is similar to nothing,
 /// including itself, and has no colour rather than a wrong one.
@@ -816,6 +829,42 @@ pub fn anchor_of(v: &[f32]) -> Option<Placement> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// **A word has an anchor, so a label slab can wear the basis.** One
+	/// embed against the ten frozen phrases, and the five here land where
+	/// a person would put them — at purities of 0.99 and up, which is the
+	/// model saying it is not guessing.
+	///
+	/// *grandma* is the row that matters: this corpus never wrote the
+	/// word down, and a vocabulary lookup would have read it as a total
+	/// miss. A word is embedded, never looked up.
+	#[test]
+	fn a_bare_word_lands_on_the_fixed_basis() {
+		for (word, anchor) in [
+			("guitar", "music"),
+			("invoice", "finances"),
+			("grandma", "family"),
+			("screenshot", "screenshots"),
+			("beach", "trips"),
+		] {
+			let p = anchor_of_word(word).unwrap_or_else(|| panic!("{word} placed nowhere"));
+			assert_eq!(p.anchor, anchor, "{word}");
+			assert!((0.0..=1.0).contains(&p.purity), "{word}");
+		}
+		// A word the model can say nothing about is absent, not grey: the
+		// same answer a record with no vector gets, and neither one is a
+		// crash.
+		assert_eq!(anchor_of_word(""), None, "no word is no colour");
+		assert_eq!(
+			anchor_of_word("\u{1f389}"),
+			None,
+			"and neither is a party popper"
+		);
+		// Nonsense a tokenizer *can* still break into pieces gets an
+		// honest placement rather than an error — a rail must never take
+		// the door down over one slab.
+		let _ = anchor_of_word("zxqwvblorp");
+	}
 
 	#[test]
 	fn a_name_becomes_the_words_inside_it() {

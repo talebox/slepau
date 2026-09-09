@@ -45,12 +45,21 @@ pub enum Confidence {
 	Name,
 }
 
-/// 1990-01-01, seconds since epoch.
+/// 1990-01-01, seconds since epoch. The same floor
+/// [`smuni::rules::NAME_DATE_FLOOR_SECS`] holds a name to — spelled out
+/// here too because this one also bounds a clock's word, and the two are
+/// pinned equal by test.
 const YEAR_1990_SECS: u64 = 631_152_000;
 
-/// The sanity bounds every rung passes through: 1990-01-01 through a
-/// year from now. A camera with an unset clock says 1970, and neither
-/// that nor a far-future date is a fact worth indexing.
+/// The sanity bounds a *clock's* word passes through: 1990-01-01 through
+/// a year from now. A camera with an unset battery says 1970, a person
+/// mistyping a year means this decade, and neither that nor a far-future
+/// date is a fact worth indexing.
+///
+/// Not the name rung's window ([`from_name`]) — that one is
+/// [`smuni::rules::name_date_plausible`], because lanli reads names for
+/// dates too and a record dated by one service and undated by the other
+/// is worse than either bound.
 fn ts_ok(ts: u64) -> bool { ts >= YEAR_1990_SECS && ts <= get_secs() + 366 * 86400 }
 
 /// The hand-set rung: a date a person typed, held to the same sanity
@@ -81,9 +90,21 @@ lazy_static! {
 }
 
 /// A capture date read out of a filename, when one of the known patterns
-/// is in it. Bounded by [`ts_ok`] and the civil calendar —
-/// `86532110_2534.jpg` is a number, not a date.
+/// is in it. Bounded by the civil calendar — `86532110_2534.jpg` is a
+/// number, not a date — and by
+/// [`smuni::rules::name_date_plausible`]'s window.
+///
+/// **The window is smuni's and not this module's on purpose.** lanli
+/// reads a name for a date too (`smuni::rules::name_date`, its tier 0),
+/// and until it shared this window the two services answered different
+/// questions about the same file: `19750304.dat` was undated here and
+/// filed under `date/1975/03` over there, `20991231.dat` the same at the
+/// other end. A record `DB::confident` calls dated is a record tier 2
+/// never looks at again, so the disagreement was not cosmetic. The
+/// clock's own rungs above ([`ts_ok`]) keep their tighter, now-relative
+/// cap: kurji holds a clock and smuni deliberately doesn't.
 pub fn from_name(name: &str) -> Option<i64> {
+	let ok = smuni::rules::name_date_plausible;
 	let num =
 		|c: &regex::Captures, i: usize| c.get(i).unwrap().as_str().parse::<i64>().unwrap();
 	if let Some(c) = NAME_DATETIME.captures(name) {
@@ -91,7 +112,7 @@ pub fn from_name(name: &str) -> Option<i64> {
 			let (h, m, s) = (num(&c, 4), num(&c, 5), num(&c, 6));
 			if h < 24 && m < 60 && s < 60 {
 				let ts = day + (h * 3600 + m * 60 + s) as u64;
-				if ts_ok(ts) {
+				if ok(ts) {
 					return Some(ts as i64);
 				}
 			}
@@ -100,7 +121,7 @@ pub fn from_name(name: &str) -> Option<i64> {
 	for re in [&*NAME_DATE, &*NAME_ISO] {
 		if let Some(c) = re.captures(name) {
 			if let Some(ts) =
-				civil_secs(num(&c, 1), num(&c, 2), num(&c, 3)).filter(|ts| ts_ok(*ts))
+				civil_secs(num(&c, 1), num(&c, 2), num(&c, 3)).filter(|ts| ok(*ts))
 			{
 				return Some(ts as i64);
 			}
@@ -233,6 +254,46 @@ mod test {
 		assert_eq!(from_name("20191399_120000.jpg"), None);
 		// A bad time falls back to the date alone
 		assert_eq!(from_name("20190712_990000.jpg"), Some(1_562_889_600));
+	}
+
+	/// **Two services, one window.** kurji's name rung and lanli's read
+	/// the same eight digits, and until they shared
+	/// [`smuni::rules::name_date_plausible`] they answered differently at
+	/// both ends of it: `19750304.dat` was undated here and filed under
+	/// `date/1975/03` over there. `DB::confident` is true for a dated
+	/// record, so a record dated off a bogus year is a record tier 2
+	/// never looks at — the disagreement hid things, it didn't just look
+	/// untidy.
+	///
+	/// Whether a name *has* a date is the claim that has to match. The
+	/// two parsers still differ in precision on purpose: kurji reads the
+	/// time of day out of `20190712_183000` and smuni files the day.
+	#[test]
+	fn the_name_rung_agrees_with_smuni_about_what_is_a_date() {
+		for name in [
+			"19750304.dat",
+			"20991231.dat",
+			"1989-12-31.jpg",
+			"2050-01-01.jpg",
+			"IMG-20190712-WA0001.jpg",
+			"20190712_183000.jpg",
+			"2019-07-12 dinner at the lake.jpg",
+			"1990-01-01 the floor.jpg",
+			"2049-12-31 the last one.jpg",
+			"holiday.jpg",
+			"IMG_9999.jpg",
+			"86532110_2534.jpg",
+		] {
+			assert_eq!(
+				from_name(name).is_some(),
+				smuni::rules::name_date(name).is_some(),
+				"kurji and lanli must agree about whether '{name}' carries a date"
+			);
+		}
+		// The bounds themselves, at the seam.
+		assert_eq!(YEAR_1990_SECS, smuni::rules::NAME_DATE_FLOOR_SECS);
+		assert_eq!(from_name("19750304.dat"), None);
+		assert_eq!(from_name("20991231.dat"), None);
 	}
 
 	#[test]

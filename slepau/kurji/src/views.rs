@@ -16,8 +16,9 @@ use serde::{Deserialize, Serialize};
 use crate::db::{
 	DB, MediaId,
 	views::{
-		Buckets, FenceInResult, Filter, Layout, Membership, Order, Refusal, View, ViewId,
-		answered, auth_cookie, lanli_resolve, lanli_say, meaning_of, meaning_of_edge,
+		Buckets, FenceInResult, Filter, IdsFor, Layout, MAX_CANDIDATE_IDS, Membership, Order,
+		Refusal, View, ViewId, answered, auth_cookie, lanli_resolve, lanli_say, meaning_of,
+		meaning_of_edge,
 	},
 };
 
@@ -443,13 +444,15 @@ pub async fn views_edge(
 }
 
 /// `POST /kurji/views/counts`'s body — a membership, the chips to price
-/// against it, and optionally the When strip's shape.
+/// against it, optionally the When strip's shape, and optionally the one
+/// chip to answer the *records* behind, not just the number.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct CountsBody {
 	membership: Membership,
 	candidates: Vec<Filter>,
 	buckets: Option<Buckets>,
+	ids_for: Option<IdsFor>,
 }
 
 /// How many chips one request may price. A rail is sixty; a caller
@@ -473,6 +476,34 @@ const MAX_CANDIDATES: usize = 256;
 /// rate limits are real (`common::utils::rate_limit`), so this is one
 /// request for a whole rail and the client debounces.
 ///
+/// **`ids_for` is the half a chip needs to paint** (`docs/kurji.md`,
+/// item 6's other end): *a strip is a lens before it's a filter* — hover
+/// paints, tap commits. A strip paints from the page alone, because a
+/// record carries its own clocks and its own kind; a chip can't, because
+/// "which of these carry the word *dog*" is lanli's to answer.
+///
+/// ```json
+/// {"membership": {…}, "candidates": [ … ],
+///  "ids_for": {"filter": {"type":"label","value":"dog"},
+///              "of": ["losab_barub", …]}}
+/// ```
+///
+/// One candidate per request, and the answer's `ids`/`add` are collected
+/// in the same pass as that candidate's `count`/`add` numbers — so the
+/// paint and the pill cannot disagree, which is the one way this would
+/// be worse than no paint at all. Naming the page in `of` is the shape a
+/// paint wants: the answer is then exact and costs the page rather than
+/// the corpus. Without it the walk is the whole corpus, capped at
+/// [`crate::db::views::MAX_CANDIDATE_IDS`] with `more: true` when it
+/// cuts.
+///
+/// **The client debounces.** Per-IP rate limits are real
+/// (`common::utils::rate_limit`: one request per 2 s, burst 5), and a
+/// hover fires far faster than that. The rail already debounces at
+/// 400 ms; a hover should ride the same beat — settle first, then ask
+/// once, and remember the answer, because the membership doesn't change
+/// while a pointer moves along a rail.
+///
 /// See [`DB::view_counts`] for the scoping rule and the honesty rules;
 /// `null` anywhere in the answer means "I couldn't ask", never "nothing".
 pub async fn views_counts(
@@ -490,11 +521,25 @@ pub async fn views_counts(
 			format!("That's more than {MAX_CANDIDATES} filters to price at once."),
 		));
 	}
+	if body
+		.ids_for
+		.as_ref()
+		.is_some_and(|w| w.of.len() > MAX_CANDIDATE_IDS)
+	{
+		return Err(refuse(
+			StatusCode::BAD_REQUEST,
+			format!("That's more than {MAX_CANDIDATE_IDS} records to ask about at once."),
+		));
+	}
 	// The membership's meaning half and every candidate's, asked together
 	// in one lanli round trip, with no lock held — the "one request before
 	// the scan" half of one pass.
 	let mut asks = meaning_of(&body.membership);
-	for f in &body.candidates {
+	for f in body
+		.candidates
+		.iter()
+		.chain(body.ids_for.as_ref().map(|w| &w.filter))
+	{
 		if !f.is_local() && !asks.contains(f) {
 			asks.push(f.clone());
 		}
@@ -510,6 +555,7 @@ pub async fn views_counts(
 		&body.membership,
 		&body.candidates,
 		body.buckets,
+		body.ids_for.as_ref(),
 		&ask,
 	);
 	Ok(Json(counts))
@@ -1148,6 +1194,74 @@ mod tests {
 		);
 	}
 
+	/// **The wire the paint rides on.** One chip named in `ids_for`, and
+	/// the answer carries the records behind its own numbers — the pill
+	/// and the paint out of one pass, so a hover can light the grid
+	/// instead of only counting it.
+	#[tokio::test]
+	async fn the_counts_door_answers_the_records_behind_one_chip() {
+		let db = test_db();
+		let img = |id: u64, name: &str, mime: &str| {
+			let mut m = crate::db::Media {
+				id: id.into(),
+				name: name.into(),
+				..Default::default()
+			};
+			m.meta._type = mime.into();
+			m
+		};
+		db.write()
+			.unwrap()
+			.add(img(1, "a.jpg", "image/jpeg"), "john".into());
+		let pdf = db
+			.write()
+			.unwrap()
+			.add(img(2, "b.pdf", "application/pdf"), "john".into())
+			.read()
+			.unwrap()
+			.id;
+
+		let body = json!({
+			"membership": {"all_of": [{"type": "kind", "value": "image"}]},
+			"candidates": [{"type": "kind", "value": "document"}],
+			"ids_for": {"filter": {"type": "kind", "value": "document"}},
+		});
+		let r = views_counts(
+			Extension(db.clone()),
+			Extension(user("john")),
+			HeaderMap::new(),
+			Json(serde_json::from_value(body).unwrap()),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		let v = body_json(r).await;
+		assert_eq!(v["counts"][0]["count"], json!(1));
+		assert_eq!(v["counts"][0]["add"], json!(1));
+		assert_eq!(
+			v["ids"],
+			json!({
+				"filter": {"type": "kind", "value": "document"},
+				"ids": [pdf.to_quint()],
+				"add": [pdf.to_quint()],
+			}),
+			"the same record the two numbers counted, named"
+		);
+
+		// Nobody asked: absent, not null — the same line `histogram`
+		// holds one field up.
+		let r = views_counts(
+			Extension(db),
+			Extension(user("john")),
+			HeaderMap::new(),
+			Json(CountsBody::default()),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		assert!(body_json(r).await.get("ids").is_none());
+	}
+
 	/// The same door, logged out, and with an unreasonable rail.
 	#[tokio::test]
 	async fn the_counts_door_needs_a_login_and_bounds_the_rail() {
@@ -1169,6 +1283,24 @@ mod tests {
 			HeaderMap::new(),
 			Json(CountsBody {
 				candidates: vec![Filter::Batch("b".into()); MAX_CANDIDATES + 1],
+				..Default::default()
+			}),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap_err();
+		assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+
+		// …and a paint asked over more records than a grid could hold.
+		let err = views_counts(
+			Extension(test_db()),
+			Extension(user("john")),
+			HeaderMap::new(),
+			Json(CountsBody {
+				ids_for: Some(IdsFor {
+					filter: Filter::Batch("b".into()),
+					of: vec![MediaId::from(1u64); MAX_CANDIDATE_IDS + 1],
+				}),
 				..Default::default()
 			}),
 		)

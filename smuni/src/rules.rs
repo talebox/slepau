@@ -271,7 +271,46 @@ fn date_of(input: &Input) -> (u64, DateSource, Option<&'static str>) {
 	(input.mtime_secs, DateSource::Mtime, None)
 }
 
-/// A plausible calendar date spelled inside one name, as epoch seconds.
+/// 1990-01-01, seconds since epoch — the floor of [`name_date`]'s window.
+///
+/// A guess about scanned photographs, and kurji's since the date ladder
+/// was written: below it the eight digits in a name are an accession
+/// number, a serial or a phone's own counter far more often than a
+/// memory. Shared rather than guessed twice, because two services that
+/// disagree about whether a thing *has* a date is worse than either
+/// bound being slightly wrong.
+pub const NAME_DATE_FLOOR_SECS: u64 = 631_152_000;
+
+/// 2050-01-01, seconds since epoch — the far edge of [`name_date`]'s
+/// window.
+///
+/// A name claiming a date past it is an id, an amount or a serial, not a
+/// capture date. It is **absolute on purpose**: the crate reads no clock
+/// (`smuni`'s own refusal list), so "not in the future" has to be spelled
+/// as a calendar year rather than as `now + a year`, and the year picked
+/// is the century pivot two-digit dates have used since POSIX. When it
+/// arrives the rung goes *quiet* — an honest absent date — never wrong,
+/// and one constant moves.
+pub const NAME_DATE_HORIZON_SECS: u64 = 2_524_608_000;
+
+/// Whether an epoch second is a date a *file name* could plausibly be
+/// claiming: `1990-01-01 ..< 2050-01-01`.
+///
+/// The one window both readers of a name share — this crate's
+/// [`name_date`] and kurji's `db::taken::from_name` — so a record can
+/// never be dated by one and undated by the other. Only a *name* passes
+/// through here: EXIF and a person's own word are bounded against a real
+/// clock by whoever holds one, because a camera whose battery died says
+/// 1970 and a person mistyping a year is a typo, and neither is the
+/// question this window answers.
+pub fn name_date_plausible(secs: u64) -> bool {
+	(NAME_DATE_FLOOR_SECS..NAME_DATE_HORIZON_SECS).contains(&secs)
+}
+
+/// A plausible calendar date spelled inside one name, as epoch seconds —
+/// sanity-bounded by [`name_date_plausible`], so `19750304.dat` and
+/// `20991231.dat` are numbers rather than dates, and are numbers on
+/// **both** sides of the wire.
 pub fn name_date(name: &str) -> Option<u64> {
 	for re in [&*DASHED, &*COMPACT] {
 		if let Some(c) = re.captures(name) {
@@ -280,7 +319,7 @@ pub fn name_date(name: &str) -> Option<u64> {
 				c[2].parse::<i64>().ok()?,
 				c[3].parse::<i64>().ok()?,
 			);
-			if let Some(secs) = civil_secs(y, m, d) {
+			if let Some(secs) = civil_secs(y, m, d).filter(|s| name_date_plausible(*s)) {
 				return Some(secs);
 			}
 		}
@@ -533,6 +572,40 @@ mod tests {
 		] {
 			assert_eq!(name_date(name), None, "{name}");
 		}
+	}
+
+	/// **The window, and why it is a window.** A name is not a camera: it
+	/// carries whatever whoever typed it felt like, so eight digits that
+	/// parse as a calendar date are only a date inside the band a memory
+	/// can live in. Both rows here were live disagreements — kurji read
+	/// the same two names and said "undated", and a record one service
+	/// dates and the other doesn't is the whole complaint.
+	#[test]
+	fn a_name_date_outside_the_window_is_a_number() {
+		// The two the integration pass found.
+		assert_eq!(name_date("19750304.dat"), None, "before the floor");
+		assert_eq!(name_date("20991231.dat"), None, "past the horizon");
+		// The edges themselves: the floor is in, the horizon is out.
+		assert_eq!(name_date("1990-01-01.jpg"), Some(NAME_DATE_FLOOR_SECS));
+		assert_eq!(
+			name_date("2049-12-31.jpg"),
+			Some(NAME_DATE_HORIZON_SECS - 86_400)
+		);
+		assert_eq!(name_date("2050-01-01.jpg"), None);
+		assert!(!name_date_plausible(NAME_DATE_FLOOR_SECS - 1));
+		assert!(name_date_plausible(NAME_DATE_FLOOR_SECS));
+		assert!(!name_date_plausible(NAME_DATE_HORIZON_SECS));
+
+		// …and the whole verdict follows: an out-of-window name falls
+		// through to mtime, and says so, rather than filing the record
+		// under a year nobody was alive for.
+		let v = judge(&input("19750304.dat", &[]));
+		assert_eq!(
+			(v.date_secs, v.date_source),
+			(1_000_000_000, DateSource::Mtime),
+			"no name date left, so the tree's own word — and it is labelled Mtime"
+		);
+		assert!(!v.rules.contains(&R_NAME_DATE.to_string()));
 	}
 
 	#[test]

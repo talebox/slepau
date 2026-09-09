@@ -282,6 +282,44 @@ pub struct VecIndex {
 	pub dim: u32,
 	/// Content hash → byte offset in the flat file.
 	pub offsets: BTreeMap<B3, u64>,
+	/// Content hash → the mark of the evidence the vector was made from
+	/// ([`crate::near::stamp`]). A vector is only ever true of the recipe
+	/// that made it, and the recipe reads a look, a told word and a
+	/// leased head — all of which land *after* the first pass. Without
+	/// this a caption that arrived on Tuesday would never reach the
+	/// vector; with it the record re-embeds on the next pass, and the
+	/// sidecar grows by its 512 bytes.
+	///
+	/// Empty for the household door's own sidecar, whose input lanli does
+	/// not compose.
+	pub stamps: BTreeMap<B3, u64>,
+}
+
+/// What kurji's size-capped byte lease answered for one content, at one
+/// cap (`crate::pass::lease_pass`). Content can't change under its hash,
+/// so an answer here is final until the cap is raised — and a raised cap
+/// is a new question, which is why `max` rides the row.
+///
+/// It is deliberately **not** a judgment: no model saw it, it costs no
+/// tokens, and a `status` line that counted it among the judgments would
+/// be reporting reads as thinking. The look's own read caches its head
+/// here too, so the two never lease the same bytes twice.
+///
+/// Raising [`crate::pass::LEASE_HEAD`] does **not** re-ask: an older row
+/// simply carries a shorter head, and the recipe embeds a little less of
+/// that document. Re-leasing a whole library to gain a few hundred
+/// characters apiece is not a trade worth making.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Default, Debug)]
+#[serde(default)]
+pub struct Lease {
+	/// The cap it was asked at.
+	pub max: u64,
+	/// The head of the bytes, capped at [`crate::pass::LEASE_HEAD`].
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub head: String,
+	/// Why there is no head — a named skip, never a silent hole.
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub why: String,
 }
 
 /// What one sweep did — the honesty row. `blob_bytes` is the cost promise
@@ -318,8 +356,15 @@ pub struct PassStats {
 	pub judge_calls: u64,
 	pub judge_hits: u64,
 	pub judge_refusals: u64,
-	/// Contents embedded this pass.
+	/// Contents embedded by the **household door** this pass (tier 3's
+	/// optional rung 2).
 	pub embedded: u64,
+	/// Contents embedded by the **built-in model** this pass (rung 1) —
+	/// free of tokens and of network, so it carries no budget and no
+	/// meter, only this count.
+	pub vectored: u64,
+	/// Contents whose bytes came through the size-capped lease this pass.
+	pub leased: u64,
 	/// Contents skipped with a named reason (the lease said too big).
 	pub embed_skipped: u64,
 	/// Bytes of content fetched through the size-capped lease.
@@ -403,6 +448,9 @@ pub struct DB {
 	clusters: BTreeMap<String, BTreeSet<B3>>,
 	/// Vector offset maps, per model — these do ride the savefile.
 	vectors: BTreeMap<String, VecIndex>,
+	/// What the byte lease answered, by content hash. Rides the savefile:
+	/// re-derivable, but only by asking kurji for every text file again.
+	leases: BTreeMap<B3, Lease>,
 	/// What people said (`crate::told`), by id. Rides the savefile — the
 	/// one table here nothing could ever re-derive.
 	told: BTreeMap<String, Told>,
@@ -930,6 +978,20 @@ impl DB {
 
 	pub fn vec_index(&self, model: &str) -> Option<&VecIndex> { self.vectors.get(model) }
 
+	// ── the byte lease's answers ───────────────────────────────────────
+
+	/// What the lease said about this content **at this cap**. A row taken
+	/// at a different cap is not an answer to this question.
+	pub fn lease(&self, b3: &str, max: u64) -> Option<&Lease> {
+		self.leases.get(b3).filter(|l| l.max == max)
+	}
+
+	pub fn remember_lease(&mut self, b3: B3, lease: Lease) {
+		self.leases.insert(b3, lease);
+	}
+
+	pub fn leases_len(&self) -> usize { self.leases.len() }
+
 	pub fn vectors_len(&self) -> usize {
 		self.vectors.values().map(|v| v.offsets.len()).sum()
 	}
@@ -943,6 +1005,7 @@ impl DB {
 		dim: u32,
 		b3: B3,
 		offset: u64,
+		stamp: Option<u64>,
 	) -> Result<(), String> {
 		let index = self.vectors.entry(model.to_string()).or_default();
 		if index.dim == 0 {
@@ -953,7 +1016,11 @@ impl DB {
 				index.dim
 			));
 		}
-		index.offsets.insert(b3, offset);
+		index.offsets.insert(b3.clone(), offset);
+		match stamp {
+			Some(mark) => index.stamps.insert(b3, mark),
+			None => index.stamps.remove(&b3),
+		};
 		Ok(())
 	}
 
@@ -968,6 +1035,26 @@ impl DB {
 				f.kind == "text" && have.is_none_or(|v| !v.offsets.contains_key(*b3))
 			})
 			.map(|(b3, _)| b3.clone())
+			.collect()
+	}
+
+	/// The built-in embedder's queue: every record whose vector is missing,
+	/// or was made from evidence that has since changed. Unlike
+	/// [`Self::text_candidates`] this covers **every kind** — a photo's
+	/// name, its folder and its caption are text, and a picture nobody can
+	/// ask "like this" about is the whole complaint `docs/kurji.md`'s item
+	/// 10 opens with.
+	pub fn unvectored<'a>(
+		&'a self,
+		model: &str,
+		recipes: &'a BTreeMap<B3, String>,
+	) -> Vec<(&'a B3, &'a str, u64)> {
+		let have = self.vectors.get(model);
+		recipes
+			.iter()
+			.filter(|(b3, _)| self.facts.contains_key(*b3))
+			.map(|(b3, text)| (b3, text.as_str(), crate::near::stamp(text)))
+			.filter(|(b3, _, mark)| have.is_none_or(|v| v.stamps.get(*b3) != Some(mark)))
 			.collect()
 	}
 
@@ -1383,7 +1470,9 @@ pub struct GroupAnswer {
 /// field by default — and nothing re-derives it, because nothing renders
 /// cards any more. Format 7 adds `profile` — the person profile
 /// (`crate::profile`), told data like `told`: additive, so an older
-/// savefile with no such key simply has nobody's profile yet.
+/// savefile with no such key simply has nobody's profile yet, and
+/// `leases` — what kurji's byte lease answered — the same way: an older
+/// savefile simply re-leases what it needs on the next pass.
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 struct DBData {
@@ -1391,6 +1480,7 @@ struct DBData {
 	facts: BTreeMap<B3, Facts>,
 	judgments: BTreeMap<B3, Judgment>,
 	vectors: BTreeMap<String, VecIndex>,
+	leases: BTreeMap<B3, Lease>,
 	told: BTreeMap<String, Told>,
 	judged: BTreeMap<String, Judged>,
 	answers: BTreeMap<String, GroupAnswer>,
@@ -1402,6 +1492,7 @@ impl From<DBData> for DB {
 			facts: data.facts,
 			judgments: data.judgments,
 			vectors: data.vectors,
+			leases: data.leases,
 			told: data.told,
 			judged: data.judged,
 			answers: data.answers,
@@ -1425,6 +1516,7 @@ impl From<&DB> for DBData {
 			facts: db.facts.clone(),
 			judgments: db.judgments.clone(),
 			vectors: db.vectors.clone(),
+			leases: db.leases.clone(),
 			told: db.told.clone(),
 			judged: db.judged.clone(),
 			answers: db.answers.clone(),

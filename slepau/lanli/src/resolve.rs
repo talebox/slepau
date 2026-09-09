@@ -38,12 +38,18 @@ use smuni::judgment::Judgment;
 use crate::{
 	db::{B3, Card, DB},
 	judge::{Placard, Shelf},
+	near::{Near, Vectors},
 	search, tier2,
 };
 
 /// What a person's own word is worth, and a rule's: nothing in the box is
 /// more certain than either (`docs/kurji.md`, item 8's score sources).
 pub const TOLD_SCORE: f32 = 1.0;
+
+/// The widest detent's floor — `maybe`, `docs/kurji.md` item 8's table.
+/// What [`DB::closest`] answers at, because the gate has already removed
+/// everything below and the tail is precisely what an order is for.
+pub const WIDEST: f32 = 0.01;
 
 /// One clause. The shape lets a caller pack more than one kind of hint
 /// into a single object, though the contract's own examples send one
@@ -61,12 +67,22 @@ pub struct Filter {
 	/// thing a person asks a view, and until this there was no way to say
 	/// it (`docs/kurji.md`, item 3).
 	pub shelf: Option<String>,
+	/// "Like this" (`docs/kurji.md`, item 10): everything close to a seed,
+	/// which is an item, a word, or a whole place. The only filter type
+	/// that doesn't ask a person to remember what their folders are
+	/// called, and — since the embedder is vendored — the only one that
+	/// needed a model and no longer does.
+	pub near: Option<Near>,
 	/// The weakest score this clause will answer with, in `(0.0, 1.0]`.
 	/// Absent floors at [`tier2::LABEL_FLOOR`] — the gate the index has
 	/// always shown, so a caller that names no `min` gets exactly today's
 	/// answer. kurji spells the three detents a person sees
 	/// (certain · likely · maybe) and sends the floor; the number never
 	/// reaches a screen.
+	///
+	/// **A `near` clause does not read it** — a detent is a confidence in
+	/// a judgment and a cosine is a distance, and one float cannot mean
+	/// both. `near` reads its own `threshold` ([`Near::cut`]).
 	pub min: Option<f32>,
 }
 
@@ -86,29 +102,55 @@ fn best(into: &mut BTreeMap<B3, f32>, b3: &B3, score: f32) {
 	*slot = slot.max(score);
 }
 
-/// The weaker of two answers wins where both must hold — min of max
-/// (`docs/kurji.md`, item 8): within one kind of thing the best score
-/// answers, across kinds the weakest link is what the whole answer is
-/// worth.
-fn meet_scores(a: &BTreeMap<B3, f32>, b: &BTreeMap<B3, f32>) -> BTreeMap<B3, f32> {
+/// **The gate.** The weaker of two answers wins where both must hold —
+/// min of max (`docs/kurji.md`, item 8): within one kind of thing the
+/// best score answers, across kinds the weakest link is what the whole
+/// answer is worth.
+///
+/// This is the *membership* rule and only the membership rule. It is the
+/// wrong rank — it pins the score to the coarsest signal in the question
+/// and cannot tell a thing that answers three words strongly from one
+/// that barely clears each (`docs/kurji.md`, item 11's second lesson).
+/// [`rank_scores`] is the other number. **Same inputs, two reducers, and
+/// only the second one may move the grid** — do not collapse them.
+pub fn gate_scores(a: &BTreeMap<B3, f32>, b: &BTreeMap<B3, f32>) -> BTreeMap<B3, f32> {
 	a.iter()
 		.filter_map(|(b3, x)| b.get(b3).map(|y| (b3.clone(), x.min(*y))))
 		.collect()
+}
+
+/// **The order.** The weighted mean across signals: a record that answers
+/// three clauses strongly outranks one that barely clears each, which is
+/// exactly what [`gate_scores`] cannot say.
+///
+/// A record missing from a set contributes nothing *and still divides by
+/// that signal* — answering one word out of three is worth a third of
+/// answering all three. Never a gate: a rank over the union of the
+/// clauses says how close things are, never which of them are in.
+pub fn rank_scores(sets: &[BTreeMap<B3, f32>]) -> BTreeMap<B3, f32> {
+	let n = sets.len().max(1) as f32;
+	let mut out: BTreeMap<B3, f32> = BTreeMap::new();
+	for set in sets {
+		for (b3, score) in set {
+			*out.entry(b3.clone()).or_insert(0.0) += score / n;
+		}
+	}
+	out
 }
 
 impl DB {
 	/// Every media id the asker owns that matches every filter. An empty
 	/// filter list answers empty — "nothing asked, nothing answered",
 	/// `/search`'s own rule.
-	pub fn resolve(&self, user: &str, filters: &[Filter]) -> Vec<String> {
+	pub fn resolve(&self, user: &str, filters: &[Filter], vecs: &Vectors) -> Vec<String> {
 		if filters.is_empty() {
 			return Vec::new();
 		}
 		let mut acc: Option<BTreeMap<B3, f32>> = None;
 		for f in filters {
-			let set = self.clause_scores(f);
+			let set = self.clause_scores(f, vecs, false);
 			acc = Some(match acc.take() {
-				Some(prev) => meet_scores(&prev, &set),
+				Some(prev) => gate_scores(&prev, &set),
 				None => set,
 			});
 		}
@@ -130,12 +172,17 @@ impl DB {
 	///
 	/// Each set is `[(media id, score)]`, strongest first, ties by id so
 	/// the same corpus answers the same order on any box.
-	pub fn members(&self, user: &str, filters: &[Filter]) -> Vec<Vec<(String, f32)>> {
+	pub fn members(
+		&self,
+		user: &str,
+		filters: &[Filter],
+		vecs: &Vectors,
+	) -> Vec<Vec<(String, f32)>> {
 		filters
 			.iter()
 			.map(|f| {
 				let mut out: Vec<(String, f32)> = self
-					.clause_scores(f)
+					.clause_scores(f, vecs, false)
 					.into_iter()
 					.filter_map(|(b3, score)| {
 						self
@@ -153,14 +200,18 @@ impl DB {
 	/// One clause, scored and floored: whatever it names is ANDed, and the
 	/// answer is worth its weakest part. Household-wide — the owner join
 	/// is the caller's, the same way `facet()` scopes at query time.
-	fn clause_scores(&self, f: &Filter) -> BTreeMap<B3, f32> {
-		let floor = f.floor();
+	/// `loose` is [`DB::closest`]'s: every clause answers at the widest
+	/// detent, because the gate has already removed everything below it
+	/// and the tail is precisely what an order is for (`docs/kurji.md`,
+	/// item 11's third lesson).
+	fn clause_scores(&self, f: &Filter, vecs: &Vectors, loose: bool) -> BTreeMap<B3, f32> {
+		let floor = if loose { WIDEST } else { f.floor() };
 		let mut acc: Option<BTreeMap<B3, f32>> = None;
 		// Text is the one filter shaped like a whole query, so it is
 		// tokenized and matched once, cheaply — see `text_members`
 		let mut meet = |set: BTreeMap<B3, f32>| {
 			acc = Some(match acc.take() {
-				Some(prev) => meet_scores(&prev, &set),
+				Some(prev) => gate_scores(&prev, &set),
 				None => set,
 			});
 		};
@@ -179,7 +230,52 @@ impl DB {
 		if let Some(v) = &f.shelf {
 			meet(self.shelf_scored(v, floor));
 		}
+		// `near` reads its own floor: the clause's `min` is a detent over
+		// a judgment's confidence, and a cosine is a different quantity
+		// with the same name
+		if let Some(v) = &f.near {
+			meet(self.near_scored(v, loose, vecs));
+		}
 		acc.unwrap_or_default()
+	}
+
+	/// `POST /closest` — **the order, never the gate** (`docs/kurji.md`,
+	/// item 11). One score per record, the weighted mean across every
+	/// clause of the question, strongest first: what kurji's `Closest`
+	/// sorts a view's own membership by.
+	///
+	/// Two things it deliberately does *not* do. It does not AND the
+	/// clauses — the gate already decided who is in, and re-applying it
+	/// here would pin every survivor to the coarsest signal it holds,
+	/// which is how the play room's "order by strength" came out
+	/// indistinguishable from newest-first. And it **loosens every clause
+	/// to the widest detent** ([`WIDEST`]), because the tail below the
+	/// gate is precisely what an order is for.
+	///
+	/// The caller intersects with its own membership; a record this
+	/// answers nothing for is simply unranked, and sorts after the ranked
+	/// ones by whatever the caller's tie-break is.
+	pub fn closest(
+		&self,
+		user: &str,
+		filters: &[Filter],
+		vecs: &Vectors,
+	) -> Vec<(String, f32)> {
+		let sets: Vec<BTreeMap<B3, f32>> = filters
+			.iter()
+			.map(|f| self.clause_scores(f, vecs, true))
+			.collect();
+		let mut out: Vec<(String, f32)> = rank_scores(&sets)
+			.into_iter()
+			.filter_map(|(b3, score)| {
+				self
+					.get(&b3)
+					.filter(|f| f.owners.contains(user))
+					.map(|f| (f.media.clone(), score))
+			})
+			.collect();
+		out.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+		out
 	}
 
 	/// `label/<name>`'s members with their scores: the rules that fired
@@ -503,6 +599,10 @@ mod tests {
 
 	fn filter(f: Filter) -> Vec<Filter> { vec![f] }
 
+	/// No sidecar. Every filter but `near` reads the index alone, so the
+	/// tests that don't ask "like this" say so once, here.
+	fn nil() -> Vectors { Vectors::default() }
+
 	/// One rendered facet, the shape [`DB::set_labels`] takes: a name, its
 	/// members and how sure the pass was of them.
 	fn rendered<const N: usize>(
@@ -567,9 +667,79 @@ mod tests {
 		db
 	}
 
+	/// **Same inputs, two reducers, and only the second one may move the
+	/// grid** (`docs/kurji.md`, item 11's second lesson). The test that
+	/// stops anyone collapsing them: here they disagree about who comes
+	/// second, which is the whole point — the gate pins a record to the
+	/// coarsest signal in the question, and the order cannot.
+	#[test]
+	fn the_gate_and_the_order_are_two_different_reducers() {
+		let (a, b, c) = ("aa".repeat(32), "bb".repeat(32), "cc".repeat(32));
+		// `a` answers both clauses; `b` answers one strongly and one
+		// barely; `c` half-answers both.
+		let one: BTreeMap<B3, f32> =
+			[(a.clone(), 0.9), (b.clone(), 0.9), (c.clone(), 0.5)].into();
+		let two: BTreeMap<B3, f32> =
+			[(a.clone(), 0.9), (b.clone(), 0.2), (c.clone(), 0.5)].into();
+		let gate = gate_scores(&one, &two);
+		let rank = rank_scores(&[one, two]);
+		assert_eq!(
+			(gate[&a], gate[&b], gate[&c]),
+			(0.9, 0.2, 0.5),
+			"the gate is the weakest link"
+		);
+		assert_eq!(
+			(rank[&a], rank[&b], rank[&c]),
+			(0.9, 0.55, 0.5),
+			"the order is the weighted mean"
+		);
+		assert!(gate[&b] < gate[&c], "the gate says the half-answer wins");
+		assert!(rank[&b] > rank[&c], "the order says it doesn't");
+	}
+
+	/// `closest` loosens to the widest detent and never gates: the gate
+	/// has already removed everything below, and the tail is precisely
+	/// what an order is for (item 11's third lesson).
+	#[test]
+	fn closest_is_an_order_and_reaches_under_the_gate() {
+		let mut db = seeded();
+		// A guess the box only half believes — under the facet floor
+		db.set_labels(rendered("cake", [&"bb".repeat(32)], 0.3));
+		let ask = filter(Filter {
+			label: Some("cake".into()),
+			..Default::default()
+		});
+		assert!(
+			db.resolve("anna", &ask, &nil()).is_empty(),
+			"the gate doesn't hold it"
+		);
+		assert_eq!(
+			db.closest("anna", &ask, &nil()),
+			vec![("id_b".to_string(), 0.3)],
+			"and the order still ranks it"
+		);
+		// …and it is a union, never an AND: a record that answers one
+		// clause of two is ranked at half, not dropped
+		let both = vec![
+			Filter {
+				label: Some("cake".into()),
+				..Default::default()
+			},
+			Filter {
+				text: Some("wedding".into()),
+				..Default::default()
+			},
+		];
+		let ranked = db.closest("anna", &both, &nil());
+		assert_eq!(ranked.len(), 2, "aa answers one of two, bb the other");
+		assert_eq!(ranked[0].0, "id_a", "a whole clause outranks half a one");
+		assert_eq!(ranked[0].1, 1.0 / 2.0, "one clause of two, answered whole");
+		assert_eq!(ranked[1], ("id_b".to_string(), 0.3 / 2.0));
+	}
+
 	#[test]
 	fn nothing_asked_answers_nothing() {
-		assert_eq!(seeded().resolve("anna", &[]), Vec::<String>::new());
+		assert_eq!(seeded().resolve("anna", &[], &nil()), Vec::<String>::new());
 	}
 
 	#[test]
@@ -583,6 +753,7 @@ mod tests {
 				text: Some("wedding".into()),
 				..Default::default()
 			}),
+			&nil(),
 		);
 		// "wedding" is in aa's caption and in bb's told text, not bb's
 		// caption ("A cake.") and not via the shared "wedding_" filename
@@ -616,6 +787,7 @@ mod tests {
 				label: Some("home/taxes".into()),
 				..Default::default()
 			}),
+			&nil(),
 		);
 		assert_eq!(ids, vec!["id_a".to_string(), "id_b".to_string()]);
 	}
@@ -651,6 +823,7 @@ mod tests {
 					label: Some("wedding".into()),
 					..Default::default()
 				}),
+				&nil()
 			),
 			vec!["id_b".to_string()]
 		);
@@ -719,7 +892,8 @@ mod tests {
 				&filter(Filter {
 					person: Some("Rosa".into()),
 					..Default::default()
-				})
+				}),
+				&nil()
 			),
 			vec!["id_b".to_string()],
 			"a name told is a name the house can look up"
@@ -747,7 +921,8 @@ mod tests {
 				&filter(Filter {
 					event: Some("Rosa's wedding".into()),
 					..Default::default()
-				})
+				}),
+				&nil()
 			),
 			vec!["id_a".to_string(), "id_b".to_string()],
 			"the rendered facet and the told word, one answer"
@@ -771,7 +946,8 @@ mod tests {
 				&filter(Filter {
 					person: Some("Rosa".into()),
 					..Default::default()
-				})
+				}),
+				&nil()
 			),
 			vec!["id_b".to_string()]
 		);
@@ -820,7 +996,8 @@ mod tests {
 				&filter(Filter {
 					person: Some("rosa".into()),
 					..Default::default()
-				})
+				}),
+				&nil()
 			),
 			Vec::<String>::new(),
 			"honestly empty — nothing names her yet"
@@ -837,16 +1014,20 @@ mod tests {
 		));
 		db.tell("anna", &["aa".repeat(32)], "rosa's toast", 7)
 			.unwrap();
-		let ids = db.resolve("anna", &[
-			Filter {
-				label: Some("wedding".into()),
-				..Default::default()
-			},
-			Filter {
-				text: Some("rosa".into()),
-				..Default::default()
-			},
-		]);
+		let ids = db.resolve(
+			"anna",
+			&[
+				Filter {
+					label: Some("wedding".into()),
+					..Default::default()
+				},
+				Filter {
+					text: Some("rosa".into()),
+					..Default::default()
+				},
+			],
+			&nil(),
+		);
 		assert_eq!(ids, vec!["id_a".to_string()], "only aa answers both");
 	}
 
@@ -948,7 +1129,8 @@ mod tests {
 				&filter(Filter {
 					label: Some("download".into()),
 					..Default::default()
-				})
+				}),
+				&nil()
 			),
 			vec!["id_2".to_string()],
 			"the rule's own label resolves, with no model and no pass"
@@ -960,7 +1142,8 @@ mod tests {
 				&filter(Filter {
 					label: Some("download".into()),
 					..Default::default()
-				})
+				}),
+				&nil()
 			),
 			vec!["id_bob".to_string()]
 		);
@@ -1026,7 +1209,8 @@ mod tests {
 				&filter(Filter {
 					label: Some("download".into()),
 					..Default::default()
-				})
+				}),
+				&nil()
 			),
 			vec!["id_a".to_string(), "id_b".to_string()],
 			"one set, one name"
@@ -1053,6 +1237,7 @@ mod tests {
 					min,
 					..Default::default()
 				}),
+				&nil(),
 			)
 		};
 		assert_eq!(ask(None), Vec::<String>::new(), "the default is today");
@@ -1073,11 +1258,15 @@ mod tests {
 
 		// The score itself rides out of `/members`, so kurji can tint by it
 		assert_eq!(
-			db.members("anna", &[Filter {
-				label: Some("blurry".into()),
-				min: Some(0.01),
-				..Default::default()
-			}]),
+			db.members(
+				"anna",
+				&[Filter {
+					label: Some("blurry".into()),
+					min: Some(0.01),
+					..Default::default()
+				}],
+				&nil()
+			),
 			vec![vec![("id_a".to_string(), 0.4)]],
 		);
 	}
@@ -1100,11 +1289,15 @@ mod tests {
 		)
 		.unwrap();
 		assert_eq!(
-			db.members("anna", &[Filter {
-				label: Some("wedding".into()),
-				min: Some(1.0),
-				..Default::default()
-			}]),
+			db.members(
+				"anna",
+				&[Filter {
+					label: Some("wedding".into()),
+					min: Some(1.0),
+					..Default::default()
+				}],
+				&nil()
+			),
 			vec![vec![("id_b".to_string(), 1.0)]],
 		);
 	}
@@ -1133,20 +1326,24 @@ mod tests {
 		)
 		.unwrap();
 
-		let sets = db.members("anna", &[
-			Filter {
-				label: Some("wedding".into()),
-				..Default::default()
-			},
-			Filter {
-				person: Some("Rosa".into()),
-				..Default::default()
-			},
-			Filter {
-				label: Some("nothing anyone said".into()),
-				..Default::default()
-			},
-		]);
+		let sets = db.members(
+			"anna",
+			&[
+				Filter {
+					label: Some("wedding".into()),
+					..Default::default()
+				},
+				Filter {
+					person: Some("Rosa".into()),
+					..Default::default()
+				},
+				Filter {
+					label: Some("nothing anyone said".into()),
+					..Default::default()
+				},
+			],
+			&nil(),
+		);
 		assert_eq!(sets, vec![
 			vec![("id_a".to_string(), 0.9), ("id_b".to_string(), 0.9)],
 			vec![("id_a".to_string(), 1.0)],
@@ -1155,15 +1352,22 @@ mod tests {
 
 		// Never merged, and never a housemate's
 		assert_eq!(
-			db.members("bob", &[Filter {
-				label: Some("wedding".into()),
-				..Default::default()
-			}]),
+			db.members(
+				"bob",
+				&[Filter {
+					label: Some("wedding".into()),
+					..Default::default()
+				}],
+				&nil()
+			),
 			vec![Vec::<(String, f32)>::new()],
 			"bob owns none of anna's wedding photos"
 		);
 		// Nothing asked, nothing answered
-		assert_eq!(db.members("anna", &[]), Vec::<Vec<(String, f32)>>::new());
+		assert_eq!(
+			db.members("anna", &[], &nil()),
+			Vec::<Vec<(String, f32)>>::new()
+		);
 	}
 
 	/// Two clauses in one filter object still AND, and the answer is worth
@@ -1175,11 +1379,15 @@ mod tests {
 		db.set_labels(rendered("wedding", [&a], 0.7));
 		db.set_events(rendered("the toast", [&a], 0.95));
 		assert_eq!(
-			db.members("anna", &[Filter {
-				label: Some("wedding".into()),
-				event: Some("the toast".into()),
-				..Default::default()
-			}]),
+			db.members(
+				"anna",
+				&[Filter {
+					label: Some("wedding".into()),
+					event: Some("the toast".into()),
+					..Default::default()
+				}],
+				&nil()
+			),
 			vec![vec![("id_a".to_string(), 0.7)]],
 		);
 	}
@@ -1242,6 +1450,7 @@ mod tests {
 					shelf: Some(shelf.into()),
 					..Default::default()
 				}),
+				&nil(),
 			)
 		};
 		assert_eq!(
@@ -1264,16 +1473,20 @@ mod tests {
 			"keep is everything the box shelved nowhere else — judged or not"
 		);
 		// The scores are the places' own confidences
-		let scored = db.members("anna", &[
-			Filter {
-				shelf: Some("system".into()),
-				..Default::default()
-			},
-			Filter {
-				shelf: Some("tuck".into()),
-				..Default::default()
-			},
-		]);
+		let scored = db.members(
+			"anna",
+			&[
+				Filter {
+					shelf: Some("system".into()),
+					..Default::default()
+				},
+				Filter {
+					shelf: Some("tuck".into()),
+					..Default::default()
+				},
+			],
+			&nil(),
+		);
 		assert!(scored[0].iter().all(|(_, s)| *s == 0.9), "{scored:?}");
 		assert!(scored[1].iter().all(|(_, s)| *s == 0.7), "{scored:?}");
 		// A word nobody knows is nothing asked, never everything
@@ -1283,7 +1496,8 @@ mod tests {
 				&filter(Filter {
 					shelf: Some("attic".into()),
 					..Default::default()
-				})
+				}),
+				&nil()
 			),
 			Vec::<String>::new()
 		);
@@ -1309,7 +1523,8 @@ mod tests {
 				&filter(Filter {
 					shelf: Some("system".into()),
 					..Default::default()
-				})
+				}),
+				&nil()
 			)
 			.len(),
 			4,
@@ -1328,7 +1543,8 @@ mod tests {
 				&filter(Filter {
 					shelf: Some("keep".into()),
 					..Default::default()
-				})
+				}),
+				&nil()
 			),
 			vec!["id_a".to_string(), "id_b".to_string()],
 			"anna's two, and no judgment anywhere"
@@ -1357,6 +1573,7 @@ mod tests {
 					min,
 					..Default::default()
 				}),
+				&nil(),
 			)
 		};
 		assert_eq!(ask("tuck", None), Vec::<String>::new(), "a half-sure tuck");
@@ -1391,6 +1608,7 @@ mod tests {
 					shelf: Some(shelf.into()),
 					..Default::default()
 				}),
+				&nil(),
 			)
 		};
 		assert!(

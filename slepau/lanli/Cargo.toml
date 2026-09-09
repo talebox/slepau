@@ -30,6 +30,9 @@ reqwest.workspace = true
 
 # The look: a JPEG thumb rides the chat request as a data URL.
 base64.workspace = true
+# The vector sidecar, mapped for a question (`smuni::vectors` writes it;
+# `crate::near` reads it on the door path).
+memmap2.workspace = true
 # The marks a group carries between passes (names, answers, churn) —
 # blake3 the rest of the way is `smuni::judgment`'s.
 blake3.workspace = true

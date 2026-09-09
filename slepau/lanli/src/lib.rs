@@ -42,6 +42,7 @@ pub mod groups;
 pub mod hear;
 pub mod judge;
 pub mod look;
+pub mod near;
 pub mod pass;
 pub mod profile;
 pub mod resolve;

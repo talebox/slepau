@@ -37,44 +37,40 @@ use log::warn;
 use serde_json::{Value, json};
 use smuni::{
 	clusters::{self, COSINE_THRESHOLD, Member},
+	embed::embed,
 	judgment::{self, Judgment},
 	vectors::VectorFile,
 };
 
 use crate::{
-	db::{B3, Card, DB, PassStats},
+	db::{B3, Card, DB, Lease, PassStats},
 	groups::Group,
 	hear,
 	judge::{self, Judged, Placard, Shelf},
-	look,
+	look, near,
 };
 
 /// The byte lease's default cap — text worth embedding fits in 256 KiB;
 /// what doesn't is skipped with a named reason, never streamed whole.
 pub const DEFAULT_BLOB_MAX: u64 = 256 * 1024;
 
-/// Tier 3's cache-key version — a skip (a lease refused as too big) keys
-/// under blake3(version ‖ max ‖ content hash), so raising the byte cap or
-/// bumping this re-asks, and nothing else does.
-pub const EMBED_VERSION: &str = "lanli-embed-v1";
+/// The one reason a lease has no head: kurji said the content is bigger
+/// than the cap. Named, cached, and final until the cap is raised.
+pub const LEASE_TOO_BIG: &str = "content too big for the byte lease";
 
-/// The skip's key: blake3([`EMBED_VERSION`] ‖ max ‖ content hash).
-/// Content never changes under its hash, so a "too big" skip has no TTL —
-/// only a raised cap (or a version bump) makes it a new question.
-pub fn skip_hash(b3: &str, max: u64) -> String {
-	blake3::Hasher::new()
-		.update(EMBED_VERSION.as_bytes())
-		.update(b"\x00")
-		.update(&max.to_le_bytes())
-		.update(b"\x00")
-		.update(b3.as_bytes())
-		.finalize()
-		.to_hex()
-		.to_string()
-}
+/// How much of a leased document is remembered, in characters.
+///
+/// A mean-pooled static embedding saturates fast, and the head of a
+/// document is the best single statement of what it is; the rest would
+/// cost the savefile a megabyte per thousand files to move a cosine by
+/// hundredths. [`crate::near::LEASE_CAP`] is what actually reaches the
+/// recipe, and this is what is kept so the recipe can be re-derived
+/// without asking kurji again.
+pub const LEASE_HEAD: usize = 1024;
 
-/// How many contents one pass will embed — bounds a pass's wall time; the
-/// rest queue for the next sweep.
+/// How many contents one pass will **lease** — bounds a pass's wall time
+/// and its neighbour's rate limit; the rest queue for the next sweep.
+/// The built-in embedder needs no such cap ([`embed_pass`]).
 pub const EMBED_BATCH: usize = 256;
 
 /// How long one model call may take. Generous on purpose: a household box
@@ -368,7 +364,13 @@ pub async fn pass_once(
 	if let (Some(hear), Some(media)) = (&env.hear, &env.media) {
 		moved |= hear_pass(env, media, hear, token, client, db, nudges, &mut stats).await;
 	}
-	if let (Some(media), Some(upstream)) = (&env.media, &env.upstream) {
+	// The byte lease: kurji's own door, not a model's — it has no business
+	// waiting behind whether a household box is awake, which is where it
+	// used to sit
+	if let Some(media) = &env.media {
+		lease_pass(env, media, token, client, db, nudges, &mut stats).await;
+	}
+	if let Some(upstream) = &env.upstream {
 		// The big model answers one request at a time, and a person's own
 		// question outranks the librarian's. Busy or away this pass means
 		// the judgments wait for the next sweep — never the looks.
@@ -386,7 +388,7 @@ pub async fn pass_once(
 			);
 		} else if awake(client, upstream).await {
 			if !patience.no_embeddings {
-				tier3_pass(env, media, upstream, token, client, db, nudges, &mut stats).await;
+				tier3_pass(env, upstream, client, db, nudges, &mut stats).await;
 			}
 			moved |= judge_pass(env, upstream, client, db, nudges, &mut stats).await;
 		} else {
@@ -394,6 +396,8 @@ pub async fn pass_once(
 			log::info!("The big model is busy; the judgments wait {room}s.");
 		}
 	}
+	// Rung 1, last so it sees this pass's own looks, judgments and leases
+	embed_pass(env, db, &mut stats);
 	moved |= recluster(env, db, &mut stats);
 
 	// What still stands on an older prompt's answer, after this pass
@@ -1006,6 +1010,13 @@ async fn look_pass(
 			};
 			match res.status() {
 				reqwest::StatusCode::PAYLOAD_TOO_LARGE => {
+					// The same named skip `lease_pass` caches, so the same
+					// bytes are never asked for twice
+					db.write().unwrap().remember_lease(b3.clone(), Lease {
+						max: env.blob_max,
+						why: LEASE_TOO_BIG.into(),
+						..Default::default()
+					});
 					refuse(look::TOO_BIG, stats);
 					continue;
 				},
@@ -1022,6 +1033,13 @@ async fn look_pass(
 			stats.blob_bytes += bytes.len() as u64;
 			let head =
 				String::from_utf8_lossy(&bytes[..bytes.len().min(READ_HEAD_BYTES)]).into_owned();
+			// One lease, two readers: the read shows the head to the small
+			// model and the recipe embeds it
+			db.write().unwrap().remember_lease(b3.clone(), Lease {
+				max: env.blob_max,
+				head: head.chars().take(LEASE_HEAD).collect(),
+				..Default::default()
+			});
 			look::request_body_text(&env.small_model, &name, &head)
 		} else {
 			let res = client
@@ -1275,30 +1293,50 @@ async fn hear_pass(
 
 // ── tier 3 ──────────────────────────────────────────────────────────────
 
-/// Embed unvectored text through the byte lease. Over-cap contents are
-/// skipped with a named, cached reason; transport failures just wait for
-/// the next sweep.
-#[allow(clippy::too_many_arguments)]
-async fn tier3_pass(
+/// The head of a document's own bytes, as [`lease_pass`] cached them.
+/// `None` where the lease has not run yet, or refused.
+pub fn leased_head(db: &DB, b3: &B3, max: u64) -> Option<String> {
+	db.lease(b3, max)
+		.map(|l| l.head.clone())
+		.filter(|h| !h.is_empty())
+}
+
+/// Pull the head of every text file's own bytes through kurji's
+/// size-capped lease, once, and remember it by content hash.
+///
+/// The one narrow exception to "never holds a byte", and the reason it is
+/// narrow: [`LEASE_HEAD`] characters, in a [`crate::db::Lease`] row keyed
+/// by the content hash and the cap it was asked at, so bytes that can't
+/// change under their hash are never asked for twice. Over-cap contents
+/// get a row too, carrying the named reason instead of a head; transport
+/// failures just wait for the next sweep.
+///
+/// It used to sit inside the household embedding rung, which meant a box
+/// with no `/v1/embeddings` never leased a byte and no rung could read a
+/// document at all. It answers to kurji alone now.
+async fn lease_pass(
 	env: &PassEnv,
 	media: &str,
-	embed: &str,
 	token: &str,
 	client: &reqwest::Client,
 	db: &LockedAtomic<DB>,
 	nudges: &Nudges,
 	stats: &mut PassStats,
 ) {
-	let vf = VectorFile::beside(&env.db_path, &env.embed_model);
-	let mut queue = { db.read().unwrap().text_candidates(&env.embed_model) };
+	let mut queue: Vec<B3> = {
+		let db = db.read().unwrap();
+		db.facts_iter()
+			.filter(|(b3, f)| {
+				// content can't change under its hash: an answer is final
+				f.kind == "text" && db.lease(b3, env.blob_max).is_none()
+			})
+			.map(|(b3, _)| b3.clone())
+			.collect()
+	};
 	queue.sort_by_key(|b3| !nudges.b3s.contains(b3));
 	queue.truncate(EMBED_BATCH);
 
 	for b3 in queue {
-		let key = skip_hash(&b3, env.blob_max);
-		if db.read().unwrap().judgment(&key).is_some() {
-			continue; // content can't change under its hash: skips are final
-		}
 		let res = client
 			.get(format!("{media}/librarian/blob/{b3}"))
 			.query(&[("max", env.blob_max.to_string())])
@@ -1314,14 +1352,13 @@ async fn tier3_pass(
 			Ok(res) => res,
 		};
 		if res.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
-			// The lease said too big: a named skip, cached — the judgment
-			// the anchor's rule asks for, not a silent hole
+			// The lease said too big: a named skip, cached — not a silent
+			// hole, and never a retry loop
 			stats.embed_skipped += 1;
-			db.write().unwrap().remember(key, Judgment {
-				model: env.embed_model.clone(),
-				output: json!({ "refused": "content too big for the byte lease" }),
-				tokens: 0,
-				when: get_secs(),
+			db.write().unwrap().remember_lease(b3, Lease {
+				max: env.blob_max,
+				why: LEASE_TOO_BIG.into(),
+				..Default::default()
 			});
 			continue;
 		}
@@ -1332,8 +1369,100 @@ async fn tier3_pass(
 			continue;
 		};
 		stats.blob_bytes += bytes.len() as u64;
+		stats.leased += 1;
 		let text = String::from_utf8_lossy(&bytes).into_owned();
-		let vector = match embed_one(client, embed, &env.embed_model, &text).await {
+		db.write().unwrap().remember_lease(b3, Lease {
+			max: env.blob_max,
+			head: text.chars().take(LEASE_HEAD).collect(),
+			..Default::default()
+		});
+	}
+}
+
+/// **Tier 3, rung 1 — the built-in embedder** (`docs/smuni.md`, "What
+/// wakes in lanli"). Every record whose vector is missing or stale gets
+/// one, from the recipe [`crate::near::record_text`] composes.
+///
+/// **It has no budget, on purpose.** Every other pass here is budgeted
+/// because every other pass spends something a household can run out of:
+/// tokens, somebody else's GPU, a rate limit. This spends none of those —
+/// the weights are in the binary, there is no call to make, and the
+/// embedder answers 50,000–130,000 texts a second, so the honest table's
+/// whole 50k-record corpus is under a second of one core. A budget here
+/// would buy nothing and cost something real: a record left unvectored is
+/// a record `near` cannot find, for no reason a person could be told. The
+/// cost that *is* real — 512 bytes a vector, ~26 MB at 50k — is noise
+/// beside the looks.
+///
+/// A pass over an unchanged corpus embeds nothing: the recipe's stamp
+/// says the vector on disk is still true of the evidence, and the walk
+/// costs one string build and one blake3 per record.
+fn embed_pass(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) {
+	if env.db_path.is_empty() {
+		return; // no savefile, nowhere to put a sidecar beside it
+	}
+	let vf = VectorFile::beside(&env.db_path, near::SIDECAR);
+	let queue: Vec<(B3, String, u64)> = {
+		let db = db.read().unwrap();
+		let recipes = db.recipes(|b3| leased_head(&db, b3, env.blob_max));
+		db.unvectored(near::SIDECAR, &recipes)
+			.into_iter()
+			.map(|(b3, text, mark)| (b3.clone(), text.to_string(), mark))
+			.collect()
+	};
+	for (b3, text, mark) in queue {
+		let vector = embed(&text);
+		let offset = match vf.append(&vector) {
+			Err(err) => {
+				warn!("Couldn't grow the vector sidecar ({err}).");
+				return;
+			},
+			Ok(offset) => offset,
+		};
+		let added = db.write().unwrap().add_vector(
+			near::SIDECAR,
+			vector.len() as u32,
+			b3,
+			offset,
+			Some(mark),
+		);
+		if let Err(err) = added {
+			warn!("{err} — embedding stops until the mismatch is looked at.");
+			return;
+		}
+		stats.vectored += 1;
+	}
+}
+
+/// **Tier 3, rung 2 — the household door** (`UPSTREAM_URL/v1/embeddings`),
+/// an optional upgrade over rung 1: a different model, a different
+/// sidecar file, and where it is configured it embeds *in addition*, so
+/// the rungs that want quality read it first.
+///
+/// It embeds the leased head [`lease_pass`] already cached — it no longer
+/// leases anything itself, so a household that turns this off keeps its
+/// documents' text.
+async fn tier3_pass(
+	env: &PassEnv,
+	upstream: &str,
+	client: &reqwest::Client,
+	db: &LockedAtomic<DB>,
+	nudges: &Nudges,
+	stats: &mut PassStats,
+) {
+	let vf = VectorFile::beside(&env.db_path, &env.embed_model);
+	let mut queue = { db.read().unwrap().text_candidates(&env.embed_model) };
+	queue.sort_by_key(|b3| !nudges.b3s.contains(b3));
+	queue.truncate(EMBED_BATCH);
+
+	for b3 in queue {
+		let Some(text) = ({
+			let db = db.read().unwrap();
+			leased_head(&db, &b3, env.blob_max)
+		}) else {
+			continue; // not leased yet, or refused: the lease's own answer
+		};
+		let vector = match embed_one(client, upstream, &env.embed_model, &text).await {
 			Err(EmbedErr::NoDoor(url)) => {
 				// Not a fault to retry every sweep: this box doesn't embed
 				warn!("{url} answered 404 — no embeddings there; tier 3 is off until a restart.");
@@ -1355,10 +1484,13 @@ async fn tier3_pass(
 			},
 			Ok(offset) => offset,
 		};
-		let added =
-			db.write()
-				.unwrap()
-				.add_vector(&env.embed_model, vector.len() as u32, b3, offset);
+		let added = db.write().unwrap().add_vector(
+			&env.embed_model,
+			vector.len() as u32,
+			b3,
+			offset,
+			None,
+		);
 		if let Err(err) = added {
 			warn!("{err} — embedding stops until the mismatch is looked at.");
 			return;
@@ -1415,7 +1547,18 @@ async fn embed_one(
 /// wherever the sidecar answers. Runs on every pass — a box with no model
 /// still gets the free rung.
 fn recluster(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) -> bool {
-	let vf = VectorFile::beside(&env.db_path, &env.embed_model);
+	// The ladder's own order, and its own thresholds: a household door's
+	// model where there is one, the built-in model otherwise. 0.92 was
+	// tuned against MiniLM and means something else in a static
+	// embedding's space (`crate::near::NEAR_DUP_COSINE`, measured).
+	let (model, threshold) = {
+		let db = db.read().unwrap();
+		match db.vec_index(&env.embed_model) {
+			Some(v) if !v.offsets.is_empty() => (env.embed_model.clone(), COSINE_THRESHOLD),
+			_ => (near::SIDECAR.to_string(), near::NEAR_DUP_COSINE),
+		}
+	};
+	let vf = VectorFile::beside(&env.db_path, &model);
 	let map = vf.map();
 
 	// Snapshot the projection, then cluster without the lock
@@ -1435,7 +1578,7 @@ fn recluster(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) -> boo
 				)
 			})
 			.collect();
-		(rows, db.vec_index(&env.embed_model).cloned())
+		(rows, db.vec_index(&model).cloned())
 	};
 	let members: Vec<Member> = rows
 		.iter()
@@ -1452,7 +1595,7 @@ fn recluster(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) -> boo
 		let (map, index) = (map.as_ref()?, index.as_ref()?);
 		VectorFile::read(map, *index.offsets.get(b3)?, index.dim)
 	};
-	let groups = clusters::cluster(&members, lookup, COSINE_THRESHOLD);
+	let groups = clusters::cluster(&members, lookup, threshold);
 	stats.clusters = groups.len() as u64;
 	db.write().unwrap().set_clusters(groups)
 }
@@ -1573,18 +1716,24 @@ mod tests {
 		}
 	}
 
-	/// The skip's key is the content and the cap, nothing else: a skip
-	/// cached under one cap is no answer about another.
+	/// A lease is an answer about one cap and one content, and nothing
+	/// else: a raised cap is a new question, and another hash was never
+	/// asked.
 	#[test]
-	fn the_skip_key_moves_with_the_cap_and_the_content() {
-		let b3 = "aa".repeat(32);
-		assert_eq!(skip_hash(&b3, 1024), skip_hash(&b3, 1024));
-		assert_ne!(
-			skip_hash(&b3, 1024),
-			skip_hash(&b3, 2048),
-			"a raised cap is a new question"
+	fn a_lease_answers_for_one_cap_and_one_content() {
+		let (b3, other) = ("aa".repeat(32), "bb".repeat(32));
+		let mut db = DB::default();
+		db.remember_lease(b3.clone(), Lease {
+			max: 1024,
+			head: "the head".into(),
+			..Default::default()
+		});
+		assert_eq!(
+			db.lease(&b3, 1024).map(|l| l.head.as_str()),
+			Some("the head")
 		);
-		assert_ne!(skip_hash(&b3, 1024), skip_hash(&"bb".repeat(32), 1024));
+		assert_eq!(db.lease(&b3, 2048), None, "a raised cap is a new question");
+		assert_eq!(db.lease(&other, 1024), None);
 	}
 
 	use std::sync::{
@@ -2365,8 +2514,11 @@ mod tests {
 		{
 			let db = db.read().unwrap();
 			let b3 = db.text_candidates("other-model")[0].clone();
-			let j = db.judgment(&skip_hash(&b3, env.blob_max)).unwrap();
-			assert_eq!(j.refused(), Some("content too big for the byte lease"));
+			// A named skip, cached where reads live — not among the
+			// judgments, because no model saw it
+			let l = db.lease(&b3, env.blob_max).unwrap();
+			assert_eq!((l.head.as_str(), l.why.as_str()), ("", LEASE_TOO_BIG));
+			assert_eq!(db.leases_len(), 1, "one row, one content");
 		}
 		// The next pass doesn't fetch again — content can't change under
 		// its hash, so the skip is final at this cap
@@ -2382,6 +2534,53 @@ mod tests {
 		env.blob_max *= 2;
 		pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(up.lease_calls.load(Ordering::SeqCst), 2);
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// **A box with nothing configured embeds anyway** — the whole of
+	/// `docs/smuni.md`'s seam 4. No chat, no household box, no
+	/// transcriber, and every record still gets a vector, from a model
+	/// that is fifteen megabytes of this binary.
+	#[tokio::test]
+	async fn the_built_in_model_needs_no_door() {
+		let up = Arc::new(Upstream::default());
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("builtin");
+		let mut env = env_at(&base, &dir);
+		(env.chat, env.upstream, env.hear) = (None, None, None);
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		facts.insert("aa".repeat(32), fact("image", "IMG_4021.JPG", 1000));
+		facts.insert("bb".repeat(32), fact("image", "beach-sunset.jpg", 1100));
+		db.replace_facts(facts);
+		let db = Arc::new(RwLock::new(db));
+		let client = reqwest::Client::new();
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!((p.vectored, p.embedded), (2, 0), "rung 1 alone: {p:?}");
+		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 0, "nothing was asked");
+		assert_eq!(
+			db.read()
+				.unwrap()
+				.vec_index(near::SIDECAR)
+				.unwrap()
+				.offsets
+				.len(),
+			2
+		);
+
+		// A second pass re-embeds nothing: the recipe's stamp says the
+		// vectors on disk are still true of the evidence behind them
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p.vectored, 0, "an unchanged corpus embeds nothing");
+
+		// …and a person's own word is new evidence, for exactly one record
+		db.write()
+			.unwrap()
+			.tell("anna", &["aa".repeat(32)], "the beach at Vourvourou", 7)
+			.unwrap();
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p.vectored, 1, "the one whose evidence changed: {p:?}");
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
@@ -2432,7 +2631,16 @@ mod tests {
 		assert!(moved);
 
 		let db_r = db.read().unwrap();
-		assert_eq!(db_r.vectors_len(), 3, "offsets ride the DB");
+		assert_eq!(
+			db_r.vec_index("fake-embed").unwrap().offsets.len(),
+			3,
+			"the household door's own offsets ride the DB"
+		);
+		assert_eq!(
+			db_r.vec_index(near::SIDECAR).unwrap().offsets.len(),
+			3,
+			"…beside the built-in model's, which needs no door at all"
+		);
 		// The facet: the root lists `dups` now that it holds something…
 		let facets = db_r.facets("anna");
 		assert!(
@@ -3073,11 +3281,15 @@ mod tests {
 		);
 		assert_eq!(
 			db_w
-				.resolve("anna", &[crate::resolve::Filter {
-					label: Some("code".into()),
-					min: Some(0.01),
-					..Default::default()
-				}])
+				.resolve(
+					"anna",
+					&[crate::resolve::Filter {
+						label: Some("code".into()),
+						min: Some(0.01),
+						..Default::default()
+					}],
+					&crate::near::Vectors::default()
+				)
 				.len(),
 			3,
 			"kept, not shown — a looser ask reaches the whole tree"

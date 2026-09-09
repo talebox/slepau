@@ -166,6 +166,9 @@ fn user_routes(prefix: &str) -> Router {
 		.route(&format!("{prefix}/correct"), post(ends::correct))
 		.route(&format!("{prefix}/resolve"), post(ends::resolve))
 		.route(&format!("{prefix}/members"), post(ends::members))
+		.route(&format!("{prefix}/closest"), post(ends::closest))
+		.route(&format!("{prefix}/anchors"), get(ends::anchors))
+		.route(&format!("{prefix}/colours"), post(ends::colours))
 		.route(&format!("{prefix}/vocabulary"), get(ends::vocabulary))
 		.route(&format!("{prefix}/devices"), get(ends::devices))
 		.route(

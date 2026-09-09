@@ -606,7 +606,10 @@ pub async fn sweep_service(
 						// Written down while it's fresh: a pass's judgments were
 						// paid for in model calls, and a told fact can't be
 						// recomputed at all — neither waits for a shutdown
-						let spent = p.look_calls + p.hear_calls + p.judge_calls + p.embedded;
+						// The vectors ride the savefile too, and a pass that only
+						// embedded still has something that cost CPU to lose
+						let spent =
+							p.look_calls + p.hear_calls + p.judge_calls + p.embedded + p.vectored;
 						if stats.changed > 0 || moved || spent > 0 {
 							common::init::save_db(crate::serve::conf(), &db, false);
 						}

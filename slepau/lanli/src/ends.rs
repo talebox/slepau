@@ -8,6 +8,8 @@
 //! (`docs/lanli.md`, seam 4): a card apparatus would be permission
 //! machinery for a pen the librarian no longer holds.
 
+use std::collections::HashSet;
+
 use auth::UserClaims;
 use axum::{
 	Extension, Json,
@@ -26,7 +28,7 @@ use serde_json::{Value, json};
 
 use crate::{
 	db::{B3, DB, DBStats},
-	resolve, search, told, when,
+	near, resolve, search, told, when,
 };
 
 #[derive(Deserialize, Default)]
@@ -446,7 +448,9 @@ pub async fn resolve(
 	Extension(user_claims): Extension<UserClaims>,
 	Json(body): Json<ResolveBody>,
 ) -> Json<Value> {
-	let ids = db.read().unwrap().resolve(&user_claims.user, &body.filters);
+	let db = db.read().unwrap();
+	let vecs = db.vectors(&crate::serve::conf().db_path);
+	let ids = db.resolve(&user_claims.user, &body.filters, &vecs);
 	Json(json!({ "ids": ids }))
 }
 
@@ -469,8 +473,116 @@ pub async fn members(
 	Extension(user_claims): Extension<UserClaims>,
 	Json(body): Json<MembersBody>,
 ) -> Json<Value> {
-	let sets = db.read().unwrap().members(&user_claims.user, &body.filters);
+	let db = db.read().unwrap();
+	let vecs = db.vectors(&crate::serve::conf().db_path);
+	let sets = db.members(&user_claims.user, &body.filters, &vecs);
 	Json(json!({ "sets": sets }))
+}
+
+/// `POST /closest` `{filters: […]}` — **the order, never the gate**
+/// (`docs/kurji.md`, item 11): one score per record, the weighted mean
+/// across every clause of the question, strongest first. What kurji's
+/// `Order::Closest` sorts a view's own membership by.
+///
+/// Deliberately not `/members` with a sum bolted on. Membership is min of
+/// max and rank is the weighted mean — same inputs, two reducers, and
+/// only the second one may move the grid; a door that answered both from
+/// one number is exactly how the play room's "order by strength" came out
+/// indistinguishable from newest-first. Every clause is loosened to the
+/// widest detent here, because the gate has already removed everything
+/// below and the tail is what an order is for.
+///
+/// Answers `{closest: [[<media id>, <score>], …]}`. A record it says
+/// nothing about is unranked, not last — the caller keeps its own
+/// tie-break for those.
+pub async fn closest(
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	Json(body): Json<MembersBody>,
+) -> Json<Value> {
+	let db = db.read().unwrap();
+	let vecs = db.vectors(&crate::serve::conf().db_path);
+	let out = db.closest(&user_claims.user, &body.filters, &vecs);
+	Json(json!({ "closest": out }))
+}
+
+// ── the anchors ────────────────────────────────────────────────────────────
+
+/// `GET /anchors` — the fixed basis, as ten `{key, phrase}` rows.
+///
+/// The whole point of item 10's colour rule is that this list is the same
+/// on every box and never moves: a phrase embeds to the same 256 floats
+/// everywhere, forever, so a legend printed once stays true. Nothing here
+/// is per-corpus and nothing here is learned.
+pub async fn anchors() -> Json<Value> {
+	Json(json!(
+		near::ANCHORS
+			.iter()
+			.map(|(key, phrase)| json!({ "key": key, "phrase": phrase }))
+			.collect::<Vec<Value>>()
+	))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct ColoursBody {
+	/// Media ids. Empty means every record the asker owns that has a
+	/// vector — the grid case, in one request rather than one per cell.
+	ids: Vec<String>,
+	/// Folder paths, coloured off the mean of their members' vectors.
+	places: Vec<String>,
+}
+
+/// `POST /colours` `{ids?: […], places?: […]}` — where records and
+/// folders sit against the fixed basis: `[<id>, <anchor key>, <purity>]`
+/// each.
+///
+/// **Hue is the anchor, chroma is the purity, and a mixed folder comes
+/// out grey rather than lying** (item 10): blending two anchor hues lands
+/// on a third anchor's hue, so a renderer needs the purity number and
+/// never a blend. Grey is real information about a junk drawer.
+///
+/// A record with no vector yet is simply absent from the answer — "not
+/// swept", never "no colour". Scoped to the asker like every other door.
+pub async fn colours(
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	Json(body): Json<ColoursBody>,
+) -> Json<Value> {
+	let db = db.read().unwrap();
+	let vecs = db.vectors(&crate::serve::conf().db_path);
+	let user = &user_claims.user;
+	let row = |id: &str, p: near::Placement| json!([id, p.anchor, p.purity]);
+	// One walk whichever way it was asked: a grid of two hundred cells
+	// must not cost two hundred scans of the corpus
+	let asked: HashSet<&str> = body.ids.iter().map(String::as_str).collect();
+	let mut records = Vec::new();
+	for (b3, f) in db.facts_iter() {
+		if !f.owners.contains(user) {
+			continue;
+		}
+		if !asked.is_empty()
+			&& !(asked.contains(f.media.as_str()) || asked.contains(b3.as_str()))
+		{
+			continue;
+		}
+		if let Some(p) = vecs.get(b3).and_then(|v| near::anchor_of(&v)) {
+			records.push(row(&f.media, p));
+		}
+	}
+	let places: Vec<Value> = body
+		.places
+		.iter()
+		.filter_map(|path| {
+			let g = db.groups().get(path.as_str())?;
+			if !g.owners.contains(user) {
+				return None;
+			}
+			let p = near::anchor_of(&vecs.mean(g.members.iter())?)?;
+			Some(row(path, p))
+		})
+		.collect();
+	Json(json!({ "records": records, "places": places }))
 }
 
 /// `GET /vocabulary` — the corpus's own label/person/event vocabulary,

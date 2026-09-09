@@ -181,7 +181,10 @@ async fn record_landed(
 						.is_some_and(|m| m.read().unwrap().name.is_empty())
 				{
 					// Through `DB::patch`, so the spine and the journal see it too
-					db.patch(id, Some(filename.clone()), None, None).ok();
+					// — and non-durably: this door's promise is thousands of parts
+					// and one fsync, which a durable patch per part would break
+					db.patch_with(id, Some(filename.clone()), None, None, false)
+						.ok();
 				}
 				db.add_owner(id, user.to_string())
 			})
@@ -841,11 +844,6 @@ pub async fn tree(
 				}
 			}
 		}
-		// One commit for the whole batch — and on a refusal too: what landed
-		// before the bad entry is in memory either way, and the spine must
-		// not disagree with it
-		db.flush_tree(&user_claims.user);
-
 		// A record learns its name here, from the tree leg that just named
 		// its bytes. The blob doors can't do it alone: a batch part is named
 		// for its hash, and a client with nothing to say about filenames (or
@@ -854,6 +852,9 @@ pub async fn tree(
 		// Only an *empty* name fills, only for what the caller owns, and only
 		// the first leg wins: a person's rename outranks any later path, and
 		// one blob under twenty paths is still named once.
+		//
+		// Non-durable, and before the flush: ten thousand entries can arrive
+		// in one call, and `flush_tree` below is this door's one barrier.
 		for (b3, leaf) in naming {
 			if leaf.is_empty() {
 				continue;
@@ -870,9 +871,14 @@ pub async fn tree(
 			{
 				// Through `DB::patch`, so the spine, the journal and the date
 				// ladder's name rung all see it — same lane as the blob doors'
-				db.patch(id, Some(leaf), None, None).ok();
+				db.patch_with(id, Some(leaf), None, None, false).ok();
 			}
 		}
+		// One commit for the whole batch — and on a refusal too: what landed
+		// before the bad entry is in memory either way, and the spine must
+		// not disagree with it. It is also the barrier the naming pass above
+		// leans on.
+		db.flush_tree(&user_claims.user);
 	}
 	// Durable either way; this wakes the debounced seal
 	crate::serve::conf().notify_saved();

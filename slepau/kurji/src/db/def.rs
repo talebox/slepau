@@ -597,6 +597,25 @@ impl DB {
 		shared: Option<bool>,
 		taken: Option<Option<Taken>>,
 	) -> Result<Media, DbError> {
+		self.patch_with(id, name, shared, taken, true)
+	}
+
+	/// [`DB::patch`] with the durability named — the batch lane's spelling,
+	/// like [`DB::set_taken_with`] and [`DB::persist_media`].
+	///
+	/// A person renaming one file is a rare, precious commit and fsyncs. A
+	/// door naming ten thousand records in one call must not: that is ten
+	/// thousand fsyncs under the write lock, with every reader parked behind
+	/// them. Such a door passes `false` and ends with one barrier of its
+	/// own, exactly as the claims door does.
+	pub(crate) fn patch_with(
+		&mut self,
+		id: MediaId,
+		name: Option<String>,
+		shared: Option<bool>,
+		taken: Option<Option<Taken>>,
+		durable: bool,
+	) -> Result<Media, DbError> {
 		let media = self.get(id).ok_or(DbError::NotFound)?;
 		let (snapshot, old_taken, new_taken) = {
 			let mut m = media.write().unwrap();
@@ -669,7 +688,7 @@ impl DB {
 					taken,
 				}],
 				"",
-				true,
+				durable,
 			);
 		}
 		Ok(snapshot)

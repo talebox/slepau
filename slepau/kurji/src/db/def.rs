@@ -1,5 +1,5 @@
 use std::{
-	collections::{BTreeSet, HashMap, HashSet},
+	collections::{BTreeMap, BTreeSet, HashMap, HashSet},
 	path::{Path, PathBuf},
 	sync::{Arc, RwLock},
 	time::{Duration, SystemTime},
@@ -1981,17 +1981,22 @@ fn heal(media: &mut Media) {
 
 /**
  * DB data that will acutally get stored on disk
+ *
+ * BTree containers on purpose: this is the export shape, and two exports
+ * of the same state must be the same bytes — the seal's chunker
+ * (`super::spine`) dedups on that. Same JSON, stable order; the hot
+ * in-memory maps stay hashed.
  */
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct DBData {
 	pub(crate) allow_public_post: bool,
 	pub(crate) media: Vec<Media>,
-	pub(crate) by_owner: HashMap<String, HashSet<MediaId>>,
+	pub(crate) by_owner: BTreeMap<String, BTreeSet<MediaId>>,
 	/// Omitted while empty, so a db.json from before the registry existed
 	/// round-trips unchanged.
-	#[serde(skip_serializing_if = "HashMap::is_empty")]
-	pub(crate) claims: HashMap<MediaId, BTreeSet<ClaimSource>>,
+	#[serde(skip_serializing_if = "BTreeMap::is_empty")]
+	pub(crate) claims: BTreeMap<MediaId, BTreeSet<ClaimSource>>,
 	/// The public-claim grants (`DB::public_sources`) — same courtesy.
 	#[serde(skip_serializing_if = "BTreeSet::is_empty")]
 	pub(crate) public_sources: BTreeSet<ClaimSource>,
@@ -2000,8 +2005,8 @@ pub struct DBData {
 	pub(crate) tree: tree::Tree,
 	/// The views (`docs/kurji.md`'s seam 2) — small and per-person, so
 	/// they ride the savefile whole, same courtesy as `claims`.
-	#[serde(skip_serializing_if = "HashMap::is_empty")]
-	pub(crate) views: HashMap<super::views::ViewId, super::views::View>,
+	#[serde(skip_serializing_if = "BTreeMap::is_empty")]
+	pub(crate) views: BTreeMap<super::views::ViewId, super::views::View>,
 }
 
 /**
@@ -2073,12 +2078,12 @@ impl From<DBData> for DB {
 			media,
 			by_owner,
 			by_hash,
-			claims: data.claims,
+			claims: data.claims.into_iter().collect(),
 			by_claim,
 			public_sources: data.public_sources,
 			by_taken,
 			tree: data.tree,
-			views: data.views,
+			views: data.views.into_iter().collect(),
 			task_queue: Default::default(),
 			task_wake: Default::default(),
 			spine: None,
@@ -2111,10 +2116,10 @@ impl From<&DB> for DBData {
 					)
 				})
 				.collect(),
-			claims: db.claims.clone(),
+			claims: db.claims.iter().map(|(id, s)| (*id, s.clone())).collect(),
 			public_sources: db.public_sources.clone(),
 			tree: db.tree.clone(),
-			views: db.views.clone(),
+			views: db.views.iter().map(|(id, v)| (*id, v.clone())).collect(),
 		}
 	}
 }

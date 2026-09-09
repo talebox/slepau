@@ -49,6 +49,13 @@ pub fn do_convert(
 
 	let meta = {
 		let mut m = FileMeta::from_path(&path_in);
+		// A whole-file container's EXIF isn't retained (`meta::EXIF_RETAIN_MAX`).
+		// This meta is the task's own — dropped with it, never a record's — so
+		// the transient look rides it: the probe and the orientation bake
+		// (`raster_pass`) both read it.
+		if m.exif.is_none() {
+			m.exif = Exif::transient_from_path(&path_in);
+		}
 		m.probe = probe::probe_path(&path_in, &m._type, m.exif.as_ref());
 		m
 	};

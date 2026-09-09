@@ -25,7 +25,7 @@ use tokio_util::io::ReaderStream;
 
 use crate::db::{
 	ClaimSource, DB, DBStats, Media, MediaId, TierKind, blobs, extract,
-	meta::{BlobHash, FileMeta},
+	meta::{BlobHash, Exif, FileMeta},
 	plan, probe, taken,
 	task::Task,
 	version::{Version, VersionPath, VersionReference},
@@ -1174,11 +1174,16 @@ pub async fn media_post(
 	{
 		let mime = meta._type.clone();
 		let exif = meta.exif.clone();
-		meta.probe =
-			tokio::task::spawn_blocking(move || probe::probe_path(&own, &mime, exif.as_ref()))
-				.await
-				.ok()
-				.flatten();
+		meta.probe = tokio::task::spawn_blocking(move || {
+			// A whole-file container's EXIF isn't retained
+			// (`meta::EXIF_RETAIN_MAX`) — take the transient look for this
+			// one probe, dropped with it
+			let exif = exif.or_else(|| Exif::transient_from_path(&own));
+			probe::probe_path(&own, &mime, exif.as_ref())
+		})
+		.await
+		.ok()
+		.flatten();
 	}
 
 	// The date ladder, at the door: the fresh probe's capture date, or a

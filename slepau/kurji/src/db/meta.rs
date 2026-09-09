@@ -5,6 +5,15 @@ use common::proquint::Proquint;
 use serde::{Deserialize, Serialize};
 
 use super::probe::Probe;
+
+/// The most EXIF a record may retain (1 MiB). A JPEG's APP1 segment is
+/// ≤64 KiB, so anything bigger is a whole-file container — TIFF, and every
+/// camera raw wearing its magic (NEF/CR2/ARW/DNG) — which the exif reader
+/// hands back whole. Retaining those pinned every ingested raw in RAM for
+/// the life of the process; past the cap the record keeps `None` and the
+/// probe/convert paths take a transient look ([`Exif::transient_from_path`]).
+pub const EXIF_RETAIN_MAX: usize = 1 << 20;
+
 // type my_engine = base64::engine::general_purpose;
 #[derive(Default, Serialize, Deserialize, Clone, Debug)]
 pub struct Exif(String);
@@ -18,12 +27,15 @@ impl Exif {
 		)
 		.ok()
 	}
+	/// The retained form — capped ([`EXIF_RETAIN_MAX`]): a whole-file
+	/// container yields `None` here, so no record ever pins one in RAM.
 	pub fn from_reader<R: io::BufRead + io::Seek>(value: &mut R) -> Option<Self> {
 		let reader = exif::Reader::new();
 		reader
 			.read_from_container(value)
-			.map(|v| Self(base64::engine::general_purpose::STANDARD_NO_PAD.encode(v.buf())))
 			.ok()
+			.filter(|v| v.buf().len() <= EXIF_RETAIN_MAX)
+			.map(|v| Self(base64::engine::general_purpose::STANDARD_NO_PAD.encode(v.buf())))
 	}
 	pub fn from_img(value: &Vec<u8>) -> Option<Self> {
 		let mut b = std::io::BufReader::new(std::io::Cursor::new(value));
@@ -32,6 +44,17 @@ impl Exif {
 	pub fn from_path(value: &PathBuf) -> Option<Self> {
 		let mut b = std::io::BufReader::new(std::fs::File::open(value).ok()?);
 		Self::from_reader(&mut b)
+	}
+	/// The uncapped read, for a transient look at bytes whose record
+	/// (rightly) retains no blob: parsed for its fields (taken date,
+	/// orientation) and dropped with the task — never stored on a record.
+	pub fn transient_from_path(value: &PathBuf) -> Option<Self> {
+		let mut b = std::io::BufReader::new(std::fs::File::open(value).ok()?);
+		let reader = exif::Reader::new();
+		reader
+			.read_from_container(&mut b)
+			.map(|v| Self(base64::engine::general_purpose::STANDARD_NO_PAD.encode(v.buf())))
+			.ok()
 	}
 }
 

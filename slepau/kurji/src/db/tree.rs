@@ -657,8 +657,14 @@ pub(crate) struct TreeData {
 
 impl From<&Tree> for TreeData {
 	fn from(tree: &Tree) -> Self {
+		// Sorted by id: `entries` is a HashMap, and a fresh iteration order
+		// per export reshuffled the section wholesale — the seal's chunker
+		// (`super::spine`) dedups nothing it can't recognize. `children`
+		// comes off a BTreeMap, ordered already.
+		let mut entries: Vec<Entry> = tree.entries.values().cloned().collect();
+		entries.sort_unstable_by_key(|e| e.id);
 		Self {
-			entries: tree.entries.values().cloned().collect(),
+			entries,
 			children: tree
 				.children
 				.iter()

@@ -398,7 +398,7 @@ impl Schema for KurjiSchema {
 			..Default::default()
 		};
 		data.public_sources = config_get_txn(txn, K_PUBLIC_SOURCES).unwrap_or_default();
-		data.views = load_views(txn);
+		data.views = load_views(txn).into_iter().collect();
 
 		let records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
 		for row in records.range::<u64>(..).map_err(|e| err(&e))? {
@@ -745,6 +745,72 @@ mod test {
 		]);
 		db.delete_view(views[0].id, "anna").unwrap();
 		assert!(db.get_view(views[0].id, "anna").is_none());
+	}
+
+	/// Two exports of one spine are the same bytes. Every hash-fed section
+	/// is ordered on the way out — `DBData`'s BTree halves, the tree's and
+	/// `versions`' sort — because the seal's chunker dedups on stable bytes:
+	/// a fresh iteration order per checkpoint re-chunked ~everything while
+	/// the state hadn't moved.
+	#[test]
+	fn an_export_is_the_same_bytes_every_time() {
+		use crate::db::views::{Layout, Membership, NameScheme, Order, Shape};
+
+		test_env::init();
+		let dir = tmp("stable_export");
+		let mut db = DB::default();
+		// Enough spread that a reshuffle can't hide: two owners, versions on
+		// every record, claims, and a tree a dozen entries wide
+		for i in 1..40u64 {
+			let mut m = test_media(i, &vec![i as u8, 7]);
+			m.versions.insert(
+				format!("max={i}x{i}&type=image/webp").as_str().into(),
+				Default::default(),
+			);
+			m.versions
+				.insert("type=image/jpeg".into(), Default::default());
+			db.add(m, if i % 2 == 0 { "anna" } else { "john" }.into());
+		}
+		db.set_claims(claim("note1"), [MediaId::from(1u64), 3u64.into()].into());
+		db.set_claims(claim("note2"), [MediaId::from(2u64)].into());
+		let snaps = db
+			.tree_mut()
+			.ensure_path(Tree::root(), ["hosts", "pc", "snaps"], "anna")
+			.unwrap();
+		for i in 0..12u64 {
+			db.tree_mut()
+				.upsert(
+					snaps,
+					&format!("f{i:02}"),
+					Stat {
+						kind: EntryKind::File,
+						size: i,
+						mtime: i,
+						..Default::default()
+					},
+					"anna",
+				)
+				.unwrap();
+		}
+		adopt(&mut db, spine_at(&dir));
+		let flat = Layout {
+			shape: Shape::Flat,
+			name: NameScheme::Given,
+		};
+		for (owner, name) in [("anna", "trips"), ("john", "receipts")] {
+			db.create_view(
+				owner.into(),
+				name.into(),
+				Membership::default(),
+				flat.clone(),
+				Order::default(),
+			);
+		}
+
+		let spine = db.spine().unwrap();
+		let a = serde_json::to_string(&spine.export().unwrap()).unwrap();
+		let b = serde_json::to_string(&spine.export().unwrap()).unwrap();
+		assert_eq!(a, b, "same state, same bytes — the seal dedups on this");
 	}
 
 	/// **The silent wipe, closed** (`docs/kurji.md`, the forward-compat

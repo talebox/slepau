@@ -731,8 +731,15 @@ pub async fn probe_sweep(
 				(db.original_path(id), b3, (size > 0).then_some(size))
 			};
 			let reading = tokio::task::spawn_blocking(move || {
-				let meta = super::meta::FileMeta::from_path_parts(&path, b3, size);
-				probe_path(&path, &meta._type, meta.exif.as_ref())
+				let mut meta = super::meta::FileMeta::from_path_parts(&path, b3, size);
+				// A whole-file container's EXIF isn't retained
+				// (`meta::EXIF_RETAIN_MAX`) — take the transient look for this
+				// one probe, dropped with it
+				let exif = meta
+					.exif
+					.take()
+					.or_else(|| Exif::transient_from_path(&path));
+				probe_path(&path, &meta._type, exif.as_ref())
 			});
 			// A probe reads a file, and a blocking read can't be cancelled — on
 			// a two-gigabyte video it runs for seconds. So the *wait* gives way
@@ -977,6 +984,35 @@ mod test {
 		// 2019-07-04 12:30:00 UTC
 		assert_eq!(probe.taken, Some(1_562_243_400));
 		assert!(probe.date_read, "the probe says it looked");
+	}
+
+	/// The retention cap (`meta::EXIF_RETAIN_MAX`): a TIFF-family file is
+	/// its own EXIF container, so the reader hands the *whole file* back —
+	/// retaining that pinned every ingested raw in RAM for good. Past the
+	/// cap the record keeps no blob, and the date still rides the record
+	/// off the sweep's transient look ([`probe_sweep`]'s shape).
+	#[test]
+	fn a_big_container_keeps_its_date_but_leaves_no_blob_behind() {
+		let dir = tmp("retain_cap");
+		let path = dir.join("big.tif");
+		let mut bytes = tiff_with_taken("2019:07:04 12:30:00");
+		// Pad past the cap: readers follow offsets, so the tail is inert —
+		// only the buffer the exif reader hands back grows
+		bytes.resize(crate::db::meta::EXIF_RETAIN_MAX + 1, 0);
+		std::fs::write(&path, bytes).unwrap();
+
+		let mut meta = FileMeta::from_path(&path);
+		assert_eq!(meta._type, "image/tiff", "the sniffer still reads it");
+		assert!(meta.exif.is_none(), "no blob retained past the cap");
+
+		let exif = meta
+			.exif
+			.take()
+			.or_else(|| Exif::transient_from_path(&path));
+		assert!(exif.is_some(), "the transient look still reads it");
+		let probe = probe_path(&path, &meta._type, exif.as_ref()).unwrap();
+		// 2019-07-04 12:30:00 UTC
+		assert_eq!(probe.taken, Some(1_562_243_400), "the date rides the probe");
 	}
 
 	/// A camera raw and a heic are rasters behind readers this box may not

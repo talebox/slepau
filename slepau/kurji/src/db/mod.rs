@@ -63,6 +63,7 @@ pub struct Media {
 	/// reads; the fence is the half a view-based renderer reads.
 	pub counted: bool,
 	pub meta: meta::FileMeta,
+	#[serde(serialize_with = "sorted_versions")]
 	pub versions: HashMap<version::VersionString, VersionInfo>,
 
 	/// Media record creation time (in seconds since epoch)
@@ -81,6 +82,19 @@ pub struct Media {
 	/// have none, and the librarian falls back to the clock for those.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub arrival: Option<Arrival>,
+}
+
+/// `versions`, sorted by key on the way out. The map is hashed in RAM, and
+/// a fresh iteration order per export re-chunked every record in the seal
+/// (`db/spine.rs`) — same state, same bytes is what the dedup lives on.
+/// Same JSON shape, only ordered.
+fn sorted_versions<S: serde::Serializer>(
+	versions: &HashMap<VersionString, VersionInfo>,
+	s: S,
+) -> Result<S::Ok, S::Error> {
+	let mut rows: Vec<_> = versions.iter().collect();
+	rows.sort_unstable_by(|a, b| a.0.0.cmp(&b.0.0));
+	s.collect_map(rows)
 }
 
 impl Default for Media {

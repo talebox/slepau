@@ -386,7 +386,7 @@ household's door for `<home>`:
 
 ```ini
 [talebox]
-SigLevel = Optional TrustAll
+SigLevel = Never
 Server = https://<home>/release/arch
 ```
 
@@ -395,22 +395,42 @@ runtime as real dependencies, and from then on it updates on a normal
 `pacman -Syu` — fetched from the same origin as everything else the
 family does. **Keep the path `/release/arch` stable**: the app's
 onboarding strip renders exactly this snippet with the node origin
-substituted.
+substituted (`pacman_snippet`, `web/common/utils/updates.js`).
 
 The package carries dacru too (`/usr/bin/dacru`, with `fuse3` as an
 optdepend — only `dacru mount` needs it), so on Arch the filesystem
 door updates on the same `pacman -Syu` as the app. The standalone
 `dacru` artifact on the download page stays for everyone else.
 
-**Why `SigLevel = Optional`, for now:** pacman verifies detached PGP
-signatures and nothing else, and the release root is an ed25519 key —
-the two can't meet without a second key ceremony. So the first
-iteration leans on what is already true: the transport is the box's own
-TLS, the head naming every file is root-signed, and every blob is
+**Why `SigLevel = Never`:** pacman verifies detached PGP signatures and
+nothing else, and the release root is an ed25519 key — the two can't
+meet without a second key ceremony. So this repo carries no signatures,
+and leans on what is already true: the transport is the box's own TLS,
+the head naming every file is root-signed, and every blob is
 address-checked before a byte leaves the node. A PGP key (`.sig` files
 beside the artifacts, `SigLevel = Required`) can be added later without
-moving the repo path — pacman already probes for `talebox.db.sig` and
-takes the 404 in stride.
+moving the repo path.
+
+**The `SigLevel` line is the load-bearing one, and leaving it out is a
+broken box.** Arch's own `/etc/pacman.conf` sets
+`SigLevel = Required DatabaseOptional` in `[options]`, and a repo stanza
+with no level of its own inherits it — so pacman demands a per-package
+signature, asks the node for
+`talebox-app-<version>-1-x86_64.pkg.tar.zst.sig`, and the household repo
+has never had one:
+
+```
+error: failed retrieving file 'talebox-app-0.7.12-1-x86_64.pkg.tar.zst.sig' from home.talebox.dev : The requested URL returned error: 404
+error: failed to commit transaction (unexpected error)
+```
+
+Every `pacman -Syu` on that box, until the line is there. `Never` is the
+one level that never asks: `Optional TrustAll` tolerates the missing
+signature but still probes for it, so the 404 stays in the transcript and
+the whole thing rests on how forgiving this pacman feels about an
+optional payload it couldn't fetch. We shipped the snippet without the
+line once (0.7.12 and earlier) — that is the bug this paragraph exists
+for, and the fix on a member's box is to add it by hand.
 
 One wrinkle, named rather than papered over: a rollback head carries an
 *older* version, and pacman won't downgrade on a plain `-Syu`. `pacman

@@ -3,11 +3,15 @@
 	 * **Get Talebox** — the release page, one screen, no scrolling.
 	 *
 	 * Reads `/release/latest` (the same signed document the app updates from)
-	 * and lays every artifact out as one aligned table: what it's for, the
-	 * file, what it costs. The digests fold away under "Check what you got" —
-	 * they matter, but not before the download does.
+	 * and lays every artifact out as one receipt: what it's for, the file,
+	 * what it costs — and the how-to right under each band, because what you
+	 * do with a download differs per band, not per page. The digests fold
+	 * away under "Check what you got": they matter, but not before the
+	 * download does.
 	 */
 	import { demo } from "@utils/demo";
+	import { pacman_snippet } from "@utils/updates";
+	import { share_origin } from "@utils/origin";
 
 	let rel;
 	let looking = true;
@@ -40,17 +44,11 @@
 	$: desktop = rel?.artifacts.filter((a) => a.kind === "desktop") ?? [];
 	$: dacru = rel?.artifacts.filter((a) => a.kind === "dacru") ?? [];
 	$: nodes = rel?.artifacts.filter((a) => a.kind === "node") ?? [];
-	// Two groups, not one list: the app you install, and the server you run.
-	// The download is the same shape either way; what differs is what you
-	// do with it after, so each carries its own hint.
-	$: app_bands = [
-		["On your phone \ud83d\udcf1", apk],
-		["On your computer \ud83d\udcbb", desktop],
-		["Your notes as files \ud83d\udcc1", dacru],
-	].filter(([, list]) => list.length);
-	$: box_bands = [["A box of your own 🏡", nodes]].filter(
-		([, list]) => list.length,
-	);
+	// The pacman repo rides as `arch` artifacts — repo-add's db and files, not
+	// a thing anyone downloads by hand (pacman fetches them from
+	// /release/arch/). It's the *how* for the desktop row: when it's there,
+	// an Arch machine should take the package from pacman, not the link.
+	$: repo = rel?.artifacts.some((a) => a.kind === "arch") ?? false;
 </script>
 
 <h1>Get Talebox.</h1>
@@ -74,47 +72,67 @@
 		{/if}
 	</header>
 
-	<!-- The link is the platform — the one thing you're actually choosing;
-	     the filename repeats per band and the `download` attribute carries it. -->
-	{#if app_bands.length}
+	<!-- Two groups, not one list: the app you install, and the server you
+	     run. Same receipt shape either way; each band carries its own how,
+	     right under it — the one thing that actually differs per download. -->
+	{#if apk.length || desktop.length || dacru.length}
 		<div class="rows">
-			{#each app_bands as [label, artifacts] (label)}
-				{#each artifacts as a, i (a.kind + a.target)}
-					<span class="what">{i === 0 ? label : ""}</span>
+			{#if apk.length}
+				{#each apk as a, i (a.target)}
+					<span class="what">{i === 0 ? "On your phone 📱" : ""}</span>
 					<a class="get" href={href(a)} download={a.name}>{short(a.target)}</a>
 					<span class="quiet size">{mib(a.bytes)}</span>
 				{/each}
-			{/each}
+				<div class="hint">
+					Your phone will warn you about installing outside a store.<br />
+					That's what owning it looks like — <b>say yes</b>.
+				</div>
+			{/if}
+			{#if desktop.length}
+				{#each desktop as a, i (a.target)}
+					<span class="what">{i === 0 ? "On your computer 💻" : ""}</span>
+					<a class="get" href={href(a)} download={a.name}>{short(a.target)}</a>
+					<span class="quiet size">{mib(a.bytes)}</span>
+				{/each}
+				{#if repo}
+					<div class="hint">
+						On Arch, let pacman keep it current — your box is a repo.<br/>
+						These lines in <code>/etc/pacman.conf</code>:
+						<pre><code>{pacman_snippet(share_origin())}</code></pre>
+						then <code>pacman -Sy talebox-app</code>.
+					</div>
+				{/if}
+			{/if}
+			{#if dacru.length}
+				{#each dacru as a, i (a.target)}
+					<span class="what">{i === 0 ? "Your notes as files 📁" : ""}</span>
+					<a class="get" href={href(a)} download={a.name}>{short(a.target)}</a>
+					<span class="quiet size">{mib(a.bytes)}</span>
+				{/each}
+				<div class="hint">
+					The filesystem door: your notes as plain files, in any editor.
+					<pre><code>chmod +x dacru
+./dacru login &lt;you&gt;
+./dacru mount &lt;dir&gt;</code></pre>
+					Linux only, for now.
+					{#if repo}On Arch, it's in the package above.{/if}
+				</div>
+			{/if}
 		</div>
-		{#if apk.length}
-			<p class="quiet hint">
-				Your phone will warn you about installing outside a store.<br />
-				That's what owning it looks like — <b>say yes</b>.
-			</p>
-		{/if}
-		{#if dacru.length}
-			<p class="quiet hint">
-				The filesystem door: your notes as plain files, in any editor.
-				<code>chmod +x dacru</code>, <code>./dacru login &lt;you&gt;</code>, then
-				<code>./dacru mount &lt;dir&gt;</code>. Linux only, for now.
-			</p>
-		{/if}
 	{/if}
 
-	{#if box_bands.length}
+	{#if nodes.length}
 		<div class="rows">
-			{#each box_bands as [label, artifacts] (label)}
-				{#each artifacts as a, i (a.kind + a.target)}
-					<span class="what">{i === 0 ? label : ""}</span>
-					<a class="get" href={href(a)} download={a.name}>{short(a.target)}</a>
-					<span class="quiet size">{mib(a.bytes)}</span>
-				{/each}
+			{#each nodes as a, i (a.target)}
+				<span class="what">{i === 0 ? "A box of your own 🏡" : ""}</span>
+				<a class="get" href={href(a)} download={a.name}>{short(a.target)}</a>
+				<span class="quiet size">{mib(a.bytes)}</span>
 			{/each}
+			<div class="hint">
+				One file is the whole server: <code>chmod +x talebox && ./talebox</code>
+				— it walks you through the rest on first boot.
+			</div>
 		</div>
-		<p class="quiet hint">
-			One file is the whole server: <code>chmod +x talebox && ./talebox</code>
-			— it walks you through the rest on first boot.
-		</p>
 	{/if}
 
 	<details class="verify">
@@ -125,7 +143,7 @@
 			<code>b3sum</code> of your file:
 		</p>
 		<div class="digests">
-			{#each rel.artifacts as a (a.kind + a.target)}
+			{#each rel.artifacts as a (a.kind + ":" + a.target + ":" + a.name)}
 				<div class="entry">
 					<span class="quiet">{a.kind}/{a.target}</span>
 					<code class="digest">{a.digest}</code>
@@ -139,14 +157,14 @@
 
 <style>
 	h1 {
-		margin-block: 10vh 0.5em;
+		margin-block: 3vh 0.5em;
 	}
 	.quiet {
 		color: var(--text-muted);
 		font-size: 0.9em;
 	}
 	.latest {
-		margin-block: 1.5em;
+		margin-block: 1em;
 	}
 	.latest .meta {
 		margin-block: 0;
@@ -161,13 +179,15 @@
 		white-space: pre-line;
 		overflow-wrap: anywhere;
 	}
-	/* One table, no boxes: label · file · what it costs, aligned. */
+	/* One receipt, no boxes: what · the file · what it costs, with each
+	   band's how as a footnote line under it — starting under the file, so
+	   the labels stay a clean column of their own. */
 	.rows {
 		display: grid;
 		grid-template-columns: max-content max-content max-content;
 		gap: 0.3em 1.2em;
 		width: fit-content;
-		margin: 2em auto;
+		margin: 1.2em auto;
 		align-items: baseline;
 		text-align: left;
 	}
@@ -182,13 +202,24 @@
 		text-align: right;
 	}
 	.hint {
-		max-width: 34em;
-		margin-inline: auto;
-		line-height: 1.6em;
+		grid-column: 2 / -1;
+		max-width: 36em;
+		color: var(--text-muted);
+		font-size: 0.9em;
+		line-height: 1.5em;
+		/* a band's how ends it — air before the next label */
+		margin-bottom: 0.8em;
+	}
+	/* the pacman lines: one inset card */
+	.hint pre {
+		width: fit-content;
+		max-width: 100%;
+		margin: 0.5em 0 0.4em;
+		font-size: 0.9em;
 	}
 	/* water.css boxes details and summary; here both are quiet lines */
 	details.verify {
-		margin-block: 2em;
+		margin-block: 1.5em;
 		background: none;
 		border: none;
 		padding: 0;
@@ -224,6 +255,6 @@
 		word-break: break-all;
 	}
 	.home {
-		margin-block: 3em;
+		margin-block: 2em;
 	}
 </style>

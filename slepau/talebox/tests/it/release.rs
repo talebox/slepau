@@ -363,9 +363,13 @@ fn the_node_serves_the_release_lane_and_says_no_to_what_it_never_built() {
 	let res = node.get(&format!("/release/arch/{pkg_name}"));
 	assert_eq!(res.status, 200, "{}", res.text());
 	assert_eq!(res.body, fs::read(&pkg).unwrap());
-	// …and probes for a detached signature, which `SigLevel = Optional`
-	// lets it shrug off
+	// Signatures are the one thing this repo hasn't got, for either file —
+	// hence `SigLevel = Never` in the stanza, so pacman never asks
 	assert_eq!(node.get("/release/arch/talebox.db.sig").status, 404);
+	assert_eq!(
+		node.get(&format!("/release/arch/{pkg_name}.sig")).status,
+		404
+	);
 	// A node binary is not the repo's to hand out, even by its real name
 	assert_eq!(node.get("/release/arch/talebox").status, 404);
 

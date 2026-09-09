@@ -32,6 +32,7 @@
 		chosen,
 		decode,
 		effective,
+		for_everyone,
 		is_set,
 		offerable,
 		option_names,
@@ -71,9 +72,11 @@
 
 	/**
 	 * The household's defaults are everyone's *allowances*; a default photo
-	 * or birthday would be a fact about nobody.
+	 * or birthday would be a fact about nobody — and `tools` and `caps` are a
+	 * person's (`everyone = false` in the table), so the settings page keeps
+	 * exactly one tools list: the box's own.
 	 */
-	$: drawn = (shape ?? []).filter((c) => !household || c.who === "admin");
+	$: drawn = household ? for_everyone(shape, claims) : (shape ?? []);
 	$: unknown = strangers(shape, claims);
 
 	/** Bumped when a value changes from outside a control, so `Size` remounts. */

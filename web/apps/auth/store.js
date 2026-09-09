@@ -126,13 +126,28 @@ export const INVITE_AGES = [
 	[60 * 60 * 24 * 7, "7d"],
 ];
 
-/** The lifetimes worth a tap on the box's login. No cap on this one. */
+/**
+ * The lifetimes worth a tap on the box's login.
+ *
+ * **Zero leads, and it is not no time.** It is this knob's default, and it
+ * means *whatever the binary says* — a day, auth's `MAX_AGE_DEFAULT`. With no
+ * rung naming it, a box on its default drew no lit preset and a bare `0` in
+ * the box beside them, which reads as a sign-in that expires the moment you
+ * make it. Same shape as `storage.log_keep`'s `forever`: a sentinel gets a
+ * name, or the page draws it as a number and lies.
+ *
+ * **And nothing past a week.** Every mint is clamped by auth's
+ * `TOKEN_MAX_AGE_CAP` (7d, `slepau/auth/src/lib.rs`), so the `30d` that used
+ * to sit at the end was a tap the box would not honour — a promise nothing
+ * keeps, which is the thing `CEILINGS` below exists to avoid. The box beside
+ * the presets still takes any number; it just no longer offers one.
+ */
 export const LOGIN_AGES = [
+	[0, "default (1d)"],
 	[60 * 60, "1h"],
 	[60 * 60 * 8, "8h"],
 	[60 * 60 * 24, "1d"],
 	[60 * 60 * 24 * 7, "1w"],
-	[60 * 60 * 24 * 30, "30d"],
 ];
 
 /** What a node's share of new data actually means, per step. */

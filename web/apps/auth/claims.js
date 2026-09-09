@@ -127,6 +127,18 @@ export function toggle(claim, value, option, ceiling) {
 }
 
 /**
+ * The claims the household page offers as everyone's defaults — an admin
+ * claim whose row doesn't say `everyone = false`. `tools` and `caps` do: the
+ * box's own knob is the one tools list on the settings page, and a grant is
+ * given to somebody, not to whoever signs in next. A row already set stays
+ * drawn either way, so a leftover default can still be taken off.
+ */
+export const for_everyone = (shape, claims) =>
+	(shape ?? []).filter(
+		(c) => c.who === "admin" && (c.everyone !== false || is_set(claims, c.name)),
+	);
+
+/**
  * **Where a control's value comes from** — the three states §11 asks a
  * control to say for itself.
  *

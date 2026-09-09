@@ -27,6 +27,13 @@
 # is taken away (`empty = "all"`), a grant defaults to *no* and is given
 # (`empty = "none"`). A field and not a reading of `resting`, which is prose —
 # rewording a sentence must never silently flip every toggle on the page.
+#
+# `everyone` says whether the household page (`everyone.claims`, the settings'
+# "Everyone gets") offers it as everyone's default. Absent means yes. `tools`
+# and `caps` say no: the box already has the one tools list a keeper turns
+# (`assistant.tools`), and a grant is given to somebody, not to whoever signs
+# in next — both stay a person's, set on their record or their invite. A row a
+# box already holds is still drawn there, so it can be taken off.
 
 # ── what an admin gives a person ────────────────────────────────────────────
 
@@ -36,7 +43,9 @@ title = "Home box"
 kind = "node"
 who = "admin"
 resting = "stays local"
-sentence = "The box this member's new ids belong to — not where they are made. Their phone still writes offline and invents its own ids; home is who checks them when they finally arrive."
+# "a member's", not "this member's": the same sentence shows on the household
+# page, where it is about everyone.
+sentence = "The box a member's new ids belong to — not where they are made. Their phone still writes offline and invents its own ids; home is who checks them when they finally arrive."
 
 [[claim]]
 name = "media_limit"
@@ -44,13 +53,17 @@ title = "Room for photos and video"
 kind = "bytes"
 who = "admin"
 resting = "no limit"
-sentence = "How much this person's media may take up."
+sentence = "How much one person's media may take up."
 
 [[claim]]
 name = "tools"
 title = "Tools the assistant may use for them"
 kind = "set_of"
 who = "admin"
+# A person's, never a household default: the box's own list (`assistant.tools`)
+# is the one tools list on the settings page — two lists of the same thirteen
+# toggles on one screen is how a keeper turns the wrong one.
+everyone = false
 empty = "all"
 resting = "the box's list"
 sentence = "Within what the box allows: a tool the box has off is off here too. Leave it alone and they get the box's list."
@@ -77,6 +90,9 @@ name = "caps"
 title = "Grants"
 kind = "set_of"
 who = "admin"
+# A person's too: a grant handed to everyone — including whoever is invited
+# next — is a door left open, not a default.
+everyone = false
 empty = "none"
 resting = "none"
 sentence = "A service account's bread and butter. On a person these are rare — a grant opens one door and nothing else."

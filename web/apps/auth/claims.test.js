@@ -15,6 +15,7 @@ import {
 	chosen,
 	decode,
 	effective,
+	for_everyone,
 	origin,
 	strangers,
 	summary,
@@ -44,6 +45,7 @@ const TOOLS = {
 	title: "Tools the assistant may use for them",
 	kind: "set_of",
 	who: "admin",
+	everyone: false,
 	empty: "all",
 	resting: "the box's list",
 	sentence: "Within what the box allows.",
@@ -58,6 +60,7 @@ const CAPS = {
 	title: "Grants",
 	kind: "set_of",
 	who: "admin",
+	everyone: false,
 	empty: "none",
 	resting: "none",
 	sentence: "A grant opens one door and nothing else.",
@@ -187,6 +190,27 @@ test("a claim the table never heard of is named, not hidden", () => {
 	assert.equal(summary(SHAPE, { groups: ["founder"] }, { bytes: size }), "groups");
 });
 
+test("the household page offers home and the media room, not a second tools list", () => {
+	// The box's own knob (`assistant.tools`) is the one tools list on the
+	// settings page, and a grant is given to somebody — both stay a person's.
+	assert.deepEqual(
+		for_everyone(SHAPE, {}).map((c) => c.name),
+		["home", "media_limit"],
+	);
+});
+
+test("a leftover household default is still drawn, so it can be taken off", () => {
+	assert.deepEqual(
+		for_everyone(SHAPE, { tools: ["weather"] }).map((c) => c.name),
+		["home", "media_limit", "tools"],
+	);
+	// …and gone is gone: × it off and the control leaves with it.
+	assert.deepEqual(
+		for_everyone(SHAPE, {}).map((c) => c.name),
+		["home", "media_limit"],
+	);
+});
+
 test("`empty` is the contract, and every set_of in the table declares it", () => {
 	// `Claims.svelte` knows no claim by name: `empty` is the whole difference
 	// between a set that defaults to yes and one that defaults to no. A
@@ -197,6 +221,9 @@ test("`empty` is the contract, and every set_of in the table declares it", () =>
 	);
 	assert.match(toml, /name = "tools"[\s\S]*?empty = "all"/);
 	assert.match(toml, /name = "caps"[\s\S]*?empty = "none"/);
+	// …and both are a person's, never a household default (`for_everyone`).
+	assert.match(toml, /name = "tools"[\s\S]*?everyone = false/);
+	assert.match(toml, /name = "caps"[\s\S]*?everyone = false/);
 
 	// Every `set_of` says which it is — a row is `[[claim]]`-separated, and a
 	// `kind = "set_of"` without an `empty` beside it is the failure this pins.

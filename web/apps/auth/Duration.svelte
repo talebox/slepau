@@ -11,15 +11,27 @@
 	/** Offer a box for a value the presets don't cover. */
 	export let custom = false;
 
-	let text = String(value);
+	/**
+	 * **The box is for the answer the presets don't have.**
+	 *
+	 * When a rung covers the value it has already said it, and the same number
+	 * spelled again beside a lit chip is noise — `604800` next to `1w`, and
+	 * worst of all a `0` that is a sentinel and reads as a duration. So the box
+	 * empties whenever a rung owns the value, and fills only where somebody
+	 * typed something the ladder has no chip for.
+	 *
+	 * Reactive on `value` alone: typing moves `text`, which is this statement's
+	 * target and so not one of its dependencies, and nothing overwrites you
+	 * mid-word. `on_blur` is what turns what you typed into a value.
+	 */
+	let text = "";
+	$: text = presets.some(([s]) => s === value) ? "" : String(value);
 
 	function pick(seconds) {
 		value = seconds;
-		text = String(seconds);
 	}
 	function on_blur() {
 		value = parse_seconds(text, value);
-		text = String(value);
 	}
 </script>
 

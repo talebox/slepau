@@ -372,7 +372,7 @@ the installer's, and appears nowhere on the page.
 | **Sign-ins** | | | | |
 | `signin.lasts` | `max_age` | secs | the binary's | `Duration.svelte` over `LOGIN_AGES`, as now |
 | **Everyone gets** | | | | |
-| `everyone.claims` | `claims` | claims | none | the claims control (§11), in its household voice |
+| `everyone.claims` | `claims` | claims | none | the claims control (§11), in its household voice — `home` and `media_limit`; `tools` and `caps` are a person's (§11) |
 | **Models** — one household fact, read by tavla *and* lanli | | | | |
 | `models.big` · `models.big_name` | `UPSTREAM_URL` ×2 · `JUDGE_MODEL` | url · text | none · `household-big` | one card per model: address, name, the last-outcome line |
 | `models.small` · `models.small_name` | `UPSTREAM_SMALL_URL` ×2 · `SMALL_MODEL` | url · text | none · `household-small` | same card |
@@ -407,7 +407,13 @@ on the page is a string somebody has to know the grammar of.
 Every control shows **three states**: the default (greyed, the word
 `default`), the installer's env value (`from the box's config`), a turned
 row (`set here`, with `×` back to default). Nobody has to remember whether
-they changed something.
+they changed something. The one exception is the claims knob, which draws
+no head of its own: its group's title already says **Everyone gets**, each
+claim inside carries its own origin and its own `×`, and a second `default`
+tag over the whole map reads like a control and turns nothing. A knob whose
+title starts with `…` (`…called`, `…key`, `…and keep`) is a continuation
+of the row above it and draws attached — which is what makes a model one
+card rather than three rows.
 
 Left in env on purpose: `TALEBOX_HEAL` — a phone should never be able to
 turn self-repair off. Not in the table because nothing reads them yet, but
@@ -431,8 +437,8 @@ the record's map only gains a key where a control was turned.
 |---|---|---|
 | `home` | a node picker: `<select>`, an `<optgroup>` per household, first option `stays local` — `Users.svelte:464-481` has it; the household page gets the same | admin / super |
 | `media_limit` | `Size.svelte`, `Duration.svelte`'s sibling: `no limit · 1 GB · 5 GB · 20 GB · 100 GB` and a box that takes `12gb`; shown with `bytes_to_pretty`, stored as the u64 kurji reads (`kurji/src/ends.rs:1008`) | admin / super |
-| `tools` — **new** | the assistant's tools, one toggle each, **within the box's ceiling** (`assistant.tools`, §10): a tool the box has off shows disabled, `off for the whole box`. Absent means the box's list; the first toggle off writes the explicit list — the same *empty means all* the box's own knob has. tavla's `allowed()` (`tools/mod.rs:145-151`) reads it as a second filter: box ∩ person. `execute` is never here (§10: `assistant.shell`, and a super's turn). | admin / super |
-| `caps` | one toggle per known grant, with its sentence — `status:read` *sees the safety screen*, `lanli:read` *reads the librarian's facts*, `lanli:file` *files as the librarian* (`auth/src/lib.rs:32-56`). A service account's bread and butter; on a person they're rare and the section says so. | admin / super |
+| `tools` — **new** | the assistant's tools, one toggle each, **within the box's ceiling** (`assistant.tools`, §10): a tool the box has off shows disabled, `off for the whole box`. Absent means the box's list; the first toggle off writes the explicit list — the same *empty means all* the box's own knob has. tavla's `allowed()` (`tools/mod.rs:145-151`) reads it as a second filter: box ∩ person. `execute` is never here (§10: `assistant.shell`, and a super's turn). **A person's, never a household default** (`everyone = false` in the table): the box's knob is the one tools list on the settings page — two lists of the same thirteen toggles on one screen is how a keeper turns the wrong one. | admin / super, per person |
+| `caps` | one toggle per known grant, with its sentence — `status:read` *sees the safety screen*, `lanli:read` *reads the librarian's facts*, `lanli:file` *files as the librarian* (`auth/src/lib.rs:32-56`). A service account's bread and butter; on a person they're rare and the section says so. **A person's too** (`everyone = false`): a grant handed to everyone — including whoever is invited next — is a door left open, not a default. | admin / super, per person |
 | `birthday`, `photo` | theirs, on Account (`Account.svelte:60-66`) — shown read-only as `their own` | the member |
 | `user`, `role`, `iat`, `exp` | never shown; refused **by name** at the door, not "ours and get overwritten" | the box |
 | anything else already on a record | shown as it is, in `code`, with `×` — removable, never addable from a screen. The map stays open for *services* (`lib.rs:60-62`): a service that reads a new claim adds it to `claims.toml` with a sentence and a control, and that is the contract. | — |
@@ -451,6 +457,12 @@ The rest of the control:
   and the resting word. The household page is titled **Everyone gets**,
   not `Household claims: 3`. An admin sees the defaults *through* a
   person — not a leak, they ride in every member's token anyway.
+- **The household page offers only what makes sense as everyone's** —
+  `home` and `media_limit`. The table says which (`everyone = false` on
+  `tools` and `caps`, `claims.js`'s `for_everyone`); a row a box already
+  holds is still drawn there, so a leftover default can be taken off — and
+  un-setting the last claim drops the knob's row (`mod_knobs` turns an
+  emptied map into *back to default*, since the page has no knob-level `×`).
 - **The summary is a sentence**: `5 GB of media · home lusab · no web
   search` instead of `Claims: 3`. `code` keeps the word `claims` for
   whoever reads the docs.

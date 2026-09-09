@@ -495,7 +495,14 @@ impl DBAuth {
 			let parsed = modify::parse_claims(map.clone().into_iter().collect())?;
 			set.values.insert(
 				crate::knobs::EVERYONE.to_owned(),
-				Value::Object(parsed.into_iter().collect()),
+				// Nothing left turned is *back to default*, not an empty row: the
+				// household page has no × of its own — un-setting the last claim
+				// is how a keeper says "nothing", and the row must follow.
+				if parsed.is_empty() {
+					Value::Null
+				} else {
+					Value::Object(parsed.into_iter().collect())
+				},
 			);
 		}
 		let rows = crate::knobs::save(&set).map_err(DbError::Custom)?;

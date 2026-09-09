@@ -148,9 +148,23 @@ if (process.env.NODE_ENV === "development") {
 				{
 					kind: "desktop",
 					target: "x86_64-unknown-linux-gnu",
-					name: "talebox.AppImage",
+					name: "talebox-app-0.4.0-1-x86_64.pkg.tar.zst",
 					bytes: 42117632,
 					digest: "9c".repeat(32),
+				},
+				{
+					kind: "arch",
+					target: "x86_64",
+					name: "talebox.db",
+					bytes: 537,
+					digest: "e5".repeat(32),
+				},
+				{
+					kind: "arch",
+					target: "x86_64",
+					name: "talebox.files",
+					bytes: 692,
+					digest: "f6".repeat(32),
 				},
 				{
 					kind: "node",

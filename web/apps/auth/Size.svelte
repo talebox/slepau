@@ -15,15 +15,20 @@
 	/** `bytes_to_pretty` has nothing to say about zero, and zero is an answer. */
 	const show = (bytes) => (bytes ? bytes_to_pretty(bytes) : "0");
 
-	let text = show(value);
+	/**
+	 * Empty where a rung owns the value — `Duration`'s rule, for the same
+	 * reason and kept the same on purpose. A `0` in the box beside a lit
+	 * `no limit` is the sentinel spelled as a number, which is what it must
+	 * never look like.
+	 */
+	let text = "";
+	$: text = presets.some(([b]) => b === value) ? "" : show(value);
 
 	function pick(bytes) {
 		value = bytes;
-		text = show(bytes);
 	}
 	function on_blur() {
 		value = parse_bytes(text, value);
-		text = show(value);
 	}
 </script>
 

@@ -49,6 +49,16 @@ export const linux_desktop = (target) =>
  * The pacman.conf lines that make the box this machine's update channel.
  * `origin` is the node's door — build it with `share_origin()`, never
  * `location` (in-app that's the webview's).
+ *
+ * **`SigLevel` is not optional to print.** Arch ships
+ * `SigLevel = Required DatabaseOptional` in `[options]`, and a repo stanza
+ * without a level of its own inherits it — so pacman demands a detached PGP
+ * signature per package, asks the node for `<pkg>.pkg.tar.zst.sig`, gets the
+ * 404 (the household repo has no PGP key, docs/talebox_release.md) and dies
+ * with `failed to commit transaction (unexpected error)` on every upgrade.
+ * `Never` is the honest level for an unsigned repo: pacman never asks for a
+ * signature it was never going to get. The trust here is the box's own TLS
+ * plus the root-signed head, checked by address before a byte leaves it.
  */
 export const pacman_snippet = (origin) =>
-	`[talebox]\nServer = ${origin}/release/arch`
+	`[talebox]\nSigLevel = Never\nServer = ${origin}/release/arch`

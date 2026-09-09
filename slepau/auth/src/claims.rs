@@ -94,10 +94,19 @@ pub struct Claim {
 	/// What an empty list means, for a `set_of`. See [`Empty`].
 	#[serde(default)]
 	pub empty: Empty,
+	/// May the household set it as everyone's default (`everyone.claims`)?
+	/// `tools` and `caps` say no: the box's own knob (`assistant.tools`) is
+	/// the one tools list on the settings page, and a grant is given to
+	/// somebody, not to whoever signs in next. A row a box already holds is
+	/// still drawn there, so it can be taken off.
+	#[serde(default = "yes")]
+	pub everyone: bool,
 	pub sentence: String,
 	#[serde(default)]
 	pub options: Vec<Option_>,
 }
+
+fn yes() -> bool { true }
 
 impl Claim {
 	/// Is this the box's own — never shown, never written by a person?

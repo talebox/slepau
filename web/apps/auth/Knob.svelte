@@ -43,6 +43,15 @@
 	const options = knob.options ?? [];
 	/** Set if this one is asked about before it goes on — a shell, say. */
 	const guard = GUARDED[knob.name];
+	/** `…called` continues the row above it: drawn attached, not as a fresh row. */
+	const attached = (knob.title ?? "").startsWith("…");
+	/**
+	 * A claims knob draws no head of its own: its group's title already says
+	 * it, and each claim inside carries its own origin and its own × — a
+	 * second `default` tag over the whole map reads like a control and turns
+	 * nothing (docs/auth_super.md, §10).
+	 */
+	const headless = knob.kind === "claims";
 
 	// `Duration` and `Size` are bound to, not dispatched from, so a local holds
 	// what they write and the page hears about it here.
@@ -114,23 +123,25 @@
 	const count_of = (v) => Math.max(0, Math.round(Number(v) || 0));
 </script>
 
-<div class="knob">
-	<div class="head">
-		<span class="title">{knob.title}</span>
-		{#if knob.origin?.from === "set"}
-			<span class="state set">set here</span>
-			<button
-				class="undo"
-				title="Back to default"
-				on:click={() => dispatch("default")}>×</button
-			>
-		{:else if knob.origin?.from === "env"}
-			<span class="state">from the box's config</span>
-		{:else}
-			<span class="state grey">default</span>
-		{/if}
-		{#if edited}<span class="state unsaved">unsaved</span>{/if}
-	</div>
+<div class="knob" class:attached>
+	{#if !headless}
+		<div class="head">
+			<span class="title">{knob.title}</span>
+			{#if knob.origin?.from === "set"}
+				<span class="state set">set here</span>
+				<button
+					class="undo"
+					title="Back to default"
+					on:click={() => dispatch("default")}>×</button
+				>
+			{:else if knob.origin?.from === "env"}
+				<span class="state">from the box's config</span>
+			{:else}
+				<span class="state grey">default</span>
+			{/if}
+			{#if edited}<span class="state unsaved">unsaved</span>{/if}
+		</div>
+	{/if}
 
 	{#if knob.sentence}<p class="hint">{knob.sentence}</p>{/if}
 
@@ -263,8 +274,8 @@
 		{/if}
 	{:else if knob.kind === "claims"}
 		<!-- The household's own row of the same editor a person's record gets:
-		     every claim, one control each, nothing typed. Titled by the knob
-		     above — **Everyone gets** — and never a count. -->
+		     every claim, one control each, nothing typed. Titled by its group —
+		     **Everyone gets** — and never a count. -->
 		<Claims
 			shape={claims_shape}
 			claims={value ?? {}}
@@ -310,6 +321,15 @@
 		flex-flow: column;
 		gap: 0.4em;
 		padding: 0.6em 0;
+	}
+	/* A continuation (`…called`) hangs under its row, not as a fresh one. */
+	.knob.attached {
+		padding-top: 0;
+		margin-left: 1.4em;
+	}
+	.knob.attached .title {
+		font-weight: normal;
+		opacity: 0.9;
 	}
 	.head {
 		display: flex;

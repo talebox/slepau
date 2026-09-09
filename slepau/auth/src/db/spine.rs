@@ -961,6 +961,32 @@ mod tests {
 		assert!(db.claims.is_empty());
 	}
 
+	/// **Un-setting the last claim is the way back.** The household page has
+	/// no × of its own — each claim carries one — so the page's save sends an
+	/// empty map, and an empty map must be *back to default*: the row drops,
+	/// not an empty object that reads `set here` forever.
+	#[test]
+	fn an_emptied_household_default_is_back_to_default() {
+		let _knobs = test_env::knobs_guard();
+		let dir = tmp("emptied");
+		let mut db = household(&dir);
+		db.set_settings("john12", 0, [("media_limit".into(), json!(1000))].into())
+			.unwrap();
+		assert!(common::knobs::turned().contains_key(crate::knobs::EVERYONE));
+
+		// The page's own shape: the map with the last claim ×'d off it.
+		db.mod_knobs("john12", "", &crate::knobs::GroupSet {
+			group: "everyone".into(),
+			values: [(crate::knobs::EVERYONE.to_owned(), json!({}))].into(),
+		})
+		.unwrap();
+		assert!(
+			!common::knobs::turned().contains_key(crate::knobs::EVERYONE),
+			"an empty map is not a turned row"
+		);
+		assert!(db.claims.is_empty(), "…and the mint path follows it");
+	}
+
 	/// **The one-time lift**: a box upgrading has its settings on the spine,
 	/// where they lived before every service needed to read one. The first
 	/// boot that knows about knobs carries them into the one store and drops

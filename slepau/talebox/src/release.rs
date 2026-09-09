@@ -119,9 +119,12 @@ async fn artifact(
 /// from the channel head. pacman asks for `talebox.db` and then for the
 /// package filename the db names; both were published by `release publish
 /// --desktop` and both are matched by the exact name the head carries, so
-/// there is no listing and no path to traverse. A `talebox.db.sig` lands
-/// here too and 404s — which `SigLevel = Optional` shrugs at; the trust
-/// story is the box's TLS plus the root-signed head (docs/talebox_release.md).
+/// there is no listing and no path to traverse. Anything ending in `.sig`
+/// 404s: this repo is unsigned on purpose, which is why the stanza a member
+/// pastes says `SigLevel = Never` — a stanza without that line inherits
+/// Arch's `Required` and breaks every upgrade over a signature that was
+/// never published. The trust story is the box's TLS plus the root-signed
+/// head (docs/talebox_release.md).
 async fn arch(method: Method, Path(file): Path<String>) -> Response {
 	let channel = match channel() {
 		Ok(v) => v,
@@ -365,8 +368,10 @@ mod tests {
 		);
 		// A node binary is not the repo's to hand out, even by its real name…
 		assert!(repo_file(&release, "talebox").is_none());
-		// …and the `.sig` pacman probes for is a routine miss
+		// …and a signature is a miss for both files, because this repo has
+		// none: the stanza says `SigLevel = Never` so pacman never asks
 		assert!(repo_file(&release, "talebox.db.sig").is_none());
+		assert!(repo_file(&release, "talebox-app-1.0.0-1-x86_64.pkg.tar.zst.sig").is_none());
 	}
 
 	#[test]

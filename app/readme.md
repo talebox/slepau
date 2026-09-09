@@ -32,7 +32,11 @@ app/
 		src/blob_cache.rs   viewed media bytes, a capped disk LRU (docs/offline.md)
 		src/notify.rs       notices: a projection of the views, budgeted and
 		                    spoken locally (docs/notifications.md)
-		src/tray.rs         the tray, and why a close is a hide — desktop only
+		src/tray/           the tray, and why a close is a hide — desktop only
+		  mod.rs            the policy: stands? then a close hides
+		  icon.rs           the icon, resampled small and rounded off
+		  sni.rs            Linux: StatusNotifierItem + dbusmenu, ours (ksni)
+		  native.rs         macOS/Windows: Tauri's own tray
 		src/bin/headless.rs app_headless — the shell minus the webview, for
 		                    `test app` (docs/app_testing.md); behind the
 		                    `headless` feature
@@ -94,12 +98,18 @@ household's pacman repo"). On a member's box, with the household's door for
 ```ini
 # /etc/pacman.conf
 [talebox]
-SigLevel = Optional TrustAll
+SigLevel = Never
 Server = https://<home>/release/arch
 ```
 
 `sudo pacman -Sy talebox-app` installs it; from then on the app updates on
 a normal `pacman -Syu`, GStreamer runtime included as real dependencies.
+
+The `SigLevel` line is not decoration: without it the stanza inherits
+Arch's `Required DatabaseOptional`, pacman asks the node for a
+`.pkg.tar.zst.sig` this repo has never had, and every upgrade ends in
+`failed to commit transaction`. The repo is unsigned on purpose — TLS plus
+the root-signed head (`docs/talebox_release.md`).
 
 ### Android (the second target — the phone is the itch)
 
@@ -484,15 +494,37 @@ another.
 ## The desktop stays up
 
 Closing the window hides it; the process keeps running behind a tray with
-two items, *Open Talebox* and *Quit*. That is not a preference — a process
-that isn't running renews no session (D7's cliff), drains no journal and
-walks no mirror, and all three are what make the app trustworthy when you
-open it again. The tray is the condition, not the decoration: if it can't be
-built (no status area, a session that doesn't do trays), nothing is
-prevented and a close quits, exactly as before. Android and iOS grow
-neither — a phone has a launcher and a task switcher, and would rather we
-didn't hold anything open. `TALEBOX_NODE`, `TALEBOX_STREAM` and `TALEBOX_BROTLI` are read as
+two items, *Open Talebox* and *Quit*, and a left click on the icon shows or
+hides the window. That is not a preference — a process that isn't running
+renews no session (D7's cliff), drains no journal and walks no mirror, and
+all three are what make the app trustworthy when you open it again. The
+tray is the condition, not the decoration: if it can't be built (no status
+area, a session that doesn't do trays), nothing is prevented and a close
+quits, exactly as before. Android and iOS grow neither — a phone has a
+launcher and a task switcher, and would rather we didn't hold anything
+open. `TALEBOX_NODE`, `TALEBOX_STREAM` and `TALEBOX_BROTLI` are read as
 defaults for a dev loop, exactly like `client`'s headless binary.
+
+**Linux's tray is ours, not Tauri's** (`src/tray/sni.rs`). Tauri's is
+libayatana-appindicator there, and it fails all three jobs at once: it
+publishes `IconName` as an absolute file path where the spec wants an icon
+*theme* name, exports no `ContextMenu`, and never forwards `Activate`. On a
+host that reads the spec literally — swaybar — that is a red `:(` that
+ignores both mouse buttons, while `TrayIconBuilder::build()` returns `Ok`
+and we happily start preventing closes. So the item and its
+com.canonical.dbusmenu are spoken directly (ksni, over the zbus notify-rust
+already pulls in): the icon travels as pixels, a left click arrives as
+`Activate`, and the menu is real for the hosts that draw menus. macOS and
+Windows keep Tauri's tray, which is the right answer there.
+
+**And the tray is no longer the only way in or out.** Some status areas can
+render an icon and still not draw its menu — swaybar's tray is `// TODO
+menu` to this day — so a second `talebox-app` raises the one already
+running and `talebox-app --quit` stops it (single-instance, registered
+first in `lib.rs`). The launcher entry is the first of those and its Quit
+action is the second (`pkg/talebox.desktop`), which puts both a right-click
+away from wherever a person starts apps. It also keeps a second core off
+the same journal, which nothing used to.
 
 The token is a file behind whatever full-disk encryption the device has —
 `client::secret`'s honest floor. Platform keystores implement the same

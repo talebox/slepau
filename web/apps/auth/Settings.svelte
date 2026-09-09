@@ -18,7 +18,13 @@
 	 * The page is already behind the super's gate in `AdminPanel.svelte`, so
 	 * there is no second one here.
 	 */
-	import { actions, refusal, GUARDED, ceiling_from } from "./store";
+	import {
+		actions,
+		refusal,
+		GUARDED,
+		ceiling_from,
+		presets_for,
+	} from "./store";
 	import Knob from "./Knob.svelte";
 	import { summary } from "./claims.js";
 	import { second_to_pretty, bytes_to_pretty } from "@utils/utils";
@@ -103,6 +109,16 @@
 			? ""
 			: t.replace(/^…/, "").replace(/^./, (c) => c.toLowerCase()) + " ";
 
+	/**
+	 * **What a ladder calls a value beats what a formatter makes of it.**
+	 *
+	 * A preset's label is the only place that knows zero means `forever` on
+	 * the activity log and the box's own day on a sign-in. Without this the
+	 * summary said `zero` for both — and `second_to_pretty(0)` is `undefined`
+	 * anyway, so the bare formatter was never going to answer it.
+	 */
+	const named = (k, v) => presets_for(k).find(([n]) => n === v)?.[1];
+
 	/** One knob's value, said. */
 	function said(k, v) {
 		switch (k.kind) {
@@ -112,7 +128,7 @@
 			case "bool":
 				return v ? "on" : "off";
 			case "secs":
-				return v ? second_to_pretty(v) : "zero";
+				return named(k, v) ?? (v ? second_to_pretty(v) : "zero");
 			case "bytes":
 				return v ? bytes_to_pretty(v) : "no limit";
 			case "count":

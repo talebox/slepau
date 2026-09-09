@@ -90,6 +90,29 @@ fn tools_is_a_list_of_names_and_empty_means_the_boxs_list() {
 	);
 }
 
+/// **The settings page keeps one tools list.** `tools` and `caps` are a
+/// person's — set on their record or their invite, never a household default:
+/// the box's own knob (`assistant.tools`) is the one tools list a keeper
+/// turns, and a grant handed to everyone — including whoever is invited
+/// next — is a door left open, not a default. `home` and the media room stay
+/// everyone's to set.
+#[test]
+fn tools_and_grants_are_a_persons_never_a_household_default() {
+	let table = table();
+	for name in ["tools", "caps"] {
+		assert!(
+			!table.of(name).unwrap().everyone,
+			"{name} is set on a person, not on the household"
+		);
+	}
+	for name in ["home", "media_limit"] {
+		assert!(
+			table.of(name).unwrap().everyone,
+			"{name} is a household default"
+		);
+	}
+}
+
 /// **The box's own, by name.** `user`, `role`, `iat` and `exp` are decided by
 /// the login and the clock; the screens never show them, and the edit door
 /// refuses them with a sentence rather than saving a claim that quietly does

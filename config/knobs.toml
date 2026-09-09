@@ -48,7 +48,6 @@ title = "Sign-ins"
 [[group]]
 name = "everyone"
 title = "Everyone gets"
-sentence = "Claims every member's token carries. Their own override these."
 
 [[group]]
 name = "models"
@@ -84,17 +83,21 @@ group = "signin"
 title = "A sign-in lasts"
 kind = "secs"
 default = 0
-sentence = "How long before somebody has to type their password again. Zero is the binary's own answer, and the box caps it at a week whatever this says."
+sentence = "How long before somebody has to type their password again. Leave it alone and it's a day; whatever you set, the box never mints more than a week."
 
 # ── Everyone gets ───────────────────────────────────────────────────────────
 
+# One knob, and it draws no head of its own — the group's title says it, and
+# each claim inside carries its own origin and its own way back. Only the
+# claims that make sense as everyone's are offered here: `config/claims.toml`
+# marks `tools` and `caps` as a person's (`everyone = false`).
 [[knob]]
 name = "everyone.claims"
 group = "everyone"
 title = "Everyone gets"
 kind = "claims"
 default = {}
-sentence = "What every member's token carries before their own record says anything."
+sentence = "What every member gets unless their own record says otherwise."
 
 # ── Models ──────────────────────────────────────────────────────────────────
 
@@ -203,7 +206,7 @@ group = "assistant"
 title = "Tools it may use"
 kind = "set_of"
 default = []
-sentence = "Every tool is on unless you turn one off. A shell is not in this list — see below."
+sentence = "Every tool is on unless you turn one off — for the whole box. Trimming one person is done on their record, under People. A shell is not in this list — see below."
 env = ["TAVLA_TOOL_WHITELIST", "TOOL_WHITELIST"]
 # Every tool the assistant has, and nothing else — `execute` is not one of
 # them here: a shell is `assistant.shell`, below, and a super's turn.

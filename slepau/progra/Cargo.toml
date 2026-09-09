@@ -26,6 +26,9 @@ serde_json.workspace = true
 
 # HTTP client (the bundle's trip into media: have → blobs → claim)
 reqwest.workspace = true
+# The keep POST's body: the multipart frame streamed around the bundle's
+# `Bytes`, never a second contiguous copy
+futures-util.workspace = true
 
 # The bundle's content address — the same hash the anchor speaks
 blake3.workspace = true

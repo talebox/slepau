@@ -266,8 +266,11 @@ async fn push(
 		));
 	};
 	let filename = bundle_filename(&name);
+	// The handle moves into `keep` (both its trips share the one buffer);
+	// the len is all the log needs after.
+	let size = bytes.len() as u64;
 	let media_id = anchor
-		.keep(&token, &filename, &bytes, &b3_hex)
+		.keep(&token, &filename, bytes, &b3_hex)
 		.await
 		.map_err(|why| {
 			(
@@ -287,13 +290,7 @@ async fn push(
 		.unwrap()
 		.set_bundle(id, header.refs, &b3_hex, &media_id)
 		.ok_or_else(nothing)?;
-	log_actor_id_bytes(
-		"progra_bundle",
-		ip.0,
-		&user_claims.user,
-		id.inner(),
-		bytes.len() as u64,
-	);
+	log_actor_id_bytes("progra_bundle", ip.0, &user_claims.user, id.inner(), size);
 	Ok(Json(PushOut {
 		id,
 		duplicate: false,

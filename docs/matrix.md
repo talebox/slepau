@@ -639,8 +639,10 @@ surfaced a family of large-file/streaming gaps, filed here the day
 they were found (source: the first real watch/rehearse run). Fixes are
 underway as a four-commit plan: entries marked **fix in flight** ride
 its first two (commit 1: honest failure semantics; commit 2: sliced
-blob door), the rest are **open**. Line numbers are from the tree at
-finding time — grep the quoted code, not the number.
+blob door), the two relatives (the bundle door, the media cap) landed
+with its fourth and are marked **fixed**, the rest are **open**. Line
+numbers are from the tree at finding time — grep the quoted code, not
+the number.
 
 - **An oversized blob rides alone into a wall it can never pass — fix
   in flight.** `client/src/batch.rs::split` (L124-141) gives a blob
@@ -675,23 +677,32 @@ finding time — grep the quoted code, not the number.
   (send.rs:282) — a refusal recorded after the walk is erased 60 s
   later.
 - **The progra bundle door is dead through nginx and buffers bundles
-  in RAM ×3 — open.** progra has no `max_body` in `config/routes.toml`
-  (L118-122), so nginx's default 1 MiB `client_max_body_size` applies
+  in RAM ×3 — fixed.** progra had no `max_body` in `config/routes.toml`
+  (L118-122), so nginx's default 1 MiB `client_max_body_size` applied
   to `POST /progra/repos/bundle`; the handler takes `Bytes` whole
-  (`slepau/progra/src/ends.rs:201`), `anchor::keep` builds a full
+  (`slepau/progra/src/ends.rs:201`), `anchor::keep` built a full
   multipart copy (`slepau/progra/src/anchor.rs:86,182-198`), and hop 3
   (anchor.rs:112-118, `bytes.to_vec()`) POSTs to kurji's media door,
-  whose own handler cap is 100 MiB — so even with nginx widened, a big
-  repo bundle can't land. dacru's `RepoShelf` reads the whole bundle
-  into RAM to post it (`dacru/src/send.rs:389-416`,
-  `client/src/conn.rs:2449`).
+  whose own handler cap was 100 MiB — so even with nginx widened, a big
+  repo bundle couldn't land. Fixed: `max_body = "200M"` opens the door
+  on every flavor, and `anchor::keep` rides one refcounted buffer — the
+  multipart frame streams around the `Bytes`, the echo moves them
+  (×3 → ×1). >200M bundles (and the frame's ~300 B under the cap)
+  still fall back to the old rungs, receipted — no sliced lane for
+  bundles, deliberately. dacru's `RepoShelf` still reads the whole
+  bundle into RAM to post it (`dacru/src/send.rs:389-416`,
+  `client/src/conn.rs:2449`) — the client's side, unchanged.
 - **`media_post`'s handler cap (100 MiB) contradicts the plane's
-  200M — open.** `MAX_ALLOWED_MEDIA_SIZE = 100 * 1024 * 1024`
+  200M — fixed.** `MAX_ALLOWED_MEDIA_SIZE = 100 * 1024 * 1024`
   (`slepau/kurji/src/ends.rs:1000`, checked mid-stream at 1049-1054)
-  vs `max_body = "200M"` — the web/app drop refuses what nginx admits.
+  vs `max_body = "200M"` — the web/app drop refused what nginx admits.
   And `POST /kurji/kurji` carries no axum `DefaultBodyLimit` (the raw
   `Body` extractor bypasses it): the handler check is the only ceiling
-  on a no-nginx door (app `--bundled`, a family box).
+  on a no-nginx door (app `--bundled`, a family box). Fixed: one
+  number — `200 * MB`, its comment naming `config/routes.toml`'s
+  `max_body` as what it must match; the mid-stream check stays the
+  no-nginx ceiling, now the plane's, and the refusal boundary rises
+  with it (so progra's echo fits everything its own door admits).
 - **nginx spools every upload to disk before kurji sees a byte —
   open.** `proxy_request_buffering` is unset (default on) across all
   flavors: every ingested byte is written to nginx's

@@ -4644,6 +4644,7 @@ dependencies = [
  "axum 0.8.9",
  "blake3",
  "common",
+ "futures-util",
  "hyper 1.11.1",
  "log",
  "rand 0.10.2",

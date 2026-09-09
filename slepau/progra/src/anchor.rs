@@ -10,12 +10,16 @@
 //!    answer in hashes, the claims door speaks media ids; kurji's own
 //!    dedup (`by_hash`) is the one door that translates: identical content
 //!    finds the existing record and answers with it, tier untouched. The
-//!    honest cost of v1 — one extra copy across loopback.
+//!    honest cost of v1 — the bytes cross loopback twice; in RAM they are
+//!    one refcounted buffer end to end.
 //! 4. `POST /claims/progra` — the reference registry, under our own
 //!    service token: this repo references that record, so GC keeps the
 //!    bytes even if the owner tidies their attic. A new bundle restates
 //!    the set and the old record's claim releases with it.
 
+use std::convert::Infallible;
+
+use axum::body::Bytes;
 use common::conf::Conf;
 
 use crate::serve::SERVICE;
@@ -56,12 +60,15 @@ impl Anchor {
 	}
 
 	/// Lands a bundle's bytes in the anchor as the user's own `kept`
-	/// record and answers the media id holding them.
+	/// record and answers the media id holding them. Takes the `Bytes`
+	/// handle itself: both trips below share the one buffer the door
+	/// received (refcounts, not copies), so a push holds a bundle in RAM
+	/// once.
 	pub async fn keep(
 		&self,
 		token: &str,
 		filename: &str,
-		bytes: &[u8],
+		bytes: Bytes,
 		b3_hex: &str,
 	) -> Result<String, String> {
 		let base = &self.base;
@@ -81,13 +88,14 @@ impl Anchor {
 			.as_array()
 			.is_some_and(|v| v.iter().any(|h| h == b3_hex));
 
-		// 2. blobs — only what's missing crosses
+		// 2. blobs — only what's missing crosses; the frame streams around
+		// the one buffer, the bundle is never copied whole again
 		if missing {
-			let m = multipart(b3_hex, filename, bytes);
+			let m = multipart(b3_hex, filename);
 			let reply: serde_json::Value =
 				as_user(self.client.post(format!("{base}/ingest/blobs")), token)
-					.header(reqwest::header::CONTENT_TYPE, m.content_type)
-					.body(m.body)
+					.header(reqwest::header::CONTENT_TYPE, m.content_type.clone())
+					.body(m.body(bytes.clone()))
 					.send()
 					.await
 					.map_err(|e| format!("couldn't reach kurji: {e}"))?
@@ -108,14 +116,18 @@ impl Anchor {
 		}
 
 		// 3. The dedup echo: same bytes to the upload door, which now finds
-		// the record the ingest birthed and names it — tier untouched.
+		// the record the ingest birthed and names it — tier untouched. The
+		// last refcount moves in whole — no copy — and the door's ceiling is
+		// the plane's 200M (kurji's `media_post`), the same cap as our own
+		// door, so what we admitted lands; the ladder catches what any hop
+		// refuses.
 		let record: serde_json::Value =
 			as_user(self.client.post(format!("{base}/kurji")), token)
 				.header(
 					reqwest::header::CONTENT_DISPOSITION,
 					format!("attachment; filename=\"{filename}\""),
 				)
-				.body(bytes.to_vec())
+				.body(bytes)
 				.send()
 				.await
 				.map_err(|e| format!("couldn't reach kurji: {e}"))?
@@ -172,29 +184,40 @@ impl Anchor {
 	}
 }
 
+/// The multipart frame, split around the payload so the payload is never
+/// copied into it.
 struct Multipart {
 	content_type: String,
-	body: Vec<u8>,
+	prologue: Vec<u8>,
+	epilogue: Vec<u8>,
+}
+
+impl Multipart {
+	/// The frame and the payload as one streamed body — prologue, the
+	/// `Bytes` themselves (a refcount, not a copy), epilogue.
+	fn body(self, bytes: Bytes) -> reqwest::Body {
+		reqwest::Body::wrap_stream(futures_util::stream::iter([
+			Ok::<Bytes, Infallible>(self.prologue.into()),
+			Ok(bytes),
+			Ok(self.epilogue.into()),
+		]))
+	}
 }
 
 /// One part, framed the way the blobs door reads it: the part's name is
 /// the blake3, the filename rides along for the record's name. Hand-rolled
-/// like the client core's (`client::batch::multipart`).
-fn multipart(b3_hex: &str, filename: &str, bytes: &[u8]) -> Multipart {
+/// like the client core's (`client::batch::multipart`), but in two pieces
+/// — the ~300 B of framing are the only bytes built here.
+fn multipart(b3_hex: &str, filename: &str) -> Multipart {
 	let boundary = format!("progra-{:032x}", rand::random::<u128>());
-	let mut body = Vec::with_capacity(bytes.len() + 256);
-	body.extend_from_slice(
-		format!(
+	Multipart {
+		content_type: format!("multipart/form-data; boundary={boundary}"),
+		prologue: format!(
 			"--{boundary}\r\ncontent-disposition: form-data; name=\"{b3_hex}\"; \
 			 filename=\"{filename}\"\r\ncontent-type: application/octet-stream\r\n\r\n"
 		)
-		.as_bytes(),
-	);
-	body.extend_from_slice(bytes);
-	body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-	Multipart {
-		content_type: format!("multipart/form-data; boundary={boundary}"),
-		body,
+		.into_bytes(),
+		epilogue: format!("\r\n--{boundary}--\r\n").into_bytes(),
 	}
 }
 
@@ -204,8 +227,12 @@ mod tests {
 
 	#[test]
 	fn the_part_is_named_by_hash_and_carries_the_filename() {
-		let m = multipart(&"a".repeat(64), "repo.bundle", b"BYTES");
-		let text = String::from_utf8_lossy(&m.body);
+		let m = multipart(&"a".repeat(64), "repo.bundle");
+		let text = format!(
+			"{}BYTES{}",
+			String::from_utf8_lossy(&m.prologue),
+			String::from_utf8_lossy(&m.epilogue)
+		);
 		assert!(text.contains(&format!("name=\"{}\"", "a".repeat(64))));
 		assert!(text.contains("filename=\"repo.bundle\""));
 		assert!(text.contains("BYTES"));
@@ -215,5 +242,96 @@ mod tests {
 			.unwrap();
 		assert!(text.starts_with(&format!("--{boundary}\r\n")));
 		assert!(text.ends_with(&format!("\r\n--{boundary}--\r\n")));
+	}
+
+	/// The whole trip against a pretend kurji: the blobs frame arrives with
+	/// the payload whole inside it, and the echo's body is byte-for-byte
+	/// the bundle — identity preserved through the de-copied path.
+	#[tokio::test]
+	async fn the_frame_and_the_echo_carry_the_bundle_untouched() {
+		use std::sync::{Arc, Mutex};
+
+		use axum::{Json, Router, http::HeaderMap, routing::post};
+
+		// Not valid UTF-8, so any string-y handling on the way would corrupt it
+		let payload = Bytes::from(
+			(0..64 * 1024u32)
+				.map(|i| (i % 251) as u8)
+				.collect::<Vec<u8>>(),
+		);
+		let b3_hex = blake3::hash(&payload).to_hex().to_string();
+
+		let blobs_seen: Arc<Mutex<Option<(String, Vec<u8>)>>> = Default::default();
+		let echo_seen: Arc<Mutex<Option<Vec<u8>>>> = Default::default();
+
+		let app = Router::new()
+			.route("/ingest/have", {
+				let hex = b3_hex.clone();
+				post(move || async move { Json(serde_json::json!({ "missing": [hex] })) })
+			})
+			.route("/ingest/blobs", {
+				let hex = b3_hex.clone();
+				let seen = blobs_seen.clone();
+				post(move |headers: HeaderMap, body: Bytes| async move {
+					let ct = headers
+						.get(axum::http::header::CONTENT_TYPE)
+						.and_then(|v| v.to_str().ok())
+						.unwrap_or_default()
+						.to_string();
+					*seen.lock().unwrap() = Some((ct, body.to_vec()));
+					Json(serde_json::json!({ "landed": [hex] }))
+				})
+			})
+			.route("/kurji", {
+				let seen = echo_seen.clone();
+				post(move |body: Bytes| async move {
+					*seen.lock().unwrap() = Some(body.to_vec());
+					Json(serde_json::json!({ "id": "vovab_kimuk" }))
+				})
+			});
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let base = format!("http://{}", listener.local_addr().unwrap());
+		tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+		let anchor = Anchor {
+			base,
+			client: reqwest::Client::new(),
+		};
+		let id = anchor
+			.keep("a-token", "repo.bundle", payload.clone(), &b3_hex)
+			.await
+			.expect("keep lands");
+		assert_eq!(id, "vovab_kimuk");
+
+		let (content_type, blobs_body) = blobs_seen
+			.lock()
+			.unwrap()
+			.take()
+			.expect("the blobs door was knocked");
+		let boundary = content_type
+			.strip_prefix("multipart/form-data; boundary=")
+			.expect("multipart content-type");
+		// The frame is intact around the payload: part headers up to the
+		// blank line, the bytes whole, then the closing boundary.
+		let head_end = blobs_body
+			.windows(4)
+			.position(|w| w == b"\r\n\r\n")
+			.expect("part headers end")
+			+ 4;
+		let tail = format!("\r\n--{boundary}--\r\n").into_bytes();
+		assert!(blobs_body.starts_with(format!("--{boundary}\r\n").as_bytes()));
+		assert!(blobs_body.ends_with(&tail));
+		assert_eq!(
+			&blobs_body[head_end..blobs_body.len() - tail.len()],
+			&payload[..],
+			"the payload crossed whole inside the frame"
+		);
+
+		let echoed = echo_seen.lock().unwrap().take().expect("the echo crossed");
+		assert_eq!(
+			&echoed[..],
+			&payload[..],
+			"the echo's body is the bundle, byte for byte"
+		);
 	}
 }

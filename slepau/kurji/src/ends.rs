@@ -997,7 +997,13 @@ pub async fn media_post(
 	}
 
 	const MB: u64 = 1024 * 1024;
-	const MAX_ALLOWED_MEDIA_SIZE: u64 = 100 * MB;
+	// One number with the plane's: must match `config/routes.toml`'s
+	// `max_body = "200M"` (nginx's M is MiB). On a no-nginx door (the app
+	// `--bundled`, a family box) this mid-stream check is the only ceiling
+	// — the raw `Body` extractor bypasses axum's `DefaultBodyLimit` — and
+	// progra's bundle echo rides this door too, so bundles up to the
+	// plane's cap land natively.
+	const MAX_ALLOWED_MEDIA_SIZE: u64 = 200 * MB;
 
 	let stats = db.read().unwrap().user_stats(&user_claims.user);
 	// info!(

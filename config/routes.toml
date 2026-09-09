@@ -120,6 +120,8 @@ port = 4010
 node = true
 # Code hosting: refs + objects over the anchor. A shim, deliberately.
 optional = true
+# Bundles are whole repos on one POST — nginx's default 1M would 413 them all.
+max_body = "200M"
 
 # The front door: the default_server / `talebox` host, in the path shape.
 # The union of what `talebox.conf` and `monolithic.conf` exposed by hand,

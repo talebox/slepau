@@ -634,6 +634,25 @@ pub async fn vocabulary(
 	Json(json!(db.read().unwrap().vocabulary(&user_claims.user)))
 }
 
+/// `GET /marks` — the librarian's own scores in bulk, word-major, plus
+/// the colours block: the snapshot the room evaluates view-filters from
+/// locally (`docs/room.md` §2). `{words: [{word, kind, marks: [[media
+/// id, score, told]]}], colours: [[media id, anchor, purity]]}` —
+/// scoped to the asker, floored at the widest detent, scores at two
+/// decimals. One read of the index and `told`, one pass over the
+/// sidecar; never a model call, never the network. ~0.7–1.5 MB raw at
+/// 10 k records and nginx compresses it 5–10×, so no pagination — the
+/// `after` seam is named in [`crate::db::DB::marks`] if a corpus ever
+/// outgrows one answer.
+pub async fn marks(
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Json<resolve::Marks> {
+	let db = db.read().unwrap();
+	let vecs = db.vectors(&crate::serve::conf().db_path);
+	Json(db.marks(&user_claims.user, &vecs))
+}
+
 // ── the device profile ─────────────────────────────────────────────────────
 
 /// `GET /devices` — every machine's placard the asker owns any of: what
@@ -800,6 +819,186 @@ mod tests {
 		let (status, why) = ask(too_many).await.unwrap_err();
 		assert_eq!(status, StatusCode::BAD_REQUEST);
 		assert!(why.contains("words to colour at once"), "{why}");
+	}
+
+	/// Two people's marks in one box: anna's records wear a judged label
+	/// (0.72), a rule (`camera`, 1.0), her own words (a told label, a
+	/// person, a tucked pile), the two detents rounding must not break
+	/// (0.8, 0.6), and one render under the widest floor (0.005). bob owns
+	/// one record with its own 0.9 render — the fence the door must never
+	/// leak through.
+	fn marks_db() -> LockedAtomic<DB> {
+		let mut db = DB::default();
+		let (a, b, c, d) = (
+			"aa".repeat(32),
+			"bb".repeat(32),
+			"cc".repeat(32),
+			"dd".repeat(32),
+		);
+		let fact = |name: &str, media: &str, owner: &str| Facts {
+			kind: "image".into(),
+			name: name.into(),
+			media: media.into(),
+			owners: [owner.to_string()].into(),
+			..Default::default()
+		};
+		let mut new = BTreeMap::new();
+		new.insert(a.clone(), fact("receipt.jpg", "id_a", "anna"));
+		new.insert(b.clone(), fact("receipt2.jpg", "id_b", "anna"));
+		let mut camera = fact("dscn001.jpg", "id_c", "anna");
+		camera.labels = ["camera".to_string()].into(); // the rule that fired
+		new.insert(c.clone(), camera);
+		new.insert(d.clone(), fact("bobs.jpg", "id_d", "bob"));
+		db.replace_facts(new);
+		db.set_labels(
+			[
+				(
+					"finances/receipts".to_string(),
+					[(a.clone(), 0.72f32), (d.clone(), 0.9)].into(),
+				),
+				("certain".to_string(), [(a.clone(), 0.8f32)].into()),
+				("likely".to_string(), [(b.clone(), 0.6f32)].into()),
+				("dust".to_string(), [(b.clone(), 0.005f32)].into()),
+			]
+			.into(),
+		);
+		db.set_events([("wedding".to_string(), [(a.clone(), 0.65f32)].into())].into());
+		db.correct(
+			"anna",
+			&[b.clone()],
+			None,
+			"these are receipts too",
+			told::Said {
+				label: Some("finances/receipts"),
+				..Default::default()
+			},
+			7,
+		)
+		.unwrap();
+		db.correct(
+			"anna",
+			&[a.clone()],
+			None,
+			"Rosa is in this one",
+			told::Said {
+				person: Some("rosa"),
+				..Default::default()
+			},
+			8,
+		)
+		.unwrap();
+		db.correct(
+			"anna",
+			&[b],
+			None,
+			"tuck these away",
+			told::Said {
+				shelf: Some("tuck"),
+				..Default::default()
+			},
+			9,
+		)
+		.unwrap();
+		Arc::new(RwLock::new(db))
+	}
+
+	/// The marks door, through the same serializer the wire uses — the
+	/// f32 formatting (two decimals, `0.72` and never `0.7200000286`) is
+	/// part of what's under test.
+	async fn ask_marks(db: &LockedAtomic<DB>, user: &str) -> Value {
+		let answer = marks(
+			Extension(db.clone()),
+			Extension(UserClaims {
+				user: user.into(),
+				..Default::default()
+			}),
+		)
+		.await
+		.0;
+		serde_json::from_str(&serde_json::to_string(&answer).unwrap()).unwrap()
+	}
+
+	/// **The room's snapshot, whole** (`docs/room.md` §2): every kind
+	/// word-major in (kind, word) order, marks strongest first with the
+	/// told bit — a person's word `true`, a rule's 1.0 and every render
+	/// `false` — the shelf as three words, the 0.005 render under the
+	/// widest floor absent, the empty `system` shelf omitted, and no
+	/// colours because nothing here was ever swept.
+	#[tokio::test]
+	async fn the_marks_door_ships_every_kind_word_major_with_the_told_bit() {
+		let v = ask_marks(&marks_db(), "anna").await;
+		assert_eq!(
+			v,
+			json!({
+				"words": [
+					{"word": "wedding", "kind": "event",
+						"marks": [["id_a", 0.65, false]]},
+					{"word": "camera", "kind": "label",
+						"marks": [["id_c", 1.0, false]]},
+					{"word": "certain", "kind": "label",
+						"marks": [["id_a", 0.8, false]]},
+					{"word": "finances/receipts", "kind": "label",
+						"marks": [["id_b", 1.0, true], ["id_a", 0.72, false]]},
+					{"word": "likely", "kind": "label",
+						"marks": [["id_b", 0.6, false]]},
+					{"word": "rosa", "kind": "person",
+						"marks": [["id_a", 1.0, true]]},
+					{"word": "keep", "kind": "shelf",
+						"marks": [["id_a", 1.0, false], ["id_c", 1.0, false]]},
+					{"word": "tuck", "kind": "shelf",
+						"marks": [["id_b", 1.0, true]]},
+				],
+				"colours": [],
+			}),
+		);
+	}
+
+	/// The fence, both ways: bob's answer is his one record and nothing
+	/// of anna's — and anna's answer never carries his.
+	#[tokio::test]
+	async fn marks_are_owner_scoped_both_ways() {
+		let db = marks_db();
+		let bob = ask_marks(&db, "bob").await;
+		assert_eq!(
+			bob["words"],
+			json!([
+				{"word": "finances/receipts", "kind": "label",
+					"marks": [["id_d", 0.9, false]]},
+				{"word": "keep", "kind": "shelf",
+					"marks": [["id_d", 1.0, false]]},
+			]),
+			"bob sees his one record and none of anna's"
+		);
+		let anna = serde_json::to_string(&ask_marks(&db, "anna").await).unwrap();
+		assert!(!anna.contains("id_d"), "anna never sees bob's: {anna}");
+		let carol = ask_marks(&db, "carol").await;
+		assert_eq!(
+			carol,
+			json!({"words": [], "colours": []}),
+			"no owned records is no words at all, not somebody else's"
+		);
+	}
+
+	/// The client prices the detents itself, so a stored f32 `0.8`/`0.6`
+	/// — which carry sub-decimal noise — must still clear `>= 0.8` /
+	/// `>= 0.6` after the two-decimal trip, and the widest detent is the
+	/// floor: a 0.005 render is not a mark.
+	#[tokio::test]
+	async fn a_rounded_score_still_clears_its_detent_and_the_floor_holds() {
+		let v = ask_marks(&marks_db(), "anna").await;
+		let words = v["words"].as_array().unwrap();
+		let score_of = |word: &str| {
+			words.iter().find(|w| w["word"] == word).unwrap()["marks"][0][1]
+				.as_f64()
+				.unwrap()
+		};
+		assert!(score_of("certain") >= 0.8, "{}", score_of("certain"));
+		assert!(score_of("likely") >= 0.6, "{}", score_of("likely"));
+		assert_eq!(score_of("finances/receipts"), 1.0, "strongest first");
+		assert!(
+			words.iter().all(|w| w["word"] != "dust"),
+			"under the widest floor there is no mark and no word"
+		);
 	}
 
 	fn body(text: &str, label: Option<&str>) -> CorrectBody {

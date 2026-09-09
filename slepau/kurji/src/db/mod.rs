@@ -20,6 +20,7 @@ pub mod blobs;
 pub mod def;
 pub mod extract;
 pub mod facts;
+pub mod facts_mine;
 pub mod meta;
 pub mod oplog;
 pub mod plan;

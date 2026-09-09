@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::{
 	DB, MediaId,
+	facts::MAX_PAGE,
 	views::{
 		Buckets, FenceInResult, Filter, IdsFor, Layout, MAX_CANDIDATE_IDS, Membership, Order,
 		Refusal, View, ViewId, answered, auth_cookie, lanli_resolve, lanli_say, meaning_of,
@@ -559,6 +560,59 @@ pub async fn views_counts(
 		&ask,
 	);
 	Ok(Json(counts))
+}
+
+/// The snapshot doors' one query shape: resume strictly past `after`
+/// (a media id), `limit` rows at most (default and cap: the facts
+/// feed's page).
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct FactsMineQuery {
+	after: Option<MediaId>,
+	limit: Option<usize>,
+}
+
+/// `GET /kurji/facts/mine?after=<id>&limit=` — every owned record's
+/// local facts, paged (`docs/room.md` §2): the snapshot the room's
+/// engine evaluates local filters over, so a hover never rides the
+/// network. Ordinary login, like the views — the librarian's own feed
+/// (`GET /facts`) stays whole-box and gated.
+pub async fn facts_mine(
+	Query(query): Query<FactsMineQuery>,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user): Extension<UserClaims>,
+) -> Result<impl IntoResponse, Response> {
+	if let Some(r) = login_required(&user) {
+		return Err(r);
+	}
+	let limit = query.limit.unwrap_or(MAX_PAGE);
+	Ok(Json(db.read().unwrap().facts_mine_page(
+		&user.user,
+		query.after,
+		limit,
+	)))
+}
+
+/// `GET /kurji/facts/places?after=<id>&limit=` — where the asker's
+/// records live and when a machine last wrote them (`docs/room.md` §2):
+/// the tree layout, the machine strip, the mtime clock and the resolve
+/// readout. One tree walk per request, built once and paged
+/// ([`DB::facts_places_page`]) — the client pulls this lazily and
+/// rarely, so the walk is paid on ask.
+pub async fn facts_places(
+	Query(query): Query<FactsMineQuery>,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user): Extension<UserClaims>,
+) -> Result<impl IntoResponse, Response> {
+	if let Some(r) = login_required(&user) {
+		return Err(r);
+	}
+	let limit = query.limit.unwrap_or(MAX_PAGE);
+	Ok(Json(db.read().unwrap().facts_places_page(
+		&user.user,
+		query.after,
+		limit,
+	)))
 }
 
 #[cfg(test)]
@@ -1308,5 +1362,205 @@ mod tests {
 		.map(IntoResponse::into_response)
 		.unwrap_err();
 		assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+	}
+
+	// ── the snapshot doors (`docs/room.md` §2) ──────────────────────
+
+	/// Two owned records — a hand drop and a stowed ingest with a tree
+	/// path — and a neighbour's, which must never show: the fixture both
+	/// door tests read.
+	fn snapshot_db() -> LockedAtomic<DB> {
+		use crate::db::tree::{EntryKind, Stat, Tree};
+		let db = test_db();
+		{
+			let mut db = db.write().unwrap();
+			db.add(
+				crate::db::Media {
+					id: 1u64.into(),
+					name: "photo.jpg".into(),
+					meta: crate::db::meta::FileMeta::from(&vec![1u8]),
+					arrival: Some(crate::db::Arrival::dropped("b1")),
+					..Default::default()
+				},
+				"john".into(),
+			);
+			db.add(
+				crate::db::Media {
+					id: 2u64.into(),
+					name: "notes.txt".into(),
+					meta: crate::db::meta::FileMeta::from(&vec![2u8]),
+					counted: false,
+					arrival: Some(crate::db::Arrival::ingested("r1")),
+					..Default::default()
+				},
+				"john".into(),
+			);
+			db.add(
+				crate::db::Media {
+					id: 3u64.into(),
+					meta: crate::db::meta::FileMeta::from(&vec![3u8]),
+					..Default::default()
+				},
+				"bob".into(),
+			);
+			// The ingest's spot in the tree: 7 s, in the entry's nanoseconds.
+			let b3 = db
+				.get(2u64.into())
+				.unwrap()
+				.read()
+				.unwrap()
+				.meta
+				.b3()
+				.unwrap();
+			let dir = db
+				.tree_mut()
+				.ensure_path(Tree::root(), ["hosts", "laptop", "notes"], "john")
+				.unwrap();
+			db.tree_mut()
+				.upsert(
+					dir,
+					"notes.txt",
+					Stat {
+						kind: EntryKind::File,
+						blob: Some(b3),
+						size: 1,
+						mtime: 7 * 1_000_000_000,
+					},
+					"john",
+				)
+				.unwrap();
+		}
+		db
+	}
+
+	/// `GET /facts/mine`: every owned record's local facts, ascending by
+	/// id, the shapes of `docs/room.md` §2 — and nobody else's rows.
+	#[tokio::test]
+	async fn facts_mine_answers_own_rows_in_room_shape() {
+		let db = snapshot_db();
+		let page = |after: Option<u64>, limit: Option<usize>, who: &'static str| {
+			let db = db.clone();
+			async move {
+				let r = facts_mine(
+					Query(FactsMineQuery {
+						after: after.map(MediaId::from),
+						limit,
+					}),
+					Extension(db),
+					Extension(user(who)),
+				)
+				.await
+				.map(IntoResponse::into_response)
+				.unwrap();
+				body_json(r).await
+			}
+		};
+
+		let v = page(None, None, "john").await;
+		let rows = v["rows"].as_array().unwrap();
+		assert_eq!(rows.len(), 2, "john's two, never bob's: {v:#}");
+		assert_eq!(v["more"], json!(false));
+
+		let drop = &rows[0];
+		assert_eq!(drop["id"], json!(MediaId::from(1u64).to_quint()));
+		assert_eq!(drop["name"], "photo.jpg");
+		assert_eq!(drop["kind"], "image", "the server's own eight-word call");
+		assert_eq!(drop["counted"], json!(true));
+		assert_eq!(drop["arrival"]["how"], "drop");
+		assert_eq!(drop["arrival"]["batch"], "b1");
+		assert_eq!(drop["size"], json!(1));
+		assert!(drop["created"].as_u64().unwrap() > 0);
+		assert_eq!(drop["b3"].as_str().unwrap().len(), 64, "lowercase hex");
+		assert!(drop.get("taken").is_none(), "undated is absent, not null");
+		assert!(drop.get("w").is_none(), "no probe, no dimensions");
+
+		let stowed = &rows[1];
+		assert_eq!(stowed["kind"], "text");
+		assert_eq!(
+			stowed["counted"],
+			json!(false),
+			"the raw fact, not the counter"
+		);
+		assert_eq!(stowed["arrival"]["how"], "ingest");
+
+		// The cursor: one row a page, strictly past `after`.
+		let first = page(None, Some(1), "john").await;
+		assert_eq!(first["rows"].as_array().unwrap().len(), 1);
+		assert_eq!(first["more"], json!(true), "a full page was cut");
+		let rest = page(Some(1), Some(1), "john").await;
+		assert_eq!(
+			rest["rows"][0]["id"],
+			json!(MediaId::from(2u64).to_quint()),
+			"excludes the cursor itself"
+		);
+		assert_eq!(rest["more"], json!(false));
+
+		// bob sees his own row and none of john's.
+		let bobs = page(None, None, "bob").await;
+		let rows = bobs["rows"].as_array().unwrap();
+		assert_eq!(rows.len(), 1);
+		assert_eq!(rows[0]["id"], json!(MediaId::from(3u64).to_quint()));
+
+		// …and the logged-out see nothing at all.
+		let err = facts_mine(
+			Query(FactsMineQuery::default()),
+			Extension(db),
+			Extension(user("public")),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap_err();
+		assert_eq!(err.status(), StatusCode::UNAUTHORIZED);
+	}
+
+	/// `GET /facts/places`: only records the tree names, their paths and
+	/// the mtime clock in seconds — the same reading the `mtime` filter
+	/// answers by.
+	#[tokio::test]
+	async fn facts_places_answers_paths_and_the_mtime_clock_in_seconds() {
+		let db = snapshot_db();
+		let r = facts_places(
+			Query(FactsMineQuery::default()),
+			Extension(db.clone()),
+			Extension(user("john")),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		let v = body_json(r).await;
+		let rows = v["rows"].as_array().unwrap();
+		assert_eq!(rows.len(), 1, "the loose drop has no row: {v:#}");
+		assert_eq!(rows[0]["id"], json!(MediaId::from(2u64).to_quint()));
+		assert_eq!(rows[0]["paths"], json!(["hosts/laptop/notes/notes.txt"]));
+		assert_eq!(rows[0]["mtime"], json!(7), "seconds on the wire, ns inside");
+		assert_eq!(v["more"], json!(false));
+
+		// A cursor past the one row: an empty page, honestly finished.
+		let r = facts_places(
+			Query(FactsMineQuery {
+				after: Some(2u64.into()),
+				limit: None,
+			}),
+			Extension(db.clone()),
+			Extension(user("john")),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		let v = body_json(r).await;
+		assert!(v["rows"].as_array().unwrap().is_empty());
+		assert_eq!(v["more"], json!(false));
+
+		// bob's tree is his own: john's entry never names his row.
+		let r = facts_places(
+			Query(FactsMineQuery::default()),
+			Extension(db),
+			Extension(user("bob")),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		let v = body_json(r).await;
+		assert!(v["rows"].as_array().unwrap().is_empty(), "{v:#}");
 	}
 }

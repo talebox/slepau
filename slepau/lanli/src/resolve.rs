@@ -31,14 +31,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use smuni::judgment::Judgment;
 
 use crate::{
 	db::{B3, Card, DB},
 	judge::{Placard, Shelf},
-	near::{Near, Vectors},
+	near::{Near, Vectors, anchor_of},
 	search, tier2,
 };
 
@@ -137,6 +137,33 @@ pub fn rank_scores(sets: &[BTreeMap<B3, f32>]) -> BTreeMap<B3, f32> {
 	}
 	out
 }
+
+/// One word of `GET /marks` — everything the box believes wears `word`,
+/// as `[media id, score, told]` rows, strongest first.
+#[derive(Serialize, Debug)]
+pub struct MarkWord {
+	pub word: String,
+	/// `label`, `person`, `event` or `shelf`.
+	pub kind: &'static str,
+	pub marks: Vec<(String, f32, bool)>,
+}
+
+/// The whole `GET /marks` answer — the librarian's half of the room's
+/// snapshot (`docs/room.md` §2).
+#[derive(Serialize, Debug)]
+pub struct Marks {
+	pub words: Vec<MarkWord>,
+	/// `[media id, anchor key, purity]` for every owned record with a
+	/// vector — `POST /colours`' records computation, every owned id in
+	/// one pass. No vector is no row: "not swept", never "no colour".
+	pub colours: Vec<(String, &'static str, f32)>,
+}
+
+/// Two decimals, half away from zero — the wire's precision
+/// (`docs/room.md` §2, "scores 2 dp"). The detents must survive the
+/// trip: an f32 `0.6` or `0.8` re-rounds to itself, so a stored `0.6`
+/// still answers `>= 0.6` on the client's side of the wire.
+fn round2(score: f32) -> f32 { (score * 100.0).round() / 100.0 }
 
 impl DB {
 	/// Every media id the asker owns that matches every filter. An empty
@@ -587,6 +614,91 @@ impl DB {
 				.cmp(&(b["filter"]["type"].as_str(), b["filter"]["value"].as_str()))
 		});
 		out
+	}
+
+	/// `GET /marks` — the librarian's marks in bulk, word-major: the
+	/// snapshot half the room evaluates its view-filters from locally
+	/// (`docs/room.md` §2), [`Self::vocabulary`]'s walk answering
+	/// `(media id, score, told)` rows instead of counts. Scoped to the
+	/// asker like every door here, and never a model call.
+	///
+	/// **Floored at [`WIDEST`]**, not the facet floor: the client prices
+	/// all three detents (0.80 · 0.60 · 0.01) itself. `told` is a
+	/// person's own word naming that record for that word — a rule's 1.0
+	/// stays `told: false`. Person is told-only by construction
+	/// (`docs/faces.md`); the shelf answers as three words
+	/// (`keep`/`tuck`/`system`) exactly as a shelf filter resolves
+	/// ([`Self::shelf_scored`] — `keep` is the complement, so every
+	/// owned record not shelved elsewhere wears it at 1.0). A word with
+	/// no surviving marks after scoping and the floor is omitted; words
+	/// sort by (kind, word) and marks strongest first, ties by id —
+	/// [`Self::members`]' convention, so the wire is stable.
+	///
+	/// ~0.7–1.5 MB raw at 10 k records, 5–10× smaller once nginx
+	/// compresses it (`docs/room.md` §2's sizes). The walk is in-memory
+	/// cheap, so no pagination — if a corpus ever outgrows one answer,
+	/// an `after` cursor over (kind, word) is the seam.
+	pub fn marks(&self, user: &str, vecs: &Vectors) -> Marks {
+		let mut names: BTreeSet<(&'static str, &str)> = BTreeSet::new();
+		names.extend(self.labels().keys().map(|n| ("label", n.as_str())));
+		names.extend(self.rule_labels().keys().map(|n| ("label", n.as_str())));
+		names.extend(self.events().keys().map(|n| ("event", n.as_str())));
+		for t in self.told().values() {
+			for (kind, name) in [
+				("label", t.label.as_deref()),
+				("person", t.person.as_deref()),
+				("event", t.event.as_deref()),
+			] {
+				if let Some(name) = name.filter(|n| !n.is_empty()) {
+					names.insert((kind, name));
+				}
+			}
+		}
+		names.extend([("shelf", "keep"), ("shelf", "tuck"), ("shelf", "system")]);
+		let mut words = Vec::new();
+		for (kind, name) in names {
+			let scored = match kind {
+				"label" => self.label_scored(name, WIDEST),
+				"event" => self.event_scored(name, WIDEST),
+				"person" => self.person_scored(name),
+				_ => self.shelf_scored(name, WIDEST),
+			};
+			let field: fn(&crate::told::Told) -> Option<&str> = match kind {
+				"label" => |t| t.label.as_deref(),
+				"event" => |t| t.event.as_deref(),
+				"person" => |t| t.person.as_deref(),
+				_ => |t| t.shelf.as_deref(),
+			};
+			let told = self.told_members_named(field, name);
+			let mut marks: Vec<(String, f32, bool)> = scored
+				.iter()
+				.filter_map(|(b3, score)| {
+					self
+						.get(b3)
+						.filter(|f| f.owners.contains(user))
+						.map(|f| (f.media.clone(), round2(*score), told.contains(b3)))
+				})
+				.collect();
+			if marks.is_empty() {
+				continue;
+			}
+			marks.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+			words.push(MarkWord {
+				word: name.to_string(),
+				kind,
+				marks,
+			});
+		}
+		let mut colours: Vec<(String, &'static str, f32)> = self
+			.facts_iter()
+			.filter(|(_, f)| f.owners.contains(user))
+			.filter_map(|(b3, f)| {
+				let p = vecs.get(b3).and_then(|v| anchor_of(&v))?;
+				Some((f.media.clone(), p.anchor, round2(p.purity)))
+			})
+			.collect();
+		colours.sort_by(|a, b| a.0.cmp(&b.0));
+		Marks { words, colours }
 	}
 }
 
@@ -1620,6 +1732,38 @@ mod tests {
 		assert!(
 			ask("tuck").contains(&"id_tu1".to_string()),
 			"its pile stands"
+		);
+	}
+
+	// ── the marks door (`docs/room.md` §2) ───────────────────────
+
+	/// The colours block — `/colours`' records computation for every
+	/// owned record in one pass: a vector places against the fixed basis,
+	/// a record with none is absent ("not swept", never "no colour"), and
+	/// a housemate's record never rides along. The words half lives with
+	/// the door's own tests (`crate::ends`); this one holds the vector
+	/// path, which the handler can only reach through a sidecar file.
+	#[test]
+	fn marks_carry_a_colour_for_every_owned_vectored_record() {
+		let db = seeded();
+		let (finances, music) = (crate::near::ANCHORS[0], crate::near::ANCHORS[3]);
+		let vecs = Vectors::held(
+			[
+				// anna's — the finances anchor's own phrase, so the anchor
+				// is certain by construction
+				("aa".repeat(32), smuni::embed::embed(finances.1)),
+				// bob's — never in anna's answer
+				("cc".repeat(32), smuni::embed::embed(music.1)),
+			]
+			.into(),
+		);
+		let m = db.marks("anna", &vecs);
+		assert_eq!(m.colours.len(), 1, "bb has no vector and cc isn't anna's");
+		let (id, anchor, purity) = &m.colours[0];
+		assert_eq!((id.as_str(), *anchor), ("id_a", "finances"));
+		assert!(
+			(0.9..=1.0).contains(purity),
+			"the basis's own phrase is nearly pure, and rounded: {purity}"
 		);
 	}
 }

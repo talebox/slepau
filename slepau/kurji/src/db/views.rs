@@ -111,6 +111,10 @@ pub struct Membership {
 	/// until M3's canonical `tree/` lands), by reference: the actual
 	/// folder, whole, never copied.
 	pub folders: Vec<String>,
+	/// `folders`' subtractive twin (`docs/room.md` §5): a record with any
+	/// tree path under one of these sits outside the view entirely,
+	/// whatever the groups and `folders` said — the resolve readout's ×.
+	pub folders_out: Vec<String>,
 }
 
 ///
@@ -163,6 +167,10 @@ pub enum Filter {
 	/// the `hosts/<machine>/…` path the tree already keys everything by.
 	/// A fact about how it got here, so a drop can't rewrite it.
 	Machine(String),
+	/// media resolves — [`DB::on_the_counter`]'s word: `true` is the
+	/// counter (the gallery), `false` is the attic. The old counter-only
+	/// gallery becomes a chip on the one universe (`docs/room.md` §5).
+	Counted(bool),
 	/// "Like this" — an item, a word, or a whole place to be near
 	/// (`docs/kurji.md`, item 10). lanli resolves it, off the vectors it
 	/// keeps: the clause goes out as `{"near": {"seed", "threshold"?}}`
@@ -208,6 +216,7 @@ enum FilterWire {
 	Text(Scored),
 	Shelf(Scored<ShelfFacet>),
 	Machine(String),
+	Counted(bool),
 	Near {
 		seed: Seed,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -240,6 +249,7 @@ impl From<FilterWire> for Filter {
 			FilterWire::Text(s) => Filter::Text(s),
 			FilterWire::Shelf(s) => Filter::Shelf(s),
 			FilterWire::Machine(m) => Filter::Machine(m),
+			FilterWire::Counted(c) => Filter::Counted(c),
 			FilterWire::Near { seed, threshold } => Filter::Near { seed, threshold },
 		}
 	}
@@ -268,6 +278,7 @@ impl<'a> TryFrom<&'a Filter> for FilterWire {
 			Filter::Text(s) => FilterWire::Text(s.clone()),
 			Filter::Shelf(s) => FilterWire::Shelf(s.clone()),
 			Filter::Machine(m) => FilterWire::Machine(m.clone()),
+			Filter::Counted(c) => FilterWire::Counted(*c),
 			Filter::Near { seed, threshold } => FilterWire::Near {
 				seed: seed.clone(),
 				threshold: *threshold,
@@ -315,6 +326,7 @@ impl Filter {
 				| Filter::Arrival(_)
 				| Filter::Batch(_)
 				| Filter::Machine(_)
+				| Filter::Counted(_)
 				| Filter::Unknown(_)
 		)
 	}
@@ -431,6 +443,7 @@ impl Filter {
 			Filter::Arrival(how) => media.arrival.as_ref().is_some_and(|a| a.how == *how),
 			Filter::Batch(b) => media.arrival.as_ref().is_some_and(|a| &a.batch == b),
 			Filter::Machine(name) => local.on_machine(name, media.id),
+			Filter::Counted(value) => DB::on_the_counter(media) == *value,
 			// Never vacuously true. An unreadable filter is caught by
 			// `unreadable()` long before this, and a meaning filter never
 			// arrives here at all — but "no" is the safe answer either way.
@@ -472,6 +485,7 @@ impl Filter {
 			Filter::Text(_) => "text",
 			Filter::Shelf(_) => "shelf",
 			Filter::Machine(_) => "machine",
+			Filter::Counted(_) => "counted",
 			Filter::Near { .. } => "near",
 			Filter::Unknown(_) => "unknown",
 		}
@@ -1656,6 +1670,31 @@ fn invert_filter(filter: &Filter, media: &Media, local: &Local) -> Invert {
 				))
 			}
 		},
+		// Which side of the counter a record sits on is the hand's own
+		// verb (`DB::put_on_the_counter`, the PATCH `counted` flip) — a
+		// drop here would be that verb wearing a costume, so the refusal
+		// names the real door instead.
+		Filter::Counted(want) => {
+			if DB::on_the_counter(media) == *want {
+				Invert::True
+			} else if *want {
+				Invert::Refuse(
+					"That's in the attic. Put it on the counter and it'll show up here.".into(),
+				)
+			} else if media
+				.arrival
+				.as_ref()
+				.is_some_and(|a| a.how == Arrived::Drop)
+			{
+				// A drop sits on the counter by arrival, and arrival can't
+				// be rewritten.
+				Invert::Refuse("You added that by hand, so it stays on the counter.".into())
+			} else {
+				Invert::Refuse(
+					"That's on the counter. Take it off and it'll show up here.".into(),
+				)
+			}
+		},
 		Filter::Label(s) => Invert::Told(Told {
 			text: format!("This wears the {} label.", s.name),
 			label: Some(s.name.clone()),
@@ -2244,6 +2283,7 @@ impl DB {
 				}]) && v.membership.any_of.is_empty()
 					&& v.membership.none_of.is_empty()
 					&& v.membership.folders.is_empty()
+					&& v.membership.folders_out.is_empty()
 			})
 			.cloned()
 			.collect();
@@ -2356,7 +2396,9 @@ impl DB {
 	/// stop being vacuously true and answer only what they actually say;
 	/// folders still union in on top. That is why `all_of: []` on a view
 	/// that also names `folders` contributes nothing instead of
-	/// everything.
+	/// everything. `folders_out` subtracts **last, from every shape
+	/// above** — blank, folders-only or full — so a record shut out by
+	/// folder sits outside the view entirely (`docs/room.md` §5).
 	///
 	/// `Err` is the honest-absent line (`docs/kurji.md`, "What must not
 	/// happen"): at least one meaning filter was asked and lanli couldn't
@@ -2376,8 +2418,14 @@ impl DB {
 			&& membership.none_of.is_empty();
 		let universe = self.owned(owner);
 		if groups_empty && membership.folders.is_empty() {
-			// Totally empty: the timeline starter's "everything".
-			return Ok(universe.iter().map(|m| m.read().unwrap().id).collect());
+			// Totally empty: the timeline starter's "everything" — minus
+			// what `folders_out` shuts out, the one narrowing a blank
+			// question can still carry (`docs/room.md` §5). The shortcut
+			// must never skip the subtraction.
+			let mut result: BTreeSet<MediaId> =
+				universe.iter().map(|m| m.read().unwrap().id).collect();
+			self.subtract_folders_out(owner, membership, &mut result);
+			return Ok(result);
 		}
 		if groups_empty {
 			// Folders only (`research/`'s shape): the filter groups
@@ -2388,6 +2436,7 @@ impl DB {
 			for path in &membership.folders {
 				result.extend(self.folder_members(owner, path));
 			}
+			self.subtract_folders_out(owner, membership, &mut result);
 			return Ok(result);
 		}
 
@@ -2450,6 +2499,7 @@ impl DB {
 		for path in &membership.folders {
 			result.extend(self.folder_members(owner, path));
 		}
+		self.subtract_folders_out(owner, membership, &mut result);
 		Ok(result)
 	}
 
@@ -2486,6 +2536,25 @@ impl DB {
 			}
 		}
 		out
+	}
+
+	/// The subtractive half of the folder grammar (`docs/room.md` §5):
+	/// every record with a tree path under one of `folders_out` is taken
+	/// back out, after the groups and the folder unions have had their
+	/// say. Same path semantics and owner-scoping as `folders`
+	/// ([`DB::folder_members`]), and an unresolvable path subtracts
+	/// nothing — honestly, the same way one includes nothing.
+	fn subtract_folders_out(
+		&self,
+		owner: &str,
+		membership: &Membership,
+		result: &mut BTreeSet<MediaId>,
+	) {
+		for path in &membership.folders_out {
+			for id in self.folder_members(owner, path) {
+				result.remove(&id);
+			}
+		}
 	}
 
 	/// The tree half of the grammar, gathered once per resolve
@@ -2536,8 +2605,10 @@ impl DB {
 	/// **newest** entry wins, because the same bytes on three machines
 	/// have three answers and "when was this last written anywhere" is the
 	/// one a person means. Nanoseconds on the entry, seconds here — every
-	/// other clock in the grammar is seconds.
-	fn mtimes_by_record(&self) -> HashMap<MediaId, u64> {
+	/// other clock in the grammar is seconds. `pub(super)` so the places
+	/// snapshot door ([`super::facts_mine`]) reads the same clock the
+	/// `mtime` filter answers by.
+	pub(super) fn mtimes_by_record(&self) -> HashMap<MediaId, u64> {
 		let mut out: HashMap<MediaId, u64> = HashMap::new();
 		for entry in self.tree.files() {
 			let Some(b3) = entry.blob else { continue };
@@ -2973,14 +3044,15 @@ impl DB {
 			},
 			// A shelf's band is the shelf one step looser — but a shelf is
 			// three words with no ordering a *band* could walk, so there
-			// isn't one. Crisp facts (kind, arrival, batch, machine) have no
-			// "almost" either, and free text is already the loosest match
-			// lanli offers. `Near`'s own band is its threshold, which is the
-			// filter, not a band around it.
+			// isn't one. Crisp facts (kind, arrival, batch, machine,
+			// counted) have no "almost" either, and free text is already
+			// the loosest match lanli offers. `Near`'s own band is its
+			// threshold, which is the filter, not a band around it.
 			Filter::Kind(_)
 			| Filter::Arrival(_)
 			| Filter::Batch(_)
 			| Filter::Machine(_)
+			| Filter::Counted(_)
 			| Filter::Shelf(_)
 			| Filter::Text(_)
 			| Filter::Near { .. }
@@ -3536,6 +3608,104 @@ mod tests {
 		let ask = |_: &[Filter]| -> Result<BTreeSet<MediaId>, String> { Ok(BTreeSet::new()) };
 		let ids = db.resolve_membership("john", &membership, &ask).unwrap();
 		assert!(ids.is_empty());
+	}
+
+	/// `folders_out` is `folders`' subtractive twin (`docs/room.md` §5):
+	/// a record with a tree path under it sits outside the view entirely
+	/// — off a blank question, off the groups' say-so, and even when
+	/// `folders` let it in. The blank shortcut must not skip it.
+	#[test]
+	fn folders_out_subtracts_from_every_shape_of_the_question() {
+		let mut db = test_db();
+		let loose = db
+			.add(media(1, None, None), "john".into())
+			.read()
+			.unwrap()
+			.id;
+		let kept = db
+			.add(media(2, None, None), "john".into())
+			.read()
+			.unwrap()
+			.id;
+		let shut = db
+			.add(media(3, None, None), "john".into())
+			.read()
+			.unwrap()
+			.id;
+		let mut place = |dirs: [&str; 3], name: &str, id: MediaId| {
+			let b3 = db.get(id).unwrap().read().unwrap().meta.b3().unwrap();
+			let dir = db
+				.tree_mut()
+				.ensure_path(tree::Tree::root(), dirs, "john")
+				.unwrap();
+			db.tree_mut()
+				.upsert(
+					dir,
+					name,
+					Stat {
+						kind: EntryKind::File,
+						blob: Some(b3),
+						size: 1,
+						mtime: 1,
+					},
+					"john",
+				)
+				.unwrap();
+		};
+		place(["hosts", "laptop", "research"], "paper.pdf", kept);
+		place(["hosts", "laptop", "builds"], "out.bin", shut);
+
+		let resolve = |membership: &Membership| {
+			db.resolve_membership("john", membership, &no_ask())
+				.unwrap()
+		};
+		// A blank question: everything — minus the shut-out folder.
+		let ids = resolve(&Membership {
+			folders_out: vec!["hosts/laptop/builds".into()],
+			..Default::default()
+		});
+		assert_eq!(ids, [loose, kept].into(), "everything but the folder");
+
+		// Groups + folders_out: matched by the group, shut out by folder.
+		let ids = resolve(&Membership {
+			all_of: vec![Filter::Kind(KindFacet::Other)],
+			folders_out: vec!["hosts/laptop/builds".into()],
+			..Default::default()
+		});
+		assert_eq!(
+			ids,
+			[loose, kept].into(),
+			"the subtraction has the last word"
+		);
+
+		// folders ∪ … minus folders_out: the union lets it in, the
+		// subtraction still wins.
+		let ids = resolve(&Membership {
+			folders: vec!["hosts/laptop".into()],
+			folders_out: vec!["hosts/laptop/builds".into()],
+			..Default::default()
+		});
+		assert_eq!(ids, [kept].into(), "in by folder, out by folder — out");
+
+		// …and an empty `folders_out` is exactly the old behaviour.
+		let ids = resolve(&Membership {
+			folders: vec!["hosts/laptop".into()],
+			..Default::default()
+		});
+		assert_eq!(ids, [kept, shut].into());
+	}
+
+	/// An old membership blob has no `folders_out` key at all — it loads,
+	/// means what it meant, and the field defaults empty.
+	#[test]
+	fn an_old_membership_without_folders_out_loads_unchanged() {
+		let m: Membership = serde_json::from_value(serde_json::json!({
+			"all_of": [{"type": "arrival", "value": "drop"}],
+			"folders": ["hosts/laptop/research"],
+		}))
+		.unwrap();
+		assert_eq!(m.all_of, vec![Filter::Arrival(Arrived::Drop)]);
+		assert!(m.folders_out.is_empty());
 	}
 
 	/// The starter set mints once, is a worked example (no code assumes it
@@ -4352,6 +4522,7 @@ mod tests {
 			{"type": "person", "value": "rosa"},
 			{"type": "event", "value": "wedding"},
 			{"type": "text", "value": "cake"},
+			{"type": "counted", "value": true},
 		]);
 		let read: Vec<Filter> = serde_json::from_value(old.clone()).unwrap();
 		assert_eq!(read, vec![
@@ -4369,6 +4540,7 @@ mod tests {
 			Filter::Person("rosa".into()),
 			Filter::Event("wedding".into()),
 			Filter::Text("cake".into()),
+			Filter::Counted(true),
 		]);
 		// …and back out unchanged: a bare word stays a bare word, and the
 		// two new date keys never appear unless someone set them.
@@ -4447,6 +4619,110 @@ mod tests {
 				"{case} must never be vacuously true"
 			);
 		}
+	}
+
+	/// The `counted` chip's wire (`docs/room.md` §5), both words — and
+	/// the codec rule under it: a value this build can't read lands the
+	/// whole filter in [`Filter::Unknown`] and rides back out verbatim,
+	/// never a guessed bool and never a lost view.
+	#[test]
+	fn counted_round_trips_both_spellings_and_refuses_to_guess() {
+		for (wire, want) in [
+			(serde_json::json!({"type": "counted", "value": true}), true),
+			(
+				serde_json::json!({"type": "counted", "value": false}),
+				false,
+			),
+		] {
+			let f: Filter = serde_json::from_value(wire.clone()).unwrap();
+			assert_eq!(f, Filter::Counted(want));
+			assert!(f.is_local(), "a custody fact never falls through to lanli");
+			assert_eq!(f.dimension(), "counted");
+			assert_eq!(serde_json::to_value(&f).unwrap(), wire);
+		}
+
+		let raw = serde_json::json!({"type": "counted", "value": "maybe"});
+		let f: Filter = serde_json::from_value(raw.clone()).unwrap();
+		assert_eq!(f, Filter::Unknown(raw.clone()));
+		assert!(f.unreadable().is_some(), "honest-absent, never vacuous");
+		assert_eq!(
+			serde_json::to_value(&f).unwrap(),
+			raw,
+			"and back to disk exactly as it came"
+		);
+	}
+
+	/// `Counted(true)` is [`DB::on_the_counter`], as a chip: a drop sits
+	/// there by arrival even unpromoted, a hand promotion counts, and the
+	/// attic — `Counted(false)` — is exactly the rest.
+	#[test]
+	fn counted_matches_the_counter_and_its_absence_the_attic() {
+		let mut db = test_db();
+		let mut dropped = media(1, Some(Arrival::dropped("b1")), None);
+		dropped.counted = false; // arrival alone carries a drop
+		let dropped = db.add(dropped, "john".into()).read().unwrap().id;
+		let mut stowed = media(2, Some(Arrival::ingested("r1")), None);
+		stowed.counted = false;
+		let stowed = db.add(stowed, "john".into()).read().unwrap().id;
+		// …and an ingest a hand later promoted: `counted`, without a drop.
+		let promoted = db
+			.add(media(3, Some(Arrival::ingested("r1")), None), "john".into())
+			.read()
+			.unwrap()
+			.id;
+
+		let resolve = |want: bool| {
+			db.resolve_membership(
+				"john",
+				&Membership {
+					all_of: vec![Filter::Counted(want)],
+					..Default::default()
+				},
+				&no_ask(),
+			)
+			.unwrap()
+		};
+		assert_eq!(resolve(true), [dropped, promoted].into(), "the counter");
+		assert_eq!(
+			resolve(false),
+			[stowed].into(),
+			"the attic, exactly the rest"
+		);
+	}
+
+	/// The counts door prices a `counted` chip like any other dimension:
+	/// scoped to everything but its own, so the attic chip still answers
+	/// while the question says counter — never a zero that lies.
+	#[test]
+	fn the_counts_door_prices_a_counted_chip_in_its_own_dimension() {
+		let mut db = test_db();
+		db.add(media(1, Some(Arrival::dropped("b1")), None), "john".into());
+		let mut stowed = media(2, Some(Arrival::ingested("r1")), None);
+		stowed.counted = false;
+		db.add(stowed, "john".into());
+		let membership = Membership {
+			all_of: vec![Filter::Counted(true)],
+			..Default::default()
+		};
+		let counts = db.view_counts(
+			"john",
+			&membership,
+			&[Filter::Counted(false)],
+			None,
+			None,
+			&no_ask(),
+		);
+		assert_eq!(counts.total, Some(1), "the counter holds the drop");
+		assert_eq!(
+			counts.counts[0].count,
+			Some(1),
+			"the attic chip is priced with the counted dimension lifted out"
+		);
+		assert_eq!(
+			counts.counts[0].add,
+			Some(1),
+			"…and it says what it would let in"
+		);
 	}
 
 	/// A shape a newer box wrote degrades to `flat` and says so — a layout
@@ -5683,6 +5959,47 @@ mod tests {
 			rolling,
 			"I don't know when this is from. Give it a date and it lands."
 		);
+
+		// Which side of the counter a record sits on is the hand's own
+		// verb (`DB::put_on_the_counter`, the PATCH `counted` flip) — each
+		// refusal names that door, and a drop can never leave the counter
+		// because arrival can't be rewritten.
+		let refuse_with = |membership: Membership, m: Media| -> String {
+			let mut db = test_db();
+			let id = db.add(m, "john".into()).read().unwrap().id;
+			let view = db.create_view(
+				"john".into(),
+				"v".into(),
+				membership,
+				flat(Membership::default()).layout,
+				Order::default(),
+			);
+			let (_, result) = db
+				.fence_view("john", view.id, &[id], &[], &no_tell())
+				.unwrap();
+			assert!(result.added.is_empty(), "this one must refuse");
+			result.refused[0].why.clone()
+		};
+		let counter_view = |want: bool| Membership {
+			all_of: vec![Filter::Counted(want)],
+			..Default::default()
+		};
+		let mut stowed = media(1, Some(Arrival::ingested("r1")), None);
+		stowed.counted = false;
+		let counter = refuse_with(counter_view(true), stowed);
+		assert!(counter.contains("Put it on the counter"), "{counter}");
+
+		let attic = refuse_with(
+			counter_view(false),
+			media(1, Some(Arrival::dropped("b1")), None),
+		);
+		assert!(attic.contains("stays on the counter"), "{attic}");
+
+		let promoted = refuse_with(
+			counter_view(false),
+			media(1, Some(Arrival::ingested("r1")), None),
+		);
+		assert!(promoted.contains("Take it off"), "{promoted}");
 	}
 
 	/// A shelf is a judgment, so a drop into one is a told — the same row
@@ -5726,6 +6043,10 @@ mod tests {
 		for membership in [
 			Membership {
 				all_of: vec![Filter::Machine("laptop".into())],
+				..Default::default()
+			},
+			Membership {
+				all_of: vec![Filter::Counted(true)],
 				..Default::default()
 			},
 			Membership {

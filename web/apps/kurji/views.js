@@ -241,6 +241,10 @@ export const filter_label = (f) => {
 			return `Shelf: ${name}`
 		case "machine":
 			return `On ${name}`
+		// The counter chip (`docs/room.md` §5): the old counter-only gallery
+		// as one choice — a custody fact, so the words are the counter's own.
+		case "counted":
+			return f.value === false ? "Off the counter" : "On the counter"
 		case "near": {
 			const seed = f.value?.seed
 			if (seed?.type === "word") return `Like "${seed.value}"`
@@ -275,9 +279,11 @@ export const empty_membership = () => ({ all_of: [], any_of: [], none_of: [], fo
 
 /** The totally-empty shape means "everything" (`docs/kurji.md`'s settled
  * rule) — the same test the server uses to tell "nothing said yet" from
- * "folders only" apart, so the builder can show the same honest label. */
+ * "folders only" apart, so the builder can show the same honest label.
+ * `folders_out` counts as said too: a question that subtracts a folder
+ * is not showing everything (`docs/room.md` §5's subtractive twin). */
 export const is_blank_membership = (m) =>
-	GROUPS.every((g) => !(m?.[g]?.length)) && !m?.folders?.length
+	GROUPS.every((g) => !(m?.[g]?.length)) && !m?.folders?.length && !m?.folders_out?.length
 
 export const add_filter = (membership, group, filter) => ({
 	...membership,
@@ -437,6 +443,19 @@ export const add_folder = (membership, path) =>
 export const remove_folder = (membership, path) => ({
 	...membership,
 	folders: (membership.folders || []).filter((p) => p !== path),
+})
+
+/** `folders`' subtractive twin (`docs/room.md` §5): a real tree path
+ * whose records leave the view whatever else says they're in — the
+ * resolve readout's × writes this. Same shape, same manners. */
+export const add_folder_out = (membership, path) =>
+	!path || membership.folders_out?.includes(path)
+		? membership
+		: { ...membership, folders_out: [...(membership.folders_out || []), path] }
+
+export const remove_folder_out = (membership, path) => ({
+	...membership,
+	folders_out: (membership.folders_out || []).filter((p) => p !== path),
 })
 
 // ── layout — a spec, not a place ──────────────────────────────────────────

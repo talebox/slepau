@@ -1,0 +1,220 @@
+/**
+ * The snapshot — the box ships you your own facts (`docs/room.md` §2),
+ * and this module is the whole network half of the room: three doors in,
+ * one module-scope cache out, every update a **new** snap object so a
+ * component can key reactivity off identity (and `engine.js`'s per-snap
+ * caches never go stale).
+ *
+ * - `GET /kurji/facts/mine` — every owned record's local facts, paged
+ *   id-ascending; `on_page` fires per landed page so first paint doesn't
+ *   wait for the last one.
+ * - `GET /lanli/marks` — the librarian's own scores, word-major, floored
+ *   at 0.01. Silence (no lanli) is an empty vocabulary, never an error.
+ * - `GET /kurji/facts/places` — the one tree walk, pulled lazily
+ *   (`load_places`): machine strip, mtime clock, folders, the spread.
+ *   Until it lands `snap.places` is `null` and the engine says settling.
+ * - `POST /lanli/members` — the settling path for semantic text and
+ *   `near`. Asked at the widest floor (0.01) and cached by `filter_key`,
+ *   which ignores the detent — one ask serves every floor, the engine
+ *   cuts locally exactly as the server's `answered` does. `null` in
+ *   `snap.sets` means asked and in flight: `need_sets` won't ask twice.
+ *
+ * Debounces and ping wiring are the components' job; this module only
+ * knows how to pull and fold. The folds are exported pure so `node
+ * --test` can hold them without a network.
+ */
+import { filter_key, filter_name, make_filter } from "./views.js"
+
+// The network layer, loaded only when a door is actually called —
+// `views.js`'s own precedent, so plain `node --test` never resolves
+// the `@utils` alias.
+const net = () => import("@utils/network")
+
+/** How many rows one facts page asks for — ~10 k records is two pages. */
+const PAGE = 5000
+
+const empty_snap = () => ({
+	facts: new Map(),
+	marks: new Map(),
+	colours: new Map(),
+	places: null,
+	sets: new Map(),
+})
+
+// ── the pure folds ─────────────────────────────────────────────────────────
+
+/** One `facts/mine` page in: a new snap, rows keyed by id in the door's
+ * own id-ascending order (what newest's tie-break leans on). */
+export const fold_facts_page = (snap, rows) => {
+	const facts = new Map(snap.facts)
+	for (const r of rows ?? []) if (r?.id != null) facts.set(r.id, r)
+	return { ...snap, facts }
+}
+
+/** The `lanli/marks` body in: words keyed `${kind}:${word}` with their
+ * marks as `Map<id, {s, told}>`, colours keyed by id. */
+export const fold_marks = (snap, body) => {
+	const marks = new Map()
+	for (const w of body?.words ?? []) {
+		if (!w?.word || !w?.kind) continue
+		const m = new Map()
+		for (const [id, s, told] of w.marks ?? []) m.set(id, { s, told: !!told })
+		marks.set(`${w.kind}:${w.word}`, { kind: w.kind, word: w.word, marks: m })
+	}
+	const colours = new Map()
+	for (const [id, anchor, purity] of body?.colours ?? []) colours.set(id, { anchor, purity })
+	return { ...snap, marks, colours }
+}
+
+/** One `facts/places` page in: `places` becomes a Map on the first page
+ * (the engine reads `null` as "the tree hasn't answered yet"). */
+export const fold_places_page = (snap, rows) => {
+	const places = new Map(snap.places ?? [])
+	for (const r of rows ?? [])
+		if (r?.id != null) places.set(r.id, { paths: r.paths ?? [], mtime: r.mtime })
+	return { ...snap, places }
+}
+
+// ── the cache ──────────────────────────────────────────────────────────────
+
+let CACHE = null
+
+/** The snap the module holds, or `null` — a component boots off this
+ * before deciding to pull. */
+export const cached = () => CACHE
+
+/** Drop the cache — the `media` ping's move; the next reader pulls fresh. */
+export const invalidate = () => {
+	CACHE = null
+}
+
+/** Adopt a snap as the module's cache and hand it back — every door
+ * lands through here, and a test can prime without a network. */
+export const prime = (snap) => {
+	CACHE = snap
+	return snap
+}
+
+// ── the doors ──────────────────────────────────────────────────────────────
+
+/**
+ * Pull one whole snapshot: facts pages and marks in parallel, `places`
+ * left `null` (that walk is `load_places`, pulled when a layout or strip
+ * first wants it). `on_page(snap)` fires per landed facts page for
+ * progressive first paint; the resolved snap is also the module cache.
+ */
+export async function load_snapshot(on_page) {
+	const { fetchE } = await net()
+	// No lanli is an empty vocabulary, not an error in the room's face.
+	const marks_p = fetchE("/lanli/marks", { quiet: true })
+		.then((v) => v.json())
+		.catch(() => null)
+	let snap = empty_snap()
+	let after
+	for (;;) {
+		const page = await fetchE("/kurji/facts/mine", {
+			query: { limit: PAGE, ...(after != null ? { after } : {}) },
+		}).then((v) => v.json())
+		const rows = page?.rows ?? []
+		if (rows.length) {
+			snap = prime(fold_facts_page(snap, rows))
+			after = rows[rows.length - 1].id
+			on_page?.(snap)
+		}
+		if (!page?.more || !rows.length) break
+	}
+	const body = await marks_p
+	if (body) snap = fold_marks(snap, body)
+	return prime(snap)
+}
+
+/**
+ * Pull the tree's word onto an existing snap: a new snap with `places`
+ * set (and cached), everything else shared. Machine chips, the mtime
+ * clock, folders and the spread wake up when this lands.
+ */
+export async function load_places(snap) {
+	const { fetchE } = await net()
+	let cur = { ...snap, places: new Map(snap.places ?? []) }
+	let after
+	for (;;) {
+		const page = await fetchE("/kurji/facts/places", {
+			query: { limit: PAGE, ...(after != null ? { after } : {}) },
+		}).then((v) => v.json())
+		const rows = page?.rows ?? []
+		if (rows.length) {
+			cur = fold_places_page(cur, rows)
+			after = rows[rows.length - 1].id
+		}
+		if (!page?.more || !rows.length) break
+	}
+	return prime(cur)
+}
+
+/**
+ * Which filters want a `/lanli/members` ask right now: every chosen
+ * semantic text and `near` the question holds, plus the live tail when
+ * non-empty — minus everything already landed or already in flight
+ * (`sets` holds `null` while an ask is out). The answer is what a
+ * component hands to `ask_sets`, on its own ~300 ms debounce.
+ */
+export function need_sets(snap, question) {
+	const sets = snap?.sets ?? new Map()
+	const membership = question?.membership ?? {}
+	const out = []
+	const seen = new Set()
+	const want = (f) => {
+		const key = filter_key(f)
+		if (sets.has(key) || seen.has(key)) return
+		seen.add(key)
+		out.push(f)
+	}
+	for (const g of ["all_of", "any_of", "none_of"])
+		for (const f of membership[g] ?? [])
+			if (f?.type === "text" || f?.type === "near") want(f)
+	const tail = String(question?.q ?? "").trim()
+	if (tail) want(make_filter("text", tail))
+	return out
+}
+
+/** kurji's `{type, value}` wire as lanli's own clause shape
+ * (`lanli/resolve.rs` `Filter`): one key each, `min` a float. Asked at
+ * the widest floor so the one cached set serves every detent — the
+ * engine floors locally, like the server's `answered`. `near` reads its
+ * own threshold and no `min` at all. */
+const lanli_clause = (f) =>
+	f.type === "near" ? { near: f.value } : { [f.type]: filter_name(f), min: 0.01 }
+
+/**
+ * Ask the librarian for the sets and fold the answer in: a new snap per
+ * step — first with each key marked `null` (in flight, visible to any
+ * concurrent `need_sets` through the cache), then with the landed
+ * `Map<id, score>`s. A failed ask un-marks the keys so the next
+ * keystroke can ask again, and rethrows.
+ */
+export async function ask_sets(snap, filters) {
+	if (!filters?.length) return snap
+	const keys = filters.map((f) => filter_key(f))
+	const marked = new Map(snap.sets)
+	for (const key of keys) marked.set(key, null)
+	const asking = prime({ ...snap, sets: marked })
+	try {
+		const { fetchJson } = await net()
+		const answer = await fetchJson("/lanli/members", {
+			quiet: true,
+			body: { filters: filters.map(lanli_clause) },
+		}).then((v) => v.json())
+		const landed = new Map(asking.sets)
+		filters.forEach((f, i) => {
+			const set = new Map()
+			for (const [id, score] of answer?.sets?.[i] ?? []) set.set(id, score)
+			landed.set(keys[i], set)
+		})
+		return prime({ ...asking, sets: landed })
+	} catch (err) {
+		const reverted = new Map(asking.sets)
+		for (const key of keys) reverted.delete(key)
+		prime({ ...asking, sets: reverted })
+		throw err
+	}
+}

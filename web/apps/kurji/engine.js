@@ -1,0 +1,608 @@
+/**
+ * The engine — the room's one synchronous sweep (`docs/room.md` §3): a
+ * question answered locally, from the snapshot the box shipped
+ * (`snapshot.js`), so every tap, hover and keystroke lands in the same
+ * frame. The server stays what it is — persistence, and the two things a
+ * snapshot can't hold (semantic text, `near`).
+ *
+ * **The parity contract.** The local answer and `views/{id}/paged` must
+ * agree, so this mirrors the server line for line:
+ *
+ * - grammar (`kurji/db/views.rs` `resolve_membership`, ~2368): `all_of`
+ *   AND · `any_of` OR, vacuously true when empty · `none_of` NOT-any ·
+ *   `folders` union **on top**. A membership with nothing at all is
+ *   everything owned; folders-only is just the folders. `folders_out`
+ *   subtracts last (the subtractive twin, `docs/room.md` §5 — coded to
+ *   contract, the server half lands in the same wave).
+ * - floors (`Detent::floor`, ~687; `answered`, ~1105): certain 0.80 ·
+ *   likely 0.60 · maybe 0.01, inclusive `>=`; `min` absent = likely.
+ *   `near` carries no floor — lanli cut it at the seed's own threshold
+ *   (`Filter::floor`, ~388).
+ * - local filters (`matches_local`, ~403): kind by facet; date_range
+ *   with `within` winning over from/to, inclusive bounds, the filter's
+ *   own clock, an absent date in no range ever; arrival/batch off the
+ *   arrival stamp; machine off the tree; `counted` is
+ *   `DB::on_the_counter` — arrival drop OR the counted flag.
+ * - counts (`view_counts`, ~3151): a candidate is priced against the
+ *   membership with every filter of its own dimension removed, AND
+ *   itself; `add` is what it would let in that isn't already a member.
+ * - histogram (`Histogram::of`, ~1984): `idx = (ts−from)·n/(to−from+1)`,
+ *   axis from the all-but-date scope's own min/max — a drag on the date
+ *   can't move its own axis, because the scope leaves the date out.
+ * - newest (`MediaVec::sort`, view.rs ~250): stable by `created`
+ *   descending over id-ascending input — ties keep id order.
+ * - closest: lanli's rank — the MEAN of per-clause bests at the widest
+ *   floor 0.01, a record no clause claims simply unranked
+ *   (`lanli/resolve.rs` `rank_scores` ~130, `closest` ~258) — applied as
+ *   a stable re-sort of the newest order by `trunc(score·1e6)`, unranked
+ *   sorting as 0 (`rank_by_closest`, views.rs ~1478). Clauses are every
+ *   non-local filter of the question, all three groups, exactly as
+ *   `meaning_of` (~1052) gathers them.
+ *
+ * What the snapshot can't answer is **settling, never guessed**
+ * (`docs/room.md` §2): a chosen text/near before its `/lanli/members`
+ * set lands, machine/mtime/folders before `facts/places`. A settling
+ * dimension **excludes nothing and says so** — the engine's shape of the
+ * server's `complete: false`, never a silent subset. The one exception
+ * is the live tail: §3 ratifies that it *gates the grid* on the literal
+ * claim the moment it's typed, and the box's set widens it when it
+ * lands. And one deliberate widening rides on top of parity: **literal
+ * beats near** — a text filter scores 1.0 on a case-folded substring of
+ * the name or the record's own mark-words (§2's rule; lanli's `Text` is
+ * meaning-only and never sees names).
+ *
+ * `question.now` (seconds) pins the clock a rolling window rolls
+ * against — read once per sweep, like the server's `Local.now`; absent
+ * means the wall clock.
+ */
+import {
+	ARRIVALS,
+	KIND_FACETS,
+	SHELF_FACETS,
+	dimension_of,
+	filter_key,
+	filter_min,
+	filter_name,
+	is_scored_type,
+	make_filter,
+} from "./views.js"
+
+/** The three floors, pinned to `Detent::floor` and nowhere else. */
+const FLOORS = { certain: 0.8, likely: 0.6, maybe: 0.01 }
+const WINDOW_SECS = {
+	"7d": 7 * 86400,
+	"30d": 30 * 86400,
+	"90d": 90 * 86400,
+	"365d": 365 * 86400,
+}
+const DIM_DATE = "date_range"
+/** The rail's strips, always all present — an empty strip is a shape,
+ * not a hole (`docs/room.md` §4, stillness). */
+const STRIP_DIMS = ["kind", "arrival", "counted", "shelf", "label", "person", "event", "machine"]
+const N_BUCKETS = 48
+const EMPTY_PATHS = []
+
+/** The live tail's detent-row key — stable across keystroke case. */
+export const q_key = (q) => `q:${String(q ?? "").trim().toLowerCase()}`
+
+const fold = (s) => String(s ?? "").toLowerCase()
+const floor_of = (f) => FLOORS[filter_min(f) ?? "likely"]
+const on_counter = (rec) => rec.arrival?.how === "drop" || !!rec.counted
+
+/** One clock's reading, in seconds, or `null` for the honest "I don't
+ * know when this is from" (`Clock::of`, views.rs ~631). `mtime` is the
+ * tree's word and reads nothing until `facts/places` lands. */
+const clock_ts = (snap, rec, clock) => {
+	if (clock === "created") return rec.created ?? null
+	if (clock === "mtime") return snap.places ? (snap.places.get(rec.id)?.mtime ?? null) : null
+	const t = rec.taken
+	return t != null && t.ts >= 0 ? t.ts : null
+}
+
+/** A `/lanli/members` answer read either way: a `Map<id, score>` (what
+ * `snapshot.js` folds) answers its score, a plain `Set<id>` answers 1. */
+const set_score = (set, id) =>
+	typeof set.get === "function" ? set.get(id) : set.has(id) ? 1 : undefined
+const set_of = (snap, key) => snap.sets?.get(key) ?? null
+
+// Literal claims, computed once per (snap, word): substring over the
+// name and the record's own mark-words. Keyed by the snap's identity —
+// `snapshot.js` never mutates one in place, so the cache can't go stale.
+const LITERALS = new WeakMap()
+const literal_set = (snap, name) => {
+	const q = fold(name).trim()
+	let per = LITERALS.get(snap)
+	if (!per) LITERALS.set(snap, (per = new Map()))
+	let got = per.get(q)
+	if (got) return got
+	got = new Set()
+	if (q) {
+		for (const [id, rec] of snap.facts) if (fold(rec.name).includes(q)) got.add(id)
+		for (const entry of (snap.marks ?? new Map()).values())
+			if (fold(entry.word).includes(q))
+				for (const id of entry.marks.keys()) if (snap.facts.has(id)) got.add(id)
+	}
+	per.set(q, got)
+	return got
+}
+
+const machine_of = (path) => {
+	if (typeof path !== "string" || !path.startsWith("hosts/")) return undefined
+	const rest = path.slice(6)
+	const cut = rest.indexOf("/")
+	return (cut === -1 ? rest : rest.slice(0, cut)) || undefined
+}
+const MACHINES = new WeakMap()
+const machines_in = (snap) => {
+	if (!snap.places) return []
+	let got = MACHINES.get(snap)
+	if (!got) {
+		const seen = new Set()
+		for (const p of snap.places.values())
+			for (const path of p.paths ?? []) {
+				const m = machine_of(path)
+				if (m) seen.add(m)
+			}
+		got = [...seen].sort()
+		MACHINES.set(snap, got)
+	}
+	return got
+}
+
+const trim_folder = (p) => String(p ?? "").replace(/\/+$/, "")
+const under_any = (paths, dirs) =>
+	paths.some((p) => dirs.some((d) => p === d || p.startsWith(d + "/")))
+
+/**
+ * The best score of one record for one scored filter — what the word
+ * lens and the certainty ring read. `undefined` is "no claim", never 0:
+ * marks for label/person/event/shelf; a text filter answers the literal
+ * claim first (1.0) and the `/members` set after it lands; `near` only
+ * ever the set.
+ */
+export function conf_of(snap, id, filter) {
+	const type = filter?.type
+	if (type === "near") {
+		const set = set_of(snap, filter_key(filter))
+		return set ? set_score(set, id) : undefined
+	}
+	if (type === "text") {
+		if (literal_set(snap, filter_name(filter)).has(id)) return 1
+		const set = set_of(snap, filter_key(filter))
+		return set ? set_score(set, id) : undefined
+	}
+	if (is_scored_type(type))
+		return snap.marks?.get(`${type}:${filter_name(filter)}`)?.marks.get(id)?.s
+	return undefined
+}
+
+/**
+ * The rail's offer, read straight off the snapshot: the corpus's own
+ * words as `GET /lanli/vocabulary`-shaped rows (`{filter, count}`,
+ * biggest first — `rail.js`'s `vocabulary_of` sorts the same way), the
+ * machines the tree names (empty until `facts/places` lands — the strip
+ * keeps its slots blank rather than vanishing), and the people, in one
+ * stable alphabetical order so the hue table doesn't reshuffle under a
+ * re-sweep.
+ */
+export function offer(snap) {
+	const vocabulary = []
+	const people = []
+	for (const e of (snap.marks ?? new Map()).values()) {
+		if (e.kind === "label" || e.kind === "person" || e.kind === "event")
+			vocabulary.push({ filter: make_filter(e.kind, e.word), count: e.marks.size })
+		if (e.kind === "person") people.push(e.word)
+	}
+	vocabulary.sort(
+		(a, b) => b.count - a.count || String(a.filter.value).localeCompare(String(b.filter.value)),
+	)
+	people.sort((a, b) => a.localeCompare(b))
+	return { vocabulary, machines: machines_in(snap), people }
+}
+
+/**
+ * One pass over everything owned. `question = {membership, q, clock,
+ * order, layout}` — `q` is the live tail, a text filter the moment it's
+ * typed: it gates the grid literal-first, carries its own detent row
+ * under `q_key(q)`, prices every strip, and joins the rank; Enter
+ * (component-side) only buys it a durable pill.
+ */
+export function sweep(snap, question) {
+	const facts = snap?.facts ?? new Map()
+	const marks = snap?.marks ?? new Map()
+	const places = snap?.places ?? null
+	const membership = question?.membership ?? {}
+	const clock = question?.clock ?? "taken"
+	const now = question?.now ?? Math.floor(Date.now() / 1000)
+
+	const settling = []
+	const say = (dim) => {
+		if (!settling.includes(dim)) settling.push(dim)
+	}
+
+	// ── compile: each filter judged once, read back per dimension ─────────
+	// A settling condition is vacuous for its group's polarity — true
+	// where it must hold, false where it must not — which is exactly
+	// "excludes nothing" in all three groups.
+	const cond_of = (f, live = false) => {
+		const type = f?.type
+		const c = { f, dim: dimension_of(f), live, settling: false, match: () => false, score: null }
+		switch (type) {
+			case "kind": {
+				const v = filter_name(f)
+				c.match = (r) => r.kind === v
+				break
+			}
+			case "arrival": {
+				const v = filter_name(f)
+				c.match = (r) => r.arrival?.how === v
+				break
+			}
+			case "batch": {
+				const v = filter_name(f)
+				c.match = (r) => r.arrival != null && r.arrival.batch === v
+				break
+			}
+			case "counted": {
+				const v = !!f.value
+				c.match = (r) => on_counter(r) === v
+				break
+			}
+			case "date_range": {
+				const v = f.value ?? {}
+				const fclock = v.clock ?? "taken"
+				const known = fclock === "taken" || fclock === "created" || fclock === "mtime"
+				// A newer box's window or clock is never vacuously true
+				// (`matches_local` ~409) — the record simply doesn't match.
+				if (!known || (v.within != null && WINDOW_SECS[v.within] == null)) break
+				if (fclock === "mtime" && !places) {
+					c.settling = true
+					say(DIM_DATE)
+					break
+				}
+				// `within` wins over from/to — same field, asked two ways,
+				// and the rolling one is the one last chosen (`Window::bounds`).
+				const from = v.within != null ? now - WINDOW_SECS[v.within] : v.from
+				const to = v.within != null ? undefined : v.to
+				c.match = (r) => {
+					const ts = clock_ts(snap, r, fclock)
+					return ts != null && (from == null || ts >= from) && (to == null || ts <= to)
+				}
+				break
+			}
+			case "machine": {
+				if (!places) {
+					c.settling = true
+					say("machine")
+					break
+				}
+				const head = `hosts/${filter_name(f)}`
+				const pre = head + "/"
+				c.match = (r) =>
+					(places.get(r.id)?.paths ?? EMPTY_PATHS).some((p) => p === head || p.startsWith(pre))
+				break
+			}
+			case "label":
+			case "person":
+			case "event":
+			case "shelf": {
+				const entry = marks.get(`${type}:${filter_name(f)}`)
+				const flo = floor_of(f)
+				c.score = (r) => entry?.marks.get(r.id)?.s
+				c.match = (r) => {
+					const s = entry?.marks.get(r.id)?.s
+					return s != null && s >= flo
+				}
+				break
+			}
+			case "text": {
+				const lit = literal_set(snap, filter_name(f))
+				const set = set_of(snap, filter_key(f))
+				const flo = floor_of(f)
+				// A chosen pill excludes nothing while its set settles; the
+				// live tail gates literal-first the moment it's typed and
+				// widens when the set lands (`docs/room.md` §3's two bullets).
+				if (!set && !live) {
+					c.settling = true
+					say("text")
+				}
+				c.score = (r) => (lit.has(r.id) ? 1 : set ? set_score(set, r.id) : undefined)
+				c.match = (r) => lit.has(r.id) || (set != null && (set_score(set, r.id) ?? 0) >= flo)
+				break
+			}
+			case "near": {
+				const set = set_of(snap, filter_key(f))
+				if (!set) {
+					c.settling = true
+					say("near")
+				}
+				c.score = (r) => (set ? set_score(set, r.id) : undefined)
+				c.match = (r) => set != null && set_score(set, r.id) != null
+				break
+			}
+			// An unknown filter is never vacuously true — the server refuses
+			// the whole view here; locally it matches nothing.
+			default:
+				break
+		}
+		return c
+	}
+
+	const tail = String(question?.q ?? "").trim()
+	const tail_fold = tail.toLowerCase()
+	const chosen = (g) => membership[g] ?? []
+	let q_cond = null
+	if (tail) {
+		// A tail already crystallized into a pill isn't a second condition.
+		const dup = ["all_of", "any_of", "none_of"].some((g) =>
+			chosen(g).some((f) => f?.type === "text" && fold(filter_name(f)) === tail_fold),
+		)
+		if (!dup) q_cond = cond_of(make_filter("text", tail), true)
+	}
+	const alls = chosen("all_of").map((f) => cond_of(f))
+	const anys = chosen("any_of").map((f) => cond_of(f))
+	const nones = chosen("none_of").map((f) => cond_of(f))
+	if (q_cond) alls.push(q_cond)
+
+	const folders = (membership.folders ?? []).map(trim_folder).filter(Boolean)
+	const folders_out = (membership.folders_out ?? []).map(trim_folder).filter(Boolean)
+	if ((folders.length || folders_out.length) && !places) say("folders")
+	if (clock === "mtime" && !places) say(DIM_DATE)
+
+	// ── the strips' words, seeded so an empty row still has its slot ──────
+	const strips = new Map()
+	const seed = (dim, words) => {
+		const m = new Map()
+		for (const w of words) m.set(w, { count: 0, add: 0 })
+		strips.set(dim, m)
+	}
+	seed("kind", KIND_FACETS)
+	seed("arrival", ARRIVALS)
+	// The counter chip's two faces, keyed by the wire's own bool.
+	seed("counted", ["true", "false"])
+	seed("shelf", SHELF_FACETS)
+	seed("label", [])
+	seed("person", [])
+	seed("event", [])
+	for (const e of marks.values()) {
+		const m = strips.get(e.kind)
+		if (m && !m.has(e.word)) m.set(e.word, { count: 0, add: 0 })
+	}
+	seed("machine", machines_in(snap))
+
+	// ── detent rows: every chosen scored pill, plus the live tail ─────────
+	const detents = new Map()
+	const priced = []
+	for (const c of [...alls, ...anys, ...nones]) {
+		if (c.live || !c.score || !is_scored_type(c.f?.type)) continue
+		const key = filter_key(c.f)
+		if (detents.has(key)) continue
+		detents.set(key, [0, 0, 0])
+		priced.push({ key, dim: c.dim, score: c.score })
+	}
+	if (q_cond) {
+		const key = q_key(tail)
+		detents.set(key, [0, 0, 0])
+		priced.push({ key, dim: "text", score: q_cond.score })
+	}
+
+	// ── the rank's clauses — `meaning_of`'s gather, deduped like it ───────
+	const clauses = []
+	const seen_cl = new Set()
+	for (const c of [...alls, ...anys, ...nones]) {
+		const t = c.f?.type
+		if (!(t === "near" || is_scored_type(t))) continue
+		const k = c.live ? q_key(tail) : `${filter_key(c.f)}|${filter_min(c.f) ?? ""}`
+		if (seen_cl.has(k)) continue
+		seen_cl.add(k)
+		clauses.push(c.score)
+	}
+	const rankable = clauses.length > 0
+
+	// Which "everything but me" scopes this sweep actually reads.
+	const scoped_dims = new Set([DIM_DATE])
+	for (const [dim, m] of strips) if (m.size) scoped_dims.add(dim)
+	for (const p of priced) scoped_dims.add(p.dim)
+	const dims = [...scoped_dims]
+
+	// ── one pass ──────────────────────────────────────────────────────────
+	const hitsAll = new Array(alls.length)
+	const hitsAny = new Array(anys.length)
+	const hitsNone = new Array(nones.length)
+	let in_f = false
+	let in_out = false
+	// The membership with one dimension lifted out — `skip: null` is the
+	// membership itself. Mirrors `view_counts`'s `scoped` (~3151): when
+	// nothing is left to say, blank means everything and folders-only
+	// means the folders; folders union on top, `folders_out` off the end.
+	const groups_ok = (skip) => {
+		let n = 0
+		let ok_all = true
+		let n_any = 0
+		let hit_any = false
+		let hit_none = false
+		for (let i = 0; i < alls.length; i++) {
+			if (alls[i].dim === skip) continue
+			n++
+			if (!hitsAll[i]) ok_all = false
+		}
+		for (let i = 0; i < anys.length; i++) {
+			if (anys[i].dim === skip) continue
+			n_any++
+			if (hitsAny[i]) hit_any = true
+		}
+		for (let i = 0; i < nones.length; i++) {
+			if (nones[i].dim === skip) continue
+			n++
+			if (hitsNone[i]) hit_none = true
+		}
+		if (n + n_any === 0) return folders.length === 0 || in_f
+		return (ok_all && (n_any === 0 || hit_any) && !hit_none) || in_f
+	}
+	const judge = (skip) => groups_ok(skip) && !in_out
+
+	const matched = []
+	const member_ids = new Set()
+	const scoped_ids = { shelf: new Set(), label: new Set(), person: new Set(), event: new Set() }
+	const strength = new Map()
+	const stamps = []
+	let hist_from = Infinity
+	let hist_to = -Infinity
+	const und = { taken: 0, created: 0, mtime: 0 }
+	let loose = 0
+	let sp_undated = 0
+	const place_set = new Set()
+	const sc = {}
+
+	for (const rec of facts.values()) {
+		for (let i = 0; i < alls.length; i++) hitsAll[i] = alls[i].settling || alls[i].match(rec)
+		for (let i = 0; i < anys.length; i++) hitsAny[i] = anys[i].settling || anys[i].match(rec)
+		for (let i = 0; i < nones.length; i++)
+			hitsNone[i] = nones[i].settling ? false : nones[i].match(rec)
+		const paths = places ? (places.get(rec.id)?.paths ?? EMPTY_PATHS) : null
+		// Folders the tree hasn't shipped yet exclude nothing: unreadable
+		// inclusion includes, unreadable subtraction subtracts nothing.
+		in_f = folders.length ? (places ? under_any(paths, folders) : true) : false
+		in_out = folders_out.length ? (places ? under_any(paths, folders_out) : false) : false
+		const is_member = judge(null)
+		for (const d of dims) sc[d] = judge(d)
+
+		if (is_member) {
+			matched.push(rec)
+			member_ids.add(rec.id)
+			if (rec.arrival?.how === "drop") loose++
+			if (clock_ts(snap, rec, clock) == null) sp_undated++
+			if (paths && paths.length) place_set.add(paths[0])
+			if (rankable) {
+				// The mean of per-clause bests at the widest floor; a clause
+				// with no claim contributes nothing and still divides.
+				let sum = 0
+				let any = false
+				for (const score of clauses) {
+					const s = score(rec)
+					if (s != null && s >= FLOORS.maybe) {
+						sum += s
+						any = true
+					}
+				}
+				if (any) strength.set(rec.id, sum / clauses.length)
+			}
+		}
+
+		if (sc.kind) {
+			const row = strips.get("kind").get(rec.kind)
+			if (row) {
+				row.count++
+				if (!is_member) row.add++
+			}
+		}
+		if (sc.arrival && rec.arrival) {
+			const row = strips.get("arrival").get(rec.arrival.how)
+			if (row) {
+				row.count++
+				if (!is_member) row.add++
+			}
+		}
+		if (sc.counted) {
+			const row = strips.get("counted").get(on_counter(rec) ? "true" : "false")
+			row.count++
+			if (!is_member) row.add++
+		}
+		if (sc.machine && paths && paths.length) {
+			const seen = new Set()
+			for (const p of paths) {
+				const m = machine_of(p)
+				if (!m || seen.has(m)) continue
+				seen.add(m)
+				const row = strips.get("machine").get(m)
+				if (row) {
+					row.count++
+					if (!is_member) row.add++
+				}
+			}
+		}
+		if (sc.shelf) scoped_ids.shelf.add(rec.id)
+		if (sc.label) scoped_ids.label.add(rec.id)
+		if (sc.person) scoped_ids.person.add(rec.id)
+		if (sc.event) scoped_ids.event.add(rec.id)
+
+		for (const p of priced) {
+			if (!sc[p.dim]) continue
+			const s = p.score(rec)
+			if (s == null) continue
+			const row = detents.get(p.key)
+			if (s >= FLOORS.certain) row[0]++
+			if (s >= FLOORS.likely) row[1]++
+			if (s >= FLOORS.maybe) row[2]++
+		}
+
+		if (sc[DIM_DATE]) {
+			const ts = clock_ts(snap, rec, clock)
+			if (ts != null) {
+				stamps.push(ts)
+				if (ts < hist_from) hist_from = ts
+				if (ts > hist_to) hist_to = ts
+			}
+			if (clock_ts(snap, rec, "taken") == null) und.taken++
+			if (clock_ts(snap, rec, "created") == null) und.created++
+			if (places && clock_ts(snap, rec, "mtime") == null) und.mtime++
+		}
+	}
+
+	// The scored strips, inverted: one walk of the marks instead of one
+	// vocabulary probe per record. A candidate word prices at the default
+	// floor, exactly what the bare chip it mints would hold.
+	for (const e of marks.values()) {
+		const strip = strips.get(e.kind)
+		const base = scoped_ids[e.kind]
+		if (!strip || !base) continue
+		const row = strip.get(e.word)
+		if (!row) continue
+		for (const [id, m] of e.marks) {
+			if (m.s < FLOORS.likely || !base.has(id)) continue
+			row.count++
+			if (!member_ids.has(id)) row.add++
+		}
+	}
+
+	// A tail Enter crystallized keeps answering under its own key, off
+	// the pill's row — the row under the box must not blink out.
+	if (tail && !q_cond) {
+		const pill = [...chosen("all_of"), ...chosen("any_of"), ...chosen("none_of")].find(
+			(f) => f?.type === "text" && fold(filter_name(f)) === tail_fold,
+		)
+		const row = pill && detents.get(filter_key(pill))
+		if (row) detents.set(q_key(tail), row)
+	}
+
+	let hist = null
+	if (stamps.length) {
+		const buckets = new Array(N_BUCKETS).fill(0)
+		const span = hist_to - hist_from + 1
+		for (const ts of stamps)
+			buckets[Math.min(N_BUCKETS - 1, Math.floor(((ts - hist_from) * N_BUCKETS) / span))]++
+		hist = { clock, from: hist_from, to: hist_to, buckets }
+	}
+
+	// Newest, then — when asked and there is anything ranked — the stable
+	// re-sort by strength. An empty rank moves no record (`ordered_page`).
+	matched.sort(
+		(a, b) => (b.created ?? 0) - (a.created ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+	)
+	if (question?.order === "closest" && rankable && strength.size) {
+		const key = (id) => Math.trunc(Math.max(0, strength.get(id) ?? 0) * 1e6)
+		matched.sort((a, b) => key(b.id) - key(a.id))
+	}
+
+	return {
+		ids: matched.map((r) => r.id),
+		total: matched.length,
+		settling,
+		strips,
+		detents,
+		hist,
+		undated: { taken: und.taken, created: und.created, mtime: places ? und.mtime : null },
+		strength: rankable ? strength : null,
+		spread: { places: places ? place_set.size : null, loose, undated: sp_undated },
+	}
+}

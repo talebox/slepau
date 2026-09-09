@@ -324,6 +324,17 @@ fn user_routes(prefix: &str) -> Router {
 			&format!("{prefix}/views/counts"),
 			post(views::views_counts).layer(short_timeout()),
 		)
+		// The snapshot doors (`docs/room.md` §2): the asker's own facts and
+		// places, paged by id — ordinary logins, like the views; the
+		// librarian's whole-box `/facts` below keeps its own gate.
+		.route(
+			&format!("{prefix}/facts/mine"),
+			get(views::facts_mine).layer(short_timeout()),
+		)
+		.route(
+			&format!("{prefix}/facts/places"),
+			get(views::facts_places).layer(short_timeout()),
+		)
 		// The ingest doors (docs/anchor.md M1): the have-protocol, batched
 		// blob landing, the hosts/ tree journal. Logged-in users, like the
 		// uploads — dacru speaks them with its owner's token.

@@ -170,6 +170,7 @@ fn user_routes(prefix: &str) -> Router {
 		.route(&format!("{prefix}/anchors"), get(ends::anchors))
 		.route(&format!("{prefix}/colours"), post(ends::colours))
 		.route(&format!("{prefix}/vocabulary"), get(ends::vocabulary))
+		.route(&format!("{prefix}/marks"), get(ends::marks))
 		.route(&format!("{prefix}/devices"), get(ends::devices))
 		.route(
 			&format!("{prefix}/profile"),

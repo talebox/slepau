@@ -7,6 +7,9 @@ import {
 	remove_filter,
 	add_folder,
 	remove_folder,
+	add_folder_out,
+	remove_folder_out,
+	dimension_of,
 	make_filter,
 	filter_label,
 	layout_wire,
@@ -550,4 +553,26 @@ test("tree is on the layout picker, and it is the wire's own word", () => {
 	assert.ok(SHAPES.some((s) => s.value === "tree"))
 	assert.deepEqual(layout_wire("tree", ""), { shape: "tree", name: "given" })
 	assert.equal(shape_of({ shape: "tree" }), "tree")
+})
+
+// ── the room's two additions: the counter chip, folders' subtractive twin ─
+
+test("the counter chip speaks the counter's own words, and is its own dimension", () => {
+	assert.equal(filter_label(make_filter("counted", true)), "On the counter")
+	assert.equal(filter_label(make_filter("counted", false)), "Off the counter")
+	assert.equal(dimension_of(make_filter("counted", true)), "counted")
+})
+
+test("a folder is subtracted once, and un-subtracted by path", () => {
+	let m = add_folder_out(empty_membership(), "hosts/bob/cache")
+	m = add_folder_out(m, "hosts/bob/cache")
+	assert.deepEqual(m.folders_out, ["hosts/bob/cache"], "no duplicate")
+	assert.deepEqual(m.folders, [], "the additive list is untouched")
+	m = remove_folder_out(m, "hosts/bob/cache")
+	assert.deepEqual(m.folders_out, [])
+})
+
+test("a membership that only subtracts a folder is not blank — it isn't everything", () => {
+	const m = add_folder_out(empty_membership(), "hosts/bob/cache")
+	assert.equal(is_blank_membership(m), false)
 })

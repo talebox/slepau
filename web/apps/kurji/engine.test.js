@@ -1,0 +1,541 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { conf_of, offer, q_key, sweep } from "./engine.js"
+import {
+	empty_membership,
+	filter_key,
+	make_filter,
+	toggle_filter,
+	widens,
+	with_min,
+} from "./views.js"
+
+// ── a hand-built snap: five records, one librarian ────────────────────────
+// Created seconds pick the newest order on purpose: gabab 400 · fabab 300 ·
+// dabab/habab tied at 200 (id ascending breaks it, the server's own
+// tie — a stable sort over an id-ascending set) · babab 100.
+
+const R = (id, over = {}) => ({
+	id,
+	b3: `b3_${id}`,
+	name: `${id}.bin`,
+	kind: "image",
+	size: 1,
+	created: 0,
+	counted: false,
+	...over,
+})
+const FACTS = [
+	R("babab", {
+		created: 100,
+		taken: { ts: 1000 },
+		name: "IMG_dog_park.jpg",
+		arrival: { how: "ingest", batch: "b1" },
+	}),
+	R("dabab", {
+		created: 200,
+		taken: { ts: 2000 },
+		name: "beach.jpg",
+		arrival: { how: "drop", batch: "d1" },
+	}),
+	R("fabab", {
+		created: 300,
+		kind: "video",
+		name: "clip.mp4",
+		arrival: { how: "ingest", batch: "b1" },
+		counted: true,
+	}),
+	R("gabab", { created: 400, taken: { ts: 4000 }, kind: "document", name: "invoice.pdf" }),
+	R("habab", { created: 200, taken: { ts: 5000 }, name: "cat nap.jpg" }),
+]
+const MARKS = [
+	["label", "dog", [["babab", 1, true], ["dabab", 0.8], ["fabab", 0.6], ["gabab", 0.3], ["habab", 0.01]]],
+	["label", "cat", [["habab", 0.9]]],
+	["label", "invoice", [["gabab", 0.7]]],
+	["person", "anna", [["dabab", 1, true], ["habab", 0.5]]],
+	["event", "xmas", [["fabab", 0.7]]],
+	["shelf", "keep", [["babab", 1], ["dabab", 1], ["gabab", 1]]],
+	["shelf", "tuck", [["fabab", 0.9]]],
+	["shelf", "system", [["habab", 0.95]]],
+]
+const PLACES = [
+	{ id: "babab", paths: ["hosts/anna/Pictures/2019"], mtime: 1111 },
+	{ id: "dabab", paths: ["hosts/anna/Pictures/2019", "hosts/bob/backup/pics"], mtime: 2222 },
+	{ id: "fabab", paths: ["hosts/bob/videos"], mtime: 3333 },
+	// gabab is loose — no tree entry names it
+	{ id: "habab", paths: ["hosts/anna/Downloads"], mtime: 5555 },
+]
+
+const snap_of = ({ places = null, sets = [] } = {}) => ({
+	facts: new Map(FACTS.map((r) => [r.id, r])),
+	marks: new Map(
+		MARKS.map(([kind, word, rows]) => [
+			`${kind}:${word}`,
+			{ kind, word, marks: new Map(rows.map(([id, s, told]) => [id, { s, told: !!told }])) },
+		]),
+	),
+	colours: new Map(),
+	places: places ? new Map(places.map((p) => [p.id, { paths: p.paths, mtime: p.mtime }])) : null,
+	sets: new Map(sets),
+})
+
+const NOW = 606800
+const Q = (over = {}) => ({
+	membership: empty_membership(),
+	q: "",
+	clock: "taken",
+	order: "newest",
+	layout: { shape: "flat", name: "given" },
+	now: NOW,
+	...over,
+})
+const M = (over) => ({ ...empty_membership(), ...over })
+const ids_of = (snap, q) => sweep(snap, q).ids
+const row = (out, dim, word) => out.strips.get(dim).get(word)
+
+// ── the grammar, against the server's own shapes ──────────────────────────
+// (parity fixtures: `views.test.js`'s blank/folders/choice cases, resolved)
+
+test("a blank membership is everything owned, newest first — created desc, ties id-asc", () => {
+	const out = sweep(snap_of(), Q())
+	// The server's newest: a stable created-desc sort over an id-ascending
+	// set (`MediaVec::sort`, view.rs ~250) — dabab and habab tie at 200
+	// and keep id order.
+	assert.deepEqual(out.ids, ["gabab", "fabab", "dabab", "habab", "babab"])
+	assert.equal(out.total, 5)
+	assert.deepEqual(out.settling, [])
+	assert.equal(out.strength, null)
+})
+
+test("kind narrows; its own strip is scoped to everything but kind", () => {
+	const out = sweep(snap_of(), Q({ membership: M({ all_of: [make_filter("kind", "image")] }) }))
+	assert.deepEqual(out.ids, ["dabab", "habab", "babab"])
+	// "Everything but me": the kind strip prices against the membership
+	// with the kind dimension removed (`view_counts`'s scoped, ~3151).
+	assert.deepEqual(row(out, "kind", "image"), { count: 3, add: 0 })
+	assert.deepEqual(row(out, "kind", "video"), { count: 1, add: 1 })
+	assert.deepEqual(row(out, "kind", "document"), { count: 1, add: 1 })
+	assert.deepEqual(row(out, "kind", "audio"), { count: 0, add: 0 })
+})
+
+test("arrival, batch and the counter chip read the arrival stamp", () => {
+	const snap = snap_of()
+	assert.deepEqual(ids_of(snap, Q({ membership: M({ all_of: [make_filter("arrival", "drop")] }) })), ["dabab"])
+	assert.deepEqual(ids_of(snap, Q({ membership: M({ all_of: [make_filter("batch", "b1")] }) })), ["fabab", "babab"])
+	// counted = on the counter: arrival drop OR the counted flag
+	// (`DB::on_the_counter`); false is everything off it.
+	assert.deepEqual(ids_of(snap, Q({ membership: M({ all_of: [make_filter("counted", true)] }) })), ["fabab", "dabab"])
+	assert.deepEqual(ids_of(snap, Q({ membership: M({ all_of: [make_filter("counted", false)] }) })), ["gabab", "habab", "babab"])
+	const out = sweep(snap, Q())
+	assert.deepEqual(row(out, "counted", "true"), { count: 2, add: 0 })
+	assert.deepEqual(row(out, "counted", "false"), { count: 3, add: 0 })
+	assert.deepEqual(row(out, "arrival", "drop"), { count: 1, add: 0 })
+	assert.deepEqual(row(out, "arrival", "ingest"), { count: 2, add: 0 })
+})
+
+test("a date range is inclusive on both bounds, and an absent date is in no range", () => {
+	const snap = snap_of()
+	const dated = (value) =>
+		ids_of(snap, Q({ membership: M({ all_of: [make_filter("date_range", value)] }) }))
+	assert.deepEqual(dated({ from: 2000, to: 4000 }), ["gabab", "dabab"], "2000 and 4000 both in")
+	assert.deepEqual(dated({ from: 2001 }), ["gabab", "habab"], "an open end stays open")
+	// fabab has no taken date: not in any range, never invisible — the
+	// undated line carries it (`matches_local` ~426).
+	assert.equal(dated({ from: 0 }).includes("fabab"), false)
+})
+
+test("a date range reads the clock it carries", () => {
+	const snap = snap_of()
+	const out = ids_of(
+		snap,
+		Q({ membership: M({ all_of: [make_filter("date_range", { from: 200, to: 300, clock: "created" })] }) }),
+	)
+	assert.deepEqual(out, ["fabab", "dabab", "habab"])
+})
+
+test("within wins over from/to — the same field asked two ways", () => {
+	// now − 7d = 2000: taken ≥ 2000 answers; the from/to that would have
+	// answered nothing is ignored (`Window::bounds`, views.rs ~573).
+	const out = ids_of(
+		snap_of(),
+		Q({
+			membership: M({
+				all_of: [make_filter("date_range", { within: "7d", from: 0, to: 1 })],
+			}),
+		}),
+	)
+	assert.deepEqual(out, ["gabab", "dabab", "habab"])
+})
+
+test("the mtime clock is the tree's word: it answers with places, settles without", () => {
+	const filter = make_filter("date_range", { from: 2000, to: 4000, clock: "mtime" })
+	const landed = sweep(snap_of({ places: PLACES }), Q({ membership: M({ all_of: [filter] }) }))
+	assert.deepEqual(landed.ids, ["fabab", "dabab"], "gabab is loose — no entry, no mtime")
+	assert.deepEqual(landed.settling, [])
+	const early = sweep(snap_of(), Q({ membership: M({ all_of: [filter] }) }))
+	assert.equal(early.total, 5, "settling excludes nothing")
+	assert.deepEqual(early.settling, ["date_range"])
+})
+
+// ── floors: certain .80 · likely .60 · maybe .01, inclusive ───────────────
+
+test("a scored filter floors at its detent, inclusive, and told is 1.0", () => {
+	const snap = snap_of()
+	const dog = make_filter("label", "dog")
+	// bare = likely: 0.6 itself clears (`answered`'s `score >= floor`).
+	assert.deepEqual(ids_of(snap, Q({ membership: M({ all_of: [dog] }) })), ["fabab", "dabab", "babab"])
+	// certain: 0.8 itself clears; the told 1.0 is never buried.
+	assert.deepEqual(
+		ids_of(snap, Q({ membership: M({ all_of: [with_min(dog, "certain")] }) })),
+		["dabab", "babab"],
+	)
+	// maybe: everything it wondered about, 0.01 included.
+	assert.equal(sweep(snap, Q({ membership: M({ all_of: [with_min(dog, "maybe")] }) })).total, 5)
+})
+
+test("a chosen pill's detent row is cumulative and scoped to everything but its dimension", () => {
+	const out = sweep(snap_of(), Q({ membership: M({ all_of: [make_filter("label", "dog")] }) }))
+	assert.deepEqual(out.detents.get("label:dog"), [2, 3, 5])
+})
+
+// ── the choice: any_of OR, and what a tap would add ───────────────────────
+
+test("same-dimension chips are a choice, and add is what a tap would let in", () => {
+	// Built with views.js's own editing, so the grammar the rail writes is
+	// the grammar the engine resolves (`views.test.js`'s choice cases).
+	let m = toggle_filter(empty_membership(), make_filter("label", "dog"))
+	m = toggle_filter(m, make_filter("label", "cat"))
+	assert.equal(m.any_of.length, 2, "the pair moved into any_of")
+	const out = sweep(snap_of(), Q({ membership: m }))
+	assert.deepEqual(out.ids, ["fabab", "dabab", "habab", "babab"], "dog ∪ cat")
+	// The label strip holds every other label still: invoice would add
+	// gabab, which nothing else lets in — count 1, add 1, hand-checked.
+	assert.deepEqual(row(out, "label", "dog"), { count: 3, add: 0 })
+	assert.deepEqual(row(out, "label", "cat"), { count: 1, add: 0 })
+	assert.deepEqual(row(out, "label", "invoice"), { count: 1, add: 1 })
+	assert.equal(widens(m, make_filter("label", "invoice")), true, "and the + is honest")
+})
+
+test("an empty any_of is vacuously true; none_of takes members back out", () => {
+	const out = ids_of(
+		snap_of(),
+		Q({
+			membership: M({
+				all_of: [make_filter("kind", "image")],
+				none_of: [make_filter("label", "cat")],
+			}),
+		}),
+	)
+	assert.deepEqual(out, ["dabab", "babab"], "habab is 0.9-cat, out")
+})
+
+// ── folders: union on top, folders_out off the end ────────────────────────
+
+test("folders-only is just the folders — never vacuous everything", () => {
+	const out = sweep(
+		snap_of({ places: PLACES }),
+		Q({ membership: M({ folders: ["hosts/anna/Pictures"] }) }),
+	)
+	assert.deepEqual(out.ids, ["dabab", "babab"])
+})
+
+test("a folder unions on top of the groups; folders_out subtracts last", () => {
+	const snap = snap_of({ places: PLACES })
+	assert.deepEqual(
+		ids_of(
+			snap,
+			Q({
+				membership: M({
+					all_of: [make_filter("kind", "video")],
+					folders: ["hosts/anna/Downloads"],
+				}),
+			}),
+		),
+		["fabab", "habab"],
+	)
+	// Blank plus a subtraction: everything, minus what lives under it.
+	assert.deepEqual(
+		ids_of(snap, Q({ membership: M({ folders_out: ["hosts/bob"] }) })),
+		["gabab", "habab", "babab"],
+	)
+	// And it trims the folder union too — the readout's ×.
+	assert.deepEqual(
+		ids_of(
+			snap,
+			Q({
+				membership: M({ folders: ["hosts/anna"], folders_out: ["hosts/anna/Downloads"] }),
+			}),
+		),
+		["dabab", "babab"],
+	)
+})
+
+test("folders before places settle — they exclude nothing and say so", () => {
+	const out = sweep(snap_of(), Q({ membership: M({ folders: ["hosts/anna/Pictures"] }) }))
+	assert.equal(out.total, 5)
+	assert.deepEqual(out.settling, ["folders"])
+})
+
+// ── machine: the tree's word ──────────────────────────────────────────────
+
+test("a machine filter is a hosts/<machine>/ prefix once places land", () => {
+	const snap = snap_of({ places: PLACES })
+	assert.deepEqual(
+		ids_of(snap, Q({ membership: M({ all_of: [make_filter("machine", "anna")] }) })),
+		["dabab", "habab", "babab"],
+	)
+	assert.deepEqual(
+		ids_of(snap, Q({ membership: M({ all_of: [make_filter("machine", "bob")] }) })),
+		["fabab", "dabab"],
+	)
+	const strips = sweep(snap, Q()).strips
+	assert.deepEqual(strips.get("machine").get("anna"), { count: 3, add: 0 })
+	assert.deepEqual(strips.get("machine").get("bob"), { count: 2, add: 0 })
+})
+
+test("a machine filter before places settles instead of guessing", () => {
+	const out = sweep(snap_of(), Q({ membership: M({ all_of: [make_filter("machine", "anna")] }) }))
+	assert.equal(out.total, 5)
+	assert.deepEqual(out.settling, ["machine"])
+	assert.equal(out.strips.get("machine").size, 0, "blank chips until the door answers")
+})
+
+// ── settling text, and the tail that gates ────────────────────────────────
+
+test("a chosen text pill excludes nothing until its set lands, and says so", () => {
+	const filter = make_filter("text", "sunset")
+	const early = sweep(snap_of(), Q({ membership: M({ all_of: [filter] }) }))
+	assert.equal(early.total, 5, "never a silent subset — the server's complete:false, locally")
+	assert.deepEqual(early.settling, ["text"])
+	assert.deepEqual(early.detents.get("text:sunset"), [0, 0, 0], "no literal claim yet")
+	const landed = sweep(
+		snap_of({ sets: [["text:sunset", new Map([["fabab", 1]])]] }),
+		Q({ membership: M({ all_of: [filter] }) }),
+	)
+	assert.deepEqual(landed.ids, ["fabab"])
+	assert.deepEqual(landed.settling, [])
+})
+
+test("a settling pill in none_of subtracts nothing yet, then subtracts", () => {
+	const q = Q({ membership: M({ none_of: [make_filter("text", "sunset")] }) })
+	assert.equal(sweep(snap_of(), q).total, 5)
+	const landed = sweep(snap_of({ sets: [["text:sunset", new Map([["fabab", 1]])]] }), q)
+	assert.deepEqual(landed.ids, ["gabab", "dabab", "habab", "babab"])
+})
+
+test("the live tail gates the grid literal-first, the moment it's typed", () => {
+	// docs/room.md §3: typing is a direction — the literal claim answers
+	// in-frame, the box's set widens it when it lands. Case-folded, trimmed.
+	const early = sweep(snap_of(), Q({ q: " Beach " }))
+	assert.deepEqual(early.ids, ["dabab"])
+	assert.deepEqual(early.settling, [], "the tail is not a settling dimension — it gates")
+	assert.deepEqual(early.detents.get(q_key(" Beach ")), [1, 1, 1], "its own row, under its own key")
+	assert.equal(q_key(" Beach "), "q:beach")
+	// And it prices every strip: the kind strip is scoped to the question,
+	// and the question now includes the tail.
+	assert.deepEqual(row(early, "kind", "image"), { count: 1, add: 0 })
+	assert.deepEqual(row(early, "kind", "video"), { count: 0, add: 0 })
+	const landed = sweep(snap_of({ sets: [["text:beach", new Map([["fabab", 1]])]] }), Q({ q: "beach" }))
+	assert.deepEqual(landed.ids, ["fabab", "dabab"], "literal ∪ the landed set")
+	assert.deepEqual(landed.detents.get(q_key("beach")), [2, 2, 2])
+})
+
+test("the tail's literal claim covers the record's own mark-words", () => {
+	// "dog" is marked on all five (down to the 0.01 guess), so the literal
+	// substring over mark-words holds them all — literal beats near.
+	assert.equal(sweep(snap_of(), Q({ q: "dog" })).total, 5)
+})
+
+test("a tail that equals a chosen pill is one condition, answering under both keys", () => {
+	const membership = M({ all_of: [make_filter("text", "beach")] })
+	const out = sweep(
+		snap_of({ sets: [["text:beach", new Map()]] }),
+		Q({ membership, q: "beach" }),
+	)
+	assert.deepEqual(out.ids, ["dabab"], "the literal claim, not a doubled gate")
+	assert.deepEqual(out.detents.get("text:beach"), [1, 1, 1])
+	assert.deepEqual(out.detents.get(q_key("beach")), [1, 1, 1], "the row under the box stays")
+})
+
+// ── the When strip: 48 buckets, an axis that can't move under a drag ──────
+
+test("the histogram is 48 buckets over the all-but-date scope, axis from its own span", () => {
+	const snap = snap_of()
+	const blank = sweep(snap, Q()).hist
+	assert.equal(blank.buckets.length, 48)
+	assert.deepEqual([blank.clock, blank.from, blank.to], ["taken", 1000, 5000])
+	assert.equal(blank.buckets.reduce((a, b) => a + b, 0), 4, "fabab has no taken date")
+	// idx = (ts − from)·48 / (to − from + 1) — `Histogram::of`, ~1984.
+	assert.equal(blank.buckets[0], 1)
+	assert.equal(blank.buckets[11], 1)
+	assert.equal(blank.buckets[35], 1)
+	assert.equal(blank.buckets[47], 1, "the max lands in the last bucket")
+	// A date filter is left out of its own scope: dragging it cannot move
+	// the axis it is being dragged along.
+	const dragged = sweep(
+		snap,
+		Q({ membership: M({ all_of: [make_filter("date_range", { from: 1500, to: 4500 })] }) }),
+	)
+	assert.deepEqual(dragged.ids, ["gabab", "dabab"], "the grid narrowed")
+	assert.deepEqual(
+		[dragged.hist.from, dragged.hist.to, dragged.hist.buckets.reduce((a, b) => a + b, 0)],
+		[1000, 5000, 4],
+		"the strip did not",
+	)
+})
+
+test("an empty scope has no histogram, and the mtime clock none before places", () => {
+	assert.equal(sweep(snap_of(), Q({ clock: "mtime" })).hist, null)
+	const none = sweep(snap_of(), Q({ membership: M({ all_of: [make_filter("kind", "audio")] }) }))
+	assert.equal(none.hist, null)
+})
+
+test("undated is per clock, over the all-but-date scope; mtime is null until places", () => {
+	assert.deepEqual(sweep(snap_of(), Q()).undated, { taken: 1, created: 0, mtime: null })
+	assert.deepEqual(sweep(snap_of({ places: PLACES }), Q()).undated, {
+		taken: 1,
+		created: 0,
+		mtime: 1,
+	})
+	const scoped = sweep(snap_of(), Q({ membership: M({ all_of: [make_filter("kind", "video")] }) }))
+	assert.deepEqual(scoped.undated, { taken: 1, created: 0, mtime: null })
+})
+
+// ── strength and the closest order ────────────────────────────────────────
+
+test("strength is the mean of per-clause bests — answering half the question is worth half", () => {
+	const out = sweep(
+		snap_of(),
+		Q({ membership: M({ any_of: [make_filter("label", "dog"), make_filter("person", "anna")] }) }),
+	)
+	assert.deepEqual(out.ids, ["fabab", "dabab", "babab"])
+	// lanli's rank (`rank_scores`, resolve.rs ~130): a missing clause
+	// contributes nothing and still divides.
+	assert.ok(Math.abs(out.strength.get("babab") - 0.5) < 1e-9, "told dog alone: 1.0 / 2")
+	assert.ok(Math.abs(out.strength.get("dabab") - 0.9) < 1e-9, "(0.8 + 1.0) / 2")
+	assert.ok(Math.abs(out.strength.get("fabab") - 0.3) < 1e-9, "0.6 / 2")
+})
+
+test("closest re-sorts the newest order stably by strength; unranked keep newest, after", () => {
+	const snap = snap_of({ places: PLACES })
+	const closest = sweep(
+		snap,
+		Q({
+			membership: M({ any_of: [make_filter("label", "cat")], folders: ["hosts/anna/Pictures"] }),
+			order: "closest",
+		}),
+	)
+	// Members: cat (habab) ∪ the folder (babab, dabab). Only habab is
+	// ranked (0.9); the folder pair is unranked — absent from strength,
+	// sorting as 0 (`rank_by_closest`, ~1478), newest order kept between them.
+	assert.deepEqual(closest.ids, ["habab", "dabab", "babab"])
+	assert.equal(closest.strength.has("dabab"), false, "unranked is absent, never 0-scored")
+})
+
+test("closest with nothing to be close to falls back to newest, strength null", () => {
+	const out = sweep(
+		snap_of(),
+		Q({ membership: M({ all_of: [make_filter("kind", "image")] }), order: "closest" }),
+	)
+	assert.deepEqual(out.ids, ["dabab", "habab", "babab"])
+	assert.equal(out.strength, null)
+})
+
+test("a none_of meaning filter joins the rank — meaning_of gathers all three groups", () => {
+	// Server parity, pinned on purpose (`meaning_of` ~1052 over
+	// `filters_of` ~1056): the gate said no at likely, the rank still
+	// reads the 0.01 tail.
+	const out = sweep(
+		snap_of(),
+		Q({
+			membership: M({
+				all_of: [make_filter("kind", "image")],
+				none_of: [make_filter("label", "dog")],
+			}),
+		}),
+	)
+	assert.deepEqual(out.ids, ["habab"])
+	assert.ok(Math.abs(out.strength.get("habab") - 0.01) < 1e-9)
+})
+
+// ── the shelf, the offer, the spread, conf_of ─────────────────────────────
+
+test("shelf gates like every scored filter, and its strip prices the other two", () => {
+	const out = sweep(snap_of(), Q({ membership: M({ all_of: [make_filter("shelf", "keep")] }) }))
+	assert.deepEqual(out.ids, ["gabab", "dabab", "babab"])
+	assert.deepEqual(row(out, "shelf", "keep"), { count: 3, add: 0 })
+	assert.deepEqual(row(out, "shelf", "tuck"), { count: 1, add: 1 })
+	assert.deepEqual(row(out, "shelf", "system"), { count: 1, add: 1 })
+})
+
+test("offer is the snapshot's own vocabulary, machines and people", () => {
+	const dry = offer(snap_of())
+	assert.deepEqual(
+		dry.vocabulary.map((r) => [r.filter.type, r.filter.value, r.count]),
+		[
+			["label", "dog", 5],
+			["person", "anna", 2],
+			["label", "cat", 1],
+			["label", "invoice", 1],
+			["event", "xmas", 1],
+		],
+		"biggest first, ties by word — shelf words are a strip, not vocabulary",
+	)
+	assert.deepEqual(dry.machines, [], "blank until places land")
+	assert.deepEqual(dry.people, ["anna"])
+	assert.deepEqual(offer(snap_of({ places: PLACES })).machines, ["anna", "bob"])
+})
+
+test("spread: places null until the tree answers, then distinct top places; loose is the drops", () => {
+	assert.deepEqual(sweep(snap_of(), Q()).spread, { places: null, loose: 1, undated: 1 })
+	const landed = sweep(snap_of({ places: PLACES }), Q()).spread
+	assert.deepEqual(landed, { places: 3, loose: 1, undated: 1 })
+})
+
+test("conf_of is the best claim, and undefined is no claim — never zero", () => {
+	const snap = snap_of({ sets: [["text:sunset", new Map([["fabab", 0.44]])]] })
+	assert.equal(conf_of(snap, "babab", make_filter("label", "dog")), 1)
+	assert.equal(conf_of(snap, "gabab", make_filter("label", "dog")), 0.3)
+	assert.equal(conf_of(snap, "fabab", make_filter("person", "anna")), undefined)
+	assert.equal(conf_of(snap, "dabab", make_filter("text", "beach")), 1, "the literal claim")
+	assert.equal(conf_of(snap, "fabab", make_filter("text", "sunset")), 0.44, "the landed set's")
+	assert.equal(conf_of(snap_of(), "fabab", make_filter("text", "sunset")), undefined)
+	assert.equal(conf_of(snap, "babab", make_filter("kind", "image")), undefined)
+})
+
+test("a filter this build can't read matches nothing — never vacuously true", () => {
+	const out = sweep(
+		snap_of(),
+		Q({ membership: M({ all_of: [{ type: "wormhole", value: "later" }] }) }),
+	)
+	assert.equal(out.total, 0)
+	assert.equal(
+		sweep(snap_of(), Q({ membership: M({ all_of: [make_filter("date_range", { within: "99d" })] }) })).total,
+		0,
+		"an unknown window is not 'any date at all'",
+	)
+})
+
+test("an empty snapshot answers an empty room, not a crash", () => {
+	const empty = { facts: new Map(), marks: new Map(), colours: new Map(), places: null, sets: new Map() }
+	const out = sweep(empty, Q())
+	assert.deepEqual([out.ids, out.total, out.hist, out.strength], [[], 0, null, null])
+	assert.equal(sweep(empty, Q({ q: "dog" })).total, 0, "a tail over nothing gates nothing")
+	assert.deepEqual(offer(empty), { vocabulary: [], machines: [], people: [] })
+})
+
+test("the near filter is the set's word alone: settling first, the cosine after", () => {
+	const near = { type: "near", value: { seed: { type: "word", value: "dog" } } }
+	const early = sweep(snap_of(), Q({ membership: M({ all_of: [near] }) }))
+	assert.equal(early.total, 5)
+	assert.deepEqual(early.settling, ["near"])
+	const key = filter_key(near)
+	const landed = sweep(
+		snap_of({ sets: [[key, new Map([["babab", 0.71], ["habab", 0.4]])]] }),
+		Q({ membership: M({ all_of: [near] }), order: "closest" }),
+	)
+	// No detent floor cuts a cosine (`Filter::floor` ~388) — both are in,
+	// and closest reads the cosines as the clause's scores.
+	assert.deepEqual(landed.ids, ["babab", "habab"])
+	assert.ok(Math.abs(landed.strength.get("habab") - 0.4) < 1e-9)
+})

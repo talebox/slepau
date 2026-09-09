@@ -32,6 +32,7 @@ use client::{
 	proto::mint_op,
 	upload::Upload,
 };
+use tokio::task::JoinSet;
 
 use crate::ingest::{Entry, GitFacts, Outcome, fmt_bytes, fmt_count};
 
@@ -50,6 +51,23 @@ pub(crate) fn slice_bytes() -> u64 {
 	})
 }
 
+/// How many blob requests ride the wire at once. A node spends most of a
+/// request fsyncing and recording what landed, and the client is idle for
+/// every millisecond of it — so the next batch's bytes go out while it
+/// works. `INGEST_IN_FLIGHT` changes it: a test seam only (and the way out
+/// if a box doesn't like the company), read once, never user-facing. One
+/// is the old lockstep, exactly.
+pub(crate) fn in_flight() -> usize {
+	static AT_ONCE: OnceLock<usize> = OnceLock::new();
+	*AT_ONCE.get_or_init(|| {
+		std::env::var("INGEST_IN_FLIGHT")
+			.ok()
+			.and_then(|v| v.parse().ok())
+			.filter(|v| *v > 0)
+			.unwrap_or(4)
+	})
+}
+
 /// A media-door config: same node, no stream — these are plain POSTs.
 pub(crate) fn config(node: String) -> Config {
 	Config {
@@ -63,6 +81,7 @@ pub(crate) fn config(node: String) -> Config {
 
 /// What one send did — the numbers adopt's ceremony and the watcher's
 /// receipt both read.
+#[derive(Default)]
 pub(crate) struct SendStats {
 	/// Blobs the node acknowledged this run — what crossed, never the plan
 	pub(crate) sent: usize,
@@ -172,7 +191,9 @@ pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
 /// watcher runs this quietly, many times a day. `gate` holds the door's
 /// "too big" — what it refused once stays home up front, unread — and
 /// guards the batch lane only: the sliced door exists for what's over the
-/// bound. `slice` is one request's worth ([`slice_bytes`]).
+/// bound. `slice` is one request's worth ([`slice_bytes`]); the batches
+/// ride [`in_flight`] of them at a time ([`send_batches`]), the big ones
+/// one at a time behind them.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn send(
 	cfg: &Config,
@@ -184,12 +205,36 @@ pub(crate) async fn send(
 	gate: &SendGate,
 	slice: u64,
 ) -> Result<SendStats, String> {
-	let mut stats = SendStats {
-		sent: 0,
-		sent_bytes: 0,
-		created: 0,
-		refused: Vec::new(),
-	};
+	send_with(
+		cfg,
+		token,
+		run,
+		root,
+		entries,
+		progress,
+		gate,
+		slice,
+		in_flight(),
+	)
+	.await
+}
+
+/// [`send`] with the wave depth in hand instead of read from
+/// [`in_flight`] — the tests pin it, so a scripted door still answers the
+/// requests in the order it was written.
+#[allow(clippy::too_many_arguments)]
+async fn send_with(
+	cfg: &Config,
+	token: Option<&str>,
+	run: &str,
+	root: &Path,
+	entries: &[Entry],
+	progress: bool,
+	gate: &SendGate,
+	slice: u64,
+	at_once: usize,
+) -> Result<SendStats, String> {
+	let mut stats = SendStats::default();
 	if entries.is_empty() {
 		return Ok(stats);
 	}
@@ -216,83 +261,46 @@ pub(crate) async fn send(
 		}
 	} else {
 		let already = unique.len() - blobs.len();
-		let mut files_left = blobs.len();
-		let mut bytes_left: u64 = blobs.iter().map(|b| b.size).sum();
+		let files = blobs.len();
+		let bytes: u64 = blobs.iter().map(|b| b.size).sum();
 		if progress {
 			match already {
 				0 => println!(
 					"Sending {} files, {}...",
-					fmt_count(files_left),
-					fmt_bytes(bytes_left)
+					fmt_count(files),
+					fmt_bytes(bytes)
 				),
 				n => println!(
 					"Sending {} files, {} — {} already there...",
-					fmt_count(files_left),
-					fmt_bytes(bytes_left),
+					fmt_count(files),
+					fmt_bytes(bytes),
 					fmt_count(n)
 				),
 			}
 		}
 		let plan = batch::plan(blobs, slice);
 		let many = plan.batches.len() + plan.big.len() > 1;
-		for blobs in &plan.batches {
-			// The gate first: what the door already called too big stays
-			// home — refused again by name, so the receipts re-earn their
-			// lines each pass, but never read again.
-			let mut going = Vec::with_capacity(blobs.len());
-			for b in blobs {
-				if gate.refuses(b.size) {
-					stats.refused.push(batch::Refusal {
-						hash: b.hash.clone(),
-						why: batch::TOO_BIG.into(),
-					});
-				} else {
-					going.push(b.clone());
-				}
-			}
-			if !going.is_empty() {
-				let reply = batch::send_blobs(cfg, token, Some(run), &going).await?;
-				// The contract: every hash lands or is refused. One that got
-				// neither answer surfaces — never assumed landed.
-				for hash in batch::unaccounted(&going, &reply) {
-					stats.refused.push(batch::Refusal {
-						hash,
-						why: "your node never answered for this one".into(),
-					});
-				}
-				let size_of: HashMap<&str, u64> =
-					going.iter().map(|b| (b.hash.as_str(), b.size)).collect();
-				// Landed is what crossed — the count and the bytes follow it,
-				// never the plan
-				stats.sent += reply.landed.len();
-				stats.sent_bytes += reply
-					.landed
-					.iter()
-					.filter_map(|h| size_of.get(h.as_str()))
-					.sum::<u64>();
-				// A "too big" from the door teaches the gate its floor
-				for r in &reply.refused {
-					if r.why == batch::TOO_BIG
-						&& let Some(size) = size_of.get(r.hash.as_str())
-					{
-						gate.learn(*size);
-					}
-				}
-				stats.refused.extend(reply.refused);
-			}
-			files_left -= blobs.len();
-			bytes_left -= blobs.iter().map(|b| b.size).sum::<u64>();
-			if progress && many && files_left > 0 {
-				println!(
-					"{} files, {} to go...",
-					fmt_count(files_left),
-					fmt_bytes(bytes_left)
-				);
-			}
-		}
-		// The big ones after the batches: the smalls land fast, the folder's
-		// bulk fills in behind. The gate stays out of their way — slices fit
-		// any door — but a cap on a slice still teaches it, like any other.
+		let mut to_go = ToGo {
+			files,
+			bytes,
+			say: progress && many,
+		};
+		send_batches(
+			cfg,
+			token,
+			run,
+			&plan.batches,
+			gate,
+			at_once,
+			&mut stats,
+			&mut to_go,
+		)
+		.await?;
+		// The big ones after the batches, one at a time: the smalls land
+		// fast, the folder's bulk fills in behind, and a file crossing in
+		// slices already has the wire to itself — company would only slow
+		// it. The gate stays out of their way too — slices fit any door —
+		// but a cap on a slice still teaches it, like any other.
 		for b in &plan.big {
 			if progress {
 				let name = b
@@ -322,15 +330,7 @@ pub(crate) async fn send(
 				}
 			}
 			stats.refused.extend(reply.refused);
-			files_left -= 1;
-			bytes_left -= b.size;
-			if progress && many && files_left > 0 {
-				println!(
-					"{} files, {} to go...",
-					fmt_count(files_left),
-					fmt_bytes(bytes_left)
-				);
-			}
+			to_go.settled(1, b.size);
 		}
 	}
 
@@ -373,6 +373,133 @@ pub(crate) async fn send(
 		}
 	}
 	Ok(stats)
+}
+
+/// The countdown behind the warm lines: what's still out there, and
+/// whether to say so (one folder's worth, quietly, is no news). Replies
+/// land out of order now, so the count follows what came back — never
+/// where the plan thinks we are.
+struct ToGo {
+	files: usize,
+	bytes: u64,
+	say: bool,
+}
+
+impl ToGo {
+	/// This much is settled — quietly, for the half of a batch the gate
+	/// kept home while the rest is still crossing
+	fn gone(&mut self, files: usize, bytes: u64) {
+		self.files -= files;
+		self.bytes -= bytes;
+	}
+
+	/// …and the same, with the line — one per request that finishes
+	fn settled(&mut self, files: usize, bytes: u64) {
+		self.gone(files, bytes);
+		if self.say && self.files > 0 {
+			println!(
+				"{} files, {} to go...",
+				fmt_count(self.files),
+				fmt_bytes(self.bytes)
+			);
+		}
+	}
+}
+
+/// The batch lane, `at_once` requests deep. The gate stays out here on
+/// the outer task — it filters before anything is dispatched, and learns
+/// from every reply as it lands — so the tasks own their blobs and never
+/// touch it. One consequence, and it's a fair trade: a floor learned
+/// mid-wave comes down a beat late, so up to `at_once - 1` batches can
+/// already be gone when it does. They come back refused by name, which is
+/// the same answer, one wave later.
+///
+/// The first wire error ends the send: whatever is still in flight goes
+/// with the wave, and a re-run picks it all up — every door here keys on
+/// content. The answers that did land don't paper over it.
+#[allow(clippy::too_many_arguments)]
+async fn send_batches(
+	cfg: &Config,
+	token: Option<&str>,
+	run: &str,
+	batches: &[Vec<Blob>],
+	gate: &SendGate,
+	at_once: usize,
+	stats: &mut SendStats,
+	to_go: &mut ToGo,
+) -> Result<(), String> {
+	let at_once = at_once.max(1);
+	let mut wave: JoinSet<(Vec<Blob>, Result<batch::BlobsReply, String>)> = JoinSet::new();
+	let mut queued = batches.iter();
+	loop {
+		// Top the wave back up, then wait on whichever lands first
+		while wave.len() < at_once {
+			let Some(blobs) = queued.next() else { break };
+			// The gate first: what the door already called too big stays
+			// home — refused again by name, so the receipts re-earn their
+			// lines each pass, but never read again.
+			let mut going = Vec::with_capacity(blobs.len());
+			let (mut home, mut home_bytes) = (0usize, 0u64);
+			for b in blobs {
+				if gate.refuses(b.size) {
+					stats.refused.push(batch::Refusal {
+						hash: b.hash.clone(),
+						why: batch::TOO_BIG.into(),
+					});
+					home += 1;
+					home_bytes += b.size;
+				} else {
+					going.push(b.clone());
+				}
+			}
+			if going.is_empty() {
+				to_go.settled(home, home_bytes);
+				continue;
+			}
+			to_go.gone(home, home_bytes);
+			let (cfg, run) = (cfg.clone(), run.to_string());
+			let token = token.map(String::from);
+			wave.spawn(async move {
+				let reply = batch::send_blobs(&cfg, token.as_deref(), Some(&run), &going).await;
+				(going, reply)
+			});
+		}
+		let Some(landed) = wave.join_next().await else {
+			break;
+		};
+		let (going, reply) =
+			landed.map_err(|err| format!("one of the sends stopped partway ({err})"))?;
+		let reply = reply?;
+		// The contract: every hash lands or is refused. One that got
+		// neither answer surfaces — never assumed landed.
+		for hash in batch::unaccounted(&going, &reply) {
+			stats.refused.push(batch::Refusal {
+				hash,
+				why: "your node never answered for this one".into(),
+			});
+		}
+		let size_of: HashMap<&str, u64> =
+			going.iter().map(|b| (b.hash.as_str(), b.size)).collect();
+		// Landed is what crossed — the count and the bytes follow it, never
+		// the plan
+		stats.sent += reply.landed.len();
+		stats.sent_bytes += reply
+			.landed
+			.iter()
+			.filter_map(|h| size_of.get(h.as_str()))
+			.sum::<u64>();
+		// A "too big" from the door teaches the gate its floor
+		for r in &reply.refused {
+			if r.why == batch::TOO_BIG
+				&& let Some(size) = size_of.get(r.hash.as_str())
+			{
+				gate.learn(*size);
+			}
+		}
+		stats.refused.extend(reply.refused);
+		to_go.settled(going.len(), going.iter().map(|b| b.size).sum());
+	}
+	Ok(())
 }
 
 /// Reads the manifest back — the send trusts the file, not memory, so a
@@ -582,6 +709,12 @@ pub(crate) fn hostname() -> String {
 
 #[cfg(test)]
 mod tests {
+	use std::{
+		net::{TcpListener, TcpStream},
+		sync::{Arc, Mutex},
+		time::Duration,
+	};
+
 	use common::test_env::TmpDir;
 
 	use super::*;
@@ -622,6 +755,11 @@ mod tests {
 	/// — and the next pass with the same gate refuses the rider up front,
 	/// without touching the disk (the file is gone by then: a read would
 	/// answer "couldn't read it here", not the door's own why).
+	///
+	/// Pinned to one request at a time: the scripted door answers in the
+	/// order it was written, so which of three overlapping requests gets
+	/// the 413 would otherwise be a race. The promise under test is the
+	/// gate's, not the wave's — the wave has its own tests below.
 	#[test]
 	fn a_capped_rider_is_refused_not_fatal_and_never_read_again() {
 		let tmp = TmpDir::new("dacru_send", "capped");
@@ -657,7 +795,7 @@ mod tests {
 		let rt = tokio::runtime::Runtime::new().unwrap();
 		let gate = SendGate::new();
 		let stats = rt
-			.block_on(send(
+			.block_on(send_with(
 				&door.config(),
 				Some("t"),
 				"ingest_t1h69s_test00",
@@ -666,6 +804,7 @@ mod tests {
 				false,
 				&gate,
 				batch::MAX_BYTES,
+				1,
 			))
 			.unwrap();
 		assert_eq!(
@@ -702,7 +841,7 @@ mod tests {
 			(200, r#"{"created":0,"updated":3}"#),
 		]);
 		let stats = rt
-			.block_on(send(
+			.block_on(send_with(
 				&door.config(),
 				Some("t"),
 				"ingest_t1h69s_test01",
@@ -711,6 +850,7 @@ mod tests {
 				false,
 				&gate,
 				batch::MAX_BYTES,
+				1,
 			))
 			.unwrap();
 		assert_eq!((stats.sent, stats.sent_bytes), (0, 0));
@@ -875,6 +1015,183 @@ mod tests {
 			vec![(hb.as_str(), batch::TOO_BIG)]
 		);
 		assert!(gate.refuses(6), "a capped slice teaches the floor");
+	}
+
+	/// How busy the door ever got: open right now, and the most it ever
+	/// held at once.
+	#[derive(Default)]
+	struct Busy {
+		now: usize,
+		most: usize,
+	}
+
+	/// A door that answers every batch honestly — the hashes it was handed
+	/// come back landed — and remembers how many requests were ever open
+	/// at once. One thread per connection, so the overlap it counts is the
+	/// client's doing and not its own; the threads outlive the test, like
+	/// [`Door`]'s.
+	struct BusyDoor {
+		port: u16,
+		busy: Arc<Mutex<Busy>>,
+	}
+
+	impl BusyDoor {
+		fn open() -> Self {
+			let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+			let port = listener.local_addr().unwrap().port();
+			let busy = Arc::new(Mutex::new(Busy::default()));
+			let busy_ = busy.clone();
+			std::thread::spawn(move || {
+				while let Ok((stream, _)) = listener.accept() {
+					let busy = busy_.clone();
+					std::thread::spawn(move || answer(stream, &busy));
+				}
+			});
+			Self { port, busy }
+		}
+
+		/// The most requests it ever had open at the same time
+		fn most(&self) -> usize { self.busy.lock().unwrap().most }
+
+		fn config(&self) -> Config { config(format!("http://127.0.0.1:{}", self.port)) }
+	}
+
+	/// One request, read whole, then held a beat — long enough that a
+	/// second one overlapping it is unmistakable — and answered with every
+	/// hash it carried, landed. The count comes down before the answer
+	/// goes out, so a client waiting on this reply can't be miscounted as
+	/// company.
+	fn answer(mut stream: TcpStream, busy: &Mutex<Busy>) {
+		use std::io::{Read, Write};
+		let mut raw = Vec::new();
+		let mut chunk = [0u8; 4096];
+		let whole = loop {
+			let n = stream.read(&mut chunk).unwrap_or(0);
+			if n == 0 {
+				return;
+			}
+			raw.extend_from_slice(&chunk[..n]);
+			if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+				let head = String::from_utf8_lossy(&raw[..end]).into_owned();
+				let want: usize = head
+					.lines()
+					.find_map(|l| {
+						l.split_once(':')
+							.filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+					})
+					.and_then(|(_, v)| v.trim().parse().ok())
+					.unwrap_or(0);
+				break end + 4 + want;
+			}
+		};
+		while raw.len() < whole {
+			let n = stream.read(&mut chunk).unwrap_or(0);
+			if n == 0 {
+				break;
+			}
+			raw.extend_from_slice(&chunk[..n]);
+		}
+		{
+			let mut busy = busy.lock().unwrap();
+			busy.now += 1;
+			busy.most = busy.most.max(busy.now);
+		}
+		std::thread::sleep(Duration::from_millis(25));
+		busy.lock().unwrap().now -= 1;
+		// Each part is named for its hash (`client::batch`'s framer)
+		let request = String::from_utf8_lossy(&raw);
+		let landed: Vec<&str> = request
+			.match_indices("name=\"")
+			.filter_map(|(at, tag)| {
+				let rest = &request[at + tag.len()..];
+				rest.find('"').map(|end| &rest[..end])
+			})
+			.collect();
+		let body = serde_json::json!({ "landed": landed }).to_string();
+		let reply = format!(
+			"HTTP/1.1 200 X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+			body.len()
+		);
+		stream.write_all(reply.as_bytes()).ok();
+		stream.flush().ok();
+	}
+
+	/// `n` one-blob batches of small notes on disk — the shape the batch
+	/// lane sees, without 128MB of fixture to make `batch::split` cut.
+	fn notes(root: &Path, n: usize) -> Vec<Vec<Blob>> {
+		(0..n)
+			.map(|i| {
+				let body = format!("note {i}");
+				let path = root.join(format!("n{i}.txt"));
+				fs::write(&path, &body).unwrap();
+				vec![Blob {
+					hash: blake3::hash(body.as_bytes()).to_hex().to_string(),
+					size: body.len() as u64,
+					path,
+				}]
+			})
+			.collect()
+	}
+
+	/// One batch lane over a [`BusyDoor`], `at_once` requests deep: the
+	/// most the door ever held open, and the books that came of it.
+	fn ride(batches: &[Vec<Blob>], at_once: usize) -> (usize, SendStats) {
+		let door = BusyDoor::open();
+		let rt = tokio::runtime::Runtime::new().unwrap();
+		let gate = SendGate::new();
+		let mut stats = SendStats::default();
+		let mut to_go = ToGo {
+			files: batches.iter().map(Vec::len).sum(),
+			bytes: batches.iter().flatten().map(|b| b.size).sum(),
+			say: false,
+		};
+		rt.block_on(send_batches(
+			&door.config(),
+			Some("t"),
+			"ingest_t1h69s_test05",
+			batches,
+			&gate,
+			at_once,
+			&mut stats,
+			&mut to_go,
+		))
+		.unwrap();
+		assert_eq!(
+			(to_go.files, to_go.bytes),
+			(0, 0),
+			"the countdown reached zero, however the replies came back"
+		);
+		(door.most(), stats)
+	}
+
+	/// The wave is real: with four allowed, the door sees more than one
+	/// request open at a time — and never more than four — while the books
+	/// come out exactly as they would in lockstep.
+	#[test]
+	fn the_batches_ride_the_wire_together() {
+		let tmp = TmpDir::new("dacru_send", "at_once");
+		let batches = notes(tmp.path(), 8);
+		let (most, stats) = ride(&batches, 4);
+		assert!(most > 1, "the requests overlapped, {most} at once");
+		assert!(most <= 4, "...and never more than the wave: {most}");
+		assert_eq!(
+			(stats.sent, stats.sent_bytes),
+			(8, 48),
+			"every note landed once, and the bytes follow what landed"
+		);
+		assert!(stats.refused.is_empty());
+	}
+
+	/// The knob at one is the old lockstep, exactly: the door never holds
+	/// two at the same time.
+	#[test]
+	fn the_knob_at_one_keeps_them_in_lockstep() {
+		let tmp = TmpDir::new("dacru_send", "lockstep");
+		let batches = notes(tmp.path(), 4);
+		let (most, stats) = ride(&batches, 1);
+		assert_eq!(most, 1, "one request at a time, like before");
+		assert_eq!((stats.sent, stats.sent_bytes), (4, 24));
+		assert!(stats.refused.is_empty());
 	}
 
 	#[test]

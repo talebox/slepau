@@ -59,9 +59,10 @@ impl Landed {
 
 /// Lands a finished temp file in the store as `b3` — the write-once door.
 ///
-/// The temp is rehashed and a mismatch is refused (temp removed): the
-/// stream was hashed as it arrived, but what's *stored* under a name must
-/// be what the name says, and this is the one moment that's cheap to prove.
+/// The temp is read back to hash it and a mismatch is refused (temp
+/// removed): what's *stored* under a name must be what the name says. A
+/// caller that hashed the bytes as it wrote them lands through
+/// [`land_hashed`] and skips the read.
 /// An already-present blob is never overwritten — identical content, first
 /// writer wins — but the temp then *stays*, for [`settle`]: between this
 /// and the door's record, the last owner of the copy in the store can
@@ -69,13 +70,28 @@ impl Landed {
 pub fn land(temp: &Path, b3: &BlobHash) -> Result<Landed, String> {
 	let actual =
 		hash_file(temp).map_err(|e| format!("Couldn't read back the upload: {e}"))?;
-	if actual != *b3 {
-		std::fs::remove_file(temp).ok();
-		return Err(format!(
-			"The stored bytes hash to {} instead of {} — refusing them.",
-			actual.hex(),
-			b3.hex()
-		));
+	land_hashed(temp, b3, &actual)
+}
+
+/// [`land`] for a caller that already measured the bytes: `actual` is what
+/// it hashed them to, checked against the name here and refused the same
+/// way ([`refuse_mismatch`]) — same write-once rename, same kept temp.
+///
+/// What this gives up is reading the file back off the disk. The batch
+/// door ([`crate::ingest::blobs`]) streams every byte through a hasher on
+/// its way to the temp, so the read-back was a second full pass over the
+/// content — a whole extra 22 GB read on a real home ingest — and it came
+/// out of the page cache microseconds after the write, so it never
+/// vouched for the disk in the first place. The promise it was there for
+/// is kept: bytes that don't answer to their name are refused, and
+/// nothing lands under a lying name.
+pub fn land_hashed(
+	temp: &Path,
+	b3: &BlobHash,
+	actual: &BlobHash,
+) -> Result<Landed, String> {
+	if actual != b3 {
+		return Err(refuse_mismatch(temp, b3, actual));
 	}
 	let dest = path(b3);
 	if dest.exists() {
@@ -88,6 +104,20 @@ pub fn land(temp: &Path, b3: &BlobHash) -> Result<Landed, String> {
 		.map_err(|e| format!("Couldn't make room in the store: {e}"))?;
 	std::fs::rename(temp, &dest).map_err(|e| format!("Couldn't land the upload: {e}"))?;
 	Ok(Landed { dest, temp: None })
+}
+
+/// The one word for bytes that don't answer to their name — and the temp
+/// goes with it. Every refusal comes through here: [`land_hashed`]'s when
+/// the hash it's handed isn't the name's, and the batch door's the moment
+/// its write loop's hasher disagrees — before a lying part is ever made
+/// durable or handed a name.
+pub fn refuse_mismatch(temp: &Path, b3: &BlobHash, actual: &BlobHash) -> String {
+	std::fs::remove_file(temp).ok();
+	format!(
+		"The stored bytes hash to {} instead of {} — refusing them.",
+		actual.hex(),
+		b3.hex()
+	)
 }
 
 /// The door's last step — under the DB guard, right after its record is
@@ -221,6 +251,56 @@ mod test {
 			"nothing lands under a lying name"
 		);
 		assert!(!temp_path.exists(), "the refused temp is cleaned up");
+	}
+
+	/// The same refusal, one word: a caller that hashed as it wrote is told
+	/// exactly what [`land`]'s read-back would have said.
+	#[test]
+	fn land_hashed_refuses_a_hash_mismatch() {
+		test_env::init();
+		let data = b"hashed: what the disk holds";
+		let promised = b3_of(b"hashed: what the caller promised");
+
+		let temp_path = temp("hashed_mismatch", data);
+		let why = land_hashed(&temp_path, &promised, &b3_of(data)).unwrap_err();
+		assert!(
+			!path(&promised).exists(),
+			"nothing lands under a lying name"
+		);
+		assert!(!temp_path.exists(), "the refused temp is cleaned up");
+
+		// One mismatch path, so both doors say the same thing
+		let temp_path = temp("hashed_mismatch_again", data);
+		assert_eq!(land(&temp_path, &promised).unwrap_err(), why);
+	}
+
+	/// The whole point of [`land_hashed`]: the file is never read back, so
+	/// the caller's measurement is what the name is checked against — the
+	/// batch door hashes every byte on its way to the temp, and a store
+	/// that re-read here would pay twice for what it was handed.
+	#[test]
+	fn land_hashed_takes_the_writers_word_for_it() {
+		test_env::init();
+		let data = b"hashed: measured on the way through";
+		let b3 = b3_of(data);
+		let temp_path = temp("hashed_land", data);
+
+		let landed = land_hashed(&temp_path, &b3, &b3).unwrap();
+		assert_eq!(landed.dest, path(&b3));
+		assert_eq!(std::fs::read(&landed.dest).unwrap(), data);
+		assert!(!temp_path.exists(), "the temp moved, not copied");
+		assert!(landed.temp.is_none(), "nothing left to settle");
+
+		// And it really is the writer's word, not the file: a temp holding
+		// something else lands under the hash it was told, because nothing
+		// here looks at the bytes. Keeping that word is the door's job —
+		// this is what says the read-back is gone.
+		let name = b3_of(b"hashed: the name the caller gave");
+		let temp_path = temp("hashed_no_read_back", b"hashed: bytes nobody measured");
+		let landed = land_hashed(&temp_path, &name, &name).unwrap();
+		assert_eq!(landed.dest, path(&name));
+		assert!(!temp_path.exists(), "the temp moved, not copied");
+		std::fs::remove_file(&landed.dest).unwrap();
 	}
 
 	#[test]

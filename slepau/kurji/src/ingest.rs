@@ -3,9 +3,10 @@
 //! - `POST /ingest/have` — the have-protocol: a batch of hashes in, the
 //!   missing subset out. On the second machine this is the whole trick.
 //! - `POST /ingest/blobs` — batched blob landing: multipart, each part
-//!   named by the blake3 of its bytes, verified on land, idempotent by
-//!   content address. Every landed blob gets a `kept` record — the attic:
-//!   never ticked, invisible to the gallery and the quota.
+//!   named by the blake3 of its bytes, hashed as it streams and verified
+//!   before it's named, idempotent by content address. Every landed blob
+//!   gets a `kept` record — the attic: never ticked, invisible to the
+//!   gallery and the quota.
 //! - `POST /ingest/blob/{hash}` — one blob in slices (`?size=…&offset=…`,
 //!   raw bytes ≤ one batch's worth): the resumable lane for content too
 //!   big to ride a batch. The in-flight part keeps a stable, hash-derived
@@ -134,8 +135,11 @@ const LEFT_MEANWHILE: &str =
 /// is never flipped here — a gallery record stays on the counter, fresh
 /// content is born off it (no quota, no gallery view, derivables on
 /// demand only). `landing` is this door's own land when the store didn't
-/// hold the bytes yet; `None` reads straight off the store. Answers
-/// whether the bytes are on record — `false` is [`LEFT_MEANWHILE`].
+/// hold the bytes yet; `None` reads straight off the store. `size` is the
+/// door's own byte count where it streamed the bytes itself, which saves
+/// the meta pass a stat; `None` where it didn't and the stat is the only
+/// way to know. Answers whether the bytes are on record — `false` is
+/// [`LEFT_MEANWHILE`].
 async fn record_landed(
 	db: &LockedAtomic<DB>,
 	user: &str,
@@ -143,6 +147,7 @@ async fn record_landed(
 	b3: BlobHash,
 	filename: String,
 	landing: &Option<store::Landed>,
+	size: Option<u64>,
 ) -> Result<bool, (StatusCode, String)> {
 	let dest = store::path(&b3);
 	let existing = db.read().unwrap().id_by_hash(&b3);
@@ -158,7 +163,7 @@ async fn record_landed(
 				.unwrap_or_else(|| dest.clone());
 			Some(
 				tokio::task::spawn_blocking(move || {
-					FileMeta::from_path_parts(&own, Some(b3), None)
+					FileMeta::from_path_parts(&own, Some(b3), size)
 				})
 				.await
 				.map_err(|e| {
@@ -220,10 +225,60 @@ async fn record_landed(
 	Ok(recorded)
 }
 
+/// One part of a batch, from the write loop to the record: its bytes are
+/// spooled, not yet durable and not yet named.
+struct Pending {
+	b3: BlobHash,
+	filename: String,
+	/// This door's spool, when it streamed the bytes — `None` when the
+	/// store already held them and the part rode by unread.
+	spool: Option<Spool>,
+	/// What this door's land made of the spool — `None` while there is
+	/// nothing landed to settle ([`record_landed`]).
+	landing: Option<store::Landed>,
+}
+
+/// A part's `.part` file, waiting on the batch's one round of fsyncs.
+struct Spool {
+	path: std::path::PathBuf,
+	/// Alive for the whole request, now that a temp outlives its turn in
+	/// the write loop — see [`TempGuard`].
+	guard: TempGuard,
+	/// What the write loop hashed the bytes to on their way through; the
+	/// store checks it against the name instead of reading the file back.
+	actual: BlobHash,
+	/// The count the meta pass takes instead of a stat.
+	size: u64,
+}
+
+/// One temp made durable: reopened here and closed again, so a batch of a
+/// thousand parts never holds a thousand descriptors.
+///
+/// `sync_data` and not `sync_all` — nobody will ever ask a temp for its
+/// mtime; what has to be on the disk before a name points at these bytes
+/// is the bytes.
+fn sync_temp(temp: &std::path::Path) -> Result<(), String> {
+	std::fs::File::options()
+		.write(true)
+		.open(temp)
+		.and_then(|file| file.sync_data())
+		.map_err(|e| format!("Sync error: {e}"))
+}
+
 /// Batched blob landing: each part's name is the blake3 of its bytes,
-/// verified on land — a part whose bytes don't match its name is refused by
-/// name in the reply, and the rest of the batch still lands. Idempotent: a
-/// blob already anchored is `landed` (ownership ensured), never an error.
+/// verified as they stream — a part whose bytes don't match its name is
+/// refused by name in the reply, and the rest of the batch still lands.
+/// Idempotent: a blob already anchored is `landed` (ownership ensured),
+/// never an error.
+///
+/// Three phases, because a thousand parts is one request: drain the
+/// multipart to spools, make every spool durable in one blocking hop,
+/// then name and record them one by one. What got batched is the waiting
+/// — a thousand parts used to mean a thousand fsyncs, each one a round
+/// trip to the disk of its own. The two orderings that keep the store
+/// honest are untouched: a blob's bytes are on the disk before any name
+/// points at them, and a name is handed out next to the record that
+/// claims it, so a run that dies mid-batch keeps what it finished.
 pub async fn blobs(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
@@ -249,7 +304,14 @@ pub async fn blobs(
 	let mut landed = Vec::new();
 	let mut refused = Vec::new();
 	let mut total_bytes = 0u64;
+	// The parts that survive the drain, in the order they arrived. Each
+	// one's guard lives here, so a client dying mid-batch (dacru kill -9 —
+	// normal operation, not a corner) drops this future at an await point
+	// and the destructors take every spool with them.
+	let mut pending: Vec<Pending> = Vec::new();
 
+	// Phase 1 — drain the multipart: every part streamed to its own
+	// `.part`, hashed on the way, nothing fsynced and nothing named yet.
 	while let Some(mut field) = multipart.next_field().await.map_err(|e| {
 		(
 			StatusCode::BAD_REQUEST,
@@ -267,63 +329,143 @@ pub async fn blobs(
 		let filename = field.file_name().map(sanitize_filename).unwrap_or_default();
 
 		let dest = store::path(&b3);
-		// This door's land, when the store doesn't hold the bytes yet — and
-		// the guard on its temp, alive to the end of this part: a client
-		// dying mid-batch (dacru kill -9 — normal operation, not a corner)
-		// drops this future at an await point, and only a destructor runs
-		// then. After the settle below the temp is gone and the guard
-		// removes nothing.
-		let mut landing: Option<store::Landed> = None;
-		let mut _temp: Option<TempGuard> = None;
+		// A part whose blob the store already holds rides by unread — no
+		// spool, and the record below reads straight off the store.
+		let mut spool = None;
 		if !dest.exists() {
 			// Stream to a `.part` first (a crash never leaves a file that
-			// looks complete), then land verified — write-once, off the
-			// runtime because landing rehashes.
+			// looks complete), hashing the bytes as they pass: the store is
+			// handed what it would otherwise read the whole file back to
+			// learn ([`store::land_hashed`]).
 			let temp = folder.join(format!("ingest_{}_{}.part", b3.hex(), MediaId::default()));
-			_temp = Some(TempGuard(temp.clone()));
+			let mut guard = TempGuard::over(&temp);
 			let write = async {
 				let mut file = tokio::fs::File::create(&temp)
 					.await
 					.map_err(|e| format!("Create error: {e}"))?;
+				let mut hasher = blake3::Hasher::new();
+				let mut size = 0u64;
 				while let Some(chunk) = field
 					.chunk()
 					.await
 					.map_err(|e| format!("Body error: {e}"))?
 				{
-					total_bytes += chunk.len() as u64;
+					size += chunk.len() as u64;
+					hasher.update(&chunk);
 					file
 						.write_all(&chunk)
 						.await
 						.map_err(|e| format!("Write error: {e}"))?;
 				}
+				// Out of tokio's buffer and into the file, no fsync: the one
+				// hop below makes the whole batch durable at once
 				file
-					.sync_all()
+					.flush()
 					.await
-					.map_err(|e| format!("Sync error: {e}"))
+					.map_err(|e| format!("Write error: {e}"))?;
+				Ok((size, BlobHash::from(hasher.finalize())))
 			}
 			.await;
-			if let Err(err) = write {
+			let (size, actual) = match write {
+				Ok(v) => v,
 				// A broken stream breaks the whole multipart body — nothing
 				// after this part is readable, so answer for the call (the
-				// guard takes the temp with it)
-				return Err((StatusCode::BAD_REQUEST, err));
+				// guards take every spool with them)
+				Err(err) => return Err((StatusCode::BAD_REQUEST, err)),
+			};
+			total_bytes += size;
+			if actual != b3 {
+				// Refused here, before the batch is made durable, so a lying
+				// part is never fsynced and never handed a name — the store's
+				// one refusal takes the temp and says the word
+				refused.push(Refused {
+					hash: b3.hex(),
+					why: store::refuse_mismatch(&temp, &b3, &actual),
+				});
+				guard.disarm();
+				continue;
 			}
-			let land = {
-				let temp = temp.clone();
-				tokio::task::spawn_blocking(move || store::land(&temp, &b3))
+			spool = Some(Spool {
+				path: temp,
+				guard,
+				actual,
+				size,
+			});
+		}
+		pending.push(Pending {
+			b3,
+			filename,
+			spool,
+			landing: None,
+		});
+	}
+
+	// Phase 2 — the whole request's fsyncs, in one blocking hop. What got
+	// batched is the *waiting*: a sync per part meant the next part's bytes
+	// couldn't start moving until the disk answered for the last one, so a
+	// thousand parts were a thousand round trips taken one at a time. Now
+	// every write is already issued when the first sync waits — the disk
+	// gets a queue instead of a question — and the parts written behind that
+	// first one share the journal commit it pays for. All of them before
+	// any name is handed out: no name in the store points at a blob whose
+	// bytes aren't on the disk.
+	let temps: Vec<Option<std::path::PathBuf>> = pending
+		.iter()
+		.map(|p| p.spool.as_ref().map(|s| s.path.clone()))
+		.collect();
+	let synced = tokio::task::spawn_blocking(move || {
+		temps
+			.iter()
+			.map(|temp| temp.as_deref().and_then(|temp| sync_temp(temp).err()))
+			.collect::<Vec<_>>()
+	})
+	.await
+	.map_err(|e| {
+		(
+			StatusCode::INTERNAL_SERVER_ERROR,
+			format!("Sync error: {e}"),
+		)
+	})?;
+
+	// Phase 3 — name them and record them, in the order they arrived. The
+	// naming stays next to its record on purpose: a client dying here (the
+	// dacru kill -9 again) keeps every part that got both, which is what
+	// the next run's have-protocol reads. A rename is cheap — what made
+	// this loop wait for the disk was the sync, and that already happened.
+	for (mut p, failed) in pending.into_iter().zip(synced) {
+		if let Some(why) = failed {
+			// Never made it to the disk; the guard takes the spool with it
+			refused.push(Refused {
+				hash: p.b3.hex(),
+				why,
+			});
+			continue;
+		}
+		if let Some(s) = &mut p.spool {
+			// This door's land: write-once, off the runtime, and handed the
+			// hash the write loop measured instead of reading the file back
+			let (temp, b3, actual) = (s.path.clone(), p.b3, s.actual);
+			let land =
+				tokio::task::spawn_blocking(move || store::land_hashed(&temp, &b3, &actual))
 					.await
 					.map_err(|e| {
 						(
 							StatusCode::INTERNAL_SERVER_ERROR,
 							format!("Land error: {e}"),
 						)
-					})?
-			};
+					})?;
 			match land {
-				Ok(l) => landing = Some(l),
+				Ok(l) => {
+					// The rename took the temp; a kept one is the store's word
+					// to settle under the record ([`store::settle`])
+					if l.temp.is_none() {
+						s.guard.disarm();
+					}
+					p.landing = Some(l);
+				},
 				Err(why) => {
 					refused.push(Refused {
-						hash: b3.hex(),
+						hash: p.b3.hex(),
 						why,
 					});
 					continue;
@@ -333,21 +475,35 @@ pub async fn blobs(
 
 		// The bytes are anchored — the shared tail ensures the caller owns
 		// a record for them and settles the kept temp ([`record_landed`])
-		let recorded =
-			record_landed(&db, &user_claims.user, &arrival, b3, filename, &landing).await?;
+		let size = p.spool.as_ref().map(|s| s.size);
+		let recorded = record_landed(
+			&db,
+			&user_claims.user,
+			&arrival,
+			p.b3,
+			p.filename,
+			&p.landing,
+			size,
+		)
+		.await?;
+		// Settled either way — into the store, or away; the guard has
+		// nothing left to own
+		if let Some(s) = &mut p.spool {
+			s.guard.disarm();
+		}
 		if !recorded {
 			refused.push(Refused {
-				hash: b3.hex(),
+				hash: p.b3.hex(),
 				why: LEFT_MEANWHILE.into(),
 			});
 			continue;
 		}
-		landed.push(b3.hex());
+		landed.push(p.b3.hex());
 	}
 
-	// The batch lane's promise: thousands of parts, one fsync — durable
-	// before the answer says "landed" — and a nudge so the debounced seal
-	// follows in seconds
+	// The batch lane's promise: thousands of parts, one round of fsyncs and
+	// one commit — durable before the answer says "landed" — and a nudge so
+	// the debounced seal follows in seconds
 	db.read().unwrap().persist_barrier();
 	crate::serve::conf().notify_saved();
 
@@ -516,8 +672,16 @@ pub async fn blob_slice(
 	let dest = store::path(&b3);
 	if dest.exists() {
 		drain(body).await;
-		let recorded =
-			record_landed(&db, &user_claims.user, &arrival, b3, String::new(), &None).await?;
+		let recorded = record_landed(
+			&db,
+			&user_claims.user,
+			&arrival,
+			b3,
+			String::new(),
+			&None,
+			None,
+		)
+		.await?;
 		if !recorded {
 			return answer(StatusCode::OK, false, 0, Some(LEFT_MEANWHILE.into()));
 		}
@@ -644,9 +808,11 @@ pub async fn blob_slice(
 		return answer(StatusCode::OK, false, acked, None);
 	}
 
-	// The last slice: the whole part must answer to its name — one code
-	// path with the batch door's verify (`store::land` rehashes and
-	// settles the write-once way).
+	// The last slice: the whole part must answer to its name — the same
+	// store, the same refusal. This lane rehashes ([`store::land`]) where
+	// the batch door hands over what it measured: a blob crosses here in
+	// slices, over separate requests, and no hasher survives between them.
+	// It is also the rare path — one read per big blob, not per file.
 	let landing = {
 		let part = part.clone();
 		tokio::task::spawn_blocking(move || store::land(&part, &b3))
@@ -674,6 +840,7 @@ pub async fn blob_slice(
 		b3,
 		String::new(),
 		&landing,
+		None,
 	)
 	.await?;
 	std::fs::remove_file(slice_off(&b3)).ok();
@@ -719,13 +886,26 @@ pub struct TreeOut {
 
 /// Takes a spooled `.part` with it on drop — including the drop nobody
 /// writes code after: the handler future dying with its client mid-stream.
-/// [`store::land`] moves the file, or keeps it for [`store::settle`] to
-/// move or remove under the record's guard; after either this is a no-op.
-/// Every other exit is a crash this cleans up at once instead of leaving
-/// for the next boot's [`crate::db::def::clean_parts`].
-struct TempGuard(std::path::PathBuf);
+/// Every exit that isn't the happy one is a crash this cleans up at once
+/// instead of leaving for the next boot's [`crate::db::def::clean_parts`].
+///
+/// A batch door's temp outlives the loop turn that wrote it (its request
+/// syncs and lands every spool together), so each one is guarded for the
+/// whole request and [`disarm`](Self::disarm)ed the moment it stops being
+/// the door's: [`store::land_hashed`] moves the file, or keeps it for
+/// [`store::settle`] to move or remove under the record's guard.
+struct TempGuard(Option<std::path::PathBuf>);
+impl TempGuard {
+	fn over(temp: &std::path::Path) -> Self { Self(Some(temp.to_path_buf())) }
+	/// The temp is renamed, settled or refused away — stop owning it.
+	fn disarm(&mut self) { self.0 = None; }
+}
 impl Drop for TempGuard {
-	fn drop(&mut self) { std::fs::remove_file(&self.0).ok(); }
+	fn drop(&mut self) {
+		if let Some(temp) = &self.0 {
+			std::fs::remove_file(temp).ok();
+		}
+	}
 }
 
 /// Splits a path into tree components, refusing anything that walks.
@@ -952,6 +1132,22 @@ mod tests {
 		fs::write(&temp, data).unwrap();
 		store::settle(&store::land(&temp, &b3).unwrap()).unwrap();
 		b3
+	}
+
+	/// Any `.part` the batch door spooled for `hex` — the name carries the
+	/// hash, a random id keeps two requests apart.
+	fn temps_of(hex: &str) -> Vec<std::path::PathBuf> {
+		let prefix = format!("ingest_{hex}_");
+		fs::read_dir(MEDIA_FOLDER.as_str())
+			.expect("the media folder")
+			.flatten()
+			.map(|e| e.path())
+			.filter(|p| {
+				p.file_name()
+					.and_then(|n| n.to_str())
+					.is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".part"))
+			})
+			.collect()
 	}
 
 	/// A multipart body: each part `(name, filename, bytes)`.
@@ -1501,6 +1697,170 @@ mod tests {
 		let out = post_blobs(&db, "keeper", &[("file", None, b"unnamed")]).await;
 		assert!(out.landed.is_empty());
 		assert_eq!(out.refused[0].hash, "file");
+	}
+
+	/// A batch is one hop, not a thousand: every part lands, in the order it
+	/// arrived, each with its record, its owner, its name and its size — and
+	/// no spool left behind. A temp now outlives the loop turn that wrote
+	/// it, so this is what says the guards still close.
+	#[tokio::test]
+	async fn a_batch_lands_every_part_and_keeps_no_spool() {
+		let db = new_db();
+		let bodies: Vec<Vec<u8>> = (0..5)
+			.map(|i| {
+				format!("batch: part {i} of five\n")
+					.repeat(i + 1)
+					.into_bytes()
+			})
+			.collect();
+		let hexes: Vec<String> = bodies.iter().map(|b| hex_of(b)).collect();
+		let names: Vec<String> = (0..5).map(|i| format!("part_{i}.txt")).collect();
+		let parts: Vec<(&str, Option<&str>, &[u8])> = (0..5)
+			.map(|i| {
+				(
+					hexes[i].as_str(),
+					Some(names[i].as_str()),
+					bodies[i].as_slice(),
+				)
+			})
+			.collect();
+
+		let out = post_blobs(&db, "keeper", &parts).await;
+		assert_eq!(out.landed, hexes, "every part, in the order it arrived");
+		assert!(out.refused.is_empty());
+
+		let db = db.read().unwrap();
+		for (i, body) in bodies.iter().enumerate() {
+			let b3 = BlobHash::from(blake3::hash(body));
+			assert_eq!(fs::read(store::path(&b3)).unwrap(), *body, "bytes anchored");
+			let media = db.get_by_hash(&b3).expect("a record was born");
+			let media = media.read().unwrap();
+			assert!(db.is_owner(media.id, "keeper"));
+			assert_eq!(media.name, names[i]);
+			// The door counted these bytes on their way through; the meta
+			// pass took its word instead of statting
+			assert_eq!(media.meta.size, body.len() as u64);
+			assert!(temps_of(&hexes[i]).is_empty(), "no spool left behind");
+		}
+	}
+
+	/// One batch, three kinds of part: bytes the store already holds, bytes
+	/// nobody has yet, and a liar. The liar is refused where it stands — its
+	/// spool gone, nothing under its name — and both honest parts still
+	/// land, records and all. This is the one that says the batched land
+	/// kept the loop's promise.
+	#[tokio::test]
+	async fn a_mixed_batch_lands_the_honest_and_drops_the_liar() {
+		let db = new_db();
+		// In the store with no record: what a crash between a land and its
+		// add leaves, and the door reads its size off a stat
+		let held = b"mixed: bytes the store already holds".as_slice();
+		let held_hex = land(held).hex();
+		let fresh = b"mixed: bytes nobody has yet".as_slice();
+		let fresh_hex = hex_of(fresh);
+		let lie = b"mixed: not those bytes".as_slice();
+		let claimed = hex_of(b"mixed: what the liar promised");
+
+		let out = post_blobs(&db, "keeper", &[
+			(&held_hex, None, held),
+			(&claimed, None, lie),
+			(&fresh_hex, Some("fresh.txt"), fresh),
+		])
+		.await;
+
+		assert_eq!(out.landed, vec![held_hex.clone(), fresh_hex.clone()]);
+		assert_eq!(out.refused.len(), 1);
+		assert_eq!(out.refused[0].hash, claimed);
+		assert!(
+			out.refused[0].why.contains(&hex_of(lie)),
+			"the refusal says what the bytes hash to"
+		);
+		assert!(
+			!store::path(&claimed.parse().unwrap()).exists(),
+			"nothing lands under a lying name"
+		);
+		assert!(temps_of(&claimed).is_empty(), "the liar's spool is gone");
+		assert!(temps_of(&fresh_hex).is_empty());
+
+		let db = db.read().unwrap();
+		for data in [held, fresh] {
+			let b3 = BlobHash::from(blake3::hash(data));
+			assert_eq!(fs::read(store::path(&b3)).unwrap(), data, "bytes anchored");
+			let media = db.get_by_hash(&b3).expect("on record");
+			let media = media.read().unwrap();
+			assert!(db.is_owner(media.id, "keeper"));
+			assert_eq!(media.meta.size, data.len() as u64);
+		}
+	}
+
+	/// A torn body is answered for the whole call — nothing after the tear
+	/// is readable — and the guards take every spool with them, including
+	/// the ones already written and waiting on the batch's hop.
+	#[tokio::test]
+	async fn a_torn_body_is_answered_for_the_call_and_leaves_no_spools() {
+		let db = new_db();
+		let whole = b"torn: the part that made it through".as_slice();
+		let whole_hex = hex_of(whole);
+		let cut = b"torn: the part that got cut off".as_slice();
+		let cut_hex = hex_of(cut);
+
+		let boundary = "ingest_test_boundary";
+		let mut body = Vec::new();
+		let mut part = |name: &str, bytes: &[u8]| {
+			body.extend_from_slice(
+				format!(
+					"--{boundary}\r\nContent-Disposition: form-data; \
+					 name=\"{name}\"\r\n\r\n"
+				)
+				.as_bytes(),
+			);
+			body.extend_from_slice(bytes);
+			body.extend_from_slice(b"\r\n");
+		};
+		part(&whole_hex, whole);
+		part(&cut_hex, cut);
+		// …and the body just stops: no closing boundary, so the last part is
+		// unreadable and everything past it is gone with it
+		let req = axum::http::Request::builder()
+			.header(
+				"content-type",
+				format!("multipart/form-data; boundary={boundary}"),
+			)
+			.body(Body::from(body))
+			.unwrap();
+		let answer = blobs(
+			Extension(db.clone()),
+			Extension(user("keeper")),
+			Extension(resource_tx()),
+			test_ip(),
+			axum::http::HeaderMap::new(),
+			Multipart::from_request(req, &()).await.unwrap(),
+		)
+		.await;
+		let Err((status, why)) = answer else {
+			panic!("a torn body is answered for the whole call");
+		};
+		assert_eq!(status, StatusCode::BAD_REQUEST);
+		// Torn mid-part, so the tear is the write loop's to find — which is
+		// what puts the whole part before it in the batch's pending pile
+		assert!(why.starts_with("Body error:"), "{why}");
+
+		assert!(
+			temps_of(&whole_hex).is_empty(),
+			"the spool that was waiting on the hop is gone"
+		);
+		assert!(temps_of(&cut_hex).is_empty(), "and so is the torn one");
+		assert!(
+			!store::path(&whole_hex.parse().unwrap()).exists(),
+			"nothing landed: the batch never reached its hop"
+		);
+		assert!(
+			db.read()
+				.unwrap()
+				.get_by_hash(&BlobHash::from(blake3::hash(whole)))
+				.is_none(),
+			"and nothing was recorded"
+		);
 	}
 
 	/// Re-posting is `landed` again (never an error), dedup adds owners,

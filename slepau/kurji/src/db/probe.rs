@@ -717,14 +717,33 @@ pub async fn probe_sweep(
 			if shutdown.has_changed().unwrap_or(true) {
 				return;
 			}
-			let path = db.read().unwrap().original_path(id);
-			let probed = tokio::task::spawn_blocking(move || {
-				let meta = super::meta::FileMeta::from_path(&path);
+			// The record already knows its hash and its weight. Handing them
+			// over is the difference between reading the file for its mime and
+			// its exif — the two facts this sweep is after — and re-hashing
+			// every byte the box holds to learn what it already wrote down.
+			let (path, b3, size) = {
+				let db = db.read().unwrap();
+				let known = db.get(id).map(|m| {
+					let m = m.read().unwrap();
+					(m.meta.b3(), m.meta.size)
+				});
+				let (b3, size) = known.unwrap_or((None, 0));
+				(db.original_path(id), b3, (size > 0).then_some(size))
+			};
+			let reading = tokio::task::spawn_blocking(move || {
+				let meta = super::meta::FileMeta::from_path_parts(&path, b3, size);
 				probe_path(&path, &meta._type, meta.exif.as_ref())
-			})
-			.await
-			.ok()
-			.flatten();
+			});
+			// A probe reads a file, and a blocking read can't be cancelled — on
+			// a two-gigabyte video it runs for seconds. So the *wait* gives way
+			// at shutdown, not the read: the sweep leaves rather than hold the
+			// whole service past its grace, and one probe it never heard back
+			// about is one it does again next boot. The alternative is a box
+			// that misses its window and gets killed mid-checkpoint.
+			let probed = tokio::select! {
+				_ = shutdown.changed() => return,
+				read = reading => read.ok().flatten(),
+			};
 			let mut filled = false;
 			// The guard must not live into this block: `set_taken` below takes
 			// the write lock, and an `if let` scrutinee's read guard survives

@@ -30,7 +30,7 @@
 	 * content hash; every other kind wears its kind's hue and asks the
 	 * network for nothing.
 	 */
-	import { KIND_HUE, on_counter } from "./lens";
+	import { KIND_HUE, fact_label, on_counter } from "./lens";
 
 	/** A laid-out node from `build_tree`: `{span, across, kids, minis, …}`. */
 	export let node;
@@ -90,7 +90,7 @@
 				class="mini"
 				class:clickable={on_open}
 				style="--kh:{hue(fact)};{paint?.(fact) ?? ''}"
-				title={fact.name}
+				title={fact_label(fact)}
 				on:click={() => on_open?.(fact)}
 			>
 				{#if thumb(fact)}

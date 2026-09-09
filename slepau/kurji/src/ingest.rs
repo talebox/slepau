@@ -769,6 +769,9 @@ pub async fn tree(
 
 	let (mut created, mut updated) = (0, 0);
 	let mut refused: Option<(StatusCode, String)> = None;
+	// A blob's leaf name, harvested as the tree files it — see the naming
+	// pass below.
+	let mut naming: Vec<(BlobHash, String)> = Vec::new();
 	{
 		let mut db = db.write().unwrap();
 		let user = user_claims.user.as_str();
@@ -821,8 +824,16 @@ pub async fn tree(
 					},
 					user,
 				) {
-					Ok((_, true)) => created += 1,
-					Ok((_, false)) => updated += 1,
+					Ok((_, filed)) => {
+						if filed {
+							created += 1
+						} else {
+							updated += 1
+						}
+						if let Some(b3) = entry.blake3 {
+							naming.push((b3, sanitize_filename(name)));
+						}
+					},
 					Err(e) => {
 						refused = Some((StatusCode::BAD_REQUEST, e));
 						break 'journal;
@@ -834,6 +845,34 @@ pub async fn tree(
 		// before the bad entry is in memory either way, and the spine must
 		// not disagree with it
 		db.flush_tree(&user_claims.user);
+
+		// A record learns its name here, from the tree leg that just named
+		// its bytes. The blob doors can't do it alone: a batch part is named
+		// for its hash, and a client with nothing to say about filenames (or
+		// a blob that deduped against one already on the box) would leave the
+		// record blank forever — a nameless row in every list the room draws.
+		// Only an *empty* name fills, only for what the caller owns, and only
+		// the first leg wins: a person's rename outranks any later path, and
+		// one blob under twenty paths is still named once.
+		for (b3, leaf) in naming {
+			if leaf.is_empty() {
+				continue;
+			}
+			let Some(id) = db.id_by_hash(&b3) else {
+				continue;
+			};
+			if !db.is_owner(id, &user_claims.user) {
+				continue;
+			}
+			if db
+				.get(id)
+				.is_some_and(|m| m.read().unwrap().name.is_empty())
+			{
+				// Through `DB::patch`, so the spine, the journal and the date
+				// ladder's name rung all see it — same lane as the blob doors'
+				db.patch(id, Some(leaf), None, None).ok();
+			}
+		}
 	}
 	// Durable either way; this wakes the debounced seal
 	crate::serve::conf().notify_saved();
@@ -1552,6 +1591,108 @@ mod tests {
 		assert_eq!(
 			tree.stat(tree.lookup(home, "link").unwrap()).unwrap().kind,
 			EntryKind::Symlink
+		);
+	}
+
+	/// A blob sent with nothing to say about its filename — dacru's whole
+	/// lane — gets its name from the tree leg that files it. Without this a
+	/// record stays blank forever: the blob never crosses twice, so no
+	/// later upload can name it.
+	#[tokio::test]
+	async fn the_tree_leg_names_a_nameless_record() {
+		let db = new_db();
+		let bytes = b"a lake, at dusk";
+		let hash = hex_of(bytes);
+		// The batch door's own shape: the part is named for the hash, and
+		// carries no filename at all
+		post_blobs(&db, "bob", &[(hash.as_str(), None, bytes)]).await;
+		let id = db
+			.read()
+			.unwrap()
+			.id_by_hash(&hash.parse().unwrap())
+			.unwrap();
+		assert_eq!(
+			db.read().unwrap().get(id).unwrap().read().unwrap().name,
+			"",
+			"nothing named it yet"
+		);
+
+		post_tree(
+			&db,
+			"bob",
+			json!({
+				"host": "laptop",
+				"root": "/home/bob",
+				"entries": [
+					{"path": "pics/lake.jpg", "kind": "file", "size": 15,
+					 "mtime": 1, "blake3": hash},
+				]
+			}),
+		)
+		.await;
+		assert_eq!(
+			db.read().unwrap().get(id).unwrap().read().unwrap().name,
+			"lake.jpg",
+			"the leaf, not the path"
+		);
+
+		// A second leg for the same bytes doesn't rename it, and neither
+		// does a later filing over a name a person chose
+		db.write()
+			.unwrap()
+			.patch(id, Some("dusk.jpg".into()), None, None)
+			.unwrap();
+		post_tree(
+			&db,
+			"bob",
+			json!({
+				"host": "laptop",
+				"root": "/home/bob",
+				"entries": [
+					{"path": "backup/copy.jpg", "kind": "file", "size": 15,
+					 "mtime": 2, "blake3": hash},
+				]
+			}),
+		)
+		.await;
+		assert_eq!(
+			db.read().unwrap().get(id).unwrap().read().unwrap().name,
+			"dusk.jpg",
+			"only an empty name fills — a rename outranks any later leg"
+		);
+	}
+
+	/// The naming pass is the owner's own: filing a path for someone
+	/// else's bytes says nothing about their record.
+	#[tokio::test]
+	async fn a_tree_leg_never_names_someone_elses_record() {
+		let db = new_db();
+		let bytes = b"bob's own";
+		let hash = hex_of(bytes);
+		post_blobs(&db, "bob", &[(hash.as_str(), None, bytes)]).await;
+		let id = db
+			.read()
+			.unwrap()
+			.id_by_hash(&hash.parse().unwrap())
+			.unwrap();
+
+		post_tree(
+			&db,
+			"eve",
+			json!({
+				"host": "eve-pc",
+				"root": "/home/eve",
+				"entries": [
+					{"path": "guess.jpg", "kind": "file", "size": 9,
+					 "mtime": 1, "blake3": hash},
+				]
+			}),
+		)
+		.await;
+		assert_eq!(
+			db.read().unwrap().get(id).unwrap().read().unwrap().name,
+			"",
+			"eve's path names eve's records, nobody else's"
 		);
 	}
 

@@ -1168,6 +1168,10 @@
 
 <div class="room" style="--tint:{tint}; --speed:{speed}ms">
 	<nav class="tabs">
+		<!-- the room has the screen to itself (`Index.svelte`'s `WHOLE`), so
+		     the way back is its own, and quiet: one link, left of the views,
+		     never competing with them -->
+		<a class="back" href="/play" title="back to the playground">← Play</a>
 		<span class="tab">Library</span>
 		<span class="tab on"
 			>Research
@@ -1724,12 +1728,27 @@
 	   the folder names to one letter each. Step out of that cap without
 	   a transform, so the drawer can still be `position: fixed` on a
 	   phone. */
+	/* full bleed: the builder is a whole interface, not a panel, and it
+	   is being judged on how it holds a real screen */
 	.room {
-		width: min(96vw, 112em);
-		margin-inline: calc(50% - min(48vw, 56em));
-		padding: 0.5em 1em 2em;
+		width: 100vw;
+		margin-inline: calc(50% - 50vw);
+		min-height: 100vh;
+		padding: 0.4em 1em 2em;
 		box-sizing: border-box;
 		position: relative;
+	}
+	.back {
+		margin-right: 0.3em;
+		padding: 0.2em 0.5em 0.3em 0;
+		border-right: 1px solid var(--border, #2a3a38);
+		color: var(--text-muted, #8aa);
+		text-decoration: none;
+		font-size: 0.85em;
+		white-space: nowrap;
+	}
+	.back:hover {
+		color: #eafaf6;
 	}
 
 	/* tabs */
@@ -2410,9 +2429,7 @@
 	   thumb is, and the grid keeps enough room to scroll past it */
 	@media (max-width: 56em) {
 		.room {
-			width: auto;
-			margin-inline: 0;
-			padding: 0.5em 0.6em 2em;
+			padding: 0.4em 0.6em 2em;
 		}
 		.split,
 		.split.closed {

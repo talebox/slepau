@@ -11,8 +11,14 @@
 	 * `/play/atoms` are the rooms. nginx rewrites every `/play*` path to this
 	 * page (see `config/routes.toml`), and the router takes it from there — so a
 	 * deep link works and there is no per-room html to drift.
+	 *
+	 * A room in `WHOLE` gets the screen to itself: no nav above it, full
+	 * bleed, and a way back of its own. Strips is one — it's a whole
+	 * interface being tuned, not a knob panel, and a row of sibling links
+	 * over it reads as chrome that ships with it.
 	 */
-	import { Router, Route, Link } from "routing";
+	import { onMount } from "svelte";
+	import { Router, Route, Link, globalHistory } from "routing";
 	import Gears from "./Gears.svelte";
 	import AtomsPlay from "./AtomsPlay.svelte";
 	import Hue from "./Hue.svelte";
@@ -33,15 +39,22 @@
 	const getProps = ({ isCurrent }) => ({
 		style: `font-weight:${isCurrent ? "bold" : "initial"}`,
 	});
+
+	const WHOLE = ["strips"];
+	let path = typeof location === "undefined" ? "" : location.pathname;
+	onMount(() => globalHistory.listen(({ location }) => (path = location.pathname)));
+	$: whole = WHOLE.some((r) => path.startsWith(`/play/${r}`));
 </script>
 
 <Router basepath="/play">
-	<nav class="nav">
-		<Link to="./" {getProps}>Play</Link>
-		{#each rooms as [path, label]}
-			<Link to={path} {getProps}>{label}</Link>
-		{/each}
-	</nav>
+	{#if !whole}
+		<nav class="nav">
+			<Link to="./" {getProps}>Play</Link>
+			{#each rooms as [to, label]}
+				<Link {to} {getProps}>{label}</Link>
+			{/each}
+		</nav>
+	{/if}
 
 	<Route path="hue" component={Hue} />
 	<Route path="gears" component={Gears} />

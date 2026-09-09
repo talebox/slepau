@@ -20,6 +20,9 @@ const net = () => import("@utils/network")
 export const VIEWS_PATH = "/views"
 export const view_path = (id) => `${VIEWS_PATH}/${id}`
 export const view_edit_path = (id) => `${VIEWS_PATH}/${id}/edit`
+/** The room with a saved question loaded (`docs/room.md` §1) — the old
+ * `views/{id}` and `views/{id}/edit` redirect here. */
+export const view_room_path = (id) => `/v/${id}`
 
 /** What "+ New view" mints before the person has said a word (`Views.svelte`).
  * Composing is editing a freshly-minted view — there's no separate draft

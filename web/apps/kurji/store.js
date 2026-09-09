@@ -10,6 +10,8 @@ import { setStatus } from "../../common/stores/status"
 import { title_of } from "./refs"
 import { hit_ids } from "./librarian"
 import { ping_effects } from "./resource_ping"
+import { empty_membership } from "./views"
+import { cached, load_places, load_snapshot, prime } from "./snapshot"
 
 export const editing_id$ = writable()
 /** The room's *door*, not a place the user picks: "timeline" (the
@@ -33,6 +35,66 @@ export const lanli_hits$ = writable([])
 search$.subscribe((s) => {
 	if (!s) lanli_hits$.set([])
 })
+
+// ── the room's question (docs/room.md §1–§3) ───────────────────────────
+
+/** A blank question — the Library: everything you own, both wings. */
+export const blank_question = () => ({
+	membership: empty_membership(),
+	q: "",
+	clock: "taken",
+	order: "newest",
+	layout: "flat",
+})
+
+/** The one question the room is asking — `{membership, q, clock, order,
+ * layout}`, `engine.js`'s own shape. Module-scoped so switching to Albums
+ * and back keeps the narrowing; the island's unmount resets it. */
+export const question$ = writable(blank_question())
+/** The saved view the question was loaded from — `null` is the Library.
+ * Deciding what an edit *means* (PATCH or nothing) hangs off this. */
+export const view_id$ = writable(null)
+/** Whether the rail (the builder drawer) is open — browse vs build. */
+export const rail_open$ = writable(false)
+
+/**
+ * The snapshot — the box's own facts, marks and places, `snapshot.js`'s
+ * shape. `null` until the first pull; every update is a new object so
+ * `engine.js`'s per-snap caches key off identity. Components sweep this;
+ * only this store pulls it.
+ */
+export const snap$ = writable(cached())
+
+let pulling = false
+/**
+ * Pull the whole snapshot (facts → marks → places), progressively: facts
+ * pages land on `snap$` as they fold when nothing is on screen yet, so
+ * first paint doesn't wait for the last page. A re-pull keeps the landed
+ * member sets — stale beats blank, and the next ask refreshes them. A
+ * failed pull leaves `snap$` alone and stays retryable.
+ */
+export async function pull_snapshot() {
+	if (pulling) return
+	pulling = true
+	try {
+		const old = get(snap$)
+		let snap = await load_snapshot((partial) => {
+			if (!old) snap$.set(partial)
+		})
+		if (old?.sets?.size) snap = prime({ ...snap, sets: old.sets })
+		snap$.set(snap)
+		snap$.set(await load_places(snap))
+	} catch (err) {
+		console.error("snapshot", err)
+	} finally {
+		pulling = false
+	}
+}
+
+/** The mounting room's move: pull once, never twice. */
+export const ensure_snapshot = () => {
+	if (!get(snap$)) pull_snapshot()
+}
 
 /**
  * Asks the librarian in the person's own words, for the search that's
@@ -79,6 +141,12 @@ export const PAGE = 48
 /** How long a burst of `media` pings folds into one view request. Must stay
  * above the grid's swap animation (300ms) so two never run at once. */
 const VIEWS_COALESCE_MS = 400
+
+/** How long a burst of pings folds into one snapshot re-pull. Wider than
+ * the views' window: a pull is whole pages, not one ask, and an ingest
+ * pings once per landed batch — the room repaints from the pull, so a
+ * couple of seconds behind the box is honest and cheap. */
+const SNAP_COALESCE_MS = 2000
 
 /**
  * The one place a view query is built, so every path to the server —
@@ -213,6 +281,22 @@ class MediaDB extends SocketDB {
 			this.maybe_request_views()
 		}, VIEWS_COALESCE_MS)
 	}
+	/** Same cooling, wider window, for the room's snapshot: only a snap
+	 * somebody pulled gets re-pulled — an island that never opened the
+	 * room never pays for one. */
+	maybe_refresh_snapshot() {
+		if (this.snap_cooling) {
+			this.snap_pending = true
+			return
+		}
+		if (get(snap$)) pull_snapshot()
+		this.snap_cooling = setTimeout(() => {
+			this.snap_cooling = undefined
+			if (!this.snap_pending) return
+			this.snap_pending = false
+			this.maybe_refresh_snapshot()
+		}, SNAP_COALESCE_MS)
+	}
 	/** Same cooling as the views, for `timeline_nudge$` (see it above). */
 	maybe_nudge_timeline() {
 		if (this.timeline_cooling) {
@@ -235,6 +319,7 @@ class MediaDB extends SocketDB {
 			const eff = ping_effects(m.resource)
 			if (eff.views) this.maybe_request_views()
 			if (eff.timeline) this.maybe_nudge_timeline()
+			if (eff.snapshot) this.maybe_refresh_snapshot()
 			if (eff.record) this.maybe_request_update(eff.record)
 		}
 

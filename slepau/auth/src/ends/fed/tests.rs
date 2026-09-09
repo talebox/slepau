@@ -796,12 +796,25 @@ async fn the_blob_the_screen_writes_is_the_blob_the_joining_box_reads() {
 /// `common`'s `generate_js_fixtures` writes for the diff fixtures.
 #[tokio::test]
 async fn generate_js_fixtures() {
-	let (db, ceremony, _unrevoked) = household("js_fixtures");
-	let admin = login_as(&db, &ceremony, "john12", "john12").await;
-
 	let mut cases = vec![];
-	// A founding box that knows no door: `addrs` empty, the screen's fallback.
-	cases.push(mint(&db, &ceremony, &admin, "blind", "south").await);
+
+	// **One household at a time, and the guard dropped between them.**
+	//
+	// [`household`] hands back the `unrevoked` *read* guard, and this is the
+	// one test that wants two households — so it is the one place a single
+	// thread could hold two. It must not: `std`'s `RwLock` is write-preferring,
+	// so a `revoked_guard` that queues between the two acquisitions blocks the
+	// second read *behind itself*, and the writer is waiting on the first read
+	// this very thread is still holding. That is a deadlock, and it hangs the
+	// whole binary — every later reader queues behind the stuck writer.
+	//
+	// Shadowing the binding does not drop it; a scope does.
+	{
+		// A founding box that knows no door: `addrs` empty, the screen's fallback.
+		let (db, ceremony, _unrevoked) = household("js_fixtures");
+		let admin = login_as(&db, &ceremony, "john12", "john12").await;
+		cases.push(mint(&db, &ceremony, &admin, "blind", "south").await);
+	}
 	// …and one that does — a wildcard bind with `TALEBOX_ADDR` set, or a bound
 	// door — which is what a first invite carries since FED-11.
 	let (db, ceremony, _unrevoked) =

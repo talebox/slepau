@@ -21,11 +21,20 @@
 //! - [`vectors`] — the f16 codec, and the flat file the floats live in.
 //! - [`judgment`] — what a cached model answer is, how it is keyed, and
 //!   when an old one still stands.
+//! - [`tokenizer`] — WordPiece, BERT-uncased, pure: a vocabulary in,
+//!   token ids out.
+//! - [`embed`] — [`embed::embed`], and the 15 MB of weights it rides on.
+//!   The one model small enough to be unconditional, so it is compiled in:
+//!   no download at build, at boot, or ever.
 //!
 //! lanli (`docs/lanli.md`) is the first consumer, and nothing here knows
 //! it: a caller brings the facts, the prompt contracts and the store.
 
 pub mod clusters;
+pub mod embed;
 pub mod judgment;
 pub mod rules;
+pub mod tokenizer;
 pub mod vectors;
+
+mod unicode;

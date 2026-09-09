@@ -11,6 +11,15 @@
 //! The f16 codec is hand-rolled (25 lines beats a dependency): embeddings
 //! live in [-1, 1] where half precision loses nothing a cosine cares
 //! about.
+//!
+//! The embedder's weight rows do not live there. They span [-52.46,
+//! 50.28] — fifty times wider, and four fifths of the 7.5 million values
+//! are outside [-1, 1] — and the claim survives it, because half
+//! precision's error is relative, not absolute: f16 tops out at 65504, so
+//! nothing overflows, and every row still comes back within half an ulp
+//! of itself. The number under that is in
+//! `smuni/model/potion-base-8M/MODEL.toml`: worst row cosine
+//! 0.999999963, worst absolute error 1.6e-2 on a value near 50.
 
 use std::{io::Write, path::PathBuf};
 

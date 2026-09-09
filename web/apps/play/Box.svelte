@@ -18,11 +18,17 @@
 	 *   is a strip of its own under the texture, never an overlay —
 	 *   two nested names sharing a corner is what made this ugly.
 	 *
+	 * - **A folder wears its meaning.** `tone` is the box's dominant
+	 *   anchor from the fixed basis, at the chroma of how dominant it
+	 *   is — so `Music/` is one colour wherever it lives and a junk
+	 *   drawer is grey. It rides on the frame, never the fill, because
+	 *   the fill belongs to whatever lens is being hovered.
+	 *
 	 * `node` comes from the room's builder and is already laid out:
 	 * `span` (grid tracks, in the parent's own grid), `across` (its
-	 * inner grid's tracks per side), `kids` and `minis`. Read `kids`,
-	 * never `children` — `children` is the builder's raw Map, before
-	 * the small folders are dissolved into their parent.
+	 * inner grid's tracks per side), `tone`, `kids` and `minis`. Read
+	 * `kids`, never `children` — `children` is the builder's raw Map,
+	 * before the small folders are dissolved into their parent.
 	 */
 	export let node;
 	/** `(item) => style string` — the lens's paint for a little cell. */
@@ -36,7 +42,7 @@
 <div
 	class="box"
 	class:deep={depth > 1}
-	style="--span:{node.span}; {mark(node)}"
+	style="--span:{node.span}; --tone:{node.tone}; {mark(node)}"
 	title={`${node.name}/ — ${node.total.toLocaleString()}${node.places.length > 1 ? `, ${node.places.length} folders in one` : ""}\n${node.places.join("\n")}`}
 >
 	<div class="cells" style="--across:{node.across}">
@@ -63,8 +69,8 @@
 		grid-row: span var(--span);
 		padding: 1px;
 		box-sizing: border-box;
-		border: 1px solid color-mix(in srgb, hsl(265 55% 62%) 35%, transparent);
-		background: color-mix(in srgb, hsl(265 55% 62%) 8%, transparent);
+		border: 1px solid color-mix(in srgb, var(--tone, hsl(265 55% 62%)) 42%, transparent);
+		background: color-mix(in srgb, var(--tone, hsl(265 55% 62%)) 7%, transparent);
 		border-radius: 3px;
 		box-shadow: 0 0 0 2px var(--ring, transparent);
 		opacity: calc(1 - var(--dim, 0) * 0.7);
@@ -76,8 +82,8 @@
 	/* a box inside a box inside a box: three purple frames in the same
 	   corner read as noise, so each level draws itself quieter */
 	.box.deep {
-		border-color: color-mix(in srgb, hsl(265 55% 62%) 20%, transparent);
-		background: color-mix(in srgb, hsl(265 55% 62%) 5%, transparent);
+		border-color: color-mix(in srgb, var(--tone, hsl(265 55% 62%)) 24%, transparent);
+		background: color-mix(in srgb, var(--tone, hsl(265 55% 62%)) 4%, transparent);
 	}
 	.cells {
 		flex: 1;
@@ -111,6 +117,7 @@
 	.tag b {
 		flex: 1;
 		min-width: 0;
+		color: color-mix(in srgb, var(--tone, #cde) 70%, #fff);
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;

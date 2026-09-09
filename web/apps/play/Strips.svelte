@@ -28,8 +28,10 @@
 	 * - **A dashed pill is a promise the wire can't keep yet.** The
 	 *   corpus knows `code`, `archive`, `text` and the four rule labels;
 	 *   `Filter::Kind` has five buckets and `/vocabulary` never files a
-	 *   rule label (`slepau/lanli/src/db.rs`, `keys_of`). Where the data
-	 *   is richer than the API, the pill says so instead of pretending.
+	 *   rule label — `pass.rs::render_labels` builds `DB::labels` from
+	 *   judgments and tolds alone, so `rebuild_index` never files
+	 *   `label/download`. Where the data is richer than the API, the pill
+	 *   says so instead of pretending.
 	 * - **A place is a layout, not a membership hack.** `Tree` renders
 	 *   the matches the way a mount would: a directory is a **bigger
 	 *   cell with its own cells inside it**, sized by how much it
@@ -65,8 +67,48 @@
 	 *   30 days", rolling), never a frozen range — and the clock is
 	 *   part of the question, because a download has no EXIF date and
 	 *   half this corpus has no `taken` at all.
+	 *
+	 * And what this pass added, once the room had real vectors under it
+	 * (`vectors.js`, MiniLM over the corpus's own vocabulary):
+	 * - **Every filter is a score, not a yes/no.** lanli's signals come
+	 *   with confidence already — a rule fired (certain), a person said
+	 *   it (certain), a placard guessed it (0.6–0.93, decaying the
+	 *   further up the tree it was inherited from). So the lens ramp
+	 *   stops meaning only "how recent" and starts meaning **how strongly
+	 *   this answers what you asked**: vivid is surely Mum, faint is
+	 *   maybe-Mum.
+	 * - **Never show the number.** 0.62 means one thing for a face and
+	 *   another for a label, so one float across all of them lies. Three
+	 *   detents named by outcome — **certain · likely · maybe** — and the
+	 *   counts do the talking, in the same `+N` grammar the pills speak.
+	 * - **Min of max.** Within a strip chips are *any of*, so take the
+	 *   best; across strips it's *all of*, so take the worst. The weakest
+	 *   link is honestly how sure the box is, and it stays explainable.
+	 * - **Told beats guessed, always.** A name a person typed is 1.0 and
+	 *   no detent can bury it. The slider only ever moves the machine's
+	 *   guesses.
+	 * - **Typing is a direction, not a chip.** A word rides live in the
+	 *   input as a soft token; Enter crystallizes it into a solid pill
+	 *   with its own detent. Several words are several tokens (min-of-max
+	 *   again), never one phrase — so `mum` can be loosened without
+	 *   retyping `family`.
+	 * - **Sorting is a mode, never a side effect.** Relevance order and
+	 *   the tree are the same real estate; re-sorting the grid every time
+	 *   a chip lights would move everything under a finger. Strength
+	 *   rides as tint until **Closest** is asked for.
+	 * - **Colour by a fixed basis.** Ten anchors, clustered offline over
+	 *   the whole corpus and frozen into `vecs.json`, each with a hue for
+	 *   good. Not a projection of what's on screen — that would repaint
+	 *   the same folder a different colour after the next ingest. Hue is
+	 *   the dominant anchor, chroma is how dominant: a junk drawer comes
+	 *   out grey, and grey is real information about a place.
+	 * - **A strip folded is still a lens.** People and Places open as one
+	 *   bar of slabs — the shape of what you're holding — because both
+	 *   fall out of typing anyway. Hovering a slab paints exactly as its
+	 *   pill would; tapping it commits and opens the strip.
 	 */
 	import Box from "./Box.svelte";
+	import Bar from "./Bar.svelte";
 	import {
 		make_corpus,
 		best_t,
@@ -81,6 +123,14 @@
 		NOW,
 		T0,
 	} from "./corpus";
+	import {
+		make_vectors,
+		ANCHORS,
+		DIMS,
+		anchor_of,
+		term_vec,
+		resolve as resolve_term,
+	} from "./vectors";
 
 	const D = 864e5;
 	const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
@@ -150,9 +200,24 @@
 		chips: {},
 		shelves: {},
 		places_out: {},
+		// The words typed and kept. Each is its own condition with its own
+		// detent — `family mum` is two directions, not one phrase, so one
+		// can be loosened without retyping the other.
+		terms: [],
+		// How sure the box has to be, per chip: certain | likely | maybe.
+		// Absent means `likely`, which is the gate the real index uses.
+		floors: {},
+		// Recency, or how strongly a thing answers the question. A mode,
+		// never a side effect of tapping something.
+		order: "recent",
 		q: "",
 	};
 	let f = { ...blank };
+
+	// The vectors are bound to this corpus (document frequencies are
+	// counted over it); the anchors inside them are not — they were
+	// clustered once, offline, and frozen with their hues.
+	$: V = make_vectors(items);
 
 	$: clock = CLOCKS.find((c) => c.key === f.clock) ?? CLOCKS[0];
 	$: clock_t = clock.get;
@@ -169,14 +234,74 @@
 	// Same type is a choice (any of), different types are conditions
 	// (all of) — the faceted feel, and what `any_of`/`all_of` do.
 	$: chip_types = [...new Set(chips_in.map((c) => c.type))];
-	$: q = f.q.trim().toLowerCase();
 
+	// ── how sure the box is ──────────────────────────────────────────
+	// Never a float on screen. 0.62 means one thing for a face and
+	// another for a placard's guess, so a single number across all of
+	// them would lie; three detents named by outcome, and the counts do
+	// the talking.
+	const DETENTS = ["certain", "likely", "maybe"];
+	const DET_WHY = {
+		certain: "a rule fired, or somebody said so",
+		likely: "the box is fairly sure",
+		maybe: "everything it wondered about",
+	};
+	// A placard's word is a weaker claim the further up the tree it was
+	// inherited from — `finances/receipts` on the folder itself is not
+	// the same statement as the same word three folders above you.
+	const UP_DECAY = 0.85;
+	// 0.6 is the real gate (`tier2::LABEL_CONFIDENCE`), so `likely` is
+	// exactly what the index will show you and the other two detents are
+	// the room either side of it.
+	const CHIP_FLOOR = { certain: 0.8, likely: 0.6, maybe: 0.01 };
+	// Measured over this corpus rather than guessed: a typed word's
+	// cosines sit at p50 ≈ 0.02 with a knee near 0.7 — a tight core and a
+	// wide halo. `certain` is that core, plus every literal hit.
+	const Q_FLOOR = { certain: 0.7, likely: 0.4, maybe: 0.22 };
+	const floor_of = (key) => f.floors[key] || "likely";
 
-	// A word is on a thing if the thing says it or a folder above it
-	// did. `words` is that union; `people` is told names only, because
-	// no model ever guesses a face.
-	const has_word = (it, c) =>
-		c.type === "person" ? it.people.includes(c.value) : it.words.includes(c.value);
+	// What a word is worth *on this thing*. A rule fired or a person
+	// typed it: certain, and no detent can bury it. A placard guessed
+	// it: the placard's own confidence, decayed by the climb.
+	$: conf_of = (it, type, value) => {
+		for (const m of it.own) if (m.kind === type && m.word === value) return 1;
+		let best = 0;
+		for (const m of it.inherited) {
+			if (m.kind !== type || m.word !== value) continue;
+			if (m.source === "told") return 1;
+			const c =
+				(by_path.get(m.from)?.placard?.confidence ?? 0.6) * UP_DECAY ** (m.up || 0);
+			if (c > best) best = c;
+		}
+		return best;
+	};
+
+	// ── the typed direction ──────────────────────────────────────────
+	// The tail being typed is a live token, so the grid answers as you
+	// type; Enter only makes it durable enough to carry its own detent.
+	// A token that lands on no word the box knows has no direction at
+	// all — it says so rather than inventing one.
+	$: live_word = f.q.trim().toLowerCase();
+	$: q = live_word;
+	$: tokens = [
+		...f.terms,
+		...(live_word && !f.terms.some((t) => t.word === live_word)
+			? [{ word: live_word, live: true }]
+			: []),
+	].map((t) => ({
+		...t,
+		key: `q:${t.word}`,
+		term: resolve_term(t.word),
+		vec: V.query(t.word),
+	}));
+	// Literal beats near: a thing whose name carries the word is not a
+	// guess about that word, it is that word.
+	$: tok_score = (it, tk) =>
+		it.hay.includes(tk.word)
+			? 1
+			: tk.vec
+				? Math.max(0, V.cosine(V.vec_of(it), tk.vec))
+				: 0;
 
 	// Each dimension answers alone, so facet counts can ask
 	// "everything but me" — the standard faceted-search feel.
@@ -185,7 +310,6 @@
 		const t = clock_t(it);
 		return t != null && t >= lo_t && t <= hi_t;
 	};
-	const p_words = (it) => !q || it.hay.includes(q);
 	const p_out = (it) => !(it.place != null && f.places_out[it.place]);
 
 	let shelf_of = () => "keep";
@@ -197,7 +321,15 @@
 	// can be counted against all the types but its own — a label narrows
 	// the faces, a face narrows the labels, and only the strip you're
 	// reading is left out of its own numbers.
-	$: p_type = (it, t) => chips_in.some((c) => c.type === t && has_word(it, c));
+	$: p_type = (it, t) =>
+		chips_in.some(
+			(c) =>
+				c.type === t && conf_of(it, t, c.value) >= CHIP_FLOOR[floor_of(`${t}:${c.value}`)]
+		);
+	// The best any chip of one type can say about a thing — same type is
+	// "any of", so the strongest wins.
+	$: best_of = (it, t) =>
+		chips_in.reduce((m, c) => (c.type === t ? Math.max(m, conf_of(it, t, c.value)) : m), 0);
 	$: chip_on = {
 		label: chip_types.includes("label"),
 		person: chip_types.includes("person"),
@@ -232,10 +364,17 @@
 	// and a number that never moves is furniture.
 	let clock_gap = CLOCKS.map(() => 0);
 	let undated = 0;
+	// Under every chosen chip and every typed word: how many the box is
+	// certain of, thinks likely, and merely wonders about. Cumulative
+	// — the pill differences them so `likely` reads as what it *adds*.
+	let detent_n = {};
+	// How strongly each match answers the whole question. The tint reads
+	// off this, and so does Closest.
+	let strength = new Map();
 	let vis_lo = T0;
 	let vis_hi = NOW;
 	$: {
-		f; lo_t; hi_t; q; chips_in; chip_types; items; shelf_of; p_kind; p_shelf; p_type;
+		f; lo_t; hi_t; tokens; chips_in; chip_types; items; shelf_of; p_kind; p_shelf; p_type; conf_of; V;
 		matched = [];
 		kind_n = {};
 		word_n = { label: {}, person: {}, event: {} };
@@ -244,18 +383,70 @@
 		when_ts = [];
 		clock_gap = CLOCKS.map(() => 0);
 		undated = 0;
+		detent_n = {};
+		strength = new Map();
+		for (const c of chips_in) detent_n[`${c.type}:${c.value}`] = [0, 0, 0];
+		for (const tk of tokens) detent_n[tk.key] = [0, 0, 0];
 		const { label: on_l, person: on_p, event: on_e } = chip_on;
+		const nt = tokens.length;
+		const sc = new Array(nt);
+		const q_gate = tokens.map((tk) => Q_FLOOR[floor_of(tk.key)]);
 		for (const it of items) {
 			const d = p_date(it);
 			const k = p_kind(it);
-			const w = p_words(it);
 			const ok_l = !on_l || p_type(it, "label");
 			const ok_p = !on_p || p_type(it, "person");
 			const ok_e = !on_e || p_type(it, "event");
 			const c = ok_l && ok_p && ok_e;
 			const s = p_shelf(it);
 			const o = p_out(it);
-			if (d && k && w && c && s && o) matched.push(it);
+			// Every typed word is a condition of its own (all of), so the
+			// weakest of them is what the question actually got.
+			let w = true;
+			let q_str = 1;
+			for (let i = 0; i < nt; i++) {
+				const v = tok_score(it, tokens[i]);
+				sc[i] = v;
+				if (v < q_str) q_str = v;
+				if (v < q_gate[i]) w = false;
+			}
+			if (d && k && w && c && s && o) {
+				matched.push(it);
+				// Min of max: the best each strip can say about it, then the
+				// weakest strip. The weakest link is honestly how sure the box
+				// is, and it stays explainable — "it's here because it's
+				// 0.4-sure Mum".
+				let str = nt ? q_str : 1;
+				if (on_l) str = Math.min(str, best_of(it, "label"));
+				if (on_p) str = Math.min(str, best_of(it, "person"));
+				if (on_e) str = Math.min(str, best_of(it, "event"));
+				strength.set(it.id, str);
+			}
+			// A chip's own detents are scoped exactly like its count: every
+			// dimension but the one it sits in.
+			if (d && k && w && s && o)
+				for (const c2 of chips_in) {
+					const t = c2.type;
+					if (!(t === "label" || ok_l) || !(t === "person" || ok_p) || !(t === "event" || ok_e))
+						continue;
+					const cf = conf_of(it, t, c2.value);
+					const row = detent_n[`${t}:${c2.value}`];
+					for (let i = 0; i < 3; i++) if (cf >= CHIP_FLOOR[DETENTS[i]]) row[i]++;
+				}
+			// A token's are scoped to the other tokens too, because words are
+			// conditions of each other, not alternatives.
+			if (d && k && c && s && o)
+				for (let i = 0; i < nt; i++) {
+					let others = true;
+					for (let j = 0; j < nt; j++)
+						if (j !== i && sc[j] < q_gate[j]) {
+							others = false;
+							break;
+						}
+					if (!others) continue;
+					const row = detent_n[tokens[i].key];
+					for (let x = 0; x < 3; x++) if (sc[i] >= Q_FLOOR[DETENTS[x]]) row[x]++;
+				}
 			if (dated && clock_t(it) == null && k && w && c && s && o) undated++;
 			if (d && w && c && s && o) kind_n[it.kind] = (kind_n[it.kind] || 0) + 1;
 			if (d && k && w && s && o) {
@@ -298,7 +489,15 @@
 		if (!on_l) word_add.label = word_n.label;
 		if (!on_p) word_add.person = word_n.person;
 		if (!on_e) word_add.event = word_n.event;
-		matched.sort((a, b) => (clock_t(b) ?? best_t(b)) - (clock_t(a) ?? best_t(a)));
+		// Relevance order and the tree are the same real estate, so nothing
+		// re-sorts because a chip lit. Strength rides as tint until Closest
+		// is asked for.
+		const by_time = (a, b) => (clock_t(b) ?? best_t(b)) - (clock_t(a) ?? best_t(a));
+		if (f.order === "close" && (nt || chips_in.length))
+			matched.sort(
+				(a, b) => (strength.get(b.id) ?? 0) - (strength.get(a.id) ?? 0) || by_time(a, b)
+			);
+		else matched.sort(by_time);
 		shown = matched.slice(0, limit);
 		vis_hi = shown.length ? (clock_t(shown[0]) ?? best_t(shown[0])) : NOW;
 		vis_lo = shown.length
@@ -306,12 +505,26 @@
 			: T0;
 	}
 	$: count = matched.length;
+	// Only worth offering when there's something to be close *to*.
+	$: rankable = tokens.length > 0 || chips_in.length > 0;
+	// Cumulative counts differenced into what each detent *adds*, which
+	// is the grammar the pills already speak.
+	$: detents_of = (key) => {
+		const r = detent_n[key] || [0, 0, 0];
+		return [
+			{ name: "certain", n: r[0], add: false },
+			{ name: "likely", n: r[1] - r[0], add: true },
+			{ name: "maybe", n: r[2] - r[1], add: true },
+		];
+	};
 
 	// Where the matches live — the honesty line a standing question
-	// owes: "in 12 places on 3 devices, 940 added by hand".
+	// owes: "in 12 places, 940 added by hand". The device is deliberately
+	// not in it: the tree already merges the same folder across machines
+	// into one box, and a person asking for their downloads means all of
+	// them, so a machine count here is only noise.
 	$: spread = (() => {
 		const p = new Set();
-		const m = new Set();
 		let loose = 0;
 		for (const it of matched) {
 			if (it.place == null) {
@@ -319,9 +532,8 @@
 				continue;
 			}
 			p.add(it.place);
-			if (it.machine) m.add(it.machine);
 		}
-		return { places: p.size, machines: m.size, loose };
+		return { places: p.size, loose };
 	})();
 
 	function fmt_t(t) {
@@ -372,6 +584,18 @@
 				? `--dot: hsl(${PERSON_HUE[lens.name] ?? 0} 60% 55%); --ring: hsl(${PERSON_HUE[lens.name] ?? 0} 75% 60%);`
 				: "--dim: 1;";
 		}
+		// The whole point of having vectors: a word lens is a gradient, not
+		// a yes/no. Vivid is surely this, faint is maybe-this.
+		if (lens.type === "token") {
+			const s = tok_score(it, lens.tk);
+			return s >= 0.999
+				? "--ring: hsl(50 90% 60%);"
+				: `--lens: ${str_css(s)}; --lens-a: var(--tint);`;
+		}
+		if (lens.type === "strength")
+			return `--lens: ${str_css(strength.get(it.id) ?? 0)}; --lens-a: var(--tint);`;
+		if (lens.type === "meaning")
+			return `--lens: ${anchor_css(anchor_it(it))}; --lens-a: var(--tint);`;
 		if (lens.type === "words" && q)
 			return it.hay.includes(q) ? "--ring: hsl(50 90% 60%);" : "--dim: 1;";
 		if (lens.type === "shelf") {
@@ -384,11 +608,14 @@
 		if (lens.type === "word") {
 			if (lens.path) return it.place === lens.path ? "--ring: hsl(265 70% 62%);" : "--dim: 1;";
 			if (lens.word) {
-				if (it.own.some((r) => r.word === lens.word) || it.people.includes(lens.word))
-					return "--ring: hsl(265 70% 62%);";
-				if (it.inherited.some((r) => r.word === lens.word))
-					return "--lens: hsl(265 55% 55%); --lens-a: var(--tint);";
-				return "--dim: 1;";
+				const c = word_conf(it, lens);
+				if (!c) return "--dim: 1;";
+				// A rule fired or a person said it: certain, and it gets the
+				// ring. Anything else is the box's guess, drawn at the strength
+				// of the guess.
+				return c >= 0.999
+					? "--ring: hsl(265 70% 62%);"
+					: `--lens: hsl(265 ${Math.round(18 + 44 * c)}% ${Math.round(30 + 26 * c)}%); --lens-a: var(--tint);`;
 			}
 			return "";
 		}
@@ -429,7 +656,53 @@
 	const set_clock = (c) => (f = { ...f, clock: c });
 	const set_days = (days) =>
 		(f = { ...f, days: f.days === days ? null : days, from: null, to: null });
-	const reset = () => (f = { ...blank, chips: {}, kinds: {}, shelves: {}, places_out: {} });
+	// A typed word becomes durable on Enter. It filtered already — the
+	// only thing a pill adds is a slot of its own to carry a detent, and
+	// room for a second word beside it.
+	const keep_term = () => {
+		const w = live_word;
+		if (!w || f.terms.some((t) => t.word === w)) return;
+		f = { ...f, terms: [...f.terms, { word: w }], q: "" };
+	};
+	const drop_term = (word) => (f = { ...f, terms: f.terms.filter((t) => t.word !== word) });
+	const set_floor = (key, name) => (f = { ...f, floors: { ...f.floors, [key]: name } });
+	const set_order = (o) => (f = { ...f, order: o });
+	const reset = () =>
+		(f = {
+			...blank,
+			chips: {},
+			kinds: {},
+			shelves: {},
+			places_out: {},
+			terms: [],
+			floors: {},
+		});
+
+	// ── the fixed basis ─────────────────────────────────────────────
+	// Ten anchors, clustered offline over the whole corpus and frozen
+	// with their hues. Memoised per corpus — ten dot products over 64
+	// dims is cheap, but not 8,000 of them a keystroke.
+	let anc = new Map();
+	$: {
+		V;
+		anc = new Map();
+	}
+	const anchor_it = (it) => {
+		let a = anc.get(it.id);
+		if (a === undefined) anc.set(it.id, (a = V.anchor_of(V.vec_of(it))));
+		return a;
+	};
+	// Hue is the dominant anchor, chroma is how dominant. Blending two
+	// anchor hues would land on a third anchor's: blue paperwork plus
+	// yellow code reads as green, which is the music folder. A mixed
+	// thing goes grey instead, and grey is real information.
+	const anchor_css = (a, l = 55) =>
+		a ? `hsl(${a.hue} ${Math.round(6 + a.purity * 64)}% ${l}%)` : `hsl(0 0% ${l}%)`;
+	// One hue rising out of the grid's own background, so faint reads as
+	// "barely" rather than as another category. Never red→green.
+	const str_css = (s) =>
+		`hsl(${Math.round(168 - 26 * s)} ${Math.round(10 + 62 * s)}% ${Math.round(26 + 32 * s)}%)`;
+	$: word_conf = (it, l) => conf_of(it, l.kind === "rule" ? "label" : l.kind || "label", l.word);
 
 	// ── Words: the vocabulary door, offered as you type ──────────────
 	// `/vocabulary` never invents a word — it answers with what the box
@@ -476,6 +749,97 @@
 	// pill reads `finan…/receipts`, not `finan…receipts`.
 	const ns_of = (w) => (w.includes("/") ? w.slice(0, w.lastIndexOf("/")) : "");
 	const tail_of = (w) => (w.includes("/") ? w.slice(w.lastIndexOf("/")) : w);
+
+	// ── the folded strips ────────────────────────────────────────────
+	// People and Places both fall out of typing, so neither earns a grid
+	// of pills at rest. Folded, a strip is the *shape* of what you're
+	// holding — slabs sized by share of the mentions this question left
+	// standing, coloured by the fixed basis. Widths move with the
+	// question; hues never do, so a slab is the same colour in every
+	// view and the legend printed once stays true. Same object either
+	// way: expanding just explodes the bar into the pills.
+	const SLABS = 8;
+	const tone_cache = new Map();
+	const word_tone = (w) => {
+		let t = tone_cache.get(w);
+		if (t === undefined) tone_cache.set(w, (t = anchor_css(anchor_of(term_vec(w)), 58)));
+		return t;
+	};
+	const slab_bar = (rows, count_of, css_of) => {
+		const all = rows
+			.map((r) => ({
+				word: r.word,
+				// The pills keep the slash on the tail so a squeezed one reads
+				// `finan…/receipts`; a slab has no namespace beside it, so a
+				// leading slash there is just a smudge.
+				label: tail_of(r.word).replace(/^\//, ""),
+				n: count_of(r.word) || 0,
+				css: css_of(r),
+			}))
+			.filter((r) => r.n > 0)
+			.sort((a, b) => b.n - a.n);
+		const total = all.reduce((s, r) => s + r.n, 0) || 1;
+		const slabs = all.slice(0, SLABS);
+		return {
+			slabs,
+			rest: total - slabs.reduce((s, r) => s + r.n, 0),
+			total,
+			words: all.length,
+		};
+	};
+	$: people_bar = slab_bar(
+		faces,
+		(w) => word_n.person[w],
+		(r) => `hsl(${PERSON_HUE[r.word] ?? 0} 58% 56%)`
+	);
+	$: places_bar = slab_bar(
+		[...meanings, ...rules],
+		(w) => word_n.label[w],
+		(r) => word_tone(r.word)
+	);
+	let open = { people: false, places: false };
+	const flip = (k) => (open = { ...open, [k]: !open[k] });
+	// At a drawer's width a slab is ~35px, so most names don't fit — and
+	// a clipped name is litter. The strip's own detent row doubles as
+	// the readout instead: it's already there, already a fixed height,
+	// and it's where your eye is anyway.
+	let hov = { people: null, places: null };
+	const slab_in = (k, type) => (w) => {
+		hov = { ...hov, [k]: w };
+		lens = type === "person" ? { type: "person", name: w } : { type: "word", word: w, kind: "label" };
+	};
+	const slab_out = (k, back) => () => {
+		hov = { ...hov, [k]: null };
+		lens = back;
+	};
+
+	// Which chip each strip's detent row is driving. One row per strip,
+	// always rendered at a fixed height — a control that appeared when
+	// you chose something would shove every strip under it down the
+	// drawer, which is the one thing this room may not do.
+	let sel = { label: null, person: null, event: null, q: null };
+	$: sel_key = {
+		label: f.chips[`label:${sel.label}`] ? `label:${sel.label}` : chosen_of("label"),
+		person: f.chips[`person:${sel.person}`] ? `person:${sel.person}` : chosen_of("person"),
+		event: f.chips[`event:${sel.event}`] ? `event:${sel.event}` : chosen_of("event"),
+		q: tokens.some((t) => t.key === sel.q) ? sel.q : (tokens[tokens.length - 1]?.key ?? null),
+	};
+	$: chosen_of = (t) => {
+		const c = chips_in.find((x) => x.type === t);
+		return c ? `${c.type}:${c.value}` : null;
+	};
+	const pick_chip = (type, value) => {
+		sel = { ...sel, [type]: value };
+		toggle_chip(type, value);
+	};
+	// A slab commits and opens the strip — you should see what you just
+	// did land in the pills it came from.
+	const take_slab = (k, type, word) => {
+		pick_chip(type, word);
+		open = { ...open, [k]: true };
+	};
+	const key_word = (key) => (key ? key.slice(key.indexOf(":") + 1) : "");
+	$: sel_tok = tokens.find((t) => t.key === sel_key.q) ?? null;
 
 	// ── When: what the other strips left standing, on this clock ─────
 	// The axis is the narrowed set's own span, not the corpus's: ask for
@@ -634,6 +998,19 @@
 			nd.kids = [...nd.children.values()];
 			nd.total = nd.own.length + nd.kids.reduce((s, c) => s + total_of(c), 0);
 			nd.kids.sort((a, b) => b.total - a.total);
+			// A folder's colour is the mean of what it holds, read against the
+			// fixed basis: its dominant meaning, at the chroma of how dominant
+			// that is. A junk drawer comes out grey, which is the truth about
+			// a junk drawer. Summed bottom-up, and pruning a small child into
+			// its parent can't shift it — the parent's sum already held it.
+			const v = new Float32Array(DIMS);
+			for (const it of nd.own) {
+				const iv = V.vec_of(it);
+				for (let i = 0; i < DIMS; i++) v[i] += iv[i];
+			}
+			for (const c of nd.kids) for (let i = 0; i < DIMS; i++) v[i] += c.sum[i];
+			nd.sum = v;
+			nd.tone = anchor_css(V.anchor_of(v), 62);
 			return nd.total;
 		};
 		total_of(root);
@@ -756,11 +1133,15 @@
 		}
 		if (lens.type === "words")
 			return q && it.hay.includes(q) ? "background:hsl(50 90% 60%)" : "opacity:0.15";
+		if (lens.type === "token") return tinted(str_css(tok_score(it, lens.tk)));
+		if (lens.type === "strength") return tinted(str_css(strength.get(it.id) ?? 0));
+		if (lens.type === "meaning") return tinted(anchor_css(anchor_it(it)));
 		if (lens.type === "word" && lens.word) {
-			if (it.own.some((r) => r.word === lens.word) || it.people.includes(lens.word))
-				return "background:hsl(265 70% 62%)";
-			if (it.inherited.some((r) => r.word === lens.word)) return "background:hsl(265 45% 50%)";
-			return "opacity:0.15";
+			const c = word_conf(it, lens);
+			if (!c) return "opacity:0.15";
+			return c >= 0.999
+				? "background:hsl(265 70% 62%)"
+				: tinted(`hsl(265 ${Math.round(18 + 44 * c)}% ${Math.round(30 + 26 * c)}%)`);
 		}
 		return "";
 	}
@@ -788,6 +1169,10 @@
 
 <div class="room" style="--tint:{tint}; --speed:{speed}ms">
 	<nav class="tabs">
+		<!-- the room has the screen to itself (`Index.svelte`'s `WHOLE`), so
+		     the way back is its own, and quiet: one link, left of the views,
+		     never competing with them -->
+		<a class="back" href="/play" title="back to the playground">← Play</a>
 		<span class="tab">Library</span>
 		<span class="tab on"
 			>Research
@@ -800,15 +1185,33 @@
 
 	<header class="head">
 		<span class="sentence">{sentence}</span>
+		<!-- no device clause: which machine a thing came off is noise in a
+		     view's own headline, and a person asking for their downloads
+		     means all of them -->
 		<span class="count">
 			{count.toLocaleString()} of {items.length.toLocaleString()}<span class="where"
-				>&nbsp;· {spread.places.toLocaleString()} place{spread.places === 1 ? "" : "s"} on {spread.machines}
-				device{spread.machines === 1 ? "" : "s"}{#if spread.loose}&nbsp;·
+				>&nbsp;· {spread.places.toLocaleString()} place{spread.places === 1
+					? ""
+					: "s"}{#if spread.loose}&nbsp;·
 					{spread.loose.toLocaleString()} added by hand{/if}{#if undated}&nbsp;·
 					{undated.toLocaleString()} with no {clock.label.toLowerCase()} date{/if}</span
 			>
 		</span>
 		<span class="grow" />
+		<!-- order is a mode, never a side effect: nothing re-sorts because
+		     a chip lit, because the grid is the same real estate the tree
+		     is and everything would move under a finger -->
+		<span class="seg tiny">
+			<button class:on={f.order === "recent"} title="newest first" on:click={() => set_order("recent")}
+				>Recent</button
+			>
+			<button
+				class:on={f.order === "close" && rankable}
+				disabled={!rankable}
+				title={rankable ? "the strongest answers first" : "ask for something first"}
+				on:click={() => set_order("close")}>Closest</button
+			>
+		</span>
 		<span class="seg tiny">
 			<button class:on={layout === "flat"} on:click={() => (layout = "flat")}>Flat</button>
 			<button class:on={layout === "tree"} on:click={() => (layout = "tree")}>Tree</button>
@@ -884,20 +1287,71 @@
 
 		{#if drawer}
 			<aside class="drawer">
-				<!-- words: what's written on a thing, and what the box knows -->
+				<!-- words: the door to the whole thing. Type, and every other
+				     strip becomes a readout of what you found. -->
 				<section
 					class="strip"
 					role="group"
 					style="--sc:hsl(50 70% 55%)"
-					on:mouseenter={lens_on({ type: "words" })}
+					on:mouseenter={lens_on({ type: rankable ? "strength" : "meaning" })}
 					on:mouseleave={lens_off}
 				>
-					<h3><i class="sdot" />Words <small>names, text, what happened</small></h3>
-					<input
-						placeholder="receipts, iceland, rosa…"
-						value={f.q}
-						on:input={(e) => (f = { ...f, q: e.target.value })}
-					/>
+					<h3>
+						<i class="sdot" />Words
+						<small>{rankable ? "how close, not just whether" : "say it and the rest follows"}</small>
+					</h3>
+					<!-- a kept word is a solid pill; the tail being typed is the
+					     soft one still in the field. Both already filter — Enter
+					     only buys it a slot of its own and room for a second. -->
+					<div class="ask" class:lit={tokens.length}>
+						{#each f.terms as t (t.word)}
+							<span
+								class="tok"
+								class:pick={sel_key.q === `q:${t.word}`}
+								on:mouseenter={() =>
+									(lens = { type: "token", tk: tokens.find((x) => x.word === t.word) })}
+								on:mouseleave={lens_on({ type: "strength" })}
+								role="group"
+								><button class="tw" on:click={() => (sel = { ...sel, q: `q:${t.word}` })}
+									>{t.word}</button
+								><button class="tx" title="drop this word" on:click={() => drop_term(t.word)}
+									>×</button
+								></span
+							>
+						{/each}
+						<input
+							class="qin"
+							placeholder={f.terms.length ? "and…" : "receipts, iceland, rosa…"}
+							value={f.q}
+							on:input={(e) => (f = { ...f, q: e.target.value })}
+							on:keydown={(e) => e.key === "Enter" && keep_term()}
+						/>
+					</div>
+					<div class="sure" class:idle={!sel_tok}>
+						{#if sel_tok}
+							<span
+								class="sw"
+								title={sel_tok.vec
+									? `“${sel_tok.word}” landed on the word ${sel_tok.term}`
+									: "the box doesn't know this word — matching the letters only"}
+								>{#if sel_tok.term && sel_tok.term !== sel_tok.word}<i>≈</i
+									>{tail_of(sel_tok.term)}{:else}{sel_tok.word}{/if}</span
+							>
+							{#each detents_of(sel_tok.key) as d}
+								<button
+									class="det"
+									class:on={floor_of(sel_tok.key) === d.name}
+									class:none={!d.n}
+									title={DET_WHY[d.name]}
+									on:click={() => set_floor(sel_tok.key, d.name)}
+									>{d.name}<b>{d.add ? "+" : ""}{d.n.toLocaleString()}</b></button
+								>
+							{/each}
+						{:else}
+							<span class="sw">everything</span>
+							<em>{items.length.toLocaleString()} things, {ANCHORS.length} kinds of meaning</em>
+						{/if}
+					</div>
 					<!-- a fixed slot: the box's own vocabulary, never invented -->
 					<div class="row vocab">
 						{#each suggestions as s (s.type + s.value)}
@@ -907,9 +1361,13 @@
 								class:none={!live(s.type, s.value) && !f.chips[`${s.type}:${s.value}`]}
 								style="--c:hsl({TYPE_HUE[s.type]} 55% 60%)"
 								title={`${s.type} · ${s.count.toLocaleString()} on the box`}
-								on:mouseenter={() => (lens = { type: s.type === "person" ? "person" : "word", word: s.value, name: s.value })}
-								on:mouseleave={() => (lens = { type: "words" })}
-								on:click={() => toggle_chip(s.type, s.value)}
+								on:mouseenter={() =>
+									(lens =
+										s.type === "person"
+											? { type: "person", name: s.value }
+											: { type: "word", word: s.value, kind: s.type })}
+								on:mouseleave={lens_on({ type: rankable ? "strength" : "meaning" })}
+								on:click={() => pick_chip(s.type, s.value)}
 								><span class="lbl"
 									><i class="ns">{ns_of(s.value)}</i><span class="tail">{tail_of(s.value)}</span></span
 								>
@@ -919,7 +1377,8 @@
 					</div>
 				</section>
 
-				<!-- people: told names only — no model ever guesses a face -->
+				<!-- people: told names only — no model ever guesses a face.
+				     Folded, because typing a name finds it anyway. -->
 				<section
 					class="strip"
 					role="group"
@@ -927,24 +1386,188 @@
 					on:mouseenter={lens_on({ type: "person" })}
 					on:mouseleave={lens_off}
 				>
-					<h3><i class="sdot" />People <small>names someone typed</small></h3>
-					<div class="row people">
-						{#each faces.slice(0, 6) as p (p.word)}
+					<h3>
+						<i class="sdot" />People
+						<small>{people_bar.words} named</small>
+						<button class="fold" class:up={open.people} on:click={() => flip("people")}
+							>{open.people ? "fold" : "open"}</button
+						>
+					</h3>
+					{#if open.people}
+						<div class="row people">
+							{#each faces.slice(0, 6) as p (p.word)}
+								<button
+									class="chip"
+									class:on={f.chips[`person:${p.word}`]}
+									class:none={!live("person", p.word) && !f.chips[`person:${p.word}`]}
+									style="--c:hsl({PERSON_HUE[p.word] ?? 0} 60% 55%)"
+									on:mouseenter={lens_on({ type: "person", name: p.word })}
+									on:mouseleave={lens_on({ type: "person" })}
+									on:click={() => pick_chip("person", p.word)}
+									><span class="lbl">{p.word}</span>
+									<b>{adds("person", p.word) ? "+" : ""}{live("person", p.word).toLocaleString()}</b
+									></button
+								>
+							{/each}
+						</div>
+					{:else}
+						<Bar
+							bar={people_bar}
+							chosen={(w) => f.chips[`person:${w}`]}
+							on_hover={slab_in("people", "person")}
+							on_out={slab_out("people", { type: "person" })}
+							on_take={(w) => take_slab("people", "person", w)}
+						/>
+					{/if}
+					<div class="sure" class:idle={!sel_key.person && !hov.people}>
+						{#if hov.people}
+							<span class="sw">{hov.people}</span>
+							<em>{(word_n.person[hov.people] ?? 0).toLocaleString()} of these are them</em>
+						{:else if sel_key.person}
+							<span class="sw">{key_word(sel_key.person)}</span>
+							{#each detents_of(sel_key.person) as d}
+								<button
+									class="det"
+									class:on={floor_of(sel_key.person) === d.name}
+									class:none={!d.n}
+									title={DET_WHY[d.name]}
+									on:click={() => set_floor(sel_key.person, d.name)}
+									>{d.name}<b>{d.add ? "+" : ""}{d.n.toLocaleString()}</b></button
+								>
+							{/each}
+						{:else}
+							<em
+								>{people_bar.words
+									? `${people_bar.total.toLocaleString()} faces someone put a name to`
+									: "nobody's named yet — say who's in a photo"}</em
+							>
+						{/if}
+					</div>
+				</section>
+
+				<!-- places: what a folder is, never which one -->
+				<section
+					class="strip"
+					role="group"
+					style="--sc:hsl(265 55% 62%)"
+					on:mouseenter={lens_on({ type: "meaning" })}
+					on:mouseleave={lens_off}
+				>
+					<h3>
+						<i class="sdot" />Places
+						<small>{places_bar.words} words</small>
+						<button class="fold" class:up={open.places} on:click={() => flip("places")}
+							>{open.places ? "fold" : "open"}</button
+						>
+					</h3>
+					{#if !open.places}
+						<Bar
+							bar={places_bar}
+							chosen={(w) => f.chips[`label:${w}`]}
+							on_hover={slab_in("places", "label")}
+							on_out={slab_out("places", { type: "meaning" })}
+							on_take={(w) => take_slab("places", "label", w)}
+						/>
+					{/if}
+					<div class="sure" class:idle={!sel_key.label && !hov.places}>
+						{#if hov.places}
+							<span class="sw">{hov.places}</span>
+							<em>{(word_n.label[hov.places] ?? 0).toLocaleString()} carry it</em>
+						{:else if sel_key.label}
+							<span class="sw">{tail_of(key_word(sel_key.label))}</span>
+							{#each detents_of(sel_key.label) as d}
+								<button
+									class="det"
+									class:on={floor_of(sel_key.label) === d.name}
+									class:none={!d.n}
+									title={DET_WHY[d.name]}
+									on:click={() => set_floor(sel_key.label, d.name)}
+									>{d.name}<b>{d.add ? "+" : ""}{d.n.toLocaleString()}</b></button
+								>
+							{/each}
+						{:else}
+							<em>{places_bar.total.toLocaleString()} words on {spread.places} folders</em>
+						{/if}
+					</div>
+					{#if !open.places}
+						<!-- folded, the shelf stays: three pills, and no bar would
+						     say it better than three pills -->
+						<div class="row">
+							{#each shelves as s (s.word)}
+								<button
+									class="chip"
+									class:on={f.shelves[s.word]}
+									class:none={!shelf_n[s.word] && !f.shelves[s.word]}
+									style="--c:hsl({shelf_hue(s.word)} 55% 55%)"
+									title={SHELF_WHY[s.word]}
+									on:mouseenter={lens_on({ type: "shelf", name: s.word })}
+									on:mouseleave={lens_on({ type: "meaning" })}
+									on:click={() => toggle_shelf(s.word)}
+									><span class="lbl">{s.word}</span>
+									<b
+										>{shelves_in.length && !f.shelves[s.word] ? "+" : ""}{(
+											shelf_n[s.word] ?? 0
+										).toLocaleString()}</b
+									></button
+								>
+							{/each}
+						</div>
+					{/if}
+					{#if open.places}
+					<div class="row wide scroll">
+						{#each meanings as g (g.word)}
 							<button
 								class="chip"
-								class:on={f.chips[`person:${p.word}`]}
-								class:none={!live("person", p.word) && !f.chips[`person:${p.word}`]}
-								style="--c:hsl({PERSON_HUE[p.word] ?? 0} 60% 55%)"
-								on:mouseenter={lens_on({ type: "person", name: p.word })}
-								on:mouseleave={lens_on({ type: "person" })}
-								on:click={() => toggle_chip("person", p.word)}
-								><span class="lbl">{p.word}</span>
-								<b>{adds("person", p.word) ? "+" : ""}{live("person", p.word).toLocaleString()}</b></button
+								class:on={f.chips[`label:${g.word}`]}
+								class:none={!live("label", g.word) && !f.chips[`label:${g.word}`]}
+								style="--c:hsl(265 55% 62%)"
+								on:mouseenter={word_lens(g, "meaning")}
+								on:mouseleave={word_out}
+								title={g.word}
+								on:click={() => pick_chip("label", g.word)}
+								><span class="lbl"
+									><i class="ns">{ns_of(g.word)}</i><span class="tail">{tail_of(g.word)}</span></span
+								>
+								<b>{adds("label", g.word) ? "+" : ""}{live("label", g.word).toLocaleString()}</b></button
 							>
 						{/each}
 					</div>
-					{#if !faces.length}
-						<p class="empty">Nobody's named yet — say who's in a photo and they'll show up here.</p>
+					<h4>and what a name gives away</h4>
+					<div class="row wide">
+						{#each rules as g (g.word)}
+							<button
+								class="chip soon"
+								class:on={f.chips[`label:${g.word}`]}
+								class:none={!live("label", g.word) && !f.chips[`label:${g.word}`]}
+								style="--c:hsl(240 45% 62%)"
+								title="a rule fires on the name, on every machine — lanli doesn't offer these yet"
+								on:mouseenter={word_lens(g, "rule")}
+								on:mouseleave={word_out}
+								on:click={() => pick_chip("label", g.word)}
+								><span class="lbl">{g.word}</span>
+								<b>{adds("label", g.word) ? "+" : ""}{live("label", g.word).toLocaleString()}</b></button
+							>
+						{/each}
+					</div>
+					<h4>and what the box made of them</h4>
+					<div class="row">
+						{#each shelves as s (s.word)}
+							<button
+								class="chip"
+								class:on={f.shelves[s.word]}
+								class:none={!shelf_n[s.word] && !f.shelves[s.word]}
+								style="--c:hsl({shelf_hue(s.word)} 55% 55%)"
+								title={SHELF_WHY[s.word]}
+								on:mouseenter={lens_on({ type: "shelf", name: s.word })}
+								on:mouseleave={lens_on({ type: "shelf" })}
+								on:click={() => toggle_shelf(s.word)}
+								><span class="lbl">{s.word}</span>
+								<b>{shelves_in.length && !f.shelves[s.word] ? "+" : ""}{(
+									shelf_n[s.word] ?? 0
+								).toLocaleString()}</b></button
+							>
+						{/each}
+					</div>
 					{/if}
 				</section>
 
@@ -1041,71 +1664,6 @@
 					</div>
 				</section>
 
-				<!-- places: what a folder is, never which one -->
-				<section
-					class="strip"
-					role="group"
-					style="--sc:hsl(265 55% 62%)"
-					on:mouseenter={lens_on({ type: "word" })}
-					on:mouseleave={lens_off}
-				>
-					<h3><i class="sdot" />Places <small>what a folder is</small></h3>
-					<div class="row wide scroll">
-						{#each meanings as g (g.word)}
-							<button
-								class="chip"
-								class:on={f.chips[`label:${g.word}`]}
-								class:none={!live("label", g.word) && !f.chips[`label:${g.word}`]}
-								style="--c:hsl(265 55% 62%)"
-								on:mouseenter={word_lens(g, "meaning")}
-								on:mouseleave={word_out}
-								title={g.word}
-								on:click={() => toggle_chip("label", g.word)}
-								><span class="lbl"
-									><i class="ns">{ns_of(g.word)}</i><span class="tail">{tail_of(g.word)}</span></span
-								>
-								<b>{adds("label", g.word) ? "+" : ""}{live("label", g.word).toLocaleString()}</b></button
-							>
-						{/each}
-					</div>
-					<h4>and what a name gives away</h4>
-					<div class="row wide">
-						{#each rules as g (g.word)}
-							<button
-								class="chip soon"
-								class:on={f.chips[`label:${g.word}`]}
-								class:none={!live("label", g.word) && !f.chips[`label:${g.word}`]}
-								style="--c:hsl(240 45% 62%)"
-								title="a rule fires on the name, on every machine — lanli doesn't offer these yet"
-								on:mouseenter={word_lens(g, "rule")}
-								on:mouseleave={word_out}
-								on:click={() => toggle_chip("label", g.word)}
-								><span class="lbl">{g.word}</span>
-								<b>{adds("label", g.word) ? "+" : ""}{live("label", g.word).toLocaleString()}</b></button
-							>
-						{/each}
-					</div>
-					<h4>and what the box made of them</h4>
-					<div class="row">
-						{#each shelves as s (s.word)}
-							<button
-								class="chip"
-								class:on={f.shelves[s.word]}
-								class:none={!shelf_n[s.word] && !f.shelves[s.word]}
-								style="--c:hsl({shelf_hue(s.word)} 55% 55%)"
-								title={SHELF_WHY[s.word]}
-								on:mouseenter={lens_on({ type: "shelf", name: s.word })}
-								on:mouseleave={lens_on({ type: "shelf" })}
-								on:click={() => toggle_shelf(s.word)}
-								><span class="lbl">{s.word}</span>
-								<b>{shelves_in.length && !f.shelves[s.word] ? "+" : ""}{(
-									shelf_n[s.word] ?? 0
-								).toLocaleString()}</b></button
-							>
-						{/each}
-					</div>
-				</section>
-
 				<section class="strip knobs" role="group" style="--sc:var(--text-muted, #888)">
 					<h3><i class="sdot" />Knobs</h3>
 					<label>tint <input type="range" min="0.1" max="1" step="0.05" bind:value={tint} /> {tint}</label>
@@ -1175,12 +1733,36 @@
 	   the folder names to one letter each. Step out of that cap without
 	   a transform, so the drawer can still be `position: fixed` on a
 	   phone. */
+	/* The builder is a whole interface, not a panel, so it takes the
+	   viewport outright — `position: fixed` rather than a full-bleed
+	   margin trick, because the app's own body is `max-width: 800px`
+	   and widening past it only bought a horizontal scrollbar.
+
+	   One screen, and the page itself never scrolls: three rows (tabs,
+	   header, body) with the body the only flexible one, and the two
+	   panes inside it scrolling independently. A grid you scroll while
+	   the drawer slides out from under you is the messy version. */
 	.room {
-		width: min(96vw, 112em);
-		margin-inline: calc(50% - min(48vw, 56em));
-		padding: 0.5em 1em 2em;
+		position: fixed;
+		inset: 0;
+		display: grid;
+		grid-template-rows: auto auto minmax(0, 1fr);
+		padding: 0.3em 0.9em 0.5em;
 		box-sizing: border-box;
-		position: relative;
+		overflow: hidden;
+		background: var(--bg, #0d1a18);
+	}
+	.back {
+		margin-right: 0.3em;
+		padding: 0.2em 0.5em 0.3em 0;
+		border-right: 1px solid var(--border, #2a3a38);
+		color: var(--text-muted, #8aa);
+		text-decoration: none;
+		font-size: 0.85em;
+		white-space: nowrap;
+	}
+	.back:hover {
+		color: #eafaf6;
 	}
 
 	/* tabs */
@@ -1290,6 +1872,10 @@
 	.seg.tiny {
 		margin: 0;
 	}
+	.seg button:disabled {
+		opacity: 0.35;
+		cursor: default;
+	}
 	.seg.tiny button {
 		--sc: hsl(0 0% 60%);
 		flex-direction: row;
@@ -1300,10 +1886,21 @@
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) clamp(18.5em, 23vw, 21em);
 		gap: 1em;
-		align-items: start;
+		align-items: stretch;
+		min-height: 0;
 	}
 	.split.closed {
 		grid-template-columns: minmax(0, 1fr);
+	}
+
+	/* the grid pane scrolls inside itself, so the drawer beside it can't
+	   slide away while a finger is in it */
+	.gridwrap {
+		min-height: 0;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		scrollbar-width: thin;
+		padding-right: 0.2em;
 	}
 
 	/* the grid's tracks are counted in JS (`cols`), never guessed — a
@@ -1374,11 +1971,11 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.5em;
-		position: sticky;
-		top: 0.5em;
-		max-height: calc(100vh - 1em);
+		min-height: 0;
 		overflow-y: auto;
+		overscroll-behavior: contain;
 		scrollbar-width: thin;
+		padding-right: 0.2em;
 	}
 	.strip {
 		border: 1px solid var(--border, #2a3a38);
@@ -1420,10 +2017,168 @@
 		align-self: center;
 		flex-shrink: 0;
 	}
-	.empty {
-		margin: 0.4em 0 0;
-		font-size: 0.75em;
+	/* the fold: a strip is a readout at rest and a picker when asked,
+	   so neither People nor Places costs a grid of pills for a question
+	   that typing already answers */
+	.fold {
+		margin-left: 0.5em;
+		padding: 0 0.5em;
+		height: 1.5em;
+		border: 1px solid var(--border, #2a3a38);
+		border-radius: 3px;
+		background: transparent;
 		color: var(--text-muted, #8aa);
+		font: inherit;
+		font-size: 0.85em;
+		cursor: pointer;
+		flex-shrink: 0;
+	}
+	.fold:hover,
+	.fold.up {
+		color: #eafaf6;
+		border-color: color-mix(in srgb, var(--sc) 60%, transparent);
+	}
+
+	/* the ask: words already kept, and the one still being typed. Both
+	   filter; the pill only buys a slot of its own for a detent */
+	.ask {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 4px;
+		min-height: 2.15em;
+		padding: 3px 5px;
+		border: 1px solid var(--border, #2a3a38);
+		border-radius: 4px;
+		background: #16211f;
+	}
+	.ask.lit {
+		border-color: color-mix(in srgb, var(--sc) 55%, transparent);
+	}
+	.ask .qin {
+		flex: 1;
+		min-width: 5em;
+		width: auto;
+		margin: 0;
+		padding: 0;
+		border: 0;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		font-size: 0.85em;
+	}
+	.ask .qin:focus {
+		outline: none;
+	}
+	.tok {
+		display: inline-flex;
+		align-items: center;
+		height: 1.65em;
+		border-radius: 3px;
+		background: color-mix(in srgb, var(--sc) 20%, transparent);
+		box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sc) 45%, transparent);
+	}
+	/* `pick`, not `sel` — `.sel` is the histogram's absolutely-positioned
+	   selection band, and a bare class name in a component this size is
+	   a landmine: the token spent an afternoon floating over the h3 */
+	.tok.pick {
+		background: color-mix(in srgb, var(--sc) 36%, transparent);
+		box-shadow: inset 0 0 0 1px var(--sc);
+	}
+	.tw,
+	.tx {
+		height: 100%;
+		border: 0;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		font-size: 0.8em;
+		cursor: pointer;
+	}
+	.tw {
+		padding: 0 0.15em 0 0.5em;
+		font-weight: 600;
+	}
+	.tx {
+		padding: 0 0.4em 0 0.25em;
+		color: var(--text-muted, #8aa);
+	}
+	.tx:hover {
+		color: #fff;
+	}
+
+	/* how sure the box has to be. One line per strip, always rendered:
+	   a control that appeared the moment you chose something would
+	   shove every strip under it down the drawer. Never a float on
+	   screen — 0.62 means one thing for a face and another for a
+	   placard's guess, so the counts talk instead. */
+	.sure {
+		display: flex;
+		align-items: center;
+		gap: 2px;
+		height: 1.9em;
+		margin-top: 0.4em;
+		font-size: 0.72em;
+	}
+	.sure.idle {
+		opacity: 0.6;
+	}
+	.sure em {
+		font-style: normal;
+		color: var(--text-muted, #8aa);
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+	.sw {
+		flex: 0 1 auto;
+		max-width: 26%;
+		padding-right: 0.3em;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		font-weight: 600;
+		color: #dff;
+	}
+	/* the word you typed is in the pill above; this says where it
+	   landed, which is the only surprising half */
+	.sw i {
+		margin-right: 0.1em;
+		font-style: normal;
+		font-weight: normal;
+		color: var(--text-muted, #8aa);
+	}
+	.det {
+		flex: 1 1 0;
+		min-width: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.25em;
+		height: 100%;
+		padding: 0 0.2em;
+		border: 1px solid transparent;
+		border-radius: 3px;
+		background: color-mix(in srgb, var(--sc) 8%, transparent);
+		color: var(--text-muted, #8aa);
+		font: inherit;
+		font-size: 1em;
+		white-space: nowrap;
+		overflow: hidden;
+		cursor: pointer;
+	}
+	.det b {
+		font-weight: 600;
+		color: #cfe;
+		font-variant-numeric: tabular-nums;
+	}
+	.det.on {
+		border-color: color-mix(in srgb, var(--sc) 65%, transparent);
+		background: color-mix(in srgb, var(--sc) 20%, transparent);
+		color: #eafaf6;
+	}
+	.det.none {
+		opacity: 0.4;
 	}
 
 	/* pill rows are a real grid — every pill the same width, aligned */
@@ -1597,15 +2352,7 @@
 		top: 0.2em;
 	}
 
-	input:not([type="range"]) {
-		width: 100%;
-		box-sizing: border-box;
-		background: color-mix(in srgb, var(--sc) 8%, transparent);
-		border: 1px solid var(--border, #2a3a38);
-		border-radius: 4px;
-		color: inherit;
-		padding: 0.35em 0.5em;
-	}
+
 	.knobs label {
 		display: flex;
 		align-items: center;
@@ -1707,9 +2454,7 @@
 	   thumb is, and the grid keeps enough room to scroll past it */
 	@media (max-width: 56em) {
 		.room {
-			width: auto;
-			margin-inline: 0;
-			padding: 0.5em 0.6em 2em;
+			padding: 0.3em 0.6em 0;
 		}
 		.split,
 		.split.closed {

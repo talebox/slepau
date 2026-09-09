@@ -441,23 +441,45 @@ pub fn run_with(data: &Path, dir: &Path, undo: bool, mount: Option<PathBuf>) -> 
 		},
 	};
 	let run = batch::run_id();
-	let sent =
-		match rt.block_on(send::send(&cfg, Some(&token), &run, &root, &entries, true)) {
-			Ok(stats) => stats,
-			Err(why) => {
-				eprintln!("Couldn't reach your node: {why}");
-				eprintln!("Nothing was moved — run this again when it's back.");
-				return 1;
-			},
-		};
+	let gate = send::SendGate::new();
+	let sent = match rt.block_on(send::send(
+		&cfg,
+		Some(&token),
+		&run,
+		&root,
+		&entries,
+		true,
+		&gate,
+	)) {
+		Ok(stats) => stats,
+		Err(why) => {
+			eprintln!("Couldn't reach your node: {why}");
+			eprintln!("Nothing was moved — run this again when it's back.");
+			return 1;
+		},
+	};
 	if !sent.refused.is_empty() {
 		send::receipt_refusals(&outcome.receipt, &entries, &sent.refused).ok();
+		// Named like the audit names its missing: the person deciding on a
+		// cutover sees *what* stayed home and why, not just a count
+		let rel: HashMap<&str, &str> = entries
+			.iter()
+			.filter_map(|e| e.blake3.as_deref().map(|h| (h, e.path.as_str())))
+			.collect();
 		eprintln!(
-			"Your node refused {} — see the receipt: {}",
-			fmt_count(sent.refused.len()),
+			"Your node refused {} — nothing was moved:",
+			fmt_count(sent.refused.len())
+		);
+		for r in sent.refused.iter().take(5) {
+			eprintln!("  {}: {}", rel.get(r.hash.as_str()).unwrap_or(&"?"), r.why);
+		}
+		if sent.refused.len() > 5 {
+			eprintln!("  ...and {} more.", fmt_count(sent.refused.len() - 5));
+		}
+		eprintln!(
+			"The full list is in the receipt: {}",
 			outcome.receipt.display()
 		);
-		eprintln!("Nothing was moved.");
 		return 1;
 	}
 	// The audit: every manifest hash, answered present — no trust in the

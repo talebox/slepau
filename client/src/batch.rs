@@ -6,7 +6,9 @@
 //! - `have` — hashes in, the missing set out, ≤[`MAX_HASHES`] per ask.
 //! - `send_blobs` — the missing content, coalesced into multipart
 //!   requests bounded by [`MAX_BYTES`] and [`MAX_PARTS`]; a blob the node
-//!   already has comes back `landed` (idempotent by content address).
+//!   already has comes back `landed` (idempotent by content address), and
+//!   a request the door caps whole (413) comes back all-`refused`
+//!   ([`TOO_BIG`]) — an answer to keep going past, never a dead run.
 //! - `tree` — the manifest's entries upserted under `hosts/<host>/…`,
 //!   ≤[`MAX_HASHES`] per call.
 //!
@@ -96,6 +98,12 @@ pub struct Refusal {
 	pub hash: String,
 	pub why: String,
 }
+
+/// The `why` every blob aboard gets when the node's door caps the whole
+/// request (HTTP 413). User-facing — it rides receipts — and the tell
+/// dacru's send gate matches on to keep a capped blob home instead of
+/// re-reading it every pass.
+pub const TOO_BIG: &str = "too big to send in one piece — it stayed home";
 
 /// What a blobs request came back with. Every hash sent must show up in
 /// one of the two lists — [`unaccounted`] finds any that didn't.
@@ -219,6 +227,18 @@ mod wire {
 	const TRIES: u32 = 4;
 	const RETRY_START: Duration = Duration::from_secs(1);
 
+	/// A call that didn't land: the node's status when it answered at all —
+	/// so a caller can treat one answer (a 413 on blobs) as refusals — or
+	/// `None` for weather: timeouts, dial failures, a run of 5xx.
+	struct CallErr {
+		status: Option<u16>,
+		why: String,
+	}
+
+	impl CallErr {
+		fn weather(why: String) -> Self { Self { status: None, why } }
+	}
+
 	/// One request end to end: POST, bounded retries with backoff, and the
 	/// 2xx body out. `Err` carries the refusal or the last failure.
 	async fn call(
@@ -228,10 +248,10 @@ mod wire {
 		headers: &[(&str, &str)],
 		content_type: &str,
 		body: Vec<u8>,
-	) -> Result<String, String> {
+	) -> Result<String, CallErr> {
 		let patience = conn::upload_timeout(body.len());
 		let mut wait = RETRY_START;
-		let mut last = String::new();
+		let mut last = CallErr::weather(String::new());
 		for attempt in 0..TRIES {
 			if attempt > 0 {
 				tokio::time::sleep(wait).await;
@@ -246,15 +266,23 @@ mod wire {
 				Ok(Ok((status, text))) if (200..300).contains(&status) => return Ok(text),
 				Ok(Ok((status, text))) if status < 500 => {
 					let reason = text.trim();
-					return Err(if reason.is_empty() {
-						format!("the node answered {status}")
-					} else {
-						format!("{status}: {reason}")
+					return Err(CallErr {
+						status: Some(status),
+						why: if reason.is_empty() {
+							format!("the node answered {status}")
+						} else {
+							format!("{status}: {reason}")
+						},
 					});
 				},
-				Ok(Ok((status, _))) => last = format!("the node answered {status}"),
-				Ok(Err(why)) => last = why,
-				Err(_) => last = "the request took too long".into(),
+				Ok(Ok((status, _))) => {
+					last = CallErr {
+						status: Some(status),
+						why: format!("the node answered {status}"),
+					}
+				},
+				Ok(Err(why)) => last = CallErr::weather(why),
+				Err(_) => last = CallErr::weather("the request took too long".into()),
 			}
 		}
 		Err(last)
@@ -291,7 +319,8 @@ mod wire {
 				"application/json",
 				body.into_bytes(),
 			)
-			.await?;
+			.await
+			.map_err(|e| e.why)?;
 			let reply: Reply = serde_json::from_str(&text).map_err(garbled)?;
 			missing.extend(reply.missing);
 		}
@@ -300,8 +329,10 @@ mod wire {
 
 	/// Sends one batch (a [`split`] output) as one multipart request. A
 	/// file that turned unreadable since it was hashed becomes a local
-	/// refusal rather than sinking the run. `run` is the stamp media keeps
-	/// on everything that lands here (`arrival.batch`).
+	/// refusal rather than sinking the run, and a request the door caps
+	/// whole (413) comes back with every blob aboard refused ([`TOO_BIG`])
+	/// — the caller keeps going and the tree still files. `run` is the
+	/// stamp media keeps on everything that lands here (`arrival.batch`).
 	pub async fn send_blobs(
 		cfg: &Config,
 		token: Option<&str>,
@@ -323,7 +354,20 @@ mod wire {
 			return Ok(reply);
 		}
 		let m = multipart(parts.iter().map(|(n, b)| (n.as_str(), b.as_slice())));
-		let text = call(cfg, BLOBS, token, &stamp(run), &m.content_type, m.body).await?;
+		let text = match call(cfg, BLOBS, token, &stamp(run), &m.content_type, m.body).await {
+			Ok(text) => text,
+			// The door capped the whole request: an answer about size, not
+			// weather. Every blob aboard stays home, named, and the run
+			// keeps going.
+			Err(e) if e.status == Some(413) => {
+				reply.refused.extend(parts.iter().map(|(hash, _)| Refusal {
+					hash: hash.clone(),
+					why: TOO_BIG.into(),
+				}));
+				return Ok(reply);
+			},
+			Err(e) => return Err(e.why),
+		};
 		let server: BlobsReply = serde_json::from_str(&text).map_err(garbled)?;
 		reply.landed = server.landed;
 		reply.refused.extend(server.refused);
@@ -359,12 +403,132 @@ mod wire {
 				"application/json",
 				body.into_bytes(),
 			)
-			.await?;
+			.await
+			.map_err(|e| e.why)?;
 			let reply: Reply = serde_json::from_str(&text).map_err(garbled)?;
 			created += reply.created;
 			updated += reply.updated;
 		}
 		Ok((created, updated))
+	}
+
+	#[cfg(test)]
+	mod tests {
+		use std::{
+			io::{Read, Write},
+			net::TcpListener,
+		};
+
+		use super::*;
+
+		/// A one-answer door: reads a whole request, answers `status` and
+		/// `body`, and goes away — enough wire for one POST.
+		fn door(status: u16, body: &'static str) -> Config {
+			let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+			let port = listener.local_addr().unwrap().port();
+			std::thread::spawn(move || {
+				let Ok((mut stream, _)) = listener.accept() else {
+					return;
+				};
+				// The head, then exactly the body it announces, so the
+				// client's write never sees a reset before its read
+				let mut raw = Vec::new();
+				let mut chunk = [0u8; 4096];
+				let body_len = loop {
+					let n = stream.read(&mut chunk).unwrap_or(0);
+					if n == 0 {
+						break 0;
+					}
+					raw.extend_from_slice(&chunk[..n]);
+					if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+						let head = String::from_utf8_lossy(&raw[..end]).into_owned();
+						let want: usize = head
+							.lines()
+							.find_map(|l| {
+								l.split_once(':')
+									.filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+							})
+							.and_then(|(_, v)| v.trim().parse().ok())
+							.unwrap_or(0);
+						break want.saturating_sub(raw.len() - end - 4);
+					}
+				};
+				let mut rest = vec![0u8; body_len];
+				if body_len > 0 {
+					stream.read_exact(&mut rest).ok();
+				}
+				let reply = format!(
+					"HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+					body.len()
+				);
+				stream.write_all(reply.as_bytes()).ok();
+			});
+			Config {
+				node: format!("http://127.0.0.1:{port}"),
+				stream: "/kurji/stream".into(),
+				brotli: false,
+				primary: false,
+				pocket: None,
+				connector: None,
+			}
+		}
+
+		fn two_on_disk() -> (crate::test_env::TmpDir, Vec<Blob>) {
+			let dir = crate::test_env::TmpDir::new("client_batch", "cap");
+			std::fs::write(dir.join("a"), b"aaa").unwrap();
+			std::fs::write(dir.join("b"), b"bbbbb").unwrap();
+			let blobs = vec![
+				Blob {
+					hash: "aa".repeat(32),
+					size: 3,
+					path: dir.join("a"),
+				},
+				Blob {
+					hash: "bb".repeat(32),
+					size: 5,
+					path: dir.join("b"),
+				},
+			];
+			(dir, blobs)
+		}
+
+		/// The production failure (a 1.8 GB rider vs nginx's body cap): the
+		/// door's 413 is an answer, not weather — every blob aboard comes
+		/// back refused with the one user-facing why, and the run lives.
+		#[tokio::test]
+		async fn a_capped_request_refuses_every_blob_aboard_not_the_run() {
+			let (_dir, blobs) = two_on_disk();
+			let cfg = door(413, "<html>entity too large</html>");
+			let reply = send_blobs(&cfg, Some("tok"), None, &blobs)
+				.await
+				.expect("a cap is an answer, not a failure");
+			assert!(reply.landed.is_empty());
+			assert_eq!(
+				reply
+					.refused
+					.iter()
+					.map(|r| (r.hash.as_str(), r.why.as_str()))
+					.collect::<Vec<_>>(),
+				vec![
+					(blobs[0].hash.as_str(), TOO_BIG),
+					(blobs[1].hash.as_str(), TOO_BIG)
+				],
+				"every blob aboard, named, no HTTP jargon in the why"
+			);
+			assert!(unaccounted(&blobs, &reply).is_empty());
+		}
+
+		/// Only the cap gets the refusal treatment: any other 4xx is still
+		/// the caller's error to surface (401s, 429s — later cells).
+		#[tokio::test]
+		async fn another_4xx_on_blobs_is_still_an_error() {
+			let (_dir, blobs) = two_on_disk();
+			let cfg = door(401, "no key");
+			let why = send_blobs(&cfg, Some("tok"), None, &blobs)
+				.await
+				.expect_err("a 401 is not a per-blob refusal");
+			assert_eq!(why, "401: no key");
+		}
 	}
 }
 
@@ -446,6 +610,9 @@ mod tests {
 		assert_eq!(names, vec![vec!["aa", "bb", "cc"], vec!["dd"]]);
 	}
 
+	/// The door can still cap the lone rider (nginx's body limit answers
+	/// 413), which [`send_blobs`] turns into a refusal, never a dead run —
+	/// slicing it under the cap is the named upgrade.
 	#[test]
 	fn an_oversize_file_rides_alone() {
 		const MB: u64 = 1024 * 1024;

@@ -18,7 +18,11 @@
 //! only after the send answered. A pass sends while the two differ —
 //! quiet folder or not — so a wire that failed on the pass that saw new
 //! files comes back for them next pass, not at the next unrelated
-//! change (robustness 2026-09-06 DACRU-6).
+//! change (robustness 2026-09-06 DACRU-6). A *refusal* holds the mark
+//! still too: what stayed home is answered for again every pass — up
+//! front through `send::SendGate` when the door's no was "too big",
+//! never with another read of the bytes — so the receipts and `dacru
+//! status` keep naming it, and `watch --once` exits nonzero over it.
 //!
 //! **Deletions are recorded, never propagated.** The attic keeps: a file
 //! gone from a watched folder means "this machine no longer holds it",
@@ -27,7 +31,7 @@
 //! window into the mount, and the mount journals its writes live.
 
 use std::{
-	collections::HashSet,
+	collections::{HashMap, HashSet},
 	fs,
 	io::Write,
 	path::{Path, PathBuf},
@@ -95,7 +99,7 @@ pub fn register(data: &Path, dirs: &[PathBuf]) -> std::io::Result<()> {
 }
 
 /// The one line `dacru status` reads: how many folders, when the last
-/// sync was, how much flowed today.
+/// sync was, how much flowed today — and what didn't.
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq, Eq)]
 pub struct WatchStatus {
 	pub watching: usize,
@@ -104,13 +108,17 @@ pub struct WatchStatus {
 	/// Which civil day `files_today` counts for
 	pub day: String,
 	pub files_today: u64,
+	/// Blobs the node refused on the last pass — still home, named in the
+	/// receipts. A status file from before this field reads as 0.
+	#[serde(default)]
+	pub left_home: usize,
 }
 
 pub fn status_of(data: &Path) -> Option<WatchStatus> {
 	serde_json::from_str(&fs::read_to_string(status_path(data)).ok()?).ok()
 }
 
-fn bump_status(data: &Path, watching: usize, files: u64, now: u64) {
+fn bump_status(data: &Path, watching: usize, files: u64, left_home: usize, now: u64) {
 	let today = clock::day(now);
 	let mut s = status_of(data).unwrap_or_default();
 	if s.day != today {
@@ -120,6 +128,8 @@ fn bump_status(data: &Path, watching: usize, files: u64, now: u64) {
 	s.watching = watching;
 	s.last_sync = now;
 	s.files_today += files;
+	// The last pass's count, not a sum: what is left home right now
+	s.left_home = left_home;
 	if let Ok(text) = serde_json::to_string(&s) {
 		write_atomic(&status_path(data), &text).ok();
 	}
@@ -144,6 +154,40 @@ pub(crate) struct DirOutcome {
 	pub(crate) sent: usize,
 	/// Paths gone since the last pass — receipted, never propagated
 	pub(crate) deleted: Vec<String>,
+	/// Blobs the node refused this pass — still home, named in the receipts
+	pub(crate) refused: usize,
+}
+
+/// What the wire half of a pass answered for one folder — the seam
+/// between [`pass_dir`] and `send::send`: the CLI's closure runs the
+/// wire, a test's fakes it.
+pub(crate) struct SendReport {
+	/// Blobs the node acknowledged — what crossed, never the plan
+	pub(crate) sent: usize,
+	/// What stayed home: `(rel path, why)`, receipt-ready
+	pub(crate) refused: Vec<(String, String)>,
+}
+
+impl SendReport {
+	/// The wire's numbers with the hashes turned back into paths — the
+	/// receipts speak paths, because people read them.
+	fn of(entries: &[ingest::Entry], stats: send::SendStats) -> Self {
+		let rel: HashMap<&str, &str> = entries
+			.iter()
+			.filter_map(|e| e.blake3.as_deref().map(|h| (h, e.path.as_str())))
+			.collect();
+		SendReport {
+			sent: stats.sent,
+			refused: stats
+				.refused
+				.into_iter()
+				.map(|r| {
+					let path = rel.get(r.hash.as_str()).unwrap_or(&"?");
+					((*path).to_string(), r.why)
+				})
+				.collect(),
+		}
+	}
 }
 
 /// One look at one folder: rescan, diff against the previous manifest,
@@ -159,7 +203,7 @@ pub(crate) fn pass_dir(
 	first: bool,
 	run: &str,
 	house: &crate::rules::House,
-	send: &mut dyn FnMut(&Outcome) -> Result<usize, String>,
+	send: &mut dyn FnMut(&Outcome) -> Result<SendReport, String>,
 ) -> Result<DirOutcome, String> {
 	let out_dir = data.join("ingest").join(ingest::out_key(root));
 	let manifest = out_dir.join("manifest.jsonl");
@@ -183,27 +227,37 @@ pub(crate) fn pass_dir(
 	let hashed_now = fingerprint(&outcome.manifest);
 	let pending = hashed_now != fs::read_to_string(sent_path(&out_dir)).ok();
 	let mut sent = 0;
+	let mut refused: Vec<(String, String)> = Vec::new();
 	if first || pending {
-		sent = send(&outcome)?;
-		if let Some(mark) = &hashed_now {
+		let report = send(&outcome)?;
+		sent = report.sent;
+		refused = report.refused;
+		// The mark records what the node took *whole*: a refusal keeps the
+		// folder pending, so every pass answers again for what stayed home
+		// (the send gate keeps that cheap) and the receipts stay honest
+		if refused.is_empty()
+			&& let Some(mark) = &hashed_now
+		{
 			// Best-effort: a mark that didn't land costs one more send,
 			// and the have-protocol makes that cheap
 			write_atomic(&sent_path(&out_dir), mark).ok();
 		}
 	}
-	if changed > 0 || sent > 0 || !deleted.is_empty() {
-		receipt(data, root, run, changed, sent, &deleted).ok();
+	if changed > 0 || sent > 0 || !deleted.is_empty() || !refused.is_empty() {
+		receipt(data, root, run, changed, sent, &deleted, &refused).ok();
 	}
 	Ok(DirOutcome {
 		changed,
 		sent,
 		deleted,
+		refused: refused.len(),
 	})
 }
 
 /// One dated batch in the rolling receipt: a `sync` line (ending in the
 /// cycle's `run=` id), then one `deleted` line per path that left this
-/// machine — the attic keeps.
+/// machine — the attic keeps — and one `refused` line per blob the node
+/// wouldn't take, with its why.
 fn receipt(
 	data: &Path,
 	root: &Path,
@@ -211,6 +265,7 @@ fn receipt(
 	changed: usize,
 	sent: usize,
 	deleted: &[String],
+	refused: &[(String, String)],
 ) -> std::io::Result<()> {
 	fs::create_dir_all(data)?;
 	let mut w = fs::OpenOptions::new()
@@ -218,16 +273,104 @@ fn receipt(
 		.append(true)
 		.open(receipt_path(data))?;
 	let stamp = clock::date_time(clock::now_secs());
+	// `refused=` only when there is anything to confess — the line keeps
+	// its old shape on every clean pass
+	let held = match refused.len() {
+		0 => String::new(),
+		n => format!("\trefused={n}"),
+	};
 	writeln!(
 		w,
-		"sync\t{stamp}\t{}\tchanged={changed}\tsent={sent}\tdeleted={}\trun={run}",
+		"sync\t{stamp}\t{}\tchanged={changed}\tsent={sent}\tdeleted={}{held}\trun={run}",
 		root.display(),
 		deleted.len()
 	)?;
 	for rel in deleted {
 		writeln!(w, "deleted\t{stamp}\t{}\t{rel}", root.display())?;
 	}
+	for (rel, why) in refused {
+		writeln!(w, "refused\t{stamp}\t{}\t{rel}\t{why}", root.display())?;
+	}
 	Ok(())
+}
+
+/// What one pass over every folder amounted to — the numbers `run`'s
+/// status bump and `--once` exit read.
+pub(crate) struct PassSummary {
+	/// Files that flowed, for the day's count
+	pub(crate) flowed: u64,
+	/// Blobs refused across the folders — what status calls left home
+	pub(crate) left_home: usize,
+	/// A folder that couldn't be looked at, or whose send never answered
+	pub(crate) errored: bool,
+}
+
+impl PassSummary {
+	/// `watch --once`'s answer, honest like `send::run`'s: nonzero when a
+	/// folder errored or anything stayed home this pass.
+	pub(crate) fn exit_code(&self) -> i32 { i32::from(self.errored || self.left_home > 0) }
+}
+
+/// One pass over every folder — the loop body of [`run`], factored out so
+/// the exit rules can be tested with a closure for the wire. Prints the
+/// per-folder lines; refused blobs aren't "up", their own line and the
+/// receipts already say where they are.
+pub(crate) fn pass_all(
+	data: &Path,
+	list: &[PathBuf],
+	first: bool,
+	run: &str,
+	house: &crate::rules::House,
+	send: &mut dyn FnMut(&Path, &Outcome) -> Result<SendReport, String>,
+) -> PassSummary {
+	let mut pass = PassSummary {
+		flowed: 0,
+		left_home: 0,
+		errored: false,
+	};
+	for root in list {
+		match pass_dir(data, root, first, run, house, &mut |o| send(root, o)) {
+			Ok(d) => {
+				let up = d.changed.saturating_sub(d.refused);
+				pass.flowed += up.max(d.sent) as u64;
+				pass.left_home += d.refused;
+				if up > 0 {
+					match up - d.sent.min(up) {
+						0 => println!("{}: {} files up.", root.display(), fmt_count(up)),
+						known => println!(
+							"{}: {} files up — {} already there.",
+							root.display(),
+							fmt_count(up),
+							fmt_count(known)
+						),
+					}
+				} else if d.sent > 0 {
+					// Nothing new this pass: these were hashed before and
+					// held back by a send that failed (or a run that ended)
+					println!(
+						"{}: {} files up — the ones that were waiting.",
+						root.display(),
+						fmt_count(d.sent)
+					);
+				}
+				if !d.deleted.is_empty() {
+					println!(
+						"{}: noted {} deletions — your node keeps its copies.",
+						root.display(),
+						fmt_count(d.deleted.len())
+					);
+				}
+			},
+			Err(why) => {
+				pass.errored = true;
+				println!(
+					"Couldn't look at {}: {why} — next pass will try again.",
+					root.display()
+				);
+			},
+		}
+	}
+	pass
 }
 
 /// `dacru watch [dirs...]` — registers `dirs`, then keeps every
@@ -282,6 +425,13 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 		}
 	);
 	let mut first = true;
+	// The door's "too big" is remembered across passes: a capped blob is
+	// re-refused by name each pass — receipts and status stay honest —
+	// without re-reading gigabytes every minute. A restart is the retry.
+	let gate = send::SendGate::new();
+	// One warm line per situation, not one per pass: the refusal count
+	// last shouted, per folder — the RepoShelf latch, kept across passes
+	let mut told: HashMap<PathBuf, usize> = HashMap::new();
 	loop {
 		// A look every minute for days: the session has to keep itself alive
 		// here the way a mount's does, or the third morning refuses everything
@@ -290,65 +440,44 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 		}
 		// One run id per cycle: every folder's calls carry it
 		let run = client::batch::run_id();
-		let mut flowed = 0u64;
-		for root in &list {
-			let mut sender = |o: &Outcome| -> Result<usize, String> {
-				let entries = send::entries_of(&o.manifest).map_err(|err| err.to_string())?;
-				let stats =
-					rt.block_on(send::send(&cfg, Some(&token), &run, root, &entries, false))?;
-				if !stats.refused.is_empty() {
-					send::receipt_refusals(&o.receipt, &entries, &stats.refused).ok();
+		let mut sender = |root: &Path, o: &Outcome| -> Result<SendReport, String> {
+			let entries = send::entries_of(&o.manifest).map_err(|err| err.to_string())?;
+			let stats = rt.block_on(send::send(
+				&cfg,
+				Some(&token),
+				&run,
+				root,
+				&entries,
+				false,
+				&gate,
+			))?;
+			if stats.refused.is_empty() {
+				told.remove(root);
+			} else {
+				send::receipt_refusals(&o.receipt, &entries, &stats.refused).ok();
+				if told.get(root) != Some(&stats.refused.len()) {
 					println!(
 						"Your node refused {} from {} — see {}.",
 						fmt_count(stats.refused.len()),
 						root.display(),
 						o.receipt.display()
 					);
+					told.insert(root.to_path_buf(), stats.refused.len());
 				}
-				Ok(stats.sent)
-			};
-			match pass_dir(data, root, first, &run, &house, &mut sender) {
-				Ok(d) => {
-					flowed += d.changed.max(d.sent) as u64;
-					if d.changed > 0 {
-						match d.changed - d.sent.min(d.changed) {
-							0 => println!("{}: {} files up.", root.display(), fmt_count(d.changed)),
-							known => println!(
-								"{}: {} files up — {} already there.",
-								root.display(),
-								fmt_count(d.changed),
-								fmt_count(known)
-							),
-						}
-					} else if d.sent > 0 {
-						// Nothing new this pass: these were hashed before and
-						// held back by a send that failed (or a run that ended)
-						println!(
-							"{}: {} files up — the ones that were waiting.",
-							root.display(),
-							fmt_count(d.sent)
-						);
-					}
-					if !d.deleted.is_empty() {
-						println!(
-							"{}: noted {} deletions — your node keeps its copies.",
-							root.display(),
-							fmt_count(d.deleted.len())
-						);
-					}
-				},
-				Err(why) => {
-					println!(
-						"Couldn't look at {}: {why} — next pass will try again.",
-						root.display()
-					);
-				},
 			}
-		}
-		bump_status(data, list.len(), flowed, clock::now_secs());
+			Ok(SendReport::of(&entries, stats))
+		};
+		let pass = pass_all(data, &list, first, &run, &house, &mut sender);
+		bump_status(
+			data,
+			list.len(),
+			pass.flowed,
+			pass.left_home,
+			clock::now_secs(),
+		);
 		first = false;
 		if once {
-			return 0;
+			return pass.exit_code();
 		}
 		std::thread::sleep(Duration::from_secs(every.max(1)));
 	}
@@ -409,13 +538,32 @@ mod tests {
 		fs::write(path, contents).unwrap();
 	}
 
+	/// Everything crossed, nothing stayed home.
+	fn crossed(sent: usize) -> SendReport {
+		SendReport {
+			sent,
+			refused: Vec::new(),
+		}
+	}
+
+	/// One blob the node wouldn't take, named like the wire would name it.
+	fn stayed(sent: usize, rel: &str) -> SendReport {
+		SendReport {
+			sent,
+			refused: vec![(
+				rel.to_string(),
+				"too big to send in one piece — it stayed home".into(),
+			)],
+		}
+	}
+
 	/// A sender that counts calls and pretends everything crosses.
 	fn counting(
 		calls: std::rc::Rc<std::cell::Cell<usize>>,
-	) -> impl FnMut(&Outcome) -> Result<usize, String> {
+	) -> impl FnMut(&Outcome) -> Result<SendReport, String> {
 		move |o: &Outcome| {
 			calls.set(calls.get() + 1);
-			Ok(o.hashed)
+			Ok(crossed(o.hashed))
 		}
 	}
 
@@ -518,12 +666,13 @@ mod tests {
 
 		// A newcomer, and the wire is down for the very pass that saw it
 		put(&root, "two.txt", "two");
-		let mut down = |_: &Outcome| Err::<usize, String>("your node didn't answer".into());
+		let mut down =
+			|_: &Outcome| Err::<SendReport, String>("your node didn't answer".into());
 		let why = pass_dir(&data, &root, false, RUN, &nowhere(), &mut down).unwrap_err();
 		assert_eq!(why, "your node didn't answer");
 
 		// The folder stays quiet — the newcomer still has to go
-		let mut wire = |_: &Outcome| Ok::<usize, String>(1);
+		let mut wire = |_: &Outcome| Ok::<SendReport, String>(crossed(1));
 		let d = pass_dir(&data, &root, false, RUN, &nowhere(), &mut wire).unwrap();
 		assert_eq!(
 			(d.changed, d.sent),
@@ -552,6 +701,162 @@ mod tests {
 		assert_eq!(again.get(), 0, "sent up to here — nothing left to retry");
 	}
 
+	/// A refused blob keeps the folder pending: the next pass answers for
+	/// it again (quiet folder or not), the rolling receipt says `refused=`
+	/// and names the path like a deletion, and the mark moves only once the
+	/// node takes the batch whole.
+	#[test]
+	fn a_refusal_keeps_the_folder_pending_and_the_receipt_names_it() {
+		let tmp = tmp_dir("refused");
+		let data = tmp.path().join("data");
+		let root = tmp.path().join("Movies");
+		put(&root, "big.mkv", "MOVIE");
+		put(&root, "notes.txt", "words");
+		let why = "too big to send in one piece — it stayed home";
+
+		let mut refusing = |_: &Outcome| Ok::<SendReport, String>(stayed(1, "big.mkv"));
+		let d = pass_dir(&data, &root, true, RUN, &nowhere(), &mut refusing).unwrap();
+		assert_eq!((d.changed, d.sent, d.refused), (2, 1, 1));
+		let receipt = fs::read_to_string(receipt_path(&data)).unwrap();
+		assert!(
+			receipt.lines().any(|l| l.starts_with("sync\t")
+				&& l.contains("\tchanged=2\tsent=1\tdeleted=0\trefused=1\t")),
+			"the sync line confesses what stayed home: {receipt}"
+		);
+		assert!(
+			receipt
+				.lines()
+				.any(|l| l.starts_with("refused\t") && l.ends_with(&format!("\tbig.mkv\t{why}"))),
+			"…and names it, like a deletion: {receipt}"
+		);
+
+		// The folder is quiet, but the mark didn't move: the next pass
+		// answers again for the one still home — receipted again, too
+		let mut still = |_: &Outcome| Ok::<SendReport, String>(stayed(0, "big.mkv"));
+		let d = pass_dir(&data, &root, false, RUN, &nowhere(), &mut still).unwrap();
+		assert_eq!(
+			(d.changed, d.sent, d.refused),
+			(0, 0, 1),
+			"re-refused, not forgotten"
+		);
+		let receipt = fs::read_to_string(receipt_path(&data)).unwrap();
+		assert!(
+			receipt.lines().any(|l| l.starts_with("sync\t")
+				&& l.contains("\tchanged=0\tsent=0\tdeleted=0\trefused=1\t")),
+			"a gated pass still writes its line: {receipt}"
+		);
+
+		// The node finally takes it whole: the mark moves…
+		let mut taken = |_: &Outcome| Ok::<SendReport, String>(crossed(1));
+		let d = pass_dir(&data, &root, false, RUN, &nowhere(), &mut taken).unwrap();
+		assert_eq!((d.sent, d.refused), (1, 0));
+
+		// …and the next quiet pass is truly quiet
+		let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+		pass_dir(
+			&data,
+			&root,
+			false,
+			RUN,
+			&nowhere(),
+			&mut counting(calls.clone()),
+		)
+		.unwrap();
+		assert_eq!(calls.get(), 0, "taken whole — nothing left to answer for");
+	}
+
+	/// `receipt.txt` converges: every rescan rewrites it whole, which wipes
+	/// appended refusal lines — and the re-refusal re-appends them, every
+	/// pass. One line, not a growing pile, and never a silent absence.
+	#[test]
+	fn the_folder_receipt_regains_its_refusal_lines_each_pass() {
+		let tmp = tmp_dir("receipt_cycle");
+		let data = tmp.path().join("data");
+		let root = tmp.path().join("Movies");
+		put(&root, "big.mkv", "MOVIE");
+		let hash = blake3::hash(b"MOVIE").to_hex().to_string();
+		let why = "too big to send in one piece — it stayed home";
+		// The real sender's moves: append the refusals to the folder's
+		// receipt, then report — what `run`'s closure does over the wire
+		let mut sender = |o: &Outcome| -> Result<SendReport, String> {
+			let entries = send::entries_of(&o.manifest).map_err(|e| e.to_string())?;
+			let refused = vec![client::batch::Refusal {
+				hash: hash.clone(),
+				why: why.into(),
+			}];
+			send::receipt_refusals(&o.receipt, &entries, &refused).ok();
+			Ok(stayed(0, "big.mkv"))
+		};
+		let receipt = data
+			.join("ingest")
+			.join(ingest::out_key(&root))
+			.join("receipt.txt");
+		let refusal_lines = |receipt: &PathBuf| {
+			fs::read_to_string(receipt)
+				.unwrap()
+				.lines()
+				.filter(|l| l.starts_with("refused\t"))
+				.count()
+		};
+
+		pass_dir(&data, &root, true, RUN, &nowhere(), &mut sender).unwrap();
+		assert_eq!(refusal_lines(&receipt), 1, "pass 1 wrote the refusal");
+		pass_dir(&data, &root, false, RUN, &nowhere(), &mut sender).unwrap();
+		assert_eq!(
+			refusal_lines(&receipt),
+			1,
+			"wiped by the rescan, re-earned by the re-refusal — never doubled"
+		);
+		assert!(
+			fs::read_to_string(&receipt)
+				.unwrap()
+				.contains(&format!("refused\tbig.mkv\t{hash}\t{why}")),
+			"the line still names path, hash and why"
+		);
+	}
+
+	/// `watch --once` answers like `ingest` does: nonzero when a folder
+	/// errored or anything stayed home — and zero for a pass that's whole.
+	#[test]
+	fn a_pass_sums_what_stayed_home_and_once_reads_it_as_an_exit() {
+		let tmp = tmp_dir("once");
+		let data = tmp.path().join("data");
+		let a = tmp.path().join("A");
+		let b = tmp.path().join("B");
+		put(&a, "one.txt", "one");
+		put(&b, "two.txt", "two");
+		let list = vec![a.clone(), b.clone()];
+
+		// One folder's blob stays home, the other's crosses clean
+		let mut send = |root: &Path, o: &Outcome| -> Result<SendReport, String> {
+			if root == a.as_path() {
+				Ok(stayed(0, "one.txt"))
+			} else {
+				Ok(crossed(o.hashed))
+			}
+		};
+		let pass = pass_all(&data, &list, true, RUN, &nowhere(), &mut send);
+		assert_eq!((pass.left_home, pass.errored), (1, false));
+		assert_eq!(pass.flowed, 1, "what stayed home didn't flow");
+		assert_eq!(pass.exit_code(), 1, "a refusal is not a clean once");
+
+		// A folder that can't even be sent for is nonzero too
+		let mut down =
+			|_: &Path, _: &Outcome| Err::<SendReport, String>("your node didn't answer".into());
+		let pass = pass_all(&data, &list, false, RUN, &nowhere(), &mut down);
+		assert!(
+			pass.errored,
+			"folder A was still pending, and the wire died"
+		);
+		assert_eq!(pass.exit_code(), 1);
+
+		// Everything crosses: a clean exit, and nothing left home
+		let mut fine = |_: &Path, o: &Outcome| Ok::<SendReport, String>(crossed(o.hashed));
+		let pass = pass_all(&data, &list, false, RUN, &nowhere(), &mut fine);
+		assert_eq!((pass.left_home, pass.errored), (0, false));
+		assert_eq!(pass.exit_code(), 0, "quiet and whole — a clean once");
+	}
+
 	/// `watch ~` beside a mount at `~/tale` mirrors the home, never the
 	/// box's own render of it — and the token stays put, pass after pass.
 	#[test]
@@ -568,7 +873,7 @@ mod tests {
 
 		let shipped = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
 		let seen = shipped.clone();
-		let mut sender = |o: &Outcome| -> Result<usize, String> {
+		let mut sender = |o: &Outcome| -> Result<SendReport, String> {
 			*seen.borrow_mut() = fs::read_to_string(&o.manifest)
 				.unwrap()
 				.lines()
@@ -579,7 +884,7 @@ mod tests {
 						.to_owned()
 				})
 				.collect();
-			Ok(o.hashed)
+			Ok(crossed(o.hashed))
 		};
 
 		let d = pass_dir(&data, &root, true, RUN, &house, &mut sender).unwrap();
@@ -606,7 +911,7 @@ mod tests {
 
 		// A second pass is quiet: the walls didn't move, and nothing of hers
 		// changed — the walk around them is not itself a change
-		let mut again = |o: &Outcome| Ok::<usize, String>(o.hashed);
+		let mut again = |o: &Outcome| Ok::<SendReport, String>(crossed(o.hashed));
 		let d = pass_dir(&data, &root, false, RUN, &house, &mut again).unwrap();
 		assert_eq!((d.changed, d.sent, d.deleted.len()), (0, 0, 0));
 	}
@@ -616,16 +921,22 @@ mod tests {
 		let tmp = tmp_dir("status");
 		let data = tmp.path().to_owned();
 		let noon = 1_562_241_600; // 2019-07-04 12:00
-		bump_status(&data, 2, 3, noon);
-		bump_status(&data, 2, 4, noon + 60);
+		bump_status(&data, 2, 3, 0, noon);
+		bump_status(&data, 2, 4, 5, noon + 60);
 		let s = status_of(&data).unwrap();
 		assert_eq!((s.watching, s.files_today), (2, 7));
 		assert_eq!(s.day, "2019-07-04");
 		assert_eq!(s.last_sync, noon + 60);
-		// A new day starts its own count
-		bump_status(&data, 2, 5, noon + 86_400);
+		assert_eq!(s.left_home, 5, "the last pass's count, never a sum");
+		// A new day starts its own count — and a clean pass clears left_home
+		bump_status(&data, 2, 5, 0, noon + 86_400);
 		let s = status_of(&data).unwrap();
 		assert_eq!((s.day.as_str(), s.files_today), ("2019-07-05", 5));
+		assert_eq!(s.left_home, 0);
+		// A status file from before `left_home` still reads — as zero
+		let old = r#"{"watching":1,"last_sync":9,"day":"2019-07-04","files_today":2}"#;
+		let s: WatchStatus = serde_json::from_str(old).unwrap();
+		assert_eq!(s.left_home, 0);
 	}
 
 	#[test]

@@ -47,12 +47,37 @@ pub(crate) fn config(node: String) -> Config {
 /// What one send did — the numbers adopt's ceremony and the watcher's
 /// receipt both read.
 pub(crate) struct SendStats {
-	/// Blobs that actually crossed the wire this run
+	/// Blobs the node acknowledged this run — what crossed, never the plan
 	pub(crate) sent: usize,
 	pub(crate) sent_bytes: u64,
 	/// Tree entries the upsert created (a re-run files zero — idempotence)
 	pub(crate) created: u64,
 	pub(crate) refused: Vec<batch::Refusal>,
+}
+
+/// What a door's "too big" teaches: the smallest size it refused whole.
+/// One gate per process — the watcher keeps its across passes, the
+/// one-shot verbs mint a fresh one — so a capped blob is refused up
+/// front, by name, every pass, without another read of its bytes. A
+/// restart is the retry. ([`RepoShelf`]'s give-up latch, with a size on
+/// it.)
+#[derive(Default)]
+pub(crate) struct SendGate {
+	floor: Cell<Option<u64>>,
+}
+
+impl SendGate {
+	pub(crate) fn new() -> Self { Self::default() }
+
+	/// Would the door just say no again? True at or above the floor.
+	fn refuses(&self, size: u64) -> bool { self.floor.get().is_some_and(|f| size >= f) }
+
+	/// The door refused `size` whole — the floor comes down to it.
+	fn learn(&self, size: u64) {
+		self
+			.floor
+			.set(Some(self.floor.get().map_or(size, |f| f.min(size))));
+	}
 }
 
 /// Sends what the local half wrote: the missing content, then the tree.
@@ -68,7 +93,8 @@ pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
 	let cfg = config(crate::node_url(data, None));
 	let run = batch::run_id();
 	let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
-	match rt.block_on(send(&cfg, Some(token), &run, root, &entries, true)) {
+	let gate = SendGate::new();
+	match rt.block_on(send(&cfg, Some(token), &run, root, &entries, true, &gate)) {
 		Ok(stats) => {
 			if !stats.refused.is_empty() {
 				receipt_refusals(&out.receipt, &entries, &stats.refused).ok();
@@ -115,8 +141,10 @@ pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
 
 /// The three phases, in order. Returns what moved and what was refused —
 /// a wire that never answered is an `Err` instead, and a re-run's
-/// business. `run` is this run's id, stamped on every call; `progress`
-/// gates the warm lines: the watcher runs this quietly, many times a day.
+/// business; a refusal never stops the tree from filing. `run` is this
+/// run's id, stamped on every call; `progress` gates the warm lines: the
+/// watcher runs this quietly, many times a day. `gate` holds the door's
+/// "too big" — what it refused once stays home up front, unread.
 pub(crate) async fn send(
 	cfg: &Config,
 	token: Option<&str>,
@@ -124,6 +152,7 @@ pub(crate) async fn send(
 	root: &Path,
 	entries: &[Entry],
 	progress: bool,
+	gate: &SendGate,
 ) -> Result<SendStats, String> {
 	let mut stats = SendStats {
 		sent: 0,
@@ -159,8 +188,6 @@ pub(crate) async fn send(
 		let already = unique.len() - blobs.len();
 		let mut files_left = blobs.len();
 		let mut bytes_left: u64 = blobs.iter().map(|b| b.size).sum();
-		stats.sent = files_left;
-		stats.sent_bytes = bytes_left;
 		if progress {
 			match already {
 				0 => println!(
@@ -179,16 +206,50 @@ pub(crate) async fn send(
 		let batches = batch::split(blobs);
 		let many = batches.len() > 1;
 		for blobs in &batches {
-			let reply = batch::send_blobs(cfg, token, Some(run), blobs).await?;
-			// The contract: every hash lands or is refused. One that got
-			// neither answer surfaces — never assumed landed.
-			for hash in batch::unaccounted(blobs, &reply) {
-				stats.refused.push(batch::Refusal {
-					hash,
-					why: "your node never answered for this one".into(),
-				});
+			// The gate first: what the door already called too big stays
+			// home — refused again by name, so the receipts re-earn their
+			// lines each pass, but never read again.
+			let mut going = Vec::with_capacity(blobs.len());
+			for b in blobs {
+				if gate.refuses(b.size) {
+					stats.refused.push(batch::Refusal {
+						hash: b.hash.clone(),
+						why: batch::TOO_BIG.into(),
+					});
+				} else {
+					going.push(b.clone());
+				}
 			}
-			stats.refused.extend(reply.refused);
+			if !going.is_empty() {
+				let reply = batch::send_blobs(cfg, token, Some(run), &going).await?;
+				// The contract: every hash lands or is refused. One that got
+				// neither answer surfaces — never assumed landed.
+				for hash in batch::unaccounted(&going, &reply) {
+					stats.refused.push(batch::Refusal {
+						hash,
+						why: "your node never answered for this one".into(),
+					});
+				}
+				let size_of: HashMap<&str, u64> =
+					going.iter().map(|b| (b.hash.as_str(), b.size)).collect();
+				// Landed is what crossed — the count and the bytes follow it,
+				// never the plan
+				stats.sent += reply.landed.len();
+				stats.sent_bytes += reply
+					.landed
+					.iter()
+					.filter_map(|h| size_of.get(h.as_str()))
+					.sum::<u64>();
+				// A "too big" from the door teaches the gate its floor
+				for r in &reply.refused {
+					if r.why == batch::TOO_BIG
+						&& let Some(size) = size_of.get(r.hash.as_str())
+					{
+						gate.learn(*size);
+					}
+				}
+				stats.refused.extend(reply.refused);
+			}
 			files_left -= blobs.len();
 			bytes_left -= blobs.iter().map(|b| b.size).sum::<u64>();
 			if progress && many && files_left > 0 {
@@ -449,7 +510,10 @@ pub(crate) fn hostname() -> String {
 
 #[cfg(test)]
 mod tests {
+	use common::test_env::TmpDir;
+
 	use super::*;
+	use crate::door::Door;
 
 	fn entry(path: &str, hash: &str, size: u64) -> Entry {
 		Entry {
@@ -459,6 +523,131 @@ mod tests {
 			mtime: 7,
 			blake3: Some(hash.into()),
 		}
+	}
+
+	/// The Door's script wants `'static` bodies; the hashes are computed.
+	/// Leaked, like the Door's own thread — gone with the test process.
+	fn leak(s: String) -> &'static str { Box::leak(s.into_boxed_str()) }
+
+	#[test]
+	fn the_gate_learns_the_smallest_no_and_holds_the_floor() {
+		let gate = SendGate::new();
+		assert!(!gate.refuses(u64::MAX), "no floor until the door speaks");
+		gate.learn(200);
+		assert!(gate.refuses(200) && gate.refuses(u64::MAX));
+		assert!(!gate.refuses(199), "under the floor still goes");
+		gate.learn(400);
+		assert!(!gate.refuses(199), "a bigger no doesn't move the floor");
+		gate.learn(150);
+		assert!(gate.refuses(150), "a smaller no lowers it");
+		assert!(!gate.refuses(149));
+	}
+
+	/// The production failure, end to end over a real loopback wire: the
+	/// door caps the oversize rider mid-run. The batches around it land,
+	/// the tree still files, `sent` counts what the node acknowledged —
+	/// and the next pass with the same gate refuses the rider up front,
+	/// without touching the disk (the file is gone by then: a read would
+	/// answer "couldn't read it here", not the door's own why).
+	#[test]
+	fn a_capped_rider_is_refused_not_fatal_and_never_read_again() {
+		let tmp = TmpDir::new("dacru_send", "capped");
+		let root = tmp.path().to_owned();
+		fs::write(root.join("a.txt"), "aaa").unwrap();
+		fs::write(root.join("big.mkv"), "MOVIE").unwrap();
+		fs::write(root.join("b.txt"), "bbbbb").unwrap();
+		let h = |b: &[u8]| blake3::hash(b).to_hex().to_string();
+		let (ha, hb, hc) = (h(b"aaa"), h(b"MOVIE"), h(b"bbbbb"));
+		// The claimed size is what the batching reads: the rider's puts it
+		// over MAX_BYTES, so `split` gives it a request of its own — the
+		// bytes on disk stay small
+		let entries = vec![
+			entry("a.txt", &ha, 3),
+			entry("big.mkv", &hb, batch::MAX_BYTES + 1),
+			entry("b.txt", &hc, 5),
+		];
+		let door = Door::open(vec![
+			(
+				200,
+				leak(format!(r#"{{"missing":["{ha}","{hb}","{hc}"]}}"#)),
+			),
+			(200, leak(format!(r#"{{"landed":["{ha}"]}}"#))),
+			(413, "<html>entity too large</html>"),
+			(200, leak(format!(r#"{{"landed":["{hc}"]}}"#))),
+			(200, r#"{"created":3,"updated":0}"#),
+		]);
+		let rt = tokio::runtime::Runtime::new().unwrap();
+		let gate = SendGate::new();
+		let stats = rt
+			.block_on(send(
+				&door.config(),
+				Some("t"),
+				"ingest_t1h69s_test00",
+				&root,
+				&entries,
+				false,
+				&gate,
+			))
+			.unwrap();
+		assert_eq!(
+			(stats.sent, stats.sent_bytes),
+			(2, 8),
+			"what the node acknowledged, not the plan"
+		);
+		assert_eq!(
+			stats
+				.refused
+				.iter()
+				.map(|r| (r.hash.as_str(), r.why.as_str()))
+				.collect::<Vec<_>>(),
+			vec![(hb.as_str(), batch::TOO_BIG)]
+		);
+		assert_eq!(stats.created, 3, "the tree filed — no path goes nameless");
+		assert_eq!(
+			door.asked(),
+			vec![
+				batch::HAVE,
+				batch::BLOBS,
+				batch::BLOBS,
+				batch::BLOBS,
+				batch::TREE
+			],
+			"the batches after the cap still went, and then the tree"
+		);
+
+		// Pass 2, same gate: the rider is refused before the disk or the
+		// wire — no blobs ask at all, and the why is still the door's
+		fs::remove_file(root.join("big.mkv")).unwrap();
+		let door = Door::open(vec![
+			(200, leak(format!(r#"{{"missing":["{hb}"]}}"#))),
+			(200, r#"{"created":0,"updated":3}"#),
+		]);
+		let stats = rt
+			.block_on(send(
+				&door.config(),
+				Some("t"),
+				"ingest_t1h69s_test01",
+				&root,
+				&entries,
+				false,
+				&gate,
+			))
+			.unwrap();
+		assert_eq!((stats.sent, stats.sent_bytes), (0, 0));
+		assert_eq!(
+			stats
+				.refused
+				.iter()
+				.map(|r| (r.hash.as_str(), r.why.as_str()))
+				.collect::<Vec<_>>(),
+			vec![(hb.as_str(), batch::TOO_BIG)],
+			"the gate answers before the disk is touched"
+		);
+		assert_eq!(
+			door.asked(),
+			vec![batch::HAVE, batch::TREE],
+			"no blobs ask for what the door already capped"
+		);
 	}
 
 	#[test]

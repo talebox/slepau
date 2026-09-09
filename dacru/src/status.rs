@@ -129,8 +129,14 @@ impl Status {
 			},
 		});
 		if let Some(w) = self.watching.as_ref().filter(|w| w.watching > 0) {
+			// What stayed home is part of the truth, not a footnote — but
+			// only when there is any
+			let home = match w.left_home {
+				0 => String::new(),
+				n => format!(", {n} left home (too big)"),
+			};
 			out.push(format!(
-				"Watching {} — last sync {}, {} files today.",
+				"Watching {} — last sync {}, {} files today{home}.",
 				match w.watching {
 					1 => "1 folder".to_string(),
 					n => format!("{n} folders"),
@@ -371,18 +377,33 @@ mod tests {
 	fn watched_folders_are_a_line_of_their_own_and_only_when_there_are_any() {
 		let none = Status::of(&facts());
 		assert_eq!(none.lines().len(), 2, "{:?}", none.lines());
+		let watching = WatchStatus {
+			watching: 2,
+			last_sync: 1_000 * HOUR - 300,
+			day: "2026-09-07".into(),
+			files_today: 31,
+			left_home: 0,
+		};
 		let s = Status::of(&Facts {
-			watching: Some(WatchStatus {
-				watching: 2,
-				last_sync: 1_000 * HOUR - 300,
-				day: "2026-09-07".into(),
-				files_today: 31,
-			}),
+			watching: Some(watching.clone()),
 			..facts()
 		});
 		assert_eq!(
 			s.lines()[2],
 			"Watching 2 folders — last sync 5m ago, 31 files today."
+		);
+		// What stayed home is on the line — the status must not say "just
+		// synced" while a folder is stuck
+		let s = Status::of(&Facts {
+			watching: Some(WatchStatus {
+				left_home: 3,
+				..watching
+			}),
+			..facts()
+		});
+		assert_eq!(
+			s.lines()[2],
+			"Watching 2 folders — last sync 5m ago, 31 files today, 3 left home (too big)."
 		);
 	}
 

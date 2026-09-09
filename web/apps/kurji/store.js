@@ -108,6 +108,17 @@ export const view_query = (extra = {}) => {
 }
 
 /**
+ * A membership view's own page (`views/{id}/paged`). The gallery's
+ * facets are the *room's*, not the view's — a kind facet left on
+ * somewhere else would quietly shrink a view that says it holds
+ * everything, and a view that can't say what's in it is the one thing
+ * `docs/kurji.md`'s honesty rule forbids. So this asks for the view,
+ * whole, and nothing else. `CursorQuery`'s own default is ten, which is
+ * a third of a screenful.
+ */
+export const view_page_query = () => JSON.stringify({ limit: 2 * PAGE })
+
+/**
  * One page of the timeline door (`GET /kurji/timeline`) — your media by
  * capture date, newest first, both wings. `query` speaks the door's
  * words: `limit`, `before` (the echo of the last reply's `next`),
@@ -140,13 +151,15 @@ class MediaDB extends SocketDB {
 		// pings `tree` or `ingest/*`, which stay news.
 		this.quiet_resources = ["media/"]
 	}
-	/** Views are always requested with the active search/facet/sort */
+	/** The gallery's page is always requested with the active
+	 * search/facet/sort; a membership view's page never is (see
+	 * `view_page_query`), and the bare `views` list takes no query at all. */
 	request_for(sub) {
-		if (sub.resource.startsWith("views")) {
-			return {
-				resource: sub.resource,
-				value: view_query(),
-			}
+		if (sub.resource.startsWith("views/all")) {
+			return { resource: sub.resource, value: view_query() }
+		}
+		if (/^views\/[\w-]+\/paged$/.test(sub.resource)) {
+			return { resource: sub.resource, value: view_page_query() }
 		}
 		return super.request_for(sub)
 	}

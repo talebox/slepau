@@ -23,6 +23,24 @@ import {
 	sections_of,
 	FRESH_NAME,
 	is_fresh_untouched,
+	filter_name,
+	filter_min,
+	filter_key,
+	same_filter,
+	with_min,
+	detent_word,
+	toggle_filter,
+	or_mode,
+	widens,
+	set_filter_min,
+	set_date_filter,
+	date_filter_of,
+	clock_of,
+	can_order_closest,
+	chip_number,
+	detent_row,
+	undated_line,
+	counts_gap,
 } from "./views.js"
 
 // ── membership editing ────────────────────────────────────────────────────
@@ -67,14 +85,19 @@ test("add_filter never mutates the membership it was given", () => {
 
 // ── the wire shapes the server's Filter/Layout enums expect ──────────────
 
-test("make_filter wraps a date range as {from, to}, both optional", () => {
+// An absent bound is *left off*, never written as an explicit `null`:
+// the server skips its own `None`s on the way out
+// (`slepau/kurji/src/db/views.rs`'s `FilterWire`), so a client that wrote
+// nulls could never compare a filter it sent against the one echoed back.
+test("make_filter wraps a date range as {from, to, within, clock}, all optional", () => {
 	assert.deepEqual(make_filter("date_range", { from: 100 }), {
 		type: "date_range",
-		value: { from: 100, to: null },
+		value: { from: 100 },
 	})
-	assert.deepEqual(make_filter("date_range", {}), {
+	assert.deepEqual(make_filter("date_range", {}), { type: "date_range", value: {} })
+	assert.deepEqual(make_filter("date_range", { within: "30d", clock: "created" }), {
 		type: "date_range",
-		value: { from: null, to: null },
+		value: { within: "30d", clock: "created" },
 	})
 })
 
@@ -249,4 +272,244 @@ test("sections_of routes by-date to sectioning and everything else to flat", () 
 	const jan = { id: "a", taken: { ts: Date.UTC(2024, 0, 15) / 1000 } }
 	assert.equal(sections_of(layout_wire("flat"), [jan]).length, 1, "no header")
 	assert.equal(sections_of(layout_wire("by-date"), [jan]).length, 2, "one header, one cell")
+})
+
+// ── item 8: a filter is a score, and the wire only grows when tuned ───────
+
+test("a scored filter's wire is the bare word until someone tunes it", () => {
+	assert.deepEqual(make_filter("label", "dog"), { type: "label", value: "dog" })
+	assert.deepEqual(make_filter("label", { name: "dog" }), { type: "label", value: "dog" })
+	assert.deepEqual(
+		make_filter("label", { name: "dog", min: "likely" }),
+		{ type: "label", value: "dog" },
+		"today's default is today's wire",
+	)
+	assert.deepEqual(make_filter("label", { name: "dog", min: "maybe" }), {
+		type: "label",
+		value: { name: "dog", min: "maybe" },
+	})
+})
+
+// The break this port was asked to fix on its way in: `filter_label` used
+// to render a tuned filter's `{name, min}` object straight into the
+// string, so a chip read `Label "[object Object]"`.
+test("filter_label reaches through a tuned filter's value for the word", () => {
+	const tuned = with_min(make_filter("label", "dog"), "maybe")
+	assert.equal(filter_label(tuned), 'Label "dog"')
+	assert.equal(filter_name(tuned), "dog")
+	assert.equal(filter_min(tuned), "maybe")
+	assert.equal(detent_word(make_filter("label", "dog")), "likely", "absent is likely")
+})
+
+test("with_min at likely writes the bare word back out", () => {
+	const tuned = with_min(make_filter("person", "rosa"), "certain")
+	assert.deepEqual(tuned.value, { name: "rosa", min: "certain" })
+	assert.deepEqual(with_min(tuned, "likely").value, "rosa")
+})
+
+test("a filter's key ignores its detent — tuning must not make it a new chip", () => {
+	const bare = make_filter("label", "dog")
+	assert.equal(filter_key(bare), "label:dog")
+	assert.equal(filter_key(with_min(bare, "maybe")), "label:dog")
+	assert.equal(same_filter(bare, with_min(bare, "certain")), true)
+	assert.equal(same_filter(bare, make_filter("label", "cat")), false)
+	assert.equal(same_filter(bare, make_filter("event", "dog")), false, "dimension counts")
+})
+
+test("a date range's key carries the window and the clock", () => {
+	assert.equal(
+		filter_key(make_filter("date_range", { within: "30d", clock: "created" })),
+		"date_range:30d:::created",
+	)
+	assert.notEqual(
+		filter_key(make_filter("date_range", { within: "30d", clock: "taken" })),
+		filter_key(make_filter("date_range", { within: "30d", clock: "created" })),
+	)
+})
+
+test("filter_label says the rolling window and the clock it means", () => {
+	assert.equal(
+		filter_label(make_filter("date_range", { within: "30d" })),
+		"taken in the last 30 days",
+	)
+	assert.equal(
+		filter_label(make_filter("date_range", { within: "365d", clock: "mtime" })),
+		"changed in the last a year",
+	)
+	assert.equal(filter_label(make_filter("shelf", "tuck")), "Shelf: tuck")
+	assert.equal(filter_label(make_filter("machine", "anna-laptop")), "On anna-laptop")
+})
+
+// ── the groups: a choice widens, a condition narrows ─────────────────────
+
+test("the first chip of a dimension is a plain condition", () => {
+	const m = toggle_filter(empty_membership(), make_filter("label", "dog"))
+	assert.deepEqual(m.all_of, [{ type: "label", value: "dog" }])
+	assert.deepEqual(m.any_of, [])
+})
+
+test("a second chip of the same dimension takes the pair into any_of — a choice", () => {
+	let m = toggle_filter(empty_membership(), make_filter("label", "dog"))
+	m = toggle_filter(m, make_filter("label", "cat"))
+	assert.deepEqual(m.all_of, [], "the lone one moved with it")
+	assert.deepEqual(m.any_of, [
+		{ type: "label", value: "dog" },
+		{ type: "label", value: "cat" },
+	])
+	assert.equal(or_mode(m, "label"), true)
+	assert.equal(or_mode(m, "kind"), false)
+})
+
+// The grammar is three flat groups with one level of nesting, so `any_of`
+// is a single OR across everything in it: two dimensions sharing it would
+// say "dog or image" where the person meant "dog, and an image".
+test("only one dimension can be a choice at a time; the next one ANDs", () => {
+	let m = toggle_filter(empty_membership(), make_filter("label", "dog"))
+	m = toggle_filter(m, make_filter("label", "cat"))
+	m = toggle_filter(m, make_filter("kind", "image"))
+	m = toggle_filter(m, make_filter("kind", "video"))
+	assert.equal(or_mode(m, "label"), true, "the first one keeps the choice")
+	assert.equal(or_mode(m, "kind"), false)
+	assert.deepEqual(m.all_of, [
+		{ type: "kind", value: "image" },
+		{ type: "kind", value: "video" },
+	])
+})
+
+// Item 9: several typed words are several *conditions*, so one can be
+// loosened without retyping another — never a choice.
+test("typed words never become a choice", () => {
+	let m = toggle_filter(empty_membership(), make_filter("text", "receipts"))
+	m = toggle_filter(m, make_filter("text", "iceland"))
+	assert.deepEqual(m.any_of, [])
+	assert.equal(m.all_of.length, 2)
+	assert.equal(or_mode(m, "text"), false)
+})
+
+test("tapping a chip that's already in takes it back out", () => {
+	const dog = make_filter("label", "dog")
+	const m = toggle_filter(toggle_filter(empty_membership(), dog), dog)
+	assert.equal(is_blank_membership(m), true)
+})
+
+// `add` is what tapping would *let in*, and an AND never lets anything
+// in — so the `+` shows exactly where the tap lands in `any_of`.
+test("widens is true exactly where the tap would land in any_of", () => {
+	let m = empty_membership()
+	assert.equal(widens(m, make_filter("label", "dog")), false, "nothing chosen yet")
+	m = toggle_filter(m, make_filter("label", "dog"))
+	assert.equal(widens(m, make_filter("label", "cat")), true)
+	assert.equal(widens(m, make_filter("label", "dog")), false, "already chosen")
+	assert.equal(widens(m, make_filter("kind", "image")), false, "another dimension")
+	assert.equal(widens(m, make_filter("text", "hi")), false, "words are conditions")
+	const dated = set_date_filter(m, { within: "7d" })
+	assert.equal(
+		widens(dated, make_filter("date_range", { within: "30d" })),
+		false,
+		"a second window replaces the first, so it never lets anything in",
+	)
+})
+
+test("a detent lands in place — same group, same index", () => {
+	let m = toggle_filter(empty_membership(), make_filter("kind", "image"))
+	m = toggle_filter(m, make_filter("label", "dog"))
+	m = set_filter_min(m, make_filter("label", "dog"), "maybe")
+	assert.deepEqual(m.all_of, [
+		{ type: "kind", value: "image" },
+		{ type: "label", value: { name: "dog", min: "maybe" } },
+	])
+	assert.equal(
+		set_filter_min(empty_membership(), make_filter("label", "dog"), "maybe").all_of.length,
+		0,
+		"a chip that isn't in the question isn't tuned into it",
+	)
+})
+
+// ── the When strip's one edit ────────────────────────────────────────────
+
+test("the date filter is replaced in place, never stacked", () => {
+	let m = set_date_filter(empty_membership(), { within: "7d", clock: "taken" })
+	m = set_date_filter(m, { within: "30d", clock: "created" })
+	assert.equal(m.all_of.length, 1)
+	assert.deepEqual(m.all_of[0].value, { within: "30d", clock: "created" })
+	assert.equal(clock_of(m), "created")
+	assert.equal(date_filter_of(m).index, 0)
+	assert.equal(is_blank_membership(set_date_filter(m, undefined)), true)
+})
+
+test("clock_of is taken when nothing says otherwise — what it always meant", () => {
+	assert.equal(clock_of(empty_membership()), "taken")
+	assert.equal(clock_of(set_date_filter(empty_membership(), { within: "7d" })), "taken")
+})
+
+// ── item 9: closest is disabled, never silently equal to newest ──────────
+
+test("closest is only on offer when there's something to be close to", () => {
+	assert.equal(can_order_closest(empty_membership()), false)
+	assert.equal(
+		can_order_closest(toggle_filter(empty_membership(), make_filter("kind", "image"))),
+		false,
+		"a kind is a fact, not a direction",
+	)
+	assert.equal(
+		can_order_closest(toggle_filter(empty_membership(), make_filter("label", "dog"))),
+		true,
+	)
+	assert.equal(
+		can_order_closest(toggle_filter(empty_membership(), make_filter("text", "iceland"))),
+		true,
+	)
+})
+
+// ── what a chip's number says ────────────────────────────────────────────
+
+test("a chosen chip shows its own share; one that would widen shows the add, with a +", () => {
+	assert.deepEqual(chip_number({ count: 212, add: 0 }, { chosen: true }), {
+		n: 212,
+		plus: false,
+	})
+	assert.deepEqual(chip_number({ count: 900, add: 250 }, { widens: true }), {
+		n: 250,
+		plus: true,
+	})
+	assert.deepEqual(chip_number({ count: 900, add: 0 }, {}), { n: 900, plus: false })
+})
+
+test("a count the box couldn't get is null, never a zero", () => {
+	assert.deepEqual(chip_number({ count: null, add: null }, {}), { n: null, plus: false })
+	assert.deepEqual(chip_number({ count: 5, add: null }, { widens: true }), {
+		n: null,
+		plus: true,
+	})
+})
+
+test("the three detents are differenced into what each one adds", () => {
+	assert.deepEqual(detent_row([100, 350, 400]), [
+		{ name: "certain", n: 100, plus: false },
+		{ name: "likely", n: 250, plus: true },
+		{ name: "maybe", n: 50, plus: true },
+	])
+	assert.deepEqual(
+		detent_row([null, null, null]).map((d) => d.n),
+		[null, null, null],
+		"couldn't ask stays couldn't ask",
+	)
+})
+
+test("the undated line is item 2's cost, per clock, and silent at zero", () => {
+	assert.equal(
+		undated_line({ taken: 3922, created: 0, mtime: 12 }, "taken"),
+		"3,922 with no taken date",
+	)
+	assert.equal(undated_line({ taken: 3922, created: 0, mtime: 12 }, "created"), "")
+	assert.equal(undated_line(null, "taken"), "")
+})
+
+test("counts_gap says what couldn't be asked, and nothing when the rail is whole", () => {
+	assert.equal(counts_gap({ complete: true }), "")
+	assert.equal(
+		counts_gap({ complete: false, reason: "The librarian didn't answer." }),
+		"The librarian didn't answer.",
+	)
+	assert.match(counts_gap({ complete: false }), /librarian/)
 })

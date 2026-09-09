@@ -40,14 +40,84 @@ export const is_fresh_untouched = (view) =>
 export const GROUPS = ["all_of", "any_of", "none_of"]
 export const GROUP_WORD = { all_of: "all of", any_of: "any of", none_of: "none of" }
 
-export const KIND_FACETS = ["image", "video", "audio", "document", "other"]
+/** The eight the record actually knows (`KindFacet`, item 4) — text,
+ * archive and code stopped being "other files" on 2026-09-08. */
+export const KIND_FACETS = [
+	"image",
+	"video",
+	"audio",
+	"document",
+	"text",
+	"archive",
+	"code",
+	"other",
+]
 export const ARRIVALS = ["drop", "ingest"]
+
+/** The judgment that keeps a view from filling with build output and app
+ * data (item 3). lanli's, so it resolves like the meaning quartet. */
+export const SHELF_FACETS = ["keep", "tuck", "system"]
+export const SHELF_WHY = {
+	keep: "worth keeping",
+	tuck: "out of the way",
+	system: "the machine's own",
+}
+
+/** The three clocks on the record, in the order a person meets them
+ * (item 2). They answer different questions and a real corpus disagrees
+ * with itself about half the time, so the filter carries the one it
+ * asked — and the builder shows what each one costs before it's picked. */
+export const CLOCKS = [
+	{ key: "taken", label: "Taken", note: "when the picture was taken" },
+	{ key: "created", label: "Added", note: "when this box first saw it" },
+	{ key: "mtime", label: "Changed", note: "what the machine said" },
+]
+export const CLOCK_WORD = { taken: "taken", created: "added", mtime: "changed" }
+
+/** The rolling windows (item 1): a view is a standing question, so
+ * "the last 30 days" re-evaluates forever instead of freezing the day it
+ * was made. The wire words are `Window`'s own. */
+export const WINDOWS = [
+	["7 days", "7d"],
+	["30 days", "30d"],
+	["3 months", "90d"],
+	["a year", "365d"],
+]
+
+/** How sure the box has to be (item 8), named by outcome. **Never the
+ * number** — 0.62 means one thing for a name and another for a guess, so
+ * the three words do the talking and the counts say the rest. Absent
+ * means `likely`, which is today's behaviour. */
+export const DETENTS = ["certain", "likely", "maybe"]
+export const DETENT_WHY = {
+	certain: "a rule fired, or somebody said so",
+	likely: "the box is fairly sure",
+	maybe: "everything it wondered about",
+}
+
+/** What comes first (item 9) — part of the question, not the layout. */
+export const ORDERS = [
+	{ value: "newest", label: "Recent", note: "newest first" },
+	{ value: "closest", label: "Closest", note: "the strongest answers first" },
+]
 
 /** Meaning filters are lanli's (`docs/kurji.md`: "the division that keeps
  * lanli a placard-writer") — media can't judge these alone, and a builder
  * asking for one needs the same honesty a `count: null` already carries. */
 export const MEANING_TYPES = ["label", "person", "event", "text"]
 export const is_meaning_type = (type) => MEANING_TYPES.includes(type)
+
+/** The filters that carry a floor (`Scored`, item 8). Every one of them
+ * is lanli's, which is why a detent is a claim about *how sure*, never
+ * about what the bytes are. */
+export const SCORED_TYPES = ["label", "person", "event", "text", "shelf"]
+export const is_scored_type = (type) => SCORED_TYPES.includes(type)
+
+/** Which dimension a filter asks about — mirrors `Filter::dimension`
+ * (`slepau/kurji/src/db/views.rs`). Two filters share a dimension exactly
+ * when tapping one should not shrink the other's count, which is what the
+ * counts door scopes by. */
+export const dimension_of = (f) => (f?.type ? String(f.type) : "unknown")
 
 /** Every filter kind the builder offers, in the order it offers them. */
 export const FILTER_TYPES = [
@@ -61,14 +131,79 @@ export const FILTER_TYPES = [
 	{ type: "text", label: "Words", input: "text" },
 ]
 
-/** The wire shape kurji/lanli read: `{type, value}`
+/**
+ * The wire shape kurji/lanli read: `{type, value}`
  * (`slepau/kurji/src/db/views.rs`'s `Filter`, `#[serde(tag = "type",
- * content = "value")]`). `date_range`'s value is `{from, to}` in seconds;
- * everything else is a bare value (a string, or the arrival/kind word). */
-export const make_filter = (type, value) =>
-	type === "date_range"
-		? { type, value: { from: value?.from ?? null, to: value?.to ?? null } }
-		: { type, value }
+ * content = "value")]`).
+ *
+ * `date_range`'s value is `{from, to, within, clock}` — `within` a
+ * rolling window that wins over `from`/`to` (item 1) and `clock` the one
+ * it means (item 2); absent keys are left off the wire entirely, which is
+ * exactly what the server writes back. A scored filter's value is **the
+ * bare word until someone tunes it** and grows to `{name, min}` only
+ * then (`Scored`'s own backward compatibility, item 8); everything else
+ * is a bare value.
+ */
+export const make_filter = (type, value) => {
+	if (type === "date_range") {
+		const v = {}
+		for (const k of ["from", "to", "within", "clock"])
+			if (value?.[k] != null) v[k] = value[k]
+		return { type, value: v }
+	}
+	if (is_scored_type(type) && value && typeof value === "object")
+		return { type, value: scored_value(value.name, value.min) }
+	return { type, value }
+}
+
+/** A scored filter's payload: the bare word, or `{name, min}` once a
+ * detent has been set. Never `{name, min: undefined}` — that is a
+ * different wire for the same question. */
+export const scored_value = (name, min) =>
+	min && min !== "likely" ? { name: String(name ?? ""), min } : String(name ?? "")
+
+/** The word inside a filter's value, whatever shape it came in. This is
+ * the fix for `Label "[object Object]"`: a tuned filter's value is an
+ * object, and the label has to reach through it. */
+export const filter_name = (f) => {
+	const v = f?.value
+	if (v == null) return ""
+	if (typeof v === "object") return String(v.name ?? "")
+	return String(v)
+}
+
+/** The detent under a scored filter, or `undefined` for "whatever the
+ * index does by default" — which is `likely`. */
+export const filter_min = (f) =>
+	f?.value && typeof f.value === "object" && !Array.isArray(f.value)
+		? (f.value.min ?? undefined)
+		: undefined
+
+/** The same filter, at another detent. `likely` writes the bare word back
+ * out, so a filter tuned to today's default is the wire it always was. */
+export const with_min = (f, min) =>
+	is_scored_type(f?.type) ? make_filter(f.type, { name: filter_name(f), min }) : f
+
+/** A stable key for one filter — chip identity, `{#each}` keying, and
+ * the "is this one already in the question" test. The detent is *not*
+ * part of it: tuning a chip must not make it a different chip, or it
+ * would move out from under the finger that tuned it. */
+export const filter_key = (f) => {
+	if (!f?.type) return "filter"
+	if (f.type === "date_range") {
+		const v = f.value ?? {}
+		return `date_range:${v.within ?? ""}:${v.from ?? ""}:${v.to ?? ""}:${v.clock ?? ""}`
+	}
+	if (f.type === "near") {
+		const seed = f.value?.seed ?? {}
+		return `near:${seed.type ?? ""}:${seed.value ?? ""}`
+	}
+	return `${f.type}:${filter_name(f)}`
+}
+
+/** Two filters are the same question when they ask the same thing of the
+ * same dimension — the detent aside. */
+export const same_filter = (a, b) => filter_key(a) === filter_key(b)
 
 const date_label = (ts) =>
 	ts == null
@@ -80,36 +215,59 @@ const date_label = (ts) =>
 			})
 
 const ARRIVAL_WORD = { drop: "Added by hand", ingest: "Ingested" }
+const WINDOW_WORD = Object.fromEntries(WINDOWS.map(([word, wire]) => [wire, word]))
 
-/** A filter, in the person's own words — the builder's chip label. */
+/** A filter, in the person's own words — the builder's chip label.
+ * Reaches through a tuned filter's `{name, min}` for the word: rendering
+ * the object itself is where `Label "[object Object]"` came from. */
 export const filter_label = (f) => {
+	const name = filter_name(f)
 	switch (f?.type) {
 		case "kind":
-			return `Kind: ${f.value}`
+			return `Kind: ${name}`
 		case "arrival":
-			return ARRIVAL_WORD[f.value] ?? `Arrival: ${f.value}`
+			return ARRIVAL_WORD[name] ?? `Arrival: ${name}`
 		case "batch":
-			return `Batch "${f.value}"`
+			return `Batch "${name}"`
 		case "label":
-			return `Label "${f.value}"`
+			return `Label "${name}"`
 		case "person":
-			return `Person "${f.value}"`
+			return `Person "${name}"`
 		case "event":
-			return `Event "${f.value}"`
+			return `Event "${name}"`
 		case "text":
-			return `Says "${f.value}"`
+			return `Says "${name}"`
+		case "shelf":
+			return `Shelf: ${name}`
+		case "machine":
+			return `On ${name}`
+		case "near": {
+			const seed = f.value?.seed
+			if (seed?.type === "word") return `Like "${seed.value}"`
+			if (seed?.type === "place") return `Like what's in ${seed.value}`
+			if (seed?.type === "item") return "Like that one"
+			return "Like this"
+		}
 		case "date_range": {
+			const clock = CLOCK_WORD[f.value?.clock] ?? CLOCK_WORD.taken
+			if (f.value?.within)
+				return `${clock} in the last ${WINDOW_WORD[f.value.within] ?? f.value.within}`
 			const from = date_label(f.value?.from)
 			const to = date_label(f.value?.to)
-			if (from && to) return `Between ${from} and ${to}`
-			if (from) return `Since ${from}`
-			if (to) return `Before ${to}`
+			if (from && to) return `${clock} between ${from} and ${to}`
+			if (from) return `${clock} since ${from}`
+			if (to) return `${clock} before ${to}`
 			return "Any date"
 		}
 		default:
 			return "Filter"
 	}
 }
+
+/** The detent's own line under a chip, in the same three words the
+ * grammar uses. `undefined` reads as `likely`, which is what the index
+ * does when nobody has tuned anything. */
+export const detent_word = (f) => filter_min(f) ?? "likely"
 
 // ── membership editing — the builder's one job ────────────────────────────
 
@@ -130,6 +288,146 @@ export const remove_filter = (membership, group, index) => ({
 	...membership,
 	[group]: (membership[group] || []).filter((_, i) => i !== index),
 })
+
+/** Every filter in a membership, all three groups, with where it sits —
+ * `filters_of`'s shape, plus the address an edit needs. */
+export const filters_of = (membership) =>
+	GROUPS.flatMap((group) =>
+		(membership?.[group] ?? []).map((filter, index) => ({ group, index, filter })),
+	)
+
+/** Where a filter already sits, or `undefined`. Matches on the question,
+ * not the detent, so a tuned chip is still the chip that was tapped. */
+export const find_filter = (membership, filter) =>
+	filters_of(membership).find((f) => same_filter(f.filter, filter))
+
+/** Every chip of one dimension that's already in the question. */
+export const filters_in = (membership, dimension) =>
+	filters_of(membership).filter(({ filter }) => dimension_of(filter) === dimension)
+
+/**
+ * Chips of most dimensions are a **choice** — dog or cat, image or
+ * video — so tapping another one widens. Three are not:
+ *
+ * - **typed words** are several *conditions* (item 9), so `mum` can be
+ *   loosened without retyping `family`, and a second one narrows;
+ * - **`near`** is one direction at a time;
+ * - **a date range** is one span at a time — the When strip replaces it
+ *   rather than stacking, so a second window never lets anything in and
+ *   a `+N` beside one would lie.
+ */
+export const CONDITION_DIMENSIONS = ["text", "near", "date_range"]
+export const is_choice_dimension = (d) => !CONDITION_DIMENSIONS.includes(d)
+
+/**
+ * Whether a dimension is a *choice* right now — chips of it read as
+ * "any of", so tapping another one **widens**.
+ *
+ * The grammar is three flat groups with one level of nesting, so exactly
+ * one dimension can be a choice at a time: `any_of` is a single OR across
+ * everything in it, and two dimensions sharing it would say "dog or
+ * image" where the person meant "dog, and an image". So `any_of` belongs
+ * to whichever dimension got there first, and a second one that wants a
+ * choice has to settle for `all of` — an AND, said plainly on the strip
+ * rather than pretended away.
+ */
+export const or_mode = (membership, dimension) => {
+	if (!is_choice_dimension(dimension)) return false
+	const any = membership?.any_of ?? []
+	return any.length > 0 && any.every((f) => dimension_of(f) === dimension)
+}
+
+/** Where the next chip of a dimension lands, given what's already said.
+ * The first one is a plain condition (`all of`); a second turns the
+ * dimension into a choice if `any_of` is free, and otherwise ANDs. */
+export const group_for = (membership, filter) => {
+	const dim = dimension_of(filter)
+	if (!is_choice_dimension(dim)) return "all_of"
+	const mine = filters_in(membership, dim)
+	if (!mine.length) return "all_of"
+	if (or_mode(membership, dim)) return "any_of"
+	const any = membership?.any_of ?? []
+	return any.length ? "all_of" : "any_of"
+}
+
+/** Whether tapping this chip would **widen** the answer — which is when
+ * the counts door's `add` is the honest number to show, with a `+`. It
+ * widens exactly when the tap lands in `any_of`; an AND never lets
+ * anything in, and a `+N` beside one would lie. */
+export const widens = (membership, filter) =>
+	!find_filter(membership, filter) && group_for(membership, filter) === "any_of"
+
+/**
+ * Tap a chip: in if it's out, out if it's in — and, on the way in, the
+ * dimension's first companion drags the pair into `any_of` so the two
+ * read as a choice (which is what makes the counts door's `add` honest:
+ * `add` is what tapping would *let in*, and an AND never lets anything
+ * in). Taking the last one back out leaves the group empty, never a
+ * `none_of` full of ghosts.
+ */
+export const toggle_filter = (membership, filter) => {
+	const at = find_filter(membership, filter)
+	if (at) return remove_filter(membership, at.group, at.index)
+	const group = group_for(membership, filter)
+	const dim = dimension_of(filter)
+	// Moving to a choice takes the lone chip already said with it.
+	if (group === "any_of" && !or_mode(membership, dim)) {
+		const moving = filters_in(membership, dim).filter((f) => f.group === "all_of")
+		let next = membership
+		for (const m of moving.slice().reverse())
+			next = remove_filter(next, m.group, m.index)
+		next = { ...next, any_of: [...(next.any_of ?? []), ...moving.map((m) => m.filter)] }
+		return add_filter(next, "any_of", filter)
+	}
+	return add_filter(membership, group, filter)
+}
+
+/** Tune a chip that's already in the question, in place — same group,
+ * same index, so nothing moves under the finger that tuned it. */
+export const set_filter_min = (membership, filter, min) => {
+	const at = find_filter(membership, filter)
+	if (!at) return membership
+	const list = [...(membership[at.group] ?? [])]
+	list[at.index] = with_min(at.filter, min)
+	return { ...membership, [at.group]: list }
+}
+
+/** The one date filter a strips-shaped question carries, if any — the
+ * When strip edits this and nothing else. */
+export const date_filter_of = (membership) =>
+	filters_of(membership).find(({ filter }) => filter.type === "date_range")
+
+/** Which clock the question is asking on. Absent is `taken`, which is
+ * exactly what every date range meant before the field existed. */
+export const clock_of = (membership) =>
+	date_filter_of(membership)?.filter?.value?.clock ?? "taken"
+
+/**
+ * The When strip's one edit: replace the date filter with this one, or
+ * drop it when `value` is absent. Kept in place (same group, same index)
+ * when there already was one, so a window change never reshuffles the
+ * question.
+ */
+export const set_date_filter = (membership, value) => {
+	const at = date_filter_of(membership)
+	if (!value) return at ? remove_filter(membership, at.group, at.index) : membership
+	const filter = make_filter("date_range", value)
+	if (!at) return add_filter(membership, "all_of", filter)
+	const list = [...(membership[at.group] ?? [])]
+	list[at.index] = filter
+	return { ...membership, [at.group]: list }
+}
+
+/**
+ * Whether *closest* is even on offer (`View::can_order_closest`):
+ * closeness needs something to be close **to**, which is at least one
+ * scored filter or a `near`. With none it is disabled, not silently equal
+ * to newest — a mode that quietly does nothing is a mode that lies.
+ */
+export const can_order_closest = (membership) =>
+	filters_of(membership).some(
+		({ filter }) => filter?.type === "near" || is_scored_type(filter?.type),
+	)
 
 export const add_folder = (membership, path) =>
 	!path || membership.folders?.includes(path)
@@ -167,16 +465,22 @@ export const group_of = (layout) =>
 
 // ── honesty — a view that can't lie about its edges ───────────────────────
 
-const count_word = (n) => Number(n ?? 0).toLocaleString()
+export const count_word = (n) => Number(n ?? 0).toLocaleString()
 
 const KIND_PLURAL = {
 	image: "images",
 	video: "videos",
 	audio: "audio files",
 	document: "documents",
+	text: "notes",
+	archive: "archives",
+	code: "code",
 	other: "other files",
 }
 const ARRIVAL_PLURAL = { drop: "added by hand", ingest: "ingested" }
+
+/** The word a kind chip wears — the plural, because a chip is a count. */
+export const kind_word = (k) => KIND_PLURAL[k] ?? k
 
 /**
  * One inventory row, in the corpus's own words — the builder's
@@ -213,6 +517,64 @@ export const edge_line = (edge) => {
 	return close > 0
 		? `${count_word(edge.in)} in, ${count_word(close)} more look close.`
 		: `${count_word(edge.in)} in.`
+}
+
+/**
+ * What a clock costs, over the question as it stands — item 2's cost
+ * line, and it has to be readable **before** a person picks one, because
+ * "I don't know when this is from" used to become a silent "no".
+ * `undated` is the counts door's own `{taken, created, mtime}`; `null`
+ * (nothing could be resolved) says so rather than showing a zero.
+ */
+export const undated_line = (undated, clock = "taken") => {
+	if (!undated) return ""
+	const n = undated[clock] ?? 0
+	if (!n) return ""
+	return `${count_word(n)} with no ${CLOCK_WORD[clock] ?? clock} date`
+}
+
+/**
+ * The counts door's own honesty: `complete: false` means something in
+ * the answer is a `null` — "I couldn't ask", never "nothing" — and
+ * `reason` is the sentence to say. Empty when the whole rail is real.
+ */
+export const counts_gap = (counts) =>
+	counts && counts.complete === false
+		? (counts.reason ?? "Some of this needs the librarian, and it isn't answering.")
+		: ""
+
+/**
+ * What one chip's number says, given the rest of the question. A chosen
+ * chip shows its own share of the answer; an unchosen one in a dimension
+ * that is a *choice* shows what tapping it would **add**, with a `+` —
+ * same-dimension chips widen, and a bare number there would read as a
+ * narrowing and lie (`CandidateCount.add`, item 6).
+ *
+ * `null` is "couldn't ask" and never `0`: `n: null` is the caller's cue
+ * to say so instead of drawing a number.
+ */
+export const chip_number = ({ count, add }, { chosen = false, widens = false } = {}) => {
+	if (chosen) return { n: count ?? null, plus: false }
+	if (!widens) return { n: count ?? null, plus: false }
+	return { n: add ?? null, plus: true }
+}
+
+/**
+ * The three detents differenced into what each one *adds*, off three
+ * candidates of the same filter priced at `certain`/`likely`/`maybe`.
+ * The counts come back cumulative (a lower floor can only ever hold
+ * more), so `likely` and `maybe` read as `+N` — the same grammar the
+ * pills speak. **Never the number behind them.**
+ */
+export const detent_row = (cumulative = []) => {
+	const at = (i) => (cumulative[i] == null ? null : Number(cumulative[i]))
+	const [certain, likely, maybe] = [at(0), at(1), at(2)]
+	const diff = (a, b) => (a == null || b == null ? null : Math.max(0, a - b))
+	return [
+		{ name: "certain", n: certain, plus: false },
+		{ name: "likely", n: diff(likely, certain), plus: true },
+		{ name: "maybe", n: diff(maybe, likely), plus: true },
+	]
 }
 
 /** A fence refusal's own sentence, as given — never translated into a
@@ -308,14 +670,25 @@ export const list_views = async () => {
 	const { fetchE } = await net()
 	return fetchE("/kurji/views").then((v) => v.json())
 }
-export const get_view = async (id) => {
+/**
+ * `GET /kurji/views/{id}[?count=0]` — the record, and by default its
+ * resolved count and first page of members. `{ count: false }` is the
+ * escape for a caller that only wants the record back: resolving means
+ * walking the corpus and, for a meaning membership, a lanli round trip,
+ * and the builder reads its numbers off the counts door instead.
+ */
+export const get_view = async (id, { count = true } = {}) => {
 	const { fetchE } = await net()
-	return fetchE(`/kurji/views/${id}`).then((v) => v.json())
+	return fetchE(`/kurji/views/${id}`, { query: count ? {} : { count: "0" } }).then((v) =>
+		v.json(),
+	)
 }
 
-export const create_view = async ({ name, membership, layout }) => {
+export const create_view = async ({ name, membership, layout, order }) => {
 	const { fetchJson } = await net()
-	return fetchJson("/kurji/views", { body: { name, membership, layout } }).then((v) => v.json())
+	return fetchJson("/kurji/views", {
+		body: { name, membership, layout, ...(order ? { order } : {}) },
+	}).then((v) => v.json())
 }
 
 export const patch_view = async (id, patch) => {
@@ -349,4 +722,68 @@ export const fence_view = async (id, { in: in_ids, out: out_ids } = {}) => {
 export const edge_of = async (id) => {
 	const { fetchE } = await net()
 	return fetchE(`/kurji/views/${id}/edge`).then((v) => v.json())
+}
+
+/** At most this many chips one counts request may price — the door's own
+ * `MAX_CANDIDATES` (`slepau/kurji/src/views.rs`). A rail is sixty. */
+export const MAX_CANDIDATES = 256
+
+/**
+ * `POST /kurji/views/counts` — **the door the whole feel depends on**
+ * (item 6). One request, one pass: every candidate filter's count *given
+ * the rest of the question*, the `add` it would bring, what each clock
+ * costs, and the When strip's shape.
+ *
+ * It reads and never writes — the builder it replaced PATCHed the real
+ * view once per candidate, eight spine writes to read seven counts, which
+ * is why a rail of sixty chips was never going to work. `quiet` because
+ * a POST that is really a read must not put a notification in anyone's
+ * face when it can't be answered; the rail says so itself.
+ *
+ * `counts` comes back **in request order, index for index** — that, and
+ * not a match on the echoed filter, is how a caller reads it back: the
+ * server writes absent fields out of a filter, so what it echoes is not
+ * byte-for-byte what was sent.
+ */
+export const view_counts = async ({ membership, candidates, buckets }) => {
+	const { fetchJson } = await net()
+	return fetchJson("/kurji/views/counts", {
+		quiet: true,
+		body: {
+			membership,
+			candidates: (candidates ?? []).slice(0, MAX_CANDIDATES),
+			...(buckets ? { buckets } : {}),
+		},
+	}).then((v) => v.json())
+}
+
+/**
+ * `GET /lanli/vocabulary` — the corpus's own label/person/event words,
+ * each with a whole-corpus count: `[{filter: {type, value}, count}]`.
+ * The rail's *offer*; what each one is worth given the rest of the
+ * question comes from the counts door. Absent or failing means today's
+ * strips stand alone, never an error in a composer's face.
+ */
+export const vocabulary = async () => {
+	const { fetchE } = await net()
+	return fetchE("/lanli/vocabulary", { quiet: true })
+		.then((v) => v.json())
+		.then((rows) => (Array.isArray(rows) ? rows : []))
+		.catch(() => [])
+}
+
+/**
+ * `GET /lanli/devices` — every machine whose tree this person owns any
+ * of. "All my downloads from every machine" needs the machines named,
+ * and `hosts/<machine>/…` is what the tree already keys everything by
+ * (item 3). Silence on a box with no librarian.
+ */
+export const machines = async () => {
+	const { fetchE } = await net()
+	return fetchE("/lanli/devices", { quiet: true })
+		.then((v) => v.json())
+		.then((rows) =>
+			(Array.isArray(rows) ? rows : []).map((r) => r?.machine).filter(Boolean),
+		)
+		.catch(() => [])
 }

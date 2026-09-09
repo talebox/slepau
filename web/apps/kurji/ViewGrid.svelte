@@ -13,7 +13,7 @@
 	 * empty on purpose. Never rendered as "no members" — the `reason`
 	 * lands here instead.
 	 */
-	import { db } from "./store";
+	import { db, view_page_query } from "./store";
 	import Media from "./Media.svelte";
 	import Empty from "./Empty.svelte";
 	import Loading from "@comps/Loading.svelte";
@@ -21,7 +21,6 @@
 
 	export let id;
 	export let layout;
-	export let limit = 80;
 	/** `(media_id) => void` — the per-cell drag-out; omitted = no control
 	 * (`docs/kurji.md`: reviewing lives in the builder, but taking a
 	 * member back out is ordinary use, offered on the built page too). */
@@ -31,12 +30,22 @@
 	export let on_open = undefined;
 	export let empty_title = "Nothing here yet.";
 	export let empty_emoji = "🗂️";
+	/** `(media) => style string` — the lens's paint (`lens.js`). Hovering
+	 * a strip paints its dimension onto the grid; nothing here decides
+	 * *what* a lens says, only where the wash lands. Omitted = no paint,
+	 * which is what the built view's page wants. */
+	export let paint = undefined;
+	/** `(medias) => void` — called with each page as it lands, so a parent
+	 * can ask for what only the server knows about these ids (the anchor
+	 * colours) in one request per page rather than one per cell. */
+	export let on_page = undefined;
 
 	$: resource = `views/${id}/paged`;
 	$: page$ = db.subscribeTo(resource, { request_on: "subscription" });
 	$: page = $page$;
 	$: loaded = page !== undefined;
 	$: medias = Array.isArray(page?.data) ? page.data : [];
+	$: if (medias.length || loaded) on_page?.(medias);
 	$: incomplete = page?.complete === false;
 	$: reason = page?.reason;
 	$: items = sections_of(layout, medias);
@@ -45,7 +54,10 @@
 	 * (a patch, a fence tap) — the server doesn't ping this resource on a
 	 * REST write, so the refresh is asked for, once, explicitly. */
 	export function refresh() {
-		db.send({ resource, value: JSON.stringify({ limit }) });
+		// The same query the subscription itself is (re)requested with
+		// (`store.js`'s `request_for`), so a save and a reconnect can never
+		// hand the same view two different pages.
+		db.send({ resource, value: view_page_query() });
 	}
 </script>
 
@@ -63,10 +75,11 @@
 			{#if item.month}
 				<h2 class="month-h">{item.month}</h2>
 			{:else}
-				<div class="cell" class:clickable={on_open}>
+				<div class="cell" class:clickable={on_open} style={paint?.(item.media) ?? ""}>
 					<div class="tap" on:click={() => on_open?.(item.media)}>
 						<Media media={item.media} query="type=image/webp&max=500_2" grid />
 					</div>
+					{#if paint}<i class="wash" />{/if}
 					{#if on_remove}
 						<button
 							class="remove"
@@ -102,6 +115,25 @@
 	.cell {
 		position: relative;
 		aspect-ratio: 1;
+		border-radius: 3px;
+		overflow: hidden;
+		opacity: calc(1 - var(--dim, 0) * 0.72);
+		transition:
+			opacity 200ms ease,
+			box-shadow 200ms ease;
+	}
+	/* the lens's wash: over the picture, never instead of it — a photo
+	   you can't see is not a lens, it's a swatch */
+	.wash {
+		position: absolute;
+		inset: 0;
+		pointer-events: none;
+		background: var(--lens, transparent);
+		opacity: var(--lens-a, 0);
+		mix-blend-mode: color;
+		transition:
+			background 200ms ease,
+			opacity 200ms ease;
 	}
 	.tap {
 		width: 100%;

@@ -5,25 +5,29 @@
 	 * (`docs/kurji.md`, "Honesty"). Composing and editing are the same
 	 * screen: `Views.svelte` mints a blank view up front, so this always
 	 * has a real id to work against — a keystroke edits the same record a
-	 * "New view" tap already created, autosaved (`docs/ui/chrome.md`'s
-	 * tick), never a separate draft with its own lifecycle.
+	 * "New view" tap already created, autosaved.
 	 *
-	 * Three things happen here and only here:
-	 * 1. **Inventory-first.** Before a filter is chosen, what the corpus
-	 *    actually holds — kinds, how things arrived, and now (`GET
-	 *    /lanli/vocabulary`, `docs/kurji.md`, seam 6's carried-along door)
-	 *    the named breakdown itself: "3 people named, 14 events guessed,
-	 *    61 things that look like invoices" — each a tap that starts the
-	 *    membership. Absent or failing, the kind/arrival probes still
-	 *    stand alone — never an error in the person's face.
-	 * 2. **Filters stack, with a live count and a live preview.** `all of /
-	 *    any of / none of` — one level, three words — debounced so a
-	 *    keystroke never becomes a request (`views.js`'s
-	 *    `debounce_trailing`, the `store.js` coalescing idiom generalized).
-	 * 3. **The near-misses.** One tap in, one tap out — each a fence told —
-	 *    off `GET /kurji/views/{id}/edge`. This is the only place they ever
-	 *    show; the built page (`ViewPage.svelte`) never asks and never
-	 *    counts at anyone.
+	 * **Built 2026-09-09 — the rail.** The builder used to probe one
+	 * candidate at a time by PATCHing the real view (eight spine writes to
+	 * read seven counts) and then hand you a `<select>`. It is now a rail
+	 * of strips, off the door that answers a whole rail in one read
+	 * (`POST /kurji/views/counts`, item 6):
+	 *
+	 * - **Every chip is scoped to every other one, per dimension** — each
+	 *   one says what the *rest* of the question left standing, and a pill
+	 *   beside a chosen one says what tapping it would **add**.
+	 * - **A strip is a lens before it's a filter.** Hovering paints its
+	 *   dimension onto the grid; tapping commits. A lens only ever paints
+	 *   what the box actually said (`lens.js`) — no tint beats a fake one.
+	 * - **Pills never move.** Every slot is a fixed height, a chosen chip
+	 *   that falls out of the top-N is pinned back in, and one worth
+	 *   nothing goes quiet rather than vanishing under a reaching finger.
+	 * - **Three detents, named by outcome** (certain · likely · maybe),
+	 *   with the counts they'd add. Never the number behind them.
+	 * - **The window rolls and the clock is named** (items 1 and 2), with
+	 *   what each clock *costs* readable before one is picked.
+	 * - **The near-misses** — one tap in, one tap out, each a fence told —
+	 *   off `GET /kurji/views/{id}/edge`. The only room they ever show in.
 	 */
 	import { onDestroy } from "svelte";
 	import { Link, navigate } from "routing";
@@ -31,50 +35,73 @@
 	import LensBar from "./LensBar.svelte";
 	import ViewGrid from "./ViewGrid.svelte";
 	import Media from "./Media.svelte";
+	import Chip from "./Chip.svelte";
+	import Bar from "./Bar.svelte";
+	import Detents from "./Detents.svelte";
 	import Loading from "@comps/Loading.svelte";
-	import { fetchE } from "@utils/network";
-	import { ts_of_day } from "./librarian";
+	import { ANCHOR_HUE, anchor_css, anchors_list, colours_of, name_hue } from "./anchors";
+	import { LENSES, cell_style, span_of } from "./lens";
+	import {
+		BUCKETS,
+		axis_ticks,
+		clock_gaps,
+		frac_at,
+		has_span,
+		plan_rail,
+		read_rail,
+		sentence_of,
+		slab_bar,
+		t_at,
+	} from "./rail";
 	import {
 		VIEWS_PATH,
 		view_path,
-		GROUPS,
-		GROUP_WORD,
-		FILTER_TYPES,
-		KIND_FACETS,
-		ARRIVALS,
-		make_filter,
-		filter_label,
-		empty_membership,
-		is_blank_membership,
-		add_filter,
-		remove_filter,
-		add_folder,
-		remove_folder,
-		SHAPES,
-		layout_wire,
-		shape_of,
-		group_of,
+		CLOCKS,
+		ORDERS,
+		SHELF_WHY,
+		can_order_closest,
+		clock_of,
 		count_label,
-		inventory_line,
-		edge_line,
-		refusal_sentence,
+		count_word,
+		counts_gap,
+		date_filter_of,
 		debounce_trailing,
-		get_view,
-		patch_view,
 		delete_view,
-		fence_view,
-		fence_refusals,
+		edge_line,
 		edge_of,
+		fence_refusals,
+		fence_view,
+		filter_key,
+		filter_label,
+		filter_min,
+		find_filter,
+		get_view,
+		group_of,
+		is_blank_membership,
 		is_fresh_untouched,
+		layout_wire,
+		machines as ask_machines,
+		make_filter,
+		patch_view,
+		refusal_sentence,
+		remove_folder,
+		set_date_filter,
+		set_filter_min,
+		SHAPES,
+		shape_of,
+		toggle_filter,
+		undated_line,
+		view_counts,
+		vocabulary as ask_vocabulary,
 	} from "./views";
 
 	export let id;
 
 	let name = "";
-	let membership = empty_membership();
+	let membership = { all_of: [], any_of: [], none_of: [], folders: [] };
 	let shape = "flat";
 	let group_label = "";
-	let count; // the live count off the record's own count door
+	let order = "newest";
 	let loaded = false;
 	let gone = false;
 	let saving = false;
@@ -89,7 +116,9 @@
 		const s = ++stamp;
 		loaded = false;
 		gone = false;
-		const v = await get_view(view_id).catch(() => null);
+		// `?count=0`: the record only. Every number on this screen comes
+		// off the counts door, which answers the whole rail in one read.
+		const v = await get_view(view_id, { count: false }).catch(() => null);
 		if (s !== stamp) return;
 		if (!v) {
 			gone = true;
@@ -99,20 +128,31 @@
 		membership = v.membership;
 		shape = shape_of(v.layout);
 		group_label = group_of(v.layout);
-		count = v.count;
+		order = v.order ?? "newest";
+		clock = clock_of(v.membership);
+		// Another view's numbers are not this one's: the rail goes back to
+		// "not asked yet" rather than showing a moment of somebody else's
+		// counts.
+		counts = undefined;
+		tuned = {};
+		lens = undefined;
+		page = [];
+		colours = new Map();
 		loaded = true;
 		refresh_edge();
 	}
 	$: load(id);
 
-	// ── the save: one debounced PATCH, the record's own count comes back
-	// off the same read the count door already answers with.
+	// ── the two writes, debounced apart ──────────────────────────────────
+	// The rail is a *read* and never touches the record, so it can run
+	// often; the record's own save is slower and drags the preview and the
+	// near-misses along behind it. A keystroke must never become a request
+	// (the ask field only commits on Enter), and neither must a drag.
+
 	const save = debounce_trailing(async () => {
 		saving = true;
 		try {
-			await patch_view(id, { name, membership, layout });
-			const v = await get_view(id);
-			count = v.count;
+			await patch_view(id, { name, membership, layout, order });
 			last_error = "";
 		} catch (e) {
 			last_error = refusal_sentence(e);
@@ -121,165 +161,244 @@
 			preview?.refresh();
 			refresh_edge();
 		}
-	}, 400)
+	}, 900);
+
+	/** Anything that changes the question: re-read the rail now, save the
+	 * record shortly. */
+	function commit() {
+		save();
+	}
 
 	function set_name(v) {
 		name = v;
-		save();
-	}
-	function set_membership(m) {
-		membership = m;
-		save();
+		commit();
 	}
 	function set_shape(v) {
 		shape = v;
-		save();
+		commit();
 	}
 	function set_group_label(v) {
 		group_label = v;
-		save();
+		commit();
+	}
+	function set_order(v) {
+		order = v;
+		commit();
 	}
 
-	// ── inventory-first: what the corpus holds, before a filter is chosen.
-	// Only offered while the membership is still blank — the moment
-	// something is picked, this isn't "before" any more.
-	let inventory = [];
-	let inventory_loading = false;
-	let lanli_line = "";
+	// ── the offer: the corpus's own words, asked once ────────────────────
+	let vocabulary = [];
+	let machines = [];
+	let anchors = [];
+	Promise.all([ask_vocabulary(), ask_machines(), anchors_list()]).then(([v, m, a]) => {
+		vocabulary = v;
+		machines = m;
+		anchors = a;
+	});
 
-	async function load_lanli_line() {
-		try {
-			const stats = await fetchE("/lanli/stats", { quiet: true }).then((r) => r.json())
-			const bits = []
-			if (stats.labels) bits.push(`${stats.labels} label${stats.labels === 1 ? "" : "s"} found`)
-			if (stats.told) bits.push(`${stats.told} thing${stats.told === 1 ? "" : "s"} told`)
-			lanli_line = bits.length ? `The librarian: ${bits.join(", ")}.` : ""
-		} catch {
-			lanli_line = ""
-		}
+	// ── the rail ─────────────────────────────────────────────────────────
+	let q = "";
+	/** The typed word the *offer* has been re-read against. A keystroke
+	 * must never become a request, so the strips settle a beat after the
+	 * typing stops — and Enter is the only thing that reaches the record. */
+	let asked_q = "";
+	let typing;
+	function type_q(v) {
+		q = v;
+		clearTimeout(typing);
+		typing = setTimeout(() => (asked_q = v), 350);
 	}
+	let clock = "taken";
+	/** Which chip of each dimension the detent row is driving. */
+	let tuned = {};
+	let counts;
+	let asking = false;
+
+	$: plan = plan_rail({ membership, vocabulary, machines, q: asked_q, clock, tuned });
+	$: rail = read_rail(plan, counts);
+	$: strip = Object.fromEntries(rail.strips.map((s) => [s.key, s]));
+	$: histogram = counts?.histogram ?? undefined;
+	$: gaps = clock_gaps(counts?.undated);
+	$: gap_line = counts_gap(counts);
+	$: rankable = can_order_closest(membership);
+	$: date_filter = date_filter_of(membership)?.filter;
+	$: sentence = sentence_of(membership, filter_label);
+	$: undated_note = undated_line(counts?.undated, clock);
 
 	/**
-	 * The corpus's own vocabulary, cheaply and honestly: each kind/arrival
-	 * probe patches the record to one candidate filter, reads its real
-	 * count off the count door, then restores whatever was there before —
-	 * real numbers off real doors, no guessing. `GET /lanli/vocabulary`
-	 * answers the named breakdown (label/person/event) the same way,
-	 * already pre-counted, so those rows are additive: one plain GET,
-	 * appended, never touching the record under edit. Absent or failing
-	 * — no lanli, or it errors — just means today's rows only, never an
-	 * error surfaced to the person composing a view.
+	 * One request for the whole rail — the door's own promise, and why a
+	 * rail of sixty chips is possible at all. Debounced the way every
+	 * filter edit already is; a failure keeps the last good numbers rather
+	 * than blanking every chip, and says so.
 	 */
-	async function load_inventory() {
-		if (inventory_loading || inventory.length) return
-		inventory_loading = true
-		const before = membership
-		const rows = []
-		const probes = [
-			...KIND_FACETS.map((k) => make_filter("kind", k)),
-			...ARRIVALS.map((a) => make_filter("arrival", a)),
-		]
-		for (const f of probes) {
-			try {
-				await patch_view(id, { membership: { all_of: [f], any_of: [], none_of: [], folders: [] } })
-				const v = await get_view(id)
-				rows.push({ filter: f, count: v.count })
-			} catch {
-				rows.push({ filter: f, count: null })
-			}
-		}
-		await patch_view(id, { membership: before }).catch(() => {})
+	const ask_counts = debounce_trailing(async (candidates, m, c) => {
+		asking = true;
 		try {
-			const vocabulary = await fetchE("/lanli/vocabulary", { quiet: true }).then((r) => r.json())
-			rows.push(...vocabulary)
+			counts = await view_counts({
+				membership: m,
+				candidates,
+				buckets: { clock: c, n: BUCKETS },
+			});
 		} catch {
-			// no lanli, or it refused — the kind/arrival rows still stand
+			// Keep whatever was already on the rail: a number that was true
+			// a second ago is better than sixty blanks.
+		} finally {
+			asking = false;
 		}
-		inventory = rows.filter((r) => r.count)
-		inventory_loading = false
+	}, 400);
+
+	$: if (loaded) ask_counts(plan.candidates, membership, clock);
+
+	// ── the commits ──────────────────────────────────────────────────────
+	function pick(chip) {
+		tuned = { ...tuned, [chip.filter.type]: filter_key(chip.filter) };
+		membership = toggle_filter(membership, chip.filter);
+		commit();
 	}
-	$: if (loaded && is_blank_membership(membership)) {
-		load_inventory()
-		if (!lanli_line) load_lanli_line()
+	function tune(filter, detent) {
+		membership = set_filter_min(membership, filter, detent);
+		commit();
+	}
+	function drop(filter) {
+		if (!find_filter(membership, filter)) return;
+		membership = toggle_filter(membership, filter);
+		commit();
+	}
+	/** Enter crystallizes the typed word: a direction becomes a condition
+	 * of its own, with its own detent, so one can be loosened without
+	 * retyping another (item 9). */
+	function keep_word() {
+		const word = q.trim();
+		if (!word) return;
+		const filter = make_filter("text", word);
+		if (!find_filter(membership, filter)) membership = toggle_filter(membership, filter);
+		tuned = { ...tuned, text: filter_key(filter) };
+		type_q("");
+		commit();
+	}
+	function set_clock(c) {
+		clock = c;
+		if (date_filter) membership = set_date_filter(membership, { ...date_filter.value, clock: c });
+		commit();
+	}
+	/** The When strip's chips **replace** the date filter rather than
+	 * stacking: two spans ANDed is an intersection nobody asked for, and
+	 * a view holds one question about when. */
+	function set_window(chip) {
+		const within = chip.filter.value.within;
+		const same = date_filter?.value?.within === within && date_filter.value.clock === clock;
+		membership = set_date_filter(membership, same ? undefined : { within, clock });
+		commit();
+	}
+	function drop_folder(path) {
+		membership = remove_folder(membership, path);
+		commit();
+	}
+	const clear = () => {
+		membership = { all_of: [], any_of: [], none_of: [], folders: [] };
+		type_q("");
+		tuned = {};
+		commit();
+	};
+
+	// ── the lens ─────────────────────────────────────────────────────────
+	let lens = undefined;
+	let page = [];
+	let colours = new Map();
+	const lens_on = (l) => () => (lens = l);
+	const lens_off = () => (lens = undefined);
+
+	$: span = span_of(page, clock);
+	// Always a function, so the wash element stays mounted and the paint
+	// fades in and out rather than popping.
+	$: paint = (media) => (lens ? cell_style(media, lens, { span, clock, colours }) : "");
+
+	/** One request per page for what only the box knows about these ids —
+	 * where each sits against the fixed anchor basis. Absent is "not
+	 * looked at", and the meaning lens then paints nothing. */
+	async function on_page(medias) {
+		page = medias;
+		const ids = medias.map((m) => m.id);
+		colours = await colours_of(ids);
 	}
 
-	function use_inventory_row(row) {
-		inventory = []
-		set_membership(add_filter(membership, "all_of", row.filter))
-	}
-
-	// ── the near-misses — this screen's alone (`docs/kurji.md`, "there is
-	// no separate review room")
+	// ── the near-misses — this screen's alone ────────────────────────────
 	let edge;
 	async function refresh_edge() {
-		edge = await edge_of(id).catch(() => undefined)
+		edge = await edge_of(id).catch(() => undefined);
 	}
-	async function fence_in(media_id) {
+	async function fence(verb, media_id) {
 		try {
 			// 200 even on a refusal — the sentence rides `refused`, never a
 			// thrown error (`slepau/kurji/src/views.rs`'s `views_fence`).
-			const result = await fence_view(id, { in: [media_id] })
-			const [why] = fence_refusals(result)
-			last_error = why ?? ""
-			preview?.refresh()
-			refresh_edge()
-			const v = await get_view(id)
-			count = v.count
+			const result = await fence_view(id, { [verb]: [media_id] });
+			const [why] = fence_refusals(result);
+			last_error = why ?? "";
+			preview?.refresh();
+			refresh_edge();
 		} catch (e) {
-			last_error = refusal_sentence(e)
+			last_error = refusal_sentence(e);
 		}
 	}
-	async function fence_out(media_id) {
-		try {
-			await fence_view(id, { out: [media_id] })
-			preview?.refresh()
-			refresh_edge()
-			const v = await get_view(id)
-			count = v.count
-		} catch (e) {
-			last_error = refusal_sentence(e)
-		}
-	}
+	const fence_out = (media_id) => fence("out", media_id);
 
-	// ── filter add row ─────────────────────────────────────────────────────
-	let add_group = "all_of";
-	let add_type = "kind";
-	let add_value = KIND_FACETS[0];
-	let add_from = "";
-	let add_to = "";
-	$: add_meta = FILTER_TYPES.find((t) => t.type === add_type);
+	// ── the folded strips ────────────────────────────────────────────────
+	let open = { people: false, places: false };
+	const flip = (k) => (open = { ...open, [k]: !open[k] });
+	let hovered = {};
+	$: people_bar = slab_bar(strip.people?.chips ?? []);
+	$: places_bar = slab_bar(strip.places?.chips ?? []);
+	const person_colour = (s) => `hsl(${name_hue(s.label)} 45% 55%)`;
+	const place_colour = () => "var(--links)";
 
-	/** A type change picks a sane default for its own input, rather than
-	 * carrying over the last type's stray value (a leftover "image" once
-	 * the picker has moved on to "How it arrived"). */
-	function set_add_type(t) {
-		add_type = t;
-		const meta = FILTER_TYPES.find((f) => f.type === t);
-		add_value = meta?.input === "choice" ? meta.options[0] : "";
+	// ── the When strip's drag ────────────────────────────────────────────
+	let hist_el;
+	let dragging;
+	const frac_of = (e) => {
+		const r = hist_el.getBoundingClientRect();
+		return (e.clientX - r.left) / r.width;
+	};
+	function hist_down(e) {
+		if (!has_span(histogram)) return;
+		const t = t_at(histogram, frac_of(e));
+		// Dragging always means an absolute range — it leaves the rolling
+		// window behind, and the sentence says so.
+		const from = date_filter?.value?.from ?? histogram.from;
+		const to = date_filter?.value?.to ?? histogram.to;
+		dragging = Math.abs(t - from) < Math.abs(t - to) ? "from" : "to";
+		membership = set_date_filter(membership, { from, to, clock });
+		hist_el.setPointerCapture(e.pointerId);
+		hist_move(e);
 	}
-
-	function add_current_filter() {
-		let filter;
-		if (add_type === "date_range") {
-			filter = make_filter("date_range", { from: ts_of_day(add_from), to: ts_of_day(add_to) });
-		} else {
-			if (!add_value) return;
-			filter = make_filter(add_type, add_value);
-		}
-		set_membership(add_filter(membership, add_group, filter));
-		if (add_meta?.input === "text") add_value = "";
+	function hist_move(e) {
+		if (!dragging || !has_span(histogram)) return;
+		const t = t_at(histogram, frac_of(e));
+		const v = date_filter_of(membership)?.filter?.value ?? {};
+		const gap = Math.round((histogram.to - histogram.from) * 0.02);
+		const next =
+			dragging === "from"
+				? { ...v, from: Math.min(t, (v.to ?? histogram.to) - gap) }
+				: { ...v, to: Math.max(t, (v.from ?? histogram.from) + gap) };
+		// The rail is a read and follows the drag live; the record waits
+		// for the finger to come off, so the preview and the near-misses
+		// aren't re-asked forty times across one gesture.
+		membership = set_date_filter(membership, { ...next, within: undefined, clock });
 	}
-
-	let folder_input = "";
-	function add_current_folder() {
-		const path = folder_input.trim();
-		if (!path) return;
-		set_membership(add_folder(membership, path));
-		folder_input = "";
+	function hist_up() {
+		if (!dragging) return;
+		dragging = undefined;
+		commit();
 	}
+	$: sel_from = frac_at(histogram, date_filter?.value?.from) ?? 0;
+	$: sel_to = frac_at(histogram, date_filter?.value?.to) ?? 1;
+	$: banded = date_filter?.value?.from != null || date_filter?.value?.to != null;
+	$: hist_max = Math.max(1, ...(histogram?.buckets ?? [1]));
+	$: ticks = axis_ticks(histogram);
 
 	onDestroy(() => {
 		save.cancel();
+		ask_counts.cancel();
+		clearTimeout(typing);
 		if (loaded && is_fresh_untouched({ name, membership, layout })) {
 			// Never touched — the abandoned-draft courtesy (`views.js`,
 			// `is_fresh_untouched`): a "New view" tap and a change of mind
@@ -289,7 +408,7 @@
 	});
 </script>
 
-<div class="main">
+<div class="room">
 	<div class="toolbar serration-pad">
 		<LensBar active="views" on_home={() => navigate(at(VIEWS_PATH))}>
 			<Link class="tool" to={at(view_path(id))} title="See the built view">Done</Link>
@@ -301,145 +420,421 @@
 	{:else if !loaded}
 		<div class="hint"><Loading size="48px" /></div>
 	{:else}
-		<div class="builder">
-			<label class="name-row">
-				<span>Name</span>
-				<input value={name} on:change={(e) => set_name(e.target.value)} placeholder="wedding" />
-			</label>
-
-			{#if is_blank_membership(membership)}
-				<section class="inventory">
-					<h3>What you've got</h3>
-					<p class="hint-line">
-						Before you pick a filter — here's what's actually in your library. Tap
-						one to start.
-					</p>
-					{#if inventory_loading}
-						<div class="hint"><Loading size="28px" /></div>
-					{:else if inventory.length}
-						<div class="chips">
-							{#each inventory as row}
-								<button class="chip" on:click={() => use_inventory_row(row)}>
-									{inventory_line(row.filter, row.count)}
-								</button>
-							{/each}
-						</div>
-					{/if}
-					{#if lanli_line}<p class="hint-line">{lanli_line}</p>{/if}
-				</section>
-			{/if}
-
-			<section class="groups">
-				{#each GROUPS as group}
-					<div class="group">
-						<h4>{GROUP_WORD[group]}</h4>
-						<div class="chips">
-							{#each membership[group] as f, i (i)}
-								<span class="chip filled">
-									{filter_label(f)}
-									<button
-										class="x"
-										title="Remove this filter"
-										on:click={() => set_membership(remove_filter(membership, group, i))}
-									>
-										×
-									</button>
-								</span>
-							{:else}
-								<span class="none">nothing yet</span>
-							{/each}
-						</div>
-					</div>
+		<header class="head">
+			<input
+				class="name"
+				value={name}
+				on:change={(e) => set_name(e.target.value)}
+				placeholder="wedding"
+				title="What this view is called"
+			/>
+			<span class="sentence" title={sentence}>{sentence}</span>
+			<span class="count">
+				<!-- "not asked yet" and "couldn't be had" are different
+				     answers, and only the second one is a sentence -->
+				{saving ? "Saving…" : counts ? count_label(counts.total) : "…"}
+				{#if undated_note}<span class="where">· {undated_note}</span>{/if}
+			</span>
+			<span class="grow" />
+			<!-- order is a mode, never a side effect: nothing re-sorts
+			     because a chip lit, because the grid is the same real estate
+			     the layout is and everything would move under a finger -->
+			<span class="seg">
+				{#each ORDERS as o}
+					<button
+						class:on={order === o.value && (o.value !== "closest" || rankable)}
+						disabled={o.value === "closest" && !rankable}
+						title={o.value === "closest" && !rankable
+							? "ask for something first — closeness needs something to be close to"
+							: o.note}
+						on:click={() => set_order(o.value)}>{o.label}</button
+					>
 				{/each}
+			</span>
+			<select class="shape" value={shape} on:change={(e) => set_shape(e.target.value)}>
+				{#each SHAPES as s}<option value={s.value}>{s.label}</option>{/each}
+			</select>
+			<button class="quiet" on:click={clear} title="Start the question again">clear</button>
+		</header>
 
-				<div class="add-row">
-					<select bind:value={add_group}>
-						{#each GROUPS as g}<option value={g}>{GROUP_WORD[g]}</option>{/each}
-					</select>
-					<select value={add_type} on:change={(e) => set_add_type(e.target.value)}>
-						{#each FILTER_TYPES as t}<option value={t.type}>{t.label}</option>{/each}
-					</select>
-					{#if add_meta?.input === "choice"}
-						<select bind:value={add_value}>
-							{#each add_meta.options as o}<option value={o}>{o}</option>{/each}
-						</select>
-					{:else if add_meta?.input === "range"}
-						<input type="date" bind:value={add_from} title="From" />
-						<input type="date" bind:value={add_to} title="To" />
-					{:else}
-						<input bind:value={add_value} placeholder="wedding" on:keydown={(e) => e.key === "Enter" && add_current_filter()} />
-					{/if}
-					<button on:click={add_current_filter}>Add</button>
-				</div>
-			</section>
+		{#if shape === "group-by"}
+			<div class="group-by">
+				<input
+					value={group_label}
+					on:change={(e) => set_group_label(e.target.value)}
+					placeholder="the label to group by"
+				/>
+			</div>
+		{/if}
 
-			<section class="folders">
-				<h4>Folders (the real thing, held whole)</h4>
-				<div class="chips">
-					{#each membership.folders as path}
-						<span class="chip filled">
-							{path}
-							<button class="x" title="Stop including this folder" on:click={() => set_membership(remove_folder(membership, path))}>×</button>
-						</span>
-					{/each}
-				</div>
-				<div class="add-row">
-					<input bind:value={folder_input} placeholder="hosts/laptop/research" on:keydown={(e) => e.key === "Enter" && add_current_folder()} />
-					<button on:click={add_current_folder}>Add</button>
-				</div>
-			</section>
+		{#if gap_line || last_error}
+			<div class="tip fc">
+				<span>{last_error || gap_line}</span>
+			</div>
+		{/if}
 
-			<section class="layout-row">
-				<h4>Layout</h4>
-				<select value={shape} on:change={(e) => set_shape(e.target.value)}>
-					{#each SHAPES as s}<option value={s.value}>{s.label}</option>{/each}
-				</select>
-				{#if shape === "group-by"}
-					<input value={group_label} on:change={(e) => set_group_label(e.target.value)} placeholder="the label to group by" />
+		<div class="split">
+			<div class="gridwrap">
+				{#if is_blank_membership(membership)}
+					<p class="hint-line">
+						Nothing asked yet — this is everything you have. Every chip on the
+						right says what it would leave standing.
+					</p>
 				{/if}
-			</section>
+				<!-- always rendered, always one height: a legend that appeared
+				     when a lens lit would shove the grid down under the finger
+				     that lit it -->
+				<div class="legend" class:lit={!!lens}>
+					<span class="what">{lens ? LENSES[lens] : "hover a strip to paint the grid"}</span>
+					{#if lens === "meaning"}
+						{#each anchors.length ? anchors.map((a) => a.key) : Object.keys(ANCHOR_HUE) as key}
+							{#if ANCHOR_HUE[key] != null}
+								<span class="key"
+									><i style="background:{anchor_css(key, 1, 55)}" />{key}</span
+								>
+							{/if}
+						{/each}
+					{/if}
+				</div>
+				<ViewGrid
+					bind:this={preview}
+					{id}
+					{layout}
+					{paint}
+					{on_page}
+					on_remove={fence_out}
+					empty_title="Nothing matches — loosen a strip, or clear the question."
+					empty_emoji="🔍"
+				/>
 
-			<div class="count-line">
-				{saving ? "Saving…" : count_label(count)}
-				{#if last_error}<span class="err">{last_error}</span>{/if}
+				{#if edge?.near?.length}
+					<section class="near">
+						<h4>Near misses — {edge_line(edge)}</h4>
+						<p class="hint-line">
+							One tap in, one tap out. This is the only place these show.
+						</p>
+						<div class="near-list">
+							{#each edge.near as media_id (media_id)}
+								<div class="near-item">
+									<Media media={{ id: media_id }} query="type=image/webp&max=500_2" grid />
+									<div class="near-actions">
+										<button on:click={() => fence("in", media_id)}>In</button>
+										<button on:click={() => fence("out", media_id)}>Out</button>
+									</div>
+								</div>
+							{/each}
+						</div>
+					</section>
+				{/if}
 			</div>
 
-			{#if edge?.near?.length}
-				<section class="near">
-					<h4>Near misses — {edge_line(edge)}</h4>
-					<p class="hint-line">One tap in, one tap out. This is the only place these show.</p>
-					<div class="near-list">
-						{#each edge.near as media_id (media_id)}
-							<div class="near-item">
-								<Media media={{ id: media_id }} query="type=image/webp&max=500_2" grid />
-								<div class="near-actions">
-									<button on:click={() => fence_in(media_id)}>In</button>
-									<button on:click={() => fence_out(media_id)}>Out</button>
-								</div>
-							</div>
+			<aside class="drawer" class:asking>
+				<!-- words: the door to the whole thing. Type, and every other
+				     strip becomes a readout of what you found. -->
+				<section
+					class="strip"
+					role="group"
+					style="--sc:var(--tone-warn)"
+					on:mouseenter={lens_on("meaning")}
+					on:mouseleave={lens_off}
+				>
+					<h3>
+						<i class="sdot" />Words
+						<small>a word is a direction — Enter keeps it</small>
+					</h3>
+					<div class="ask" class:lit={strip.words?.terms?.length}>
+						{#each strip.words?.terms ?? [] as t (t.key)}
+							<span class="tok" class:pick={tuned.text === t.key}>
+								<button
+									class="tw"
+									title={`${t.n == null ? "couldn't ask" : count_word(t.n)} · ${filter_min(t.filter) ?? "likely"}`}
+									on:click={() => (tuned = { ...tuned, text: t.key })}>{t.label}</button
+								>
+								<button class="tx" title="drop this word" on:click={() => drop(t.filter)}
+									>×</button
+								>
+							</span>
+						{/each}
+						<input
+							class="qin"
+							placeholder={strip.words?.terms?.length ? "and…" : "receipts, iceland, rosa…"}
+							value={q}
+							on:input={(e) => type_q(e.target.value)}
+							on:keydown={(e) => e.key === "Enter" && keep_word()}
+						/>
+					</div>
+					<Detents
+						tuning={strip.words?.tuning}
+						idle={q ? `press Enter to keep “${q}”` : "type a word to see where it lands"}
+						on_tune={tune}
+					/>
+					<div class="row two vocab">
+						{#each strip.words?.chips ?? [] as c (c.key)}
+							<Chip
+								chip={c}
+								colour="var(--tone-warn)"
+								title={`${c.type} · ${count_word(c.corpus)} on the box`}
+								on_pick={pick}
+							/>
 						{/each}
 					</div>
 				</section>
-			{/if}
 
-			<section class="preview">
-				<h4>Preview</h4>
-				<ViewGrid bind:this={preview} {id} {layout} limit={24} on_remove={fence_out} empty_title="No matches yet." empty_emoji="🔍" />
-			</section>
+				<!-- people: told names only — no model ever guesses a face -->
+				<section
+					class="strip"
+					role="group"
+					style="--sc:var(--serration)"
+					on:mouseenter={lens_on("meaning")}
+					on:mouseleave={lens_off}
+				>
+					<h3>
+						<i class="sdot" />People
+						<small>{count_word(strip.people?.offer ?? 0)} named</small>
+						<button class="fold" class:up={open.people} on:click={() => flip("people")}
+							>{open.people ? "fold" : "open"}</button
+						>
+					</h3>
+					{#if open.people}
+						<div class="row two">
+							{#each strip.people?.chips ?? [] as c (c.key)}
+								<Chip chip={c} colour={`hsl(${name_hue(c.label)} 45% 55%)`} on_pick={pick} />
+							{/each}
+						</div>
+					{:else}
+						<Bar
+							bar={people_bar}
+							colour={person_colour}
+							chosen={(s) => !!find_filter(membership, s.filter)}
+							on_hover={(s) => (hovered = { ...hovered, people: s })}
+							on_out={() => (hovered = { ...hovered, people: undefined })}
+							on_take={(s) => pick({ filter: s.filter })}
+						/>
+					{/if}
+					<Detents
+						tuning={strip.people?.tuning}
+						hover={hovered.people}
+						idle={people_bar.words
+							? `${count_word(people_bar.total)} faces someone put a name to`
+							: "nobody's named yet — say who's in a photo"}
+						on_tune={tune}
+					/>
+				</section>
+
+				<!-- places: what a folder is *about*, never which one. Paths
+				     are output, so nothing here asks for one. -->
+				<section
+					class="strip"
+					role="group"
+					style="--sc:var(--links)"
+					on:mouseenter={lens_on("meaning")}
+					on:mouseleave={lens_off}
+				>
+					<h3>
+						<i class="sdot" />Places
+						<small>{count_word(strip.places?.offer ?? 0)} words</small>
+						<button class="fold" class:up={open.places} on:click={() => flip("places")}
+							>{open.places ? "fold" : "open"}</button
+						>
+					</h3>
+					{#if open.places}
+						<div class="row two scroll">
+							{#each strip.places?.chips ?? [] as c (c.key)}
+								<Chip chip={c} colour="var(--links)" on_pick={pick} />
+							{/each}
+						</div>
+					{:else}
+						<Bar
+							bar={places_bar}
+							colour={place_colour}
+							chosen={(s) => !!find_filter(membership, s.filter)}
+							on_hover={(s) => (hovered = { ...hovered, places: s })}
+							on_out={() => (hovered = { ...hovered, places: undefined })}
+							on_take={(s) => pick({ filter: s.filter })}
+						/>
+					{/if}
+					<Detents
+						tuning={strip.places?.tuning}
+						hover={hovered.places}
+						idle={`${count_word(places_bar.total)} words on what you're holding`}
+						on_tune={tune}
+					/>
+					{#if membership.folders?.length}
+						<!-- A view may hold a real folder whole, by reference — but
+						     **paths are output, never input** (item 12): nothing here
+						     asks a person to remember what their folders are called,
+						     and no picker survives a thousand ingested ones. What is
+						     already held shows, and can be let go. -->
+						<h4>and these folders, whole</h4>
+						<div class="folders">
+							{#each membership.folders as path (path)}
+								<span class="held">
+									<code>{path}</code>
+									<button
+										class="tx"
+										title="Stop including this folder"
+										on:click={() => drop_folder(path)}>×</button
+									>
+								</span>
+							{/each}
+						</div>
+					{/if}
+				</section>
+
+				<!-- the shelf: the judgment that keeps a view from filling
+				     with build output and app data -->
+				<section
+					class="strip"
+					role="group"
+					style="--sc:var(--tone-ok)"
+					on:mouseenter={lens_on("meaning")}
+					on:mouseleave={lens_off}
+				>
+					<h3><i class="sdot" />Shelf <small>where the box filed it</small></h3>
+					<div class="row three">
+						{#each strip.shelf?.chips ?? [] as c (c.key)}
+							<Chip chip={c} colour="var(--tone-ok)" title={SHELF_WHY[c.label]} on_pick={pick} />
+						{/each}
+					</div>
+					<Detents
+						tuning={strip.shelf?.tuning}
+						idle="keep, tuck, or the machine's own"
+						on_tune={tune}
+					/>
+				</section>
+
+				<!-- when: which clock, a rolling window, or a dragged range -->
+				<section
+					class="strip"
+					role="group"
+					style="--sc:var(--tone-warn)"
+					on:mouseenter={lens_on("date")}
+					on:mouseleave={lens_off}
+				>
+					<h3>
+						<i class="sdot" />When
+						<small>{date_filter ? filter_label(date_filter) : "any time"}</small>
+					</h3>
+					<!-- the clock, and what each one costs: a download has no
+					     EXIF date, so `taken` simply can't place it -->
+					<div
+						class="seg clocks"
+						role="group"
+						on:mouseenter={lens_on("blank")}
+						on:mouseleave={lens_on("date")}
+					>
+						{#each gaps as c (c.key)}
+							<button class:on={clock === c.key} title={c.note} on:click={() => set_clock(c.key)}>
+								{c.label}
+								<b>{c.blank == null ? "" : `${count_word(c.blank)} blank`}</b>
+							</button>
+						{/each}
+					</div>
+					{#if has_span(histogram)}
+						<div
+							class="hist"
+							bind:this={hist_el}
+							on:pointerdown={hist_down}
+							on:pointermove={hist_move}
+							on:pointerup={hist_up}
+							on:pointercancel={hist_up}
+						>
+							{#each histogram.buckets as h, i}
+								<div
+									class="bar"
+									class:live={!banded ||
+										(i / histogram.buckets.length >= sel_from &&
+											(i + 1) / histogram.buckets.length <= sel_to + 0.001)}
+									style="height:{Math.max(6, (h / hist_max) * 100)}%"
+								/>
+							{/each}
+							{#if banded}
+								<div
+									class="sel"
+									style="left:{sel_from * 100}%; width:{(sel_to - sel_from) * 100}%"
+								/>
+								<div class="handle" style="left:{sel_from * 100}%" />
+								<div class="handle" style="left:{sel_to * 100}%" />
+							{/if}
+						</div>
+						<div class="ticks">
+							{#each ticks as t}<span style="left:{t.at * 100}%">{t.year}</span>{/each}
+						</div>
+					{:else}
+						<p class="hint-line">
+							Nothing here carries a {CLOCKS.find((c) => c.key === clock)?.label.toLowerCase()} date.
+						</p>
+					{/if}
+					<!-- relative, rolling — a view is a standing question -->
+					<div class="row two">
+						{#each strip.when?.chips ?? [] as c (c.key)}
+							<Chip chip={c} colour="var(--tone-warn)" on_pick={set_window} />
+						{/each}
+					</div>
+				</section>
+
+				<section
+					class="strip"
+					role="group"
+					style="--sc:var(--tone-ok)"
+					on:mouseenter={lens_on("kind")}
+					on:mouseleave={lens_off}
+				>
+					<h3><i class="sdot" />Kind <small>all eight of them</small></h3>
+					<div class="row two">
+						{#each strip.kind?.chips ?? [] as c (c.key)}
+							<Chip chip={c} colour="var(--tone-ok)" on_pick={pick} />
+						{/each}
+					</div>
+				</section>
+
+				<section
+					class="strip"
+					role="group"
+					style="--sc:var(--text-muted)"
+					on:mouseenter={lens_on("arrival")}
+					on:mouseleave={lens_off}
+				>
+					<h3><i class="sdot" />How it came</h3>
+					<div class="row two">
+						{#each strip.arrival?.chips ?? [] as c (c.key)}
+							<Chip chip={c} colour="var(--text-muted)" on_pick={pick} />
+						{/each}
+					</div>
+					{#if strip.machine?.chips?.length}
+						<h4>and off which machine</h4>
+						<div class="row two">
+							{#each strip.machine.chips as c (c.key)}
+								<Chip chip={c} colour="var(--text-muted)" on_pick={pick} />
+							{/each}
+						</div>
+					{/if}
+				</section>
+			</aside>
 		</div>
 	{/if}
 </div>
 
 <style>
-	.main {
+	/* one screen, and the page itself never scrolls: the toolbar, the
+	   head, then a body whose two panes scroll independently. A grid you
+	   scroll while the drawer slides out from under you is the messy
+	   version. */
+	/* one screen, and the page itself never scrolls: the chrome takes what
+	   it needs and the two panes below share the rest, each scrolling
+	   inside itself. A grid you scroll while the rail slides out from
+	   under you is the messy version. */
+	.room {
 		position: absolute;
 		inset: 0;
-		overflow: auto;
+		display: flex;
+		flex-direction: column;
+		overflow: hidden;
+	}
+	.room > :global(*) {
+		flex: 0 0 auto;
 	}
 	.toolbar {
-		position: sticky;
-		top: 0;
-		z-index: 1;
 		background: var(--background-body);
 		padding-bottom: 4px;
 		border-bottom: 1px solid var(--border);
@@ -452,74 +847,433 @@
 		justify-content: center;
 		padding: 2em 0;
 	}
-	.builder {
-		display: flex;
-		flex-direction: column;
-		gap: 16px;
-		padding: 12px;
-		max-width: 56rem;
-	}
-	.name-row {
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-	}
-	.name-row input {
-		font-size: 1.2em;
-		font-weight: bold;
-	}
 	.hint-line {
 		color: var(--text-muted);
-		font-size: 0.9em;
-		margin: 4px 0;
+		font-size: 0.85em;
+		margin: 6px 2px;
 	}
-	.chips {
+
+	/* the head never wraps: the panes below must not move when the
+	   sentence or the counts change */
+	.head {
 		display: flex;
-		flex-wrap: wrap;
-		gap: 6px;
-	}
-	.chip {
-		border: 1px solid var(--border);
-		border-radius: 999px;
-		padding: 4px 10px;
-		background: none;
-		cursor: pointer;
-		font-size: 0.9em;
-	}
-	.chip.filled {
-		display: inline-flex;
+		flex-wrap: nowrap;
+		gap: 0.7em;
 		align-items: center;
-		gap: 6px;
-		cursor: default;
+		padding: 6px 8px;
+		overflow: hidden;
 	}
-	.chip .x {
-		border: none;
-		background: none;
-		cursor: pointer;
-		padding: 0;
-		color: var(--text-muted);
+	.head > :global(*) {
+		white-space: nowrap;
 	}
-	.none {
-		color: var(--text-muted);
-		font-size: 0.9em;
+	.grow {
+		flex: 1;
 	}
-	.groups .group {
-		margin-bottom: 8px;
-	}
-	.add-row {
-		display: flex;
-		gap: 6px;
-		flex-wrap: wrap;
-		align-items: center;
-		margin-top: 8px;
-	}
-	.count-line {
+	.name {
+		width: 9em;
+		margin: 0;
+		padding: 2px 6px;
 		font-weight: bold;
 	}
-	.err {
-		display: block;
+	.sentence {
+		font-weight: bold;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		max-width: 34%;
+	}
+	.count {
+		color: var(--text-muted);
+		font-variant-numeric: tabular-nums;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.shape {
+		width: auto;
+		margin: 0;
+		padding: 2px 1.6em 2px 6px;
+		font-size: 0.85em;
+	}
+	.quiet {
+		background: none;
+		border: none;
+		color: var(--text-muted);
+		cursor: pointer;
+		padding: 0 4px;
+		font-size: 0.85em;
+	}
+	.quiet:hover {
+		color: var(--text-bright);
+	}
+	.group-by {
+		padding: 0 8px 6px;
+	}
+	.group-by input {
+		margin: 0;
+		max-width: 20em;
+	}
+
+	/* segmented pickers — a mode, not a filter */
+	.seg {
+		display: flex;
+		gap: 0;
+		flex-shrink: 0;
+	}
+	.seg button {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 1px;
+		margin: 0;
+		padding: 3px 8px;
+		border: 1px solid var(--border);
+		border-radius: 0;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		font-size: 0.8em;
+		cursor: pointer;
+		line-height: 1.2;
+	}
+	.seg button:first-child {
+		border-radius: 4px 0 0 4px;
+	}
+	.seg button:last-child {
+		border-radius: 0 4px 4px 0;
+	}
+	.seg button + button {
+		border-left: none;
+	}
+	.seg button.on {
+		background: color-mix(in srgb, var(--sc, var(--links)) 22%, transparent);
+		border-color: color-mix(in srgb, var(--sc, var(--links)) 60%, var(--border));
+	}
+	.seg button:disabled {
+		opacity: 0.4;
+		cursor: default;
+	}
+	.seg button b {
 		font-weight: normal;
-		color: var(--danger, #c33);
+		font-size: 0.8em;
+		opacity: 0.6;
+		font-variant-numeric: tabular-nums;
+	}
+	.clocks {
+		width: 100%;
+		margin-bottom: 0.4em;
+	}
+	.clocks button {
+		flex: 1 1 0;
+		min-width: 0;
+	}
+
+	/* the two panes */
+	.room > .split {
+		flex: 1 1 auto;
+	}
+	.split {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) clamp(18em, 26vw, 22em);
+		gap: 0.8em;
+		align-items: stretch;
+		min-height: 0;
+		padding: 0 8px 8px;
+	}
+	.gridwrap {
+		min-height: 0;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		scrollbar-width: thin;
+	}
+	.drawer {
+		display: flex;
+		flex-direction: column;
+		gap: 0.5em;
+		min-height: 0;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		scrollbar-width: thin;
+		padding-right: 0.2em;
+		transition: opacity 150ms ease;
+	}
+	/* the rail is being re-read: the numbers on it are a moment old, and
+	   saying so beats freezing or blanking them */
+	.drawer.asking {
+		opacity: 0.82;
+	}
+
+	/* strips — nothing here may change size or position while the person
+	   is tapping: every slot is a fixed height, and any list that can
+	   grow scrolls inside itself instead of pushing the strips below it */
+	.strip {
+		border: 1px solid var(--border);
+		border-left: 3px solid var(--sc);
+		border-radius: 6px;
+		padding: 0.5em 0.7em 0.7em;
+		flex-shrink: 0;
+	}
+	.strip:hover {
+		background: color-mix(in srgb, var(--sc) 6%, transparent);
+	}
+	.strip h3 {
+		margin: 0 0 0.45em;
+		font-size: 0.85em;
+		display: flex;
+		align-items: baseline;
+		gap: 0.4em;
+	}
+	.strip h3 small {
+		margin-left: auto;
+		font-weight: normal;
+		color: var(--text-muted);
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		max-width: 60%;
+	}
+	.strip h4 {
+		margin: 0.6em 0 0.35em;
+		font-size: 0.72em;
+		font-weight: normal;
+		color: var(--text-muted);
+	}
+	.sdot {
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		background: var(--sc);
+		align-self: center;
+		flex-shrink: 0;
+	}
+	/* a folder the view already holds by reference */
+	.folders {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.3em;
+	}
+	.held {
+		display: inline-flex;
+		align-items: center;
+		max-width: 100%;
+		border: 1px solid var(--border);
+		border-radius: 3px;
+		padding: 0 0 0 0.4em;
+		font-size: 0.78em;
+	}
+	.held code {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.fold {
+		margin: 0 0 0 0.5em;
+		padding: 0 0.5em;
+		height: 1.5em;
+		border: 1px solid var(--border);
+		border-radius: 3px;
+		background: transparent;
+		color: var(--text-muted);
+		font: inherit;
+		font-size: 0.85em;
+		cursor: pointer;
+		flex-shrink: 0;
+	}
+	.fold:hover,
+	.fold.up {
+		color: var(--text-bright);
+		border-color: color-mix(in srgb, var(--sc) 60%, var(--border));
+	}
+
+	/* the ask: words already kept, and the one still being typed. Only
+	   Enter reaches the wire — a keystroke must not become a request. */
+	.ask {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 4px;
+		min-height: 2.15em;
+		padding: 3px 5px;
+		border: 1px solid var(--border);
+		border-radius: 4px;
+		background: var(--background);
+	}
+	.ask.lit {
+		border-color: color-mix(in srgb, var(--sc) 55%, transparent);
+	}
+	.ask .qin {
+		flex: 1;
+		min-width: 5em;
+		width: auto;
+		margin: 0;
+		padding: 0;
+		border: 0;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		font-size: 0.85em;
+	}
+	.ask .qin:focus {
+		outline: none;
+	}
+	.tok {
+		display: inline-flex;
+		align-items: center;
+		height: 1.65em;
+		border-radius: 3px;
+		background: color-mix(in srgb, var(--sc) 20%, transparent);
+		box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sc) 45%, transparent);
+	}
+	.tok.pick {
+		background: color-mix(in srgb, var(--sc) 36%, transparent);
+		box-shadow: inset 0 0 0 1px var(--sc);
+	}
+	.tw,
+	.tx {
+		height: 100%;
+		margin: 0;
+		border: 0;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		font-size: 0.8em;
+		cursor: pointer;
+	}
+	.tw {
+		padding: 0 0.15em 0 0.5em;
+		font-weight: 600;
+	}
+	.tx {
+		padding: 0 0.4em 0 0.25em;
+		color: var(--text-muted);
+	}
+	.tx:hover {
+		color: var(--text-bright);
+	}
+
+	/* pill rows are a real grid — every pill the same width, aligned */
+	.row {
+		display: grid;
+		gap: 0.3em;
+		margin-top: 0.4em;
+	}
+	.row.two {
+		grid-template-columns: 1fr 1fr;
+	}
+	.row.three {
+		grid-template-columns: 1fr 1fr 1fr;
+	}
+	/* a vocabulary can be thousands of words long; the slot it lives in
+	   is always the same height, so nothing below it ever moves */
+	.row.vocab {
+		grid-auto-rows: 1.85em;
+		height: 6.1em;
+		align-content: start;
+		overflow-y: auto;
+		scrollbar-width: thin;
+		overscroll-behavior: contain;
+	}
+	.row.scroll {
+		grid-auto-rows: 1.85em;
+		max-height: 10.7em;
+		align-content: start;
+		overflow-y: auto;
+		scrollbar-width: thin;
+		overscroll-behavior: contain;
+	}
+
+	/* the When strip's shape */
+	.hist {
+		position: relative;
+		display: flex;
+		align-items: flex-end;
+		gap: 1px;
+		height: 3.2em;
+		cursor: ew-resize;
+		touch-action: none;
+		user-select: none;
+	}
+	.bar {
+		flex: 1;
+		background: var(--text-muted);
+		opacity: 0.3;
+		border-radius: 1px 1px 0 0;
+		pointer-events: none;
+	}
+	.bar.live {
+		background: var(--sc);
+		opacity: 0.85;
+	}
+	.sel {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		background: color-mix(in srgb, var(--sc) 14%, transparent);
+		pointer-events: none;
+	}
+	.handle {
+		position: absolute;
+		top: -2px;
+		bottom: -2px;
+		width: 4px;
+		margin-left: -2px;
+		border-radius: 2px;
+		background: var(--sc);
+		pointer-events: none;
+	}
+	.ticks {
+		position: relative;
+		height: 1.1em;
+		font-size: 0.65em;
+		color: var(--text-muted);
+		font-variant-numeric: tabular-nums;
+	}
+	.ticks span {
+		position: absolute;
+		transform: translateX(-50%);
+		top: 0.2em;
+	}
+
+	/* the legend: ten anchors, the same colour on every box, so a legend
+	   printed once stays true */
+	.legend {
+		display: flex;
+		flex-wrap: nowrap;
+		align-items: center;
+		gap: 0.8em;
+		height: 1.7em;
+		padding: 0 2px;
+		font-size: 0.72em;
+		color: var(--text-muted);
+		overflow: hidden;
+		opacity: 0.55;
+		transition: opacity 150ms ease;
+	}
+	.legend.lit {
+		opacity: 1;
+	}
+	.legend .what {
+		font-weight: 600;
+		white-space: nowrap;
+	}
+	.legend .key {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.3em;
+	}
+	.legend .key i {
+		width: 9px;
+		height: 9px;
+		border-radius: 2px;
+	}
+
+	/* the near-misses — the builder's alone */
+	.near {
+		border-top: 1px solid var(--border);
+		margin-top: 10px;
+		padding-top: 8px;
+	}
+	.near h4 {
+		margin: 0;
+		font-size: 0.95em;
 	}
 	.near-list {
 		display: flex;
@@ -542,9 +1296,36 @@
 	}
 	.near-actions button {
 		flex: 1;
+		margin: 0;
+		padding: 2px;
+		font-size: 0.8em;
 	}
-	.preview {
-		border-top: 1px solid var(--border);
-		padding-top: 8px;
+
+	/* a phone: the drawer becomes a sheet on the bottom edge, where a
+	   thumb is, and the grid keeps room to scroll past it */
+	@media (max-width: 56em) {
+		.split {
+			grid-template-columns: minmax(0, 1fr);
+		}
+		.gridwrap {
+			padding-bottom: 46vh;
+		}
+		.drawer {
+			position: fixed;
+			left: 0;
+			right: 0;
+			bottom: 0;
+			max-height: 44vh;
+			background: var(--background-body);
+			border-top: 1px solid var(--border);
+			padding: 0.6em;
+			z-index: 5;
+		}
+		.sentence {
+			max-width: 45%;
+		}
+		.name {
+			width: 6em;
+		}
 	}
 </style>

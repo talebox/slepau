@@ -504,20 +504,29 @@ async fn sweep_once(
 	client: &reqwest::Client,
 	base: &str,
 	db: &LockedAtomic<DB>,
-) -> Result<SweepStats, String> {
+	env: &PassEnv,
+) -> Result<(SweepStats, u64, bool), String> {
 	let start = std::time::Instant::now();
 	let rows = fetch_facts(client, base).await?;
 	let (spots, dirs, files, hidden) = walk_tree(client, base).await?;
 	let mut new = derive(&rows, &spots, &hidden);
-	let mut db = db.write().unwrap();
-	// What the model saw rides the facts, refilled from the cache on every
-	// derive — a dropped savefile and a re-sweep rebuild the captions
-	db.fill_looks(&mut new);
-	let changed = db.replace_facts(new);
-	db.set_dirs(dirs);
+	let changed = {
+		let mut db = db.write().unwrap();
+		// What the model saw rides the facts, refilled from the cache on
+		// every derive — a dropped savefile and a re-sweep rebuild the
+		// captions
+		db.fill_looks(&mut new);
+		let changed = db.replace_facts(new);
+		db.set_dirs(dirs);
+		changed
+	};
+	// The free rungs belong to the derivation, not to the budgeted pass
+	// behind it: the shelves a person reads the moment this sweep is
+	// accounted for are this sweep's own folds (`pass::derive_free`).
+	let (vectored, folded) = pass::derive_free(env, db);
 	let stats = SweepStats {
 		files,
-		uniques: db.facts_len() as u64,
+		uniques: db.read().unwrap().facts_len() as u64,
 		changed,
 		// No code path here fetches content; stated, not measured. Tier 3's
 		// size-capped byte lease lives in the semantic pass and is counted
@@ -527,8 +536,8 @@ async fn sweep_once(
 		ms: start.elapsed().as_millis() as u64,
 		when: get_secs(),
 	};
-	db.last_sweep = Some(stats);
-	Ok(stats)
+	db.write().unwrap().last_sweep = Some(stats);
+	Ok((stats, vectored, folded))
 }
 
 /// The reconciler: wake on [`nudge`], debounce, sweep; open with a boot
@@ -581,15 +590,23 @@ pub async fn sweep_service(
 				// the race: every judgment is `remember`ed into the db as it
 				// lands, and the in-flight call was already a transport
 				// failure's worth of work — asked again next boot.
+
+				// Tiers 2–3's settings, asked fresh every sweep: a keeper who
+				// points the big model somewhere else from a phone is heard on
+				// the next one, with nothing to restart. The sweep reads them
+				// too, for the free rungs it derives with the facts.
+				let pass_env = PassEnv::from_env();
 				let swept = tokio::select! {
 					_ = shutdown_rx.changed() => break,
-					r = sweep_once(&client, &base, &db) => r,
+					r = sweep_once(&client, &base, &db, &pass_env) => r,
 				};
 				match swept {
-					Ok(stats) => {
-						if stats.changed > 0 {
+					Ok((stats, vectored, folded)) => {
+						if stats.changed > 0 || folded {
 							// Facets moved — open views re-request off this
 							resource_tx.send("facets".into()).ok();
+						}
+						if stats.changed > 0 {
 							info!(
 								"Swept {} files: {} judged contents, {} changed, 0 bytes fetched.",
 								stats.files, stats.uniques, stats.changed
@@ -610,10 +627,6 @@ pub async fn sweep_service(
 						// deterministic floor stand regardless.
 						let nudges = take_nudges();
 						let token = auth::service::mint("lanli");
-						// Tiers 2–3's settings, asked fresh every sweep: a keeper
-						// who points the big model somewhere else from a phone
-						// is heard on the next one, with nothing to restart.
-						let pass_env = PassEnv::from_env();
 						let (p, moved) = tokio::select! {
 							_ = shutdown_rx.changed() => break,
 							r = pass::pass_once(&pass_env, &token, &client, &db, &nudges) => r,
@@ -623,9 +636,11 @@ pub async fn sweep_service(
 						// recomputed at all — neither waits for a shutdown
 						// The vectors ride the savefile too, and a pass that only
 						// embedded still has something that cost CPU to lose
-						let spent =
-							p.look_calls + p.hear_calls + p.judge_calls + p.embedded + p.vectored;
-						if stats.changed > 0 || moved || spent > 0 {
+						let spent = p.look_calls
+							+ p.hear_calls + p.judge_calls
+							+ p.embedded + p.vectored
+							+ vectored;
+						if stats.changed > 0 || moved || folded || spent > 0 {
 							common::init::save_db(crate::serve::conf(), &db, false);
 						}
 						if moved {
@@ -823,6 +838,106 @@ mod tests {
 	}
 
 	const JULY4: u64 = 1_562_198_400;
+
+	/// A kurji that answers the two doors a sweep reads: the facts page,
+	/// and a tree with nothing in it (a row with no spot is still a fact —
+	/// `derive` falls back to the row's own name).
+	async fn fake_kurji(rows: Vec<serde_json::Value>) -> String {
+		use axum::{Json, Router, routing::get};
+		let rows = std::sync::Arc::new(serde_json::json!({
+			"rows": rows, "more": false
+		}));
+		let app = Router::new()
+			.route(
+				"/facts",
+				get(move || {
+					let rows = rows.clone();
+					async move { Json((*rows).clone()) }
+				}),
+			)
+			.route(
+				"/tree/{id}/list",
+				get(|| async { Json(serde_json::json!({ "entries": [], "more": false })) }),
+			);
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let addr = listener.local_addr().unwrap();
+		tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+		format!("http://{addr}")
+	}
+
+	/// **The folds land with the sweep's account, never behind it.**
+	///
+	/// `dups/` is the near-dup ladder's own shelf, and a cluster folds to
+	/// one row everywhere else it shows (`docs/lanli.md`, "Shelves"). Those
+	/// shelves are promised idempotent — "a pure function of the datasets"
+	/// — and "regenerable and proven so: dropping the savefile and
+	/// re-sweeping rebuilds identical shelves". Clusters never ride the
+	/// savefile, so a box holds none until something derives them: with the
+	/// ladder only at the tail of the budgeted pass, every restart answered
+	/// its shelves unfolded until the last lease, look and judgment came
+	/// back — and two boxes holding the very same facts disagreed for as
+	/// long as that took. Rung 1 and the ladder cost no model, no network
+	/// and no budget, so they run with the facts they render over.
+	#[tokio::test]
+	async fn the_sweeps_account_and_its_folds_land_together() {
+		keys();
+		// A burst: three shots, one owner, one dHash — the free rung, no
+		// name, size or model in common to have caught them.
+		let rows: Vec<serde_json::Value> = (1..=3)
+			.map(|i| {
+				serde_json::json!({
+					"b3": format!("{i:02}").repeat(32),
+					"id": format!("id{i}"),
+					"name": format!("IMG_000{i}.jpg"),
+					"type": "image/jpeg",
+					"size": 4_000_000,
+					"created": JULY4,
+					"owners": ["anna"],
+					"phash": 42,
+					"probe": { "kind": "photo", "taken": JULY4 },
+				})
+			})
+			.collect();
+		let base = fake_kurji(rows).await;
+		let dir =
+			std::env::temp_dir().join(format!("lanli_sweep_folds_{}", std::process::id()));
+		std::fs::remove_dir_all(&dir).ok();
+		std::fs::create_dir_all(&dir).unwrap();
+		let env = PassEnv {
+			db_path: dir.join("db.json").to_string_lossy().into_owned(),
+			..Default::default()
+		};
+
+		let db: LockedAtomic<DB> = std::sync::Arc::new(std::sync::RwLock::new(DB::default()));
+		let client = reqwest::Client::new();
+		let (stats, vectored, folded) = sweep_once(&client, &base, &db, &env).await.unwrap();
+		assert_eq!(stats.uniques, 3);
+		assert_eq!(vectored, 3, "rung 1 embedded inside the sweep");
+		assert!(folded, "…and the ladder folded the burst");
+
+		let db = db.read().unwrap();
+		assert!(db.last_sweep.is_some(), "the account stands");
+		let dups = db.facet("anna", "dups").unwrap();
+		assert_eq!(dups["dirs"].as_array().unwrap().len(), 1, "{dups}");
+		assert_eq!(dups["dirs"][0]["count"], 3);
+		// …and the timeline already reads it: one row for the burst, and
+		// every member marked wherever it does show
+		let july = db.facet("anna", "date/2019/07").unwrap();
+		let files = july["files"].as_array().unwrap();
+		assert_eq!(files.len(), 1, "{july}");
+		assert_eq!(files[0]["dup_count"], 3);
+		let images = db.facet("anna", "kind/image").unwrap();
+		let cluster = &files[0]["dup_cluster"];
+		assert!(
+			images["files"]
+				.as_array()
+				.unwrap()
+				.iter()
+				.all(|f| f["dup_cluster"] == *cluster),
+			"{images}"
+		);
+		std::fs::remove_dir_all(&dir).ok();
+	}
 
 	/// **A shutdown is not a hostage.**
 	///

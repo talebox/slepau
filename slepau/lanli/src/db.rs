@@ -295,6 +295,28 @@ pub struct VecIndex {
 	pub stamps: BTreeMap<B3, u64>,
 }
 
+impl VecIndex {
+	/// Whether this content still needs embedding against a sidecar that
+	/// reaches `reach` bytes.
+	///
+	/// The map and the floats are two files written separately, and the
+	/// sidecar is the half nothing backs up: a savefile restored beside a
+	/// sidecar that was never copied, or a row cut short by a crash
+	/// mid-append, leaves an offset pointing past the end. The read side
+	/// already answers that honestly — a short row is no vector, never a
+	/// panic — but without this the offset alone read as "there is one",
+	/// and the record was never embedded again: silently unfindable
+	/// forever, where the sidecar's own promise is that "losing either
+	/// half is a rebuild at inference cost, never a loss"
+	/// (`smuni::vectors`).
+	pub fn wants(&self, b3: &B3, reach: u64) -> bool {
+		self
+			.offsets
+			.get(b3)
+			.is_none_or(|o| o + smuni::vectors::row_bytes(self.dim) as u64 > reach)
+	}
+}
+
 /// What kurji's size-capped byte lease answered for one content, at one
 /// cap (`crate::pass::lease_pass`). Content can't change under its hash,
 /// so an answer here is final until the cap is raised — and a raised cap
@@ -1024,22 +1046,22 @@ impl DB {
 		Ok(())
 	}
 
-	/// Tier 3's queue: text contents with no vector yet, in hash order
-	/// (deterministic; the nudge reorders, the cap bounds).
-	pub fn text_candidates(&self, model: &str) -> Vec<B3> {
+	/// Tier 3's queue: text contents with no vector the sidecar can answer
+	/// ([`VecIndex::wants`]), in hash order (deterministic; the nudge
+	/// reorders, the cap bounds).
+	pub fn text_candidates(&self, model: &str, reach: u64) -> Vec<B3> {
 		let have = self.vectors.get(model);
 		self
 			.facts
 			.iter()
-			.filter(|(b3, f)| {
-				f.kind == "text" && have.is_none_or(|v| !v.offsets.contains_key(*b3))
-			})
+			.filter(|(b3, f)| f.kind == "text" && have.is_none_or(|v| v.wants(b3, reach)))
 			.map(|(b3, _)| b3.clone())
 			.collect()
 	}
 
 	/// The built-in embedder's queue: every record whose vector is missing,
-	/// or was made from evidence that has since changed. Unlike
+	/// was made from evidence that has since changed, or sits past the end
+	/// of the floats the sidecar actually holds ([`VecIndex::wants`]). Unlike
 	/// [`Self::text_candidates`] this covers **every kind** — a photo's
 	/// name, its folder and its caption are text, and a picture nobody can
 	/// ask "like this" about is the whole complaint `docs/kurji.md`'s item
@@ -1048,13 +1070,16 @@ impl DB {
 		&'a self,
 		model: &str,
 		recipes: &'a BTreeMap<B3, String>,
+		reach: u64,
 	) -> Vec<(&'a B3, &'a str, u64)> {
 		let have = self.vectors.get(model);
 		recipes
 			.iter()
 			.filter(|(b3, _)| self.facts.contains_key(*b3))
 			.map(|(b3, text)| (b3, text.as_str(), crate::near::stamp(text)))
-			.filter(|(b3, _, mark)| have.is_none_or(|v| v.stamps.get(*b3) != Some(mark)))
+			.filter(|(b3, _, mark)| {
+				have.is_none_or(|v| v.stamps.get(*b3) != Some(mark) || v.wants(b3, reach))
+			})
 			.collect()
 	}
 

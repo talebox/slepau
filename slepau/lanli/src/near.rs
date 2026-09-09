@@ -1697,10 +1697,13 @@ mod tests {
 
 	#[test]
 	fn a_stale_recipe_re_derives_and_a_fresh_one_doesnt() {
+		// One row's worth of floats on disk, which is what the map below
+		// claims — the queue asks the file, not just the map.
+		const ROW: u64 = 512;
 		let (db, _) = boxed();
 		let recipes = db.recipes(|_| None);
 		assert_eq!(
-			db.unvectored(SIDECAR, &recipes).len(),
+			db.unvectored(SIDECAR, &recipes, 0).len(),
 			recipes.len(),
 			"nothing embedded yet"
 		);
@@ -1714,16 +1717,54 @@ mod tests {
 			.unwrap();
 		let recipes = db.recipes(|_| None);
 		assert_eq!(
-			db.unvectored(SIDECAR, &recipes).len(),
+			db.unvectored(SIDECAR, &recipes, ROW).len(),
 			recipes.len() - 1,
 			"the stamped one is done"
 		);
 		// A leased head is new evidence, and the stamp says so
 		let recipes = db.recipes(|h| (*h == b3).then(|| "a whole new paragraph".into()));
 		assert_eq!(
-			db.unvectored(SIDECAR, &recipes).len(),
+			db.unvectored(SIDECAR, &recipes, ROW).len(),
 			recipes.len(),
 			"…until its evidence changes"
+		);
+	}
+
+	/// **Losing the floats is a rebuild, never a loss** (`smuni::vectors`).
+	/// The offset map rides the savefile; the floats are a file beside it
+	/// that nothing backs up. A savefile restored without its sidecar — or
+	/// a row cut short by a crash mid-append — leaves an offset addressing
+	/// bytes that aren't there, and the stamp still saying the vector
+	/// stands. That read as "done" and the record was never embedded
+	/// again: unfindable, forever, with nothing said.
+	#[test]
+	fn a_sidecar_that_no_longer_reaches_is_embedded_again() {
+		let (mut db, _) = boxed();
+		let recipes = db.recipes(|_| None);
+		for (b3, text) in &recipes {
+			let offset = db
+				.vec_index(SIDECAR)
+				.map(|v| v.offsets.len() as u64 * 512)
+				.unwrap_or(0);
+			db.add_vector(SIDECAR, 256, b3.clone(), offset, Some(stamp(text)))
+				.unwrap();
+		}
+		let whole = recipes.len() as u64 * 512;
+		assert!(
+			db.unvectored(SIDECAR, &recipes, whole).is_empty(),
+			"every vector stands while the floats are all there"
+		);
+		// The last row, cut short by a crash mid-append
+		assert_eq!(
+			db.unvectored(SIDECAR, &recipes, whole - 1).len(),
+			1,
+			"the one row the file no longer holds"
+		);
+		// …and a sidecar that never arrived beside its savefile
+		assert_eq!(
+			db.unvectored(SIDECAR, &recipes, 0).len(),
+			recipes.len(),
+			"a savefile restored without its floats rebuilds them all"
 		);
 	}
 }

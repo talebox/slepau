@@ -396,7 +396,9 @@ pub async fn pass_once(
 			log::info!("The big model is busy; the judgments wait {room}s.");
 		}
 	}
-	// Rung 1, last so it sees this pass's own looks, judgments and leases
+	// Rung 1 and the ladder again, last so they see this pass's own looks,
+	// judgments and leases — the sweep already derived both over the facts
+	// as they stood before any of it ([`derive_free`]).
 	embed_pass(env, db, &mut stats);
 	moved |= recluster(env, db, &mut stats);
 
@@ -407,6 +409,29 @@ pub async fn pass_once(
 	stats.when = get_secs();
 	db.write().unwrap().last_pass = Some(stats);
 	(stats, moved)
+}
+
+/// The free half of the pass, run with the facts rather than behind them:
+/// rung 1's built-in embedding and the near-dup ladder. Answers what it
+/// embedded and whether the folds moved.
+///
+/// Neither spends anything a household can run out of — no model, no
+/// network, no budget — and the shelves render over both: `dups/` *is*
+/// the ladder's answer, and a cluster folds to one row in `by-date/`
+/// (`docs/lanli.md`, "Shelves"). Shelves are promised idempotent — "a
+/// pure function of the datasets" — and "regenerable and proven so:
+/// dropping the savefile and re-sweeping rebuilds identical shelves". A
+/// sweep that published its count before deriving the folds breaks both:
+/// it answers this round's facts with last round's folds for as long as
+/// the pass's model calls take, and since clusters never ride the
+/// savefile, a box that just restarted answers every burst frame
+/// unfolded until a whole pass — leases, looks, transcripts, judgments —
+/// has finished.
+pub fn derive_free(env: &PassEnv, db: &LockedAtomic<DB>) -> (u64, bool) {
+	let mut stats = PassStats::default();
+	embed_pass(env, db, &mut stats);
+	let moved = recluster(env, db, &mut stats);
+	(stats.vectored, moved)
 }
 
 // ── the judgment ──────────────────────────────────────────────────────────
@@ -1402,10 +1427,13 @@ fn embed_pass(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) {
 		return; // no savefile, nowhere to put a sidecar beside it
 	}
 	let vf = VectorFile::beside(&env.db_path, near::SIDECAR);
+	// How far the floats actually reach: an offset past it is a vector
+	// this box no longer holds, whatever the map says.
+	let reach = std::fs::metadata(&vf.path).map(|m| m.len()).unwrap_or(0);
 	let queue: Vec<(B3, String, u64)> = {
 		let db = db.read().unwrap();
 		let recipes = db.recipes(|b3| leased_head(&db, b3, env.blob_max));
-		db.unvectored(near::SIDECAR, &recipes)
+		db.unvectored(near::SIDECAR, &recipes, reach)
 			.into_iter()
 			.map(|(b3, text, mark)| (b3.clone(), text.to_string(), mark))
 			.collect()
@@ -1451,7 +1479,8 @@ async fn tier3_pass(
 	stats: &mut PassStats,
 ) {
 	let vf = VectorFile::beside(&env.db_path, &env.embed_model);
-	let mut queue = { db.read().unwrap().text_candidates(&env.embed_model) };
+	let reach = std::fs::metadata(&vf.path).map(|m| m.len()).unwrap_or(0);
+	let mut queue = { db.read().unwrap().text_candidates(&env.embed_model, reach) };
 	queue.sort_by_key(|b3| !nudges.b3s.contains(b3));
 	queue.truncate(EMBED_BATCH);
 
@@ -2513,7 +2542,7 @@ mod tests {
 		assert_eq!(p.blob_bytes, 0, "a 413 carries no content");
 		{
 			let db = db.read().unwrap();
-			let b3 = db.text_candidates("other-model")[0].clone();
+			let b3 = db.text_candidates("other-model", 0)[0].clone();
 			// A named skip, cached where reads live — not among the
 			// judgments, because no model saw it
 			let l = db.lease(&b3, env.blob_max).unwrap();
@@ -2581,6 +2610,61 @@ mod tests {
 			.unwrap();
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(p.vectored, 1, "the one whose evidence changed: {p:?}");
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// **Losing the floats is a rebuild, never a loss** (`smuni::vectors`),
+	/// wired end to end. The offset map rides the savefile; the floats are
+	/// a file beside it that nothing backs up, so a box can wake holding
+	/// the map and not them. The stamps still say every vector stands —
+	/// and said so forever, leaving the records silently unfindable.
+	#[tokio::test]
+	async fn a_sidecar_that_went_missing_is_embedded_again() {
+		let up = Arc::new(Upstream::default());
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("lostvec");
+		let mut env = env_at(&base, &dir);
+		(env.chat, env.upstream, env.hear) = (None, None, None);
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		facts.insert("aa".repeat(32), fact("image", "IMG_4021.JPG", 1000));
+		facts.insert("bb".repeat(32), fact("image", "beach-sunset.jpg", 1100));
+		db.replace_facts(facts);
+		let db = Arc::new(RwLock::new(db));
+		let client = reqwest::Client::new();
+		let sidecar = VectorFile::beside(&env.db_path, near::SIDECAR).path;
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p.vectored, 2);
+		let whole = std::fs::metadata(&sidecar).unwrap().len();
+
+		// A crash mid-append: the last row is short, and only that one
+		// record is asked for again
+		std::fs::OpenOptions::new()
+			.write(true)
+			.open(&sidecar)
+			.unwrap()
+			.set_len(whole - 1)
+			.unwrap();
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p.vectored, 1, "the one row the file no longer holds: {p:?}");
+
+		// …and a savefile that arrived without its sidecar at all
+		std::fs::remove_file(&sidecar).unwrap();
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p.vectored, 2, "both, from nothing: {p:?}");
+		let db_r = db.read().unwrap();
+		let index = db_r.vec_index(near::SIDECAR).unwrap();
+		let map = VectorFile::beside(&env.db_path, near::SIDECAR)
+			.map()
+			.unwrap();
+		for b3 in index.offsets.keys() {
+			assert!(
+				VectorFile::read(&map, index.offsets[b3], index.dim).is_some(),
+				"{b3} points at floats that are actually there"
+			);
+		}
+		drop(db_r);
 		std::fs::remove_dir_all(&dir).ok();
 	}
 

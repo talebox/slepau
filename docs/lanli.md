@@ -24,7 +24,9 @@
 > directory arrives?* That design — cards, accepts, receipts, trust —
 > lives in git history; its lessons live in the two sections below.
 > Companions: `docs/faces.md`, `docs/anchor.md`, `docs/dacru.md`,
-> `docs/kurji.md`. What the crate actually does today, seam by seam,
+> `docs/kurji.md`, `docs/smuni.md` (the deterministic core and the
+> built-in embedder, extracted as a crate — designed 2026-09-08, not
+> built). What the crate actually does today, seam by seam,
 > and which of its defects survive the reshape: `docs/lanli_now.md`.
 
 The anchor plan (`docs/anchor.md`) ends with a corpus that is safe,

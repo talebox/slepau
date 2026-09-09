@@ -6,14 +6,24 @@
 //!   named by the blake3 of its bytes, verified on land, idempotent by
 //!   content address. Every landed blob gets a `kept` record — the attic:
 //!   never ticked, invisible to the gallery and the quota.
+//! - `POST /ingest/blob/{hash}` — one blob in slices (`?size=…&offset=…`,
+//!   raw bytes ≤ one batch's worth): the resumable lane for content too
+//!   big to ride a batch. The in-flight part keeps a stable, hash-derived
+//!   name, so a kill is answered by sending again — a slice at the wrong
+//!   offset is told where to pick up (409). Same land, same records,
+//!   same idempotence.
 //! - `POST /ingest/tree` — the journal: entries under `hosts/<host>/…`,
 //!   provenance not a referential-integrity gate, upserted in place.
 //!
-//! All three are logged-in-user doors — dacru speaks them with its owner's
+//! All four are logged-in-user doors — dacru speaks them with its owner's
 //! token, like any client.
 
 use auth::UserClaims;
-use axum::{Extension, Json, extract::Multipart};
+use axum::{
+	Extension, Json,
+	body::Body,
+	extract::{Multipart, Path, Query},
+};
 use common::{
 	client_ip::ClientIp,
 	socket::ResourceSender,
@@ -23,7 +33,7 @@ use common::{
 use hyper::StatusCode;
 use kurji::MEDIA_FOLDER;
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 use crate::{
 	db::{
@@ -107,6 +117,104 @@ pub struct Refused {
 pub struct BlobsOut {
 	landed: Vec<String>,
 	refused: Vec<Refused>,
+}
+
+/// The one answer for bytes that vanished between the land and the record.
+const LEFT_MEANWHILE: &str =
+	"Those bytes left while you were sending them — send them again.";
+
+/// The tail every landing door shares — the batch door per part, the
+/// sliced door on its last slice: the bytes are anchored, make sure the
+/// caller owns a record for them, under one guard with the store's last
+/// word (MEDIA-1b): a record the look-up found can be gone by the join,
+/// and bytes the stat saw can be unlinked by their last owner's delete
+/// before the add. Index and file are checked together, so a record never
+/// points at nothing — and a kept temp steps in where the blob went.
+/// Dedup semantics: existing content gains an owner, and `on_the_counter`
+/// is never flipped here — a gallery record stays on the counter, fresh
+/// content is born off it (no quota, no gallery view, derivables on
+/// demand only). `landing` is this door's own land when the store didn't
+/// hold the bytes yet; `None` reads straight off the store. Answers
+/// whether the bytes are on record — `false` is [`LEFT_MEANWHILE`].
+async fn record_landed(
+	db: &LockedAtomic<DB>,
+	user: &str,
+	arrival: &crate::db::Arrival,
+	b3: BlobHash,
+	filename: String,
+	landing: &Option<store::Landed>,
+) -> Result<bool, (StatusCode, String)> {
+	let dest = store::path(&b3);
+	let existing = db.read().unwrap().id_by_hash(&b3);
+	// Mime sniff + exif only — no probe, no pre-warm: the attic builds
+	// derivables on demand. Only a fresh record needs it, read off the
+	// copy nobody can unlink under us where there is one
+	let meta = match existing {
+		Some(_) => None,
+		None => {
+			let own = landing
+				.as_ref()
+				.map(|l| l.own().to_path_buf())
+				.unwrap_or_else(|| dest.clone());
+			Some(
+				tokio::task::spawn_blocking(move || {
+					FileMeta::from_path_parts(&own, Some(b3), None)
+				})
+				.await
+				.map_err(|e| {
+					(
+						StatusCode::INTERNAL_SERVER_ERROR,
+						format!("Meta error: {e}"),
+					)
+				})?,
+			)
+		},
+	};
+	let recorded = {
+		let mut db = db.write().unwrap();
+		let joined = db
+			.id_by_hash(&b3)
+			.and_then(|id| {
+				if !filename.is_empty()
+					&& db
+						.get(id)
+						.is_some_and(|m| m.read().unwrap().name.is_empty())
+				{
+					// Through `DB::patch`, so the spine and the journal see it too
+					db.patch(id, Some(filename.clone()), None, None).ok();
+				}
+				db.add_owner(id, user.to_string())
+			})
+			.is_some();
+		let recorded = joined
+			|| match meta {
+				// Ours (fresh, or a kept temp about to step in), or still
+				// in the store: on record from here
+				Some(meta) if landing.is_some() || dest.exists() => {
+					let id = db.new_id();
+					db.add(
+						Media {
+							id,
+							name: filename,
+							counted: false,
+							meta,
+							arrival: Some(arrival.clone()),
+							..Default::default()
+						},
+						user.to_string(),
+					);
+					true
+				},
+				_ => false,
+			};
+		if let Some(l) = landing
+			&& let Err(e) = store::settle(l)
+		{
+			log::error!("Couldn't settle the temp for blob {}: {e}", b3.hex());
+		}
+		recorded
+	};
+	Ok(recorded)
 }
 
 /// Batched blob landing: each part's name is the blake3 of its bytes,
@@ -220,89 +328,14 @@ pub async fn blobs(
 			}
 		}
 
-		// The bytes are anchored — make sure the caller owns a record for
-		// them, under one guard with the store's last word (MEDIA-1b): a
-		// record the look-up found can be gone by the join, and bytes the
-		// stat saw can be unlinked by their last owner's delete before the
-		// add. Index and file are checked together, so a record never
-		// points at nothing — and a kept temp steps in where the blob
-		// went. Dedup semantics: existing content gains an owner, and
-		// `on_the_counter` is never flipped here — a gallery record
-		// stays on the counter, fresh content is born off it (no quota,
-		// no gallery view, derivables on demand only).
-		let existing = db.read().unwrap().id_by_hash(&b3);
-		// Mime sniff + exif only — no probe, no pre-warm: the attic builds
-		// derivables on demand. Only a fresh record needs it, read off the
-		// copy nobody can unlink under us where there is one
-		let meta = match existing {
-			Some(_) => None,
-			None => {
-				let own = landing
-					.as_ref()
-					.map(|l| l.own().to_path_buf())
-					.unwrap_or_else(|| dest.clone());
-				Some(
-					tokio::task::spawn_blocking(move || {
-						FileMeta::from_path_parts(&own, Some(b3), None)
-					})
-					.await
-					.map_err(|e| {
-						(
-							StatusCode::INTERNAL_SERVER_ERROR,
-							format!("Meta error: {e}"),
-						)
-					})?,
-				)
-			},
-		};
-		let recorded = {
-			let mut db = db.write().unwrap();
-			let joined = db
-				.id_by_hash(&b3)
-				.and_then(|id| {
-					if !filename.is_empty()
-						&& db
-							.get(id)
-							.is_some_and(|m| m.read().unwrap().name.is_empty())
-					{
-						// Through `DB::patch`, so the spine and the journal see it too
-						db.patch(id, Some(filename.clone()), None, None).ok();
-					}
-					db.add_owner(id, user_claims.user.clone())
-				})
-				.is_some();
-			let recorded = joined
-				|| match meta {
-					// Ours (fresh, or a kept temp about to step in), or still
-					// in the store: on record from here
-					Some(meta) if landing.is_some() || dest.exists() => {
-						let id = db.new_id();
-						db.add(
-							Media {
-								id,
-								name: filename,
-								counted: false,
-								meta,
-								arrival: Some(arrival.clone()),
-								..Default::default()
-							},
-							user_claims.user.clone(),
-						);
-						true
-					},
-					_ => false,
-				};
-			if let Some(l) = &landing
-				&& let Err(e) = store::settle(l)
-			{
-				log::error!("Couldn't settle the temp for blob {}: {e}", b3.hex());
-			}
-			recorded
-		};
+		// The bytes are anchored — the shared tail ensures the caller owns
+		// a record for them and settles the kept temp ([`record_landed`])
+		let recorded =
+			record_landed(&db, &user_claims.user, &arrival, b3, filename, &landing).await?;
 		if !recorded {
 			refused.push(Refused {
 				hash: b3.hex(),
-				why: "Those bytes left while you were sending them — send them again.".into(),
+				why: LEFT_MEANWHILE.into(),
 			});
 			continue;
 		}
@@ -334,6 +367,325 @@ pub async fn blobs(
 	}
 
 	Ok(Json(BlobsOut { landed, refused }))
+}
+
+#[derive(Deserialize)]
+pub struct SliceIn {
+	/// The blob's total — every slice says the same one
+	size: u64,
+	/// Where this slice's bytes go — must be what's acked
+	#[serde(default)]
+	offset: u64,
+}
+
+/// The sliced door's answer: where the node is now, and whether the blob
+/// is whole. `refused` is the start-over answer — the finished bytes
+/// didn't answer to their name, the slate is wiped.
+#[derive(Serialize)]
+pub struct BlobOut {
+	landed: bool,
+	offset: u64,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	refused: Option<String>,
+}
+
+/// The sliced door's in-flight bytes, named by hash alone — the stable
+/// resume key. Distinct from the batch door's per-request
+/// `ingest_<hash>_<id>.part`, so the two never collide.
+fn slice_part(b3: &BlobHash) -> std::path::PathBuf {
+	std::path::Path::new(MEDIA_FOLDER.as_str()).join(format!("ingest_{}.part", b3.hex()))
+}
+
+/// Beside the part, what's acked: `<offset> <total>`, replaced (by
+/// rename, so a concurrent reader never sees half a number) only after
+/// the part's bytes are flushed and fsynced. The part may run longer than
+/// this says — a torn append from a kill mid-write — and the next opener
+/// truncates it back instead of letting it poison the final verify.
+fn slice_off(b3: &BlobHash) -> std::path::PathBuf {
+	std::path::Path::new(MEDIA_FOLDER.as_str()).join(format!("ingest_{}.off", b3.hex()))
+}
+
+/// What the sidecar vouches for: `(acked, total)`. Anything unreadable
+/// vouches for nothing — the part starts over, which is always safe.
+fn read_acked(b3: &BlobHash) -> Option<(u64, u64)> {
+	let text = std::fs::read_to_string(slice_off(b3)).ok()?;
+	let (acked, total) = text.trim().split_once(' ')?;
+	Some((acked.parse().ok()?, total.parse().ok()?))
+}
+
+fn write_acked(b3: &BlobHash, acked: u64, total: u64) -> std::io::Result<()> {
+	// `.off.part`: transient, and the boot reaper's suffix if a crash
+	// strands it
+	let tmp = slice_off(b3).with_extension("off.part");
+	std::fs::write(&tmp, format!("{acked} {total}"))?;
+	std::fs::rename(&tmp, slice_off(b3))
+}
+
+/// One writer per blob: appends must not interleave. The loser of a race
+/// answers 409 with what's acked — coherent, and re-asking converges.
+fn in_flight() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+	static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+		std::sync::OnceLock::new();
+	SET.get_or_init(Default::default)
+}
+
+/// The seat at one part file, released on every exit — including the
+/// future dropped mid-await when the client dies (the [`TempGuard`] rule:
+/// only destructors run then).
+struct FlightSeat(String);
+impl FlightSeat {
+	fn take(hex: &str) -> Option<Self> {
+		in_flight()
+			.lock()
+			.unwrap()
+			.insert(hex.to_string())
+			.then(|| Self(hex.into()))
+	}
+}
+impl Drop for FlightSeat {
+	fn drop(&mut self) { in_flight().lock().unwrap().remove(&self.0); }
+}
+
+/// Reads out a body nobody wants, so an early answer is readable: nginx
+/// buffers whole requests, but on a direct door the client may still be
+/// writing — answering into a closing connection is a reset where its
+/// 409 should be.
+async fn drain(body: Body) {
+	use futures::StreamExt;
+	let mut stream = body.into_data_stream();
+	while let Some(Ok(_)) = stream.next().await {}
+}
+
+/// One blob in slices — the resumable lane for content too big to ride a
+/// batch (`POST /ingest/blob/{hash}?size=…&offset=…`, raw bytes). The
+/// in-flight part lives under a stable, hash-derived name beside an
+/// acked-offset sidecar, so resume is just sending again: a slice at the
+/// wrong offset is answered 409 with where to pick up — the whole
+/// discovery story, no ask endpoint. Verified on land like the batch
+/// door, idempotent by content address; a kill anywhere is answered by
+/// running again.
+pub async fn blob_slice(
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	Extension(tx_resource): Extension<ResourceSender>,
+	ip: ClientIp,
+	Path(hash): Path<String>,
+	Query(slice): Query<SliceIn>,
+	headers: axum::http::HeaderMap,
+	body: Body,
+) -> Result<(StatusCode, Json<BlobOut>), (StatusCode, String)> {
+	use futures::StreamExt;
+
+	logged_in(&user_claims)?;
+	let Ok(b3) = hash.parse::<BlobHash>() else {
+		return Err((
+			StatusCode::BAD_REQUEST,
+			"Name the blob with the blake3 of its bytes — 64 hex characters.".into(),
+		));
+	};
+	// An ingest run, wholesale — never a person's drop
+	let arrival = crate::db::Arrival::ingested(crate::db::Arrival::batch_of(&headers));
+	let answer = |status, landed, offset, refused| {
+		Ok((
+			status,
+			Json(BlobOut {
+				landed,
+				offset,
+				refused,
+			}),
+		))
+	};
+
+	let folder = std::path::Path::new(MEDIA_FOLDER.as_str());
+	if !folder.exists() {
+		tokio::fs::create_dir_all(folder).await.map_err(|e| {
+			(
+				StatusCode::INTERNAL_SERVER_ERROR,
+				format!("Couldn't create media folder: {e}"),
+			)
+		})?;
+	}
+
+	// Already home: idempotent by content address, whatever the offset or
+	// body say — a resume after the last slice landed is this no-op. The
+	// record is still ensured, so an orphan heals on a re-send here the
+	// same way it does through the batch door.
+	let dest = store::path(&b3);
+	if dest.exists() {
+		drain(body).await;
+		let recorded =
+			record_landed(&db, &user_claims.user, &arrival, b3, String::new(), &None).await?;
+		if !recorded {
+			return answer(StatusCode::OK, false, 0, Some(LEFT_MEANWHILE.into()));
+		}
+		db.read().unwrap().persist_barrier();
+		crate::serve::conf().notify_saved();
+		return answer(StatusCode::OK, true, slice.size, None);
+	}
+
+	if slice.size == 0 {
+		drain(body).await;
+		return Err((
+			StatusCode::BAD_REQUEST,
+			"A blob with no bytes can't cross here — send it in a batch.".into(),
+		));
+	}
+
+	// One writer: the loser answers with what's acked and never touches
+	// the part. The seat is this request's to the end — the guard drops
+	// with the future, kill included.
+	let Some(_seat) = FlightSeat::take(&b3.hex()) else {
+		drain(body).await;
+		let acked = read_acked(&b3).map(|(a, _)| a).unwrap_or(0);
+		return answer(StatusCode::CONFLICT, false, acked, None);
+	};
+
+	// Open for resume: acked is what the sidecar vouches for AND the part
+	// can back — a torn append left bytes past the sidecar (cut off), a
+	// sidecar past its part vouches for nothing, a sidecar with no part is
+	// stale (the boot sweep, or a wiped slate).
+	let part = slice_part(&b3);
+	let (acked, total) = match std::fs::metadata(&part) {
+		Ok(md) => {
+			let (acked, total) = read_acked(&b3).unwrap_or((0, slice.size));
+			(acked.min(md.len()), total)
+		},
+		Err(_) => {
+			std::fs::remove_file(slice_off(&b3)).ok();
+			(0, slice.size)
+		},
+	};
+	if total != slice.size {
+		drain(body).await;
+		return Err((
+			StatusCode::BAD_REQUEST,
+			format!(
+				"You said {} bytes, but this one started as {total} — it can't be both.",
+				slice.size
+			),
+		));
+	}
+	if slice.offset != acked {
+		drain(body).await;
+		return answer(StatusCode::CONFLICT, false, acked, None);
+	}
+
+	// The append: stream to the part, never a whole body in memory. The
+	// sidecar only advances after the fsync — any failure from here leaves
+	// bytes past it, which the next opener cuts back off.
+	let mut file = tokio::fs::OpenOptions::new()
+		.create(true)
+		.write(true)
+		.open(&part)
+		.await
+		.map_err(|e| {
+			(
+				StatusCode::INTERNAL_SERVER_ERROR,
+				format!("Create error: {e}"),
+			)
+		})?;
+	file.set_len(acked).await.map_err(|e| {
+		(
+			StatusCode::INTERNAL_SERVER_ERROR,
+			format!("Truncate error: {e}"),
+		)
+	})?;
+	file
+		.seek(std::io::SeekFrom::Start(acked))
+		.await
+		.map_err(|e| {
+			(
+				StatusCode::INTERNAL_SERVER_ERROR,
+				format!("Seek error: {e}"),
+			)
+		})?;
+	let mut wrote = 0u64;
+	let mut over = false;
+	let mut stream = body.into_data_stream();
+	while let Some(chunk) = stream.next().await {
+		let chunk = chunk.map_err(|e| {
+			(
+				StatusCode::BAD_REQUEST,
+				format!("Couldn't read the upload: {e}"),
+			)
+		})?;
+		if acked + wrote + chunk.len() as u64 > slice.size {
+			over = true;
+			break;
+		}
+		wrote += chunk.len() as u64;
+		file.write_all(&chunk).await.map_err(|e| {
+			(
+				StatusCode::INTERNAL_SERVER_ERROR,
+				format!("Write error: {e}"),
+			)
+		})?;
+	}
+	if over {
+		while let Some(Ok(_)) = stream.next().await {}
+		return Err((
+			StatusCode::BAD_REQUEST,
+			"That's more bytes than you said — nothing lands past the size.".into(),
+		));
+	}
+	file.sync_all().await.map_err(|e| {
+		(
+			StatusCode::INTERNAL_SERVER_ERROR,
+			format!("Sync error: {e}"),
+		)
+	})?;
+	let acked = acked + wrote;
+	write_acked(&b3, acked, slice.size)
+		.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Ack error: {e}")))?;
+	if acked < slice.size {
+		return answer(StatusCode::OK, false, acked, None);
+	}
+
+	// The last slice: the whole part must answer to its name — one code
+	// path with the batch door's verify (`store::land` rehashes and
+	// settles the write-once way).
+	let landing = {
+		let part = part.clone();
+		tokio::task::spawn_blocking(move || store::land(&part, &b3))
+			.await
+			.map_err(|e| {
+				(
+					StatusCode::INTERNAL_SERVER_ERROR,
+					format!("Land error: {e}"),
+				)
+			})?
+	};
+	let landing = match landing {
+		Ok(l) => Some(l),
+		// The land dropped the lying part; the sidecar goes with it — a
+		// clean slate, and the caller starts the blob over
+		Err(why) => {
+			std::fs::remove_file(slice_off(&b3)).ok();
+			return answer(StatusCode::OK, false, 0, Some(why));
+		},
+	};
+	let recorded = record_landed(
+		&db,
+		&user_claims.user,
+		&arrival,
+		b3,
+		String::new(),
+		&landing,
+	)
+	.await?;
+	std::fs::remove_file(slice_off(&b3)).ok();
+	if !recorded {
+		return answer(StatusCode::OK, false, 0, Some(LEFT_MEANWHILE.into()));
+	}
+
+	// The lane's promise, like the batch door's: durable before the answer
+	// says "landed" — and the same one-row log and nudge, for one blob
+	db.read().unwrap().persist_barrier();
+	crate::serve::conf().notify_saved();
+	log_actor_id_bytes("media_ingest_blob", ip.0, &user_claims.user, 1, slice.size);
+	crate::db::probe::nudge();
+	tx_resource.send("ingest/blobs".into()).ok();
+	answer(StatusCode::OK, true, slice.size, None)
 }
 
 #[derive(Deserialize)]
@@ -620,6 +972,35 @@ mod tests {
 		.expect("the journal should be accepted")
 	}
 
+	/// One ask at the sliced door, the client's shape: raw bytes at an
+	/// offset, the total in the query, the run on the header.
+	async fn post_slice(
+		db: &LockedAtomic<DB>,
+		as_user: &str,
+		hash: &str,
+		size: u64,
+		offset: u64,
+		bytes: &[u8],
+		run: Option<&str>,
+	) -> Result<(StatusCode, BlobOut), (StatusCode, String)> {
+		let mut headers = axum::http::HeaderMap::new();
+		if let Some(run) = run {
+			headers.insert("x-batch", run.parse().unwrap());
+		}
+		blob_slice(
+			Extension(db.clone()),
+			Extension(user(as_user)),
+			Extension(resource_tx()),
+			test_ip(),
+			Path(hash.to_string()),
+			Query(SliceIn { size, offset }),
+			headers,
+			Body::from(bytes.to_vec()),
+		)
+		.await
+		.map(|(status, Json(v))| (status, v))
+	}
+
 	/// Anchored means on record. Bytes in the store with no record — a land
 	/// whose add never came — are asked for again, and the re-send is what
 	/// gets them their record back (MEDIA-4's other half: an orphan heals
@@ -709,6 +1090,304 @@ mod tests {
 		.err()
 		.map(|(s, _)| s);
 		assert_eq!(err, Some(StatusCode::FORBIDDEN));
+
+		let err = post_slice(&db, "public", &hex_of(b"x"), 1, 0, b"x", None)
+			.await
+			.err()
+			.map(|(s, _)| s);
+		assert_eq!(err, Some(StatusCode::FORBIDDEN));
+	}
+
+	/// The sliced lane whole: slices in order, the resume key on disk
+	/// between them, and the last slice landing the verified blob — a
+	/// `kept` record with its run kept as `arrival.batch`, the part and
+	/// sidecar gone.
+	#[tokio::test]
+	async fn slices_land_in_order_and_the_resume_key_cleans_up() {
+		let db = new_db();
+		let data = b"sliced: one blob, three slices".to_vec();
+		let size = data.len() as u64;
+		let hex = hex_of(&data);
+		let b3: BlobHash = hex.parse().unwrap();
+		let run = "ingest_t1h69s_slice0";
+
+		let (status, out) = post_slice(&db, "keeper", &hex, size, 0, &data[..10], Some(run))
+			.await
+			.unwrap();
+		assert_eq!(
+			(status, out.landed, out.offset),
+			(StatusCode::OK, false, 10)
+		);
+		assert!(
+			slice_part(&b3).exists() && slice_off(&b3).exists(),
+			"the resume key lives between slices"
+		);
+		assert_eq!(read_acked(&b3), Some((10, size)));
+
+		let (_, out) = post_slice(&db, "keeper", &hex, size, 10, &data[10..20], Some(run))
+			.await
+			.unwrap();
+		assert_eq!((out.landed, out.offset), (false, 20));
+		let (_, out) = post_slice(&db, "keeper", &hex, size, 20, &data[20..], Some(run))
+			.await
+			.unwrap();
+		assert_eq!((out.landed, out.offset), (true, size));
+
+		assert_eq!(fs::read(store::path(&b3)).unwrap(), data, "whole, verified");
+		assert!(
+			!slice_part(&b3).exists() && !slice_off(&b3).exists(),
+			"nothing half-anything left behind"
+		);
+		let db = db.read().unwrap();
+		let media = db.get_by_hash(&b3).expect("a record was born");
+		let media = media.read().unwrap();
+		assert!(!DB::on_the_counter(&media), "kept: born off the counter");
+		assert!(db.is_owner(media.id, "keeper"));
+		let arrival = media.arrival.as_ref().expect("the provenance fact");
+		assert_eq!(arrival.batch, run, "the run rode X-Batch and was kept");
+	}
+
+	/// The whole resume story is one answer: a slice at the wrong offset is
+	/// told where to pick up (409 + acked), and sending from there lands.
+	#[tokio::test]
+	async fn a_wrong_offset_answers_where_to_pick_up() {
+		let db = new_db();
+		let data = b"sliced: resync me".to_vec();
+		let size = data.len() as u64;
+		let hex = hex_of(&data);
+		let b3: BlobHash = hex.parse().unwrap();
+
+		post_slice(&db, "keeper", &hex, size, 0, &data[..5], None)
+			.await
+			.unwrap();
+		// A fresh run starts at 0, like the client does after a kill
+		let (status, out) = post_slice(&db, "keeper", &hex, size, 0, &data[..5], None)
+			.await
+			.unwrap();
+		assert_eq!(
+			(status, out.landed, out.offset),
+			(StatusCode::CONFLICT, false, 5),
+			"the 409 carries the acked offset"
+		);
+		// The client-shaped resync: seek there, send the rest
+		let (status, out) = post_slice(&db, "keeper", &hex, size, 5, &data[5..], None)
+			.await
+			.unwrap();
+		assert_eq!((status, out.landed), (StatusCode::OK, true));
+		assert_eq!(fs::read(store::path(&b3)).unwrap(), data);
+	}
+
+	/// Idempotent by content address: after the blob landed, any re-POST —
+	/// whatever its offset or body — answers landed and moves nothing. And
+	/// bytes in the store with no record (an orphan) get their record on
+	/// the re-send, exactly like the batch door.
+	#[tokio::test]
+	async fn reposting_after_landed_is_a_noop_and_heals_orphans() {
+		let db = new_db();
+		let data = b"sliced: send twice".to_vec();
+		let size = data.len() as u64;
+		let hex = hex_of(&data);
+		let b3: BlobHash = hex.parse().unwrap();
+		post_slice(&db, "keeper", &hex, size, 0, &data, None)
+			.await
+			.unwrap();
+		let id = db
+			.read()
+			.unwrap()
+			.get_by_hash(&b3)
+			.unwrap()
+			.read()
+			.unwrap()
+			.id;
+
+		// Nonsense offset and size, garbage body: still just "landed"
+		let (status, out) = post_slice(&db, "keeper", &hex, 999, 424242, b"whatever", None)
+			.await
+			.unwrap();
+		assert_eq!((status, out.landed), (StatusCode::OK, true));
+		assert_eq!(fs::read(store::path(&b3)).unwrap(), data, "nothing moved");
+		assert_eq!(
+			db.read()
+				.unwrap()
+				.get_by_hash(&b3)
+				.unwrap()
+				.read()
+				.unwrap()
+				.id,
+			id,
+			"the same record answers"
+		);
+
+		// An orphan — bytes anchored, no record — heals on a re-send here
+		let orphan_data = b"sliced: landed, never recorded";
+		let orphan = land(orphan_data);
+		let (status, out) = post_slice(
+			&db,
+			"keeper",
+			&orphan.hex(),
+			orphan_data.len() as u64,
+			0,
+			b"",
+			None,
+		)
+		.await
+		.unwrap();
+		assert_eq!((status, out.landed), (StatusCode::OK, true));
+		assert!(
+			db.read().unwrap().get_by_hash(&orphan).is_some(),
+			"on record now"
+		);
+	}
+
+	/// A finished part that doesn't answer to its name is refused with a
+	/// wiped slate: part and sidecar gone, the store untouched, no record —
+	/// and the next attempt starts clean at 0.
+	#[tokio::test]
+	async fn a_lying_final_slice_is_refused_and_the_slate_wiped() {
+		let db = new_db();
+		let data = b"sliced: what the wire carried".to_vec();
+		let size = data.len() as u64;
+		let lying = hex_of(b"sliced: what the caller promised");
+		let b3: BlobHash = lying.parse().unwrap();
+
+		post_slice(&db, "keeper", &lying, size, 0, &data[..9], None)
+			.await
+			.unwrap();
+		let (status, out) = post_slice(&db, "keeper", &lying, size, 9, &data[9..], None)
+			.await
+			.unwrap();
+		assert_eq!(status, StatusCode::OK);
+		assert!(!out.landed);
+		assert!(
+			out
+				.refused
+				.as_deref()
+				.is_some_and(|w| w.contains("refusing")),
+			"the start-over answer names itself: {:?}",
+			out.refused
+		);
+		assert!(
+			!slice_part(&b3).exists() && !slice_off(&b3).exists(),
+			"the slate is wiped"
+		);
+		assert!(
+			!store::path(&b3).exists(),
+			"nothing lands under a lying name"
+		);
+		assert!(db.read().unwrap().get_by_hash(&b3).is_none(), "no record");
+
+		// Starting over is clean: the next first slice appends at 0
+		let (status, out) = post_slice(&db, "keeper", &lying, size, 0, &data[..4], None)
+			.await
+			.unwrap();
+		assert_eq!((status, out.landed, out.offset), (StatusCode::OK, false, 4));
+	}
+
+	/// A kill mid-write leaves bytes past the sidecar — a torn append. The
+	/// next opener cuts the part back to what was acked, so the resend of
+	/// that slice lands whole instead of poisoning the final verify.
+	#[tokio::test]
+	async fn a_torn_append_is_cut_back_to_what_was_acked() {
+		let db = new_db();
+		let data = b"sliced: torn tail, honest end".to_vec();
+		let size = data.len() as u64;
+		let hex = hex_of(&data);
+		let b3: BlobHash = hex.parse().unwrap();
+
+		post_slice(&db, "keeper", &hex, size, 0, &data[..12], None)
+			.await
+			.unwrap();
+		// The kill: bytes hit the part after the last fsynced ack
+		let mut torn = fs::read(slice_part(&b3)).unwrap();
+		torn.extend_from_slice(b"GARBAGE");
+		fs::write(slice_part(&b3), &torn).unwrap();
+
+		// The resend of the same slice from the acked offset lands whole
+		let (_, out) = post_slice(&db, "keeper", &hex, size, 12, &data[12..], None)
+			.await
+			.unwrap();
+		assert!(out.landed, "the torn tail was cut, not verified");
+		assert_eq!(fs::read(store::path(&b3)).unwrap(), data);
+	}
+
+	/// Two writers, one part: the loser is answered coherently — 409 and
+	/// the acked offset — and never interleaves a byte.
+	#[tokio::test]
+	async fn a_second_writer_is_answered_not_interleaved() {
+		let db = new_db();
+		let data = b"sliced: one hand only".to_vec();
+		let size = data.len() as u64;
+		let hex = hex_of(&data);
+		let b3: BlobHash = hex.parse().unwrap();
+
+		post_slice(&db, "keeper", &hex, size, 0, &data[..7], None)
+			.await
+			.unwrap();
+		// The first writer holds the seat across its await points
+		let seat = FlightSeat::take(&hex).expect("the seat is free");
+		let (status, out) = post_slice(&db, "keeper", &hex, size, 7, &data[7..], None)
+			.await
+			.unwrap();
+		assert_eq!(
+			(status, out.landed, out.offset),
+			(StatusCode::CONFLICT, false, 7),
+			"the loser hears where things stand, nothing more"
+		);
+		assert_eq!(
+			fs::read(slice_part(&b3)).unwrap(),
+			data[..7],
+			"not a byte interleaved"
+		);
+		drop(seat);
+		let (_, out) = post_slice(&db, "keeper", &hex, size, 7, &data[7..], None)
+			.await
+			.unwrap();
+		assert!(out.landed, "the seat freed, the send finishes");
+		assert_eq!(fs::read(store::path(&b3)).unwrap(), data);
+	}
+
+	/// Nonsense is refused flat: a zero size, more bytes than the size has
+	/// room for, a size that disagrees with the one the part started with.
+	#[tokio::test]
+	async fn nonsense_sizes_are_refused_flat() {
+		let db = new_db();
+		let data = b"sliced: nonsense".to_vec();
+		let hex = hex_of(&data);
+		let b3: BlobHash = hex.parse().unwrap();
+
+		let err = post_slice(&db, "keeper", &hex, 0, 0, &data, None).await;
+		assert_eq!(
+			err.err().map(|(s, _)| s),
+			Some(StatusCode::BAD_REQUEST),
+			"a zero size"
+		);
+
+		let err = post_slice(&db, "keeper", &hex, 4, 0, &data, None).await;
+		assert_eq!(
+			err.err().map(|(s, _)| s),
+			Some(StatusCode::BAD_REQUEST),
+			"an overshoot"
+		);
+		assert_eq!(
+			read_acked(&b3),
+			None,
+			"nothing acked for bytes that never should have landed"
+		);
+
+		let size = data.len() as u64;
+		post_slice(&db, "keeper", &hex, size, 0, &data[..4], None)
+			.await
+			.unwrap();
+		let err = post_slice(&db, "keeper", &hex, size + 5, 4, &data[4..], None).await;
+		assert_eq!(
+			err.err().map(|(s, _)| s),
+			Some(StatusCode::BAD_REQUEST),
+			"a size that disagrees with the part's recorded total"
+		);
+
+		// And a bad name, for completeness: not hex, no door
+		let err = post_slice(&db, "keeper", "not-a-hash", 4, 0, b"aaaa", None).await;
+		assert_eq!(err.err().map(|(s, _)| s), Some(StatusCode::BAD_REQUEST));
 	}
 
 	/// A landed batch births `kept` records: owned by the caller, bytes in

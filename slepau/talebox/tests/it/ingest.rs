@@ -62,17 +62,23 @@ pub(crate) struct Dacru {
 	drains: [Option<JoinHandle<()>>; 2],
 }
 
-pub(crate) fn dacru_at(data: &Path, dir: &Path) -> Dacru {
+pub(crate) fn dacru_at(data: &Path, dir: &Path) -> Dacru { dacru_with(data, dir, &[]) }
+
+/// [`dacru_at`] with extra env — the sliced door's test seam rides here
+/// (`INGEST_SLICE_BYTES`), set on the child the way a shell would.
+pub(crate) fn dacru_with(data: &Path, dir: &Path, extra: &[(&str, String)]) -> Dacru {
 	// The re-exec, via the harness (docs/dedup_2026-08-30.md 2.19).
-	let mut child = node::sidecar("ingest::dacru_child", &[
+	let mut envs = vec![
 		("IT_DACRU_DATA", data.to_string_lossy().into_owned()),
 		("IT_DACRU_DIR", dir.to_string_lossy().into_owned()),
-	])
-	.stdin(Stdio::null())
-	.stdout(Stdio::piped())
-	.stderr(Stdio::piped())
-	.spawn()
-	.expect("dacru to start");
+	];
+	envs.extend(extra.iter().map(|(k, v)| (*k, v.clone())));
+	let mut child = node::sidecar("ingest::dacru_child", &envs)
+		.stdin(Stdio::null())
+		.stdout(Stdio::piped())
+		.stderr(Stdio::piped())
+		.spawn()
+		.expect("dacru to start");
 	let out = Arc::new(Mutex::new(String::new()));
 	let drains = [
 		child.stdout.take().map(|p| drain(p, out.clone())),
@@ -714,6 +720,104 @@ fn a_kill_9_mid_send_resumes_to_a_whole_store() {
 	assert_kept(&db, &expected, node::SUPER.0);
 	let tree = TreeView::of(&db);
 	assert_eq!(tree.files_under(&tree.base(&root)), files.len());
+}
+
+/// The sliced door's gate (docs/anchor.md §ingest, rung 4): a file bigger
+/// than one request's worth crosses in bounded slices, and a kill -9
+/// mid-file is answered by running again — the second run picks up at the
+/// node's acked offset instead of starting the file over.
+#[test]
+fn a_kill_9_mid_big_file_picks_up_where_it_left_off() {
+	let mut box_ = Spawn::new("ingest", "sliced").start();
+	let cookie = node::super_cookie(&box_);
+
+	let scratch = TmpDir::new("ingest", "sliced_home");
+	let root = scratch.join("home");
+	fs::create_dir_all(&root).unwrap();
+	// One "big" file (per the shrunk slice below) beside a small one: the
+	// batch lands first, the bulk fills in behind
+	let small = b"a note beside the movie\n".to_vec();
+	put(&root, "note.txt", &small);
+	let big: Vec<u8> = (0..4u32 * 1024 * 1024)
+		.map(|i| (i * 31 % 251) as u8)
+		.collect();
+	put(&root, "movie.bin", &big);
+	let big_hex = hex_of(&big);
+	let root = root.canonicalize().unwrap();
+	let data = scratch.join("dacru");
+	sign_in(&data, &box_, &cookie);
+
+	// 64 KiB slices: the 4 MiB file is 64 requests, each fsynced on the
+	// node — a wide-open window to die in, and to resume from
+	let slice = [("INGEST_SLICE_BYTES", "65536".to_string())];
+	let off_file = box_.file(&format!("media/ingest_{big_hex}.off"));
+	let part_file = box_.file(&format!("media/ingest_{big_hex}.part"));
+	let mut dacru = dacru_with(&data, &root, &slice);
+	let acked = poll(RUN, Duration::from_millis(5), || {
+		dacru.assert_alive();
+		let acked: u64 = fs::read_to_string(&off_file)
+			.ok()?
+			.split_whitespace()
+			.next()?
+			.parse()
+			.ok()?;
+		(acked > 0).then_some(acked)
+	})
+	.expect("slices should start landing");
+	let out = dacru.kill9();
+
+	// The evidence the rerun resumes rather than restarts: the part is on
+	// disk with a nonzero acked offset vouched for, and the blob is not in
+	// the store yet
+	assert!(acked > 0, "something was acked before the kill:\n{out}");
+	assert!(part_file.exists(), "the part stays for the resume:\n{out}");
+	assert!(
+		store_blobs(&box_).iter().all(|(name, _)| name != &big_hex),
+		"the kill landed mid-file, or this window is too small:\n{out}"
+	);
+
+	// Resume is just running again — and it says it picked up
+	let (ok, out) = dacru_with(&data, &root, &slice).wait_out();
+	assert!(ok, "the resume finishes clean:\n{out}");
+	assert!(
+		out.contains("picking up at"),
+		"the second run resumed the big file, not restarted it:\n{out}"
+	);
+
+	// Whole and verified in the store, no half-anything left behind
+	let blobs = store_blobs(&box_);
+	assert!(
+		blobs.iter().any(|(name, _)| name == &big_hex),
+		"the movie landed whole:\n{out}"
+	);
+	for (name, path) in &blobs {
+		assert_eq!(
+			&hex_of(&fs::read(path).unwrap()),
+			name,
+			"{name} holds what its address says"
+		);
+	}
+	assert!(
+		stray_parts(&box_).is_empty(),
+		"no half-landed garbage: {:?}",
+		stray_parts(&box_)
+	);
+	assert!(
+		!part_file.exists() && !off_file.exists(),
+		"the resume key cleaned up after itself"
+	);
+
+	// And the records: kept, run-stamped, the tree naming both files
+	box_.shut_down();
+	let db = media_db(&box_);
+	let receipt_bytes = fs::read(run_dir(&data).join("receipt.txt")).unwrap();
+	let mut expected: HashMap<String, Vec<u8>> = HashMap::new();
+	expected.insert(hex_of(&small), small);
+	expected.insert(big_hex, big);
+	expected.insert(hex_of(&receipt_bytes), receipt_bytes);
+	assert_kept(&db, &expected, node::SUPER.0);
+	let tree = TreeView::of(&db);
+	assert_eq!(tree.files_under(&tree.base(&root)), 2, "both files filed");
 }
 
 /// Gate line 4: a blob whose bytes stopped matching their recorded hash —

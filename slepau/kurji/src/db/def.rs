@@ -1646,9 +1646,10 @@ fn older_than(entry: &std::fs::DirEntry, since: SystemTime) -> bool {
 		.is_ok_and(|at| at < since)
 }
 
-/// Reaps `*.part` leftovers from uploads that crashed mid-stream — the
-/// ones written before `since`. Top level only — that's where uploads
-/// stage — so it stays cheap at any blob-store size.
+/// Reaps `*.part` leftovers from uploads that crashed mid-stream — and
+/// the sliced door's `*.off` sidecars, which vouch for parts that die
+/// with them — the ones written before `since`. Top level only — that's
+/// where uploads stage — so it stays cheap at any blob-store size.
 pub fn clean_parts(since: SystemTime) {
 	clean_parts_in(Path::new(MEDIA_FOLDER.as_str()), since)
 }
@@ -1658,7 +1659,11 @@ pub fn clean_parts_in(folder: &Path, since: SystemTime) {
 	};
 	for entry in entries.flatten() {
 		let name = entry.file_name();
-		if name.to_str().is_some_and(|n| n.ends_with(".part")) && older_than(&entry, since) {
+		if name
+			.to_str()
+			.is_some_and(|n| n.ends_with(".part") || n.ends_with(".off"))
+			&& older_than(&entry, since)
+		{
 			info!(
 				"Removing leftover partial upload '{}'",
 				name.to_string_lossy()
@@ -2773,8 +2778,10 @@ mod test {
 		let dir = test_env::TmpDir::new("media_sweep", "young");
 		let old = dir.join("old_artifact");
 		let old_part = dir.join("old.part");
+		let old_off = dir.join("old.off");
 		std::fs::write(&old, b"stale").unwrap();
 		std::fs::write(&old_part, b"stale").unwrap();
+		std::fs::write(&old_off, b"3 9").unwrap();
 		// mtimes come off the kernel's coarse clock: a comfortable gap on
 		// both sides of the line, so old is old and young is young
 		std::thread::sleep(std::time::Duration::from_millis(50));
@@ -2782,17 +2789,19 @@ mod test {
 		std::thread::sleep(std::time::Duration::from_millis(50));
 		let young = dir.join("young_artifact");
 		let young_part = dir.join("young.part");
+		let young_off = dir.join("young.off");
 		std::fs::write(&young, b"live").unwrap();
 		std::fs::write(&young_part, b"live").unwrap();
+		std::fs::write(&young_off, b"3 9").unwrap();
 
-		// The upload staging sweep: parts only, by age
+		// The upload staging sweep: parts and their sidecars only, by age
 		clean_parts_in(&dir, since);
 		assert!(
-			!old_part.exists(),
-			"a leftover from before the sweep began is reaped"
+			!old_part.exists() && !old_off.exists(),
+			"a leftover from before the sweep began is reaped, sidecar too"
 		);
 		assert!(
-			young_part.exists(),
+			young_part.exists() && young_off.exists(),
 			"a part written since is someone's live upload"
 		);
 		assert!(old.exists() && young.exists(), "parts only");

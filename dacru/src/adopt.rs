@@ -457,6 +457,7 @@ pub fn run_with(data: &Path, dir: &Path, undo: bool, mount: Option<PathBuf>) -> 
 		&entries,
 		true,
 		&gate,
+		send::slice_bytes(),
 	)) {
 		Ok(stats) => stats,
 		Err(why) => {

@@ -450,6 +450,7 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 				&entries,
 				false,
 				&gate,
+				send::slice_bytes(),
 			))?;
 			if stats.refused.is_empty() {
 				told.remove(root);

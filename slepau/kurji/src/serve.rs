@@ -340,6 +340,15 @@ fn user_routes(prefix: &str) -> Router {
 			post(ingest::blobs)
 				.layer((DefaultBodyLimit::max(200 * 1024 * 1024), media_timeout())),
 		)
+		// …and one blob in slices — the resumable lane for what outgrows a
+		// batch. A slice is one batch's worth at most (clients cut at
+		// 128MB), plus headroom — still far under nginx's cap, which is the
+		// point: every slice fits the doors we already have.
+		.route(
+			&format!("{prefix}/ingest/blob/{{hash}}"),
+			post(ingest::blob_slice)
+				.layer((DefaultBodyLimit::max(129 * 1024 * 1024), media_timeout())),
+		)
 		.route(
 			&format!("{prefix}/ingest/tree"),
 			post(ingest::tree).layer(short_timeout()),

@@ -1,7 +1,7 @@
 //! Batched uploads for the ingest doors (`docs/anchor.md` §ingest, M1).
 //!
 //! The core grows batching as a core feature — 300k HTTP roundtrips is
-//! not a plan. Three doors, all under the logged-in token:
+//! not a plan. Four doors, all under the logged-in token:
 //!
 //! - `have` — hashes in, the missing set out, ≤[`MAX_HASHES`] per ask.
 //! - `send_blobs` — the missing content, coalesced into multipart
@@ -9,6 +9,9 @@
 //!   already has comes back `landed` (idempotent by content address), and
 //!   a request the door caps whole (413) comes back all-`refused`
 //!   ([`TOO_BIG`]) — an answer to keep going past, never a dead run.
+//! - `send_blob_sliced` — one blob too big for a batch, crossed through
+//!   its own door ([`BLOB`]) in bounded slices; a kill resumes at the
+//!   node's acked offset (a 409 answers where to pick up).
 //! - `tree` — the manifest's entries upserted under `hosts/<host>/…`,
 //!   ≤[`MAX_HASHES`] per call.
 //!
@@ -35,6 +38,8 @@ use serde::{Deserialize, Serialize};
 /// Where the doors are on a monolithic node, like `conn::MEDIA_POST`
 pub const HAVE: &str = "/kurji/ingest/have";
 pub const BLOBS: &str = "/kurji/ingest/blobs";
+/// One blob in slices: `POST {BLOB}/<hash>?size=…&offset=…`, raw bytes
+pub const BLOB: &str = "/kurji/ingest/blob";
 pub const TREE: &str = "/kurji/ingest/tree";
 
 /// Blob bytes per request. Parts add ~150 bytes of framing each, so even
@@ -130,8 +135,9 @@ pub struct TreeEntry {
 }
 
 /// Splits blobs into requests: each batch holds ≤[`MAX_PARTS`] parts and
-/// ≤[`MAX_BYTES`] of content — except a single blob bigger than the bound,
-/// which gets a request of its own.
+/// ≤[`MAX_BYTES`] of content. Feed it what [`plan`] calls small — a blob
+/// bigger than the bound would get a request of its own here, which is
+/// exactly the request the door caps.
 pub fn split(blobs: impl IntoIterator<Item = Blob>) -> Vec<Vec<Blob>> {
 	let mut out: Vec<Vec<Blob>> = Vec::new();
 	let mut batch: Vec<Blob> = Vec::new();
@@ -148,6 +154,27 @@ pub fn split(blobs: impl IntoIterator<Item = Blob>) -> Vec<Vec<Blob>> {
 		out.push(batch);
 	}
 	out
+}
+
+/// The send's whole shape, one partition ahead of the wire.
+pub struct Plan {
+	/// Multipart batches, [`split`]'s bounds — the coalescing lane
+	pub batches: Vec<Vec<Blob>>,
+	/// Everything bigger than one request's worth — the sliced door's list
+	pub big: Vec<Blob>,
+}
+
+/// Partitions blobs by `cap` — one request's worth, [`MAX_BYTES`] in
+/// production — then batches the small side. The big side crosses through
+/// [`send_blob_sliced`]: a blob the multipart door could only cap whole
+/// (413) lands fine as slices, so nothing rides alone into a wall anymore.
+pub fn plan(blobs: impl IntoIterator<Item = Blob>, cap: u64) -> Plan {
+	let (big, small): (Vec<Blob>, Vec<Blob>) =
+		blobs.into_iter().partition(|b| b.size > cap);
+	Plan {
+		batches: split(small),
+		big,
+	}
 }
 
 /// One multipart request, ready to POST
@@ -229,14 +256,23 @@ mod wire {
 
 	/// A call that didn't land: the node's status when it answered at all —
 	/// so a caller can treat one answer (a 413 on blobs) as refusals — or
-	/// `None` for weather: timeouts, dial failures, a run of 5xx.
+	/// `None` for weather: timeouts, dial failures, a run of 5xx. `body` is
+	/// the raw answer when there was one — a 409 on the sliced door carries
+	/// where to pick up.
 	struct CallErr {
 		status: Option<u16>,
 		why: String,
+		body: String,
 	}
 
 	impl CallErr {
-		fn weather(why: String) -> Self { Self { status: None, why } }
+		fn weather(why: String) -> Self {
+			Self {
+				status: None,
+				why,
+				body: String::new(),
+			}
+		}
 	}
 
 	/// One request end to end: POST, bounded retries with backoff, and the
@@ -266,19 +302,22 @@ mod wire {
 				Ok(Ok((status, text))) if (200..300).contains(&status) => return Ok(text),
 				Ok(Ok((status, text))) if status < 500 => {
 					let reason = text.trim();
+					let why = if reason.is_empty() {
+						format!("the node answered {status}")
+					} else {
+						format!("{status}: {reason}")
+					};
 					return Err(CallErr {
 						status: Some(status),
-						why: if reason.is_empty() {
-							format!("the node answered {status}")
-						} else {
-							format!("{status}: {reason}")
-						},
+						why,
+						body: text,
 					});
 				},
 				Ok(Ok((status, _))) => {
 					last = CallErr {
 						status: Some(status),
 						why: format!("the node answered {status}"),
+						body: String::new(),
 					}
 				},
 				Ok(Err(why)) => last = CallErr::weather(why),
@@ -374,6 +413,117 @@ mod wire {
 		Ok(reply)
 	}
 
+	/// Sends one blob through the sliced door ([`BLOB`]): raw slices of
+	/// ≤`slice` bytes each, one in memory at a time, `offset` naming where
+	/// the bytes go. The node's answer is the truth about progress — an
+	/// append comes back with the new acked offset, a 409 with the offset
+	/// to pick up at (ask-by-sending: a resumed file's first slice at 0
+	/// learns where it left off and seeks there), `landed` ends it, and a
+	/// `refused` (the finished bytes didn't answer to their name) becomes a
+	/// [`Refusal`] so the caller starts the blob over clean. A slice the
+	/// door caps (413) is refused [`TOO_BIG`] like a capped batch — slices
+	/// are cut under every cap, so it shouldn't happen, but the answer
+	/// exists. `on_resume` hears the offset when the node already held part
+	/// of this blob — the caller's one warm line.
+	pub async fn send_blob_sliced(
+		cfg: &Config,
+		token: Option<&str>,
+		run: Option<&str>,
+		blob: &Blob,
+		slice: u64,
+		mut on_resume: impl FnMut(u64),
+	) -> Result<BlobsReply, String> {
+		use std::io::{Read, Seek, SeekFrom};
+
+		#[derive(Default, Deserialize)]
+		#[serde(default)]
+		struct Reply {
+			landed: bool,
+			offset: u64,
+			refused: Option<String>,
+		}
+		let refusal = |why: String| BlobsReply {
+			landed: Vec::new(),
+			refused: vec![Refusal {
+				hash: blob.hash.clone(),
+				why,
+			}],
+		};
+		let mut file = match std::fs::File::open(&blob.path) {
+			Ok(f) => f,
+			Err(err) => return Ok(refusal(format!("couldn't read it here: {err}"))),
+		};
+		let slice = slice.max(1);
+		let headers = stamp(run);
+		let mut offset = 0u64;
+		let mut appended = false;
+		// Consecutive 409s without an append land somewhere: a node that
+		// keeps moving the mark is answering nonsense, not resuming
+		let mut stubborn = 0u32;
+		loop {
+			let len = slice.min(blob.size - offset);
+			let mut bytes = vec![0u8; len as usize];
+			let read = file
+				.seek(SeekFrom::Start(offset))
+				.and_then(|_| file.read_exact(&mut bytes));
+			if let Err(err) = read {
+				// Turned unreadable (or shorter) since it was hashed — a local
+				// refusal, like [`send_blobs`]'s, never a dead run
+				return Ok(refusal(format!("couldn't read it here: {err}")));
+			}
+			let endpoint = format!("{BLOB}/{}?size={}&offset={offset}", blob.hash, blob.size);
+			let posted = call(
+				cfg,
+				&endpoint,
+				token,
+				&headers,
+				"application/octet-stream",
+				bytes,
+			)
+			.await;
+			match posted {
+				Ok(text) => {
+					let reply: Reply = serde_json::from_str(&text).map_err(garbled)?;
+					if let Some(why) = reply.refused {
+						return Ok(refusal(why));
+					}
+					if reply.landed {
+						return Ok(BlobsReply {
+							landed: vec![blob.hash.clone()],
+							refused: Vec::new(),
+						});
+					}
+					if reply.offset > blob.size {
+						return Err(garbled(()));
+					}
+					stubborn = 0;
+					appended = true;
+					offset = reply.offset;
+				},
+				// The door capped one slice — an answer about size, like the
+				// batch door's, and just as final for this blob
+				Err(e) if e.status == Some(413) => return Ok(refusal(TOO_BIG.into())),
+				// Not where the node is: the answer says where to pick up —
+				// the whole resume/discovery story
+				Err(e) if e.status == Some(409) => {
+					let reply: Reply = serde_json::from_str(&e.body).map_err(garbled)?;
+					if reply.offset > blob.size {
+						return Err(garbled(()));
+					}
+					stubborn += 1;
+					if stubborn >= TRIES {
+						return Err("the node kept disagreeing about where we were".into());
+					}
+					if !appended && offset == 0 && reply.offset > 0 {
+						on_resume(reply.offset);
+					}
+					offset = reply.offset;
+				},
+				Err(e) => return Err(e.why),
+			}
+		}
+	}
+
 	/// Upserts tree entries under `hosts/<host>/…`, ≤[`MAX_HASHES`] per
 	/// call. Returns `(created, updated)` summed over the calls. `run`
 	/// stamps the calls like the others'.
@@ -417,60 +567,85 @@ mod wire {
 		use std::{
 			io::{Read, Write},
 			net::TcpListener,
+			sync::{Arc, Mutex},
 		};
 
 		use super::*;
 
-		/// A one-answer door: reads a whole request, answers `status` and
-		/// `body`, and goes away — enough wire for one POST.
-		fn door(status: u16, body: &'static str) -> Config {
+		/// A scripted door: answers in order, one connection per ask, and
+		/// keeps each request's path and body for the asserts — dacru's
+		/// `Door`, shrunk to what these tests read.
+		#[allow(clippy::type_complexity)]
+		fn script_door(
+			script: Vec<(u16, &'static str)>,
+		) -> (Config, Arc<Mutex<Vec<(String, Vec<u8>)>>>) {
 			let listener = TcpListener::bind("127.0.0.1:0").unwrap();
 			let port = listener.local_addr().unwrap().port();
+			let asked = Arc::new(Mutex::new(Vec::new()));
+			let asked_ = asked.clone();
 			std::thread::spawn(move || {
-				let Ok((mut stream, _)) = listener.accept() else {
-					return;
-				};
-				// The head, then exactly the body it announces, so the
-				// client's write never sees a reset before its read
-				let mut raw = Vec::new();
-				let mut chunk = [0u8; 4096];
-				let body_len = loop {
-					let n = stream.read(&mut chunk).unwrap_or(0);
-					if n == 0 {
-						break 0;
+				for (status, body) in script {
+					let Ok((mut stream, _)) = listener.accept() else {
+						return;
+					};
+					// The head, then exactly the body it announces, so the
+					// client's write never sees a reset before its read
+					let mut raw = Vec::new();
+					let mut chunk = [0u8; 4096];
+					let (path, body_len) = loop {
+						let n = stream.read(&mut chunk).unwrap_or(0);
+						if n == 0 {
+							break (String::new(), 0);
+						}
+						raw.extend_from_slice(&chunk[..n]);
+						if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+							let head = String::from_utf8_lossy(&raw[..end]).into_owned();
+							let want: usize = head
+								.lines()
+								.find_map(|l| {
+									l.split_once(':')
+										.filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+								})
+								.and_then(|(_, v)| v.trim().parse().ok())
+								.unwrap_or(0);
+							let path = head
+								.lines()
+								.next()
+								.and_then(|l| l.split_whitespace().nth(1))
+								.unwrap_or("?")
+								.to_string();
+							raw.drain(..end + 4);
+							break (path, want.saturating_sub(raw.len()));
+						}
+					};
+					let mut rest = vec![0u8; body_len];
+					if body_len > 0 {
+						stream.read_exact(&mut rest).ok();
 					}
-					raw.extend_from_slice(&chunk[..n]);
-					if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-						let head = String::from_utf8_lossy(&raw[..end]).into_owned();
-						let want: usize = head
-							.lines()
-							.find_map(|l| {
-								l.split_once(':')
-									.filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-							})
-							.and_then(|(_, v)| v.trim().parse().ok())
-							.unwrap_or(0);
-						break want.saturating_sub(raw.len() - end - 4);
-					}
-				};
-				let mut rest = vec![0u8; body_len];
-				if body_len > 0 {
-					stream.read_exact(&mut rest).ok();
+					raw.extend_from_slice(&rest);
+					asked_.lock().unwrap().push((path, raw));
+					let reply = format!(
+						"HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+						body.len()
+					);
+					stream.write_all(reply.as_bytes()).ok();
 				}
-				let reply = format!(
-					"HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-					body.len()
-				);
-				stream.write_all(reply.as_bytes()).ok();
 			});
-			Config {
+			let cfg = Config {
 				node: format!("http://127.0.0.1:{port}"),
 				stream: "/kurji/stream".into(),
 				brotli: false,
 				primary: false,
 				pocket: None,
 				connector: None,
-			}
+			};
+			(cfg, asked)
+		}
+
+		/// A one-answer door: reads a whole request, answers `status` and
+		/// `body`, and goes away — enough wire for one POST.
+		fn door(status: u16, body: &'static str) -> Config {
+			script_door(vec![(status, body)]).0
 		}
 
 		fn two_on_disk() -> (crate::test_env::TmpDir, Vec<Blob>) {
@@ -529,11 +704,139 @@ mod wire {
 				.expect_err("a 401 is not a per-blob refusal");
 			assert_eq!(why, "401: no key");
 		}
+
+		fn ten_on_disk() -> (crate::test_env::TmpDir, Blob) {
+			let dir = crate::test_env::TmpDir::new("client_batch", "sliced");
+			std::fs::write(dir.join("f"), b"0123456789").unwrap();
+			let blob = Blob {
+				hash: "ab".repeat(32),
+				size: 10,
+				path: dir.join("f"),
+			};
+			(dir, blob)
+		}
+
+		/// The slicing math on the wire: exact boundaries, the short last
+		/// slice, every byte riding exactly once — read off the door's own
+		/// record of what was asked and what each ask carried.
+		#[tokio::test]
+		async fn slices_cross_in_order_and_the_last_is_short() {
+			let (_dir, blob) = ten_on_disk();
+			let (cfg, asked) = script_door(vec![
+				(200, r#"{"landed":false,"offset":4}"#),
+				(200, r#"{"landed":false,"offset":8}"#),
+				(200, r#"{"landed":true,"offset":10}"#),
+			]);
+			let reply = send_blob_sliced(
+				&cfg,
+				Some("tok"),
+				Some("ingest_t1h69s_slice0"),
+				&blob,
+				4,
+				|_| panic!("nothing to resume on a fresh send"),
+			)
+			.await
+			.expect("the slices land");
+			assert_eq!(reply.landed, vec![blob.hash.clone()]);
+			assert!(reply.refused.is_empty());
+			let hash = &blob.hash;
+			let asked = asked.lock().unwrap();
+			assert_eq!(
+				asked.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(),
+				vec![
+					format!("{BLOB}/{hash}?size=10&offset=0"),
+					format!("{BLOB}/{hash}?size=10&offset=4"),
+					format!("{BLOB}/{hash}?size=10&offset=8"),
+				]
+			);
+			assert_eq!(
+				asked.iter().map(|(_, b)| b.as_slice()).collect::<Vec<_>>(),
+				vec![b"0123".as_slice(), b"4567", b"89"],
+				"every byte rides once, in order"
+			);
+		}
+
+		/// The resume story: the first slice asks by sending at 0, the 409
+		/// answers where to pick up, and the send seeks there and carries on
+		/// — with the one callback for the caller's warm line.
+		#[tokio::test]
+		async fn a_409_teaches_where_to_pick_up() {
+			let (_dir, blob) = ten_on_disk();
+			let (cfg, asked) = script_door(vec![
+				(409, r#"{"offset":6}"#),
+				(200, r#"{"landed":true,"offset":10}"#),
+			]);
+			let mut resumed = Vec::new();
+			let reply =
+				send_blob_sliced(&cfg, Some("tok"), None, &blob, 4, |at| resumed.push(at))
+					.await
+					.expect("the resync lands");
+			assert_eq!(reply.landed, vec![blob.hash.clone()]);
+			assert_eq!(resumed, vec![6], "the caller hears where it picked up");
+			let asked = asked.lock().unwrap();
+			assert_eq!(
+				asked.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(),
+				vec![
+					format!("{BLOB}/{}?size=10&offset=0", blob.hash),
+					format!("{BLOB}/{}?size=10&offset=6", blob.hash),
+				]
+			);
+			assert_eq!(
+				asked[1].1, b"6789",
+				"the second ask carries the bytes from the acked offset on"
+			);
+		}
+
+		/// The door's start-over answer — the finished bytes didn't answer to
+		/// their name — is a refusal for the caller's receipt, not an error.
+		#[tokio::test]
+		async fn a_refused_landing_is_a_refusal_not_an_error() {
+			let (_dir, blob) = ten_on_disk();
+			let (cfg, _) = script_door(vec![(
+				200,
+				r#"{"refused":"the stored bytes don't answer to that name"}"#,
+			)]);
+			let reply = send_blob_sliced(&cfg, Some("tok"), None, &blob, 4, |_| {})
+				.await
+				.expect("a refusal is an answer");
+			assert!(reply.landed.is_empty());
+			assert_eq!(
+				reply
+					.refused
+					.iter()
+					.map(|r| (r.hash.as_str(), r.why.as_str()))
+					.collect::<Vec<_>>(),
+				vec![(
+					blob.hash.as_str(),
+					"the stored bytes don't answer to that name"
+				)]
+			);
+		}
+
+		/// Slices are cut under every cap, so a 413 here shouldn't happen —
+		/// but if a door answers one anyway, the blob stays home the same way
+		/// a capped batch does: a named refusal, never a dead run.
+		#[tokio::test]
+		async fn a_capped_slice_is_the_same_old_refusal() {
+			let (_dir, blob) = ten_on_disk();
+			let (cfg, _) = script_door(vec![(413, "<html>entity too large</html>")]);
+			let reply = send_blob_sliced(&cfg, Some("tok"), None, &blob, 4, |_| {})
+				.await
+				.expect("a cap is an answer");
+			assert_eq!(
+				reply
+					.refused
+					.iter()
+					.map(|r| (r.hash.as_str(), r.why.as_str()))
+					.collect::<Vec<_>>(),
+				vec![(blob.hash.as_str(), TOO_BIG)]
+			);
+		}
 	}
 }
 
 #[cfg(feature = "conn")]
-pub use wire::{have, send_blobs, tree};
+pub use wire::{have, send_blob_sliced, send_blobs, tree};
 
 #[cfg(test)]
 mod tests {
@@ -610,22 +913,48 @@ mod tests {
 		assert_eq!(names, vec![vec!["aa", "bb", "cc"], vec!["dd"]]);
 	}
 
-	/// The door can still cap the lone rider (nginx's body limit answers
-	/// 413), which [`send_blobs`] turns into a refusal, never a dead run —
-	/// slicing it under the cap is the named upgrade.
+	/// Nothing rides alone into a wall anymore: the plan sends anything
+	/// bigger than one request's worth to the sliced door, and the smalls
+	/// still coalesce under the same bounds as ever.
 	#[test]
-	fn an_oversize_file_rides_alone() {
+	fn the_plan_sends_the_big_ones_to_the_sliced_door() {
 		const MB: u64 = 1024 * 1024;
-		let batches = split(vec![
-			blob("aa", 100 * MB),
-			blob("big", MAX_BYTES + 1),
-			blob("bb", 10 * MB),
-		]);
-		let names: Vec<Vec<&str>> = batches
+		let p = plan(
+			vec![
+				blob("aa", 100 * MB),
+				blob("big", MAX_BYTES + 1),
+				blob("bb", 10 * MB),
+			],
+			MAX_BYTES,
+		);
+		let names: Vec<Vec<&str>> = p
+			.batches
 			.iter()
 			.map(|b| b.iter().map(|x| x.hash.as_str()).collect())
 			.collect();
-		assert_eq!(names, vec![vec!["aa"], vec!["big"], vec!["bb"]]);
+		assert_eq!(
+			names,
+			vec![vec!["aa", "bb"]],
+			"smalls coalesce, no lone rider"
+		);
+		assert_eq!(
+			p.big.iter().map(|b| b.hash.as_str()).collect::<Vec<_>>(),
+			vec!["big"]
+		);
+		// Exactly one request's worth still rides the batch lane — the door
+		// takes it whole — and the part bound holds through the plan too
+		let p = plan(
+			(0..2500)
+				.map(|i| blob(&format!("{i:064x}"), 1))
+				.chain([blob("edge", MAX_BYTES)]),
+			MAX_BYTES,
+		);
+		assert!(p.big.is_empty(), "at the bound is not over it");
+		assert_eq!(
+			p.batches.iter().map(|b| b.len()).collect::<Vec<_>>(),
+			vec![1000, 1000, 500, 1],
+			"the byte bound pushed the edge rider into its own batch"
+		);
 	}
 
 	/// A strict little parser: asserts the framing while it reads, and

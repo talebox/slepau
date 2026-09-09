@@ -311,6 +311,13 @@ must not do). The pipeline, all deterministic, zero AI:
    one stream; 300k HTTP roundtrips is not a plan), resumable,
    verified by hash on land, idempotent by content address. The core
    grows batching as a core feature — the app's uploads want it too.
+   A file bigger than one request's worth crosses its own door in
+   bounded slices instead of riding alone into the body caps (added
+   2026-09-09): the in-flight part keeps a stable name on the node,
+   and resume is ask-by-sending — a slice at the wrong offset is
+   answered 409 with where to pick up. The invariant doesn't move:
+   verified on land, idempotent by content, a kill — either side —
+   answered by running again.
 5. **Journal the tree entries** under `hosts/<host>/…`, in batches.
 6. **Write the receipt.**
 

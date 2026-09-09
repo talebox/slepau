@@ -1,11 +1,12 @@
-//! The wire half of `dacru ingest` — have, blobs, tree
-//! (`docs/anchor.md` §ingest, M1).
+//! The wire half of `dacru ingest` — have, blobs (sliced when a file
+//! outgrows a batch), tree (`docs/anchor.md` §ingest, M1).
 //!
 //! Correctness is idempotence, never bookkeeping: every step keys on
 //! content or upserts, so a kill -9 anywhere is answered by running
-//! again — the have-protocol skips whatever already landed. The verbs
-//! ride the client core (`client::batch`); nothing here speaks HTTP
-//! itself, because anything the core can't express dacru must not do.
+//! again — the have-protocol skips whatever already landed, and a big
+//! file killed mid-crossing picks up at the node's acked offset. The
+//! verbs ride the client core (`client::batch`); nothing here speaks
+//! HTTP itself, because anything the core can't express dacru must not do.
 //!
 //! Every run has an id (`client::batch::run_id`, `ingest_<ts>_<rand>`):
 //! minted once per `ingest`, `adopt` or `watch` cycle, stamped on every
@@ -21,6 +22,7 @@ use std::{
 	fs,
 	io::{self, BufRead, Write},
 	path::Path,
+	sync::OnceLock,
 };
 
 use client::{
@@ -32,6 +34,21 @@ use client::{
 };
 
 use crate::ingest::{Entry, GitFacts, Outcome, fmt_bytes, fmt_count};
+
+/// One request's worth of blob bytes — the batch bound, and the slice the
+/// big ones cross in. `INGEST_SLICE_BYTES` shrinks it: a test seam only
+/// (the it-suite slices a small file instead of hauling a 128MB fixture),
+/// read once, never user-facing.
+pub(crate) fn slice_bytes() -> u64 {
+	static BYTES: OnceLock<u64> = OnceLock::new();
+	*BYTES.get_or_init(|| {
+		std::env::var("INGEST_SLICE_BYTES")
+			.ok()
+			.and_then(|v| v.parse().ok())
+			.filter(|v| *v > 0)
+			.unwrap_or(batch::MAX_BYTES)
+	})
+}
 
 /// A media-door config: same node, no stream — these are plain POSTs.
 pub(crate) fn config(node: String) -> Config {
@@ -94,7 +111,16 @@ pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
 	let run = batch::run_id();
 	let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
 	let gate = SendGate::new();
-	match rt.block_on(send(&cfg, Some(token), &run, root, &entries, true, &gate)) {
+	match rt.block_on(send(
+		&cfg,
+		Some(token),
+		&run,
+		root,
+		&entries,
+		true,
+		&gate,
+		slice_bytes(),
+	)) {
 		Ok(stats) => {
 			if !stats.refused.is_empty() {
 				receipt_refusals(&out.receipt, &entries, &stats.refused).ok();
@@ -144,7 +170,10 @@ pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
 /// business; a refusal never stops the tree from filing. `run` is this
 /// run's id, stamped on every call; `progress` gates the warm lines: the
 /// watcher runs this quietly, many times a day. `gate` holds the door's
-/// "too big" — what it refused once stays home up front, unread.
+/// "too big" — what it refused once stays home up front, unread — and
+/// guards the batch lane only: the sliced door exists for what's over the
+/// bound. `slice` is one request's worth ([`slice_bytes`]).
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn send(
 	cfg: &Config,
 	token: Option<&str>,
@@ -153,6 +182,7 @@ pub(crate) async fn send(
 	entries: &[Entry],
 	progress: bool,
 	gate: &SendGate,
+	slice: u64,
 ) -> Result<SendStats, String> {
 	let mut stats = SendStats {
 		sent: 0,
@@ -203,9 +233,9 @@ pub(crate) async fn send(
 				),
 			}
 		}
-		let batches = batch::split(blobs);
-		let many = batches.len() > 1;
-		for blobs in &batches {
+		let plan = batch::plan(blobs, slice);
+		let many = plan.batches.len() + plan.big.len() > 1;
+		for blobs in &plan.batches {
 			// The gate first: what the door already called too big stays
 			// home — refused again by name, so the receipts re-earn their
 			// lines each pass, but never read again.
@@ -252,6 +282,48 @@ pub(crate) async fn send(
 			}
 			files_left -= blobs.len();
 			bytes_left -= blobs.iter().map(|b| b.size).sum::<u64>();
+			if progress && many && files_left > 0 {
+				println!(
+					"{} files, {} to go...",
+					fmt_count(files_left),
+					fmt_bytes(bytes_left)
+				);
+			}
+		}
+		// The big ones after the batches: the smalls land fast, the folder's
+		// bulk fills in behind. The gate stays out of their way — slices fit
+		// any door — but a cap on a slice still teaches it, like any other.
+		for b in &plan.big {
+			if progress {
+				let name = b
+					.path
+					.file_name()
+					.map(|n| n.to_string_lossy().into_owned())
+					.unwrap_or_else(|| b.path.display().to_string());
+				println!(
+					"Sending the big ones piece by piece — {name} ({})...",
+					fmt_bytes(b.size)
+				);
+			}
+			let reply = batch::send_blob_sliced(cfg, token, Some(run), b, slice, |at| {
+				if progress {
+					println!("...picking up at {}.", fmt_bytes(at));
+				}
+			})
+			.await?;
+			// One blob, always answered for: landed or refused, by shape
+			if !reply.landed.is_empty() {
+				stats.sent += 1;
+				stats.sent_bytes += b.size;
+			}
+			for r in &reply.refused {
+				if r.why == batch::TOO_BIG {
+					gate.learn(b.size);
+				}
+			}
+			stats.refused.extend(reply.refused);
+			files_left -= 1;
+			bytes_left -= b.size;
 			if progress && many && files_left > 0 {
 				println!(
 					"{} files, {} to go...",
@@ -543,10 +615,11 @@ mod tests {
 		assert!(!gate.refuses(149));
 	}
 
-	/// The production failure, end to end over a real loopback wire: the
-	/// door caps the oversize rider mid-run. The batches around it land,
-	/// the tree still files, `sent` counts what the node acknowledged —
-	/// and the next pass with the same gate refuses the rider up front,
+	/// A capped *batch*, end to end over a real loopback wire (the oversize
+	/// rider of old goes through the sliced door now — the tests below).
+	/// The door caps the rider's request mid-run; the batches around it
+	/// land, the tree still files, `sent` counts what the node acknowledged
+	/// — and the next pass with the same gate refuses the rider up front,
 	/// without touching the disk (the file is gone by then: a read would
 	/// answer "couldn't read it here", not the door's own why).
 	#[test]
@@ -558,12 +631,13 @@ mod tests {
 		fs::write(root.join("b.txt"), "bbbbb").unwrap();
 		let h = |b: &[u8]| blake3::hash(b).to_hex().to_string();
 		let (ha, hb, hc) = (h(b"aaa"), h(b"MOVIE"), h(b"bbbbb"));
-		// The claimed size is what the batching reads: the rider's puts it
-		// over MAX_BYTES, so `split` gives it a request of its own — the
-		// bytes on disk stay small
+		// The claimed size is what the batching reads: exactly one request's
+		// worth, so it rides the batch lane in a request of its own — one
+		// byte more would go to the sliced door — and the bytes on disk stay
+		// small
 		let entries = vec![
 			entry("a.txt", &ha, 3),
-			entry("big.mkv", &hb, batch::MAX_BYTES + 1),
+			entry("big.mkv", &hb, batch::MAX_BYTES),
 			entry("b.txt", &hc, 5),
 		];
 		let door = Door::open(vec![
@@ -587,6 +661,7 @@ mod tests {
 				&entries,
 				false,
 				&gate,
+				batch::MAX_BYTES,
 			))
 			.unwrap();
 		assert_eq!(
@@ -631,6 +706,7 @@ mod tests {
 				&entries,
 				false,
 				&gate,
+				batch::MAX_BYTES,
 			))
 			.unwrap();
 		assert_eq!((stats.sent, stats.sent_bytes), (0, 0));
@@ -648,6 +724,153 @@ mod tests {
 			vec![batch::HAVE, batch::TREE],
 			"no blobs ask for what the door already capped"
 		);
+	}
+
+	/// The sliced lane end to end over the loopback wire: the plan routes
+	/// what's over one request's worth through the sliced door, after the
+	/// batches — and `sent=` counts the landing like any other
+	/// acknowledgment.
+	#[test]
+	fn a_big_blob_crosses_in_slices_after_the_batches() {
+		let tmp = TmpDir::new("dacru_send", "sliced");
+		let root = tmp.path().to_owned();
+		fs::write(root.join("a.txt"), "aaa").unwrap();
+		fs::write(root.join("big.mkv"), "MOVIE!").unwrap();
+		let h = |b: &[u8]| blake3::hash(b).to_hex().to_string();
+		let (ha, hb) = (h(b"aaa"), h(b"MOVIE!"));
+		// One request's worth is 4 bytes here, so the 6-byte movie is big —
+		// two slices — while the note still rides a batch
+		let entries = vec![entry("a.txt", &ha, 3), entry("big.mkv", &hb, 6)];
+		let door = Door::open(vec![
+			(200, leak(format!(r#"{{"missing":["{ha}","{hb}"]}}"#))),
+			(200, leak(format!(r#"{{"landed":["{ha}"]}}"#))),
+			(200, r#"{"landed":false,"offset":4}"#),
+			(200, r#"{"landed":true,"offset":6}"#),
+			(200, r#"{"created":2,"updated":0}"#),
+		]);
+		let rt = tokio::runtime::Runtime::new().unwrap();
+		let gate = SendGate::new();
+		let stats = rt
+			.block_on(send(
+				&door.config(),
+				Some("t"),
+				"ingest_t1h69s_test02",
+				&root,
+				&entries,
+				false,
+				&gate,
+				4,
+			))
+			.unwrap();
+		assert_eq!(
+			(stats.sent, stats.sent_bytes),
+			(2, 9),
+			"the sliced landing counts like any other"
+		);
+		assert!(stats.refused.is_empty());
+		assert_eq!(
+			door.asked(),
+			vec![
+				batch::HAVE.to_string(),
+				batch::BLOBS.to_string(),
+				format!("{}/{hb}?size=6&offset=0", batch::BLOB),
+				format!("{}/{hb}?size=6&offset=4", batch::BLOB),
+				batch::TREE.to_string(),
+			],
+			"batches first, then the big one slice by slice, then the tree"
+		);
+	}
+
+	/// The gate guards the batch lane only: a floor that keeps a small blob
+	/// home never stands before the sliced door — and a cap on a slice
+	/// still refuses that blob and teaches the gate, like any other 413.
+	#[test]
+	fn the_gate_never_stands_before_the_sliced_door() {
+		let tmp = TmpDir::new("dacru_send", "sliced_gate");
+		let root = tmp.path().to_owned();
+		fs::write(root.join("small.txt"), "aaa").unwrap();
+		fs::write(root.join("big.mkv"), "MOVIE!").unwrap();
+		let h = |b: &[u8]| blake3::hash(b).to_hex().to_string();
+		let (ha, hb) = (h(b"aaa"), h(b"MOVIE!"));
+		let entries = vec![entry("small.txt", &ha, 3), entry("big.mkv", &hb, 6)];
+		// A floor of 3 from some earlier pass: the 3-byte small (batch lane —
+		// it fits a request) stays home, the 6-byte big crosses sliced anyway
+		let gate = SendGate::new();
+		gate.learn(3);
+		let door = Door::open(vec![
+			(200, leak(format!(r#"{{"missing":["{ha}","{hb}"]}}"#))),
+			(200, r#"{"landed":false,"offset":4}"#),
+			(200, r#"{"landed":true,"offset":6}"#),
+			(200, r#"{"created":2,"updated":0}"#),
+		]);
+		let rt = tokio::runtime::Runtime::new().unwrap();
+		let stats = rt
+			.block_on(send(
+				&door.config(),
+				Some("t"),
+				"ingest_t1h69s_test03",
+				&root,
+				&entries,
+				false,
+				&gate,
+				4,
+			))
+			.unwrap();
+		assert_eq!(
+			(stats.sent, stats.sent_bytes),
+			(1, 6),
+			"the big one crossed"
+		);
+		assert_eq!(
+			stats
+				.refused
+				.iter()
+				.map(|r| (r.hash.as_str(), r.why.as_str()))
+				.collect::<Vec<_>>(),
+			vec![(ha.as_str(), batch::TOO_BIG)],
+			"the floor kept the small one home, not the big one"
+		);
+		assert_eq!(
+			door.asked(),
+			vec![
+				batch::HAVE.to_string(),
+				format!("{}/{hb}?size=6&offset=0", batch::BLOB),
+				format!("{}/{hb}?size=6&offset=4", batch::BLOB),
+				batch::TREE.to_string(),
+			],
+			"no batch ask (the gate answered it), and the sliced door never asked the gate"
+		);
+
+		// And the latch: a fresh gate learns from a slice's 413 the same way
+		let entries = vec![entry("big.mkv", &hb, 6)];
+		let gate = SendGate::new();
+		let door = Door::open(vec![
+			(200, leak(format!(r#"{{"missing":["{hb}"]}}"#))),
+			(413, "<html>entity too large</html>"),
+			(200, r#"{"created":0,"updated":1}"#),
+		]);
+		let stats = rt
+			.block_on(send(
+				&door.config(),
+				Some("t"),
+				"ingest_t1h69s_test04",
+				&root,
+				&entries,
+				false,
+				&gate,
+				4,
+			))
+			.unwrap();
+		assert_eq!((stats.sent, stats.sent_bytes), (0, 0));
+		assert_eq!(
+			stats
+				.refused
+				.iter()
+				.map(|r| (r.hash.as_str(), r.why.as_str()))
+				.collect::<Vec<_>>(),
+			vec![(hb.as_str(), batch::TOO_BIG)]
+		);
+		assert!(gate.refuses(6), "a capped slice teaches the floor");
 	}
 
 	#[test]

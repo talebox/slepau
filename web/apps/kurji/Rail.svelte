@@ -1,0 +1,1363 @@
+<script>
+	/**
+	 * The rail — play's drawer, faithfully, on the engine
+	 * (`docs/room.md` §4). It owns **no grid and no network**: `Room`
+	 * hands it a `question` and the engine's synchronous `sweep`, and
+	 * every tap, drag and keystroke here builds a new question and calls
+	 * `on_change` once — the whole room repaints in the same frame.
+	 *
+	 * The rules it keeps, all of them ported from `play/Strips.svelte`:
+	 * - **Colour is navigation.** Every strip wears its own hue (`--sc`),
+	 *   pushed down into the chips: kinds with their glyphs, the shelf's
+	 *   traffic light, the vocabulary's type hues, people on evenly
+	 *   spaced hues (`anchors.js`'s `person_hues`), places on the fixed
+	 *   basis (`word_colours`, session-cached — a slab's first hover
+	 *   paints instantly).
+	 * - **Stillness.** Every slot is a fixed height; quiet pills keep
+	 *   their slots; the histogram is always 48 bars; the Machines strip
+	 *   keeps blank slots until the tree answers; the tip line is a
+	 *   fixed-height slot that is simply empty when quiet. Nothing may
+	 *   appear, grow or reflow under a finger.
+	 * - **A strip is a lens before it's a filter.** Hovering says so
+	 *   through `on_lens` (the Field paints from the same snapshot);
+	 *   hovering a chip also names its exact records through `on_paint`
+	 *   (`rail.js`'s `chip_ids` — the paint and the pill read one join).
+	 * - **A chosen pill selects; its × removes** — so with two labels
+	 *   chosen, either can drive the detent row (play `:820–834`).
+	 * - **The resolve readout**: hovering a Places word shows which real
+	 *   folders carry it, each with an × that writes `folders_out` — a
+	 *   readout with an escape hatch, never a folder picker. It floats
+	 *   outside the drawer's flow, so nothing under the pointer moves.
+	 */
+	import { onDestroy } from "svelte";
+	import Bar from "./Bar.svelte";
+	import Chip from "./Chip.svelte";
+	import Detents from "./Detents.svelte";
+	import Media from "./Media.svelte";
+	import { person_hues, word_colours, word_css } from "./anchors";
+	import {
+		BUCKETS,
+		KIND_HUE,
+		KIND_SAT,
+		SHELF_HUE,
+		TYPE_HUE,
+		axis_ticks,
+		chip_ids,
+		clock_gaps,
+		frac_at,
+		has_span,
+		resolve_rows,
+		sentence_of,
+		strips_from,
+		t_at,
+	} from "./rail";
+	import {
+		ORDERS,
+		SHAPES,
+		SHELF_WHY,
+		add_folder_out,
+		count_word,
+		date_filter_of,
+		edge_line,
+		empty_membership,
+		filter_key,
+		filter_label,
+		filter_min,
+		filter_name,
+		find_filter,
+		group_of,
+		inventory_line,
+		is_blank_membership,
+		layout_wire,
+		make_filter,
+		remove_folder,
+		remove_folder_out,
+		set_date_filter,
+		set_filter_min,
+		shape_of,
+		toggle_filter,
+		with_min,
+	} from "./views";
+
+	/** `{membership, q, clock, order, layout}` — `engine.js`'s shape. */
+	export let question;
+	/** The engine's sweep, or `null` while the snapshot loads. */
+	export let sweep = null;
+	/** `engine.js`'s `offer(snap)`: `{vocabulary, machines, people}`. */
+	export let offer = { vocabulary: [], machines: [], people: [] };
+	/** The snapshot itself — chip paints, tints, the resolve readout. */
+	export let snap = null;
+	/** The loaded saved view, or `null` — the Library, unsaved. */
+	export let view = null;
+	/** `"idle" | "saving" | "saved" | "error:<msg>"` — one quiet word. */
+	export let saving = "idle";
+	/** `{in, close, near: [id]}` — only rendered when a view is loaded. */
+	export let edge = null;
+	/** Every question edit goes through this one door. */
+	export let on_change = () => {};
+	/** The name field's commit: create when Library, rename when view. */
+	export let on_save = () => {};
+	export let on_lens = () => {};
+	export let on_paint = () => {};
+	export let on_fence = () => {};
+	export let on_close = () => {};
+
+	// ── local state: selection, folds, hovers — never the question ───────
+	/** Which chosen chip each dimension's detent row drives (play's
+	 * `sel`): `{text, person, label, shelf, event}` → `filter_key`. */
+	let sel = {};
+	let open = { people: false, places: false };
+	let hovered = {};
+	/** The resolve readout: `{word, rows}` — rows `null` until the tree
+	 * answers. Floats outside the drawer's flow. */
+	let resolve_for = null;
+
+	$: membership = question?.membership ?? empty_membership();
+	$: q = question?.q ?? "";
+	$: clock = question?.clock ?? "taken";
+	$: order = question?.order ?? "newest";
+	$: shape = shape_of(question?.layout);
+	$: group_label = group_of(question?.layout);
+	$: strips = strips_from(sweep, offer, question, sel);
+	$: strip = Object.fromEntries(strips.map((s) => [s.key, s]));
+	$: sentence = sentence_of(membership, filter_label);
+	$: date_filter = date_filter_of(membership)?.filter;
+	$: blank = is_blank_membership(membership) && !String(q).trim();
+	$: rankable = !!sweep?.strength;
+	$: err = typeof saving === "string" && saving.startsWith("error:") ? saving.slice(6).trim() : "";
+	$: saving_word = saving === "saving" ? "saving…" : saving === "saved" ? "saved" : err ? "error" : "";
+
+	// The head's count line — play `:1191–1199`, with `inventory_line`
+	// speaking for the blank question (the doc's own "3 people named…").
+	$: head_count = !sweep
+		? "…"
+		: blank
+			? [
+					`${count_word(sweep.total)} things`,
+					...(offer?.vocabulary ?? [])
+						.slice(0, 3)
+						.map((r) => inventory_line(r.filter, r.count)),
+				].join(" · ")
+			: [
+					`${count_word(sweep.total)} of ${count_word(snap?.facts?.size ?? 0)}`,
+					`${sweep.spread.places == null ? "…" : count_word(sweep.spread.places)} place${
+						sweep.spread.places === 1 ? "" : "s"
+					}`,
+					...(sweep.spread.loose ? [`${count_word(sweep.spread.loose)} added by hand`] : []),
+					...(sweep.spread.undated ? [`${count_word(sweep.spread.undated)} undated`] : []),
+				].join(" · ");
+
+	// ── colour: local tones, no round trip inside the feel loop ──────────
+	$: hues = person_hues(offer?.people ?? []);
+	const person_css = (name) => `hsl(${hues.get(name) ?? 0} 60% 55%)`;
+	const kind_css = (c) =>
+		`hsl(${KIND_HUE[c.filter?.value] ?? 0} ${KIND_SAT[c.filter?.value] ?? 60}% 55%)`;
+	const shelf_css = (c) => `hsl(${SHELF_HUE[c.label] ?? 0} 55% 55%)`;
+	const type_css = (c) => `hsl(${TYPE_HUE[c.type] ?? 265} 55% 60%)`;
+
+	/** The basis's word tones (`POST /lanli/colours`, session-cached in
+	 * `anchors.js`) — asked once per new word, painted from the cache
+	 * ever after. A word the box said nothing about keeps the strip's
+	 * own colour rather than a guessed one. */
+	let tints = new Map();
+	let tint_timer;
+	$: place_words = [
+		...new Set([
+			...(strip.places?.chips ?? []).map((c) => c.label),
+			...(strip.places?.bar?.slabs ?? []).map((s) => s.word),
+		]),
+	];
+	$: ask_tints(place_words);
+	function ask_tints(words) {
+		if (!words.length) return;
+		clearTimeout(tint_timer);
+		tint_timer = setTimeout(async () => {
+			tints = await word_colours(words);
+		}, 300);
+	}
+	$: place_css = (word) => word_css(tints.get(word)) ?? "hsl(265 55% 62%)";
+
+	// ── the commits: one new question, one on_change ─────────────────────
+	const change = (m, extra = {}) => on_change({ ...question, membership: m, ...extra });
+	const type_q = (v) => on_change({ ...question, q: v });
+
+	/** Enter crystallizes the tail: a direction becomes a condition of
+	 * its own, with its own detent, so one can be loosened without
+	 * retyping another. */
+	function keep_word() {
+		const word = String(q).trim();
+		if (!word) return;
+		const f = make_filter("text", word);
+		sel = { ...sel, text: filter_key(f) };
+		change(find_filter(membership, f) ? membership : toggle_filter(membership, f), { q: "" });
+	}
+
+	/** A chosen pill selects for the detent row; an unchosen one commits
+	 * (and selects — you tune what you just asked for). */
+	function pick(chip) {
+		if (!chip?.filter) return;
+		sel = { ...sel, [chip.filter.type]: filter_key(chip.filter) };
+		if (chip.chosen) return;
+		change(toggle_filter(membership, chip.filter));
+	}
+	const drop = (chip) => chip?.filter && change(toggle_filter(membership, chip.filter));
+
+	/** A detent tap. On the live tail — not yet in the question — it
+	 * crystallizes at that floor: tuning a direction makes it durable. */
+	function tune(filter, min) {
+		if (find_filter(membership, filter))
+			return change(set_filter_min(membership, filter, min));
+		if (filter?.type === "text") {
+			sel = { ...sel, text: filter_key(filter) };
+			change(toggle_filter(membership, with_min(filter, min)), { q: "" });
+		}
+	}
+
+	/** The clock lives on the date filter when one exists AND on
+	 * `question.clock` — kept in sync, `ViewBuilder`'s own way. */
+	function set_clock(c) {
+		const m = date_filter
+			? set_date_filter(membership, { ...date_filter.value, clock: c })
+			: membership;
+		on_change({ ...question, clock: c, membership: m });
+	}
+
+	/** The When presets **replace** the date filter rather than stacking:
+	 * a view holds one question about when. Same window twice = off. */
+	function set_window(chip) {
+		const within = chip.filter.value.within;
+		const same =
+			date_filter?.value?.within === within &&
+			(date_filter.value.clock ?? "taken") === clock;
+		change(set_date_filter(membership, same ? undefined : { within, clock }));
+	}
+
+	const drop_folder = (path) => change(remove_folder(membership, path));
+	const restore_folder = (path) => change(remove_folder_out(membership, path));
+	const toggle_out = (path) =>
+		change(
+			(membership.folders_out ?? []).includes(path)
+				? remove_folder_out(membership, path)
+				: add_folder_out(membership, path),
+		);
+
+	function clear() {
+		sel = {};
+		resolve_for = null;
+		on_change({ ...question, membership: empty_membership(), q: "" });
+	}
+	const set_order = (v) => on_change({ ...question, order: v });
+	const set_shape = (v) => on_change({ ...question, layout: layout_wire(v, group_label) });
+	const set_group = (v) => on_change({ ...question, layout: layout_wire("group-by", v) });
+
+	// ── the lens and the paint ───────────────────────────────────────────
+	$: words_lens = { type: rankable ? "strength" : "meaning" };
+	const lens_on = (l) => () => on_lens(l);
+	const lens_off = () => {
+		on_lens(null);
+		on_paint(null);
+		resolve_for = null;
+	};
+
+	/** A chip's own lens, where the grammar has one — the rest keep the
+	 * strip's. */
+	const chip_lens = (chip) => {
+		const t = chip?.filter?.type;
+		if (t === "person") return { type: "person", name: filter_name(chip.filter) };
+		if (t === "shelf") return { type: "shelf", name: filter_name(chip.filter) };
+		if (t === "counted") return { type: "counted" };
+		if (t === "label" || t === "event")
+			return { type: "word", kind: t, word: filter_name(chip.filter) };
+		return null;
+	};
+	/** Hovering a chip paints its exact records — a local join, no round
+	 * trip — and, for a Places word, opens the resolve readout. */
+	function chip_hover(chip, tint, resolve = false) {
+		if (!chip?.filter) return;
+		const l = chip_lens(chip);
+		if (l) on_lens(l);
+		const ids = chip_ids(snap, chip.filter);
+		on_paint(ids ? { ids, tint } : null);
+		if (resolve) {
+			const word = filter_name(chip.filter);
+			resolve_for = { word, rows: resolve_rows(snap, word) };
+		}
+	}
+	const chip_leave = (back) => () => {
+		on_lens(back ?? null);
+		on_paint(null);
+		resolve_for = null;
+	};
+
+	const tok_in = (t) => () => on_lens({ type: "token", filter: t.filter });
+
+	/** A slab reads out in the strip's own detent row and paints through
+	 * the lens — the tones are local, so the first hover answers. */
+	const slab_in = (k, lens_of) => (s) => {
+		hovered = { ...hovered, [k]: s };
+		on_lens(lens_of(s));
+		if (k === "places") resolve_for = { word: s.word, rows: resolve_rows(snap, s.word) };
+	};
+	const slab_out = (k, back) => () => {
+		hovered = { ...hovered, [k]: undefined };
+		on_lens(back);
+		resolve_for = null;
+	};
+	/** A slab commits and opens the strip — you should see what you just
+	 * did land in the pills it came from. */
+	const take_slab = (k) => (s) => {
+		pick({ filter: s.filter, chosen: !!find_filter(membership, s.filter) });
+		open = { ...open, [k]: true };
+	};
+	const flip = (k) => (open = { ...open, [k]: !open[k] });
+
+	// ── the When strip's drag: live, throttled with rAF ──────────────────
+	const FLAT = Array(BUCKETS).fill(0);
+	$: hist = sweep?.hist ?? null;
+	$: bars = hist?.buckets ?? FLAT;
+	$: hist_max = Math.max(1, ...bars);
+	$: sel_from = frac_at(hist, date_filter?.value?.from) ?? 0;
+	$: sel_to = frac_at(hist, date_filter?.value?.to) ?? 1;
+	$: banded = date_filter?.value?.from != null || date_filter?.value?.to != null;
+	$: ticks = axis_ticks(hist);
+	$: gaps = clock_gaps(sweep?.undated);
+
+	let hist_el;
+	let dragging;
+	let raf = 0;
+	const frac_of = (e) => {
+		const r = hist_el.getBoundingClientRect();
+		return (e.clientX - r.left) / r.width;
+	};
+	const span_gap = (h) => Math.round((h.to - h.from) * 0.02);
+	function hist_down(e) {
+		if (!has_span(hist)) return;
+		const t = t_at(hist, frac_of(e));
+		// Dragging always means an absolute range — it leaves the rolling
+		// window behind, and the sentence says so.
+		const from = date_filter?.value?.from ?? hist.from;
+		const to = date_filter?.value?.to ?? hist.to;
+		dragging = Math.abs(t - from) < Math.abs(t - to) ? "from" : "to";
+		const v =
+			dragging === "from"
+				? { from: Math.min(t, to - span_gap(hist)), to }
+				: { from, to: Math.max(t, from + span_gap(hist)) };
+		change(set_date_filter(membership, { ...v, clock }));
+		hist_el.setPointerCapture(e.pointerId);
+	}
+	function hist_move(e) {
+		if (!dragging || !has_span(hist)) return;
+		const f = frac_of(e);
+		if (raf) return;
+		// Local sweeps are free, but one per frame is plenty.
+		raf = requestAnimationFrame(() => {
+			raf = 0;
+			drag_to(f);
+		});
+	}
+	function drag_to(f) {
+		if (!dragging || !has_span(hist)) return;
+		const t = t_at(hist, f);
+		const v = date_filter?.value ?? {};
+		const next =
+			dragging === "from"
+				? { ...v, from: Math.min(t, (v.to ?? hist.to) - span_gap(hist)) }
+				: { ...v, to: Math.max(t, (v.from ?? hist.from) + span_gap(hist)) };
+		change(set_date_filter(membership, { ...next, within: undefined, clock }));
+	}
+	function hist_up() {
+		dragging = undefined;
+		if (raf) cancelAnimationFrame(raf);
+		raf = 0;
+	}
+
+	onDestroy(() => {
+		clearTimeout(tint_timer);
+		if (raf) cancelAnimationFrame(raf);
+	});
+</script>
+
+<aside class="rail">
+	<!-- the head: every row a fixed height, nothing may reflow -->
+	<header class="head">
+		<div class="hrow top">
+			<input
+				class="name"
+				value={view?.name ?? ""}
+				placeholder="name it to keep it"
+				title={view ? "Rename this view" : "Name it to keep it on the shelf"}
+				on:change={(e) => on_save(e.target.value)}
+			/>
+			<span class="grow" />
+			<span class="save-word">{saving_word}</span>
+			<button class="edit lit" title="Close the builder" on:click={() => on_close()}>✎</button>
+		</div>
+		<div class="hrow line sentence" title={sentence}>{sentence}</div>
+		<div class="hrow line count" title={head_count}>{head_count}</div>
+		<div class="hrow modes">
+			<span class="seg tiny">
+				{#each ORDERS as o}
+					<button
+						class:on={order === o.value && (o.value !== "closest" || rankable)}
+						disabled={o.value === "closest" && !rankable}
+						title={o.value === "closest" && !rankable
+							? "ask for something first — closeness needs something to be close to"
+							: o.note}
+						on:click={() => set_order(o.value)}>{o.label}</button
+					>
+				{/each}
+			</span>
+			<select class="shape" value={shape} on:change={(e) => set_shape(e.target.value)}>
+				{#each SHAPES as s}<option value={s.value}>{s.label}</option>{/each}
+			</select>
+			<span class="grow" />
+			<button class="quiet" on:click={clear} title="Start the question again">clear</button>
+		</div>
+		<!-- a fixed slot: the error, or the group-by label — empty when
+		     quiet, never appearing or vanishing -->
+		<div class="hrow tipline">
+			{#if err}
+				<span class="err" title={err}>{err}</span>
+			{:else if shape === "group-by"}
+				<input
+					class="gin"
+					value={group_label}
+					placeholder="the label to group by"
+					on:change={(e) => set_group(e.target.value)}
+				/>
+			{/if}
+		</div>
+	</header>
+
+	<!-- words: the door to the whole thing. Type, and every other strip
+	     becomes a readout of what you found. -->
+	<section
+		class="strip"
+		role="group"
+		style="--sc:hsl(50 70% 55%)"
+		on:mouseenter={() => on_lens(words_lens)}
+		on:mouseleave={lens_off}
+	>
+		<h3>
+			<i class="sdot" />Words
+			<small>{strip.words.legend}</small>
+		</h3>
+		<div class="ask" class:lit={strip.words.terms.length}>
+			{#each strip.words.terms as t (t.key)}
+				<span
+					class="tok"
+					class:pick={strip.words.tuning?.key === t.key}
+					role="group"
+					on:mouseenter={tok_in(t)}
+					on:mouseleave={() => on_lens(words_lens)}
+					><button
+						class="tw"
+						title={`“${t.label}” · ${filter_min(t.filter) ?? "likely"}`}
+						on:click={() => (sel = { ...sel, text: t.key })}>{t.label}</button
+					><button class="tx" title="drop this word" on:click={() => drop(t)}>×</button
+					></span
+				>
+			{/each}
+			<input
+				class="qin"
+				placeholder={strip.words.terms.length ? "and…" : "receipts, iceland, rosa…"}
+				value={q}
+				on:input={(e) => type_q(e.target.value)}
+				on:keydown={(e) => e.key === "Enter" && keep_word()}
+			/>
+		</div>
+		<Detents
+			tuning={strip.words.tuning}
+			idle="type a word to see where it lands"
+			on_tune={tune}
+		/>
+		<div class="row two vocab">
+			{#each strip.words.chips as c (c.key)}
+				<Chip
+					chip={c}
+					colour={type_css(c)}
+					title={`${c.type} · ${count_word(c.corpus)} on the box`}
+					on_pick={pick}
+					on_drop={drop}
+					on_hover={(ch) => chip_hover(ch, type_css(c))}
+					on_out={chip_leave(words_lens)}
+				/>
+			{/each}
+		</div>
+	</section>
+
+	<!-- people: told names only — no model ever guesses a face -->
+	<section
+		class="strip"
+		role="group"
+		style="--sc:hsl(330 60% 60%)"
+		on:mouseenter={lens_on({ type: "person" })}
+		on:mouseleave={lens_off}
+	>
+		<h3>
+			<i class="sdot" />People
+			<small>{strip.people.legend}</small>
+			<button class="fold" class:up={open.people} on:click={() => flip("people")}
+				>{open.people ? "fold" : "open"}</button
+			>
+		</h3>
+		{#if open.people}
+			<div class="row two people">
+				{#each strip.people.chips as c (c.key)}
+					<Chip
+						chip={c}
+						colour={person_css(c.label)}
+						on_pick={pick}
+						on_drop={drop}
+						on_hover={(ch) => chip_hover(ch, person_css(c.label))}
+						on_out={chip_leave({ type: "person" })}
+					/>
+				{/each}
+			</div>
+		{:else}
+			<Bar
+				bar={strip.people.bar}
+				colour={(s) => person_css(s.word)}
+				chosen={(s) => !!find_filter(membership, s.filter)}
+				on_hover={slab_in("people", (s) => ({ type: "person", name: s.word }))}
+				on_out={slab_out("people", { type: "person" })}
+				on_take={take_slab("people")}
+			/>
+		{/if}
+		<Detents
+			tuning={strip.people.tuning}
+			hover={hovered.people}
+			idle={strip.people.bar.words
+				? `${count_word(strip.people.bar.total)} faces someone put a name to`
+				: "nobody's named yet — say who's in a photo"}
+			on_tune={tune}
+		/>
+	</section>
+
+	<!-- places: what a folder is *about*, never which one. Paths are
+	     output — the resolve readout shows them, its × drops one. -->
+	<section
+		class="strip"
+		role="group"
+		style="--sc:hsl(265 55% 62%)"
+		on:mouseenter={lens_on({ type: "meaning" })}
+		on:mouseleave={lens_off}
+	>
+		<h3>
+			<i class="sdot" />Places
+			<small>{strip.places.legend}</small>
+			<button class="fold" class:up={open.places} on:click={() => flip("places")}
+				>{open.places ? "fold" : "open"}</button
+			>
+		</h3>
+		{#if open.places}
+			<div class="row two scroll">
+				{#each strip.places.chips as c (c.key)}
+					<Chip
+						chip={c}
+						colour={place_css(c.label)}
+						on_pick={pick}
+						on_drop={drop}
+						on_hover={(ch) => chip_hover(ch, place_css(c.label), true)}
+						on_out={chip_leave({ type: "meaning" })}
+					/>
+				{/each}
+			</div>
+		{:else}
+			<Bar
+				bar={strip.places.bar}
+				colour={(s) => place_css(s.word)}
+				chosen={(s) => !!find_filter(membership, s.filter)}
+				on_hover={slab_in("places", (s) => ({ type: "word", kind: "label", word: s.word }))}
+				on_out={slab_out("places", { type: "meaning" })}
+				on_take={take_slab("places")}
+			/>
+		{/if}
+		<Detents
+			tuning={strip.places.tuning}
+			hover={hovered.places}
+			idle={`${count_word(strip.places.bar.total)} words on what you're holding`}
+			on_tune={tune}
+		/>
+		{#if strip.places.folders.length}
+			<!-- a view may hold a real folder whole, by reference — shown,
+			     and let go of, never picked here -->
+			<h4>and these folders, whole</h4>
+			<div class="folders">
+				{#each strip.places.folders as path (path)}
+					<span class="held">
+						<code>{path}</code>
+						<button
+							class="tx"
+							title="Stop including this folder"
+							on:click={() => drop_folder(path)}>×</button
+						>
+					</span>
+				{/each}
+			</div>
+		{/if}
+		{#if strip.places.folders_out.length}
+			<h4>and never these</h4>
+			<div class="folders">
+				{#each strip.places.folders_out as path (path)}
+					<span class="held out">
+						<code>{path}</code>
+						<button class="tx" title="Let this folder back in" on:click={() => restore_folder(path)}
+							>×</button
+						>
+					</span>
+				{/each}
+			</div>
+		{/if}
+	</section>
+
+	<!-- the shelf: the judgment that keeps a view from filling with
+	     build output and app data -->
+	<section
+		class="strip"
+		role="group"
+		style="--sc:hsl(150 55% 55%)"
+		on:mouseenter={lens_on({ type: "shelf" })}
+		on:mouseleave={lens_off}
+	>
+		<h3><i class="sdot" />Shelf <small>{strip.shelf.legend}</small></h3>
+		<div class="row three">
+			{#each strip.shelf.chips as c (c.key)}
+				<Chip
+					chip={c}
+					colour={shelf_css(c)}
+					title={SHELF_WHY[c.label]}
+					on_pick={pick}
+					on_drop={drop}
+					on_hover={(ch) => chip_hover(ch, shelf_css(c))}
+					on_out={chip_leave({ type: "shelf" })}
+				/>
+			{/each}
+		</div>
+		<Detents tuning={strip.shelf.tuning} idle="keep, tuck, or the machine's own" on_tune={tune} />
+	</section>
+
+	<!-- when: which clock, a rolling window, or a dragged range -->
+	<section
+		class="strip"
+		role="group"
+		style="--sc:hsl(35 80% 55%)"
+		on:mouseenter={lens_on({ type: "date" })}
+		on:mouseleave={lens_off}
+	>
+		<h3>
+			<i class="sdot" />When
+			<small>{strip.when.legend}</small>
+		</h3>
+		<!-- the clock, and what each one costs: a download has no EXIF
+		     date, so `taken` simply can't place it. mtime says … until
+		     the tree answers. -->
+		<div
+			class="seg clocks"
+			role="group"
+			on:mouseenter={lens_on({ type: "blank" })}
+			on:mouseleave={lens_on({ type: "date" })}
+		>
+			{#each gaps as c (c.key)}
+				<button class:on={clock === c.key} title={c.note} on:click={() => set_clock(c.key)}>
+					{c.label}
+					<b>{c.blank == null ? "…" : `${count_word(c.blank)} blank`}</b>
+				</button>
+			{/each}
+		</div>
+		<!-- always 48 bars, always 3.2em — an empty clock is an empty
+		     strip, never a shorter one -->
+		<div
+			class="hist"
+			class:dead={!has_span(hist)}
+			bind:this={hist_el}
+			on:pointerdown={hist_down}
+			on:pointermove={hist_move}
+			on:pointerup={hist_up}
+			on:pointercancel={hist_up}
+		>
+			{#each bars as h, i}
+				<div
+					class="bar"
+					class:live={!banded ||
+						(i / bars.length >= sel_from && (i + 1) / bars.length <= sel_to + 0.001)}
+					style="height:{Math.max(6, (h / hist_max) * 100)}%"
+				/>
+			{/each}
+			{#if banded && has_span(hist)}
+				<div class="sel" style="left:{sel_from * 100}%; width:{(sel_to - sel_from) * 100}%" />
+				<div class="handle" style="left:{sel_from * 100}%" />
+				<div class="handle" style="left:{sel_to * 100}%" />
+			{/if}
+		</div>
+		<div class="ticks">
+			{#each ticks as t}<span style="left:{t.at * 100}%">{t.year}</span>{/each}
+		</div>
+		<!-- relative, rolling — a view is a standing question -->
+		<div class="row presets">
+			{#each strip.when.chips as c (c.key)}
+				<Chip chip={c} colour="hsl(35 80% 55%)" on_pick={set_window} />
+			{/each}
+		</div>
+	</section>
+
+	<!-- kind: the eight the record knows, each wearing its own hue -->
+	<section
+		class="strip"
+		role="group"
+		style="--sc:hsl(205 60% 55%)"
+		on:mouseenter={lens_on({ type: "kind" })}
+		on:mouseleave={lens_off}
+	>
+		<h3><i class="sdot" />Kind <small>{strip.kind.legend}</small></h3>
+		<div class="row two">
+			{#each strip.kind.chips as c (c.key)}
+				<Chip
+					chip={c}
+					colour={kind_css(c)}
+					on_pick={pick}
+					on_drop={drop}
+					on_hover={(ch) => chip_hover(ch, kind_css(c))}
+					on_out={chip_leave({ type: "kind" })}
+				/>
+			{/each}
+		</div>
+	</section>
+
+	<!-- how it came: the arrival, and the counter's two faces -->
+	<section
+		class="strip"
+		role="group"
+		style="--sc:var(--text-muted)"
+		on:mouseenter={lens_on({ type: "arrival" })}
+		on:mouseleave={lens_off}
+	>
+		<h3><i class="sdot" />How it came</h3>
+		<div class="row two">
+			{#each strip.arrival.chips as c (c.key)}
+				<Chip
+					chip={c}
+					colour="var(--text-muted)"
+					on_pick={pick}
+					on_drop={drop}
+					on_hover={(ch) => chip_hover(ch, "var(--text-muted)")}
+					on_out={chip_leave({ type: "arrival" })}
+				/>
+			{/each}
+		</div>
+	</section>
+
+	<!-- machines: always present — blank slots until the tree answers -->
+	<section class="strip" role="group" style="--sc:var(--text-muted)" on:mouseleave={lens_off}>
+		<h3><i class="sdot" />Machines <small>{strip.machine.legend}</small></h3>
+		<div class="row two machines">
+			{#each strip.machine.chips as c (c.key)}
+				<Chip chip={c} colour="var(--text-muted)" on_pick={pick} on_drop={drop} />
+			{/each}
+		</div>
+	</section>
+
+	<!-- the near-misses — a saved view's alone, one tap in, one tap out -->
+	{#if view && edge?.near?.length}
+		<section class="strip near" role="group" style="--sc:var(--text-muted)">
+			<h3><i class="sdot" />Near misses <small>{edge_line(edge)}</small></h3>
+			<p class="hint-line">One tap in, one tap out. This is the only place these show.</p>
+			<div class="near-list">
+				{#each edge.near as media_id (media_id)}
+					<div class="near-item">
+						<Media media={{ id: media_id }} query="type=image/webp&max=500_2" grid />
+						<div class="near-actions">
+							<button on:click={() => on_fence("in", media_id)}>In</button>
+							<button on:click={() => on_fence("out", media_id)}>Out</button>
+						</div>
+					</div>
+				{/each}
+			</div>
+		</section>
+	{/if}
+</aside>
+
+<!-- the resolve readout: which real folders a word resolved to, and the
+     × that drops one. Floats outside the drawer's flow, so nothing the
+     person is pointing at moves. -->
+{#if resolve_for}
+	<div class="resolve" role="tooltip">
+		<div class="resolve-head">
+			<b>{resolve_for.word}</b>
+			{#if resolve_for.rows}
+				<small
+					>{resolve_for.rows.length} folder{resolve_for.rows.length === 1 ? "" : "s"}</small
+				>
+			{/if}
+		</div>
+		{#if !resolve_for.rows}
+			<small class="resolve-foot">the tree hasn't answered yet</small>
+		{:else}
+			{#each resolve_for.rows.slice(0, 14) as r (r.path)}
+				{@const dropped = (membership.folders_out ?? []).includes(r.path)}
+				<div class="resolve-row" class:dropped>
+					<code>{r.path}</code>
+					<span class="rn">{r.n.toLocaleString()}</span>
+					<button
+						class="x"
+						title={dropped ? "let it back in" : "not this one"}
+						on:click={() => toggle_out(r.path)}>{dropped ? "+" : "×"}</button
+					>
+				</div>
+			{/each}
+			{#if resolve_for.rows.length > 14}
+				<div class="resolve-row">
+					<code class="rest">…and {resolve_for.rows.length - 14} more</code>
+				</div>
+			{/if}
+			<small class="resolve-foot"
+				>every folder whose placard says this; their contents inherit it</small
+			>
+		{/if}
+	</div>
+{/if}
+
+<style>
+	/* the rail: one column that scrolls inside itself. Room owns the
+	   container (the split, the phone sheet); this owns the inside. */
+	.rail {
+		width: clamp(18.5em, 23vw, 21em);
+		max-width: 100%;
+		height: 100%;
+		box-sizing: border-box;
+		display: flex;
+		flex-direction: column;
+		gap: 0.5em;
+		min-height: 0;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		scrollbar-width: thin;
+		padding-right: 0.2em;
+	}
+
+	/* the head — every row a fixed height, so nothing below it ever
+	   moves when a count, a word or an error changes */
+	.head {
+		flex-shrink: 0;
+		display: flex;
+		flex-direction: column;
+	}
+	.hrow {
+		display: flex;
+		align-items: center;
+		gap: 0.5em;
+		overflow: hidden;
+	}
+	.hrow > * {
+		white-space: nowrap;
+	}
+	.top {
+		height: 2.6em;
+	}
+	.grow {
+		flex: 1;
+	}
+	.name {
+		flex: 1;
+		min-width: 0;
+		margin: 0;
+		padding: 2px 6px;
+		font-weight: bold;
+	}
+	.save-word {
+		min-width: 4.5em;
+		text-align: right;
+		color: var(--text-muted);
+		font-size: 0.78em;
+	}
+	.edit {
+		margin: 0;
+		padding: 0 0.3em;
+		border: none;
+		background: none;
+		color: inherit;
+		font: inherit;
+		cursor: pointer;
+		opacity: 0.6;
+	}
+	.edit.lit {
+		opacity: 1;
+	}
+	.line {
+		height: 1.5em;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		display: block;
+		line-height: 1.5em;
+		font-size: 0.85em;
+	}
+	.sentence {
+		font-weight: bold;
+	}
+	.count {
+		color: var(--text-muted);
+		font-variant-numeric: tabular-nums;
+	}
+	.modes {
+		height: 2em;
+	}
+	.shape {
+		width: auto;
+		margin: 0;
+		padding: 2px 1.6em 2px 6px;
+		font-size: 0.8em;
+	}
+	.quiet {
+		background: none;
+		border: none;
+		color: var(--text-muted);
+		cursor: pointer;
+		padding: 0 4px;
+		font-size: 0.85em;
+	}
+	.quiet:hover {
+		color: var(--text-bright);
+	}
+	/* the tip slot: fixed, and simply empty when there's nothing to say */
+	.tipline {
+		height: 1.4em;
+		font-size: 0.78em;
+	}
+	.err {
+		color: var(--tone-err, #d66);
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.gin {
+		flex: 1;
+		min-width: 0;
+		height: 1.4em;
+		margin: 0;
+		padding: 0 4px;
+		font-size: 0.95em;
+	}
+
+	/* segmented pickers — a mode, not a filter */
+	.seg {
+		display: flex;
+		gap: 0;
+		flex-shrink: 0;
+	}
+	.seg button {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 1px;
+		margin: 0;
+		padding: 3px 8px;
+		border: 1px solid var(--border);
+		border-radius: 0;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		font-size: 0.8em;
+		cursor: pointer;
+		line-height: 1.2;
+		overflow: hidden;
+	}
+	.seg button:first-child {
+		border-radius: 4px 0 0 4px;
+	}
+	.seg button:last-child {
+		border-radius: 0 4px 4px 0;
+	}
+	.seg button + button {
+		border-left: none;
+	}
+	.seg button.on {
+		background: color-mix(in srgb, var(--sc, var(--links)) 22%, transparent);
+		border-color: color-mix(in srgb, var(--sc, var(--links)) 60%, var(--border));
+	}
+	.seg button:disabled {
+		opacity: 0.4;
+		cursor: default;
+	}
+	.seg button b {
+		font-weight: normal;
+		font-size: 0.8em;
+		opacity: 0.6;
+		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
+	}
+	.seg.tiny button {
+		--sc: hsl(0 0% 60%);
+		flex-direction: row;
+		padding: 2px 8px;
+	}
+	.clocks {
+		width: 100%;
+		margin-bottom: 0.45em;
+	}
+	.clocks button {
+		flex: 1 1 0;
+		min-width: 0;
+	}
+
+	/* strips — nothing here may change size or position while the person
+	   is tapping: every slot is a fixed height, and any list that can
+	   grow scrolls inside itself instead of pushing the strips below it */
+	.strip {
+		border: 1px solid var(--border);
+		border-left: 3px solid var(--sc);
+		border-radius: 6px;
+		padding: 0.5em 0.7em 0.7em;
+		flex-shrink: 0;
+	}
+	.strip:hover {
+		background: color-mix(in srgb, var(--sc) 6%, transparent);
+	}
+	.strip h3 {
+		margin: 0 0 0.45em;
+		font-size: 0.85em;
+		display: flex;
+		align-items: baseline;
+		gap: 0.4em;
+	}
+	.strip h3 small {
+		margin-left: auto;
+		font-weight: normal;
+		color: var(--text-muted);
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		max-width: 60%;
+	}
+	.strip h4 {
+		margin: 0.6em 0 0.35em;
+		font-size: 0.72em;
+		font-weight: normal;
+		color: var(--text-muted);
+	}
+	.sdot {
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		background: var(--sc);
+		align-self: center;
+		flex-shrink: 0;
+	}
+	/* the fold: a strip is a readout at rest and a picker when asked */
+	.fold {
+		margin: 0 0 0 0.5em;
+		padding: 0 0.5em;
+		height: 1.5em;
+		border: 1px solid var(--border);
+		border-radius: 3px;
+		background: transparent;
+		color: var(--text-muted);
+		font: inherit;
+		font-size: 0.85em;
+		cursor: pointer;
+		flex-shrink: 0;
+	}
+	.fold:hover,
+	.fold.up {
+		color: var(--text-bright);
+		border-color: color-mix(in srgb, var(--sc) 60%, var(--border));
+	}
+
+	/* the ask: words already kept, and the one still being typed. Both
+	   already filter — Enter only buys the tail a slot of its own */
+	.ask {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 4px;
+		min-height: 2.15em;
+		padding: 3px 5px;
+		border: 1px solid var(--border);
+		border-radius: 4px;
+		background: var(--background);
+	}
+	.ask.lit {
+		border-color: color-mix(in srgb, var(--sc) 55%, transparent);
+	}
+	.ask .qin {
+		flex: 1;
+		min-width: 5em;
+		width: auto;
+		margin: 0;
+		padding: 0;
+		border: 0;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		font-size: 0.85em;
+	}
+	.ask .qin:focus {
+		outline: none;
+	}
+	.tok {
+		display: inline-flex;
+		align-items: center;
+		height: 1.65em;
+		border-radius: 3px;
+		background: color-mix(in srgb, var(--sc) 20%, transparent);
+		box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sc) 45%, transparent);
+	}
+	/* `pick`, not `sel` — `.sel` is the histogram's absolutely-positioned
+	   selection band, and a bare class name in a component this size is
+	   a landmine: the token spent an afternoon floating over the h3 */
+	.tok.pick {
+		background: color-mix(in srgb, var(--sc) 36%, transparent);
+		box-shadow: inset 0 0 0 1px var(--sc);
+	}
+	.tw,
+	.tx {
+		height: 100%;
+		margin: 0;
+		border: 0;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		font-size: 0.8em;
+		cursor: pointer;
+	}
+	.tw {
+		padding: 0 0.15em 0 0.5em;
+		font-weight: 600;
+	}
+	.tx {
+		padding: 0 0.4em 0 0.25em;
+		color: var(--text-muted);
+	}
+	.tx:hover {
+		color: var(--text-bright);
+	}
+
+	/* pill rows are a real grid — every pill the same width, aligned */
+	.row {
+		display: grid;
+		gap: 0.3em;
+		margin-top: 0.4em;
+	}
+	.row.two {
+		grid-template-columns: 1fr 1fr;
+	}
+	.row.three {
+		grid-template-columns: 1fr 1fr 1fr;
+	}
+	/* a vocabulary can be thousands of words long; the slot it lives in
+	   is always the same height, so nothing below it ever moves */
+	.row.vocab {
+		grid-auto-rows: 1.85em;
+		height: 6.4em;
+		align-content: start;
+		overflow: hidden;
+	}
+	.row.people {
+		grid-auto-rows: 1.85em;
+		height: 6.4em;
+		align-content: start;
+		overflow: hidden;
+	}
+	.row.scroll {
+		grid-auto-rows: 1.85em;
+		height: 10.7em;
+		align-content: start;
+		overflow-y: auto;
+		scrollbar-width: thin;
+		overscroll-behavior: contain;
+	}
+	/* two by two, at every rail width: `3 months` does not fit in a
+	   quarter of the rail, and a preset that says `3 month` is litter */
+	.presets {
+		grid-template-columns: 1fr 1fr;
+		margin-top: 0.5em;
+	}
+	/* the machine strip keeps one row of height even when the tree
+	   answers "no machines" — a strip is a shape, not a hole */
+	.machines {
+		grid-auto-rows: 1.85em;
+		min-height: 1.85em;
+	}
+
+	/* a folder the view already holds by reference */
+	.folders {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.3em;
+	}
+	.held {
+		display: inline-flex;
+		align-items: center;
+		max-width: 100%;
+		border: 1px solid var(--border);
+		border-radius: 3px;
+		padding: 0 0 0 0.4em;
+		font-size: 0.78em;
+	}
+	.held code {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.held.out code {
+		text-decoration: line-through;
+		opacity: 0.6;
+	}
+
+	/* the When strip's shape */
+	.hist {
+		position: relative;
+		display: flex;
+		align-items: flex-end;
+		gap: 1px;
+		height: 3.2em;
+		cursor: ew-resize;
+		touch-action: none;
+		user-select: none;
+	}
+	.hist.dead {
+		cursor: default;
+	}
+	.bar {
+		flex: 1;
+		background: var(--text-muted);
+		opacity: 0.3;
+		border-radius: 1px 1px 0 0;
+		pointer-events: none;
+	}
+	.bar.live {
+		background: var(--sc);
+		opacity: 0.85;
+	}
+	.sel {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		background: color-mix(in srgb, var(--sc) 14%, transparent);
+		pointer-events: none;
+	}
+	.handle {
+		position: absolute;
+		top: -2px;
+		bottom: -2px;
+		width: 4px;
+		margin-left: -2px;
+		border-radius: 2px;
+		background: var(--sc);
+		pointer-events: none;
+	}
+	/* year marks: a 28-year span is a smear without them */
+	.ticks {
+		position: relative;
+		height: 1.1em;
+		font-size: 0.65em;
+		color: var(--text-muted);
+		font-variant-numeric: tabular-nums;
+	}
+	.ticks span {
+		position: absolute;
+		transform: translateX(-50%);
+		top: 0.2em;
+	}
+
+	/* the near-misses */
+	.hint-line {
+		color: var(--text-muted);
+		font-size: 0.85em;
+		margin: 6px 2px;
+	}
+	.near-list {
+		display: flex;
+		gap: 10px;
+		overflow-x: auto;
+		scrollbar-width: thin;
+	}
+	.near-item {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		width: 7rem;
+		flex: none;
+	}
+	.near-item :global(img) {
+		aspect-ratio: 1;
+	}
+	.near-actions {
+		display: flex;
+		gap: 4px;
+	}
+	.near-actions button {
+		flex: 1;
+		margin: 0;
+		padding: 2px;
+		font-size: 0.8em;
+	}
+
+	/* the resolve readout — outside the drawer's flow on purpose, and
+	   deaf to the pointer except its × buttons */
+	.resolve {
+		position: fixed;
+		right: clamp(19em, 24vw, 22em);
+		bottom: 2em;
+		width: min(26em, 40vw);
+		max-height: 60vh;
+		overflow-y: auto;
+		background: var(--background-body);
+		border: 1px solid color-mix(in srgb, hsl(265 55% 62%) 45%, transparent);
+		border-radius: 6px;
+		padding: 0.6em 0.7em;
+		box-shadow: 0 8px 24px #0008;
+		z-index: 10;
+		pointer-events: none;
+	}
+	.resolve-head {
+		display: flex;
+		flex-direction: column;
+		margin-bottom: 0.4em;
+	}
+	.resolve-head small,
+	.resolve-foot {
+		font-size: 0.72em;
+		color: var(--text-muted);
+	}
+	.resolve-row {
+		display: flex;
+		align-items: baseline;
+		gap: 0.5em;
+		padding: 0.12em 0;
+	}
+	.resolve-row code {
+		font-size: 0.75em;
+		flex: 1;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.resolve-row code.rest {
+		opacity: 0.6;
+	}
+	.resolve-row.dropped code {
+		text-decoration: line-through;
+		opacity: 0.5;
+	}
+	.rn {
+		font-size: 0.72em;
+		color: var(--text-muted);
+		font-variant-numeric: tabular-nums;
+	}
+	.x {
+		margin: 0;
+		background: none;
+		border: none;
+		color: var(--text-muted);
+		cursor: pointer;
+		padding: 0 0.2em;
+		pointer-events: auto;
+	}
+	.x:hover {
+		color: var(--text-bright);
+	}
+	.resolve-foot {
+		display: block;
+		margin-top: 0.5em;
+	}
+</style>

@@ -12,10 +12,17 @@ import {
 } from "./tree.js"
 
 const m = (id) => ({ id })
-/** `[medias, places]` off `<id> -> [path, …]`, in one line. */
+/** `[facts, places]` off `<id> -> [path, …]`, in one line — places in the
+ * snapshot's own shape, `Map<id, {paths}>` (`snapshot.js`'s
+ * `fold_places_page`; the mtime rides the same row and the tree never
+ * reads it). */
 const page = (spec) => [
 	Object.keys(spec).map(m),
-	Object.fromEntries(Object.entries(spec).filter(([, v]) => v.length)),
+	new Map(
+		Object.entries(spec)
+			.filter(([, v]) => v.length)
+			.map(([id, paths]) => [id, { paths, mtime: 1 }]),
+	),
 ]
 /** n records, each at the path a function names. */
 const spread = (n, at, from = 0) =>
@@ -116,7 +123,7 @@ test("the first real spelling wins the label — DCIM is not Dcim", () => {
 test("a record in two folders is a cell in both, and one cell in each", () => {
 	const t = build_tree(
 		[m("z")],
-		{ z: ["hosts/a/Downloads/f", "hosts/b/Downloads/f", "hosts/b/Documents/f"] },
+		new Map([["z", { paths: ["hosts/a/Downloads/f", "hosts/b/Downloads/f", "hosts/b/Documents/f"] }]]),
 		{ cols: 12, row_px: 40, fold_under: 1 },
 	)
 	assert.deepEqual(names(t).slice().sort(), ["Documents", "Downloads"])
@@ -145,9 +152,10 @@ test("no place, or a place directly under a machine, is a loose cell", () => {
 	assert.equal(t.folded, 0)
 })
 
-// "You didn't ask" is not "nothing named it": a page with no `places` in
-// it at all draws every record as a loose cell rather than pretending.
-test("a page nobody asked places for is all loose cells", () => {
+// "Hasn't answered" is not "nothing named it": a snapshot whose places
+// walk never landed draws every record as a loose cell rather than
+// pretending (the caller shows the flat field before it gets here).
+test("a field the walk hasn't answered for is all loose cells", () => {
 	const t = build_tree([m("a"), m("b")], undefined, { cols: 12, row_px: 40 })
 	assert.deepEqual(names(t), [])
 	assert.equal(t.cells.length, 2)

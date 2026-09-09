@@ -1,179 +1,263 @@
 /**
  * The lens — **a strip is a lens before it's a filter**: hovering paints
- * its dimension onto the grid, tapping commits (`docs/kurji.md`'s play
- * room, rule 1). Pure, DOM-free, testable.
+ * its dimension onto the grid, tapping commits (`docs/room.md` §4). Pure,
+ * DOM-free, testable.
  *
- * A lens may only paint what the box actually said. The page of records
- * the grid holds carries its own facts — the clocks, the kind, how it
- * arrived — `POST /lanli/colours` says where each one sits against the
- * fixed anchor basis, and one chip's own records come off the counts
- * door's `ids_for`, collected in the same pass as its number so the
- * paint and the pill cannot disagree.
+ * A lens may only paint what the box actually said, and everything it
+ * says is in the snapshot now (`snapshot.js`): the facts rows carry the
+ * kind (the box's own eight-word answer, so no client-side sniffing
+ * ladder survives here), the clocks and the arrival; `snap.marks` carries
+ * the librarian's own scores; `snap.colours` the fixed-basis placements.
+ * What the snapshot can't answer — a `/members` set still in flight, the
+ * tree before `facts/places` lands — paints a dim or nothing at all,
+ * never a guess.
  *
- * **Everything else paints nothing.** In particular *how strongly* a
- * record answers the question is still not on any page — there is no
- * per-record strength on the paged answer, and deriving one here is
- * exactly the invented number this design refuses. No tint beats a fake
- * one; that is item 10's rule applied to the whole rail.
+ * The grammar is the rail's own (`docs/room.md` §4, item 6): `date`,
+ * `blank`, `kind`, `arrival`, `counted`, `meaning`, `strength`,
+ * `{token, filter}`, `person`/`{person, name}`, `shelf`/`{shelf, name}`,
+ * `{word, kind, word}` — one lens per strip, so the legend stops
+ * repeating itself. `rail.js` keeps twins of the tables below for its
+ * chips; the values are pinned identical by both files' tests.
  */
-import { kind_of, probe_of } from "../../common/utils/media.js"
-import { MIXED_CSS, anchor_css } from "./anchors.js"
+import { MIXED_CSS, anchor_css, person_css } from "./anchors.js"
+import { conf_of } from "./engine.js"
 
-/** The eight kinds' hues — one ramp, so the grid reads as one scale. */
+/** The eight kinds' hues and chromas — one table, chips and grid agree
+ * (`docs/room.md` §4's colour table; the play room's exact values). */
 export const KIND_HUE = {
 	image: 205,
-	video: 250,
-	audio: 300,
-	document: 35,
-	text: 145,
-	archive: 85,
-	code: 20,
-	other: 0,
+	video: 282,
+	audio: 152,
+	document: 34,
+	text: 58,
+	archive: 18,
+	code: 320,
+	other: 220,
 }
-const KIND_SAT = { other: 0 }
-
-const EXT_KIND = {
-	image: "jpg jpeg png gif webp heic heif avif tif tiff bmp svg cr2 nef dng arw",
-	video: "mp4 mkv mov avi webm m4v mts 3gp wmv flv",
-	audio: "mp3 flac wav ogg m4a opus aac wma aiff",
-	document: "pdf doc docx odt xls xlsx ods ppt pptx odp rtf epub",
-	text: "txt md markdown csv json toml yaml yml log ini",
-	archive: "zip tar gz tgz bz2 xz 7z rar iso dmg",
-	code: "rs py js ts jsx tsx c h cpp hpp java go rb php sh nu swift kt cs css html svelte",
+export const KIND_SAT = {
+	image: 72,
+	video: 62,
+	audio: 58,
+	document: 78,
+	text: 52,
+	archive: 48,
+	code: 55,
+	other: 8,
 }
-const BY_EXT = Object.fromEntries(
-	Object.entries(EXT_KIND).flatMap(([kind, exts]) => exts.split(" ").map((e) => [e, kind])),
-)
+export const KIND_GLYPH = {
+	image: "🖼️",
+	video: "🎬",
+	audio: "🎵",
+	document: "📄",
+	text: "📝",
+	archive: "📦",
+	code: "⌨️",
+	other: "❔",
+}
 
-const DOC_MIME =
-	/^application\/(pdf|epub\+zip|msword|vnd\.openxmlformats|vnd\.oasis\.opendocument)/
-const ARCHIVE_MIME =
-	/^application\/(zip|x-tar|gzip|x-bzip2|x-xz|x-7z-compressed|vnd\.rar|x-rar-compressed|x-iso9660-image)$/
+/** The shelf's traffic light: keep, tuck, system. */
+export const SHELF_HUE = { keep: 150, tuck: 45, system: 0 }
+
+/** How loud the wash is: over the browse flow's big photos a whisper is
+ * enough; over the build field's dense thumbnails it has to carry
+ * (`docs/room.md` §6 pins the two). */
+export const TINT_BROWSE = 0.4
+export const TINT_BUILD = 0.85
+
+/** One kind's colour — a kind this build doesn't know reads as other,
+ * never as a hole in the wash. */
+export const kind_css = (k) =>
+	`hsl(${KIND_HUE[k] ?? KIND_HUE.other} ${KIND_SAT[k] ?? KIND_SAT.other}% 55%)`
+
+/** Old to new, blue to warm, over the **visible** span — never red→green,
+ * and never a hue that collides with the anchor legend's own reading. A
+ * one-day span sits mid-ramp, like the play room's. */
+export const date_css = (ts, span) => {
+	if (ts == null || !span) return undefined
+	const a =
+		span.hi > span.lo ? Math.min(1, Math.max(0, (ts - span.lo) / (span.hi - span.lo))) : 0.5
+	return `hsl(${Math.round(220 - a * 195)} 65% 55%)`
+}
+
+/** One hue rising out of the grid's own background, so faint reads as
+ * "barely" rather than as another category. */
+export const str_css = (s) =>
+	`hsl(${Math.round(168 - 26 * s)} ${Math.round(10 + 62 * s)}% ${Math.round(26 + 32 * s)}%)`
+
+/** A word's confidence as the word strips' violet, drawn at the strength
+ * of the guess. */
+export const word_conf_css = (c) =>
+	`hsl(265 ${Math.round(18 + 44 * c)}% ${Math.round(30 + 26 * c)}%)`
+
+/** The certainty rings: a literal text hit wears gold, a told/rule word
+ * the strips' own violet (`docs/room.md` §4, rings row). */
+export const RING_GOLD = "hsl(50 90% 60%)"
+export const RING_WORD = "hsl(265 70% 62%)"
+
+/** On the counter — an arrival by hand, or counted in. The attic is
+ * everything else it owns. */
+export const on_counter = (fact) => fact?.arrival?.how === "drop" || !!fact?.counted
 
 /**
- * Which of the eight a record is — the same ladder the box walks
- * (`smuni::rules::kind_of_parts`: probe, then mime, then the name's
- * extension, which is the honest third leg because a magic-byte sniffer
- * sees no mime at all on plain text and code). Mirrored here so the kind
- * lens costs nothing; the *filter* still asks the box.
+ * One clock's reading for a facts row, in seconds — or `undefined`, the
+ * honest "I don't know when this is from". `mtime` is the tree's word and
+ * lives on the `facts/places` row, so it reads nothing until that walk
+ * lands (`places` null) rather than quietly falling back to another
+ * clock.
  */
-export function facet_of(media) {
-	const probe = probe_of(media)?.kind
-	if (probe === "raster" || probe === "raw" || probe === "vector") return "image"
-	if (probe === "video" || probe === "audio" || probe === "document") return probe
-	const mime = (media?.meta?.type ?? "").toLowerCase()
-	if (mime) {
-		if (DOC_MIME.test(mime)) return "document"
-		if (ARCHIVE_MIME.test(mime)) return "archive"
-		const family = mime.split("/")[0]
-		if (["image", "video", "audio", "text"].includes(family)) return family
-	}
-	const name = media?.name ?? ""
-	const dot = name.lastIndexOf(".")
-	const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : ""
-	if (ext && ext.length <= 9 && BY_EXT[ext]) return BY_EXT[ext]
-	// `kind_of` still knows a raster from a vector where the probe spoke
-	// and the name didn't; everything it can't place is *other*, never
-	// *unclassified*.
-	const known = kind_of(media)
-	if (known === "raster" || known === "vector") return "image"
-	if (["video", "audio", "document"].includes(known)) return known
-	return "other"
+export const clock_ts = (fact, clock = "taken", places = null) => {
+	if (!fact) return undefined
+	if (clock === "created") return fact.created > 0 ? fact.created : undefined
+	if (clock === "mtime") return places?.get(fact.id)?.mtime ?? undefined
+	const t = fact.taken
+	return t != null && t.ts >= 0 ? t.ts : undefined
 }
 
-/**
- * One clock's reading for a record, in seconds — or `undefined`, the
- * honest "I don't know when this is from" (item 2). **`mtime` is the
- * machine's word and the record doesn't carry it**, so this build can
- * never read it here: a date lens on that clock paints nothing rather
- * than quietly falling back to another one.
- */
-export const clock_ts = (media, clock = "taken") => {
-	if (clock === "taken") return media?.taken?.ts > 0 ? media.taken.ts : undefined
-	if (clock === "created") return media?.created > 0 ? media.created : undefined
-	return undefined
-}
-
-/** The visible page's own span on one clock — the ramp is relative to
+/** The rendered slice's own span on one clock — the ramp is relative to
  * what appears, not to the corpus, so a narrowed question re-reads its
- * own years. */
-export function span_of(medias = [], clock = "taken") {
+ * own years. `undefined` only when nothing rendered is dated at all. */
+export function span_of(snap, ids = [], clock = "taken") {
 	let lo
 	let hi
-	for (const m of medias) {
-		const t = clock_ts(m, clock)
+	for (const id of ids) {
+		const t = clock_ts(snap?.facts?.get(id), clock, snap?.places)
 		if (t == null) continue
 		if (lo == null || t < lo) lo = t
 		if (hi == null || t > hi) hi = t
 	}
-	return lo != null && hi > lo ? { lo, hi } : undefined
+	return lo != null ? { lo, hi } : undefined
 }
 
-/** Old to new, blue to warm — never red→green, and never a hue that
- * collides with the anchor legend's own reading. */
-export const date_css = (ts, span) => {
-	if (ts == null || !span) return undefined
-	const a = Math.min(1, Math.max(0, (ts - span.lo) / (span.hi - span.lo)))
-	return `hsl(${Math.round(220 - a * 195)} 65% 55%)`
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+/** The date caption's word: `Mmm 'YY`, or the honest "no date". */
+export const fmt_when = (ts) => {
+	if (ts == null) return "no date"
+	const d = new Date(ts * 1000)
+	return `${MONTHS[d.getUTCMonth()]} '${String(d.getUTCFullYear()).slice(2)}`
 }
 
-/** Every lens this build can paint honestly, and what it means. */
-export const LENSES = {
-	date: "when — old to new, on the clock you picked",
-	blank: "what this clock can't place at all",
-	kind: "what these files are",
-	arrival: "how they got here",
-	meaning: "what they're about, on the fixed basis",
-	chip: "what this chip would bring",
+/** Who the librarian was *told* is in this one — a dot is a claim a
+ * person made, never a model's guess. Sorted, so "the first name" is the
+ * same name every repaint. */
+export function people_of(snap, id) {
+	const out = []
+	for (const e of (snap?.marks ?? new Map()).values()) {
+		if (e.kind !== "person") continue
+		if (e.marks.get(id)?.told) out.push(e.word)
+	}
+	return out.sort((a, b) => a.localeCompare(b))
+}
+
+/** A record's best shelf mark — `keep` when the librarian said nothing,
+ * which is the server's own complement rule. */
+export function best_shelf(snap, id) {
+	let best = null
+	let top = -1
+	for (const name of Object.keys(SHELF_HUE)) {
+		const s = snap?.marks?.get(`shelf:${name}`)?.marks.get(id)?.s
+		if (s != null && s > top) {
+			top = s
+			best = name
+		}
+	}
+	return best ?? "keep"
 }
 
 /**
  * One cell's paint. `ctx` carries what the lens needs and the component
- * already has: `{span, clock, colours}` — the visible span, the clock
- * being asked about, and `POST /lanli/colours`'s answer.
+ * already has: `{span, clock, tint, strength, hues}` — the rendered
+ * slice's span, the question's clock, the wash alpha, the sweep's
+ * strength map, and `person_hues`' table.
  *
- * Answers `{css, dim}`: `css` the wash, `dim` for "not this one". Both
- * absent means **no paint at all**, which is what a lens with nothing
- * honest to say must draw.
+ * Answers `{css?, a?, dim?, ring?, dot?, cap?}`: `css`+`a` the wash,
+ * `dim` (0..1) for "not this one", `ring` the certainty ring, `dot` the
+ * person dot, `cap` the date caption. All absent means **no paint at
+ * all**, which is what a lens with nothing honest to say must draw.
  */
-export function cell_paint(media, lens, ctx = {}) {
-	if (!lens || !media) return {}
-	if (lens === "date") {
-		const css = date_css(clock_ts(media, ctx.clock), ctx.span)
-		return css ? { css } : { dim: true }
+export function cell_paint(snap, id, lens, ctx = {}) {
+	const fact = snap?.facts?.get(id)
+	if (!lens?.type || !fact) return {}
+	const wash = (css) => ({ css, a: ctx.tint ?? TINT_BUILD })
+	switch (lens.type) {
+		case "date": {
+			const ts = clock_ts(fact, ctx.clock ?? "taken", snap.places)
+			if (ts == null) return { dim: 1, cap: "no date" }
+			const css = date_css(ts, ctx.span)
+			return css ? { ...wash(css), cap: fmt_when(ts) } : { dim: 1, cap: fmt_when(ts) }
+		}
+		case "blank":
+			return clock_ts(fact, ctx.clock ?? "taken", snap.places) == null
+				? wash(MIXED_CSS)
+				: { dim: 1 }
+		case "kind":
+			return wash(kind_css(fact.kind))
+		case "arrival": {
+			const how = fact.arrival?.how
+			if (how === "drop") return wash("hsl(150 55% 50%)")
+			if (how === "ingest") return wash("hsl(255 55% 58%)")
+			return { dim: 1 }
+		}
+		case "counted":
+			return on_counter(fact) ? wash("hsl(150 55% 50%)") : wash("hsl(220 20% 45%)")
+		case "meaning": {
+			const p = snap.colours?.get(id)
+			if (!p) return {}
+			return wash(anchor_css(p.anchor, p.purity) ?? MIXED_CSS)
+		}
+		case "strength": {
+			const s = ctx.strength?.get(id)
+			return s == null ? { dim: 1 } : wash(str_css(s))
+		}
+		// The whole point of having scores: a token lens is a gradient,
+		// not a yes/no. Vivid is surely this, faint is maybe-this — and a
+		// literal or told hit (conf_of answers 1) wears the gold ring.
+		case "token": {
+			const c = conf_of(snap, id, lens.filter)
+			if (c == null) return { dim: 1 }
+			if (c >= 0.999) return { ...wash(str_css(1)), ring: RING_GOLD }
+			return wash(str_css(c))
+		}
+		case "person": {
+			const hue = (n) => ctx.hues?.get(n) ?? 0
+			if (lens.name) {
+				if (!people_of(snap, id).includes(lens.name)) return { dim: 1 }
+				const h = hue(lens.name)
+				return { dot: person_css(h), ring: person_css(h, 75, 60) }
+			}
+			const names = people_of(snap, id)
+			if (!names.length) return { dim: 0.5 }
+			return { dot: person_css(hue(names[0])) }
+		}
+		case "shelf": {
+			const s = best_shelf(snap, id)
+			if (lens.name)
+				return s === lens.name ? { ring: `hsl(${SHELF_HUE[lens.name]} 60% 55%)` } : { dim: 1 }
+			return wash(`hsl(${SHELF_HUE[s]} 50% 50%)`)
+		}
+		// A word lens says whether a person (or a rule) said it, or the
+		// box guessed it — the ring is the difference between a told and
+		// an inheritance.
+		case "word": {
+			const m = snap.marks?.get(`${lens.kind}:${lens.word}`)?.marks.get(id)
+			if (!m) return { dim: 1 }
+			if (m.told || m.s >= 0.999) return { ring: RING_WORD }
+			return wash(word_conf_css(m.s))
+		}
+		default:
+			return {}
 	}
-	if (lens === "blank") return clock_ts(media, ctx.clock) == null ? { css: MIXED_CSS } : { dim: true }
-	if (lens === "kind") {
-		const k = facet_of(media)
-		return { css: `hsl(${KIND_HUE[k] ?? 0} ${KIND_SAT[k] ?? 60}% 55%)` }
-	}
-	if (lens === "arrival") {
-		const how = media?.arrival?.how
-		if (!how) return { dim: true }
-		return { css: how === "drop" ? "hsl(150 55% 50%)" : "hsl(255 55% 58%)" }
-	}
-	if (lens === "meaning") {
-		const p = ctx.colours?.get(media.id)
-		if (!p) return {}
-		return { css: anchor_css(p.anchor, p.purity) ?? MIXED_CSS }
-	}
-	// A chip's own paint (item 7): the records behind its number, from
-	// `ids_for` — the door collects them in the same pass as the number,
-	// so the paint and the pill can never disagree. `ctx.ids` absent is
-	// "nobody asked, or nobody could answer" and paints **nothing at
-	// all**: an empty set here would read as "none of these", which is a
-	// different claim and a false one.
-	if (lens === "chip") {
-		if (!ctx.ids) return {}
-		return ctx.ids.has(media.id) ? { css: ctx.tint ?? MIXED_CSS } : { dim: true }
-	}
-	return {}
 }
 
-/** The paint, as an inline style — `--lens` is the wash's colour and
- * `--dim` takes a cell down when the lens has nothing to say about it. */
-export const cell_style = (media, lens, ctx) => {
-	const { css, dim } = cell_paint(media, lens, ctx)
-	if (css) return `--lens:${css};--lens-a:0.55;`
-	return dim ? "--dim:1;" : ""
+/** The paint, as an inline style — the cell's CSS reads `--lens`/
+ * `--lens-a` (the wash), `--dim`, `--ring` and `--dot`. The `cap` never
+ * rides the style; the component draws it as text. */
+export const cell_style = (snap, id, lens, ctx = {}) => {
+	const p = cell_paint(snap, id, lens, ctx)
+	let out = ""
+	if (p.css) out += `--lens:${p.css};--lens-a:${p.a ?? ctx.tint ?? TINT_BUILD};`
+	if (p.dim) out += `--dim:${p.dim};`
+	if (p.ring) out += `--ring:${p.ring};`
+	if (p.dot) out += `--dot:${p.dot};`
+	return out
 }

@@ -1,11 +1,14 @@
 /**
  * The tree layout (`docs/kurji.md`, item 5) — *where these things live*,
- * built from the page and nothing else.
+ * built from the snapshot and nothing else.
  *
- * `views/{id}/paged` answers `places: {<id>: ["hosts/<machine>/…/<leaf>"]}`
- * when the query asks for it, and this turns that into boxes. Pure and
- * DOM-free, because the rules *are* the feature and `rail.js` is this
- * room's precedent for testing them outside a component:
+ * The snapshot's `places` (`GET /kurji/facts/places`, folded by
+ * `snapshot.js` into `Map<id, {paths, mtime?}>`) says where every owned
+ * record lives, and this turns that into boxes — over the **whole**
+ * membership, never a page of it (`docs/room.md` §6; the 96-item cap was
+ * §4.1's finding). Pure and DOM-free, because the rules *are* the
+ * feature and `rail.js` is this room's precedent for testing them
+ * outside a component:
  *
  * - **Folders merge by name, not by path.** Three machines' `Downloads`
  *   are one box. That is the headline: a person has one Downloads, and
@@ -100,9 +103,9 @@ const gather = (nd) => nd.own.concat(...nd.kids.map(gather))
 
 /** One cell per record inside one box: the same bytes filed twice under
  * the same name is one thing here, whatever the disk says. */
-const uniq = (medias) => {
+const uniq = (rows) => {
 	const seen = new Set()
-	return medias.filter((m) => m && !seen.has(m.id) && seen.add(m.id))
+	return rows.filter((m) => m && !seen.has(m.id) && seen.add(m.id))
 }
 
 /** Evenly spaced samples, so a box's texture shows the whole folder
@@ -118,11 +121,12 @@ export function sample(items, k) {
 /**
  * The tree, laid out.
  *
- * `medias` is the page in the order the door answered it, `places` the
- * reply's own map — **absent entirely means nobody asked**, and an empty
- * object means nobody named these, which is a real answer and draws a
- * page of loose cells. `cols` and `row_px` are the grid's measured
- * tracks, so a box can never be wider than the screen is.
+ * `facts` is the matched facts rows in the sweep's order, `places` the
+ * snapshot's own map — **absent entirely means the walk hasn't answered**
+ * (the caller shows the flat field instead), and an empty map means
+ * nobody named these, which is a real answer and draws a field of loose
+ * cells. `cols` and `row_px` are the grid's measured tracks, so a box
+ * can never be wider than the screen is.
  *
  * ```
  * {boxes, cells, loose, held, folded, places, inside, merged, folders}
@@ -135,7 +139,7 @@ export function sample(items, k) {
  * under the grid never implies everything beside the boxes arrived by
  * hand.
  */
-export function build_tree(medias = [], places = undefined, opts = {}) {
+export function build_tree(facts = [], places = undefined, opts = {}) {
 	const {
 		cols = 12,
 		row_px = 40,
@@ -148,9 +152,9 @@ export function build_tree(medias = [], places = undefined, opts = {}) {
 	const loose = []
 	const spilled = []
 
-	for (const media of medias) {
-		if (!media?.id) continue
-		const paths = places?.[media.id] ?? []
+	for (const fact of facts) {
+		if (!fact?.id) continue
+		const paths = places?.get(fact.id)?.paths ?? []
 		// Two paths that fold to the same chain of names are one box, so
 		// the record is one cell in it — that is the merge, seen from the
 		// record's end.
@@ -171,7 +175,7 @@ export function build_tree(medias = [], places = undefined, opts = {}) {
 		if (!chains.size) {
 			// Dropped in by hand, or sitting at a machine's own root: a real
 			// thing that belongs to no folder a person would name.
-			loose.push(media)
+			loose.push(fact)
 			continue
 		}
 		for (const { dirs, folders } of chains.values()) {
@@ -185,7 +189,7 @@ export function build_tree(medias = [], places = undefined, opts = {}) {
 				node = node.children.get(id)
 				for (const folder of folders[i]) node.places.add(folder)
 			})
-			node.own.push(media)
+			node.own.push(fact)
 		}
 	}
 

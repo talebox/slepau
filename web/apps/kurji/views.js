@@ -620,6 +620,35 @@ export const refusal_sentence = (err) => String(err ?? "").replace(/^\d{3}\s*/, 
  */
 export const fence_refusals = (result) => (result?.refused ?? []).map((r) => r.why)
 
+/**
+ * A view's fence laid over a swept id list (`docs/room.md` §1 — the
+ * room's local answer must carry the fence the server's would):
+ * `fence.in` unions — only ids the snap actually owns; a fence can name
+ * a record that's gone — and a union that really added something
+ * re-sorts the merged list by the engine's own newest key (`created`
+ * desc, id-asc tie), so a fenced-in record lands where its date says,
+ * not at the end. `fence.out` subtracts last, so out beats in. No
+ * fence, no snap, or nothing to lay → `ids` unchanged — a `closest`
+ * order survives an out-only fence untouched. Pure.
+ */
+export const apply_fence = (ids, fence, snap) => {
+	if (!ids || !snap?.facts || !fence) return ids
+	let merged = ids
+	const owned = (fence.in ?? []).filter((id) => snap.facts.has(id))
+	if (owned.length) {
+		const seen = new Set(ids)
+		const added = owned.filter((id) => !seen.has(id))
+		if (added.length) {
+			const key = (id) => snap.facts.get(id)?.created ?? 0
+			merged = [...ids, ...added].sort(
+				(a, b) => key(b) - key(a) || (a < b ? -1 : a > b ? 1 : 0),
+			)
+		}
+	}
+	const out = new Set(fence.out ?? [])
+	return out.size ? merged.filter((id) => !out.has(id)) : merged
+}
+
 // ── the debounce every stacking filter needs ──────────────────────────────
 
 /**

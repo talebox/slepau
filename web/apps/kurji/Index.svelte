@@ -6,12 +6,13 @@
 	 * **The destroy contract.** No socket is released here because none is
 	 * held: the `tasks` subscription below is this component's, so unmounting
 	 * it lets the connection go on its own (`@stores/socket`). What does need
-	 * saying goodbye is the state that outlives a mount — `editing_id$`,
-	 * `lens$`, `search$`, `kind$` and `sort$` live in the module, so coming
-	 * back to media would otherwise reopen the lightbox on whatever you were
-	 * last looking at and filter the grid by a lens, search or facet you can
-	 * no longer see — and the queued-tasks notification, which has `timeout: 0` and
-	 * would sit in the chrome forever with no island left to take it down.
+	 * saying goodbye is the state that outlives a mount — the room's
+	 * `question$`/`view_id$`/`rail_open$` (`docs/room.md` §1), `editing_id$`
+	 * and `view_list$` all live in the module, so coming back to media
+	 * would otherwise reopen the lightbox on whatever you were last looking
+	 * at and narrow the room by a question you can no longer see — and the
+	 * queued-tasks notification, which has `timeout: 0` and would sit in the
+	 * chrome forever with no island left to take it down.
 	 *
 	 * **The gate.** Members only, like chunk (docs/ui/auth.md, "The doors that
 	 * were open by accident"): a guest used to land in an empty library that
@@ -25,11 +26,11 @@
 
 	import Gate from "@comps/Gate.svelte";
 	import Notifications from "@comps/Notifications.svelte";
-	import All from "./All.svelte";
+	import Room from "./Room.svelte";
 	import Albums from "./Albums.svelte";
 	import Attic from "./Attic.svelte";
 	import Views from "./Views.svelte";
-	import { actions, db, editing_id$, lens$, search$, kind$, sort$, view_list$ } from "./store";
+	import { actions, db, editing_id$, view_list$, question$, view_id$, rail_open$, blank_question } from "./store";
 	import Details from "./Details.svelte";
 	import notifications from "@stores/notifications";
 	import Drawer from "./Drawer.svelte";
@@ -135,10 +136,9 @@
 	onDestroy(() => {
 		identity$.set(null);
 		editing_id$.set(undefined);
-		lens$.set("timeline");
-		search$.set("");
-		kind$.set("");
-		sort$.set("created");
+		question$.set(blank_question());
+		view_id$.set(null);
+		rail_open$.set(false);
 		view_list$.set([]);
 		clearTimeout(done_timer);
 		clearInterval(ask_timer);
@@ -203,11 +203,14 @@
 		<!-- Albums (anchor wave 2c): notes surfaced as galleries — the shelf,
 		     and one album open at `/albums/<note id>`. -->
 		<Route path="albums/*rest" component={Albums} />
-		<!-- Views (docs/kurji.md): the builder and the built page both live
-		     under one splat — a room beside Library/Albums/Attic, not a new
-		     island (the phase 7 brief). -->
+		<!-- The shelf (docs/room.md §1): manage/rename/delete. The splat also
+		     carries the old `new`/`{id}`/`{id}/edit` addresses, redirected
+		     into the room. -->
 		<Route path="views/*rest" component={Views} />
-		<Route component={All} />
+		<!-- The room (docs/room.md §1): one component through both doors —
+		     a saved question at `v/{id}`, the Library at the base. -->
+		<Route path="v/:id" component={Room} />
+		<Route component={Room} />
 	</Router>
 
 	<Details />

@@ -32,7 +32,7 @@
 	import Loading from "@comps/Loading.svelte";
 	import Modal from "@comps/Modal.svelte";
 	import Empty from "./Empty.svelte";
-	import LensBar from "./LensBar.svelte";
+	import Tabs from "./Tabs.svelte";
 	import { fetchE } from "@utils/network";
 	import { bytes_to_pretty } from "@utils/utils";
 	import {
@@ -218,7 +218,7 @@
 
 <div class="main" bind:this={scroller}>
 	<div class="toolbar serration-pad">
-		<LensBar active="attic" />
+		<Tabs room="attic" />
 		<!-- The context row — where the chips sit in the Library. Only once
 		     you're inside a machine: the home is its own top, and the lens
 		     above already names it. Every crumb is a real folder and clicking

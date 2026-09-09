@@ -45,6 +45,7 @@ import {
 	undated_line,
 	counts_gap,
 	ids_painted,
+	apply_fence,
 	SHAPES,
 } from "./views.js"
 
@@ -575,4 +576,65 @@ test("a folder is subtracted once, and un-subtracted by path", () => {
 test("a membership that only subtracts a folder is not blank — it isn't everything", () => {
 	const m = add_folder_out(empty_membership(), "hosts/bob/cache")
 	assert.equal(is_blank_membership(m), false)
+})
+
+// ── the fence, applied locally (docs/room.md §1 — Room lays it on the sweep) ─
+
+// Created seconds mirror engine.test.js's fixture: fabab 300 ·
+// dabab/habab tied at 200 (id ascending breaks it) · babab 100.
+const fence_snap = () => ({
+	facts: new Map(
+		[
+			["babab", 100],
+			["dabab", 200],
+			["fabab", 300],
+			["habab", 200],
+		].map(([id, created]) => [id, { id, created }]),
+	),
+})
+
+test("no fence, an empty fence, and no snap all leave the swept ids exactly as given", () => {
+	assert.deepEqual(apply_fence(["a", "b"], undefined, fence_snap()), ["a", "b"])
+	assert.deepEqual(apply_fence(["a", "b"], { in: [], out: [] }, fence_snap()), ["a", "b"])
+	assert.deepEqual(apply_fence(["a", "b"], { in: ["babab"] }, null), ["a", "b"])
+	assert.equal(apply_fence(undefined, { in: ["babab"] }, fence_snap()), undefined)
+})
+
+test("fence.out subtracts, and the rest keep the swept order untouched", () => {
+	// No union happened, so even a non-newest (closest) order survives.
+	assert.deepEqual(
+		apply_fence(["babab", "fabab", "dabab"], { out: ["fabab"] }, fence_snap()),
+		["babab", "dabab"],
+	)
+})
+
+test("fence.in unions only what the snap owns, re-sorted by the newest key", () => {
+	// babab (created 100) fences into a list holding fabab (300): the
+	// union lands where its date says — created desc — not at the end;
+	// an id the snap doesn't own is dropped, never a ghost cell.
+	assert.deepEqual(
+		apply_fence(["babab"], { in: ["fabab", "lost_lost"] }, fence_snap()),
+		["fabab", "babab"],
+	)
+	// dabab and habab tie at 200 — id ascending breaks it, the engine's own tie.
+	assert.deepEqual(apply_fence(["habab"], { in: ["dabab"] }, fence_snap()), [
+		"dabab",
+		"habab",
+	])
+})
+
+test("an id already swept in is not doubled, and the order stands", () => {
+	// The fence named a record the filters already matched: nothing to
+	// add, so nothing re-sorts — a closest order keeps its rank.
+	assert.deepEqual(
+		apply_fence(["babab", "fabab"], { in: ["fabab"] }, fence_snap()),
+		["babab", "fabab"],
+	)
+})
+
+test("out beats in — subtraction is applied after the union", () => {
+	assert.deepEqual(
+		apply_fence(["fabab"], { in: ["babab"], out: ["babab"] }, fence_snap()),
+		["fabab"],
+	)
 })

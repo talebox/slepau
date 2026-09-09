@@ -3,14 +3,19 @@
 	 * One pill on the rail: a word, and what it is worth *given the rest
 	 * of the question*.
 	 *
-	 * Three rules it exists to keep:
+	 * Four rules it exists to keep:
 	 * - **A pill beside a chosen one shows what it would add, with a
 	 *   `+`.** Same-dimension chips are a choice, so tapping one widens;
 	 *   a bare number there would read as a narrowing and lie.
 	 * - **A pill worth nothing goes quiet and keeps its slot.** One that
 	 *   vanished would move its neighbours under a reaching finger.
-	 * - **`null` is "couldn't ask", never "none".** A count the box
-	 *   couldn't get says so with a `?`, and never a `0`.
+	 * - **`…` is "still asking", `?` is "couldn't ask" — never a `0`.**
+	 *   A settling dimension's numbers ride as `…` until the snapshot
+	 *   can answer; a count the box refused says `?`.
+	 * - **A chosen pill selects; its × removes** (play `:820–834`). The
+	 *   word is the tap target and the × its own — so with two labels
+	 *   chosen, either one can drive the detent row without being
+	 *   thrown out of the question first.
 	 *
 	 * `finances/receipts` in eight characters: the shelf it hangs on
 	 * truncates away, the word itself never does — `finances/rece…` told
@@ -18,54 +23,69 @@
 	 */
 	import { ns_of, tail_of } from "./rail";
 
-	/** `{key, label, chosen, n, plus, asked}` — a read rail's own chip. */
+	/** `strips_from`'s own chip:
+	 * `{key, filter, label, chosen, n, plus, asked, settling, bare?, blank?}`. */
 	export let chip;
 	/** The strip's hue, as a bare CSS colour. */
 	export let colour = "var(--text-muted)";
 	export let title = undefined;
+	/** The word's tap. On a chosen chip the caller *selects* (the detent
+	 * row follows it); on an unchosen one it commits. */
 	export let on_pick = () => {};
+	/** The chosen chip's own × — absent, no × is drawn and the pick has
+	 * to carry both meanings (the When presets toggle, play's way). */
+	export let on_drop = undefined;
 	/** `(chip) => void` — a pointer settling here. **A strip is a lens
 	 * before it's a filter**, so this is how a chip paints the grid with
-	 * what it would bring (`ViewBuilder.svelte`'s `paint_on`); the chip
-	 * rides along, because the caller renders a rail of them. */
+	 * what it would bring; the chip rides along, because the caller
+	 * renders a rail of them. */
 	export let on_hover = undefined;
 	export let on_out = undefined;
 
 	$: ns = ns_of(chip.label);
 	$: tail = tail_of(chip.label);
-	$: unknown = chip.asked && chip.n == null;
-	// Quiet only once the rail has actually been read: before the first
-	// answer every chip is simply blank, which is "not asked yet" and not
-	// "nothing here".
-	$: quiet = chip.asked && !chip.chosen && !unknown && !chip.n;
+	$: unknown = chip.asked && !chip.settling && chip.n == null;
+	// Quiet only once the sweep has actually answered: before that every
+	// number is `…`, which is "still asking" and not "nothing here".
+	$: quiet = chip.asked && !chip.chosen && !unknown && !chip.settling && !chip.n;
 </script>
 
-<button
+<span
 	class="chip"
 	class:on={chip.chosen}
 	class:none={quiet}
+	class:blank={chip.blank}
 	style="--c:{colour}"
-	title={title ?? chip.label}
+	role="group"
 	on:mouseenter={() => on_hover?.(chip)}
 	on:mouseleave={() => on_out?.(chip)}
-	on:focus={() => on_hover?.(chip)}
-	on:blur={() => on_out?.(chip)}
-	on:click={() => on_pick(chip)}
 >
-	<span class="lbl"><i class="ns">{ns}</i><span class="tail">{tail}</span></span>
-	<b title={unknown ? "The librarian couldn't answer this one" : undefined}>
-		{#if unknown}?{:else if chip.n == null}&nbsp;{:else}{chip.plus ? "+" : ""}{chip.n.toLocaleString()}{/if}
-	</b>
-</button>
+	<button
+		class="cw"
+		disabled={chip.blank}
+		title={title ?? chip.label}
+		on:focus={() => on_hover?.(chip)}
+		on:blur={() => on_out?.(chip)}
+		on:click={() => !chip.blank && on_pick(chip)}
+	>
+		<span class="lbl"><i class="ns">{ns}</i><span class="tail">{tail}</span></span>
+		{#if !chip.bare}
+			<b title={unknown ? "The librarian couldn't answer this one" : undefined}>
+				{#if chip.settling}…{:else if unknown}?{:else if chip.n == null}&nbsp;{:else}{chip.plus ? "+" : ""}{chip.n.toLocaleString()}{/if}
+			</b>
+		{/if}
+	</button>
+	{#if chip.chosen && on_drop}
+		<button class="cx" title="drop this one" on:click|stopPropagation={() => on_drop(chip)}
+			>×</button
+		>
+	{/if}
+</span>
 
 <style>
 	.chip {
 		display: flex;
-		justify-content: space-between;
-		/* not `baseline`: `.lbl` clips its overflow, and an element that
-		   does has no baseline — so every count sat on the pill's floor */
-		align-items: center;
-		gap: 0.4em;
+		align-items: stretch;
 		width: 100%;
 		box-sizing: border-box;
 		margin: 0;
@@ -73,11 +93,8 @@
 		background: color-mix(in srgb, var(--c) 8%, transparent);
 		color: inherit;
 		border-radius: 4px;
-		padding: 0.3em 0.45em;
-		cursor: pointer;
 		font-size: 0.85em;
 		line-height: 1.2;
-		text-align: left;
 		white-space: nowrap;
 		overflow: hidden;
 		transition:
@@ -96,7 +113,51 @@
 	   and keeps its slot, because a pill that vanished would move its
 	   neighbours under a finger already reaching for one */
 	.chip.none {
-		opacity: 0.4;
+		opacity: 0.35;
+	}
+	/* a slot the door hasn't filled yet — present, saying … */
+	.chip.blank,
+	.chip.blank:hover {
+		background: color-mix(in srgb, var(--c) 8%, transparent);
+		opacity: 0.5;
+	}
+	/* the word is the tap; a chosen chip's × rides beside it */
+	.cw {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		justify-content: space-between;
+		/* not `baseline`: `.lbl` clips its overflow, and an element that
+		   does has no baseline — so every count sat on the pill's floor */
+		align-items: center;
+		gap: 0.4em;
+		margin: 0;
+		padding: 0.3em 0.45em;
+		border: 0;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		cursor: pointer;
+		text-align: left;
+		white-space: nowrap;
+		overflow: hidden;
+	}
+	.cw:disabled {
+		cursor: default;
+	}
+	.cx {
+		flex-shrink: 0;
+		margin: 0;
+		padding: 0 0.4em 0 0.1em;
+		border: 0;
+		background: transparent;
+		color: var(--text-muted);
+		font: inherit;
+		font-size: 0.9em;
+		cursor: pointer;
+	}
+	.cx:hover {
+		color: var(--text-bright);
 	}
 	.chip b {
 		font-weight: normal;

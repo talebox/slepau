@@ -1,31 +1,163 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import {
+	BUCKETS,
+	KIND_GLYPH,
+	KIND_HUE,
+	KIND_SAT,
+	SHELF_HUE,
 	SLOTS,
+	TYPE_HUE,
 	axis_ticks,
+	chip_ids,
 	clock_gaps,
 	frac_at,
 	has_span,
 	matching,
+	month_word,
 	ns_of,
 	pin,
-	plan_rail,
-	read_rail,
+	resolve_rows,
 	sentence_of,
 	slab_bar,
+	strips_from,
 	t_at,
 	tail_of,
 	vocabulary_of,
+	when_line,
 } from "./rail.js"
+import { offer, q_key, sweep } from "./engine.js"
 import {
-	MAX_CANDIDATES,
+	KIND_FACETS,
 	empty_membership,
 	filter_key,
 	filter_label,
 	make_filter,
 	set_date_filter,
 	toggle_filter,
+	with_min,
 } from "./views.js"
+
+// ── a hand-built snap, engine.test.js's idiom ────────────────────────────
+// Five records: gabab 400 · fabab 300 · dabab/habab 200 · babab 100.
+
+const R = (id, over = {}) => ({
+	id,
+	b3: `b3_${id}`,
+	name: `${id}.bin`,
+	kind: "image",
+	size: 1,
+	created: 0,
+	counted: false,
+	...over,
+})
+const FACTS = [
+	R("babab", {
+		created: 100,
+		taken: { ts: 1000 },
+		name: "IMG_dog_park.jpg",
+		arrival: { how: "ingest", batch: "b1" },
+	}),
+	R("dabab", {
+		created: 200,
+		taken: { ts: 2000 },
+		name: "beach.jpg",
+		arrival: { how: "drop", batch: "d1" },
+	}),
+	R("fabab", {
+		created: 300,
+		kind: "video",
+		name: "clip.mp4",
+		arrival: { how: "ingest", batch: "b1" },
+		counted: true,
+	}),
+	R("gabab", { created: 400, taken: { ts: 4000 }, kind: "document", name: "invoice.pdf" }),
+	R("habab", { created: 200, taken: { ts: 5000 }, name: "cat nap.jpg" }),
+]
+const MARKS = [
+	["label", "dog", [["babab", 1, true], ["dabab", 0.8], ["fabab", 0.6], ["gabab", 0.3], ["habab", 0.01]]],
+	["label", "finances/receipts", [["gabab", 0.7]]],
+	["person", "anna", [["dabab", 1, true], ["habab", 0.5]]],
+	["person", "mum", [["babab", 0.9]]],
+	["event", "xmas", [["fabab", 0.7]]],
+	["shelf", "keep", [["babab", 1], ["dabab", 1], ["gabab", 1]]],
+	["shelf", "tuck", [["fabab", 0.9]]],
+	["shelf", "system", [["habab", 0.95]]],
+	// A mark for a record this owner's facts don't hold — never painted.
+	["label", "ghost", [["zzzzz", 1]]],
+]
+const PLACES = [
+	{ id: "babab", paths: ["hosts/anna/Pictures/2019"], mtime: 1111 },
+	{ id: "dabab", paths: ["hosts/anna/Pictures/2019", "hosts/bob/backup/pics"], mtime: 2222 },
+	{ id: "fabab", paths: ["hosts/bob/videos"], mtime: 3333 },
+	{ id: "habab", paths: ["hosts/anna/Downloads"], mtime: 5555 },
+]
+
+const snap_of = ({ places = null, sets = [] } = {}) => ({
+	facts: new Map(FACTS.map((r) => [r.id, r])),
+	marks: new Map(
+		MARKS.map(([kind, word, rows]) => [
+			`${kind}:${word}`,
+			{ kind, word, marks: new Map(rows.map(([id, s, told]) => [id, { s, told: !!told }])) },
+		]),
+	),
+	colours: new Map(),
+	places: places ? new Map(places.map((p) => [p.id, { paths: p.paths, mtime: p.mtime }])) : null,
+	sets: new Map(sets),
+})
+
+const NOW = 606800
+const Q = (over = {}) => ({
+	membership: empty_membership(),
+	q: "",
+	clock: "taken",
+	order: "newest",
+	layout: { shape: "flat", name: "given" },
+	now: NOW,
+	...over,
+})
+const M = (over) => ({ ...empty_membership(), ...over })
+
+/** One shaped rail off the real engine — the shape under test is the
+ * one the drawer actually renders. */
+const rail_of = (snap, question, sel) =>
+	strips_from(snap ? sweep(snap, question) : null, snap ? offer(snap) : undefined, question, sel)
+const strip_of = (strips, key) => strips.find((s) => s.key === key)
+const chip_at = (strips, key, label) =>
+	strip_of(strips, key).chips.find((c) => c.label === label)
+
+// ── the chip tables: play's exact values, pinned ─────────────────────────
+
+test("the kind chips wear play's exact hues, saturations and glyphs", () => {
+	assert.deepEqual(KIND_HUE, {
+		image: 205,
+		video: 282,
+		audio: 152,
+		document: 34,
+		text: 58,
+		archive: 18,
+		code: 320,
+		other: 220,
+	})
+	assert.deepEqual(KIND_SAT, {
+		image: 72,
+		video: 62,
+		audio: 58,
+		document: 78,
+		text: 52,
+		archive: 48,
+		code: 55,
+		other: 8,
+	})
+	assert.deepEqual(Object.keys(KIND_GLYPH).sort(), [...KIND_FACETS].sort(), "a glyph per kind")
+})
+
+test("the shelf is a traffic light and a vocab chip tells its type", () => {
+	assert.deepEqual(SHELF_HUE, { keep: 150, tuck: 45, system: 0 })
+	assert.deepEqual(TYPE_HUE, { label: 265, person: 330, event: 190 })
+})
+
+// ── the offer ────────────────────────────────────────────────────────────
 
 const vocab = [
 	{ filter: { type: "label", value: "finances/receipts" }, count: 61 },
@@ -35,11 +167,7 @@ const vocab = [
 	{ filter: { type: "event", value: "lake trip" }, count: 14 },
 ]
 
-const strip_of = (plan, key) => plan.strips.find((s) => s.key === key)
-
-// ── the offer ────────────────────────────────────────────────────────────
-
-test("the vocabulary is ordered by the door's own count, and nothing live", () => {
+test("the vocabulary is ordered by the corpus's own count, and nothing live", () => {
 	assert.deepEqual(
 		vocabulary_of(vocab, "label").map((r) => r.name),
 		["camera", "finances/receipts"],
@@ -48,7 +176,7 @@ test("the vocabulary is ordered by the door's own count, and nothing live", () =
 		vocabulary_of(vocab, "person").map((r) => r.name),
 		["mum", "rosa"],
 	)
-	assert.deepEqual(vocabulary_of(vocab, "shelf"), [], "a type the door never answers")
+	assert.deepEqual(vocabulary_of(vocab, "shelf"), [], "a type the offer never carries")
 })
 
 // Rule 4: nothing may jump under a reaching finger. A chosen chip that
@@ -89,156 +217,297 @@ test("a namespaced label keeps its word and gives up its shelf", () => {
 	assert.equal(tail_of("camera"), "camera")
 })
 
-// ── the plan: one request for a whole rail ───────────────────────────────
+// ── chip_ids: the hover paint's own join ─────────────────────────────────
 
-test("every chip on the rail is priced, once, and knows where its answer lands", () => {
-	const plan = plan_rail({ membership: empty_membership(), vocabulary: vocab })
-	const chips = plan.strips.flatMap((s) => [...(s.terms ?? []), ...s.chips])
-	assert.ok(chips.length > 20, "a rail, not a picker")
-	for (const c of chips)
-		assert.deepEqual(
-			plan.candidates[c.at],
-			c.filter,
-			`${c.key} reads its own candidate back`,
-		)
-	assert.equal(
-		new Set(chips.map((c) => c.at)).size,
-		chips.length,
-		"no two chips share a slot in the answer",
-	)
+test("a scored chip's paint is its marks at the likely floor, inclusive", () => {
+	const ids = chip_ids(snap_of(), make_filter("label", "dog"))
+	assert.deepEqual([...ids].sort(), ["babab", "dabab", "fabab"], "0.6 is in, 0.3 is not")
 })
 
-test("the rail holds the eight kinds, the three shelves and the four windows", () => {
-	const plan = plan_rail({ membership: empty_membership() })
-	assert.equal(strip_of(plan, "kind").chips.length, 8, "item 4: the record knows eight")
-	assert.equal(strip_of(plan, "shelf").chips.length, 3)
-	assert.equal(strip_of(plan, "when").chips.length, 4)
+test("a tuned chip paints at its own detent", () => {
+	const snap = snap_of()
+	assert.equal(chip_ids(snap, with_min(make_filter("label", "dog"), "certain")).size, 2)
+	assert.equal(chip_ids(snap, with_min(make_filter("label", "dog"), "maybe")).size, 5)
+})
+
+test("a mark for a record the facts don't hold paints nothing", () => {
+	assert.equal(chip_ids(snap_of(), make_filter("label", "ghost")).size, 0)
+})
+
+test("a word the librarian never said is an empty set, not a crash", () => {
+	assert.equal(chip_ids(snap_of(), make_filter("person", "nobody")).size, 0)
+})
+
+test("kind and arrival paint from the record's own facts", () => {
+	const snap = snap_of()
 	assert.deepEqual(
-		strip_of(plan, "when").chips.map((c) => c.filter.value.within),
-		["7d", "30d", "90d", "365d"],
-		"item 1: real rolling windows, never a frozen range",
+		[...chip_ids(snap, make_filter("kind", "image"))].sort(),
+		["babab", "dabab", "habab"],
 	)
+	assert.deepEqual([...chip_ids(snap, make_filter("kind", "video"))], ["fabab"])
+	assert.deepEqual([...chip_ids(snap, make_filter("arrival", "drop"))], ["dabab"])
 })
 
-test("the When chips carry the clock being asked about", () => {
-	const plan = plan_rail({ membership: empty_membership(), clock: "created" })
-	for (const c of strip_of(plan, "when").chips)
-		assert.equal(c.filter.value.clock, "created")
-})
-
-test("a chosen scored chip is priced three times — once per detent", () => {
-	const membership = toggle_filter(empty_membership(), make_filter("label", "dog"))
-	const plan = plan_rail({ membership, vocabulary: vocab })
-	const tuning = strip_of(plan, "places").tuning
-	assert.equal(tuning.word, "dog")
+test("the counter chip paints drops and flagged records; the attic the rest", () => {
+	const snap = snap_of()
 	assert.deepEqual(
-		tuning.at.map((at) => plan.candidates[at].value),
-		[{ name: "dog", min: "certain" }, "dog", { name: "dog", min: "maybe" }],
-		"likely is the bare word — today's wire, and today's behaviour",
+		[...chip_ids(snap, make_filter("counted", true))].sort(),
+		["dabab", "fabab"],
+		"an arrival drop OR the counted flag",
+	)
+	assert.deepEqual(
+		[...chip_ids(snap, make_filter("counted", false))].sort(),
+		["babab", "gabab", "habab"],
 	)
 })
 
-test("nothing scored in a dimension means no detent row to ask for", () => {
+test("what has no honest local set paints nothing at all — never an empty claim", () => {
+	const snap = snap_of()
+	assert.equal(chip_ids(snap, make_filter("text", "dog")), null, "text needs the librarian")
+	assert.equal(chip_ids(snap, make_filter("machine", "anna")), null, "a machine needs the tree")
+	assert.equal(chip_ids(null, make_filter("kind", "image")), null)
+	assert.equal(chip_ids(snap, undefined), null)
+})
+
+// ── resolve_rows: the readout's join ─────────────────────────────────────
+
+test("the resolve readout is null until the tree answers", () => {
+	assert.equal(resolve_rows(snap_of(), "dog"), null)
+})
+
+test("a word resolves to the folders its members live in, biggest first", () => {
+	const rows = resolve_rows(snap_of({ places: PLACES }), "dog")
+	// dog ≥ likely: babab, dabab, fabab — dabab carries two addresses and
+	// counts in both, the way the tree gives it a cell in both.
+	assert.deepEqual(rows, [
+		{ path: "hosts/anna/Pictures/2019", n: 2 },
+		{ path: "hosts/bob/backup/pics", n: 1 },
+		{ path: "hosts/bob/videos", n: 1 },
+	])
+})
+
+test("a below-floor member names no folder, and an unknown word names none", () => {
+	const snap = snap_of({ places: PLACES })
+	assert.deepEqual(
+		resolve_rows(snap, "finances/receipts"),
+		[],
+		"gabab carries it but the tree holds no entry for gabab",
+	)
+	assert.deepEqual(resolve_rows(snap, "never-said"), [])
+})
+
+// ── strips_from: the whole drawer, shaped ────────────────────────────────
+
+test("no sweep still shapes every strip, every slot, all of it saying …", () => {
+	const strips = strips_from(null, undefined, Q())
+	assert.deepEqual(
+		strips.map((s) => s.key),
+		["words", "people", "places", "shelf", "when", "kind", "arrival", "machine"],
+	)
+	assert.equal(strip_of(strips, "kind").chips.length, 8)
+	assert.equal(strip_of(strips, "shelf").chips.length, 3)
+	assert.equal(strip_of(strips, "when").chips.length, 4)
+	assert.equal(strip_of(strips, "arrival").chips.length, 4, "arrival + the counter's two faces")
+	assert.equal(strip_of(strips, "machine").chips.length, SLOTS.machine, "blank slots, not a hole")
+	for (const c of strip_of(strips, "kind").chips) {
+		assert.equal(c.n, null)
+		assert.equal(c.settling, true, "… — the honest still-asking")
+	}
+	for (const c of strip_of(strips, "machine").chips) assert.equal(c.label, "…")
+})
+
+test("a chosen chip shows its scoped count; its neighbour says what a tap would add", () => {
 	const membership = toggle_filter(empty_membership(), make_filter("kind", "image"))
-	const plan = plan_rail({ membership })
-	assert.equal(strip_of(plan, "kind").tuning, undefined)
-	assert.equal(strip_of(plan, "places").tuning, undefined)
+	const strips = rail_of(snap_of(), Q({ membership }))
+	const image = chip_at(strips, "kind", `${KIND_GLYPH.image} images`)
+	const video = chip_at(strips, "kind", `${KIND_GLYPH.video} videos`)
+	assert.deepEqual([image.chosen, image.n, image.plus], [true, 3, false])
+	assert.deepEqual([video.chosen, video.n, video.plus], [false, 1, true], "+1, a widening")
 })
 
-test("the detent row follows the chip the person picked, not just the last one", () => {
+test("kind labels carry their glyphs; counted chips speak the counter's words", () => {
+	const strips = rail_of(snap_of(), Q())
+	assert.ok(chip_at(strips, "kind", "🖼️ images"))
+	assert.ok(chip_at(strips, "kind", "📄 documents"))
+	const arrival = strip_of(strips, "arrival")
+	assert.deepEqual(
+		arrival.chips.map((c) => c.label),
+		["added by hand", "ingested", "on the counter", "in the attic"],
+	)
+	const counter = arrival.chips[2]
+	assert.deepEqual([counter.filter.type, counter.filter.value, counter.n], ["counted", true, 2])
+})
+
+test("idle, the vocab row offers events; typing searches every word", () => {
+	const idle = rail_of(snap_of(), Q())
+	assert.deepEqual(
+		strip_of(idle, "words").chips.map((c) => c.label),
+		["xmas"],
+	)
+	const typed = rail_of(snap_of(), Q({ q: "do" }))
+	assert.deepEqual(
+		strip_of(typed, "words").chips.map((c) => c.label),
+		["dog"],
+		"a substring of the box's own words",
+	)
+})
+
+test("a typed tail is a token the moment it exists, with its own detent row", () => {
+	const strips = rail_of(snap_of(), Q({ q: "dog" }))
+	const words = strip_of(strips, "words")
+	assert.deepEqual(words.terms, [], "the tail is not a pill yet")
+	assert.equal(words.tuning.key, q_key("dog"))
+	assert.equal(words.tuning.live, true)
+	assert.equal(words.tuning.settling, false, "literal-first is never settling")
+	// dog's literal claim covers the name AND the record's own mark-words —
+	// every record the word "dog" marks answers at 1.0 until the set lands.
+	assert.deepEqual(words.tuning.detents, [
+		{ name: "certain", n: 5, plus: false },
+		{ name: "likely", n: 0, plus: true },
+		{ name: "maybe", n: 0, plus: true },
+	])
+})
+
+test("a tail equal to a chosen pill is one condition, answering under the pill's key", () => {
+	const membership = toggle_filter(empty_membership(), make_filter("text", "dog"))
+	const strips = rail_of(snap_of(), Q({ membership, q: "dog" }))
+	const words = strip_of(strips, "words")
+	assert.equal(words.terms.length, 1)
+	assert.equal(words.tuning.key, filter_key(make_filter("text", "dog")), "the pill's row")
+	assert.equal(words.tuning.live, false)
+})
+
+test("a chosen text pill says … while its word-set settles", () => {
+	const membership = toggle_filter(empty_membership(), make_filter("text", "sunset"))
+	const strips = rail_of(snap_of(), Q({ membership }))
+	assert.equal(strip_of(strips, "words").tuning.settling, true)
+})
+
+test("the tuning row follows the chip the person picked, and falls back to the last one", () => {
 	let membership = toggle_filter(empty_membership(), make_filter("label", "dog"))
-	membership = toggle_filter(membership, make_filter("label", "cat"))
-	const last = plan_rail({ membership, vocabulary: vocab })
-	assert.equal(strip_of(last, "places").tuning.word, "cat")
-	const picked = plan_rail({
-		membership,
-		vocabulary: vocab,
-		tuned: { label: filter_key(make_filter("label", "dog")) },
+	membership = toggle_filter(membership, make_filter("label", "finances/receipts"))
+	const last = rail_of(snap_of(), Q({ membership }))
+	assert.equal(strip_of(last, "places").tuning.word, "finances/receipts")
+	const picked = rail_of(snap_of(), Q({ membership }), {
+		label: filter_key(make_filter("label", "dog")),
 	})
 	assert.equal(strip_of(picked, "places").tuning.word, "dog")
+	// The detents come off the sweep cumulative and land differenced:
+	// dog scoped to everything-but-labels = all five records.
+	assert.deepEqual(strip_of(picked, "places").tuning.detents, [
+		{ name: "certain", n: 2, plus: false },
+		{ name: "likely", n: 1, plus: true },
+		{ name: "maybe", n: 2, plus: true },
+	])
 })
 
-test("a typed word rides the Words strip as a condition of its own", () => {
-	const membership = toggle_filter(empty_membership(), make_filter("text", "iceland"))
-	const plan = plan_rail({ membership, vocabulary: vocab })
-	const words = strip_of(plan, "words")
-	assert.deepEqual(
-		words.terms.map((t) => t.label),
-		["iceland"],
-	)
-	assert.equal(words.tuning.word, "iceland", "and carries its own detent")
-})
-
-test("the plan never sends the door more chips than it will price", () => {
-	const many = Array.from({ length: 400 }, (_, i) => ({
-		filter: { type: "label", value: `w${i}` },
-		count: 400 - i,
-	}))
-	const plan = plan_rail({ membership: empty_membership(), vocabulary: many })
-	assert.ok(plan.candidates.length <= MAX_CANDIDATES)
-})
-
-// ── the answer, folded back on ───────────────────────────────────────────
-
-const answer = (plan, per) => ({
-	total: 100,
-	complete: true,
-	counts: plan.candidates.map((filter, i) => ({ filter, ...per(filter, i) })),
-})
-
-test("the answer is read back by index, never by matching the echoed filter", () => {
-	const plan = plan_rail({ membership: empty_membership(), vocabulary: vocab })
-	const rail = read_rail(
-		plan,
-		// The server writes absent fields out of a filter on the way back,
-		// so the echo is deliberately not what was sent.
-		answer(plan, (_f, i) => ({ filter: {}, count: i, add: 0 })),
-	)
-	for (const s of rail.strips)
-		for (const c of s.chips) assert.equal(c.n, c.at, `${c.key} read its own row`)
-})
-
-test("a chip beside a chosen one shows what it would add, with a +", () => {
+test("nothing scored in a dimension means no tuning row at all", () => {
 	const membership = toggle_filter(empty_membership(), make_filter("kind", "image"))
-	const plan = plan_rail({ membership })
-	const rail = read_rail(plan, answer(plan, () => ({ count: 900, add: 250 })))
-	const kinds = rail.strips.find((s) => s.key === "kind").chips
-	const image = kinds.find((c) => c.label === "images")
-	const video = kinds.find((c) => c.label === "videos")
-	assert.deepEqual([image.chosen, image.n, image.plus], [true, 900, false])
-	assert.deepEqual([video.chosen, video.n, video.plus], [false, 250, true])
+	const strips = rail_of(snap_of(), Q({ membership }))
+	assert.equal(strip_of(strips, "places").tuning, undefined)
+	assert.equal(strip_of(strips, "shelf").tuning, undefined)
 })
 
-test("a null count reads as couldn't-ask, and an unasked chip as nothing at all", () => {
-	const plan = plan_rail({ membership: empty_membership() })
-	const asked = read_rail(plan, answer(plan, () => ({ count: null, add: null })))
-	const one = asked.strips.find((s) => s.key === "kind").chips[0]
-	assert.deepEqual([one.n, one.asked], [null, true])
-	const unasked = read_rail(plan, undefined)
-	const none = unasked.strips.find((s) => s.key === "kind").chips[0]
-	assert.deepEqual([none.n, none.asked], [null, false])
-})
-
-test("the detents come back cumulative and land as what each one adds", () => {
-	const membership = toggle_filter(empty_membership(), make_filter("person", "mum"))
-	const plan = plan_rail({ membership, vocabulary: vocab })
-	const at = strip_of(plan, "people").tuning.at
-	const rail = read_rail(plan, {
-		complete: true,
-		counts: plan.candidates.map((filter, i) => ({
-			filter,
-			count: i === at[0] ? 100 : i === at[1] ? 350 : i === at[2] ? 400 : 0,
-			add: 0,
-		})),
-	})
+test("the When presets carry the question's clock and no number", () => {
+	const strips = rail_of(snap_of(), Q({ clock: "created" }))
+	for (const c of strip_of(strips, "when").chips) {
+		assert.equal(c.filter.value.clock, "created")
+		assert.equal(c.bare, true, "play's presets had no counts")
+	}
 	assert.deepEqual(
-		rail.strips.find((s) => s.key === "people").tuning.detents,
-		[
-			{ name: "certain", n: 100, plus: false },
-			{ name: "likely", n: 250, plus: true },
-			{ name: "maybe", n: 50, plus: true },
-		],
+		strip_of(strips, "when").chips.map((c) => c.filter.value.within),
+		["7d", "30d", "90d", "365d"],
 	)
+})
+
+test("a chosen window lights its preset", () => {
+	const membership = set_date_filter(empty_membership(), { within: "30d", clock: "taken" })
+	const strips = rail_of(snap_of(), Q({ membership }))
+	assert.deepEqual(
+		strip_of(strips, "when").chips.map((c) => c.chosen),
+		[false, true, false, false],
+	)
+})
+
+test("each strip says its own legend", () => {
+	const blank = rail_of(snap_of(), Q())
+	assert.equal(strip_of(blank, "words").legend, "say it and the rest follows")
+	assert.equal(strip_of(blank, "people").legend, "2 named")
+	assert.equal(strip_of(blank, "places").legend, "3 words", "ghost words count too")
+	assert.equal(strip_of(blank, "when").legend, "any time")
+	assert.equal(strip_of(blank, "kind").legend, "anything")
+	const asked = rail_of(
+		snap_of(),
+		Q({
+			membership: M({
+				all_of: [make_filter("label", "dog"), make_filter("kind", "image")],
+			}),
+		}),
+	)
+	assert.equal(strip_of(asked, "words").legend, "how close, not just whether")
+	assert.equal(strip_of(asked, "kind").legend, "any of")
+})
+
+test("the When legend reads the window, the dragged range, or any time", () => {
+	assert.equal(when_line(undefined), "any time")
+	assert.equal(when_line(make_filter("date_range", { within: "90d" })), "last 3 months")
+	assert.equal(
+		when_line(make_filter("date_range", { from: 1262304000, to: 1893456000 })),
+		"Jan '10 – Jan '30",
+	)
+	assert.equal(
+		when_line(make_filter("date_range", { from: 1262304000 })),
+		"Jan '10 – …",
+		"an open end says so",
+	)
+	assert.equal(month_word(null), "…")
+})
+
+test("the folded bars read the scoped counts, biggest first", () => {
+	const strips = rail_of(snap_of(), Q())
+	const people = strip_of(strips, "people").bar
+	assert.deepEqual(
+		people.slabs.map((s) => [s.word, s.n]),
+		[
+			["anna", 1],
+			["mum", 1],
+		],
+		"the strip's own likely-floored counts — habab's 0.5 anna doesn't reach the floor",
+	)
+	const places = strip_of(strips, "places").bar
+	assert.equal(places.slabs[0].word, "dog")
+	assert.equal(places.slabs[0].label, "dog")
+	assert.deepEqual(
+		places.slabs.find((s) => s.word === "finances/receipts")?.label,
+		"receipts",
+		"a slab wears the tail, asks colour by the whole word",
+	)
+})
+
+test("the machine strip holds blank slots until the tree answers, then the machines", () => {
+	const early = rail_of(snap_of(), Q())
+	assert.equal(strip_of(early, "machine").chips.every((c) => c.blank), true)
+	const landed = rail_of(snap_of({ places: PLACES }), Q())
+	assert.deepEqual(
+		strip_of(landed, "machine").chips.map((c) => c.label),
+		["anna", "bob"],
+	)
+	assert.equal(
+		strip_of(landed, "machine").chips[0].n,
+		3,
+		"babab, dabab, habab live under hosts/anna",
+	)
+})
+
+test("places holds the question's folders, in and out, as removable rows", () => {
+	const membership = {
+		...empty_membership(),
+		folders: ["hosts/anna/Pictures"],
+		folders_out: ["hosts/bob/backup"],
+	}
+	const strips = rail_of(snap_of({ places: PLACES }), Q({ membership }))
+	assert.deepEqual(strip_of(strips, "places").folders, ["hosts/anna/Pictures"])
+	assert.deepEqual(strip_of(strips, "places").folders_out, ["hosts/bob/backup"])
 })
 
 // ── the folded strip ─────────────────────────────────────────────────────
@@ -305,7 +574,7 @@ test("year marks only where a span is long enough for them to say anything", () 
 	)
 })
 
-test("each clock says what it costs, and says nothing rather than zero when unasked", () => {
+test("each clock says what it costs, and … rather than zero when it can't be read", () => {
 	assert.deepEqual(
 		clock_gaps({ taken: 3922, created: 0, mtime: 12 }).map((c) => [c.key, c.blank]),
 		[
@@ -313,6 +582,11 @@ test("each clock says what it costs, and says nothing rather than zero when unas
 			["created", 0],
 			["mtime", 12],
 		],
+	)
+	assert.deepEqual(
+		clock_gaps({ taken: 2, created: 0, mtime: null }).map((c) => c.blank),
+		[2, 0, null],
+		"the tree hasn't answered — the mtime clock can't claim zero blanks",
 	)
 	assert.deepEqual(
 		clock_gaps(undefined).map((c) => c.blank),
@@ -345,4 +619,5 @@ test("what a question leaves out is said too", () => {
 
 test("the slot counts are fixed, so a strip never grows under a finger", () => {
 	assert.deepEqual(Object.keys(SLOTS).sort(), ["machine", "people", "places", "words"])
+	assert.equal(BUCKETS, 48, "the histogram is always 48 bars")
 })

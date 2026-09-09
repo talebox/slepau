@@ -22,18 +22,25 @@
 	 *   grey. It rides the frame, never the fill, because the fill belongs
 	 *   to whatever lens is being hovered. A folder the box said nothing
 	 *   about wears the room's own border and claims nothing.
+	 *
+	 * The minis are **facts rows** now (`docs/room.md` §2 — the snapshot's
+	 * own shape), so the kind is the box's own eight-word answer and the
+	 * thumb ladder is honest: a record on the counter has the pre-warmed
+	 *   poster; an attic image or video has the machines' thumb door by
+	 * content hash; every other kind wears its kind's hue and asks the
+	 * network for nothing.
 	 */
-	import { KIND_HUE, facet_of } from "./lens";
+	import { KIND_HUE, on_counter } from "./lens";
 
 	/** A laid-out node from `build_tree`: `{span, across, kids, minis, …}`. */
 	export let node;
-	/** `(media) => style string` — the lens's paint for a little cell. */
+	/** `(fact) => style string` — the lens's paint for a little cell. */
 	export let paint = undefined;
 	/** `(node) => css colour | undefined` — the folder's own anchor. */
 	export let tone_of = () => undefined;
-	/** `(media) => void` — tapping a little cell. There is no *remove*
+	/** `(fact) => void` — tapping a little cell. There is no *remove*
 	 * here on purpose: a control a finger can't land on is not a control,
-	 * and taking a record out of a view is the flat grid's job. */
+	 * and taking a record out of a view is the flat field's job. */
 	export let on_open = undefined;
 	/** How deep we are; the chrome gets quieter the further down. */
 	export let depth = 1;
@@ -44,13 +51,27 @@
 		(node.places.length > 1 ? `, ${node.places.length} folders in one` : "") +
 		`\n${node.places.join("\n")}`;
 
-	const thumb = (id) => `/kurji/kurji/${id}?type=image/webp&max=500_2`;
+	// What a mini may honestly ask for: the counter's pre-warmed key
+	// (image/video/audio/document — waveforms and first pages are under it
+	// too), the attic's thumb door for what its converters render, and
+	// nothing at all for the rest — a request that can only 204 is litter.
+	const COUNTER_THUMBS = ["image", "video", "audio", "document"];
+	const ATTIC_THUMBS = ["image", "video"];
+	const thumb = (fact) => {
+		if (on_counter(fact))
+			return COUNTER_THUMBS.includes(fact.kind)
+				? `/kurji/kurji/${fact.id}?type=image/webp&max=500_2`
+				: undefined;
+		return ATTIC_THUMBS.includes(fact.kind) && fact.b3
+			? `/kurji/blob/${fact.b3}/thumb`
+			: undefined;
+	};
 	// A cell this size is smaller than a glyph, so a file with no picture
-	// wears its kind's hue rather than a broken image — a fact the record
-	// carries, never a guess. It rides on `--kh` and not `--h`, because
-	// `--h` is the *theme's* hue: shadowing it here would repaint every
-	// token that resolves inside this cell.
-	const hue = (media) => KIND_HUE[facet_of(media)] ?? 0;
+	// wears its kind's hue — a fact the record carries, never a guess. It
+	// rides on `--kh` and not `--h`, because `--h` is the *theme's* hue:
+	// shadowing it here would repaint every token that resolves inside
+	// this cell.
+	const hue = (fact) => KIND_HUE[fact.kind] ?? KIND_HUE.other;
 	const hide = (e) => (e.target.style.opacity = "0");
 </script>
 
@@ -64,15 +85,17 @@
 		{#each node.kids as child (child.key)}
 			<svelte:self node={child} {paint} {tone_of} {on_open} depth={depth + 1} />
 		{/each}
-		{#each node.minis as media (media.id)}
+		{#each node.minis as fact (fact.id)}
 			<i
 				class="mini"
 				class:clickable={on_open}
-				style="--kh:{hue(media)};{paint?.(media) ?? ''}"
-				title={media.name}
-				on:click={() => on_open?.(media)}
+				style="--kh:{hue(fact)};{paint?.(fact) ?? ''}"
+				title={fact.name}
+				on:click={() => on_open?.(fact)}
 			>
-				<img src={thumb(media.id)} alt="" loading="lazy" on:error={hide} />
+				{#if thumb(fact)}
+					<img src={thumb(fact)} alt="" loading="lazy" on:error={hide} />
+				{/if}
 				<b class="wash" />
 			</i>
 		{/each}
@@ -122,6 +145,7 @@
 		border-radius: 1px;
 		overflow: hidden;
 		background: hsl(var(--kh, 0) 30% 50% / 0.35);
+		box-shadow: 0 0 0 1px var(--ring, transparent) inset;
 		opacity: calc(1 - var(--dim, 0) * 0.72);
 		transition: opacity 200ms ease;
 	}

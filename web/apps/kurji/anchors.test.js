@@ -7,6 +7,8 @@ import {
 	anchor_css,
 	folder_tone,
 	name_hue,
+	person_css,
+	person_hues,
 	word_css,
 } from "./anchors.js"
 
@@ -50,6 +52,36 @@ test("a name's hue is stable, and the same everywhere", () => {
 	assert.notEqual(name_hue("rosa"), name_hue("mum"))
 	assert.ok(name_hue("") >= 0 && name_hue("") < 360)
 	assert.ok(Number.isInteger(name_hue("a-very-long-name-with-unicode-ñ")))
+})
+
+// ── the household's wheel (`docs/room.md` §4: person hues) ───────────────
+
+test("person hues are evenly spaced over the sorted list", () => {
+	const hues = person_hues(["rosa", "mum", "tom"])
+	assert.deepEqual(
+		[...hues.entries()],
+		[
+			["mum", 0],
+			["rosa", 120],
+			["tom", 240],
+		],
+	)
+})
+
+test("the same names in any order are the same hues", () => {
+	const a = person_hues(["tom", "rosa", "mum"])
+	const b = person_hues(["mum", "tom", "rosa", "rosa"])
+	assert.deepEqual([...a.entries()].sort(), [...b.entries()].sort())
+})
+
+test("an empty household is an empty table, never a division by zero", () => {
+	assert.equal(person_hues([]).size, 0)
+	assert.equal(person_hues().size, 0)
+})
+
+test("a person's colour reads off the wheel, at the dot's and the ring's own weights", () => {
+	assert.equal(person_css(120), "hsl(120 60% 55%)")
+	assert.equal(person_css(120, 75, 60), "hsl(120 75% 60%)")
 })
 
 // ── a folder's own colour (item 14) ──────────────────────────────────────

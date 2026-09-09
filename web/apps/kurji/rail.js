@@ -1,39 +1,44 @@
 /**
- * The rail — what the builder asks the counts door, and how the answer
- * comes back onto the strips. Pure, so `node --test` can hold it without
- * a DOM (`views.js`'s own precedent), and separate from the component
- * because the *feel* lives in these rules, not in the markup:
+ * The rail — the drawer's pure half, shaped off the engine's sweep
+ * (`docs/room.md` §4). Pure, so `node --test` can hold it without a DOM
+ * (`views.js`'s own precedent), and separate from the component because
+ * the *feel* lives in these rules, not in the markup:
  *
  * - **Every chip is scoped to every other one, per dimension.** That's
- *   the counts door's job (`POST /kurji/views/counts`); this module's job
- *   is to ask it once, for the whole rail, and to read the answer back
- *   **by index** — the server writes absent fields out of a filter, so
- *   what it echoes is not byte-for-byte what was sent.
+ *   the sweep's job (`engine.js`); this module's job is to fold one
+ *   sweep onto the strips the drawer renders — the counts door's
+ *   `plan_rail`/`read_rail` retired with the round trip they existed
+ *   to ration.
  * - **Pills never move.** A chosen chip that falls out of a strip's top-N
  *   is pinned back in; a chip worth nothing right now goes quiet and
  *   keeps its slot. Nothing may jump under a reaching finger.
  * - **A pill beside a chosen one shows what it would add, with a `+`.**
  *   Same-dimension chips are a choice, so tapping one widens — and the
- *   door's own `add` is the number that says by how much.
- * - **Three detents, named by outcome.** A chosen scored chip is priced
- *   three times, at `certain`/`likely`/`maybe`; the counts come back
- *   cumulative and `detent_row` differences them into `+N`. The number
- *   behind them never reaches a screen.
+ *   sweep's own `add` is the number that says by how much.
+ * - **Three detents, named by outcome.** The sweep prices every chosen
+ *   scored chip cumulatively at `certain`/`likely`/`maybe`; `detent_row`
+ *   differences them into `+N`. The number behind them never reaches a
+ *   screen.
+ * - **Settling is `…`, never a guess.** A dimension the snapshot can't
+ *   answer yet (`sweep.settling`, or no sweep at all) renders its numbers
+ *   as `…` — the honest "still asking" — and keeps every slot.
  *
- * Nothing here talks to the network. `plan_rail` says what to ask;
- * `read_rail` folds one answer back in.
+ * Nothing here talks to the network, and nothing here owns state:
+ * `strips_from` shapes one sweep, `chip_ids` and `resolve_rows` are the
+ * joins the hover paints and the resolve readout are made of.
  */
+import { q_key } from "./engine.js"
 import {
-	ARRIVALS,
 	CLOCKS,
-	DETENTS,
 	KIND_FACETS,
-	MAX_CANDIDATES,
 	SHELF_FACETS,
 	WINDOWS,
 	chip_number,
+	date_filter_of,
 	detent_row,
+	dimension_of,
 	filter_key,
+	filter_min,
 	filter_name,
 	filters_in,
 	find_filter,
@@ -41,25 +46,78 @@ import {
 	kind_word,
 	make_filter,
 	widens,
-	with_min,
 } from "./views.js"
 
 /** How many chips each offered strip holds. Fixed, because the slot is
  * the thing that must not move — a strip that grew when a word was found
- * would shove every strip under it down the rail. */
-export const SLOTS = { words: 6, people: 8, places: 12, machine: 6 }
+ * would shove every strip under it down the rail. `people` is six: the
+ * open row is pinned at 6.4em (play `:2203`), which is three rows of
+ * two, and a seventh chip would live below the fold it must never make. */
+export const SLOTS = { words: 6, people: 6, places: 12, machine: 6 }
 
 /** How many slabs a folded strip's bar draws before the tail. */
 export const SLABS = 8
 
-/** The When strip's columns. The door clamps at 512; a rail is 48. */
+/** The When strip's columns — the engine's own 48. */
 export const BUCKETS = 48
+
+// ── colour, the chip side (`docs/room.md` §4's table) ────────────────────
+// The strips are a spectrum you navigate by colour; these are play's
+// exact values (`play/Strips.svelte`, `play/corpus.js`), pinned here so
+// the chips and the drawer agree forever. The *lens* side keeps its own
+// tables in `lens.js` — the grid's ramp is one scale, the chips another.
+
+/** The eight kinds' chip hues — and the glyph that rides each label. */
+export const KIND_HUE = {
+	image: 205,
+	video: 282,
+	audio: 152,
+	document: 34,
+	text: 58,
+	archive: 18,
+	code: 320,
+	other: 220,
+}
+export const KIND_SAT = {
+	image: 72,
+	video: 62,
+	audio: 58,
+	document: 78,
+	text: 52,
+	archive: 48,
+	code: 55,
+	other: 8,
+}
+export const KIND_GLYPH = {
+	image: "🖼️",
+	video: "🎬",
+	audio: "🎵",
+	document: "📄",
+	text: "📝",
+	archive: "📦",
+	code: "⌨️",
+	other: "❔",
+}
+
+/** The shelf's traffic light: keep · tuck · system. */
+export const SHELF_HUE = { keep: 150, tuck: 45, system: 0 }
+
+/** A vocabulary chip's type, told at a glance: place-word, face, occasion. */
+export const TYPE_HUE = { label: 265, person: 330, event: 190 }
+
+/** The three floors, pinned to `Detent::floor` (`kurji/db/views.rs`) the
+ * same way `engine.js` pins them — `likely` is the gate the index uses
+ * when nobody tuned anything. */
+const FLOORS = { certain: 0.8, likely: 0.6, maybe: 0.01 }
+
+/** `DB::on_the_counter`'s local mirror — an arrival drop, or the flag. */
+const on_counter = (rec) => rec?.arrival?.how === "drop" || !!rec?.counted
 
 // ── the offer: the corpus's own words, ordered and pinned ────────────────
 
-/** `GET /lanli/vocabulary`'s rows, split by type and ordered by the
- * door's own whole-corpus count — **nothing live**, so a chosen word
- * keeps the slot it was tapped in and the strip holds still while a
+/** The snapshot's vocabulary rows (`engine.js`'s `offer`), split by type
+ * and ordered by the whole-corpus count — **nothing live**, so a chosen
+ * word keeps the slot it was tapped in and the strip holds still while a
  * finger is in it. Only typing reorders, and then you're looking. */
 export const vocabulary_of = (rows = [], type) =>
 	rows
@@ -96,178 +154,310 @@ export const matching = (rows, q) => {
 	return rows.filter((r) => r.name.toLowerCase().includes(needle))
 }
 
-// ── the plan: one request for a whole rail ───────────────────────────────
+// ── the joins the hovers are made of ─────────────────────────────────────
 
 /**
- * Every chip on screen, and the three detents under every scored chip
- * already in the question — one flat candidate list, in the order the
- * answer comes back in.
- *
- * `strips` is what the component renders: each holds `chips` (each with
- * the candidate index `at` it reads its numbers from) and, where the
- * question has tuned something of that dimension, a `tuning` row with
- * the three indexes its detents read from.
+ * The records one chip holds, read straight off the snapshot — what the
+ * chip-hover paint lights (`docs/room.md` §4: the paint and the pill must
+ * never disagree, and both now read the same snap). Marks for the scored
+ * words, floored at the chip's own detent (`likely` untuned — exactly the
+ * set the bare chip it mints would hold); the record's own facts for
+ * kind, arrival and the counter. `null` is "no honest set here" — text
+ * and `near` need the librarian's word-set, a machine needs the tree —
+ * and the caller paints **nothing**, never an empty set that would read
+ * as "none of these".
  */
-export function plan_rail({
-	membership,
-	vocabulary = [],
-	machines = [],
-	q = "",
-	clock = "taken",
-	tuned = {},
-} = {}) {
-	const candidates = []
-	/** Puts one filter on the wire and hands back where its answer lands. */
-	const ask = (filter) => {
-		const at = candidates.length
-		candidates.push(filter)
-		return at
+export function chip_ids(snap, filter) {
+	const type = filter?.type
+	if (!snap || !type) return null
+	const facts = snap.facts ?? new Map()
+	if (is_scored_type(type) && type !== "text") {
+		const entry = snap.marks?.get(`${type}:${filter_name(filter)}`)
+		const floor = FLOORS[filter_min(filter) ?? "likely"]
+		const ids = new Set()
+		for (const [id, m] of entry?.marks ?? [])
+			if (m.s >= floor && facts.has(id)) ids.add(id)
+		return ids
 	}
-	const chosen_here = (filter) => !!find_filter(membership, filter)
-	const chip = (filter, label, extra = {}) => ({
+	if (type === "kind" || type === "arrival" || type === "counted") {
+		const ids = new Set()
+		if (type === "counted") {
+			const v = !!filter.value
+			for (const rec of facts.values()) if (on_counter(rec) === v) ids.add(rec.id)
+		} else {
+			const name = filter_name(filter)
+			for (const rec of facts.values()) {
+				if (type === "kind" ? rec.kind === name : rec.arrival?.how === name) ids.add(rec.id)
+			}
+		}
+		return ids
+	}
+	return null
+}
+
+/**
+ * The resolve readout's rows: which real folders a word resolved to,
+ * biggest first — a pure join of the word's marks (at the likely floor,
+ * the same set its chip holds) against the tree's paths. `null` when the
+ * tree hasn't answered yet (`snap.places` still null), which the caller
+ * says in one line rather than drawing an empty list that would read as
+ * "nowhere".
+ */
+export function resolve_rows(snap, word) {
+	if (!snap?.places) return null
+	const entry = snap.marks?.get(`label:${word}`)
+	const by_path = new Map()
+	for (const [id, m] of entry?.marks ?? []) {
+		if (m.s < FLOORS.likely) continue
+		for (const path of snap.places.get(id)?.paths ?? [])
+			by_path.set(path, (by_path.get(path) ?? 0) + 1)
+	}
+	return [...by_path]
+		.map(([path, n]) => ({ path, n }))
+		.sort((a, b) => b.n - a.n || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+}
+
+// ── the strips, shaped from one sweep ────────────────────────────────────
+
+const WINDOW_WORD = Object.fromEntries(WINDOWS.map(([word, wire]) => [wire, word]))
+const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")
+
+/** A moment as the When legend says it: `Sep '26`. An open end is `…`. */
+export function month_word(ts) {
+	if (ts == null) return "…"
+	const d = new Date(ts * 1000)
+	return `${MONTHS[d.getUTCMonth()]} '${String(d.getUTCFullYear()).slice(2)}`
+}
+
+/** The When strip's own legend: a rolling window, a dragged range, or
+ * "any time" — each strip says its own sentence now. */
+export const when_line = (filter) => {
+	const v = filter?.value
+	if (v?.within) return `last ${WINDOW_WORD[v.within] ?? v.within}`
+	if (v?.from != null || v?.to != null) return `${month_word(v.from)} – ${month_word(v.to)}`
+	return "any time"
+}
+
+/**
+ * Everything the drawer renders, off one sweep — pure, so the whole
+ * shape is testable without a DOM. `sw` may be `null` (the snapshot is
+ * still loading): every strip still comes back with every slot, numbers
+ * reading `…`, because an empty strip is a shape and not a hole.
+ *
+ * `sel` is the component's chip-to-select state, one key per dimension
+ * (`sel.text`, `sel.person`, `sel.label`, `sel.shelf`): the tuning row
+ * follows the chip the person picked and falls back to the last chosen
+ * one — play `:820–834`, the regression this rebuild retires.
+ *
+ * Numbers speak `views.js`'s grammar exactly: a chosen chip shows its own
+ * scoped count, an unchosen one whose tap would land in `any_of` shows
+ * `+add` (`widens`/`chip_number` still say when), a word worth nothing
+ * goes quiet in its slot, and a settling dimension says `…`.
+ */
+export function strips_from(sw, offer, question, sel = {}) {
+	const { vocabulary = [], machines = [], people = [] } = offer ?? {}
+	const membership = question?.membership ?? {}
+	const q = String(question?.q ?? "").trim()
+	const clock = question?.clock ?? "taken"
+	const asked = !!sw
+	const settling = sw?.settling ?? []
+
+	const srow = (dim, word) => sw?.strips?.get(dim)?.get(word)
+	const chosen_here = (f) => !!find_filter(membership, f)
+	const chip = (filter, label, extra = {}) => {
+		const dim = dimension_of(filter)
+		const chosen = chosen_here(filter)
+		const still = !asked || settling.includes(dim)
+		const { n, plus } = still
+			? { n: null, plus: false }
+			: chip_number(srow(dim, filter_name(filter)) ?? { count: 0, add: 0 }, {
+					chosen,
+					widens: widens(membership, filter),
+				})
+		return {
+			key: filter_key(filter),
+			filter,
+			label,
+			chosen,
+			n,
+			plus,
+			asked,
+			settling: still,
+			...extra,
+		}
+	}
+	// A When preset carries no number — play's had none, and the sweep
+	// holds no date strip to price one from. `bare` skips the count slot.
+	const preset = (filter, label) => ({
 		key: filter_key(filter),
 		filter,
 		label,
 		chosen: chosen_here(filter),
-		widens: widens(membership, filter),
-		at: ask(filter),
-		...extra,
+		n: null,
+		plus: false,
+		asked: false,
+		settling: false,
+		bare: true,
 	})
 
-	/**
-	 * The three detents under whichever chip of this dimension the person
-	 * is tuning: the same filter priced at each floor, cumulative,
-	 * differenced later. `tuned[dimension]` is the chip they last picked;
-	 * absent, it's the one they last chose — a row that's always there and
-	 * always the same height, because a control that appeared the moment
-	 * something was chosen would shove every strip under it down the rail.
-	 */
-	const tuning = (dimension) => {
-		const mine = filters_in(membership, dimension).filter(({ filter }) =>
+	const row_of = (key, filter, word, live, dim) => ({
+		key,
+		filter,
+		word,
+		live,
+		// The live tail gates literal-first the moment it's typed and is
+		// never "settling" — its numbers widen when the box's set lands.
+		settling: !asked || (!live && settling.includes(dim)),
+		detents: detent_row(sw?.detents?.get(key) ?? [null, null, null]),
+	})
+	const tuning_of = (dim) => {
+		const mine = filters_in(membership, dim).filter(({ filter }) =>
 			is_scored_type(filter.type),
 		)
 		if (!mine.length) return undefined
-		const picked = mine.find(({ filter }) => filter_key(filter) === tuned[dimension])
+		const picked = mine.find(({ filter }) => filter_key(filter) === sel[dim])
 		const filter = (picked ?? mine[mine.length - 1]).filter
-		return {
-			key: filter_key(filter),
-			filter,
-			word: filter_name(filter),
-			at: DETENTS.map((d) => ask(with_min(filter, d))),
-		}
+		return row_of(filter_key(filter), filter, filter_name(filter), false, dim)
 	}
 
-	const words = vocabulary_of(vocabulary, "event")
-	const people = vocabulary_of(vocabulary, "person")
-	const places = vocabulary_of(vocabulary, "label")
-	const hits = q ? matching([...places, ...people, ...words], q) : words
-	const typed = filters_in(membership, "text")
+	// The ask field's crystallized words, and the tail still being typed —
+	// a condition the moment it exists, with its own detent row under the
+	// engine's `q_key`. A tail that equals a pill is one condition, not
+	// two (the engine already answers it under both keys).
+	const terms = filters_in(membership, "text").map(({ filter }) => ({
+		key: filter_key(filter),
+		filter,
+		label: filter_name(filter),
+		live: false,
+	}))
+	const fold_q = q.toLowerCase()
+	const tail =
+		q && !terms.some((t) => t.label.toLowerCase() === fold_q)
+			? { key: q_key(q), filter: make_filter("text", q), label: q, live: true }
+			: null
+	const tokens = tail ? [...terms, tail] : terms
+	const sel_tok = tokens.find((t) => t.key === sel.text) ?? tokens[tokens.length - 1]
 
-	const strips = [
+	const events = vocabulary_of(vocabulary, "event")
+	const persons = vocabulary_of(vocabulary, "person")
+	const labels = vocabulary_of(vocabulary, "label")
+	// Idle, the vocab row offers what no other strip does (events);
+	// typing searches the whole vocabulary.
+	const hits = q ? matching([...labels, ...persons, ...events], q) : events
+
+	// A folded strip's readout: every word of the dimension at its scoped
+	// count — the *share* of what the rest of the question left standing.
+	const bar_rows = (rows, dim) =>
+		rows.map((r) => ({
+			key: filter_key(r.filter),
+			filter: r.filter,
+			label: r.name,
+			n: srow(dim, r.name)?.count ?? 0,
+		}))
+
+	const df = date_filter_of(membership)?.filter
+	// The machine strip keeps blank slots until the tree has answered —
+	// `spread.places` is null exactly that long (`engine.js`).
+	const machines_landed = asked && sw.spread?.places != null
+
+	return [
 		{
 			key: "words",
 			title: "Words",
 			dimension: "text",
-			// The ask field's own crystallized words, then the box's
-			// vocabulary — what it already holds, never invented.
-			terms: typed.map(({ filter }) =>
-				chip(filter, filter_name(filter), { term: true }),
-			),
+			legend: sw?.strength ? "how close, not just whether" : "say it and the rest follows",
+			terms,
 			chips: pin(hits, (r) => chosen_here(r.filter), SLOTS.words).map((r) =>
-				chip(r.filter, r.name, { corpus: r.corpus, type: r.filter.type }),
+				chip(r.filter, r.name, { type: r.filter.type, corpus: r.corpus }),
 			),
-			tuning: tuning("text"),
+			tuning: sel_tok
+				? row_of(sel_tok.key, sel_tok.filter, sel_tok.label, sel_tok.live, "text")
+				: undefined,
 		},
 		{
 			key: "people",
 			title: "People",
 			dimension: "person",
-			offer: people.length,
-			chips: pin(people, (r) => chosen_here(r.filter), SLOTS.people).map((r) =>
+			legend: `${people.length} named`,
+			chips: pin(persons, (r) => chosen_here(r.filter), SLOTS.people).map((r) =>
 				chip(r.filter, r.name, { corpus: r.corpus }),
 			),
-			tuning: tuning("person"),
+			bar: slab_bar(bar_rows(persons, "person")),
+			tuning: tuning_of("person"),
 		},
 		{
 			key: "places",
 			title: "Places",
 			dimension: "label",
-			offer: places.length,
-			chips: pin(places, (r) => chosen_here(r.filter), SLOTS.places).map((r) =>
+			legend: `${labels.length} words`,
+			chips: pin(labels, (r) => chosen_here(r.filter), SLOTS.places).map((r) =>
 				chip(r.filter, r.name, { corpus: r.corpus }),
 			),
-			tuning: tuning("label"),
+			bar: slab_bar(bar_rows(labels, "label")),
+			folders: membership.folders ?? [],
+			folders_out: membership.folders_out ?? [],
+			tuning: tuning_of("label"),
 		},
 		{
 			key: "shelf",
 			title: "Shelf",
 			dimension: "shelf",
+			legend: "where the box filed it",
 			chips: SHELF_FACETS.map((s) => chip(make_filter("shelf", s), s)),
-			tuning: tuning("shelf"),
+			tuning: tuning_of("shelf"),
 		},
 		{
 			key: "when",
 			title: "When",
 			dimension: "date_range",
+			legend: when_line(df),
 			chips: WINDOWS.map(([word, within]) =>
-				chip(make_filter("date_range", { within, clock }), word),
+				preset(make_filter("date_range", { within, clock }), word),
 			),
 		},
 		{
 			key: "kind",
 			title: "Kind",
 			dimension: "kind",
-			chips: KIND_FACETS.map((k) => chip(make_filter("kind", k), kind_word(k))),
+			legend: filters_in(membership, "kind").length ? "any of" : "anything",
+			chips: KIND_FACETS.map((k) =>
+				chip(make_filter("kind", k), `${KIND_GLYPH[k]} ${kind_word(k)}`),
+			),
 		},
 		{
 			key: "arrival",
 			title: "How it came",
 			dimension: "arrival",
-			chips: ARRIVALS.map((a) =>
-				chip(make_filter("arrival", a), a === "drop" ? "added by hand" : "ingested"),
-			),
+			legend: "",
+			chips: [
+				chip(make_filter("arrival", "drop"), "added by hand"),
+				chip(make_filter("arrival", "ingest"), "ingested"),
+				// The counter's two faces (`docs/room.md` §5's counted chip).
+				chip(make_filter("counted", true), "on the counter"),
+				chip(make_filter("counted", false), "in the attic"),
+			],
 		},
 		{
 			key: "machine",
 			title: "Machines",
 			dimension: "machine",
-			offer: machines.length,
-			chips: machines
-				.slice(0, SLOTS.machine)
-				.map((m) => chip(make_filter("machine", m), m)),
+			legend: "off which machine",
+			chips: machines_landed
+				? machines.slice(0, SLOTS.machine).map((m) => chip(make_filter("machine", m), m))
+				: Array.from({ length: SLOTS.machine }, (_, i) => ({
+						key: `machine_slot_${i}`,
+						filter: null,
+						label: "…",
+						chosen: false,
+						n: null,
+						plus: false,
+						asked: false,
+						settling: true,
+						blank: true,
+						bare: true,
+					})),
 		},
 	]
-	return { strips, candidates: candidates.slice(0, MAX_CANDIDATES) }
-}
-
-/**
- * The answer, folded back onto the plan. `counts[i]` is candidate `i` —
- * index for index — and a `null` anywhere in it is **"I couldn't ask"**,
- * never "none": a chip whose count came back null says so instead of
- * drawing a zero.
- */
-export function read_rail(plan, counts) {
-	const rows = counts?.counts ?? []
-	const read = (at) => (at == null ? undefined : rows[at])
-	const number = (c, chip) =>
-		c ? chip_number(c, { chosen: chip.chosen, widens: chip.widens }) : { n: null, plus: false }
-	const paint = (chip) => {
-		const c = read(chip.at)
-		const { n, plus } = number(c, chip)
-		return { ...chip, ...(c ? { count: c.count, add: c.add } : {}), n, plus, asked: !!c }
-	}
-	return {
-		...plan,
-		strips: plan.strips.map((s) => ({
-			...s,
-			terms: (s.terms ?? []).map(paint),
-			chips: s.chips.map(paint),
-			tuning: s.tuning && {
-				...s.tuning,
-				detents: detent_row(s.tuning.at.map((at) => read(at)?.count ?? null)),
-			},
-		})),
-	}
 }
 
 // ── the folded strip: one bar of slabs ───────────────────────────────────
@@ -315,9 +505,9 @@ export const tail_of = (w = "") => (w.includes("/") ? w.slice(w.lastIndexOf("/")
 // ── the When strip's shape ───────────────────────────────────────────────
 
 /**
- * The histogram's own span, drawn or not. The door answers `from`/`to`
- * of zero when nothing on this clock could be placed at all — an empty
- * strip, and it must read as empty rather than as "everything in 1970".
+ * The histogram's own span, drawn or not. No sweep, or nothing on this
+ * clock, is no span — the strip still draws its 48 flat bars at full
+ * height, it just can't be dragged.
  */
 export const has_span = (hist) => !!hist && hist.to > hist.from && hist.buckets?.length > 0
 
@@ -348,9 +538,11 @@ export function axis_ticks(hist, n = 4) {
 }
 
 /** What the clock segment says beside each clock: how many of the
- * question's own members that clock can't place at all (item 2). */
+ * question's own members that clock can't place at all (item 2). `null`
+ * — no sweep yet, or the mtime clock before the tree answers — renders
+ * as `…`, never as a zero that would claim the clock read everything. */
 export const clock_gaps = (undated) =>
-	CLOCKS.map((c) => ({ ...c, blank: undated ? (undated[c.key] ?? 0) : null }))
+	CLOCKS.map((c) => ({ ...c, blank: undated ? (undated[c.key] ?? null) : null }))
 
 // ── the sentence at the top ──────────────────────────────────────────────
 

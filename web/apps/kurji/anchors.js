@@ -71,6 +71,26 @@ export const name_hue = (name = "") => {
 }
 
 /**
+ * The household's own hue table (`docs/room.md` §4): evenly spaced,
+ * `i·360/N` over the snapshot's people — dot, chip, slab and ring all
+ * read the same map. The list is sorted (and deduped) first so the same
+ * names in any order land on the same hues; a new name respaces the
+ * wheel, which is fine — the table lives exactly as long as the snapshot
+ * that named it. `name_hue` above stays for the places a *stable-forever*
+ * hue matters more than even spacing.
+ */
+export const person_hues = (names = []) => {
+	const sorted = [...new Set(names)].sort((a, b) => a.localeCompare(b))
+	return new Map(
+		sorted.map((n, i) => [n, Math.round((i * 360) / Math.max(sorted.length, 1))]),
+	)
+}
+
+/** One person's colour off that table — 60% sat tells Mum from Rosa;
+ * the ring asks for 75/60 itself. */
+export const person_css = (h, s = 60, l = 55) => `hsl(${h} ${s}% ${l}%)`
+
+/**
  * `POST /lanli/colours {ids?, places?, words?}` — where records, folders
  * and bare words sit against the fixed basis. Answers three arrays of
  * `[<value>, <anchor key>, <purity>]`, in request order; a thing the box

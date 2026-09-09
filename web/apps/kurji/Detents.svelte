@@ -12,11 +12,15 @@
 	 *   appeared the moment you chose something would shove every strip
 	 *   under it down the rail, which is the one thing this room may not
 	 *   do. With nothing tuned it holds a line instead.
-	 * - **A count nobody could get is a `?`, never a `0`.**
+	 * - **A count nobody could get is a `?`, never a `0` — and one still
+	 *   settling is `…`.** A chosen word whose set hasn't landed excludes
+	 *   nothing yet, and its numbers say "still asking" rather than a
+	 *   partial truth dressed as a whole one.
 	 */
 	import { DETENT_WHY, filter_min } from "./views";
 
-	/** `read_rail`'s `tuning`: `{word, filter, detents: [{name, n, plus}]}` */
+	/** `strips_from`'s `tuning`:
+	 * `{key, word, filter, live, settling, detents: [{name, n, plus}]}` */
 	export let tuning = undefined;
 	/** The line to hold when nothing is tuned. */
 	export let idle = "";
@@ -27,7 +31,9 @@
 	export let hover = undefined;
 	export let on_tune = () => {};
 
-	const n_of = (d) => (d.n == null ? "?" : `${d.plus ? "+" : ""}${d.n.toLocaleString()}`);
+	$: settling = !!tuning?.settling;
+	const n_of = (d, still) =>
+		still ? "…" : d.n == null ? "?" : `${d.plus ? "+" : ""}${d.n.toLocaleString()}`;
 </script>
 
 <div class="sure" class:idle={!tuning && !hover}>
@@ -40,9 +46,9 @@
 			<button
 				class="det"
 				class:on={(filter_min(tuning.filter) ?? "likely") === d.name}
-				class:none={!d.n}
+				class:none={!settling && !d.n}
 				title={DETENT_WHY[d.name]}
-				on:click={() => on_tune(tuning.filter, d.name)}>{d.name}<b>{n_of(d)}</b></button
+				on:click={() => on_tune(tuning.filter, d.name)}>{d.name}<b>{n_of(d, settling)}</b></button
 			>
 		{/each}
 	{:else}

@@ -1,0 +1,1331 @@
+<script>
+	/**
+	 * The room (`docs/room.md` §1) — one place for all of it. The Library
+	 * (`BASE`, the blank question) and every saved view (`BASE/v/{id}`)
+	 * are this one component: one question (`question$`) swept locally
+	 * over the snapshot (`engine.js`), so every keystroke, chip and tap
+	 * answers in the same frame. Rail closed is **browse** — All.svelte's
+	 * justified flow, ported whole (cells, verbs, view transitions), now
+	 * sectioned by the question's own clock; rail open is **build** — the
+	 * dense field (`Field.svelte`) beside the rail (`Rail.svelte`).
+	 *
+	 * Three async loops, each on its own debounce, none in the feel path:
+	 *
+	 * - **settling** (~300 ms): `need_sets` → `ask_sets` → `snap$` — the
+	 *   librarian's word-sets fold in when they land; a failed ask
+	 *   reverted its keys, so the next edit simply asks again.
+	 * - **persistence** (800 ms, saved view only): membership, layout or
+	 *   order drifting from the loaded record PATCHes — etiquette only,
+	 *   nothing on screen waits for it. The Library persists **nothing**:
+	 *   naming is the mint (`docs/room.md` §1 — no server mint until the
+	 *   person names it; the rail's name field calls `on_save`).
+	 * - **edge** (saved view + rail open): the near-misses, re-read after
+	 *   a save lands; `on_fence` writes the fence and refreshes both.
+	 *
+	 * The lightbox walks what the room shows: this component is the one
+	 * writer of `view_list$` (review §2.9), and keeps it fed on sweeps
+	 * while a lightbox is up. Drop-to-fence (`ViewPage`'s semantics)
+	 * fires only when a saved view is loaded — a Library drop bubbles to
+	 * the island's own body-drop and just uploads.
+	 */
+	import { afterUpdate, onMount, onDestroy, tick } from "svelte";
+	import { get } from "svelte/store";
+	import { fade, slide } from "svelte/transition";
+	import { navigate } from "routing";
+	import { at } from "./base";
+	import Tabs from "./Tabs.svelte";
+	import Rail from "./Rail.svelte";
+	import Field from "./Field.svelte";
+	import Media from "./Media.svelte";
+	import Empty from "./Empty.svelte";
+	import ConfirmDelete from "./ConfirmDelete.svelte";
+	import Loading from "@comps/Loading.svelte";
+	import SelectedButtons from "@comps/SelectedButtons.svelte";
+	import notifications from "@stores/notifications";
+	import { covering } from "@stores/cover";
+	import { bytes_to_pretty } from "@utils/utils";
+	import { AR_MIN, AR_MAX } from "@utils/media";
+	import { post_progress } from "@utils/network";
+	import {
+		actions,
+		editing_id$,
+		view_list$,
+		question$,
+		view_id$,
+		rail_open$,
+		snap$,
+		blank_question,
+		ensure_snapshot,
+		pull_snapshot,
+	} from "./store";
+	import { sweep, offer } from "./engine";
+	import { need_sets, ask_sets, cached } from "./snapshot";
+	import { sentence_of } from "./rail";
+	import { create_album, album_path } from "./albums";
+	import { thumb_href } from "./attic";
+	import { delete_shape } from "./refs";
+	import { drops_from_data_transfer, path_headers } from "./drop_paths";
+	import {
+		KIND_FACETS,
+		apply_fence,
+		clock_of,
+		count_word,
+		create_view,
+		debounce_trailing,
+		edge_of,
+		fence_refusals,
+		fence_view,
+		filter_label,
+		get_view,
+		group_of,
+		is_blank_membership,
+		kind_word,
+		layout_wire,
+		patch_view,
+		refusal_sentence,
+		shape_of,
+		view_room_path,
+	} from "./views";
+
+	/** The route param: a saved view's id, or nothing — the Library.
+	 * (The Route also hands `location`; like All, we don't declare it.) */
+	export let id = undefined;
+
+	ensure_snapshot();
+
+	// ── the loaded view — the fence lives on the record ─────────────────
+	let view; // the whole record: membership, layout, order, fence
+	let gone = false;
+	let edge;
+	let edge_for; // which view the edge on hand belongs to
+	let saving = ""; // "" | "saving" | "saved" | "error"
+	let stamp = 0;
+
+	/** The question a saved record asks (`docs/room.md` §1). */
+	const question_of = (v) => ({
+		membership: v.membership,
+		q: "",
+		clock: clock_of(v.membership) ?? "taken",
+		order: v.order ?? "newest",
+		layout: shape_of(v.layout),
+		group: group_of(v.layout),
+	});
+
+	let route_id = null;
+	$: sync_route(id);
+	function sync_route(rid) {
+		flush_patch();
+		route_id = rid ?? null;
+		view_id$.set(route_id);
+		if (route_id) load_view(route_id);
+		else {
+			// The Library: whatever question$ already holds (Tabs/+ set it).
+			stamp++;
+			view = undefined;
+			gone = false;
+			edge = undefined;
+			saving = "";
+		}
+	}
+
+	async function load_view(view_id) {
+		const s = ++stamp;
+		view = undefined;
+		gone = false;
+		edge = undefined;
+		saving = "";
+		const v = await get_view(view_id, { count: false }).catch(() => null);
+		if (s !== stamp || route_id !== view_id) return;
+		if (!v) {
+			gone = true;
+			return;
+		}
+		// The question on hand may already be this record's — the mint-on-name
+		// walk lands here with the very question it just saved. Re-setting it
+		// would only force a spurious scene change.
+		const q = get(question$);
+		const same = !q.q && asked_shape(q) === saved_shape(v);
+		view = v;
+		if (same) return;
+		vt_wanted = true;
+		to_top = true;
+		shown_count = STEP;
+		question$.set(question_of(v));
+	}
+
+	// Tabs' own Library/+ taps write `view_id$` without navigating (they
+	// are already in the room) — the URL follows them here.
+	$: if ($view_id$ === null && route_id) leave_view();
+	function leave_view() {
+		flush_patch();
+		stamp++;
+		route_id = null;
+		view = undefined;
+		gone = false;
+		edge = undefined;
+		saving = "";
+		vt_wanted = true;
+		to_top = true;
+		shown_count = STEP;
+		navigate(at(""));
+	}
+
+	// ── the reactive graph (docs/room.md §3 — synchronous, every change) ─
+	$: snap = $snap$;
+	$: question = $question$;
+	$: swept = snap ? sweep(snap, question) : null;
+	$: ids = apply_fence(swept?.ids, view?.fence, snap) ?? [];
+	$: offer_r = snap ? offer(snap) : { vocabulary: [], machines: [], people: [] };
+	$: settling = swept?.settling ?? [];
+
+	/** Biggest: a LOCAL transient re-sort — never part of the question. */
+	let biggest = false;
+	$: shown_ids = biggest && snap ? by_size(ids, snap) : ids;
+	const by_size = (mids, snap) => {
+		const size = (mid) => snap.facts.get(mid)?.size ?? 0;
+		return [...mids].sort((a, b) => size(b) - size(a));
+	};
+
+	/** Build mode, or a tree layout — either way `Field` owns the grid. */
+	$: build = $rail_open$;
+	$: field_mode = build || question.layout === "tree";
+
+	// The rail's lens and paint land here and pass through to the field.
+	let lens = null;
+	let paint = null;
+	$: if (!build && (lens || paint)) {
+		lens = null;
+		paint = null;
+	}
+	/** The rail's chip hover (`{ids, tint}`) as the field's per-cell
+	 * override: members wear the chip's own tint, the rest step back —
+	 * play's chip lens, "what this pill would bring". `null` payload
+	 * (nothing to say honestly) paints nothing at all. */
+	const chip_paint = (p) =>
+		p?.ids
+			? (id) => (p.ids.has(id) ? `--lens:${p.tint ?? "var(--links)"};--lens-a:0.85;` : "--dim:1;")
+			: null;
+
+	// ── loop 1: settling (~300 ms, views.js's own debounce) ─────────────
+	const ask_settling = debounce_trailing(async () => {
+		// The module cache carries the in-flight `null` marks `snap$`
+		// hasn't seen — reading it keeps a burst from asking twice.
+		const s = cached() ?? get(snap$);
+		if (!s) return;
+		const wanted = need_sets(s, get(question$));
+		if (!wanted.length) return;
+		try {
+			snap$.set(await ask_sets(s, wanted));
+		} catch {
+			// ask_sets reverted its keys — the next edit re-asks.
+		}
+	}, 300);
+	$: if (snap && question) ask_settling();
+
+	// ── loop 2: persistence (800 ms, saved view only) ───────────────────
+	// `pending_q` is the exact question that scheduled the PATCH — never
+	// re-read from the store at fire time: the island's unmount (and Tabs'
+	// Library tap) blank `question$` *before* this room's teardown, and a
+	// flush that re-read it would save a blank membership over the view.
+	let pending_q = null;
+	const persist = debounce_trailing(() => {
+		const q = pending_q;
+		pending_q = null;
+		if (q) save_patch(view, q);
+	}, 800);
+	const saved_shape = (v) =>
+		JSON.stringify({
+			membership: v.membership,
+			shape: shape_of(v.layout),
+			group: group_of(v.layout),
+			order: v.order ?? "newest",
+		});
+	const asked_shape = (q) =>
+		JSON.stringify({
+			membership: q.membership,
+			shape: q.layout,
+			group: q.group ?? "",
+			order: q.order ?? "newest",
+		});
+	// `$view_id$ === view.id` guards the same-flush race with Tabs'
+	// Library/+ taps: they blank the question *and* null `view_id$`
+	// together, and this must never read that blank as an edit to save.
+	$: if (view && !gone && $view_id$ === view.id && asked_shape(question) !== saved_shape(view)) {
+		pending_q = question;
+		persist();
+	}
+	async function save_patch(v, q) {
+		if (!v || !q) return;
+		const patch = {
+			membership: q.membership,
+			layout: layout_wire(q.layout, q.group, v.layout?.name),
+			order: q.order ?? "newest",
+		};
+		saving = "saving";
+		try {
+			await patch_view(v.id, patch);
+			if (view?.id === v.id) {
+				view = { ...view, ...patch };
+				saving = "saved";
+				load_edge();
+			}
+		} catch {
+			if (view?.id === v.id) saving = "error";
+		}
+	}
+	/** A trailing PATCH must not be lost with the room — fire it now,
+	 * with the question it was scheduled for. */
+	function flush_patch() {
+		const q = pending_q;
+		pending_q = null;
+		persist.cancel();
+		if (q && view && !gone && asked_shape(q) !== saved_shape(view)) save_patch(view, q);
+	}
+
+	// ── loop 3: the edge (saved view + rail open only) ──────────────────
+	$: if (view && build && edge_for !== view.id) load_edge();
+	async function load_edge() {
+		const v = view;
+		if (!v || !get(rail_open$)) return;
+		edge_for = v.id;
+		const e = await edge_of(v.id).catch(() => undefined);
+		if (view?.id === v.id) edge = e;
+	}
+
+	async function do_fence(verb, mid) {
+		const v = view;
+		if (!v) return;
+		try {
+			const result = await fence_view(v.id, { [verb]: [mid] });
+			for (const why of fence_refusals(result))
+				notifications.add({ value: why, timeout: 6000 });
+		} catch (e) {
+			notifications.add({ value: refusal_sentence(e), timeout: 6000 });
+		}
+		if (view?.id !== v.id) return;
+		// The fence changed under the sweep — fresh record, fresh edge.
+		const fresh = await get_view(v.id, { count: false }).catch(() => null);
+		if (fresh && view?.id === v.id) view = fresh;
+		load_edge();
+	}
+
+	// ── naming is the mint (docs/room.md §1) ────────────────────────────
+	async function save_name(name) {
+		const q = get(question$);
+		if (view) {
+			try {
+				await patch_view(view.id, { name });
+				if (view) view = { ...view, name };
+			} catch (e) {
+				notifications.add({ value: refusal_sentence(e), timeout: 6000 });
+			}
+			return;
+		}
+		try {
+			const made = await create_view({
+				name,
+				membership: q.membership,
+				layout: layout_wire(q.layout, q.group),
+				order: q.order ?? "newest",
+			});
+			view_id$.set(made.id);
+			navigate(at(view_room_path(made.id)));
+		} catch (e) {
+			notifications.add({ value: refusal_sentence(e), timeout: 6000 });
+		}
+	}
+
+	/** Home within the room: a view reloads its saved question (dropping
+	 * the transient narrowing and the tail), the Library goes blank. */
+	function home() {
+		vt_wanted = true;
+		to_top = true;
+		shown_count = STEP;
+		biggest = false;
+		search = "";
+		search_open = false;
+		question$.set(view ? question_of(view) : blank_question());
+	}
+	/** Field's own "clear this" — home without touching the rail. */
+	function clear_question() {
+		vt_wanted = true;
+		biggest = false;
+		search = "";
+		question$.set(view ? question_of(view) : blank_question());
+	}
+
+	// ── the display order, and the lightbox behind it ───────────────────
+	// The engine's newest is `created` desc; the browse sections tell the
+	// question's own clock, so the walk re-orders to match — the ported
+	// timeline told `taken` in `taken` order, and this is that, grown a
+	// grammar. `closest` and Biggest are their own narration: no dates.
+	const fact_ts = (snap, fact, clock) => {
+		if (!fact) return null;
+		if (clock === "created") return fact.created ?? null;
+		if (clock === "mtime")
+			return snap.places ? (snap.places.get(fact.id)?.mtime ?? null) : null;
+		const t = fact.taken;
+		return t != null && t.ts >= 0 ? t.ts : null;
+	};
+
+	function order_for_display(mids, snap, question, biggest) {
+		if (biggest) return mids;
+		const shape = question.layout;
+		if (shape === "by-person") return group_order(person_groups(mids, snap));
+		if (shape === "by-kind") return group_order(kind_groups(mids, snap));
+		if (shape === "group-by")
+			return group_order(label_groups(mids, snap, question.group ?? ""));
+		if (question.order === "closest") return mids;
+		const ts = (mid) => fact_ts(snap, snap.facts.get(mid), question.clock);
+		const dated = mids.filter((m) => ts(m) != null).sort((a, b) => ts(b) - ts(a));
+		const undated = mids.filter((m) => ts(m) == null);
+		return undated.length ? [...dated, ...undated] : dated;
+	}
+	const group_order = (groups) => groups.flatMap((g) => g.ids);
+
+	/** Groups for `by-person`: first person mark wins, people in one
+	 * stable alphabetical order (offer's own); the unclaimed tail says so. */
+	function person_groups(mids, snap) {
+		const people = [];
+		for (const e of (snap.marks ?? new Map()).values())
+			if (e.kind === "person") people.push(e);
+		people.sort((a, b) => a.word.localeCompare(b.word));
+		const groups = new Map();
+		const loose = [];
+		for (const mid of mids) {
+			const who = people.find((p) => p.marks.has(mid));
+			if (!who) {
+				loose.push(mid);
+				continue;
+			}
+			if (!groups.has(who.word)) groups.set(who.word, { label: who.word, ids: [] });
+			groups.get(who.word).ids.push(mid);
+		}
+		const out = [...groups.values()];
+		if (loose.length) out.push({ label: "No one named", ids: loose });
+		return out;
+	}
+	const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+	function kind_groups(mids, snap) {
+		const groups = new Map();
+		for (const mid of mids) {
+			const k = snap.facts.get(mid)?.kind ?? "other";
+			if (!groups.has(k)) groups.set(k, { label: cap(kind_word(k)), ids: [] });
+			groups.get(k).ids.push(mid);
+		}
+		return [
+			...KIND_FACETS.filter((k) => groups.has(k)),
+			...[...groups.keys()].filter((k) => !KIND_FACETS.includes(k)),
+		].map((k) => groups.get(k));
+	}
+	/** `group-by` a label: has/hasn't, at the index's own default floor. */
+	function label_groups(mids, snap, word) {
+		const marks = snap.marks?.get(`label:${word}`)?.marks;
+		const has = [];
+		const hasnt = [];
+		for (const mid of mids) ((marks?.get(mid)?.s ?? 0) >= 0.6 ? has : hasnt).push(mid);
+		const out = [];
+		if (has.length) out.push({ label: `“${word}”`, ids: has });
+		if (hasnt.length)
+			out.push({ label: word ? `Not “${word}”` : "Everything else", ids: hasnt });
+		return out;
+	}
+
+	// ── the browse flow, windowed (review §4.1: local ids, windowed render) ─
+	const STEP = 240;
+	let shown_count = STEP;
+	$: ordered_ids = snap ? order_for_display(shown_ids, snap, question, biggest) : [];
+	$: slice_ids = field_mode ? [] : ordered_ids.slice(0, shown_count);
+	$: more_left = field_mode ? 0 : ordered_ids.length - slice_ids.length;
+
+	/** What the lightbox walks with ←/→ — the display's own order, kept
+	 * fed on every sweep while a lightbox is up (the one writer). */
+	$: display_ids = field_mode ? shown_ids : ordered_ids;
+	$: if ($editing_id$) view_list$.set(display_ids);
+	function open_media(mid) {
+		view_list$.set(display_ids);
+		editing_id$.set(mid);
+	}
+
+	/** One flat, keyed list — headers included — into one grid, so a swap
+	 * *moves* shared cells instead of tearing them down (All's own move). */
+	function make_items(slice, snap, question, biggest) {
+		if (!snap) return [];
+		const shape = question.layout;
+		if (!biggest) {
+			if (shape === "by-person") return group_items(person_groups(slice, snap), "p", snap);
+			if (shape === "by-kind") return group_items(kind_groups(slice, snap), "k", snap);
+			if (shape === "group-by")
+				return group_items(label_groups(slice, snap, question.group ?? ""), "g", snap);
+			if (question.order !== "closest") return date_items(slice, snap, question.clock);
+		}
+		// Biggest and closest are their own narration — no date story.
+		return slice
+			.map((mid) => ({ key: mid, fact: snap.facts.get(mid) }))
+			.filter((i) => i.fact);
+	}
+	function group_items(groups, tag, snap) {
+		const out = [];
+		for (const g of groups) {
+			out.push({ key: `${tag}:${g.label}`, month: g.label });
+			for (const mid of g.ids) {
+				const fact = snap.facts.get(mid);
+				if (fact) out.push({ key: mid, fact });
+			}
+		}
+		return out;
+	}
+	/** Month + day headers off the question's clock; the undated land in
+	 * one honest "Sometime" tail (the ordering put them last already). */
+	function date_items(slice, snap, clock) {
+		const out = [];
+		let last_day, last_month;
+		for (const mid of slice) {
+			const fact = snap.facts.get(mid);
+			if (!fact) continue;
+			const ts = fact_ts(snap, fact, clock);
+			if (ts == null) {
+				if (last_month !== "Sometime") {
+					out.push({ key: "m:sometime", month: "Sometime" });
+					last_month = "Sometime";
+					last_day = undefined;
+				}
+			} else {
+				const d = new Date(ts * 1000);
+				const day = d.toDateString();
+				if (day !== last_day) {
+					const month = d.toLocaleDateString(undefined, {
+						month: "long",
+						year: "numeric",
+					});
+					if (month !== last_month) {
+						out.push({ key: `m:${month}`, month });
+						last_month = month;
+					}
+					out.push({
+						key: `d:${day}`,
+						day: d.toLocaleDateString(undefined, {
+							weekday: "short",
+							month: "short",
+							day: "numeric",
+						}),
+					});
+					last_day = day;
+				}
+			}
+			out.push({ key: mid, fact });
+		}
+		return out;
+	}
+
+	$: browse_items = field_mode ? [] : make_items(slice_ids, snap, question, biggest);
+	$: schedule_items(browse_items);
+
+	// ── view transitions — All's swap machinery, ported ─────────────────
+	// Scene changes (a view loading, home, Biggest, a delete's re-sweep)
+	// walk through one browser View Transition; the feel path (typing,
+	// chip taps) lands plain, in the same frame it was asked.
+	let items_r = [];
+	let vt_wanted = false;
+	let to_top = false;
+	let loaded_once = false;
+	let appending = false;
+	let transitioning = false;
+	let vt_current;
+	let scroller;
+	let flow_el;
+
+	function schedule_items(next) {
+		if (next === items_r) return;
+		if (field_mode) {
+			// Field repaints itself — no VT there (docs/room.md §4).
+			items_r = next;
+			vt_wanted = false;
+			return;
+		}
+		if (!loaded_once) {
+			// The first answer isn't a scene *change* — cut straight to it.
+			items_r = next;
+			vt_wanted = false;
+			if (snap) loaded_once = true;
+			return;
+		}
+		if (vt_wanted) {
+			vt_wanted = false;
+			swap(() => (items_r = next));
+		} else items_r = next;
+	}
+
+	async function swap(mutate) {
+		const settle = async () => {
+			mutate();
+			await tick();
+			if (to_top && scroller) scroller.scrollTop = 0;
+			to_top = false;
+		};
+		// No capture while the shell's cover or the lightbox is up, and
+		// none without support or with reduced motion — All's own refusals.
+		if (
+			!loaded_once ||
+			covering() ||
+			$editing_id$ ||
+			!document.startViewTransition ||
+			matchMedia("(prefers-reduced-motion: reduce)").matches
+		)
+			return settle();
+		name_cells();
+		transitioning = true;
+		const vt = document.startViewTransition(async () => {
+			await settle();
+			name_cells();
+		});
+		vt_current = vt;
+		const done = () => {
+			// A swap that interrupted this one owns the flag now
+			if (vt_current !== vt) return;
+			transitioning = false;
+			maybe_grow();
+		};
+		vt.finished.then(done, done);
+	}
+	/** Only cells a page appends fade on their own — a swap's arrivals
+	 * are already faded in by the view transition (All's `cell_in`). */
+	const cell_in = (node) => (appending ? fade(node, { duration: 180 }) : { duration: 0 });
+	/** Names are capture cost — only cells within reach of the viewport
+	 * carry one into the snapshot (All's `name_cells`). */
+	function name_cells() {
+		if (!flow_el || !scroller) return;
+		const h = scroller.clientHeight;
+		const top = scroller.scrollTop;
+		for (const el of flow_el.children) {
+			const near =
+				el.offsetTop + el.offsetHeight > top - h / 2 && el.offsetTop < top + h * 1.5;
+			el.style.viewTransitionName = near ? el.dataset.vt : "none";
+		}
+	}
+	// Stable across swaps and a valid CSS custom-ident
+	const vt_name = (key) => "vt-" + key.replace(/[^a-zA-Z0-9_-]/g, "_");
+
+	/** Near the bottom (or a window that never filled the scroller):
+	 * widen the render window — the data is already in hand. */
+	function maybe_grow() {
+		if (transitioning || field_mode || !scroller || !more_left) return;
+		if (scroller.scrollTop + scroller.clientHeight + 30 <= scroller.scrollHeight) return;
+		appending = true;
+		shown_count += STEP;
+		tick().then(() => (appending = false));
+	}
+	const on_scroll = () => maybe_grow();
+	afterUpdate(maybe_grow);
+	let ro;
+	onMount(() => {
+		ro = new ResizeObserver(maybe_grow);
+		if (scroller) ro.observe(scroller);
+	});
+	onDestroy(() => {
+		ro?.disconnect();
+		ask_settling.cancel();
+		flush_patch();
+	});
+
+	// ── the head — one quiet line saying the narrowing, and the count ───
+	$: head_line = head_of(view, question, biggest, ordered_ids);
+	function head_of(view, question, biggest, ordered_ids) {
+		const blank = !question.q && is_blank_membership(question.membership);
+		if (!view && blank && !biggest) return "";
+		const n = count_word(ordered_ids.length);
+		if (view && (question.q || biggest)) return `${view.name} · narrowed — not saved · ${n}`;
+		if (view) return `${sentence_of(question.membership, filter_label)} · ${n}`;
+		const s = sentence_of(question.membership, filter_label);
+		return `${question.q ? `${s} · “${question.q}”` : s} · ${n}`;
+	}
+	$: narrowed = !!question.q || !is_blank_membership(question.membership);
+
+	// ── toolbar tools: search (the Words tail) and Biggest ──────────────
+	// One search, one direction: the box writes `question$.q` directly —
+	// the literal claim gates the grid this frame, the librarian's set
+	// rides the settling loop (no separate search path, no ask_librarian).
+	let search = get(question$).q ?? "";
+	let search_open = !!search;
+	// In build the rail owns the tail — one box at a time, one direction.
+	$: if (build && search_open) search_open = false;
+	const focus = (node) => node.focus();
+	function on_search() {
+		question$.update((q) => ({ ...q, q: search }));
+	}
+	function toggle_search() {
+		search_open = !search_open;
+		if (search_open) search = get(question$).q ?? "";
+		else if (get(question$).q) {
+			search = "";
+			vt_wanted = true;
+			question$.update((q) => ({ ...q, q: "" }));
+		}
+	}
+	function toggle_biggest() {
+		vt_wanted = true;
+		biggest = !biggest;
+	}
+
+	// ── selection, upload, album, delete — All's verbs, ported whole ────
+	let selected;
+	$: if (field_mode && selected) selected = undefined;
+
+	function add_media() {
+		const files = Array.from(this.files);
+		// Reset so picking the same file(s) again re-fires `change`
+		this.value = "";
+		if (!files.length) return;
+		// The room follows its own writes (then the ping catches the rest).
+		Promise.resolve(actions.media.post_many(files)).then(() => pull_snapshot());
+	}
+	let file_input;
+	function on_add() {
+		file_input?.click();
+	}
+	/** A selection becomes an album — same island, so `navigate` is fine
+	 * here (the cross-island rule is about links). */
+	async function on_album() {
+		if (!selected?.length) return;
+		const title = prompt("Album name:", "New album");
+		if (title == null) return;
+		try {
+			const ids = selected;
+			const aid = await create_album(title.trim() || "New album", ids);
+			// An act of curation warms its members quietly (docs/kurji.md).
+			Promise.resolve(actions.media.warm_many(ids)).then(() => pull_snapshot());
+			selected = undefined;
+			navigate(at(album_path(aid)));
+		} catch {
+			notifications.addError("Couldn't make the album.");
+		}
+	}
+
+	/** The delete dialog's ask, once the conscience answers: `{ids, claims}`. */
+	let deleting;
+	async function on_remove() {
+		if (!selected?.length) return;
+		const ids = selected;
+		// Ask who still uses these before anything goes. Quietly — and if
+		// the question itself fails, the dialog just asks plain.
+		let claims;
+		try {
+			const shape = delete_shape(ids, await actions.media.refs_many(ids));
+			if (shape.claimed)
+				claims = {
+					claimed: shape.claimed,
+					titles: await Promise.all(
+						shape.named.map((cid) => actions.media.note_title(cid)),
+					),
+					more: shape.more,
+				};
+		} catch {}
+		deleting = { ids, claims };
+	}
+	function confirm_remove() {
+		vt_wanted = true;
+		Promise.resolve(actions.media.remove_many(deleting.ids)).then(() => pull_snapshot());
+		selected = undefined;
+		deleting = undefined;
+	}
+
+	function on_click(fact) {
+		if (selected) {
+			if (selected.includes(fact.id)) selected = selected.filter((x) => x !== fact.id);
+			else selected = [...selected, fact.id];
+		} else open_media(fact.id);
+	}
+
+	/** The web's drag-out — a saved view's fence `out` verb on the cell. */
+	const take_out = (mid) => do_fence("out", mid);
+
+	// ── the cells — All's two kinds, one per wing ───────────────────────
+	// A counted record has pre-warmed derives: the gallery's Media cell.
+	// The attic wing renders the machines' thumb door by content hash,
+	// with the glyph when there's no thumb to have (All :746–759).
+	const on_counter = (fact) => fact.arrival?.how === "drop" || !!fact.counted;
+	const T_GLYPH = {
+		image: "🖼️",
+		video: "🎬",
+		audio: "🎵",
+		document: "📄",
+		text: "📝",
+		archive: "📦",
+		code: "⌨️",
+		other: "❔",
+	};
+	/** Hashes whose thumb answered "nothing to show": keep the glyph. */
+	let no_thumb = new Set();
+	/** The cell's shape off the fact's own w/h — `aspect_of`'s clamps,
+	 * read from the snapshot instead of the probe. */
+	function ar_of(fact) {
+		if (fact.kind === "audio") return AR_MAX;
+		const w = fact.w;
+		const h = fact.h;
+		if (!(w > 0 && h > 0)) return fact.kind === "document" ? AR_MIN : 1;
+		return Math.min(AR_MAX, Math.max(AR_MIN, w / h));
+	}
+
+	// ── drop-to-fence (ViewPage's semantics, saved view only) ───────────
+	let dragging = 0;
+	function dragenter(ev) {
+		if (!view) return; // the Library: the island's body-drop uploads
+		if (ev.dataTransfer?.types?.includes("Files")) {
+			ev.stopPropagation();
+			dragging++;
+		}
+	}
+	function dragleave(ev) {
+		if (!view) return;
+		ev.stopPropagation();
+		if (dragging > 0) dragging--;
+	}
+	function dragover(ev) {
+		if (!view) return;
+		ev.preventDefault();
+		ev.stopPropagation();
+	}
+	/**
+	 * A dropped file or folder uploads into the corpus, then fences into
+	 * this view — two separate honesties: a file that can't be fenced
+	 * here still lands in the corpus, and says so in one sentence.
+	 */
+	async function drop(ev) {
+		if (!view) return;
+		ev.preventDefault();
+		ev.stopPropagation(); // this view's dropzone, not the library's
+		dragging = 0;
+		let drops;
+		try {
+			drops = await drops_from_data_transfer(ev.dataTransfer);
+		} catch {
+			notifications.add({ value: "Couldn't read that folder.", timeout: 5000 });
+			return;
+		}
+		if (!drops.length) return;
+		const v = view;
+		for (const { file, path } of drops) {
+			try {
+				const media = await post_progress(
+					"/kurji/kurji",
+					file,
+					undefined,
+					path_headers(path),
+				);
+				// The fence door answers 200 even on a refusal — one
+				// sentence per id that couldn't be made true.
+				const result = await fence_view(v.id, { in: [media.id] });
+				for (const why of fence_refusals(result))
+					notifications.add({ value: why, timeout: 6000 });
+			} catch (e) {
+				notifications.add({ value: refusal_sentence(e), timeout: 6000 });
+			}
+		}
+		if (view?.id !== v.id) return;
+		const fresh = await get_view(v.id, { count: false }).catch(() => null);
+		if (fresh && view?.id === v.id) view = fresh;
+		pull_snapshot();
+		load_edge();
+	}
+</script>
+
+<input
+	bind:this={file_input}
+	on:change={add_media}
+	type="file"
+	style="display:none;"
+	multiple
+/>
+
+<div
+	class="main"
+	class:build
+	bind:this={scroller}
+	on:scroll={on_scroll}
+	on:drop={drop}
+	on:dragover={dragover}
+	on:dragenter={dragenter}
+	on:dragleave={dragleave}
+>
+	<div class="toolbar serration-pad">
+		<!-- The tabs ARE the views (docs/room.md §1) — the same bar Albums
+		     and the Attic wear. Tapping the active tab's name goes home
+		     within the room; the ✎ toggles the rail. -->
+		<Tabs room="room" on_home={home}>
+			<button
+				class="tool"
+				class:active={biggest}
+				title="What's big?"
+				on:click={toggle_biggest}
+			>
+				<svg viewBox="0 0 16 16" fill="currentColor">
+					<path d="M1 13h4v2H1v-2zm0-4h7v2H1V9zm0-4h10v2H1V5zm0-4h14v2H1V1z" />
+				</svg>
+				<span>Biggest</span>
+			</button>
+			<button
+				class="tool"
+				class:active={search_open}
+				title="Search — by name, or what it means"
+				on:click={toggle_search}
+			>
+				<svg viewBox="0 0 16 16" fill="currentColor">
+					<path
+						d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001c.03.04.062.078.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1.007 1.007 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0z"
+					/>
+				</svg>
+			</button>
+		</Tabs>
+		{#if search_open}
+			<!-- The Words tail: writes question$.q directly — literal this
+			     frame, the librarian's set when the settling ask lands. -->
+			<input
+				class="search"
+				type="search"
+				placeholder="Find anything…"
+				bind:value={search}
+				on:input={on_search}
+				use:focus
+				transition:slide={{ duration: 150 }}
+			/>
+		{/if}
+	</div>
+
+	{#if gone}
+		<div class="tip fc">
+			<span>This view is gone — it may have been deleted.</span>
+		</div>
+	{:else if id && !view}
+		<div class="scroll-hint"><Loading size="48px" /></div>
+	{:else if !snap}
+		<div class="scroll-hint"><Loading size="48px" /></div>
+	{:else if build}
+		<!-- Build: the dense measured field beside the rail. The container
+		     is the room's; the panes' insides are their own. -->
+		<div class="split">
+			<div class="gridwrap">
+				<Field
+					{snap}
+					ids={shown_ids}
+					total={shown_ids.length}
+					{question}
+					{lens}
+					{paint}
+					strength={swept?.strength}
+					{settling}
+					on_open={open_media}
+					on_remove={view ? take_out : null}
+					on_clear={clear_question}
+				/>
+			</div>
+			<div class="drawer">
+				<Rail
+					{question}
+					sweep={swept}
+					offer={offer_r}
+					{snap}
+					{view}
+					{saving}
+					{edge}
+					on_change={(q) => question$.set(q)}
+					on_save={save_name}
+					on_lens={(l) => (lens = l)}
+					on_paint={(p) => (paint = chip_paint(p))}
+					on_fence={do_fence}
+					on_close={() => rail_open$.set(false)}
+				/>
+			</div>
+		</div>
+	{:else}
+		{#if head_line}
+			<p class="quiet-line">{head_line}</p>
+		{/if}
+		{#if settling.length}
+			<p class="quiet-line" transition:slide={{ duration: 150 }}>
+				Still asking the librarian — nothing left out meanwhile.
+			</p>
+		{/if}
+		{#if question.layout === "tree"}
+			<!-- The tree is the field's own branch, browse or build. -->
+			<Field
+				{snap}
+				ids={shown_ids}
+				total={shown_ids.length}
+				{question}
+				{lens}
+				{paint}
+				strength={swept?.strength}
+				{settling}
+				on_open={open_media}
+				on_remove={view ? take_out : null}
+				on_clear={clear_question}
+			/>
+		{:else if !ordered_ids.length}
+			{#if view}
+				<Empty
+					title="Nothing in this view yet — drop a file here, or narrow it in the rail."
+					emoji="🗂️"
+				/>
+			{:else if question.q}
+				<div class="scroll-hint">No results for "{question.q}".</div>
+			{:else if narrowed}
+				<Empty title="Nothing matches this question — loosen it a little." emoji="🗂️" />
+			{:else}
+				<Empty title="No media yet" emoji="🌱" drag={true} {on_add} />
+			{/if}
+		{:else}
+			<!-- Justified rows: each cell's width is its aspect ratio × the
+			     row height, one scale factor per row (All's flow, ported).
+			     `data-vt` is the cell's identity across a swap. -->
+			<div class="flow" bind:this={flow_el}>
+				{#each items_r as item (item.key)}
+					<div
+						style={item.fact ? `--ar: ${ar_of(item.fact)}` : ""}
+						data-vt={vt_name(item.key)}
+						in:cell_in
+						class:head={!item.fact}
+						class:element={item.fact}
+						class:clickable={item.fact && !selected}
+						class:selected={item.fact && selected?.includes(item.fact.id)}
+						class:selectable={item.fact &&
+							selected &&
+							!selected.includes(item.fact.id)}
+						on:click={() => item.fact && on_click(item.fact)}
+					>
+						{#if item.month}
+							<h2 class="month-h">{item.month}</h2>
+						{:else if item.day}
+							<h3 class="day-h">{item.day}</h3>
+						{:else if on_counter(item.fact)}
+							<!-- The counter wing: pre-warmed derives, an honest
+							     srcset (sizes ≈ the cell's real width). -->
+							<Media
+								media={{ id: item.fact.id }}
+								query="type=image/webp&max=500_2"
+								sizes="{Math.round(ar_of(item.fact) * 320)}px"
+								grid
+							/>
+							{#if biggest}
+								<span class="size-chip">{bytes_to_pretty(item.fact.size)}</span>
+							{/if}
+						{:else}
+							<!-- The attic wing: the machines' thumb door by content
+							     hash, and the glyph when there's no thumb to have. -->
+							{#if item.fact.b3 && item.fact.kind !== "audio" && !no_thumb.has(item.fact.b3)}
+								<img
+									class="t-thumb"
+									src={thumb_href({ blake3: item.fact.b3 })}
+									alt={item.fact.name}
+									title={item.fact.name}
+									loading="lazy"
+									on:error={() =>
+										(no_thumb = new Set(no_thumb).add(item.fact.b3))}
+								/>
+							{:else}
+								<span class="t-glyph" aria-hidden="true">
+									{T_GLYPH[item.fact.kind] ?? "❔"}
+								</span>
+								<span class="t-name">{item.fact.name}</span>
+							{/if}
+							{#if biggest}
+								<span class="size-chip">{bytes_to_pretty(item.fact.size)}</span>
+							{/if}
+						{/if}
+					</div>
+				{/each}
+			</div>
+			{#if more_left > 0}
+				<div class="scroll-hint">
+					---------------------- <br />
+					Scroll for more 👇
+				</div>
+			{/if}
+		{/if}
+	{/if}
+</div>
+
+{#if !field_mode}
+	<SelectedButtons bind:selected {on_add} {on_remove} />
+	{#if selected?.length}
+		<button class="album-new icon fixed" title="New album" in:slide on:click={on_album}>
+			<!-- A book and a `+`: the selection becomes a story on the shelf. -->
+			<svg fill="currentColor" viewBox="0 0 16 16">
+				<path
+					transform="translate(0 3.4) scale(0.78)"
+					d="M1 2.828c.885-.37 2.154-.769 3.388-.893 1.33-.134 2.458.063 3.112.752v9.746c-.935-.53-2.12-.603-3.213-.493-1.18.12-2.37.461-3.287.811V2.828zm7.5-.141c.654-.689 1.782-.886 3.112-.752 1.234.124 2.503.523 3.388.893v9.923c-.918-.35-2.107-.692-3.287-.81-1.094-.111-2.278-.039-3.213.492V2.687zM8 1.783C7.015.936 5.587.81 4.287.94c-1.514.153-3.042.672-3.994 1.105A.5.5 0 0 0 0 2.5v11a.5.5 0 0 0 .707.455c.882-.4 2.303-.881 3.68-1.02 1.409-.142 2.59.087 3.223.877a.5.5 0 0 0 .78 0c.633-.79 1.814-1.019 3.222-.877 1.378.139 2.8.62 3.681 1.02A.5.5 0 0 0 16 13.5v-11a.5.5 0 0 0-.293-.455c-.952-.433-2.48-.952-3.994-1.105C10.413.809 8.985.936 8 1.783z"
+				/>
+				<path
+					transform="translate(7.8 -2.6) scale(0.65)"
+					d="M8 4a.5.5 0 0 1 .5.5v3h3a.5.5 0 0 1 0 1h-3v3a.5.5 0 0 1-1 0v-3h-3a.5.5 0 0 1 0-1h3v-3A.5.5 0 0 1 8 4z"
+				/>
+			</svg>
+		</button>
+	{/if}
+{/if}
+
+{#if deleting}
+	<ConfirmDelete
+		count={deleting.ids.length}
+		claims={deleting.claims}
+		on_delete={confirm_remove}
+		on_keep={() => (deleting = undefined)}
+	/>
+{/if}
+
+{#if dragging}
+	<div class="drop-overlay">Drop to add to “{view?.name}” 📥</div>
+{/if}
+
+<style>
+	.main {
+		position: absolute;
+		inset: 0;
+		overflow: auto;
+	}
+	/* Build mode: the panes scroll, the room doesn't (ViewBuilder's own
+	   two-pane shape). */
+	.main.build {
+		display: flex;
+		flex-direction: column;
+		overflow: hidden;
+	}
+	.toolbar {
+		position: sticky;
+		top: 0;
+		z-index: 1;
+		background: var(--background-body);
+		/* The notch discipline (docs/ui/chrome.md): `.serration-pad` owns
+		   the top, so only the bottom is ours to set. */
+		padding-bottom: 4px;
+		border-bottom: 1px solid var(--border);
+	}
+	.search {
+		width: 100%;
+		margin-block: 4px;
+	}
+	.quiet-line {
+		margin: 6px 4px 2px;
+		font-size: 0.85em;
+		color: var(--text-muted);
+	}
+
+	/* ── build: the field and the rail, two panes ─────────────────────── */
+	.split {
+		flex: 1 1 auto;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) clamp(18.5em, 23vw, 21em);
+		gap: 0.8em;
+		align-items: stretch;
+		min-height: 0;
+		padding: 0 8px 8px;
+	}
+	.gridwrap {
+		min-height: 0;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		scrollbar-width: thin;
+	}
+	.drawer {
+		display: flex;
+		flex-direction: column;
+		gap: 0.5em;
+		min-height: 0;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		scrollbar-width: thin;
+		padding-right: 0.2em;
+	}
+	/* A phone: the rail becomes a sheet on the bottom edge, where a
+	   thumb is, and the grid keeps room to scroll past it. */
+	@media (max-width: 56em) {
+		.split {
+			grid-template-columns: minmax(0, 1fr);
+		}
+		.gridwrap {
+			padding-bottom: 46vh;
+		}
+		.drawer {
+			position: fixed;
+			left: 0;
+			right: 0;
+			bottom: 0;
+			max-height: 44vh;
+			background: var(--background-body);
+			border-top: 1px solid var(--border);
+			padding: 0.6em;
+			z-index: 5;
+		}
+	}
+
+	/* ── browse: All's justified flow, ported ─────────────────────────── */
+	.flow {
+		--row-h: 170px;
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px;
+	}
+	@media (min-width: 56rem) {
+		.flow {
+			--row-h: 230px;
+		}
+	}
+	@media (min-width: 92em) {
+		.flow {
+			--row-h: 270px;
+		}
+	}
+	/* The last row keeps its natural size instead of ballooning to fill. */
+	.flow::after {
+		content: "";
+		flex-grow: 1e4;
+	}
+	/* Headers live *in* the flow, spanning it — one container keeps every
+	   cell's identity across a swap (see `make_items`) */
+	.head {
+		width: 100%;
+	}
+	.month-h {
+		margin: 0.8em 0 0.2em;
+	}
+	.day-h {
+		margin: 0.4em 0 0.2em;
+		font-size: 0.9em;
+		color: var(--text-muted);
+	}
+	.scroll-hint {
+		margin-block: 1em;
+		padding-block: 20vh;
+		padding-top: 1em;
+		margin: auto;
+		text-align: center;
+		font-size: 1.4em;
+		font-weight: bold;
+	}
+	.clickable {
+		cursor: pointer;
+	}
+	.clickable:hover {
+		outline: 1px solid var(--selection);
+	}
+	.element {
+		position: relative;
+		overflow: hidden;
+		aspect-ratio: var(--ar, 1);
+		flex-basis: calc(var(--ar, 1) * var(--row-h));
+		flex-grow: var(--ar, 1);
+		/* Skip layout/paint/style for off-screen cells — safe, the box
+		   size is fully determined by aspect-ratio + flex-basis; view
+		   transitions only name near-viewport cells (All's own notes). */
+		content-visibility: auto;
+		contain-intrinsic-size: calc(var(--ar, 1) * var(--row-h)) var(--row-h);
+		/* A sparse line must not justify into a monster (All's cap). */
+		max-width: calc(var(--ar, 1) * var(--row-h) * 1.3);
+		transition: transform 0.15s;
+	}
+	/* A picked cell steps back a touch — "in the basket". */
+	.element.selected {
+		transform: scale(0.94);
+		border-radius: 8px;
+	}
+	.size-chip {
+		position: absolute;
+		left: 4px;
+		top: 4px;
+		padding: 0 4px;
+		font-size: 0.8em;
+		font-weight: bold;
+		color: #fff;
+		background: #000a;
+		border-radius: 3px;
+		pointer-events: none;
+	}
+	/* Attic-wing cells: the fact may carry no shape, so they sit square. */
+	img.t-thumb {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+		background: var(--background-alt);
+	}
+	.t-glyph {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		font-size: 2.2em;
+		background: var(--background-alt);
+	}
+	.t-name {
+		position: absolute;
+		left: 4px;
+		right: 4px;
+		bottom: 4px;
+		font-size: 0.75em;
+		color: var(--text-muted);
+		text-align: center;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		pointer-events: none;
+	}
+	.tip {
+		gap: 0.8em;
+	}
+	/* Only the named cells animate; the page underneath stays live (All's
+	   view-transition notes, kept whole). */
+	:global(:root) {
+		view-transition-name: none;
+	}
+	/* One beat for everything: the morph and both fades end together */
+	:global(::view-transition-group(*)),
+	:global(::view-transition-old(*)),
+	:global(::view-transition-new(*)) {
+		animation-duration: 300ms;
+	}
+	/* The fixed buttons stay visible through a swap as groups of their own. */
+	:global(::view-transition-group(sb-add)),
+	:global(::view-transition-group(sb-select)),
+	:global(::view-transition-group(sb-del)),
+	:global(::view-transition-group(sb-album)) {
+		z-index: 10;
+	}
+	/* The selection's one action continues SelectedButtons' column up the
+	   right border: select (0) and del (1×) below, the album above. */
+	.album-new {
+		right: 0;
+		bottom: calc(2 * var(--button-icon-size));
+		border-radius: 0;
+		opacity: 1;
+		transition: opacity 1s;
+		view-transition-name: sb-album;
+	}
+	/* The shell's machine stands above the flying cells, live, unanimated
+	   (All's notes; inert on the standalone door). */
+	:global(::view-transition-group(machine)) {
+		z-index: 20;
+		animation: none;
+	}
+	:global(::view-transition-old(machine)) {
+		display: none;
+	}
+	:global(::view-transition-new(machine)) {
+		animation: none;
+	}
+	.drop-overlay {
+		position: fixed;
+		inset: 0;
+		z-index: 10;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		font-size: 2em;
+		font-weight: bold;
+		background: #0008;
+		outline: 4px dashed var(--selection);
+		outline-offset: -12px;
+		pointer-events: none;
+		color: #fff;
+	}
+</style>

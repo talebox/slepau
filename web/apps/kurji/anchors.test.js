@@ -1,6 +1,14 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { ANCHOR_HUE, ANCHOR_KEYS, MIXED_CSS, anchor_css, name_hue } from "./anchors.js"
+import {
+	ANCHOR_HUE,
+	ANCHOR_KEYS,
+	MIXED_CSS,
+	anchor_css,
+	folder_tone,
+	name_hue,
+	word_css,
+} from "./anchors.js"
 
 // The basis is ten phrases in the binary (`slepau/lanli/src/near.rs`),
 // embedded by the model that rides along — the same floats on every box,
@@ -42,4 +50,53 @@ test("a name's hue is stable, and the same everywhere", () => {
 	assert.notEqual(name_hue("rosa"), name_hue("mum"))
 	assert.ok(name_hue("") >= 0 && name_hue("") < 360)
 	assert.ok(Number.isInteger(name_hue("a-very-long-name-with-unicode-ñ")))
+})
+
+// ── a folder's own colour (item 14) ──────────────────────────────────────
+// A box is often several real folders — three machines' `Downloads` are
+// one box — so its frame reads all of them at once.
+
+test("a folder wears its dominant anchor, at the chroma of how dominant", () => {
+	const said = new Map([["hosts/pc/Music", { anchor: "music", purity: 0.8 }]])
+	assert.equal(folder_tone(["hosts/pc/Music"], said), anchor_css("music", 0.8))
+})
+
+// Blending two anchor hues lands on a third anchor's hue and lies, so a
+// box whose folders disagree goes grey — and grey is real information
+// about a junk drawer.
+test("folders that disagree go grey rather than blend", () => {
+	const said = new Map([
+		["a", { anchor: "music", purity: 0.9 }],
+		["b", { anchor: "code", purity: 0.9 }],
+	])
+	assert.equal(folder_tone(["a", "b"], said), MIXED_CSS)
+})
+
+test("folders that agree average how sure they are", () => {
+	const said = new Map([
+		["a", { anchor: "camera", purity: 1 }],
+		["b", { anchor: "camera", purity: 0 }],
+	])
+	assert.equal(folder_tone(["a", "b"], said), anchor_css("camera", 0.5))
+})
+
+// A folder the box said nothing about gets no colour at all, never a
+// guessed one: the frame stays the room's own.
+test("a folder nobody placed has no colour of its own", () => {
+	assert.equal(folder_tone(["a"], new Map()), undefined)
+	assert.equal(folder_tone([], new Map([["a", { anchor: "music", purity: 1 }]])), undefined)
+	assert.equal(folder_tone(["a"], undefined), undefined)
+	assert.equal(
+		folder_tone(["a"], new Map([["a", { purity: 1 }]])),
+		undefined,
+		"no anchor, no hue",
+	)
+})
+
+// ── a word on the basis (item 10's second half) ──────────────────────────
+
+test("a placed word is its anchor's hue; an unplaced one is nothing at all", () => {
+	assert.equal(word_css({ anchor: "family", purity: 0.998 }), anchor_css("family", 0.998))
+	assert.equal(word_css(undefined), undefined)
+	assert.equal(word_css({ anchor: "hologram", purity: 1 }), MIXED_CSS, "a key we can't read")
 })

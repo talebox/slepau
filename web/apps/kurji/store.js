@@ -108,6 +108,24 @@ export const view_query = (extra = {}) => {
 }
 
 /**
+ * Which views want to be told **where their records live** — the
+ * `places` half of `CursorQuery`, which a `tree` layout needs and every
+ * other one has no use for (`docs/kurji.md`, item 5). Off by default
+ * because it costs the door one walk of the tree per page, so the
+ * renderer that needs it says so and nobody else pays.
+ *
+ * Kept beside the query rather than passed through it: the socket
+ * re-requests a subscription on its own (a reconnect, a resource ping),
+ * and `request_for` is the one place that knows how, so it has to be
+ * able to build the same question again without the component.
+ */
+const wants_places = new Set()
+export const view_wants_places = (id, want) => {
+	if (want) wants_places.add(id)
+	else wants_places.delete(id)
+}
+
+/**
  * A membership view's own page (`views/{id}/paged`). The gallery's
  * facets are the *room's*, not the view's — a kind facet left on
  * somewhere else would quietly shrink a view that says it holds
@@ -116,7 +134,11 @@ export const view_query = (extra = {}) => {
  * whole, and nothing else. `CursorQuery`'s own default is ten, which is
  * a third of a screenful.
  */
-export const view_page_query = () => JSON.stringify({ limit: 2 * PAGE })
+export const view_page_query = (id) =>
+	JSON.stringify({
+		limit: 2 * PAGE,
+		...(wants_places.has(id) ? { places: true } : {}),
+	})
 
 /**
  * One page of the timeline door (`GET /kurji/timeline`) — your media by
@@ -158,8 +180,9 @@ class MediaDB extends SocketDB {
 		if (sub.resource.startsWith("views/all")) {
 			return { resource: sub.resource, value: view_query() }
 		}
-		if (/^views\/[\w-]+\/paged$/.test(sub.resource)) {
-			return { resource: sub.resource, value: view_page_query() }
+		const paged = /^views\/([\w-]+)\/paged$/.exec(sub.resource)
+		if (paged) {
+			return { resource: sub.resource, value: view_page_query(paged[1]) }
 		}
 		return super.request_for(sub)
 	}

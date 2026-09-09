@@ -28,6 +28,22 @@
 	 *   what each clock *costs* readable before one is picked.
 	 * - **The near-misses** — one tap in, one tap out, each a fence told —
 	 *   off `GET /kurji/views/{id}/edge`. The only room they ever show in.
+	 *
+	 * **Built 2026-09-09 — the last three the rail couldn't have.** The
+	 * doors that were missing landed, so:
+	 *
+	 * - **A chip paints** (item 7). Hovering one lights the records it
+	 *   would bring, off the counts door's `ids_for` — collected in the
+	 *   same pass as the chip's own number, so the paint and the pill can
+	 *   never disagree. A list the box couldn't get paints **nothing**:
+	 *   an empty set drawn as a paint reads as "none of these".
+	 * - **The Places slabs wear the basis** (item 10's second half).
+	 *   `POST /lanli/colours` places a bare word now, so a label's slab
+	 *   is the hue its records wear. People keeps its distinguisher — a
+	 *   person is not a topic, and every name in a household would land
+	 *   on `family` and lose the one thing that bar is for.
+	 * - **Tree is on the layout picker** (item 5), because the page can
+	 *   say where a record lives at last (`ViewGrid.svelte`, `tree.js`).
 	 */
 	import { onDestroy } from "svelte";
 	import { Link, navigate } from "routing";
@@ -39,7 +55,15 @@
 	import Bar from "./Bar.svelte";
 	import Detents from "./Detents.svelte";
 	import Loading from "@comps/Loading.svelte";
-	import { ANCHOR_HUE, anchor_css, anchors_list, colours_of, name_hue } from "./anchors";
+	import {
+		ANCHOR_HUE,
+		anchor_css,
+		anchors_list,
+		colours_of,
+		name_hue,
+		word_colours,
+		word_css,
+	} from "./anchors";
 	import { LENSES, cell_style, span_of } from "./lens";
 	import {
 		BUCKETS,
@@ -77,6 +101,7 @@
 		find_filter,
 		get_view,
 		group_of,
+		ids_painted,
 		is_blank_membership,
 		is_fresh_untouched,
 		layout_wire,
@@ -136,6 +161,8 @@
 		counts = undefined;
 		tuned = {};
 		lens = undefined;
+		hover_chip = undefined;
+		paint_ids = undefined;
 		page = [];
 		colours = new Map();
 		loaded = true;
@@ -310,8 +337,14 @@
 
 	$: span = span_of(page, clock);
 	// Always a function, so the wash element stays mounted and the paint
-	// fades in and out rather than popping.
-	$: paint = (media) => (lens ? cell_style(media, lens, { span, clock, colours }) : "");
+	// fades in and out rather than popping. A chip under the pointer wins
+	// over its strip's own lens: the finger is on the narrower question.
+	$: paint = (media) =>
+		lit
+			? cell_style(media, "chip", { ids: paint_ids, tint: hover_chip.tint })
+			: lens
+				? cell_style(media, lens, { span, clock, colours })
+				: "";
 
 	/** One request per page for what only the box knows about these ids —
 	 * where each sits against the fixed anchor basis. Absent is "not
@@ -321,6 +354,73 @@
 		const ids = medias.map((m) => m.id);
 		colours = await colours_of(ids);
 	}
+
+	// ── a chip paints (item 7) ───────────────────────────────────────────
+	// The counts door answers the *records* behind one chip's number
+	// (`ids_for`), collected in the same pass as the number — so the paint
+	// and the pill can never disagree, which is the one way this would
+	// have been worse than no paint at all.
+
+	/** The chip a pointer is settled on, and what came back for it. */
+	let hover_chip;
+	let paint_ids;
+	/** Painting only once there is something honest to paint: a list the
+	 * box couldn't get paints **nothing and says nothing**, because an
+	 * empty set drawn as a paint reads as "none of these". */
+	$: lit = !!hover_chip && !!paint_ids;
+
+	/** Per (membership, chip). The membership does not change while a
+	 * pointer moves along a rail, so a chip asked about once answers
+	 * instantly ever after — and `null` is remembered too, so a box that
+	 * couldn't answer isn't asked again on every pass of the finger. */
+	let paints = new Map();
+	let paints_for;
+	$: if (paints_for !== membership) {
+		paints_for = membership;
+		paints = new Map();
+	}
+
+	const ask_paint = debounce_trailing(async (chip, m, of) => {
+		try {
+			// No candidates: this chip is priced anyway and its row joins
+			// the end of `counts`, so one request buys exactly the one
+			// answer a hover needs.
+			const answer = await view_counts({
+				membership: m,
+				candidates: [],
+				ids_for: { filter: chip.filter, of },
+			});
+			// The question moved while this was in the air: an answer to the
+			// old one is not an answer to this one.
+			if (m !== membership) return;
+			const ids = ids_painted(answer, chip.filter);
+			paints.set(chip.key, ids ?? null);
+			// The pointer may have moved on while this was in the air.
+			if (hover_chip?.key === chip.key) paint_ids = ids;
+		} catch {
+			// A door that couldn't answer paints nothing; the chip's own
+			// `?` already says so, and a second sentence would be noise.
+		}
+	}, 400);
+
+	/** `(colour) => (chip) => void` — a strip's own hue, curried, because
+	 * every strip hands its chips the same one. */
+	const paint_on = (tint) => (chip) => {
+		if (!chip?.filter) return;
+		hover_chip = { key: chip.key ?? filter_key(chip.filter), filter: chip.filter, tint };
+		const seen = paints.get(hover_chip.key);
+		paint_ids = seen ?? undefined;
+		// `undefined` is "never asked"; `null` is "asked, and the box
+		// couldn't say" — only the first is worth a request. With no page
+		// on screen there is nothing to paint either way, and an empty
+		// `of` would put the door through the whole corpus for it.
+		if (seen === undefined && page.length)
+			ask_paint(hover_chip, membership, page.map((m) => m.id));
+	};
+	const paint_off = () => {
+		hover_chip = undefined;
+		paint_ids = undefined;
+	};
 
 	// ── the near-misses — this screen's alone ────────────────────────────
 	let edge;
@@ -348,8 +448,26 @@
 	let hovered = {};
 	$: people_bar = slab_bar(strip.people?.chips ?? []);
 	$: places_bar = slab_bar(strip.places?.chips ?? []);
+	// A person is not a topic: every name in a household lands on or near
+	// `family`, so the basis would paint this bar one colour and lose the
+	// only thing it is for — telling Mum from Rosa at a glance.
 	const person_colour = (s) => `hsl(${name_hue(s.label)} 45% 55%)`;
-	const place_colour = () => "var(--links)";
+
+	/** A label **is** a topic, so the box can place it: one ask for the
+	 * whole strip (`POST /lanli/colours {words}`), remembered for the
+	 * page's life because an anchor is a pure function of the word and a
+	 * basis that never moves. A word it has nothing for keeps the strip's
+	 * own colour rather than a guessed hue. */
+	let tints = new Map();
+	const ask_tints = debounce_trailing(async (words) => {
+		tints = await word_colours(words);
+	}, 400);
+	$: place_words = (strip.places?.chips ?? []).map((c) => c.label);
+	$: if (place_words.length) ask_tints(place_words);
+	// Reactive, not `const`: the hues land a beat after the strip does,
+	// and a plain function would never be re-read when they do.
+	$: place_tint = (word) => word_css(tints.get(word)) ?? "var(--links)";
+	$: place_colour = (s) => place_tint(s.word);
 
 	// ── the When strip's drag ────────────────────────────────────────────
 	let hist_el;
@@ -398,6 +516,8 @@
 	onDestroy(() => {
 		save.cancel();
 		ask_counts.cancel();
+		ask_paint.cancel();
+		ask_tints.cancel();
 		clearTimeout(typing);
 		if (loaded && is_fresh_untouched({ name, membership, layout })) {
 			// Never touched — the abandoned-draft courtesy (`views.js`,
@@ -484,9 +604,15 @@
 				<!-- always rendered, always one height: a legend that appeared
 				     when a lens lit would shove the grid down under the finger
 				     that lit it -->
-				<div class="legend" class:lit={!!lens}>
-					<span class="what">{lens ? LENSES[lens] : "hover a strip to paint the grid"}</span>
-					{#if lens === "meaning"}
+				<div class="legend" class:lit={!!lens || lit}>
+					<span class="what"
+						>{lit
+							? `${LENSES.chip} — ${filter_label(hover_chip.filter)}`
+							: lens
+								? LENSES[lens]
+								: "hover a strip to paint the grid"}</span
+					>
+					{#if lens === "meaning" && !lit}
 						{#each anchors.length ? anchors.map((a) => a.key) : Object.keys(ANCHOR_HUE) as key}
 							{#if ANCHOR_HUE[key] != null}
 								<span class="key"
@@ -575,6 +701,8 @@
 								colour="var(--tone-warn)"
 								title={`${c.type} · ${count_word(c.corpus)} on the box`}
 								on_pick={pick}
+								on_hover={paint_on("var(--tone-warn)")}
+								on_out={paint_off}
 							/>
 						{/each}
 					</div>
@@ -598,7 +726,13 @@
 					{#if open.people}
 						<div class="row two">
 							{#each strip.people?.chips ?? [] as c (c.key)}
-								<Chip chip={c} colour={`hsl(${name_hue(c.label)} 45% 55%)`} on_pick={pick} />
+								<Chip
+									chip={c}
+									colour={`hsl(${name_hue(c.label)} 45% 55%)`}
+									on_pick={pick}
+									on_hover={paint_on(`hsl(${name_hue(c.label)} 45% 55%)`)}
+									on_out={paint_off}
+								/>
 							{/each}
 						</div>
 					{:else}
@@ -606,8 +740,14 @@
 							bar={people_bar}
 							colour={person_colour}
 							chosen={(s) => !!find_filter(membership, s.filter)}
-							on_hover={(s) => (hovered = { ...hovered, people: s })}
-							on_out={() => (hovered = { ...hovered, people: undefined })}
+							on_hover={(s) => {
+								hovered = { ...hovered, people: s };
+								paint_on(person_colour(s))(s);
+							}}
+							on_out={() => {
+								hovered = { ...hovered, people: undefined };
+								paint_off();
+							}}
 							on_take={(s) => pick({ filter: s.filter })}
 						/>
 					{/if}
@@ -640,7 +780,13 @@
 					{#if open.places}
 						<div class="row two scroll">
 							{#each strip.places?.chips ?? [] as c (c.key)}
-								<Chip chip={c} colour="var(--links)" on_pick={pick} />
+								<Chip
+									chip={c}
+									colour={place_tint(c.label)}
+									on_pick={pick}
+									on_hover={paint_on(place_tint(c.label))}
+									on_out={paint_off}
+								/>
 							{/each}
 						</div>
 					{:else}
@@ -648,8 +794,14 @@
 							bar={places_bar}
 							colour={place_colour}
 							chosen={(s) => !!find_filter(membership, s.filter)}
-							on_hover={(s) => (hovered = { ...hovered, places: s })}
-							on_out={() => (hovered = { ...hovered, places: undefined })}
+							on_hover={(s) => {
+								hovered = { ...hovered, places: s };
+								paint_on(place_colour(s))(s);
+							}}
+							on_out={() => {
+								hovered = { ...hovered, places: undefined };
+								paint_off();
+							}}
 							on_take={(s) => pick({ filter: s.filter })}
 						/>
 					{/if}
@@ -693,7 +845,14 @@
 					<h3><i class="sdot" />Shelf <small>where the box filed it</small></h3>
 					<div class="row three">
 						{#each strip.shelf?.chips ?? [] as c (c.key)}
-							<Chip chip={c} colour="var(--tone-ok)" title={SHELF_WHY[c.label]} on_pick={pick} />
+							<Chip
+								chip={c}
+								colour="var(--tone-ok)"
+								title={SHELF_WHY[c.label]}
+								on_pick={pick}
+								on_hover={paint_on("var(--tone-ok)")}
+								on_out={paint_off}
+							/>
 						{/each}
 					</div>
 					<Detents
@@ -768,7 +927,13 @@
 					<!-- relative, rolling — a view is a standing question -->
 					<div class="row two">
 						{#each strip.when?.chips ?? [] as c (c.key)}
-							<Chip chip={c} colour="var(--tone-warn)" on_pick={set_window} />
+							<Chip
+								chip={c}
+								colour="var(--tone-warn)"
+								on_pick={set_window}
+								on_hover={paint_on("var(--tone-warn)")}
+								on_out={paint_off}
+							/>
 						{/each}
 					</div>
 				</section>
@@ -783,7 +948,13 @@
 					<h3><i class="sdot" />Kind <small>all eight of them</small></h3>
 					<div class="row two">
 						{#each strip.kind?.chips ?? [] as c (c.key)}
-							<Chip chip={c} colour="var(--tone-ok)" on_pick={pick} />
+							<Chip
+								chip={c}
+								colour="var(--tone-ok)"
+								on_pick={pick}
+								on_hover={paint_on("var(--tone-ok)")}
+								on_out={paint_off}
+							/>
 						{/each}
 					</div>
 				</section>
@@ -798,14 +969,26 @@
 					<h3><i class="sdot" />How it came</h3>
 					<div class="row two">
 						{#each strip.arrival?.chips ?? [] as c (c.key)}
-							<Chip chip={c} colour="var(--text-muted)" on_pick={pick} />
+							<Chip
+								chip={c}
+								colour="var(--text-muted)"
+								on_pick={pick}
+								on_hover={paint_on("var(--text-muted)")}
+								on_out={paint_off}
+							/>
 						{/each}
 					</div>
 					{#if strip.machine?.chips?.length}
 						<h4>and off which machine</h4>
 						<div class="row two">
 							{#each strip.machine.chips as c (c.key)}
-								<Chip chip={c} colour="var(--text-muted)" on_pick={pick} />
+								<Chip
+									chip={c}
+									colour="var(--text-muted)"
+									on_pick={pick}
+									on_hover={paint_on("var(--text-muted)")}
+									on_out={paint_off}
+								/>
 							{/each}
 						</div>
 					{/if}

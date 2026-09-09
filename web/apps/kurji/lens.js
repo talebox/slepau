@@ -5,12 +5,16 @@
  *
  * A lens may only paint what the box actually said. The page of records
  * the grid holds carries its own facts — the clocks, the kind, how it
- * arrived — and `POST /lanli/colours` says where each one sits against
- * the fixed anchor basis. **Everything else paints nothing**: a
- * dimension the client can't read honestly (which records carry a word,
- * how strongly each answers the question) has no colour here rather than
- * a plausible one. That is item 10's rule applied to the whole rail —
- * no tint, never a fake one.
+ * arrived — `POST /lanli/colours` says where each one sits against the
+ * fixed anchor basis, and one chip's own records come off the counts
+ * door's `ids_for`, collected in the same pass as its number so the
+ * paint and the pill cannot disagree.
+ *
+ * **Everything else paints nothing.** In particular *how strongly* a
+ * record answers the question is still not on any page — there is no
+ * per-record strength on the paged answer, and deriving one here is
+ * exactly the invented number this design refuses. No tint beats a fake
+ * one; that is item 10's rule applied to the whole rail.
  */
 import { kind_of, probe_of } from "../../common/utils/media.js"
 import { MIXED_CSS, anchor_css } from "./anchors.js"
@@ -120,6 +124,7 @@ export const LENSES = {
 	kind: "what these files are",
 	arrival: "how they got here",
 	meaning: "what they're about, on the fixed basis",
+	chip: "what this chip would bring",
 }
 
 /**
@@ -151,6 +156,16 @@ export function cell_paint(media, lens, ctx = {}) {
 		const p = ctx.colours?.get(media.id)
 		if (!p) return {}
 		return { css: anchor_css(p.anchor, p.purity) ?? MIXED_CSS }
+	}
+	// A chip's own paint (item 7): the records behind its number, from
+	// `ids_for` — the door collects them in the same pass as the number,
+	// so the paint and the pill can never disagree. `ctx.ids` absent is
+	// "nobody asked, or nobody could answer" and paints **nothing at
+	// all**: an empty set here would read as "none of these", which is a
+	// different claim and a false one.
+	if (lens === "chip") {
+		if (!ctx.ids) return {}
+		return ctx.ids.has(media.id) ? { css: ctx.tint ?? MIXED_CSS } : { dim: true }
 	}
 	return {}
 }

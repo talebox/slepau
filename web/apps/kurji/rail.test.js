@@ -259,6 +259,11 @@ test("a bar's slabs are the biggest first, and the tail is what they aren't sayi
 		["camera", "receipts"],
 		"the word, never the shelf it hangs on",
 	)
+	assert.deepEqual(
+		bar.slabs.map((s) => s.word),
+		["camera", "finances/receipts"],
+		"but a colour is asked for by the whole word, shelf and all",
+	)
 	assert.deepEqual([bar.rest, bar.total, bar.words], [10, 170, 3])
 })
 

@@ -447,12 +447,16 @@ export const SHAPES = [
 	{ value: "by-person", label: "By person" },
 	{ value: "by-kind", label: "By kind" },
 	{ value: "group-by", label: "Group by a label" },
+	// Where these things live (item 5). Offered only now that the page
+	// can answer `places` — a layout with nothing to build itself from
+	// had no business being in this list (`tree.js`).
+	{ value: "tree", label: "Tree" },
 ]
 
-/** `shape` is `"flat" | "by-date" | "by-person" | "by-kind" | "group-by"`
- * off `SHAPES` above; `group` only matters for `"group-by"`. Mirrors
- * `Shape`'s externally-tagged wire: unit variants are a bare kebab word,
- * `GroupBy(String)` is `{"group-by": "<label>"}`. */
+/** `shape` is `"flat" | "by-date" | "by-person" | "by-kind" | "group-by"
+ * | "tree"` off `SHAPES` above; `group` only matters for `"group-by"`.
+ * Mirrors `Shape`'s externally-tagged wire: unit variants are a bare
+ * kebab word, `GroupBy(String)` is `{"group-by": "<label>"}`. */
 export const layout_wire = (shape, group, name = "given") => ({
 	shape: shape === "group-by" ? { "group-by": group || "" } : shape,
 	name,
@@ -728,6 +732,11 @@ export const edge_of = async (id) => {
  * `MAX_CANDIDATES` (`slepau/kurji/src/views.rs`). A rail is sixty. */
 export const MAX_CANDIDATES = 256
 
+/** At most this many records one `ids_for` may name — the door's own
+ * `MAX_CANDIDATE_IDS` (`slepau/kurji/src/db/views.rs`), past which it is
+ * a `400`. A page is ninety-six. */
+export const MAX_IDS_FOR = 1000
+
 /**
  * `POST /kurji/views/counts` — **the door the whole feel depends on**
  * (item 6). One request, one pass: every candidate filter's count *given
@@ -745,7 +754,7 @@ export const MAX_CANDIDATES = 256
  * server writes absent fields out of a filter, so what it echoes is not
  * byte-for-byte what was sent.
  */
-export const view_counts = async ({ membership, candidates, buckets }) => {
+export const view_counts = async ({ membership, candidates, buckets, ids_for }) => {
 	const { fetchJson } = await net()
 	return fetchJson("/kurji/views/counts", {
 		quiet: true,
@@ -753,8 +762,35 @@ export const view_counts = async ({ membership, candidates, buckets }) => {
 			membership,
 			candidates: (candidates ?? []).slice(0, MAX_CANDIDATES),
 			...(buckets ? { buckets } : {}),
+			...(ids_for
+				? { ids_for: { filter: ids_for.filter, of: (ids_for.of ?? []).slice(0, MAX_IDS_FOR) } }
+				: {}),
 		},
 	}).then((v) => v.json())
+}
+
+/**
+ * **What a chip would paint** (item 7's first half). `ids_for` names one
+ * candidate and the records the grid is holding; the answer's `ids` is
+ * exactly what that chip's `count` counts, collected in the same pass as
+ * the number, so a paint can never disagree with its own pill.
+ *
+ * Three rules, all of them the difference between a lens and a lie:
+ *
+ * - **`null` is "couldn't ask"**, and the caller paints *nothing* — an
+ *   empty set drawn as a paint reads as "none of these", which is a
+ *   different claim.
+ * - **Paint from `ids`, never `add`.** With `of` set to the page, `add`
+ *   is empty by construction: what a chip would *add* is off that page,
+ *   always.
+ * - **Match the row by its filter, never by index.** A candidate that
+ *   wasn't in `candidates` is priced anyway and its row is *appended*,
+ *   so `counts` can be one longer than the rail.
+ */
+export const ids_painted = (counts, filter) => {
+	const row = counts?.ids
+	if (!row || !same_filter(row.filter, filter)) return undefined
+	return Array.isArray(row.ids) ? new Set(row.ids) : undefined
 }
 
 /**

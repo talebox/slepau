@@ -41,6 +41,8 @@ import {
 	detent_row,
 	undated_line,
 	counts_gap,
+	ids_painted,
+	SHAPES,
 } from "./views.js"
 
 // ── membership editing ────────────────────────────────────────────────────
@@ -512,4 +514,40 @@ test("counts_gap says what couldn't be asked, and nothing when the rail is whole
 		"The librarian didn't answer.",
 	)
 	assert.match(counts_gap({ complete: false }), /librarian/)
+})
+
+// ── what a chip would paint (item 7) ─────────────────────────────────────
+
+const dog = make_filter("label", "dog")
+
+test("a chip's paint is the ids behind its own number", () => {
+	const answer = {
+		counts: [{ filter: dog, count: 2, add: 0 }],
+		ids: { filter: dog, ids: ["losab_barub", "dabab_zajob"], add: [] },
+	}
+	assert.deepEqual([...ids_painted(answer, dog)], ["losab_barub", "dabab_zajob"])
+})
+
+// `null` is "couldn't ask", never "none": an empty set drawn as a paint
+// reads as "none of these", which is a different claim and a false one.
+test("a list the box couldn't get paints nothing at all", () => {
+	assert.equal(ids_painted({ ids: { filter: dog, ids: null, add: null } }, dog), undefined)
+	assert.equal(ids_painted({ counts: [] }, dog), undefined, "nobody asked")
+	assert.equal(ids_painted(undefined, dog), undefined)
+})
+
+// The row is matched on the *question*, not on where it landed: a
+// candidate that wasn't in the rail is priced anyway and its row joins
+// the end, so `counts` can come back one longer than it went out.
+test("a paint is matched by its filter, never by an index", () => {
+	const other = make_filter("kind", "image")
+	assert.equal(ids_painted({ ids: { filter: other, ids: ["a"] } }, dog), undefined)
+	// the server writes absent fields out, so the echo is not byte-for-byte
+	assert.ok(ids_painted({ ids: { filter: { type: "label", value: "dog" }, ids: [] } }, dog))
+})
+
+test("tree is on the layout picker, and it is the wire's own word", () => {
+	assert.ok(SHAPES.some((s) => s.value === "tree"))
+	assert.deepEqual(layout_wire("tree", ""), { shape: "tree", name: "given" })
+	assert.equal(shape_of({ shape: "tree" }), "tree")
 })

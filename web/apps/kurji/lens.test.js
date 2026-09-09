@@ -100,3 +100,27 @@ test("cell_style hands the wash to CSS, or dims, or says nothing at all", () => 
 	assert.equal(cell_style(media(), "arrival", {}), "--dim:1;")
 	assert.equal(cell_style(media(), undefined, {}), "")
 })
+
+// ── a chip is a lens before it's a filter (item 7) ───────────────────────
+
+test("a chip lights what it would bring and takes the rest down", () => {
+	const ids = new Set(["a"])
+	assert.deepEqual(cell_paint(media(), "chip", { ids, tint: "var(--links)" }), {
+		css: "var(--links)",
+	})
+	assert.deepEqual(cell_paint(media({ id: "b" }), "chip", { ids }), { dim: true })
+})
+
+// An empty set drawn as a paint reads as "none of these"; a list the box
+// couldn't get is *absent*, and absent must paint nothing and say
+// nothing at all.
+test("a chip with nothing to say paints nothing, never an empty set", () => {
+	assert.deepEqual(cell_paint(media(), "chip", {}), {})
+	assert.deepEqual(cell_paint(media(), "chip", { ids: undefined }), {})
+	assert.equal(cell_style(media(), "chip", {}), "", "not even a dim")
+	assert.deepEqual(
+		cell_paint(media(), "chip", { ids: new Set() }),
+		{ dim: true },
+		"an answered empty set is a real answer, and takes everything down",
+	)
+})

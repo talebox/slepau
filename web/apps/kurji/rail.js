@@ -283,7 +283,16 @@ export function read_rail(plan, counts) {
  */
 export function slab_bar(chips = [], slots = SLABS) {
 	const all = chips
-		.map((c) => ({ key: c.key, filter: c.filter, label: tail_of(c.label), n: c.n ?? 0 }))
+		// `word` is the whole thing (`finances/receipts`) and `label` the
+		// half that fits on a slab. A colour is asked for by the word, so
+		// the shelf can't be dropped on the way to the door.
+		.map((c) => ({
+			key: c.key,
+			filter: c.filter,
+			word: c.label,
+			label: tail_of(c.label),
+			n: c.n ?? 0,
+		}))
 		.filter((c) => c.n > 0)
 		.sort((a, b) => b.n - a.n)
 	const total = all.reduce((s, c) => s + c.n, 0)

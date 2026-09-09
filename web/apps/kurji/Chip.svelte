@@ -24,6 +24,10 @@
 	export let colour = "var(--text-muted)";
 	export let title = undefined;
 	export let on_pick = () => {};
+	/** `(chip) => void` — a pointer settling here. **A strip is a lens
+	 * before it's a filter**, so this is how a chip paints the grid with
+	 * what it would bring (`ViewBuilder.svelte`'s `paint_on`); the chip
+	 * rides along, because the caller renders a rail of them. */
 	export let on_hover = undefined;
 	export let on_out = undefined;
 
@@ -42,10 +46,10 @@
 	class:none={quiet}
 	style="--c:{colour}"
 	title={title ?? chip.label}
-	on:mouseenter={on_hover}
-	on:mouseleave={on_out}
-	on:focus={on_hover}
-	on:blur={on_out}
+	on:mouseenter={() => on_hover?.(chip)}
+	on:mouseleave={() => on_out?.(chip)}
+	on:focus={() => on_hover?.(chip)}
+	on:blur={() => on_out?.(chip)}
 	on:click={() => on_pick(chip)}
 >
 	<span class="lbl"><i class="ns">{ns}</i><span class="tail">{tail}</span></span>

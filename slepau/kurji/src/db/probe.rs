@@ -48,6 +48,22 @@ impl SourceKind {
 			_ => Self::Unknown,
 		}
 	}
+	/// The prober's own word for this kind — what
+	/// [`smuni::rules::kind_of_parts`] reads as its first, most
+	/// authoritative leg. `None` for `Unknown`: a probe that came back
+	/// blank has nothing to say, and the mime and the name get their turn.
+	pub fn probe_word(self) -> Option<&'static str> {
+		Some(match self {
+			Self::Raster => "raster",
+			Self::Raw => "raw",
+			Self::Vector => "vector",
+			Self::Video => "video",
+			Self::Audio => "audio",
+			Self::Document => "document",
+			Self::Unknown => return None,
+		})
+	}
+
 	/// Sources with no intrinsic resolution: for them `max` is a real render
 	/// size, never a bound to tighten away against measured dims.
 	pub fn scalable(self) -> bool { matches!(self, Self::Vector | Self::Document) }

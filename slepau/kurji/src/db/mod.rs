@@ -546,7 +546,8 @@ impl DB {
 	/// agrees with both readings from boot, not just this one. Behaviour
 	/// here is unchanged; nothing about its callers moves.
 	pub fn on_the_counter(media: &Media) -> bool {
-		views::Filter::Arrival(Arrived::Drop).matches_local(media) || media.counted
+		views::Filter::Arrival(Arrived::Drop).matches_local(media, &views::Local::default())
+			|| media.counted
 	}
 }
 

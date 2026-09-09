@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use crate::db::{
 	DB, MediaId,
 	views::{
-		FenceInResult, Layout, Membership, Refusal, View, ViewId, answered, auth_cookie,
-		lanli_resolve, lanli_say, meaning_of, meaning_of_edge,
+		Buckets, FenceInResult, Filter, Layout, Membership, Order, Refusal, View, ViewId,
+		answered, auth_cookie, lanli_resolve, lanli_say, meaning_of, meaning_of_edge,
 	},
 };
 
@@ -185,6 +185,10 @@ pub struct ViewCreate {
 	#[serde(default)]
 	membership: Membership,
 	layout: Layout,
+	/// What comes first (item 9) — absent is `newest`, which is what
+	/// every view was before the field existed.
+	#[serde(default)]
+	order: Order,
 }
 
 fn clean_name(name: &str) -> Result<String, Response> {
@@ -214,7 +218,13 @@ pub async fn views_post(
 		// bails the moment they hold any view at all, and this door used
 		// to be the one way to hold one without ever having listed.
 		db.ensure_starters(&user.user);
-		db.create_view(user.user.clone(), name, body.membership, body.layout)
+		db.create_view(
+			user.user.clone(),
+			name,
+			body.membership,
+			body.layout,
+			body.order,
+		)
 	};
 	Ok(Json(view))
 }
@@ -225,6 +235,9 @@ pub struct ViewEdit {
 	name: Option<String>,
 	membership: Option<Membership>,
 	layout: Option<Layout>,
+	/// The mode the person picks and the view remembers — never a side
+	/// effect of tapping a chip.
+	order: Option<Order>,
 }
 
 /// `PATCH /kurji/views/{id}` — edit membership/layout/name; absent
@@ -249,7 +262,14 @@ pub async fn views_patch(
 	let view = db
 		.write()
 		.unwrap()
-		.edit_view(id, &user.user, name, body.membership, body.layout)
+		.edit_view(
+			id,
+			&user.user,
+			name,
+			body.membership,
+			body.layout,
+			body.order,
+		)
 		.map_err(not_found)?;
 	tx_resource
 		.send(("views", [user.user.clone()].into()).into())
@@ -422,6 +442,79 @@ pub async fn views_edge(
 	Ok(Json(edge))
 }
 
+/// `POST /kurji/views/counts`'s body — a membership, the chips to price
+/// against it, and optionally the When strip's shape.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct CountsBody {
+	membership: Membership,
+	candidates: Vec<Filter>,
+	buckets: Option<Buckets>,
+}
+
+/// How many chips one request may price. A rail is sixty; a caller
+/// sending thousands is asking this box to walk its corpus thousands of
+/// times over, which is the cost the whole door exists to remove.
+const MAX_CANDIDATES: usize = 256;
+
+/// `POST /kurji/views/counts` — **the door the builder's feel depends
+/// on** (`docs/kurji.md`, item 6). One request, one pass: every candidate
+/// filter's count *given the rest of the question*, the `add` it would
+/// bring, what each clock costs, and the When strip's shape.
+///
+/// ```json
+/// {"membership": {…}, "candidates": [{"type":"label","value":"dog"}],
+///  "buckets": {"clock": "taken", "n": 48}}
+/// ```
+///
+/// It **reads and never writes** — the builder it replaces PATCHed the
+/// real view once per candidate, eight spine writes to read seven counts,
+/// which is why a rail of sixty chips was never going to work. Per-IP
+/// rate limits are real (`common::utils::rate_limit`), so this is one
+/// request for a whole rail and the client debounces.
+///
+/// See [`DB::view_counts`] for the scoping rule and the honesty rules;
+/// `null` anywhere in the answer means "I couldn't ask", never "nothing".
+pub async fn views_counts(
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user): Extension<UserClaims>,
+	headers: HeaderMap,
+	Json(body): Json<CountsBody>,
+) -> Result<impl IntoResponse, Response> {
+	if let Some(r) = login_required(&user) {
+		return Err(r);
+	}
+	if body.candidates.len() > MAX_CANDIDATES {
+		return Err(refuse(
+			StatusCode::BAD_REQUEST,
+			format!("That's more than {MAX_CANDIDATES} filters to price at once."),
+		));
+	}
+	// The membership's meaning half and every candidate's, asked together
+	// in one lanli round trip, with no lock held — the "one request before
+	// the scan" half of one pass.
+	let mut asks = meaning_of(&body.membership);
+	for f in &body.candidates {
+		if !f.is_local() && !asks.contains(f) {
+			asks.push(f.clone());
+		}
+	}
+	let token = auth_cookie(&headers).unwrap_or_default();
+	let answers = lanli_resolve(&token, &asks).await;
+	let ask = |asked: &[Filter]| match &answers {
+		Ok(answers) => answered(answers)(asked),
+		Err(why) => Err(why.clone()),
+	};
+	let counts = db.read().unwrap().view_counts(
+		&user.user,
+		&body.membership,
+		&body.candidates,
+		body.buckets,
+		&ask,
+	);
+	Ok(Json(counts))
+}
+
 #[cfg(test)]
 mod tests {
 	use std::sync::{Arc, RwLock};
@@ -487,6 +580,7 @@ mod tests {
 				name: "mine".into(),
 				membership: Membership::default(),
 				layout: flat_layout(),
+				order: Default::default(),
 			}),
 		)
 		.await
@@ -535,6 +629,7 @@ mod tests {
 				name: "  everything  ".into(),
 				membership: Membership::default(),
 				layout: flat_layout(),
+				order: Default::default(),
 			}),
 		)
 		.await
@@ -589,6 +684,7 @@ mod tests {
 			"everything".into(),
 			Membership::default(),
 			flat_layout(),
+			Order::default(),
 		);
 		let page = |after: Option<u64>| {
 			let db = db.clone();
@@ -648,6 +744,7 @@ mod tests {
 				..Default::default()
 			},
 			flat_layout(),
+			Order::default(),
 		);
 		let got = views_get(
 			Path(view.id),
@@ -685,6 +782,7 @@ mod tests {
 			"everything".into(),
 			Membership::default(),
 			flat_layout(),
+			Order::default(),
 		);
 		let get = |count: Option<&str>| {
 			let (db, count) = (db.clone(), count.map(str::to_string));
@@ -730,6 +828,7 @@ mod tests {
 				name: "   ".into(),
 				membership: Membership::default(),
 				layout: flat_layout(),
+				order: Default::default(),
 			}),
 		)
 		.await
@@ -753,6 +852,7 @@ mod tests {
 			"mine".into(),
 			Membership::default(),
 			flat_layout(),
+			Order::default(),
 		);
 
 		let edited = views_patch(
@@ -825,6 +925,7 @@ mod tests {
 			"mine".into(),
 			Membership::default(),
 			flat_layout(),
+			Order::default(),
 		);
 
 		let fenced = views_fence(
@@ -869,6 +970,7 @@ mod tests {
 			"mine".into(),
 			Membership::default(),
 			flat_layout(),
+			Order::default(),
 		);
 		let fence = |body: FenceBody| {
 			let (db, tx) = (db.clone(), tx.clone());
@@ -943,6 +1045,7 @@ mod tests {
 			"mine".into(),
 			Membership::default(),
 			flat_layout(),
+			Order::default(),
 		);
 		let err = views_patch(
 			Path(view.id),
@@ -967,5 +1070,111 @@ mod tests {
 		assert!(rx.try_recv().is_err(), "a refused edit/delete pings nobody");
 		assert_eq!(err.status(), StatusCode::NOT_FOUND);
 		assert!(db.read().unwrap().get_view(view.id, "john").is_some());
+	}
+
+	/// `POST /kurji/views/counts` — one request, a whole rail. The chip
+	/// already in the question counts its own share and adds nothing; the
+	/// other chip in the same dimension is priced with that dimension
+	/// lifted out, which is what makes a rail of sixty readable.
+	///
+	/// And it **writes nothing**: the builder this replaces PATCHed the
+	/// real view once per candidate.
+	#[tokio::test]
+	async fn the_counts_door_prices_a_rail_in_one_read_only_request() {
+		let db = test_db();
+		let add = |id: u64, name: &str, mime: &str| {
+			let mut m = crate::db::Media {
+				id: id.into(),
+				name: name.into(),
+				meta: crate::db::meta::FileMeta::from(&vec![id as u8]),
+				..Default::default()
+			};
+			m.meta._type = mime.into();
+			db.write().unwrap().add(m, "john".into());
+		};
+		add(1, "a.jpg", "image/jpeg");
+		add(2, "b.jpg", "image/jpeg");
+		add(3, "c.pdf", "application/pdf");
+		add(4, "d.rs", "");
+
+		let before = db.write().unwrap().views_of("john").len();
+		let body = serde_json::json!({
+			"membership": {"all_of": [{"type": "kind", "value": "image"}]},
+			"candidates": [
+				{"type": "kind", "value": "image"},
+				{"type": "kind", "value": "document"},
+				{"type": "kind", "value": "code"},
+			],
+		});
+		let r = views_counts(
+			Extension(db.clone()),
+			Extension(user("john")),
+			HeaderMap::new(),
+			Json(serde_json::from_value(body).unwrap()),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		let v = body_json(r).await;
+		assert_eq!(v["total"], json!(2), "two photos");
+		assert_eq!(v["complete"], json!(true));
+		let counts = v["counts"].as_array().unwrap();
+		assert_eq!(counts[0]["count"], json!(2), "its own share");
+		assert_eq!(counts[0]["add"], json!(0), "already asked for");
+		assert_eq!(
+			counts[1]["count"],
+			json!(1),
+			"the document chip is priced with `kind` lifted out"
+		);
+		assert_eq!(counts[1]["add"], json!(1), "and it would let one in");
+		assert_eq!(
+			counts[2]["count"],
+			json!(1),
+			"code is its own kind now, not part of `other`"
+		);
+		assert_eq!(
+			v["undated"],
+			json!({"taken": 2, "created": 0, "mtime": 2}),
+			"what each clock costs, before anyone picks one"
+		);
+		assert!(
+			v.get("histogram").is_none(),
+			"nobody asked for the strip: absent, not null"
+		);
+		assert_eq!(
+			db.write().unwrap().views_of("john").len(),
+			before,
+			"the counts door writes nothing — not even a view"
+		);
+	}
+
+	/// The same door, logged out, and with an unreasonable rail.
+	#[tokio::test]
+	async fn the_counts_door_needs_a_login_and_bounds_the_rail() {
+		let db = test_db();
+		let err = views_counts(
+			Extension(db.clone()),
+			Extension(user("public")),
+			HeaderMap::new(),
+			Json(CountsBody::default()),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap_err();
+		assert_eq!(err.status(), StatusCode::UNAUTHORIZED);
+
+		let err = views_counts(
+			Extension(db),
+			Extension(user("john")),
+			HeaderMap::new(),
+			Json(CountsBody {
+				candidates: vec![Filter::Batch("b".into()); MAX_CANDIDATES + 1],
+				..Default::default()
+			}),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap_err();
+		assert_eq!(err.status(), StatusCode::BAD_REQUEST);
 	}
 }

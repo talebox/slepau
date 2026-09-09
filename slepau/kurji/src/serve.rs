@@ -108,6 +108,11 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				// additively and idempotently, so an old box's view-based
 				// renderers agree with its gallery from this boot on
 				scan_db.write().unwrap().migrate_hand_promotions();
+				// The rolling window's migration (`docs/kurji.md`, item 1):
+				// a "recent arrivals" starter frozen at `now - 30 days` on
+				// the day it was minted starts rolling. Starters only — a
+				// person's own absolute range is their question
+				scan_db.write().unwrap().migrate_rolling_starters();
 				db::def::cache_sweep(&scan_db.read().unwrap(), since);
 				// The blob store's half (MEDIA-4): blobs no record holds are
 				// counted, and collected past the history window
@@ -312,6 +317,13 @@ fn user_routes(prefix: &str) -> Router {
 			&format!("{prefix}/views/{{id}}/edge"),
 			get(views::views_edge).layer(short_timeout()),
 		)
+		// Live counts, one door (`docs/kurji.md`, item 6): every candidate
+		// filter's count given the rest of the question, in one pass. Reads
+		// only — the builder used to PATCH a real view once per chip.
+		.route(
+			&format!("{prefix}/views/counts"),
+			post(views::views_counts).layer(short_timeout()),
+		)
 		// The ingest doors (docs/anchor.md M1): the have-protocol, batched
 		// blob landing, the hosts/ tree journal. Logged-in users, like the
 		// uploads — dacru speaks them with its owner's token.
@@ -418,5 +430,20 @@ pub fn socket_opts(user: &auth::UserClaims) -> SocketOpts {
 		conf: Some(conf()),
 		valid: Some(auth::revoke::still_valid(user)),
 		..Default::default()
+	}
+}
+
+#[cfg(test)]
+mod test {
+	use super::*;
+
+	/// The router builds, in both spellings. Cheap, and it is the only
+	/// place a route that collides with another (`views/counts` against
+	/// `views/{id}`, say) would ever be caught — the collision is a panic
+	/// at insert time, at boot, on a real box.
+	#[test]
+	fn every_door_mounts_in_both_spellings() {
+		let _ = user_routes("");
+		let _ = user_routes("/kurji");
 	}
 }

@@ -44,6 +44,7 @@ use super::{
 	def::DBData,
 	oplog::Op,
 	tree::{Entry, EntryId, Tree, TreeData},
+	views::{View, ViewId},
 };
 
 /// kurji's spine: the generic core carrying [`KurjiSchema`].
@@ -87,6 +88,77 @@ const K_PUBLIC_SOURCES: &str = "public_sources";
 /// The views (`docs/kurji.md`'s seam 2), whole — small and per-person,
 /// same courtesy as `K_PUBLIC_SOURCES`: one JSON blob, not a table.
 const K_VIEWS: &str = "views";
+
+/// The generic core's config table, opened here by name so kurji can read
+/// [`K_VIEWS`]'s **raw bytes** ([`load_views`]).
+///
+/// `common::spine::config_get_txn` answers `Option<T>` and swallows a
+/// decode error as `None`, which for a blob holding *every owner's views*
+/// meant one unreadable view silently reset the whole box's view set to
+/// empty — and `ensure_starters` then re-minted the three starters, so it
+/// looked freshly healthy rather than broken. The core's signature is
+/// right for the policy keys it was written for; this is kurji widening
+/// only its own blast radius, exactly where the cost is.
+const CONFIG: TableDefinition<&str, &[u8]> = TableDefinition::new("config");
+
+/// The views blob, read the careful way (`docs/kurji.md`, the
+/// forward-compat fix). Three outcomes, and they are three different
+/// things:
+///
+/// - **no key** — a box that has never held a view. An empty map, quietly.
+/// - **the blob decodes** — the views, whole.
+/// - **the blob doesn't** — every view that *can* be read is kept, one at
+///   a time, and the rest are named in the log at `error!`. It never
+///   presents as "this box has no views."
+///
+/// A view carrying a filter type this build doesn't know is not a decode
+/// failure at all any more: `Filter::Unknown` reads it, and the view
+/// answers honest-absent (`Filter::unreadable`). The salvage below is for
+/// what is left — a value shape no catch-all can cover, or a genuinely
+/// corrupt row.
+fn load_views(txn: &ReadTransaction) -> HashMap<ViewId, View> {
+	let Ok(table) = txn.open_table(CONFIG) else {
+		return HashMap::new();
+	};
+	let raw = match table.get(K_VIEWS) {
+		Ok(Some(row)) => row.value().to_vec(),
+		// No key: this box has never held a view. Not a failure.
+		Ok(None) => return HashMap::new(),
+		Err(e) => {
+			error!(
+				"Couldn't read the views ({K_VIEWS}): {e}. Nothing was lost — they're \
+			        still on disk."
+			);
+			return HashMap::new();
+		},
+	};
+	match serde_json::from_slice::<HashMap<ViewId, View>>(&raw) {
+		Ok(views) => views,
+		Err(e) => {
+			// Per view, so one bad row costs one view and not the box.
+			let salvage: HashMap<ViewId, serde_json::Value> =
+				serde_json::from_slice(&raw).unwrap_or_default();
+			let mut kept = HashMap::new();
+			let mut lost = Vec::new();
+			for (id, value) in salvage {
+				match serde_json::from_value::<View>(value) {
+					Ok(view) => {
+						kept.insert(id, view);
+					},
+					Err(why) => lost.push(format!("{id}: {why}")),
+				}
+			}
+			error!(
+				"The views blob ({K_VIEWS}) didn't decode: {e}. Kept {} of them; couldn't \
+				 read {}: {}",
+				kept.len(),
+				lost.len(),
+				lost.join("; ")
+			);
+			kept
+		},
+	}
+}
 
 /// Where the spine lives: under kurji's data folder, beside the blobs.
 pub fn path() -> PathBuf { Path::new(MEDIA_FOLDER.as_str()).join("spine.redb") }
@@ -326,7 +398,7 @@ impl Schema for KurjiSchema {
 			..Default::default()
 		};
 		data.public_sources = config_get_txn(txn, K_PUBLIC_SOURCES).unwrap_or_default();
-		data.views = config_get_txn(txn, K_VIEWS).unwrap_or_default();
+		data.views = load_views(txn);
 
 		let records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
 		for row in records.range::<u64>(..).map_err(|e| err(&e))? {
@@ -640,7 +712,7 @@ mod test {
 	/// — and survives create, edit and a reload through the real spine.
 	#[test]
 	fn views_survive_create_edit_and_the_spine() {
-		use crate::db::views::{Layout, Membership, NameScheme, Shape};
+		use crate::db::views::{Layout, Membership, NameScheme, Order, Shape};
 
 		test_env::init();
 		let dir = tmp("views");
@@ -658,8 +730,9 @@ mod test {
 				shape: Shape::Flat,
 				name: NameScheme::Given,
 			},
+			Order::default(),
 		);
-		db.edit_view(view.id, "anna", Some("renamed".into()), None, None)
+		db.edit_view(view.id, "anna", Some("renamed".into()), None, None, None)
 			.unwrap();
 		drop(db);
 
@@ -672,6 +745,125 @@ mod test {
 		]);
 		db.delete_view(views[0].id, "anna").unwrap();
 		assert!(db.get_view(views[0].id, "anna").is_none());
+	}
+
+	/// **The silent wipe, closed** (`docs/kurji.md`, the forward-compat
+	/// fix). `K_VIEWS` is one JSON blob holding *every owner's* views, and
+	/// a filter type the running binary didn't know used to be a hard
+	/// decode error — which `config_get_txn` swallowed as `None`, which
+	/// reset the whole box's view set to empty, after which
+	/// `ensure_starters` re-minted the three starters and the box looked
+	/// freshly healthy rather than broken.
+	///
+	/// So: a blob written by a newer Talebox **loads**, every view that can
+	/// be read is kept, and the unreadable one answers honest-absent
+	/// instead of taking the others down with it — and is written back out
+	/// exactly as it came.
+	#[test]
+	fn a_views_blob_from_a_newer_box_loads_and_keeps_every_view_it_can_read() {
+		use std::collections::BTreeSet;
+
+		use crate::db::views::{Filter, Layout, Membership, NameScheme, Order, Shape};
+
+		test_env::init();
+		let dir = tmp("views_forward");
+		let mut db = DB::default();
+		adopt(&mut db, spine_at(&dir));
+		let flat = Layout {
+			shape: Shape::Flat,
+			name: NameScheme::Given,
+		};
+		let readable = db.create_view(
+			"anna".into(),
+			"by hand".into(),
+			Membership {
+				all_of: vec![Filter::Arrival(crate::db::Arrived::Drop)],
+				..Default::default()
+			},
+			flat.clone(),
+			Order::default(),
+		);
+		let newer = db.create_view(
+			"anna".into(),
+			"like this".into(),
+			Membership::default(),
+			flat,
+			Order::default(),
+		);
+
+		// Rewrite the blob the way a newer binary would have: one view
+		// carrying a filter type — and a layout — this build has never
+		// heard of.
+		let alien = serde_json::json!({"type": "hologram", "value": {"seed": "quantum"}});
+		{
+			// The arc has to go before the reopen: redb holds its file
+			// exclusively, and `db`'s own handle isn't the only one.
+			let spine = db.spine().unwrap();
+			let mut blob: serde_json::Value = {
+				let txn = spine.read_txn().unwrap();
+				let table = txn.open_table(CONFIG).unwrap();
+				serde_json::from_slice(table.get(K_VIEWS).unwrap().unwrap().value()).unwrap()
+			};
+			blob[newer.id.to_string()]["membership"]["all_of"] =
+				serde_json::json!([alien.clone()]);
+			blob[newer.id.to_string()]["layout"]["shape"] = serde_json::json!("spiral");
+			spine.config_put(K_VIEWS, &blob).unwrap();
+		}
+		drop(db);
+
+		let mut db = load(spine_at(&dir));
+		let views = db.views_of("anna");
+		assert_eq!(
+			views.len(),
+			2,
+			"both views survive — one unreadable filter must never cost the box its \
+			 views: {views:?}"
+		);
+		let kept = db.get_view(readable.id, "anna").expect("the readable one");
+		assert_eq!(kept.name, "by hand");
+		let alien_view = db.get_view(newer.id, "anna").expect("and the newer one");
+		assert_eq!(
+			alien_view.membership.all_of,
+			vec![Filter::Unknown(alien.clone())],
+			"the filter is kept whole, not dropped"
+		);
+		assert_eq!(
+			alien_view.layout.shape.degraded(),
+			Shape::Flat,
+			"an unknown layout degrades — a render falls back, it doesn't refuse"
+		);
+
+		// The readable view still resolves; the unreadable one is honestly
+		// absent, with a sentence — never an empty set reading as "nothing
+		// matched".
+		let ask = |_: &[Filter]| -> Result<BTreeSet<crate::db::MediaId>, String> {
+			Ok(BTreeSet::new())
+		};
+		assert!(db.resolve_view("anna", &kept, &ask).is_ok());
+		let why = db
+			.resolve_view("anna", &alien_view, &ask)
+			.expect_err("honest-absent, not a silent everything");
+		assert!(why.contains("newer Talebox"), "{why}");
+
+		// …and editing the *other* view doesn't flatten it on the way back
+		// to disk.
+		db.edit_view(
+			readable.id,
+			"anna",
+			Some("renamed".into()),
+			None,
+			None,
+			None,
+		)
+		.unwrap();
+		drop(db);
+		let mut db = load(spine_at(&dir));
+		assert_eq!(
+			db.get_view(newer.id, "anna").unwrap().membership.all_of,
+			vec![Filter::Unknown(alien)],
+			"a rewrite of someone else's view must not cost this one its words"
+		);
+		assert_eq!(db.views_of("anna").len(), 2);
 	}
 
 	/// M0b's boot-migration gate, in-crate: a savefile built the old way

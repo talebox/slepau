@@ -120,12 +120,27 @@ pub fn judge(input: &Input) -> Verdict {
 /// The `kind` rule: probe > mime > extension. The doc's table names
 /// probe/MIME; the extension is the honest third leg, because a
 /// magic-byte sniffer sees no mime at all on plain text and code.
+///
+/// A thin caller of [`kind_of_parts`] — the two can never drift, which is
+/// the whole reason the parts version exists.
 pub fn kind_of(input: &Input) -> &'static str {
-	input
-		.probe_kind
+	kind_of_parts(input.probe_kind, input.mime, input.name)
+}
+
+/// [`kind_of`] for a caller that has no [`Input`] to build — kurji holds
+/// the same three facts on every record (`Media::meta.probe.kind`,
+/// `meta._type`, `name`) and has no tree walk to spend building one.
+/// `probe` is the prober's own word for it when there is one
+/// (`"raster"`, `"video"`, …).
+///
+/// One of `image video audio document text archive code other` — the
+/// eight kinds, and the only place they are decided
+/// (`docs/kurji.md`, item 4).
+pub fn kind_of_parts(probe: Option<&str>, mime: &str, name: &str) -> &'static str {
+	probe
 		.and_then(kind_from_probe)
-		.or_else(|| kind_from_mime(input.mime))
-		.or_else(|| kind_from_name(input.name))
+		.or_else(|| kind_from_mime(mime))
+		.or_else(|| kind_from_name(name))
 		.unwrap_or("other")
 }
 

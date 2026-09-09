@@ -302,7 +302,7 @@ mod tests {
 		probe::{Probe, SourceKind},
 		version::{VersionReference, VersionString},
 		view::KindFacet,
-		views::{Filter, Layout, Membership, NameScheme, Shape},
+		views::{Filter, Layout, Membership, NameScheme, Order, Shape},
 	};
 
 	/// An in-memory DB (`DB::default` touches no disk)
@@ -920,6 +920,7 @@ mod tests {
 				shape: Shape::Flat,
 				name: NameScheme::Given,
 			},
+			Order::default(),
 		);
 
 		let r = dispatch(
@@ -953,6 +954,7 @@ mod tests {
 				shape: Shape::Flat,
 				name: NameScheme::Given,
 			},
+			Order::default(),
 		);
 		let err = dispatch(
 			msg(&format!("views/{}/paged", view.id.to_quint())),
@@ -981,6 +983,7 @@ mod tests {
 				shape: Shape::Flat,
 				name: NameScheme::Given,
 			},
+			Order::default(),
 		);
 		let r = dispatch(
 			msg(&format!("views/{}/paged", view.id.to_quint())),

@@ -207,6 +207,14 @@ impl Tree {
 		Some(parts.join("/"))
 	}
 
+	/// Every file entry in the tree, in no order. The `blob → entry`
+	/// direction has no index (see [`Tree::named`]), so a caller that
+	/// needs it for *every* record inverts it here — once, for a whole
+	/// resolve, never once per record.
+	pub fn files(&self) -> impl Iterator<Item = &Entry> {
+		self.entries.values().filter(|e| e.kind == EntryKind::File)
+	}
+
 	/// Every file entry naming these bytes, wherever it sits. A scan of the
 	/// entries — the one question the tree has no index for, asked once per
 	/// record delete, never per read.

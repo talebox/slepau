@@ -57,41 +57,96 @@ pub enum SortType {
 	Size,
 }
 
-/// The counter's kind facets (docs/ui/interiors.md, "media — the warehouse").
+/// The counter's kind facets (docs/ui/interiors.md, "media — the
+/// warehouse") — **eight since 2026-09-08** (`docs/kurji.md`, item 4).
+/// Text, archive and code used to collapse into "other files", which on
+/// any machine with a checkout on it is the biggest, blindest pile in the
+/// box.
 ///
 /// Coarser than [`SourceKind`] on purpose: a raster, a camera raw and a
 /// vector are all "an image" to the person at the counter — the split only
-/// matters to the extractors. Matching mirrors the frontend's `kind_of`
-/// (`web/common/utils/media.js`): the probe is authoritative when it's
-/// there, the mime is the fallback for media that predate probing.
+/// matters to the extractors. The eight words are decided in exactly one
+/// place, [`smuni::rules::kind_of_parts`], which lanli's own `kind_of`
+/// calls too — so the two can never drift, and `code` here means what
+/// `kind/code` means over there.
+///
+/// The wire is the word, and it is read by hand ([`From<String>`]) rather
+/// than by `rename_all`: serde's own `#[serde(other)]` catch-all only
+/// works on a tagged enum, and a plain string enum that *hard-errors* on a
+/// word it doesn't know is the whole of `docs/kurji.md`'s forward-compat
+/// bug — one such value used to take every owner's views down with it.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
+#[serde(from = "String", into = "String")]
 pub enum KindFacet {
 	Image,
 	Video,
 	Audio,
 	Document,
+	/// Plain words: notes, csv, json, a log.
+	Text,
+	/// A zip, a tarball, a disk image.
+	Archive,
+	/// Source, and the config that lives beside it.
+	Code,
+	/// None of the eight — *other*, never *unclassified*.
 	Other,
+	/// A kind a newer Talebox knows and this one doesn't. Matches nothing,
+	/// and makes its filter unreadable so the view answers honest-absent
+	/// rather than quietly meaning something else.
+	Unknown,
+}
+impl From<String> for KindFacet {
+	fn from(s: String) -> Self {
+		match s.as_str() {
+			"image" => Self::Image,
+			"video" => Self::Video,
+			"audio" => Self::Audio,
+			"document" => Self::Document,
+			"text" => Self::Text,
+			"archive" => Self::Archive,
+			"code" => Self::Code,
+			"other" => Self::Other,
+			_ => Self::Unknown,
+		}
+	}
+}
+impl From<KindFacet> for String {
+	fn from(k: KindFacet) -> Self { k.wire().unwrap_or("unknown").to_string() }
 }
 impl KindFacet {
-	pub fn matches(self, media: &Media) -> bool {
-		let kind = media
+	/// The record's own kind, in [`smuni::rules`]' words — probe first,
+	/// then mime, then the name's extension, which is the honest third leg
+	/// because a magic-byte sniffer sees no mime at all on plain text and
+	/// code.
+	pub fn word_of(media: &Media) -> &'static str {
+		let probe = media
 			.meta
 			.probe
 			.as_ref()
 			.map(|p| p.kind)
-			.filter(|k| *k != SourceKind::Unknown)
-			.unwrap_or_else(|| SourceKind::from_mime(&media.meta._type));
-		match self {
-			Self::Image => matches!(
-				kind,
-				SourceKind::Raster | SourceKind::Raw | SourceKind::Vector
-			),
-			Self::Video => kind == SourceKind::Video,
-			Self::Audio => kind == SourceKind::Audio,
-			Self::Document => kind == SourceKind::Document,
-			Self::Other => kind == SourceKind::Unknown,
-		}
+			.and_then(SourceKind::probe_word);
+		smuni::rules::kind_of_parts(probe, &media.meta._type, &media.name)
+	}
+
+	/// This facet's own wire spelling — one of the eight
+	/// [`KindFacet::word_of`] answers in, and `None` for a kind this build
+	/// can't read.
+	fn wire(self) -> Option<&'static str> {
+		Some(match self {
+			Self::Image => "image",
+			Self::Video => "video",
+			Self::Audio => "audio",
+			Self::Document => "document",
+			Self::Text => "text",
+			Self::Archive => "archive",
+			Self::Code => "code",
+			Self::Other => "other",
+			Self::Unknown => return None,
+		})
+	}
+
+	pub fn matches(self, media: &Media) -> bool {
+		self.wire() == Some(Self::word_of(media))
 	}
 
 	/// The word a fence refusal names this facet by ("this view is
@@ -103,7 +158,11 @@ impl KindFacet {
 			Self::Video => "videos",
 			Self::Audio => "audio",
 			Self::Document => "documents",
+			Self::Text => "text files",
+			Self::Archive => "archives",
+			Self::Code => "code",
 			Self::Other => "other files",
+			Self::Unknown => "a kind I can't read",
 		}
 	}
 
@@ -115,19 +174,29 @@ impl KindFacet {
 			Self::Video => "a video",
 			Self::Audio => "an audio file",
 			Self::Document => "a document",
-			Self::Other => "that kind of file",
+			Self::Text => "a text file",
+			Self::Archive => "an archive",
+			Self::Code => "a code file",
+			Self::Other | Self::Unknown => "that kind of file",
 		}
 	}
 
-	/// Which facet a record's own kind names — the first of the four that
-	/// matches, `Other` when none does. Never called on the hot listing
-	/// path (that's [`KindFacet::matches`] alone); only a fence refusal
-	/// needs to say what a file *is*.
+	/// Which facet a record's own kind names — one call to
+	/// [`smuni::rules::kind_of_parts`], `Other` when it says so, never
+	/// `Unknown` (this build knows all eight of its own words). Not on the
+	/// hot listing path (that's [`KindFacet::matches`] alone); only a
+	/// fence refusal needs to say what a file *is*.
 	pub fn of(media: &Media) -> Self {
-		[Self::Image, Self::Video, Self::Audio, Self::Document]
-			.into_iter()
-			.find(|k| k.matches(media))
-			.unwrap_or(Self::Other)
+		match Self::word_of(media) {
+			"image" => Self::Image,
+			"video" => Self::Video,
+			"audio" => Self::Audio,
+			"document" => Self::Document,
+			"text" => Self::Text,
+			"archive" => Self::Archive,
+			"code" => Self::Code,
+			_ => Self::Other,
+		}
 	}
 }
 

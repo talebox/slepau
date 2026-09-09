@@ -556,7 +556,8 @@ impl DB {
 					view.fence.in_.retain(|x| *x != id);
 					changed = true;
 				}
-				if views::Filter::Arrival(Arrived::Drop).matches_local(&media.read().unwrap())
+				if views::Filter::Arrival(Arrived::Drop)
+					.matches_local(&media.read().unwrap(), &views::Local::default())
 					&& !view.fence.out.contains(&id)
 				{
 					view.fence.out.push(id);

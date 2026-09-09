@@ -10,12 +10,28 @@
 //! on `DB::resolve_view`, which folds the fence on top of
 //! `DB::resolve_membership` so a mount and a web listing can never
 //! disagree.
+//!
+//! **Built 2026-09-08 — the grammar the builder wanted** (`docs/kurji.md`,
+//! "What the builder wanted and the grammar can't say"): a window that
+//! rolls ([`Window`]), a date filter that names its clock ([`Clock`]), a
+//! shelf and a machine, eight kinds instead of five, a floor under the
+//! scored filters ([`Detent`]), an [`Order`] on the view, `tree` as a
+//! layout, and `Near` on the wire. Every one of them is additive: an old
+//! view blob loads and means exactly what it meant.
+//!
+//! And, underneath all of it, the rule that makes adding any of them
+//! safe: **anything this build can't read resolves honest-absent.** An
+//! unrecognized filter type, kind, clock, window or detent becomes its
+//! type's `Unknown`, never vacuously true and never silently dropped —
+//! because `K_VIEWS` is one blob holding every owner's views, and a hard
+//! decode error in one of them used to reset the box's whole view set to
+//! empty with nothing said.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use common::{proquint::Proquint, utils::get_secs};
 use lazy_static::lazy_static;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, ser::SerializeStruct};
 
 use super::{Arrived, DB, Media, MediaId, oplog::Op, spine, tree, view::KindFacet};
 
@@ -34,6 +50,11 @@ pub struct View {
 	pub owner: String,
 	pub membership: Membership,
 	pub layout: Layout,
+	/// What comes first (item 9) — part of the question, remembered.
+	/// `#[serde(default)]` so every blob written before it existed loads
+	/// as [`Order::Newest`], which is what it always was.
+	#[serde(default)]
+	pub order: Order,
 	#[serde(default)]
 	pub fence: Fence,
 	pub created: u64,
@@ -44,10 +65,32 @@ pub struct View {
 	pub starter: bool,
 }
 
+impl View {
+	/// Whether [`Order::Closest`] is even on offer: closeness needs
+	/// something to be close *to*, which is at least one scored filter in
+	/// the question (`docs/kurji.md`, item 9). With none it is **disabled,
+	/// not silently equal to newest** — a mode that quietly does nothing
+	/// is a mode that lies about what it did.
+	pub fn can_order_closest(&self) -> bool {
+		filters_of(&self.membership)
+			.any(|f| matches!(f, Filter::Near { .. }) || f.min().is_some() || !f.is_local())
+	}
+
+	/// The order this box will actually use: the person's, unless it isn't
+	/// on offer or this build can't read it — then newest, the honest
+	/// fallback for a thing that is half question and half render.
+	pub fn effective_order(&self) -> Order {
+		match self.order.degraded() {
+			Order::Closest if !self.can_order_closest() => Order::Newest,
+			other => other,
+		}
+	}
+}
+
 /// A query over the whole corpus: `all of / any of / none of` groups of
 /// flat filters, one level of nesting — never a `Filter` holding another
 /// `Membership` — plus the user's real folders, held whole, by reference.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Membership {
 	pub all_of: Vec<Filter>,
@@ -59,65 +102,315 @@ pub struct Membership {
 	pub folders: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+///
+/// **The wire is read by hand, and the reason is `docs/kurji.md`'s
+/// forward-compat fix.** `#[serde(other)]` on an adjacently tagged enum
+/// routes an unknown `type` to a *unit* variant and then still tries to
+/// read the `value` into it — so `{"type":"hologram","value":7}`, which is
+/// exactly the shape a newer box writes, is a hard error, and a hard error
+/// in one filter used to reset every owner's views on the box. So:
+/// [`FilterWire`] carries the variants this build knows, an untagged
+/// wrapper catches everything else, and the original JSON rides along in
+/// [`Filter::Unknown`] — read back out verbatim on the way to disk, so an
+/// older box passing a newer view through never quietly flattens it.
+#[derive(Clone, Debug, PartialEq)]
 pub enum Filter {
-	/// media resolves — off [`KindFacet::matches`].
+	/// media resolves — off [`KindFacet::matches`], eight kinds since
+	/// 2026-09-08.
 	Kind(KindFacet),
-	/// media resolves — off [`Media::taken`], inclusive both ends.
+	/// media resolves — a span on one of the record's three clocks,
+	/// inclusive both ends.
 	DateRange {
-		#[serde(default)]
 		from: Option<u64>,
-		#[serde(default)]
 		to: Option<u64>,
+		/// A relative bound, resolved at read time — a window that rolls
+		/// forever ("the last 30 days" is a standing question, never a
+		/// snapshot of the day it was minted). When set it **wins over**
+		/// `from`/`to`.
+		within: Option<Window>,
+		/// Which clock this range means. Absent is [`Clock::Taken`], which
+		/// is exactly what every blob written before this field meant.
+		clock: Option<Clock>,
 	},
 	/// media resolves — [`Media::arrival`]'s `how`.
 	Arrival(Arrived),
 	/// media resolves — [`Media::arrival`]'s `batch`, verbatim.
 	Batch(String),
 	/// lanli resolves.
-	Label(String),
+	Label(Scored),
 	/// lanli resolves.
-	Person(String),
+	Person(Scored),
 	/// lanli resolves.
-	Event(String),
+	Event(Scored),
 	/// lanli resolves — caption/seen/told text.
-	Text(String),
+	Text(Scored),
+	/// lanli resolves — `keep` / `tuck` / `system`, the judgment that keeps
+	/// a view from filling with build output and app data. A judgment, so
+	/// it is tellable, and so it is lanli's and not local.
+	Shelf(Scored<ShelfFacet>),
+	/// media resolves — which machine's tree these bytes arrived on, off
+	/// the `hosts/<machine>/…` path the tree already keys everything by.
+	/// A fact about how it got here, so a drop can't rewrite it.
+	Machine(String),
+	/// "Like this" — an item, a word, or a whole place to be near. On the
+	/// wire since 2026-09-08; **nothing resolves it yet**, so it answers
+	/// honest-absent rather than a plausible empty set (`docs/kurji.md`,
+	/// item 10). `threshold` absent means the view's own detent default.
+	Near { seed: Seed, threshold: Option<f32> },
+	/// A filter type a newer Talebox knows and this one doesn't, carrying
+	/// the words it was written in. It resolves like a meaning filter that
+	/// couldn't be answered — never vacuously true, never silently
+	/// dropped, never a reason to lose the view it sits in — and it is
+	/// written back out **exactly as it came**, so passing through an
+	/// older box costs a person nothing.
+	Unknown(serde_json::Value),
+}
+
+/// [`Filter`]'s wire, for the variants this build knows — the derive that
+/// does the real reading and writing. `Filter::Unknown` has no row here on
+/// purpose: it is everything this enum *can't* say.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+enum FilterWire {
+	Kind(KindFacet),
+	DateRange {
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		from: Option<u64>,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		to: Option<u64>,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		within: Option<Window>,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		clock: Option<Clock>,
+	},
+	Arrival(Arrived),
+	Batch(String),
+	Label(Scored),
+	Person(Scored),
+	Event(Scored),
+	Text(Scored),
+	Shelf(Scored<ShelfFacet>),
+	Machine(String),
+	Near {
+		seed: Seed,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		threshold: Option<f32>,
+	},
+}
+// Both directions are exhaustive matches, so a variant added to one and
+// forgotten in the other doesn't compile. That is the whole reason the
+// mirror is safe to keep.
+impl From<FilterWire> for Filter {
+	fn from(w: FilterWire) -> Self {
+		match w {
+			FilterWire::Kind(k) => Filter::Kind(k),
+			FilterWire::DateRange {
+				from,
+				to,
+				within,
+				clock,
+			} => Filter::DateRange {
+				from,
+				to,
+				within,
+				clock,
+			},
+			FilterWire::Arrival(a) => Filter::Arrival(a),
+			FilterWire::Batch(b) => Filter::Batch(b),
+			FilterWire::Label(s) => Filter::Label(s),
+			FilterWire::Person(s) => Filter::Person(s),
+			FilterWire::Event(s) => Filter::Event(s),
+			FilterWire::Text(s) => Filter::Text(s),
+			FilterWire::Shelf(s) => Filter::Shelf(s),
+			FilterWire::Machine(m) => Filter::Machine(m),
+			FilterWire::Near { seed, threshold } => Filter::Near { seed, threshold },
+		}
+	}
+}
+impl<'a> TryFrom<&'a Filter> for FilterWire {
+	type Error = &'a serde_json::Value;
+	fn try_from(f: &'a Filter) -> Result<Self, Self::Error> {
+		Ok(match f {
+			Filter::Kind(k) => FilterWire::Kind(*k),
+			Filter::DateRange {
+				from,
+				to,
+				within,
+				clock,
+			} => FilterWire::DateRange {
+				from: *from,
+				to: *to,
+				within: *within,
+				clock: *clock,
+			},
+			Filter::Arrival(a) => FilterWire::Arrival(*a),
+			Filter::Batch(b) => FilterWire::Batch(b.clone()),
+			Filter::Label(s) => FilterWire::Label(s.clone()),
+			Filter::Person(s) => FilterWire::Person(s.clone()),
+			Filter::Event(s) => FilterWire::Event(s.clone()),
+			Filter::Text(s) => FilterWire::Text(s.clone()),
+			Filter::Shelf(s) => FilterWire::Shelf(s.clone()),
+			Filter::Machine(m) => FilterWire::Machine(m.clone()),
+			Filter::Near { seed, threshold } => FilterWire::Near {
+				seed: seed.clone(),
+				threshold: *threshold,
+			},
+			// The one that isn't a variant: it goes back as it came.
+			Filter::Unknown(raw) => return Err(raw),
+		})
+	}
+}
+impl Serialize for Filter {
+	fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+		match FilterWire::try_from(self) {
+			Ok(wire) => wire.serialize(s),
+			Err(raw) => raw.serialize(s),
+		}
+	}
+}
+impl<'de> Deserialize<'de> for Filter {
+	fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+		/// Known first; anything else is kept whole rather than refused.
+		#[derive(Deserialize)]
+		#[serde(untagged)]
+		enum Wire {
+			Known(FilterWire),
+			Unknown(serde_json::Value),
+		}
+		Ok(match Wire::deserialize(d)? {
+			Wire::Known(w) => w.into(),
+			Wire::Unknown(raw) => Filter::Unknown(raw),
+		})
+	}
 }
 
 impl Filter {
-	/// Whether media can judge this filter alone, off the record. The
-	/// meaning quartet (label/person/event/text) never is — lanli owns
-	/// meaning, and this is the line that keeps it that way
-	/// (`docs/kurji.md`: "the division that keeps lanli a placard-writer").
+	/// Whether media can judge this filter alone, off its own facts. The
+	/// meaning filters never are — lanli owns meaning, and this is the
+	/// line that keeps it that way (`docs/kurji.md`: "the division that
+	/// keeps lanli a placard-writer"). A positive list on purpose: a
+	/// filter this build can't read must never fall through to lanli.
 	pub fn is_local(&self) -> bool {
-		!matches!(
+		matches!(
 			self,
-			Filter::Label(_) | Filter::Person(_) | Filter::Event(_) | Filter::Text(_)
+			Filter::Kind(_)
+				| Filter::DateRange { .. }
+				| Filter::Arrival(_)
+				| Filter::Batch(_)
+				| Filter::Machine(_)
+				| Filter::Unknown(_)
 		)
 	}
+
+	/// Why this filter can't be answered here, if it can't — the
+	/// honest-absent line, one sentence, in the house voice. Two reasons
+	/// exist: something in it is spelled in a language this build doesn't
+	/// speak (a newer box wrote it), or it is a question nothing on this
+	/// box can answer yet (`Near`, whose vectors land in wave 3).
+	///
+	/// [`DB::resolve_membership`] checks this **first**, before a single
+	/// record is looked at, so an unreadable filter can never read as
+	/// "nothing matched".
+	pub fn unreadable(&self) -> Option<String> {
+		let newer = || {
+			Some(
+				"Part of this view was written by a newer Talebox — I can't read it from \
+				 here."
+					.to_string(),
+			)
+		};
+		if self.min() == Some(Detent::Unknown) {
+			return newer();
+		}
+		match self {
+			Filter::Unknown(_) => newer(),
+			Filter::Kind(KindFacet::Unknown) => newer(),
+			Filter::Shelf(s) if s.name == ShelfFacet::Unknown => newer(),
+			Filter::DateRange { within, clock, .. }
+				if *within == Some(Window::Unknown) || *clock == Some(Clock::Unknown) =>
+			{
+				newer()
+			},
+			// Wave 3 gives this one a direction. When it does, this arm
+			// narrows to `Seed::Unknown` — a seed a newer box named — and
+			// stops covering every `Near`.
+			Filter::Near { .. } => Some(
+				"\"Like this\" needs the box to have looked at your files — it hasn't yet."
+					.to_string(),
+			),
+			_ => None,
+		}
+	}
+
+	/// The floor under a scored filter, when the person set one. `None`
+	/// means today's behaviour, [`Detent::Likely`] — item 8's own
+	/// requirement, and what every blob written before detents existed
+	/// says.
+	pub fn min(&self) -> Option<Detent> {
+		match self {
+			Filter::Label(s) | Filter::Person(s) | Filter::Event(s) | Filter::Text(s) => s.min,
+			Filter::Shelf(s) => s.min,
+			_ => None,
+		}
+	}
+
+	/// [`Filter::min`] as the number the index is thresholded against.
+	/// Never shown to anyone — 0.62 means one thing for a name and another
+	/// for a guess, so the three words do the talking and this stays
+	/// inside.
+	pub fn floor(&self) -> f32 { self.min().unwrap_or(Detent::Likely).floor() }
 
 	/// Judges a local filter against one record. Never called with a
 	/// meaning filter — [`DB::resolve_membership`] detours those through
 	/// lanli before a single record is looked at. `pub(super)` so
 	/// `DB::on_the_counter` (defined in the parent `db` module) can route
 	/// its Arrival check through the same code the general resolver uses.
-	pub(super) fn matches_local(&self, media: &Media) -> bool {
+	///
+	/// `local` carries what the record itself can't answer: the one clock
+	/// a rolling window rolls against, and the tree's word on which
+	/// machines named these bytes and when they last changed. Built once
+	/// per resolve ([`DB::local_facts`]), never once per record.
+	pub(super) fn matches_local(&self, media: &Media, local: &Local) -> bool {
+		// A filter with a word in it this build can't read is never true —
+		// not even by falling back to the half of itself it *can* read. A
+		// rolling window whose span is unknown must not quietly become "any
+		// date at all"; that is vacuous truth, which is the one thing the
+		// forward-compat rule forbids.
+		if self.unreadable().is_some() {
+			return false;
+		}
 		match self {
 			Filter::Kind(k) => k.matches(media),
-			Filter::DateRange { from, to } => {
-				let Some(taken) = media.taken else {
+			Filter::DateRange {
+				from,
+				to,
+				within,
+				clock,
+			} => {
+				let (from, to) = Window::bounds(*from, *to, *within, local.now);
+				// An absent date is an honest "I don't know when this is
+				// from", and it is not in any range. What it must never be
+				// is *invisible*: the counts door reports it per clock
+				// (`undated`) so a person sees what a clock costs before
+				// they pick one.
+				let Some(ts) = clock.unwrap_or_default().of(media, local) else {
 					return false;
 				};
-				let ts = taken.ts;
-				from.is_none_or(|f| ts >= 0 && ts as u64 >= f)
-					&& to.is_none_or(|t| ts >= 0 && (ts as u64) <= t)
+				from.is_none_or(|f| ts >= f) && to.is_none_or(|t| ts <= t)
 			},
 			Filter::Arrival(how) => media.arrival.as_ref().is_some_and(|a| a.how == *how),
 			Filter::Batch(b) => media.arrival.as_ref().is_some_and(|a| &a.batch == b),
-			Filter::Label(_) | Filter::Person(_) | Filter::Event(_) | Filter::Text(_) => {
-				unreachable!("meaning filters never reach matches_local")
-			},
+			Filter::Machine(name) => local.on_machine(name, media.id),
+			// Never vacuously true. An unreadable filter is caught by
+			// `unreadable()` long before this, and a meaning filter never
+			// arrives here at all — but "no" is the safe answer either way.
+			Filter::Unknown(_)
+			| Filter::Label(_)
+			| Filter::Person(_)
+			| Filter::Event(_)
+			| Filter::Text(_)
+			| Filter::Shelf(_)
+			| Filter::Near { .. } => false,
 		}
 	}
 
@@ -126,31 +419,452 @@ impl Filter {
 	/// between ([`drop_plan`]). `None` for everything a told can't say.
 	fn told_word(&self) -> Option<&str> {
 		match self {
-			Filter::Label(v) | Filter::Person(v) | Filter::Event(v) => Some(v),
+			Filter::Label(v) | Filter::Person(v) | Filter::Event(v) => Some(&v.name),
+			Filter::Shelf(s) => s.name.word(),
 			_ => None,
 		}
 	}
 
-	/// The wire shape lanli's `POST /resolve` reads
-	/// (`{filters: [{label|person|event|text: "…"}, …]}`,
+	/// Which dimension this filter asks about — what the counts door
+	/// scopes a candidate against ("everything but me": the membership
+	/// with every filter of the candidate's own type removed). Two filters
+	/// share a dimension exactly when tapping one should not shrink the
+	/// other's count.
+	pub fn dimension(&self) -> &'static str {
+		match self {
+			Filter::Kind(_) => "kind",
+			Filter::DateRange { .. } => DIM_DATE,
+			Filter::Arrival(_) => "arrival",
+			Filter::Batch(_) => "batch",
+			Filter::Label(_) => "label",
+			Filter::Person(_) => "person",
+			Filter::Event(_) => "event",
+			Filter::Text(_) => "text",
+			Filter::Shelf(_) => "shelf",
+			Filter::Machine(_) => "machine",
+			Filter::Near { .. } => "near",
+			Filter::Unknown(_) => "unknown",
+		}
+	}
+
+	/// The wire shape lanli's meaning doors read
+	/// (`{filters: [{label|person|event|text|shelf: "…", min?}, …]}`,
 	/// `slepau/lanli/src/resolve.rs`) — only ever called with a meaning
 	/// filter, and deliberately not this enum's own `Filter` serde shape
 	/// (`{type, value}`): the two are different wires for different
 	/// readers.
+	///
+	/// The floor rides across as the **number**, and only when the person
+	/// set one: lanli's index cuts at its own default otherwise, so a
+	/// `maybe` that never reached it would find nothing to loosen. kurji
+	/// spells the three detents a person sees and sends what they mean;
+	/// the number never reaches a screen, and a filter nobody tuned sends
+	/// exactly the wire it always sent.
 	fn meaning_wire(&self) -> serde_json::Value {
-		match self {
-			Filter::Label(v) => serde_json::json!({ "label": v }),
-			Filter::Person(v) => serde_json::json!({ "person": v }),
-			Filter::Event(v) => serde_json::json!({ "event": v }),
-			Filter::Text(v) => serde_json::json!({ "text": v }),
-			Filter::Kind(_)
-			| Filter::DateRange { .. }
-			| Filter::Arrival(_)
-			| Filter::Batch(_) => {
+		let mut wire = match self {
+			Filter::Label(v) => serde_json::json!({ "label": v.name }),
+			Filter::Person(v) => serde_json::json!({ "person": v.name }),
+			Filter::Event(v) => serde_json::json!({ "event": v.name }),
+			Filter::Text(v) => serde_json::json!({ "text": v.name }),
+			Filter::Shelf(v) => serde_json::json!({ "shelf": v.name.word() }),
+			_ => {
 				unreachable!("meaning_wire only ever called with a meaning filter")
+			},
+		};
+		if self.min().is_some() {
+			wire["min"] = serde_json::json!(self.floor());
+		}
+		wire
+	}
+}
+
+/// The `date_range` dimension, named once: the When strip scopes itself
+/// by it exactly as a date chip does.
+const DIM_DATE: &str = "date_range";
+
+/// A relative bound on a date range — the half of item 1 that makes a
+/// window *roll*. Serialized as the plain word a human can read in a view
+/// blob (`{"type":"date_range","value":{"within":"30d"}}`) and parsed to
+/// seconds at read time, never at mint time: the moment it is frozen into
+/// an absolute `from` it stops being a standing question.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(from = "String", into = "String")]
+pub enum Window {
+	D7,
+	D30,
+	D90,
+	D365,
+	/// A span a newer Talebox knows and this one doesn't.
+	Unknown,
+}
+impl Window {
+	pub fn secs(self) -> Option<u64> {
+		let days: u64 = match self {
+			Self::D7 => 7,
+			Self::D30 => 30,
+			Self::D90 => 90,
+			Self::D365 => 365,
+			Self::Unknown => return None,
+		};
+		Some(days * 24 * 60 * 60)
+	}
+
+	/// The absolute bounds a date range actually answers with, `now`
+	/// resolved once per resolve. A `within` **wins over** `from`/`to`:
+	/// the two are the same field asked two ways, and the rolling one is
+	/// the one the person last chose.
+	fn bounds(
+		from: Option<u64>,
+		to: Option<u64>,
+		within: Option<Window>,
+		now: u64,
+	) -> (Option<u64>, Option<u64>) {
+		match within.and_then(Window::secs) {
+			Some(span) => (Some(now.saturating_sub(span)), None),
+			None => (from, to),
+		}
+	}
+}
+impl From<String> for Window {
+	fn from(s: String) -> Self {
+		match s.as_str() {
+			"7d" => Self::D7,
+			"30d" => Self::D30,
+			"90d" => Self::D90,
+			"365d" => Self::D365,
+			_ => Self::Unknown,
+		}
+	}
+}
+impl From<Window> for String {
+	fn from(w: Window) -> Self {
+		match w {
+			Window::D7 => "7d",
+			Window::D30 => "30d",
+			Window::D90 => "90d",
+			Window::D365 => "365d",
+			Window::Unknown => "unknown",
+		}
+		.to_string()
+	}
+}
+
+/// Which of the record's three clocks a date range means (item 2). They
+/// answer different questions and a real corpus disagrees with itself
+/// about half the time, so the filter carries the one it asked — there is
+/// no ladder inside a filter, because a ladder makes "when do I *not*
+/// know?" unanswerable, which is the whole complaint.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(from = "String", into = "String")]
+pub enum Clock {
+	/// [`Media::taken`] — EXIF, a date in the name, a person's word. Often
+	/// nothing, and the default because it is what every date range meant
+	/// before this field existed.
+	#[default]
+	Taken,
+	/// [`Media::created`] — when this box first wrote the record. Always
+	/// there, and never a memory.
+	Created,
+	/// The tree entry's `mtime` — what the machine said. Nothing for a
+	/// hand drop.
+	Mtime,
+	/// A clock a newer Talebox knows and this one doesn't.
+	Unknown,
+}
+impl Clock {
+	/// This clock's reading for one record, in seconds since epoch, or
+	/// `None` for the honest "I don't know when this is from".
+	pub fn of(self, media: &Media, local: &Local) -> Option<u64> {
+		match self {
+			Self::Taken => media.taken.filter(|t| t.ts >= 0).map(|t| t.ts as u64),
+			Self::Created => Some(media.created),
+			Self::Mtime => local.mtime(media.id),
+			Self::Unknown => None,
+		}
+	}
+
+	/// The three, in the order a person meets them.
+	pub const ALL: [Clock; 3] = [Clock::Taken, Clock::Created, Clock::Mtime];
+}
+impl From<String> for Clock {
+	fn from(s: String) -> Self {
+		match s.as_str() {
+			"taken" => Self::Taken,
+			"created" => Self::Created,
+			"mtime" => Self::Mtime,
+			_ => Self::Unknown,
+		}
+	}
+}
+impl From<Clock> for String {
+	fn from(c: Clock) -> Self {
+		match c {
+			Clock::Taken => "taken",
+			Clock::Created => "created",
+			Clock::Mtime => "mtime",
+			Clock::Unknown => "unknown",
+		}
+		.to_string()
+	}
+}
+
+/// How sure the box has to be before a scored filter counts something in
+/// (item 8). Three words named by outcome, never the number — 0.62 means
+/// one thing for a name a person typed and another for a guess, so a
+/// single float across all of them lies. The counts do the talking.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(from = "String", into = "String")]
+pub enum Detent {
+	/// A rule fired, a person said it, or the model was sure.
+	Certain,
+	/// Today's gate, and the default when a filter names no floor.
+	#[default]
+	Likely,
+	/// Anything the box has any reason to believe.
+	Maybe,
+	/// A detent a newer Talebox knows and this one doesn't.
+	Unknown,
+}
+impl Detent {
+	/// The floor, pinned here and nowhere else.
+	pub fn floor(self) -> f32 {
+		match self {
+			Self::Certain => 0.80,
+			Self::Likely => 0.60,
+			Self::Maybe => 0.01,
+			// Unreachable through a resolve — an unknown detent makes its
+			// filter unreadable — and a floor nothing clears if it ever is.
+			Self::Unknown => f32::INFINITY,
+		}
+	}
+}
+impl From<String> for Detent {
+	fn from(s: String) -> Self {
+		match s.as_str() {
+			"certain" => Self::Certain,
+			"likely" => Self::Likely,
+			"maybe" => Self::Maybe,
+			_ => Self::Unknown,
+		}
+	}
+}
+impl From<Detent> for String {
+	fn from(d: Detent) -> Self {
+		match d {
+			Detent::Certain => "certain",
+			Detent::Likely => "likely",
+			Detent::Maybe => "maybe",
+			Detent::Unknown => "unknown",
+		}
+		.to_string()
+	}
+}
+
+/// A scored filter's payload: what was asked for, and the floor under it.
+///
+/// **The wire is the bare word when no floor is set** —
+/// `{"type":"label","value":"dog"}`, exactly what every blob written
+/// before detents existed says — and grows to
+/// `{"type":"label","value":{"name":"dog","min":"maybe"}}` the moment one
+/// is. That is the whole of item 8's backward compatibility, and it is
+/// why this is a payload rather than a second field on six variants.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Scored<T = String> {
+	pub name: T,
+	pub min: Option<Detent>,
+}
+impl<T> From<T> for Scored<T> {
+	fn from(name: T) -> Self { Self { name, min: None } }
+}
+impl From<&str> for Scored {
+	fn from(name: &str) -> Self { Self::from(name.to_string()) }
+}
+impl PartialEq<str> for Scored {
+	fn eq(&self, other: &str) -> bool { self.name == other }
+}
+impl std::fmt::Display for Scored {
+	fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+		f.write_str(&self.name)
+	}
+}
+impl<T: Serialize> Serialize for Scored<T> {
+	fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+		match self.min {
+			None => self.name.serialize(s),
+			Some(min) => {
+				let mut o = s.serialize_struct("Scored", 2)?;
+				o.serialize_field("name", &self.name)?;
+				o.serialize_field("min", &min)?;
+				o.end()
 			},
 		}
 	}
+}
+/// The two shapes, read in order: a bare word first, so a blob from
+/// before detents existed never even meets the object form.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ScoredWire<T> {
+	Bare(T),
+	Full {
+		name: T,
+		#[serde(default)]
+		min: Option<Detent>,
+	},
+}
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Scored<T> {
+	fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+		Ok(match ScoredWire::<T>::deserialize(d)? {
+			ScoredWire::Bare(name) => Self { name, min: None },
+			ScoredWire::Full { name, min } => Self { name, min },
+		})
+	}
+}
+
+/// lanli's shelf, mirrored: the judgment that keeps a view from filling
+/// with build output and app data (`docs/lanli.md`'s `Shelf`).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(from = "String", into = "String")]
+pub enum ShelfFacet {
+	#[default]
+	Keep,
+	Tuck,
+	System,
+	/// A shelf a newer Talebox knows and this one doesn't.
+	Unknown,
+}
+impl ShelfFacet {
+	/// The word lanli answers to, and `None` for one this build can't
+	/// read.
+	pub fn word(self) -> Option<&'static str> {
+		Some(match self {
+			Self::Keep => "keep",
+			Self::Tuck => "tuck",
+			Self::System => "system",
+			Self::Unknown => return None,
+		})
+	}
+}
+impl From<String> for ShelfFacet {
+	fn from(s: String) -> Self {
+		match s.as_str() {
+			"keep" => Self::Keep,
+			"tuck" => Self::Tuck,
+			"system" => Self::System,
+			_ => Self::Unknown,
+		}
+	}
+}
+impl From<ShelfFacet> for String {
+	fn from(s: ShelfFacet) -> Self { s.word().unwrap_or("unknown").to_string() }
+}
+
+/// What a `Near` filter is near: an item, a word, or a whole place
+/// (item 10). On the wire now; wave 3 gives it a direction.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum Seed {
+	/// One record — "more like this one".
+	Item(MediaId),
+	/// A typed word, embedded rather than looked up: a word the corpus
+	/// never wrote down is exactly the miss `Near` exists to remove.
+	Word(String),
+	/// A whole folder, by tree path — "more like what's in here".
+	Place(String),
+	#[serde(other)]
+	Unknown,
+}
+
+/// What comes first (item 9). Part of the *question*, not the layout: a
+/// mode the person picks and the view remembers, never a side effect of
+/// tapping a chip — relevance order and the layout are the same real
+/// estate, and a grid that re-sorted itself under a reaching finger is
+/// hostile.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(from = "String", into = "String")]
+pub enum Order {
+	#[default]
+	Newest,
+	/// By how strongly a record answers what was asked. **A different
+	/// number from the one that decides membership** (`docs/kurji.md`,
+	/// item 11): the gate is min-of-max, the order is a weighted sum, and
+	/// only the second one may move the grid. Offered only when there is
+	/// something to be close to ([`View::can_order_closest`]); wave 3
+	/// scores it.
+	Closest,
+	/// An order a newer Talebox knows and this one doesn't. Degrades to
+	/// [`Order::Newest`] — an order is a render, so degrading is honest.
+	Unknown,
+}
+impl Order {
+	/// What this box will actually order by. Same rule as
+	/// [`Shape::degraded`]: a presentation spec falls back rather than
+	/// refusing.
+	pub fn degraded(self) -> Order {
+		match self {
+			Self::Unknown => Self::Newest,
+			other => other,
+		}
+	}
+}
+impl From<String> for Order {
+	fn from(s: String) -> Self {
+		match s.as_str() {
+			"newest" => Self::Newest,
+			"closest" => Self::Closest,
+			_ => Self::Unknown,
+		}
+	}
+}
+impl From<Order> for String {
+	fn from(o: Order) -> Self {
+		match o {
+			Order::Newest => "newest",
+			Order::Closest => "closest",
+			Order::Unknown => "unknown",
+		}
+		.to_string()
+	}
+}
+
+/// What a local filter needs beyond the record's own fields: the one
+/// clock a rolling window rolls against, and the tree's word on where the
+/// bytes came from.
+///
+/// **Built once per resolve, never once per record per filter**
+/// ([`DB::local_facts`]) — and built empty unless the membership actually
+/// asks: a machine set is one range scan under `hosts/<machine>/`, and
+/// the mtime map is one walk of the tree's file entries, so neither is
+/// something to pay for a view that never mentions them.
+#[derive(Default, Debug)]
+pub struct Local {
+	/// Now, read once. A window that rolls has to roll against one clock,
+	/// not one per record.
+	pub now: u64,
+	/// Per machine the membership named: every record of the asker's the
+	/// tree holds under `hosts/<machine>/…`.
+	machines: HashMap<String, BTreeSet<MediaId>>,
+	/// The newest tree mtime naming each record's bytes, in seconds.
+	/// Empty unless a filter asked for the `mtime` clock.
+	mtimes: HashMap<MediaId, u64>,
+}
+impl Local {
+	/// A context with nothing but the clock — what a caller judging a
+	/// record against a filter that needs no tree (an `Arrival`, a `Kind`)
+	/// hands in.
+	pub fn now() -> Self {
+		Self {
+			now: get_secs(),
+			..Default::default()
+		}
+	}
+	fn on_machine(&self, machine: &str, id: MediaId) -> bool {
+		self
+			.machines
+			.get(machine)
+			.is_some_and(|ids| ids.contains(&id))
+	}
+	fn mtime(&self, id: MediaId) -> Option<u64> { self.mtimes.get(&id).copied() }
 }
 
 /// Presentation, not a place: computed at render, never stored per record
@@ -162,7 +876,7 @@ pub struct Layout {
 	pub name: NameScheme,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Shape {
 	Flat,
@@ -171,6 +885,56 @@ pub enum Shape {
 	ByKind,
 	/// `group-by-<label>` — the label named, not the word "label".
 	GroupBy(String),
+	/// *Where these things live* (item 5) — a box per folder, boxes
+	/// inside boxes, loose cells for what's in no folder, one box for the
+	/// same folder name on three machines. Same membership, same fence,
+	/// both renderers; **nothing server-side renders a shape**, so this is
+	/// the wire and the renderers own the rest.
+	Tree,
+	/// A shape a newer Talebox knows and this one doesn't. Degrades to
+	/// [`Shape::Flat`] — a layout is a render, so degrading is honest and
+	/// a view never vanishes over one.
+	Unknown,
+}
+impl Shape {
+	/// What this box will actually draw. A shape it can't read is a flat
+	/// grid and says so, rather than refusing the view.
+	pub fn degraded(&self) -> Shape {
+		match self {
+			Self::Unknown => Self::Flat,
+			other => other.clone(),
+		}
+	}
+}
+/// The two wire shapes a layout comes in — a word, or the one tagged
+/// object — plus everything else, which is the catch-all
+/// [`Shape::Unknown`] is for. Serde's own `#[serde(other)]` needs a tagged
+/// enum, and this one is neither, so the fallback is spelled out.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ShapeWire {
+	Word(String),
+	Group {
+		#[serde(rename = "group-by")]
+		group_by: String,
+	},
+	Other(serde::de::IgnoredAny),
+}
+impl<'de> Deserialize<'de> for Shape {
+	fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+		Ok(match ShapeWire::deserialize(d)? {
+			ShapeWire::Word(w) => match w.as_str() {
+				"flat" => Shape::Flat,
+				"by-date" => Shape::ByDate,
+				"by-person" => Shape::ByPerson,
+				"by-kind" => Shape::ByKind,
+				"tree" => Shape::Tree,
+				_ => Shape::Unknown,
+			},
+			ShapeWire::Group { group_by } => Shape::GroupBy(group_by),
+			ShapeWire::Other(_) => Shape::Unknown,
+		})
+	}
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,20 +968,31 @@ pub struct Fence {
 /// the real ask, and [`answered`] for the closure that reads it back.
 pub type AskLanli<'a> = dyn Fn(&[Filter]) -> Result<BTreeSet<MediaId>, String> + 'a;
 
-/// What lanli said about each meaning filter, asked once, off any lock.
-/// [`answered`] turns it into the [`AskLanli`] the resolvers want.
-pub type MeaningAnswers = Vec<(Filter, BTreeSet<MediaId>)>;
+/// What lanli said about each meaning filter, asked once, off any lock —
+/// **with the score**, since item 8: a placard that was 0.61 sure and a
+/// word a person typed used to be the same claim, and the difference is
+/// the only thing a person actually wants to tune. [`answered`] applies
+/// each filter's own floor and turns it into the [`AskLanli`] the
+/// resolvers want.
+pub type MeaningAnswers = Vec<(Filter, ScoredSet)>;
+
+/// One meaning filter's members and how strongly each one answers it.
+pub type ScoredSet = std::collections::BTreeMap<MediaId, f32>;
+
+/// Every filter a membership carries, all three groups, in order.
+pub fn filters_of(membership: &Membership) -> impl Iterator<Item = &Filter> {
+	membership
+		.all_of
+		.iter()
+		.chain(&membership.any_of)
+		.chain(&membership.none_of)
+}
 
 /// Every meaning filter a membership carries, once each — what a door has
 /// to have lanli answer before it may resolve the view.
 pub fn meaning_of(membership: &Membership) -> Vec<Filter> {
 	let mut out: Vec<Filter> = Vec::new();
-	for f in membership
-		.all_of
-		.iter()
-		.chain(&membership.any_of)
-		.chain(&membership.none_of)
-	{
+	for f in filters_of(membership) {
 		if !f.is_local() && !out.contains(f) {
 			out.push(f.clone());
 		}
@@ -227,12 +1002,14 @@ pub fn meaning_of(membership: &Membership) -> Vec<Filter> {
 
 /// …plus the one extra ask the honesty line's near-miss band makes
 /// ([`DB::view_edge`]): a label/event/person's band is the same word
-/// through lanli's weaker `Text` filter.
+/// through lanli's weaker `Text` filter, at the widest detent — the band
+/// is what a floor already excluded, so carrying the floor into it would
+/// answer nothing.
 pub fn meaning_of_edge(membership: &Membership) -> Vec<Filter> {
 	let mut out = meaning_of(membership);
 	for f in membership.all_of.iter().chain(&membership.any_of) {
-		if let Filter::Label(name) | Filter::Event(name) | Filter::Person(name) = f {
-			let text = Filter::Text(name.clone());
+		if let Filter::Label(s) | Filter::Event(s) | Filter::Person(s) = f {
+			let text = Filter::Text(Scored::from(s.name.clone()));
 			if !out.contains(&text) {
 				out.push(text);
 			}
@@ -245,6 +1022,11 @@ pub fn meaning_of_edge(membership: &Membership) -> Vec<Filter> {
 /// [`DB::view_edge`] ask through. A filter nobody pre-fetched is the
 /// honest-absent line (`docs/kurji.md`, "What must not happen"), never a
 /// silent empty set that would read as "this view is empty".
+///
+/// The filter's own [`Filter::floor`] is applied here, on the way out: the
+/// index keeps everything it was told, and *the filter* decides how sure
+/// the box has to be. No floor named is [`Detent::Likely`] — today's gate,
+/// exactly.
 pub fn answered(
 	answers: &MeaningAnswers,
 ) -> impl Fn(&[Filter]) -> Result<BTreeSet<MediaId>, String> + '_ {
@@ -254,10 +1036,17 @@ pub fn answered(
 			// lanli ANDs a whole request's filters together, so a slice of
 			// them intersects here — the resolvers only ever ask one at a
 			// time, and this keeps the two shapes honest with each other.
-			let ids = answers
+			let floor = f.floor();
+			let ids: BTreeSet<MediaId> = answers
 				.iter()
 				.find(|(seen, _)| seen == f)
-				.map(|(_, ids)| ids.clone())
+				.map(|(_, scores)| {
+					scores
+						.iter()
+						.filter(|(_, score)| **score >= floor)
+						.map(|(id, _)| *id)
+						.collect()
+				})
 				.ok_or_else(|| {
 					"Meaning filters (label, person, event, text) need lanli, and it didn't \
 					 answer."
@@ -311,10 +1100,21 @@ lazy_static! {
 		.unwrap_or_default();
 }
 
-/// The real door: `POST {lanli}/resolve {filters: […]} → {ids: […]}`,
-/// asked once per distinct meaning filter — lanli ANDs a whole request's
-/// filters together, which is `all_of`'s job and not `any_of`'s, so a
-/// per-filter answer is what both groups fall out of.
+/// The sentence a box with no librarian answers a meaning ask with.
+const NO_LANLI: &str = "Meaning filters (label, person, event, text) need lanli, and \
+                        this box has none configured.";
+
+/// The real ask: **one** `POST {lanli}/members {filters: […]} → {sets:
+/// [[[id, score], …], …]}` — one scored set per requested filter, in
+/// request order, never merged. One request for a whole membership, and
+/// the engine the counts door needs (`docs/kurji.md`, item 6).
+///
+/// Falls back to the older `POST /resolve`, asked once per distinct
+/// filter, when a box's lanli doesn't have `/members` yet. That door
+/// answers a plain id list at its own fixed 0.6 gate, so a filter naming
+/// an explicit floor is **honestly absent** there rather than quietly
+/// answered at the wrong one — the difference between a guess a person
+/// tuned and a number nobody can see is the whole of item 8.
 ///
 /// **Asked before the DB lock is taken, and `async` on purpose.** This
 /// used to be a `reqwest::blocking` client called from inside axum's own
@@ -332,20 +1132,37 @@ pub async fn lanli_resolve(
 	token: &str,
 	filters: &[Filter],
 ) -> Result<MeaningAnswers, String> {
-	let mut answers: MeaningAnswers = Vec::new();
 	if filters.is_empty() {
-		return Ok(answers);
+		return Ok(Vec::new());
 	}
 	let Some(base) = lanli_url() else {
-		return Err(
-			"Meaning filters (label, person, event, text) need lanli, and this box has none \
-			 configured."
-				.into(),
-		);
+		return Err(NO_LANLI.into());
 	};
+	// Distinct, in order: a filter repeated across groups costs one ask.
+	let mut wanted: Vec<&Filter> = Vec::new();
 	for f in filters {
-		if answers.iter().any(|(seen, _)| seen == f) {
-			continue;
+		if !wanted.contains(&f) {
+			wanted.push(f);
+		}
+	}
+	match lanli_members(&base, token, &wanted).await {
+		Ok(answers) => return Ok(answers),
+		// A transport failure is honestly absent — only a door that isn't
+		// there falls back to the older one.
+		Err(MembersMiss::Down(why)) => return Err(why),
+		Err(MembersMiss::Absent) => {},
+	}
+	let mut answers: MeaningAnswers = Vec::new();
+	for f in wanted {
+		// The old door answers a plain id list at its own fixed gate, so a
+		// floor that isn't that gate can't be honoured there — and a floor
+		// answered at the wrong number is worse than an honest "I can't".
+		if f.min().is_some_and(|d| d != Detent::Likely) {
+			return Err(
+				"This box's librarian can't tell me how sure it is yet, so I can't answer \
+				 *how sure*."
+					.into(),
+			);
 		}
 		let body = serde_json::json!({ "filters": [f.meaning_wire()] });
 		let res = LANLI
@@ -368,10 +1185,82 @@ pub async fn lanli_resolve(
 				.flatten()
 				.filter_map(|v| v.as_str())
 				.filter_map(|s| MediaId::from_quint(s).ok())
+				// `/resolve` is the pre-scores door: everything it hands
+				// back cleared its own 0.6 gate and nothing else is
+				// knowable, so that is exactly the score claimed.
+				.map(|id| (id, Detent::Likely.floor()))
 				.collect(),
 		));
 	}
 	Ok(answers)
+}
+
+/// Why `/members` didn't answer: it isn't there (an older lanli — try the
+/// door that is), or the librarian is down (honestly absent, and no
+/// second ask will change that).
+enum MembersMiss {
+	Absent,
+	Down(String),
+}
+
+/// `POST {lanli}/members` itself — one request, one scored set per
+/// filter, in request order (`CONTRACT-strips.md` §6a).
+async fn lanli_members(
+	base: &str,
+	token: &str,
+	filters: &[&Filter],
+) -> Result<MeaningAnswers, MembersMiss> {
+	let body = serde_json::json!({
+		"filters": filters.iter().map(|f| f.meaning_wire()).collect::<Vec<_>>(),
+	});
+	let res = LANLI
+		.post(format!("{base}/members"))
+		.header(reqwest::header::COOKIE, format!("auth={token}"))
+		.header("x-real-ip", "127.0.0.1")
+		.json(&body)
+		.send()
+		.await
+		.map_err(|e| MembersMiss::Down(format!("lanli didn't answer: {e}")))?;
+	let status = res.status();
+	if status == reqwest::StatusCode::NOT_FOUND
+		|| status == reqwest::StatusCode::METHOD_NOT_ALLOWED
+	{
+		return Err(MembersMiss::Absent);
+	}
+	if !status.is_success() {
+		return Err(MembersMiss::Down(format!("lanli said no: {status}")));
+	}
+	let value: serde_json::Value = res
+		.json()
+		.await
+		.map_err(|e| MembersMiss::Down(format!("lanli: {e}")))?;
+	let sets = value["sets"]
+		.as_array()
+		.ok_or(MembersMiss::Absent)?
+		.to_owned();
+	if sets.len() != filters.len() {
+		return Err(MembersMiss::Down(
+			"lanli answered a different number of sets than I asked about.".into(),
+		));
+	}
+	Ok(
+		filters
+			.iter()
+			.zip(sets)
+			.map(|(f, set)| {
+				let scores: ScoredSet = set
+					.as_array()
+					.into_iter()
+					.flatten()
+					.filter_map(|pair| {
+						let id = MediaId::from_quint(pair.get(0)?.as_str()?).ok()?;
+						Some((id, pair.get(1)?.as_f64()? as f32))
+					})
+					.collect();
+				((*f).clone(), scores)
+			})
+			.collect(),
+	)
 }
 
 /// [`lanli_resolve`] for a caller that has no `.await` to spend: the
@@ -501,10 +1390,20 @@ enum Invert {
 const NEAR_DATE_BAND_SECS: u64 = 7 * 24 * 60 * 60;
 
 /// [`Invert`] for one filter against one record — the write-semantics
-/// table, verbatim: kind/arrival/batch are facts a told can't rewrite;
-/// date range needs a real date; label/event/person are tellable; free
-/// text never is (a search hit isn't a sentence anyone said).
-fn invert_filter(filter: &Filter, media: &Media) -> Invert {
+/// table, verbatim: kind/arrival/batch/machine are facts a told can't
+/// rewrite; a date range needs a real date; label/event/person/shelf are
+/// judgments and therefore tellable; free text never is (a search hit
+/// isn't a sentence anyone said), and neither is a vector derived from
+/// bytes the box was given.
+///
+/// **Every refusal names the door that works** — never "unsupported
+/// filter". `local` is the same per-resolve context the membership scan
+/// uses, so a machine or an `mtime` clock is answered off the tree here
+/// too and not guessed.
+fn invert_filter(filter: &Filter, media: &Media, local: &Local) -> Invert {
+	if let Some(why) = filter.unreadable() {
+		return Invert::Refuse(why);
+	}
 	match filter {
 		Filter::Kind(k) => {
 			if k.matches(media) {
@@ -517,18 +1416,22 @@ fn invert_filter(filter: &Filter, media: &Media) -> Invert {
 				))
 			}
 		},
-		Filter::DateRange { from, to } => {
-			let in_range = media.taken.is_some_and(|t| {
-				t.ts >= 0
-					&& from.is_none_or(|f| t.ts as u64 >= f)
-					&& to.is_none_or(|t2| (t.ts as u64) <= t2)
-			});
-			if in_range {
+		Filter::DateRange { clock, .. } => {
+			if filter.matches_local(media, local) {
 				Invert::True
 			} else {
-				Invert::Refuse(
-					"I don't know when this is from. Give it a date and it lands.".into(),
-				)
+				Invert::Refuse(match clock.unwrap_or_default() {
+					// The two facts a person can't hand a file: when the
+					// machine last wrote it, and when this box first saw it.
+					// Both name the clock that *is* tellable.
+					Clock::Mtime => "That's when your machine last wrote it; I can't \
+					                 rewrite that. Ask by taken date and a date lands."
+						.into(),
+					Clock::Created => "That's when this box first saw it, and I can't \
+					                   rewrite that. Ask by taken date and a date lands."
+						.into(),
+					_ => "I don't know when this is from. Give it a date and it lands.".to_string(),
+				})
 			}
 		},
 		Filter::Arrival(how) => {
@@ -545,24 +1448,64 @@ fn invert_filter(filter: &Filter, media: &Media) -> Invert {
 				Invert::Refuse("That's how it arrived; I can't rewrite that.".into())
 			}
 		},
-		Filter::Label(name) => Invert::Told(Told {
-			text: format!("This wears the {name} label."),
-			label: Some(name.clone()),
+		Filter::Machine(name) => {
+			if local.on_machine(name, media.id) {
+				Invert::True
+			} else {
+				Invert::Refuse(format!(
+					"That didn't come from {name}, and I can't rewrite where it came from. \
+					 Copy it there and it'll show up."
+				))
+			}
+		},
+		Filter::Label(s) => Invert::Told(Told {
+			text: format!("This wears the {} label.", s.name),
+			label: Some(s.name.clone()),
 			..Default::default()
 		}),
-		Filter::Event(name) => Invert::Told(Told {
-			text: format!("This belongs to the {name} event."),
-			event: Some(name.clone()),
+		Filter::Event(s) => Invert::Told(Told {
+			text: format!("This belongs to the {} event.", s.name),
+			event: Some(s.name.clone()),
 			..Default::default()
 		}),
-		Filter::Person(name) => Invert::Told(Told {
-			text: format!("{name} is in this one."),
-			person: Some(name.clone()),
+		Filter::Person(s) => Invert::Told(Told {
+			text: format!("{} is in this one.", s.name),
+			person: Some(s.name.clone()),
 			..Default::default()
 		}),
+		// A shelf is a judgment, so it is tellable — the sentence is the
+		// whole ask, and lanli's reader files the shelf out of it. It rides
+		// across as words alone because `POST /correct` has no `shelf`
+		// field; the label keeps a model-less box in step.
+		Filter::Shelf(s) => match s.name.word() {
+			Some(shelf) => Invert::Told(Told {
+				text: format!("This belongs on the {shelf} shelf."),
+				label: Some(shelf.to_string()),
+				..Default::default()
+			}),
+			None => Invert::Refuse(
+				"Part of this view was written by a newer Talebox — I can't read it from \
+				 here."
+					.into(),
+			),
+		},
 		Filter::Text(q) => Invert::Refuse(format!(
-			"I can't put words in it. Want to tag it {q} instead?"
+			"I can't put words in it. Want to tag it {} instead?",
+			q.name
 		)),
+		// A vector is derived from the bytes the box was given, like a
+		// thumbnail — there is nothing a person could truthfully say that
+		// would move it.
+		Filter::Near { .. } => Invert::Refuse(
+			"\"Like this\" comes from the file itself; I can't talk it into looking \
+			 different. Tag it and it lands."
+				.into(),
+		),
+		// Caught by `unreadable()` above; here so the match stays total.
+		Filter::Unknown(_) => Invert::Refuse(
+			"Part of this view was written by a newer Talebox — I can't read it from here."
+				.into(),
+		),
 	}
 }
 
@@ -588,7 +1531,11 @@ fn or_list(words: &[&str]) -> String {
 /// wherever it sits in the group, a lone tellable filter lands like it
 /// would in `all of`, and two or more tellable ones refuse by name
 /// ("Which is it — dog or cat?").
-fn drop_plan(membership: &Membership, media: &Media) -> Result<Vec<Told>, String> {
+fn drop_plan(
+	membership: &Membership,
+	media: &Media,
+	local: &Local,
+) -> Result<Vec<Told>, String> {
 	let groups_empty = membership.all_of.is_empty()
 		&& membership.any_of.is_empty()
 		&& membership.none_of.is_empty();
@@ -603,7 +1550,7 @@ fn drop_plan(membership: &Membership, media: &Media) -> Result<Vec<Told>, String
 
 	let mut tolds = Vec::new();
 	for f in &membership.all_of {
-		match invert_filter(f, media) {
+		match invert_filter(f, media, local) {
 			Invert::True => {},
 			Invert::Told(t) => tolds.push(t),
 			Invert::Refuse(why) => return Err(why),
@@ -617,7 +1564,7 @@ fn drop_plan(membership: &Membership, media: &Media) -> Result<Vec<Told>, String
 		let mut tellable: Vec<(&Filter, Told)> = Vec::new();
 		let mut last_refuse = String::new();
 		for f in &membership.any_of {
-			match invert_filter(f, media) {
+			match invert_filter(f, media, local) {
 				Invert::True => already_true = true,
 				Invert::Told(t) => tellable.push((f, t)),
 				Invert::Refuse(why) => last_refuse = why,
@@ -648,7 +1595,7 @@ fn drop_plan(membership: &Membership, media: &Media) -> Result<Vec<Told>, String
 	// positive told either — only local facts are checked here; a meaning
 	// `none_of` would need a negative told this door doesn't build yet.
 	for f in &membership.none_of {
-		if f.is_local() && f.matches_local(media) {
+		if f.is_local() && f.matches_local(media, local) {
 			return Err(match f {
 				Filter::Kind(k) => format!(
 					"That's {} and this view excludes {}. It'll stay where you put it.",
@@ -712,6 +1659,189 @@ pub struct Edge {
 	pub near: Vec<MediaId>,
 }
 
+/// What the When strip asks for: which clock to draw, and how many
+/// columns to draw it in ([`DB::view_counts`]).
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Buckets {
+	#[serde(default)]
+	pub clock: Clock,
+	pub n: usize,
+}
+
+/// One candidate filter's answer: what it would leave standing, and what
+/// it would let in. `null` for either is the honest-absent line — never a
+/// `0` that reads as "nothing matches".
+#[derive(Serialize, Debug, PartialEq)]
+pub struct CandidateCount {
+	pub filter: Filter,
+	/// The membership with every filter of this candidate's own dimension
+	/// removed, AND the candidate. "Everything but me."
+	pub count: Option<usize>,
+	/// How many of `count` the full membership doesn't already hold — the
+	/// builder's `+250` pill. Zero for a chip already in the question.
+	pub add: Option<usize>,
+}
+
+/// What each clock costs, over the membership as it stands: how many of
+/// its records have no such date. Item 2's cost line — "3,922 with no
+/// taken date" — shown **before** a person picks a clock, because the
+/// honest answer "I don't know when this is from" used to become a silent
+/// "no".
+#[derive(Serialize, Default, Debug, PartialEq)]
+pub struct Undated {
+	pub taken: usize,
+	/// Always zero — this box wrote every record it holds, so it knows
+	/// when. Reported anyway, so the three clocks read as three clocks.
+	pub created: usize,
+	pub mtime: usize,
+}
+impl Undated {
+	fn of_mut(&mut self, clock: Clock) -> &mut usize {
+		match clock {
+			Clock::Taken => &mut self.taken,
+			Clock::Created => &mut self.created,
+			// An unknown clock has no counter and never reaches here.
+			Clock::Mtime | Clock::Unknown => &mut self.mtime,
+		}
+	}
+}
+
+/// The When strip's shape, over one clock: the span the records actually
+/// cover and how many fall in each column. Scoped like a date-range
+/// candidate — the date filters lifted out — so the strip shows what the
+/// *rest* of the question left standing, which is the same rule every
+/// chip follows.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Histogram {
+	pub clock: Clock,
+	pub from: u64,
+	pub to: u64,
+	pub buckets: Vec<usize>,
+}
+impl Histogram {
+	/// At most [`Histogram::MAX_BUCKETS`] columns — a strip is a shape a
+	/// person reads, and a caller asking for a million of them is asking
+	/// this box to count a million times for nothing.
+	const MAX_BUCKETS: usize = 512;
+
+	fn of(clock: Clock, stamps: &[u64], n: usize) -> Self {
+		let n = n.clamp(1, Self::MAX_BUCKETS);
+		let from = stamps.iter().copied().min().unwrap_or(0);
+		let to = stamps.iter().copied().max().unwrap_or(0);
+		let mut buckets = vec![0usize; n];
+		let span = to.saturating_sub(from) + 1;
+		for ts in stamps {
+			let i = ((ts - from) as u128 * n as u128 / span as u128) as usize;
+			buckets[i.min(n - 1)] += 1;
+		}
+		Self {
+			clock,
+			from,
+			to,
+			buckets,
+		}
+	}
+}
+
+/// Who answers one filter, decided once for a whole [`DB::view_counts`]
+/// pass rather than looked up per record: media itself, a set lanli
+/// already handed over, or nobody. Each carries its own dimension so the
+/// "everything but me" scoping needs no second lookup either.
+enum Judged<'a> {
+	Here(&'a Filter, &'static str),
+	Lanli(&'a BTreeSet<MediaId>, &'static str),
+	/// A filter this build can't read, or one lanli couldn't answer. It
+	/// answers `None` — "I couldn't ask" — and never `false`. It keeps its
+	/// dimension: a chip of that same dimension still scopes it away, so
+	/// one question nobody could answer doesn't take the whole rail down
+	/// with it.
+	Cant(&'static str),
+}
+impl<'a> Judged<'a> {
+	/// Who answers `f`, given what lanli has already said. `Cant` is both
+	/// "this build can't read it" and "lanli couldn't answer it" — they
+	/// are the same thing to a count, and both are `null`, never `0`.
+	fn plan(
+		f: &'a Filter,
+		answers: &'a [(&'a Filter, Result<BTreeSet<MediaId>, String>)],
+	) -> Self {
+		if f.unreadable().is_some() {
+			return Judged::Cant(f.dimension());
+		}
+		if f.is_local() {
+			return Judged::Here(f, f.dimension());
+		}
+		match answers.iter().find(|(seen, _)| *seen == f) {
+			Some((_, Ok(ids))) => Judged::Lanli(ids, f.dimension()),
+			_ => Judged::Cant(f.dimension()),
+		}
+	}
+
+	fn of(&self, media: &Media, local: &Local) -> Option<bool> {
+		match self {
+			Self::Here(f, _) => Some(f.matches_local(media, local)),
+			Self::Lanli(ids, _) => Some(ids.contains(&media.id)),
+			Self::Cant(_) => None,
+		}
+	}
+	fn dimension(&self) -> &'static str {
+		match self {
+			Self::Here(_, d) | Self::Lanli(_, d) | Self::Cant(d) => d,
+		}
+	}
+}
+
+/// One group's reading of one record, with a dimension lifted out: how
+/// many filters were left, whether any hit, whether any missed, and
+/// whether any couldn't be asked. Four bools instead of three `Vec`s —
+/// sixty chips over a corpus means this runs a few hundred thousand
+/// times per request, and it must not allocate.
+#[derive(Default)]
+struct Tally {
+	n: usize,
+	hit: bool,
+	missed: bool,
+	unknown: bool,
+}
+impl Tally {
+	fn of(plans: &[Judged], hits: &[Option<bool>], skip: Option<&str>) -> Self {
+		let mut t = Tally::default();
+		for (plan, hit) in plans.iter().zip(hits) {
+			if skip == Some(plan.dimension()) {
+				continue;
+			}
+			t.n += 1;
+			match hit {
+				Some(true) => t.hit = true,
+				Some(false) => t.missed = true,
+				None => t.unknown = true,
+			}
+		}
+		t
+	}
+}
+
+/// [`DB::view_counts`]'s whole answer.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Counts {
+	/// The membership's own count — exactly what `GET /views/{id}` would
+	/// say, and `null` for the same reasons.
+	pub total: Option<usize>,
+	pub counts: Vec<CandidateCount>,
+	pub undated: Option<Undated>,
+	/// Absent entirely when no `buckets` was asked for; `null` when one
+	/// was and the membership couldn't be resolved. "You didn't ask" and
+	/// "it couldn't be had" are different answers.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub histogram: Option<Option<Histogram>>,
+	/// False when anything in here is a `null` — with a `reason` saying
+	/// what couldn't be asked. Never a `0` standing in for it.
+	#[serde(rename = "complete")]
+	pub whole: bool,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub reason: Option<String>,
+}
+
 impl DB {
 	fn new_view_id(&self) -> ViewId {
 		let mut id;
@@ -766,8 +1896,29 @@ impl DB {
 		if self.views.values().any(|v| v.owner == owner) {
 			return;
 		}
-		let day_secs = 24 * 60 * 60;
-		let starters = [
+		for (name, membership, layout) in Self::starter_set() {
+			let view = View {
+				id: self.new_view_id(),
+				name: name.into(),
+				owner: owner.into(),
+				membership,
+				layout,
+				order: Order::default(),
+				fence: Fence::default(),
+				created: get_secs(),
+				starter: true,
+			};
+			self.persist_view(&view);
+		}
+	}
+
+	/// The three worked examples, as they are minted today. **"recent
+	/// arrivals" is a rolling window** ([`Window::D30`]) since 2026-09-08,
+	/// not `now - 30 days` frozen at mint time: "the last 30 days" is a
+	/// standing question, and a starter that answered it once on the day
+	/// it was made was a snapshot pretending to be one.
+	fn starter_set() -> [(&'static str, Membership, Layout); 3] {
+		[
 			("timeline", Membership::default(), Layout {
 				shape: Shape::ByDate,
 				name: NameScheme::Given,
@@ -787,8 +1938,10 @@ impl DB {
 				"recent arrivals",
 				Membership {
 					all_of: vec![Filter::DateRange {
-						from: Some(get_secs().saturating_sub(30 * day_secs)),
+						from: None,
 						to: None,
+						within: Some(Window::D30),
+						clock: None,
 					}],
 					..Default::default()
 				},
@@ -797,18 +1950,42 @@ impl DB {
 					name: NameScheme::Given,
 				},
 			),
-		];
-		for (name, membership, layout) in starters {
-			let view = View {
-				id: self.new_view_id(),
-				name: name.into(),
-				owner: owner.into(),
-				membership,
-				layout,
-				fence: Fence::default(),
-				created: get_secs(),
-				starter: true,
-			};
+		]
+	}
+
+	/// The rolling window's migration (item 1), run at boot beside
+	/// [`DB::migrate_hand_promotions`]: a *starter* whose "recent
+	/// arrivals" still carries the absolute range it was frozen with gets
+	/// the rolling one instead, so a box made before this stops answering
+	/// about the month it was set up in.
+	///
+	/// **Only `starter: true` views, and only by name.** A person's own
+	/// hand-made absolute range is their question — a trip *is* a real
+	/// range — and rewriting it would be answering something they didn't
+	/// ask. Idempotent: a view already rolling has nothing to change.
+	pub fn migrate_rolling_starters(&mut self) {
+		let Some((name, rolling, _)) = Self::starter_set()
+			.into_iter()
+			.find(|(name, ..)| *name == "recent arrivals")
+		else {
+			return;
+		};
+		let stale: Vec<View> = self
+			.views
+			.values()
+			.filter(|v| v.starter && v.name == name)
+			.filter(|v| {
+				matches!(v.membership.all_of.as_slice(), [Filter::DateRange {
+					within: None,
+					..
+				}]) && v.membership.any_of.is_empty()
+					&& v.membership.none_of.is_empty()
+					&& v.membership.folders.is_empty()
+			})
+			.cloned()
+			.collect();
+		for mut view in stale {
+			view.membership = rolling.clone();
 			self.persist_view(&view);
 		}
 	}
@@ -837,6 +2014,7 @@ impl DB {
 		name: String,
 		membership: Membership,
 		layout: Layout,
+		order: Order,
 	) -> View {
 		let view = View {
 			id: self.new_view_id(),
@@ -844,6 +2022,7 @@ impl DB {
 			owner,
 			membership,
 			layout,
+			order,
 			fence: Fence::default(),
 			created: get_secs(),
 			starter: false,
@@ -852,9 +2031,9 @@ impl DB {
 		view
 	}
 
-	/// Edits membership/layout/name — `None` leaves a field untouched.
-	/// Errors name the door a stranger or a typo actually hit, never
-	/// leaking whether someone else's id exists.
+	/// Edits membership/layout/order/name — `None` leaves a field
+	/// untouched. Errors name the door a stranger or a typo actually hit,
+	/// never leaking whether someone else's id exists.
 	pub fn edit_view(
 		&mut self,
 		id: ViewId,
@@ -862,6 +2041,7 @@ impl DB {
 		name: Option<String>,
 		membership: Option<Membership>,
 		layout: Option<Layout>,
+		order: Option<Order>,
 	) -> Result<View, String> {
 		let mut view = self
 			.get_view(id, owner)
@@ -874,6 +2054,9 @@ impl DB {
 		}
 		if let Some(layout) = layout {
 			view.layout = layout;
+		}
+		if let Some(order) = order {
+			view.order = order;
 		}
 		self.persist_view(&view);
 		Ok(view)
@@ -914,8 +2097,11 @@ impl DB {
 	///
 	/// `Err` is the honest-absent line (`docs/kurji.md`, "What must not
 	/// happen"): at least one meaning filter was asked and lanli couldn't
-	/// answer. Never a plausible subset — the caller must not fall back to
-	/// the local-only match on this path.
+	/// answer, or the membership holds a filter this build can't read
+	/// ([`Filter::unreadable`]) — an unreadable filter never resolves
+	/// vacuously true and is never silently dropped. Never a plausible
+	/// subset: the caller must not fall back to the local-only match on
+	/// this path.
 	pub fn resolve_membership(
 		&self,
 		owner: &str,
@@ -942,6 +2128,20 @@ impl DB {
 			return Ok(result);
 		}
 
+		// A question with a word in it this build doesn't know is an
+		// honest "I can't read part of this", said before anything is
+		// counted — never a filter quietly skipped, and never a whole view
+		// lost over it.
+		for f in filters_of(membership) {
+			if let Some(why) = f.unreadable() {
+				return Err(why);
+			}
+		}
+		// What the record can't answer for itself, gathered once: the
+		// clock a rolling window rolls against, the machines the tree
+		// names, the mtimes the machines reported.
+		let local = self.local_facts(owner, membership);
+
 		// lanli's own door ANDs a whole request's filters together
 		// (`slepau/lanli/src/resolve.rs`) — the right shape for one
 		// `all_of` clause, wrong for `any_of`'s OR. So each distinct
@@ -950,13 +2150,7 @@ impl DB {
 		// out of the same per-filter answer, and a filter repeated across
 		// groups costs one ask, not two.
 		let mut meaning_answers: Vec<(&Filter, BTreeSet<MediaId>)> = Vec::new();
-		for f in membership
-			.all_of
-			.iter()
-			.chain(membership.any_of.iter())
-			.chain(membership.none_of.iter())
-			.filter(|f| !f.is_local())
-		{
+		for f in filters_of(membership).filter(|f| !f.is_local()) {
 			if meaning_answers.iter().any(|(seen, _)| *seen == f) {
 				continue;
 			}
@@ -964,7 +2158,7 @@ impl DB {
 		}
 		let matches = |f: &Filter, media: &Media| -> bool {
 			if f.is_local() {
-				f.matches_local(media)
+				f.matches_local(media, &local)
 			} else {
 				meaning_answers
 					.iter()
@@ -1022,6 +2216,76 @@ impl DB {
 					},
 				}
 			}
+		}
+		out
+	}
+
+	/// The tree half of the grammar, gathered once per resolve
+	/// ([`Local`]): which of `owner`'s records sit under each
+	/// `hosts/<machine>/…` the membership named, and — only when a filter
+	/// actually asks for the `mtime` clock — what each record's newest
+	/// tree entry says its machine last wrote it.
+	///
+	/// **Nothing here is paid for a membership that doesn't ask.** A
+	/// machine is one subtree walk under its own `hosts/<machine>` root,
+	/// which is a range scan per directory (the `children` table is keyed
+	/// `(parent, name)`), never a scan of every entry the box holds. The
+	/// mtime map is the one full pass, because the tree's `blob → entry`
+	/// direction has no index; it is one walk for the whole resolve, not
+	/// one per record.
+	pub fn local_facts(&self, owner: &str, membership: &Membership) -> Local {
+		self.local_facts_for(owner, filters_of(membership))
+	}
+
+	/// [`DB::local_facts`] over any set of filters — what the counts door
+	/// hands its membership *and* its candidates in one go, so a rail of
+	/// sixty chips walks each machine's subtree once between them.
+	pub fn local_facts_for<'a>(
+		&self,
+		owner: &str,
+		filters: impl Iterator<Item = &'a Filter>,
+	) -> Local {
+		let mut local = Local::now();
+		for f in filters {
+			match f {
+				Filter::Machine(name) => {
+					if !local.machines.contains_key(name) {
+						let ids = self.folder_members(owner, &format!("hosts/{name}"));
+						local.machines.insert(name.clone(), ids);
+					}
+				},
+				Filter::DateRange {
+					clock: Some(Clock::Mtime),
+					..
+				} if local.mtimes.is_empty() => local.mtimes = self.mtimes_by_record(),
+				_ => {},
+			}
+		}
+		local
+	}
+
+	/// The `mtime` clock's reading for every record the tree names: the
+	/// **newest** entry wins, because the same bytes on three machines
+	/// have three answers and "when was this last written anywhere" is the
+	/// one a person means. Nanoseconds on the entry, seconds here — every
+	/// other clock in the grammar is seconds.
+	fn mtimes_by_record(&self) -> HashMap<MediaId, u64> {
+		let mut out: HashMap<MediaId, u64> = HashMap::new();
+		for entry in self.tree.files() {
+			let Some(b3) = entry.blob else { continue };
+			let Some(tenancy) = self.by_hash.get(&b3) else {
+				continue;
+			};
+			if entry.mtime == 0 {
+				// A hand drop has no machine behind it, and 1970 is not an
+				// honest answer to "when did your machine write this?".
+				continue;
+			}
+			let secs = entry.mtime / 1_000_000_000;
+			out
+				.entry(tenancy.id)
+				.and_modify(|cur| *cur = (*cur).max(secs))
+				.or_insert(secs);
 		}
 		out
 	}
@@ -1133,6 +2397,11 @@ impl DB {
 				why: why.into(),
 			})
 		};
+		// Same context the membership scan builds, for the same reason: a
+		// machine or an `mtime` clock is a fact about the tree, and a
+		// refusal that guessed at one would be the lie the table exists to
+		// prevent.
+		let local = self.local_facts(owner, &view.membership);
 		Ok(
 			in_ids
 				.iter()
@@ -1144,7 +2413,7 @@ impl DB {
 						return refuse(mid, "That one's gone.");
 					};
 					let media = media.read().unwrap().clone();
-					let tolds = match drop_plan(&view.membership, &media) {
+					let tolds = match drop_plan(&view.membership, &media, &local) {
 						Err(why) => return Err(Refusal { id: mid, why }),
 						Ok(tolds) => tolds,
 					};
@@ -1282,15 +2551,30 @@ impl DB {
 			return Ok(());
 		}
 		match f {
-			Filter::DateRange { from, to } => {
+			Filter::DateRange {
+				from,
+				to,
+				within,
+				clock,
+			} => {
+				let local = Local::now();
+				let (from, to) = Window::bounds(*from, *to, *within, local.now);
+				let clock = clock.unwrap_or_default();
+				// The mtime clock's band needs the tree, and only then.
+				let local = if clock == Clock::Mtime {
+					Local {
+						mtimes: self.mtimes_by_record(),
+						..local
+					}
+				} else {
+					local
+				};
 				for id in &candidates {
 					let Some(media) = self.get(*id) else { continue };
 					let m = media.read().unwrap();
-					let Some(t) = m.taken else { continue };
-					if t.ts < 0 {
+					let Some(ts) = clock.of(&m, &local) else {
 						continue;
-					}
-					let ts = t.ts as u64;
+					};
 					let near_from = from.is_none_or(|bound| ts + NEAR_DATE_BAND_SECS >= bound);
 					let near_to = to.is_none_or(|bound| ts <= bound + NEAR_DATE_BAND_SECS);
 					if near_from && near_to {
@@ -1298,15 +2582,257 @@ impl DB {
 					}
 				}
 			},
-			Filter::Label(name) | Filter::Event(name) | Filter::Person(name) => {
-				let text_ids = ask_lanli(std::slice::from_ref(&Filter::Text(name.clone())))?;
+			Filter::Label(s) | Filter::Event(s) | Filter::Person(s) => {
+				let text = Filter::Text(Scored::from(s.name.clone()));
+				let text_ids = ask_lanli(std::slice::from_ref(&text))?;
 				near.extend(text_ids.intersection(&candidates));
 			},
-			// Crisp facts (kind, arrival, batch) have no "almost"; free
-			// text is already the loosest match lanli offers.
-			Filter::Kind(_) | Filter::Arrival(_) | Filter::Batch(_) | Filter::Text(_) => {},
+			// A shelf's band is the shelf one step looser — but a shelf is
+			// three words with no ordering a *band* could walk, so there
+			// isn't one. Crisp facts (kind, arrival, batch, machine) have no
+			// "almost" either, and free text is already the loosest match
+			// lanli offers. `Near`'s own band is its threshold, which is the
+			// filter, not a band around it.
+			Filter::Kind(_)
+			| Filter::Arrival(_)
+			| Filter::Batch(_)
+			| Filter::Machine(_)
+			| Filter::Shelf(_)
+			| Filter::Text(_)
+			| Filter::Near { .. }
+			| Filter::Unknown(_) => {},
 		}
 		Ok(())
+	}
+
+	/// `POST /kurji/views/counts` — **the builder's whole feel, in one
+	/// door** (`docs/kurji.md`, item 6): every candidate filter shows what
+	/// *the rest of the question* left standing, computed in one pass over
+	/// the asker's corpus.
+	///
+	/// Three things make it honest, and all three are easy to get wrong:
+	///
+	/// - **Every count is scoped to every dimension but its own.** For a
+	///   candidate of type *T* the membership is re-read with **every**
+	///   filter of type *T* removed, and the candidate ANDed on. A rail of
+	///   sixty chips is only readable when each one answers "what would I
+	///   leave standing", not "what do I match in a vacuum" — and a chip
+	///   already in the question counts its own share, not zero.
+	/// - **`add` is what the candidate would *let in*** — how many of its
+	///   count the full membership doesn't already hold. Zero for a chip
+	///   that is already part of the question.
+	/// - **Nothing answers `0` where the truth is "I couldn't ask."** A
+	///   candidate lanli couldn't answer, or one written in a language this
+	///   build doesn't read, gets a `null` count and an unfinished answer
+	///   with a reason. The rest of the rail still answers.
+	///
+	/// **One pass** means one iteration over [`DB::owned`], with every
+	/// meaning filter — the membership's and the candidates' — already
+	/// answered by the caller ([`lanli_resolve`], which asks lanli once for
+	/// all of them). It reads and never writes: the builder it replaces
+	/// used to PATCH the real view once per candidate, eight spine writes
+	/// to read seven counts.
+	pub fn view_counts(
+		&self,
+		owner: &str,
+		membership: &Membership,
+		candidates: &[Filter],
+		buckets: Option<Buckets>,
+		ask_lanli: &AskLanli,
+	) -> Counts {
+		let mut reasons: Vec<String> = Vec::new();
+
+		// Every distinct filter in play, answered once. A meaning filter
+		// that can't be answered keeps its `Err` — it is not the same
+		// thing as an empty set, and only the counts that actually depend
+		// on it go dark.
+		let every: Vec<&Filter> = {
+			let mut out: Vec<&Filter> = Vec::new();
+			for f in filters_of(membership).chain(candidates) {
+				if !out.contains(&f) {
+					out.push(f);
+				}
+			}
+			out
+		};
+		let answers: Vec<(&Filter, Result<BTreeSet<MediaId>, String>)> = every
+			.iter()
+			.filter(|f| !f.is_local())
+			.map(|f| (*f, ask_lanli(std::slice::from_ref(*f))))
+			.collect();
+		for f in &every {
+			if let Some(why) = f.unreadable()
+				&& !reasons.contains(&why)
+			{
+				reasons.push(why);
+			}
+		}
+		for (_, answer) in &answers {
+			if let Err(why) = answer
+				&& !reasons.contains(why)
+			{
+				reasons.push(why.clone());
+			}
+		}
+		let mut local = self.local_facts_for(owner, every.iter().copied());
+		// The `mtime` line is part of every answer, so the tree's word is
+		// gathered whether or not a filter asked for it — one walk per
+		// request, never one per record.
+		if local.mtimes.is_empty() {
+			local.mtimes = self.mtimes_by_record();
+		}
+
+		// `None` is "I couldn't ask", and it is never `false`.
+		// Who answers each filter, decided once — never looked up again
+		// per record. A rail of sixty chips over a corpus of thousands is
+		// the whole reason: the lookup itself would be the cost.
+		let plan = |f| Judged::plan(f, &answers);
+		let plan_all: Vec<Judged> = membership.all_of.iter().map(plan).collect();
+		let plan_any: Vec<Judged> = membership.any_of.iter().map(plan).collect();
+		let plan_none: Vec<Judged> = membership.none_of.iter().map(plan).collect();
+		let plan_cand: Vec<Judged> = candidates.iter().map(plan).collect();
+
+		// The folder half, whole and once: a referenced folder unions on
+		// top of the groups, so no dimension ever scopes it away.
+		let folder_ids: BTreeSet<MediaId> = membership
+			.folders
+			.iter()
+			.flat_map(|path| self.folder_members(owner, path))
+			.collect();
+
+		let mut total: Option<usize> = Some(0);
+		let mut undated: Option<Undated> = Some(Undated::default());
+		let mut counts: Vec<Option<usize>> = vec![Some(0); candidates.len()];
+		let mut adds: Vec<Option<usize>> = vec![Some(0); candidates.len()];
+		let hist_clock = buckets.as_ref().map(|b| b.clock).unwrap_or_default();
+		let mut stamps: Option<Vec<u64>> = buckets.as_ref().map(|_| Vec::new());
+
+		// One pass. Each filter is judged once per record and read back
+		// once per dimension the rail asks about — the reading allocates
+		// nothing, which is what keeps sixty chips one request rather than
+		// sixty.
+		let mut hits_all: Vec<Option<bool>> = Vec::new();
+		let mut hits_any: Vec<Option<bool>> = Vec::new();
+		let mut hits_none: Vec<Option<bool>> = Vec::new();
+		for locked in self.owned(owner) {
+			let media = locked.read().unwrap();
+			hits_all.clear();
+			hits_any.clear();
+			hits_none.clear();
+			hits_all.extend(plan_all.iter().map(|j| j.of(&media, &local)));
+			hits_any.extend(plan_any.iter().map(|j| j.of(&media, &local)));
+			hits_none.extend(plan_none.iter().map(|j| j.of(&media, &local)));
+			let in_folders = folder_ids.contains(&media.id);
+
+			// The membership, with one dimension lifted out of it — the
+			// "everything but me" rule. `skip: None` is the membership
+			// itself.
+			let scoped = |skip: Option<&str>| -> Option<bool> {
+				let kept = |plans: &[Judged], hits: &[Option<bool>]| Tally::of(plans, hits, skip);
+				let all = kept(&plan_all, &hits_all);
+				let any = kept(&plan_any, &hits_any);
+				let none = kept(&plan_none, &hits_none);
+				if all.n == 0 && any.n == 0 && none.n == 0 {
+					// Nothing left to say. A membership that says nothing at
+					// all means everything (the timeline starter's shape);
+					// one that only names folders means those folders.
+					return Some(membership.folders.is_empty() || in_folders);
+				}
+				// A group whose answer isn't knowable makes the whole
+				// membership unknowable for this record — never a quiet no.
+				if all.unknown {
+					return None;
+				}
+				let all_ok = !all.missed;
+				let any_ok = if any.n == 0 || any.hit {
+					true
+				} else if any.unknown {
+					return None;
+				} else {
+					false
+				};
+				let none_ok = if none.hit {
+					false
+				} else if none.unknown {
+					return None;
+				} else {
+					true
+				};
+				Some((all_ok && any_ok && none_ok) || in_folders)
+			};
+
+			let member = scoped(None);
+			match member {
+				Some(true) => {
+					total = total.map(|n| n + 1);
+					if let Some(u) = undated.as_mut() {
+						for clock in Clock::ALL {
+							if clock.of(&media, &local).is_none() {
+								*u.of_mut(clock) += 1;
+							}
+						}
+					}
+				},
+				Some(false) => {},
+				None => {
+					total = None;
+					undated = None;
+				},
+			}
+
+			for (i, c) in plan_cand.iter().enumerate() {
+				if counts[i].is_none() && adds[i].is_none() {
+					continue;
+				}
+				let inside = match (scoped(Some(c.dimension())), c.of(&media, &local)) {
+					(Some(a), Some(b)) => Some(a && b),
+					_ => None,
+				};
+				match inside {
+					Some(true) => {
+						counts[i] = counts[i].map(|n| n + 1);
+						// `add` is what this chip would let in that the
+						// question doesn't already hold.
+						match member {
+							Some(false) => adds[i] = adds[i].map(|n| n + 1),
+							Some(true) => {},
+							None => adds[i] = None,
+						}
+					},
+					Some(false) => {},
+					None => {
+						counts[i] = None;
+						adds[i] = None;
+					},
+				}
+			}
+
+			if let Some(stamps) = stamps.as_mut()
+				&& scoped(Some(DIM_DATE)) == Some(true)
+				&& let Some(ts) = hist_clock.of(&media, &local)
+			{
+				stamps.push(ts);
+			}
+		}
+
+		let unfinished = !reasons.is_empty();
+		Counts {
+			total,
+			counts: candidates
+				.iter()
+				.enumerate()
+				.map(|(i, f)| CandidateCount {
+					filter: f.clone(),
+					count: counts[i],
+					add: adds[i],
+				})
+				.collect(),
+			undated,
+			histogram: buckets
+				.map(|b| stamps.map(|stamps| Histogram::of(hist_clock, &stamps, b.n))),
+			whole: !unfinished,
+			reason: unfinished.then(|| reasons.join(" ")),
+		}
 	}
 
 	/// The counted bridge's migration (`docs/kurji.md`'s write-semantics
@@ -1330,7 +2856,9 @@ impl DB {
 				.iter()
 				.filter_map(|m| {
 					let m = m.read().unwrap();
-					(m.counted && !Filter::Arrival(Arrived::Drop).matches_local(&m)).then_some(m.id)
+					(m.counted
+						&& !Filter::Arrival(Arrived::Drop).matches_local(&m, &Local::default()))
+					.then_some(m.id)
 				})
 				.collect();
 			if hand_ids.is_empty() {
@@ -1441,6 +2969,8 @@ mod tests {
 			all_of: vec![Filter::DateRange {
 				from: Some(1_000),
 				to: None,
+				within: None,
+				clock: None,
 			}],
 			..Default::default()
 		};
@@ -1614,10 +3144,11 @@ mod tests {
 				shape: Shape::Flat,
 				name: NameScheme::Given,
 			},
+			Order::default(),
 		);
 		assert!(db.get_view(view.id, "mallory").is_none());
 		assert!(
-			db.edit_view(view.id, "mallory", Some("stolen".into()), None, None)
+			db.edit_view(view.id, "mallory", Some("stolen".into()), None, None, None)
 				.is_err()
 		);
 		assert!(db.delete_view(view.id, "mallory").is_err());
@@ -1640,6 +3171,7 @@ mod tests {
 				shape: Shape::Flat,
 				name: NameScheme::Given,
 			},
+			Order::default(),
 		);
 		assert!(!view.starter);
 		let edited = db
@@ -1651,6 +3183,7 @@ mod tests {
 					all_of: vec![Filter::Kind(KindFacet::Image)],
 					..Default::default()
 				}),
+				None,
 				None,
 			)
 			.unwrap();
@@ -1668,6 +3201,7 @@ mod tests {
 			name: "test".into(),
 			owner: "john".into(),
 			membership,
+			order: Order::default(),
 			layout: Layout {
 				shape: Shape::Flat,
 				name: NameScheme::Given,
@@ -1705,6 +3239,7 @@ mod tests {
 				..Default::default()
 			},
 			flat(Membership::default()).layout,
+			Order::default(),
 		);
 		let ask = no_ask();
 		assert!(
@@ -1743,6 +3278,7 @@ mod tests {
 				..Default::default()
 			},
 			flat(Membership::default()).layout,
+			Order::default(),
 		);
 		let ask = no_ask();
 
@@ -1801,10 +3337,13 @@ mod tests {
 				all_of: vec![Filter::DateRange {
 					from: Some(1_000),
 					to: None,
+					within: None,
+					clock: None,
 				}],
 				..Default::default()
 			},
 			flat(Membership::default()).layout,
+			Order::default(),
 		);
 		let (view, result) = db
 			.fence_view("john", view.id, &[id], &[], &no_tell())
@@ -1834,6 +3373,7 @@ mod tests {
 				..Default::default()
 			},
 			flat(Membership::default()).layout,
+			Order::default(),
 		);
 		let (_, result) = db
 			.fence_view("john", view.id, &[id], &[], &no_tell())
@@ -1861,6 +3401,7 @@ mod tests {
 				..Default::default()
 			},
 			flat(Membership::default()).layout,
+			Order::default(),
 		);
 		let (_, result) = db
 			.fence_view("john", view.id, &[id], &[], &no_tell())
@@ -1890,6 +3431,7 @@ mod tests {
 				..Default::default()
 			},
 			flat(Membership::default()).layout,
+			Order::default(),
 		);
 		let calls: std::cell::RefCell<Vec<(Vec<String>, Told)>> = Default::default();
 		let tell = |b3s: &[String], told: &Told| -> Result<(), String> {
@@ -1944,6 +3486,7 @@ mod tests {
 					..Default::default()
 				},
 				flat(Membership::default()).layout,
+				Order::default(),
 			);
 			let calls: std::cell::RefCell<Vec<Told>> = Default::default();
 			let tell = |_: &[String], told: &Told| -> Result<(), String> {
@@ -2018,6 +3561,7 @@ mod tests {
 					..Default::default()
 				},
 				flat(Membership::default()).layout,
+				Order::default(),
 			);
 			let calls: std::cell::RefCell<Vec<Told>> = Default::default();
 			let (_, result) = {
@@ -2076,6 +3620,7 @@ mod tests {
 				..Default::default()
 			},
 			flat(Membership::default()).layout,
+			Order::default(),
 		);
 		let (_, result) = db
 			.fence_view("john", view.id, &[id], &[], &no_tell())
@@ -2104,6 +3649,7 @@ mod tests {
 				..Default::default()
 			},
 			flat(Membership::default()).layout,
+			Order::default(),
 		);
 		let (_, result) = db
 			.fence_view("john", view.id, &[id], &[], &no_tell())
@@ -2121,6 +3667,7 @@ mod tests {
 			"mine".into(),
 			Membership::default(),
 			flat(Membership::default()).layout,
+			Order::default(),
 		);
 		assert!(
 			db.fence_view("mallory", view.id, &[], &[], &no_tell())
@@ -2142,6 +3689,7 @@ mod tests {
 			"mine".into(),
 			Membership::default(),
 			flat(Membership::default()).layout,
+			Order::default(),
 		);
 		let (_, result) = db
 			.fence_view("john", view.id, &[theirs], &[], &no_tell())
@@ -2262,10 +3810,13 @@ mod tests {
 				all_of: vec![Filter::DateRange {
 					from: Some(1_000),
 					to: None,
+					within: None,
+					clock: None,
 				}],
 				..Default::default()
 			},
 			flat(Membership::default()).layout,
+			Order::default(),
 		);
 		let edge = db.view_edge("john", &view, &no_ask()).unwrap();
 		assert_eq!(edge.in_, Some(1));
@@ -2304,6 +3855,7 @@ mod tests {
 				..Default::default()
 			},
 			flat(Membership::default()).layout,
+			Order::default(),
 		);
 		let ask = move |filters: &[Filter]| -> Result<BTreeSet<MediaId>, String> {
 			match filters {
@@ -2330,5 +3882,972 @@ mod tests {
 			Err("lanli didn't answer".into())
 		};
 		assert!(db.view_edge("john", &view, &ask).is_err());
+	}
+
+	// ── the grammar the builder wanted (2026-09-08) ─────────────────────
+
+	/// **The wire doesn't move.** Every spelling a view blob could hold
+	/// before this seam reads back as the same filter and means the same
+	/// thing — that is the whole of "an old view blob loads and means what
+	/// it meant", and it is what makes five new variants safe to add.
+	#[test]
+	fn every_old_wire_spelling_still_loads_and_means_what_it_meant() {
+		let old = serde_json::json!([
+			{"type": "kind", "value": "image"},
+			{"type": "kind", "value": "other"},
+			{"type": "date_range", "value": {"from": 1000, "to": 2000}},
+			{"type": "arrival", "value": "drop"},
+			{"type": "batch", "value": "b1"},
+			{"type": "label", "value": "dog"},
+			{"type": "person", "value": "rosa"},
+			{"type": "event", "value": "wedding"},
+			{"type": "text", "value": "cake"},
+		]);
+		let read: Vec<Filter> = serde_json::from_value(old.clone()).unwrap();
+		assert_eq!(read, vec![
+			Filter::Kind(KindFacet::Image),
+			Filter::Kind(KindFacet::Other),
+			Filter::DateRange {
+				from: Some(1000),
+				to: Some(2000),
+				within: None,
+				clock: None,
+			},
+			Filter::Arrival(Arrived::Drop),
+			Filter::Batch("b1".into()),
+			Filter::Label("dog".into()),
+			Filter::Person("rosa".into()),
+			Filter::Event("wedding".into()),
+			Filter::Text("cake".into()),
+		]);
+		// …and back out unchanged: a bare word stays a bare word, and the
+		// two new date keys never appear unless someone set them.
+		assert_eq!(serde_json::to_value(&read).unwrap(), old);
+
+		// The layout's old spellings, likewise.
+		for (wire, shape) in [
+			("\"flat\"", Shape::Flat),
+			("\"by-date\"", Shape::ByDate),
+			("\"by-person\"", Shape::ByPerson),
+			("\"by-kind\"", Shape::ByKind),
+			("{\"group-by\":\"dog\"}", Shape::GroupBy("dog".into())),
+		] {
+			let read: Shape = serde_json::from_str(wire).unwrap();
+			assert_eq!(read, shape, "{wire}");
+			assert_eq!(serde_json::to_string(&read).unwrap(), wire);
+		}
+
+		// A view with no `order` at all is `newest`, which is what every
+		// view was before the field existed.
+		let view: View = serde_json::from_value(serde_json::json!({
+			"id": ViewId::default(), "name": "old", "owner": "john",
+			"membership": {}, "layout": {"shape": "flat", "name": "given"},
+			"created": 1,
+		}))
+		.unwrap();
+		assert_eq!(view.order, Order::Newest);
+	}
+
+	/// **The forward-compat rule** (`docs/kurji.md`): a filter type this
+	/// build doesn't know reads as [`Filter::Unknown`], never resolves
+	/// vacuously true, and answers honest-absent — it does not quietly
+	/// match everything, and it does not take its view down.
+	#[test]
+	fn an_unknown_filter_type_is_honestly_absent_never_vacuously_true() {
+		let raw = serde_json::json!({"type": "hologram", "value": {"seed": 7}});
+		let f: Filter = serde_json::from_value(raw.clone()).unwrap();
+		assert_eq!(f, Filter::Unknown(raw.clone()));
+		assert!(f.unreadable().is_some(), "it says why, in a sentence");
+		assert_eq!(
+			serde_json::to_value(&f).unwrap(),
+			raw,
+			"and it goes back to disk exactly as it came — an older box \
+			 passing a newer view through costs a person nothing"
+		);
+
+		let mut db = test_db();
+		db.add(media(1, None, None), "john".into());
+		let membership = Membership {
+			all_of: vec![f],
+			..Default::default()
+		};
+		let err = db
+			.resolve_membership("john", &membership, &no_ask())
+			.expect_err("honest-absent, not a silent everything");
+		assert!(err.contains("newer Talebox"), "{err}");
+	}
+
+	/// The same rule one level down: an unrecognized **value** inside a
+	/// filter type this build does know — a ninth kind, a fourth clock, a
+	/// window nobody named yet — is unreadable too, never a quiet "no".
+	#[test]
+	fn an_unknown_value_inside_a_known_filter_is_unreadable_too() {
+		let cases = [
+			serde_json::json!({"type": "kind", "value": "hologram"}),
+			serde_json::json!({"type": "date_range", "value": {"clock": "sundial"}}),
+			serde_json::json!({"type": "date_range", "value": {"within": "45d"}}),
+			serde_json::json!({"type": "label", "value": {"name": "dog", "min": "sure"}}),
+			serde_json::json!({"type": "shelf", "value": "attic"}),
+		];
+		for case in cases {
+			let f: Filter = serde_json::from_value(case.clone()).unwrap();
+			assert!(f.unreadable().is_some(), "{case} should be unreadable");
+			assert!(
+				!f.matches_local(&media(1, None, Some(1_000)), &Local::now()),
+				"{case} must never be vacuously true"
+			);
+		}
+	}
+
+	/// A shape a newer box wrote degrades to `flat` and says so — a layout
+	/// is a render, so degrading is honest, and it must never cost the
+	/// view.
+	#[test]
+	fn an_unknown_shape_degrades_to_flat() {
+		let s: Shape = serde_json::from_str("\"spiral\"").unwrap();
+		assert_eq!(s, Shape::Unknown);
+		assert_eq!(s.degraded(), Shape::Flat);
+		let s: Shape = serde_json::from_str("{\"cluster-by\":\"dog\"}").unwrap();
+		assert_eq!(s.degraded(), Shape::Flat);
+		// …and `tree` is a shape now.
+		let s: Shape = serde_json::from_str("\"tree\"").unwrap();
+		assert_eq!(s, Shape::Tree);
+		assert_eq!(serde_json::to_string(&s).unwrap(), "\"tree\"");
+		// An order likewise: unknown falls back to newest, never refuses.
+		let o: Order = serde_json::from_str("\"oldest\"").unwrap();
+		assert_eq!(o.degraded(), Order::Newest);
+	}
+
+	/// **Item 1: a window has to roll.** The `recent arrivals` starter is
+	/// minted with a relative bound, so the same view answers differently
+	/// as time passes — a standing question, not a snapshot of the day it
+	/// was made.
+	#[test]
+	fn a_rolling_window_re_evaluates_as_time_passes() {
+		let mut db = test_db();
+		let day = 24 * 60 * 60;
+		let now = get_secs();
+		let recent = db
+			.add(media(1, None, Some((now - 5 * day) as i64)), "john".into())
+			.read()
+			.unwrap()
+			.id;
+		db.add(
+			media(2, None, Some((now - 200 * day) as i64)),
+			"john".into(),
+		);
+		db.ensure_starters("john");
+		let view = db
+			.views_of("john")
+			.into_iter()
+			.find(|v| v.name == "recent arrivals")
+			.expect("the starter mints");
+		assert_eq!(
+			view.membership.all_of,
+			vec![Filter::DateRange {
+				from: None,
+				to: None,
+				within: Some(Window::D30),
+				clock: None,
+			}],
+			"minted rolling, not frozen"
+		);
+		let ids = db
+			.resolve_membership("john", &view.membership, &no_ask())
+			.unwrap();
+		assert_eq!(ids, [recent].into(), "the last 30 days, right now");
+
+		// Move the clock forward a year and the *same* stored view answers
+		// differently — which a frozen `from` could never do.
+		let f = &view.membership.all_of[0];
+		let later = Local {
+			now: now + 365 * day,
+			..Local::now()
+		};
+		let m = db.get(recent).unwrap();
+		assert!(
+			!f.matches_local(&m.read().unwrap(), &later),
+			"a year on, five-days-ago is not in the last 30 days"
+		);
+	}
+
+	/// …and the migration that gets an old box there: a **starter** frozen
+	/// at `now - 30 days` starts rolling, and a person's own absolute range
+	/// is left exactly alone. Rewriting that one would be answering a
+	/// question they didn't ask.
+	#[test]
+	fn the_rolling_migration_touches_starters_and_nothing_else() {
+		let mut db = test_db();
+		db.ensure_starters("john");
+		// Freeze it back, the way a box minted before this seam has it.
+		let mut frozen = db
+			.views_of("john")
+			.into_iter()
+			.find(|v| v.name == "recent arrivals")
+			.unwrap();
+		frozen.membership = Membership {
+			all_of: vec![Filter::DateRange {
+				from: Some(1_000),
+				to: None,
+				within: None,
+				clock: None,
+			}],
+			..Default::default()
+		};
+		db.persist_view(&frozen);
+		// A hand-made view of the person's own, with the same shape and
+		// even the same name — but not a starter.
+		let mine = db.create_view(
+			"john".into(),
+			"recent arrivals".into(),
+			frozen.membership.clone(),
+			flat(Membership::default()).layout,
+			Order::default(),
+		);
+
+		db.migrate_rolling_starters();
+
+		let after = db.get_view(frozen.id, "john").unwrap();
+		assert_eq!(
+			after.membership.all_of,
+			vec![Filter::DateRange {
+				from: None,
+				to: None,
+				within: Some(Window::D30),
+				clock: None,
+			}],
+			"the starter rolls now"
+		);
+		assert_eq!(
+			db.get_view(mine.id, "john").unwrap().membership,
+			frozen.membership,
+			"a person's own range is their question — untouched"
+		);
+	}
+
+	/// **Item 2: a date filter names its clock.** `taken` is absent on
+	/// about half a real corpus; `created` is always there; `mtime` is what
+	/// the machine said. The filter carries which one it means, and an
+	/// absent clock is `taken` — exactly what every blob written before
+	/// this field meant.
+	#[test]
+	fn a_date_range_answers_the_clock_it_names() {
+		let mut db = test_db();
+		let mut undated = media(1, None, None);
+		undated.created = 5_000;
+		let undated = db.add(undated, "john".into()).read().unwrap().id;
+		let mut dated = media(2, None, Some(1_500));
+		dated.created = 9_000;
+		let dated = db.add(dated, "john".into()).read().unwrap().id;
+		// One of them sits in a machine's tree, with an mtime on it.
+		let b3 = db.get(undated).unwrap().read().unwrap().meta.b3().unwrap();
+		let dir = db
+			.tree_mut()
+			.ensure_path(tree::Tree::root(), ["hosts", "laptop"], "john")
+			.unwrap();
+		db.tree_mut()
+			.upsert(
+				dir,
+				"notes.txt",
+				Stat {
+					kind: EntryKind::File,
+					blob: Some(b3),
+					size: 1,
+					mtime: 7_000 * 1_000_000_000,
+				},
+				"john",
+			)
+			.unwrap();
+
+		let ask_for = |clock: Option<Clock>, from: u64, to: u64| {
+			let membership = Membership {
+				all_of: vec![Filter::DateRange {
+					from: Some(from),
+					to: Some(to),
+					within: None,
+					clock,
+				}],
+				..Default::default()
+			};
+			db.resolve_membership("john", &membership, &no_ask())
+				.unwrap()
+		};
+		assert_eq!(
+			ask_for(None, 1_000, 2_000),
+			[dated].into(),
+			"no clock named is `taken`, exactly as before"
+		);
+		assert_eq!(ask_for(Some(Clock::Taken), 1_000, 2_000), [dated].into());
+		let born = db.get(undated).unwrap().read().unwrap().created;
+		assert_eq!(
+			ask_for(Some(Clock::Created), born, born),
+			[undated, dated].into(),
+			"created is always there — the undated one is findable by it"
+		);
+		assert_eq!(
+			ask_for(Some(Clock::Mtime), 6_000, 8_000),
+			[undated].into(),
+			"the machine's own word, off the tree entry"
+		);
+	}
+
+	/// …and the cost of each clock is **reported**, not silently a "no".
+	/// This is the whole of item 2's complaint: `matches_local` answering
+	/// `false` for an absent date is right, and leaving it at that is not.
+	#[test]
+	fn the_undated_are_counted_not_silently_dropped() {
+		let mut db = test_db();
+		db.add(media(1, None, None), "john".into());
+		db.add(media(2, None, None), "john".into());
+		db.add(media(3, None, Some(1_500)), "john".into());
+		let counts = db.view_counts("john", &Membership::default(), &[], None, &no_ask());
+		assert_eq!(counts.total, Some(3));
+		let undated = counts.undated.expect("the cost line is always answered");
+		assert_eq!(undated.taken, 2, "two of them have no taken date");
+		assert_eq!(undated.created, 0, "this box wrote them; it knows when");
+		assert_eq!(undated.mtime, 3, "no machine ever named these bytes");
+		assert!(counts.whole);
+	}
+
+	/// **Item 3: a machine filter.** The tree already keys every ingested
+	/// path under `hosts/<machine>/`, and "all my downloads from every
+	/// machine" was unsayable without this.
+	#[test]
+	fn a_machine_filter_answers_off_the_hosts_tree() {
+		let mut db = test_db();
+		let laptop = db
+			.add(media(1, None, None), "john".into())
+			.read()
+			.unwrap()
+			.id;
+		let desktop = db
+			.add(media(2, None, None), "john".into())
+			.read()
+			.unwrap()
+			.id;
+		db.add(media(3, None, None), "john".into()); // never on a machine
+		for (id, machine) in [(laptop, "laptop"), (desktop, "desktop")] {
+			let b3 = db.get(id).unwrap().read().unwrap().meta.b3().unwrap();
+			let dir = db
+				.tree_mut()
+				.ensure_path(tree::Tree::root(), ["hosts", machine, "Downloads"], "john")
+				.unwrap();
+			db.tree_mut()
+				.upsert(
+					dir,
+					"a.bin",
+					Stat {
+						kind: EntryKind::File,
+						blob: Some(b3),
+						size: 1,
+						mtime: 1,
+					},
+					"john",
+				)
+				.unwrap();
+		}
+		let ids = db
+			.resolve_membership(
+				"john",
+				&Membership {
+					all_of: vec![Filter::Machine("laptop".into())],
+					..Default::default()
+				},
+				&no_ask(),
+			)
+			.unwrap();
+		assert_eq!(ids, [laptop].into());
+		// A machine nobody has answers nothing, not everything.
+		let ids = db
+			.resolve_membership(
+				"john",
+				&Membership {
+					all_of: vec![Filter::Machine("phone".into())],
+					..Default::default()
+				},
+				&no_ask(),
+			)
+			.unwrap();
+		assert!(ids.is_empty());
+	}
+
+	/// **Item 4: eight kinds, not five.** Text, archive and code used to
+	/// collapse into "other files" — the biggest, blindest pile on any
+	/// machine with a checkout on it. `Other` still means *other*.
+	#[test]
+	fn the_eight_kinds_split_text_archive_and_code_out_of_other() {
+		let named = |id: u64, name: &str, mime: &str| {
+			let mut m = media(id, None, None);
+			m.name = name.into();
+			m.meta._type = mime.into();
+			m
+		};
+		let cases = [
+			(named(1, "a.jpg", "image/jpeg"), KindFacet::Image),
+			(named(2, "b.mp4", "video/mp4"), KindFacet::Video),
+			(named(3, "c.mp3", "audio/mpeg"), KindFacet::Audio),
+			(named(4, "d.pdf", "application/pdf"), KindFacet::Document),
+			(named(5, "e.md", ""), KindFacet::Text),
+			(named(6, "f.zip", "application/zip"), KindFacet::Archive),
+			(named(7, "g.rs", ""), KindFacet::Code),
+			(
+				named(8, "h.bin", "application/octet-stream"),
+				KindFacet::Other,
+			),
+		];
+		for (m, want) in &cases {
+			assert_eq!(KindFacet::of(m), *want, "{}", m.name);
+			assert!(want.matches(m));
+			// …and exactly one of the eight claims it.
+			let claimed: Vec<KindFacet> = [
+				KindFacet::Image,
+				KindFacet::Video,
+				KindFacet::Audio,
+				KindFacet::Document,
+				KindFacet::Text,
+				KindFacet::Archive,
+				KindFacet::Code,
+				KindFacet::Other,
+			]
+			.into_iter()
+			.filter(|k| k.matches(m))
+			.collect();
+			assert_eq!(claimed, vec![*want], "{}", m.name);
+		}
+		// The wire words are the same eight lanli files them under.
+		assert_eq!(serde_json::to_string(&KindFacet::Code).unwrap(), "\"code\"");
+	}
+
+	/// **Item 8: the floor rides the filter.** No floor named is today's
+	/// behaviour, and the wire for one is the bare word it always was.
+	#[test]
+	fn a_scored_filter_carries_its_floor_and_keeps_the_old_wire() {
+		let bare = Filter::Label("dog".into());
+		assert_eq!(bare.min(), None);
+		assert_eq!(bare.floor(), Detent::Likely.floor());
+		assert_eq!(
+			serde_json::to_value(&bare).unwrap(),
+			serde_json::json!({"type": "label", "value": "dog"}),
+			"a filter with no floor writes exactly what it always wrote"
+		);
+		let tuned = Filter::Label(Scored {
+			name: "dog".into(),
+			min: Some(Detent::Maybe),
+		});
+		assert_eq!(
+			serde_json::to_value(&tuned).unwrap(),
+			serde_json::json!({"type": "label", "value": {"name": "dog", "min": "maybe"}})
+		);
+		let back: Filter = serde_json::from_value(serde_json::json!(
+			{"type": "label", "value": {"name": "dog", "min": "certain"}}
+		))
+		.unwrap();
+		assert_eq!(back.min(), Some(Detent::Certain));
+		assert_eq!(back.floor(), 0.80);
+
+		// And the floor is what decides membership, applied on the way
+		// out of lanli's answer — never shown to anyone as a number.
+		let a: MediaId = 1u64.into();
+		let b: MediaId = 2u64.into();
+		let answers: MeaningAnswers = vec![(
+			back.clone(),
+			[(a, 0.95f32), (b, 0.61f32)].into_iter().collect(),
+		)];
+		let read = answered(&answers);
+		assert_eq!(
+			read(std::slice::from_ref(&back)).unwrap(),
+			[a].into(),
+			"`certain` leaves the 0.61 behind"
+		);
+		let loose = Filter::Label(Scored {
+			name: "dog".into(),
+			min: Some(Detent::Maybe),
+		});
+		let answers: MeaningAnswers = vec![(
+			loose.clone(),
+			[(a, 0.95f32), (b, 0.61f32)].into_iter().collect(),
+		)];
+		assert_eq!(
+			answered(&answers)(std::slice::from_ref(&loose)).unwrap(),
+			[a, b].into()
+		);
+	}
+
+	/// A shelf is lanli's judgment, not a local fact — so it goes out on
+	/// the meaning wire like the quartet, and it carries the floor the
+	/// person asked for. lanli's index cuts at its own default otherwise,
+	/// and a `maybe` that never reached it would find nothing to loosen.
+	#[test]
+	fn the_meaning_wire_names_the_shelf_and_carries_the_floor() {
+		let shelf = Filter::Shelf(ShelfFacet::Tuck.into());
+		assert!(!shelf.is_local(), "a judgment is lanli's, never local");
+		assert_eq!(shelf.meaning_wire(), serde_json::json!({"shelf": "tuck"}));
+		// A machine is a *fact* about the tree, and stays here.
+		assert!(Filter::Machine("laptop".into()).is_local());
+
+		assert_eq!(
+			Filter::Label("dog".into()).meaning_wire(),
+			serde_json::json!({"label": "dog"}),
+			"a filter nobody tuned sends exactly the wire it always sent"
+		);
+		let tuned = Filter::Label(Scored {
+			name: "dog".into(),
+			min: Some(Detent::Maybe),
+		});
+		let wire = tuned.meaning_wire();
+		assert_eq!(wire["label"], "dog");
+		assert_eq!(wire["min"].as_f64().unwrap() as f32, Detent::Maybe.floor());
+	}
+
+	/// **Item 9: order is part of the question, and it is not the gate.**
+	/// It rides the view, it is remembered, and it changes *nothing* about
+	/// who is a member — the membership reducer never sees it.
+	#[test]
+	fn order_rides_the_view_and_never_moves_the_membership() {
+		let mut db = test_db();
+		db.add(media(1, Some(Arrival::dropped("b1")), None), "john".into());
+		db.add(media(2, Some(Arrival::ingested("r1")), None), "john".into());
+		let membership = Membership {
+			all_of: vec![Filter::Arrival(Arrived::Drop)],
+			..Default::default()
+		};
+		let newest = db.create_view(
+			"john".into(),
+			"n".into(),
+			membership.clone(),
+			flat(Membership::default()).layout,
+			Order::Newest,
+		);
+		let closest = db.create_view(
+			"john".into(),
+			"c".into(),
+			membership,
+			flat(Membership::default()).layout,
+			Order::Closest,
+		);
+		assert_eq!(
+			db.resolve_view("john", &newest, &no_ask()).unwrap(),
+			db.resolve_view("john", &closest, &no_ask()).unwrap(),
+			"the order is not the gate"
+		);
+		// …and with nothing to be close to, closest is *disabled*, not
+		// silently the same as newest.
+		assert!(!closest.can_order_closest());
+		assert_eq!(closest.effective_order(), Order::Newest);
+		let scored = flat(Membership {
+			all_of: vec![Filter::Label("dog".into())],
+			..Default::default()
+		});
+		assert!(scored.can_order_closest(), "a scored filter is a direction");
+		// It survives a round trip through the wire, like every other part
+		// of the question.
+		let back: View =
+			serde_json::from_value(serde_json::to_value(&closest).unwrap()).unwrap();
+		assert_eq!(back.order, Order::Closest);
+	}
+
+	// ── the counts door (item 6) ────────────────────────────────────────
+
+	/// **The rule that makes a rail of sixty chips honest**: a candidate's
+	/// count is scoped to every dimension *but its own*. Tapping "photos"
+	/// must not shrink what the other kind chips say they would leave
+	/// standing — otherwise every chip in the dimension you just picked
+	/// reads zero, and the rail dies.
+	#[test]
+	fn a_chips_count_excludes_its_own_dimension() {
+		let mut db = test_db();
+		let img = |id: u64, taken: i64| {
+			let mut m = media(id, None, Some(taken));
+			m.name = format!("{id}.jpg");
+			m.meta._type = "image/jpeg".into();
+			m
+		};
+		let doc = |id: u64, taken: i64| {
+			let mut m = media(id, None, Some(taken));
+			m.name = format!("{id}.pdf");
+			m.meta._type = "application/pdf".into();
+			m
+		};
+		db.add(img(1, 1_000), "john".into());
+		db.add(img(2, 5_000), "john".into());
+		db.add(doc(3, 1_000), "john".into());
+		db.add(doc(4, 5_000), "john".into());
+
+		// The question so far: photos, from the early window.
+		let membership = Membership {
+			all_of: vec![Filter::Kind(KindFacet::Image), Filter::DateRange {
+				from: Some(0),
+				to: Some(2_000),
+				within: None,
+				clock: None,
+			}],
+			..Default::default()
+		};
+		let candidates = vec![
+			Filter::Kind(KindFacet::Image),
+			Filter::Kind(KindFacet::Document),
+			Filter::DateRange {
+				from: Some(4_000),
+				to: Some(6_000),
+				within: None,
+				clock: None,
+			},
+		];
+		let counts = db.view_counts("john", &membership, &candidates, None, &no_ask());
+		assert_eq!(counts.total, Some(1), "one early photo");
+		assert_eq!(
+			counts.total,
+			Some(
+				db.resolve_membership("john", &membership, &no_ask())
+					.unwrap()
+					.len()
+			),
+			"`total` is the membership's own count — the same number the view's own \
+			 door answers, or the rail is priced against a different question"
+		);
+		assert!(counts.whole);
+		let by = |i: usize| (counts.counts[i].count, counts.counts[i].add);
+		assert_eq!(
+			by(0),
+			(Some(1), Some(0)),
+			"the chip already in the question counts its own share, and adds nothing"
+		);
+		assert_eq!(
+			by(1),
+			(Some(1), Some(1)),
+			"the *other* kind chip is priced with the kind filter lifted out — the \
+			 early document — and it would let one new thing in"
+		);
+		assert_eq!(
+			by(2),
+			(Some(1), Some(1)),
+			"the other date window, with the date filter lifted out: the late photo"
+		);
+	}
+
+	/// The same door, over a whole-corpus question: with nothing asked
+	/// yet, every chip prices against everything.
+	#[test]
+	fn an_empty_membership_prices_every_chip_against_everything() {
+		let mut db = test_db();
+		db.add(media(1, Some(Arrival::dropped("b1")), None), "john".into());
+		db.add(media(2, Some(Arrival::ingested("r1")), None), "john".into());
+		db.add(media(3, Some(Arrival::ingested("r1")), None), "john".into());
+		let candidates = vec![
+			Filter::Arrival(Arrived::Drop),
+			Filter::Arrival(Arrived::Ingest),
+			Filter::Batch("r1".into()),
+		];
+		let counts =
+			db.view_counts("john", &Membership::default(), &candidates, None, &no_ask());
+		assert_eq!(counts.total, Some(3));
+		assert_eq!(counts.counts[0].count, Some(1));
+		assert_eq!(counts.counts[1].count, Some(2));
+		assert_eq!(counts.counts[2].count, Some(2));
+		// Nothing is excluded yet, so no chip *adds* anything.
+		assert!(counts.counts.iter().all(|c| c.add == Some(0)));
+	}
+
+	/// **No door answers `0` where the truth is "I couldn't ask."** One
+	/// candidate lanli can't answer goes `null` with a reason; the rest of
+	/// the rail still answers.
+	#[test]
+	fn a_candidate_lanli_cant_answer_is_null_not_zero() {
+		let mut db = test_db();
+		db.add(media(1, Some(Arrival::dropped("b1")), None), "john".into());
+		let candidates = vec![Filter::Arrival(Arrived::Drop), Filter::Label("dog".into())];
+		let ask = |asked: &[Filter]| -> Result<BTreeSet<MediaId>, String> {
+			match asked {
+				[Filter::Label(_)] => Err("lanli didn't answer".into()),
+				_ => Ok(BTreeSet::new()),
+			}
+		};
+		let counts = db.view_counts("john", &Membership::default(), &candidates, None, &ask);
+		assert_eq!(counts.total, Some(1));
+		assert_eq!(counts.counts[0].count, Some(1));
+		assert_eq!(
+			counts.counts[1].count, None,
+			"never a 0 standing in for a question nobody could ask"
+		);
+		assert!(!counts.whole);
+		assert!(counts.reason.is_some());
+	}
+
+	/// …and the rail stays useful when the *question* is the part that
+	/// went dark. A chip whose own dimension holds the unanswerable filter
+	/// lifts it out and is priced anyway — one question nobody could
+	/// answer must not take sixty chips down with it.
+	#[test]
+	fn one_dark_filter_doesnt_take_the_whole_rail_with_it() {
+		let mut db = test_db();
+		let dropped = db
+			.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
+			.read()
+			.unwrap()
+			.id;
+		db.add(media(2, Some(Arrival::ingested("r1")), None), "john".into());
+		// The question asks two things; only one of them can be answered.
+		let membership = Membership {
+			all_of: vec![Filter::Label("dog".into()), Filter::Arrival(Arrived::Drop)],
+			..Default::default()
+		};
+		let candidates = vec![
+			Filter::Label("cat".into()),
+			Filter::Arrival(Arrived::Ingest),
+		];
+		let ask = |asked: &[Filter]| -> Result<BTreeSet<MediaId>, String> {
+			match asked {
+				[Filter::Label(s)] if s == "dog" => Err("lanli didn't answer".into()),
+				[Filter::Label(s)] if s == "cat" => Ok([dropped].into()),
+				_ => Ok(BTreeSet::new()),
+			}
+		};
+		let counts = db.view_counts("john", &membership, &candidates, None, &ask);
+		assert_eq!(counts.total, None, "the question itself can't be answered");
+		assert_eq!(
+			counts.counts[0].count,
+			Some(1),
+			"the cat chip lifts *label* out — what's left is the hand drop, and cat \
+			 holds it, so it is priced"
+		);
+		assert_eq!(
+			counts.counts[0].add, None,
+			"…but what it would *add* needs the question answered, and it isn't"
+		);
+		assert_eq!(
+			counts.counts[1].count, None,
+			"an arrival chip is scoped by *arrival*, so the dark label filter is \
+			 still in its question and it still can't be priced"
+		);
+		assert!(!counts.whole);
+		assert!(counts.reason.is_some());
+	}
+
+	/// The When strip's shape, scoped like a date candidate: the date
+	/// filters lifted out, so the strip shows what the *rest* of the
+	/// question left standing.
+	#[test]
+	fn the_histogram_is_scoped_like_a_date_candidate() {
+		let mut db = test_db();
+		for (id, ts) in [(1u64, 0i64), (2, 50), (3, 99)] {
+			db.add(media(id, None, Some(ts)), "john".into());
+		}
+		let membership = Membership {
+			all_of: vec![Filter::DateRange {
+				from: Some(0),
+				to: Some(10),
+				within: None,
+				clock: None,
+			}],
+			..Default::default()
+		};
+		let counts = db.view_counts(
+			"john",
+			&membership,
+			&[],
+			Some(Buckets {
+				clock: Clock::Taken,
+				n: 2,
+			}),
+			&no_ask(),
+		);
+		assert_eq!(counts.total, Some(1), "the membership itself is narrow");
+		let hist = counts
+			.histogram
+			.expect("asked for")
+			.expect("and answerable");
+		assert_eq!((hist.from, hist.to), (0, 99), "all three, not just the one");
+		assert_eq!(hist.buckets, vec![1, 2], "0 low, 50 and 99 high");
+	}
+
+	// ── the fence, one row per new filter ───────────────────────────────
+
+	/// A machine, a clock and a kind are facts about how bytes arrived and
+	/// what they are — a drop can't rewrite them, and each refusal names
+	/// the door that works. A shelf is a judgment, so it is tellable. And
+	/// a **drag-out always works**, for every one of them.
+	#[test]
+	fn the_new_filters_take_their_row_on_the_write_semantics_table() {
+		let refuse_for = |membership: Membership| -> String {
+			let mut db = test_db();
+			let id = db
+				.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
+				.read()
+				.unwrap()
+				.id;
+			let view = db.create_view(
+				"john".into(),
+				"v".into(),
+				membership,
+				flat(Membership::default()).layout,
+				Order::default(),
+			);
+			let (_, result) = db
+				.fence_view("john", view.id, &[id], &[], &no_tell())
+				.unwrap();
+			assert!(result.added.is_empty(), "this one must refuse");
+			result.refused[0].why.clone()
+		};
+
+		let machine = refuse_for(Membership {
+			all_of: vec![Filter::Machine("old-laptop".into())],
+			..Default::default()
+		});
+		assert!(machine.contains("old-laptop"), "{machine}");
+		assert!(machine.contains("Copy it there"), "{machine}");
+
+		let mtime = refuse_for(Membership {
+			all_of: vec![Filter::DateRange {
+				from: Some(1),
+				to: Some(2),
+				within: None,
+				clock: Some(Clock::Mtime),
+			}],
+			..Default::default()
+		});
+		assert!(mtime.contains("machine last wrote it"), "{mtime}");
+		assert!(
+			mtime.contains("taken date"),
+			"it names the clock that works"
+		);
+
+		let created = refuse_for(Membership {
+			all_of: vec![Filter::DateRange {
+				from: Some(1),
+				to: Some(2),
+				within: None,
+				clock: Some(Clock::Created),
+			}],
+			..Default::default()
+		});
+		assert!(created.contains("first saw it"), "{created}");
+
+		let code = refuse_for(Membership {
+			all_of: vec![Filter::Kind(KindFacet::Code)],
+			..Default::default()
+		});
+		assert!(code.contains("this view is code"), "{code}");
+
+		let near = refuse_for(Membership {
+			all_of: vec![Filter::Near {
+				seed: Seed::Word("research".into()),
+				threshold: None,
+			}],
+			..Default::default()
+		});
+		assert!(near.contains("Like this"), "{near}");
+
+		let unknown = refuse_for(Membership {
+			all_of: vec![Filter::Unknown(serde_json::json!({"type": "hologram"}))],
+			..Default::default()
+		});
+		assert!(unknown.contains("newer Talebox"), "{unknown}");
+
+		// A rolling window refuses exactly like an absolute one does.
+		let rolling = refuse_for(Membership {
+			all_of: vec![Filter::DateRange {
+				from: None,
+				to: None,
+				within: Some(Window::D30),
+				clock: None,
+			}],
+			..Default::default()
+		});
+		assert_eq!(
+			rolling,
+			"I don't know when this is from. Give it a date and it lands."
+		);
+	}
+
+	/// A shelf is a judgment, so a drop into one is a told — the same row
+	/// a label sits on, and it rides across structured so a box with no
+	/// model agrees with the view.
+	#[test]
+	fn a_shelf_drop_is_a_told_because_a_shelf_is_a_judgment() {
+		let mut db = test_db();
+		let id = db
+			.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
+			.read()
+			.unwrap()
+			.id;
+		let view = db.create_view(
+			"john".into(),
+			"tucked".into(),
+			Membership {
+				all_of: vec![Filter::Shelf(ShelfFacet::Tuck.into())],
+				..Default::default()
+			},
+			flat(Membership::default()).layout,
+			Order::default(),
+		);
+		let calls: std::cell::RefCell<Vec<Told>> = Default::default();
+		let tell = |_: &[String], told: &Told| -> Result<(), String> {
+			calls.borrow_mut().push(told.clone());
+			Ok(())
+		};
+		let (_, result) = db.fence_view("john", view.id, &[id], &[], &tell).unwrap();
+		assert_eq!(result.added, vec![id], "{:?}", result.refused);
+		let told = calls.borrow()[0].clone();
+		assert_eq!(told.text, "This belongs on the tuck shelf.");
+		assert_eq!(told.label.as_deref(), Some("tuck"));
+	}
+
+	/// **A drag-out always works, for every filter kind, always** — the
+	/// seam's invariant, re-checked against every filter this seam added.
+	/// A view someone can't take something out of is a view that lies.
+	#[test]
+	fn a_drag_out_works_for_every_new_filter_kind_too() {
+		for membership in [
+			Membership {
+				all_of: vec![Filter::Machine("laptop".into())],
+				..Default::default()
+			},
+			Membership {
+				all_of: vec![Filter::Shelf(ShelfFacet::Keep.into())],
+				..Default::default()
+			},
+			Membership {
+				all_of: vec![Filter::Near {
+					seed: Seed::Item(1u64.into()),
+					threshold: Some(0.5),
+				}],
+				..Default::default()
+			},
+			Membership {
+				all_of: vec![Filter::Unknown(serde_json::json!({"type": "hologram"}))],
+				..Default::default()
+			},
+			Membership {
+				all_of: vec![Filter::DateRange {
+					from: None,
+					to: None,
+					within: Some(Window::D7),
+					clock: Some(Clock::Mtime),
+				}],
+				..Default::default()
+			},
+		] {
+			let mut db = test_db();
+			let id = db
+				.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
+				.read()
+				.unwrap()
+				.id;
+			let view = db.create_view(
+				"john".into(),
+				"v".into(),
+				membership.clone(),
+				flat(Membership::default()).layout,
+				Order::default(),
+			);
+			let (view, result) = db
+				.fence_view("john", view.id, &[], &[id], &no_tell())
+				.unwrap();
+			assert!(
+				result.refused.is_empty(),
+				"a drag-out never refuses: {membership:?}"
+			);
+			assert_eq!(view.fence.out, vec![id], "{membership:?}");
+		}
 	}
 }

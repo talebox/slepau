@@ -9,6 +9,10 @@ edition.workspace = true
 [dependencies]
 auth = { path = "../auth" }
 common.workspace = true
+# The eight kinds, decided in one place (docs/kurji.md, item 4): kurji's
+# `KindFacet` and lanli's `kind_of` both call `smuni::rules::kind_of_parts`,
+# so a `code` view here means what `kind/code` means over there.
+smuni.workspace = true
 axum = { workspace = true, features = ["multipart"] }
 axum-extra.workspace = true
 tokio.workspace = true

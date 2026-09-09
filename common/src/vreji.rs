@@ -2,16 +2,16 @@ use std::{
 	net::{IpAddr, Ipv4Addr},
 	sync::{
 		Arc, OnceLock,
-		atomic::{AtomicBool, Ordering},
+		atomic::{AtomicBool, AtomicU64, Ordering},
 	},
 };
 
-use chrono::Utc;
-use log::error;
+use chrono::{NaiveDateTime, Utc};
+use log::{error, warn};
 use pool::release::version_number;
 use serde::Serialize;
 use sonnerie::{CreateTx, Record, RecordBuilder, WriteFailure, record};
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::{self, Receiver, Sender};
 
 use crate::proquint::Proquint;
 
@@ -170,14 +170,24 @@ impl RecordValues {
 	}
 }
 
-/// A single record write, boxed so it can cross to the writer task.
-type LogWrite = Box<dyn FnOnce(&mut CreateTx) -> Result<(), WriteFailure> + Send>;
-/// Jobs are (key, write); the key is needed to keep records
+/// A single record write, boxed so it can cross to the writer task. The
+/// timestamp is an argument, not a capture, so [`order_batch`] can nudge
+/// it — sonnerie refuses a same-key time that isn't strictly increasing.
+type LogWrite =
+	Box<dyn FnOnce(&mut CreateTx, NaiveDateTime) -> Result<(), WriteFailure> + Send>;
+/// Jobs are (key, time, write); key and enqueue-time keep records
 /// ordered within a batched transaction.
-type LogJob = (String, LogWrite);
+type LogJob = (String, NaiveDateTime, LogWrite);
 
-static WRITER: OnceLock<UnboundedSender<LogJob>> = OnceLock::new();
+/// The writer queue's depth. Bounded, because the day the disk can't
+/// keep up (a big ingest) is the day an unbounded queue eats the box's
+/// memory — past this, records are dropped and counted instead.
+const WRITER_CAP: usize = 65_536;
+
+static WRITER: OnceLock<Sender<LogJob>> = OnceLock::new();
 static INLINE: AtomicBool = AtomicBool::new(false);
+/// Records dropped on a full queue since the writer last said so.
+static DROPPED: AtomicU64 = AtomicU64::new(0);
 
 /// Makes every [`log`] write land before the call that made it returns,
 /// for the rest of the process.
@@ -190,13 +200,15 @@ static INLINE: AtomicBool = AtomicBool::new(false);
 pub fn log_inline() { INLINE.store(true, Ordering::Relaxed); }
 
 /// All log writes go through a single task that batches queued records
-/// into one transaction, so handlers never block on disk I/O.
+/// into one transaction, so handlers never block on disk I/O. The queue
+/// is bounded ([`WRITER_CAP`]): when the disk falls behind, [`log`]
+/// drops records and counts them rather than hold them in memory.
 ///
 /// Returns `None` when there's no tokio runtime (e.g. in tests).
-fn writer() -> Option<&'static UnboundedSender<LogJob>> {
+fn writer() -> Option<&'static Sender<LogJob>> {
 	if WRITER.get().is_none() {
 		let handle = tokio::runtime::Handle::try_current().ok()?;
-		let (tx, rx) = mpsc::unbounded_channel::<LogJob>();
+		let (tx, rx) = mpsc::channel::<LogJob>(WRITER_CAP);
 		handle.spawn(writer_task(rx, |jobs: Vec<LogJob>| {
 			write_batch(jobs.into_iter())
 		}));
@@ -207,17 +219,18 @@ fn writer() -> Option<&'static UnboundedSender<LogJob>> {
 }
 
 /// The writer: wakes on the first job, takes everything else already
-/// queued, sorts the batch by key and hands it to `sink` — one transaction
-/// per wake-up, and one at a time, so two commits never race for
-/// sonnerie's lock. `sink` is [`write_batch`] in a running box; a test
-/// passes its own.
+/// queued, orders the batch ([`order_batch`]) and hands it to `sink` —
+/// one transaction per wake-up, and one at a time, so two commits never
+/// race for sonnerie's lock. `sink` is [`write_batch`] in a running box;
+/// a test passes its own. Records dropped on a full queue are reported
+/// here, one warm line per wake that noticed any.
 ///
 /// The sink runs on the blocking pool: a commit is disk I/O, and a disk
 /// that hangs must stall this task and nothing else on the runtime
 /// (VREJI-3). A sink that panics loses its batch — said so — and the
 /// writer takes the next one, rather than dying and leaving every later
 /// record to an inline write on a handler's thread.
-async fn writer_task<F>(mut rx: UnboundedReceiver<LogJob>, sink: F)
+async fn writer_task<F>(mut rx: Receiver<LogJob>, sink: F)
 where
 	F: Fn(Vec<LogJob>) + Send + Sync + 'static,
 {
@@ -232,12 +245,31 @@ where
 		while let Ok(job) = rx.try_recv() {
 			jobs.push(job);
 		}
-		// Records must be ordered by key within a transaction
-		jobs.sort_by(|a, b| a.0.cmp(&b.0));
+		order_batch(&mut jobs);
+
+		let dropped = DROPPED.swap(0, Ordering::Relaxed);
+		if dropped > 0 {
+			warn!("vreji fell behind: dropped {dropped} records");
+		}
 
 		let sink = sink.clone();
 		if let Err(err) = tokio::task::spawn_blocking(move || sink(jobs)).await {
 			error!("Couldn't write a log batch: {err:?}");
+		}
+	}
+}
+
+/// Orders a drained batch the way one sonnerie transaction wants it:
+/// keys ascending and, per key, times *strictly* increasing — a same-key
+/// `<=` is a `TimeOrderingViolation` (sonnerie `write.rs`). Threads
+/// enqueue out of stamp order, and two can stamp the same nanosecond, so
+/// after the (key, time) sort any remaining tie is nudged +1 ns — a log
+/// record's time was never that precise, and dropping it would be worse.
+fn order_batch(jobs: &mut [LogJob]) {
+	jobs.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+	for i in 1..jobs.len() {
+		if jobs[i].0 == jobs[i - 1].0 && jobs[i].1 <= jobs[i - 1].1 {
+			jobs[i].1 = jobs[i - 1].1 + chrono::Duration::nanoseconds(1);
 		}
 	}
 }
@@ -260,8 +292,8 @@ fn write_batch(jobs: impl Iterator<Item = LogJob>) {
 		},
 	};
 	let mut wrote = false;
-	for (name, write) in jobs {
-		match write(&mut t) {
+	for (name, time, write) in jobs {
+		match write(&mut t, time) {
 			Ok(()) => wrote = true,
 			Err(err) => error!("Couldn't add log record '{name}': {err:?}"),
 		}
@@ -273,14 +305,18 @@ fn write_batch(jobs: impl Iterator<Item = LogJob>) {
 	}
 }
 
-/// One record, stamped now, ready for whichever path writes it.
+/// One record, stamped now — at enqueue, so a backlog keeps every
+/// event's real time — ready for whichever path writes it.
 fn job(name: &str, values: impl RecordBuilder + Send + 'static) -> LogJob {
 	let name = name.to_owned();
 	let time = Utc::now().naive_utc();
 	let write_name = name.clone();
 	(
 		name,
-		Box::new(move |t: &mut CreateTx| t.add_record(&write_name, time, values)),
+		time,
+		Box::new(move |t: &mut CreateTx, at: NaiveDateTime| {
+			t.add_record(&write_name, at, values)
+		}),
 	)
 }
 
@@ -295,11 +331,17 @@ fn log(name: &str, values: impl RecordBuilder + Send + 'static) {
 		return;
 	}
 	match writer() {
-		Some(w) => {
-			if let Err(returned) = w.send(job) {
-				// Writer task is gone, fall back to a blocking write
-				write_batch(std::iter::once(returned.0));
-			}
+		Some(w) => match w.try_send(job) {
+			Ok(()) => {},
+			// Queue full: the disk is the bottleneck, and a request path
+			// never blocks on logging — drop the record and count it.
+			Err(mpsc::error::TrySendError::Full(_)) => {
+				DROPPED.fetch_add(1, Ordering::Relaxed);
+			},
+			// Writer task is gone, fall back to a blocking write
+			Err(mpsc::error::TrySendError::Closed(returned)) => {
+				write_batch(std::iter::once(returned));
+			},
 		},
 		// No runtime: blocking write
 		None => write_batch(std::iter::once(job)),
@@ -457,7 +499,7 @@ mod tests {
 	/// worker (VREJI-3).
 	#[tokio::test]
 	async fn a_slow_disk_never_holds_the_runtime() {
-		let (tx, rx) = mpsc::unbounded_channel::<LogJob>();
+		let (tx, rx) = mpsc::channel::<LogJob>(WRITER_CAP);
 		let landed = Arc::new(AtomicUsize::new(0));
 		let sink = {
 			let landed = landed.clone();
@@ -467,7 +509,7 @@ mod tests {
 			}
 		};
 		let writer = tokio::spawn(writer_task(rx, sink));
-		tx.send(job("slow_disk", record("1.2.3.4").add("bob")))
+		tx.try_send(job("slow_disk", record("1.2.3.4").add("bob")))
 			.unwrap();
 
 		let t0 = Instant::now();
@@ -487,6 +529,44 @@ mod tests {
 			1,
 			"the batch reached the disk"
 		);
+	}
+
+	/// The incident's dying gasp: same-key records enqueued from different
+	/// threads out of stamp order drain into one transaction, and sonnerie
+	/// refuses the batch (`TimeOrderingViolation` — same-key times must be
+	/// *strictly* increasing). Ordered by (key, time) with ties nudged
+	/// +1 ns, every record lands.
+	#[test]
+	fn a_batch_of_same_key_records_out_of_order_still_lands() {
+		let dir = test_db("out_of_order");
+		let at = |ns: i64| time(1_000) + chrono::Duration::nanoseconds(ns);
+		let mk = |key: &str, at: NaiveDateTime| -> LogJob {
+			let name = key.to_owned();
+			let write_name = name.clone();
+			(
+				name,
+				at,
+				Box::new(move |t: &mut CreateTx, at| {
+					t.add_record(&write_name, at, record("1.2.3.4").add("bob"))
+				}),
+			)
+		};
+		// A later stamp enqueued first (the incident's shape), an exact
+		// tie, and a bystander key between them in the queue.
+		let mut jobs = vec![
+			mk("ingest", at(5)),
+			mk("other", at(0)),
+			mk("ingest", at(0)),
+			mk("ingest", at(5)),
+		];
+		order_batch(&mut jobs);
+		let mut t = CreateTx::new(&dir).unwrap();
+		for (name, at, write) in jobs {
+			write(&mut t, at).unwrap_or_else(|e| panic!("record '{name}' refused: {e:?}"));
+		}
+		t.commit().unwrap();
+		assert_eq!(read_key(&dir, "ingest").len(), 3, "every record landed");
+		assert_eq!(read_key(&dir, "other").len(), 1);
 	}
 
 	/// A fresh sonnerie DB in a temp dir of its own, taken away again when

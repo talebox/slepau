@@ -65,6 +65,18 @@ const K_CHECKPOINTS: &str = "checkpoints";
 /// it); a couple more cost nothing and help a human read the history.
 const CHECKPOINTS_KEPT: usize = 4;
 
+lazy_static::lazy_static! {
+	/// redb's page-cache ceiling, in MiB. The builder's default is 1 GiB
+	/// *per database* — with a spine per slepau on one box, that default
+	/// was most of an OOM'd box's resident baseline. 256 MiB is plenty for
+	/// a write-through spine; `SPINE_CACHE_MB` raises it where a box has
+	/// memory to spend.
+	pub static ref SPINE_CACHE_MB: usize = std::env::var("SPINE_CACHE_MB")
+		.ok()
+		.and_then(|v| v.parse().ok())
+		.unwrap_or(256);
+}
+
 /// What a service teaches the core about its data: the state tables, the
 /// savefile shape, the op vocabulary. Everything here runs inside a
 /// transaction the core opened — the core decides durability, verifies
@@ -150,7 +162,10 @@ impl<S: Schema> Spine<S> {
 		if let Some(parent) = path.parent() {
 			std::fs::create_dir_all(parent).ok();
 		}
-		let db = Database::create(path).map_err(|e| e.to_string())?;
+		let db = Database::builder()
+			.set_cache_size(*SPINE_CACHE_MB * 1024 * 1024)
+			.create(path)
+			.map_err(|e| e.to_string())?;
 		// Seqs start at 1, so `oplog_since(0, …)` is "everything"
 		let next_seq = read_config(&db, K_NEXT_SEQ)
 			.and_then(|v| serde_json::from_slice(&v).ok())

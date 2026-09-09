@@ -405,9 +405,15 @@ async fn seal_bytes(
 	match done {
 		Ok(Ok((head, stats))) => {
 			let secs = get_secs().saturating_sub(stats.started_secs);
+			// Sealed bytes are post-zstd; the plain size is what shows the
+			// envelope itself growing, which an incident wants to see directly.
 			info!(
-				"Sealed '{dataset}' at seq {}: {} chunks ({} new, {} bytes) in {secs}s.",
-				head.head.seq, stats.chunks, stats.new_chunks, stats.sealed_bytes
+				"Sealed '{dataset}' at seq {}: {} chunks ({} new, {} bytes of {} plain) in {secs}s.",
+				head.head.seq,
+				stats.chunks,
+				stats.new_chunks,
+				stats.sealed_bytes,
+				stats.plain_bytes
 			);
 			// (seq, chunks, new chunks, sealed bytes, seconds)
 			log_node("pool_seal", [

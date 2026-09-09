@@ -280,16 +280,44 @@ Consequences, each honest:
    three committed artifacts byte for byte. Gate: cosine ≥ 0.999 on all
    57 goldens (measured ≥ 0.999999975), and a build with the network
    cable pulled embeds on first launch.
-4. **Tier 3 wakes.** lanli's sweep embeds its text evidence (names,
-   captions, seen text, the byte-leased documents) with the built-in
-   model; vectors land in a `potion-base-8M-f16` sidecar; the cosine
-   rung joins the ladder under the re-tuned threshold. Gate: the
-   fixture corpus folds its re-exports and leaves its same-topic pairs
-   alone; `cargo test -p lanli` green.
-5. **Search learns meaning** *(parked until 4 has run on a real
+4. **Tier 3 wakes — built 2026-09-09.** lanli's pass embeds its text
+   evidence with the built-in model on every box, with no door, no
+   budget and no configuration (`lanli::pass::embed_pass`): **33,498
+   recipes a second** in release, so a 50,000-record library is 1.5
+   seconds of one core, and a budget would buy nothing while costing a
+   record that `near` then cannot find. Vectors land in a
+   `potion-base-8M-f16+r1` sidecar keyed by the model **and the
+   recipe** (`lanli::near::SIDECAR`), with a blake3 mark per record, so
+   an unchanged corpus embeds nothing and a caption that lands on
+   Tuesday re-derives exactly one vector; the old `lanli-embed-v1`
+   sidecar simply stops being read. The household door survives as
+   rung 2 — a different model, a different sidecar, embedding *in
+   addition* — and the cluster ladder reads it first where it exists.
+   The byte lease moved out from behind "is the big model awake" and
+   answers to kurji alone, so a box with no `/v1/embeddings` reads its
+   documents at last; the look's own read caches the same head, so
+   nothing is leased twice. `COSINE_THRESHOLD`'s 0.92 stays MiniLM's
+   and lanli picks its own per sidecar, **measured** against a fixture
+   of true re-exports versus same-topic pairs: the gap came out
+   **0.770 … 0.947** and the threshold is **0.88**
+   (`near::NEAR_DUP_COSINE`), biased toward the folds' side because a
+   false fold is the visible error. Gate: `cargo test -p lanli` 153
+   green, `cargo test -p smuni` still green.
+5. **Search learns meaning** *(still parked — 4 has not run on a real
    library)*. The semantic rank joins the weighted token match —
    embeddings re-rank, never gate: a row no token matched can surface,
-   a row every token matched cannot vanish.
+   a row every token matched cannot vanish. Now that the vectors exist
+   the shape is clear: one more term, `cosine(embed(q), vector_of(b3))`,
+   added to `search.rs`'s weighted token score over the rows the token
+   pass already found **plus** the top-N by cosine that no token
+   matched — so the candidate set widens rather than merely re-weighting
+   (that is the first invariant), and the term is additive, never a gate
+   or a multiplier (that is the second). The plumbing is one `Vectors`
+   handle, the same one `/members` opens. The real work is the weight,
+   and that needs a real library and the same measured-fixture
+   discipline the three thresholds above got: one test corpus will not
+   tell you whether a semantic term at 0.3 helps or drowns the literal
+   hits.
 
 ## Open questions — parked, not lost
 

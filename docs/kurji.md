@@ -184,6 +184,9 @@ bytes arrived and what they are are not.*
 | kind (image/video/document) | **not** invertible — a drop can't change what a file is | negative told | refuse plainly: "That's a PDF and this view is photos. It'll stay where you put it." |
 | arrival (`how`, `batch`) | **not** invertible — provenance is a fact kurji keeps | negative told | refuse: "That's how it arrived; I can't rewrite that." |
 | folder by reference | a real `mv` into that folder — the user's own verb, not a told | `mv` out, likewise | refuse only if the path is not writable |
+| `near` | **not** invertible — closeness is worked out from the bytes, like a thumbnail | negative told (exceptions always work) | refuse, offering the tag: "I can't put something *near* a thing. Tell me a label or an event and I'll find it that way." |
+| shelf | a told: this pile sits on that shelf | negative told | always invertible — a shelf is a judgment |
+| machine / clock | **not** invertible — a fact about how the bytes arrived | negative told | refuse, naming the taken date, which *is* tellable |
 
 Two invariants fall out of the table, and both are tested
 (`slepau/kurji/src/db/views.rs`): **a drag-out always works** — every
@@ -576,6 +579,45 @@ view remembers — never a side effect of tapping a chip. `closest` is not
 the gate: membership stays min-of-max and this field touches none of it,
 and with nothing to be close to the mode is disabled rather than
 silently equal to `newest`.
+
+**10 and 11 — built 2026-09-09 (lanli's half).** `resolve::Filter`
+gained `near`, answering scored through `POST /members` like every other
+clause, and `Seed` is an item, a word, or a whole place; a word is
+**embedded, never looked up**. Two things the items got wrong, both
+found by measuring. One number cannot serve all three seeds — a word is
+one token against a fifty-token recipe and an item is a recipe against a
+recipe, and the two sit a factor of five apart (0.10 and 0.55) — so the
+default follows the seed kind and `threshold` overrides. And a **detent
+is not a threshold**: a detent is confidence in a judgment, a cosine is
+a distance, and one float cannot mean both, so `near` carries
+`threshold` alone. A word seed's entire population lives under 0.34;
+asking for `certain` would have answered nothing and read as an empty
+corpus rather than a mismatched unit.
+
+Item 11's three lessons all landed, and a fourth arrived from the data.
+The per-record vector carries the name (twice), the folder's own words
+and the kind beside the meaning it shares, so two records with the same
+labels are no longer the same point; the recipe is a version contract
+and the sidecar's key carries its version. Membership is
+`resolve::gate_scores` (min of max) and rank is `resolve::rank_scores`
+(the weighted mean) — two named functions, with a test that makes them
+disagree about who comes second. A literal hit is a floor and rises from
+it, never a clamp to 1.0. `POST /closest` loosens every clause to the
+widest detent and answers a **union rank, never a gate**. The fourth:
+word seeds do not separate at any absolute number — *guitar* needs a
+floor above 0.170 to keep a taverna photo out and *grandma* one at or
+below 0.131 to keep a chapter in, and no number is in both — so the
+floor is coarse recall and the rank is the real answer.
+
+**What the doc didn't say, said out loud.** The vector that separates
+siblings is a *weaker* duplicate detector than a content-only one, by
+construction. A re-export that changed both its name and its folder — a
+photo off a camera roll (0.559), notes renamed off a phone (0.794) —
+does not fold at 0.88, and the fixture says so rather than hiding it
+under a lower threshold that would fold two invoices from two suppliers
+(0.770). Rung 0's dHash still catches re-encoded pictures and the stem
+rung still catches a plain rename, so the gap is *a rename plus a move,
+of text*: real, small, and named for a measurement on an actual library.
 
 **A consequence worth writing down.** Item 10 assumed the colour basis
 would have to be clustered once per box and frozen, which is a

@@ -641,7 +641,7 @@ renders, and losing them costs one sweep.
 | looks and reads (per file) | `UPSTREAM_SMALL_URL` — the small multimodal box (~1 s a photo) | many, cheap, cacheable forever: search capital |
 | listens (per file) | `HEAR_URL` — a whisper.cpp server (`HEAR_MODEL`/`HEAR_KEY` for an OpenAI-shaped door) | many, cheap, cacheable forever |
 | descriptions and the reader (per group, per sentence) | `UPSTREAM_URL` — the big box (~20 s, one request at a time) | few, and the whole context has to fit in one head |
-| embeddings | `UPSTREAM_URL/v1/embeddings` when the box serves them | tier 3's rung, parked |
+| embeddings | **built into the binary** (`smuni::embed`, potion-base-8M at f16) — and `UPSTREAM_URL/v1/embeddings` as an optional upgrade where a household serves one | tier 3, on every box |
 
 ## The shape
 
@@ -823,7 +823,20 @@ by `tests/it/lanli.rs`:
    leg for the new members page) and
    `tools::views::tests::a_named_lookup_answers_with_its_actual_members_
    paged_by_after`, alongside `find_photos`' existing scoping.
-10. **People.** `docs/faces.md`, pull-only: the sidecar and `faces`
+10. **Tier 3 wakes — built 2026-09-09** (`docs/smuni.md` seam 4). The
+    librarian embeds on its own, on every box, with no door and no
+    budget — see the answered open question below for the recipe and
+    the numbers. The byte lease came out from behind "is the big model
+    awake" and answers to kurji alone, into its own `Lease` table, so a
+    box with no `/v1/embeddings` reads its documents at last — and a
+    read is not a judgment, so `status` no longer counts one as
+    thinking. The household door survives as rung 2, and the cluster
+    ladder reads it first where a household has one. Gate:
+    `the_built_in_model_needs_no_door` — a pass with `chat`, `upstream`
+    and `hear` all absent still vectors everything, embeds nothing on
+    the second pass, and re-derives exactly one record after a told
+    word.
+11. **People.** `docs/faces.md`, pull-only: the sidecar and `faces`
     on kurji (ask #6), the cluster pass, `by-person/`, naming by
     rename or field. Gate: forty faces of one person become one
     shelf; "that's Rosa" via either verb; "forget this face" empties
@@ -916,9 +929,34 @@ against a real kurji. The fed lanes are not for this.
   re-opens the boundary between views and placement that the whole
   design exists to hold. Revisit only with a person asking for it, and
   then as a design question, not a patch.
-- **The image-embedding pick and tier 3 — post-1.0.** The criterion
-  stands (≥10 images/s on a household CPU, ≤500 MB weights, sidecar
-  only). Off until a box serves embeddings.
+- **Tier 3 — answered 2026-09-09, by `docs/smuni.md`.** The rung was
+  off "until a box serves embeddings", and the answer turned out to be
+  that no box has to: the weights ride the binary (potion-base-8M at
+  f16, 15 MB), so every box embeds text from first launch with no door,
+  no download and no configuration. `pass::embed_pass` composes each
+  record's evidence into `near::record_text` — its name, its folder's
+  words, its kind, its labels and events, the folder's placard, the
+  caption, the tags, what people told it, the text seen, what was heard,
+  and the head of its own bytes where the lease got them — and embeds
+  it. 33,498 a second in release, so a fifty-thousand-record library is
+  a second and a half of one core, and the rung takes no budget: a
+  record left unvectored is a record `near` cannot find, for no reason a
+  person could be told. A recipe's blake3 mark rides the offset map, so
+  an unchanged corpus embeds nothing. **The image half is still open** —
+  the criterion stands (≥10 images/s on a household CPU, ≤500 MB
+  weights, sidecar only), and a picture with no caption still has only
+  its name and its folder to say what it is.
+- **A content-only vector for the fold rung — post-1.0, named.** The
+  recipe carries the name and the folder because `docs/kurji.md`'s item
+  11 requires siblings to differ, and that makes it a weaker duplicate
+  detector than the leased text alone would be: measured, a photo
+  exported under a new name into a new folder scores 0.559 and renamed
+  notes 0.794, against a fold threshold of 0.88. A second sidecar over
+  the leased head alone (512 bytes a text record, one more free embed)
+  would fold both. Not built: rung 0's dHash already catches re-encoded
+  pictures and the stem rung catches a plain rename, so the gap is *a
+  rename plus a move, of text* — real, small, and worth a measurement on
+  an actual library before a second table exists to keep in sync.
 - **Contact sheets for the look — post-1.0.** Try after near-dups,
   which have now landed: the Hamming cluster is the natural unit for a
   sheet, so this is strictly cheaper than it was.

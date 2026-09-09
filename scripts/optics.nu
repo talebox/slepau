@@ -19,6 +19,12 @@ const OPTICS = "web/common/optics"
 # `--hue: 150` + `--hue-offset`); the offsets here mirror `@stores/registry`
 # (the islands) and each standalone door's scss. `null` is login's: it tilts
 # toward no app at all (login/index.scss), so its glyph carries no chroma.
+# The corner the app icon wears, as a fraction of its side. Apple's
+# continuous corner is ~0.2237, which reads as "rounded" rather than as a
+# circle. `app/src-tauri/src/tray/icon.rs` clips the tray's copy to the same
+# number at whatever size the status area asks for, so the two agree.
+const CORNER = 0.22
+
 const HUE = 150
 const HUES = {
 	talebox: 0
@@ -109,6 +115,25 @@ def tile [svg: string, out: string, size: int, fill: string, bg: string, scale: 
 		-define png:exclude-chunks=date,time $out)
 }
 
+# Takes a square tile's corners off, in place.
+#
+# Only the app icon wants this. A PWA maskable is cropped by the platform
+# and has to stay full-bleed — rounding one puts gaps where the crop
+# expects paint — and a bare glyph has no ground to round in the first
+# place. Antialiased, because a jagged corner in a launcher reads as a
+# broken icon.
+def round_off [file: string, size: int] {
+	let r = ($size * $CORNER | math round | into int)
+	let edge = ($size - 1)
+	(magick -size $"($size)x($size)" canvas:black
+		-fill white -draw $"roundrectangle 0,0,($edge),($edge),($r),($r)"
+		.tmp/optics/corner.png)
+	(magick $file .tmp/optics/corner.png
+		-alpha off -compose CopyOpacity -composite
+		-define png:exclude-chunks=date,time .tmp/optics/rounded.png)
+	mv -f .tmp/optics/rounded.png $file
+}
+
 # The webmanifest a page links, `gen/`-relative: the icons sit beside it,
 # the screenshots one folder up. Parcel's webmanifest transformer resolves
 # (and hashes) every src, so the `?width`/`?as` queries do the resizing.
@@ -191,11 +216,25 @@ export def "optics render" [] {
 	let p = (palette "talebox")
 	mkdir app/src-tauri/icons
 	tile $"($OPTICS)/icons/talebox.svg" app/src-tauri/icons/icon.png 1024 $p.ink $p.bg 0.62
+	# Rounded here, before the fan-out, so every platform's copy inherits one
+	# decision: the launcher png `release.nu` stages, the .ico, the .icns, the
+	# window icon, and the tray's source. The two platforms that mask icons
+	# themselves come out unchanged, which is what we want — Android's
+	# adaptive crop is harder than this and the corners it reveals are
+	# `ic_launcher_background`, this same ground; iOS gets `--ios-color`
+	# below for the same reason.
+	round_off app/src-tauri/icons/icon.png 1024
 	if (which cargo-tauri | is-not-empty) {
 		cd app/src-tauri
-		cargo tauri icon icons/icon.png
+		# `--ios-color` is not cosmetic: the App Store refuses an icon with an
+		# alpha channel, so the CLI flattens the iOS set — onto **white** by
+		# default, which with a rounded source is four white corners. iOS's
+		# own mask is a superellipse, fuller at the diagonal than our circle,
+		# so it would show them. Flattened onto the tile's ground instead:
+		# opaque, store-legal, invisible under the mask.
+		cargo tauri icon icons/icon.png --ios-color $p.bg
 	} else {
-		print "cargo-tauri isn't installed; app/src-tauri/icons/icon.png is fresh, run `cargo tauri icon icons/icon.png` in app/src-tauri to fan it out."
+		print $"cargo-tauri isn't installed; app/src-tauri/icons/icon.png is fresh, run `cargo tauri icon icons/icon.png --ios-color ($p.bg)` in app/src-tauri to fan it out."
 	}
 
 	print $"optics rendered: ($glyphs | length) glyphs, ($MANIFESTS | length) manifests, and the app icon."

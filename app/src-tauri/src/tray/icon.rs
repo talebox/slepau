@@ -74,7 +74,7 @@ fn resample(rgba: &[u8], w: u32, h: u32, size: u32) -> Vec<u8> {
 	out
 }
 
-/// Multiply the alpha channel by a rounded square's coverage.
+/// Clip the alpha channel to a rounded square's coverage.
 ///
 /// The distance to a rounded box is the distance to the inner rectangle its
 /// corner circles ride on, less the radius — negative inside, positive out.
@@ -82,6 +82,12 @@ fn resample(rgba: &[u8], w: u32, h: u32, size: u32) -> Vec<u8> {
 /// is the whole reason this isn't a hard mask: at 22px a jagged corner
 /// looks like a rendering bug, which is what we were trying to stop showing
 /// people in the first place.
+///
+/// `min` and not a multiply, because the source arrives already rounded —
+/// `optics render` takes the same corner off `icons/icon.png` so that the
+/// launcher, the .ico and the .icns all wear it too. Multiplying two
+/// overlapping anti-aliased edges would eat a sliver of the corner on every
+/// pass; clipping to a shape is idempotent, which is what this means.
 fn round_off(rgba: &mut [u8], size: u32) {
 	let half = size as f32 / 2.0;
 	let radius = (size as f32 * CORNER).max(1.0);
@@ -97,7 +103,7 @@ fn round_off(rgba: &mut [u8], size: u32) {
 			};
 			let cover = (0.5 - d).clamp(0.0, 1.0);
 			let i = (((y as usize) * (size as usize) + x as usize) * 4) + 3;
-			rgba[i] = (rgba[i] as f32 * cover).round() as u8;
+			rgba[i] = rgba[i].min((cover * 255.0).round() as u8);
 		}
 	}
 }
@@ -159,6 +165,23 @@ mod tests {
 		let r = (size as f32 * CORNER) as u32;
 		assert_eq!(alpha(&out, size, r, r), 255, "inside the arc");
 		assert_eq!(alpha(&out, size, 1, 1), 0, "outside the arc");
+	}
+
+	#[test]
+	fn rounding_what_is_already_round_changes_nothing() {
+		// The app icon is rounded by `optics render` before it is ever
+		// embedded, so this usually masks a shape that already fits. Clipping
+		// has to be idempotent — a multiply would eat a sliver of the corner
+		// every time, and "every time" is once per size, per launch.
+		let size = 64;
+		let once = rounded(&solid(256), size);
+		let twice = rounded(&Image::new_owned(once.clone(), size, size), size);
+		let shape = |px: &[u8]| px.chunks_exact(4).map(|p| p[3]).collect::<Vec<_>>();
+		assert_eq!(
+			shape(&once),
+			shape(&twice),
+			"the corner eroded on a second pass"
+		);
 	}
 
 	#[test]

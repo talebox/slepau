@@ -903,16 +903,22 @@ to whoever gets there first, and let the other track rebase.
 1. **§2.7 — is the room merge wanted?** The docs support it and the tab was
    never ratified, but it is a real IA change with a loss list (§2.5) and it
    needs `Filter::Counted` first. (a) is a legitimate answer.
+
+**Decided YES** the room merge is wanted. The tabs ARE the rooms that both dacru mounts and Kurji renders, plain and simple.
 2. **Which wing is the merged Library?** `Filter::Counted`, a room-level
    control outside the question, or "both wings and say so"? §2.3 has the
    trade; the current two-rooms behaviour is already confusing people
    (review §3.1).
+The room that Play Strips has is the one type that should be used.
 3. **Does a chip tap deserve a write?** The 900 ms debounce exists because
    there is no door that pages an uncommitted membership (§1.7, blocked item
    2). Cutting the debounce means more spine writes; a new read-only door
    means a server change. Both are defensible; the current cost is a
    one-second lag on every tap.
+The Editor should respond as intant as possible, the strongest thing we can come up with is probably an editor that loads and performs ALL its permutations as a WASM module or something external to the editor JS that can scan and render all these filters FAST. Changes are persisted to the backend opportunistically on debounce... (either way the room/filter reactiveness shouldn't depened on a backend roundtrip or IF it does it should be FAST because EVERYTHING every action on those filters and the visualization (a hover a tap) has to be instantenous for the user immersion NOT to be broken)
 4. **Is per-record strength worth a wire change?** It unblocks the prototype's
    best lens (§1.7 blocked item 1), and `docs/kurji.md:684–686` currently
    commits to *not* faking it — so the honest version is a server change or
    nothing.
+
+Up to you based on my answer to #3.

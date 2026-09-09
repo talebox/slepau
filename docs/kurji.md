@@ -282,14 +282,15 @@ window — never a copy, never a folder handed over.
 The builder was felt before it was written: a play room
 (`web/apps/play/Strips.svelte`) over a corpus shaped from kurji's and
 lanli's own types — 8,000 records, three clocks, namespaced labels,
-rule labels, shelves, `hosts/<machine>/…` paths. Ten things the
+rule labels, shelves, `hosts/<machine>/…` paths. Eleven things the
 interaction wanted. The *commits* all land on today's doors nearly
-verbatim; these ten don't, and each is small.
+verbatim; these eleven don't, and each is small.
 
-Items 8–10 came from a second pass, once the room had real embeddings
+Items 8–11 came from a second pass, once the room had real embeddings
 under it (`web/apps/play/vectors.js`: MiniLM over the corpus's own
 vocabulary, 64 dims, ten anchors clustered offline and frozen). They
-are the ones that change what a filter *is*.
+are the ones that change what a filter *is* — and item 11 is what the
+room learned when it tried to *use* them.
 
 **1. A window has to roll.** `Filter::DateRange { from, to }` is
 absolute seconds, and `DB::ensure_starters` freezes `now - 30 days`
@@ -416,6 +417,43 @@ same folder after the next ingest. Hue is the *dominant* anchor and
 chroma is how dominant — blending two anchor hues lands on a third
 anchor's, so a mixed folder goes grey instead of lying, and grey is
 real information about a junk drawer.
+
+**11. Closeness ranks nothing until the vector is per record, and the
+gate is not the order.** The play tried to order by strength and the
+result was indistinguishable from newest-first, for three reasons
+worth writing down before the real one is built.
+
+- **A vector over a label bag has no siblings.** The room scored a
+  record as the idf-weighted mean of *its terms'* vectors, so two
+  records carrying the same labels are literally the same point: all
+  2,093 `camera` records score identically against any question, tie,
+  and fall through to the recency tie-break. The real vector has to
+  carry what differs between siblings — the name and the path's own
+  words, the folder's vector, the kind — or `Near { seed }` (item 10)
+  returns a thousand things at one distance. A seed is only ever as
+  sharp as the points it is compared against.
+- **A gate and an order are two different numbers.** Min of max (item
+  8) is the honest *membership* rule: the weakest link is what the
+  answer is worth. It is the wrong *rank* — it pins the score to the
+  coarsest signal in the question, and can't tell a thing that answers
+  three words strongly from one that barely clears each. Order wants a
+  sum (the weighted mean across signals); membership wants the min.
+  Same inputs, two reducers, and only the second one is allowed to
+  move the grid.
+- **Nothing clamps.** "A thing whose name carries the word *is* that
+  word" is true for the gate and fatal for the order: scoring a
+  literal hit as exactly 1.0 flattens the whole top of the list into a
+  tie. A literal match is a *floor* under its closeness, never a
+  ceiling on it. And because the gate has already removed everything
+  below it, asking for closest should loosen to the widest detent —
+  the tail is precisely what an order is for.
+
+The query side is the same lesson from the other end: a typed word
+must be embedded, not looked up. The room resolves an ask against its
+frozen vocabulary by prefix and substring, so a word the corpus never
+wrote down ("grandma") has no direction at all and reads as a total
+miss — which is exactly the failure `Near` exists to remove. Where a
+model has run, the ask goes through the same model as the records.
 
 None of this moves the fence. A rolling window's drop-in refuses
 exactly like an absolute one's ("I don't know when this is from"); a

@@ -32,11 +32,11 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 use serde_json::{Value, json};
+use smuni::rules::DateSource;
 
 use crate::{
 	db::{B3, DB},
 	groups, judge,
-	rules::DateSource,
 };
 
 /// The quiet window: no new member of an arrival this long means it has

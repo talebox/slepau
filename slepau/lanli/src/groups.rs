@@ -134,7 +134,7 @@ impl Group {
 
 /// `2026-08-28 12:05`, UTC.
 pub fn clock_line(secs: u64) -> String {
-	let (y, m, d) = crate::rules::civil_ymd(secs);
+	let (y, m, d) = smuni::rules::civil_ymd(secs);
 	let rest = secs % 86_400;
 	format!(
 		"{y:04}-{m:02}-{d:02} {:02}:{:02}",
@@ -148,7 +148,7 @@ pub fn day_line(secs: u64) -> String {
 	const MONTHS: [&str; 12] = [
 		"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 	];
-	let (y, m, d) = crate::rules::civil_ymd(secs);
+	let (y, m, d) = smuni::rules::civil_ymd(secs);
 	format!("{} {d} {y}", MONTHS[(m.clamp(1, 12) - 1) as usize])
 }
 

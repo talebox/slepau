@@ -131,7 +131,7 @@ mod tests {
 			date: 1_562_198_400, // 2019-07-04
 			// A real source — an mtime dates nothing, so a Default (Mtime)
 			// row would sit in no by-date at all
-			source: crate::rules::DateSource::Name,
+			source: smuni::rules::DateSource::Name,
 			name: "lake.jpg".into(),
 			media: "id_a".into(),
 			size: 10,

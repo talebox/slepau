@@ -21,6 +21,12 @@
 //! the savefile whole — and a lanli with no model configured is still
 //! useful (the deterministic tiers and the stem clusters spend zero
 //! tokens, forever).
+//!
+//! The portable half of all that is [`smuni`] (`docs/smuni.md`) — the
+//! floor rules, the near-dup ladder, the vector sidecar and the
+//! discipline a judgment cache keeps, as a library with no door and no
+//! state. What stays here is the household: the sweep, the groups, the
+//! budgets, the doors, and every prompt contract.
 
 // `serve` and friends say `use lanli::…`, which inside the crate resolves
 // only through this alias — same shape as media/auth.
@@ -30,7 +36,6 @@ use common::conf::Conf;
 
 pub mod about;
 pub mod arrivals;
-pub mod clusters;
 pub mod db;
 pub mod ends;
 pub mod groups;
@@ -41,14 +46,12 @@ pub mod pass;
 pub mod profile;
 pub mod resolve;
 pub mod rhythm;
-pub mod rules;
 pub mod search;
 pub mod serve;
 pub mod socket;
 pub mod sweep;
 pub mod tier2;
 pub mod told;
-pub mod vectors;
 pub mod when;
 
 /// `LANLI_<NAME>`, else `<NAME>` — [`common::conf::Conf`]'s rule.

@@ -3358,12 +3358,11 @@ dependencies = [
  "hyper 1.11.1",
  "lazy_static",
  "log",
- "memmap2",
  "pasetors",
- "regex",
  "reqwest 0.13.4",
  "serde",
  "serde_json",
+ "smuni",
  "tokio",
  "tokio-tungstenite",
  "tower 0.5.3",
@@ -5917,6 +5916,18 @@ name = "smallvec"
 version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9be42f50aa861c555654aa3a37f52f4b1074bacf4e48fe0ef7fa584e80f1f0f"
+
+[[package]]
+name = "smuni"
+version = "0.7.12"
+dependencies = [
+ "blake3",
+ "lazy_static",
+ "memmap2",
+ "regex",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "socket2"

@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::{
 	db::{B3, DB, quint_of},
+	judge::Placard,
 	rhythm,
 };
 
@@ -426,7 +427,7 @@ mod tests {
 				.map(|(b, f)| (b.clone(), f.clone()))
 				.collect();
 			facts.get_mut(&f).unwrap().mtime =
-				crate::rules::civil_secs(2016, 1, 1).unwrap() * 1_000_000_000;
+				smuni::rules::civil_secs(2016, 1, 1).unwrap() * 1_000_000_000;
 			db.replace_facts(facts);
 		}
 		let mine = db.device_profiles("anna");

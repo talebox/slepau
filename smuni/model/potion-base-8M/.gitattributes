@@ -1,0 +1,8 @@
+# These two files are the model. Their sha256s are recorded in MODEL.toml
+# and checked by the conversion example, so nothing may rewrite a byte of
+# them on the way in or out of the repo — not a line ending, not an
+# encoding. `weights.f16le` git would guess binary anyway (it is full of
+# NULs); `vocab.tsv` it would guess text, and a checkout under
+# core.autocrlf would break every hash in MODEL.toml.
+weights.f16le -text -diff
+vocab.tsv -text

@@ -18,11 +18,14 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use smuni::{
+	judgment::Judgment,
+	rules::{DateSource, civil_ymd},
+};
 
 use crate::{
-	db::{B3, DB, Judgment},
+	db::{B3, Card, DB},
 	groups::Group,
-	rules::{DateSource, civil_ymd},
 };
 
 /// The prompt contract's version — the cache key's first half. Changing a
@@ -368,22 +371,13 @@ pub fn input_hash(input: &str) -> String { input_hash_versioned(JUDGE_VERSION, i
 /// [`input_hash`] with the version explicit — what makes "a prompt bump
 /// re-asks, but an old answer stands" testable instead of asserted.
 pub fn input_hash_versioned(version: &str, input: &str) -> String {
-	blake3::Hasher::new()
-		.update(version.as_bytes())
-		.update(b"\x00")
-		.update(input.as_bytes())
-		.finalize()
-		.to_hex()
-		.to_string()
+	smuni::judgment::key(version, input)
 }
 
 /// The keys an old description may still stand under — [`PREVIOUS_VERSIONS`],
 /// newest first.
 pub fn standing_hashes(input: &str) -> Vec<String> {
-	PREVIOUS_VERSIONS
-		.iter()
-		.map(|v| input_hash_versioned(v, input))
-		.collect()
+	smuni::judgment::standing_keys(PREVIOUS_VERSIONS, input)
 }
 
 /// The request body — OpenAI-compatible, non-streaming, temperature 0.
@@ -612,9 +606,28 @@ pub fn judgment_of(model: &str, out: &JudgeOut, tokens: u64, when: u64) -> Judgm
 	}
 }
 
-impl Judgment {
+/// The placard `describe_group` wrote, read back off a cached row
+/// ([`smuni::judgment::Judgment`]). It describes; it never wants — every
+/// field here is something a person may read, none is an instruction.
+pub trait Placard {
 	/// The one sentence about what these are, when the judgment gave one.
-	pub fn what(&self) -> Option<String> {
+	fn what(&self) -> Option<String>;
+	/// Where the pile sits relative to the lenses.
+	fn shelf(&self) -> Option<Shelf>;
+	/// The topic fragment, when the judgment named one.
+	fn topic(&self) -> Option<&str>;
+	/// The occasion's name, when the pile is one.
+	fn event(&self) -> Option<&str>;
+	/// The date the model guessed — a guess, never applied as a fact.
+	fn when_guess(&self) -> Option<&str>;
+	/// The pile's parts, when it is several unrelated things.
+	fn parts(&self) -> Vec<Part>;
+	/// Members that outrank their pile — a highlight, never a question.
+	fn worth_a_look(&self) -> Vec<WorthALook>;
+}
+
+impl Placard for Judgment {
+	fn what(&self) -> Option<String> {
 		self
 			.output
 			.get("what")
@@ -623,10 +636,9 @@ impl Judgment {
 			.map(String::from)
 	}
 
-	/// Where the pile sits relative to the lenses — `None` for a judgment
-	/// with no such field (a look, a refusal, or an old tier2-style
-	/// directory judgment, which speaks `verdict` instead).
-	pub fn shelf(&self) -> Option<Shelf> {
+	/// `None` for a judgment with no such field (a look, a refusal, or an
+	/// old tier2-style directory judgment, which speaks `verdict` instead).
+	fn shelf(&self) -> Option<Shelf> {
 		self
 			.output
 			.get("shelf")
@@ -634,10 +646,10 @@ impl Judgment {
 			.and_then(Shelf::parse)
 	}
 
-	/// The topic fragment, when the judgment named one — the same JSON key
-	/// as the old card design's `label`, so an old directory-level
-	/// judgment (`crate::tier2`, still standing) reads through this too.
-	pub fn topic(&self) -> Option<&str> {
+	/// The same JSON key as the old card design's `label`, so an old
+	/// directory-level judgment (`crate::tier2`, still standing) reads
+	/// through this too.
+	fn topic(&self) -> Option<&str> {
 		self
 			.output
 			.get("label")
@@ -645,8 +657,7 @@ impl Judgment {
 			.filter(|l| !l.is_empty())
 	}
 
-	/// The occasion's name, when the pile is one.
-	pub fn event(&self) -> Option<&str> {
+	fn event(&self) -> Option<&str> {
 		self
 			.output
 			.get("event")
@@ -654,11 +665,11 @@ impl Judgment {
 			.filter(|e| !e.is_empty())
 	}
 
-	pub fn when_guess(&self) -> Option<&str> {
+	fn when_guess(&self) -> Option<&str> {
 		self.output.get("when_guess").and_then(Value::as_str)
 	}
 
-	pub fn parts(&self) -> Vec<Part> {
+	fn parts(&self) -> Vec<Part> {
 		self
 			.output
 			.get("parts")
@@ -666,8 +677,7 @@ impl Judgment {
 			.unwrap_or_default()
 	}
 
-	/// Members that outrank their pile — a highlight, never a question.
-	pub fn worth_a_look(&self) -> Vec<WorthALook> {
+	fn worth_a_look(&self) -> Vec<WorthALook> {
 		self
 			.output
 			.get("worth_a_look")

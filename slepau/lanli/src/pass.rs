@@ -35,20 +35,43 @@ use common::{
 };
 use log::warn;
 use serde_json::{Value, json};
+use smuni::{
+	clusters::{self, COSINE_THRESHOLD, Member},
+	judgment::{self, Judgment},
+	vectors::VectorFile,
+};
 
 use crate::{
-	clusters::{self, COSINE_THRESHOLD, Member},
-	db::{B3, DB, Judgment, PassStats},
+	db::{B3, Card, DB, PassStats},
 	groups::Group,
 	hear,
-	judge::{self, Judged, Shelf},
+	judge::{self, Judged, Placard, Shelf},
 	look, tier2,
-	vectors::{self, VectorFile},
 };
 
 /// The byte lease's default cap — text worth embedding fits in 256 KiB;
 /// what doesn't is skipped with a named reason, never streamed whole.
 pub const DEFAULT_BLOB_MAX: u64 = 256 * 1024;
+
+/// Tier 3's cache-key version — a skip (a lease refused as too big) keys
+/// under blake3(version ‖ max ‖ content hash), so raising the byte cap or
+/// bumping this re-asks, and nothing else does.
+pub const EMBED_VERSION: &str = "lanli-embed-v1";
+
+/// The skip's key: blake3([`EMBED_VERSION`] ‖ max ‖ content hash).
+/// Content never changes under its hash, so a "too big" skip has no TTL —
+/// only a raised cap (or a version bump) makes it a new question.
+pub fn skip_hash(b3: &str, max: u64) -> String {
+	blake3::Hasher::new()
+		.update(EMBED_VERSION.as_bytes())
+		.update(b"\x00")
+		.update(&max.to_le_bytes())
+		.update(b"\x00")
+		.update(b3.as_bytes())
+		.finalize()
+		.to_hex()
+		.to_string()
+}
 
 /// How many contents one pass will embed — bounds a pass's wall time; the
 /// rest queue for the next sweep.
@@ -480,8 +503,8 @@ async fn judge_pass(
 					answer,
 					names,
 				);
-				let fresh_refusal =
-					j.refused().is_some() && now.saturating_sub(j.when) < tier2::REFUSAL_TTL_SECS;
+				let fresh_refusal = j.refused().is_some()
+					&& now.saturating_sub(j.when) < judgment::REFUSAL_TTL_SECS;
 				if j.refused().is_none() && !rejudge {
 					stats.judge_hits += 1;
 					continue;
@@ -516,7 +539,9 @@ async fn judge_pass(
 					});
 					continue;
 				},
-				Some((j, _)) if now.saturating_sub(j.when) < tier2::REFUSAL_TTL_SECS => continue,
+				Some((j, _)) if now.saturating_sub(j.when) < judgment::REFUSAL_TTL_SECS => {
+					continue;
+				},
 				_ => {},
 			}
 			let standing = db.group_judgment(g).is_some();
@@ -638,7 +663,7 @@ async fn judge_pass(
 									let mut db = db.write().unwrap();
 									db.remember(
 										c.key.clone(),
-										tier2::refusal(&env.big_model, &reason, now),
+										judgment::refusal(&env.big_model, &reason, now),
 									);
 									// Remembered as judged so the rule, not every
 									// pass, decides when to ask again
@@ -902,7 +927,7 @@ async fn look_pass(
 			Some(j)
 				if j.refused().is_some()
 					&& j.refused() != Some(look::NO_PICTURE)
-					&& now.saturating_sub(j.when) < tier2::REFUSAL_TTL_SECS =>
+					&& now.saturating_sub(j.when) < judgment::REFUSAL_TTL_SECS =>
 			{
 				continue;
 			},
@@ -919,9 +944,10 @@ async fn look_pass(
 		}
 		let refuse = |reason: &str, stats: &mut PassStats| {
 			stats.look_refusals += 1;
-			db.write()
-				.unwrap()
-				.remember(key.clone(), tier2::refusal(&env.small_model, reason, now));
+			db.write().unwrap().remember(
+				key.clone(),
+				judgment::refusal(&env.small_model, reason, now),
+			);
 		};
 		let body = if kind == "audio" {
 			// A read of the words the listen heard — no bytes to fetch
@@ -1105,7 +1131,7 @@ async fn hear_pass(
 			Some(j) if j.refused().is_some_and(hear::final_refusal) => continue,
 			Some(j)
 				if j.refused().is_some()
-					&& now.saturating_sub(j.when) < tier2::REFUSAL_TTL_SECS =>
+					&& now.saturating_sub(j.when) < judgment::REFUSAL_TTL_SECS =>
 			{
 				continue;
 			},
@@ -1122,7 +1148,7 @@ async fn hear_pass(
 			stats.hear_refusals += 1;
 			db.write()
 				.unwrap()
-				.remember(key.clone(), tier2::refusal(&model, reason, now));
+				.remember(key.clone(), judgment::refusal(&model, reason, now));
 		};
 
 		let res = client
@@ -1233,7 +1259,7 @@ async fn tier3_pass(
 	queue.truncate(EMBED_BATCH);
 
 	for b3 in queue {
-		let key = vectors::skip_hash(&b3, env.blob_max);
+		let key = skip_hash(&b3, env.blob_max);
 		if db.read().unwrap().judgment(&key).is_some() {
 			continue; // content can't change under its hash: skips are final
 		}
@@ -1509,6 +1535,20 @@ mod tests {
 				name: spelling.into(),
 			});
 		}
+	}
+
+	/// The skip's key is the content and the cap, nothing else: a skip
+	/// cached under one cap is no answer about another.
+	#[test]
+	fn the_skip_key_moves_with_the_cap_and_the_content() {
+		let b3 = "aa".repeat(32);
+		assert_eq!(skip_hash(&b3, 1024), skip_hash(&b3, 1024));
+		assert_ne!(
+			skip_hash(&b3, 1024),
+			skip_hash(&b3, 2048),
+			"a raised cap is a new question"
+		);
+		assert_ne!(skip_hash(&b3, 1024), skip_hash(&"bb".repeat(32), 1024));
 	}
 
 	use std::sync::{
@@ -2195,7 +2235,7 @@ mod tests {
 			for f in db.facts_iter().map(|(_, f)| f) {
 				assert_eq!(
 					f.source,
-					crate::rules::DateSource::Mtime,
+					smuni::rules::DateSource::Mtime,
 					"a guess never dates"
 				);
 			}
@@ -2286,7 +2326,7 @@ mod tests {
 		{
 			let db = db.read().unwrap();
 			let b3 = db.text_candidates("other-model")[0].clone();
-			let j = db.judgment(&vectors::skip_hash(&b3, env.blob_max)).unwrap();
+			let j = db.judgment(&skip_hash(&b3, env.blob_max)).unwrap();
 			assert_eq!(j.refused(), Some("content too big for the byte lease"));
 		}
 		// The next pass doesn't fetch again — content can't change under

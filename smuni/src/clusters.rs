@@ -1,14 +1,14 @@
-//! The near-dup ladder (`docs/lanli.md`, "Evidence"/seam 8), cheapest rung
-//! first:
+//! The near-dup ladder (`docs/smuni.md`; `docs/lanli.md`, "Evidence"/seam
+//! 8), cheapest rung first:
 //!
 //! 0. **Hamming near-dup pictures** — a burst, a retake, a resave: same
-//!    owner, different bytes, dHashes a few bits apart
-//!    (`crate::db::Facts::phash`, kurji's ask #5). Catches what neither
-//!    rung below can: two photos never share a name and are rarely close
-//!    in size, but a burst's frames are visually identical. Free, no
-//!    model, gated to pairs sharing an owner so two households' unrelated
-//!    photos never fold into one.
-//! 1. **Exact dup** — already solved: same hash, one `facts` row.
+//!    owner, different bytes, dHashes a few bits apart ([`Member::phash`],
+//!    which the caller's prober states). Catches what neither rung below
+//!    can: two photos never share a name and are rarely close in size,
+//!    but a burst's frames are visually identical. Free, no model, gated
+//!    to pairs sharing an owner so two households' unrelated photos never
+//!    fold into one.
+//! 1. **Exact dup** — already solved before this call: same hash, one row.
 //! 2. **Name-stem clustering** — free, deterministic: normalize the stem
 //!    (strip `_final`, `_v2`, `(1)`, `copy`, case), group within kind.
 //!    This alone catches `resume_final_v2.docx` × 14 literal renames —
@@ -27,8 +27,8 @@
 //!
 //! All three rungs land in the same union-find, so a document caught by
 //! its stem and a photo caught by its dHash come out of [`cluster`] as one
-//! undifferentiated list of groups — `crate::db::DB::set_clusters` names
-//! and stores them the same way regardless of which rung found them.
+//! undifferentiated list of groups — the caller names and stores them the
+//! same way regardless of which rung found them.
 //!
 //! Pure — the vector lookup comes in as a closure, so the whole ladder is
 //! testable with fixture vectors and no file, no model, no service.
@@ -46,8 +46,8 @@ use crate::vectors::cosine;
 /// and separate timeline rows — the very budget this rung exists to
 /// save. Get it wrong high and two genuinely different photos fold into
 /// one row and one look; not destructive (folding is a render, and every
-/// member still answers its own `/about` and `dups/<cluster>/` listing —
-/// `docs/lanli.md`, seam 8's gate), just a mislabeled contact sheet until
+/// member still answers for itself — `docs/lanli.md`, seam 8's gate),
+/// just a mislabeled contact sheet until
 /// a person opens it. 10 of 64 bits sits well inside the usual gap
 /// between "the same picture, re-encoded" (single digits) and "two
 /// different pictures of the same subject" (20+).
@@ -88,11 +88,15 @@ pub fn norm_stem(name: &str) -> String {
 	s.trim_end_matches(['-', '_', ' ', '.']).to_string()
 }
 
-/// One clusterable content — a projection of a `facts` row.
+/// One clusterable content — a projection of the caller's own row.
 pub struct Member<'a> {
+	/// The content's address, and the only name [`cluster`] answers in.
 	pub b3: &'a str,
+	/// [`crate::rules`]' kind. Rungs 2 and 3 only ever compare within one.
 	pub kind: &'a str,
+	/// The display name the stem rung normalizes.
 	pub name: &'a str,
+	/// Bytes — rung 3's candidate band.
 	pub size: u64,
 	/// The raster's dHash, when it has one — the Hamming rung's whole
 	/// input. `None` skips the rung entirely (nothing to compare).

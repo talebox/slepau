@@ -22,15 +22,15 @@
 //!   the fresh one lands: it renders and proposes exactly as before, and
 //!   its input goes to the front of the budget.
 //!
-//! Everything here is pure (canonicalization, hashing, parsing); the HTTP
-//! half lives in [`crate::pass`], where the budget is spent.
+//! The keying and the standing rule are [`smuni::judgment`]'s; this
+//! module is the contract they key. Everything here is pure
+//! (canonicalization, hashing, parsing); the HTTP half lives in
+//! [`crate::pass`], where the budget is spent.
 
 use serde_json::{Value, json};
+use smuni::{judgment::Judgment, rules::civil_ymd};
 
-use crate::{
-	db::{DirInfo, Judgment},
-	rules::civil_ymd,
-};
+use crate::db::DirInfo;
 
 /// The prompt contract's version — the cache key's first half. Changing a
 /// word of [`SYSTEM_PROMPT`] or the listing's shape must bump this, so old
@@ -44,11 +44,6 @@ pub const PREVIOUS_VERSIONS: &[&str] = &["lanli-tier2-v2", "lanli-tier2-v1"];
 
 /// The doc's ~200 entries, deterministically the first N sorted by name.
 pub const LISTING_CAP: usize = 200;
-
-/// How long a refusal (malformed model output) stays cached before the
-/// question may be asked again: long enough that one bad reply isn't
-/// re-asked every sweep, short enough that a flaky model gets another go.
-pub const REFUSAL_TTL_SECS: u64 = 3600;
 
 /// The confidence gate: at or above, the judgment renders as a `label/…`
 /// facet; below, it stays cached evidence for the tiers that come later.
@@ -147,22 +142,13 @@ pub fn input_hash(listing: &str) -> String {
 /// [`input_hash`] with the version explicit — what makes "a prompt bump
 /// re-asks" testable instead of asserted.
 pub fn input_hash_versioned(version: &str, listing: &str) -> String {
-	blake3::Hasher::new()
-		.update(version.as_bytes())
-		.update(b"\x00")
-		.update(listing.as_bytes())
-		.finalize()
-		.to_hex()
-		.to_string()
+	smuni::judgment::key(version, listing)
 }
 
 /// The keys an old answer may still stand under — [`PREVIOUS_VERSIONS`],
 /// newest first.
 pub fn standing_hashes(listing: &str) -> Vec<String> {
-	PREVIOUS_VERSIONS
-		.iter()
-		.map(|v| input_hash_versioned(v, listing))
-		.collect()
+	smuni::judgment::standing_keys(PREVIOUS_VERSIONS, listing)
 }
 
 /// The request body — OpenAI-compatible, non-streaming, temperature 0 (a
@@ -300,21 +286,15 @@ pub fn judgment_of(model: &str, out: &Tier2Out, tokens: u64, when: u64) -> Judgm
 	}
 }
 
-/// A named refusal as a cache row — kept briefly ([`REFUSAL_TTL_SECS`]) so
-/// a malformed reply isn't re-asked every sweep, and never a made-up label.
-pub fn refusal(model: &str, reason: &str, when: u64) -> Judgment {
-	Judgment {
-		model: model.into(),
-		output: json!({ "refused": reason }),
-		tokens: 0,
-		when,
-	}
-}
-
 #[cfg(test)]
 mod tests {
+	use smuni::judgment::refusal;
+
 	use super::*;
-	use crate::db::DirEntry;
+	use crate::{
+		db::{Card, DirEntry},
+		judge::Placard,
+	};
 
 	fn entry(name: &str, size: u64, mtime_secs: u64, dir: bool) -> DirEntry {
 		DirEntry {

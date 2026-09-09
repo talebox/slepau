@@ -15,8 +15,8 @@
 //! - **refusals are named** — no picture to look at ([`NO_PICTURE`]: the
 //!   thumb door said 415), too big to look at ([`TOO_BIG`]) — both final;
 //!   a thumb that isn't there yet (404) or a reply that isn't the shape
-//!   cools off for [`crate::tier2::REFUSAL_TTL_SECS`] and is asked again.
-//!   Never a made-up caption.
+//!   cools off for [`smuni::judgment::REFUSAL_TTL_SECS`] and is asked
+//!   again. Never a made-up caption.
 //! - **JPEG, never WebP** — the llama.cpp image loader can't decode WebP
 //!   and hallucinates silently; kurji's thumb door is JPEG by contract
 //!   and a reply with another content type is refused ([`NOT_A_PICTURE`]).
@@ -26,8 +26,7 @@
 
 use base64::Engine as _;
 use serde_json::{Value, json};
-
-use crate::db::Judgment;
+use smuni::judgment::Judgment;
 
 /// The prompt contract's version — the cache key's first half. Changing a
 /// word of the prompts or the thumb size must bump this.
@@ -160,22 +159,13 @@ pub fn input_hash(b3: &str) -> String { input_hash_versioned(LOOK_VERSION, b3) }
 
 /// [`input_hash`] with the version explicit.
 pub fn input_hash_versioned(version: &str, b3: &str) -> String {
-	blake3::Hasher::new()
-		.update(version.as_bytes())
-		.update(b"\x00")
-		.update(b3.as_bytes())
-		.finalize()
-		.to_hex()
-		.to_string()
+	smuni::judgment::key(version, b3)
 }
 
 /// The keys an old look may still stand under — [`PREVIOUS_VERSIONS`],
 /// newest first.
 pub fn standing_hashes(b3: &str) -> Vec<String> {
-	PREVIOUS_VERSIONS
-		.iter()
-		.map(|v| input_hash_versioned(v, b3))
-		.collect()
+	smuni::judgment::standing_keys(PREVIOUS_VERSIONS, b3)
 }
 
 /// The request body — OpenAI-compatible, non-streaming, temperature 0, the
@@ -339,9 +329,15 @@ pub fn judgment_of(model: &str, look: &Look, tokens: u64, when: u64) -> Judgment
 	}
 }
 
-impl Judgment {
+/// What the look wrote, read back off a cached row
+/// ([`smuni::judgment::Judgment`]).
+pub trait Looked {
 	/// The look this row carries, when it is one (and not a refusal).
-	pub fn look(&self) -> Option<Look> {
+	fn look(&self) -> Option<Look>;
+}
+
+impl Looked for Judgment {
+	fn look(&self) -> Option<Look> {
 		let caption = self.output.get("caption")?.as_str()?.to_string();
 		let s = |k: &str| self.output.get(k).and_then(Value::as_str).map(String::from);
 		Some(Look {
@@ -363,8 +359,9 @@ impl Judgment {
 
 #[cfg(test)]
 mod tests {
+	use smuni::judgment::refusal;
+
 	use super::*;
-	use crate::tier2::refusal;
 
 	const GOOD: &str = r#"{"caption": "A paddle boat floats on a lake in front of a bridge in a park.", "tags": ["lake","bridge","paddle boat","park","trees","people","water","nature"], "people": 30, "text": null, "when": "1990s", "kind": "photo"}"#;
 

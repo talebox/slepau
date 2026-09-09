@@ -22,13 +22,13 @@ use common::{
 use lazy_static::lazy_static;
 use log::{info, warn};
 use serde::Deserialize;
+use smuni::rules;
 use tokio::sync::{Notify, watch};
 
 use crate::{
 	db::{B3, DB, DirEntry, DirInfo, Facts, SweepStats},
 	kurji_url,
 	pass::{self, Nudges, PassEnv},
-	rules,
 	tier2::LISTING_CAP,
 };
 
@@ -168,7 +168,7 @@ struct FactsRowIn {
 	/// The probe's 64-bit dHash (kurji's `FactsRow::phash`, ask #5) —
 	/// pulled to the row's own top the same way media hands it over, so
 	/// the near-dup rung never unwraps `probe` for the one field it reads
-	/// (`crate::clusters`, seam 8).
+	/// (`smuni::clusters`, seam 8).
 	phash: Option<u64>,
 }
 

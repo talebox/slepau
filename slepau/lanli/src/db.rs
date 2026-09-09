@@ -14,7 +14,7 @@
 //!   too — named, so a malformed reply is never re-asked every sweep and
 //!   never a made-up label.
 //! - **`vectors`** — the offset maps only. The floats live in the flat
-//!   f16 sidecars (`crate::vectors`), never in the savefile.
+//!   f16 sidecars (`smuni::vectors`), never in the savefile.
 //! - **`told`** — what people said about content, in their words
 //!   (`crate::told`). The one dataset here that is NOT regenerable; it
 //!   rides the savefile whole.
@@ -31,13 +31,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use common::proquint::Proquint;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use smuni::{
+	judgment::{self, Judgment},
+	rules::{DateSource, year_month},
+};
 
 use crate::{
 	groups::{self, Group},
-	hear,
-	judge::{Judged, Shelf, Verdict},
-	look::{self, Look},
-	rules::{DateSource, year_month},
+	hear::{self, Listened},
+	judge::{Judged, Placard, Shelf, Verdict},
+	look::{self, Look, Looked},
 	tier2,
 	told::Told,
 };
@@ -130,7 +133,7 @@ pub struct Facts {
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub look_kind: String,
 	/// The probe's 64-bit dHash (kurji's `FactsRow::phash`, ask #5) — the
-	/// Hamming rung's whole input (`crate::clusters`, seam 8). `None` for
+	/// Hamming rung's whole input (`smuni::clusters`, seam 8). `None` for
 	/// anything with no raster to hash, or probed before the field existed;
 	/// never retried forever, same story as kurji's own `phash_read`.
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -153,28 +156,24 @@ impl Facts {
 	}
 }
 
-/// One model-output cache row — the doc's shape. `output` is either the
-/// parsed reply (`{verdict, label?, confidence, reason, date_range?}`) or
-/// a named refusal (`{refused}`), never raw model text.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Default, Debug)]
-#[serde(default)]
-pub struct Judgment {
-	pub model: String,
-	pub output: Value,
-	pub tokens: u64,
-	pub when: u64,
-}
-
-impl Judgment {
-	/// The named reason this input was refused, when it was.
-	pub fn refused(&self) -> Option<&str> {
-		self.output.get("refused").and_then(|v| v.as_str())
-	}
-
+/// The card fields every judged reply carries, whichever tier wrote it:
+/// the verdict an old directory judgment named, how sure the model was,
+/// and the one sentence a person reads. The row itself is
+/// [`smuni::judgment::Judgment`] — the cache's discipline is smuni's, the
+/// contract's vocabulary is lanli's.
+pub trait Card {
 	/// The verdict, when this row is a judgment at all (a look or a
 	/// refusal has no verdict). A row from before verdicts existed carries
 	/// a label and nothing else: a filing.
-	pub fn verdict(&self) -> Option<Verdict> {
+	fn verdict(&self) -> Option<Verdict>;
+	/// How sure the model said it was, 0 to 1.
+	fn confidence(&self) -> Option<f64>;
+	/// The one sentence a person reads, when the model gave one.
+	fn reason(&self) -> Option<&str>;
+}
+
+impl Card for Judgment {
+	fn verdict(&self) -> Option<Verdict> {
 		if self.refused().is_some() {
 			return None;
 		}
@@ -185,12 +184,11 @@ impl Judgment {
 		}
 	}
 
-	pub fn confidence(&self) -> Option<f64> {
+	fn confidence(&self) -> Option<f64> {
 		self.output.get("confidence").and_then(Value::as_f64)
 	}
 
-	/// The one sentence a person reads, when the model gave one.
-	pub fn reason(&self) -> Option<&str> {
+	fn reason(&self) -> Option<&str> {
 		self
 			.output
 			.get("reason")
@@ -277,7 +275,7 @@ pub fn confident(f: &Facts) -> bool {
 }
 
 /// The vector sidecar's offset map — the half that rides the savefile.
-/// The floats themselves live beside it (`crate::vectors::VectorFile`).
+/// The floats themselves live beside it (`smuni::vectors::VectorFile`).
 #[derive(Serialize, Deserialize, Clone, PartialEq, Default, Debug)]
 #[serde(default)]
 pub struct VecIndex {
@@ -447,20 +445,15 @@ impl DB {
 
 	/// The cache under the current key — else the answer still standing
 	/// under an older version's (`older`, newest first), flagged `true`.
-	/// A refusal never stands: it was no answer.
+	/// A refusal never stands: it was no answer
+	/// ([`smuni::judgment::standing`] holds the rule; this dataset is the
+	/// store it reads).
 	pub fn judgment_standing(
 		&self,
 		key: &str,
 		older: &[String],
 	) -> Option<(&Judgment, bool)> {
-		if let Some(j) = self.judgments.get(key) {
-			return Some((j, false));
-		}
-		older
-			.iter()
-			.find_map(|k| self.judgments.get(k))
-			.filter(|j| j.refused().is_none())
-			.map(|j| (j, true))
+		judgment::standing(key, older, |k| self.judgments.get(k))
 	}
 
 	/// Tier 2's answer for one walked dir, current or standing.
@@ -647,7 +640,7 @@ impl DB {
 	/// the current prompt, else the one still standing from an older one,
 	/// else — pictures only — borrowed from its near-dup cluster's own
 	/// representative: twelve near-identical shots cost one look, never
-	/// twelve (`crate::clusters`, seam 8). Borrowing never touches the
+	/// twelve (`smuni::clusters`, seam 8). Borrowing never touches the
 	/// cache itself, so a fresh look on any single member, or the
 	/// representative changing hands on a re-cluster, starts clean.
 	pub fn look_of(&self, kind: &str, b3: &str) -> Option<Look> {
@@ -683,7 +676,7 @@ impl DB {
 	}
 
 	/// The near-dup cluster `b3` sits in, when it does — its name and
-	/// every member, whole (`crate::clusters`, seam 8). `None` outside any
+	/// every member, whole (`smuni::clusters`, seam 8). `None` outside any
 	/// cluster: no phash, nothing close enough, or no company at all.
 	fn dup_of(&self, b3: &str) -> Option<(&str, &BTreeSet<B3>)> {
 		self
@@ -873,7 +866,7 @@ impl DB {
 			let stem = self
 				.facts
 				.get(first)
-				.map(|f| crate::clusters::norm_stem(&f.name).replace('/', "-"))
+				.map(|f| smuni::clusters::norm_stem(&f.name).replace('/', "-"))
 				.filter(|s| !s.is_empty())
 				.unwrap_or_else(|| "dup".into());
 			named.insert(format!("{stem}_{}", quint_of(first)), group);
@@ -972,7 +965,7 @@ impl DB {
 	/// `clusters` — called after a load and after every accepted
 	/// derivation. Idempotent, and cheap at facts' scale.
 	///
-	/// A near-dup cluster (`crate::clusters`, seam 8) folds to one row on
+	/// A near-dup cluster (`smuni::clusters`, seam 8) folds to one row on
 	/// the timeline: every member but the hash-smallest — the same one
 	/// [`Self::set_clusters`] names the cluster off — sits out of `date/…`
 	/// so a burst of twelve reads as one row there. Folding is a render,

@@ -18,7 +18,7 @@
 //!   said 415) and words that never came ([`NOTHING_HEARD`]: silence, or
 //!   an instrumental minute) are final; an excerpt that isn't there yet
 //!   (404) or a reply that isn't the shape cools off for
-//!   [`crate::tier2::REFUSAL_TTL_SECS`] and is asked again. Never a
+//!   [`smuni::judgment::REFUSAL_TTL_SECS`] and is asked again. Never a
 //!   made-up transcript.
 //! - **the door is the transcriber's own** — whisper.cpp's `POST
 //!   /inference` and OpenAI's `/v1/audio/transcriptions` take the same
@@ -29,8 +29,7 @@
 //! lives in [`crate::pass`], where the budget is spent.
 
 use serde_json::{Value, json};
-
-use crate::db::Judgment;
+use smuni::judgment::Judgment;
 
 /// The contract's version — the cache key's first half. Changing the
 /// excerpt's length or what counts as a word must bump this.
@@ -70,15 +69,7 @@ pub fn final_refusal(reason: &str) -> bool {
 }
 
 /// The judgment cache's key: blake3(version ‖ NUL ‖ content hash), hex.
-pub fn input_hash(b3: &str) -> String {
-	blake3::Hasher::new()
-		.update(HEAR_VERSION.as_bytes())
-		.update(b"\x00")
-		.update(b3.as_bytes())
-		.finalize()
-		.to_hex()
-		.to_string()
-}
+pub fn input_hash(b3: &str) -> String { smuni::judgment::key(HEAR_VERSION, b3) }
 
 /// What a well-behaved reply parses into: the words, one line.
 #[derive(Debug, PartialEq, Default, Clone)]
@@ -132,9 +123,15 @@ pub fn judgment_of(model: &str, heard: &Heard, when: u64) -> Judgment {
 	}
 }
 
-impl Judgment {
+/// What the listen heard, read back off a cached row
+/// ([`smuni::judgment::Judgment`]).
+pub trait Listened {
 	/// The listen this row carries, when it is one (and not a refusal).
-	pub fn heard(&self) -> Option<Heard> {
+	fn heard(&self) -> Option<Heard>;
+}
+
+impl Listened for Judgment {
+	fn heard(&self) -> Option<Heard> {
 		let text = self.output.get("heard")?.as_str()?.to_string();
 		Some(Heard { text })
 	}
@@ -142,8 +139,9 @@ impl Judgment {
 
 #[cfg(test)]
 mod tests {
+	use smuni::judgment::refusal;
+
 	use super::*;
-	use crate::tier2::refusal;
 
 	#[test]
 	fn words_come_back_as_one_line_and_silence_is_a_named_refusal() {

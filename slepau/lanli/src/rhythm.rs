@@ -50,7 +50,7 @@ pub fn active_years(db: &DB, members: &[B3]) -> BTreeMap<i64, u64> {
 		if f.mtime == 0 {
 			continue;
 		}
-		let (year, ..) = crate::rules::civil_ymd(f.mtime / 1_000_000_000);
+		let (year, ..) = smuni::rules::civil_ymd(f.mtime / 1_000_000_000);
 		*out.entry(year).or_insert(0u64) += 1;
 	}
 	out
@@ -77,11 +77,11 @@ mod tests {
 	use super::*;
 	use crate::{db::Facts, groups::Provenance};
 
-	/// A civil date as nanoseconds since epoch — `crate::rules::civil_secs`
+	/// A civil date as nanoseconds since epoch — `smuni::rules::civil_secs`
 	/// (Hinnant's days-from-civil, the same algorithm `civil_ymd` inverts),
 	/// dressed as the nanosecond unit `Facts::mtime` carries.
 	fn ymd_mtime(y: i64, m: i64, d: i64) -> u64 {
-		crate::rules::civil_secs(y, m, d).unwrap() * 1_000_000_000
+		smuni::rules::civil_secs(y, m, d).unwrap() * 1_000_000_000
 	}
 
 	fn fact(mtime: u64) -> Facts {

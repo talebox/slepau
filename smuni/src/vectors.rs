@@ -1,8 +1,12 @@
-//! Tier 3's vector sidecar (`docs/lanli.md`, "Tier 3"): per model, a flat
-//! f16 file, append-only, mmap'd for the cluster scan. **Never in the
-//! savefile** — the offset map (`db::VecIndex`) rides the savefile, the
-//! floats stay beside it on disk. Losing either is a rebuild at inference
-//! cost, exactly lanli's pool profile.
+//! The vector sidecar (`docs/smuni.md`; lanli's tier 3): per model, one
+//! flat f16 file, append-only, mapped for a scan. The floats live here
+//! and nowhere else — the caller keeps only the offset each vector landed
+//! at, so a store that would choke on a million floats carries a million
+//! `u64`s instead. Losing either half is a rebuild at inference cost,
+//! never a loss.
+//!
+//! The path comes from the caller: [`VectorFile`]'s mmap is this crate's
+//! one impurity, and it reads a file somebody else named.
 //!
 //! The f16 codec is hand-rolled (25 lines beats a dependency): embeddings
 //! live in [-1, 1] where half precision loses nothing a cosine cares
@@ -11,11 +15,6 @@
 use std::{io::Write, path::PathBuf};
 
 use memmap2::Mmap;
-
-/// Tier 3's cache-key version — skip judgments (a lease refused as too
-/// big) key under blake3(version ‖ max ‖ content hash), so raising the
-/// byte cap or bumping this re-asks, and nothing else does.
-pub const EMBED_VERSION: &str = "lanli-embed-v1";
 
 /// One vector's worth of bytes.
 pub fn row_bytes(dim: u32) -> usize { dim as usize * 2 }
@@ -84,6 +83,8 @@ pub fn encode(vec: &[f32]) -> Vec<u8> {
 		.collect()
 }
 
+/// Sidecar bytes back as a vector. A trailing odd byte is dropped: a
+/// half-written row is no float.
 pub fn decode(bytes: &[u8]) -> Vec<f32> {
 	bytes
 		.chunks_exact(2)
@@ -91,12 +92,17 @@ pub fn decode(bytes: &[u8]) -> Vec<f32> {
 		.collect()
 }
 
-/// The flat file, named beside the savefile: `<db_path>.vec.<model>`.
+/// The flat file the floats live in, one per model.
 pub struct VectorFile {
+	/// Where it sits. The caller named it; nothing here invents a path.
 	pub path: PathBuf,
 }
 
 impl VectorFile {
+	/// The sidecar beside a caller's own file: `<path>.vec.<model>`, the
+	/// model slugged so any identity string is a legal filename. Two
+	/// models never share a file, so swapping one leaves the old vectors
+	/// on disk, simply unread.
 	pub fn beside(db_path: &str, model: &str) -> Self {
 		let slug: String = model
 			.chars()
@@ -107,8 +113,8 @@ impl VectorFile {
 		}
 	}
 
-	/// Appends one vector; answers the byte offset it landed at — the
-	/// number that rides the savefile.
+	/// Appends one vector; answers the byte offset it landed at — the one
+	/// number the caller keeps.
 	pub fn append(&self, vec: &[f32]) -> std::io::Result<u64> {
 		let mut f = std::fs::OpenOptions::new()
 			.create(true)
@@ -156,21 +162,6 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
 	dot / (na.sqrt() * nb.sqrt())
 }
 
-/// The skip-judgment's key: blake3(version ‖ max ‖ content hash). Content
-/// never changes under its hash, so a "too big" skip has no TTL — only a
-/// raised cap (or a version bump) makes it a new question.
-pub fn skip_hash(b3: &str, max: u64) -> String {
-	blake3::Hasher::new()
-		.update(EMBED_VERSION.as_bytes())
-		.update(b"\x00")
-		.update(&max.to_le_bytes())
-		.update(b"\x00")
-		.update(b3.as_bytes())
-		.finalize()
-		.to_hex()
-		.to_string()
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -195,7 +186,7 @@ mod tests {
 
 	#[test]
 	fn the_sidecar_roundtrips_through_append_and_mmap() {
-		let dir = std::env::temp_dir().join(format!("lanli_vec_{}", std::process::id()));
+		let dir = std::env::temp_dir().join(format!("smuni_vec_{}", std::process::id()));
 		std::fs::create_dir_all(&dir).unwrap();
 		let db_path = dir.join("db.json").to_string_lossy().into_owned();
 		let vf = VectorFile::beside(&db_path, "household-embed");
@@ -231,17 +222,5 @@ mod tests {
 			0.0,
 			"zero is like nothing"
 		);
-	}
-
-	#[test]
-	fn the_skip_key_moves_with_the_cap_and_the_content() {
-		let b3 = "aa".repeat(32);
-		assert_eq!(skip_hash(&b3, 1024), skip_hash(&b3, 1024));
-		assert_ne!(
-			skip_hash(&b3, 1024),
-			skip_hash(&b3, 2048),
-			"a raised cap is a new question"
-		);
-		assert_ne!(skip_hash(&b3, 1024), skip_hash(&"bb".repeat(32), 1024));
 	}
 }

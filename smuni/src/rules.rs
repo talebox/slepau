@@ -1,10 +1,11 @@
-//! Tiers 0–1: the rule list (`docs/lanli.md`) — named, unit-tested,
-//! order-independent, dacru's ingest `RULES` being the precedent.
+//! The deterministic floor (`docs/smuni.md`; lanli's tiers 0–1) — a rule
+//! list, named, unit-tested and order-independent, dacru's ingest
+//! `RULES` being the precedent.
 //!
-//! Everything here is pure string work over facts media already stated:
-//! no byte is read, no model is called, no clock is consulted. The rule
-//! that fired is recorded on the judgment — that provenance is what lets
-//! a UI say "date approximate" honestly when the source was mtime.
+//! Everything here is pure string work over facts the caller already
+//! stated: no byte is read, no model is called, no clock is consulted.
+//! The rule that fired rides the [`Verdict`] — that provenance is what
+//! lets a UI say "date approximate" honestly when the source was mtime.
 
 use std::collections::BTreeSet;
 
@@ -12,13 +13,23 @@ use lazy_static::lazy_static;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-// The rule names, as `docs/lanli.md`'s table spells them.
+// The rule names, as `docs/lanli.md`'s table spells them: what a fired
+// rule leaves behind in [`Verdict::rules`], and — for the label rules —
+// the label itself.
+
+/// The kind rule: something in the funnel named this content's family.
 pub const R_KIND: &str = "kind";
+/// The date came from EXIF — the one source copying can't move.
 pub const R_EXIF_DATE: &str = "exif-date";
+/// The date was spelled in the name, or in an ancestor's.
 pub const R_NAME_DATE: &str = "name-date";
+/// A camera's own output: `IMG_`/`DSC`/`PXL_`, or a `DCIM/` ancestor.
 pub const R_CAMERA: &str = "camera";
+/// A messenger's export: `IMG-…-WA0001`, or a WhatsApp ancestor.
 pub const R_WHATSAPP: &str = "whatsapp";
+/// A screen capture, by its name or by the folder it sits in.
 pub const R_SCREENSHOT: &str = "screenshot";
+/// Fetched, not made: an installer or archive under `Downloads/`.
 pub const R_DOWNLOAD: &str = "download";
 
 /// Where a date fact came from. Precedence, fixed: **EXIF > name > mtime**
@@ -27,25 +38,28 @@ pub const R_DOWNLOAD: &str = "download";
 #[derive(Serialize, Deserialize, Clone, Copy, Default, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum DateSource {
+	/// The camera said so — `DateTimeOriginal`, and nothing overrides it.
 	Exif,
+	/// A date spelled in the leaf's name, or in an ancestor directory's.
 	Name,
+	/// The tree's own timestamp — true only until someone copies the file.
 	#[default]
 	Mtime,
 }
 
-/// Everything the rules read about one file: kurji's facts (mime, probe)
-/// joined with its place in the tree (name, ancestors, mtime).
+/// Everything the rules read about one file: the facts a prober stated
+/// (mime, probe kind, EXIF) joined with its place in the tree (name,
+/// ancestors, mtime).
 #[derive(Default, Debug)]
 pub struct Input<'a> {
 	/// The leaf's name.
 	pub name: &'a str,
 	/// Ancestor directory names, top-down (`["hosts", "old-laptop", "Camera"]`).
 	pub dirs: &'a [String],
-	/// Mime type, as media sniffed it. Often empty — magic-byte sniffing
-	/// can't see plain text.
+	/// Mime type, as the sniffer read it. Often empty — magic bytes can't
+	/// see plain text.
 	pub mime: &'a str,
-	/// kurji's probe kind (`"raster"`, `"video"`, …), once the probe-only
-	/// pass has been by.
+	/// The prober's kind (`"raster"`, `"video"`, …), once one has been by.
 	pub probe_kind: Option<&'a str>,
 	/// EXIF `DateTimeOriginal`, seconds — the probe carries it.
 	pub taken: Option<u64>,
@@ -53,12 +67,16 @@ pub struct Input<'a> {
 	pub mtime_secs: u64,
 }
 
-/// One content judged: what tiers 0–1 can say, and which rules said it.
+/// One content judged: what the floor can say, and which rules said it.
 #[derive(Debug, PartialEq)]
 pub struct Verdict {
+	/// image, video, audio, document, text, archive, code, other.
 	pub kind: &'static str,
+	/// Seconds since epoch; `date_source` says how much to trust it.
 	pub date_secs: u64,
+	/// Where the date came from — the honesty half of the pair.
 	pub date_source: DateSource,
+	/// The labels that fired, each one a rule's own name.
 	pub labels: BTreeSet<String>,
 	/// Provenance: the rule names that fired, sorted.
 	pub rules: Vec<String>,
@@ -100,9 +118,8 @@ pub fn judge(input: &Input) -> Verdict {
 // ── kind ────────────────────────────────────────────────────────────────
 
 /// The `kind` rule: probe > mime > extension. The doc's table names
-/// probe/MIME; the extension is the honest third leg because kurji's
-/// sniffer is magic-byte based, so plain text and code arrive with no
-/// mime at all.
+/// probe/MIME; the extension is the honest third leg, because a
+/// magic-byte sniffer sees no mime at all on plain text and code.
 pub fn kind_of(input: &Input) -> &'static str {
 	input
 		.probe_kind

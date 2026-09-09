@@ -2455,9 +2455,10 @@ export function make_corpus(target = 8000) {
 	// `GET /vocabulary` (`resolve.rs:186`): every label/event the index
 	// renders plus every label/person/event a person told, each with a real
 	// count. **The four rule labels are deliberately absent** — `Facts.labels`
-	// never becomes a `label/…` index key (`DB::rebuild_index`'s `keys_of`
-	// makes only `kind/…` and `date/…`), so nothing a builder offers today
-	// can name them. They live in `rule_labels` below instead.
+	// never becomes a `label/…` index key (`pass.rs::render_labels` builds
+	// `DB::labels` from judgments and tolds alone, so `rebuild_index` has
+	// nothing to file), so nothing a builder offers today can name them.
+	// They live in `rule_labels` below instead.
 	const tally = { label: new Map(), person: new Map(), event: new Map() }
 	for (const it of items) {
 		const seen = new Set()

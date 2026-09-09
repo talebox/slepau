@@ -282,9 +282,14 @@ window — never a copy, never a folder handed over.
 The builder was felt before it was written: a play room
 (`web/apps/play/Strips.svelte`) over a corpus shaped from kurji's and
 lanli's own types — 8,000 records, three clocks, namespaced labels,
-rule labels, shelves, `hosts/<machine>/…` paths. Seven things the
+rule labels, shelves, `hosts/<machine>/…` paths. Ten things the
 interaction wanted. The *commits* all land on today's doors nearly
-verbatim; these seven don't, and each is small.
+verbatim; these ten don't, and each is small.
+
+Items 8–10 came from a second pass, once the room had real embeddings
+under it (`web/apps/play/vectors.js`: MiniLM over the corpus's own
+vocabulary, 64 dims, ten anchors clustered offline and frozen). They
+are the ones that change what a filter *is*.
 
 **1. A window has to roll.** `Filter::DateRange { from, to }` is
 absolute seconds, and `DB::ensure_starters` freezes `now - 30 days`
@@ -353,11 +358,74 @@ tolds alone, so `rebuild_index` never files `label/download`,
 empty. The highest-volume meaning on a model-less box, invisible to
 every view.
 
+**8. A filter is a score, and the grammar has no room for one.** Every
+signal under a view already carries confidence: a rule fired
+(deterministic), a person typed it (certain), a placard guessed it
+(`Placard::confidence`, and weaker the further up the tree it was
+inherited from). `Filter::Label`/`Person`/`Event` are booleans over the
+rendered index, so a placard that was 0.61 sure and a word a person
+typed are the same claim, and the difference — the only thing a person
+actually wants to tune — is thrown away. Two of the play's numbers
+exist only because it can see it: `likely +250` under a chosen word
+(what loosening would let in) and the grid's tint, which stops meaning
+"how recent" and starts meaning **how strongly this answers what you
+asked** — vivid is surely Mum, faint is maybe-Mum. The change is a
+`min` on the scored filters, defaulting to today's behaviour, and the
+honest reading of several chips is **min of max**: within a type the
+best, across types the worst, so the weakest link is what the answer
+is worth.
+
+And it has teeth beyond the filter, because **the index throws the
+low-confidence half away before a view can ask for it**:
+`pass.rs::render_labels` only files a label at `conf >= 0.6`
+(`tier2::LABEL_CONFIDENCE`), so a `min` below 0.6 would have nothing
+to find. Two detents of the three are reachable today; the third needs
+the index to keep what it currently drops. Never show the number,
+though — 0.62 means one thing for a face and another for a placard's
+guess, so a single float across all of them lies. Three detents named
+by outcome (**certain · likely · maybe**) and the counts do the
+talking.
+
+**9. Order is part of the question.** `Presentation` says how the
+matches are grouped, but nothing says *what comes first*, and once
+strength exists there are two honest answers: newest, or closest. It
+has to be a mode the person picks and the view remembers — never a
+side effect of tapping a chip, because relevance order and the layout
+are the same real estate and a grid that re-sorted itself every time a
+filter lit would move everything under a reaching finger.
+
+**10. Nothing can ask "like this", and colour needs a fixed basis.**
+"All my research, across all my files, from all my devices" is the
+plainest research question a person has, and it is neither a folder
+query nor a word query — no folder picker survives a thousand
+ingested folders, and the word they'd type is one they never wrote
+down. Where a model has run it is one filter: `Near { seed,
+threshold }`, the seed being an item, a word, or a whole place. It's
+also the only filter type that doesn't ask a person to remember what
+their folders are called. On a box with no model the filter is simply
+absent — not "coming", just not here.
+
+The same vectors buy the one thing a folder view was missing, and this
+part has a hard constraint: **colour must come from a basis that never
+moves.** Ten anchors clustered once over the corpus and frozen with
+their hues (in the play: finances, document, code, music, backups,
+whatsapp, screenshots, trips, camera, family) means `Music/` is the
+same colour on every box and in every view, and a legend printed once
+stays true. A projection of whatever is on screen would repaint the
+same folder after the next ingest. Hue is the *dominant* anchor and
+chroma is how dominant — blending two anchor hues lands on a third
+anchor's, so a mixed folder goes grey instead of lying, and grey is
+real information about a junk drawer.
+
 None of this moves the fence. A rolling window's drop-in refuses
 exactly like an absolute one's ("I don't know when this is from"); a
 shelf is a judgment and therefore tellable; a machine, a clock and a
 kind are facts about how bytes arrived and what they are, and stay on
-the not-invertible side of the write-semantics table.
+the not-invertible side of the write-semantics table. A score is the
+box's own confidence in a judgment, which the placard already carries
+and a person already overrides by telling; a vector is derived from
+bytes the box was given, like a thumbnail, and answers to the same
+rules.
 
 ## What lanli is, under this design
 

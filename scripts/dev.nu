@@ -4,7 +4,7 @@
 # one on its own. Nothing is written outside `.tmp/`, no sudo (nginx on
 # :8000), no `/etc/hosts` (`*.localhost` is loopback by RFC 6761).
 #
-#   dev up                 # web watch + nginx + auth + chunk + media
+#   dev up                 # web watch + nginx + auth + chunk + kurji
 #   dev up auth chunk      # just these, behind nginx
 #   dev claim <user>       # the first account on a box with none (fresh .tmp)
 #   dev logs / dev status / dev down
@@ -41,11 +41,14 @@ def kill_stray_watch [] {
 # vreji is in here because the front door reads it: the home island's safety
 # strip is `GET /vreji/safety`, so a lane without it opens on a member screen
 # with its main answer missing.
-const DEFAULT_SERVICES = [auth chunk media vreji tavla]
+const DEFAULT_SERVICES = [auth chunk kurji vreji tavla lanli]
 
 # The one binary's dev-lane data dirs — `dev up --node` and `dev node` share
 # them (docs/dedup_2026-08-30.md 3.4).
 def node_dirs [] {
+	# The two `media` folders are KURJI_MEDIA_FOLDER/KURJI_CACHE_FOLDER's
+	# *values* (config/talebox/dev.toml), which the rename deliberately left
+	# alone — the service renamed, its data at rest did not.
 	mkdir .tmp/node .tmp/node/vreji_db .tmp/node/media .tmp/node/media_cache
 }
 
@@ -58,7 +61,7 @@ export def dev_env [name: string]: nothing -> record {
 	$e
 }
 
-# Optional converters `media` picks up from PATH at boot. Printed on start
+# Optional converters `kurji` picks up from PATH at boot. Printed on start
 # because "why won't this pdf make a thumbnail" is otherwise a silent mystery.
 def media_converters []: nothing -> record {
 	{

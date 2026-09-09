@@ -32,7 +32,7 @@ use crate::{
 
 /// The slepau the one binary carries by default (`serve::carried`), in
 /// the order it builds them.
-const CARRIED: [&str; 5] = ["auth", "chunk", "media", "tavla", "vreji"];
+const CARRIED: [&str; 5] = ["auth", "chunk", "kurji", "tavla", "vreji"];
 
 /// `KEY="value"` lines, which is all these config files are — the same
 /// shape `open … | load-env` reads in `scripts/start.nu`.
@@ -111,7 +111,11 @@ fn the_shipped_one_binary_config_gives_every_service_its_own_files() {
 	// snapshots inside the one POOL_FOLDER
 	assert_eq!(carried("auth", &env).pool_dataset, "auth");
 	assert_eq!(carried("chunk", &env).pool_dataset, "chunk");
-	assert_eq!(carried("media", &env).pool_dataset, "media");
+	// …and the data-at-rest rule, pinned: the service renamed, its dataset
+	// did not. `KURJI_DB_PATH` still points at a `media.db.json`, so every
+	// head a box already sealed is still the head this box reads
+	// (docs/kurji.md seam 5).
+	assert_eq!(carried("kurji", &env).pool_dataset, "media");
 }
 
 #[test]
@@ -125,7 +129,7 @@ fn the_pool_is_one_folder_for_the_box() {
 		shared.contains_key("POOL_FOLDER"),
 		"config/dev.toml sets the one pool"
 	);
-	for service in ["auth", "chunk", "media", "tavla", "vreji", "samn", "zarci"] {
+	for service in ["auth", "chunk", "kurji", "tavla", "vreji", "samn", "zarci"] {
 		let per = read_env(&format!("config/{service}/dev.toml"));
 		assert!(
 			!per.contains_key("POOL_FOLDER"),
@@ -207,8 +211,8 @@ fn routes() -> toml::Table {
 ///
 /// Widened per docs/dedup_2026-08-30.md 1.9: every per-service TOML in
 /// every lane (prod was unguarded), `URL` beside `SOCKET`, and the
-/// cross-service pointers (`MEDIA_SOCKET` in five files, chunk's
-/// `MEDIA_URL`, tavla's `LANLI_SOCKET`) — any key whose stem names a
+/// cross-service pointers (`KURJI_SOCKET` in five files, chunk's
+/// `KURJI_URL`, tavla's `LANLI_SOCKET`) — any key whose stem names a
 /// slepau is a claim about that slepau's port, wherever it appears.
 #[test]
 fn every_shipped_config_binds_the_routing_tables_port() {
@@ -351,7 +355,7 @@ fn the_harness_env_table_tracks_the_shipped_config() {
 	let ports = node::Ports {
 		auth: 1,
 		chunk: 2,
-		media: 3,
+		kurji: 3,
 		tavla: 4,
 		vreji: 5,
 		web: 6,

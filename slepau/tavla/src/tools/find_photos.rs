@@ -91,7 +91,7 @@ fn shape(rows: &Value) -> Value {
 				"b3": r["b3"],
 				"name": r["name"],
 				"caption": r["caption"],
-				"url": format!("/media/{id}"),
+				"url": format!("/kurji/{id}"),
 			}))
 		})
 		.collect();
@@ -145,7 +145,7 @@ mod tests {
 				"b3": "aa",
 				"name": "IMG_1.jpg",
 				"caption": "Dad laughing.",
-				"url": "/media/babab_dabab",
+				"url": "/kurji/babab_dabab",
 			}])
 		);
 		assert_eq!(shape(&json!([])), json!([]));

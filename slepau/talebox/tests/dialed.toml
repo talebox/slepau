@@ -126,7 +126,7 @@ why = "a person redeems an invite link; no account yet, same as /fed/join"
 dialed = "/lanli/search"
 mounted = "/search"
 answers = "lanli"
-caller = "web/apps/media/store.js"
+caller = "web/apps/kurji/store.js"
 why = """the search overlay asks the librarian what it knows, and a view's \
 meaning filters resolve through the same service. lanli is optional but \
 front-routed: on a box that doesn't carry it this is a 502 the room degrades \

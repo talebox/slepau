@@ -22,7 +22,7 @@ Core principles:
 
 | Path | Purpose |
 |------|---------|
-| `slepau/` | Rust services (workspace members): `auth`, `chunk`, `media`, `vreji`, `tavla`, `lanli`, `progra`, `samn`, `zarci`, `lasna`, and `talebox` — the one binary that carries the others (`node = true` in `routes.toml`) and owns the CLI (`doc`, `spine`, `status`, the exit hatch) |
+| `slepau/` | Rust services (workspace members): `auth`, `chunk`, `kurji`, `vreji`, `tavla`, `lanli`, `progra`, `samn`, `zarci`, `lasna`, and `talebox` — the one binary that carries the others (`node = true` in `routes.toml`) and owns the CLI (`doc`, `spine`, `status`, the exit hatch) |
 | `client/` | The client core: wire protocol (`proto`), journal, cache, one connection home. No axum, no server deps — the app, dacru and the stages consume it |
 | `pool/` | The sealed content-addressed pool: seal/heads/scrub/GC, escrow, exit hatch, release channels; `pool` CLI = `talebox`'s subcommands |
 | `dacru/` | The filesystem door: a FUSE client that mounts chunk as files, plus `ingest`/`adopt`/`watch` (a client, forever — not a slepau; see `docs/dacru.md`) |
@@ -91,15 +91,15 @@ mark in `Shell.svelte`.
 ## Setup & Commands
 
 Automation uses [Nushell](https://nushell.sh/). Development happens on Linux
-(Arch tested); Nginx and ffmpeg are required system dependencies. `media` also
+(Arch tested); Nginx and ffmpeg are required system dependencies. `kurji` also
 picks up optional converters from the `PATH` at boot — poppler (`pdftoppm`,
 `pdfinfo`), `rsvg-convert`/`resvg`, `heif-convert`, `dcraw_emu`, `magick` — each
-of which unlocks a source kind (pdf, svg, heic/avif, camera raw). `media` also
+of which unlocks a source kind (pdf, svg, heic/avif, camera raw). `kurji` also
 has one opt-in serving mode, `MEDIA_XACCEL` (nginx `sendfile()` offload), which
 needs the rendered `sites/media.internal` aliases pointed at its folders —
-`dev up`/`dev nginx` read them from `config/media/dev.toml`; other flavors take
+`dev up`/`dev nginx` read them from `config/kurji/dev.toml`; other flavors take
 `nginx render <flavor> --media-dir <path> --media-cache-dir <path>`. See
-`docs/media_planner.md`.
+`docs/kurji_planner.md`.
 
 All routing lives in **`config/routes.toml`** (ports, pages, websockets, media
 routing, the front door's contents, per-lane port offsets: `dev` +0 with nginx
@@ -115,7 +115,7 @@ commands                     # every command this gives you, with descriptions
 commands nginx               # …filtered; `help <command>` has the parameters
 
 # The whole dev box in one command: renders nginx, starts `yarn watch`,
-# spawns auth+chunk+media+vreji+tavla in the background, then nginx on :8000.
+# spawns auth+chunk+kurji+vreji+tavla in the background, then nginx on :8000.
 # No sudo, no /etc/hosts — `*.localhost` is loopback.
 dev up                       # -> http://talebox.localhost:8000
 dev up auth chunk            # just these; --node for the one binary
@@ -129,7 +129,7 @@ dev web watch                # web apps: build and watch for changes
 dev nginx                    # nginx alone (--port 80 --sudo for the real door)
 dev service auth
 dev service chunk
-dev service media
+dev service kurji
 dev dacru login <user>       # the filesystem door against the dev lane (data in .tmp/dacru)
 ```
 
@@ -151,7 +151,7 @@ when the task is actually about warnings:
 
 ```sh
 nu -c 'source scripts/source.nu; agent check'                       # cargo check --workspace
-nu -c 'source scripts/source.nu; agent check media'                 # …one package
+nu -c 'source scripts/source.nu; agent check kurji'                 # …one package
 nu -c 'source scripts/source.nu; agent test'                        # cargo test --workspace
 nu -c 'source scripts/source.nu; agent test common'                 # …one package
 nu -c 'source scripts/source.nu; agent test talebox first_boot::'   # …one module
@@ -172,7 +172,7 @@ nu -c 'source scripts/source.nu; test app'           # the headless shell lane (
 
 # Raw cargo needs the env loaded first — prefer `agent check`/`agent test`,
 # which do this and keep the transcript clean:
-nu -c 'source scripts/source.nu; load_env_dev; cargo build -p media'
+nu -c 'source scripts/source.nu; load_env_dev; cargo build -p kurji'
 ```
 
 `test e2e` and `test fed` are the expensive lanes — many minutes, several
@@ -182,7 +182,7 @@ federation or cross-box routing; see [Validation](#validation).
 The Talebox app has its own loop (see `app/readme.md`):
 
 ```nu
-app stack              # nginx + auth + chunk + media on :8123, then the app
+app stack              # nginx + auth + chunk + kurji on :8123, then the app
 app stack --bundled    # …running the binary we ship, on Tauri's asset protocol
 stack up / stack down  # the throwaway node alone, so both doors share one db
 app check              # bridge.test.js + cargo check/fmt/test for app/
@@ -220,7 +220,7 @@ Note: if a Parcel build fails with a cryptic `hashReferences` error, its
 cache is stale — `rm -rf .parcel-cache dist` and build again.
 
 Parcel targets are defined per-app in `web/package.json` (`login`, `auth`,
-`chunk`, `talebox`, `emojis`, `samn`, `media`, `tavla`, `zarci`, `play`,
+`chunk`, `talebox`, `emojis`, `samn`, `kurji`, `tavla`, `zarci`, `play`,
 `shell`); vreji has no target of its own — it is only ever an island, loaded
 by `shell` (`web/common/stores/islands.js`). `web/common/optics/gen/` is
 generated and gitignored: run `optics render` once after a fresh clone,
@@ -241,7 +241,7 @@ need paragraphs upon paragraphs of reasoning.
 ### Rust
 
 - Formatting: **hard tabs** (width 2), max width 90, `blank_lines_upper_bound = 2` (see `rustfmt.toml`).
-- Module layout per service: `main.rs` (a shim), `lib.rs`, `serve.rs` (router + boot), `ends.rs` (axum endpoints), `socket.rs` (resource dispatch), `db/` (with `spine.rs` where the service is on the spine — auth, chunk, media, zarci).
+- Module layout per service: `main.rs` (a shim), `lib.rs`, `serve.rs` (router + boot), `ends.rs` (axum endpoints), `socket.rs` (resource dispatch), `db/` (with `spine.rs` where the service is on the spine — auth, chunk, kurji, zarci).
 - Use workspace dependencies — add versions to the root `Cargo.toml` `[workspace.dependencies]`, then reference with `dep.workspace = true`.
 - Common patterns: View/Set/Data structs, `lazy_static` config, `LockedAtomic<T>` for thread-safe state, boxed errors, axum handlers via `axum-macros`.
 - Naming: structs PascalCase, functions/modules snake_case, constants SCREAMING_SNAKE, reserved keywords prefixed with `_` (e.g. `_super`, `_type`).

@@ -19,7 +19,7 @@
 	const HUE = Object.fromEntries(REGISTRY.map((e) => [e.name, e.hue_offset ?? 0]));
 	const LINES = {
 		chunk: "links close, a graph grows — a thought forming",
-		media: "settle into a grid — matter finding its shelf",
+		kurji: "settle into a grid — matter finding its shelf",
 		vreji: "moments ping in, the trace extends — time, recorded",
 		auth: "two sides gather, a ring closes — the handshake",
 		tavla: "words gather into a line — a reply forming",

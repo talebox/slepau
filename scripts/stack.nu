@@ -35,7 +35,7 @@ export def lanes []: nothing -> record {
 # The services the per-service stack raises — the lane's *intent*, hoisted
 # to one list (docs/dedup_2026-08-30.md 2.8). The universe the one binary
 # carries is a different thing: routes.toml's `node` marker (`node_slepau`).
-const STACK_SERVICES = [auth chunk media]
+const STACK_SERVICES = [auth chunk kurji]
 
 # Where a stack lives unless told otherwise.
 export def stack_dir []: nothing -> string { $env.PWD | path join (lanes).stack.home }
@@ -122,10 +122,12 @@ export def node_service_env [home: string, ports: record]: nothing -> record {
 			})
 		}
 	}
+	# kurji's two folders keep their `media` *values* — the rename moved the
+	# prefix, never a path (config/talebox/*.toml says why at length).
 	$e | merge {
 		TAVLA_DATA_FOLDER: $"($home)/tavla"
-		MEDIA_MEDIA_FOLDER: $"($home)/media"
-		MEDIA_CACHE_FOLDER: $"($home)/media_cache"
+		KURJI_MEDIA_FOLDER: $"($home)/media"
+		KURJI_CACHE_FOLDER: $"($home)/media_cache"
 	}
 }
 
@@ -371,8 +373,8 @@ export def "stack up" [
 		spawn_service "auth" $logs (one_env "auth" $ports.auth $t $keys) --profile $profile
 		spawn_service "chunk" $logs (one_env "chunk" $ports.chunk $t $keys) --profile $profile
 		# MEDIA_XACCEL stays off, so nothing depends on sites/media.internal
-		spawn_service "media" $logs (
-			one_env "media" $ports.media $t $keys
+		spawn_service "kurji" $logs (
+			one_env "kurji" $ports.kurji $t $keys
 			| merge {MEDIA_FOLDER: $"($t)/media", CACHE_FOLDER: $"($t)/media_cache"}
 		) --profile $profile
 		print $"[($label)] services spawned"

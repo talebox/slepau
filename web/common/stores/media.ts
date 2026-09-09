@@ -11,7 +11,7 @@ const drop_id = () =>
  * One thing to upload: a bare `File`, or a file with where it sat —
  * `{file, path}`, `path` the directory relative to the drop root with the
  * dropped folder's own name first (`Photos 2019/june`), `""` when dropped
- * bare (`apps/media/drop_paths.js` derives it). The path rides as `X-Path`,
+ * bare (`apps/kurji/drop_paths.js` derives it). The path rides as `X-Path`,
  * percent-encoded UTF-8; a bare file sends none.
  */
 type Drop = File | { file: File; path?: string }
@@ -24,7 +24,7 @@ let notification_id
 const media = {
 	post: (v) =>
 		setStatus(
-			fetchE("/media/media", {
+			fetchE("/kurji/kurji", {
 				method: "POST",
 				body: v,
 				headers: disposition_for(v),
@@ -41,7 +41,7 @@ const media = {
 		setStatus(batch_upload(
 			Array.isArray(v_array) ? v_array.map(drop_of) : v_array,
 			({ file, path }: any, on_progress: any) =>
-				post_progress("/media/media", file, on_progress, {
+				post_progress("/kurji/kurji", file, on_progress, {
 					"X-Batch": batch,
 					...path_headers(path),
 				}),

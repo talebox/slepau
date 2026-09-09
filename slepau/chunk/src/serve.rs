@@ -283,7 +283,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		shutdown_rx.clone(),
 	));
 
-	// The claims reconciler: media's reference registry learns what notes
+	// The claims reconciler: kurji's reference registry learns what notes
 	// reference, off the same pings the apps react to. See `crate::claims`.
 	let claims = tokio::spawn(claims::claims_service(
 		db.clone(),

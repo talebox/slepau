@@ -57,10 +57,10 @@ export const REGISTRY = [
 	// The library keeps its lights down in both themes (`dark` → `.darkroom`,
 	// water.css): the pictures are the only bright thing in that room.
 	{
-		name: "media",
+		name: "kurji",
 		hue_offset: 30,
 		teeth: 26,
-		prefix: island_prefix("media"),
+		prefix: island_prefix("kurji"),
 		dark: true,
 		search: "Media",
 		inline: ["media"],

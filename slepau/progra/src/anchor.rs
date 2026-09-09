@@ -1,4 +1,4 @@
-//! The bundle's trip into media — progra is the ingest wire's second
+//! The bundle's trip into kurji — progra is the ingest wire's second
 //! customer (`docs/anchor.md`, the birth semantic, settled):
 //!
 //! 1. `POST /ingest/have` — is this bundle's blake3 already anchored?
@@ -6,8 +6,8 @@
 //!    record owned by the pushing user (their attic: invisible,
 //!    unpublishable) — that's the semantic, and we ride it, so both calls
 //!    carry the *user's* forwarded token.
-//! 3. `POST /media` with the same bytes — the dedup echo. The ingest doors
-//!    answer in hashes, the claims door speaks media ids; media's own
+//! 3. `POST /kurji` with the same bytes — the dedup echo. The ingest doors
+//!    answer in hashes, the claims door speaks media ids; kurji's own
 //!    dedup (`by_hash`) is the one door that translates: identical content
 //!    finds the existing record and answers with it, tier untouched. The
 //!    honest cost of v1 — one extra copy across loopback.
@@ -20,24 +20,24 @@ use common::conf::Conf;
 
 use crate::serve::SERVICE;
 
-/// Where media listens: `PROGRA_MEDIA_URL`, `MEDIA_URL`, else
-/// `MEDIA_SOCKET` dressed as a loopback URL. `None` means bundles have
+/// Where kurji listens: `PROGRA_KURJI_URL`, `KURJI_URL`, else
+/// `KURJI_SOCKET` dressed as a loopback URL. `None` means bundles have
 /// nowhere to live and pushes refuse.
-pub fn media_url() -> Option<String> {
-	Conf::var(SERVICE, "MEDIA_URL").or_else(|| {
-		Conf::var(SERVICE, "MEDIA_SOCKET")
+pub fn kurji_url() -> Option<String> {
+	Conf::var(SERVICE, "KURJI_URL").or_else(|| {
+		Conf::var(SERVICE, "KURJI_SOCKET")
 			.map(|v| format!("http://{}", v.replace("0.0.0.0", "127.0.0.1")))
 	})
 }
 
-/// The anchor's client half: one pooled connection to media.
+/// The anchor's client half: one pooled connection to kurji.
 #[derive(Clone)]
 pub struct Anchor {
 	base: String,
 	client: reqwest::Client,
 }
 
-/// The user's token, dressed the way media's doors read it. The chain is
+/// The user's token, dressed the way kurji's doors read it. The chain is
 /// local and progra speaks for itself (`common::client_ip`), hence the
 /// `x-real-ip`.
 fn as_user(req: reqwest::RequestBuilder, token: &str) -> reqwest::RequestBuilder {
@@ -47,10 +47,10 @@ fn as_user(req: reqwest::RequestBuilder, token: &str) -> reqwest::RequestBuilder
 }
 
 impl Anchor {
-	/// `None` when this box has no media — the caller says so at boot.
+	/// `None` when this box has no kurji — the caller says so at boot.
 	pub fn from_env() -> Option<Self> {
 		Some(Self {
-			base: media_url()?,
+			base: kurji_url()?,
 			client: reqwest::Client::new(),
 		})
 	}
@@ -71,12 +71,12 @@ impl Anchor {
 				.json(&serde_json::json!({ "hashes": [b3_hex] }))
 				.send()
 				.await
-				.map_err(|e| format!("couldn't reach media: {e}"))?
+				.map_err(|e| format!("couldn't reach kurji: {e}"))?
 				.error_for_status()
-				.map_err(|e| format!("media said no: {e}"))?
+				.map_err(|e| format!("kurji said no: {e}"))?
 				.json()
 				.await
-				.map_err(|_| "media's answer didn't make sense".to_string())?;
+				.map_err(|_| "kurji's answer didn't make sense".to_string())?;
 		let missing = have["missing"]
 			.as_array()
 			.is_some_and(|v| v.iter().any(|h| h == b3_hex));
@@ -90,12 +90,12 @@ impl Anchor {
 					.body(m.body)
 					.send()
 					.await
-					.map_err(|e| format!("couldn't reach media: {e}"))?
+					.map_err(|e| format!("couldn't reach kurji: {e}"))?
 					.error_for_status()
-					.map_err(|e| format!("media said no: {e}"))?
+					.map_err(|e| format!("kurji said no: {e}"))?
 					.json()
 					.await
-					.map_err(|_| "media's answer didn't make sense".to_string())?;
+					.map_err(|_| "kurji's answer didn't make sense".to_string())?;
 			let landed = reply["landed"]
 				.as_array()
 				.is_some_and(|v| v.iter().any(|h| h == b3_hex));
@@ -103,14 +103,14 @@ impl Anchor {
 				let why = reply["refused"][0]["why"]
 					.as_str()
 					.unwrap_or("no reason given");
-				return Err(format!("media refused the bundle: {why}"));
+				return Err(format!("kurji refused the bundle: {why}"));
 			}
 		}
 
 		// 3. The dedup echo: same bytes to the upload door, which now finds
 		// the record the ingest birthed and names it — tier untouched.
-		let media: serde_json::Value =
-			as_user(self.client.post(format!("{base}/media")), token)
+		let record: serde_json::Value =
+			as_user(self.client.post(format!("{base}/kurji")), token)
 				.header(
 					reqwest::header::CONTENT_DISPOSITION,
 					format!("attachment; filename=\"{filename}\""),
@@ -118,16 +118,16 @@ impl Anchor {
 				.body(bytes.to_vec())
 				.send()
 				.await
-				.map_err(|e| format!("couldn't reach media: {e}"))?
+				.map_err(|e| format!("couldn't reach kurji: {e}"))?
 				.error_for_status()
-				.map_err(|e| format!("media said no: {e}"))?
+				.map_err(|e| format!("kurji said no: {e}"))?
 				.json()
 				.await
-				.map_err(|_| "media's answer didn't make sense".to_string())?;
-		media["id"]
+				.map_err(|_| "kurji's answer didn't make sense".to_string())?;
+		record["id"]
 			.as_str()
 			.map(String::from)
-			.ok_or_else(|| "media answered without an id".to_string())
+			.ok_or_else(|| "kurji answered without an id".to_string())
 	}
 
 	/// States what `repo` references — one repo, one record. Restating
@@ -151,7 +151,7 @@ impl Anchor {
 		Ok(())
 	}
 
-	/// The bundle's bytes back out of the anchor, as the user — media
+	/// The bundle's bytes back out of the anchor, as the user — kurji
 	/// answers only for content they own a record of.
 	pub async fn fetch(
 		&self,
@@ -164,9 +164,9 @@ impl Anchor {
 		)
 		.send()
 		.await
-		.map_err(|e| format!("couldn't reach media: {e}"))?;
+		.map_err(|e| format!("couldn't reach kurji: {e}"))?;
 		if !res.status().is_success() {
-			return Err(format!("media answered {}", res.status()));
+			return Err(format!("kurji answered {}", res.status()));
 		}
 		Ok(res)
 	}

@@ -164,7 +164,7 @@
 		}
 	}
 	// Sharing a note shares its media too — the same ids the claims
-	// reconciler states to media — so the toast says what the link carries.
+	// reconciler states to kurji — so the toast says what the link carries.
 	// Only well-formed media ids count (four quint groups), like the server.
 	function carries() {
 		const v = editor?.value || value || "";
@@ -374,8 +374,12 @@
 	function add_media_from_selected(items) {
 		let [v, selection] = get_editor();
 		// If only 1 file selected, and there is a textarea selection, then replace with path, instead of markdown images :)
+		// This one types a *url* into the note, not the `(media/<id>)` embed
+		// syntax the branch below writes — so it is a route living in note
+		// content, and it moved with the rename (K5). Notes written before
+		// then hold `/media/<id>` and no longer resolve.
 		if (items.length === 1 && selection[1] > selection[0]) {
-			editor_typeout(`/media/${items[0].id}`);
+			editor_typeout(`/kurji/${items[0].id}`);
 		} else {
 			editor_typeout(
 				items

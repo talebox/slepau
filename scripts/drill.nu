@@ -299,10 +299,10 @@ export def drill_covered [rel: string, dirs: list<string>]: nothing -> bool {
 # holds" is the node's own answer and not a stat of its disk.
 export def drill_missing [door: string, cookie: string, hashes: list<string>]: nothing -> list<string> {
 	mut missing = []
-	# media caps a batch at 10,000 hashes (`ingest::MAX_BATCH`); ask in
+	# kurji caps a batch at 10,000 hashes (`ingest::MAX_BATCH`); ask in
 	# halves of that so a corpus twice the cap is still one loop.
 	for group in ($hashes | chunks 5000) {
-		let r = (fed_req $"($door)/media/ingest/have" --method POST --json {hashes: $group} --cookie $cookie --timeout 60sec)
+		let r = (fed_req $"($door)/kurji/ingest/have" --method POST --json {hashes: $group} --cookie $cookie --timeout 60sec)
 		if not $r.up or $r.status != 200 {
 			error make {msg: $"the have door answered ($r.status): ($r.body)"}
 		}
@@ -340,9 +340,10 @@ export def drill_screen_say [s: record]: nothing -> string {
 	$"($s.state) on ($lit | str join ', ') — ($s.headline)"
 }
 
-# The blob store, weighed: what media actually holds on disk. The delta
+# The blob store, weighed: what kurji actually holds on disk. The delta
 # across a leg is how the drill says "nothing was duplicated" — a second
-# copy of a blob would be a second file.
+# copy of a blob would be a second file. `media/` is KURJI_MEDIA_FOLDER's
+# value, which the rename left alone.
 export def drill_store [home: string]: nothing -> record {
 	let dir = $"($home | path expand)/media/blobs"
 	if not ($dir | path exists) { return {files: 0, bytes: 0} }
@@ -420,6 +421,15 @@ export def drill_posts [home: string, door: string]: nothing -> int {
 	let log = $"($home | path expand)/logs/access.log"
 	if not ($log | path exists) { return 0 }
 	(open $log | lines | where ($it | str contains $"POST ($door) ") | length)
+}
+
+# The blob door's POSTs — the one door dacru's ingest pushes bytes through,
+# named once here rather than spelled at each call site. A path that drifts
+# out of step with dacru makes this count zero, and a zero would make
+# "running it again moved nothing" pass for the wrong reason: the assertion
+# below pairs it with the store's own byte delta so both have to agree.
+export def drill_ingest_posts [home: string]: nothing -> int {
+	drill_posts $home "/kurji/ingest/blobs"
 }
 
 # The 429s the door answered, whoever asked. The drill's honesty check on

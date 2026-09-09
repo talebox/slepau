@@ -11,7 +11,7 @@
 # commit the svg. Everything rendered is gitignored (`gen/`, app/src-tauri/
 # icons, the Android mipmap rasters) — run this once after a fresh clone.
 #
-# Tools: rsvg-convert + magick (both on the dev box; media uses them too).
+# Tools: rsvg-convert + magick (both on the dev box; kurji uses them too).
 
 const OPTICS = "web/common/optics"
 
@@ -24,7 +24,7 @@ const HUES = {
 	talebox: 0
 	auth: 15
 	chunk: -15
-	media: 30
+	kurji: 30
 	tavla: 45
 	vreji: -30
 	samn: 60
@@ -80,7 +80,7 @@ const MANIFESTS = [
 	[shell talebox "Talebox" "Your boxes, your data, your story." "/app" false]
 	[auth auth "Auth" "A user management utility for admins." "/app" true]
 	[chunk chunk "Chunk" "A chunking based notes app." "/app" true]
-	[media media "Media" "A media management app." "/app" true]
+	[kurji kurji "Kurji" "Your records, and the views you see them in." "/app" true]
 	[samn samn "Samn" "A smart arduino mesh network." "/app" false]
 	[zarci zarci "Zarci" "A store." "/" false]
 	[emojis emojis "Emojis" "Local emoji search." "/" false]

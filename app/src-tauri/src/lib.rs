@@ -55,7 +55,7 @@ The webview renders; the core owns the network.\n\n"
 	);
 
 	let app = tauri::Builder::default()
-		// Ours, not Tauri's: `/media/…` and friends are the node's, everything
+		// Ours, not Tauri's: `/kurji/…` and friends are the node's, everything
 		// else is the embedded bundle. An `<img>` is not a `fetch` and never
 		// reaches the bridge, so the door has to be here.
 		.register_asynchronous_uri_scheme_protocol(protocol::SCHEME, protocol::front_door)
@@ -132,7 +132,7 @@ The webview renders; the core owns the network.\n\n"
 				false
 			});
 			// wry ships no download behaviour at all: without this, Home's
-			// "Download my data" and media's `?raw=true` links are silent
+			// "Download my data" and kurji's `?raw=true` links are silent
 			// no-ops. Android's WebView needs its own listener — a known gap.
 			#[cfg(desktop)]
 			let window = window.on_download(|webview, event| {
@@ -245,7 +245,7 @@ The webview renders; the core owns the network.\n\n"
 				// gets one last chance to be right
 				let shell = app.state::<Arc<core::Shell>>();
 				shell.cache_flush();
-				// Both wires — chunk's and media's — get told, not just the primary
+				// Both wires — chunk's and kurji's — get told, not just the primary
 				for handle in shell.handles() {
 					handle.shutdown();
 				}

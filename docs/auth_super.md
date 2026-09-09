@@ -47,7 +47,7 @@ roles as "domains" (see the log at the end).
 | create / edit / deactivate / delete a **member** | | ✓ | ✓ |
 | reset a member's password, revoke their sessions | | ✓ | ✓ |
 | service accounts and their caps | | ✓ | ✓ |
-| media `breakdown` | | ✓ | ✓ |
+| kurji `breakdown` | | ✓ | ✓ |
 | all of the above on an **admin** or another **super** | | | ✓ |
 | change anyone's role (last-super invariant holds) | | | ✓ |
 | reclaim a departed name | | | ✓ |
@@ -90,8 +90,8 @@ own caps. Consequences, all intended:
 
 - `/vreji/safety` and `/auth/status` (`status:read`) are the super's and
   the status account's, not the admins' (Decision 5).
-- an admin is no longer an ambient librarian in media
-  (`media/src/librarian.rs`, `is_librarian`) — reach-inside is explicit.
+- an admin is no longer an ambient librarian in kurji
+  (`kurji/src/librarian.rs`, `is_librarian`) — reach-inside is explicit.
 
 ### 3. The machine doors move to super
 
@@ -172,7 +172,7 @@ shape is pinned here so the bypass can go now without losing the need.
 - `slepau/auth/src/db/mod.rs:356-364`: the push row; `common/src/push.rs`
   as in Decision 3.
 - Readers outside auth: `slepau/chunk/src/ends.rs:59,155` (Decision 4
-  removes them); `slepau/media/src/ends.rs:685` (`breakdown`, stays admin);
+  removes them); `slepau/kurji/src/ends.rs:685` (`breakdown`, stays admin);
   `slepau/tavla/src/tools/mod.rs:145-159`, `proxy.rs:343-367,1188-1198`,
   `engine/context.rs:52-61` — rename the carried bool here; the gate
   itself moves to super in Part 2 (§10, `assistant.shell`).
@@ -184,8 +184,8 @@ shape is pinned here so the bypass can go now without losing the need.
 - Tests: `validate/tests.rs` (`mint_verify_round_trip:156`,
   `caps_round_trip:191`, `admins_and_supers_can_anything:224` → supers
   only), `db/tests.rs:1062-1069` (push row), `common/src/push.rs` tests
-  (`:356-364, 381-388, 452-455, 497-500`), `media/src/ends.rs:2274-2278`,
-  `media/src/librarian.rs:621-625` (an admin is *not* the librarian now),
+  (`:356-364, 381-388, 452-455, 497-500`), `kurji/src/ends.rs:2274-2278`,
+  `kurji/src/librarian.rs:621-625` (an admin is *not* the librarian now),
   `vreji/src/safety.rs:1435` (a super is served, an admin is not).
 - `slepau/auth/src/db/data.rs:90-94` (`OldAdmin._super`) is the **DB**
   migration from the pre-role savefile — it stays.
@@ -224,7 +224,7 @@ wake, `:92-93, :148-153, :177-179, :192`), `docs/auth_roles.md` Decision
 
 Each step compiles and tests alone (`agent check`, `agent test auth`,
 `agent test common`, `agent test chunk`, `agent test vreji`,
-`agent test media`); commit per step. Nothing here touches federation
+`agent test kurji`); commit per step. Nothing here touches federation
 behaviour, so the fed lanes are not needed.
 
 ---
@@ -259,7 +259,7 @@ control per shape, used everywhere that shape appears.**
 
 | bin | examples (today's env name) | goes |
 |---|---|---|
-| **settings** — household policy | tavla `UPSTREAM_URL`, `UPSTREAM_SMALL_URL`, `IMAGE_GEN_URL`, `TOOL_WHITELIST`, `SEARCH_ENGINES` (`tavla/src/config.rs:151-171`) and its system prompt — a file on the box, or the built-in that says *You are Lyra… you run on Tarak* (`proxy.rs:57-100`); lanli `UPSTREAM_URL`, `UPSTREAM_SMALL_URL`, `HEAR_URL`/`HEAR_MODEL`/`HEAR_KEY`, `SMALL_MODEL`/`JUDGE_MODEL`/`EMBED_MODEL`, `LOOK_BUDGET`/`JUDGE_BUDGET`/`HEAR_BUDGET`, `SWEEP_SECS` (`lanli/src/pass.rs:210-236`, `sweep.rs:80`); vreji `LOG_RETENTION_DAYS` (`vreji/src/serve.rs:47-50`); media `allow_public_post` (a spine row with a CLI and **no HTTP door**, `media/src/db/spine.rs:304,320`, read at `ends.rs:979`), `CACHE_MAX_BYTES`; pool `DB_BACKUP_KEEP`, `DB_BACKUP_LEGACY`, `POOL_SCRUB_EVERY_SECS`; the release channel `TALEBOX_UPDATE` (`talebox/src/update.rs:59`, read once at boot — a box that shipped `off` stays off until somebody has a shell); auth `max_age`, default claims (already) | the settings page, renamed (§10) |
+| **settings** — household policy | tavla `UPSTREAM_URL`, `UPSTREAM_SMALL_URL`, `IMAGE_GEN_URL`, `TOOL_WHITELIST`, `SEARCH_ENGINES` (`tavla/src/config.rs:151-171`) and its system prompt — a file on the box, or the built-in that says *You are Lyra… you run on Tarak* (`proxy.rs:57-100`); lanli `UPSTREAM_URL`, `UPSTREAM_SMALL_URL`, `HEAR_URL`/`HEAR_MODEL`/`HEAR_KEY`, `SMALL_MODEL`/`JUDGE_MODEL`/`EMBED_MODEL`, `LOOK_BUDGET`/`JUDGE_BUDGET`/`HEAR_BUDGET`, `SWEEP_SECS` (`lanli/src/pass.rs:210-236`, `sweep.rs:80`); vreji `LOG_RETENTION_DAYS` (`vreji/src/serve.rs:47-50`); kurji `allow_public_post` (a spine row with a CLI and **no HTTP door**, `kurji/src/db/spine.rs:304,320`, read at `ends.rs:979`), `CACHE_MAX_BYTES`; pool `DB_BACKUP_KEEP`, `DB_BACKUP_LEGACY`, `POOL_SCRUB_EVERY_SECS`; the release channel `TALEBOX_UPDATE` (`talebox/src/update.rs:59`, read once at boot — a box that shipped `off` stays off until somebody has a shell); auth `max_age`, default claims (already) | the settings page, renamed (§10) |
 | **plumbing** — where things are | `*_SOCKET`, `*_URL` of the box's own services, `DB_PATH`, `*_FOLDER`, `K_*`, `POOL_FOLDER`, `POCKET_DIR`, `PAGE_TEMPLATE`, `MEDIA_XACCEL`, `MEDIA_HW_ENCODE` (which encoder the hardware has), `TALEBOX_ADDR` (a founding fact, signed into the doc), `POOL_HOUSEHOLD` | env, as now |
 | **tuning** — constants with an escape hatch | `UPSTREAM_CONNECT_SECS`/`IDLE_SECS`, `MAX_ITERATIONS`, `PROBE_HOST`, `LISTING_CAP`, `BLOB_MAX`, `GROUP_GAP_SECS`/`SINGLE_GAP_SECS`, `SETTLE_SECS`, `MEDIA_HISTORY_WINDOW_SECS`, `PUSH_DEBOUNCE_SECS`, `TALEBOX_UPDATE_SECS`, `TALEBOX_HEAL*` (nobody should turn self-repair off from a phone), `POOL_SEAL_*`, `RATE_LIMIT_FACTOR`, `ARGON2_LIGHT`, `MATRIX_*` | code default, env override, **no UI** |
 
@@ -325,7 +325,7 @@ survive a restore. The prefix rule already fences `knobs` to its own node;
 nothing.
 
 **One store.** Auth's `max_age`/`claims` config rows (`db/spine.rs:74-96`)
-and media's `allow_public_post` row (`media/src/db/spine.rs:304,320`) move
+and kurji's `allow_public_post` row (`kurji/src/db/spine.rs:304,320`) move
 into `knobs.json` under their new names; a one-time lift at boot carries a
 turned row over and drops it, the way
 `an_old_savefiles_settings_are_lifted_once_and_survive_a_reboot` lifted the
@@ -388,9 +388,9 @@ the installer's, and appears nowhere on the page.
 | **Librarian** | | | | |
 | `librarian.looks_per_sweep` · `judgments_per_sweep` · `listens_per_sweep` | `LOOK_BUDGET` · `JUDGE_BUDGET` · `HEAR_BUDGET` | count | 64 · 8 · 32 | presets, a box for an odd number |
 | `librarian.sweep_every` | `SWEEP_SECS` | secs | 5 min | `Duration` presets |
-| **Media** | | | | |
-| `media.guest_posts` | `allow_public_post` (CLI only) | bool | off | one toggle: *May guests post media?* |
-| `media.cache_max` | `CACHE_MAX_BYTES` | bytes | the binary's | `Size` presets |
+| **kurji** | | | | |
+| `kurji.guest_posts` | `allow_public_post` (CLI only) | bool | off | one toggle: *May guests post media?* |
+| `kurji.cache_max` | `CACHE_MAX_BYTES` | bytes | the binary's | `Size` presets |
 | **Storage** — the pool and the log | | | | |
 | `storage.log_keep` | `LOG_RETENTION_DAYS` | secs | forever | `forever · 90 d · 1 y`, a box |
 | `storage.plaintext_copies` · `plaintext_keep` | `DB_BACKUP_LEGACY` · `DB_BACKUP_KEEP` | bool · retention | on · `90d,12m` | a toggle — *Plain JSON dumps beside the encrypted pool. Off once you trust the pool.* — and two counts under it, dailies and monthlies |
@@ -430,7 +430,7 @@ the record's map only gains a key where a control was turned.
 | claim | control | who turns it |
 |---|---|---|
 | `home` | a node picker: `<select>`, an `<optgroup>` per household, first option `stays local` — `Users.svelte:464-481` has it; the household page gets the same | admin / super |
-| `media_limit` | `Size.svelte`, `Duration.svelte`'s sibling: `no limit · 1 GB · 5 GB · 20 GB · 100 GB` and a box that takes `12gb`; shown with `bytes_to_pretty`, stored as the u64 media reads (`media/src/ends.rs:1008`) | admin / super |
+| `media_limit` | `Size.svelte`, `Duration.svelte`'s sibling: `no limit · 1 GB · 5 GB · 20 GB · 100 GB` and a box that takes `12gb`; shown with `bytes_to_pretty`, stored as the u64 kurji reads (`kurji/src/ends.rs:1008`) | admin / super |
 | `tools` — **new** | the assistant's tools, one toggle each, **within the box's ceiling** (`assistant.tools`, §10): a tool the box has off shows disabled, `off for the whole box`. Absent means the box's list; the first toggle off writes the explicit list — the same *empty means all* the box's own knob has. tavla's `allowed()` (`tools/mod.rs:145-151`) reads it as a second filter: box ∩ person. `execute` is never here (§10: `assistant.shell`, and a super's turn). | admin / super |
 | `caps` | one toggle per known grant, with its sentence — `status:read` *sees the safety screen*, `lanli:read` *reads the librarian's facts*, `lanli:file` *files as the librarian* (`auth/src/lib.rs:32-56`). A service account's bread and butter; on a person they're rare and the section says so. | admin / super |
 | `birthday`, `photo` | theirs, on Account (`Account.svelte:60-66`) — shown read-only as `their own` | the member |
@@ -460,8 +460,8 @@ The rest of the control:
   grants toggles.
 - **Account shows the member theirs, read-only**: `You have 5 GB of media
   (1.2 used) · your home box is lusab · your assistant has no web search.`
-  Today the limit is only visible as `∞`/a number in media's header
-  (`web/apps/media/Index.svelte:122`).
+  Today the limit is only visible as `∞`/a number in kurji's header
+  (`web/apps/kurji/Index.svelte:122`).
 - **One list of tools, two files that name it**: `assistant.tools`'s
   `options` in `knobs.toml` and `tools`'s in `claims.toml` are the same
   registry; the audit test holds all three (the two TOMLs and tavla's
@@ -539,7 +539,7 @@ minus `knobs`); `Flip.svelte`, `Pins.svelte` selects; `docs/ui/auth.md`
 — tavla `config.rs:151-171` and `proxy.rs:89-100` (un-frozen, per turn;
 `assistant.name` and the doc's `me` into the built-in prompt,
 `house_rules` appended), lanli `pass.rs:210-236`, `sweep.rs:80`, vreji
-`serve.rs:47-50`, media `lib.rs:54` and `ends.rs:979`, `common/src/init/
+`serve.rs:47-50`, kurji `lib.rs:54` and `ends.rs:979`, `common/src/init/
 backup.rs` (`DB_BACKUP_*`, `POOL_SCRUB_EVERY_SECS`), `talebox/src/update.rs`
 (the loop always spawns, asks `updates.channel` each tick); tavla's
 `execute` gate to `is_super()` and `assistant.shell` (`tools/mod.rs:
@@ -549,7 +549,7 @@ groups (`ends/admin.rs:203-219`), writes the file, seals `<node>/knobs`
 (a small sealer beside `spine_backup_service`, `common/src/init/backup.rs`),
 materializes at boot from the newest head; the one-time lift of
 `max_age`/`claims` out of the spine rows (`db/spine.rs:74-96`) and of
-media's `allow_public_post` (`media/src/db/spine.rs:304,320`);
+kurji's `allow_public_post` (`kurji/src/db/spine.rs:304,320`);
 `talebox settings` beside `spine … config` (`talebox/src/spine.rs:190-228`).
 Web: `Settings.svelte` rendered from the schema, one slice per group,
 `Size.svelte` and `parse_bytes` beside `parse_seconds`

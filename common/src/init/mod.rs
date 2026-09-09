@@ -64,7 +64,7 @@ pub fn pool() -> Option<&'static Pool> {
 /// - It was the last **one-binary hazard**. Every other per-service name
 ///   moved onto [`Conf`] (`{SERVICE}_{NAME}`, then `{NAME}`) precisely so
 ///   one env can carry five services; `DB_INIT` had no prefix, so one URL
-///   in one env would have answered for auth's, chunk's and media's DBs
+///   in one env would have answered for auth's, chunk's and kurji's DBs
 ///   at once.
 /// - Its body had been commented out for a long time, so what it actually
 ///   did was `T::default()` — boot **empty**, past the DB file, past the

@@ -6,7 +6,7 @@
 //!
 //! The face and the page are the same request on purpose. A separate
 //! existence probe would cost every hit a second round trip and a second
-//! log line (chunk records a page read and media the bytes it moved, and a
+//! log line (chunk records a page read and kurji the bytes it moved, and a
 //! HEAD runs both handlers), and would have to re-derive each service's
 //! access rule to stay honest. Asking for the page *is* the probe: the
 //! cookie rides along, so what the caller may see is decided by the
@@ -45,13 +45,13 @@ pub(super) static KINDS: &[Kind] = &[
 		face: |id| format!("{}{id}", routing::X_LOCAL),
 	},
 	// A record's own door: the default rendition to a member, the shared
-	// original to a guest, 404 to everyone else. media has no page for one
-	// id — the island opens tiles, not urls, and `apps/media/page.html` is
+	// original to a guest, 404 to everyone else. kurji has no page for one
+	// id — the island opens tiles, not urls, and `apps/kurji/page.html` is
 	// a fixture nothing builds — so the bytes are the page, the way every
-	// `<img src="/media/…">` already reads them.
+	// `<img src="/kurji/…">` already reads them.
 	Kind {
-		service: "media",
-		face: |id| format!("/media/{id}"),
+		service: "kurji",
+		face: |id| format!("/kurji/{id}"),
 	},
 ];
 
@@ -63,7 +63,7 @@ enum Word {
 	/// quints, `Path<MediaId>` on two — so the next kind's turn.
 	NotMine,
 	/// 401, 403, 404: the kind that knows this shape says no, and says why
-	/// in its own words — chunk's page with the login button, media's "ask
+	/// in its own words — chunk's page with the login button, kurji's "ask
 	/// its owner for a link". Those are the words to keep; the door's own
 	/// line is for an id nobody recognises at all.
 	Refused,

@@ -2,7 +2,7 @@
 
 > **Status: design, 2026-09-05; revised 2026-09-06 for the shelf
 > design. Nothing built.** Companion to `docs/lanli.md` §People; the
-> media half is media ask #6 there. The revision: **the cluster card
+> kurji half is kurji ask #6 there. The revision: **the cluster card
 > never ships** — naming is pull-only, like everything the librarian
 > does now. Off by default, optional forever: a box without the
 > sidecar has no `by-person/` and nothing else changes.
@@ -12,11 +12,11 @@ derivation people are right to be careful about. So it gets a document
 of its own, with the refusals first, and it lives on the same founding
 line as everything lanli does:
 
-> **media states facts about bytes; lanli derives meaning from facts.**
+> **kurji states facts about bytes; lanli derives meaning from facts.**
 
-A face's box and its embedding are facts about pixels: media has the
+A face's box and its embedding are facts about pixels: kurji has the
 bytes at full resolution and already picks optional tools off the
-`PATH` at boot, so detection and embedding are media's. Which faces are
+`PATH` at boot, so detection and embedding are kurji's. Which faces are
 one person, and who that person is, is meaning: lanli's. No LLM is
 anywhere in identity.
 
@@ -48,7 +48,7 @@ anywhere in identity.
 ## The pipeline — deterministic end to end
 
 ```
-media   detect → 5 landmarks → align (similarity transform → 112×112 chip)
+kurji   detect → 5 landmarks → align (similarity transform → 112×112 chip)
         → embed (512-d, L2-normalized) → facts.faces
 lanli   cluster (cosine, incremental) → people (told names) → by-person/,
         the sorting table
@@ -57,10 +57,10 @@ lanli   cluster (cosine, incremental) → people (told names) → by-person/,
 Every step is cached by content hash and `FACE_MODEL` version, like a
 look: computed once, invalidated by its input changing, never by time.
 
-### media's half — the sidecar and the probe
+### kurji's half — the sidecar and the probe
 
 A long-lived sidecar process (ours, in the workspace: Rust, ONNX models
-fetched as blobs and loaded lazily) that media finds on the `PATH` at
+fetched as blobs and loaded lazily) that kurji finds on the `PATH` at
 boot exactly as it finds `pdftoppm`, and speaks to over stdin/stdout
 JSONL or a local socket — not one exec per file, since model load
 dominates. Absent → the feature is absent.
@@ -80,9 +80,9 @@ struct Face {
 
 Faces are detected on the **full-resolution** raster, not the 800px
 thumb: a face in a group photo on the thumb is ~40 px, too small to
-embed. This is the strongest reason the work is media's.
+embed. This is the strongest reason the work is kurji's.
 
-A **crop door**, `GET {media}/librarian/face/{b3}/{n}`, renders the
+A **crop door**, `GET {kurji}/librarian/face/{b3}/{n}`, renders the
 aligned chip so a shelf head or the sorting table can show one — lanli
 still never holds a byte.
 
@@ -182,7 +182,7 @@ Two Rust routes:
 - **`tract`** (pure Rust): no C deps, cross-compiles anywhere, ~2–4×
   slower on CPU. For models this small that is fine.
 
-The sidecar owns the choice; media only sees JSONL. Start with `ort`
+The sidecar owns the choice; kurji only sees JSONL. Start with `ort`
 on x86, `tract` where `ort` won't build.
 
 ### Cost — order of magnitude, household x86 CPU
@@ -208,14 +208,14 @@ runtime is the natural place for them to land.
 ## Seams
 
 Each pays alone, gated in-crate and by `tests/it/lanli.rs` against a
-real media with a stub sidecar (fixed vectors for fixed fixtures — the
+real kurji with a stub sidecar (fixed vectors for fixed fixtures — the
 model is not under test, the plumbing is):
 
 1. **The sidecar.** A workspace binary: YuNet + the chosen embedder
    over JSONL, models as lazily fetched blobs, `FACE_MODEL` in every
    reply. Gate: a fixture photo yields the expected count, boxes and a
    stable vector across runs.
-2. **`faces` on the probe** (media ask #6). Found on the `PATH` at
+2. **`faces` on the probe** (kurji ask #6). Found on the `PATH` at
    boot, called after the probe on rasters and posters, recorded once,
    healed on `FACE_MODEL` change like a contradicted probe; the crop
    door. Gate: a photo probed twice does not call the sidecar twice;

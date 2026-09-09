@@ -61,7 +61,7 @@ export const fetchJson = (input, init: any = {}) =>
 /**
  * Asks a media URL whether a failure was really a "not yet".
  *
- * `<img>`/`<video>` only ever report "error", but media answers `202 Accepted` +
+ * `<img>`/`<video>` only ever report "error", but kurji answers `202 Accepted` +
  * `Retry-After` for a build it predicts will take a while (rather than holding
  * the connection open for minutes). Resolves with seconds to wait, or
  * `undefined` when the failure is real.
@@ -92,7 +92,7 @@ export const upgrade_eta = (url: string) =>
 
 /**
  * The `filename*` (RFC 5987) value for a `Content-Disposition` header, so the
- * media service can store the file's name on upload. `encodeURIComponent`
+ * kurji can store the file's name on upload. `encodeURIComponent`
  * covers everything except `'` (a delimiter char), which we encode by hand.
  */
 export const disposition_for = (body): Record<string, string> =>

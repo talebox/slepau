@@ -4,7 +4,7 @@
 	 * system (docs/ui/plan.md: "the drawer/user-card pattern lands once in the
 	 * chrome instead of a third copy").
 	 *
-	 * Chunk and media each grew a `User.svelte` and a drawer block around it,
+	 * Chunk and kurji each grew a `User.svelte` and a drawer block around it,
 	 * with their own photo, their own Settings and their own Logout. Those are
 	 * system concerns wearing an app's clothes: the answer to "who am I" cannot
 	 * differ per island, and the door to sign out must not be somewhere
@@ -20,7 +20,7 @@
 	 * still has to let you out (plan: "an island reachable only through the
 	 * shell is an island the shell can sink").
 	 *
-	 * What's *yours in this island* — chunk's counts, media's quota — arrives
+	 * What's *yours in this island* — chunk's counts, kurji's quota — arrives
 	 * through `identity$`, because an island is a separate Svelte root and
 	 * cannot slot into this one. See `@stores/chrome`.
 	 */
@@ -64,7 +64,7 @@
 	let open = false;
 	$: card_open = variant === "panel" || open;
 
-	// Media's per-user stats are growing: `{size, gallery: {count, size},
+	// Kurji's per-user stats are growing: `{size, gallery: {count, size},
 	// stowed: {count, size}, conversions: {size}?}`. When the island publishes
 	// the raw `stats` alongside its `lines` and the new fields are there, one
 	// quiet line says what's yours; the old plain `{size}` shape (or no stats

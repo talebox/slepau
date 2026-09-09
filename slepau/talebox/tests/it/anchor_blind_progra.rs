@@ -104,8 +104,8 @@ impl Sidecar {
 			.env("PROGRA_CACHE_PATH", node.file("blind_progra.cache.json"))
 			.env("PROGRA_DB_BACKUP_FOLDER", node.file("blind_progra_back"))
 			.env(
-				"PROGRA_MEDIA_URL",
-				format!("http://127.0.0.1:{}", node.ports.media),
+				"PROGRA_KURJI_URL",
+				format!("http://127.0.0.1:{}", node.ports.kurji),
 			)
 			.env("DB_PATH_LOG", node.file("blind_progra_vreji"))
 			.env("K_PUBLIC", node.file("public.k"))
@@ -367,14 +367,14 @@ fn bundle_back(shelf: &Sidecar, cookie: &str, id: &str) -> (u16, Vec<u8>) {
 }
 
 /// The dedup echo (progra's own doc-comment, `progra::anchor`): POSTing
-/// bytes media already anchors finds the existing record — "tier
+/// bytes kurji already anchors finds the existing record — "tier
 /// untouched" — and answers with it. The one public door that translates
 /// content into a media id.
 fn media_echo(node: &Node, cookie: &str, filename: &str, bytes: &[u8]) -> String {
 	let (status, head, body) = req_bytes(
-		node.ports.media,
+		node.ports.kurji,
 		"POST",
-		&format!("/media?filename={}", enc(filename)),
+		&format!("/kurji?filename={}", enc(filename)),
 		Some(cookie),
 		Some(("application/octet-stream", bytes)),
 	);
@@ -384,12 +384,12 @@ fn media_echo(node: &Node, cookie: &str, filename: &str, bytes: &[u8]) -> String
 		"the media door takes an upload:\n{head}\n{text}"
 	);
 	let v: serde_json::Value = serde_json::from_str(&text)
-		.unwrap_or_else(|_| panic!("media's upload answer isn't json:\n{text}"));
+		.unwrap_or_else(|_| panic!("kurji's upload answer isn't json:\n{text}"));
 	match &v {
 		serde_json::Value::String(id) => id.clone(),
 		_ => v["id"]
 			.as_str()
-			.unwrap_or_else(|| panic!("no id in media's upload answer:\n{text}"))
+			.unwrap_or_else(|| panic!("no id in kurji's upload answer:\n{text}"))
 			.to_owned(),
 	}
 }
@@ -401,7 +401,7 @@ fn shelf_node(test: &str) -> (Node, Sidecar, String) {
 	let node = Spawn::new("blind_progra", test).start();
 	let shelf = Sidecar::spawn(&node);
 	node.waits_up();
-	node::request(node.ports.media, "GET", "/", None, None);
+	node::request(node.ports.kurji, "GET", "/", None, None);
 	let cookie = node::super_cookie(&node);
 	(node, shelf, cookie)
 }
@@ -631,9 +631,9 @@ fn a_new_commit_moves_the_heads_and_the_old_bundles_bytes_survive() {
 	// still reads them whole.
 	let old_id = media_echo(&node, &cookie, "v1.bundle", &v1);
 	let (status, _, old_bytes) = req_bytes(
-		node.ports.media,
+		node.ports.kurji,
 		"GET",
-		&format!("/media/{old_id}"),
+		&format!("/kurji/{old_id}"),
 		Some(&cookie),
 		None,
 	);
@@ -648,7 +648,7 @@ fn a_new_commit_moves_the_heads_and_the_old_bundles_bytes_survive() {
 }
 
 /// progra::ends: "repos are somebody's, and whether one exists here is its
-/// owner's business (404, never 403, for everyone else — media's
+/// owner's business (404, never 403, for everyone else — kurji's
 /// doctrine, inherited)." And the wall on listings: another user's shelf
 /// must not leak even the *name*.
 #[test]
@@ -968,7 +968,7 @@ fn a_sha256_repos_v3_bundle_records_its_refs_and_round_trips() {
 /// docs/anchor.md, the birth semantic: "progra's bundles land as `kept`
 /// records owned by the pushing user (their attic: invisible,
 /// unpublishable…)". And the tiers section: "`shared` is unreachable on
-/// `kept` — type-level, not convention"; media's own Tier doc: "the one
+/// `kept` — type-level, not convention"; kurji's own Tier doc: "the one
 /// bit that lets a logged-out request read a file", and "only a curated
 /// record can even hold the bit".
 ///
@@ -1003,9 +1003,9 @@ fn a_pushed_bundle_is_born_kept_invisible_and_unpublishable() {
 
 	// The owner reads their own attic.
 	let (status, _, got) = req_bytes(
-		node.ports.media,
+		node.ports.kurji,
 		"GET",
-		&format!("/media/{id}"),
+		&format!("/kurji/{id}"),
 		Some(&cookie),
 		None,
 	);
@@ -1015,7 +1015,7 @@ fn a_pushed_bundle_is_born_kept_invisible_and_unpublishable() {
 	// Invisible: a logged-out request must not read the attic. (The media
 	// UI's own words: "its link answers 'not found' to anyone logged out".)
 	let (status, head, _) =
-		req_bytes(node.ports.media, "GET", &format!("/media/{id}"), None, None);
+		req_bytes(node.ports.kurji, "GET", &format!("/kurji/{id}"), None, None);
 	assert_ne!(
 		status, 200,
 		"THE WALL LEAKED: a logged-out request read a kept record's bytes"
@@ -1029,14 +1029,14 @@ fn a_pushed_bundle_is_born_kept_invisible_and_unpublishable() {
 	// media UI sends — must not make the attic publicly readable. Type-level
 	// means there is no bit to flip, whatever the patch answers.
 	let (patch_status, patch_out, _) = req_json(
-		node.ports.media,
+		node.ports.kurji,
 		"PATCH",
-		&format!("/media/{id}"),
+		&format!("/kurji/{id}"),
 		Some(&cookie),
 		Some(&serde_json::json!({ "shared": true })),
 	);
 	let (status, _, _) =
-		req_bytes(node.ports.media, "GET", &format!("/media/{id}"), None, None);
+		req_bytes(node.ports.kurji, "GET", &format!("/kurji/{id}"), None, None);
 	assert_ne!(
 		status, 200,
 		"THE WALL IS CLIMBABLE: PATCH shared=true on a kept record (answered \
@@ -1044,15 +1044,15 @@ fn a_pushed_bundle_is_born_kept_invisible_and_unpublishable() {
 	);
 
 	// Control — the same flip on a curated record must work, or the probe
-	// above proved nothing. POST /media births curated ("today's media,
+	// above proved nothing. POST /kurji births curated ("today's media,
 	// exactly"); shared then opens the logged-out read, and closing it
 	// shuts it again.
 	let control_bytes = b"a perfectly ordinary curated file\n".to_vec();
 	let control = media_echo(&node, &cookie, "plain.txt", &control_bytes);
 	let (status, _, _) = req_bytes(
-		node.ports.media,
+		node.ports.kurji,
 		"GET",
-		&format!("/media/{control}"),
+		&format!("/kurji/{control}"),
 		None,
 		None,
 	);
@@ -1061,9 +1061,9 @@ fn a_pushed_bundle_is_born_kept_invisible_and_unpublishable() {
 		"an unshared curated record already leaks logged-out"
 	);
 	let (status, out, raw) = req_json(
-		node.ports.media,
+		node.ports.kurji,
 		"PATCH",
-		&format!("/media/{control}"),
+		&format!("/kurji/{control}"),
 		Some(&cookie),
 		Some(&serde_json::json!({ "shared": true })),
 	);
@@ -1073,9 +1073,9 @@ fn a_pushed_bundle_is_born_kept_invisible_and_unpublishable() {
 		 (the media UI's own patch shape):\n{raw}\n{out}"
 	);
 	let (status, _, got) = req_bytes(
-		node.ports.media,
+		node.ports.kurji,
 		"GET",
-		&format!("/media/{control}"),
+		&format!("/kurji/{control}"),
 		None,
 		None,
 	);
@@ -1260,7 +1260,7 @@ fn the_ingest_receipts_preserved_repo_answers_on_the_shelf() {
 	// carries the shelf.
 	let shelf = Sidecar::spawn_on(&node, shelf_port);
 	node.waits_up();
-	node::request(node.ports.media, "GET", "/", None, None);
+	node::request(node.ports.kurji, "GET", "/", None, None);
 	let cookie = node::super_cookie(&node);
 
 	// Preflight: the front door must actually route /progra to the shelf,
@@ -1354,7 +1354,7 @@ fn without_progra_the_receipt_still_accounts_for_the_clone() {
 	)
 	.start();
 	node.waits_up();
-	node::request(node.ports.media, "GET", "/", None, None);
+	node::request(node.ports.kurji, "GET", "/", None, None);
 	node::super_cookie(&node);
 
 	let work = node.file("work");

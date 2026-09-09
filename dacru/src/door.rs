@@ -119,7 +119,7 @@ impl Door {
 	pub fn config(&self) -> Config {
 		Config {
 			node: format!("http://127.0.0.1:{}", self.port),
-			stream: "/media/stream".into(),
+			stream: "/kurji/stream".into(),
 			brotli: false,
 			primary: false,
 			pocket: None,

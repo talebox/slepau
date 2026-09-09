@@ -468,7 +468,7 @@ fn the_channel_moves_and_the_node_updates_itself() {
 	);
 	assert!(
 		dir.join("media/spine.redb").is_file(),
-		"media's spine is on disk"
+		"kurji's spine is on disk"
 	);
 	let pool = open_pool(&dir);
 	for dataset in ["auth", "chunk", "media"] {

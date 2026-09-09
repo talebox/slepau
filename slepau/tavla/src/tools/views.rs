@@ -1,19 +1,19 @@
 //! `views` — what exhibitions this person has, and what one is made of
 //! (`docs/lanli.md`, seam 9's third tool: kurji's views supersede lanli's
 //! `shelves`, `docs/timeline.md` phase 7; `docs/kurji.md`'s views are
-//! "membership + layout + fence"). GETs to kurji's (media's) own view
+//! "membership + layout + fence"). GETs to kurji's own view
 //! doors, both with the asking user's own token — those doors already
-//! scope to the owner (`slepau/media/src/views.rs`'s `login_required` +
+//! scope to the owner (`slepau/kurji/src/views.rs`'s `login_required` +
 //! per-owner lookups), so this tool adds nothing but a name lookup on
 //! top of what they already answer.
 //!
-//! **The members door landed** (`GET /media/views/{id}?after=<media_id>`,
-//! `slepau/media/src/views.rs`'s `views_get`): the same fence-aware
+//! **The members door landed** (`GET /kurji/views/{id}?after=<media_id>`,
+//! `slepau/kurji/src/views.rs`'s `views_get`): the same fence-aware
 //! `resolve_view` the count comes from, sliced to a page of media ids —
 //! up to 200, ascending, `after` an exclusive cursor. A named lookup
 //! rides it, so "what's in Grandma's photos" answers with the actual
 //! media ids, not just a size; `after` in the tool's own arguments pages
-//! a big view the same way. `GET /media/views` (list) still answers only
+//! a big view the same way. `GET /kurji/views` (list) still answers only
 //! names and counts — a page of every view's members would bloat a plain
 //! "what views do I have" answer for nothing the question asked.
 
@@ -46,13 +46,13 @@ pub fn definition() -> Value {
 }
 
 pub fn run(args: Value, ctx: &ToolContext) -> Value {
-	let Some(media) = ctx.media_url.as_deref() else {
-		return json!({"error": "No media on this box — nothing to look at."});
+	let Some(kurji) = ctx.kurji_url.as_deref() else {
+		return json!({"error": "No kurji on this box — nothing to look at."});
 	};
 	let Some(cookie) = ctx.auth_cookie.as_deref() else {
 		return json!({"error": "No session to look with."});
 	};
-	let media = media.trim_end_matches('/');
+	let kurji = kurji.trim_end_matches('/');
 	let name = args["name"]
 		.as_str()
 		.map(str::trim)
@@ -62,7 +62,7 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 		.map(str::trim)
 		.filter(|s| !s.is_empty());
 
-	let views = match get_json(&format!("{media}/views"), cookie) {
+	let views = match get_json(&format!("{kurji}/views"), cookie) {
 		Ok(v) => v.as_array().cloned().unwrap_or_default(),
 		Err(e) => return json!({"error": e}),
 	};
@@ -71,14 +71,14 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 		None => Value::Array(
 			views
 				.iter()
-				.map(|v| with_count(v, get_count(media, v, cookie)))
+				.map(|v| with_count(v, get_count(kurji, v, cookie)))
 				.collect(),
 		),
 		Some(name) => match find_by_name(&views, name) {
 			None => json!({
 				"error": format!("No view called '{name}' — say a name from your views."),
 			}),
-			Some(v) => with_members(v, get_view_page(media, v, cookie, after)),
+			Some(v) => with_members(v, get_view_page(kurji, v, cookie, after)),
 		},
 	}
 }
@@ -103,17 +103,17 @@ fn find_by_name<'a>(views: &'a [Value], name: &str) -> Option<&'a Value> {
 		})
 }
 
-/// `GET /media/views/{id}[?after=]`'s own answer, whole — `count`, a page
+/// `GET /kurji/views/{id}[?after=]`'s own answer, whole — `count`, a page
 /// of `members`, and `more` — or `None` when the id is missing or the
 /// door refuses (never a guessed number, never a fabricated list).
 fn get_view_page(
-	media: &str,
+	kurji: &str,
 	view: &Value,
 	cookie: &str,
 	after: Option<&str>,
 ) -> Option<Value> {
 	let id = view["id"].as_str()?;
-	let mut path = format!("{media}/views/{id}");
+	let mut path = format!("{kurji}/views/{id}");
 	if let Some(after) = after {
 		path.push_str("?after=");
 		path.push_str(after);
@@ -121,11 +121,11 @@ fn get_view_page(
 	get_json(&path, cookie).ok()
 }
 
-/// One view's resolved count alone, from `GET /media/views/{id}` — the
+/// One view's resolved count alone, from `GET /kurji/views/{id}` — the
 /// listing's own need, which never wants a member page for every view
 /// just to answer "what views do I have".
-fn get_count(media: &str, view: &Value, cookie: &str) -> Option<u64> {
-	get_view_page(media, view, cookie, None)?["count"].as_u64()
+fn get_count(kurji: &str, view: &Value, cookie: &str) -> Option<u64> {
+	get_view_page(kurji, view, cookie, None)?["count"].as_u64()
 }
 
 /// A view, trimmed to what the chat needs: its shape and its size, never
@@ -172,7 +172,7 @@ mod tests {
 	use super::*;
 
 	/// A fake kurji: two owners, each with their own named views, scoped
-	/// by cookie exactly like `slepau/media/src/views.rs`'s real doors.
+	/// by cookie exactly like `slepau/kurji/src/views.rs`'s real doors.
 	#[derive(Default)]
 	struct FakeMedia {
 		cookies: Mutex<Vec<String>>,
@@ -286,7 +286,7 @@ mod tests {
 
 	fn ctx_at(base: &str, cookie: &str) -> ToolContext {
 		ToolContext {
-			media_url: Some(base.to_string()),
+			kurji_url: Some(base.to_string()),
 			auth_cookie: Some(cookie.to_string()),
 			user: cookie.to_string(),
 			..Default::default()
@@ -339,7 +339,7 @@ mod tests {
 	}
 
 	/// **The members gate**: "show me what's in it" answers with the
-	/// view's actual media ids now that `GET /media/views/{id}` carries
+	/// view's actual media ids now that `GET /kurji/views/{id}` carries
 	/// them, and a big view pages by `after` the way the door documents —
 	/// the tool's own `after` argument rides straight through.
 	#[tokio::test]
@@ -408,10 +408,10 @@ mod tests {
 			..Default::default()
 		})
 		.await;
-		assert!(out["error"].as_str().unwrap().contains("media"));
+		assert!(out["error"].as_str().unwrap().contains("kurji"));
 
 		let out = run_tool(json!({}), ToolContext {
-			media_url: Some("http://127.0.0.1:1".into()),
+			kurji_url: Some("http://127.0.0.1:1".into()),
 			..Default::default()
 		})
 		.await;

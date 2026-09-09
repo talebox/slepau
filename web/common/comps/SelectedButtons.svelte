@@ -60,7 +60,7 @@
 	}
 	.chunk-select {
 		bottom: 0;
-		/* Named so a view transition (media's grid swaps) can't fly cells over
+		/* Named so a view transition (kurji's grid swaps) can't fly cells over
 		   them: a name makes each its own layer, stacked above the grid's like
 		   the live buttons are. Inert anywhere no transition runs (chunk). */
 		view-transition-name: sb-select;

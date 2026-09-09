@@ -57,8 +57,8 @@ test("the landing is only ever an internal path", () => {
 
 test("?path= is the complete landing, decoded once and never prefixed", () => {
 	assert.equal(
-		params_of("?path=%2Fapp%2Fmedia%3Fkind%3Dimage").path,
-		"/app/media?kind=image",
+		params_of("?path=%2Fapp%2Fkurji%3Fkind%3Dimage").path,
+		"/app/kurji?kind=image",
 	);
 	assert.equal(
 		params_of("?path=%2F%2Fevil.example").path,

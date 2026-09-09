@@ -3,7 +3,7 @@
  * http helper that reads a body once, the id'd request/reply socket, and the
  * headless core.
  *
- * `stack.test.js`, `core.test.js` and `media_offline.test.js` predate this
+ * `stack.test.js`, `core.test.js` and `kurji_offline.test.js` predate this
  * module and keep their own copies of these; anything new imports from here.
  *
  * The stack behind all of it is the *front door* nginx renders from

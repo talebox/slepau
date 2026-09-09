@@ -2,7 +2,7 @@
 	/**
 	 * Tavla's root — the island the shell mounts at /app/tavla.
 	 *
-	 * **The gate.** Members only, like chunk and media (docs/ui/auth.md): a
+	 * **The gate.** Members only, like chunk and kurji (docs/ui/auth.md): a
 	 * guest has no conversations to load and the first turn would 403; the
 	 * gate says "sign in" instead of showing a chat that refuses to chat.
 	 *

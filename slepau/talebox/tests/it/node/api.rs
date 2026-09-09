@@ -16,7 +16,7 @@ use serde_json::json as j;
 use super::{Node, SUPER, cookie_of, json, request};
 
 /// A door at the box's **front door** — the URL a `dacru login` would have
-/// saved — with `stream` picking the app (`"/media/stream"`,
+/// saved — with `stream` picking the app (`"/kurji/stream"`,
 /// [`client::facets::STREAM`], …). One constructor for what used to be
 /// `mount_hosts::door_config` vs `mount_facets::lanli_config`, which
 /// differed only in the stream (docs/dedup_2026-08-30.md 2.17).

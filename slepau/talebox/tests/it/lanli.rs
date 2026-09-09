@@ -8,12 +8,12 @@
 //! - every ingested file is judged (the facts table covers every unique
 //!   content, dup collapsed);
 //! - photos group under `by-date/` by their EXIF/path dates — the EXIF one
-//!   proves the probe-only pass (media's ask #2): the file's on-disk mtime
+//!   proves the probe-only pass (kurji's ask #2): the file's on-disk mtime
 //!   is *now*, so only the header media probed can have filed it in 2019;
 //! - `by-kind/` groups match;
 //! - zero blob bytes were fetched to judge — the sweep's own account says
-//!   0, and media's blob door refuses the librarian by design (pinned in
-//!   media's unit tests);
+//!   0, and kurji's blob door refuses the librarian by design (pinned in
+//!   kurji's unit tests);
 //! - facet answers are scoped at query time: a second member sees none of
 //!   the ingester's leaves.
 //!
@@ -25,11 +25,11 @@
 //! same real pipeline with the household model faked — an in-process
 //! OpenAI-shaped stub (canned strict-JSON labels, fixture embeddings) the
 //! env points `LANLI_UPSTREAM_SMALL_URL`/`LANLI_UPSTREAM_URL` at. The
-//! byte lease is media's real door; only the model is canned.
+//! byte lease is kurji's real door; only the model is canned.
 //!
 //! The third is **the look, told facts and search** (docs/lanli.md, the
 //! section of that name): one real picture through the real pipeline,
-//! media's real JPEG thumb door, the multimodal model canned — the
+//! kurji's real JPEG thumb door, the multimodal model canned — the
 //! caption lands on the leaf, search finds it in the model's words and
 //! then in the person's own, and the second sweep spends nothing.
 
@@ -117,14 +117,14 @@ pub(crate) fn lanli_at(
 		.env("LANLI_CACHE_PATH", p("lanli.cache.json"))
 		.env("LANLI_DB_BACKUP_FOLDER", p("lanli_back"))
 		.env(
-			"LANLI_MEDIA_URL",
-			format!("http://127.0.0.1:{}", box_.ports.media),
+			"LANLI_KURJI_URL",
+			format!("http://127.0.0.1:{}", box_.ports.kurji),
 		)
 		// A brisk cadence for the test — a knob on the shipped loop, not a
 		// different code path (the pings are what make it prompt anyway)
 		.env("LANLI_SWEEP_SECS", "2")
 		// The box's identity: same keys = same box, which is exactly what
-		// lets the service token verify at media's librarian door
+		// lets the service token verify at kurji's librarian door
 		.env("K_PUBLIC", box_.dir.join("public.k"))
 		.env("K_SECRET", box_.dir.join("secret.k"))
 		.env("REVOKED_PATH", box_.dir.join("revoked.json"))
@@ -206,7 +206,7 @@ pub(crate) fn ask(
 // ── the fixture ─────────────────────────────────────────────────────────
 
 /// A minimal TIFF whose only content is an EXIF `DateTimeOriginal` — the
-/// same builder media's probe tests use. No image data at all: the point
+/// same builder kurji's probe tests use. No image data at all: the point
 /// is that the *header* is enough to date it.
 pub(crate) fn tiff_with_taken(date: &str) -> Vec<u8> {
 	assert_eq!(date.len(), 19, "EXIF dates are 'YYYY:MM:DD HH:MM:SS'");
@@ -357,8 +357,8 @@ fn the_attic_reads_organized_without_a_byte_fetched() {
 	};
 
 	// The cost promise, from the sweep's own account: judged from facts
-	// alone, not a content byte fetched. (media's blob door refusing the
-	// librarian outright is pinned in media's unit tests.)
+	// alone, not a content byte fetched. (kurji's blob door refusing the
+	// librarian outright is pinned in kurji's unit tests.)
 	assert_eq!(
 		status["last_sweep"]["blob_bytes"],
 		json!(0),
@@ -573,7 +573,7 @@ fn stub_upstream(rt: &tokio::runtime::Runtime) -> (Arc<Stub>, String) {
 ///   the budget is a wall *per sweep*;
 /// - a topic label lands as a `label/…` facet over every member it
 ///   covers — never a move, never a card;
-/// - the reads see a text's head through media's real byte lease, and
+/// - the reads see a text's head through kurji's real byte lease, and
 ///   the lease's cap holds: over-cap content is a named skip, its bytes
 ///   never seen by any upstream; the big model never sees content at all;
 /// - a `shelf: system` description earns no topic label, but is never
@@ -640,9 +640,9 @@ fn groups_are_judged_live_within_the_budget() {
 
 	// …and a text dragged straight into the gallery: a group of one
 	let (status, res) = request(
-		box_.ports.media,
+		box_.ports.kurji,
 		"POST",
-		"/media",
+		"/kurji",
 		Some("NOWHERE_TO_REASON_FROM: pasted words, no place\n"),
 		Some(&cookie),
 	);
@@ -755,7 +755,7 @@ fn door(
 
 /// The librarian's eyes and memory, live (docs/lanli.md, "The look, told
 /// facts and search"): one real picture through the real pipeline — dacru
-/// → media → lanli — media's real JPEG thumb door, the small model canned.
+/// → media → lanli — kurji's real JPEG thumb door, the small model canned.
 /// What must hold:
 ///
 /// - the look lands: the facet leaf carries the model's caption;
@@ -811,7 +811,7 @@ fn the_look_remembers_and_answers_in_your_words() {
 		let status = ask(&rt, librarian.port, &cookie, "status").unwrap_or_default();
 		librarian.child.kill().ok();
 		panic!(
-			"the look never landed (is media's /librarian/thumb door there?).\n— status —\n{status}\n— lanli said —\n{}\n— the box said —\n{}",
+			"the look never landed (is kurji's /librarian/thumb door there?).\n— status —\n{status}\n— lanli said —\n{}\n— the box said —\n{}",
 			librarian.out.lock().unwrap(),
 			box_.output()
 		);
@@ -1025,7 +1025,7 @@ fn correcting_reads_a_date_and_taking_it_back_forgets_it_everywhere() {
 	.expect("the floor never needs a model");
 
 	// The correction: one sentence, read into a date and the rest — the
-	// caller learns exactly what to PATCH (media/media/{id}'s `taken`,
+	// caller learns exactly what to PATCH (kurji/kurji/{id}'s `taken`,
 	// as the person), never applied here
 	let body = json!({ "b3s": [b3], "text": "summer 1999 at the lake" });
 	let (code, corrected) = door(
@@ -1131,7 +1131,7 @@ fn stub_when_place_upstream(rt: &tokio::runtime::Runtime) -> String {
 /// user's hands do all the placing" — and the placard still has to
 /// *reach* a view somehow): a label a person told through `POST
 /// /lanli/correct` resolves through `POST /lanli/resolve` into a real
-/// kurji view's own membership (`GET /media/views/{id}`, media's
+/// kurji view's own membership (`GET /kurji/views/{id}`, kurji's
 /// `Filter::Label` — the one meaning quartet member every other filter
 /// in `docs/kurji.md`'s table is `is_local` and never dials lanli at
 /// all). Media needs its own `LANLI_SOCKET` for this — the box carries
@@ -1142,7 +1142,7 @@ fn stub_when_place_upstream(rt: &tokio::runtime::Runtime) -> String {
 ///
 /// This cell was written red and left red on purpose: the first time a
 /// meaning filter actually reached lanli over the wire, `GET
-/// /media/views/{id}` answered nothing at all. Two agents found it the
+/// /kurji/views/{id}` answered nothing at all. Two agents found it the
 /// same afternoon from opposite directions — this one writing the join,
 /// and a blind hunt that had never read the source — and the cause was a
 /// blocking `reqwest` client used inside an async handler with a DB read
@@ -1202,11 +1202,11 @@ fn a_told_label_reaches_a_kurji_views_membership_through_resolve() {
 	assert_eq!(corrected["label"], "wedding", "{corrected}");
 	let told_id = corrected["id"].as_str().unwrap().to_string();
 
-	// A real kurji view, membership naming the same word — media's own
-	// door, media's own `Filter::Label`, resolved through lanli
+	// A real kurji view, membership naming the same word — kurji's own
+	// door, kurji's own `Filter::Label`, resolved through lanli
 	let make_view = |cookie: &str| {
 		request(
-			box_.ports.media,
+			box_.ports.kurji,
 			"POST",
 			"/views",
 			Some(
@@ -1231,7 +1231,7 @@ fn a_told_label_reaches_a_kurji_views_membership_through_resolve() {
 	// what the person told the librarian, no re-save, no model call
 	let get_view = |id: &str, cookie: &str| {
 		request(
-			box_.ports.media,
+			box_.ports.kurji,
 			"GET",
 			&format!("/views/{id}"),
 			None,

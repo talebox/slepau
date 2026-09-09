@@ -32,12 +32,12 @@ use crate::{
 	tmp::TmpDir,
 };
 
-/// A media-door config at the box's front door — the URL a `dacru login`
+/// A kurji-door config at the box's front door — the URL a `dacru login`
 /// would have saved, on the one constructor (`node::door_config`,
 /// docs/dedup_2026-08-30.md 2.17). Shared with `mount_tree`, `mount_facets`
 /// and `filing`, which write and read where this suite reads.
 pub(crate) fn door_config(box_: &Node) -> Config {
-	node::door_config(box_, "/media/stream")
+	node::door_config(box_, "/kurji/stream")
 }
 
 /// A hosts room the way `dacru mount` builds one: the door, the token,

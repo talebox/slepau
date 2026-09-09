@@ -31,9 +31,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 /// Where the doors are on a monolithic node, like `conn::MEDIA_POST`
-pub const HAVE: &str = "/media/ingest/have";
-pub const BLOBS: &str = "/media/ingest/blobs";
-pub const TREE: &str = "/media/ingest/tree";
+pub const HAVE: &str = "/kurji/ingest/have";
+pub const BLOBS: &str = "/kurji/ingest/blobs";
+pub const TREE: &str = "/kurji/ingest/tree";
 
 /// Blob bytes per request. Parts add ~150 bytes of framing each, so even
 /// a full request stays well under nginx's 200M body cap.
@@ -44,7 +44,7 @@ pub const MAX_PARTS: usize = 1_000;
 pub const MAX_HASHES: usize = 10_000;
 
 /// The header a run's id rides on — the same one the web's drop id takes
-/// on `POST /media/media`, so media keeps both as `arrival.batch`.
+/// on `POST /kurji/kurji`, so media keeps both as `arrival.batch`.
 pub const X_BATCH: &str = "X-Batch";
 
 /// One ingest run's id: `ingest_<seconds since the epoch, base 36>_<6

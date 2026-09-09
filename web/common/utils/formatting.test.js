@@ -37,7 +37,7 @@ test("raw html passes through, as it always has", () => {
 	assert.ok(mdToHtml("a <b>bold</b> line\n").includes("<b>bold</b>"))
 	const img = chunkValueToHtml("(image/babab_babab_babab_babab)")
 	assert.ok(img.includes("<img"), img)
-	assert.ok(img.includes("/media/media/babab_babab_babab_babab?max=1000x"), img)
+	assert.ok(img.includes("/kurji/kurji/babab_babab_babab_babab?max=1000x"), img)
 	const video = chunkValueToHtml("(video/babab_babab_babab_babab)")
 	assert.equal(video.match(/<source/g).length, 1, video)
 })
@@ -57,7 +57,7 @@ test("every note transform still lands", () => {
 	assert.ok(html.includes("&#x2610; pack"), html)
 	assert.ok(html.includes("&#x2612; book"), html)
 	assert.ok(html.includes("(/chunk/page/lusab_balib)"), html)
-	assert.ok(html.includes("(/media/media/babab_babab_babab_babab)"), html)
+	assert.ok(html.includes("(/kurji/kurji/babab_babab_babab_babab)"), html)
 	// The editor's own rewrite happens on the transformed text, before parsing
 	assert.ok(valueTransform(note).includes("(chunk/lusab_balib)"))
 })

@@ -1,0 +1,150 @@
+// `db`, `ends` and `socket` came out of `main.rs` so the `talebox` bin can
+// build kurji's router; they say `use kurji::…`, which inside the crate
+// resolves only through this alias.
+extern crate self as kurji;
+
+use common::conf::Conf;
+use lazy_static::lazy_static;
+
+pub mod attic;
+pub mod canon;
+pub mod db;
+pub mod ends;
+pub mod ingest;
+pub mod librarian;
+pub mod serve;
+pub mod socket;
+#[cfg(test)]
+pub mod test_env;
+pub mod timeline;
+pub mod views;
+
+/// `KURJI_<NAME>`, else `<NAME>` — [`common::conf::Conf`]'s rule, for the
+/// names only kurji reads. They were never a one-binary collision (one
+/// kurji per process), but a config that scopes every other path and not
+/// these would be a trap.
+fn var(name: &str) -> Option<String> { Conf::var(serve::SERVICE, name) }
+
+lazy_static! {
+	pub static ref MEDIA_FOLDER: String =
+		var("MEDIA_FOLDER").unwrap_or_else(|| "media_".into());
+	/// Where derivable conversions land. Never pooled — the planner
+	/// rebuilds them.
+	pub static ref CACHE_FOLDER: String =
+		var("CACHE_FOLDER").unwrap_or_else(|| "cache".into());
+	/// Owner assigned to media files discovered on disk that the DB doesn't know about
+	/// (e.g. after a crash where the DB wasn't saved). Defaults to the historical behavior.
+	pub static ref MEDIA_LEGACY_OWNER: String =
+		var("MEDIA_LEGACY_OWNER").unwrap_or_else(|| "rubend".into());
+	/// The history window, in seconds (default 90 days): op-log entries
+	/// older than this are trimmed at boot (`db::spine`). The anchor's
+	/// invariant — **blob GC's grace period ≥ this window** — lives here:
+	/// the orphan sweep (`db::def::orphan_sweep`, at boot) reads this same
+	/// constant as its grace, so a retention-window undo never restores a
+	/// name pointing at collected bytes.
+	pub static ref MEDIA_HISTORY_WINDOW_SECS: u64 = var("HISTORY_WINDOW_SECS")
+		.and_then(|v| v.trim().parse().ok())
+		.unwrap_or(90 * 24 * 60 * 60);
+	/// Internal nginx location prefix to hand resolved files off to
+	/// (`X-Accel-Redirect`), e.g. `/_media/`.
+	///
+	/// Unset means this process streams the bytes itself. It has to be opt-in:
+	/// naming a location nginx doesn't declare turns every download into a 404,
+	/// and nothing in the binary can detect that. See `docs/kurji_planner.md`.
+	pub static ref MEDIA_XACCEL: Option<String> = var("MEDIA_XACCEL")
+		.map(|v| v.trim().to_string())
+		.filter(|v| !v.is_empty())
+		.map(|v| if v.ends_with('/') { v } else { format!("{v}/") })
+		// A prefix that can't be a header value would be ignored per-request,
+		// silently; say so once instead
+		.filter(|v| {
+			let ok = v.starts_with('/') && v.chars().all(|c| c.is_ascii_graphic());
+			if !ok {
+				log::error!("MEDIA_XACCEL '{v}' isn't an absolute ASCII path, ignoring it.");
+			}
+			ok
+		});
+}
+
+/// The cache dir's byte budget (`docs/kurji.md`: "the cache dir evicts by
+/// LRU") — the scheduling job's other half, now that conversion is
+/// demand-driven: bytes follow visibility, and this is the ceiling on how
+/// much visibility gets to cost.
+///
+/// `0` — the schema's default, and so what a box nobody has turned this on
+/// answers — is **no budget at all**: the per-record
+/// [`crate::db::plan::VERSIONS_CAP`] and the orphan sweep are the only
+/// backstops, same as before this existed. That is the binary's own answer,
+/// and it is this function that keeps it.
+///
+/// Asked at the moment of use, never pinned at boot, so a keeper who gives
+/// the thumbnails more room in Settings gets it on the next conversion
+/// rather than the next restart.
+pub fn cache_max_bytes() -> u64 { common::knobs::bytes("media.cache_max") }
+
+/// May somebody with no account post a photo here?
+///
+/// The knob (`media.guest_posts`) is the answer whenever anybody has given
+/// one — turned on this box, or shipped in the installer's env. `legacy` is
+/// the old `allow_public_post` spine row, and it speaks only for a box
+/// where nobody has: media is not a writer of `knobs.json` (auth is the
+/// only one), so the row stays readable underneath instead of being
+/// carried over, and the first save from the settings page retires it for
+/// good.
+pub fn guest_posts(legacy: bool) -> bool {
+	settled(common::knobs::resolve("media.guest_posts"), legacy)
+}
+
+/// [`guest_posts`]'s rule over an answer somebody else resolved — the same
+/// separation [`common::knobs::resolve_from`] makes, and for the same
+/// reason: the rule is the thing worth pinning, and a test that had to
+/// `set_var` to ask would be a test racing every other test in the process.
+fn settled(
+	(value, origin): (serde_json::Value, common::knobs::Origin),
+	legacy: bool,
+) -> bool {
+	match origin {
+		common::knobs::Origin::Default => legacy,
+		_ => value.as_bool().unwrap_or(legacy),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use common::knobs::Origin;
+	use serde_json::json;
+
+	use super::*;
+
+	/// The lift, without a second writer: a box nobody has told anything
+	/// keeps honouring the row it was set up with, and one touch of the
+	/// setting — on the page, or in the installer's env — takes it over, in
+	/// both directions.
+	#[test]
+	fn the_old_row_speaks_only_while_nobody_has_turned_the_knob() {
+		// Nobody has said: the row is the answer, whichever way it points.
+		assert!(
+			settled((json!(false), Origin::Default), true),
+			"an old guestbook stays a guestbook"
+		);
+		assert!(!settled((json!(false), Origin::Default), false));
+
+		// Somebody has: the knob is — and it can close a door the row opened
+		assert!(!settled((json!(false), Origin::Set), true));
+		assert!(settled((json!(true), Origin::Set), false));
+		assert!(!settled(
+			(json!(false), Origin::Env {
+				name: "MEDIA_GUEST_POSTS".into()
+			}),
+			true
+		));
+	}
+
+	/// …and the wiring behind it: a test binary has turned nothing, so the
+	/// door is exactly where the spine row left it.
+	#[test]
+	fn an_unturned_box_answers_off_its_own_row() {
+		assert!(guest_posts(true));
+		assert!(!guest_posts(false));
+	}
+}

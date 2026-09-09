@@ -410,32 +410,39 @@ fn default_config(data: &Path) {
 	for &(name, val) in DEFAULT_PORTS {
 		set(name, val.into());
 	}
-	// Per-service DB/cache/backup paths, under the data dir
-	for svc in ["auth", "chunk", "media"] {
+	// Per-service DB/cache/backup paths, under the data dir. The env
+	// *names* carry each service's own prefix; the file names are what is
+	// already on those disks — kurji's stayed `media.*` when the service
+	// was renamed, because the pool dataset is derived from `DB_PATH`'s
+	// filename and moving it would orphan every head already sealed.
+	for (svc, file) in [("auth", "auth"), ("chunk", "chunk"), ("kurji", "media")] {
 		p(
 			svc,
 			"DB_PATH",
-			&data.join(format!("{svc}.db.json")).display().to_string(),
+			&data.join(format!("{file}.db.json")).display().to_string(),
 		);
 		p(
 			svc,
 			"CACHE_PATH",
-			&data.join(format!("{svc}.cache.json")).display().to_string(),
+			&data
+				.join(format!("{file}.cache.json"))
+				.display()
+				.to_string(),
 		);
 		p(
 			svc,
 			"DB_BACKUP_FOLDER",
-			&data.join(format!("{svc}_back")).display().to_string(),
+			&data.join(format!("{file}_back")).display().to_string(),
 		);
 	}
-	// media's two folders
+	// kurji's two folders
 	p(
-		"media",
+		"kurji",
 		"MEDIA_FOLDER",
 		&data.join("media").display().to_string(),
 	);
 	p(
-		"media",
+		"kurji",
 		"CACHE_FOLDER",
 		&data.join("media_cache").display().to_string(),
 	);
@@ -449,7 +456,7 @@ fn default_config(data: &Path) {
 	set("POOL_FOLDER", data.join("pool").display().to_string());
 	set("DB_PATH_LOG", data.join("vreji_db").display().to_string());
 	// sonnerie assumes DB_PATH_LOG's directory already exists (it creates
-	// `main` inside it, not the folder itself) — so does media's folder.
+	// `main` inside it, not the folder itself) — so does kurji's folder.
 	// Create them now, before any service tries to open them.
 	for sub in ["vreji_db", "media", "media_cache"] {
 		std::fs::create_dir_all(data.join(sub)).ok();

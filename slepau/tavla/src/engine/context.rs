@@ -5,8 +5,8 @@ use tokio::sync::mpsc::UnboundedSender;
 
 /// Context provided to tools during execution.
 ///
-/// Carries who is asking (`user`, `ip`, `keeper`, their `auth_cookie`)
-/// because tools act *for* that user: `gen_image` posts its output to media
+/// Carries who is asking (`user`, `ip`, `who`, their `auth_cookie`)
+/// because tools act *for* that user: `gen_image` posts its output to kurji
 /// with the user's own token, so the image is their record, and vreji logs
 /// name them.
 ///
@@ -27,9 +27,9 @@ pub struct ToolContext {
 	pub image_gen_url: String,
 	/// Smaller/faster model endpoint, used for auxiliary tasks (e.g. prompt rewriting).
 	pub upstream_small_url: String,
-	/// Where media listens; generated images land there. `None` = no media
+	/// Where kurji listens; generated images land there. `None` = no kurji
 	/// on this box, `gen_image` refuses.
-	pub media_url: Option<String>,
+	pub kurji_url: Option<String>,
 	/// Where lanli listens; `find_photos`/`tell_librarian` read and tell it
 	/// things with the asking user's own token. `None` = no librarian, the
 	/// tools refuse.
@@ -59,7 +59,7 @@ impl std::fmt::Debug for ToolContext {
 		f.debug_struct("ToolContext")
 			.field("image_gen_url", &self.image_gen_url)
 			.field("upstream_small_url", &self.upstream_small_url)
-			.field("media_url", &self.media_url)
+			.field("kurji_url", &self.kurji_url)
 			.field("lanli_url", &self.lanli_url)
 			.field("search_engines", &self.search_engines)
 			.field("probe_host", &self.probe_host)

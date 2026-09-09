@@ -1,0 +1,32 @@
+# kurji, on its own (the per-service dev loop). The names here are bare —
+# `common::conf` resolves `{SERVICE}_{NAME}` first and `{NAME}` second — so
+# the one binary's `KURJI_*` lines in config/talebox/dev.toml override them.
+#
+# The *values* still say `media`, on purpose: `pool_dataset` is derived from
+# DB_PATH's filename, so renaming a path here would orphan every sealed head
+# an existing box holds. The service renamed; its data at rest did not.
+DB_BACKUP_FOLDER=".tmp/media_back"
+CACHE_PATH=".tmp/media.cache.json"
+CACHE_FOLDER=".tmp/media_cache"
+MEDIA_FOLDER=".tmp/media"
+DB_PATH=".tmp/media.db.json"
+
+SOCKET="0.0.0.0:4003"
+URL="http://localhost:4003"
+
+# Where lanli listens — a view's meaning half (a label, a person, an event,
+# some words) is resolved through its `POST /resolve`, asked with the
+# person's own token. Unset means those filters answer honestly absent
+# (`count: null`, never a guessed subset) and a drop-in into a label view
+# has nowhere to say what it means, so this lane wires it the way
+# config/tavla/dev.toml does. The one binary finds the same door through
+# the bare LANLI_SOCKET in config/talebox/*.toml.
+LANLI_SOCKET="0.0.0.0:4009"
+
+# Hand resolved files to nginx's sendfile() instead of streaming them from here.
+# Requires nginx's rendered `sites/media.internal` with its aliases pointed at
+# MEDIA_FOLDER/CACHE_FOLDER — `dev up`/`dev nginx` read the two folders from
+# this file, and other flavors take `nginx render <flavor> --media-dir …
+# --media-cache-dir …`. Without it every download is a 404, which is why it's
+# opt-in on both sides. See docs/kurji_planner.md.
+#MEDIA_XACCEL="/_media/"

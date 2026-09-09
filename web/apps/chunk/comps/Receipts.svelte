@@ -1,7 +1,7 @@
 <script>
 	/**
 	 * A delete's receipt — the receipt-card pattern (6da8dc63, since retired
-	 * from media's own inbox with lanli's card economy, `docs/lanli.md`
+	 * from kurji's own inbox with lanli's card economy, `docs/lanli.md`
 	 * seam 4): a card like the others, `Deleted "Grocery list"`. Undo puts
 	 * it back (`POST /chunk/history/{id}/0` — a deleted note's step 0 is the
 	 * delete), Got it puts the receipt away. More than one note opens to its

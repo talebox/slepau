@@ -15,7 +15,7 @@
 //!   `lanli_judge`) and visible in `status`;
 //! - **the nudge jumps the queue** — a nudged path's groups are judged
 //!   first, a nudged hash is looked at and embedded first;
-//! - **content stays size-capped** — the only byte paths are media's
+//! - **content stays size-capped** — the only byte paths are kurji's
 //!   lease (`/librarian/blob/{hash}?max=…`), its thumb
 //!   (`/librarian/thumb/{hash}?max=…`) and its excerpt
 //!   (`/librarian/hear/{hash}?secs=…`), all the same gate; an over-cap
@@ -25,7 +25,7 @@
 //!   free, and the deterministic floor (`by-date/`, `by-kind/`) stands;
 //! - **describes, never writes** — `describe_group`'s reply becomes a
 //!   facet index (`render_labels`), never a move: the librarian holds no
-//!   pen (`docs/lanli.md`, seam 4 — media's `lanli:file` cap is withdrawn).
+//!   pen (`docs/lanli.md`, seam 4 — kurji's `lanli:file` cap is withdrawn).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -76,7 +76,7 @@ pub const PROBE_SECS: u64 = 5;
 /// rather than duplicated (one window, two consumers).
 ///
 /// Gated on the file's own **mtime**, never `created`: `created` is when
-/// media's *record* was made, which is "now" for every file a bulk ingest
+/// kurji's *record* was made, which is "now" for every file a bulk ingest
 /// ever touches, old drive or not — gating on it would delay a whole
 /// machine's first pass by `SETTLE_SECS` regardless of the bytes' real
 /// age. `mtime` is the source machine's own report of when the *content*
@@ -88,9 +88,17 @@ pub const PROBE_SECS: u64 = 5;
 /// before this mattered) is never gated: only real evidence of youth can
 /// make something too young. The floor (facts, facets) never asks this
 /// question — only the three meaning passes below do.
-fn settled(f: &crate::db::Facts, now: u64) -> bool {
+///
+/// An mtime **ahead of the clock** — a camera set to 2050, a FAT drive
+/// read in the wrong timezone — is settled too. A broken clock is not
+/// youth, and the arithmetic below can never clear it on its own: one
+/// such file would hold its whole directory's judgment (`judge_pass`
+/// asks this of every member) for as many years as the stamp is wrong.
+pub(crate) fn settled(f: &crate::db::Facts, now: u64) -> bool {
+	let mtime = f.mtime / 1_000_000_000;
 	f.mtime == 0
-		|| now.saturating_sub(f.mtime / 1_000_000_000) >= crate::arrivals::settle_secs()
+		|| mtime > now
+		|| now.saturating_sub(mtime) >= crate::arrivals::settle_secs()
 }
 
 /// Every group a hash belongs to, by id — built once a pass so the look
@@ -264,7 +272,7 @@ impl PassEnv {
 		// the transcriber's form simply leaves the field out.
 		let said = |v: String| Some(v).filter(|v| !v.is_empty());
 		Self {
-			media: crate::media_url(),
+			media: crate::kurji_url(),
 			chat: knobs::url("models.small"),
 			upstream: knobs::url("models.big"),
 			small_model: knobs::text("models.small_name"),
@@ -819,7 +827,7 @@ pub(crate) async fn ask_chat(
 
 // ── the look ────────────────────────────────────────────────────────────
 
-/// Show unseen content to the small model: media's JPEG thumb for
+/// Show unseen content to the small model: kurji's JPEG thumb for
 /// anything with a picture, the head of the bytes for a text, the words
 /// the listen heard for sound — a caption and tags out, cached by
 /// content hash forever. The order is the
@@ -929,7 +937,7 @@ async fn look_pass(
 				.await;
 			let res = match res {
 				Err(err) => {
-					warn!("Couldn't reach media's byte lease ({err}); the rest waits.");
+					warn!("Couldn't reach kurji's byte lease ({err}); the rest waits.");
 					return landed;
 				},
 				Ok(res) => res,
@@ -963,7 +971,7 @@ async fn look_pass(
 				.await;
 			let res = match res {
 				Err(err) => {
-					warn!("Couldn't reach media's thumbs ({err}); the rest waits.");
+					warn!("Couldn't reach kurji's thumbs ({err}); the rest waits.");
 					return landed;
 				},
 				Ok(res) => res,
@@ -1042,7 +1050,7 @@ async fn look_pass(
 
 // ── the listen ──────────────────────────────────────────────────────────
 
-/// Send unheard sound to the transcriber: media's first-minute WAV for
+/// Send unheard sound to the transcriber: kurji's first-minute WAV for
 /// anything with a soundtrack — the words out, cached by content hash
 /// forever. The order is the candidates' (nudged, spoken about, the
 /// gallery, the newest); a kind the door won't excerpt (415) and a minute
@@ -1126,7 +1134,7 @@ async fn hear_pass(
 			.await;
 		let res = match res {
 			Err(err) => {
-				warn!("Couldn't reach media's excerpts ({err}); the rest waits.");
+				warn!("Couldn't reach kurji's excerpts ({err}); the rest waits.");
 				return landed;
 			},
 			Ok(res) => res,
@@ -1238,7 +1246,7 @@ async fn tier3_pass(
 			.await;
 		let res = match res {
 			Err(err) => {
-				warn!("Couldn't reach media's byte lease ({err}); the rest waits.");
+				warn!("Couldn't reach kurji's byte lease ({err}); the rest waits.");
 				return;
 			},
 			Ok(res) => res,
@@ -2431,7 +2439,7 @@ mod tests {
 		env.upstream = None;
 		env.chat = None;
 
-		// A hearing with an excerpt behind media's door, a track media has
+		// A hearing with an excerpt behind kurji's door, a track media has
 		// nothing to hear in, and a picture — which isn't sound at all
 		let (b_talk, b_mute, b_pic) = ("44".repeat(32), "55".repeat(32), "66".repeat(32));
 		let mut db = DB::default();
@@ -2547,7 +2555,7 @@ mod tests {
 		env.look_budget = 1;
 
 		// Three images: a kept old one, a curated new one, a curated older
-		// one — and only two have a thumb behind media's door
+		// one — and only two have a thumb behind kurji's door
 		let (b_kept, b_new, b_old) = ("11".repeat(32), "22".repeat(32), "33".repeat(32));
 		let mut db = DB::default();
 		let mut facts = BTreeMap::new();
@@ -2724,6 +2732,34 @@ mod tests {
 	}
 
 	// ── seam 7: watch discipline ─────────────────────────────────────────
+
+	/// **A broken clock is not youth.** An mtime ahead of this box's own
+	/// clock — a camera set to 2050, a FAT drive read in the wrong zone —
+	/// can never age past `SETTLE_SECS` by waiting, and `judge_pass` asks
+	/// this of *every* member of a group: one such file would hold its
+	/// whole directory's judgment for as many years as the stamp is wrong.
+	#[test]
+	fn a_stamp_ahead_of_the_clock_is_settled_never_forever_young() {
+		let now = 1_600_000_000u64;
+		let at = |secs: u64| Facts {
+			mtime: secs * 1_000_000_000,
+			..Default::default()
+		};
+		let window = crate::arrivals::settle_secs();
+		assert!(
+			settled(&at(now + 10 * 365 * 24 * 3600), now),
+			"a 2050 camera"
+		);
+		assert!(settled(&at(now + 1), now), "one second ahead is not youth");
+		// …and the gate it was built for still holds
+		assert!(!settled(&at(now), now), "just written: still landing");
+		assert!(
+			!settled(&at(now - window / 2), now),
+			"halfway: still landing"
+		);
+		assert!(settled(&at(now - window), now), "quiet long enough");
+		assert!(settled(&Facts::default(), now), "no mtime, never gated");
+	}
 
 	/// **Seam 7's gate, the look half** (`docs/kurji.md`, "The watched
 	/// home"): a hash younger than `SETTLE_SECS` — a build's own output,

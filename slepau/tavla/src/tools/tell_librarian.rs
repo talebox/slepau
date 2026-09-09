@@ -7,7 +7,7 @@
 //!
 //! - **text** → lanli's `POST /told` `{b3s, text}`; the row comes back
 //!   and rides the search ranking from then on;
-//! - **date** → media's `PATCH /{id}` `{"taken": {"ts"}}`, one record at
+//! - **date** → kurji's `PATCH /{id}` `{"taken": {"ts"}}`, one record at
 //!   a time — the hand-set rung of the date ladder, above the camera
 //!   and the filename.
 //!
@@ -88,8 +88,8 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 
 	let mut dated: Vec<String> = Vec::new();
 	if let Some(ts) = ask.ts {
-		match ctx.media_url.as_deref() {
-			None => errors.push("No media service on this box — nothing to date.".into()),
+		match ctx.kurji_url.as_deref() {
+			None => errors.push("No kurji on this box — nothing to date.".into()),
 			Some(media) => {
 				let media = media.trim_end_matches('/');
 				for id in &ask.ids {
@@ -269,11 +269,11 @@ mod tests {
 		assert!(ask.errors[0].contains("nope"));
 	}
 
-	/// The fake box: a lanli that echoes what it was told, a media that
+	/// The fake box: a lanli that echoes what it was told, a kurji that
 	/// records every patch (and its cookie).
 	#[derive(Default)]
 	struct Box_ {
-		/// (id, body, cookie) per media patch, in order.
+		/// (id, body, cookie) per kurji patch, in order.
 		patches: Mutex<Vec<(String, Value, String)>>,
 	}
 
@@ -316,7 +316,7 @@ mod tests {
 	fn ctx_at(base: &str) -> ToolContext {
 		ToolContext {
 			lanli_url: Some(base.to_string()),
-			media_url: Some(base.to_string()),
+			kurji_url: Some(base.to_string()),
 			auth_cookie: Some("v4.public.usertoken".into()),
 			user: "anna".into(),
 			..Default::default()
@@ -384,7 +384,7 @@ mod tests {
 
 		// No librarian / no session
 		let out = run_tool(json!({"b3s": [B3], "text": "x"}), ToolContext {
-			media_url: Some(base.clone()),
+			kurji_url: Some(base.clone()),
 			auth_cookie: Some("t".into()),
 			..Default::default()
 		})

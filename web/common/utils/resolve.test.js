@@ -34,7 +34,7 @@ const {
 const REGISTRY = [
 	{ name: "talebox" },
 	{ name: "chunk", inline: ["note"] },
-	{ name: "media", inline: ["media"] },
+	{ name: "kurji", inline: ["media"] },
 	{ name: "tavla" },
 ]
 
@@ -100,7 +100,7 @@ test("the id's shape is its kind: two quints a note, four a media", () => {
 
 test("the registry says who renders a kind; nobody means a plain link", () => {
 	assert.equal(island_of("note", REGISTRY)?.name, "chunk")
-	assert.equal(island_of("media", REGISTRY)?.name, "media")
+	assert.equal(island_of("media", REGISTRY)?.name, "kurji")
 	assert.equal(island_of("conversation", REGISTRY), undefined)
 	assert.equal(island_of(undefined, REGISTRY), undefined)
 	assert.equal(island_of("note", []), undefined)
@@ -252,7 +252,7 @@ test("the inline loaders are the door's: provided once, read by name, nobody's i
 	const chunk = () => Promise.resolve({ Inline: () => {} })
 	provide_inline({ chunk })
 	assert.equal(INLINE.chunk, chunk)
-	assert.equal(INLINE.media, undefined, "an island nobody provided stays a plain link")
+	assert.equal(INLINE.kurji, undefined, "an island nobody provided stays a plain link")
 })
 
 /**

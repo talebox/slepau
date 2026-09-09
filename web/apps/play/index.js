@@ -7,7 +7,7 @@
  * are the four a stock box ships (docs/ui/chrome.md's tooth counts).
  */
 globalThis.HOSTS ??= Object.fromEntries(
-	["auth", "chunk", "media", "vreji"].map((n) => [n, { href: `/${n}/` }])
+	["auth", "chunk", "kurji", "vreji"].map((n) => [n, { href: `/${n}/` }])
 )
 
 import Index from "./Index.svelte"

@@ -12,7 +12,7 @@
 //! - the **mv-torture**: nested dirs, a storm of mkdir/mv/rename/rm/births
 //!   (rename-a-full-dir with O(1)-ish assertions, move-into-moved-dir,
 //!   collisions, rm-then-recreate), mirrored against a straight-replay
-//!   model — and at the end the mount's view, the model, and media's own
+//!   model — and at the end the mount's view, the model, and kurji's own
 //!   tree agree exactly.
 //! - **two machines, one edit**: two rooms over two data dirs, one node.
 //!   A `mv`s; B's next readdir sees it within the room's freshness bound
@@ -224,7 +224,7 @@ impl Torture {
 }
 
 /// The mv-torture: the storm, then three-way agreement — the room, the
-/// straight-replay model, and media's own tree.
+/// straight-replay model, and kurji's own tree.
 #[test]
 fn the_mv_torture_ends_where_a_straight_replay_says() {
 	let box_ = Spawn::new("mount_tree", "torture").start();

@@ -33,7 +33,7 @@ pub enum DateSource {
 	Mtime,
 }
 
-/// Everything the rules read about one file: media's facts (mime, probe)
+/// Everything the rules read about one file: kurji's facts (mime, probe)
 /// joined with its place in the tree (name, ancestors, mtime).
 #[derive(Default, Debug)]
 pub struct Input<'a> {
@@ -44,7 +44,7 @@ pub struct Input<'a> {
 	/// Mime type, as media sniffed it. Often empty — magic-byte sniffing
 	/// can't see plain text.
 	pub mime: &'a str,
-	/// media's probe kind (`"raster"`, `"video"`, …), once the probe-only
+	/// kurji's probe kind (`"raster"`, `"video"`, …), once the probe-only
 	/// pass has been by.
 	pub probe_kind: Option<&'a str>,
 	/// EXIF `DateTimeOriginal`, seconds — the probe carries it.
@@ -100,7 +100,7 @@ pub fn judge(input: &Input) -> Verdict {
 // ── kind ────────────────────────────────────────────────────────────────
 
 /// The `kind` rule: probe > mime > extension. The doc's table names
-/// probe/MIME; the extension is the honest third leg because media's
+/// probe/MIME; the extension is the honest third leg because kurji's
 /// sniffer is magic-byte based, so plain text and code arrive with no
 /// mime at all.
 pub fn kind_of(input: &Input) -> &'static str {

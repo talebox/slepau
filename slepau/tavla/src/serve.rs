@@ -65,9 +65,9 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	if config.upstream_url().is_empty() {
 		warn!("No model yet; chats say so until a super sets one up in Settings.");
 	}
-	if config.media_url.is_none() {
+	if config.kurji_url.is_none() {
 		warn!(
-			"No MEDIA_URL/MEDIA_SOCKET; gen_image is off (an image needs a \
+			"No KURJI_URL/KURJI_SOCKET; gen_image is off (an image needs a \
 			 media record to live in)."
 		);
 	}

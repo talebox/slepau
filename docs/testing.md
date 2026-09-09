@@ -72,7 +72,7 @@ nu -c 'source scripts/source.nu; fed down'
 |---|---|---|---|
 | Wire protocol | `SocketMessage`/`MessageType` + the text/brotli codec, incl. wire-format pinning (`op`/`base` omission) | `client/src/proto.rs` tests | ✅ 7 tests |
 | Socket loop | `reply`/`encode`/`decode`/`handle_resource` (broadcast filtering, echo-skip, user scoping, brotli) | `common/src/socket.rs` tests | ✅ 15 tests |
-| Service dispatch | Resource parsing, access control, DB mutation, notify fan-out | each service's `src/socket.rs` tests | ✅ chunk (24), media (12), samn (9), zarci (7) — n/a vreji (no socket) |
+| Service dispatch | Resource parsing, access control, DB mutation, notify fan-out | each service's `src/socket.rs` tests | ✅ chunk (24), kurji (12), samn (9), zarci (7) — n/a vreji (no socket) |
 | Journaled writes | Op-id dedupe ring (incl. backup roundtrip), client-minted creates, `IdTaken`, fast-forward, conflict copies, readers refused, `views/conflicts` | `chunk/src/db/ops.rs` + `chunk/src/socket.rs` tests | ✅ 18 tests |
 | Client journal | FIFO across resources, coalescing (oldest base, newest value, creates stay creates), in-flight entries untouched, every outcome clears, kill -9 + torn record replay, compaction | `client/src/journal.rs` tests | ✅ |
 | Client cache | Persist/reopen, corrupt file degrades to empty, optimistic overlay flags pending and prefers newest | `client/src/cache.rs` tests | ✅ |
@@ -82,13 +82,13 @@ nu -c 'source scripts/source.nu; fed down'
 | Cross-language contract | `diffs.json` fixtures (Rust-generated) applied by the real JS `applyDiff` | `web/tests/fixtures/`, `web/common/utils/diff.test.js` | ✅ — already caught the empty-string line-semantics bug |
 | Desync healing | `value_hash` (FNV-1a) on Edit views, client refetch on mismatch | `chunk/src/db/view.rs`, `web/apps/chunk/pages/Edit.svelte` | ✅ |
 | Client socket | `SocketDB` state machine (queueing, callbacks, timeouts, reconnect backoff, brotli, store updates) with a `FakeWebSocket` | `web/common/stores/socket.test.js` | ✅ 12 tests |
-| Media planner | Normalization idempotence/canonicality, artifact substitution, transform exactness, capability checks, build ETA — all pure, no IO; plus real extractions (pdf page, svg render, waveform, cover art, sprite sheet) where the tool exists | `media/src/db/{plan,probe,extract,task}` tests | ✅ 109 tests, see `docs/media_planner.md` |
+| kurji's planner | Normalization idempotence/canonicality, artifact substitution, transform exactness, capability checks, build ETA — all pure, no IO; plus real extractions (pdf page, svg render, waveform, cover art, sprite sheet) where the tool exists | `kurji/src/db/{plan,probe,extract,task}` tests | ✅ 109 tests, see `docs/kurji_planner.md` |
 | Probe → UI contract | Kind fallback, area-bound `srcset` widths (mirrors `plan::target_dims`), sprite geometry (mirrors `plan::sprite_interval`) | `web/common/utils/media.test.js` | ✅ 5 tests |
-| Embedded media keys | The chunk markdown substitution asks for keys media *pre-warms* (same substitution exists in Rust and JS) | `chunk/src/format.rs` tests | ✅ |
+| Embedded media keys | The chunk markdown substitution asks for keys kurji *pre-warms* (same substitution exists in Rust and JS) | `chunk/src/format.rs` tests | ✅ |
 | End-to-end (stack) | `test e2e` (`scripts/test.nu`) on top of `scripts/stack.nu`: temp ports/keys/savefiles + real nginx (`nginx render stack`, the shipped front-door layout) + headless Node client (built-in `WebSocket`/`fetch`, cookie jar that respects `Domain`) | `web/e2e/stack.test.js` | ✅ 5 tests |
 | End-to-end (client core) | The Tuesday test without a phone: offline capture → drain on reunion, kill -9 mid-queue, stale-base conflict copy, op replay | `web/e2e/core.test.js` | ✅ 4 tests |
 | Public read tier (chunk) | `share: public` reads **by id and only by id** — no listing, no search, no writes, over HTTP (`/page/{id}`, `/chunks/{id}`) *and* over a logged-out socket, which must answer exactly what HTTP does; and every `/page` answer (not-found too) is a CSP sandbox — `sandbox allow-scripts`: origin null, no cookie, no popups (CHUNK-5, 2026-09-07) | `chunk/src/db/tests.rs`, `chunk/src/ends.rs` (`every_page_is_a_sandbox_and_the_html_still_renders`), `chunk/src/socket.rs` tests | ✅ |
-| Public tier (media) | A shared link serves originals + already-built artifacts and **schedules nothing**: an unshared id refuses, a failed version still refuses, a transform query builds no work | `media/src/db/def.rs`, `media/src/ends.rs` tests | ✅ |
+| Public tier (kurji) | A shared link serves originals + already-built artifacts and **schedules nothing**: an unshared id refuses, a failed version still refuses, a transform query builds no work | `kurji/src/db/def.rs`, `kurji/src/ends.rs` tests | ✅ |
 | Safety screen | State/headline/reasons off real vreji records — seal age, scrub, GC, the one-household amber, the disk row when the pool folder isn't there yet — and the `status:read` gate (capless refused, status account and super served, an admin refused) | `vreji/src/safety.rs` tests | ✅ 11 tests |
 | End-to-end (media offline) | Acceptance item 8: airplane-mode photo spooled beside the journal, drained over the real `POST /media/media` on reconnect, ambiguous retry deduped by `by_hash`; a second photo is a second photo | `web/e2e/media_offline.test.js` | ✅ 2 tests |
 | One binary (`talebox`) | The release artifact booted for real: every carried service on its own port, the embedded dist, a SIGTERM that saves *and* seals, a head from the future refusing the whole node, a missing config prefix refusing to boot; plus the shipped config audited for collisions and the exit hatch through the bin | `slepau/talebox/tests/it/{one_binary,config_audit,cli}.rs`, and `test e2e --one-binary` runs the identical e2e suite against one process | ✅ 11 tests |
@@ -140,7 +140,7 @@ let broadcast = rx.try_recv().unwrap();                           // assert fan-
 
 - Driven by `test e2e` (`scripts/test.nu`), which brings the stack up through
   `scripts/stack.nu` — the same harness `app stack` uses: builds
-  auth/chunk/media/gen_key, wipes `.tmp/e2e`, generates throwaway PASETO keys,
+  auth/chunk/kurji/gen_key, wipes `.tmp/e2e`, generates throwaway PASETO keys,
   spawns the services on ports 4121/4122/4123 (the `stack` lane, `+120` off
   `config/routes.toml`) with temp DB paths, starts nginx on 8123, waits for
   health, runs `node --test web/e2e/*.test.js`, and always tears down.
@@ -223,7 +223,7 @@ not a harness: two more entries in `config/routes.toml`'s lane table
 |---|---|---|
 | lane | `fed_north` | `fed_south` |
 | node door (`TALEBOX_WEB_SOCKET`) | 4140 | 4160 |
-| auth / chunk / media / vreji | 4141-4144 | 4161-4164 |
+| auth / chunk / kurji / vreji | 4141-4144 | 4161-4164 |
 | nginx | **8140** | **8160** |
 | household | `north` | `south` |
 | tier | root — holds the pen | member |
@@ -418,11 +418,11 @@ The promotion convention, in the order a failure walks it:
   `202 + Retry-After`) are covered by the pure functions underneath them and
   were verified by hand against a real nginx; they aren't in an automated
   suite.
-- **media is in the e2e harness but has no e2e suite of its own.**
-  `stack up` starts it (port 4123, nginx `/media/`) because acceptance item 8
+- **kurji is in the e2e harness but has no e2e suite of its own.**
+  `stack up` starts it (port 4123, nginx `/kurji/`) because acceptance item 8
   needs a real `by_hash` on the other end of a real POST — so what is
   covered is the *upload drain*, from `media_offline.test.js`, and nothing
-  else media serves. samn and zarci aren't started at all.
+  else kurji serves. samn and zarci aren't started at all.
 - The one-binary lane runs the *same* e2e suite, not a different one
   (`test e2e --one-binary`): it proves the packaging, not new behavior.
   What only `tests/it/release.rs` covers is the release lane and the

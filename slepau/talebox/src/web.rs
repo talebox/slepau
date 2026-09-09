@@ -22,7 +22,7 @@
 //! | `/<name>` | file `talebox/<name>` |
 //! | `/emojis`, `/emojis/` | file `emojis/index.html` |
 //! | `/login…` | GET the page, POST proxied to auth unchanged |
-//! | `/auth/`, `/chunk/`, `/media/` | the service's `home.html` |
+//! | `/auth/`, `/chunk/`, `/kurji/` | the service's `home.html` |
 //! | `/chunk/app…`, `/chunk/preview…`, `/vreji/app…` | the SPA shells |
 //! | `/chunk` | `301 /chunk/` (nginx's directory behavior, made explicit) |
 //! | `/vreji`, `/vreji/` | `302 /vreji/app` (`root_redirect`) |
@@ -32,7 +32,7 @@
 //! | `/fed/stream` | the federation wire ([`crate::fed`]) — the *node's* websocket, not a slepau's |
 //! | `/pool/blob/{address}` | the ciphertext if this box holds it, else `307` to a **member** holder |
 //! | any path holding a **foreign** id | `307` to the node the doc says owns it |
-//! | `/x/{id}` | the universal link: `307` to the owner, else each local kind's public face is asked in turn — chunk's `/page/{id}`, then media's `/media/{id}` — and the first that answers is the page |
+//! | `/x/{id}` | the universal link: `307` to the owner, else each local kind's public face is asked in turn — chunk's `/page/{id}`, then kurji's `/kurji/{id}` — and the first that answers is the page |
 //!
 //! ## The runtime doc layer
 //!

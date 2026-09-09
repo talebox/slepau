@@ -114,7 +114,7 @@ pub fn free_port() -> u16 {
 pub struct Ports {
 	pub auth: u16,
 	pub chunk: u16,
-	pub media: u16,
+	pub kurji: u16,
 	pub tavla: u16,
 	pub vreji: u16,
 	pub web: u16,
@@ -125,7 +125,7 @@ impl Ports {
 		Self {
 			auth: free_port(),
 			chunk: free_port(),
-			media: free_port(),
+			kurji: free_port(),
 			tavla: free_port(),
 			vreji: free_port(),
 			web: free_port(),
@@ -189,12 +189,15 @@ pub fn env_for(dir: &Path, ports: &Ports) -> Vec<(String, String)> {
 		("CHUNK_DB_PATH", p("chunk.db.json")),
 		("CHUNK_CACHE_PATH", p("chunk.cache.json")),
 		("CHUNK_DB_BACKUP_FOLDER", p("chunk_back")),
-		("MEDIA_SOCKET", s(ports.media)),
-		("MEDIA_DB_PATH", p("media.db.json")),
-		("MEDIA_CACHE_PATH", p("media.cache.json")),
-		("MEDIA_DB_BACKUP_FOLDER", p("media_back")),
-		("MEDIA_MEDIA_FOLDER", p("media")),
-		("MEDIA_CACHE_FOLDER", p("media_cache")),
+		// kurji's names carry its own prefix; the values keep the `media`
+		// spelling the shipped config keeps, because a pool dataset is
+		// named after `DB_PATH`'s file (docs/kurji.md seam 5).
+		("KURJI_SOCKET", s(ports.kurji)),
+		("KURJI_DB_PATH", p("media.db.json")),
+		("KURJI_CACHE_PATH", p("media.cache.json")),
+		("KURJI_DB_BACKUP_FOLDER", p("media_back")),
+		("KURJI_MEDIA_FOLDER", p("media")),
+		("KURJI_CACHE_FOLDER", p("media_cache")),
 		("TAVLA_SOCKET", s(ports.tavla)),
 		("TAVLA_DATA_FOLDER", p("tavla")),
 		("VREJI_SOCKET", s(ports.vreji)),
@@ -424,7 +427,7 @@ impl Spawn {
 			ports: Ports {
 				auth: node.ports.auth,
 				chunk: node.ports.chunk,
-				media: node.ports.media,
+				kurji: node.ports.kurji,
 				tavla: node.ports.tavla,
 				vreji: node.ports.vreji,
 				web: node.ports.web,

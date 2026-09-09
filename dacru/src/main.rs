@@ -39,7 +39,7 @@ use dacru::{
 	history,
 	hosts::HostsRoom,
 	ingest,
-	media::MediaRoom,
+	kurji::KurjiRoom,
 	node_url, pin, rehearse, takeout, watch,
 };
 use fs::DacruFs;
@@ -244,7 +244,7 @@ fn config(node: String) -> Config {
 fn media_config(node: String) -> Config {
 	Config {
 		node,
-		stream: "/media/stream".into(),
+		stream: "/kurji/stream".into(),
 		brotli: false,
 		primary: false,
 		pocket: None,
@@ -439,7 +439,7 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 	)));
 	// The dock: the counter as files — flat, mostly reads, and a dropped
 	// file rides its own spool to the gallery's upload door
-	let media_room = match MediaRoom::with_courier(courier.clone(), blob_cache, data) {
+	let media_room = match KurjiRoom::with_courier(courier.clone(), blob_cache, data) {
 		Ok(r) => Arc::new(Mutex::new(r)),
 		Err(err) => {
 			eprintln!("Couldn't start the media room: {err}");

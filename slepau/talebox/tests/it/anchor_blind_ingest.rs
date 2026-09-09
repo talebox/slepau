@@ -8,11 +8,11 @@
 //! The contract read for these cells: `docs/anchor.md` (the ingest, the
 //! spine, the tiers, the tree/undo doors, the attic web door), `docs/dacru.md`
 //! (the loading dock), and the ingest wire I reverse-engineered black-box from
-//! the shipped `dacru ingest` (POST `/media/ingest/have {hashes}` →
-//! `{missing}`, `/media/ingest/tree {host,root,entries}`,
-//! `/media/ingest/blobs`) plus the tree doors the media island's Attic/Filing
-//! rooms document (`GET /media/tree/{id}` / `/list` / `/lookup`,
-//! `GET /media/blob/{64hex}[/thumb]`, `POST /media/tree/{mkdir,link,mv,undo}`).
+//! the shipped `dacru ingest` (POST `/kurji/ingest/have {hashes}` →
+//! `{missing}`, `/kurji/ingest/tree {host,root,entries}`,
+//! `/kurji/ingest/blobs`) plus the tree doors the kurji island's Attic/Filing
+//! rooms document (`GET /kurji/tree/{id}` / `/list` / `/lookup`,
+//! `GET /kurji/blob/{64hex}[/thumb]`, `POST /kurji/tree/{mkdir,link,mv,undo}`).
 //!
 //! The node is driven through [`crate::node`]; the real `dacru` binary is
 //! driven as a black box (its `--help` surface only). Cells that need it call
@@ -36,12 +36,12 @@ use crate::node::{self, Node, json as parse_body, request};
 // ── the node's media doors, as HTTP ──────────────────────────────────────
 
 fn m_get(b: &Node, cookie: &str, path: &str) -> (u16, String) {
-	request(b.ports.media, "GET", path, None, Some(cookie))
+	request(b.ports.kurji, "GET", path, None, Some(cookie))
 }
 
 fn m_post(b: &Node, cookie: &str, path: &str, body: &Value) -> (u16, String) {
 	request(
-		b.ports.media,
+		b.ports.kurji,
 		"POST",
 		path,
 		Some(&body.to_string()),
@@ -199,7 +199,7 @@ fn b3(bytes: &[u8]) -> String { blake3::hash(bytes).to_hex().to_string() }
 
 // ── a minimal websocket client, for the tier-gated views ─────────────────
 //
-// media's counter views ride `/stream`, not an HTTP door, and no ws client is
+// kurji's counter views ride `/stream`, not an HTTP door, and no ws client is
 // a dev-dependency — so this is the same handshake+frame the harness's
 // `request` is for HTTP: enough to ask one resource and read one answer.
 
@@ -613,7 +613,7 @@ fn ingested_files_stay_out_of_the_gallery_counter() {
 	assert_eq!(parse_body(&r)["missing"], jval!([]), "blobs landed");
 
 	// …and the gallery counter shows none of them.
-	let view = ws_view(box_.ports.media, &cookie, "views/all/paged");
+	let view = ws_view(box_.ports.kurji, &cookie, "views/all/paged");
 	let data_rows = view["data"].as_array().cloned().unwrap_or_default();
 	assert!(
 		data_rows.is_empty(),

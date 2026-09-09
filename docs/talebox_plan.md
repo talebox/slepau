@@ -150,7 +150,7 @@ layout unless noted) and how each maps onto the federation:
 |---|---|---|---|
 | auth | identities, PASETO v4 tokens, admin UI | `auth` — the one global dataset, owner = root household | KBs |
 | chunk | notes/documents, diff collaboration — the founding itch | `X/chunk` per household | the heaviest journal user (the app, later dacru) |
-| media | photos/files, upload dedup, conversion planner | `X/media` per household | originals → pool; conversions derivable; serving via 307 |
+| kurji | photos/files, upload dedup, conversion planner | `X/media` per household — the dataset name did **not** follow the 2026-09-08 rename (`docs/kurji.md` seam 5); it is derived from the DB file's name and moving it would orphan every sealed head | originals → pool; conversions derivable; serving via 307 |
 | samn | home sensor/radio network HQ (`samn-common` shared with firmware) | `X/samn` per node | **ownership is physical — it follows the antenna**, never checked out or failed over; history = sealed series segments |
 | vreji | activity log over sonnerie, log viewer | `X/vreji` per node | append-only union; also carries the federation's own `fed/*` telemetry |
 | lasna | reachability: phone anywhere → home box (tunnel/relay) | none — pure connectivity | runs on `public-ingress` nodes; a client of the doc for addresses, never in it as an owner; chapter-1 fix list in its `TO_FIX.md` |
@@ -410,7 +410,7 @@ separate systems — they are the same blobs in different places.
   - ciphertext addressing — *keyless* nodes verify every byte they hold.
 
   Replaces the 64-bit `by_hash` proquint as the cross-node integrity
-  story (it stays as media's local dedup index).
+  story (it stays as kurji's local dedup index).
 - **Heads.** Per dataset, a tiny signed record `(manifest addr, seq)`
   published by the owner. Mutable state shrinks to this — the owner
   chunks the serialized snapshot (content-defined, so consecutive
@@ -864,7 +864,7 @@ $ talebox verify family.tale                  # offline, no keys needed
   the world.** "None of it rented" is only true if leaving is trivial.
 
 Honesty line: a cut across datasets is per-dataset consistent (single
-writer guarantees it) but not transactional — a tavla→media reference can
+writer guarantees it) but not transactional — a tavla→kurji reference can
 dangle by one head cadence. That's the no-cross-node-transactions refusal
 showing up in export, accepted.
 
@@ -873,7 +873,7 @@ Three companions:
 - **Self-service**: "Download my data" gives any user a materialized
   export scoped to their read rights, no admin involved — the exit hatch
   is a personal right, not an admin feature.
-- **Bulk import**: drag a folder into media/chunk; `by_hash` dedup makes
+- **Bulk import**: drag a folder into kurji/chunk; `by_hash` dedup makes
   re-runs harmless. The named migration is a Google Takeout importer
   (albums, JSON sidecars) — "without Google" begins by moving out
   cleanly. **Built** as `dacru takeout <dir>` (`dacru/src/takeout.rs`): a
@@ -994,7 +994,7 @@ First onboarding; the named test of the service skeleton (actix→axum for
 auth middleware, sockets, `common`). Conversations = per-household
 single-writer datasets (`tuvok/tavla`), snapshots + heads like everything
 else. Generated images are *not* derivable (same prompt ≠ same image) →
-store in media, reference by node-prefixed id — the first cross-service
+store in kurji, reference by node-prefixed id — the first cross-service
 closure that pins and exports must follow. Must not slip: `execute` is a
 remote shell — tools become claims-gated capabilities (chapter 2),
 `execute` admin-only or nobody, `nsfw` a claim not a server config.
@@ -1033,7 +1033,7 @@ repos ride the chapter-2 public tier (talebox can host slepau itself).
 
 | Project | Kind | Data classes | Earliest |
 |---|---|---|---|
-| tavla | service | single-writer datasets; image blobs → media | onboard during ch. 2, federate in ch. 3 |
+| tavla | service | single-writer datasets; image blobs → kurji | onboard during ch. 2, federate in ch. 3 |
 | dacru | client | none owned — journal + read cache | after ch. 1 (consumes the journal crate + lasna) |
 | lanli | service | derivable annotations | ch. 3, after the wire (item 8) |
 | progra | service | pool blobs + heads, natively | ch. 2 (public tier); federates as slice #2 in ch. 3 |

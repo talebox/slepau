@@ -3,7 +3,7 @@
 //!
 //! 0. **Hamming near-dup pictures** — a burst, a retake, a resave: same
 //!    owner, different bytes, dHashes a few bits apart
-//!    (`crate::db::Facts::phash`, media's ask #5). Catches what neither
+//!    (`crate::db::Facts::phash`, kurji's ask #5). Catches what neither
 //!    rung below can: two photos never share a name and are rarely close
 //!    in size, but a burst's frames are visually identical. Free, no
 //!    model, gated to pairs sharing an owner so two households' unrelated
@@ -18,6 +18,12 @@
 //!    same kind and similar sizes, threshold + union-find. Candidates are
 //!    a size-sorted sliding window, so the scan never goes quadratic on
 //!    the whole corpus.
+//!
+//! **Every rung shares one owner gate**: two members only ever fold when
+//! they share an owner. A cluster folds to one row on the timeline and
+//! lends its representative's look to the rest, so a cluster spanning
+//! two people would hide one's photo behind a row the other owns and
+//! caption it with a picture they never took.
 //!
 //! All three rungs land in the same union-find, so a document caught by
 //! its stem and a photo caught by its dHash come out of [`cluster`] as one
@@ -91,9 +97,10 @@ pub struct Member<'a> {
 	/// The raster's dHash, when it has one — the Hamming rung's whole
 	/// input. `None` skips the rung entirely (nothing to compare).
 	pub phash: Option<u64>,
-	/// Who may see this content — the Hamming rung's gate: two members
-	/// fold only when they share an owner (`docs/lanli.md`'s scoping
-	/// invariant carried into a derived render, not just query time).
+	/// Who may see this content — every rung's gate: two members fold
+	/// only when they share an owner (`docs/lanli.md`'s scoping invariant
+	/// carried into a derived render, not just query time). Nobody's
+	/// content folds with nothing, which is the honest answer.
 	pub owners: &'a BTreeSet<String>,
 }
 
@@ -156,18 +163,25 @@ pub fn cluster(
 		}
 	}
 
-	// Rung 2: same kind, same normalized stem — free
-	let mut by_stem: HashMap<(&str, String), usize> = HashMap::new();
+	// Rung 2: same owner, same kind, same normalized stem — free.
+	// Owner-keyed like rung 0, and for the same reason: two cameras both
+	// emitting `IMG_1234.jpg` are not one document, and a cluster that
+	// spans owners folds one person's photo under a representative they
+	// cannot see — the one thing "folding is a render, never a hiding"
+	// (`docs/lanli.md`, seam 8) forbids.
+	let mut by_stem: HashMap<(&str, &str, String), usize> = HashMap::new();
 	for (i, m) in members.iter().enumerate() {
 		let stem = norm_stem(m.name);
 		if stem.is_empty() {
 			continue;
 		}
-		match by_stem.entry((m.kind, stem)) {
-			std::collections::hash_map::Entry::Occupied(first) => uf.union(*first.get(), i),
-			std::collections::hash_map::Entry::Vacant(slot) => {
-				slot.insert(i);
-			},
+		for owner in m.owners {
+			match by_stem.entry((owner.as_str(), m.kind, stem.clone())) {
+				std::collections::hash_map::Entry::Occupied(first) => uf.union(*first.get(), i),
+				std::collections::hash_map::Entry::Vacant(slot) => {
+					slot.insert(i);
+				},
+			}
 		}
 	}
 
@@ -194,6 +208,10 @@ pub fn cluster(
 					break; // sorted: everything further is further away
 				}
 				if uf.find(i) == uf.find(j) {
+					continue;
+				}
+				// The same owner gate every other rung wears
+				if members[i].owners.is_disjoint(members[j].owners) {
 					continue;
 				}
 				if !vec_of(i, &mut vecs) || !vec_of(j, &mut vecs) {
@@ -249,7 +267,9 @@ mod tests {
 	}
 
 	lazy_static! {
-		static ref NOBODY: BTreeSet<String> = BTreeSet::new();
+		/// One person's own corpus — every rung is owner-gated, so a
+		/// fixture with nobody's name on it would never fold at all.
+		static ref ANNA: BTreeSet<String> = ["anna".to_string()].into();
 	}
 
 	fn member<'a>(b3: &'a str, kind: &'a str, name: &'a str, size: u64) -> Member<'a> {
@@ -259,7 +279,7 @@ mod tests {
 			name,
 			size,
 			phash: None,
-			owners: &NOBODY,
+			owners: &ANNA,
 		}
 	}
 
@@ -379,6 +399,81 @@ mod tests {
 		assert!(
 			cluster(&members, |_| None, COSINE_THRESHOLD).is_empty(),
 			"never fold across owners"
+		);
+	}
+
+	fn named<'a>(
+		b3: &'a str,
+		name: &'a str,
+		size: u64,
+		owners: &'a BTreeSet<String>,
+	) -> Member<'a> {
+		Member {
+			b3,
+			kind: "image",
+			name,
+			size,
+			phash: None,
+			owners,
+		}
+	}
+
+	/// Two cameras both emit `IMG_1234.jpg` and two people each own one.
+	/// The stem rung keyed on `(kind, stem)` alone, so they came out one
+	/// cluster — and a cluster folds to one timeline row and lends one
+	/// look to the rest, which means one person's photo hidden behind a
+	/// row the other owns, captioned with a picture they never took.
+	/// Rung 0's gate is every rung's gate.
+	#[test]
+	fn two_owners_sharing_a_filename_are_never_one_cluster() {
+		let anna: BTreeSet<String> = ["anna".to_string()].into();
+		let bob: BTreeSet<String> = ["bob".to_string()].into();
+		let (a1, b1) = ("a1".repeat(32), "b1".repeat(32));
+		assert!(
+			cluster(
+				&[
+					named(&a1, "IMG_1234.jpg", 3_000_000, &anna),
+					named(&b1, "IMG_1234.jpg", 3_100_000, &bob),
+				],
+				|_| None,
+				COSINE_THRESHOLD,
+			)
+			.is_empty(),
+			"two cameras, one counter — not one document"
+		);
+		// …and one person's own two still fold, exactly as before
+		assert_eq!(
+			cluster(
+				&[
+					named(&a1, "IMG_1234.jpg", 3_000_000, &anna),
+					named(&b1, "IMG_1234 copy.jpg", 3_100_000, &anna),
+				],
+				|_| None,
+				COSINE_THRESHOLD,
+			)
+			.len(),
+			1
+		);
+	}
+
+	/// The embedding rung wears it too: a housemate's near-identical
+	/// re-export is not this person's document.
+	#[test]
+	fn embeddings_never_fold_across_owners_either() {
+		let anna: BTreeSet<String> = ["anna".to_string()].into();
+		let bob: BTreeSet<String> = ["bob".to_string()].into();
+		let (a1, b1) = ("a1".repeat(32), "b1".repeat(32));
+		let same = |_: &str| Some(vec![1.0, 0.0, 0.0]);
+		assert!(
+			cluster(
+				&[
+					named(&a1, "cv.txt", 10_000, &anna),
+					named(&b1, "resume.txt", 11_000, &bob),
+				],
+				same,
+				COSINE_THRESHOLD,
+			)
+			.is_empty()
 		);
 	}
 

@@ -1,5 +1,5 @@
 //! The plain HTTP helpers `find_photos` and `tell_librarian` share to
-//! reach lanli/media with the asking user's own cookie — split out of
+//! reach lanli/kurji with the asking user's own cookie — split out of
 //! the retired `review_filing` (docs/lanli.md, seam 4: the cards tool
 //! never ships, but the parlor still finds and tells the librarian
 //! things with the user's own rights).

@@ -3312,6 +3312,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "kurji"
+version = "0.2.0"
+dependencies = [
+ "auth",
+ "axum 0.8.9",
+ "axum-extra",
+ "base64 0.23.1",
+ "blake3",
+ "common",
+ "env_logger",
+ "fast_image_resize",
+ "futures",
+ "hyper 1.11.1",
+ "image",
+ "infer",
+ "kamadak-exif",
+ "lazy_static",
+ "log",
+ "num_cpus",
+ "proquint",
+ "redb",
+ "regex",
+ "reqwest 0.13.4",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tower 0.5.3",
+ "tower-http 0.7.1",
+ "webp",
+]
+
+[[package]]
 name = "lanli"
 version = "0.7.12"
 dependencies = [
@@ -3591,39 +3624,6 @@ name = "md5"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "490cc448043f947bae3cbee9c203358d62dbee0db12107a74be5c30ccfd09771"
-
-[[package]]
-name = "media"
-version = "0.2.0"
-dependencies = [
- "auth",
- "axum 0.8.9",
- "axum-extra",
- "base64 0.23.1",
- "blake3",
- "common",
- "env_logger",
- "fast_image_resize",
- "futures",
- "hyper 1.11.1",
- "image",
- "infer",
- "kamadak-exif",
- "lazy_static",
- "log",
- "num_cpus",
- "proquint",
- "redb",
- "regex",
- "reqwest 0.13.4",
- "serde",
- "serde_json",
- "tokio",
- "tokio-util",
- "tower 0.5.3",
- "tower-http 0.7.1",
- "webp",
-]
 
 [[package]]
 name = "memchr"
@@ -6251,10 +6251,10 @@ dependencies = [
  "hex",
  "hyper 1.11.1",
  "hyper-util",
+ "kurji",
  "lanli",
  "libc",
  "log",
- "media",
  "pasetors",
  "pool",
  "progra",

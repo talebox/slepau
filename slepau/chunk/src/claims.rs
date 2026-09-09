@@ -5,11 +5,11 @@
 //! bytes alive, answers "who points here", and refuses to lose a file a
 //! note still shows. This module keeps the two in step: a background task
 //! watches the same resource pings the apps do, re-derives every note's
-//! references, and states them to media as idempotent per-note sets.
+//! references, and states them to kurji as idempotent per-note sets.
 //!
 //! Self-healing by construction rather than by care: a missed ping is
 //! caught by the periodic sweep, a failed send by the retry, a lagged
-//! subscription or a media that lost its DB by the next *full* statement —
+//! subscription or a kurji that lost its DB by the next *full* statement —
 //! which is also how every boot opens. The cut stays what the plan calls
 //! it: per-dataset consistent, never transactional — a reference can
 //! dangle for a debounce, and that is the named, bounded cost.
@@ -30,9 +30,9 @@ use crate::db::{self, DB};
 /// A burst of edits is one statement.
 const DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(2);
 /// How long a failed statement waits before restating. Short enough that
-/// the boot race — this task can say its first word before media has bound
+/// the boot race — this task can say its first word before kurji has bound
 /// — heals in one beat; a statement is one tiny loopback request, so the
-/// cadence costs nothing while media is genuinely down.
+/// cadence costs nothing while kurji is genuinely down.
 const RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
 lazy_static! {
@@ -58,13 +58,13 @@ pub fn refs_in(value: &str) -> BTreeSet<String> {
 		.collect()
 }
 
-/// Where media listens, if this box knows: `CHUNK_MEDIA_URL`, `MEDIA_URL`
-/// (the one binary's config and the stack set it), else `MEDIA_SOCKET`
+/// Where kurji listens, if this box knows: `CHUNK_KURJI_URL`, `KURJI_URL`
+/// (the one binary's config and the stack set it), else `KURJI_SOCKET`
 /// dressed as a loopback URL (first-boot's defaults). `None` disables the
-/// reconciler — a box with no media has no registry to keep.
-fn media_url() -> Option<String> {
-	Conf::var("chunk", "MEDIA_URL").or_else(|| {
-		Conf::var("chunk", "MEDIA_SOCKET")
+/// reconciler — a box with no kurji has no registry to keep.
+fn kurji_url() -> Option<String> {
+	Conf::var("chunk", "KURJI_URL").or_else(|| {
+		Conf::var("chunk", "KURJI_SOCKET")
 			.map(|v| format!("http://{}", v.replace("0.0.0.0", "127.0.0.1")))
 	})
 }
@@ -107,7 +107,7 @@ fn diff(sent: &Notes, current: &Notes) -> Notes {
 	out
 }
 
-/// The wire shape media's `/claims/chunk` door reads: per-note reference
+/// The wire shape kurji's `/claims/chunk` door reads: per-note reference
 /// sets, plus which of those notes are publicly readable — so a shared
 /// note's media arrives with it. With `full: true` the public set is
 /// authoritative: a note absent from it is no longer public.
@@ -164,9 +164,9 @@ pub async fn claims_service(
 	mut resource_rx: broadcast::Receiver<ResourceMessage>,
 	mut shutdown_rx: watch::Receiver<()>,
 ) {
-	let Some(base) = media_url() else {
+	let Some(base) = kurji_url() else {
 		warn!(
-			"No MEDIA_URL/MEDIA_SOCKET; media won't learn what notes reference \
+			"No KURJI_URL/KURJI_SOCKET; media won't learn what notes reference \
 			 (delete-safety and reference GC are off)."
 		);
 		return;
@@ -174,7 +174,7 @@ pub async fn claims_service(
 	let url: hyper::Uri = match format!("{base}/claims/chunk").parse() {
 		Ok(v) => v,
 		Err(err) => {
-			error!("MEDIA_URL '{base}' isn't a URL ({err}); the registry is off.");
+			error!("KURJI_URL '{base}' isn't a URL ({err}); the registry is off.");
 			return;
 		},
 	};

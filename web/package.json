@@ -94,12 +94,12 @@
       "distDir": "./dist_watch/samn",
       "publicUrl": "/web/samn"
     },
-    "media": {
+    "kurji": {
       "source": [
-        "apps/media/home.html"
+        "apps/kurji/home.html"
       ],
-      "distDir": "./dist_watch/media",
-      "publicUrl": "/web/media"
+      "distDir": "./dist_watch/kurji",
+      "publicUrl": "/web/kurji"
     },
     "tavla": {
       "source": [
@@ -131,7 +131,7 @@
     }
   },
   "parcelIgnore": [
-    "^/media/.*$"
+    "^/kurji/.*$"
   ],
   "@parcel/resolver-default": {
     "packageExports": true

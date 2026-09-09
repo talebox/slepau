@@ -48,7 +48,7 @@ fn wait_up(node: &Node) {
 	for port in [
 		node.ports.auth,
 		node.ports.chunk,
-		node.ports.media,
+		node.ports.kurji,
 		node.ports.tavla,
 		node.ports.vreji,
 		node.ports.web,
@@ -85,7 +85,7 @@ fn the_one_binary_carries_every_service_and_shuts_down_saving_and_sealing() {
 	assert_eq!(status, 403, "chunk still needs an account to write");
 
 	// media: gated on a token, so a 403 is the router answering
-	let (status, _) = request(node.ports.media, "GET", "/stats", None);
+	let (status, _) = request(node.ports.kurji, "GET", "/stats", None);
 	assert_eq!(status, 403, "media answers on its own port");
 
 	// tavla: chat is members-only, so a 403 is its router answering
@@ -162,9 +162,9 @@ fn the_one_binary_carries_every_service_and_shuts_down_saving_and_sealing() {
 		"the door hands /page/* to chunk unchanged ({status})"
 	);
 
-	// …and media, gated on a token: a 403 is media's router answering
-	let (status, _) = request(node.ports.web, "GET", "/media/stats", None);
-	assert_eq!(status, 403, "the door hands /media/* to media");
+	// …and kurji, gated on a token: a 403 is kurji's router answering
+	let (status, _) = request(node.ports.web, "GET", "/kurji/stats", None);
+	assert_eq!(status, 403, "the door hands /kurji/* to kurji");
 
 	// …and tavla, the same way: prefix stripped, members-only refused
 	let (status, _) = request(
@@ -187,7 +187,7 @@ fn the_one_binary_carries_every_service_and_shuts_down_saving_and_sealing() {
 	// local kill + `wait_for_exit` pair this used to spell).
 	node.shut_down();
 
-	// auth's, chunk's and media's truth is their spine (persistence.md
+	// auth's, chunk's and kurji's truth is their spine (persistence.md
 	// steps 1 and 3, M0b): every accepted write is already committed, so
 	// there is nothing to save on the way out — the file's existence and
 	// the marker inside it are the promise now
@@ -201,7 +201,7 @@ fn the_one_binary_carries_every_service_and_shuts_down_saving_and_sealing() {
 	);
 	assert!(
 		node.dir.join("media/spine.redb").is_file(),
-		"media's spine is on disk"
+		"kurji's spine is on disk"
 	);
 	let pool = pool::Pool::open_at(
 		node.dir.join("pool"),
@@ -302,12 +302,12 @@ fn a_head_from_the_future_stops_the_whole_node() {
 		.env("CHUNK_DB_PATH", p("chunk.db.json"))
 		.env("CHUNK_CACHE_PATH", p("chunk.cache.json"))
 		.env("CHUNK_DB_BACKUP_FOLDER", p("chunk_back"))
-		.env("MEDIA_SOCKET", format!("127.0.0.1:{}", free_port()))
-		.env("MEDIA_DB_PATH", p("media.db.json"))
-		.env("MEDIA_CACHE_PATH", p("media.cache.json"))
-		.env("MEDIA_DB_BACKUP_FOLDER", p("media_back"))
-		.env("MEDIA_MEDIA_FOLDER", p("media"))
-		.env("MEDIA_CACHE_FOLDER", p("media_cache"))
+		.env("KURJI_SOCKET", format!("127.0.0.1:{}", free_port()))
+		.env("KURJI_DB_PATH", p("media.db.json"))
+		.env("KURJI_CACHE_PATH", p("media.cache.json"))
+		.env("KURJI_DB_BACKUP_FOLDER", p("media_back"))
+		.env("KURJI_MEDIA_FOLDER", p("media"))
+		.env("KURJI_CACHE_FOLDER", p("media_cache"))
 		.env("VREJI_SOCKET", format!("127.0.0.1:{}", free_port()))
 		.output()
 		.expect("talebox to run");
@@ -364,9 +364,9 @@ fn a_notes_image_survives_the_gallery_and_collects_when_the_note_lets_go() {
 
 	// Her photo, and a note that shows it
 	let (status, text) = node::request(
-		node.ports.media,
+		node.ports.kurji,
 		"POST",
-		"/media",
+		"/kurji",
 		Some("some image bytes"),
 		cookie,
 	);
@@ -392,11 +392,11 @@ fn a_notes_image_survives_the_gallery_and_collects_when_the_note_lets_go() {
 	);
 	assert_eq!(status, 200, "{text}");
 
-	// chunk states the reference (debounced); media's registry learns it
+	// chunk states the reference (debounced); kurji's registry learns it
 	let deadline = Instant::now() + Duration::from_secs(30);
 	let refs = loop {
 		let (status, text) = node::request(
-			node.ports.media,
+			node.ports.kurji,
 			"GET",
 			&format!("/{media_id}/refs"),
 			None,
@@ -407,7 +407,7 @@ fn a_notes_image_survives_the_gallery_and_collects_when_the_note_lets_go() {
 		}
 		assert!(
 			Instant::now() < deadline,
-			"media never learned the note's reference ({status}): {text}"
+			"kurji never learned the note's reference ({status}): {text}"
 		);
 		std::thread::sleep(Duration::from_millis(250));
 	};
@@ -416,9 +416,9 @@ fn a_notes_image_survives_the_gallery_and_collects_when_the_note_lets_go() {
 	// Delete from the gallery: ownership goes, the bytes stay, and the
 	// answer names the note — delete-safety, across two services
 	let (status, text) = node::request(
-		node.ports.media,
+		node.ports.kurji,
 		"DELETE",
-		&format!("/media/{media_id}"),
+		&format!("/kurji/{media_id}"),
 		None,
 		cookie,
 	);
@@ -449,7 +449,7 @@ fn a_notes_image_survives_the_gallery_and_collects_when_the_note_lets_go() {
 		// once collected, `NotFound`. Both arrive as 403 — `DbError` renders
 		// every refusal that way — so the body is the distinguisher.
 		let (status, text) = node::request(
-			node.ports.media,
+			node.ports.kurji,
 			"GET",
 			&format!("/{media_id}/refs"),
 			None,

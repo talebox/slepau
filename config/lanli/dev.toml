@@ -8,10 +8,10 @@ DB_PATH=".tmp/lanli.db.json"
 SOCKET="0.0.0.0:4009"
 URL="http://localhost:4009"
 
-# Where media listens — lanli reads facts through media's views and holds
+# Where kurji listens — lanli reads facts through kurji's views and holds
 # a client socket on its /stream. Unset means no facts: the librarian
 # idles instead of erroring.
-MEDIA_SOCKET="0.0.0.0:4003"
+KURJI_SOCKET="0.0.0.0:4003"
 
 # The periodic full sweep's cadence, seconds (pings make it prompt; the
 # sweep makes it honest).
@@ -25,7 +25,7 @@ MEDIA_SOCKET="0.0.0.0:4003"
 
 # The small model (OpenAI-compatible /v1/chat/completions, non-streaming;
 # tavla's UPSTREAM_SMALL_URL shape): the evidence. Every picture shown
-# once as media's JPEG thumb, every text read by its head — so the box has
+# once as kurji's JPEG thumb, every text read by its head — so the box has
 # to see images (a llama-server with a multimodal model). Cached by
 # content hash, forever.
 UPSTREAM_SMALL_URL="http://rubendpc:8078"
@@ -61,7 +61,7 @@ UPSTREAM_URL="http://tarak:8079"
 #LISTING_CAP="200"
 #EMBED_MODEL="household-embed"
 # The byte lease's size cap: content over this is skipped with a named,
-# cached reason (media answers 413 past it).
+# cached reason (kurji answers 413 past it).
 #BLOB_MAX="262144"
 
 # The clock chains, seconds: records from before the drop stamp chain

@@ -12,7 +12,7 @@
  * choreographing the same atoms by its island's noun:
  *
  *   chunk   link up, a graph grows             a thought forming
- *   media   settle into a grid                 matter finding its shelf
+ *   kurji   settle into a grid                 matter finding its shelf
  *   vreji   moments ping in, the trace         time, recorded — the trace
  *           extends to each                    becomes the sparkline
  *   auth    two sides gather, a ring closes    the handshake
@@ -28,7 +28,7 @@
  * geometry and scheduling are testable and taste isn't. Every dialect is a
  * pure function of one progress number `phi` (0→1 over the cycle; the
  * caller's clock, nothing here integrates): two calls with the same phi
- * draw the same picture, media's scatter included (seeded, not random).
+ * draw the same picture, kurji's scatter included (seeded, not random).
  * `Atoms.svelte` draws what these return and owns nothing else; the numbers
  * in `KNOBS` are the playground's to move (`/play/atoms`) and the
  * component's to ship.
@@ -62,7 +62,7 @@ export const travel = (i, phi, n, stagger) =>
 
 const lerp = (a, b, u) => a + (b - a) * u;
 const fract = (x) => x - Math.floor(x);
-/** deterministic per-dot noise — media's scatter. Seeded so a replay is the
+/** deterministic per-dot noise — kurji's scatter. Seeded so a replay is the
  *  same fall, and a test can hold the picture still. */
 const hash = (i, s = 1) => fract(Math.sin((i + 1) * 127.1 * s) * 43758.5453);
 
@@ -75,7 +75,7 @@ const pt = ([x, y]) => `${x.toFixed(2)} ${y.toFixed(2)}`;
  * last moment lands, the polyline *is* the sparkline — point by point the
  * same shape the story's spark takes once real data arrives
  * (`vreji/Story.svelte`). The heights are jagged like real data, and
- * seeded (like media's fall) so a replay records the same history.
+ * seeded (like kurji's fall) so a replay records the same history.
  *
  * One unit conversion, because this is the one dialect whose viewBox is
  * not 100 wide: its box is the `width` knob (a strip stretches, dots
@@ -183,14 +183,14 @@ export function chunk(phi, k) {
 }
 
 /**
- * media — atoms settle into a grid: matter finding its shelf. Rows of four
+ * kurji — atoms settle into a grid: matter finding its shelf. Rows of four
  * (the justified grid in its smallest words), each atom its own size
  * (`jitter`) and resting *on* the shelf line whatever that size is —
  * bottom-aligned, like things on a shelf, not points on a lattice. They
  * fall in scattered from above and the shelves draw themselves under the
  * settling.
  */
-export function media(phi, k) {
+export function kurji(phi, k) {
 	const n = Math.max(1, Math.round(k.count));
 	const w = 100,
 		h = 56;
@@ -290,7 +290,7 @@ export function auth(phi, k) {
 /**
  * tavla — words gather into a line: a reply forming. tavla's noun is the
  * message, so its dialect is a sentence assembling itself: each atom
- * drifts down from wherever the thought was (seeded, like media's fall)
+ * drifts down from wherever the thought was (seeded, like kurji's fall)
  * and settles into its slot on the baseline, left to right. The gaps are
  * uneven like word lengths (`jitter`), and the last atom pulses like a
  * caret while the reply is still forming — the blink fades out as phi
@@ -341,11 +341,11 @@ export function tavla(phi, k) {
  */
 export const KNOBS = {
 	chunk: { count: 7, stagger: 0.1, duration: 2, span: 76, spread: 14, lead: 0.4 },
-	media: { count: 7, stagger: 0.1, duration: 2, drop: 16, sway: 30, jitter: 0.5 },
+	kurji: { count: 7, stagger: 0.1, duration: 2, drop: 16, sway: 30, jitter: 0.5 },
 	vreji: { count: 7, stagger: 0.1, duration: 2, amplitude: 1 / 3, width: 240, pulse: 2.5 },
 	auth: { count: 7, stagger: 0.1, duration: 2, ring_r: 13, apart: 26, meet: 0.75 },
 	tavla: { count: 7, stagger: 0.1, duration: 2, drop: 10, sway: 24, jitter: 0.5, pulse: 1.2 },
 };
 
 /** The dialects, in the order the playground shows them. */
-export const DIALECTS = { chunk, media, vreji, auth, tavla };
+export const DIALECTS = { chunk, kurji, vreji, auth, tavla };

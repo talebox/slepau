@@ -147,7 +147,7 @@ export def "test e2e" [--release, --one-binary] {
 		node_tests [
 			web/e2e/stack.test.js
 			web/e2e/core.test.js
-			web/e2e/media_offline.test.js
+			web/e2e/kurji_offline.test.js
 			web/e2e/sync.test.js
 			web/e2e/honesty.test.js
 			web/e2e/inbox.test.js
@@ -157,7 +157,7 @@ export def "test e2e" [--release, --one-binary] {
 }
 
 # The app shell, headless, over the real stack: web/e2e/shell.test.js drives
-# `app_headless` (the shell minus the webview) against nginx + auth/chunk/media,
+# `app_headless` (the shell minus the webview) against nginx + auth/chunk/kurji,
 # and owns the door — nginx stops and returns mid-scenario (airplane mode as a
 # scenario step, not a mock). See docs/app_testing.md. Then shell_weather.test.js
 # runs the same shell behind the tcima shim (`stack up --weather`) for what a
@@ -303,7 +303,7 @@ def drill_legs [
 	}
 	# The limiter, said out loud (docs/timeline.md, phase 6): a drill that
 	# quietly removes it is no longer measuring what a person would hit.
-	print "[drill] doors pushed: /media/ingest/{have,blobs,tree}. media carries no per-ip limit at all — `common::utils::rate_limit` is wired into chunk and auth only — so the bulk here is unpaced by construction, not by a knob."
+	print "[drill] doors pushed: /kurji/ingest/{have,blobs,tree}. kurji carries no per-ip limit at all — `common::utils::rate_limit` is wired into chunk and auth only — so the bulk here is unpaced by construction, not by a knob."
 	print "[drill] the lane also runs with RATE_LIMIT_FACTOR=1000 (scripts/stack.nu), which lifts chunk's and auth's 1-per-2s cap. The only call it would have paced is the login; unset, the run below would look the same and start two seconds later."
 
 	print ""
@@ -386,10 +386,10 @@ def drill_legs [
 	# running again (`dacru/src/ingest.rs`). Measured at the door: the
 	# access log counts *requests*, which is the only place a byte that
 	# moved can't hide — a send with nothing missing skips the door.
-	let posts_before = (drill_posts $t "/media/ingest/blobs")
+	let posts_before = (drill_ingest_posts $t)
 	let store_before = (drill_store $t)
 	let again = (drill_dacru $dacru $data [ingest $corpus.library --yes])
-	let moved = ((drill_posts $t "/media/ingest/blobs") - $posts_before)
+	let moved = ((drill_ingest_posts $t) - $posts_before)
 	let store_after = (drill_store $t)
 	$bad = $bad + (fed_check "running it again moves nothing"
 		($again.exit_code == 0 and $moved == 0 and $store_after == $store_before)

@@ -32,7 +32,7 @@ const page_status = writable<string | undefined>(undefined)
  *
  * This used to be a single writable that every `SocketDB` assigned to, which
  * was true while an app was the page. In the shell it is not: crossing from
- * chunk to media leaves chunk's socket up for its grace, so two connections
+ * chunk to kurji leaves chunk's socket up for its grace, so two connections
  * exist at once and the last one to write won the slot — a reconnect on the
  * island you *left* would report the island you are on as offline.
  *
@@ -169,7 +169,7 @@ export class SocketDB {
 	 * this only says it must not turn the chrome's gear. The tick contract
 	 * calls a remote tick "another member's save… someone editing in another
 	 * room" (docs/ui/chrome.md), and a thumbnail finishing is nobody in a
-	 * room: ingest a thousand photos and media derives a thousand webps,
+	 * room: ingest a thousand photos and kurji derives a thousand webps,
 	 * each one pinging `media/<id>`, and the corner gear turns for eight
 	 * minutes about work no person did.
 	 *
@@ -236,7 +236,7 @@ export class SocketDB {
 	 * socket. In the shell a module can be in the bundle for reasons that have
 	 * nothing to do with the member — the registry names every island's root,
 	 * so merely *knowing chunk exists* dialled /chunk/stream from the home
-	 * screen, and media's too, because chunk's editor can reach a picker.
+	 * screen, and kurji's too, because chunk's editor can reach a picker.
 	 *
 	 * The last listener leaving starts a **grace** rather than closing:
 	 * crossing to another island and back is the common move, and tearing a

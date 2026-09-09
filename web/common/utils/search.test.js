@@ -30,8 +30,8 @@ import {
 } from "./search.js"
 
 const chunk = { name: "chunk", label: "Notes", search: async () => [{ id: "babab_dabab", title: "Plumbing" }] }
-const media = {
-	name: "media",
+const kurji = {
+	name: "kurji",
 	label: "Media",
 	search: async () => [{ id: "fufuf_gugug", title: "cat.jpg" }, { id: "hihih_jijij", title: "dog.png" }],
 }
@@ -44,8 +44,8 @@ test("a hit is a universal link, never an island's private route", () => {
 })
 
 test("a hit with nothing to call it shows its id", () => {
-	assert.equal(hit("media", { id: "fufuf_gugug" }).title, "fufuf_gugug")
-	assert.equal(hit("media", { id: "fufuf_gugug", title: "" }).title, "fufuf_gugug")
+	assert.equal(hit("kurji", { id: "fufuf_gugug" }).title, "fufuf_gugug")
+	assert.equal(hit("kurji", { id: "fufuf_gugug", title: "" }).title, "fufuf_gugug")
 })
 
 test("a note's first line is its name, hashes stripped, kept to one row", () => {
@@ -57,22 +57,22 @@ test("a note's first line is its name, hashes stripped, kept to one row", () => 
 })
 
 test("the overlay opens scoped to the island when it can be searched", () => {
-	assert.equal(default_scope([chunk, media], "chunk"), HERE)
-	assert.equal(default_scope([chunk, media], "media"), HERE)
-	assert.ok(has_here([chunk, media], "chunk"))
+	assert.equal(default_scope([chunk, kurji], "chunk"), HERE)
+	assert.equal(default_scope([chunk, kurji], "kurji"), HERE)
+	assert.ok(has_here([chunk, kurji], "chunk"))
 })
 
 test("…and to everything where there is nothing to scope to", () => {
-	assert.equal(default_scope([chunk, media], "talebox"), ALL)
-	assert.equal(default_scope([chunk, media], "auth"), ALL)
+	assert.equal(default_scope([chunk, kurji], "talebox"), ALL)
+	assert.equal(default_scope([chunk, kurji], "auth"), ALL)
 	assert.equal(default_scope([], "chunk"), ALL)
-	assert.ok(!has_here([chunk, media], "auth"))
+	assert.ok(!has_here([chunk, kurji], "auth"))
 })
 
 test("Here asks only the island you stand on; Everything asks them all", () => {
-	assert.deepEqual(scoped([chunk, media], "media", HERE).map((s) => s.name), ["media"])
-	assert.deepEqual(scoped([chunk, media], "media", ALL).map((s) => s.name), ["chunk", "media"])
-	assert.deepEqual(scoped([chunk, media], "auth", HERE), [])
+	assert.deepEqual(scoped([chunk, kurji], "kurji", HERE).map((s) => s.name), ["kurji"])
+	assert.deepEqual(scoped([chunk, kurji], "kurji", ALL).map((s) => s.name), ["chunk", "kurji"])
+	assert.deepEqual(scoped([chunk, kurji], "auth", HERE), [])
 })
 
 test("the toggle flips between the two scopes and nothing else", () => {
@@ -82,15 +82,15 @@ test("the toggle flips between the two scopes and nothing else", () => {
 })
 
 test("ask waits for every source and decorates their hits", async () => {
-	const answers = await ask([chunk, media], "a")
-	assert.deepEqual(answers.map((a) => a.name), ["chunk", "media"])
+	const answers = await ask([chunk, kurji], "a")
+	assert.deepEqual(answers.map((a) => a.name), ["chunk", "kurji"])
 	assert.equal(answers[0].hits[0].href, "/x/babab_dabab")
 	assert.equal(answers[0].hits[0].app, "chunk")
 	assert.equal(answers[1].hits.length, 2)
 })
 
 test("a source that fails is an empty group, never a rejection", async () => {
-	const answers = await ask([chunk, broken, media], "a")
+	const answers = await ask([chunk, broken, kurji], "a")
 	assert.equal(answers.length, 3)
 	assert.deepEqual(answers[1], { name: "vreji", label: "Logs", hits: [], failed: true })
 	assert.equal(answers[0].hits.length, 1)
@@ -111,11 +111,11 @@ test("a source answering something that is not a list answers nothing", async ()
 })
 
 test("groups: the island you stand on first, empty ones dropped", async () => {
-	const answers = await ask([chunk, media], "a")
-	assert.deepEqual(group(answers, "media").map((g) => g.name), ["media", "chunk"])
-	assert.deepEqual(group(answers, "chunk").map((g) => g.name), ["chunk", "media"])
+	const answers = await ask([chunk, kurji], "a")
+	assert.deepEqual(group(answers, "kurji").map((g) => g.name), ["kurji", "chunk"])
+	assert.deepEqual(group(answers, "chunk").map((g) => g.name), ["chunk", "kurji"])
 	// standing somewhere with no source keeps the asked order
-	assert.deepEqual(group(answers, "auth").map((g) => g.name), ["chunk", "media"])
+	assert.deepEqual(group(answers, "auth").map((g) => g.name), ["chunk", "kurji"])
 	const empty = await ask([chunk, broken], "a")
 	assert.deepEqual(group(empty, "vreji").map((g) => g.name), ["chunk"])
 })
@@ -130,7 +130,7 @@ test("a group shows a screenful and counts the rest", () => {
 })
 
 test("the cursor walks every shown row in reading order", async () => {
-	const rows = flatten(group(await ask([chunk, media], "a"), "media"))
+	const rows = flatten(group(await ask([chunk, kurji], "a"), "kurji"))
 	assert.deepEqual(rows.map((r) => r.id), ["fufuf_gugug", "hihih_jijij", "babab_dabab"])
 })
 
@@ -179,7 +179,7 @@ const seams = readdirSync(apps).filter((app) => {
 })
 
 test("the manifest declares the day-one sources (or this test is watching nothing)", () => {
-	assert.deepEqual(Object.keys(declared).sort(), ["chunk", "media"])
+	assert.deepEqual(Object.keys(declared).sort(), ["chunk", "kurji"])
 })
 
 test("every island that declares a search source exports one from its seam, and no seam is orphaned", () => {

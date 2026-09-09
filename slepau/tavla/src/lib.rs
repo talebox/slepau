@@ -5,8 +5,8 @@
 //! - Detecting and executing tool calls locally, then re-requesting upstream
 //! - Conversation persistence as branching trees serialized to Markdown,
 //!   scoped per user
-//! - Handing generated images to media as the user's own records, and
-//!   keeping media's reference registry told about them
+//! - Handing generated images to kurji as the user's own records, and
+//!   keeping kurji's reference registry told about them
 //! - Owning running turns (`turns`), so an answer finishes whether or not
 //!   the device that asked is still listening — the turn rides the
 //!   transcript view as `pending`, whole on every fetch

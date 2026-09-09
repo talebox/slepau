@@ -6,7 +6,7 @@
 //! |---|---|---|
 //! | `auth` | always | the node's front door and every other service's authority |
 //! | `chunk` | always | the family's notes; the app's one connection home |
-//! | `media` | always | the family's photos |
+//! | `kurji` | always | the family's photos |
 //! | `tavla` | always | the family's LLM chat; inference stays a configured URL, never a placement concern |
 //! | `vreji` | always | the records the safety screen reads, and every service writes |
 //! | `samn` | `--features samn` | talks to an nRF24/CC1101 over `/dev/gpiochip0`; a family node has no radio, and `radio_service` on a box without one is a boot-time panic waiting to happen |
@@ -73,9 +73,9 @@ pub fn carried() -> Vec<Carried> {
 			build: |rx| Box::pin(chunk::serve::build(rx)),
 		},
 		Carried {
-			name: media::serve::SERVICE,
+			name: kurji::serve::SERVICE,
 			has_db: true,
-			build: |rx| Box::pin(media::serve::build(rx)),
+			build: |rx| Box::pin(kurji::serve::build(rx)),
 		},
 		Carried {
 			name: tavla::serve::SERVICE,

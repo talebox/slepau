@@ -465,8 +465,11 @@ async fn a_cargo_over_the_ceiling_is_refused() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refused_landing_leaves_the_write_on_the_carriers_disk() {
 	let (north, south) = pair("refused").await;
+	// The dataset is still spelled `media` and the service is `kurji` —
+	// [`common::conf::DATASET_ALIASES`] is what joins them, and this is the
+	// one cell that would notice if it stopped.
 	let dataset = north.dataset("media");
-	let _pen = pen("media", Pen::refusing("that resource has no pen here"));
+	let _pen = pen("kurji", Pen::refusing("that resource has no pen here"));
 	let (_dir, journal) = staged("refused", &[("anna", "a")]);
 
 	let count = deliver(&south.plane, &[north.addr.clone()], &dataset, &journal).await;

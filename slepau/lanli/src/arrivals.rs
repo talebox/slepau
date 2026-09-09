@@ -6,7 +6,7 @@
 //! An arrival is one of three things, named directly in `docs/lanli.md`'s
 //! "Settling": **a drop**, **an ingest run**, or — for records from
 //! before either stamp existed — **a chain's day**. Each is keyed off
-//! `Facts::drop`/`Facts::ingest` (media's `X-Batch`) or, for the
+//! `Facts::drop`/`Facts::ingest` (kurji's `X-Batch`) or, for the
 //! unstamped, one owner's own arrivals.
 //!
 //! **The ruling on arrivals that never end** (`docs/lanli.md`'s parked

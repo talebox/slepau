@@ -10,7 +10,7 @@
 //!
 //! This is the journal's first non-chunk consumer, and it was chosen
 //! because it is stage-proof by construction: immutable content can't
-//! conflict, and media's `by_hash` dedup already makes a re-POST a no-op.
+//! conflict, and kurji's `by_hash` dedup already makes a re-POST a no-op.
 //! An ambiguous failure — request sent, answer lost — is therefore
 //! *supposed* to be retried; the second attempt lands as a duplicate and
 //! the family ends up with one photo.

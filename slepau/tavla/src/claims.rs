@@ -1,15 +1,15 @@
 //! The reference registry's second customer (`docs/anchor.md`, M0d).
 //!
 //! Generated images are not derivable — same prompt, different image — so
-//! they live in media as the asking user's own records, and conversations
-//! reference them as `/media/<id>`. Media holds the registry that keeps
+//! they live in kurji as the asking user's own records, and conversations
+//! reference them as `/kurji/<id>`. kurji holds the registry that keeps
 //! those bytes alive; this module keeps it told, the way chunk's
 //! `claims.rs` does for notes: a background task wakes when a conversation
 //! is saved, re-derives every conversation's references off the files on
 //! disk, and states them as idempotent per-conversation sets.
 //!
 //! Self-healing by construction: a missed wake is caught by the boot-time
-//! full statement, a failed send by the retry, a media that lost its DB by
+//! full statement, a failed send by the retry, a kurji that lost its DB by
 //! the next full statement. A reference can dangle for a debounce — the
 //! same named, bounded cost chunk pays.
 
@@ -21,21 +21,25 @@ use log::{error, info, warn};
 use regex::Regex;
 use tokio::sync::{Notify, watch};
 
-use crate::config::{data_dir, media_url};
+use crate::config::{data_dir, kurji_url};
 
 /// A burst of saves is one statement.
 const DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(2);
 /// How long a failed statement waits before restating. Short enough that
-/// the boot race — this task can say its first word before media has bound
+/// the boot race — this task can say its first word before kurji has bound
 /// — heals in one beat.
 const RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
 lazy_static! {
-	/// `/media/<id>` wherever it appears in a saved conversation — the
+	/// `/kurji/<id>` wherever it appears in a saved conversation — the
 	/// markdown image the model wrote *and* the `"url"` in a stored tool
 	/// result are both this shape.
+	///
+	/// `/media/<id>` too, and forever: conversations are markdown on disk,
+	/// and every one written before `docs/kurji.md`'s seam 5 spells it that
+	/// way. The service renamed; what people already wrote did not.
 	static ref REGEX_REFS: Regex =
-		Regex::new(concat!(r"/media/(", env!("REGEX_PROQUINT"), r")")).unwrap();
+		Regex::new(concat!(r"/(?:kurji|media)/(", env!("REGEX_PROQUINT"), r")")).unwrap();
 
 	static ref SAVED: Notify = Notify::new();
 }
@@ -144,23 +148,23 @@ async fn post(
 }
 
 /// The reconciler. Wake on [`notify_saved`], debounce, state; open with a
-/// full statement so media drops whatever this box no longer says.
+/// full statement so kurji drops whatever this box no longer says.
 pub async fn claims_service(mut shutdown_rx: watch::Receiver<()>) {
-	let Some(base) = media_url() else {
+	let Some(base) = kurji_url() else {
 		warn!(
-			"No MEDIA_URL/MEDIA_SOCKET; media won't learn what conversations \
+			"No KURJI_URL/KURJI_SOCKET; kurji won't learn what conversations \
 			 reference (generated images would be GC bait)."
 		);
 		return;
 	};
 	let url = format!("{base}/claims/tavla");
 	if reqwest::Url::parse(&url).is_err() {
-		error!("MEDIA_URL '{base}' isn't a URL; the registry is off.");
+		error!("KURJI_URL '{base}' isn't a URL; the registry is off.");
 		return;
 	}
 	let client = reqwest::Client::new();
 
-	// What media has acked. `None` means the next statement is full.
+	// What kurji has acked. `None` means the next statement is full.
 	let mut sent: Option<HashMap<String, BTreeSet<String>>> = None;
 	// When the next statement is due; `None` while all quiet.
 	let mut due = Some(tokio::time::Instant::now());
@@ -192,7 +196,7 @@ pub async fn claims_service(mut shutdown_rx: watch::Receiver<()>) {
 					Ok(()) => {
 						if failing || full {
 							info!(
-								"Stated {} conversation references to media{}.",
+								"Stated {} conversation references to kurji{}.",
 								refs.len(),
 								if full { " (full)" } else { "" }
 							);
@@ -204,7 +208,7 @@ pub async fn claims_service(mut shutdown_rx: watch::Receiver<()>) {
 					Err(err) => {
 						if !failing {
 							warn!(
-								"Couldn't tell media what conversations reference ({err}); \
+								"Couldn't tell kurji what conversations reference ({err}); \
 								 retrying every {}s.",
 								RETRY.as_secs()
 							);
@@ -222,14 +226,25 @@ pub async fn claims_service(mut shutdown_rx: watch::Receiver<()>) {
 mod tests {
 	use super::*;
 
+	/// The old spelling, which is what every conversation written before
+	/// `docs/kurji.md`'s seam 5 says. A registry that stopped seeing those
+	/// would let their images be collected.
+	#[test]
+	fn a_conversation_written_before_the_rename_still_counts() {
+		assert_eq!(
+			refs_in("![a cat](/media/hobab_dabab_kizuz_bogab)"),
+			["hobab_dabab_kizuz_bogab".to_string()].into()
+		);
+	}
+
 	#[test]
 	fn refs_are_media_shaped_and_deduped() {
 		let value = "\
-			![a cat](/media/hobab_dabab_kizuz_bogab)\n\
-			\"url\": \"/media/hobab_dabab_kizuz_bodab\" and again \
-			(/media/hobab_dabab_kizuz_bogab)\n\
+			![a cat](/kurji/hobab_dabab_kizuz_bogab)\n\
+			\"url\": \"/kurji/hobab_dabab_kizuz_bodab\" and again \
+			(/kurji/hobab_dabab_kizuz_bogab)\n\
 			a chart (/charts/babab_dabab.svg) stays out,\n\
-			/media/babab is too short to be a media id";
+			/kurji/babab is too short to be a media id";
 		let refs = refs_in(value);
 		assert_eq!(
 			refs,

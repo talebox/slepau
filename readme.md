@@ -26,7 +26,7 @@ So for things to work, <b>Nginx</b> has to be running, there have to be some <b>
 <b>The whole thing, in one command</b>
 
 - `dev up` — renders the nginx config, starts `yarn watch`, and brings up
-  auth, chunk, media, vreji and tavla in the background, then nginx. The door is
+  auth, chunk, kurji, vreji and tavla in the background, then nginx. The door is
   <http://talebox.localhost:8000> (and `http://chunk.localhost:8000` &co per
   app). **No sudo and no `/etc/hosts` line**: nginx binds :8000 unprivileged
   and `*.localhost` is loopback by RFC 6761. Pids and logs land in `.tmp/run/`.
@@ -51,7 +51,7 @@ The pieces are still there for focused work on one of them:
 
 - `dev service auth`
 - `dev service chunk`
-- `dev service media`
+- `dev service kurji`
 
 All routing — every port, page and proxy — comes from `config/routes.toml`,
 rendered into a throwaway nginx prefix by `scripts/nginx.nu`
@@ -60,7 +60,7 @@ No nginx config is ever edited in place.
 
 <b>The node</b> (all of them, in one process)
 
-- `dev node` — the `talebox` binary: auth, chunk, media, vreji and tavla in
+- `dev node` — the `talebox` binary: auth, chunk, kurji, vreji and tavla in
   one process (lanli, progra, samn and zarci too when built with their
   features), each still on its own port, plus the web dist on `:4000`.
 
@@ -110,17 +110,17 @@ what's tested versus best-effort. Open items: `app/TO_FIX.md`.
 
 ## On Linux
 - Get build dependencies `apt install ffmpeg nginx`
-- Optional preview converters — `media` gains a source kind per tool installed,
+- Optional preview converters — `kurji` gains a source kind per tool installed,
   with no config: `apt install poppler-utils librsvg2-bin libheif-examples
   libraw-bin imagemagick` (pdf pages, svg renders, heic/avif, camera raw, and
   anything else ImageMagick opens). Missing ones simply answer 400 for that
-  kind; see `docs/media_planner.md`.
-- Optional byte offload — set `MEDIA_XACCEL="/_media/"` for `media` and nginx
+  kind; see `docs/kurji_planner.md`.
+- Optional byte offload — set `MEDIA_XACCEL="/_media/"` for `kurji` and nginx
   serves resolved files itself (`sendfile()` + native ranges) instead of
   streaming them through a Rust task. The other half is the rendered
   `sites/media.internal`, whose aliases have to point at
   `MEDIA_FOLDER`/`CACHE_FOLDER` — `dev up`/`dev nginx` read those from
-  `config/media/dev.toml` for you; for the other flavors pass
+  `config/kurji/dev.toml` for you; for the other flavors pass
   `nginx render <flavor> --media-dir <path> --media-cache-dir <path>`.
   Without both halves every download is a 404, hence opt-in.
 - `dev setup` once on a fresh clone (keys and dirs), then `dev up`.

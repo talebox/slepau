@@ -28,7 +28,7 @@ The product outgrew it. What an audit of the tree finds:
   `user, admin, super, caps, home, photo, birthday, media_limit` — no
   site, and the audience is the literal `"talebox"`. No other slepau
   has ever heard of a site. Two sites each holding a "bob" mint the
-  same `user: bob`, and chunk/media/vreji key by username — so the
+  same `user: bob`, and chunk/kurji/vreji key by username — so the
   isolation sites imply **does not exist**. Login-time namespace,
   tenancy cosplay.
 - **`/auth/register` is public, forever.** The first-ever call mints

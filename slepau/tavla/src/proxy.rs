@@ -1268,12 +1268,12 @@ async fn execute_tool_batch(
 	turn.tool_start(calls);
 
 	// Context for tool execution: the settings as they stand this turn, plus
-	// who is asking — tools act for that user (gen_image posts to media with
+	// who is asking — tools act for that user (gen_image posts to kurji with
 	// their token).
 	let ctx = ToolContext {
 		image_gen_url: crate::config::model_images(),
 		upstream_small_url: crate::config::model_small(),
-		media_url: state.config.media_url.clone(),
+		kurji_url: state.config.kurji_url.clone(),
 		lanli_url: state.config.lanli_url.clone(),
 		search_engines: crate::config::search_engines(),
 		probe_host: state.config.probe_host(),

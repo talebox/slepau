@@ -103,9 +103,9 @@ pub struct AppConfig {
 	/// test that runs its own model on a port says so here. Everything else
 	/// asks [`AppConfig::upstream_url`], which asks `models.big`.
 	pub upstream_url: String,
-	/// Where media listens — generated images land there as the user's own
-	/// records, never in tavla's data dir. See [`media_url`].
-	pub media_url: Option<String>,
+	/// Where kurji listens — generated images land there as the user's own
+	/// records, never in tavla's data dir. See [`kurji_url`].
+	pub kurji_url: Option<String>,
 	/// Where lanli listens — `find_photos`/`tell_librarian` read and tell
 	/// it things there with the asking user's own token. See [`lanli_url`].
 	pub lanli_url: Option<String>,
@@ -127,7 +127,7 @@ impl Default for AppConfig {
 	fn default() -> Self {
 		Self {
 			upstream_url: String::new(),
-			media_url: None,
+			kurji_url: None,
 			lanli_url: None,
 			max_iterations: 12,
 			probe_host: None,
@@ -137,13 +137,13 @@ impl Default for AppConfig {
 	}
 }
 
-/// Where media listens, if this box knows: `TAVLA_MEDIA_URL`, `MEDIA_URL`
-/// (the one binary's config and the stack set it), else `MEDIA_SOCKET`
+/// Where kurji listens, if this box knows: `TAVLA_KURJI_URL`, `KURJI_URL`
+/// (the one binary's config and the stack set it), else `KURJI_SOCKET`
 /// dressed as a loopback URL. `None` disables `gen_image` and the claims
-/// reconciler — a box with no media has nowhere to put an image.
-pub fn media_url() -> Option<String> {
-	var("MEDIA_URL").or_else(|| {
-		var("MEDIA_SOCKET").map(|v| format!("http://{}", v.replace("0.0.0.0", "127.0.0.1")))
+/// reconciler — a box with no kurji has nowhere to put an image.
+pub fn kurji_url() -> Option<String> {
+	var("KURJI_URL").or_else(|| {
+		var("KURJI_SOCKET").map(|v| format!("http://{}", v.replace("0.0.0.0", "127.0.0.1")))
 	})
 }
 
@@ -164,7 +164,7 @@ impl AppConfig {
 	pub fn from_env() -> Self {
 		Self {
 			upstream_url: String::new(),
-			media_url: media_url(),
+			kurji_url: kurji_url(),
 			lanli_url: lanli_url(),
 			max_iterations: var("MAX_ITERATIONS")
 				.and_then(|v| v.parse().ok())

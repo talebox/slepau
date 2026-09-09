@@ -82,9 +82,9 @@ as a lazy, isolated island.**
   app assumes it owns the page forever. This is the same discipline the
   Tauri shell needs; one investment, two payoffs. Sockets themselves
   move up a level: `SocketDB` instances become registry-owned,
-  refcounted singletons, so crossing chunk → media doesn't tear down
+  refcounted singletons, so crossing chunk → kurji doesn't tear down
   chunk's socket and back-navigation is instant. (The Tauri bridge
-  already multiplexes chunk's and media's sockets on one page — this
+  already multiplexes chunk's and kurji's sockets on one page — this
   architecture is half-proven in-tree.)
 - **Guest doors stay static MPA.** `home.html`, `run.html`,
   `what.html`, public `/page/{id}` — no shell, no requirement beyond
@@ -111,7 +111,7 @@ hazard — blast radius — is solved by roots, not by page loads.
 One `routes.toml` edit, both consumers (the nginx flavors and
 `web.rs`'s built-in door) pick it up:
 
-- Front door path shape: `/app`, `/app/chunk/…`, `/app/media/…` all
+- Front door path shape: `/app`, `/app/chunk/…`, `/app/kurji/…` all
   serve the **shell's** html, catch-all style, so refresh and deep links
   work with no new machinery. The shell router reads the path and mounts
   the island. The old member-door shapes (`/chunk/app…` and subdomain
@@ -123,8 +123,8 @@ One `routes.toml` edit, both consumers (the nginx flavors and
   the guest door renders, byte-stable.
 - `/x/{id}` is the one link for any resource (`[front].x`): a foreign
   id 307s to its owner; a local one is asked of each slepau's public
-  face in turn — chunk's `/page/{id}` (`[front].x_local`), then media's
-  `/media/{id}` — with the caller's own cookie, and the first face that
+  face in turn — chunk's `/page/{id}` (`[front].x_local`), then kurji's
+  `/kurji/{id}` — with the caller's own cookie, and the first face that
   answers is the page (`slepau/talebox/src/web/resolve.rs`). So a
   search hit or a `Resolve` link on a media id lands on the picture,
   not on chunk's 404; an id no slepau recognises gets one honest line.
@@ -145,7 +145,7 @@ everywhere**:
   carries* (probed the way `hosts.js` builds `HOSTS`), meshed around
   the talebox ring. Spinning = up and connected; stopped =
   unreachable; absent = not in this build. The current hardcoded
-  `inactive: true` on media is exactly the outdatedness this retires —
+  `inactive: true` on kurji is exactly the outdatedness this retires —
   state comes from probes and socket status, never from a constant.
 - **"You are here."** Inside chunk, the masthead mark is *chunk's
   gear* meshing with a fragment of the talebox ring, in chunk's hue.
@@ -190,12 +190,12 @@ This means rethinking the token layer over `water.css`, and that was
 **played before it was tokenized**: the palette was chosen by eye in
 the `/hue` playground and is now **locked in** — `hue: 150`, ground
 chroma `0.024`, accent chroma `0.2`, islands fanned ±15 (auth +15,
-chunk −15, media +30, vreji −30, samn +45, zarci −45; talebox, login
+chunk −15, kurji +30, vreji −30, samn +45, zarci −45; talebox, login
 and emojis sit on the main hue). The tokens live in
 `web/common/optics/styles/water.css` (`--hue` / `--hue-offset` / `--h`, every color
 derived in OKLCH), which every page already bundles; each island sets
 only `--hue-offset` in its own entry stylesheet. One island asks for one
-more thing: media is a **darkroom** — `dark: true` in the registry puts
+more thing: kurji is a **darkroom** — `dark: true` in the registry puts
 `.darkroom` on `<body>` (water.css), the dark theme with its grounds a
 step lower (0.2) in *both* preferences, so the pictures are the only
 bright thing in the room; the shell's cover pins it for a crossing out,
@@ -212,7 +212,7 @@ the same vocabulary.
 chunk's Ctrl-F `Search.svelte` generalizes into the chrome: the same
 overlay on every screen, **scoped to the island you're standing on**,
 one gesture to widen to everything. Day one sources: chunk title
-search (`actions.chunks.search` exists) and media filename search;
+search (`actions.chunks.search` exists) and kurji filename search;
 results grouped by app, every hit a `/x/{id}` universal link so results
 keep working when a resource's owner is another node. lanli's semantic
 layer slots in behind the same input later; the input never changes.
@@ -223,14 +223,14 @@ closed, it costs no pixels (a tool you open, never ambient chrome). It
 opens scoped to the island you stand on (`Here`) when that island has a
 source, to `Everything` otherwise, and one tap flips it. Sources are
 declared in the manifest — `search: "Notes"` on chunk, `search:
-"Media"` on media (`@stores/registry`, a label and nothing else) — and
+"Media"` on kurji (`@stores/registry`, a label and nothing else) — and
 loaded lazily by `@stores/islands`'s `search_sources()` through the
 same `island.js` seam the root comes through (`export { search }`
 beside `default`), so the guest door's bundle is untouched and asking
 an island you haven't visited costs its bundle once. chunk's source
 (`apps/chunk/search.js`) is the old `actions.chunks.search` — a quiet
 POST, the server's regex over every note you can read — named by the
-extracted title, else the first line; media's (`store.js`'s `search`)
+extracted title, else the first line; kurji's (`store.js`'s `search`)
 asks its paged socket view once by id, under a resource tail the grid
 never subscribes to, and lets the socket go after. Results group by
 app, the island's own first, ↑/↓/Enter walk them, and every row is an
@@ -266,14 +266,14 @@ broken hole.
 had are every state that isn't the view:
 
 - **The kind is the id's shape** (`@utils/resolve`, tested without a
-  DOM): chunk mints `Proquint<u32>` — two quints — and media
+  DOM): chunk mints `Proquint<u32>` — two quints — and kurji
   `Proquint<u64>` — four; a federated id carries its node's one quint
   before a dash (`north-babab_dabab`). Nothing else is asked, because
   nothing else is agreed on by every door — the front door has no shape
   rule at all and asks each slepau's face in turn instead (Routing
   above). The registry says who
   renders a kind — `inline: ["note"]` on chunk, `inline: ["media"]` on
-  media — a label like `search`; the view is the seam's `Inline` export
+  kurji — a label like `search`; the view is the seam's `Inline` export
   (`island.js`, beside `default` and `search`), so the guest door's
   bundle is untouched and the island's bundle is fetched once, whether
   a root or a card asked first. A kind no entry lists is a link.
@@ -298,9 +298,9 @@ had are every state that isn't the view:
   and nothing else, and the socket's `Err` paints the page's status —
   with one ask per note per minute shared by every card of it, since
   the live preview re-mounts the cards on every keystroke and chunk's
-  door answers one request every two seconds. media's
+  door answers one request every two seconds. kurji's
   `InlineMedia.svelte`: the counter's own tile key
-  (`type=image/webp&max=500_2`, pre-warmed for every kind media builds
+  (`type=image/webp&max=500_2`, pre-warmed for every kind kurji builds
   a poster for, so a tile never queues a build), the picture's `load`
   the ready and its `error` the fallback, the link's words as the
   caption unless they are just the id.
@@ -373,7 +373,7 @@ what it keeps or gains. The destroy contract applies to every row.
 | App | Sheds | Keeps / gains |
 |---|---|---|
 | **chunk** | its second login page (`pages/Login.svelte` — deleted; bounce to `/login?path=…`); its drawer wrapper; private Ctrl-F (donates it to the chrome); the `Apps.svelte` name (→ `Views.svelte` — it switches chunk's views, not apps) | all its views; `Conflicts.svelte` stays **the** inbox, badged by the chrome; first island through the door — it proves the contract |
-| **media** | `Drawer.svelte`/`User.svelte` near-copies | its grid; the quota card moves into the chrome's identity popover; proves two refcounted sockets on one page |
+| **kurji** | `Drawer.svelte`/`User.svelte` near-copies | its grid; the quota card moves into the chrome's identity popover; proves two refcounted sockets on one page |
 | **auth** | ad-hoc role colors (→ hue vocabulary); the ceremonies' long theory (→ `/app/fed/how`) | its state-aware home stays the guest-door pattern; the panel is the people/nodes island; the chrome badges its approvals; gains the one federation map — `docs/ui/federation.md` |
 | **vreji** | — | island; stays the truth the safety line reads |
 | **samn**, **zarci** | ad-hoc headers | **not islands** (revised): they are `optional` and not routed on the front door, so the shell's origin can't reach their apis — they keep their standalone doors; zarci's `Icon.svelte` (named inline SVGs) promotes to `@comps/Icon.svelte`, filled as files are touched — no big-bang migration |
@@ -394,7 +394,7 @@ by 2026-09-07: the `login?path=` URL is built by one helper
 `Home.svelte` and the `Gate` every island stands behind use it); the
 profile photo lives in auth's `Account.svelte`, not chunk's; and the
 drawer's user card lives once, in `web/common/comps/Drawer.svelte`
-ahead of the slot — chunk's and media's drawers are only their own
+ahead of the slot — chunk's and kurji's drawers are only their own
 views.
 
 **The hole in the map** — closed: lasna's phantom `pages` were pulled
@@ -466,7 +466,7 @@ then.
    refcounting in `SocketDB`, login page deleted, `Apps.svelte`
    renamed, drawer folded into the chrome. This step proves the
    architecture; nothing else adopts until it's green.
-5. **media follows.** Two sockets refcounted on one page, quota into
+5. **kurji follows.** Two sockets refcounted on one page, quota into
    the identity popover.
 6. **Home island grows its strips.** Safety folds to one line,
    conflicts badge, family line, export link — mostly rearranging

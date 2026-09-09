@@ -37,9 +37,9 @@ relaxed pool policy, the wire's first fanout customer). Companion:
 
 The founding division of labor, stated once and enforced everywhere:
 
-> **media states facts about bytes; lanli derives meaning from facts.**
+> **kurji states facts about bytes; lanli derives meaning from facts.**
 
-media probes MIME, dimensions, codecs and EXIF for its records — it
+kurji probes MIME, dimensions, codecs and EXIF for its records — it
 holds the bytes, so it reads the bytes. lanli never holds a byte. It
 reads facts through views, gathers evidence, judges, and serves the
 result back as annotations and shelves. Anything lanli derives is
@@ -150,14 +150,14 @@ people call magic. This design makes that move.
 ## What lanli is not — the refusals, up front
 
 - **Never a byte-mover.** No blob downloads, no proxying bytes.
-  Shelf rows carry a media id; the consumer fetches from media.
+  Shelf rows carry a media id; the consumer fetches from kurji.
 - **Never asks first.** No question cards, no inbox, no badge, no
   count of wants anywhere. A question mark is worn by a shelf
   (`around-1999/`), answered whenever a person happens to care.
 - **Never writes.** Not the tree, not a date, not anyone's dataset:
   lanli holds zero write capabilities. A correction that changes a
   fact (a date) is run by the *client as the person* — the page or
-  dacru PATCHes media with the person's own token, so provenance
+  dacru PATCHes kurji with the person's own token, so provenance
   stays honest. lanli only remembers the word.
 - **Never invents a date.** A model's guess is a `when_guess` with a
   confidence, rendered as an approximate shelf, never a value
@@ -211,7 +211,7 @@ person never meets one. Every content belongs to one group by
 
 | provenance | key | how it is known |
 |---|---|---|
-| a drop | `drop_<ts>_<rand>` | the web mints one per `post_many` and stamps every file (`X-Batch`); media keeps it as `arrival {how: drop, batch}` |
+| a drop | `drop_<ts>_<rand>` | the web mints one per `post_many` and stamps every file (`X-Batch`); kurji keeps it as `arrival {how: drop, batch}` |
 | an ingested directory | `hosts/<machine>/<path>` | dacru's ingest, the spot's parent |
 | a clock chain | `chain/<owner>/<first created>` | records that predate the stamp: one owner's drops whose `created` sit within `GROUP_GAP_SECS` (about a minute); and, stamped, one owner's one-file drops within `SINGLE_GAP_SECS` (hours — a phone's auto-upload is one group a day, not a big call each) |
 | a single | `one/<b3>` | a file with no company |
@@ -313,7 +313,7 @@ stands; the cache is by input, so an unchanged group answers free.
 The facet doctrine, promoted from sideshow to the product:
 *organization renders as directories without ever being
 directories.* Shelves are derived, read-mostly, regenerable views
-over `facts` + `judgments` + `told` — never rows in media's tree,
+over `facts` + `judgments` + `told` — never rows in kurji's tree,
 never a write into anyone's dataset.
 
 | shelf | fed by | notes |
@@ -344,7 +344,7 @@ Properties, each load-bearing:
   in the mount. Transparency is how a librarian that never asks
   earns trust: inspectable, not chatty.
 - Leaves are contents, not entries (one photo on three laptops is
-  one row); bytes come from media.
+  one row); bytes come from kurji.
 
 The doors keep their names for now (`facets`, `facets/date/2019/07`
 over the socket; `/search`, `/about`, `/told`, `/when` over HTTP).
@@ -427,14 +427,14 @@ A `group` targets a whole pile at once — the 27-scan gate: name the
 band, not each scan; resolved against the live groups at read time, so
 a pile that grows after the word still carries it. The reply carries
 `members`: the b3s and media ids it covers right now. The client
-applies what changes facts: a date lands through media's `taken` door
+applies what changes facts: a date lands through kurji's `taken` door
 at told confidence, **run by the client as the person** — the page or
 dacru, the person's token, provenance honest, one PATCH per member in
 `members`. lanli remembers the word and the next render agrees with it
 — `about()`'s `when_guess` drops out the instant a told date covers a
 content, before any sweep, and comes back the moment the told is taken
 back. A correction can only ever assert what a person could truthfully
-say: `Told`'s shape has no field for a fact media owns (kind, arrival),
+say: `Told`'s shape has no field for a fact kurji owns (kind, arrival),
 only a date, a label, a name or the words themselves — the
 write-semantics table's non-tellable rows never reach this door at all,
 by construction, not by a refusal branch.
@@ -444,11 +444,21 @@ meaning filters — `label`, `person`, `event`, `text` — from the index
 and `told` alone, scoped like `/search`, never a model call. Filters in
 one request AND together; an `any_of` group asks once per filter and
 unions the answers itself. Answers media ids (`Facts::media`), matching
-media's own `CursorQuery::ids` carve-out. `person` is honestly empty
-today — nothing writes `Told::person` yet (`docs/faces.md`'s naming is
-its own seam); `event` has no told-correction path either, since
-`Told` carries no `event` field — only the judgment's own `event` (via
-the facet index) resolves it.
+kurji's own `CursorQuery::ids` carve-out.
+
+**All four resolve from the told as well as the index, since
+2026-09-08.** `POST /correct` takes `label`, `person` and `event`
+structured, `DB::correct` writes each to its own `Told` field, and
+`person`/`event` union the told with the judgment's facets exactly as
+`label` does. Before that, `person` was honestly empty and `Told` had no
+`event` field at all — which meant a Person or Event drop-in into a view
+joined that view's fence and nothing else in the house ever agreed with
+it: `/resolve` couldn't find it, `/search` couldn't, no second view
+could. The one thing a fence drop must never be is invisible to every
+room but the one it happened in.
+
+Naming a face from a photo is still its own seam (`docs/faces.md`) —
+this is the correction path, not the recogniser.
 
 **In the island:** the shelf head's one field (a date, a place, a
 word); the Inspector's tell-the-librarian field (built); the date
@@ -495,7 +505,7 @@ the moment of motivation, when it comes, lands on prepared ground.
 
 ## The wire — hearing, attention, settling
 
-lanli holds a websocket to media's `/stream` as a client (its
+lanli holds a websocket to kurji's `/stream` as a client (its
 service token), reacts to resource pings by re-requesting affected
 views, and runs a periodic sweep besides — chunk's reconciler shape:
 debounce a burst into one pass, retry on failure, let the sweep
@@ -504,7 +514,7 @@ for the wire's chapter and changes nothing here.
 
 **Attention is the scheduler.** The nudge door (`nudge {path | b3}`,
 fire-and-forget) stays, and is the engine of the whole seamless
-feel: the media island nudges on a directory open, dacru's facet
+feel: the kurji island nudges on a directory open, dacru's facet
 room on `readdir`, the stage on show. Whatever a person looks at is
 judged and captioned first; the corpus nobody visits waits for the
 night budget. The librarian works where you're standing — which is
@@ -587,7 +597,7 @@ had, in that room's own verbs.**
 ## People — pull-only, in the companion
 
 Faces keep their own doc (`docs/faces.md`) and their division of
-labor: **media detects and embeds** (facts about bytes, the optional
+labor: **kurji detects and embeds** (facts about bytes, the optional
 sidecar), **lanli clusters and remembers names** (clusters derived,
 names told). What changes here: the cluster *card* never ships.
 `by-person/` renders named people and `_unknown/<n>/` clusters by
@@ -635,7 +645,7 @@ renders, and losing them costs one sweep.
 
 A standard slepau: axum, `ends.rs`/`db.rs`/`socket.rs`, savefile via
 `common::init`, PASETO through the front door. Service account
-`lanli` holding `lanli:read` and nothing else — media serves its
+`lanli` holding `lanli:read` and nothing else — kurji serves its
 views read-only to it, and the pen stays with people. **The scoping
 invariant:** the index is built with the read-everything account;
 every answer is scoped at query time to what the asker's own token
@@ -666,7 +676,7 @@ The plausible corpus: 1 TB, 2M files, ~300k uniques after dedup.
 | correction readings | one per sentence the page's parser can't read | a big call each, rare |
 | worth-a-look rows | hundreds | a shelf row per pile, not a card per file |
 | near-dup clusters | tens of thousands | Hamming over 64 bits per owner; folds ~a third of the looks away on a phone-heavy library |
-| faces (optional) | ~225k, ~1.5 a photo | detect + embed on media's side, hours to a day once; ~250 MB of vectors |
+| faces (optional) | ~225k, ~1.5 a photo | detect + embed on kurji's side, hours to a day once; ~250 MB of vectors |
 | shelves wearing a question mark | dozens | the sorting table |
 
 Meaning costs roughly half a GB per TB of matter — derived, never
@@ -736,7 +746,7 @@ by `tests/it/lanli.rs`:
    receipts, trust counters (dead already — no code carried them),
    the DATES pass (the by-date facet already renders it for free),
    the filing inbox, the home strip's want-counts, the timeline's ask
-   lines, and the `lanli:file` cap — all retired; media's own
+   lines, and the `lanli:file` cap — all retired; kurji's own
    `librarian.rs` no longer has a hand to grant. tavla's `review_
    filing` tool deleted (its shared HTTP helpers moved to `tools/
    lanli_client.rs` for `find_photos`/`tell_librarian`, which stay).
@@ -775,7 +785,7 @@ by `tests/it/lanli.rs`:
    has_passed`.
 8. **Built, 2026-09-08.** Near-dups: the Hamming rung
    (`clusters::HAMMING_BITS`, keyed per owner) joins the stem/cosine
-   ladder in `clusters.rs`'s one union-find, over `phash` from media
+   ladder in `clusters.rs`'s one union-find, over `phash` from kurji
    (ask #5). A cluster folds to one row on the timeline
    (`db.rs::rebuild_index` drops every member but the hash-smallest
    from `date/…`) while every member keeps answering its own `kind/…`,
@@ -792,11 +802,11 @@ by `tests/it/lanli.rs`:
    (`docs/kurji.md`).** tavla's tools (`slepau/tavla/src/tools/`):
    `find_photos` already was `search` over `GET /search` and stands as
    named; `about.rs` (net-new) is one GET to `/about?b3=`; `views.rs`
-   (net-new) is GETs to kurji's `/media/views` and `/media/views/{id}`,
+   (net-new) is GETs to kurji's `/kurji/views` and `/kurji/views/{id}`,
    a name lookup folded on top. Every one is a plain GET with the
    asker's own cookie, never tavla's service identity — the cards tool
    still never ships. **Phase 7 landed the members door** (`GET
-   /media/views/{id}?after=<media_id>`, `slepau/media/src/views.rs`)
+   /kurji/views/{id}?after=<media_id>`, `slepau/kurji/src/views.rs`)
    and `views` rides it on a named lookup: "show me what's in it" now
    answers real media ids, paged by the tool's own `after` argument —
    the plain listing (no name) still answers only names and counts, so
@@ -812,30 +822,30 @@ by `tests/it/lanli.rs`:
    `tools::views::tests::a_named_lookup_answers_with_its_actual_members_
    paged_by_after`, alongside `find_photos`' existing scoping.
 10. **People.** `docs/faces.md`, pull-only: the sidecar and `faces`
-    on media (ask #6), the cluster pass, `by-person/`, naming by
+    on kurji (ask #6), the cluster pass, `by-person/`, naming by
     rename or field. Gate: forty faces of one person become one
     shelf; "that's Rosa" via either verb; "forget this face" empties
     it and search still finds the photos.
 
 Asks on other services:
 
-- **media #3** — landed (already true, confirmed 2026-09-08): the
+- **kurji #3** — landed (already true, confirmed 2026-09-08): the
   raw converter's absolute output path (`extract_command`'s
   `dcraw_emu` arm, `db/task/convert.rs`, proven by
   `extract_commands_drive_their_tool`) and EXIF from CR2/DNG/HEIC
   surfacing as `taken` (`probe.rs`'s `exif_taken` is generic over any
   TIFF/EXIF container, so DNG rides the same path CR2 and HEIC do,
   proven by `raws_and_heics_date_by_their_headers`).
-- **media #4** — *withdrawn.* The `lanli:file` cap and the scoped
+- **kurji #4** — *withdrawn.* The `lanli:file` cap and the scoped
   write path are no longer wanted; the librarian holds no pen.
-- **media #5** — landed (2026-09-08): `phash` on the probe — a
+- **kurji #5** — landed (2026-09-08): `phash` on the probe — a
   64-bit dHash of the display-space raster, gated by a `phash_read`
   flag exactly like `date_read`/`tags_read` so old records get one
   re-sweep and are never retried forever. `FactsRow` carries it.
-- **media #6** — the face sidecar as an optional converter, `faces`
+- **kurji #6** — the face sidecar as an optional converter, `faces`
   on the probe versioned by `FACE_MODEL`, and the crop door so a
   shelf can show a chip without lanli holding a byte.
-- **media #7** — landed (2026-09-08): tree moves carry the mover on
+- **kurji #7** — landed (2026-09-08): tree moves carry the mover on
   the ping (`POST /tree/mv`'s broadcast), scoped to every household
   name that already owns a record — `tree/` is one shared room, not
   partitioned per user, so that's who could already see the move; an
@@ -859,7 +869,7 @@ Asks on other services:
 Validation stays cheap: grouping, the describe mapping, shelf
 rendering, correction parsing and the told table are pure and
 unit-testable in-crate; the door is gated by `tests/it/lanli.rs`
-against a real media. The fed lanes are not for this.
+against a real kurji. The fed lanes are not for this.
 
 ## Open questions — parked, not lost
 

@@ -37,24 +37,24 @@ use crate::{blob_cache::BlobCache, http::ShellUploader};
 /// somewhere else without a rebuild.
 pub const STREAM: &str = "/chunk/stream";
 
-/// media's stream, carried as well.
+/// kurji's stream, carried as well.
 ///
-/// A page holds more than one `SocketDB`: chunk's editor pulls media's
+/// A page holds more than one `SocketDB`: chunk's editor pulls kurji's
 /// store in through `AllSelectable.svelte`. The two used to be told apart
 /// by refusing the second, because every core message reached every
 /// bridge socket and two `SocketDB`s numbering their ids from 1 would
 /// answer each other's requests. They are told apart by **stream** now —
 /// each message names the connection it belongs to, both ways — so the
-/// refusal is gone and media reads work in the app.
+/// refusal is gone and kurji reads work in the app.
 ///
 /// It is a *secondary* connection ([`Config::primary`]): it carries reads
-/// and nothing else. Media's writes are uploads, and those are POSTs that
+/// and nothing else. kurji's writes are uploads, and those are POSTs that
 /// go through the journal (see [`crate::http::ShellUploader`]).
-pub const MEDIA_STREAM: &str = "/media/stream";
+pub const KURJI_STREAM: &str = "/kurji/stream";
 
 /// tavla's stream, carried the same way: the views every device of a
 /// member shares (the sidebar, a transcript, what's answering) and the
-/// pings that refresh them. Read-only like media's — tavla's writes are
+/// pings that refresh them. Read-only like kurji's — tavla's writes are
 /// HTTP doors through the bridge's `fetch`, and its tokens ride SSE
 /// through the front door — so it is a secondary connection too.
 pub const TAVLA_STREAM: &str = "/tavla/stream";
@@ -63,7 +63,7 @@ pub const TAVLA_STREAM: &str = "/tavla/stream";
 /// own handle, its own journal (opened, never written) and its own cache
 /// namespace: resource names are per service (`user` exists on all three),
 /// so one map would answer each with another's values.
-pub const SECONDARY_STREAMS: [&str; 2] = [MEDIA_STREAM, TAVLA_STREAM];
+pub const SECONDARY_STREAMS: [&str; 2] = [KURJI_STREAM, TAVLA_STREAM];
 
 /// Is `stream` one of the carried read-only connections?
 pub fn is_secondary(stream: &str) -> bool { SECONDARY_STREAMS.contains(&stream) }
@@ -91,7 +91,7 @@ pub fn live() -> Option<Arc<Shell>> {
 		.and_then(std::sync::Weak::upgrade)
 }
 
-/// The service a stream belongs to (`/media/stream` → `media`), which
+/// The service a stream belongs to (`/kurji/stream` → `kurji`), which
 /// names its files beside chunk's.
 fn service_of(stream: &str) -> &str {
 	stream
@@ -103,7 +103,7 @@ fn service_of(stream: &str) -> &str {
 
 /// Socket messages the bridge hands to `SocketDB`'s message listener.
 /// Payload: `{stream, text}` — the stream is what routes a reply to the
-/// `SocketDB` that asked for it (see [`MEDIA_STREAM`]).
+/// `SocketDB` that asked for it (see [`KURJI_STREAM`]).
 pub const EV_SOCKET: &str = "talebox://socket";
 /// Connection state, for anything that wants it before the widget does
 pub const EV_STATUS: &str = "talebox://status";
@@ -798,7 +798,7 @@ impl Shell {
 			tokio::spawn(async move { pump(app, events, generation, stream).await });
 		}
 
-		// The secondary streams, carried beside it: media's and tavla's.
+		// The secondary streams, carried beside it: kurji's and tavla's.
 		// Each journal is opened and never written to: uploads belong to the
 		// core's queue above, tavla's writes are HTTP doors, and every other
 		// message on these wires is a read.
@@ -1660,18 +1660,18 @@ mod tests {
 
 	#[test]
 	fn secondary_streams_keep_their_own_files() {
-		// media's names are the ones it always had; tavla's sit beside them.
+		// One set of files per secondary stream, named after its service.
 		let data = Path::new("/d");
-		assert!(is_secondary(MEDIA_STREAM) && is_secondary(TAVLA_STREAM));
+		assert!(is_secondary(KURJI_STREAM) && is_secondary(TAVLA_STREAM));
 		assert!(!is_secondary(STREAM));
 		assert!(
-			secondary_cache_path(data, Some("n"), MEDIA_STREAM).ends_with("media_cache.json")
+			secondary_cache_path(data, Some("n"), KURJI_STREAM).ends_with("kurji_cache.json")
 		);
 		assert!(
 			secondary_cache_path(data, Some("n"), TAVLA_STREAM).ends_with("tavla_cache.json")
 		);
 		assert!(
-			secondary_journal_path(data, Some("n"), MEDIA_STREAM).ends_with("media.journal")
+			secondary_journal_path(data, Some("n"), KURJI_STREAM).ends_with("kurji.journal")
 		);
 		assert!(
 			secondary_journal_path(data, Some("n"), TAVLA_STREAM).ends_with("tavla.journal")

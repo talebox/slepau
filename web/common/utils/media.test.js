@@ -72,9 +72,9 @@ test("srcset only offers artifacts that are already pre-warmed", () => {
 	const set = srcset_for(big.id, big, { type: "image/webp", max: "500_2" })
 	assert.equal(
 		set,
-		"/media/media/babab-babab?type=image/webp&max=500_2 577w, " +
-			"/media/media/babab-babab?type=image/webp&max=1000_2 1155w, " +
-			"/media/media/babab-babab?type=image/webp&max=2000_2 2309w"
+		"/kurji/kurji/babab-babab?type=image/webp&max=500_2 577w, " +
+			"/kurji/kurji/babab-babab?type=image/webp&max=1000_2 1155w, " +
+			"/kurji/kurji/babab-babab?type=image/webp&max=2000_2 2309w"
 	)
 	// Every step is one the service pre-warms
 	IMAGE_LADDER.forEach((step) => assert.ok(set.includes(`max=${step}_2`)))

@@ -4,7 +4,7 @@
 //! The room (on the FUSE thread) pushes ops here: one fsync'd journal
 //! line each, the bytes of a dropped file spooled beside it, and the
 //! syscall answers once the line is down. The drainer, a task on the
-//! courier's runtime, sends them FIFO into media's `tree/` write doors
+//! courier's runtime, sends them FIFO into kurji's `tree/` write doors
 //! (`client::canon`) — `have` → blobs → `link` for a birth — and acks
 //! each line; what it settled waits in [`TreeQueue::settled`] for the
 //! room to fold into its view at its next syscall. Neither side ever

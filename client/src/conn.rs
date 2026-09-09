@@ -128,7 +128,7 @@ pub struct Config {
 	pub brotli: bool,
 	/// Is this the connection the journal belongs to?
 	///
-	/// The core holds one of those, and — since the app carries media's
+	/// The core holds one of those, and — since the app carries kurji's
 	/// stream as well as chunk's — possibly others that only carry reads.
 	/// A secondary connection skips the whoami probe and the seal poll:
 	/// both are questions about the *node*, already asked and answered on
@@ -377,7 +377,7 @@ impl Handle {
 pub enum Posted {
 	/// The node holds the content. `duplicate` means this POST only told it
 	/// something it already had — which is exactly what an
-	/// ambiguous-failure retry looks like from the outside, and why media's
+	/// ambiguous-failure retry looks like from the outside, and why kurji's
 	/// `by_hash` makes retrying safe rather than merely tolerable.
 	Landed {
 		/// The media id the content lives under, when the node named it
@@ -2410,7 +2410,7 @@ fn auth_cookie(head: &str) -> Option<String> {
 }
 
 /// Where media takes an upload on a monolithic node
-pub const MEDIA_POST: &str = "/media/media";
+pub const MEDIA_POST: &str = "/kurji/kurji";
 
 /// Posts spooled uploads to the node over the same hand-rolled HTTP
 /// [`login`] uses, and for the same reason: one TLS stack for the whole
@@ -2558,7 +2558,7 @@ pub async fn post_raw_with(
 }
 
 /// [`post_raw_with`] with the verb spelled out. Everything the ingest side
-/// asks for is a POST but one: media's record patch (`PATCH /media/<id>`,
+/// asks for is a POST but one: kurji's record patch (`PATCH /kurji/<id>`,
 /// the date ladder's hand-set rung, which the Takeout import writes). A
 /// second hand-rolled request would be a second place to get HTTP wrong.
 pub async fn send_raw(
@@ -2900,7 +2900,7 @@ mod tests {
 	}
 
 	/// A node that stores content once and recognizes it forever after —
-	/// media's `by_hash`, in a struct — and that can be told to lose the
+	/// kurji's `by_hash`, in a struct — and that can be told to lose the
 	/// answer to a POST it has already applied. That lost answer is the
 	/// ambiguous failure acceptance item 8 is about.
 	#[derive(Default)]

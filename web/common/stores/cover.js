@@ -166,12 +166,12 @@ export function drop() {
 /**
  * Is the slab on screen right now — rising, held, or still fading out?
  *
- * For islands that animate their own repaints (media's view transitions): a
+ * For islands that animate their own repaints (kurji's view transitions): a
  * scene change performed under the cover is paid for twice — once for pixels
  * nobody can see, and once more because view-transition snapshots paint in
  * the browser's *top layer*, above any z-index this document has, so the
  * arriving island's cells flash **over** the slab for the transition's length.
- * The dive's gear survives that only because media pins its group at z 20;
+ * The dive's gear survives that only because kurji pins its group at z 20;
  * the slab has no name up there. Ask this before performing; a swap while it
  * answers true should just cut.
  *

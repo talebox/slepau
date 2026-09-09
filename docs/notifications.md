@@ -307,7 +307,7 @@ no counts of bytes.
 | `slepau/auth/src/ends/mod.rs` | `DeviceEnroll` gains `push`; enrollment stores it |
 | `slepau/auth/src/device.rs` (or sibling `push.rs`) | publish `keys/push.json` beside `devices.json` |
 | `common/src/push.rs` | new: `wake`, `subscribe`, debounce, the empty POST |
-| `slepau/{chunk,media,tavla}/src/serve.rs` | one line each: `push::subscribe(resource_tx.clone())` |
+| `slepau/{chunk,kurji,tavla}/src/serve.rs` | one line each: `push::subscribe(resource_tx.clone())` |
 | `slepau/auth/src/ends/fed.rs` | `wake(@supers)` at the booking |
 | `slepau/vreji/src/safety.rs` | the transition watcher, clock injectable |
 | `app/src-tauri/src/{lib,tray,notify}.rs` | stay-up + tray; compose/budget/deliver |

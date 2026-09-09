@@ -92,7 +92,7 @@ fn routing() {
 	// The guest face(s) ([front].public's targets — chunk today): the one
 	// guest home `app_dist` (scripts/app.nu) materializes into the bundle at
 	// `/<name>/index.html`. Not "every slepau with a `= /` page": auth's and
-	// media's homes aren't in the bundle, so their paths are the node's.
+	// kurji's homes aren't in the bundle, so their paths are the node's.
 	let mut pages: Vec<&String> = front
 		.get("public")
 		.and_then(|p| p.as_table())

@@ -464,14 +464,14 @@ This table is the only status board; nothing below repeats it.
 | `auth_invite_error` | splits: `auth_invite_peek_error` / `auth_invite_redeem_error` — recon and failed signups are different facts | ✓ landed |
 | `auth_revoke`, `auth_service_new` | actor in the actor column, target in the subject column | ✓ landed |
 | `fed_fence` | finally gets its writer — the column the safety screen reads has been permanently empty | ✓ landed (at `fenced::check`, the one place the question is answered; refusals coalesce into one record a minute, because a client retrying at the wrong door is the *normal* shape of a refusal) |
-| media | `media_post` / `media_get` carry bytes (un-deads the bytes column) | ✓ landed (bytes = bytes *moved*: a dedup hit still moved the upload, and a range moved its slice, not the file — so the `media_get` write waits for a resolved artifact and a request that served nothing is not a download) |
+| kurji | `media_post` / `media_get` carry bytes (un-deads the bytes column) | ✓ landed (bytes = bytes *moved*: a dedup hit still moved the upload, and a range moved its slice, not the file — so the `media_get` write waits for a resolved artifact and a request that served nothing is not a download) |
 | chunk socket views | **logged** (`chunk_view`) — reads are logged only over HTTP today, but nearly all real reading is through the socket; without this the Alive story dramatically undercounts the thing it narrates | ✓ landed |
 | vreji itself | logs its own reads (`vreji_query`) — the one place someone snooping the household's activity currently leaves no trace | ✓ landed |
 | `node_disk` sampler | vreji samples free/total/pool bytes hourly (node record) — enables the disk trend | ✓ landed (`safety::disk_service`, off the same `df` the screen renders; no `df`, no record — an unknown beats a zero that reads as "full") |
 | `<service>_boot` | one node record per service start — restart marks, crash-loops visible | ✓ landed (`Slepau::bind`, so the dev binaries and the one binary mark it identically; columns are build and bound port) |
 | `chunk_cycle_cut` | one node record per parent link chunk cuts at boot to break a persisted loop (child, parent) — the box boots instead of panicking, and the cut is on record | ✓ landed (D2, `Graph::cut_cycles`; pinned by `a_persisted_loop_boots_with_one_link_cut_and_a_record`) |
 | `pool_gc_skipped` | one node record per GC pass that skipped carrier heads it could not resolve (count in the first column) — the loud event POOL-2 asked for; a warn alone was invisible | ✓ landed (`common::init::backup::report_gc`; pinned by `a_skipped_carrier_head_is_a_record`) |
-| `media_orphans` | one node record per boot sweep of media's blob store — orphans found, their bytes, how many sat past the history window and were swept, bytes freed, the grace in seconds: the blob GC's account of itself, so silent disk growth is a line on the canvas (MEDIA-4) | ✓ landed 2026-09-07 (`media::db::def::orphan_sweep`; pinned by `an_orphaned_blob_is_counted_then_swept_past_the_grace_window`) |
+| `media_orphans` | one node record per boot sweep of kurji's blob store — orphans found, their bytes, how many sat past the history window and were swept, bytes freed, the grace in seconds: the blob GC's account of itself, so silent disk growth is a line on the canvas (MEDIA-4) | ✓ landed 2026-09-07 (`media::db::def::orphan_sweep`; pinned by `an_orphaned_blob_is_counted_then_swept_past_the_grace_window`) |
 | renames | append-time only; the reader's alias map keeps counts continuous | ✓ landed (`auth_get_user` → `auth_user_get`, `chunk_relayed` → `chunk_relay`, `fed_khealth` → `fed_k_health`; the register is `common::vreji::KEY_ALIASES`, exact-key readers union through `alias_names`, grouping canonicalizes through `alias_key`) |
 | schema v2 helpers | `ssUUs` writers (`log_actor`, `log_actor_id`, `log_actor_id_bytes`, `log_actor_subject`) + v1/v2 union reader in `common/src/vreji.rs`; the v1 writers are **gone** (the u32 ip column is a shape we read and can't produce) | ✓ landed |
 | zero is absent | an id or a byte count of `0` reads back as *no column*: it is `log_actor_subject`'s positional filler, never a fact. Absent columns leave the JSON, so the feed's `{#if r.id}` can't link to a chunk called `babab` | ✓ landed |
@@ -506,7 +506,7 @@ load averages aren't.
 
 1. **Schema v2 + rulebook** (`common/src/vreji.rs` + call sites):
    new helpers, actor/subject rule, key splits/renames, samn onto
-   the writer, `fed_fence` writer, media bytes, `chunk_view`,
+   the writer, `fed_fence` writer, kurji bytes, `chunk_view`,
    `vreji_query`, boot records, `node_disk` sampler. Pays alone: the
    log becomes honest even if no UI ever ships. **Done**, renames
    included — see the status column above.
@@ -562,7 +562,7 @@ load averages aren't.
 | audit the auditor | **yes** — `vreji_query` |
 | lasna/zarci coverage | **deferred** — not built out yet |
 | top user honesty | solved by windowed `group=user` — no approximation shipped |
-| people vs sessions | **`group=user` counts people only** — service actors (the closed slepau set: the librarian filing, chunk/tavla telling media what they reference) and the logged-out `public` group as absent, filtered server-side so the `top=8` fold stays honest; an empty v2 actor reads as absent too, never as a person called "". Their traffic stays in `group=service`, the ledger, and behind an explicit `user=` chip |
+| people vs sessions | **`group=user` counts people only** — service actors (the closed slepau set: the librarian filing, chunk/tavla telling kurji what they reference) and the logged-out `public` group as absent, filtered server-side so the `top=8` fold stays honest; an empty v2 actor reads as absent too, never as a person called "". Their traffic stays in `group=service`, the ledger, and behind an explicit `user=` chip |
 | filler columns | **read as absent** — a positional zero is not a fact (see "zero is absent") |
 | asserting on the log | one test log for the whole workspace (`common::test_env::log_db`), emptied per run, written **inline**, and read back through a `since` window — a test can only pass on a record its own run wrote |
 | band names on screen | **dropped** — plan vocabulary, not furniture; the three answer-lines are the headings |
@@ -614,7 +614,7 @@ past tense, alone), `chunk_edit`, `chunk_edit_error` (3 callers),
 not a chunk id — documented at the call site), `chunk_conflict`. ⚠
 Socket *reads* unlogged — coverage differs by transport.
 
-**media** (6 sites): `media_get`, `media_del`,
+**kurji** (6 sites): `media_get`, `media_del`,
 `media_post_limit_error`, `media_post_error`, `media_post` (2:
 dedup hit + new). ⚠ None carry bytes.
 

@@ -81,7 +81,7 @@ pub enum Ask<T> {
 	Failed(String),
 }
 
-/// The wire the rooms ride: lanli's views, media's blobs. A trait so the
+/// The wire the rooms ride: lanli's views, kurji's blobs. A trait so the
 /// in-crate tests hand the room a fake node. `wait` says whether the
 /// caller has nothing to answer with and will hold (bounded) for it, or
 /// is refreshing behind an answer it already has.
@@ -94,7 +94,7 @@ pub trait FacetWire: Send {
 	fn blob(&mut self, hex: &str) -> Ask<Option<Vec<u8>>>;
 }
 
-/// The real wire: lanli's views and media's blobs through the courier.
+/// The real wire: lanli's views and kurji's blobs through the courier.
 pub struct NodeFacets {
 	courier: Courier,
 	waiting: Waiting,

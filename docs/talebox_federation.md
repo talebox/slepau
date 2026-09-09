@@ -200,7 +200,7 @@ chapter-3 seam named in the code:
 ```
 	 household north                      household south
 	┌─ tuvok (talebox bin) ─────┐        ┌─ kilim ────────────────┐
-	│ auth ▪ chunk ▪ media ▪ …  │  wire  │ auth-verify ▪ replicas │
+	│ auth ▪ chunk ▪ kurji ▪ …  │  wire  │ auth-verify ▪ replicas │
 	│ pool ── heads ── doc ─────┼════════┼── doc ── heads ── pool │
 	│   epoch 48, signed root   │ 4 msgs │   epoch 48, verified   │
 	└───────────┬───────────────┘        └───────────┬────────────┘
@@ -463,11 +463,11 @@ throwaway second node; the wave orders reader-before-owner.
    at the door — `/x/{id}` is the whole URL, and a foreign id 307s to
    its owner — but local resolution is not one resolver:
    `web/resolve.rs` asks each kind's public face in turn (chunk's
-   `/page/{id}`, then media's `/media/{id}`) with the caller's own
+   `/page/{id}`, then kurji's `/kurji/{id}`) with the caller's own
    headers and serves the first face that answers, as it came — in
    place, no redirect; a 400 is "not this kind's shape", a 401/403/404
    that kind's own refusal, an unknown id `Nothing here answers to
-   {id}.` The kinds are a list in code, not `routes.toml`, and media's
+   {id}.` The kinds are a list in code, not `routes.toml`, and kurji's
    face is the bytes (it has no per-id page). The shared component,
    `web/common`'s `Resolve.svelte`, renders *local* ids inline; its
    307-following phase — foreign ids inline — waits on the doc layer
@@ -534,7 +534,7 @@ the journal crate + lasna; pins are read caches, never in the doc).
 Chapter-2 loose ends ride along where they belong: APK signing keys
 (the lane refuses rather than ships unsigned — unblocked by minting
 keys, an errand not a design), the public-media flip for embedded
-images (chunk telling media what a public page references), and the
+images (chunk telling kurji what a public page references), and the
 "blip and toast" self-update test (workstream C's throwaway second
 node makes it automatable).
 

@@ -51,7 +51,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 
 	// The librarian's two loops (docs/lanli.md, "The wire"): the sweep
 	// derives, the watcher makes it prompt. Both idle politely when no
-	// media is configured.
+	// kurji is configured.
 	let sweeper = tokio::spawn(sweep::sweep_service(
 		db.clone(),
 		resource_tx.clone(),
@@ -75,7 +75,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		)
 	};
 
-	// Both spellings, like media: nginx and the front door strip
+	// Both spellings, like kurji: nginx and the front door strip
 	// `/lanli/`, a direct dev port doesn't.
 	let app = Router::new()
 		.route(

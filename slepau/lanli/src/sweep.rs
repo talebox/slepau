@@ -1,11 +1,11 @@
 //! The wire, interim (`docs/lanli.md`, "The wire — how lanli hears"): a
-//! client socket on media's `/stream` reacting to resource pings, and a
+//! client socket on kurji's `/stream` reacting to resource pings, and a
 //! periodic full sweep besides. The self-healing shape is chunk's claims
 //! reconciler's: a burst of pings debounces into one pass, a failed pass
 //! retries, and the periodic sweep catches anything a lagged subscription
 //! dropped — correctness by construction, not by care.
 //!
-//! What a sweep reads, all through media's librarian door (its service
+//! What a sweep reads, all through kurji's librarian door (its service
 //! token, `lanli:read`): the facts feed (`/facts`, hash-keyed record meta
 //! incl. probe + EXIF date) and the hosts tree (`/tree/…`, names,
 //! ancestors, mtimes). What it never reads: a byte of content — the
@@ -26,7 +26,7 @@ use tokio::sync::{Notify, watch};
 
 use crate::{
 	db::{B3, DB, DirEntry, DirInfo, Facts, SweepStats},
-	media_url,
+	kurji_url,
 	pass::{self, Nudges, PassEnv},
 	rules,
 	tier2::LISTING_CAP,
@@ -139,7 +139,7 @@ impl ProbeIn {
 	}
 }
 
-/// media's own verdict on when a picture was taken: the EXIF header, the
+/// kurji's own verdict on when a picture was taken: the EXIF header, the
 /// name, or what a person told it.
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -163,9 +163,9 @@ struct FactsRowIn {
 	taken: Option<TakenIn>,
 	/// `curated` (missing means curated) or `kept`.
 	tier: String,
-	/// How it arrived: `{how: "drop"|"ingest", batch}` — media's stamp.
+	/// How it arrived: `{how: "drop"|"ingest", batch}` — kurji's stamp.
 	arrival: Option<ArrivalIn>,
-	/// The probe's 64-bit dHash (media's `FactsRow::phash`, ask #5) —
+	/// The probe's 64-bit dHash (kurji's `FactsRow::phash`, ask #5) —
 	/// pulled to the row's own top the same way media hands it over, so
 	/// the near-dup rung never unwraps `probe` for the one field it reads
 	/// (`crate::clusters`, seam 8).
@@ -183,7 +183,7 @@ struct ArrivalIn {
 
 impl FactsRowIn {
 	/// A taken date the rules may trust as the header's: the probe's, else
-	/// media's row-level one when it came from EXIF or a person.
+	/// kurji's row-level one when it came from EXIF or a person.
 	fn taken(&self) -> Option<u64> {
 		self.probe.as_ref().and_then(|p| p.taken).or_else(|| {
 			self
@@ -387,7 +387,7 @@ async fn walk_tree(client: &reqwest::Client, base: &str) -> Result<Walked, Strin
 	Ok((spots, dirs, files, hidden))
 }
 
-/// The deterministic join: media's rows × the tree's spots → facts, one
+/// The deterministic join: kurji's rows × the tree's spots → facts, one
 /// per hash. Pure, so regeneration is idempotent by construction. Content
 /// media holds no record for is skipped — no owner could see it anyway.
 /// Content living *only* under hidden paths (receipts, machine matter) is
@@ -409,14 +409,30 @@ fn derive(
 			.filter(|n| !n.is_empty())
 			.or_else(|| Some(row.name.clone()).filter(|n| !n.is_empty()))
 			.unwrap_or_else(|| row.id.clone());
-		let mtime = spot.map(|s| s.mtime).unwrap_or(row.created * 1_000_000_000);
+		// The tree's own report, or nothing: a web drop, a phone upload, a
+		// tavla attachment has no spot and therefore no mtime — `created`
+		// is when kurji's *record* was made, which is "now" for every one
+		// of them. Lending it out as an mtime would tell `pass::settled`
+		// the bytes are newborn and hold every drop for `SETTLE_SECS`
+		// before a single look — verbatim the failure `docs/kurji.md`'s
+		// churn discipline says the gate avoids. A fact with no mtime is
+		// honestly `0`, and `0` is never gated.
+		let mtime = spot.map(|s| s.mtime).unwrap_or(0);
 		let verdict = rules::judge(&rules::Input {
 			name: &name,
 			dirs,
 			mime: &row.mime,
 			probe_kind: row.probe.as_ref().map(|p| p.kind.as_str()),
 			taken: row.taken(),
-			mtime_secs: mtime / 1_000_000_000,
+			// Dating is the one place `created` still stands in: EXIF and
+			// the name go first, and a drop with neither is better dated
+			// the day it arrived than at the epoch (`rules::judge`'s
+			// precedence, and `DateSource::Mtime` says it was the fallback).
+			mtime_secs: if mtime > 0 {
+				mtime / 1_000_000_000
+			} else {
+				row.created
+			},
 		});
 		out.insert(row.b3.clone(), Facts {
 			kind: verdict.kind.into(),
@@ -507,9 +523,9 @@ pub async fn sweep_service(
 	resource_tx: ResourceSender,
 	mut shutdown_rx: watch::Receiver<()>,
 ) {
-	let Some(base) = media_url() else {
+	let Some(base) = kurji_url() else {
 		warn!(
-			"No MEDIA_URL/MEDIA_SOCKET; there are no facts to read, so nothing gets judged."
+			"No KURJI_URL/KURJI_SOCKET; there are no facts to read, so nothing gets judged."
 		);
 		return;
 	};
@@ -646,7 +662,7 @@ pub async fn sweep_service(
 					Err(err) => {
 						if !failing {
 							warn!(
-								"Couldn't read media's facts ({err}); retrying every {}s.",
+								"Couldn't read kurji's facts ({err}); retrying every {}s.",
 								RETRY.as_secs()
 							);
 							failing = true;
@@ -659,15 +675,15 @@ pub async fn sweep_service(
 	}
 }
 
-/// The prompt half: a client socket on media's `/stream` (the service
-/// token opens it — media's `librarian::stream_auth`). Any resource ping
+/// The prompt half: a client socket on kurji's `/stream` (the service
+/// token opens it — kurji's `librarian::stream_auth`). Any resource ping
 /// is a nudge; the sweep decides what actually moved. Reconnects forever;
 /// the periodic sweep covers the gaps.
 pub async fn watch_service(mut shutdown_rx: watch::Receiver<()>) {
 	use futures_util::StreamExt;
 	use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-	let Some(base) = media_url() else { return };
+	let Some(base) = kurji_url() else { return };
 	let url = format!("{}/stream", base.replacen("http", "ws", 1));
 	let mut failing = false;
 
@@ -691,7 +707,7 @@ pub async fn watch_service(mut shutdown_rx: watch::Receiver<()>) {
 			connected = tokio_tungstenite::connect_async(request) => {
 				match connected {
 					Ok((mut stream, _)) => {
-						info!("Listening to media's stream.");
+						info!("Listening to kurji's stream.");
 						failing = false;
 						// Anything said is a reason to look; the sweep
 						// re-derives, so over-nudging costs a debounce.
@@ -709,7 +725,7 @@ pub async fn watch_service(mut shutdown_rx: watch::Receiver<()>) {
 					Err(err) => {
 						if !failing {
 							warn!(
-								"Couldn't listen to media's stream ({err}); \
+								"Couldn't listen to kurji's stream ({err}); \
 								 retrying every {}s.",
 								RETRY.as_secs()
 							);
@@ -840,7 +856,7 @@ mod tests {
 				open.push(conn);
 			}
 		});
-		unsafe { std::env::set_var("LANLI_MEDIA_URL", format!("http://{addr}")) };
+		unsafe { std::env::set_var("LANLI_KURJI_URL", format!("http://{addr}")) };
 
 		let db = std::sync::Arc::new(std::sync::RwLock::new(DB::default()));
 		let (resource_tx, _resource_rx) = tokio::sync::broadcast::channel(16);
@@ -863,7 +879,7 @@ mod tests {
 			.expect("the sweep panicked on the way down");
 
 		door.abort();
-		unsafe { std::env::remove_var("LANLI_MEDIA_URL") };
+		unsafe { std::env::remove_var("LANLI_KURJI_URL") };
 	}
 
 	#[test]
@@ -906,6 +922,51 @@ mod tests {
 		assert_eq!(facts, derive(&rows, &spots, &HashSet::new()));
 	}
 
+	/// **A drop is not newborn bytes.** Anything with no place in the
+	/// tree — a web drop, a phone upload, a tavla attachment — has no
+	/// mtime to report, and `created` is when kurji's *record* was made:
+	/// "now", every time. Lending that out as an mtime tells
+	/// `pass::settled` the bytes are still landing and holds the whole
+	/// drop for `SETTLE_SECS` (6 h) before one look, one listen or one
+	/// judgment — verbatim the failure `docs/kurji.md`'s churn discipline
+	/// says the gate avoids. So: no spot, no mtime, no gate. Dating still
+	/// falls back to the day it arrived — that is a *date*, not evidence
+	/// of youth.
+	#[test]
+	fn a_drop_with_no_place_in_the_tree_carries_no_mtime_and_waits_for_nothing() {
+		let now = 1_600_000_000; // `facts_row`'s own `created`
+		let mut row = facts_row("dd", "sunset.jpg", "image/jpeg", None);
+		row.arrival = Some(ArrivalIn {
+			how: "drop".into(),
+			batch: "drop_1".into(),
+			path: String::new(),
+		});
+		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
+		let d = &facts[&"dd".to_string()];
+		assert_eq!(d.mtime, 0, "nothing reported an mtime for it");
+		assert!(
+			crate::pass::settled(d, now),
+			"a drop waits for nothing — it looks, listens and judges at once"
+		);
+		// …and it is still dated the day it arrived, not the epoch
+		assert_eq!((d.date, d.source), (now, rules::DateSource::Mtime));
+
+		// The tree's own report is untouched: a real mtime still gates
+		let mut spots = HashMap::new();
+		spots.insert(
+			"dd".to_string(),
+			spot("hosts/laptop/pics/sunset.jpg", "e_dd", now * 1_000_000_000),
+		);
+		let facts = derive(
+			&[facts_row("dd", "sunset.jpg", "image/jpeg", None)],
+			&spots,
+			&HashSet::new(),
+		);
+		let d = &facts[&"dd".to_string()];
+		assert_eq!(d.mtime, now * 1_000_000_000);
+		assert!(!crate::pass::settled(d, now), "just written, still landing");
+	}
+
 	#[test]
 	fn medias_own_taken_and_tier_ride_the_row() {
 		// No probe, but media says EXIF dated it — the rules trust that
@@ -931,7 +992,7 @@ mod tests {
 		assert!(!facts[&"ff".to_string()].kept, "missing tier is curated");
 	}
 
-	/// media's `arrival.batch` is the ingest run's own stamp
+	/// kurji's `arrival.batch` is the ingest run's own stamp
 	/// (`ingest_<ts>_<rand>`) exactly as it is the drop's — `crate::
 	/// arrivals` (seam 7) needs it to tell one ingest run from another,
 	/// which the join dropped silently before this seam (only a drop's

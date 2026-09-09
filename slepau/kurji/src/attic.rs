@@ -1,0 +1,1654 @@
+//! The mount's read doors (docs/anchor.md, M2 — "the union, mounted"):
+//! the tree walk and the blob fetch dacru's `hosts/` room reads through.
+//! All GET, all logged-in like the ingest doors they mirror — the tree
+//! walk additionally answers the librarian (`crate::librarian`, docs/
+//! lanli.md ask #1; the blob door deliberately does not) — registered
+//! bare and `/kurji`-prefixed like everything else:
+//!
+//! - `GET /tree/{id}` — one entry, statted. `{id}` is a quint, or `root`
+//!   (the fixed top every walk starts from).
+//! - `GET /tree/{id}/list?after=&limit=` — one page of a directory,
+//!   sorted by name: names + kinds + sizes + mtimes + ids + hashes in one
+//!   call, ≤[`MAX_PAGE`] rows per page — a 100k-file dir is ten calls,
+//!   not 100k. `after` is the last name of the previous page. Dir rows
+//!   carry their corridor folded ([`Row::tail`]): the lone-subfolder
+//!   chain below, so a UI can skip the hallways without guessing.
+//! - `GET /tree/{id}/lookup?name=x` — one child, by name.
+//! - `GET /{id}/spots` — where a media record's bytes sit in the
+//!   `hosts/` trees: machine, folders, name, entry id — the lightbox's
+//!   "From anna-laptop › Documents/taxes/" line. Owner-scoped like the
+//!   record's own door. See [`spots`].
+//! - `GET /blob/{hash}?name=` — the bytes behind a full blake3, for a user
+//!   who owns a record of them (kept or curated — the attic and the
+//!   gallery both count; a claim doesn't). Single ranges honored, like the
+//!   media door's. `name` is the mount's courtesy to a browser tab: the
+//!   answer wears it as `Content-Disposition` and a `Content-Type` read
+//!   from its extension ([`mime_of_name`] — pdfs and text open instead of
+//!   downloading; the default stays octet-stream).
+//! - `GET /blob/{hash}/thumb` — a small look at the same bytes (docs/
+//!   anchor.md, M2b): derived on first ask through the planner's
+//!   on-demand lane, cached as a version, `204` for kinds that have
+//!   none. Same gate as the blob door. See [`thumb`].
+//!
+//! Shaped for a FUSE client on purpose: a listing row carries everything
+//! `readdir` *and* the `stat`s behind it need, so a file manager opening
+//! a directory costs pages, not round trips per file.
+
+use auth::UserClaims;
+use axum::{
+	Extension, Json,
+	body::Body,
+	extract::{Path, Query},
+	http::{HeaderMap, HeaderValue, header},
+	response::{IntoResponse, Response},
+};
+use axum_extra::{TypedHeader, headers};
+use common::{client_ip::ClientIp, utils::LockedAtomic, vreji::log_actor_id_bytes};
+use hyper::StatusCode;
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio_util::io::ReaderStream;
+
+use crate::db::{
+	DB, MediaId, blobs as store,
+	meta::BlobHash,
+	probe::SourceKind,
+	task::Task,
+	tree::{Entry, EntryId, EntryKind, Tree},
+	version::{VersionPath, VersionReference, VersionString},
+};
+
+/// Rows per `list` page, and its cap — one bite, like the ingest doors.
+const MAX_PAGE: usize = 10_000;
+
+/// The read doors are for people, not for the logged-out world.
+fn logged_in(user_claims: &UserClaims) -> Result<(), (StatusCode, String)> {
+	if user_claims.user == "public" {
+		return Err((
+			StatusCode::FORBIDDEN,
+			"You need to be logged in to browse your files.".into(),
+		));
+	}
+	Ok(())
+}
+
+/// The tree walk's gate: a person, or the librarian (`docs/lanli.md`,
+/// ask #1) — lanli reads the same views a mount does, read-only, and
+/// scopes its own answers per asker. The blob door stays owners-only:
+/// the librarian never holds a byte.
+fn reader(
+	user_claims: &UserClaims,
+	headers: &HeaderMap,
+) -> Result<(), (StatusCode, String)> {
+	if crate::librarian::is_librarian(user_claims, headers) {
+		return Ok(());
+	}
+	logged_in(user_claims)
+}
+
+/// 404, and nothing more: whether an entry exists is its owner's business.
+fn nothing() -> (StatusCode, String) { (StatusCode::NOT_FOUND, "Nothing there.".into()) }
+
+/// `{id}`: a quint, or `root` — so a client can start walking without
+/// knowing how the root spells itself.
+fn entry_id(id: &str) -> Result<EntryId, (StatusCode, String)> {
+	if id == "root" {
+		return Ok(Tree::root());
+	}
+	id.parse().map_err(|_| {
+		(
+			StatusCode::BAD_REQUEST,
+			format!("'{id}' isn't an entry id — a quint, or 'root'."),
+		)
+	})
+}
+
+/// One entry as a mount reads it: everything `readdir` + `stat` need.
+/// `name` is the edge's, empty on a stat-by-id (names live on edges,
+/// not entries).
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Row {
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub name: String,
+	pub id: EntryId,
+	pub kind: EntryKind,
+	pub size: u64,
+	/// Nanoseconds since epoch, as the source machine reported it.
+	pub mtime: u64,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub blake3: Option<BlobHash>,
+	/// The media record holding these exact bytes, when one exists
+	/// (`DB::id_by_hash`) — the bridge to `/kurji/{id}` and its doors.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub media_id: Option<MediaId>,
+	/// The corridor under a folder, folded: an ingested tree is mostly
+	/// hallway (`home/rubend/Documents/…`), and a folder holding exactly
+	/// one subfolder and nothing else offers no choice — so a listing
+	/// names the whole chain down to the first real room up front, and a
+	/// client can draw one row that walks straight to its end. Only on
+	/// `list` dir rows; empty everywhere else.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub tail: Vec<Hop>,
+}
+impl Row {
+	fn of(name: &str, e: &Entry, db: &DB) -> Self {
+		Self {
+			name: name.into(),
+			id: e.id,
+			kind: e.kind,
+			size: e.size,
+			mtime: e.mtime,
+			blake3: e.blob,
+			media_id: e.blob.as_ref().and_then(|b3| db.id_by_hash(b3)),
+			tail: Vec::new(),
+		}
+	}
+}
+
+/// One hop of a folded corridor: the lone subfolder's name and id — the
+/// id so a client can keep walking from the chain's end without
+/// re-looking-up every hop it was already told about.
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Hop {
+	pub name: String,
+	pub id: EntryId,
+}
+
+/// The longest corridor a row folds — past this a chain is pathological,
+/// and the client just walks the remainder the ordinary way.
+const MAX_TAIL: usize = 32;
+
+/// The lone-subfolder chain under `id`, ended at the first room where a
+/// choice exists (anything besides exactly one subfolder). Each hop is
+/// two point lookups on in-memory maps — a page of dir rows stays cheap.
+fn tail_of(tree: &Tree, mut id: EntryId) -> Vec<Hop> {
+	let mut tail = Vec::new();
+	while tail.len() < MAX_TAIL {
+		let mut kids = tree.readdir(id);
+		let Some((name, e)) = kids.next() else { break };
+		if e.kind != EntryKind::Dir || kids.next().is_some() {
+			break;
+		}
+		id = e.id;
+		tail.push(Hop {
+			name: name.into(),
+			id,
+		});
+	}
+	tail
+}
+
+/// One point lookup: the entry behind an id.
+pub async fn stat(
+	Path(id): Path<String>,
+	headers: HeaderMap,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Json<Row>, (StatusCode, String)> {
+	reader(&user_claims, &headers)?;
+	let id = entry_id(&id)?;
+	let db = db.read().unwrap();
+	let entry = db.tree().stat(id).ok_or_else(nothing)?;
+	Ok(Json(Row::of("", entry, &db)))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct ListQuery {
+	/// The last name of the previous page — resume just past it.
+	after: String,
+	limit: Option<usize>,
+}
+#[derive(Serialize, Deserialize, Default, Debug)]
+#[serde(default)]
+pub struct Page {
+	pub entries: Vec<Row>,
+	/// Another page follows — ask again with `after` = the last name here.
+	pub more: bool,
+}
+
+/// One page of a directory, sorted by name.
+pub async fn list(
+	Path(id): Path<String>,
+	Query(query): Query<ListQuery>,
+	headers: HeaderMap,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Json<Page>, (StatusCode, String)> {
+	reader(&user_claims, &headers)?;
+	let id = entry_id(&id)?;
+	let limit = query.limit.unwrap_or(MAX_PAGE).clamp(1, MAX_PAGE);
+	let db = db.read().unwrap();
+	let tree = db.tree();
+	let dir = tree.stat(id).ok_or_else(nothing)?;
+	if dir.kind != EntryKind::Dir {
+		return Err((
+			StatusCode::BAD_REQUEST,
+			"That's a file, not a folder.".into(),
+		));
+	}
+	// One extra row answers "is there more?" without a count query
+	let mut entries: Vec<Row> = tree
+		.readdir_after(id, &query.after)
+		.take(limit + 1)
+		.map(|(name, e)| Row::of(name, e, &db))
+		.collect();
+	let more = entries.len() > limit;
+	entries.truncate(limit);
+	// Dir rows carry their corridor folded (see `Row::tail`)
+	for row in entries.iter_mut().filter(|r| r.kind == EntryKind::Dir) {
+		row.tail = tail_of(tree, row.id);
+	}
+	Ok(Json(Page { entries, more }))
+}
+
+#[derive(Deserialize)]
+pub struct LookupQuery {
+	name: String,
+}
+
+/// One child of a directory, by name — the `lookup` syscall's shape.
+pub async fn lookup(
+	Path(id): Path<String>,
+	Query(query): Query<LookupQuery>,
+	headers: HeaderMap,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Json<Row>, (StatusCode, String)> {
+	reader(&user_claims, &headers)?;
+	let id = entry_id(&id)?;
+	let db = db.read().unwrap();
+	let tree = db.tree();
+	let entry = tree
+		.lookup(id, &query.name)
+		.and_then(|child| tree.stat(child))
+		.ok_or_else(nothing)?;
+	Ok(Json(Row::of(&query.name, entry, &db)))
+}
+
+/// The most spots one ask answers — plenty for a lightbox's provenance
+/// line and its "where else" list.
+const MAX_SPOTS: usize = 12;
+
+/// One place a record's bytes sit in the ingested trees: the machine,
+/// the folders under it (the `hosts/<host>` prefix and the filename
+/// excluded), the file's name, and the tree entry behind it — a
+/// deep-link key into the tree walk above.
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Spot {
+	pub host: String,
+	pub dirs: Vec<String>,
+	pub name: String,
+	pub entry: EntryId,
+}
+#[derive(Serialize, Deserialize, Default, Debug)]
+pub struct Spots {
+	pub spots: Vec<Spot>,
+}
+
+/// Where a record's bytes came from (`GET /{id}/spots`): every `hosts/`
+/// entry holding its exact blake3 that the asker journaled — what lets
+/// a lightbox say "From anna-laptop › Documents/taxes/".
+///
+/// Owner-scoped, and 404 on a miss either way: whether an id exists is
+/// its owner's business, like the tree walk's [`nothing`]. `.receipts`
+/// subtrees are machine matter and never answer. Capped at
+/// [`MAX_SPOTS`], smallest paths first — lanli's "smallest path wins"
+/// instinct, so the cut is deterministic.
+///
+/// v1 walks the `hosts/` trees whole on every ask: there is no
+/// blob→entry index ([`crate::db::tree`] keeps point lookups and range
+/// scans only), and at today's scale one in-memory walk beats another
+/// index to keep honest. Revisit if the trees outgrow it.
+pub async fn spots(
+	Path(id): Path<MediaId>,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Json<Spots>, (StatusCode, String)> {
+	logged_in(&user_claims)?;
+	let db = db.read().unwrap();
+	if !db.is_owner(id, &user_claims.user) {
+		return Err(nothing());
+	}
+	let b3 = db.get(id).ok_or_else(nothing)?.read().unwrap().meta.b3();
+	let tree = db.tree();
+	let mut spots = Vec::new();
+	if let (Some(b3), Some(hosts)) = (b3, tree.lookup(Tree::root(), "hosts")) {
+		for (host, machine) in tree.readdir(hosts) {
+			if machine.kind != EntryKind::Dir {
+				continue;
+			}
+			let mut stack = vec![(machine.id, Vec::new())];
+			while let Some((dir, dirs)) = stack.pop() {
+				for (name, e) in tree.readdir(dir) {
+					if e.kind == EntryKind::Dir {
+						// Receipts are the ingest's audit trail, not a place
+						if name == ".receipts" {
+							continue;
+						}
+						let mut below = dirs.clone();
+						below.push(name.to_string());
+						stack.push((e.id, below));
+					} else if e.blob == Some(b3) && e.provenance == user_claims.user {
+						spots.push(Spot {
+							host: host.to_string(),
+							dirs: dirs.clone(),
+							name: name.to_string(),
+							entry: e.id,
+						});
+					}
+				}
+			}
+		}
+	}
+	spots.sort_by(|a, b| {
+		(a.dirs.len(), &a.host, &a.dirs, &a.name).cmp(&(
+			b.dirs.len(),
+			&b.host,
+			&b.dirs,
+			&b.name,
+		))
+	});
+	spots.truncate(MAX_SPOTS);
+	Ok(Json(Spots { spots }))
+}
+
+/// What a name's extension says the bytes are — the browser-tab courtesy.
+///
+/// A conservative allowlist: types a tab can render *safely* on this
+/// origin. Script-capable types (html, svg, xml) stay octet-stream on
+/// purpose — a blob is anyone's bytes, and this door must never let them
+/// run here. Everything unknown stays octet-stream too.
+pub(crate) fn mime_of_name(name: &str) -> &'static str {
+	let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+	match ext.as_deref() {
+		Some("pdf") => "application/pdf",
+		Some("txt" | "md" | "log" | "csv" | "toml" | "ini" | "conf" | "rs" | "py" | "sh") => {
+			"text/plain; charset=utf-8"
+		},
+		Some("json") => "application/json",
+		Some("png") => "image/png",
+		Some("jpg" | "jpeg") => "image/jpeg",
+		Some("webp") => "image/webp",
+		Some("gif") => "image/gif",
+		Some("avif") => "image/avif",
+		Some("bmp") => "image/bmp",
+		Some("mp4" | "m4v") => "video/mp4",
+		Some("webm") => "video/webm",
+		Some("mov") => "video/quicktime",
+		Some("mp3") => "audio/mpeg",
+		Some("m4a") => "audio/mp4",
+		Some("ogg" | "opus") => "audio/ogg",
+		Some("flac") => "audio/flac",
+		Some("wav") => "audio/wav",
+		_ => "application/octet-stream",
+	}
+}
+
+/// `inline; filename=…` for the given (sanitized) name — RFC 5987's
+/// `filename*` form when the name isn't plain ASCII.
+fn content_disposition(name: &str) -> HeaderValue {
+	let name = crate::ends::sanitize_filename(name);
+	if name.is_ascii() && !name.contains(['"', '\\']) {
+		if let Ok(v) = HeaderValue::from_str(&format!("inline; filename=\"{name}\"")) {
+			return v;
+		}
+	}
+	let mut enc = String::with_capacity(name.len() * 3);
+	for b in name.bytes() {
+		match b {
+			b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+				enc.push(b as char)
+			},
+			_ => enc.push_str(&format!("%{b:02X}")),
+		}
+	}
+	HeaderValue::from_str(&format!("inline; filename*=UTF-8''{enc}"))
+		.expect("percent-encoded ASCII is always a valid header")
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct BlobQuery {
+	/// What to call the bytes in a browser tab — sets `Content-Disposition`
+	/// and infers the `Content-Type` from the extension.
+	name: Option<String>,
+}
+
+/// Streams an opened blob: single ranges honored (FUSE reads are offsets,
+/// and a mount that wants less than the file shouldn't get all of it),
+/// multi/impossible ranges answer 416, whole-file ranges fall through to
+/// the plain answer. `headers` arrives carrying the content-type (and
+/// whatever else the door decided); `log` is told how many bytes moved.
+/// Shared by the owner's blob door and the librarian's byte lease.
+pub(crate) async fn stream_blob(
+	mut file: tokio::fs::File,
+	file_size: u64,
+	range: Option<headers::Range>,
+	mut headers: HeaderMap,
+	log: impl Fn(u64),
+) -> Result<Response, (StatusCode, String)> {
+	headers.insert(
+		header::CACHE_CONTROL,
+		HeaderValue::from_static("private, max-age=31536000, immutable"),
+	);
+	headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+	headers.insert(header::CONTENT_LENGTH, HeaderValue::from(file_size));
+
+	const BUF: usize = 64 * 1024;
+	if let Some(range) = range {
+		use std::ops::Bound::{Excluded, Included, Unbounded};
+		let last_byte = file_size.saturating_sub(1);
+		let bounds: Vec<(u64, u64)> = range
+			.satisfiable_ranges(file_size)
+			.map(|(a, b)| {
+				(
+					match a {
+						Unbounded => 0,
+						Included(v) => v,
+						Excluded(v) => v.saturating_add(1),
+					},
+					match b {
+						Unbounded => last_byte,
+						Included(v) => v.min(last_byte),
+						Excluded(v) => v.saturating_sub(1).min(last_byte),
+					},
+				)
+			})
+			.collect();
+		// Whole-file ranges fall through to the plain answer; multi-range
+		// and impossible ranges answer 416 the caller can recover from
+		// (`satisfiable_ranges` only vets suffix ranges — see media_get)
+		if !(bounds.is_empty() || (bounds[0].0 == 0 && bounds[0].1 == last_byte)) {
+			if bounds.len() > 1 || bounds[0].0 > bounds[0].1 {
+				return Ok(
+					(StatusCode::RANGE_NOT_SATISFIABLE, [(
+						header::CONTENT_RANGE,
+						format!("bytes */{file_size}"),
+					)])
+						.into_response(),
+				);
+			}
+			let (start, end) = bounds[0];
+			let len = end - start + 1;
+			file
+				.seek(std::io::SeekFrom::Start(start))
+				.await
+				.map_err(|e| {
+					(
+						StatusCode::INTERNAL_SERVER_ERROR,
+						format!("Couldn't read the file: {e}"),
+					)
+				})?;
+			headers.insert(
+				header::CONTENT_RANGE,
+				HeaderValue::from_str(&format!("bytes {start}-{end}/{file_size}"))
+					.expect("Range header is always valid ASCII"),
+			);
+			headers.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+			log(len);
+			let body = Body::from_stream(ReaderStream::with_capacity(file.take(len), BUF));
+			return Ok((StatusCode::PARTIAL_CONTENT, headers, body).into_response());
+		}
+	}
+
+	log(file_size);
+	let body = Body::from_stream(ReaderStream::with_capacity(file, BUF));
+	Ok((StatusCode::OK, headers, body).into_response())
+}
+
+/// The bytes behind a full blake3, for a user who owns them.
+///
+/// An address is not a credential: the caller must hold a record for the
+/// content (kept or curated — dedup means several people can). 404 and not
+/// 403 for everyone else, because whether bytes exist here is their
+/// owner's business.
+pub async fn blob(
+	Path(hash): Path<String>,
+	Query(query): Query<BlobQuery>,
+	range: Option<TypedHeader<headers::Range>>,
+	ip: ClientIp,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Response, (StatusCode, String)> {
+	logged_in(&user_claims)?;
+	let b3: BlobHash = hash.parse().map_err(|_| {
+		(
+			StatusCode::BAD_REQUEST,
+			"Send the file's blake3 — 64 hex characters.".into(),
+		)
+	})?;
+
+	// The dedup index is keyed on the full hash (M0b) — a hit is exact by
+	// construction, no post-check needed.
+	let owned = {
+		let db = db.read().unwrap();
+		db.get_by_hash(&b3)
+			.map(|m| m.read().unwrap().id)
+			.filter(|id| db.is_owner(*id, &user_claims.user))
+	};
+	let Some(media_id) = owned else {
+		return Err(nothing());
+	};
+
+	let path = store::path(&b3);
+	let file = tokio::fs::File::open(&path).await.map_err(|_| nothing())?;
+	let file_size = file
+		.metadata()
+		.await
+		.map_err(|e| {
+			(
+				StatusCode::INTERNAL_SERVER_ERROR,
+				format!("Couldn't read the file: {e}"),
+			)
+		})?
+		.len();
+
+	let mut headers = HeaderMap::new();
+	// A blob is addressed by its content — the type is the caller's to
+	// know. A caller who names the bytes gets a tab-friendly answer; the
+	// address never changes meaning either way.
+	match &query.name {
+		Some(name) => {
+			headers.insert(
+				header::CONTENT_TYPE,
+				HeaderValue::from_static(mime_of_name(name)),
+			);
+			headers.insert(header::CONTENT_DISPOSITION, content_disposition(name));
+		},
+		None => {
+			headers.insert(
+				header::CONTENT_TYPE,
+				HeaderValue::from_static("application/octet-stream"),
+			);
+		},
+	}
+
+	let user = user_claims.user.clone();
+	stream_blob(
+		file,
+		file_size,
+		range.map(|TypedHeader(r)| r),
+		headers,
+		|bytes| log_actor_id_bytes("media_blob", ip.0, &user, media_id.inner(), bytes),
+	)
+	.await
+}
+
+/// The attic's one thumbnail ask per source kind — the planner's second
+/// customer (docs/anchor.md, M2b).
+///
+/// This closes the parked lift-as-crate vs minimal-resizer question, in
+/// favor of the planner path: the converters (ffmpeg, the in-process
+/// raster pass) are already here, the version map already has a cache,
+/// a cap and an eviction story, and the conversion service already
+/// bounds parallelism by a cpu budget — a standalone resizer (the
+/// `image` crate alone) would re-grow all three, for stills only, and
+/// still couldn't grab a video frame. Nothing lifts out either: the
+/// attic lives in this crate, so the second customer is a caller, not
+/// a crate boundary.
+///
+/// Image kinds share the gallery's own thumb key (`max=500_2` is what
+/// the gallery asks every media for), so a later promotion finds the
+/// artifact already built; video grabs the `ss=1` frame the curated
+/// poster uses (frame 0 of real-world video is routinely black).
+/// `None` is "this kind has no thumb" — audio and documents stay
+/// glyphs in the attic for now — and the door answers [`no_thumb`].
+pub(crate) fn thumb_version(kind: SourceKind) -> Option<VersionString> {
+	match kind {
+		SourceKind::Raster | SourceKind::Raw | SourceKind::Vector => {
+			Some("type=image/webp&max=500_2".into())
+		},
+		SourceKind::Video => Some("type=image/webp&max=500_2&ss=1".into()),
+		_ => None,
+	}
+}
+
+/// `204`: "this file has no thumbnail" — an answer, not an error, so the
+/// UI falls back to its glyph without console noise. `no-cache` because
+/// the answer can improve: a converter installed at the next boot, a
+/// recorded failure healed.
+fn no_thumb() -> Response {
+	(StatusCode::NO_CONTENT, [(
+		header::CACHE_CONTROL,
+		"no-cache",
+	)])
+		.into_response()
+}
+
+/// A thumbnail for the bytes behind a full blake3 — same gate as the
+/// blob door (owner-only, 404 for everyone else), derived on first ask
+/// and cached as a version under the existing per-media cap: evictable,
+/// regenerable, and — like everything on a `kept` record — invisible to
+/// the quota.
+///
+/// On demand is not a tick: nothing here pre-warms and the record enters
+/// no background queue — the one build queued is the one this request
+/// asked for, at a viewer's priority, through the service's wake channel
+/// so a browsed dir warms what it shows now rather than at the next
+/// poll. Bursts stay polite by the service's own discipline: the queue
+/// merges same asks and only what fits the cpu budget runs at once. If
+/// the asker hangs up mid-build, the build still finishes and caches —
+/// the next visitor gets it free.
+///
+/// Kinds without a thumb answer `204` ([`no_thumb`]); so does a failed
+/// build — for a thumbnail, "couldn't" and "won't" both mean "show the
+/// glyph".
+pub async fn thumb(
+	Path(hash): Path<String>,
+	ip: ClientIp,
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(task_tx): Extension<tokio::sync::mpsc::Sender<Task>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Response, (StatusCode, String)> {
+	logged_in(&user_claims)?;
+	let b3: BlobHash = hash.parse().map_err(|_| {
+		(
+			StatusCode::BAD_REQUEST,
+			"Send the file's blake3 — 64 hex characters.".into(),
+		)
+	})?;
+
+	let owned = {
+		let db = db.read().unwrap();
+		db.get_by_hash(&b3)
+			.map(|m| m.read().unwrap().id)
+			.filter(|id| db.is_owner(*id, &user_claims.user))
+	};
+	let Some(media_id) = owned else {
+		return Err(nothing());
+	};
+
+	// What the file is decides whether a thumb even exists: the probe when
+	// the sweep has been by, the mime otherwise
+	let kind = {
+		let db = db.read().unwrap();
+		let Some(media) = db.get(media_id) else {
+			return Err(nothing());
+		};
+		let m = media.read().unwrap();
+		m.meta
+			.probe
+			.as_ref()
+			.map(|p| p.kind)
+			.unwrap_or_else(|| SourceKind::from_mime(&m.meta._type))
+	};
+	let Some(version) = thumb_version(kind) else {
+		return Ok(no_thumb());
+	};
+
+	let _ref = VersionReference::from((media_id, version));
+	// Bound first so the read guard drops before any await (media_get's rule)
+	let resolved = db.read().unwrap().version_path(_ref.clone());
+	let path = match resolved {
+		VersionPath::Ready(path) => path,
+		VersionPath::Failed(_) => return Ok(no_thumb()),
+		VersionPath::Queue(_ref) => {
+			let (sender, receiver) = tokio::sync::oneshot::channel();
+			if task_tx
+				.send(Task::from((10, _ref.clone(), sender)))
+				.await
+				.is_err()
+			{
+				// Nothing to build it (shutting down): the glyph, not an error
+				return Ok(no_thumb());
+			}
+			if !matches!(receiver.await, Ok(Ok(()))) {
+				return Ok(no_thumb());
+			}
+			match db.read().unwrap().version_path(_ref) {
+				VersionPath::Ready(path) => path,
+				_ => return Ok(no_thumb()),
+			}
+		},
+	};
+
+	let mut file = tokio::fs::File::open(&path).await.map_err(|_| nothing())?;
+	let file_size = file
+		.metadata()
+		.await
+		.map_err(|e| {
+			(
+				StatusCode::INTERNAL_SERVER_ERROR,
+				format!("Couldn't read the file: {e}"),
+			)
+		})?
+		.len();
+
+	// Artifacts are bare hashes on disk, and a small-enough original can
+	// stand for its own thumb — sniff the type like media_get does
+	let mut buf = [0u8; 64];
+	let sniffed = file
+		.read(&mut buf)
+		.await
+		.ok()
+		.and_then(|_| infer::get(&buf));
+	file.rewind().await.map_err(|e| {
+		(
+			StatusCode::INTERNAL_SERVER_ERROR,
+			format!("Couldn't read the file: {e}"),
+		)
+	})?;
+	let mut headers = HeaderMap::new();
+	headers.insert(
+		header::CONTENT_TYPE,
+		sniffed
+			.and_then(|t| HeaderValue::from_str(t.mime_type()).ok())
+			.unwrap_or_else(|| HeaderValue::from_static("application/octet-stream")),
+	);
+
+	let user = user_claims.user.clone();
+	stream_blob(file, file_size, None, headers, |bytes| {
+		log_actor_id_bytes("media_thumb", ip.0, &user, media_id.inner(), bytes)
+	})
+	.await
+}
+
+#[cfg(test)]
+mod tests {
+	use std::{
+		fs,
+		net::{IpAddr, Ipv4Addr},
+		sync::{Arc, RwLock},
+	};
+
+	use kurji::MEDIA_FOLDER;
+
+	use super::*;
+	use crate::db::{Media, tree::Stat};
+
+	fn test_ip() -> ClientIp { ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
+
+	fn user(name: &str) -> UserClaims {
+		UserClaims {
+			user: name.into(),
+			..Default::default()
+		}
+	}
+
+	fn new_db() -> LockedAtomic<DB> {
+		crate::test_env::init();
+		crate::test_env::log_db();
+		Arc::new(RwLock::new(DB::default()))
+	}
+
+	/// A listing row names the media record behind its bytes (`media_id`,
+	/// via `by_hash`), and stays quiet where none exists.
+	#[tokio::test]
+	async fn listings_name_the_record_behind_the_bytes() {
+		let db = new_db();
+		let held = ingested(&db, "keeper", b"bytes with a record");
+		let media_id = db
+			.read()
+			.unwrap()
+			.get_by_hash(&held)
+			.unwrap()
+			.read()
+			.unwrap()
+			.id;
+		// An entry whose bytes this box never landed
+		let unheld = BlobHash::from(blake3::hash(b"bytes nobody holds"));
+		{
+			let mut db = db.write().unwrap();
+			let tree = db.tree_mut();
+			let dir = tree
+				.ensure_path(Tree::root(), ["hosts", "laptop"], "keeper")
+				.unwrap();
+			tree
+				.upsert(dir, "a.bin", file_stat(19, 1, Some(held)), "keeper")
+				.unwrap();
+			tree
+				.upsert(dir, "b.bin", file_stat(2, 1, Some(unheld)), "keeper")
+				.unwrap();
+		}
+		let laptop = {
+			let db = db.read().unwrap();
+			let tree = db.tree();
+			let hosts = tree.lookup(Tree::root(), "hosts").unwrap();
+			tree.lookup(hosts, "laptop").unwrap()
+		};
+		let page = list_of(&db, "keeper", &laptop.to_quint(), "", None)
+			.await
+			.unwrap();
+		let row = |name: &str| page.entries.iter().find(|r| r.name == name).unwrap();
+		assert_eq!(
+			row("a.bin").media_id,
+			Some(media_id),
+			"the bridge to /kurji/{{id}}"
+		);
+		assert_eq!(row("b.bin").media_id, None, "no record, no id");
+		// The point lookups speak it too
+		let looked = lookup_of(&db, "keeper", &laptop.to_quint(), "a.bin")
+			.await
+			.unwrap();
+		assert_eq!(looked.media_id, Some(media_id));
+	}
+
+	/// A dir row folds the hallway below it: `home` holding only `rubend`
+	/// holding only `Documents` answers as one row with a two-hop tail;
+	/// a room where a choice exists folds nothing.
+	#[tokio::test]
+	async fn dir_rows_fold_their_corridors() {
+		let db = new_db();
+		{
+			let mut db = db.write().unwrap();
+			let tree = db.tree_mut();
+			// laptop/home/rubend/Documents/{pics/, notes.txt}
+			let docs = tree
+				.ensure_path(
+					Tree::root(),
+					["hosts", "laptop", "home", "rubend", "Documents"],
+					"keeper",
+				)
+				.unwrap();
+			tree.ensure_dir(docs, "pics", "keeper").unwrap();
+			tree
+				.upsert(docs, "notes.txt", file_stat(1, 1, None), "keeper")
+				.unwrap();
+		}
+		let laptop = {
+			let db = db.read().unwrap();
+			let tree = db.tree();
+			let hosts = tree.lookup(Tree::root(), "hosts").unwrap();
+			tree.lookup(hosts, "laptop").unwrap()
+		};
+		let page = list_of(&db, "keeper", &laptop.to_quint(), "", None)
+			.await
+			.unwrap();
+		assert_eq!(page.entries.len(), 1);
+		let home = &page.entries[0];
+		assert_eq!(home.name, "home");
+		assert_eq!(
+			home
+				.tail
+				.iter()
+				.map(|h| h.name.as_str())
+				.collect::<Vec<_>>(),
+			["rubend", "Documents"],
+			"the corridor ends where the choice begins"
+		);
+		// The hops carry real ids — the chain's end lists without re-walking
+		let end = home.tail.last().unwrap().id;
+		let page = list_of(&db, "keeper", &end.to_quint(), "", None)
+			.await
+			.unwrap();
+		assert_eq!(page.entries.len(), 2, "Documents is a real room");
+		assert!(
+			page.entries.iter().all(|r| r.tail.is_empty()),
+			"an empty dir and a file fold nothing"
+		);
+	}
+
+	/// Lands `data` in the store and births a `kept` record for `owner` —
+	/// what an ingest leaves behind.
+	fn ingested(db: &LockedAtomic<DB>, owner: &str, data: &[u8]) -> BlobHash {
+		let b3 = BlobHash::from(blake3::hash(data));
+		let temp =
+			std::path::Path::new(MEDIA_FOLDER.as_str()).join(format!("{}.part", b3.hex()));
+		fs::create_dir_all(temp.parent().unwrap()).unwrap();
+		fs::write(&temp, data).unwrap();
+		store::settle(&store::land(&temp, &b3).unwrap()).unwrap();
+		let id = db.read().unwrap().new_id();
+		let mut meta = crate::db::meta::FileMeta::from(&data.to_vec());
+		meta.set_b3(b3);
+		db.write().unwrap().add(
+			Media {
+				id,
+				counted: false,
+				meta,
+				..Default::default()
+			},
+			owner.into(),
+		);
+		b3
+	}
+
+	fn file_stat(size: u64, mtime: u64, blob: Option<BlobHash>) -> Stat {
+		Stat {
+			kind: EntryKind::File,
+			blob,
+			size,
+			mtime,
+		}
+	}
+
+	async fn stat_of(
+		db: &LockedAtomic<DB>,
+		as_user: &str,
+		id: &str,
+	) -> Result<Row, StatusCode> {
+		stat(
+			Path(id.to_string()),
+			HeaderMap::new(),
+			Extension(db.clone()),
+			Extension(user(as_user)),
+		)
+		.await
+		.map(|Json(v)| v)
+		.map_err(|(s, _)| s)
+	}
+
+	async fn list_of(
+		db: &LockedAtomic<DB>,
+		as_user: &str,
+		id: &str,
+		after: &str,
+		limit: Option<usize>,
+	) -> Result<Page, StatusCode> {
+		list(
+			Path(id.to_string()),
+			Query(ListQuery {
+				after: after.into(),
+				limit,
+			}),
+			HeaderMap::new(),
+			Extension(db.clone()),
+			Extension(user(as_user)),
+		)
+		.await
+		.map(|Json(v)| v)
+		.map_err(|(s, _)| s)
+	}
+
+	async fn lookup_of(
+		db: &LockedAtomic<DB>,
+		as_user: &str,
+		id: &str,
+		name: &str,
+	) -> Result<Row, StatusCode> {
+		lookup(
+			Path(id.to_string()),
+			Query(LookupQuery { name: name.into() }),
+			HeaderMap::new(),
+			Extension(db.clone()),
+			Extension(user(as_user)),
+		)
+		.await
+		.map(|Json(v)| v)
+		.map_err(|(s, _)| s)
+	}
+
+	async fn spots_of(
+		db: &LockedAtomic<DB>,
+		as_user: &str,
+		id: MediaId,
+	) -> Result<Spots, StatusCode> {
+		spots(Path(id), Extension(db.clone()), Extension(user(as_user)))
+			.await
+			.map(|Json(v)| v)
+			.map_err(|(s, _)| s)
+	}
+
+	/// A record's spots name every machine holding its bytes, with the
+	/// folders below the machine and the entry behind each — and only
+	/// what the asker journaled: a housemate's copy of the same bytes on
+	/// their machine is their spot, not ours.
+	#[tokio::test]
+	async fn spots_name_the_machines_holding_the_bytes() {
+		let db = new_db();
+		let held = ingested(&db, "anna", b"the same bytes on two machines");
+		let media_id = db
+			.read()
+			.unwrap()
+			.get_by_hash(&held)
+			.unwrap()
+			.read()
+			.unwrap()
+			.id;
+		let (laptop_entry, pc_entry);
+		{
+			let mut db = db.write().unwrap();
+			let tree = db.tree_mut();
+			let taxes = tree
+				.ensure_path(
+					Tree::root(),
+					["hosts", "anna-laptop", "Documents", "taxes"],
+					"anna",
+				)
+				.unwrap();
+			laptop_entry = tree
+				.upsert(taxes, "w2.pdf", file_stat(30, 1, Some(held)), "anna")
+				.unwrap()
+				.0;
+			let backup = tree
+				.ensure_path(Tree::root(), ["hosts", "pc", "backup"], "anna")
+				.unwrap();
+			pc_entry = tree
+				.upsert(backup, "w2.pdf", file_stat(30, 1, Some(held)), "anna")
+				.unwrap()
+				.0;
+			// Bob journaled the same bytes on his own machine
+			let bobs = tree
+				.ensure_path(Tree::root(), ["hosts", "bob-pc"], "bob")
+				.unwrap();
+			tree
+				.upsert(bobs, "w2.pdf", file_stat(30, 1, Some(held)), "bob")
+				.unwrap();
+		}
+		let Spots { spots } = spots_of(&db, "anna", media_id).await.unwrap();
+		assert_eq!(spots.len(), 2, "two machines, two spots — bob's is his");
+		// Smallest path first: pc/backup sits above anna-laptop/Documents/taxes
+		assert_eq!(spots[0].host, "pc");
+		assert_eq!(spots[0].dirs, ["backup"]);
+		assert_eq!(spots[0].name, "w2.pdf");
+		assert_eq!(spots[0].entry, pc_entry, "the deep-link key");
+		assert_eq!(spots[1].host, "anna-laptop");
+		assert_eq!(spots[1].dirs, ["Documents", "taxes"]);
+		assert_eq!(spots[1].entry, laptop_entry);
+	}
+
+	/// Spots are the owner's business: a housemate's ask 404s, an id
+	/// nobody holds 404s, the logged-out world is refused outright.
+	#[tokio::test]
+	async fn spots_are_the_owners_business() {
+		let db = new_db();
+		let held = ingested(&db, "anna", b"private bytes");
+		let media_id = db
+			.read()
+			.unwrap()
+			.get_by_hash(&held)
+			.unwrap()
+			.read()
+			.unwrap()
+			.id;
+		{
+			let mut db = db.write().unwrap();
+			let tree = db.tree_mut();
+			let dir = tree
+				.ensure_path(Tree::root(), ["hosts", "laptop"], "anna")
+				.unwrap();
+			tree
+				.upsert(dir, "a.pdf", file_stat(13, 1, Some(held)), "anna")
+				.unwrap();
+		}
+		assert_eq!(
+			spots_of(&db, "bob", media_id).await.err(),
+			Some(StatusCode::NOT_FOUND),
+			"whether an id exists is its owner's business"
+		);
+		assert_eq!(
+			spots_of(&db, "anna", MediaId::default()).await.err(),
+			Some(StatusCode::NOT_FOUND)
+		);
+		assert_eq!(
+			spots_of(&db, "public", media_id).await.err(),
+			Some(StatusCode::FORBIDDEN)
+		);
+		// The owner still gets the answer
+		assert_eq!(
+			spots_of(&db, "anna", media_id).await.unwrap().spots.len(),
+			1
+		);
+	}
+
+	/// `.receipts` subtrees are the ingest's audit trail — the same bytes
+	/// journaled there never answer as a spot.
+	#[tokio::test]
+	async fn receipts_never_answer_as_spots() {
+		let db = new_db();
+		let held = ingested(&db, "anna", b"receipted bytes");
+		let media_id = db
+			.read()
+			.unwrap()
+			.get_by_hash(&held)
+			.unwrap()
+			.read()
+			.unwrap()
+			.id;
+		{
+			let mut db = db.write().unwrap();
+			let tree = db.tree_mut();
+			let receipts = tree
+				.ensure_path(
+					Tree::root(),
+					["hosts", "laptop", ".receipts", "2026"],
+					"anna",
+				)
+				.unwrap();
+			tree
+				.upsert(receipts, "run.json", file_stat(15, 1, Some(held)), "anna")
+				.unwrap();
+			let docs = tree
+				.ensure_path(Tree::root(), ["hosts", "laptop", "docs"], "anna")
+				.unwrap();
+			tree
+				.upsert(docs, "real.pdf", file_stat(15, 1, Some(held)), "anna")
+				.unwrap();
+		}
+		let Spots { spots } = spots_of(&db, "anna", media_id).await.unwrap();
+		assert_eq!(spots.len(), 1);
+		assert_eq!(spots[0].dirs, ["docs"]);
+		assert_eq!(spots[0].name, "real.pdf");
+	}
+
+	/// Twenty names for one blob answer as [`MAX_SPOTS`], smallest paths
+	/// first — and the same twelve every time.
+	#[tokio::test]
+	async fn the_spots_cap_holds_smallest_first() {
+		let db = new_db();
+		let held = ingested(&db, "anna", b"everywhere at once");
+		let media_id = db
+			.read()
+			.unwrap()
+			.get_by_hash(&held)
+			.unwrap()
+			.read()
+			.unwrap()
+			.id;
+		{
+			let mut db = db.write().unwrap();
+			let tree = db.tree_mut();
+			let top = tree
+				.ensure_path(Tree::root(), ["hosts", "laptop"], "anna")
+				.unwrap();
+			for i in 0..8 {
+				tree
+					.upsert(
+						top,
+						&format!("copy{i:02}.bin"),
+						file_stat(18, 1, Some(held)),
+						"anna",
+					)
+					.unwrap();
+			}
+			let deep = tree.ensure_path(top, ["a", "b"], "anna").unwrap();
+			for i in 0..12 {
+				tree
+					.upsert(
+						deep,
+						&format!("deep{i:02}.bin"),
+						file_stat(18, 1, Some(held)),
+						"anna",
+					)
+					.unwrap();
+			}
+		}
+		let Spots { spots } = spots_of(&db, "anna", media_id).await.unwrap();
+		assert_eq!(spots.len(), MAX_SPOTS);
+		// The eight at the machine's top all made the cut…
+		assert!(spots.iter().take(8).all(|s| s.dirs.is_empty()));
+		// …and the deep ones fill the rest, in name order
+		assert_eq!(spots[8].dirs, ["a", "b"]);
+		assert_eq!(spots[8].name, "deep00.bin");
+		let again = spots_of(&db, "anna", media_id).await.unwrap();
+		assert_eq!(
+			spots.iter().map(|s| s.entry).collect::<Vec<_>>(),
+			again.spots.iter().map(|s| s.entry).collect::<Vec<_>>(),
+			"the cut is deterministic"
+		);
+	}
+
+	async fn get_blob(
+		db: &LockedAtomic<DB>,
+		as_user: &str,
+		hash: &str,
+		range: Option<headers::Range>,
+	) -> Result<Response, StatusCode> {
+		get_blob_named(db, as_user, hash, range, None).await
+	}
+
+	async fn get_blob_named(
+		db: &LockedAtomic<DB>,
+		as_user: &str,
+		hash: &str,
+		range: Option<headers::Range>,
+		name: Option<&str>,
+	) -> Result<Response, StatusCode> {
+		blob(
+			Path(hash.to_string()),
+			Query(BlobQuery {
+				name: name.map(Into::into),
+			}),
+			range.map(TypedHeader),
+			test_ip(),
+			Extension(db.clone()),
+			Extension(user(as_user)),
+		)
+		.await
+		.map_err(|(s, _)| s)
+	}
+
+	async fn body_of(r: Response) -> Vec<u8> {
+		axum::body::to_bytes(r.into_body(), usize::MAX)
+			.await
+			.unwrap()
+			.to_vec()
+	}
+
+	/// The real conversion service, so on-demand thumbs actually build.
+	/// The senders ride back: dropping the shutdown handle stops the
+	/// service, so the test must hold it for as long as it converts.
+	fn service(
+		db: &LockedAtomic<DB>,
+	) -> (
+		tokio::sync::mpsc::Sender<Task>,
+		tokio::sync::watch::Sender<()>,
+	) {
+		let (task_tx, task_rx) = tokio::sync::mpsc::channel(64);
+		let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
+		let (resource_tx, _) = tokio::sync::broadcast::channel(16);
+		tokio::spawn(crate::db::task::conversion_service(
+			db.clone(),
+			shutdown_rx,
+			resource_tx,
+			task_rx,
+			crate::db::task::swept(),
+		));
+		(task_tx, shutdown_tx)
+	}
+
+	async fn get_thumb(
+		db: &LockedAtomic<DB>,
+		task_tx: &tokio::sync::mpsc::Sender<Task>,
+		as_user: &str,
+		hash: &str,
+	) -> Result<Response, StatusCode> {
+		thumb(
+			Path(hash.to_string()),
+			test_ip(),
+			Extension(db.clone()),
+			Extension(task_tx.clone()),
+			Extension(user(as_user)),
+		)
+		.await
+		.map_err(|(s, _)| s)
+	}
+
+	/// A real (tiny) png, so the raster pass has something to decode.
+	fn png_bytes() -> Vec<u8> {
+		let mut bytes = std::io::Cursor::new(Vec::new());
+		image::ImageBuffer::from_pixel(64, 32, image::Rgb([10u8, 200, 40]))
+			.write_to(&mut bytes, image::ImageFormat::Png)
+			.unwrap();
+		bytes.into_inner()
+	}
+
+	/// A reload — what boot does — through the same conversion every load
+	/// path uses, to prove nothing pre-warms on the way.
+	fn reload(db: &LockedAtomic<DB>) -> DB {
+		let data = crate::db::def::DBData::from(&*db.read().unwrap());
+		DB::from(data)
+	}
+
+	/// The planner's second customer, end to end (docs/anchor.md, M2b): an
+	/// off-the-counter file's thumb derives on the first ask, caches for
+	/// the second — and the record never enters a pre-warm queue or the
+	/// quota on the way (`docs/kurji.md`'s seam 1: conversion is
+	/// demand-driven, never a schedule).
+	#[tokio::test]
+	async fn a_kept_thumb_derives_on_demand_and_caches() {
+		let db = new_db();
+		let b3 = ingested(&db, "anna", &png_bytes());
+		assert_eq!(
+			db.read().unwrap().tasks_len(),
+			0,
+			"birth queues nothing off the counter"
+		);
+		assert_eq!(reload(&db).tasks_len(), 0, "not at boot either");
+
+		let (task_tx, _shutdown) = service(&db);
+		let r = get_thumb(&db, &task_tx, "anna", &b3.hex()).await.unwrap();
+		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(r.headers().get(header::CONTENT_TYPE).unwrap(), "image/webp");
+		assert!(!body_of(r).await.is_empty());
+
+		// The one build was this request's, and it's done
+		assert_eq!(db.read().unwrap().tasks_len(), 0);
+		// Still off the counter: a reload still finds nothing to warm…
+		assert_eq!(reload(&db).tasks_len(), 0, "on demand is not a tick");
+		// …and the quota never saw the record or its new derivable
+		assert_eq!(
+			db.read().unwrap().user_stats("anna").size,
+			0,
+			"kept stays quota-invisible, thumb included"
+		);
+
+		// Cached: the second ask is a plain read, nothing queues behind it
+		let r = get_thumb(&db, &task_tx, "anna", &b3.hex()).await.unwrap();
+		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(
+			db.read().unwrap().tasks_len(),
+			0,
+			"a cache hit schedules nothing"
+		);
+
+		// The blob door's gate, unchanged: strangers see nothing
+		assert_eq!(
+			get_thumb(&db, &task_tx, "bob", &b3.hex()).await.err(),
+			Some(StatusCode::NOT_FOUND)
+		);
+	}
+
+	/// Kinds without a thumb answer 204 — the glyph's cue — and never
+	/// reach the planner; unknown bytes stay nobody's business.
+	#[tokio::test]
+	async fn thumbless_kinds_answer_a_quiet_204() {
+		let db = new_db();
+		// Plain words: no image kind, no thumb, no work
+		let b3 = ingested(&db, "anna", b"a shopping list, not a photo");
+		// A bare channel, no service: proves nothing is even asked for
+		let (task_tx, mut task_rx) = tokio::sync::mpsc::channel::<Task>(4);
+		let r = get_thumb(&db, &task_tx, "anna", &b3.hex()).await.unwrap();
+		assert_eq!(r.status(), StatusCode::NO_CONTENT);
+		assert_eq!(db.read().unwrap().tasks_len(), 0, "no thumb means no work");
+		assert!(task_rx.try_recv().is_err(), "nothing was even asked for");
+
+		// An unknown hash is nobody's business, and the door needs a login
+		let ghost = BlobHash::from(blake3::hash(b"never ingested")).hex();
+		assert_eq!(
+			get_thumb(&db, &task_tx, "anna", &ghost).await.err(),
+			Some(StatusCode::NOT_FOUND)
+		);
+		assert_eq!(
+			get_thumb(&db, &task_tx, "public", &b3.hex()).await.err(),
+			Some(StatusCode::FORBIDDEN)
+		);
+	}
+
+	/// The version keys thumbs ride: the gallery's own for images, the
+	/// poster's `ss=1` for video — so a later promotion finds them built.
+	#[test]
+	fn thumbs_speak_the_gallerys_keys() {
+		use crate::db::probe::SourceKind::*;
+		for kind in [Raster, Raw, Vector] {
+			assert_eq!(
+				thumb_version(kind),
+				Some("type=image/webp&max=500_2".into()),
+				"{kind:?} shares the gallery's thumb key"
+			);
+		}
+		assert_eq!(
+			thumb_version(Video),
+			Some("type=image/webp&max=500_2&ss=1".into()),
+			"video skips the routinely-black frame 0"
+		);
+		for kind in [Audio, Document, Unknown] {
+			assert_eq!(thumb_version(kind), None, "{kind:?} keeps its glyph");
+		}
+	}
+
+	#[tokio::test]
+	async fn the_doors_need_a_login() {
+		let db = new_db();
+		let b3 = ingested(&db, "anna", b"login gate bytes");
+		assert_eq!(
+			stat_of(&db, "public", "root").await.err(),
+			Some(StatusCode::FORBIDDEN)
+		);
+		// The librarian's cap opens the walk — but never the bytes
+		let mut librarian = user("lanli");
+		librarian.caps = [auth::CAP_LANLI_READ.to_string()].into();
+		let walked = stat(
+			Path("root".to_string()),
+			HeaderMap::new(),
+			Extension(db.clone()),
+			Extension(librarian.clone()),
+		)
+		.await;
+		assert!(walked.is_ok(), "the tree walk is the librarian's to read");
+		let bytes = blob(
+			Path(b3.hex()),
+			Query(BlobQuery::default()),
+			None,
+			test_ip(),
+			Extension(db.clone()),
+			Extension(librarian),
+		)
+		.await;
+		assert!(
+			bytes.is_err(),
+			"the blob door stays owners-only: the librarian never holds a byte"
+		);
+		assert_eq!(
+			list_of(&db, "public", "root", "", None).await.err(),
+			Some(StatusCode::FORBIDDEN)
+		);
+		assert_eq!(
+			lookup_of(&db, "public", "root", "hosts").await.err(),
+			Some(StatusCode::FORBIDDEN)
+		);
+		assert_eq!(
+			get_blob(&db, "public", &b3.hex(), None).await.err(),
+			Some(StatusCode::FORBIDDEN)
+		);
+	}
+
+	#[tokio::test]
+	async fn stat_walks_by_id_and_root_is_the_fixed_top() {
+		let db = new_db();
+		let dir = db
+			.write()
+			.unwrap()
+			.tree_mut()
+			.ensure_path(Tree::root(), ["hosts", "laptop"], "anna")
+			.unwrap();
+		let b3 = BlobHash::from(blake3::hash(b"statted"));
+		let (fid, _) = db
+			.write()
+			.unwrap()
+			.tree_mut()
+			.upsert(dir, "a.txt", file_stat(7, 9_000_000_000, Some(b3)), "anna")
+			.unwrap();
+
+		let root = stat_of(&db, "anna", "root").await.unwrap();
+		assert_eq!(root.id, Tree::root());
+		assert_eq!(root.kind, EntryKind::Dir);
+
+		let row = stat_of(&db, "anna", &fid.to_quint()).await.unwrap();
+		assert_eq!((row.size, row.mtime), (7, 9_000_000_000));
+		assert_eq!(row.kind, EntryKind::File);
+		assert_eq!(row.blake3, Some(b3));
+		assert!(row.name.is_empty(), "names live on edges, not entries");
+
+		assert_eq!(
+			stat_of(&db, "anna", &EntryId::default().to_quint())
+				.await
+				.err(),
+			Some(StatusCode::NOT_FOUND)
+		);
+		assert_eq!(
+			stat_of(&db, "anna", "not-an-id").await.err(),
+			Some(StatusCode::BAD_REQUEST)
+		);
+	}
+
+	#[tokio::test]
+	async fn a_directory_lists_in_pages_sorted_by_name() {
+		let db = new_db();
+		let dir = db
+			.write()
+			.unwrap()
+			.tree_mut()
+			.ensure_path(Tree::root(), ["hosts", "pc", "docs"], "anna")
+			.unwrap();
+		for i in 0..25 {
+			db.write()
+				.unwrap()
+				.tree_mut()
+				.upsert(dir, &format!("f_{i:02}"), file_stat(i, i, None), "anna")
+				.unwrap();
+		}
+		let dir = dir.to_quint();
+
+		// Three pages of ten, the cursor riding the last name of each
+		let mut names = Vec::new();
+		let mut after = String::new();
+		let mut pages = 0;
+		loop {
+			let page = list_of(&db, "anna", &dir, &after, Some(10)).await.unwrap();
+			pages += 1;
+			assert!(page.entries.len() <= 10);
+			names.extend(page.entries.iter().map(|r| r.name.clone()));
+			if !page.more {
+				break;
+			}
+			after = page.entries.last().unwrap().name.clone();
+		}
+		assert_eq!(pages, 3);
+		let expected: Vec<String> = (0..25).map(|i| format!("f_{i:02}")).collect();
+		assert_eq!(names, expected, "every row once, sorted, no seams");
+
+		// No limit: everything in one page, `more` honest
+		let page = list_of(&db, "anna", &dir, "", None).await.unwrap();
+		assert_eq!(page.entries.len(), 25);
+		assert!(!page.more);
+
+		// Listing a file is a category error, not an empty page
+		let fid = page.entries[0].id.to_quint();
+		assert_eq!(
+			list_of(&db, "anna", &fid, "", None).await.err(),
+			Some(StatusCode::BAD_REQUEST)
+		);
+		assert_eq!(
+			list_of(&db, "anna", &EntryId::default().to_quint(), "", None)
+				.await
+				.err(),
+			Some(StatusCode::NOT_FOUND)
+		);
+	}
+
+	#[tokio::test]
+	async fn lookup_answers_one_child_by_name() {
+		let db = new_db();
+		let dir = db
+			.write()
+			.unwrap()
+			.tree_mut()
+			.ensure_path(Tree::root(), ["hosts"], "anna")
+			.unwrap();
+		let (fid, _) = db
+			.write()
+			.unwrap()
+			.tree_mut()
+			.upsert(dir, "with space.txt", file_stat(3, 5, None), "anna")
+			.unwrap();
+
+		let row = lookup_of(&db, "anna", "root", "hosts").await.unwrap();
+		assert_eq!(row.id, dir);
+		assert_eq!(row.kind, EntryKind::Dir);
+		assert_eq!(row.name, "hosts");
+
+		let row = lookup_of(&db, "anna", &dir.to_quint(), "with space.txt")
+			.await
+			.unwrap();
+		assert_eq!(row.id, fid);
+		assert_eq!(row.size, 3);
+
+		assert_eq!(
+			lookup_of(&db, "anna", &dir.to_quint(), "missing")
+				.await
+				.err(),
+			Some(StatusCode::NOT_FOUND)
+		);
+	}
+
+	#[tokio::test]
+	async fn the_blob_door_serves_owners_only() {
+		let db = new_db();
+		let data = b"the owner's bytes, whole";
+		let b3 = ingested(&db, "anna", data);
+
+		// The owner gets the bytes, byte for byte
+		let r = get_blob(&db, "anna", &b3.hex(), None).await.unwrap();
+		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(
+			r.headers().get(header::ACCEPT_RANGES).unwrap(),
+			"bytes",
+			"offsets are welcome"
+		);
+		assert_eq!(body_of(r).await, data);
+
+		// A logged-in non-owner learns nothing — not even that it exists
+		assert_eq!(
+			get_blob(&db, "bob", &b3.hex(), None).await.err(),
+			Some(StatusCode::NOT_FOUND)
+		);
+		// An address nobody anchored is the same nothing
+		let unknown = blake3::hash(b"never sent").to_hex().to_string();
+		assert_eq!(
+			get_blob(&db, "anna", &unknown, None).await.err(),
+			Some(StatusCode::NOT_FOUND)
+		);
+		// Garbage is named, not guessed at
+		assert_eq!(
+			get_blob(&db, "anna", "not-a-hash", None).await.err(),
+			Some(StatusCode::BAD_REQUEST)
+		);
+	}
+
+	#[tokio::test]
+	async fn a_blob_range_moves_a_slice() {
+		let db = new_db();
+		let data = b"0123456789";
+		let b3 = ingested(&db, "anna", data);
+
+		let r = get_blob(
+			&db,
+			"anna",
+			&b3.hex(),
+			Some(headers::Range::bytes(2..5).unwrap()),
+		)
+		.await
+		.unwrap();
+		assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+		assert_eq!(
+			r.headers().get(header::CONTENT_RANGE).unwrap(),
+			"bytes 2-4/10"
+		);
+		assert_eq!(body_of(r).await, b"234");
+
+		// A start past the end is a 416 to recover from, not a dead pipe
+		let r = get_blob(
+			&db,
+			"anna",
+			&b3.hex(),
+			Some(headers::Range::bytes(50..60).unwrap()),
+		)
+		.await
+		.unwrap();
+		assert_eq!(r.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+	}
+
+	#[tokio::test]
+	async fn a_named_blob_answers_a_browser_tab() {
+		let db = new_db();
+		let data = b"%PDF-not-really, but the name says so";
+		let b3 = ingested(&db, "anna", data);
+
+		// Named: the type follows the extension, the disposition carries
+		// the name inline — a pdf opens in the tab instead of downloading
+		let r = get_blob_named(&db, "anna", &b3.hex(), None, Some("lease.pdf"))
+			.await
+			.unwrap();
+		assert_eq!(
+			r.headers().get(header::CONTENT_TYPE).unwrap(),
+			"application/pdf"
+		);
+		assert_eq!(
+			r.headers().get(header::CONTENT_DISPOSITION).unwrap(),
+			"inline; filename=\"lease.pdf\""
+		);
+		assert_eq!(body_of(r).await, data);
+
+		// Unnamed stays exactly what it was: octet-stream, no disposition
+		let r = get_blob(&db, "anna", &b3.hex(), None).await.unwrap();
+		assert_eq!(
+			r.headers().get(header::CONTENT_TYPE).unwrap(),
+			"application/octet-stream"
+		);
+		assert!(r.headers().get(header::CONTENT_DISPOSITION).is_none());
+
+		// Script-capable types never render on this origin; unicode names
+		// ride the RFC 5987 spelling
+		assert_eq!(mime_of_name("evil.html"), "application/octet-stream");
+		assert_eq!(mime_of_name("evil.svg"), "application/octet-stream");
+		assert_eq!(mime_of_name("notes.TXT"), "text/plain; charset=utf-8");
+		let r = get_blob_named(&db, "anna", &b3.hex(), None, Some("naïve.txt"))
+			.await
+			.unwrap();
+		assert_eq!(
+			r.headers().get(header::CONTENT_DISPOSITION).unwrap(),
+			"inline; filename*=UTF-8''na%C3%AFve.txt"
+		);
+	}
+}

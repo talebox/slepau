@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 
 use crate::{
 	db::{B3, DB, DBStats},
-	resolve, search, when,
+	resolve, search, told, when,
 };
 
 #[derive(Deserialize, Default)]
@@ -99,7 +99,7 @@ pub async fn when(
 }
 
 /// `GET /stats` — the two tables' sizes and the last sweep's account.
-/// Logged-in, like media's.
+/// Logged-in, like kurji's.
 pub async fn stats(Extension(db): Extension<LockedAtomic<DB>>) -> impl IntoResponse {
 	Json(DBStats::from(&*db.read().unwrap()))
 }
@@ -151,20 +151,86 @@ pub struct CorrectBody {
 	/// anything the reader pulls out of `text`, and it is what
 	/// `POST /resolve {label}` looks the content back up by.
 	label: Option<String>,
+	/// A name on the record, named outright — the same deal as `label`,
+	/// for a drop-in into a person view. `POST /resolve {person}` looks
+	/// the content back up by it, so the drop becomes meaning every other
+	/// room in the house agrees with, not just this view's fence.
+	person: Option<String>,
+	/// The occasion, named outright — likewise for a drop-in into an
+	/// event view.
+	event: Option<String>,
 }
 
-/// `POST /correct` `{b3s | group, text, label?}` — a told that says what
-/// it is: a date, a topic, or just the words, read out of `text` by the
-/// same reader `/when` uses (`docs/lanli.md`, "Corrections"). The reader
-/// is an enhancement, never a requirement — with no model configured, or
-/// a reply that isn't the shape, the sentence still lands as a plain
-/// told. A caller that already knows the topic says so in `label` and
-/// never depends on a model to find it again.
-/// Answers the row plus `members`: the b3s and media ids it covers right
-/// now, so the caller knows exactly what to PATCH. **lanli never applies
-/// a date anywhere** — when `date` comes back non-null, the caller
-/// PATCHes `media/media/{id}` (`taken`) for each of `members`, as the
-/// person, with the person's own token; lanli only remembers the word.
+/// How long `/correct` waits on the reader. Well inside the route's own
+/// 30 s: the word is already on the record by then, and what a person
+/// waits for here is the *answer* — the members to PATCH. A model still
+/// thinking past this simply didn't sharpen this one.
+const CORRECT_READ_SECS: u64 = 10;
+
+/// `POST /correct`'s own order, apart from axum so it can be driven with
+/// no model anywhere: **the word lands first**, then — only for a
+/// person's own sentence — the reader may sharpen it. Both halves matter:
+///
+/// - The reader used to run *before* the write, under this route's 30 s
+///   timeout, so a slow model took the correction down with it. It is
+///   "an enhancement, never a requirement" (`docs/lanli.md`) — so it
+///   cannot be in front of the thing it enhances.
+/// - A drop-in's sentence is machine-composed ("This wears the wedding
+///   label.", `views::invert_filter`). There is no date in it to find,
+///   and a reader asked anyway can invent one the caller then PATCHes
+///   into `taken`. Anything [`Said`] names outright is that sentence.
+async fn land_then_read<F, Fut>(
+	db: &LockedAtomic<DB>,
+	user: &str,
+	body: &CorrectBody,
+	read: F,
+) -> Result<told::Told, String>
+where
+	F: FnOnce(String) -> Fut,
+	Fut: std::future::Future<Output = Result<when::Reading, String>>,
+{
+	let text = body.text.trim().to_string();
+	let said = told::Said {
+		label: body.label.as_deref(),
+		person: body.person.as_deref(),
+		event: body.event.as_deref(),
+	};
+	let row = db.write().unwrap().correct(
+		user,
+		&body.b3s,
+		body.group.as_deref(),
+		&text,
+		said,
+		get_secs(),
+	)?;
+	if said.named() {
+		return Ok(row);
+	}
+	let Ok(reading) = read(text).await else {
+		return Ok(row);
+	};
+	Ok(
+		db.write()
+			.unwrap()
+			.read_into(user, &row.id, reading)
+			.unwrap_or(row),
+	)
+}
+
+/// `POST /correct` `{b3s | group, text, label?, person?, event?}` — a
+/// told that says what it is: a date, a topic, a name, an occasion, or
+/// just the words, read out of `text` by the same reader `/when` uses
+/// (`docs/lanli.md`, "Corrections"). The reader is an enhancement, never
+/// a requirement — the word is written before it is ever asked, and with
+/// no model configured the sentence still stands as a plain told. A
+/// caller that already knows the meaning says so in `label`/`person`/
+/// `event` and never depends on a model to find it again.
+/// Answers the row plus `members`: the b3s and media ids **of the
+/// asker's own** it covers right now, so the caller knows exactly what to
+/// PATCH. **lanli never applies a date anywhere** — when `date` comes
+/// back non-null, the caller PATCHes `kurji/kurji/{id}` (`taken`) for
+/// each of `members`, as the person, with the person's own token; lanli
+/// only remembers the word.
 pub async fn correct(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
@@ -172,33 +238,24 @@ pub async fn correct(
 	ip: ClientIp,
 	Json(body): Json<CorrectBody>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-	let text = body.text.trim();
-	if text.is_empty() {
+	if body.text.trim().is_empty() {
 		return Err((StatusCode::BAD_REQUEST, "Say something first.".into()));
 	}
-	// Best-effort: a correction never needs the model to land (`docs/
-	// lanli.md`'s stance — unknown is a shelf, not a question); it only
-	// needs one to come back structured
-	let reading = read_sentence(text).await.ok();
-	let row = {
-		let mut db = db.write().unwrap();
-		db.correct(
-			&user_claims.user,
-			&body.b3s,
-			body.group.as_deref(),
-			text,
-			body.label.as_deref(),
-			reading,
-			get_secs(),
-		)
-		.map_err(|why| (StatusCode::BAD_REQUEST, why))?
-	};
+	let row = land_then_read(&db, &user_claims.user, &body, |text| async move {
+		let bound = std::time::Duration::from_secs(CORRECT_READ_SECS);
+		match tokio::time::timeout(bound, read_sentence(&text)).await {
+			Ok(reading) => reading,
+			Err(_) => Err("The model took too long — the word landed anyway.".into()),
+		}
+	})
+	.await
+	.map_err(|why| (StatusCode::BAD_REQUEST, why))?;
 	log_actor("lanli_correct", ip.0, &user_claims.user);
 	write_down(&db).await;
 	tx_resource.send("facets".into()).ok();
 	let members: Vec<Value> = {
 		let db = db.read().unwrap();
-		db.told_members(&row)
+		db.told_members(&user_claims.user, &row)
 			.iter()
 			.filter_map(|b3| db.get(b3).map(|f| json!({ "b3": b3, "media": f.media })))
 			.collect()
@@ -481,4 +538,120 @@ pub async fn profile_delete(
 		})?;
 	write_down(&db).await;
 	Ok(Json(json!({ "id": id })))
+}
+
+#[cfg(test)]
+mod tests {
+	use std::{
+		collections::BTreeMap,
+		sync::{
+			Arc, RwLock,
+			atomic::{AtomicBool, Ordering},
+		},
+	};
+
+	use super::*;
+	use crate::db::Facts;
+
+	fn db() -> LockedAtomic<DB> {
+		let mut db = DB::default();
+		let mut new = BTreeMap::new();
+		new.insert("aa".repeat(32), Facts {
+			kind: "image".into(),
+			name: "a.jpg".into(),
+			media: "id_a".into(),
+			owners: ["anna".to_string()].into(),
+			..Default::default()
+		});
+		db.replace_facts(new);
+		Arc::new(RwLock::new(db))
+	}
+
+	fn body(text: &str, label: Option<&str>) -> CorrectBody {
+		CorrectBody {
+			b3s: vec!["aa".repeat(32)],
+			text: text.into(),
+			label: label.map(String::from),
+			..Default::default()
+		}
+	}
+
+	/// **The word lands before the model is asked.** The reader used to
+	/// run first, under this route's own 30 s timeout — overrun and the
+	/// handler was dropped with the correction still unwritten. It is "an
+	/// enhancement, never a requirement" (`docs/lanli.md`), so the row is
+	/// already on the record by the time a reader is handed anything, and
+	/// a reader that answers nothing costs only the sharpening.
+	#[tokio::test]
+	async fn the_word_is_on_the_record_before_the_reader_is_ever_asked() {
+		let db = db();
+		let row = land_then_read(&db, "anna", &body("summer at the lake", None), |_| {
+			let told = db.read().unwrap().told_len();
+			async move {
+				assert_eq!(told, 1, "the word landed before the model was asked");
+				Err("the model took too long".into())
+			}
+		})
+		.await
+		.unwrap();
+		assert_eq!(row.text, "summer at the lake", "verbatim, unsharpened");
+		assert_eq!(row.date, None, "and nothing invented");
+		assert_eq!(db.read().unwrap().told_len(), 1);
+	}
+
+	/// A drop-in's sentence is machine-composed (`views::invert_filter`:
+	/// "This wears the wedding label."). There is no date in it to find,
+	/// and a reader asked anyway can pull one out of thin air — which the
+	/// caller then PATCHes into `taken` as if a person had said it. So a
+	/// told that names its own meaning is handed to no reader at all.
+	#[tokio::test]
+	async fn a_drop_ins_own_sentence_is_never_handed_to_the_reader() {
+		let db = db();
+		let asked = AtomicBool::new(false);
+		let row = land_then_read(
+			&db,
+			"anna",
+			&body("This wears the wedding label.", Some("wedding")),
+			|_| {
+				asked.store(true, Ordering::SeqCst);
+				async {
+					Ok(when::Reading {
+						date: Some("1999".into()),
+						place: Some("finances".into()),
+						note: "wedding".into(),
+					})
+				}
+			},
+		)
+		.await
+		.unwrap();
+		assert!(!asked.load(Ordering::SeqCst), "nothing to read in it");
+		assert_eq!(row.label.as_deref(), Some("wedding"));
+		assert_eq!(row.date, None, "no date was invented out of a fence line");
+		assert_eq!(row.text, "This wears the wedding label.");
+	}
+
+	/// And when there *is* something to read, it sharpens the row that
+	/// already landed — same id, one row.
+	#[tokio::test]
+	async fn a_reading_sharpens_the_row_that_already_landed() {
+		let db = db();
+		let row = land_then_read(
+			&db,
+			"anna",
+			&body("summer 1999 at the lake", None),
+			|_| async {
+				Ok(when::Reading {
+					date: Some("1999".into()),
+					place: None,
+					note: "at the lake".into(),
+				})
+			},
+		)
+		.await
+		.unwrap();
+		assert_eq!(row.date.as_deref(), Some("1999"));
+		assert_eq!(row.text, "at the lake");
+		assert_eq!(db.read().unwrap().told_len(), 1, "one row, sharpened");
+	}
 }

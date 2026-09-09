@@ -115,7 +115,7 @@ fn a_deep_spa_route_reloads_into_the_apps_index() {
 	for (path, to) in [
 		("/chunk/app", "/app/chunk"),
 		("/chunk/app/babab-dabab", "/app/chunk/babab-dabab"),
-		("/media/app/xyz", "/app/media/xyz"),
+		("/kurji/app/xyz", "/app/kurji/xyz"),
 		("/auth/app", "/app/auth"),
 	] {
 		assert_eq!(
@@ -138,7 +138,7 @@ fn a_deep_spa_route_reloads_into_the_apps_index() {
 fn a_services_own_slash_is_its_home_page() {
 	assert_eq!(file("/chunk/").as_deref(), Some("chunk/home.html"));
 	assert_eq!(file("/auth/").as_deref(), Some("auth/home.html"));
-	assert_eq!(file("/media/").as_deref(), Some("media/home.html"));
+	assert_eq!(file("/kurji/").as_deref(), Some("kurji/home.html"));
 }
 
 #[test]
@@ -209,8 +209,8 @@ fn the_api_is_proxied_with_the_prefix_stripped() {
 		service: "chunk",
 		path: "/stream".into()
 	});
-	assert_eq!(get("/media/stream"), Route::Proxy {
-		service: "media",
+	assert_eq!(get("/kurji/stream"), Route::Proxy {
+		service: "kurji",
 		path: "/stream".into()
 	});
 }
@@ -303,12 +303,12 @@ fn the_first_id_in_the_path_decides_not_the_last() {
 	let f = Fixture::new();
 	let (theirs, mine) = (f.theirs("dabab"), f.mine("kabab"));
 	assert!(matches!(
-		f.get(&format!("/chunk/chunks/{theirs}/media/{mine}")),
+		f.get(&format!("/chunk/chunks/{theirs}/kurji/{mine}")),
 		Route::Owner { .. }
 	));
 	// …and the mirror image stays here.
 	assert!(matches!(
-		f.get(&format!("/chunk/chunks/{mine}/media/{theirs}")),
+		f.get(&format!("/chunk/chunks/{mine}/kurji/{theirs}")),
 		Route::Proxy { .. }
 	));
 }
@@ -481,20 +481,20 @@ async fn body(answer: Response) -> String {
 /// `/page/`, so a media id — half of what the search overlay and
 /// `Resolve.svelte` hand out — landed on chunk's "doesn't have access".
 #[tokio::test]
-async fn a_universal_link_to_a_media_id_lands_on_medias_face() {
+async fn a_universal_link_to_a_media_id_lands_on_kurjis_face() {
 	let id = "todis_binap_samip_kiput";
 	let (answer, knocks) = resolved(id, &[
 		("chunk", StatusCode::BAD_REQUEST),
-		("media", StatusCode::OK),
+		("kurji", StatusCode::OK),
 	])
 	.await;
 	assert_eq!(answer.status(), StatusCode::OK);
-	assert_eq!(body(answer).await, "media");
-	// chunk first, at the guest face; then media at its own door, the
-	// prefix stripped the way every `/media/` request arrives.
+	assert_eq!(body(answer).await, "kurji");
+	// chunk first, at the guest face; then kurji at its own door, the
+	// prefix stripped the way every `/kurji/` request arrives.
 	assert_eq!(knocks, vec![
 		("chunk", format!("/page/{id}")),
-		("media", format!("/{id}")),
+		("kurji", format!("/{id}")),
 	]);
 }
 
@@ -516,7 +516,7 @@ async fn an_id_no_kind_recognises_is_an_honest_404() {
 }
 
 /// A `404` from the kind that knows the id's shape is that kind's word,
-/// not the door's: chunk's page has the login button, media's line says
+/// not the door's: chunk's page has the login button, kurji's line says
 /// to ask the owner for a link. The door's own sentence is only for an id
 /// no kind recognises at all.
 #[tokio::test]
@@ -525,12 +525,12 @@ async fn a_refusal_comes_in_the_words_of_the_kind_that_knows_the_id() {
 	assert_eq!(answer.status(), StatusCode::NOT_FOUND);
 	assert_eq!(body(answer).await, "chunk");
 	let (answer, _) = resolved("todis_binap_samip_kiput", &[(
-		"media",
+		"kurji",
 		StatusCode::NOT_FOUND,
 	)])
 	.await;
 	assert_eq!(answer.status(), StatusCode::NOT_FOUND);
-	assert_eq!(body(answer).await, "media");
+	assert_eq!(body(answer).await, "kurji");
 }
 
 /// **Couldn't ask is not nobody has it** (P2). A kind that answered 429
@@ -554,10 +554,10 @@ async fn a_kind_that_couldnt_be_asked_is_never_read_as_nobody() {
 	// …but a kind that *did* answer wins over one that couldn't.
 	let (answer, _) = resolved("todis_binap_samip_kiput", &[
 		("chunk", StatusCode::BAD_GATEWAY),
-		("media", StatusCode::OK),
+		("kurji", StatusCode::OK),
 	])
 	.await;
-	assert_eq!(body(answer).await, "media");
+	assert_eq!(body(answer).await, "kurji");
 }
 
 /// Every kind's face has to be a route the table proxies to that very
@@ -566,8 +566,8 @@ async fn a_kind_that_couldnt_be_asked_is_never_read_as_nobody() {
 #[test]
 fn every_kinds_face_is_a_proxy_on_this_door() {
 	assert!(
-		KINDS.iter().any(|kind| kind.service == "media"),
-		"media mints ids the overlay hands out; it has to be a kind"
+		KINDS.iter().any(|kind| kind.service == "kurji"),
+		"kurji mints ids the overlay hands out; it has to be a kind"
 	);
 	for kind in KINDS {
 		match table(&(kind.face)("babab_dabab"), &Method::GET) {
@@ -788,7 +788,7 @@ fn a_blind_holder_refuses_a_plaintext_path_even_if_asked() {
 		"/page/babab-dabab",
 		"/x/babab-dabab",
 		"/chunk/chunks/babab-dabab",
-		"/media/media/babab-dabab",
+		"/kurji/kurji/babab-dabab",
 	] {
 		assert!(
 			matches!(blind(path), Route::Refused(_)),

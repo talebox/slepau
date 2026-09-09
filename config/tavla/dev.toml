@@ -10,11 +10,11 @@ URL="http://localhost:4008"
 UPSTREAM_URL="http://tarak:8079"
 UPSTREAM_SMALL_URL="http://rubendpc:8078"
 
-# ComfyUI, for gen_image. The images themselves land in media, as the
-# asking user's records — MEDIA_SOCKET from config/media/dev.toml is how
+# ComfyUI, for gen_image. The images themselves land in kurji, as the
+# asking user's records — SOCKET from config/kurji/dev.toml is how
 # tavla finds it on this lane.
 IMAGE_GEN_URL="http://rubendpc:8188"
-MEDIA_SOCKET="0.0.0.0:4003"
+KURJI_SOCKET="0.0.0.0:4003"
 
 # Where lanli listens — find_photos and tell_librarian speak to it with
 # the asking user's own token. Unset means those tools refuse.

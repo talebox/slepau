@@ -14,7 +14,7 @@ the design.
 The offline work (docs/offline.md) shipped green at every layer — unit
 tests, `app check`, `agent web`, clippy — and still arrived broken at the
 seams: offline creates didn't show in the notes list, queued deletes didn't
-leave the views, media hung loading, and the launcher's degraded panels
+leave the views, kurji hung loading, and the launcher's degraded panels
 read like error pages. Each layer was fine alone; nothing exercised the
 *joints*, because nothing can drive them without a webview and a hand on
 the wifi switch.
@@ -47,7 +47,7 @@ Two lanes fix that, in order:
                                            the real Shell: core.rs,
                                            commands.rs, http.rs, blob_cache
                                              └── ws + http ──> real nginx
-                                                                └ auth/chunk/media
+                                                                └ auth/chunk/kurji
 ```
 
 Airplane mode is **a scenario step, not a mock**: the stack's ports are
@@ -158,7 +158,7 @@ them. Reproduce before repairing.
 |---|---|---|
 | 1 | online: login, create a note, read `views/notes`; **door dark**; `socket_send` a create (`chunks/<minted>/value`, no base, like `store.js` does); read `views/notes` again | the reply is served (not an error/timeout) **and contains the minted id** with a preview row |
 | 2 | door dark; `http_fetch` DELETE `/chunk/chunks` `[id]` | reply is 202 `{queued:true}`; a `{"resource":"chunks"}` **socket event arrives on stdout**; the next `views/notes` read **lacks the id**; `pending` counts it |
-| 3 | online: let media's stream answer `views/…` once; door dark; read the same media view over `/media/stream` | answers last-known from `media_cache.json` — **within the socket timeout**, not a hang |
+| 3 | online: let kurji's stream answer `views/…` once; door dark; read the same view over `/kurji/stream` | answers last-known from `media_cache.json` — **within the socket timeout**, not a hang |
 | 4 | online: `front_door` GET media bytes; door dark; same GET | 200 with `x-talebox-cached: 1` from the blob LRU |
 | 5 | door returns | journal drains **then** deletes drain (order pinned); resync runs (`views/notes` re-cached); `pending` → `ok`; the node really lost the deleted id (ask nginx directly) |
 
@@ -261,7 +261,7 @@ Flows (initial set — grow as bugs teach us):
    element overlaps the editor's close button**, launcher shows the words
    (queue count / sign-in); create + delete offline, list reflects both;
    door returns, queue drains, hue clears.
-5. **Media** — grid renders; viewer opens; offline: previously seen photo
+5. **kurji** — grid renders; viewer opens; offline: previously seen photo
    still renders (no infinite spinner — assert the img actually loaded,
    `naturalWidth > 0`).
 6. **Launcher / home** — gears legible in both themes; degraded panels

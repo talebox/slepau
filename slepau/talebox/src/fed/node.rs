@@ -914,7 +914,8 @@ pub fn pens_moved(was: &Doc, now: &Doc, me: &str, local: &[String]) -> BTreeSet<
 /// `<node>/chunk`, and nobody owns those by the prefix rule.
 ///
 /// The candidate set is [`pens_moved`]'s, widened by
-/// [`common::conf::SERVICES`] under both spellings. That last part matters
+/// [`common::conf::SERVICES`] (plus [`common::conf::DATASET_ALIASES`], so
+/// kurji's `media` is in it) under both spellings. That last part matters
 /// for one case: this box's own dataset may have no `[datasets.*]` line and
 /// no head on disk yet, and an allow-list built from those two alone would
 /// refuse a stage its **first** seal of its **own** notes — failing closed
@@ -926,7 +927,13 @@ pub fn pens_moved(was: &Doc, now: &Doc, me: &str, local: &[String]) -> BTreeSet<
 pub fn pens_held(doc: &Doc, me: &str, local: &[String]) -> BTreeSet<String> {
 	let ours: Vec<String> = common::conf::SERVICES
 		.iter()
-		.flat_map(|service| [service.to_string(), format!("{me}/{service}")])
+		.copied()
+		.chain(
+			common::conf::DATASET_ALIASES
+				.iter()
+				.map(|(dataset, _)| *dataset),
+		)
+		.flat_map(|name| [name.to_string(), format!("{me}/{name}")])
 		.collect();
 	doc
 		.datasets
@@ -1192,16 +1199,14 @@ pub(crate) fn drain_every_user(
 ///
 /// `<node>/<service>` by construction ([`Heads::check_name`]), so the suffix
 /// *is* the service. An unprefixed chapter-2 name (`auth`) is its own
-/// service, and anything that isn't one of [`common::conf::SERVICES`] is not
-/// a channel this box has — answered here rather than guessed at, because
-/// guessing would wake the wrong app's clients, and on the union plane it
-/// would hand somebody's writes to the wrong pen.
+/// service, and anything [`common::conf::service_of_dataset`] doesn't
+/// recognise is not a channel this box has — answered there rather than
+/// guessed at, because guessing would wake the wrong app's clients, and on
+/// the union plane it would hand somebody's writes to the wrong pen. (It
+/// knows one dataset whose name isn't its service's: `media` is kurji's,
+/// and stayed that way through the rename.)
 pub(crate) fn service_of(dataset: &str) -> Option<&'static str> {
-	let tail = dataset.rsplit('/').next()?;
-	common::conf::SERVICES
-		.iter()
-		.find(|service| **service == tail)
-		.copied()
+	common::conf::service_of_dataset(dataset)
 }
 
 /// Trims a beacon's head map until the message fits the wire's ceiling.

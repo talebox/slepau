@@ -65,7 +65,7 @@ impl Store {
 	/// Writes `bytes` under `blake3(bytes)`, returning the address.
 	///
 	/// The bytes land in a `.part` file that is then renamed, exactly like
-	/// media's uploads: a crash never leaves a blob that looks complete, and
+	/// kurji's uploads: a crash never leaves a blob that looks complete, and
 	/// the rename is atomic within the leaf directory. Re-putting content the
 	/// pool already holds is a no-op — which is what makes a first seal
 	/// resumable for the price of what's left.

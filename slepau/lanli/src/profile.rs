@@ -131,6 +131,19 @@ impl DB {
 
 	// ── the device profile ──────────────────────────────────────────────
 
+	/// Whose content sits anywhere beneath `id` — the machine's own
+	/// owners. A `Group`'s `owners` are its **direct** members' only
+	/// (`groups::owners_of`), and a typical home root holds no loose
+	/// files at all, just folders: asking it directly would drop every
+	/// tidy machine off this door.
+	fn subtree_owners(&self, id: &str) -> std::collections::BTreeSet<String> {
+		rhythm::subtree_members(self.groups(), id)
+			.iter()
+			.filter_map(|b3| self.get(b3))
+			.flat_map(|f| f.owners.iter().cloned())
+			.collect()
+	}
+
 	/// `GET /devices` — every machine's placard the asker owns any of: its
 	/// judgment's own `what`/`shelf`/`label`/`when_guess` (sharpened as
 	/// children land, corrected by a told on the group like any other —
@@ -142,7 +155,9 @@ impl DB {
 		let groups = self.groups();
 		let mut out: Vec<Value> = groups
 			.values()
-			.filter(|g| rhythm::is_host_root(&g.id) && g.owners.contains(user))
+			.filter(|g| {
+				rhythm::is_host_root(&g.id) && self.subtree_owners(&g.id).contains(user)
+			})
 			.map(|g| {
 				let machine = g.id.strip_prefix("hosts/").unwrap_or(&g.id).to_string();
 				let mut row = json!({ "machine": machine, "id": g.id });
@@ -325,6 +340,53 @@ mod tests {
 		assert_eq!(db.device_profiles("bob"), Vec::<Value>::new());
 	}
 
+	/// **A tidy machine is still a machine.** A `Group`'s owners are its
+	/// *direct* members' only, and a real home root holds no loose files
+	/// at all — just `Documents/`, `Pictures/`, `Downloads/`. Asked
+	/// directly, `hosts/<machine>` then belongs to nobody and drops off
+	/// `GET /devices` entirely: the placard for the machine a person
+	/// actually uses, missing, while the messy one shows. The owners are
+	/// whoever owns anything beneath it.
+	#[test]
+	fn a_machine_whose_root_holds_only_folders_still_has_a_placard() {
+		let mut db = db();
+		let mut facts: BTreeMap<B3, Facts> = db
+			.facts_iter()
+			.map(|(b, f)| (b.clone(), f.clone()))
+			.collect();
+		for m in ["t1", "t2"] {
+			facts.insert(m.repeat(32), Facts {
+				kind: "document".into(),
+				name: format!("{m}.pdf"),
+				media: format!("id_{m}"),
+				owners: ["anna".to_string()].into(),
+				mtime: 1_562_198_400 * 1_000_000_000,
+				..Default::default()
+			});
+		}
+		db.replace_facts(facts);
+		// The root itself carries nothing — every file is a folder down
+		let mut dirs = BTreeMap::new();
+		dirs.insert("hosts/tidy".to_string(), DirInfo::default());
+		dirs.insert("hosts/tidy/Documents".to_string(), DirInfo {
+			files: ["t1", "t2"].iter().map(|m| m.repeat(32)).collect(),
+			..Default::default()
+		});
+		db.set_dirs(dirs);
+		assert!(
+			db.groups()["hosts/tidy"].owners.is_empty(),
+			"nothing sits at the root itself"
+		);
+
+		let mine = db.device_profiles("anna");
+		assert_eq!(mine.len(), 1, "the machine is hers all the same: {mine:?}");
+		assert_eq!(mine[0]["machine"], json!("tidy"));
+		assert_eq!(mine[0]["rhythm"], json!("active 2019"), "{mine:?}");
+
+		// Still scoped: a housemate who owns nothing beneath it sees none
+		assert_eq!(db.device_profiles("bob"), Vec::<Value>::new());
+	}
+
 	#[test]
 	fn a_told_on_the_machine_group_reaches_its_own_prompt_like_any_other() {
 		// "corrected by a told, like everything else": the group-targeted
@@ -337,8 +399,7 @@ mod tests {
 			&[],
 			Some("hosts/oldlaptop"),
 			"actually this is my tax laptop",
-			None,
-			None,
+			Default::default(),
 			7,
 		)
 		.unwrap();

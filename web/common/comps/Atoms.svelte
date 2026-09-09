@@ -5,7 +5,7 @@
 	 *
 	 * Atoms live at thresholds only: the guest-door hero, the empty state,
 	 * a loading moment. The empty state *is* the identity animation —
-	 * vreji's "no records yet" is atoms not-yet-traced, media's "No media
+	 * vreji's "no records yet" is atoms not-yet-traced, kurji's "No media
 	 * yet" is atoms not-yet-settled. `loop` is that split: loop for the
 	 * loading moment, once for the identity.
 	 *
@@ -23,7 +23,7 @@
 	import { onMount, onDestroy } from "svelte";
 	import { DIALECTS, KNOBS } from "@utils/atoms";
 
-	/** "chunk" | "media" | "vreji" | "auth" | "tavla" — vreji shipped first
+	/** "chunk" | "kurji" | "vreji" | "auth" | "tavla" — vreji shipped first
 	 *  and keeps the bare-mount contract its thresholds already use. */
 	export let dialect = "vreji";
 	/** `loop` for the loading moment, `once` for the empty-state identity. */

@@ -1,8 +1,8 @@
 //! The fuser glue: syscalls in, [`World`] answers out — and, since M2,
 //! the [`HostsRoom`] beside it: every inode with [`hosts::HOSTS_BIT`] set
 //! belongs to the attic, which is read-only (`EROFS` on every mutation)
-//! and answers its own reads. Since M3's dock the [`MediaRoom`] is there
-//! too ([`media::MEDIA_BIT`]): the counter as files — flat, mostly
+//! and answers its own reads. Since M3's dock the [`KurjiRoom`] is there
+//! too ([`kurji::KURJI_BIT`]): the counter as files — flat, mostly
 //! reads, and a dropped file is a birth. The notes themselves sit behind
 //! one more door, `chunks/` ([`CHUNKS_INO`]).
 //!
@@ -37,7 +37,7 @@ use dacru::{
 	canon::{self, TreeRoom},
 	facets::{self, FacetRooms},
 	hosts::{self, HostsRoom},
-	media::{self, MediaRoom},
+	kurji::{self, KurjiRoom},
 };
 use fuser::{
 	BsdFileFlags, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags,
@@ -72,7 +72,7 @@ fn root_doors() -> [&'static str; 4] {
 		BY_ID_NAME,
 		hosts::HOSTS_NAME,
 		CHUNKS_NAME,
-		media::MEDIA_NAME,
+		kurji::KURJI_NAME,
 	]
 }
 
@@ -121,7 +121,7 @@ pub struct DacruFs {
 	hosts: Arc<Mutex<HostsRoom>>,
 	tree: Arc<Mutex<TreeRoom>>,
 	facets: Arc<Mutex<FacetRooms>>,
-	media: Arc<Mutex<MediaRoom>>,
+	kurji: Arc<Mutex<KurjiRoom>>,
 	outbox: Outbox,
 	uid: u32,
 	gid: u32,
@@ -133,7 +133,7 @@ impl DacruFs {
 		hosts: Arc<Mutex<HostsRoom>>,
 		tree: Arc<Mutex<TreeRoom>>,
 		facets: Arc<Mutex<FacetRooms>>,
-		media: Arc<Mutex<MediaRoom>>,
+		kurji: Arc<Mutex<KurjiRoom>>,
 		outbox: Outbox,
 	) -> Self {
 		Self {
@@ -141,7 +141,7 @@ impl DacruFs {
 			hosts,
 			tree,
 			facets,
-			media,
+			kurji,
 			outbox,
 			// SAFETY: no arguments, no failure modes — the process's own ids
 			uid: unsafe { libc::getuid() },
@@ -267,7 +267,7 @@ impl DacruFs {
 	/// A dock entry's attributes. The perms say what the room enforces:
 	/// the room takes new files (0755), a record's bytes never change
 	/// (0444) — the kernel refuses a rewrite before we even see it.
-	fn media_attr(&self, meta: hosts::Meta) -> FileAttr {
+	fn kurji_attr(&self, meta: hosts::Meta) -> FileAttr {
 		let mut attr = self.hosts_attr(meta);
 		attr.perm = if meta.is_dir { 0o755 } else { 0o444 };
 		attr
@@ -322,10 +322,10 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
-		if parent.0 == ROOT_INO && name == media::MEDIA_NAME {
-			let meta = self.media.lock().unwrap().attr(media::MEDIA_ROOT_INO);
+		if parent.0 == ROOT_INO && name == kurji::KURJI_NAME {
+			let meta = self.kurji.lock().unwrap().attr(kurji::KURJI_ROOT_INO);
 			match meta {
-				Ok(meta) => reply.entry(&TTL, &self.media_attr(meta), Generation(0)),
+				Ok(meta) => reply.entry(&TTL, &self.kurji_attr(meta), Generation(0)),
 				Err(errno) => reply.error(Errno::from_i32(errno)),
 			}
 			return;
@@ -366,7 +366,7 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
-		if media::in_room(parent.0) {
+		if kurji::in_room(parent.0) {
 			// `kurji/`'s own top level also carries the facet rooms
 			// (`by-date/`, `by-kind/`, …) and, past those, the asker's own
 			// views (docs/kurji.md seam 4) — the fallback chain: a real
@@ -374,7 +374,7 @@ impl Filesystem for DacruFs {
 			// wins over a same-named view.
 			// Each rung is *bound* before it is matched on. A guard taken in
 			// a `match` scrutinee lives as long as the whole `match`, so
-			// `match self.media.lock()… { … self.media.lock() … }` is a
+			// `match self.kurji.lock()… { … self.kurji.lock() … }` is a
 			// thread deadlocking against itself on a mutex that is not
 			// reentrant — and fuser dispatches on one thread, so it takes
 			// the whole mount with it, for every process, until it is
@@ -382,17 +382,17 @@ impl Filesystem for DacruFs {
 			// facet rooms, then the kernel looks each one up, and every one
 			// of them misses the flat room and falls to this arm. The same
 			// footgun is dodged the same way at the tree room's readdir.
-			let found = self.media.lock().unwrap().lookup(parent.0, name);
+			let found = self.kurji.lock().unwrap().lookup(parent.0, name);
 			match found {
-				Ok(meta) => reply.entry(&TTL, &self.media_attr(meta), Generation(0)),
-				Err(libc::ENOENT) if parent.0 == media::MEDIA_ROOT_INO => {
+				Ok(meta) => reply.entry(&TTL, &self.kurji_attr(meta), Generation(0)),
+				Err(libc::ENOENT) if parent.0 == kurji::KURJI_ROOT_INO => {
 					let room = self.facets.lock().unwrap().lookup_room(name);
 					match room {
 						Some(meta) => reply.entry(&TTL, &self.hosts_attr(meta), Generation(0)),
 						None => {
-							let view = self.media.lock().unwrap().root_view_lookup(name);
+							let view = self.kurji.lock().unwrap().root_view_lookup(name);
 							match view {
-								Ok(meta) => reply.entry(&TTL, &self.media_attr(meta), Generation(0)),
+								Ok(meta) => reply.entry(&TTL, &self.kurji_attr(meta), Generation(0)),
 								Err(errno) => reply.error(Errno::from_i32(errno)),
 							}
 						},
@@ -454,9 +454,9 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
-		if media::in_room(ino.0) {
-			match self.media.lock().unwrap().attr(ino.0) {
-				Ok(meta) => reply.attr(&TTL, &self.media_attr(meta)),
+		if kurji::in_room(ino.0) {
+			match self.kurji.lock().unwrap().attr(ino.0) {
+				Ok(meta) => reply.attr(&TTL, &self.kurji_attr(meta)),
 				Err(errno) => reply.error(Errno::from_i32(errno)),
 			}
 			return;
@@ -508,11 +508,11 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
-		if media::in_room(ino.0) {
+		if kurji::in_room(ino.0) {
 			// Same rule as the tree room's, one notch stricter: a truncate
 			// belongs to a birth's open buffer, and a record's bytes are
 			// nobody's to resize
-			let mut room = self.media.lock().unwrap();
+			let mut room = self.kurji.lock().unwrap();
 			if let Some(size) = size
 				&& let Err(errno) = room.truncate(ino.0, size)
 			{
@@ -520,7 +520,7 @@ impl Filesystem for DacruFs {
 				return;
 			}
 			match room.attr(ino.0) {
-				Ok(meta) => reply.attr(&TTL, &self.media_attr(meta)),
+				Ok(meta) => reply.attr(&TTL, &self.kurji_attr(meta)),
 				Err(errno) => reply.error(Errno::from_i32(errno)),
 			}
 			return;
@@ -562,10 +562,10 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::EINVAL);
 			return;
 		};
-		if media::in_room(parent.0) {
+		if kurji::in_room(parent.0) {
 			// A birth, same as create — it commits on the last close
-			match self.media.lock().unwrap().create(parent.0, name) {
-				Ok(meta) => reply.entry(&TTL, &self.media_attr(meta), Generation(0)),
+			match self.kurji.lock().unwrap().create(parent.0, name) {
+				Ok(meta) => reply.entry(&TTL, &self.kurji_attr(meta), Generation(0)),
 				Err(errno) => reply.error(Errno::from_i32(errno)),
 			}
 			return;
@@ -615,7 +615,7 @@ impl Filesystem for DacruFs {
 			return;
 		}
 		// Flat means flat: the counter refuses folders and so does the dock
-		if media::in_room(_parent.0) {
+		if kurji::in_room(_parent.0) {
 			reply.error(Errno::EPERM);
 			return;
 		}
@@ -655,10 +655,10 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::ENOENT);
 			return;
 		};
-		if media::in_room(parent.0) {
+		if kurji::in_room(parent.0) {
 			// Taking a photo off the counter is the gallery's own gesture,
 			// not the dock's — the dock only ever adds
-			match self.media.lock().unwrap().unlink(parent.0, name) {
+			match self.kurji.lock().unwrap().unlink(parent.0, name) {
 				Ok(()) => reply.ok(),
 				Err(errno) => reply.error(Errno::from_i32(errno)),
 			}
@@ -706,7 +706,7 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::ENOENT);
 			return;
 		};
-		if media::in_room(parent.0) {
+		if kurji::in_room(parent.0) {
 			reply.error(Errno::EPERM); // there are no dirs in a flat room
 			return;
 		}
@@ -760,15 +760,15 @@ impl Filesystem for DacruFs {
 		// view dir is the same refusal for a different reason: a view
 		// renders a query, it doesn't take a drop-in by `mv` — that's the
 		// fence's own verb (`docs/kurji.md`), not wired to this room yet.
-		if media::in_room(parent.0) || media::in_room(newparent.0) {
-			let media = self.media.lock().unwrap();
-			if media.is_view_dir(parent.0) || media.is_view_dir(newparent.0) {
+		if kurji::in_room(parent.0) || kurji::in_room(newparent.0) {
+			let kurji = self.kurji.lock().unwrap();
+			if kurji.is_view_dir(parent.0) || kurji.is_view_dir(newparent.0) {
 				log::info!(
 					"dock: a view renders a query — it doesn't take a drop-in by `mv` yet. \
 					 Move the file in your own tree; the view picks it up if it matches."
 				);
 			}
-			drop(media);
+			drop(kurji);
 			reply.error(Errno::EPERM);
 			return;
 		}
@@ -863,14 +863,14 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::EINVAL);
 			return;
 		};
-		// Dropping a file into media/ is a birth too: buffered now, spooled
+		// Dropping a file into kurji/ is a birth too: buffered now, spooled
 		// + journaled on the last close, and posted to the gallery's own
 		// upload door from there
-		if media::in_room(parent.0) {
-			match self.media.lock().unwrap().create(parent.0, name) {
+		if kurji::in_room(parent.0) {
+			match self.kurji.lock().unwrap().create(parent.0, name) {
 				Ok(meta) => reply.created(
 					&TTL,
-					&self.media_attr(meta),
+					&self.kurji_attr(meta),
 					Generation(0),
 					FileHandle(0),
 					FopenFlags::empty(),
@@ -958,12 +958,12 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
-		if media::in_room(ino.0) {
+		if kurji::in_room(ino.0) {
 			let f = flags.0;
 			let write = (f & libc::O_ACCMODE) != libc::O_RDONLY
 				|| f & (libc::O_TRUNC | libc::O_APPEND) != 0;
 			let trunc = f & libc::O_TRUNC != 0;
-			match self.media.lock().unwrap().open(ino.0, write, trunc) {
+			match self.kurji.lock().unwrap().open(ino.0, write, trunc) {
 				Ok(()) => reply.opened(FileHandle(0), FopenFlags::empty()),
 				Err(errno) => reply.error(Errno::from_i32(errno)),
 			}
@@ -1016,8 +1016,8 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
-		if media::in_room(ino.0) {
-			match self.media.lock().unwrap().read(ino.0, offset, size) {
+		if kurji::in_room(ino.0) {
+			match self.kurji.lock().unwrap().read(ino.0, offset, size) {
 				Ok(bytes) => reply.data(&bytes),
 				Err(errno) => reply.error(Errno::from_i32(errno)),
 			}
@@ -1049,8 +1049,8 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::EROFS);
 			return;
 		}
-		if media::in_room(ino.0) {
-			match self.media.lock().unwrap().write(ino.0, offset, data) {
+		if kurji::in_room(ino.0) {
+			match self.kurji.lock().unwrap().write(ino.0, offset, data) {
 				Ok(n) => reply.written(n),
 				Err(errno) => reply.error(Errno::from_i32(errno)),
 			}
@@ -1098,7 +1098,7 @@ impl Filesystem for DacruFs {
 			reply.ok();
 			return;
 		}
-		if canon::in_room(ino.0) || media::in_room(ino.0) {
+		if canon::in_room(ino.0) || kurji::in_room(ino.0) {
 			// The buffer is already on its way to the spool at release; an
 			// fsync mid-write has nothing durable to add yet
 			reply.ok();
@@ -1128,9 +1128,9 @@ impl Filesystem for DacruFs {
 			reply.ok();
 			return;
 		}
-		if media::in_room(ino.0) {
+		if kurji::in_room(ino.0) {
 			// The last close is the commit: spool, journal, drain
-			match self.media.lock().unwrap().release(ino.0) {
+			match self.kurji.lock().unwrap().release(ino.0) {
 				Ok(()) => reply.ok(),
 				Err(errno) => reply.error(Errno::from_i32(errno)),
 			}
@@ -1159,14 +1159,14 @@ impl Filesystem for DacruFs {
 		if hosts::in_room(ino.0)
 			|| canon::in_room(ino.0)
 			|| facets::in_room(ino.0)
-			|| media::in_room(ino.0)
+			|| kurji::in_room(ino.0)
 		{
 			let listed = if hosts::in_room(ino.0) {
 				self.hosts.lock().unwrap().readdir(ino.0)
 			} else if canon::in_room(ino.0) {
 				self.tree.lock().unwrap().readdir(ino.0)
-			} else if media::in_room(ino.0) {
-				self.media.lock().unwrap().readdir(ino.0)
+			} else if kurji::in_room(ino.0) {
+				self.kurji.lock().unwrap().readdir(ino.0)
 			} else {
 				self.facets.lock().unwrap().readdir(ino.0)
 			};
@@ -1184,7 +1184,7 @@ impl Filesystem for DacruFs {
 			// exactly one view — its content blended straight in (the
 			// single-view collapse). A record's own name always wins a
 			// same-named facet room or view.
-			if ino.0 == media::MEDIA_ROOT_INO {
+			if ino.0 == kurji::KURJI_ROOT_INO {
 				let mut have: HashSet<String> = rows.iter().map(|e| e.name.clone()).collect();
 				for room in self.facets.lock().unwrap().rooms() {
 					if !have.contains(&room.name) {
@@ -1192,7 +1192,7 @@ impl Filesystem for DacruFs {
 						rows.push(room);
 					}
 				}
-				match self.media.lock().unwrap().root_view_rows() {
+				match self.kurji.lock().unwrap().root_view_rows() {
 					Ok(extra) => {
 						for row in extra {
 							if !have.contains(&row.name) {
@@ -1282,9 +1282,9 @@ impl Filesystem for DacruFs {
 			at_root.then(|| (CHUNKS_INO, FileType::Directory, CHUNKS_NAME.to_string()));
 		let media_row = at_root.then(|| {
 			(
-				media::MEDIA_ROOT_INO,
+				kurji::KURJI_ROOT_INO,
 				FileType::Directory,
-				media::MEDIA_NAME.to_string(),
+				kurji::KURJI_NAME.to_string(),
 			)
 		});
 		// …and, past the four doors, the user's own tree — the `tree/`
@@ -1400,8 +1400,8 @@ impl Filesystem for DacruFs {
 			}
 			return;
 		}
-		if media::in_room(ino.0) {
-			let room = self.media.lock().unwrap();
+		if kurji::in_room(ino.0) {
+			let room = self.kurji.lock().unwrap();
 			match name.to_str() {
 				// The badge is the record's own id — the one the gallery
 				// shows, and the one `dacru pin` takes
@@ -1484,8 +1484,8 @@ impl Filesystem for DacruFs {
 			xattr_reply(reply, size, names.as_bytes());
 			return;
 		}
-		if media::in_room(ino.0) {
-			let room = self.media.lock().unwrap();
+		if kurji::in_room(ino.0) {
+			let room = self.kurji.lock().unwrap();
 			let mut names = String::new();
 			if room.id_of(ino.0).is_some() {
 				names.push_str(XATTR_ID);
@@ -1584,7 +1584,7 @@ mod tests {
 	///
 	/// This shipped. `readdir(kurji/)` names the facet rooms, the kernel
 	/// then looks each one up, every one misses the flat room, and the miss
-	/// arm re-locked `media` — so `ls -l kurji/` wedged the mount.
+	/// arm re-locked `kurji` — so `ls -l kurji/` wedged the mount.
 	///
 	/// Scanned from the source rather than exercised: driving `lookup`
 	/// needs a real kernel mount, since `ReplyEntry` has no constructor

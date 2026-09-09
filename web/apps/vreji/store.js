@@ -515,9 +515,9 @@ async function gather_history() {
 			period: 3600,
 			from: now - 30 * DAY,
 		}),
-		// What's taking the space — media's door, admins only. A refusal or a
+		// What's taking the space — kurji's door, admins only. A refusal or a
 		// silence just means the piece doesn't render, like every other piece.
-		fetchE(`${door_of("media")}/breakdown`)
+		fetchE(`${door_of("kurji")}/breakdown`)
 			.then((v) => v.json())
 			.catch(() => null),
 	]);
@@ -539,7 +539,7 @@ async function gather_history() {
 export const SPACE_CAP = 4;
 
 /**
- * What's taking the space: media's breakdown plus the backup pool, shaped
+ * What's taking the space: kurji's breakdown plus the backup pool, shaped
  * for a sentence and a folded table. `null` when there's nothing to say —
  * the piece renders only when its data exists, like its neighbours.
  */

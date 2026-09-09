@@ -16,7 +16,7 @@
 //!   record patch as the date ladder's hand-set rung. Google's timestamp
 //!   is what *your old library believed*, corrected by hand over the
 //!   years, and it has to outlive whatever the bytes' EXIF says — `told`
-//!   is the one rung nothing below can overwrite (`media/src/db/taken.rs`).
+//!   is the one rung nothing below can overwrite (`slepau/kurji/src/db/taken.rs`).
 //! - **the re-run is harmless** — media dedups on content (`by_hash`), so
 //!   a second run over the same tree makes no second record, and the
 //!   have-protocol keeps the bytes home before that even comes up.
@@ -127,9 +127,9 @@ const SCAFFOLD: &[&str] = &["takeout", "google photos", "google fotos"];
 /// no home in the core yet because only the web sends it.
 const X_PATH: &str = "X-Path";
 
-/// media's record patch, where the told date lands. `POST` has
+/// kurji's record patch, where the told date lands. `POST` has
 /// [`conn::MEDIA_POST`]; this door is a PATCH, so it is spelled here.
-fn media_patch(id: &str) -> String { format!("/media/{id}") }
+fn media_patch(id: &str) -> String { format!("/kurji/{id}") }
 
 /// A name's extension, lowercased, without the dot — `""` when it has none
 fn ext_of(name: &str) -> String {
@@ -350,7 +350,7 @@ pub(crate) struct Facts {
 	/// `photoTakenTime.timestamp` — seconds, and the only date here worth
 	/// keeping. `creationTime` is when Google's servers got the file, not
 	/// when the shutter went, so it is never read: a fabricated date is
-	/// worse than none (the ladder's own rule, `media/src/db/taken.rs`).
+	/// worse than none (the ladder's own rule, `slepau/kurji/src/db/taken.rs`).
 	pub(crate) taken: Option<i64>,
 	/// The facts Google keeps that a media record has no room for. Named
 	/// in the receipt so nobody has to diff two libraries to find out what
@@ -769,7 +769,7 @@ struct Dated {
 }
 
 /// Attempts per request, and the first wait — [`client::batch`]'s shape,
-/// plus 429: media's own door has no per-ip limit today, but a bulk
+/// plus 429: kurji's own door has no per-ip limit today, but a bulk
 /// import is exactly the traffic that earns one, and waiting is the right
 /// answer to being asked to slow down. A 4xx that isn't 429 is an answer,
 /// not weather.
@@ -881,7 +881,7 @@ pub(crate) fn date_needed(want: Option<i64>, on_record: Option<i64>) -> bool {
 }
 
 /// The album's copy of a photo goes first. Google files the same bytes in
-/// an album *and* in a year bucket, and media's dedup keeps whichever
+/// an album *and* in a year bucket, and kurji's dedup keeps whichever
 /// record got there first — including its `arrival.path`. So the copy
 /// that knows its album leads, and a dated copy leads an undated one.
 fn priority(photo: &Photo) -> (bool, bool, &str) {
@@ -1674,7 +1674,7 @@ mod tests {
 
 	// ── a node, faked ─────────────────────────────────────────────────────
 
-	/// Close enough to media's doors where it matters: `have` answers off
+	/// Close enough to kurji's doors where it matters: `have` answers off
 	/// the record index, the upload door dedups on the blake3 of the bytes
 	/// and answers with the record it *already had* (`by_hash`), and the
 	/// record patch sets the told date. Every request is kept, so a test
@@ -1741,7 +1741,7 @@ mod tests {
 				self.batches.insert(batch.clone());
 			}
 			match (method, path) {
-				("POST", "/media/ingest/have") => {
+				("POST", "/kurji/ingest/have") => {
 					let v: serde_json::Value = serde_json::from_slice(body).unwrap();
 					let missing: Vec<&str> = v["hashes"]
 						.as_array()
@@ -1752,7 +1752,7 @@ mod tests {
 						.collect();
 					(200, serde_json::json!({ "missing": missing }).to_string())
 				},
-				("POST", "/media/media") => {
+				("POST", "/kurji/kurji") => {
 					let hash = blake3::hash(body).to_hex().to_string();
 					if let Some(had) = self.by_hash.get(&hash) {
 						return (200, had.json());
@@ -1773,9 +1773,9 @@ mod tests {
 					self.by_hash.insert(hash, record);
 					(200, json)
 				},
-				("PATCH", p) if p.starts_with("/media/") => {
+				("PATCH", p) if p.starts_with("/kurji/") => {
 					let v: serde_json::Value = serde_json::from_slice(body).unwrap();
-					let Some(hash) = self.by_id.get(&p["/media/".len()..]).cloned() else {
+					let Some(hash) = self.by_id.get(&p["/kurji/".len()..]).cloned() else {
 						return (404, "no such record".into());
 					};
 					let record = self.by_hash.get_mut(&hash).unwrap();
@@ -2025,7 +2025,7 @@ mod tests {
 		assert_eq!(run(&data, &fixture()), 0, "the second run finishes clean");
 		assert_eq!(
 			node.asks()[first..],
-			["POST /media/ingest/have"],
+			["POST /kurji/ingest/have"],
 			"the have-check, and not one byte after it"
 		);
 		assert_eq!(

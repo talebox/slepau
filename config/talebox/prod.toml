@@ -16,19 +16,23 @@ CHUNK_DB_PATH="node/chunk.db.json"
 CHUNK_CACHE_PATH="node/chunk.cache.json"
 CHUNK_DB_BACKUP_FOLDER="node/chunk_back"
 
-MEDIA_SOCKET="0.0.0.0:4003"
-MEDIA_DB_PATH="node/media.db.json"
-MEDIA_CACHE_PATH="node/media.cache.json"
-MEDIA_DB_BACKUP_FOLDER="node/media_back"
-MEDIA_MEDIA_FOLDER="node/media"
-MEDIA_CACHE_FOLDER="node/media_cache"
+# kurji (`media` until the K5 rename). The *names* carry the new prefix;
+# the *values* still say `media`, and must: `pool_dataset` is derived from
+# DB_PATH's filename, so a renamed path would orphan every sealed head an
+# existing box holds and boot it on a fresh, empty spine.
+KURJI_SOCKET="0.0.0.0:4003"
+KURJI_DB_PATH="node/media.db.json"
+KURJI_CACHE_PATH="node/media.cache.json"
+KURJI_DB_BACKUP_FOLDER="node/media_back"
+KURJI_MEDIA_FOLDER="node/media"
+KURJI_CACHE_FOLDER="node/media_cache"
 
 VREJI_SOCKET="0.0.0.0:4004"
 
 # Optional but front-routed (config/routes.toml [front].slepau): the door
 # proxies /lanli/* and /progra/* to these sockets, so they must be set
 # even on a box that doesn't carry them — unset, Conf's default is :4000,
-# which is the door itself. Both find media through the bare MEDIA_SOCKET.
+# which is the door itself. Both find kurji through the bare KURJI_SOCKET.
 LANLI_SOCKET="0.0.0.0:4009"
 LANLI_DB_PATH="node/lanli.db.json"
 LANLI_CACHE_PATH="node/lanli.cache.json"
@@ -50,8 +54,8 @@ TAVLA_DATA_FOLDER="node/tavla"
 TAVLA_UPSTREAM_URL="http://tarak:8079"
 TAVLA_UPSTREAM_SMALL_URL="http://rubendpc:8078"
 TAVLA_IMAGE_GEN_URL="http://rubendpc:8188"
-# Generated images land in media as the asking user's records; tavla finds
-# media through the bare MEDIA_SOCKET above, like chunk's claims poster.
+# Generated images land in kurji as the asking user's records; tavla finds
+# kurji through the bare KURJI_SOCKET above, like chunk's claims poster.
 
 # One pool, one activity log, one gossip spool, one box. Relative to the
 # folder the box runs from, the way every other path here is.

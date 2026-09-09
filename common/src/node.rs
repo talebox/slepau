@@ -432,7 +432,7 @@ pub trait Intake: Send + Sync {
 	/// **The default refuses.** A service that has never thought about read
 	/// rights must not have its campers' writes handed to a pocket because
 	/// nobody got round to implementing this — and today `chunk` is the only
-	/// slepau with per-resource rights to check at all (media checks sharing
+	/// slepau with per-resource rights to check at all (kurji checks sharing
 	/// inline per endpoint; auth, vreji and zarci are capability-gated). A
 	/// permissive default would be a leak that compiles.
 	///
@@ -709,7 +709,7 @@ impl Plane {
 	/// matching per connection, so nobody else's session is touched.
 	///
 	/// Every service, not one, because a token carries a username and nothing
-	/// else: a revoked name is revoked at chunk, media and samn alike, and
+	/// else: a revoked name is revoked at chunk, kurji and samn alike, and
 	/// picking a subset here would mean guessing which app the phone in
 	/// somebody's pocket has open.
 	pub fn close_sessions(&self, users: HashSet<String>) {

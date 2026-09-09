@@ -1,6 +1,6 @@
 //! The doors. All of them are a logged-in user's — repos are somebody's,
 //! and whether one exists here is its owner's business (404, never 403,
-//! for everyone else — media's doctrine, inherited).
+//! for everyone else — kurji's doctrine, inherited).
 
 use std::collections::BTreeMap;
 
@@ -256,7 +256,7 @@ async fn push(
 	let Some(anchor) = anchor else {
 		return Err((
 			StatusCode::SERVICE_UNAVAILABLE,
-			"Your box has no media service — bundles have nowhere to live.".into(),
+			"Your box has no kurji — bundles have nowhere to live.".into(),
 		));
 	};
 	let Some(token) = auth_cookie(headers) else {
@@ -328,7 +328,7 @@ pub async fn bundle_get(
 	let Some(anchor) = anchor else {
 		return Err((
 			StatusCode::SERVICE_UNAVAILABLE,
-			"Your box has no media service — the bundle's bytes live there.".into(),
+			"Your box has no kurji — the bundle's bytes live there.".into(),
 		));
 	};
 	let Some(token) = auth_cookie(&headers) else {

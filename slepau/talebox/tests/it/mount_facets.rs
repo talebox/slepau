@@ -1,21 +1,21 @@
 //! **The views, live under `kurji/`** (docs/anchor.md M4 "the mount",
 //! docs/kurji.md seam 4): a real kurji view — membership + layout,
 //! `docs/kurji.md`'s own unit of organization — rendered kernel-free
-//! through `dacru::media::MediaRoom`'s views tier, the way `kurji/`'s own
+//! through `dacru::kurji::KurjiRoom`'s views tier, the way `kurji/`'s own
 //! fallback chain reaches it (`dacru/src/fs.rs`: a real record's name
 //! wins, then a facet room's, then a view's). lanli's older derived
 //! views (`by-date`, `by-kind`, `docs/lanli.md`'s "the doors keep their
 //! names for now") render beside it off `dacru::facets::FacetRooms`, the
 //! same split every mount suite uses (the fuser glue above this surface
 //! is one `if` per syscall) — and a leaf faulting its bytes in through
-//! the shared blob cache off media's real blob door.
+//! the shared blob cache off kurji's real blob door.
 //!
 //! The other half of the gate is the graceful path: **lanli absent means
 //! its rooms are absent and nothing else changes.** The librarian is
 //! killed mid-test and a fresh session finds no facet rooms, no error —
 //! while the hosts room beside it keeps reading the very same attic, and
 //! — the honesty rule at the filesystem layer (`docs/kurji.md`,
-//! "Honesty") — a kurji view built on media's own facts (kind, arrival,
+//! "Honesty") — a kurji view built on kurji's own facts (kind, arrival,
 //! date) needs no librarian at all: it renders on, lanli or no lanli,
 //! because kurji keeps the records and only a meaning filter (label,
 //! person, event, text) would ever need a placard.
@@ -30,7 +30,7 @@ use client::blobs::BlobCache;
 use dacru::{
 	facets::{FacetRooms, NodeFacets},
 	hosts::{HOSTS_ROOT_INO, HostsRoom},
-	media::MediaRoom,
+	kurji::KurjiRoom,
 };
 use serde_json::json;
 
@@ -61,19 +61,19 @@ fn rooms_at(box_: &Node, cookie: &str, cache: Arc<Mutex<BlobCache>>) -> FacetRoo
 }
 
 /// A media room over the shared cache, exactly the shape `mount()`
-/// assembles: one courier of its own, dialing media's real `/media/stream`
+/// assembles: one courier of its own, dialing kurji's real `/kurji/stream`
 /// (`door_config`, the same door the flat counter and the views tier both
 /// ride). `data` is a scratch dir of its own for the dock's journal/spool
 /// — unused by this suite (nothing here drops a file into the counter),
-/// kept only because `MediaRoom::new` needs somewhere to put it.
+/// kept only because `KurjiRoom::new` needs somewhere to put it.
 fn media_room_at(
 	box_: &Node,
 	cookie: &str,
 	cache: Arc<Mutex<BlobCache>>,
 	data: &std::path::Path,
-) -> MediaRoom {
+) -> KurjiRoom {
 	fs::create_dir_all(data).unwrap();
-	MediaRoom::new(
+	KurjiRoom::new(
 		door_config(box_),
 		Some(node::token_of(cookie).into()),
 		cache,
@@ -106,12 +106,12 @@ fn the_rooms_render_lanlis_views_and_vanish_gracefully_without_it() {
 	assert!(ok, "the ingest finishes clean:\n{out}");
 
 	// A real kurji view — membership + layout, the doc's own unit of
-	// organization — over media's own real door. `kind: image` is
+	// organization — over kurji's own real door. `kind: image` is
 	// `Filter::is_local`: media judges it off the probe alone, no lanli
 	// round trip, so this view's own rendering below never depends on the
 	// librarian being alive at all.
 	let (status, created) = request(
-		box_.ports.media,
+		box_.ports.kurji,
 		"POST",
 		"/views",
 		Some(
@@ -222,8 +222,8 @@ fn the_rooms_render_lanlis_views_and_vanish_gracefully_without_it() {
 	.expect("the view's content lands");
 	// Just the one real member beside the view's own two synthetic files
 	// (`.librarian`, `.status`) — anchor-ingested content wears no name of
-	// its own in media's counter (that's lanli's own provenance knowledge,
-	// not media's `Media.name`), so `NameScheme::Given` renders it by id;
+	// its own in kurji's counter (that's lanli's own provenance knowledge,
+	// not kurji's `Media.name`), so `NameScheme::Given` renders it by id;
 	// the point here is the *content*, proven by the open below, not the
 	// dirname an unnamed record happens to wear.
 	let real: Vec<&dacru::hosts::Entry> = members
@@ -270,7 +270,7 @@ fn the_rooms_render_lanlis_views_and_vanish_gracefully_without_it() {
 	// **The honesty rule at the filesystem layer** (`docs/kurji.md`,
 	// "Honesty"): kurji's own view never needed a librarian to begin
 	// with, so it renders on exactly as before — a `kind` filter is
-	// media's own fact, never a placard lanli would have to write.
+	// kurji's own fact, never a placard lanli would have to write.
 	let mut still =
 		media_room_at(&box_, &cookie, cache.clone(), &scratch.join("media_room_2"));
 	let still_root = poll(SETTLE, Duration::from_millis(300), || {

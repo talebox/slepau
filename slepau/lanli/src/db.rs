@@ -2,10 +2,10 @@
 //!
 //! - **`facts`** — the deterministic tier's output, one row per unique
 //!   content, keyed by the full blake3 (lowercase hex, the same address
-//!   media's blob store uses). Dedup already matched the second machine's
+//!   kurji's blob store uses). Dedup already matched the second machine's
 //!   files to content the first machine judged, so a hash-keyed row
 //!   transfers across machines, hosts trees and renames for free.
-//!   `name`/`entry`/`media` are denormalized from media's tree at
+//!   `name`/`entry`/`media` are denormalized from kurji's tree at
 //!   derivation time and healed on the next sweep.
 //! - **`judgments`** — the model-output cache, keyed by the input's hash:
 //!   tier 2 rows under blake3(prompt-version ‖ canonical listing), tier
@@ -71,33 +71,33 @@ pub struct Facts {
 	pub pixels: u64,
 	/// Nanoseconds since epoch, as the source machine reported it.
 	pub mtime: u64,
-	/// Who may see this content in a facet answer — media's owners,
+	/// Who may see this content in a facet answer — kurji's owners,
 	/// denormalized. The scoping invariant's join key.
 	#[serde(skip_serializing_if = "BTreeSet::is_empty")]
 	pub owners: BTreeSet<String>,
 	/// Provenance: the rule names that fired.
 	#[serde(skip_serializing_if = "Vec::is_empty")]
 	pub rules: Vec<String>,
-	/// media's record creation, seconds — the look's "newest first".
+	/// kurji's record creation, seconds — the look's "newest first".
 	#[serde(skip_serializing_if = "is_zero")]
 	pub created: u64,
-	/// media's `kept` tier (the attic's bulk) — the look takes curated
+	/// kurji's `kept` tier (the attic's bulk) — the look takes curated
 	/// content first.
 	#[serde(skip_serializing_if = "is_false")]
 	pub kept: bool,
 	/// How it arrived — `drop` (a person, by hand) or `ingest` — and the
-	/// drop it came with (media's `X-Batch`): what "came in together"
+	/// drop it came with (kurji's `X-Batch`): what "came in together"
 	/// means. Empty on records from before the stamp; the clock stands in.
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub arrived: String,
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub drop: String,
-	/// The folder inside the drop, when a whole folder was dropped (media's
+	/// The folder inside the drop, when a whole folder was dropped (kurji's
 	/// `X-Path`, sanitized): a drop is a directory without a path, and this
 	/// is the path it has after all.
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub drop_path: String,
-	/// The ingest run this arrived with (media's `X-Batch`, dacru's stamp,
+	/// The ingest run this arrived with (kurji's `X-Batch`, dacru's stamp,
 	/// `ingest_<ts>_<rand>`) when `arrived == "ingest"` — the arrivals
 	/// shelf's own unit (`crate::arrivals`, seam 7), distinct from the
 	/// directory, which stays the judgment unit (`crate::groups`). Empty on
@@ -129,10 +129,10 @@ pub struct Facts {
 	/// photo, screenshot, document, scan, art, other — what the model saw.
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub look_kind: String,
-	/// The probe's 64-bit dHash (media's `FactsRow::phash`, ask #5) — the
+	/// The probe's 64-bit dHash (kurji's `FactsRow::phash`, ask #5) — the
 	/// Hamming rung's whole input (`crate::clusters`, seam 8). `None` for
 	/// anything with no raster to hash, or probed before the field existed;
-	/// never retried forever, same story as media's own `phash_read`.
+	/// never retried forever, same story as kurji's own `phash_read`.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub phash: Option<u64>,
 }
@@ -978,17 +978,35 @@ impl DB {
 	/// so a burst of twelve reads as one row there. Folding is a render,
 	/// never a hiding: every member still answers its own `kind/…`, its
 	/// own `dups/<cluster>/` listing, and `/about?b3=` regardless.
+	///
+	/// And a member only ever folds into a row that actually stands **in
+	/// its own place**: the representative has to sit in the very same
+	/// `date/<year>/<month>` cell, and its owners have to cover the
+	/// member's. Otherwise the fold is a hiding after all — two
+	/// `IMG_1234.jpg` years apart would empty one month to fill another,
+	/// an undated representative would take its whole cluster off the
+	/// timeline, and a housemate's photo would stand in for one they
+	/// can't see.
 	pub fn rebuild_index(&mut self) {
 		self.index.clear();
-		let folded: BTreeSet<&B3> = self
+		// b3 → the cluster representative it folds under, if any
+		let folded: BTreeMap<&B3, &B3> = self
 			.clusters
 			.values()
 			.filter(|members| members.len() > 1)
-			.flat_map(|members| members.iter().skip(1))
+			.flat_map(|members| {
+				let rep = members.first().expect("len > 1");
+				members.iter().skip(1).map(move |b3| (b3, rep))
+			})
 			.collect();
 		for (b3, facts) in &self.facts {
 			for key in Self::keys_of(facts) {
-				if key.starts_with("date/") && folded.contains(b3) {
+				if key.starts_with("date/")
+					&& folded.get(b3).is_some_and(|rep| {
+						self.facts.get(*rep).is_some_and(|r| {
+							Self::keys_of(r).contains(&key) && facts.owners.is_subset(&r.owners)
+						})
+					}) {
 					continue;
 				}
 				self.index.entry(key).or_default().insert(b3.clone());
@@ -1250,7 +1268,7 @@ pub struct GroupAnswer {
 	pub text: String,
 	pub by: String,
 	pub when: u64,
-	/// A receipt's undo: media's journal seqs, and the ops that clear
+	/// A receipt's undo: kurji's journal seqs, and the ops that clear
 	/// what else it set.
 	#[serde(skip_serializing_if = "Vec::is_empty")]
 	pub seqs: Vec<u64>,
@@ -1575,6 +1593,76 @@ mod tests {
 		for b3 in &members {
 			assert!(db.get(b3).is_some(), "{b3}: still a row in facts");
 		}
+	}
+
+	/// `docs/lanli.md`, seam 8: **"folding is a render, never a hiding"**.
+	/// A member only folds into a row that stands *in its own place* — the
+	/// same `date/…` cell, under a representative its owner can actually
+	/// see. Two cameras both emit `IMG_1234.jpg`; the stem rung used to
+	/// union the two people's photos into one cluster, and the
+	/// hash-smaller one then took the other's photo off their timeline
+	/// with no row left to find it by.
+	#[test]
+	fn a_fold_never_takes_a_photo_off_its_own_owners_timeline() {
+		let mut db = DB::default();
+		let mut new = BTreeMap::new();
+		let (hers, his) = ("aa".repeat(32), "bb".repeat(32));
+		new.insert(hers.clone(), photo("IMG_1234.jpg", "id_a", "anna"));
+		new.insert(his.clone(), photo("IMG_1234.jpg", "id_b", "bob"));
+		db.replace_facts(new);
+		assert!(db.set_clusters(vec![[hers, his].into()]));
+
+		for (owner, media) in [("anna", "id_a"), ("bob", "id_b")] {
+			let july = db.facet(owner, "date/2019/07").unwrap();
+			assert_eq!(
+				july["files"].as_array().unwrap().len(),
+				1,
+				"{owner} kept their own July: {july}"
+			);
+			assert_eq!(july["files"][0]["media"], media, "{owner}");
+		}
+	}
+
+	/// Two different `IMG_1234.jpg` a month apart are one cluster by name
+	/// alone — and each month keeps its own row. A fold is one row where
+	/// twelve stood, never one month emptied to fill another.
+	#[test]
+	fn a_fold_never_empties_one_month_to_fill_another() {
+		let mut db = DB::default();
+		let mut new = BTreeMap::new();
+		let (july, august) = ("aa".repeat(32), "bb".repeat(32));
+		new.insert(july.clone(), photo("IMG_1234.jpg", "id_a", "anna"));
+		let mut later = photo("IMG_1234.jpg", "id_b", "anna");
+		later.date = JULY4 + 40 * 24 * 3600;
+		new.insert(august.clone(), later);
+		db.replace_facts(new);
+		assert!(db.set_clusters(vec![[july, august].into()]));
+
+		for key in ["date/2019/07", "date/2019/08"] {
+			let cell = db.facet("anna", key).unwrap();
+			assert_eq!(cell["files"].as_array().unwrap().len(), 1, "{key}: {cell}");
+		}
+	}
+
+	/// An mtime dates nothing (`keys_of`), so a representative dated only
+	/// by one sits in no `date/…` cell at all — folding into it would be
+	/// folding into nothing, and the whole cluster would leave the
+	/// timeline together.
+	#[test]
+	fn an_undated_representative_never_takes_its_cluster_off_the_timeline() {
+		let mut db = DB::default();
+		let mut new = BTreeMap::new();
+		let (rep, dated) = ("aa".repeat(32), "bb".repeat(32));
+		let mut undated = photo("IMG_1234.jpg", "id_a", "anna");
+		undated.source = DateSource::Mtime;
+		new.insert(rep.clone(), undated);
+		new.insert(dated.clone(), photo("IMG_1234.jpg", "id_b", "anna"));
+		db.replace_facts(new);
+		assert!(db.set_clusters(vec![[rep, dated].into()]));
+
+		let july = db.facet("anna", "date/2019/07").unwrap();
+		assert_eq!(july["files"].as_array().unwrap().len(), 1, "{july}");
+		assert_eq!(july["files"][0]["media"], "id_b");
 	}
 
 	/// A cluster of one member (nothing near it after all) folds nothing —

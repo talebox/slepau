@@ -24,7 +24,7 @@
 #   node           the one binary carries this slepau: the lanes' env tables
 #                  (stack.nu's `node_service_env`) are built from this marker
 #   root_redirect  `/` bounces here instead of proxying (samn, vreji)
-#   media          this host also routes media (its app embeds photos)
+#   kurji          this host also routes kurji (its app embeds photos)
 #   optional       only present behind a cargo feature; kept off the front
 #                  door so a missing service can't 502 the box
 #   relay          lasna's wildcard proquint server (server flavor only)
@@ -45,17 +45,22 @@ pages = { "= /" = "auth/home.html" }
 port = 4002
 node = true
 stream = true
-media = true
+kurji = true
 app = true
 pages = { "= /" = "chunk/home.html", "~ ^/preview" = "chunk/preview.html" }
 
-[slepau.media]
+[slepau.kurji]
 port = 4003
 node = true
 stream = true
 max_body = "200M"
 app = true
-pages = { "= /" = "media/home.html" }
+pages = { "= /" = "kurji/home.html" }
+# The caretaker was `media` until phase 8's rename (docs/kurji.md seam 5).
+# `/kurji/*` is the only prefix — no `/media/*` alias was kept, because a box
+# updates as one piece: its binary, its dacru and its app all move together,
+# so there is no older client left to answer. The *service* renamed; its
+# paths, its env values and its pool dataset did not.
 
 [slepau.vreji]
 port = 4004
@@ -80,7 +85,7 @@ relay = { device = 7000, client = 7001 }
 [slepau.zarci]
 port = 4007
 stream = true
-media = true
+kurji = true
 optional = true
 pages = { "= /" = "zarci/index.html", "~ ^/app" = "zarci/index.html" }
 
@@ -88,9 +93,9 @@ pages = { "= /" = "zarci/index.html", "~ ^/app" = "zarci/index.html" }
 port = 4008
 node = true
 app = true
-# The chat embeds what it makes: generated images are media records
-# (`/media/<id>`), so tavla's doors route media too.
-media = true
+# The chat embeds what it makes: generated images are kurji records
+# (`/kurji/<id>`), so tavla's doors route kurji too.
+kurji = true
 pages = { "= /" = "tavla/index.html" }
 # `/tavla/stream` carries views and pings (the sidebar, a transcript,
 # what's answering), like every other island's socket. The tokens themselves
@@ -104,7 +109,7 @@ port = 4009
 node = true
 stream = true
 # The librarian (docs/lanli.md): derivable meaning over the household's
-# bytes. Still `optional` (a cargo feature), but front-routed: the media
+# bytes. Still `optional` (a cargo feature), but front-routed: the kurji
 # island calls `/lanli/search` and `/lanli/told`, kurji's views resolve
 # their meaning filters through `/lanli/resolve`, and dacru's rooms ask
 # `/lanli/stream` — all through a front door.
@@ -125,14 +130,14 @@ root = "talebox"
 # Which slepau are routed by path here. samn and zarci are deliberately
 # absent: a route to a service the build doesn't carry is a 502, and
 # nothing always-shipped dials them. lanli and progra are the exception
-# that proves the rule: their callers ship on every box (the media
+# that proves the rule: their callers ship on every box (the kurji
 # island's filing room dials /lanli/*, dacru's ingest dials
 # /progra/repos/bundle at whatever front door login saved), so on a box
 # that doesn't carry them a 502 is the honest answer ("not here") where
 # a 404 would lie ("no such door") — and every caller already degrades:
 # the filing room shows its error line, dacru's shelf falls back to the
 # receipt with one warm line, the facet rooms just don't appear.
-slepau = ["auth", "chunk", "media", "vreji", "tavla", "lanli", "progra"]
+slepau = ["auth", "chunk", "kurji", "vreji", "tavla", "lanli", "progra"]
 # `/play` is the sandbox the design docs are settled in — the palette, the
 # chrome's motion, and the islands' motion, all under one roof. A gate, not a
 # destination: when the knobs stop moving the values land in the code and the
@@ -168,7 +173,7 @@ release = "/release/"
 x = "/x/"
 # …and where "resolves here" is asked first. The guest face, because that is
 # the one public resolver a replica can answer from while the owner is down;
-# the door knocks here, then on every other kind's face (media's `/media/`,
+# the door knocks here, then on every other kind's face (kurji's `/kurji/`,
 # `slepau/talebox/src/web/resolve.rs`), and the first that answers is the
 # page. Must be a prefix `public` above already routes, or a local `/x/`
 # would 404.

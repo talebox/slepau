@@ -836,7 +836,19 @@ by `tests/it/lanli.rs`:
     and `hear` all absent still vectors everything, embeds nothing on
     the second pass, and re-derives exactly one record after a told
     word.
-11. **People.** `docs/faces.md`, pull-only: the sidecar and `faces`
+11. **A person's word stopped being a camera's — built 2026-09-09.**
+    `smuni::rules::DateSource` gained `Told` and `Input` gained
+    `taken_told`; precedence is now **told > EXIF > name > mtime**, with
+    `R_TOLD_DATE` riding the verdict. Both rungs used to arrive on the
+    one `taken` field and both came out stamped `exif`, so a date
+    somebody typed was indistinguishable from one the box read off the
+    bytes — and only one of those can be argued with. Nothing else
+    moves: a told date still files under `date/<year>/<month>` and still
+    satisfies `confident()`, because every other reader asks only
+    whether the source beats mtime. The canonical listing prints `told`
+    where it printed `exif`, which does change what a judgment is asked
+    about a group holding one.
+12. **People.** `docs/faces.md`, pull-only: the sidecar and `faces`
     on kurji (ask #6), the cluster pass, `by-person/`, naming by
     rename or field. Gate: forty faces of one person become one
     shelf; "that's Rosa" via either verb; "forget this face" empties

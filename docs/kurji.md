@@ -609,6 +609,36 @@ floor above 0.170 to keep a taverna photo out and *grandma* one at or
 below 0.131 to keep a chapter in, and no number is in both — so the
 floor is coarse recall and the rank is the real answer.
 
+**10 and 11 — kurji's half, the same day.** The two halves were built
+without meeting and joined afterwards, which is where the bug the shape
+was always going to have showed up. `Filter::Near` stops being honestly
+absent — `unreadable()` narrows to `Seed::Unknown`, a seed kind a newer
+box named — and goes out as `{"near": {"seed", "threshold"?}}`, the
+`Seed` re-serialized verbatim because both sides spell it the same way.
+**It never carries a detent, and nothing on this side floors its answer
+by one either**: `Filter::floor()` answers `0.0` for a `Near`. It used to
+answer `likely`'s 0.60, and a word seed's whole population lives under
+0.34 — so every member would have been cut and the view would have read
+as an empty corpus rather than as a mismatched unit. Usually kurji sends
+no `threshold` at all and lets the seed kind decide.
+
+`Order::Closest` gets its number from `POST /lanli/closest`, asked once
+per page with no lock held, and applied as a **stable** sort over the
+membership already decided: a score for a record the view doesn't hold is
+dropped, and a member lanli says nothing about is *unranked, not last* —
+it keeps newest as its tie-break. The membership is byte-identical either
+way and a test says so. With nothing to be close to, or no librarian to
+ask, the page falls back to newest **and says so in the answer**, because
+a page that claims an order it didn't apply is a page that lies.
+
+And the one place lanli's fixed answer shape cannot carry the truth:
+`/members` answers an empty set both for "nothing is like this" and for
+"I never found the thing you pointed at". kurji draws that line itself,
+off the two namespaces it is authoritative about — its own record ids and
+its own tree — so a seed naming a file this box doesn't have is
+`complete: false` with a reason, never a zero. A word is never unaskable,
+because it is embedded rather than looked up.
+
 **What the doc didn't say, said out loud.** The vector that separates
 siblings is a *weaker* duplicate detector than a content-only one, by
 construction. A re-export that changed both its name and its folder — a

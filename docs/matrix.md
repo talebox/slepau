@@ -630,3 +630,84 @@ the harness, and the front-of-queue promise still asserted. The suite
 stands at 22 cells (one retired, one re-authored), all green; lanli's
 85 in-crate tests and the `lanli`/`mount_facets` it-suites green with
 the flipped leg.
+
+## The first real watch (2026-09-09)
+
+Not a hunt: field notes. The first real end-to-end rehearsal of the
+dacru → kurji ingest pipeline — `dacru watch` on a home directory —
+surfaced a family of large-file/streaming gaps, filed here the day
+they were found (source: the first real watch/rehearse run). Fixes are
+underway as a four-commit plan: entries marked **fix in flight** ride
+its first two (commit 1: honest failure semantics; commit 2: sliced
+blob door), the rest are **open**. Line numbers are from the tree at
+finding time — grep the quoted code, not the number.
+
+- **An oversized blob rides alone into a wall it can never pass — fix
+  in flight.** `client/src/batch.rs::split` (L124-141) gives a blob
+  past `MAX_BYTES` (128 MiB) a request of its own; nginx caps the
+  kurji plane at 200M (`config/routes.toml:56` → the rendered
+  `media.part`) and axum at 200 MiB (`slepau/kurji/src/serve.rs:341`),
+  so the request 413s on every attempt. Worse, the ordering: once the
+  first pass lands the small-file prefix, the missing set *begins*
+  with the oversized blob — from pass 2 onward zero bytes cross for
+  that folder. `an_oversize_file_rides_alone` (`client/src/batch.rs:450`)
+  codifies the ride-alone as intended and never asks whether the
+  request can land.
+- **A mid-send 4xx aborts before the tree files — content lands
+  nameless, the folder invisible — fix in flight.**
+  `dacru/src/send.rs:182`'s `?` returns before `batch::tree`
+  (send.rs:217): blobs from earlier batches get kept records with no
+  filename and no `hosts/<host>/…` entries. Nothing appears in the
+  mount; nothing records why.
+- **The watch loop retries a hopeless request identically every 60 s,
+  expensively, and status lies — fix in flight.** No backoff, no latch
+  (`dacru/src/watch.rs:285-353`); each pass re-reads the whole
+  oversized file (~1.8 GB) into RAM twice (`client/src/batch.rs:313-321`,
+  `155-175` — a ~3.6 GB RSS spike per minute). `bump_status`
+  (watch.rs:348) stamps `last_sync` even when a folder failed, so
+  `dacru status` reports a healthy watch; `watch --once` exits 0 on
+  failure (watch.rs:350-352); the 413 lands nowhere durable (the
+  receipt is written only on the Ok path, watch.rs:195); and `sent=`
+  in receipts counts planned, not crossed (send.rs:155-157).
+- **`receipt.txt` refusal lines are wiped by the next pass — fix in
+  flight.** `ingest::write_receipt` truncates via `fs::File::create`
+  (`dacru/src/ingest.rs:709`) while `send::receipt_refusals` appends
+  (send.rs:282) — a refusal recorded after the walk is erased 60 s
+  later.
+- **The progra bundle door is dead through nginx and buffers bundles
+  in RAM ×3 — open.** progra has no `max_body` in `config/routes.toml`
+  (L118-122), so nginx's default 1 MiB `client_max_body_size` applies
+  to `POST /progra/repos/bundle`; the handler takes `Bytes` whole
+  (`slepau/progra/src/ends.rs:201`), `anchor::keep` builds a full
+  multipart copy (`slepau/progra/src/anchor.rs:86,182-198`), and hop 3
+  (anchor.rs:112-118, `bytes.to_vec()`) POSTs to kurji's media door,
+  whose own handler cap is 100 MiB — so even with nginx widened, a big
+  repo bundle can't land. dacru's `RepoShelf` reads the whole bundle
+  into RAM to post it (`dacru/src/send.rs:389-416`,
+  `client/src/conn.rs:2449`).
+- **`media_post`'s handler cap (100 MiB) contradicts the plane's
+  200M — open.** `MAX_ALLOWED_MEDIA_SIZE = 100 * 1024 * 1024`
+  (`slepau/kurji/src/ends.rs:1000`, checked mid-stream at 1049-1054)
+  vs `max_body = "200M"` — the web/app drop refuses what nginx admits.
+  And `POST /kurji/kurji` carries no axum `DefaultBodyLimit` (the raw
+  `Body` extractor bypasses it): the handler check is the only ceiling
+  on a no-nginx door (app `--bundled`, a family box).
+- **nginx spools every upload to disk before kurji sees a byte —
+  open.** `proxy_request_buffering` is unset (default on) across all
+  flavors: every ingested byte is written to nginx's
+  `client_body_temp_path` (`logs/body`), read back and forwarded —
+  double disk I/O on the same disk the pool lives on. kurji's
+  receiving side streams properly (`field.chunk()` loop → temp →
+  verified land, `slepau/kurji/src/ingest.rs:171-193`), so the spool
+  buys nothing. Candidate: `proxy_request_buffering off` on the media
+  plane, emitted in `scripts/nginx.nu:493-496`.
+- **Live application databases ride the ingest and will churn the
+  pool — open.** e.g. `.local/share/opencode/opencode.db` — 4.7 GB,
+  rewritten by its app: `docs/dacru.md`'s whole-home-adoption decline
+  cites live DBs, but `watch` will carry and re-carry them on every
+  change. Candidate: a `named-app-state` rules rung (receipted like
+  caches) or a per-watch exclude.
+- **`rehearse` should warn when "would save" exceeds the node's free
+  space — open.** A first-time user pointed at a 137.6 GB save with
+  94 GB free on the node's disk gets no warning; ingest is a copy, not
+  a move, plus thumbnail costs on the node.

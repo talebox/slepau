@@ -159,6 +159,29 @@ Not a webview: the filesystem *is* the UI.
   listing it has. The shout is not scoped to a `hosts/`-pointed target in
   the end — a `tree/`-pointed window loses the same bytes.)
 
+### Watching from a second box
+
+Already working, no code involved. The dev lane's nginx listens on
+every interface (`listen 8000 default_server` in the rendered front
+conf), so another machine on the LAN reaches the same doors at
+`http://<dev-box-ip>:8000`. dacru speaks one base URL for everything
+it does — `/auth/refresh`, `/kurji/ingest/*`, `/chunk/stream` — and
+`dacru login` saves it; `rehearse`, `watch` and `ingest` then use what
+login saved. `chunk.localhost:8000` is only the dev fallback for a box
+that was never told otherwise (`dacru/src/lib.rs`).
+
+```
+# on the laptop, pointed at the dev box across the room
+dacru login anna --node http://192.168.1.20:8000
+dacru rehearse ~/photos      # the dry run, against that node
+dacru watch ~/photos         # the real thing
+```
+
+Mind the dev lane's per-IP rate limits (one request per 2 s, a burst
+of 5 — `common::utils::rate_limit`): a back-to-back run sees 429s and
+lands slowly. Test and corpus runs set `RATE_LIMIT_FACTOR=1000` on the
+services, the way the test lanes do.
+
 ## Rooms — the standardization that already exists
 
 No server-side "VFS trait." The genres are real

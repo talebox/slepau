@@ -86,7 +86,9 @@ enum Cmd {
 	/// The dry run: the same walk and skip ladder, nothing uploaded,
 	/// nothing written — see the plan before you commit
 	Rehearse {
-		dir: PathBuf,
+		/// Folders to walk — the same list `watch` takes
+		#[arg(required = true)]
+		dirs: Vec<PathBuf>,
 		/// Skip hashing — quicker, but no already-on-your-node line
 		#[arg(long)]
 		fast: bool,
@@ -173,7 +175,7 @@ fn main() {
 		Cmd::Mount { dir, node } => mount(&data, &dir, node),
 		Cmd::Ingest { dir, yes } => ingest::run_cmd(&data, &dir, yes),
 		Cmd::Takeout { dir } => takeout::run(&data, &dir),
-		Cmd::Rehearse { dir, fast } => rehearse::run(&data, &dir, fast),
+		Cmd::Rehearse { dirs, fast } => rehearse::run(&data, &dirs, fast),
 		Cmd::Adopt { dir, undo } => adopt::run(&data, &dir, undo),
 		Cmd::Trash { empty } => adopt::trash_cmd(&data, empty),
 		Cmd::Logout => logout(&data),

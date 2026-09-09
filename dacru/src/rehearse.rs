@@ -1,12 +1,18 @@
-//! `dacru rehearse <dir>` — the dry run: the full walk and skip ladder,
+//! `dacru rehearse <dirs…>` — the dry run: the full walk and skip ladder,
 //! zero bytes uploaded, zero journal writes. The output is the ingest
 //! plan as a summary a human can read before committing — the "biggest"
 //! lines exist so a wrong rule is spotted here, not after an overnight
-//! run. `--fast` skips hashing (the slow part) and with it the
+//! run. Takes the same folder list `watch` does, one summary each.
+//! `--fast` skips hashing (the slow part) and with it the
 //! already-on-your-node line — quick iteration while tuning rules.
 //! The first-ingest ceremony (`ingest::run_cmd`) prints the same summary.
 
-use std::{collections::HashSet, fmt::Write as _, io, path::Path};
+use std::{
+	collections::HashSet,
+	fmt::Write as _,
+	io,
+	path::{Path, PathBuf},
+};
 
 use client::secret::TokenStore;
 
@@ -14,8 +20,20 @@ use crate::ingest::{
 	self, ReceiptLine, Walked, fmt_bytes, fmt_count, load_manifest, out_key,
 };
 
-/// The `dacru rehearse <dir>` entry
-pub fn run(data: &Path, dir: &Path, fast: bool) -> i32 {
+/// The `dacru rehearse <dirs…>` entry — watch's dry run, so it takes
+/// watch's list. One folder reads exactly as before; several become one
+/// merged plan: a line per folder, then the totals `watch <dirs…>` would
+/// actually add up to. A folder that can't be read is said and skipped —
+/// it doesn't stop the rest.
+pub fn run(data: &Path, dirs: &[PathBuf], fast: bool) -> i32 {
+	let house = crate::rules::House::here(data);
+	if let [dir] = dirs {
+		return one(data, dir, fast, &house);
+	}
+	multi(data, dirs, fast, &house)
+}
+
+fn one(data: &Path, dir: &Path, fast: bool, house: &crate::rules::House) -> i32 {
 	let root = match dir.canonicalize() {
 		Ok(root) => root,
 		Err(err) => {
@@ -30,12 +48,11 @@ pub fn run(data: &Path, dir: &Path, fast: bool) -> i32 {
 		);
 		return 1;
 	}
-	let house = crate::rules::House::here(data);
 	if let Some(wall) = house.wall(&root) {
 		eprintln!("{}", wall.itself());
 		return 1;
 	}
-	match summary(data, &root, fast, &house) {
+	match summary(data, &root, fast, house) {
 		Ok(s) => {
 			print!("{s}");
 			0
@@ -45,6 +62,107 @@ pub fn run(data: &Path, dir: &Path, fast: bool) -> i32 {
 			1
 		},
 	}
+}
+
+/// Several folders, one answer. Each walk keeps its own manifest (that's
+/// the hash-reuse key `watch` uses too), then everything merges into one
+/// plan with each path prefixed by the folder it came from, so "biggest"
+/// lines still say where a thing lives.
+fn multi(data: &Path, dirs: &[PathBuf], fast: bool, house: &crate::rules::House) -> i32 {
+	let mut code = 0;
+	let mut merged = Walked::default();
+	let mut roots: Vec<RootLine> = Vec::new();
+	let mut already: Option<(u64, u64)> = None;
+	// After the node fails to answer once, stop asking — one warning is
+	// enough, and every later folder just counts it all the same way
+	let mut ask = !fast;
+	for dir in dirs {
+		let root = match dir.canonicalize() {
+			Ok(root) => root,
+			Err(err) => {
+				eprintln!("Couldn't read {}: {err}", dir.display());
+				code = 1;
+				continue;
+			},
+		};
+		if !root.is_dir() {
+			eprintln!("{} isn't a folder — rehearse takes folders.", dir.display());
+			code = 1;
+			continue;
+		}
+		if let Some(wall) = house.wall(&root) {
+			eprintln!("{}", wall.itself());
+			code = 1;
+			continue;
+		}
+		if let Err(err) = fs_check(&root) {
+			eprintln!("Couldn't read {}: {err}", dir.display());
+			code = 1;
+			continue;
+		}
+		let mut walked = Walked::default();
+		ingest::visit(&root, &root, &mut walked, None, house);
+		let answered = if ask {
+			let a = already_there(data, &root, &mut walked);
+			ask = a.is_some();
+			a
+		} else {
+			None
+		};
+		let kept_bytes: u64 = walked.files.iter().map(|f| f.size).sum();
+		let (a_files, a_bytes) = answered.unwrap_or((0, 0));
+		if answered.is_some() {
+			let t = already.get_or_insert((0, 0));
+			t.0 += a_files;
+			t.1 += a_bytes;
+		}
+		roots.push(RootLine {
+			label: dir.display().to_string(),
+			bytes: kept_bytes + walked.skipped_bytes,
+			save_bytes: kept_bytes - a_bytes,
+		});
+		absorb(&mut merged, walked, &roots.last().unwrap().label);
+	}
+	if roots.is_empty() {
+		return code.max(1);
+	}
+	let mut p = plan(Path::new(""), &merged, already);
+	p.roots = roots;
+	print!("{}", render(&format!("{} folders", p.roots.len()), &p));
+	code
+}
+
+/// Folds one folder's walk into the merged one, prefixing every relative
+/// path with the folder as the person named it.
+fn absorb(merged: &mut Walked, walked: Walked, label: &str) {
+	let pre = |rel: &str| {
+		if rel.is_empty() {
+			label.to_string()
+		} else {
+			format!("{label}/{rel}")
+		}
+	};
+	for mut f in walked.files {
+		f.rel = pre(&f.rel);
+		merged.files.push(f);
+	}
+	for mut l in walked.links {
+		l.rel = pre(&l.rel);
+		merged.links.push(l);
+	}
+	for mut line in walked.receipts {
+		match &mut line {
+			ReceiptLine::Named { rel, .. }
+			| ReceiptLine::Git { rel, .. }
+			| ReceiptLine::House { rel, .. }
+			| ReceiptLine::Symlink { rel, .. }
+			| ReceiptLine::Special { rel }
+			| ReceiptLine::Unreadable { rel, .. } => *rel = pre(rel),
+		}
+		merged.receipts.push(line);
+	}
+	merged.skipped_bytes += walked.skipped_bytes;
+	merged.secret_bytes += walked.secret_bytes;
 }
 
 /// The whole rehearsal as one string: walk + ladder (+ hash and the
@@ -69,7 +187,10 @@ pub(crate) fn summary(
 	} else {
 		already_there(data, root, &mut walked)
 	};
-	Ok(render(root, &plan(root, &walked, already)))
+	Ok(render(
+		&root.display().to_string(),
+		&plan(root, &walked, already),
+	))
 }
 
 fn fs_check(root: &Path) -> io::Result<()> { std::fs::read_dir(root).map(|_| ()) }
@@ -128,6 +249,14 @@ struct SkipLine {
 	note: &'static str,
 }
 
+/// One folder's line in a multi-folder rehearsal — the folder as the
+/// person named it, what it weighs, and what it would send.
+struct RootLine {
+	label: String,
+	bytes: u64,
+	save_bytes: u64,
+}
+
 /// The numbers the summary renders — all derived, nothing re-walked
 struct Plan {
 	total_files: u64,
@@ -144,6 +273,9 @@ struct Plan {
 	house: Vec<String>,
 	media_files: u64,
 	media_bytes: u64,
+	/// One line per folder when several were rehearsed together; empty for
+	/// a single folder
+	roots: Vec<RootLine>,
 }
 
 /// How many "biggest" entries each tuning line shows
@@ -182,7 +314,14 @@ fn plan(root: &Path, walked: &Walked, already: Option<(u64, u64)>) -> Plan {
 				bytes,
 				files,
 			} => {
-				add(rule.category, *bytes, 1, "dirs", "");
+				// Secrets mix dirs and files under one line, and the note says
+				// the true reason — they are the one skip nobody can rebuild
+				let (unit, note) = if rule.secret() {
+					("items", " (never sent)")
+				} else {
+					("dirs", "")
+				};
+				add(rule.category, *bytes, 1, unit, note);
 				skipped_files += files;
 				biggest_skipped.push((rel.clone(), *bytes));
 			},
@@ -246,6 +385,7 @@ fn plan(root: &Path, walked: &Walked, already: Option<(u64, u64)>) -> Plan {
 		house,
 		media_files,
 		media_bytes,
+		roots: Vec::new(),
 	}
 }
 
@@ -264,15 +404,26 @@ fn is_media(rel: &str) -> bool {
 		.is_some_and(|(_, ext)| MEDIA_EXTS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
-fn render(root: &Path, p: &Plan) -> String {
+fn render(name: &str, p: &Plan) -> String {
 	let mut s = String::new();
 	let _ = writeln!(
 		s,
-		"Walked {} — {} files, {}",
-		root.display(),
+		"Walked {name} — {} files, {}",
 		fmt_count(p.total_files as usize),
 		fmt_bytes(p.total_bytes)
 	);
+	if !p.roots.is_empty() {
+		let width = p.roots.iter().map(|r| r.label.len()).max().unwrap_or(0);
+		for r in &p.roots {
+			let _ = writeln!(
+				s,
+				"  {:<width$}  {:>8}  would save {}",
+				r.label,
+				fmt_bytes(r.bytes),
+				fmt_bytes(r.save_bytes)
+			);
+		}
+	}
 	let _ = writeln!(
 		s,
 		"Would save {} ({} files)",
@@ -446,6 +597,48 @@ mod tests {
 		assert!(fast.contains("Would save 5B (1 files)"), "{fast}");
 		assert!(slow.contains("Would save 5B (1 files)"), "{slow}");
 		assert!(!data.exists(), "a rehearsal writes nothing");
+	}
+
+	#[test]
+	fn several_folders_become_one_plan_and_names_say_where_things_live() {
+		let t = tmp_dir("multi");
+		let a = t.path().join("a");
+		let b = t.path().join("b");
+		put(&a, "keep.txt", &[1u8; 10]);
+		put(&a, "site/node_modules/x.js", &[2u8; 20]);
+		put(&b, "movie.mp4", &[3u8; 40]);
+
+		let house = nowhere();
+		let mut merged = Walked::default();
+		for (root, label) in [(&a, "a"), (&b, "b")] {
+			let mut w = Walked::default();
+			ingest::visit(root, root, &mut w, None, &house);
+			absorb(&mut merged, w, label);
+		}
+		let mut p = plan(Path::new(""), &merged, None);
+		p.roots = vec![
+			RootLine {
+				label: "a".into(),
+				bytes: 30,
+				save_bytes: 10,
+			},
+			RootLine {
+				label: "b".into(),
+				bytes: 40,
+				save_bytes: 40,
+			},
+		];
+		let s = render("2 folders", &p);
+
+		// One header, the folders' own lines, then merged totals
+		assert!(s.starts_with("Walked 2 folders — 3 files, 70B"), "{s}");
+		assert!(s.contains("would save 10B"), "{s}");
+		assert!(s.contains("Would save 50B (2 files)"), "{s}");
+		// The skip table merged across folders…
+		assert!(s.contains("node_modules"), "{s}");
+		// …and the biggest lines say which folder a thing lives in
+		assert!(s.contains("b/movie.mp4"), "{s}");
+		assert!(s.contains("a/site/node_modules"), "{s}");
 	}
 
 	#[test]

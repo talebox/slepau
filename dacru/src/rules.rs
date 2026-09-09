@@ -10,6 +10,16 @@
 //! `~/Downloads`, browser profiles (bookmarks, history), `lost+found`
 //! and VM disks are deliberately NOT here.
 //!
+//! One category breaks that principle on purpose: [`SECRETS`]. `.ssh`,
+//! `.gnupg`, `.env*` and friends are the *opposite* of rebuildable — they
+//! stay home because carrying them puts a private key on a (possibly
+//! shared) node, into search, and within a model's reach. Same contract
+//! as every other rule — a receipt line each, never a silent skip — but
+//! their receipt kind is `secret`, not `skip`, so no summary ever calls
+//! a key "rebuildable". Directory-shaped secrets ride [`RULES`];
+//! file-shaped ones ([`FILE_RULES`]) get their own list because the walk
+//! consults them per file, not per directory.
+//!
 //! Sources, coalesced: borgbackup's recommended excludes (`~/.cache`,
 //! `~/.ccache`, the freedesktop trash), restic community exclude lists
 //! (`node_modules`, `target`, chromium caches), macOS Time Machine's
@@ -32,17 +42,27 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-/// A named-reproducible directory: a suffix of relative-path components,
-/// optionally gated on a file sitting beside or inside the directory.
-/// `pattern` is the receipt's rule id; `category` groups the rehearsal
-/// summary.
+/// The one category that is kept home for what it *is*, not for being
+/// rebuildable — see the module doc.
+pub(crate) const SECRETS: &str = "secrets";
+
+/// A named skip: a suffix of relative-path components, optionally gated
+/// on a file sitting beside or inside the match. `pattern` is the
+/// receipt's rule id; a component ending in `*` matches by prefix
+/// (`.env*` takes `.env`, `.env.local`, `.envrc`); `category` groups the
+/// rehearsal summary.
 pub(crate) struct Rule {
 	pub(crate) pattern: &'static str,
-	/// Only when this sits *beside* the directory
+	/// Only when this sits *beside* the match
 	pub(crate) sibling: Option<&'static str>,
 	/// Only when this sits *inside* the directory
 	pub(crate) within: Option<&'static str>,
 	pub(crate) category: &'static str,
+}
+
+impl Rule {
+	/// Kept home because it must not leave, not because it can be rebuilt
+	pub(crate) fn secret(&self) -> bool { self.category == SECRETS }
 }
 
 const fn named(pattern: &'static str, category: &'static str) -> Rule {
@@ -151,23 +171,78 @@ pub(crate) const RULES: &[Rule] = &[
 	named("steamapps/temp", "game caches"),
 	beside("appcache", "steamapps", "game caches"),
 	named("Steam/config/htmlcache", "game caches"),
+	// ── secrets: kept home for what they are, not for being rebuildable ──
+	// ssh keys — the canonical "must never leave this machine"
+	named(".ssh", SECRETS),
+	// gpg keyrings and trust db
+	named(".gnupg", SECRETS),
+	// cloud credentials
+	named(".aws", SECRETS),
+	// kubeconfigs carry cluster tokens
+	named(".kube", SECRETS),
+	// `pass`'s store — every file in it is a secret by definition
+	named(".password-store", SECRETS),
+	// the GNOME keyring
+	named(".local/share/keyrings", SECRETS),
+];
+
+/// Secret-shaped *files* the walk leaves home — same shapes as [`RULES`],
+/// consulted per file by [`matching_file`].
+pub(crate) const FILE_RULES: &[Rule] = &[
+	// dotenv and family — `.env`, `.env.local`, `.envrc` — secrets by
+	// convention, wherever they sit
+	named(".env*", SECRETS),
+	// passwords in plain text since 1985
+	named(".netrc", SECRETS),
+	// browser cookie jars — session tokens; the profile itself (bookmarks,
+	// history) still rides. Gated so a person's own file named `Cookies`
+	// stays: chromium's current layout, its older one, then firefox.
+	named("Network/Cookies", SECRETS),
+	beside("Cookies", "Preferences", SECRETS),
+	beside("cookies.sqlite", "prefs.js", SECRETS),
 ];
 
 /// Does this directory match a rule? Suffix components must match, then
 /// both gates — the answer names the rule for the receipt and the
 /// category for the rehearsal.
 pub(crate) fn matching(root: &Path, dir: &Path) -> Option<&'static Rule> {
-	let rel = dir.strip_prefix(root).ok()?;
+	matching_in(RULES, root, dir)
+}
+
+/// [`matching`], for a file against [`FILE_RULES`] — the walk asks this
+/// once per file, so the checks stay name-first and cheap.
+pub(crate) fn matching_file(root: &Path, file: &Path) -> Option<&'static Rule> {
+	matching_in(FILE_RULES, root, file)
+}
+
+fn matching_in(
+	rules: &'static [Rule],
+	root: &Path,
+	path: &Path,
+) -> Option<&'static Rule> {
+	let rel = path.strip_prefix(root).ok()?;
 	let comps: Vec<&str> = rel.iter().filter_map(|c| c.to_str()).collect();
-	RULES.iter().find(|r| {
-		let pat: Vec<&str> = r.pattern.split('/').collect();
-		comps.len() >= pat.len()
-			&& comps[comps.len() - pat.len()..] == pat[..]
+	rules.iter().find(|r| {
+		ends_with(&comps, r.pattern)
 			&& r
 				.sibling
-				.is_none_or(|s| dir.parent().is_some_and(|p| p.join(s).exists()))
-			&& r.within.is_none_or(|m| dir.join(m).exists())
+				.is_none_or(|s| path.parent().is_some_and(|p| p.join(s).exists()))
+			&& r.within.is_none_or(|m| path.join(m).exists())
 	})
+}
+
+/// Do `comps` end with the pattern's components? A pattern component
+/// ending in `*` matches by prefix — `.env*` takes `.env.local`.
+fn ends_with(comps: &[&str], pattern: &str) -> bool {
+	let pat: Vec<&str> = pattern.split('/').collect();
+	comps.len() >= pat.len()
+		&& comps[comps.len() - pat.len()..]
+			.iter()
+			.zip(&pat)
+			.all(|(c, p)| match p.strip_suffix('*') {
+				Some(prefix) => c.starts_with(prefix),
+				None => c == p,
+			})
 }
 
 // ── the house ──────────────────────────────────────────────────────────
@@ -562,7 +637,6 @@ mod tests {
 			".mozilla/firefox/x.default",
 			"go/pkg",
 			"Library/Mail",
-			".local/share/keyrings",
 		] {
 			mk(&root, rel);
 		}
@@ -573,10 +647,59 @@ mod tests {
 			".mozilla/firefox/x.default",
 			"go/pkg",
 			"Library/Mail",
-			".local/share/keyrings",
 		] {
 			assert_eq!(cat(&root, rel), None, "{rel} must be kept");
 		}
+	}
+
+	#[test]
+	fn secrets_stay_home_wherever_they_sit() {
+		let t = tmp_dir("secrets");
+		let root = t.path().join("home");
+		for rel in [
+			".ssh",
+			".gnupg",
+			".aws",
+			".kube",
+			".password-store",
+			".local/share/keyrings",
+			"backups/old-laptop/.ssh",
+		] {
+			mk(&root, rel);
+			assert_eq!(cat(&root, rel), Some(SECRETS), "{rel} is a secret");
+		}
+		// A person's own folder merely *named* like one stays
+		mk(&root, "notes/ssh");
+		assert_eq!(cat(&root, "notes/ssh"), None, "ssh without the dot — kept");
+	}
+
+	#[test]
+	fn env_files_and_cookie_jars_are_secrets_and_lookalikes_ride() {
+		let t = tmp_dir("secret_files");
+		let root = t.path().join("home");
+		let file = |rel: &str| matching_file(&root, &root.join(rel)).map(|r| r.category);
+		for rel in ["proj/.env", "proj/.env.local", "proj/.envrc", ".netrc"] {
+			touch(&root, rel);
+			assert_eq!(file(rel), Some(SECRETS), "{rel} is a secret");
+		}
+		for rel in ["proj/env", "proj/environment.md", "proj/my.env"] {
+			touch(&root, rel);
+			assert_eq!(file(rel), None, "{rel} is not the dotenv family");
+		}
+		// Cookie jars are gated on the profile file beside them, so a
+		// person's own `Cookies` stays
+		touch(&root, "chrome/Default/Preferences");
+		touch(&root, "chrome/Default/Cookies");
+		touch(&root, "chrome/Default/Network/Cookies");
+		touch(&root, "ff/x.default/prefs.js");
+		touch(&root, "ff/x.default/cookies.sqlite");
+		touch(&root, "recipes/Cookies");
+		touch(&root, "data/cookies.sqlite");
+		assert_eq!(file("chrome/Default/Cookies"), Some(SECRETS));
+		assert_eq!(file("chrome/Default/Network/Cookies"), Some(SECRETS));
+		assert_eq!(file("ff/x.default/cookies.sqlite"), Some(SECRETS));
+		assert_eq!(file("recipes/Cookies"), None, "grandma's recipes — kept");
+		assert_eq!(file("data/cookies.sqlite"), None, "no prefs.js beside it");
 	}
 
 	#[test]
@@ -591,8 +714,9 @@ mod tests {
 			"toolchains",
 			"trash",
 			"game caches",
+			SECRETS,
 		];
-		for r in RULES {
+		for r in RULES.iter().chain(FILE_RULES) {
 			assert!(seen.insert(r.pattern), "duplicate pattern {}", r.pattern);
 			assert!(
 				known.contains(&r.category),

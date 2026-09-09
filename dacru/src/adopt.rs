@@ -275,6 +275,13 @@ pub fn unwindowed(receipt: &Path) -> Vec<Unwindowed> {
 					bytes: f.get(3)?.parse().unwrap_or(0),
 					git: false,
 				}),
+				// `secret\t<rule>\t<path>\t<bytes>`
+				"secret" => Some(Unwindowed {
+					rel: f.get(2)?.to_string(),
+					why: format!("a secret — {} stays on this machine", f.get(1)?),
+					bytes: f.get(3)?.parse().unwrap_or(0),
+					git: false,
+				}),
 				// `git\t<path>\t<bytes>\t<remote>\t<commit>\tdirty=<n>[…]`
 				"git" => Some(Unwindowed {
 					rel: f.get(1)?.to_string(),
@@ -531,10 +538,16 @@ pub fn run_with(data: &Path, dir: &Path, undo: bool, mount: Option<PathBuf>) -> 
 		fmt_count(audited.files),
 		fmt_bytes(audited.bytes)
 	);
-	if outcome.skipped_bytes > 0 {
+	if outcome.skipped_bytes > outcome.secret_bytes {
 		println!(
 			"The receipt accounts for {} you can rebuild.",
-			fmt_bytes(outcome.skipped_bytes)
+			fmt_bytes(outcome.skipped_bytes - outcome.secret_bytes)
+		);
+	}
+	if outcome.secret_bytes > 0 {
+		println!(
+			"Your secrets stayed home ({}).",
+			fmt_bytes(outcome.secret_bytes)
 		);
 	}
 	// A total is a whisper. What the ladder left behind is exactly what

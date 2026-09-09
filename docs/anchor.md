@@ -286,6 +286,12 @@ must not do). The pipeline, all deterministic, zero AI:
    - *named-reproducible* — `node_modules`, `.cache`, `target/`,
      browser profiles, package caches, venvs: skipped **with a receipt
      line each**;
+   - *secrets* — `.ssh`, `.gnupg`, `.aws`, `.kube`, keyrings,
+     `.env*`/`.netrc`, cookie jars: the one rung that skips what is
+     *not* rebuildable, because a key must never land on a (possibly
+     shared) node, in search, or within a model's reach. Its receipt
+     kind is `secret`, not `skip`, so no summary ever calls a key
+     rebuildable (added 2026-09-09);
    - *git rule* — a clone with a remote is reproducible: record
      `remote + commit + dirty diff` in the receipt, skip the bytes.
      When progra lands, the same rule upgrades to "ingest natively" —

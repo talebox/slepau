@@ -62,7 +62,9 @@ pub(crate) struct Entry {
 /// [`write_receipt`] for the exact rendering). The `files` counts never
 /// hit the receipt — they feed the rehearsal summary.
 pub(crate) enum ReceiptLine {
-	/// `skip\t<rule>\t<path>\t<bytes>`
+	/// `skip\t<rule>\t<path>\t<bytes>` — or `secret\t…` when the rule is
+	/// secrets-shaped, so no reader ever mistakes a key for something
+	/// rebuildable
 	Named {
 		rule: &'static crate::rules::Rule,
 		rel: String,
@@ -124,6 +126,9 @@ pub(crate) struct Walked {
 	pub(crate) links: Vec<LinkMeta>,
 	pub(crate) receipts: Vec<ReceiptLine>,
 	pub(crate) skipped_bytes: u64,
+	/// The secrets' share of `skipped_bytes` — left home for what it is,
+	/// so the summaries never call it rebuildable
+	pub(crate) secret_bytes: u64,
 }
 
 /// What one run did — the numbers the tests and the final lines both read
@@ -133,6 +138,8 @@ pub struct Outcome {
 	pub hashed: usize,
 	pub reused: usize,
 	pub skipped_bytes: u64,
+	/// The secrets' share of `skipped_bytes`
+	pub secret_bytes: u64,
 	pub manifest: PathBuf,
 	pub receipt: PathBuf,
 }
@@ -237,12 +244,15 @@ pub fn run(data: &Path, dir: &Path) -> i32 {
 					fmt_count(n)
 				),
 			}
-			if o.skipped_bytes > 0 {
+			if o.skipped_bytes > o.secret_bytes {
 				println!(
 					"Skipped {} you can rebuild (see {}).",
-					fmt_bytes(o.skipped_bytes),
+					fmt_bytes(o.skipped_bytes - o.secret_bytes),
 					o.receipt.display()
 				);
+			}
+			if o.secret_bytes > 0 {
+				println!("Your secrets stayed home ({}).", fmt_bytes(o.secret_bytes));
 			}
 			if let Some(shelf) = &shelf
 				&& shelf.kept() > 0
@@ -328,6 +338,7 @@ pub(crate) fn ingest(
 		hashed,
 		reused,
 		skipped_bytes: walked.skipped_bytes,
+		secret_bytes: walked.secret_bytes,
 		manifest,
 		receipt,
 	})
@@ -439,6 +450,9 @@ pub(crate) fn visit(
 			} else if let Some(rule) = crate::rules::matching(root, &abs) {
 				let (bytes, files) = du_all(&abs);
 				w.skipped_bytes += bytes;
+				if rule.secret() {
+					w.secret_bytes += bytes;
+				}
 				w.receipts.push(ReceiptLine::Named {
 					rule,
 					rel,
@@ -449,6 +463,20 @@ pub(crate) fn visit(
 				visit(root, &abs, w, preserve, house);
 			}
 		} else if ft.is_file() {
+			// Secret-shaped files never leave this machine — receipted, not
+			// carried
+			if let Some(rule) = crate::rules::matching_file(root, &abs) {
+				let bytes = entry.metadata().map(|md| md.len()).unwrap_or(0);
+				w.skipped_bytes += bytes;
+				w.secret_bytes += bytes;
+				w.receipts.push(ReceiptLine::Named {
+					rule,
+					rel,
+					bytes,
+					files: 1,
+				});
+				continue;
+			}
 			match entry.metadata() {
 				Ok(md) => w.files.push(FileMeta {
 					rel,
@@ -688,7 +716,10 @@ fn write_receipt(
 		match line {
 			ReceiptLine::Named {
 				rule, rel, bytes, ..
-			} => writeln!(w, "skip\t{}\t{rel}\t{bytes}", rule.pattern)?,
+			} => {
+				let kind = if rule.secret() { "secret" } else { "skip" };
+				writeln!(w, "{kind}\t{}\t{rel}\t{bytes}", rule.pattern)?
+			},
 			ReceiptLine::Git {
 				rel,
 				bytes,
@@ -881,6 +912,39 @@ mod tests {
 		assert!(paths.contains(&"other/target/keep.txt"));
 		assert!(!paths.iter().any(|p| p.starts_with("site/node_modules")));
 		assert!(!paths.iter().any(|p| p.starts_with("proj/target")));
+	}
+
+	#[test]
+	fn secrets_never_ride_the_manifest_and_the_receipt_says_secret() {
+		let t = tmp_dir("secrets");
+		let root = t.path().join("home");
+		put(&root, "docs/a.txt", b"hello");
+		put(&root, ".ssh/id_ed25519", &[9u8; 40]);
+		put(&root, ".ssh/known_hosts", &[9u8; 10]);
+		put(&root, "proj/.env", &[1u8; 12]);
+		put(&root, "proj/.env.local", &[1u8; 8]);
+		// A rebuildable skip beside them, so the shares are told apart
+		put(&root, "proj/node_modules/x.js", &[7u8; 30]);
+
+		let (o, manifest, receipt) = run(&root, &t.path().join("out"));
+
+		// The receipt's kind is `secret`, never `skip` — a key is not
+		// something you can rebuild
+		assert!(receipt.contains("secret\t.ssh\t.ssh\t50"), "{receipt}");
+		assert!(
+			receipt.contains("secret\t.env*\tproj/.env\t12"),
+			"{receipt}"
+		);
+		assert!(
+			receipt.contains("secret\t.env*\tproj/.env.local\t8"),
+			"{receipt}"
+		);
+		assert!(receipt.contains("skip\tnode_modules\tproj/node_modules\t30"));
+		assert!(receipt.contains("total\t100"));
+		assert_eq!(o.skipped_bytes, 100, "secrets count as left behind");
+		assert_eq!(o.secret_bytes, 70, "…and their share is told apart");
+		let paths: Vec<String> = entries(&manifest).into_iter().map(|e| e.path).collect();
+		assert_eq!(paths, ["docs/a.txt"], "nothing secret-shaped rides");
 	}
 
 	#[test]

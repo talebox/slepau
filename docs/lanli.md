@@ -958,6 +958,44 @@ against a real kurji. The fed lanes are not for this.
   the criterion stands (≥10 images/s on a household CPU, ≤500 MB
   weights, sidecar only), and a picture with no caption still has only
   its name and its folder to say what it is.
+- **Two services still disagree about a name's date — open, and it needs
+  a decision, 2026-09-09.** Half of this is fixed: `smuni::rules::
+  name_date` had no sanity bounds at all, so `19750304.dat` was undated
+  in kurji and filed under `date/1975/03` here, and `20991231.dat` the
+  same at the other end. `confident()` is true for a dated record, so
+  **tier 2 never looked at a record dated off a bogus year** — the
+  disagreement hid things rather than merely looking untidy. Both crates
+  now share `name_date_plausible` (1990-01-01 ..< 2050-01-01, absolute
+  because smuni reads no clock).
+
+  The other half is a real decision nobody has made. kurji's
+  `Confidence::Name` dates are **dropped at the wire** (`sweep.rs` trusts
+  only `"exif" | "told"`), and lanli re-derives its own with its own
+  regexes — and the two genuinely disagree:
+
+  | name | kurji | lanli |
+  |---|---|---|
+  | `20190712_183000.mp4` | 2019-07-12 **18:30:00** | 2019-07-12 **00:00** |
+  | `hosts/phone/2019-07-04/photo.jpg` | no date (leaf only) | 2019-07-04 (reads ancestors) |
+
+  Neither is obviously right: kurji keeps the time of day, lanli reads a
+  dated parent directory. Merging them means `taken_told: bool` becomes a
+  three-state source (a name date must sit at the *name* rung, not above
+  the probe) and `date_of`'s precedence is re-thought — and it changes
+  what a whole corpus is dated by, which is why it has stayed open. The
+  existing sweep test asserts today's behaviour *on purpose* ("a
+  name-confidence taken isn't a header").
+
+- **Should a file name claiming a pre-1990 date be believed? — open,
+  2026-09-09.** The shared window's floor is kurji's old guess about
+  scanned photographs. A household whose scans are named by the date on
+  the back of the print (`19750304.jpg`) is refused by both crates
+  today. It is one constant and a product call about a real library, not
+  a bug — named here so the next person doesn't have to rediscover that
+  the number was chosen rather than derived. The 2050 horizon has its own
+  small tell: the rung goes quiet that year rather than wrong, which is
+  the right direction to fail but still a date on a calendar somewhere.
+
 - **A content-only vector for the fold rung — post-1.0, named.** The
   recipe carries the name and the folder because `docs/kurji.md`'s item
   11 requires siblings to differ, and that makes it a weaker duplicate

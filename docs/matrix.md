@@ -639,10 +639,11 @@ surfaced a family of large-file/streaming gaps, filed here the day
 they were found (source: the first real watch/rehearse run). Fixes are
 underway as a four-commit plan: entries marked **fix in flight** ride
 its first two (commit 1: honest failure semantics; commit 2: sliced
-blob door), the two relatives (the bundle door, the media cap) landed
-with its fourth and are marked **fixed**, the rest are **open**. Line
-numbers are from the tree at finding time — grep the quoted code, not
-the number.
+blob door); commit 3 (streaming everywhere else — the client's
+whole-file RAM copies, nginx's request spool) and the two relatives
+that landed with its fourth (the bundle door, the media cap) are
+marked **fixed**; the rest are **open**. Line numbers are from the
+tree at finding time — grep the quoted code, not the number.
 
 - **An oversized blob rides alone into a wall it can never pass — fix
   in flight.** `client/src/batch.rs::split` (L124-141) gives a blob
@@ -663,9 +664,11 @@ the number.
   mount; nothing records why.
 - **The watch loop retries a hopeless request identically every 60 s,
   expensively, and status lies — fix in flight.** No backoff, no latch
-  (`dacru/src/watch.rs:285-353`); each pass re-reads the whole
+  (`dacru/src/watch.rs:285-353`); each pass re-read the whole
   oversized file (~1.8 GB) into RAM twice (`client/src/batch.rs:313-321`,
-  `155-175` — a ~3.6 GB RSS spike per minute). `bump_status`
+  `155-175` — a ~3.6 GB RSS spike per minute) until commit 2's slicing
+  bounded it, and commit 3 streams the batch lane off disk outright —
+  a send now holds one 256 KiB buffer, never a blob. `bump_status`
   (watch.rs:348) stamps `last_sync` even when a folder failed, so
   `dacru status` reports a healthy watch; `watch --once` exits 0 on
   failure (watch.rs:350-352); the 413 lands nowhere durable (the
@@ -689,9 +692,11 @@ the number.
   multipart frame streams around the `Bytes`, the echo moves them
   (×3 → ×1). >200M bundles (and the frame's ~300 B under the cap)
   still fall back to the old rungs, receipted — no sliced lane for
-  bundles, deliberately. dacru's `RepoShelf` still reads the whole
+  bundles, deliberately. dacru's `RepoShelf` used to read the whole
   bundle into RAM to post it (`dacru/src/send.rs:389-416`,
-  `client/src/conn.rs:2449`) — the client's side, unchanged.
+  `client/src/conn.rs:2449`) — commit 3 streams it off disk
+  (`conn::NodeUploader` posts through the body seam, 256 KiB at a
+  time), so a 150 MB bundle no longer sits whole in dacru.
 - **`media_post`'s handler cap (100 MiB) contradicts the plane's
   200M — fixed.** `MAX_ALLOWED_MEDIA_SIZE = 100 * 1024 * 1024`
   (`slepau/kurji/src/ends.rs:1000`, checked mid-stream at 1049-1054)
@@ -704,14 +709,18 @@ the number.
   no-nginx ceiling, now the plane's, and the refusal boundary rises
   with it (so progra's echo fits everything its own door admits).
 - **nginx spools every upload to disk before kurji sees a byte —
-  open.** `proxy_request_buffering` is unset (default on) across all
-  flavors: every ingested byte is written to nginx's
+  fixed.** `proxy_request_buffering` was unset (default on) across all
+  flavors: every ingested byte was written to nginx's
   `client_body_temp_path` (`logs/body`), read back and forwarded —
   double disk I/O on the same disk the pool lives on. kurji's
   receiving side streams properly (`field.chunk()` loop → temp →
   verified land, `slepau/kurji/src/ingest.rs:171-193`), so the spool
-  buys nothing. Candidate: `proxy_request_buffering off` on the media
-  plane, emitted in `scripts/nginx.nu:493-496`.
+  bought nothing. Fixed: `proxy_request_buffering off` rides the
+  rendered `sites/media.part` (`scripts/nginx.nu`), so it covers the
+  media plane on every flavor — the blob plane already streamed
+  (`config/nginx/parts/blob.part`). A chunked body (none of ours —
+  every client announces a content-length) falls back to the spool,
+  which is nginx being careful, not a regression.
 - **Live application databases ride the ingest and will churn the
   pool — open.** e.g. `.local/share/opencode/opencode.db` — 4.7 GB,
   rewritten by its app: `docs/dacru.md`'s whole-home-adoption decline

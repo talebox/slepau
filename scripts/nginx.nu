@@ -492,7 +492,24 @@ export def "nginx render" [
 
 	let banner = $"# Rendered by scripts/nginx.nu from config/routes.toml \(flavor: ($flavor)\).\n# Do not edit — edit the table.\n"
 
-	$"($banner)client_max_body_size ($routes.slepau.kurji.max_body);\n"
+	$"($banner)# The media plane: kurji's upload doors — the web's drop, the ingest
+# batches, the sliced big ones. Included wherever the table sets `max_body`.
+# Like blob.part, a buffering default here is a decision, not an inheritance:
+#
+#   client_max_body_size
+#     The table's `max_body`. Clients bound a batch to 128 MiB, so even a
+#     full request clears this with room.
+#
+#   proxy_request_buffering off
+#     nginx's default spools every request body to a temp file
+#     \(client_body_temp_path — logs/body\) and forwards it only once it is
+#     whole. kurji streams what it receives and verifies on land, so the
+#     spool buys nothing — it just writes every ingested byte twice to the
+#     same disk the pool lives on. Hand the body over as it arrives. The
+#     clients all announce a content-length; a chunked body would fall back
+#     to the spool, which is nginx being careful, not a regression.
+client_max_body_size ($routes.slepau.kurji.max_body);
+proxy_request_buffering off;\n"
 	| save --force $"($dir)/sites/media.part"
 
 	$"($banner)# X-Accel-Redirect targets for the kurji service \(docs/kurji_planner.md\).

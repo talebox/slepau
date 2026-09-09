@@ -44,6 +44,7 @@ use tokio_tungstenite::{
 };
 
 use crate::{
+	batch::Segment,
 	envelope::{Envelope, MintRequest},
 	journal::{Acked as JournalAcked, Entry, Journal, Outcome, now_secs},
 	pocket::{self, BLOB_CARRY_MAX, Bundle, Pocket},
@@ -2446,16 +2447,48 @@ impl Uploader for NodeUploader {
 		let cfg = self.cfg.clone();
 		let endpoint = self.path.clone();
 		Box::pin(async move {
-			let bytes = match std::fs::read(&path) {
-				Ok(v) => v,
+			// The recorded size becomes the content-length the wire promises,
+			// so it's held against the file first: one that changed since it
+			// was queued is refused whole, never sent torn. (A recorded 0 is
+			// an entry from before sizes were kept — nothing to hold it to.)
+			let len = match std::fs::metadata(&path) {
+				Ok(m) => m.len(),
 				Err(err) => {
 					return Posted::Refused(format!("Couldn't read the spooled file: {err}"));
 				},
 			};
-			let patience = upload_timeout(bytes.len());
+			if upload.size > 0 && len != upload.size {
+				return Posted::Refused(format!(
+					"The file changed size while it waited ({} bytes when queued, {len} now).",
+					upload.size
+				));
+			}
+			let mime = if upload.mime.is_empty() {
+				"application/octet-stream".into()
+			} else {
+				upload.mime
+			};
+			// Streamed off disk — a spooled photo or dacru's repo bundle is
+			// never whole in memory. `x-talebox-op` carries the journal's op
+			// id, so a retry is one request end to end in the node's log;
+			// media dedups on content, not on this.
+			let file = [Segment::File {
+				path,
+				offset: 0,
+				len,
+			}];
+			let patience = upload_timeout(len as usize);
 			match time::timeout(
 				patience,
-				post_bytes(&cfg, &endpoint, token.as_deref(), &upload.mime, &op, bytes),
+				send_body(
+					&cfg,
+					"POST",
+					&endpoint,
+					token.as_deref(),
+					&mime,
+					&[("x-talebox-op", &op)],
+					Body::Segments(&file),
+				),
 			)
 			.await
 			{
@@ -2474,59 +2507,6 @@ impl Uploader for NodeUploader {
 /// (a second per 32 KiB). `batch` paces its requests by the same clock.
 pub fn upload_timeout(len: usize) -> Duration {
 	Duration::from_secs(30 + (len / (32 * 1024)) as u64)
-}
-
-/// One POST, hand-rolled the way [`login`] is. `Err` means the request
-/// never completed — which includes the ambiguous case, an answer lost on
-/// the way back.
-async fn post_bytes(
-	cfg: &Config,
-	endpoint: &str,
-	token: Option<&str>,
-	mime: &str,
-	op: &str,
-	bytes: Vec<u8>,
-) -> Result<(u16, String), String> {
-	let (_, host, port) = cfg.address()?;
-	let mut stream = open(cfg).await?;
-	let mime = if mime.is_empty() {
-		"application/octet-stream"
-	} else {
-		mime
-	};
-	// `x-talebox-op` carries the journal's op id, so a retry is one request
-	// end to end in the node's log. media dedups on content, not on this.
-	let mut head = format!(
-		"POST {endpoint} HTTP/1.1\r\nHost: {host}:{port}\r\ncontent-type: {mime}\r\n\
-		 content-length: {}\r\nx-talebox-op: {op}\r\nconnection: close\r\n",
-		bytes.len()
-	);
-	if let Some(token) = token {
-		head.push_str(&format!("cookie: auth={token}\r\n"));
-	}
-	head.push_str("\r\n");
-	stream
-		.write_all(head.as_bytes())
-		.await
-		.map_err(|err| format!("Couldn't ask {host} to take the upload: {err}"))?;
-	stream
-		.write_all(&bytes)
-		.await
-		.map_err(|err| format!("The upload to {host} stopped partway: {err}"))?;
-	stream.flush().await.ok();
-
-	// `connection: close` means read to EOF, as login does
-	let mut raw = Vec::new();
-	read_answer(&mut stream, &mut raw, &host, READ_IDLE).await?;
-	let text = String::from_utf8_lossy(&raw);
-	let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
-	let status = head
-		.lines()
-		.next()
-		.and_then(|l| l.split_whitespace().nth(1))
-		.and_then(|c| c.parse::<u16>().ok())
-		.ok_or_else(|| format!("{host} didn't answer with HTTP"))?;
-	Ok((status, body.to_owned()))
 }
 
 /// One POST with a caller-supplied content-type, hand-rolled the way
@@ -2570,7 +2550,75 @@ pub async fn send_raw(
 	headers: &[(&str, &str)],
 	body: &[u8],
 ) -> Result<(u16, String), String> {
+	send_body(
+		cfg,
+		method,
+		endpoint,
+		token,
+		content_type,
+		headers,
+		Body::Bytes(body),
+	)
+	.await
+}
+
+/// What one request can put on the wire: bytes in hand, or [`Segment`]s —
+/// framing in hand, file ranges copied off disk through a bounded buffer
+/// ([`STREAM_BUF`]) — so a body is never whole in memory. Both are borrows
+/// a retry can replay: the files are re-read each attempt, not held.
+#[derive(Clone, Copy)]
+pub(crate) enum Body<'a> {
+	Bytes(&'a [u8]),
+	Segments(&'a [Segment]),
+}
+
+impl Body<'_> {
+	/// The exact content-length, known before any file is read — segment
+	/// lengths answer from the plan, not the disk
+	pub(crate) fn len(&self) -> u64 {
+		match self {
+			Body::Bytes(b) => b.len() as u64,
+			Body::Segments(s) => s.iter().map(Segment::len).sum(),
+		}
+	}
+}
+
+/// The streamed lanes' buffer: file bytes cross in steps this size, so a
+/// 128 MiB batch costs 256 KiB of RAM instead of two copies of itself.
+const STREAM_BUF: usize = 256 * 1024;
+
+/// The one request writer under [`send_raw`] and [`NodeUploader`]: the
+/// head with an exact content-length, then the body — in hand, or copied
+/// off disk in [`STREAM_BUF`] steps. Before the head goes out, every file
+/// range is checked to still cover its plan: a stale plan refuses cleanly
+/// here rather than tearing a request the node has already started
+/// reading. (A file that shrinks *mid-copy* still tears one — its length
+/// was already promised — and the next attempt's check answers that.)
+pub(crate) async fn send_body(
+	cfg: &Config,
+	method: &str,
+	endpoint: &str,
+	token: Option<&str>,
+	content_type: &str,
+	headers: &[(&str, &str)],
+	body: Body<'_>,
+) -> Result<(u16, String), String> {
 	let (_, host, port) = cfg.address()?;
+	if let Body::Segments(segments) = body {
+		for seg in segments {
+			if let Segment::File { path, offset, len } = seg {
+				let have = std::fs::metadata(path)
+					.map_err(|err| format!("Couldn't read {}: {err}", path.display()))?
+					.len();
+				if offset + len > have {
+					return Err(format!(
+						"{} changed size since it was hashed",
+						path.display()
+					));
+				}
+			}
+		}
+	}
 	let mut stream = open(cfg).await?;
 	let mut head = format!(
 		"{method} {endpoint} HTTP/1.1\r\nHost: {host}:{port}\r\ncontent-type: {content_type}\r\n\
@@ -2588,10 +2636,34 @@ pub async fn send_raw(
 		.write_all(head.as_bytes())
 		.await
 		.map_err(|err| format!("Couldn't ask {host} to take the request: {err}"))?;
-	stream
-		.write_all(body)
-		.await
-		.map_err(|err| format!("The request to {host} stopped partway: {err}"))?;
+	let stopped = |err| format!("The request to {host} stopped partway: {err}");
+	match body {
+		Body::Bytes(bytes) => stream.write_all(bytes).await.map_err(stopped)?,
+		Body::Segments(segments) => {
+			let mut buf = vec![0u8; STREAM_BUF];
+			for seg in segments {
+				match seg {
+					Segment::Bytes(bytes) => stream.write_all(bytes).await.map_err(stopped)?,
+					Segment::File { path, offset, len } => {
+						use std::io::{Read, Seek, SeekFrom};
+						let cant = |err| format!("Couldn't read {}: {err}", path.display());
+						let mut file = std::fs::File::open(path).map_err(cant)?;
+						file.seek(SeekFrom::Start(*offset)).map_err(cant)?;
+						let mut left = *len;
+						while left > 0 {
+							let want = left.min(STREAM_BUF as u64) as usize;
+							let n = file.read(&mut buf[..want]).map_err(cant)?;
+							if n == 0 {
+								return Err(format!("{} shrank while it was being sent", path.display()));
+							}
+							stream.write_all(&buf[..n]).await.map_err(stopped)?;
+							left -= n as u64;
+						}
+					},
+				}
+			}
+		},
+	}
 	stream.flush().await.ok();
 
 	// `connection: close` means read to EOF, as login does
@@ -3181,6 +3253,128 @@ mod tests {
 			Posted::Refused(r) if r.contains("100 MB")
 		));
 		assert!(matches!(Posted::from_http(403, ""), Posted::Refused(_)));
+	}
+
+	/// A one-answer media door on a real port: reads one whole POST — the
+	/// head, then exactly the body it announces — keeps both for the
+	/// asserts, and answers. `batch`'s script door, shrunk to one request.
+	#[allow(clippy::type_complexity)]
+	fn media_door(
+		status: u16,
+		reply: &'static str,
+	) -> (Config, Arc<std::sync::Mutex<(String, Vec<u8>)>>) {
+		use std::io::{Read, Write};
+		let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+		let port = listener.local_addr().unwrap().port();
+		let got = Arc::new(std::sync::Mutex::new((String::new(), Vec::new())));
+		let got_ = got.clone();
+		std::thread::spawn(move || {
+			let Ok((mut stream, _)) = listener.accept() else {
+				return;
+			};
+			let mut raw = Vec::new();
+			let mut chunk = [0u8; 4096];
+			let (head, mut body) = loop {
+				let n = stream.read(&mut chunk).unwrap_or(0);
+				if n == 0 {
+					break (String::new(), Vec::new());
+				}
+				raw.extend_from_slice(&chunk[..n]);
+				if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+					let body = raw.split_off(end + 4);
+					break (String::from_utf8_lossy(&raw[..end]).into_owned(), body);
+				}
+			};
+			let want: usize = head
+				.lines()
+				.find_map(|l| {
+					l.split_once(':')
+						.filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+				})
+				.and_then(|(_, v)| v.trim().parse().ok())
+				.unwrap_or(0);
+			while body.len() < want {
+				let n = stream.read(&mut chunk).unwrap_or(0);
+				if n == 0 {
+					break;
+				}
+				body.extend_from_slice(&chunk[..n]);
+			}
+			*got_.lock().unwrap() = (head, body);
+			let answer = format!(
+				"HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+				reply.len()
+			);
+			stream.write_all(answer.as_bytes()).ok();
+		});
+		(cfg(&format!("http://127.0.0.1:{port}")), got)
+	}
+
+	/// The spool's drain streams off disk now — so the door must still see
+	/// exactly the file: the length announced before any read, and every
+	/// byte in order, across several buffer's worths.
+	#[tokio::test]
+	async fn a_spooled_file_streams_out_whole_and_byte_for_byte() {
+		let dir = upload_dir("streams");
+		// A few buffer fills plus a ragged tail, patterned so any dropped or
+		// reordered stretch would show
+		let bytes: Vec<u8> = (0..600 * 1024 + 7).map(|i| (i * 31 % 251) as u8).collect();
+		let path = dir.join("spooled");
+		std::fs::write(&path, &bytes).unwrap();
+		let (cfg, got) = media_door(200, r#"{"id":"babab_dabab"}"#);
+		let posted = NodeUploader::new(cfg, MEDIA_POST)
+			.post(
+				Some("tok".into()),
+				Upload {
+					file: "spooled".into(),
+					mime: "image/jpeg".into(),
+					size: bytes.len() as u64,
+				},
+				path,
+				"lusab_babad".into(),
+			)
+			.await;
+		assert!(
+			matches!(posted, Posted::Landed { id: Some(id), .. } if id == "babab_dabab"),
+			"the answer reads as a landing"
+		);
+		let got = got.lock().unwrap();
+		let (head, body) = (&got.0, &got.1);
+		assert!(
+			head.contains(&format!("content-length: {}", bytes.len())),
+			"the length was known before any read:\n{head}"
+		);
+		assert!(head.contains("content-type: image/jpeg"), "{head}");
+		assert!(head.contains("x-talebox-op: lusab_babad"), "{head}");
+		assert!(head.contains("cookie: auth=tok"), "{head}");
+		assert_eq!(body, &bytes, "every byte, in order, exactly once");
+	}
+
+	/// The recorded size is the content-length the wire would promise — a
+	/// file that changed since it was queued is refused whole, before
+	/// anything is dialed, never sent torn.
+	#[tokio::test]
+	async fn a_file_that_changed_size_since_queueing_stays_home() {
+		let dir = upload_dir("changed");
+		let path = dir.join("spooled");
+		std::fs::write(&path, b"short now").unwrap();
+		// Nothing listens here: a refusal must not even dial
+		let posted = NodeUploader::new(cfg("http://127.0.0.1:1"), MEDIA_POST)
+			.post(
+				None,
+				Upload {
+					file: "spooled".into(),
+					mime: String::new(),
+					size: 1024,
+				},
+				path,
+				"lusab_babad".into(),
+			)
+			.await;
+		let Posted::Refused(why) = posted else {
+			panic!("a changed file is refused, not retried or sent");
+		};
+		assert!(why.contains("changed size"), "{why}");
 	}
 
 	#[test]
@@ -4119,8 +4313,8 @@ mod tests {
 		let through = concat!("read_answer(&mut stream, ", "&mut raw, &host, READ_IDLE)");
 		assert_eq!(
 			src.matches(through).count(),
-			5,
-			"login, delete_json, post_bytes, post_raw_with, get_raw"
+			4,
+			"login, delete_json, send_body, get_raw"
 		);
 	}
 

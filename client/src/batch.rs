@@ -110,6 +110,13 @@ pub struct Refusal {
 /// re-reading it every pass.
 pub const TOO_BIG: &str = "too big to send in one piece — it stayed home";
 
+/// The `why` a blob gets when its file's size on disk no longer matches
+/// the manifest's. The size was hashed into the plan — and promised as
+/// the request's content-length — so sending what's there now could only
+/// land a lie or tear the request. It stays home, before any of its bytes
+/// go out; a later pass hashes what's actually there.
+pub const CHANGED: &str = "changed size since it was hashed — it stayed home";
+
 /// What a blobs request came back with. Every hash sent must show up in
 /// one of the two lists — [`unaccounted`] finds any that didn't.
 #[derive(Debug, Default, Deserialize)]
@@ -177,35 +184,125 @@ pub fn plan(blobs: impl IntoIterator<Item = Blob>, cap: u64) -> Plan {
 	}
 }
 
-/// One multipart request, ready to POST
+/// One stretch of a request body: bytes already in hand, or a file range
+/// left on disk until the wire copies it out through a bounded buffer
+/// (`conn`'s body writer). This is what lets a batch cross without ever
+/// being whole in memory — and lets its length be promised up front.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Segment {
+	/// In hand: framing, or a harness's synthetic part
+	Bytes(Vec<u8>),
+	/// `len` bytes of `path`, starting at `offset`
+	File {
+		path: PathBuf,
+		offset: u64,
+		len: u64,
+	},
+}
+
+impl Segment {
+	/// Exactly what this puts on the wire — a file range answers from the
+	/// plan, not the disk
+	pub fn len(&self) -> u64 {
+		match self {
+			Segment::Bytes(b) => b.len() as u64,
+			Segment::File { len, .. } => *len,
+		}
+	}
+}
+
+/// One multipart request, ready to POST: the framing in hand, the blob
+/// bytes as file ranges — so the content-length is knowable unread and no
+/// blob is ever whole in memory.
 pub struct Multipart {
 	/// `multipart/form-data; boundary=…`
 	pub content_type: String,
-	pub body: Vec<u8>,
+	/// The body, in wire order
+	pub segments: Vec<Segment>,
+}
+
+impl Multipart {
+	/// The body's exact weight — the content-length, before any file is read
+	pub fn len(&self) -> u64 { self.segments.iter().map(Segment::len).sum() }
+
+	/// The whole body in hand — reads every file range back. For the golden
+	/// test and a harness's small synthetic batch; the sending lane streams
+	/// [`Self::segments`] and never holds this.
+	pub fn bytes(&self) -> std::io::Result<Vec<u8>> {
+		use std::io::{Read, Seek, SeekFrom};
+		let mut out = Vec::with_capacity(self.len() as usize);
+		for seg in &self.segments {
+			match seg {
+				Segment::Bytes(b) => out.extend_from_slice(b),
+				Segment::File { path, offset, len } => {
+					let mut file = std::fs::File::open(path)?;
+					file.seek(SeekFrom::Start(*offset))?;
+					file.take(*len).read_to_end(&mut out)?;
+				},
+			}
+		}
+		Ok(out)
+	}
 }
 
 /// Frames parts as `multipart/form-data`: each part's name is the 64-hex
 /// blake3, its body the raw bytes, `application/octet-stream`. Hand-rolled
-/// and dependency-free, like the rest of the core's HTTP.
+/// and dependency-free, like the rest of the core's HTTP. This one takes
+/// bytes in hand — the test harness's lane; [`multipart_blobs`] is the
+/// sending lane, which leaves them on disk.
 pub fn multipart<'a>(parts: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Multipart {
+	frame(
+		parts
+			.into_iter()
+			.map(|(name, bytes)| (name, Segment::Bytes(bytes.to_vec()))),
+	)
+}
+
+/// [`multipart`] with every part's bytes left on disk as a file range the
+/// wire streams. Same framer, so the wire bytes can't drift from the
+/// in-hand lane's (the golden test holds them together). Sizes come from
+/// the manifest — the caller vouches the files still match them
+/// ([`send_blobs`] refuses the ones that don't before building this).
+pub fn multipart_blobs<'a>(blobs: impl IntoIterator<Item = &'a Blob>) -> Multipart {
+	frame(blobs.into_iter().map(|b| {
+		(b.hash.as_str(), Segment::File {
+			path: b.path.clone(),
+			offset: 0,
+			len: b.size,
+		})
+	}))
+}
+
+/// The one framer under both builders. Framing coalesces into the
+/// neighboring in-hand bytes, so an all-bytes body is a single segment —
+/// exactly the one `Vec<u8>` the old builder made.
+fn frame<'a>(parts: impl IntoIterator<Item = (&'a str, Segment)>) -> Multipart {
 	// Long and random: no content can plausibly contain it
 	let boundary = format!("talebox-{:032x}", rand::random::<u128>());
-	let mut body = Vec::new();
-	for (name, bytes) in parts {
-		body.extend_from_slice(
+	let mut segments = Vec::new();
+	let mut pending = Vec::new();
+	for (name, content) in parts {
+		pending.extend_from_slice(
 			format!(
 				"--{boundary}\r\ncontent-disposition: form-data; name=\"{name}\"\r\n\
 				 content-type: application/octet-stream\r\n\r\n"
 			)
 			.as_bytes(),
 		);
-		body.extend_from_slice(bytes);
-		body.extend_from_slice(b"\r\n");
+		match content {
+			Segment::Bytes(bytes) => pending.extend_from_slice(&bytes),
+			file => {
+				segments.push(Segment::Bytes(std::mem::take(&mut pending)));
+				segments.push(file);
+			},
+		}
+		pending.extend_from_slice(b"\r\n");
 	}
-	body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+	pending.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+	segments.push(Segment::Bytes(pending));
 	Multipart {
 		content_type: format!("multipart/form-data; boundary={boundary}"),
-		body,
+		segments,
 	}
 }
 
@@ -276,16 +373,19 @@ mod wire {
 	}
 
 	/// One request end to end: POST, bounded retries with backoff, and the
-	/// 2xx body out. `Err` carries the refusal or the last failure.
+	/// 2xx body out. `body` is the streaming seam ([`conn::Body`]): bytes in
+	/// hand or segments read off disk — replayable either way, so a retry
+	/// re-reads the files instead of holding them. `Err` carries the refusal
+	/// or the last failure.
 	async fn call(
 		cfg: &Config,
 		endpoint: &str,
 		token: Option<&str>,
 		headers: &[(&str, &str)],
 		content_type: &str,
-		body: Vec<u8>,
+		body: conn::Body<'_>,
 	) -> Result<String, CallErr> {
-		let patience = conn::upload_timeout(body.len());
+		let patience = conn::upload_timeout(body.len() as usize);
 		let mut wait = RETRY_START;
 		let mut last = CallErr::weather(String::new());
 		for attempt in 0..TRIES {
@@ -295,7 +395,7 @@ mod wire {
 			}
 			let posted = tokio::time::timeout(
 				patience,
-				conn::post_raw_with(cfg, endpoint, token, content_type, headers, &body),
+				conn::send_body(cfg, "POST", endpoint, token, content_type, headers, body),
 			)
 			.await;
 			match posted {
@@ -356,7 +456,7 @@ mod wire {
 				token,
 				&headers,
 				"application/json",
-				body.into_bytes(),
+				conn::Body::Bytes(body.as_bytes()),
 			)
 			.await
 			.map_err(|e| e.why)?;
@@ -366,12 +466,17 @@ mod wire {
 		Ok(missing)
 	}
 
-	/// Sends one batch (a [`split`] output) as one multipart request. A
-	/// file that turned unreadable since it was hashed becomes a local
-	/// refusal rather than sinking the run, and a request the door caps
-	/// whole (413) comes back with every blob aboard refused ([`TOO_BIG`])
-	/// — the caller keeps going and the tree still files. `run` is the
-	/// stamp media keeps on everything that lands here (`arrival.batch`).
+	/// Sends one batch (a [`split`] output) as one multipart request, the
+	/// blob bytes streamed off disk ([`multipart_blobs`]) — a full batch
+	/// costs a bounded buffer on the wire, never a copy of itself in
+	/// memory. The manifest's sizes become the request's content-length, so
+	/// every file is held against them first: one that turned unreadable —
+	/// or whose size changed since it was hashed ([`CHANGED`]) — becomes a
+	/// local refusal before any of its bytes go out, rather than sinking
+	/// the run or tearing the request. A request the door caps whole (413)
+	/// comes back with every blob aboard refused ([`TOO_BIG`]) — the caller
+	/// keeps going and the tree still files. `run` is the stamp media keeps
+	/// on everything that lands here (`arrival.batch`).
 	pub async fn send_blobs(
 		cfg: &Config,
 		token: Option<&str>,
@@ -379,28 +484,36 @@ mod wire {
 		batch: &[Blob],
 	) -> Result<BlobsReply, String> {
 		let mut reply = BlobsReply::default();
-		let mut parts: Vec<(String, Vec<u8>)> = Vec::with_capacity(batch.len());
+		let mut sound: Vec<&Blob> = Vec::with_capacity(batch.len());
 		for blob in batch {
-			match std::fs::read(&blob.path) {
-				Ok(bytes) => parts.push((blob.hash.clone(), bytes)),
+			// Open + stat: exactly the failures that must stay local
+			// refusals. The wire re-opens the file to stream it, but by
+			// then a failure could only be weather or a torn request.
+			match std::fs::File::open(&blob.path).and_then(|f| f.metadata()) {
+				Ok(m) if m.len() == blob.size => sound.push(blob),
+				Ok(_) => reply.refused.push(Refusal {
+					hash: blob.hash.clone(),
+					why: CHANGED.into(),
+				}),
 				Err(err) => reply.refused.push(Refusal {
 					hash: blob.hash.clone(),
 					why: format!("couldn't read it here: {err}"),
 				}),
 			}
 		}
-		if parts.is_empty() {
+		if sound.is_empty() {
 			return Ok(reply);
 		}
-		let m = multipart(parts.iter().map(|(n, b)| (n.as_str(), b.as_slice())));
-		let text = match call(cfg, BLOBS, token, &stamp(run), &m.content_type, m.body).await {
+		let m = multipart_blobs(sound.iter().copied());
+		let body = conn::Body::Segments(&m.segments);
+		let text = match call(cfg, BLOBS, token, &stamp(run), &m.content_type, body).await {
 			Ok(text) => text,
 			// The door capped the whole request: an answer about size, not
 			// weather. Every blob aboard stays home, named, and the run
 			// keeps going.
 			Err(e) if e.status == Some(413) => {
-				reply.refused.extend(parts.iter().map(|(hash, _)| Refusal {
-					hash: hash.clone(),
+				reply.refused.extend(sound.iter().map(|b| Refusal {
+					hash: b.hash.clone(),
 					why: TOO_BIG.into(),
 				}));
 				return Ok(reply);
@@ -414,9 +527,10 @@ mod wire {
 	}
 
 	/// Sends one blob through the sliced door ([`BLOB`]): raw slices of
-	/// ≤`slice` bytes each, one in memory at a time, `offset` naming where
-	/// the bytes go. The node's answer is the truth about progress — an
-	/// append comes back with the new acked offset, a 409 with the offset
+	/// ≤`slice` bytes each, streamed off disk a bounded buffer at a time,
+	/// `offset` naming where the bytes go. The node's answer is the truth
+	/// about progress — an append comes back with the new acked offset, a
+	/// 409 with the offset
 	/// to pick up at (ask-by-sending: a resumed file's first slice at 0
 	/// learns where it left off and seeks there), `landed` ends it, and a
 	/// `refused` (the finished bytes didn't answer to their name) becomes a
@@ -433,8 +547,6 @@ mod wire {
 		slice: u64,
 		mut on_resume: impl FnMut(u64),
 	) -> Result<BlobsReply, String> {
-		use std::io::{Read, Seek, SeekFrom};
-
 		#[derive(Default, Deserialize)]
 		#[serde(default)]
 		struct Reply {
@@ -449,10 +561,6 @@ mod wire {
 				why,
 			}],
 		};
-		let mut file = match std::fs::File::open(&blob.path) {
-			Ok(f) => f,
-			Err(err) => return Ok(refusal(format!("couldn't read it here: {err}"))),
-		};
 		let slice = slice.max(1);
 		let headers = stamp(run);
 		let mut offset = 0u64;
@@ -461,16 +569,21 @@ mod wire {
 		// keeps moving the mark is answering nonsense, not resuming
 		let mut stubborn = 0u32;
 		loop {
-			let len = slice.min(blob.size - offset);
-			let mut bytes = vec![0u8; len as usize];
-			let read = file
-				.seek(SeekFrom::Start(offset))
-				.and_then(|_| file.read_exact(&mut bytes));
-			if let Err(err) = read {
-				// Turned unreadable (or shorter) since it was hashed — a local
-				// refusal, like [`send_blobs`]'s, never a dead run
-				return Ok(refusal(format!("couldn't read it here: {err}")));
+			// The slice rides off disk now ([`Segment::File`]), so the checks
+			// whose failure must stay a local refusal — readable, still the
+			// manifest's size — run before each slice, like [`send_blobs`]'s
+			// guard; on the wire the same failure could only tear the request
+			match std::fs::File::open(&blob.path).and_then(|f| f.metadata()) {
+				Ok(m) if m.len() == blob.size => {},
+				Ok(_) => return Ok(refusal(CHANGED.into())),
+				Err(err) => return Ok(refusal(format!("couldn't read it here: {err}"))),
 			}
+			let len = slice.min(blob.size - offset);
+			let window = [Segment::File {
+				path: blob.path.clone(),
+				offset,
+				len,
+			}];
 			let endpoint = format!("{BLOB}/{}?size={}&offset={offset}", blob.hash, blob.size);
 			let posted = call(
 				cfg,
@@ -478,7 +591,7 @@ mod wire {
 				token,
 				&headers,
 				"application/octet-stream",
-				bytes,
+				conn::Body::Segments(&window),
 			)
 			.await;
 			match posted {
@@ -551,7 +664,7 @@ mod wire {
 				token,
 				&headers,
 				"application/json",
-				body.into_bytes(),
+				conn::Body::Bytes(body.as_bytes()),
 			)
 			.await
 			.map_err(|e| e.why)?;
@@ -832,6 +945,48 @@ mod wire {
 				vec![(blob.hash.as_str(), TOO_BIG)]
 			);
 		}
+
+		/// The manifest's size is the wire's promise — it becomes the
+		/// request's content-length before a byte rides. A file that shrank
+		/// between hashing and sending stays home as a named local refusal,
+		/// and the healthy blobs still cross as one whole request.
+		#[tokio::test]
+		async fn a_shrunk_file_stays_home_and_the_healthy_still_cross() {
+			let (_dir, blobs) = two_on_disk();
+			// "b" was hashed at 5 bytes and is 2 now
+			std::fs::write(&blobs[1].path, b"bb").unwrap();
+			let (cfg, asked) = script_door(vec![(
+				200,
+				r#"{"landed":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}"#,
+			)]);
+			let reply = send_blobs(&cfg, Some("tok"), None, &blobs)
+				.await
+				.expect("the healthy one still crosses");
+			assert_eq!(reply.landed, vec![blobs[0].hash.clone()]);
+			assert_eq!(
+				reply
+					.refused
+					.iter()
+					.map(|r| (r.hash.as_str(), r.why.as_str()))
+					.collect::<Vec<_>>(),
+				vec![(blobs[1].hash.as_str(), CHANGED)],
+				"named, with the user-facing why"
+			);
+			assert!(unaccounted(&blobs, &reply).is_empty());
+			// The one request carried the healthy blob whole and not a byte
+			// of the shrunk one — and closed clean at its announced length
+			// (the door read exactly content-length bytes to answer at all)
+			let asked = asked.lock().unwrap();
+			assert_eq!(asked.len(), 1, "one request, refused-at-home rides none");
+			let body = String::from_utf8_lossy(&asked[0].1);
+			assert!(body.contains(&blobs[0].hash), "{body}");
+			assert!(body.contains("\r\n\r\naaa\r\n"), "the bytes rode intact");
+			assert!(
+				!body.contains(&blobs[1].hash),
+				"not a byte of the shrunk one"
+			);
+			assert!(body.ends_with("--\r\n"), "the multipart closed clean");
+		}
 	}
 }
 
@@ -960,11 +1115,12 @@ mod tests {
 	/// A strict little parser: asserts the framing while it reads, and
 	/// hands back `(name, bytes)` for the fidelity check.
 	fn parts_of(m: &Multipart) -> Vec<(String, Vec<u8>)> {
+		let body = m.bytes().expect("the segments materialize");
 		let boundary = m
 			.content_type
 			.strip_prefix("multipart/form-data; boundary=")
 			.expect("the content-type names its boundary");
-		let mut chunks = split_on(&m.body, format!("--{boundary}").as_bytes());
+		let mut chunks = split_on(&body, format!("--{boundary}").as_bytes());
 		assert_eq!(chunks.remove(0), b"", "the body starts at the boundary");
 		let tail = chunks.pop().expect("a closing boundary");
 		assert_eq!(tail, b"--\r\n", "and ends closed");
@@ -1015,6 +1171,73 @@ mod tests {
 			(b.0.as_str(), b.1.as_slice()),
 		]);
 		assert_eq!(parts_of(&m), vec![a, b]);
+	}
+
+	/// The golden case: the wire bytes must be exactly what the old in-RAM
+	/// builder framed — `golden` *is* that builder, kept verbatim as the
+	/// reference — while the blobs themselves stay on disk until the wire
+	/// asks for them. Both lanes are held to it.
+	#[test]
+	fn the_streamed_multipart_is_byte_identical_to_the_old_builder() {
+		fn golden(boundary: &str, parts: &[(&str, &[u8])]) -> Vec<u8> {
+			let mut body = Vec::new();
+			for (name, bytes) in parts {
+				body.extend_from_slice(
+					format!(
+						"--{boundary}\r\ncontent-disposition: form-data; name=\"{name}\"\r\n\
+						 content-type: application/octet-stream\r\n\r\n"
+					)
+					.as_bytes(),
+				);
+				body.extend_from_slice(bytes);
+				body.extend_from_slice(b"\r\n");
+			}
+			body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+			body
+		}
+		fn boundary_of(m: &Multipart) -> &str {
+			m.content_type
+				.strip_prefix("multipart/form-data; boundary=")
+				.expect("the content-type names its boundary")
+		}
+
+		let dir = crate::test_env::TmpDir::new("client_batch", "golden");
+		let a: &[u8] = b"line\r\n--tricky\r\nmore\"bytes\"";
+		let b: &[u8] = &[0, 255, 13, 10, 13, 10, 7];
+		std::fs::write(dir.join("a"), a).unwrap();
+		std::fs::write(dir.join("b"), b).unwrap();
+		let blobs = vec![
+			Blob {
+				hash: "a".repeat(64),
+				size: a.len() as u64,
+				path: dir.join("a"),
+			},
+			Blob {
+				hash: "b".repeat(64),
+				size: b.len() as u64,
+				path: dir.join("b"),
+			},
+		];
+		let parts: Vec<(&str, &[u8])> =
+			vec![(blobs[0].hash.as_str(), a), (blobs[1].hash.as_str(), b)];
+
+		let m = multipart_blobs(&blobs);
+		assert!(
+			m.segments.iter().any(|s| matches!(s, Segment::File { .. })),
+			"the blob bytes stayed on disk"
+		);
+		let want = golden(boundary_of(&m), &parts);
+		assert_eq!(m.len(), want.len() as u64, "the weight was known unread");
+		assert_eq!(m.bytes().unwrap(), want, "the sending lane, byte for byte");
+
+		// The in-hand lane (the harness's) frames identically too
+		let m = multipart(parts.iter().copied());
+		assert_eq!(
+			m.bytes().unwrap(),
+			golden(boundary_of(&m), &parts),
+			"the in-hand lane, byte for byte"
+		);
+		assert_eq!(m.segments.len(), 1, "all-bytes coalesces to one segment");
 	}
 
 	#[test]

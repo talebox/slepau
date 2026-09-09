@@ -518,12 +518,13 @@ fn ingest(box_: &Node, cookie: &str, host: &str, files: &[F]) -> Vec<String> {
 	for chunk in parts.chunks(50) {
 		let mp =
 			client::batch::multipart(chunk.iter().map(|(h, b)| (h.as_str(), b.as_slice())));
+		let body = mp.bytes().expect("an in-hand multipart materializes");
 		let (status, res) = request_raw(
 			box_.ports.kurji,
 			"POST",
 			"/ingest/blobs",
 			&mp.content_type,
-			&mp.body,
+			&body,
 			cookie,
 		);
 		assert_eq!(status, 200, "landing blobs:\n{res}");

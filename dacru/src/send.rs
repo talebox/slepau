@@ -627,14 +627,18 @@ mod tests {
 		let tmp = TmpDir::new("dacru_send", "capped");
 		let root = tmp.path().to_owned();
 		fs::write(root.join("a.txt"), "aaa").unwrap();
-		fs::write(root.join("big.mkv"), "MOVIE").unwrap();
+		// Honest at the bound: exactly one request's worth rides the batch
+		// lane in a request of its own (one byte more would go sliced). The
+		// send holds every file against its manifest size now, so the size
+		// must be real — sparse (`set_len`), it costs no disk, and since the
+		// wire streams it off disk it never sits in RAM either. The hash is
+		// the manifest's name for it; the scripted door never checks.
+		fs::File::create(root.join("big.mkv"))
+			.and_then(|f| f.set_len(batch::MAX_BYTES))
+			.unwrap();
 		fs::write(root.join("b.txt"), "bbbbb").unwrap();
 		let h = |b: &[u8]| blake3::hash(b).to_hex().to_string();
 		let (ha, hb, hc) = (h(b"aaa"), h(b"MOVIE"), h(b"bbbbb"));
-		// The claimed size is what the batching reads: exactly one request's
-		// worth, so it rides the batch lane in a request of its own — one
-		// byte more would go to the sliced door — and the bytes on disk stay
-		// small
 		let entries = vec![
 			entry("a.txt", &ha, 3),
 			entry("big.mkv", &hb, batch::MAX_BYTES),

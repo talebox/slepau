@@ -398,9 +398,28 @@ pub async fn pass_once(
 	}
 	// Rung 1 and the ladder again, last so they see this pass's own looks,
 	// judgments and leases — the sweep already derived both over the facts
-	// as they stood before any of it ([`derive_free`]).
-	embed_pass(env, db, &mut stats);
-	moved |= recluster(env, db, &mut stats);
+	// as they stood before any of it ([`derive_free`]). Off the async
+	// runtime: both are plain CPU for as long as a big corpus takes, and a
+	// worker that runs them inline holds the I/O driver — every door on
+	// the box goes deaf until the folds land.
+	let free = {
+		let (env, db, mut stats) = (env.clone(), db.clone(), stats);
+		tokio::task::spawn_blocking(move || {
+			embed_pass(&env, &db, &mut stats);
+			let moved = recluster(&env, &db, &mut stats);
+			(stats, moved)
+		})
+		.await
+	};
+	match free {
+		Ok((free_stats, free_moved)) => {
+			stats = free_stats;
+			moved |= free_moved;
+		},
+		Err(err) => {
+			warn!("The free rungs didn't finish ({err}); the next pass re-derives them.")
+		},
+	}
 
 	// What still stands on an older prompt's answer, after this pass
 	stats.standing = db.read().unwrap().standing_count();
@@ -427,9 +446,23 @@ pub async fn pass_once(
 /// savefile, a box that just restarted answers every burst frame
 /// unfolded until a whole pass — leases, looks, transcripts, judgments —
 /// has finished.
-pub fn derive_free(env: &PassEnv, db: &LockedAtomic<DB>) -> (u64, bool) {
+///
+/// `settled` is the sweep's own diff saying no fact changed. A settled
+/// sweep that also embedded nothing skips the ladder — but **only** when
+/// the standing folds were derived, this boot, from the very same model,
+/// threshold and sidecar reach ([`ladder_choice`]): the ladder is a pure
+/// function of those and the facts, so re-running it would recompute the
+/// answer it already holds. A restart never skips — clusters don't ride
+/// the savefile, and `DB::clusters_from` is forgotten with them.
+pub fn derive_free(env: &PassEnv, db: &LockedAtomic<DB>, settled: bool) -> (u64, bool) {
 	let mut stats = PassStats::default();
 	embed_pass(env, db, &mut stats);
+	if settled && stats.vectored == 0 {
+		let current = Some(ladder_choice(env, db));
+		if db.read().unwrap().clusters_from == current {
+			return (0, false);
+		}
+	}
 	let moved = recluster(env, db, &mut stats);
 	(stats.vectored, moved)
 }
@@ -1572,14 +1605,14 @@ async fn embed_one(
 
 // ── clusters ──────────────────────────────────────────────────────────────────
 
-/// The near-dup ladder over the current facts: stems always, cosine
-/// wherever the sidecar answers. Runs on every pass — a box with no model
-/// still gets the free rung.
-fn recluster(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) -> bool {
-	// The ladder's own order, and its own thresholds: a household door's
-	// model where there is one, the built-in model otherwise. 0.92 was
-	// tuned against MiniLM and means something else in a static
-	// embedding's space (`crate::near::NEAR_DUP_COSINE`, measured).
+/// The ladder's pick, and the sidecar it stands on: a household door's
+/// model where its sidecar holds anything, the built-in model otherwise —
+/// 0.92 was tuned against MiniLM and means something else in a static
+/// embedding's space (`crate::near::NEAR_DUP_COSINE`, measured) — plus
+/// how far the picked model's floats reach on disk right now. Everything
+/// [`recluster`] derives its folds from besides the facts, in one answer,
+/// so [`derive_free`]'s skip can ask whether any of it moved.
+fn ladder_choice(env: &PassEnv, db: &LockedAtomic<DB>) -> (String, f32, u64) {
 	let (model, threshold) = {
 		let db = db.read().unwrap();
 		match db.vec_index(&env.embed_model) {
@@ -1587,6 +1620,17 @@ fn recluster(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) -> boo
 			_ => (near::SIDECAR.to_string(), near::NEAR_DUP_COSINE),
 		}
 	};
+	let reach = std::fs::metadata(&VectorFile::beside(&env.db_path, &model).path)
+		.map(|m| m.len())
+		.unwrap_or(0);
+	(model, threshold, reach)
+}
+
+/// The near-dup ladder over the current facts: stems always, cosine
+/// wherever the sidecar answers. Runs on every pass — a box with no model
+/// still gets the free rung.
+fn recluster(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) -> bool {
+	let (model, threshold, reach) = ladder_choice(env, db);
 	let vf = VectorFile::beside(&env.db_path, &model);
 	let map = vf.map();
 
@@ -1626,7 +1670,11 @@ fn recluster(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) -> boo
 	};
 	let groups = clusters::cluster(&members, lookup, threshold);
 	stats.clusters = groups.len() as u64;
-	db.write().unwrap().set_clusters(groups)
+	let mut db = db.write().unwrap();
+	// The folds' provenance — what a settled sweep checks before skipping
+	// the re-derivation ([`derive_free`])
+	db.clusters_from = Some((model, threshold, reach));
+	db.set_clusters(groups)
 }
 
 #[cfg(test)]
@@ -2610,6 +2658,53 @@ mod tests {
 			.unwrap();
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(p.vectored, 1, "the one whose evidence changed: {p:?}");
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// **A settled sweep skips the ladder; a reload never does.** The
+	/// ladder is a pure function of the facts, the model and its sidecar,
+	/// so a sweep whose diff said "nothing changed" — and that embedded
+	/// nothing — would only recompute the folds it already holds. But
+	/// clusters never ride the savefile: a box that just loaded holds
+	/// facts and vectors with no folds at all, and a skip that stood on
+	/// the savefile's word alone would leave its shelves unfolded forever.
+	#[test]
+	fn a_settled_sweep_skips_the_ladder_and_a_reload_never_does() {
+		let dir = scratch("settled");
+		let env = PassEnv {
+			db_path: dir.join("db.json").to_string_lossy().into_owned(),
+			..Default::default()
+		};
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		facts.insert(
+			"aa".repeat(32),
+			fact("document", "resume_final.docx", 9_000),
+		);
+		facts.insert("bb".repeat(32), fact("document", "resume (1).docx", 9_100));
+		db.replace_facts(facts);
+		let db = Arc::new(RwLock::new(db));
+
+		let (vectored, moved) = derive_free(&env, &db, false);
+		assert_eq!(vectored, 2, "rung 1 embedded the pair");
+		assert!(moved, "…and the stem rung folded it");
+
+		// Settled, nothing newly vectored, same ladder inputs: the same
+		// answer, not recomputed — and the folds stand
+		assert_eq!(derive_free(&env, &db, true), (0, false));
+		let dups = db.read().unwrap().facet("anna", "dups").unwrap();
+		assert_eq!(dups["dirs"].as_array().unwrap().len(), 1, "{dups}");
+
+		// The savefile round-trip: facts, stamps and vector offsets ride,
+		// clusters don't — the very state a naive skip would freeze
+		let json = serde_json::to_string(&*db.read().unwrap()).unwrap();
+		let reloaded: DB = serde_json::from_str(&json).unwrap();
+		let reloaded = Arc::new(RwLock::new(reloaded));
+		let (vectored, moved) = derive_free(&env, &reloaded, true);
+		assert_eq!(vectored, 0, "the sidecar and its stamps rode the savefile");
+		assert!(moved, "a fresh boot re-derives its folds, settled or not");
+		let dups = reloaded.read().unwrap().facet("anna", "dups").unwrap();
+		assert_eq!(dups["dirs"].as_array().unwrap().len(), 1, "{dups}");
 		std::fs::remove_dir_all(&dir).ok();
 	}
 

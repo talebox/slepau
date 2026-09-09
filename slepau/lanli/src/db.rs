@@ -468,6 +468,12 @@ pub struct DB {
 	/// Tier 3's rendered output: cluster name → members. Derived; never
 	/// persisted.
 	clusters: BTreeMap<String, BTreeSet<B3>>,
+	/// What the standing clusters were derived from besides the facts —
+	/// the ladder's model, its threshold and how far that sidecar's floats
+	/// reached (`crate::pass`'s recluster). Runtime-only like [`Patience`]:
+	/// a restart forgets it, so the first sweep after a load always
+	/// re-derives the folds — clusters never ride the savefile.
+	pub(crate) clusters_from: Option<(String, f32, u64)>,
 	/// Vector offset maps, per model — these do ride the savefile.
 	vectors: BTreeMap<String, VecIndex>,
 	/// What the byte lease answered, by content hash. Rides the savefile:

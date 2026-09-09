@@ -38,7 +38,7 @@ use std::collections::{BTreeSet, HashMap};
 use lazy_static::lazy_static;
 use regex::Regex;
 
-use crate::vectors::cosine;
+use crate::vectors::{dot, normalize};
 
 /// Two rasters are the same shot — a burst frame, a retake, a resave —
 /// when their 64-bit dHashes differ in at most this many bits. Get it
@@ -189,19 +189,23 @@ pub fn cluster(
 		}
 	}
 
-	// Rung 3: same kind, sizes within the band, embeddings agree.
-	// Vectors are fetched once per member, lazily — most members have
-	// none and cost nothing.
-	let mut vecs: Vec<Option<Option<Vec<f32>>>> = vec![None; members.len()];
-	let vec_of = |i: usize, vecs: &mut Vec<Option<Option<Vec<f32>>>>| -> bool {
-		if vecs[i].is_none() {
-			vecs[i] = Some(vector(members[i].b3));
-		}
-		vecs[i].as_ref().unwrap().is_some()
-	};
+	// Rung 3: same kind, sizes within the band, embeddings agree. A pair
+	// where either side has no vector can never fold here — and mid-ingest
+	// that is most members — so the candidate lists carry only members
+	// whose vector answers, each fetched once (the worst case the lazy
+	// fetch already paid). Vectors are normalized on the way in: cosine of
+	// raw vectors is dot of unit ones, so the pair loop pays one
+	// multiply-add per lane and recomputes no norms. A zero vector has no
+	// unit and is similar to nothing (the cosine's own rule), so it stays
+	// out with the vectorless.
+	let mut vecs: Vec<Option<Vec<f32>>> = Vec::with_capacity(members.len());
 	let mut by_kind: HashMap<&str, Vec<usize>> = HashMap::new();
 	for (i, m) in members.iter().enumerate() {
-		by_kind.entry(m.kind).or_default().push(i);
+		let v = vector(m.b3).and_then(|mut v| normalize(&mut v).then_some(v));
+		if v.is_some() {
+			by_kind.entry(m.kind).or_default().push(i);
+		}
+		vecs.push(v);
 	}
 	for (_, mut idx) in by_kind {
 		idx.sort_by_key(|i| (members[*i].size, members[*i].b3));
@@ -218,14 +222,9 @@ pub fn cluster(
 				if members[i].owners.is_disjoint(members[j].owners) {
 					continue;
 				}
-				if !vec_of(i, &mut vecs) || !vec_of(j, &mut vecs) {
-					continue;
-				}
-				let (va, vb) = (
-					vecs[i].as_ref().unwrap().as_ref().unwrap(),
-					vecs[j].as_ref().unwrap().as_ref().unwrap(),
-				);
-				if cosine(va, vb) >= threshold {
+				// idx holds only vectored members, so both answer
+				let (va, vb) = (vecs[i].as_ref().unwrap(), vecs[j].as_ref().unwrap());
+				if dot(va, vb) >= threshold {
 					uf.union(i, j);
 				}
 			}

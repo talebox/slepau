@@ -175,6 +175,44 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
 	dot / (na.sqrt() * nb.sqrt())
 }
 
+/// Scale to unit length in place; answers whether it did. `false` — and
+/// untouched — for an empty or zero vector, which has no direction and
+/// is similar to nothing ([`cosine`]'s own rule).
+///
+/// Cosine of raw vectors is dot of unit ones, so a caller comparing
+/// many pairs normalizes each vector once and pays [`dot`] per pair
+/// instead of recomputing two norms it already knew.
+pub fn normalize(v: &mut [f32]) -> bool {
+	let n2: f32 = v.iter().map(|x| x * x).sum();
+	if n2 == 0.0 {
+		return false;
+	}
+	let inv = 1.0 / n2.sqrt();
+	for x in v {
+		*x *= inv;
+	}
+	true
+}
+
+/// Dot product, wearing [`cosine`]'s refusals: 0 for mismatched or
+/// empty inputs. Eight running sums over `chunks_exact`, so LLVM may
+/// vectorize — float addition doesn't reassociate on its own.
+pub fn dot(a: &[f32], b: &[f32]) -> f32 {
+	if a.len() != b.len() || a.is_empty() {
+		return 0.0;
+	}
+	let (ca, cb) = (a.chunks_exact(8), b.chunks_exact(8));
+	let (ra, rb) = (ca.remainder(), cb.remainder());
+	let mut acc = [0.0f32; 8];
+	for (xs, ys) in ca.zip(cb) {
+		for ((slot, x), y) in acc.iter_mut().zip(xs).zip(ys) {
+			*slot += x * y;
+		}
+	}
+	let tail: f32 = ra.iter().zip(rb).map(|(x, y)| x * y).sum();
+	acc.iter().sum::<f32>() + tail
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -235,5 +273,37 @@ mod tests {
 			0.0,
 			"zero is like nothing"
 		);
+	}
+
+	#[test]
+	fn dot_over_unit_vectors_is_the_cosine() {
+		// Long enough for two full chunks and a remainder
+		let long_a: Vec<f32> = (0..19).map(|i| (i as f32 * 0.37).sin()).collect();
+		let long_b: Vec<f32> = (0..19).map(|i| (i as f32 * 0.53).cos()).collect();
+		let pairs: [(Vec<f32>, Vec<f32>); 4] = [
+			(vec![1.0, 0.02, 0.0], vec![0.99, 0.05, 0.01]),
+			(vec![1.0, 0.0, 0.0], vec![0.6, 0.8, 0.0]),
+			(vec![0.3, -0.7], vec![-0.3, 0.7]),
+			(long_a, long_b),
+		];
+		for (a, b) in &pairs {
+			let want = cosine(a, b);
+			let (mut ua, mut ub) = (a.clone(), b.clone());
+			assert!(normalize(&mut ua) && normalize(&mut ub));
+			let got = dot(&ua, &ub);
+			assert!((got - want).abs() < 1e-5, "dot {got} vs cosine {want}");
+		}
+		// A zero vector has no direction: it refuses to normalize instead
+		// of folding with everything — and nothing here NaNs
+		let mut zero = vec![0.0f32; 4];
+		assert!(!normalize(&mut zero), "zero has no unit");
+		assert_eq!(zero, vec![0.0f32; 4], "…and stays untouched");
+		assert_eq!(dot(&zero, &zero), 0.0, "zero folds with nothing");
+		assert_eq!(
+			dot(&[1.0, 0.0], &[1.0]),
+			0.0,
+			"mismatched dims are no match"
+		);
+		assert_eq!(dot(&[], &[]), 0.0, "empty is nothing");
 	}
 }

@@ -522,8 +522,23 @@ async fn sweep_once(
 	};
 	// The free rungs belong to the derivation, not to the budgeted pass
 	// behind it: the shelves a person reads the moment this sweep is
-	// accounted for are this sweep's own folds (`pass::derive_free`).
-	let (vectored, folded) = pass::derive_free(env, db);
+	// accounted for are this sweep's own folds (`pass::derive_free`) — run
+	// off the async runtime, because the embedder and the ladder are plain
+	// CPU for as long as a big corpus takes, and a worker that runs them
+	// inline holds the I/O driver: every door on the box goes deaf until
+	// the folds land.
+	let (vectored, folded) = {
+		let (env, db, settled) = (env.clone(), db.clone(), changed == 0);
+		let derived =
+			tokio::task::spawn_blocking(move || pass::derive_free(&env, &db, settled)).await;
+		match derived {
+			Ok(derived) => derived,
+			Err(err) => {
+				warn!("The free rungs didn't finish ({err}); the next sweep re-derives them.");
+				(0, false)
+			},
+		}
+	};
 	let stats = SweepStats {
 		files,
 		uniques: db.read().unwrap().facts_len() as u64,

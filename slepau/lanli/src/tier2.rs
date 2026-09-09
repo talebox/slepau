@@ -49,6 +49,13 @@ pub const LISTING_CAP: usize = 200;
 /// facet; below, it stays cached evidence for the tiers that come later.
 pub const LABEL_CONFIDENCE: f64 = 0.6;
 
+/// The same gate, as a score (`docs/kurji.md`'s item 8): the index keeps
+/// every label it renders, whatever its confidence, and a filter that
+/// names no `min` floors here — which is exactly this gate, so the
+/// default answer is the one people already see. Ask lower
+/// (`crate::resolve::Filter::min`) and the half below comes back too.
+pub const LABEL_FLOOR: f32 = LABEL_CONFIDENCE as f32;
+
 /// The system prompt, verbatim — part of the contract [`PROMPT_VERSION`]
 /// versions.
 pub const SYSTEM_PROMPT: &str = "\

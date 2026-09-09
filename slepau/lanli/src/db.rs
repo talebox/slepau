@@ -375,14 +375,29 @@ pub struct DB {
 	/// The groups (`crate::groups`) — derived from the facts and the dirs
 	/// whenever either lands, never persisted.
 	groups: BTreeMap<String, Group>,
-	/// The judgment cache's rendered topic labels: label → members.
+	/// The judgment cache's rendered topic labels: label → member → score.
 	/// Derived every pass from the judgment cache × the current dirs;
-	/// never persisted — the placard field survives, kurji's views (not
-	/// built here) will be the ones that filter by it.
-	labels: BTreeMap<String, BTreeSet<B3>>,
-	/// The judgment cache's rendered event names: event → members. Same
-	/// shape and lifecycle as `labels`, one placard field over.
-	events: BTreeMap<String, BTreeSet<B3>>,
+	/// never persisted — the placard field survives, kurji's views are
+	/// the ones that filter by it.
+	///
+	/// The score is how sure the box is that this content wears this
+	/// label (`docs/kurji.md`'s item 8): a judgment's own confidence, and
+	/// weaker the further down a tree it was inherited
+	/// (`crate::pass::UP_DECAY`). Everything the pass renders is kept,
+	/// whatever the score; a filter's `min` decides what it answers with
+	/// ([`crate::resolve`]).
+	labels: BTreeMap<String, BTreeMap<B3, f32>>,
+	/// The judgment cache's rendered event names: event → member → score.
+	/// Same shape and lifecycle as `labels`, one placard field over.
+	events: BTreeMap<String, BTreeMap<B3, f32>>,
+	/// The floor's own labels — `camera`, `screenshot`, `whatsapp`,
+	/// `download` (`smuni::rules`) — as an index: label → members.
+	/// Derived from `facts` by [`Self::rebuild_index`], never persisted.
+	/// A rule is deterministic, so every member here scores 1.0: on a box
+	/// with no model configured these four are the only meaning there is,
+	/// and until they joined the index they reached no facet, no
+	/// vocabulary and no filter at all.
+	rule_labels: BTreeMap<String, BTreeSet<B3>>,
 	/// Tier 3's rendered output: cluster name → members. Derived; never
 	/// persisted.
 	clusters: BTreeMap<String, BTreeSet<B3>>,
@@ -620,18 +635,48 @@ impl DB {
 		None
 	}
 
-	/// Tier 2's rendered labels, label → members (`crate::search` reads them).
-	pub(crate) fn labels(&self) -> &BTreeMap<String, BTreeSet<B3>> { &self.labels }
+	/// Tier 2's rendered labels, label → member → score (`crate::search`
+	/// reads them).
+	pub(crate) fn labels(&self) -> &BTreeMap<String, BTreeMap<B3, f32>> { &self.labels }
 
-	/// The judgment cache's rendered event names, event → members — the
-	/// vocabulary door's other half (`crate::resolve::vocabulary`).
-	pub(crate) fn events(&self) -> &BTreeMap<String, BTreeSet<B3>> { &self.events }
+	/// The judgment cache's rendered event names, event → member → score —
+	/// the vocabulary door's other half (`crate::resolve::vocabulary`).
+	pub(crate) fn events(&self) -> &BTreeMap<String, BTreeMap<B3, f32>> { &self.events }
 
-	/// One full-depth index key's members, household-wide and unscoped —
-	/// `crate::resolve`'s raw material before it joins back to what the
-	/// asker owns, same rule `facet()` already follows.
-	pub(crate) fn index_members(&self, key: &str) -> BTreeSet<B3> {
-		self.index.get(key).cloned().unwrap_or_default()
+	/// The floor's own labels, label → members — every rule that fired
+	/// (`smuni::rules`), gathered off the facts. Deterministic, so every
+	/// member of one scores 1.0.
+	pub(crate) fn rule_labels(&self) -> &BTreeMap<String, BTreeSet<B3>> {
+		&self.rule_labels
+	}
+
+	/// Everything the box believes wears `label`, with a score each: the
+	/// rules that fired (1.0 — a rule is the most certain thing here) and
+	/// the pass's rendered topics, at whatever confidence they were
+	/// rendered with. The best score wins where both say it.
+	///
+	/// Household-wide and unscoped, and **unfloored** — the caller's `min`
+	/// is what decides ([`crate::resolve`]); told words join it there.
+	pub(crate) fn label_scores(&self, name: &str) -> BTreeMap<B3, f32> {
+		let mut out: BTreeMap<B3, f32> = self
+			.rule_labels
+			.get(name)
+			.into_iter()
+			.flatten()
+			.map(|b3| (b3.clone(), 1.0))
+			.collect();
+		for (b3, score) in self.labels.get(name).into_iter().flatten() {
+			let slot = out.entry(b3.clone()).or_insert(*score);
+			*slot = slot.max(*score);
+		}
+		out
+	}
+
+	/// Everything the box believes belongs to the event `name`, scored —
+	/// [`Self::label_scores`]'s twin, with no rule tier behind it: no
+	/// deterministic rule ever names an occasion.
+	pub(crate) fn event_scores(&self, name: &str) -> BTreeMap<B3, f32> {
+		self.events.get(name).cloned().unwrap_or_default()
 	}
 
 	// ── the look ───────────────────────────────────────────────────
@@ -835,8 +880,10 @@ impl DB {
 
 	/// Replaces the rendered topic labels wholesale (the pass re-derives
 	/// them from the judgment cache — regenerable by construction).
-	/// Answers whether facets moved.
-	pub fn set_labels(&mut self, labels: BTreeMap<String, BTreeSet<B3>>) -> bool {
+	/// Answers whether facets moved. Scores ride in with the members:
+	/// everything the pass rendered is kept, and the floor is a reader's
+	/// question, not a writer's.
+	pub fn set_labels(&mut self, labels: BTreeMap<String, BTreeMap<B3, f32>>) -> bool {
 		if labels == self.labels {
 			return false;
 		}
@@ -847,7 +894,7 @@ impl DB {
 
 	/// Replaces the rendered event names wholesale — same lifecycle as
 	/// [`Self::set_labels`], one placard field over.
-	pub fn set_events(&mut self, events: BTreeMap<String, BTreeSet<B3>>) -> bool {
+	pub fn set_events(&mut self, events: BTreeMap<String, BTreeMap<B3, f32>>) -> bool {
 		if events == self.events {
 			return false;
 		}
@@ -965,6 +1012,13 @@ impl DB {
 	/// `clusters` — called after a load and after every accepted
 	/// derivation. Idempotent, and cheap at facts' scale.
 	///
+	/// The floor's own labels come with it: every rule that fired
+	/// (`camera`, `screenshot`, `whatsapp`, `download`) files a
+	/// `label/<rule>` key here, off `facts` alone. They cost no model and
+	/// wait for no pass, which is the point — on a box with nothing
+	/// configured they are the whole of what the box means, and until this
+	/// they reached no facet, no vocabulary and no filter.
+	///
 	/// A near-dup cluster (`smuni::clusters`, seam 8) folds to one row on
 	/// the timeline: every member but the hash-smallest — the same one
 	/// [`Self::set_clusters`] names the cluster off — sits out of `date/…`
@@ -982,6 +1036,18 @@ impl DB {
 	/// can't see.
 	pub fn rebuild_index(&mut self) {
 		self.index.clear();
+		self.rule_labels.clear();
+		// The floor's own labels, gathered off the facts: a rule fired, so
+		// there is nothing to be unsure about and nothing to gate
+		for (b3, facts) in &self.facts {
+			for label in &facts.labels {
+				self
+					.rule_labels
+					.entry(label.clone())
+					.or_default()
+					.insert(b3.clone());
+			}
+		}
 		// b3 → the cluster representative it folds under, if any
 		let folded: BTreeMap<&B3, &B3> = self
 			.clusters
@@ -1005,18 +1071,37 @@ impl DB {
 				self.index.entry(key).or_default().insert(b3.clone());
 			}
 		}
-		for (prefix, map) in [
-			("label", &self.labels),
-			("event", &self.events),
-			("dups", &self.clusters),
-		] {
+		// The index is the *default* question's answer: a scored facet
+		// files here at or above `tier2::LABEL_FLOOR`, which is the gate
+		// the facets have always shown. What falls below still lives in
+		// `labels`/`events` whole, and a filter that asks lower finds it
+		// (`crate::resolve`) — kept, not shown.
+		for (prefix, map) in [("label", &self.labels), ("event", &self.events)] {
 			for (key, members) in map {
-				self
-					.index
-					.entry(format!("{prefix}/{key}"))
-					.or_default()
-					.extend(members.iter().cloned());
+				let above = members
+					.iter()
+					.filter(|(_, score)| **score >= crate::tier2::LABEL_FLOOR)
+					.map(|(b3, _)| b3.clone());
+				let entry = self.index.entry(format!("{prefix}/{key}")).or_default();
+				entry.extend(above);
+				if entry.is_empty() {
+					self.index.remove(&format!("{prefix}/{key}"));
+				}
 			}
+		}
+		for (key, members) in &self.rule_labels {
+			self
+				.index
+				.entry(format!("label/{key}"))
+				.or_default()
+				.extend(members.iter().cloned());
+		}
+		for (key, members) in &self.clusters {
+			self
+				.index
+				.entry(format!("dups/{key}"))
+				.or_default()
+				.extend(members.iter().cloned());
 		}
 	}
 
@@ -1033,8 +1118,11 @@ impl DB {
 
 	/// `facets` — every facet and how much of it the asker may see. The
 	/// semantic facets (`label`, `event`, `dups`) list themselves only
-	/// once they hold something the asker owns — a box with no model
-	/// configured serves the deterministic two and nothing pretend.
+	/// once they hold something the asker owns — nothing pretend. On a box
+	/// with no model configured `label` is real all the same, and holds
+	/// exactly the rules' own words (`camera`, `screenshot`, `whatsapp`,
+	/// `download`): deterministic, free, and the whole of what that box
+	/// means.
 	pub fn facets(&self, user: &str) -> Value {
 		let mine = self
 			.facts
@@ -1047,31 +1135,32 @@ impl DB {
 			.values()
 			.filter(|f| f.owners.contains(user) && f.source != DateSource::Mtime)
 			.count();
-		let owned = |map: &BTreeMap<String, BTreeSet<B3>>| {
-			map
-				.values()
-				.flatten()
-				.filter(|b3| self.facts.get(*b3).is_some_and(|f| f.owners.contains(user)))
-				.collect::<BTreeSet<_>>()
-				.len()
-		};
 		let mut out = vec![
 			json!({ "facet": "date", "count": dated }),
 			json!({ "facet": "kind", "count": mine }),
 		];
-		let labeled = owned(&self.labels);
-		if labeled > 0 {
-			out.push(json!({ "facet": "label", "count": labeled }));
-		}
-		let evented = owned(&self.events);
-		if evented > 0 {
-			out.push(json!({ "facet": "event", "count": evented }));
-		}
-		let dups = owned(&self.clusters);
-		if dups > 0 {
-			out.push(json!({ "facet": "dups", "count": dups }));
+		for facet in ["label", "event", "dups"] {
+			let count = self.owned_under(user, facet);
+			if count > 0 {
+				out.push(json!({ "facet": facet, "count": count }));
+			}
 		}
 		Value::Array(out)
+	}
+
+	/// How much of one facet the asker owns — counted off the index, so a
+	/// facet's headline is exactly what its listing adds up to (a scored
+	/// label below [`crate::tier2::LABEL_FLOOR`] is in neither).
+	fn owned_under(&self, user: &str, facet: &str) -> usize {
+		let prefix = format!("{facet}/");
+		self
+			.index
+			.range(prefix.clone()..)
+			.take_while(|(k, _)| k.starts_with(&prefix))
+			.flat_map(|(_, members)| members)
+			.filter(|b3| self.facts.get(*b3).is_some_and(|f| f.owners.contains(user)))
+			.collect::<BTreeSet<_>>()
+			.len()
 	}
 
 	/// `facets/<path>` — dirs at the prefix, files at full depth. Every

@@ -159,6 +159,11 @@ pub struct CorrectBody {
 	/// The occasion, named outright — likewise for a drop-in into an
 	/// event view.
 	event: Option<String>,
+	/// Where it sits: `keep`, `tuck` or `system`. A shelf is a judgment,
+	/// and a judgment is tellable — so a drop-in into a shelf view says so
+	/// here, and `POST /resolve {shelf}` finds it again. Anything but
+	/// those three words is nothing said.
+	shelf: Option<String>,
 }
 
 /// How long `/correct` waits on the reader. Well inside the route's own
@@ -194,6 +199,7 @@ where
 		label: body.label.as_deref(),
 		person: body.person.as_deref(),
 		event: body.event.as_deref(),
+		shelf: body.shelf.as_deref(),
 	};
 	let row = db.write().unwrap().correct(
 		user,
@@ -444,10 +450,34 @@ pub async fn resolve(
 	Json(json!({ "ids": ids }))
 }
 
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct MembersBody {
+	filters: Vec<resolve::Filter>,
+}
+
+/// `POST /members` `{filters: [{label|person|event|text|shelf, min?}, …]}`
+/// — `/resolve`'s un-ANDed, scored sibling, and the engine behind kurji's
+/// counts door (`docs/kurji.md`, item 6): every chip on a rail of sixty
+/// needs its own members, and one request per chip is a rate limit
+/// waiting to happen. Answers `{sets: [[[<media id>, <score>], …], …]}` —
+/// **one set per requested filter, in request order, never merged**,
+/// strongest first. Scoped to the asker like `/resolve`, and never a
+/// model call.
+pub async fn members(
+	Extension(db): Extension<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	Json(body): Json<MembersBody>,
+) -> Json<Value> {
+	let sets = db.read().unwrap().members(&user_claims.user, &body.filters);
+	Json(json!({ "sets": sets }))
+}
+
 /// `GET /vocabulary` — the corpus's own label/person/event vocabulary,
 /// scoped to the asker, each with a real count (`docs/kurji.md`, "Where
 /// views are born"): the view builder's inventory, before any filter is
-/// even picked. Never a model call.
+/// even picked. Counted at the default floor, which is what tapping the
+/// chip returns. Never a model call.
 pub async fn vocabulary(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,

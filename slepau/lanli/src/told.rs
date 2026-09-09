@@ -12,8 +12,9 @@
 //! **Seam 3** (`docs/lanli.md`, "Corrections") adds structure: a told may
 //! target a whole group instead of naming every member (the 27-scan gate
 //! — "summer 1999 at the lake" dates a pile in one word, not one per
-//! scan), and may carry a `label`/`person`/`event` the caller named
-//! outright ([`Said`] — a drop-in into a view already knows the meaning)
+//! scan), and may carry a `label`/`person`/`event`/`shelf` the caller
+//! named outright ([`Said`] — a drop-in into a view already knows the
+//! meaning)
 //! plus a `date`/`label` the reader (`crate::when`) pulled out of the
 //! sentence afterwards ([`DB::read_into`]), on top of the words
 //! themselves. The order is the promise: the word lands first, and the
@@ -68,6 +69,13 @@ pub struct Told {
 	/// box that has no model to render an event facet at all.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub event: Option<String>,
+	/// Where a person put this pile: `keep`, `tuck` or `system`
+	/// (`crate::judge::Shelf`). A shelf is a judgment, and a judgment is
+	/// tellable (`docs/kurji.md`'s write-semantics table) — so a drop-in
+	/// into a shelf view lands here and `POST /resolve {shelf}` finds it
+	/// again, on a box with no model to have shelved anything at all.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub shelf: Option<String>,
 	/// A hand move's own path — `filed by hand → <path>`, the strongest
 	/// word there is. Not written by any door yet; the shape rides ahead
 	/// of the mount's own seam.
@@ -104,6 +112,9 @@ impl Told {
 		}
 		if let Some(event) = &self.event {
 			obj.insert("event".into(), json!(event));
+		}
+		if let Some(shelf) = &self.shelf {
+			obj.insert("shelf".into(), json!(shelf));
 		}
 		if let Some(hand) = &self.hand {
 			obj.insert("hand".into(), json!(hand));
@@ -143,6 +154,9 @@ pub struct Said<'a> {
 	pub label: Option<&'a str>,
 	pub person: Option<&'a str>,
 	pub event: Option<&'a str>,
+	/// `keep`, `tuck` or `system` — a drop-in into a shelf view. Anything
+	/// else is nothing said.
+	pub shelf: Option<&'a str>,
 }
 
 impl<'a> Said<'a> {
@@ -158,6 +172,12 @@ impl<'a> Said<'a> {
 		Self::trimmed(self.label).is_some()
 			|| Self::trimmed(self.person).is_some()
 			|| Self::trimmed(self.event).is_some()
+			|| self.shelf().is_some()
+	}
+
+	/// The shelf, when the caller named one this crate knows.
+	fn shelf(&self) -> Option<&'a str> {
+		Self::trimmed(self.shelf).filter(|s| crate::judge::Shelf::parse(s).is_some())
 	}
 }
 
@@ -183,7 +203,10 @@ fn told_id(
 	if let Some(g) = group {
 		h.update(g.as_bytes()).update(b"\x00");
 	}
-	for named in [said.label, said.person, said.event].into_iter().flatten() {
+	for named in [said.label, said.person, said.event, said.shelf]
+		.into_iter()
+		.flatten()
+	{
 		h.update(named.as_bytes()).update(b"\x00");
 	}
 	quint_of(&h.finalize().to_hex())
@@ -290,6 +313,7 @@ impl DB {
 			label: Said::trimmed(said.label).map(str::to_string),
 			person: Said::trimmed(said.person).map(str::to_string),
 			event: Said::trimmed(said.event).map(str::to_string),
+			shelf: said.shelf().map(str::to_string),
 			by: user.into(),
 			when: now,
 			..Default::default()

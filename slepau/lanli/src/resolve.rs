@@ -1,19 +1,27 @@
-//! `POST /resolve` — the door kurji's views ask meaning through
-//! (`/home/rubend/.claude/jobs/70e72b81/tmp/CONTRACT-views.md`, the view
-//! contract): kurji's `Filter` enum splits membership into what media
-//! resolves over facts it owns (kind, date range, arrival, batch) and
-//! what **lanli** resolves because it owns meaning — label, person,
-//! event, free text. This door answers the second half, from the index
-//! and `told` alone, scoped to the asker exactly like `/search` and
-//! `/about`. **It never calls a model** — on the render path, asked on
-//! every keystroke of a filter edit, that would be the one unforgivable
-//! cost.
+//! `POST /resolve` and `POST /members` — the doors kurji's views ask
+//! meaning through: kurji's `Filter` enum splits membership into what
+//! media resolves over facts it owns (kind, date range, arrival, batch,
+//! machine) and what **lanli** resolves because it owns meaning — label,
+//! person, event, free text, and the **shelf** a judgment put a pile on.
+//! These doors answer that half, from the index and `told` alone, scoped
+//! to the asker exactly like `/search` and `/about`. **They never call a
+//! model** — on the render path, asked on every keystroke of a filter
+//! edit, that would be the one unforgivable cost.
 //!
-//! Filters in one request combine by **AND** (every one must hold) — the
-//! job a view's `all_of` group needs in one call. An `any_of` group has
-//! no `mode` field to ask for here yet: the caller resolves each filter
-//! on its own and unions the answers itself, the same way `all_of` and
-//! `any_of` are two different loops over the same door in media.
+//! **Every answer here is a score, not a yes** (`docs/kurji.md`, item 8).
+//! A rule fired and a person's word are 1.0; a placard is worth the
+//! confidence it carried, weaker the further down a tree it was
+//! inherited. A clause that names no `min` floors at
+//! [`tier2::LABEL_FLOOR`] — exactly the gate the facets have always shown
+//! — and a looser one reaches the half the index used to throw away.
+//! Where two things must both hold, the answer is worth its weakest half:
+//! min of max.
+//!
+//! Filters in one `/resolve` request combine by **AND** (every one must
+//! hold) — the job a view's `all_of` group needs in one call. `/members`
+//! is the same question un-ANDed: one scored set per filter, in request
+//! order, never merged, so a rail of sixty chips costs one request
+//! instead of sixty (`docs/kurji.md`, item 6).
 //!
 //! Answers **media ids**, not b3s: `Facts::media` is already the
 //! denormalized route to the bytes, and kurji's own carve-out
@@ -21,15 +29,21 @@
 //! id — the same shape `/search`'s existing precedent hands the web, so
 //! the caller plugs the answer straight into the door it already has.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use smuni::judgment::Judgment;
 
 use crate::{
-	db::{B3, DB},
-	search,
+	db::{B3, Card, DB},
+	judge::{Placard, Shelf},
+	search, tier2,
 };
+
+/// What a person's own word is worth, and a rule's: nothing in the box is
+/// more certain than either (`docs/kurji.md`, item 8's score sources).
+pub const TOLD_SCORE: f32 = 1.0;
 
 /// One clause. The shape lets a caller pack more than one kind of hint
 /// into a single object, though the contract's own examples send one
@@ -41,6 +55,45 @@ pub struct Filter {
 	pub person: Option<String>,
 	pub event: Option<String>,
 	pub text: Option<String>,
+	/// Where the librarian put this pile: `keep`, `tuck` or `system`
+	/// (`crate::judge::Shelf`). A judgment, so it resolves here and not in
+	/// kurji — "keep the build output out of this view" is the plainest
+	/// thing a person asks a view, and until this there was no way to say
+	/// it (`docs/kurji.md`, item 3).
+	pub shelf: Option<String>,
+	/// The weakest score this clause will answer with, in `(0.0, 1.0]`.
+	/// Absent floors at [`tier2::LABEL_FLOOR`] — the gate the index has
+	/// always shown, so a caller that names no `min` gets exactly today's
+	/// answer. kurji spells the three detents a person sees
+	/// (certain · likely · maybe) and sends the floor; the number never
+	/// reaches a screen.
+	pub min: Option<f32>,
+}
+
+impl Filter {
+	/// The floor this clause answers at.
+	fn floor(&self) -> f32 {
+		self
+			.min
+			.unwrap_or(tier2::LABEL_FLOOR)
+			.clamp(f32::MIN_POSITIVE, 1.0)
+	}
+}
+
+/// Keeps the strongest of two claims about the same content.
+fn best(into: &mut BTreeMap<B3, f32>, b3: &B3, score: f32) {
+	let slot = into.entry(b3.clone()).or_insert(score);
+	*slot = slot.max(score);
+}
+
+/// The weaker of two answers wins where both must hold — min of max
+/// (`docs/kurji.md`, item 8): within one kind of thing the best score
+/// answers, across kinds the weakest link is what the whole answer is
+/// worth.
+fn meet_scores(a: &BTreeMap<B3, f32>, b: &BTreeMap<B3, f32>) -> BTreeMap<B3, f32> {
+	a.iter()
+		.filter_map(|(b3, x)| b.get(b3).map(|y| (b3.clone(), x.min(*y))))
+		.collect()
 }
 
 impl DB {
@@ -51,65 +104,252 @@ impl DB {
 		if filters.is_empty() {
 			return Vec::new();
 		}
-		let mut acc: Option<BTreeSet<B3>> = None;
-		let mut meet = |set: BTreeSet<B3>| {
+		let mut acc: Option<BTreeMap<B3, f32>> = None;
+		for f in filters {
+			let set = self.clause_scores(f);
 			acc = Some(match acc.take() {
-				Some(prev) => prev.intersection(&set).cloned().collect(),
+				Some(prev) => meet_scores(&prev, &set),
 				None => set,
 			});
-		};
-		// Text is the one filter shaped like a whole query, so it is
-		// tokenized and matched once, cheaply — see `text_members`
-		for f in filters {
-			if let Some(v) = &f.label {
-				meet(self.label_members(v));
-			}
-			if let Some(v) = &f.event {
-				meet(self.event_members(v));
-			}
-			if let Some(v) = &f.person {
-				meet(self.person_members(v));
-			}
-			if let Some(v) = &f.text {
-				meet(self.text_members(v));
-			}
 		}
 		acc
 			.unwrap_or_default()
-			.into_iter()
+			.into_keys()
 			.filter_map(|b3| self.get(&b3))
 			.filter(|f| f.owners.contains(user))
 			.map(|f| f.media.clone())
 			.collect()
 	}
 
-	/// `label/<name>`'s rendered members (the judge's own placard) plus
-	/// every told correction that names the same label directly — a
-	/// person's word counts before the next pass ever re-renders the
-	/// index (`docs/lanli.md`'s Corrections: "the next render agrees
-	/// with it").
-	pub(crate) fn label_members(&self, name: &str) -> BTreeSet<B3> {
-		let mut out = self.index_members(&format!("label/{name}"));
-		out.extend(self.told_members_named(|t| t.label.as_deref(), name));
+	/// `POST /members` — one scored set per requested filter, **in request
+	/// order and never merged**: the un-ANDed sibling of [`Self::resolve`]
+	/// and the engine behind kurji's counts door, which needs every
+	/// candidate chip's own members in one request rather than one request
+	/// per chip (`docs/kurji.md`, item 6). Scoped to the asker exactly as
+	/// `/resolve` is, and never a model call.
+	///
+	/// Each set is `[(media id, score)]`, strongest first, ties by id so
+	/// the same corpus answers the same order on any box.
+	pub fn members(&self, user: &str, filters: &[Filter]) -> Vec<Vec<(String, f32)>> {
+		filters
+			.iter()
+			.map(|f| {
+				let mut out: Vec<(String, f32)> = self
+					.clause_scores(f)
+					.into_iter()
+					.filter_map(|(b3, score)| {
+						self
+							.get(&b3)
+							.filter(|f| f.owners.contains(user))
+							.map(|f| (f.media.clone(), score))
+					})
+					.collect();
+				out.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+				out
+			})
+			.collect()
+	}
+
+	/// One clause, scored and floored: whatever it names is ANDed, and the
+	/// answer is worth its weakest part. Household-wide — the owner join
+	/// is the caller's, the same way `facet()` scopes at query time.
+	fn clause_scores(&self, f: &Filter) -> BTreeMap<B3, f32> {
+		let floor = f.floor();
+		let mut acc: Option<BTreeMap<B3, f32>> = None;
+		// Text is the one filter shaped like a whole query, so it is
+		// tokenized and matched once, cheaply — see `text_members`
+		let mut meet = |set: BTreeMap<B3, f32>| {
+			acc = Some(match acc.take() {
+				Some(prev) => meet_scores(&prev, &set),
+				None => set,
+			});
+		};
+		if let Some(v) = &f.label {
+			meet(self.label_scored(v, floor));
+		}
+		if let Some(v) = &f.event {
+			meet(self.event_scored(v, floor));
+		}
+		if let Some(v) = &f.person {
+			meet(self.person_scored(v));
+		}
+		if let Some(v) = &f.text {
+			meet(self.text_scored(v));
+		}
+		if let Some(v) = &f.shelf {
+			meet(self.shelf_scored(v, floor));
+		}
+		acc.unwrap_or_default()
+	}
+
+	/// `label/<name>`'s members with their scores: the rules that fired
+	/// (1.0), the pass's rendered topics at the confidence they were
+	/// rendered with, and every told correction that names the same label
+	/// directly (1.0 — a person's word counts before the next pass ever
+	/// re-renders the index; `docs/lanli.md`'s Corrections: "the next
+	/// render agrees with it"). Nothing under `floor` answers.
+	pub(crate) fn label_scored(&self, name: &str, floor: f32) -> BTreeMap<B3, f32> {
+		let mut out = self.label_scores(name);
+		out.retain(|_, score| *score >= floor);
+		for b3 in self.told_members_named(|t| t.label.as_deref(), name) {
+			best(&mut out, &b3, TOLD_SCORE);
+		}
 		out
 	}
 
-	/// `event/<name>`'s rendered members (the judgment's own facet) plus
-	/// every told that names the same event outright — a drop-in into an
-	/// event view is a person's word, and it counts the instant it lands,
-	/// on a box with no model to render an event facet at all.
-	pub(crate) fn event_members(&self, name: &str) -> BTreeSet<B3> {
-		let mut out = self.index_members(&format!("event/{name}"));
-		out.extend(self.told_members_named(|t| t.event.as_deref(), name));
+	/// `event/<name>`'s rendered members (the judgment's own facet, at its
+	/// confidence) plus every told that names the same event outright — a
+	/// drop-in into an event view is a person's word, and it counts the
+	/// instant it lands, on a box with no model to render an event facet
+	/// at all.
+	pub(crate) fn event_scored(&self, name: &str, floor: f32) -> BTreeMap<B3, f32> {
+		let mut out = self.event_scores(name);
+		out.retain(|_, score| *score >= floor);
+		for b3 in self.told_members_named(|t| t.event.as_deref(), name) {
+			best(&mut out, &b3, TOLD_SCORE);
+		}
 		out
 	}
 
 	/// A person's name, told (`docs/faces.md`'s naming, pull-only): no
 	/// model ever guesses a face, so this answers exactly what has been
 	/// said — a drop-in into a person view, the island's naming field —
-	/// and is honestly empty until something has.
+	/// and is honestly empty until something has. Every hit is a person's
+	/// own word, so every hit is 1.0 and no floor ever cuts one.
+	pub(crate) fn person_scored(&self, name: &str) -> BTreeMap<B3, f32> {
+		self
+			.told_members_named(|t| t.person.as_deref(), name)
+			.into_iter()
+			.map(|b3| (b3, TOLD_SCORE))
+			.collect()
+	}
+
+	/// `label/<name>`'s members at the default floor — the set-shaped read
+	/// every caller that only asks "is it in" still wants
+	/// ([`Self::label_scored`] is the scored one).
+	pub(crate) fn label_members(&self, name: &str) -> BTreeSet<B3> {
+		self
+			.label_scored(name, tier2::LABEL_FLOOR)
+			.into_keys()
+			.collect()
+	}
+
+	/// `event/<name>`'s members at the default floor.
+	pub(crate) fn event_members(&self, name: &str) -> BTreeSet<B3> {
+		self
+			.event_scored(name, tier2::LABEL_FLOOR)
+			.into_keys()
+			.collect()
+	}
+
+	/// Every content a person has named `name` in.
 	pub(crate) fn person_members(&self, name: &str) -> BTreeSet<B3> {
-		self.told_members_named(|t| t.person.as_deref(), name)
+		self.person_scored(name).into_keys().collect()
+	}
+
+	/// `shelf: keep | tuck | system` — the judgment a person actually says
+	/// out loud (`docs/kurji.md`, item 3: "keep the build output out of
+	/// this view"). Answered off the judgments themselves, never off the
+	/// rendered label index: a `system` place renders no label at all
+	/// (`crate::pass::render_labels` skips its whole subtree), and it must
+	/// still be findable by name — out of the lenses, never out of search
+	/// (`docs/lanli.md`, the system shelf).
+	///
+	/// `keep` is the **complement**, not a judgment: everything this floor
+	/// does not put on another shelf, judged or not. Reading it as
+	/// "judged, and judged keep" would quietly drop every record no model
+	/// has ever seen, which on a box with no model is all of them.
+	/// A complement is certain, so its members score 1.0 — and because
+	/// both halves are cut at the same floor, the three shelves partition
+	/// the corpus at every detent: loosening moves a record from `keep`
+	/// into `tuck`, never into neither.
+	pub(crate) fn shelf_scored(&self, shelf: &str, floor: f32) -> BTreeMap<B3, f32> {
+		let Some(asked) = Shelf::parse(shelf) else {
+			return BTreeMap::new();
+		};
+		let shelved = self.shelved();
+		if asked == Shelf::Keep {
+			return self
+				.facts_iter()
+				.filter(|(b3, _)| !shelved.get(*b3).is_some_and(|(_, score)| *score >= floor))
+				.map(|(b3, _)| (b3.clone(), TOLD_SCORE))
+				.collect();
+		}
+		shelved
+			.into_iter()
+			.filter(|(_, (on, score))| *on == asked && *score >= floor)
+			.map(|(b3, (_, score))| (b3, score))
+			.collect()
+	}
+
+	/// Every content the librarian put somewhere other than the default
+	/// shelf, and how sure it is: a `system` place covers its whole subtree
+	/// at the place's own confidence — the unit a person recognizes is the
+	/// place, not the file, so the cover is that one statement and not a
+	/// guess that weakens on the way down — and a `tuck` covers the pile
+	/// that was tucked, parts included.
+	///
+	/// A person's own word wins over all of it, at 1.0: telling the box a
+	/// pile is `keep` takes it off the tucked shelf outright
+	/// (`docs/lanli.md`, "Memory — the floor nothing falls through").
+	fn shelved(&self) -> BTreeMap<B3, (Shelf, f32)> {
+		let left = self.left_places();
+		let mut out: BTreeMap<B3, (Shelf, f32)> = BTreeMap::new();
+		let sure = |j: &Judgment| (j.confidence().unwrap_or(0.0) as f32).clamp(0.0, 1.0);
+		// A place's own confidence, once per place: a directory judgment
+		// standing on the old prompt costs a canonical listing and a hash
+		// to look up, and one system tree may cover a thousand groups
+		let mut places: BTreeMap<&str, f32> = BTreeMap::new();
+		for (id, g) in self.groups() {
+			if let Some(place) = left.place_of(id) {
+				// The place that said it is the one whose confidence this is
+				let score = *places.entry(place).or_insert_with(|| {
+					self
+						.groups()
+						.get(place)
+						.and_then(|p| self.group_judgment(p))
+						.map_or(0.0, |(j, _)| sure(j))
+				});
+				for b3 in &g.members {
+					out.insert(b3.clone(), (Shelf::System, score));
+				}
+				continue;
+			}
+			let Some((j, _)) = self.group_judgment(g) else {
+				continue;
+			};
+			if j.shelf() == Some(Shelf::Tuck) {
+				for b3 in &g.members {
+					out.insert(b3.clone(), (Shelf::Tuck, sure(j)));
+				}
+				continue;
+			}
+			let parts = j.parts();
+			if parts.iter().any(|p| p.shelf == Shelf::Tuck) {
+				let by_name = crate::pass::names_of(self, g);
+				for part in parts.iter().filter(|p| p.shelf == Shelf::Tuck) {
+					for b3 in part.names.iter().filter_map(|n| by_name.get(n)).flatten() {
+						out.insert(b3.clone(), (Shelf::Tuck, sure(j)));
+					}
+				}
+			}
+		}
+		// Newest word last, so the newest word wins
+		let mut said: Vec<&crate::told::Told> = self.told().values().collect();
+		said.sort_by_key(|t| (t.when, t.id.clone()));
+		for t in said {
+			let Some(on) = t.shelf.as_deref().and_then(Shelf::parse) else {
+				continue;
+			};
+			for b3 in self.told_b3s(t) {
+				if on == Shelf::Keep {
+					out.remove(&b3);
+				} else {
+					out.insert(b3, (on, TOLD_SCORE));
+				}
+			}
+		}
+		out
 	}
 
 	/// Every hash the told rows naming `name` under `field` cover —
@@ -120,19 +360,28 @@ impl DB {
 		field: impl Fn(&crate::told::Told) -> Option<&str>,
 		name: &str,
 	) -> BTreeSet<B3> {
-		let groups = self.groups();
 		let mut out = BTreeSet::new();
 		for t in self.told().values() {
-			if field(t) != Some(name) {
-				continue;
-			}
-			if !t.b3s.is_empty() {
-				out.extend(t.b3s.iter().cloned());
-			} else if let Some(g) = t.group.as_deref().and_then(|g| groups.get(g)) {
-				out.extend(g.members.iter().cloned());
+			if field(t) == Some(name) {
+				out.extend(self.told_b3s(t));
 			}
 		}
 		out
+	}
+
+	/// What one told row covers right now, household-wide: its own hashes,
+	/// or — for a group-targeted correction — the group's live members, so
+	/// a pile that grows after the word still carries it. The scoped
+	/// version a door hands back is [`DB::told_members`].
+	fn told_b3s(&self, t: &crate::told::Told) -> BTreeSet<B3> {
+		if !t.b3s.is_empty() {
+			return t.b3s.iter().cloned().collect();
+		}
+		t.group
+			.as_deref()
+			.and_then(|g| self.groups().get(g))
+			.map(|g| g.members.iter().cloned().collect())
+			.unwrap_or_default()
 	}
 
 	/// Every content whose caption, seen text, heard words or told text
@@ -141,10 +390,10 @@ impl DB {
 	/// search, without the name and label hits `/search` also ranks (the
 	/// view contract's `Text` filter is meaning-only; `Label` is its own
 	/// filter kind).
-	fn text_members(&self, q: &str) -> BTreeSet<B3> {
+	fn text_scored(&self, q: &str) -> BTreeMap<B3, f32> {
 		let tokens = search::tokens(q);
 		if tokens.is_empty() {
-			return BTreeSet::new();
+			return BTreeMap::new();
 		}
 		let groups = self.groups();
 		let mut told: HashMap<&B3, Vec<&str>> = HashMap::new();
@@ -171,7 +420,7 @@ impl DB {
 							.is_some_and(|texts| texts.iter().any(|t| search::hits(t, token)))
 				})
 			})
-			.map(|(b3, _)| b3.clone())
+			.map(|(b3, _)| (b3.clone(), TOLD_SCORE))
 			.collect()
 	}
 
@@ -183,6 +432,13 @@ impl DB {
 	/// call, safe on every keystroke. One row per `{type, value}`
 	/// (`web/apps/kurji/views.js`'s `make_filter`/`filter_label` shape),
 	/// empty names and zero counts never surfacing.
+	///
+	/// **Counted at the default floor** ([`tier2::LABEL_FLOOR`]), which is
+	/// what tapping the chip actually returns. A count answered at the
+	/// widest detent would promise members that the filter it mints does
+	/// not hold, and every number in the builder would be a small lie; a
+	/// label the box only half believes is reachable by loosening the
+	/// filter, and is simply not part of the inventory until then.
 	pub fn vocabulary(&self, user: &str) -> Vec<Value> {
 		let mut out = Vec::new();
 		let mut push = |kind: &'static str, name: &str, members: &BTreeSet<B3>| {
@@ -206,6 +462,11 @@ impl DB {
 		let mut names: BTreeSet<(&'static str, &str)> = BTreeSet::new();
 		names.extend(self.labels().keys().map(|n| ("label", n.as_str())));
 		names.extend(self.events().keys().map(|n| ("event", n.as_str())));
+		// …and so does a rule's own word. `camera`, `screenshot`,
+		// `whatsapp` and `download` are the whole vocabulary of a box with
+		// nothing configured, and the room that makes views never offered
+		// them (`docs/kurji.md`, item 7).
+		names.extend(self.rule_labels().keys().map(|n| ("label", n.as_str())));
 		for t in self.told().values() {
 			for (kind, name) in [
 				("label", t.label.as_deref()),
@@ -241,6 +502,38 @@ mod tests {
 	use crate::{db::Facts, told::Said};
 
 	fn filter(f: Filter) -> Vec<Filter> { vec![f] }
+
+	/// One rendered facet, the shape [`DB::set_labels`] takes: a name, its
+	/// members and how sure the pass was of them.
+	fn rendered<const N: usize>(
+		name: &str,
+		members: [&B3; N],
+		score: f32,
+	) -> BTreeMap<String, BTreeMap<B3, f32>> {
+		[(
+			name.to_string(),
+			members.into_iter().map(|b3| (b3.clone(), score)).collect(),
+		)]
+		.into()
+	}
+
+	/// A judgment the model was `sure` of, over one whole group.
+	fn judged(db: &mut DB, group: &str, output: Value, sure: f64) {
+		let key = format!("k_{group}");
+		let mut output = output;
+		output["confidence"] = json!(sure);
+		db.remember(key.clone(), Judgment {
+			model: "big".into(),
+			output,
+			tokens: 1,
+			when: 1,
+		});
+		db.judged_mut()
+			.insert(group.to_string(), crate::judge::Judged {
+				key,
+				..Default::default()
+			});
+	}
 
 	fn seeded() -> DB {
 		let mut db = DB::default();
@@ -300,7 +593,7 @@ mod tests {
 	#[test]
 	fn label_resolves_the_index_and_a_tolds_correction_together() {
 		let mut db = seeded();
-		db.set_labels([("home/taxes".to_string(), ["aa".repeat(32)].into())].into());
+		db.set_labels(rendered("home/taxes", [&"aa".repeat(32)], 1.0));
 		let row = db
 			.correct(
 				"anna",
@@ -404,7 +697,7 @@ mod tests {
 		let mut db = seeded();
 		let (a, b) = ("aa".repeat(32), "bb".repeat(32));
 		// The judge rendered an event over anna's first photo…
-		db.set_events([("Rosa's wedding".to_string(), [a.clone()].into())].into());
+		db.set_events(rendered("Rosa's wedding", [&a], 1.0));
 
 		let row = db
 			.correct(
@@ -537,13 +830,11 @@ mod tests {
 	#[test]
 	fn multiple_filters_intersect() {
 		let mut db = seeded();
-		db.set_labels(
-			[(
-				"wedding".to_string(),
-				["aa".repeat(32), "bb".repeat(32)].into(),
-			)]
-			.into(),
-		);
+		db.set_labels(rendered(
+			"wedding",
+			[&"aa".repeat(32), &"bb".repeat(32)],
+			1.0,
+		));
 		db.tell("anna", &["aa".repeat(32)], "rosa's toast", 7)
 			.unwrap();
 		let ids = db.resolve("anna", &[
@@ -567,14 +858,12 @@ mod tests {
 	#[test]
 	fn vocabulary_counts_labels_events_and_told_people_scoped_to_the_asker() {
 		let mut db = seeded();
-		db.set_labels(
-			[(
-				"wedding".to_string(),
-				["aa".repeat(32), "bb".repeat(32)].into(),
-			)]
-			.into(),
-		);
-		db.set_events([("wedding day".to_string(), ["aa".repeat(32)].into())].into());
+		db.set_labels(rendered(
+			"wedding",
+			[&"aa".repeat(32), &"bb".repeat(32)],
+			1.0,
+		));
+		db.set_events(rendered("wedding day", [&"aa".repeat(32)], 1.0));
 		db.told_mut().insert("t1".into(), crate::told::Told {
 			id: "t1".into(),
 			b3s: vec!["aa".repeat(32)],
@@ -605,6 +894,514 @@ mod tests {
 				.iter()
 				.all(|r| r["filter"]["value"] != "grandma"),
 			"never a fabricated zero row"
+		);
+	}
+
+	// ── item 7: the rules' own labels ────────────────────────────────────
+
+	/// **The model-less box's gate** (`docs/kurji.md`, item 7): `camera`,
+	/// `screenshot`, `whatsapp` and `download` are the only meaning a box
+	/// with nothing configured has, and they used to reach no index, no
+	/// vocabulary and no filter at all — `Facts.labels` was written every
+	/// sweep and read by nobody. Now they file at 1.0, the most certain
+	/// thing in the house: a rule is deterministic.
+	#[test]
+	fn a_box_with_no_model_resolves_and_offers_the_rules_own_labels() {
+		let mut db = DB::default();
+		let mut new = BTreeMap::new();
+		for (i, (name, rules)) in [
+			("IMG_2019.jpg", vec!["camera"]),
+			("Screenshot_1.png", vec!["screenshot"]),
+			("invoice.pdf", vec!["download"]),
+			("IMG-20190704-WA0001.jpg", vec!["whatsapp", "camera"]),
+		]
+		.into_iter()
+		.enumerate()
+		{
+			new.insert(format!("{i}a").repeat(32), Facts {
+				kind: "image".into(),
+				name: name.into(),
+				media: format!("id_{i}"),
+				owners: ["anna".to_string()].into(),
+				labels: rules.iter().map(|r| r.to_string()).collect(),
+				..Default::default()
+			});
+		}
+		// bob's own download — never answers anna's ask
+		new.insert("bb".repeat(32), Facts {
+			kind: "document".into(),
+			name: "his.pdf".into(),
+			media: "id_bob".into(),
+			owners: ["bob".to_string()].into(),
+			labels: ["download".to_string()].into(),
+			..Default::default()
+		});
+		db.replace_facts(new);
+		assert!(
+			db.labels().is_empty(),
+			"no model here rendered anything at all"
+		);
+
+		assert_eq!(
+			db.resolve(
+				"anna",
+				&filter(Filter {
+					label: Some("download".into()),
+					..Default::default()
+				})
+			),
+			vec!["id_2".to_string()],
+			"the rule's own label resolves, with no model and no pass"
+		);
+		// …scoped, like everything else
+		assert_eq!(
+			db.resolve(
+				"bob",
+				&filter(Filter {
+					label: Some("download".into()),
+					..Default::default()
+				})
+			),
+			vec!["id_bob".to_string()]
+		);
+
+		// All four in the inventory the view builder picks from, with real
+		// counts — `camera` twice, because the WhatsApp photo is one too
+		assert_eq!(
+			json!(db.vocabulary("anna")),
+			json!([
+				{ "filter": { "type": "label", "value": "camera" }, "count": 2 },
+				{ "filter": { "type": "label", "value": "download" }, "count": 1 },
+				{ "filter": { "type": "label", "value": "screenshot" }, "count": 1 },
+				{ "filter": { "type": "label", "value": "whatsapp" }, "count": 1 },
+			]),
+		);
+
+		// …and the facet listing agrees with both
+		let facet = db.facet("anna", "label/download").unwrap();
+		assert_eq!(facet["files"].as_array().unwrap().len(), 1, "{facet}");
+		assert!(
+			db.facets("anna")
+				.as_array()
+				.unwrap()
+				.iter()
+				.any(|f| f["facet"] == "label" && f["count"] == 4),
+			"the label facet is real on a box with no model: {}",
+			db.facets("anna")
+		);
+	}
+
+	/// A rule and a judgment share one namespace on purpose: if the model
+	/// ever guesses the topic `download`, it joins the rule's set instead
+	/// of standing beside it under a name of its own (the contract's own
+	/// ruling). The rule's certainty wins where they overlap.
+	#[test]
+	fn a_rendered_topic_merges_with_the_rule_that_shares_its_name() {
+		let mut db = DB::default();
+		let (a, b) = ("aa".repeat(32), "bb".repeat(32));
+		let mut new = BTreeMap::new();
+		new.insert(a.clone(), Facts {
+			kind: "document".into(),
+			name: "invoice.pdf".into(),
+			media: "id_a".into(),
+			owners: ["anna".to_string()].into(),
+			labels: ["download".to_string()].into(),
+			..Default::default()
+		});
+		new.insert(b.clone(), Facts {
+			kind: "document".into(),
+			name: "receipt.pdf".into(),
+			media: "id_b".into(),
+			owners: ["anna".to_string()].into(),
+			..Default::default()
+		});
+		db.replace_facts(new);
+		// The model half-believes both wear it; the rule is sure of one
+		db.set_labels(rendered("download", [&a, &b], 0.7));
+		assert_eq!(db.label_scores("download").get(&a), Some(&1.0));
+		assert_eq!(db.label_scores("download").get(&b), Some(&0.7));
+		assert_eq!(
+			db.resolve(
+				"anna",
+				&filter(Filter {
+					label: Some("download".into()),
+					..Default::default()
+				})
+			),
+			vec!["id_a".to_string(), "id_b".to_string()],
+			"one set, one name"
+		);
+	}
+
+	// ── item 8: the scores ───────────────────────────────────────────────
+
+	/// **Item 8's teeth.** The index used to throw the sub-0.6 half away
+	/// before a view could ask for it, so the widest detent had nothing to
+	/// find. Now it keeps everything and the *reader's* floor decides —
+	/// and a reader that names no floor gets exactly the old answer.
+	#[test]
+	fn a_labels_weak_half_is_kept_and_only_a_looser_ask_ever_finds_it() {
+		let mut db = seeded();
+		let a = "aa".repeat(32);
+		db.set_labels(rendered("blurry", [&a], 0.4));
+
+		let ask = |min: Option<f32>| {
+			db.resolve(
+				"anna",
+				&filter(Filter {
+					label: Some("blurry".into()),
+					min,
+					..Default::default()
+				}),
+			)
+		};
+		assert_eq!(ask(None), Vec::<String>::new(), "the default is today");
+		assert_eq!(ask(Some(0.6)), Vec::<String>::new(), "likely, still no");
+		assert_eq!(ask(Some(0.01)), vec!["id_a".to_string()], "maybe finds it");
+
+		// …and it never reached a facet listing or the builder's inventory,
+		// which both answer at the default floor — a count that promised
+		// what tapping the chip doesn't return would be a small lie
+		assert!(db.facet("anna", "label/blurry").is_err());
+		assert!(
+			db.vocabulary("anna")
+				.iter()
+				.all(|r| r["filter"]["value"] != "blurry"),
+			"{:?}",
+			db.vocabulary("anna")
+		);
+
+		// The score itself rides out of `/members`, so kurji can tint by it
+		assert_eq!(
+			db.members("anna", &[Filter {
+				label: Some("blurry".into()),
+				min: Some(0.01),
+				..Default::default()
+			}]),
+			vec![vec![("id_a".to_string(), 0.4)]],
+		);
+	}
+
+	/// A person's own word is 1.0, and asking strictly never weakens it:
+	/// the strongest floor there is still answers a told.
+	#[test]
+	fn a_told_word_answers_at_every_floor() {
+		let mut db = seeded();
+		db.correct(
+			"anna",
+			&["bb".repeat(32)],
+			None,
+			"This wears the wedding label.",
+			Said {
+				label: Some("wedding"),
+				..Default::default()
+			},
+			8,
+		)
+		.unwrap();
+		assert_eq!(
+			db.members("anna", &[Filter {
+				label: Some("wedding".into()),
+				min: Some(1.0),
+				..Default::default()
+			}]),
+			vec![vec![("id_b".to_string(), 1.0)]],
+		);
+	}
+
+	// ── item 6: the batch members door ───────────────────────────────────
+
+	/// **The counts door's engine** (`docs/kurji.md`, item 6): one set per
+	/// requested filter, in request order, never merged — a rail of sixty
+	/// chips is one request, not sixty. Scored, and scoped to the asker
+	/// exactly as `/resolve` is.
+	#[test]
+	fn members_answers_a_scored_set_per_filter_in_request_order() {
+		let mut db = seeded();
+		let (a, b) = ("aa".repeat(32), "bb".repeat(32));
+		db.set_labels(rendered("wedding", [&a, &b], 0.9));
+		db.correct(
+			"anna",
+			&[a.clone()],
+			None,
+			"Rosa is in this one.",
+			Said {
+				person: Some("Rosa"),
+				..Default::default()
+			},
+			8,
+		)
+		.unwrap();
+
+		let sets = db.members("anna", &[
+			Filter {
+				label: Some("wedding".into()),
+				..Default::default()
+			},
+			Filter {
+				person: Some("Rosa".into()),
+				..Default::default()
+			},
+			Filter {
+				label: Some("nothing anyone said".into()),
+				..Default::default()
+			},
+		]);
+		assert_eq!(sets, vec![
+			vec![("id_a".to_string(), 0.9), ("id_b".to_string(), 0.9)],
+			vec![("id_a".to_string(), 1.0)],
+			vec![],
+		]);
+
+		// Never merged, and never a housemate's
+		assert_eq!(
+			db.members("bob", &[Filter {
+				label: Some("wedding".into()),
+				..Default::default()
+			}]),
+			vec![Vec::<(String, f32)>::new()],
+			"bob owns none of anna's wedding photos"
+		);
+		// Nothing asked, nothing answered
+		assert_eq!(db.members("anna", &[]), Vec::<Vec<(String, f32)>>::new());
+	}
+
+	/// Two clauses in one filter object still AND, and the answer is worth
+	/// its weakest half — min of max (`docs/kurji.md`, item 8).
+	#[test]
+	fn a_filter_that_names_two_things_is_worth_its_weaker_half() {
+		let mut db = seeded();
+		let a = "aa".repeat(32);
+		db.set_labels(rendered("wedding", [&a], 0.7));
+		db.set_events(rendered("the toast", [&a], 0.95));
+		assert_eq!(
+			db.members("anna", &[Filter {
+				label: Some("wedding".into()),
+				event: Some("the toast".into()),
+				..Default::default()
+			}]),
+			vec![vec![("id_a".to_string(), 0.7)]],
+		);
+	}
+
+	// ── item 3: the shelf ────────────────────────────────────────────────
+
+	/// A drop of two files, so the pile is a group of its own (a lone file
+	/// joins its owner's chain instead).
+	fn dropped(facts: &mut BTreeMap<B3, Facts>, batch: &str, path: &str, tag: &str) {
+		for i in 0..2u64 {
+			facts.insert(format!("{tag}{i}").repeat(32)[..64].to_string(), Facts {
+				kind: "image".into(),
+				name: format!("{tag}_{i}.jpg"),
+				media: format!("id_{tag}{i}"),
+				owners: ["anna".to_string()].into(),
+				created: 1000 + i,
+				arrived: "drop".into(),
+				drop: batch.into(),
+				drop_path: path.into(),
+				..Default::default()
+			});
+		}
+	}
+
+	fn shelved_box() -> DB {
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		dropped(&mut facts, "d1", "", "sy");
+		dropped(&mut facts, "d1", "inside", "in");
+		dropped(&mut facts, "d2", "", "tu");
+		dropped(&mut facts, "d3", "", "ke");
+		db.replace_facts(facts);
+		judged(
+			&mut db,
+			"drop/d1",
+			json!({ "what": "a build tree", "shelf": "system" }),
+			0.9,
+		);
+		judged(
+			&mut db,
+			"drop/d2",
+			json!({ "what": "screenshots", "shelf": "tuck" }),
+			0.7,
+		);
+		db
+	}
+
+	/// **Item 3's shelf.** `keep`/`tuck`/`system` is the judgment a person
+	/// says out loud, and until now a view had no way to ask for it: `Keep`
+	/// had no marker, `Tuck` folded into an ordinary `label/tucked`
+	/// indistinguishable from a label somebody named "tucked", and
+	/// `System`'s whole subtree was skipped before anything was filed.
+	#[test]
+	fn a_shelf_filter_answers_keep_tuck_and_a_system_places_whole_subtree() {
+		let db = shelved_box();
+		let ask = |shelf: &str| {
+			db.resolve(
+				"anna",
+				&filter(Filter {
+					shelf: Some(shelf.into()),
+					..Default::default()
+				}),
+			)
+		};
+		assert_eq!(
+			ask("system"),
+			vec![
+				"id_in0".to_string(),
+				"id_in1".to_string(),
+				"id_sy0".to_string(),
+				"id_sy1".to_string(),
+			],
+			"the place covers its subtree — the unit is the place, not the file"
+		);
+		assert_eq!(ask("tuck"), vec![
+			"id_tu0".to_string(),
+			"id_tu1".to_string()
+		]);
+		assert_eq!(
+			ask("keep"),
+			vec!["id_ke0".to_string(), "id_ke1".to_string()],
+			"keep is everything the box shelved nowhere else — judged or not"
+		);
+		// The scores are the places' own confidences
+		let scored = db.members("anna", &[
+			Filter {
+				shelf: Some("system".into()),
+				..Default::default()
+			},
+			Filter {
+				shelf: Some("tuck".into()),
+				..Default::default()
+			},
+		]);
+		assert!(scored[0].iter().all(|(_, s)| *s == 0.9), "{scored:?}");
+		assert!(scored[1].iter().all(|(_, s)| *s == 0.7), "{scored:?}");
+		// A word nobody knows is nothing asked, never everything
+		assert_eq!(
+			db.resolve(
+				"anna",
+				&filter(Filter {
+					shelf: Some("attic".into()),
+					..Default::default()
+				})
+			),
+			Vec::<String>::new()
+		);
+	}
+
+	/// The system place renders no label at all — `render_labels` skips its
+	/// whole subtree — and it is still findable by name. Out of the lenses,
+	/// never out of search (`docs/lanli.md`, the system shelf).
+	#[test]
+	fn a_system_place_files_no_label_and_is_findable_anyway() {
+		let db = shelved_box();
+		let (labels, _) = crate::pass::render_labels(&db);
+		let filed: Vec<&B3> = labels.values().flat_map(|m| m.keys()).collect();
+		assert!(
+			filed
+				.iter()
+				.all(|b3| !b3.starts_with("sy") && !b3.starts_with("in")),
+			"nothing in a left place is filed: {filed:?}"
+		);
+		assert_eq!(
+			db.resolve(
+				"anna",
+				&filter(Filter {
+					shelf: Some("system".into()),
+					..Default::default()
+				})
+			)
+			.len(),
+			4,
+		);
+	}
+
+	/// An unjudged box is all `keep` — reading the shelf as "judged, and
+	/// judged keep" would quietly hide every record no model has seen,
+	/// which on the common box is all of them.
+	#[test]
+	fn keep_holds_what_nothing_has_judged() {
+		let db = seeded();
+		assert_eq!(
+			db.resolve(
+				"anna",
+				&filter(Filter {
+					shelf: Some("keep".into()),
+					..Default::default()
+				})
+			),
+			vec!["id_a".to_string(), "id_b".to_string()],
+			"anna's two, and no judgment anywhere"
+		);
+	}
+
+	/// Loosening moves a record from one shelf to the other, never into
+	/// neither: both halves are cut at the same floor.
+	#[test]
+	fn the_shelves_partition_the_corpus_at_every_detent() {
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		dropped(&mut facts, "d1", "", "tu");
+		db.replace_facts(facts);
+		judged(
+			&mut db,
+			"drop/d1",
+			json!({ "what": "maybe screenshots", "shelf": "tuck" }),
+			0.3,
+		);
+		let ask = |shelf: &str, min: Option<f32>| {
+			db.resolve(
+				"anna",
+				&filter(Filter {
+					shelf: Some(shelf.into()),
+					min,
+					..Default::default()
+				}),
+			)
+		};
+		assert_eq!(ask("tuck", None), Vec::<String>::new(), "a half-sure tuck");
+		assert_eq!(ask("keep", None).len(), 2, "…so it is still kept");
+		assert_eq!(ask("tuck", Some(0.01)).len(), 2, "loosened, it is tucked");
+		assert_eq!(ask("keep", Some(0.01)), Vec::<String>::new(), "…and not");
+	}
+
+	/// A shelf is a judgment, and a judgment is tellable
+	/// (`docs/kurji.md`'s write-semantics table): a person's word puts a
+	/// pile on a shelf, or takes it off one, and beats the model outright.
+	#[test]
+	fn a_person_can_say_where_a_pile_sits() {
+		let mut db = shelved_box();
+		let tucked = "tu0".repeat(32)[..64].to_string();
+		db.correct(
+			"anna",
+			&[tucked],
+			None,
+			"Keep these where they are.",
+			Said {
+				shelf: Some("keep"),
+				..Default::default()
+			},
+			9,
+		)
+		.unwrap();
+		let ask = |shelf: &str| {
+			db.resolve(
+				"anna",
+				&filter(Filter {
+					shelf: Some(shelf.into()),
+					..Default::default()
+				}),
+			)
+		};
+		assert!(
+			ask("keep").contains(&"id_tu0".to_string()),
+			"{:?}",
+			ask("keep")
+		);
+		assert!(!ask("tuck").contains(&"id_tu0".to_string()));
+		assert!(
+			ask("tuck").contains(&"id_tu1".to_string()),
+			"its pile stands"
 		);
 	}
 }

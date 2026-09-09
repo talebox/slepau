@@ -80,8 +80,20 @@ impl DB {
 				}
 			}
 		}
+		// Labels rank at the facets' own floor: a rendered label the box is
+		// half sure of is real enough to *keep* (`crate::pass`), and not
+		// real enough to outrank a name a person actually wrote. The
+		// rules' own labels stand beside them — `screenshot` is a word to
+		// search by, and on a box with no model it is the only one.
 		let mut labels: HashMap<&B3, Vec<&str>> = HashMap::new();
 		for (label, members) in self.labels() {
+			for (b3, score) in members {
+				if *score >= crate::tier2::LABEL_FLOOR {
+					labels.entry(b3).or_default().push(label);
+				}
+			}
+		}
+		for (label, members) in self.rule_labels() {
 			for b3 in members {
 				labels.entry(b3).or_default().push(label);
 			}

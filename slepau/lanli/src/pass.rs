@@ -46,7 +46,7 @@ use crate::{
 	groups::Group,
 	hear,
 	judge::{self, Judged, Placard, Shelf},
-	look, tier2,
+	look,
 };
 
 /// The byte lease's default cap — text worth embedding fits in 256 KiB;
@@ -711,39 +711,75 @@ async fn judge_pass(
 	labels_moved || events_moved || landed
 }
 
+/// How much a label weakens per directory it falls down (`docs/kurji.md`,
+/// item 8: a placard's guess is "weaker the further up the tree it was
+/// inherited from"). One factor per hop, so two directories down is
+/// `0.85²` of the ancestor's own confidence — and around the third hop it
+/// slips under [`crate::tier2::LABEL_FLOOR`] and stops answering the default
+/// question, which is the honest end of a guess that was never about this
+/// folder.
+pub const UP_DECAY: f32 = 0.85;
+
+/// A score into a scored facet map, best-wins: two sources may say the
+/// same label about the same content, and what the box believes is the
+/// stronger of them.
+fn file(map: &mut BTreeMap<String, BTreeMap<B3, f32>>, key: &str, b3: &B3, score: f32) {
+	let slot = map
+		.entry(key.to_string())
+		.or_default()
+		.entry(b3.clone())
+		.or_insert(score);
+	*slot = slot.max(score);
+}
+
 /// The topic and event facets, from the description's own placard fields
 /// (`docs/lanli.md` §4; `docs/kurji.md`'s settlement — the vocabulary
-/// kurji's views will filter by): the group's own `label`/`event` cover
-/// its direct members (and a part's its members), gated by confidence at
-/// the top level the way the old `file` verdict was; `tuck` shelves
-/// members under `tucked` regardless of confidence, same as before. A
-/// child with no judgment of its own inherits its parent's label (never
-/// its event — an occasion isn't a child directory's to inherit).
+/// kurji's views filter by): the group's own `label`/`event` cover its
+/// direct members (and a part's its members); `tuck` shelves members under
+/// `tucked`. A child with no judgment of its own inherits its parent's
+/// label (never its event — an occasion isn't a child directory's to
+/// inherit).
+///
+/// **Everything renders, and everything carries a score** (`docs/kurji.md`,
+/// item 8). The old confidence gate lived here, so a placard that was 0.55
+/// sure was thrown away before any view could ask for it and the third
+/// detent had nothing to find. Now the number rides the member instead:
+/// a judgment's own word scores its confidence, an inherited one decays by
+/// [`UP_DECAY`] per directory, and the *reader's* `min` decides what
+/// answers (`crate::resolve`; absent, it is the very same 0.6 gate).
 pub fn render_labels(
 	db: &DB,
 ) -> (
-	BTreeMap<String, BTreeSet<B3>>,
-	BTreeMap<String, BTreeSet<B3>>,
+	BTreeMap<String, BTreeMap<B3, f32>>,
+	BTreeMap<String, BTreeMap<B3, f32>>,
 ) {
 	let left = db.left_places();
-	let mut labels: BTreeMap<String, BTreeSet<B3>> = BTreeMap::new();
-	let mut events: BTreeMap<String, BTreeSet<B3>> = BTreeMap::new();
-	let mut inherited: BTreeMap<String, String> = BTreeMap::new();
+	let mut labels: BTreeMap<String, BTreeMap<B3, f32>> = BTreeMap::new();
+	let mut events: BTreeMap<String, BTreeMap<B3, f32>> = BTreeMap::new();
+	// group id → the label it stands under and how strongly, for its
+	// children to inherit
+	let mut inherited: BTreeMap<String, (String, f32)> = BTreeMap::new();
 	// Parents before children: BTreeMap order puts `a` before `a/b`
 	for (id, g) in db.groups() {
 		if left.beneath(id) {
 			continue;
 		}
 		let own = db.group_judgment(g).map(|(j, _)| j);
+		// How sure the model was about this pile — the one number every
+		// facet it renders is worth. A judgment with no confidence field
+		// said nothing about how sure it is, so it claims nothing.
+		let sure = own
+			.and_then(|j| j.confidence())
+			.map(|c| (c as f32).clamp(0.0, 1.0))
+			.unwrap_or(0.0);
 		// Members a part names carry that part's own placard instead of
 		// the group's; the group's own label/event never doubles up on them
 		let mut named: BTreeSet<B3> = BTreeSet::new();
 		if let Some(j) = &own {
 			if let Some(event) = j.event() {
-				events
-					.entry(event.to_string())
-					.or_default()
-					.extend(g.members.iter().cloned());
+				for b3 in &g.members {
+					file(&mut events, event, b3, sure);
+				}
 			}
 			if !j.parts().is_empty() {
 				let by_name = names_of(db, g);
@@ -758,36 +794,36 @@ pub fn render_labels(
 							continue;
 						};
 						named.extend(b3s.iter().cloned());
-						if let Some(part_label) = &part_label {
-							labels
-								.entry(part_label.clone())
-								.or_default()
-								.extend(b3s.iter().cloned());
-						}
-						if !part.event.is_empty() {
-							events
-								.entry(part.event.clone())
-								.or_default()
-								.extend(b3s.iter().cloned());
+						for b3 in b3s {
+							// A part carries no confidence of its own — it is one
+							// clause of the judgment that named it, worth the same
+							if let Some(part_label) = &part_label {
+								file(&mut labels, part_label, b3, sure);
+							}
+							if !part.event.is_empty() {
+								file(&mut events, &part.event, b3, sure);
+							}
 						}
 					}
 				}
 			}
 		}
-		let label: Option<String> = match &own {
+		let label: Option<(String, f32)> = match &own {
 			Some(j) => match j.shelf() {
-				Some(Shelf::Tuck) => Some("tucked".into()),
-				_ => j
-					.topic()
-					.filter(|_| j.confidence().unwrap_or(0.0) >= tier2::LABEL_CONFIDENCE)
-					.map(String::from),
+				Some(Shelf::Tuck) => Some(("tucked".into(), sure)),
+				_ => j.topic().map(|t| (t.to_string(), sure)),
 			},
-			None => g.parent.as_ref().and_then(|p| inherited.get(p).cloned()),
+			None => g.parent.as_ref().and_then(|p| {
+				inherited
+					.get(p)
+					.map(|(label, score)| (label.clone(), score * UP_DECAY))
+			}),
 		};
-		if let Some(label) = label {
-			let uncovered = g.members.iter().filter(|b3| !named.contains(*b3)).cloned();
-			labels.entry(label.clone()).or_default().extend(uncovered);
-			inherited.insert(id.clone(), label);
+		if let Some((label, score)) = label {
+			for b3 in g.members.iter().filter(|b3| !named.contains(*b3)) {
+				file(&mut labels, &label, b3, score);
+			}
+			inherited.insert(id.clone(), (label, score));
 		}
 	}
 	(labels, events)
@@ -1566,7 +1602,10 @@ mod tests {
 	use serde_json::json;
 
 	use super::*;
-	use crate::db::{DirEntry, DirInfo, Facts};
+	use crate::{
+		db::{DirEntry, DirInfo, Facts},
+		tier2,
+	};
 
 	/// What the fake upstreams count and say — the wire, observable.
 	#[derive(Default)]
@@ -2974,6 +3013,108 @@ mod tests {
 			db_r.judged().contains_key("hosts/a/small")
 				&& !db_r.judged().contains_key("hosts/a/big"),
 			"the churny one queues behind the quiet one, size be damned"
+		);
+	}
+
+	/// **Item 8's decay.** A label inherited down a tree gets weaker with
+	/// every directory it falls through — the number `docs/kurji.md` has
+	/// been describing all along and the render carried as a bare string.
+	/// Two directories down is `0.85²` of the ancestor's own confidence,
+	/// and around there it slips under the floor and stops answering the
+	/// default question, which is the honest end of a guess that was never
+	/// about this folder.
+	#[test]
+	fn an_inherited_label_weakens_one_directory_at_a_time() {
+		let db = db_with(vec![
+			("hosts/a/proj", 1),
+			("hosts/a/proj/src", 1),
+			("hosts/a/proj/src/deep", 1),
+		]);
+		{
+			let mut db_w = db.write().unwrap();
+			let listing = {
+				let info = db_w.dirs().get("hosts/a/proj").unwrap();
+				tier2::canonical_listing("hosts/a/proj", info)
+			};
+			db_w.remember(tier2::input_hash(&listing), Judgment {
+				model: "big".into(),
+				output: json!({ "what": "a checkout", "shelf": "keep",
+						"label": "code", "confidence": 0.8, "reason": "" }),
+				tokens: 1,
+				when: 1,
+			});
+		}
+		let (labels, _) = render_labels(&db.read().unwrap());
+		let code = labels.get("code").expect("the ancestor filed one");
+		let score = |dir: &str| {
+			let db = db.read().unwrap();
+			let b3 = db.groups().get(dir).unwrap().members[0].clone();
+			*code
+				.get(&b3)
+				.unwrap_or_else(|| panic!("{dir} carries none"))
+		};
+		assert_eq!(score("hosts/a/proj"), 0.8, "the judgment's own word");
+		assert_eq!(score("hosts/a/proj/src"), 0.8 * UP_DECAY, "one down");
+		assert_eq!(
+			score("hosts/a/proj/src/deep"),
+			0.8 * UP_DECAY * UP_DECAY,
+			"two down"
+		);
+
+		// The default question stops where the guess does — and the widest
+		// detent still finds it, because the index kept it
+		let mut db_w = db.write().unwrap();
+		db_w.set_labels(labels.clone());
+		let facet = db_w.facet("anna", "label/code").unwrap();
+		assert_eq!(
+			facet["files"].as_array().unwrap().len(),
+			2,
+			"0.578 is under the floor: {facet}"
+		);
+		assert_eq!(
+			db_w
+				.resolve("anna", &[crate::resolve::Filter {
+					label: Some("code".into()),
+					min: Some(0.01),
+					..Default::default()
+				}])
+				.len(),
+			3,
+			"kept, not shown — a looser ask reaches the whole tree"
+		);
+	}
+
+	/// An event and a part's own label used to file with no confidence
+	/// check at all — they behaved as if the model were certain. They
+	/// carry the judgment's real confidence now, like every other thing it
+	/// said in the same breath.
+	#[test]
+	fn an_event_and_a_parts_label_are_worth_what_the_judgment_was_worth() {
+		let db = db_with(vec![("hosts/a/scans", 2)]);
+		{
+			let mut db_w = db.write().unwrap();
+			let listing = {
+				let info = db_w.dirs().get("hosts/a/scans").unwrap();
+				tier2::canonical_listing("hosts/a/scans", info)
+			};
+			db_w.remember(tier2::input_hash(&listing), Judgment {
+				model: "big".into(),
+				output: json!({ "what": "a lake trip, maybe", "shelf": "keep",
+						"event": "the lake trip", "confidence": 0.45, "reason": "",
+						"parts": [ { "names": ["scans_0.txt"], "what": "the receipts",
+							"shelf": "keep", "label": "finances" } ] }),
+				tokens: 1,
+				when: 1,
+			});
+		}
+		let (labels, events) = render_labels(&db.read().unwrap());
+		assert!(
+			events["the lake trip"].values().all(|s| *s == 0.45),
+			"{events:?}"
+		);
+		assert!(
+			labels["finances"].values().all(|s| *s == 0.45),
+			"a part carries no confidence of its own: {labels:?}"
 		);
 	}
 }

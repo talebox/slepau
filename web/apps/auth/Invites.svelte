@@ -8,19 +8,41 @@
 	import { actions, INVITE_AGES } from "./store";
 	import Duration from "./Duration.svelte";
 	import InviteLink from "./InviteLink.svelte";
+	import Claims from "./Claims.svelte";
+	import { summary } from "./claims.js";
+	import { bytes_to_pretty } from "@utils/utils";
 
 	let slice;
 	/** The one mint whose secret we still have in memory. */
 	let minted;
 	let user = "";
-	let caps = "";
+	/**
+	 * What this invite carries, as controls and not a comma-separated box
+	 * (docs/auth_super.md, §11): a kid is invited *with* a 2 GB limit and no
+	 * web search, from the first sign-in.
+	 */
+	let claims = {};
 	let max_age = 86400;
 
-	let service = { user: "", pass: "", caps: "status:read" };
+	/** A service account is a user with grants; the grants are the toggles. */
+	let service = { user: "", pass: "" };
+	let service_claims = { caps: ["status:read"] };
 	let show_service;
 	let selected;
 
-	const cap_list = (v) => v.split(/[\s,]+/).filter(Boolean);
+	/** The claims table, riding the answer this page already asks for. */
+	$: shape = slice?.claims_shape ?? [];
+	/** Just the grants, for the one dialog whose whole body is grants. */
+	$: grants = shape.filter((c) => c.name === "caps");
+	/** The doc's boxes, for the one control that picks one. */
+	let nodes = [];
+	actions
+		.get_fed()
+		.then((v) => v.json())
+		.then((v) => {
+			if (v?.federated && v.nodes?.length) nodes = v.nodes;
+		})
+		.catch(() => {});
 
 	function refresh() {
 		return actions
@@ -30,7 +52,6 @@
 			.catch(notifications.addError);
 	}
 	function create() {
-		const claims = cap_list(caps).length ? { caps: cap_list(caps) } : {};
 		actions
 			.new_invite({
 				user: user.trim(),
@@ -42,7 +63,7 @@
 			.then((v) => {
 				minted = v;
 				user = "";
-				caps = "";
+				claims = {};
 				return refresh();
 			})
 			.then(() => notifications.add("Invite minted."))
@@ -63,12 +84,13 @@
 			.new_service({
 				user: service.user.trim(),
 				pass: service.pass,
-				caps: cap_list(service.caps),
+				caps: service_claims.caps ?? [],
 			})
 			.then(() => {
 				notifications.add(`Service account ${service.user} created.`);
 				show_service = false;
-				service = { user: "", pass: "", caps: "status:read" };
+				service = { user: "", pass: "" };
+				service_claims = { caps: ["status:read"] };
 			})
 			.catch(notifications.addError);
 	}
@@ -113,18 +135,18 @@
 			/>
 		</div>
 
-		<div class="field">
-			<label class="field-label" for="invite-caps">Capabilities</label>
-			<input
-				id="invite-caps"
-				class="border wide"
-				bind:value={caps}
-				placeholder="usually none"
-			/>
-			<p class="hint">
-				Space or comma separated, like <code>status:read</code>.
-			</p>
-		</div>
+		<!-- Not a comma-separated box any more: every claim is a control, and
+			 an invite carries the same ones a person's record does (§11). -->
+		{#if shape.length}
+			<div class="field">
+				<span class="field-label">What they get</span>
+				<p class="hint">
+					Everything starts where the household left it. Turn one and
+					they carry it from the first sign-in.
+				</p>
+				<Claims {shape} {nodes} bind:claims />
+			</div>
+		{/if}
 
 		<div class="field">
 			<span class="field-label">Good for</span>
@@ -154,6 +176,15 @@
 						{invite.kind === "reset" ? "reset" : "enroll"}
 						{#if invite.user}<code>{invite.user}</code>{/if}
 					</span>
+					<!-- What this link hands over, as a sentence — a minted
+						 invite is read-only, so it says it and stops. -->
+					{#if Object.keys(invite.claims ?? {}).length}
+						<span class="hint"
+							>{summary(shape, invite.claims, {
+								bytes: bytes_to_pretty,
+							})}</span
+						>
+					{/if}
 					<div style="flex-grow:1" />
 					<span class="hint">
 						by <code>{invite.issuer}</code>,
@@ -207,13 +238,11 @@
 			Password
 			<input type="password" autocomplete="off" bind:value={service.pass} />
 		</label>
-		<label>
-			Capabilities
-			<input bind:value={service.caps} />
-		</label>
-		<p class="hint" style="max-width:24em">
-			Space or comma separated, like <code>status:read</code>.
-		</p>
+		<!-- The same grants toggles, and only those: a service account's whole
+			 point is one door and nothing else. -->
+		<div style="max-width:24em">
+			<Claims shape={grants} bind:claims={service_claims} />
+		</div>
 	</Confirm>
 {/if}
 

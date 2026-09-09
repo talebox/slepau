@@ -481,10 +481,24 @@ impl DBAuth {
 		self.assert_super(keeper)?;
 		// The claims group is the one whose *shape* auth knows, so it is
 		// refused at the keyboard rather than at somebody's next login.
+		//
+		// **What was checked is what is saved.** `parse_claims` both coerces
+		// (a `"123"` a form sent becomes `123`) and refuses; validating its
+		// output and then storing the caller's own map would let a household
+		// default validate green and then be dropped from every member's
+		// token at every login, logged and invisible.
+		let mut set = crate::knobs::GroupSet {
+			group: set.group.clone(),
+			values: set.values.clone(),
+		};
 		if let Some(Value::Object(map)) = set.values.get(crate::knobs::EVERYONE) {
-			modify::parse_claims(map.clone().into_iter().collect())?;
+			let parsed = modify::parse_claims(map.clone().into_iter().collect())?;
+			set.values.insert(
+				crate::knobs::EVERYONE.to_owned(),
+				Value::Object(parsed.into_iter().collect()),
+			);
 		}
-		let rows = crate::knobs::save(set).map_err(DbError::Custom)?;
+		let rows = crate::knobs::save(&set).map_err(DbError::Custom)?;
 		self.read_settings();
 		crate::knobs::seal(common::init::pool(), node, &rows);
 		self.commit(

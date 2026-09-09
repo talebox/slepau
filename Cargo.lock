@@ -318,6 +318,7 @@ dependencies = [
  "serde_json",
  "time",
  "tokio",
+ "toml 1.1.5+spec-1.1.0",
  "tower 0.5.3",
  "tower-http 0.7.1",
  "tower_governor",

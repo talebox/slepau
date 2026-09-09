@@ -32,6 +32,9 @@ axum.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The claims table (`config/claims.toml`, docs/auth_super.md §11): TOML
+# because a person reads what each claim is for beside the control it draws.
+toml.workspace = true
 log.workspace = true
 env_logger.workspace = true
 argon2.workspace = true

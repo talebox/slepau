@@ -482,7 +482,13 @@ pub async fn user_sessions(
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
-	Ok(Json(db.read().unwrap().user_sessions(&user_claims.user)?))
+	// The claims table rides along, so a member's own room can say what they
+	// are allowed — *you have 5 GB of media, your home box is lusab* — in the
+	// same words an admin's screen uses, without a door of its own
+	// (docs/auth_super.md, §11). Read-only there: this is a receipt.
+	Ok(Json(auth::claims::WithClaims::of(
+		db.read().unwrap().user_sessions(&user_claims.user)?,
+	)))
 }
 
 /// **Sign out everywhere.** Every token minted for this name up to this

@@ -21,6 +21,12 @@
 #
 # `kind` is a control, once, the same vocabulary `config/knobs.toml` uses:
 # `text`, `bytes`, `set_of`, plus `node` for the one that picks a box.
+#
+# `empty` says what an **empty** `set_of` means, and the two answers are why
+# `tools` and `caps` are two claims and not one: a tool defaults to *yes* and
+# is taken away (`empty = "all"`), a grant defaults to *no* and is given
+# (`empty = "none"`). A field and not a reading of `resting`, which is prose —
+# rewording a sentence must never silently flip every toggle on the page.
 
 # ── what an admin gives a person ────────────────────────────────────────────
 
@@ -45,6 +51,7 @@ name = "tools"
 title = "Tools the assistant may use for them"
 kind = "set_of"
 who = "admin"
+empty = "all"
 resting = "the box's list"
 sentence = "Within what the box allows: a tool the box has off is off here too. Leave it alone and they get the box's list."
 # The same registry `config/knobs.toml`'s `assistant.tools` offers, and the
@@ -70,6 +77,7 @@ name = "caps"
 title = "Grants"
 kind = "set_of"
 who = "admin"
+empty = "none"
 resting = "none"
 sentence = "A service account's bread and butter. On a person these are rare — a grant opens one door and nothing else."
 options = [

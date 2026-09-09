@@ -185,8 +185,9 @@ struct TurnState {
 	/// Whose turn this is — whose conversations load, whose tools exist,
 	/// whose media records the images become.
 	user: String,
-	/// Whether this turn is the keeper's: the one gate `execute` has.
-	keeper: bool,
+	/// What this turn may reach for — a super's shell, and the person's own
+	/// tools within the box's list.
+	who: crate::tools::Asker,
 	ip: IpAddr,
 	/// The user's own token, forwarded when a tool acts for them.
 	auth_cookie: Option<String>,
@@ -399,7 +400,7 @@ pub async fn chat_endpoint(
 		&mut request,
 		&tree,
 		current_node_idx,
-		user_claims.is_super(),
+		&crate::tools::Asker::of(&user_claims),
 		context_update,
 	);
 
@@ -418,7 +419,7 @@ pub async fn chat_endpoint(
 		start_time,
 		config: app.config,
 		user: user_claims.user.clone(),
-		keeper: user_claims.is_super(),
+		who: crate::tools::Asker::of(&user_claims),
 		ip: ip.0,
 		auth_cookie: auth_cookie(&headers),
 		turn,
@@ -604,7 +605,7 @@ fn inject_params(
 	request: &mut ChatRequest,
 	tree: &ConversationTree,
 	current_node_idx: Option<usize>,
-	keeper: bool,
+	who: &crate::tools::Asker,
 	context_update: Option<String>,
 ) {
 	// Re-construct history from tree to ensure consistency
@@ -638,7 +639,7 @@ fn inject_params(
 
 	// Add Tool Specs if missing
 	if request.tools.is_none() {
-		request.tools = Some(get_tool_definitions(keeper));
+		request.tools = Some(get_tool_definitions(who));
 	}
 }
 
@@ -1277,7 +1278,7 @@ async fn execute_tool_batch(
 		search_engines: crate::config::search_engines(),
 		probe_host: state.config.probe_host(),
 		user: state.user.clone(),
-		keeper: state.keeper,
+		who: state.who.clone(),
 		auth_cookie: state.auth_cookie.clone(),
 		ip: Some(state.ip),
 		progress: None,
@@ -1937,7 +1938,7 @@ mod tests {
 			start_time: Instant::now(),
 			config: Arc::new(AppConfig::default()),
 			user: user.to_string(),
-			keeper: false,
+			who: Default::default(),
 			ip: IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
 			auth_cookie: None,
 			turn,

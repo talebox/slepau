@@ -52,6 +52,9 @@
 	import { app_href } from "@stores/registry";
 	import { check_update, linux_desktop, pacman_snippet } from "@utils/updates";
 	import { actions, refusal } from "./store";
+	import { bytes_to_pretty } from "@utils/utils";
+	import Claims from "./Claims.svelte";
+	import { is_set, summary } from "./claims.js";
 	import { parseDate } from "chrono-node";
 
 	let photoInput;
@@ -67,6 +70,26 @@
 	});
 	/** Your own outstanding tokens, and when you last refused them all. */
 	let mine;
+	/**
+	 * **What you get, read-only** (docs/auth_super.md, §11) — your own row of
+	 * the same table an admin turns on your record.
+	 *
+	 * The table rides the answers a screen already asks for rather than a
+	 * door of its own (auth answers 2/s per IP), and the three doors it rides
+	 * today are all an admin's: `/auth/users`, `/auth/invites`,
+	 * `/auth/settings`. **A member reaches none of them**, so this reads it
+	 * off their own sessions answer, where a `WithClaims::of` in
+	 * `ends::user_sessions` would put it — and stays quiet until it's there,
+	 * rather than hardcoding the claim names this component exists not to
+	 * know.
+	 */
+	let shape = [];
+	// Only the allowances, and only the ones somebody actually turned: your
+	// photo and your birthtime have their own controls on this page, and the
+	// table says those sentences to an *admin* reading your record.
+	$: mine_claims = (shape ?? []).filter(
+		(c) => c.who === "admin" && is_set(claims, c.name)
+	);
 	/** True when the box says it has never heard of the name on this cookie. */
 	let stale;
 	let signing_out;
@@ -75,7 +98,10 @@
 		actions
 			.get_sessions()
 			.then((v) => v.json())
-			.then((v) => (mine = v))
+			.then((v) => {
+				mine = v;
+				shape = v.claims_shape ?? shape;
+			})
 			// Quiet: a member who can't read this can still change their photo,
 			// and a red banner about a strip that isn't there teaches nothing.
 			// The one failure worth a word is a box that doesn't know the name
@@ -84,6 +110,7 @@
 			// the way out — which is why that button can never live in here.
 			.catch((e) => {
 				mine = undefined;
+				shape = [];
 				stale = String(e).startsWith("403");
 			});
 	}
@@ -206,6 +233,22 @@
 				<button on:click={saveBirthday}>Save birthtime</button>
 			</div>
 		</section>
+
+		<!-- What an admin turned on your record, said back to you and nothing
+		     more: this is a receipt, not a control (docs/auth_super.md, §11).
+		     Silent when the table hasn't reached this door yet — see `shape`. -->
+		{#if shape.length}
+			<section class="strip fc">
+				<h2>What you get</h2>
+				<p class="hint">
+					{summary(shape, claims, {
+						bytes: bytes_to_pretty,
+						you: true,
+					})}
+				</p>
+				<Claims shape={mine_claims} {claims} readonly />
+			</section>
+		{/if}
 
 		<!-- Your own front desk. Silent when the box won't answer — the strip
 		     isn't there, and nothing anywhere says "sign in to see more". -->

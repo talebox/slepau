@@ -271,12 +271,28 @@ walked through is nginx's business, never identity's.
 The deep screen stays — sessions, revoke-with-watermark, claims are
 genuinely good detail work. Two upgrades pay their way:
 
-- **The `home` claim gets a real control.** The page already spends
-  a paragraph explaining it is "the one claim with a shape" — a
-  node name, one quint — and then hands you freetext JSON. A
-  `<select>` fed by the doc's node names (plus "empty — stays
-  local") is one element, and it deletes the failure mode the
-  paragraph exists to warn about.
+- **Every claim gets a real control** (2026-09-08, `docs/auth_super.md`
+  §11). `home` got one first — the page spent a paragraph explaining it
+  was "the one claim with a shape" and then handed you freetext JSON —
+  and the rest have followed: `Claims.svelte`, rendered from
+  `config/claims.toml`, is now the one editor on all four screens
+  (a person's record, the household's defaults, an invite, and an
+  Account read-only). **There is no key box, no value box and no
+  "Add."** A person's page shows every claim in its resting state —
+  `stays local`, `no limit`, every tool on, every grant off — and the
+  record's map gains a key only where a control was turned. The map
+  stays open for *services*, not for keyboards: a claim the table has
+  never heard of is shown as it is with a `×`, removable and never
+  addable. The summary is a sentence — `5 GB of media · home lusab ·
+  no web search` — never `Claims: 3`.
+- **`tools` is new, and is a claim rather than a `tavla:tool:<name>`
+  cap.** A grant defaults to *no*; a tool defaults to *yes* and is
+  taken away. The person's list is a second filter under the box's
+  own (`assistant.tools`): box ∩ person, so a tool the household has
+  off shows disabled here, `off for the whole box`.
+- **`user`, `role`, `iat` and `exp` are refused by name**, not
+  described as "ours and get overwritten" — a sentence somebody reads
+  *after* saving a claim that quietly does nothing.
 - **The active dot becomes a word.** A bare green/red circle beside
   a claims count is a mystery glyph. One tone-colored badge —
   `active` / `disabled` — same rule as the sync ladder: the
@@ -305,8 +321,14 @@ genuinely good detail work. Two upgrades pay their way:
 
 The shape is right: mint form → minted link (shown once, secret and
 all) → outstanding list → service account, each in its own slice.
-Top-level now (`/invites`); the desk holds the aggregate. No changes
-beyond the shared voice pass.
+Top-level now (`/invites`); the desk holds the aggregate.
+
+**An invite carries the claims control too** (`docs/auth_super.md`
+§11): `new_invite` already took `claims`, so a kid is invited *with*
+a 2 GB limit and no `web_search` rather than being invited and then
+edited. The service account's "Capabilities" box is the same `caps`
+toggles, each grant with its sentence — the two editors that had
+drifted apart are one component now.
 
 ### Admins — gone
 
@@ -405,6 +427,12 @@ fictional doc, so teaching cannot drift from truth. No changes.
 
 Gains `Gate(logged_in)` (above). Stays what it is: who you are to
 the *system* — photo, birthdate — not to any island.
+
+**And what you are allowed**, read-only (`docs/auth_super.md` §11):
+*You have 5 GB of media (1.2 used) · your home box is lusab · your
+assistant has no web search.* Today the limit is visible only as an
+`∞` or a number in media's header, which is the wrong room for it —
+an allowance is a fact about you, and this is your page.
 
 **Step two, named now, shipped later: your sessions.** Today only
 an admin can see or revoke a member's outstanding tokens. The

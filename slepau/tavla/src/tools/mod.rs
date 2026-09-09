@@ -154,6 +154,35 @@ const EXECUTE: &str = "execute";
 /// with a shell on the machine? then it is super's). An admin runs the
 /// people, and the assistant handing them a shell would be the box arriving
 /// by the back door.
+/// **Who is asking**, as far as a tool is concerned: whether they keep the
+/// box, and which tools are theirs.
+///
+/// Two facts, carried together, because `execute` reads one of them and
+/// every other tool reads the other — and a turn that had only the bool
+/// would be a turn where a parent's limit on a kid quietly did nothing.
+#[derive(Clone, Debug, Default)]
+pub struct Asker {
+	/// A super's turn. The one gate `execute` has, beside the box's switch.
+	pub keeper: bool,
+	/// The person's own tools. **Empty is the box's list**, not none.
+	pub tools: std::collections::BTreeSet<String>,
+}
+
+impl Asker {
+	/// Off a verified token.
+	pub fn of(claims: &auth::UserClaims) -> Self {
+		Self {
+			keeper: claims.is_super(),
+			tools: claims.tools.clone(),
+		}
+	}
+
+	/// The person's half of `box ∩ person`.
+	fn may_use(&self, name: &str) -> bool {
+		self.tools.is_empty() || self.tools.iter().any(|t| t == name)
+	}
+}
+
 fn allowed_by(
 	name: &str,
 	may_use: impl Fn(&str) -> bool,
@@ -171,31 +200,38 @@ fn allowed_by(
 /// May this tool exist for this request? [`allowed_by`] over what this box
 /// says right now — read per call, so a super turning the shell off has it
 /// gone from the next turn without a restart.
-fn allowed(t: &ToolSpec, keeper: bool) -> bool {
+/// **Box ∩ person.** The household's list is a ceiling and the person's is a
+/// second filter under it: a tool the box has turned off is off for
+/// everybody, and a tool taken away from one member is off for them and
+/// nobody else (docs/auth_super.md, §11). Both default to *yes* — empty
+/// means all of them, on either side — because a tool is taken away, never
+/// granted.
+fn allowed(t: &ToolSpec, who: &Asker) -> bool {
 	allowed_by(
 		t.name,
-		|name| knobs::allows("assistant.tools", name),
+		|name| knobs::allows("assistant.tools", name) && who.may_use(name),
 		knobs::flag("assistant.shell"),
-		keeper,
+		who.keeper,
 	)
 }
 
-/// Look up a tool by name, respecting what the box allows and the shell gate.
-pub fn find(name: &str, keeper: bool) -> Option<&'static ToolSpec> {
+/// Look up a tool by name, respecting what the box allows, what this person
+/// is allowed, and the shell gate.
+pub fn find(name: &str, who: &Asker) -> Option<&'static ToolSpec> {
 	TOOLS
 		.iter()
 		.find(|t| t.name == name)
-		.filter(|t| allowed(t, keeper))
+		.filter(|t| allowed(t, who))
 }
 
 /// All tool schemas this request may see, in registry order.
 ///
 /// The `woman` style is always stripped from `gen_image`'s schema: nsfw is
 /// a claim someday, not a server config, so today it is off for everyone.
-pub fn get_tool_definitions(keeper: bool) -> Vec<Value> {
+pub fn get_tool_definitions(who: &Asker) -> Vec<Value> {
 	TOOLS
 		.iter()
-		.filter(|t| allowed(t, keeper))
+		.filter(|t| allowed(t, who))
 		.map(|t| {
 			let def = (t.definition)();
 			if t.name == "gen_image" {
@@ -272,10 +308,13 @@ mod tests {
 	/// …and a box that has turned every one of them off.
 	fn none(_: &str) -> bool { false }
 
+	/// A turn nobody has narrowed: not the keeper's, every tool theirs.
+	fn anybody() -> Asker { Asker::default() }
+
 	#[test]
 	fn test_find() {
-		assert!(find("nope", false).is_none());
-		assert!(find("weather", false).is_some());
+		assert!(find("nope", &anybody()).is_none());
+		assert!(find("weather", &anybody()).is_some());
 
 		// One tool turned off is one tool gone; the rest stay.
 		let only_weather = |name: &str| name == "weather";
@@ -287,6 +326,64 @@ mod tests {
 		assert_eq!(
 			knobs::schema().of("assistant.tools").unwrap().default,
 			Value::Array(vec![]),
+		);
+	}
+
+	/// **Box ∩ person** (docs/auth_super.md, §11). The household's list is a
+	/// ceiling; a member's own is a second filter under it. Both default to
+	/// *yes* — a tool is taken away, never granted — so a member nobody has
+	/// narrowed gets exactly what the box allows, and a tool the box has
+	/// turned off is off for everybody including the person it was left on
+	/// for.
+	#[test]
+	fn a_tool_needs_the_box_and_the_person_to_allow_it() {
+		let kid = |tools: &[&str]| Asker {
+			keeper: false,
+			tools: tools.iter().map(|t| (*t).to_string()).collect(),
+		};
+
+		// Nobody has said anything: the box's list is theirs.
+		assert!(allowed_by("web_search", all, false, false));
+
+		// The parent takes web search away from one member. Everything else
+		// they have stays; nobody else is touched.
+		let narrowed = kid(&["weather", "about"]);
+		assert!(narrowed.may_use("weather") && !narrowed.may_use("web_search"));
+		assert!(
+			anybody().may_use("web_search"),
+			"and their sibling still has it"
+		);
+
+		// The box turns web search off for the household: the member it was
+		// left on for loses it too — a ceiling is a ceiling.
+		assert!(!allowed_by("web_search", none, false, false));
+
+		// The whole rule, through the shipped path: box ∩ person.
+		let box_allows = |name: &str| name != "gen_image";
+		let theirs = kid(&["weather", "gen_image"]);
+		assert!(allowed_by(
+			"weather",
+			|n| box_allows(n) && theirs.may_use(n),
+			false,
+			false
+		));
+		assert!(
+			!allowed_by(
+				"gen_image",
+				|n| box_allows(n) && theirs.may_use(n),
+				false,
+				false
+			),
+			"theirs, but not the box's"
+		);
+		assert!(
+			!allowed_by(
+				"web_search",
+				|n| box_allows(n) && theirs.may_use(n),
+				false,
+				false
+			),
+			"the box's, but not theirs"
 		);
 	}
 
@@ -328,7 +425,7 @@ mod tests {
 				.map(|d| d["function"]["name"].as_str().unwrap().to_owned())
 				.collect::<Vec<_>>()
 		};
-		assert!(!names(get_tool_definitions(false)).contains(&EXECUTE.into()));
+		assert!(!names(get_tool_definitions(&anybody())).contains(&EXECUTE.into()));
 	}
 
 	#[test]
@@ -351,9 +448,12 @@ mod tests {
 				.any(|v| v == "woman")
 		);
 		assert!(
-			get_tool_definitions(true)
-				.iter()
-				.all(|d| !styles(d).iter().any(|v| v == "woman")),
+			get_tool_definitions(&Asker {
+				keeper: true,
+				..Default::default()
+			})
+			.iter()
+			.all(|d| !styles(d).iter().any(|v| v == "woman")),
 			"and nothing a turn is handed carries it"
 		);
 	}

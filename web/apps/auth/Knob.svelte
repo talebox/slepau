@@ -15,6 +15,7 @@
 	import { createEventDispatcher } from "svelte";
 	import Duration from "./Duration.svelte";
 	import Size from "./Size.svelte";
+	import Claims from "./Claims.svelte";
 	import Confirm from "@comps/Confirm.svelte";
 	import PassedSince from "@comps/PassedSince.svelte";
 	import { presets_for, GUARDED } from "./store";
@@ -25,6 +26,14 @@
 	export let value;
 	/** Has somebody turned it since the page loaded? */
 	export let edited = false;
+	/**
+	 * What the `claims` kind draws with (docs/auth_super.md, §11) — the claims
+	 * table off the same answer, the doc's boxes for the one control that
+	 * picks one, and the box's own lists that cap a person's.
+	 */
+	export let claims_shape = [];
+	export let nodes = [];
+	export let ceiling = {};
 
 	const dispatch = createEventDispatcher();
 	/** Say what this would become. The page decides what to do with it. */
@@ -253,10 +262,17 @@
 			</p>
 		{/if}
 	{:else if knob.kind === "claims"}
-		<p class="hint">
-			The claims control lands with the claims step — nothing to turn here
-			yet.
-		</p>
+		<!-- The household's own row of the same editor a person's record gets:
+		     every claim, one control each, nothing typed. Titled by the knob
+		     above — **Everyone gets** — and never a count. -->
+		<Claims
+			shape={claims_shape}
+			claims={value ?? {}}
+			{nodes}
+			{ceiling}
+			household
+			on:change={(e) => change(e.detail)}
+		/>
 	{:else}
 		<p class="hint">No control for a <code>{knob.kind}</code> yet.</p>
 	{/if}

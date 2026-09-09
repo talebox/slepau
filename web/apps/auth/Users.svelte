@@ -14,6 +14,9 @@
 	import Loading from "@comps/Loading.svelte";
 	import InviteLink from "./InviteLink.svelte";
 	import { offer_reclaim } from "./reclaim";
+	import Claims from "./Claims.svelte";
+	import { summary } from "./claims.js";
+	import { bytes_to_pretty } from "@utils/utils";
 
 	/** A reset link we just minted, secret and all. */
 	let reset_link;
@@ -28,56 +31,34 @@
 	let am_super = false;
 	user_promise.then((u) => (am_super = is_super(u.claims))).catch(() => {});
 
-	/** The one claim auth knows the shape of. */
-	const HOME = "home";
-	/** The doc's node names, to pick a `home` from. Undefined = freetext. */
-	let nodes;
-	/** This box's name, so the list can say which one you're standing on. */
-	let me;
-	// Once for the whole page, not once per user: auth allows 2 requests a
-	// second per IP, and a page that asks twice for one header 429s on a slow
-	// phone. A box on its own, or a refusal, leaves `nodes` unset and every
-	// claim keeps the freetext it has always had.
+	/**
+	 * The claims table, as `GET /auth/users` flattens it onto its answer —
+	 * every claim the box reads, with the control that turns it
+	 * (docs/auth_super.md, §11). It rides this answer rather than a door of
+	 * its own because auth allows 2 requests a second per IP and this page
+	 * already asks twice.
+	 */
+	let shape = [];
+	/** The doc's boxes, for the one control that picks one. */
+	let nodes = [];
+	// Once for the whole page, not once per user, for the same 2/s reason. A
+	// box on its own, or a refusal, leaves the list empty and every home
+	// stays local — which is the truth on a box with no family.
 	actions
 		.get_fed()
 		.then((v) => v.json())
 		.then((v) => {
 			if (!v?.federated || !v.nodes?.length) return;
-			nodes = v.nodes.map((n) => n.name);
-			me = v.me;
+			nodes = v.nodes;
 		})
 		.catch(() => {});
 
-	/// Claim values ride as JSON text: a string claim reads as `"lusab"`,
-	/// quotes and all (`UserView`), and is parsed back as JSON on save
-	/// (`parse_claims`). The select reads and writes through that, so the
-	/// round-trip is the same one the freetext input has.
-	function home_of(claims) {
-		try {
-			const v = JSON.parse(claims[HOME]);
-			return typeof v === "string" ? v : "";
-		} catch {
-			return "";
-		}
-	}
-	/// Empty means *delete the key*: an empty `home` isn't a node name, and
-	/// the box refuses one at the write, so "stays local" is the key's absence.
-	function set_home(claims, name) {
-		if (name) claims[HOME] = JSON.stringify(name);
-		else delete claims[HOME];
-		return claims;
-	}
-	/// The names to offer, keeping whatever this member already carries — a
-	/// name the doc no longer lists is still their home, and a list that
-	/// dropped it would rewrite it behind the admin's back.
-	function home_options(list, current) {
-		return current && !list.includes(current) ? [...list, current] : list;
-	}
-	/// Every claim but the one the select owns. `list` is a parameter so the
-	/// loop re-renders when the doc finally arrives.
-	function other_claims(claims, list) {
-		return Object.entries(claims).filter(([k]) => !(list && k === HOME));
-	}
+	/**
+	 * What this member gets, as a sentence — never a count (§11). Reactive so
+	 * the rows re-say themselves the moment the table lands, rather than
+	 * riding on `items` having changed in the same breath.
+	 */
+	$: says = (claims) => summary(shape, claims, { bytes: bytes_to_pretty });
 
 	function refresh(more = false) {
 		const after = more ? items[items.length - 1]?.user : undefined;
@@ -93,6 +74,7 @@
 					items = v.items;
 				}
 				total = v.total;
+				shape = v.claims_shape ?? shape;
 				done = !(items.length < total);
 				// A page that came back empty is the end of the list, whatever
 				// `total` says — otherwise the watcher below asks again the moment
@@ -299,7 +281,7 @@
 						{/if}
 						<div style="flex-grow:1" />
 
-						<code>{Object.entries(user.claims).length} claims</code>
+						<span class="said">{says(user.claims)}</span>
 						<span
 							class="badge"
 							class:ok={user.active}
@@ -426,116 +408,24 @@
 						>
 					</details>
 
+					<!-- Every claim is a control; nothing is typed (§11). The
+						 key box, the value box and the "Add" are gone: the
+						 table draws every control in its resting state, and
+						 this record's map only gains a key where one was
+						 turned. -->
 					<details>
 						<summary>
-							Claims: <code
-								>{Object.entries(user.claims).length}</code
-							>
+							<code>claims</code> — {says(user.claims)}
 						</summary>
-						<p>
-							The claims this user carries. Values are parsed as
-							JSON, so lists and objects work:
-							<code>groups: ["expert", "founder"]</code>.
-							<code>user</code> and <code>role</code> are ours and
-							get overwritten.
+						<p class="hint">
+							Everything starts where the household left it. Turn
+							one and it's theirs, <b>×</b> and it's everyone's again.
 						</p>
-						<p>
-							<code>home</code> names the box this member's new ids
-							belong to — not where they're made. Their phone still
-							writes offline and invents its own ids; home is who
-							checks them when they finally arrive.
-							{#if !nodes}
-								It's one node name, one proquint like
-								<code>"lusab"</code>. Leave it empty and everything
-								stays local, which is right until there are two
-								boxes.
-							{/if}
-						</p>
-						<!-- Always here, not only once the claim exists: giving
-							someone a home shouldn't start with typing the key. -->
-						{#if nodes}
-							<div
-								style="display:flex;gap:1em;align-items:center"
-							>
-								<span
-									><code
-										style="width: 10em;display:inline-block"
-										>home</code
-									>:</span
-								>
-								<select
-									class="border"
-									value={home_of(user.claims)}
-									on:change={(e) =>
-										(user.claims = set_home(
-											user.claims,
-											e.target.value,
-										))}
-								>
-									<option value="">empty — stays local</option>
-									{#each home_options(nodes, home_of(user.claims)) as name}
-										<option value={name}
-											>{name}{name === me
-												? " — this box"
-												: ""}</option
-										>
-									{/each}
-								</select>
-							</div>
-						{/if}
-						{#each other_claims(user.claims, nodes) as [k, v], i}
-							<div
-								style="display:flex;gap:1em;align-items:center"
-							>
-								<span
-									><code
-										style="width: 10em;display:inline-block"
-										>{k}</code
-									>:</span
-								>
-								<input
-									class="border"
-									bind:value={user.claims[k]}
-									placeholder="value"
-								/>
-								<button
-									class="icon delete"
-									on:click={() => {
-										delete user.claims[k];
-										user.claims = user.claims;
-									}}
-								>
-									<svg
-										fill="currentColor"
-										viewBox="0 0 16 16"
-									>
-										<path
-											d="M2.037 3.225A.703.703 0 0 1 2 3c0-1.105 2.686-2 6-2s6 .895 6 2a.702.702 0 0 1-.037.225l-1.684 10.104A2 2 0 0 1 10.305 15H5.694a2 2 0 0 1-1.973-1.671L2.037 3.225zm9.89-.69C10.966 2.214 9.578 2 8 2c-1.58 0-2.968.215-3.926.534-.477.16-.795.327-.975.466.18.14.498.307.975.466C5.032 3.786 6.42 4 8 4s2.967-.215 3.926-.534c.477-.16.795-.327.975-.466-.18-.14-.498-.307-.975-.466z"
-										/>
-									</svg>
-								</button>
-							</div>
-						{/each}
-						<input
-							style="border: 1px dashed grey;margin-top:.5em"
-							on:blur={(e) => {
-								if (!e.target.value) return;
-								// The select above owns `home`; an empty one
-								// added here would be refused at the save.
-								if (nodes && e.target.value === HOME) {
-									e.target.value = "";
-									return;
-								}
-								if (
-									typeof user.claims[e.target.value] !==
-									"undefined"
-								)
-									return;
-								user.claims[e.target.value] = "";
-								user.claims = user.claims;
-								e.target.value = "";
-							}}
-							placeholder="key"
+						<Claims
+							{shape}
+							{nodes}
+							bind:claims={user.claims}
+							whose={user.user}
 						/>
 					</details>
 
@@ -647,6 +537,17 @@
 	.hint {
 		font-size: 0.85em;
 		opacity: 0.75;
+	}
+	/* What this person gets, as a sentence — never a count (§11). One line,
+	   and it gives way to the badges beside it rather than pushing them off. */
+	.said {
+		opacity: 0.7;
+		font-size: 0.9em;
+		min-width: 0;
+		max-width: 22em;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	/* A word, not a dot: the summary says the state instead of coding it. */
 	.badge {

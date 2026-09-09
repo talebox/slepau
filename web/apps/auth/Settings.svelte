@@ -18,13 +18,27 @@
 	 * The page is already behind the super's gate in `AdminPanel.svelte`, so
 	 * there is no second one here.
 	 */
-	import { actions, refusal, GUARDED } from "./store";
+	import { actions, refusal, GUARDED, ceiling_from } from "./store";
 	import Knob from "./Knob.svelte";
+	import { summary } from "./claims.js";
 	import { second_to_pretty, bytes_to_pretty } from "@utils/utils";
 	import { notifications } from "/common/stores/notifications";
 
-	/** `{ groups, knobs }`, as the door answered. */
+	/** `{ groups, knobs, claims_shape }`, as the door answered. */
 	let schema;
+	/**
+	 * The doc's boxes, for the one claims control that picks one
+	 * (docs/auth_super.md, §11). One extra ask for the whole page — auth
+	 * answers 2/s per IP, and this one lands once at boot.
+	 */
+	let nodes = [];
+	actions
+		.get_fed()
+		.then((v) => v.json())
+		.then((v) => {
+			if (v?.federated && v.nodes?.length) nodes = v.nodes;
+		})
+		.catch(() => {});
 	/** What every knob would be after Save, seeded from what's in force. */
 	let values = {};
 	/** …and what it was, so Save sends only what changed. */
@@ -64,7 +78,9 @@
 	$: turned = in_group.map((ks) =>
 		ks.filter((k) => !same(values[k.name], was[k.name]))
 	);
-	$: summary = groups.map((g, i) => digest(g, in_group[i], values));
+	$: lines = groups.map((g, i) => digest(g, in_group[i], values));
+	/** What the box allows, so a person's claim can't promise more (§11). */
+	$: ceiling = ceiling_from(schema?.knobs, values);
 
 	/**
 	 * A group's summary line: what it says right now, never how many things
@@ -104,9 +120,8 @@
 			case "set_of":
 				return v?.length ? v.join(", ") : "all";
 			case "claims":
-				return Object.keys(v ?? {}).length
-					? Object.keys(v).join(", ")
-					: "nothing yet";
+				// A sentence, never a count (docs/auth_super.md, §11).
+				return summary(schema?.claims_shape, v, { bytes: bytes_to_pretty });
 			case "text_long":
 				return v ? short(v) : "nothing";
 			default:
@@ -154,7 +169,7 @@
 			<details class="slice">
 				<summary>
 					<b>{g.title}</b>
-					<span class="said">{summary[i]}</span>
+					<span class="said">{lines[i]}</span>
 					{#if turned[i].length}
 						<span class="unsaved">unsaved</span>
 					{/if}
@@ -167,6 +182,9 @@
 						{knob}
 						value={values[knob.name]}
 						edited={!same(values[knob.name], was[knob.name])}
+						claims_shape={schema.claims_shape}
+						{nodes}
+						{ceiling}
 						on:change={(e) => (values[knob.name] = e.detail)}
 						on:default={() => to_default(g, knob)}
 					/>
@@ -178,6 +196,9 @@
 						{knob}
 						value={values[knob.name]}
 						edited={!same(values[knob.name], was[knob.name])}
+						claims_shape={schema.claims_shape}
+						{nodes}
+						{ceiling}
 						on:change={(e) => (values[knob.name] = e.detail)}
 						on:default={() => to_default(g, knob)}
 					/>

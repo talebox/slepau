@@ -207,6 +207,36 @@ export const presets_for = (knob) =>
 	KNOB_PRESETS[knob.name] || LADDERS[knob.kind] || [];
 
 /**
+ * **A claim the box's own knob is a ceiling over** (docs/auth_super.md, §11).
+ *
+ * `assistant.tools` is what the box allows; the `tools` claim narrows it for
+ * one person, and tavla asks both — box ∩ person. So a tool the box has
+ * turned off draws disabled on a person's page, saying `off for the whole
+ * box`, rather than offering a promise nothing keeps.
+ *
+ * Here for the same reason the presets are: `Claims.svelte` knows no claim by
+ * name and `Settings.svelte` knows no knob by name, and this pairing is a
+ * fact about the two tables rather than about either screen.
+ */
+export const CEILINGS = { tools: "assistant.tools" };
+
+/**
+ * The box's list per ceiling'd claim, out of the settings answer — what is in
+ * flight where somebody has turned it, else what is in force. **Empty means
+ * all of them**, on the knob's side as on the claim's.
+ */
+export function ceiling_from(knobs, values) {
+	const out = {};
+	for (const [claim, name] of Object.entries(CEILINGS)) {
+		const knob = (knobs ?? []).find((k) => k.name === name);
+		if (!knob) continue;
+		const v = values?.[name] ?? knob.value;
+		out[claim] = v?.length ? [...v] : (knob.options ?? []).map((o) => o.name);
+	}
+	return out;
+}
+
+/**
  * The knobs that stand apart and are asked about before they go on.
  *
  * A shell is the keeper's (docs/auth_super.md, §10), so it is not one more

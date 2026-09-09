@@ -28,10 +28,17 @@ pub fn token_max_age(site_max_age: usize) -> usize { site_max_age.min(TOKEN_MAX_
 /// Read-only access to a slepau's status/stats.
 ///
 /// Held today by the safety screen's service account, which asks auth
-/// "how many households, sites, users, invites" and nothing else.
+/// "how many households, sites, users, invites" and nothing else — and by
+/// the keeper of the box, since [`UserClaims::can`] short-circuits for a
+/// super and no longer for an admin (docs/auth_super.md, Decision 2).
 ///
-/// The future customer of the same mechanism, named so nobody wonders
-/// what a capability is for: tavla's tool whitelist (`tavla:tool:<name>`).
+/// This comment used to name tavla's tool whitelist as the next customer of
+/// the same mechanism (`tavla:tool:<name>`). **It isn't one** — that is
+/// [`UserClaims::tools`], a claim (docs/auth_super.md, §11). The two have
+/// opposite defaults: a grant defaults to *no* and short-circuits to *yes*
+/// for a super, while a tool defaults to *yes* for everyone and is taken
+/// away. Two shapes, two defaults; forcing one through the other would make
+/// every toggle on the screen lie about what it does.
 pub const CAP_STATUS_READ: &str = "status:read";
 
 /// Read-only access to media's facts — the tree walk and the records'
@@ -111,44 +118,12 @@ pub fn caps_parse(v: &Value) -> BTreeSet<String> {
 /// services' business: `claims` is an open map, and the point of an open
 /// map is that a service adds a meaning without auth learning it.
 ///
-/// The shapes are described the way the admin screen shows them — JSON,
-/// one value per claim — since that is where the refusal lands.
-pub fn claim_shape(name: &str, v: &Value) -> Result<(), String> {
-	let (want, ok) = match name {
-		"user" | "photo" | "birthday" | "iat" | "exp" => ("text in quotes", v.is_string()),
-		"role" => (
-			"one of 'member', 'admin' or 'super'",
-			v.as_str().and_then(Role::named).is_some(),
-		),
-		"media_limit" => ("a number of bytes, like 5000000000", v.is_u64()),
-		"caps" => (
-			"a list of grants, like [\"status:read\"]",
-			v.is_string() || v.as_array().is_some_and(|a| a.iter().all(Value::is_string)),
-		),
-		CLAIM_HOME => {
-			// Checked at the write and not at login: a value that isn't a node
-			// name is silently dropped on the way into a token ([`home_parse`]),
-			// so an admin who fat-fingers it would otherwise see a saved claim, a
-			// green tick, and a member who mints nothing routable — with the
-			// refusal arriving days later at somebody else's front door.
-			let name = v.as_str().unwrap_or_default();
-			return if is_node_name(name) {
-				Ok(())
-			} else {
-				Err(format!(
-					"'home' is a node name — one proquint like 'lusab', which becomes \
-					 the first quint of every id this member mints. '{name}' isn't one."
-				))
-			};
-		},
-		_ => return Ok(()),
-	};
-	if ok {
-		Ok(())
-	} else {
-		Err(format!("'{name}' is {want}. {v} isn't."))
-	}
-}
+/// **The table is `config/claims.toml`** (docs/auth_super.md, §11), lifted
+/// out of the `match` that used to be here so both sides read it — and so
+/// every claim has a *control* on the screens instead of a JSON box somebody
+/// has to know the grammar of. This stays as the one name every slepau
+/// already calls; [`claims::shape`] is the rule.
+pub fn claim_shape(name: &str, v: &Value) -> Result<(), String> { claims::shape(name, v) }
 
 #[derive(Clone, Deserialize, Serialize, Default)]
 #[serde(default)]
@@ -217,6 +192,18 @@ pub struct UserClaims {
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub home: String,
 
+	/// **The assistant's tools, for this person** — within the box's own
+	/// ceiling (`assistant.tools`, docs/auth_super.md §10): tavla allows a
+	/// tool only when box **and** person do.
+	///
+	/// Empty is *the box's list*, not *none* — a tool defaults to yes and is
+	/// taken away, which is the opposite default from a grant and the whole
+	/// reason this is a claim and not a `tavla:tool:<name>` cap. `can()`
+	/// short-circuits to yes for a super, and a grant defaults to no; forcing
+	/// one of these shapes through the other makes the toggles lie.
+	#[serde(skip_serializing_if = "BTreeSet::is_empty")]
+	pub tools: BTreeSet<String>,
+
 	/// Media limit, in bytes
 	#[serde(skip_serializing_if = "is_zero")]
 	pub media_limit: u64,
@@ -259,6 +246,15 @@ impl UserClaims {
 
 	/// **Is this the keeper of the box?**
 	pub fn is_super(&self) -> bool { self.role.is_super() }
+
+	/// **May the assistant use `tool` for this person?**
+	///
+	/// The person's half of `box ∩ person`; tavla asks its own knob for the
+	/// other half. Empty means the box's list, so a member nobody has
+	/// narrowed gets exactly what the household allows.
+	pub fn may_use(&self, tool: &str) -> bool {
+		self.tools.is_empty() || self.tools.iter().any(|t| t == tool)
+	}
 
 	/// Does this token carry `cap`?
 	///
@@ -325,6 +321,7 @@ fn hasher_costed(light: bool) -> argon2::Argon2<'static> {
 	)
 }
 
+pub mod claims;
 pub mod db;
 pub mod device;
 pub mod ends;

@@ -40,9 +40,10 @@ pub struct ToolContext {
 	pub probe_host: String,
 	/// Who is asking, off the verified token.
 	pub user: String,
-	/// …and whether they keep this box — a super's turn, the only one a
-	/// shell exists for (`tools::allowed`, docs/auth_super.md).
-	pub keeper: bool,
+	/// …and what this turn may reach for: whether they keep this box (the
+	/// only turn a shell exists for) and which tools are theirs
+	/// (`tools::allowed`, docs/auth_super.md §§10-11).
+	pub who: crate::tools::Asker,
 	/// The user's own `auth` token, forwarded when tavla acts for them.
 	pub auth_cookie: Option<String>,
 	/// The client address, for vreji records.
@@ -63,7 +64,7 @@ impl std::fmt::Debug for ToolContext {
 			.field("search_engines", &self.search_engines)
 			.field("probe_host", &self.probe_host)
 			.field("user", &self.user)
-			.field("keeper", &self.keeper)
+			.field("who", &self.who)
 			.field("ip", &self.ip)
 			.field("progress", &self.progress.is_some())
 			.finish()

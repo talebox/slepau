@@ -90,11 +90,15 @@ pub async fn post_invite(
 	log_actor("auth_invite_new", ip.0, &user_claims.user);
 	Ok(Json(out))
 }
+use auth::claims::WithClaims;
+
 pub async fn get_invites(
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
-	Ok(Json(db.read().unwrap().get_invites(&user_claims.user)?))
+	Ok(Json(WithClaims::of(
+		db.read().unwrap().get_invites(&user_claims.user)?,
+	)))
 }
 pub async fn del_invite(
 	Path(id): Path<InviteId>,
@@ -157,11 +161,11 @@ pub async fn get_users(
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
-	Ok(Json(db.read().unwrap().get_users(
+	Ok(Json(WithClaims::of(db.read().unwrap().get_users(
 		&user_claims.user,
 		filter.any,
 		filter.after,
-	)?))
+	)?)))
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -212,7 +216,7 @@ pub async fn get_settings(
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
 	db.read().unwrap().assert_super(&user_claims.user)?;
-	Ok(Json(auth::knobs::view()))
+	Ok(Json(WithClaims::of(auth::knobs::view())))
 }
 
 /// **One group at a time.** A phone saving the models must not clobber the

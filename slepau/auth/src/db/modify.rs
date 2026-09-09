@@ -157,6 +157,16 @@ pub(crate) fn parse_claims(
 /// panic; this door is where the sentence is *useful*.
 pub(crate) fn check_claims(claims: &BTreeMap<String, Value>) -> Result<(), DbError> {
 	for (name, v) in claims {
+		// **The box's own, refused by name** (docs/auth_super.md, §11).
+		// `user`, `role`, `iat` and `exp` are decided by the login and the
+		// clock; a screen used to say they "get overwritten", which is a
+		// sentence somebody reads *after* saving a claim that does nothing.
+		if crate::claims::reserved(name) {
+			return Err(DbError::Custom(format!(
+				"'{name}' is the box's to say, not a claim \u{2014} it's decided when \
+				 somebody signs in."
+			)));
+		}
 		crate::claim_shape(name, v).map_err(DbError::Custom)?;
 	}
 	Ok(())

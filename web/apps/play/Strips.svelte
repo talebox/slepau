@@ -519,10 +519,12 @@
 	};
 
 	// Where the matches live — the honesty line a standing question
-	// owes: "in 12 places on 3 devices, 940 added by hand".
+	// owes: "in 12 places, 940 added by hand". The device is deliberately
+	// not in it: the tree already merges the same folder across machines
+	// into one box, and a person asking for their downloads means all of
+	// them, so a machine count here is only noise.
 	$: spread = (() => {
 		const p = new Set();
-		const m = new Set();
 		let loose = 0;
 		for (const it of matched) {
 			if (it.place == null) {
@@ -530,9 +532,8 @@
 				continue;
 			}
 			p.add(it.place);
-			if (it.machine) m.add(it.machine);
 		}
-		return { places: p.size, machines: m.size, loose };
+		return { places: p.size, loose };
 	})();
 
 	function fmt_t(t) {
@@ -1184,10 +1185,14 @@
 
 	<header class="head">
 		<span class="sentence">{sentence}</span>
+		<!-- no device clause: which machine a thing came off is noise in a
+		     view's own headline, and a person asking for their downloads
+		     means all of them -->
 		<span class="count">
 			{count.toLocaleString()} of {items.length.toLocaleString()}<span class="where"
-				>&nbsp;· {spread.places.toLocaleString()} place{spread.places === 1 ? "" : "s"} on {spread.machines}
-				device{spread.machines === 1 ? "" : "s"}{#if spread.loose}&nbsp;·
+				>&nbsp;· {spread.places.toLocaleString()} place{spread.places === 1
+					? ""
+					: "s"}{#if spread.loose}&nbsp;·
 					{spread.loose.toLocaleString()} added by hand{/if}{#if undated}&nbsp;·
 					{undated.toLocaleString()} with no {clock.label.toLowerCase()} date{/if}</span
 			>
@@ -1728,15 +1733,24 @@
 	   the folder names to one letter each. Step out of that cap without
 	   a transform, so the drawer can still be `position: fixed` on a
 	   phone. */
-	/* full bleed: the builder is a whole interface, not a panel, and it
-	   is being judged on how it holds a real screen */
+	/* The builder is a whole interface, not a panel, so it takes the
+	   viewport outright — `position: fixed` rather than a full-bleed
+	   margin trick, because the app's own body is `max-width: 800px`
+	   and widening past it only bought a horizontal scrollbar.
+
+	   One screen, and the page itself never scrolls: three rows (tabs,
+	   header, body) with the body the only flexible one, and the two
+	   panes inside it scrolling independently. A grid you scroll while
+	   the drawer slides out from under you is the messy version. */
 	.room {
-		width: 100vw;
-		margin-inline: calc(50% - 50vw);
-		min-height: 100vh;
-		padding: 0.4em 1em 2em;
+		position: fixed;
+		inset: 0;
+		display: grid;
+		grid-template-rows: auto auto minmax(0, 1fr);
+		padding: 0.3em 0.9em 0.5em;
 		box-sizing: border-box;
-		position: relative;
+		overflow: hidden;
+		background: var(--bg, #0d1a18);
 	}
 	.back {
 		margin-right: 0.3em;
@@ -1872,10 +1886,21 @@
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) clamp(18.5em, 23vw, 21em);
 		gap: 1em;
-		align-items: start;
+		align-items: stretch;
+		min-height: 0;
 	}
 	.split.closed {
 		grid-template-columns: minmax(0, 1fr);
+	}
+
+	/* the grid pane scrolls inside itself, so the drawer beside it can't
+	   slide away while a finger is in it */
+	.gridwrap {
+		min-height: 0;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		scrollbar-width: thin;
+		padding-right: 0.2em;
 	}
 
 	/* the grid's tracks are counted in JS (`cols`), never guessed — a
@@ -1946,11 +1971,11 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.5em;
-		position: sticky;
-		top: 0.5em;
-		max-height: calc(100vh - 1em);
+		min-height: 0;
 		overflow-y: auto;
+		overscroll-behavior: contain;
 		scrollbar-width: thin;
+		padding-right: 0.2em;
 	}
 	.strip {
 		border: 1px solid var(--border, #2a3a38);
@@ -2429,7 +2454,7 @@
 	   thumb is, and the grid keeps enough room to scroll past it */
 	@media (max-width: 56em) {
 		.room {
-			padding: 0.4em 0.6em 2em;
+			padding: 0.3em 0.6em 0;
 		}
 		.split,
 		.split.closed {

@@ -152,6 +152,19 @@ fn dispatch(
 				});
 			},
 		};
+		// The view's own order (item 9), which is part of the *question*
+		// and not the layout — asked with no lock held, like everything
+		// else lanli answers. `Closest` is a rank over the membership
+		// already decided above, never a second gate, and an order lanli
+		// can't answer degrades to newest rather than refusing the page:
+		// a render falls back, a question does not.
+		let order = view.effective_order();
+		let ranked = if order == views::Order::Closest {
+			views::lanli_closest_now(auth_token, &views::meaning_of(&view.membership))
+				.unwrap_or_default()
+		} else {
+			Default::default()
+		};
 		let search = query
 			.search
 			.as_deref()
@@ -163,6 +176,9 @@ fn dispatch(
 			.collect();
 		let mut chunks: MediaVec = members.into();
 		chunks.sort(query.sort);
+		// Stable, so every record lanli said nothing about keeps the sort
+		// above as its tie-break.
+		views::rank_by_closest(&mut chunks.0, &ranked);
 		let limit = query.limit.min(MAX_PAGE_LIMIT);
 		let items = chunks
 			.0
@@ -196,7 +212,20 @@ fn dispatch(
 		};
 		let warm: Vec<MediaId> = data.iter().map(|m| m.id).collect();
 		db.write().unwrap().prewarm(&warm);
-		json!({"query": query, "data": data, "complete": true})
+		// What the page is *actually* in, which is not always what the
+		// view asked for: `closest` needs a librarian, and a page that
+		// says "closest" while showing newest is a page that lies.
+		let ordered = if ranked.is_empty() {
+			views::Order::Newest
+		} else {
+			order
+		};
+		json!({
+			"query": query,
+			"data": data,
+			"complete": true,
+			"order": String::from(ordered),
+		})
 	};
 
 	let mut res = m.resource.split('/').collect::<VecDeque<_>>();
@@ -939,6 +968,58 @@ mod tests {
 			.map(|m| m["name"].as_str().unwrap())
 			.collect();
 		assert_eq!(names, ["By Hand"]);
+	}
+
+	/// **The order is a render; the membership is the answer.** Item 11's
+	/// first warning, over the door it actually lands on: two views with
+	/// the same question and different orders answer the same records.
+	/// And `closest` with nothing to be close to — or with no librarian
+	/// to ask — falls back to newest and *says* newest, because a page
+	/// that claims an order it didn't apply is a page that lies.
+	#[test]
+	fn a_views_order_never_moves_its_membership() {
+		let db = test_db();
+		let dropped = add_media(&db, 1, "By Hand", "john", 1);
+		let older = add_media(&db, 2, "Also By Hand", "john", 2);
+		add_media(&db, 3, "From A Machine", "john", 3);
+		for id in [dropped, older] {
+			db.read().unwrap().get(id).unwrap().write().unwrap().arrival =
+				Some(Arrival::dropped("b1"));
+		}
+		let page = |order: Order| {
+			let view = db.write().unwrap().create_view(
+				"john".into(),
+				String::from(order),
+				Membership {
+					all_of: vec![Filter::Arrival(Arrived::Drop)],
+					..Default::default()
+				},
+				Layout {
+					shape: Shape::Flat,
+					name: NameScheme::Given,
+				},
+				order,
+			);
+			let r = dispatch(
+				msg(&format!("views/{}/paged", view.id.to_quint())),
+				&db,
+				"john",
+			)
+			.unwrap()
+			.unwrap();
+			value_json(&r)
+		};
+		let newest = page(Order::Newest);
+		let closest = page(Order::Closest);
+		assert_eq!(
+			newest["data"], closest["data"],
+			"changing the order changes nothing about who is in"
+		);
+		assert_eq!(newest["order"], "newest");
+		assert_eq!(
+			closest["order"], "newest",
+			"nothing to be close to, so the page says what it actually did"
+		);
 	}
 
 	/// A view id that isn't the asker's own answers the same "not

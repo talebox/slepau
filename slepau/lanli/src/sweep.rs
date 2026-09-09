@@ -193,6 +193,20 @@ impl FactsRowIn {
 				.map(|t| t.ts as u64)
 		})
 	}
+
+	/// …and whether that date is a **person's word** rather than a
+	/// camera's. Both rungs ride the one `taken` field, so without this
+	/// the wire flattened them into [`rules::DateSource::Exif`] and a
+	/// date somebody typed came back out as one the box read off the
+	/// bytes. Only the row's own rung can be told — the probe's is the
+	/// file's, always.
+	fn taken_is_told(&self) -> bool {
+		self.probe.as_ref().and_then(|p| p.taken).is_none()
+			&& self
+				.taken
+				.as_ref()
+				.is_some_and(|t| t.ts > 0 && t.confidence == "told")
+	}
 }
 
 #[derive(Deserialize, Default)]
@@ -424,6 +438,7 @@ fn derive(
 			mime: &row.mime,
 			probe_kind: row.probe.as_ref().map(|p| p.kind.as_str()),
 			taken: row.taken(),
+			taken_told: row.taken_is_told(),
 			// Dating is the one place `created` still stands in: EXIF and
 			// the name go first, and a drop with neither is better dated
 			// the day it arrived than at the epoch (`rules::judge`'s
@@ -993,6 +1008,50 @@ mod tests {
 		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
 		assert_eq!(facts[&"ff".to_string()].source, rules::DateSource::Mtime);
 		assert!(!facts[&"ff".to_string()].kept, "missing tier is curated");
+	}
+
+	/// **A person's word arrives as a person's word.** kurji's `told`
+	/// rung and its `exif` rung ride the one `taken` field, and this join
+	/// used to hand both to the rules as the header's — so a date
+	/// somebody typed came back out stamped `exif`, indistinguishable
+	/// from one the box read off the bytes, and nothing downstream could
+	/// tell a fact from a correction. It still files under `date/…`,
+	/// because a told date is a real date: `DB::keys_of` and
+	/// `db::confident` both ask only whether the source beats mtime.
+	#[test]
+	fn a_told_date_stays_a_persons_word_and_still_files_by_date() {
+		let mut row = facts_row("tt", "IMG_0001.jpg", "image/jpeg", None);
+		row.taken = Some(TakenIn {
+			ts: JULY4 as i64,
+			confidence: "told".into(),
+		});
+		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
+		let t = &facts[&"tt".to_string()];
+		assert_eq!((t.date, t.source), (JULY4, rules::DateSource::Told));
+		assert_ne!(
+			t.source,
+			rules::DateSource::Mtime,
+			"which is what files it under date/<year>/<month>"
+		);
+		assert!(
+			crate::db::confident(t),
+			"a person's word is better than mtime, so tier 2 has nothing to add"
+		);
+
+		// The probe's own EXIF still outranks it and is still the
+		// camera's: a person's word only becomes the header's when
+		// nothing read one off the bytes.
+		let mut row = facts_row("uu", "IMG_0002.jpg", "image/jpeg", Some(JULY4 + 45_000));
+		row.taken = Some(TakenIn {
+			ts: JULY4 as i64,
+			confidence: "told".into(),
+		});
+		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
+		let u = &facts[&"uu".to_string()];
+		assert_eq!(
+			(u.date, u.source),
+			(JULY4 + 45_000, rules::DateSource::Exif)
+		);
 	}
 
 	/// kurji's `arrival.batch` is the ingest run's own stamp

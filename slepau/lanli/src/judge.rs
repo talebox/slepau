@@ -301,6 +301,7 @@ pub fn canonical_input(db: &DB, g: &Group, parent: Option<&Judgment>) -> String 
 
 fn source_word(src: DateSource) -> &'static str {
 	match src {
+		DateSource::Told => "told",
 		DateSource::Exif => "exif",
 		DateSource::Name => "name",
 		DateSource::Mtime => "mtime",

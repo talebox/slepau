@@ -21,6 +21,8 @@ use serde::{Deserialize, Serialize};
 pub const R_KIND: &str = "kind";
 /// The date came from EXIF — the one source copying can't move.
 pub const R_EXIF_DATE: &str = "exif-date";
+/// A person typed the date. Nothing the bytes say outranks it.
+pub const R_TOLD_DATE: &str = "told-date";
 /// The date was spelled in the name, or in an ancestor's.
 pub const R_NAME_DATE: &str = "name-date";
 /// A camera's own output: `IMG_`/`DSC`/`PXL_`, or a `DCIM/` ancestor.
@@ -32,12 +34,17 @@ pub const R_SCREENSHOT: &str = "screenshot";
 /// Fetched, not made: an installer or archive under `Downloads/`.
 pub const R_DOWNLOAD: &str = "download";
 
-/// Where a date fact came from. Precedence, fixed: **EXIF > name > mtime**
-/// — copies and ingests reset mtime, so it is the fallback of last resort
-/// and this field is what says so.
+/// Where a date fact came from. Precedence, fixed: **told > EXIF > name >
+/// mtime** — copies and ingests reset mtime, so it is the fallback of last
+/// resort and this field is what says so.
 #[derive(Serialize, Deserialize, Clone, Copy, Default, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum DateSource {
+	/// A person said so. It rode a wire that used to stamp it `Exif`,
+	/// which made a person's word indistinguishable from a camera's —
+	/// they are not the same claim, and only one of them can be argued
+	/// with.
+	Told,
 	/// The camera said so — `DateTimeOriginal`, and nothing overrides it.
 	Exif,
 	/// A date spelled in the leaf's name, or in an ancestor directory's.
@@ -63,6 +70,9 @@ pub struct Input<'a> {
 	pub probe_kind: Option<&'a str>,
 	/// EXIF `DateTimeOriginal`, seconds — the probe carries it.
 	pub taken: Option<u64>,
+	/// Whether that `taken` is a person's word rather than a camera's.
+	/// The two arrive on the same wire and are not the same claim.
+	pub taken_told: bool,
 	/// The tree's mtime, in seconds.
 	pub mtime_secs: u64,
 }
@@ -242,10 +252,14 @@ lazy_static! {
 		Regex::new(r"^(?:IMG|VID|AUD|PTT)-\d{8}-WA\d+").unwrap();
 }
 
-/// EXIF > name > mtime, and which rule (if any) decided.
+/// told > EXIF > name > mtime, and which rule (if any) decided.
 fn date_of(input: &Input) -> (u64, DateSource, Option<&'static str>) {
 	if let Some(taken) = input.taken {
-		return (taken, DateSource::Exif, Some(R_EXIF_DATE));
+		return if input.taken_told {
+			(taken, DateSource::Told, Some(R_TOLD_DATE))
+		} else {
+			(taken, DateSource::Exif, Some(R_EXIF_DATE))
+		};
 	}
 	// The leaf's own name first, then its ancestors nearest-first — a
 	// `2019-07-04/` dirname dates everything a phone dumped inside it
@@ -455,6 +469,44 @@ mod tests {
 			(1_000_000_000, DateSource::Mtime)
 		);
 		assert!(!v.rules.iter().any(|r| r.ends_with("-date")));
+	}
+
+	/// A person's word is not a camera's, and the wire has to be able to
+	/// say which it was. It used to stamp both `Exif`, so "the box read
+	/// this off the file" and "somebody typed it" were the same claim —
+	/// and only one of them can be argued with.
+	#[test]
+	fn a_persons_date_is_told_not_exif() {
+		let d = dirs(&[]);
+		let mut i = input("IMG-20010101-WA0001.jpg", &d);
+		i.taken = Some(JULY4);
+		i.taken_told = true;
+		let v = judge(&i);
+		assert_eq!((v.date_secs, v.date_source), (JULY4, DateSource::Told));
+		assert!(v.rules.contains(&R_TOLD_DATE.to_string()));
+		assert!(!v.rules.contains(&R_EXIF_DATE.to_string()));
+		// The same date off the bytes stays the camera's.
+		i.taken_told = false;
+		assert_eq!(judge(&i).date_source, DateSource::Exif);
+		// And the flag alone dates nothing — it says what a date *is*,
+		// never that there is one.
+		i.taken = None;
+		i.taken_told = true;
+		assert_eq!(judge(&i).date_source, DateSource::Name);
+	}
+
+	/// It wires as the word `told`, which is what lanli's `sweep` reads
+	/// back and what `judge`'s listing prints.
+	#[test]
+	fn told_wires_as_its_own_word() {
+		assert_eq!(
+			serde_json::to_string(&DateSource::Told).unwrap(),
+			"\"told\""
+		);
+		assert_eq!(
+			serde_json::from_str::<DateSource>("\"told\"").unwrap(),
+			DateSource::Told
+		);
 	}
 
 	#[test]

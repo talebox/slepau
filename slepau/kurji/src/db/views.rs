@@ -19,6 +19,14 @@
 //! layout, and `Near` on the wire. Every one of them is additive: an old
 //! view blob loads and means exactly what it meant.
 //!
+//! **Joined 2026-09-09**: lanli answers `Near` now (its `near` clause on
+//! `/members`, its vectors underneath), and [`Order::Closest`] gets its
+//! number from `POST /lanli/closest` — a *rank over the membership*, at
+//! the widest detent, never a second gate. The one thing a `near` never
+//! carries is a [`Detent`]: a cosine is a distance and a detent is a
+//! confidence in a judgment, and the wire's single float cannot mean
+//! both.
+//!
 //! And, underneath all of it, the rule that makes adding any of them
 //! safe: **anything this build can't read resolves honest-absent.** An
 //! unrecognized filter type, kind, clock, window or detent becomes its
@@ -29,7 +37,10 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use common::{proquint::Proquint, utils::get_secs};
+use common::{
+	proquint::Proquint,
+	utils::{LockedAtomic, get_secs},
+};
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize, ser::SerializeStruct};
 
@@ -152,10 +163,16 @@ pub enum Filter {
 	/// the `hosts/<machine>/…` path the tree already keys everything by.
 	/// A fact about how it got here, so a drop can't rewrite it.
 	Machine(String),
-	/// "Like this" — an item, a word, or a whole place to be near. On the
-	/// wire since 2026-09-08; **nothing resolves it yet**, so it answers
-	/// honest-absent rather than a plausible empty set (`docs/kurji.md`,
-	/// item 10). `threshold` absent means the view's own detent default.
+	/// "Like this" — an item, a word, or a whole place to be near
+	/// (`docs/kurji.md`, item 10). lanli resolves it, off the vectors it
+	/// keeps: the clause goes out as `{"near": {"seed", "threshold"?}}`
+	/// and comes back scored by the cosine itself.
+	///
+	/// `threshold` absent means **lanli's own cut, picked by seed kind**
+	/// — not a detent. A word is one token weighed against a fifty-token
+	/// recipe and an item is a recipe against a recipe; the two sit a
+	/// factor of five apart, so there is deliberately no single default
+	/// and usually nothing to send.
 	Near { seed: Seed, threshold: Option<f32> },
 	/// A filter type a newer Talebox knows and this one doesn't, carrying
 	/// the words it was written in. It resolves like a meaning filter that
@@ -303,10 +320,10 @@ impl Filter {
 	}
 
 	/// Why this filter can't be answered here, if it can't — the
-	/// honest-absent line, one sentence, in the house voice. Two reasons
-	/// exist: something in it is spelled in a language this build doesn't
-	/// speak (a newer box wrote it), or it is a question nothing on this
-	/// box can answer yet (`Near`, whose vectors land in wave 3).
+	/// honest-absent line, one sentence, in the house voice. One reason
+	/// is left: something in it is spelled in a language this build
+	/// doesn't speak — a newer box wrote it. (`Near` used to be the
+	/// second; lanli answers it now.)
 	///
 	/// [`DB::resolve_membership`] checks this **first**, before a single
 	/// record is looked at, so an unreadable filter can never read as
@@ -331,13 +348,13 @@ impl Filter {
 			{
 				newer()
 			},
-			// Wave 3 gives this one a direction. When it does, this arm
-			// narrows to `Seed::Unknown` — a seed a newer box named — and
-			// stops covering every `Near`.
-			Filter::Near { .. } => Some(
-				"\"Like this\" needs the box to have looked at your files — it hasn't yet."
-					.to_string(),
-			),
+			// lanli resolves this one now (`POST /lanli/closest`, and the
+			// `near` clause on `/members`). What's left unreadable is a
+			// seed *kind* a newer box named — never a `Near` as such.
+			Filter::Near {
+				seed: Seed::Unknown,
+				..
+			} => newer(),
 			_ => None,
 		}
 	}
@@ -358,7 +375,20 @@ impl Filter {
 	/// Never shown to anyone — 0.62 means one thing for a name and another
 	/// for a guess, so the three words do the talking and this stays
 	/// inside.
-	pub fn floor(&self) -> f32 { self.min().unwrap_or(Detent::Likely).floor() }
+	///
+	/// **A `Near` has no floor here, and that is not an oversight.** Its
+	/// scores are cosines and a detent is a confidence in a judgment: one
+	/// float cannot mean both, and `Likely`'s 0.60 over a word seed —
+	/// whose whole population lives under 0.34 — would cut every member
+	/// and read as an empty corpus rather than a mismatched unit. lanli
+	/// already cut the set at the seed's own threshold
+	/// (`near::Near::cut`), so nothing is cut twice.
+	pub fn floor(&self) -> f32 {
+		match self {
+			Filter::Near { .. } => 0.0,
+			_ => self.min().unwrap_or(Detent::Likely).floor(),
+		}
+	}
 
 	/// Judges a local filter against one record. Never called with a
 	/// meaning filter — [`DB::resolve_membership`] detours those through
@@ -460,6 +490,16 @@ impl Filter {
 	/// spells the three detents a person sees and sends what they mean;
 	/// the number never reaches a screen, and a filter nobody tuned sends
 	/// exactly the wire it always sent.
+	///
+	/// **A `near` clause carries `threshold` and never `min`.** The
+	/// [`Seed`] rides over verbatim — lanli's own `Seed` is adjacently
+	/// tagged exactly like this enum's, so there is no mapping to get
+	/// wrong — and the cut is lanli's, picked by seed kind when no
+	/// `threshold` is named (a word is one token against a fifty-token
+	/// recipe and an item is a recipe against a recipe; the two sit a
+	/// factor of five apart, both measured). Sending a detent here would
+	/// hand a confidence to a distance, and `certain` over a word seed
+	/// would answer nothing at all.
 	fn meaning_wire(&self) -> serde_json::Value {
 		let mut wire = match self {
 			Filter::Label(v) => serde_json::json!({ "label": v.name }),
@@ -467,6 +507,13 @@ impl Filter {
 			Filter::Event(v) => serde_json::json!({ "event": v.name }),
 			Filter::Text(v) => serde_json::json!({ "text": v.name }),
 			Filter::Shelf(v) => serde_json::json!({ "shelf": v.name.word() }),
+			Filter::Near { seed, threshold } => {
+				let mut near = serde_json::json!({ "seed": seed });
+				if let Some(t) = threshold {
+					near["threshold"] = serde_json::json!(t);
+				}
+				return serde_json::json!({ "near": near });
+			},
 			_ => {
 				unreachable!("meaning_wire only ever called with a meaning filter")
 			},
@@ -760,7 +807,8 @@ impl From<ShelfFacet> for String {
 }
 
 /// What a `Near` filter is near: an item, a word, or a whole place
-/// (item 10). On the wire now; wave 3 gives it a direction.
+/// (item 10). Adjacently tagged exactly like lanli's own `Seed`, so it
+/// re-serializes into a lanli request with no mapping at all.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum Seed {
@@ -789,8 +837,9 @@ pub enum Order {
 	/// number from the one that decides membership** (`docs/kurji.md`,
 	/// item 11): the gate is min-of-max, the order is a weighted sum, and
 	/// only the second one may move the grid. Offered only when there is
-	/// something to be close to ([`View::can_order_closest`]); wave 3
-	/// scores it.
+	/// something to be close to ([`View::can_order_closest`]); scored by
+	/// `POST /lanli/closest` ([`lanli_closest`]) and applied by
+	/// [`rank_by_closest`].
 	Closest,
 	/// An order a newer Talebox knows and this one doesn't. Degrades to
 	/// [`Order::Newest`] — an order is a render, so degrading is honest.
@@ -1164,6 +1213,15 @@ pub async fn lanli_resolve(
 					.into(),
 			);
 		}
+		// A lanli old enough to have no `/members` has no `near` either —
+		// and it would read the clause's other keys, find none, and answer
+		// an empty set. That reads as "nothing is like this", which is a
+		// lie about a door that was never asked.
+		if matches!(f, Filter::Near { .. }) {
+			return Err(
+				"This box's librarian doesn't do \"like this\" yet, so I can't answer it.".into(),
+			);
+		}
 		let body = serde_json::json!({ "filters": [f.meaning_wire()] });
 		let res = LANLI
 			.post(format!("{base}/resolve"))
@@ -1263,24 +1321,71 @@ async fn lanli_members(
 	)
 }
 
-/// [`lanli_resolve`] for a caller that has no `.await` to spend: the
-/// socket's dispatch is a plain `Fn` (`common::socket::handle_socket`'s
-/// handler), so its one ask has to be waited for right here. On a
-/// multi-thread runtime that's `block_in_place` — tokio hands this
-/// worker's other tasks to a sibling for the duration; anywhere else,
-/// a thread of its own with a runtime of its own. Either way the ask
-/// happens *before* the DB lock is taken, never underneath it.
-pub fn lanli_resolve_now(
+/// **The order, never the gate** (`docs/kurji.md`, item 11):
+/// `POST {lanli}/closest {filters: […]} → {closest: [[id, score], …]}`,
+/// strongest first — one score per record, the weighted mean across every
+/// clause of the question, at the widest detent.
+///
+/// A different number from the one that decided membership, computed by a
+/// different reducer over the same inputs, and **only this one may move
+/// the grid**. It is a *union rank*: lanli answers about records this
+/// view never held and says nothing about ones it does, so the caller
+/// intersects with its own membership and keeps its own tie-break for the
+/// rest ([`rank_by_closest`]). An `Err` is an order that couldn't be had,
+/// which degrades to newest — an order is a render, and a render falls
+/// back rather than refusing (`Order::degraded`).
+pub async fn lanli_closest(
 	token: &str,
 	filters: &[Filter],
-) -> Result<MeaningAnswers, String> {
-	use tokio::runtime::{Handle, RuntimeFlavor};
+) -> Result<HashMap<MediaId, f32>, String> {
 	if filters.is_empty() {
-		return Ok(Vec::new());
+		return Ok(HashMap::new());
 	}
+	let Some(base) = lanli_url() else {
+		return Err(NO_LANLI.into());
+	};
+	let body = serde_json::json!({
+		"filters": filters.iter().map(|f| f.meaning_wire()).collect::<Vec<_>>(),
+	});
+	let res = LANLI
+		.post(format!("{base}/closest"))
+		.header(reqwest::header::COOKIE, format!("auth={token}"))
+		.header("x-real-ip", "127.0.0.1")
+		.json(&body)
+		.send()
+		.await
+		.map_err(|e| format!("lanli didn't answer: {e}"))?;
+	if !res.status().is_success() {
+		return Err(format!("lanli said no: {}", res.status()));
+	}
+	let value: serde_json::Value = res.json().await.map_err(|e| format!("lanli: {e}"))?;
+	Ok(
+		value["closest"]
+			.as_array()
+			.into_iter()
+			.flatten()
+			.filter_map(|pair| {
+				let id = MediaId::from_quint(pair.get(0)?.as_str()?).ok()?;
+				Some((id, pair.get(1)?.as_f64()? as f32))
+			})
+			.collect(),
+	)
+}
+
+/// A lanli ask for a caller that has no `.await` to spend: the socket's
+/// dispatch is a plain `Fn` (`common::socket::handle_socket`'s handler),
+/// so its one ask has to be waited for right here. On a multi-thread
+/// runtime that's `block_in_place` — tokio hands this worker's other
+/// tasks to a sibling for the duration; anywhere else, a thread of its
+/// own with a runtime of its own. Either way the ask happens *before* the
+/// DB lock is taken, never underneath it.
+fn ask_now<T: Send>(
+	fut: impl Future<Output = Result<T, String>> + Send,
+) -> Result<T, String> {
+	use tokio::runtime::{Handle, RuntimeFlavor};
 	match Handle::try_current() {
 		Ok(h) if matches!(h.runtime_flavor(), RuntimeFlavor::MultiThread) => {
-			tokio::task::block_in_place(|| h.block_on(lanli_resolve(token, filters)))
+			tokio::task::block_in_place(|| h.block_on(fut))
 		},
 		_ => std::thread::scope(|s| {
 			s.spawn(|| {
@@ -1288,12 +1393,65 @@ pub fn lanli_resolve_now(
 					.enable_all()
 					.build()
 					.map_err(|e| format!("lanli couldn't be asked: {e}"))?
-					.block_on(lanli_resolve(token, filters))
+					.block_on(fut)
 			})
 			.join()
 			.map_err(|_| "lanli couldn't be asked.".to_string())?
 		}),
 	}
+}
+
+/// [`lanli_resolve`], waited for ([`ask_now`]).
+pub fn lanli_resolve_now(
+	token: &str,
+	filters: &[Filter],
+) -> Result<MeaningAnswers, String> {
+	if filters.is_empty() {
+		return Ok(Vec::new());
+	}
+	ask_now(lanli_resolve(token, filters))
+}
+
+/// [`lanli_closest`], waited for ([`ask_now`]) — the socket's page is
+/// where an order actually lands.
+pub fn lanli_closest_now(
+	token: &str,
+	filters: &[Filter],
+) -> Result<HashMap<MediaId, f32>, String> {
+	if filters.is_empty() {
+		return Ok(HashMap::new());
+	}
+	ask_now(lanli_closest(token, filters))
+}
+
+/// [`Order::Closest`], applied — and item 11's binding rule in one
+/// place: **a union rank, never a gate.**
+///
+/// `items` is the membership, already decided and already in the
+/// caller's own order (newest first). Nothing joins it and nothing
+/// leaves it here: a score for a record this view doesn't hold is
+/// dropped on the floor, and a member lanli says nothing about is
+/// **unranked, not last** — it keeps the order it came in with, because
+/// the sort is stable and an unscored record sorts as a tie with every
+/// other one. Changing the order must never change the answer to the
+/// question; that is the whole of item 11's first warning.
+pub fn rank_by_closest(
+	items: &mut [LockedAtomic<Media>],
+	ranked: &HashMap<MediaId, f32>,
+) {
+	if ranked.is_empty() {
+		return;
+	}
+	items.sort_by_cached_key(|m| {
+		let score = ranked
+			.get(&m.read().unwrap().id)
+			.copied()
+			.unwrap_or(0.0)
+			.max(0.0);
+		// `f32` has no `Ord`, and these are cosines: six decimals is far
+		// past anything that separates two records.
+		std::cmp::Reverse((score * 1_000_000.0) as i64)
+	});
 }
 
 /// One sentence a drop-in has to say, and the structured hints lanli
@@ -1497,8 +1655,8 @@ fn invert_filter(filter: &Filter, media: &Media, local: &Local) -> Invert {
 		// thumbnail — there is nothing a person could truthfully say that
 		// would move it.
 		Filter::Near { .. } => Invert::Refuse(
-			"\"Like this\" comes from the file itself; I can't talk it into looking \
-			 different. Tag it and it lands."
+			"I can't put something *near* a thing. Tell me a label or an event and I'll \
+			 find it that way."
 				.into(),
 		),
 		// Caught by `unreadable()` above; here so the match stays total.
@@ -2136,6 +2294,11 @@ impl DB {
 			if let Some(why) = f.unreadable() {
 				return Err(why);
 			}
+			// …and a `near` whose seed this box can't find at all, which
+			// lanli would answer as an empty set ([`DB::near_unaskable`]).
+			if let Some(why) = self.near_unaskable(owner, f) {
+				return Err(why);
+			}
 		}
 		// What the record can't answer for itself, gathered once: the
 		// clock a rolling window rolls against, the machines the tree
@@ -2298,6 +2461,52 @@ impl DB {
 			cur = self.tree.lookup(cur, seg)?;
 		}
 		Some(cur)
+	}
+
+	/// Whether a `near` seed is something this box can even **ask**
+	/// about — the one absence lanli's answer shape has no room for.
+	/// `POST /members` answers a scored set and nothing else, so a seed
+	/// it never resolved and a seed nothing is close to come back
+	/// identical: an empty set. "Nothing is like this" and "I never found
+	/// the thing you pointed at" are different answers, and only one of
+	/// them is true, so the line is drawn here — off the two namespaces
+	/// kurji is authoritative about, its own record ids and its own tree.
+	///
+	/// `None` means askable, which is the answer for everything this box
+	/// can't disprove: a word is embedded rather than looked up, so it
+	/// always resolves, and a drop's or a chain's group id is lanli's own
+	/// namespace with no copy here — calling those unaskable would be a
+	/// guess, and a guess is what this whole rule exists to refuse.
+	pub fn near_unaskable(&self, owner: &str, filter: &Filter) -> Option<String> {
+		let Filter::Near { seed, .. } = filter else {
+			return None;
+		};
+		match seed {
+			// A word has no lookup to miss, and an unknown seed kind is
+			// already `unreadable()`'s to say.
+			Seed::Word(_) | Seed::Unknown => None,
+			Seed::Item(id) => {
+				// The cheap half first: a record nobody holds at all costs
+				// one lookup, and that is the case a stale view actually
+				// hits. Only a record that *does* exist pays the owner
+				// scan.
+				let mine = self.get(*id).is_some()
+					&& self.by_owner.get(owner).is_some_and(|held| {
+						held
+							.iter()
+							.filter_map(|m| m.upgrade())
+							.any(|m| m.read().unwrap().id == *id)
+					});
+				(!mine).then(|| {
+					"\"Like this\" points at a file I don't have. Pick another one.".into()
+				})
+			},
+			// Only the tree's own paths: `drop/…` and `chain/…` name
+			// piles lanli groups on its own, which this box never sees.
+			Seed::Place(path) => (path.starts_with("hosts/")
+				&& self.resolve_tree_path(path).is_none())
+			.then(|| "\"Like this\" points at a folder I can't find. Pick another one.".into()),
+		}
 	}
 
 	/// The door every renderer should call — [`DB::resolve_membership`]'s
@@ -2658,7 +2867,14 @@ impl DB {
 		let answers: Vec<(&Filter, Result<BTreeSet<MediaId>, String>)> = every
 			.iter()
 			.filter(|f| !f.is_local())
-			.map(|f| (*f, ask_lanli(std::slice::from_ref(*f))))
+			.map(|f| match self.near_unaskable(owner, f) {
+				// lanli answers an empty set for a seed it never found,
+				// which reads as "nothing is like this" — the one place its
+				// fixed shape can't carry the truth, so kurji says it here
+				// rather than counting a zero nobody asked for.
+				Some(why) => (*f, Err(why)),
+				None => (*f, ask_lanli(std::slice::from_ref(*f))),
+			})
 			.collect();
 		for f in &every {
 			if let Some(why) = f.unreadable()
@@ -4399,6 +4615,291 @@ mod tests {
 		assert_eq!(wire["min"].as_f64().unwrap() as f32, Detent::Maybe.floor());
 	}
 
+	// ── item 10: `near` crosses the wire ────────────────────────────────
+
+	/// **A `near` question is lanli's, and it is readable now.** The seed
+	/// rides over verbatim — lanli's own `Seed` is adjacently tagged
+	/// exactly like this enum's, so there is no mapping to get wrong —
+	/// and the answer comes back as cosines, which this side must not
+	/// re-cut.
+	#[test]
+	fn a_near_word_goes_out_whole_and_its_cosines_come_back_whole() {
+		let word = Filter::Near {
+			seed: Seed::Word("invoices".into()),
+			threshold: None,
+		};
+		assert!(!word.is_local(), "closeness is lanli's, never local");
+		assert_eq!(
+			word.unreadable(),
+			None,
+			"lanli answers `near` now — it is not an honest absence any more"
+		);
+		assert_eq!(
+			word.meaning_wire(),
+			serde_json::json!({"near": {"seed": {"type": "word", "value": "invoices"}}}),
+			"the shape lanli's own report spells, verbatim"
+		);
+		let item = Filter::Near {
+			seed: Seed::Item(1u64.into()),
+			threshold: Some(0.7),
+		};
+		assert_eq!(
+			item.meaning_wire(),
+			serde_json::json!({"near": {
+				"seed": {"type": "item", "value": MediaId::from(1u64).to_quint()},
+				// The float lanli reads back into an `f32`, bit for bit.
+				"threshold": 0.7f32,
+			}})
+		);
+		let place = Filter::Near {
+			seed: Seed::Place("hosts/laptop/Documents/Research".into()),
+			threshold: None,
+		};
+		assert_eq!(
+			place.meaning_wire(),
+			serde_json::json!({"near": {
+				"seed": {"type": "place", "value": "hosts/laptop/Documents/Research"},
+			}}),
+			"a place is the group id, `hosts/` prefix and all"
+		);
+		// A seed kind a newer box named is the one thing left that can't
+		// be read here — never a `near` as such.
+		assert!(
+			Filter::Near {
+				seed: Seed::Unknown,
+				threshold: None,
+			}
+			.unreadable()
+			.is_some()
+		);
+	}
+
+	/// **A cosine is not a detent, and the wire's one float cannot mean
+	/// both.** A word seed's whole population lives under 0.34, so
+	/// `certain`'s 0.80 over one would answer nothing at all and read as
+	/// an empty corpus rather than a mismatched unit. So a `near` clause
+	/// carries `threshold` and never `min`, and nothing on this side
+	/// floors its answer by detent either — lanli already cut it at the
+	/// seed's own default (a word 0.10, an item or a place 0.55, both
+	/// measured, a factor of five apart).
+	#[test]
+	fn a_near_clause_never_carries_a_detent() {
+		let near = Filter::Near {
+			seed: Seed::Word("invoices".into()),
+			threshold: None,
+		};
+		assert_eq!(near.min(), None, "there is no detent to send");
+		assert_eq!(near.floor(), 0.0, "and nothing to floor the answer by");
+		assert!(
+			near.meaning_wire()["near"].get("min").is_none(),
+			"no `min` inside the clause"
+		);
+		assert!(
+			near.meaning_wire().get("min").is_none(),
+			"and none beside it either"
+		);
+
+		// The floor is exactly what used to eat the answer: a word seed's
+		// members all sit far under `likely`'s 0.60.
+		let (a, b): (MediaId, MediaId) = (1u64.into(), 2u64.into());
+		let answers: MeaningAnswers = vec![(
+			near.clone(),
+			[(a, 0.131f32), (b, 0.088f32)].into_iter().collect(),
+		)];
+		assert_eq!(
+			answered(&answers)(std::slice::from_ref(&near)).unwrap(),
+			[a, b].into(),
+			"lanli cut this set once already; a detent must not cut it again"
+		);
+
+		// …and a scored sibling still floors exactly as it did.
+		let label = Filter::Label("dog".into());
+		assert_eq!(label.floor(), Detent::Likely.floor());
+	}
+
+	/// The whole way through: a `near` clause in a membership resolves
+	/// like any other meaning filter, and its members are the ones lanli
+	/// scored — not the ones that cleared a confidence they were never
+	/// measured against.
+	#[test]
+	fn a_near_membership_resolves_to_the_records_lanli_scored() {
+		let mut db = test_db();
+		let ids: Vec<MediaId> = (1..=3)
+			.map(|id| {
+				db.add(media(id, None, None), "john".into())
+					.read()
+					.unwrap()
+					.id
+			})
+			.collect();
+		let near = Filter::Near {
+			seed: Seed::Word("invoices".into()),
+			threshold: None,
+		};
+		let membership = Membership {
+			all_of: vec![near.clone()],
+			..Default::default()
+		};
+		let answers: MeaningAnswers = vec![(
+			near.clone(),
+			[(ids[0], 0.24f32), (ids[2], 0.11f32)].into_iter().collect(),
+		)];
+		assert_eq!(
+			db.resolve_membership("john", &membership, &answered(&answers))
+				.unwrap(),
+			[ids[0], ids[2]].into()
+		);
+	}
+
+	/// **`Order::Closest` is a rank, never a second gate** (item 11's
+	/// first warning, and the easiest thing in the whole contract to get
+	/// wrong). lanli answers over the union at the widest detent, so it
+	/// says things about records this view doesn't hold and says nothing
+	/// about ones it does. Neither may move the membership: the set out
+	/// is the set in, permuted.
+	#[test]
+	fn ranking_by_closest_never_changes_who_is_in() {
+		let mut db = test_db();
+		let ids: Vec<MediaId> = (1..=4)
+			.map(|id| {
+				db.add(media(id, None, None), "john".into())
+					.read()
+					.unwrap()
+					.id
+			})
+			.collect();
+		let mut members: Vec<LockedAtomic<Media>> =
+			ids.iter().filter_map(|id| db.get(*id)).collect();
+		let before: BTreeSet<MediaId> =
+			members.iter().map(|m| m.read().unwrap().id).collect();
+
+		// Two of them ranked, one member lanli never mentions, and one
+		// score for a record this view doesn't hold at all.
+		let ranked: HashMap<MediaId, f32> = [
+			(ids[3], 0.21f32),
+			(ids[1], 0.64f32),
+			(MediaId::from(99u64), 0.99f32),
+		]
+		.into_iter()
+		.collect();
+		rank_by_closest(&mut members, &ranked);
+		let after: Vec<MediaId> = members.iter().map(|m| m.read().unwrap().id).collect();
+		assert_eq!(
+			after.iter().copied().collect::<BTreeSet<_>>(),
+			before,
+			"a rank adds nobody and drops nobody"
+		);
+		assert_eq!(
+			&after[..2],
+			&[ids[1], ids[3]],
+			"strongest first, and only among what lanli actually scored"
+		);
+		assert_eq!(
+			&after[2..],
+			&[ids[0], ids[2]],
+			"a record lanli said nothing about is unranked, not last — it keeps the \
+			 caller's own tie-break, in order"
+		);
+
+		// Nothing to rank by is the order it came in with, untouched.
+		let mut same: Vec<LockedAtomic<Media>> =
+			ids.iter().filter_map(|id| db.get(*id)).collect();
+		rank_by_closest(&mut same, &HashMap::new());
+		assert_eq!(
+			same
+				.iter()
+				.map(|m| m.read().unwrap().id)
+				.collect::<Vec<_>>(),
+			ids
+		);
+	}
+
+	/// **The one absence lanli's answer shape can't carry.**
+	/// `POST /members` answers a scored set, so a seed it never found and
+	/// a seed nothing is close to come back identical — an empty set. A
+	/// door that counted that as `0` would say "nothing is like this"
+	/// where the truth is "I never found the thing you pointed at", which
+	/// is the one thing no kurji door may do.
+	#[test]
+	fn a_seed_this_box_never_heard_of_is_i_couldnt_ask_not_zero() {
+		let mut db = test_db();
+		let held = db
+			.add(media(1, None, None), "john".into())
+			.read()
+			.unwrap()
+			.id;
+		let gone = MediaId::from(404u64);
+
+		let missing = Filter::Near {
+			seed: Seed::Item(gone),
+			threshold: None,
+		};
+		let there = Filter::Near {
+			seed: Seed::Item(held),
+			threshold: None,
+		};
+		assert!(db.near_unaskable("john", &missing).is_some());
+		assert!(db.near_unaskable("john", &there).is_none());
+		// Somebody else's record is not this asker's to be near.
+		assert!(db.near_unaskable("jane", &there).is_some());
+		// A word never misses — it is embedded, not looked up.
+		assert!(
+			db.near_unaskable("john", &Filter::Near {
+				seed: Seed::Word("invoices".into()),
+				threshold: None,
+			})
+			.is_none()
+		);
+		// A folder this box's tree doesn't have…
+		assert!(
+			db.near_unaskable("john", &Filter::Near {
+				seed: Seed::Place("hosts/laptop/gone".into()),
+				threshold: None,
+			})
+			.is_some()
+		);
+		// …but a drop's or a chain's pile is lanli's own namespace, with
+		// no copy here: calling it missing would be a guess.
+		assert!(
+			db.near_unaskable("john", &Filter::Near {
+				seed: Seed::Place("drop/drop_1".into()),
+				threshold: None,
+			})
+			.is_none()
+		);
+
+		// The membership says so before it counts anything…
+		let membership = Membership {
+			all_of: vec![missing.clone()],
+			..Default::default()
+		};
+		let why = db
+			.resolve_membership("john", &membership, &no_ask())
+			.unwrap_err();
+		assert!(why.contains("Like this"), "{why}");
+
+		// …and so does the rail, per candidate, with the rest of it still
+		// answering.
+		let counts = db.view_counts(
+			"john",
+			&Membership::default(),
+			&[missing, Filter::Kind(KindFacet::Image)],
+			None,
+			&no_ask(),
+		);
+		assert!(
+			!counts.whole,
+			"never `0` where the truth is \"I couldn't ask\""
+		);
+		assert!(counts.reason.unwrap().contains("Like this"));
+		assert_eq!(counts.counts[0].count, None, "the near one goes dark");
+		assert_eq!(
+			counts.counts[1].count,
+			Some(0),
+			"and the rest of the rail still answers"
+		);
+	}
+
 	/// **Item 9: order is part of the question, and it is not the gate.**
 	/// It rides the view, it is remembered, and it changes *nothing* about
 	/// who is a member — the membership reducer never sees it.
@@ -4728,6 +5229,9 @@ mod tests {
 		});
 		assert!(code.contains("this view is code"), "{code}");
 
+		// Closeness is worked out from the bytes the box was given, like a
+		// thumbnail — nothing a person could truthfully say moves it. The
+		// sentence is `docs/kurji.md`'s write-semantics table, verbatim.
 		let near = refuse_for(Membership {
 			all_of: vec![Filter::Near {
 				seed: Seed::Word("research".into()),
@@ -4735,7 +5239,12 @@ mod tests {
 			}],
 			..Default::default()
 		});
-		assert!(near.contains("Like this"), "{near}");
+		assert_eq!(
+			near,
+			"I can't put something *near* a thing. Tell me a label or an event and I'll \
+			 find it that way.",
+			"it names the door that works"
+		);
 
 		let unknown = refuse_for(Membership {
 			all_of: vec![Filter::Unknown(serde_json::json!({"type": "hologram"}))],

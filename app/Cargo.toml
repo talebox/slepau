@@ -14,11 +14,22 @@ license = "MIT"
 # The client core stays in the root workspace: `conn` brings the websocket
 # + TLS half it keeps behind a feature flag.
 client = { path = "../client", features = ["conn"] }
-# `tray-icon`: the desktop stays up now, so it has to stay findable and
-# stoppable — see `src-tauri/src/tray.rs`. tauri gates the dependency to
-# desktop targets itself, so Android and iOS don't grow a tray from this.
-tauri = { version = "2", features = ["tray-icon"] }
+# No `tray-icon` here: on Linux it is libayatana-appindicator, which cannot
+# answer a click and publishes its icon as a file path no strict host will
+# resolve (`src-tauri/src/tray/`). src-tauri turns the feature back on for
+# the platforms where it is the right answer.
+tauri = { version = "2" }
 tauri-build = { version = "2", features = [] }
+# The one way in and the one way out that need no status area at all: a
+# second `talebox-app` raises the first instead of opening a second core
+# over the same journal, and `--quit` is how a person stops a hidden app
+# from their launcher (`pkg/talebox.desktop`'s Quit action).
+tauri-plugin-single-instance = "2"
+# The tray we speak ourselves on Linux: StatusNotifierItem *and* the
+# com.canonical.dbusmenu half, so a menu exists for hosts that draw one and
+# `Activate` reaches us on hosts that don't (swaybar). Rides the zbus
+# notify-rust already pulls in — no libayatana, no C toolchain.
+ksni = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The one routing table (config/routes.toml), read by src-tauri's build.rs.

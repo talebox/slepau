@@ -47,14 +47,44 @@ pub fn run() {
 		.install_default()
 		.ok();
 
-	print!(
-		"\
+	// `--quit` is a message to the Talebox that is already up, not a launch
+	// of a new one — saying hello would be answering the wrong question.
+	if !quit_requested() {
+		print!(
+			"\
 Hi, I'm the Talebox app!\n\
 Your notes live here first, and go home when they can.\n\n\
 The webview renders; the core owns the network.\n\n"
-	);
+		);
+	}
 
-	let app = tauri::Builder::default()
+	let builder = tauri::Builder::default();
+	// Before anything else, because this is what decides whether this process
+	// is Talebox or a message to the Talebox already running. Two answers,
+	// and both of them are ways past a status area that can't help:
+	//
+	//   talebox-app          → raise the window that exists
+	//   talebox-app --quit   → stop it
+	//
+	// The launcher entry is the first line and its Quit action is the second
+	// (`pkg/talebox.desktop`), so a person who closed the window has a way
+	// back in and a way out wherever they start apps — no tray required. It
+	// also keeps a second core off the same journal, which nothing else did.
+	//
+	// The plugin's own setup runs at the end of `build()`, before the setup
+	// hook below: a second launch is gone before it can open anything.
+	#[cfg(desktop)]
+	let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+		if argv.iter().any(|arg| arg == "--quit") {
+			info!("Asked to quit.");
+			tray::leave(app);
+		} else {
+			info!("Already running — here's the window.");
+			tray::raise(app);
+		}
+	}));
+
+	let app = builder
 		// Ours, not Tauri's: `/kurji/…` and friends are the node's, everything
 		// else is the embedded bundle. An `<img>` is not a `fetch` and never
 		// reaches the bridge, so the door has to be here.
@@ -216,73 +246,88 @@ The webview renders; the core owns the network.\n\n"
 		})
 		.build(tauri::generate_context!());
 
-	match app {
-		Ok(app) => app.run(|app, event| match event {
-			// Closing the window puts Talebox away; it does not stop it.
-			// A process that isn't running renews no session, drains no
-			// journal and mirrors nothing — see tray.rs. Only with a tray
-			// up, because an app you can't find is worse than one you
-			// reopen.
-			#[cfg(desktop)]
-			RunEvent::WindowEvent {
-				event: tauri::WindowEvent::CloseRequested { api, .. },
-				..
-			} if tray::stays_up() => {
-				api.prevent_close();
-				tray::hide(app);
-			},
-			// The last window closing would end the loop on its own. `code:
-			// None` is a person asking; the tray's Quit asks with a code,
-			// and that one goes through.
-			#[cfg(desktop)]
-			RunEvent::ExitRequested {
-				code: None, api, ..
-			} if tray::stays_up() => {
-				api.prevent_exit();
-			},
-			RunEvent::Exit => {
-				// The journal fsyncs as it goes; the cache doesn't, so it
-				// gets one last chance to be right
-				let shell = app.state::<Arc<core::Shell>>();
-				shell.cache_flush();
-				// Both wires — chunk's and kurji's — get told, not just the primary
-				for handle in shell.handles() {
-					handle.shutdown();
-				}
-				info!("Goodbye!");
-			},
-			// The two lifecycle hooks Android actually delivers to Rust: onPause
-			// and onResume arrive as mobile-only *WindowEvents* (tao's
-			// Suspended/Resumed → tauri app.rs:192–194). `RunEvent::Resumed` never
-			// fires on this stack — it rides `StartCause::Poll`, and nothing ever
-			// sets `ControlFlow::Poll` — and `RunEvent::Exit` needs an onDestroy
-			// Android rarely grants: past onPause the process is frozen and then
-			// killed with no further callbacks. So onPause is the last reliable
-			// moment to flush the cache, and onResume the first to shake the wires.
-			#[cfg(mobile)]
-			RunEvent::WindowEvent {
-				event: tauri::WindowEvent::Suspended,
-				..
-			} => {
-				app.state::<Arc<core::Shell>>().cache_flush();
-			},
-			// Coming back: a wire that died while we were frozen is still
-			// counting out a backoff that grew while nobody was looking, and
-			// the corner widget is the first thing the user reads.
-			#[cfg(mobile)]
-			RunEvent::WindowEvent {
-				event: tauri::WindowEvent::Resumed,
-				..
-			} => {
-				let shell = app.state::<Arc<core::Shell>>();
-				for handle in shell.handles() {
-					handle.poke();
-				}
-			},
-			_ => {},
-		}),
-		Err(err) => error!("The shell couldn't start: {err}"),
+	let app = match app {
+		Ok(app) => app,
+		Err(err) => {
+			error!("The shell couldn't start: {err}");
+			return;
+		},
+	};
+
+	// Still holding the single-instance name with `--quit` on the command
+	// line means the plugin found nobody to hand it to. Nothing is running,
+	// so there is nothing to stop — and nothing has been opened yet either.
+	#[cfg(desktop)]
+	if quit_requested() {
+		println!("Talebox isn't running.");
+		return;
 	}
+
+	app.run(|app, event| match event {
+		// Closing the window puts Talebox away; it does not stop it.
+		// A process that isn't running renews no session, drains no
+		// journal and mirrors nothing — see `tray/`. Only with a tray
+		// up, because an app you can't find is worse than one you
+		// reopen.
+		#[cfg(desktop)]
+		RunEvent::WindowEvent {
+			event: tauri::WindowEvent::CloseRequested { api, .. },
+			..
+		} if tray::stays_up() => {
+			api.prevent_close();
+			tray::hide(app);
+		},
+		// The last window closing would end the loop on its own. `code:
+		// None` is a person asking; every real Quit — the tray's item,
+		// another launch carrying `--quit` — asks with a code through
+		// `tray::leave`, and those go through.
+		#[cfg(desktop)]
+		RunEvent::ExitRequested {
+			code: None, api, ..
+		} if tray::stays_up() => {
+			api.prevent_exit();
+		},
+		RunEvent::Exit => {
+			// The journal fsyncs as it goes; the cache doesn't, so it
+			// gets one last chance to be right
+			let shell = app.state::<Arc<core::Shell>>();
+			shell.cache_flush();
+			// Both wires — chunk's and kurji's — get told, not just the primary
+			for handle in shell.handles() {
+				handle.shutdown();
+			}
+			info!("Goodbye!");
+		},
+		// The two lifecycle hooks Android actually delivers to Rust: onPause
+		// and onResume arrive as mobile-only *WindowEvents* (tao's
+		// Suspended/Resumed → tauri app.rs:192–194). `RunEvent::Resumed` never
+		// fires on this stack — it rides `StartCause::Poll`, and nothing ever
+		// sets `ControlFlow::Poll` — and `RunEvent::Exit` needs an onDestroy
+		// Android rarely grants: past onPause the process is frozen and then
+		// killed with no further callbacks. So onPause is the last reliable
+		// moment to flush the cache, and onResume the first to shake the wires.
+		#[cfg(mobile)]
+		RunEvent::WindowEvent {
+			event: tauri::WindowEvent::Suspended,
+			..
+		} => {
+			app.state::<Arc<core::Shell>>().cache_flush();
+		},
+		// Coming back: a wire that died while we were frozen is still
+		// counting out a backoff that grew while nobody was looking, and
+		// the corner widget is the first thing the user reads.
+		#[cfg(mobile)]
+		RunEvent::WindowEvent {
+			event: tauri::WindowEvent::Resumed,
+			..
+		} => {
+			let shell = app.state::<Arc<core::Shell>>();
+			for handle in shell.handles() {
+				handle.poke();
+			}
+		},
+		_ => {},
+	})
 }
 
 /// Did the session start us, rather than a person?
@@ -293,6 +338,15 @@ The webview renders; the core owns the network.\n\n"
 /// session renewing, the journal draining, the mirror walking — is why
 /// there is an autostart entry at all (`app/pkg/talebox-autostart.desktop`).
 fn started_hidden() -> bool { std::env::args().any(|arg| arg == "--hidden") }
+
+/// Is this launch asking the running Talebox to stop?
+///
+/// The way out for a desktop whose status area can draw our icon but not
+/// our menu — swaybar is one — and the `Exec` behind the launcher entry's
+/// Quit action (`app/pkg/talebox.desktop`). Handled twice: by the
+/// single-instance plugin on the process that is actually up, and by `run`
+/// itself when it turns out nobody was.
+fn quit_requested() -> bool { std::env::args().any(|arg| arg == "--quit") }
 
 /// `photo.jpg` → `photo (1).jpg` when the first name is taken, the way a
 /// browser's download folder does it.

@@ -52,8 +52,24 @@ tauri-plugin-opener.workspace = true
 tauri-plugin-dialog.workspace = true
 tauri-plugin-fs.workspace = true
 
-# The bubble itself, on the platforms that have one of their own. Android
-# speaks its OS channel from Kotlin (the UnifiedPush receiver, later) and
-# iOS is the store lane's, so neither links this — see `notify::Native`.
+# Tauri's own tray, on the two platforms where it is the right answer. Linux
+# is deliberately absent: there the feature is libayatana-appindicator, which
+# exports no `ContextMenu`, forwards no `Activate`, and names its icon by
+# absolute path — see `src/tray/sni.rs` for what we do instead.
+[target.'cfg(not(any(target_os = "linux", target_os = "android", target_os = "ios")))'.dependencies]
+tauri = { workspace = true, features = ["tray-icon"] }
+
+# Our own StatusNotifierItem, menu included (`src/tray/sni.rs`).
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni.workspace = true
+
+# Desktop-only, both of them. notify-rust: the bubble itself, on the
+# platforms that have one of their own — Android speaks its OS channel from
+# Kotlin (the UnifiedPush receiver, later) and iOS is the store lane's, so
+# neither links it (`notify::Native`). single-instance: findable and
+# stoppable with no status area at all — a second launch raises the first,
+# and `--quit` stops it. A phone's launcher already does both, and there is
+# only ever one task.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 notify-rust.workspace = true
+tauri-plugin-single-instance.workspace = true

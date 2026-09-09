@@ -7,3 +7,16 @@ Icon=talebox-app
 Name=Talebox
 Terminal=false
 Type=Application
+Actions=Quit;
+
+# The way out that doesn't need a status area.
+#
+# Closing the window only puts Talebox away (src-tauri/src/tray/), and some
+# desktops can render a tray icon but not its menu — swaybar's tray is
+# `// TODO menu` to this day — so "Quit" has to exist somewhere that isn't
+# the tray. Every launcher shows this on a right-click, and clicking Talebox
+# itself raises the window that's already running rather than starting a
+# second one; both are the single-instance plugin in `lib.rs`.
+[Desktop Action Quit]
+Name=Quit Talebox
+Exec=talebox-app --quit

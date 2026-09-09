@@ -62,8 +62,12 @@
 		background: rgba(0, 0, 0, 0.3);
 	}
 
+	/* `fixed`, not `absolute`: a dialog is centred on the *screen*, and an
+	   absolute one with no positioned ancestor hangs off the top of the
+	   document instead — invisible above the fold on any page you had to
+	   scroll to reach. This is every `Confirm` too. */
 	.modal {
-		position: absolute;
+		position: fixed;
 		left: 50%;
 		top: 50%;
 		width: calc(100vw - 4em);

@@ -649,6 +649,42 @@ under a lower threshold that would fold two invoices from two suppliers
 rung still catches a plain rename, so the gap is *a rename plus a move,
 of text*: real, small, and named for a measurement on an actual library.
 
+**5, 7 and 10 — the web's half, the same day.** The four things the
+ported builder named and couldn't build are built, off the doors that
+landed beside them. **`tree` is a layout you can see**
+(`web/apps/kurji/tree.js`, `TreeBox.svelte`): a view's page says where
+each record lives, asked only by the renderer that needs it, and the tree
+folds those paths **by name, not by path** — three machines' `Downloads`
+are one box, which was always the headline. Corridors are skipped, a lone
+top box is lifted and named, a sub-box under a handful folds back into
+its parent's cells, and a child that can't fit dissolves rather than
+clip, because a clipped box is a lie about size. Where the play cut at
+twelve boxes and silently lost the rest, the rest dissolve into the cells
+beside them and the line says how many — and it keeps "in no folder at
+all", "from the smaller folders" and "inside the lifted one" apart, so
+nothing that has a folder is drawn as if it hadn't one. A record really
+in two folders gets a cell in **both**: showing it once would hide a real
+place, which is the same lie the name-merge exists to remove, so a box's
+total is placements, not records. Paths stay **output** — there is no
+folder picker and there never will be.
+
+**A folder wears its meaning** off one `POST /lanli/colours` for the
+whole tree: hue is the dominant anchor, chroma is the purity, folders
+that disagree go grey, and a folder the box said nothing about gets no
+colour at all. **A chip paints**: hovering one lights the records behind
+its own number via the counts door's `ids_for`, collected in the same
+pass as the number so the paint and the pill cannot disagree — and a list
+the box couldn't get paints nothing and says nothing, because an empty
+set drawn as a paint reads as "none of these". **A label's slab wears the
+basis**, since a bare word can be placed now; a person's name keeps its
+distinguisher, because a person is not a topic and every name in a
+household would land on `family`, which would paint the People bar one
+hue and destroy the only job it has. And **an order that couldn't be had
+says so** on the page, quietly, with the reason, while `complete` stays
+true because only the render fell back. Per-record *strength* is still
+absent and still not faked: there is no such number on a paged answer,
+and inventing one client-side is what this whole design refuses.
+
 **A consequence worth writing down.** Item 10 assumed the colour basis
 would have to be clustered once per box and frozen, which is a
 persistence problem, a migration problem, and a "two boxes disagree"

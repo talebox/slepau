@@ -958,6 +958,32 @@ against a real kurji. The fed lanes are not for this.
   the criterion stands (≥10 images/s on a household CPU, ≤500 MB
   weights, sidecar only), and a picture with no caption still has only
   its name and its folder to say what it is.
+- **The free rungs belong to the sweep — fixed 2026-09-09.** Shelves are
+  promised idempotent and regenerable, and they were neither across a
+  restart. Clusters never ride the savefile, and they were rebuilt only at
+  the tail of the budgeted pass — behind look, hear, lease and judge —
+  while the sweep publishes `uniques`, the one thing a reader can
+  synchronise on, at the end of `sweep_once`. So a box that just restarted
+  answered its shelves **unfolded** until the last judgment came back, and
+  a burst of twelve read as twelve rows to anyone who looked in between.
+  Rung 1's embedding and the near-dup ladder cost no model, no network and
+  no budget, so the sweep now runs both before it publishes its account.
+  Tier 3 waking did not cause this; it made it visible, because
+  `recluster` used to read only the household door's sidecar, which no
+  test configures.
+- **A sidecar lost without its savefile was a silent, permanent loss —
+  fixed 2026-09-09.** The offset map rides the savefile and the floats sit
+  beside it, and nothing backs the floats up. A savefile restored without
+  its `.vec.*` file, or a row cut short mid-append, left every stamp
+  saying the vector stood — so those records were never embedded again and
+  `near`, "like this" and the cosine rung answered nothing for them
+  forever, with nothing logged. The queue asks the file now and not just
+  the map: an offset reaching past the end of what it names is not a
+  vector, and the next sweep rebuilds it. That is what "losing either half
+  is a rebuild at inference cost, never a loss" has to mean. Still open,
+  space only: the sidecar is never compacted, and `VectorFile::append` has
+  no fsync and no row atomicity — a torn row heals on the next sweep now
+  rather than persisting, but the write itself is not crash-atomic.
 - **Two services still disagree about a name's date — open, and it needs
   a decision, 2026-09-09.** Half of this is fixed: `smuni::rules::
   name_date` had no sanity bounds at all, so `19750304.dat` was undated

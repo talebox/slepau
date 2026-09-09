@@ -3,7 +3,11 @@
 //! and nowhere else — the caller keeps only the offset each vector landed
 //! at, so a store that would choke on a million floats carries a million
 //! `u64`s instead. Losing either half is a rebuild at inference cost,
-//! never a loss.
+//! never a loss — and that has to hold for *both* halves. An offset that
+//! reaches past the end of the file it names is not a vector, so a
+//! caller's queue asks the file and not just the map: a store restored
+//! without its sidecar, or a row cut short mid-append, rebuilds on the
+//! next sweep instead of standing forever as a vector nobody can read.
 //!
 //! The path comes from the caller: [`VectorFile`]'s mmap is this crate's
 //! one impurity, and it reads a file somebody else named.

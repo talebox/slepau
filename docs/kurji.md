@@ -277,6 +277,88 @@ as a bonus, never a milestone.
 household story views unlock: a view shared is a scoped, living
 window — never a copy, never a folder handed over.
 
+### What the builder wanted and the grammar can't say (found 2026-09-08)
+
+The builder was felt before it was written: a play room
+(`web/apps/play/Strips.svelte`) over a corpus shaped from kurji's and
+lanli's own types — 8,000 records, three clocks, namespaced labels,
+rule labels, shelves, `hosts/<machine>/…` paths. Seven things the
+interaction wanted. The *commits* all land on today's doors nearly
+verbatim; these seven don't, and each is small.
+
+**1. A window has to roll.** `Filter::DateRange { from, to }` is
+absolute seconds, and `DB::ensure_starters` freezes `now - 30 days`
+into the *recent arrivals* starter at mint time — so the view is a
+snapshot of the day it was made, not a standing question. "The last 30
+days" must re-evaluate forever. A relative bound alongside the absolute
+one (a trip *is* a real range; recency never is) is the whole change,
+resolved at read time.
+
+**2. A date filter must name its clock.** `matches_local` reads
+`Media::taken` and returns `false` when it's absent — on a real corpus
+that is about half of everything (a download, a screenshot, a PDF), so
+the honest answer "I don't know when this is from" silently becomes
+"no." Three clocks sit on the record and answer different questions:
+**taken** (EXIF, a date in the name, a person's word — often nothing),
+**created** (when this box first wrote the record — always there, and
+never a memory), and the tree's **mtime** (what the machine said;
+nothing for a hand drop). lanli already resolves the ladder for its own
+timeline (`Facts.date`/`DateSource`). The filter should carry which
+clock it means, and the builder should show what each one costs —
+"3,922 with no taken date" — before a person picks one.
+
+**3. No shelf filter, and no machine filter.** `Arrival` and `Batch`
+cover *how* and *which drop*; the two words a person actually says
+aren't there. **Shelf** (`keep` / `tuck` / `system`) is the judgment
+that keeps a view from filling with build output and app data — it is
+lanli's, so it resolves like the meaning quartet, not locally.
+**Machine** is what someone names out loud ("my old laptop"), and the
+tree already keys every path under `hosts/<machine>/`. "All my
+downloads from every machine, from the last month" is the plainest
+view a person will ask for, and today it can't be said.
+
+**4. `Filter::Kind` has five buckets; the record knows eight.**
+`KindFacet` is Image/Video/Audio/Document/Other off media's
+`SourceKind`, while `rules::kind_of` also separates **text**,
+**archive** and **code** — all three collapse into "other files," which
+on any machine with a checkout on it is the biggest, blindest pile in
+the box.
+
+**5. `tree` is a layout, and the missing one.** `flat | by-date |
+by-person | by-kind | group-by-<label>` has no shape for *where these
+things live* — which is what "77 places on 4 devices" looks like when
+you can see it: a box per folder, boxes inside boxes, loose cells for
+what's in no folder, the same folder name on three machines merged into
+one box, and a lone top box lifted away when everything on screen is
+already inside it. A presentation spec like the others: same
+membership, same fence, both renderers.
+
+**6. Live counts need one door.** The builder's whole feel is that
+every filter shows what the *rest* of the question left standing —
+"everything but me" counts on every chip, and the date histogram drawn
+the same way, recomputed on every change. `GET /lanli/vocabulary`
+answers whole-corpus counts only, and kurji's per-filter probe
+(`ViewBuilder.svelte`'s `load_inventory` patches the record once per
+candidate) can't carry a rail of sixty chips. One door answers it:
+the counts every candidate filter *would* have, given a membership,
+computed in one pass.
+
+**7. The rule labels are unreachable — a bug, not a gap.**
+`rules.rs` sets `camera`, `screenshot`, `whatsapp` and `download` on
+every record's `Facts.labels`, and on a box with no model they are the
+only meaning it has (in the play corpus: 2,093 / 499 / 382 / 262).
+But `pass.rs::render_labels` builds `DB::labels` from judgments and
+tolds alone, so `rebuild_index` never files `label/download`,
+`/vocabulary` never offers it, and `Filter::Label("download")` resolves
+empty. The highest-volume meaning on a model-less box, invisible to
+every view.
+
+None of this moves the fence. A rolling window's drop-in refuses
+exactly like an absolute one's ("I don't know when this is from"); a
+shelf is a judgment and therefore tellable; a machine, a clock and a
+kind are facts about how bytes arrived and what they are, and stay on
+the not-invertible side of the write-semantics table.
+
 ## What lanli is, under this design
 
 lanli's engine survives whole — the floor, groups by provenance,

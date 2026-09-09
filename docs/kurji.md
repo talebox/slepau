@@ -153,11 +153,13 @@ Two lines of that are precise, not loose. The middle starter is
 **added by hand** (`arrival: drop` — the tier's meaning job, and what
 `DB::ensure_starters` builds); "people" was a typo for a view nothing
 mints. And `view(everything, layout: by-date)` is the *starter*, not
-the legacy `GET /kurji/timeline` door: the door is the counter's own
-listing and deliberately never sees the attic, while the `timeline`
-starter is a view over the whole corpus, attic included. Two
-surfaces, two jobs — the door is what the gallery pages, the view is
-what a renderer resolves.
+the legacy `GET /kurji/timeline` door — both of which serve the whole
+corpus, attic included (`timeline.rs`: "a view *for the owner*, not a
+listing others see"); it is the *gallery* listing (`views/all/paged`
+→ `get_all`) that is the counter's own and deliberately never sees
+the attic. One universe for the owner, one counter for listings — and
+the web room now renders the one universe locally, with "on the
+counter" as an ordinary chip (`Filter::Counted`, `docs/room.md`).
 
 **The fence** is the view's corrections, and the reason it sharpens
 forever: dropping a file in is a told that makes the filter true;
@@ -682,8 +684,12 @@ household would land on `family`, which would paint the People bar one
 hue and destroy the only job it has. And **an order that couldn't be had
 says so** on the page, quietly, with the reason, while `complete` stays
 true because only the render fell back. Per-record *strength* is still
-absent and still not faked: there is no such number on a paged answer,
-and inventing one client-side is what this whole design refuses.
+never invented — but it is no longer absent: `GET /lanli/marks` ships
+the librarian's own scores to the room (`docs/room.md` §2), so the
+strength a cell wears is a number lanli wrote, floored exactly where
+the server floors it. There is still no such number on a paged answer,
+and deriving one from anything but lanli's word remains what this
+design refuses.
 
 **A consequence worth writing down.** Item 10 assumed the colour basis
 would have to be clustered once per box and frozen, which is a

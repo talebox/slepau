@@ -1,6 +1,13 @@
 # Builder, room and bench (2026-09-09)
 
-> **Status: review, nothing landed.** Produced 2026-09-09 at commit `9e0789d9`
+> **Status: §1–§2 resolved.** The open questions (§6) came back answered and
+> were ratified into **`docs/room.md`**, which landed the same day: the room
+> merge (the tabs are the views), the snapshot doors (`/kurji/facts/mine`,
+> `/kurji/facts/places`, `/lanli/marks`), the local engine (`engine.js`), and
+> the Room/Rail/Field split. Track A and B below are done; **Track C — the
+> bench (§3) — is still open** and is this document's remaining life.
+
+> Produced 2026-09-09 at commit `9e0789d9`
 > by three parallel read-only deep-dives — the builder's fidelity against the
 > play prototype, kurji's information architecture, and lanli's test coverage
 > and tuning surface. Every claim below is grounded in file+line evidence at

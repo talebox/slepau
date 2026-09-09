@@ -21,16 +21,16 @@ Routes:
   - `BASE` → Desk
   - `BASE/users` → Users
   - `BASE/invites` → Invites
-  - `BASE/settings` → Settings
-  - `BASE/fed` → Federation
-  - `BASE/fed/how` → How
+  - `BASE/settings` → Gate + Settings
+  - `BASE/fed` → Gate + Federation
+  - `BASE/fed/how` → Gate + How
 
 **Account** — `BASE/account`
 - Account.svelte — gate: logged_in · http: `POST /kurji/kurji`, `PATCH /auth/user` · links: `/chunk/export`, `/#change-node`
 - @utils/updates.js — http: `GET /release/latest`
 
 **AdminPanel** — `BASE`
-- AdminPanel.svelte — gate: admin
+- AdminPanel.svelte — gate: admin, super
 
 **Desk** — `BASE`
 - Desk.svelte — links: `BASE/fed`, `BASE/users`, `BASE/invites`, `BASE/settings`
@@ -41,6 +41,9 @@ Routes:
 **Invites** — `BASE/invites`
 - Invites.svelte — links: `BASE/users`
 
+**Gate** — `BASE/settings`, `BASE/fed`, `BASE/fed/how`
+- @comps/Gate.svelte — links: `/app/auth/account`
+
 **Federation** — `BASE/fed`
 - Federation.svelte — links: `BASE/fed/how`
 
@@ -49,7 +52,6 @@ Routes:
 
 Shared by several screens:
 - store.js — http: `GET /auth/desk`, `GET /auth/users`, `POST /auth/users/{user_id}/revoke`, `POST /auth/users`, `PATCH /auth/users/{user_id}`, `DELETE /auth/users/{user_id}`, `POST /auth/users/{user_id}/reclaim`, `GET /auth/invites`, `POST /auth/invites`, `DELETE /auth/invites/{id}`, `POST /auth/services`, `GET /auth/settings`, `PUT /auth/settings`, `GET /auth/fed`, `GET /auth/fed/invites`, `POST /auth/fed/invites`, `DELETE /auth/fed/invites/{id}`, `GET /auth/fed/joins`, `POST /auth/fed/joins/{id}/approve`, `DELETE /auth/fed/joins/{id}`, `POST /auth/fed/flip`, `POST /auth/fed/root/handover`, `PUT /auth/fed/nodes/{node}/pins`, `GET /auth/user/sessions`, `POST /auth/user/revoke`
-- @comps/Gate.svelte — links: `/app/auth/account`
 - @stores/user.ts — http: `GET /auth/user`
 - @utils/utils.js — http: `GET /auth/logout`
 
@@ -112,7 +114,9 @@ Always on (root + everything every screen drags in):
 **Edit** — `BASE/edit/:id`
 - comps/ChunkDetails.svelte — socket: `chunks/{id}`
 - pages/Edit.svelte — socket: `chunks/{_id}/value`, `chunks/{_id}/value/diff`, `chunks/{_id}` · links: `BASE/edit/{id}`, `BASE/history/{_id}`
-- store.js — http: `GET /lanli/search`, `POST /lanli/guesses`, `GET /kurji/timeline`, `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /chunk/chunks/{id}`
+- snapshot.js — http: `GET /lanli/marks`, `GET /kurji/facts/mine`, `GET /kurji/facts/places`, `POST /lanli/members`
+- store.js — http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /chunk/chunks/{id}`
+- views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `POST /kurji/views/counts`, `GET /lanli/vocabulary`, `GET /lanli/devices`
 - @comps/AllSelectable.svelte — socket: `views/all/paged`
 
 Shared by several screens:
@@ -150,13 +154,16 @@ Routes:
 - `BASE/attic/*rest` → Attic
 - `BASE/albums/*rest` → Albums
 - `BASE/views/*rest` → Views
-- `BASE` → All
+- `BASE/v/:id` → Room
+- `BASE` → Room
 
 Always on (root + everything every screen drags in):
 - Details.svelte — socket: `media/{_id}` · http: `GET /lanli/about`
 - Index.svelte — gate: logged_in · socket: `tasks` · http: `GET /lanli/stats`
 - Inspector.svelte — http: `POST /lanli/when`, `POST /lanli/told`, `DELETE /lanli/told/{told_id}`, `PATCH /kurji/kurji/{media.id}` · links: `/app/chunk/edit/{n.id}`, `/kurji/kurji/{media.id}?raw=true`
-- store.js — http: `GET /lanli/search`, `POST /lanli/guesses`, `GET /kurji/timeline`, `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /chunk/chunks/{id}`
+- snapshot.js — http: `GET /lanli/marks`, `GET /kurji/facts/mine`, `GET /kurji/facts/places`, `POST /lanli/members`
+- store.js — http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /chunk/chunks/{id}`
+- views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `POST /kurji/views/counts`, `GET /lanli/vocabulary`, `GET /lanli/devices`
 - @comps/Gate.svelte — links: `/app/auth/account`
 - @comps/Identity.svelte — links: `/app/auth/account`
 - @stores/media.ts — http: `POST /kurji/kurji`
@@ -168,15 +175,15 @@ Always on (root + everything every screen drags in):
 - Albums.svelte — links: `/app/chunk/edit/{album_id}`
 
 **Views** — `BASE/views/*rest`
-- ViewBuilder.svelte — http: `GET /lanli/stats`, `GET /lanli/vocabulary`
 - Views.svelte — socket: `views`
 
-**All** — `BASE`
-- All.svelte — socket: `views/all/paged`
+**Room** — `BASE/v/:id`, `BASE`
+- Room.svelte — links: `BASE`
+- anchors.js — http: `POST /lanli/colours`, `GET /lanli/anchors`
 
 Shared by several screens:
+- Tabs.svelte — socket: `views` · links: `BASE`
 - albums.js — http: `POST /chunk/search`, `GET /chunk/chunks/{id}`, `GET /chunk/chunks/{candidate}`, `PUT /chunk/chunks`
-- views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`
 
 ## login
 
@@ -196,6 +203,7 @@ Routes:
 - `BASE/atoms` → AtomsPlay
 - `BASE/fed` → FedPlay
 - `BASE/marks` → Marks
+- `BASE/strips` → Strips
 - `BASE` → Door
 
 Always on (root + everything every screen drags in):
@@ -203,6 +211,9 @@ Always on (root + everything every screen drags in):
 
 **Hue** — `BASE/hue`
 - Hue.svelte — links: `#top`
+
+**Strips** — `BASE/strips`
+- Strips.svelte — links: `/play`
 
 Shared by several screens:
 - @comps/gears/Rim.svelte — links: `#rim-top`, `#rim-bottom`

@@ -465,6 +465,126 @@ and a person already overrides by telling; a vector is derived from
 bytes the box was given, like a thumbnail, and answers to the same
 rules.
 
+### What landed — built 2026-09-09
+
+Ten of the eleven, plus one the list didn't contain. Item 5 is the wire
+half only (nothing server-side renders a shape — there is still not one
+match arm over `Shape` in kurji), and items 10 and 11 arrived on a
+premise the list was written without: **smuni** (`docs/smuni.md`) makes
+the model unconditional, so "on a box with no model the filter is simply
+absent" describes a box that no longer exists.
+
+**0. The wipe the list didn't see, closed first.** Adding a filter
+variant armed a data-loss bug that was already sitting there. `K_VIEWS`
+is one JSON blob holding every owner's views, `Filter` was adjacently
+tagged with no catch-all, and `config_get_txn` swallows a decode error
+as `None` — so a single view carrying a filter type the running binary
+didn't know **reset the box's whole view set to empty**, after which
+`ensure_starters` re-minted the three starters and the box looked
+freshly healthy rather than broken. serde's own `#[serde(other)]` does
+not fix it: on an adjacently-tagged enum an unknown tag routes to the
+unit variant and then still deserializes the `value` into it, so
+`{"type":"hologram","value":{…}}` — exactly what a newer box writes —
+is still a hard error. `Filter` carries a hand-written codec over a
+private wire mirror instead, and an unrecognized filter **keeps the
+words it was written in and is written back verbatim**, which closes a
+second hole: an older box that loads and re-persists any view would
+otherwise flatten every newer filter on the box to `unknown`. Anything
+unreadable — a filter type, a kind, a clock, a window, a detent, a
+shelf, a seed — resolves **honest-absent**: never vacuously true, never
+silently dropped, never a reason to lose the view it sits in. A layout
+is the one exception and degrades to `flat`, because a render can fall
+back and a question cannot. And kurji reads the blob's raw bytes at its
+own load site, so no key and a failed decode are different answers, a
+failure is loud, and every view that *can* be read is kept one at a
+time.
+
+**1. A window rolls.** `Filter::DateRange` gains `within`
+(`"7d" | "30d" | "90d" | "365d"`), resolved at read time and never at
+mint time; when set it wins over `from`/`to`. `ensure_starters` mints
+*recent arrivals* with `within: "30d"`, and a boot pass unfreezes the
+ones already on disk — `starter: true` only, and only the one we
+minted. A person's own absolute range is their question, and a trip
+*is* a real range.
+
+**2. A date filter names its clock.** `taken | created | mtime`, absent
+meaning `taken`, which is what every blob written before the field
+meant. There is deliberately **no ladder inside a filter** — a ladder
+makes "when do I *not* know?" unanswerable, which was the whole
+complaint — so the cost is reported instead: the counts door answers
+`undated: {taken, created, mtime}` over the membership as it stands,
+before anyone picks. An absent date still isn't in a range; it is no
+longer *invisible*.
+
+**3. A shelf and a machine.** `Filter::Shelf(keep|tuck|system)`
+resolves through lanli, because it is a judgment — and being a
+judgment, a drop into a shelf view is a told, so `POST /correct` grew a
+`shelf` for the word to land in. `Filter::Machine` reads the tree's own
+`hosts/<machine>/…` keying as a range scan per named machine per
+resolve. Neither a denormalized field nor a maintained index would have
+been honest: the same bytes live on several machines — the play's own
+headline is that three machines' `Downloads` are one box — and
+`tree_mut()` hands `&mut Tree` to four callers, so there is no
+chokepoint to maintain an index at.
+
+**4. Eight kinds, one classifier.** `KindFacet` gains `text`, `archive`
+and `code`, and stops deciding them itself: it calls
+`smuni::rules::kind_of_parts`, which lanli's own `kind_of` is now a thin
+caller of too, so `kind/code` means one thing in the whole house.
+`other` means *other*, not *unclassified*.
+
+**5. `tree` is a layout — on the wire.** `Shape` gains `Tree`. The
+renderers own the rest.
+
+**6. Live counts, one door.** `POST /kurji/views/counts` takes
+`{membership, candidates, buckets?}` and answers `{total, counts:
+[{filter, count, add}], undated, histogram?, complete, reason?}` in one
+pass, with every meaning filter — the question's and the chips' —
+fetched from lanli in **one** `POST /lanli/members` before the scan.
+Two rules make it honest: a candidate's `count` is scoped to **every
+dimension but its own**, so a chip shows what it would leave standing
+rather than what it matches in a vacuum, and `add` is what it would let
+in that the question doesn't already hold. It reads and never writes —
+the builder it replaces PATCHed the real view once per candidate, eight
+spine writes to read seven counts. A chip lanli couldn't answer is
+`null` with a reason, and the rest of the rail still answers.
+
+**7. The rule labels — a bug, fixed.** `camera`, `screenshot`,
+`whatsapp` and `download` reach the index at last, at score **1.0**: a
+rule is deterministic, and nothing in the house is more certain.
+`rules::judge` had been writing them onto `Facts.labels` every sweep
+and nothing had ever read them, so the highest-volume meaning on a box
+with no model was invisible to every view, every facet and the room that
+makes them. A rule and a judgment share one namespace on purpose.
+
+**8. A filter is a score.** The float used to be thrown away twice —
+`render_labels` gated a group's own topic at `LABEL_CONFIDENCE` and
+dropped the rest, and the index had no slot for a number anyway, so a
+placard that was 0.95 sure and one that barely cleared 0.6 were the same
+claim. lanli's label and event maps are scored now, the render keeps
+everything, and the *reader's* floor decides: **certain · likely ·
+maybe** (0.80 / 0.60 / 0.01), named by outcome and never shown as a
+number. Absent means `likely`, exactly today's gate, so nothing anyone
+sees moved. Two things that must both hold are worth the weaker of them:
+min of max. And the same bug's unreported half closed with it — events
+and parts' labels were filed with **no confidence check at all**, as if
+the model were certain.
+
+**9. Order is part of the question.** `View.order` = `newest | closest`,
+defaulted so every existing blob loads. The person's own mode, which the
+view remembers — never a side effect of tapping a chip. `closest` is not
+the gate: membership stays min-of-max and this field touches none of it,
+and with nothing to be close to the mode is disabled rather than
+silently equal to `newest`.
+
+**A consequence worth writing down.** Item 10 assumed the colour basis
+would have to be clustered once per box and frozen, which is a
+persistence problem, a migration problem, and a "two boxes disagree"
+problem. With the model vendored, **an anchor is just an embedded
+phrase**: `embed("music and audio")` is the same 256 floats on every box,
+forever. The legend printed once stays true by construction rather than
+by each box clustering and hoping.
+
 ## What lanli is, under this design
 
 lanli's engine survives whole — the floor, groups by provenance,

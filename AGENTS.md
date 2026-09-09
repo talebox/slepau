@@ -25,6 +25,7 @@ Core principles:
 | `slepau/` | Rust services (workspace members): `auth`, `chunk`, `kurji`, `vreji`, `tavla`, `lanli`, `progra`, `samn`, `zarci`, `lasna`, and `talebox` — the one binary that carries the others (`node = true` in `routes.toml`) and owns the CLI (`doc`, `spine`, `status`, the exit hatch) |
 | `client/` | The client core: wire protocol (`proto`), journal, cache, one connection home. No axum, no server deps — the app, dacru and the stages consume it |
 | `pool/` | The sealed content-addressed pool: seal/heads/scrub/GC, escrow, exit hatch, release channels; `pool` CLI = `talebox`'s subcommands |
+| `smuni/` | Derivable meaning, portable (`docs/smuni.md`): the floor rules, the near-dup ladder, the vector sidecar, the judgment cache — and the static embedder whose weights ride the binary. A library with no door, no state and no network; lanli is its first consumer |
 | `dacru/` | The filesystem door: a FUSE client that mounts chunk as files, plus `ingest`/`adopt`/`watch` (a client, forever — not a slepau; see `docs/dacru.md`) |
 | `tcima/` | The network-weather shim behind `fed up --weather` / `stack up --weather` (`docs/net_testing.md`) |
 | `app/` | The Tauri 2 shell — **its own cargo workspace**, excluded from the root one (`app/readme.md`) |

@@ -1,6 +1,6 @@
 # smuni — derivable meaning, as a crate
 
-> **Status: designed 2026-09-08, not built.** Parent: `docs/lanli.md` (the
+> **Status: designed 2026-09-08; seams 1–3 built 2026-09-09.** Parent: `docs/lanli.md` (the
 > librarian, whose portable half this is) and `docs/lanli_now.md` (what
 > that crate does today). This document settles two questions asked
 > together: *which parts of lanli generalize beyond the household*, and
@@ -66,7 +66,13 @@ is the static embedding — Model2Vec (MinishLab, MIT) distills a
 sentence transformer into one vector per vocabulary token, and
 inference collapses to:
 
-> tokenize → look up one row per token → mean → normalize.
+> tokenize → cut to 3072 characters first → drop every `[UNK]` →
+> keep 512 ids → look up one row each → mean → normalize.
+
+(That is the corrected version. The three-step form this document
+first wrote — tokenize, look up, mean, normalize — is what the
+papers say and it is not what the reference does; the two extra
+steps are below, with the fixtures that catch them.)
 
 No attention, no positions, no runtime. The official Rust crate
 (`model2vec-rs`, MIT) proves the point at 503 lines — and we vendor
@@ -90,24 +96,41 @@ dependency". This is the same call, one size up.
 | source | `minishlab/potion-base-8M`, revision `bf8b056651a2c21b8d2565580b8569da283cab23`, MIT |
 | distilled from | `BAAI/bge-base-en-v1.5` |
 | shape | 29,528 tokens × 256 dims, f32 on the Hub (30.2 MB) |
-| as shipped | f16, little-endian: **15.1 MB** of weights + ~220 KB of vocab |
+| as shipped | f16, little-endian: **15,118,336 bytes** of weights + 219,690 of vocab |
 | quality | MTEB ≈ 50 (all-MiniLM-L6-v2 ≈ 56; `potion-base-2M` ≈ 45) — the smallest model whose quality is actually documented |
-| speed | upstream measures ~8,000 texts/s single-threaded; ours has strictly less work to do |
+| speed | upstream measures ~8,000 texts/s single-threaded; ours does **50,000–130,000** on the fixture corpus (release, one thread, 9–19 M characters/s) — the static path has strictly less work to do, and it shows |
 | language | **English.** The multilingual sibling is 512 MB — parked, below |
 
 f16 loses nothing a cosine cares about — the codec's own doc comment,
-already true for the sidecar, now true for the weights.
+already true for the sidecar, now true for the weights. Measured over
+all 7,559,168 of them: max absolute error 1.6e-2, mean 7.7e-4, every
+value inside half an ulp, and a worst per-row cosine of
+**0.999999963** across all 29,528 rows. Seven nines, not a hope. One
+clause the sidecar's comment needed: *normalized output* lives in
+[-1, 1], but the weight rows span [-52.47, 50.28] and 82% of the
+values are outside [-1, 1] — nothing overflows (f16 tops out at
+65504), and the claim survives the 50× wider range.
 
 ### The shape on disk and in the binary
 
-`smuni/model/potion-base-8M/`, committed to git (~15.3 MB, once —
-it changes only on a model swap, and a hermetic offline build is the
-whole point):
+`smuni/model/potion-base-8M/`, committed to git — **15,343,901 bytes,
+once**; it changes only on a model swap, and a hermetic offline build is
+the whole point:
 
-- `weights.f16le` — 29,528 rows × 256 × 2 bytes, vocab order;
-- `vocab.tsv` — one token per line, row order (the Hub's `vocab.txt`);
-- `MODEL.toml` — source repo, revision, the sha256 of every source
-  file and of both artifacts, license. The provenance a reader checks.
+- `weights.f16le` — 29,528 rows × 256 × 2 bytes, vocab order: 15,118,336
+  exactly;
+- `vocab.tsv` — one token per line, row order, 219,690 bytes. It is the
+  Hub's own `vocab.txt` **byte for byte** (same sha256); the name says
+  what the file is, not that anything was done to it. No token contains
+  a tab, a newline or a CR, so no escaping is defined and the converter
+  refuses to write the file if that ever stops being true;
+- `MODEL.toml` — source repo, revision, license, the sha256 **and byte
+  count** of all ten source files and both artifacts, the shape, the
+  identity string, and the tokenizer contract read off `tokenizer.json`
+  rather than retyped. The provenance a reader checks;
+- `.gitattributes` — `vocab.tsv -text`, because git guesses it *is*
+  text and a checkout under `core.autocrlf` would rewrite its line
+  endings and break every hash above.
 
 Both artifacts enter the library via `include_bytes!`. The conversion
 is a dev-only example (`cargo run -p smuni --example convert -- <hf
@@ -115,21 +138,72 @@ dir>`): safetensors' container is 8 bytes of header length, a JSON
 header, then raw little-endian tensors — `serde_json` (already a
 dev-dependency of everything) reads it whole; no `safetensors` crate.
 
-### The tokenizer — WordPiece, ~150 lines
+### The tokenizer — WordPiece, and the five steps a paper leaves out
 
-bge-base's tokenizer is BERT-uncased WordPiece: lowercase, NFD accent
-strip, CJK and punctuation splitting, then greedy longest-match with
-`##` continuations, `[UNK]` for the rest, 100 chars per word. The cap
-on tokens per text (512, truncation) is part of the version contract.
+bge-base's tokenizer is BERT-uncased WordPiece, and the order of
+operations is most of the work. Written out, as the reference actually
+runs it: cut the text to **3072 characters** — `max_length` ×
+`median_token_length`, a cap on the *string*, applied before anything
+is tokenized; match the five added tokens (`[PAD] [UNK] [CLS] [SEP]
+[MASK]`) literally in the raw text, case-sensitively and mid-word, so
+`[CLS]` in a text *is* token 2 while `[cls]` is four ordinary tokens;
+clean, which **deletes** control characters and U+FFFD rather than
+replacing them, joining whatever sat on either side (`before\0after`
+is one word) and turning only tab, newline and carriage return into
+spaces; pad each han character with spaces, kana and Hangul excluded;
+decompose, drop every nonspacing mark, **then** lowercase, in that
+order; split on whitespace and then split off each punctuation
+character; greedy longest-match per word with `##` continuations,
+`[UNK]` for a word over 100 characters or one no split covers; **drop
+every `[UNK]`** — they are filtered out, not embedded, so a text of
+nothing but unknown words has no tokens at all; keep the first 512 ids.
 
-**The golden fixtures are the contract.** A committed fixture corpus
-(a few dozen texts: plain, accented, punctuated, CJK, emoji, empty,
-pathological) carries the token ids and the embeddings the official
-implementation produces for them. smuni's gate is byte-equal token ids
-and cosine ≥ 0.999 against the goldens — where a paper and this doc
-disagree with the reference, the reference wins, and the fixture says
-so. An empty text embeds to the zero vector; callers read that as
-"nothing to say", never an error.
+Two of those steps come from nowhere a config file will show you. The
+character cap is the reference `encode()`'s default argument, not the
+model: `config.json` says `seq_length: 1000000` and
+`tokenizer_config.json` says `model_max_length: 1000000`, and building
+from either gives no truncation at all. And `[UNK]`'s id here is **1**,
+not the 100 a BERT reader expects — this vocabulary renumbers the
+specials (PAD=0, UNK=1, CLS=2, SEP=3, MASK=4), and `tokenizer.json`'s
+leftover post-processor still claims 101/102 for `[CLS]`/`[SEP]`:
+stale, and harmless only because nothing ever adds them. A third trap
+sits in `config.json` too — `"apply_zipf": true` is a *distillation*
+flag, and the re-regularization is already baked into the rows;
+applying it at inference applies it twice.
+
+**The golden fixtures are the contract** (`smuni/tests/fixtures/`): 57
+texts — plain, accented in both NFC and NFD, punctuated, CJK, emoji
+with ZWJ and skin tones, empty, pathological — with the token ids and
+the embeddings `model2vec` 0.9.0 produced for them, generated one text
+at a time against the pinned revision. Where a paper, this document and
+the reference disagree, **the reference wins**, and the fixture says
+so. smuni's gate is byte-equal ids and cosine ≥ 0.999; the measured
+headroom is ≥ 0.999999975, so a failure there is logic, not precision.
+Seven of the 57 embed to the zero vector, and that is the contract, not
+a gap — an empty text embeds to zero and callers read it as "nothing to
+say", never an error. `goldens.py` is committed beside them: a golden
+you cannot re-derive is a number somebody typed.
+
+The honest size is ~380 lines of tokenizer plus ~580 lines of generated
+character tables, not the ~150 this document first guessed. The tables
+are the reason: canonical decomposition and the nonspacing-mark strip
+need Unicode data, and smuni takes no new dependency for it. They were
+read off the reference's own normalizer, one code point at a time, over
+all 1,112,064 of them, so they cover the whole of Unicode rather than
+the corner the fixtures happen to touch — and they inherit the
+reference's *frozen* Unicode along with its answers: category data at
+~9.0, decomposition at ~12.x, 455 nonspacing marks Unicode has added
+since, and a typo in `tokenizers`' han ranges (`0x2B920` where BERT
+says `0x2B820`) that leaves 256 CJK Extension D ideographs unpadded.
+Matching the reference means freezing what the reference froze. That is
+what the identity string is for.
+
+Beyond the 57, the tokenizer was diffed against the live Python
+reference over **20,951 adversarial texts** — every decomposable code
+point, every dropped mark, both sides of all han range boundaries,
+all 726 punctuation characters, the word cap in three scripts, the
+character cap at 3070–3100, and 10,000 random strings. Zero mismatches
+in ids, in token strings, or in looked-up ids.
 
 ### The version
 
@@ -168,16 +242,44 @@ Consequences, each honest:
 
 ## Seams — each pays alone
 
-1. **The crate stands.** `smuni/` joins the workspace; `rules`,
-   `clusters`, `vectors` move whole, the judgment module is extracted;
-   lanli's imports update. Zero behavior change. Gate: `cargo test -p
-   smuni` green (the moved tests), lanli's suites green untouched.
-2. **The tokenizer.** WordPiece + normalization, pure. Gate: byte-equal
-   token ids against the golden fixtures.
-3. **The weights ride.** The conversion example, the committed
-   artifacts, `MODEL.toml`, `embed(&str) -> Vec<f32>` over
-   `include_bytes!`. Gate: golden embeddings, cosine ≥ 0.999; a build
-   with the network cable pulled embeds on first launch.
+1. **The crate stands — built 2026-09-09.** `smuni/` joins the
+   workspace beside `client/` and `pool/`: a library, six workspace
+   crates deep (`serde`, `serde_json`, `regex`, `lazy_static`,
+   `blake3`, `memmap2`), no new dependency and no door. `rules`,
+   `clusters` and `vectors` moved whole with their 17 tests; the
+   judgment module was extracted new — `Judgment` with `refused`/
+   `cooling`, `refusal`, `key` = blake3(version ‖ NUL ‖ input),
+   `standing_keys`, and `standing`, the borrowed-never-mixed rule, with
+   the store injected as a closure the way `clusters` already injects
+   its vector lookup. lanli's imports updated at every call site, no
+   re-export shim: its four prompt contracts keep their versions, their
+   prompts and their tools and key through smuni, and the 13 accessors
+   that read lanli's own vocabulary out of a row became four traits
+   beside their contracts (`db::Card`, `judge::Placard`,
+   `look::Looked`, `hear::Listened`) — Rust forbids an inherent `impl`
+   on a foreign type, and locality is what was worth keeping. Two
+   things stayed behind deliberately: `EMBED_VERSION` and `skip_hash`,
+   a `lanli-`named contract version and a content+cap key, now in
+   `pass.rs` beside the byte lease that is their only caller. Zero
+   behavior change — every byte of every cache key is what it was.
+   Gate: `smuni` 22 green, `lanli` 121 green (138 before, 18 moved out,
+   1 rehomed), `cargo check --workspace --all-targets` clean.
+2. **The tokenizer — built 2026-09-09.** `smuni/src/tokenizer.rs`
+   (~380 lines) over `smuni/src/unicode.rs`'s generated tables: a
+   vocabulary in, token ids out, pure. Gate: byte-equal ids on all 57
+   goldens, and zero mismatches against the live reference over 20,951
+   adversarial texts.
+3. **The weights ride — built 2026-09-09.** `include_bytes!` on the
+   15 MB f16 matrix, decoded **one row per lookup** rather than
+   unpacked at startup — an embed touches a few dozen of 29,528 rows,
+   so a process does not grow 60 MB resident to embed one sentence.
+   `smuni::embed::embed(&str) -> Vec<f32>` answers a unit vector, or
+   the zero vector for a text with nothing to say;
+   `smuni::embed::IDENTITY` is `potion-base-8M-f16`. The conversion
+   example reads safetensors with `serde_json` alone and reproduces all
+   three committed artifacts byte for byte. Gate: cosine ≥ 0.999 on all
+   57 goldens (measured ≥ 0.999999975), and a build with the network
+   cable pulled embeds on first launch.
 4. **Tier 3 wakes.** lanli's sweep embeds its text evidence (names,
    captions, seen text, the byte-leased documents) with the built-in
    model; vectors land in a `potion-base-8M-f16` sidecar; the cosine

@@ -55,6 +55,39 @@ export const KIND_GLYPH = {
 	other: "❔",
 }
 
+/** What a tile says when the kind table has nothing honest to say: the
+ * extension — the name a person calls the file by — lowercased, or `""`.
+ * The `other` glyph stays on the *chips*, where the word rides beside
+ * it; on the grid three thousand `❔` tiles read as three thousand
+ * errors, while `log`, `lock` and a quiet hue read as your machine's
+ * own files. */
+export const ext_word = (name) => /\.([a-z0-9]{1,8})$/i.exec(name ?? "")?.[1]?.toLowerCase() ?? ""
+
+/** What the room calls a record with no name of its own.
+ *
+ * A record gets its name from whatever filed it — the drop's filename,
+ * the tree leg a machine sent. Between the two there is a real gap: a
+ * folder's bytes cross first and its paths land at the end of the run,
+ * so mid-ingest a record honestly has no name yet. The room says that
+ * instead of drawing a blank slot, and never — ever — prints the word
+ * `undefined` at a person. */
+export const NAMELESS = "not named yet"
+
+/** A record's name for a label: what it's called, or the honest stand-in. */
+export const fact_label = (fact) => fact?.name || NAMELESS
+
+/** The hover line: what it's called, what it weighs, and — only when the
+ * room can't spell it — the head of its hash, which is the one handle a
+ * nameless record still answers to. */
+export const fact_title = (fact, pretty_size) => {
+	if (!fact) return ""
+	const lines = [fact_label(fact)]
+	const size = fact.size ? pretty_size?.(fact.size) : ""
+	if (size) lines.push(size)
+	if (!fact.name && fact.b3) lines.push(fact.b3.slice(0, 8))
+	return lines.join("\n")
+}
+
 /** The shelf's traffic light: keep, tuck, system. */
 export const SHELF_HUE = { keep: 150, tuck: 45, system: 0 }
 

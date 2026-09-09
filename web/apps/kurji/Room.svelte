@@ -60,6 +60,7 @@
 	} from "./store";
 	import { sweep, offer } from "./engine";
 	import { need_sets, ask_sets, cached } from "./snapshot";
+	import { KIND_GLYPH, ext_word, fact_label, fact_title } from "./lens";
 	import { sentence_of } from "./rail";
 	import { create_album, album_path } from "./albums";
 	import { thumb_href } from "./attic";
@@ -744,16 +745,6 @@
 	// The attic wing renders the machines' thumb door by content hash,
 	// with the glyph when there's no thumb to have (All :746–759).
 	const on_counter = (fact) => fact.arrival?.how === "drop" || !!fact.counted;
-	const T_GLYPH = {
-		image: "🖼️",
-		video: "🎬",
-		audio: "🎵",
-		document: "📄",
-		text: "📝",
-		archive: "📦",
-		code: "⌨️",
-		other: "❔",
-	};
 	/** Hashes whose thumb answered "nothing to show": keep the glyph. */
 	let no_thumb = new Set();
 	/** The cell's shape off the fact's own w/h — `aspect_of`'s clamps,
@@ -1015,17 +1006,29 @@
 								<img
 									class="t-thumb"
 									src={thumb_href({ blake3: item.fact.b3 })}
-									alt={item.fact.name}
-									title={item.fact.name}
+									alt={fact_label(item.fact)}
+									title={fact_title(item.fact, bytes_to_pretty)}
 									loading="lazy"
 									on:error={() =>
 										(no_thumb = new Set(no_thumb).add(item.fact.b3))}
 								/>
 							{:else}
-								<span class="t-glyph" aria-hidden="true">
-									{T_GLYPH[item.fact.kind] ?? "❔"}
-								</span>
-								<span class="t-name">{item.fact.name}</span>
+								<!-- `other` never wears the `❔` (the one table's rule,
+								     lens.js): the extension is what a person calls the
+								     file, and "file" is the honest floor -->
+								{#if item.fact.kind !== "other"}
+									<span class="t-glyph" aria-hidden="true">
+										{KIND_GLYPH[item.fact.kind] ?? KIND_GLYPH.other}
+									</span>
+								{:else}
+									<span class="t-glyph t-ext" aria-hidden="true">
+										{ext_word(item.fact.name) || "file"}
+									</span>
+								{/if}
+								<span class="t-name" class:t-unnamed={!item.fact.name}
+										title={fact_title(item.fact, bytes_to_pretty)}
+									>{fact_label(item.fact)}</span
+								>
 							{/if}
 							{#if biggest}
 								<span class="size-chip">{bytes_to_pretty(item.fact.size)}</span>
@@ -1257,6 +1260,12 @@
 		font-size: 2.2em;
 		background: var(--background-alt);
 	}
+	/* the extension in the glyph's slot — a word, so it speaks quieter */
+	.t-glyph.t-ext {
+		font-size: 1em;
+		letter-spacing: 0.04em;
+		color: var(--text-muted);
+	}
 	.t-name {
 		position: absolute;
 		left: 4px;
@@ -1268,7 +1277,12 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		pointer-events: none;
+	}
+	/* A record nothing has filed yet says so, quietly — it is a moment in
+	   an ingest, not an error to shout about. */
+	.t-unnamed {
+		opacity: 0.5;
+		font-style: italic;
 	}
 	.tip {
 		gap: 0.8em;

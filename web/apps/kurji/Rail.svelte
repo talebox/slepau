@@ -65,16 +65,13 @@
 		filter_min,
 		filter_name,
 		find_filter,
-		group_of,
 		inventory_line,
 		is_blank_membership,
-		layout_wire,
 		make_filter,
 		remove_folder,
 		remove_folder_out,
 		set_date_filter,
 		set_filter_min,
-		shape_of,
 		toggle_filter,
 		with_min,
 	} from "./views";
@@ -116,8 +113,13 @@
 	$: q = question?.q ?? "";
 	$: clock = question?.clock ?? "taken";
 	$: order = question?.order ?? "newest";
-	$: shape = shape_of(question?.layout);
-	$: group_label = group_of(question?.layout);
+	// The question speaks shape *words* (`store.js`'s `blank_question`,
+	// Room's `question_of`) — the wire's `{shape, name}` object exists
+	// only at the PATCH edge (`layout_wire`, Room's). Reading the word
+	// through `shape_of` here was the bug that pinned every question to
+	// "Group by a label".
+	$: shape = question?.layout ?? "flat";
+	$: group_label = question?.group ?? "";
 	$: strips = strips_from(sweep, offer, question, sel);
 	$: strip = Object.fromEntries(strips.map((s) => [s.key, s]));
 	$: sentence = sentence_of(membership, filter_label);
@@ -247,8 +249,11 @@
 		on_change({ ...question, membership: empty_membership(), q: "" });
 	}
 	const set_order = (v) => on_change({ ...question, order: v });
-	const set_shape = (v) => on_change({ ...question, layout: layout_wire(v, group_label) });
-	const set_group = (v) => on_change({ ...question, layout: layout_wire("group-by", v) });
+	// Shape words in, shape words out — leaving group-by lets go of the
+	// label, so a saved flat view and the question it asks stay one shape.
+	const set_shape = (v) =>
+		on_change({ ...question, layout: v, group: v === "group-by" ? group_label : "" });
+	const set_group = (v) => on_change({ ...question, layout: "group-by", group: v });
 
 	// ── the lens and the paint ───────────────────────────────────────────
 	$: words_lens = { type: rankable ? "strength" : "meaning" };
@@ -388,7 +393,6 @@
 				title={view ? "Rename this view" : "Name it to keep it on the shelf"}
 				on:change={(e) => on_save(e.target.value)}
 			/>
-			<span class="grow" />
 			<span class="save-word">{saving_word}</span>
 			<button class="edit lit" title="Close the builder" on:click={() => on_close()}>✎</button>
 		</div>
@@ -482,6 +486,14 @@
 					on_hover={(ch) => chip_hover(ch, type_css(c))}
 					on_out={chip_leave(words_lens)}
 				/>
+			{:else}
+				<!-- the slot holds still and says why it's empty — a fixed-height
+				     void reads as broken, a word reads as a room with room -->
+				<span class="vhint"
+					>{q
+						? "none of your words match — Enter keeps it anyway"
+						: "no occasions named yet — type to search every word"}</span
+				>
 			{/each}
 		</div>
 	</section>
@@ -576,7 +588,9 @@
 		<Detents
 			tuning={strip.places.tuning}
 			hover={hovered.places}
-			idle={`${count_word(strip.places.bar.total)} words on what you're holding`}
+			idle={strip.places.bar.words
+				? "hover a word to see its folders"
+				: "no place words yet — watch a folder and they grow"}
 			on_tune={tune}
 		/>
 		{#if strip.places.folders.length}
@@ -1150,6 +1164,18 @@
 		height: 6.4em;
 		align-content: start;
 		overflow: hidden;
+	}
+	/* the empty slot's one line — same height, quieter voice */
+	.vhint {
+		grid-column: 1 / -1;
+		align-self: start;
+		padding-top: 0.3em;
+		text-align: center;
+		color: var(--text-muted);
+		font-size: 0.78em;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.row.people {
 		grid-auto-rows: 1.85em;

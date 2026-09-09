@@ -14,6 +14,9 @@ import {
 	cell_style,
 	clock_ts,
 	date_css,
+	ext_word,
+	fact_label,
+	fact_title,
 	fmt_when,
 	kind_css,
 	on_counter,
@@ -114,6 +117,38 @@ test("the shelf's traffic light and the two tints", () => {
 	assert.deepEqual(SHELF_HUE, { keep: 150, tuck: 45, system: 0 })
 	assert.equal(TINT_BROWSE, 0.4)
 	assert.equal(TINT_BUILD, 0.85)
+})
+
+// An `other` tile never wears the `❔` — it says the extension (the name
+// a person calls the file by), or nothing at all and keeps its hue.
+test("ext_word: the extension lowercased, or nothing to say", () => {
+	assert.equal(ext_word("cargo.LOCK"), "lock")
+	assert.equal(ext_word("archive.tar.gz"), "gz", "the last leg is the word")
+	assert.equal(ext_word("Makefile"), "", "no extension, no claim")
+	assert.equal(ext_word("ends.with.dot."), "")
+	assert.equal(ext_word(undefined), "")
+	assert.equal(ext_word("x.veryverylongext"), "", "longer than an extension is a name")
+})
+
+test("a nameless record says so — the room never prints `undefined`", () => {
+	const named = fact("a", { name: "lake.jpg", size: 2048 })
+	const bare = fact("b", { name: "", size: 118 })
+	const pretty = (n) => `${n} bytes`
+
+	assert.equal(fact_label(named), "lake.jpg")
+	assert.equal(fact_label(bare), "not named yet")
+	assert.equal(fact_label(undefined), "not named yet", "even a missing row")
+
+	assert.equal(fact_title(named, pretty), "lake.jpg\n2048 bytes")
+	assert.equal(
+		fact_title(bare, pretty),
+		`not named yet\n118 bytes\n${"ab".repeat(32).slice(0, 8)}`,
+		"the hash's head is the one handle a nameless record answers to",
+	)
+	assert.equal(fact_title(undefined, pretty), "")
+
+	for (const t of [fact_title(named, pretty), fact_title(bare, pretty)])
+		assert.ok(!t.includes("undefined"), t)
 })
 
 // ── the ramps, endpoint by endpoint ───────────────────────────────────────

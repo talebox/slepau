@@ -520,9 +520,25 @@ export const kind_word = (k) => KIND_PLURAL[k] ?? k
  */
 export const inventory_line = (filter, count) => {
 	const n = count_word(count)
-	if (filter?.type === "kind") return `${n} ${KIND_PLURAL[filter.value] ?? filter.value}`
-	if (filter?.type === "arrival") return `${n} ${ARRIVAL_PLURAL[filter.value] ?? filter.value}`
-	return `${n} — ${filter_label(filter)}`
+	const name = filter_name(filter)
+	switch (filter?.type) {
+		case "kind":
+			return `${n} ${KIND_PLURAL[filter.value] ?? filter.value}`
+		case "arrival":
+			return `${n} ${ARRIVAL_PLURAL[filter.value] ?? filter.value}`
+		// The vocabulary rows speak like a person, not a wire dump —
+		// `1,030 — Label "home/screens"` on the head line read as debug
+		// output. A label says what things are *about*, a person is *with*
+		// you, an event is where they're *from*.
+		case "label":
+			return `${n} about “${name}”`
+		case "person":
+			return `${n} with ${name}`
+		case "event":
+			return `${n} from “${name}”`
+		default:
+			return `${n} — ${filter_label(filter)}`
+	}
 }
 
 /** `GET /kurji/views/{id}`'s `count`: `null`, not `0`, when a meaning

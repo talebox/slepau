@@ -106,7 +106,17 @@
 		cursor: default;
 		min-width: 4px;
 	}
+	/* nothing here yet — the slot holds its height (stillness) and wears
+	   a faint hatch, so an empty bar reads as "waiting", not "broken" */
 	.slab.empty {
 		flex: 1;
+		box-sizing: border-box;
+		border: 1px dashed color-mix(in srgb, var(--text-muted) 25%, transparent);
+		border-radius: 3px;
+		background: repeating-linear-gradient(
+			-45deg,
+			color-mix(in srgb, var(--text-muted) 8%, transparent) 0 3px,
+			transparent 3px 8px
+		);
 	}
 </style>

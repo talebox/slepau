@@ -38,6 +38,9 @@
 		TINT_BUILD,
 		cell_style,
 		clock_ts,
+		ext_word,
+		fact_label,
+		fact_title,
 		fmt_when,
 		on_counter,
 		span_of,
@@ -121,10 +124,7 @@
 	$: cap_of = (fact) => fmt_when(clock_ts(fact, clock, snap?.places));
 	const open_fact = (fact) => on_open?.(fact.id);
 
-	const title_of = (fact) => {
-		const size = bytes_to_pretty(fact.size);
-		return size ? `${fact.name}\n${size}` : fact.name;
-	};
+	const title_of = (fact) => fact_title(fact, bytes_to_pretty);
 
 	// ── the thumbnails: real pixels, honestly asked for ─────────────────
 	// On the counter, the four kinds the pre-warmed poster key serves ride
@@ -222,12 +222,16 @@
 								<img
 									class="thumb"
 									src="/kurji/blob/{fact.b3}/thumb"
-									alt={fact.name}
+									alt={fact_label(fact)}
 									loading="lazy"
 									on:error={() => thumbless(fact)}
 								/>
-							{:else}
+							{:else if fact.kind !== "other"}
 								<span class="glyph">{KIND_GLYPH[fact.kind] ?? KIND_GLYPH.other}</span>
+							{:else if ext_word(fact.name)}
+								<!-- `other` never wears the `❔`: the extension when the
+								     name has one, the kind's quiet hue when it doesn't -->
+								<span class="ext">{ext_word(fact.name)}</span>
 							{/if}
 						</div>
 						{#if lens || paint}<i class="wash" />{/if}
@@ -340,6 +344,17 @@
 	.glyph {
 		font-size: 0.9em;
 		opacity: 0.8;
+	}
+	/* the extension — what a person calls the file — in the tile's own
+	   quiet voice; it may clip, the tooltip carries the whole name */
+	.ext {
+		max-width: 100%;
+		padding: 0 2px;
+		overflow: hidden;
+		white-space: nowrap;
+		font-size: 9px;
+		letter-spacing: 0.02em;
+		color: var(--text-muted);
 	}
 	/* the lens's wash: over the picture, never instead of it — a photo
 	   you can't see is not a lens, it's a swatch */

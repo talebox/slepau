@@ -20,13 +20,17 @@ export const view_list$ = writable([])
 
 // ── the room's question (docs/room.md §1–§3) ───────────────────────────
 
-/** A blank question — the Library: everything you own, both wings. */
+/** A blank question — the Library: everything you own, both wings.
+ * `layout` is a shape *word* (`SHAPES`); `group` its label when the
+ * word is `group-by`. The wire's `{shape, name}` object exists only at
+ * the PATCH/create edge (`layout_wire`). */
 export const blank_question = () => ({
 	membership: empty_membership(),
 	q: "",
 	clock: "taken",
 	order: "newest",
 	layout: "flat",
+	group: "",
 })
 
 /** The one question the room is asking — `{membership, q, clock, order,

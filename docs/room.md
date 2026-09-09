@@ -57,7 +57,7 @@ debounced, on `media` resource pings and told writes):
 
 | door | serves | shape |
 |---|---|---|
-| `GET /kurji/facts/mine?after&limit` | every owned record's local facts | rows `{id, b3, name, kind, size, created, taken?{ts,confidence}, arrival?{how,batch?,path?}, counted, w?, h?, dur?}`, paged ~10k, `more` |
+| `GET /kurji/facts/mine?after&limit` | every owned record's local facts, bar the ones still crossing | rows `{id, b3, name, kind, size, created, taken?{ts,confidence}, arrival?{how,batch?,path?}, counted, w?, h?, dur?}`, paged ~10k, `more`, `arriving` |
 | `GET /kurji/facts/places?after&limit` | one tree walk, lazily (tree layout, machine strip, mtime clock, the resolve readout) | rows `{id, paths:[..], mtime?}`, paged |
 | `GET /lanli/marks` | the librarian's own scores, word-major | `{words: [{word, kind: label\|person\|event\|shelf, marks: [[id, score, told]]}], colours: [[id, anchor, purity]]}` — owner-scoped, floored at 0.01, scores 2 dp |
 
@@ -65,6 +65,23 @@ Sizes are known: 10 k records ≈ 1–3 MB facts + 0.7–1.5 MB marks raw, 5–1
 smaller compressed; the play room already swept 30 k records synchronously.
 First paint renders as pages land. Scale seam (≥100 k): move the sweep to a
 worker, then consider WASM/vectors — named, not built.
+
+**Still crossing sits out.** dacru sends a run's content first and its
+paths last (`docs/anchor.md` §ingest), so between the two an ingested
+record holds its bytes and nothing else — no place, and no name, because
+the name comes off the tree leg. There is nothing the room can say about
+such a row, and a real home ingest makes tens of thousands of them at
+once, which is a library of junk crowding out everything that did arrive.
+`facts/mine` leaves them out and says how many in `arriving` — the same
+total on every page, counted before the cursor, so a line drawn from it
+can't flicker while the snapshot pages. A record joins the moment its leg
+names it. A drop is never this (it carries its filename on the door), and
+neither is a record from before the arrival stamp — only an ingest names
+its content after the fact.
+
+This is the same idiom the door already had for a record that doesn't know
+its full hash yet: sit out until you can answer, rather than answer with
+nothing.
 
 **Honesty rule.** Local evaluation must equal the server's answer for
 everything it evaluates: same grammar (flat three groups + folders), same

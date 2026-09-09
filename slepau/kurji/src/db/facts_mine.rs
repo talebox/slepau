@@ -12,7 +12,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Arrival, DB, MediaId, facts::MAX_PAGE, taken::Taken, view::KindFacet};
+use super::{
+	Arrival, Arrived, DB, Media, MediaId, facts::MAX_PAGE, taken::Taken, view::KindFacet,
+};
 
 /// One owned record's local facts — everything the room's engine judges
 /// a local filter by (`docs/room.md` §2's `facts/mine` row).
@@ -57,6 +59,27 @@ pub struct MinePage {
 	pub rows: Vec<MineRow>,
 	/// Another page follows — ask again with `after` = the last `id` here.
 	pub more: bool,
+	/// Owned records still on their way in ([`still_arriving`]) — the same
+	/// total on every page, because it is counted before the cursor. The
+	/// room says one quiet line where it would otherwise draw tens of
+	/// thousands of rows that can't answer for themselves.
+	pub arriving: u64,
+}
+
+/// Bytes are here, the path isn't yet.
+///
+/// dacru sends a run's content first and its paths last (`docs/anchor.md`
+/// §ingest) — one `tree` call at the end of a root's walk. Between the
+/// two an ingested record has its bytes and nothing else: no place, and
+/// no name, because the name comes off the tree leg
+/// ([`crate::ingest::tree`]). There is nothing the room can say about
+/// such a row, and on a real home ingest there are tens of thousands of
+/// them at once, so it sits out — and joins the moment its leg names it.
+///
+/// A drop is never this: it carries its filename on the door. Only an
+/// ingest names its content after the fact.
+fn still_arriving(m: &Media) -> bool {
+	m.name.is_empty() && m.arrival.as_ref().is_some_and(|a| a.how == Arrived::Ingest)
 }
 
 /// Where one record lives (`docs/room.md` §2's `facts/places` row): the
@@ -86,7 +109,8 @@ impl DB {
 	/// One page of `owner`'s own records' facts, ascending by id, resumed
 	/// strictly past `after`. Records that don't know their full hash yet
 	/// sit out until the boot migration fills them in, like the
-	/// librarian's feed.
+	/// librarian's feed — and so do the ones still on their way in
+	/// ([`still_arriving`]), counted into `arriving` instead.
 	pub fn facts_mine_page(
 		&self,
 		owner: &str,
@@ -94,11 +118,17 @@ impl DB {
 		limit: usize,
 	) -> MinePage {
 		let limit = limit.clamp(1, MAX_PAGE);
+		let mut arriving = 0u64;
 		let mut rows: Vec<MineRow> = self
 			.owned(owner)
 			.iter()
 			.filter_map(|locked| {
 				let m = locked.read().unwrap();
+				// Before the cursor, so every page carries the same total
+				if still_arriving(&m) {
+					arriving += 1;
+					return None;
+				}
 				if after.is_some_and(|after| m.id <= after) {
 					return None;
 				}
@@ -123,7 +153,11 @@ impl DB {
 		rows.sort_by_key(|r| r.id);
 		let more = rows.len() > limit;
 		rows.truncate(limit);
-		MinePage { rows, more }
+		MinePage {
+			rows,
+			more,
+			arriving,
+		}
 	}
 
 	/// One page of where `owner`'s records live, ascending by id past

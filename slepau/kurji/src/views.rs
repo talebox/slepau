@@ -1513,6 +1513,99 @@ mod tests {
 		assert_eq!(err.status(), StatusCode::UNAUTHORIZED);
 	}
 
+	/// A run's bytes cross first and its paths last, so mid-ingest a record
+	/// has neither place nor name. Those sit out of the snapshot and are
+	/// counted instead — a real home ingest is tens of thousands of them at
+	/// once, and the room can say nothing about a single one. The moment a
+	/// tree leg names it, it joins.
+	#[tokio::test]
+	async fn a_record_still_crossing_sits_out_and_is_counted() {
+		let db = snapshot_db();
+		{
+			let mut w = db.write().unwrap();
+			for id in [4u64, 5u64] {
+				w.add(
+					crate::db::Media {
+						id: id.into(),
+						meta: crate::db::meta::FileMeta::from(&vec![id as u8]),
+						counted: false,
+						arrival: Some(crate::db::Arrival::ingested("r2")),
+						..Default::default()
+					},
+					"john".into(),
+				);
+			}
+		}
+		let ask = |after: Option<u64>, limit: Option<usize>| {
+			let db = db.clone();
+			async move {
+				let r = facts_mine(
+					Query(FactsMineQuery {
+						after: after.map(MediaId::from),
+						limit,
+					}),
+					Extension(db),
+					Extension(user("john")),
+				)
+				.await
+				.map(IntoResponse::into_response)
+				.unwrap();
+				body_json(r).await
+			}
+		};
+
+		let v = ask(None, None).await;
+		assert_eq!(
+			v["rows"].as_array().unwrap().len(),
+			2,
+			"the two that are placed, never the two still crossing: {v:#}"
+		);
+		assert_eq!(v["arriving"], json!(2), "…and they're said, not dropped");
+
+		// Counted before the cursor, so every page carries the same total —
+		// the room's line can't flicker as it pages.
+		let first = ask(None, Some(1)).await;
+		assert_eq!(first["arriving"], json!(2));
+		assert_eq!(first["more"], json!(true));
+		let rest = ask(Some(1), Some(1)).await;
+		assert_eq!(rest["arriving"], json!(2));
+
+		// The tree leg lands and names one: it joins on the next ask, and
+		// the count comes down with it.
+		db.write()
+			.unwrap()
+			.patch_with(4u64.into(), Some("landed.txt".into()), None, None, false)
+			.unwrap();
+		let v = ask(None, None).await;
+		let named: Vec<&str> = v["rows"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.map(|r| r["name"].as_str().unwrap_or_default())
+			.collect();
+		assert!(named.contains(&"landed.txt"), "{named:?}");
+		assert_eq!(v["arriving"], json!(1), "one still on its way");
+	}
+
+	/// A record from before the arrival stamp is not "still crossing" — it
+	/// has no name and never will have an ingest to wait for, and hiding it
+	/// would be losing it.
+	#[tokio::test]
+	async fn a_nameless_record_with_no_arrival_still_shows() {
+		let db = snapshot_db();
+		let r = facts_mine(
+			Query(FactsMineQuery::default()),
+			Extension(db),
+			Extension(user("bob")),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		let v = body_json(r).await;
+		assert_eq!(v["rows"].as_array().unwrap().len(), 1, "{v:#}");
+		assert_eq!(v["arriving"], json!(0));
+	}
+
 	/// `GET /facts/places`: only records the tree names, their paths and
 	/// the mtime clock in seconds — the same reading the `mtime` filter
 	/// answers by.

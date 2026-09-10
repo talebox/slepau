@@ -5,6 +5,14 @@
 //! lease), for a caption, tags, the people count, any readable text, a
 //! when-guess and what sort of picture it is.
 //!
+//! **Two contracts live here, and they are versioned apart.** A *look*
+//! is at a picture ([`LOOK_VERSION`]); a *read* is at a file's words —
+//! a track's transcript, a text's head ([`READ_VERSION`]). Splitting
+//! them is what keeps a reworded picture prompt from re-reading every
+//! document in the house, and a change to how words are read from
+//! re-looking at a single photo. What each key does *not* carry is
+//! named at [`READ_VERSION`], because the two answers differ.
+//!
 //! The honesty rules, same as the tiers before it:
 //!
 //! - **cached by content hash** — blake3([`LOOK_VERSION`] ‖ b3): the
@@ -87,16 +95,50 @@ pub fn reads_sound(kind: &str, heard: &str) -> bool {
 /// and sound, whose look is a read of its words.
 pub fn refills(kind: &str) -> bool { looks_at(kind) || kind == "audio" }
 
-/// The sound read's own contract version — its cache key's first half,
-/// apart from the picture look's, so a change to how words are read
-/// re-reads the tracks and never re-looks at a single photo.
-pub const SOUND_VERSION: &str = "lanli-look-sound-v1";
+/// The **read** contract's version — a read is at a file's words rather
+/// than its picture, and it is versioned apart from [`LOOK_VERSION`] so
+/// a reworded picture prompt never re-reads a word and a reworded read
+/// never re-looks at a photo.
+///
+/// The string is the one the sound read was minted under, and it stays:
+/// renaming a constant is free, renaming the *string* would re-key every
+/// transcript read in the house to buy nothing.
+///
+/// **What a read's key does not carry, deliberately.** A look's key is
+/// the content hash and nothing else, and there that is exact — the
+/// input *is* the picture, and a picture cannot change under its hash. A
+/// read's input is not: [`HEARD_PROMPT`] shows the file's name and the
+/// track's own tags beside the transcript, [`READ_PROMPT`] shows the
+/// name beside the head, and `crate::pass::READ_HEAD_BYTES` decides how
+/// much head there is. None of the three is in the key. So a rename
+/// never re-reads, a corrected ID3 tag never re-reads, and neither does
+/// a larger head.
+///
+/// That is the trade, taken on purpose: a rename is the commonest edit a
+/// library sees and the weakest evidence in the prompt, and keying on it
+/// would re-read a whole corpus every time somebody tidied their
+/// filenames, for a caption that comes back the same. Nothing re-reads
+/// on its own — a nudge only reorders spend, and a cached read is a hit
+/// however loudly it is asked for — so a bump here is the one lever, and
+/// it is meant to be pulled deliberately. Raising `READ_HEAD_BYTES` is
+/// the change that earns one.
+pub const READ_VERSION: &str = "lanli-look-sound-v1";
 
-/// The cache key of a content's look, by kind: the picture look's for
-/// anything with a picture or a head, the sound read's for audio.
+/// The cache key of a content's look, by kind: the read's for a track's
+/// words, the picture look's for anything with a picture or a head.
+///
+/// **A text's head is still keyed under [`LOOK_VERSION`] and should not
+/// be** — a head is words, so a reworded picture prompt re-reads every
+/// text in the house for nothing. What blocks the move is not here:
+/// `DB::look_of` reads a non-audio look back through [`input_hash`],
+/// which has no kind to route on, so routing `"text"` here would part
+/// the write key from the read key and every text caption would vanish.
+/// The move is one commit — `look_of`/`look_standing` calling this and a
+/// `standing_keys_of` beside it, then `"text"` joining the arm below —
+/// and it belongs to whoever holds `db/cache.rs`.
 pub fn key_of(kind: &str, b3: &str) -> String {
 	if kind == "audio" {
-		input_hash_versioned(SOUND_VERSION, b3)
+		input_hash_versioned(READ_VERSION, b3)
 	} else {
 		input_hash(b3)
 	}
@@ -192,8 +234,14 @@ pub fn request_body(model: &str, mime: &str, picture: &[u8]) -> Value {
 	})
 }
 
+/// A read of a text's head. Part of the contract [`READ_VERSION`] names
+/// — though the head this is shown alongside is still keyed under
+/// [`LOOK_VERSION`]; see [`key_of`].
 pub const READ_PROMPT: &str = "Read the head of this file and record what it is: the caption says what the file is in one plain sentence, tags say what it is about, kind is document.";
 
+/// A read of a track's words. Part of the contract [`READ_VERSION`]
+/// versions, together with the `file:`/`tagged:` lines
+/// [`request_body_heard`] wraps them in.
 pub const HEARD_PROMPT: &str = "These are the words heard in the first minute of an audio file. Record what the recording is: the caption says what it is in one plain sentence (a song and its singer if you know it, a voice memo, a hearing, a lecture, a podcast, a sound effect), tags say what it is about, kind is other.";
 
 /// The request for a read of sound — the same tool, the words a
@@ -449,6 +497,42 @@ mod tests {
 			input_hash(&b3),
 			crate::judge::input_hash(&b3),
 			"a look never collides with a judgment"
+		);
+	}
+
+	/// The split, pinned: a look and a read are two contracts, and a bump
+	/// to one must not touch what the other has already answered.
+	#[test]
+	fn a_read_and_a_look_are_versioned_apart() {
+		let b3 = "ab".repeat(32);
+		assert_ne!(READ_VERSION, LOOK_VERSION, "two contracts, two versions");
+		assert_ne!(
+			key_of("audio", &b3),
+			key_of("image", &b3),
+			"the same file's words and its picture are two questions"
+		);
+		assert_eq!(
+			key_of("audio", &b3),
+			input_hash_versioned(READ_VERSION, &b3),
+			"a read keys under the read's own version"
+		);
+		// A picture-prompt bump moves every look and no read…
+		assert_ne!(
+			input_hash_versioned("lanli-look-v99", &b3),
+			key_of("image", &b3)
+		);
+		assert_eq!(
+			input_hash_versioned(READ_VERSION, &b3),
+			key_of("audio", &b3),
+			"…which is the whole point of keeping them apart"
+		);
+		// …and the read's version is not one of the look's standing ones,
+		// so neither contract can ever borrow the other's answer
+		assert!(!PREVIOUS_VERSIONS.contains(&READ_VERSION));
+		assert!(!PREVIOUS_VERSIONS.contains(&LOOK_VERSION));
+		assert!(
+			!standing_hashes(&b3).contains(&key_of("audio", &b3)),
+			"a look never stands on a read"
 		);
 	}
 

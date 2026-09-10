@@ -1,14 +1,19 @@
 # dacru — the restructure: solid and fast
 
-> **Status: analysis complete, work not started.** Written 2026-09-09 from a
-> full audit of `dacru/` (~22k lines, 28 modules): six parallel line-by-line
-> reads (walk verbs / send pipeline / kurji room / mount core / tree room +
-> wire / CLI & daemon), cross-checked against each other, with every
-> high-severity finding re-verified against the source by hand. This document
-> is the single source for the effort — **do not re-analyze**; open the files
-> a phase names, confirm the cited anchors still hold, and build. Line
-> numbers are as of 2026-09-09 and drift as phases land; function names are
-> the durable anchors.
+> **Status: landed 2026-09-10.** Every wave is built, committed and green —
+> see § "What landed" at the foot of this document for the commits, the
+> corrections this plan needed, the findings the audit did not have, and what
+> was deliberately left. Line numbers below are as of 2026-09-09 and have
+> drifted; function names are the durable anchors, and several no longer
+> exist because the duplication they named is gone.
+>
+> Written 2026-09-09 from a full audit of `dacru/` (~22k lines, 28 modules):
+> six parallel line-by-line reads (walk verbs / send pipeline / kurji room /
+> mount core / tree room + wire / CLI & daemon), cross-checked against each
+> other, with every high-severity finding re-verified against the source by
+> hand. This document was the single source for the effort — the phases were
+> executed by parallel agent tracks with disjoint write sets, one commit per
+> track, against a ratified contract of the frozen interfaces below.
 
 The ask: dacru must be **solid** (no data loss, no lies, no wedged mounts)
 and **fast** (a mount that never stalls, verbs that scale to a real home
@@ -971,3 +976,176 @@ whole crate briefly — it's mechanical.)*
 Deliberately untouched: per-op fsync (P11 — the contract), the EBADF
 crawler rule (policy, kept), `hidden`'s twin pact (D12), macOS/Windows
 doors, the daemon's M4 scope, whole-home adoption (declined 2026-09-07).
+
+---
+
+## What landed — 2026-09-10
+
+Twelve tracks over five waves, one commit each, every track gated on
+`agent check` + `agent test dacru` + `agent fmt` and the four it-suites that
+drive dacru. Tests: **dacru 198 → 376** (340 lib + 36 bin), **client 189 → 222**
+(with `conn`), zero warnings, zero `.lock().unwrap()` left in production.
+
+| commit | track | what |
+|---|---|---|
+| `c52438cd` | 1a | client: `RetryPolicy` (retry-429), `client::media` streaming, conn doors, honest pins |
+| `ead1899b` | 1b | the leaf layer (paths/atomic/fmt/naming/session), R1, R19's login half |
+| `0c07bc03` | 1c | daemon: settle before apply, a quoted `ExecStart`, both nestings refused |
+| `a3018d6d` | 2b | takeout split; its wire half deleted for `client::media` |
+| `57103762` | 2c | the room core; canon + hosts adopt it |
+| `519deee2` | 2a | the verb spine (walk/manifest/receipt/hashing/git) + twelve fixes |
+| `4aa90f35` | 2d | the incremental projection; R9 closed |
+| `04992d16` | 3a | one queue, one drainer; R3 closed; kurji + facets adopt the core |
+| `394ccc11` | 3b | seven modules lib-side; the `mount_world` lane; status P12 + D14 |
+| `32bf2f51` | 4c | one answer taxonomy; the counter's patience per ask; `journal::pending_in` |
+| `f6c1eb3f` | 4a | fs.rs the dispatcher; paged readdir; `forget`; R21 teardown; R16 quotas |
+| `4bd3c85f` | 4b | the syncer sheds its wire; five real bugs stop flickering; R20 |
+| `5e40ab79` | 5c | the tail: the refused-push hole, the fd per read, the lock across a write |
+| `d266d1c3` | 5a | poison-proofing crate-wide; the D10/D11/D14/D15 tails |
+
+Two tracks the plan did not have: **4c** (the client-side work waves 2-3 handed
+off, including a regression wave 3 introduced) and **5c** (the items each track
+located precisely but could not reach, because the fix spanned files it did not
+own). Both were made from tracks' own handoff reports.
+
+### What a user notices (release-note material)
+
+**Things that used to go wrong and now don't.** A note born on this device no
+longer blinks out of its folder before the owner answers; a file you delete no
+longer comes back for a beat while the delete is on the wire; a note's filename
+no longer flips back and forth as edits arrive from another device; a remount can
+no longer silently swap which photo a clean name means; a big photo library no
+longer reads as an empty `kurji/`; a gigabyte landing in `kurji/` no longer stops
+the room answering `ls`; an edit made in the same second as the last one this
+mount saw is no longer missed across an offline window; a save the queue refuses
+no longer leaves that note quietly refusing the owner's updates forever; a photo
+the node timed out reading stays in the queue instead of disappearing; a dirty
+file whose name git quotes (a plain space is enough) is no longer silently
+dropped from both the bundle and the ingest; a secret in a preserved repo's
+uncommitted work stays home; and a panic no longer strands the mount.
+
+**Things that behave differently on purpose.** `dacru rm` refuses a path that
+isn't wearing the mount's badge (it used to delete anything you named while
+promising your node kept it 30 days). `dacru takeout` stops when your session
+runs out instead of grinding to the end collecting refusals, and carries `.cr3`,
+`.raw` and `.m2ts` now. `ingest` waits out a 429 instead of dying. Every folder
+verb refuses a folder inside your own mount or dacru's data dir. `watch`
+re-finds its walls every pass and writes nothing at all on a quiet pass. `adopt`
+re-checks for writers after the last `yes`. A tree op the node refuses disappears
+from the listing instead of haunting it until remount; an offline remount over a
+leftover queue says "still coming" rather than showing an empty tree. A login
+that can't name this device says so and exits 2. `dacru daemon` refuses and
+writes nothing where it used to half-succeed. `dacru restore` makes two more
+round trips and refuses to claim success if someone else wrote while it looked.
+`dacru status` no longer double-counts a save riding two queues, keeps a
+`cache.count` beside the cache, and can no longer rewrite a journal the mount is
+appending to. Both write queues are bounded, so a runaway queue is a visible
+ENOSPC. A reconnect sends queued photos at once instead of waiting out the dock's
+own backoff. Receipts are escaped, so parsers must unescape. **One remount after
+upgrade may re-assign kurji suffixes once** (R17), and the first watch pass
+re-marks `sent.txt` without re-sending anything.
+
+### Corrections this plan needed
+
+- **"Refresh the token on 401" is wrong.** An expired session is a **403** on
+  kurji's doors — auth resolves a run-out token to `public` and the drop door
+  says "Public isn't allowed to upload." 401 means only that the box could not
+  read the token at all. Any lane that "handles 401" needs the same reading.
+- **R22 is worse than audited.** `git status --porcelain` quotes a plain
+  **space**, so `my notes.txt` was silently lost from both the bundle and the
+  ingest — not just non-ASCII names.
+- **P7's "no `git_probe` without a Preserve" is wrong as written.** watch and
+  rehearse pass `preserve: None`, and the ladder *skips* a repo that has a
+  remote — so skipping the probe would ingest every remote-backed repo's whole
+  working tree. The intent (ask `git remote` first, stop there when there is no
+  upstream and no bundle to make) is what landed.
+- **The rooms' inherent `readdir`/`open`/`release` shims must not be deleted**
+  after fs.rs dispatches through the trait: they are the talebox it-suite's API
+  for driving a room without a kernel.
+- **`AutoUnmount` is not an option for R21.** fuser refuses it unless the acl is
+  not Owner — i.e. it demands `allow_other`, which would let every account on
+  the box read the user's notes. Signals are registered before the mount instead.
+- **The ack-clears-dirty recipe (increment on push, decrement on ack) would
+  reintroduce a worse bug.** The core's journal coalesces same-resource writes,
+  so N queued lines for one note produce **one** ack; decrementing once per ack
+  leaves the count at N-1 forever, and a note stuck dirty forever is exactly the
+  harm 5c's other fix removes. The right model decrements when a line is *handed
+  to the core*, plus a separate "the core holds one" flag, `is_dirty` being the
+  OR of the two — and it needs the count seeded from the outbox at boot. Left
+  for its own pass; see "Residuals".
+- **facets' "verbatim" doc claim was moot**: it inherits from hosts, whose
+  `read` also faults in. The strict EBADF rule is the dock's alone.
+
+### Findings the audit did not have (all found and fixed here)
+
+- **The full rebuild never reached a fixed point.** A leftover name was recorded
+  for a name another note already held, which reserved the stem, which suffixed
+  that note on the next event, which recorded the name back — so a note's
+  filename flipped back and forth as edits arrived from another device. Found by
+  keeping the old rebuild as a test oracle for the incremental one (2d).
+- **Which note kept a clean name depended on a hash seed**, so a remount could
+  answer differently (2d).
+- **408 was the only status the core's three answer-classifiers disagreed
+  about**; when the dock moved onto `client::media` in wave 3, a photo the node
+  timed out reading was dropped instead of retried (3a found, 4c fixed).
+- **A note born here blinked out of its folder.** `on_pending` read absence from
+  the core's pending list as the owner having answered — but the list cannot name
+  a write it has not been given yet, and the resync's dead sweep then treated the
+  note as deleted (3b found, 4b fixed).
+- **A delete in flight could be resurrected**, twice over: by an owner fetch
+  already in the air, and by a resync started after the unlink (3b/4b).
+- **A swept note stayed listed** for the whole length of a resync's refreshes.
+- **An edit made in the same wall-clock second was never re-asked** on reconnect
+  (`is_fresh` compares `modified`, so equality read as "nothing moved").
+- **A save the outbox refused left the note dirty for the life of the mount** —
+  readable, but turning away every one of the owner's updates, with nothing left
+  that could clear it. Wave 4's (correct) edge-triggered `on_pending` removed the
+  accident that had been papering over it (5c).
+- `outbox::push` mapped every non-`StorageFull` error to EIO, so a full queue
+  reached programs as an IO error (4c).
+- **`mount_` was failing 1-in-3 and the flake was two of these bugs**; it ran 16
+  consecutive times clean after 4b.
+
+### Residuals — known, named, not fixed
+
+- **The ack-clears-dirty hole**, narrowed: with commit→push atomic, an answer can
+  no longer land between the world's decision and the queued line. What remains
+  needs a note with two queued lines where the first is acked while the second is
+  stuck; in the single-device case it shows as a flicker, not a fork. The model
+  the fix needs is written down above.
+- **No keep-alive** (P6's other half): `conn::send_body` dials fresh with
+  `connection: close`, so takeout pays a handshake per file. Building it means a
+  real response-body parser (content-length *and* chunked) and a pooled stream —
+  the connection pool this effort declined to build on spec.
+- **blake3's `update_mmap_rayon`** not adopted: it needs `mmap`+`rayon` features
+  and memmap2 in the root manifest. The hash pass is already thread-parallel
+  across files; the per-file buffer widened to 256 KiB instead.
+- **The blob quota is honest, not exact.** Two processes that never feel pressure
+  can each land up to their own belief of the quota; the first eviction pass
+  trims the directory to the truth. Closing it needs a scan before every land
+  (too slow) or new shared on-disk state (rejected).
+- **A root listing truncated at the page wall still looks whole to the flat
+  room**: `counter::records()` drops `complete`. Closing it needs
+  `Landed::Records` to carry a `Listing` — courier plus room, not client.
+- **One `unreachable!` stands on the FUSE thread** by design: `DacruFs::room`'s
+  `Bit::Chunks | Bit::World` arm, a genuine `route()` invariant with a test
+  pinning it.
+- **No it-suite drives a dock birth against a real node**; the drop-door swap is
+  covered by an in-crate scripted door only.
+- **No kernel mount was exercised** by any track. The manual gate is in this
+  effort's final report and should be run before a release.
+
+### Chunk-side asks this effort raises
+
+- **An `at`-pinned restore door.** `POST /chunk/history/<id>/<n>` restores by
+  position, and a write landing between the client's read of the list and its
+  POST shifts every position — so the node puts back the version *next to* the
+  one the person picked, silently. dacru mitigates by comparing the step's words
+  before and the note's words after, which costs two round trips and can only
+  report the mix-up after it happened. The door that closes it takes the step's
+  `at` (or an opaque step id) and refuses when it no longer names that step.
+- **Carry the journal's op id on the tree write doors**, the way uploads already
+  carry `x-talebox-op`. A crash between the node's 200 and our own ack re-sends
+  `mkdir`/`link` on the next mount; blobs are content-addressed so the bytes are
+  free, but the *entry* is deduped only by the node's name-collision refusal.
+  That behavior is now pinned by a test (C3) rather than assumed.

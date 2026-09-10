@@ -57,7 +57,10 @@ Not a webview: the filesystem *is* the UI.
   login and gone at logout), `dacru status` (`--json` for a reader),
   `dacru logout` (forgets the token, journal untouched), `dacru pin <path>`
   (`--off` lets one go again), `dacru rm <path>` (the explicit delete
-  verb), `dacru takeout <dir>` (a Google Takeout moved into the gallery —
+  verb — it refuses any path that isn't wearing the mount's
+  `user.talebox.id` badge, since 2026-09-10; it used to `remove_file`
+  whatever you named while promising your node kept it 30 days),
+  `dacru takeout <dir>` (a Google Takeout moved into the gallery —
   albums as `X-Path`, the sidecars' dates on the told rung; promise 9's
   named migration), the three
   that walk it back — `dacru history`, `dacru undo`, `dacru restore`
@@ -605,6 +608,27 @@ persist in pool heads and `Heads::check_name` pins them to ASCII
 `[a-z0-9_]`, so it kept the old normalization as its own private
 `dataset_segment` and only refs went Unicode.) Tests: the examples above plus casing (`É`→`é`),
 run-collapsing, and macOS NFC/NFD normalization pinned one way (NFC).
+
+### Two more chunk-side asks — from the 2026-09-10 restructure
+
+Both are node-side doors dacru can only work around, not close. Written up in
+full in `docs/dacru_restructure.md` § "Chunk-side asks".
+
+**1. An `at`-pinned restore.** `POST /chunk/history/<id>/<n>` restores by
+*position*. A write landing between a client's read of the list and its POST
+shifts every position by one, so the node puts back the version next to the one
+the person picked and says nothing about it. `dacru restore` mitigates by reading
+that step's words first and comparing them with the note's words afterwards —
+two extra round trips, and it can still only report the mix-up after it has
+happened. The door that closes it takes the step's `at` (or an opaque step id)
+instead of its index, and refuses when it no longer names that step.
+
+**2. An op id on the tree write doors.** Uploads already carry `x-talebox-op`.
+The tree's `mkdir`/`link` doors don't, so a crash between the node's 200 and
+dacru's own journal ack re-sends the op on the next mount — blobs are
+content-addressed so the bytes are free, but the *entry* is deduped only by the
+node's name-collision refusal. dacru pins that tolerance with a test rather than
+assuming it; carrying the op id would make a replay one entry end to end.
 
 ## Milestones — each pays alone
 

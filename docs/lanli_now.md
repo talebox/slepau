@@ -92,7 +92,7 @@ views today.
 | # | seam | status | what is there |
 |---|---|---|---|
 | 1 | Shelves stand up on what is cached | **superseded** (`docs/kurji.md`) | never built; kurji's views (membership + layout + fence) are the one render layer now |
-| 2 | The judgment describes | **built** | `describe_group` (`judge.rs`), `JUDGE_VERSION` v4 (profile and rhythm evidence), v3 and v2 answers standing; the root-leave guard retired |
+| 2 | The judgment describes | **built** | `describe_group` (`judge.rs`), `JUDGE_VERSION` v5 (numbered listing rows — parts claim row spans, the reply capped at `REPLY_MAX_TOKENS`; v4's profile and rhythm evidence), v4–v2 answers standing; the root-leave guard retired |
 | 3 | Corrections land in place | **built** | `POST /correct` (`told.rs`, `ends.rs`) — a told with structure (`b3s \| group`, `date?`, `label?`, `person?`, `hand?`), the `/when` reader behind it, `DELETE /told/{id}` takes a correction back whole; `POST /resolve` answers kurji's views' meaning filters from the index, no model call |
 | 4 | The inbox dies | **built** | `/proposals*`, receipts, the DATES pass, the filing page and the home strip's want-counts are gone; kurji's `lanli:file` cap withdrawn |
 | 5 | The sorting table | **superseded** (`docs/kurji.md`) | never built; the view builder's own review surface takes its job |

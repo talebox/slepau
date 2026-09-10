@@ -808,6 +808,11 @@ pub fn derive_free(env: &PassEnv, db: &LockedAtomic<DB>, settled: bool) -> (u64,
 struct Candidate {
 	group: Group,
 	input: String,
+	/// The listing's names in row order ([`judge::listed_names`]) — what
+	/// a reply's row spans resolve against. Snapshotted beside `input`
+	/// under the same guard, so the listing the reply answers is the one
+	/// it was asked on.
+	names: Vec<String>,
 	key: B3,
 	/// Borrowed from an older prompt (the old directory answer, or a
 	/// judgment this group stood on before the rule re-asked).
@@ -940,6 +945,7 @@ async fn judge_pass(
 					queue.push(Candidate {
 						group: g.clone(),
 						input,
+						names: judge::listed_names(&db, g),
 						key,
 						standing,
 						nudged,
@@ -957,6 +963,7 @@ async fn judge_pass(
 			queue.push(Candidate {
 				group: g.clone(),
 				input,
+				names: judge::listed_names(&db, g),
 				key,
 				standing,
 				nudged,
@@ -1136,7 +1143,7 @@ async fn judge_pass(
 							let tokens = reply["usage"]["total_tokens"].as_u64().unwrap_or(0);
 							let judged = content
 								.ok_or("the reply had no content".to_string())
-								.and_then(|c| judge::parse_reply(&c));
+								.and_then(|text| judge::parse_reply(&text, &c.names));
 							match judged {
 								Ok(out) => {
 									let j = judge::judgment_of(&env.big_model, &out, tokens, now);
@@ -3931,9 +3938,11 @@ mod tests {
 		}
 
 		// The second drop is two things: told so, the model splits it, each
-		// part its own placard (a nudge alone re-asks nothing — the same
-		// input has the same answer; a told text is a new input)
-		*up.chat_reply.wlock() = r#"{"what": "a note and a photo", "shelf": "keep", "confidence": 0.8, "reason": "", "parts": [{"names": ["notes.txt"], "what": "a note", "shelf": "keep", "label": "notes"}, {"names": ["IMG_1.jpg"], "what": "a photo", "shelf": "keep", "when_guess": "1990s"}]}"#.into();
+		// part its own placard, claimed by row — the listing sorts by name,
+		// so IMG_1.jpg is row 1 and notes.txt row 2 (a nudge alone re-asks
+		// nothing — the same input has the same answer; a told text is a
+		// new input)
+		*up.chat_reply.wlock() = r#"{"what": "a note and a photo", "shelf": "keep", "confidence": 0.8, "reason": "", "parts": [{"rows": [2], "shelf": "keep", "label": "notes"}, {"rows": [1], "shelf": "keep"}]}"#.into();
 		let nudges = Nudges {
 			paths: vec!["drop/drop_two".into()],
 			b3s: vec![],
@@ -3958,7 +3967,6 @@ mod tests {
 				.iter()
 				.find(|p| p.names.iter().any(|n| n == "IMG_1.jpg"))
 				.unwrap();
-			assert_eq!(photo.when_guess.as_deref(), Some("1990s"));
 			assert!(photo.label.is_empty(), "an undated photo is never filed");
 			let facet = db.facet("anna", "label/notes").unwrap();
 			assert_eq!(facet["files"].as_array().unwrap().len(), 1);
@@ -4568,7 +4576,7 @@ mod tests {
 		let input = judge::canonical_input(&db, &g, parent.as_ref());
 		let older = judge::standing_hashes(&input);
 		let standing = older.first().expect("a version to stand under").clone();
-		let out = judge::parse_reply(GOOD).expect("the fixture parses");
+		let out = judge::parse_reply(GOOD, &[]).expect("the fixture parses");
 		db.remember(
 			standing.clone(),
 			judge::judgment_of("fake-big", &out, 0, 1000),
@@ -4661,7 +4669,7 @@ mod tests {
 		facts.insert(film.clone(), fact("video", "birthday.mp4", 900));
 		let mut db = DB::default();
 		db.absorb_sweep(facts, [("hosts/a/notes".to_string(), info.clone())].into());
-		let out = judge::parse_reply(GOOD).expect("the fixture parses");
+		let out = judge::parse_reply(GOOD, &[]).expect("the fixture parses");
 		let good = judge::judgment_of("fake-big", &out, 0, 1000);
 		let cooling = |why: &str| judgment::refusal("kurji", why, 1000);
 

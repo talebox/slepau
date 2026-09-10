@@ -261,7 +261,11 @@ sibling outcomes, the member listing to `LISTING_CAP` — plus, since
 2026-09-08), a `profile:` line per distinct thing an owning person has
 said about themselves and a `rhythm:` line, the group's own free mtime
 evidence (`crate::rhythm`); both are evidence, never an instruction,
-same as `told:`.
+same as `told:`. Since v5 (2026-09-10) the member listing is numbered
+and a part claims `rows` off it instead of echoing filenames, and the
+reply is capped (`REPLY_MAX_TOKENS`): one description costs hundreds
+of tokens, not thousands — what a household box at single-digit tok/s
+can answer inside the request clock at all.
 
 **Out** — the one tool, `describe_group`, `tool_choice: required`.
 It *describes*; it wants nothing:
@@ -272,16 +276,18 @@ shelf:        keep | tuck | system   — where the pile sits relative to the len
 label:        a topic fragment, optional — "finances/taxes", "trips/lake"
 event:        a name when the pile is one occasion, optional
 when_guess:   YYYY | YYYYs + confidence — renders as around-<era>, never applied
-parts:        this is several things: [{names, what, shelf, label?, event?,
-              when_guess?}] — one level, a member the parts don't name stays
-worth_a_look: members that outrank their pile: [{name, why}]
+parts:        this is several things: [{rows, shelf, label?, event?}] — one
+              level; a part claims the listing's numbered rows (4, or
+              [7, 31] inclusive), stored resolved to names; a row no part
+              claims stays covered by the description above
 confidence, reason
 ```
 
 The old verdicts map onto it, which is why seam 2 costs zero new
 calls once a group is fresh: `leave` → `system`, `tuck` → `tuck`,
 `file`'s label → `label`, `ask` → a low confidence and a `when_guess`
-rendered approximate, `split` → `parts`, flags → `worth_a_look`. A
+rendered approximate, `split` → `parts`, flags → `worth_a_look`
+(itself retired at v5, below). A
 group already judged under the old verdict shape keeps standing on
 that answer until the re-judgment rule fires — `JUDGE_VERSION` bumped,
 `PREVIOUS_VERSIONS` names the one it stood on — so the migration
@@ -289,8 +295,8 @@ itself spent nothing either.
 
 - **`system`** — build output, caches, fixtures, app internals: the
   pile drops out of the default lenses, covers its subtree, and its
-  children are still looked at, at low priority; a `worth_a_look`
-  outranks the cover (the wedding JPEG in a left `tmp/` surfaces).
+  children are still looked at, at low priority — the wedding JPEG in
+  a left `tmp/` still gets its look and still answers search.
   **The root-leave guard is retired**: it existed because `leave`
   silently unfiled a machine, and nothing files now, so nothing can
   unfile. A `system` near a machine's root is visible on the shelf,
@@ -301,9 +307,10 @@ itself spent nothing either.
   (`around-1999/`), in the timeline as a marked band at that era.
   Approximation is worn in the name, which is what keeps a wrong
   guess feeling like modesty instead of a lie.
-- **`worth_a_look`** — a highlight shelf, never a question: "7 files
-  under `old/tmp` look like photos of people." A person visits it or
-  doesn't.
+- **`worth_a_look` — retired at v5.** It was a highlight list nothing
+  ever read: no facet, no view, no door consumed it, so every reply
+  paid tokens for a field that landed nowhere. Dropped from the tool;
+  the highlight idea returns as its own seam if a view ever wants one.
 
 **Judgments are re-asked by rule, not by every new file** — the rule
 survives unchanged: a standing judgment covers new members until
@@ -777,7 +784,7 @@ by `tests/it/lanli.rs`:
    lanli-shaped directories (`system/`, `tucked/`, `around-<era>/`,
    `arrivals/`) never render — kurji's views (membership + layout +
    fence) are the one render layer, and lanli's meaning (label, event,
-   shelf, `when_guess`, `worth_a_look`) is the vocabulary they filter
+   shelf, `when_guess`) is the vocabulary they filter
    by. `GET /left` retired at seam 4 with the rest of the inbox; a
    `shelf: system` group is invisible to `label`/`event` facets but
    never to `kind`/`date` or search — never hidden, per the doctrine.

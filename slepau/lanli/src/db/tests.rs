@@ -530,3 +530,83 @@ fn labels_and_events_land_together_in_one_rebuild() {
 	assert!(!together.set_labels_events(labels, events));
 	assert_eq!(together.rebuilds(), before);
 }
+
+// ── P6: the sweep lands once ─────────────────────────────────────────
+
+fn dir_of(files: &[&str], subdirs: u64) -> DirInfo {
+	DirInfo {
+		files: files.iter().map(|s| s.to_string()).collect(),
+		subdirs,
+		..Default::default()
+	}
+}
+
+fn a_walk(a: &str, b: &str) -> BTreeMap<String, DirInfo> {
+	[
+		(String::new(), dir_of(&[], 1)),
+		("hosts".into(), dir_of(&[], 1)),
+		("hosts/laptop".into(), dir_of(&[], 1)),
+		("hosts/laptop/pics".into(), dir_of(&[a, b], 0)),
+	]
+	.into()
+}
+
+/// **P6's gate.** One landing where the sweep took three calls: the same
+/// facts, the same index, the same groups — and the groups derived once
+/// instead of twice, the throwaway derivation in the middle having been
+/// against the dirs this very sweep was about to replace.
+#[test]
+fn absorbing_a_sweep_lands_what_the_old_trio_landed_and_groups_once() {
+	let (a, b) = ("aa".repeat(32), "bb".repeat(32));
+	let derived = || -> BTreeMap<B3, Facts> {
+		[
+			(a.clone(), row("image", JULY4, "lake.jpg", "id_a", "anna")),
+			(b.clone(), row("text", JUNE13, "notes.txt", "id_b", "anna")),
+		]
+		.into()
+	};
+
+	// The old trio, as sweep.rs still calls it
+	let mut trio = DB::default();
+	let mut new = derived();
+	trio.fill_looks(&mut new);
+	let trio_changed = trio.replace_facts(new);
+	trio.set_dirs(a_walk(&a, &b));
+
+	// One landing
+	let mut once = DB::default();
+	let once_changed = once.absorb_sweep(derived(), a_walk(&a, &b));
+
+	assert_eq!(once_changed, trio_changed, "the same rows changed");
+	assert_eq!(once_changed, 2);
+	assert_eq!(once.facts, trio.facts);
+	assert_eq!(once.index, trio.index);
+	assert_eq!(
+		once.dirs.keys().collect::<Vec<_>>(),
+		trio.dirs.keys().collect::<Vec<_>>()
+	);
+	assert_eq!(
+		once.groups().keys().collect::<Vec<_>>(),
+		trio.groups().keys().collect::<Vec<_>>()
+	);
+	for (id, g) in once.groups() {
+		assert_eq!(g.members, trio.groups()[id].members, "{id}");
+		assert_eq!(g.owners, trio.groups()[id].owners, "{id}");
+	}
+	assert!(
+		!once.groups().is_empty(),
+		"the walk really did group something"
+	);
+
+	assert_eq!(trio.rebuilds(), 1);
+	assert_eq!(trio.regroups(), 2, "the old trio derived the groups twice");
+	assert_eq!(once.rebuilds(), 1);
+	assert_eq!(once.regroups(), 1, "one landing, one grouping");
+
+	// A sweep that found nothing new still lands its dirs, and still
+	// leaves the index alone — it derives from facts, not from the walk
+	let before = (once.rebuilds(), once.regroups());
+	assert_eq!(once.absorb_sweep(derived(), a_walk(&a, &b)), 0);
+	assert_eq!(once.rebuilds(), before.0, "nothing moved, nothing rebuilt");
+	assert_eq!(once.regroups(), before.1 + 1);
+}

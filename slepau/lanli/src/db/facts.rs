@@ -163,8 +163,22 @@ impl DB {
 	/// the table always equals the last sweep's derivation, so a deleted
 	/// savefile and a re-sweep can't disagree.
 	pub fn replace_facts(&mut self, new: BTreeMap<B3, Facts>) -> u64 {
+		let changed = self.facts_diff(&new);
+		if changed > 0 {
+			self.facts = new;
+			self.rebuild_index();
+			self.regroup();
+		}
+		changed
+	}
+
+	/// How many rows a derivation would write: the ones it says something
+	/// new about, plus the ones it no longer says at all. The count both
+	/// [`Self::replace_facts`] and [`DB::absorb_sweep`] answer with, in
+	/// one place so the two can never disagree about what "changed" is.
+	pub(super) fn facts_diff(&self, new: &BTreeMap<B3, Facts>) -> u64 {
 		let mut changed = 0;
-		for (b3, facts) in &new {
+		for (b3, facts) in new {
 			if self.facts.get(b3) != Some(facts) {
 				changed += 1;
 			}
@@ -174,11 +188,6 @@ impl DB {
 			.keys()
 			.filter(|b3| !new.contains_key(*b3))
 			.count() as u64;
-		if changed > 0 {
-			self.facts = new;
-			self.rebuild_index();
-			self.regroup();
-		}
 		changed
 	}
 

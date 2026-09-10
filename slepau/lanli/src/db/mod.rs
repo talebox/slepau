@@ -281,6 +281,41 @@ struct Churn {
 }
 
 impl DB {
+	/// Everything a finished sweep lands, in one write: fills the new
+	/// rows' borrowed looks from the cache, swaps facts and dirs together,
+	/// then rebuilds the index and re-derives the groups exactly once.
+	/// Answers how many rows changed, like [`Self::replace_facts`].
+	///
+	/// The three calls this replaces already ran under one write guard —
+	/// `fill_looks`, then `replace_facts` (rebuild + regroup), then
+	/// `set_dirs` (regroup again). The grouping in the middle was derived
+	/// against the *previous* sweep's dirs and thrown away before any door
+	/// could read it: a second walk of every group's members, paid for
+	/// nothing, with every reader on the box waiting behind it.
+	///
+	/// The index still only rebuilds when the facts actually moved — it
+	/// derives from facts, labels, events and clusters, and a sweep that
+	/// found nothing new moved none of them. The groups always re-derive:
+	/// the dirs landed.
+	pub fn absorb_sweep(
+		&mut self,
+		mut facts: BTreeMap<B3, Facts>,
+		dirs: BTreeMap<String, DirInfo>,
+	) -> u64 {
+		// What the model saw rides the facts, refilled from the cache on
+		// every derive — a dropped savefile and a re-sweep rebuild the
+		// captions
+		self.fill_looks(&mut facts);
+		let changed = self.facts_diff(&facts);
+		if changed > 0 {
+			self.facts = facts;
+			self.rebuild_index();
+		}
+		self.dirs = dirs;
+		self.regroup();
+		changed
+	}
+
 	/// Sound nobody has listened to yet, in the order it's worth hearing:
 	/// what a person spoke about first, the gallery before the attic,
 	/// newest first. Refusals still cooling off are the pass's to skip.

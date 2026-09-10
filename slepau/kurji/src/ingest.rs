@@ -2562,7 +2562,10 @@ mod tests {
 			.unwrap()
 			.rlock()
 			.id;
-		db.wlock().prewarm(&[asked_id]);
+		// The demand signal itself, through the door the socket's own
+		// pages send it from ([`crate::socket::prewarm_page`]) — never a
+		// second spelling of the same ask.
+		crate::socket::prewarm_page(&db, &[asked_id]);
 		assert_eq!(
 			db.rlock().tasks_len(),
 			2,

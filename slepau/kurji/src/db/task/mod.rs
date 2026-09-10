@@ -327,7 +327,7 @@ pub async fn conversion_service(
 
 	let cpus = num_cpus::get();
 	// Rung by `DB::queue` on every direct enqueue (media_get's wait path,
-	// stand-in upgrades, `DB::prewarm`'s demand signal) — the producers
+	// stand-in upgrades, `socket::prewarm_page`'s demand signal) — the producers
 	// that don't go through `task_rx`. The sleep below is only a backstop.
 	let wake = db.rlock().task_wake.clone();
 	let send_tasks = |db: &DB| {

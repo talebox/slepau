@@ -30,8 +30,10 @@ Status:
   ceiling at plan time, with the encoder's own backstop (MEDIA-6).
 - **2026-09-08** — `docs/kurji.md`'s seam 1: pre-warm retired from
   `DB::add` and boot (an upload or an ingest now mints zero conversions on
-  its own) and became purely demand-driven through `DB::prewarm`, called
-  by the gallery's paged view and, later, a mount's fault-in. The
+  its own) and became purely demand-driven through the paged view's own
+  pre-warm, called by the gallery's paged view and, later, a mount's
+  fault-in. (Spelled `DB::prewarm` until 2026-09-09; it is
+  `socket::prewarm_page` now — same signal, off the global write lock.) The
   `curated`/`kept` tier this section's "gallery" language assumed also
   retired from the record — `DB::on_the_counter` is the read now — with no
   change to what gets built or when a version is servable. The per-media
@@ -54,8 +56,8 @@ Status:
   `GET/PATCH/DELETE /kurji/views/{id}`, socket `views` (the list) and
   `views/{id}/paged` (members, `CursorQuery`'s cursor shape unchanged).
   Pre-warm still only follows a page actually rendered — a view's paged
-  read calls `DB::prewarm` on exactly the ids it answers, same discipline
-  as the gallery's own paging.
+  read pre-warms exactly the ids it answers, same discipline as the
+  gallery's own paging.
 - **2026-09-08** — `docs/kurji.md`'s seam 3: the fence gets its two
   verbs. `DB::fence_view` (`POST /kurji/views/{id}/fence
   {in: [id], out: [id]}`) — a drag-out always appends to `fence.out`,
@@ -832,10 +834,11 @@ qualifies — no task is even queued.
 
 **2026-09-08 — kurji seam 1: pre-warm turned demand-driven.** `DB::add` and
 boot's `From<DBData> for DB` no longer call this pass eagerly — an upload or
-an ingest mints **zero** conversions on its own. `DB::prewarm(&[MediaId])` is
-the only door: the gallery's paged socket view calls it with the ids of the
-page it just answered (background priority), and a mount's fault-in is the
-same signal from the other surface (`docs/kurji.md`, "the scheduling job —
+an ingest mints **zero** conversions on its own. `socket::prewarm_page` is
+the only door (`DB::prewarm` until 2026-09-09, when the hardening plan's P2
+took the pass off the global write lock): the gallery's paged socket view
+calls it with the ids of the page it just answered (background priority),
+and a mount's fault-in is the same signal from the other surface (`docs/kurji.md`, "the scheduling job —
 survives, keyed by demand instead"). Every "pre-warmed" reference below still
 describes *what* gets built — `initial_versions`' key set is unchanged — just
 not *when* anymore.

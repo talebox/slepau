@@ -1193,6 +1193,55 @@ lazy_static! {
 const NO_LANLI: &str = "Meaning filters (label, person, event, text) need lanli, and \
                         this box has none configured.";
 
+#[cfg(test)]
+thread_local! {
+	/// The librarian **this thread** is pretending to have — the one seam
+	/// a test can answer a meaning filter through, read by both doors
+	/// below ([`lanli_resolve`] for the REST half, [`lanli_resolve_now`]
+	/// for the socket's).
+	///
+	/// Faking a librarian any other way means a real listener plus
+	/// `KURJI_LANLI_URL`, and that is process-global state in a binary
+	/// whose other tests are asserting this box has *no* librarian
+	/// (`socket::tests::a_view_needing_a_down_lanli_answers_honestly_incomplete`,
+	/// `views::tests::views_get_members_are_honestly_absent_when_meaning_cant_resolve`)
+	/// — one `set_var` and they start passing against somebody else's
+	/// fake. A thread-local can't reach them: it is set on the test's own
+	/// thread, read on that same thread by both entry points, and gone
+	/// when the guard drops.
+	///
+	/// It stands in at the *transport* and nowhere else, so everything
+	/// under it stays real: [`answered`]'s floors, the owner's own corpus,
+	/// the fence, the page.
+	static FAKE_LANLI: std::cell::RefCell<Option<MeaningAnswers>> =
+		const { std::cell::RefCell::new(None) };
+}
+
+/// Answers every meaning ask on this thread with `answers` until the
+/// guard drops. Membership only — `closest`'s rank ([`lanli_closest`])
+/// still wants a real librarian.
+#[cfg(test)]
+pub(crate) fn fake_lanli(answers: MeaningAnswers) -> FakeLanli {
+	FAKE_LANLI.with(|f| *f.borrow_mut() = Some(answers));
+	FakeLanli
+}
+
+/// [`fake_lanli`]'s guard: the pretence lasts exactly as long as this
+/// does, so a test can't leak a librarian into the one that runs after it
+/// on the same thread.
+#[cfg(test)]
+pub(crate) struct FakeLanli;
+#[cfg(test)]
+impl Drop for FakeLanli {
+	fn drop(&mut self) { FAKE_LANLI.with(|f| *f.borrow_mut() = None); }
+}
+
+/// What the fake would say, if this thread has one. A filter it holds no
+/// answer for is left out, so [`answered`] still draws the honest-absent
+/// line over it rather than reading it as an empty set.
+#[cfg(test)]
+fn faked_lanli() -> Option<MeaningAnswers> { FAKE_LANLI.with(|f| f.borrow().clone()) }
+
 /// The real ask: **one** `POST {lanli}/members {filters: […]} → {sets:
 /// [[[id, score], …], …]}` — one scored set per requested filter, in
 /// request order, never merged. One request for a whole membership, and
@@ -1223,6 +1272,12 @@ pub async fn lanli_resolve(
 ) -> Result<MeaningAnswers, String> {
 	if filters.is_empty() {
 		return Ok(Vec::new());
+	}
+	// A librarian this thread is pretending to have ([`fake_lanli`]),
+	// answered before the URL is even looked up.
+	#[cfg(test)]
+	if let Some(answers) = faked_lanli() {
+		return Ok(answers);
 	}
 	let Some(base) = lanli_url() else {
 		return Err(NO_LANLI.into());
@@ -1448,6 +1503,13 @@ pub fn lanli_resolve_now(
 ) -> Result<MeaningAnswers, String> {
 	if filters.is_empty() {
 		return Ok(Vec::new());
+	}
+	// Asked *here*, on the caller's own thread: [`ask_now`] runs the
+	// future on a thread of its own wherever there is no multi-thread
+	// runtime to lend, and a thread-local doesn't travel.
+	#[cfg(test)]
+	if let Some(answers) = faked_lanli() {
+		return Ok(answers);
 	}
 	ask_now(lanli_resolve(token, filters))
 }
@@ -3036,8 +3098,12 @@ impl DB {
 		let view = self
 			.get_view(id, owner)
 			.ok_or_else(|| "No view like that — it may have been deleted.".to_string())?;
-		let owned: BTreeSet<MediaId> =
-			self.owned(owner).iter().map(|m| m.rlock().id).collect();
+		// The owner's ids off the cursor index (wave 0a), never rebuilt:
+		// this is a membership question, and the index is the answer to it
+		// — `owned()` upgraded every weak ref and took every record's lock
+		// to hand back ids it already holds. `None` is someone who owns
+		// nothing, which refuses every drop, exactly as an empty set did.
+		let owned = self.owner_ids(owner);
 		let refuse = |id: MediaId, why: &str| {
 			Err(Refusal {
 				id,
@@ -3065,7 +3131,7 @@ impl DB {
 		let drops = asked
 			.into_iter()
 			.map(|mid| {
-				if !owned.contains(&mid) {
+				if !owned.is_some_and(|ids| ids.contains(&mid)) {
 					return refuse(mid, "That's not yours to add.");
 				}
 				let Some(media) = self.get(mid) else {

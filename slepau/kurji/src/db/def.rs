@@ -218,8 +218,13 @@ impl DB {
 	/// final answer, so nothing caches it for a year), otherwise the
 	/// caller is told to queue the real thing.
 	fn build_or_standin(&self, _ref: VersionReference) -> ReadResolved {
+		// The row rides along everywhere but here: a stand-in served from
+		// this door always carries an `x-upgrade-eta`, and nginx drops that
+		// header across an internal redirect — so `ends.rs` never offloads
+		// one, and the type it would have saved an open on is a type it
+		// reads off the bytes it is streaming anyway.
 		match self.standin_path(&_ref) {
-			Some(path) => {
+			Some((path, _meta)) => {
 				let eta = self.build_eta(_ref.id, &_ref.version);
 				// The reference rides along: serving a rung is only half the
 				// answer, and the caller can't rebuild this key from its own
@@ -396,8 +401,11 @@ impl DB {
 	/// [`ReadResolved::Serve`] carries it for the logged-in door: the type
 	/// the encoder (or the upload's probe) wrote down, so an X-Accel
 	/// offload never has to open the file and sniff its first bytes (the
-	/// plan's P15). `None` only where no row here answers for the path — an
-	/// *artifact* stand-in, which is some other key's row.
+	/// plan's P15). Every answer this door gives carries one now — an
+	/// *artifact* stand-in included, since [`DB::standin_path`] hands back
+	/// the row it read the count off ([`Option`] because the caller's field
+	/// is one; a row from before types were kept still types as nothing,
+	/// and nothing is what the door sniffs on).
 	pub fn public_version_path(
 		&self,
 		id: MediaId,
@@ -426,12 +434,13 @@ impl DB {
 			// The one branch that matters: not built, and we won't build it.
 			// A rung that already exists still beats the heavyweight original
 			Resolved::Build(_ref) => Ok(match self.standin_path(&_ref) {
-				// The ladder handed back the original itself (a web-safe raster
-				// standing in for its own conversion): that path's row is the
-				// one already in hand. An *artifact* stand-in belongs to
-				// another key, whose row this call never read — it sniffs.
-				Some(path) if path == original => (path, false, Some(original_meta)),
-				Some(path) => (path, false, None),
+				// Whatever the ladder handed back is typed by the row that
+				// answered for it — the record's own when the original stands
+				// in for its own conversion, the artifact's when it is some
+				// other key's file. The share-link tier is exactly the traffic
+				// the X-Accel offload exists for, and this is the last case
+				// that used to make it reopen and sniff (the plan's P15).
+				Some((path, meta)) => (path, false, Some(meta)),
 				None => (original, false, Some(original_meta)),
 			}),
 		}
@@ -440,9 +449,21 @@ impl DB {
 	/// The best already-built stand-in for a queued version, or `None` when
 	/// the item is genuinely cold — see [`plan::standin`] for what qualifies.
 	///
+	/// **The path comes with the row that answered for it**, the way
+	/// [`DB::resolve_key`] hands one back: the stand-in's own
+	/// [`meta::FileMeta`] for an artifact, the record's for the original,
+	/// so a door that offloads to nginx never opens the file to guess its
+	/// type (the hardening plan's P15). A key whose row went missing —
+	/// a file in the cache dir nothing has a row for — types as
+	/// `FileMeta::default()`, whose empty mime is the caller's cue to
+	/// sniff, exactly as `resolve_key` does with the same case.
+	///
 	/// `&self` on purpose: serving a stand-in must never schedule work. The
 	/// caller decides whether the real build gets queued behind it.
-	pub fn standin_path(&self, _ref: &VersionReference) -> Option<PathBuf> {
+	pub fn standin_path(
+		&self,
+		_ref: &VersionReference,
+	) -> Option<(PathBuf, super::meta::FileMeta)> {
 		let media = self.get(_ref.id)?;
 		let request = _ref.version.to_version().ok()?;
 		let standin = {
@@ -461,15 +482,24 @@ impl DB {
 		// Serving it is usage: keep the eviction ledger honest. In memory
 		// only — the row's write-through rides the [`HitLog`] flusher now,
 		// so a hit never opens a redb transaction under the DB's read guard
-		// (the hardening plan's P2/R5).
-		if let plan::Standin::Artifact(key) = &standin {
-			if let Some(info) = media.wlock().versions.get_mut(key) {
-				info.count += 1;
-				info.last_hit = get_secs();
-			}
-			self.hits.mark(_ref.id);
-		}
-		Some(path)
+		// (the hardening plan's P2/R5). The row's type is read here, in the
+		// same guard as the bump, since it is the same row.
+		let meta = match &standin {
+			plan::Standin::Artifact(key) => {
+				let meta = match media.wlock().versions.get_mut(key) {
+					Some(info) => {
+						info.count += 1;
+						info.last_hit = get_secs();
+						info.meta.clone()
+					},
+					None => Default::default(),
+				};
+				self.hits.mark(_ref.id);
+				meta
+			},
+			plan::Standin::Original => media.rlock().meta.clone(),
+		};
+		Some((path, meta))
 	}
 
 	/// Roughly how long a cold build of `version` will take, for the long-build
@@ -564,46 +594,6 @@ impl DB {
 		}
 	}
 
-	/// This media's own policy-driven versions ([`INITIAL_VERSIONS`]),
-	/// queued at background priority if they aren't already servable.
-	/// Never called at birth or at boot anymore (`docs/kurji.md`,
-	/// "the scheduling job — survives, keyed by demand instead") — only
-	/// [`DB::prewarm`], on a view's or a mount's say-so.
-	fn _prewarm_one(&mut self, media: &LockedAtomic<Media>) {
-		let id = media.rlock().id;
-
-		// Which criteria apply is decided up front, with the read guard scoped
-		// to that decision: `version_path` takes the media's *write* lock to
-		// bump counts, and std locks aren't reentrant.
-		let wanted = {
-			let m = media.rlock();
-			INITIAL_VERSIONS
-				.iter()
-				.filter(|(criteria, _)| criteria.matches(&m))
-				.flat_map(|(_, queries)| queries.iter().map(|q| q.version.clone()))
-				.collect::<Vec<_>>()
-		};
-
-		for version in wanted {
-			// If the version isn't readily servable
-			if let VersionPath::Queue(_ref) = self.version_path((id, version).into()) {
-				self.queue((0, _ref).into())
-			}
-		}
-	}
-	/// The demand signal (`docs/kurji.md`'s seam 1 gate): a view's page or
-	/// a mount's fault-in asks for these ids' derivables, queued at
-	/// background priority — below a live viewer's own wait, above
-	/// nothing. Never at add, never at boot, and never gated on
-	/// [`DB::on_the_counter`]: whoever calls this already decided what's
-	/// worth warming (the gallery's page, a rendered view, a mount's
-	/// `open()`). An id nobody holds anymore is skipped, not an error.
-	pub fn prewarm(&mut self, ids: &[MediaId]) {
-		let medias: Vec<_> = ids.iter().filter_map(|id| self.get(*id)).collect();
-		for m in &medias {
-			self._prewarm_one(m);
-		}
-	}
 	pub fn get(&self, id: MediaId) -> Option<LockedAtomic<Media>> {
 		self.media.get(&id).map(|v| v.to_owned())
 	}
@@ -784,8 +774,8 @@ impl DB {
 	/// hand"): sets [`Media::counted`], one of the two facts
 	/// [`DB::on_the_counter`] checks. Zero bytes move either way, and
 	/// nothing here schedules a build anymore — warmth follows demand
-	/// ([`DB::prewarm`]), not this flag. `shared` is a fact of its own and
-	/// never moves with it.
+	/// ([`crate::socket::prewarm_page`]), not this flag. `shared` is a fact
+	/// of its own and never moves with it.
 	///
 	/// **The fence's write-time half of the promotion, too** (`docs/
 	/// kurji.md`'s write-semantics table): every current owner's "added by
@@ -1170,13 +1160,21 @@ impl DB {
 		}
 	}
 
-	/// Every owner of every record, one scan — the backfill's batch helper
+	/// Every owner of every record, one pass — the backfill's batch helper
 	/// (a per-record scan would be quadratic).
+	///
+	/// The cursor index turned inside out ([`DB::owner_ids`]), never
+	/// `by_owner` walked: this used to upgrade a weak ref and take a
+	/// record's read lock for every (owner, record) pair on the box, to
+	/// learn ids the index already had. The locks were the cheap half of
+	/// the argument — the real one is that a scan which can disagree with
+	/// an index is a race waiting for a reader. An id whose record is gone
+	/// stays out, so the answer means exactly what it always did.
 	pub(crate) fn owners_map(&self) -> HashMap<MediaId, Vec<String>> {
 		let mut map: HashMap<MediaId, Vec<String>> = Default::default();
-		for (owner, medias) in &self.by_owner {
-			for m in medias.iter().filter_map(|w| w.upgrade()) {
-				map.entry(m.rlock().id).or_default().push(owner.clone());
+		for (owner, ids) in &self.owner_ids {
+			for id in ids.iter().filter(|id| self.media.contains_key(id)) {
+				map.entry(*id).or_default().push(owner.clone());
 			}
 		}
 		map
@@ -2740,8 +2738,9 @@ impl From<DBData> for DB {
 		}
 
 		// No pre-warm at load anymore (`docs/kurji.md`'s seam 1: conversion
-		// is demand-driven) — a boot mints zero conversions; `DB::prewarm`
-		// is the only door that queues one, on a view's or a mount's say-so.
+		// is demand-driven) — a boot mints zero conversions;
+		// `socket::prewarm_page` is the only door that queues one, on a
+		// view's or a mount's say-so.
 		Self {
 			allow_public_post: data.allow_public_post,
 			media,
@@ -3901,7 +3900,12 @@ mod test {
 			matches!(db.version_path(want.clone()), VersionPath::Queue(_)),
 			"the 2000 must still be a real build — stand-ins are not answers"
 		);
-		assert_eq!(db.standin_path(&want), Some(path.clone()));
+		let (served, meta) = db.standin_path(&want).expect("the built rung stands in");
+		assert_eq!(served, path);
+		assert_eq!(
+			meta._type, "image/webp",
+			"the rung's own row types it, so no door has to open the file"
+		);
 		let count = db
 			.get(id)
 			.unwrap()
@@ -3915,7 +3919,7 @@ mod test {
 		// A rung whose file is gone isn't a stand-in (and the original isn't
 		// on disk in this test either)
 		std::fs::remove_file(&path).ok();
-		assert_eq!(db.standin_path(&want), None);
+		assert!(db.standin_path(&want).is_none());
 	}
 
 	#[test]
@@ -4645,6 +4649,67 @@ mod test {
 			Err(DbError::NotFound)
 		));
 		assert_eq!(db.tasks_len(), queued);
+
+		std::fs::remove_file(&path).ok();
+	}
+
+	/// The share-link tier is exactly the traffic the X-Accel offload
+	/// exists for, and a *stand-in* is the case that used to slip through
+	/// it: the ladder answers with some other key's file, so the row this
+	/// call already read is the wrong one and the door reopened the file
+	/// to sniff it. The rung answers for itself now (the plan's P15).
+	#[test]
+	fn a_public_stand_in_carries_the_row_that_answered_for_it() {
+		test_env::init();
+		use crate::db::probe::Probe;
+		let mut db = DB::default();
+		let mut meta = FileMeta::from(&vec![41u8, 42]);
+		meta._type = "image/png".into();
+		meta.probe = Some(Probe {
+			width: Some(4000),
+			height: Some(4000),
+			kind: SourceKind::Raster,
+			..Default::default()
+		});
+		let id = db
+			.add(
+				Media {
+					id: 41u64.into(),
+					meta,
+					..Default::default()
+				},
+				"alice".into(),
+			)
+			.rlock()
+			.id;
+
+		// The small rung exists; the big one the visitor asks for doesn't
+		let rung = VersionString::from("max=500_2&type=image/webp");
+		{
+			let media = db.get(id).unwrap();
+			let mut media = media.wlock();
+			let info = media.versions.entry(rung.clone()).or_default();
+			info.meta._type = "image/webp".into();
+			info.meta.probe = Some(Probe {
+				width: Some(500),
+				height: Some(500),
+				kind: SourceKind::Raster,
+				..Default::default()
+			});
+		}
+		let path = VersionReference::from((id, rung.clone())).path_out();
+		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+		std::fs::write(&path, b"rung").unwrap();
+
+		let asked = VersionString::from("max=2000_2&type=image/webp");
+		let (served, is_final, meta) = db.public_version_path(id, &asked).unwrap();
+		assert_eq!(served, path, "the built rung stands in for the ask");
+		assert!(!is_final, "a stand-in is never the last word");
+		assert_eq!(
+			meta.map(|m| m._type),
+			Some("image/webp".to_string()),
+			"the rung's own row types it — no reopen, no sniff"
+		);
 
 		std::fs::remove_file(&path).ok();
 	}

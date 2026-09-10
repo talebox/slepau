@@ -283,6 +283,22 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 /// eviction reads, losing a few costs at most one artifact evicted a
 /// little early, and the alternative was an fsync-lane convoy per
 /// thumbnail.
+///
+/// **There is deliberately no drain before a seal or a checkpoint**, and
+/// the reason is worth writing down so nobody re-derives it:
+///
+/// - What lags is the hint and only the hint. The set is marked exactly
+///   where `count`/`last_hit` move ([`db::HitLog`], `DB::resolve_key` and
+///   `DB::standin_path` — the only two markers there are), so a checkpoint
+///   that runs mid-window is never missing a record's content or its
+///   existence; every other write already went down its own durable path.
+/// - A checkpoint that misses up to five seconds of hint bumps costs a
+///   slightly stale eviction order after a restore — a warm artifact
+///   looking a little colder than it was — and nothing else.
+/// - Wiring it would mean handing `common::init::backup`'s
+///   `spine_backup_service` a kurji DB handle it has no other use for,
+///   which couples a service every slepau shares to one slepau's cache
+///   bookkeeping. Too much rope for a hint.
 async fn hit_flusher(
 	db: Arc<RwLock<db::DB>>,
 	hits: db::HitLog,

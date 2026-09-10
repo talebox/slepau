@@ -14,10 +14,16 @@
 //! it: per-dataset consistent, never transactional — a reference can
 //! dangle for a debounce, and that is the named, bounded cost.
 
-use std::collections::{BTreeSet, HashMap};
+use std::{
+	collections::{BTreeSet, HashMap},
+	sync::RwLock,
+};
 
 use common::{
-	conf::Conf, proquint::Quintable, socket::ResourceMessage, utils::LockedAtomic,
+	conf::Conf,
+	proquint::Quintable,
+	socket::ResourceMessage,
+	utils::{LockRecover, LockedAtomic, get_secs},
 };
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
 use lazy_static::lazy_static;
@@ -68,6 +74,87 @@ fn kurji_url() -> Option<String> {
 			.map(|v| format!("http://{}", v.replace("0.0.0.0", "127.0.0.1")))
 	})
 }
+
+/// No kurji on this box, so there is no registry to keep. A legitimate
+/// configuration — and the reason the row below exists.
+const OFF_NO_KURJI: &str = "no kurji here";
+/// A `KURJI_URL` that isn't a URL: somebody meant to wire this and didn't.
+const OFF_BAD_URL: &str = "KURJI_URL isn't a URL";
+/// Before the reconciler's first poll. Microseconds, but never a lie.
+const OFF_STARTING: &str = "starting";
+
+/// What chunk can honestly say about the registry it feeds.
+///
+/// Served by chunk's `status:read`-gated door
+/// ([`crate::ends::status_get`]), and this is the whole point of it: the
+/// registry being **off is a legitimate configuration** — a box with no
+/// kurji has no registry to keep — but off and *mis-wired* look identical
+/// from the outside, and the boot warn that told them apart scrolled past
+/// hours ago. A warn is something that was said once; this is something a
+/// person can ask (the hardening plan's S9).
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct ClaimsStatus {
+	/// Whether this box states note references to media at all. `false`
+	/// means delete-safety and reference GC are off **here** — kurji will
+	/// happily lose a file a note still shows.
+	pub on: bool,
+	/// Why it isn't, when it isn't: the same reason the boot log gives.
+	/// `None` while the reconciler is running.
+	pub off: Option<&'static str>,
+	/// Set while statements aren't landing. The registry is on, kurji
+	/// isn't taking what this box says, and the two are drifting apart —
+	/// a different illness from being off, and it needs a different fix.
+	pub failing: bool,
+	/// When kurji last took a statement from this box, epoch seconds.
+	/// `None` means none has landed since boot.
+	pub stated_at: Option<u64>,
+	/// How many notes referenced media at that statement.
+	pub notes: usize,
+}
+
+impl ClaimsStatus {
+	/// The row for a box that isn't keeping a registry, and why.
+	fn off(why: &'static str) -> Self {
+		Self {
+			on: false,
+			off: Some(why),
+			failing: false,
+			stated_at: None,
+			notes: 0,
+		}
+	}
+}
+
+impl Default for ClaimsStatus {
+	fn default() -> Self { Self::off(OFF_STARTING) }
+}
+
+lazy_static! {
+	/// The standing answer. One writer — the reconciler — and as many
+	/// readers as ask the door.
+	static ref STATUS: RwLock<ClaimsStatus> = RwLock::new(ClaimsStatus::default());
+}
+
+/// The registry's standing answer, for [`crate::ends::status_get`].
+pub fn status() -> ClaimsStatus { STATUS.rlock().clone() }
+
+/// The reconciler is up and has somewhere to state to.
+fn running() {
+	let mut status = STATUS.wlock();
+	status.on = true;
+	status.off = None;
+}
+
+/// A statement kurji took: `notes` notes reference media as of now.
+fn stated(notes: usize) {
+	let mut status = STATUS.wlock();
+	status.failing = false;
+	status.stated_at = Some(get_secs());
+	status.notes = notes;
+}
+
+/// A statement kurji didn't take. Still on, and now drifting.
+fn drifting() { STATUS.wlock().failing = true; }
 
 /// What a note claims: the media ids it references, and whether the note
 /// itself is publicly readable — sharing the note shares its media.
@@ -165,6 +252,9 @@ pub async fn claims_service(
 	mut shutdown_rx: watch::Receiver<()>,
 ) {
 	let Some(base) = kurji_url() else {
+		// Both halves, deliberately: the warn is for whoever is watching
+		// the boot, the row is for everyone who wasn't.
+		*STATUS.wlock() = ClaimsStatus::off(OFF_NO_KURJI);
 		warn!(
 			"No KURJI_URL/KURJI_SOCKET; media won't learn what notes reference \
 			 (delete-safety and reference GC are off)."
@@ -174,11 +264,13 @@ pub async fn claims_service(
 	let url: hyper::Uri = match format!("{base}/claims/chunk").parse() {
 		Ok(v) => v,
 		Err(err) => {
+			*STATUS.wlock() = ClaimsStatus::off(OFF_BAD_URL);
 			error!("KURJI_URL '{base}' isn't a URL ({err}); the registry is off.");
 			return;
 		},
 	};
 	let client: Client<_, String> = Client::builder(TokioExecutor::new()).build_http();
+	running();
 
 	// What media has acked. `None` means the next statement is full.
 	let mut sent: Option<Notes> = None;
@@ -228,10 +320,15 @@ pub async fn claims_service(
 							);
 						}
 						failing = false;
+						// The row carries the *corpus* — how many notes reference
+						// media at all — not this statement's diff, which would
+						// flap between a full open and every edit after it.
+						stated(current.len());
 						sent = Some(current);
 						due = None;
 					},
 					Err(err) => {
+						drifting();
 						if !failing {
 							warn!(
 								"Couldn't tell media what notes reference ({err}); \
@@ -251,6 +348,41 @@ pub async fn claims_service(
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// S9's whole point: three states, not two. A box with no kurji is a
+	/// choice; a box that can't reach the kurji it was told about is a
+	/// fault; and neither of them is "the boot warn scrolled past".
+	///
+	/// The only test in this file that touches `STATUS`, deliberately —
+	/// it is one global, and two tests racing on it would be flaky in the
+	/// way globals always are.
+	#[test]
+	fn the_row_tells_off_from_mis_wired_from_drifting() {
+		*STATUS.wlock() = ClaimsStatus::off(OFF_NO_KURJI);
+		let s = status();
+		assert!(!s.on, "no kurji here, so nothing keeps a registry");
+		assert_eq!(s.off, Some(OFF_NO_KURJI), "and the row says which");
+
+		*STATUS.wlock() = ClaimsStatus::off(OFF_BAD_URL);
+		assert_eq!(
+			status().off,
+			Some(OFF_BAD_URL),
+			"a mis-wired box is off for a different reason, and says so"
+		);
+
+		running();
+		drifting();
+		let s = status();
+		assert!(s.on, "a registry kurji won't take from is still on");
+		assert_eq!(s.off, None);
+		assert!(s.failing, "…and it says the two are drifting apart");
+
+		stated(7);
+		let s = status();
+		assert!(!s.failing, "a statement that landed clears the drift");
+		assert_eq!(s.notes, 7, "and says how much of the corpus it covers");
+		assert!(s.stated_at.is_some(), "and when");
+	}
 
 	#[test]
 	fn refs_are_media_shaped_and_deduped() {

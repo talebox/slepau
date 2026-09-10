@@ -365,7 +365,15 @@ fn page_of(
 /// this one — "and have the real rung by the time they look again". A
 /// version whose sibling rung already stands in for it still has to be
 /// built, or the stand-in is what the box shows forever.
-fn prewarm_page(db: &LockedAtomic<DB>, ids: &[MediaId]) {
+///
+/// `pub(crate)` for one reader outside this module: seam 1's own gate,
+/// `ingest::tests::a_whole_home_ingest_mints_nothing_until_asked`, which
+/// has to send the demand signal the real doors send. `DB::prewarm` was
+/// that spelling until this replaced it — a `&mut self` door that stat'd
+/// its way through a page under the global write lock (the plan's P2) —
+/// and it is gone rather than kept beside this one, so there is exactly
+/// one way to warm a page and it is the one with no write lock in it.
+pub(crate) fn prewarm_page(db: &LockedAtomic<DB>, ids: &[MediaId]) {
 	let mut queue: Vec<VersionReference> = Vec::new();
 	{
 		let db = db.rlock();
@@ -1715,7 +1723,10 @@ mod tests {
 	/// through the socket door dacru will render from and the REST door
 	/// the web builder will render from. Both read `DB::resolve_view`
 	/// (`resolve_membership` plus the fence, seam 3) through the exact
-	/// same `View` record; this pins that they agree.
+	/// same `View` record; this pins that they agree. The meaning half
+	/// crosses in [`the_socket_and_the_rest_door_agree_on_a_meaning_view_too`]
+	/// (the hardening plan's S4), which stands a librarian in at the
+	/// transport instead of doing without one.
 	#[tokio::test]
 	async fn the_socket_and_the_rest_door_agree_on_one_views_definition() {
 		use axum::{
@@ -1845,5 +1856,148 @@ mod tests {
 			rest_answer["count"].as_u64().unwrap() as usize
 		);
 		let _ = DBData::from(&*db.rlock()); // touches nothing; keeps the import honest
+	}
+
+	/// The seam's gate, the half the test above fakes absent: a
+	/// **meaning** view — "wedding", a label nothing local can answer —
+	/// crossing the socket door dacru renders from and the REST door the
+	/// web builder renders from, on one definition, the way the folder
+	/// view already does (the hardening plan's S4).
+	///
+	/// The librarian is stood in for at the transport it speaks over
+	/// ([`views::fake_lanli`], this thread only), which is the whole of
+	/// the pretence: the filter's own floor, the asker's corpus, the
+	/// fence and the page are all the real thing on both sides. What it
+	/// pins is that a librarian's answer means the same membership
+	/// whichever door asked — including the two ways it must *narrow*: a
+	/// record lanli names that john doesn't own is nobody's to show him,
+	/// and one it is only half sure of doesn't clear the floor.
+	#[tokio::test]
+	async fn the_socket_and_the_rest_door_agree_on_a_meaning_view_too() {
+		use axum::{
+			Json,
+			extract::{Path, Query},
+			http::HeaderMap,
+			response::IntoResponse,
+		};
+
+		use crate::db::views::{Detent, Scored};
+
+		let db = test_db();
+		let one = add_media(&db, 11, "Wedding One", "john", 1);
+		let two = add_media(&db, 12, "Wedding Two", "john", 2);
+		add_media(&db, 13, "Not The Wedding", "john", 3);
+		let hers = add_media(&db, 14, "Someone Else's Wedding", "mallory", 4);
+		let hazy = add_media(&db, 15, "Might Be The Wedding", "john", 5);
+
+		// What the librarian says, and nothing else: two certain, one
+		// barely (under the `certain` floor the view asks for), and one
+		// that isn't john's to see at all.
+		let asked = Filter::Label(Scored {
+			name: "wedding".into(),
+			min: Some(Detent::Certain),
+		});
+		let _lanli = views::fake_lanli(vec![(
+			asked.clone(),
+			[
+				(one, 0.95f32),
+				(two, 0.9f32),
+				(hers, 0.99f32),
+				(hazy, 0.5f32),
+			]
+			.into_iter()
+			.collect(),
+		)]);
+
+		// Created through the exact web-builder door, off the wire shape —
+		// the detent rides the filter's value, item 8's own spelling.
+		let body: crate::views::ViewCreate = serde_json::from_value(json!({
+			"name": "wedding",
+			"membership": {
+				"all_of": [{"type": "label", "value": {"name": "wedding", "min": "certain"}}]
+			},
+			"layout": {"shape": "flat", "name": "given"}
+		}))
+		.unwrap();
+		let created = crate::views::views_post(
+			Extension(db.clone()),
+			Extension(auth::UserClaims {
+				user: "john".into(),
+				..Default::default()
+			}),
+			Json(body),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		let created: Value = {
+			let bytes = axum::body::to_bytes(created.into_body(), usize::MAX)
+				.await
+				.unwrap();
+			serde_json::from_slice(&bytes).unwrap()
+		};
+		let id: ViewId = created["id"].as_str().unwrap().parse().unwrap();
+
+		// The REST door: the resolved count and the members themselves
+		let rest_answer = crate::views::views_get(
+			Path(id),
+			Extension(db.clone()),
+			Extension(auth::UserClaims {
+				user: "john".into(),
+				..Default::default()
+			}),
+			HeaderMap::new(),
+			Query(crate::views::ViewGetQuery::default()),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		let rest_answer: Value = {
+			let bytes = axum::body::to_bytes(rest_answer.into_body(), usize::MAX)
+				.await
+				.unwrap();
+			serde_json::from_slice(&bytes).unwrap()
+		};
+		let rest_members: Vec<String> = rest_answer["members"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.map(|id| id.as_str().unwrap().to_string())
+			.collect();
+		assert_eq!(
+			rest_members,
+			[one.to_quint(), two.to_quint()],
+			"the certain two, and only john's"
+		);
+		assert_eq!(rest_answer["count"], json!(2));
+
+		// The socket door: the same view's members, paged
+		let socket_answer =
+			dispatch(msg(&format!("views/{}/paged", id.to_quint())), &db, "john")
+				.unwrap()
+				.unwrap();
+		let socket_answer = value_json(&socket_answer);
+		assert_eq!(
+			socket_answer["complete"], true,
+			"the librarian answered, so the page is whole"
+		);
+		let mut socket_members: Vec<String> = socket_answer["data"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.map(|m| m["id"].as_str().unwrap().to_string())
+			.collect();
+		socket_members.sort();
+
+		// One definition, both surfaces — never "Not The Wedding", never
+		// "Might Be The Wedding", never Mallory's. Compared as sets: a
+		// page is in the cut's order, a REST read in the membership's.
+		let mut rest_sorted = rest_members.clone();
+		rest_sorted.sort();
+		assert_eq!(socket_members, rest_sorted);
+		assert_eq!(
+			socket_members.len(),
+			rest_answer["count"].as_u64().unwrap() as usize
+		);
 	}
 }

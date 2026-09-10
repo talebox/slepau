@@ -60,14 +60,38 @@ impl DB {
 		self.events.get(name).cloned().unwrap_or_default()
 	}
 
-	/// The near-dup cluster `b3` sits in, when it does — its name and
-	/// every member, whole (`smuni::clusters`, seam 8). `None` outside any
-	/// cluster: no phash, nothing close enough, or no company at all.
+	/// **A** near-dup cluster `b3` sits in — its name and every member,
+	/// whole (`smuni::clusters`, seam 8) — the first by cluster key.
+	/// `None` outside any cluster: no phash, nothing close enough, or no
+	/// company at all.
+	///
+	/// Not *the* cluster: a component now cuts into one group per owner
+	/// (`smuni::clusters`' owner closure), so a co-owned photo sits in one
+	/// cut per person and this answers the lexicographically first of
+	/// them. That is exactly what the linear scan over a `BTreeMap` it
+	/// replaced already answered, deterministically. Which cut a *reader*
+	/// should be shown is the asker's own, and that is a render question
+	/// this does not try to settle — see [`Self::dups_of`].
 	pub(super) fn dup_of(&self, b3: &str) -> Option<(&str, &BTreeSet<B3>)> {
+		let name = self.dup_index.get(b3)?.first()?;
 		self
 			.clusters
-			.iter()
-			.find(|(_, members)| members.contains(b3))
+			.get_key_value(name)
+			.map(|(name, members)| (name.as_str(), members))
+	}
+
+	/// Every near-dup cluster `b3` sits in, by cluster key — the whole
+	/// answer where [`Self::dup_of`] takes the first. A member co-owned
+	/// across a household sits in one owner-closed cut per owner, and the
+	/// cuts overlap on purpose (D2's ruling): the one a person should read
+	/// is the one their own name is in.
+	pub fn dups_of(&self, b3: &str) -> impl Iterator<Item = (&str, &BTreeSet<B3>)> {
+		self
+			.dup_index
+			.get(b3)
+			.into_iter()
+			.flatten()
+			.filter_map(|name| self.clusters.get_key_value(name))
 			.map(|(name, members)| (name.as_str(), members))
 	}
 
@@ -101,8 +125,17 @@ impl DB {
 	/// Replaces the near-dup clusters wholesale, naming each group
 	/// `<stem>_<quint>` off its hash-smallest member — deterministic, so
 	/// the same corpus names the same clusters on any machine.
+	///
+	/// One component now cuts into one owner-closed group per owner
+	/// (`smuni::clusters`, D2's ruling), and two cuts of the same
+	/// component can share their hash-smallest member — so the name is no
+	/// longer unique by construction, and the map it goes into would drop
+	/// one of them on the floor. A contested name takes a second quint
+	/// off the member set itself: still deterministic, still the same on
+	/// any machine, and derived from content rather than from whose cut it
+	/// is — no username ever belongs in a facet path.
 	pub fn set_clusters(&mut self, groups: Vec<BTreeSet<B3>>) -> bool {
-		let mut named = BTreeMap::new();
+		let mut wanted: Vec<(String, BTreeSet<B3>)> = Vec::new();
 		for group in groups {
 			let Some(first) = group.first() else { continue };
 			let stem = self
@@ -111,14 +144,51 @@ impl DB {
 				.map(|f| smuni::clusters::norm_stem(&f.name).replace('/', "-"))
 				.filter(|s| !s.is_empty())
 				.unwrap_or_else(|| "dup".into());
-			named.insert(format!("{stem}_{}", quint_of(first)), group);
+			wanted.push((format!("{stem}_{}", quint_of(first)), group));
+		}
+		// Every contestant for a name takes the suffix, not just the ones
+		// after the first: a cluster's name then depends on the corpus
+		// alone, never on the order the ladder handed its cuts over.
+		let mut taken: BTreeMap<&str, usize> = BTreeMap::new();
+		for (name, _) in &wanted {
+			*taken.entry(name.as_str()).or_default() += 1;
+		}
+		let contested: BTreeSet<String> = taken
+			.into_iter()
+			.filter(|(_, n)| *n > 1)
+			.map(|(name, _)| name.to_string())
+			.collect();
+		let mut named = BTreeMap::new();
+		for (name, group) in wanted {
+			let name = match contested.contains(&name) {
+				true => format!("{name}_{}", members_mark(&group)),
+				false => name,
+			};
+			named.insert(name, group);
 		}
 		if named == self.clusters {
 			return false;
 		}
 		self.clusters = named;
+		self.reindex_dups();
 		self.rebuild_index();
 		true
+	}
+
+	/// Rebuilds [`Self::dup_of`]'s map — member → every cluster key it
+	/// sits in. The one write path is [`Self::set_clusters`], which owns
+	/// `clusters`; nothing else may move either.
+	fn reindex_dups(&mut self) {
+		self.dup_index.clear();
+		for (name, members) in &self.clusters {
+			for b3 in members {
+				self
+					.dup_index
+					.entry(b3.clone())
+					.or_default()
+					.insert(name.clone());
+			}
+		}
 	}
 
 	/// Regenerates the index from `facts`, `labels`, `events` and
@@ -161,16 +231,21 @@ impl DB {
 					.insert(b3.clone());
 			}
 		}
-		// b3 → the cluster representative it folds under, if any
-		let folded: BTreeMap<&B3, &B3> = self
-			.clusters
-			.values()
-			.filter(|members| members.len() > 1)
-			.flat_map(|members| {
-				let rep = members.first().expect("len > 1");
-				members.iter().skip(1).map(move |b3| (b3, rep))
-			})
-			.collect();
+		// b3 → the cluster representative it folds under, if any. A member
+		// can sit in several cuts of one component now (D2's owner
+		// closure), so it can be offered several reps: the first by
+		// cluster key wins, named rather than left to insertion order. The
+		// choice is safe whichever way it went — the guard below re-checks
+		// the place and the owners per member, so a rep that doesn't stand
+		// in this member's own cell simply declines to fold it — but a
+		// reader deserves to know which one it is.
+		let mut folded: BTreeMap<&B3, &B3> = BTreeMap::new();
+		for members in self.clusters.values().filter(|m| m.len() > 1) {
+			let rep = members.first().expect("len > 1");
+			for b3 in members.iter().skip(1) {
+				folded.entry(b3).or_insert(rep);
+			}
+		}
 		for (b3, facts) in &self.facts {
 			for key in Self::keys_of(facts) {
 				if key.starts_with("date/")
@@ -386,4 +461,17 @@ pub fn quint_of(b3: &str) -> String {
 			.unwrap_or_default();
 	}
 	Proquint::from(u64::from_le_bytes(bytes)).to_quint()
+}
+
+/// A cluster's own quint, off its whole member set — what disambiguates
+/// two owner-closed cuts of one component that share a hash-smallest
+/// member ([`DB::set_clusters`]). Derived from content and nothing else:
+/// the same corpus names the same clusters on any machine, and no
+/// owner's name ever reaches a facet path.
+fn members_mark(members: &BTreeSet<B3>) -> String {
+	let mut h = blake3::Hasher::new();
+	for b3 in members {
+		h.update(b3.as_bytes()).update(b"\x00");
+	}
+	quint_of(&h.finalize().to_hex())
 }

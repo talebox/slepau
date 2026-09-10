@@ -395,3 +395,103 @@ fn a_format_6_savefile_with_no_profile_key_still_loads() {
 	assert_eq!(db.profile_len(), 0);
 	assert_eq!(db.profile_for("anna").len(), 0);
 }
+
+// ── D1: the dup index ────────────────────────────────────────────────
+
+/// What `dup_of` was before the index: a scan for the first cluster key
+/// whose members hold `b3`. The map has to answer exactly this, or the
+/// look's borrowing and the leaf's `dup_cluster` quietly changed hands.
+fn scanned_dup_of<'a>(db: &'a DB, b3: &str) -> Option<(&'a str, &'a BTreeSet<B3>)> {
+	db.clusters
+		.iter()
+		.find(|(_, members)| members.contains(b3))
+		.map(|(name, members)| (name.as_str(), members))
+}
+
+/// **D1's gate.** The index answers what the linear scan answered, on
+/// every member of a corpus whose clusters *overlap* — which is the
+/// shape D2's owner closure made possible and the old scan never met:
+/// anna's cut and bob's cut of one component share their co-owned photo.
+#[test]
+fn the_dup_index_answers_exactly_what_the_old_scan_answered() {
+	let mut db = DB::default();
+	let mut new = BTreeMap::new();
+	let (shared, hers, his) = ("11".repeat(32), "22".repeat(32), "33".repeat(32));
+	let alone = "44".repeat(32);
+	let mut both = photo("IMG_0001.jpg", "id_s", "anna");
+	both.owners.insert("bob".into());
+	new.insert(shared.clone(), both);
+	new.insert(hers.clone(), photo("IMG_0002.jpg", "id_h", "anna"));
+	new.insert(his.clone(), photo("IMG_0003.jpg", "id_b", "bob"));
+	new.insert(alone.clone(), photo("solo.jpg", "id_x", "anna"));
+	db.replace_facts(new);
+	// One component, two owner-closed cuts, overlapping on the co-owned
+	// shot — exactly what `smuni::clusters` hands over now
+	assert!(db.set_clusters(vec![
+		[shared.clone(), hers.clone()].into(),
+		[shared.clone(), his.clone()].into(),
+	]));
+
+	for b3 in [&shared, &hers, &his, &alone] {
+		assert_eq!(
+			db.dup_of(b3).map(|(n, m)| (n.to_string(), m.clone())),
+			scanned_dup_of(&db, b3).map(|(n, m)| (n.to_string(), m.clone())),
+			"{b3}"
+		);
+	}
+	// The co-owned shot really does sit in both cuts — otherwise the
+	// equivalence above proved nothing about the shape that changed
+	assert_eq!(db.dups_of(&shared).count(), 2);
+	assert_eq!(db.dups_of(&hers).count(), 1);
+	assert_eq!(db.dups_of(&alone).count(), 0);
+	// And `dup_of` is the first of them, by cluster key
+	let first = db.dups_of(&shared).next().unwrap().0.to_string();
+	assert_eq!(db.dup_of(&shared).unwrap().0, first);
+}
+
+/// A name collision must never drop a group. Two owner-closed cuts of
+/// one component can share their hash-smallest member — same stem, same
+/// quint, same name — and the map they go into would keep only the last.
+/// Both survive, under names a second machine derives identically.
+#[test]
+fn two_cuts_sharing_a_first_member_both_survive_with_distinct_names() {
+	let mut db = DB::default();
+	let mut new = BTreeMap::new();
+	let (shared, hers, his) = ("11".repeat(32), "22".repeat(32), "33".repeat(32));
+	let mut both = photo("IMG_0001.jpg", "id_s", "anna");
+	both.owners.insert("bob".into());
+	new.insert(shared.clone(), both);
+	new.insert(hers.clone(), photo("IMG_0002.jpg", "id_h", "anna"));
+	new.insert(his.clone(), photo("IMG_0003.jpg", "id_b", "bob"));
+	db.replace_facts(new.clone());
+	let cuts = vec![
+		BTreeSet::from([shared.clone(), hers.clone()]),
+		BTreeSet::from([shared.clone(), his.clone()]),
+	];
+	assert!(db.set_clusters(cuts.clone()));
+
+	// Both cuts are there, under two names…
+	assert_eq!(db.clusters.len(), 2, "{:?}", db.clusters.keys());
+	let names: Vec<&str> = db.clusters.keys().map(String::as_str).collect();
+	assert_ne!(names[0], names[1]);
+	for name in &names {
+		assert!(name.starts_with("img_"), "{name}: the stem is still the UX");
+	}
+	// …each listing its own members, whole
+	let mut sets: Vec<&BTreeSet<B3>> = db.clusters.values().collect();
+	sets.sort();
+	let mut want: Vec<&BTreeSet<B3>> = cuts.iter().collect();
+	want.sort();
+	assert_eq!(sets, want);
+
+	// And the names are the corpus's, not the machine's: the same cuts
+	// into a fresh DB name the same clusters
+	let mut fresh = DB::default();
+	fresh.replace_facts(new);
+	fresh.set_clusters(cuts.into_iter().rev().collect());
+	assert_eq!(
+		db.clusters.keys().collect::<Vec<_>>(),
+		fresh.clusters.keys().collect::<Vec<_>>(),
+		"naming must not depend on the order the ladder handed the cuts over"
+	);
+}

@@ -197,6 +197,18 @@ pub struct DB {
 	/// Tier 3's rendered output: cluster name → members. Derived; never
 	/// persisted.
 	clusters: BTreeMap<String, BTreeSet<B3>>,
+	/// Member → every cluster key it sits in — the map [`DB::dup_of`] was
+	/// a linear scan over. Four hot paths ask it per row (the look's
+	/// cache-miss, the look queue, every facet leaf, and the sweep's own
+	/// refill under the write lock), and a cold cache multiplied that scan
+	/// by every image the box holds: minutes of write lock on exactly the
+	/// "drop the savefile and re-sweep" story this crate advertises.
+	///
+	/// **A set, not a key.** A component cuts into one owner-closed group
+	/// per owner (`smuni::clusters`, D2's ruling), so a co-owned photo
+	/// sits in one cut per person. Rebuilt with `clusters`, in
+	/// [`DB::set_clusters`] — the only place either moves.
+	dup_index: BTreeMap<B3, BTreeSet<String>>,
 	/// What the standing clusters were derived from besides the facts —
 	/// the ladder's model, its threshold and how far that sidecar's floats
 	/// reached (`crate::pass`'s recluster). Runtime-only like [`Patience`]:

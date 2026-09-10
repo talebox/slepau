@@ -288,7 +288,7 @@ mod tests {
 		let hash = json!({ "b3": "aa".repeat(32) }).to_string();
 		assert_eq!(dispatch(nudge(&hash), &db, "anna"), Ok(None));
 		assert_eq!(dispatch(nudge("{}"), &db, "anna"), Ok(None), "a bare nudge");
-		let extra = json!({ "path": "hosts/anna", "hint": 1 }).to_string();
+		let extra = json!({ "b3": "aa".repeat(32), "hint": 1 }).to_string();
 		assert_eq!(
 			dispatch(nudge(&extra), &db, "anna"),
 			Ok(None),

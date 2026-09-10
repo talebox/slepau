@@ -3,11 +3,13 @@
 //! The 2-hourly trigger is the one this module always had. What changed
 //! is what it does with it:
 //!
-//! - **The pool seals.** `DB → serde_json → pool.snapshot(dataset)`,
-//!   content-defined-chunked and deduped, on the 2-hourly tick *and* on a
-//!   debounced [`super::notify_saved`]. [`SEAL_DEBOUNCE_SECS`] after a
-//!   burst of saves settles, one snapshot covers all of them: the RPO
-//!   against the local disk is seconds, not hours.
+//! - **The pool seals.** `DB → serde_json → a spool file →
+//!   pool.snapshot_reader(dataset)`, content-defined-chunked and deduped,
+//!   on the 2-hourly tick *and* on a debounced [`super::notify_saved`].
+//!   [`SEAL_DEBOUNCE_SECS`] after a burst of saves settles, one snapshot
+//!   covers all of them: the RPO against the local disk is seconds, not
+//!   hours. The spool is there because the corpus may not be in RAM
+//!   (docs/ram.md, S2) — see [`Spool`].
 //! - **The first seal is budgeted.** [`POOL_SEAL_MAX_BYTES`] of *new*
 //!   sealed bytes per pass; `BudgetExhausted` is a pause, logged as
 //!   progress and resumed [`SEAL_RESUME_SECS`] later. First boot after an
@@ -47,7 +49,13 @@
 //! the spine, and plaintext survives only as the CLI's explicit `export`.
 //! The legacy loop stays beside it for unmigrated services.
 
-use std::{collections::BTreeSet, fs, path::Path, time::Duration};
+use std::{
+	collections::BTreeSet,
+	fs,
+	io::{self, Write},
+	path::{Path, PathBuf},
+	time::Duration,
+};
 
 pub use client::proto::Sealed;
 use log::{error, info, warn};
@@ -356,6 +364,44 @@ fn publish_high_water(conf: &Conf, pool: Option<&'static Pool>, dataset: &str) {
 /// A seal that stopped on its budget rather than finishing.
 struct Paused;
 
+/// A corpus-sized scratch file that takes itself away again.
+///
+/// The savefile lane's plaintext has to exist *somewhere* while the pool
+/// chunks it, and the one place it must not exist is RAM — that `to_vec`
+/// was 150 MB per debounced seal on lanli (docs/ram.md, S-h). So it is
+/// written beside the savefile, on the disk that already holds the same
+/// plaintext under the same permissions, and streamed from there.
+///
+/// `Drop` removes it, which is the whole reason this is a guard: the
+/// budget-paused path and every error path leave by a different door, and
+/// a leaked spool is a corpus of plaintext nobody remembers writing.
+struct Spool(PathBuf);
+
+impl Spool {
+	/// `<db path>.seal` — deliberately not `.json`, so it can never be
+	/// mistaken for a backup by anything scanning for dumps.
+	fn beside(db_path: &str) -> Self { Self(PathBuf::from(format!("{db_path}.seal"))) }
+
+	/// Writes the spool through a `BufWriter`. No fsync and no
+	/// temp-then-rename on purpose: nothing ever reads a spool a *later*
+	/// process wrote, so its durability is worth exactly nothing and its
+	/// cost — a corpus-sized flush to the platter — is real.
+	fn write<F>(&self, write: F) -> io::Result<()>
+	where
+		F: FnOnce(&mut dyn io::Write) -> io::Result<()>,
+	{
+		let mut out = io::BufWriter::new(fs::File::create(&self.0)?);
+		write(&mut out)?;
+		out.flush()
+	}
+
+	fn open(&self) -> io::Result<fs::File> { fs::File::open(&self.0) }
+}
+
+impl Drop for Spool {
+	fn drop(&mut self) { fs::remove_file(&self.0).ok(); }
+}
+
 /// One snapshot. `None` when there's no pool to seal into.
 async fn seal<T: Serialize>(
 	conf: &Conf,
@@ -371,24 +417,36 @@ async fn seal<T: Serialize>(
 	// held it, which is silent loss with a signature on it. Reading it first
 	// can only under-report, and an op that misses this head rides the next.
 	let applied = applied(conf);
-	let plain = {
+	let spool = Spool::beside(&conf.db_path);
+	// **The bytes are cut while the read guard is held**, which is the
+	// whole reason that ordering survives the move to a stream: the head
+	// covers one consistent reading of the DB, exactly as the `to_vec`
+	// under this same guard used to, and only the *chunking* of those
+	// bytes happens afterwards.
+	let cut = {
 		let Ok(db) = db.read() else {
 			error!("DB is poisoned; not sealing a snapshot we can't trust.");
 			return None;
 		};
-		match serde_json::to_vec(&*db) {
-			Ok(v) => v,
-			Err(err) => {
-				error!("Couldn't serialize the DB to seal it: {err}");
-				return None;
-			},
-		}
+		spool.write(|out| serde_json::to_writer(out, &*db).map_err(io::Error::other))
+	};
+	if let Err(err) = cut {
+		error!("Couldn't serialize the DB to seal it: {err}");
+		return None;
+	}
+	let plain = match spool.open() {
+		Ok(file) => file,
+		Err(err) => {
+			error!("Couldn't read the DB back to seal it: {err}");
+			return None;
+		},
 	};
 	seal_bytes(conf, pool, dataset, applied, plain).await
 }
 
 /// [`seal`]'s spine-shaped twin: the bytes are checkpoint + ops-since
-/// ([`crate::spine::seal::Sealer::envelope`]) instead of the whole DB.
+/// ([`crate::spine::seal::Sealer::envelope_reader`]) instead of the whole
+/// DB.
 async fn seal_spine<S: crate::spine::Schema>(
 	conf: &Conf,
 	pool: Option<&'static Pool>,
@@ -401,9 +459,11 @@ async fn seal_spine<S: crate::spine::Schema>(
 	if sealer.nothing_to_seal(get_secs()) {
 		return None;
 	}
-	// Before the bytes — the same promise `seal` keeps, spelled out there
+	// Before the bytes — the same promise `seal` keeps, spelled out there.
+	// A streamed envelope only strengthens it: the bytes are read *after*
+	// this, so the head can cover more than `applied` names, never less.
 	let applied = applied(conf);
-	let plain = match sealer.envelope(get_secs()) {
+	let plain = match sealer.envelope_reader(get_secs()) {
 		Ok(v) => v,
 		Err(e) => {
 			error!("Couldn't build '{dataset}''s seal envelope: {e}");
@@ -422,18 +482,24 @@ async fn seal_spine<S: crate::spine::Schema>(
 /// The shared tail of both lanes: the bytes, whoever shaped them, into
 /// the pool off the runtime — then the bookkeeping (vreji, the published
 /// sequence, the durability claim).
-async fn seal_bytes(
+///
+/// A `Read` and not a `Vec<u8>` since S2: a spool file for the savefile
+/// lane, a chained checkpoint+ops reader for the spine lane, and never a
+/// corpus in RAM on either. [`Pool::snapshot_reader_with`] cuts the same
+/// chunks the buffered call did, so the heads are byte-identical and old
+/// and new deployments dedup against each other.
+async fn seal_bytes<R: io::Read + Send + 'static>(
 	conf: &Conf,
 	pool: &'static Pool,
 	dataset: &str,
 	applied: Applied,
-	plain: Vec<u8>,
+	plain: R,
 ) -> Option<Paused> {
 	let name = dataset.to_owned();
 	let budget = budget();
 	// zstd + AEAD over the whole DB is not something to do on the runtime
 	let done = tokio::task::spawn_blocking(move || {
-		let out = pool.snapshot_with(&name, &plain, &budget, applied);
+		let out = pool.snapshot_reader_with(&name, plain, &budget, applied);
 		// The seal's transients are the biggest thing this process
 		// allocates; hand the arena's pages back before the next one
 		// (docs/ram.md, A2). On the blocking pool, off the hot path.

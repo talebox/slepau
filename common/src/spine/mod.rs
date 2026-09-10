@@ -178,6 +178,10 @@ pub struct Checkpoint {
 
 pub struct Spine<S: Schema> {
 	db: Database,
+	/// Where the redb file is. Kept so the seal lane can name its
+	/// checkpoint spool *beside* the truth it came from — one directory,
+	/// one disk, one thing to back up or wipe (docs/ram.md, S2).
+	path: std::path::PathBuf,
 	/// The op-log's next seq, kept here (and in config, transactionally)
 	/// rather than derived from the last key — a trimmed-empty log must
 	/// not restart at zero.
@@ -214,11 +218,16 @@ impl<S: Schema> Spine<S> {
 			.unwrap_or(1u64);
 		Ok(Self {
 			db,
+			path: path.to_path_buf(),
 			next_seq: AtomicU64::new(next_seq),
 			commit_failures: AtomicU64::new(0),
 			_schema: PhantomData,
 		})
 	}
+
+	/// Where this spine's redb file is — what the seal lane spools its
+	/// checkpoint beside.
+	pub fn path(&self) -> &Path { &self.path }
 
 	/// Has a savefile (or an empty world) been imported here already? Set
 	/// in the same transaction as the import, so a crash mid-import means

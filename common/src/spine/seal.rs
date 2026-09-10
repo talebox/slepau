@@ -15,7 +15,12 @@
 //! The trim (back to the second-newest checkpoint) lives in
 //! [`Spine::checkpoint_at`].
 
-use std::{fmt, sync::Arc};
+use std::{
+	fmt, fs, io,
+	io::Read,
+	path::{Path, PathBuf},
+	sync::Arc,
+};
 
 use log::info;
 use serde::{Deserialize, Serialize};
@@ -188,16 +193,52 @@ pub fn fold_pool_head<S: Schema>(
 	Ok((env.data, env.ops, Some(end)))
 }
 
-/// The seal lane's stateful half: the newest checkpoint's Data, serialized
+/// How many op-log entries [`EnvelopeReader`] serializes per read of the
+/// log. Big enough that a 277k-entry log is ~140 range walks and not
+/// 277k, small enough that the page is a few hundred KB of buffer —
+/// `CHUNK_MAX` is 256 KiB, so a page is about one chunk's worth of work.
+const OPS_PAGE: usize = 2_000;
+
+/// The seal lane's stateful half: the newest checkpoint's Data, spooled
 /// once and reused by every seal until the next checkpoint replaces it —
 /// a seal between checkpoints serializes only the ops.
 pub struct Sealer<S: Schema> {
 	spine: Arc<Spine<S>>,
-	base: Option<(Checkpoint, Vec<u8>)>,
+	/// The newest checkpoint and the **file** holding its serialized Data
+	/// (docs/ram.md, S2).
+	///
+	/// This was a `Vec<u8>` resident for the life of the process: 180 MB
+	/// on the dev box, re-parsed and re-copied by every seal. It is a
+	/// spool beside the spine's redb now — same directory, same disk,
+	/// same plaintext as the truth already living there — and a seal
+	/// streams it rather than holding it. The trade is one corpus-sized
+	/// file on disk instead of one corpus-sized allocation in RAM, on a
+	/// box whose whole problem is the second one.
+	///
+	/// **Never read across a boot.** `Sealer::new` starts at `None`, so a
+	/// spool left by a previous run is ignored and re-cut: the tables are
+	/// the only thing that says which checkpoint a file holds, and a
+	/// stale one would seal a head labelled with a seq its `data` doesn't
+	/// match. For the same reason **one `Sealer` per spine** is the
+	/// invariant (the loop makes exactly one): two would rename over each
+	/// other's name and each would go on believing its own `Checkpoint`.
+	base: Option<(Checkpoint, PathBuf)>,
 	/// `(checkpoint_seq, oplog_end)` as of the last seal that *landed* —
 	/// [`Sealer::nothing_to_seal`]'s whole state. `None` until one has, so
 	/// the first seal after a boot always runs.
 	sealed: Option<(u64, u64)>,
+}
+
+/// The spool is process state, not history: a clean exit takes it away
+/// so a stopped box isn't holding a corpus-sized plaintext export it
+/// will never read again. A crash leaves one behind, which costs disk
+/// until the next boot's first seal overwrites it and nothing else.
+impl<S: Schema> Drop for Sealer<S> {
+	fn drop(&mut self) {
+		if let Some((_, path)) = &self.base {
+			fs::remove_file(path).ok();
+		}
+	}
 }
 
 impl<S: Schema> Sealer<S> {
@@ -258,19 +299,52 @@ impl<S: Schema> Sealer<S> {
 		CHECKPOINT_OPS.max(self.spine.core_rows() / CHECKPOINT_ROW_SHARE)
 	}
 
-	/// Cuts a checkpoint now: re-export Data, serialize once, record the
-	/// bookkeeping (which trims the op-log back to the second-newest
-	/// checkpoint), cache the bytes for the seals between here and the
+	/// Cuts a checkpoint now: re-export Data straight to the spool, record
+	/// the bookkeeping (which trims the op-log back to the second-newest
+	/// checkpoint), keep the spool for the seals between here and the
 	/// next one.
 	pub fn checkpoint(&mut self, now: u64) -> Result<Checkpoint, String> {
-		let (data, seq) = self.spine.export_with_seq()?;
-		let bytes = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
+		let path = self.spool_path();
+		let seq = self.write_spool(&path)?;
 		let (cp, trimmed) = self.spine.checkpoint_at(seq, now)?;
 		if trimmed > 0 {
 			info!("Checkpoint at seq {seq} trimmed {trimmed} op-log entrie(s) behind it.");
 		}
-		self.base = Some((cp, bytes));
+		self.base = Some((cp, path));
 		Ok(cp)
+	}
+
+	/// `<spine>.checkpoint.json` — one name, overwritten in place, so the
+	/// spool is bounded at one corpus and never a directory of them.
+	fn spool_path(&self) -> PathBuf {
+		let mut path = self.spine.path().as_os_str().to_owned();
+		path.push(".checkpoint.json");
+		PathBuf::from(path)
+	}
+
+	/// The checkpoint's Data into the spool, answering the seq it was cut
+	/// at — [`Spine::export_writer_with_seq`] straight into the file, so
+	/// neither a corpus-sized `Data` nor a corpus-sized `Vec<u8>` ever
+	/// exists.
+	///
+	/// Through [`crate::init::write_atomic_with`] and not a plain create:
+	/// the spool being overwritten is the one the *standing* base points
+	/// at, so a serialization that dies half way would otherwise leave the
+	/// current base torn under a `Sealer` that still believes in it. The
+	/// temp-then-rename means a failure leaves the old base exactly where
+	/// it was, and an in-flight seal reading the old inode never notices
+	/// the swap.
+	fn write_spool(&self, path: &Path) -> Result<u64, String> {
+		let mut seq = 0u64;
+		crate::init::write_atomic_with(path, |out| {
+			seq = self
+				.spine
+				.export_writer_with_seq(out)
+				.map_err(std::io::Error::other)?;
+			Ok(())
+		})
+		.map_err(|e| format!("Spooling the checkpoint to {path:?}: {e}"))?;
+		Ok(seq)
 	}
 
 	/// The clean-shutdown checkpoint: only when something happened since
@@ -283,16 +357,41 @@ impl<S: Schema> Sealer<S> {
 		Ok(None)
 	}
 
-	/// One seal's bytes: the cached checkpoint plus the ops since it.
-	/// Takes the checkpoint first when the policy says one is due.
+	/// One seal's bytes, as a stream — **what production seals**
+	/// (docs/ram.md, S2). Takes the checkpoint first when the policy says
+	/// one is due.
+	///
+	/// The reader owns everything it needs (an `Arc` on the spine, an open
+	/// handle on the spool), so it crosses onto a blocking thread without
+	/// borrowing the `Sealer` that made it, and the checkpoint it streams
+	/// is the inode that was open when it was made even if a later
+	/// checkpoint renames a new spool over the name.
+	pub fn envelope_reader(&mut self, now: u64) -> Result<EnvelopeReader<S>, String> {
+		self.ensure_base(now)?;
+		if self.checkpoint_due(now) {
+			self.checkpoint(now)?;
+		}
+		let (cp, path) = self.base.as_ref().expect("ensure_base filled it");
+		EnvelopeReader::open(self.spine.clone(), cp.seq, path)
+	}
+
+	/// [`Sealer::envelope_reader`]'s buffered twin: the whole envelope in
+	/// one `Vec`, the way this lane built it before it streamed.
+	///
+	/// Kept because it is the **reference** the streamed bytes are
+	/// asserted against (`a_streamed_envelope_is_the_buffered_one`). Those
+	/// bytes are a pool address: two producers that drift are silent dedup
+	/// loss, and the only defence is one of them being simple enough to
+	/// read in a breath and compared against the other on every run.
 	pub fn envelope(&mut self, now: u64) -> Result<Vec<u8>, String> {
 		self.ensure_base(now)?;
 		if self.checkpoint_due(now) {
 			self.checkpoint(now)?;
 		}
-		let (cp, bytes) = self.base.as_ref().expect("ensure_base filled it");
+		let (cp, path) = self.base.as_ref().expect("ensure_base filled it");
+		let bytes = fs::read(path).map_err(|e| format!("Reading {path:?}: {e}"))?;
 		let ops = self.spine.oplog_since(cp.seq.saturating_sub(1), usize::MAX);
-		let data: &RawValue = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+		let data: &RawValue = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
 		serde_json::to_vec(&EnvelopeOut {
 			spine_seal: SPINE_SEAL_FORMAT,
 			checkpoint_seq: cp.seq,
@@ -302,21 +401,30 @@ impl<S: Schema> Sealer<S> {
 		.map_err(|e| e.to_string())
 	}
 
-	/// The first seal after a boot has no cached bytes. A clean shutdown
-	/// checkpointed last, so the tables *are* the state at that seq and a
-	/// re-export re-creates it — no new checkpoint recorded. Ops after
-	/// the newest checkpoint (a crash, or no checkpoint at all) mean its
-	/// Data went down with the process: cut a fresh one.
+	/// The first seal after a boot has no spool it may believe in. A clean
+	/// shutdown checkpointed last, so the tables *are* the state at that
+	/// seq and a re-export re-creates it — no new checkpoint recorded. Ops
+	/// after the newest checkpoint (a crash, or no checkpoint at all) mean
+	/// its Data went down with the process: cut a fresh one.
 	fn ensure_base(&mut self, now: u64) -> Result<(), String> {
 		if self.base.is_some() {
 			return Ok(());
 		}
 		if let Some(cp) = self.spine.checkpoints().last().copied() {
-			let (data, seq) = self.spine.export_with_seq()?;
-			if seq == cp.seq {
-				let bytes = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
-				self.base = Some((cp, bytes));
-				return Ok(());
+			// The cheap gate first: seqs only grow, so a log already past
+			// the newest checkpoint cannot re-export into it — that is a
+			// crash's stray ops and it needs a fresh cut, not a corpus-sized
+			// export thrown away. The seq is checked again *after* the
+			// export because that one comes off the same read snapshot as
+			// the bytes, and a commit racing in has to land in the
+			// ops-since rather than silently inside the base.
+			if self.spine.oplog_end() == cp.seq {
+				let path = self.spool_path();
+				let seq = self.write_spool(&path)?;
+				if seq == cp.seq {
+					self.base = Some((cp, path));
+					return Ok(());
+				}
 			}
 		}
 		self.checkpoint(now).map(|_| ())
@@ -335,8 +443,137 @@ impl<S: Schema> Sealer<S> {
 	}
 }
 
+/// One envelope, byte by byte on demand — [`Sealer::envelope_reader`]'s
+/// half of S2.
+///
+/// The stages are exactly what `EnvelopeOut` serializes, in exactly that
+/// order: the object's head, the checkpoint spool verbatim, the op-log in
+/// [`OPS_PAGE`]-sized pages, the tail. Nothing corpus-sized is resident
+/// at any point — the spool is a file handle and the ops are one page —
+/// and the bytes are the buffered path's byte for byte, which is the only
+/// reason old heads and new heads dedup against each other
+/// (`a_streamed_envelope_is_the_buffered_one`).
+pub struct EnvelopeReader<S: Schema> {
+	spine: Arc<Spine<S>>,
+	/// The spool, opened when the reader was made: a checkpoint cut later
+	/// renames a new file over the name, and this handle goes on reading
+	/// the one whose seq the head claims.
+	data: io::BufReader<fs::File>,
+	/// Bytes waiting to go out — the head, one page of ops, the tail. The
+	/// spool never passes through here; it is copied straight to the
+	/// caller's buffer.
+	buf: Vec<u8>,
+	pos: usize,
+	stage: Stage,
+	/// The op-log cursor: the last seq written out. The next page is
+	/// everything after it.
+	cursor: u64,
+	/// Whether an op has been written, i.e. whether the next one needs the
+	/// comma that `serde_json` would have put between array elements.
+	wrote_op: bool,
+}
+
+/// Where an [`EnvelopeReader`] is in the envelope.
+enum Stage {
+	/// Copying the spool through — the `"data"` value.
+	Data,
+	/// Paging the op-log into the `"ops"` array.
+	Ops,
+	/// The tail is out (or on its way out); there is nothing after it.
+	Done,
+}
+
+impl<S: Schema> EnvelopeReader<S> {
+	fn open(spine: Arc<Spine<S>>, seq: u64, spool: &Path) -> Result<Self, String> {
+		let file = fs::File::open(spool)
+			.map_err(|e| format!("Opening the checkpoint spool {spool:?}: {e}"))?;
+		Ok(Self {
+			spine,
+			data: io::BufReader::new(file),
+			// The head, exactly as `serde_json` writes the first two fields
+			buf: format!(
+				"{{\"spine_seal\":{SPINE_SEAL_FORMAT},\"checkpoint_seq\":{seq},\"data\":"
+			)
+			.into_bytes(),
+			pos: 0,
+			stage: Stage::Data,
+			// `oplog_since` is exclusive, and the ops that ride a
+			// checkpoint's envelope are the ones at or after its cut
+			cursor: seq.saturating_sub(1),
+			wrote_op: false,
+		})
+	}
+
+	/// The next page of ops into the buffer; `false` when the log is
+	/// spent. Bounded on purpose: `oplog_since(cursor, usize::MAX)` is
+	/// what collected 277,091 entries into one `Vec` when seals fell
+	/// behind, and a head with that many ops is exactly the head nobody
+	/// can afford to build twice.
+	fn page(&mut self) -> io::Result<bool> {
+		let ops = self.spine.oplog_since(self.cursor, OPS_PAGE);
+		let Some(last) = ops.last() else {
+			return Ok(false);
+		};
+		self.cursor = last.seq;
+		self.buf.clear();
+		self.pos = 0;
+		for entry in &ops {
+			if self.wrote_op {
+				self.buf.push(b',');
+			}
+			self.wrote_op = true;
+			serde_json::to_writer(&mut self.buf, entry).map_err(io::Error::other)?;
+		}
+		Ok(true)
+	}
+
+	/// Queues literal bytes — the separators the stages are glued with.
+	fn queue(&mut self, bytes: &[u8]) {
+		self.buf.clear();
+		self.buf.extend_from_slice(bytes);
+		self.pos = 0;
+	}
+}
+
+impl<S: Schema> io::Read for EnvelopeReader<S> {
+	fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+		if out.is_empty() {
+			return Ok(0);
+		}
+		loop {
+			// Whatever is buffered goes first, in every stage — that is
+			// what keeps the order of the object's fields honest.
+			if self.pos < self.buf.len() {
+				let n = out.len().min(self.buf.len() - self.pos);
+				out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+				self.pos += n;
+				return Ok(n);
+			}
+			match self.stage {
+				Stage::Data => {
+					let n = self.data.read(out)?;
+					if n > 0 {
+						return Ok(n);
+					}
+					self.stage = Stage::Ops;
+					self.queue(br#","ops":["#);
+				},
+				Stage::Ops => {
+					if !self.page()? {
+						self.stage = Stage::Done;
+						self.queue(b"]}");
+					}
+				},
+				Stage::Done => return Ok(0),
+			}
+		}
+	}
+}
+
 #[cfg(test)]
 mod tests {
+	use pool::{Budget, Pool};
+
 	use super::{super::toy::*, *};
 	use crate::{test_env::TmpDir, utils::get_secs};
 
@@ -360,6 +597,30 @@ mod tests {
 			true,
 		);
 		assert_eq!(seqs.len(), 1);
+	}
+
+	/// A corpus in one transaction: `ids` notes and the ops that made
+	/// them. Big enough to span several CDC chunks without `ids.len()`
+	/// fsyncs.
+	fn fill(spine: &Spine<Toy>, ids: std::ops::Range<u64>, text: &str) {
+		let mut rows = ToyRows::default();
+		let mut ops = Vec::new();
+		for id in ids {
+			// The id rides in the text so the corpus varies the way a real
+			// one does — a chunker fed the same sentence 10,000 times finds
+			// boundaries where a real DB wouldn't.
+			let text = format!("{text} {id}");
+			rows.put.push((id, text.clone()));
+			ops.push(ToyOp::Put { id, text });
+		}
+		spine.commit(rows, ops, "", true);
+	}
+
+	/// Everything an [`EnvelopeReader`] has to say, in one `Vec`.
+	fn drain(mut reader: EnvelopeReader<Toy>) -> Vec<u8> {
+		let mut out = Vec::new();
+		reader.read_to_end(&mut out).unwrap();
+		out
 	}
 
 	/// `n` ops in one commit — a burst, without `n` transactions.
@@ -614,6 +875,98 @@ mod tests {
 			fold_pool_head::<Toy>(torn).unwrap_err(),
 			HeadError::Parse(_)
 		));
+	}
+
+	/// **The streamed envelope is the buffered envelope** (docs/ram.md,
+	/// S2) — byte for byte, and therefore cut for cut, address for
+	/// address.
+	///
+	/// This is the assertion the whole lane rests on. The envelope's bytes
+	/// *are* the pool's addresses: a streamed producer that drifts one
+	/// separator from the buffered one re-cuts every chunk after the drift
+	/// and the box stops deduping against everything it ever sealed — a
+	/// failure that writes no error, raises no alarm and only shows up as
+	/// a pool that grew by a corpus overnight. So the two paths are run
+	/// against each other on a populated fixture, and the head the pool
+	/// signs over each is compared too.
+	#[test]
+	fn a_streamed_envelope_is_the_buffered_one() {
+		let (dir, spine) = setup("stream");
+		let now = get_secs();
+		// A base worth several chunks, and ops riding on top of it: the
+		// two halves the reader chains, plus the seam between them.
+		fill(
+			&spine,
+			0..12_000,
+			"a note long enough to be worth chunking, x9",
+		);
+		let mut sealer = Sealer::new(spine.clone());
+		sealer.checkpoint(now).unwrap();
+		fill(&spine, 0..50, "edited");
+
+		let streamed = drain(sealer.envelope_reader(now).unwrap());
+		let buffered = sealer.envelope(now).unwrap();
+		assert_eq!(
+			streamed, buffered,
+			"the stream is the buffered envelope, byte for byte"
+		);
+		// …and it is a real envelope, not two empty halves agreeing
+		let (data, ops) = from_pool_head::<Toy>(&streamed).unwrap();
+		assert_eq!(data.notes.len(), 12_000);
+		assert_eq!(ops.len(), 50, "the ops-since rode along");
+
+		// The bytes are addresses: same cuts, same chunks, same manifest,
+		// so a box that upgrades mid-history dedups its new seals against
+		// every seal the old build wrote.
+		let pool =
+			Pool::open_at(dir.join("pool"), &dir.join("family.k"), &dir.join("node.k"))
+				.unwrap();
+		let (head, first) = pool
+			.snapshot("buffered", &buffered, &Budget::unlimited())
+			.unwrap();
+		assert!(first.chunks > 1, "the fixture must span several chunks");
+		let reader = sealer.envelope_reader(now).unwrap();
+		let (streamed_head, stats) = pool
+			.snapshot_reader("streamed", reader, &Budget::unlimited())
+			.unwrap();
+		assert_eq!(
+			streamed_head.head.manifest, head.head.manifest,
+			"same manifest address"
+		);
+		assert_eq!(
+			stats.new_chunks, 0,
+			"every streamed chunk deduped against the buffered seal"
+		);
+		assert_eq!(pool.restore("streamed").unwrap(), buffered);
+	}
+
+	/// The spool is the checkpoint's Data on disk, and it is **process
+	/// state**: a `Sealer` that boots never believes a file it didn't
+	/// write, and a clean exit takes it away.
+	#[test]
+	fn the_checkpoint_spools_beside_the_spine() {
+		let (_dir, spine) = setup("spool");
+		let now = get_secs();
+		let spool = {
+			let mut sealer = Sealer::new(spine.clone());
+			put(&spine, 1, "a");
+			sealer.checkpoint(now).unwrap();
+			let spool = sealer.spool_path();
+			assert_eq!(
+				fs::read(&spool).unwrap(),
+				serde_json::to_vec(&spine.export().unwrap()).unwrap(),
+				"the spool is exactly what `export` would have serialized"
+			);
+			spool
+		};
+		assert!(!spool.exists(), "a clean exit takes the spool with it");
+
+		// A stale spool from some other run is never the base: the tables
+		// say which checkpoint the state is at, a leftover file doesn't.
+		fs::write(&spool, br#"{"notes":[[9,"a lie"]]}"#).unwrap();
+		let mut sealer = Sealer::new(spine.clone());
+		let (data, _) = from_pool_head::<Toy>(&sealer.envelope(now).unwrap()).unwrap();
+		assert_eq!(data, spine.export().unwrap(), "re-cut, not re-read");
 	}
 
 	/// **A head is probed, not parsed into a tree** (docs/ram.md, S5).

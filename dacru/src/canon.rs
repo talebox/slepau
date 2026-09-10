@@ -49,7 +49,7 @@
 
 use std::{
 	collections::{BTreeMap, HashMap},
-	path::{Path, PathBuf},
+	path::Path,
 	sync::{Arc, Mutex},
 	time::Instant,
 };
@@ -63,6 +63,7 @@ use crate::{
 	courier::{Courier, Errands, Fetch, Landed},
 	drain::TreeQueue,
 	room::{self, Badges, Entry, Fold, Freshening, Hold, Meta, Mint, Room},
+	world::Action,
 };
 
 /// The room's own root — no longer named at the mount (the `tree/` door
@@ -171,8 +172,8 @@ pub struct TreeRoom {
 	pending_in: HashMap<u64, usize>,
 	/// Open write buffers — a file being dropped in.
 	bufs: Hold,
-	/// Opened (read) files → where their bytes sit in the cache.
-	opened: HashMap<u64, PathBuf>,
+	/// Opened (read) files, each held open for as long as it is (P5).
+	opened: room::Opened,
 }
 
 impl TreeRoom {
@@ -213,7 +214,7 @@ impl TreeRoom {
 			queued_dirs: HashMap::new(),
 			pending_in: HashMap::new(),
 			bufs: Hold::new(HOLD),
-			opened: HashMap::new(),
+			opened: room::Opened::new(),
 		})
 	}
 
@@ -590,8 +591,10 @@ impl TreeRoom {
 		)
 	}
 
-	/// `readdir`, whole. (The paged answer is [`Room::readdir`]'s; this one
-	/// stays until `fs.rs` dispatches through the trait.)
+	/// `readdir`, whole — the convenience for a one-shot consumer, which is
+	/// what the talebox `it` suite is when it drives this room without a
+	/// kernel. The kernel's own answer is [`Room::readdir`], a page at a
+	/// time; this one is not on its way out.
 	pub fn readdir(&mut self, ino: u64) -> Result<Vec<Entry>, i32> {
 		self.page(ino, 0, usize::MAX)
 	}
@@ -956,7 +959,11 @@ impl Room for TreeRoom {
 		TreeRoom::read(self, ino, offset, size)
 	}
 
-	fn release(&mut self, ino: u64) -> Result<(), i32> { TreeRoom::release(self, ino) }
+	/// Nothing leaves the box because a tree file was closed — a birth
+	/// here rides its own queue, not the close.
+	fn release(&mut self, ino: u64) -> Result<Option<Action>, i32> {
+		TreeRoom::release(self, ino).map(|()| None)
+	}
 
 	fn badges(&self, ino: u64) -> Badges {
 		Badges {

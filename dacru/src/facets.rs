@@ -33,7 +33,6 @@
 
 use std::{
 	collections::HashMap,
-	path::PathBuf,
 	sync::{Arc, Mutex},
 	time::{Duration, Instant},
 };
@@ -44,6 +43,7 @@ pub use crate::room::{Entry, FACET_BIT, Meta};
 use crate::{
 	courier::{Courier, Errands, Fetch, Landed},
 	room::{self, Ask, Badges, Listing, Mint, Room},
+	world::Action,
 };
 
 /// When nobody answered the probe, how long the rooms stay quietly out
@@ -197,8 +197,8 @@ pub struct FacetRooms {
 	/// When the probe last answered, and how long that answer holds —
 	/// [`ABSENT`] after a silence, [`room::FRESH`] otherwise.
 	rooms_fresh: Option<(Instant, Duration)>,
-	/// Opened files → where their bytes landed in the cache.
-	opened: HashMap<u64, PathBuf>,
+	/// Opened files, each held open for as long as it is (P5).
+	opened: room::Opened,
 	calls: u64,
 }
 
@@ -212,7 +212,7 @@ impl FacetRooms {
 			dirs: HashMap::new(),
 			rooms: Vec::new(),
 			rooms_fresh: None,
-			opened: HashMap::new(),
+			opened: room::Opened::new(),
 			calls: 0,
 		}
 	}
@@ -409,9 +409,10 @@ impl FacetRooms {
 		self.meta_of(ino).ok_or(libc::ENOENT)
 	}
 
-	/// `readdir`, whole — the kernel pages through it by offset. (The paged
-	/// answer is [`Room::readdir`]'s; this one stays until `fs.rs`
-	/// dispatches through the trait.)
+	/// `readdir`, whole — the convenience for a one-shot consumer, which is
+	/// what the talebox `it` suite is when it drives these rooms without a
+	/// kernel. The kernel's own answer is [`Room::readdir`], a page at a
+	/// time; this one is not on its way out.
 	pub fn readdir(&mut self, ino: u64) -> Result<Vec<Entry>, i32> {
 		self.page(ino, 0, usize::MAX)
 	}
@@ -514,9 +515,9 @@ impl Room for FacetRooms {
 		FacetRooms::read(self, ino, offset, size)
 	}
 
-	fn release(&mut self, ino: u64) -> Result<(), i32> {
+	fn release(&mut self, ino: u64) -> Result<Option<Action>, i32> {
 		FacetRooms::release(self, ino);
-		Ok(())
+		Ok(None)
 	}
 
 	fn badges(&self, ino: u64) -> Badges {

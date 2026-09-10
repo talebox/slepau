@@ -131,8 +131,8 @@ pub fn journal_dirs(data: &Path) -> Vec<(&'static str, PathBuf)> {
 		("journal", journal(data)),
 		("tree-journal", tree_journal(data)),
 		("dock-journal", dock_journal(data)),
-		// `outbox::DIR`'s value. That module is still binary-side; when it
-		// moves into the library, `DIR` becomes a re-export of this name.
+		// This is the name [`crate::outbox`] opens — it holds no constant of
+		// its own any more, which is the whole of D14.
 		("outbox", outbox(data)),
 	]
 }

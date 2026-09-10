@@ -28,8 +28,9 @@ pub mod queue;
 
 use std::{
 	collections::HashMap,
-	io::{Read, Seek},
-	path::{Path, PathBuf},
+	fs::File,
+	os::unix::fs::FileExt,
+	path::PathBuf,
 	sync::Mutex,
 	time::{Duration, Instant},
 };
@@ -41,6 +42,7 @@ use crate::{
 	courier::{Fetch, Landed},
 	drain::Settled,
 	naming::NAME_CAP,
+	world::Action,
 };
 
 // ── the inode namespace ──────────────────────────────────────────────
@@ -350,23 +352,24 @@ pub fn freshen(
 /// Lands bytes in the shared cache, as errno. The quota being spent is
 /// `ENOSPC` — the error every program already handles — and what somebody
 /// pinned is never what goes to make room.
+///
+/// The cache is unlocked while the payload is written ([`BlobCache::land`]):
+/// four rooms share one, and a listing asking `is_placeholder` about fifty
+/// entries has no business queueing behind a hundred megabytes going to
+/// disk (P5).
 pub fn land(
 	cache: &Mutex<BlobCache>,
 	who: &str,
 	hex: &str,
 	bytes: &[u8],
 ) -> Result<PathBuf, i32> {
-	cache
-		.lock()
-		.unwrap()
-		.put(hex, bytes)
-		.map_err(|err| match err {
-			CacheError::Full => libc::ENOSPC,
-			CacheError::Lied | CacheError::Io(_) => {
-				log::warn!("{who}: couldn't land {hex}: {err}");
-				libc::EIO
-			},
-		})
+	BlobCache::land(cache, hex, bytes).map_err(|err| match err {
+		CacheError::Full => libc::ENOSPC,
+		CacheError::Lied | CacheError::Io(_) => {
+			log::warn!("{who}: couldn't land {hex}: {err}");
+			libc::EIO
+		},
+	})
 }
 
 /// The payload behind a placeholder, on its way to the cache: a hit costs
@@ -388,18 +391,6 @@ pub fn fault_in(
 	land(cache, who, hex, &bytes)
 }
 
-/// `offset` + `size` out of a file the cache holds.
-pub fn read_at(path: &Path, offset: u64, size: u32) -> Result<Vec<u8>, i32> {
-	fn at(path: &Path, offset: u64, size: u32) -> std::io::Result<Vec<u8>> {
-		let mut file = std::fs::File::open(path)?;
-		file.seek(std::io::SeekFrom::Start(offset))?;
-		let mut out = Vec::with_capacity(size as usize);
-		file.take(size as u64).read_to_end(&mut out)?;
-		Ok(out)
-	}
-	at(path, offset, size).map_err(|_| libc::EIO)
-}
-
 /// `offset` + `size` out of bytes the room holds itself — an open write
 /// buffer, or a generated file.
 pub fn slice(bytes: &[u8], offset: u64, size: u32) -> Vec<u8> {
@@ -408,10 +399,105 @@ pub fn slice(bytes: &[u8], offset: u64, size: u32) -> Vec<u8> {
 	bytes[start..end].to_vec()
 }
 
+/// The files a room has open, one handle each.
+///
+/// This was a `HashMap<u64, PathBuf>`, and the path was re-opened for
+/// **every** read: the kernel hands a room its reads 128 KiB at a time, so
+/// a gigabyte off the attic cost some eight thousand `open`/`close` pairs
+/// on a file the room already had a name for (P5). Holding the handle is
+/// also what POSIX says an open file is — the bytes stay readable through
+/// it after an eviction unlinks the cache entry, where the re-open path
+/// had to fault the whole payload back in to serve the next 128 KiB.
+///
+/// The surface is the map's it replaces, so a room's own code reads the
+/// same: [`insert`](Self::insert), [`remove`](Self::remove),
+/// [`contains_key`](Self::contains_key).
+/// How much of a read is asked for at a time — the kernel's own read size,
+/// so its reads take one syscall each.
+const STEP: usize = 128 * 1024;
+
+#[derive(Default)]
+pub struct Opened {
+	files: HashMap<u64, File>,
+	/// How many times a handle was really opened — the honest way to ask
+	/// "did that read re-open the file?", which is the whole point.
+	#[cfg(test)]
+	opens: u64,
+}
+
+impl Opened {
+	pub fn new() -> Self { Self::default() }
+
+	/// The room opened this inode and the cache holds its bytes here.
+	///
+	/// A file that won't open leaves nothing behind: the read that follows
+	/// finds no handle, and [`read_open`]'s one retry faults the payload
+	/// back in — the same recovery the stale-path case always had.
+	pub fn insert(&mut self, ino: u64, path: PathBuf) {
+		match File::open(&path) {
+			Ok(file) => {
+				self.files.insert(ino, file);
+				#[cfg(test)]
+				{
+					self.opens += 1;
+				}
+			},
+			Err(err) => log::debug!("couldn't hold {} open: {err}", path.display()),
+		}
+	}
+
+	/// The last close — the handle goes with it.
+	pub fn remove(&mut self, ino: &u64) { self.files.remove(ino); }
+
+	pub fn contains_key(&self, ino: &u64) -> bool { self.files.contains_key(ino) }
+
+	/// `offset` + `size` out of the handle, without moving it: a `read` at
+	/// a position is one syscall and no shared cursor, so two readers of
+	/// one open file can't take each other's bytes.
+	///
+	/// The buffer grows a [`STEP`] at a time rather than being sized to the
+	/// ask: the kernel's reads are small, but nothing stops a caller asking
+	/// for more than the file holds, and reserving that up front is real
+	/// memory for bytes that were never there.
+	fn read_at(&self, ino: u64, offset: u64, size: u32) -> std::io::Result<Vec<u8>> {
+		let file = self
+			.files
+			.get(&ino)
+			.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+		let want = size as usize;
+		let mut out: Vec<u8> = Vec::new();
+		while out.len() < want {
+			let got = out.len();
+			out.resize(got + (want - got).min(STEP), 0);
+			match file.read_at(&mut out[got..], offset + got as u64) {
+				// The end of the file
+				Ok(0) => {
+					out.truncate(got);
+					break;
+				},
+				Ok(n) => out.truncate(got + n),
+				Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {
+					out.truncate(got);
+				},
+				Err(err) => return Err(err),
+			}
+		}
+		Ok(out)
+	}
+
+	/// Handles held open right now.
+	#[cfg(test)]
+	fn len(&self) -> usize { self.files.len() }
+
+	/// How many `open`s it took to serve everything so far.
+	#[cfg(test)]
+	fn opens(&self) -> u64 { self.opens }
+}
+
 /// A read of an open file's cached bytes, with the one re-fault the cache
 /// makes necessary: eviction can move the file out from under an open
-/// handle, so a failed read drops the path and asks `fault` for it again,
-/// **once**.
+/// handle, so a failed read drops it and asks `fault` for the payload
+/// again, **once**.
 ///
 /// `fault` is where the two rooms' policies part, and the fork is
 /// deliberate: for the attic, the tree and the renderings a read is an
@@ -419,28 +505,22 @@ pub fn slice(bytes: &[u8], offset: u64, size: u32) -> Vec<u8> {
 /// ([`fault_in`]); for the dock it is [`no_crawling`] — `EBADF`, because
 /// the want list comes from a human and not from a crawler.
 pub fn read_open(
-	opened: &mut HashMap<u64, PathBuf>,
+	opened: &mut Opened,
 	ino: u64,
 	offset: u64,
 	size: u32,
 	mut fault: impl FnMut() -> Result<PathBuf, i32>,
 ) -> Result<Vec<u8>, i32> {
 	for retry in [false, true] {
-		let path = match opened.get(&ino) {
-			Some(path) => path.clone(),
-			None => {
-				let path = fault()?;
-				opened.insert(ino, path.clone());
-				path
-			},
-		};
-		match read_at(&path, offset, size) {
+		if !opened.contains_key(&ino) {
+			let path = fault()?;
+			opened.insert(ino, path);
+		}
+		match opened.read_at(ino, offset, size) {
 			Ok(bytes) => return Ok(bytes),
-			// The cache moved under us — drop the stale path and fault back
-			// in, once
-			Err(_) if !retry => {
-				opened.remove(&ino);
-			},
+			// The cache moved under us — drop the handle and fault back in,
+			// once
+			Err(_) if !retry => opened.remove(&ino),
 			Err(_) => return Err(libc::EIO),
 		}
 	}
@@ -680,13 +760,17 @@ pub trait Room {
 
 	fn read(&mut self, ino: u64, offset: u64, size: u32) -> Result<Vec<u8>, i32>;
 
-	/// The last close. Every room here answers `Ok(())`; the chunk world's
-	/// own release answers with what the mount must do next (a save, a
-	/// delete — `world::Action`), so this wants to be
-	/// `Result<Option<Action>, i32>` for the day the world is a `Room`
-	/// too. Widening it is four one-line edits in the four rooms, which is
-	/// four files no single track owns — it waits for a track that does.
-	fn release(&mut self, ino: u64) -> Result<(), i32>;
+	/// The last close, and what the mount must do about it.
+	///
+	/// The four read-mostly rooms let go of a handle and answer `None`:
+	/// nothing leaves the box because a file was closed. The chunk world
+	/// is the one that has something to say — a close is when an editor's
+	/// save becomes a write on the wire, or a `rm` becomes a delete — so
+	/// the answer is an [`Action`], and the dispatcher hands it to the
+	/// outbox. That is the shape the world will slot into the day it is a
+	/// `Room` like the rest; until then this is the room side of the same
+	/// sentence, said once.
+	fn release(&mut self, ino: u64) -> Result<Option<Action>, i32>;
 
 	/// What the entry wears in its xattrs.
 	fn badges(&self, ino: u64) -> Badges;
@@ -738,6 +822,8 @@ pub trait Room {
 
 #[cfg(test)]
 mod tests {
+	use common::test_env::TmpDir;
+
 	use super::*;
 
 	/// The registry's whole point: every inode belongs to exactly one
@@ -870,6 +956,75 @@ mod tests {
 		assert!(!hold.holds(1));
 		hold.forget(2);
 		assert!(!hold.holds(2));
+	}
+
+	/// **P5**: an open file is opened *once*.
+	///
+	/// The kernel reads a file 128 KiB at a time, and the room used to hold
+	/// a path per handle — so a gigabyte off the attic was some eight
+	/// thousand `open`s of a file it already had open. The handle answers
+	/// every read now, and the last close is what closes it.
+	#[test]
+	fn an_open_file_is_opened_once_however_many_reads_it_takes() {
+		let dir = TmpDir::new("dacru_room", "opened");
+		let at = dir.path().join("payload");
+		std::fs::write(&at, b"one two three four").unwrap();
+
+		let mut opened = Opened::new();
+		let mut faults = 0;
+		let mut read = |opened: &mut Opened, faults: &mut usize, from: u64, size: u32| {
+			read_open(opened, 7, from, size, || {
+				*faults += 1;
+				Ok(at.clone())
+			})
+		};
+		assert_eq!(read(&mut opened, &mut faults, 0, 3).unwrap(), b"one");
+		assert_eq!(read(&mut opened, &mut faults, 4, 3).unwrap(), b"two");
+		assert_eq!(read(&mut opened, &mut faults, 8, 5).unwrap(), b"three");
+		assert_eq!(faults, 1, "the cache was asked once");
+		assert_eq!(opened.opens(), 1, "and the file was opened once");
+		// A read past the end is what a read past the end is
+		assert_eq!(read(&mut opened, &mut faults, 14, 99).unwrap(), b"four");
+		assert_eq!(read(&mut opened, &mut faults, 99, 4).unwrap(), b"");
+
+		// The last close lets the handle go
+		opened.remove(&7);
+		assert!(!opened.contains_key(&7));
+		assert_eq!(opened.len(), 0, "nothing is still open");
+		// …and the next read opens it again, once
+		assert_eq!(read(&mut opened, &mut faults, 0, 3).unwrap(), b"one");
+		assert_eq!((faults, opened.opens()), (2, 2));
+	}
+
+	/// An eviction can take the file out from under an open handle. The
+	/// bytes stay readable through the handle we hold — which is what an
+	/// open file *is* — and a handle we no longer hold faults the payload
+	/// back in, once, before giving up.
+	#[test]
+	fn an_evicted_payload_is_faulted_back_in_once() {
+		let dir = TmpDir::new("dacru_room", "evicted");
+		let at = dir.path().join("payload");
+		std::fs::write(&at, b"bytes").unwrap();
+		let mut opened = Opened::new();
+
+		// Nothing there and nothing to fault in with: the read gives up
+		// after the one retry
+		let mut tries = 0;
+		let gone = read_open(&mut opened, 7, 0, 5, || {
+			tries += 1;
+			Ok(dir.path().join("never-landed"))
+		});
+		assert_eq!(gone, Err(libc::EIO));
+		assert_eq!(tries, 2, "one fault, one retry, then EIO");
+		assert!(!opened.contains_key(&7), "and nothing is left held");
+
+		// A handle held across an eviction keeps answering
+		opened.insert(7, at.clone());
+		std::fs::remove_file(&at).unwrap();
+		assert_eq!(
+			read_open(&mut opened, 7, 0, 5, || panic!("no re-fault needed")).unwrap(),
+			b"bytes"
+		);
 	}
 
 	#[test]

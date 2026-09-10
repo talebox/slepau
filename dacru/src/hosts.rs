@@ -27,7 +27,6 @@
 
 use std::{
 	collections::HashMap,
-	path::PathBuf,
 	sync::{Arc, Mutex},
 };
 
@@ -37,6 +36,7 @@ pub use crate::room::{Entry, HOSTS_BIT, Meta};
 use crate::{
 	courier::{Courier, Errands, Fetch, Landed},
 	room::{self, Badges, Freshening, Listing, Mint, Room},
+	world::Action,
 };
 
 /// The `hosts/` dir itself, at the mount root.
@@ -74,8 +74,8 @@ pub struct HostsRoom {
 	mint: Mint,
 	known: HashMap<u64, Known>,
 	dirs: HashMap<u64, Listing>,
-	/// Opened files → where their bytes landed in the cache.
-	opened: HashMap<u64, PathBuf>,
+	/// Opened files, each held open for as long as it is (P5).
+	opened: room::Opened,
 }
 
 impl HostsRoom {
@@ -96,7 +96,7 @@ impl HostsRoom {
 			mint: Mint::new(room::Bit::Hosts),
 			known: HashMap::new(),
 			dirs: HashMap::new(),
-			opened: HashMap::new(),
+			opened: room::Opened::new(),
 		}
 	}
 
@@ -297,10 +297,10 @@ impl HostsRoom {
 		}
 	}
 
-	/// `readdir`, whole — the kernel pages through it by offset, and the
-	/// listing answers every page from one fetch. (The paged answer is
-	/// [`Room::readdir`]'s; this one stays until `fs.rs` dispatches through
-	/// the trait.)
+	/// `readdir`, whole — the convenience for a one-shot consumer, which is
+	/// what the talebox `it` suite is when it drives this room without a
+	/// kernel. The kernel's own answer is [`Room::readdir`], a page at a
+	/// time; this one is not on its way out.
 	pub fn readdir(&mut self, ino: u64) -> Result<Vec<Entry>, i32> {
 		self.page(ino, 0, usize::MAX)
 	}
@@ -384,9 +384,9 @@ impl Room for HostsRoom {
 		HostsRoom::read(self, ino, offset, size)
 	}
 
-	fn release(&mut self, ino: u64) -> Result<(), i32> {
+	fn release(&mut self, ino: u64) -> Result<Option<Action>, i32> {
 		HostsRoom::release(self, ino);
-		Ok(())
+		Ok(None)
 	}
 
 	fn badges(&self, ino: u64) -> Badges {

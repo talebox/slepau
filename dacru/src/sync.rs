@@ -6,7 +6,7 @@
 //! as [`Action`]s through the [`Outbox`] — already on disk, the fs side
 //! nudges — and leave through the client core's verbs: the journal for
 //! value edits, plus the one delete, which is
-//! [`crate::courier::delete_notes`]'s (nothing here spells a wire shape).
+//! [`client::chunk::delete_notes`]'s (nothing here spells a wire shape).
 //! Nothing about any of it is dacru-special — `views/notes`,
 //! `chunks/<id>`, `chunks/<id>/value`, and the same `DELETE /chunk/chunks`
 //! the app uses.
@@ -28,6 +28,7 @@ use std::{
 
 use client::{
 	cache::Cache,
+	chunk::{Deleted, delete_notes},
 	conn::{Config, Event, Handle, Status},
 	journal::Outcome,
 	secret::TokenStore,
@@ -38,7 +39,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{
 	clock,
-	courier::{self, Backoff, Courier, Deleted},
+	courier::{Backoff, Courier},
 	outbox::Outbox,
 	paths, status,
 	tree::{Id, Note},
@@ -68,6 +69,19 @@ const UNSURE: &str = "dacru/unsure";
 /// meet a real per-IP rate limit — it is the send lane's `in_flight()` wave,
 /// on the connection the mount already holds.
 const RESYNC_WINDOW: usize = 4;
+
+/// How many lines may fail in one pass of the outbox before it gives up on
+/// the rest of the queue.
+///
+/// A line that can't leave no longer holds the ones behind it — but the
+/// only line here that costs a round trip is a delete (a value write lands
+/// in the core's own journal, which is local and never "offline"), and
+/// after a few of those in a row the honest reading is that the wire is
+/// down rather than that a few particular notes are unwelcome. Asking
+/// about the rest of the queue then buys one connection attempt each to
+/// learn the same thing. The ones stepped over lose nothing: they are
+/// queued, and the next pass starts from the head.
+const STUMBLES: usize = 4;
 
 /// How long the cache may go unwritten, and how many turns of the loop
 /// (P2).
@@ -421,7 +435,20 @@ impl Running {
 	/// of its own ([`Ladders`]).
 	async fn carry_out(&mut self) {
 		self.retry_at = None;
+		// A new pass: whatever was stepped over last time goes again
+		self.outbox.retry_all();
+		// The notes whose turn has already been missed this pass. A line
+		// that can't leave no longer holds the ones behind it — but a
+		// *note's own* lines keep their order, because putting an older save
+		// on the wire after a newer one is how a note comes back wrong.
+		let mut stuck: HashSet<Id> = HashSet::new();
+		let mut stumbles = 0;
 		while let Some((op, action)) = self.outbox.next() {
+			let about = action.about().map(str::to_owned);
+			if waits_its_turn(&stuck, &action) {
+				self.outbox.defer(&op);
+				continue;
+			}
 			match self.on_action(action).await {
 				Carried::Done => {
 					self.outbox.done(&op);
@@ -429,12 +456,21 @@ impl Running {
 				},
 				Carried::Later => {
 					let wait = self.ladders.again(&op);
-					self.retry_at = Some(Instant::now() + wait);
-					return;
+					let at = Instant::now() + wait;
+					self.retry_at = Some(self.retry_at.map_or(at, |soon| soon.min(at)));
+					// This one waits; the rest of the queue doesn't have to
+					self.outbox.defer(&op);
+					stuck.extend(about);
+					stumbles += 1;
+					if stumbles >= STUMBLES {
+						return;
+					}
 				},
 			}
 		}
-		self.ladders.reset();
+		if stumbles == 0 {
+			self.ladders.reset();
+		}
 	}
 
 	/// A syscall's outcome, carried out on the wire
@@ -474,7 +510,7 @@ impl Running {
 				// air must not put the file back ([`Running::land`]).
 				self.deleting.insert(id.clone());
 				let ids = [id.as_str()];
-				let answer = courier::delete_notes(&self.cfg, self.token.as_deref(), &ids).await;
+				let answer = delete_notes(&self.cfg, self.token.as_deref(), &ids).await;
 				match answer {
 					Deleted::Gone => {
 						self.deleting.remove(&id);
@@ -796,10 +832,15 @@ impl Running {
 			self.unsure.insert(new.clone());
 			self.remember_unsure();
 		}
-		let corrections = self.world.lock().unwrap().remap(&old, &new);
 		// Through the outbox like every other save: on disk first, then
-		// carried out in order
-		if let Err(errno) = self.outbox.push(corrections) {
+		// carried out in order — and, like every other save, decided and
+		// queued under one hold of the world's lock, so a refusal takes its
+		// own marks back off instead of leaving children dirty with nothing
+		// to send them ([`World::never_left`]).
+		let queued = self
+			.outbox
+			.take(&self.world, |world| Ok(world.remap(&old, &new)));
+		if let Err(errno) = queued {
 			warn!("Couldn't journal the corrections for {new} (errno {errno}).");
 		}
 		self.carry_out().await;
@@ -842,6 +883,18 @@ async fn fetch(
 	};
 	let (view, raw) = tokio::join!(want_view, want_value);
 	Some((view?, raw?))
+}
+
+/// Does this line have to wait for one already held back this pass?
+///
+/// A line that can't leave no longer holds the whole queue — but it does
+/// hold its own note's. Two saves of one note that reach the owner out of
+/// order end with the *older* one as the version of record (the core's
+/// journal coalesces by resource), and the newer one rides a base nobody
+/// holds, which the owner answers by keeping both. A delete is always a
+/// note's last line, so nothing of its own is ever behind it.
+fn waits_its_turn(stuck: &HashSet<Id>, action: &Action) -> bool {
+	action.about().is_some_and(|id| stuck.contains(id))
 }
 
 /// Which of this mount's dirty notes a pending list is proof about.
@@ -950,6 +1003,7 @@ pub fn waiting(n: usize) -> String {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::courier;
 
 	/// Which resources a mount reacts to, and how. The dispatch used to live
 	/// inside the awaiting loop, where nothing could reach it; this is the
@@ -1095,6 +1149,39 @@ mod tests {
 			ladders.again("two"),
 			courier::BACKOFF_START,
 			"and the node coming back resets everybody"
+		);
+	}
+
+	/// One note's saves keep their order; everybody else's go past.
+	///
+	/// A node answering 5xx about one chunk used to hold the entire outbox
+	/// — nothing was lost, which is the priority, but nothing else left
+	/// either. The skip is per line, and the one thing it must not do is
+	/// put an older save of a note on the wire after a newer one.
+	#[test]
+	fn a_stuck_line_holds_its_own_note_and_nobody_elses() {
+		let save = |id: &str| Action::Write {
+			resource: format!("chunks/{id}/value"),
+			value: "# Hi\n".into(),
+			base: None,
+		};
+		let mut stuck: HashSet<Id> = HashSet::new();
+		assert!(!waits_its_turn(&stuck, &save("losab_barub")));
+
+		stuck.insert("losab_barub".into());
+		assert!(
+			waits_its_turn(&stuck, &save("losab_barub")),
+			"the same note's next save waits for the one ahead of it"
+		);
+		assert!(
+			waits_its_turn(&stuck, &Action::Delete {
+				id: "losab_barub".into()
+			}),
+			"…and so does its delete"
+		);
+		assert!(
+			!waits_its_turn(&stuck, &save("dabab_gutec")),
+			"another note's save has nothing to wait for"
 		);
 	}
 

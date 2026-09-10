@@ -76,6 +76,7 @@ use crate::{
 		self, Ask, Badges, Entry, Fold, Hold, Meta, Mint, Room,
 		queue::{self, Carry, Line, Reply, SpooledQueue},
 	},
+	world::Action,
 };
 
 /// The `kurji/` dir itself, at the mount root — the facet rooms
@@ -389,8 +390,8 @@ pub struct KurjiRoom {
 	/// Open write buffers — a file being dropped in, and the bound on what
 	/// they may hold together.
 	bufs: Hold,
-	/// Opened (read) files → where their bytes sit in the cache.
-	opened: HashMap<u64, PathBuf>,
+	/// Opened (read) files, each held open for as long as it is (P5).
+	opened: room::Opened,
 	calls: u64,
 
 	// ── the views tier: `kurji/<view>/` (docs/kurji.md seam 4, second
@@ -522,7 +523,7 @@ impl KurjiRoom {
 			fresh: None,
 			queued_ino: HashMap::new(),
 			bufs: Hold::new(HOLD),
-			opened: HashMap::new(),
+			opened: room::Opened::new(),
 			calls: 0,
 			views: HashMap::new(),
 			view_by_name: HashMap::new(),
@@ -866,11 +867,12 @@ impl KurjiRoom {
 		Err(libc::ENOTDIR)
 	}
 
-	/// `readdir`, whole — the kernel pages through it by offset. The
-	/// room's own root is flat; a view (or one of its group
+	/// `readdir`, whole — the convenience for a one-shot consumer, which is
+	/// what the talebox `it` suite is when it drives this room without a
+	/// kernel. The room's own root is flat; a view (or one of its group
 	/// subdirectories) answers what [`Self::ensure_view_content`] built.
-	/// (The paged answer is [`Room::readdir`]'s; this one stays until
-	/// `fs.rs` dispatches through the trait.)
+	/// The kernel's own answer is [`Room::readdir`], a page at a time; this
+	/// one is not on its way out.
 	pub fn readdir(&mut self, ino: u64) -> Result<Vec<Entry>, i32> {
 		self.page(ino, 0, usize::MAX)
 	}
@@ -1491,7 +1493,11 @@ impl Room for KurjiRoom {
 		KurjiRoom::read(self, ino, offset, size)
 	}
 
-	fn release(&mut self, ino: u64) -> Result<(), i32> { KurjiRoom::release(self, ino) }
+	/// A birth's last close is the dock's cue to send, and it sends on its
+	/// own queue — so there is nothing here for the mount to carry.
+	fn release(&mut self, ino: u64) -> Result<Option<Action>, i32> {
+		KurjiRoom::release(self, ino).map(|()| None)
+	}
 
 	fn badges(&self, ino: u64) -> Badges {
 		Badges {
@@ -1509,6 +1515,12 @@ impl Room for KurjiRoom {
 	fn mkdir(&mut self, parent: u64, name: &str) -> Result<Meta, i32> {
 		KurjiRoom::mkdir(self, parent, name)
 	}
+
+	/// The other half of [`Self::mkdir`]'s refusal, and `EPERM` for the
+	/// same reason: there are no folders here to take away. The trait's
+	/// default would say `EROFS` — "not here" — and the dock takes
+	/// writes, so that would be the wrong sentence.
+	fn rmdir(&mut self, _parent: u64, _name: &str) -> Result<(), i32> { Err(libc::EPERM) }
 
 	fn unlink(&mut self, parent: u64, name: &str) -> Result<(), i32> {
 		KurjiRoom::unlink(self, parent, name)
@@ -2536,6 +2548,16 @@ mod tests {
 		// …and the same refusal through the trait `fs.rs` dispatches
 		assert_eq!(
 			room::Room::rename(&mut r.room, dir.ino, "lake.jpg", dir.ino, "b.jpg"),
+			Err(libc::EPERM)
+		);
+		// `rmdir kurji/<view>` too: the dock takes writes, so its refusals
+		// are `EPERM` ("not that gesture"), never the trait's `EROFS`.
+		assert_eq!(
+			room::Room::rmdir(&mut r.room, KURJI_ROOT_INO, "wedding"),
+			Err(libc::EPERM)
+		);
+		assert_eq!(
+			room::Room::rmdir(&mut r.room, dir.ino, "sub"),
 			Err(libc::EPERM)
 		);
 	}

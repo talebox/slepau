@@ -64,6 +64,18 @@ pub enum Action {
 	Delete { id: Id },
 }
 
+impl Action {
+	/// Which note this is about. The one thing every reader of a queued
+	/// action wants, and it was being spelled out of `resource` by hand
+	/// wherever it was wanted.
+	pub fn about(&self) -> Option<&str> {
+		match self {
+			Self::Write { resource, .. } => resource.split('/').nth(1),
+			Self::Delete { id } => Some(id),
+		}
+	}
+}
+
 /// One row of a directory listing
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -1543,6 +1555,51 @@ impl World {
 		}
 	}
 
+	/// The queue refused these: the syscall heard so, and nothing will ever
+	/// carry them out — so the marks they left come back off.
+	///
+	/// `dirty` says two things at once: the owner is behind, *and* something
+	/// queued will fix that. A refused push makes the second half false, and
+	/// nothing afterwards makes it true again — what clears the mark is the
+	/// **edge** in the core's pending list ([`crate::sync`]'s `answered`),
+	/// and a write the core was never handed is never named there, so it is
+	/// never un-named either. The note would stay dirty for the life of the
+	/// mount: its file still reads, `dacru status` still counts it as
+	/// waiting, and every one of the owner's updates is turned away at
+	/// [`Self::apply_owner_note`]. Quiet, and permanent.
+	///
+	/// A save over a note the owner already holds rolls all the way back —
+	/// the mark, the bytes against the quota, and the base, which is the
+	/// version the owner really does hold, so the next save is made against
+	/// the truth instead of one that never left the box. The local text
+	/// stays where it is; the next answer from the owner overwrites it,
+	/// which is exactly what "your save didn't happen" means.
+	///
+	/// A **birth** keeps its mark, deliberately: none of it is on the wire,
+	/// so no owner update can be blocked by it, and the mark is the one
+	/// thing keeping the resync's dead sweep from taking a note the node has
+	/// never heard of. A delete left no mark to take back.
+	pub fn never_left(&mut self, actions: &[Action]) {
+		for action in actions {
+			let Action::Write {
+				base: Some(base), ..
+			} = action
+			else {
+				continue;
+			};
+			let Some(id) = action.about() else {
+				continue;
+			};
+			self.dirty.remove(id);
+			self.queued.remove(id);
+			if let Some(n) = self.tree.get(id) {
+				let mut n = n.clone();
+				n.value_hash = Some(base.clone());
+				self.tree.upsert(n);
+			}
+		}
+	}
+
 	pub fn dirty_ids(&self) -> Vec<Id> { self.dirty.iter().cloned().collect() }
 
 	/// A client-minted id the owner already had: the write went out again
@@ -2059,6 +2116,58 @@ mod tests {
 		// …until the owner acks and the queue drains
 		w.clear_dirty(&["aaaaa".into()]);
 		assert!(w.write(ino, 0, b"x").is_ok());
+	}
+
+	/// A save the outbox refuses never leaves the box, and nothing else
+	/// will ever clear its mark: what clears a mark is the edge in the
+	/// core's pending list, and a write the core was never handed is never
+	/// named there. So the note would be dirty for the life of the mount —
+	/// still readable, still counted as waiting, and refusing every one of
+	/// the owner's updates. The refusal takes its own marks back off.
+	#[test]
+	fn a_save_the_queue_refused_stops_claiming_it_is_on_its_way() {
+		let mut w = world(&[note("aaaaa", "trip", &[])]);
+		let ino = w.lookup(ROOT_INO, "trip.md").unwrap().ino;
+		w.open_file(ino);
+		w.write(ino, 0, b"# trip\nmine\n").unwrap();
+		let actions = w.commit(ino);
+		assert!(w.is_dirty("aaaaa"), "a save is ahead of the wire");
+		assert!(w.held() > 0, "…and its bytes are against the quota");
+
+		w.never_left(&actions);
+		assert!(!w.is_dirty("aaaaa"), "nothing is going to send it");
+		assert_eq!(w.held(), 0, "and its bytes are off the quota");
+		assert_eq!(
+			w.note_of_file(ino).unwrap().value_hash.as_deref(),
+			Some("77"),
+			"the next save is made against the version the owner really holds"
+		);
+		// …so the owner's own version lands again, which is what "your save
+		// didn't happen" has to mean
+		let mut theirs = note("aaaaa", "trip", &[]);
+		theirs.value = "# trip\ntheirs\n".into();
+		assert!(w.apply_owner_note(theirs));
+	}
+
+	/// …but a **birth** keeps its mark. Nothing of it is on the wire, so no
+	/// owner update can be blocked by it, and the mark is the one thing
+	/// keeping the resync's dead sweep from taking a note the node has
+	/// never heard of.
+	#[test]
+	fn a_birth_the_queue_refused_stays_in_the_tree() {
+		let mut w = world(&[]);
+		let draft = w.create(ROOT_INO, "trip.md", true).unwrap();
+		w.open_file(draft);
+		w.write(draft, 0, b"# Trip\n").unwrap();
+		let actions = w.commit(draft);
+		let Some(Action::Write { resource, .. }) = actions.first() else {
+			panic!("a parseable line 1 is a birth");
+		};
+		let id = resource.split('/').nth(1).unwrap().to_string();
+
+		w.never_left(&actions);
+		assert!(w.is_dirty(&id), "the sweep must not take it");
+		assert!(w.tree.get(&id).is_some(), "and the file is still there");
 	}
 
 	/// DACRU-4: the quota meters what's dirty, not only what's committed —

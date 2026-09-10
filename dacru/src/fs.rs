@@ -480,11 +480,26 @@ impl DacruFs {
 
 	/// The ack: what the world decided is on disk before the syscall
 	/// answers, and a save nobody will carry is an error, not a success.
-	fn act(&self, actions: Vec<Action>) -> Result<(), i32> { self.outbox.push(actions) }
+	fn act(&self, actions: &[Action]) -> Result<(), i32> { self.outbox.push(actions) }
 
 	/// [`Self::act`], answered.
-	fn acted(&self, actions: Vec<Action>, reply: ReplyEmpty) {
+	fn acted(&self, actions: &[Action], reply: ReplyEmpty) {
 		match self.act(actions) {
+			Ok(()) => reply.ok(),
+			Err(errno) => reply.error(Errno::from_i32(errno)),
+		}
+	}
+
+	/// The world decides and the outbox takes the decision down, under
+	/// **one** hold of the world's lock ([`Outbox::take`]) — so a decision
+	/// the queue refuses leaves no mark behind it, and nothing reads a
+	/// `dirty` the queue hasn't got yet.
+	fn decided(
+		&self,
+		decide: impl FnOnce(&mut World) -> Result<Vec<Action>, i32>,
+		reply: ReplyEmpty,
+	) {
+		match self.outbox.take(&self.world, decide) {
 			Ok(()) => reply.ok(),
 			Err(errno) => reply.error(Errno::from_i32(errno)),
 		}
@@ -921,11 +936,7 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::ENOENT);
 			return;
 		};
-		let actions = { self.world.lock().unwrap().unlink(at, name) };
-		match actions {
-			Ok(actions) => self.acted(actions, reply),
-			Err(errno) => reply.error(Errno::from_i32(errno)),
-		}
+		self.decided(|world| world.unlink(at, name), reply)
 	}
 
 	fn rmdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
@@ -1015,20 +1026,17 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::EXDEV);
 			return;
 		};
-		let actions = {
-			let mut world = self.world.lock().unwrap();
-			if flags.contains(RenameFlags::RENAME_NOREPLACE)
-				&& world.lookup(to_at, newname).is_some()
-			{
-				Err(libc::EEXIST)
-			} else {
+		self.decided(
+			|world| {
+				if flags.contains(RenameFlags::RENAME_NOREPLACE)
+					&& world.lookup(to_at, newname).is_some()
+				{
+					return Err(libc::EEXIST);
+				}
 				world.rename(at, name, to_at, newname)
-			}
-		};
-		match actions {
-			Ok(actions) => self.acted(actions, reply),
-			Err(errno) => reply.error(Errno::from_i32(errno)),
-		}
+			},
+			reply,
+		)
 	}
 
 	fn create(
@@ -1200,8 +1208,7 @@ impl Filesystem for DacruFs {
 			Route::World(at) => at,
 			_ => ROOT_INO,
 		};
-		let actions = self.world.lock().unwrap().commit(at);
-		self.acted(actions, reply);
+		self.decided(|world| Ok(world.commit(at)), reply)
 	}
 
 	fn release(
@@ -1218,7 +1225,12 @@ impl Filesystem for DacruFs {
 		// The last close is the commit: spool, journal, drain
 		if let Route::Room(bit, at) = route(ino.0) {
 			return match self.room(bit, |room| room.release(at)) {
-				Ok(()) => reply.ok(),
+				// Every room here answers `None`: a birth in the tree or on
+				// the dock rides its own queue, not this close. The arm
+				// exists because the world's release doesn't, and the day
+				// the world is a `Room` this is the line that carries it.
+				Ok(None) => reply.ok(),
+				Ok(Some(action)) => self.acted(&[action], reply),
 				Err(errno) => reply.error(Errno::from_i32(errno)),
 			};
 		}
@@ -1226,8 +1238,7 @@ impl Filesystem for DacruFs {
 			Route::World(at) => at,
 			_ => ROOT_INO,
 		};
-		let actions = self.world.lock().unwrap().release(at);
-		self.acted(actions, reply);
+		self.decided(|world| Ok(world.release(at)), reply)
 	}
 
 	fn readdir(
@@ -1655,7 +1666,7 @@ mod tests {
 				Err(libc::EIO)
 			}
 
-			fn release(&mut self, _ino: u64) -> Result<(), i32> { Ok(()) }
+			fn release(&mut self, _ino: u64) -> Result<Option<Action>, i32> { Ok(None) }
 
 			fn badges(&self, _ino: u64) -> Badges { Badges::default() }
 		}

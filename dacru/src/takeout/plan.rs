@@ -25,41 +25,6 @@ use crate::{hashing::mtime_ns, receipt, rules, walk};
 
 // ── what a Takeout is made of ───────────────────────────────────────────
 
-/// What a Google Photos library actually holds, and what each kind is on
-/// the wire. A file with any other extension is somebody else's business:
-/// it is receipted and left where it is, because the gallery is for
-/// photos and a Takeout also ships HTML, CSV and a browser shim.
-const KINDS: &[(&str, &str)] = &[
-	("jpg", "image/jpeg"),
-	("jpeg", "image/jpeg"),
-	("png", "image/png"),
-	("gif", "image/gif"),
-	("webp", "image/webp"),
-	("heic", "image/heic"),
-	("heif", "image/heif"),
-	("avif", "image/avif"),
-	("tif", "image/tiff"),
-	("tiff", "image/tiff"),
-	("bmp", "image/bmp"),
-	("dng", "image/x-adobe-dng"),
-	("cr2", "image/x-canon-cr2"),
-	("nef", "image/x-nikon-nef"),
-	("arw", "image/x-sony-arw"),
-	("orf", "image/x-olympus-orf"),
-	("rw2", "image/x-panasonic-rw2"),
-	("raf", "image/x-fuji-raf"),
-	("mp4", "video/mp4"),
-	("m4v", "video/x-m4v"),
-	("mov", "video/quicktime"),
-	("avi", "video/x-msvideo"),
-	("mkv", "video/x-matroska"),
-	("webm", "video/webm"),
-	("3gp", "video/3gpp"),
-	("mpg", "video/mpeg"),
-	("mpeg", "video/mpeg"),
-	("mts", "video/mp2t"),
-];
-
 /// Takeout's own paperwork — never a photo, never a photo's sidecar.
 const HOUSEKEEPING: &[&str] = &[
 	"archive_browser.html",
@@ -110,12 +75,17 @@ fn split_ext(name: &str) -> (&str, &str) {
 /// Is this a photo or a video we can carry?
 pub(crate) fn is_media(name: &str) -> bool { mime_of(name).is_some() }
 
-/// The content type for a name, or `None` when it isn't ours to carry.
-/// media sniffs the bytes anyway; this is what a polite client sends.
-pub(crate) fn mime_of(name: &str) -> Option<&'static str> {
-	let ext = ext_of(name);
-	KINDS.iter().find(|(e, _)| *e == ext).map(|(_, m)| *m)
-}
+/// The content type for a name, or `None` when it isn't ours to carry —
+/// a Takeout also ships HTML, CSV and a browser shim, and those are
+/// receipted and left where they are.
+///
+/// The table is [`rules::MEDIA`], the crate's one list of what counts as a
+/// photo or a video. This module had a second copy of it, three
+/// extensions short: a `.cr3` off a recent Canon, a `.raw`, and the
+/// `.m2ts` a camcorder writes were carried by `dacru send` and skipped by
+/// `dacru takeout` — the same file, the same box, two answers. kurji
+/// sniffs the bytes either way; the mime is what a polite client sends.
+pub(crate) fn mime_of(name: &str) -> Option<&'static str> { rules::media_mime(name) }
 
 fn is_json(name: &str) -> bool { ext_of(name) == "json" }
 
@@ -954,6 +924,12 @@ mod tests {
 		);
 	}
 
+	/// One table for the whole crate ([`rules::MEDIA`]).
+	///
+	/// This module used to hold a second copy of it, three extensions
+	/// short — so a `.cr3` off a recent Canon, a `.raw` and a camcorder's
+	/// `.m2ts` were carried by `dacru send` and skipped by `dacru takeout`.
+	/// Same file, same box, two answers.
 	#[test]
 	fn only_the_gallerys_kinds_are_carried() {
 		for name in ["a.jpg", "b.JPEG", "c.heic", "d.mp4", "e.dng"] {
@@ -961,6 +937,18 @@ mod tests {
 		}
 		for name in ["archive_browser.html", "notes.txt", "x.json", "y.csv"] {
 			assert!(!is_media(name), "{name}");
+		}
+		// The three the second copy was missing
+		for name in ["IMG_0001.CR3", "shot.raw", "clip.m2ts"] {
+			assert!(
+				is_media(name),
+				"{name} is what `send` has always called a photo"
+			);
+			assert_eq!(mime_of(name), rules::media_mime(name));
+		}
+		// …and every one of them agrees with the crate's table, always
+		for (ext, mime) in rules::MEDIA {
+			assert_eq!(mime_of(&format!("IMG_0001.{ext}")), Some(*mime));
 		}
 	}
 

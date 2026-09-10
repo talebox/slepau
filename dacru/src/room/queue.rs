@@ -33,7 +33,7 @@ use std::{
 	fs, io,
 	path::{Path, PathBuf},
 	sync::{Arc, Mutex, mpsc},
-	time::{Duration, Instant},
+	time::Instant,
 };
 
 use client::{
@@ -44,10 +44,12 @@ use client::{
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-/// After the wire fails, how long the drainer waits before trying again —
-/// then longer each time, up to the cap; a nudge or a poke resets it.
-const BACKOFF_START: Duration = Duration::from_secs(5);
-const BACKOFF_MAX: Duration = Duration::from_secs(60);
+// After the wire fails the drainer waits before trying again, then longer
+// each time up to a cap, and a nudge or a poke resets it — the crate's one
+// ladder, [`crate::courier::Backoff`]. This module used to hold a second
+// pair of constants and do its own doubling, which is exactly the drift
+// that let two lanes' patience disagree.
+use crate::courier::Backoff;
 
 /// What the drainer settled — for the room to fold into its view
 /// ([`crate::room::settle`]).
@@ -327,7 +329,7 @@ enum Pass {
 pub async fn drain<C: Carry>(mut inbox: UnboundedReceiver<Wake<C::Item>>, carry: C) {
 	let mut queue: Option<Arc<Mutex<SpooledQueue<C::Item>>>> = None;
 	let mut retry_at: Option<Instant> = None;
-	let mut backoff = BACKOFF_START;
+	let mut backoff = Backoff::default();
 	loop {
 		let nudge = tokio::select! {
 			woke = inbox.recv() => match woke {
@@ -348,7 +350,7 @@ pub async fn drain<C: Carry>(mut inbox: UnboundedReceiver<Wake<C::Item>>, carry:
 		};
 		let backing_off = retry_at.is_some_and(|at| Instant::now() < at);
 		if nudge.force {
-			backoff = BACKOFF_START;
+			backoff.reset();
 		}
 		if let Some(q) = &queue
 			&& (nudge.force || !backing_off)
@@ -356,12 +358,9 @@ pub async fn drain<C: Carry>(mut inbox: UnboundedReceiver<Wake<C::Item>>, carry:
 			match pass(q, &carry).await {
 				Pass::Empty => {
 					retry_at = None;
-					backoff = BACKOFF_START;
+					backoff.reset();
 				},
-				Pass::Failed => {
-					retry_at = Some(Instant::now() + backoff);
-					backoff = (backoff * 2).min(BACKOFF_MAX);
-				},
+				Pass::Failed => retry_at = Some(Instant::now() + backoff.again()),
 			}
 		}
 		if let Some(reply) = nudge.reply {
@@ -429,6 +428,7 @@ mod tests {
 	use std::{
 		collections::VecDeque,
 		sync::atomic::{AtomicU64, Ordering},
+		time::Duration,
 	};
 
 	use common::test_env::TmpDir;

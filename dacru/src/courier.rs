@@ -835,58 +835,6 @@ async fn perform(
 	}
 }
 
-// ── the one write the journal has no verb for ──────────────────────────
-
-/// Where the true delete lands — the same door the app's own delete
-/// button knocks on.
-const CHUNKS: &str = "/chunk/chunks";
-
-/// What the node did with a delete.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Deleted {
-	/// They're gone.
-	Gone,
-	/// Nobody answered, or nobody could yet — the same carve-out every
-	/// other write gets. The line stays and goes again later.
-	Later(String),
-	/// The node's final no, in its own words: the notes stand, and a
-	/// resync is what shows that.
-	Kept(String),
-}
-
-/// **Deletes notes by id.** `dacru rm` at the mount root is the one write
-/// the core's journal has no verb for, so it leaves over HTTP the way the
-/// app's own delete does.
-///
-/// It lives here rather than in [`crate::sync`] because the syncer must
-/// not spell a wire shape — the design law is that anything that speaks
-/// one lives in `client/`, and this is dacru's last holdout. Endpoint,
-/// body and the reading of what came back are all in these few lines, so
-/// when the core grows the verb there is exactly one place to move.
-pub async fn delete_notes(
-	cfg: &client::conn::Config,
-	token: Option<&str>,
-	ids: &[&str],
-) -> Deleted {
-	let body = serde_json::to_string(ids).unwrap_or_default();
-	match client::conn::delete_json(cfg, CHUNKS, token, &body).await {
-		Ok((status, reason)) => read_delete(status, reason),
-		Err(reason) => Deleted::Later(reason),
-	}
-}
-
-/// What a status means for a delete (DACRU-1's taxonomy): 2xx is done,
-/// the "nobody answered" set keeps the line, and anything else is an
-/// answer that won't change on a retry.
-fn read_delete(status: u16, reason: String) -> Deleted {
-	match status {
-		200..300 => Deleted::Gone,
-		401 | 408 | 429 => Deleted::Later(reason),
-		s if s >= 500 => Deleted::Later(reason),
-		_ => Deleted::Kept(reason),
-	}
-}
-
 /// Every page of a directory. A page that says "more" with nothing in it
 /// — or nothing *new* — is a door that would page forever, and the
 /// listing ends where it is (DACRU-9).
@@ -1237,30 +1185,6 @@ mod tests {
 		assert_eq!(ladder.again(), BACKOFF_MAX, "and never more than the cap");
 		ladder.reset();
 		assert_eq!(ladder.again(), BACKOFF_START, "the node is back");
-	}
-
-	/// The delete's reading of a status, in one place: the same carve-out
-	/// `client::canon::classify` gives every other write, so "nobody
-	/// answered" keeps the line and a final no lets it go.
-	#[test]
-	fn a_delete_reads_a_status_the_way_every_other_write_does() {
-		let why = || "because".to_string();
-		assert_eq!(read_delete(200, why()), Deleted::Gone);
-		assert_eq!(read_delete(204, why()), Deleted::Gone);
-		for waits in [401, 408, 429, 500, 502, 503] {
-			assert_eq!(
-				read_delete(waits, why()),
-				Deleted::Later("because".into()),
-				"{waits} is weather"
-			);
-		}
-		for final_no in [400, 403, 404, 409, 413] {
-			assert_eq!(
-				read_delete(final_no, why()),
-				Deleted::Kept("because".into()),
-				"{final_no} won't change on a retry"
-			);
-		}
 	}
 
 	/// The structural pin: no room, and nothing on the FUSE thread, owns a

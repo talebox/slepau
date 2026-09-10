@@ -33,6 +33,7 @@ use std::{
 	fs,
 	io::{self, Write},
 	path::{Path, PathBuf},
+	sync::Mutex,
 };
 
 /// A comfortable default for a laptop's read cache: 1 GiB.
@@ -76,8 +77,57 @@ pub struct BlobCache {
 	dir: PathBuf,
 	quota: u64,
 	used: u64,
+	/// Room made for payloads that are being written right now — spent
+	/// against the quota until they land or are given up on.
+	promised: u64,
 	slots: HashMap<String, Slot>,
 	tick: u64,
+}
+
+/// A place made in the cache for bytes that haven't hit the disk yet.
+///
+/// A landing is bookkeeping, then a file write, then more bookkeeping, and
+/// only the middle part is slow. This is what the two halves hand each
+/// other so the write can happen with the cache unlocked
+/// ([`BlobCache::land`]): the address is settled, the room is made and
+/// charged, and nothing is on the disk yet.
+///
+/// Whoever holds one owes the cache an answer — [`BlobCache::commit`] or
+/// [`BlobCache::abandon`] — because the room it made is spent against the
+/// quota until then. [`BlobCache::land`] and [`BlobCache::put`] are the
+/// doors that can't forget.
+#[derive(Debug)]
+#[must_use = "a reservation holds room in the quota until it is committed or abandoned"]
+pub struct Reserved {
+	hex: String,
+	size: u64,
+	path: PathBuf,
+	part: PathBuf,
+}
+
+impl Reserved {
+	/// Where the payload lands before it has its real name.
+	pub fn part(&self) -> &Path { &self.part }
+
+	/// Where it will live once it does.
+	pub fn path(&self) -> &Path { &self.path }
+
+	/// The write itself — the half that wants no lock held.
+	pub fn write(&self, bytes: &[u8]) -> io::Result<()> {
+		if let Some(dir) = self.part.parent() {
+			fs::create_dir_all(dir)?;
+		}
+		fs::write(&self.part, bytes)
+	}
+}
+
+/// What [`BlobCache::reserve`] found.
+#[derive(Debug)]
+pub enum Spot {
+	/// Already here — nothing to write, and the path is its home.
+	Have(PathBuf),
+	/// Room made for it.
+	Room(Reserved),
 }
 
 /// `ab/cd/<hex>` under the cache dir — the node's own fanout shape.
@@ -155,6 +205,7 @@ impl BlobCache {
 			dir,
 			quota,
 			used,
+			promised: 0,
 			slots,
 			tick,
 		})
@@ -190,10 +241,63 @@ impl BlobCache {
 	/// Lands `bytes` as `hex`: verified, evicting LRU unpinned blobs to
 	/// fit, refusing visibly when the quota can't hold it. Idempotent —
 	/// content already here is a touch, not a write.
+	///
+	/// For a cache behind a lock, [`BlobCache::land`] is this same landing
+	/// with the bytes written outside it.
 	pub fn put(&mut self, hex: &str, bytes: &[u8]) -> Result<PathBuf, CacheError> {
+		match self.reserve(hex, bytes)? {
+			Spot::Have(path) => Ok(path),
+			Spot::Room(spot) => match spot.write(bytes) {
+				Ok(()) => self.commit(spot),
+				Err(err) => {
+					self.abandon(spot);
+					Err(err.into())
+				},
+			},
+		}
+	}
+
+	/// [`Self::put`] with the lock let go of while the payload hits the
+	/// disk.
+	///
+	/// A file write is the slowest thing this module does, and the cache is
+	/// shared: the mount's rooms all hold one, and every `contains` behind
+	/// it — every `is_placeholder` a listing asks — used to queue behind
+	/// whatever was being faulted in (P5). What has to be under the lock is
+	/// the bookkeeping either side of the write, and that is all that is.
+	///
+	/// The room made for the bytes is charged against the quota while they
+	/// are in the air, so two landings at once can't each believe the last
+	/// of it is theirs; what they can do is both fetch the same payload,
+	/// because a blob on its way is not one the cache holds yet. That trade
+	/// is the point: a wasted fetch costs one request, a held lock costs
+	/// every listing in the mount.
+	pub fn land(
+		cache: &Mutex<Self>,
+		hex: &str,
+		bytes: &[u8],
+	) -> Result<PathBuf, CacheError> {
+		let spot = match cache.lock().unwrap().reserve(hex, bytes)? {
+			Spot::Have(path) => return Ok(path),
+			Spot::Room(spot) => spot,
+		};
+		match spot.write(bytes) {
+			Ok(()) => cache.lock().unwrap().commit(spot),
+			Err(err) => {
+				cache.lock().unwrap().abandon(spot);
+				Err(err.into())
+			},
+		}
+	}
+
+	/// The half of a landing that happens before the bytes: the address is
+	/// checked, the payload is verified against it, and room is made — by
+	/// eviction if the quota needs it. `Have` means it is already here and
+	/// there is nothing to write.
+	pub fn reserve(&mut self, hex: &str, bytes: &[u8]) -> Result<Spot, CacheError> {
 		let hex = address(hex).ok_or(CacheError::Lied)?;
 		if let Some(path) = self.get(&hex) {
-			return Ok(path);
+			return Ok(Spot::Have(path));
 		}
 		if blake3::hash(bytes).to_hex().to_string() != hex {
 			return Err(CacheError::Lied);
@@ -202,7 +306,7 @@ impl BlobCache {
 		if size > self.quota {
 			return Err(CacheError::Full);
 		}
-		if self.used + size > self.quota {
+		if self.spoken_for() + size > self.quota {
 			// About to delete somebody's bytes: look at the dir first, so we
 			// can't evict what another instance just pinned, and can't spend a
 			// quota it is already spending (R4)
@@ -210,23 +314,41 @@ impl BlobCache {
 			// It may have landed there while we weren't looking, and it may
 			// now fit without evicting anything at all
 			if let Some(path) = self.get(&hex) {
-				return Ok(path);
+				return Ok(Spot::Have(path));
 			}
-			while self.used + size > self.quota {
+			while self.spoken_for() + size > self.quota {
 				if !self.evict_one() {
 					return Err(CacheError::Full);
 				}
 			}
 		}
+		self.promised += size;
 		let path = fanout(&self.dir, &hex);
-		fs::create_dir_all(path.parent().unwrap())?;
-		// A crash never leaves half a blob under a final name
 		let part = path.with_extension("part");
-		fs::write(&part, bytes)?;
+		Ok(Spot::Room(Reserved {
+			hex,
+			size,
+			path,
+			part,
+		}))
+	}
+
+	/// The bytes are on the disk under their `.part` name: give them their
+	/// real one, and take the slot.
+	pub fn commit(&mut self, spot: Reserved) -> Result<PathBuf, CacheError> {
+		let Reserved {
+			hex,
+			size,
+			path,
+			part,
+		} = spot;
+		self.promised = self.promised.saturating_sub(size);
+		// A crash never leaves half a blob under a final name
 		fs::rename(&part, &path)?;
 		self.tick += 1;
 		// Nothing here was pinned: a blob already on the disk was answered
-		// above, and one that is only in the sidecar has no slot to pin
+		// by `reserve`, and one that is only in the sidecar has no slot to
+		// pin
 		let was = self.slots.insert(hex, Slot {
 			size,
 			last: self.tick,
@@ -238,6 +360,17 @@ impl BlobCache {
 		self.used = self.used.saturating_sub(was.map_or(0, |s| s.size)) + size;
 		Ok(path)
 	}
+
+	/// The bytes never made it: the room goes back, and the half-written
+	/// file with it.
+	pub fn abandon(&mut self, spot: Reserved) {
+		self.promised = self.promised.saturating_sub(spot.size);
+		fs::remove_file(&spot.part).ok();
+	}
+
+	/// Bytes on hand plus bytes on their way — what the quota is really
+	/// spent against while a landing is in flight.
+	fn spoken_for(&self) -> u64 { self.used + self.promised }
 
 	/// **Re-reads the dir**: what is on it, what is pinned. The shared
 	/// record wins over this process's memory of it — a blob another
@@ -668,6 +801,76 @@ mod tests {
 		);
 		assert_eq!(mount.used(), 8, "and it knows what it is holding");
 		assert!(mount.contains(&hex_of(b"dddd")));
+	}
+
+	/// **P5**: the cache is a shared thing behind one lock, and a file write
+	/// is the slowest thing it does. `land` writes the payload with the lock
+	/// let go of, so the questions a listing asks — `contains`, and the
+	/// `is_placeholder` built on it — don't queue behind a hundred megabytes
+	/// going to disk.
+	#[test]
+	fn a_landing_payload_doesnt_hold_the_cache_shut() {
+		let tmp = TmpDir::new("blobs", "land_unlocked");
+		let cache = Mutex::new(BlobCache::open(tmp.join("cache"), 1024).unwrap());
+		let data = b"a payload on its way";
+		let hex = hex_of(data);
+
+		// What `Reserved::write` does, with the lock deliberately taken from
+		// the outside first: if landing held it, this would deadlock (a
+		// std::sync::Mutex is not reentrant) rather than answer.
+		let spot = match cache.lock().unwrap().reserve(&hex, data).unwrap() {
+			Spot::Room(spot) => spot,
+			Spot::Have(_) => panic!("nothing has landed yet"),
+		};
+		assert!(
+			!cache.lock().unwrap().contains(&hex),
+			"a blob on its way is not one the cache holds"
+		);
+		spot.write(data).unwrap();
+		assert!(spot.part().exists(), "the bytes are down under a tmp name");
+		assert!(!spot.path().exists(), "…and not under the real one yet");
+		let path = cache.lock().unwrap().commit(spot).unwrap();
+		assert_eq!(fs::read(&path).unwrap(), data);
+		assert_eq!(cache.lock().unwrap().used(), data.len() as u64);
+		assert_eq!(BlobCache::land(&cache, &hex, data).unwrap(), path);
+		assert_eq!(cache.lock().unwrap().len(), 1, "landing twice is a touch");
+	}
+
+	/// Room held for bytes in the air is spent against the quota — two
+	/// landings at once can't each believe the last of it is theirs — and it
+	/// goes back the moment the write gives up.
+	#[test]
+	fn room_made_for_a_payload_is_charged_until_it_lands() {
+		let tmp = TmpDir::new("blobs", "promised");
+		let dir = tmp.join("cache");
+		let mut cache = BlobCache::open(&dir, 8).unwrap();
+		let (a, b) = (b"aaaa", b"bbbb");
+		let spot = match cache.reserve(&hex_of(a), a).unwrap() {
+			Spot::Room(spot) => spot,
+			Spot::Have(_) => panic!("nothing has landed yet"),
+		};
+		// Four bytes of the eight are spoken for, so a second four still fit
+		// and a fifth byte does not
+		assert_eq!(cache.used(), 0, "nothing has landed");
+		assert!(matches!(
+			cache.reserve(&hex_of(b"ccccc"), b"ccccc"),
+			Err(CacheError::Full)
+		));
+		let other = match cache.reserve(&hex_of(b), b).unwrap() {
+			Spot::Room(spot) => spot,
+			Spot::Have(_) => panic!("nothing has landed yet"),
+		};
+
+		// The first one's write dies: its room goes back, and nothing
+		// half-written is left where a scan could count it
+		cache.abandon(spot);
+		assert!(!fanout(&dir, &hex_of(a)).with_extension("part").exists());
+		other.write(b).unwrap();
+		cache.commit(other).unwrap();
+		assert_eq!(cache.used(), 4);
+		// …and the room the abandoned one held is spendable again
+		cache.put(&hex_of(a), a).unwrap();
+		assert_eq!(cache.used(), 8);
 	}
 
 	/// The pins a person set must be there whole after a crash — the old

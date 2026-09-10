@@ -142,7 +142,8 @@ impl Mount {
 	/// and this waits for that loop's last flush of the cache, which is the
 	/// only thing that makes the next cold start honest (the loop writes the
 	/// cache on a beat, P2, and a mount that goes quiet has nothing to beat
-	/// on). `main.rs` does not wait for it today; see this suite's report.
+	/// on). `main.rs` does the same three things in the same order since
+	/// T4a: shutdown, join the wire thread, then clear the grace names.
 	fn down(self) {
 		self.handle.shutdown();
 		self.world.lock().unwrap().clear_grace();
@@ -199,7 +200,7 @@ impl Mount {
 			})
 			.expect("a birth is a write")
 			.to_owned();
-		self.outbox.push(actions).expect("the outbox takes it");
+		self.outbox.push(&actions).expect("the outbox takes it");
 		id
 	}
 
@@ -216,7 +217,7 @@ impl Mount {
 			world.release(ino)
 		};
 		assert!(!actions.is_empty(), "an edit is a save");
-		self.outbox.push(actions).expect("the outbox takes it");
+		self.outbox.push(&actions).expect("the outbox takes it");
 	}
 
 	/// Everything this device still owes the owner is home.
@@ -365,7 +366,7 @@ fn a_note_born_here_lands_on_the_node_and_the_ack_clears_it() {
 	};
 	assert_eq!(actions.len(), 1, "one delete, not a value edit");
 	assert_eq!(after, [".by-id"], "the file goes at once");
-	mount.outbox.push(actions).expect("the outbox takes it");
+	mount.outbox.push(&actions).expect("the outbox takes it");
 	// From here the file must never come back — not for a beat, which is
 	// why this asserts on every turn of the wait rather than at the end of
 	// it. `apply_owner_note` guards on the note being dirty, and an

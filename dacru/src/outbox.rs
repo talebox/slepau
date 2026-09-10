@@ -28,7 +28,10 @@ use client::{
 use log::warn;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::{paths, world::Action};
+use crate::{
+	paths,
+	world::{Action, World},
+};
 
 /// Every line's resource starts with this; the rest is minted, so no two
 /// actions ever coalesce — each one is its own save.
@@ -70,14 +73,14 @@ impl Outbox {
 	/// syncer then carried out the *prefix* of a decision the program had
 	/// been told didn't happen. So a refusal takes the batch's own lines
 	/// back out ([`Self::roll_back`]) before it answers.
-	pub fn push(&self, actions: Vec<Action>) -> Result<(), i32> {
+	pub fn push(&self, actions: &[Action]) -> Result<(), i32> {
 		if actions.is_empty() {
 			return Ok(());
 		}
 		{
 			let mut journal = self.journal.lock().unwrap();
 			let mut down: Vec<String> = Vec::with_capacity(actions.len());
-			for action in &actions {
+			for action in actions {
 				let resource = format!("{RESOURCE_PREFIX}{}_{}", mint_op(), mint_op());
 				let value =
 					serde_json::to_string(action).expect("an action is always serializable");
@@ -100,6 +103,41 @@ impl Outbox {
 			return Err(libc::EIO);
 		}
 		Ok(())
+	}
+
+	/// A syscall's decision and its queue line, as **one** operation.
+	///
+	/// The world is locked from the moment it decides until the line is
+	/// down, and the refusal takes the decision's marks back off before it
+	/// lets go ([`World::never_left`]). Two things go wrong when these are
+	/// two operations:
+	///
+	/// - a refused push leaves a note marked dirty with nothing queued to
+	///   send it. Nothing clears that mark afterwards, so the note is dirty
+	///   for the life of the mount and the owner's updates stop landing on
+	///   it — `never_left` is the whole answer to it, and it has to happen
+	///   before anyone can read the mark;
+	/// - between the decision and the line, `is_dirty` answers about a save
+	///   the queue hasn't got, and the syncer's answer is allowed to land
+	///   over it (R9's shape, one level down).
+	///
+	/// The lock is held across the journal's own fsync, deliberately. It is
+	/// the same disk the syscall is already waiting on, and the alternative
+	/// is a window where the world says something that isn't true yet.
+	pub fn take(
+		&self,
+		world: &Mutex<World>,
+		decide: impl FnOnce(&mut World) -> Result<Vec<Action>, i32>,
+	) -> Result<(), i32> {
+		let mut world = world.lock().unwrap();
+		let actions = decide(&mut world)?;
+		match self.push(&actions) {
+			Ok(()) => Ok(()),
+			Err(errno) => {
+				world.never_left(&actions);
+				Err(errno)
+			},
+		}
 	}
 
 	/// The lines a refused batch had already got down, taken back out.
@@ -140,6 +178,24 @@ impl Outbox {
 			}
 		}
 	}
+
+	/// Not this pass: [`Self::next`] steps over this line until
+	/// [`Self::retry_all`] makes it eligible again.
+	///
+	/// This is what keeps one line from holding the queue. A node that
+	/// answers 5xx about one particular note kept *every* save behind it
+	/// waiting — it lost nothing, which is the design's priority, but it
+	/// waited without end. The skip is per line and the caller keeps the
+	/// order that matters: a note's own saves stay in the order they were
+	/// made, because the syncer defers the rest of a stuck note's lines
+	/// with it.
+	///
+	/// Nothing about a deferral is written down: a line skipped is a line
+	/// still queued, and the next mount finds it exactly where it was.
+	pub fn defer(&self, op: &str) { self.journal.lock().unwrap().mark_sent(op); }
+
+	/// A new pass: everything skipped last time is eligible again.
+	pub fn retry_all(&self) { self.journal.lock().unwrap().reset_sent(); }
 
 	/// Carried out: the line leaves the journal.
 	pub fn done(&self, op: &str) {
@@ -182,6 +238,7 @@ mod tests {
 	use common::test_env::TmpDir;
 
 	use super::*;
+	use crate::tree::Note;
 
 	fn save(id: &str) -> Action {
 		Action::Write {
@@ -200,7 +257,7 @@ mod tests {
 		let (outbox, nudges) = Outbox::open(&dir).unwrap();
 		drop(nudges);
 		assert_eq!(
-			outbox.push(vec![save("babab")]),
+			outbox.push(&[save("babab")]),
 			Err(libc::EIO),
 			"nobody will send it: say so"
 		);
@@ -222,11 +279,11 @@ mod tests {
 	fn the_line_is_down_before_the_nudge() {
 		let dir = TmpDir::new("dacru_outbox", "live");
 		let (outbox, mut nudges) = Outbox::open(&dir).unwrap();
-		assert_eq!(outbox.push(vec![]), Ok(()));
+		assert_eq!(outbox.push(&[]), Ok(()));
 		assert!(nudges.try_recv().is_err(), "nothing to say about nothing");
 
 		let rm = Action::Delete { id: "dabab".into() };
-		assert_eq!(outbox.push(vec![save("babab"), rm.clone()]), Ok(()));
+		assert_eq!(outbox.push(&[save("babab"), rm.clone()]), Ok(()));
 		assert_eq!(outbox.pending_count(), 2);
 		assert!(nudges.try_recv().is_ok(), "the nudge comes after the lines");
 
@@ -254,7 +311,7 @@ mod tests {
 		// What one line of this shape costs, measured rather than guessed
 		let measure = TmpDir::new("dacru_outbox", "one_line");
 		let (sizer, _keep) = Outbox::open(&measure).unwrap();
-		sizer.push(vec![save("babab")]).unwrap();
+		sizer.push(&[save("babab")]).unwrap();
 		let line = sizer.held();
 		assert!(line > 0, "a queued line costs something");
 
@@ -262,15 +319,108 @@ mod tests {
 		// Room for two lines of that size, and a batch of three
 		let (outbox, mut nudges) = Outbox::open_with_quota(&dir, line * 2).unwrap();
 		let batch = vec![save("babab"), save("dabab"), save("fabab")];
-		assert!(outbox.push(batch).is_err(), "the disk said no");
+		assert!(outbox.push(&batch).is_err(), "the disk said no");
 		assert_eq!(outbox.pending_count(), 0, "…so nothing is queued");
 		assert!(outbox.next().is_none(), "and there is nothing to carry");
 		assert!(nudges.try_recv().is_err(), "nobody was told there was news");
 
 		// And a batch that fits still rides whole
-		assert_eq!(outbox.push(vec![save("gabab")]), Ok(()));
+		assert_eq!(outbox.push(&[save("gabab")]), Ok(()));
 		assert_eq!(outbox.pending_count(), 1);
 		assert_eq!(outbox.next().unwrap().1, save("gabab"));
+	}
+
+	/// A line that can't leave steps aside for the ones behind it, and is
+	/// back at the head of the queue on the next pass. Nothing about the
+	/// skip is written down — a deferred line is a queued line, and the
+	/// next mount finds it exactly where it was.
+	#[test]
+	fn a_deferred_line_lets_the_queue_past_and_comes_back() {
+		let dir = TmpDir::new("dacru_outbox", "defer");
+		let (outbox, _nudges) = Outbox::open(&dir).unwrap();
+		outbox
+			.push(&[save("babab"), save("dabab"), save("fabab")])
+			.unwrap();
+
+		// The first one won't go: step over it and carry the next
+		let (first, _) = outbox.next().unwrap();
+		outbox.defer(&first);
+		let (second, action) = outbox.next().unwrap();
+		assert_eq!(action, save("dabab"), "the queue moved on");
+		assert_ne!(second, first);
+		outbox.done(&second);
+		let (third, action) = outbox.next().unwrap();
+		assert_eq!(action, save("fabab"));
+		outbox.defer(&third);
+		assert!(outbox.next().is_none(), "everything else is spoken for");
+		assert_eq!(outbox.pending_count(), 2, "and both are still queued");
+
+		// A new pass: the deferred ones go again, oldest first
+		outbox.retry_all();
+		assert_eq!(outbox.next().unwrap(), (first.clone(), save("babab")));
+		outbox.done(&first);
+		assert_eq!(outbox.next().unwrap().1, save("fabab"));
+
+		// …and a restart never knew about any of it
+		drop(outbox);
+		let (outbox, _nudges) = Outbox::open(&dir).unwrap();
+		assert_eq!(outbox.next().unwrap().1, save("fabab"));
+		assert_eq!(outbox.pending_count(), 1);
+	}
+
+	/// The seam itself: a save the queue refuses leaves the world exactly
+	/// as it found it.
+	///
+	/// The mark and the queue line used to be two operations, and a refusal
+	/// undid only the second — so the note stayed dirty with nothing queued
+	/// to send it, forever (nothing clears a mark the core was never told
+	/// about), its file still readable and the owner's updates turned away
+	/// at the door. R16's quotas made the refusal reachable on purpose,
+	/// which is what this test uses.
+	#[test]
+	fn a_save_the_queue_refuses_leaves_no_mark_on_the_world() {
+		let dir = TmpDir::new("dacru_outbox", "refused_save");
+		// Room for nothing at all: the first line is refused
+		let (outbox, _nudges) = Outbox::open_with_quota(&dir, 1).unwrap();
+
+		let world = Mutex::new(World::new());
+		let ino = {
+			let mut w = world.lock().unwrap();
+			w.tree.upsert(Note {
+				id: "aaaaa".into(),
+				title: "trip".into(),
+				r#ref: "trip".into(),
+				parents: vec![],
+				created: 1,
+				modified: 2,
+				value: "# trip\n".into(),
+				value_hash: Some("77".into()),
+			});
+			w.rebuild();
+			let ino = w.lookup(crate::world::ROOT_INO, "trip.md").unwrap().ino;
+			w.open_file(ino);
+			w.write(ino, 0, b"# trip\nmine\n").unwrap();
+			ino
+		};
+
+		let refused = outbox.take(&world, |w| Ok(w.commit(ino)));
+		assert_eq!(refused, Err(libc::ENOSPC), "no room for the line");
+		assert_eq!(outbox.pending_count(), 0, "nothing is queued");
+		assert!(
+			!world.lock().unwrap().is_dirty("aaaaa"),
+			"…so nothing claims a save is on its way, either"
+		);
+
+		// And a save the queue takes still marks the note
+		let (outbox, _nudges) = Outbox::open(&dir).unwrap();
+		world
+			.lock()
+			.unwrap()
+			.write(ino, 0, b"# trip\nagain\n")
+			.unwrap();
+		assert_eq!(outbox.take(&world, |w| Ok(w.commit(ino))), Ok(()));
+		assert_eq!(outbox.pending_count(), 1);
+		assert!(world.lock().unwrap().is_dirty("aaaaa"));
 	}
 
 	/// D14: `status` sums the journals [`paths::journal_dirs`] names, and this
@@ -283,7 +433,7 @@ mod tests {
 	fn the_outbox_is_the_directory_the_paths_table_names() {
 		let dir = TmpDir::new("dacru_outbox", "paths");
 		let (outbox, _nudges) = Outbox::open(&dir).unwrap();
-		outbox.push(vec![save("babab")]).unwrap();
+		outbox.push(&[save("babab")]).unwrap();
 
 		let listed = paths::journal_dirs(&dir);
 		let (name, at) = listed

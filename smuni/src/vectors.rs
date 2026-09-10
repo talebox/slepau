@@ -12,6 +12,12 @@
 //! The path comes from the caller: [`VectorFile`]'s mmap is this crate's
 //! one impurity, and it reads a file somebody else named.
 //!
+//! [`Sidecar`] is the same file as a handle — one open fd, one running
+//! offset, and a `&mut` append that makes the single-writer rule the
+//! type's business instead of a convention two files away. Prefer it;
+//! [`VectorFile`]'s free functions are what the first callers were
+//! written against and go when the last one moves.
+//!
 //! The f16 codec is hand-rolled (25 lines beats a dependency): embeddings
 //! live in [-1, 1] where half precision loses nothing a cosine cares
 //! about.
@@ -25,7 +31,10 @@
 //! `smuni/model/potion-base-8M/MODEL.toml`: worst row cosine
 //! 0.999999963, worst absolute error 1.6e-2 on a value near 50.
 
-use std::{io::Write, path::PathBuf};
+use std::{
+	io::Write,
+	path::{Path, PathBuf},
+};
 
 use memmap2::Mmap;
 
@@ -105,6 +114,23 @@ pub fn decode(bytes: &[u8]) -> Vec<f32> {
 		.collect()
 }
 
+/// [`decode`] into a buffer the caller already has; answers how many
+/// floats it filled — as many as both sides hold, and a trailing odd
+/// byte is still no float.
+///
+/// The allocation [`decode`] makes is nothing once, and everything in a
+/// scan: a door scoring a corpus reads one row per record, and a
+/// `Vec<f32>` per row is a kilobyte of malloc per candidate for a number
+/// it throws away. One buffer, reused, costs none of that.
+pub fn decode_into(bytes: &[u8], out: &mut [f32]) -> usize {
+	let mut n = 0;
+	for (slot, b) in out.iter_mut().zip(bytes.chunks_exact(2)) {
+		*slot = f16_to_f32(u16::from_le_bytes([b[0], b[1]]));
+		n += 1;
+	}
+	n
+}
+
 /// The flat file the floats live in, one per model.
 pub struct VectorFile {
 	/// Where it sits. The caller named it; nothing here invents a path.
@@ -154,6 +180,197 @@ impl VectorFile {
 	pub fn read(map: &Mmap, offset: u64, dim: u32) -> Option<Vec<f32>> {
 		let start = offset as usize;
 		map.get(start..start + row_bytes(dim)).map(decode)
+	}
+}
+
+/// The sidecar as a handle: one open file, one running offset, one
+/// writer.
+///
+/// **`&mut self` on [`append`](Sidecar::append) is the single-writer
+/// rule**, and it is a rule with teeth because the alternative fails
+/// silently. [`VectorFile::append`] takes its offset from
+/// `metadata().len()`, which is only the row's address while exactly one
+/// appender exists — and nothing in that signature says so. Let two of
+/// them run: both read length X, `O_APPEND` lands their rows at X and
+/// X + row, and both answer X. One record now addresses the other's
+/// vector — *in bounds*, so a caller's reach check sees a row that is
+/// there and never re-embeds it, and the wrong floats simply stand,
+/// forever, scoring against everything. A `&mut` borrow makes that
+/// unrepresentable inside a process, which is where the borrow checker
+/// can help and a comment two files away cannot.
+///
+/// Two *processes* over one savefile directory are still two appenders,
+/// and nothing here locks the file (a lock is a dependency this crate
+/// refuses — `docs/smuni.md`). One lanli per savefile is the assumption
+/// every consumer already makes; this is where it is written down.
+///
+/// It also stops re-opening the file. [`VectorFile::append`] opens and
+/// stats per call — four syscalls a vector, over a million of them on a
+/// first pass across a corpus. This one stats once, at
+/// [`Sidecar::open`], and adds the row it just wrote.
+pub struct Sidecar {
+	/// Where it sits. The caller named it; nothing here invents a path.
+	path: PathBuf,
+	/// Open for append and read from [`Sidecar::open`] until the drop.
+	file: std::fs::File,
+	/// What was there at open, plus every byte written through this
+	/// handle since — the running offset that replaces the stat.
+	reach: u64,
+	/// The file as it stood when the map was taken. A mapping never
+	/// grows with its file, so this covers a prefix and the rest is read
+	/// through a fresh one ([`Sidecar::get_into`]). `None` for an empty
+	/// file: an empty mmap is an error on some platforms, and there is
+	/// nothing to read anyway.
+	map: Option<Mmap>,
+	/// Set when a write failed *and* the file's real end could not be
+	/// re-read. The handle no longer knows where the next row would land,
+	/// and guessing is how a record comes to address somebody else's
+	/// vector — so it stops appending instead. A caller reopens.
+	lost: bool,
+}
+
+impl Sidecar {
+	/// Opens the sidecar for one model beside a caller's own file,
+	/// creating it if it isn't there. The name is [`VectorFile::beside`]'s,
+	/// so while both APIs exist they read and write the same bytes.
+	///
+	/// An absent sidecar and an empty one say the same thing — no
+	/// vectors, reach 0, every offset past the end — and neither is an
+	/// error. Losing the floats is a rebuild at inference cost, never a
+	/// loss, and that starts with opening cleanly on nothing.
+	///
+	/// Single writer, single process: see the type's own note.
+	pub fn open(db_path: &str, model: &str) -> std::io::Result<Self> {
+		let path = VectorFile::beside(db_path, model).path;
+		let file = std::fs::OpenOptions::new()
+			.create(true)
+			.read(true)
+			.append(true)
+			.open(&path)?;
+		let reach = file.metadata()?.len();
+		let map = Self::map_now(&file, reach);
+		Ok(Self {
+			path,
+			file,
+			reach,
+			map,
+			lost: false,
+		})
+	}
+
+	/// The file as it stands right now, mapped. `None` when it is empty,
+	/// or when the map is refused — a caller that can't map still reads
+	/// nothing rather than a wrong row.
+	fn map_now(file: &std::fs::File, len: u64) -> Option<Mmap> {
+		if len == 0 {
+			return None;
+		}
+		unsafe { Mmap::map(file) }.ok()
+	}
+
+	/// Where it sits.
+	pub fn path(&self) -> &Path { &self.path }
+
+	/// How far the floats reach: every byte this handle knows is in the
+	/// file. An offset whose row ends past it is not a vector — the
+	/// question a caller's queue asks before it believes an offset map,
+	/// which is the other half of the pair and the half that gets backed
+	/// up. A savefile restored beside a sidecar nobody copied, or a row
+	/// cut short by a crash, re-embeds on the next pass.
+	///
+	/// Written, not necessarily durable — that is [`Sidecar::sync`]'s
+	/// business.
+	pub fn reach(&self) -> u64 { self.reach }
+
+	/// Appends one vector; answers the byte offset it landed at — the one
+	/// number the caller keeps.
+	///
+	/// `&mut self` is the single-writer rule; the type's own note says
+	/// what it buys and what silently breaks without it.
+	///
+	/// The offset is real the moment this answers and *durable* only
+	/// after [`Sidecar::sync`]. A caller writing it into a store writes
+	/// the store second — always.
+	pub fn append(&mut self, vec: &[f32]) -> std::io::Result<u64> {
+		if self.lost {
+			return Err(std::io::Error::other(
+				"the sidecar's end is unknown after a failed write — reopen it",
+			));
+		}
+		let bytes = encode(vec);
+		if let Err(err) = self.file.write_all(&bytes) {
+			// A write that failed part-way left the file longer than the
+			// running offset says, and the next append would then hand out
+			// an address inside that torn row. Ask the file where it
+			// actually ends; if even that refuses, stop handing out offsets.
+			match self.file.metadata() {
+				Ok(m) => self.reach = m.len(),
+				Err(_) => self.lost = true,
+			}
+			return Err(err);
+		}
+		let offset = self.reach;
+		self.reach += bytes.len() as u64;
+		Ok(offset)
+	}
+
+	/// One row into a caller's own buffer: `out.len()` floats straight
+	/// off the f16 bytes, no allocation per row. `false` past the end — a
+	/// truncated sidecar reads as "no vector", never a panic, exactly as
+	/// [`VectorFile::read`] answers `None`.
+	///
+	/// Reads go through the map taken at [`Sidecar::open`] (re-taken by
+	/// [`Sidecar::sync`]); a mapping never grows with its file, so a row
+	/// appended since then is read through a fresh one. The stale map is
+	/// never *wrong* about what it covers — this file only ever appends,
+	/// so bytes under it never move — it is only ever short.
+	pub fn get_into(&self, offset: u64, out: &mut [f32]) -> bool {
+		let row = out.len() * 2;
+		if offset.saturating_add(row as u64) > self.reach {
+			return false;
+		}
+		let Ok(start) = usize::try_from(offset) else {
+			return false;
+		};
+		let Some(end) = start.checked_add(row) else {
+			return false;
+		};
+		if let Some(bytes) = self.map.as_ref().and_then(|m| m.get(start..end)) {
+			decode_into(bytes, out);
+			return true;
+		}
+		// Appended since the map was taken, so a fresh one sees it — and
+		// where the file is shorter than the running offset believes, the
+		// fresh map is short too and the row is honestly not there.
+		let Some(map) = Self::map_now(&self.file, self.reach) else {
+			return false;
+		};
+		match map.get(start..end) {
+			Some(bytes) => {
+				decode_into(bytes, out);
+				true
+			},
+			None => false,
+		}
+	}
+
+	/// fsyncs the floats, and re-takes the map so rows written since the
+	/// last one read off it again.
+	///
+	/// **A store that names these offsets is written after this call,
+	/// never before.** The other order loses vectors silently: an offset
+	/// map that reaches the disk ahead of its floats names rows whose
+	/// pages a `data=writeback` filesystem may persist as zeros after a
+	/// power cut — and a zero row is a *valid* vector here ("nothing to
+	/// say"), so nothing downstream can tell it from a text that had
+	/// nothing to say. [`Sidecar::reach`] catches a file cut *short*; it
+	/// cannot catch a long one full of holes.
+	pub fn sync(&mut self) -> std::io::Result<()> {
+		self.file.sync_all()?;
+		if let Some(map) = Self::map_now(&self.file, self.reach) {
+			self.map = Some(map);
+		}
+		Ok(())
 	}
 }
 
@@ -259,6 +476,165 @@ mod tests {
 			"past the end is no vector, not a panic"
 		);
 		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// One test's own directory under the system temp, so the suite still
+	/// runs in parallel. The caller takes it away again.
+	fn a_dir(name: &str) -> (PathBuf, String) {
+		let dir =
+			std::env::temp_dir().join(format!("smuni_sidecar_{}_{name}", std::process::id()));
+		std::fs::remove_dir_all(&dir).ok();
+		std::fs::create_dir_all(&dir).unwrap();
+		let db_path = dir.join("db.json").to_string_lossy().into_owned();
+		(dir, db_path)
+	}
+
+	#[test]
+	fn what_goes_into_a_sidecar_comes_back_out() {
+		let (dir, db_path) = a_dir("roundtrip");
+		let mut s = Sidecar::open(&db_path, "potion-base-8M-f16").unwrap();
+		let vecs = [[1.0f32, 0.0, 0.5], [-0.25, 0.75, 1.0], [0.1, -0.1, 0.0]];
+		let offsets: Vec<u64> = vecs.iter().map(|v| s.append(v).unwrap()).collect();
+		// Before any sync: the map was taken on an empty file, so these
+		// come through the fresh-map path
+		let mut out = vec![0f32; 3];
+		for (v, off) in vecs.iter().zip(&offsets) {
+			assert!(s.get_into(*off, &mut out), "the row at {off} is there");
+			assert_eq!(out, decode(&encode(v)), "…and it is the row we wrote");
+		}
+		// And again off the map that sync takes
+		s.sync().unwrap();
+		for (v, off) in vecs.iter().zip(&offsets) {
+			assert!(s.get_into(*off, &mut out));
+			assert_eq!(out, decode(&encode(v)), "the map answers the same");
+		}
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	#[test]
+	fn a_sidecars_offsets_are_the_rows_before_them() {
+		let (dir, db_path) = a_dir("offsets");
+		let mut s = Sidecar::open(&db_path, "potion-base-8M-f16").unwrap();
+		assert_eq!(s.reach(), 0, "a sidecar with nothing in it reaches nothing");
+		let row = row_bytes(4) as u64;
+		for i in 0..3u64 {
+			let landed = s.append(&vec![i as f32; 4]).unwrap();
+			assert_eq!(landed, i * row, "one row after the last");
+			assert_eq!(s.reach(), (i + 1) * row, "…and reach follows it");
+		}
+		assert_eq!(
+			s.reach(),
+			std::fs::metadata(s.path()).unwrap().len(),
+			"the running offset is what the file actually holds"
+		);
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	#[test]
+	fn a_row_cut_short_is_no_vector() {
+		let (dir, db_path) = a_dir("truncated");
+		let model = "potion-base-8M-f16";
+		let mut s = Sidecar::open(&db_path, model).unwrap();
+		let row = row_bytes(4) as u64;
+		s.append(&vec![1.0f32; 4]).unwrap();
+		s.append(&vec![-1.0f32; 4]).unwrap();
+		let cut = s.append(&vec![0.5f32; 4]).unwrap();
+		s.sync().unwrap();
+		let path = s.path().to_path_buf();
+		drop(s);
+		// What a crash mid-append leaves behind: three bytes of a row
+		std::fs::OpenOptions::new()
+			.write(true)
+			.open(&path)
+			.unwrap()
+			.set_len(2 * row + 3)
+			.unwrap();
+
+		let s = Sidecar::open(&db_path, model).unwrap();
+		assert_eq!(s.reach(), 2 * row + 3, "reach is where the floats stop");
+		let mut out = vec![0f32; 4];
+		assert!(!s.get_into(cut, &mut out), "half a row is no vector");
+		assert!(!s.get_into(u64::MAX - 2, &mut out), "…nor is a wild offset");
+		assert!(s.get_into(0, &mut out), "the rows before it still read");
+		assert_eq!(out, vec![1.0f32; 4]);
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	#[test]
+	fn a_reopened_sidecar_appends_after_what_is_there() {
+		let (dir, db_path) = a_dir("reopen");
+		let model = "potion-base-8M-f16";
+		let row = row_bytes(3) as u64;
+		// Seeded through the old free functions — both APIs name one file
+		let first = vec![1.0f32, 0.5, 0.0];
+		let vf = VectorFile::beside(&db_path, model);
+		assert_eq!(vf.append(&first).unwrap(), 0);
+
+		let mut s = Sidecar::open(&db_path, model).unwrap();
+		assert_eq!(s.reach(), row, "it starts from what the file already holds");
+		let second = vec![0.0f32, -0.5, 1.0];
+		let landed = s.append(&second).unwrap();
+		assert_eq!(landed, row, "the next row lands after what was there");
+		let mut out = vec![0f32; 3];
+		assert!(s.get_into(0, &mut out), "the older row is still readable");
+		assert_eq!(out, decode(&encode(&first)));
+		s.sync().unwrap();
+		drop(s);
+
+		let mut s = Sidecar::open(&db_path, model).unwrap();
+		assert_eq!(s.append(&second).unwrap(), 2 * row, "and again, and again");
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	#[test]
+	fn a_zero_vector_is_a_vector() {
+		// "Nothing to say" is an answer, not a failure: it takes a row like
+		// any other and reads back as what it is
+		let (dir, db_path) = a_dir("zero");
+		let mut s = Sidecar::open(&db_path, "potion-base-8M-f16").unwrap();
+		let off = s.append(&vec![0f32; 6]).unwrap();
+		assert_eq!((off, s.reach()), (0, row_bytes(6) as u64));
+		let mut out = vec![9f32; 6];
+		assert!(s.get_into(off, &mut out), "the zero row is there");
+		assert_eq!(out, vec![0f32; 6], "…and it is zeros, not an error");
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	#[test]
+	fn the_sidecar_and_the_vector_file_read_one_file() {
+		let (dir, db_path) = a_dir("agree");
+		let model = "household-embed";
+		let mut s = Sidecar::open(&db_path, model).unwrap();
+		let (a, b) = (vec![1.0f32, 0.0, 0.5], vec![0.0f32, 1.0, -0.5]);
+		let (off_a, off_b) = (s.append(&a).unwrap(), s.append(&b).unwrap());
+		s.sync().unwrap();
+
+		let vf = VectorFile::beside(&db_path, model);
+		assert_eq!(s.path(), vf.path, "one model, one name, one file");
+		let map = vf.map().expect("synced floats are there to map");
+		assert_eq!(VectorFile::read(&map, off_a, 3).unwrap(), a);
+		assert_eq!(VectorFile::read(&map, off_b, 3).unwrap(), b);
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	#[test]
+	fn decode_into_fills_what_both_sides_hold() {
+		let bytes = encode(&[1.0f32, -0.5, 0.25]);
+		let mut out = vec![0f32; 3];
+		assert_eq!(decode_into(&bytes, &mut out), 3);
+		assert_eq!(out, decode(&bytes), "the same floats, without the Vec");
+		let mut short = vec![0f32; 2];
+		assert_eq!(decode_into(&bytes, &mut short), 2, "as many as fit");
+		assert_eq!(short, decode(&bytes)[..2].to_vec());
+		let mut long = vec![7f32; 5];
+		let n = decode_into(&bytes, &mut long);
+		assert_eq!(n, 3, "…and no more floats than there are");
+		assert_eq!(long[3..].to_vec(), vec![7f32; 2], "the rest is left alone");
+		assert_eq!(
+			decode_into(&bytes[..5], &mut out),
+			2,
+			"a trailing odd byte is no float here either"
+		);
 	}
 
 	#[test]

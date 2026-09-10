@@ -13,19 +13,44 @@ use std::{
 	fs,
 	path::{Path, PathBuf},
 	sync::{
-		Once,
+		Once, OnceLock,
 		atomic::{AtomicU32, Ordering},
 	},
 };
 
 use crate::vreji::RecordValues;
 
-/// The one folder every test in the workspace logs into.
+/// Where the workspace's test logs live — **one folder per test binary**,
+/// under the repo's `.tmp/`.
 ///
-/// `CARGO_MANIFEST_DIR` is *this* crate's at compile time, so the path is
+/// `CARGO_MANIFEST_DIR` is *this* crate's at compile time, so the base is
 /// the repo's `.tmp/` no matter which crate calls [`log_db`] — the trap
 /// each copy fell into by counting `..` from its own manifest.
-pub const LOG_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../.tmp/test_log");
+pub const LOG_BASE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../.tmp/test_log");
+
+/// [`LOG_BASE`] plus this binary's own name — because [`log_db`] *empties*
+/// the folder once per process, and the folder used to be shared.
+///
+/// chunk, auth, tavla, vreji and common all call [`log_db`], cargo runs
+/// their binaries back to back but a human (or CI, or a parallel agent)
+/// runs several at once, and then two processes wipe each other's records
+/// mid-run. The symptom is whatever the racing binary happened to be
+/// asserting — ten `vreji::ends` failures from a change that touched two
+/// unrelated files, green on a re-run — which is the same shape as
+/// kurji's fixture race and just as expensive to chase.
+///
+/// The exe's file name, not `CARGO_PKG_NAME`: that macro would expand to
+/// `common` for every caller, since this code is compiled once, here.
+fn log_dir() -> &'static Path {
+	static DIR: OnceLock<PathBuf> = OnceLock::new();
+	DIR.get_or_init(|| {
+		let who = std::env::current_exe()
+			.ok()
+			.and_then(|exe| exe.file_name().map(|n| n.to_string_lossy().into_owned()))
+			.unwrap_or_else(|| "unknown".into());
+		Path::new(LOG_BASE).join(who)
+	})
+}
 
 static LOG: Once = Once::new();
 
@@ -51,15 +76,16 @@ static LOG: Once = Once::new();
 /// records written earlier go wherever the dev environment points.
 pub fn log_db() -> &'static Path {
 	LOG.call_once(|| {
-		fs::remove_dir_all(LOG_DIR).ok();
-		fs::create_dir_all(LOG_DIR)
-			.unwrap_or_else(|err| panic!("can't make {LOG_DIR}: {err}"));
+		let dir = log_dir();
+		fs::remove_dir_all(dir).ok();
+		fs::create_dir_all(dir)
+			.unwrap_or_else(|err| panic!("can't make {}: {err}", dir.display()));
 		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("DB_PATH_LOG", LOG_DIR) };
+		unsafe { std::env::set_var("DB_PATH_LOG", dir) };
 		crate::sonnerie::init();
 		crate::vreji::log_inline();
 	});
-	Path::new(LOG_DIR)
+	log_dir()
 }
 
 /// [`log_db`], plus the stamp to hand [`logged_since`]: take it *before*
@@ -149,7 +175,7 @@ impl TmpDir {
 	/// pools, DBs, media folders, a sonnerie log — so one kept behind for a
 	/// post-mortem costs disk, not memory. `CARGO_MANIFEST_DIR` is *this*
 	/// crate's at compile time, so the path is the repo's `.tmp/` no matter
-	/// which crate calls — the same trick [`LOG_DIR`] uses.
+	/// which crate calls — the same trick [`LOG_BASE`] uses.
 	pub fn new_disk(prefix: &str, test: &str) -> Self {
 		Self::at(
 			PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.tmp")),

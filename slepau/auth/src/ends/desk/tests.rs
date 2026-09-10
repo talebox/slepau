@@ -12,7 +12,7 @@ use auth::{
 	user::Role,
 };
 use axum::body::Body;
-use common::federation::Tier;
+use common::{federation::Tier, utils::LockRecover};
 use hyper::StatusCode;
 use serde_json::Value;
 use tower::ServiceExt;
@@ -50,8 +50,7 @@ async fn knock(
 
 /// Mints a member link, and hands back its id.
 fn member_link(db: &LockedAtomic<DBAuth>, admin: &str, user: &str, age: u64) -> String {
-	db.write()
-		.unwrap()
+	db.wlock()
 		.new_invite(admin, InviteSet {
 			user: user.into(),
 			kind: InviteKind::Enroll,
@@ -66,8 +65,7 @@ fn member_link(db: &LockedAtomic<DBAuth>, admin: &str, user: &str, age: u64) -> 
 /// Mints a node link, and hands back (id, secret) so a box can spend it.
 fn node_link(db: &LockedAtomic<DBAuth>, admin: &str, age: u64) -> (String, String) {
 	let minted = db
-		.write()
-		.unwrap()
+		.wlock()
 		.new_node_invite(admin, NodeInviteSet {
 			grant: NodeGrant {
 				tier: Tier::Blind,
@@ -109,8 +107,7 @@ async fn the_desk_answers_the_queue_the_links_and_the_house() {
 	// outstanding for the Expiring band.
 	let (spent, secret) = node_link(&db, "john12", 60 * 60 * 2);
 	node_link(&db, "john12", 60 * 60 * 3);
-	db.write()
-		.unwrap()
+	db.wlock()
 		.redeem_node_invite(JoinRequest {
 			id: spent.parse().unwrap(),
 			secret,
@@ -174,8 +171,7 @@ async fn the_desk_answers_the_queue_the_links_and_the_house() {
 #[tokio::test]
 async fn every_admin_sees_the_houses_links_and_none_of_the_boxes() {
 	let (db, ceremony, _unrevoked) = household("desk_scope");
-	db.write()
-		.unwrap()
+	db.wlock()
 		.new_user("bob", "bob's pass", Role::Admin)
 		.unwrap();
 
@@ -184,8 +180,7 @@ async fn every_admin_sees_the_houses_links_and_none_of_the_boxes() {
 	// A box knocking, so the queue is not empty for reasons of its own —
 	// otherwise "an admin sees no joins" would pass on an empty house.
 	let (spent, secret) = node_link(&db, "john12", 60 * 60 * 3);
-	db.write()
-		.unwrap()
+	db.wlock()
 		.redeem_node_invite(JoinRequest {
 			id: spent.parse().unwrap(),
 			secret,

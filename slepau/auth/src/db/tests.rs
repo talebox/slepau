@@ -1,6 +1,6 @@
 use std::sync::{Arc, RwLock};
 
-use common::federation::Tier;
+use common::{federation::Tier, utils::LockRecover};
 use rand::distr::{Alphanumeric, SampleString};
 use serde_json::json;
 
@@ -207,8 +207,7 @@ fn invite_is_single_use_under_concurrency() {
 			let db = db.clone();
 			let secret = secret.clone();
 			std::thread::spawn(move || {
-				db.write()
-					.unwrap()
+				db.wlock()
 					.redeem_invite(id, &secret, &format!("nina{i}"), "nina's pass")
 					.is_ok()
 			})
@@ -222,7 +221,7 @@ fn invite_is_single_use_under_concurrency() {
 		.count();
 	assert_eq!(won, 1, "exactly one of eight racers redeems");
 
-	let db = db.read().unwrap();
+	let db = db.rlock();
 	assert!(db.invites.is_empty());
 	assert_eq!(
 		DBAuthStats::from(&*db).users,
@@ -344,7 +343,7 @@ fn promotion_is_a_field_flip_and_only_a_supers() {
 	})
 	.unwrap();
 	assert_eq!(
-		db.users.get("grandma").unwrap().read().unwrap().role,
+		db.users.get("grandma").unwrap().rlock().role,
 		Role::Admin,
 		"no record moved, no second password"
 	);
@@ -711,8 +710,7 @@ fn a_node_invite_is_single_use_under_concurrency() {
 			let db = db.clone();
 			let secret = secret.clone();
 			std::thread::spawn(move || {
-				db.write()
-					.unwrap()
+				db.wlock()
 					.redeem_node_invite(JoinRequest {
 						id,
 						secret,
@@ -731,7 +729,7 @@ fn a_node_invite_is_single_use_under_concurrency() {
 		.count();
 	assert_eq!(won, 1, "exactly one of eight boxes redeems");
 
-	let db = db.read().unwrap();
+	let db = db.rlock();
 	assert!(db.invites.is_empty(), "and the link is gone");
 	assert_eq!(db.joins.len(), 1);
 }
@@ -1006,13 +1004,7 @@ fn a_device_enrols_under_whoever_is_holding_the_token() {
 		db.enroll_device("grandma", key.public(), None).unwrap();
 	}
 	assert_eq!(
-		db.users
-			.get("grandma")
-			.unwrap()
-			.read()
-			.unwrap()
-			.devices
-			.len(),
+		db.users.get("grandma").unwrap().rlock().devices.len(),
 		crate::device::DEVICES_MAX
 	);
 
@@ -1134,7 +1126,7 @@ fn sessions_are_only_the_tokens_that_still_verify() {
 	db.record_session("grandma", now, now - 1, "5.6.7.8", "");
 
 	{
-		let grandma = db.users.get("grandma").unwrap().read().unwrap();
+		let grandma = db.users.get("grandma").unwrap().rlock();
 		let live = grandma.sessions_live(now);
 		assert_eq!(live.len(), 1, "the expired one is gone");
 		assert_eq!(live[0].ip, "1.2.3.4");
@@ -1149,13 +1141,7 @@ fn sessions_are_only_the_tokens_that_still_verify() {
 		db.record_session("grandma", now, now + 60, "1.2.3.4", "");
 	}
 	assert_eq!(
-		db.users
-			.get("grandma")
-			.unwrap()
-			.read()
-			.unwrap()
-			.sessions
-			.len(),
+		db.users.get("grandma").unwrap().rlock().sessions.len(),
 		crate::user::SESSIONS_MAX
 	);
 }
@@ -1210,18 +1196,9 @@ fn a_pre_role_db_folds_into_the_one_map() {
 	let db: DBAuth = serde_json::from_value(old).unwrap();
 
 	// Admins became roles; site users became members.
-	assert_eq!(
-		db.users.get("john12").unwrap().read().unwrap().role,
-		Role::Super
-	);
-	assert_eq!(
-		db.users.get("bob").unwrap().read().unwrap().role,
-		Role::Admin
-	);
-	assert_eq!(
-		db.users.get("grandma").unwrap().read().unwrap().role,
-		Role::Member
-	);
+	assert_eq!(db.users.get("john12").unwrap().rlock().role, Role::Super);
+	assert_eq!(db.users.get("bob").unwrap().rlock().role, Role::Admin);
+	assert_eq!(db.users.get("grandma").unwrap().rlock().role, Role::Member);
 	// The site's max_age and claims became the box settings.
 	assert_eq!(db.max_age, 3600);
 	assert_eq!(db.user_home("grandma").as_deref(), Some("lusab"));
@@ -1237,14 +1214,14 @@ fn a_pre_role_db_folds_into_the_one_map() {
 	assert!(!out.contains("admins"), "{out}");
 	let back: DBAuth = serde_json::from_str(&out).unwrap();
 	assert_eq!(
-		back.users.get("john12").unwrap().read().unwrap().role,
+		back.users.get("john12").unwrap().rlock().role,
 		Role::Super,
 		"the fold round-trips"
 	);
 }
 
 fn grandma_fresh_fields(db: &DBAuth) -> (u64, usize, usize) {
-	let grandma = db.users.get("grandma").unwrap().read().unwrap();
+	let grandma = db.users.get("grandma").unwrap().rlock();
 	(
 		grandma.revoked_at,
 		grandma.sessions.len(),

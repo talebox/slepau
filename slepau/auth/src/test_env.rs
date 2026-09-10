@@ -8,6 +8,8 @@
 
 use std::sync::{Mutex, MutexGuard, Once, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use common::utils::{LockRecover, MutexRecover};
+
 static ONCE: Once = Once::new();
 static REVOKED: RwLock<()> = RwLock::new(());
 static DEVICES: Mutex<()> = Mutex::new(());
@@ -91,7 +93,7 @@ pub fn init() {
 /// before dropping the guard.
 pub fn revoked_guard() -> RwLockWriteGuard<'static, ()> {
 	init();
-	REVOKED.write().unwrap_or_else(|err| err.into_inner())
+	REVOKED.wlock()
 }
 
 /// The read half: hold it wherever a test mints a token and needs it
@@ -104,7 +106,7 @@ pub fn revoked_guard() -> RwLockWriteGuard<'static, ()> {
 /// lock with each other and exclude only the writers.
 pub fn unrevoked_guard() -> RwLockReadGuard<'static, ()> {
 	init();
-	REVOKED.read().unwrap_or_else(|err| err.into_inner())
+	REVOKED.rlock()
 }
 
 /// The same, for the device registry — and for `push.json`, which the same
@@ -113,7 +115,7 @@ pub fn unrevoked_guard() -> RwLockReadGuard<'static, ()> {
 /// another test republishing the tables underneath it.
 pub fn devices_guard() -> MutexGuard<'static, ()> {
 	init();
-	DEVICES.lock().unwrap_or_else(|err| err.into_inner())
+	DEVICES.mlock()
 }
 
 /// …and for the box's settings. One `knobs.json` per process, and the whole
@@ -121,7 +123,7 @@ pub fn devices_guard() -> MutexGuard<'static, ()> {
 /// test turning a knob holds this, and leaves the file empty behind it.
 pub fn knobs_guard() -> MutexGuard<'static, ()> {
 	init();
-	let guard = KNOBS.lock().unwrap_or_else(|err| err.into_inner());
+	let guard = KNOBS.mlock();
 	common::knobs::write(&Default::default()).ok();
 	guard
 }

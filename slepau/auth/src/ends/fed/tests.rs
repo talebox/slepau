@@ -13,7 +13,10 @@ use std::{
 
 use auth::{db::invite::NodeGrant, user::Role};
 use axum::{Router, body::Body, http::Request};
-use common::federation::{Doc, Fed, SignedDoc, Tier};
+use common::{
+	federation::{Doc, Fed, SignedDoc, Tier},
+	utils::LockRecover,
+};
 use hyper::StatusCode;
 use pool::release::RootKey;
 use serde_json::{Value, json};
@@ -237,8 +240,7 @@ fn with_body(
 #[tokio::test]
 async fn only_the_keeper_reaches_a_ceremony() {
 	let (db, ceremony, _unrevoked) = household("gate");
-	db.write()
-		.unwrap()
+	db.wlock()
 		.new_user("bob", "bob's pass", Role::Admin)
 		.unwrap();
 	let capless = login_as(&db, &ceremony, "grandma", "grandma's pass").await;
@@ -416,7 +418,7 @@ async fn an_enrollment_secret_is_single_use() {
 
 	// And it is burned even though nobody has approved anything: exactly
 	// one join is waiting, and no invite is.
-	let db = db.read().unwrap();
+	let db = db.rlock();
 	assert_eq!(db.joins.len(), 1);
 	assert!(db.invites.is_empty());
 	assert!(
@@ -499,8 +501,7 @@ async fn approving_through_the_door_enrols_at_the_offered_tier() {
 	let before = ceremony.doc().unwrap().doc_epoch;
 
 	let id = db
-		.write()
-		.unwrap()
+		.wlock()
 		.new_node_invite("john12", auth::db::node::NodeInviteSet {
 			grant: NodeGrant {
 				tier: Tier::Blind,
@@ -510,8 +511,7 @@ async fn approving_through_the_door_enrols_at_the_offered_tier() {
 			max_age: 0,
 		})
 		.unwrap();
-	db.write()
-		.unwrap()
+	db.wlock()
 		.redeem_node_invite(auth::db::node::JoinRequest {
 			id: id.id,
 			secret: id.secret,
@@ -548,7 +548,7 @@ async fn approving_through_the_door_enrols_at_the_offered_tier() {
 	let doc = ceremony.doc().unwrap();
 	let entry = doc.node(&Doc::node_name(&key(3))).unwrap();
 	assert_eq!(entry.tier(), Tier::Blind);
-	assert!(db.read().unwrap().joins.is_empty(), "the queue is worked");
+	assert!(db.rlock().joins.is_empty(), "the queue is worked");
 }
 
 #[tokio::test]
@@ -560,8 +560,7 @@ async fn the_flip_door_refuses_what_it_cannot_fence() {
 	// A peer this box has no wire to.
 	let peer = {
 		let minted = db
-			.write()
-			.unwrap()
+			.wlock()
 			.new_node_invite("john12", auth::db::node::NodeInviteSet {
 				grant: NodeGrant {
 					tier: Tier::Member,
@@ -572,8 +571,7 @@ async fn the_flip_door_refuses_what_it_cannot_fence() {
 			})
 			.unwrap();
 		let join = db
-			.write()
-			.unwrap()
+			.wlock()
 			.redeem_node_invite(auth::db::node::JoinRequest {
 				id: minted.id,
 				secret: minted.secret,

@@ -72,6 +72,40 @@ const RECHECK: Duration = Duration::from_secs(1);
 /// After the wire fails, how long errands answer "down" without dialing.
 const WIRE_BACKOFF: Duration = Duration::from_secs(5);
 
+/// After a write fails, how long before it goes again — then longer each
+/// time, up to the cap.
+pub const BACKOFF_START: Duration = Duration::from_secs(5);
+pub const BACKOFF_MAX: Duration = Duration::from_secs(60);
+
+/// One retry ladder: five seconds after the first failure, doubling to a
+/// minute, and back to the start the moment somebody insists.
+///
+/// Every lane that waits out a dead wire wants exactly this, and each had
+/// grown its own: the queue drainer's two constants
+/// ([`crate::room::queue`]), and the outbox's flat thirty seconds — which
+/// meant a blip cost half a minute and a node that had been down for an
+/// hour was asked just as often as one that stumbled once. One ladder, so
+/// a lane's patience is a property of *that lane's* failures and nothing
+/// else.
+#[derive(Debug, Clone, Copy)]
+pub struct Backoff(Duration);
+
+impl Default for Backoff {
+	fn default() -> Self { Self(BACKOFF_START) }
+}
+
+impl Backoff {
+	/// How long to wait after this failure. The next one waits longer.
+	pub fn again(&mut self) -> Duration {
+		let wait = self.0;
+		self.0 = (self.0 * 2).min(BACKOFF_MAX);
+		wait
+	}
+
+	/// The wire answered, or somebody insists: start over.
+	pub fn reset(&mut self) { self.0 = BACKOFF_START; }
+}
+
 /// Something a room needs from the wire and doesn't hold.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Fetch {
@@ -568,7 +602,16 @@ impl Courier {
 			.ok();
 	}
 
-	/// The node is back (or somebody insists): drain now, backoff or not.
+	/// The node is back (or somebody insists): **every** queue drains now,
+	/// backoff or not.
+	///
+	/// Both of them, which it did not use to be. The syncer pokes here the
+	/// moment the core says `Online`, and the poke reached the tree's
+	/// drainer only — so a laptop that opened its lid sent its folder
+	/// changes at once and left the photos sitting in the dock for the rest
+	/// of a sixty-second backoff that the wire coming back had already made
+	/// meaningless. A reconnect is news for everything that was waiting on
+	/// the wire.
 	pub fn poke(&self) {
 		self
 			.tx
@@ -576,6 +619,13 @@ impl Courier {
 				force: true,
 				reply: None,
 			}))
+			.ok();
+		self
+			.tx
+			.send(Errand::Dock(dock::Wake::Nudge(Nudge {
+				force: true,
+				reply: None,
+			})))
 			.ok();
 	}
 
@@ -785,6 +835,58 @@ async fn perform(
 	}
 }
 
+// ── the one write the journal has no verb for ──────────────────────────
+
+/// Where the true delete lands — the same door the app's own delete
+/// button knocks on.
+const CHUNKS: &str = "/chunk/chunks";
+
+/// What the node did with a delete.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Deleted {
+	/// They're gone.
+	Gone,
+	/// Nobody answered, or nobody could yet — the same carve-out every
+	/// other write gets. The line stays and goes again later.
+	Later(String),
+	/// The node's final no, in its own words: the notes stand, and a
+	/// resync is what shows that.
+	Kept(String),
+}
+
+/// **Deletes notes by id.** `dacru rm` at the mount root is the one write
+/// the core's journal has no verb for, so it leaves over HTTP the way the
+/// app's own delete does.
+///
+/// It lives here rather than in [`crate::sync`] because the syncer must
+/// not spell a wire shape — the design law is that anything that speaks
+/// one lives in `client/`, and this is dacru's last holdout. Endpoint,
+/// body and the reading of what came back are all in these few lines, so
+/// when the core grows the verb there is exactly one place to move.
+pub async fn delete_notes(
+	cfg: &client::conn::Config,
+	token: Option<&str>,
+	ids: &[&str],
+) -> Deleted {
+	let body = serde_json::to_string(ids).unwrap_or_default();
+	match client::conn::delete_json(cfg, CHUNKS, token, &body).await {
+		Ok((status, reason)) => read_delete(status, reason),
+		Err(reason) => Deleted::Later(reason),
+	}
+}
+
+/// What a status means for a delete (DACRU-1's taxonomy): 2xx is done,
+/// the "nobody answered" set keeps the line, and anything else is an
+/// answer that won't change on a retry.
+fn read_delete(status: u16, reason: String) -> Deleted {
+	match status {
+		200..300 => Deleted::Gone,
+		401 | 408 | 429 => Deleted::Later(reason),
+		s if s >= 500 => Deleted::Later(reason),
+		_ => Deleted::Kept(reason),
+	}
+}
+
 /// Every page of a directory. A page that says "more" with nothing in it
 /// — or nothing *new* — is a door that would page forever, and the
 /// listing ends where it is (DACRU-9).
@@ -819,13 +921,28 @@ async fn listing(
 
 #[cfg(test)]
 mod tests {
+	use common::test_env::TmpDir;
+
 	use super::*;
-	use crate::door::Door;
+	use crate::{canon::Op, door::Door, drain::TreeQueue, kurji::DockQueue};
 
 	fn courier_at(door: &Door, patience: Duration) -> Courier {
 		Courier::spawn(door.config(), None, Some("t".into()))
 			.expect("a courier")
 			.with_patience(patience)
+	}
+
+	/// Waits for `f`, up to `patience` — something on another thread has
+	/// happened by then or it hasn't.
+	fn until(patience: Duration, mut f: impl FnMut() -> bool) -> bool {
+		let began = Instant::now();
+		while began.elapsed() < patience {
+			if f() {
+				return true;
+			}
+			std::thread::sleep(Duration::from_millis(10));
+		}
+		false
 	}
 
 	/// DACRU-2: a door that accepts and never answers. The room's ask
@@ -1048,6 +1165,102 @@ mod tests {
 			Some(Miss::Wait)
 		);
 		assert_eq!(waiting.on.len(), 1, "the first one didn't linger");
+	}
+
+	/// **A reconnect is news for every queue.** The syncer pokes the moment
+	/// the core says the node is back; the poke used to reach the tree's
+	/// drainer alone, so the dock sat out the rest of its own backoff — up
+	/// to a minute — with the wire already answering. A laptop that opened
+	/// its lid sent its folders at once and its photos a minute later, for
+	/// no reason anybody could see.
+	#[test]
+	fn a_reconnect_wakes_both_drains() {
+		let dir = TmpDir::new("dacru_courier", "poke_both");
+		let door = Door::forever(500, "the node is unwell");
+		let tree = Arc::new(Mutex::new(
+			TreeQueue::open(dir.path(), None).expect("a tree queue"),
+		));
+		tree
+			.lock()
+			.unwrap()
+			.push(&Op::Mkdir {
+				path: "photos".into(),
+			})
+			.expect("a folder on its way");
+		let dock = Arc::new(Mutex::new(
+			DockQueue::open(dir.path(), None).expect("a dock queue"),
+		));
+		dock
+			.lock()
+			.unwrap()
+			.push_birth(b"a photo", "lake.jpg", "image/jpeg", &"aa".repeat(32))
+			.expect("a photo on its way");
+
+		let courier =
+			Courier::spawn(door.config(), None, Some("t".into())).expect("a courier");
+		courier.adopt(tree);
+		courier.dock(dock);
+
+		// Both go, both meet a node that isn't well, both settle into a
+		// backoff of their own
+		let tried = |what: &str| door.asked().iter().filter(|p| p.contains(what)).count();
+		assert!(
+			until(Duration::from_secs(10), || tried("/tree/") > 0
+				&& tried("/kurji/kurji") > 0),
+			"both drains had a first go: {:?}",
+			door.asked()
+		);
+		let (tree_was, dock_was) = (tried("/tree/"), tried("/kurji/kurji"));
+
+		// The node is back. Well inside [`BACKOFF_START`], so what moves
+		// here is the poke and nothing else.
+		courier.poke();
+		assert!(
+			until(BACKOFF_START / 2, || tried("/tree/") > tree_was
+				&& tried("/kurji/kurji") > dock_was),
+			"the poke reached one drain and not the other: {:?}",
+			door.asked()
+		);
+	}
+
+	/// One ladder, shared: five seconds, doubling to a minute, and back to
+	/// the start when somebody insists.
+	#[test]
+	fn a_backoff_doubles_to_a_cap_and_starts_over_on_a_poke() {
+		let mut ladder = Backoff::default();
+		assert_eq!(ladder.again(), BACKOFF_START, "a blip costs seconds");
+		assert_eq!(ladder.again(), BACKOFF_START * 2);
+		assert_eq!(ladder.again(), BACKOFF_START * 4);
+		for _ in 0..20 {
+			ladder.again();
+		}
+		assert_eq!(ladder.again(), BACKOFF_MAX, "and never more than the cap");
+		ladder.reset();
+		assert_eq!(ladder.again(), BACKOFF_START, "the node is back");
+	}
+
+	/// The delete's reading of a status, in one place: the same carve-out
+	/// `client::canon::classify` gives every other write, so "nobody
+	/// answered" keeps the line and a final no lets it go.
+	#[test]
+	fn a_delete_reads_a_status_the_way_every_other_write_does() {
+		let why = || "because".to_string();
+		assert_eq!(read_delete(200, why()), Deleted::Gone);
+		assert_eq!(read_delete(204, why()), Deleted::Gone);
+		for waits in [401, 408, 429, 500, 502, 503] {
+			assert_eq!(
+				read_delete(waits, why()),
+				Deleted::Later("because".into()),
+				"{waits} is weather"
+			);
+		}
+		for final_no in [400, 403, 404, 409, 413] {
+			assert_eq!(
+				read_delete(final_no, why()),
+				Deleted::Kept("because".into()),
+				"{final_no} won't change on a retry"
+			);
+		}
 	}
 
 	/// The structural pin: no room, and nothing on the FUSE thread, owns a

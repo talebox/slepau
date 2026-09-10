@@ -279,16 +279,6 @@ fn on_the_node(box_: &Node, cookie: &str, id: &str) -> Option<String> {
 	(status == 200).then(|| json(&res)["value"].as_str().unwrap_or("").to_owned())
 }
 
-/// This machine's clock in whole seconds — the same one a note's
-/// `modified` is stamped in, and what the resync's freshness check
-/// compares against.
-fn now_secs() -> u64 {
-	std::time::SystemTime::now()
-		.duration_since(std::time::UNIX_EPOCH)
-		.map(|d| d.as_secs())
-		.unwrap_or(0)
-}
-
 /// A box, a super admin, and the token a `dacru login` would have saved.
 fn a_node(test: &str) -> (Node, String, String) {
 	let box_ = Spawn::new("mount_world", test).start();
@@ -339,13 +329,19 @@ fn a_note_born_here_lands_on_the_node_and_the_ack_clears_it() {
 		mount.outbox.pending_count(),
 		mount.world.lock().unwrap().is_dirty(&id)
 	);
-	// One note here, under the name line 1 gave it. An eventually rather
-	// than an equality on purpose: "settled" is the outbox and the dirty
-	// flag, and both can go quiet a beat before the owner's own view of the
-	// note has come back around.
-	assert!(
-		until(PATIENCE, || mount.ids() == [id.clone()]),
-		"the mount lost the note it made: {:?}",
+	// One note here, under the name line 1 gave it — and no `until`, which
+	// is the point. "Settled" used to be able to go true before the core
+	// had even been handed the write: a `user.talebox.pending` list that
+	// didn't name the note cleared its dirty flag, and the next resync's
+	// sweep then read an id `views/notes` had never heard of as a death.
+	// The file came back with the ack, so it healed — but it *went*, and
+	// `dacru status` said "nothing waiting" while the owner hadn't
+	// answered. A pending list is only proof about a write the core was
+	// given.
+	assert_eq!(
+		mount.ids(),
+		[id.clone()],
+		"the mount let go of the note it made: {:?}",
 		mount.names()
 	);
 	assert_eq!(mount.names(), [".by-id", "trip.md"]);
@@ -370,19 +366,31 @@ fn a_note_born_here_lands_on_the_node_and_the_ack_clears_it() {
 	assert_eq!(actions.len(), 1, "one delete, not a value edit");
 	assert_eq!(after, [".by-id"], "the file goes at once");
 	mount.outbox.push(actions).expect("the outbox takes it");
+	// From here the file must never come back — not for a beat, which is
+	// why this asserts on every turn of the wait rather than at the end of
+	// it. `apply_owner_note` guards on the note being dirty, and an
+	// unlinked note is not dirty (nothing is owed about it any more), so
+	// the owner's copy of it went straight back into the folder: from a
+	// fetch already in the air, or from a resync that asked *because* the
+	// node still lists a note whose delete is sitting in the outbox. It
+	// went again when the DELETE landed — but a file that disappears,
+	// reappears and disappears is not a delete anybody would trust.
 	assert!(
-		until(PATIENCE, || on_the_node(&box_, &cookie, &id).is_none()),
+		until(PATIENCE, || {
+			assert_eq!(
+				mount.names(),
+				[".by-id"],
+				"the note came back while its delete was on the wire"
+			);
+			on_the_node(&box_, &cookie, &id).is_none()
+		}),
 		"the node still holds a note the mount deleted"
 	);
 	assert!(
 		until(PATIENCE, || mount.outbox.pending_count() == 0),
 		"the delete never left the outbox"
 	);
-	assert!(
-		until(PATIENCE, || mount.names() == [".by-id"]),
-		"…and it stays gone: {:?}",
-		mount.names()
-	);
+	assert_eq!(mount.names(), [".by-id"], "…and it stays gone");
 	mount.down();
 }
 
@@ -477,25 +485,17 @@ fn a_cold_start_serves_the_cache_then_resyncs_what_moved() {
 	};
 	let moved = by_title(&first, "Note 3");
 	let died = by_title(&first, "Note 7");
-	let last_seen = {
-		let world = first.world.lock().unwrap();
-		world
-			.tree
-			.get(&moved)
-			.expect("the note about to move")
-			.modified
-	};
 	first.down();
 
-	// The resync asks "did `modified` move", and chunk keeps that in whole
-	// seconds — an edit made inside the same second as the one the mount
-	// already knows about reads as fresh and is never re-asked for. So let
-	// the clock turn over first: this test is about the resync, not about
-	// the resolution of a timestamp.
-	assert!(
-		until(Duration::from_secs(5), || now_secs() > last_seen),
-		"the clock never moved past the note's own second"
-	);
+	// No waiting for the clock to turn over here, which this test used to
+	// have to do. The resync asks "did `modified` move", and chunk keeps
+	// that in whole seconds — so an edit made inside the same second as the
+	// version the mount already holds carries the same number and reads as
+	// fresh, forever. The mount now knows when it has that doubt (it landed
+	// the note inside its own second) and writes it down beside the cache,
+	// which is what makes the doubt survive the unmount below: the window
+	// the second-resolution opens is exactly the one where nothing is
+	// mounted to watch.
 
 	// While nothing is mounted: one note edited, one deleted
 	owner_writes(
@@ -540,8 +540,24 @@ fn a_cold_start_serves_the_cache_then_resyncs_what_moved() {
 		held(&second, &moved)
 	);
 	// The eight that are left are the eight the node has, and the mount
-	// says so through its own listing
-	assert_eq!(second.names().len(), 9, "8 notes and `.by-id`");
+	// says so through *its own listing* — which is a second question, not
+	// the same one. The sweep drops the dead note from the tree, and until
+	// something rebuilds, `readdir` still offers the file: the resync used
+	// to leave that gap open across every refresh round trip it had left to
+	// make. Nothing is borrowed from the world here on purpose — a lock held
+	// while this fails poisons it for the mount's own threads.
+	let listed = second.names();
+	let still_there = on_the_node(&box_, &cookie, &died).is_some();
+	assert_eq!(
+		listed.len(),
+		9,
+		"8 notes and `.by-id`, but the root lists {listed:?} (the dead one is \
+		 {died}, which the node {})",
+		match still_there {
+			true => "still holds",
+			false => "no longer holds",
+		}
+	);
 	second.down();
 	// Nothing is asserted about the *file* the cache lives in: it is a
 	// projection, written on a beat (P2), and the loop that writes it turns

@@ -2912,9 +2912,9 @@ impl Posted {
 		} else {
 			format!("{status}: {reason}")
 		};
-		// 401/408/429 and every 5xx are "ask again later"; a stale token is
-		// a login away, not a lost photo
-		if status >= 500 || matches!(status, 401 | 408 | 429) {
+		// The core's one taxonomy ([`crate::batch::weather`]): a stale token
+		// is a login away, not a lost photo, and so is a bad minute
+		if crate::batch::weather(status) {
 			Self::Unreachable(reason)
 		} else {
 			Self::Refused(reason)
@@ -3385,6 +3385,14 @@ mod tests {
 			Posted::Refused(r) if r.contains("100 MB")
 		));
 		assert!(matches!(Posted::from_http(403, ""), Posted::Refused(_)));
+		// And it is the core's taxonomy, not a copy of it that can drift
+		for status in [400, 401, 403, 404, 408, 409, 413, 429, 500, 503] {
+			assert_eq!(
+				matches!(Posted::from_http(status, ""), Posted::Unreachable(_)),
+				crate::batch::weather(status),
+				"{status} must mean the same thing here as everywhere else"
+			);
+		}
 	}
 
 	/// A one-answer media door on a real port: reads one whole POST — the

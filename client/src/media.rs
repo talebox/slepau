@@ -94,11 +94,13 @@ pub enum Nope {
 	/// door and the node said no again, or there was no way to renew it. The
 	/// next file would answer the same, so the run stops here.
 	SignedOut(String),
-	/// **Nobody answered** — no answer at all, or a run of 5xx and
-	/// slow-downs the ladder waited out to the end. A node that is drowning
-	/// hasn't taken the next file either, so this ends the run too; but it
-	/// says nothing about the session, and the same run picks up later where
-	/// it stopped.
+	/// **Nobody answered** — no answer at all, or one of the answers the
+	/// core calls weather ([`batch::weather`]): a run of 5xx and slow-downs
+	/// the ladder waited out to the end, or a request the node gave up
+	/// reading (408). A node that is drowning hasn't taken the next file
+	/// either, so this ends the run too; but it says nothing about the
+	/// session, and it says nothing about the *file* — which stays queued,
+	/// and the same run picks up later where it stopped.
 	Wire(String),
 }
 
@@ -280,14 +282,21 @@ async fn send(
 			Ok(text) => return Ok(text),
 			Err(e) => e,
 		};
-		// Weather, and not this file's fault: nobody answered at all, or the
-		// ladder gave up on a run of 5xx or a slow-down it waited out to the
-		// end. A node that is drowning hasn't taken the next file either.
-		let Some(status) = e.status.filter(|s| *s < 500 && *s != 429) else {
+		// Nobody answered at all: weather, and not this file's fault.
+		let Some(status) = e.status else {
 			return Err(Nope::Wire(e.why));
 		};
+		// The session's no comes first, because it is the only one worth a
+		// renewal — and the only 401 that isn't just weather to wait out.
 		if !about_the_session(status, &e.body, auth.token()) {
-			return Err(Nope::Refused(e.why));
+			// Everything else the core calls weather ends this run without
+			// blaming the file: a node drowning in 5xx, one asking us to slow
+			// down, one that gave up reading the request (408). It hasn't
+			// taken the next file either, and this one is still on disk.
+			return Err(match batch::weather(status) {
+				true => Nope::Wire(e.why),
+				false => Nope::Refused(e.why),
+			});
 		}
 		if !may_renew || auth.renew(cfg).await.is_err() {
 			return Err(Nope::SignedOut(e.why));
@@ -761,6 +770,36 @@ mod tests {
 			4,
 			"it climbed the whole ladder first"
 		);
+	}
+
+	/// **A 408 keeps the photo.** The node gave up reading the request —
+	/// a phone on a train, a big video, a proxy with a short fuse — which
+	/// says nothing about the file and everything about the minute. It was
+	/// weather to every other door in the core and a *refusal* here, so
+	/// when the kurji dock moved onto `post_file` a slow upload started
+	/// coming back as "the node won't have it" and the birth was dropped
+	/// from the queue. A dropped photo is the one thing this design exists
+	/// to prevent.
+	#[tokio::test]
+	async fn a_request_the_node_gave_up_reading_is_weather_not_a_refusal() {
+		let dir = TmpDir::new("client_media", "408");
+		let path = a_photo(&dir, "a.jpg", b"x");
+		let (cfg, _) = door(vec![(408, "took too long")]);
+		let mut auth = Auth::new("tok", None);
+		let nope = post_file(&cfg, &mut auth, None, &a_jpg(&path), &quick())
+			.await
+			.expect_err("nobody took it");
+		assert!(
+			matches!(nope, Nope::Wire(_)),
+			"a 408 must keep the photo queued, not throw it away: {nope:?}"
+		);
+		// …while the node's real no about this file still ends it, once
+		let (cfg, asked) = door(vec![(413, "Body > 100 MB")]);
+		let nope = post_file(&cfg, &mut auth, None, &a_jpg(&path), &quick())
+			.await
+			.expect_err("too big is too big");
+		assert!(matches!(nope, Nope::Refused(_)), "{nope:?}");
+		assert_eq!(asked.lock().unwrap().len(), 1, "and it asked once");
 	}
 
 	/// The renewal, end to end: the drop door says the session is done, the

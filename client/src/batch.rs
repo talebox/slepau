@@ -392,6 +392,30 @@ impl Default for RetryPolicy {
 	}
 }
 
+/// **Is a status weather, or the node's own answer?** One taxonomy for
+/// the whole core.
+///
+/// Weather is anything the node could answer differently in a minute: a
+/// node that is drowning (5xx), one asking us to slow down (429), one
+/// that gave up reading a request under us (408), and a session it
+/// couldn't read at all (401 — a login away, never a lost photo).
+/// Everything else — a 413, a 403 about the file, a 404 — is an answer
+/// that won't change, and the caller hands it back.
+///
+/// It lives here because it was written out three times and the copies
+/// drifted: `408` was weather to [`crate::counter`] and to
+/// [`crate::conn::Posted`] but a refusal to [`crate::media`], so the day
+/// the kurji dock moved onto `media::post_file` a request timeout stopped
+/// being retried and started dropping the photo instead. Whoever adds the
+/// fourth door asks this, and there is nothing to keep in step.
+///
+/// This is about the *final* answer, not the retry ladder: [`wire::call`]
+/// still returns every 4xx at once (429 excepted, on
+/// [`RetryPolicy::retry_429`]) — waiting out a 401 without renewing
+/// anything, or a 408 with the same slow body, only spends somebody's
+/// minute.
+pub fn weather(status: u16) -> bool { status >= 500 || matches!(status, 401 | 408 | 429) }
+
 #[cfg(feature = "conn")]
 pub(crate) mod wire {
 	use super::*;
@@ -1250,6 +1274,25 @@ mod tests {
 			Duration::from_secs(2),
 			Duration::from_secs(4)
 		]);
+	}
+
+	/// **The one taxonomy, written down.** Three doors used to carry a copy
+	/// of this each and one of them had 408 on the wrong side — which is how
+	/// a photo the node timed out reading became a photo the node refused,
+	/// and a queued birth became a dropped one. The table is here so the
+	/// next door asks instead of copying.
+	#[test]
+	fn one_taxonomy_says_what_is_weather_and_what_is_an_answer() {
+		// Come back later: it can all be a different answer in a minute
+		for status in [401, 408, 429, 500, 502, 503, 504] {
+			assert!(weather(status), "{status} is worth asking again");
+		}
+		// The node's own no, and asking twice only wastes a minute
+		for status in [400, 403, 404, 409, 413, 415, 422] {
+			assert!(!weather(status), "{status} won't be a different answer");
+		}
+		// 2xx never reaches here, but it is nobody's weather either
+		assert!(!weather(200) && !weather(204));
 	}
 
 	#[test]

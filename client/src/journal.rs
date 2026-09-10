@@ -570,8 +570,14 @@ impl Journal {
 				self.evict_carried(over)?;
 			}
 			if self.held_bytes() + adding > quota {
+				// `StorageFull`, not `Other`: this is *no room*, and a caller
+				// has to be able to tell it from a disk that broke. dacru's
+				// mount turns a refusal here into an errno for the kernel, and
+				// while this came back as a plain `Other` the only way to catch
+				// it was to call every `Other` from anywhere ENOSPC — so an
+				// unrelated IO error was reported to the program as "disk full".
 				return Err(io::Error::new(
-					io::ErrorKind::Other,
+					io::ErrorKind::StorageFull,
 					"Your queue is full. Nothing was written \u{2014} reconnect so it \
 					 can drain, or raise the budget.",
 				));
@@ -797,8 +803,10 @@ impl Journal {
 	pub fn accept(&mut self, user: &str, entry: &Entry) -> io::Result<()> {
 		if let Some(quota) = self.quota {
 			if self.held_bytes() + entry_cost(entry) > quota {
+				// No room, and typed as such — the same no [`Self::push_at`]
+				// raises, so a caller has one kind to recognise
 				return Err(io::Error::new(
-					io::ErrorKind::Other,
+					io::ErrorKind::StorageFull,
 					"The pocket is full; carrying no more. Nothing was taken.",
 				));
 			}
@@ -1588,6 +1596,32 @@ fn tmp_path(path: &Path) -> PathBuf {
 	let mut name = path.file_name().unwrap_or_default().to_os_string();
 	name.push(".tmp");
 	path.with_file_name(name)
+}
+
+/// **What a journal directory is still holding, without opening it.**
+///
+/// [`Journal::open`] is a writer's door: it makes the directory, and it
+/// may compact a log — rename a fresh file over one a mount is holding
+/// open and appending to, whose fd would then be writing to an inode
+/// nothing will ever read again. A reader that only wants to *count* must
+/// do neither, because it is a poll: `dacru status --json`, the app's
+/// widget, whatever a person wires up. A question may not create the
+/// directory it asks about, and it may not rewrite the file it reads.
+///
+/// So this replays the very records [`Journal::open`] replays, from the
+/// same file, under the same rule — the last `Put` per op wins, an `Ack`
+/// or a `Durable` takes it back out (a durable-acked write has left the
+/// queue for the tail; it isn't waiting for anybody) — and stops there.
+/// Nothing is made, nothing is compacted, nothing is held open.
+///
+/// It answers for **this device's own queue**, which is what
+/// [`Journal::pending_count`] counts; the writes this device is only
+/// carrying for other authors are somebody else's promise, and never in
+/// the number a person is shown. A directory that was never made is
+/// nothing waiting, not an error.
+pub fn pending_in(dir: &Path) -> io::Result<Vec<Entry>> {
+	let (entries, _tail, _records) = replay(&dir.join(MINE))?;
+	Ok(entries)
 }
 
 /// Replays the file into the queue and the awaiting-durable tail,

@@ -333,6 +333,7 @@ impl DB {
 		let changed = self.facts_diff(&facts);
 		if changed > 0 {
 			self.facts = facts;
+			self.retain_live();
 			self.rebuild_index();
 		}
 		self.dirs = dirs;

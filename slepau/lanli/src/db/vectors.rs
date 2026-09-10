@@ -127,6 +127,28 @@ impl DB {
 
 	pub fn vec_index(&self, model: &str) -> Option<&VecIndex> { self.vectors.get(model) }
 
+	/// Drops what left with the facts: the offset and the stamp of a
+	/// vector for content the sweep no longer says anything about, and
+	/// the lease that read its head.
+	///
+	/// **The hook is a facts swap** — [`DB::replace_facts`] and
+	/// [`DB::absorb_sweep`]. Nothing pruned these before, so they only
+	/// ever grew: at a full corpus that is tens of megabytes of savefile
+	/// describing content nobody can ask about any more, re-read and
+	/// re-written on every save. The floats themselves stay in the
+	/// sidecar until it is compacted — an offset nothing points at is
+	/// simply unread, which is the sidecar's own promise.
+	pub(super) fn retain_live(&mut self) {
+		let facts = &self.facts;
+		self.leases.retain(|b3, _| facts.contains_key(b3));
+		for index in self.vectors.values_mut() {
+			if index.offsets.keys().any(|b3| !facts.contains_key(b3)) {
+				Arc::make_mut(&mut index.offsets).retain(|b3, _| facts.contains_key(b3));
+			}
+			index.stamps.retain(|b3, _| facts.contains_key(b3));
+		}
+	}
+
 	// ── the byte lease's answers ───────────────────────────────────────
 
 	/// What the lease said about this content **at this cap**. A row taken

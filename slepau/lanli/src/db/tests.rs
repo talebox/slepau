@@ -841,3 +841,160 @@ fn every_write_a_shelf_verdict_rests_on_bumps_the_stamp() {
 		);
 	}
 }
+
+// ── D5 + R7: the ids move, and what leaves is let go ─────────────────
+
+/// A loose arrival — no walked dir, no drop stamp, a clock: what
+/// `crate::groups` chains by, and what re-keys when an older one lands.
+fn loose(name: &str, created: u64, owner: &str) -> Facts {
+	Facts {
+		created,
+		..row("image", JULY4, name, name, owner)
+	}
+}
+
+fn one_group(db: &DB) -> String {
+	let ids: Vec<&String> = db.groups().keys().collect();
+	assert_eq!(ids.len(), 1, "{ids:?}");
+	ids[0].clone()
+}
+
+/// **D5's gate.** A chain's id is derived from its earliest member, so a
+/// record syncing in late re-keys the whole chain. The re-judgment
+/// memory and a person's own answer used to stay behind under an id
+/// nothing derives any more — the rule forgot what it had asked, and
+/// the words went quiet. They follow the members now.
+#[test]
+fn a_chain_that_re_keys_carries_its_answer_with_it() {
+	let t = 1_700_000_000;
+	let (a, b, early) = ("aa".repeat(32), "bb".repeat(32), "11".repeat(32));
+	let mut db = DB::default();
+	db.replace_facts(
+		[
+			(a.clone(), loose("a.jpg", t, "anna")),
+			(b.clone(), loose("b.jpg", t + 30, "anna")),
+		]
+		.into(),
+	);
+	let old_id = one_group(&db);
+	assert!(old_id.starts_with("chain/"), "{old_id}");
+
+	db.judged_mut().insert(old_id.clone(), Judged {
+		key: "k".into(),
+		members: 2,
+		..Default::default()
+	});
+	db.answers_mut().insert(old_id.clone(), GroupAnswer {
+		text: "the trip".into(),
+		by: "anna".into(),
+		when: 1,
+		..Default::default()
+	});
+
+	// An older record syncs in, and the chain re-keys off it
+	db.replace_facts(
+		[
+			(a.clone(), loose("a.jpg", t, "anna")),
+			(b.clone(), loose("b.jpg", t + 30, "anna")),
+			(early.clone(), loose("early.jpg", t - 30, "anna")),
+		]
+		.into(),
+	);
+	let new_id = one_group(&db);
+	assert_ne!(new_id, old_id, "the id really did move");
+
+	assert!(!db.judged().contains_key(&old_id), "nothing left behind");
+	assert!(!db.answers().contains_key(&old_id));
+	assert_eq!(db.judged()[&new_id].key, "k", "the memory followed");
+	assert_eq!(db.answers()[&new_id].text, "the trip", "so did the words");
+}
+
+/// Rows are let go only when there is nothing left they were ever
+/// about. A pile that merely scattered keeps them: it may well be back
+/// next sweep, and a person's words are not ours to tidy away on a
+/// guess.
+#[test]
+fn rows_go_only_when_nothing_they_were_about_is_left() {
+	let t = 1_700_000_000;
+	let (a, b) = ("aa".repeat(32), "bb".repeat(32));
+	let chained = || -> BTreeMap<B3, Facts> {
+		[
+			(a.clone(), loose("a.jpg", t, "anna")),
+			(b.clone(), loose("b.jpg", t + 30, "anna")),
+		]
+		.into()
+	};
+	let mut db = DB::default();
+	db.replace_facts(chained());
+	let id = one_group(&db);
+	let mark = |db: &mut DB, id: &str| {
+		db.judged_mut().insert(id.to_string(), Judged {
+			key: "k".into(),
+			..Default::default()
+		});
+		db.answers_mut().insert(id.to_string(), GroupAnswer {
+			text: "mine".into(),
+			..Default::default()
+		});
+	};
+	mark(&mut db, &id);
+
+	// The files are still here, they just sit in no group any more —
+	// keep the words
+	let unowned: BTreeMap<B3, Facts> = chained()
+		.into_iter()
+		.map(|(b3, mut f)| {
+			f.owners.clear();
+			(b3, f)
+		})
+		.collect();
+	db.replace_facts(unowned);
+	assert!(db.groups().is_empty(), "nothing groups a file nobody owns");
+	assert!(db.answers().contains_key(&id), "the words wait for it");
+	assert!(db.judged().contains_key(&id));
+
+	// Now the content itself leaves: there is nothing to wait for
+	let mut db = DB::default();
+	db.replace_facts(chained());
+	let id = one_group(&db);
+	mark(&mut db, &id);
+	db.replace_facts([("cc".repeat(32), loose("c.jpg", t, "bob"))].into());
+	assert!(!db.judged().contains_key(&id), "{:?}", db.judged().keys());
+	assert!(!db.answers().contains_key(&id));
+}
+
+/// **R7's map half.** What leaves with the facts takes its vector
+/// offset, its stamp and its lease with it. Nothing pruned these before,
+/// so they only ever grew — tens of megabytes of savefile, at a full
+/// corpus, describing content nobody can ask about any more.
+#[test]
+fn a_departed_hash_takes_its_vector_and_its_lease_with_it() {
+	let mut db = seeded();
+	let (a, gone) = ("aa".repeat(32), "dd".repeat(32));
+	db.add_vector("m", 4, a.clone(), 0, Some(1)).unwrap();
+	db.add_vector("m", 4, gone.clone(), 512, Some(2)).unwrap();
+	for b3 in [&a, &gone] {
+		db.remember_lease(b3.clone(), Lease {
+			max: 10,
+			head: "head".into(),
+			..Default::default()
+		});
+	}
+	assert_eq!(db.vectors_len(), 2);
+	assert_eq!(db.leases_len(), 2);
+
+	// The sweep no longer says anything about `dd`
+	let mut kept: BTreeMap<B3, Facts> = db
+		.facts_iter()
+		.map(|(b3, f)| (b3.clone(), f.clone()))
+		.collect();
+	kept.remove(&gone);
+	db.replace_facts(kept);
+
+	let index = db.vec_index("m").unwrap();
+	assert_eq!(index.offsets.keys().collect::<Vec<_>>(), vec![&a]);
+	assert_eq!(index.stamps.keys().collect::<Vec<_>>(), vec![&a]);
+	assert!(db.lease(&a, 10).is_some(), "what stayed keeps its lease");
+	assert!(db.lease(&gone, 10).is_none());
+	assert_eq!(db.leases_len(), 1);
+}

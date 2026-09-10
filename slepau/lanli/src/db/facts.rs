@@ -166,6 +166,7 @@ impl DB {
 		let changed = self.facts_diff(&new);
 		if changed > 0 {
 			self.facts = new;
+			self.retain_live();
 			self.rebuild_index();
 			self.regroup();
 		}

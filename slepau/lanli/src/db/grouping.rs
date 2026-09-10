@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use smuni::judgment::Judgment;
 
-use super::{Card, Churn, DB, DirInfo};
+use super::{B3, Card, Churn, DB, DirInfo};
 use crate::{
 	groups::{self, Group},
 	judge::{Placard, Shelf, Verdict},
@@ -146,9 +146,103 @@ impl DB {
 		{
 			self.regroups += 1;
 		}
+		let was = std::mem::take(&mut self.groups);
 		self.groups = groups::groups(self);
+		self.follow_regrouping(&was);
 		self.reindex_told();
 		self.shelves_moved();
+	}
+
+	/// Follows what the ids did: a group whose id no longer derives takes
+	/// its re-judgment memory and a person's answer with it, onto the
+	/// group now holding a **plurality of its members**.
+	///
+	/// Ids here are derived, not assigned — `chain/<owners>/<first
+	/// created>` re-keys the moment an older member syncs in late, and
+	/// D4's owner-set bucketing re-keys every multi-owner chain on the
+	/// first boot after it lands. Nothing followed that: `judged` and
+	/// `answers` stayed under an id that no longer derives, so the
+	/// re-judgment rule forgot what it had asked (and paid to ask again)
+	/// and a person's own words went quiet. Deliberately blind to what an
+	/// id *looks* like — only the members decide, so the next id shape
+	/// costs nothing here.
+	///
+	/// Three things it will not do:
+	/// - **Touch a row whose old group it never saw.** After a load the
+	///   groups are empty and every id is "gone"; a row nothing can be
+	///   reasoned about is left exactly where it is.
+	/// - **Overwrite.** A group with a memory of its own keeps it — an
+	///   orphan is the weaker claim.
+	/// - **Prune anything still there.** A row is dropped only when every
+	///   member of the group it was about has left the facts. A pile that
+	///   scattered without landing anywhere may well come back next sweep,
+	///   and a person's words are not ours to tidy away on a guess.
+	fn follow_regrouping(&mut self, was: &BTreeMap<String, Group>) {
+		if was.is_empty() {
+			return;
+		}
+		// Only rows that have something to lose, and only where the group
+		// they were about is one this very call watched disappear
+		let orphans: Vec<&String> = self
+			.judged
+			.keys()
+			.chain(self.answers.keys())
+			.filter(|id| !self.groups.contains_key(*id) && was.contains_key(*id))
+			.collect::<std::collections::BTreeSet<_>>()
+			.into_iter()
+			.collect();
+		if orphans.is_empty() {
+			return;
+		}
+		// Member → the live groups holding it, once for all the orphans
+		let mut holders: BTreeMap<&B3, Vec<&String>> = BTreeMap::new();
+		for (id, g) in &self.groups {
+			for b3 in &g.members {
+				holders.entry(b3).or_default().push(id);
+			}
+		}
+		let mut moves: Vec<(String, Option<String>)> = Vec::new();
+		for id in orphans {
+			let members = &was[id].members;
+			if members.is_empty() {
+				continue;
+			}
+			if members.iter().all(|b3| !self.facts.contains_key(b3)) {
+				// Nothing it was ever about is here any more
+				moves.push((id.clone(), None));
+				continue;
+			}
+			let mut votes: BTreeMap<&String, usize> = BTreeMap::new();
+			for b3 in members {
+				for holder in holders.get(b3).into_iter().flatten() {
+					*votes.entry(holder).or_default() += 1;
+				}
+			}
+			// The plurality, ties to the smallest id — deterministic, so
+			// two boxes that saw the same corpus land the same way
+			let winner = votes
+				.into_iter()
+				.max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0)))
+				.map(|(id, _)| id.clone());
+			if let Some(onto) = winner {
+				moves.push((id.clone(), Some(onto)));
+			}
+		}
+		for (from, onto) in moves {
+			let judged = self.judged.remove(&from);
+			let answer = self.answers.remove(&from);
+			let Some(onto) = onto else { continue };
+			if let Some(row) = judged
+				&& !self.judged.contains_key(&onto)
+			{
+				self.judged.insert(onto.clone(), row);
+			}
+			if let Some(row) = answer
+				&& !self.answers.contains_key(&onto)
+			{
+				self.answers.insert(onto, row);
+			}
+		}
 	}
 
 	/// The groups, by id — the unit of judgment.

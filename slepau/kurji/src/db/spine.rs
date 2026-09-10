@@ -682,6 +682,67 @@ impl Schema for KurjiSchema {
 	}
 }
 
+// ── the lazy read path (docs/ram.md, K5) ─────────────────────────────
+//
+// The `records` table is the record of authority; the in-memory map is a
+// bounded cache over it (`super::cache`). These three are the only way
+// down to the rows outside a boot, and they exist so that a fill and a
+// walk each cost **one** read transaction rather than one per record.
+
+/// One record row by id — the cache's fallthrough on a miss.
+/// `Ok(None)` is "no such row", which for an id the cache says exists is
+/// a spine that lost a row, not a record that was never here.
+pub(crate) fn read_record(spine: &Spine, id: MediaId) -> Result<Option<Media>, String> {
+	let err = |e: &dyn std::fmt::Display| e.to_string();
+	let txn = spine.read_txn()?;
+	let records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
+	match records.get(id.inner()).map_err(|e| err(&e))? {
+		Some(row) => serde_json::from_slice(row.value())
+			.map(Some)
+			.map_err(|e| err(&e)),
+		None => Ok(None),
+	}
+}
+
+/// A run of record rows under **one** read transaction — what a page of
+/// somebody's records costs when none of them are hot. Ids with no row
+/// are simply absent from the answer.
+pub(crate) fn read_records(
+	spine: &Spine,
+	ids: impl IntoIterator<Item = MediaId>,
+) -> Result<Vec<Media>, String> {
+	let err = |e: &dyn std::fmt::Display| e.to_string();
+	let txn = spine.read_txn()?;
+	let records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
+	let mut out = Vec::new();
+	for id in ids {
+		if let Some(row) = records.get(id.inner()).map_err(|e| err(&e))? {
+			out.push(serde_json::from_slice(row.value()).map_err(|e| err(&e))?);
+		}
+	}
+	Ok(out)
+}
+
+/// Every record row, in id order. The callback gets the id first and the
+/// row's bytes behind a closure, so a caller already holding that record
+/// in memory never pays the parse — which is the common case, and the
+/// reason this isn't just `Vec<Media>`.
+pub(crate) fn scan_records(
+	spine: &Spine,
+	mut f: impl FnMut(MediaId, &mut dyn FnMut() -> Result<Media, String>) -> Result<(), String>,
+) -> Result<(), String> {
+	let err = |e: &dyn std::fmt::Display| e.to_string();
+	let txn = spine.read_txn()?;
+	let records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
+	for row in records.range::<u64>(..).map_err(|e| err(&e))? {
+		let (k, v) = row.map_err(|e| err(&e))?;
+		let bytes = v.value();
+		let mut parse = || serde_json::from_slice::<Media>(bytes).map_err(|e| err(&e));
+		f(k.value().into(), &mut parse)?;
+	}
+	Ok(())
+}
+
 /// One-time heal: spines initialized before policy moved back into code
 /// carry the stamping binary's `initial_versions`/`default_version` —
 /// rows nothing reads anymore. Deleted so nobody ever mistakes them for

@@ -295,19 +295,18 @@ impl DB {
 	/// matter to audio alone and the phash to rasters alone, so only
 	/// their own kind goes back for them.
 	pub fn unprobed(&self) -> Vec<MediaId> {
-		self
-			.media
-			.values()
-			.filter(|m| {
-				let m = m.rlock();
-				m.meta.probe.as_ref().map_or(true, |p| {
-					!p.date_read
-						|| (!p.tags_read && p.kind == SourceKind::Audio)
-						|| (!p.phash_read && p.kind == SourceKind::Raster)
-				})
-			})
-			.map(|m| m.rlock().id)
-			.collect()
+		let mut out = vec![];
+		self.for_each_record_lossy(|m| {
+			let owed = m.meta.probe.as_ref().is_none_or(|p| {
+				!p.date_read
+					|| (!p.tags_read && p.kind == SourceKind::Audio)
+					|| (!p.phash_read && p.kind == SourceKind::Raster)
+			});
+			if owed {
+				out.push(m.id);
+			}
+		});
+		out
 	}
 	/// Queues default version if it hasn't been built, returning the Path to the original.
 	/// Or returns the path to the default version. This is guranteed to always return a path.
@@ -606,6 +605,52 @@ impl DB {
 		ids: impl IntoIterator<Item = MediaId>,
 	) -> Vec<LockedAtomic<Media>> {
 		ids.into_iter().filter_map(|id| self.get(id)).collect()
+	}
+
+	/// Every record the box holds, one at a time — **the** door for a
+	/// whole-corpus walk (docs/ram.md, K5).
+	///
+	/// With a spine this is a range scan of the `records` table, not a
+	/// walk of the record map: the map is a bounded cache over those
+	/// rows, so walking it would answer for the hot records and say
+	/// nothing about the rest — a short answer with nothing failing,
+	/// which is the exact failure mode this whole lane exists to avoid.
+	/// A row's bytes are parsed only when its record isn't resident; a
+	/// resident one is read through its own guard, so a walk and an
+	/// editor never disagree about a record somebody is holding.
+	///
+	/// A row it can't read stops the walk and says so. Every caller that
+	/// **deletes** on the strength of a walk — the cache sweep, the
+	/// budget eviction — must refuse a partial one. The ones that only
+	/// count may log and keep what they got; a short breakdown is a
+	/// wrong number, a short sweep is a deleted file.
+	pub(crate) fn for_each_record(&self, mut f: impl FnMut(&Media)) -> Result<(), String> {
+		let Some(spine) = &self.spine else {
+			for media in self.media.values() {
+				f(&media.rlock());
+			}
+			return Ok(());
+		};
+		super::spine::scan_records(spine, |id, parse| {
+			match self.media.get(&id) {
+				Some(media) => f(&media.rlock()),
+				None => {
+					let mut media = parse()?;
+					hydrate(&mut media);
+					f(&media);
+				},
+			}
+			Ok(())
+		})
+	}
+
+	/// [`DB::for_each_record`] for a caller that has nothing to undo — it
+	/// logs a broken walk and answers what it saw. Never for a caller
+	/// that removes something.
+	pub(crate) fn for_each_record_lossy(&self, f: impl FnMut(&Media)) {
+		if let Err(e) = self.for_each_record(f) {
+			log::error!("Couldn't read every record ({e}) — this answer is short.");
+		}
 	}
 	/// The gallery listing: on the counter only. The rest (`docs/kurji.md`'s
 	/// backdrop) has no listing anywhere yet — its own read-only door is
@@ -1059,25 +1104,42 @@ impl DB {
 	/// hash never stops answering while a record still holds its bytes.
 	/// `id` is already out of `media` when this runs.
 	pub(crate) fn unindex_hash(&mut self, b3: &super::meta::BlobHash, id: MediaId) {
-		let Some(t) = self.by_hash.get_mut(b3) else {
-			return;
-		};
-		if t.others == 0 {
-			self.by_hash.remove(b3);
-			return;
-		}
-		t.others -= 1;
-		if t.id != id {
-			return;
+		match self.by_hash.get_mut(b3) {
+			None => return,
+			Some(t) if t.others == 0 => {
+				self.by_hash.remove(b3);
+				return;
+			},
+			Some(t) => {
+				t.others -= 1;
+				if t.id != id {
+					return;
+				}
+			},
 		}
 		// The row's record left: a sibling answers from now on. The scan is
-		// for history's twins only — dedup never makes any
-		let survivor = self.media.values().find_map(|m| {
-			let m = m.rlock();
-			(m.id != id && m.meta.b3() == Some(*b3)).then_some(m.id)
-		});
+		// for history's twins only — dedup never makes any. A walk that
+		// broke mid-way is not proof there is no sibling, so it leaves the
+		// row pointing where it did and says so; the next boot rebuilds
+		// this index from the rows anyway.
+		let mut survivor = None;
+		if let Err(e) = self.for_each_record(|m| {
+			if survivor.is_none() && m.id != id && m.meta.b3() == Some(*b3) {
+				survivor = Some(m.id);
+			}
+		}) {
+			log::error!(
+				"Couldn't look for the other holders of {} ({e}) — leaving its row.",
+				b3.hex()
+			);
+			return;
+		}
 		match survivor {
-			Some(next) => t.id = next,
+			Some(next) => {
+				if let Some(t) = self.by_hash.get_mut(b3) {
+					t.id = next;
+				}
+			},
 			// The count drifted from the records; the records are the truth
 			None => {
 				self.by_hash.remove(b3);
@@ -1388,17 +1450,11 @@ impl DB {
 	/// Tests only: it walks every record.
 	#[cfg(test)]
 	pub(crate) fn conversion_bytes_recount(&self) -> u64 {
+		let mut total = 0;
 		self
-			.media
-			.values()
-			.map(|m| {
-				m.rlock()
-					.versions
-					.values()
-					.map(|v| v.meta.size)
-					.sum::<u64>()
-			})
-			.sum()
+			.for_each_record(|m| total += m.versions.values().map(|v| v.meta.size).sum::<u64>())
+			.expect("the records read back");
+		total
 	}
 
 	/// The cache dir's byte budget, enforced (`docs/kurji.md`'s seam 1:
@@ -1483,19 +1539,24 @@ impl DB {
 		}
 		let mut total = 0u64;
 		let mut candidates = vec![];
-		for (id, media) in &self.media {
-			let media = media.rlock();
+		// A partial walk would both under-count the total and hide
+		// candidates, so an eviction pass never runs on one: this deletes
+		// files, and the debounce brings it back in a minute.
+		if let Err(e) = self.for_each_record(|media| {
 			for (key, info) in &media.versions {
 				total += info.meta.size;
 				if !info.policy {
 					candidates.push(Candidate {
-						id: *id,
+						id: media.id,
 						key: key.clone(),
 						size: info.meta.size,
 						last_hit: info.last_hit,
 					});
 				}
 			}
+		}) {
+			log::error!("Couldn't read every record ({e}) — not evicting on a partial count.");
+			return vec![];
 		}
 		// The walk just counted the truth: take the drift, whatever caused it
 		self
@@ -2136,18 +2197,17 @@ impl DB {
 	pub fn breakdown(&self) -> Breakdown {
 		let mut out = Breakdown::default();
 		// Places: by record, so a three-owner record is one record
-		for m in self.media.values() {
-			let m = m.rlock();
+		self.for_each_record_lossy(|m| {
 			let versions: u64 = m.versions.values().map(|v| v.meta.size).sum();
 			out.places.conversions.size += versions;
-			let place = if Self::on_the_counter(&m) {
+			let place = if Self::on_the_counter(m) {
 				&mut out.places.gallery
 			} else {
 				&mut out.places.stowed
 			};
 			place.count += 1;
 			place.size += m.meta.size;
-		}
+		});
 		// People: by ownership — each owner holds the file
 		out.people = self
 			.owner_ids
@@ -2342,11 +2402,13 @@ pub fn clean_parts_in(folder: &Path, since: SystemTime) {
 pub fn migrate_legacy(db: &LockedAtomic<DB>) {
 	let pending: Vec<LockedAtomic<Media>> = {
 		let db = db.rlock();
-		db.media
-			.values()
-			.filter(|m| m.rlock().meta.b3().is_none())
-			.cloned()
-			.collect()
+		let mut ids = vec![];
+		db.for_each_record_lossy(|m| {
+			if m.meta.b3().is_none() {
+				ids.push(m.id);
+			}
+		});
+		db.get_many(ids)
 	};
 	if pending.is_empty() {
 		return;
@@ -2442,17 +2504,20 @@ pub fn cache_sweep(db: &DB, since: SystemTime) {
 	cache_sweep_in(Path::new(CACHE_FOLDER.as_str()), db, since)
 }
 pub fn cache_sweep_in(cache: &Path, db: &DB, since: SystemTime) {
-	let referenced: HashSet<String> = db
-		.media
-		.values()
-		.flat_map(|m| {
-			let m = m.rlock();
+	// Every filename any record still points at. A walk that broke
+	// mid-way would leave live artifacts looking orphaned, and this
+	// deletes files — so a partial one sweeps nothing.
+	let mut referenced: HashSet<String> = HashSet::new();
+	if let Err(e) = db.for_each_record(|m| {
+		referenced.extend(
 			m.versions
 				.keys()
-				.map(|v| VersionReference::from((m.id, v.clone())).filename_out())
-				.collect::<Vec<_>>()
-		})
-		.collect();
+				.map(|v| VersionReference::from((m.id, v.clone())).filename_out()),
+		);
+	}) {
+		log::error!("Couldn't read every record ({e}) — skipping the cache sweep.");
+		return;
+	}
 
 	if let Ok(entries) = std::fs::read_dir(cache) {
 		for entry in entries.flatten() {
@@ -2690,11 +2755,7 @@ impl DBBuild {
 	/// way. Only records that actually carry versions pay the stamp's
 	/// planner round trips.
 	pub(super) fn record(&mut self, mut media: Media) {
-		heal(&mut media);
-		if !media.versions.is_empty() {
-			stamp_policy(&mut media);
-			self.conversion_bytes += media.versions.values().map(|v| v.meta.size).sum::<u64>();
-		}
+		self.conversion_bytes += hydrate(&mut media);
 		// One row per blob; twins from history count as tenants, so
 		// whichever goes first knows not to take the file. Fed in row
 		// order rather than off a `HashMap` walk, so which record a
@@ -2838,6 +2899,28 @@ fn policy_keys(media: &Media) -> HashSet<VersionString> {
 			}
 		})
 		.collect()
+}
+
+/// A row, turned into the record a load would have held: [`heal`]'s
+/// repairs and the one-shot stamp of [`VersionInfo::policy`] for rows
+/// written before the field existed (the hardening plan's P1). Answers
+/// this record's version bytes, the cache budget's running total.
+///
+/// **The one place a stored row becomes a live record** (docs/ram.md,
+/// K5). It used to happen only at boot, inside [`DBBuild::record`];
+/// with the record map a bounded cache, a row also becomes a record on
+/// a miss and on a whole-corpus walk, and all three have to mean the
+/// same thing — a row that heals one way at boot and another way on a
+/// fill is a record that changes when it falls out of memory.
+///
+/// Idempotent, and free for a record with no versions.
+fn hydrate(media: &mut Media) -> u64 {
+	heal(media);
+	if media.versions.is_empty() {
+		return 0;
+	}
+	stamp_policy(media);
+	media.versions.values().map(|v| v.meta.size).sum()
 }
 
 /// Stamps [`VersionInfo::policy`] on every one of this record's own

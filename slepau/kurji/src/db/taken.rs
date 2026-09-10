@@ -184,24 +184,21 @@ pub fn backfill(db: &LockedAtomic<DB>) {
 		let db = db.rlock();
 		let mut pending = Vec::new();
 		let mut undated = Vec::new();
-		for m in db.media.values() {
-			let m = m.rlock();
-			match m.taken {
-				None => {
-					if let Some(t) = derive(&m.meta, &m.name) {
-						pending.push((m.id, t));
-					}
-				},
-				// An audio file's container time was never a taking (a
-				// track's tag is its encoding); one the sweep stamped that
-				// way, before the probe knew better, comes off here. A
-				// person's own date is a `Told` and stays.
-				Some(t) if t.confidence == Confidence::Exif && KindFacet::Audio.matches(&m) => {
-					undated.push(m.id);
-				},
-				Some(_) => {},
-			}
-		}
+		db.for_each_record_lossy(|m| match m.taken {
+			None => {
+				if let Some(t) = derive(&m.meta, &m.name) {
+					pending.push((m.id, t));
+				}
+			},
+			// An audio file's container time was never a taking (a
+			// track's tag is its encoding); one the sweep stamped that
+			// way, before the probe knew better, comes off here. A
+			// person's own date is a `Told` and stays.
+			Some(t) if t.confidence == Confidence::Exif && KindFacet::Audio.matches(m) => {
+				undated.push(m.id);
+			},
+			Some(_) => {},
+		});
 		(pending, undated)
 	};
 	if pending.is_empty() && undated.is_empty() {

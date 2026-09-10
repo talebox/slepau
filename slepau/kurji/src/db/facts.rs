@@ -73,30 +73,32 @@ impl DB {
 		for (id, names) in self.owners_map() {
 			owners.entry(id).or_default().extend(names);
 		}
-		let mut rows: Vec<FactsRow> = self
-			.media
-			.values()
-			.filter_map(|m| {
-				let m = m.rlock();
-				let b3 = m.meta.b3()?.hex();
-				if b3.as_str() <= after {
-					return None;
-				}
-				Some(FactsRow {
-					b3,
-					id: m.id,
-					name: m.name.clone(),
-					_type: m.meta._type.clone(),
-					size: m.meta.size,
-					created: m.created,
-					probe: m.meta.probe.as_deref().cloned(),
-					owners: owners.remove(&m.id).unwrap_or_default(),
-					taken: m.taken,
-					phash: m.meta.probe.as_ref().and_then(|p| p.phash),
-					arrival: m.arrival.as_deref().cloned(),
-				})
-			})
-			.collect();
+		// Sorted by hash, so there is no index to page off: every record
+		// is looked at, and only the ones past `after` are built. lanli's
+		// sweep is the caller and it is a background pass, which is what
+		// makes an O(corpus) door acceptable here — see `for_each_record`.
+		let mut rows: Vec<FactsRow> = Vec::new();
+		self.for_each_record_lossy(|m| {
+			let Some(b3) = m.meta.b3().map(|b3| b3.hex()) else {
+				return;
+			};
+			if b3.as_str() <= after {
+				return;
+			}
+			rows.push(FactsRow {
+				b3,
+				id: m.id,
+				name: m.name.clone(),
+				_type: m.meta._type.clone(),
+				size: m.meta.size,
+				created: m.created,
+				probe: m.meta.probe.as_deref().cloned(),
+				owners: owners.remove(&m.id).unwrap_or_default(),
+				taken: m.taken,
+				phash: m.meta.probe.as_ref().and_then(|p| p.phash),
+				arrival: m.arrival.as_deref().cloned(),
+			});
+		});
 		rows.sort_by(|a, b| a.b3.cmp(&b.b3));
 		let more = rows.len() > limit;
 		rows.truncate(limit);

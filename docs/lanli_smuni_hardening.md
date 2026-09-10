@@ -1,6 +1,13 @@
 # lanli × smuni — solid and fast: the hardening plan
 
-> **Status: analysis done 2026-09-09; nothing below is built.** Parents:
+> **Status: BUILT 2026-09-10, all six phases landed.** Every finding below
+> is implemented, gated and committed except where the ledger at the end of
+> this document says otherwise (C5 landed in two halves; P12's guard-drop is
+> open with numbers; N3 is a new finding left deliberately unfixed).
+> Baseline at the start was `lanli` 164 / `smuni` 55; the tree now stands at
+> `lanli` **243** (+1 ignored measurement) and `smuni` **65 + 4 (+1) + 2**,
+> with `agent check`, `agent fmt`, the door suites and the whole workspace
+> green. Parents:
 > `docs/lanli.md` (the librarian's design), `docs/smuni.md` (the portable
 > core), `docs/lanli_now.md` (what the crate did before tier 3 woke).
 > This document is the product of one full read of both crates
@@ -968,3 +975,122 @@ grow it, don't duplicate it.
 - **No threshold retuning.** The measured fixtures own the constants;
   a rung that gets faster answers the same folds, and the property
   tests prove it.
+
+---
+
+## What was measured (Phase 6 close, 2026-09-10)
+
+Every claim in this document above was arithmetic. These are the numbers
+a run produced. Debug builds on one machine and synthetic corpora, so
+**the ratios are the honest part, not the absolute times.**
+
+| what | before | after | finding |
+|---|---|---|---|
+| rung 0, 20k rasters (1 owner, 2500 scenes) | 1.08–1.30 s | **115–129 ms** | P1 — MIH; ~10×, and the ratio grows with n |
+| rung 0 extrapolated to I = 150k | ~60–75 s | **~1 s** | P1 — matches this document's estimate |
+| embedding, dev profile | 7,609 texts/s | **110,939 texts/s** | P17 — 14.6× (estimated 17×) |
+| …of which the ASCII punctuation path | 104,959 texts/s | 110,939 texts/s | P15 — +5.7 % alone |
+| `cargo test -p lanli` wall | 1.72 s | **0.42 s** | P17's knock-on |
+| sweep write-guard hold, F = 60k, rows moved | 830 ms | **650 ms** | P6 — one `regroup` saved (−22 %) |
+| sweep write-guard hold, nothing moved | 502 ms | 499 ms | P6 — unchanged by design |
+| `hits()` full scan, release, 50k × 3 fields | 31.6 ms | **28.4 ms** | P5 — and zero allocations on the ASCII road |
+| `/marks`' three shelf questions | 204 ms | **129 ms cold, 61 ms warm** | P9 — the derivation itself 198 ms → 1.9 µs |
+| savefile, 60k held / 20k still there | 48,400,528 B | **16,104,552 B** | R7 — −66.7 % |
+| sidecar, same corpus | 30,720,000 B | **10,240,000 B** | R7 — −66.7 % |
+| `compact_sidecar` | — | 54 ms | R7 |
+| `forget_judgments` (write guard) | — | 74 ms | R7 |
+
+Reproduce the last five with
+`cargo test -p lanli --lib the_tidying_measured -- --ignored --nocapture`.
+
+### P5's fix sketch was wrong, and the number says so
+
+This document prescribed "char-wise case-folded matching". It was built,
+measured, and **is 5× slower than what it replaces** (1.05 s vs 0.21 s,
+release, 50k rows × 3 fields × 3 tokens): `str::to_lowercase` converts
+ASCII in bulk and is not a per-char fold. What shipped is a byte path
+with an exact `to_lowercase()` fallback for anything non-ASCII, proved
+equal on a table of tricky inputs (Turkish dotted/dotless I, ß/ẞ, final
+sigma, CJK, an empty needle).
+
+**The honest read: the premise was half right.** The allocation churn was
+real and is gone; the CPU win is 10–30 %, not an order of magnitude.
+
+### P12's guard-drop is OPEN, and the numbers point against this document's own instinct
+
+P12's *streaming* half landed (`stale_recipes` composes, marks, and drops
+each non-stale text as it goes), which removes the 300–450 MB spike
+outright. **"Compose and hash outside the guard" did not land**, because
+the recipe's fields *are* the corpus's text: a snapshot that outlives the
+guard is the same hundreds of megabytes the finding indicts.
+
+The enabler is `facts: Arc<BTreeMap<B3, Facts>>`. It was prototyped and
+reverted on the reasoning that `Arc::make_mut` would cost more than it
+saves — but the committed measurement says:
+
+- `embed_pass` read-guard hold: **358 ms**
+- one `facts` clone through `make_mut`: **42 ms**
+
+which points the *other* way: dropping a 358 ms read guard for a 42 ms
+write-guard copy per row-landing sweep looks like a good trade, not a bad
+one. **This is an open question, not a settled refusal.** Whoever picks it
+up should re-measure both halves on one machine before deciding; the
+alternative direction is chunked reads under repeated guards, which needs
+an owned b3→facts snapshot per chunk and is a design change.
+
+## Ledger — what landed, what did not, and what is new
+
+**Landed in full:** D1, D2, D3, D4, D5, D6 (leak half), D7, P1, P2, P3,
+P4, P5, P6, P7, P8, P9, P10, P11, P13, P14, P15, P16, P17, P18's premise,
+R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14, R15, R16,
+R17, R18, C1, C2, C3, C4, C6, C7, S1, S2, S3, S4, S5, S6, and all six
+rulings at their proposed defaults.
+
+**Landed partly, deliberately, with the reason recorded:**
+
+- **P12** — streaming yes, guard-drop open (above).
+- **C5** — landed in two halves: `READ_VERSION` was split out and the
+  omission documented first, then the read path was actually keyed by it.
+  The first half alone did not fix the finding, because `look_of` read a
+  non-audio look back through a kind-less `input_hash`; that is what the
+  second commit repaired.
+- **D6** — the *leak* half is closed (no housemate's filename can appear
+  in your `dups/` URL). The *churn* half is deliberately not: a cut is
+  named `<stem>_<quint>` off its own hash-smallest member, so the name
+  still moves when a hash-smaller file of that cut's **own owner**
+  arrives. Ratified as accepted and documented in `docs/lanli.md`: the
+  plan rates D6 P2/cosmetic and nothing persistent references cluster
+  names (re-verified), so the churn costs a facet URL its stability and
+  nothing else, while `dup_<quint>` would cost every person a readable
+  name forever.
+
+**New findings, discovered while building:**
+
+- **N3 [P1, UNFIXED] — stamped and unstamped chains share one id
+  namespace.** `groups.rs` buckets `loose` by `(owners, stamped)` but
+  formats **both** as `chain/<owners>/<first>`. A stamped one-file drop
+  and an unstamped old record with the same owner set and the same
+  `created` second collide, and the second `insert` silently wins — one
+  group's members vanish. **Pre-existing, not caused by D4.** Left alone
+  deliberately: fixing it re-keys chain ids a second time in the same
+  release as D4's re-key, doubling the migration surface for no extra
+  safety. The fix is to put the stamped flag in the id and let D5's
+  migration (generic over id shapes, precisely for this) carry the rows.
+- **N5 [P0, FIXED] — the head-of-line stall survived on a 200 with a
+  garbage body.** The R1/R2/R3 policy is status-shaped, so a door
+  answering 200-with-unparseable-content to one input stalled its queue
+  forever — R1 wearing a different hat. Closed with the same per-input
+  stumble counter, mutation-checked.
+- **N1 [out of scope] — kurji disagrees with smuni about what a date
+  is.** R14 made `smuni::rules::civil_secs` round-trip-validate and
+  `name_date` take the first *plausible* match. kurji carries its own
+  copies (`slepau/kurji/src/db/probe.rs`, `db/taken.rs`) and was not in
+  any write set, so `2019-02-31.jpg` is now undated by smuni and dated
+  2026-03-03 by kurji. kurji's own
+  `the_name_rung_agrees_with_smuni_about_what_is_a_date` stays green only
+  because neither shape is in its list — a hole in the test, not
+  agreement. Belongs in `docs/kurji_hardening.md`.
+
+**Rulings taken beyond the six:** a per-input failure counter above the
+status table (R1–R3 + N5), and Ruling 3 applied everywhere a told is read
+back rather than at one door.

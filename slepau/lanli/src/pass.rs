@@ -286,6 +286,19 @@ fn why(err: &reqwest::Error) -> String {
 /// any input, and a box with its model unplugged must not slowly mark
 /// its whole corpus.
 ///
+/// **The shape of an answer is part of it.** This table is written in
+/// status codes, and a door can stall the very same queue without ever
+/// leaving the 2xx column: it answers 200 and hands back something that
+/// was never a reply — half a stream, an HTML error page, a proxy's
+/// apology. Read as a status that is one row of this table ("fine"), and
+/// read as an *answer* it is nothing at all, so the pass caches nothing
+/// and gives up — and the deterministic queue hands that same input back
+/// first next sweep, forever. So a body that won't parse is counted with
+/// the give-ups too ([`stumbled`]): below the count the queue waits, as
+/// it does for a door having a bad minute — a box garbling *everything*
+/// must not have its whole corpus marked — and at the count that one
+/// input earns a named [`kept_garbling`] refusal and the rest move (N5).
+///
 /// **Nothing here is ever final.** A refusal cools off for
 /// [`judgment::REFUSAL_TTL_SECS`] and is asked again, because the model
 /// behind these URLs is a knob: a household that swaps in something with
@@ -335,6 +348,14 @@ fn wont_take(who: &str, status: reqwest::StatusCode) -> String {
 /// wrong, it just never worked.
 fn kept_failing(who: &str, status: reqwest::StatusCode) -> String {
 	format!("{who} kept failing on this one ({status})")
+}
+
+/// …and the one an input earns by stumbling on a door that keeps
+/// answering **well** and saying nothing: a 200 whose body was never a
+/// reply. No status to name, because the status was fine — the answer
+/// wasn't ([`Spend`], "the shape of an answer is part of it").
+fn kept_garbling(who: &str) -> String {
+	format!("{who} kept answering this one with nothing readable")
 }
 
 /// How many times an input may be given up on, on its own, before the
@@ -1080,6 +1101,17 @@ async fn judge_pass(
 						Ok(res) => match reply_within(res).await {
 							Ok(v) => Some(v),
 							Err(err) => {
+								// The stall again, wearing the one status the table
+								// calls fine: a 200 whose body was never a reply
+								// caches nothing, and the queue hands this very pile
+								// back first every sweep after ([`Spend`], N5).
+								if stumbled(&c.key, now) {
+									warn!(
+										"The big model has answered that pile with nothing readable {STUMBLES_MAX} times now ({err}); it cools off and the next one is asked."
+									);
+									refuse_group(&c, &kept_garbling("the big model"), now, stats);
+									continue;
+								}
 								warn!(
 									"The big model's reply wasn't JSON at all ({err}); the rest waits."
 								);
@@ -1615,6 +1647,15 @@ async fn look_pass(
 						refuse(&kept_failing("the household model", status), stats);
 						continue;
 					}
+				} else if matches!(err, ChatErr::Body(_)) && stumbled(&key, now) {
+					// …and the same stall wearing a 200: the door answers well
+					// and says nothing readable about this one picture, every
+					// time, and a status-shaped policy never sees it (N5).
+					warn!(
+						"The household model has answered this one with nothing readable {STUMBLES_MAX} times now; it cools off and the next one gets its turn."
+					);
+					refuse(&kept_garbling("the household model"), stats);
+					continue;
 				}
 				warn!(
 					"Couldn't reach the household model ({}); the rest waits.",
@@ -3186,6 +3227,66 @@ mod tests {
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
+	/// **N5 — the same stall wearing a 200.** The spend table is written
+	/// in status codes, so a door that answers *well* and hands back
+	/// something that was never a reply falls off the end of it: nothing
+	/// cached, no give-up counted, the pass abandoned — and the queue is
+	/// deterministic, so the very same pile leads it again next sweep,
+	/// forever. Counted like any other give-up, it cools off by name after
+	/// [`STUMBLES_MAX`] and the pile behind it is finally asked.
+	#[tokio::test]
+	async fn a_pile_the_model_only_garbles_cools_off_and_the_next_one_is_judged() {
+		let up = Arc::new(Upstream {
+			chat_reply: RwLock::new(GOOD.into()),
+			// 200s whose body is `no` — a status the table calls fine, and
+			// an answer nothing can read
+			chat_statuses: RwLock::new([200, 200, 200].into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("judge_garbled_stall");
+		let mut env = env_at(&base, &dir);
+		env.chat = None;
+		// Six files against two: the garbling one sorts first
+		let db = db_with(vec![("hosts/a/garbled", 6), ("hosts/a/plain", 2)]);
+		let client = reqwest::Client::new();
+
+		for pass in 1..=2 {
+			let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+			assert_eq!(
+				(p.judge_calls, p.judge_refusals),
+				(1, 0),
+				"pass {pass}: one try, then the queue waits: {p:?}"
+			);
+			assert_eq!(
+				db.read().unwrap().judgments_len(),
+				0,
+				"below the count, a garbling door still teaches nothing"
+			);
+		}
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(
+			(p.judge_calls, p.judge_refusals),
+			(2, 1),
+			"the third try cools the pile off and the next one is asked: {p:?}"
+		);
+		{
+			let db = db.read().unwrap();
+			let then = &db.judged()["hosts/a/garbled"];
+			assert_eq!(
+				db.judgment(&then.key).unwrap().refused(),
+				Some("the big model kept answering this one with nothing readable"),
+				"named — and no status to blame, because the status was fine"
+			);
+			assert!(
+				judgment_of_group(&db, "hosts/a/plain").is_some(),
+				"the pile behind it was judged in the very same pass"
+			);
+		}
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
 	/// **C3.** "What a person already saw stays." A refusal used to be
 	/// written into `judged.key` itself, and `group_judgment` wants an
 	/// answer that isn't refused — so the description a person was
@@ -4680,6 +4781,83 @@ mod tests {
 		// The refusal cools off like any other: no second try this soon
 		let (p, ..) = pass_once(&env, "t", &client, &db, &first).await;
 		assert_eq!((p.look_calls, p.look_refusals), (0, 0), "{p:?}");
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// **N5, the look's half.** `ChatErr::Body` is a door answering 200
+	/// with something that was never a reply, and the policy above it is
+	/// status-shaped, so it used to fall straight through to the `break`:
+	/// no caption, no refusal, no give-up counted — and the look queue
+	/// hands the same picture back first every sweep. Counted like a 5xx,
+	/// it cools off by name and the picture behind it gets its turn.
+	#[tokio::test]
+	async fn a_picture_the_model_only_garbles_cools_off_and_the_look_carries_on() {
+		let up = Arc::new(Upstream {
+			look_reply: RwLock::new(LOOKED.into()),
+			// A status the table calls fine, and a body nothing can read
+			look_statuses: RwLock::new([200, 200, 200].into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("look_garbled");
+		let mut env = env_at(&base, &dir);
+		env.upstream = None;
+		let (b_bad, b_good) = ("ab".repeat(32), "cd".repeat(32));
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		facts.insert(b_bad.clone(), fact("image", "odd.jpg", 100));
+		facts.insert(b_good.clone(), fact("image", "lake.jpg", 100));
+		db.replace_facts(facts);
+		let db = Arc::new(RwLock::new(db));
+		for b3 in [&b_bad, &b_good] {
+			up.thumbs
+				.write()
+				.unwrap()
+				.insert(b3.clone(), b"\xFF\xD8\xFFjpeg".to_vec());
+		}
+		let client = reqwest::Client::new();
+		// The nudge names the head of the queue, so the garbled picture is
+		// the one everything else waits behind
+		let first = Nudges {
+			b3s: vec![b_bad.clone()],
+			..Default::default()
+		};
+
+		for pass in 1..=2 {
+			let (p, ..) = pass_once(&env, "t", &client, &db, &first).await;
+			assert_eq!(
+				(p.look_calls, p.look_refusals),
+				(1, 0),
+				"pass {pass}: one try, then the rest of the queue waits: {p:?}"
+			);
+			assert!(
+				db.read().unwrap().get(&b_good).unwrap().caption.is_empty(),
+				"pass {pass}: below the count the whole queue still waits"
+			);
+		}
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &first).await;
+		assert_eq!(
+			(p.look_calls, p.look_refusals),
+			(2, 1),
+			"the third try cools the picture off and the next one is looked at: {p:?}"
+		);
+		{
+			let db = db.read().unwrap();
+			assert_eq!(
+				db.judgment(&look::input_hash(&b_bad)).unwrap().refused(),
+				Some("the household model kept answering this one with nothing readable"),
+				"named — and no status to blame, because the status was fine"
+			);
+			assert!(db.get(&b_bad).unwrap().caption.is_empty(), "never made up");
+			assert!(
+				db.get(&b_good)
+					.unwrap()
+					.caption
+					.starts_with("A paddle boat"),
+				"the picture behind it was looked at in the very same pass"
+			);
+		}
 		std::fs::remove_dir_all(&dir).ok();
 	}
 

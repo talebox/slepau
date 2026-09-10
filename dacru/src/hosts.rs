@@ -35,6 +35,7 @@ use client::{blobs::BlobCache, conn::Config, hosts as wire};
 pub use crate::room::{Entry, HOSTS_BIT, Meta};
 use crate::{
 	courier::{Courier, Errands, Fetch, Landed},
+	lock::LockOk,
 	room::{self, Badges, Freshening, Listing, Mint, Room},
 	world::Action,
 };
@@ -106,7 +107,7 @@ impl HostsRoom {
 
 	/// Bytes the cache holds — zero until someone actually opens a file,
 	/// which is the crawler rule made assertable.
-	pub fn cached_bytes(&self) -> u64 { self.cache.lock().unwrap().used() }
+	pub fn cached_bytes(&self) -> u64 { self.cache.lock_ok().used() }
 
 	/// The entry id behind an inode — the xattr badge.
 	pub fn id_of(&self, ino: u64) -> Option<String> {
@@ -258,7 +259,7 @@ impl HostsRoom {
 	/// stats, never one call per file, and never a wait.
 	pub fn attr(&mut self, ino: u64) -> Result<Meta, i32> {
 		if ino == HOSTS_ROOT_INO {
-			return Ok(self.meta_of(ino).unwrap());
+			return self.meta_of(ino).ok_or(libc::ENOENT);
 		}
 		let parent = self.known.get(&ino).ok_or(libc::ENOENT)?.parent;
 		let since = self.dirs.get(&parent).map(|l| l.fresh);

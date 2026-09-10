@@ -70,6 +70,7 @@ pub use crate::room::{HOLD, KURJI_BIT};
 use crate::{
 	clock,
 	courier::{Courier, Errands, Fetch, Landed},
+	lock::LockOk,
 	naming::{self, Claims, Mode},
 	paths,
 	room::{
@@ -545,10 +546,10 @@ impl KurjiRoom {
 
 	/// Bytes the (shared) cache holds — zero until somebody actually opens
 	/// something, which is the crawler rule made assertable.
-	pub fn cached_bytes(&self) -> u64 { self.cache.lock().unwrap().used() }
+	pub fn cached_bytes(&self) -> u64 { self.cache.lock_ok().used() }
 
 	/// Births still on their way home — the grey check's number.
-	pub fn pending_count(&self) -> usize { self.queue.lock().unwrap().pending_count() }
+	pub fn pending_count(&self) -> usize { self.queue.lock_ok().pending_count() }
 
 	/// The record id behind an inode — the xattr badge. A birth the node
 	/// hasn't taken yet has none, which is the honest answer.
@@ -586,7 +587,7 @@ impl KurjiRoom {
 	/// landed birth names its record; a refused one leaves the room, and
 	/// the counter's truth returns on the next listing.
 	fn settle(&mut self) -> usize {
-		let (settled, requests) = self.queue.lock().unwrap().take_settled();
+		let (settled, requests) = self.queue.lock_ok().take_settled();
 		self.calls += requests;
 		let n = settled.len();
 		for fold in room::settle(WHO, &mut self.queued_ino, settled) {
@@ -1046,8 +1047,7 @@ impl KurjiRoom {
 		let size = buf.len() as u64;
 		let pushed = self
 			.queue
-			.lock()
-			.unwrap()
+			.lock_ok()
 			.push_birth(&buf, &name, &mime, &hex)
 			.map_err(|err| room::wont_land(WHO, "save the photo", err));
 		let op_id = match pushed {
@@ -1426,8 +1426,9 @@ impl KurjiRoom {
 				.ok_or(libc::ENOENT)?;
 			return self.meta_of(root_ino).ok_or(libc::ENOENT);
 		}
-		if self.views.len() == 1 {
-			let root_ino = self.views.values().next().map(|e| e.root_ino).unwrap();
+		if self.views.len() == 1
+			&& let Some(root_ino) = self.views.values().next().map(|e| e.root_ino)
+		{
 			self.ensure_view_content(root_ino)?;
 			if let Some(ino) = self
 				.dirs
@@ -1457,8 +1458,9 @@ impl KurjiRoom {
 				})
 			})
 			.collect();
-		if self.views.len() == 1 {
-			let root_ino = self.views.values().next().map(|e| e.root_ino).unwrap();
+		if self.views.len() == 1
+			&& let Some(root_ino) = self.views.values().next().map(|e| e.root_ino)
+		{
 			self.ensure_view_content(root_ino)?;
 			if let Some(d) = self.dirs.get(&root_ino) {
 				out.extend(d.rows.iter().map(|(name, ino, is_dir)| Entry {

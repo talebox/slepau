@@ -40,6 +40,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use crate::{
 	clock,
 	courier::{Backoff, Courier},
+	lock::LockOk,
 	outbox::Outbox,
 	paths, status,
 	tree::{Id, Note},
@@ -119,7 +120,7 @@ pub fn prime(world: &Arc<Mutex<World>>, cache: &Cache) {
 		.get(IDS)
 		.and_then(|v| serde_json::from_str(v).ok())
 		.unwrap_or_default();
-	let mut world = world.lock().unwrap();
+	let mut world = world.lock_ok();
 	for id in &ids {
 		let Some(view) = cache.get(&format!("chunks/{id}")) else {
 			continue;
@@ -266,8 +267,7 @@ impl Running {
 		// …and what the cold start already put in the tree is already ours
 		let holding = syncer
 			.world
-			.lock()
-			.unwrap()
+			.lock_ok()
 			.tree
 			.ids()
 			.cloned()
@@ -346,7 +346,7 @@ impl Running {
 		}
 		let now = clock::now_secs();
 		self.signed_out_since = Some(now);
-		self.world.lock().unwrap().signed_out = Some(now);
+		self.world.lock_ok().signed_out = Some(now);
 		std::fs::write(paths::signed_out(&self.data), now.to_string()).ok();
 		if self.token.is_some() {
 			eprintln!(
@@ -361,7 +361,7 @@ impl Running {
 		if self.signed_out_since.take().is_none() {
 			return;
 		}
-		self.world.lock().unwrap().signed_out = None;
+		self.world.lock_ok().signed_out = None;
 		std::fs::remove_file(paths::signed_out(&self.data)).ok();
 		if self.waiting > 0 {
 			eprintln!("Signed in again — sending {}.", edits(self.waiting));
@@ -392,7 +392,7 @@ impl Running {
 				// The owner answered: converge on its truth (and its
 				// `value_hash`, the base the next edit rides under)
 				self.refresh_many(&cleared).await;
-				self.world.lock().unwrap().rebuild();
+				self.world.lock_ok().rebuild();
 			},
 			// A fresh session, renewed by the core. Saved before anything else,
 			// so a restart keeps it — and the other rooms dial with it too.
@@ -411,9 +411,9 @@ impl Running {
 					info!("A write conflicted; the owner kept both ({op}).");
 				}
 				if let Some(id) = id {
-					self.world.lock().unwrap().clear_dirty(&[id.clone()]);
+					self.world.lock_ok().clear_dirty(&[id.clone()]);
 					self.refresh(&id, None).await;
-					self.world.lock().unwrap().rebuild();
+					self.world.lock_ok().rebuild();
 				}
 			},
 			Event::Refused {
@@ -555,7 +555,7 @@ impl Running {
 
 		let alive: HashSet<&str> = rows.iter().map(|r| r.id.as_str()).collect();
 		let dead: Vec<String> = {
-			let world = self.world.lock().unwrap();
+			let world = self.world.lock_ok();
 			world
 				.tree
 				.ids()
@@ -566,12 +566,12 @@ impl Running {
 				.collect()
 		};
 		for id in &dead {
-			self.world.lock().unwrap().tree.remove(id);
+			self.world.lock_ok().tree.remove(id);
 			self.cache.remove(&format!("chunks/{id}"));
 			self.cache.remove(&format!("chunks/{id}/value"));
 		}
 		let here: HashSet<Id> = {
-			let mut world = self.world.lock().unwrap();
+			let mut world = self.world.lock_ok();
 			// The listings follow the sweep **now**, not at the end of the
 			// round. The refreshes below are round trips — a cold reconnect
 			// spends seconds on them — and until something rebuilds, `readdir`
@@ -612,7 +612,7 @@ impl Running {
 		// many notes are here" without parsing every note in it (P12). This
 		// is the only place the list's length changes.
 		status::note_count(&self.data, ids.len());
-		self.world.lock().unwrap().rebuild();
+		self.world.lock_ok().rebuild();
 	}
 
 	/// Several notes' round trips at once, a window at a time (P8). The asks
@@ -622,7 +622,7 @@ impl Running {
 		// The cheap look first, the same one [`Self::refresh`] takes: a note
 		// whose truth is here needs no round trip at all
 		let wanted: Vec<Id> = {
-			let world = self.world.lock().unwrap();
+			let world = self.world.lock_ok();
 			ids
 				.iter()
 				.filter(|id| !world.is_dirty(id))
@@ -651,7 +651,7 @@ impl Running {
 	/// dirty note is always "fresh": its truth is here until the owner
 	/// answers.
 	fn is_fresh(&self, row: &NoteRow) -> bool {
-		let world = self.world.lock().unwrap();
+		let world = self.world.lock_ok();
 		if world.is_dirty(&row.id) {
 			return true;
 		}
@@ -667,7 +667,7 @@ impl Running {
 	async fn refresh(&mut self, id: &str, view: Option<String>) {
 		// The cheap look: a note that is already dirty needs no round trip at
 		// all. The one that decides anything is in [`Self::land`], after.
-		if self.world.lock().unwrap().is_dirty(id) {
+		if self.world.lock_ok().is_dirty(id) {
 			return;
 		}
 		let Some((view, raw)) = fetch(&self.handle, id, view).await else {
@@ -714,7 +714,7 @@ impl Running {
 		}
 		let stamped = note.modified;
 		let (took, moved) = {
-			let mut world = self.world.lock().unwrap();
+			let mut world = self.world.lock_ok();
 			let held = world.tree.get(id);
 			if held.is_none() && self.holding.contains(id) {
 				return;
@@ -788,7 +788,7 @@ impl Running {
 			// note; its truth is here until the owner answers.
 			Ping::Value(id, raw) => {
 				if let Ok(value) = serde_json::from_str::<String>(&raw)
-					&& self.world.lock().unwrap().apply_owner_value(&id, value)
+					&& self.world.lock_ok().apply_owner_value(&id, value)
 				{
 					self.cache.set(&format!("chunks/{id}/value"), &raw);
 				}
@@ -797,14 +797,14 @@ impl Running {
 			Ping::Stale(id) => self.refresh(&id, None).await,
 			Ping::Nothing => return,
 		}
-		self.world.lock().unwrap().rebuild();
+		self.world.lock_ok().rebuild();
 	}
 
 	/// `user.talebox.pending`: which notes a journal entry still covers.
 	/// Returns the ids that just left the queue — the owner answered.
 	fn on_pending(&mut self, resources: Vec<String>) -> Vec<Id> {
 		let pending = pending_ids(&resources);
-		let mut world = self.world.lock().unwrap();
+		let mut world = self.world.lock_ok();
 		let cleared = answered(&world.pending, world.dirty_ids(), &pending);
 		world.clear_dirty(&cleared);
 		world.pending = pending;

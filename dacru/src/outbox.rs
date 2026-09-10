@@ -29,6 +29,7 @@ use log::warn;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::{
+	lock::LockOk,
 	paths,
 	world::{Action, World},
 };
@@ -78,7 +79,7 @@ impl Outbox {
 			return Ok(());
 		}
 		{
-			let mut journal = self.journal.lock().unwrap();
+			let mut journal = self.journal.lock_ok();
 			let mut down: Vec<String> = Vec::with_capacity(actions.len());
 			for action in actions {
 				let resource = format!("{RESOURCE_PREFIX}{}_{}", mint_op(), mint_op());
@@ -129,7 +130,7 @@ impl Outbox {
 		world: &Mutex<World>,
 		decide: impl FnOnce(&mut World) -> Result<Vec<Action>, i32>,
 	) -> Result<(), i32> {
-		let mut world = world.lock().unwrap();
+		let mut world = world.lock_ok();
 		let actions = decide(&mut world)?;
 		match self.push(&actions) {
 			Ok(()) => Ok(()),
@@ -163,7 +164,7 @@ impl Outbox {
 	/// it under. Stays the same until it's done — the syncer is the one
 	/// reader, in order.
 	pub fn next(&self) -> Option<(String, Action)> {
-		let mut journal = self.journal.lock().unwrap();
+		let mut journal = self.journal.lock_ok();
 		loop {
 			let entry = journal.next_unsent()?.clone();
 			match serde_json::from_str::<Action>(&entry.value) {
@@ -192,27 +193,22 @@ impl Outbox {
 	///
 	/// Nothing about a deferral is written down: a line skipped is a line
 	/// still queued, and the next mount finds it exactly where it was.
-	pub fn defer(&self, op: &str) { self.journal.lock().unwrap().mark_sent(op); }
+	pub fn defer(&self, op: &str) { self.journal.lock_ok().mark_sent(op); }
 
 	/// A new pass: everything skipped last time is eligible again.
-	pub fn retry_all(&self) { self.journal.lock().unwrap().reset_sent(); }
+	pub fn retry_all(&self) { self.journal.lock_ok().reset_sent(); }
 
 	/// Carried out: the line leaves the journal.
 	pub fn done(&self, op: &str) {
-		self
-			.journal
-			.lock()
-			.unwrap()
-			.ack(op, Outcome::Applied, None)
-			.ok();
+		self.journal.lock_ok().ack(op, Outcome::Applied, None).ok();
 	}
 
 	/// Saves still waiting for the wire half.
-	pub fn pending_count(&self) -> usize { self.journal.lock().unwrap().pending_count() }
+	pub fn pending_count(&self) -> usize { self.journal.lock_ok().pending_count() }
 
 	/// What the queued lines cost against a budget, for the test that sets one.
 	#[cfg(test)]
-	fn held(&self) -> u64 { self.journal.lock().unwrap().held_bytes() }
+	fn held(&self) -> u64 { self.journal.lock_ok().held_bytes() }
 
 	/// [`Self::open`] with a byte budget on the journal — the one way to make
 	/// a line refuse on demand, which is what R14's test needs.
@@ -451,6 +447,65 @@ mod tests {
 			Journal::open(at).unwrap().pending_count(),
 			1,
 			"a reader counting that directory sees the queued save"
+		);
+	}
+
+	/// **R10, the world's half.** Two threads share the `Mutex<World>`: the
+	/// FUSE thread decides here, inside [`Outbox::take`], and the sync
+	/// thread takes it for every event the node sends. A panic under either
+	/// hold used to end the mount — the *other* thread's next acquisition
+	/// unwrapped a poisoned `Err` and panicked in turn, and on the FUSE
+	/// thread that unwinds out of fuser and exits the process with the
+	/// kernel still holding the mountpoint.
+	///
+	/// So: let a decision blow up mid-hold on a thread of its own, then
+	/// make the next save. It answers, the world is still readable, and the
+	/// line is on disk.
+	#[test]
+	fn a_thread_that_dies_holding_the_world_leaves_the_next_save_answering() {
+		let dir = TmpDir::new("dacru_outbox", "poisoned_world");
+		let (outbox, _nudges) = Outbox::open(&dir).unwrap();
+		let world = Arc::new(Mutex::new(World::new()));
+		let ino = {
+			let mut w = world.lock().unwrap();
+			w.tree.upsert(Note {
+				id: "aaaaa".into(),
+				title: "trip".into(),
+				r#ref: "trip".into(),
+				parents: vec![],
+				created: 1,
+				modified: 2,
+				value: "# trip\n".into(),
+				value_hash: Some("77".into()),
+			});
+			w.rebuild();
+			let ino = w.lookup(crate::world::ROOT_INO, "trip.md").unwrap().ino;
+			w.open_file(ino);
+			w.write(ino, 0, b"# trip\nmine\n").unwrap();
+			ino
+		};
+
+		let died = std::thread::spawn({
+			let (world, outbox) = (world.clone(), outbox.clone());
+			move || {
+				outbox.take(&world, |_| -> Result<Vec<Action>, i32> {
+					panic!("a decision went wrong with the world in hand")
+				})
+			}
+		});
+		assert!(died.join().is_err(), "the thread really did panic");
+		assert!(world.is_poisoned(), "…and really did poison the world");
+
+		// The mount's next write syscall, whole: decide and queue as one
+		assert_eq!(outbox.take(&world, |w| Ok(w.commit(ino))), Ok(()));
+		assert_eq!(outbox.pending_count(), 1, "the save is on disk");
+		assert!(
+			world.lock_ok().is_dirty("aaaaa"),
+			"and the world knows it's on its way"
+		);
+		assert!(
+			!world.is_poisoned(),
+			"the flag is cleared, so the line is said once, not per syscall"
 		);
 	}
 }

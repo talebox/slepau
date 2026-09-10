@@ -58,7 +58,7 @@ use crate::{
 	ingest::{self, Outcome},
 	manifest, paths, receipt,
 	rules::House,
-	send,
+	send, session,
 	walk::Ground,
 };
 
@@ -140,11 +140,6 @@ fn bump_status(data: &Path, watching: usize, files: u64, left_home: usize, now: 
 		atomic::write(&paths::watch_status(data), text.as_bytes()).ok();
 	}
 }
-
-/// "just now" / "2m ago" / "3h ago" / "2d ago" — [`fmt::ago`]'s, which is
-/// where the one copy lives. `status` and `history` still reach for it
-/// here; T5a's sweep points them at `fmt`.
-pub fn ago(secs: u64) -> String { fmt::ago(secs) }
 
 /// What one look at one folder found and did.
 #[derive(Debug)]
@@ -419,7 +414,7 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 		return 0;
 	}
 	let cfg = send::config(crate::node_url(data, None));
-	let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
+	let rt = session::runtime();
 	let Some(mut token) = session_token(data, &cfg, &rt) else {
 		eprintln!("{}", fmt::sign_in_line());
 		return 1;
@@ -512,8 +507,7 @@ pub fn session_token(
 	cfg: &client::conn::Config,
 	rt: &tokio::runtime::Runtime,
 ) -> Option<String> {
-	let store = client::secret::FileToken::new(paths::token(data));
-	let token = store.get()?;
+	let (store, token) = session::signed_in(data).ok()?;
 	let now = clock::now_secs();
 	if !client::conn::due(&token, now) {
 		return Some(token);

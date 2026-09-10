@@ -34,8 +34,8 @@ use client::{
 use tokio::task::JoinSet;
 
 use crate::{
-	fmt, hashing,
-	ingest::{GitFacts, Outcome},
+	fmt, git, hashing,
+	ingest::Outcome,
 	manifest::{self, OnBadLine, Row},
 	receipt, session,
 };
@@ -125,7 +125,7 @@ pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
 	};
 	let cfg = config(crate::node_url(data, None));
 	let run = batch::run_id();
-	let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
+	let rt = session::runtime();
 	let gate = SendGate::new();
 	match rt.block_on(send(
 		&cfg,
@@ -336,7 +336,7 @@ async fn send_with(
 		cfg,
 		token,
 		Some(run),
-		&hostname(),
+		&session::hostname(),
 		&root.to_string_lossy(),
 		entries,
 	)
@@ -571,13 +571,15 @@ pub(crate) async fn converge_receipt(
 	let mtime = fs::metadata(receipt)
 		.map(|md| hashing::mtime_ns(&md))
 		.unwrap_or(0);
-	batch::tree(cfg, token, run, &hostname(), ".receipts", &[TreeEntry {
-		path: format!("{}.txt", manifest::out_key(root)),
-		kind: "file".into(),
-		size,
-		mtime,
-		blake3: Some(hash),
-	}])
+	batch::tree(cfg, token, run, &session::hostname(), ".receipts", &[
+		TreeEntry {
+			path: format!("{}.txt", manifest::out_key(root)),
+			kind: "file".into(),
+			size,
+			mtime,
+			blake3: Some(hash),
+		},
+	])
 	.await?;
 	Ok(())
 }
@@ -603,15 +605,9 @@ pub(crate) struct RepoShelf {
 impl RepoShelf {
 	pub(crate) fn new(node: String, token: String) -> Self {
 		Self {
-			cfg: Config {
-				node,
-				stream: "/progra/stream".into(),
-				brotli: false,
-				primary: false,
-				pocket: None,
-			},
+			cfg: session::progra_config(node),
 			token,
-			rt: tokio::runtime::Runtime::new().expect("a tokio runtime"),
+			rt: session::runtime(),
 			dead: Cell::new(false),
 			kept: Cell::new(0),
 			nth: Cell::new(0),
@@ -623,7 +619,7 @@ impl RepoShelf {
 
 	/// One repo, handed off whole. `None` means the ladder's old rungs
 	/// should answer — never an error the walk has to care about.
-	pub(crate) fn preserve(&self, dir: &Path, facts: &GitFacts) -> Option<String> {
+	pub(crate) fn preserve(&self, dir: &Path, facts: &git::Facts) -> Option<String> {
 		if self.dead.get() {
 			return None;
 		}
@@ -634,9 +630,7 @@ impl RepoShelf {
 		let bundle_str = bundle.to_string_lossy().into_owned();
 		// All refs plus HEAD, so a clone of the saved bundle lands on the
 		// same branch this one is on
-		if crate::ingest::git(dir, &["bundle", "create", &bundle_str, "--all", "HEAD"])
-			.is_none()
-		{
+		if git::run(dir, &["bundle", "create", &bundle_str, "--all", "HEAD"]).is_none() {
 			// This repo couldn't be bundled (odd shapes exist — shallow
 			// clones, for one); it alone falls back
 			fs::remove_file(&bundle).ok();
@@ -683,18 +677,6 @@ impl RepoShelf {
 	}
 }
 
-/// This machine's name — the `hosts/<host>/…` key
-pub(crate) fn hostname() -> String {
-	let mut buf = [0u8; 256];
-	let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
-	let end = buf.iter().position(|&b| b == 0).unwrap_or(0);
-	if ok && end > 0 {
-		String::from_utf8_lossy(&buf[..end]).into_owned()
-	} else {
-		"unknown".into()
-	}
-}
-
 #[cfg(test)]
 mod tests {
 	use std::{
@@ -706,7 +688,7 @@ mod tests {
 	use common::test_env::TmpDir;
 
 	use super::*;
-	use crate::door::Door;
+	use crate::door::{self, Door};
 
 	fn entry(path: &str, hash: &str, size: u64) -> Row {
 		Row {
@@ -1049,36 +1031,13 @@ mod tests {
 	/// hash it carried, landed. The count comes down before the answer
 	/// goes out, so a client waiting on this reply can't be miscounted as
 	/// company.
+	///
+	/// The framer is [`crate::door`]'s (D15); what's left here is this
+	/// door's own decision.
 	fn answer(mut stream: TcpStream, busy: &Mutex<Busy>) {
-		use std::io::{Read, Write};
-		let mut raw = Vec::new();
-		let mut chunk = [0u8; 4096];
-		let whole = loop {
-			let n = stream.read(&mut chunk).unwrap_or(0);
-			if n == 0 {
-				return;
-			}
-			raw.extend_from_slice(&chunk[..n]);
-			if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-				let head = String::from_utf8_lossy(&raw[..end]).into_owned();
-				let want: usize = head
-					.lines()
-					.find_map(|l| {
-						l.split_once(':')
-							.filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-					})
-					.and_then(|(_, v)| v.trim().parse().ok())
-					.unwrap_or(0);
-				break end + 4 + want;
-			}
+		let Ok(asked) = door::read_request(&mut stream) else {
+			return;
 		};
-		while raw.len() < whole {
-			let n = stream.read(&mut chunk).unwrap_or(0);
-			if n == 0 {
-				break;
-			}
-			raw.extend_from_slice(&chunk[..n]);
-		}
 		{
 			let mut busy = busy.lock().unwrap();
 			busy.now += 1;
@@ -1087,7 +1046,7 @@ mod tests {
 		std::thread::sleep(Duration::from_millis(25));
 		busy.lock().unwrap().now -= 1;
 		// Each part is named for its hash (`client::batch`'s framer)
-		let request = String::from_utf8_lossy(&raw);
+		let request = String::from_utf8_lossy(&asked.body);
 		let landed: Vec<&str> = request
 			.match_indices("name=\"")
 			.filter_map(|(at, tag)| {
@@ -1096,12 +1055,7 @@ mod tests {
 			})
 			.collect();
 		let body = serde_json::json!({ "landed": landed }).to_string();
-		let reply = format!(
-			"HTTP/1.1 200 X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-			body.len()
-		);
-		stream.write_all(reply.as_bytes()).ok();
-		stream.flush().ok();
+		door::answer(&mut stream, 200, body.as_bytes()).ok();
 	}
 
 	/// `n` one-blob batches of small notes on disk — the shape the batch

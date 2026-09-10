@@ -44,22 +44,13 @@ use client::secret::TokenStore;
 
 use crate::{
 	fmt,
+	git::Facts as GitFacts,
 	hashing::{self, FileMeta, Prev},
 	manifest::{self, Row},
 	paths,
 	receipt::{Line, Receipt},
 	rules,
 	walk::{self, Found, Ground, Rode, Sight, Sizes, Step},
-};
-// Names other files still reach for through `ingest::`, now that what they
-// name lives beside it. `fmt_bytes` is `history`'s and `pin`'s, `GitFacts`
-// and `git` are the send lane's repo shelf; T5a's sweep points them at the
-// module that owns each one and these go away.
-pub(crate) use crate::{
-	fmt::bytes as fmt_bytes,
-	git::{Facts as GitFacts, run as git},
-	hashing::mtime_ns,
-	manifest::out_key,
 };
 
 /// A symlink the walk found — the mirror keeps its name (the tree entry),
@@ -147,7 +138,7 @@ pub fn run_cmd(data: &Path, dir: &Path, yes: bool) -> i32 {
 /// written every run, so its absence is the first-time tell — which is
 /// also why it has to land whole or not at all (R8).
 pub(crate) fn first_run(data: &Path, root: &Path) -> bool {
-	!paths::ingest_receipt(data, &out_key(root)).exists()
+	!paths::ingest_receipt(data, &manifest::out_key(root)).exists()
 }
 
 /// The ingest pipeline entry: the local half, then — signed in —
@@ -165,7 +156,7 @@ pub fn run(data: &Path, dir: &Path) -> i32 {
 
 /// [`run`], past the preamble — the root is canonical and is not a wall.
 fn run_rooted(data: &Path, root: &Path, ground: &mut Ground) -> i32 {
-	let out_dir = paths::ingest_dir(data, &out_key(root));
+	let out_dir = paths::ingest_dir(data, &manifest::out_key(root));
 	let token = client::secret::FileToken::new(paths::token(data)).get();
 	// The git rule's native path: signed in, whole repos go to progra as
 	// bundles during the walk. Without a token (or without progra) the
@@ -231,7 +222,7 @@ fn run_rooted(data: &Path, root: &Path, ground: &mut Ground) -> i32 {
 /// signed in — what [`run`], adopt's verify and the watcher's rescan all
 /// share. Quiet when `progress` is off.
 pub(crate) fn run_local(data: &Path, root: &Path, progress: bool) -> io::Result<Outcome> {
-	let out_dir = paths::ingest_dir(data, &out_key(root));
+	let out_dir = paths::ingest_dir(data, &manifest::out_key(root));
 	let token = client::secret::FileToken::new(paths::token(data)).get();
 	let shelf = token
 		.as_ref()
@@ -457,7 +448,7 @@ impl Sight for Ladder<'_> {
 			rel: at.rel.to_owned(),
 			abs: at.abs.to_owned(),
 			size: md.len(),
-			mtime: mtime_ns(md),
+			mtime: hashing::mtime_ns(md),
 			hash: None,
 		});
 	}
@@ -962,7 +953,7 @@ mod tests {
 		let t = tmp_dir("house_root");
 		let (root, mount, data) = housed_home(&t);
 		let out = t.path().join("out");
-		let mut ground = || Ground::of(housed(&mount, &data));
+		let ground = || Ground::of(housed(&mount, &data));
 
 		let Err(why) = ingest(&mount, &out, false, None, &mut ground()) else {
 			panic!("the mount must refuse to ingest itself")

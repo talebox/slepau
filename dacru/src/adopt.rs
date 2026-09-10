@@ -32,13 +32,13 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-use client::{batch, secret::TokenStore};
+use client::batch;
 use serde::{Deserialize, Serialize};
 
 use crate::{
 	atomic, clock, fmt, ingest,
 	manifest::{self, OnBadLine},
-	paths, receipt, send,
+	paths, receipt, send, session,
 	walk::du,
 };
 
@@ -352,9 +352,12 @@ pub fn run_with(data: &Path, dir: &Path, undo: bool, mount: Option<PathBuf>) -> 
 			return 1;
 		},
 	};
-	let Some(token) = client::secret::FileToken::new(paths::token(data)).get() else {
-		eprintln!("{}", fmt::sign_in_line());
-		return 1;
+	let token = match session::signed_in(data) {
+		Ok((_, token)) => token,
+		Err(line) => {
+			eprintln!("{line}");
+			return 1;
+		},
 	};
 	// The window needs somewhere to point — refuse politely without a mount
 	let Some(mount) = mount else {
@@ -391,7 +394,7 @@ pub fn run_with(data: &Path, dir: &Path, undo: bool, mount: Option<PathBuf>) -> 
 		},
 	};
 	let cfg = send::config(crate::node_url(data, None));
-	let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
+	let rt = session::runtime();
 	let entries = match send::entries_of(&outcome.manifest) {
 		Ok(v) => v,
 		Err(err) => {
@@ -528,7 +531,7 @@ pub fn run_with(data: &Path, dir: &Path, undo: bool, mount: Option<PathBuf>) -> 
 				let rel: PathBuf = root.components().skip(1).collect();
 				mount
 					.join(crate::hosts::HOSTS_NAME)
-					.join(send::hostname())
+					.join(session::hostname())
 					.join(rel)
 			},
 			None => {

@@ -37,6 +37,7 @@ use tokio::sync::{mpsc::UnboundedReceiver, watch};
 pub(crate) use crate::room::queue::{Nudge, Settled};
 use crate::{
 	canon::{Op, RESOURCE_PREFIX},
+	lock::LockOk,
 	paths,
 	room::queue::{self, Carry, Line, Reply, SpooledQueue},
 };
@@ -120,8 +121,7 @@ impl Tree {
 	async fn wanted(&self, token: Option<&str>, blake3: &str) -> Result<bool, String> {
 		let known = self
 			.missing
-			.lock()
-			.unwrap()
+			.lock_ok()
 			.as_ref()
 			.map(|missing| missing.contains(blake3));
 		if let Some(answer) = known {
@@ -150,7 +150,7 @@ impl Carry for Tree {
 	/// A pass carrying one birth asks nothing here: one hash is one question
 	/// either way, and the birth asks it for itself.
 	async fn ahead(&self, pass: &[Op]) {
-		*self.missing.lock().unwrap() = None;
+		*self.missing.lock_ok() = None;
 		let hashes: Vec<String> = pass
 			.iter()
 			.filter_map(|op| match op {
@@ -167,7 +167,7 @@ impl Carry for Tree {
 		self.one();
 		match batch::have(&self.cfg, token.as_deref(), None, &hashes).await {
 			Ok(missing) => {
-				*self.missing.lock().unwrap() = Some(missing.into_iter().collect());
+				*self.missing.lock_ok() = Some(missing.into_iter().collect());
 			},
 			// The pass goes on and asks per birth; the first one to fail ends
 			// it the way any wire failure does

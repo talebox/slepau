@@ -1164,7 +1164,10 @@ impl World {
 		};
 		// Ids are never minted from filenames — always fresh
 		let id = client::proto::mint_op();
-		let local = self.locals.remove(&ino).expect("checked above");
+		let Some(local) = self.locals.remove(&ino) else {
+			debug_assert!(false, "the draft was there a line ago");
+			return vec![];
+		};
 		self
 			.local_index
 			.remove(&(local.dir.clone(), local.name.clone()));
@@ -1638,7 +1641,10 @@ impl World {
 			.collect();
 		let mut actions = Vec::new();
 		for id in stale {
-			let value = self.tree.get(&id).expect("just listed").value.clone();
+			let Some(value) = self.tree.get(&id).map(|n| n.value.clone()) else {
+				debug_assert!(false, "the note was in the listing a line ago");
+				continue;
+			};
 			if let Some(v) =
 				title::drop_parent(&value, old).and_then(|v| title::add_parent(&v, new))
 			{

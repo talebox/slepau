@@ -40,6 +40,7 @@ use dacru::{
 	facets::FacetRooms,
 	hosts::{self, HostsRoom},
 	kurji::{self, KurjiRoom},
+	lock::LockOk,
 	outbox::Outbox,
 	room::{self, Badges, Bit, Meta, Room},
 	world::{Action, BY_ID_INO, BY_ID_NAME, ROOT_INO, World},
@@ -467,10 +468,10 @@ impl DacruFs {
 	/// [`Route`] for why that rule is the mount's life.
 	fn room<T>(&self, bit: Bit, f: impl FnOnce(&mut dyn Room) -> T) -> T {
 		match bit {
-			Bit::Hosts => f(&mut *self.hosts.lock().unwrap()),
-			Bit::Tree => f(&mut *self.tree.lock().unwrap()),
-			Bit::Facets => f(&mut *self.facets.lock().unwrap()),
-			Bit::Kurji => f(&mut *self.kurji.lock().unwrap()),
+			Bit::Hosts => f(&mut *self.hosts.lock_ok()),
+			Bit::Tree => f(&mut *self.tree.lock_ok()),
+			Bit::Facets => f(&mut *self.facets.lock_ok()),
+			Bit::Kurji => f(&mut *self.kurji.lock_ok()),
 			// Not rooms: the chunk world answers for itself, below
 			Bit::Chunks | Bit::World => {
 				unreachable!("the chunk world is not a Room — route() never says it is")
@@ -597,7 +598,7 @@ impl DacruFs {
 		if is_door(ino) {
 			return; // never pruned, never worth counting
 		}
-		held(&mut self.looked.lock().unwrap(), ino);
+		held(&mut self.looked.lock_ok(), ino);
 	}
 
 	/// A `lookup` answer, counted.
@@ -647,7 +648,7 @@ impl Filesystem for DacruFs {
 					(CHUNKS_INO, ROOT_INO)
 				};
 				let attr = {
-					let world = self.world.lock().unwrap();
+					let world = self.world.lock_ok();
 					self.world_attr(&world, ino, at)
 				};
 				return match attr {
@@ -700,10 +701,10 @@ impl Filesystem for DacruFs {
 			// wins over a same-named view. Each rung takes its lock **after**
 			// the one before it has been released, never inside it.
 			if found == Err(libc::ENOENT) && at == kurji::KURJI_ROOT_INO {
-				if let Some(meta) = self.facets.lock().unwrap().lookup_room(name) {
+				if let Some(meta) = self.facets.lock_ok().lookup_room(name) {
 					return self.found(reply, &self.attr(Stat::of(meta, Bit::Facets)));
 				}
-				let view = self.kurji.lock().unwrap().root_view_lookup(name);
+				let view = self.kurji.lock_ok().root_view_lookup(name);
 				return match view {
 					Ok(meta) => self.found(reply, &self.attr(Stat::of(meta, Bit::Kurji))),
 					Err(errno) => reply.error(Errno::from_i32(errno)),
@@ -719,7 +720,7 @@ impl Filesystem for DacruFs {
 			return;
 		};
 		let found = {
-			let world = self.world.lock().unwrap();
+			let world = self.world.lock_ok();
 			world
 				.lookup(at, name)
 				.and_then(|entry| self.world_attr(&world, entry.ino, entry.ino))
@@ -744,7 +745,7 @@ impl Filesystem for DacruFs {
 		if is_door(ino.0) {
 			return;
 		}
-		if !dropped(&mut self.looked.lock().unwrap(), ino.0, nlookup) {
+		if !dropped(&mut self.looked.lock_ok(), ino.0, nlookup) {
 			return;
 		}
 		if let Route::Room(bit, at) = route(ino.0) {
@@ -770,7 +771,7 @@ impl Filesystem for DacruFs {
 			Route::World(at) => at,
 			_ => ROOT_INO,
 		};
-		let world = self.world.lock().unwrap();
+		let world = self.world.lock_ok();
 		match self.world_attr(&world, ino.0, at) {
 			Some(attr) => reply.attr(&TTL, &attr),
 			None => reply.error(Errno::ENOENT),
@@ -818,7 +819,7 @@ impl Filesystem for DacruFs {
 			Route::World(at) => at,
 			_ => ROOT_INO,
 		};
-		let mut world = self.world.lock().unwrap();
+		let mut world = self.world.lock_ok();
 		if let Some(size) = size
 			&& let Err(errno) = world.truncate(at, size)
 		{
@@ -867,7 +868,7 @@ impl Filesystem for DacruFs {
 			return;
 		};
 		let born = {
-			let mut world = self.world.lock().unwrap();
+			let mut world = self.world.lock_ok();
 			match world.create(at, name, false) {
 				Ok(ino) => self.world_attr(&world, ino, ino).ok_or(libc::EIO),
 				Err(errno) => Err(errno),
@@ -959,7 +960,7 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::ENOENT);
 			return;
 		};
-		match self.world.lock().unwrap().rmdir(at, name) {
+		match self.world.lock_ok().rmdir(at, name) {
 			Ok(()) => reply.ok(),
 			Err(errno) => reply.error(Errno::from_i32(errno)),
 		}
@@ -1072,7 +1073,7 @@ impl Filesystem for DacruFs {
 			return;
 		};
 		let born = {
-			let mut world = self.world.lock().unwrap();
+			let mut world = self.world.lock_ok();
 			match world.create(at, name, flags & libc::O_TRUNC != 0) {
 				Ok(ino) => {
 					world.open_file(ino);
@@ -1102,7 +1103,7 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::ENOENT);
 			return;
 		};
-		let mut world = self.world.lock().unwrap();
+		let mut world = self.world.lock_ok();
 		if !world.is_file(at) {
 			reply.error(Errno::ENOENT);
 			return;
@@ -1137,7 +1138,7 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::ENOENT);
 			return;
 		};
-		let world = self.world.lock().unwrap();
+		let world = self.world.lock_ok();
 		match world.read_bytes(at) {
 			Some(bytes) => reply.data(&room::slice(bytes, offset, size)),
 			None => reply.error(Errno::ENOENT),
@@ -1167,7 +1168,7 @@ impl Filesystem for DacruFs {
 			reply.error(Errno::ENOENT);
 			return;
 		};
-		match self.world.lock().unwrap().write(at, offset, data) {
+		match self.world.lock_ok().write(at, offset, data) {
 			Ok(n) => reply.written(n),
 			Err(errno) => reply.error(Errno::from_i32(errno)),
 		}
@@ -1328,7 +1329,7 @@ impl Filesystem for DacruFs {
 		// anyway. The door's own `..` is the mount root.
 		let up = if at == ROOT_INO { ROOT_INO } else { CHUNKS_INO };
 		let from = page.from_after(HEAD).max(0) as usize;
-		let world = self.world.lock().unwrap();
+		let world = self.world.lock_ok();
 		match world.entries(at) {
 			Some(entries) => {
 				page.head(ino.0, up);
@@ -1358,7 +1359,7 @@ impl Filesystem for DacruFs {
 		let badges = match route(ino.0) {
 			Route::Room(bit, at) => self.room(bit, |room| room.badges(at)),
 			Route::Root | Route::World(_) => {
-				let world = self.world.lock().unwrap();
+				let world = self.world.lock_ok();
 				if ino.0 == ROOT_INO {
 					// The one badge that isn't an entry's: how long the node
 					// hasn't known us. Absent while signed in.
@@ -1387,7 +1388,7 @@ impl Filesystem for DacruFs {
 		let badges = match route(ino.0) {
 			Route::Room(bit, at) => self.room(bit, |room| room.badges(at)),
 			Route::Root | Route::World(_) => {
-				let world = self.world.lock().unwrap();
+				let world = self.world.lock_ok();
 				if ino.0 == ROOT_INO {
 					let names = if world.signed_out.is_some() {
 						format!("{XATTR_SIGNED_OUT}\0")
@@ -1417,8 +1418,8 @@ impl DacruFs {
 	/// name (a map hit) instead of for its whole listing, which is what
 	/// used to rebuild a set of every record's name on every page (P3).
 	fn kurji_root_extras(&self) -> Vec<room::Entry> {
-		let rooms = self.facets.lock().unwrap().rooms();
-		let mut kurji = self.kurji.lock().unwrap();
+		let rooms = self.facets.lock_ok().rooms();
+		let mut kurji = self.kurji.lock_ok();
 		let views = kurji.root_view_rows().unwrap_or_else(|errno| {
 			log::debug!(
 				"dock: the views tier didn't answer this readdir ({errno}); the rest of the \

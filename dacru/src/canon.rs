@@ -62,6 +62,7 @@ use crate::{
 	clock,
 	courier::{Courier, Errands, Fetch, Landed},
 	drain::TreeQueue,
+	lock::LockOk,
 	room::{self, Badges, Entry, Fold, Freshening, Hold, Meta, Mint, Room},
 	world::Action,
 };
@@ -222,10 +223,10 @@ impl TreeRoom {
 	pub fn wire_calls(&self) -> u64 { self.errands.calls() }
 
 	/// Writes still on their way home — the grey check's number.
-	pub fn pending_count(&self) -> usize { self.queue.lock().unwrap().pending_count() }
+	pub fn pending_count(&self) -> usize { self.queue.lock_ok().pending_count() }
 
 	/// Bytes the (shared) cache holds.
-	pub fn cached_bytes(&self) -> u64 { self.cache.lock().unwrap().used() }
+	pub fn cached_bytes(&self) -> u64 { self.cache.lock_ok().used() }
 
 	/// The entry id behind an inode — the xattr badge.
 	pub fn id_of(&self, ino: u64) -> Option<String> {
@@ -253,7 +254,7 @@ impl TreeRoom {
 	/// with it, and the node's truth returns on the next listing. Answers
 	/// how many.
 	fn settle(&mut self) -> usize {
-		let (settled, requests) = self.queue.lock().unwrap().take_settled();
+		let (settled, requests) = self.queue.lock_ok().take_settled();
 		self.errands.drainer_asked(requests);
 		let n = settled.len();
 		for fold in room::settle(WHO, &mut self.queued_ino, settled) {
@@ -495,7 +496,7 @@ impl TreeRoom {
 	/// drainer. Quota pressure refuses visibly: `ENOSPC`; a line that won't
 	/// land is `EIO`.
 	fn journal_op(&mut self, op: &Op, ino: Option<u64>, dirs: &[u64]) -> Result<(), i32> {
-		let pushed = self.queue.lock().unwrap().push(op);
+		let pushed = self.queue.lock_ok().push(op);
 		let op_id = pushed.map_err(|err| room::wont_land(WHO, "journal a write", err))?;
 		self.journaled(op_id, ino, dirs);
 		Ok(())
@@ -537,7 +538,7 @@ impl TreeRoom {
 	pub fn attr(&mut self, ino: u64) -> Result<Meta, i32> {
 		self.settle();
 		if ino == TREE_ROOT_INO {
-			return Ok(self.meta_of(ino).unwrap());
+			return self.meta_of(ino).ok_or(libc::ENOENT);
 		}
 		let parent = self.nodes.get(&ino).ok_or(libc::ENOENT)?.parent;
 		if room::rung(self.fresh.get(&parent).copied(), room::FRESH) == room::Rung::Refresh {
@@ -900,18 +901,14 @@ impl TreeRoom {
 		// drainer's sweep can't come between (it did, once). And the journal
 		// before anything local changes: a refused line leaves the old
 		// version standing, here and on the node (DACRU-5)
-		let pushed = self
-			.queue
-			.lock()
-			.unwrap()
-			.push_link(&buf, |upload| Op::Link {
-				path,
-				blake3: hex.clone(),
-				size,
-				mtime,
-				spool: upload.file.clone(),
-				rewrite,
-			});
+		let pushed = self.queue.lock_ok().push_link(&buf, |upload| Op::Link {
+			path,
+			blake3: hex.clone(),
+			size,
+			mtime,
+			spool: upload.file.clone(),
+			rewrite,
+		});
 		let (_upload, op_id) =
 			pushed.map_err(|err| room::wont_land(WHO, "save the file", err))?;
 		self.journaled(op_id, Some(ino), parent.as_slice());
@@ -925,7 +922,7 @@ impl TreeRoom {
 			node.blake3 = Some(hex.clone());
 		}
 		// The bytes are ours already — a re-open reads locally, best effort
-		self.cache.lock().unwrap().put(&hex, &buf).ok();
+		self.cache.lock_ok().put(&hex, &buf).ok();
 		Ok(())
 	}
 }

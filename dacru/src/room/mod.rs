@@ -41,6 +41,7 @@ pub use crate::courier::{Ask, Errands, eio};
 use crate::{
 	courier::{Fetch, Landed},
 	drain::Settled,
+	lock::LockOk,
 	naming::NAME_CAP,
 	world::Action,
 };
@@ -384,7 +385,7 @@ pub fn fault_in(
 	hex: &str,
 	ask: impl FnOnce() -> Result<Vec<u8>, i32>,
 ) -> Result<PathBuf, i32> {
-	if let Some(path) = cache.lock().unwrap().get(hex) {
+	if let Some(path) = cache.lock_ok().get(hex) {
 		return Ok(path);
 	}
 	let bytes = ask()?;
@@ -536,7 +537,7 @@ pub fn no_crawling() -> Result<PathBuf, i32> { Err(libc::EBADF) }
 /// doesn't hold it. `mine` is bytes the room is holding itself (an open
 /// write buffer) — those are here by definition.
 pub fn is_placeholder(cache: &Mutex<BlobCache>, hex: Option<&str>, mine: bool) -> bool {
-	!mine && !hex.is_some_and(|hex| cache.lock().unwrap().contains(hex))
+	!mine && !hex.is_some_and(|hex| cache.lock_ok().contains(hex))
 }
 
 /// The open write buffers of a room that takes dropped files, and the
@@ -972,7 +973,7 @@ mod tests {
 
 		let mut opened = Opened::new();
 		let mut faults = 0;
-		let mut read = |opened: &mut Opened, faults: &mut usize, from: u64, size: u32| {
+		let read = |opened: &mut Opened, faults: &mut usize, from: u64, size: u32| {
 			read_open(opened, 7, from, size, || {
 				*faults += 1;
 				Ok(at.clone())

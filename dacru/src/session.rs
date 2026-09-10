@@ -51,6 +51,19 @@ pub fn require_token(data: &Path) -> Result<FileToken, String> {
 	}
 }
 
+/// [`require_token`] and the token itself, together.
+///
+/// Every verb that refuses without a token wants the string; `FileToken`
+/// isn't `Debug` and its `get()` is `Option`, so asking for the store and
+/// then the token again is `unwrap_or_default()` at eight call sites. The
+/// pair is what the sweep uses instead — the store for the ones that renew
+/// (the mount, watch), the string for the ones that just send.
+pub fn signed_in(data: &Path) -> Result<(FileToken, String), String> {
+	let store = require_token(data)?;
+	let token = store.get().ok_or_else(|| fmt::sign_in_line().to_owned())?;
+	Ok((store, token))
+}
+
 /// The chunk door — the one connection the journal belongs to, and the
 /// only one that speaks brotli-binary replies.
 pub fn config(data: &Path, node: Option<String>) -> Config {
@@ -64,6 +77,13 @@ pub fn media_config(node: String) -> Config { door(node, "/kurji/stream", false,
 /// is optional — a door that never answers just means no facet rooms.
 pub fn lanli_config(node: String) -> Config {
 	door(node, client::facets::STREAM, false, false)
+}
+
+/// The progra door, for the repo shelf: same node, plain POSTs. progra is
+/// optional too — a node that isn't taking repos just means the ingest
+/// ladder's older rungs answer instead.
+pub fn progra_config(node: String) -> Config {
+	door(node, "/progra/stream", false, false)
 }
 
 fn door(node: String, stream: &str, brotli: bool, primary: bool) -> Config {
@@ -84,13 +104,44 @@ fn door(node: String, stream: &str, brotli: bool, primary: bool) -> Config {
 /// backtrace — but it is still the end of the verb, so this exits rather
 /// than making every caller carry a `Result` for something none of them
 /// can do anything about.
-pub fn block_on<T>(f: impl std::future::Future<Output = T>) -> T {
+pub fn block_on<T>(f: impl std::future::Future<Output = T>) -> T { runtime().block_on(f) }
+
+/// The runtime itself, for the verbs that **hold** one.
+///
+/// [`block_on`] covers the common shape — a verb that goes to the node
+/// once — but four don't fit it: `send` and `pin` await twice around
+/// bookkeeping in between, `watch` keeps one across passes that are
+/// minutes apart, and `RepoShelf` hands one to a callback the walk calls
+/// per repo. A runtime per await there would be a runtime per repo, which
+/// is the wrong trade. Same failure, same sentence, one place — that is
+/// what D10 was about, not the shape of the call.
+///
+/// (One `Runtime::new` still stands outside this: `mount`'s wire thread,
+/// which spawns tasks *before* it blocks and reports a failed start back
+/// through its own channel rather than exiting — R21's, in `main.rs`.)
+pub fn runtime() -> tokio::runtime::Runtime {
 	match tokio::runtime::Runtime::new() {
-		Ok(rt) => rt.block_on(f),
+		Ok(rt) => rt,
 		Err(err) => {
 			eprintln!("Couldn't get going ({err}) — this machine is out of room.");
 			std::process::exit(1);
 		},
+	}
+}
+
+/// This machine's name — the `hosts/<host>/…` key an ingest files under,
+/// and the folder `adopt` points its window at. It lived in `send.rs`,
+/// which made `adopt` reach through the sender for it; it is a fact about
+/// the session, not about sending.
+pub fn hostname() -> String {
+	let mut buf = [0u8; 256];
+	// SAFETY: libc writes at most `len` bytes into a buffer we own
+	let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
+	let end = buf.iter().position(|&b| b == 0).unwrap_or(0);
+	if ok && end > 0 {
+		String::from_utf8_lossy(&buf[..end]).into_owned()
+	} else {
+		"unknown".into()
 	}
 }
 

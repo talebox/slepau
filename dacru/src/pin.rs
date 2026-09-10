@@ -25,7 +25,6 @@ use std::path::Path;
 use client::{
 	blobs::{BlobCache, CacheError},
 	counter as wire,
-	secret::{FileToken, TokenStore},
 };
 
 use crate::{fmt, history, node_url, paths, session};
@@ -41,12 +40,15 @@ pub fn pin(data: &Path, what: &Path, off: bool) -> i32 {
 			return 1;
 		},
 	};
-	let Some(token) = FileToken::new(paths::token(data)).get() else {
-		eprintln!("{}", fmt::sign_in_line());
-		return 1;
+	let token = match session::signed_in(data) {
+		Ok((_, token)) => token,
+		Err(line) => {
+			eprintln!("{line}");
+			return 1;
+		},
 	};
 	let cfg = session::media_config(node_url(data, None));
-	let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
+	let rt = session::runtime();
 	let record = match rt.block_on(wire::record(&cfg, Some(&token), &id)) {
 		Ok(Some(record)) => record,
 		Ok(None) => {

@@ -22,9 +22,8 @@
 //! honesty widget shows red still comes from the walls.
 
 use std::{
-	collections::{HashMap, HashSet},
+	collections::HashSet,
 	fs,
-	io::{BufRead, BufReader},
 	path::{Path, PathBuf},
 };
 
@@ -276,6 +275,16 @@ fn notes_in(data: &Path) -> usize {
 /// for one edit, which is a reader's artifact of a shape that is right, so
 /// the fix is the reader's: nothing in `outbox.rs` can see the other queue.
 /// Naming each waiting thing once answers it, and reads better besides.
+///
+/// It reads through `client::journal::pending_in`, the core's **read-only**
+/// door, and never `Journal::open` (P12): opening a journal is a *write* —
+/// it makes the directory, and it may compact a log the mount is holding
+/// open and appending to. `dacru status --json` is polled, by the app's
+/// widget and by whatever a person wires up, so it leaves the walls exactly
+/// as it found them. This used to be forty-odd lines of the journal's
+/// record shape, hand-rolled here, with a test to prove the copy agreed
+/// (D11); the door exists now, so the copy is gone and the test moved on to
+/// pinning the promise.
 fn waiting_in(data: &Path) -> usize {
 	let outbox = paths::outbox(data);
 	let mut waiting: HashSet<String> = HashSet::new();
@@ -284,10 +293,10 @@ fn waiting_in(data: &Path) -> usize {
 		// action inside it, under the very resource the core's journal
 		// queues it as
 		let wraps_actions = at == outbox;
-		for (resource, value) in queued_in(&at, wraps_actions) {
+		for entry in client::journal::pending_in(&at).unwrap_or_default() {
 			waiting.insert(match wraps_actions {
-				true => action_target(&value).unwrap_or(resource),
-				false => resource,
+				true => action_target(&entry.value).unwrap_or(entry.resource),
+				false => entry.resource,
 			});
 		}
 	}
@@ -301,85 +310,6 @@ fn action_target(value: &str) -> Option<String> {
 		Action::Write { resource, .. } => Some(resource),
 		Action::Delete { id } => Some(format!("chunks/{id}")),
 	}
-}
-
-/// Every op still queued in a journal directory, as `(resource, value)` —
-/// read **shallowly**, and **without touching a byte of it**.
-///
-/// Two reasons this isn't `Journal::open` (P12):
-///
-/// - *opening a journal is a write.* It makes the directory, and it may
-///   compact the log — rename a fresh file over one the mount is holding
-///   open and appending to, whose fd would then be writing to an inode
-///   nothing will ever read again. The writer's own compaction policy
-///   makes that hard to reach in practice (it leaves the file in a state
-///   its own rule declines to compact), but "a reader rewrites a writer's
-///   file" is a shape to not have, not a race to keep reasoning about.
-/// - *it is a poll.* Building every queued `Entry` — signatures, note text
-///   and all — four times over to answer one number is the cost P12 names.
-///
-/// So this reads the lines the way the journal writes them — one JSON
-/// record each — and only counts ops: a `Put` queues one, an `Ack` or a
-/// `Durable` takes it out again (a durable-acked write left the queue for
-/// the tail; it isn't waiting for anybody). `values` is the caller's choice
-/// because the notes journal's values are the notes themselves, and nobody
-/// counting them needs the text.
-///
-/// That format is `client::journal`'s, which is where this belongs the day
-/// it grows a read-only `pending_in(dir)`. Until then
-/// `the_shallow_count_is_the_journals_own` pins the two together.
-fn queued_in(at: &Path, values: bool) -> Vec<(String, String)> {
-	let Ok(dir) = fs::read_dir(at) else {
-		return Vec::new();
-	};
-	let mut queued: HashMap<String, (String, String)> = HashMap::new();
-	for entry in dir.flatten() {
-		let name = entry.file_name();
-		let Some(name) = name.to_str() else { continue };
-		// This device's own queue is the dot-file; anything else in here is a
-		// log the journal carries *for* somebody else, and those are not our
-		// promises (`Journal::pending_count` counts the same one).
-		if !name.starts_with('.') || !name.ends_with(".journal") {
-			continue;
-		}
-		let Ok(file) = fs::File::open(entry.path()) else {
-			continue;
-		};
-		for line in BufReader::new(file).lines().map_while(Result::ok) {
-			let Ok(record) = serde_json::from_str::<serde_json::Value>(&line) else {
-				continue;
-			};
-			let Some((kind, body)) = record.as_object().and_then(|o| o.iter().next()) else {
-				continue;
-			};
-			let op = body.get("op").and_then(|v| v.as_str()).unwrap_or_default();
-			match kind.as_str() {
-				"Put" => {
-					let text = |key| {
-						body
-							.get(key)
-							.and_then(|v| v.as_str())
-							.unwrap_or_default()
-							.to_owned()
-					};
-					queued.insert(
-						op.to_owned(),
-						(text("resource"), match values {
-							true => text("value"),
-							false => String::new(),
-						}),
-					);
-				},
-				// Acked for good, or acked and waiting to be sealed — either
-				// way the owner has spoken and it isn't queued anymore
-				"Ack" | "Durable" => {
-					queued.remove(op);
-				},
-				_ => {},
-			}
-		}
-	}
-	queued.into_values().collect()
 }
 
 /// `dacru status` / `dacru status --json`.
@@ -604,11 +534,14 @@ mod tests {
 
 	// ── what the disk said (P12) ─────────────────────────────────────────
 
-	/// The shallow reader answers what the journal itself would: the same
+	/// The read-only replay answers what the journal itself would: the same
 	/// ops, the same resources, and nothing that belongs to somebody else.
 	/// This is the pin that lets `status` read a journal without opening one
-	/// — the day `client::journal` grows a read-only count, this test is how
-	/// you know the two agree before deleting ours.
+	/// — it used to hold a hand-rolled reader of the journal's record shape
+	/// beside the real one, and it existed to prove the copy agreed. The
+	/// copy is gone (`client::journal::pending_in` is the read-only door
+	/// now, D11); the pin stays, because "a poll sees exactly what the
+	/// writer has queued" is the promise, not the reader that made it.
 	#[test]
 	fn the_shallow_count_is_the_journals_own() {
 		let t = TmpDir::new("dacru_status", "shallow");
@@ -637,20 +570,23 @@ mod tests {
 		let resources = journal.pending_resources();
 		drop(journal);
 
-		let shallow = queued_in(&at, true);
+		let shallow = client::journal::pending_in(&at).expect("a read-only replay");
 		assert_eq!(shallow.len(), pending, "{shallow:?} vs {pending} pending");
-		let mut got: Vec<&str> = shallow.iter().map(|(r, _)| r.as_str()).collect();
+		let mut got: Vec<&str> = shallow.iter().map(|e| e.resource.as_str()).collect();
 		got.sort_unstable();
 		assert_eq!(got, ["chunks/fabab/value"], "and it names the same one");
 		assert_eq!(resources, ["chunks/fabab/value"]);
-		assert_eq!(shallow[0].1, "# three\n", "with its value when asked");
-		assert_eq!(queued_in(&at, false)[0].1, "", "…and not when not");
+		assert_eq!(shallow[0].value, "# three\n", "with its value");
 		let _ = c;
 
 		// A directory that was never made is nothing waiting, not an error —
 		// and reading it doesn't make one
 		let never = paths::tree_journal(t.path());
-		assert!(queued_in(&never, false).is_empty());
+		assert!(
+			client::journal::pending_in(&never)
+				.expect("nothing there is not an error")
+				.is_empty()
+		);
 		assert!(!never.exists(), "a reader creates nothing");
 	}
 

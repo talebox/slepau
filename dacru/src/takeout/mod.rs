@@ -782,7 +782,6 @@ fn hash_photos(plan: &mut Plan, prev: &hashing::Prev) -> (usize, usize) {
 mod tests {
 	use std::{
 		collections::BTreeMap,
-		io::{Read, Write},
 		net::{TcpListener, TcpStream},
 		sync::{Arc, Mutex},
 		time::Duration,
@@ -791,6 +790,7 @@ mod tests {
 	use common::test_env::TmpDir;
 
 	use super::*;
+	use crate::door;
 
 	/// The albums + JSON-sidecar fixture promise 9 asks for, checked in at
 	/// `dacru/tests/fixtures/takeout` (the crate had no fixture convention
@@ -1068,58 +1068,27 @@ mod tests {
 		}
 	}
 
+	/// The framer is [`crate::door`]'s (D15) — this fake kept a copy of
+	/// "head to the blank line, then exactly the announced body" that was
+	/// subtly its own. What stays here is the only part that is this
+	/// node's: turning the head into the map [`NodeState::answer`] reads.
 	fn serve(mut stream: TcpStream, state: &Arc<Mutex<NodeState>>) {
-		let mut raw = Vec::new();
-		let mut chunk = [0u8; 8192];
-		let end = loop {
-			let Ok(n) = stream.read(&mut chunk) else {
-				return;
-			};
-			if n == 0 {
-				return;
-			}
-			raw.extend_from_slice(&chunk[..n]);
-			if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-				break end;
-			}
+		let Ok(asked) = door::read_request(&mut stream) else {
+			return;
 		};
-		let head = String::from_utf8_lossy(&raw[..end]).into_owned();
-		let mut lines = head.lines();
-		let first = lines.next().unwrap_or_default().to_owned();
-		let mut headers = BTreeMap::new();
-		for line in lines {
-			if let Some((k, v)) = line.split_once(':') {
-				headers.insert(k.trim().to_lowercase(), v.trim().to_owned());
-			}
-		}
-		let want: usize = headers
-			.get("content-length")
-			.and_then(|v| v.parse().ok())
-			.unwrap_or(0);
-		let mut body = raw[end + 4..].to_vec();
-		while body.len() < want {
-			let Ok(n) = stream.read(&mut chunk) else {
-				break;
-			};
-			if n == 0 {
-				break;
-			}
-			body.extend_from_slice(&chunk[..n]);
-		}
-		body.truncate(want);
-		let mut parts = first.split_whitespace();
-		let method = parts.next().unwrap_or("?").to_owned();
-		let path = parts.next().unwrap_or("?").to_owned();
-		let (status, reply) = state
-			.lock()
-			.unwrap()
-			.answer(&method, &path, &headers, &body);
-		let out = format!(
-			"HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
-			reply.len()
-		);
-		stream.write_all(out.as_bytes()).ok();
-		stream.flush().ok();
+		let headers: BTreeMap<String, String> = asked
+			.head
+			.lines()
+			.skip(1)
+			.filter_map(|line| line.split_once(':'))
+			.map(|(k, v)| (k.trim().to_lowercase(), v.trim().to_owned()))
+			.collect();
+		let (status, reply) =
+			state
+				.lock()
+				.unwrap()
+				.answer(&asked.method, &asked.path, &headers, &asked.body);
+		door::answer(&mut stream, status, reply.as_bytes()).ok();
 	}
 
 	/// What `dacru login` leaves behind, written straight in.

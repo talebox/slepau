@@ -49,7 +49,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 // ladder, [`crate::courier::Backoff`]. This module used to hold a second
 // pair of constants and do its own doubling, which is exactly the drift
 // that let two lanes' patience disagree.
-use crate::courier::Backoff;
+use crate::{courier::Backoff, lock::LockOk};
 
 /// What the drainer settled — for the room to fold into its view
 /// ([`crate::room::settle`]).
@@ -376,13 +376,13 @@ async fn pass<C: Carry>(queue: &Arc<Mutex<SpooledQueue<C::Item>>>, carry: &C) ->
 	// one round trip instead of one per op (P9). Only worth reading the
 	// journal back for when there is more than one line in it — a pass
 	// carrying one op asks the same question either way.
-	if queue.lock().unwrap().pending_count() > 1 {
-		let ahead = queue.lock().unwrap().queued();
+	if queue.lock_ok().pending_count() > 1 {
+		let ahead = queue.lock_ok().queued();
 		carry.ahead(&ahead).await;
-		queue.lock().unwrap().asked(carry.asked());
+		queue.lock_ok().asked(carry.asked());
 	}
 	let end = loop {
-		let Some(entry) = queue.lock().unwrap().next_unsent() else {
+		let Some(entry) = queue.lock_ok().next_unsent() else {
 			break Pass::Empty;
 		};
 		let Some(item) = C::parse(&entry) else {
@@ -390,15 +390,15 @@ async fn pass<C: Carry>(queue: &Arc<Mutex<SpooledQueue<C::Item>>>, carry: &C) ->
 				"{who}: a queued line wasn't readable, letting it go ({}).",
 				entry.op
 			);
-			queue.lock().unwrap().unreadable(entry.op);
+			queue.lock_ok().unreadable(entry.op);
 			continue;
 		};
 		// The path under the lock, every byte outside it (R3). Every syscall
 		// in the room takes this same lock to fold in what settled, so a
 		// gigabyte read while it waits is a mount that stopped answering.
-		let spool = queue.lock().unwrap().spool_path(&item);
+		let spool = queue.lock_ok().spool_path(&item);
 		let reply = carry.send(&item, spool.as_deref()).await;
-		let mut q = queue.lock().unwrap();
+		let mut q = queue.lock_ok();
 		q.asked(carry.asked());
 		match reply {
 			Ok(Reply::Done { id }) => q.landed(entry.op, id),
@@ -419,7 +419,7 @@ async fn pass<C: Carry>(queue: &Arc<Mutex<SpooledQueue<C::Item>>>, carry: &C) ->
 	// to be: an orphaned spool file (a birth whose line never landed) used
 	// to wait for some *other* op to ack before its bytes were collected, so
 	// an empty queue never collected anything at all.
-	queue.lock().unwrap().sweep_spool();
+	queue.lock_ok().sweep_spool();
 	end
 }
 
@@ -773,6 +773,86 @@ mod tests {
 			queue.lock().unwrap().spooled(),
 			1,
 			"the bytes about to be named survive the sweep"
+		);
+	}
+
+	/// A carry that blows up when the drainer asks it what it spent — which
+	/// the pass does with the queue's own lock in hand
+	/// (`q.asked(carry.asked())`). Not a contrived seam: any panic anywhere
+	/// under that hold does the same thing.
+	struct Doomed;
+
+	impl Carry for Doomed {
+		const WHO: &'static str = "doomed";
+
+		type Item = Note;
+
+		fn send(
+			&self,
+			_item: &Note,
+			_spool: Option<&Path>,
+		) -> impl Future<Output = Result<Reply, String>> + Send {
+			async {
+				Ok(Reply::Done {
+					id: "babab_dabab".into(),
+				})
+			}
+		}
+
+		fn asked(&self) -> u64 { panic!("a pass went wrong with the lock in hand") }
+	}
+
+	/// **R10, the drainer's half.** The drainer runs on the courier's
+	/// runtime and shares this lock with the room, whose every syscall
+	/// takes it to fold in what settled. Unwrapping it meant one panic on
+	/// the drainer's thread wedged the *mount*: the next `stat` under that
+	/// room unwrapped a poisoned `Err`, panicked on the FUSE thread, and a
+	/// FUSE thread that unwinds is a process that exits with the kernel
+	/// still holding the mountpoint.
+	///
+	/// So: kill the drainer mid-pass, then ask the queue what a syscall
+	/// asks it. The answer comes back, the write nobody acked is still
+	/// queued, and a fresh drainer carries it home.
+	#[test]
+	fn a_drainer_that_dies_holding_the_lock_leaves_the_queue_answering() {
+		let (_dir, queue) = queue_at("poisoned_drainer");
+		queue
+			.lock()
+			.unwrap()
+			.push(&Note {
+				what: "a save mid-flight".into(),
+				spool: None,
+			})
+			.expect("a line");
+
+		let doomed = drainer(queue.clone(), Doomed);
+		assert!(
+			until(|| queue.is_poisoned()),
+			"the drainer really died with the lock in hand"
+		);
+		drop(doomed);
+
+		// What every syscall in the room does first (`TreeRoom::settle`)
+		let (settled, _) = queue.lock_ok().take_settled();
+		assert!(settled.is_empty(), "the panic came before the ack");
+		assert_eq!(
+			queue.lock_ok().pending_count(),
+			1,
+			"and the save is still queued — nothing was lost"
+		);
+		assert!(
+			!queue.is_poisoned(),
+			"the flag is cleared, so the line is said once, not per syscall"
+		);
+
+		// …and the queue is not just readable, it still works
+		let carry = Arc::new(Scripted::new(vec![Ok(Reply::Done {
+			id: "babab_dabab".into(),
+		})]));
+		let _wake = drainer(queue.clone(), carry);
+		assert!(
+			until(|| queue.lock_ok().pending_count() == 0),
+			"a fresh drainer carries it home"
 		);
 	}
 }

@@ -35,8 +35,9 @@
 //!
 //! - **leaves**: [`paths`] (the data dir as code), [`atomic`] (one
 //!   durability policy), [`fmt`] (numbers a person can read), [`clock`],
-//!   [`naming`] (the clash rule), [`rules`] (the skip ladder), [`title`]
-//!   (line 1), [`tree`] (the notes' model);
+//!   [`lock`] (a poisoned mutex is not the end of the mount), [`naming`]
+//!   (the clash rule), [`rules`] (the skip ladder), [`title`] (line 1),
+//!   [`tree`] (the notes' model);
 //! - **the verb spine**: [`manifest`], [`receipt`], [`hashing`], [`git`],
 //!   then [`walk`] over them, then the verbs — [`ingest`], [`rehearse`],
 //!   [`adopt`], [`watch`], [`takeout`], [`send`];
@@ -62,6 +63,7 @@ pub mod history;
 pub mod hosts;
 pub mod ingest;
 pub mod kurji;
+pub mod lock;
 pub mod manifest;
 pub mod names;
 pub mod naming;

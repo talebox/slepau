@@ -21,7 +21,7 @@ use crate::{
 	ingest::{self, Walked},
 	manifest, paths,
 	receipt::Line,
-	rules,
+	rules, session,
 	walk::Ground,
 };
 
@@ -183,9 +183,8 @@ fn already_there(data: &Path, root: &Path, walked: &mut Walked) -> Option<(u64, 
 	ingest::hash_all(walked, &crate::hashing::prev_of(&was));
 	let unique = manifest::unique_hashes(&ingest::rows_of(walked));
 	let cfg = crate::send::config(crate::node_url(data, None));
-	let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
 	let missing: HashSet<String> =
-		match rt.block_on(client::batch::have(&cfg, Some(&token), None, &unique)) {
+		match session::block_on(client::batch::have(&cfg, Some(&token), None, &unique)) {
 			Ok(v) => v.into_iter().collect(),
 			Err(why) => {
 				eprintln!("Couldn't ask your node what it has ({why}) — counting it all.");

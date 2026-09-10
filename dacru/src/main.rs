@@ -37,6 +37,7 @@ use dacru::{
 	hosts::HostsRoom,
 	ingest,
 	kurji::{KurjiRoom, NodeCounter},
+	lock::LockOk,
 	outbox, paths, pin, rehearse, session, status, sync, takeout, watch,
 	world::World,
 };
@@ -231,7 +232,7 @@ impl Drop for Deaf {
 		// nothing here is reaching your node. Both halves of it, so the
 		// xattr on the root and `dacru status` in another terminal agree.
 		let now = clock::now_secs();
-		self.world.lock().unwrap().signed_out = Some(now);
+		self.world.lock_ok().signed_out = Some(now);
 		std::fs::write(paths::signed_out(&self.data), now.to_string()).ok();
 		eprintln!(
 			"Lost the half of the mount that talks to your node — nothing here would \
@@ -239,7 +240,7 @@ impl Drop for Deaf {
 			self.dir.display(),
 			self.dir.display()
 		);
-		let unmounted = match self.unmounter.lock().unwrap().as_mut() {
+		let unmounted = match self.unmounter.lock_ok().as_mut() {
 			Some(unmounter) => unmounter.unmount(),
 			None => Ok(()), // nothing mounted yet — nothing to strand
 		};
@@ -270,7 +271,7 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 	};
 	let world = Arc::new(Mutex::new(World::new()));
 	sync::prime(&world, &cache);
-	world.lock().unwrap().load_grace(paths::grace(data));
+	world.lock_ok().load_grace(paths::grace(data));
 
 	// The rooms share one payload cache under the data dir (verified,
 	// size-bounded, ENOSPC when the quota's spent): hosts/ reads through
@@ -534,7 +535,7 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 	// Both ends of the mount's own kill switch: the signals task waits for
 	// one, the wire thread's guard keeps the other for the day it stops
 	// without being asked to.
-	*unmounter.lock().unwrap() = Some(session.unmount_callable());
+	*unmounter.lock_ok() = Some(session.unmount_callable());
 	took_mount.send(session.unmount_callable()).ok();
 	// Adopt reads this: where the window is, while a mount is up
 	if let Ok(here) = dir.canonicalize() {
@@ -582,7 +583,7 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 			"The half that talks to your node ended badly — your last changes may still be waiting here."
 		);
 	}
-	world.lock().unwrap().clear_grace();
+	world.lock_ok().clear_grace();
 	// …and the mount is no longer a wall the other verbs walk around
 	std::fs::remove_file(paths::mountpoint(data)).ok();
 	match ran {

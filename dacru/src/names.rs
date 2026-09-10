@@ -94,11 +94,10 @@ impl Names {
 				}),
 				None => match self.claims.get(&key) {
 					Some(held) if ids.contains(held) => Some(held.clone()),
-					_ => {
-						let first = ids[0].clone();
+					_ => ids.first().map(|first| {
 						self.claims.insert(key, first.clone());
-						Some(first)
-					},
+						first.clone()
+					}),
 				},
 			};
 			for id in ids {

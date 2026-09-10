@@ -17,9 +17,9 @@
 use std::{
 	collections::{HashMap, HashSet},
 	path::PathBuf,
-	time::{SystemTime, UNIX_EPOCH},
 };
 
+use dacru::{atomic, clock};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -72,6 +72,50 @@ pub struct Entry {
 	pub is_dir: bool,
 }
 
+/// One directory, as both syscalls that ask about it want it: the rows
+/// `readdir` serves in name order, and the name → row map `lookup` needs.
+///
+/// `lookup` used to scan the rows (P4), which is O(dir) per path component
+/// — and `.by-id/` is one row per note, so every open by id walked the whole
+/// tree. The map costs a second copy of each name; a path walk stops
+/// costing the directory's length.
+#[derive(Debug, Default, Clone)]
+struct Listing {
+	rows: Vec<Entry>,
+	by_name: HashMap<String, Entry>,
+}
+
+impl Listing {
+	/// `rows` in the order `readdir` will serve them — already sorted by
+	/// whoever built them, since that order is the projection's business.
+	fn new(rows: Vec<Entry>) -> Self {
+		let by_name = rows.iter().map(|e| (e.name.clone(), e.clone())).collect();
+		Self { rows, by_name }
+	}
+
+	fn get(&self, name: &str) -> Option<&Entry> { self.by_name.get(name) }
+
+	fn is_empty(&self) -> bool { self.rows.is_empty() }
+
+	/// One row in or out, keeping name order — `.by-id/`'s way of growing by
+	/// a note instead of being rebuilt and re-sorted per event.
+	fn put(&mut self, entry: Entry) {
+		match self.rows.binary_search_by(|e| e.name.cmp(&entry.name)) {
+			Ok(at) => self.rows[at] = entry.clone(),
+			Err(at) => self.rows.insert(at, entry.clone()),
+		}
+		self.by_name.insert(entry.name.clone(), entry);
+	}
+
+	fn pull(&mut self, name: &str) -> Option<Entry> {
+		let gone = self.by_name.remove(name)?;
+		if let Ok(at) = self.rows.binary_search_by(|e| e.name.as_str().cmp(name)) {
+			self.rows.remove(at);
+		}
+		Some(gone)
+	}
+}
+
 /// A dirty write buffer over a note (or a zombie). Its bytes are text —
 /// valid UTF-8 up to, at most, a char half-written at the very end — and
 /// every splice keeps them so ([`stays_text`], D7).
@@ -118,9 +162,7 @@ pub struct World {
 	ino_id: HashMap<u64, Id>,
 	next_ino: u64,
 	/// ino → listing, for the root, `.by-id`, and every derived dir
-	dirs: HashMap<u64, Vec<Entry>>,
-	/// file ino → note
-	file_note: HashMap<u64, Id>,
+	dirs: HashMap<u64, Listing>,
 	/// derived-dir ino → note
 	dir_note: HashMap<u64, Id>,
 	/// file ino → how many directory entries reference it
@@ -146,8 +188,6 @@ pub struct World {
 	file_aliases: HashMap<u64, Id>,
 	grace: HashMap<(Dir, String), Grace>,
 	grace_dirs: HashSet<u64>,
-	/// The previous rebuild's canonical names, for the grace diff
-	last_names: HashMap<(Dir, String), (u64, bool)>,
 	/// The previous rebuild's stem per member, for the freeze
 	last_stems: HashMap<(Dir, Id), String>,
 	/// Names explicitly unlinked since the last rebuild: no grace for them
@@ -159,13 +199,20 @@ pub struct World {
 	pub quota: usize,
 	/// Where grace persists between sessions; `None` in tests
 	pub grace_path: Option<PathBuf>,
-}
 
-fn now() -> u64 {
-	SystemTime::now()
-		.duration_since(UNIX_EPOCH)
-		.map(|d| d.as_secs())
-		.unwrap_or(0)
+	// ── what the next rebuild has to look at ──────────────────────────
+	/// Listings a change since the last rebuild can have moved. Everything
+	/// else keeps the rows it already has: the projection is the same
+	/// function of the same inputs, so recomputing an untouched directory
+	/// can only produce what is already there (P1).
+	stale: HashSet<Dir>,
+	/// Notes whose `.by-id/` row has to be looked at again
+	stale_rows: HashSet<Id>,
+	/// Whether [`Self::rebuild`] recomputes every listing instead of the
+	/// stale ones — the shape it had before P1, kept as the oracle the
+	/// incremental one is judged against.
+	#[cfg(test)]
+	oracle: bool,
 }
 
 /// `trip.md` and `trip/` claim the same stem
@@ -264,28 +311,71 @@ impl World {
 	}
 
 	/// Recomputes the projection from the tree. Called after every tree
-	/// change; inode numbers and incumbency survive it.
+	/// change and after every wire event; inode numbers and incumbency
+	/// survive it.
+	///
+	/// Only the listings a change can have moved are recomputed (P1). What
+	/// stirred them is either the tree's own bookkeeping ([`Tree::take_stirred`]
+	/// — the notes whose row or whose child set moved) or one of this side's
+	/// own mutations, each of which says so through [`Self::stir`] /
+	/// [`Self::stale_dir`]. A ping that changes nothing therefore costs the
+	/// grace sweep and nothing else, where it used to walk every note twice
+	/// and re-scan the whole map once per parent.
 	pub fn rebuild(&mut self) {
-		let t = now();
-		self.grace.retain(|_, g| g.expires > t);
+		#[cfg(test)]
+		if self.oracle {
+			return self.rebuild_all();
+		}
+		let t = clock::now_secs();
+		self.expire_grace(t);
 
+		let stirred = self.tree.take_stirred();
+		for id in &stirred.ids {
+			self.stir(id);
+		}
+		if stirred.roots {
+			self.stale.insert(Dir::Root);
+		}
+		self.mint_inos(&stirred.ids);
+		self.refresh_rows();
+		// The mount root always has a listing, even an empty one: it is the
+		// one directory that exists before any note does
+		if !self.dirs.contains_key(&ROOT_INO) {
+			self.stale.insert(Dir::Root);
+		}
+
+		let stale = self.take_stale();
+		let mut graced = false;
+		for dir in stale {
+			graced |= self.reproject(&dir, t);
+		}
+		self.settle_grace(graced);
+	}
+
+	/// Every listing, from scratch — the shape [`Self::rebuild`] had before
+	/// P1. Kept as the oracle the incremental one is judged against: the two
+	/// must leave the world in the same state after any sequence of ops.
+	#[cfg(test)]
+	fn rebuild_all(&mut self) {
+		let t = clock::now_secs();
+		self.grace.retain(|_, g| g.expires > t);
 		for id in self.tree.ids().cloned().collect::<Vec<_>>() {
 			self.inos_of(&id);
 		}
-		self.dirs.clear();
-		self.file_note.clear();
+		self.tree.take_stirred();
+		self.stale.clear();
+		self.stale_rows.clear();
+
+		let was = std::mem::take(&mut self.dirs);
 		self.dir_note.clear();
 		self.nlink.clear();
+		let scratched = self.scratched_dirs();
 
 		// The mount root: `.by-id` + parentless notes
-		let roots: Vec<Id> = self.tree.roots().iter().map(|n| n.id.clone()).collect();
-		let mut root_entries = vec![Entry {
-			name: BY_ID_NAME.into(),
-			ino: BY_ID_INO,
-			is_dir: true,
-		}];
-		root_entries.extend(self.project(&Dir::Root, &roots));
-		self.dirs.insert(ROOT_INO, root_entries);
+		let roots = self.tree.root_ids();
+		let mut rows = vec![Self::by_id_row()];
+		rows.extend(self.project(&Dir::Root, &roots, &scratched));
+		self.dirs.insert(ROOT_INO, Listing::new(rows));
 
 		// Every derived dir: children (or a local inside) made it exist
 		let mut parents: HashSet<Id> = self
@@ -294,66 +384,279 @@ impl World {
 			.filter(|id| self.tree.has_children(id))
 			.cloned()
 			.collect();
-		for l in self.locals.values() {
-			if let Dir::Note(id) = &l.dir {
-				if self.tree.get(id).is_some() {
-					parents.insert(id.clone());
-				}
-			}
-		}
-		for id in parents {
-			let children: Vec<Id> = self
-				.tree
-				.children_of(&id)
+		parents.extend(
+			scratched
 				.iter()
-				.map(|n| n.id.clone())
-				.collect();
-			let entries = self.project(&Dir::Note(id.clone()), &children);
+				.filter(|id| self.tree.get(id).is_some())
+				.cloned(),
+		);
+		for id in parents {
+			let children = self.tree.child_ids(&id);
+			let rows = self.project(&Dir::Note(id.clone()), &children, &scratched);
 			let (_, dir_ino) = self.inos_of(&id);
-			self.dirs.insert(dir_ino, entries);
+			self.dirs.insert(dir_ino, Listing::new(rows));
 			self.dir_note.insert(dir_ino, id);
 		}
 
 		// `.by-id/`: the only place a filename is an id, and there it is
 		// the whole name
-		let mut by_id = Vec::with_capacity(self.tree.len());
+		let mut rows = Vec::with_capacity(self.tree.len());
 		for id in self.tree.ids().cloned().collect::<Vec<_>>() {
 			let (file_ino, _) = self.inos_of(&id);
-			by_id.push(Entry {
+			rows.push(Entry {
 				name: format!("{id}.md"),
 				ino: file_ino,
 				is_dir: false,
 			});
 			*self.nlink.entry(file_ino).or_default() += 1;
 		}
-		by_id.sort_by(|a, b| a.name.cmp(&b.name));
-		self.dirs.insert(BY_ID_INO, by_id);
+		rows.sort_by(|a, b| a.name.cmp(&b.name));
+		self.dirs.insert(BY_ID_INO, Listing::new(rows));
 
-		self.diff_into_grace();
+		// Yesterday's names, against today's, over every dir either knew
+		let inos: HashSet<u64> = was.keys().chain(self.dirs.keys()).copied().collect();
+		let mut graced = false;
+		for ino in inos {
+			let Some(dir) = self.dir_of_ino(ino) else {
+				continue; // `.by-id` names are ids; they never move
+			};
+			graced |= self.diff_into_grace(&dir, ino, was.get(&ino), t);
+		}
+		self.settle_grace(graced);
+	}
+
+	/// A grace name outlives its entry by a day, not by posterity. An expiry
+	/// frees a stem, so the listing that was reserving it is projected again.
+	fn expire_grace(&mut self, t: u64) {
+		let spent: Vec<(Dir, String)> = self
+			.grace
+			.iter()
+			.filter(|(_, g)| g.expires <= t)
+			.map(|(key, _)| key.clone())
+			.collect();
+		for key in spent {
+			self.grace.remove(&key);
+			self.stale.insert(key.0);
+		}
+	}
+
+	/// Everything a change to `id` can move: the listing it heads, the
+	/// listings its own row appears in, and its `.by-id/` row.
+	fn stir(&mut self, id: &Id) {
+		self.stale.insert(Dir::Note(id.clone()));
+		self.stale_rows.insert(id.clone());
+		if self.tree.get(id).is_none() {
+			// It left; the parents it left behind were stirred with it
+			return;
+		}
+		let parents: Vec<Id> = self.tree.parents_of(id).into_iter().cloned().collect();
+		if parents.is_empty() {
+			self.stale.insert(Dir::Root);
+		}
+		for p in parents {
+			self.stale.insert(Dir::Note(p));
+		}
+	}
+
+	/// One listing moved — and, when it is a note's derived dir, so did the
+	/// note's own row, which wears a `<stem>/` only while the dir exists.
+	fn stale_dir(&mut self, dir: &Dir) {
+		match dir {
+			Dir::Root => {
+				self.stale.insert(Dir::Root);
+			},
+			Dir::Note(id) => self.stir(&id.clone()),
+		}
+	}
+
+	/// The stale set, in a deterministic order — the projection doesn't care,
+	/// but a reproducible failure does.
+	fn take_stale(&mut self) -> Vec<Dir> {
+		let mut stale: Vec<Dir> = self.stale.drain().collect();
+		stale.sort_by(|a, b| match (a, b) {
+			(Dir::Root, Dir::Root) => std::cmp::Ordering::Equal,
+			(Dir::Root, _) => std::cmp::Ordering::Less,
+			(_, Dir::Root) => std::cmp::Ordering::Greater,
+			(Dir::Note(a), Dir::Note(b)) => a.cmp(b),
+		});
+		stale
+	}
+
+	/// Inodes for the notes that just arrived, in id order — the order the
+	/// full walk minted them in, so a note's numbers don't depend on which
+	/// event first mentioned it.
+	fn mint_inos(&mut self, stirred: &HashSet<Id>) {
+		let mut arriving: Vec<Id> = stirred
+			.iter()
+			.filter(|id| !self.inos.contains_key(*id) && self.tree.get(id).is_some())
+			.cloned()
+			.collect();
+		arriving.sort();
+		for id in arriving {
+			self.inos_of(&id);
+		}
+	}
+
+	/// Dirs this device has scratch or a draft inside — enough to make a
+	/// derived dir exist, and to reserve a stem in it.
+	fn scratched_dirs(&self) -> HashSet<Id> {
+		self
+			.locals
+			.values()
+			.filter_map(|l| match &l.dir {
+				Dir::Note(id) => Some(id.clone()),
+				Dir::Root => None,
+			})
+			.collect()
+	}
+
+	fn by_id_row() -> Entry {
+		Entry {
+			name: BY_ID_NAME.into(),
+			ino: BY_ID_INO,
+			is_dir: true,
+		}
+	}
+
+	/// `.by-id/`'s rows for the notes that moved: one row per note, named by
+	/// its id, so the row only ever appears, disappear or re-point at a new
+	/// file inode. The listing is never rebuilt and re-sorted per event.
+	fn refresh_rows(&mut self) {
+		let mut rows: Vec<Id> = self.stale_rows.drain().collect();
+		// In name order, so a first mount's thousands of rows land at the end
+		// of the vector instead of being shifted into the middle of it
+		rows.sort();
+		for id in rows {
+			let name = format!("{id}.md");
+			let want = self
+				.tree
+				.get(&id)
+				.and(self.inos.get(&id))
+				.map(|(file_ino, _)| *file_ino);
+			let held = self
+				.dirs
+				.get(&BY_ID_INO)
+				.and_then(|l| l.get(&name))
+				.map(|e| e.ino);
+			if want == held {
+				continue;
+			}
+			if held.is_some() {
+				if let Some(gone) = self.dirs.get_mut(&BY_ID_INO).and_then(|l| l.pull(&name)) {
+					self.uncount(gone.ino);
+				}
+			}
+			if let Some(file_ino) = want {
+				self.dirs.entry(BY_ID_INO).or_default().put(Entry {
+					name,
+					ino: file_ino,
+					is_dir: false,
+				});
+				*self.nlink.entry(file_ino).or_default() += 1;
+			}
+		}
+		// The root's own `.by-id` row exists from the first rebuild on
+		self.dirs.entry(BY_ID_INO).or_default();
+	}
+
+	/// One directory, projected again: out with the rows it had, in with the
+	/// rows it has, and yesterday's names diffed into grace. Whether any
+	/// grace name moved.
+	fn reproject(&mut self, dir: &Dir, t: u64) -> bool {
+		let scratched = self.scratched_dirs();
+		let (dir_ino, members, lives) = match dir {
+			Dir::Root => (ROOT_INO, self.tree.root_ids(), true),
+			Dir::Note(id) => {
+				let Some((_, dir_ino)) = self.inos.get(id).copied() else {
+					return false; // a note this mount never projected
+				};
+				let children = self.tree.child_ids(id);
+				// A derived dir appears with its first child (or this
+				// device's first local inside) and vanishes with the last
+				let lives =
+					self.tree.get(id).is_some() && (!children.is_empty() || scratched.contains(id));
+				(dir_ino, children, lives)
+			},
+		};
+
+		let was = self.dirs.remove(&dir_ino);
+		for e in was.iter().flat_map(|l| &l.rows) {
+			if !e.is_dir {
+				self.uncount(e.ino);
+			}
+		}
+		if lives {
+			let mut rows = match dir {
+				Dir::Root => vec![Self::by_id_row()],
+				Dir::Note(_) => vec![],
+			};
+			rows.extend(self.project(dir, &members, &scratched));
+			self.dirs.insert(dir_ino, Listing::new(rows));
+			if let Dir::Note(id) = dir {
+				self.dir_note.insert(dir_ino, id.clone());
+			}
+		} else {
+			self.dir_note.remove(&dir_ino);
+		}
+		self.diff_into_grace(dir, dir_ino, was.as_ref(), t)
+	}
+
+	/// One fewer directory entry pointing at a file inode. The count is the
+	/// `st_nlink` a `stat` answers, so it has to be gone, not zero, when the
+	/// last name is.
+	fn uncount(&mut self, ino: u64) {
+		if let Some(links) = self.nlink.get_mut(&ino) {
+			*links = links.saturating_sub(1);
+			if *links == 0 {
+				self.nlink.remove(&ino);
+			}
+		}
 	}
 
 	/// One directory's entries: `<stem>.md` always, `<stem>/` when the
 	/// note has children, plus this device's locals. Counts the file
 	/// links it adds.
-	fn project(&mut self, dir: &Dir, members: &[Id]) -> Vec<Entry> {
+	fn project(
+		&mut self,
+		dir: &Dir,
+		members: &[Id],
+		scratched: &HashSet<Id>,
+	) -> Vec<Entry> {
 		let named: Vec<(Id, String)> = members
 			.iter()
 			.filter_map(|id| self.tree.get(id).map(|n| (id.clone(), n.r#ref.clone())))
 			.collect();
 
 		// Names spoken for outside the listing: grace names, locals, and
-		// the frozen stems of open files
+		// the frozen stems of open files.
+		//
+		// `trip` and `trip.md` are one stem claim, so two reserved names can
+		// land on the same key — and these come out of hash maps, whose walk
+		// order is seeded per map. Taken in name order instead: a note always
+		// has its `<stem>.md`, and only sometimes the derived dir beside it,
+		// so the file name is the honest holder — and a mount doesn't resolve
+		// a clash differently because a map rehashed.
 		let mut reserved: HashMap<String, Id> = HashMap::new();
-		for ((d, name), g) in &self.grace {
-			if d == dir {
-				reserved.insert(stem_of(name).to_string(), g.id.clone());
-			}
+		let mut spoken: Vec<(&String, &Id)> = self
+			.grace
+			.iter()
+			.filter(|((d, _), _)| d == dir)
+			.map(|((_, name), g)| (name, &g.id))
+			.collect();
+		spoken.sort();
+		for (name, id) in spoken {
+			reserved.insert(stem_of(name).to_string(), id.clone());
 		}
-		for ((d, name), _) in &self.local_index {
-			if d == dir {
-				// A sentinel no note id can equal: locals reserve, never claim
-				reserved.insert(stem_of(name).to_string(), "\0local".into());
-			}
+		// A sentinel no note id can equal: locals reserve, never claim
+		let mut scratch: Vec<&String> = self
+			.local_index
+			.keys()
+			.filter(|(d, _)| d == dir)
+			.map(|(_, name)| name)
+			.collect();
+		scratch.sort();
+		for name in scratch {
+			reserved.insert(stem_of(name).to_string(), "\0local".into());
 		}
 		let mut frozen: Vec<(Id, String)> = Vec::new();
 		let mut free: Vec<(Id, String)> = Vec::new();
@@ -376,7 +679,6 @@ impl World {
 		let mut entries = Vec::with_capacity(assigned.len() * 2);
 		for (id, stem) in assigned {
 			let (file_ino, dir_ino) = self.inos_of(&id);
-			self.file_note.insert(file_ino, id.clone());
 			*self.nlink.entry(file_ino).or_default() += 1;
 			self
 				.last_stems
@@ -386,9 +688,7 @@ impl World {
 				ino: file_ino,
 				is_dir: false,
 			});
-			if self.tree.has_children(&id)
-				|| self.locals.values().any(|l| l.dir == Dir::Note(id.clone()))
-			{
+			if self.tree.has_children(&id) || scratched.contains(&id) {
 				entries.push(Entry {
 					name: stem,
 					ino: dir_ino,
@@ -411,34 +711,41 @@ impl World {
 	}
 
 	/// Yesterday's names that today's listing dropped become grace names —
-	/// resolvable, not listed — unless an unlink said otherwise.
-	fn diff_into_grace(&mut self) {
-		let mut current: HashMap<(Dir, String), (u64, bool)> = HashMap::new();
-		for (dir_ino, entries) in &self.dirs {
-			let Some(dir) = self.dir_of_ino(*dir_ino) else {
-				continue; // `.by-id` names are ids; they never move
-			};
-			for e in entries {
-				current.insert((dir.clone(), e.name.clone()), (e.ino, e.is_dir));
-			}
-		}
-		let t = now();
+	/// resolvable, not listed — unless an unlink said otherwise. Whether any
+	/// of them moved.
+	fn diff_into_grace(
+		&mut self,
+		dir: &Dir,
+		dir_ino: u64,
+		was: Option<&Listing>,
+		t: u64,
+	) -> bool {
 		let mut changed = false;
-		for (key, (ino, is_dir)) in &self.last_names {
-			if self.suppress_grace.contains(key) {
+		let yesterday: Vec<Entry> = was.map(|l| l.rows.clone()).unwrap_or_default();
+		for e in &yesterday {
+			let key = (dir.clone(), e.name.clone());
+			if self.suppress_grace.contains(&key) {
 				continue;
 			}
-			match current.get(key) {
-				Some((now_ino, _)) if now_ino == ino => {},
+			match self.dirs.get(&dir_ino).and_then(|l| l.get(&e.name)) {
+				// A name today's listing still has is not a leftover — not even
+				// when it means somebody else now. `lookup` reads the listing
+				// first, so a grace name under a listed one could never resolve;
+				// all it did was reserve the stem, which suffixed the note
+				// holding it on the *next* rebuild, which graced the name back
+				// to the first note, which un-suffixed it… a full rebuild that
+				// never reached a fixed point, and a stem that flipped on every
+				// wire event. Found by P1's equivalence test.
+				Some(_) => {},
 				// The name moved out from under an open editor's feet;
 				// locals never grace — scratch is this device's business
-				_ if self.locals.contains_key(ino) => {},
-				_ => {
-					if let Some(id) = self.ino_id.get(ino) {
-						self.grace.insert(key.clone(), Grace {
+				None if self.locals.contains_key(&e.ino) => {},
+				None => {
+					if let Some(id) = self.ino_id.get(&e.ino) {
+						self.grace.insert(key, Grace {
 							id: id.clone(),
-							ino: *ino,
-							is_dir: *is_dir,
+							ino: e.ino,
+							is_dir: e.is_dir,
 							expires: t + GRACE_TTL,
 						});
 						changed = true;
@@ -446,15 +753,35 @@ impl World {
 				},
 			}
 		}
-		// A name reclaimed by its own note is simply canonical again
-		let before = self.grace.len();
-		self
-			.grace
-			.retain(|key, g| current.get(key).map(|(ino, _)| *ino) != Some(g.ino));
-		changed |= self.grace.len() != before;
+		// A name reclaimed by its own note is simply canonical again. Asked of
+		// today's rows rather than of every grace name there is: a resync
+		// makes many listings stale at once, and grace outlives a day of them.
+		let reclaimed: Vec<(Dir, String)> = self
+			.dirs
+			.get(&dir_ino)
+			.map(|l| l.rows.as_slice())
+			.unwrap_or_default()
+			.iter()
+			.filter(|e| {
+				self
+					.grace
+					.get(&(dir.clone(), e.name.clone()))
+					.is_some_and(|g| g.ino == e.ino)
+			})
+			.map(|e| (dir.clone(), e.name.clone()))
+			.collect();
+		for key in reclaimed {
+			self.grace.remove(&key);
+			changed = true;
+		}
+		changed
+	}
 
+	/// What every rebuild ends with: the unlinks it consumed are spent, the
+	/// grace dirs are whatever grace holds, and a grace name that moved is
+	/// written down.
+	fn settle_grace(&mut self, changed: bool) {
 		self.suppress_grace.clear();
-		self.last_names = current;
 		self.grace_dirs = self
 			.grace
 			.values()
@@ -510,15 +837,13 @@ impl World {
 	// ── what the syscalls ask ──────────────────────────────────────────
 
 	pub fn entries(&self, dir_ino: u64) -> Option<&[Entry]> {
-		self.dirs.get(&dir_ino).map(Vec::as_slice)
+		self.dirs.get(&dir_ino).map(|l| l.rows.as_slice())
 	}
 
 	pub fn lookup(&self, dir_ino: u64, name: &str) -> Option<Entry> {
-		if let Some(e) = self
-			.dirs
-			.get(&dir_ino)
-			.and_then(|v| v.iter().find(|e| e.name == name))
-		{
+		// By name, not by walking the listing: `.by-id/` is one row per note
+		// and a path walk asks per component (P4)
+		if let Some(e) = self.dirs.get(&dir_ino).and_then(|l| l.get(name)) {
 			return Some(e.clone());
 		}
 		let dir = self.dir_of_ino(dir_ino)?;
@@ -531,7 +856,7 @@ impl World {
 			});
 		}
 		let g = self.grace.get(&key)?;
-		(g.expires > now()).then(|| Entry {
+		(g.expires > clock::now_secs()).then(|| Entry {
 			name: name.into(),
 			ino: g.ino,
 			is_dir: g.is_dir,
@@ -543,16 +868,18 @@ impl World {
 		self.tree.get(self.id_of_file_ino(ino)?)
 	}
 
+	/// A `file ino → note` map used to be kept beside this, rebuilt from the
+	/// listings on every event. It said nothing the two maps below don't: an
+	/// inode a listing shows as a note file is that note's *current* file
+	/// inode, which is exactly what the reverse map plus the pair says — and
+	/// it said it *later*, since a remap re-points `ino_id` at once and the
+	/// listing map only caught up on the next rebuild.
 	fn id_of_file_ino(&self, ino: u64) -> Option<&Id> {
-		self
-			.file_note
-			.get(&ino)
-			.or_else(|| self.file_aliases.get(&ino))
-			.or_else(|| {
-				// Grace-resolved or freshly unlisted: the reverse map still knows
-				let id = self.ino_id.get(&ino)?;
-				(self.inos.get(id)?.0 == ino).then_some(id)
-			})
+		self.file_aliases.get(&ino).or_else(|| {
+			// Grace-resolved or freshly unlisted: the reverse map still knows
+			let id = self.ino_id.get(&ino)?;
+			(self.inos.get(id)?.0 == ino).then_some(id)
+		})
 	}
 
 	/// The note behind a *derived dir* inode
@@ -674,9 +1001,12 @@ impl World {
 			dir: dir.clone(),
 			name: name.to_string(),
 			data,
-			mtime: now(),
+			mtime: clock::now_secs(),
 		});
-		self.local_index.insert((dir, name.to_string()), ino);
+		self
+			.local_index
+			.insert((dir.clone(), name.to_string()), ino);
+		self.stale_dir(&dir);
 		self.rebuild();
 		Ok(ino)
 	}
@@ -749,7 +1079,7 @@ impl World {
 			b.dirty = true;
 		}
 		if let Some(l) = self.locals.get_mut(&ino) {
-			l.mtime = now();
+			l.mtime = clock::now_secs();
 		}
 	}
 
@@ -803,18 +1133,30 @@ impl World {
 		}
 		let half_written = text.len() < local.data.len();
 		let value = text.to_owned();
-		// Created under a parent: the dir rides line 1
+		// Created under a parent: the dir rides line 1. An id line 1 can't
+		// name — a node answer that isn't a proquint — leaves the draft
+		// parentless instead of taking the mount down with it: this was the
+		// one way the parse below could fail, and it failed on the FUSE
+		// thread, where a panic strands the kernel's mount.
 		let value = match &local.dir {
-			Dir::Note(pid) => title::add_parent(&value, pid).unwrap_or(value),
+			Dir::Note(pid) => match title::add_parent(&value, pid) {
+				Some(parented) if title::parse(&parented).is_some() => parented,
+				_ => value,
+			},
 			Dir::Root => value,
 		};
-		let l1 = title::parse(&value).expect("it parsed before the parent rode in");
+		let Some(l1) = title::parse(&value) else {
+			debug_assert!(false, "it parsed before the parent rode in");
+			log::error!("a draft that parsed stopped parsing; it stays a draft");
+			return vec![];
+		};
 		// Ids are never minted from filenames — always fresh
 		let id = client::proto::mint_op();
 		let local = self.locals.remove(&ino).expect("checked above");
 		self
 			.local_index
 			.remove(&(local.dir.clone(), local.name.clone()));
+		self.stale_dir(&local.dir);
 
 		// The draft's inode becomes the note's file inode: the fd survives
 		let dir_ino = self.alloc_ino();
@@ -827,7 +1169,7 @@ impl World {
 			stem_of(&local.name).to_string(),
 		);
 
-		let t = now();
+		let t = clock::now_secs();
 		self.tree.upsert(Note {
 			id: id.clone(),
 			title: l1.title.clone(),
@@ -889,7 +1231,7 @@ impl World {
 				},
 			}
 			n.value = value.clone();
-			n.modified = now();
+			n.modified = clock::now_secs();
 			// Chain the base: when this write lands, fnv1a(value) is what
 			// the owner will hold, and what the *next* save is made against
 			n.value_hash = Some(fnv1a(&value).to_string());
@@ -923,6 +1265,25 @@ impl World {
 		true
 	}
 
+	/// The owner's whole note, as a view answered it. Whether it was taken.
+	///
+	/// The check and the take are **one** operation, and that is the whole
+	/// point of the method existing (R9). The syncer used to ask `is_dirty`,
+	/// make two awaited round trips, and upsert what came back: a save
+	/// committed inside that window had its note overwritten with the
+	/// owner's older version, and the *next* save then rode the restored
+	/// older hash as its base — which the owner answers by keeping both, so
+	/// a save that was never in danger came back as a conflict fork. The
+	/// value-ping path ([`Self::apply_owner_value`]) always re-checked under
+	/// the one lock; this is that shape, for the caller that couldn't.
+	pub fn apply_owner_note(&mut self, note: Note) -> bool {
+		if self.is_dirty(&note.id) {
+			return false;
+		}
+		self.tree.upsert(note);
+		true
+	}
+
 	/// Last close: commit what's dirty, then let the frozen name flip
 	pub fn release(&mut self, ino: u64) -> Vec<Action> {
 		let actions = self.commit(ino);
@@ -938,6 +1299,11 @@ impl World {
 			self.handles.remove(&ino);
 			self.zombies.remove(&ino);
 			self.drop_buffer(ino);
+			// The freeze is off: a name a wire retitle moved while the editor
+			// held the file can flip now, so the listings it sits in move
+			if let Some(id) = self.id_of_file_ino(ino).cloned() {
+				self.stir(&id);
+			}
 			self.rebuild();
 		}
 		actions
@@ -956,7 +1322,8 @@ impl World {
 
 		// Scratch and drafts die quietly — nothing ever rode the journal
 		if let Some(local) = self.locals.remove(&entry.ino) {
-			self.local_index.remove(&(local.dir, local.name));
+			self.local_index.remove(&(local.dir.clone(), local.name));
+			self.stale_dir(&local.dir);
 			self.rebuild();
 			return Ok(vec![]);
 		}
@@ -964,7 +1331,7 @@ impl World {
 		if !self
 			.dirs
 			.get(&dir_ino)
-			.is_some_and(|v| v.iter().any(|e| e.name == name))
+			.is_some_and(|l| l.get(name).is_some())
 		{
 			self.grace.remove(&key);
 			self.save_grace();
@@ -972,8 +1339,7 @@ impl World {
 		}
 
 		let id = self
-			.file_note
-			.get(&entry.ino)
+			.id_of_file_ino(entry.ino)
 			.cloned()
 			.ok_or(libc::ENOENT)?;
 		match dir {
@@ -1013,9 +1379,17 @@ impl World {
 		if entry.ino == BY_ID_INO || entry.ino == ROOT_INO {
 			return Err(libc::EPERM);
 		}
-		match self.dirs.get(&entry.ino) {
-			Some(entries) if !entries.is_empty() => Err(libc::ENOTEMPTY),
-			_ => {
+		// Spent means nothing inside resolves — grace children included. A
+		// grace dir isn't listed at all, so looking only at the listing said
+		// "empty" and left its children resolvable through a directory the
+		// kernel had been told was gone. Unlink them (or wait out the day)
+		// and the rmdir goes through.
+		let inside = self.dir_of_ino(entry.ino);
+		let holds = self.dirs.get(&entry.ino).is_some_and(|l| !l.is_empty())
+			|| inside.is_some_and(|d| self.grace.keys().any(|(gd, _)| *gd == d));
+		match holds {
+			true => Err(libc::ENOTEMPTY),
+			false => {
 				let dir = self.dir_of_ino(dir_ino).ok_or(libc::ENOTDIR)?;
 				self.grace.remove(&(dir, name.to_string()));
 				self.save_grace();
@@ -1056,7 +1430,7 @@ impl World {
 			Some(_) => return Err(libc::EPERM),
 			None => {},
 		}
-		let id = self.file_note.get(&src.ino).cloned().ok_or(libc::ENOENT)?;
+		let id = self.id_of_file_ino(src.ino).cloned().ok_or(libc::ENOENT)?;
 		let mut value = self.tree.get(&id).ok_or(libc::ENOENT)?.value.clone();
 		// A new name is a title edit, written into the text
 		if stem_of(newname) != stem_of(name) {
@@ -1106,6 +1480,7 @@ impl World {
 				let local = self.locals.remove(&ino).ok_or(libc::ENOENT)?;
 				let old_key = (local.dir, local.name);
 				self.local_index.remove(&old_key);
+				self.stale_dir(&old_key.0.clone());
 				// Scratch never graces — the tmp name died by the user's own hand
 				self.suppress_grace.insert(old_key);
 				let (old_file, dir_ino) = self.inos.get(&id).copied().ok_or(libc::ENOENT)?;
@@ -1129,7 +1504,10 @@ impl World {
 			}
 			// Onto another local: replace it
 			if let Some(t_local) = self.locals.remove(&t.ino) {
-				self.local_index.remove(&(t_local.dir, t_local.name));
+				self
+					.local_index
+					.remove(&(t_local.dir.clone(), t_local.name));
+				self.stale_dir(&t_local.dir);
 				self.handles.remove(&t.ino);
 			}
 		}
@@ -1138,7 +1516,11 @@ impl World {
 		local.dir = tdir.clone();
 		local.name = newname.to_string();
 		self.local_index.remove(&old_key);
-		self.local_index.insert((tdir, newname.to_string()), ino);
+		self
+			.local_index
+			.insert((tdir.clone(), newname.to_string()), ino);
+		self.stale_dir(&old_key.0);
+		self.stale_dir(&tdir);
 		self.rebuild();
 		// A draft with a parsing title births on arrival — the rename *is*
 		// the save gesture
@@ -1212,6 +1594,10 @@ impl World {
 
 	// ── grace persistence ─────────────────────────────────────────────
 
+	/// Every grace name, written down whole. Through [`atomic::write`] (R24):
+	/// this was a plain `fs::write`, so a crash mid-write left the one file
+	/// that is supposed to survive a crash torn — and a torn one parses as
+	/// nothing, which is every open editor's name gone at once.
 	fn save_grace(&self) {
 		let Some(path) = &self.grace_path else {
 			return;
@@ -1228,7 +1614,9 @@ impl World {
 			})
 			.collect();
 		if let Ok(json) = serde_json::to_string(&rows) {
-			std::fs::write(path, json).ok();
+			if let Err(err) = atomic::write(path, json.as_bytes()) {
+				log::warn!("Couldn't write the leftover names down ({err}).");
+			}
 		}
 	}
 
@@ -1239,7 +1627,7 @@ impl World {
 			.ok()
 			.and_then(|v| serde_json::from_str::<Vec<GraceRow>>(&v).ok())
 		{
-			let t = now();
+			let t = clock::now_secs();
 			for GraceRow(dir, name, mut g) in rows {
 				if g.expires <= t {
 					continue;
@@ -1251,6 +1639,9 @@ impl World {
 				};
 				let (file_ino, dir_ino) = self.inos_of(&g.id);
 				g.ino = if g.is_dir { dir_ino } else { file_ino };
+				// A loaded name reserves a stem, so its listing is projected
+				// again before anything is served from it
+				self.stale.insert(dir.clone());
 				self.grace.insert((dir, name), g);
 			}
 			self.grace_dirs = self
@@ -1273,6 +1664,8 @@ impl World {
 
 #[cfg(test)]
 mod tests {
+	use std::sync::{Arc, Mutex};
+
 	use super::*;
 
 	fn note(id: &str, r#ref: &str, parents: &[&str]) -> Note {
@@ -1995,5 +2388,483 @@ mod tests {
 		};
 		assert_eq!(value, "# Trip\n€\n");
 		assert_eq!(w.note_of_file(ino).unwrap().value, "# Trip\n€\n");
+	}
+
+	// ── R9: the syncer's window ────────────────────────────────────────
+
+	/// R9: `refresh` looked at `is_dirty`, made **two awaited round trips**,
+	/// and upserted what came back. A save committed inside that window got
+	/// its note replaced with the owner's older version — and the *next* save
+	/// then rode the restored older hash as its base, which the owner answers
+	/// by keeping both: a conflict fork out of nothing.
+	///
+	/// The interleave, driven for real: the syncer thread looks (nothing is
+	/// dirty), its asks go out, the save lands, and only then does the answer
+	/// come back.
+	#[test]
+	fn a_save_committed_mid_refresh_isnt_clobbered_by_the_answer() {
+		use std::sync::mpsc::sync_channel;
+
+		let w = Arc::new(Mutex::new(world(&[note("aaaaa", "trip", &[])])));
+		let ino = w.lock().unwrap().lookup(ROOT_INO, "trip.md").unwrap().ino;
+		let (asked, hear_asked) = sync_channel::<()>(0);
+		let (saved, hear_saved) = sync_channel::<()>(0);
+
+		let syncer = {
+			let w = Arc::clone(&w);
+			std::thread::spawn(move || {
+				// The look R9 trusted for the rest of the round trip
+				assert!(!w.lock().unwrap().is_dirty("aaaaa"));
+				asked.send(()).unwrap();
+				// …the two round trips, with the save landing inside them
+				hear_saved.recv().unwrap();
+				let mut older = note("aaaaa", "trip", &[]);
+				older.value = "# trip\n\nthe owner's older text\n".into();
+				w.lock().unwrap().apply_owner_note(older)
+			})
+		};
+
+		hear_asked.recv().unwrap();
+		let mine = "# trip\n\nthe save that raced it\n";
+		{
+			let mut w = w.lock().unwrap();
+			w.open_file(ino);
+			w.write(ino, 0, mine.as_bytes()).unwrap();
+			assert_eq!(w.commit(ino).len(), 1, "the save is queued");
+		}
+		saved.send(()).unwrap();
+		assert!(!syncer.join().unwrap(), "the answer it raced must not land");
+
+		let w = w.lock().unwrap();
+		let note = w.note_of_file(ino).unwrap();
+		assert_eq!(note.value, mine, "the save stands");
+		assert_eq!(
+			note.value_hash.as_deref(),
+			Some(fnv1a(mine).to_string().as_str()),
+			"and the next save's base is its own hash, not a restored older one"
+		);
+	}
+
+	/// The other half of the same promise: an owner view *does* land once the
+	/// save has been answered for.
+	#[test]
+	fn an_owner_view_lands_the_moment_nothing_local_is_ahead() {
+		let mut w = world(&[note("aaaaa", "trip", &[])]);
+		let ino = w.lookup(ROOT_INO, "trip.md").unwrap().ino;
+		w.write(ino, 0, b"# trip\n\nmine\n").unwrap();
+		w.commit(ino);
+
+		let mut theirs = note("aaaaa", "cabin", &[]);
+		theirs.value = "# cabin\n\ntheirs\n".into();
+		assert!(!w.apply_owner_note(theirs.clone()), "not while it's dirty");
+		w.clear_dirty(&["aaaaa".to_string()]);
+		assert!(w.apply_owner_note(theirs), "the owner answered");
+		w.rebuild();
+		assert_eq!(names(&w, ROOT_INO), [".by-id", "cabin.md"]);
+		assert_eq!(w.note_of_file(ino).unwrap().value, "# cabin\n\ntheirs\n");
+	}
+
+	// ── the low findings, pinned ───────────────────────────────────────
+
+	/// `rmdir` on a grace dir looked only at the listing — and a grace dir
+	/// isn't listed, so it always read "empty" and left its grace children
+	/// resolvable through a directory the kernel had been told was gone.
+	#[test]
+	fn rmdir_sees_the_grace_children_a_listing_doesnt_show() {
+		let mut w = world(&[
+			note("aaaaa", "groceries", &[]),
+			note("bbbbb", "trip", &["aaaaa"]),
+		]);
+		let dir = w.lookup(ROOT_INO, "groceries").unwrap().ino;
+		// The parent dies remotely; the child is reparented nowhere
+		w.tree.remove("aaaaa");
+		w.tree.upsert(note("bbbbb", "trip", &[]));
+		w.rebuild();
+		assert!(w.lookup(dir, "trip.md").is_some(), "still inside");
+		assert_eq!(
+			w.rmdir(ROOT_INO, "groceries"),
+			Err(libc::ENOTEMPTY),
+			"something in it still resolves"
+		);
+		// Empty it the way a program would, and it goes
+		w.unlink(dir, "trip.md").unwrap();
+		assert!(w.lookup(dir, "trip.md").is_none());
+		assert_eq!(w.rmdir(ROOT_INO, "groceries"), Ok(()));
+		assert!(w.lookup(ROOT_INO, "groceries").is_none());
+	}
+
+	/// A note id line 1 can't name — a hostile or broken node answer — used
+	/// to take the mount down: the parented value stopped parsing and the
+	/// birth's `expect` fired on the FUSE thread, which strands the kernel's
+	/// mount. The draft is born parentless now.
+	#[test]
+	fn a_birth_under_an_id_line_1_cant_name_still_births() {
+		let mut w = World::new();
+		w.tree.upsert(note("not a proquint!", "hostile", &[]));
+		w.tree.upsert(note("bbbbb", "kid", &["not a proquint!"]));
+		w.rebuild();
+		let dir = w.lookup(ROOT_INO, "hostile").unwrap();
+		assert!(dir.is_dir);
+
+		let ino = w.create(dir.ino, "hello.md", false).unwrap();
+		w.write(ino, 0, b"# Hello\n").unwrap();
+		let actions = w.commit(ino);
+		assert_eq!(actions.len(), 1, "it was born, not panicked over");
+		let Action::Write { value, .. } = &actions[0] else {
+			panic!("a birth is a write")
+		};
+		assert_eq!(value, "# Hello\n", "no unnameable parent rode line 1");
+		assert!(
+			names(&w, ROOT_INO).contains(&"hello.md"),
+			"and it surfaces at the root instead"
+		);
+	}
+
+	/// D7's one uncovered splice: a **shrink** never asks `stays_text` —
+	/// `O_TRUNC` over a full queue must still open — so it is the one that
+	/// can cut a char in half. That leaves exactly the state the invariant
+	/// allows: the save takes the text before it, and the write that finishes
+	/// the char lands it whole.
+	#[test]
+	fn a_shrink_that_cuts_a_char_in_half_still_saves() {
+		let mut w = world(&[note("aaaaa", "trip", &[])]);
+		let ino = w.lookup(ROOT_INO, "trip.md").unwrap().ino;
+		w.open_file(ino);
+		w.truncate(ino, 0).unwrap();
+		let whole = "# trip\n\né".as_bytes();
+		w.write(ino, 0, whole).unwrap();
+		// One byte off the end: é is two bytes, so this halves it
+		w.truncate(ino, whole.len() as u64 - 1).unwrap();
+		assert_eq!(w.read_bytes(ino).unwrap(), &whole[..whole.len() - 1]);
+
+		let actions = w.commit(ino);
+		let Action::Write { value, .. } = &actions[0] else {
+			panic!()
+		};
+		assert_eq!(value, "# trip\n\n", "the text before the half-written char");
+		// …and the write that finishes it is let through
+		assert_eq!(
+			w.write(ino, whole.len() as u64 - 1, &whole[whole.len() - 1..]),
+			Ok(1)
+		);
+		let actions = w.commit(ino);
+		let Action::Write { value, .. } = &actions[0] else {
+			panic!()
+		};
+		assert_eq!(value, "# trip\n\né");
+	}
+
+	// ── P1: the incremental rebuild against the full one ───────────────
+
+	/// Every note this device holds a draft or scratch file for
+	fn locals_dump(w: &World) -> Vec<String> {
+		let mut out: Vec<String> = w
+			.locals
+			.values()
+			.map(|l| format!("{:?} {} {} {}", l.dir, l.name, l.ino, l.data.len()))
+			.collect();
+		out.sort();
+		out
+	}
+
+	/// The whole projection, canonically — what a rebuild is *for*. Grace
+	/// `expires` is left out: the two worlds ask the clock a moment apart.
+	fn projection(w: &World) -> String {
+		let mut out = String::new();
+		let mut dirs: Vec<u64> = w.dirs.keys().copied().collect();
+		dirs.sort();
+		for ino in dirs {
+			let l = &w.dirs[&ino];
+			out += &format!("dir {ino}\n");
+			for e in &l.rows {
+				out += &format!("  {} {} {}\n", e.name, e.ino, e.is_dir);
+			}
+			// The name map and the rows are the same listing, twice
+			assert_eq!(l.by_name.len(), l.rows.len(), "dir {ino}: rows vs by_name");
+			for e in &l.rows {
+				assert_eq!(l.get(&e.name), Some(e), "dir {ino}: {} by name", e.name);
+			}
+		}
+		let mut links: Vec<(u64, u32)> = w.nlink.iter().map(|(k, v)| (*k, *v)).collect();
+		links.sort();
+		out += &format!("nlink {links:?}\n");
+		let mut dir_note: Vec<(u64, &Id)> = w.dir_note.iter().map(|(k, v)| (*k, v)).collect();
+		dir_note.sort();
+		out += &format!("dir_note {dir_note:?}\n");
+		let mut grace: Vec<String> = w
+			.grace
+			.iter()
+			.map(|((d, n), g)| format!("{d:?}/{n} -> {} {} {}", g.id, g.ino, g.is_dir))
+			.collect();
+		grace.sort();
+		out += &format!("grace {grace:?}\n");
+		let mut gdirs: Vec<u64> = w.grace_dirs.iter().copied().collect();
+		gdirs.sort();
+		out += &format!("grace_dirs {gdirs:?}\n");
+		let mut stems: Vec<String> = w
+			.last_stems
+			.iter()
+			.map(|((d, id), s)| format!("{d:?}/{id} -> {s}"))
+			.collect();
+		stems.sort();
+		out += &format!("last_stems {stems:?}\n");
+		let mut inos: Vec<(&Id, (u64, u64))> = w.inos.iter().map(|(k, v)| (k, *v)).collect();
+		inos.sort();
+		out += &format!("inos {inos:?}\nnext_ino {}\n", w.next_ino);
+		out += &format!("locals {:?}\n", locals_dump(w));
+		let mut dirty: Vec<&Id> = w.dirty.iter().collect();
+		dirty.sort();
+		out += &format!("dirty {dirty:?}\n");
+		out
+	}
+
+	/// A world that recomputes every listing on every rebuild — the shape
+	/// before P1, and the oracle for the shape after it.
+	fn oracle_world() -> World {
+		let mut w = World::new();
+		w.oracle = true;
+		w
+	}
+
+	/// P1: `rebuild` recomputes only the listings a change can have moved.
+	/// The bug that would live here is a listing left stale — invisible until
+	/// somebody's file is missing — so the incremental rebuild is judged
+	/// against the full one it replaced, op for op, over a few thousand
+	/// random ops. Seeded, so a failure reproduces.
+	#[test]
+	fn the_incremental_rebuild_lands_where_the_full_one_does() {
+		let ids = ["aaaaa", "bbbbb", "ccccc", "ddddd", "eeeee"];
+		let refs = ["trip", "trip", "groceries", "", "cabin"];
+		let mut fast = World::new();
+		let mut whole = oracle_world();
+		let mut seed: u64 = 0x1234_5678_9abc_def0;
+		let mut next = || {
+			seed ^= seed << 13;
+			seed ^= seed >> 7;
+			seed ^= seed << 17;
+			seed
+		};
+		let mut done = 0;
+		// What each step did, so a failure names the sequence that caused it
+		let mut log: Vec<String> = Vec::new();
+		for step in 0..3000u32 {
+			let pick = (next() % ids.len() as u64) as usize;
+			let id = ids[pick];
+			match next() % 13 {
+				// A note arrives (or is retitled, or reparented) on the wire
+				0..=3 => {
+					let bits = next();
+					let parents: Vec<&str> = ids
+						.iter()
+						.enumerate()
+						.filter(|(i, _)| *i != pick && bits >> i & 1 == 1)
+						.map(|(_, p)| *p)
+						.collect();
+					let r#ref = refs[(next() % refs.len() as u64) as usize];
+					let mut n = note(id, r#ref, &parents);
+					n.created = next() % 3;
+					n.value = format!("# {} -> {}\n", r#ref, parents.join(", "));
+					log.push(format!(
+						"{step} upsert {id} ref={:?} parents={parents:?} created={}",
+						n.r#ref, n.created
+					));
+					fast.tree.upsert(n.clone());
+					whole.tree.upsert(n);
+				},
+				// …or leaves it
+				4 => {
+					log.push(format!("{step} remove {id}"));
+					fast.tree.remove(id);
+					whole.tree.remove(id);
+				},
+				// A ping that changes nothing at all
+				5 => {},
+				// A draft or a scratch file appears somewhere
+				6 | 7 => {
+					let mut dirs: Vec<u64> = fast.dirs.keys().copied().collect();
+					// Sorted: a map's walk order is seeded per map, and this run
+					// has to be the same run every time
+					dirs.sort();
+					let at = dirs[(next() % dirs.len() as u64) as usize];
+					let name = match next() % 3 {
+						0 => format!("draft{}.md", next() % 3),
+						1 => format!(".swp{}", next() % 3),
+						_ => format!("{}.md.tmp", refs[pick]),
+					};
+					let trunc = next() % 2 == 0;
+					log.push(format!("{step} create {at}/{name} trunc={trunc}"));
+					let a = fast.create(at, &name, trunc);
+					let b = whole.create(at, &name, trunc);
+					assert_eq!(a.is_ok(), b.is_ok(), "create, step {step}");
+				},
+				// A name goes away by hand
+				8 => {
+					let mut dirs: Vec<u64> = fast.dirs.keys().copied().collect();
+					// Sorted: a map's walk order is seeded per map, and this run
+					// has to be the same run every time
+					dirs.sort();
+					let at = dirs[(next() % dirs.len() as u64) as usize];
+					let rows: Vec<String> = fast
+						.entries(at)
+						.unwrap_or_default()
+						.iter()
+						.map(|e| e.name.clone())
+						.collect();
+					if let Some(name) = rows.get((next() % rows.len().max(1) as u64) as usize) {
+						log.push(format!("{step} unlink {at}/{name}"));
+						let a = fast.unlink(at, name);
+						let b = whole.unlink(at, name);
+						assert_eq!(a.is_ok(), b.is_ok(), "unlink {name}, step {step}");
+					}
+				},
+				// A file is opened, written, saved, closed
+				9 | 10 => {
+					let Some(e) = fast.lookup(ROOT_INO, ".by-id") else {
+						continue;
+					};
+					let rows: Vec<u64> = fast
+						.entries(e.ino)
+						.unwrap_or_default()
+						.iter()
+						.map(|e| e.ino)
+						.collect();
+					if rows.is_empty() {
+						continue;
+					}
+					let ino = rows[(next() % rows.len() as u64) as usize];
+					log.push(format!("{step} save ino={ino}"));
+					fast.open_file(ino);
+					whole.open_file(ino);
+					let text = format!("# {} \n\nstep {step}\n", refs[pick]);
+					let a = fast.write(ino, 0, text.as_bytes());
+					let b = whole.write(ino, 0, text.as_bytes());
+					assert_eq!(a, b, "write, step {step}");
+					assert_eq!(
+						fast.commit(ino).len(),
+						whole.commit(ino).len(),
+						"commit, step {step}"
+					);
+					fast.release(ino);
+					whole.release(ino);
+				},
+				// A file is renamed (a title edit) or moved (a reparent)
+				11 => {
+					let mut dirs: Vec<u64> = fast.dirs.keys().copied().collect();
+					// Sorted: a map's walk order is seeded per map, and this run
+					// has to be the same run every time
+					dirs.sort();
+					let from = dirs[(next() % dirs.len() as u64) as usize];
+					let to = dirs[(next() % dirs.len() as u64) as usize];
+					// Note files only: a draft renamed onto a fresh `.md` births,
+					// and a birth mints a *random* id, which the two worlds would
+					// draw differently. Births have their own tests.
+					let rows: Vec<String> = fast
+						.entries(from)
+						.unwrap_or_default()
+						.iter()
+						.filter(|e| !e.is_dir && fast.note_of_file(e.ino).is_some())
+						.map(|e| e.name.clone())
+						.collect();
+					if let Some(name) = rows.get((next() % rows.len().max(1) as u64) as usize) {
+						let newname = format!("{}.md", refs[(next() % refs.len() as u64) as usize]);
+						log.push(format!("{step} rename {from}/{name} -> {to}/{newname}"));
+						let a = fast.rename(from, name, to, &newname);
+						let b = whole.rename(from, name, to, &newname);
+						assert_eq!(a.is_ok(), b.is_ok(), "rename {name}, step {step}");
+					}
+				},
+				// The owner answered
+				_ => {
+					log.push(format!("{step} cleared {id}"));
+					fast.clear_dirty(&[id.to_string()]);
+					whole.clear_dirty(&[id.to_string()]);
+				},
+			}
+			fast.rebuild();
+			whole.rebuild();
+			done += 1;
+			let (a, b) = (projection(&fast), projection(&whole));
+			if a != b {
+				let tail: Vec<&String> = log.iter().rev().take(10).collect();
+				for (line, (x, y)) in a.lines().zip(b.lines()).enumerate() {
+					assert_eq!(
+						x, y,
+						"line {line} at step {step}, last ops (newest first): {tail:#?}"
+					);
+				}
+				panic!(
+					"step {step}: {} lines vs {}, last ops: {tail:#?}",
+					a.lines().count(),
+					b.lines().count()
+				);
+			}
+		}
+		assert!(done > 2900, "only {done} steps compared");
+		assert!(log.len() > 2000, "only {} ops ran", log.len());
+		assert!(fast.tree.len() >= 1, "the run left a tree to compare");
+	}
+
+	/// The other half of P1: a quiet event really is quiet. A ping that
+	/// changes nothing must not re-project a single listing — that is the
+	/// whole saving, and it is what a ping storm on a big tree costs.
+	#[test]
+	fn a_ping_that_changes_nothing_reprojects_nothing() {
+		let mut w = world(&[
+			note("aaaaa", "groceries", &[]),
+			note("bbbbb", "trip", &["aaaaa"]),
+			note("ccccc", "cabin", &["aaaaa"]),
+		]);
+		assert!(w.stale.is_empty() && w.stale_rows.is_empty());
+		w.rebuild();
+		assert!(w.stale.is_empty(), "nothing was even queued");
+
+		// A value ping over an unchanged note stirs its listings and no more
+		w.apply_owner_value("bbbbb", "# trip\n\nnew body\n".into());
+		let stirred = w.tree.take_stirred();
+		assert_eq!(
+			stirred.ids,
+			["bbbbb".to_string(), "aaaaa".to_string()].into(),
+			"the note and the parent whose listing holds it"
+		);
+		assert!(!stirred.roots, "the root's membership didn't move");
+	}
+
+	/// A remint moves a note's whole identity — tree row, inodes, `.by-id/`
+	/// row, and every child's line 1 — which is the one op that can leave the
+	/// incremental rebuild pointing at an id nothing holds. Both rebuilds,
+	/// side by side.
+	#[test]
+	fn a_remint_lands_the_same_way_in_both_rebuilds() {
+		let notes = [
+			note("aaaaa", "groceries", &[]),
+			note("bbbbb", "trip", &["aaaaa"]),
+			note("ccccc", "cabin", &["aaaaa", "bbbbb"]),
+		];
+		let mut fast = World::new();
+		let mut whole = oracle_world();
+		for w in [&mut fast, &mut whole] {
+			for n in &notes {
+				w.tree.upsert(n.clone());
+			}
+			w.rebuild();
+		}
+		assert_eq!(projection(&fast), projection(&whole), "the same start");
+
+		let fast_actions = fast.remap("aaaaa", "zzzzz");
+		let whole_actions = whole.remap("aaaaa", "zzzzz");
+		assert_eq!(fast_actions.len(), whole_actions.len());
+		assert_eq!(projection(&fast), projection(&whole), "after the remint");
+		// …and the note is reachable under the new id, by both
+		for w in [&fast, &whole] {
+			let by_id = w.lookup(ROOT_INO, ".by-id").unwrap().ino;
+			assert!(w.lookup(by_id, "zzzzz.md").is_some(), "the new id");
+			assert!(w.lookup(by_id, "aaaaa.md").is_none(), "and not the old");
+			assert_eq!(
+				w.note_of_file(w.lookup(by_id, "zzzzz.md").unwrap().ino)
+					.unwrap()
+					.id,
+				"zzzzz"
+			);
+		}
 	}
 }

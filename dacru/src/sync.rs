@@ -30,7 +30,7 @@ use client::{
 	journal::Outcome,
 	secret::TokenStore,
 };
-use dacru::courier::Courier;
+use dacru::{clock, courier::Courier, paths};
 use log::{info, warn};
 use serde::Deserialize;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -48,6 +48,9 @@ const TOKEN_POLL: Duration = Duration::from_secs(15);
 
 /// The marker `dacru status` reads when a token exists but the node
 /// stopped knowing us — seconds since, beside the token.
+///
+/// The name is [`paths::signed_out`]'s; `status` still reads it through this
+/// re-export until that file is open for a reason of its own (D14).
 pub const SIGNED_OUT: &str = "signed_out";
 
 /// Where the mount keeps its own index in the cache: the ids it knew at
@@ -61,6 +64,37 @@ const CHUNKS_ENDPOINT: &str = "/chunk/chunks";
 /// After nobody answered an outbox line, how long before it goes again
 /// on its own — the node coming back (`Status::Online`) goes sooner.
 const OUTBOX_RETRY: Duration = Duration::from_secs(30);
+
+/// How many notes a resync asks about at once (P8).
+///
+/// One socket, several asks in flight: the reply ids keep the answers apart
+/// (`common::socket`), so a cold reconnect with M stale notes costs about
+/// M/4 waits instead of 2M. This is *not* a fan-out of fresh dials — those
+/// meet a real per-IP rate limit — it is the send lane's `in_flight()` wave,
+/// on the connection the mount already holds.
+const RESYNC_WINDOW: usize = 4;
+
+/// How long the cache may go unwritten, and how many turns of the loop
+/// (P2).
+///
+/// The cache is a **projection**: the notes' journal and the outbox are the
+/// durable truth, and everything in here is re-fetchable from `views/notes`.
+/// Its one job is serving yesterday's tree before the wire answers, so
+/// losing the last few seconds of it costs a colder start and nothing else —
+/// while writing it per event serialized and fsync'd every note's value on
+/// every ping. A stale entry is self-correcting too: the resync's freshness
+/// check re-asks for anything whose `modified` moved, and its sweep drops
+/// anything the node no longer lists.
+const CACHE_INTERVAL: Duration = Duration::from_secs(5);
+const CACHE_TURNS: usize = 64;
+
+/// Whether the cache is written down now: a full-ish batch of events, or the
+/// interval, whichever comes first. Nothing is ever *lost* by saying no —
+/// the flush is a no-op when nothing changed, and the loop always writes it
+/// down on the way out.
+fn write_down(turns: usize, since: Duration) -> bool {
+	turns >= CACHE_TURNS || since >= CACHE_INTERVAL
+}
 
 /// One row of `views/notes` — only what staleness needs
 #[derive(Deserialize)]
@@ -140,6 +174,8 @@ impl Syncer {
 		let mut token_at = tokio::time::interval(TOKEN_POLL);
 		token_at.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 		self.carry_out().await;
+		let mut written_at = Instant::now();
+		let mut turns = 0usize;
 		loop {
 			tokio::select! {
 				ev = events.recv() => {
@@ -172,8 +208,15 @@ impl Syncer {
 					}
 				},
 			}
-			self.cache.flush().ok();
+			turns += 1;
+			if write_down(turns, written_at.elapsed()) {
+				self.cache.flush().ok();
+				written_at = Instant::now();
+				turns = 0;
+			}
 		}
+		// The way out is the one time it isn't a throttle question
+		self.cache.flush().ok();
 	}
 
 	/// The node stopped knowing us — badged on the root, marked for
@@ -185,10 +228,10 @@ impl Syncer {
 		if self.signed_out_since.is_some() {
 			return;
 		}
-		let now = now_secs();
+		let now = clock::now_secs();
 		self.signed_out_since = Some(now);
 		self.world.lock().unwrap().signed_out = Some(now);
-		std::fs::write(self.data.join(SIGNED_OUT), now.to_string()).ok();
+		std::fs::write(paths::signed_out(&self.data), now.to_string()).ok();
 		if self.token.is_some() {
 			eprintln!(
 				"Signed out — your edits stay here until you're back ({}). `dacru login <user>` to reconnect.",
@@ -203,7 +246,7 @@ impl Syncer {
 			return;
 		}
 		self.world.lock().unwrap().signed_out = None;
-		std::fs::remove_file(self.data.join(SIGNED_OUT)).ok();
+		std::fs::remove_file(paths::signed_out(&self.data)).ok();
 		if self.waiting > 0 {
 			eprintln!("Signed in again — sending {}.", edits(self.waiting));
 		} else {
@@ -230,9 +273,7 @@ impl Syncer {
 				let cleared = self.on_pending(resources);
 				// The owner answered: converge on its truth (and its
 				// `value_hash`, the base the next edit rides under)
-				for id in cleared {
-					self.refresh(&id, None).await;
-				}
+				self.refresh_many(&cleared).await;
 				self.world.lock().unwrap().rebuild();
 			},
 			// A fresh session, renewed by the core. Saved before anything else,
@@ -375,12 +416,12 @@ impl Syncer {
 			self.cache.remove(&format!("chunks/{id}/value"));
 		}
 
-		for row in &rows {
-			if self.is_fresh(row) {
-				continue;
-			}
-			self.refresh(&row.id, None).await;
-		}
+		let stale: Vec<Id> = rows
+			.iter()
+			.filter(|row| !self.is_fresh(row))
+			.map(|row| row.id.clone())
+			.collect();
+		self.refresh_many(&stale).await;
 
 		let mut ids: Vec<&str> = alive.into_iter().collect();
 		ids.sort_unstable();
@@ -388,6 +429,38 @@ impl Syncer {
 			.cache
 			.set(IDS, &serde_json::to_string(&ids).unwrap_or_default());
 		self.world.lock().unwrap().rebuild();
+	}
+
+	/// Several notes' round trips at once, a window at a time (P8). The asks
+	/// overlap on the one socket; the answers are taken in the window's own
+	/// order, so what lands is the same either way — just sooner.
+	async fn refresh_many(&mut self, ids: &[Id]) {
+		// The cheap look first, the same one [`Self::refresh`] takes: a note
+		// whose truth is here needs no round trip at all
+		let wanted: Vec<Id> = {
+			let world = self.world.lock().unwrap();
+			ids
+				.iter()
+				.filter(|id| !world.is_dirty(id))
+				.cloned()
+				.collect()
+		};
+		for window in wanted.chunks(RESYNC_WINDOW) {
+			let mut wave = Vec::with_capacity(window.len());
+			for id in window {
+				let (handle, id) = (self.handle.clone(), id.clone());
+				wave.push(tokio::spawn(async move {
+					let got = fetch(&handle, &id, None).await;
+					(id, got)
+				}));
+			}
+			for asked in wave {
+				let Ok((id, Some((view, raw)))) = asked.await else {
+					continue;
+				};
+				self.land(&id, view, raw);
+			}
+		}
 	}
 
 	/// Does the tree already hold what the list says exists? A locally
@@ -407,72 +480,58 @@ impl Syncer {
 	/// One note's round trip: the Edit view (or the one that just rode a
 	/// ping) plus the value. Never overwrites a locally dirty note.
 	async fn refresh(&mut self, id: &str, view: Option<String>) {
+		// The cheap look: a note that is already dirty needs no round trip at
+		// all. The one that decides anything is in [`Self::land`], after.
 		if self.world.lock().unwrap().is_dirty(id) {
 			return;
 		}
-		let view = match view {
-			Some(v) => v,
-			None => match self.handle.request(&format!("chunks/{id}"), None).await {
-				Ok(Some(v)) => v,
-				Ok(None) => return,
-				Err(err) => {
-					warn!("chunks/{id}: {err}");
-					return;
-				},
-			},
+		let Some((view, raw)) = fetch(&self.handle, id, view).await else {
+			return;
 		};
-		let raw = match self
-			.handle
-			.request(&format!("chunks/{id}/value"), None)
-			.await
-		{
-			Ok(Some(v)) => v,
-			Ok(None) => return,
-			Err(err) => {
-				warn!("chunks/{id}/value: {err}");
-				return;
-			},
-		};
+		self.land(id, view, raw);
+	}
+
+	/// What a fetched note does to the world and the cache.
+	///
+	/// **R9 lives here.** The dirty check and the take are one operation
+	/// ([`World::apply_owner_note`]) because the two round trips above are a
+	/// window a save can land in: the check that let the fetch start says
+	/// nothing about the moment its answer arrives. And the cache only
+	/// records what the tree took — the same shape the value-ping path has
+	/// always had, so a cold start never primes from an owner version this
+	/// mount decided not to believe.
+	fn land(&mut self, id: &str, view: String, raw: String) {
 		let Ok(value) = serde_json::from_str::<String>(&raw) else {
 			return;
 		};
 		let Some(note) = Note::from_view(&view, value) else {
 			return;
 		};
+		if !self.world.lock().unwrap().apply_owner_note(note) {
+			return;
+		}
 		self.cache.set(&format!("chunks/{id}"), &view);
 		self.cache.set(&format!("chunks/{id}/value"), &raw);
-		self.world.lock().unwrap().tree.upsert(note);
 	}
 
 	/// A resource ping or a broadcast view — react the way an app store
 	/// would: re-request what it covers.
 	async fn on_message(&mut self, resource: String, value: Option<String>) {
-		let parts: Vec<&str> = resource.split('/').collect();
-		match (parts.as_slice(), &value) {
-			// Membership moved: something was created, deleted or reshared
-			(["chunks"], _) => self.resync().await,
+		match ping_of(&resource, value) {
+			Ping::Everything => self.resync().await,
 			// The value rode the ping: the owner's version now, hash and all
 			// — the base the next save is made against. Never over a dirty
 			// note; its truth is here until the owner answers.
-			(["chunks", id, "value"], Some(raw)) => {
-				let id = id.to_string();
-				if let Ok(value) = serde_json::from_str::<String>(raw)
+			Ping::Value(id, raw) => {
+				if let Ok(value) = serde_json::from_str::<String>(&raw)
 					&& self.world.lock().unwrap().apply_owner_value(&id, value)
 				{
-					self.cache.set(&format!("chunks/{id}/value"), raw);
+					self.cache.set(&format!("chunks/{id}/value"), &raw);
 				}
 			},
-			// A view rode the ping; the value still has to be asked for
-			(["chunks", id], Some(view)) => {
-				let (id, view) = (id.to_string(), view.clone());
-				self.refresh(&id, Some(view)).await;
-			},
-			// The diff's echo: we may hold a stale value, ask again
-			(["chunks", id, "value", "diff"], _) => {
-				let id = id.to_string();
-				self.refresh(&id, None).await;
-			},
-			_ => return,
+			Ping::View(id, view) => self.refresh(&id, Some(view)).await,
+			Ping::Stale(id) => self.refresh(&id, None).await,
+			Ping::Nothing => return,
 		}
 		self.world.lock().unwrap().rebuild();
 	}
@@ -480,14 +539,7 @@ impl Syncer {
 	/// `user.talebox.pending`: which notes a journal entry still covers.
 	/// Returns the ids that just left the queue — the owner answered.
 	fn on_pending(&mut self, resources: Vec<String>) -> Vec<Id> {
-		let pending: HashSet<String> = resources
-			.iter()
-			.filter_map(|r| {
-				let mut parts = r.split('/');
-				(parts.next() == Some("chunks")).then(|| parts.next())?
-			})
-			.map(String::from)
-			.collect();
+		let pending = pending_ids(&resources);
 		let mut world = self.world.lock().unwrap();
 		let cleared: Vec<Id> = world
 			.dirty_ids()
@@ -519,9 +571,87 @@ impl Syncer {
 	}
 }
 
+/// One note's two asks, fired together (P8): the Edit view and the value
+/// are independent resources on the same socket, and waiting for the first
+/// before asking for the second doubled every note's latency. `None` when
+/// either half didn't answer.
+///
+/// A view that comes back missing means the value was asked for in vain —
+/// one wasted ask on a note the node no longer has, against halving the
+/// wait on every note it does.
+async fn fetch(
+	handle: &Handle,
+	id: &str,
+	view: Option<String>,
+) -> Option<(String, String)> {
+	let want_view = async {
+		match view {
+			Some(v) => Some(v),
+			None => match handle.request(&format!("chunks/{id}"), None).await {
+				Ok(v) => v,
+				Err(err) => {
+					warn!("chunks/{id}: {err}");
+					None
+				},
+			},
+		}
+	};
+	let want_value = async {
+		match handle.request(&format!("chunks/{id}/value"), None).await {
+			Ok(v) => v,
+			Err(err) => {
+				warn!("chunks/{id}/value: {err}");
+				None
+			},
+		}
+	};
+	let (view, raw) = tokio::join!(want_view, want_value);
+	Some((view?, raw?))
+}
+
 /// `chunks/<id>/value` → `<id>`
 fn id_of_resource(resource: &str) -> Option<String> {
 	resource.split('/').nth(1).map(String::from)
+}
+
+/// What a ping over the stream asks the mount to do. Split out from
+/// [`Syncer::on_message`] so the routing can be read — and tested — without
+/// a node on the other end of the socket.
+#[derive(Debug, PartialEq, Eq)]
+enum Ping {
+	/// Membership moved: something was created, deleted or reshared
+	Everything,
+	/// The owner's value rode along with the ping
+	Value(String, String),
+	/// A view rode along; the value still has to be asked for
+	View(String, String),
+	/// We may be holding a stale value: ask again
+	Stale(String),
+	/// Nothing this mount projects
+	Nothing,
+}
+
+fn ping_of(resource: &str, value: Option<String>) -> Ping {
+	let parts: Vec<&str> = resource.split('/').collect();
+	match (parts.as_slice(), value) {
+		(["chunks"], _) => Ping::Everything,
+		(["chunks", id, "value"], Some(raw)) => Ping::Value(id.to_string(), raw),
+		(["chunks", id], Some(view)) => Ping::View(id.to_string(), view),
+		(["chunks", id, "value", "diff"], _) => Ping::Stale(id.to_string()),
+		_ => Ping::Nothing,
+	}
+}
+
+/// `user.talebox.pending`: which notes a journal entry still covers.
+fn pending_ids(resources: &[String]) -> HashSet<String> {
+	resources
+		.iter()
+		.filter_map(|r| {
+			let mut parts = r.split('/');
+			(parts.next() == Some("chunks")).then(|| parts.next())?
+		})
+		.map(String::from)
+		.collect()
 }
 
 /// "1 edit" / "4 edits"
@@ -540,9 +670,92 @@ pub fn waiting(n: usize) -> String {
 	}
 }
 
-fn now_secs() -> u64 {
-	std::time::SystemTime::now()
-		.duration_since(std::time::UNIX_EPOCH)
-		.map(|d| d.as_secs())
-		.unwrap_or(0)
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// Which resources a mount reacts to, and how. The dispatch used to live
+	/// inside the awaiting loop, where nothing could reach it; this is the
+	/// same table, read from outside.
+	#[test]
+	fn a_ping_says_which_of_four_things_to_do() {
+		let id = "losab_barub";
+		assert_eq!(ping_of("chunks", None), Ping::Everything);
+		assert_eq!(ping_of("chunks", Some("[]".into())), Ping::Everything);
+		assert_eq!(
+			ping_of(&format!("chunks/{id}/value"), Some("\"# Hi\\n\"".into())),
+			Ping::Value(id.into(), "\"# Hi\\n\"".into())
+		);
+		assert_eq!(
+			ping_of(&format!("chunks/{id}"), Some("{}".into())),
+			Ping::View(id.into(), "{}".into())
+		);
+		assert_eq!(
+			ping_of(&format!("chunks/{id}/value/diff"), None),
+			Ping::Stale(id.into())
+		);
+		// A value ping with no value is a bare "ask again", not a take
+		assert_eq!(ping_of(&format!("chunks/{id}/value"), None), Ping::Nothing);
+		assert_eq!(ping_of(&format!("chunks/{id}"), None), Ping::Nothing);
+		// Somebody else's room
+		assert_eq!(ping_of("views/notes", Some("[]".into())), Ping::Nothing);
+		assert_eq!(ping_of("kurji/records", None), Ping::Nothing);
+		assert_eq!(ping_of("", None), Ping::Nothing);
+	}
+
+	#[test]
+	fn pending_names_the_notes_a_queue_still_covers() {
+		let resources = [
+			"chunks/losab_barub/value".to_string(),
+			"chunks/fasib_gonad".to_string(),
+			"chunks".to_string(),
+			"kurji/records/x".to_string(),
+			"chunks/losab_barub/value".to_string(),
+		];
+		let pending = pending_ids(&resources);
+		assert_eq!(
+			pending,
+			["losab_barub".to_string(), "fasib_gonad".to_string()].into(),
+			"one entry per note, and only the chunks room's"
+		);
+		assert!(pending_ids(&[]).is_empty());
+	}
+
+	/// P2: the cache is written down on a batch or on the interval, never
+	/// once per event — a ping storm used to serialize and fsync every note's
+	/// value on every ping.
+	#[test]
+	fn the_cache_is_written_down_on_a_batch_or_a_beat() {
+		assert!(!write_down(1, Duration::ZERO), "not per event");
+		assert!(!write_down(CACHE_TURNS - 1, Duration::from_millis(1)));
+		assert!(write_down(CACHE_TURNS, Duration::ZERO), "a full batch");
+		assert!(write_down(1, CACHE_INTERVAL), "or the beat");
+		assert!(write_down(0, CACHE_INTERVAL * 10));
+	}
+
+	#[test]
+	fn a_resource_names_its_note_and_the_counts_read_as_english() {
+		assert_eq!(
+			id_of_resource("chunks/losab_barub/value").as_deref(),
+			Some("losab_barub")
+		);
+		assert_eq!(id_of_resource("chunks").as_deref(), None);
+		assert_eq!(edits(1), "1 edit");
+		assert_eq!(edits(4), "4 edits");
+		assert_eq!(waiting(0), "nothing waiting");
+		assert_eq!(waiting(1), "1 edit waiting");
+		assert_eq!(waiting(9), "9 edits waiting");
+	}
+
+	/// P8: the window is what makes a cold reconnect finish — one ask at a
+	/// time against M stale notes is 2M waits, and a rate-limited door makes
+	/// that minutes. Kept small on purpose: the send lane's wave is 4 too.
+	#[test]
+	fn the_resync_window_is_a_wave_not_a_flood() {
+		assert!((2..=8).contains(&RESYNC_WINDOW), "{RESYNC_WINDOW}");
+		let ids: Vec<Id> = (0..10).map(|i| format!("id{i}")).collect();
+		let windows: Vec<usize> = ids.chunks(RESYNC_WINDOW).map(|w| w.len()).collect();
+		assert_eq!(windows.iter().sum::<usize>(), 10, "every note is asked for");
+		assert!(windows.iter().all(|n| *n <= RESYNC_WINDOW));
+	}
 }

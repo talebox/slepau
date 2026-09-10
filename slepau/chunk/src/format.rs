@@ -1,4 +1,4 @@
-use common::utils::{REGEX_ACCESS, REGEX_TITLE};
+use common::utils::{REGEX_ACCESS, REGEX_PROQUINT, REGEX_TITLE};
 use lazy_static::lazy_static;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, html};
 use regex::Regex;
@@ -44,7 +44,7 @@ pub fn value_transform(value: &str) -> String {
 			(Regex::new(r"\[check\]").unwrap(), "&#x2713;"),
 			(REGEX_ACCESS.clone(), ""),
 			(
-				Regex::new(concat!(r"\(media/(", env!("REGEX_PROQUINT"), r")\)")).unwrap(),
+				Regex::new(&format!(r"\(media/({REGEX_PROQUINT})\)")).unwrap(),
 				"(/kurji/kurji/$1)"
 			),
 			// Media keys here are *kurji's own ladder values and defaults*,
@@ -54,7 +54,7 @@ pub fn value_transform(value: &str) -> String {
 			// full transcode of every embedded video. Keep this in step with
 			// `web/common/utils/formatting.js` and kurji's `default_version`.
 			(
-				Regex::new(concat!(r"\(image/(", env!("REGEX_PROQUINT"), r")\)")).unwrap(),
+				Regex::new(&format!(r"\(image/({REGEX_PROQUINT})\)")).unwrap(),
 				r#"<img
 	style="display: block"
 	src="/kurji/kurji/$1?max=1000x"
@@ -67,7 +67,7 @@ pub fn value_transform(value: &str) -> String {
 />"#
 			),
 			(
-				Regex::new(concat!(r"\(video/(", env!("REGEX_PROQUINT"), r")\)")).unwrap(),
+				Regex::new(&format!(r"\(video/({REGEX_PROQUINT})\)")).unwrap(),
 				// The poster is the pre-warmed one (`ss=1`: frame 0 of real video is
 				// routinely black), and the single source is the pre-warmed default
 				// version. A webm alternative used to come first, which meant a vp9
@@ -80,7 +80,7 @@ pub fn value_transform(value: &str) -> String {
 	</video>"
 			),
 			(
-				Regex::new(concat!(r"\(chunks?/(", env!("REGEX_PROQUINT"), r")\)")).unwrap(),
+				Regex::new(&format!(r"\(chunks?/({REGEX_PROQUINT})\)")).unwrap(),
 				"(/page/$1)"
 			),
 		];

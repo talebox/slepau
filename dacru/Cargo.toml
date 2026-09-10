@@ -32,3 +32,8 @@ unicode-normalization.workspace = true
 # Only to pin `title::standardize` to `common::utils::standardize` — the
 # binary itself never links the services' crate
 common.workspace = true
+
+# `config/regex.toml` baked in by `build.rs`, so a compile needs nothing
+# from the shell — docs/ram.md, T2.
+[build-dependencies]
+toml.workspace = true

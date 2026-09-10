@@ -1,7 +1,8 @@
 //! Line 1 is canon; this module is the only place dacru reads or writes
-//! it. The pattern is the server's own — `env!("REGEX_TITLE")`, the same
-//! compile-time source `common::utils::REGEX_TITLE` reads — so what
-//! parses here parses there, by construction.
+//! it. The pattern is the server's own — `env!("REGEX_TITLE")`, baked
+//! straight out of `config/regex.toml` by `build.rs` from the same table
+//! `common::utils::REGEX_TITLE` reads — so what parses here parses there,
+//! by construction.
 //!
 //! `standardize` is a twin of `common::utils::standardize` (dacru
 //! deliberately doesn't link the services' crate); a dev-dependency test

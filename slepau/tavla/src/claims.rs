@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use common::proquint::Quintable;
+use common::{proquint::Quintable, utils::REGEX_PROQUINT};
 use lazy_static::lazy_static;
 use log::{error, info, warn};
 use regex::Regex;
@@ -39,7 +39,7 @@ lazy_static! {
 	/// and every one written before `docs/kurji.md`'s seam 5 spells it that
 	/// way. The service renamed; what people already wrote did not.
 	static ref REGEX_REFS: Regex =
-		Regex::new(concat!(r"/(?:kurji|media)/(", env!("REGEX_PROQUINT"), r")")).unwrap();
+		Regex::new(&format!(r"/(?:kurji|media)/({REGEX_PROQUINT})")).unwrap();
 
 	static ref SAVED: Notify = Notify::new();
 }

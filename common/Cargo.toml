@@ -59,6 +59,11 @@ reqwest.workspace = true
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 
+# The shared grammar (`config/regex.toml`) baked in by `build.rs`, so a
+# compile needs nothing from the shell — docs/ram.md, T2.
+[build-dependencies]
+toml.workspace = true
+
 # glibc's `mallopt`/`malloc_trim` — `common::alloc` (docs/ram.md, Lane A).
 # Target-gated so musl/macOS builds don't carry it for two no-op fns.
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]

@@ -91,6 +91,16 @@ pub fn gen_proquint32() -> String { random::<u32>().to_quint() }
 pub fn gen_proquint64() -> String { random::<u64>().to_quint() }
 pub fn gen_64() -> u64 { random::<u64>() }
 
+/// The proquint grammar as a *pattern*, not a compiled regex: chunk and
+/// tavla splice it into bigger shapes (`\(media/(…)\)`), and a `Regex`
+/// can't be spliced. This is the one place it is baked — before
+/// `common/build.rs` those crates each `env!`-ed it themselves, so four
+/// crates needed `config/regex.toml` on the shell's env to type-check.
+pub const REGEX_PROQUINT: &str = env!("REGEX_PROQUINT");
+
+// Baked by `common/build.rs` from `config/regex.toml`, the one source the
+// web side reads too — `env!` here means a changed pattern is a rebuild,
+// not a re-source.
 lazy_static! {
 	pub static ref REGEX_TITLE: Regex = Regex::new(env!("REGEX_TITLE")).unwrap();
 	pub static ref REGEX_ACCESS: Regex =

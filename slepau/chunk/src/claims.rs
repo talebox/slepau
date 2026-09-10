@@ -23,7 +23,7 @@ use common::{
 	conf::Conf,
 	proquint::Quintable,
 	socket::ResourceMessage,
-	utils::{LockRecover, LockedAtomic, get_secs},
+	utils::{LockRecover, LockedAtomic, REGEX_PROQUINT, get_secs},
 };
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
 use lazy_static::lazy_static;
@@ -43,12 +43,8 @@ const RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
 lazy_static! {
 	/// The same shapes `format.rs` renders — one grammar, two readers.
-	static ref REGEX_REFS: Regex = Regex::new(concat!(
-		r"\((?:media|image|video)/(",
-		env!("REGEX_PROQUINT"),
-		r")\)"
-	))
-	.unwrap();
+	static ref REGEX_REFS: Regex =
+		Regex::new(&format!(r"\((?:media|image|video)/({REGEX_PROQUINT})\)")).unwrap();
 }
 
 /// The media ids a value references.

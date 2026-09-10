@@ -8,7 +8,7 @@ use auth::UserClaims;
 use axum::{
 	Extension, Json,
 	body::{Body, Bytes},
-	extract::{Path, Query},
+	extract::{Path, Query, State},
 	http::{HeaderMap, header},
 	response::{IntoResponse, Response},
 };
@@ -118,7 +118,7 @@ fn checked_name(name: &str) -> Reply<String> {
 
 /// Create-or-match: the same repo asked for twice is the same repo.
 pub async fn repos_post(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 	Json(body): Json<RepoIn>,
@@ -135,7 +135,7 @@ pub async fn repos_post(
 }
 
 pub async fn repos_list(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Reply<Json<Vec<RepoView>>> {
 	logged_in(&user_claims)?;
@@ -150,7 +150,7 @@ pub async fn repos_list(
 
 pub async fn repo_get(
 	Path(id): Path<RepoId>,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Reply<Json<RepoView>> {
 	logged_in(&user_claims)?;
@@ -170,8 +170,8 @@ pub struct PushOut {
 /// `POST /repos/{id}/bundle` — a bundle for a repo you already named.
 pub async fn bundle_post(
 	Path(id): Path<RepoId>,
-	Extension(db): Extension<LockedAtomic<DB>>,
-	Extension(anchor): Extension<Option<Anchor>>,
+	State(db): State<LockedAtomic<DB>>,
+	State(anchor): State<Option<Anchor>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 	headers: HeaderMap,
@@ -192,8 +192,8 @@ pub async fn bundle_post(
 /// the bundle lands wherever that repo already lives.
 pub async fn bundle_push(
 	Query(query): Query<RepoIn>,
-	Extension(db): Extension<LockedAtomic<DB>>,
-	Extension(anchor): Extension<Option<Anchor>>,
+	State(db): State<LockedAtomic<DB>>,
+	State(anchor): State<Option<Anchor>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 	headers: HeaderMap,
@@ -300,8 +300,8 @@ async fn push(
 /// `git clone` on the saved file round-trips.
 pub async fn bundle_get(
 	Path(id): Path<RepoId>,
-	Extension(db): Extension<LockedAtomic<DB>>,
-	Extension(anchor): Extension<Option<Anchor>>,
+	State(db): State<LockedAtomic<DB>>,
+	State(anchor): State<Option<Anchor>>,
 	Extension(user_claims): Extension<UserClaims>,
 	headers: HeaderMap,
 ) -> Reply<Response> {

@@ -12,9 +12,9 @@ use std::{
 };
 
 use axum::{
-	Extension, Router,
+	Router,
 	error_handling::HandleErrorLayer,
-	extract::DefaultBodyLimit,
+	extract::{DefaultBodyLimit, FromRef},
 	middleware::from_fn,
 	routing::{get, post},
 };
@@ -23,7 +23,7 @@ use common::{
 	conf::Conf,
 	init::{backup::backup_service, save_db},
 	node::Slepau,
-	utils::LockRecover,
+	utils::{LockRecover, LockedAtomic},
 };
 use hyper::StatusCode;
 use log::warn;
@@ -47,17 +47,36 @@ pub const GREETING: &str = "\
 /// progra's slice of the environment: `PROGRA_DB_PATH`, else `DB_PATH`, …
 pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 
-pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
-	let conf = conf();
+/// Shared handler state: the repo index and the anchor its bundles' bytes
+/// live in (`None` on a box with no kurji, which is why every door that
+/// needs it says so rather than assuming).
+///
+/// Boot-time singletons only. Who is asking stays a request extension
+/// ([`auth::UserClaims`]) — that is what extensions are for.
+#[derive(Clone)]
+pub struct AppState {
+	pub db: LockedAtomic<db::DB>,
+	pub anchor: Option<Anchor>,
+}
 
-	let anchor = Anchor::from_env();
-	if anchor.is_none() {
-		warn!("No KURJI_URL/KURJI_SOCKET; bundles have nowhere to live, pushes will refuse.");
-	}
+/// Most doors want the index and nothing else; the bundle doors want the
+/// anchor too. `FromRef` lets each ask for what it uses, so a handler's
+/// signature still names its own dependencies.
+impl FromRef<AppState> for LockedAtomic<db::DB> {
+	fn from_ref(state: &AppState) -> Self { state.db.clone() }
+}
+impl FromRef<AppState> for Option<Anchor> {
+	fn from_ref(state: &AppState) -> Self { state.anchor.clone() }
+}
 
-	let cache = Arc::new(RwLock::new(Cache::init(conf)));
-	let db = Arc::new(RwLock::new(common::init::init::<db::DB>(conf).await));
-
+/// progra's routes, with no listener behind them.
+///
+/// Split out of [`build`] so the layer stack that actually serves — the
+/// authenticate layer in front of every door, and the two body/timeout
+/// budgets that tell a 200 MB bundle from a meta call — is the one the
+/// tests drive. A second router written for the tests would agree with
+/// this one right up until it didn't.
+pub fn router(state: AppState) -> Router {
 	// Bundles are big and slow like kurji's uploads; nginx caps bodies at
 	// 200M and axum's own 2MB default would refuse them before us. The
 	// meta doors stay short.
@@ -76,7 +95,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 
 	// Both spellings, like kurji: nginx and the front door strip
 	// `/progra/`, a direct dev port doesn't.
-	let app = Router::new()
+	Router::new()
 		.route(
 			"/repos",
 			get(ends::repos_list)
@@ -123,11 +142,26 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				.layer(HandleErrorLayer::new(|_| async {
 					StatusCode::SERVICE_UNAVAILABLE
 				}))
-				.concurrency_limit(100)
-				.layer(Extension(shutdown_rx.clone()))
-				.layer(Extension(db.clone()))
-				.layer(Extension(anchor)),
-		);
+				.concurrency_limit(100),
+		)
+		.with_state(state)
+}
+
+pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
+	let conf = conf();
+
+	let anchor = Anchor::from_env();
+	if anchor.is_none() {
+		warn!("No KURJI_URL/KURJI_SOCKET; bundles have nowhere to live, pushes will refuse.");
+	}
+
+	let cache = Arc::new(RwLock::new(Cache::init(conf)));
+	let db = Arc::new(RwLock::new(common::init::init::<db::DB>(conf).await));
+
+	let app = router(AppState {
+		db: db.clone(),
+		anchor,
+	});
 
 	// Backup service
 	let backup = tokio::spawn(backup_service(
@@ -147,4 +181,84 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		}),
 	)
 	.await
+}
+
+#[cfg(test)]
+mod tests {
+	//! Both spellings and the logged-out answer, against the router that
+	//! actually serves.
+	//!
+	//! progra mounts every door twice — nginx and the front door strip
+	//! `/progra/`, a direct dev port doesn't — so a route added to one
+	//! list and forgotten in the other is a 404 that only shows up behind
+	//! one of the two doors. And every door is a signed-in person's
+	//! (`ends`' own first line), which is a `logged_in(&user_claims)?`
+	//! each handler repeats: one that got left out looks like every other
+	//! handler until a stranger reads somebody's repos.
+
+	use axum::body::Body;
+	use hyper::Request;
+	use tower::ServiceExt;
+
+	use super::*;
+
+	/// progra's router, off the same function [`build`] calls. No anchor:
+	/// a box with no kurji is a real configuration, and every door has to
+	/// answer without one.
+	fn app() -> Router {
+		router(AppState {
+			db: Arc::new(RwLock::new(db::DB::default())),
+			anchor: None,
+		})
+	}
+
+	/// Nobody is signed in, so every door answers 403 — the same 403,
+	/// under both spellings. A 404 would mean the route table lost a
+	/// spelling; a 401/500 would mean a door skipped `logged_in` and got
+	/// as far as its own work.
+	#[tokio::test]
+	async fn every_door_answers_the_logged_out_world_the_same_way() {
+		// `repos_post` reads a `Json<RepoIn>`, and an extractor answers
+		// before the handler does — a bodiless POST is 415 and says nothing
+		// about the gate. So the one door that wants a body gets one.
+		let body = |method, uri: &str| match (method, uri.ends_with("/repos")) {
+			("POST", true) => Some(r#"{"name":"notes"}"#),
+			_ => None,
+		};
+		// A well-formed id nobody saved: `Path<RepoId>` refuses anything
+		// that isn't a proquint with a 400 of its own, which is again not
+		// the answer under test.
+		let id = db::RepoId::default();
+		for (method, uri) in [
+			("GET", "/repos".to_string()),
+			("POST", "/repos".to_string()),
+			("POST", "/repos/bundle?name=notes".to_string()),
+			("GET", format!("/repos/{id}")),
+			("GET", format!("/repos/{id}/bundle")),
+			("POST", format!("/repos/{id}/bundle")),
+		] {
+			for prefix in ["", "/progra"] {
+				let uri = format!("{prefix}{uri}");
+				let req = Request::builder()
+					.method(method)
+					.uri(&uri)
+					// `ClientIp` refuses a request it can't place, and its
+					// refusal is not the 403 this is looking for.
+					.header("x-real-ip", "127.0.0.1");
+				let req = match body(method, uri.as_str()) {
+					Some(json) => req
+						.header("content-type", "application/json")
+						.body(Body::from(json))
+						.unwrap(),
+					None => req.body(Body::empty()).unwrap(),
+				};
+				let res = app().oneshot(req).await.unwrap();
+				assert_eq!(
+					res.status(),
+					StatusCode::FORBIDDEN,
+					"{method} {uri} — repos are somebody's"
+				);
+			}
+		}
+	}
 }

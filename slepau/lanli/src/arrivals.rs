@@ -9,6 +9,14 @@
 //! `Facts::drop`/`Facts::ingest` (kurji's `X-Batch`) or, for the
 //! unstamped, one owner's own arrivals.
 //!
+//! **Shared and unstamped** (Ruling 4): a file two people own has no
+//! batch to name it, so the only thing left to key it by is whose it is
+//! — and it arrives in each of their own chains. Anna reads one row of
+//! hers, bob one of his, and neither reads a row named after the other.
+//! Keyed the other way round (a row per owner of the file, scoped
+//! afterwards) it said the same files twice to whoever shared them, in
+//! an id carrying the housemate's username (S3).
+//!
 //! **The ruling on arrivals that never end** (`docs/lanli.md`'s parked
 //! question, answered 2026-09-08): a directory that keeps gaining one
 //! file a day (a `Downloads/`, a watched folder reusing one ingest
@@ -34,10 +42,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use smuni::rules::DateSource;
 
-use crate::{
-	db::{B3, DB},
-	groups, judge,
-};
+use crate::{db::DB, groups, judge};
 
 /// The quiet window: no new member of an arrival this long means it has
 /// settled. At least [`groups::SINGLE_GAP_SECS`] on purpose — once a
@@ -92,49 +97,35 @@ impl Arrival {
 	}
 }
 
-/// One cohort key: a drop's batch, an ingest's batch, or one owner's
+/// One cohort key: a drop's batch, an ingest's batch, or the asker's own
 /// unstamped chain — each further split by the calendar day (UTC) its
 /// members were recorded, so a batch that spans days never holds one
 /// arrival open forever (the ruling above).
-#[derive(PartialEq, Eq, PartialOrd, Ord, Clone)]
-enum Kind {
-	Drop(String),
-	Ingest(String),
-	Chain(String),
+///
+/// Borrowed from the facts it keys: the map lives and dies inside one
+/// read, and a household's batch ids are not worth cloning per record to
+/// answer one strip's line (P14).
+#[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
+enum Kind<'a> {
+	Drop(&'a str),
+	Ingest(&'a str),
+	/// Always the asker's own name — a chain is one person's own
+	/// arrivals (Ruling 4), so there is no other name it could carry.
+	Chain(&'a str),
 }
 
-/// Every arrival's raw members, household-wide — scoping happens once,
-/// after grouping, same as every other door here.
-fn cohorts(db: &DB) -> BTreeMap<(Kind, u64), Vec<B3>> {
-	let mut out: BTreeMap<(Kind, u64), Vec<B3>> = BTreeMap::new();
-	for (b3, f) in db.facts_iter() {
-		if f.created == 0 {
-			continue; // nothing to bucket a day from — no arrival to speak of
-		}
-		let day = f.created / 86_400;
-		if f.arrived == "drop" && !f.drop.is_empty() {
-			out
-				.entry((Kind::Drop(f.drop.clone()), day))
-				.or_default()
-				.push(b3.clone());
-		} else if f.arrived == "ingest" && !f.ingest.is_empty() {
-			out
-				.entry((Kind::Ingest(f.ingest.clone()), day))
-				.or_default()
-				.push(b3.clone());
-		} else {
-			// Unstamped: one row per owner sharing it — a shared machine's
-			// arrival is everyone's arrival, the same rule the chain groups
-			// (`crate::groups`) already follow.
-			for owner in &f.owners {
-				out
-					.entry((Kind::Chain(owner.clone()), day))
-					.or_default()
-					.push(b3.clone());
-			}
-		}
-	}
-	out
+/// One cohort's running tally — everything a row counts, gathered as the
+/// single pass over facts goes by. This door used to clone a hash per
+/// record per owner into member lists and then walk each list three
+/// times over (scope, dates, evidence); nothing here outlives the pass
+/// (P14).
+#[derive(Default)]
+struct Tally {
+	files: u64,
+	dated: u64,
+	read: u64,
+	/// The youngest member's `created` — the settling clock's input.
+	newest: u64,
 }
 
 fn source_line(kind: &Kind, day: u64) -> String {
@@ -159,36 +150,54 @@ impl DB {
 	/// day first. `now` is the settling clock's only input: an arrival
 	/// settles the moment its youngest member is `SETTLE_SECS` old, and
 	/// never earlier.
-	pub fn arrivals(&self, user: &str, now: u64) -> Vec<Arrival> {
-		let mut out = Vec::new();
-		for ((kind, day), members) in cohorts(self) {
-			let scoped: Vec<B3> = members
-				.into_iter()
-				.filter(|b3| self.get(b3).is_some_and(|f| f.owners.contains(user)))
-				.collect();
-			if scoped.is_empty() {
-				continue;
+	///
+	/// Scoped as it groups rather than after: a drop or an ingest counts
+	/// the asker's own contents either way — the batch names the cohort,
+	/// not the people in it — and a chain is the asker's own by
+	/// construction (Ruling 4).
+	pub fn arrivals<'a>(&'a self, user: &'a str, now: u64) -> Vec<Arrival> {
+		// Once for the whole answer, never once per row: this reads the
+		// environment, and that takes a process-wide lock (P14).
+		let settle = settle_secs();
+		let mut cohorts: BTreeMap<(Kind<'a>, u64), Tally> = BTreeMap::new();
+		for (b3, f) in self.facts_iter() {
+			if f.created == 0 {
+				continue; // nothing to bucket a day from — no arrival to speak of
 			}
-			let mut newest = 0u64;
-			let mut dated = 0u64;
-			for b3 in &scoped {
-				let Some(f) = self.get(b3) else { continue };
-				newest = newest.max(f.created);
-				if f.source != DateSource::Mtime {
-					dated += 1;
-				}
+			if !f.owners.contains(user) {
+				continue; // someone else's, and this door only ever says yours
 			}
-			let read = judge::evidence_count(self, &scoped);
-			out.push(Arrival {
+			let kind = if f.arrived == "drop" && !f.drop.is_empty() {
+				Kind::Drop(f.drop.as_str())
+			} else if f.arrived == "ingest" && !f.ingest.is_empty() {
+				Kind::Ingest(f.ingest.as_str())
+			} else {
+				// Unstamped: the asker's own chain, theirs alone even when the
+				// file is shared — the whole of Ruling 4.
+				Kind::Chain(user)
+			};
+			let tally = cohorts.entry((kind, f.created / 86_400)).or_default();
+			tally.files += 1;
+			tally.newest = tally.newest.max(f.created);
+			if f.source != DateSource::Mtime {
+				tally.dated += 1;
+			}
+			// One row at a time, so the count rides this pass and `judge`
+			// keeps owning what counts as evidence.
+			tally.read += judge::evidence_count(self, std::slice::from_ref(b3));
+		}
+		let mut out: Vec<Arrival> = cohorts
+			.into_iter()
+			.map(|((kind, day), tally)| Arrival {
 				id: id_of(&kind, day),
 				when: day * 86_400,
 				source: source_line(&kind, day),
-				files: scoped.len() as u64,
-				dated,
-				reading: (read, scoped.len() as u64),
-				settled: now.saturating_sub(newest) >= settle_secs(),
-			});
-		}
+				files: tally.files,
+				dated: tally.dated,
+				reading: (tally.read, tally.files),
+				settled: now.saturating_sub(tally.newest) >= settle,
+			})
+			.collect();
 		out.sort_by(|a, b| b.when.cmp(&a.when).then(a.id.cmp(&b.id)));
 		out
 	}
@@ -196,8 +205,6 @@ impl DB {
 
 #[cfg(test)]
 mod tests {
-	use std::collections::BTreeMap as Map;
-
 	use super::*;
 	use crate::db::Facts;
 
@@ -287,7 +294,6 @@ mod tests {
 			// its batch id
 			("d2a", ingested("d.jpg", "ingest_1", "anna", T0 + 2 * DAY)),
 		]);
-		let settle = settle_secs();
 		// Right as day 2's file lands: day 0 has been quiet long enough to
 		// settle, day 2 hasn't
 		let rows = db.arrivals("anna", T0 + 2 * DAY);
@@ -315,27 +321,70 @@ mod tests {
 	#[test]
 	fn unstamped_records_chain_by_owner_and_day() {
 		let db = db_of(vec![
-			("o1", Facts {
-				kind: "image".into(),
-				name: "old.jpg".into(),
-				media: "id_o1".into(),
-				owners: ["anna".to_string()].into(),
-				created: T0,
-				..Default::default()
-			}),
-			("o2", Facts {
-				kind: "image".into(),
-				name: "old2.jpg".into(),
-				media: "id_o2".into(),
-				owners: ["anna".to_string()].into(),
-				created: T0 + 100,
-				..Default::default()
-			}),
+			("o1", unstamped("old.jpg", &["anna"], T0)),
+			("o2", unstamped("old2.jpg", &["anna"], T0 + 100)),
 		]);
 		let rows = db.arrivals("anna", T0 + settle_secs());
 		assert_eq!(rows.len(), 1, "same owner, same day: one row");
 		assert_eq!(rows[0].files, 2);
 		assert_eq!(rows[0].source, "one by one, Aug 28 2025");
+	}
+
+	/// A record nobody stamped, owned by whoever the test says.
+	fn unstamped(name: &str, owners: &[&str], created: u64) -> Facts {
+		Facts {
+			kind: "image".into(),
+			name: name.into(),
+			media: format!("id_{name}"),
+			owners: owners.iter().map(|o| o.to_string()).collect(),
+			created,
+			..Default::default()
+		}
+	}
+
+	/// **A file two people share arrives once in each of their own
+	/// chains (S3, Ruling 4).** It has no batch to name it, so the only
+	/// thing left to key it by is whose it is. Asked by anna it is one
+	/// row, hers; asked by bob one row, his. It used to be one row per
+	/// owner *of the file*, scoped afterwards — so whoever shared it read
+	/// the same file twice, the second time in an id spelling out the
+	/// housemate they shared it with.
+	#[test]
+	fn a_shared_unstamped_file_arrives_once_in_each_persons_own_chain() {
+		let db = db_of(vec![("s1", unstamped("shared.jpg", &["anna", "bob"], T0))]);
+		let anna = db.arrivals("anna", T0 + settle_secs());
+		assert_eq!(anna.len(), 1, "one row, not one per owner: {anna:?}");
+		assert_eq!(anna[0].files, 1);
+		let id = &anna[0].id;
+		assert!(id.starts_with("chain/anna@"), "hers: {id}");
+		assert!(!id.contains("bob"), "no housemate's name in it");
+		let bob = db.arrivals("bob", T0 + settle_secs());
+		assert_eq!(bob.len(), 1, "and one of his: {bob:?}");
+		assert!(bob[0].id.starts_with("chain/bob@"));
+	}
+
+	/// **A second member reads their own arrivals, and only those.** Anna
+	/// drops, bob ingests, one old file is both of theirs: bob's answer
+	/// carries his run and his own chain — never a row for anna's drop,
+	/// and never her files counted inside one of his.
+	#[test]
+	fn a_second_members_arrivals_stay_theirs() {
+		let db = db_of(vec![
+			("a1", dropped("a.jpg", "drop_1", "anna", T0)),
+			("a2", dropped("b.jpg", "drop_1", "anna", T0 + 10)),
+			("b1", ingested("c.jpg", "ingest_1", "bob", T0)),
+			("s1", unstamped("shared.jpg", &["anna", "bob"], T0)),
+		]);
+		let bob = db.arrivals("bob", T0 + settle_secs());
+		assert_eq!(bob.len(), 2, "his run and his chain: {bob:?}");
+		assert!(
+			bob.iter().all(|r| !r.id.contains("drop_1")),
+			"anna's drop is not an arrival of his"
+		);
+		assert_eq!(bob.iter().map(|r| r.files).sum::<u64>(), 2, "his two");
+		let anna = db.arrivals("anna", T0 + settle_secs());
+		assert_eq!(anna.len(), 2, "her drop and her chain: {anna:?}");
+		assert_eq!(anna.iter().map(|r| r.files).sum::<u64>(), 3, "her three");
 	}
 
 	#[test]

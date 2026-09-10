@@ -16,6 +16,13 @@
 //! naming a `path` puts that subtree at tier 2's front, a `b3` embeds
 //! first — the attic feels organized long before the corpus is fully
 //! judged, because the parts someone looks at are judged first.
+//!
+//! That door is open to anyone with a socket, so it is also the only one
+//! here that guards what it hears (R13): a value it can't read, a path
+//! longer than a filesystem could have handed kurji, or a `b3` that is
+//! not a hash is refused and reaches no queue. What it deliberately does
+//! *not* ask is who owns the path — a nudge only reorders what a pass
+//! would spend anyway, and the queue's own cap (`sweep`) bounds it.
 
 use std::net::SocketAddr;
 
@@ -29,6 +36,7 @@ use common::{
 	socket::{ResourceSender, SocketMessage, upgrade_socket},
 	utils::LockedAtomic,
 };
+use serde::Deserialize;
 use tokio::sync::watch;
 
 use crate::{
@@ -77,16 +85,15 @@ fn dispatch(
 	}
 	if resource == "nudge" {
 		// Fire-and-forget. A named path or hash jumps the queue; a bare
-		// nudge just brings the next pass sooner.
-		if let Some(v) = m
-			.value
-			.as_deref()
-			.and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok())
-		{
-			if let Some(path) = v["path"].as_str() {
+		// nudge just brings the next pass sooner. A value the door can't
+		// read queues nothing at all — not even the bare nudge, so a
+		// client that's saying nonsense hears about it once.
+		if let Some(value) = m.value.as_deref() {
+			let named = read_nudge(value)?;
+			if let Some(path) = &named.path {
 				sweep::nudge_path(path);
 			}
-			if let Some(b3) = v["b3"].as_str() {
+			if let Some(b3) = &named.b3 {
 				sweep::nudge_b3(b3);
 			}
 		}
@@ -99,6 +106,56 @@ fn dispatch(
 
 	Err(format!("Resource '{resource}' not recognized"))
 }
+
+/// The longest `path` a nudge may name — `PATH_MAX`, where the paths
+/// kurji can have walked stop. A longer one names no directory, so it
+/// could only cost one of the queue's slots and evict a name that means
+/// something.
+const MAX_NUDGE_PATH: usize = 4096;
+
+/// The most a whole nudge value may weigh: a path, a hash, and the JSON
+/// around them. Weighed before it is parsed — anyone with a socket can
+/// send one, and a megabyte of JSON costs the same whether or not it
+/// turns out to name anything.
+const MAX_NUDGE_VALUE: usize = MAX_NUDGE_PATH + 256;
+
+/// What a `nudge` may name. Both are optional — a bare `{}` is just the
+/// bare nudge — and anything else in the object is ignored, so a newer
+/// client's extra hint never costs it the nudge it came for.
+#[derive(Deserialize)]
+struct Nudge {
+	path: Option<String>,
+	b3: Option<String>,
+}
+
+/// The nudge door's guard (R13): weigh the value, insist on the two
+/// words this door knows, and hand the queue only what could match
+/// something. The queue itself is bounded and forgets the oldest
+/// ([`sweep`]) — this is what keeps it full of real names.
+fn read_nudge(value: &str) -> Result<Nudge, String> {
+	if value.len() > MAX_NUDGE_VALUE {
+		return Err("That's a lot of nudge for one path and a hash.".into());
+	}
+	let named: Nudge = serde_json::from_str(value)
+		.map_err(|_| "A nudge names a path, a b3, or nothing at all.".to_string())?;
+	// The reasons never quote what came in: they land in this box's log.
+	if let Some(path) = &named.path {
+		if path.len() > MAX_NUDGE_PATH {
+			return Err("That path is too long to nudge.".into());
+		}
+	}
+	if let Some(b3) = &named.b3 {
+		if !is_b3(b3) {
+			return Err("That's not a content hash.".into());
+		}
+	}
+	Ok(named)
+}
+
+/// A content hash as every door in the house spells one: 64 hex
+/// characters. A nudged hash is only ever matched against a record's
+/// own, so one that could never be a record's can only take a slot.
+fn is_b3(s: &str) -> bool { s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) }
 
 #[cfg(test)]
 mod tests {
@@ -186,5 +243,56 @@ mod tests {
 		assert_eq!(dispatch(named, &db, "anna"), Ok(None));
 		assert!(dispatch(msg("facets/topic"), &db, "anna").is_err());
 		assert!(dispatch(msg("nope"), &db, "anna").is_err());
+	}
+
+	fn nudge(value: &str) -> SocketMessage {
+		SocketMessage {
+			resource: "nudge".into(),
+			value: Some(value.into()),
+			..Default::default()
+		}
+	}
+
+	/// **The nudge door only hears what could mean something (R13).**
+	///
+	/// Anyone with a socket can nudge, and the queue behind it is small
+	/// on purpose (`sweep`'s cap) — so a name that could never match a
+	/// walked directory or a record's hash must not get to take a slot
+	/// from one that could. Nothing here is an ownership question: a
+	/// nudge only reorders what a pass would spend anyway.
+	#[test]
+	fn a_nudge_the_door_cant_use_is_refused() {
+		let db = test_db();
+		let long = "a".repeat(MAX_NUDGE_PATH + 1);
+		assert!(
+			dispatch(nudge(&json!({ "path": long }).to_string()), &db, "anna").is_err(),
+			"longer than any path kurji could have walked"
+		);
+		assert!(
+			dispatch(nudge(&"x".repeat(MAX_NUDGE_VALUE + 1)), &db, "anna").is_err(),
+			"weighed before it is parsed"
+		);
+		assert!(
+			dispatch(nudge("{\"path\": 5}"), &db, "anna").is_err(),
+			"a path is a string"
+		);
+		assert!(dispatch(nudge("not json at all"), &db, "anna").is_err());
+		assert!(
+			dispatch(nudge(&json!({ "b3": "nope" }).to_string()), &db, "anna").is_err(),
+			"a hash is 64 hex characters"
+		);
+
+		// …and what it can use still lands, silently. The hash is the one
+		// `sweep`'s own test requeues, so a queue shared by both tests
+		// dedups instead of disagreeing.
+		let hash = json!({ "b3": "aa".repeat(32) }).to_string();
+		assert_eq!(dispatch(nudge(&hash), &db, "anna"), Ok(None));
+		assert_eq!(dispatch(nudge("{}"), &db, "anna"), Ok(None), "a bare nudge");
+		let extra = json!({ "path": "hosts/anna", "hint": 1 }).to_string();
+		assert_eq!(
+			dispatch(nudge(&extra), &db, "anna"),
+			Ok(None),
+			"a word this door doesn't know costs nothing"
+		);
 	}
 }

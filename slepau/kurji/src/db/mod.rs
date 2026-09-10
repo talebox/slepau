@@ -17,6 +17,7 @@ use self::{
 };
 
 pub mod blobs;
+mod cache;
 pub mod def;
 pub mod extract;
 pub mod facts;
@@ -555,7 +556,11 @@ pub struct DB {
 	/// Should we allow new media by `public` user?
 	pub allow_public_post: bool,
 
-	media: HashMap<MediaId, LockedAtomic<Media>>,
+	/// The records somebody is using — a **bounded cache** over the
+	/// spine's `records` table, not the corpus (docs/ram.md, K5).
+	/// [`cache::MediaCache`] carries the write model, the no-fork rule
+	/// and the id set that keeps "absent" from meaning "gone".
+	media: cache::MediaCache,
 	/// `owner → their record ids, ascending` — **the** ownership index.
 	/// Never persisted (the spine's `owners` table is the on-disk truth),
 	/// and kept in step at every one of the places ownership moves:
@@ -742,7 +747,7 @@ impl From<&DB> for DBStats {
 	fn from(db: &DB) -> Self {
 		Self {
 			task_queue: db.task_queue.len(),
-			media: db.media.len(),
+			media: db.media.count(),
 		}
 	}
 }

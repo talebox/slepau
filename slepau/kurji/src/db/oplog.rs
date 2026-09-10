@@ -159,13 +159,11 @@ impl DB {
 		match op {
 			Op::MediaAdd { media, owner } => {
 				let id = media.id;
-				if !self.media.contains_key(&id) {
+				if !self.media.contains(id) {
 					if let Some(b3) = media.meta.b3() {
 						self.index_hash(b3, id);
 					}
-					self
-						.media
-						.insert(id, Arc::new(RwLock::new((**media).clone())));
+					self.media.born((**media).clone());
 				}
 				self.apply_owner(id, owner);
 			},
@@ -179,23 +177,32 @@ impl DB {
 			},
 			Op::MediaDel { id } => {
 				self.purge_tasks(*id);
-				if let Some(media) = self.media.remove(id) {
-					self.owner_ids_purge(*id);
-					let (b3, taken) = {
-						let m = media.rlock();
-						(m.meta.b3(), m.taken)
-					};
-					if let Some(b3) = b3 {
-						self.unindex_hash(&b3, *id);
-					}
-					if let Some(t) = taken {
-						let key = (t.ts, *id);
-						for set in self.by_taken.values_mut() {
-							set.remove(&key);
-						}
-						self.by_taken.retain(|_, set| !set.is_empty());
-					}
+				let Some(media) = self.get(*id) else { return };
+				self.media.gone(*id);
+				self.owner_ids_purge(*id);
+				let (b3, taken, versions) = {
+					let m = media.rlock();
+					(
+						m.meta.b3(),
+						m.taken,
+						m.versions.values().map(|v| v.meta.size).sum::<u64>(),
+					)
+				};
+				if let Some(b3) = b3 {
+					self.unindex_hash(&b3, *id);
 				}
+				if let Some(t) = taken {
+					let key = (t.ts, *id);
+					for set in self.by_taken.values_mut() {
+						set.remove(&key);
+					}
+					self.by_taken.retain(|_, set| !set.is_empty());
+				}
+				// The record's version rows leave the cache budget's running
+				// total with it — the write path always did this, the replay
+				// never did, and the two have to agree or a box that folded a
+				// pool head boots believing it is over budget.
+				self.conversion_add(0, versions);
 			},
 			Op::CounterSet { id, counted } => {
 				let Some(media) = self.get(*id) else { return };

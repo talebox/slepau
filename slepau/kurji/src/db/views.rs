@@ -3741,17 +3741,28 @@ impl DB {
 	/// migration needs, so a box that predates the arrival stamp doesn't
 	/// wait for a UI visit to keep its old promotions visible to a view.
 	pub fn migrate_hand_promotions(&mut self) {
+		// One pass over the rows, not one per owner over their records
+		// (docs/ram.md, K5): this runs at every boot, and asking `owned`
+		// per household name would fault the whole corpus into the record
+		// cache to learn a fact that is on each record.
+		let mut hand: BTreeSet<MediaId> = BTreeSet::new();
+		self.for_each_record_lossy(|m| {
+			if m.counted && !Filter::Arrival(Arrived::Drop).matches_local(m, &Local::default())
+			{
+				hand.insert(m.id);
+			}
+		});
+		if hand.is_empty() {
+			return;
+		}
 		let owners: Vec<String> = self.known_users().into_iter().collect();
 		for owner in owners {
 			let hand_ids: Vec<MediaId> = self
-				.owned(&owner)
-				.iter()
-				.filter_map(|m| {
-					let m = m.rlock();
-					(m.counted
-						&& !Filter::Arrival(Arrived::Drop).matches_local(&m, &Local::default()))
-					.then_some(m.id)
-				})
+				.owner_ids(&owner)
+				.into_iter()
+				.flatten()
+				.filter(|id| hand.contains(id))
+				.copied()
 				.collect();
 			if hand_ids.is_empty() {
 				continue;

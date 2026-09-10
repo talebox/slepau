@@ -51,6 +51,27 @@ lazy_static! {
 	pub static ref MEDIA_HISTORY_WINDOW_SECS: u64 = var("HISTORY_WINDOW_SECS")
 		.and_then(|v| v.trim().parse().ok())
 		.unwrap_or(90 * 24 * 60 * 60);
+	/// How many records may sit in memory at once (docs/ram.md, K5) —
+	/// the record cache's bound, `0` for none. Read once, when the spine
+	/// attaches: this is a shape decision for the process, not a knob a
+	/// settings page turns.
+	///
+	/// **The default is a ceiling, not a diet.** Every box that exists
+	/// today is well under it, so nothing about their behaviour changes;
+	/// what it buys is that kurji's resident set stops being
+	/// `O(corpus)` — a boot holds the indexes and no records at all, and
+	/// residency grows to what people are actually looking at, and stops.
+	///
+	/// Lowering it is safe for everything except one access pattern:
+	/// `DB::resolve_view`/`rail` read **every record one person owns**
+	/// per request (`db/views.rs`, "the one branch that has to read each
+	/// record"). Below the size of the largest single library on the
+	/// box, that turns into a fault storm per view request. Fixing that
+	/// — a facet projection the resolver can answer from, instead of the
+	/// records — is what a smaller default is gated on.
+	pub static ref MEDIA_CACHE_RECORDS: usize = var("CACHE_RECORDS")
+		.and_then(|v| v.trim().parse().ok())
+		.unwrap_or(250_000);
 	/// Internal nginx location prefix to hand resolved files off to
 	/// (`X-Accel-Redirect`), e.g. `/_media/`.
 	///

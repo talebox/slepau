@@ -808,10 +808,10 @@ pub fn load(spine: Spine) -> DB {
 		read_db(&spine).unwrap_or_else(|e| panic!("Couldn't read the spine back: {e}"));
 	info!(
 		"The spine is the truth: {} media record(s), op-log at seq {}.",
-		db.media.len(),
+		db.record_count(),
 		spine.oplog_end()
 	);
-	db.spine = Some(std::sync::Arc::new(spine));
+	db.attach_spine(spine);
 	db
 }
 
@@ -898,7 +898,7 @@ pub fn adopt(db: &mut DB, spine: Spine) {
 		 redb is the truth now.",
 		data.media.len()
 	);
-	db.spine = Some(std::sync::Arc::new(spine));
+	db.attach_spine(spine);
 }
 
 #[cfg(test)]
@@ -1442,6 +1442,142 @@ mod test {
 		rows
 	}
 
+	// ── the record cache (docs/ram.md, K5) ─────────────────────────────
+
+	/// **A walk of the rows is a walk of the records.**
+	///
+	/// `DB::for_each_record` is the one door for a whole-corpus question
+	/// — the breakdown, the probe sweep's backlog, the cache sweep's
+	/// referenced set, the eviction scan. With a spine it range-scans the
+	/// `records` table instead of walking the record map, because the map
+	/// is a bounded cache and walking it would answer for the hot records
+	/// and quietly leave out the rest.
+	///
+	/// So the two have to say the same thing, and a record that isn't
+	/// resident has to come back **healed and stamped** — the same
+	/// `def::hydrate` a boot ran on it — or a record would change the
+	/// moment it fell out of memory.
+	#[test]
+	fn a_walk_of_the_rows_is_a_walk_of_the_records() {
+		test_env::init();
+		let dir = tmp("walk_rows");
+		drop(populated_box(&dir));
+		let db = load(spine_at(&dir));
+
+		// Every record, read the ordinary way — each one faulted in off
+		// its row and hydrated
+		let mut resident: Vec<String> = db
+			.media_ids()
+			.into_iter()
+			.filter_map(|id| db.get(id))
+			.map(|m| serde_json::to_string(&*m.rlock()).unwrap())
+			.collect();
+		resident.sort();
+		assert!(resident.len() > 30, "the fixture actually loaded");
+
+		// …and the same corpus through the walk, with nothing resident to
+		// shortcut through
+		db.evict_everything_for_test();
+		assert_eq!(db.resident_count(), 0, "the fixture went cold");
+		let mut scanned: Vec<String> = vec![];
+		db.for_each_record(|m| scanned.push(serde_json::to_string(m).unwrap()))
+			.unwrap();
+		scanned.sort();
+		assert_eq!(
+			scanned, resident,
+			"a record read off its row isn't the record the load held"
+		);
+		assert_eq!(
+			db.resident_count(),
+			0,
+			"a walk doesn't drag the corpus back into memory"
+		);
+	}
+
+	/// **A record never forks** — the one thing the cache exists to
+	/// refuse (docs/ram.md, K5; `db::cache`'s write model).
+	///
+	/// An entry evicted while somebody still holds it must not come back
+	/// as a *second* live copy, because the two would write over each
+	/// other and the loser's edit would simply reappear as the old value
+	/// with nothing having failed.
+	#[test]
+	fn a_held_record_is_never_evicted_out_from_under_its_holder() {
+		test_env::init();
+		let dir = tmp("no_fork");
+		drop(populated_box(&dir));
+		let db = load(spine_at(&dir));
+		let id = MediaId::from(7u64);
+
+		let held = db.get(id).expect("the record is on the box");
+		// Everything the cache can let go of, goes
+		db.evict_everything_for_test();
+		assert_eq!(
+			db.resident_count(),
+			1,
+			"the one somebody is holding stayed, and only that one"
+		);
+
+		let again = db.get(id).unwrap();
+		assert!(
+			std::sync::Arc::ptr_eq(&held, &again),
+			"the cache handed out a second copy of one record"
+		);
+		// And the identity is the point, not the pointer: an edit through
+		// one is the edit the other sees.
+		held.wlock().name = "renamed under the holder".into();
+		assert_eq!(again.rlock().name, "renamed under the holder");
+
+		// Once nobody holds it, it can go — and comes back off its row
+		drop(held);
+		drop(again);
+		db.evict_everything_for_test();
+		assert_eq!(db.resident_count(), 0);
+		assert_eq!(
+			db.get(id).unwrap().rlock().name,
+			format!("file_{}.bin", id.inner()),
+			"…as the row has it, since the rename was never committed"
+		);
+	}
+
+	/// **The bound holds, and a record under it is still a record.**
+	/// Residency stops growing with the corpus; every id still answers,
+	/// every owner still owns what they owned, and the box's own count
+	/// is of records, not of what happens to be in memory.
+	#[test]
+	fn the_record_cache_stays_bounded_and_still_answers() {
+		test_env::init();
+		let dir = tmp("bounded");
+		drop(populated_box(&dir));
+		let mut db = load(spine_at(&dir));
+		db.bound_for_test(8);
+
+		assert_eq!(db.resident_count(), 0, "a load holds no records");
+		assert!(db.record_count() > 30, "…but it knows about all of them");
+
+		// Read every one of them, one at a time, holding none
+		let ids = db.media_ids();
+		for id in &ids {
+			assert!(db.get(*id).is_some(), "{id} reads back off its row");
+		}
+		assert!(
+			db.resident_count() <= 8,
+			"residency ran past the bound: {}",
+			db.resident_count()
+		);
+
+		// The indexes are whole regardless of who is in memory
+		assert_eq!(
+			db.owned("anna").len() + db.owned("john").len() + db.owned("zoe").len(),
+			ids.len(),
+			"a cold record still belongs to whoever owns it"
+		);
+		assert!(
+			db.get(MediaId::from(999u64)).is_none(),
+			"and an id the box never held costs no read at all"
+		);
+	}
+
 	/// **Boot builds the DB the savefile path builds** (docs/ram.md, K3).
 	/// [`load`] streams redb's rows straight into the final maps now,
 	/// instead of `export() → DBData → From<DBData>` — which materialized
@@ -1459,14 +1595,14 @@ mod test {
 		drop(populated_box(&dir));
 
 		let streamed = load(spine_at(&dir));
-		let streamed_bytes = serde_json::to_vec(&streamed).unwrap();
+		let streamed_bytes = serde_json::to_vec(&DBData::from(&streamed)).unwrap();
 		let streamed_indexes = derived_indexes(&streamed);
-		assert!(!streamed.media.is_empty(), "the fixture actually loaded");
+		assert!(streamed.record_count() > 30, "the fixture actually loaded");
 		drop(streamed);
 
 		let buffered = DB::from(spine_at(&dir).export().unwrap());
 		assert_eq!(
-			String::from_utf8_lossy(&serde_json::to_vec(&buffered).unwrap()),
+			String::from_utf8_lossy(&serde_json::to_vec(&DBData::from(&buffered)).unwrap()),
 			String::from_utf8_lossy(&streamed_bytes),
 			"the one-pass load and the `DBData` load disagree on what they hold"
 		);
@@ -1635,7 +1771,7 @@ mod test {
 				"alice",
 			)
 			.unwrap();
-		let savefile = serde_json::to_string(&old).unwrap();
+		let savefile = serde_json::to_string(&DBData::from(&old)).unwrap();
 
 		// First boot: the ladder's parse, then the one-time import
 		let mut db: DB = serde_json::from_str(&savefile).unwrap();

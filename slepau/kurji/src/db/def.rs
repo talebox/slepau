@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
 	Arrived, Breakdown, ClaimSource, DB, DEFAULT_VERSION, INITIAL_VERSIONS, MachineUse,
-	Media, MediaId, MediaStats, PersonUse, VersionInfo, blobs,
+	Media, MediaId, MediaStats, PersonUse, VersionInfo, blobs, cache,
 	oplog::Op,
 	plan::{self, Plan, VERSIONS_CAP},
 	probe::SourceKind,
@@ -140,7 +140,7 @@ impl DB {
 	pub fn new_id(&self) -> Result<MediaId, String> {
 		for _ in 0..12 {
 			let id = MediaId::default();
-			if !self.media.contains_key(&id) {
+			if !self.media.contains(id) {
 				return Ok(id);
 			}
 		}
@@ -593,8 +593,41 @@ impl DB {
 		}
 	}
 
+	/// One record, resident or not — the read every door goes through.
+	///
+	/// A miss falls through to the row (docs/ram.md, K5). A **redb error
+	/// answers `None`**, which is the same thing this signature has
+	/// always said and the honest answer for a read: the record can't be
+	/// served either way. It is not the same thing as gone, and nothing
+	/// treats it that way — the cache's id set, not this, is what says
+	/// whether a record exists, so a failed read leaves every index and
+	/// every ownership exactly where it was. It is logged at `error!`,
+	/// loudly, because a spine that can't read a row it has is a broken
+	/// box, not a missing record.
 	pub fn get(&self, id: MediaId) -> Option<LockedAtomic<Media>> {
-		self.media.get(&id).map(|v| v.to_owned())
+		match self.media.look(id) {
+			cache::Slot::Hot(media) => Some(media),
+			cache::Slot::Unknown => None,
+			// Cold with no spine can't happen: nothing sets a bound until
+			// one attaches, so a spine-less DB never lets a record go.
+			cache::Slot::Cold => {
+				let spine = self.spine.as_ref()?;
+				match super::spine::read_record(spine, id) {
+					Ok(Some(mut media)) => {
+						hydrate(&mut media);
+						Some(self.media.filled(media))
+					},
+					Ok(None) => {
+						log::error!("{id} is on the box but has no row — the spine lost it.");
+						None
+					},
+					Err(e) => {
+						log::error!("Couldn't read {id} back: {e}");
+						None
+					},
+				}
+			},
+		}
 	}
 	/// [`DB::get`] for a run of ids, skipping the ones that aren't here —
 	/// what every "everything this person owns" answer goes through.
@@ -604,7 +637,44 @@ impl DB {
 		&self,
 		ids: impl IntoIterator<Item = MediaId>,
 	) -> Vec<LockedAtomic<Media>> {
-		ids.into_iter().filter_map(|id| self.get(id)).collect()
+		let ids: Vec<MediaId> = ids.into_iter().collect();
+		let mut slots: Vec<Option<LockedAtomic<Media>>> = Vec::with_capacity(ids.len());
+		let mut cold: Vec<MediaId> = vec![];
+		for &id in &ids {
+			match self.media.look(id) {
+				cache::Slot::Hot(media) => slots.push(Some(media)),
+				cache::Slot::Cold => {
+					cold.push(id);
+					slots.push(None);
+				},
+				cache::Slot::Unknown => slots.push(None),
+			}
+		}
+		// The misses, all of them, under one read transaction — this is
+		// the difference between a page costing a redb open and a page
+		// costing one per record.
+		if !cold.is_empty()
+			&& let Some(spine) = &self.spine
+		{
+			match super::spine::read_records(spine, cold) {
+				Ok(rows) => {
+					let mut filled: HashMap<MediaId, LockedAtomic<Media>> = rows
+						.into_iter()
+						.map(|mut media| {
+							hydrate(&mut media);
+							(media.id, self.media.filled(media))
+						})
+						.collect();
+					for (slot, id) in slots.iter_mut().zip(&ids) {
+						if slot.is_none() {
+							*slot = filled.remove(id);
+						}
+					}
+				},
+				Err(e) => log::error!("Couldn't read a page of records back: {e}"),
+			}
+		}
+		slots.into_iter().flatten().collect()
 	}
 
 	/// Every record the box holds, one at a time — **the** door for a
@@ -626,15 +696,15 @@ impl DB {
 	/// wrong number, a short sweep is a deleted file.
 	pub(crate) fn for_each_record(&self, mut f: impl FnMut(&Media)) -> Result<(), String> {
 		let Some(spine) = &self.spine else {
-			for media in self.media.values() {
-				f(&media.rlock());
-			}
+			self.media.for_each_resident(|media| f(&media.rlock()));
 			return Ok(());
 		};
 		super::spine::scan_records(spine, |id, parse| {
-			match self.media.get(&id) {
-				Some(media) => f(&media.rlock()),
-				None => {
+			// A resident record is read through its own guard: the row is
+			// what it was at the last commit, the record is what it is.
+			match self.media.look(id) {
+				cache::Slot::Hot(media) => f(&media.rlock()),
+				_ => {
 					let mut media = parse()?;
 					hydrate(&mut media);
 					f(&media);
@@ -754,7 +824,7 @@ impl DB {
 	}
 	pub fn add(&mut self, mut media: Media, owner: String) -> LockedAtomic<Media> {
 		let _media;
-		let is_new = !self.media.contains_key(&media.id);
+		let is_new = !self.media.contains(media.id);
 		// The insert is the check (MEDIA-1): the doors look the hash up
 		// under a read guard, then land and probe across awaits before they
 		// get here, so two of them can carry the same bytes in. Under the
@@ -778,10 +848,17 @@ impl DB {
 			if let Some(b3) = media.meta.b3() {
 				self.index_hash(b3, id);
 			}
-			_media = LockedAtomic::new(RwLock::new(media));
-			self.media.insert(id, _media.clone());
+			_media = self.media.born(media);
 		} else {
-			_media = self.media.get(&media.id).unwrap().to_owned();
+			let Some(held) = self.get(media.id) else {
+				// The id is on the box and its row won't read — `get` has
+				// already said so at `error!`. Handing back a second live
+				// copy of a record that exists is the one thing that must
+				// not happen here, so this one goes back unindexed and the
+				// door's own error path takes it.
+				return LockedAtomic::new(RwLock::new(media));
+			};
+			_media = held;
 		}
 		let id = _media.rlock().id;
 
@@ -1242,7 +1319,7 @@ impl DB {
 	pub(crate) fn owners_map(&self) -> HashMap<MediaId, Vec<String>> {
 		let mut map: HashMap<MediaId, Vec<String>> = Default::default();
 		for (owner, ids) in &self.owner_ids {
-			for id in ids.iter().filter(|id| self.media.contains_key(id)) {
+			for id in ids.iter().filter(|id| self.media.contains(**id)) {
 				map.entry(*id).or_default().push(owner.clone());
 			}
 		}
@@ -1322,8 +1399,7 @@ impl DB {
 	/// attic request and once per record on a snapshot page, and it used to
 	/// be a `ptr_eq` scan of everything the person owns.
 	pub fn is_owner(&self, id: MediaId, user: &str) -> bool {
-		self.media.contains_key(&id)
-			&& self.owner_ids(user).is_some_and(|ids| ids.contains(&id))
+		self.media.contains(id) && self.owns(user, id)
 	}
 	/// The version keys this media's defaults resolve to.
 	///
@@ -1418,7 +1494,7 @@ impl DB {
 	/// The running conversion-byte total, moved by `added - freed`.
 	/// Saturating both ways: a drifted total must never wrap into
 	/// "eighteen exabytes over budget" and start evicting the world.
-	fn conversion_add(&self, added: u64, freed: u64) {
+	pub(super) fn conversion_add(&self, added: u64, freed: u64) {
 		use std::sync::atomic::Ordering;
 		if added >= freed {
 			self
@@ -1625,7 +1701,7 @@ impl DB {
 			return None;
 		}
 		self.purge_tasks(id);
-		let media = self.media.remove(&id)?;
+		self.media.gone(id);
 		self.owner_ids_purge(id);
 		if let Some(b3) = media.rlock().meta.b3() {
 			self.unindex_hash(&b3, id);
@@ -1906,10 +1982,7 @@ impl DB {
 		// No owners left: the media goes, and its pending work with it —
 		// answered, not dropped
 		self.purge_tasks(id);
-		let media = self
-			.media
-			.remove(&id)
-			.expect("Media has to exist, we just used it.");
+		self.media.gone(id);
 		self.owner_ids_purge(id);
 		let b3 = media.rlock().meta.b3();
 		if let Some(b3) = b3 {
@@ -2154,6 +2227,13 @@ impl DB {
 	///
 	/// The set is drained *before* the DB guard is taken, so nothing ever
 	/// holds the hit log's mutex and a DB guard at the same time.
+	///
+	/// A record that fell out of the cache between its bump and this
+	/// flush is skipped rather than read back: the bump only ever lived
+	/// in memory, so the row already says everything there is to say,
+	/// and faulting the record in to write it unchanged would be work
+	/// for nothing. That is the loss this field's doc already accounts
+	/// for — a count is a hint eviction reads, not a fact.
 	pub fn flush_hits(&self) -> usize {
 		let dirty = self.hits.drain();
 		if dirty.is_empty() {
@@ -2161,7 +2241,7 @@ impl DB {
 		}
 		let rows: Vec<Media> = dirty
 			.iter()
-			.filter_map(|id| self.get(*id))
+			.filter_map(|id| self.get_resident(*id))
 			.map(|m| m.rlock().clone())
 			.collect();
 		let n = rows.len();
@@ -2188,6 +2268,51 @@ impl DB {
 	/// readers' and the seal lane's handle.
 	pub fn spine(&self) -> Option<std::sync::Arc<super::spine::Spine>> {
 		self.spine.clone()
+	}
+
+	/// redb becomes the record of authority — the one place that happens
+	/// (`super::spine`'s `load` and `adopt`).
+	///
+	/// The record cache's bound is set **here and only here**, because
+	/// this is the moment a record can be dropped and read back. Before
+	/// it, the map is the truth (the savefile-era shape, and every unit
+	/// test), and a cap on it would be a way to lose records.
+	pub(crate) fn attach_spine(&mut self, spine: super::spine::Spine) {
+		self.media.bound(*kurji::MEDIA_CACHE_RECORDS);
+		self.spine = Some(std::sync::Arc::new(spine));
+	}
+
+	/// How many records this box holds — cold rows included.
+	pub fn record_count(&self) -> usize { self.media.count() }
+
+	/// Every record id the box holds, in no order — the boot passes and
+	/// the tests. A walk wants [`DB::for_each_record`].
+	pub(crate) fn media_ids(&self) -> Vec<MediaId> { self.media.ids() }
+
+	/// Drops every resident record nothing else holds, so the next read
+	/// of each has to go to its row. Tests only — it is how "cold" is
+	/// spelled without writing a quarter of a million records.
+	#[cfg(test)]
+	pub(crate) fn evict_everything_for_test(&self) { self.media.evict_all(); }
+
+	/// The cache's bound, without the knob — tests only, for the same
+	/// reason: a bound a test can reach in a dozen records.
+	#[cfg(test)]
+	pub(crate) fn bound_for_test(&mut self, cap: usize) { self.media.bound(cap); }
+
+	/// How many records are in memory right now — the bound's own number.
+	#[cfg(test)]
+	pub(crate) fn resident_count(&self) -> usize { self.media.resident() }
+
+	/// [`DB::get`] without the fallthrough: the live copy if there is
+	/// one, nothing if the record has fallen out of memory. For the one
+	/// caller whose whole subject is what memory holds — the hit log's
+	/// flusher.
+	fn get_resident(&self, id: MediaId) -> Option<LockedAtomic<Media>> {
+		match self.media.look(id) {
+			cache::Slot::Hot(media) => Some(media),
+			_ => None,
+		}
 	}
 
 	/// The caretaker's numbers: household bytes by place, person and
@@ -2731,14 +2856,36 @@ pub struct DBData {
 ///
 /// `a_streamed_load_is_the_buffered_one` is the pin.
 ///
+/// **A load no longer keeps the records** (docs/ram.md, K5). What comes
+/// out of here is the box's indexes and its id set; the records
+/// themselves are read back on demand ([`DB::get`]) and held in the
+/// bounded cache. So a boot's resident cost is the indexes, not the
+/// corpus — which is the whole of the rule this lane is named for — and
+/// the work that used to happen for everybody at boot happens for one
+/// person's records the first time somebody looks at them.
+///
 /// **Order matters in exactly one place:** every [`DBBuild::record`]
-/// comes before any [`DBBuild::own`]. Ownership hangs weak refs off the
-/// records, so an id whose record hasn't landed yet reads as unknown and
-/// is dropped — which is also what a savefile naming a record it doesn't
-/// carry deserves. Both callers scan records first.
+/// comes before any [`DBBuild::own`]. An ownership needs its record's
+/// date for the timeline index and its existence for the ownership
+/// index, so an id whose record hasn't landed yet is dropped — which is
+/// also what a savefile naming a record it doesn't carry deserves. Both
+/// callers scan records first.
 #[derive(Default)]
 pub(super) struct DBBuild {
+	/// Keep the records themselves, or only their ids?
+	///
+	/// **`false` for the spine's load**, where every record can be read
+	/// back off its row and a boot has no reason to hold the corpus.
+	/// **`true` for `From<DBData>`**, where there are no rows yet: the
+	/// recovery ladder's DB *is* the truth until `adopt` writes it into
+	/// a fresh spine, so dropping a record there would lose it.
+	retain: bool,
 	media: HashMap<MediaId, LockedAtomic<Media>>,
+	ids: std::collections::HashSet<MediaId>,
+	/// `id → its capture time`, for the dated records only — the one
+	/// fact the owners scan needs back from a record it no longer holds.
+	/// Transient: it dies with the build.
+	dated: HashMap<MediaId, i64>,
 	owner_ids: HashMap<String, BTreeSet<MediaId>>,
 	by_hash: HashMap<super::meta::BlobHash, Tenancy>,
 	claims: HashMap<MediaId, BTreeSet<ClaimSource>>,
@@ -2748,12 +2895,12 @@ pub(super) struct DBBuild {
 }
 
 impl DBBuild {
-	/// One record, healed and indexed. The cache budget's running total
-	/// and the one-shot stamp of `VersionInfo::policy` for rows written
-	/// before the field existed (the hardening plan's P1) both happen
-	/// here — derived from the rows, so every load computes them the same
-	/// way. Only records that actually carry versions pay the stamp's
-	/// planner round trips.
+	/// One record, healed and indexed, then **dropped**. The cache
+	/// budget's running total and the one-shot stamp of
+	/// `VersionInfo::policy` for rows written before the field existed
+	/// (the hardening plan's P1) both happen through [`hydrate`], the
+	/// same door a later fill goes through — so every load computes them
+	/// the same way, and so does every record read back afterwards.
 	pub(super) fn record(&mut self, mut media: Media) {
 		self.conversion_bytes += hydrate(&mut media);
 		// One row per blob; twins from history count as tenants, so
@@ -2764,7 +2911,13 @@ impl DBBuild {
 		if let Some(b3) = media.meta.b3() {
 			index_tenant(&mut self.by_hash, b3, media.id);
 		}
-		self.media.insert(media.id, Arc::new(RwLock::new(media)));
+		if let Some(t) = media.taken {
+			self.dated.insert(media.id, t.ts);
+		}
+		self.ids.insert(media.id);
+		if self.retain {
+			self.media.insert(media.id, Arc::new(RwLock::new(media)));
+		}
 	}
 
 	/// One ownership row. The timeline's index rides the same fact, so
@@ -2776,20 +2929,20 @@ impl DBBuild {
 	/// at all, which is what the spine's `owners` table says too: there
 	/// is no row for someone who holds nothing.
 	pub(super) fn own(&mut self, owner: &str, id: MediaId) {
-		let Some(taken) = self.media.get(&id).map(|arc| arc.rlock().taken) else {
+		if !self.ids.contains(&id) {
 			return;
-		};
+		}
 		self
 			.owner_ids
 			.entry(owner.to_owned())
 			.or_default()
 			.insert(id);
-		if let Some(t) = taken {
+		if let Some(ts) = self.dated.get(&id) {
 			self
 				.by_taken
 				.entry(owner.to_owned())
 				.or_default()
-				.insert((t.ts, id));
+				.insert((*ts, id));
 		}
 	}
 
@@ -2817,7 +2970,7 @@ impl DBBuild {
 	) -> DB {
 		DB {
 			allow_public_post,
-			media: self.media,
+			media: cache::MediaCache::holding(self.ids, self.media),
 			owner_ids: self.owner_ids,
 			by_hash: self.by_hash,
 			claims: self.claims,
@@ -2847,7 +3000,12 @@ impl DBBuild {
  */
 impl From<DBData> for DB {
 	fn from(data: DBData) -> Self {
-		let mut build = DBBuild::default();
+		// Owned data with no spine behind it: the records stay, because
+		// there is nothing to read them back from (see `DBBuild::retain`).
+		let mut build = DBBuild {
+			retain: true,
+			..Default::default()
+		};
 		for media in data.media {
 			build.record(media);
 		}
@@ -2939,20 +3097,31 @@ fn stamp_policy(media: &mut Media) {
 	}
 }
 /**
- * The owned conversion, for the two cold paths that genuinely need
- * ownership — `adopt`'s first-boot import and the tests.
+ * The owned conversion — `adopt`'s first-boot import and the tests.
  *
- * **`media` is sorted by id** (docs/ram.md, K2). It used to be
- * `db.media.values()`, a `HashMap` walk, so two exports of one state
- * disagreed on record order — the exact trap `sorted_versions` was built
- * against, one field over. Bytes that reorder re-address every CDC chunk
- * after the first difference, which is dedup silently going to zero, and
- * nothing fails while it happens. Everything else here already collects
- * into a `BTree*`, which sorts for free.
+ * **The one thing that still turns a `DB` into `DBData`** (docs/ram.md,
+ * D2). `Serialize for DB` and its borrowing mirror `DBDataRef` are gone:
+ * after K1 the production byte-producer is `KurjiSchema::export_writer`
+ * alone, which writes those bytes straight off the rows, and a second
+ * implementation of a **pool address** is exactly the kind of thing that
+ * drifts without anything failing. What is left reads the rows too.
+ *
+ * `adopt` keeps it because it genuinely wants ownership: it is handed a
+ * spine-less DB the ladder just built and has to write every row of it
+ * into a fresh spine in one transaction. The tests keep it for the same
+ * reason — they hold a DB and want its state as a value.
+ *
+ * **`media` is in id order** (docs/ram.md, K2, and now for free): the
+ * rows are, and this walks them. It used to be a `HashMap` walk, so two
+ * exports of one state disagreed on record order — bytes that reorder
+ * re-address every CDC chunk after the first difference, which is dedup
+ * silently going to zero. Everything else here already collects into a
+ * `BTree*`, which sorts for free.
  */
 impl From<&DB> for DBData {
 	fn from(db: &DB) -> Self {
-		let mut media: Vec<Media> = db.media.values().map(|v| v.rlock().clone()).collect();
+		let mut media: Vec<Media> = vec![];
+		db.for_each_record_lossy(|m| media.push(m.clone()));
 		media.sort_unstable_by_key(|m| m.id);
 		Self {
 			allow_public_post: db.allow_public_post,
@@ -2970,84 +3139,6 @@ impl From<&DB> for DBData {
 	}
 }
 
-/// The records as a sequence, in id order, each serialized under its own
-/// read guard — so the whole corpus is never cloned to write it once.
-///
-/// [`DBData::media`] is a `Vec<Media>`; producing one meant deep-cloning
-/// every record, `Probe`, `Exif` and versions map included, before serde
-/// saw a byte. Serde only ever *reads* what it is handed.
-struct MediaSeq<'a>(&'a HashMap<MediaId, LockedAtomic<Media>>);
-
-impl Serialize for MediaSeq<'_> {
-	fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-	where
-		S: serde::Serializer,
-	{
-		use serde::ser::SerializeSeq;
-		let mut ids: Vec<MediaId> = self.0.keys().copied().collect();
-		ids.sort_unstable();
-		let mut seq = serializer.serialize_seq(Some(ids.len()))?;
-		for id in &ids {
-			let entry = self.0.get(id).expect("just listed");
-			seq.serialize_element(&*entry.rlock())?;
-		}
-		seq.end()
-	}
-}
-
-/// [`DBData`] without the copy — the same fields, the same names, in the
-/// same order, borrowed straight out of the DB (docs/ram.md, K2; lanli's
-/// `db::savefile::DBDataRef` is the template).
-///
-/// Byte-identical to `DBData::from(&db)`, which is what
-/// `two_serializations_of_one_state_are_the_same_bytes` pins — those
-/// bytes are a pool address.
-#[derive(Serialize)]
-struct DBDataRef<'a> {
-	allow_public_post: bool,
-	media: MediaSeq<'a>,
-	by_owner: BTreeMap<&'a str, &'a BTreeSet<MediaId>>,
-	#[serde(skip_serializing_if = "BTreeMap::is_empty")]
-	claims: BTreeMap<MediaId, &'a BTreeSet<ClaimSource>>,
-	#[serde(skip_serializing_if = "set_is_empty")]
-	public_sources: &'a BTreeSet<ClaimSource>,
-	#[serde(skip_serializing_if = "tree_is_empty")]
-	tree: &'a tree::Tree,
-	#[serde(skip_serializing_if = "BTreeMap::is_empty")]
-	views: BTreeMap<super::views::ViewId, &'a super::views::View>,
-}
-
-// serde hands `skip_serializing_if` a reference to the *field*, and the
-// field is already a reference — so the stock `is_empty` paths don't fit.
-fn set_is_empty(set: &&BTreeSet<ClaimSource>) -> bool { set.is_empty() }
-fn tree_is_empty(tree: &&tree::Tree) -> bool { tree.is_empty() }
-
-impl<'a> From<&'a DB> for DBDataRef<'a> {
-	fn from(db: &'a DB) -> Self {
-		Self {
-			allow_public_post: db.allow_public_post,
-			media: MediaSeq(&db.media),
-			by_owner: db
-				.owner_ids
-				.iter()
-				.map(|(owner, ids)| (owner.as_str(), ids))
-				.collect(),
-			claims: db.claims.iter().map(|(id, s)| (*id, s)).collect(),
-			public_sources: &db.public_sources,
-			tree: &db.tree,
-			views: db.views.iter().map(|(id, v)| (*id, v)).collect(),
-		}
-	}
-}
-
-impl Serialize for DB {
-	fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-	where
-		S: serde::Serializer,
-	{
-		DBDataRef::from(self).serialize(serializer)
-	}
-}
 impl<'de> Deserialize<'de> for DB {
 	fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
 	where
@@ -3728,16 +3819,9 @@ mod test {
 			false,
 		);
 
-		let once = serde_json::to_vec(&db).unwrap();
-		let twice = serde_json::to_vec(&db).unwrap();
+		let once = serde_json::to_vec(&DBData::from(&db)).unwrap();
+		let twice = serde_json::to_vec(&DBData::from(&db)).unwrap();
 		assert_eq!(once, twice, "two exports of one state disagreed");
-
-		// …and the borrowing path is the owned path, byte for byte
-		let owned = serde_json::to_vec(&DBData::from(&db)).unwrap();
-		assert_eq!(
-			once, owned,
-			"DBDataRef drifted from DBData — the savefile changed shape"
-		);
 
 		// The order is *ids ascending*, not whatever the map felt like
 		let back: DBData = serde_json::from_slice(&once).unwrap();
@@ -5087,7 +5171,7 @@ mod test {
 		assert!(!db.is_shared(id), "a grant is not the bit");
 
 		// The savefile carries it
-		let json = serde_json::to_string(&db).unwrap();
+		let json = serde_json::to_string(&DBData::from(&db)).unwrap();
 		let reloaded: DB = serde_json::from_str(&json).unwrap();
 		assert!(reloaded.public_readable(id));
 

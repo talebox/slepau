@@ -10,18 +10,26 @@
 //! ([`client::facets`], one ask per view); file leaves are placeholders
 //! carrying `b3` + size + mtime that fault in through the same shared
 //! blob cache on `open()` — the crawler rule and `ENOSPC` inherited
-//! verbatim from the hosts room. Everything here is **regenerable**, so
-//! everything is evictable: listings are cached briefly ([`FRESH`], the
-//! hosts TTL pattern) and re-asked, never persisted.
+//! verbatim from the hosts room, and so is its read: an explicit read
+//! faults the payload in ([`room::read_open`] over [`room::fault_in`]).
+//! Only the dock is stricter (`EBADF`), and deliberately so. Everything
+//! here is **regenerable**, so everything is evictable: listings are
+//! cached briefly ([`room::FRESH`]) and re-asked, never persisted.
 //!
 //! lanli is optional. When nobody answers the probe, the rooms just
 //! don't appear under `kurji/` — one debug line, no error — and
 //! [`ABSENT`] keeps the mount from re-asking a dead door on every
 //! `readdir`. The wire is the [`Courier`]'s (D9): an ask the room can't
 //! answer from what it holds waits bounded, and a held answer is served
-//! stale and refreshed behind. FUSE-agnostic and in the library half
-//! like its siblings, with the wire behind [`FacetWire`] so the in-crate
-//! tests drive the syscall surface without a node.
+//! stale and refreshed behind. The machinery under that is
+//! [`crate::room`]'s, shared with the other three rooms (D1) — the mint,
+//! the errand desk, the ladder, the fault-in, the errnos. What is left
+//! here is what is actually the renderings': that their entries come from
+//! lanli's facet paths, and that nothing may be written.
+//!
+//! FUSE-agnostic and in the library half like its siblings, with the wire
+//! behind [`FacetWire`] so the in-crate tests drive the syscall surface
+//! without a node.
 
 use std::{
 	collections::HashMap,
@@ -30,35 +38,25 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use client::{
-	blobs::{BlobCache, CacheError},
-	conn::Config,
-	facets as wire,
-};
+use client::{blobs::BlobCache, conn::Config, facets as wire};
 
+pub use crate::room::{Entry, FACET_BIT, Meta};
 use crate::{
-	canon::TREE_BIT,
-	courier::{Courier, Delivery, Fetch, Landed, Miss, Waiting},
-	hosts::{Entry, HOSTS_BIT, Meta},
+	courier::{Courier, Errands, Fetch, Landed},
+	room::{self, Ask, Badges, Listing, Mint, Room},
 };
-
-/// The rooms' inode range: bit 61 set (63 is the hosts room's, 62 the
-/// tree room's; the chunk room counts upward from 1 — nobody meets
-/// anybody).
-pub const FACET_BIT: u64 = 1 << 61;
-
-/// How long a listing (and the room probe) keeps answering before lanli
-/// is asked again — the hosts room's TTL pattern.
-const FRESH: Duration = Duration::from_secs(10);
 
 /// When nobody answered the probe, how long the rooms stay quietly out
 /// of sight before asking again — a mount root must list fast even when
 /// lanli isn't carried.
 const ABSENT: Duration = Duration::from_secs(60);
 
+/// What these rooms call themselves in a log line.
+const WHO: &str = "facets";
+
 /// Is this inode the facet rooms' to answer?
 pub fn in_room(ino: u64) -> bool {
-	ino & FACET_BIT != 0 && ino & (HOSTS_BIT | TREE_BIT) == 0
+	matches!(room::route_bit(ino), Some(room::Bit::Facets))
 }
 
 /// The name a facet wears under `kurji/`: `date` → `by-date`.
@@ -69,16 +67,6 @@ pub fn room_name(facet: &str) -> String {
 		"label" => "by-label".into(),
 		other => other.into(),
 	}
-}
-
-/// What the wire said to one ask.
-#[derive(Debug)]
-pub enum Ask<T> {
-	Answered(T),
-	/// Still on its way — ask again (the caller decides whether to wait).
-	Wait,
-	/// Nobody answered, or the wire is down: the reason.
-	Failed(String),
 }
 
 /// The wire the rooms ride: lanli's views, kurji's blobs. A trait so the
@@ -92,12 +80,19 @@ pub trait FacetWire: Send {
 	fn view(&mut self, path: &str, wait: bool) -> Ask<Option<wire::View>>;
 	/// The bytes behind a leaf's full blake3.
 	fn blob(&mut self, hex: &str) -> Ask<Option<Vec<u8>>>;
+
+	/// What the last answer actually cost on the wire, and hasn't been
+	/// counted yet. One, unless the door paged — or none at all, when the
+	/// courier answered out of its own backoff without dialling anybody.
+	fn asked(&mut self) -> u64 { 1 }
 }
 
-/// The real wire: lanli's views and kurji's blobs through the courier.
+/// The real wire: lanli's views and kurji's blobs through the courier's
+/// errand desk.
 pub struct NodeFacets {
-	courier: Courier,
-	waiting: Waiting,
+	errands: Errands,
+	/// What the room has already been told about.
+	counted: u64,
 }
 
 impl NodeFacets {
@@ -117,56 +112,61 @@ impl NodeFacets {
 
 	pub fn with_courier(courier: Courier) -> Self {
 		Self {
-			courier,
-			waiting: Waiting::default(),
+			errands: Errands::new(WHO, courier),
+			counted: 0,
 		}
 	}
+}
 
-	fn ask(&mut self, fetch: Fetch, wait: bool) -> Ask<Landed> {
-		let got = if wait {
-			self.courier.fetch(&mut self.waiting, fetch)
-		} else {
-			self.courier.poll(&mut self.waiting, fetch)
-		};
-		match got {
-			Ok(Delivery {
-				landed: Ok(landed), ..
-			}) => Ask::Answered(landed),
-			Ok(Delivery {
-				landed: Err(why), ..
-			}) => Ask::Failed(why),
-			Err(Miss::Wait) => Ask::Wait,
-			Err(Miss::Gone) => Ask::Failed("the wire half is gone".into()),
-		}
+/// One errand's answer, narrowed to the shape the asker wanted. A wire
+/// that answers the wrong thing is a wire that failed.
+fn one<T>(got: Ask<Landed>, pick: impl FnOnce(Landed) -> Option<T>) -> Ask<T> {
+	match got {
+		Ask::Answered(landed) => match pick(landed) {
+			Some(v) => Ask::Answered(v),
+			None => Ask::Failed("the wire answered the wrong thing".into()),
+		},
+		Ask::Wait => Ask::Wait,
+		Ask::Failed(why) => Ask::Failed(why),
 	}
 }
 
 impl FacetWire for NodeFacets {
 	fn facets(&mut self, wait: bool) -> Ask<Vec<wire::Facet>> {
-		match self.ask(Fetch::Facets, wait) {
-			Ask::Answered(Landed::Facets(list)) => Ask::Answered(list),
-			Ask::Answered(_) => Ask::Failed("the wire answered the wrong thing".into()),
-			Ask::Wait => Ask::Wait,
-			Ask::Failed(why) => Ask::Failed(why),
-		}
+		one(
+			self.errands.errand(Fetch::Facets, wait),
+			|landed| match landed {
+				Landed::Facets(list) => Some(list),
+				_ => None,
+			},
+		)
 	}
 
 	fn view(&mut self, path: &str, wait: bool) -> Ask<Option<wire::View>> {
-		match self.ask(Fetch::View(path.into()), wait) {
-			Ask::Answered(Landed::View(view)) => Ask::Answered(view),
-			Ask::Answered(_) => Ask::Failed("the wire answered the wrong thing".into()),
-			Ask::Wait => Ask::Wait,
-			Ask::Failed(why) => Ask::Failed(why),
-		}
+		one(
+			self.errands.errand(Fetch::View(path.into()), wait),
+			|landed| match landed {
+				Landed::View(view) => Some(view),
+				_ => None,
+			},
+		)
 	}
 
 	fn blob(&mut self, hex: &str) -> Ask<Option<Vec<u8>>> {
-		match self.ask(Fetch::Blob(hex.into()), true) {
-			Ask::Answered(Landed::Blob(bytes)) => Ask::Answered(bytes),
-			Ask::Answered(_) => Ask::Failed("the wire answered the wrong thing".into()),
-			Ask::Wait => Ask::Wait,
-			Ask::Failed(why) => Ask::Failed(why),
-		}
+		one(
+			self.errands.errand(Fetch::Blob(hex.into()), true),
+			|landed| match landed {
+				Landed::Blob(bytes) => Some(bytes),
+				_ => None,
+			},
+		)
+	}
+
+	fn asked(&mut self) -> u64 {
+		let all = self.errands.calls();
+		let new = all.saturating_sub(self.counted);
+		self.counted = all;
+		new
 	}
 }
 
@@ -182,29 +182,23 @@ struct Known {
 	media: Option<String>,
 }
 
-/// A view's listing: ordered for `readdir`, indexed for `lookup`.
-struct Listing {
-	rows: Vec<(String, u64)>,
-	by_name: HashMap<String, u64>,
-	fresh: Instant,
-}
-
 pub struct FacetRooms {
 	wire: Box<dyn FacetWire>,
 	/// Shared with the other rooms: one cache, one quota.
 	cache: Arc<Mutex<BlobCache>>,
 	/// Session-stable inos per facet path — an open fd survives a refresh.
-	ino_of: HashMap<String, u64>,
+	/// The renderings are several rooms under one bit and have no root of
+	/// their own, so the mint counts from 1.
+	mint: Mint,
 	known: HashMap<u64, Known>,
 	dirs: HashMap<u64, Listing>,
 	/// The rooms under `kurji/`: `(name there, ino)`.
 	rooms: Vec<(String, u64)>,
 	/// When the probe last answered, and how long that answer holds —
-	/// [`ABSENT`] after a silence, [`FRESH`] otherwise.
+	/// [`ABSENT`] after a silence, [`room::FRESH`] otherwise.
 	rooms_fresh: Option<(Instant, Duration)>,
 	/// Opened files → where their bytes landed in the cache.
 	opened: HashMap<u64, PathBuf>,
-	next_ino: u64,
 	calls: u64,
 }
 
@@ -213,19 +207,21 @@ impl FacetRooms {
 		Self {
 			wire,
 			cache,
-			ino_of: HashMap::new(),
+			mint: Mint::from(room::Bit::Facets, 1),
 			known: HashMap::new(),
 			dirs: HashMap::new(),
 			rooms: Vec::new(),
 			rooms_fresh: None,
 			opened: HashMap::new(),
-			next_ino: 1,
 			calls: 0,
 		}
 	}
 
-	/// How many times the wire answered anything (a wait isn't an answer).
+	/// How many requests the wire made on this room's behalf.
 	pub fn wire_calls(&self) -> u64 { self.calls }
+
+	/// What the last answer cost, folded into the room's count.
+	fn counted(&mut self) { self.calls += self.wire.asked(); }
 
 	/// The media id behind a leaf — the xattr badge.
 	pub fn id_of(&self, ino: u64) -> Option<String> {
@@ -235,22 +231,8 @@ impl FacetRooms {
 	/// A file whose bytes haven't been faulted in yet.
 	pub fn is_placeholder(&self, ino: u64) -> bool {
 		self.known.get(&ino).is_some_and(|k| {
-			!k.is_dir
-				&& !k
-					.b3
-					.as_deref()
-					.is_some_and(|hex| self.cache.lock().unwrap().contains(hex))
+			!k.is_dir && room::is_placeholder(&self.cache, k.b3.as_deref(), false)
 		})
-	}
-
-	fn alloc_ino(&mut self, path: &str) -> u64 {
-		if let Some(ino) = self.ino_of.get(path) {
-			return *ino;
-		}
-		let ino = FACET_BIT | self.next_ino;
-		self.next_ino += 1;
-		self.ino_of.insert(path.into(), ino);
-		ino
 	}
 
 	fn meta_of(&self, ino: u64) -> Option<Meta> {
@@ -272,10 +254,10 @@ impl FacetRooms {
 		let cold = self.rooms_fresh.is_none();
 		match self.wire.facets(cold) {
 			Ask::Answered(list) => {
-				self.calls += 1;
+				self.counted();
 				let mut rooms = Vec::new();
 				for f in &list {
-					let ino = self.alloc_ino(&f.facet);
+					let ino = self.mint.of(&f.facet);
 					self.known.insert(ino, Known {
 						path: f.facet.clone(),
 						is_dir: true,
@@ -287,18 +269,18 @@ impl FacetRooms {
 					rooms.push((room_name(&f.facet), ino));
 				}
 				self.rooms = rooms;
-				self.rooms_fresh = Some((Instant::now(), FRESH));
+				self.rooms_fresh = Some((Instant::now(), room::FRESH));
 			},
 			// Still asking. A cold mount reads that as "no rooms for now" —
 			// the root must list fast — and looks again, behind the answer,
 			// once this holds; a held answer just stays
 			Ask::Wait => {
 				if cold {
-					self.rooms_fresh = Some((Instant::now(), FRESH));
+					self.rooms_fresh = Some((Instant::now(), room::FRESH));
 				}
 			},
 			Ask::Failed(why) => {
-				self.calls += 1;
+				self.counted();
 				log::debug!("facet rooms: nobody answered ({why}) — the rooms stay out of sight");
 				self.rooms = Vec::new();
 				self.rooms_fresh = Some((Instant::now(), ABSENT));
@@ -332,7 +314,7 @@ impl FacetRooms {
 		let mut rows = Vec::new();
 		for d in &view.dirs {
 			let child = format!("{path}/{}", d.name);
-			let ino_c = self.alloc_ino(&child);
+			let ino_c = self.mint.of(&child);
 			self.known.insert(ino_c, Known {
 				path: child,
 				is_dir: true,
@@ -345,7 +327,7 @@ impl FacetRooms {
 		}
 		for f in &view.files {
 			let child = format!("{path}/{}", f.name);
-			let ino_c = self.alloc_ino(&child);
+			let ino_c = self.mint.of(&child);
 			self.known.insert(ino_c, Known {
 				path: child,
 				is_dir: false,
@@ -356,19 +338,15 @@ impl FacetRooms {
 			});
 			rows.push((f.name.clone(), ino_c));
 		}
-		let by_name = rows.iter().map(|(n, i)| (n.clone(), *i)).collect();
-		self.dirs.insert(ino, Listing {
-			rows,
-			by_name,
-			fresh: Instant::now(),
-		});
+		self.dirs.insert(ino, Listing::of(rows));
 	}
 
-	/// The listing behind a dir ino: fresh, or held and refreshed behind
-	/// the answer, or — never held — asked for now, bounded.
+	/// The listing behind a dir ino, up the shared ladder
+	/// ([`room::rung`]): fresh, or held and refreshed behind the answer,
+	/// or — never held — asked for now, bounded.
 	fn listing(&mut self, ino: u64) -> Result<&Listing, i32> {
-		let held = self.dirs.get(&ino).map(|l| l.fresh.elapsed() < FRESH);
-		if held != Some(true) {
+		let rung = room::rung(self.dirs.get(&ino).map(|l| l.fresh), room::FRESH);
+		if rung != room::Rung::Serve {
 			let path = {
 				let k = self.known.get(&ino).ok_or(libc::ENOENT)?;
 				if !k.is_dir {
@@ -376,29 +354,45 @@ impl FacetRooms {
 				}
 				k.path.clone()
 			};
-			let cold = held.is_none();
+			let cold = rung == room::Rung::Wait;
 			match self.wire.view(&path, cold) {
 				Ask::Answered(Some(view)) => {
-					self.calls += 1;
+					self.counted();
 					self.learn(ino, &path, view);
 				},
 				Ask::Answered(None) => {
-					self.calls += 1;
+					self.counted();
 					self.dirs.remove(&ino);
 					return Err(libc::ENOENT);
 				},
 				Ask::Wait if cold => return Err(libc::EAGAIN),
 				Ask::Wait => {},
 				Ask::Failed(why) => {
-					self.calls += 1;
+					self.counted();
 					if cold {
-						return Err(eio(why));
+						return Err(room::eio(WHO, why));
 					}
 					log::debug!("facets: a refresh didn't land ({why}); serving what's here.");
 				},
 			}
 		}
 		self.dirs.get(&ino).ok_or(libc::EIO)
+	}
+
+	/// One page of a dir's rows as [`Entry`]s — `want` bounds it, and the
+	/// whole listing is just the widest page (P3).
+	fn page(&mut self, ino: u64, from: usize, want: usize) -> Result<Vec<Entry>, i32> {
+		let rows = self.listing(ino)?.page(from, want).to_vec();
+		Ok(
+			rows
+				.into_iter()
+				.map(|(name, ino)| Entry {
+					name,
+					is_dir: self.known.get(&ino).is_some_and(|k| k.is_dir),
+					ino,
+				})
+				.collect(),
+		)
 	}
 
 	// ── the syscalls ───────────────────────────────────────────────────
@@ -411,28 +405,15 @@ impl FacetRooms {
 
 	/// `lookup`. A held listing answers (yes or no) without the wire.
 	pub fn lookup(&mut self, parent: u64, name: &str) -> Result<Meta, i32> {
-		let ino = self
-			.listing(parent)?
-			.by_name
-			.get(name)
-			.copied()
-			.ok_or(libc::ENOENT)?;
+		let ino = self.listing(parent)?.ino_of(name).ok_or(libc::ENOENT)?;
 		self.meta_of(ino).ok_or(libc::ENOENT)
 	}
 
-	/// `readdir`, whole — the kernel pages through it by offset.
+	/// `readdir`, whole — the kernel pages through it by offset. (The paged
+	/// answer is [`Room::readdir`]'s; this one stays until `fs.rs`
+	/// dispatches through the trait.)
 	pub fn readdir(&mut self, ino: u64) -> Result<Vec<Entry>, i32> {
-		let rows = self.listing(ino)?.rows.clone();
-		Ok(
-			rows
-				.into_iter()
-				.map(|(name, ino)| Entry {
-					name,
-					is_dir: self.known.get(&ino).is_some_and(|k| k.is_dir),
-					ino,
-				})
-				.collect(),
-		)
+		self.page(ino, 0, usize::MAX)
 	}
 
 	/// `open` — the human gesture that moves bytes, through the shared
@@ -448,76 +429,104 @@ impl FacetRooms {
 			return Err(libc::EISDIR);
 		}
 		let hex = k.b3.clone().ok_or(libc::ENODATA)?;
-		if let Some(path) = self.cache.lock().unwrap().get(&hex) {
-			self.opened.insert(ino, path);
-			return Ok(());
-		}
-		let bytes = match self.wire.blob(&hex) {
-			Ask::Answered(Some(bytes)) => {
-				self.calls += 1;
-				bytes
-			},
-			Ask::Answered(None) => {
-				self.calls += 1;
-				return Err(libc::ENODATA);
-			},
-			Ask::Wait => return Err(libc::EAGAIN),
-			Ask::Failed(why) => {
-				self.calls += 1;
-				return Err(eio(why));
-			},
-		};
-		let path = self
-			.cache
-			.lock()
-			.unwrap()
-			.put(&hex, &bytes)
-			.map_err(|err| match err {
-				CacheError::Full => libc::ENOSPC,
-				CacheError::Lied | CacheError::Io(_) => {
-					log::warn!("facets: couldn't land {hex}: {err}");
-					libc::EIO
-				},
-			})?;
+		let Self {
+			cache, wire, calls, ..
+		} = self;
+		let path = room::fault_in(cache, WHO, &hex, || blob(wire, calls, &hex))?;
 		self.opened.insert(ino, path);
 		Ok(())
 	}
 
-	/// `read`: offset + size out of the cached payload, faulting back in
-	/// once if the cache moved under us — the hosts room's rule.
+	/// `read`: offset + size out of the cached payload. A read on an
+	/// unopened (or evicted-behind-our-back) file faults it back in — a
+	/// read is an explicit gesture, the hosts room's rule. Only the dock is
+	/// stricter, and on purpose ([`room::no_crawling`]).
 	pub fn read(&mut self, ino: u64, offset: u64, size: u32) -> Result<Vec<u8>, i32> {
-		for retry in [false, true] {
-			if !self.opened.contains_key(&ino) {
-				self.open(ino, false)?;
-			}
-			let path = self.opened.get(&ino).ok_or(libc::EIO)?;
-			match read_at(path, offset, size) {
-				Ok(bytes) => return Ok(bytes),
-				Err(_) if !retry => {
-					self.opened.remove(&ino);
-				},
-				Err(_) => return Err(libc::EIO),
-			}
-		}
-		Err(libc::EIO)
+		// An open handle keeps reading even if the entry went (POSIX); the
+		// hash is only what a re-fault would need
+		let hex = match (
+			self.known.get(&ino).and_then(|k| k.b3.clone()),
+			self.opened.contains_key(&ino),
+		) {
+			(Some(hex), _) => Some(hex),
+			(None, true) => None,
+			(None, false) => return Err(libc::ENODATA),
+		};
+		let Self {
+			cache,
+			wire,
+			calls,
+			opened,
+			..
+		} = self;
+		room::read_open(opened, ino, offset, size, || match &hex {
+			Some(hex) => room::fault_in(cache, WHO, hex, || blob(wire, calls, hex)),
+			None => Err(libc::EIO),
+		})
 	}
 
 	/// `release` — the last close; the bytes stay cached.
 	pub fn release(&mut self, ino: u64) { self.opened.remove(&ino); }
 }
 
-fn read_at(path: &std::path::Path, offset: u64, size: u32) -> std::io::Result<Vec<u8>> {
-	use std::io::{Read, Seek};
-	let mut file = std::fs::File::open(path)?;
-	file.seek(std::io::SeekFrom::Start(offset))?;
-	let mut out = Vec::with_capacity(size as usize);
-	file.take(size as u64).read_to_end(&mut out)?;
-	Ok(out)
+/// The bytes behind a hash, off the wire — what [`room::fault_in`] asks
+/// for on a cache miss. A wait isn't an answer, so it costs nothing.
+fn blob(
+	wire: &mut Box<dyn FacetWire>,
+	calls: &mut u64,
+	hex: &str,
+) -> Result<Vec<u8>, i32> {
+	match wire.blob(hex) {
+		Ask::Answered(Some(bytes)) => {
+			*calls += wire.asked();
+			Ok(bytes)
+		},
+		Ask::Answered(None) => {
+			*calls += wire.asked();
+			Err(libc::ENODATA)
+		},
+		Ask::Wait => Err(libc::EAGAIN),
+		Ask::Failed(why) => {
+			*calls += wire.asked();
+			Err(room::eio(WHO, why))
+		},
+	}
 }
 
-fn eio(err: String) -> i32 {
-	log::warn!("facets: {err}");
-	libc::EIO
+impl Room for FacetRooms {
+	fn attr(&mut self, ino: u64) -> Result<Meta, i32> { FacetRooms::attr(self, ino) }
+
+	fn lookup(&mut self, parent: u64, name: &str) -> Result<Meta, i32> {
+		FacetRooms::lookup(self, parent, name)
+	}
+
+	fn readdir(&mut self, ino: u64, from: i64) -> Result<Vec<Entry>, i32> {
+		self.page(ino, from.max(0) as usize, room::PAGE)
+	}
+
+	/// A rendering sells no writing, so `trunc` is nothing to it: a write
+	/// open is `EROFS` whatever it asked for.
+	fn open(&mut self, ino: u64, write: bool, _trunc: bool) -> Result<(), i32> {
+		FacetRooms::open(self, ino, write)
+	}
+
+	fn read(&mut self, ino: u64, offset: u64, size: u32) -> Result<Vec<u8>, i32> {
+		FacetRooms::read(self, ino, offset, size)
+	}
+
+	fn release(&mut self, ino: u64) -> Result<(), i32> {
+		FacetRooms::release(self, ino);
+		Ok(())
+	}
+
+	fn badges(&self, ino: u64) -> Badges {
+		Badges {
+			id: self.id_of(ino),
+			// Nothing of ours is ever on its way home from a rendering
+			pending: false,
+			placeholder: self.is_placeholder(ino),
+		}
+	}
 }
 
 #[cfg(test)]
@@ -593,11 +602,17 @@ mod tests {
 	#[test]
 	fn the_rooms_never_share_an_inode() {
 		assert!(in_room(FACET_BIT | 7));
-		assert!(!in_room(HOSTS_BIT | 7));
-		assert!(!in_room(TREE_BIT | 7));
-		assert!(!in_room(HOSTS_BIT | FACET_BIT | 7), "the hosts bit wins");
+		assert!(!in_room(room::HOSTS_BIT | 7));
+		assert!(!in_room(room::TREE_BIT | 7));
+		assert!(
+			!in_room(room::HOSTS_BIT | FACET_BIT | 7),
+			"the hosts bit wins"
+		);
 		assert!(!crate::hosts::in_room(FACET_BIT | 7));
 		assert!(!crate::canon::in_room(FACET_BIT | 7));
+		// The dock's bit is its own too — the mask here used to say nothing
+		// about it, and route_bit is now the one place that decides
+		assert!(!in_room(room::KURJI_BIT | 7));
 	}
 
 	#[test]
@@ -627,6 +642,12 @@ mod tests {
 		assert_eq!((leaf.size, leaf.mtime_ns), (17, 9));
 		assert!(r.is_placeholder(leaf.ino), "no bytes moved yet");
 		assert_eq!(r.id_of(leaf.ino).as_deref(), Some("id_a"));
+		// The badges the mount hangs on a leaf, through the trait
+		assert_eq!(Room::badges(&r, leaf.ino), Badges {
+			id: Some("id_a".into()),
+			pending: false,
+			placeholder: true,
+		});
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
@@ -645,6 +666,40 @@ mod tests {
 		assert_eq!(asks.load(Ordering::Relaxed), 1);
 		// And a write can't happen: derived views are nobody's to edit
 		assert_eq!(r.open(leaf.ino, true), Err(libc::EROFS));
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// Every write verb the trait carries is `EROFS` here: a rendering is
+	/// a query wearing a directory, and nothing in it is anybody's to edit.
+	#[test]
+	fn a_rendering_refuses_every_write() {
+		let (mut r, _, dir) = room(false);
+		let date = r.lookup_room("by-date").unwrap();
+		assert_eq!(Room::create(&mut r, date.ino, "x"), Err(libc::EROFS));
+		assert_eq!(Room::mkdir(&mut r, date.ino, "x"), Err(libc::EROFS));
+		assert_eq!(Room::unlink(&mut r, date.ino, "2019"), Err(libc::EROFS));
+		assert_eq!(Room::rmdir(&mut r, date.ino, "2019"), Err(libc::EROFS));
+		assert_eq!(
+			Room::rename(&mut r, date.ino, "2019", date.ino, "2020"),
+			Err(libc::EROFS)
+		);
+		assert_eq!(Room::truncate(&mut r, date.ino, 0), Err(libc::EROFS));
+		assert_eq!(Room::write(&mut r, date.ino, 0, b"x"), Err(libc::EROFS));
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// The trait `fs.rs` will dispatch through answers a *page*, not the
+	/// whole listing (P3).
+	#[test]
+	fn the_trait_answers_one_page_at_a_time() {
+		let (mut r, _, dir) = room(false);
+		let date = r.lookup_room("by-date").unwrap();
+		// One dir, one row: the page is the listing, and past it is the end
+		let first = Room::readdir(&mut r, date.ino, 0).expect("a page");
+		assert_eq!(first.len(), 1);
+		assert_eq!(first[0].name, "2019");
+		assert!(Room::readdir(&mut r, date.ino, 1).unwrap().is_empty());
+		assert!(Room::readdir(&mut r, date.ino, 99).unwrap().is_empty());
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
@@ -681,7 +736,7 @@ mod tests {
 		assert_eq!(r.wire_calls(), 0, "a wait isn't an answer");
 		// A dir the room never held answers EAGAIN; one it holds keeps
 		// answering while the refresh is on its way
-		let ino = r.alloc_ino("date");
+		let ino = r.mint.of("date");
 		r.known.insert(ino, Known {
 			path: "date".into(),
 			is_dir: true,
@@ -692,7 +747,7 @@ mod tests {
 		});
 		assert_eq!(r.readdir(ino), Err(libc::EAGAIN));
 		r.learn(ino, "date", wire::View::default());
-		r.dirs.get_mut(&ino).unwrap().fresh = Instant::now() - FRESH * 2;
+		r.dirs.get_mut(&ino).unwrap().fresh = room::soft_stale(room::FRESH);
 		assert_eq!(r.readdir(ino), Ok(vec![]), "held: served stale");
 		std::fs::remove_dir_all(&dir).ok();
 	}

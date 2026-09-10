@@ -1,379 +1,443 @@
 //! The tree room's write queue and its drain — the wire half of
 //! [`crate::canon`], run by the [`crate::courier`].
 //!
-//! The room (on the FUSE thread) pushes ops here: one fsync'd journal
-//! line each, the bytes of a dropped file spooled beside it, and the
-//! syscall answers once the line is down. The drainer, a task on the
-//! courier's runtime, sends them FIFO into kurji's `tree/` write doors
-//! (`client::canon`) — `have` → blobs → `link` for a birth — and acks
-//! each line; what it settled waits in [`TreeQueue::settled`] for the
-//! room to fold into its view at its next syscall. Neither side ever
-//! holds the queue's lock across a wait: the room's syscalls are local,
-//! and the drainer takes it only to read the next op and to write an
-//! ack.
+//! The queue, the FIFO, the backoff and the sweep are
+//! [`crate::room::queue`]'s, shared with the dock (D2). What's here is the
+//! tree's own half: that a line is an [`Op`], and what sending one means —
+//! `have` → blobs → `rm` → `link` for a birth, in that order, because a
+//! refusal on the bytes must leave the old version standing.
+//!
+//! The room (on the FUSE thread) pushes ops: one fsync'd journal line
+//! each, the bytes of a dropped file spooled beside it, and the syscall
+//! answers once the line is down. The drainer, a task on the courier's
+//! runtime, sends them FIFO into kurji's `tree/` write doors
+//! (`client::canon`) and acks each line; what it settled waits for the room
+//! to fold into its view at its next syscall.
 //!
 //! Offline is a slower drain: a wire failure ends the pass, the drainer
 //! backs off (doubling, capped) and tries again on its own; a nudge from
-//! the room says there's more, a poke from the syncer (the node came
-//! back) says try now. A refusal — an answer that won't change on a
-//! retry (DACRU-1's taxonomy in `client::canon::classify`) — is acked
-//! `Dropped` and surfaced so the room forgets its overlay and the node's
-//! truth returns on the next listing.
+//! the room says there's more, a poke from the syncer (the node came back)
+//! says try now. A refusal — an answer that won't change on a retry
+//! (DACRU-1's taxonomy in `client::canon::classify`) — is acked `Dropped`
+//! and surfaced so the room forgets its overlay and the node's truth
+//! returns on the next listing.
 
 use std::{
 	collections::HashSet,
-	fs, io,
 	path::Path,
-	sync::{Arc, Mutex, mpsc},
-	time::{Duration, Instant},
+	sync::{
+		Mutex,
+		atomic::{AtomicU64, Ordering},
+	},
 };
 
-use client::{
-	batch, canon as wire,
-	conn::Config,
-	journal::{Journal, Outcome},
-	proto::mint_op,
-	upload::{Spool, Upload},
-};
+use client::{batch, canon as wire, conn::Config, upload::Upload};
 use tokio::sync::{mpsc::UnboundedReceiver, watch};
 
-use crate::canon::{Op, RESOURCE_PREFIX};
+pub(crate) use crate::room::queue::{Nudge, Settled};
+use crate::{
+	canon::{Op, RESOURCE_PREFIX},
+	paths,
+	room::queue::{self, Carry, Line, Reply, SpooledQueue},
+};
 
-/// After the wire fails, how long the drainer waits before trying again
-/// — then longer each time, up to the cap; a nudge or a poke resets it.
-const BACKOFF_START: Duration = Duration::from_secs(5);
-const BACKOFF_MAX: Duration = Duration::from_secs(60);
+/// The tree's queue: journal + spool, [`SpooledQueue`]'s shape with the
+/// tree's own line in it.
+pub(crate) type TreeQueue = SpooledQueue<Op>;
 
-/// What the drainer settled — for the room to fold into its view.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Settled {
-	/// The op landed; `id` is the entry it named.
-	Landed { op: String, id: String },
-	/// The node's final no: the op left the queue seen.
-	Refused { op: String, why: String },
-	/// A line that wouldn't parse: let go.
-	Unreadable { op: String },
-}
+/// The tree drainer's inbox.
+pub(crate) type Wake = queue::Wake<Op>;
 
-/// The queue: journal + spool, shared between the room and the drainer.
-pub(crate) struct TreeQueue {
-	journal: Journal,
-	spool: Spool,
-	/// Settled since the room last looked.
-	settled: Vec<Settled>,
-	/// Requests the drainer made since the room last counted.
-	requests: u64,
-	/// A seam for the tests: what another thread tries between a birth's
-	/// spool and its journal line — under the hold, so it waits.
-	#[cfg(test)]
-	pub(crate) between_spool_and_line: Option<Box<dyn FnMut() + Send>>,
+impl Line for Op {
+	/// Only a birth carries bytes; a mkdir, an mv and an rm are the line.
+	fn spool(&self) -> Option<&str> {
+		match self {
+			Op::Link { spool, .. } => Some(spool),
+			_ => None,
+		}
+	}
 }
 
 impl TreeQueue {
 	/// `data` is dacru's data dir: `tree-journal/` and `tree-spool/` under
 	/// it. `quota` bounds the journal — pressure refuses new lines visibly
 	/// (`ENOSPC`), never trims.
-	pub fn open(data: &Path, quota: Option<u64>) -> io::Result<Self> {
-		let mut journal = Journal::open(data.join("tree-journal"))?;
-		if let Some(bytes) = quota {
-			journal = journal.with_quota(bytes);
-		}
-		Ok(Self {
-			journal,
-			spool: Spool::open(data.join("tree-spool"))?,
-			settled: Vec::new(),
-			requests: 0,
-			#[cfg(test)]
-			between_spool_and_line: None,
-		})
-	}
-
-	/// Lands one op — fsync'd — and answers the op id it travels under.
-	pub fn push(&mut self, op: &Op) -> io::Result<String> {
-		let resource = format!("{RESOURCE_PREFIX}{}_{}", mint_op(), mint_op());
-		let value = serde_json::to_string(op).expect("an op is always serializable");
-		self.journal.push(&resource, &value, None)
+	pub fn open(data: &Path, quota: Option<u64>) -> std::io::Result<Self> {
+		SpooledQueue::open_in(
+			paths::tree_journal(data),
+			paths::tree_spool(data),
+			quota,
+			RESOURCE_PREFIX,
+		)
 	}
 
 	/// A birth, in one hold of the queue: the bytes spooled (fsync'd), then
-	/// the line naming them journaled. The drainer's [`Self::sweep_spool`]
-	/// keeps the spool to what queued links name and takes this same lock,
-	/// so it can never run between the two and take the bytes of a file
-	/// that was about to be named — which, on its own thread, it did. A
-	/// line that won't land unspools the bytes: nothing lingers unnamed.
+	/// the line naming them journaled.
 	pub fn push_link(
 		&mut self,
 		bytes: &[u8],
 		op: impl FnOnce(&Upload) -> Op,
-	) -> io::Result<(Upload, String)> {
-		let upload = self.spool.add(bytes, "")?;
-		#[cfg(test)]
-		if let Some(hook) = &mut self.between_spool_and_line {
-			hook();
-		}
-		match self.push(&op(&upload)) {
-			Ok(op_id) => Ok((upload, op_id)),
-			Err(err) => {
-				fs::remove_file(self.spool.path(&upload)).ok();
-				Err(err)
-			},
-		}
-	}
-
-	/// Ops still on their way home.
-	pub fn pending_count(&self) -> usize { self.journal.pending_count() }
-
-	/// What settled since the room last took it, and what it cost.
-	pub fn take_settled(&mut self) -> (Vec<Settled>, u64) {
-		(
-			std::mem::take(&mut self.settled),
-			std::mem::take(&mut self.requests),
-		)
+	) -> std::io::Result<(Upload, String)> {
+		self.push_spooled(bytes, "", op)
 	}
 
 	/// Every queued op, oldest first — the tests read the journal back.
 	#[cfg(test)]
-	pub fn ops(&self) -> Vec<Op> {
-		self
-			.journal
-			.iter()
-			.filter_map(|e| serde_json::from_str(&e.value).ok())
-			.collect()
-	}
+	pub fn ops(&self) -> Vec<Op> { self.queued() }
+}
 
-	#[cfg(test)]
-	pub fn spooled(&self) -> usize {
-		fs::read_dir(self.spool.dir())
-			.map(|d| d.count())
-			.unwrap_or(0)
-	}
+/// The tree's half of a drain: kurji's `tree/` write doors, and the ingest
+/// blobs door for the bytes a birth names.
+pub(crate) struct Tree {
+	cfg: Config,
+	token: watch::Receiver<Option<String>>,
+	/// What the node was missing when this pass began (P9): one `have` for
+	/// every birth in the pass instead of one per birth. `None` while
+	/// nothing has been asked — then each birth asks for itself, which is
+	/// what a pass whose opening question failed falls back to.
+	missing: Mutex<Option<HashSet<String>>>,
+	/// Requests made and not yet counted by the room.
+	asked: AtomicU64,
+}
 
-	/// Keeps the spool to exactly the files queued `link` ops still name.
-	/// Only ever under the queue's lock — the hold [`Self::push_link`]
-	/// takes is what keeps a birth's bytes safe from it.
-	pub(crate) fn sweep_spool(&self) {
-		let keep: HashSet<String> = self
-			.journal
-			.iter()
-			.filter_map(|e| serde_json::from_str::<Op>(&e.value).ok())
-			.filter_map(|op| match op {
-				Op::Link { spool, .. } => Some(spool),
-				_ => None,
-			})
-			.collect();
-		let Ok(entries) = fs::read_dir(self.spool.dir()) else {
-			return;
-		};
-		for entry in entries.flatten() {
-			let name = entry.file_name().to_string_lossy().into_owned();
-			if !keep.contains(&name) {
-				fs::remove_file(entry.path()).ok();
-			}
+impl Tree {
+	pub fn new(cfg: Config, token: watch::Receiver<Option<String>>) -> Self {
+		Self {
+			cfg,
+			token,
+			missing: Mutex::new(None),
+			asked: AtomicU64::new(0),
 		}
 	}
+
+	fn token(&self) -> Option<String> { self.token.borrow().clone() }
+
+	/// One more request the room hasn't counted yet.
+	fn one(&self) { self.asked.fetch_add(1, Ordering::SeqCst); }
+
+	/// Does the node still need these bytes? The pass's own answer when it
+	/// has one, and a question of its own when it doesn't.
+	async fn wanted(&self, token: Option<&str>, blake3: &str) -> Result<bool, String> {
+		let known = self
+			.missing
+			.lock()
+			.unwrap()
+			.as_ref()
+			.map(|missing| missing.contains(blake3));
+		if let Some(answer) = known {
+			return Ok(answer);
+		}
+		self.one();
+		let one = [blake3.to_owned()];
+		let missing = batch::have(&self.cfg, token, None, &one).await?;
+		Ok(!missing.is_empty())
+	}
 }
 
-/// What wakes the drainer.
-pub(crate) struct Nudge {
-	/// Drain now even inside a backoff — the node is back, or somebody
-	/// insists.
-	pub force: bool,
-	/// Answered when the pass ends (or at once, if there's nothing to do).
-	pub reply: Option<mpsc::SyncSender<()>>,
+impl Carry for Tree {
+	const WHO: &'static str = "tree";
+
+	type Item = Op;
+
+	/// **P9** — one `have` for the whole pass. The door has taken a slice
+	/// since it was written and the drainer called it with one hash at a
+	/// time: a `cp -r` of a thousand files spent a thousand round trips
+	/// asking a question that fits in one. The answer is only ever an
+	/// optimization — a birth whose bytes the node turns out to hold anyway
+	/// re-sends them, and the blobs door is content-addressed, so a stale
+	/// "missing" costs bytes and never correctness.
+	///
+	/// A pass carrying one birth asks nothing here: one hash is one question
+	/// either way, and the birth asks it for itself.
+	async fn ahead(&self, pass: &[Op]) {
+		*self.missing.lock().unwrap() = None;
+		let hashes: Vec<String> = pass
+			.iter()
+			.filter_map(|op| match op {
+				Op::Link { blake3, .. } => Some(blake3.clone()),
+				_ => None,
+			})
+			.collect::<HashSet<String>>()
+			.into_iter()
+			.collect();
+		if hashes.len() < 2 {
+			return;
+		}
+		let token = self.token();
+		self.one();
+		match batch::have(&self.cfg, token.as_deref(), None, &hashes).await {
+			Ok(missing) => {
+				*self.missing.lock().unwrap() = Some(missing.into_iter().collect());
+			},
+			// The pass goes on and asks per birth; the first one to fail ends
+			// it the way any wire failure does
+			Err(why) => log::debug!("tree: couldn't ask what's missing ({why})."),
+		}
+	}
+
+	async fn send(&self, op: &Op, spool: Option<&Path>) -> Result<Reply, String> {
+		let token = self.token();
+		let token = token.as_deref();
+		let cfg = &self.cfg;
+		match op {
+			Op::Mkdir { path } => {
+				let (parent, name) = Op::split(path);
+				self.one();
+				reply(wire::mkdir(cfg, token, parent, name).await)
+			},
+			Op::Mv { from, to } => {
+				let (parent, name) = Op::split(to);
+				self.one();
+				reply(wire::mv(cfg, token, from, parent, Some(name)).await)
+			},
+			Op::Rm { path } => {
+				self.one();
+				reply(wire::rm(cfg, token, path).await)
+			},
+			Op::Link {
+				path,
+				blake3,
+				size,
+				rewrite,
+				mtime,
+				..
+			} => {
+				// The bytes first — the blobs door is the wire, idempotent by
+				// content address, so a replay after a crash is safe. In a
+				// rewrite they also go before the old entry's `rm`: a refusal
+				// here leaves the old version standing.
+				if self.wanted(token, blake3).await? {
+					let path = spool.ok_or("a birth with no bytes to send")?;
+					let blob = batch::Blob {
+						hash: blake3.clone(),
+						size: *size,
+						path: path.to_path_buf(),
+					};
+					self.one();
+					let sent = batch::send_blobs(cfg, token, None, &[blob]).await?;
+					if let Some(refusal) = sent.refused.first() {
+						return Ok(Reply::Refused(refusal.why.clone()));
+					}
+				}
+				if *rewrite {
+					// A refusal here is "nothing to replace" — a retry after the
+					// wire died between the rm and the link — and the link goes
+					// on; anything else the node holds against it (a collision,
+					// something still pointing at the old bytes) refuses the
+					// link next, and that's the op's answer.
+					self.one();
+					match wire::rm(cfg, token, path).await? {
+						wire::Reply::Refused(why) => {
+							log::debug!("tree: nothing to replace at {path} ({why}); linking anyway.");
+						},
+						wire::Reply::Done { .. } => {},
+					}
+				}
+				let (parent, name) = Op::split(path);
+				self.one();
+				reply(wire::link(cfg, token, parent, name, blake3, *mtime).await)
+			},
+		}
+	}
+
+	fn asked(&self) -> u64 { self.asked.swap(0, Ordering::SeqCst) }
 }
 
-/// The drainer's inbox — one channel, so the queue always arrives before
-/// the first nudge about it.
-pub(crate) enum Wake {
-	Nudge(Nudge),
-	/// The tree room's queue, handed once.
-	Queue(Arc<Mutex<TreeQueue>>),
+/// The tree doors' own answer, in the drain's words.
+fn reply(answer: Result<wire::Reply, String>) -> Result<Reply, String> {
+	Ok(match answer? {
+		wire::Reply::Done { id } => Reply::Done { id },
+		wire::Reply::Refused(why) => Reply::Refused(why),
+	})
 }
 
-/// How a pass ended.
-enum Pass {
-	Empty,
-	Failed,
-}
-
-/// The drainer: waits for a queue, then for nudges and its own retries.
+/// The drainer, as the courier spawns it.
 pub(crate) async fn run(
-	mut inbox: UnboundedReceiver<Wake>,
+	inbox: UnboundedReceiver<Wake>,
 	cfg: Config,
 	token: watch::Receiver<Option<String>>,
 ) {
-	let mut queue: Option<Arc<Mutex<TreeQueue>>> = None;
-	let mut retry_at: Option<Instant> = None;
-	let mut backoff = BACKOFF_START;
-	loop {
-		let nudge = tokio::select! {
-			woke = inbox.recv() => match woke {
-				None => return,
-				Some(Wake::Nudge(n)) => n,
-				// What the last mount left in the queue goes first
-				Some(Wake::Queue(q)) => {
-					queue = Some(q);
-					Nudge { force: true, reply: None }
-				},
-			},
-			_ = async {
-				match retry_at {
-					Some(at) => tokio::time::sleep_until(at.into()).await,
-					None => std::future::pending::<()>().await,
-				}
-			} => Nudge { force: false, reply: None },
-		};
-		let backing_off = retry_at.is_some_and(|at| Instant::now() < at);
-		if nudge.force {
-			backoff = BACKOFF_START;
-		}
-		if let Some(q) = &queue
-			&& (nudge.force || !backing_off)
-		{
-			match pass(q, &cfg, &token).await {
-				Pass::Empty => {
-					retry_at = None;
-					backoff = BACKOFF_START;
-				},
-				Pass::Failed => {
-					retry_at = Some(Instant::now() + backoff);
-					backoff = (backoff * 2).min(BACKOFF_MAX);
-				},
-			}
-		}
-		if let Some(reply) = nudge.reply {
-			reply.try_send(()).ok();
-		}
-	}
+	queue::drain(inbox, Tree::new(cfg, token)).await
 }
 
-/// One pass: FIFO until the queue is empty or the wire fails.
-async fn pass(
-	queue: &Arc<Mutex<TreeQueue>>,
-	cfg: &Config,
-	token: &watch::Receiver<Option<String>>,
-) -> Pass {
-	let mut acked = false;
-	let end = loop {
-		let Some(entry) = queue.lock().unwrap().journal.next_unsent().cloned() else {
-			break Pass::Empty;
-		};
-		let Ok(op) = serde_json::from_str::<Op>(&entry.value) else {
-			log::warn!(
-				"tree: a queued op wasn't readable, letting it go ({}).",
-				entry.op
-			);
-			let mut q = queue.lock().unwrap();
-			q.journal.ack(&entry.op, Outcome::Dropped, None).ok();
-			q.settled.push(Settled::Unreadable { op: entry.op });
-			continue;
-		};
-		let token = token.borrow().clone();
-		let (reply, requests) = send(queue, cfg, token.as_deref(), &op).await;
-		let mut q = queue.lock().unwrap();
-		q.requests += requests;
-		match reply {
-			Ok(wire::Reply::Done { id }) => {
-				q.journal.ack(&entry.op, Outcome::Applied, None).ok();
-				q.settled.push(Settled::Landed { op: entry.op, id });
-				acked = true;
-			},
-			Ok(wire::Reply::Refused(why)) => {
-				// It leaves the queue *seen*: silently dropping someone's mv
-				// is the thing this design exists to prevent
-				log::warn!("tree: the node refused a write: {why}");
-				q.journal.ack(&entry.op, Outcome::Dropped, None).ok();
-				q.settled.push(Settled::Refused { op: entry.op, why });
-				acked = true;
-			},
-			Err(why) => {
-				log::debug!("tree: can't reach the node ({why}); the queue waits.");
-				break Pass::Failed;
-			},
-		}
+#[cfg(test)]
+mod tests {
+	use std::{
+		sync::{Arc, Mutex as StdMutex},
+		time::{Duration, Instant},
 	};
-	if acked {
-		queue.lock().unwrap().sweep_spool();
-	}
-	end
-}
 
-/// One op over the wire, and what it cost. `Err` is "nobody answered".
-async fn send(
-	queue: &Arc<Mutex<TreeQueue>>,
-	cfg: &Config,
-	token: Option<&str>,
-	op: &Op,
-) -> (Result<wire::Reply, String>, u64) {
-	match op {
-		Op::Mkdir { path } => {
-			let (parent, name) = Op::split(path);
-			(wire::mkdir(cfg, token, parent, name).await, 1)
-		},
-		Op::Mv { from, to } => {
-			let (parent, name) = Op::split(to);
-			(wire::mv(cfg, token, from, parent, Some(name)).await, 1)
-		},
-		Op::Rm { path } => (wire::rm(cfg, token, path).await, 1),
-		Op::Link {
-			path,
-			blake3,
-			size,
-			mtime,
-			spool,
-			rewrite,
-		} => {
-			let mut requests = 1;
-			// The bytes first — the blobs door is the wire, idempotent by
-			// content address, so a replay after a crash is safe. In a
-			// rewrite they also go before the old entry's `rm`: a refusal
-			// here leaves the old version standing.
-			let missing =
-				match batch::have(cfg, token, None, std::slice::from_ref(blake3)).await {
-					Ok(missing) => missing,
-					Err(why) => return (Err(why), requests),
-				};
-			if !missing.is_empty() {
-				let blob = batch::Blob {
-					hash: blake3.clone(),
-					size: *size,
-					path: queue.lock().unwrap().spool.path(&Upload {
-						file: spool.clone(),
-						mime: String::new(),
-						size: *size,
-					}),
-				};
-				requests += 1;
-				match batch::send_blobs(cfg, token, None, &[blob]).await {
-					Ok(reply) => {
-						if let Some(refusal) = reply.refused.first() {
-							return (Ok(wire::Reply::Refused(refusal.why.clone())), requests);
-						}
-					},
-					Err(why) => return (Err(why), requests),
-				}
+	use common::test_env::TmpDir;
+
+	use super::*;
+	use crate::door::Door;
+
+	fn queue_at(dir: &TmpDir) -> Arc<StdMutex<TreeQueue>> {
+		Arc::new(StdMutex::new(
+			TreeQueue::open(dir.path(), None).expect("a queue"),
+		))
+	}
+
+	/// Runs one drainer against `door` until the queue stops shrinking.
+	fn drained(queue: &Arc<StdMutex<TreeQueue>>, door: &Door) {
+		let (wake, inbox) = tokio::sync::mpsc::unbounded_channel();
+		wake.send(queue::Wake::Queue(queue.clone())).ok();
+		let (_token_tx, token_rx) = watch::channel(Some("t".to_string()));
+		let cfg = door.config();
+		let queue = queue.clone();
+		std::thread::spawn(move || {
+			let rt = tokio::runtime::Builder::new_current_thread()
+				.enable_all()
+				.build()
+				.expect("a runtime");
+			rt.block_on(async move {
+				let _wake = wake;
+				let _token_tx = _token_tx;
+				let carry = Tree::new(cfg, token_rx);
+				tokio::time::timeout(Duration::from_secs(5), queue::drain(inbox, carry))
+					.await
+					.ok();
+			});
+		});
+		let began = Instant::now();
+		while began.elapsed() < Duration::from_secs(3) {
+			if queue.lock().unwrap().pending_count() == 0 {
+				return;
 			}
-			if *rewrite {
-				// A refusal here is "nothing to replace" — a retry after the
-				// wire died between the rm and the link — and the link goes
-				// on; anything else the node holds against it (a collision,
-				// something still pointing at the old bytes) refuses the
-				// link next, and that's the op's answer.
-				requests += 1;
-				match wire::rm(cfg, token, path).await {
-					Ok(wire::Reply::Refused(why)) => {
-						log::debug!("tree: nothing to replace at {path} ({why}); linking anyway.");
-					},
-					Ok(wire::Reply::Done { .. }) => {},
-					Err(why) => return (Err(why), requests),
-				}
-			}
-			let (parent, name) = Op::split(path);
-			requests += 1;
-			(
-				wire::link(cfg, token, parent, name, blake3, *mtime).await,
-				requests,
-			)
-		},
+			std::thread::sleep(Duration::from_millis(5));
+		}
+	}
+
+	/// **P9** — the `have` door has always taken a slice; the drainer called
+	/// it one hash at a time, so a `cp -r` of a thousand files paid a
+	/// thousand round trips for a question that fits in one. One pass, one
+	/// `have`, whatever the pass is carrying.
+	#[test]
+	fn a_pass_asks_what_is_missing_once_for_all_of_it() {
+		let dir = TmpDir::new("dacru_drain", "batched_have");
+		let door = Door::open(vec![
+			// one have for the whole pass: the node has neither
+			(200, r#"{"missing":["aaa","bbb"]}"#),
+			(200, r#"{"landed":["aaa"],"refused":[]}"#),
+			(200, r#"{"id":"first_id"}"#),
+			(200, r#"{"landed":["bbb"],"refused":[]}"#),
+			(200, r#"{"id":"second_id"}"#),
+		]);
+		let queue = queue_at(&dir);
+		for (name, hash) in [("a.txt", "aaa"), ("b.txt", "bbb")] {
+			queue
+				.lock()
+				.unwrap()
+				.push_link(name.as_bytes(), |up| Op::Link {
+					path: name.into(),
+					blake3: hash.into(),
+					size: name.len() as u64,
+					mtime: 1,
+					spool: up.file.clone(),
+					rewrite: false,
+				})
+				.expect("a birth");
+		}
+		drained(&queue, &door);
+		assert_eq!(queue.lock().unwrap().pending_count(), 0, "both landed");
+		assert_eq!(
+			door.asked().iter().filter(|p| p.ends_with("/have")).count(),
+			1,
+			"one question for the pass, not one per birth: {:?}",
+			door.asked()
+		);
+		let (settled, requests) = queue.lock().unwrap().take_settled();
+		assert_eq!(settled.len(), 2);
+		assert_eq!(requests, 5, "the have, then bytes and a link each");
+	}
+
+	/// A pass carrying nothing that names bytes asks nothing extra: the
+	/// batched `have` is a birth's question, and a `mkdir` has no bytes.
+	/// Neither does a pass with a single birth in it — one hash is one
+	/// question either way, and it asks for itself.
+	#[test]
+	fn a_pass_without_two_births_asks_no_extra_have() {
+		let dir = TmpDir::new("dacru_drain", "no_have");
+		let door = Door::open(vec![
+			(200, r#"{"id":"d_id"}"#),
+			// the lone birth's own have, then its bytes and its link
+			(200, r#"{"missing":["aaa"]}"#),
+			(200, r#"{"landed":["aaa"],"refused":[]}"#),
+			(200, r#"{"id":"f_id"}"#),
+		]);
+		let queue = queue_at(&dir);
+		queue
+			.lock()
+			.unwrap()
+			.push(&Op::Mkdir {
+				path: "photos".into(),
+			})
+			.expect("a line");
+		queue
+			.lock()
+			.unwrap()
+			.push_link(b"a.txt", |up| Op::Link {
+				path: "a.txt".into(),
+				blake3: "aaa".into(),
+				size: 5,
+				mtime: 1,
+				spool: up.file.clone(),
+				rewrite: false,
+			})
+			.expect("a birth");
+		drained(&queue, &door);
+		assert_eq!(door.asked(), vec![
+			"/kurji/tree/mkdir",
+			"/kurji/ingest/have",
+			"/kurji/ingest/blobs",
+			"/kurji/tree/link"
+		]);
+	}
+
+	/// **C3 — what a crash between the node's 200 and our own ack costs.**
+	///
+	/// The ack is the journal: the line leaves the queue only once the node
+	/// has answered. A kill in that window leaves the line queued and the
+	/// next mount sends it again — which is exactly this queue, holding one
+	/// op twice. Blobs are content-addressed, so re-sending bytes is free;
+	/// the *entry* is not, and nothing on the wire carries an idempotency
+	/// key. What stops a duplicate directory is the node's own
+	/// name-collision refusal, and this pins that we depend on it: the
+	/// replay comes back `Refused`, the room forgets its overlay (R7) and
+	/// the node's listing — which has the folder exactly once — is the
+	/// truth.
+	///
+	/// *If the node ever stops refusing a colliding `mkdir`, a replay makes
+	/// a second folder and nothing here would notice.* Closing it properly
+	/// wants an op id on the tree doors, the way uploads already carry
+	/// `x-talebox-op`.
+	#[test]
+	fn a_replayed_op_leans_on_the_nodes_name_collision_refusal() {
+		let dir = TmpDir::new("dacru_drain", "replay");
+		let door = Door::open(vec![
+			(200, r#"{"id":"made_it"}"#),
+			(409, "somebody else holds that name"),
+		]);
+		let queue = queue_at(&dir);
+		// The same write, twice: the crash left the first line queued
+		for _ in 0..2 {
+			queue
+				.lock()
+				.unwrap()
+				.push(&Op::Mkdir {
+					path: "photos".into(),
+				})
+				.expect("a line");
+		}
+		drained(&queue, &door);
+		let (settled, _) = queue.lock().unwrap().take_settled();
+		assert_eq!(settled.len(), 2, "both lines were sent");
+		assert!(matches!(&settled[0], Settled::Landed { id, .. } if id == "made_it"));
+		assert!(
+			matches!(&settled[1], Settled::Refused { why, .. } if why.contains("holds that name")),
+			"the node's refusal is the only thing between a replay and a \
+			 second folder: {settled:?}"
+		);
+		assert_eq!(queue.lock().unwrap().pending_count(), 0);
 	}
 }

@@ -44,6 +44,7 @@ use std::{
 use common::{
 	conf::Conf,
 	spine::{Schema, config::config_del_txn, config_get_txn, config_put_txn, json},
+	utils::LockRecover,
 };
 use log::info;
 use redb::{ReadTransaction, ReadableTableMetadata, TableDefinition, WriteTransaction};
@@ -294,7 +295,7 @@ impl DBAuth {
 	/// fresh one.
 	fn upsert_user(&mut self, user: &User) {
 		match self.users.get(&user.user) {
-			Some(held) => *held.write().unwrap() = user.clone(),
+			Some(held) => *held.wlock() = user.clone(),
 			None => {
 				self
 					.users

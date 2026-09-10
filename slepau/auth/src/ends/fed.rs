@@ -65,7 +65,7 @@ use axum::{
 use common::{
 	client_ip::ClientIp,
 	push::{Audience, wake},
-	utils::LockedAtomic,
+	utils::{LockRecover, LockedAtomic},
 	vreji::log_actor,
 };
 use hyper::StatusCode;
@@ -128,7 +128,7 @@ pub async fn get_doc(
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Json<DocView> {
 	let mut view = ceremony.view();
-	let db = db.read().unwrap();
+	let db = db.rlock();
 	view.people = db.people();
 	view.members = db.people_list();
 	view.waiting = db
@@ -160,7 +160,7 @@ pub async fn post_node_invite(
 	// on would hand somebody an invite to nothing.
 	let facts = ceremony.invite_facts()?;
 	let tier = v.grant.tier;
-	let invite = db.write().unwrap().new_node_invite(&user_claims.user, v)?;
+	let invite = db.wlock().new_node_invite(&user_claims.user, v)?;
 	auth::serve::conf().notify_saved();
 	info!(
 		"Node invite {} ({}) minted by {}",
@@ -176,9 +176,7 @@ pub async fn get_node_invites(
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, Refused> {
-	Ok(Json(
-		db.read().unwrap().get_node_invites(&user_claims.user)?,
-	))
+	Ok(Json(db.rlock().get_node_invites(&user_claims.user)?))
 }
 
 pub async fn del_node_invite(
@@ -187,7 +185,7 @@ pub async fn del_node_invite(
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, Refused> {
-	db.write().unwrap().del_node_invite(&user_claims.user, id)?;
+	db.wlock().del_node_invite(&user_claims.user, id)?;
 	auth::serve::conf().notify_saved();
 	log_actor("auth_fed_invite_del", ip.0, &user_claims.user);
 	Ok(())
@@ -212,7 +210,7 @@ pub async fn post_join(
 	Json(v): Json<JoinRequest>,
 ) -> Result<impl IntoResponse, Refused> {
 	let id = v.id;
-	let join = db.write().unwrap().redeem_node_invite(v)?;
+	let join = db.wlock().redeem_node_invite(v)?;
 	auth::serve::conf().notify_saved();
 	info!(
 		"Node '{}' redeemed invite {id} and is waiting for approval",
@@ -271,7 +269,7 @@ pub async fn get_join_status(
 	Path(id): Path<InviteId>,
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 ) -> Result<Json<JoinStatus>, Refused> {
-	if db.read().unwrap().join_pending(id) {
+	if db.rlock().join_pending(id) {
 		Ok(Json(JoinStatus { pending: true }))
 	} else {
 		Err(
@@ -298,7 +296,7 @@ pub async fn get_joins(
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<Vec<Join>>, Refused> {
-	Ok(Json(db.read().unwrap().get_joins(&user_claims.user)?))
+	Ok(Json(db.rlock().get_joins(&user_claims.user)?))
 }
 
 /// **The click is the doc signature.**
@@ -313,9 +311,9 @@ pub async fn post_join_approve(
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<Json<Approved>, Refused> {
-	let join = db.read().unwrap().get_join(&user_claims.user, id)?;
+	let join = db.rlock().get_join(&user_claims.user, id)?;
 	let approved = ceremony.approve(&join)?;
-	db.write().unwrap().del_join(&user_claims.user, id).ok();
+	db.wlock().del_join(&user_claims.user, id).ok();
 	auth::serve::conf().notify_saved();
 	info!(
 		"Node '{}' enrolled at {} by {} \u{2014} placement doc epoch {}",
@@ -334,7 +332,7 @@ pub async fn del_join(
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, Refused> {
-	db.write().unwrap().del_join(&user_claims.user, id)?;
+	db.wlock().del_join(&user_claims.user, id)?;
 	auth::serve::conf().notify_saved();
 	log_actor("auth_fed_decline", ip.0, &user_claims.user);
 	Ok(())

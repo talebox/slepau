@@ -1,6 +1,6 @@
 use common::{
 	proquint::Proquint,
-	utils::{DataSlice, DbError},
+	utils::{DataSlice, DbError, LockRecover},
 };
 use regex::Regex;
 use serde::Deserialize;
@@ -35,7 +35,7 @@ impl DBAuth {
 		self.assert_admin(admin)?;
 
 		let filter_regex = filter.as_ref().and_then(|f| f.to_regex());
-		let users = self.users.values().map(|v| v.read().unwrap()).filter(|v| {
+		let users = self.users.values().map(|v| v.rlock()).filter(|v| {
 			filter
 				.as_ref()
 				.map(|filter| match filter {

@@ -3,7 +3,7 @@ use std::{
 	sync::{Arc, RwLock},
 };
 
-use common::utils::DbError;
+use common::utils::{DbError, LockRecover};
 use serde_json::json;
 
 use super::{
@@ -76,7 +76,7 @@ impl DBAuth {
 		self.insert_user(user, pass, Role::Member)?;
 		let post = {
 			let held = self.users.get(user).ok_or(DbError::NotFound)?;
-			let mut guard = held.write().unwrap();
+			let mut guard = held.wlock();
 			guard.claims.insert("caps".into(), json!(caps));
 			guard.clone()
 		};

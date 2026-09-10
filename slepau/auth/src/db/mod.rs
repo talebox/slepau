@@ -5,7 +5,7 @@ use std::{
 
 use common::{
 	push::Registration,
-	utils::{DbError, LockedAtomic, get_secs},
+	utils::{DbError, LockRecover, LockedAtomic, get_secs},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -102,7 +102,7 @@ impl DBAuth {
 			.users
 			.get(user)
 			.filter(|u| {
-				let u = u.read().unwrap();
+				let u = u.rlock();
 				u.active && u.role.is_super()
 			})
 			.map(|_| ())
@@ -115,7 +115,7 @@ impl DBAuth {
 			.users
 			.get(user)
 			.filter(|u| {
-				let u = u.read().unwrap();
+				let u = u.rlock();
 				u.active && u.role.is_admin()
 			})
 			.map(|_| ())
@@ -143,7 +143,7 @@ impl DBAuth {
 	pub(crate) fn another_active_super(&self, than: &str) -> bool {
 		self.users.iter().any(|(name, u)| {
 			name != than && {
-				let u = u.read().unwrap();
+				let u = u.rlock();
 				u.active && u.role.is_super()
 			}
 		})
@@ -155,14 +155,14 @@ impl DBAuth {
 	/// deleted.
 	pub fn has_super(&self) -> bool {
 		self.users.values().any(|u| {
-			let u = u.read().unwrap();
+			let u = u.rlock();
 			u.active && u.role.is_super()
 		})
 	}
 
 	pub fn login(&self, user: &str, pass: &str) -> Result<(User, usize), DbError> {
 		let user = self.users.get(user).ok_or(DbError::AuthError)?;
-		let user = user.read().unwrap();
+		let user = user.rlock();
 		user.verify_login(pass)?;
 		Ok((user.clone(), self.max_age))
 	}
@@ -182,7 +182,7 @@ impl DBAuth {
 	) -> Result<(), DbError> {
 		{
 			let target = self.users.get(user).ok_or(DbError::AuthError)?;
-			let mut target = target.write().unwrap();
+			let mut target = target.wlock();
 			target.reset_pass(old_pass, pass)?;
 			target.revoke(get_secs());
 			let post = target.clone();
@@ -207,7 +207,7 @@ impl DBAuth {
 			// The commit rides inside the record's own write guard, so two
 			// concurrent logins can't land their rows out of order — and the
 			// login that just got its cookie is on disk before the ack.
-			let mut guard = held.write().unwrap();
+			let mut guard = held.wlock();
 			guard.session_new(at, exp, ip, device);
 			let post = guard.clone();
 			self.commit(
@@ -223,9 +223,9 @@ impl DBAuth {
 	/// An admin revokes a member; revoking an admin or a super takes a super.
 	pub fn revoke(&self, admin: &str, user: &str) -> Result<(), DbError> {
 		let target = self.users.get(user).ok_or(DbError::NotFound)?;
-		self.assert_may_manage(admin, target.read().unwrap().role)?;
+		self.assert_may_manage(admin, target.rlock().role)?;
 		{
-			let mut guard = target.write().unwrap();
+			let mut guard = target.wlock();
 			guard.revoke(get_secs());
 			let post = guard.clone();
 			self.commit(
@@ -247,7 +247,7 @@ impl DBAuth {
 	pub fn user_sessions(&self, user: &str) -> Result<SessionsView, DbError> {
 		let now = get_secs();
 		let user = self.users.get(user).ok_or(DbError::NotFound)?;
-		let user = user.read().unwrap();
+		let user = user.rlock();
 		Ok(SessionsView {
 			sessions: user.sessions_live(now),
 			revoked_at: user.revoked_at,
@@ -264,7 +264,7 @@ impl DBAuth {
 	pub fn revoke_self(&self, user: &str) -> Result<(), DbError> {
 		{
 			let held = self.users.get(user).ok_or(DbError::NotFound)?;
-			let mut guard = held.write().unwrap();
+			let mut guard = held.wlock();
 			guard.revoke(get_secs());
 			let post = guard.clone();
 			self.commit(
@@ -296,7 +296,7 @@ impl DBAuth {
 		}
 		let fresh = {
 			let held = self.users.get(user).ok_or(DbError::NotFound)?;
-			let mut guard = held.write().unwrap();
+			let mut guard = held.wlock();
 			let fresh = guard.device_new(key, push, get_secs());
 			let post = guard.clone();
 			// A heartbeat writes too: `seen` moved, and the fold has to see it
@@ -324,7 +324,7 @@ impl DBAuth {
 	pub fn devices(&self) -> BTreeMap<String, String> {
 		let mut out: BTreeMap<String, String> = Default::default();
 		for user in self.users.values() {
-			let user = user.read().unwrap();
+			let user = user.rlock();
 			for device in &user.devices {
 				if let Some(other) = out.insert(device.key.clone(), user.user.clone()) {
 					if other != user.user {
@@ -357,7 +357,7 @@ impl DBAuth {
 	pub fn registrations(&self) -> Vec<Registration> {
 		let mut out = vec![];
 		for user in self.users.values() {
-			let user = user.read().unwrap();
+			let user = user.rlock();
 			for device in &user.devices {
 				let Some(push) = &device.push else { continue };
 				out.push(Registration {
@@ -406,7 +406,7 @@ impl DBAuth {
 			.map(|(name, at)| (name.clone(), *at))
 			.collect();
 		for user in self.users.values() {
-			let user = user.read().unwrap();
+			let user = user.rlock();
 			if user.revoked_at > 0 {
 				let v = out.entry(user.user.to_owned()).or_default();
 				*v = (*v).max(user.revoked_at);
@@ -435,7 +435,7 @@ impl DBAuth {
 		};
 		layer(&self.claims);
 		if let Some(user) = self.users.get(user) {
-			layer(&user.read().unwrap().claims);
+			layer(&user.rlock().claims);
 		}
 		home
 	}
@@ -444,7 +444,7 @@ impl DBAuth {
 		self
 			.users
 			.get(user)
-			.and_then(|u| Some(u.read().unwrap().claims.get("photo")?.as_str()?.to_string()))
+			.and_then(|u| Some(u.rlock().claims.get("photo")?.as_str()?.to_string()))
 			.ok_or(DbError::NotFound)
 	}
 

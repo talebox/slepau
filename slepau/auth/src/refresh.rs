@@ -40,7 +40,7 @@ use client::envelope::{Envelope, MintRequest};
 use common::{
 	conf::Conf,
 	gossip::Minter,
-	utils::{LockedAtomic, get_secs},
+	utils::{LockRecover, LockedAtomic, get_secs},
 };
 use log::info;
 
@@ -177,17 +177,8 @@ mod tests {
 		// The carrier that brought it opens nothing.
 		assert_eq!(envelope.unseal(&DeviceKey::mint()), None);
 		// …and the session was recorded, so an admin can revoke it.
-		let db = minter.db.read().unwrap();
-		assert!(
-			!db
-				.users
-				.get("grandma")
-				.unwrap()
-				.read()
-				.unwrap()
-				.sessions
-				.is_empty()
-		);
+		let db = minter.db.rlock();
+		assert!(!db.users.get("grandma").unwrap().rlock().sessions.is_empty());
 	}
 
 	#[test]

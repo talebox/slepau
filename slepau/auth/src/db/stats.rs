@@ -1,4 +1,4 @@
-use common::utils::get_secs;
+use common::utils::{LockRecover, get_secs};
 use serde::Serialize;
 
 use super::DBAuth;
@@ -62,8 +62,7 @@ impl DBAuth {
 			.map(|(user, u)| Person {
 				user: user.clone(),
 				photo: u
-					.read()
-					.unwrap()
+					.rlock()
 					.claims
 					.get("photo")
 					.and_then(|v| v.as_str())
@@ -81,13 +80,13 @@ impl From<&DBAuth> for DBAuthStats {
 			admins: value
 				.users
 				.values()
-				.filter(|u| u.read().unwrap().role.is_admin())
+				.filter(|u| u.rlock().role.is_admin())
 				.count(),
 			invites: value.invites.values().filter(|i| !i.expired(now)).count(),
 			sessions: value
 				.users
 				.values()
-				.fold(0, |a, u| a + u.read().unwrap().sessions_live(now).len()),
+				.fold(0, |a, u| a + u.rlock().sessions_live(now).len()),
 			revoked: value.revocations().len(),
 		}
 	}

@@ -15,8 +15,13 @@ use axum::{
 	routing::{delete, get, patch, post},
 };
 use common::{
-	Cache, client_ip::ClientIpKey, conf::Conf, http::static_routes,
-	init::backup::spine_backup_service, node::Slepau, utils::rate_limit,
+	Cache,
+	client_ip::ClientIpKey,
+	conf::Conf,
+	http::static_routes,
+	init::backup::spine_backup_service,
+	node::Slepau,
+	utils::{LockRecover, rate_limit},
 };
 use hyper::StatusCode;
 use tokio::sync::watch;
@@ -83,7 +88,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// household defaults.
 	{
 		crate::knobs::materialize(common::init::pool(), &ceremony.me().unwrap_or_default());
-		let mut db = db.write().unwrap();
+		let mut db = db.wlock();
 		db.lift_settings();
 		db.read_settings();
 	}
@@ -94,15 +99,15 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// pen the same file holds the marks gossip carried in, which this DB
 	// learns of only when the head lands — replacing it at boot un-revoked
 	// them until the pen signed a newer watermark (AUTH-2).
-	crate::revoke::merge(db.read().unwrap().revocations());
+	crate::revoke::merge(db.rlock().revocations());
 	// And the device registry, for the same reason: a box that restored an
 	// older `devices.json` would otherwise call the family's own phones
 	// strangers until each of them logged in again. The push registry is
 	// the same walk of the same records, so it is republished in the same
 	// breath — a stale one wakes phones that no longer exist and misses the
 	// ones that do.
-	crate::device::publish(db.read().unwrap().devices());
-	crate::push::publish(db.read().unwrap().registrations());
+	crate::device::publish(db.rlock().devices());
+	crate::push::publish(db.rlock().registrations());
 
 	// Mint-requests off pockets land here — where this box holds auth's pen,
 	// they come back as sessions sealed to the asking device (D7).
@@ -266,7 +271,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// The seal lane: checkpoint + ops-since into the pool, debounced on
 	// `notify_saved`. No plaintext dumps — the spine is write-through, so
 	// there is nothing to save on a timer anymore.
-	let spine = db.read().unwrap().spine().expect("boot attached the spine");
+	let spine = db.rlock().spine().expect("boot attached the spine");
 	let backup = tokio::spawn(spine_backup_service(
 		conf,
 		cache.clone(),
@@ -282,7 +287,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 			// No savefile on the way out: every accepted write was already
 			// committed durably. The seal loop cuts its free checkpoint and
 			// seals last.
-			cache.read().unwrap().save(conf);
+			cache.rlock().save(conf);
 		}),
 	)
 	.await

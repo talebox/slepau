@@ -19,7 +19,7 @@ use axum::{
 use axum_extra::{TypedHeader, headers};
 use common::{
 	client_ip::ClientIp,
-	utils::{DbError, LockedAtomic, get_secs, hostname_normalize},
+	utils::{DbError, LockRecover, LockedAtomic, get_secs, hostname_normalize},
 	vreji::log_actor,
 };
 use hyper::StatusCode;
@@ -206,7 +206,7 @@ pub async fn login(
 	ip: ClientIp,
 	Json(body): Json<AuthBody>,
 ) -> Result<impl IntoResponse, DbError> {
-	let db = db.read().unwrap();
+	let db = db.rlock();
 	let user = body.user;
 	let pass = body.pass;
 	let host = hostname_normalize(host.hostname()).to_owned();
@@ -286,8 +286,7 @@ pub async fn invite_peek(
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	ip: ClientIp,
 ) -> Result<Json<InvitePeek>, DbError> {
-	db.read()
-		.unwrap()
+	db.rlock()
 		.peek_invite(query.i, &query.s)
 		.map(Json)
 		.inspect_err(|err| {
@@ -311,7 +310,7 @@ pub async fn invite_redeem(
 	ip: ClientIp,
 	Json(body): Json<InviteRedeem>,
 ) -> Result<impl IntoResponse, DbError> {
-	let mut db = db.write().unwrap();
+	let mut db = db.wlock();
 	let host = hostname_normalize(host.hostname()).to_owned();
 
 	// Its own statement: the burn needs `db` mutably, the minting below
@@ -353,7 +352,7 @@ pub async fn register(
 	ip: ClientIp,
 	Json(body): Json<AuthBody>,
 ) -> Result<impl IntoResponse, DbError> {
-	let mut db = db.write().unwrap();
+	let mut db = db.wlock();
 	let user = body.user;
 	let pass = body.pass;
 
@@ -385,7 +384,7 @@ pub async fn reset(
 	ip: ClientIp,
 	Json(body): Json<AuthBody>,
 ) -> Result<impl IntoResponse, DbError> {
-	let mut db = db.write().unwrap();
+	let mut db = db.wlock();
 	let user = body.user;
 	let pass = body.pass;
 	let old_pass = body.old_pass.ok_or(DbError::AuthError)?;
@@ -417,7 +416,7 @@ pub async fn user_photo(
 	Path(user): Path<String>,
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 ) -> impl IntoResponse {
-	db.read().unwrap().user_photo(&user)
+	db.rlock().user_photo(&user)
 }
 
 #[derive(Deserialize)]
@@ -459,7 +458,7 @@ pub async fn user_device(
 			));
 		}
 	}
-	let db = db.read().unwrap();
+	let db = db.rlock();
 	let fresh = db.enroll_device(&user_claims.user, &body.key, body.push)?;
 	auth::serve::conf().notify_saved();
 	if fresh {
@@ -487,7 +486,7 @@ pub async fn user_sessions(
 	// same words an admin's screen uses, without a door of its own
 	// (docs/auth_super.md, §11). Read-only there: this is a receipt.
 	Ok(Json(auth::claims::WithClaims::of(
-		db.read().unwrap().user_sessions(&user_claims.user)?,
+		db.rlock().user_sessions(&user_claims.user)?,
 	)))
 }
 
@@ -502,7 +501,7 @@ pub async fn user_revoke(
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
-	db.read().unwrap().revoke_self(&user_claims.user)?;
+	db.rlock().revoke_self(&user_claims.user)?;
 	auth::serve::conf().notify_saved();
 	info!("{} signed out everywhere", user_claims.user);
 	log_actor("auth_revoke_self", ip.0, &user_claims.user);
@@ -515,9 +514,7 @@ pub async fn user_patch(
 	Extension(user_claims): Extension<UserClaims>,
 	Json(patch): Json<Value>,
 ) -> Result<impl IntoResponse, DbError> {
-	db.write()
-		.unwrap()
-		.mod_user_self(&user_claims.user, patch)?;
+	db.wlock().mod_user_self(&user_claims.user, patch)?;
 	auth::serve::conf().notify_saved();
 	Ok(())
 }
@@ -674,8 +671,7 @@ mod tests {
 		let _unrevoked = crate::test_env::unrevoked_guard();
 		let db = household();
 		let minted = db
-			.write()
-			.unwrap()
+			.wlock()
 			.new_invite("john12", InviteSet {
 				user: "nina".into(),
 				..Default::default()
@@ -732,13 +728,12 @@ mod tests {
 		login_as(&db, "nina", "nina's pass").await;
 
 		// And the login is visible in auth's admin.
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		assert_eq!(
 			db.users
 				.get("nina")
 				.unwrap()
-				.read()
-				.unwrap()
+				.rlock()
 				.sessions_live(get_secs())
 				.len(),
 			2,
@@ -788,18 +783,8 @@ mod tests {
 			call(&db, enroll(Some(cookie))).await.status(),
 			StatusCode::OK
 		);
-		let db_r = db.read().unwrap();
-		assert_eq!(
-			db_r
-				.users
-				.get("grandma")
-				.unwrap()
-				.read()
-				.unwrap()
-				.devices
-				.len(),
-			1
-		);
+		let db_r = db.rlock();
+		assert_eq!(db_r.users.get("grandma").unwrap().rlock().devices.len(), 1);
 		drop(db_r);
 
 		// Nonsense is refused rather than filed.
@@ -1069,8 +1054,7 @@ mod tests {
 		assert_eq!(who["home"], Value::Null, "a federation of one says nothing");
 
 		// Granted: it reaches the token, and reads back off it.
-		db.write()
-			.unwrap()
+		db.wlock()
 			.mod_user("john12", "grandma", UserSet {
 				claims: Some([("home".into(), json!("lusab"))].into()),
 				..Default::default()
@@ -1111,8 +1095,7 @@ mod tests {
 		let _unrevoked = crate::test_env::unrevoked_guard();
 		let db = household();
 		// Straight into the record, past the door — what an older box wrote.
-		db.write()
-			.unwrap()
+		db.wlock()
 			.claims
 			.insert("media_limit".into(), json!("10gb"));
 

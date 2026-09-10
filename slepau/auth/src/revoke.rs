@@ -34,7 +34,7 @@ use std::{
 pub use common::gossip::REVOKED_PATH;
 use common::{
 	gossip::{Found, Revoked, RevokedEdit},
-	utils::get_secs,
+	utils::{LockRecover, get_secs},
 };
 use lazy_static::lazy_static;
 use log::error;
@@ -146,12 +146,12 @@ fn reload(cache: &mut Cache, now: u64, force: bool) {
 pub fn revoked_at(user: &str) -> u64 {
 	let now = get_secs();
 	{
-		let cache = CACHE.read().unwrap();
+		let cache = CACHE.rlock();
 		if cache.checked == now {
 			return cache.table.get(user).copied().unwrap_or(0);
 		}
 	}
-	let mut cache = CACHE.write().unwrap();
+	let mut cache = CACHE.wlock();
 	reload(&mut cache, now, false);
 	cache.table.get(user).copied().unwrap_or(0)
 }
@@ -161,7 +161,7 @@ pub fn revoked_at(user: &str) -> u64 {
 /// [`publish`] already does this for the writing process; tests use it to
 /// pick up a file they wrote by hand.
 pub fn refresh() {
-	let mut cache = CACHE.write().unwrap();
+	let mut cache = CACHE.wlock();
 	reload(&mut cache, get_secs(), true);
 }
 
@@ -209,7 +209,7 @@ pub fn publish(table: BTreeMap<String, u64>) {
 		error!("Writing {path}: {err}");
 		return;
 	}
-	let mut cache = CACHE.write().unwrap();
+	let mut cache = CACHE.wlock();
 	reload(&mut cache, get_secs(), true);
 }
 
@@ -240,7 +240,7 @@ pub fn merge(table: BTreeMap<String, u64>) {
 				"Reading {path}: {err}. Left as is — writing over it would drop what it \
 				 holds. Refusing what the DB knows meanwhile; the file needs a look."
 			);
-			let mut cache = CACHE.write().unwrap();
+			let mut cache = CACHE.wlock();
 			for (user, mark) in table {
 				let held = cache.table.entry(user).or_insert(0);
 				*held = (*held).max(mark);
@@ -267,6 +267,6 @@ pub fn merge(table: BTreeMap<String, u64>) {
 			return;
 		}
 	}
-	let mut cache = CACHE.write().unwrap();
+	let mut cache = CACHE.wlock();
 	reload(&mut cache, get_secs(), true);
 }

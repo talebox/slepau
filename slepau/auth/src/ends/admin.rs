@@ -17,7 +17,7 @@ use axum::{
 };
 use common::{
 	client_ip::ClientIp,
-	utils::{DbError, LockedAtomic},
+	utils::{DbError, LockRecover, LockedAtomic},
 	vreji::{log_actor, log_actor_subject},
 };
 use log::info;
@@ -30,12 +30,10 @@ pub async fn post_user(
 	Json((user, pass)): Json<(String, String)>,
 ) -> Result<impl IntoResponse, DbError> {
 	{
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		db.assert_admin(&user_claims.user)?;
 	}
-	db.write()
-		.unwrap()
-		.new_user(&user, &pass, Default::default())?;
+	db.wlock().new_user(&user, &pass, Default::default())?;
 	auth::serve::conf().notify_saved();
 	info!("New user {} created by {}", user, user_claims.user);
 	Ok(())
@@ -63,8 +61,7 @@ pub async fn post_service(
 	ip: ClientIp,
 	Json(v): Json<ServiceSet>,
 ) -> Result<impl IntoResponse, DbError> {
-	db.write()
-		.unwrap()
+	db.wlock()
 		.new_service(&user_claims.user, &v.user, &v.pass, v.caps)?;
 	auth::serve::conf().notify_saved();
 	info!(
@@ -84,7 +81,7 @@ pub async fn post_invite(
 	ip: ClientIp,
 	Json(v): Json<InviteSet>,
 ) -> Result<impl IntoResponse, DbError> {
-	let out = db.write().unwrap().new_invite(&user_claims.user, v)?;
+	let out = db.wlock().new_invite(&user_claims.user, v)?;
 	auth::serve::conf().notify_saved();
 	info!("New invite {} created by {}", out.id, user_claims.user);
 	log_actor("auth_invite_new", ip.0, &user_claims.user);
@@ -97,7 +94,7 @@ pub async fn get_invites(
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
 	Ok(Json(WithClaims::of(
-		db.read().unwrap().get_invites(&user_claims.user)?,
+		db.rlock().get_invites(&user_claims.user)?,
 	)))
 }
 pub async fn del_invite(
@@ -106,7 +103,7 @@ pub async fn del_invite(
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
-	db.write().unwrap().del_invite(&user_claims.user, id)?;
+	db.wlock().del_invite(&user_claims.user, id)?;
 	auth::serve::conf().notify_saved();
 	log_actor("auth_invite_del", ip.0, &user_claims.user);
 	Ok(())
@@ -124,7 +121,7 @@ pub async fn post_revoke_user(
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
-	db.read().unwrap().revoke(&user_claims.user, &user_id)?;
+	db.rlock().revoke(&user_claims.user, &user_id)?;
 	auth::serve::conf().notify_saved();
 	info!("Sessions of {} revoked by {}", user_id, user_claims.user);
 	log_actor_subject("auth_revoke", ip.0, &user_claims.user, &user_id);
@@ -146,7 +143,7 @@ pub async fn get_status(
 		return Err(DbError::AuthError);
 	}
 	log_actor("auth_status", ip.0, &user_claims.user);
-	Ok(Json(DBAuthStats::from(&*db.read().unwrap())))
+	Ok(Json(DBAuthStats::from(&*db.rlock())))
 }
 
 #[derive(Deserialize, Default)]
@@ -161,7 +158,7 @@ pub async fn get_users(
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
-	Ok(Json(WithClaims::of(db.read().unwrap().get_users(
+	Ok(Json(WithClaims::of(db.rlock().get_users(
 		&user_claims.user,
 		filter.any,
 		filter.after,
@@ -196,9 +193,7 @@ pub async fn put_user(
 	Extension(user_claims): Extension<UserClaims>,
 	Json(v): Json<UserSet>,
 ) -> Result<impl IntoResponse, DbError> {
-	db.write()
-		.unwrap()
-		.mod_user(&user_claims.user, &user_id, v)?;
+	db.wlock().mod_user(&user_claims.user, &user_id, v)?;
 	auth::serve::conf().notify_saved();
 	Ok(())
 }
@@ -215,7 +210,7 @@ pub async fn get_settings(
 	Extension(db): Extension<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
-	db.read().unwrap().assert_super(&user_claims.user)?;
+	db.rlock().assert_super(&user_claims.user)?;
 	Ok(Json(WithClaims::of(auth::knobs::view())))
 }
 
@@ -234,7 +229,7 @@ pub async fn put_settings(
 	Json(v): Json<auth::knobs::GroupSet>,
 ) -> Result<impl IntoResponse, DbError> {
 	let node = ceremony.me().unwrap_or_default();
-	let mut db = db.write().unwrap();
+	let mut db = db.wlock();
 	db.mod_knobs(&user_claims.user, &node, &v)?;
 	auth::serve::conf().notify_saved();
 	log_actor("auth_settings", ip.0, &user_claims.user);
@@ -248,7 +243,7 @@ pub async fn del_user(
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
-	db.write().unwrap().del_user(&user_claims.user, &user_id)?;
+	db.wlock().del_user(&user_claims.user, &user_id)?;
 	auth::serve::conf().notify_saved();
 	info!("{} deleted by {}", user_id, user_claims.user);
 	// Actor = the admin, subject = the departed — like `auth_revoke`.
@@ -265,8 +260,7 @@ pub async fn post_reclaim(
 	ip: ClientIp,
 	Json(pass): Json<String>,
 ) -> Result<impl IntoResponse, DbError> {
-	db.write()
-		.unwrap()
+	db.wlock()
 		.reclaim_name(&user_claims.user, &user_id, &pass)?;
 	auth::serve::conf().notify_saved();
 	info!("{} reclaimed by {}", user_id, user_claims.user);

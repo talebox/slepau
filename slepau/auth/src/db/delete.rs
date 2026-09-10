@@ -1,4 +1,4 @@
-use common::utils::{DbError, get_secs};
+use common::utils::{DbError, LockRecover, get_secs};
 
 use super::{
 	DBAuth,
@@ -23,7 +23,7 @@ impl DBAuth {
 		let now = get_secs();
 		{
 			let target = self.users.get(user).ok_or(DbError::NotFound)?;
-			let target_read = target.read().unwrap();
+			let target_read = target.rlock();
 			self.assert_may_manage(actor, target_read.role)?;
 			if target_read.role == Role::Super
 				&& target_read.active
@@ -36,7 +36,7 @@ impl DBAuth {
 				);
 			}
 			drop(target_read);
-			target.write().unwrap().revoke(now);
+			target.wlock().revoke(now);
 		}
 		self.users.remove(user);
 		// The tombstone is permanent — a reuse *window* was explicitly

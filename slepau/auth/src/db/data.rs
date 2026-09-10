@@ -25,6 +25,7 @@ use std::{
 	sync::{Arc, RwLock},
 };
 
+use common::utils::LockRecover;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -97,11 +98,7 @@ impl From<&DBAuth> for DBAuthData {
 	fn from(value: &DBAuth) -> Self {
 		Self {
 			version: DB_VERSION,
-			users: value
-				.users
-				.values()
-				.map(|u| u.read().unwrap().to_owned())
-				.collect(),
+			users: value.users.values().map(|u| u.rlock().to_owned()).collect(),
 			max_age: value.max_age,
 			claims: value.claims.clone(),
 			invites: value.invites.values().cloned().collect(),

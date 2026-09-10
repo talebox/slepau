@@ -44,7 +44,7 @@ use auth::{
 	fed::Ceremony,
 };
 use axum::{Json, Router, extract::Extension, routing::get};
-use common::utils::{DbError, LockedAtomic};
+use common::utils::{DbError, LockRecover, LockedAtomic};
 use serde::Serialize;
 
 /// The desk's door. One route, and a function anyway: the tests mount what
@@ -82,7 +82,7 @@ pub async fn get_desk(
 	Extension(ceremony): Extension<Arc<Ceremony>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<DeskView>, DbError> {
-	let db = db.read().unwrap();
+	let db = db.rlock();
 	// A queue this caller may not work is empty, not a refusal: the desk is
 	// the admin's landing screen and it has to render for them.
 	let joins = db.get_joins(&user_claims.user).unwrap_or_default();

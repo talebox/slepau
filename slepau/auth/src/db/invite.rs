@@ -31,7 +31,7 @@ use argon2::{
 use common::{
 	federation::{CAP_MOBILE, Tier},
 	proquint::Proquint,
-	utils::{DataSlice, DbError, get_secs},
+	utils::{DataSlice, DbError, LockRecover, get_secs},
 };
 use rand::distr::{Alphanumeric, SampleString};
 use serde::{Deserialize, Serialize};
@@ -510,12 +510,12 @@ impl DBAuth {
 				self.insert_user(&user, pass, Role::Member)?;
 				if !claims.is_empty() {
 					let u = self.users.get(&user).ok_or(DbError::NotFound)?;
-					u.write().unwrap().claims = claims;
+					u.wlock().claims = claims;
 				}
 			},
 			InviteKind::Reset => {
 				let u = self.users.get(&user).ok_or(DbError::NotFound)?;
-				u.write().unwrap().reset_pass(None, pass)?;
+				u.wlock().reset_pass(None, pass)?;
 			},
 			// A box does not enrol by picking a password — its door is
 			// `/fed/join`.
@@ -528,7 +528,7 @@ impl DBAuth {
 
 		let post = {
 			let u = self.users.get(&user).ok_or(DbError::NotFound)?;
-			let u = u.read().unwrap();
+			let u = u.rlock();
 			u.clone()
 		};
 		self.commit(

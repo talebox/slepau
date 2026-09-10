@@ -31,7 +31,7 @@ use std::{
 	time::SystemTime,
 };
 
-use common::utils::get_secs;
+use common::utils::{LockRecover, get_secs};
 use lazy_static::lazy_static;
 use log::error;
 
@@ -96,12 +96,12 @@ fn reload(cache: &mut Cache, now: u64, force: bool) {
 pub fn user_of(device: &str) -> Option<String> {
 	let now = get_secs();
 	{
-		let cache = CACHE.read().unwrap();
+		let cache = CACHE.rlock();
 		if cache.checked == now {
 			return cache.table.get(device).cloned();
 		}
 	}
-	let mut cache = CACHE.write().unwrap();
+	let mut cache = CACHE.wlock();
 	reload(&mut cache, now, false);
 	cache.table.get(device).cloned()
 }
@@ -146,7 +146,7 @@ pub fn attribute(
 /// [`publish`] already does this for the writing process; tests use it to
 /// pick up a file they wrote by hand.
 pub fn refresh() {
-	let mut cache = CACHE.write().unwrap();
+	let mut cache = CACHE.wlock();
 	reload(&mut cache, get_secs(), true);
 }
 
@@ -167,7 +167,7 @@ pub fn publish(table: BTreeMap<String, String>) {
 		error!("Writing {path}: {err}");
 		return;
 	}
-	let mut cache = CACHE.write().unwrap();
+	let mut cache = CACHE.wlock();
 	reload(&mut cache, get_secs(), true);
 }
 
@@ -178,7 +178,7 @@ pub fn publish(table: BTreeMap<String, String>) {
 /// to say "this key is nina's" — chiefly tests, which are several stories
 /// sharing one file, so this **merges** instead of replacing.
 pub fn enroll(device: &str, user: &str) {
-	let mut cache = CACHE.write().unwrap();
+	let mut cache = CACHE.wlock();
 	reload(&mut cache, get_secs(), true);
 	cache.table.insert(device.to_owned(), user.to_owned());
 	let table: BTreeMap<&String, &String> = cache.table.iter().collect();

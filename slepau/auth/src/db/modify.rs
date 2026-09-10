@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use common::{
 	proquint::Proquint,
-	utils::{DbError, get_secs},
+	utils::{DbError, LockRecover, get_secs},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,7 +24,7 @@ impl DBAuth {
 	pub fn mod_user(&mut self, actor: &str, user: &str, v: UserSet) -> Result<(), DbError> {
 		let target = self.users.get(user).cloned().ok_or(DbError::NotFound)?;
 		let (old_role, old_active, old_caps) = {
-			let t = target.read().unwrap();
+			let t = target.rlock();
 			(t.role, t.active, claimed_caps(&t.claims))
 		};
 		self.assert_may_manage(actor, old_role)?;
@@ -50,7 +50,7 @@ impl DBAuth {
 
 		let mut revoke = new_role < old_role || (old_active && !new_active);
 		{
-			let mut t = target.write().unwrap();
+			let mut t = target.wlock();
 			t.role = new_role;
 			t.active = new_active;
 			if let Some(claims) = v.claims {
@@ -88,7 +88,7 @@ impl DBAuth {
 		let claims: ClaimPatch = serde_json::from_value(v).map_err(|_| DbError::AuthError)?;
 		let held = self.users.get(user).ok_or(DbError::AuthError)?;
 		let post = {
-			let mut guard = held.write().unwrap();
+			let mut guard = held.wlock();
 			guard
 				.claims
 				.extend(json!(claims).as_object().unwrap().clone());

@@ -12,6 +12,7 @@ use auth::{
 	db::{DBAuth, spine},
 	serve::conf,
 };
+use common::utils::LockRecover;
 
 fn help() {
 	println!(
@@ -78,7 +79,7 @@ fn save(db: &DBAuth) -> Result<(), String> {
 fn list(db: &DBAuth) {
 	println!("People:");
 	for user in db.users.values() {
-		let user = user.read().unwrap();
+		let user = user.rlock();
 		println!("  {}{}", user.user, match user.role {
 			auth::user::Role::Super => " (super)",
 			auth::user::Role::Admin => " (admin)",

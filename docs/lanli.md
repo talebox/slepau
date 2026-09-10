@@ -1069,12 +1069,24 @@ against a real kurji. The fed lanes are not for this.
   never a wrong answer. A torn row is still not atomic and does not need
   to be: it reads as no vector, and the next sweep writes it again.
 
-  **Still open, space only: the sidecar is never compacted.** Every
-  re-embed appends a row and leaks the old one, so a corpus that churns
-  grows a file nothing reads. Compaction must write a *new* file and
-  rename it — never truncate under a live map — and the ordering is the
-  same one durability already keeps: the new file durable first, the
-  offsets after.
+  **And the space half closed with it, 2026-09-09.** Every re-embed
+  appends a row and leaks the one it replaced, so a corpus that churns
+  used to grow a file nothing reads, forever. A pass now rewrites a
+  model's sidecar without the dead rows once they are at least half of
+  it and at least a mebibyte — half is the bound that makes the copying
+  pay for itself once per byte over the life of the box, and the floor
+  keeps a young box from rewriting every pass to reclaim nothing. The
+  offsets map *is* the plan: what it names is what survives, in the
+  order the old file held it, so the rewrite is one forward pass. A row
+  the old file cannot hand back re-embeds, at inference cost, which is
+  the sidecar's own promise. Two rules make it safe, and they are the
+  same two the durability half taught: a **fresh file and a rename**,
+  never a truncate — the file is mapped, and shortening it under a live
+  mapping is a SIGBUS for this process and for any door mid-scan — and
+  the new file durable **before** the offsets that name it, because a
+  run of zero bytes decodes to a perfectly valid vector and nothing
+  downstream could ever tell that from a text with nothing to say.
+  Sidecars of models no index names are unlinked on the same pass.
 - **Two services still disagree about a name's date — open, and it needs
   a decision, 2026-09-09.** Half of this is fixed: `smuni::rules::
   name_date` had no sanity bounds at all, so `19750304.dat` was undated

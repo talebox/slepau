@@ -357,11 +357,17 @@ Consequences, each honest:
   assumption every consumer already makes. Ordering is the caller's and
   lanli keeps it: `sync()` before the offsets reach the savefile, so
   the floats a stamp claims are on disk before the stamp is.
-- **Sidecar compaction — open, and it has one rule.** The file only
-  appends, so every re-embed leaks the row it replaced and a corpus
-  that churns grows a file nothing reads. Whoever builds it: write a
-  **new** file and rename, never truncate in place — this file is
-  mapped, and truncating under a live mapping is a SIGBUS, not an
-  error — and keep the ordering durability already keeps, the new file
-  first and the offsets after. The offset map is itself the compaction
-  plan.
+- **Sidecar compaction — closed 2026-09-09, in the caller.** The file
+  only appends, so every re-embed leaks the row it replaced and a
+  corpus that churns grew a file nothing reads. The crate keeps its
+  half of the bargain — the file is append-only by contract, `reach()`
+  is the honest end of it, and `Sidecar::open` continues whatever is
+  there — and lanli's pass does the rewrite: live rows into a fresh
+  sidecar, `sync`, rename, offsets after. Both rules the shape imposes
+  are the caller's to keep and worth repeating here, because the next
+  consumer will need them. **Never truncate in place:** this file is
+  mapped, and shortening it under a live mapping is a SIGBUS, not an
+  error. **New file durable before the offsets that name it:** a run of
+  zero bytes decodes to a valid vector — "nothing to say" is an answer
+  — so a map naming rows a file never got reads as real vectors, which
+  is the one failure this design refuses.

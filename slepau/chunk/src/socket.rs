@@ -534,13 +534,11 @@ fn outcome_reply(v: &OpOutcome) -> Result<Option<SocketMessage>, String> {
 /// — a loop on line 1 is something they can act on, and the editor shows
 /// this text as it is — and the error's name otherwise (`NotFound`,
 /// `AuthError`), which clients match on.
-fn reason(err: &DbError) -> String {
-	match err {
-		DbError::InvalidChunk(why) => (*why).to_string(),
-		DbError::Custom(why) => why.clone(),
-		other => format!("{other:?}"),
-	}
-}
+///
+/// Both halves are [`DbError`]'s own `Display` now. They used to be a
+/// match here, and a `{:?}` fallback that printed `InvalidChunk("…")` at
+/// anybody the match hadn't been taught about.
+fn reason(err: &DbError) -> String { err.to_string() }
 fn error_reply(err: &str) -> Result<Option<SocketMessage>, String> {
 	Ok(Some((MessageType::Error, &err.to_string()).into()))
 }

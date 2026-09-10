@@ -744,15 +744,14 @@ fn ask_hidden(prompt: &str) -> PoolResult<String> {
 
 /// A refusal a person at a terminal can act on. The DB's errors carry the
 /// human sentence already; this just unwraps it.
-fn refusal(err: &common::utils::DbError) -> String {
-	use common::utils::DbError;
-	match err {
-		DbError::InvalidUsername(v) | DbError::InvalidPassword(v) => (*v).to_owned(),
-		DbError::UserTaken => "That name is taken.".to_owned(),
-		DbError::Custom(v) => v.clone(),
-		err => format!("{err:?}"),
-	}
-}
+///
+/// One line because the unwrapping is [`common::utils::DbError`]'s own
+/// `Display` now — the same words this function used to spell out, in the
+/// one place every door reads them from. What it also loses is the `{:?}`
+/// fallback: a variant nobody had taught this match about used to reach
+/// the ceremony as `Refused("…")`, a debug print at the one prompt in the
+/// repo that must not be skimmed.
+fn refusal(err: &common::utils::DbError) -> String { err.to_string() }
 
 /// The savefile, through the one atomic write
 /// (`common::init::write_atomic_with`) — which is what `save_db` uses, so

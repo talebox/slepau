@@ -55,6 +55,7 @@ use std::{
 
 use axum::{Json, response::IntoResponse};
 use common::{
+	error::Kind,
 	federation::{
 		CAP_MEMBER, CAP_ROOT, DOC_FORMAT, Doc, Fed, NodeEntry, Pin, SignedDoc, Tier,
 	},
@@ -132,17 +133,17 @@ impl From<DbError> for Refused {
 	/// link. So the two states a human confuses — "you may not" and "it
 	/// isn't there" — are kept apart.
 	fn from(v: DbError) -> Self {
-		let status = match v {
-			DbError::AuthError => StatusCode::FORBIDDEN,
-			DbError::NotFound => StatusCode::NOT_FOUND,
+		let status = match v.kind() {
+			Kind::Refused => StatusCode::FORBIDDEN,
+			Kind::NotFound => StatusCode::NOT_FOUND,
+			// Everything else a ceremony can hit is the world's state, not
+			// the caller's: a name already held, an invite already redeemed,
+			// a doc that moved. 409, as above.
 			_ => StatusCode::CONFLICT,
 		};
 		Self {
 			what: "ceremony",
-			why: match v {
-				DbError::Custom(m) => m,
-				v => serde_json::to_string(&v).unwrap_or_else(|_| format!("{v:?}")),
-			},
+			why: v.body(),
 			hint: String::new(),
 			status,
 		}

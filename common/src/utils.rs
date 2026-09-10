@@ -1,10 +1,11 @@
 use axum::response::IntoResponse;
-use hyper::StatusCode;
 use lazy_static::lazy_static;
 use proquint::Quintable;
 use rand::random;
 use regex::Regex;
 use serde::Serialize;
+
+use crate::error::Kind;
 
 pub type LockedAtomic<T> = Arc<RwLock<T>>;
 pub type LockedWeak<T> = Weak<RwLock<T>>;
@@ -302,20 +303,112 @@ pub enum DbError {
 	Refused(String),
 	NotFound,
 }
+
+impl DbError {
+	/// **What this is, for code** — the boundary word, not the sentence.
+	///
+	/// Every branch on an error's identity goes through here now.
+	/// `chunk::socket` and `talebox::first_boot` used to match the variants
+	/// themselves to decide what to print, and `auth::fed` matched them to
+	/// pick a status; the variants are a mix of a vocabulary and a
+	/// grab-bag, so each of those copies drifted its own way. One mapping,
+	/// in one place, and the callers say what they want done with it.
+	pub fn kind(&self) -> Kind {
+		match self {
+			DbError::UserTaken => Kind::Conflict,
+			// "You may not", and the shape the flow middlewares answer with —
+			// `auth::serve`'s `gated` reads exactly `403 "AuthError"`.
+			DbError::AuthError | DbError::Refused(_) => Kind::Refused,
+			DbError::InvalidHost
+			| DbError::InvalidSite(_)
+			| DbError::InvalidUsername(_)
+			| DbError::InvalidPassword(_)
+			| DbError::InvalidChunk(_) => Kind::Invalid,
+			// The `From<&str>`/`From<String>` target, so every stringly `?`
+			// in the tree lands here: *we* broke, and the sentence is a log
+			// line. That is also why it is the one kind nobody should reach
+			// for on purpose — see `crate::error::Error::Internal`.
+			DbError::Custom(_) => Kind::Internal,
+			DbError::NotFound => Kind::NotFound,
+		}
+	}
+
+	/// **What a door sends** — the bytes, not the rendering for a person.
+	///
+	/// The sentence where a variant carries one; the serde blob otherwise,
+	/// quotes and all (`"NotFound"`, `{"InvalidUsername":"…"}`), because
+	/// that is what clients parse today. [`Display`](std::fmt::Display) is
+	/// the other rendering, for a terminal or an editor, and the two are
+	/// deliberately not the same function.
+	///
+	/// Here rather than inline in `into_response` because `auth::fed` sends
+	/// the same bytes under a ceremony's own status, and two copies of "how
+	/// does an error reach a client" is how the copies drift.
+	pub fn body(self) -> String {
+		match self {
+			DbError::Custom(v) | DbError::Refused(v) => v,
+			v => serde_json::to_string(&v).unwrap(),
+		}
+	}
+}
+
+/// **The house's sentence for a handled error**, written once.
+///
+/// Where a variant carries a sentence, that sentence *is* the `Display` —
+/// verbatim, and never a debug print of it: `InvalidChunk("A note can't be
+/// its own parent.")` on somebody's screen reads as a bug in the box
+/// rather than an answer about their note.
+///
+/// Where it carries none, `Display` is the variant's own name, because for
+/// two of them the name is the wire word a client matches on:
+/// `web/apps/chunk/pages/autosave.test.js` classifies a rejected autosave
+/// off `NotFound` / `AuthError`, and `client/src/conn.rs` reads `NotFound`
+/// out of a 403 to tell "not here for you" from a real failure. Renaming
+/// one of those is a protocol change, not a reword.
+impl std::fmt::Display for DbError {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		match self {
+			DbError::UserTaken => f.write_str("That name is taken."),
+			DbError::AuthError => f.write_str("AuthError"),
+			DbError::NotFound => f.write_str("NotFound"),
+			DbError::InvalidHost => f.write_str("InvalidHost"),
+			DbError::InvalidSite(v)
+			| DbError::InvalidUsername(v)
+			| DbError::InvalidPassword(v)
+			| DbError::InvalidChunk(v) => f.write_str(v),
+			DbError::Custom(v) | DbError::Refused(v) => f.write_str(v),
+		}
+	}
+}
+
 impl IntoResponse for DbError {
+	/// The kind picks the status; the body is unchanged.
+	///
+	/// **What moved**: `UserTaken` answers `409` and the five `Invalid*`
+	/// answer `400`, where both used to be `403`. A name already held is
+	/// the world's state saying no, and a malformed device key is the
+	/// caller's bytes — neither is a permission answer, and reading one as
+	/// a permission answer is what sends somebody to check their account
+	/// instead of their input.
+	///
+	/// **What deliberately did not move**: `NotFound` still answers `403`.
+	/// Whether an id exists here is its owner's business (`kurji`'s
+	/// `ends.rs:66`, `attic.rs:556`), and two readers already depend on the
+	/// exact shape — `client::conn`'s `get_json` (`403` + a body carrying
+	/// `NotFound` is its second spelling of "not here for you") and
+	/// `web/apps/auth/Account.svelte` (`String(e).startsWith("403")` is how
+	/// a wiped box's Account page learns its cookie names nobody). A door
+	/// that wants the honest `404` says so locally, as `auth::fed`'s
+	/// `From<DbError> for Refused` does for the ceremonies, where "already
+	/// redeemed" answering `403` reads as a permission problem.
+	///
+	/// **And the body is byte-for-byte what it was**: the sentence for
+	/// `Custom`/`Refused`, the serde blob for everything else. `Display` is
+	/// the human rendering and is *not* used here — `"NotFound"` with its
+	/// quotes and `{"InvalidUsername":"…"}` are what clients parse today,
+	/// and this refactor changes no wording anywhere.
 	fn into_response(self) -> axum::response::Response {
-		(
-			match self {
-				DbError::Custom(_) => StatusCode::INTERNAL_SERVER_ERROR,
-				_ => StatusCode::FORBIDDEN,
-			},
-			(match self {
-				DbError::Custom(v) | DbError::Refused(v) => v,
-				v => serde_json::to_string(&v).unwrap(),
-			})
-			.to_string(),
-		)
-			.into_response()
+		(self.kind().status(), self.body()).into_response()
 	}
 }
 impl From<&str> for DbError {

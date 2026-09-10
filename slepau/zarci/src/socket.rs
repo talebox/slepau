@@ -8,7 +8,7 @@ use axum::{
 };
 use common::{
 	socket::{MessageType, ResourceSender, SocketMessage, upgrade_socket},
-	utils::LockedAtomic,
+	utils::{LockRecover, LockedAtomic},
 };
 use tokio::sync::watch;
 
@@ -58,7 +58,7 @@ fn dispatch(
 						// They want to insert a product
 						match toml::from_str::<Product>(&value) {
 							Ok(product) => {
-								db.write().unwrap().set_product(product, actor);
+								db.wlock().set_product(product, actor);
 								// The row is durable already; this wakes the
 								// debounced seal so the pool follows in seconds
 								conf().notify_saved();
@@ -76,7 +76,7 @@ fn dispatch(
 						}
 					} else {
 						// They want a specific product
-						let product = db.read().unwrap().get_product(id);
+						let product = db.rlock().get_product(id);
 						if let Some(product) = product {
 							return Ok(Some((&product).into()));
 						} else {
@@ -96,7 +96,7 @@ fn dispatch(
 			}
 		} else {
 			// They want all products
-			return Ok(Some((&db.read().unwrap().products()).into()));
+			return Ok(Some((&db.rlock().products()).into()));
 		}
 	}
 
@@ -155,7 +155,7 @@ mod tests {
 		assert_eq!(r._type, Some(MessageType::Ok));
 
 		// The product actually landed in the store
-		let stored = db.read().unwrap().get_product(id).unwrap();
+		let stored = db.rlock().get_product(id).unwrap();
 		assert_eq!(stored.item_id, id);
 	}
 
@@ -249,7 +249,7 @@ mod tests {
 				.starts_with("\"Failed to parse product")
 		);
 		// Nothing was inserted
-		assert!(db.read().unwrap().products().is_empty());
+		assert!(db.rlock().products().is_empty());
 	}
 
 	#[test]

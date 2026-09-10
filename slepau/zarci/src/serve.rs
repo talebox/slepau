@@ -18,6 +18,7 @@ use common::{
 	init::backup::spine_backup_service,
 	node::Slepau,
 	socket::{ResourceMessage, SocketOpts},
+	utils::LockRecover,
 };
 use hyper::StatusCode;
 use tokio::sync::{broadcast, watch};
@@ -102,7 +103,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// The seal lane: checkpoint + ops-since into the pool, debounced on
 	// `notify_saved`. No plaintext dumps — the spine is write-through, so
 	// there is nothing to save on a timer anymore.
-	let spine = db.read().unwrap().spine().expect("boot attached the spine");
+	let spine = db.rlock().spine().expect("boot attached the spine");
 	let backup = tokio::spawn(spine_backup_service(
 		conf,
 		cache.clone(),
@@ -118,7 +119,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 			// No savefile on the way out: every accepted write was already
 			// committed durably. The seal loop cuts its free checkpoint and
 			// seals last.
-			cache.read().unwrap().save(conf);
+			cache.rlock().save(conf);
 		}),
 	)
 	.await

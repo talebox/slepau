@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use common::{
 	knobs,
-	utils::{LockedAtomic, get_secs},
+	utils::{LockedAtomic, MutexRecover, get_secs},
 };
 use lazy_static::lazy_static;
 use log::warn;
@@ -406,7 +406,7 @@ lazy_static! {
 /// question back from here, and when that expires the input starts over
 /// with a clean slate. Nothing is refused for good by this rule.
 fn stumbled(key: &B3, now: u64) -> bool {
-	let mut ledger = STUMBLES.lock().unwrap();
+	let mut ledger = STUMBLES.mlock();
 	// Whatever nobody has failed on in a day was a different bad day
 	ledger.retain(|_, (_, when)| now.saturating_sub(*when) < STUMBLE_TTL_SECS);
 	let entry = ledger.entry(*key).or_insert((0, now));
@@ -422,7 +422,7 @@ fn stumbled(key: &B3, now: u64) -> bool {
 /// The door handed back an answer for this input: whatever it owed, it
 /// doesn't any more. Two bad passes with a good one between them are two
 /// bad moments, not a file the box can't read.
-fn steadied(key: &B3) { STUMBLES.lock().unwrap().remove(key); }
+fn steadied(key: &B3) { STUMBLES.mlock().remove(key); }
 
 /// The most one model reply may weigh. A judgment is a paragraph and a
 /// handful of parts; a transcript of a minute of speech is a few hundred
@@ -1683,8 +1683,7 @@ async fn look_pass(
 			.and_then(|c| look::parse_reply(&c));
 		match judged {
 			Ok(out) => {
-				db.write()
-					.unwrap()
+				write_db(db)
 					.remember(key, look::judgment_of(&env.small_model, &out, tokens, now));
 				landed = true;
 			},
@@ -1902,9 +1901,7 @@ async fn hear_pass(
 		};
 		match hear::parse_reply(&text) {
 			Ok(heard) => {
-				db.write()
-					.unwrap()
-					.remember(key, hear::judgment_of(&model, &heard, now));
+				write_db(db).remember(key, hear::judgment_of(&model, &heard, now));
 				landed = true;
 			},
 			Err(reason) => refuse(&reason, stats),
@@ -2642,14 +2639,14 @@ mod tests {
 	fn room_doubles_and_one_answer_clears_it() {
 		let db = std::sync::Arc::new(std::sync::RwLock::new(crate::db::DB::default()));
 		assert_eq!(give_room(&db, 1000), ROOM_MIN_SECS);
-		assert_eq!(db.read().unwrap().patience.big_until, 1000 + ROOM_MIN_SECS);
+		assert_eq!(db.rlock().patience.big_until, 1000 + ROOM_MIN_SECS);
 		assert_eq!(give_room(&db, 2000), ROOM_MIN_SECS * 2);
 		for _ in 0..20 {
 			give_room(&db, 3000);
 		}
-		assert_eq!(db.read().unwrap().patience.big_backoff_secs, ROOM_MAX_SECS);
+		assert_eq!(db.rlock().patience.big_backoff_secs, ROOM_MAX_SECS);
 		room_taken(&db);
-		assert_eq!(db.read().unwrap().patience, crate::db::Patience::default());
+		assert_eq!(db.rlock().patience, crate::db::Patience::default());
 	}
 
 	/// The count above the spend table is about *this input*, and only
@@ -2782,6 +2779,7 @@ mod tests {
 		response::IntoResponse,
 		routing::{get, post},
 	};
+	use common::utils::LockRecover;
 	use serde_json::json;
 
 	use super::*;
@@ -2827,7 +2825,7 @@ mod tests {
 	/// The next poisoned status of a kind, if the test queued one. Counted
 	/// as a call either way: the box *did* take the question.
 	fn poisoned(queue: &RwLock<std::collections::VecDeque<u16>>) -> Option<StatusCode> {
-		let code = queue.write().unwrap().pop_front()?;
+		let code = queue.wlock().pop_front()?;
 		Some(StatusCode::from_u16(code).expect("a real status"))
 	}
 
@@ -2835,7 +2833,7 @@ mod tests {
 		State(up): State<Arc<Upstream>>,
 		Path(b3): Path<String>,
 	) -> impl IntoResponse {
-		match up.sounds.read().unwrap().get(&b3) {
+		match up.sounds.rlock().get(&b3) {
 			Some(bytes) => (
 				StatusCode::OK,
 				[(axum::http::header::CONTENT_TYPE, "audio/wav")],
@@ -2866,7 +2864,7 @@ mod tests {
 		}
 		(
 			[(axum::http::header::CONTENT_TYPE, "application/json")],
-			up.hear_reply.read().unwrap().clone(),
+			up.hear_reply.rlock().clone(),
 		)
 			.into_response()
 	}
@@ -2884,7 +2882,7 @@ mod tests {
 		counter.fetch_add(1, Ordering::SeqCst);
 		if !looking && let Some(input) = body["messages"][1]["content"].as_str() {
 			let head = input.lines().next().unwrap_or_default().to_string();
-			up.asked.write().unwrap().push(head);
+			up.asked.wlock().push(head);
 		}
 		if let Some(status) = poisoned(queue) {
 			return (
@@ -2895,9 +2893,9 @@ mod tests {
 				.into_response();
 		}
 		let content = if looking {
-			up.look_reply.read().unwrap().clone()
+			up.look_reply.rlock().clone()
 		} else {
-			up.chat_reply.read().unwrap().clone()
+			up.chat_reply.rlock().clone()
 		};
 		axum::Json(json!({
 			"choices": [ { "message": { "content": content } } ],
@@ -2925,10 +2923,10 @@ mod tests {
 		Path(b3): Path<String>,
 	) -> impl IntoResponse {
 		up.lease_calls.fetch_add(1, Ordering::SeqCst);
-		if up.blobs_gone.read().unwrap().contains(&b3) {
+		if up.blobs_gone.rlock().contains(&b3) {
 			return (StatusCode::NOT_FOUND, Vec::new());
 		}
-		match up.blobs.read().unwrap().get(&b3) {
+		match up.blobs.rlock().get(&b3) {
 			Some(bytes) => (StatusCode::OK, bytes.clone()),
 			None => (StatusCode::PAYLOAD_TOO_LARGE, Vec::new()),
 		}
@@ -2938,7 +2936,7 @@ mod tests {
 		State(up): State<Arc<Upstream>>,
 		Path(b3): Path<String>,
 	) -> impl IntoResponse {
-		match up.thumbs.read().unwrap().get(&b3) {
+		match up.thumbs.rlock().get(&b3) {
 			Some(bytes) => (
 				StatusCode::OK,
 				[(axum::http::header::CONTENT_TYPE, "image/jpeg")],
@@ -3050,9 +3048,7 @@ mod tests {
 
 	/// The judgments are the question in most tests here; the embeddings
 	/// would lease every text and muddy the counts, so they're off.
-	fn no_embeddings(db: &LockedAtomic<DB>) {
-		db.write().unwrap().patience.no_embeddings = true;
-	}
+	fn no_embeddings(db: &LockedAtomic<DB>) { db.wlock().patience.no_embeddings = true; }
 
 	fn db_with(dirs: Vec<(&str, usize)>) -> LockedAtomic<DB> {
 		let mut db = DB::default();
@@ -3107,7 +3103,7 @@ mod tests {
 		assert_eq!(p.judge_budget, 2, "…and status shows it");
 		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 2);
 		assert!(moved, "two described dirs render as label facets");
-		assert_eq!(db.read().unwrap().judgments_len(), 2);
+		assert_eq!(db.rlock().judgments_len(), 2);
 
 		// The next sweep's pass: the third dir gets its call, the first
 		// two stand on what they were judged — zero tokens
@@ -3118,7 +3114,7 @@ mod tests {
 			"resumed, cached: {p:?}"
 		);
 		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 3);
-		assert_eq!(db.read().unwrap().judgments_len(), 3);
+		assert_eq!(db.rlock().judgments_len(), 3);
 
 		// A third pass re-derives nothing at all
 		let (p, moved) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
@@ -3126,13 +3122,9 @@ mod tests {
 		assert!(!moved, "same judgments, same facets");
 
 		// …and the labels render, scoped to the owner
-		let facets = db
-			.read()
-			.unwrap()
-			.facet("anna", "label/home/taxes")
-			.unwrap();
+		let facets = db.rlock().facet("anna", "label/home/taxes").unwrap();
 		assert_eq!(facets["files"].as_array().unwrap().len(), 12);
-		let nobody = db.read().unwrap().facet("bob", "label/home/taxes").unwrap();
+		let nobody = db.rlock().facet("bob", "label/home/taxes").unwrap();
 		assert_eq!(nobody["files"].as_array().unwrap().len(), 0);
 		std::fs::remove_dir_all(&dir).ok();
 	}
@@ -3156,7 +3148,7 @@ mod tests {
 
 		// One more file lands in the dir: the label covers it, no call
 		let grow = |db: &LockedAtomic<DB>, n: usize| {
-			let mut db = db.write().unwrap();
+			let mut db = db.wlock();
 			let mut facts: BTreeMap<B3, Facts> = db
 				.facts_iter()
 				.map(|(b, f)| (b.clone(), f.clone()))
@@ -3186,10 +3178,7 @@ mod tests {
 			"one file is nothing: {p:?}"
 		);
 		assert_eq!(
-			db.read()
-				.unwrap()
-				.facet("anna", "label/home/taxes")
-				.unwrap()["files"]
+			db.rlock().facet("anna", "label/home/taxes").unwrap()["files"]
 				.as_array()
 				.unwrap()
 				.len(),
@@ -3202,7 +3191,7 @@ mod tests {
 		assert_eq!(p.judge_calls, 1, "a fifth more re-asks: {p:?}");
 		// Someone said something: re-asked
 		{
-			let mut db = db.write().unwrap();
+			let mut db = db.wlock();
 			let b3 = db.facts_iter().next().unwrap().0.clone();
 			db.tell("anna", &[b3], "these are the apartment papers", 5)
 				.unwrap();
@@ -3234,7 +3223,7 @@ mod tests {
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!((p.judge_calls, p.judge_refusals), (1, 1));
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			assert_eq!(db.judgments_len(), 1, "the refusal is a cache row");
 			let then = &db.judged()["hosts/a/mess"];
 			let j = db.judgment(&then.answered().unwrap()).unwrap();
@@ -3255,19 +3244,19 @@ mod tests {
 		// …but a *stale* refusal is askable again (and the model has
 		// meanwhile learned manners)
 		{
-			let mut db = db.write().unwrap();
+			let mut db = db.wlock();
 			let key = db.judged()["hosts/a/mess"].answered().unwrap();
 			let mut stale = db.judgment(&key).unwrap().clone();
 			stale.when = 1; // 1970 called
 			db.remember(key, stale);
-			*up.chat_reply.write().unwrap() = GOOD.into();
+			*up.chat_reply.wlock() = GOOD.into();
 		}
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(
 			p.judge_calls, 1,
 			"stale refusals become questions again: {p:?}"
 		);
-		assert!(db.read().unwrap().facet("anna", "label/home/taxes").is_ok());
+		assert!(db.rlock().facet("anna", "label/home/taxes").is_ok());
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
@@ -3300,9 +3289,9 @@ mod tests {
 		]);
 		// The parent is the busy one — a build rewriting its own output —
 		// and used to sort behind both of its quiet children because of it
-		db.write().unwrap().mark_churn(get_secs());
+		db.wlock().mark_churn(get_secs());
 		{
-			let mut db = db.write().unwrap();
+			let mut db = db.wlock();
 			let mut dirs = db.dirs().clone();
 			let proj = dirs.get_mut("hosts/a/proj").unwrap();
 			let gone = proj.files.iter().next().cloned().unwrap();
@@ -3310,15 +3299,14 @@ mod tests {
 			proj.total_files -= 1;
 			db.set_dirs(dirs);
 		}
-		db.write().unwrap().mark_churn(get_secs());
+		db.wlock().mark_churn(get_secs());
 
 		let client = reqwest::Client::new();
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(p.judge_calls, 4, "{p:?}");
 		let heads = |up: &Upstream| -> Vec<String> {
 			up.asked
-				.read()
-				.unwrap()
+				.rlock()
 				.iter()
 				.map(|line| {
 					line
@@ -3345,15 +3333,15 @@ mod tests {
 
 		// …and the nudge is still a partition of its own, ahead of depth:
 		// what a person is looking at is asked first, parent or not.
-		up.asked.write().unwrap().clear();
-		db.write().unwrap().judged_mut().clear();
+		up.asked.wlock().clear();
+		db.wlock().judged_mut().clear();
 		let looking = Nudges {
 			paths: vec!["hosts/a/proj/src".into()],
 			..Default::default()
 		};
 		let (p, ..) = pass_once(&env, "t", &client, &db, &looking).await;
 		assert_eq!(p.judge_calls, 0, "every answer is cached: {p:?}");
-		assert!(up.asked.read().unwrap().is_empty());
+		assert!(up.asked.rlock().is_empty());
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
@@ -3386,7 +3374,7 @@ mod tests {
 			"the refused pile costs one call and the next one still gets its turn: {p:?}"
 		);
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let then = &db.judged()["hosts/a/huge"];
 			let j = db.judgment(&then.answered().unwrap()).unwrap();
 			assert_eq!(
@@ -3434,7 +3422,7 @@ mod tests {
 			"one try, then the queue waits: {p:?}"
 		);
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			assert_eq!(db.judgments_len(), 0, "an unwell door teaches nothing");
 			assert!(db.judged().is_empty());
 			assert!(db.patience.big_until > 0, "room owed, doubling");
@@ -3471,13 +3459,13 @@ mod tests {
 				"pass {pass}: one try, then the queue waits: {p:?}"
 			);
 			assert_eq!(
-				db.read().unwrap().judgments_len(),
+				db.rlock().judgments_len(),
 				0,
 				"below the count, an unwell door still teaches nothing"
 			);
 			// The room the box asked for is the sweep's to wait out; a test
 			// that slept it would be a test of `give_room`.
-			db.write().unwrap().patience.big_until = 0;
+			db.wlock().patience.big_until = 0;
 		}
 
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
@@ -3487,7 +3475,7 @@ mod tests {
 			"the third try cools the pile off and the next one is asked: {p:?}"
 		);
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let then = &db.judged()["hosts/a/stubborn"];
 			assert_eq!(
 				db.judgment(&then.answered().unwrap()).unwrap().refused(),
@@ -3534,7 +3522,7 @@ mod tests {
 				"pass {pass}: one try, then the queue waits: {p:?}"
 			);
 			assert_eq!(
-				db.read().unwrap().judgments_len(),
+				db.rlock().judgments_len(),
 				0,
 				"below the count, a garbling door still teaches nothing"
 			);
@@ -3547,7 +3535,7 @@ mod tests {
 			"the third try cools the pile off and the next one is asked: {p:?}"
 		);
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let then = &db.judged()["hosts/a/garbled"];
 			assert_eq!(
 				db.judgment(&then.answered().unwrap()).unwrap().refused(),
@@ -3583,13 +3571,12 @@ mod tests {
 
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(p.judge_calls, 1, "{p:?}");
-		let good = db.read().unwrap().judged()["hosts/a/taxes"].key.clone();
-		assert!(db.read().unwrap().facet("anna", "label/home/taxes").is_ok());
+		let good = db.rlock().judged()["hosts/a/taxes"].key.clone();
+		assert!(db.rlock().facet("anna", "label/home/taxes").is_ok());
 
 		// A person says something, which is a new question — and the model
 		// answers it with prose
-		db.write()
-			.unwrap()
+		db.wlock()
 			.told_mut()
 			.insert("t1".into(), crate::told::Told {
 				id: "t1".into(),
@@ -3599,11 +3586,11 @@ mod tests {
 				when: 500,
 				..Default::default()
 			});
-		*up.chat_reply.write().unwrap() = "Sure! Here you go.".into();
+		*up.chat_reply.wlock() = "Sure! Here you go.".into();
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!((p.judge_calls, p.judge_refusals), (1, 1), "{p:?}");
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let then = &db.judged()["hosts/a/taxes"];
 			assert_eq!(then.key, good, "the standing key never moved");
 			assert!(
@@ -3632,7 +3619,7 @@ mod tests {
 		// Fresh refusal: the question waits, and the placard keeps standing
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!((p.judge_calls, p.judge_refusals), (0, 0), "{p:?}");
-		assert!(db.read().unwrap().facet("anna", "label/home/taxes").is_ok());
+		assert!(db.rlock().facet("anna", "label/home/taxes").is_ok());
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
@@ -3664,14 +3651,14 @@ mod tests {
 		for i in 0..judge::TOLD_CAP {
 			let id = format!("t{i}");
 			let row = word(&id, 100 + i as u64, &format!("word {i}"));
-			db.write().unwrap().told_mut().insert(id, row);
+			db.wlock().told_mut().insert(id, row);
 		}
 		let client = reqwest::Client::new();
 
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(p.judge_calls, 1, "{p:?}");
 		let (five, mark) = {
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let then = &db.judged()["hosts/a/mess"];
 			let g = db.groups().get("hosts/a/mess").unwrap();
 			let texts = judge::told_texts(&db, &g.id, &g.members);
@@ -3687,12 +3674,12 @@ mod tests {
 
 		// The sixth word — newest, so it displaces the oldest of the five.
 		// The count cannot move; the words did.
-		db.write().unwrap().told_mut().insert(
+		db.wlock().told_mut().insert(
 			"t9".into(),
 			word("t9", 999, "actually these are the lake trip receipts"),
 		);
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let g = db.groups().get("hosts/a/mess").unwrap();
 			let texts = judge::told_texts(&db, &g.id, &g.members);
 			assert_eq!(texts.len(), judge::TOLD_CAP, "still five");
@@ -3705,7 +3692,7 @@ mod tests {
 		);
 		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 2);
 		assert_ne!(
-			db.read().unwrap().judged()["hosts/a/mess"].told_mark,
+			db.rlock().judged()["hosts/a/mess"].told_mark,
 			mark,
 			"and the memory moved with them"
 		);
@@ -3732,12 +3719,12 @@ mod tests {
 		// described before this migration — with no `Judged` entry, so the
 		// only path that can find it is the version-standing fallback.
 		let key_v2 = {
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let g = db.groups().get("hosts/a/taxes").unwrap().clone();
 			let input = judge::canonical_input(&db, &g, None);
 			judge::input_hash_versioned("lanli-judge-v2", &input)
 		};
-		db.write().unwrap().remember(key_v2, Judgment {
+		db.wlock().remember(key_v2, Judgment {
 			model: "old".into(),
 			output: json!({
 				"what": "scans of tax letters", "shelf": "keep",
@@ -3759,11 +3746,7 @@ mod tests {
 			0,
 			"the box was never asked"
 		);
-		let facet = db
-			.read()
-			.unwrap()
-			.facet("anna", "label/home/taxes")
-			.unwrap();
+		let facet = db.rlock().facet("anna", "label/home/taxes").unwrap();
 		assert_eq!(
 			facet["files"].as_array().unwrap().len(),
 			4,
@@ -3790,7 +3773,7 @@ mod tests {
 		let db = db_with(vec![("hosts/a/old", 4), ("hosts/a/new", 6)]);
 		let client = reqwest::Client::new();
 		{
-			let mut db_w = db.write().unwrap();
+			let mut db_w = db.wlock();
 			let listing = {
 				let info = db_w.dirs().get("hosts/a/old").unwrap();
 				tier2::canonical_listing("hosts/a/old", info)
@@ -3813,7 +3796,7 @@ mod tests {
 			"one answer borrowed from the old prompt: {p:?}"
 		);
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let facet = db.facet("anna", "label/home/taxes").unwrap();
 			assert_eq!(facet["files"].as_array().unwrap().len(), 4, "{facet}");
 			// …and the group itself says its evidence stands on an older
@@ -3830,7 +3813,7 @@ mod tests {
 		let (p, _moved) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(p.judge_calls, 1);
 		assert_eq!(p.standing, 0, "the fresh answer replaced the borrowed one");
-		let db_r = db.read().unwrap();
+		let db_r = db.rlock();
 		assert!(db_r.judged().contains_key("hosts/a/old"));
 		assert!(!db_r.judged().contains_key("hosts/a/new"));
 		let g = db_r.groups().get("hosts/a/old").unwrap();
@@ -3872,7 +3855,7 @@ mod tests {
 			"the root's system shelf covers the checkout too, same pass: {p:?}"
 		);
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let root = db.groups().get("hosts/a").unwrap();
 			let (j, _) = db.group_judgment(root).unwrap();
 			assert_eq!(j.shelf(), Some(judge::Shelf::System));
@@ -3925,7 +3908,7 @@ mod tests {
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(p.judge_calls, 2, "one call per drop: {p:?}");
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let g = db.groups().get("drop/drop_one").unwrap();
 			let (j, _) = db.group_judgment(g).unwrap();
 			assert_eq!(j.when_guess(), Some("1990s"));
@@ -3950,15 +3933,14 @@ mod tests {
 		// The second drop is two things: told so, the model splits it, each
 		// part its own placard (a nudge alone re-asks nothing — the same
 		// input has the same answer; a told text is a new input)
-		*up.chat_reply.write().unwrap() = r#"{"what": "a note and a photo", "shelf": "keep", "confidence": 0.8, "reason": "", "parts": [{"names": ["notes.txt"], "what": "a note", "shelf": "keep", "label": "notes"}, {"names": ["IMG_1.jpg"], "what": "a photo", "shelf": "keep", "when_guess": "1990s"}]}"#.into();
+		*up.chat_reply.wlock() = r#"{"what": "a note and a photo", "shelf": "keep", "confidence": 0.8, "reason": "", "parts": [{"names": ["notes.txt"], "what": "a note", "shelf": "keep", "label": "notes"}, {"names": ["IMG_1.jpg"], "what": "a photo", "shelf": "keep", "when_guess": "1990s"}]}"#.into();
 		let nudges = Nudges {
 			paths: vec!["drop/drop_two".into()],
 			b3s: vec![],
 		};
 		let (p, ..) = pass_once(&env, "t", &client, &db, &nudges).await;
 		assert_eq!(p.judge_calls, 0, "a nudge alone re-asks nothing: {p:?}");
-		db.write()
-			.unwrap()
+		db.wlock()
 			.tell("anna", &[b3("bb")], "two different things", 9)
 			.unwrap();
 		let (p, ..) = pass_once(&env, "t", &client, &db, &nudges).await;
@@ -3967,7 +3949,7 @@ mod tests {
 			"a told text re-asks the second drop: {p:?}"
 		);
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let g = db.groups().get("drop/drop_two").unwrap();
 			let (j, _) = db.group_judgment(g).unwrap();
 			let parts = j.parts();
@@ -4006,7 +3988,7 @@ mod tests {
 
 		let (p, ..) = pass_once(&env, "t", &client, &db, &nudges).await;
 		assert_eq!(p.judge_calls, 1);
-		let db_r = db.read().unwrap();
+		let db_r = db.rlock();
 		assert!(
 			db_r.judged().contains_key("hosts/a/small")
 				&& !db_r.judged().contains_key("hosts/a/big"),
@@ -4023,14 +4005,14 @@ mod tests {
 		let mut env = env_at(&base, &dir);
 		env.chat = None; // tier 3 alone
 		let db = db_with(vec![("hosts/a/big", 1)]);
-		db.write().unwrap().patience.no_embeddings = false;
+		db.wlock().patience.no_embeddings = false;
 		let client = reqwest::Client::new();
 
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!((p.embedded, p.embed_skipped), (0, 1));
 		assert_eq!(p.blob_bytes, 0, "a 413 carries no content");
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let b3 = db.text_candidates("other-model", 0)[0].clone();
 			// A named skip, cached where reads live — not among the
 			// judgments, because no model saw it
@@ -4078,12 +4060,7 @@ mod tests {
 		assert_eq!((p.vectored, p.embedded), (2, 0), "rung 1 alone: {p:?}");
 		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 0, "nothing was asked");
 		assert_eq!(
-			db.read()
-				.unwrap()
-				.vec_index(near::SIDECAR)
-				.unwrap()
-				.offsets
-				.len(),
+			db.rlock().vec_index(near::SIDECAR).unwrap().offsets.len(),
 			2
 		);
 
@@ -4093,8 +4070,7 @@ mod tests {
 		assert_eq!(p.vectored, 0, "an unchanged corpus embeds nothing");
 
 		// …and a person's own word is new evidence, for exactly one record
-		db.write()
-			.unwrap()
+		db.wlock()
 			.tell("anna", &[b3("aa")], "the beach at Vourvourou", 7)
 			.unwrap();
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
@@ -4130,18 +4106,18 @@ mod tests {
 		// Settled, nothing newly vectored, same ladder inputs: the same
 		// answer, not recomputed — and the folds stand
 		assert_eq!(derive_free(&env, &db, true), (0, false));
-		let dups = db.read().unwrap().facet("anna", "dups").unwrap();
+		let dups = db.rlock().facet("anna", "dups").unwrap();
 		assert_eq!(dups["dirs"].as_array().unwrap().len(), 1, "{dups}");
 
 		// The savefile round-trip: facts, stamps and vector offsets ride,
 		// clusters don't — the very state a naive skip would freeze
-		let json = serde_json::to_string(&*db.read().unwrap()).unwrap();
+		let json = serde_json::to_string(&*db.rlock()).unwrap();
 		let reloaded: DB = serde_json::from_str(&json).unwrap();
 		let reloaded = Arc::new(RwLock::new(reloaded));
 		let (vectored, moved) = derive_free(&env, &reloaded, true);
 		assert_eq!(vectored, 0, "the sidecar and its stamps rode the savefile");
 		assert!(moved, "a fresh boot re-derives its folds, settled or not");
-		let dups = reloaded.read().unwrap().facet("anna", "dups").unwrap();
+		let dups = reloaded.rlock().facet("anna", "dups").unwrap();
 		assert_eq!(dups["dirs"].as_array().unwrap().len(), 1, "{dups}");
 		std::fs::remove_dir_all(&dir).ok();
 	}
@@ -4174,7 +4150,7 @@ mod tests {
 
 		// A cut nothing derived, planted where a re-fold would sweep it away
 		let bogus: BTreeSet<B3> = [a.clone(), b.clone()].into();
-		assert!(db.write().unwrap().set_clusters(vec![bogus]));
+		assert!(db.wlock().set_clusters(vec![bogus]));
 
 		// Nothing embedded, no facts swapped: the standing fold is the
 		// answer, and the pass says so rather than deriving it again
@@ -4185,14 +4161,14 @@ mod tests {
 			"the whole-corpus ladder did not run a second time: {p:?}"
 		);
 		assert!(
-			db.read().unwrap().dups_of(&a).next().is_some(),
+			db.rlock().dups_of(&a).next().is_some(),
 			"the planted cut is still standing"
 		);
 
 		// One new record appends a vector, the reach moves, and the ladder
 		// is stale again — the made-up cut goes with the re-derivation
 		{
-			let mut db_w = db.write().unwrap();
+			let mut db_w = db.wlock();
 			let mut again: BTreeMap<B3, Facts> = db_w
 				.facts_iter()
 				.map(|(b3, f)| (b3.clone(), f.clone()))
@@ -4203,7 +4179,7 @@ mod tests {
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(p.vectored, 1, "{p:?}");
 		assert!(
-			db.read().unwrap().dups_of(&a).next().is_none(),
+			db.rlock().dups_of(&a).next().is_none(),
 			"folded again, from the facts"
 		);
 		std::fs::remove_dir_all(&dir).ok();
@@ -4252,7 +4228,7 @@ mod tests {
 		std::fs::remove_file(&sidecar).unwrap();
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(p.vectored, 2, "both, from nothing: {p:?}");
-		let db_r = db.read().unwrap();
+		let db_r = db.rlock();
 		let index = db_r.vec_index(near::SIDECAR).unwrap();
 		let reader = Sidecar::open(&env.db_path, near::SIDECAR).unwrap();
 		let mut row = vec![0f32; index.dim as usize];
@@ -4751,8 +4727,7 @@ mod tests {
 		for (b3, name, size, content) in &rows {
 			facts.insert(b3.clone(), fact("text", name, *size));
 			up.blobs
-				.write()
-				.unwrap()
+				.wlock()
 				.insert(b3.to_string(), content.as_bytes().to_vec());
 		}
 		db.replace_facts(facts);
@@ -4770,7 +4745,7 @@ mod tests {
 		assert_eq!(p.clusters, 1);
 		assert!(moved);
 
-		let db_r = db.read().unwrap();
+		let db_r = db.rlock();
 		assert_eq!(
 			db_r.vec_index("fake-embed").unwrap().offsets.len(),
 			3,
@@ -4842,7 +4817,7 @@ mod tests {
 		);
 		assert_eq!(p.clusters, 1, "the stem rung is free and deterministic");
 		assert!(moved);
-		let db_r = db.read().unwrap();
+		let db_r = db.rlock();
 		assert_eq!(db_r.judgments_len(), 0, "zero tokens, zero cache rows");
 		let groups = db_r.facet("anna", "dups").unwrap();
 		assert_eq!(groups["dirs"][0]["count"], 14, "{groups}");
@@ -4877,8 +4852,7 @@ mod tests {
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
 		up.sounds
-			.write()
-			.unwrap()
+			.wlock()
 			.insert(b_talk.to_string(), b"RIFF....WAVEfmt ".to_vec());
 		let client = reqwest::Client::new();
 
@@ -4887,7 +4861,7 @@ mod tests {
 		assert_eq!(up.hear_calls.load(Ordering::SeqCst), 1);
 		assert!(moved, "the words landed on a facet leaf");
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			assert_eq!(
 				db.get(&b_talk).unwrap().heard,
 				"Our next case is Google versus Singular. May it please the court."
@@ -4914,7 +4888,7 @@ mod tests {
 		// The words read: the small model captions and tags the track off
 		// its transcript, one call, cached like any look
 		env.chat = Some(base.clone());
-		*up.chat_reply.write().unwrap() = r#"{"caption": "A court hearing, Google versus Singular Computing.", "tags": ["hearing","patent","google"], "kind": "other"}"#.into();
+		*up.chat_reply.wlock() = r#"{"caption": "A court hearing, Google versus Singular Computing.", "tags": ["hearing","patent","google"], "kind": "other"}"#.into();
 		let (p, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!((p.look_calls, p.hear_calls), (1, 0));
 		assert_eq!(
@@ -4923,7 +4897,7 @@ mod tests {
 			"the words go as text, not a picture"
 		);
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let f = db.get(&b_talk).unwrap();
 			assert_eq!(
 				f.caption,
@@ -4941,7 +4915,7 @@ mod tests {
 		// No words in the minute is a refusal for good — no made-up line
 		let b_hum = b3("77");
 		{
-			let mut db = db.write().unwrap();
+			let mut db = db.wlock();
 			let mut facts: BTreeMap<B3, Facts> = db
 				.facts_iter()
 				.map(|(b3, f)| (b3.clone(), f.clone()))
@@ -4950,15 +4924,13 @@ mod tests {
 			db.replace_facts(facts);
 		}
 		up.sounds
-			.write()
-			.unwrap()
+			.wlock()
 			.insert(b_hum.to_string(), b"RIFF....WAVEfmt ".to_vec());
-		*up.hear_reply.write().unwrap() = r#"{"text":"[BLANK_AUDIO]"}"#.into();
+		*up.hear_reply.wlock() = r#"{"text":"[BLANK_AUDIO]"}"#.into();
 		let (p, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!((p.hear_calls, p.hear_refusals), (1, 1));
 		assert_eq!(
-			db.read()
-				.unwrap()
+			db.rlock()
 				.judgment(&hear::input_hash(&b_hum))
 				.unwrap()
 				.refused(),
@@ -4992,8 +4964,7 @@ mod tests {
 		let db = Arc::new(RwLock::new(db));
 		for b3 in [&b_bad, &b_good] {
 			up.sounds
-				.write()
-				.unwrap()
+				.wlock()
 				.insert(b3.to_string(), b"RIFF....WAVEfmt ".to_vec());
 		}
 		let client = reqwest::Client::new();
@@ -5011,7 +4982,7 @@ mod tests {
 			"the refused minute costs one call and the next one is still sent: {p:?}"
 		);
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			assert_eq!(
 				db.judgment(&hear::input_hash(&b_bad)).unwrap().refused(),
 				Some("the transcriber wouldn't take this one (400 Bad Request)"),
@@ -5054,8 +5025,7 @@ mod tests {
 		let db = Arc::new(RwLock::new(db));
 		for b3 in [&b_first, &b_second] {
 			up.sounds
-				.write()
-				.unwrap()
+				.wlock()
 				.insert(b3.to_string(), b"RIFF....WAVEfmt ".to_vec());
 		}
 		let client = reqwest::Client::new();
@@ -5063,7 +5033,7 @@ mod tests {
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!((p.hear_calls, p.hear_refusals), (1, 0), "{p:?}");
 		assert_eq!(
-			db.read().unwrap().judgments_len(),
+			db.rlock().judgments_len(),
 			0,
 			"an unwell door teaches nothing about the sound"
 		);
@@ -5099,8 +5069,7 @@ mod tests {
 		let db = Arc::new(RwLock::new(db));
 		for b3 in [&b_stuck, &b_good] {
 			up.sounds
-				.write()
-				.unwrap()
+				.wlock()
 				.insert(b3.to_string(), b"RIFF....WAVEfmt ".to_vec());
 		}
 		let client = reqwest::Client::new();
@@ -5119,7 +5088,7 @@ mod tests {
 				"pass {pass}: one try, then the whole queue waits: {p:?}"
 			);
 			assert_eq!(
-				db.read().unwrap().judgments_len(),
+				db.rlock().judgments_len(),
 				0,
 				"below the count, an unwell door still teaches nothing"
 			);
@@ -5132,7 +5101,7 @@ mod tests {
 			"the third try cools it off and the next sound is still sent: {p:?}"
 		);
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			assert_eq!(
 				db.judgment(&hear::input_hash(&b_stuck)).unwrap().refused(),
 				Some("the transcriber kept failing on this one (500 Internal Server Error)"),
@@ -5181,8 +5150,7 @@ mod tests {
 		let db = Arc::new(RwLock::new(db));
 		for b3 in [&b_kept, &b_new] {
 			up.thumbs
-				.write()
-				.unwrap()
+				.wlock()
 				.insert(b3.to_string(), b"\xFF\xD8\xFFjpeg".to_vec());
 		}
 		let client = reqwest::Client::new();
@@ -5193,7 +5161,7 @@ mod tests {
 		assert_eq!(up.look_calls.load(Ordering::SeqCst), 1);
 		assert!(moved, "a caption landed on a facet leaf");
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let f = db.get(&b_new).unwrap();
 			assert!(f.caption.starts_with("A paddle boat"), "{f:?}");
 			assert_eq!(f.tags.len(), 8);
@@ -5211,7 +5179,7 @@ mod tests {
 		assert_eq!((p.look_calls, p.look_refusals), (1, 1));
 		assert_eq!(up.look_calls.load(Ordering::SeqCst), 2);
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let j = db.judgment(&look::input_hash(&b_old)).unwrap();
 			assert_eq!(j.refused(), Some(look::NO_PICTURE));
 			assert!(!db.get(&b_kept).unwrap().caption.is_empty());
@@ -5226,7 +5194,7 @@ mod tests {
 		// …and a re-derive (a fresh sweep, a dropped savefile) refills the
 		// captions from the cache: same facts, no change counted
 		{
-			let mut db = db.write().unwrap();
+			let mut db = db.wlock();
 			let mut again = BTreeMap::new();
 			for (b3, f) in db.facts_iter() {
 				let mut bare = f.clone();
@@ -5238,7 +5206,7 @@ mod tests {
 		}
 		// Search finds it in the model's words, and nothing tier-2-shaped
 		// was ever asked
-		let hits = db.read().unwrap().search("anna", "paddle", 10);
+		let hits = db.rlock().search("anna", "paddle", 10);
 		let names: Vec<&str> = hits.iter().map(|h| h["name"].as_str().unwrap()).collect();
 		assert_eq!(
 			names,
@@ -5265,16 +5233,13 @@ mod tests {
 		facts.insert(b3.clone(), fact("image", "lake.jpg", 100));
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
-		up.thumbs
-			.write()
-			.unwrap()
-			.insert(b3.to_string(), b"jpeg".to_vec());
+		up.thumbs.wlock().insert(b3.to_string(), b"jpeg".to_vec());
 		let client = reqwest::Client::new();
 
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!((p.look_calls, p.look_refusals), (1, 1));
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let j = db.judgment(&look::input_hash(&b3)).unwrap();
 			assert_eq!(j.refused(), Some("the reply wasn't JSON"));
 			assert!(db.get(&b3).unwrap().caption.is_empty(), "never made up");
@@ -5284,16 +5249,16 @@ mod tests {
 		assert_eq!((p.look_calls, p.look_refusals), (0, 0));
 		// Stale, and the model has learned manners: asked again, captioned
 		{
-			let mut db = db.write().unwrap();
+			let mut db = db.wlock();
 			let key = look::input_hash(&b3);
 			let mut stale = db.judgment(&key).unwrap().clone();
 			stale.when = 1;
 			db.remember(key, stale);
-			*up.look_reply.write().unwrap() = LOOKED.into();
+			*up.look_reply.wlock() = LOOKED.into();
 		}
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(p.look_calls, 1);
-		assert!(!db.read().unwrap().get(&b3).unwrap().caption.is_empty());
+		assert!(!db.rlock().get(&b3).unwrap().caption.is_empty());
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
@@ -5323,16 +5288,13 @@ mod tests {
 		}
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
-		up.blobs_gone
-			.write()
-			.unwrap()
-			.extend(gone.iter().map(B3::to_string));
+		up.blobs_gone.wlock().extend(gone.iter().map(B3::to_string));
 		let client = reqwest::Client::new();
 
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert!(p.leased == 0 && p.look_calls == 0, "{p:?}");
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			assert_eq!(
 				db.judgment(&look::key_of("text", &gone[0]))
 					.unwrap()
@@ -5395,7 +5357,7 @@ mod tests {
 			"four fetches, four refusals, no model: {p:?}"
 		);
 		assert_eq!(
-			db.read().unwrap().judgments_len() as u64,
+			db.rlock().judgments_len() as u64,
 			env.look_budget * FETCH_BUDGET_FACTOR,
 			"and only four rows written"
 		);
@@ -5425,7 +5387,7 @@ mod tests {
 		let db = Arc::new(RwLock::new(db));
 		let mut whopper = b"\xFF\xD8\xFF".to_vec();
 		whopper.resize(look::THUMB_BYTES_MAX + 1, b'x');
-		up.thumbs.write().unwrap().insert(b3.to_string(), whopper);
+		up.thumbs.wlock().insert(b3.to_string(), whopper);
 		let client = reqwest::Client::new();
 
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
@@ -5436,8 +5398,7 @@ mod tests {
 		);
 		assert_eq!(up.look_calls.load(Ordering::SeqCst), 0);
 		assert_eq!(
-			db.read()
-				.unwrap()
+			db.rlock()
 				.judgment(&look::input_hash(&b3))
 				.unwrap()
 				.refused(),
@@ -5473,8 +5434,7 @@ mod tests {
 		let db = Arc::new(RwLock::new(db));
 		for b3 in [&b_bad, &b_good] {
 			up.thumbs
-				.write()
-				.unwrap()
+				.wlock()
 				.insert(b3.to_string(), b"\xFF\xD8\xFFjpeg".to_vec());
 		}
 		let client = reqwest::Client::new();
@@ -5492,7 +5452,7 @@ mod tests {
 			"the refused picture costs one call and the next one is still looked at: {p:?}"
 		);
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			assert_eq!(
 				db.judgment(&look::input_hash(&b_bad)).unwrap().refused(),
 				Some("the household model wouldn't take this one (415 Unsupported Media Type)"),
@@ -5540,8 +5500,7 @@ mod tests {
 		let db = Arc::new(RwLock::new(db));
 		for b3 in [&b_bad, &b_good] {
 			up.thumbs
-				.write()
-				.unwrap()
+				.wlock()
 				.insert(b3.to_string(), b"\xFF\xD8\xFFjpeg".to_vec());
 		}
 		let client = reqwest::Client::new();
@@ -5560,7 +5519,7 @@ mod tests {
 				"pass {pass}: one try, then the rest of the queue waits: {p:?}"
 			);
 			assert!(
-				db.read().unwrap().get(&b_good).unwrap().caption.is_empty(),
+				db.rlock().get(&b_good).unwrap().caption.is_empty(),
 				"pass {pass}: below the count the whole queue still waits"
 			);
 		}
@@ -5572,7 +5531,7 @@ mod tests {
 			"the third try cools the picture off and the next one is looked at: {p:?}"
 		);
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			assert_eq!(
 				db.judgment(&look::input_hash(&b_bad)).unwrap().refused(),
 				Some("the household model kept answering this one with nothing readable"),
@@ -5611,8 +5570,7 @@ mod tests {
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
 		up.blobs
-			.write()
-			.unwrap()
+			.wlock()
 			.insert(b3.to_string(), b"Mietvertrag, Hauptstr. 5".to_vec());
 		let client = reqwest::Client::new();
 
@@ -5625,7 +5583,7 @@ mod tests {
 			"no picture rode the request"
 		);
 		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 1);
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		let f = db.get(&b3).unwrap();
 		assert_eq!(f.caption, "A rental contract for Hauptstr. 5.");
 		assert_eq!(f.look_kind, "document");
@@ -5693,8 +5651,7 @@ mod tests {
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
 		up.thumbs
-			.write()
-			.unwrap()
+			.wlock()
 			.insert(b3.to_string(), b"\xFF\xD8\xFFjpeg".to_vec());
 
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
@@ -5712,7 +5669,7 @@ mod tests {
 			mtime: (now.saturating_sub(crate::arrivals::settle_secs() + 10)) * 1_000_000_000,
 			..Default::default()
 		});
-		db.write().unwrap().replace_facts(facts);
+		db.wlock().replace_facts(facts);
 		let (p2, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(p2.look_calls, 1, "{p2:?}");
 		assert_eq!(up.look_calls.load(Ordering::SeqCst), 1);
@@ -5740,8 +5697,7 @@ mod tests {
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
 		up.thumbs
-			.write()
-			.unwrap()
+			.wlock()
 			.insert(b3.to_string(), b"\xFF\xD8\xFFjpeg".to_vec());
 
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
@@ -5766,7 +5722,7 @@ mod tests {
 		let client = reqwest::Client::new();
 
 		let age_all_but_one = |db: &LockedAtomic<DB>, young: bool| {
-			let mut db = db.write().unwrap();
+			let mut db = db.wlock();
 			let now = get_secs();
 			let old = now.saturating_sub(crate::arrivals::settle_secs() + 10) * 1_000_000_000;
 			let mut facts: BTreeMap<B3, Facts> = db
@@ -5812,12 +5768,12 @@ mod tests {
 		// time on purpose — `pass_once` marks churn itself on every call
 		// (with `get_secs()`), and a mismatched day would reset these counts
 		// out from under the test the moment it runs.
-		db.write().unwrap().mark_churn(get_secs());
+		db.wlock().mark_churn(get_secs());
 
 		// "big" loses a member under our nose — a build rewriting its own
 		// output, say — while "small" sits still
 		{
-			let mut db = db.write().unwrap();
+			let mut db = db.wlock();
 			let mut dirs = db.dirs().clone();
 			let big = dirs.get_mut("hosts/a/big").unwrap();
 			let gone = big.files.iter().next().cloned().unwrap();
@@ -5825,12 +5781,12 @@ mod tests {
 			big.total_files -= 1;
 			db.set_dirs(dirs);
 		}
-		db.write().unwrap().mark_churn(get_secs()); // same day: bumps "big" to 2
+		db.wlock().mark_churn(get_secs()); // same day: bumps "big" to 2
 
 		let client = reqwest::Client::new();
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(p.judge_calls, 1);
-		let db_r = db.read().unwrap();
+		let db_r = db.rlock();
 		assert!(
 			db_r.judged().contains_key("hosts/a/small")
 				&& !db_r.judged().contains_key("hosts/a/big"),
@@ -5853,7 +5809,7 @@ mod tests {
 			("hosts/a/proj/src/deep", 1),
 		]);
 		{
-			let mut db_w = db.write().unwrap();
+			let mut db_w = db.wlock();
 			let listing = {
 				let info = db_w.dirs().get("hosts/a/proj").unwrap();
 				tier2::canonical_listing("hosts/a/proj", info)
@@ -5866,10 +5822,10 @@ mod tests {
 				when: 1,
 			});
 		}
-		let (labels, _) = render_labels(&db.read().unwrap());
+		let (labels, _) = render_labels(&db.rlock());
 		let code = labels.get("code").expect("the ancestor filed one");
 		let score = |dir: &str| {
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let b3 = db.groups().get(dir).unwrap().members[0].clone();
 			*code
 				.get(&b3)
@@ -5885,7 +5841,7 @@ mod tests {
 
 		// The default question stops where the guess does — and the widest
 		// detent still finds it, because the index kept it
-		let mut db_w = db.write().unwrap();
+		let mut db_w = db.wlock();
 		db_w.set_labels(labels.clone());
 		let facet = db_w.facet("anna", "label/code").unwrap();
 		assert_eq!(
@@ -5920,7 +5876,7 @@ mod tests {
 	fn a_part_named_member_wears_the_parts_occasion_and_not_the_groups() {
 		let db = db_with(vec![("hosts/a/scans", 3)]);
 		{
-			let mut db_w = db.write().unwrap();
+			let mut db_w = db.wlock();
 			let listing = {
 				let info = db_w.dirs().get("hosts/a/scans").unwrap();
 				tier2::canonical_listing("hosts/a/scans", info)
@@ -5935,7 +5891,7 @@ mod tests {
 				when: 1,
 			});
 		}
-		let db_r = db.read().unwrap();
+		let db_r = db.rlock();
 		let (_, events) = render_labels(&db_r);
 		let named = db_r.groups()["hosts/a/scans"]
 			.members
@@ -5966,7 +5922,7 @@ mod tests {
 	fn an_event_and_a_parts_label_are_worth_what_the_judgment_was_worth() {
 		let db = db_with(vec![("hosts/a/scans", 2)]);
 		{
-			let mut db_w = db.write().unwrap();
+			let mut db_w = db.wlock();
 			let listing = {
 				let info = db_w.dirs().get("hosts/a/scans").unwrap();
 				tier2::canonical_listing("hosts/a/scans", info)
@@ -5981,7 +5937,7 @@ mod tests {
 				when: 1,
 			});
 		}
-		let (labels, events) = render_labels(&db.read().unwrap());
+		let (labels, events) = render_labels(&db.rlock());
 		assert!(
 			events["the lake trip"].values().all(|s| *s == 0.45),
 			"{events:?}"

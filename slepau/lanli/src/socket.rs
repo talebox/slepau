@@ -39,7 +39,7 @@ use common::{
 use serde::Deserialize;
 
 use crate::{
-	db::{DB, DBStats},
+	db::{DB, DBStats, read_db},
 	serve::{AppState, socket_opts},
 	sweep,
 };
@@ -75,10 +75,10 @@ fn dispatch(
 	let resource = m.resource.as_str();
 
 	if resource == "facets" {
-		return Ok(Some((&db.read().unwrap().facets(user)).into()));
+		return Ok(Some((&read_db(db).facets(user)).into()));
 	}
 	if let Some(path) = resource.strip_prefix("facets/") {
-		let view = db.read().unwrap().facet(user, path)?;
+		let view = read_db(db).facet(user, path)?;
 		return Ok(Some((&view).into()));
 	}
 	if resource == "nudge" {
@@ -99,7 +99,7 @@ fn dispatch(
 		return Ok(None);
 	}
 	if resource == "status" {
-		return Ok(Some((&DBStats::from(&*db.read().unwrap())).into()));
+		return Ok(Some((&DBStats::from(&*read_db(db))).into()));
 	}
 
 	Err(format!("Resource '{resource}' not recognized"))

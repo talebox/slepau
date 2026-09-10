@@ -819,10 +819,17 @@ mod test {
 			("GET", "/blob/00", ""),
 		] {
 			for uri in [uri.to_string(), format!("/kurji{uri}")] {
+				let got =
+					status_of(Fence::solo("north", "north/media"), method, &uri, body).await;
+				assert_ne!(got, StatusCode::NOT_FOUND, "{method} {uri} isn't mounted");
+				// …and mounted for *this* method. `views/counts` is the one
+				// that could drift: it is a static path living beside
+				// `views/{id}`, which takes no POST, so a merge that let the
+				// wildcard win would answer 405 and pass the check above.
 				assert_ne!(
-					status_of(Fence::solo("north", "north/media"), method, &uri, body).await,
-					StatusCode::NOT_FOUND,
-					"{method} {uri} isn't mounted"
+					got,
+					StatusCode::METHOD_NOT_ALLOWED,
+					"{method} {uri} matched a route that doesn't take it"
 				);
 			}
 		}

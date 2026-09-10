@@ -1332,7 +1332,7 @@ mod tests {
 		assert_eq!(vectored, 3, "rung 1 embedded inside the sweep");
 		assert!(folded, "…and the ladder folded the burst");
 
-		let db = db.read().unwrap();
+		let db = read_db(&db);
 		assert!(db.last_sweep.is_some(), "the account stands");
 		let dups = db.facet("anna", "dups").unwrap();
 		assert_eq!(dups["dirs"].as_array().unwrap().len(), 1, "{dups}");
@@ -1835,7 +1835,7 @@ mod tests {
 		};
 		let db: LockedAtomic<DB> = std::sync::Arc::new(std::sync::RwLock::new(DB::default()));
 		let (rebuilt, regrouped) = {
-			let db = db.read().unwrap();
+			let db = read_db(&db);
 			(db.rebuilds(), db.regroups())
 		};
 
@@ -1844,7 +1844,7 @@ mod tests {
 				.await
 				.unwrap();
 
-		let db = db.read().unwrap();
+		let db = read_db(&db);
 		assert_eq!(db.regroups() - regrouped, 1, "the groups derive once");
 		assert_eq!(db.rebuilds() - rebuilt, 1, "off one rebuilt index");
 		// Both halves landed, and they landed together

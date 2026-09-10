@@ -1259,7 +1259,7 @@ mod tests {
 	async fn the_word_is_on_the_record_before_the_reader_is_ever_asked() {
 		let db = db();
 		let row = land_then_read(&db, "anna", &body("summer at the lake", None), |_| {
-			let told = db.read().unwrap().told_len();
+			let told = read_db(&db).told_len();
 			async move {
 				assert_eq!(told, 1, "the word landed before the model was asked");
 				Err("the model took too long".into())
@@ -1269,7 +1269,7 @@ mod tests {
 		.unwrap();
 		assert_eq!(row.text, "summer at the lake", "verbatim, unsharpened");
 		assert_eq!(row.date, None, "and nothing invented");
-		assert_eq!(db.read().unwrap().told_len(), 1);
+		assert_eq!(read_db(&db).told_len(), 1);
 	}
 
 	/// A drop-in's sentence is machine-composed (`views::invert_filter`:
@@ -1325,7 +1325,7 @@ mod tests {
 		.unwrap();
 		assert_eq!(row.date.as_deref(), Some("1999"));
 		assert_eq!(row.text, "at the lake");
-		assert_eq!(db.read().unwrap().told_len(), 1, "one row, sharpened");
+		assert_eq!(read_db(&db).told_len(), 1, "one row, sharpened");
 	}
 
 	// ── the caps ──────────────────────────────────────────────────────────

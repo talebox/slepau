@@ -20,7 +20,7 @@ use common::{
 	init::{backup::backup_service, save_db},
 	node::Slepau,
 	socket::{ResourceMessage, ResourceSender, SocketOpts},
-	utils::{LockedAtomic, rate_limit},
+	utils::{LockRecover, LockedAtomic, rate_limit},
 };
 use hyper::StatusCode;
 use tokio::sync::{broadcast, watch};
@@ -58,7 +58,7 @@ pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 pub struct AppState {
 	/// Everything lanli derived and everything it was told, behind one
 	/// lock — taken through [`crate::db::read_db`]/[`crate::db::write_db`],
-	/// never `.read().unwrap()`.
+	/// never a raw guard.
 	pub db: LockedAtomic<db::DB>,
 	/// The ping plane: a word landing re-requests the views that show it.
 	pub resource_tx: ResourceSender,
@@ -131,7 +131,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		vec![sweeper, watcher, backup, saving],
 		Box::new(move || {
 			save_db(conf, &db, true);
-			cache.read().unwrap().save(conf);
+			cache.rlock().save(conf);
 		}),
 	)
 	.await

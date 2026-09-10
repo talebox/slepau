@@ -44,7 +44,7 @@ use std::{
 	sync::{Mutex, RwLockReadGuard, RwLockWriteGuard},
 };
 
-use common::utils::LockedAtomic;
+use common::utils::{LockRecover, LockedAtomic};
 use serde::{Deserialize, Serialize};
 use smuni::judgment::Judgment;
 
@@ -461,18 +461,18 @@ impl DB {
 
 /// The read guard, taken so one panic can't shut the box's doors.
 ///
-/// `.read().unwrap()` is a promise that nothing ever panics while a
+/// An unwrapped `.read()` is a promise that nothing ever panics while a
 /// writer holds the lock — and the sweep path is full of places that
 /// could. One of them poisons the lock and then **every** request after
 /// it panics too, and the periodic save gives up as well, until somebody
 /// restarts the process. A poisoned DB is not a corrupt one: what people
 /// said is written down eagerly and everything else is derived from a
 /// sweep, so carrying on is the honest answer and going deaf is not.
-pub fn read_db(db: &LockedAtomic<DB>) -> RwLockReadGuard<'_, DB> {
-	db.read().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
+///
+/// The recovery itself is [`LockRecover`]'s, not a fifth copy of it —
+/// this pair exists for the names lanli's call sites read by, and a rule
+/// the whole box keeps is one the whole box spells one way.
+pub fn read_db(db: &LockedAtomic<DB>) -> RwLockReadGuard<'_, DB> { db.rlock() }
 
 /// The write guard, recovered the same way — see [`read_db`].
-pub fn write_db(db: &LockedAtomic<DB>) -> RwLockWriteGuard<'_, DB> {
-	db.write().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
+pub fn write_db(db: &LockedAtomic<DB>) -> RwLockWriteGuard<'_, DB> { db.wlock() }

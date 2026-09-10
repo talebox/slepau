@@ -577,6 +577,9 @@ pub struct FactsMineQuery {
 /// engine evaluates local filters over, so a hover never rides the
 /// network. Ordinary login, like the views — the librarian's own feed
 /// (`GET /facts`) stays whole-box and gated.
+///
+/// `arriving` rides the **first** page only — the count is a pass over
+/// everything the asker owns, and the client keeps what page one said.
 pub async fn facts_mine(
 	Query(query): Query<FactsMineQuery>,
 	Extension(db): Extension<LockedAtomic<DB>>,
@@ -596,9 +599,12 @@ pub async fn facts_mine(
 /// `GET /kurji/facts/places?after=<id>&limit=` — where the asker's
 /// records live and when a machine last wrote them (`docs/room.md` §2):
 /// the tree layout, the machine strip, the mtime clock and the resolve
-/// readout. One tree walk per request, built once and paged
-/// ([`DB::facts_places_page`]) — the client pulls this lazily and
-/// rarely, so the walk is paid on ask.
+/// readout.
+///
+/// A page is the `limit` ids after `after`, and rows exist only for the
+/// ones a tree names — so it can answer fewer rows than `limit`, or none,
+/// and still have pages after it ([`DB::facts_places_page`]). Resume from
+/// `next`, the last id examined, while `more`.
 pub async fn facts_places(
 	Query(query): Query<FactsMineQuery>,
 	Extension(db): Extension<LockedAtomic<DB>>,
@@ -1562,13 +1568,19 @@ mod tests {
 		);
 		assert_eq!(v["arriving"], json!(2), "…and they're said, not dropped");
 
-		// Counted before the cursor, so every page carries the same total —
-		// the room's line can't flicker as it pages.
+		// Counted on the first page and nowhere else: the count is a pass
+		// over everything the person owns, and re-stating it on all
+		// fifty-three pages of a big box is exactly the cost this door was
+		// hanging over. A later page doesn't say it at all — the client
+		// keeps what page one said (`snapshot.js`, `fold_arriving`).
 		let first = ask(None, Some(1)).await;
 		assert_eq!(first["arriving"], json!(2));
 		assert_eq!(first["more"], json!(true));
 		let rest = ask(Some(1), Some(1)).await;
-		assert_eq!(rest["arriving"], json!(2));
+		assert!(
+			rest.get("arriving").is_none(),
+			"the count rides page one only: {rest:#}"
+		);
 
 		// The tree leg lands and names one: it joins on the next ask, and
 		// the count comes down with it.

@@ -415,6 +415,62 @@ impl DB {
 			.map(|v| v.iter().filter_map(|v| v.upgrade()).collect())
 			.unwrap_or_default()
 	}
+
+	/// The ids `owner` holds, ascending — the cursor index (`owner_ids`),
+	/// read-only. `None` for someone who owns nothing, so a caller can tell
+	/// "nobody by that name" from "an empty set".
+	pub(crate) fn owner_ids(&self, owner: &str) -> Option<&BTreeSet<MediaId>> {
+		self.owner_ids.get(owner)
+	}
+
+	/// [`DB::owner_ids`], resumed strictly past `after` — the snapshot
+	/// doors' page (`super::facts_mine`). One range scan on the set, so a
+	/// page costs its own size and nothing more, however much the person
+	/// owns.
+	pub(crate) fn owner_ids_after(
+		&self,
+		owner: &str,
+		after: Option<MediaId>,
+	) -> impl Iterator<Item = MediaId> + '_ {
+		use std::ops::Bound::{Excluded, Unbounded};
+		let low = after.map_or(Unbounded, Excluded);
+		self
+			.owner_ids(owner)
+			.into_iter()
+			.flat_map(move |ids| ids.range((low, Unbounded)))
+			.copied()
+	}
+
+	/// One ownership onto the cursor index — [`DB::add`]/[`DB::add_owner`]
+	/// and the op-log's replay, wherever a weak ref joins `by_owner`.
+	pub(crate) fn owner_ids_add(&mut self, owner: &str, id: MediaId) {
+		self
+			.owner_ids
+			.entry(owner.to_owned())
+			.or_default()
+			.insert(id);
+	}
+
+	/// One ownership off it. The row goes with the owner's last id — an
+	/// empty set would be a household name nobody holds anything under.
+	pub(crate) fn owner_ids_del(&mut self, owner: &str, id: MediaId) {
+		if let Some(ids) = self.owner_ids.get_mut(owner) {
+			ids.remove(&id);
+			if ids.is_empty() {
+				self.owner_ids.remove(owner);
+			}
+		}
+	}
+
+	/// A record off *everybody's* index — what a record leaving `media`
+	/// means, since the id itself is gone. Cheap: one pass over the
+	/// household's names, never over their records.
+	pub(crate) fn owner_ids_purge(&mut self, id: MediaId) {
+		self.owner_ids.retain(|_, ids| {
+			ids.remove(&id);
+			!ids.is_empty()
+		});
+	}
 	pub fn add(&mut self, mut media: Media, owner: String) -> LockedAtomic<Media> {
 		let _media;
 		let is_new = !self.media.contains_key(&media.id);
@@ -461,6 +517,7 @@ impl DB {
 		// A dated record feeds this owner's timeline index
 		let taken_ts = _media.read().unwrap().taken.map(|t| t.ts);
 		if owner_added {
+			self.owner_ids_add(&owner, id);
 			if let Some(ts) = taken_ts {
 				self.taken_index_add(&owner, id, ts);
 			}
@@ -704,6 +761,7 @@ impl DB {
 			return Some(media);
 		}
 		medias.push(media_weak);
+		self.owner_ids_add(&owner, id);
 		let taken_ts = media.read().unwrap().taken.map(|t| t.ts);
 		if let Some(ts) = taken_ts {
 			self.taken_index_add(&owner, id, ts);
@@ -859,15 +917,16 @@ impl DB {
 	}
 
 	/// Everyone who owns `id` — [`DB::owners_map`]'s single-record spelling.
+	/// One `log n` lookup per household name, off the cursor index, rather
+	/// than a scan of everything each of them owns.
 	pub(crate) fn owners_of(&self, id: MediaId) -> Vec<String> {
-		let Some(media) = self.get(id) else {
+		if self.get(id).is_none() {
 			return vec![];
-		};
-		let weak = Arc::downgrade(&media);
+		}
 		self
-			.by_owner
+			.owner_ids
 			.iter()
-			.filter(|(_, medias)| medias.iter().any(|v| v.ptr_eq(&weak)))
+			.filter(|(_, ids)| ids.contains(&id))
 			.map(|(owner, _)| owner.clone())
 			.collect()
 	}
@@ -925,19 +984,13 @@ impl DB {
 			self.spine_commit(rows, vec![], "", false);
 		}
 	}
-	/// Checks that media `id` exists and belongs to `user`.
+	/// Checks that media `id` exists and belongs to `user`. One `log n`
+	/// lookup on the cursor index (`owner_ids`) — this is asked once per
+	/// attic request and once per record on a snapshot page, and it used to
+	/// be a `ptr_eq` scan of everything the person owns.
 	pub fn is_owner(&self, id: MediaId, user: &str) -> bool {
-		match self.media.get(&id) {
-			Some(media) => {
-				let media_weak = Arc::downgrade(media);
-				self
-					.by_owner
-					.get(user)
-					.map(|u| u.iter().any(|v| v.ptr_eq(&media_weak)))
-					.unwrap_or(false)
-			},
-			None => false,
-		}
+		self.media.contains_key(&id)
+			&& self.owner_ids(user).is_some_and(|ids| ids.contains(&id))
 	}
 	/// The version keys this media's defaults resolve to.
 	///
@@ -1133,6 +1186,7 @@ impl DB {
 		}
 		self.purge_tasks(id);
 		let media = self.media.remove(&id)?;
+		self.owner_ids_purge(id);
 		if let Some(b3) = media.read().unwrap().meta.b3() {
 			self.unindex_hash(&b3, id);
 		}
@@ -1368,6 +1422,7 @@ impl DB {
 		if let Some(medias) = self.by_owner.get_mut(user) {
 			medias.retain(|v| !v.ptr_eq(&media_weak));
 		}
+		self.owner_ids_del(user, id);
 		let taken_ts = media.read().unwrap().taken.map(|t| t.ts);
 		if let Some(ts) = taken_ts {
 			self.taken_index_del(user, id, ts);
@@ -1398,6 +1453,7 @@ impl DB {
 			.media
 			.remove(&id)
 			.expect("Media has to exist, we just used it.");
+		self.owner_ids_purge(id);
 		if let Some(b3) = media.read().unwrap().meta.b3() {
 			self.unindex_hash(&b3, id);
 		}
@@ -2039,10 +2095,14 @@ impl From<DBData> for DB {
 			.collect();
 
 		// The timeline's index is derived, like `by_hash`: (ts, id) per owner
+		// — and so is the cursor index, `owner_ids`: the ids themselves, in
+		// order, off the same weak refs
 		let mut by_taken: HashMap<String, BTreeSet<(i64, MediaId)>> = Default::default();
+		let mut owner_ids: HashMap<String, BTreeSet<MediaId>> = Default::default();
 		for (owner, medias) in &by_owner {
 			for m in medias.iter().filter_map(|w| w.upgrade()) {
 				let m = m.read().unwrap();
+				owner_ids.entry(owner.clone()).or_default().insert(m.id);
 				if let Some(t) = m.taken {
 					by_taken
 						.entry(owner.clone())
@@ -2077,6 +2137,7 @@ impl From<DBData> for DB {
 			allow_public_post: data.allow_public_post,
 			media,
 			by_owner,
+			owner_ids,
 			by_hash,
 			claims: data.claims.into_iter().collect(),
 			by_claim,

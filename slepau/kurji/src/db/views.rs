@@ -44,7 +44,7 @@ use common::{
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize, ser::SerializeStruct};
 
-use super::{Arrived, DB, Media, MediaId, meta, oplog::Op, spine, tree, view::KindFacet};
+use super::{Arrived, DB, Media, MediaId, oplog::Op, spine, tree, view::KindFacet};
 
 /// A view's own id — a proquint, like every other id
 /// ([`docs/anchor.md`]'s convention; see [`MediaId`]).
@@ -2605,9 +2605,12 @@ impl DB {
 	/// **newest** entry wins, because the same bytes on three machines
 	/// have three answers and "when was this last written anywhere" is the
 	/// one a person means. Nanoseconds on the entry, seconds here — every
-	/// other clock in the grammar is seconds. `pub(super)` so the places
-	/// snapshot door ([`super::facts_mine`]) reads the same clock the
-	/// `mtime` filter answers by.
+	/// other clock in the grammar is seconds.
+	///
+	/// The **whole box**, one walk: what a filter over an unresolved
+	/// membership genuinely needs. A caller that already knows which
+	/// records it is asking about folds the same clock off the blob index
+	/// instead ([`DB::place_facts_of`]) — same reading, no walk.
 	pub(super) fn mtimes_by_record(&self) -> HashMap<MediaId, u64> {
 		let mut out: HashMap<MediaId, u64> = HashMap::new();
 		for entry in self.tree.files() {
@@ -2642,14 +2645,14 @@ impl DB {
 	/// renderer splits one string into the machine, the folders and the
 	/// leaf, and a record no tree names is simply absent (a loose cell).
 	///
-	/// **One pass, whatever the page holds.** The tree's `blob → entry`
-	/// direction has no index — [`tree::Tree::named`] says so in its own
-	/// doc — and a per-record ask would be 96 scans of every entry the box
-	/// holds for one page. So this inverts it once, exactly the way
-	/// [`DB::mtimes_by_record`] does, and for the same reason agent K1
-	/// found for `Machine`: `tree_mut()` hands `&mut Tree` to four
-	/// callers, so there is no chokepoint a maintained index could be
-	/// kept honest at.
+	/// **Page-priced, never box-priced.** The tree keeps the
+	/// `blob → entry` direction itself now ([`tree::Tree::entries_of`]), so
+	/// this is one point lookup per record and a path walk per entry that
+	/// actually names it — no walk of the box's entries, no path string
+	/// built for a record nobody asked about. (It used to invert the whole
+	/// tree per call, which was fine for the socket's page of ninety-six
+	/// and was what hung a 263k-record box when `facts/places` fed it
+	/// everything.)
 	///
 	/// Scoped twice, like `attic::spots` which it replaces for a page:
 	/// only entries **this asker journaled** (`provenance`), so a shared
@@ -2659,42 +2662,70 @@ impl DB {
 	/// record, so a cut is deterministic rather than whichever entry the
 	/// walk reached first.
 	pub fn places_of(&self, owner: &str, ids: &[MediaId]) -> HashMap<MediaId, Vec<String>> {
-		// The page's own blobs, looked up once: the walk below then asks a
-		// map of ninety-six rather than the box's whole `by_hash`, which is
-		// the difference between a cache-resident probe and a miss per
-		// entry. A blob addresses exactly one record (`DB::add`'s dedup),
-		// so this can't collide.
-		let mut want: HashMap<meta::BlobHash, MediaId> = HashMap::new();
+		self
+			.place_facts_of(owner, ids)
+			.into_iter()
+			.map(|(id, (paths, _))| (id, paths))
+			.collect()
+	}
+
+	/// [`DB::places_of`] and the `mtime` clock in one pass — the snapshot
+	/// door's whole answer (`super::facts_mine`), so `facts/places` reads
+	/// the tree exactly once per record instead of walking it twice per
+	/// page.
+	///
+	/// The paths are [`DB::places_of`]'s, scoped and capped identically.
+	/// The clock is [`DB::mtimes_by_record`]'s, verbatim: the **newest**
+	/// entry naming those bytes **anywhere** — every machine's, not only
+	/// this asker's, and receipts included — because that is the reading
+	/// the `mtime` filter answers by, and the room's local sweep must
+	/// agree with the box's own answer (`docs/room.md` §2, the honesty
+	/// rule). A `0` mtime is a hand drop with no machine behind it and 1970
+	/// is not an honest answer, so it sits out; nanoseconds on the entry,
+	/// seconds here.
+	///
+	/// A record no entry of the asker's names is **absent**, not an empty
+	/// row — a loose cell, same as [`DB::places_of`] answers.
+	pub(super) fn place_facts_of(
+		&self,
+		owner: &str,
+		ids: &[MediaId],
+	) -> HashMap<MediaId, (Vec<String>, Option<u64>)> {
+		let mut out: HashMap<MediaId, (Vec<String>, Option<u64>)> = HashMap::new();
 		for id in ids {
 			if !self.is_owner(*id, owner) {
 				continue;
 			}
-			if let Some(b3) = self.get(*id).and_then(|m| m.read().unwrap().meta.b3()) {
-				want.insert(b3, *id);
-			}
-		}
-		let mut out: HashMap<MediaId, Vec<String>> = HashMap::new();
-		if want.is_empty() {
-			return out;
-		}
-		for entry in self.tree.files() {
-			let Some(id) = entry.blob.and_then(|b3| want.get(&b3)) else {
+			let Some(b3) = self.get(*id).and_then(|m| m.read().unwrap().meta.b3()) else {
 				continue;
 			};
-			if entry.provenance != owner {
+			let mut paths: Vec<String> = Vec::new();
+			let mut mtime: Option<u64> = None;
+			for entry_id in self.tree.entries_of(&b3) {
+				let Some(entry) = self.tree.stat(entry_id) else {
+					continue;
+				};
+				if entry.mtime > 0 {
+					let secs = entry.mtime / 1_000_000_000;
+					mtime = Some(mtime.map_or(secs, |cur: u64| cur.max(secs)));
+				}
+				if entry.provenance != owner {
+					continue;
+				}
+				let Some(path) = self.tree.path_of(entry_id) else {
+					continue;
+				};
+				if path.split('/').any(|seg| seg == ".receipts") {
+					continue;
+				}
+				paths.push(path);
+			}
+			if paths.is_empty() {
 				continue;
 			}
-			let Some(path) = self.tree.path_of(entry.id) else {
-				continue;
-			};
-			if path.split('/').any(|seg| seg == ".receipts") {
-				continue;
-			}
-			out.entry(*id).or_default().push(path);
-		}
-		for places in out.values_mut() {
-			places.sort_by(|a, b| (a.split('/').count(), a).cmp(&(b.split('/').count(), b)));
-			places.truncate(MAX_PLACES);
+			paths.sort_by(|a, b| (a.split('/').count(), a).cmp(&(b.split('/').count(), b)));
+			paths.truncate(MAX_PLACES);
+			out.insert(*id, (paths, mtime));
 		}
 		out
 	}

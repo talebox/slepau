@@ -12,7 +12,10 @@
  *   at 0.01. Silence (no lanli) is an empty vocabulary, never an error.
  * - `GET /kurji/facts/places` — the one tree walk, pulled lazily
  *   (`load_places`): machine strip, mtime clock, folders, the spread.
- *   Until it lands `snap.places` is `null` and the engine says settling.
+ *   Its pages are **sparse** — a row exists only where the tree names the
+ *   record — so the walk pages off the box's own `next` (the last id it
+ *   looked at), never off the last row. Until it lands `snap.places` is
+ *   `null` and the engine says settling.
  * - `POST /lanli/members` — the settling path for semantic text and
  *   `near`. Asked at the widest floor (0.01) and cached by `filter_key`,
  *   which ignores the detent — one ask serves every floor, the engine
@@ -75,6 +78,14 @@ export const fold_places_page = (snap, rows) => {
 	return { ...snap, places }
 }
 
+/** A `facts/mine` page's count of the records still crossing (`docs/room.md`
+ * §2) onto the snap. The box counts once and sends it on the **first** page
+ * only, so a page without one — every page after the first, and every page
+ * of a box too old to count — leaves `snap.arriving` as it stands, same
+ * snap object and all. Zero is a count like any other. */
+export const fold_arriving = (snap, page) =>
+	page?.arriving == null ? snap : { ...snap, arriving: page.arriving }
+
 // ── the cache ──────────────────────────────────────────────────────────────
 
 let CACHE = null
@@ -116,6 +127,7 @@ export async function load_snapshot(on_page) {
 			query: { limit: PAGE, ...(after != null ? { after } : {}) },
 		}).then((v) => v.json())
 		const rows = page?.rows ?? []
+		snap = fold_arriving(snap, page)
 		if (rows.length) {
 			snap = prime(fold_facts_page(snap, rows))
 			after = rows[rows.length - 1].id
@@ -129,26 +141,45 @@ export async function load_snapshot(on_page) {
 }
 
 /**
+ * The places walk itself, over any page source — `get_page(after)` answers
+ * one page — so `node --test` can hold it without a network.
+ *
+ * Places pages are **sparse**: a row exists only where the tree names the
+ * record, so a page can land empty with the whole rest of the box still
+ * ahead of it. The cursor is therefore the box's `next`, the last id it
+ * looked at (past the last row, and there even when there is no row at
+ * all), falling back to the last row's id for a box too old to send one.
+ * A page that claims `more` but hands back nothing new to page from ends
+ * the walk: no box, however confused, gets to spin this forever.
+ *
+ * Answers a snap whose `places` is a Map even when nothing was named —
+ * the walk is over, and the engine reads a Map as answered.
+ */
+export async function walk_places(snap, get_page) {
+	let cur = { ...snap, places: new Map(snap.places ?? []) }
+	let after
+	for (;;) {
+		const page = await get_page(after)
+		const rows = page?.rows ?? []
+		if (rows.length) cur = fold_places_page(cur, rows)
+		const next = page?.next ?? rows[rows.length - 1]?.id
+		if (!page?.more || next == null || next === after) return cur
+		after = next
+	}
+}
+
+/**
  * Pull the tree's word onto an existing snap: a new snap with `places`
  * set (and cached), everything else shared. Machine chips, the mtime
  * clock, folders and the spread wake up when this lands.
  */
 export async function load_places(snap) {
 	const { fetchE } = await net()
-	let cur = { ...snap, places: new Map(snap.places ?? []) }
-	let after
-	for (;;) {
-		const page = await fetchE("/kurji/facts/places", {
+	const get_page = (after) =>
+		fetchE("/kurji/facts/places", {
 			query: { limit: PAGE, ...(after != null ? { after } : {}) },
 		}).then((v) => v.json())
-		const rows = page?.rows ?? []
-		if (rows.length) {
-			cur = fold_places_page(cur, rows)
-			after = rows[rows.length - 1].id
-		}
-		if (!page?.more || !rows.length) break
-	}
-	return prime(cur)
+	return prime(await walk_places(snap, get_page))
 }
 
 /**

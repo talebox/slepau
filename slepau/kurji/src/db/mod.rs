@@ -474,6 +474,20 @@ pub struct DB {
 
 	media: HashMap<MediaId, LockedAtomic<Media>>,
 	by_owner: HashMap<String, Vec<LockedWeak<Media>>>,
+	/// `owner → their record ids, ascending` — the cursor index. Derived
+	/// from `by_owner`, never persisted (the spine's `owners` table is the
+	/// on-disk truth, same as `by_owner`), and kept in step at every one of
+	/// the places ownership moves: [`DB::add`], [`DB::add_owner`],
+	/// [`DB::del`], the record collections, the op-log's replay, and the
+	/// boot rebuild that derives it in the first place.
+	///
+	/// `by_owner` holds weak refs in arrival order, so "does this person
+	/// own that id" was a `ptr_eq` scan of everything they own and "their
+	/// ids, in order, past this one" meant materializing and sorting the
+	/// lot — per page. This answers both in a `log n` lookup:
+	/// [`DB::is_owner`], and the snapshot doors' range
+	/// ([`DB::owner_ids_after`]).
+	owner_ids: HashMap<String, BTreeSet<MediaId>>,
 	/// Full content hash ([`meta::BlobHash`], blake3) -> the record holding
 	/// those bytes, for upload deduplication. Rebuilt from `media` on load,
 	/// not persisted — every record carries its `b3`, so the index is

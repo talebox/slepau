@@ -10,9 +10,14 @@
 //! `ENOSPC` (docs/dacru.md, the two inherited rules).
 //!
 //! The room holds no wire of its own (D9): it answers from what it has
-//! learned, and hands the [`Courier`] a [`Fetch`] for what it hasn't —
-//! waiting bounded, `EAGAIN` past the patience — while a listing it
-//! already holds is served stale and refreshed behind the answer.
+//! learned, and hands its [`Errands`] desk a [`Fetch`] for what it hasn't
+//! — waiting bounded, `EAGAIN` past the patience — while a listing it
+//! already holds is served stale and refreshed behind the answer. Its
+//! machinery is [`crate::room`]'s, shared with the other three rooms
+//! (D1): the mint, the errands, the ladder, the fault-in, the errnos.
+//! What's left here is what is actually the attic's — that its entries
+//! come from the tree doors, and that nothing may be written.
+//!
 //! FUSE-agnostic like `world.rs`, and in the library half like `ingest`,
 //! for the same two reasons: the macOS/Windows doors later, and the
 //! talebox `it` suite driving it directly against a real node with no
@@ -22,49 +27,29 @@
 
 use std::{
 	collections::HashMap,
-	io::{Read, Seek},
 	path::PathBuf,
 	sync::{Arc, Mutex},
-	time::{Duration, Instant},
 };
 
-use client::{
-	blobs::{BlobCache, CacheError},
-	conn::Config,
-	hosts as wire,
+use client::{blobs::BlobCache, conn::Config, hosts as wire};
+
+pub use crate::room::{Entry, HOSTS_BIT, Meta};
+use crate::{
+	courier::{Courier, Errands, Fetch, Landed},
+	room::{self, Badges, Freshening, Listing, Mint, Room},
 };
 
-use crate::courier::{Courier, Delivery, Fetch, Landed, Miss, Waiting};
-
-/// The room's inode range: bit 63 set. The chunk room allocates small
-/// counters upward from 1; the two can never meet.
-pub const HOSTS_BIT: u64 = 1 << 63;
 /// The `hosts/` dir itself, at the mount root.
 pub const HOSTS_ROOT_INO: u64 = HOSTS_BIT | 1;
 /// Its name there.
 pub const HOSTS_NAME: &str = "hosts";
 
-/// How long an answer keeps answering before the node is asked again.
-/// The kernel's own TTL is 1s; this is what keeps a file manager
-/// stat-ing a big listing from turning into wire chatter.
-const FRESH: Duration = Duration::from_secs(10);
+/// What this room calls itself in a log line.
+const WHO: &str = "hosts";
 
-/// What a `stat` needs — everything but the name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Meta {
-	pub ino: u64,
-	pub is_dir: bool,
-	pub size: u64,
-	/// Nanoseconds since epoch, as the source machine reported it.
-	pub mtime_ns: u64,
-}
-
-/// One row of a directory listing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Entry {
-	pub name: String,
-	pub ino: u64,
-	pub is_dir: bool,
+/// Is this inode the hosts room's to answer?
+pub fn in_room(ino: u64) -> bool {
+	matches!(room::route_bit(ino), Some(room::Bit::Hosts))
 }
 
 /// The last thing the node said about one entry.
@@ -80,30 +65,17 @@ struct Known {
 	blake3: Option<String>,
 }
 
-/// A directory's listing: ordered for `readdir`, indexed for `lookup`.
-struct Listing {
-	rows: Vec<(String, u64)>,
-	by_name: HashMap<String, u64>,
-	fresh: Instant,
-}
-
-/// Is this inode the hosts room's to answer?
-pub fn in_room(ino: u64) -> bool { ino & HOSTS_BIT != 0 }
-
 pub struct HostsRoom {
-	courier: Courier,
-	waiting: Waiting,
+	errands: Errands,
 	/// Shared with the `tree/` room ([`crate::canon`]): one cache, one
 	/// quota — the mount's payload budget is a single number.
 	cache: Arc<Mutex<BlobCache>>,
 	/// Session-stable inos per entry id — an open fd survives any refresh.
-	ino_of: HashMap<String, u64>,
+	mint: Mint,
 	known: HashMap<u64, Known>,
 	dirs: HashMap<u64, Listing>,
 	/// Opened files → where their bytes landed in the cache.
 	opened: HashMap<u64, PathBuf>,
-	next_ino: u64,
-	calls: u64,
 }
 
 impl HostsRoom {
@@ -119,22 +91,18 @@ impl HostsRoom {
 
 	pub fn with_courier(courier: Courier, cache: Arc<Mutex<BlobCache>>) -> Self {
 		Self {
-			courier,
-			waiting: Waiting::default(),
+			errands: Errands::new(WHO, courier),
 			cache,
-			ino_of: HashMap::new(),
+			mint: Mint::new(room::Bit::Hosts),
 			known: HashMap::new(),
 			dirs: HashMap::new(),
 			opened: HashMap::new(),
-			// 1 is the room's own root
-			next_ino: 2,
-			calls: 0,
 		}
 	}
 
 	/// How many requests the wire made on this room's behalf — the honest
 	/// number the 100k gate counts.
-	pub fn wire_calls(&self) -> u64 { self.calls }
+	pub fn wire_calls(&self) -> u64 { self.errands.calls() }
 
 	/// Bytes the cache holds — zero until someone actually opens a file,
 	/// which is the crawler rule made assertable.
@@ -148,62 +116,15 @@ impl HostsRoom {
 	/// A file whose bytes haven't been faulted in yet.
 	pub fn is_placeholder(&self, ino: u64) -> bool {
 		self.known.get(&ino).is_some_and(|k| {
-			!k.is_dir
-				&& !k
-					.blake3
-					.as_deref()
-					.is_some_and(|hex| self.cache.lock().unwrap().contains(hex))
+			!k.is_dir && room::is_placeholder(&self.cache, k.blake3.as_deref(), false)
 		})
-	}
-
-	// ── the courier, counted ───────────────────────────────────────────
-
-	/// Waits (bounded) for a fetch. `EAGAIN` while it's still on its way,
-	/// `EIO` when the wire failed.
-	fn ask(&mut self, fetch: Fetch) -> Result<Landed, i32> {
-		match self.courier.fetch(&mut self.waiting, fetch) {
-			Ok(Delivery { landed, requests }) => {
-				self.calls += requests;
-				landed.map_err(eio)
-			},
-			Err(Miss::Wait) => Err(libc::EAGAIN),
-			Err(Miss::Gone) => Err(libc::EIO),
-		}
-	}
-
-	/// What has landed of a fetch, starting it if nobody has — no waiting.
-	/// The refresh behind a stale answer.
-	fn glance(&mut self, fetch: Fetch) -> Option<Landed> {
-		match self.courier.poll(&mut self.waiting, fetch) {
-			Ok(Delivery { landed, requests }) => {
-				self.calls += requests;
-				match landed {
-					Ok(landed) => Some(landed),
-					Err(why) => {
-						log::debug!("hosts: a refresh didn't land ({why}); serving what's here.");
-						None
-					},
-				}
-			},
-			Err(_) => None,
-		}
 	}
 
 	// ── the projection ─────────────────────────────────────────────────
 
-	fn alloc_ino(&mut self, id: &str) -> u64 {
-		if let Some(ino) = self.ino_of.get(id) {
-			return *ino;
-		}
-		let ino = HOSTS_BIT | self.next_ino;
-		self.next_ino += 1;
-		self.ino_of.insert(id.into(), ino);
-		ino
-	}
-
 	/// Learns (or refreshes) one entry the node just described.
 	fn register(&mut self, parent: u64, row: &wire::Row) -> u64 {
-		let ino = self.alloc_ino(&row.id);
+		let ino = self.mint.of(&row.id);
 		self.known.insert(ino, Known {
 			id: row.id.clone(),
 			parent,
@@ -246,7 +167,7 @@ impl HostsRoom {
 			return Ok(Some(k.id.clone()));
 		}
 		// The one name the node's tree spells for us: /hosts
-		match self.ask(Fetch::RootId(HOSTS_NAME))? {
+		match self.errands.ask(Fetch::RootId(HOSTS_NAME))? {
 			Landed::RootId(Some(row)) => {
 				self.known.insert(HOSTS_ROOT_INO, Known {
 					id: row.id.clone(),
@@ -277,40 +198,57 @@ impl HostsRoom {
 			let child = self.register(ino, row);
 			listed.push((row.name.clone(), child));
 		}
-		let by_name = listed.iter().map(|(n, i)| (n.clone(), *i)).collect();
-		self.dirs.insert(ino, Listing {
-			rows: listed,
-			by_name,
-			fresh: Instant::now(),
-		});
+		self.dirs.insert(ino, Listing::of(listed));
 		Ok(())
 	}
 
-	/// The listing behind a dir ino: fresh, or held and refreshed behind
-	/// the answer, or — never held — fetched now, bounded.
+	/// The listing behind a dir ino, up the shared ladder
+	/// ([`room::freshen`]): fresh, or held and refreshed behind the answer,
+	/// or — never held — fetched now, bounded.
 	fn listing(&mut self, ino: u64) -> Result<&Listing, i32> {
-		let held = self.dirs.get(&ino).map(|l| l.fresh.elapsed() < FRESH);
-		match (held, self.id_of_dir(ino)?) {
-			(Some(true), _) => {},
+		let since = self.dirs.get(&ino).map(|l| l.fresh);
+		match self.id_of_dir(ino)? {
 			// The node holds no hosts/ yet: an empty room
-			(_, None) => {
-				self.dirs.insert(ino, Listing {
-					rows: Vec::new(),
-					by_name: HashMap::new(),
-					fresh: Instant::now(),
-				});
+			None => {
+				self.dirs.insert(ino, Listing::empty());
 			},
-			(Some(false), Some(dir_id)) => {
-				if let Some(landed) = self.glance(Fetch::Listing { dir_id }) {
-					self.learn(ino, landed)?;
+			Some(dir_id) => {
+				let fetch = Fetch::Listing { dir_id };
+				match room::freshen(&mut self.errands, since, room::FRESH, fetch) {
+					Freshening::Held | Freshening::Serve => {},
+					Freshening::Learn(landed) => self.learn(ino, landed)?,
+					Freshening::Cold(errno) => return Err(errno),
 				}
-			},
-			(None, Some(dir_id)) => {
-				let landed = self.ask(Fetch::Listing { dir_id })?;
-				self.learn(ino, landed)?;
 			},
 		}
 		self.dirs.get(&ino).ok_or(libc::EIO)
+	}
+
+	/// The bytes behind a file — the hash the cache and the wire both name
+	/// it by. A dir has none, and neither does a file the ladder skipped
+	/// (it has a size and no payload to give).
+	fn bytes_of(&self, ino: u64) -> Result<String, i32> {
+		let k = self.known.get(&ino).ok_or(libc::ENOENT)?;
+		if k.is_dir || ino == HOSTS_ROOT_INO {
+			return Err(libc::EISDIR);
+		}
+		k.blake3.clone().ok_or(libc::ENODATA)
+	}
+
+	/// One page of a dir's rows as [`Entry`]s — `want` bounds it, and the
+	/// whole listing is just the widest page.
+	fn page(&mut self, ino: u64, from: usize, want: usize) -> Result<Vec<Entry>, i32> {
+		let rows = self.listing(ino)?.page(from, want).to_vec();
+		Ok(
+			rows
+				.into_iter()
+				.map(|(name, ino)| Entry {
+					name,
+					is_dir: self.known.get(&ino).is_some_and(|k| k.is_dir),
+					ino,
+				})
+				.collect(),
+		)
 	}
 
 	// ── the syscalls ───────────────────────────────────────────────────
@@ -323,14 +261,12 @@ impl HostsRoom {
 			return Ok(self.meta_of(ino).unwrap());
 		}
 		let parent = self.known.get(&ino).ok_or(libc::ENOENT)?.parent;
-		let stale = self
-			.dirs
-			.get(&parent)
-			.is_some_and(|l| l.fresh.elapsed() >= FRESH);
-		if stale && let Ok(Some(dir_id)) = self.id_of_dir(parent) {
-			if let Some(landed) = self.glance(Fetch::Listing { dir_id }) {
-				self.learn(parent, landed).ok();
-			}
+		let since = self.dirs.get(&parent).map(|l| l.fresh);
+		if room::rung(since, room::FRESH) == room::Rung::Refresh
+			&& let Ok(Some(dir_id)) = self.id_of_dir(parent)
+			&& let Some(landed) = self.errands.glance(Fetch::Listing { dir_id })
+		{
+			self.learn(parent, landed).ok();
 		}
 		self.meta_of(ino).ok_or(libc::ENOENT)
 	}
@@ -339,7 +275,7 @@ impl HostsRoom {
 	/// cold walk costs one call per path component.
 	pub fn lookup(&mut self, parent: u64, name: &str) -> Result<Meta, i32> {
 		if self.dirs.contains_key(&parent) {
-			let ino = self.listing(parent)?.by_name.get(name).copied();
+			let ino = self.listing(parent)?.ino_of(name);
 			return match ino {
 				Some(ino) => self.meta_of(ino).ok_or(libc::ENOENT),
 				None => Err(libc::ENOENT),
@@ -348,7 +284,7 @@ impl HostsRoom {
 		let Some(parent_id) = self.id_of_dir(parent)? else {
 			return Err(libc::ENOENT);
 		};
-		match self.ask(Fetch::Lookup {
+		match self.errands.ask(Fetch::Lookup {
 			parent_id,
 			name: name.into(),
 		})? {
@@ -362,19 +298,11 @@ impl HostsRoom {
 	}
 
 	/// `readdir`, whole — the kernel pages through it by offset, and the
-	/// listing answers every page from one fetch.
+	/// listing answers every page from one fetch. (The paged answer is
+	/// [`Room::readdir`]'s; this one stays until `fs.rs` dispatches through
+	/// the trait.)
 	pub fn readdir(&mut self, ino: u64) -> Result<Vec<Entry>, i32> {
-		let rows = self.listing(ino)?.rows.clone();
-		Ok(
-			rows
-				.into_iter()
-				.map(|(name, ino)| Entry {
-					name,
-					is_dir: self.known.get(&ino).is_some_and(|k| k.is_dir),
-					ino,
-				})
-				.collect(),
-		)
+		self.page(ino, 0, usize::MAX)
 	}
 
 	/// `open` — the human gesture that moves bytes. Faults the payload in
@@ -385,35 +313,15 @@ impl HostsRoom {
 		if write {
 			return Err(libc::EROFS);
 		}
-		let k = self.known.get(&ino).ok_or(libc::ENOENT)?;
-		if k.is_dir || ino == HOSTS_ROOT_INO {
-			return Err(libc::EISDIR);
-		}
-		// A file the ladder skipped (or whose bytes never landed) has a
-		// size and no payload to give
-		let hex = k.blake3.clone().ok_or(libc::ENODATA)?;
-		if let Some(path) = self.cache.lock().unwrap().get(&hex) {
-			self.opened.insert(ino, path);
-			return Ok(());
-		}
-		let bytes = match self.ask(Fetch::Blob(hex.clone()))? {
-			Landed::Blob(Some(bytes)) => bytes,
-			Landed::Blob(None) => return Err(libc::ENODATA),
-			_ => return Err(libc::EIO),
-		};
-		let path = self
-			.cache
-			.lock()
-			.unwrap()
-			.put(&hex, &bytes)
-			.map_err(|err| match err {
-				CacheError::Full => libc::ENOSPC,
-				CacheError::Lied | CacheError::Io(_) => {
-					log::warn!("hosts: couldn't land {hex}: {err}");
-					libc::EIO
-				},
-			})?;
-		self.opened.insert(ino, path);
+		let hex = self.bytes_of(ino)?;
+		let Self {
+			cache,
+			errands,
+			opened,
+			..
+		} = self;
+		let path = room::fault_in(cache, WHO, &hex, || blob(errands, &hex))?;
+		opened.insert(ino, path);
 		Ok(())
 	}
 
@@ -421,22 +329,23 @@ impl HostsRoom {
 	/// unopened (or evicted-behind-our-back) file faults it back in —
 	/// a read is an explicit gesture, not a crawl.
 	pub fn read(&mut self, ino: u64, offset: u64, size: u32) -> Result<Vec<u8>, i32> {
-		for retry in [false, true] {
-			if !self.opened.contains_key(&ino) {
-				self.open(ino, false)?;
-			}
-			let path = self.opened.get(&ino).ok_or(libc::EIO)?;
-			match read_at(path, offset, size) {
-				Ok(bytes) => return Ok(bytes),
-				Err(_) if !retry => {
-					// The cache moved under us — drop the stale path and
-					// fault back in, once
-					self.opened.remove(&ino);
-				},
-				Err(_) => return Err(libc::EIO),
-			}
-		}
-		Err(libc::EIO)
+		// An open handle keeps reading even if the entry went (POSIX); the
+		// hash is only what a re-fault would need
+		let hex = match (self.bytes_of(ino), self.opened.contains_key(&ino)) {
+			(Ok(hex), _) => Some(hex),
+			(Err(_), true) => None,
+			(Err(errno), false) => return Err(errno),
+		};
+		let Self {
+			cache,
+			errands,
+			opened,
+			..
+		} = self;
+		room::read_open(opened, ino, offset, size, || match &hex {
+			Some(hex) => room::fault_in(cache, WHO, hex, || blob(errands, hex)),
+			None => Err(libc::EIO),
+		})
 	}
 
 	/// `release` — the last close. The bytes stay cached (that's the
@@ -444,23 +353,56 @@ impl HostsRoom {
 	pub fn release(&mut self, ino: u64) { self.opened.remove(&ino); }
 }
 
-fn read_at(path: &std::path::Path, offset: u64, size: u32) -> std::io::Result<Vec<u8>> {
-	let mut file = std::fs::File::open(path)?;
-	file.seek(std::io::SeekFrom::Start(offset))?;
-	let mut out = Vec::with_capacity(size as usize);
-	file.take(size as u64).read_to_end(&mut out)?;
-	Ok(out)
+/// The bytes behind a hash, off the wire — what [`room::fault_in`] asks
+/// for on a cache miss.
+fn blob(errands: &mut Errands, hex: &str) -> Result<Vec<u8>, i32> {
+	match errands.ask(Fetch::Blob(hex.into()))? {
+		Landed::Blob(Some(bytes)) => Ok(bytes),
+		Landed::Blob(None) => Err(libc::ENODATA),
+		_ => Err(libc::EIO),
+	}
 }
 
-/// A wire that didn't answer is an IO error the caller retries by asking
-/// again — the mount stays honest instead of hanging.
-fn eio(err: String) -> i32 {
-	log::warn!("hosts: {err}");
-	libc::EIO
+impl Room for HostsRoom {
+	fn attr(&mut self, ino: u64) -> Result<Meta, i32> { HostsRoom::attr(self, ino) }
+
+	fn lookup(&mut self, parent: u64, name: &str) -> Result<Meta, i32> {
+		HostsRoom::lookup(self, parent, name)
+	}
+
+	fn readdir(&mut self, ino: u64, from: i64) -> Result<Vec<Entry>, i32> {
+		self.page(ino, from.max(0) as usize, room::PAGE)
+	}
+
+	/// The attic sells no writing, so `trunc` is nothing to it: a write
+	/// open is `EROFS` whatever it asked for.
+	fn open(&mut self, ino: u64, write: bool, _trunc: bool) -> Result<(), i32> {
+		HostsRoom::open(self, ino, write)
+	}
+
+	fn read(&mut self, ino: u64, offset: u64, size: u32) -> Result<Vec<u8>, i32> {
+		HostsRoom::read(self, ino, offset, size)
+	}
+
+	fn release(&mut self, ino: u64) -> Result<(), i32> {
+		HostsRoom::release(self, ino);
+		Ok(())
+	}
+
+	fn badges(&self, ino: u64) -> Badges {
+		Badges {
+			id: self.id_of(ino),
+			// Nothing of ours is ever on its way home from here
+			pending: false,
+			placeholder: self.is_placeholder(ino),
+		}
+	}
 }
 
 #[cfg(test)]
 mod tests {
+	use std::time::{Duration, Instant};
+
 	use super::*;
 	use crate::door::Door;
 
@@ -517,12 +459,92 @@ mod tests {
 		assert_eq!(room.wire_calls(), 2);
 		// Stale: served from what's here, the refresh behind it (the door is
 		// gone, so it fails quietly — the listing stands)
-		room.dirs.get_mut(&HOSTS_ROOT_INO).unwrap().fresh = Instant::now() - FRESH * 2;
+		room.dirs.get_mut(&HOSTS_ROOT_INO).unwrap().fresh = room::soft_stale(room::FRESH * 2);
 		let t0 = Instant::now();
 		assert_eq!(room.readdir(HOSTS_ROOT_INO).unwrap().len(), 1);
 		assert!(
 			t0.elapsed() < Duration::from_secs(1),
 			"no wait on a held listing"
 		);
+	}
+
+	/// The trait `fs.rs` will dispatch through answers a *page*, not the
+	/// whole listing: the kernel asks again with the next offset, and a
+	/// 100k-entry dir stops being quadratic (P3).
+	#[test]
+	fn the_trait_answers_one_page_at_a_time() {
+		let mut rows = String::new();
+		for n in 0..(room::PAGE + 20) {
+			if n > 0 {
+				rows.push(',');
+			}
+			rows.push_str(&format!(
+				r#"{{"name":"f{n:05}","id":"id{n}","kind":"file"}}"#
+			));
+		}
+		let body: &'static str =
+			Box::leak(format!(r#"{{"entries":[{rows}],"more":false}}"#).into_boxed_str());
+		let door = Door::open(vec![
+			(200, r#"{"id":"hosts_id","kind":"dir"}"#),
+			(200, body),
+		]);
+		let (mut room, _dir) = room_at(&door, Duration::from_secs(5));
+		let first = Room::readdir(&mut room, HOSTS_ROOT_INO, 0).expect("a page");
+		assert_eq!(first.len(), room::PAGE, "a page, not the lot");
+		assert_eq!(first[0].name, "f00000");
+		let next = Room::readdir(&mut room, HOSTS_ROOT_INO, room::PAGE as i64).unwrap();
+		assert_eq!(next.len(), 20, "the last page is short");
+		assert_eq!(next[0].name, format!("f{:05}", room::PAGE));
+		assert!(
+			Room::readdir(&mut room, HOSTS_ROOT_INO, 10_000)
+				.unwrap()
+				.is_empty(),
+			"past the end is the end"
+		);
+		assert_eq!(room.wire_calls(), 2, "one fetch answered every page");
+	}
+
+	/// The attic's refusals, as the trait spells them: read-only, all of
+	/// it, and the badges the mount hangs on an entry.
+	#[test]
+	fn the_attic_refuses_every_write_and_wears_its_badges() {
+		let door = Door::open(vec![
+			(200, r#"{"id":"hosts_id","kind":"dir"}"#),
+			(
+				200,
+				r#"{"entries":[{"name":"note.txt","id":"n","kind":"file","size":4,"blake3":"aa"}],"more":false}"#,
+			),
+		]);
+		let (mut room, _dir) = room_at(&door, Duration::from_secs(5));
+		let rows = room.readdir(HOSTS_ROOT_INO).expect("a listing");
+		let leaf = rows[0].ino;
+		assert_eq!(room.badges(leaf), Badges {
+			id: Some("n".into()),
+			pending: false,
+			placeholder: true,
+		});
+		assert_eq!(
+			Room::create(&mut room, HOSTS_ROOT_INO, "x"),
+			Err(libc::EROFS)
+		);
+		assert_eq!(
+			Room::mkdir(&mut room, HOSTS_ROOT_INO, "x"),
+			Err(libc::EROFS)
+		);
+		assert_eq!(
+			Room::unlink(&mut room, HOSTS_ROOT_INO, "note.txt"),
+			Err(libc::EROFS)
+		);
+		assert_eq!(
+			Room::rmdir(&mut room, HOSTS_ROOT_INO, "x"),
+			Err(libc::EROFS)
+		);
+		assert_eq!(
+			Room::rename(&mut room, HOSTS_ROOT_INO, "note.txt", HOSTS_ROOT_INO, "b"),
+			Err(libc::EROFS)
+		);
+		assert_eq!(Room::truncate(&mut room, leaf, 0), Err(libc::EROFS));
+		assert_eq!(Room::write(&mut room, leaf, 0, b"x"), Err(libc::EROFS));
+		assert_eq!(Room::open(&mut room, leaf, true, true), Err(libc::EROFS));
 	}
 }

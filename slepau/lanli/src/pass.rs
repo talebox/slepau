@@ -138,6 +138,20 @@ fn group_of_map(db: &DB) -> std::collections::HashMap<B3, String> {
 pub const ROOM_MIN_SECS: u64 = 600;
 pub const ROOM_MAX_SECS: u64 = 4 * 3600;
 
+/// How many byte fetches one look or listen pass may make, as a multiple
+/// of its model budget.
+///
+/// The budgets gate **model calls**, and that is most of what a pass
+/// spends — but not all of it. A thumb that answers 415, 404 or too-big
+/// costs a round trip to kurji and a refusal row and never touches the
+/// model, so it never counted: on a fresh box where the thumbs are still
+/// rendering, one pass walked the *whole* queue, one sequential GET per
+/// image, wrote a refusal for each, and did it again an hour later when
+/// they cooled off. The queue's own order is what decides who goes first;
+/// this only decides how many, and the rest keep their place for the next
+/// sweep.
+pub const FETCH_BUDGET_FACTOR: u64 = 4;
+
 /// How long a "no picture" (415) refusal stands before the look tries
 /// again: content can't change under its hash, but what media can make a
 /// picture of does — a converter installed, a document door grown. An
@@ -1192,6 +1206,9 @@ async fn look_pass(
 	let queue: Vec<B3> = queue.into_iter().map(|(b3, _)| b3).collect();
 	let mut landed = false;
 	let mut dial = Dial::on(SMALL);
+	// Refusal-producing fetches are spend too ([`FETCH_BUDGET_FACTOR`])
+	let fetch_budget = env.look_budget.saturating_mul(FETCH_BUDGET_FACTOR);
+	let mut fetches = 0u64;
 
 	for b3 in queue {
 		let (kind, name, tagged, heard) = {
@@ -1246,6 +1263,10 @@ async fn look_pass(
 			// A read of the words the listen heard — no bytes to fetch
 			look::request_body_heard(&env.small_model, &name, &tagged, &heard)
 		} else if kind == "text" {
+			if fetches >= fetch_budget {
+				break; // the rest keep their place for the next sweep
+			}
+			fetches += 1;
 			// A read: the head of the bytes through the lease
 			let res = client
 				.get(format!("{media}/librarian/blob/{b3}"))
@@ -1308,6 +1329,10 @@ async fn look_pass(
 			});
 			look::request_body_text(&env.small_model, &name, &head)
 		} else {
+			if fetches >= fetch_budget {
+				break;
+			}
+			fetches += 1;
 			let res = client
 				.get(format!("{media}/librarian/thumb/{b3}"))
 				.query(&[("max", look::THUMB_MAX.to_string())])
@@ -1461,6 +1486,10 @@ async fn hear_pass(
 	let queue: Vec<B3> = queue.into_iter().map(|(b3, _)| b3).collect();
 	let mut landed = false;
 	let mut dial = Dial::on(TRANSCRIBER);
+	// Same discipline as the look's: an excerpt door that answers 415 or
+	// 404 costs a round trip and a refusal row, model or no model
+	let fetch_budget = env.hear_budget.saturating_mul(FETCH_BUDGET_FACTOR);
+	let mut fetches = 0u64;
 	let model = env
 		.hear_model
 		.clone()
@@ -1488,11 +1517,13 @@ async fn hear_pass(
 		}
 		let refuse = |reason: &str, stats: &mut PassStats| {
 			stats.hear_refusals += 1;
-			db.write()
-				.unwrap()
-				.remember(key.clone(), judgment::refusal(&model, reason, now));
+			write_db(db).remember(key.clone(), judgment::refusal(&model, reason, now));
 		};
 
+		if fetches >= fetch_budget {
+			break; // the rest keep their place for the next sweep
+		}
+		fetches += 1;
 		let res = client
 			.get(format!("{media}/librarian/hear/{b3}"))
 			.query(&[("secs", hear::EXCERPT_SECS.to_string())])
@@ -3874,6 +3905,48 @@ mod tests {
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(p.look_calls, 1);
 		assert!(!db.read().unwrap().get(&b3).unwrap().caption.is_empty());
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// **P13.** A thumb that isn't there yet costs a round trip and a
+	/// refusal row and no model call at all, so the look budget never saw
+	/// it: a fresh box whose thumbs are still rendering walked its whole
+	/// queue every pass, one sequential GET per image, and did it again
+	/// an hour later when the refusals cooled off. Fetches are budgeted
+	/// now — the queue's order still decides who goes first.
+	#[tokio::test]
+	async fn fetches_that_only_ever_refuse_are_budgeted_like_the_calls_are() {
+		let up = Arc::new(Upstream {
+			look_reply: RwLock::new(LOOKED.into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("look_fetch_cap");
+		let mut env = env_at(&base, &dir);
+		env.upstream = None;
+		env.look_budget = 1;
+		// Twelve pictures and not one thumb behind kurji's door yet
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		for i in 0..12u8 {
+			let b3 = format!("{i:02x}").repeat(32);
+			facts.insert(b3, fact("image", &format!("shot_{i}.jpg"), 100));
+		}
+		db.replace_facts(facts);
+		let db = Arc::new(RwLock::new(db));
+		let client = reqwest::Client::new();
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(
+			(p.look_calls, p.look_refusals),
+			(0, env.look_budget * FETCH_BUDGET_FACTOR),
+			"four fetches, four refusals, no model: {p:?}"
+		);
+		assert_eq!(
+			db.read().unwrap().judgments_len() as u64,
+			env.look_budget * FETCH_BUDGET_FACTOR,
+			"and only four rows written"
+		);
 		std::fs::remove_dir_all(&dir).ok();
 	}
 

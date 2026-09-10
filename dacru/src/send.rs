@@ -19,8 +19,7 @@
 use std::{
 	cell::Cell,
 	collections::{HashMap, HashSet},
-	fs,
-	io::{self, BufRead, Write},
+	fs, io,
 	path::Path,
 	sync::OnceLock,
 };
@@ -34,7 +33,12 @@ use client::{
 };
 use tokio::task::JoinSet;
 
-use crate::ingest::{Entry, GitFacts, Outcome, fmt_bytes, fmt_count};
+use crate::{
+	fmt, hashing,
+	ingest::{GitFacts, Outcome},
+	manifest::{self, OnBadLine, Row},
+	receipt, session,
+};
 
 /// One request's worth of blob bytes — the batch bound, and the slice the
 /// big ones cross in. `INGEST_SLICE_BYTES` shrinks it: a test seam only
@@ -69,15 +73,8 @@ pub(crate) fn in_flight() -> usize {
 }
 
 /// A media-door config: same node, no stream — these are plain POSTs.
-pub(crate) fn config(node: String) -> Config {
-	Config {
-		node,
-		stream: "/kurji/stream".into(),
-		brotli: false,
-		primary: false,
-		pocket: None,
-	}
-}
+/// One builder for it, in [`session`], where every other door's lives.
+pub(crate) fn config(node: String) -> Config { session::media_config(node) }
 
 /// What one send did — the numbers adopt's ceremony and the watcher's
 /// receipt both read.
@@ -141,8 +138,10 @@ pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
 		slice_bytes(),
 	)) {
 		Ok(stats) => {
-			if !stats.refused.is_empty() {
-				receipt_refusals(&out.receipt, &entries, &stats.refused).ok();
+			// A refusal nobody could write down is the one thing a receipt
+			// exists to prevent, so this is said out loud now
+			if let Err(err) = receipt_refusals(&out.receipt, &entries, &stats.refused) {
+				eprintln!("Couldn't write the refusals into your receipt ({err}).");
 			}
 			// The receipt converges too (docs/anchor.md §seam census): its
 			// final bytes — refusals and all — land as one immutable blob,
@@ -170,7 +169,7 @@ pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
 			} else {
 				eprintln!(
 					"Done, but your node refused {} — see the receipt: {} (run {run})",
-					fmt_count(stats.refused.len()),
+					fmt::count(stats.refused.len()),
 					out.receipt.display()
 				);
 				1
@@ -200,7 +199,7 @@ pub(crate) async fn send(
 	token: Option<&str>,
 	run: &str,
 	root: &Path,
-	entries: &[Entry],
+	entries: &[Row],
 	progress: bool,
 	gate: &SendGate,
 	slice: u64,
@@ -228,7 +227,7 @@ async fn send_with(
 	token: Option<&str>,
 	run: &str,
 	root: &Path,
-	entries: &[Entry],
+	entries: &[Row],
 	progress: bool,
 	gate: &SendGate,
 	slice: u64,
@@ -242,13 +241,7 @@ async fn send_with(
 	if progress {
 		println!("Checking what your node already has...");
 	}
-	let mut seen = HashSet::new();
-	let unique: Vec<String> = entries
-		.iter()
-		.filter_map(|e| e.blake3.as_deref())
-		.filter(|h| seen.insert(*h))
-		.map(String::from)
-		.collect();
+	let unique = manifest::unique_hashes(entries);
 	let missing: HashSet<String> = batch::have(cfg, token, Some(run), &unique)
 		.await?
 		.into_iter()
@@ -267,14 +260,14 @@ async fn send_with(
 			match already {
 				0 => println!(
 					"Sending {} files, {}...",
-					fmt_count(files),
-					fmt_bytes(bytes)
+					fmt::count(files),
+					fmt::bytes(bytes)
 				),
 				n => println!(
 					"Sending {} files, {} — {} already there...",
-					fmt_count(files),
-					fmt_bytes(bytes),
-					fmt_count(n)
+					fmt::count(files),
+					fmt::bytes(bytes),
+					fmt::count(n)
 				),
 			}
 		}
@@ -310,12 +303,12 @@ async fn send_with(
 					.unwrap_or_else(|| b.path.display().to_string());
 				println!(
 					"Sending the big ones piece by piece — {name} ({})...",
-					fmt_bytes(b.size)
+					fmt::bytes(b.size)
 				);
 			}
 			let reply = batch::send_blob_sliced(cfg, token, Some(run), b, slice, |at| {
 				if progress {
-					println!("...picking up at {}.", fmt_bytes(at));
+					println!("...picking up at {}.", fmt::bytes(at));
 				}
 			})
 			.await?;
@@ -335,25 +328,17 @@ async fn send_with(
 	}
 
 	if progress {
-		println!("Filing {} paths...", fmt_count(entries.len()));
+		println!("Filing {} paths...", fmt::count(entries.len()));
 	}
-	let tree: Vec<TreeEntry> = entries
-		.iter()
-		.map(|e| TreeEntry {
-			path: e.path.clone(),
-			kind: e.kind.clone(),
-			size: e.size,
-			mtime: e.mtime,
-			blake3: e.blake3.clone(),
-		})
-		.collect();
+	// The manifest's rows *are* the wire's tree lines ([`manifest::Row`]),
+	// so filing them costs no copy of the whole vec any more (P13)
 	let (created, _) = batch::tree(
 		cfg,
 		token,
 		Some(run),
 		&hostname(),
 		&root.to_string_lossy(),
-		&tree,
+		entries,
 	)
 	.await?;
 	stats.created = created;
@@ -363,12 +348,12 @@ async fn send_with(
 		match created {
 			0 => println!(
 				"Filed {} paths — all already there.",
-				fmt_count(entries.len())
+				fmt::count(entries.len())
 			),
 			n => println!(
 				"Filed {} paths — {} new.",
-				fmt_count(entries.len()),
-				fmt_count(n as usize)
+				fmt::count(entries.len()),
+				fmt::count(n as usize)
 			),
 		}
 	}
@@ -399,8 +384,8 @@ impl ToGo {
 		if self.say && self.files > 0 {
 			println!(
 				"{} files, {} to go...",
-				fmt_count(self.files),
-				fmt_bytes(self.bytes)
+				fmt::count(self.files),
+				fmt::bytes(self.bytes)
 			);
 		}
 	}
@@ -504,17 +489,19 @@ async fn send_batches(
 
 /// Reads the manifest back — the send trusts the file, not memory, so a
 /// resume after a kill and a fresh run walk the same road.
-pub(crate) fn entries_of(manifest: &Path) -> io::Result<Vec<Entry>> {
-	io::BufReader::new(fs::File::open(manifest)?)
-		.lines()
-		.map(|l| l.and_then(|l| serde_json::from_str::<Entry>(&l).map_err(io::Error::other)))
-		.collect()
+///
+/// The send lane's policy is [`OnBadLine::Fail`] (D6): a manifest with a
+/// torn line names a *different* tree than the one that was hashed, and
+/// filing a different tree is worse than filing none. The walkers, who can
+/// simply hash the file again, read the same manifest forgivingly.
+pub(crate) fn entries_of(at: &Path) -> io::Result<Vec<Row>> {
+	manifest::read(at, OnBadLine::Fail).map(|(rows, _)| rows)
 }
 
 /// The manifest → missing-set filter: one blob per missing hash, first
 /// path wins — two equal files are one upload, and content the node
 /// already holds stays home.
-fn to_send(entries: &[Entry], root: &Path, missing: &HashSet<String>) -> Vec<Blob> {
+fn to_send(entries: &[Row], root: &Path, missing: &HashSet<String>) -> Vec<Blob> {
 	let mut seen = HashSet::new();
 	entries
 		.iter()
@@ -530,26 +517,27 @@ fn to_send(entries: &[Entry], root: &Path, missing: &HashSet<String>) -> Vec<Blo
 
 /// Refusals join the receipt: `refused\t<path>\t<hash>\t<why>`, appended
 /// after the local half's lines — every byte that stayed behind, and why.
+///
+/// Two things it does now that it didn't (D7): the line is built in
+/// [`receipt`], so a tab in a filename can't invent a column (R23), and the
+/// file is *created* when the local half never wrote one — with the error
+/// handed back instead of swallowed at the call site.
+///
+/// A hash with several names is named by its **first** path (C5) — the one
+/// whose bytes the send actually offered.
 pub(crate) fn receipt_refusals(
-	receipt: &Path,
-	entries: &[Entry],
+	at: &Path,
+	entries: &[Row],
 	refused: &[batch::Refusal],
 ) -> io::Result<()> {
-	let rel: HashMap<&str, &str> = entries
+	let rel = manifest::path_of(entries);
+	let lines: Vec<String> = refused
 		.iter()
-		.filter_map(|e| e.blake3.as_deref().map(|h| (h, e.path.as_str())))
+		.map(|r| {
+			receipt::refused_blob(rel.get(r.hash.as_str()).unwrap_or(&"?"), &r.hash, &r.why)
+		})
 		.collect();
-	let mut w = fs::OpenOptions::new().append(true).open(receipt)?;
-	for r in refused {
-		writeln!(
-			w,
-			"refused\t{}\t{}\t{}",
-			rel.get(r.hash.as_str()).unwrap_or(&"?"),
-			r.hash,
-			r.why
-		)?;
-	}
-	Ok(())
+	receipt::append(at, &lines)
 }
 
 /// The receipt converges (`docs/anchor.md` §seam census — "Receipts are
@@ -581,10 +569,10 @@ pub(crate) async fn converge_receipt(
 		}
 	}
 	let mtime = fs::metadata(receipt)
-		.map(|md| crate::ingest::mtime_ns(&md))
+		.map(|md| hashing::mtime_ns(&md))
 		.unwrap_or(0);
 	batch::tree(cfg, token, run, &hostname(), ".receipts", &[TreeEntry {
-		path: format!("{}.txt", crate::ingest::out_key(root)),
+		path: format!("{}.txt", manifest::out_key(root)),
 		kind: "file".into(),
 		size,
 		mtime,
@@ -720,8 +708,8 @@ mod tests {
 	use super::*;
 	use crate::door::Door;
 
-	fn entry(path: &str, hash: &str, size: u64) -> Entry {
-		Entry {
+	fn entry(path: &str, hash: &str, size: u64) -> Row {
+		Row {
 			path: path.into(),
 			kind: "file".into(),
 			size,
@@ -1216,8 +1204,8 @@ mod tests {
 
 	#[test]
 	fn refusals_join_the_receipt_with_their_paths() {
-		let path =
-			std::env::temp_dir().join(format!("dacru_send_receipt_{}", std::process::id()));
+		let tmp = TmpDir::new("dacru_send", "refusals");
+		let path = tmp.join("receipt.txt");
 		fs::write(&path, "total\t0\n").unwrap();
 		let entries = vec![entry("pics/x.jpg", "aa", 3)];
 		let refused = vec![batch::Refusal {
@@ -1225,8 +1213,127 @@ mod tests {
 			why: "too weird".into(),
 		}];
 		receipt_refusals(&path, &entries, &refused).unwrap();
+		assert_eq!(
+			fs::read_to_string(&path).unwrap(),
+			"total\t0\nrefused\tpics/x.jpg\taa\ttoo weird\n"
+		);
+	}
+
+	/// D7: the local half may never have written a receipt at all (a kill
+	/// between the manifest and the receipt), and a refusal nobody can
+	/// write down is the one thing a receipt exists to prevent. So the
+	/// append creates the file, and the error — when there is one — comes
+	/// back instead of being `.ok()`'d at the call site.
+	#[test]
+	fn refusals_are_written_even_with_no_receipt_yet_and_never_swallowed() {
+		let tmp = TmpDir::new("dacru_send", "refusals_create");
+		let entries = vec![entry("pics/x.jpg", "aa", 3)];
+		let refused = vec![batch::Refusal {
+			hash: "aa".into(),
+			why: "too weird".into(),
+		}];
+		let fresh = tmp.join("receipt.txt");
+		receipt_refusals(&fresh, &entries, &refused).unwrap();
+		assert_eq!(
+			fs::read_to_string(&fresh).unwrap(),
+			"refused\tpics/x.jpg\taa\ttoo weird\n",
+			"it created the receipt rather than losing the refusal"
+		);
+		// A path that can't be a file is an error the caller gets to see
+		assert!(
+			receipt_refusals(tmp.path(), &entries, &refused).is_err(),
+			"a receipt that can't be written is not a silent success"
+		);
+		// Nothing refused, nothing to write — and no file invented for it
+		let untouched = tmp.join("nothing.txt");
+		receipt_refusals(&untouched, &entries, &[]).unwrap();
+		assert!(!untouched.exists());
+	}
+
+	/// C5: two names for the same bytes, and the refusal names the
+	/// **first** — the one whose bytes the send actually offered
+	/// ([`to_send`] keeps the first sighting too). It used to name the last,
+	/// so a receipt could point at a file the wire never touched.
+	#[test]
+	fn a_refusal_names_the_first_path_that_carries_the_bytes() {
+		let tmp = TmpDir::new("dacru_send", "first_path");
+		let path = tmp.join("receipt.txt");
+		let entries = vec![
+			entry("pics/a.jpg", "aa", 3),
+			entry("backup/pics/a.jpg", "aa", 3),
+		];
+		receipt_refusals(&path, &entries, &[batch::Refusal {
+			hash: "aa".into(),
+			why: batch::TOO_BIG.into(),
+		}])
+		.unwrap();
 		let text = fs::read_to_string(&path).unwrap();
-		fs::remove_file(&path).ok();
-		assert_eq!(text, "total\t0\nrefused\tpics/x.jpg\taa\ttoo weird\n");
+		assert!(
+			text.starts_with("refused\tpics/a.jpg\taa\t"),
+			"the first path, which is the one that was offered: {text}"
+		);
+	}
+
+	/// The receipt converges too (`docs/anchor.md` §seam census): its bytes
+	/// land as one blob and one tree entry under
+	/// `hosts/<host>/.receipts/<root-key>.txt`. Its first test — and it
+	/// pins the two things a re-run rests on: the blob is asked about
+	/// before it is sent, and the tree entry is keyed on the root, not on
+	/// the receipt's own name.
+	#[test]
+	fn the_receipt_converges_as_one_blob_and_one_tree_entry() {
+		let tmp = TmpDir::new("dacru_send", "converge");
+		let root = tmp.join("pics");
+		fs::create_dir_all(&root).unwrap();
+		let at = tmp.join("receipt.txt");
+		fs::write(&at, "total\t7\n").unwrap();
+		let hash = blake3::hash(b"total\t7\n").to_hex().to_string();
+		let door = Door::open(vec![
+			(200, leak(format!(r#"{{"missing":["{hash}"]}}"#))),
+			(200, leak(format!(r#"{{"landed":["{hash}"]}}"#))),
+			(200, r#"{"created":1,"updated":0}"#),
+		]);
+		let rt = tokio::runtime::Runtime::new().unwrap();
+		rt.block_on(converge_receipt(
+			&door.config(),
+			Some("t"),
+			Some("ingest_t1h69s_test06"),
+			&root,
+			&at,
+		))
+		.unwrap();
+		assert_eq!(door.asked(), vec![batch::HAVE, batch::BLOBS, batch::TREE]);
+
+		// The second run: the node already holds those bytes, so only the
+		// upsert goes — which is the idempotence the whole lane rests on
+		let door = Door::open(vec![
+			(200, r#"{"missing":[]}"#),
+			(200, r#"{"created":0,"updated":1}"#),
+		]);
+		rt.block_on(converge_receipt(
+			&door.config(),
+			Some("t"),
+			Some("ingest_t1h69s_test07"),
+			&root,
+			&at,
+		))
+		.unwrap();
+		assert_eq!(
+			door.asked(),
+			vec![batch::HAVE, batch::TREE],
+			"nothing re-crossed for a receipt the node already had"
+		);
+
+		// A receipt that isn't there is an error, not a silent nothing
+		assert!(
+			rt.block_on(converge_receipt(
+				&door.config(),
+				Some("t"),
+				None,
+				&root,
+				&tmp.join("gone.txt"),
+			))
+			.is_err()
+		);
 	}
 }

@@ -26,6 +26,7 @@ use std::{
 	sync::{Arc, RwLock},
 };
 
+use common::utils::LockRecover;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -176,7 +177,7 @@ impl DB {
 					medias.retain(|v| !v.ptr_eq(&weak));
 				}
 				self.owner_ids_del(owner, *id);
-				if let Some(t) = media.read().unwrap().taken {
+				if let Some(t) = media.rlock().taken {
 					self.taken_index_del(owner, *id, t.ts);
 				}
 			},
@@ -185,7 +186,7 @@ impl DB {
 				if let Some(media) = self.media.remove(id) {
 					self.owner_ids_purge(*id);
 					let (b3, taken) = {
-						let m = media.read().unwrap();
+						let m = media.rlock();
 						(m.meta.b3(), m.taken)
 					};
 					if let Some(b3) = b3 {
@@ -202,7 +203,7 @@ impl DB {
 			},
 			Op::CounterSet { id, counted } => {
 				let Some(media) = self.get(*id) else { return };
-				media.write().unwrap().counted = *counted;
+				media.wlock().counted = *counted;
 			},
 			Op::MediaPatch {
 				id,
@@ -212,7 +213,7 @@ impl DB {
 			} => {
 				let Some(media) = self.get(*id) else { return };
 				let old_taken = {
-					let mut m = media.write().unwrap();
+					let mut m = media.wlock();
 					if let Some(v) = name {
 						m.name = v.clone();
 					}
@@ -278,7 +279,7 @@ impl DB {
 		};
 		if added {
 			self.owner_ids_add(owner, id);
-			if let Some(t) = media.read().unwrap().taken {
+			if let Some(t) = media.rlock().taken {
 				self.taken_index_add(owner, id, t.ts);
 			}
 		}

@@ -1,12 +1,12 @@
 use std::{
 	collections::HashMap,
 	hash::{Hash, Hasher},
-	time::Instant,
+	time::{Duration, Instant},
 };
 
 use common::{
 	socket::{ResourceMessage, SocketMessage},
-	utils::{DbError, LockedAtomic},
+	utils::{DbError, LockRecover, LockedAtomic},
 };
 use log::info;
 use serde::{Deserialize, Serialize};
@@ -111,7 +111,7 @@ fn task_weight(db: &DB, _ref: &VersionReference, cpus: usize) -> usize {
 	let Some(media) = db.get(_ref.id) else {
 		return 1;
 	};
-	let media = media.read().unwrap();
+	let media = media.rlock();
 	let kind = media
 		.meta
 		.probe
@@ -185,7 +185,7 @@ pub async fn conversion_service(
 	// Rung by `DB::queue` on every direct enqueue (media_get's wait path,
 	// stand-in upgrades, `DB::prewarm`'s demand signal) — the producers
 	// that don't go through `task_rx`. The sleep below is only a backstop.
-	let wake = db.read().unwrap().task_wake.clone();
+	let wake = db.rlock().task_wake.clone();
 	let send_tasks = |db: &DB| {
 		tx_resource
 			.send(SocketMessage::from(("tasks", &db.tasks_len())).into())
@@ -194,7 +194,7 @@ pub async fn conversion_service(
 	loop {
 		if ready {
 			let db_handle = db.clone();
-			let mut db = db.write().unwrap();
+			let mut db = db.wlock();
 			let mut spawned = false;
 			// This loop fills the JoinSet with tasks.
 			loop {
@@ -272,7 +272,7 @@ pub async fn conversion_service(
 
 						let task;
 						{
-							let mut db = db.write().unwrap();
+							let mut db = db.wlock();
 							task = db.task_queue.iter().position(|v| v._ref == _ref).and_then(|p| db.task_queue.remove(p));
 						}
 
@@ -285,12 +285,24 @@ pub async fn conversion_service(
 						let mut stale = Vec::new();
 						if let Some(task) = &task {
 
-							let time = Instant::now() - task.started.expect("This task should have started before finishing :|");
+							// The queue stamps `started` when it spawns the task, so a
+							// finished task always has one. If the invariant ever
+							// breaks, the build still lands with an unknown build
+							// time — this runs *outside* the `catch_unwind` above,
+							// and a panic here would kill the conversion service for
+							// the life of the process (the hardening plan's R4).
+							let time = task.started.map(|s| s.elapsed()).unwrap_or_else(|| {
+								log::error!(
+									"Task {_ref} finished without a start stamp — the queue's \
+									 started-before-finished invariant broke"
+								);
+								Duration::default()
+							});
 
 							// let meta: FileMeta = (&data).into();
 							// tokio::fs::write(out_path.clone(), data).await.unwrap();
 							{
-								let db = db.read().unwrap();
+								let db = db.rlock();
 								if let Some(m) = db.get(task._ref.id) {
 									// A raw/heic's first display raster is the earliest point
 									// the in-process decoder can compute a phash at all (`docs/
@@ -301,7 +313,7 @@ pub async fn conversion_service(
 										probe::learn_phash_from_render(&m, path, meta_out);
 									}
 									// Only modify time/meta on versioninfo
-									let mut info = m.read().unwrap().versions.get(&task._ref.version).cloned().unwrap_or_default();
+									let mut info = m.rlock().versions.get(&task._ref.version).cloned().unwrap_or_default();
 									info.time = time.as_secs_f32();
 									info.meta = meta.unwrap_or_default();
 									info.error = err.clone().map(|v| format!("{v:?}"));
@@ -324,7 +336,7 @@ pub async fn conversion_service(
 						// callbacks do: anyone acting on "that build is done" —
 						// a waiter, a listing, a test — finds the disk already
 						// settled, by construction rather than by timing
-						send_tasks(&db.read().unwrap());
+						send_tasks(&db.rlock());
 						if let Some(task) = task {
 							// Notify
 							for callback in task.callbacks {
@@ -344,7 +356,7 @@ pub async fn conversion_service(
 				}
 			}
 			Some(task) = task_rx.recv() => {
-				let mut db = db.write().unwrap();
+				let mut db = db.wlock();
 				db.queue(task);
 				// The channel is a burst lane (a dir listing's thumbs): drain
 				// what's already waiting so one scan starts the whole batch
@@ -359,7 +371,7 @@ pub async fn conversion_service(
 
 	// Anyone still awaiting a build gets an answer, not a hang that stalls
 	// the graceful shutdown behind a request that can never finish
-	for task in db.write().unwrap().task_queue.iter_mut() {
+	for task in db.wlock().task_queue.iter_mut() {
 		for callback in task.callbacks.drain(..) {
 			callback.send(Err(DbError::from("Shutting down"))).ok();
 		}
@@ -390,7 +402,7 @@ mod test {
 			meta,
 			..Default::default()
 		};
-		let id = db.add(media, "alice".into()).read().unwrap().id;
+		let id = db.add(media, "alice".into()).rlock().id;
 		(db, id)
 	}
 
@@ -421,7 +433,7 @@ mod test {
 				meta: raster_meta(kind, w, h),
 				..Default::default()
 			};
-			let id = db.add(media, "alice".into()).read().unwrap().id;
+			let id = db.add(media, "alice".into()).rlock().id;
 			task_weight(&db, &VersionReference::from((id, thumb.clone())), cpus)
 		};
 		assert_eq!(
@@ -654,7 +666,7 @@ mod test {
 		image::RgbImage::new(5000, 5000)
 			.save_with_format(&original, image::ImageFormat::Png)
 			.unwrap();
-		db.write().unwrap().add(
+		db.wlock().add(
 			Media {
 				id,
 				meta: raster_meta(SourceKind::Raster, 5000, 5000),
@@ -687,8 +699,7 @@ mod test {
 		tokio::time::timeout(std::time::Duration::from_secs(10), async {
 			loop {
 				let started = db
-					.read()
-					.unwrap()
+					.rlock()
 					.task_queue
 					.iter()
 					.any(|t| t._ref == _ref && t.started.is_some());
@@ -705,7 +716,7 @@ mod test {
 		tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 		while resource_rx.try_recv().is_ok() {}
 
-		assert!(matches!(db.write().unwrap().del(id, "alice"), Ok(Some(_))));
+		assert!(matches!(db.wlock().del(id, "alice"), Ok(Some(_))));
 		let answer = tokio::time::timeout(std::time::Duration::from_secs(5), receiver)
 			.await
 			.expect("answered at once, not left hanging");
@@ -776,7 +787,7 @@ mod test {
 			"nothing converts before the sweeps are done"
 		);
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let task = db
 				.task_queue
 				.iter()

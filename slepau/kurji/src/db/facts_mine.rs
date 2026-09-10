@@ -18,6 +18,7 @@
 //! whole corpus on *each* of the fifty-three pages a snapshot pulls, and
 //! stopped answering anything at all while it did.
 
+use common::utils::LockRecover;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -151,14 +152,14 @@ impl DB {
 			self
 				.owned(owner)
 				.iter()
-				.filter(|locked| still_arriving(&locked.read().unwrap()))
+				.filter(|locked| still_arriving(&locked.rlock()))
 				.count() as u64
 		});
 		let mut rows: Vec<MineRow> = Vec::new();
 		let mut more = false;
 		for id in self.owner_ids_after(owner, after) {
 			let Some(locked) = self.get(id) else { continue };
-			let m = locked.read().unwrap();
+			let m = locked.rlock();
 			if still_arriving(&m) {
 				continue;
 			}
@@ -263,7 +264,7 @@ mod test {
 	/// A tree entry naming a record's bytes, at `hosts/<dirs…>/<name>`,
 	/// journaled by `who` with `mtime` in **nanoseconds**.
 	fn file_at(db: &mut DB, id: MediaId, dirs: &[&str], name: &str, who: &str, mtime: u64) {
-		let b3 = db.get(id).unwrap().read().unwrap().meta.b3().unwrap();
+		let b3 = db.get(id).unwrap().rlock().meta.b3().unwrap();
 		let parent = db
 			.tree_mut()
 			.ensure_path(Tree::root(), dirs.iter().copied(), who)

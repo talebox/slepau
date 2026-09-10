@@ -5,7 +5,7 @@ use std::{
 
 use common::{
 	proquint::Proquint,
-	utils::{LockedAtomic, LockedWeak},
+	utils::{LockRecover, LockedAtomic, LockedWeak},
 };
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
@@ -329,7 +329,7 @@ impl From<&LockedWeak<Media>> for MediaStats {
 		value
 			.upgrade()
 			.map(|v| {
-				let v = v.read().unwrap();
+				let v = v.rlock();
 				let versions = v.versions.values().fold(0, |a, v| a + v.meta.size);
 				let place = PlaceStats {
 					count: 1,

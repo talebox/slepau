@@ -967,7 +967,7 @@ blocks the waves):**
 | 0 | 0a | I1 server | kurji: tree/facts_mine/views(db)/def/mod/views.rs, docs/room.md | ☑ |
 | 0 | 0b | I1 client | web/apps/kurji/snapshot.* | ☑ |
 | 1 | 1a | R1-infra, R7 | common/utils, common/spine | ☑ |
-| 2 | 2a | R1-sites, R4, R6, S6, R8-comment | kurji-wide (solo) | ☐ |
+| 2 | 2a | R1-sites, R4, R6, S6, R8-comment | kurji-wide (solo) | ☑ |
 | 3 | 3a | P1 P2 P3 P4 P6 P11 P12 P13 R2 R5 R7-adopt R9 D8-core | kurji: def/mod/task/probe/version/serve/spine(db) | ☐ |
 | 3 | 3b | P3-site R3 D2-heal D8-site P15 | kurji: ends.rs | ☐ |
 | 3 | 3c | P2-page P5 P16 S8-server | kurji: socket/views/views(db) | ☐ |

@@ -15,6 +15,7 @@
 
 use std::{collections::HashMap, sync::Mutex};
 
+use common::utils::MutexRecover;
 use image::ImageFormat;
 use lazy_static::lazy_static;
 use log::info;
@@ -44,10 +45,13 @@ lazy_static! {
 		info!("Converters found: {}.", found.join(", "));
 		found
 	};
-	/// `MEDIA_HW_ENCODE=0` (or `off`/`false`) keeps every encode on the CPU;
-	/// anything else lets the capability probe decide.
+	/// `KURJI_MEDIA_HW_ENCODE=0` (or `off`/`false`) keeps every encode on
+	/// the CPU; anything else lets the capability probe decide. Read
+	/// through `crate::var` like every other knob, so the `KURJI_` prefix
+	/// works and the bare name stays the documented fallback
+	/// ([`common::conf::Conf::var`]'s rule).
 	static ref HW_ENABLED: bool = !matches!(
-		std::env::var("MEDIA_HW_ENCODE").unwrap_or_default().as_str(),
+		crate::var("MEDIA_HW_ENCODE").unwrap_or_default().as_str(),
 		"0" | "off" | "false"
 	);
 	/// One probe per codec family, memoized: hardware doesn't appear mid-process.
@@ -296,8 +300,7 @@ pub fn video_encoder(family: &str) -> Encoder {
 		return Encoder::sw(family);
 	}
 	CHOSEN
-		.lock()
-		.unwrap()
+		.mlock()
 		.entry(family.to_string())
 		.or_insert_with(|| probe_hw(family).unwrap_or_else(|| Encoder::sw(family)))
 		.clone()

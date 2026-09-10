@@ -161,18 +161,29 @@ impl Tree {
 	/// savefile skips.
 	pub fn is_empty(&self) -> bool { self.children.is_empty() }
 
-	fn new_id(&self) -> EntryId {
-		let mut i = 0;
-		loop {
+	/// A free [`EntryId`]. Refuses rather than panics: this runs under the
+	/// db's write guard, and a panic there poisons the lock for every door
+	/// (see the hardening plan's R1).
+	fn new_id(&self) -> Result<EntryId, String> {
+		for _ in 0..12 {
 			let id = EntryId::default();
 			if id != Self::root() && !self.entries.contains_key(&id) {
-				return id;
+				return Ok(id);
 			}
-			if i > 10 {
-				panic!("EntryId clashing too much");
-			}
-			i += 1;
 		}
+		log::error!("tree: new_id found no free id in 12 tries — the id space is crowded");
+		Err("Couldn't file that one — try again.".into())
+	}
+
+	/// The entry a slot points at. A miss means `children` and `entries`
+	/// disagree, which the tree's own writes never do — so it is logged as
+	/// the invariant break it is, and refused instead of panicking under
+	/// the write guard.
+	fn entry_mut(&mut self, id: EntryId) -> Result<&mut Entry, String> {
+		self.entries.get_mut(&id).ok_or_else(|| {
+			log::error!("tree: slot names entry {id}, which isn't in the tree");
+			String::from("Couldn't file that one — try again.")
+		})
 	}
 
 	/// One point lookup.
@@ -331,7 +342,7 @@ impl Tree {
 			return Err("That folder isn't in the tree anymore.".into());
 		}
 		if let Some(id) = self.lookup(parent, name) {
-			let entry = self.entries.get_mut(&id).unwrap();
+			let entry = self.entry_mut(id)?;
 			if entry.kind == EntryKind::Dir && entry.blob.is_none() {
 				// Already what it should be — nothing to write, nothing to log
 				return Ok(id);
@@ -349,7 +360,7 @@ impl Tree {
 			self.dirt.push(dirt);
 			return Ok(id);
 		}
-		let id = self.new_id();
+		let id = self.new_id()?;
 		let entry = Entry {
 			id,
 			kind: EntryKind::Dir,
@@ -398,7 +409,7 @@ impl Tree {
 			return Err("That folder isn't in the tree anymore.".into());
 		}
 		if let Some(id) = self.lookup(parent, name) {
-			let entry = self.entries.get_mut(&id).unwrap();
+			let entry = self.entry_mut(id)?;
 			if entry.kind == stat.kind
 				&& entry.blob == stat.blob
 				&& entry.size == stat.size
@@ -426,7 +437,7 @@ impl Tree {
 			self.dirt.push(dirt);
 			return Ok((id, false));
 		}
-		let id = self.new_id();
+		let id = self.new_id()?;
 		let entry = Entry {
 			id,
 			kind: stat.kind,
@@ -470,7 +481,7 @@ impl Tree {
 		if self.lookup(parent, name).is_some() {
 			return Err(format!("'{name}' is already there."));
 		}
-		let id = self.new_id();
+		let id = self.new_id()?;
 		let entry = Entry {
 			id,
 			kind: EntryKind::Dir,
@@ -509,7 +520,7 @@ impl Tree {
 		if self.lookup(parent, name).is_some() {
 			return Err(format!("'{name}' is already there."));
 		}
-		let id = self.new_id();
+		let id = self.new_id()?;
 		let entry = Entry {
 			id,
 			kind: stat.kind,
@@ -589,12 +600,15 @@ impl Tree {
 		if self.has_children(id) {
 			return Err("That folder still has things in it.".into());
 		}
+		// The entry comes off first: a slot with no entry is an invariant
+		// break, and refusing before any of the indexes move leaves the tree
+		// exactly as it was.
+		let entry = self.entries.remove(&id).ok_or_else(|| {
+			log::error!("tree: slot names entry {id}, which isn't in the tree");
+			String::from("Couldn't remove that one — try again.")
+		})?;
 		self.children.remove(&(parent, name.clone()));
 		self.slots.remove(&id);
-		let entry = self
-			.entries
-			.remove(&id)
-			.expect("a slot always has its entry");
 		self.unindex_blob(id, Self::blob_key(&entry));
 		// The entry rides the journal row whole, so `restore` (the undo) can
 		// re-link it without guessing

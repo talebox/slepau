@@ -10,7 +10,10 @@ use axum::{
 	http::{HeaderMap, StatusCode},
 	response::{IntoResponse, Response},
 };
-use common::{socket::ResourceSender, utils::LockedAtomic};
+use common::{
+	socket::ResourceSender,
+	utils::{LockRecover, LockedAtomic},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::db::{
@@ -53,7 +56,7 @@ pub async fn views_list(
 	if let Some(r) = login_required(&user) {
 		return Err(r);
 	}
-	Ok(Json(db.write().unwrap().views_of(&user.user)))
+	Ok(Json(db.wlock().views_of(&user.user)))
 }
 
 /// A page of a view's own resolved ids is cheap here because the count
@@ -134,8 +137,7 @@ pub async fn views_get(
 	// anything: the meaning half is resolved over the network, and no DB
 	// lock may be held across that (the blind hunt's first red).
 	let view = db
-		.read()
-		.unwrap()
+		.rlock()
 		.get_view(id, &user.user)
 		.ok_or_else(|| not_found("No view like that — it may have been deleted.".into()))?;
 	if !query.wants_count() {
@@ -151,8 +153,7 @@ pub async fn views_get(
 	let resolved = match &meaning {
 		Err(_) => None,
 		Ok(answers) => db
-			.read()
-			.unwrap()
+			.rlock()
 			.resolve_view(&user.user, &view, &answered(answers))
 			.ok(),
 	};
@@ -214,7 +215,7 @@ pub async fn views_post(
 	}
 	let name = clean_name(&body.name)?;
 	let view = {
-		let mut db = db.write().unwrap();
+		let mut db = db.wlock();
 		// First, so a person whose very first act is building a view of
 		// their own still meets the worked examples: `ensure_starters`
 		// bails the moment they hold any view at all, and this door used
@@ -262,8 +263,7 @@ pub async fn views_patch(
 		None => None,
 	};
 	let view = db
-		.write()
-		.unwrap()
+		.wlock()
 		.edit_view(
 			id,
 			&user.user,
@@ -291,10 +291,7 @@ pub async fn views_delete(
 	if let Some(r) = login_required(&user) {
 		return Err(r);
 	}
-	db.write()
-		.unwrap()
-		.delete_view(id, &user.user)
-		.map_err(not_found)?;
+	db.wlock().delete_view(id, &user.user).map_err(not_found)?;
 	tx_resource
 		.send(("views", [user.user.clone()].into()).into())
 		.ok();
@@ -362,8 +359,7 @@ pub async fn views_fence(
 	// used to make it underneath `db.write()` blocked every other writer
 	// on the box for as long as lanli took to answer.
 	let plans = db
-		.read()
-		.unwrap()
+		.rlock()
 		.fence_plan(&user.user, id, &body.in_)
 		.map_err(not_found)?;
 	let mut result = FenceInResult::default();
@@ -387,8 +383,7 @@ pub async fn views_fence(
 		}
 	}
 	let view = db
-		.write()
-		.unwrap()
+		.wlock()
 		.fence_commit(
 			&user.user,
 			id,
@@ -426,8 +421,7 @@ pub async fn views_edge(
 		return Err(r);
 	}
 	let view = db
-		.read()
-		.unwrap()
+		.rlock()
 		.get_view(id, &user.user)
 		.ok_or_else(|| not_found("No view like that — it may have been deleted.".into()))?;
 	let token = auth_cookie(&headers).unwrap_or_default();
@@ -436,8 +430,7 @@ pub async fn views_edge(
 	let edge = match lanli_resolve(&token, &meaning_of_edge(&view.membership)).await {
 		Err(_) => Default::default(),
 		Ok(answers) => db
-			.read()
-			.unwrap()
+			.rlock()
 			.view_edge(&user.user, &view, &answered(&answers))
 			.unwrap_or_default(),
 	};
@@ -473,9 +466,8 @@ const MAX_CANDIDATES: usize = 256;
 ///
 /// It **reads and never writes** — the builder it replaces PATCHed the
 /// real view once per candidate, eight spine writes to read seven counts,
-/// which is why a rail of sixty chips was never going to work. Per-IP
-/// rate limits are real (`common::utils::rate_limit`), so this is one
-/// request for a whole rail and the client debounces.
+/// which is why a rail of sixty chips was never going to work. One
+/// request for a whole rail, and the client debounces.
 ///
 /// **`ids_for` is the half a chip needs to paint** (`docs/kurji.md`,
 /// item 6's other end): *a strip is a lens before it's a filter* — hover
@@ -498,12 +490,12 @@ const MAX_CANDIDATES: usize = 256;
 /// [`crate::db::views::MAX_CANDIDATE_IDS`] with `more: true` when it
 /// cuts.
 ///
-/// **The client debounces.** Per-IP rate limits are real
-/// (`common::utils::rate_limit`: one request per 2 s, burst 5), and a
-/// hover fires far faster than that. The rail already debounces at
-/// 400 ms; a hover should ride the same beat — settle first, then ask
-/// once, and remember the answer, because the membership doesn't change
-/// while a pointer moves along a rail.
+/// **The client debounces.** Nothing here throttles a caller — kurji has
+/// no per-IP rate limit — and a hover fires far faster than a corpus walk
+/// wants to be asked. The rail already debounces at 400 ms; a hover
+/// should ride the same beat — settle first, then ask once, and remember
+/// the answer, because the membership doesn't change while a pointer
+/// moves along a rail.
 ///
 /// See [`DB::view_counts`] for the scoping rule and the honesty rules;
 /// `null` anywhere in the answer means "I couldn't ask", never "nothing".
@@ -551,7 +543,7 @@ pub async fn views_counts(
 		Ok(answers) => answered(answers)(asked),
 		Err(why) => Err(why.clone()),
 	};
-	let counts = db.read().unwrap().view_counts(
+	let counts = db.rlock().view_counts(
 		&user.user,
 		&body.membership,
 		&body.candidates,
@@ -589,7 +581,7 @@ pub async fn facts_mine(
 		return Err(r);
 	}
 	let limit = query.limit.unwrap_or(MAX_PAGE);
-	Ok(Json(db.read().unwrap().facts_mine_page(
+	Ok(Json(db.rlock().facts_mine_page(
 		&user.user,
 		query.after,
 		limit,
@@ -614,7 +606,7 @@ pub async fn facts_places(
 		return Err(r);
 	}
 	let limit = query.limit.unwrap_or(MAX_PAGE);
-	Ok(Json(db.read().unwrap().facts_places_page(
+	Ok(Json(db.rlock().facts_places_page(
 		&user.user,
 		query.after,
 		limit,
@@ -720,7 +712,7 @@ mod tests {
 	#[tokio::test]
 	async fn create_then_get_answers_the_view_and_its_count() {
 		let db = test_db();
-		db.write().unwrap().add(
+		db.wlock().add(
 			crate::db::Media {
 				id: 1u64.into(),
 				meta: crate::db::meta::FileMeta::from(&vec![1u8]),
@@ -776,7 +768,7 @@ mod tests {
 	async fn views_get_pages_members_with_after() {
 		let db = test_db();
 		for id in [1u64, 2, 3] {
-			db.write().unwrap().add(
+			db.wlock().add(
 				crate::db::Media {
 					id: id.into(),
 					meta: crate::db::meta::FileMeta::from(&vec![id as u8]),
@@ -785,7 +777,7 @@ mod tests {
 				"john".into(),
 			);
 		}
-		let view = db.write().unwrap().create_view(
+		let view = db.wlock().create_view(
 			"john".into(),
 			"everything".into(),
 			Membership::default(),
@@ -842,7 +834,7 @@ mod tests {
 	#[tokio::test]
 	async fn views_get_members_are_honestly_absent_when_meaning_cant_resolve() {
 		let db = test_db();
-		let view = db.write().unwrap().create_view(
+		let view = db.wlock().create_view(
 			"john".into(),
 			"wedding".into(),
 			Membership {
@@ -875,7 +867,7 @@ mod tests {
 	#[tokio::test]
 	async fn count_zero_skips_the_resolve_and_leaves_the_fields_out() {
 		let db = test_db();
-		db.write().unwrap().add(
+		db.wlock().add(
 			crate::db::Media {
 				id: 1u64.into(),
 				meta: crate::db::meta::FileMeta::from(&vec![1u8]),
@@ -883,7 +875,7 @@ mod tests {
 			},
 			"john".into(),
 		);
-		let view = db.write().unwrap().create_view(
+		let view = db.wlock().create_view(
 			"john".into(),
 			"everything".into(),
 			Membership::default(),
@@ -953,7 +945,7 @@ mod tests {
 		let db = test_db();
 		let tx = resource_tx();
 		let mut rx = tx.subscribe();
-		let view = db.write().unwrap().create_view(
+		let view = db.wlock().create_view(
 			"john".into(),
 			"mine".into(),
 			Membership::default(),
@@ -1018,7 +1010,7 @@ mod tests {
 		let tx = resource_tx();
 		let mut rx = tx.subscribe();
 		let media_id: MediaId = 1u64.into();
-		db.write().unwrap().add(
+		db.wlock().add(
 			crate::db::Media {
 				id: media_id,
 				meta: crate::db::meta::FileMeta::from(&vec![1u8]),
@@ -1026,7 +1018,7 @@ mod tests {
 			},
 			"john".into(),
 		);
-		let view = db.write().unwrap().create_view(
+		let view = db.wlock().create_view(
 			"john".into(),
 			"mine".into(),
 			Membership::default(),
@@ -1063,7 +1055,7 @@ mod tests {
 		let db = test_db();
 		let tx = resource_tx();
 		let media_id: MediaId = 1u64.into();
-		db.write().unwrap().add(
+		db.wlock().add(
 			crate::db::Media {
 				id: media_id,
 				meta: crate::db::meta::FileMeta::from(&vec![1u8]),
@@ -1071,7 +1063,7 @@ mod tests {
 			},
 			"john".into(),
 		);
-		let view = db.write().unwrap().create_view(
+		let view = db.wlock().create_view(
 			"john".into(),
 			"mine".into(),
 			Membership::default(),
@@ -1146,7 +1138,7 @@ mod tests {
 		let db = test_db();
 		let tx = resource_tx();
 		let mut rx = tx.subscribe();
-		let view = db.write().unwrap().create_view(
+		let view = db.wlock().create_view(
 			"john".into(),
 			"mine".into(),
 			Membership::default(),
@@ -1175,7 +1167,7 @@ mod tests {
 		.unwrap_err();
 		assert!(rx.try_recv().is_err(), "a refused edit/delete pings nobody");
 		assert_eq!(err.status(), StatusCode::NOT_FOUND);
-		assert!(db.read().unwrap().get_view(view.id, "john").is_some());
+		assert!(db.rlock().get_view(view.id, "john").is_some());
 	}
 
 	/// `POST /kurji/views/counts` — one request, a whole rail. The chip
@@ -1196,14 +1188,14 @@ mod tests {
 				..Default::default()
 			};
 			m.meta._type = mime.into();
-			db.write().unwrap().add(m, "john".into());
+			db.wlock().add(m, "john".into());
 		};
 		add(1, "a.jpg", "image/jpeg");
 		add(2, "b.jpg", "image/jpeg");
 		add(3, "c.pdf", "application/pdf");
 		add(4, "d.rs", "");
 
-		let before = db.write().unwrap().views_of("john").len();
+		let before = db.wlock().views_of("john").len();
 		let body = serde_json::json!({
 			"membership": {"all_of": [{"type": "kind", "value": "image"}]},
 			"candidates": [
@@ -1248,7 +1240,7 @@ mod tests {
 			"nobody asked for the strip: absent, not null"
 		);
 		assert_eq!(
-			db.write().unwrap().views_of("john").len(),
+			db.wlock().views_of("john").len(),
 			before,
 			"the counts door writes nothing — not even a view"
 		);
@@ -1270,15 +1262,11 @@ mod tests {
 			m.meta._type = mime.into();
 			m
 		};
-		db.write()
-			.unwrap()
-			.add(img(1, "a.jpg", "image/jpeg"), "john".into());
+		db.wlock().add(img(1, "a.jpg", "image/jpeg"), "john".into());
 		let pdf = db
-			.write()
-			.unwrap()
+			.wlock()
 			.add(img(2, "b.pdf", "application/pdf"), "john".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 
 		let body = json!({
@@ -1379,7 +1367,7 @@ mod tests {
 		use crate::db::tree::{EntryKind, Stat, Tree};
 		let db = test_db();
 		{
-			let mut db = db.write().unwrap();
+			let mut db = db.wlock();
 			db.add(
 				crate::db::Media {
 					id: 1u64.into(),
@@ -1410,14 +1398,7 @@ mod tests {
 				"bob".into(),
 			);
 			// The ingest's spot in the tree: 7 s, in the entry's nanoseconds.
-			let b3 = db
-				.get(2u64.into())
-				.unwrap()
-				.read()
-				.unwrap()
-				.meta
-				.b3()
-				.unwrap();
+			let b3 = db.get(2u64.into()).unwrap().rlock().meta.b3().unwrap();
 			let dir = db
 				.tree_mut()
 				.ensure_path(Tree::root(), ["hosts", "laptop", "notes"], "john")
@@ -1528,7 +1509,7 @@ mod tests {
 	async fn a_record_still_crossing_sits_out_and_is_counted() {
 		let db = snapshot_db();
 		{
-			let mut w = db.write().unwrap();
+			let mut w = db.wlock();
 			for id in [4u64, 5u64] {
 				w.add(
 					crate::db::Media {
@@ -1584,8 +1565,7 @@ mod tests {
 
 		// The tree leg lands and names one: it joins on the next ask, and
 		// the count comes down with it.
-		db.write()
-			.unwrap()
+		db.wlock()
 			.patch_with(4u64.into(), Some("landed.txt".into()), None, None, false)
 			.unwrap();
 		let v = ask(None, None).await;

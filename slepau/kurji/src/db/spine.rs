@@ -589,7 +589,7 @@ pub fn adopt(db: &mut DB, spine: Spine) {
 mod test {
 	use std::{collections::BTreeSet, time::Instant};
 
-	use common::utils::get_secs;
+	use common::utils::{LockRecover, get_secs};
 	use kurji::test_env::{self, TmpDir};
 	use serde_json::Value;
 
@@ -687,10 +687,7 @@ mod test {
 		drop(db);
 
 		let db = load(spine_at(&dir));
-		let dated: Vec<MediaId> = db
-			.dated_desc("john", None)
-			.map(|m| m.read().unwrap().id)
-			.collect();
+		let dated: Vec<MediaId> = db.dated_desc("john", None).map(|m| m.rlock().id).collect();
 		assert_eq!(
 			dated,
 			vec![3u64.into(), 2u64.into(), 1u64.into()],
@@ -944,14 +941,12 @@ mod test {
 		let mut old = DB::default();
 		let a = old
 			.add(test_media(1, &vec![1u8, 2, 3]), "alice".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		old.add_owner(a, "bob".into());
 		let b = old
 			.add(test_media(2, &vec![4u8, 5]), "bob".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		old.put_on_the_counter(b, false).unwrap();
 		old.set_claims(claim("babab_dabab"), [a].into());
@@ -996,17 +991,13 @@ mod test {
 		assert_eq!(db.get_all("bob").len(), 1, "the kept record stays hidden");
 		assert_eq!(db.referenced_by(a), vec![claim("babab_dabab")]);
 		let hash = FileMeta::from(&vec![1u8, 2, 3]).b3().unwrap();
-		assert_eq!(db.get_by_hash(&hash).unwrap().read().unwrap().id, a);
+		assert_eq!(db.get_by_hash(&hash).unwrap().rlock().id, a);
 		assert_eq!(db.tree().lookup(dir_id, "a.txt"), Some(file_id));
 		assert_eq!(db.tree().stat(file_id).unwrap().mtime, 7);
 
 		// …and a mutation after the load writes through like any other
 		let mut db = db;
-		let c = db
-			.add(test_media(3, &vec![9u8]), "carol".into())
-			.read()
-			.unwrap()
-			.id;
+		let c = db.add(test_media(3, &vec![9u8]), "carol".into()).rlock().id;
 		db.persist_barrier();
 		let again = canonical(&db);
 		drop(db);
@@ -1028,8 +1019,7 @@ mod test {
 		// One of everything the log records
 		let a = db
 			.add(test_media(1, &vec![1u8, 2, 3]), "alice".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		db.add_owner(a, "bob".into());
 		db.patch(a, Some("sunset.jpg".into()), Some(true), None)
@@ -1041,18 +1031,12 @@ mod test {
 		db.patch(a, Some("IMG-20190712-WA0001.jpg".into()), None, Some(None))
 			.unwrap();
 		assert_eq!(
-			db.get(a)
-				.unwrap()
-				.read()
-				.unwrap()
-				.taken
-				.map(|t| t.confidence),
+			db.get(a).unwrap().rlock().taken.map(|t| t.confidence),
 			Some(Confidence::Name)
 		);
 		let b = db
 			.add(test_media(2, &vec![4u8, 5]), "bob".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		db.put_on_the_counter(b, false).unwrap();
 		let base = db
@@ -1084,8 +1068,7 @@ mod test {
 		// orphan's removal is its own journal entry
 		let c = db
 			.add(test_media(3, &vec![7u8, 8]), "carol".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		db.set_claims(claim("kobab_kobab"), [c].into());
 		assert!(matches!(db.del(c, "carol"), Ok(None)));

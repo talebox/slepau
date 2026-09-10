@@ -24,6 +24,7 @@ use common::{
 	init::backup::spine_backup_service,
 	node::Slepau,
 	socket::{ResourceMessage, SocketOpts},
+	utils::LockRecover,
 };
 use hyper::StatusCode;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -107,18 +108,18 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				// before the fence existed folds into "added by hand" now,
 				// additively and idempotently, so an old box's view-based
 				// renderers agree with its gallery from this boot on
-				scan_db.write().unwrap().migrate_hand_promotions();
+				scan_db.wlock().migrate_hand_promotions();
 				// The rolling window's migration (`docs/kurji.md`, item 1):
 				// a "recent arrivals" starter frozen at `now - 30 days` on
 				// the day it was minted starts rolling. Starters only — a
 				// person's own absolute range is their question
-				scan_db.write().unwrap().migrate_rolling_starters();
-				db::def::cache_sweep(&scan_db.read().unwrap(), since);
+				scan_db.wlock().migrate_rolling_starters();
+				db::def::cache_sweep(&scan_db.rlock(), since);
 				// The blob store's half (MEDIA-4): blobs no record holds are
 				// counted, and collected past the history window
-				db::def::orphan_sweep(&scan_db.read().unwrap(), since);
+				db::def::orphan_sweep(&scan_db.rlock(), since);
 				// The op-log keeps its window (MEDIA_HISTORY_WINDOW_SECS)
-				scan_db.read().unwrap().trim_oplog();
+				scan_db.rlock().trim_oplog();
 			})
 			.await
 			.ok();
@@ -203,7 +204,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// RPO is the debounce, not a 2-hour timer. No plaintext dumps — the
 	// spine is write-through, so there is nothing to save on a timer
 	// anymore (`talebox spine kurji export` is the break-glass).
-	let spine = db.read().unwrap().spine().expect("boot attached the spine");
+	let spine = db.rlock().spine().expect("boot attached the spine");
 	let backup = tokio::spawn(spine_backup_service(
 		conf,
 		cache.clone(),
@@ -220,8 +221,8 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 			// already committed to the spine — one durable barrier makes
 			// the batch lane's tail crash-proof too. The seal loop cuts
 			// its free checkpoint and seals last.
-			db.read().unwrap().persist_barrier();
-			cache.read().unwrap().save(conf);
+			db.rlock().persist_barrier();
+			cache.rlock().save(conf);
 		}),
 	)
 	.await

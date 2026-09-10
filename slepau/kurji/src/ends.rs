@@ -12,7 +12,7 @@ use axum_extra::{TypedHeader, headers};
 use common::{
 	client_ip::ClientIp,
 	socket::ResourceSender,
-	utils::{DbError, LockedAtomic},
+	utils::{DbError, LockRecover, LockedAtomic},
 	vreji::{log_actor, log_actor_id, log_actor_id_bytes},
 };
 use futures::{future::join_all, join};
@@ -65,7 +65,7 @@ pub async fn media_get(
 	// referrer (a shared note) claims: `DB::public_readable`. 404 and not
 	// 403: whether an id exists is itself the owner's business.
 	let is_guest = user_claims.user == "public";
-	if is_guest && !db.read().unwrap().public_readable(id) {
+	if is_guest && !db.rlock().public_readable(id) {
 		return Err(
 			(
 				StatusCode::NOT_FOUND,
@@ -97,7 +97,7 @@ pub async fn media_get(
 
 	if wants_raw {
 		// Return original path
-		path = db.read().unwrap().original_path(id);
+		path = db.rlock().original_path(id);
 	} else if is_guest {
 		// Originals + already built artifacts, and no planner work — the
 		// whole rule, and the reason it's one call: see
@@ -105,8 +105,7 @@ pub async fn media_get(
 		// transform gate below, which only ever mattered because the public
 		// path used to be able to queue at all.
 		let resolved = db
-			.read()
-			.unwrap()
+			.rlock()
 			.public_version_path(id, &(&version).into())
 			.map_err(version_error)?;
 		path = resolved.0;
@@ -115,7 +114,7 @@ pub async fn media_get(
 		// If default_version path exists, return that path,
 		// or schedule a default_version task and return a stand-in rung
 		// (falling back to the original) while it builds
-		let resolved = db.write().unwrap().default_version_path(id);
+		let resolved = db.wlock().default_version_path(id);
 		path = resolved.0;
 		is_final = resolved.1;
 		upgrade_eta = resolved.2;
@@ -123,7 +122,7 @@ pub async fn media_get(
 		// Wait for task, someone wants something specific
 		let _ref: VersionReference = (id, (&version).into()).into();
 		// Note: bound first so the read guard drops before any await
-		let resolved = db.read().unwrap().version_path(_ref);
+		let resolved = db.rlock().version_path(_ref);
 		match resolved {
 			VersionPath::Ready(_path) => path = _path,
 			VersionPath::Failed(e) => return Err(version_error(e)),
@@ -136,7 +135,7 @@ pub async fn media_get(
 				// because the owner built the artifact by previewing it. Versions our
 				// own policy pre-warms (the `ss=1` poster) are exempt: that's our
 				// request, not the caller's.
-				let ours = db.read().unwrap().wants(id, &_ref.version);
+				let ours = db.rlock().wants(id, &_ref.version);
 				if user_claims.user == "public" && version.has_transform() && !ours {
 					return Err(
 						(
@@ -151,10 +150,10 @@ pub async fn media_get(
 				// or a web-safe original — serve it *now* as a stand-in and queue
 				// the real build behind it. Only a genuinely cold item still gets
 				// the 202-or-wait dance below.
-				let standin = db.read().unwrap().standin_path(&_ref);
-				let eta = db.read().unwrap().build_eta(id, &_ref.version);
+				let standin = db.rlock().standin_path(&_ref);
+				let eta = db.rlock().build_eta(id, &_ref.version);
 				if let Some(standin) = standin {
-					db.write().unwrap().queue((10, _ref).into());
+					db.wlock().queue((10, _ref).into());
 					path = standin;
 					is_final = false;
 					upgrade_eta = Some(eta);
@@ -162,12 +161,12 @@ pub async fn media_get(
 					// A cold build of a long video takes minutes. Holding the connection
 					// toward the route's 600s timeout risks spending all of it and *still*
 					// answering an error; queue the work and say when to come back instead.
-					db.write().unwrap().queue((10, _ref).into());
+					db.wlock().queue((10, _ref).into());
 					return Err(building_response(eta));
 				} else {
 					let (sender, receiver) = tokio::sync::oneshot::channel();
 					let task = Task::from((10, _ref.clone(), sender));
-					db.write().unwrap().queue(task);
+					db.wlock().queue(task);
 					// Answered one way or another: the build's result, the
 					// sentence a delete mid-build leaves (`DB::purge_tasks`,
 					// MEDIA-5), or a loop that went away
@@ -188,7 +187,7 @@ pub async fn media_get(
 								.into_response(),
 							e => e.into_response(),
 						})?;
-					path = match db.read().unwrap().version_path(_ref) {
+					path = match db.rlock().version_path(_ref) {
 						VersionPath::Ready(_path) => _path,
 						_ => {
 							return Err(
@@ -540,7 +539,7 @@ async fn remove_media_files(
 	// are one step (MEDIA-1b) — `DB::release_blob`. A record from before
 	// the store has a flat file of its own, nobody's to share.
 	let original = match media.meta.b3() {
-		Some(b3) => db.read().unwrap().release_blob(&b3),
+		Some(b3) => db.rlock().release_blob(&b3),
 		None => std::fs::remove_file(media.original_path())
 			.map(|_| true)
 			.map_err(|_| DbError::from("File not found")),
@@ -557,7 +556,7 @@ pub async fn media_delete(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(tx_resource): Extension<ResourceSender>,
 ) -> Result<impl IntoResponse, DbError> {
-	let deleted = db.write().unwrap().del(id, &user_claims.user)?;
+	let deleted = db.wlock().del(id, &user_claims.user)?;
 	// The row is durable already; this wakes the debounced seal
 	crate::serve::conf().notify_saved();
 
@@ -573,7 +572,7 @@ pub async fn media_delete(
 		// album) — so only our ownership was removed and the bytes stay.
 		None => {
 			let (media, referenced_by) = {
-				let db = db.read().unwrap();
+				let db = db.rlock();
 				let media = db.get(id).map(Media::from).ok_or(DbError::NotFound)?;
 				(media, db.referenced_by(id))
 			};
@@ -593,7 +592,7 @@ pub async fn media_delete(
 			// the bytes did
 			let unfiled = match media.meta.b3() {
 				Some(b3) if bytes_gone => {
-					let mut db = db.write().unwrap();
+					let mut db = db.wlock();
 					let paths = db.unfile(&b3);
 					if !paths.is_empty() {
 						db.flush_tree(&user_claims.user);
@@ -622,7 +621,7 @@ pub async fn media_refs(
 	Extension(user_claims): Extension<UserClaims>,
 	Extension(db): Extension<LockedAtomic<DB>>,
 ) -> Result<impl IntoResponse, DbError> {
-	let db = db.read().unwrap();
+	let db = db.rlock();
 	db.get(id).ok_or(DbError::NotFound)?;
 	if !db.is_owner(id, &user_claims.user) {
 		return Err(DbError::AuthError);
@@ -660,7 +659,7 @@ pub async fn media_refs_batch(
 				.into_response(),
 		);
 	}
-	let db = db.read().unwrap();
+	let db = db.rlock();
 	let mut out = serde_json::Map::new();
 	for id in body.ids {
 		if !db.is_owner(id, &user_claims.user) {
@@ -686,7 +685,7 @@ pub async fn breakdown(
 		return Err(DbError::AuthError);
 	}
 	log_actor("media_breakdown", ip.0, &user_claims.user);
-	Ok(Json(db.read().unwrap().breakdown()))
+	Ok(Json(db.rlock().breakdown()))
 }
 
 /// One referrer's statement, from [`crate::db::DB::reconcile_claims`]'s
@@ -722,15 +721,12 @@ pub async fn claims_post(
 	}
 
 	let named: std::collections::BTreeSet<String> = body.refs.keys().cloned().collect();
-	let removed = db
-		.write()
-		.unwrap()
-		.reconcile_claims(&service, body.refs, body.full);
+	let removed = db.wlock().reconcile_claims(&service, body.refs, body.full);
 	// The grants ride the same statement: authoritative under `full`
 	// (absent = none are public), incremental otherwise — and an
 	// incremental call that says nothing about `public` changes nothing.
 	if body.full || body.public.is_some() {
-		db.write().unwrap().reconcile_public(
+		db.wlock().reconcile_public(
 			&service,
 			&named,
 			body.public.unwrap_or_default(),
@@ -740,7 +736,7 @@ pub async fn claims_post(
 	}
 	// A reconcile is many statements on the batch lane — one fsync here,
 	// and a nudge so the debounced seal follows in seconds
-	db.read().unwrap().persist_barrier();
+	db.rlock().persist_barrier();
 	crate::serve::conf().notify_saved();
 
 	// Records whose last reason to exist was a claim that just went: the
@@ -826,7 +822,7 @@ pub async fn media_patch(
 		}
 	}
 	{
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		db.get(id).ok_or(DbError::NotFound.into_response())?;
 		if !db.is_owner(id, &user_claims.user) {
 			return Err(DbError::AuthError.into_response());
@@ -853,8 +849,7 @@ pub async fn media_patch(
 		.counted
 		.or(media_patch.tier.map(|kind| kind == TierKind::Curated));
 	if let Some(counted) = counted {
-		db.write()
-			.unwrap()
+		db.wlock()
 			.put_on_the_counter(id, counted)
 			.map_err(IntoResponse::into_response)?;
 	}
@@ -862,8 +857,7 @@ pub async fn media_patch(
 	// The fields themselves live in `DB::patch` (M0b), so the change, its
 	// row and its journal entry are one motion — the wall included
 	let media = db
-		.write()
-		.unwrap()
+		.wlock()
 		.patch(
 			id,
 			media_patch.name.map(|v| sanitize_filename(&v)),
@@ -976,7 +970,7 @@ pub async fn media_post(
 		.and_then(filename_from_disposition)
 		.map(|n| sanitize_filename(&n))
 		.unwrap_or_default();
-	let legacy_row = db.read().unwrap().allow_public_post;
+	let legacy_row = db.rlock().allow_public_post;
 	if user_claims.user == "public" && !kurji::guest_posts(legacy_row) {
 		// body.count().await;
 		return Err((
@@ -1005,7 +999,7 @@ pub async fn media_post(
 	// plane's cap land natively.
 	const MAX_ALLOWED_MEDIA_SIZE: u64 = 200 * MB;
 
-	let stats = db.read().unwrap().user_stats(&user_claims.user);
+	let stats = db.rlock().user_stats(&user_claims.user);
 	// info!(
 	// 	"Stats for {} are {}",
 	// 	&user_claims.user,
@@ -1030,7 +1024,10 @@ pub async fn media_post(
 		));
 	}
 
-	let id = db.read().unwrap().new_id();
+	let id = db
+		.rlock()
+		.new_id()
+		.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 	// Written with a `.part` suffix first so a crash never leaves a file that looks complete,
 	// and so the final rename is atomic
 	let temp_path = path.join(format!("{}.part", id.to_quint()));
@@ -1093,22 +1090,20 @@ pub async fn media_post(
 	// then this upload *is* the bytes' record, and goes on below with the
 	// temp it still has. Note: bound first so the read guard drops before
 	// any await
-	let existing = db.read().unwrap().get_by_hash(&b3);
+	let existing = db.rlock().get_by_hash(&b3);
 	let joined = if let Some(existing) = existing {
-		let existing_id = existing.read().unwrap().id;
+		let existing_id = existing.rlock().id;
 		// Fill an empty name from this upload's filename — don't overwrite a
 		// name an owner already set. Through `DB::patch`, so the spine and
 		// the journal see it too.
-		let filled_name = if !name.is_empty() && existing.read().unwrap().name.is_empty() {
-			db.write()
-				.unwrap()
+		let filled_name = if !name.is_empty() && existing.rlock().name.is_empty() {
+			db.wlock()
 				.patch(existing_id, Some(name.clone()), None, None)
 				.is_ok()
 		} else {
 			false
 		};
-		db.write()
-			.unwrap()
+		db.wlock()
 			.add_owner(existing_id, user_claims.user.clone())
 			.map(|media| (existing_id, media, filled_name))
 	} else {
@@ -1118,8 +1113,8 @@ pub async fn media_post(
 		// The blob is that record's, and this upload co-owns it now: no
 		// last-owner delete can reach it, and the temp has nothing to add
 		tokio::fs::remove_file(&temp_path).await.ok();
-		let media = media.read().unwrap().clone();
-		db.read().unwrap().persist_barrier();
+		let media = media.rlock().clone();
+		db.rlock().persist_barrier();
 		crate::serve::conf().notify_saved();
 
 		// Notify
@@ -1190,7 +1185,7 @@ pub async fn media_post(
 	// name pattern — never mtime (`crate::db::taken`)
 	let taken = crate::db::taken::derive(&meta, &name);
 	let media = {
-		let mut db = db.write().unwrap();
+		let mut db = db.wlock();
 		let media = db.add(
 			Media {
 				id,
@@ -1215,9 +1210,9 @@ pub async fn media_post(
 		}
 		media
 	};
-	let media = media.read().unwrap().clone();
+	let media = media.rlock().clone();
 	// The add rode the batch lane — durable before the 200 says so
-	db.read().unwrap().persist_barrier();
+	db.rlock().persist_barrier();
 	crate::serve::conf().notify_saved();
 
 	// Notify
@@ -1242,7 +1237,7 @@ pub async fn stats(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	// Extension(user_claims): Extension<UserClaims>,
 ) -> impl IntoResponse {
-	Json(DBStats::from(&*db.read().unwrap()))
+	Json(DBStats::from(&*db.rlock()))
 }
 
 #[cfg(test)]
@@ -1275,7 +1270,7 @@ mod tests {
 		let data = vec![id as u8, 1, 2, 3];
 		let mut meta = FileMeta::from(&data);
 		meta._type = "image/png".into();
-		let media = db.write().unwrap().add(
+		let media = db.wlock().add(
 			Media {
 				id: id.into(),
 				shared,
@@ -1284,8 +1279,8 @@ mod tests {
 			},
 			"alice".into(),
 		);
-		let id = media.read().unwrap().id;
-		let path = db.read().unwrap().original_path(id);
+		let id = media.rlock().id;
+		let path = db.rlock().original_path(id);
 		fs::create_dir_all(path.parent().unwrap()).unwrap();
 		fs::write(&path, &data).unwrap();
 		id
@@ -1330,7 +1325,7 @@ mod tests {
 		let mut meta = FileMeta::from(&data);
 		meta._type = "image/png".into();
 		let b = MediaId::from(2u64);
-		db.write().unwrap().apply(&crate::db::oplog::Op::MediaAdd {
+		db.wlock().apply(&crate::db::oplog::Op::MediaAdd {
 			media: Box::new(Media {
 				id: b,
 				meta,
@@ -1338,12 +1333,8 @@ mod tests {
 			}),
 			owner: "bob".into(),
 		});
-		let blob = db.read().unwrap().original_path(a);
-		assert_eq!(
-			blob,
-			db.read().unwrap().original_path(b),
-			"one blob, two records"
-		);
+		let blob = db.rlock().original_path(a);
+		assert_eq!(blob, db.rlock().original_path(b), "one blob, two records");
 		assert!(blob.exists());
 		let (tx, _rx) = tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
 
@@ -1356,7 +1347,7 @@ mod tests {
 		)
 		.await;
 		assert!(deleted.is_ok(), "alice's delete is answered");
-		assert!(db.read().unwrap().get(a).is_none(), "her record went");
+		assert!(db.rlock().get(a).is_none(), "her record went");
 		assert!(blob.exists(), "bob's record still holds these bytes");
 		let r = get(&db, b, "bob", MediaQuery {
 			raw: Some("true".into()),
@@ -1415,7 +1406,7 @@ mod tests {
 
 		// B's door, under one guard: the record, then the store's last word
 		let b = {
-			let mut db = db.write().unwrap();
+			let mut db = db.wlock();
 			let mut meta = FileMeta::from(&data);
 			meta._type = "image/png".into();
 			let b = db
@@ -1427,8 +1418,7 @@ mod tests {
 					},
 					"bob".into(),
 				)
-				.read()
-				.unwrap()
+				.rlock()
 				.id;
 			assert!(blobs::settle(&landing).unwrap(), "the temp stepped in");
 			b
@@ -1453,7 +1443,7 @@ mod tests {
 	async fn a_rewind_that_fails_is_an_answer_not_a_dead_task() {
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let id = seed(&db, 61, false);
-		let path = db.read().unwrap().original_path(id);
+		let path = db.rlock().original_path(id);
 		crate::test_env::mkfifo(&path);
 		// Both ends at once never block (Linux); a writer present lets the
 		// handler's own open through, and the bytes give its sniff a read
@@ -1580,12 +1570,7 @@ mod tests {
 		)
 		.await;
 		assert!(posted.is_ok(), "the upload should be accepted");
-		let media = db
-			.read()
-			.unwrap()
-			.get_all("blob_lander")
-			.pop()
-			.map(Media::from);
+		let media = db.rlock().get_all("blob_lander").pop().map(Media::from);
 		let media = media.expect("the upload made alice a record");
 		let arrival = media.arrival.as_ref().expect("a drop is stamped");
 		assert_eq!(arrival.how, crate::db::Arrived::Drop);
@@ -1707,7 +1692,7 @@ mod tests {
 
 		// Nothing pre-warms at upload anymore; a public read must not add
 		// work either — the baseline is zero either way
-		let queued = db.read().unwrap().tasks_len();
+		let queued = db.rlock().tasks_len();
 
 		// The original, and a version that isn't built yet: both 200, both
 		// provisional, neither queued
@@ -1720,7 +1705,7 @@ mod tests {
 				"a stand-in must never be reusable — not even by the in-document memory cache"
 			);
 			assert_eq!(
-				db.read().unwrap().tasks_len(),
+				db.rlock().tasks_len(),
 				queued,
 				"public traffic never schedules planner work"
 			);
@@ -1731,12 +1716,10 @@ mod tests {
 		let path = _ref.path_out();
 		fs::create_dir_all(path.parent().unwrap()).unwrap();
 		fs::write(&path, b"RIFF____WEBPVP8 ").unwrap();
-		db.read()
-			.unwrap()
+		db.rlock()
 			.get(id)
 			.unwrap()
-			.write()
-			.unwrap()
+			.wlock()
 			.versions
 			.insert(key, <_>::default());
 
@@ -1746,7 +1729,7 @@ mod tests {
 			r.headers().get(header::CACHE_CONTROL).unwrap(),
 			"public, max-age=31536000, immutable"
 		);
-		assert_eq!(db.read().unwrap().tasks_len(), queued);
+		assert_eq!(db.rlock().tasks_len(), queued);
 
 		fs::remove_file(&path).ok();
 	}
@@ -1759,11 +1742,11 @@ mod tests {
 		crate::test_env::init();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let id = seed(&db, 42, true);
-		let queued = db.read().unwrap().tasks_len();
+		let queued = db.rlock().tasks_len();
 
 		let r = get(&db, id, "public", version("type=image/webp&crop=10x10+1+2")).await;
 		assert_eq!(r.status(), StatusCode::OK);
-		assert_eq!(db.read().unwrap().tasks_len(), queued);
+		assert_eq!(db.rlock().tasks_len(), queued);
 	}
 
 	/// The player's resume-after-the-switch request: this URL served the big
@@ -1836,7 +1819,7 @@ mod tests {
 		crate::test_env::init();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let id = seed(&db, 46, false);
-		db.read().unwrap().get(id).unwrap().write().unwrap().counted = false;
+		db.rlock().get(id).unwrap().wlock().counted = false;
 		let (tx, _rx) = tokio::sync::broadcast::channel(4);
 
 		let patch = |p: MediaPatch| {
@@ -1874,7 +1857,7 @@ mod tests {
 			 you can share it."
 		);
 		assert!(
-			!db.read().unwrap().is_shared(id),
+			!db.rlock().is_shared(id),
 			"a refused share must not have landed anyway"
 		);
 		assert_eq!(
@@ -1902,7 +1885,7 @@ mod tests {
 			.is_ok(),
 			"what a hand put out can be shared"
 		);
-		assert!(db.read().unwrap().is_shared(id));
+		assert!(db.rlock().is_shared(id));
 		assert_eq!(
 			get(&db, id, "public", Default::default()).await.status(),
 			StatusCode::OK
@@ -1918,7 +1901,7 @@ mod tests {
 		crate::test_env::init();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let id = seed(&db, 48, false);
-		db.read().unwrap().get(id).unwrap().write().unwrap().counted = false;
+		db.rlock().get(id).unwrap().wlock().counted = false;
 		let (tx, _rx) = tokio::sync::broadcast::channel(4);
 		let patch = |p: MediaPatch| {
 			media_patch(
@@ -1930,8 +1913,7 @@ mod tests {
 				Json(p),
 			)
 		};
-		let on_counter =
-			|| DB::on_the_counter(&db.read().unwrap().get(id).unwrap().read().unwrap());
+		let on_counter = || DB::on_the_counter(&db.rlock().get(id).unwrap().rlock());
 
 		assert!(!on_counter(), "seeded off the counter");
 		assert!(
@@ -1974,7 +1956,7 @@ mod tests {
 		crate::test_env::init();
 		crate::test_env::log_db();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
-		db.write().unwrap().allow_public_post = true;
+		db.wlock().allow_public_post = true;
 		let (tx, _rx) = tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
 
 		let posted = media_post(
@@ -1987,7 +1969,7 @@ mod tests {
 		)
 		.await;
 		assert!(posted.is_ok(), "the box said the public may post");
-		let media = db.read().unwrap().get_all("public").pop().map(Media::from);
+		let media = db.rlock().get_all("public").pop().map(Media::from);
 		let media = media.expect("the upload made a record");
 		assert!(DB::on_the_counter(&media), "an upload always stamps Drop");
 		assert!(!media.shared);
@@ -2019,12 +2001,12 @@ mod tests {
 
 		assert!(patch("mallory", true).await.is_err());
 		assert!(patch("public", true).await.is_err());
-		assert!(!db.read().unwrap().is_shared(id));
+		assert!(!db.rlock().is_shared(id));
 
 		assert!(patch("alice", true).await.is_ok());
-		assert!(db.read().unwrap().is_shared(id));
+		assert!(db.rlock().is_shared(id));
 		assert!(patch("alice", false).await.is_ok());
-		assert!(!db.read().unwrap().is_shared(id));
+		assert!(!db.rlock().is_shared(id));
 	}
 
 	/// The hand-set rung at the door: a rename dates an undated record off
@@ -2049,12 +2031,11 @@ mod tests {
 				Json(p),
 			)
 		};
-		let taken = || db.read().unwrap().get(id).unwrap().read().unwrap().taken;
+		let taken = || db.rlock().get(id).unwrap().rlock().taken;
 		let dated = || -> Vec<i64> {
-			db.read()
-				.unwrap()
+			db.rlock()
 				.dated_desc("alice", None)
-				.map(|m| m.read().unwrap().taken.unwrap().ts)
+				.map(|m| m.rlock().taken.unwrap().ts)
 				.collect()
 		};
 		let named = |name: &str| MediaPatch {
@@ -2122,7 +2103,7 @@ mod tests {
 		crate::test_env::init();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let id = seed(&db, 46, false);
-		db.read().unwrap().get(id).unwrap().write().unwrap().counted = false;
+		db.rlock().get(id).unwrap().wlock().counted = false;
 
 		// Unclaimed, off the counter: dark, raw included
 		assert_eq!(
@@ -2132,7 +2113,7 @@ mod tests {
 
 		// A shared note claims it: the service states the claim and the
 		// public subset in one statement (`/claims/chunk` semantics)
-		db.write().unwrap().reconcile_claims(
+		db.wlock().reconcile_claims(
 			"chunk",
 			[("note1".to_string(), [id].into())].into(),
 			false,
@@ -2142,27 +2123,27 @@ mod tests {
 			StatusCode::NOT_FOUND,
 			"a claim alone is not a grant"
 		);
-		db.write().unwrap().reconcile_public(
+		db.wlock().reconcile_public(
 			"chunk",
 			&["note1".into()].into(),
 			["note1".into()].into(),
 			false,
 		);
-		let queued = db.read().unwrap().tasks_len();
+		let queued = db.rlock().tasks_len();
 		let r = get(&db, id, "public", Default::default()).await;
 		assert_eq!(r.status(), StatusCode::OK);
 		assert_eq!(
-			db.read().unwrap().tasks_len(),
+			db.rlock().tasks_len(),
 			queued,
 			"a grant-read never schedules planner work"
 		);
 		assert!(
-			!db.read().unwrap().is_shared(id),
+			!db.rlock().is_shared(id),
 			"a grant opens the read; it never flips the owner's own share bit"
 		);
 
 		// Public flips off: closed
-		db.write().unwrap().reconcile_public(
+		db.wlock().reconcile_public(
 			"chunk",
 			&["note1".into()].into(),
 			Default::default(),
@@ -2174,7 +2155,7 @@ mod tests {
 		);
 
 		// Granted again, then the claim itself goes: closed again
-		db.write().unwrap().reconcile_public(
+		db.wlock().reconcile_public(
 			"chunk",
 			&["note1".into()].into(),
 			["note1".into()].into(),
@@ -2184,7 +2165,7 @@ mod tests {
 			get(&db, id, "public", Default::default()).await.status(),
 			StatusCode::OK
 		);
-		db.write().unwrap().reconcile_claims(
+		db.wlock().reconcile_claims(
 			"chunk",
 			[("note1".to_string(), [].into())].into(),
 			false,
@@ -2218,8 +2199,7 @@ mod tests {
 		let claimed = seed(&db, 47, false);
 		let quiet = seed(&db, 48, false); // owned, but nothing points at it
 		let hers = db
-			.write()
-			.unwrap()
+			.wlock()
 			.add(
 				Media {
 					id: 49u64.into(),
@@ -2227,10 +2207,9 @@ mod tests {
 				},
 				"nina".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
-		db.write().unwrap().reconcile_claims(
+		db.wlock().reconcile_claims(
 			"chunk",
 			[("note1".to_string(), [claimed, hers].into())].into(),
 			false,

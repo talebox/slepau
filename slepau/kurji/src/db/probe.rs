@@ -1,6 +1,9 @@
 use std::{collections::HashMap, path::Path, sync::OnceLock, time::Duration};
 
-use common::{socket::ResourceSender, utils::LockedAtomic};
+use common::{
+	socket::ResourceSender,
+	utils::{LockRecover, LockedAtomic},
+};
 use image::GenericImageView;
 use log::info;
 use serde::{Deserialize, Serialize};
@@ -299,8 +302,7 @@ pub(crate) fn learn_phash_from_render(
 		return;
 	}
 	let needs_it = media
-		.read()
-		.unwrap()
+		.rlock()
 		.meta
 		.probe
 		.as_ref()
@@ -309,7 +311,7 @@ pub(crate) fn learn_phash_from_render(
 		return;
 	}
 	if let Some(hash) = phash_of_rendered(out_path)
-		&& let Some(p) = media.write().unwrap().meta.probe.as_mut()
+		&& let Some(p) = media.wlock().meta.probe.as_mut()
 	{
 		p.phash = Some(hash);
 	}
@@ -702,7 +704,7 @@ pub async fn probe_sweep(
 	shutdown: &mut watch::Receiver<()>,
 ) {
 	loop {
-		let pending = db.read().unwrap().unprobed();
+		let pending = db.rlock().unprobed();
 		if pending.is_empty() {
 			// Parked until an ingest lands something unprobed; the timer
 			// catches a wake that slipped between the drain and here.
@@ -722,9 +724,9 @@ pub async fn probe_sweep(
 			// its exif — the two facts this sweep is after — and re-hashing
 			// every byte the box holds to learn what it already wrote down.
 			let (path, b3, size) = {
-				let db = db.read().unwrap();
+				let db = db.rlock();
 				let known = db.get(id).map(|m| {
-					let m = m.read().unwrap();
+					let m = m.rlock();
 					(m.meta.b3(), m.meta.size)
 				});
 				let (b3, size) = known.unwrap_or((None, 0));
@@ -756,10 +758,10 @@ pub async fn probe_sweep(
 			// the write lock, and an `if let` scrutinee's read guard survives
 			// the then-branch — a self-deadlock that parks a writer and (the
 			// lock preferring writers) wedges every reader behind it.
-			let media = db.read().unwrap().get(id);
+			let media = db.rlock().get(id);
 			if let Some(m) = media {
 				{
-					let mut m = m.write().unwrap();
+					let mut m = m.wlock();
 					match m.meta.probe.as_mut() {
 						None => {
 							// A failed probe still gets recorded (as an empty one)
@@ -803,7 +805,7 @@ pub async fn probe_sweep(
 				if filled {
 					// Derived facts — the row updates, no journal entry; a
 					// crash just means one re-probe
-					db.read().unwrap().persist_media(&m, false);
+					db.rlock().persist_media(&m, false);
 					// The date ladder rides the fresh probe: capture metadata
 					// first, the name second — never mtime, and never over a
 					// date already on the record (`super::taken`)
@@ -1091,8 +1093,8 @@ mod test {
 			..Default::default()
 		});
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
-		let id = db.read().unwrap().new_id();
-		db.write().unwrap().add(
+		let id = db.rlock().new_id().unwrap();
+		db.wlock().add(
 			Media {
 				id,
 				name: "IMG_8930.CR2".into(),
@@ -1101,7 +1103,7 @@ mod test {
 			},
 			"anna".into(),
 		);
-		assert_eq!(db.read().unwrap().unprobed(), vec![id], "it's owed a visit");
+		assert_eq!(db.rlock().unprobed(), vec![id], "it's owed a visit");
 
 		let (tx, mut rx) = tokio::sync::broadcast::channel(8);
 		let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(());
@@ -1117,14 +1119,14 @@ mod test {
 		shutdown_tx.send(()).unwrap();
 		sweep.await.unwrap();
 
-		let m = db.read().unwrap().get(id).unwrap();
-		let m = m.read().unwrap();
+		let m = db.rlock().get(id).unwrap();
+		let m = m.rlock();
 		let probe = m.meta.probe.as_ref().unwrap();
 		assert_eq!(probe.taken, Some(1_663_059_384), "the date joined");
 		assert!(probe.date_read);
 		assert_eq!(probe.dims(), Some((5184, 3456)), "the old facts stand");
 		assert_eq!(m.taken.map(|t| t.confidence), Some(Confidence::Exif));
-		assert!(db.read().unwrap().unprobed().is_empty(), "once is enough");
+		assert!(db.rlock().unprobed().is_empty(), "once is enough");
 	}
 
 	#[test]
@@ -1444,8 +1446,8 @@ mod test {
 			..Default::default()
 		});
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
-		let id = db.read().unwrap().new_id();
-		db.write().unwrap().add(
+		let id = db.rlock().new_id().unwrap();
+		db.wlock().add(
 			Media {
 				id,
 				name: "old.png".into(),
@@ -1454,11 +1456,7 @@ mod test {
 			},
 			"anna".into(),
 		);
-		assert_eq!(
-			db.read().unwrap().unprobed(),
-			vec![id],
-			"it's owed a phash visit"
-		);
+		assert_eq!(db.rlock().unprobed(), vec![id], "it's owed a phash visit");
 
 		let (tx, mut rx) = tokio::sync::broadcast::channel(8);
 		let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(());
@@ -1474,13 +1472,13 @@ mod test {
 		shutdown_tx.send(()).unwrap();
 		sweep.await.unwrap();
 
-		let m = db.read().unwrap().get(id).unwrap();
-		let m = m.read().unwrap();
+		let m = db.rlock().get(id).unwrap();
+		let m = m.rlock();
 		let probe = m.meta.probe.as_ref().unwrap();
 		assert!(probe.phash.is_some(), "the phash joined");
 		assert!(probe.phash_read);
 		assert_eq!(probe.dims(), Some((64, 64)), "the old facts still stand");
-		assert!(db.read().unwrap().unprobed().is_empty(), "once is enough");
+		assert!(db.rlock().unprobed().is_empty(), "once is enough");
 	}
 
 	/// The raster hash and the "rendered" hash are the same math — a
@@ -1526,7 +1524,7 @@ mod test {
 		meta_out._type = "image/webp".into();
 		learn_phash_from_render(&media, &rendered, &meta_out);
 		assert_eq!(
-			media.read().unwrap().meta.probe.as_ref().unwrap().phash,
+			media.rlock().meta.probe.as_ref().unwrap().phash,
 			Some(expected)
 		);
 
@@ -1537,7 +1535,7 @@ mod test {
 		gradient(8, 8).save(&other).unwrap();
 		learn_phash_from_render(&media, &other, &meta_out);
 		assert_eq!(
-			media.read().unwrap().meta.probe.as_ref().unwrap().phash,
+			media.rlock().meta.probe.as_ref().unwrap().phash,
 			Some(expected),
 			"already has one — not re-learned from a different render"
 		);
@@ -1568,7 +1566,7 @@ mod test {
 		meta_out._type = "image/webp".into();
 		learn_phash_from_render(&media, &rendered, &meta_out);
 		assert_eq!(
-			media.read().unwrap().meta.probe.as_ref().unwrap().phash,
+			media.rlock().meta.probe.as_ref().unwrap().phash,
 			None,
 			"a plain raster's phash comes from the probe pass, not this hook"
 		);

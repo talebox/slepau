@@ -8,7 +8,7 @@ use axum::{
 };
 use common::{
 	socket::{ResourceSender, SocketMessage, upgrade_socket},
-	utils::LockedAtomic,
+	utils::{LockRecover, LockedAtomic},
 };
 use serde_json::json;
 use tokio::sync::watch;
@@ -60,7 +60,7 @@ fn dispatch(
 	auth_token: &str,
 ) -> Result<Option<SocketMessage>, String> {
 	let get_all = || {
-		let mut chunks: MediaVec = db.read().unwrap().get_all(user).into();
+		let mut chunks: MediaVec = db.rlock().get_all(user).into();
 		chunks.sort(SortType::Created);
 
 		json!(Vec::<crate::db::Media>::from(chunks))
@@ -78,9 +78,9 @@ fn dispatch(
 		// change nothing.
 		let naming = search.is_some() && !query.ids.is_empty();
 		let mut chunks: MediaVec = if naming {
-			db.read().unwrap().owned(user).into()
+			db.rlock().owned(user).into()
 		} else {
-			db.read().unwrap().get_all(user).into()
+			db.rlock().get_all(user).into()
 		};
 		chunks.sort(query.sort);
 		let limit = query.limit.min(MAX_PAGE_LIMIT);
@@ -88,7 +88,7 @@ fn dispatch(
 			.0
 			.iter()
 			.filter(|v| {
-				let m = v.read().unwrap();
+				let m = v.rlock();
 				let named = naming && query.ids.contains(&m.id);
 				(DB::on_the_counter(&m) || named)
 					&& query.kind.map_or(true, |k| k.matches(&m))
@@ -103,25 +103,25 @@ fn dispatch(
 		let data = match query.cursor {
 			Some(Cursor::Before(id)) => iter
 				.rev()
-				.skip_while(|v| v.read().unwrap().id != id)
+				.skip_while(|v| v.rlock().id != id)
 				.take(limit)
-				.map(|f| f.read().unwrap().clone())
+				.map(|f| f.rlock().clone())
 				.collect::<Vec<_>>(),
 			Some(Cursor::After(id)) => iter
-				.skip_while(|v| v.read().unwrap().id != id)
+				.skip_while(|v| v.rlock().id != id)
 				.take(limit)
-				.map(|f| f.read().unwrap().clone())
+				.map(|f| f.rlock().clone())
 				.collect::<Vec<_>>(),
 			None => iter
 				.take(limit)
-				.map(|f| f.read().unwrap().clone())
+				.map(|f| f.rlock().clone())
 				.collect::<Vec<_>>(),
 		};
 		// The demand signal (docs/kurji.md, seam 1): a page answered is a
 		// page about to render, so its derivables warm at background
 		// priority — never at add, never at boot, only here.
 		let ids: Vec<MediaId> = data.iter().map(|m| m.id).collect();
-		db.write().unwrap().prewarm(&ids);
+		db.wlock().prewarm(&ids);
 		json!({"query": query,"data":data})
 	};
 	// A membership view's own page: resolved fresh (`docs/kurji.md`'s
@@ -151,8 +151,7 @@ fn dispatch(
 		// to hang the door), then the resolution reads the answers back.
 		let ids = views::lanli_resolve_now(auth_token, &views::meaning_of(&view.membership))
 			.and_then(|answers| {
-				db.read()
-					.unwrap()
+				db.rlock()
 					.resolve_view(user, view, &views::answered(&answers))
 			});
 		let ids = match ids {
@@ -184,10 +183,8 @@ fn dispatch(
 			.as_deref()
 			.map(str::to_lowercase)
 			.filter(|s| !s.is_empty());
-		let members: Vec<LockedAtomic<crate::db::Media>> = ids
-			.iter()
-			.filter_map(|id| db.read().unwrap().get(*id))
-			.collect();
+		let members: Vec<LockedAtomic<crate::db::Media>> =
+			ids.iter().filter_map(|id| db.rlock().get(*id)).collect();
 		let mut chunks: MediaVec = members.into();
 		chunks.sort(query.sort);
 		// Stable, so every record lanli said nothing about keeps the sort
@@ -198,7 +195,7 @@ fn dispatch(
 			.0
 			.iter()
 			.filter(|v| {
-				let m = v.read().unwrap();
+				let m = v.rlock();
 				query.kind.map_or(true, |k| k.matches(&m))
 					&& search.as_ref().map_or(true, |s| {
 						m.name.to_lowercase().contains(s.as_str())
@@ -210,28 +207,26 @@ fn dispatch(
 		let data = match query.cursor {
 			Some(Cursor::Before(id)) => iter
 				.rev()
-				.skip_while(|v| v.read().unwrap().id != id)
+				.skip_while(|v| v.rlock().id != id)
 				.take(limit)
-				.map(|f| f.read().unwrap().clone())
+				.map(|f| f.rlock().clone())
 				.collect::<Vec<_>>(),
 			Some(Cursor::After(id)) => iter
-				.skip_while(|v| v.read().unwrap().id != id)
+				.skip_while(|v| v.rlock().id != id)
 				.take(limit)
-				.map(|f| f.read().unwrap().clone())
+				.map(|f| f.rlock().clone())
 				.collect::<Vec<_>>(),
 			None => iter
 				.take(limit)
-				.map(|f| f.read().unwrap().clone())
+				.map(|f| f.rlock().clone())
 				.collect::<Vec<_>>(),
 		};
 		let warm: Vec<MediaId> = data.iter().map(|m| m.id).collect();
-		db.write().unwrap().prewarm(&warm);
+		db.wlock().prewarm(&warm);
 		// Where each record on this page lives (item 5), when the render
 		// asked: one walk of the tree per page, never one ask per record
 		// (`DB::places_of`).
-		let places = query
-			.places
-			.then(|| db.read().unwrap().places_of(user, &warm));
+		let places = query.places.then(|| db.rlock().places_of(user, &warm));
 		let mut answer = json!({
 			"query": query,
 			"data": data,
@@ -266,7 +261,7 @@ fn dispatch(
 		if !res.is_empty() {
 			return unknown();
 		}
-		return Ok(Some((&db.read().unwrap().tasks_len()).into()));
+		return Ok(Some((&db.rlock().tasks_len()).into()));
 	} else if piece == Some("media") {
 		let root_id = res.pop_front().map(MediaId::from_quint);
 		if let Some(Ok(id)) = root_id {
@@ -274,7 +269,7 @@ fn dispatch(
 				return unknown();
 			}
 			return Ok(Some(
-				(&db.read().unwrap().get(id).map(crate::db::Media::from)).into(),
+				(&db.rlock().get(id).map(crate::db::Media::from)).into(),
 			));
 		}
 		return Err("Media request needs a valid id".into());
@@ -285,7 +280,7 @@ fn dispatch(
 			// The list, whole — a builder re-renders here on a ping (the
 			// ratified view contract, kurji seam 2's socket door). Minting
 			// the starter set on first ask lives inside `views_of`.
-			let list = db.write().unwrap().views_of(user);
+			let list = db.wlock().views_of(user);
 			return Ok(Some((&list).into()));
 		}
 		if piece == Some("all") {
@@ -320,7 +315,7 @@ fn dispatch(
 		if res.pop_front() != Some("paged") || !res.is_empty() {
 			return unknown();
 		}
-		let Some(view) = db.read().unwrap().get_view(id, user) else {
+		let Some(view) = db.rlock().get_view(id, user) else {
 			return Err(format!("View '{piece:?}' not recognized"));
 		};
 		let cursor_query = m
@@ -333,7 +328,7 @@ fn dispatch(
 		if !res.is_empty() {
 			return unknown();
 		}
-		let stats = db.read().unwrap().user_stats(user);
+		let stats = db.rlock().user_stats(user);
 
 		return Ok(Some((&stats).into()));
 	}
@@ -397,8 +392,8 @@ mod tests {
 			meta,
 			..Default::default()
 		};
-		let locked = db.write().unwrap().add(media, owner.into());
-		locked.write().unwrap().created = created;
+		let locked = db.wlock().add(media, owner.into());
+		locked.wlock().created = created;
 		id.into()
 	}
 
@@ -411,7 +406,7 @@ mod tests {
 			meta: FileMeta::from(&vec![id as u8]),
 			..Default::default()
 		};
-		db.write().unwrap().add(media, owner.into());
+		db.wlock().add(media, owner.into());
 		id.into()
 	}
 
@@ -430,8 +425,8 @@ mod tests {
 	/// Post-add surgery on a media's meta — the socket layer reads whatever
 	/// the DB holds, so tests shape it directly.
 	fn edit_meta(db: &LockedAtomic<DB>, id: MediaId, f: impl FnOnce(&mut FileMeta)) {
-		let m = db.read().unwrap().get(id).unwrap();
-		f(&mut m.write().unwrap().meta);
+		let m = db.rlock().get(id).unwrap();
+		f(&mut m.wlock().meta);
 	}
 
 	fn paged_msg(query: &CursorQuery) -> SocketMessage {
@@ -477,13 +472,7 @@ mod tests {
 		let db = test_db();
 		add_media(&db, 1, "Gallery Cat", "john", 1); // size 10
 		let kept = add_media(&db, 2, "Attic Box", "john", 2); // size 20
-		db.read()
-			.unwrap()
-			.get(kept)
-			.unwrap()
-			.write()
-			.unwrap()
-			.counted = false;
+		db.rlock().get(kept).unwrap().wlock().counted = false;
 
 		let r = dispatch(msg("views/all"), &db, "john").unwrap().unwrap();
 		let v = value_json(&r);
@@ -621,10 +610,7 @@ mod tests {
 		// answers from either wing — the librarian's hits are attic photos
 		// as often as not
 		let attic = add_media(&db, 6, "Autumn forest", "john", 6);
-		db.write()
-			.unwrap()
-			.put_on_the_counter(attic, false)
-			.unwrap();
+		db.wlock().put_on_the_counter(attic, false).unwrap();
 		assert_eq!(
 			names(CursorQuery {
 				search: Some("autumn".into()),
@@ -848,7 +834,7 @@ mod tests {
 
 		let _ref =
 			VersionReference::from((MediaId::from(1u64), VersionString::from("max=100x100")));
-		db.write().unwrap().queue((0, _ref).into());
+		db.wlock().queue((0, _ref).into());
 
 		let r = dispatch(msg("tasks"), &db, "john").unwrap().unwrap();
 		assert_eq!(value_json(&r), json!(1));
@@ -967,21 +953,9 @@ mod tests {
 		let db = test_db();
 		let dropped = add_media(&db, 1, "By Hand", "john", 1);
 		let ingested = add_media(&db, 2, "From A Machine", "john", 2);
-		db.read()
-			.unwrap()
-			.get(dropped)
-			.unwrap()
-			.write()
-			.unwrap()
-			.arrival = Some(Arrival::dropped("b1"));
-		db.read()
-			.unwrap()
-			.get(ingested)
-			.unwrap()
-			.write()
-			.unwrap()
-			.arrival = Some(Arrival::ingested("run1"));
-		let view = db.write().unwrap().create_view(
+		db.rlock().get(dropped).unwrap().wlock().arrival = Some(Arrival::dropped("b1"));
+		db.rlock().get(ingested).unwrap().wlock().arrival = Some(Arrival::ingested("run1"));
+		let view = db.wlock().create_view(
 			"john".into(),
 			"hand-picked".into(),
 			Membership {
@@ -1026,11 +1000,10 @@ mod tests {
 		let older = add_media(&db, 2, "Also By Hand", "john", 2);
 		add_media(&db, 3, "From A Machine", "john", 3);
 		for id in [dropped, older] {
-			db.read().unwrap().get(id).unwrap().write().unwrap().arrival =
-				Some(Arrival::dropped("b1"));
+			db.rlock().get(id).unwrap().wlock().arrival = Some(Arrival::dropped("b1"));
 		}
 		let page = |order: Order| {
-			let view = db.write().unwrap().create_view(
+			let view = db.wlock().create_view(
 				"john".into(),
 				String::from(order),
 				Membership {
@@ -1081,17 +1054,7 @@ mod tests {
 		let travelling = add_blobbed(&db, 1, "a.bin", "john");
 		let home = add_blobbed(&db, 2, "b.bin", "john");
 		add_blobbed(&db, 3, "c.bin", "john"); // no tree ever names it
-		let b3 = |id: MediaId| {
-			db.read()
-				.unwrap()
-				.get(id)
-				.unwrap()
-				.read()
-				.unwrap()
-				.meta
-				.b3()
-				.unwrap()
-		};
+		let b3 = |id: MediaId| db.rlock().get(id).unwrap().rlock().meta.b3().unwrap();
 		// The same bytes on three machines, plus the same record twice on
 		// one of them.
 		for (machine, dir, name, id, who) in [
@@ -1110,13 +1073,11 @@ mod tests {
 			// statement below is a deadlock, not a nesting.
 			let blob = Some(b3(id));
 			let parent = db
-				.write()
-				.unwrap()
+				.wlock()
 				.tree_mut()
 				.ensure_path(crate::db::tree::Tree::root(), ["hosts", machine, dir], who)
 				.unwrap();
-			db.write()
-				.unwrap()
+			db.wlock()
 				.tree_mut()
 				.upsert(
 					parent,
@@ -1132,7 +1093,7 @@ mod tests {
 				.unwrap();
 		}
 
-		let view = db.write().unwrap().create_view(
+		let view = db.wlock().create_view(
 			"john".into(),
 			"everything".into(),
 			Membership::default(),
@@ -1193,7 +1154,7 @@ mod tests {
 	#[test]
 	fn a_view_by_id_is_owner_scoped() {
 		let db = test_db();
-		let view = db.write().unwrap().create_view(
+		let view = db.wlock().create_view(
 			"john".into(),
 			"mine".into(),
 			Membership::default(),
@@ -1219,7 +1180,7 @@ mod tests {
 	fn a_view_needing_a_down_lanli_answers_honestly_incomplete() {
 		let db = test_db();
 		add_media(&db, 1, "Something", "john", 1);
-		let view = db.write().unwrap().create_view(
+		let view = db.wlock().create_view(
 			"john".into(),
 			"wedding".into(),
 			Membership {
@@ -1267,18 +1228,11 @@ mod tests {
 
 		let db = test_db();
 		let hand = add_media(&db, 1, "By Hand", "john", 1);
-		db.read()
-			.unwrap()
-			.get(hand)
-			.unwrap()
-			.write()
-			.unwrap()
-			.arrival = Some(Arrival::dropped("b1"));
+		db.rlock().get(hand).unwrap().wlock().arrival = Some(Arrival::dropped("b1"));
 		// A real content hash, unlike `add_media`'s default meta, so the
 		// tree can name it by blob and `by_hash` can find it back.
 		let filed = db
-			.write()
-			.unwrap()
+			.wlock()
 			.add(
 				Media {
 					id: 2u64.into(),
@@ -1288,21 +1242,11 @@ mod tests {
 				},
 				"john".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
-		let filed_hash = db
-			.read()
-			.unwrap()
-			.get(filed)
-			.unwrap()
-			.read()
-			.unwrap()
-			.meta
-			.b3()
-			.unwrap();
+		let filed_hash = db.rlock().get(filed).unwrap().rlock().meta.b3().unwrap();
 		{
-			let mut db = db.write().unwrap();
+			let mut db = db.wlock();
 			let dir = db
 				.tree_mut()
 				.ensure_path(Tree::root(), ["hosts", "laptop", "research"], "john")
@@ -1396,6 +1340,6 @@ mod tests {
 			socket_names.len(),
 			rest_answer["count"].as_u64().unwrap() as usize
 		);
-		let _ = DBData::from(&*db.read().unwrap()); // touches nothing; keeps the import honest
+		let _ = DBData::from(&*db.rlock()); // touches nothing; keeps the import honest
 	}
 }

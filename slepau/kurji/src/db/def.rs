@@ -6,7 +6,7 @@ use std::{
 };
 
 use common::{
-	utils::{DbError, LockedAtomic, get_secs},
+	utils::{DbError, LockRecover, LockedAtomic, get_secs},
 	vreji::log_node,
 };
 use kurji::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_HISTORY_WINDOW_SECS, MEDIA_LEGACY_OWNER};
@@ -59,20 +59,19 @@ fn index_tenant(
 }
 
 impl DB {
-	pub fn new_id(&self) -> MediaId {
-		let mut id;
-		let mut i = 0;
-		loop {
-			id = Default::default();
+	/// A free [`MediaId`]. Refuses rather than panics: every caller holds
+	/// the db's guard, and a panic there poisons the lock for every door
+	/// (see the hardening plan's R1). The error is the sentence a door
+	/// hands the person.
+	pub fn new_id(&self) -> Result<MediaId, String> {
+		for _ in 0..12 {
+			let id = MediaId::default();
 			if !self.media.contains_key(&id) {
-				break;
+				return Ok(id);
 			}
-			if i > 10 {
-				panic!("ID clashing too much");
-			}
-			i += 1;
 		}
-		id
+		log::error!("new_id found no free id in 12 tries — the id space is crowded");
+		Err("Couldn't file that one — try again.".into())
 	}
 
 	/// Resolves a version to a servable path, via the planner: the original when it
@@ -88,7 +87,7 @@ impl DB {
 		// artifact's count, which needs the media's own write lock
 		let id;
 		let plan = {
-			let media = media.read().unwrap();
+			let media = media.rlock();
 			id = media.id;
 			let request = match _ref.version.to_version() {
 				Ok(v) => v,
@@ -97,7 +96,7 @@ impl DB {
 			plan::plan(&media.meta, &request, &media.versions)
 		};
 		match plan {
-			Plan::ServeOriginal => VersionPath::Ready(media.read().unwrap().original_path()),
+			Plan::ServeOriginal => VersionPath::Ready(media.rlock().original_path()),
 			Plan::Invalid(e) => VersionPath::Failed(e),
 			Plan::ServeExisting(key) => self.resolve_key(&media, id, key),
 			Plan::Remux(v) | Plan::Transcode(v) => self.resolve_key(&media, id, (&v).into()),
@@ -115,14 +114,14 @@ impl DB {
 			.media
 			.values()
 			.filter(|m| {
-				let m = m.read().unwrap();
+				let m = m.rlock();
 				m.meta.probe.as_ref().map_or(true, |p| {
 					!p.date_read
 						|| (!p.tags_read && p.kind == SourceKind::Audio)
 						|| (!p.phash_read && p.kind == SourceKind::Raster)
 				})
 			})
-			.map(|m| m.read().unwrap().id)
+			.map(|m| m.rlock().id)
 			.collect()
 	}
 	/// Queues default version if it hasn't been built, returning the Path to the original.
@@ -137,7 +136,7 @@ impl DB {
 		let mut is_final = true;
 		// Check if the media exists
 		if let Some(media) = self.get(id) {
-			let default_version = self.default_version_of(&media.read().unwrap());
+			let default_version = self.default_version_of(&media.rlock());
 			// Check if there's any default version for this media
 			if let Some(default_version) = default_version {
 				match self.version_path((id, default_version.to_owned()).into()) {
@@ -171,7 +170,7 @@ impl DB {
 	pub fn original_path(&self, id: MediaId) -> PathBuf {
 		self
 			.get(id)
-			.map(|m| m.read().unwrap().original_path())
+			.map(|m| m.rlock().original_path())
 			.unwrap_or_else(|| blobs::legacy_path(id))
 	}
 
@@ -197,7 +196,7 @@ impl DB {
 	pub fn is_shared(&self, id: MediaId) -> bool {
 		self
 			.get(id)
-			.map(|media| media.read().unwrap().shared)
+			.map(|media| media.rlock().shared)
 			.unwrap_or(false)
 	}
 
@@ -226,12 +225,12 @@ impl DB {
 		version: &VersionString,
 	) -> Result<(PathBuf, bool), DbError> {
 		let media = self.get(id).ok_or(DbError::NotFound)?;
-		let original = media.read().unwrap().original_path();
+		let original = media.rlock().original_path();
 
 		let wanted = if version.0.is_empty() {
 			// An empty request means "whatever this media's default is";
 			// with no default there is nothing but the original
-			match self.default_version_of(&media.read().unwrap()) {
+			match self.default_version_of(&media.rlock()) {
 				Some(v) => v,
 				None => return Ok((original, true)),
 			}
@@ -259,21 +258,21 @@ impl DB {
 		let media = self.get(_ref.id)?;
 		let request = _ref.version.to_version().ok()?;
 		let standin = {
-			let media = media.read().unwrap();
+			let media = media.rlock();
 			plan::standin(&media.meta, &request, &media.versions)?
 		};
 		let path = match &standin {
 			plan::Standin::Artifact(key) => {
 				VersionReference::from((_ref.id, key.clone())).path_out()
 			},
-			plan::Standin::Original => media.read().unwrap().original_path(),
+			plan::Standin::Original => media.rlock().original_path(),
 		};
 		if !path.exists() {
 			return None;
 		}
 		// Serving it is usage: keep the eviction ledger honest
 		if let plan::Standin::Artifact(key) = &standin {
-			if let Some(info) = media.write().unwrap().versions.get_mut(key) {
+			if let Some(info) = media.wlock().versions.get_mut(key) {
 				info.count += 1;
 				info.last_hit = get_secs();
 			}
@@ -287,7 +286,7 @@ impl DB {
 	/// have costs nothing to not build.
 	pub fn build_eta(&self, id: MediaId, version: &VersionString) -> f32 {
 		self.get(id).map_or(0., |media| {
-			let media = media.read().unwrap();
+			let media = media.rlock();
 			plan::build_eta(&media.meta, &version.to_version().unwrap_or_default())
 		})
 	}
@@ -341,13 +340,13 @@ impl DB {
 	/// "the scheduling job — survives, keyed by demand instead") — only
 	/// [`DB::prewarm`], on a view's or a mount's say-so.
 	fn _prewarm_one(&mut self, media: &LockedAtomic<Media>) {
-		let id = media.read().unwrap().id;
+		let id = media.rlock().id;
 
 		// Which criteria apply is decided up front, with the read guard scoped
 		// to that decision: `version_path` takes the media's *write* lock to
 		// bump counts, and std locks aren't reentrant.
 		let wanted = {
-			let m = media.read().unwrap();
+			let m = media.rlock();
 			INITIAL_VERSIONS
 				.iter()
 				.filter(|(criteria, _)| criteria.matches(&m))
@@ -389,7 +388,7 @@ impl DB {
 			.map(|v| {
 				v.iter()
 					.filter_map(|v| v.upgrade())
-					.filter(|m| Self::on_the_counter(&m.read().unwrap()))
+					.filter(|m| Self::on_the_counter(&m.rlock()))
 					.collect()
 			})
 			.unwrap_or_default()
@@ -484,14 +483,12 @@ impl DB {
 			&& let Some(b3) = media.meta.b3()
 			&& let Some(existing) = self.get_by_hash(&b3)
 		{
-			let existing_id = existing.read().unwrap().id;
+			let existing_id = existing.rlock().id;
 			// An empty name fills from the newcomer, as the doors' fast path does
-			if !media.name.is_empty() && existing.read().unwrap().name.is_empty() {
+			if !media.name.is_empty() && existing.rlock().name.is_empty() {
 				self.patch(existing_id, Some(media.name), None, None).ok();
 			}
-			return self
-				.add_owner(existing_id, owner)
-				.expect("just found by hash");
+			return self.own(existing, owner);
 		}
 		if is_new {
 			media.created = get_secs();
@@ -504,7 +501,7 @@ impl DB {
 		} else {
 			_media = self.media.get(&media.id).unwrap().to_owned();
 		}
-		let id = _media.read().unwrap().id;
+		let id = _media.rlock().id;
 
 		let _media_weak = Arc::downgrade(&_media);
 		let medias = self.by_owner.entry(owner.clone()).or_default();
@@ -515,7 +512,7 @@ impl DB {
 			true
 		};
 		// A dated record feeds this owner's timeline index
-		let taken_ts = _media.read().unwrap().taken.map(|t| t.ts);
+		let taken_ts = _media.rlock().taken.map(|t| t.ts);
 		if owner_added {
 			self.owner_ids_add(&owner, id);
 			if let Some(ts) = taken_ts {
@@ -530,7 +527,7 @@ impl DB {
 			let mut rows = Rows::default();
 			let mut ops = vec![];
 			if is_new {
-				let snapshot = _media.read().unwrap().clone();
+				let snapshot = _media.rlock().clone();
 				rows.records_put.push(snapshot.clone());
 				ops.push(Op::MediaAdd {
 					media: Box::new(snapshot),
@@ -577,7 +574,7 @@ impl DB {
 	) -> Result<(), DbError> {
 		let media = self.get(id).ok_or(DbError::NotFound)?;
 		{
-			let mut m = media.write().unwrap();
+			let mut m = media.wlock();
 			if m.counted == counted {
 				return Ok(());
 			}
@@ -585,7 +582,7 @@ impl DB {
 		}
 		if self.spine.is_some() {
 			let mut rows = Rows::default();
-			rows.records_put.push(media.read().unwrap().clone());
+			rows.records_put.push(media.rlock().clone());
 			self.spine_commit(rows, vec![Op::CounterSet { id, counted }], "", true);
 		}
 		for owner in self.owners_of(id) {
@@ -614,7 +611,7 @@ impl DB {
 					changed = true;
 				}
 				if views::Filter::Arrival(Arrived::Drop)
-					.matches_local(&media.read().unwrap(), &views::Local::default())
+					.matches_local(&media.rlock(), &views::Local::default())
 					&& !view.fence.out.contains(&id)
 				{
 					view.fence.out.push(id);
@@ -675,7 +672,7 @@ impl DB {
 	) -> Result<Media, DbError> {
 		let media = self.get(id).ok_or(DbError::NotFound)?;
 		let (snapshot, old_taken, new_taken) = {
-			let mut m = media.write().unwrap();
+			let mut m = media.wlock();
 			let renamed = name.as_ref().is_some_and(|v| *v != m.name);
 			if let Some(v) = &name {
 				m.name = v.clone();
@@ -755,14 +752,23 @@ impl DB {
 	/// (used when an upload dedups to already-stored content).
 	pub fn add_owner(&mut self, id: MediaId, owner: String) -> Option<LockedAtomic<Media>> {
 		let media = self.get(id)?;
+		Some(self.own(media, owner))
+	}
+
+	/// [`DB::add_owner`] with the record already in hand — the half that
+	/// never looks anything up. [`DB::add`]'s dedup join found the record by
+	/// hash and calls straight through, so there is no second lookup to
+	/// miss and nothing to assert about (the hardening plan's R1).
+	fn own(&mut self, media: LockedAtomic<Media>, owner: String) -> LockedAtomic<Media> {
+		let id = media.rlock().id;
 		let media_weak = Arc::downgrade(&media);
 		let medias = self.by_owner.entry(owner.clone()).or_default();
 		if medias.iter().any(|v| v.ptr_eq(&media_weak)) {
-			return Some(media);
+			return media;
 		}
 		medias.push(media_weak);
 		self.owner_ids_add(&owner, id);
-		let taken_ts = media.read().unwrap().taken.map(|t| t.ts);
+		let taken_ts = media.rlock().taken.map(|t| t.ts);
 		if let Some(ts) = taken_ts {
 			self.taken_index_add(&owner, id, ts);
 		}
@@ -780,7 +786,7 @@ impl DB {
 			&owner,
 			false,
 		);
-		Some(media)
+		media
 	}
 	/// Finds media by its full content hash, for upload deduplication.
 	/// Exact by construction since M0b — the key is the whole blake3, so a
@@ -813,7 +819,7 @@ impl DB {
 		// The row's record left: a sibling answers from now on. The scan is
 		// for history's twins only — dedup never makes any
 		let survivor = self.media.values().find_map(|m| {
-			let m = m.read().unwrap();
+			let m = m.rlock();
 			(m.id != id && m.meta.b3() == Some(*b3)).then_some(m.id)
 		});
 		match survivor {
@@ -907,10 +913,7 @@ impl DB {
 		let mut map: HashMap<MediaId, Vec<String>> = Default::default();
 		for (owner, medias) in &self.by_owner {
 			for m in medias.iter().filter_map(|w| w.upgrade()) {
-				map
-					.entry(m.read().unwrap().id)
-					.or_default()
-					.push(owner.clone());
+				map.entry(m.rlock().id).or_default().push(owner.clone());
 			}
 		}
 		map
@@ -957,11 +960,11 @@ impl DB {
 		owners: &[String],
 	) {
 		let Some(media) = self.get(id) else { return };
-		let old = media.read().unwrap().taken;
+		let old = media.rlock().taken;
 		if old == taken {
 			return;
 		}
-		media.write().unwrap().taken = taken;
+		media.wlock().taken = taken;
 		for owner in owners {
 			if let Some(t) = old {
 				self.taken_index_del(owner, id, t.ts);
@@ -972,7 +975,7 @@ impl DB {
 		}
 		if self.spine.is_some() {
 			let mut rows = Rows::default();
-			rows.records_put.push(media.read().unwrap().clone());
+			rows.records_put.push(media.rlock().clone());
 			for owner in owners {
 				if let Some(t) = old {
 					rows.taken_del.push((owner.clone(), t.ts, id));
@@ -1031,7 +1034,7 @@ impl DB {
 		self
 			.get(id)
 			.map(|media| {
-				let media = media.read().unwrap();
+				let media = media.rlock();
 				self.protected_keys(&media).contains(key)
 			})
 			.unwrap_or(false)
@@ -1057,7 +1060,7 @@ impl DB {
 			return vec![];
 		};
 		let evicted = {
-			let mut media = media.write().unwrap();
+			let mut media = media.wlock();
 			media.versions.insert(key.clone(), info);
 			if media.versions.len() <= VERSIONS_CAP {
 				None
@@ -1116,7 +1119,7 @@ impl DB {
 		let mut total = 0u64;
 		let mut candidates = vec![];
 		for (id, media) in &self.media {
-			let media = media.read().unwrap();
+			let media = media.rlock();
 			let protected = self.protected_keys(&media);
 			for (key, info) in &media.versions {
 				total += info.meta.size;
@@ -1142,7 +1145,7 @@ impl DB {
 			let Some(media) = self.get(c.id) else {
 				continue;
 			};
-			let removed = media.write().unwrap().versions.remove(&c.key).is_some();
+			let removed = media.wlock().versions.remove(&c.key).is_some();
 			if removed {
 				total = total.saturating_sub(c.size);
 				self.persist_media(&media, true);
@@ -1187,7 +1190,7 @@ impl DB {
 		self.purge_tasks(id);
 		let media = self.media.remove(&id)?;
 		self.owner_ids_purge(id);
-		if let Some(b3) = media.read().unwrap().meta.b3() {
+		if let Some(b3) = media.rlock().meta.b3() {
 			self.unindex_hash(&b3, id);
 		}
 		Some(media)
@@ -1221,7 +1224,7 @@ impl DB {
 				ids,
 			}];
 			for media in &removed {
-				let id = media.read().unwrap().id;
+				let id = media.rlock().id;
 				rows.records_del.push(id);
 				ops.push(Op::MediaDel { id });
 			}
@@ -1423,7 +1426,7 @@ impl DB {
 			medias.retain(|v| !v.ptr_eq(&media_weak));
 		}
 		self.owner_ids_del(user, id);
-		let taken_ts = media.read().unwrap().taken.map(|t| t.ts);
+		let taken_ts = media.rlock().taken.map(|t| t.ts);
 		if let Some(ts) = taken_ts {
 			self.taken_index_del(user, id, ts);
 		}
@@ -1454,7 +1457,7 @@ impl DB {
 			.remove(&id)
 			.expect("Media has to exist, we just used it.");
 		self.owner_ids_purge(id);
-		if let Some(b3) = media.read().unwrap().meta.b3() {
+		if let Some(b3) = media.rlock().meta.b3() {
 			self.unindex_hash(&b3, id);
 		}
 		rows.records_del.push(id);
@@ -1510,7 +1513,7 @@ impl DB {
 		let _ref = VersionReference::from((id, key));
 		let path = _ref.path_out();
 		if path.exists() {
-			if let Some(info) = media.write().unwrap().versions.get_mut(&_ref.version) {
+			if let Some(info) = media.wlock().versions.get_mut(&_ref.version) {
 				info.count += 1;
 				info.last_hit = get_secs();
 			}
@@ -1550,7 +1553,7 @@ impl DB {
 			return;
 		}
 		let mut rows = Rows::default();
-		rows.records_put.push(media.read().unwrap().clone());
+		rows.records_put.push(media.rlock().clone());
 		self.spine_commit(rows, vec![], "", durable);
 	}
 
@@ -1629,7 +1632,7 @@ impl DB {
 		let mut out = Breakdown::default();
 		// Places: by record, so a three-owner record is one record
 		for m in self.media.values() {
-			let m = m.read().unwrap();
+			let m = m.rlock();
 			let versions: u64 = m.versions.values().map(|v| v.meta.size).sum();
 			out.places.conversions.size += versions;
 			let place = if Self::on_the_counter(&m) {
@@ -1651,7 +1654,7 @@ impl DB {
 					stowed_size: 0,
 				};
 				for m in medias.iter().filter_map(|w| w.upgrade()) {
-					let m = m.read().unwrap();
+					let m = m.rlock();
 					if Self::on_the_counter(&m) {
 						row.gallery_size += m.meta.size;
 					} else {
@@ -1755,10 +1758,10 @@ pub fn clean_parts_in(folder: &Path, since: SystemTime) {
 /// at any scale.
 pub fn migrate_legacy(db: &LockedAtomic<DB>) {
 	let pending: Vec<LockedAtomic<Media>> = {
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		db.media
 			.values()
-			.filter(|m| m.read().unwrap().meta.b3().is_none())
+			.filter(|m| m.rlock().meta.b3().is_none())
 			.cloned()
 			.collect()
 	};
@@ -1768,7 +1771,7 @@ pub fn migrate_legacy(db: &LockedAtomic<DB>) {
 	let mut moved = 0usize;
 	for media in pending {
 		let (id, old_hash) = {
-			let m = media.read().unwrap();
+			let m = media.rlock();
 			(m.id, m.meta.hash())
 		};
 		let flat = blobs::legacy_path(id);
@@ -1792,8 +1795,8 @@ pub fn migrate_legacy(db: &LockedAtomic<DB>) {
 		{
 			// The record learns its full hash; the dedup index (keyed by it
 			// since M0b, so the record wasn't in it yet) gains its row
-			let mut db = db.write().unwrap();
-			let mut m = media.write().unwrap();
+			let mut db = db.wlock();
+			let mut m = media.wlock();
 			m.meta.set_b3(b3);
 			// …possibly as a tenant: a legacy file that hashes to bytes some
 			// record already holds shares that blob from here on
@@ -1801,11 +1804,11 @@ pub fn migrate_legacy(db: &LockedAtomic<DB>) {
 		}
 		// A learned hash is derived from the bytes themselves — the row
 		// updates on the batch lane, no journal entry
-		db.read().unwrap().persist_media(&media, false);
+		db.rlock().persist_media(&media, false);
 		std::fs::remove_file(&flat).ok();
 		moved += 1;
 	}
-	db.read().unwrap().persist_barrier();
+	db.rlock().persist_barrier();
 	info!("Moved {moved} legacy original(s) into the blob store.");
 }
 
@@ -1824,7 +1827,7 @@ pub fn load_existing(db: LockedAtomic<DB>) {
 				continue;
 			};
 			// Known ids are `migrate_legacy`'s, below
-			if db.read().unwrap().get(id).is_some() {
+			if db.rlock().get(id).is_some() {
 				continue;
 			}
 			let media = Media::from((id, &entry.path()));
@@ -1834,7 +1837,7 @@ pub fn load_existing(db: LockedAtomic<DB>) {
 				continue;
 			}
 			{
-				let mut db = db.write().unwrap();
+				let mut db = db.wlock();
 				// Bytes already on record need no record of their own: the
 				// stray file was a copy, and the store holds the one blob
 				if db.get_by_hash(&b3).is_none() {
@@ -1846,7 +1849,7 @@ pub fn load_existing(db: LockedAtomic<DB>) {
 	}
 	// Known records still pointing at flat files come along too
 	migrate_legacy(&db);
-	db.read().unwrap().persist_barrier();
+	db.rlock().persist_barrier();
 }
 
 /// Removes cache files that no media version references anymore
@@ -1860,7 +1863,7 @@ pub fn cache_sweep_in(cache: &Path, db: &DB, since: SystemTime) {
 		.media
 		.values()
 		.flat_map(|m| {
-			let m = m.read().unwrap();
+			let m = m.rlock();
 			m.versions
 				.keys()
 				.map(|v| VersionReference::from((m.id, v.clone())).filename_out())
@@ -2101,7 +2104,7 @@ impl From<DBData> for DB {
 		let mut owner_ids: HashMap<String, BTreeSet<MediaId>> = Default::default();
 		for (owner, medias) in &by_owner {
 			for m in medias.iter().filter_map(|w| w.upgrade()) {
-				let m = m.read().unwrap();
+				let m = m.rlock();
 				owner_ids.entry(owner.clone()).or_default().insert(m.id);
 				if let Some(t) = m.taken {
 					by_taken
@@ -2116,7 +2119,7 @@ impl From<DBData> for DB {
 		// whichever goes first knows not to take the file
 		let mut by_hash: HashMap<super::meta::BlobHash, Tenancy> = Default::default();
 		for m in media.values() {
-			let m = m.read().unwrap();
+			let m = m.rlock();
 			if let Some(b3) = m.meta.b3() {
 				index_tenant(&mut by_hash, b3, m.id);
 			}
@@ -2158,11 +2161,7 @@ impl From<&DB> for DBData {
 	fn from(db: &DB) -> Self {
 		Self {
 			allow_public_post: db.allow_public_post,
-			media: db
-				.media
-				.values()
-				.map(|v| v.read().unwrap().clone())
-				.collect(),
+			media: db.media.values().map(|v| v.rlock().clone()).collect(),
 			// by_owner: db.by_owner.clone(),
 			by_owner: db
 				.by_owner
@@ -2172,7 +2171,7 @@ impl From<&DB> for DBData {
 						owner.to_owned(),
 						medias
 							.iter()
-							.filter_map(|v| v.upgrade().map(|v| v.read().unwrap().id))
+							.filter_map(|v| v.upgrade().map(|v| v.rlock().id))
 							.collect(),
 					)
 				})
@@ -2234,11 +2233,7 @@ mod test {
 		test_env::init();
 		let mut db = DB::default();
 		let data = vec![1u8, 2, 3];
-		let id = db
-			.add(test_media(1, &data), "alice".into())
-			.read()
-			.unwrap()
-			.id;
+		let id = db.add(test_media(1, &data), "alice".into()).rlock().id;
 
 		assert!(db.is_owner(id, "alice"));
 		assert!(!db.is_owner(id, "mallory"));
@@ -2336,15 +2331,11 @@ mod test {
 		// alphabet, not an index key
 		let hash = FileMeta::from(&data).b3().unwrap();
 
-		let id = db
-			.add(test_media(1, &data), "alice".into())
-			.read()
-			.unwrap()
-			.id;
+		let id = db.add(test_media(1, &data), "alice".into()).rlock().id;
 
 		// An upload of identical content finds the existing media
 		let existing = db.get_by_hash(&hash).expect("hash should be indexed");
-		assert_eq!(existing.read().unwrap().id, id);
+		assert_eq!(existing.rlock().id, id);
 
 		// The second uploader becomes an additional owner of the same media
 		db.add_owner(id, "bob".into());
@@ -2391,15 +2382,11 @@ mod test {
 		let mut db = DB::default();
 		let data = vec![10u8, 20, 30];
 		let b3 = FileMeta::from(&data).b3().unwrap();
-		let first = db
-			.add(test_media(1, &data), "alice".into())
-			.read()
-			.unwrap()
-			.id;
+		let first = db.add(test_media(1, &data), "alice".into()).rlock().id;
 
 		let mut twin = test_media(2, &data);
 		twin.name = "sunset.jpg".into();
-		let second = db.add(twin, "bob".into()).read().unwrap().id;
+		let second = db.add(twin, "bob".into()).rlock().id;
 		assert_eq!(
 			second, first,
 			"the insert answers with the record that already holds these bytes"
@@ -2407,14 +2394,14 @@ mod test {
 		assert!(db.get(2u64.into()).is_none(), "one blob, one record");
 		assert!(db.is_owner(first, "alice"));
 		assert!(db.is_owner(first, "bob"), "the joiner became an owner");
-		assert_eq!(db.get_by_hash(&b3).unwrap().read().unwrap().id, first);
+		assert_eq!(db.get_by_hash(&b3).unwrap().rlock().id, first);
 		// An empty name fills from the joiner, like the doors' fast path…
-		assert_eq!(db.get(first).unwrap().read().unwrap().name, "sunset.jpg");
+		assert_eq!(db.get(first).unwrap().rlock().name, "sunset.jpg");
 		// …and a name an owner set is never overwritten
 		let mut third = test_media(3, &data);
 		third.name = "IMG_0001.jpg".into();
 		db.add(third, "carol".into());
-		assert_eq!(db.get(first).unwrap().read().unwrap().name, "sunset.jpg");
+		assert_eq!(db.get(first).unwrap().rlock().name, "sunset.jpg");
 
 		// One owner leaving keeps the record; the last takes it
 		assert!(matches!(db.del(first, "bob"), Ok(None)));
@@ -2433,11 +2420,7 @@ mod test {
 		let mut db = DB::default();
 		let data = vec![40u8, 50, 60];
 		let b3 = FileMeta::from(&data).b3().unwrap();
-		let a = db
-			.add(test_media(1, &data), "alice".into())
-			.read()
-			.unwrap()
-			.id;
+		let a = db.add(test_media(1, &data), "alice".into()).rlock().id;
 		// The twin arrives the way history does: replayed, not added
 		db.apply(&Op::MediaAdd {
 			media: Box::new(test_media(2, &data)),
@@ -2449,16 +2432,12 @@ mod test {
 		// Whichever tenant goes first, the bytes still have a record
 		assert!(matches!(db.del(a, "alice"), Ok(Some(_))));
 		assert_eq!(
-			db.get_by_hash(&b3).map(|m| m.read().unwrap().id),
+			db.get_by_hash(&b3).map(|m| m.rlock().id),
 			Some(b),
 			"the survivor answers for the hash"
 		);
 		// A third upload of the same bytes now joins the survivor
-		let joined = db
-			.add(test_media(3, &data), "carol".into())
-			.read()
-			.unwrap()
-			.id;
+		let joined = db.add(test_media(3, &data), "carol".into()).rlock().id;
 		assert_eq!(joined, b);
 		assert!(matches!(db.del(b, "carol"), Ok(None)));
 		assert!(matches!(db.del(b, "bob"), Ok(Some(_))));
@@ -2469,18 +2448,14 @@ mod test {
 
 		// The same through the replay door: a journaled delete of one
 		// tenant leaves the other indexed
-		let a = db
-			.add(test_media(4, &data), "alice".into())
-			.read()
-			.unwrap()
-			.id;
+		let a = db.add(test_media(4, &data), "alice".into()).rlock().id;
 		db.apply(&Op::MediaAdd {
 			media: Box::new(test_media(5, &data)),
 			owner: "bob".into(),
 		});
 		db.apply(&Op::MediaDel { id: a });
 		assert_eq!(
-			db.get_by_hash(&b3).map(|m| m.read().unwrap().id),
+			db.get_by_hash(&b3).map(|m| m.rlock().id),
 			Some(MediaId::from(5u64))
 		);
 		db.apply(&Op::MediaDel { id: 5u64.into() });
@@ -2498,11 +2473,7 @@ mod test {
 		let path = blobs::path(&b3);
 		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
 		std::fs::write(&path, &data).unwrap();
-		let id = db
-			.add(test_media(1, &data), "alice".into())
-			.read()
-			.unwrap()
-			.id;
+		let id = db.add(test_media(1, &data), "alice".into()).rlock().id;
 
 		assert_eq!(db.release_blob(&b3), Ok(false), "held: nothing moves");
 		assert!(path.exists());
@@ -2523,11 +2494,7 @@ mod test {
 		test_env::init();
 		let mut db = DB::default();
 		let data = vec![70u8, 71, 72];
-		let id = db
-			.add(test_media(1, &data), "alice".into())
-			.read()
-			.unwrap()
-			.id;
+		let id = db.add(test_media(1, &data), "alice".into()).rlock().id;
 		let (tx, mut rx) = tokio::sync::oneshot::channel();
 		let _ref =
 			VersionReference::from((id, VersionString::from("type=image/webp&max=500_2")));
@@ -2649,11 +2616,7 @@ mod test {
 		let mut db = DB::default();
 		let data = vec![10u8, 11, 12];
 		let hash = FileMeta::from(&data).b3().unwrap();
-		let id = db
-			.add(test_media(1, &data), "alice".into())
-			.read()
-			.unwrap()
-			.id;
+		let id = db.add(test_media(1, &data), "alice".into()).rlock().id;
 
 		// A note states its references
 		let removed = db.reconcile_claims(
@@ -2695,11 +2658,7 @@ mod test {
 		test_env::init();
 		let mut db = DB::default();
 		let data = vec![13u8, 14, 15];
-		let id = db
-			.add(test_media(1, &data), "alice".into())
-			.read()
-			.unwrap()
-			.id;
+		let id = db.add(test_media(1, &data), "alice".into()).rlock().id;
 
 		db.reconcile_claims(
 			"chunk",
@@ -2734,11 +2693,7 @@ mod test {
 		test_env::init();
 		let mut db = DB::default();
 		let data = vec![16u8, 17, 18];
-		let id = db
-			.add(test_media(1, &data), "alice".into())
-			.read()
-			.unwrap()
-			.id;
+		let id = db.add(test_media(1, &data), "alice".into()).rlock().id;
 		db.reconcile_claims("chunk", [("note1".to_string(), [id].into())].into(), false);
 
 		// No gallery, no quota, no rights — a claim only keeps bytes alive
@@ -2778,11 +2733,7 @@ mod test {
 		test_env::init();
 		let mut db = DB::default();
 		let data = vec![19u8, 20, 21];
-		let id = db
-			.add(test_media(1, &data), "alice".into())
-			.read()
-			.unwrap()
-			.id;
+		let id = db.add(test_media(1, &data), "alice".into()).rlock().id;
 		db.reconcile_claims("chunk", [("note1".to_string(), [id].into())].into(), false);
 
 		// Through the savefile and back: the claim survives, and so does the
@@ -2821,13 +2772,13 @@ mod test {
 		assert!(media.meta.b3().is_none(), "the savefile predates the store");
 
 		let db = Arc::new(RwLock::new(DB::default()));
-		db.write().unwrap().add(media, "alice".into());
+		db.wlock().add(media, "alice".into());
 		// …with its original sitting flat in `MEDIA_FOLDER`, named by id
 		let flat = blobs::legacy_path(id);
 		std::fs::create_dir_all(flat.parent().unwrap()).unwrap();
 		std::fs::write(&flat, &data).unwrap();
 		assert_eq!(
-			db.read().unwrap().original_path(id),
+			db.rlock().original_path(id),
 			flat,
 			"until the migration runs, the record points at the flat file"
 		);
@@ -2835,18 +2786,18 @@ mod test {
 		migrate_legacy(&db);
 
 		let b3 = {
-			let media = db.read().unwrap().get(id).unwrap();
-			let b3 = media.read().unwrap().meta.b3();
+			let media = db.rlock().get(id).unwrap();
+			let b3 = media.rlock().meta.b3();
 			b3.expect("the record learned its full hash")
 		};
 		assert_eq!(b3, BlobHash::from(blake3::hash(&data)));
 		let blob = blobs::path(&b3);
 		assert_eq!(std::fs::read(&blob).unwrap(), data);
 		assert!(!flat.exists(), "the flat file moved, not copied");
-		assert_eq!(db.read().unwrap().original_path(id), blob);
+		assert_eq!(db.rlock().original_path(id), blob);
 		// A record that predates the store is dedup-invisible until the
 		// migration teaches it its full hash — then the index knows it
-		assert!(db.read().unwrap().get_by_hash(&b3).is_some());
+		assert!(db.rlock().get_by_hash(&b3).is_some());
 
 		// A second run is the no-op that makes boot instant
 		migrate_legacy(&db);
@@ -2994,7 +2945,7 @@ mod test {
 				meta,
 				..Default::default()
 			};
-			db.add(media, "alice".into()).read().unwrap().id
+			db.add(media, "alice".into()).rlock().id
 		};
 
 		// Empty version resolves to the original file
@@ -3019,7 +2970,7 @@ mod test {
 		// A version recorded with an error reports the failure
 		{
 			let media = db.get(id).unwrap();
-			let mut media = media.write().unwrap();
+			let mut media = media.wlock();
 			let info = media
 				.versions
 				.entry(VersionString::from("type=image/webp"))
@@ -3034,7 +2985,7 @@ mod test {
 		// A built version whose cache file is missing self-heals into a re-conversion
 		{
 			let media = db.get(id).unwrap();
-			let mut media = media.write().unwrap();
+			let mut media = media.wlock();
 			let info = media
 				.versions
 				.get_mut(&VersionString::from("type=image/webp"))
@@ -3068,8 +3019,7 @@ mod test {
 				},
 				"alice".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 
 		let (path, is_final, _eta) = db.default_version_path(id);
@@ -3097,8 +3047,7 @@ mod test {
 				},
 				"alice".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		let (_, is_final, _) = db.default_version_path(id);
 		assert!(
@@ -3118,8 +3067,7 @@ mod test {
 				},
 				"alice".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		assert!(db.default_version_path(id).1);
 	}
@@ -3146,15 +3094,14 @@ mod test {
 				},
 				"alice".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 
 		let rung = VersionString::from("max=500_2&type=image/webp");
 		let rung_ref = VersionReference::from((id, rung.clone()));
 		{
 			let media = db.get(id).unwrap();
-			let mut media = media.write().unwrap();
+			let mut media = media.wlock();
 			let info = media.versions.entry(rung.clone()).or_default();
 			info.meta._type = "image/webp".into();
 			info.meta.probe = Some(Probe {
@@ -3178,8 +3125,7 @@ mod test {
 		let count = db
 			.get(id)
 			.unwrap()
-			.read()
-			.unwrap()
+			.rlock()
 			.versions
 			.get(&rung)
 			.unwrap()
@@ -3207,19 +3153,14 @@ mod test {
 				},
 				"alice".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 
 		let key = VersionString::from("type=image/webp");
 		let _ref = VersionReference::from((id, key.clone()));
 		{
 			let media = db.get(id).unwrap();
-			media
-				.write()
-				.unwrap()
-				.versions
-				.insert(key.clone(), <_>::default());
+			media.wlock().versions.insert(key.clone(), <_>::default());
 		}
 		// Stand in for a built artifact
 		let path = _ref.path_out();
@@ -3234,8 +3175,7 @@ mod test {
 		let count = db
 			.get(id)
 			.unwrap()
-			.read()
-			.unwrap()
+			.rlock()
 			.versions
 			.get(&key)
 			.unwrap()
@@ -3367,8 +3307,7 @@ mod test {
 				},
 				"alice".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id
 		};
 		let mp3 = add(20, "audio/mpeg");
@@ -3409,8 +3348,7 @@ mod test {
 				},
 				"alice".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 
 		assert!(db.wants(id, &VersionString::from("max=1000_2&ss=1&type=image/webp")));
@@ -3440,8 +3378,7 @@ mod test {
 				},
 				"alice".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 
 		// The default this media pre-warms is protected from eviction
@@ -3459,8 +3396,7 @@ mod test {
 		let versions = |db: &DB| {
 			db.get(id)
 				.unwrap()
-				.read()
-				.unwrap()
+				.rlock()
 				.versions
 				.keys()
 				.cloned()
@@ -3554,28 +3490,14 @@ mod test {
 		assert!(
 			db.get(a)
 				.unwrap()
-				.read()
-				.unwrap()
+				.rlock()
 				.versions
 				.contains_key(&default_key),
 			"defaults are never evicted"
 		);
+		assert!(!db.get(a).unwrap().rlock().versions.contains_key(&key(0)));
 		assert!(
-			!db
-				.get(a)
-				.unwrap()
-				.read()
-				.unwrap()
-				.versions
-				.contains_key(&key(0))
-		);
-		assert!(
-			db.get(b)
-				.unwrap()
-				.read()
-				.unwrap()
-				.versions
-				.contains_key(&key(0)),
+			db.get(b).unwrap().rlock().versions.contains_key(&key(0)),
 			"the newer hit survives — eviction stops once under budget"
 		);
 
@@ -3606,8 +3528,7 @@ mod test {
 			},
 			"alice".into(),
 		)
-		.read()
-		.unwrap()
+		.rlock()
 		.id
 	}
 
@@ -3677,8 +3598,7 @@ mod test {
 				},
 				"alice".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		assert_eq!(db.tasks_len(), 0, "nothing pre-warms off the counter");
 
@@ -3691,14 +3611,14 @@ mod test {
 		let original = db.original_path(id);
 		db.put_on_the_counter(id, true).unwrap();
 		assert_eq!(db.tasks_len(), 0, "promotion doesn't schedule either");
-		assert!(DB::on_the_counter(&db.get(id).unwrap().read().unwrap()));
+		assert!(DB::on_the_counter(&db.get(id).unwrap().rlock()));
 		assert_eq!(db.original_path(id), original, "zero bytes moved");
 
 		// Taking it back off the counter doesn't touch `shared` — they're
 		// independent facts now
-		db.get(id).unwrap().write().unwrap().shared = true;
+		db.get(id).unwrap().wlock().shared = true;
 		db.put_on_the_counter(id, false).unwrap();
-		assert!(!DB::on_the_counter(&db.get(id).unwrap().read().unwrap()));
+		assert!(!DB::on_the_counter(&db.get(id).unwrap().rlock()));
 		assert!(
 			db.is_shared(id),
 			"the counter and the share bit don't move together"
@@ -3714,7 +3634,7 @@ mod test {
 		assert!(!db.is_shared(id), "an id is not a credential");
 		assert!(!db.is_shared(999u64.into()), "nor is a made-up one");
 
-		db.get(id).unwrap().write().unwrap().shared = true;
+		db.get(id).unwrap().wlock().shared = true;
 		assert!(db.is_shared(id));
 	}
 
@@ -3756,8 +3676,7 @@ mod test {
 		std::fs::write(&path, b"artifact").unwrap();
 		db.get(id)
 			.unwrap()
-			.write()
-			.unwrap()
+			.wlock()
 			.versions
 			.insert(key.clone(), <_>::default());
 
@@ -3770,7 +3689,7 @@ mod test {
 
 		// `raw`-equivalent: the original itself is always servable, from the
 		// content-addressed store
-		let b3 = db.get(id).unwrap().read().unwrap().meta.b3().unwrap();
+		let b3 = db.get(id).unwrap().rlock().meta.b3().unwrap();
 		assert_eq!(original, blobs::path(&b3));
 
 		// An unknown media is a deterministic refusal, not a queued build
@@ -3795,7 +3714,7 @@ mod test {
 		let key = VersionString::from("type=image/webp");
 		{
 			let media = db.get(id).unwrap();
-			let mut media = media.write().unwrap();
+			let mut media = media.wlock();
 			media.versions.entry(key.clone()).or_default().error = Some("boom".into());
 		}
 		assert!(db.public_version_path(id, &key).is_err());
@@ -3810,7 +3729,7 @@ mod test {
 		let mut db = DB::default();
 		let gallery = db.add(test_media(1, &vec![0u8; 10]), "john".into());
 		let kept = db.add(test_media(2, &vec![0u8; 20]), "john".into());
-		kept.write().unwrap().counted = false;
+		kept.wlock().counted = false;
 		// A conversion on each wing
 		let artifact = |size: u64| {
 			let mut info = VersionInfo::default();
@@ -3818,13 +3737,11 @@ mod test {
 			info
 		};
 		gallery
-			.write()
-			.unwrap()
+			.wlock()
 			.versions
 			.insert(VersionString::from("max=2000_2"), artifact(5));
 		kept
-			.write()
-			.unwrap()
+			.wlock()
 			.versions
 			.insert(VersionString::from("max=2000_2"), artifact(7));
 
@@ -3844,11 +3761,10 @@ mod test {
 		let a = db.add(test_media(1, &shared_bytes), "john".into());
 		db.add_owner(1u64.into(), "nina".into()); // dedup: one record, two owners
 		let kept = db.add(test_media(2, &vec![2u8; 4]), "nina".into());
-		kept.write().unwrap().counted = false;
+		kept.wlock().counted = false;
 		let mut info = VersionInfo::default();
 		info.meta.size = 3;
-		a.write()
-			.unwrap()
+		a.wlock()
 			.versions
 			.insert(VersionString::from("max=2000_2"), info);
 
@@ -3897,7 +3813,7 @@ mod test {
 		let mut db = DB::default();
 		let id: MediaId = 1u64.into();
 		db.add(test_media(1, &vec![1u8, 2]), "john".into());
-		db.get(id).unwrap().write().unwrap().counted = false;
+		db.get(id).unwrap().wlock().counted = false;
 		assert!(
 			!db.public_readable(id),
 			"off the counter and unclaimed: dark"

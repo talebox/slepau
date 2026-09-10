@@ -28,7 +28,7 @@ use axum::{
 use common::{
 	client_ip::ClientIp,
 	socket::ResourceSender,
-	utils::LockedAtomic,
+	utils::{LockRecover, LockedAtomic, MutexRecover},
 	vreji::{log_actor_id, log_actor_id_bytes, log_actor_subject},
 };
 use hyper::StatusCode;
@@ -99,7 +99,7 @@ pub async fn have(
 		})?);
 	}
 	let missing = {
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		hashes
 			.into_iter()
 			.filter(|b3| db.id_by_hash(b3).is_none())
@@ -150,7 +150,7 @@ async fn record_landed(
 	size: Option<u64>,
 ) -> Result<bool, (StatusCode, String)> {
 	let dest = store::path(&b3);
-	let existing = db.read().unwrap().id_by_hash(&b3);
+	let existing = db.rlock().id_by_hash(&b3);
 	// Mime sniff + exif only — no probe, no pre-warm: the attic builds
 	// derivables on demand. Only a fresh record needs it, read off the
 	// copy nobody can unlink under us where there is one
@@ -175,16 +175,16 @@ async fn record_landed(
 			)
 		},
 	};
+	// A refused id (see `DB::new_id`) is the door's only failure here, and
+	// the temp still has to settle before we answer — so it is carried out
+	// of the guarded block rather than returned from inside it.
+	let mut refused: Option<String> = None;
 	let recorded = {
-		let mut db = db.write().unwrap();
+		let mut db = db.wlock();
 		let joined = db
 			.id_by_hash(&b3)
 			.and_then(|id| {
-				if !filename.is_empty()
-					&& db
-						.get(id)
-						.is_some_and(|m| m.read().unwrap().name.is_empty())
-				{
+				if !filename.is_empty() && db.get(id).is_some_and(|m| m.rlock().name.is_empty()) {
 					// Through `DB::patch`, so the spine and the journal see it too
 					// — and non-durably: this door's promise is thousands of parts
 					// and one fsync, which a durable patch per part would break
@@ -198,20 +198,25 @@ async fn record_landed(
 			|| match meta {
 				// Ours (fresh, or a kept temp about to step in), or still
 				// in the store: on record from here
-				Some(meta) if landing.is_some() || dest.exists() => {
-					let id = db.new_id();
-					db.add(
-						Media {
-							id,
-							name: filename,
-							counted: false,
-							meta,
-							arrival: Some(arrival.clone()),
-							..Default::default()
-						},
-						user.to_string(),
-					);
-					true
+				Some(meta) if landing.is_some() || dest.exists() => match db.new_id() {
+					Ok(id) => {
+						db.add(
+							Media {
+								id,
+								name: filename,
+								counted: false,
+								meta,
+								arrival: Some(arrival.clone()),
+								..Default::default()
+							},
+							user.to_string(),
+						);
+						true
+					},
+					Err(e) => {
+						refused = Some(e);
+						false
+					},
 				},
 				_ => false,
 			};
@@ -222,6 +227,9 @@ async fn record_landed(
 		}
 		recorded
 	};
+	if let Some(e) = refused {
+		return Err((StatusCode::INTERNAL_SERVER_ERROR, e));
+	}
 	Ok(recorded)
 }
 
@@ -504,7 +512,7 @@ pub async fn blobs(
 	// The batch lane's promise: thousands of parts, one round of fsyncs and
 	// one commit — durable before the answer says "landed" — and a nudge so
 	// the debounced seal follows in seconds
-	db.read().unwrap().persist_barrier();
+	db.rlock().persist_barrier();
 	crate::serve::conf().notify_saved();
 
 	// One row per call — a batch can be thousands of parts; the id column
@@ -595,14 +603,13 @@ struct FlightSeat(String);
 impl FlightSeat {
 	fn take(hex: &str) -> Option<Self> {
 		in_flight()
-			.lock()
-			.unwrap()
+			.mlock()
 			.insert(hex.to_string())
 			.then(|| Self(hex.into()))
 	}
 }
 impl Drop for FlightSeat {
-	fn drop(&mut self) { in_flight().lock().unwrap().remove(&self.0); }
+	fn drop(&mut self) { in_flight().mlock().remove(&self.0); }
 }
 
 /// Reads out a body nobody wants, so an early answer is readable: nginx
@@ -685,7 +692,7 @@ pub async fn blob_slice(
 		if !recorded {
 			return answer(StatusCode::OK, false, 0, Some(LEFT_MEANWHILE.into()));
 		}
-		db.read().unwrap().persist_barrier();
+		db.rlock().persist_barrier();
 		crate::serve::conf().notify_saved();
 		return answer(StatusCode::OK, true, slice.size, None);
 	}
@@ -850,7 +857,7 @@ pub async fn blob_slice(
 
 	// The lane's promise, like the batch door's: durable before the answer
 	// says "landed" — and the same one-row log and nudge, for one blob
-	db.read().unwrap().persist_barrier();
+	db.rlock().persist_barrier();
 	crate::serve::conf().notify_saved();
 	log_actor_id_bytes("media_ingest_blob", ip.0, &user_claims.user, 1, slice.size);
 	crate::db::probe::nudge();
@@ -956,7 +963,7 @@ pub async fn tree(
 	// pass below.
 	let mut naming: Vec<(BlobHash, String)> = Vec::new();
 	{
-		let mut db = db.write().unwrap();
+		let mut db = db.wlock();
 		let user = user_claims.user.as_str();
 		'journal: {
 			let tree = db.tree_mut();
@@ -1045,10 +1052,7 @@ pub async fn tree(
 			if !db.is_owner(id, &user_claims.user) {
 				continue;
 			}
-			if db
-				.get(id)
-				.is_some_and(|m| m.read().unwrap().name.is_empty())
-			{
+			if db.get(id).is_some_and(|m| m.rlock().name.is_empty()) {
 				// Through `DB::patch`, so the spine, the journal and the date
 				// ladder's name rung all see it — same lane as the blob doors'
 				db.patch_with(id, Some(leaf), None, None, false).ok();
@@ -1276,10 +1280,7 @@ mod tests {
 		let out = post_blobs(&db, "ingester", &[(&orphan, None, orphan_data)]).await;
 		assert_eq!(out.landed, vec![orphan.clone()]);
 		assert!(
-			db.read()
-				.unwrap()
-				.id_by_hash(&orphan.parse().unwrap())
-				.is_some(),
+			db.rlock().id_by_hash(&orphan.parse().unwrap()).is_some(),
 			"on record now"
 		);
 		let Json(out) = ask(vec![orphan]).await.unwrap();
@@ -1379,9 +1380,9 @@ mod tests {
 			!slice_part(&b3).exists() && !slice_off(&b3).exists(),
 			"nothing half-anything left behind"
 		);
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		let media = db.get_by_hash(&b3).expect("a record was born");
-		let media = media.read().unwrap();
+		let media = media.rlock();
 		assert!(!DB::on_the_counter(&media), "kept: born off the counter");
 		assert!(db.is_owner(media.id, "keeper"));
 		let arrival = media.arrival.as_ref().expect("the provenance fact");
@@ -1432,14 +1433,7 @@ mod tests {
 		post_slice(&db, "keeper", &hex, size, 0, &data, None)
 			.await
 			.unwrap();
-		let id = db
-			.read()
-			.unwrap()
-			.get_by_hash(&b3)
-			.unwrap()
-			.read()
-			.unwrap()
-			.id;
+		let id = db.rlock().get_by_hash(&b3).unwrap().rlock().id;
 
 		// Nonsense offset and size, garbage body: still just "landed"
 		let (status, out) = post_slice(&db, "keeper", &hex, 999, 424242, b"whatever", None)
@@ -1448,13 +1442,7 @@ mod tests {
 		assert_eq!((status, out.landed), (StatusCode::OK, true));
 		assert_eq!(fs::read(store::path(&b3)).unwrap(), data, "nothing moved");
 		assert_eq!(
-			db.read()
-				.unwrap()
-				.get_by_hash(&b3)
-				.unwrap()
-				.read()
-				.unwrap()
-				.id,
+			db.rlock().get_by_hash(&b3).unwrap().rlock().id,
 			id,
 			"the same record answers"
 		);
@@ -1474,10 +1462,7 @@ mod tests {
 		.await
 		.unwrap();
 		assert_eq!((status, out.landed), (StatusCode::OK, true));
-		assert!(
-			db.read().unwrap().get_by_hash(&orphan).is_some(),
-			"on record now"
-		);
+		assert!(db.rlock().get_by_hash(&orphan).is_some(), "on record now");
 	}
 
 	/// A finished part that doesn't answer to its name is refused with a
@@ -1515,7 +1500,7 @@ mod tests {
 			!store::path(&b3).exists(),
 			"nothing lands under a lying name"
 		);
-		assert!(db.read().unwrap().get_by_hash(&b3).is_none(), "no record");
+		assert!(db.rlock().get_by_hash(&b3).is_none(), "no record");
 
 		// Starting over is clean: the next first slice appends at 0
 		let (status, out) = post_slice(&db, "keeper", &lying, size, 0, &data[..4], None)
@@ -1645,12 +1630,12 @@ mod tests {
 		assert_eq!(out.landed, vec![hex_of(a), hex_of(b)]);
 		assert!(out.refused.is_empty());
 
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		for data in [a, b] {
 			let b3 = BlobHash::from(blake3::hash(data));
 			assert_eq!(fs::read(store::path(&b3)).unwrap(), data, "bytes anchored");
 			let media = db.get_by_hash(&b3).expect("a record was born");
-			let media = media.read().unwrap();
+			let media = media.rlock();
 			assert!(!DB::on_the_counter(&media), "born off the counter");
 			assert!(db.is_owner(media.id, "keeper"));
 		}
@@ -1658,13 +1643,11 @@ mod tests {
 			db.get(
 				db.get_by_hash(&BlobHash::from(blake3::hash(a)))
 					.unwrap()
-					.read()
-					.unwrap()
+					.rlock()
 					.id
 			)
 			.unwrap()
-			.read()
-			.unwrap()
+			.rlock()
 			.name,
 			"first.txt"
 		);
@@ -1729,12 +1712,12 @@ mod tests {
 		assert_eq!(out.landed, hexes, "every part, in the order it arrived");
 		assert!(out.refused.is_empty());
 
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		for (i, body) in bodies.iter().enumerate() {
 			let b3 = BlobHash::from(blake3::hash(body));
 			assert_eq!(fs::read(store::path(&b3)).unwrap(), *body, "bytes anchored");
 			let media = db.get_by_hash(&b3).expect("a record was born");
-			let media = media.read().unwrap();
+			let media = media.rlock();
 			assert!(db.is_owner(media.id, "keeper"));
 			assert_eq!(media.name, names[i]);
 			// The door counted these bytes on their way through; the meta
@@ -1782,12 +1765,12 @@ mod tests {
 		assert!(temps_of(&claimed).is_empty(), "the liar's spool is gone");
 		assert!(temps_of(&fresh_hex).is_empty());
 
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		for data in [held, fresh] {
 			let b3 = BlobHash::from(blake3::hash(data));
 			assert_eq!(fs::read(store::path(&b3)).unwrap(), data, "bytes anchored");
 			let media = db.get_by_hash(&b3).expect("on record");
-			let media = media.read().unwrap();
+			let media = media.rlock();
 			assert!(db.is_owner(media.id, "keeper"));
 			assert_eq!(media.meta.size, data.len() as u64);
 		}
@@ -1855,8 +1838,7 @@ mod tests {
 			"nothing landed: the batch never reached its hop"
 		);
 		assert!(
-			db.read()
-				.unwrap()
+			db.rlock()
 				.get_by_hash(&BlobHash::from(blake3::hash(whole)))
 				.is_none(),
 			"and nothing was recorded"
@@ -1874,10 +1856,10 @@ mod tests {
 		let out = post_blobs(&db, "first", &[(&hex, None, data)]).await;
 		assert_eq!(out.landed, vec![hex.clone()]);
 		let id = {
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let media = db.get_by_hash(&BlobHash::from(blake3::hash(data))).unwrap();
-			let id = media.read().unwrap().id;
-			assert!(!DB::on_the_counter(&media.read().unwrap()));
+			let id = media.rlock().id;
+			assert!(!DB::on_the_counter(&media.rlock()));
 			id
 		};
 
@@ -1886,18 +1868,18 @@ mod tests {
 		assert_eq!(out.landed, vec![hex.clone()]);
 		assert!(out.refused.is_empty(), "a re-post is not an error");
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			assert!(db.is_owner(id, "first"));
 			assert!(db.is_owner(id, "second"));
 		}
 
 		// Promote it, ingest the same bytes again — the gallery keeps it
-		db.write().unwrap().put_on_the_counter(id, true).unwrap();
+		db.wlock().put_on_the_counter(id, true).unwrap();
 		let curated_data = data;
 		post_blobs(&db, "third", &[(&hex, None, curated_data)]).await;
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		assert!(
-			DB::on_the_counter(&db.get(id).unwrap().read().unwrap()),
+			DB::on_the_counter(&db.get(id).unwrap().rlock()),
 			"ingest never takes a record off the counter"
 		);
 		assert!(db.is_owner(id, "third"));
@@ -1925,7 +1907,7 @@ mod tests {
 		.await;
 		assert_eq!((out.created, out.updated), (3, 0));
 
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		let tree = db.tree();
 		let home =
 			["hosts", "laptop", "home", "alice"]
@@ -1972,13 +1954,9 @@ mod tests {
 		// The batch door's own shape: the part is named for the hash, and
 		// carries no filename at all
 		post_blobs(&db, "bob", &[(hash.as_str(), None, bytes)]).await;
-		let id = db
-			.read()
-			.unwrap()
-			.id_by_hash(&hash.parse().unwrap())
-			.unwrap();
+		let id = db.rlock().id_by_hash(&hash.parse().unwrap()).unwrap();
 		assert_eq!(
-			db.read().unwrap().get(id).unwrap().read().unwrap().name,
+			db.rlock().get(id).unwrap().rlock().name,
 			"",
 			"nothing named it yet"
 		);
@@ -1997,15 +1975,14 @@ mod tests {
 		)
 		.await;
 		assert_eq!(
-			db.read().unwrap().get(id).unwrap().read().unwrap().name,
+			db.rlock().get(id).unwrap().rlock().name,
 			"lake.jpg",
 			"the leaf, not the path"
 		);
 
 		// A second leg for the same bytes doesn't rename it, and neither
 		// does a later filing over a name a person chose
-		db.write()
-			.unwrap()
+		db.wlock()
 			.patch(id, Some("dusk.jpg".into()), None, None)
 			.unwrap();
 		post_tree(
@@ -2022,7 +1999,7 @@ mod tests {
 		)
 		.await;
 		assert_eq!(
-			db.read().unwrap().get(id).unwrap().read().unwrap().name,
+			db.rlock().get(id).unwrap().rlock().name,
 			"dusk.jpg",
 			"only an empty name fills — a rename outranks any later leg"
 		);
@@ -2036,11 +2013,7 @@ mod tests {
 		let bytes = b"bob's own";
 		let hash = hex_of(bytes);
 		post_blobs(&db, "bob", &[(hash.as_str(), None, bytes)]).await;
-		let id = db
-			.read()
-			.unwrap()
-			.id_by_hash(&hash.parse().unwrap())
-			.unwrap();
+		let id = db.rlock().id_by_hash(&hash.parse().unwrap()).unwrap();
 
 		post_tree(
 			&db,
@@ -2056,7 +2029,7 @@ mod tests {
 		)
 		.await;
 		assert_eq!(
-			db.read().unwrap().get(id).unwrap().read().unwrap().name,
+			db.rlock().get(id).unwrap().rlock().name,
 			"",
 			"eve's path names eve's records, nobody else's"
 		);
@@ -2080,7 +2053,7 @@ mod tests {
 		let out = post_tree(&db, "bob", body(1)).await;
 		assert_eq!((out.created, out.updated), (2, 0));
 		let id = {
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let tree = db.tree();
 			let data = tree.lookup(Tree::root(), "hosts").unwrap();
 			let data = tree.lookup(data, "pc").unwrap();
@@ -2092,7 +2065,7 @@ mod tests {
 		let out = post_tree(&db, "bob", body(2)).await;
 		assert_eq!((out.created, out.updated), (0, 2), "an upsert, not a copy");
 
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		let tree = db.tree();
 		let entry = tree.stat(id).expect("the inode survived the re-ingest");
 		assert_eq!((entry.size, entry.mtime), (2, 2), "updated in place");
@@ -2119,18 +2092,13 @@ mod tests {
 		assert_eq!(laptop.landed, vec![hex.clone()]);
 		assert_eq!(phone.landed, vec![hex.clone()]);
 
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		let b3: BlobHash = hex.parse().unwrap();
-		let record = db
-			.get_by_hash(&b3)
-			.expect("a record was born")
-			.read()
-			.unwrap()
-			.id;
+		let record = db.get_by_hash(&b3).expect("a record was born").rlock().id;
 		let ids = |owner: &str| {
 			db.owned(owner)
 				.iter()
-				.map(|m| m.read().unwrap().id)
+				.map(|m| m.rlock().id)
 				.collect::<Vec<_>>()
 		};
 		assert_eq!(ids("laptop"), vec![record], "one record for the laptop");
@@ -2168,12 +2136,11 @@ mod tests {
 		for (_, data) in &files {
 			let b3 = BlobHash::from(blake3::hash(data));
 			let media = db
-				.read()
-				.unwrap()
+				.rlock()
 				.get_by_hash(&b3)
 				.expect("a record was born, whatever the kind");
 			assert!(
-				media.read().unwrap().arrival.is_some(),
+				media.rlock().arrival.is_some(),
 				"the provenance fact landed too"
 			);
 		}
@@ -2208,7 +2175,7 @@ mod tests {
 			assert!(posted.is_ok(), "{name} was refused for its kind");
 		}
 		assert_eq!(
-			db.read().unwrap().get_all("uploader").len(),
+			db.rlock().get_all("uploader").len(),
 			3,
 			"all three landed as gallery records"
 		);
@@ -2242,11 +2209,10 @@ mod tests {
 			"the upload lands"
 		);
 		let gallery_before: Vec<MediaId> = db
-			.read()
-			.unwrap()
+			.rlock()
 			.get_all("keeper")
 			.iter()
-			.map(|m| m.read().unwrap().id)
+			.map(|m| m.rlock().id)
 			.collect();
 		assert_eq!(gallery_before.len(), 1, "one gallery record to start");
 
@@ -2283,18 +2249,17 @@ mod tests {
 
 		// The gate: the gallery view is identical, and nothing was minted
 		let gallery_after: Vec<MediaId> = db
-			.read()
-			.unwrap()
+			.rlock()
 			.get_all("keeper")
 			.iter()
-			.map(|m| m.read().unwrap().id)
+			.map(|m| m.rlock().id)
 			.collect();
 		assert_eq!(
 			gallery_after, gallery_before,
 			"the gallery view is byte-identical after the ingest"
 		);
 		assert_eq!(
-			db.read().unwrap().tasks_len(),
+			db.rlock().tasks_len(),
 			0,
 			"zero conversions minted by the ingest"
 		);
@@ -2305,16 +2270,14 @@ mod tests {
 		// the other nineteen home files or the gallery photo
 		let (asked_hex, _) = home.last().unwrap();
 		let asked_id = db
-			.read()
-			.unwrap()
+			.rlock()
 			.get_by_hash(&asked_hex.parse().unwrap())
 			.unwrap()
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
-		db.write().unwrap().prewarm(&[asked_id]);
+		db.wlock().prewarm(&[asked_id]);
 		assert_eq!(
-			db.read().unwrap().tasks_len(),
+			db.rlock().tasks_len(),
 			2,
 			"exactly this record's own policy versions, nothing else"
 		);

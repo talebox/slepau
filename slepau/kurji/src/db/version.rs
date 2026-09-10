@@ -515,6 +515,11 @@ impl From<&VersionString> for Version {
 	fn from(value: &VersionString) -> Self { value.to_version().unwrap() }
 }
 
+/// **Code literals only.** Panics on anything that isn't a version key —
+/// which is what you want for a constant written in this repo, and never
+/// what you want for a string that came off a disk or a wire. Everything
+/// with an untrusted string in hand goes through [`VersionString::new`]
+/// (fallible) or `Deserialize` (forgiving, see below).
 impl From<&str> for VersionString {
 	fn from(value: &str) -> Self { Self::new(value).unwrap() }
 }
@@ -556,12 +561,25 @@ impl Display for VersionString {
 		write!(f, "{}", self.0)
 	}
 }
+/// Forgiving by design, and deliberately *not* routed through the
+/// panicking [`From<&str>`]: these keys come off the spine's record rows
+/// and the op log (`super::spine`, `super::oplog`), so a single malformed
+/// one used to be a boot panic-loop — the box would never come up again
+/// (the hardening plan's R6). A key that doesn't parse is kept verbatim,
+/// un-normalized, with one warning: it resolves to nothing, serves
+/// nothing, and stays visible instead of taking the whole record with it.
+/// The HTTP doors never reach this — they parse a [`Version`]'s fields and
+/// answer 400 — so nothing lenient here loosens a request.
 impl<'de> Deserialize<'de> for VersionString {
 	fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
 	where
 		D: serde::Deserializer<'de>,
 	{
-		Ok(Self::from(String::deserialize(deserializer)?.as_str()))
+		let raw = String::deserialize(deserializer)?;
+		Ok(Self::new(&raw).unwrap_or_else(|e| {
+			log::warn!("Version key '{raw}' doesn't parse ({e:?}) — kept as written");
+			Self(raw)
+		}))
 	}
 }
 
@@ -597,6 +615,50 @@ mod test {
 			"max=100_2&type=img/test",
 			VersionString::from("max=100_2&type=img/test").0,
 			"Should only allow Version key and should reorder alphabetically."
+		);
+	}
+
+	/// A version key that can't be parsed used to take the whole box with
+	/// it: `Deserialize` routed through the panicking `From<&str>`, and
+	/// records come off the spine and the op log at boot — so one bad key
+	/// meant a panic-loop nobody could boot out of (the hardening plan's
+	/// R6). Now it loads verbatim, warns once, and the record's other
+	/// versions are untouched.
+	#[test]
+	fn a_malformed_persisted_version_key_loads_with_a_warning_not_a_panic() {
+		use crate::db::{Media, VersionInfo};
+
+		let good = VersionString::from("type=image/webp");
+		let hostile = VersionString("too=many=equals".into());
+		let mut media = Media {
+			name: "keepsake.jpg".into(),
+			..Default::default()
+		};
+		media.versions.insert(good.clone(), VersionInfo::default());
+		media
+			.versions
+			.insert(hostile.clone(), VersionInfo::default());
+
+		let json = serde_json::to_string(&media).unwrap();
+		let back: Media = serde_json::from_str(&json).unwrap();
+
+		// The record loaded whole — the hostile key rode along as written
+		assert_eq!(back.versions.len(), 2);
+		assert!(back.versions.contains_key(&hostile), "kept verbatim");
+		// ...un-normalized, and still resolving to nothing, which is what
+		// makes keeping it safe
+		let (key, _) = back.versions.get_key_value(&hostile).unwrap();
+		assert_eq!(key.0, "too=many=equals");
+		assert!(key.to_version().is_err());
+		// The record's other versions still serve
+		assert!(back.versions.contains_key(&good));
+		assert_eq!(
+			back.versions.get_key_value(&good).unwrap().0.0,
+			"type=image/webp"
+		);
+		assert_eq!(
+			good.to_version().unwrap()._type.as_deref(),
+			Some("image/webp")
 		);
 	}
 

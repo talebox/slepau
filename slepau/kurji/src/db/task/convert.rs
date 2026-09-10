@@ -3,7 +3,7 @@ use std::{
 	time::Duration,
 };
 
-use common::utils::{DbError, LockedAtomic};
+use common::utils::{DbError, LockRecover, LockedAtomic};
 use image::{DynamicImage, ImageFormat};
 use kurji::CACHE_FOLDER;
 use log::{error, info, warn};
@@ -41,7 +41,7 @@ pub fn do_convert(
 	// Idempotent: parallel tasks (the worker pool spawns several at once) all
 	// race to create the cache folder, and `create_dir` panics on EEXIST.
 	std::fs::create_dir_all(out_folder).expect("Should be able to mkdir?");
-	let path_in = db.read().unwrap().original_path(_ref.id);
+	let path_in = db.rlock().original_path(_ref.id);
 	let path_out = out_folder.join(_ref.filename_out());
 	// Written with a `.part` suffix first: a crash never leaves a file that
 	// looks complete, the rename is atomic, and cache_sweep reaps leftovers
@@ -60,8 +60,8 @@ pub fn do_convert(
 		m
 	};
 	// Write the probe back if the DB didn't have it yet
-	if let Some(media) = db.read().unwrap().get(_ref.id) {
-		let mut media = media.write().unwrap();
+	if let Some(media) = db.rlock().get(_ref.id) {
+		let mut media = media.wlock();
 		if media.meta.probe.is_none() && meta.probe.is_some() {
 			media.meta.probe = meta.probe.clone();
 		}
@@ -69,10 +69,10 @@ pub fn do_convert(
 
 	let request: Version = (&_ref.version).into();
 	let mut plan = {
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		match db.get(_ref.id) {
 			Some(m) => {
-				let m = m.read().unwrap();
+				let m = m.rlock();
 				plan::plan(&meta, &request, &m.versions)
 			},
 			// Media deleted mid-flight; convert anyway, the task loop discards it

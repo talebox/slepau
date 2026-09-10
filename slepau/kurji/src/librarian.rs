@@ -56,7 +56,7 @@ use axum::{
 use axum_extra::{TypedHeader, headers};
 use common::{
 	client_ip::ClientIp,
-	utils::{DbError, LockedAtomic, REGEX_USERNAME},
+	utils::{DbError, LockRecover, LockedAtomic, REGEX_USERNAME},
 	vreji::{log_actor_id_bytes, log_actor_subject},
 };
 use hyper::StatusCode;
@@ -113,7 +113,7 @@ pub async fn facts(
 ) -> Result<Json<FactsPage>, (StatusCode, String)> {
 	librarian_only(&user_claims, &headers)?;
 	let limit = query.limit.unwrap_or(crate::db::facts::MAX_PAGE);
-	Ok(Json(db.read().unwrap().facts_page(&query.after, limit)))
+	Ok(Json(db.rlock().facts_page(&query.after, limit)))
 }
 
 #[derive(Deserialize, Default)]
@@ -174,9 +174,9 @@ pub async fn blob_lease(
 
 	// The record behind the content, when there is one — for the log line
 	let media_id = {
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		db.get_by_hash(&b3)
-			.map(|m| m.read().unwrap().id.inner())
+			.map(|m| m.rlock().id.inner())
 			.unwrap_or(0)
 	};
 
@@ -274,11 +274,11 @@ pub async fn hear_lease(
 	let secs = query.secs.unwrap_or(HEAR_SECS).clamp(1, HEAR_CAP);
 
 	let (media_id, kind, has_audio, mime, original) = {
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		let Some(media) = db.get_by_hash(&b3) else {
 			return Err(nothing());
 		};
-		let m = media.read().unwrap();
+		let m = media.rlock();
 		let probe = m.meta.probe.as_ref();
 		let kind = probe
 			.map(|p| p.kind)
@@ -403,11 +403,11 @@ pub async fn thumb_lease(
 	// The record behind the content, and what kind of thing it is: the
 	// probe when the sweep has been by, the mime otherwise
 	let (media_id, kind, mime) = {
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		let Some(media) = db.get_by_hash(&b3) else {
 			return Err(nothing());
 		};
-		let m = media.read().unwrap();
+		let m = media.rlock();
 		let kind = m
 			.meta
 			.probe
@@ -424,7 +424,7 @@ pub async fn thumb_lease(
 	let _ref = VersionReference::from((media_id, version));
 	let could_not = || no_picture("Couldn't make a picture of that one.".into());
 	// Bound first so the read guard drops before any await (media_get's rule)
-	let resolved = db.read().unwrap().version_path(_ref.clone());
+	let resolved = db.rlock().version_path(_ref.clone());
 	let path = match resolved {
 		VersionPath::Ready(path) => path,
 		VersionPath::Failed(_) => return Err(could_not()),
@@ -446,7 +446,7 @@ pub async fn thumb_lease(
 			if built.exists() {
 				built
 			} else {
-				match db.read().unwrap().version_path(_ref) {
+				match db.rlock().version_path(_ref) {
 					VersionPath::Ready(path) => path,
 					_ => return Err(could_not()),
 				}
@@ -640,7 +640,7 @@ mod tests {
 		let hex = meta.b3().unwrap().hex();
 		db.add(
 			crate::db::Media {
-				id: db.new_id(),
+				id: db.new_id().unwrap(),
 				name: "box.bin".into(),
 				counted: false,
 				meta,
@@ -774,10 +774,10 @@ mod tests {
 	/// an ingest leaves one.
 	fn kept(db: &LockedAtomic<DB>, data: &[u8]) -> BlobHash {
 		let b3 = land(data);
-		let id = db.read().unwrap().new_id();
+		let id = db.rlock().new_id().unwrap();
 		let mut meta = crate::db::meta::FileMeta::from(&data.to_vec());
 		meta.set_b3(b3);
-		db.write().unwrap().add(
+		db.wlock().add(
 			crate::db::Media {
 				id,
 				counted: false,
@@ -946,7 +946,7 @@ mod tests {
 			.await
 			.unwrap_err();
 		assert_eq!(err.0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
-		assert_eq!(db.read().unwrap().tasks_len(), 0);
+		assert_eq!(db.rlock().tasks_len(), 0);
 
 		// A kept png: built on demand, and what leaves is a jpeg — never
 		// the webp the gallery's own thumbs are
@@ -963,11 +963,7 @@ mod tests {
 			.await
 			.unwrap();
 		assert_eq!(r.status(), StatusCode::OK);
-		assert_eq!(
-			db.read().unwrap().tasks_len(),
-			0,
-			"a cache hit schedules nothing"
-		);
+		assert_eq!(db.rlock().tasks_len(), 0, "a cache hit schedules nothing");
 
 		// A tiny png whose jpeg is the heavier file: the gallery's own keys
 		// would get the png handed back (the "never heavier" backstop), the
@@ -1134,7 +1130,7 @@ mod tests {
 			"the journal rows come back, like anna's own would"
 		);
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let base = db
 				.tree()
 				.lookup(crate::db::tree::Tree::root(), "tree")
@@ -1218,16 +1214,9 @@ mod tests {
 		crate::test_env::log_db();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let b3 = kept(&db, b"anna's undated scan");
-		let id = db
-			.read()
-			.unwrap()
-			.get_by_hash(&b3)
-			.unwrap()
-			.read()
-			.unwrap()
-			.id;
+		let id = db.rlock().get_by_hash(&b3).unwrap().rlock().id;
 		let uri = format!("/kurji/{id}");
-		let taken = || db.read().unwrap().get(id).unwrap().read().unwrap().taken;
+		let taken = || db.rlock().get(id).unwrap().rlock().taken;
 		let hand = doors(&db, with_cap("lanli", auth::CAP_LANLI_FILE));
 
 		let (status, _) = knock(
@@ -1257,7 +1246,7 @@ mod tests {
 			assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 		}
 		assert_eq!(
-			db.read().unwrap().get(id).unwrap().read().unwrap().name,
+			db.rlock().get(id).unwrap().rlock().name,
 			"",
 			"nothing else moved"
 		);

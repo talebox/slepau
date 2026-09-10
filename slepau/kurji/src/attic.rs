@@ -43,7 +43,11 @@ use axum::{
 	response::{IntoResponse, Response},
 };
 use axum_extra::{TypedHeader, headers};
-use common::{client_ip::ClientIp, utils::LockedAtomic, vreji::log_actor_id_bytes};
+use common::{
+	client_ip::ClientIp,
+	utils::{LockRecover, LockedAtomic},
+	vreji::log_actor_id_bytes,
+};
 use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -187,7 +191,7 @@ pub async fn stat(
 ) -> Result<Json<Row>, (StatusCode, String)> {
 	reader(&user_claims, &headers)?;
 	let id = entry_id(&id)?;
-	let db = db.read().unwrap();
+	let db = db.rlock();
 	let entry = db.tree().stat(id).ok_or_else(nothing)?;
 	Ok(Json(Row::of("", entry, &db)))
 }
@@ -218,7 +222,7 @@ pub async fn list(
 	reader(&user_claims, &headers)?;
 	let id = entry_id(&id)?;
 	let limit = query.limit.unwrap_or(MAX_PAGE).clamp(1, MAX_PAGE);
-	let db = db.read().unwrap();
+	let db = db.rlock();
 	let tree = db.tree();
 	let dir = tree.stat(id).ok_or_else(nothing)?;
 	if dir.kind != EntryKind::Dir {
@@ -257,7 +261,7 @@ pub async fn lookup(
 ) -> Result<Json<Row>, (StatusCode, String)> {
 	reader(&user_claims, &headers)?;
 	let id = entry_id(&id)?;
-	let db = db.read().unwrap();
+	let db = db.rlock();
 	let tree = db.tree();
 	let entry = tree
 		.lookup(id, &query.name)
@@ -306,11 +310,11 @@ pub async fn spots(
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<Spots>, (StatusCode, String)> {
 	logged_in(&user_claims)?;
-	let db = db.read().unwrap();
+	let db = db.rlock();
 	if !db.is_owner(id, &user_claims.user) {
 		return Err(nothing());
 	}
-	let b3 = db.get(id).ok_or_else(nothing)?.read().unwrap().meta.b3();
+	let b3 = db.get(id).ok_or_else(nothing)?.rlock().meta.b3();
 	let tree = db.tree();
 	let mut spots = Vec::new();
 	if let (Some(b3), Some(hosts)) = (b3, tree.lookup(Tree::root(), "hosts")) {
@@ -522,9 +526,9 @@ pub async fn blob(
 	// The dedup index is keyed on the full hash (M0b) — a hit is exact by
 	// construction, no post-check needed.
 	let owned = {
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		db.get_by_hash(&b3)
-			.map(|m| m.read().unwrap().id)
+			.map(|m| m.rlock().id)
 			.filter(|id| db.is_owner(*id, &user_claims.user))
 	};
 	let Some(media_id) = owned else {
@@ -650,9 +654,9 @@ pub async fn thumb(
 	})?;
 
 	let owned = {
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		db.get_by_hash(&b3)
-			.map(|m| m.read().unwrap().id)
+			.map(|m| m.rlock().id)
 			.filter(|id| db.is_owner(*id, &user_claims.user))
 	};
 	let Some(media_id) = owned else {
@@ -662,11 +666,11 @@ pub async fn thumb(
 	// What the file is decides whether a thumb even exists: the probe when
 	// the sweep has been by, the mime otherwise
 	let kind = {
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		let Some(media) = db.get(media_id) else {
 			return Err(nothing());
 		};
-		let m = media.read().unwrap();
+		let m = media.rlock();
 		m.meta
 			.probe
 			.as_ref()
@@ -679,7 +683,7 @@ pub async fn thumb(
 
 	let _ref = VersionReference::from((media_id, version));
 	// Bound first so the read guard drops before any await (media_get's rule)
-	let resolved = db.read().unwrap().version_path(_ref.clone());
+	let resolved = db.rlock().version_path(_ref.clone());
 	let path = match resolved {
 		VersionPath::Ready(path) => path,
 		VersionPath::Failed(_) => return Ok(no_thumb()),
@@ -696,7 +700,7 @@ pub async fn thumb(
 			if !matches!(receiver.await, Ok(Ok(()))) {
 				return Ok(no_thumb());
 			}
-			match db.read().unwrap().version_path(_ref) {
+			match db.rlock().version_path(_ref) {
 				VersionPath::Ready(path) => path,
 				_ => return Ok(no_thumb()),
 			}
@@ -778,18 +782,11 @@ mod tests {
 	async fn listings_name_the_record_behind_the_bytes() {
 		let db = new_db();
 		let held = ingested(&db, "keeper", b"bytes with a record");
-		let media_id = db
-			.read()
-			.unwrap()
-			.get_by_hash(&held)
-			.unwrap()
-			.read()
-			.unwrap()
-			.id;
+		let media_id = db.rlock().get_by_hash(&held).unwrap().rlock().id;
 		// An entry whose bytes this box never landed
 		let unheld = BlobHash::from(blake3::hash(b"bytes nobody holds"));
 		{
-			let mut db = db.write().unwrap();
+			let mut db = db.wlock();
 			let tree = db.tree_mut();
 			let dir = tree
 				.ensure_path(Tree::root(), ["hosts", "laptop"], "keeper")
@@ -802,7 +799,7 @@ mod tests {
 				.unwrap();
 		}
 		let laptop = {
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let tree = db.tree();
 			let hosts = tree.lookup(Tree::root(), "hosts").unwrap();
 			tree.lookup(hosts, "laptop").unwrap()
@@ -831,7 +828,7 @@ mod tests {
 	async fn dir_rows_fold_their_corridors() {
 		let db = new_db();
 		{
-			let mut db = db.write().unwrap();
+			let mut db = db.wlock();
 			let tree = db.tree_mut();
 			// laptop/home/rubend/Documents/{pics/, notes.txt}
 			let docs = tree
@@ -847,7 +844,7 @@ mod tests {
 				.unwrap();
 		}
 		let laptop = {
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let tree = db.tree();
 			let hosts = tree.lookup(Tree::root(), "hosts").unwrap();
 			tree.lookup(hosts, "laptop").unwrap()
@@ -888,10 +885,10 @@ mod tests {
 		fs::create_dir_all(temp.parent().unwrap()).unwrap();
 		fs::write(&temp, data).unwrap();
 		store::settle(&store::land(&temp, &b3).unwrap()).unwrap();
-		let id = db.read().unwrap().new_id();
+		let id = db.rlock().new_id().unwrap();
 		let mut meta = crate::db::meta::FileMeta::from(&data.to_vec());
 		meta.set_b3(b3);
-		db.write().unwrap().add(
+		db.wlock().add(
 			Media {
 				id,
 				counted: false,
@@ -987,17 +984,10 @@ mod tests {
 	async fn spots_name_the_machines_holding_the_bytes() {
 		let db = new_db();
 		let held = ingested(&db, "anna", b"the same bytes on two machines");
-		let media_id = db
-			.read()
-			.unwrap()
-			.get_by_hash(&held)
-			.unwrap()
-			.read()
-			.unwrap()
-			.id;
+		let media_id = db.rlock().get_by_hash(&held).unwrap().rlock().id;
 		let (laptop_entry, pc_entry);
 		{
-			let mut db = db.write().unwrap();
+			let mut db = db.wlock();
 			let tree = db.tree_mut();
 			let taxes = tree
 				.ensure_path(
@@ -1043,16 +1033,9 @@ mod tests {
 	async fn spots_are_the_owners_business() {
 		let db = new_db();
 		let held = ingested(&db, "anna", b"private bytes");
-		let media_id = db
-			.read()
-			.unwrap()
-			.get_by_hash(&held)
-			.unwrap()
-			.read()
-			.unwrap()
-			.id;
+		let media_id = db.rlock().get_by_hash(&held).unwrap().rlock().id;
 		{
-			let mut db = db.write().unwrap();
+			let mut db = db.wlock();
 			let tree = db.tree_mut();
 			let dir = tree
 				.ensure_path(Tree::root(), ["hosts", "laptop"], "anna")
@@ -1087,16 +1070,9 @@ mod tests {
 	async fn receipts_never_answer_as_spots() {
 		let db = new_db();
 		let held = ingested(&db, "anna", b"receipted bytes");
-		let media_id = db
-			.read()
-			.unwrap()
-			.get_by_hash(&held)
-			.unwrap()
-			.read()
-			.unwrap()
-			.id;
+		let media_id = db.rlock().get_by_hash(&held).unwrap().rlock().id;
 		{
-			let mut db = db.write().unwrap();
+			let mut db = db.wlock();
 			let tree = db.tree_mut();
 			let receipts = tree
 				.ensure_path(
@@ -1127,16 +1103,9 @@ mod tests {
 	async fn the_spots_cap_holds_smallest_first() {
 		let db = new_db();
 		let held = ingested(&db, "anna", b"everywhere at once");
-		let media_id = db
-			.read()
-			.unwrap()
-			.get_by_hash(&held)
-			.unwrap()
-			.read()
-			.unwrap()
-			.id;
+		let media_id = db.rlock().get_by_hash(&held).unwrap().rlock().id;
 		{
-			let mut db = db.write().unwrap();
+			let mut db = db.wlock();
 			let tree = db.tree_mut();
 			let top = tree
 				.ensure_path(Tree::root(), ["hosts", "laptop"], "anna")
@@ -1266,7 +1235,7 @@ mod tests {
 	/// A reload — what boot does — through the same conversion every load
 	/// path uses, to prove nothing pre-warms on the way.
 	fn reload(db: &LockedAtomic<DB>) -> DB {
-		let data = crate::db::def::DBData::from(&*db.read().unwrap());
+		let data = crate::db::def::DBData::from(&*db.rlock());
 		DB::from(data)
 	}
 
@@ -1280,7 +1249,7 @@ mod tests {
 		let db = new_db();
 		let b3 = ingested(&db, "anna", &png_bytes());
 		assert_eq!(
-			db.read().unwrap().tasks_len(),
+			db.rlock().tasks_len(),
 			0,
 			"birth queues nothing off the counter"
 		);
@@ -1293,12 +1262,12 @@ mod tests {
 		assert!(!body_of(r).await.is_empty());
 
 		// The one build was this request's, and it's done
-		assert_eq!(db.read().unwrap().tasks_len(), 0);
+		assert_eq!(db.rlock().tasks_len(), 0);
 		// Still off the counter: a reload still finds nothing to warm…
 		assert_eq!(reload(&db).tasks_len(), 0, "on demand is not a tick");
 		// …and the quota never saw the record or its new derivable
 		assert_eq!(
-			db.read().unwrap().user_stats("anna").size,
+			db.rlock().user_stats("anna").size,
 			0,
 			"kept stays quota-invisible, thumb included"
 		);
@@ -1306,11 +1275,7 @@ mod tests {
 		// Cached: the second ask is a plain read, nothing queues behind it
 		let r = get_thumb(&db, &task_tx, "anna", &b3.hex()).await.unwrap();
 		assert_eq!(r.status(), StatusCode::OK);
-		assert_eq!(
-			db.read().unwrap().tasks_len(),
-			0,
-			"a cache hit schedules nothing"
-		);
+		assert_eq!(db.rlock().tasks_len(), 0, "a cache hit schedules nothing");
 
 		// The blob door's gate, unchanged: strangers see nothing
 		assert_eq!(
@@ -1330,7 +1295,7 @@ mod tests {
 		let (task_tx, mut task_rx) = tokio::sync::mpsc::channel::<Task>(4);
 		let r = get_thumb(&db, &task_tx, "anna", &b3.hex()).await.unwrap();
 		assert_eq!(r.status(), StatusCode::NO_CONTENT);
-		assert_eq!(db.read().unwrap().tasks_len(), 0, "no thumb means no work");
+		assert_eq!(db.rlock().tasks_len(), 0, "no thumb means no work");
 		assert!(task_rx.try_recv().is_err(), "nothing was even asked for");
 
 		// An unknown hash is nobody's business, and the door needs a login
@@ -1417,15 +1382,13 @@ mod tests {
 	async fn stat_walks_by_id_and_root_is_the_fixed_top() {
 		let db = new_db();
 		let dir = db
-			.write()
-			.unwrap()
+			.wlock()
 			.tree_mut()
 			.ensure_path(Tree::root(), ["hosts", "laptop"], "anna")
 			.unwrap();
 		let b3 = BlobHash::from(blake3::hash(b"statted"));
 		let (fid, _) = db
-			.write()
-			.unwrap()
+			.wlock()
 			.tree_mut()
 			.upsert(dir, "a.txt", file_stat(7, 9_000_000_000, Some(b3)), "anna")
 			.unwrap();
@@ -1456,14 +1419,12 @@ mod tests {
 	async fn a_directory_lists_in_pages_sorted_by_name() {
 		let db = new_db();
 		let dir = db
-			.write()
-			.unwrap()
+			.wlock()
 			.tree_mut()
 			.ensure_path(Tree::root(), ["hosts", "pc", "docs"], "anna")
 			.unwrap();
 		for i in 0..25 {
-			db.write()
-				.unwrap()
+			db.wlock()
 				.tree_mut()
 				.upsert(dir, &format!("f_{i:02}"), file_stat(i, i, None), "anna")
 				.unwrap();
@@ -1511,14 +1472,12 @@ mod tests {
 	async fn lookup_answers_one_child_by_name() {
 		let db = new_db();
 		let dir = db
-			.write()
-			.unwrap()
+			.wlock()
 			.tree_mut()
 			.ensure_path(Tree::root(), ["hosts"], "anna")
 			.unwrap();
 		let (fid, _) = db
-			.write()
-			.unwrap()
+			.wlock()
 			.tree_mut()
 			.upsert(dir, "with space.txt", file_stat(3, 5, None), "anna")
 			.unwrap();

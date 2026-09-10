@@ -17,7 +17,7 @@
 
 use auth::UserClaims;
 use axum::{Extension, Json, extract::Query, http::StatusCode};
-use common::utils::LockedAtomic;
+use common::utils::{LockRecover, LockedAtomic};
 use serde::{Deserialize, Serialize};
 
 use crate::db::{DB, Media, MediaId, taken::Taken, view::KindFacet};
@@ -122,14 +122,14 @@ pub async fn timeline(
 			format!("'{s}' isn't a cursor this page handed out."),
 		)
 	};
-	let db = db.read().unwrap();
+	let db = db.rlock();
 
 	// Cheap: one pass over what the caller owns
 	let undated_count = db
 		.owned(user)
 		.iter()
 		.filter(|m| {
-			let m = m.read().unwrap();
+			let m = m.rlock();
 			m.taken.is_none() && kind_of(&m).is_some()
 		})
 		.count();
@@ -141,9 +141,9 @@ pub async fn timeline(
 			None => None,
 		};
 		let mut owned = db.owned(user);
-		owned.sort_by_key(|m| m.read().unwrap().id);
+		owned.sort_by_key(|m| m.rlock().id);
 		for media in owned {
-			let m = media.read().unwrap();
+			let m = media.rlock();
 			if m.taken.is_some() || after.is_some_and(|a| m.id <= a) {
 				continue;
 			}
@@ -164,7 +164,7 @@ pub async fn timeline(
 		// The (owner, ts) index walks newest-first from the cursor —
 		// never a scan of everything the caller owns
 		for media in db.dated_desc(user, before) {
-			let m = media.read().unwrap();
+			let m = media.rlock();
 			let Some(kind) = kind_of(&m) else { continue };
 			if q.kind.is_some_and(|k| k != kind) {
 				continue;
@@ -233,7 +233,7 @@ mod tests {
 			}),
 			..Default::default()
 		};
-		db.write().unwrap().add(media, owner.into());
+		db.wlock().add(media, owner.into());
 		id.into()
 	}
 

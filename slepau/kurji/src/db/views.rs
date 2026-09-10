@@ -39,7 +39,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use common::{
 	proquint::Proquint,
-	utils::{LockedAtomic, get_secs},
+	utils::{LockRecover, LockedAtomic, get_secs},
 };
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize, ser::SerializeStruct};
@@ -1497,11 +1497,7 @@ pub fn rank_by_closest(
 		return;
 	}
 	items.sort_by_cached_key(|m| {
-		let score = ranked
-			.get(&m.read().unwrap().id)
-			.copied()
-			.unwrap_or(0.0)
-			.max(0.0);
+		let score = ranked.get(&m.rlock().id).copied().unwrap_or(0.0).max(0.0);
 		// `f32` has no `Ord`, and these are cosines: six decimals is far
 		// past anything that separates two records.
 		std::cmp::Reverse((score * 1_000_000.0) as i64)
@@ -2422,8 +2418,7 @@ impl DB {
 			// what `folders_out` shuts out, the one narrowing a blank
 			// question can still carry (`docs/room.md` §5). The shortcut
 			// must never skip the subtraction.
-			let mut result: BTreeSet<MediaId> =
-				universe.iter().map(|m| m.read().unwrap().id).collect();
+			let mut result: BTreeSet<MediaId> = universe.iter().map(|m| m.rlock().id).collect();
 			self.subtract_folders_out(owner, membership, &mut result);
 			return Ok(result);
 		}
@@ -2487,7 +2482,7 @@ impl DB {
 		let mut result: BTreeSet<MediaId> = universe
 			.iter()
 			.filter_map(|locked| {
-				let media = locked.read().unwrap();
+				let media = locked.rlock();
 				let all_ok = membership.all_of.iter().all(|f| matches(f, &media));
 				let any_ok = membership.any_of.is_empty()
 					|| membership.any_of.iter().any(|f| matches(f, &media));
@@ -2510,11 +2505,8 @@ impl DB {
 	/// not an error — a folder reference is a fact about the tree, and a
 	/// missing one is honestly nothing, the same way an unknown id is.
 	fn folder_members(&self, owner: &str, path: &str) -> BTreeSet<MediaId> {
-		let owned_ids: BTreeSet<MediaId> = self
-			.owned(owner)
-			.iter()
-			.map(|m| m.read().unwrap().id)
-			.collect();
+		let owned_ids: BTreeSet<MediaId> =
+			self.owned(owner).iter().map(|m| m.rlock().id).collect();
 		let Some(root) = self.resolve_tree_path(path) else {
 			return BTreeSet::new();
 		};
@@ -2696,7 +2688,7 @@ impl DB {
 			if !self.is_owner(*id, owner) {
 				continue;
 			}
-			let Some(b3) = self.get(*id).and_then(|m| m.read().unwrap().meta.b3()) else {
+			let Some(b3) = self.get(*id).and_then(|m| m.rlock().meta.b3()) else {
 				continue;
 			};
 			let mut paths: Vec<String> = Vec::new();
@@ -2772,7 +2764,7 @@ impl DB {
 						held
 							.iter()
 							.filter_map(|m| m.upgrade())
-							.any(|m| m.read().unwrap().id == *id)
+							.any(|m| m.rlock().id == *id)
 					});
 				(!mine).then(|| {
 					"\"Like this\" points at a file I don't have. Pick another one.".into()
@@ -2802,11 +2794,8 @@ impl DB {
 	) -> Result<BTreeSet<MediaId>, String> {
 		let mut ids = self.resolve_membership(owner, &view.membership, ask_lanli)?;
 		if !view.fence.in_.is_empty() {
-			let owned: BTreeSet<MediaId> = self
-				.owned(owner)
-				.iter()
-				.map(|m| m.read().unwrap().id)
-				.collect();
+			let owned: BTreeSet<MediaId> =
+				self.owned(owner).iter().map(|m| m.rlock().id).collect();
 			// Still owner-checked here, even though `fence_view` only ever
 			// writes ids `owner` held at the time — a deleted record's
 			// stale fence entry must never resurrect a phantom row.
@@ -2872,11 +2861,8 @@ impl DB {
 		let view = self
 			.get_view(id, owner)
 			.ok_or_else(|| "No view like that — it may have been deleted.".to_string())?;
-		let owned: BTreeSet<MediaId> = self
-			.owned(owner)
-			.iter()
-			.map(|m| m.read().unwrap().id)
-			.collect();
+		let owned: BTreeSet<MediaId> =
+			self.owned(owner).iter().map(|m| m.rlock().id).collect();
 		let refuse = |id: MediaId, why: &str| {
 			Err(Refusal {
 				id,
@@ -2898,7 +2884,7 @@ impl DB {
 					let Some(media) = self.get(mid) else {
 						return refuse(mid, "That one's gone.");
 					};
-					let media = media.read().unwrap().clone();
+					let media = media.rlock().clone();
 					let tolds = match drop_plan(&view.membership, &media, &local) {
 						Err(why) => return Err(Refusal { id: mid, why }),
 						Ok(tolds) => tolds,
@@ -3057,7 +3043,7 @@ impl DB {
 				};
 				for id in &candidates {
 					let Some(media) = self.get(*id) else { continue };
-					let m = media.read().unwrap();
+					let m = media.rlock();
 					let Some(ts) = clock.of(&m, &local) else {
 						continue;
 					};
@@ -3239,7 +3225,7 @@ impl DB {
 		let mut hits_any: Vec<Option<bool>> = Vec::new();
 		let mut hits_none: Vec<Option<bool>> = Vec::new();
 		for locked in self.owned(owner) {
-			let media = locked.read().unwrap();
+			let media = locked.rlock();
 			hits_all.clear();
 			hits_any.clear();
 			hits_none.clear();
@@ -3408,7 +3394,7 @@ impl DB {
 				.owned(&owner)
 				.iter()
 				.filter_map(|m| {
-					let m = m.read().unwrap();
+					let m = m.rlock();
 					(m.counted
 						&& !Filter::Arrival(Arrived::Drop).matches_local(&m, &Local::default()))
 					.then_some(m.id)
@@ -3489,8 +3475,7 @@ mod tests {
 		let mut db = test_db();
 		let dropped = db
 			.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		db.add(
 			media(2, Some(Arrival::ingested("run1")), None),
@@ -3513,8 +3498,7 @@ mod tests {
 		let mut db = test_db();
 		let recent = db
 			.add(media(1, None, Some(2_000)), "john".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		db.add(media(2, None, Some(500)), "john".into());
 		db.add(media(3, None, None), "john".into()); // undated never matches a date range
@@ -3538,16 +3522,8 @@ mod tests {
 	#[test]
 	fn none_of_excludes_a_meaning_match() {
 		let mut db = test_db();
-		let a = db
-			.add(media(1, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
-		let b = db
-			.add(media(2, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
+		let a = db.add(media(1, None, None), "john".into()).rlock().id;
+		let b = db.add(media(2, None, None), "john".into()).rlock().id;
 		let membership = Membership {
 			none_of: vec![Filter::Label("spam".into())],
 			..Default::default()
@@ -3590,13 +3566,9 @@ mod tests {
 	#[test]
 	fn folders_alone_answer_only_the_folder_not_everything() {
 		let mut db = test_db();
-		let a = db
-			.add(media(1, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
+		let a = db.add(media(1, None, None), "john".into()).rlock().id;
 		db.add(media(2, None, None), "john".into()); // not in the folder
-		let a_hash = db.get(a).unwrap().read().unwrap().meta.b3().unwrap();
+		let a_hash = db.get(a).unwrap().rlock().meta.b3().unwrap();
 		let dir = db
 			.tree_mut()
 			.ensure_path(tree::Tree::root(), ["hosts", "laptop", "research"], "john")
@@ -3648,23 +3620,11 @@ mod tests {
 	#[test]
 	fn folders_out_subtracts_from_every_shape_of_the_question() {
 		let mut db = test_db();
-		let loose = db
-			.add(media(1, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
-		let kept = db
-			.add(media(2, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
-		let shut = db
-			.add(media(3, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
+		let loose = db.add(media(1, None, None), "john".into()).rlock().id;
+		let kept = db.add(media(2, None, None), "john".into()).rlock().id;
+		let shut = db.add(media(3, None, None), "john".into()).rlock().id;
 		let mut place = |dirs: [&str; 3], name: &str, id: MediaId| {
-			let b3 = db.get(id).unwrap().read().unwrap().meta.b3().unwrap();
+			let b3 = db.get(id).unwrap().rlock().meta.b3().unwrap();
 			let dir = db
 				.tree_mut()
 				.ensure_path(tree::Tree::root(), dirs, "john")
@@ -3746,8 +3706,7 @@ mod tests {
 		let mut db = test_db();
 		let dropped = db
 			.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		db.add(
 			media(2, Some(Arrival::ingested("run")), None),
@@ -3879,8 +3838,7 @@ mod tests {
 		let mut db = test_db();
 		let id = db
 			.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		let view = db.create_view(
 			"john".into(),
@@ -3918,8 +3876,7 @@ mod tests {
 		let mut db = test_db();
 		let id = db
 			.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		let view = db.create_view(
 			"john".into(),
@@ -3976,11 +3933,7 @@ mod tests {
 	#[test]
 	fn an_undated_drop_into_a_date_range_view_refuses_politely() {
 		let mut db = test_db();
-		let id = db
-			.add(media(1, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
+		let id = db.add(media(1, None, None), "john".into()).rlock().id;
 		let view = db.create_view(
 			"john".into(),
 			"recent".into(),
@@ -4015,7 +3968,7 @@ mod tests {
 		let mut db = test_db();
 		let mut doc = media(1, Some(Arrival::dropped("b1")), None);
 		doc.meta._type = "application/pdf".into();
-		let id = db.add(doc, "john".into()).read().unwrap().id;
+		let id = db.add(doc, "john".into()).rlock().id;
 		let view = db.create_view(
 			"john".into(),
 			"photos".into(),
@@ -4041,8 +3994,7 @@ mod tests {
 		let mut db = test_db();
 		let id = db
 			.add(media(1, Some(Arrival::ingested("r1")), None), "john".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		let view = db.create_view(
 			"john".into(),
@@ -4069,11 +4021,7 @@ mod tests {
 	#[test]
 	fn label_person_event_drops_write_a_told_and_land_at_once() {
 		let mut db = test_db();
-		let id = db
-			.add(media(1, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
+		let id = db.add(media(1, None, None), "john".into()).rlock().id;
 		let view = db.create_view(
 			"john".into(),
 			"wedding".into(),
@@ -4124,11 +4072,7 @@ mod tests {
 	fn a_person_and_an_event_drop_ride_across_structured_not_just_as_words() {
 		let said = |filter: Filter| -> Told {
 			let mut db = test_db();
-			let id = db
-				.add(media(1, None, None), "john".into())
-				.read()
-				.unwrap()
-				.id;
+			let id = db.add(media(1, None, None), "john".into()).rlock().id;
 			let view = db.create_view(
 				"john".into(),
 				"meaning".into(),
@@ -4199,11 +4143,7 @@ mod tests {
 	fn an_any_of_drop_never_picks_the_word_for_you() {
 		let drop_into = |any_of: Vec<Filter>, arrival: Option<Arrival>| {
 			let mut db = test_db();
-			let id = db
-				.add(media(1, arrival, None), "john".into())
-				.read()
-				.unwrap()
-				.id;
+			let id = db.add(media(1, arrival, None), "john".into()).rlock().id;
 			let view = db.create_view(
 				"john".into(),
 				"either".into(),
@@ -4258,11 +4198,7 @@ mod tests {
 	#[test]
 	fn a_text_filter_drop_refuses_offering_a_tag_instead() {
 		let mut db = test_db();
-		let id = db
-			.add(media(1, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
+		let id = db.add(media(1, None, None), "john".into()).rlock().id;
 		let view = db.create_view(
 			"john".into(),
 			"cake".into(),
@@ -4287,11 +4223,7 @@ mod tests {
 	#[test]
 	fn a_folder_only_view_refuses_a_drop_a_move_is_the_verb() {
 		let mut db = test_db();
-		let id = db
-			.add(media(1, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
+		let id = db.add(media(1, None, None), "john".into()).rlock().id;
 		let view = db.create_view(
 			"john".into(),
 			"research".into(),
@@ -4330,11 +4262,7 @@ mod tests {
 	#[test]
 	fn an_id_you_dont_own_cannot_be_dropped_in() {
 		let mut db = test_db();
-		let theirs = db
-			.add(media(1, None, None), "mallory".into())
-			.read()
-			.unwrap()
-			.id;
+		let theirs = db.add(media(1, None, None), "mallory".into()).rlock().id;
 		let view = db.create_view(
 			"john".into(),
 			"mine".into(),
@@ -4364,8 +4292,7 @@ mod tests {
 				},
 				"john".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		// Never touched by hand: stays out.
 		let untouched = db
@@ -4376,8 +4303,7 @@ mod tests {
 				},
 				"john".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		db.migrate_hand_promotions();
 		let view = db
@@ -4410,8 +4336,7 @@ mod tests {
 				},
 				"john".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		db.put_on_the_counter(id, true).unwrap();
 		let view = db
@@ -4438,21 +4363,15 @@ mod tests {
 		let mut db = test_db();
 		let in_range = db
 			.add(media(1, None, Some(2_000)), "john".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
-		let near = db
-			.add(media(2, None, Some(999)), "john".into())
-			.read()
-			.unwrap()
-			.id;
+		let near = db.add(media(2, None, Some(999)), "john".into()).rlock().id;
 		let far = db
 			.add(
 				media(3, None, Some(1_000 - 40 * 24 * 60 * 60)),
 				"john".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		let view = db.create_view(
 			"john".into(),
@@ -4483,21 +4402,9 @@ mod tests {
 	#[test]
 	fn view_edge_label_near_via_a_weaker_text_hit() {
 		let mut db = test_db();
-		let tagged = db
-			.add(media(1, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
-		let mentioned = db
-			.add(media(2, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
-		let unrelated = db
-			.add(media(3, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
+		let tagged = db.add(media(1, None, None), "john".into()).rlock().id;
+		let mentioned = db.add(media(2, None, None), "john".into()).rlock().id;
+		let unrelated = db.add(media(3, None, None), "john".into()).rlock().id;
 		let view = db.create_view(
 			"john".into(),
 			"wedding".into(),
@@ -4691,15 +4598,14 @@ mod tests {
 		let mut db = test_db();
 		let mut dropped = media(1, Some(Arrival::dropped("b1")), None);
 		dropped.counted = false; // arrival alone carries a drop
-		let dropped = db.add(dropped, "john".into()).read().unwrap().id;
+		let dropped = db.add(dropped, "john".into()).rlock().id;
 		let mut stowed = media(2, Some(Arrival::ingested("r1")), None);
 		stowed.counted = false;
-		let stowed = db.add(stowed, "john".into()).read().unwrap().id;
+		let stowed = db.add(stowed, "john".into()).rlock().id;
 		// …and an ingest a hand later promoted: `counted`, without a drop.
 		let promoted = db
 			.add(media(3, Some(Arrival::ingested("r1")), None), "john".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 
 		let resolve = |want: bool| {
@@ -4786,8 +4692,7 @@ mod tests {
 		let now = get_secs();
 		let recent = db
 			.add(media(1, None, Some((now - 5 * day) as i64)), "john".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		db.add(
 			media(2, None, Some((now - 200 * day) as i64)),
@@ -4823,7 +4728,7 @@ mod tests {
 		};
 		let m = db.get(recent).unwrap();
 		assert!(
-			!f.matches_local(&m.read().unwrap(), &later),
+			!f.matches_local(&m.rlock(), &later),
 			"a year on, five-days-ago is not in the last 30 days"
 		);
 	}
@@ -4892,12 +4797,12 @@ mod tests {
 		let mut db = test_db();
 		let mut undated = media(1, None, None);
 		undated.created = 5_000;
-		let undated = db.add(undated, "john".into()).read().unwrap().id;
+		let undated = db.add(undated, "john".into()).rlock().id;
 		let mut dated = media(2, None, Some(1_500));
 		dated.created = 9_000;
-		let dated = db.add(dated, "john".into()).read().unwrap().id;
+		let dated = db.add(dated, "john".into()).rlock().id;
 		// One of them sits in a machine's tree, with an mtime on it.
-		let b3 = db.get(undated).unwrap().read().unwrap().meta.b3().unwrap();
+		let b3 = db.get(undated).unwrap().rlock().meta.b3().unwrap();
 		let dir = db
 			.tree_mut()
 			.ensure_path(tree::Tree::root(), ["hosts", "laptop"], "john")
@@ -4935,7 +4840,7 @@ mod tests {
 			"no clock named is `taken`, exactly as before"
 		);
 		assert_eq!(ask_for(Some(Clock::Taken), 1_000, 2_000), [dated].into());
-		let born = db.get(undated).unwrap().read().unwrap().created;
+		let born = db.get(undated).unwrap().rlock().created;
 		assert_eq!(
 			ask_for(Some(Clock::Created), born, born),
 			[undated, dated].into(),
@@ -4973,19 +4878,11 @@ mod tests {
 	#[test]
 	fn a_machine_filter_answers_off_the_hosts_tree() {
 		let mut db = test_db();
-		let laptop = db
-			.add(media(1, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
-		let desktop = db
-			.add(media(2, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
+		let laptop = db.add(media(1, None, None), "john".into()).rlock().id;
+		let desktop = db.add(media(2, None, None), "john".into()).rlock().id;
 		db.add(media(3, None, None), "john".into()); // never on a machine
 		for (id, machine) in [(laptop, "laptop"), (desktop, "desktop")] {
-			let b3 = db.get(id).unwrap().read().unwrap().meta.b3().unwrap();
+			let b3 = db.get(id).unwrap().rlock().meta.b3().unwrap();
 			let dir = db
 				.tree_mut()
 				.ensure_path(tree::Tree::root(), ["hosts", machine, "Downloads"], "john")
@@ -5267,12 +5164,7 @@ mod tests {
 	fn a_near_membership_resolves_to_the_records_lanli_scored() {
 		let mut db = test_db();
 		let ids: Vec<MediaId> = (1..=3)
-			.map(|id| {
-				db.add(media(id, None, None), "john".into())
-					.read()
-					.unwrap()
-					.id
-			})
+			.map(|id| db.add(media(id, None, None), "john".into()).rlock().id)
 			.collect();
 		let near = Filter::Near {
 			seed: Seed::Word("invoices".into()),
@@ -5303,17 +5195,11 @@ mod tests {
 	fn ranking_by_closest_never_changes_who_is_in() {
 		let mut db = test_db();
 		let ids: Vec<MediaId> = (1..=4)
-			.map(|id| {
-				db.add(media(id, None, None), "john".into())
-					.read()
-					.unwrap()
-					.id
-			})
+			.map(|id| db.add(media(id, None, None), "john".into()).rlock().id)
 			.collect();
 		let mut members: Vec<LockedAtomic<Media>> =
 			ids.iter().filter_map(|id| db.get(*id)).collect();
-		let before: BTreeSet<MediaId> =
-			members.iter().map(|m| m.read().unwrap().id).collect();
+		let before: BTreeSet<MediaId> = members.iter().map(|m| m.rlock().id).collect();
 
 		// Two of them ranked, one member lanli never mentions, and one
 		// score for a record this view doesn't hold at all.
@@ -5325,7 +5211,7 @@ mod tests {
 		.into_iter()
 		.collect();
 		rank_by_closest(&mut members, &ranked);
-		let after: Vec<MediaId> = members.iter().map(|m| m.read().unwrap().id).collect();
+		let after: Vec<MediaId> = members.iter().map(|m| m.rlock().id).collect();
 		assert_eq!(
 			after.iter().copied().collect::<BTreeSet<_>>(),
 			before,
@@ -5347,13 +5233,7 @@ mod tests {
 		let mut same: Vec<LockedAtomic<Media>> =
 			ids.iter().filter_map(|id| db.get(*id)).collect();
 		rank_by_closest(&mut same, &HashMap::new());
-		assert_eq!(
-			same
-				.iter()
-				.map(|m| m.read().unwrap().id)
-				.collect::<Vec<_>>(),
-			ids
-		);
+		assert_eq!(same.iter().map(|m| m.rlock().id).collect::<Vec<_>>(), ids);
 	}
 
 	/// **A fallback is never silent.** `Closest` needs a librarian, and a
@@ -5401,11 +5281,7 @@ mod tests {
 	#[test]
 	fn a_seed_this_box_never_heard_of_is_i_couldnt_ask_not_zero() {
 		let mut db = test_db();
-		let held = db
-			.add(media(1, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
+		let held = db.add(media(1, None, None), "john".into()).rlock().id;
 		let gone = MediaId::from(404u64);
 
 		let missing = Filter::Near {
@@ -5629,9 +5505,9 @@ mod tests {
 			m.meta._type = "application/pdf".into();
 			m
 		};
-		let early_photo = db.add(img(1, 1_000), "john".into()).read().unwrap().id;
+		let early_photo = db.add(img(1, 1_000), "john".into()).rlock().id;
 		db.add(img(2, 5_000), "john".into());
-		let early_doc = db.add(doc(3, 1_000), "john".into()).read().unwrap().id;
+		let early_doc = db.add(doc(3, 1_000), "john".into()).rlock().id;
 		db.add(doc(4, 5_000), "john".into());
 
 		// The question so far: photos, from the early window — the same
@@ -5806,8 +5682,7 @@ mod tests {
 		let mut db = test_db();
 		let dropped = db
 			.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		db.add(media(2, Some(Arrival::ingested("r1")), None), "john".into());
 		// The question asks two things; only one of them can be answered.
@@ -5897,8 +5772,7 @@ mod tests {
 			let mut db = test_db();
 			let id = db
 				.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
-				.read()
-				.unwrap()
+				.rlock()
 				.id;
 			let view = db.create_view(
 				"john".into(),
@@ -5997,7 +5871,7 @@ mod tests {
 		// because arrival can't be rewritten.
 		let refuse_with = |membership: Membership, m: Media| -> String {
 			let mut db = test_db();
-			let id = db.add(m, "john".into()).read().unwrap().id;
+			let id = db.add(m, "john".into()).rlock().id;
 			let view = db.create_view(
 				"john".into(),
 				"v".into(),
@@ -6041,8 +5915,7 @@ mod tests {
 		let mut db = test_db();
 		let id = db
 			.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		let view = db.create_view(
 			"john".into(),
@@ -6108,8 +5981,7 @@ mod tests {
 			let mut db = test_db();
 			let id = db
 				.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
-				.read()
-				.unwrap()
+				.rlock()
 				.id;
 			let view = db.create_view(
 				"john".into(),

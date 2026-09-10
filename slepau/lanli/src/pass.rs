@@ -43,7 +43,7 @@ use smuni::{
 };
 
 use crate::{
-	db::{B3, Card, DB, Lease, PassStats},
+	db::{B3, Card, DB, Lease, PassStats, read_db, write_db},
 	groups::Group,
 	hear,
 	judge::{self, Judged, Placard, Shelf},
@@ -154,7 +154,7 @@ pub const RECEIPT_SHOWN_SECS: u64 = 7 * 24 * 3600;
 /// The big model went quiet: double the wait and say how long. Answers
 /// the seconds granted.
 pub fn give_room(db: &LockedAtomic<DB>, now: u64) -> u64 {
-	let mut db = db.write().unwrap();
+	let mut db = write_db(db);
 	let p = &mut db.patience;
 	p.big_backoff_secs = (p.big_backoff_secs * 2).clamp(ROOM_MIN_SECS, ROOM_MAX_SECS);
 	p.big_until = now + p.big_backoff_secs;
@@ -163,7 +163,7 @@ pub fn give_room(db: &LockedAtomic<DB>, now: u64) -> u64 {
 
 /// The big model answered: no room owed.
 pub fn room_taken(db: &LockedAtomic<DB>) {
-	let mut db = db.write().unwrap();
+	let mut db = write_db(db);
 	db.patience.big_backoff_secs = 0;
 	db.patience.big_until = 0;
 }
@@ -200,6 +200,78 @@ fn why(err: &reqwest::Error) -> String {
 		source = next;
 	}
 	source.to_string()
+}
+
+// ── the spend policy ────────────────────────────────────────────────────
+
+/// What one upstream's answer means for the queue standing behind it.
+///
+/// The asymmetry is the whole point. A **4xx is the door saying this
+/// request is wrong** — the pile overflows a household model's context
+/// window, the picture isn't a shape it decodes, the minute of sound
+/// isn't either — and asking the very same question again next sweep is
+/// the definition of a stall. Every one of these queues is deterministic,
+/// so a question the door won't take migrates to the front and sits there
+/// blocking everything behind it, forever. A **5xx is the door saying it
+/// is unwell**, and everything queued behind it deserves the same wait
+/// rather than a refusal each.
+///
+/// | it said | what that means | what happens |
+/// |---|---|---|
+/// | 2xx | fine | read the body |
+/// | 408, 429 | *later*, not *wrong* | back off, the queue waits |
+/// | 401, 403, 404, 407 | the **door**, not this input | back off, the queue waits |
+/// | any other 4xx | **this input** is bad | a named refusal for it, on to the next |
+/// | 5xx, anything else | the door is unwell | back off, the queue waits |
+///
+/// The four 4xx exceptions earn their place: a 429 that refused every
+/// candidate would cache a rate limit as if it were a verdict on the
+/// content, and a wrong key or a door that doesn't serve the endpoint at
+/// all would write one refusal per file in the corpus for a fault that
+/// has nothing to do with any of them.
+///
+/// **Nothing here is ever final.** A refusal cools off for
+/// [`judgment::REFUSAL_TTL_SECS`] and is asked again, because the model
+/// behind these URLs is a knob: a household that swaps in something with
+/// a bigger context window has every right to a fresh answer within the
+/// hour. And the input is half the cache key, so a group whose members
+/// changed is re-asked the moment it changes, cooling or not. The only
+/// refusals that stand for good are the ones about the *bytes* — a thumb
+/// that outweighs the cap will outweigh it forever
+/// ([`look::final_refusal`]).
+enum Spend {
+	/// It answered well: read the body.
+	Read,
+	/// It took the question and said no to *this* one — refuse this
+	/// candidate by name, and carry on down the queue.
+	Refuse,
+	/// The door itself is unwell: stop, and let the whole queue wait for
+	/// the next sweep.
+	Unwell,
+}
+
+/// [`Spend`]'s table, as code.
+fn spend_of(status: reqwest::StatusCode) -> Spend {
+	use reqwest::StatusCode as S;
+	match status {
+		s if s.is_success() => Spend::Read,
+		// "later", not "wrong"
+		S::REQUEST_TIMEOUT | S::TOO_MANY_REQUESTS => Spend::Unwell,
+		// the door, not what we handed it
+		S::UNAUTHORIZED | S::FORBIDDEN | S::NOT_FOUND | S::PROXY_AUTHENTICATION_REQUIRED => {
+			Spend::Unwell
+		},
+		s if s.is_client_error() => Spend::Refuse,
+		_ => Spend::Unwell,
+	}
+}
+
+/// The named refusal a 4xx earns, in words a person reading the filing
+/// page can make sense of. The status rides along because "which 4xx"
+/// is the one thing that tells a household whether to shrink the pile
+/// or swap the model.
+fn wont_take(who: &str, status: reqwest::StatusCode) -> String {
+	format!("{who} wouldn't take this one ({status})")
 }
 
 /// What an address said this pass, written through
@@ -356,7 +428,7 @@ pub async fn pass_once(
 	// before any candidate queue is built, so all three meaning passes see
 	// the same fresh counts. Idempotent — an unchanged corpus costs one
 	// fingerprint comparison per group and bumps nothing.
-	db.write().unwrap().mark_churn(get_secs());
+	write_db(db).mark_churn(get_secs());
 
 	if let (Some(chat), Some(media)) = (&env.chat, &env.media) {
 		moved |= look_pass(env, media, chat, token, client, db, nudges, &mut stats).await;
@@ -375,7 +447,7 @@ pub async fn pass_once(
 		// question outranks the librarian's. Busy or away this pass means
 		// the judgments wait for the next sweep — never the looks.
 		let now = get_secs();
-		let patience = db.read().unwrap().patience;
+		let patience = read_db(db).patience;
 		if env.judge_budget == 0 {
 			// The cap is the household's word: zero means the box is never
 			// touched — not even asked whether it's awake. What the cache
@@ -422,11 +494,11 @@ pub async fn pass_once(
 	}
 
 	// What still stands on an older prompt's answer, after this pass
-	stats.standing = db.read().unwrap().standing_count();
+	stats.standing = read_db(db).standing_count();
 
 	stats.ms = start.elapsed().as_millis() as u64;
 	stats.when = get_secs();
-	db.write().unwrap().last_pass = Some(stats);
+	write_db(db).last_pass = Some(stats);
 	(stats, moved)
 }
 
@@ -459,7 +531,7 @@ pub fn derive_free(env: &PassEnv, db: &LockedAtomic<DB>, settled: bool) -> (u64,
 	embed_pass(env, db, &mut stats);
 	if settled && stats.vectored == 0 {
 		let current = Some(ladder_choice(env, db));
-		if db.read().unwrap().clusters_from == current {
+		if read_db(db).clusters_from == current {
 			return (0, false);
 		}
 	}
@@ -503,7 +575,7 @@ async fn judge_pass(
 ) -> bool {
 	let now = get_secs();
 	let (mut queue, mut left, standing_writes) = {
-		let db = db.read().unwrap();
+		let db = read_db(db);
 		let left = db.left_places();
 		let mut queue: Vec<Candidate> = Vec::new();
 		// Descriptions found only under an older `JUDGE_VERSION`'s key
@@ -623,7 +695,7 @@ async fn judge_pass(
 		(queue, left, standing_writes)
 	};
 	if !standing_writes.is_empty() {
-		let mut db = db.write().unwrap();
+		let mut db = write_db(db);
 		for (key, j) in standing_writes {
 			db.remember(key, j);
 		}
@@ -647,12 +719,34 @@ async fn judge_pass(
 	let mut landed = false;
 	let mut upstream_down = false;
 	let mut dial = Dial::on(BIG);
+	// One group the big model took and said no to, by name: remembered
+	// under this group's own key so the TTL — not every pass — decides
+	// when to ask again, and `judged` written so the rule owns the retry.
+	// The queue then carries on: a question a door won't take is about
+	// *that question*, and the next group deserves its turn ([`Spend`]).
+	let refuse_group = |c: &Candidate, reason: &str, now: u64, stats: &mut PassStats| {
+		stats.judge_refusals += 1;
+		let mut db = write_db(db);
+		db.remember(
+			c.key.clone(),
+			judgment::refusal(&env.big_model, reason, now),
+		);
+		db.judged_mut().insert(c.group.id.clone(), Judged {
+			key: c.key.clone(),
+			members: c.group.members.len() as u64,
+			evidence: c.evidence,
+			told: c.told,
+			answer: c.answer,
+			names: c.names,
+			when: now,
+		});
+	};
 	for c in queue {
 		if left.beneath(&c.group.id) {
 			continue; // a leave landed above it this very pass
 		}
 		let now = get_secs();
-		let cached = { db.read().unwrap().judgment(&c.key).cloned() };
+		let cached = { read_db(db).judgment(&c.key).cloned() };
 		let judgment = match cached {
 			Some(j) if j.refused().is_none() => Some(j),
 			_ => {
@@ -688,10 +782,27 @@ async fn judge_pass(
 							None
 						},
 						Ok(res) if !res.status().is_success() => {
-							let room = give_room(db, get_secs());
-							warn!("{url}: {} — the judgments wait {room}s.", res.status());
-							upstream_down = true;
-							None
+							let status = res.status();
+							match spend_of(status) {
+								// A household box answers 400 to a pile that
+								// overflows its context, and the queue hands it the
+								// *biggest* group first — so without this the one
+								// group that can never be judged is the one that
+								// poisons every judgment behind it (R1)
+								Spend::Refuse => {
+									warn!(
+										"{url}: {status} — that pile is refused by name; the next one is asked."
+									);
+									refuse_group(&c, &wont_take("the big model", status), now, stats);
+									continue;
+								},
+								Spend::Read | Spend::Unwell => {
+									let room = give_room(db, get_secs());
+									warn!("{url}: {status} — the judgments wait {room}s.");
+									upstream_down = true;
+									None
+								},
+							}
 						},
 						Ok(res) => match res.json::<Value>().await {
 							Ok(v) => Some(v),
@@ -716,28 +827,15 @@ async fn judge_pass(
 							match judged {
 								Ok(out) => {
 									let j = judge::judgment_of(&env.big_model, &out, tokens, now);
-									db.write().unwrap().remember(c.key.clone(), j.clone());
+									write_db(db).remember(c.key.clone(), j.clone());
 									landed = true;
 									Some(j)
 								},
 								Err(reason) => {
-									stats.judge_refusals += 1;
-									let mut db = db.write().unwrap();
-									db.remember(
-										c.key.clone(),
-										judgment::refusal(&env.big_model, &reason, now),
-									);
-									// Remembered as judged so the rule, not every
-									// pass, decides when to ask again
-									db.judged_mut().insert(c.group.id.clone(), Judged {
-										key: c.key.clone(),
-										members: c.group.members.len() as u64,
-										evidence: c.evidence,
-										told: c.told,
-										answer: c.answer,
-										names: c.names,
-										when: now,
-									});
+									// A reply that won't parse is the same shape as a
+									// door that won't take the question: named, cached,
+									// and the rule owns when it is asked again
+									refuse_group(&c, &reason, now, stats);
 									None
 								},
 							}
@@ -748,7 +846,7 @@ async fn judge_pass(
 		};
 		let Some(judgment) = judgment else { continue };
 		{
-			let mut db = db.write().unwrap();
+			let mut db = write_db(db);
 			db.judged_mut().insert(c.group.id.clone(), Judged {
 				key: c.key.clone(),
 				members: c.group.members.len() as u64,
@@ -766,8 +864,8 @@ async fn judge_pass(
 
 	// Labels and events out, from every judgment that stands — none inside
 	// a left place
-	let (labels, events) = { render_labels(&db.read().unwrap()) };
-	let mut db = db.write().unwrap();
+	let (labels, events) = { render_labels(&read_db(db)) };
+	let mut db = write_db(db);
 	let labels_moved = db.set_labels(labels);
 	let events_moved = db.set_events(events);
 	labels_moved || events_moved || landed
@@ -914,26 +1012,53 @@ pub fn answer_text(reply: &Value) -> Option<String> {
 	message["content"].as_str().map(str::to_string)
 }
 
-/// One chat call, and whether the address said anything at all — the
-/// distinction [`Dial`] is about, which a plain error string loses: `Err`
-/// carries `true` when the model spoke and the answer was no good, `false`
-/// when nothing spoke.
+/// Why one chat call came back with nothing usable — the two
+/// distinctions a plain error string loses: whether the address said
+/// anything at all (what [`Dial`] is about) and, when it did, *what* it
+/// said, which is the only input [`spend_of`] has.
+pub(crate) enum ChatErr {
+	/// Nothing spoke: a refused connection, a timeout. One line why.
+	Silence(String),
+	/// It spoke, and this is its word on this request.
+	Status(String, reqwest::StatusCode),
+	/// It answered well and the body wasn't a reply at all.
+	Body(String),
+}
+
+impl ChatErr {
+	/// Did the address say anything at all? A 500 is a word; a refused
+	/// connection isn't.
+	pub(crate) fn answered(&self) -> bool { !matches!(self, Self::Silence(_)) }
+
+	/// One line for the settings page.
+	pub(crate) fn why(&self) -> String {
+		match self {
+			Self::Silence(why) | Self::Body(why) => why.clone(),
+			Self::Status(url, status) => format!("{url}: {status}"),
+		}
+	}
+}
+
+/// One chat call, with why it failed kept whole — see [`ChatErr`].
 pub(crate) async fn ask_chat_heard(
 	client: &reqwest::Client,
 	base: &str,
 	body: &Value,
-) -> Result<Value, (bool, String)> {
+) -> Result<Value, ChatErr> {
 	let url = format!("{}/v1/chat/completions", base.trim_end_matches('/'));
 	let res = client
 		.post(&url)
 		.json(body)
 		.send()
 		.await
-		.map_err(|err| (false, why(&err)))?;
+		.map_err(|err| ChatErr::Silence(why(&err)))?;
 	if !res.status().is_success() {
-		return Err((true, format!("{url}: {}", res.status())));
+		return Err(ChatErr::Status(url, res.status()));
 	}
-	res.json().await.map_err(|err| (true, err.to_string()))
+	res
+		.json()
+		.await
+		.map_err(|err| ChatErr::Body(err.to_string()))
 }
 
 /// The same call with only the reason kept — what the `/when` reader
@@ -945,7 +1070,7 @@ pub(crate) async fn ask_chat(
 ) -> Result<Value, String> {
 	ask_chat_heard(client, base, body)
 		.await
-		.map_err(|(_, why)| why)
+		.map_err(|err| err.why())
 }
 
 // ── the look ────────────────────────────────────────────────────────────
@@ -972,7 +1097,7 @@ async fn look_pass(
 ) -> bool {
 	let now0 = get_secs();
 	let mut queue: Vec<(B3, u64)> = {
-		let db = db.read().unwrap();
+		let db = read_db(db);
 		let group_of = group_of_map(&db);
 		db.look_candidates()
 			.into_iter()
@@ -1000,7 +1125,7 @@ async fn look_pass(
 
 	for b3 in queue {
 		let (kind, name, tagged, heard) = {
-			let db = db.read().unwrap();
+			let db = read_db(db);
 			db.get(&b3)
 				.map(|f| {
 					(
@@ -1014,7 +1139,7 @@ async fn look_pass(
 		};
 		let key = look::key_of(&kind, &b3);
 		let now = get_secs();
-		match { db.read().unwrap().judgment(&key).cloned() } {
+		match { read_db(db).judgment(&key).cloned() } {
 			Some(j) if j.refused().is_some_and(look::final_refusal) => continue,
 			Some(j)
 				if j.refused() == Some(look::NO_PICTURE)
@@ -1042,7 +1167,7 @@ async fn look_pass(
 		}
 		let refuse = |reason: &str, stats: &mut PassStats| {
 			stats.look_refusals += 1;
-			db.write().unwrap().remember(
+			write_db(db).remember(
 				key.clone(),
 				judgment::refusal(&env.small_model, reason, now),
 			);
@@ -1070,7 +1195,7 @@ async fn look_pass(
 				reqwest::StatusCode::PAYLOAD_TOO_LARGE => {
 					// The same named skip `lease_pass` caches, so the same
 					// bytes are never asked for twice
-					db.write().unwrap().remember_lease(b3.clone(), Lease {
+					write_db(db).remember_lease(b3.clone(), Lease {
 						max: env.blob_max,
 						why: LEASE_TOO_BIG.into(),
 						..Default::default()
@@ -1093,7 +1218,7 @@ async fn look_pass(
 				String::from_utf8_lossy(&bytes[..bytes.len().min(READ_HEAD_BYTES)]).into_owned();
 			// One lease, two readers: the read shows the head to the small
 			// model and the recipe embeds it
-			db.write().unwrap().remember_lease(b3.clone(), Lease {
+			write_db(db).remember_lease(b3.clone(), Lease {
 				max: env.blob_max,
 				head: head.chars().take(LEASE_HEAD).collect(),
 				..Default::default()
@@ -1151,15 +1276,33 @@ async fn look_pass(
 
 		stats.look_calls += 1;
 		let reply = match ask_chat_heard(client, chat, &body).await {
-			Err((answered, err)) => {
+			Err(err) => {
 				// It spoke and refused, or it never spoke: the page shows the
 				// difference, so record it before we give up on this sweep.
-				if answered {
+				if err.answered() {
 					dial.answered();
 				} else {
-					dial.silent(&err);
+					dial.silent(&err.why());
 				}
-				warn!("Couldn't reach the household model ({err}); the rest waits.");
+				// It looked and wouldn't take *this* picture: a named refusal
+				// on this content, and the queue carries on. Without it, one
+				// image the model 4xxes on aborts the pass, caches nothing,
+				// and — the queue being deterministic — migrates to the front
+				// of it, blocking every look behind it, every pass, for as
+				// long as the box runs (R2).
+				if let ChatErr::Status(_, status) = err
+					&& matches!(spend_of(status), Spend::Refuse)
+				{
+					warn!(
+						"The household model wouldn't look at this one ({status}); the next one still gets its turn."
+					);
+					refuse(&wont_take("the household model", status), stats);
+					continue;
+				}
+				warn!(
+					"Couldn't reach the household model ({}); the rest waits.",
+					err.why()
+				);
 				return landed;
 			},
 			Ok(reply) => {
@@ -1183,7 +1326,7 @@ async fn look_pass(
 		}
 	}
 	// Captions show now, not next sweep
-	landed && db.write().unwrap().adopt_looks()
+	landed && write_db(db).adopt_looks()
 }
 
 // ── the listen ──────────────────────────────────────────────────────────
@@ -1208,7 +1351,7 @@ async fn hear_pass(
 ) -> bool {
 	let now0 = get_secs();
 	let mut queue: Vec<(B3, u64)> = {
-		let db = db.read().unwrap();
+		let db = read_db(db);
 		let group_of = group_of_map(&db);
 		db.hear_candidates()
 			.into_iter()
@@ -1239,7 +1382,7 @@ async fn hear_pass(
 	for b3 in queue {
 		let key = hear::input_hash(&b3);
 		let now = get_secs();
-		match { db.read().unwrap().judgment(&key).cloned() } {
+		match { read_db(db).judgment(&key).cloned() } {
 			Some(j) if j.refused().is_some_and(hear::final_refusal) => continue,
 			Some(j)
 				if j.refused().is_some()
@@ -1327,11 +1470,20 @@ async fn hear_pass(
 				res
 			},
 		};
-		if !res.status().is_success() {
-			warn!(
-				"The transcriber said {} to {b3}; the rest waits.",
-				res.status()
-			);
+		let status = res.status();
+		if !status.is_success() {
+			// It took the minute of sound and wouldn't have it: a named
+			// refusal on this content, and the listen carries on. The hear
+			// queue is as deterministic as the look's, so without this one
+			// bad file sits at its head and blocks all listening (R3).
+			if matches!(spend_of(status), Spend::Refuse) {
+				warn!(
+					"The transcriber wouldn't take this one ({status}); the next one still gets its turn."
+				);
+				refuse(&wont_take("the transcriber", status), stats);
+				continue;
+			}
+			warn!("The transcriber said {status} to {b3}; the rest waits.");
 			return landed;
 		}
 		let text = res.text().await.unwrap_or_default();
@@ -1346,7 +1498,7 @@ async fn hear_pass(
 		}
 	}
 	// The words show now, not next sweep
-	landed && db.write().unwrap().adopt_looks()
+	landed && write_db(db).adopt_looks()
 }
 
 // ── tier 3 ──────────────────────────────────────────────────────────────
@@ -1382,7 +1534,7 @@ async fn lease_pass(
 	stats: &mut PassStats,
 ) {
 	let mut queue: Vec<B3> = {
-		let db = db.read().unwrap();
+		let db = read_db(db);
 		db.facts_iter()
 			.filter(|(b3, f)| {
 				// content can't change under its hash: an answer is final
@@ -1413,7 +1565,7 @@ async fn lease_pass(
 			// The lease said too big: a named skip, cached — not a silent
 			// hole, and never a retry loop
 			stats.embed_skipped += 1;
-			db.write().unwrap().remember_lease(b3, Lease {
+			write_db(db).remember_lease(b3, Lease {
 				max: env.blob_max,
 				why: LEASE_TOO_BIG.into(),
 				..Default::default()
@@ -1429,7 +1581,7 @@ async fn lease_pass(
 		stats.blob_bytes += bytes.len() as u64;
 		stats.leased += 1;
 		let text = String::from_utf8_lossy(&bytes).into_owned();
-		db.write().unwrap().remember_lease(b3, Lease {
+		write_db(db).remember_lease(b3, Lease {
 			max: env.blob_max,
 			head: text.chars().take(LEASE_HEAD).collect(),
 			..Default::default()
@@ -1464,7 +1616,7 @@ fn embed_pass(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) {
 	// this box no longer holds, whatever the map says.
 	let reach = std::fs::metadata(&vf.path).map(|m| m.len()).unwrap_or(0);
 	let queue: Vec<(B3, String, u64)> = {
-		let db = db.read().unwrap();
+		let db = read_db(db);
 		let recipes = db.recipes(|b3| leased_head(&db, b3, env.blob_max));
 		db.unvectored(near::SIDECAR, &recipes, reach)
 			.into_iter()
@@ -1480,13 +1632,8 @@ fn embed_pass(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) {
 			},
 			Ok(offset) => offset,
 		};
-		let added = db.write().unwrap().add_vector(
-			near::SIDECAR,
-			vector.len() as u32,
-			b3,
-			offset,
-			Some(mark),
-		);
+		let added =
+			write_db(db).add_vector(near::SIDECAR, vector.len() as u32, b3, offset, Some(mark));
 		if let Err(err) = added {
 			warn!("{err} — embedding stops until the mismatch is looked at.");
 			return;
@@ -1513,13 +1660,13 @@ async fn tier3_pass(
 ) {
 	let vf = VectorFile::beside(&env.db_path, &env.embed_model);
 	let reach = std::fs::metadata(&vf.path).map(|m| m.len()).unwrap_or(0);
-	let mut queue = { db.read().unwrap().text_candidates(&env.embed_model, reach) };
+	let mut queue = { read_db(db).text_candidates(&env.embed_model, reach) };
 	queue.sort_by_key(|b3| !nudges.b3s.contains(b3));
 	queue.truncate(EMBED_BATCH);
 
 	for b3 in queue {
 		let Some(text) = ({
-			let db = db.read().unwrap();
+			let db = read_db(db);
 			leased_head(&db, &b3, env.blob_max)
 		}) else {
 			continue; // not leased yet, or refused: the lease's own answer
@@ -1528,7 +1675,7 @@ async fn tier3_pass(
 			Err(EmbedErr::NoDoor(url)) => {
 				// Not a fault to retry every sweep: this box doesn't embed
 				warn!("{url} answered 404 — no embeddings there; tier 3 is off until a restart.");
-				db.write().unwrap().patience.no_embeddings = true;
+				write_db(db).patience.no_embeddings = true;
 				return;
 			},
 			Err(EmbedErr::Other(err)) => {
@@ -1546,13 +1693,8 @@ async fn tier3_pass(
 			},
 			Ok(offset) => offset,
 		};
-		let added = db.write().unwrap().add_vector(
-			&env.embed_model,
-			vector.len() as u32,
-			b3,
-			offset,
-			None,
-		);
+		let added =
+			write_db(db).add_vector(&env.embed_model, vector.len() as u32, b3, offset, None);
 		if let Err(err) = added {
 			warn!("{err} — embedding stops until the mismatch is looked at.");
 			return;
@@ -1614,7 +1756,7 @@ async fn embed_one(
 /// so [`derive_free`]'s skip can ask whether any of it moved.
 fn ladder_choice(env: &PassEnv, db: &LockedAtomic<DB>) -> (String, f32, u64) {
 	let (model, threshold) = {
-		let db = db.read().unwrap();
+		let db = read_db(db);
 		match db.vec_index(&env.embed_model) {
 			Some(v) if !v.offsets.is_empty() => (env.embed_model.clone(), COSINE_THRESHOLD),
 			_ => (near::SIDECAR.to_string(), near::NEAR_DUP_COSINE),
@@ -1637,7 +1779,7 @@ fn recluster(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) -> boo
 	// Snapshot the projection, then cluster without the lock
 	type Row = (B3, String, String, u64, Option<u64>, BTreeSet<String>);
 	let (rows, index) = {
-		let db = db.read().unwrap();
+		let db = read_db(db);
 		let rows: Vec<Row> = db
 			.facts_iter()
 			.map(|(b3, f)| {
@@ -1670,7 +1812,7 @@ fn recluster(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) -> boo
 	};
 	let groups = clusters::cluster(&members, lookup, threshold);
 	stats.clusters = groups.len() as u64;
-	let mut db = db.write().unwrap();
+	let mut db = write_db(db);
 	// The folds' provenance — what a settled sweep checks before skipping
 	// the re-derivation ([`derive_free`])
 	db.clusters_from = Some((model, threshold, reach));
@@ -1853,6 +1995,19 @@ mod tests {
 		/// The transcriber's calls and its canned `{text}` reply.
 		hear_calls: AtomicUsize,
 		hear_reply: RwLock<String>,
+		/// Statuses answered instead of a reply, one popped per call — how
+		/// a test poisons exactly the first N questions of a kind and then
+		/// watches what the queue behind them does.
+		chat_statuses: RwLock<std::collections::VecDeque<u16>>,
+		look_statuses: RwLock<std::collections::VecDeque<u16>>,
+		hear_statuses: RwLock<std::collections::VecDeque<u16>>,
+	}
+
+	/// The next poisoned status of a kind, if the test queued one. Counted
+	/// as a call either way: the box *did* take the question.
+	fn poisoned(queue: &RwLock<std::collections::VecDeque<u16>>) -> Option<StatusCode> {
+		let code = queue.write().unwrap().pop_front()?;
+		Some(StatusCode::from_u16(code).expect("a real status"))
 	}
 
 	async fn excerpt(
@@ -1880,27 +2035,50 @@ mod tests {
 		_body: axum::body::Bytes,
 	) -> impl IntoResponse {
 		up.hear_calls.fetch_add(1, Ordering::SeqCst);
+		if let Some(status) = poisoned(&up.hear_statuses) {
+			return (
+				status,
+				[(axum::http::header::CONTENT_TYPE, "text/plain")],
+				"no",
+			)
+				.into_response();
+		}
 		(
 			[(axum::http::header::CONTENT_TYPE, "application/json")],
 			up.hear_reply.read().unwrap().clone(),
 		)
+			.into_response()
 	}
 
 	async fn chat(
 		State(up): State<Arc<Upstream>>,
 		body: axum::Json<Value>,
-	) -> impl IntoResponse {
-		let content = if body["messages"][1]["content"].is_array() {
-			up.look_calls.fetch_add(1, Ordering::SeqCst);
+	) -> axum::response::Response {
+		let looking = body["messages"][1]["content"].is_array();
+		let (counter, queue) = if looking {
+			(&up.look_calls, &up.look_statuses)
+		} else {
+			(&up.chat_calls, &up.chat_statuses)
+		};
+		counter.fetch_add(1, Ordering::SeqCst);
+		if let Some(status) = poisoned(queue) {
+			return (
+				status,
+				[(axum::http::header::CONTENT_TYPE, "text/plain")],
+				"no",
+			)
+				.into_response();
+		}
+		let content = if looking {
 			up.look_reply.read().unwrap().clone()
 		} else {
-			up.chat_calls.fetch_add(1, Ordering::SeqCst);
 			up.chat_reply.read().unwrap().clone()
 		};
 		axum::Json(json!({
 			"choices": [ { "message": { "content": content } } ],
 			"usage": { "total_tokens": 42 },
 		}))
+		.into_response()
 	}
 
 	/// Fixture embeddings: a vector keyed off the text, so tests choose
@@ -2262,6 +2440,91 @@ mod tests {
 			"stale refusals become questions again: {p:?}"
 		);
 		assert!(db.read().unwrap().facet("anna", "label/home/taxes").is_ok());
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// **R1.** A household box answers 400 to a pile that overflows its
+	/// context window — and the queue hands it the *biggest* pile first,
+	/// so the one question it can never take used to be the one that
+	/// poisoned every judgment behind it: nothing cached, `judged`
+	/// untouched, the patience doubling to four hours, forever. A 4xx is
+	/// the door saying *this question* is wrong, so it earns a named
+	/// refusal of its own and the next pile gets asked in the same pass.
+	#[tokio::test]
+	async fn a_pile_the_big_model_wont_take_is_refused_and_the_next_one_is_judged() {
+		let up = Arc::new(Upstream {
+			chat_reply: RwLock::new(GOOD.into()),
+			chat_statuses: RwLock::new([400].into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("judge_400");
+		let mut env = env_at(&base, &dir);
+		env.chat = None;
+		// Eight files against three: the big one sorts first and 400s
+		let db = db_with(vec![("hosts/a/huge", 8), ("hosts/a/small", 3)]);
+		let client = reqwest::Client::new();
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(
+			(p.judge_calls, p.judge_refusals),
+			(2, 1),
+			"the refused pile costs one call and the next one still gets its turn: {p:?}"
+		);
+		{
+			let db = db.read().unwrap();
+			let then = &db.judged()["hosts/a/huge"];
+			let j = db.judgment(&then.key).unwrap();
+			assert_eq!(
+				j.refused(),
+				Some("the big model wouldn't take this one (400 Bad Request)"),
+				"named, and a person can read which status it was"
+			);
+			assert!(
+				judgment_of_group(&db, "hosts/a/small").is_some(),
+				"the pile behind it was judged in the very same pass"
+			);
+			assert_eq!(
+				db.patience.big_until, 0,
+				"a 4xx is not the box being unwell: no room owed"
+			);
+		}
+
+		// The refusal is fresh, so the next sweep asks neither of them
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!((p.judge_calls, p.judge_refusals), (0, 0), "{p:?}");
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// The other half of the same policy: a **5xx** is the door saying
+	/// *it* is unwell, not that this pile is bad. Nothing is refused,
+	/// room is owed, and the whole queue waits for the next sweep.
+	#[tokio::test]
+	async fn a_big_model_that_is_unwell_earns_room_and_refuses_nothing() {
+		let up = Arc::new(Upstream {
+			chat_reply: RwLock::new(GOOD.into()),
+			chat_statuses: RwLock::new([500].into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("judge_500");
+		let mut env = env_at(&base, &dir);
+		env.chat = None;
+		let db = db_with(vec![("hosts/a/huge", 8), ("hosts/a/small", 3)]);
+		let client = reqwest::Client::new();
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(
+			(p.judge_calls, p.judge_refusals),
+			(1, 0),
+			"one try, then the queue waits: {p:?}"
+		);
+		{
+			let db = db.read().unwrap();
+			assert_eq!(db.judgments_len(), 0, "an unwell door teaches nothing");
+			assert!(db.judged().is_empty());
+			assert!(db.patience.big_until > 0, "room owed, doubling");
+		}
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
@@ -3006,6 +3269,109 @@ mod tests {
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
+	/// **R3.** The same policy at the transcriber's door. A minute of
+	/// sound it won't take is about *that* sound; a 500 is about the
+	/// door, and everything queued behind it deserves the same wait
+	/// rather than a refusal each.
+	#[tokio::test]
+	async fn a_sound_the_transcriber_wont_take_is_refused_and_the_listen_carries_on() {
+		let up = Arc::new(Upstream {
+			hear_reply: RwLock::new(r#"{"text":"The minutes of the meeting."}"#.into()),
+			hear_statuses: RwLock::new([400].into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("hear_400");
+		let mut env = env_at(&base, &dir);
+		env.upstream = None;
+		env.chat = None;
+		let (b_bad, b_good) = ("44".repeat(32), "55".repeat(32));
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		facts.insert(b_bad.clone(), fact("audio", "odd.wav", 1000));
+		facts.insert(b_good.clone(), fact("audio", "meeting.mp3", 1000));
+		db.replace_facts(facts);
+		let db = Arc::new(RwLock::new(db));
+		for b3 in [&b_bad, &b_good] {
+			up.sounds
+				.write()
+				.unwrap()
+				.insert(b3.clone(), b"RIFF....WAVEfmt ".to_vec());
+		}
+		let client = reqwest::Client::new();
+		// The nudge names the head of the queue: the minute of sound the
+		// transcriber won't take is the one the rest waits behind
+		let first = Nudges {
+			b3s: vec![b_bad.clone()],
+			..Default::default()
+		};
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &first).await;
+		assert_eq!(
+			(p.hear_calls, p.hear_refusals),
+			(2, 1),
+			"the refused minute costs one call and the next one is still sent: {p:?}"
+		);
+		{
+			let db = db.read().unwrap();
+			assert_eq!(
+				db.judgment(&hear::input_hash(&b_bad)).unwrap().refused(),
+				Some("the transcriber wouldn't take this one (400 Bad Request)"),
+			);
+			assert_eq!(db.get(&b_bad).unwrap().heard, "", "never made up");
+			assert_eq!(
+				db.get(&b_good).unwrap().heard,
+				"The minutes of the meeting.",
+				"the sound behind it was heard in the very same pass"
+			);
+		}
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// A transcriber that is unwell says so about itself, not about the
+	/// sound: nothing is refused and the whole queue waits for the next
+	/// sweep. (The stall the plan named under R3 — a file the transcriber
+	/// answers **500** to, forever — is not closed by this: the queue is
+	/// deterministic, so the same file leads it again next sweep. Only a
+	/// 4xx is the door saying *this input* is wrong, and only that can be
+	/// cached as a verdict on the content.)
+	#[tokio::test]
+	async fn a_transcriber_that_is_unwell_refuses_nothing_and_the_queue_waits() {
+		let up = Arc::new(Upstream {
+			hear_reply: RwLock::new(r#"{"text":"The minutes of the meeting."}"#.into()),
+			hear_statuses: RwLock::new([500].into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("hear_500");
+		let mut env = env_at(&base, &dir);
+		env.upstream = None;
+		env.chat = None;
+		let (b_first, b_second) = ("44".repeat(32), "55".repeat(32));
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		facts.insert(b_first.clone(), fact("audio", "odd.wav", 1000));
+		facts.insert(b_second.clone(), fact("audio", "meeting.mp3", 1000));
+		db.replace_facts(facts);
+		let db = Arc::new(RwLock::new(db));
+		for b3 in [&b_first, &b_second] {
+			up.sounds
+				.write()
+				.unwrap()
+				.insert(b3.clone(), b"RIFF....WAVEfmt ".to_vec());
+		}
+		let client = reqwest::Client::new();
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!((p.hear_calls, p.hear_refusals), (1, 0), "{p:?}");
+		assert_eq!(
+			db.read().unwrap().judgments_len(),
+			0,
+			"an unwell door teaches nothing about the sound"
+		);
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
 	// ── the look ────────────────────────────────────────────────────────────────
 
 	#[tokio::test]
@@ -3152,6 +3518,72 @@ mod tests {
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(p.look_calls, 1);
 		assert!(!db.read().unwrap().get(&b3).unwrap().caption.is_empty());
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// **R2.** One picture the small model 4xxes on used to abort the
+	/// whole pass: nothing cached, a budget unit burned — and because the
+	/// look queue is deterministic, the same picture came back to the
+	/// front of it next sweep and blocked everything behind it for as
+	/// long as the box ran. A 4xx is about *this* picture, so it earns a
+	/// named refusal and the look carries on down the queue.
+	#[tokio::test]
+	async fn a_picture_the_model_wont_take_is_refused_and_the_look_carries_on() {
+		let up = Arc::new(Upstream {
+			look_reply: RwLock::new(LOOKED.into()),
+			look_statuses: RwLock::new([415].into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("look_415");
+		let mut env = env_at(&base, &dir);
+		env.upstream = None;
+		let (b_bad, b_good) = ("11".repeat(32), "22".repeat(32));
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		facts.insert(b_bad.clone(), fact("image", "odd.jpg", 100));
+		facts.insert(b_good.clone(), fact("image", "lake.jpg", 100));
+		db.replace_facts(facts);
+		let db = Arc::new(RwLock::new(db));
+		for b3 in [&b_bad, &b_good] {
+			up.thumbs
+				.write()
+				.unwrap()
+				.insert(b3.clone(), b"\xFF\xD8\xFFjpeg".to_vec());
+		}
+		let client = reqwest::Client::new();
+		// The nudge names the head of the queue, so the picture the model
+		// won't take is the one everything else waits behind
+		let first = Nudges {
+			b3s: vec![b_bad.clone()],
+			..Default::default()
+		};
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &first).await;
+		assert_eq!(
+			(p.look_calls, p.look_refusals),
+			(2, 1),
+			"the refused picture costs one call and the next one is still looked at: {p:?}"
+		);
+		{
+			let db = db.read().unwrap();
+			assert_eq!(
+				db.judgment(&look::input_hash(&b_bad)).unwrap().refused(),
+				Some("the household model wouldn't take this one (415 Unsupported Media Type)"),
+			);
+			assert!(db.get(&b_bad).unwrap().caption.is_empty(), "never made up");
+			assert!(
+				db.get(&b_good)
+					.unwrap()
+					.caption
+					.starts_with("A paddle boat"),
+				"the picture behind it was looked at in the very same pass"
+			);
+		}
+
+		// The refusal cools off like any other: no second try this soon
+		let (p, ..) = pass_once(&env, "t", &client, &db, &first).await;
+		assert_eq!((p.look_calls, p.look_refusals), (0, 0), "{p:?}");
 		std::fs::remove_dir_all(&dir).ok();
 	}
 

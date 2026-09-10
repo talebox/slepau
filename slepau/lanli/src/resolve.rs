@@ -501,12 +501,23 @@ impl DB {
 		out
 	}
 
-	/// What one told row covers right now, household-wide: its own hashes,
-	/// or — for a group-targeted correction — the group's live members, so
-	/// a pile that grows after the word still carries it. The scoped
-	/// version a door hands back is [`DB::told_members`]. `pub(crate)`:
-	/// the shelf walk ([`DB::shelved`]) reads a person's word by the same
-	/// rule, and there is only one rule.
+	/// What one told row covers right now: its own hashes, or — for a
+	/// group-targeted correction — **the group's live members its author
+	/// owns**, so a pile that grows after the word still carries it. The
+	/// asker-scoped version a door hands back is [`DB::told_members`].
+	/// `pub(crate)`: the shelf walk ([`DB::shelved`]) reads a person's
+	/// word by the same rule, and there is only one rule.
+	///
+	/// **The author's own, because a group is owned by any member's
+	/// owner** (Ruling 3 / S2, `docs/lanli_smuni_hardening.md`): a shared
+	/// machine's directory holds housemates' files, and a word aimed at
+	/// the pile otherwise put anna's label — and her shelf, and her
+	/// event — on bob's photos, which he never asked her about.
+	/// [`DB::told_for`] narrows the rows it hands a reader by the same
+	/// rule; this is the same fence, one door over, so what `/about` says
+	/// and what `/resolve` finds cannot disagree. Hashes named outright
+	/// need no narrowing: a person can only ever name what they own
+	/// ([`DB::correct`]).
 	pub(crate) fn told_b3s(&self, t: &crate::told::Told) -> BTreeSet<B3> {
 		if !t.b3s.is_empty() {
 			return t.b3s.iter().cloned().collect();
@@ -514,7 +525,13 @@ impl DB {
 		t.group
 			.as_deref()
 			.and_then(|g| self.groups().get(g))
-			.map(|g| g.members.iter().cloned().collect())
+			.map(|g| {
+				g.members
+					.iter()
+					.filter(|b3| self.get(b3).is_some_and(|f| f.owners.contains(&t.by)))
+					.cloned()
+					.collect()
+			})
 			.unwrap_or_default()
 	}
 
@@ -1913,6 +1930,78 @@ mod tests {
 				("shelf", "tuck"),
 			],
 			"kind-major, then the word — the order the doors answer in"
+		);
+	}
+
+	/// **A word aimed at a shared pile reaches its author's own**
+	/// (Ruling 3 / S2). A group is owned by *any* member's owner, so one
+	/// drop off a shared machine holds housemates' files — and a
+	/// correction aimed at the pile used to put anna's label, her event
+	/// and her shelf on bob's photo, which `/about` would then refuse to
+	/// show him the words for. Every door holds the same fence: the
+	/// filter, the search, and the marks.
+	#[test]
+	fn a_word_aimed_at_a_shared_pile_reaches_only_its_authors_own() {
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		for (i, owner) in ["anna", "bob"].into_iter().enumerate() {
+			facts.insert(
+				format!("{owner:.2}{i}").repeat(32)[..64].to_string(),
+				Facts {
+					kind: "image".into(),
+					name: format!("shared_{i}.jpg"),
+					media: format!("id_{owner}"),
+					owners: [owner.to_string()].into(),
+					created: 1000 + i as u64,
+					arrived: "drop".into(),
+					drop: "d9".into(),
+					..Default::default()
+				},
+			);
+		}
+		db.replace_facts(facts);
+		let pile = "drop/d9";
+		assert!(db.groups().contains_key(pile), "{:?}", db.groups().keys());
+		db.correct(
+			"anna",
+			&[],
+			Some(pile),
+			"Rosa at the wedding.",
+			Said {
+				label: Some("wedding"),
+				person: Some("rosa"),
+				..Default::default()
+			},
+			5,
+		)
+		.unwrap();
+
+		let ask = |user: &str| {
+			db.resolve(
+				user,
+				&filter(Filter {
+					label: Some("wedding".into()),
+					..Default::default()
+				}),
+				&nil(),
+			)
+		};
+		assert_eq!(ask("anna"), ["id_anna".to_string()], "her own wears it");
+		assert_eq!(ask("bob"), Vec::<String>::new(), "his never did");
+		assert_eq!(
+			db.search("anna", "rosa wedding", search::LIMIT).len(),
+			1,
+			"her words find her own"
+		);
+		assert!(
+			db.search("bob", "rosa wedding", search::LIMIT).is_empty(),
+			"and rank nothing of his"
+		);
+		let his = db.marks("bob", &nil());
+		assert!(
+			his.words.iter().all(|w| w.word != "wedding"),
+			"{:?}",
+			his.words.iter().map(|w| &w.word).collect::<Vec<_>>()
 		);
 	}
 

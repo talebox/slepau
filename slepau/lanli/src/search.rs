@@ -105,6 +105,12 @@ impl DB {
 	/// groups exactly once, because the words ride wherever the pile
 	/// does. `crate::resolve`'s text clause asks the same question, so it
 	/// reads the same inversion rather than building a second one.
+	///
+	/// A word aimed at a pile reaches **the members its author owns**
+	/// (Ruling 3 / S2), the same fence `crate::resolve`'s `told_b3s` and
+	/// `DB::told_for` hold: a group is owned by any member's owner, and a
+	/// search that ranked bob's photo by anna's sentence would be ranking
+	/// it by words `/about` will not show him.
 	pub(crate) fn told_texts(&self) -> HashMap<&B3, Vec<&str>> {
 		let groups = self.groups();
 		let mut told: HashMap<&B3, Vec<&str>> = HashMap::new();
@@ -114,7 +120,11 @@ impl DB {
 					told.entry(b3).or_default().push(&t.text);
 				}
 			} else if let Some(g) = t.group.as_deref().and_then(|g| groups.get(g)) {
-				for b3 in &g.members {
+				let hers = g
+					.members
+					.iter()
+					.filter(|b3| self.get(b3).is_some_and(|f| f.owners.contains(&t.by)));
+				for b3 in hers {
 					told.entry(b3).or_default().push(&t.text);
 				}
 			}

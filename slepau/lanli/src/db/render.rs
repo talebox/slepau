@@ -80,6 +80,11 @@ impl DB {
 			.map(|(name, members)| (name.as_str(), members))
 	}
 
+	/// The content behind one kurji media id — the route to the bytes
+	/// read backwards. `None` for an id this box has never derived a fact
+	/// for, which is "not yet", not "no such thing".
+	pub fn by_media(&self, id: &str) -> Option<&B3> { self.media_index.get(id) }
+
 	/// Every near-dup cluster `b3` sits in, by cluster key — the whole
 	/// answer where [`Self::dup_of`] takes the first. A member co-owned
 	/// across a household sits in one owner-closed cut per owner, and the
@@ -246,8 +251,10 @@ impl DB {
 		}
 		self.index.clear();
 		self.rule_labels.clear();
+		self.media_index.clear();
 		// The floor's own labels, gathered off the facts: a rule fired, so
-		// there is nothing to be unsure about and nothing to gate
+		// there is nothing to be unsure about and nothing to gate — and
+		// the route to the bytes, the other way round, in the same walk
 		for (b3, facts) in &self.facts {
 			for label in &facts.labels {
 				self
@@ -255,6 +262,12 @@ impl DB {
 					.entry(label.clone())
 					.or_default()
 					.insert(b3.clone());
+			}
+			if !facts.media.is_empty() {
+				self
+					.media_index
+					.entry(facts.media.clone())
+					.or_insert_with(|| b3.clone());
 			}
 		}
 		// b3 → the cluster representative it folds under, if any. A member

@@ -7,7 +7,7 @@
 //! inference cost, never a loss, and [`VecIndex::wants`] is what makes
 //! that true.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
@@ -20,7 +20,20 @@ use super::{B3, DB};
 pub struct VecIndex {
 	pub dim: u32,
 	/// Content hash → byte offset in the flat file.
-	pub offsets: BTreeMap<B3, u64>,
+	///
+	/// Behind an [`Arc`] because every question opens the sidecar
+	/// (`crate::near::Vectors::open`) and used to take a copy of the whole
+	/// map with it: at a full corpus that is hundreds of thousands of
+	/// nodes and tens of megabytes churned on `/resolve`, `/members`,
+	/// `/closest`, `/colours` and `/marks` alike, before a single cosine.
+	/// A reader clones a refcount; the one writer goes through
+	/// [`Arc::make_mut`], which copies only in the moment a door happens
+	/// to be holding the old one.
+	///
+	/// It crosses the savefile as the bare map it always was — see
+	/// [`arc_map`].
+	#[serde(with = "arc_map")]
+	pub offsets: Arc<BTreeMap<B3, u64>>,
 	/// Content hash → the mark of the evidence the vector was made from
 	/// ([`crate::near::stamp`]). A vector is only ever true of the recipe
 	/// that made it, and the recipe reads a look, a told word and a
@@ -32,6 +45,32 @@ pub struct VecIndex {
 	/// Empty for the household door's own sidecar, whose input lanli does
 	/// not compose.
 	pub stamps: BTreeMap<B3, u64>,
+}
+
+/// The offset map on the wire is the bare map, refcount or not — the
+/// savefile's bytes must not move for an in-memory shape. serde can do
+/// this itself with its `rc` feature, and the workspace does not carry
+/// it; one field is not the reason to turn `Arc` serialization on for
+/// every crate here.
+mod arc_map {
+	use std::{collections::BTreeMap, sync::Arc};
+
+	use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+	use super::B3;
+
+	pub fn serialize<S: Serializer>(
+		map: &Arc<BTreeMap<B3, u64>>,
+		s: S,
+	) -> Result<S::Ok, S::Error> {
+		(**map).serialize(s)
+	}
+
+	pub fn deserialize<'de, D: Deserializer<'de>>(
+		d: D,
+	) -> Result<Arc<BTreeMap<B3, u64>>, D::Error> {
+		BTreeMap::deserialize(d).map(Arc::new)
+	}
 }
 
 impl VecIndex {
@@ -126,7 +165,7 @@ impl DB {
 				index.dim
 			));
 		}
-		index.offsets.insert(b3.clone(), offset);
+		Arc::make_mut(&mut index.offsets).insert(b3.clone(), offset);
 		match stamp {
 			Some(mark) => index.stamps.insert(b3, mark),
 			None => index.stamps.remove(&b3),

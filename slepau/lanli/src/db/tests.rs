@@ -610,3 +610,48 @@ fn absorbing_a_sweep_lands_what_the_old_trio_landed_and_groups_once() {
 	assert_eq!(once.rebuilds(), before.0, "nothing moved, nothing rebuilt");
 	assert_eq!(once.regroups(), before.1 + 1);
 }
+
+// ── P7/P8: the offset map, and the route to the bytes ────────────────
+
+/// **P7's gate.** The offset map moved behind an `Arc` so opening the
+/// sidecar for one question costs a refcount instead of a copy of every
+/// offset the box holds — and the savefile must not have noticed. It
+/// crosses as the bare map it always was, and comes back the same bytes.
+#[test]
+fn the_offset_map_still_rides_the_savefile_as_a_bare_map() {
+	let mut db = seeded();
+	let a = "aa".repeat(32);
+	db.add_vector("m", 4, a.clone(), 512, Some(7)).unwrap();
+	let json = serde_json::to_string(&db).unwrap();
+	let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+	assert_eq!(value["vectors"]["m"]["offsets"][&a], 512, "{json}");
+
+	let loaded: DB = serde_json::from_str(&json).unwrap();
+	assert_eq!(loaded.vec_index("m"), db.vec_index("m"));
+	assert_eq!(serde_json::to_string(&loaded).unwrap(), json);
+}
+
+/// **P8's map half.** A record named by the route to its bytes is a
+/// lookup now, and it answers exactly what the full walk of the corpus
+/// answered before it: the hash-smallest row carrying that media id.
+#[test]
+fn a_media_id_finds_its_content_without_walking_the_corpus() {
+	let db = seeded();
+	for (b3, f) in db.facts_iter() {
+		let walked = db
+			.facts_iter()
+			.find(|(_, r)| r.media == f.media)
+			.map(|(b3, _)| b3);
+		assert_eq!(db.by_media(&f.media), walked, "{b3}");
+	}
+	assert_eq!(db.by_media("id_a"), Some(&"aa".repeat(32)));
+	assert_eq!(db.by_media("nope"), None);
+
+	// A row with no media id files under no id at all: an empty ask must
+	// never land on some arbitrary record
+	let mut db = DB::default();
+	let mut new = BTreeMap::new();
+	new.insert("aa".repeat(32), row("text", JULY4, "n.txt", "", "anna"));
+	db.replace_facts(new);
+	assert_eq!(db.by_media(""), None);
+}

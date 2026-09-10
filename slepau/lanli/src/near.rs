@@ -27,7 +27,10 @@
 //!   no box clusters its own corpus, no two boxes disagree, and a legend
 //!   printed once stays true.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{
+	collections::{BTreeMap, BTreeSet, HashMap},
+	sync::Arc,
+};
 
 use lazy_static::lazy_static;
 use memmap2::Mmap;
@@ -261,7 +264,10 @@ pub fn stamp(text: &str) -> u64 {
 pub struct Vectors {
 	map: Option<Mmap>,
 	dim: u32,
-	offsets: BTreeMap<B3, u64>,
+	/// A refcount of the DB's own map — `VecIndex.offsets` sits behind an
+	/// `Arc` precisely so opening the sidecar for one question costs a
+	/// bump rather than a copy of every offset the box holds.
+	offsets: Arc<BTreeMap<B3, u64>>,
 	held: BTreeMap<B3, Vec<f32>>,
 }
 

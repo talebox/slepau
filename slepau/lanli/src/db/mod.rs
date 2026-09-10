@@ -209,6 +209,13 @@ pub struct DB {
 	/// sits in one cut per person. Rebuilt with `clusters`, in
 	/// [`DB::set_clusters`] — the only place either moves.
 	dup_index: BTreeMap<B3, BTreeSet<String>>,
+	/// kurji media id → content hash. A question can name a record by the
+	/// route to its bytes (`/file/<id>`) rather than by its hash, and
+	/// answering that used to be a walk of every fact looking for one
+	/// `media` field. Rebuilt with the index, in [`DB::rebuild_index`];
+	/// the hash-smallest row wins where two ever share an id, which is
+	/// what the walk it replaces already answered.
+	media_index: BTreeMap<String, B3>,
 	/// What the standing clusters were derived from besides the facts —
 	/// the ladder's model, its threshold and how far that sidecar's floats
 	/// reached (`crate::pass`'s recluster). Runtime-only like [`Patience`]:

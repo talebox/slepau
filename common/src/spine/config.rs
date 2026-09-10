@@ -7,7 +7,7 @@
 //! stay private to `spine`, and this is the one other place that touches
 //! them.
 
-use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
+use redb::{ReadableDatabase, WriteTransaction};
 use serde_json::Value;
 
 use super::{CONFIG, K_CHECKPOINTS, K_INITIALIZED, K_NEXT_SEQ, Schema, Spine};

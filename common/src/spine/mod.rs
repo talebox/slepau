@@ -143,6 +143,9 @@ pub struct Spine<S: Schema> {
 	/// rather than derived from the last key — a trimmed-empty log must
 	/// not restart at zero.
 	next_seq: AtomicU64,
+	/// Write transactions this spine couldn't land since it opened — see
+	/// [`Spine::commit_failures`].
+	commit_failures: AtomicU64,
 	_schema: PhantomData<S>,
 }
 
@@ -173,6 +176,7 @@ impl<S: Schema> Spine<S> {
 		Ok(Self {
 			db,
 			next_seq: AtomicU64::new(next_seq),
+			commit_failures: AtomicU64::new(0),
 			_schema: PhantomData,
 		})
 	}
@@ -228,10 +232,14 @@ impl<S: Schema> Spine<S> {
 	/// Answers the op-log seqs this commit wrote — what a door hands back
 	/// so its caller can undo exactly what it caused.
 	///
-	/// A failure here is loud and non-fatal: memory stays consistent and
-	/// keeps serving; the next commit tries again. The alternative —
-	/// panicking mid-request over a transient disk error — trades a stale
-	/// row for an outage.
+	/// This is the swallowing door: a failure is logged, counted
+	/// ([`Spine::commit_failures`]) and answered as no seqs at all —
+	/// memory stays consistent and keeps serving, the next commit tries
+	/// again, and panicking mid-request over a transient disk error would
+	/// trade a stale row for an outage. That is the right trade for a
+	/// hint or a derived row, and the wrong one for anything a door has
+	/// already told a client is done: those take [`Spine::try_commit`]
+	/// and refuse out loud.
 	pub fn commit(
 		&self,
 		rows: S::Rows,
@@ -239,19 +247,45 @@ impl<S: Schema> Spine<S> {
 		actor: &str,
 		durable: bool,
 	) -> Vec<u64> {
-		if S::rows_empty(&rows) && ops.is_empty() {
-			return Vec::new();
-		}
-		match self.try_commit(rows, ops, actor, durable) {
-			Ok(seqs) => seqs,
-			Err(e) => {
-				error!("The spine couldn't commit: {e}");
-				Vec::new()
-			},
-		}
+		self
+			.try_commit(rows, ops, actor, durable)
+			.unwrap_or_default()
 	}
 
-	fn try_commit(
+	/// [`Spine::commit`] with the failure handed back instead of
+	/// swallowed — for the mutations a door acknowledges. The `error!`
+	/// and the failure count happen either way; what a caller gains here
+	/// is the chance to answer that the write didn't stick and put memory
+	/// back the way disk has it, instead of answering 200 over a row that
+	/// never landed and watching the next boot resurrect it.
+	///
+	/// A batch that says nothing commits nothing and answers `Ok`.
+	pub fn try_commit(
+		&self,
+		rows: S::Rows,
+		ops: Vec<S::Op>,
+		actor: &str,
+		durable: bool,
+	) -> Result<Vec<u64>, String> {
+		if S::rows_empty(&rows) && ops.is_empty() {
+			return Ok(Vec::new());
+		}
+		self.commit_txn(rows, ops, actor, durable).inspect_err(|e| {
+			self.commit_failures.fetch_add(1, Ordering::Relaxed);
+			error!("The spine couldn't commit: {e}");
+		})
+	}
+
+	/// How many write transactions this spine failed to land since it
+	/// opened — commits and [`Spine::barrier`]s alike. Monotonic, and
+	/// zero on a healthy box: any other number means a door served over a
+	/// disk that said no, so memory is ahead of the truth on disk until
+	/// the next boot rebuilds the indexes from the rows.
+	pub fn commit_failures(&self) -> u64 { self.commit_failures.load(Ordering::Relaxed) }
+
+	/// One write transaction — rows, then ops, then the seq bookkeeping,
+	/// all or nothing.
+	fn commit_txn(
 		&self,
 		rows: S::Rows,
 		ops: Vec<S::Op>,
@@ -299,14 +333,23 @@ impl<S: Schema> Spine<S> {
 
 	/// One empty, durable commit: everything the batch lane wrote before
 	/// this is on disk when it returns. A door calls it once per request.
-	pub fn barrier(&self) {
+	///
+	/// The swallowing door, like [`Spine::commit`] — a door that
+	/// acknowledges *after* its barrier wants [`Spine::try_barrier`].
+	pub fn barrier(&self) { let _ = self.try_barrier(); }
+
+	/// [`Spine::barrier`] with the failure handed back: on `Err` nothing
+	/// the batch lane wrote is guaranteed on disk, so the ack that was
+	/// waiting on this barrier has something to say.
+	pub fn try_barrier(&self) -> Result<(), String> {
 		let commit = || -> Result<(), String> {
 			let txn = self.db.begin_write().map_err(|e| e.to_string())?;
 			txn.commit().map_err(|e| e.to_string())
 		};
-		if let Err(e) = commit() {
+		commit().inspect_err(|e| {
+			self.commit_failures.fetch_add(1, Ordering::Relaxed);
 			error!("The spine couldn't sync: {e}");
-		}
+		})
 	}
 
 	// ── config: the service's policy keys, and the core's own ────────────
@@ -680,6 +723,62 @@ mod tests {
 		}
 	}
 
+	fn put(id: u64, text: &str) -> ToyRows {
+		ToyRows {
+			put: vec![(id, text.into())],
+			del: Vec::new(),
+		}
+	}
+
+	fn op(id: u64, text: &str) -> ToyOp {
+		ToyOp::Put {
+			id,
+			text: text.into(),
+		}
+	}
+
+	/// Set while [`Fickle`]'s one test wants its writes refused.
+	static REFUSE: std::sync::atomic::AtomicBool =
+		std::sync::atomic::AtomicBool::new(false);
+
+	/// A [`Toy`] that refuses to write while `REFUSE` is set — the honest
+	/// way to reach a failed commit with no filesystem fault to inject: a
+	/// schema's `Err` and a disk's `Err` leave [`Spine::try_commit`]
+	/// through the same arm.
+	struct Fickle;
+
+	impl Schema for Fickle {
+		const SERVICE: &'static str = "fickle";
+		type Data = ToyData;
+		type Op = ToyOp;
+		type Rows = ToyRows;
+
+		fn rows_empty(rows: &ToyRows) -> bool { Toy::rows_empty(rows) }
+
+		fn apply_rows(txn: &WriteTransaction, rows: &ToyRows) -> Result<(), String> {
+			if REFUSE.load(Ordering::Relaxed) {
+				return Err("the disk said no".into());
+			}
+			Toy::apply_rows(txn, rows)
+		}
+
+		fn import(txn: &WriteTransaction, data: &ToyData) -> Result<(), String> {
+			Toy::import(txn, data)
+		}
+
+		fn export(txn: &ReadTransaction) -> Result<ToyData, String> { Toy::export(txn) }
+
+		fn tables() -> &'static [&'static str] { Toy::tables() }
+
+		fn table_len(txn: &ReadTransaction, name: &str) -> Result<u64, String> {
+			Toy::table_len(txn, name)
+		}
+
+		fn cat(txn: &ReadTransaction, id: &str) -> Result<Option<serde_json::Value>, String> {
+			Toy::cat(txn, id)
+		}
+	}
+
 	/// The core's whole life in one file: a verified import sets the
 	/// marker, commits journal, the CLI verbs answer, and a reopen finds
 	/// the same world at the same seq.
@@ -724,6 +823,57 @@ mod tests {
 		assert_eq!(spine.export().unwrap(), data(&[(1, "a"), (2, "b")]));
 		spine.compact().unwrap();
 		assert_eq!(spine.export().unwrap(), data(&[(1, "a"), (2, "b")]));
+	}
+
+	/// A commit that can't land says so to whoever asked, counts itself,
+	/// and leaves nothing half-written — the swallowing door keeps its
+	/// old shape beside it (R7, `docs/kurji_hardening.md`).
+	#[test]
+	fn a_failed_commit_says_so_and_counts_itself() {
+		let dir = tmp("commit_failure");
+		let spine: Spine<Fickle> = Spine::open(&dir.join("spine.redb")).unwrap();
+		spine.import(&data(&[(1, "a")])).unwrap();
+		assert_eq!(spine.commit_failures(), 0, "a healthy spine has none");
+
+		let seqs = spine
+			.try_commit(put(2, "b"), vec![op(2, "b")], "anna", true)
+			.unwrap();
+		assert_eq!(seqs, vec![1], "a commit that lands answers its seqs");
+		assert_eq!(spine.commit_failures(), 0);
+
+		REFUSE.store(true, Ordering::Relaxed);
+		// The fallible door hands the reason to its caller...
+		let e = spine
+			.try_commit(put(3, "c"), vec![op(3, "c")], "anna", true)
+			.unwrap_err();
+		assert!(e.contains("the disk said no"), "the reason travels: {e}");
+		// ...the swallowing one keeps answering "no seqs"...
+		assert!(
+			spine
+				.commit(put(4, "d"), vec![op(4, "d")], "anna", true)
+				.is_empty()
+		);
+		// ...and both are counted
+		assert_eq!(spine.commit_failures(), 2);
+
+		REFUSE.store(false, Ordering::Relaxed);
+		assert_eq!(
+			spine.export().unwrap(),
+			data(&[(1, "a"), (2, "b")]),
+			"a refused transaction leaves nothing behind"
+		);
+		assert!(
+			spine
+				.try_commit(ToyRows::default(), vec![], "", true)
+				.unwrap()
+				.is_empty(),
+			"an empty batch never reaches the disk, so it can't fail"
+		);
+		assert_eq!(
+			spine.commit_failures(),
+			2,
+			"monotonic, and only real failures"
+		);
 	}
 
 	/// The service's policy keys ride the core's config table — written,

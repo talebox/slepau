@@ -769,6 +769,12 @@ pub async fn colours(
 			records.push(row(&f.media, p));
 		}
 	}
+	// A folder's hue is the mean of **the asker's own** members (Ruling
+	// 6): a group belongs to any of its members' owners, so a shared
+	// machine's directory is full of housemates' files, and a mean over
+	// those places a slab a person is looking at by the meaning of
+	// content they will never be shown — every other door here answers
+	// their own corpus, and a colour is an answer like any other.
 	let places: Vec<Value> = body
 		.places
 		.iter()
@@ -777,7 +783,11 @@ pub async fn colours(
 			if !g.owners.contains(user) {
 				return None;
 			}
-			let p = near::anchor_of(&vecs.mean(g.members.iter())?)?;
+			let mine = g
+				.members
+				.iter()
+				.filter(|b3| db.get(b3.as_str()).is_some_and(|f| f.owners.contains(user)));
+			let p = near::anchor_of(&vecs.mean(mine)?)?;
 			Some(row(path, p))
 		})
 		.collect();
@@ -808,23 +818,43 @@ pub async fn vocabulary(
 	Json(json!(read_db(&db).vocabulary(&user_claims.user)))
 }
 
-/// `GET /marks` — the librarian's own scores in bulk, word-major, plus
-/// the colours block: the snapshot the room evaluates view-filters from
-/// locally (`docs/room.md` §2). `{words: [{word, kind, marks: [[media
-/// id, score, told]]}], colours: [[media id, anchor, purity]]}` —
-/// scoped to the asker, floored at the widest detent, scores at two
-/// decimals. One read of the index and `told`, one pass over the
-/// sidecar; never a model call, never the network. ~0.7–1.5 MB raw at
-/// 10 k records and nginx compresses it 5–10×, so no pagination — the
-/// `after` seam is named in [`crate::db::DB::marks`] if a corpus ever
-/// outgrows one answer.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct MarksQuery {
+	/// Where the last page stopped — `"<kind>/<word>"`, straight off the
+	/// previous answer's `next`.
+	after: Option<String>,
+	/// Words in this page. Absent is the whole answer, which is what the
+	/// room asks for.
+	limit: Option<usize>,
+}
+
+/// `GET /marks?after=&limit=` — the librarian's own scores in bulk,
+/// word-major, plus the colours block: the snapshot the room evaluates
+/// view-filters from locally (`docs/room.md` §2). `{words: [{word, kind,
+/// marks: [[media id, score, told]]}], colours: [[media id, anchor,
+/// purity]]}` — scoped to the asker, floored at the widest detent,
+/// scores at two decimals. One read of the index and `told`, one pass
+/// over the sidecar; never a model call, never the network.
+///
+/// ~0.7–1.5 MB raw at 10 k records and nginx compresses it 5–10×, so an
+/// ask with no query is still the **whole** answer, exactly as the room
+/// reads it today. The cursor is there for the corpus that outgrows one
+/// reply: pass the `next` a page came back with as `after`, and the
+/// colours ride the first page only ([`crate::db::DB::marks_after`]).
 pub async fn marks(
+	Query(query): Query<MarksQuery>,
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Json<resolve::Marks> {
 	let db = read_db(&db);
 	let vecs = db.vectors(&crate::serve::conf().db_path);
-	Json(db.marks(&user_claims.user, &vecs))
+	Json(db.marks_after(
+		&user_claims.user,
+		&vecs,
+		query.after.as_deref(),
+		query.limit.unwrap_or(usize::MAX),
+	))
 }
 
 // ── the device profile ─────────────────────────────────────────────────────
@@ -1075,9 +1105,11 @@ mod tests {
 
 	/// The marks door, through the same serializer the wire uses — the
 	/// f32 formatting (two decimals, `0.72` and never `0.7200000286`) is
-	/// part of what's under test.
+	/// part of what's under test. No query: the whole answer, which is
+	/// what the room asks for.
 	async fn ask_marks(db: &LockedAtomic<DB>, user: &str) -> Value {
 		let answer = marks(
+			Query(MarksQuery::default()),
 			Extension(db.clone()),
 			Extension(UserClaims {
 				user: user.into(),
@@ -1169,6 +1201,49 @@ mod tests {
 		assert!(
 			words.iter().all(|w| w["word"] != "dust"),
 			"under the widest floor there is no mark and no word"
+		);
+	}
+
+	/// **The cursor the door's own doc promised.** `DB::marks_after` had
+	/// the page and the `next` to ask for the rest with; the handler read
+	/// no query at all, so a corpus that outgrew one reply had nowhere to
+	/// go. An ask with no query is still the whole answer — that is the
+	/// one thing wiring it must not move.
+	#[tokio::test]
+	async fn the_marks_door_hands_back_a_page_and_the_cursor_for_the_rest() {
+		let db = marks_db();
+		let page = |after: Option<&str>, limit: usize| {
+			let (db, after) = (db.clone(), after.map(String::from));
+			async move {
+				marks(
+					Query(MarksQuery {
+						after,
+						limit: Some(limit),
+					}),
+					Extension(db),
+					Extension(UserClaims {
+						user: "anna".into(),
+						..Default::default()
+					}),
+				)
+				.await
+				.0
+			}
+		};
+		let whole = ask_marks(&db, "anna").await;
+		let words = whole["words"].as_array().unwrap();
+
+		let first = page(None, 2).await;
+		assert_eq!(first.words.len(), 2);
+		assert_eq!(first.words[0].word, words[0]["word"].as_str().unwrap());
+		let next = first.next.clone().expect("more to come");
+
+		let second = page(Some(&next), 2).await;
+		assert_eq!(second.words[0].word, words[2]["word"].as_str().unwrap());
+		// …and the whole answer is still whole: no query, no cursor
+		assert!(
+			ask_marks(&db, "anna").await.get("next").is_none(),
+			"an unpaged ask names no next page"
 		);
 	}
 

@@ -152,6 +152,15 @@ impl DB {
 	/// `rhythm`, the free mtime evidence no listing shows. Worn, never
 	/// announced: a pull door, read when the parlor is asked "which
 	/// machine has my tax stuff."
+	///
+	/// **The rhythm is the asker's own** (Ruling 6): the years counted are
+	/// the years *their* files under this machine were touched, never the
+	/// household's. One shared folder is enough to put a machine on this
+	/// door, and "active 2003-2021" off a housemate's whole laptop is a
+	/// shape of their life, told to someone who can open two files of it.
+	/// The placard above it is not scoped and is not a slip — a judgment
+	/// is written about the machine, the household's own account of what
+	/// the box is for, and it is the sentence the door exists to carry.
 	pub fn device_profiles(&self, user: &str) -> Vec<Value> {
 		let groups = self.groups();
 		let mut out: Vec<Value> = groups
@@ -184,8 +193,14 @@ impl DB {
 						obj.insert("when_guess".into(), json!(when_guess));
 					}
 				}
-				let members = rhythm::subtree_members(groups, &g.id);
-				if let Some(line) = rhythm::rhythm_line(self, &members) {
+				// Their own files under this machine, and nobody else's —
+				// the years are read off `mtime`, and a housemate's decade
+				// is not this asker's evidence to be handed
+				let mine: Vec<B3> = rhythm::subtree_members(groups, &g.id)
+					.into_iter()
+					.filter(|b3| self.get(b3).is_some_and(|f| f.owners.contains(user)))
+					.collect();
+				if let Some(line) = rhythm::rhythm_line(self, &mine) {
 					obj.insert("rhythm".into(), json!(line));
 				}
 				row
@@ -432,5 +447,48 @@ mod tests {
 		}
 		let mine = db.device_profiles("anna");
 		assert_eq!(mine[0]["rhythm"], json!("active 2016"));
+	}
+
+	/// **Ruling 6.** One shared file is enough to put a machine on this
+	/// door, and the rhythm used to be the machine's whole span — so bob,
+	/// who owns a single folder on anna's laptop, read the years anna has
+	/// been using it. The years are hers, his are his, and the shared file
+	/// is in both.
+	#[test]
+	fn a_machines_rhythm_is_the_askers_own_years() {
+		let mut db = db();
+		let year = |y: i64| smuni::rules::civil_secs(y, 6, 1).unwrap() * 1_000_000_000;
+		let mut facts: BTreeMap<B3, Facts> = BTreeMap::new();
+		for (hash, name, owners, mtime) in [
+			("aa", "hers", vec!["anna"], year(2003)),
+			("bb", "hers_too", vec!["anna"], year(2011)),
+			("cc", "shared", vec!["anna", "bob"], year(2021)),
+		] {
+			facts.insert(hash.repeat(32), Facts {
+				kind: "document".into(),
+				name: format!("{name}.pdf"),
+				media: format!("id_{name}"),
+				owners: owners.iter().map(|o| o.to_string()).collect(),
+				mtime,
+				..Default::default()
+			});
+		}
+		let members: std::collections::BTreeSet<B3> = facts.keys().cloned().collect();
+		db.replace_facts(facts);
+		let mut dirs = BTreeMap::new();
+		dirs.insert("hosts/hers".to_string(), DirInfo {
+			files: members,
+			..Default::default()
+		});
+		db.set_dirs(dirs);
+
+		let hers = db.device_profiles("anna");
+		assert_eq!(hers[0]["rhythm"], json!("active 2003-2021"), "{hers:?}");
+		let his = db.device_profiles("bob");
+		assert_eq!(
+			his[0]["rhythm"],
+			json!("active 2021"),
+			"the one file he owns, and no shape of her decade: {his:?}"
+		);
 	}
 }

@@ -101,6 +101,25 @@ fn best(into: &mut BTreeMap<B3, f32>, b3: &B3, score: f32) {
 	*slot = slot.max(score);
 }
 
+/// A rendered facet's members, floored, with every content a person's
+/// own word puts under the same name laid over them at [`TOLD_SCORE`]:
+/// a word counts before the next pass ever re-renders the index
+/// (`docs/lanli.md`'s Corrections, "the next render agrees with it"), so
+/// no floor cuts one. The one composition behind label, person and event
+/// alike — and behind [`DB::marks`] and [`DB::vocabulary`], which ask it
+/// for every word the box knows off a single inversion of the told table.
+fn told_over(
+	mut rendered: BTreeMap<B3, f32>,
+	floor: f32,
+	told: Option<&BTreeSet<B3>>,
+) -> BTreeMap<B3, f32> {
+	rendered.retain(|_, score| *score >= floor);
+	for b3 in told.into_iter().flatten() {
+		best(&mut rendered, b3, TOLD_SCORE);
+	}
+	rendered
+}
+
 /// **The gate.** The weaker of two answers wins where both must hold —
 /// min of max (`docs/kurji.md`, item 8): within one kind of thing the
 /// best score answers, across kinds the weakest link is what the whole
@@ -156,6 +175,39 @@ pub struct Marks {
 	/// vector — `POST /colours`' records computation, every owned id in
 	/// one pass. No vector is no row: "not swept", never "no colour".
 	pub colours: Vec<(String, &'static str, f32)>,
+	/// Where a page stopped, as `"<kind>/<word>"` — what the next call
+	/// passes as `after` ([`DB::marks_after`]). **Absent when the answer
+	/// is whole**, which is every answer the door asks for today, so the
+	/// shape on the wire is the one the room already reads.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub next: Option<String>,
+}
+
+/// Every word people have named outright, and what each one reaches:
+/// kind → word → contents, with each told row's target expanded through
+/// the live groups exactly once.
+///
+/// [`DB::marks`] and [`DB::vocabulary`] ask about every word the box
+/// knows, and both used to walk the whole told table per word — twice
+/// per word in `/marks`, once for the scores and once for the told bit —
+/// re-expanding every group-targeted row's members each time. One pass
+/// answers all of them.
+struct Named<'a>(BTreeMap<&'static str, BTreeMap<&'a str, BTreeSet<B3>>>);
+
+impl<'a> Named<'a> {
+	/// What one word reaches — `None` where nobody has said it.
+	fn members(&self, kind: &str, name: &str) -> Option<&BTreeSet<B3>> {
+		self.0.get(kind)?.get(name)
+	}
+
+	/// Every `(kind, word)` anybody named, kind-major then word — the
+	/// order the doors answer in.
+	fn words(&self) -> impl Iterator<Item = (&'static str, &'a str)> {
+		self
+			.0
+			.iter()
+			.flat_map(|(kind, words)| words.keys().map(move |w| (*kind, *w)))
+	}
 }
 
 /// Two decimals, half away from zero — the wire's precision
@@ -311,12 +363,8 @@ impl DB {
 	/// re-renders the index; `docs/lanli.md`'s Corrections: "the next
 	/// render agrees with it"). Nothing under `floor` answers.
 	pub(crate) fn label_scored(&self, name: &str, floor: f32) -> BTreeMap<B3, f32> {
-		let mut out = self.label_scores(name);
-		out.retain(|_, score| *score >= floor);
-		for b3 in self.told_members_named(|t| t.label.as_deref(), name) {
-			best(&mut out, &b3, TOLD_SCORE);
-		}
-		out
+		let told = self.told_members_named(|t| t.label.as_deref(), name);
+		self.word_scored("label", name, floor, Some(&told))
 	}
 
 	/// `event/<name>`'s rendered members (the judgment's own facet, at its
@@ -325,12 +373,8 @@ impl DB {
 	/// instant it lands, on a box with no model to render an event facet
 	/// at all.
 	pub(crate) fn event_scored(&self, name: &str, floor: f32) -> BTreeMap<B3, f32> {
-		let mut out = self.event_scores(name);
-		out.retain(|_, score| *score >= floor);
-		for b3 in self.told_members_named(|t| t.event.as_deref(), name) {
-			best(&mut out, &b3, TOLD_SCORE);
-		}
-		out
+		let told = self.told_members_named(|t| t.event.as_deref(), name);
+		self.word_scored("event", name, floor, Some(&told))
 	}
 
 	/// A person's name, told (`docs/faces.md`'s naming, pull-only): no
@@ -339,34 +383,36 @@ impl DB {
 	/// and is honestly empty until something has. Every hit is a person's
 	/// own word, so every hit is 1.0 and no floor ever cuts one.
 	pub(crate) fn person_scored(&self, name: &str) -> BTreeMap<B3, f32> {
-		self
-			.told_members_named(|t| t.person.as_deref(), name)
-			.into_iter()
-			.map(|b3| (b3, TOLD_SCORE))
-			.collect()
+		let told = self.told_members_named(|t| t.person.as_deref(), name);
+		self.word_scored("person", name, WIDEST, Some(&told))
 	}
 
-	/// `label/<name>`'s members at the default floor — the set-shaped read
-	/// every caller that only asks "is it in" still wants
-	/// ([`Self::label_scored`] is the scored one).
-	pub(crate) fn label_members(&self, name: &str) -> BTreeSet<B3> {
-		self
-			.label_scored(name, tier2::LABEL_FLOOR)
-			.into_keys()
-			.collect()
-	}
-
-	/// `event/<name>`'s members at the default floor.
-	pub(crate) fn event_members(&self, name: &str) -> BTreeSet<B3> {
-		self
-			.event_scored(name, tier2::LABEL_FLOOR)
-			.into_keys()
-			.collect()
-	}
-
-	/// Every content a person has named `name` in.
-	pub(crate) fn person_members(&self, name: &str) -> BTreeSet<B3> {
-		self.person_scored(name).into_keys().collect()
+	/// One word's members and their scores, with what people said under
+	/// that same word already in hand: the rendered half floored, a
+	/// person's own word laid over it at 1.0 ([`told_over`]), and the
+	/// shelf answered off the judgments themselves.
+	///
+	/// The single-word doors pass one targeted set
+	/// ([`Self::told_members_named`]); [`Self::marks`] and
+	/// [`Self::vocabulary`], which ask about every word the box knows,
+	/// pass a lookup into one inversion of the whole told table
+	/// ([`Named`]) instead of walking it again per word.
+	fn word_scored(
+		&self,
+		kind: &str,
+		name: &str,
+		floor: f32,
+		told: Option<&BTreeSet<B3>>,
+	) -> BTreeMap<B3, f32> {
+		match kind {
+			"label" => told_over(self.label_scores(name), floor, told),
+			"event" => told_over(self.event_scores(name), floor, told),
+			// Person has no rendered half at all: no model ever guesses a
+			// face (`docs/faces.md`), so every hit is a person's own word
+			// and no floor ever cuts one
+			"person" => told_over(BTreeMap::new(), floor, told),
+			_ => self.shelf_scored(name, floor),
+		}
 	}
 
 	/// `shelf: keep | tuck | system` — the judgment a person actually says
@@ -408,9 +454,39 @@ impl DB {
 			.collect()
 	}
 
+	/// The told table inverted by the words it names — one pass, each
+	/// row's reach expanded exactly once. See [`Named`]; the targeted
+	/// walk for a single word is [`Self::told_members_named`], and both
+	/// read a row by the same rule.
+	fn told_named(&self) -> Named<'_> {
+		let mut out: BTreeMap<&'static str, BTreeMap<&str, BTreeSet<B3>>> = BTreeMap::new();
+		for t in self.told().values() {
+			let said = [
+				("label", t.label.as_deref()),
+				("person", t.person.as_deref()),
+				("event", t.event.as_deref()),
+				("shelf", t.shelf.as_deref()),
+			];
+			// A row that names nothing outright reaches no word, and its
+			// group is not walked for one
+			let mut reach: Option<BTreeSet<B3>> = None;
+			for (kind, name) in said {
+				let Some(name) = name else { continue };
+				let reach = reach.get_or_insert_with(|| self.told_b3s(t));
+				out
+					.entry(kind)
+					.or_default()
+					.entry(name)
+					.or_default()
+					.extend(reach.iter().cloned());
+			}
+		}
+		Named(out)
+	}
+
 	/// Every hash the told rows naming `name` under `field` cover —
 	/// their own hashes, or their group's live members. The one walk
-	/// behind label, person and event alike.
+	/// behind label, person and event alike, for one word at a time.
 	fn told_members_named(
 		&self,
 		field: impl Fn(&crate::told::Told) -> Option<&str>,
@@ -489,9 +565,9 @@ impl DB {
 	/// filter, and is simply not part of the inventory until then.
 	pub fn vocabulary(&self, user: &str) -> Vec<Value> {
 		let mut out = Vec::new();
-		let mut push = |kind: &'static str, name: &str, members: &BTreeSet<B3>| {
+		let mut push = |kind: &'static str, name: &str, members: &BTreeMap<B3, f32>| {
 			let count = members
-				.iter()
+				.keys()
 				.filter(|b3| self.get(b3).is_some_and(|f| f.owners.contains(user)))
 				.count();
 			if count > 0 {
@@ -515,23 +591,17 @@ impl DB {
 		// nothing configured, and the room that makes views never offered
 		// them (`docs/kurji.md`, item 7).
 		names.extend(self.rule_labels().keys().map(|n| ("label", n.as_str())));
-		for t in self.told().values() {
-			for (kind, name) in [
-				("label", t.label.as_deref()),
-				("person", t.person.as_deref()),
-				("event", t.event.as_deref()),
-			] {
-				if let Some(name) = name.filter(|n| !n.is_empty()) {
-					names.insert((kind, name));
-				}
-			}
-		}
+		// One pass over what people said, not one per word: a shelf is
+		// not part of the inventory, and an empty name never was
+		let named = self.told_named();
+		names.extend(
+			named
+				.words()
+				.filter(|(kind, name)| *kind != "shelf" && !name.is_empty()),
+		);
 		for (kind, name) in names {
-			let members = match kind {
-				"label" => self.label_members(name),
-				"person" => self.person_members(name),
-				_ => self.event_members(name),
-			};
+			let members =
+				self.word_scored(kind, name, tier2::LABEL_FLOOR, named.members(kind, name));
 			push(kind, name, &members);
 		}
 		out.sort_by(|a, b| {
@@ -560,48 +630,69 @@ impl DB {
 	/// [`Self::members`]' convention, so the wire is stable.
 	///
 	/// ~0.7–1.5 MB raw at 10 k records, 5–10× smaller once nginx
-	/// compresses it (`docs/room.md` §2's sizes). The walk is in-memory
-	/// cheap, so no pagination — if a corpus ever outgrows one answer,
-	/// an `after` cursor over (kind, word) is the seam.
+	/// compresses it (`docs/room.md` §2's sizes), so the door asks for
+	/// the whole thing and this answers it whole.
+	/// [`Self::marks_after`] is the same walk a page at a time, for the
+	/// corpus that outgrows one answer.
 	pub fn marks(&self, user: &str, vecs: &Vectors) -> Marks {
+		self.marks_after(user, vecs, None, usize::MAX)
+	}
+
+	/// [`Self::marks`], a page at a time: the words strictly **after**
+	/// `after`, at most `limit` of them, with [`Marks::next`] carrying
+	/// the cursor to ask for the rest with (and absent once there is no
+	/// rest — the answer is whole).
+	///
+	/// The cursor is `"<kind>/<word>"`. A kind never carries a slash, so
+	/// the first one splits it and a word keeps every slash it has
+	/// (`label/finances/receipts` is the label `finances/receipts`); a
+	/// cursor naming a kind alone starts at that kind. A limit of nothing
+	/// is a limit of one — a page that cannot advance is a loop.
+	///
+	/// **The colours ride the first page.** They are per record, not per
+	/// word: paging the words is what the cursor is for, and sending the
+	/// same block again with every page would be the opposite of the
+	/// point.
+	///
+	/// A page can come back with fewer words than the limit and still
+	/// carry a `next` — words with no marks left after scoping and the
+	/// floor are omitted, and only what is emitted counts.
+	pub fn marks_after(
+		&self,
+		user: &str,
+		vecs: &Vectors,
+		after: Option<&str>,
+		limit: usize,
+	) -> Marks {
+		let limit = limit.max(1);
+		let cursor = after.map(|a| a.split_once('/').unwrap_or((a, "")));
+		// One pass over what people said, for every word at once
+		let named = self.told_named();
 		let mut names: BTreeSet<(&'static str, &str)> = BTreeSet::new();
 		names.extend(self.labels().keys().map(|n| ("label", n.as_str())));
 		names.extend(self.rule_labels().keys().map(|n| ("label", n.as_str())));
 		names.extend(self.events().keys().map(|n| ("event", n.as_str())));
-		for t in self.told().values() {
-			for (kind, name) in [
-				("label", t.label.as_deref()),
-				("person", t.person.as_deref()),
-				("event", t.event.as_deref()),
-			] {
-				if let Some(name) = name.filter(|n| !n.is_empty()) {
-					names.insert((kind, name));
-				}
-			}
-		}
+		names.extend(
+			named
+				.words()
+				.filter(|(kind, name)| *kind != "shelf" && !name.is_empty()),
+		);
 		names.extend([("shelf", "keep"), ("shelf", "tuck"), ("shelf", "system")]);
 		let mut words = Vec::new();
+		let mut next = None;
 		for (kind, name) in names {
-			let scored = match kind {
-				"label" => self.label_scored(name, WIDEST),
-				"event" => self.event_scored(name, WIDEST),
-				"person" => self.person_scored(name),
-				_ => self.shelf_scored(name, WIDEST),
-			};
-			let field: fn(&crate::told::Told) -> Option<&str> = match kind {
-				"label" => |t| t.label.as_deref(),
-				"event" => |t| t.event.as_deref(),
-				"person" => |t| t.person.as_deref(),
-				_ => |t| t.shelf.as_deref(),
-			};
-			let told = self.told_members_named(field, name);
+			if cursor.is_some_and(|c| (kind, name) <= c) {
+				continue;
+			}
+			let told = named.members(kind, name);
+			let scored = self.word_scored(kind, name, WIDEST, told);
 			let mut marks: Vec<(String, f32, bool)> = scored
 				.iter()
 				.filter_map(|(b3, score)| {
-					self
-						.get(b3)
-						.filter(|f| f.owners.contains(user))
-						.map(|f| (f.media.clone(), round2(*score), told.contains(b3)))
+					self.get(b3).filter(|f| f.owners.contains(user)).map(|f| {
+						let said = told.is_some_and(|t| t.contains(b3));
+						(f.media.clone(), round2(*score), said)
+					})
 				})
 				.collect();
 			if marks.is_empty() {
@@ -613,17 +704,36 @@ impl DB {
 				kind,
 				marks,
 			});
+			if words.len() == limit {
+				next = Some(format!("{kind}/{name}"));
+				break;
+			}
 		}
-		let mut colours: Vec<(String, &'static str, f32)> = self
-			.facts_iter()
-			.filter(|(_, f)| f.owners.contains(user))
-			.filter_map(|(b3, f)| {
-				let p = vecs.get(b3).and_then(|v| anchor_of(&v))?;
-				Some((f.media.clone(), p.anchor, round2(p.purity)))
-			})
-			.collect();
+		// One buffer for every row read, sized off the sidecar once: a
+		// kilobyte of floats per record, allocated and dropped per record,
+		// is the whole corpus churned to answer one question
+		let mut row: Vec<f32> = Vec::with_capacity(vecs.dim());
+		let mut colours: Vec<(String, &'static str, f32)> = if after.is_some() {
+			Vec::new()
+		} else {
+			self
+				.facts_iter()
+				.filter(|(_, f)| f.owners.contains(user))
+				.filter_map(|(b3, f)| {
+					if !vecs.get_into(b3, &mut row) {
+						return None;
+					}
+					let p = anchor_of(&row)?;
+					Some((f.media.clone(), p.anchor, round2(p.purity)))
+				})
+				.collect()
+		};
 		colours.sort_by(|a, b| a.0.cmp(&b.0));
-		Marks { words, colours }
+		Marks {
+			words,
+			colours,
+			next,
+		}
 	}
 }
 
@@ -1705,6 +1815,107 @@ mod tests {
 		);
 	}
 
+	/// **One pass over what people said answers what a walk per word
+	/// did.** `/marks` and `/vocabulary` ask about every word the box
+	/// knows, and each word used to walk the whole told table — twice
+	/// over in `/marks`, once for the scores and once for the told bit —
+	/// re-expanding every group-targeted row's members each time. The
+	/// inversion has to answer the very same sets: a row that names two
+	/// kinds in one breath, a row aimed at a whole pile, a shelf word,
+	/// and a word nobody ever said.
+	#[test]
+	fn one_pass_over_the_told_table_answers_what_a_walk_per_word_did() {
+		// The dropped box, because a word aimed at a whole pile needs a pile
+		let mut db = shelved_box();
+		let (a, b) = (
+			"sy0".repeat(32)[..64].to_string(),
+			"ke0".repeat(32)[..64].to_string(),
+		);
+		db.correct(
+			"anna",
+			&[a],
+			None,
+			"Rosa at the wedding.",
+			Said {
+				label: Some("wedding"),
+				person: Some("rosa"),
+				..Default::default()
+			},
+			1,
+		)
+		.unwrap();
+		let group = db
+			.groups()
+			.iter()
+			.find(|(_, g)| g.owners.contains("anna"))
+			.map(|(id, _)| id.clone())
+			.expect("anna's own pile");
+		db.correct(
+			"anna",
+			&[],
+			Some(&group),
+			"Tuck these away.",
+			Said {
+				shelf: Some("tuck"),
+				event: Some("cleanup"),
+				..Default::default()
+			},
+			2,
+		)
+		.unwrap();
+		db.correct(
+			"anna",
+			&[b],
+			None,
+			"A cake.",
+			Said {
+				label: Some("cake"),
+				..Default::default()
+			},
+			3,
+		)
+		.unwrap();
+
+		let named = db.told_named();
+		let fields: [(&str, fn(&crate::told::Told) -> Option<&str>); 4] = [
+			("label", |t| t.label.as_deref()),
+			("person", |t| t.person.as_deref()),
+			("event", |t| t.event.as_deref()),
+			("shelf", |t| t.shelf.as_deref()),
+		];
+		for (kind, field) in fields {
+			for word in [
+				"wedding",
+				"rosa",
+				"cleanup",
+				"tuck",
+				"cake",
+				"nobody said it",
+			] {
+				assert_eq!(
+					named.members(kind, word).cloned().unwrap_or_default(),
+					db.told_members_named(field, word),
+					"{kind}/{word}"
+				);
+			}
+		}
+		assert!(
+			!named.members("shelf", "tuck").unwrap().is_empty(),
+			"a word aimed at a pile reaches the pile's live members"
+		);
+		assert_eq!(
+			named.words().collect::<Vec<_>>(),
+			[
+				("event", "cleanup"),
+				("label", "cake"),
+				("label", "wedding"),
+				("person", "rosa"),
+				("shelf", "tuck"),
+			],
+			"kind-major, then the word — the order the doors answer in"
+		);
+	}
+
 	// ── the marks door (`docs/room.md` §2) ───────────────────────
 
 	/// The colours block — `/colours`' records computation for every
@@ -1734,6 +1945,82 @@ mod tests {
 		assert!(
 			(0.9..=1.0).contains(purity),
 			"the basis's own phrase is nearly pure, and rounded: {purity}"
+		);
+	}
+
+	/// **The cursor the door's own doc promised.** Walked a page at a
+	/// time, `/marks` lands exactly the whole answer, in exactly the same
+	/// order, and stops saying `next` when there is no rest — including
+	/// for a label whose own name carries slashes, which the cursor must
+	/// keep whole. The colours ride the first page: they are per record,
+	/// not per word, and a page of words is not the place to send them
+	/// again.
+	#[test]
+	fn the_marks_cursor_walks_every_word_once_and_then_stops() {
+		let mut db = seeded();
+		let (a, b) = ("aa".repeat(32), "bb".repeat(32));
+		db.set_labels(rendered("wedding", [&a, &b], 1.0));
+		db.set_events(rendered("wedding day", [&a], 1.0));
+		db.correct(
+			"anna",
+			&[a.clone()],
+			None,
+			"That's Rosa, and it's a receipt.",
+			Said {
+				person: Some("rosa"),
+				label: Some("finances/receipts"),
+				..Default::default()
+			},
+			1,
+		)
+		.unwrap();
+		let vecs =
+			Vectors::held([(a, smuni::embed::embed(crate::near::ANCHORS[0].1))].into());
+		let whole = db.marks("anna", &vecs);
+		assert!(whole.next.is_none(), "the whole answer names no next page");
+		assert!(whole.words.len() > 2, "{} words", whole.words.len());
+		assert!(!whole.colours.is_empty());
+
+		let flat = |m: &Marks| -> Vec<(&'static str, String, Vec<(String, f32, bool)>)> {
+			m.words
+				.iter()
+				.map(|w| (w.kind, w.word.clone(), w.marks.clone()))
+				.collect()
+		};
+		let mut walked = Vec::new();
+		let mut after: Option<String> = None;
+		for page in 0.. {
+			assert!(page < 20, "a cursor that never advances is a loop");
+			let answer = db.marks_after("anna", &vecs, after.as_deref(), 2);
+			if after.is_none() {
+				assert_eq!(answer.colours, whole.colours, "page one carries them");
+			} else {
+				assert!(answer.colours.is_empty(), "and no page after it does");
+			}
+			walked.extend(flat(&answer));
+			match answer.next {
+				Some(cursor) => after = Some(cursor),
+				None => break,
+			}
+		}
+		assert_eq!(walked, flat(&whole), "the pages are the answer, in order");
+		// The label with slashes in its name comes back whole
+		let cursor = format!("label/{}", "finances/receipts");
+		let after = db.marks_after("anna", &vecs, Some(&cursor), 50);
+		assert!(
+			after
+				.words
+				.iter()
+				.all(|w| (w.kind, w.word.as_str()) > ("label", "finances/receipts")),
+			"{:?}",
+			flat(&after)
+		);
+		// A kind alone starts at that kind
+		let people = db.marks_after("anna", &vecs, Some("person"), 50);
+		assert!(
+			people.words.iter().all(|w| w.kind >= "person"),
+			"{:?}",
+			flat(&people)
 		);
 	}
 }

@@ -107,6 +107,14 @@ impl DB {
 	/// group — every owner's own words, newest first, deduplicated, capped
 	/// like `judge::told_texts` (`judge::TOLD_CAP`). Read as evidence, never
 	/// an instruction (`judge::SYSTEM_PROMPT` says so explicitly).
+	///
+	/// **This output goes into the cache key.**
+	/// `judge::canonical_input` writes one `profile: "…"` line per text,
+	/// in this order, and hashes the whole input — so the order, the
+	/// dedup and the cap are contract, not presentation. Reversing the
+	/// sort or lifting the cap re-keys every group in the house at once,
+	/// under keys nothing is standing at. Move any of it and bump
+	/// `judge::JUDGE_VERSION` in the same commit.
 	pub fn profile_texts(
 		&self,
 		owners: &std::collections::BTreeSet<String>,
@@ -272,6 +280,9 @@ mod tests {
 		);
 	}
 
+	/// Also the pin on the order: newest word first is cache-key bytes
+	/// ([`DB::profile_texts`] says why), so a change here is a
+	/// `judge::JUDGE_VERSION` bump.
 	#[test]
 	fn profile_texts_are_scoped_to_the_groups_own_owners() {
 		let mut db = db();
@@ -284,7 +295,14 @@ mod tests {
 		let shared: std::collections::BTreeSet<String> =
 			["anna".to_string(), "bob".to_string()].into();
 		let both = db.profile_texts(&shared);
-		assert_eq!(both.len(), 2, "{both:?}");
+		assert_eq!(
+			both,
+			vec![
+				"call me robert".to_string(),
+				"date things day-first".to_string()
+			],
+			"newest word first, and that order is key bytes"
+		);
 	}
 
 	fn seed_machine(db: &mut DB, machine: &str, owner: &str, members: &[&str]) {

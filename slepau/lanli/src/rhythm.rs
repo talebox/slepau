@@ -59,6 +59,18 @@ pub fn active_years(db: &DB, members: &[B3]) -> BTreeMap<i64, u64> {
 /// "active 2014-2019" (a single year renders as "active 2019") — the
 /// placard's one rhythm line, or `None` when nothing beneath carries an
 /// mtime at all.
+///
+/// **These exact bytes go into the cache key.**
+/// [`crate::judge::canonical_input`] embeds this string verbatim as its
+/// `rhythm:` line, and the key is a hash of that whole text, so a
+/// cosmetic edit here — a comma, "used" for "active", an en dash for the
+/// hyphen — asks the big model the same question again for every group
+/// the box holds, and asks it under a key nothing is standing at.
+/// Changing the wording is changing the contract: bump
+/// [`crate::judge::JUDGE_VERSION`] with it, so the old answers stand
+/// while the new ones land. `rhythm_lines_render_a_span_or_a_single_
+/// year_or_nothing_at_all` and `judge`'s own pin are what make that
+/// deliberate rather than discovered.
 pub fn rhythm_line(db: &DB, members: &[B3]) -> Option<String> {
 	let years = active_years(db, members);
 	let first = *years.keys().next()?;
@@ -104,6 +116,10 @@ mod tests {
 		assert!(!is_host_root("tree/laptop"));
 	}
 
+	/// The pin. These strings are cache-key bytes
+	/// ([`rhythm_line`]'s own doc says why), so this test failing means
+	/// the wording moved — which is a [`crate::judge::JUDGE_VERSION`]
+	/// bump, never a re-blessed expectation.
 	#[test]
 	fn rhythm_lines_render_a_span_or_a_single_year_or_nothing_at_all() {
 		let mut db = DB::default();

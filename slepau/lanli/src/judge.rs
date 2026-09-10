@@ -185,12 +185,25 @@ pub fn tool() -> Value {
 /// group: dir hosts/laptop/old/tmp (7 files, 2 dirs)
 /// parent: system — a project checkout
 /// told: "random files :/"
+/// profile: "date things day-first"
+/// rhythm: active 2014-2019
 /// answered: dismissed
 /// dirs: a/ (12 files), b/ (3 files)
 /// members: name	type	size	taken	labels	people	kind	caption
 /// IMG_8930.CR2	image	22997551	2019-07-04 exif	camera	-	-	-
 /// …
 /// ```
+///
+/// **Every byte of this text is the cache key**, [`input_hash`]'s second
+/// half — including the parts composed elsewhere. The `profile:` lines
+/// are [`DB::profile_texts`]'s output and the `rhythm:` line is
+/// [`crate::rhythm::rhythm_line`]'s, both embedded verbatim, so their
+/// formats are this module's contract even though their code is not: a
+/// cosmetic edit in either re-asks the big model about every group in
+/// the house, under keys nothing stands at. Both carry the warning at
+/// their own definition; the rule is the same one the whole file lives
+/// by — change the input's shape, bump [`JUDGE_VERSION`], leave the old
+/// one in [`PREVIOUS_VERSIONS`].
 pub fn canonical_input(db: &DB, g: &Group, parent: Option<&Judgment>) -> String {
 	let mut out = format!("group: {}\n", g.label());
 	if let Some(p) = parent {
@@ -381,6 +394,17 @@ fn cap(s: &str, max: usize) -> String {
 }
 
 /// The judgment cache's key: blake3(version ‖ NUL ‖ input), hex.
+///
+/// **The model's name is deliberately not in it.** Two boxes running
+/// different big models, or one box that swaps its own, answer the same
+/// question from the same cache: same question, same answer, on any
+/// machine — which is what makes a judgment portable at all, and what
+/// lets a household adopt a neighbour's cached answers for free. The
+/// [`Judgment`] row still records *who* answered ([`Judgment::model`]),
+/// so a person can always see it; the key just doesn't ask. The price is
+/// named too: a better model does not re-describe the corpus on its own.
+/// Re-asking is [`JUDGE_VERSION`]'s job, and a version bump is a
+/// deliberate act, not a side effect of changing a config line.
 pub fn input_hash(input: &str) -> String { input_hash_versioned(JUDGE_VERSION, input) }
 
 /// [`input_hash`] with the version explicit — what makes "a prompt bump
@@ -1025,6 +1049,62 @@ mod tests {
 		assert!(
 			input.contains("answered (A resume for Anna): answered \"put it in resumes\""),
 			"{input}"
+		);
+	}
+
+	/// **The pin on the evidence lines.** `profile:` and `rhythm:` are
+	/// composed in other files ([`DB::profile_texts`],
+	/// [`crate::rhythm::rhythm_line`]) and land in the key verbatim, so
+	/// this test is where the two formats are actually held. It failing
+	/// does not mean the assertion is stale — it means the corpus is
+	/// about to be re-asked, and the change owes a [`JUDGE_VERSION`] bump
+	/// with the old version left standing in [`PREVIOUS_VERSIONS`].
+	#[test]
+	fn the_borrowed_evidence_lines_are_key_bytes_and_are_pinned_here() {
+		use std::collections::BTreeMap;
+
+		use crate::db::{DirInfo, Facts};
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		for (b3, year) in [("aa", 2014i64), ("bb", 2019)] {
+			facts.insert(b3.repeat(32), Facts {
+				kind: "document".into(),
+				name: format!("{b3}.pdf"),
+				media: format!("id_{b3}"),
+				owners: ["anna".to_string()].into(),
+				mtime: smuni::rules::civil_secs(year, 3, 1).unwrap() * 1_000_000_000,
+				..Default::default()
+			});
+		}
+		db.replace_facts(facts);
+		let mut dirs = BTreeMap::new();
+		dirs.insert("hosts/oldlaptop".to_string(), DirInfo {
+			files: ["aa", "bb"].iter().map(|b| b.repeat(32)).collect(),
+			..Default::default()
+		});
+		db.set_dirs(dirs);
+		db.tell_profile("anna", "date things day-first", 7).unwrap();
+		db.tell_profile("anna", "call it a receipt", 8).unwrap();
+
+		let g = db.groups()["hosts/oldlaptop"].clone();
+		let input = canonical_input(&db, &g, None);
+		assert!(
+			input
+				.contains("profile: \"call it a receipt\"\nprofile: \"date things day-first\"\n"),
+			"one line per word, newest first, quoted: {input}"
+		);
+		assert!(
+			input.contains("rhythm: active 2014-2019\n"),
+			"the span, in these exact words: {input}"
+		);
+		// And the whole point: those bytes are the question's identity
+		let before = input_hash(&input);
+		db.tell_profile("anna", "and file scans under scans", 9)
+			.unwrap();
+		assert_ne!(
+			before,
+			input_hash(&canonical_input(&db, &g, None)),
+			"a new profile word is a new question"
 		);
 	}
 

@@ -27,7 +27,6 @@
 //! and the audit still holds for every byte that existed at scan time.
 
 use std::{
-	collections::{HashMap, HashSet},
 	fs,
 	io::{self, BufRead, Write},
 	path::{Path, PathBuf},
@@ -37,9 +36,10 @@ use client::{batch, secret::TokenStore};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-	clock,
-	ingest::{self, fmt_bytes, fmt_count},
-	send,
+	atomic, clock, fmt, ingest,
+	manifest::{self, OnBadLine},
+	paths, receipt, send,
+	walk::du,
 };
 
 /// One adoption, as `<data>/adopted.json` remembers it — what undo and
@@ -57,25 +57,24 @@ pub struct Adoption {
 }
 
 /// Where the originals wait.
-pub fn trash_dir(data: &Path) -> PathBuf { data.join("trash") }
-
-fn records_path(data: &Path) -> PathBuf { data.join("adopted.json") }
+pub fn trash_dir(data: &Path) -> PathBuf { paths::trash(data) }
 
 /// Every adoption on record.
 pub fn records(data: &Path) -> Vec<Adoption> {
-	fs::read_to_string(records_path(data))
+	fs::read_to_string(paths::adopted(data))
 		.ok()
 		.and_then(|v| serde_json::from_str(&v).ok())
 		.unwrap_or_default()
 }
 
-/// Whole file, tmp + rename — a crash mid-write loses nothing.
+/// Whole file, through the one writer that fsyncs before it renames — the
+/// copy here didn't, and this file is what `--undo` reads.
 fn save_records(data: &Path, records: &[Adoption]) -> io::Result<()> {
-	let path = records_path(data);
-	let tmp = path.with_extension("tmp");
 	fs::create_dir_all(data)?;
-	fs::write(&tmp, serde_json::to_string_pretty(records)?)?;
-	fs::rename(&tmp, path)
+	atomic::write(
+		&paths::adopted(data),
+		serde_json::to_string_pretty(records)?.as_bytes(),
+	)
 }
 
 pub(crate) fn record(data: &Path, adoption: Adoption) -> io::Result<()> {
@@ -108,29 +107,22 @@ pub fn audit(
 	manifest: &Path,
 	have: &dyn Fn(&[String]) -> Result<Vec<String>, String>,
 ) -> Result<Audited, String> {
-	let entries = send::entries_of(manifest)
+	// Strictly: a cutover must not be authorised by a manifest we can only
+	// read most of (D6).
+	let (rows, _) = manifest::read(manifest, OnBadLine::Fail)
 		.map_err(|err| format!("couldn't read the manifest back: {err}"))?;
-	let mut seen = HashSet::new();
-	let unique: Vec<String> = entries
-		.iter()
-		.filter_map(|e| e.blake3.as_deref())
-		.filter(|h| seen.insert(*h))
-		.map(String::from)
-		.collect();
-	let missing_hashes: HashSet<String> = have(&unique)?.into_iter().collect();
-	let path_of: HashMap<&str, &str> = entries
-		.iter()
-		.rev() // first path wins after the reversal
-		.filter_map(|e| e.blake3.as_deref().map(|h| (h, e.path.as_str())))
-		.collect();
+	let unique = manifest::unique_hashes(&rows);
+	let missing_hashes = have(&unique)?;
+	let named = manifest::path_of(&rows);
 	let mut missing: Vec<String> = missing_hashes
 		.iter()
-		.map(|h| path_of.get(h.as_str()).unwrap_or(&"?").to_string())
+		.map(|h| named.get(h.as_str()).unwrap_or(&"?").to_string())
 		.collect();
 	missing.sort();
+	missing.dedup();
 	Ok(Audited {
-		files: entries.len(),
-		bytes: entries.iter().map(|e| e.size).sum(),
+		files: rows.len(),
+		bytes: rows.iter().map(|e| e.size).sum(),
 		missing,
 	})
 }
@@ -213,7 +205,7 @@ pub fn trash_list(data: &Path) -> Vec<TrashEntry> {
 				.unwrap_or(0);
 			TrashEntry {
 				name: e.file_name().to_string_lossy().into_owned(),
-				bytes: ingest::du(&e.path()),
+				bytes: du(&e.path()),
 				when,
 			}
 		})
@@ -240,72 +232,20 @@ pub(crate) fn trash_name(data: &Path, root_name: &str, secs: u64) -> String {
 	}
 }
 
-/// Something the receipt left behind — and therefore something the
-/// window won't show, because the window shows what your node holds.
-pub struct Unwindowed {
-	pub rel: String,
-	/// Why it stayed home, in the words the shout uses
-	pub why: String,
-	pub bytes: u64,
-	/// Working trees go first: a clone is the one thing people assume is
-	/// still sitting there
-	git: bool,
-}
+pub use crate::receipt::Unwindowed;
 
 /// How many the shout names before it points at the receipt.
 const SHOUT: usize = 8;
 
 /// The receipt, read back for the one question the ceremony can't answer
 /// on its own: what did we decide not to carry, that this folder is about
-/// to stop holding? The parse is the receipt's own contract
-/// (`crate::ingest`'s `ReceiptLine`) — tab-separated, kind first.
-pub fn unwindowed(receipt: &Path) -> Vec<Unwindowed> {
-	let Ok(text) = fs::read_to_string(receipt) else {
-		return Vec::new();
-	};
-	let mut out: Vec<Unwindowed> = text
-		.lines()
-		.filter_map(|line| {
-			let f: Vec<&str> = line.split('\t').collect();
-			match *f.first()? {
-				// `skip\t<rule>\t<path>\t<bytes>`
-				"skip" => Some(Unwindowed {
-					rel: f.get(2)?.to_string(),
-					why: format!("rebuildable — {}", f.get(1)?),
-					bytes: f.get(3)?.parse().unwrap_or(0),
-					git: false,
-				}),
-				// `secret\t<rule>\t<path>\t<bytes>`
-				"secret" => Some(Unwindowed {
-					rel: f.get(2)?.to_string(),
-					why: format!("a secret — {} stays on this machine", f.get(1)?),
-					bytes: f.get(3)?.parse().unwrap_or(0),
-					git: false,
-				}),
-				// `git\t<path>\t<bytes>\t<remote>\t<commit>\tdirty=<n>[…]`
-				"git" => Some(Unwindowed {
-					rel: f.get(1)?.to_string(),
-					why: match (f.get(3), line.contains("\tpreserved=")) {
-						(_, true) => "a git clone — kept whole on your node".into(),
-						(Some(r), false) if !r.is_empty() => format!("a git clone — {r}"),
-						_ => "a git clone".into(),
-					},
-					bytes: f.get(2)?.parse().unwrap_or(0),
-					git: true,
-				}),
-				// `unreadable\t<path>\t<bytes>\t<why>`
-				"unreadable" => Some(Unwindowed {
-					rel: f.get(1)?.to_string(),
-					why: format!("couldn't read it — {}", f.get(3)?),
-					bytes: f.get(2)?.parse().unwrap_or(0),
-					git: false,
-				}),
-				_ => None,
-			}
-		})
-		.collect();
-	out.sort_by(|a, b| b.git.cmp(&a.git).then(b.bytes.cmp(&a.bytes)));
-	out
+/// to stop holding?
+///
+/// The parse itself is [`receipt::parse_unwindowed`] — it lives beside the
+/// writer whose lines it reads, which is the only place it can be kept
+/// honest (D7).
+pub fn unwindowed(at: &Path) -> Vec<Unwindowed> {
+	receipt::parse_unwindowed(&fs::read_to_string(at).unwrap_or_default())
 }
 
 /// Named, not hinted at. The receipt has held these lines all along; the
@@ -322,20 +262,12 @@ pub fn shout(left: &[Unwindowed]) -> String {
 		.max()
 		.unwrap_or(0);
 	let mut s = String::from("Heads up — the window won't show these:\n");
-	for u in left.iter().take(SHOUT) {
-		s.push_str(&format!(
-			"  {:<width$}  {:>8}  {}\n",
-			u.rel,
-			fmt_bytes(u.bytes),
-			u.why
-		));
-	}
-	if left.len() > SHOUT {
-		s.push_str(&format!(
-			"  ...and {} more, all in the receipt.\n",
-			fmt_count(left.len() - SHOUT)
-		));
-	}
+	s.push_str(&fmt::top_n(
+		left,
+		SHOUT,
+		|u| format!("{:<width$}  {:>8}  {}", u.rel, fmt::bytes(u.bytes), u.why),
+		", all in the receipt",
+	));
 	s.push_str("Your trash keeps the originals until you empty it.\n");
 	s
 }
@@ -343,10 +275,18 @@ pub fn shout(left: &[Unwindowed]) -> String {
 /// Two quiet scans, back to back: anything hashed by the second changed
 /// under us — somebody's still writing. Best-effort, and cheap: the
 /// second scan reuses every unchanged hash.
+///
+/// Asked twice by the ceremony (R15): once before it starts asking
+/// questions, and again after the last `yes` — two unbounded prompts sat
+/// between the check and the rename, and anything written during that
+/// think-time went to the trash unverified.
 pub fn settled(data: &Path, root: &Path) -> io::Result<bool> {
 	let again = ingest::run_local(data, root, false)?;
 	Ok(again.hashed == 0)
 }
+
+/// How many of a list the ceremony names before it points at the receipt.
+const NAMED: usize = 5;
 
 // ── the CLI ────────────────────────────────────────────────────────────
 
@@ -400,8 +340,20 @@ pub fn run_with(data: &Path, dir: &Path, undo: bool, mount: Option<PathBuf>) -> 
 			return 1;
 		},
 	}
-	let Some(token) = client::secret::FileToken::new(data.join("token")).get() else {
-		eprintln!("Sign in first: `dacru login <user> --node <url>`.");
+	// C2: from here on the root is canonical — the same spelling `ingest`
+	// uses, so one folder can't grow two working dirs and be hashed and
+	// filed twice. The symlink check above had to come first: a folder that
+	// is *already* a window is a link, and canonicalizing it would follow it
+	// into the mount and lose that answer.
+	let root = match root.canonicalize() {
+		Ok(root) => root,
+		Err(err) => {
+			eprintln!("Couldn't read {}: {err}", dir.display());
+			return 1;
+		},
+	};
+	let Some(token) = client::secret::FileToken::new(paths::token(data)).get() else {
+		eprintln!("{}", fmt::sign_in_line());
 		return 1;
 	};
 	// The window needs somewhere to point — refuse politely without a mount
@@ -467,23 +419,31 @@ pub fn run_with(data: &Path, dir: &Path, undo: bool, mount: Option<PathBuf>) -> 
 		},
 	};
 	if !sent.refused.is_empty() {
-		send::receipt_refusals(&outcome.receipt, &entries, &sent.refused).ok();
+		// The receipt is where the person is about to be sent for the full
+		// list, so a receipt we couldn't write is worth a line of its own —
+		// this used to be an `.ok()` (D7).
+		if let Err(err) = send::receipt_refusals(&outcome.receipt, &entries, &sent.refused) {
+			eprintln!(
+				"Couldn't write the refusals into {} ({err}).",
+				outcome.receipt.display()
+			);
+		}
 		// Named like the audit names its missing: the person deciding on a
 		// cutover sees *what* stayed home and why, not just a count
-		let rel: HashMap<&str, &str> = entries
-			.iter()
-			.filter_map(|e| e.blake3.as_deref().map(|h| (h, e.path.as_str())))
-			.collect();
+		let rel = manifest::path_of(&entries);
 		eprintln!(
 			"Your node refused {} — nothing was moved:",
-			fmt_count(sent.refused.len())
+			fmt::count(sent.refused.len())
 		);
-		for r in sent.refused.iter().take(5) {
-			eprintln!("  {}: {}", rel.get(r.hash.as_str()).unwrap_or(&"?"), r.why);
-		}
-		if sent.refused.len() > 5 {
-			eprintln!("  ...and {} more.", fmt_count(sent.refused.len() - 5));
-		}
+		eprint!(
+			"{}",
+			fmt::top_n(
+				&sent.refused,
+				NAMED,
+				|r| format!("{}: {}", rel.get(r.hash.as_str()).unwrap_or(&"?"), r.why),
+				""
+			)
+		);
 		eprintln!(
 			"The full list is in the receipt: {}",
 			outcome.receipt.display()
@@ -505,15 +465,10 @@ pub fn run_with(data: &Path, dir: &Path, undo: bool, mount: Option<PathBuf>) -> 
 	if !audited.missing.is_empty() {
 		eprintln!(
 			"Your node is missing {} of {} files — nothing was moved:",
-			fmt_count(audited.missing.len()),
-			fmt_count(audited.files)
+			fmt::count(audited.missing.len()),
+			fmt::count(audited.files)
 		);
-		for path in audited.missing.iter().take(5) {
-			eprintln!("  {path}");
-		}
-		if audited.missing.len() > 5 {
-			eprintln!("  ...and {} more.", fmt_count(audited.missing.len() - 5));
-		}
+		eprint!("{}", fmt::top_n(&audited.missing, NAMED, |p| p.clone(), ""));
 		eprintln!("Run `dacru ingest {}` and try again.", dir.display());
 		return 1;
 	}
@@ -536,19 +491,19 @@ pub fn run_with(data: &Path, dir: &Path, undo: bool, mount: Option<PathBuf>) -> 
 	}
 	println!(
 		"Verified — all {} files ({}) are on your node (run {run}).",
-		fmt_count(audited.files),
-		fmt_bytes(audited.bytes)
+		fmt::count(audited.files),
+		fmt::bytes(audited.bytes)
 	);
 	if outcome.skipped_bytes > outcome.secret_bytes {
 		println!(
 			"The receipt accounts for {} you can rebuild.",
-			fmt_bytes(outcome.skipped_bytes - outcome.secret_bytes)
+			fmt::bytes(outcome.skipped_bytes - outcome.secret_bytes)
 		);
 	}
 	if outcome.secret_bytes > 0 {
 		println!(
 			"Your secrets stayed home ({}).",
-			fmt_bytes(outcome.secret_bytes)
+			fmt::bytes(outcome.secret_bytes)
 		);
 	}
 	// A total is a whisper. What the ladder left behind is exactly what
@@ -610,15 +565,42 @@ pub fn run_with(data: &Path, dir: &Path, undo: bool, mount: Option<PathBuf>) -> 
 		println!("Left alone.");
 		return 0;
 	}
+	// R15: the quiet check above happened *before* two unbounded prompts, so
+	// anything written while somebody was reading the question went to the
+	// trash unverified. Ask again, now that nothing else stands between here
+	// and the rename.
+	match settled(data, &root) {
+		Ok(true) => {},
+		Ok(false) => {
+			eprintln!(
+				"Something started writing in {} while we talked — let it finish and run this \
+				 again.",
+				root.display()
+			);
+			eprintln!("Nothing was moved.");
+			return 1;
+		},
+		Err(err) => {
+			eprintln!("Couldn't re-check the folder: {err}");
+			eprintln!("Nothing was moved.");
+			return 1;
+		},
+	}
+	// R15's other half: the record used to be written *after* the swap, so a
+	// crash in between left the window up with no way to undo it. It goes
+	// down first and is taken back if the swap never lands.
+	let adoption = Adoption {
+		dir: root.to_string_lossy().into_owned(),
+		trash: name.clone(),
+		target: target.to_string_lossy().into_owned(),
+		at: now,
+	};
+	if let Err(err) = record(data, adoption) {
+		eprintln!("Couldn't write down the adoption ({err}) — nothing was moved.");
+		return 1;
+	}
 	match swap(&root, &trash_dir(data), &name, &target) {
 		Ok(kept) => {
-			record(data, Adoption {
-				dir: root.to_string_lossy().into_owned(),
-				trash: name,
-				target: target.to_string_lossy().into_owned(),
-				at: now,
-			})
-			.ok();
 			println!("Done — {} now lives on your node.", root.display());
 			println!(
 				"The originals wait in {} — `dacru trash` to see them, `dacru adopt --undo {}` to go back.",
@@ -628,6 +610,7 @@ pub fn run_with(data: &Path, dir: &Path, undo: bool, mount: Option<PathBuf>) -> 
 			0
 		},
 		Err(err) if err.raw_os_error() == Some(libc::EXDEV) => {
+			forget(data, &root.to_string_lossy()).ok();
 			eprintln!(
 				"Your trash ({}) sits on a different disk than {} — the swap must be one atomic rename.",
 				trash_dir(data).display(),
@@ -637,6 +620,7 @@ pub fn run_with(data: &Path, dir: &Path, undo: bool, mount: Option<PathBuf>) -> 
 			1
 		},
 		Err(err) => {
+			forget(data, &root.to_string_lossy()).ok();
 			eprintln!("Couldn't swap: {err}");
 			1
 		},
@@ -648,16 +632,42 @@ fn run_undo(data: &Path, dir: &Path) -> i32 {
 		eprintln!("Couldn't make sense of {}.", dir.display());
 		return 1;
 	};
-	let root_str = root.to_string_lossy().into_owned();
-	let Some(rec) = records(data).into_iter().find(|a| a.dir == root_str) else {
+	// The record was written under the canonical spelling (C2). The folder
+	// itself must *not* be resolved — after the swap it is a symlink, and
+	// following it lands in the mount — so only its parent is.
+	let rooted = root
+		.parent()
+		.and_then(|p| p.canonicalize().ok())
+		.zip(root.file_name())
+		.map(|(p, name)| p.join(name))
+		.unwrap_or_else(|| root.clone());
+	let root_str = rooted.to_string_lossy().into_owned();
+	let straight = root.to_string_lossy().into_owned();
+	let Some(rec) = records(data)
+		.into_iter()
+		.find(|a| a.dir == root_str || a.dir == straight)
+	else {
 		eprintln!(
 			"I have no record of adopting {} — nothing to undo.",
 			root.display()
 		);
 		return 1;
 	};
+	let root = PathBuf::from(&rec.dir);
+	let root_str = rec.dir.clone();
 	let kept = trash_dir(data).join(&rec.trash);
 	if !kept.is_dir() {
+		// The record goes down before the rename does (R15), so a crash in
+		// that window leaves one for an adoption that never happened. A
+		// folder that is still a plain folder is the tell.
+		if fs::symlink_metadata(&root).is_ok_and(|md| md.is_dir()) {
+			forget(data, &root_str).ok();
+			println!(
+				"Nothing was moved after all — {} is still yours.",
+				root.display()
+			);
+			return 0;
+		}
 		eprintln!("That trash was emptied — the copies on your node are the only ones now.");
 		return 1;
 	}
@@ -686,7 +696,7 @@ pub fn trash_cmd(data: &Path, empty: Option<String>) -> i32 {
 			println!(
 				"{}  {}  {}",
 				e.name,
-				fmt_bytes(e.bytes),
+				fmt::bytes(e.bytes),
 				clock::date_time(e.when)
 			);
 		}
@@ -736,14 +746,11 @@ mod tests {
 	/// The fixture: a folder pipelined into a manifest, no wire — and no
 	/// house, since these roots hold none of it.
 	fn pipelined(root: &Path, out: &Path) -> crate::ingest::Outcome {
-		crate::ingest::ingest(
-			root,
-			out,
-			false,
-			None,
-			&crate::rules::House::new(Path::new("/nonexistent/dacru"), &[]),
-		)
-		.unwrap()
+		let mut ground = crate::walk::Ground::of(crate::rules::House::new(
+			Path::new("/nonexistent/dacru"),
+			&[],
+		));
+		crate::ingest::ingest(root, out, false, None, &mut ground).unwrap()
 	}
 
 	#[test]
@@ -917,10 +924,10 @@ mod tests {
 		// A clone with a remote: receipted, its bytes stay home
 		let repo = root.join("code/talebox");
 		put(&repo, "src/main.rs", "fn main() {}");
-		crate::ingest::sh_git(&repo, &["init", "-q"]);
-		crate::ingest::sh_git(&repo, &["add", "."]);
-		crate::ingest::sh_git(&repo, &["commit", "-q", "-m", "one"]);
-		crate::ingest::sh_git(&repo, &[
+		crate::git::sh(&repo, &["init", "-q"]);
+		crate::git::sh(&repo, &["add", "."]);
+		crate::git::sh(&repo, &["commit", "-q", "-m", "one"]);
+		crate::git::sh(&repo, &[
 			"remote",
 			"add",
 			"origin",
@@ -992,5 +999,59 @@ mod tests {
 		);
 		// And once the writer's done, the same check settles
 		assert!(settled(&data, &root).unwrap());
+
+		// R15: the ceremony asks twice, because two unbounded prompts sit
+		// between the first answer and the rename. A file written during
+		// think-time is caught by the second ask, not swept to the trash.
+		put(&root, "report.pdf", "v3 — while they read the question");
+		assert!(
+			!settled(&data, &root).unwrap(),
+			"think-time writes are seen"
+		);
+		assert!(settled(&data, &root).unwrap());
+	}
+
+	/// R15's other half: the record used to be written *after* the swap, so
+	/// a crash in that window left a window up and no way to undo it. It
+	/// goes down first — and a record for a swap that never landed is
+	/// recognised for what it is, not reported as an emptied trash.
+	#[test]
+	fn a_record_for_a_swap_that_never_landed_is_taken_back() {
+		let tmp = tmp_dir("staged");
+		let data = tmp.path().join("data");
+		let root = tmp.path().join("Photos");
+		put(&root, "lake.jpg", "water");
+		// Exactly the state a crash between the record and the rename leaves
+		record(&data, Adoption {
+			dir: root.to_string_lossy().into_owned(),
+			trash: "Photos_20260909-114233".into(),
+			target: tmp.path().join("spot").to_string_lossy().into_owned(),
+			at: 7,
+		})
+		.unwrap();
+		assert_eq!(records(&data).len(), 1);
+
+		// The folder is still a plain folder, so nothing was moved — say so
+		// rather than "that trash was emptied", and take the record back
+		assert_eq!(run_undo(&data, &root), 0);
+		assert!(records(&data).is_empty(), "the stale record is gone");
+		assert!(root.is_dir(), "and the folder was never touched");
+		assert_eq!(fs::read_to_string(root.join("lake.jpg")).unwrap(), "water");
+
+		// A real adoption whose trash really was emptied still says so
+		let target = tmp.path().join("spot");
+		fs::create_dir_all(&target).unwrap();
+		let name = trash_name(&data, "Photos", 7);
+		let kept = swap(&root, &trash_dir(&data), &name, &target).unwrap();
+		record(&data, Adoption {
+			dir: root.to_string_lossy().into_owned(),
+			trash: name,
+			target: target.to_string_lossy().into_owned(),
+			at: 7,
+		})
+		.unwrap();
+		fs::remove_dir_all(&kept).unwrap();
+		assert_eq!(run_undo(&data, &root), 1, "an emptied trash is a refusal");
+		assert_eq!(records(&data).len(), 1, "…and the record stays");
 	}
 }

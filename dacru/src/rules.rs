@@ -44,25 +44,25 @@ use std::{
 
 /// The one category that is kept home for what it *is*, not for being
 /// rebuildable — see the module doc.
-pub(crate) const SECRETS: &str = "secrets";
+pub const SECRETS: &str = "secrets";
 
 /// A named skip: a suffix of relative-path components, optionally gated
 /// on a file sitting beside or inside the match. `pattern` is the
 /// receipt's rule id; a component ending in `*` matches by prefix
 /// (`.env*` takes `.env`, `.env.local`, `.envrc`); `category` groups the
 /// rehearsal summary.
-pub(crate) struct Rule {
-	pub(crate) pattern: &'static str,
+pub struct Rule {
+	pub pattern: &'static str,
 	/// Only when this sits *beside* the match
-	pub(crate) sibling: Option<&'static str>,
+	pub sibling: Option<&'static str>,
 	/// Only when this sits *inside* the directory
-	pub(crate) within: Option<&'static str>,
-	pub(crate) category: &'static str,
+	pub within: Option<&'static str>,
+	pub category: &'static str,
 }
 
 impl Rule {
 	/// Kept home because it must not leave, not because it can be rebuilt
-	pub(crate) fn secret(&self) -> bool { self.category == SECRETS }
+	pub fn secret(&self) -> bool { self.category == SECRETS }
 }
 
 const fn named(pattern: &'static str, category: &'static str) -> Rule {
@@ -102,7 +102,7 @@ const fn holding(
 
 /// The named, testable skip list. First match that passes its gates wins;
 /// the patterns' gates keep overlaps apart.
-pub(crate) const RULES: &[Rule] = &[
+pub const RULES: &[Rule] = &[
 	// npm et al. — the restic community's most-cited exclude
 	named("node_modules", "node_modules"),
 	// cargo's build dir — only with a Cargo.toml beside it
@@ -188,7 +188,7 @@ pub(crate) const RULES: &[Rule] = &[
 
 /// Secret-shaped *files* the walk leaves home — same shapes as [`RULES`],
 /// consulted per file by [`matching_file`].
-pub(crate) const FILE_RULES: &[Rule] = &[
+pub const FILE_RULES: &[Rule] = &[
 	// dotenv and family — `.env`, `.env.local`, `.envrc` — secrets by
 	// convention, wherever they sit
 	named(".env*", SECRETS),
@@ -205,13 +205,13 @@ pub(crate) const FILE_RULES: &[Rule] = &[
 /// Does this directory match a rule? Suffix components must match, then
 /// both gates — the answer names the rule for the receipt and the
 /// category for the rehearsal.
-pub(crate) fn matching(root: &Path, dir: &Path) -> Option<&'static Rule> {
+pub fn matching(root: &Path, dir: &Path) -> Option<&'static Rule> {
 	matching_in(RULES, root, dir)
 }
 
 /// [`matching`], for a file against [`FILE_RULES`] — the walk asks this
 /// once per file, so the checks stay name-first and cheap.
-pub(crate) fn matching_file(root: &Path, file: &Path) -> Option<&'static Rule> {
+pub fn matching_file(root: &Path, file: &Path) -> Option<&'static Rule> {
 	matching_in(FILE_RULES, root, file)
 }
 
@@ -233,23 +233,92 @@ fn matching_in(
 
 /// Do `comps` end with the pattern's components? A pattern component
 /// ending in `*` matches by prefix — `.env*` takes `.env.local`.
+///
+/// Walked from the tail in, both sides, so nothing is allocated: this runs
+/// once per rule per directory *and* once per rule per file, and it used to
+/// build a `Vec` for the pattern every single time — some forty of them per
+/// directory, for a list that is `const` (P13).
 fn ends_with(comps: &[&str], pattern: &str) -> bool {
-	let pat: Vec<&str> = pattern.split('/').collect();
-	comps.len() >= pat.len()
-		&& comps[comps.len() - pat.len()..]
-			.iter()
-			.zip(&pat)
-			.all(|(c, p)| match p.strip_suffix('*') {
-				Some(prefix) => c.starts_with(prefix),
-				None => c == p,
-			})
+	let mut got = comps.iter().rev();
+	for want in pattern.rsplit('/') {
+		let Some(c) = got.next() else { return false };
+		let ok = match want.strip_suffix('*') {
+			Some(prefix) => c.starts_with(prefix),
+			None => *c == want,
+		};
+		if !ok {
+			return false;
+		}
+	}
+	true
 }
+
+// ── photos and videos, by name ─────────────────────────────────────────
+
+/// Every extension dacru calls a photo or a video, and the content type a
+/// polite client sends with it.
+///
+/// There were two of these tables and they disagreed (P13): the rehearsal
+/// counted `raw`, `cr3` and `m2ts` and the takeout lane didn't, so the
+/// same folder was "12 photos" in the plan and 9 in the import. One table,
+/// the union of both, with the mime beside the extension so the caller
+/// that needs one doesn't need a second list.
+pub const MEDIA: &[(&str, &str)] = &[
+	// photos
+	("jpg", "image/jpeg"),
+	("jpeg", "image/jpeg"),
+	("png", "image/png"),
+	("gif", "image/gif"),
+	("webp", "image/webp"),
+	("heic", "image/heic"),
+	("heif", "image/heif"),
+	("avif", "image/avif"),
+	("tif", "image/tiff"),
+	("tiff", "image/tiff"),
+	("bmp", "image/bmp"),
+	// camera raw, each named for the camera that writes it
+	("dng", "image/x-adobe-dng"),
+	("cr2", "image/x-canon-cr2"),
+	("cr3", "image/x-canon-cr3"),
+	("nef", "image/x-nikon-nef"),
+	("arw", "image/x-sony-arw"),
+	("orf", "image/x-olympus-orf"),
+	("rw2", "image/x-panasonic-rw2"),
+	("raw", "image/x-panasonic-raw"),
+	("raf", "image/x-fuji-raf"),
+	// videos
+	("mp4", "video/mp4"),
+	("m4v", "video/x-m4v"),
+	("mov", "video/quicktime"),
+	("avi", "video/x-msvideo"),
+	("mkv", "video/x-matroska"),
+	("webm", "video/webm"),
+	("3gp", "video/3gpp"),
+	("mpg", "video/mpeg"),
+	("mpeg", "video/mpeg"),
+	("mts", "video/mp2t"),
+	("m2ts", "video/mp2t"),
+];
+
+/// The content type for a name (or a whole relative path), or `None` when
+/// it isn't a photo or a video. Case-insensitive, and the *last* dot of
+/// the last component wins — a name that is all extension (`.hidden`) has
+/// none.
+pub fn media_mime(name: &str) -> Option<&'static str> {
+	let last = name.rsplit('/').next().unwrap_or(name);
+	let ext = last.rfind('.').filter(|i| *i > 0).map(|i| &last[i + 1..])?;
+	let ext = ext.to_ascii_lowercase();
+	MEDIA.iter().find(|(e, _)| *e == ext).map(|(_, m)| *m)
+}
+
+/// Is this a photo or a video?
+pub fn is_media(name: &str) -> bool { media_mime(name).is_some() }
 
 // ── the house ──────────────────────────────────────────────────────────
 
 /// Which wall — the receipt's word for it, and the voice's.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Which {
+pub enum Which {
 	/// A live mount: the box's own render of what it already holds
 	Mount,
 	/// The data dir: token, journal, outbox, the adoption trash
@@ -258,7 +327,7 @@ pub(crate) enum Which {
 
 impl Which {
 	/// What the receipt calls it.
-	pub(crate) fn word(self) -> &'static str {
+	pub fn word(self) -> &'static str {
 		match self {
 			Which::Mount => "mount",
 			Which::Data => "data",
@@ -268,7 +337,7 @@ impl Which {
 	/// The line the rehearsal says: it walked around this, on purpose.
 	/// Here rather than on [`Wall`] because the rehearsal reads its walls
 	/// back off the receipt, where only the kind and the path survive.
-	pub(crate) fn passing(self, at: &Path) -> String {
+	pub fn passing(self, at: &Path) -> String {
 		match self {
 			Which::Mount => format!("Walking around your mount at {}.", at.display()),
 			Which::Data => format!("Walking around dacru's own folder at {}.", at.display()),
@@ -279,9 +348,9 @@ impl Which {
 /// One of dacru's walls, and where it stands. Matched by device and
 /// inode, never by name: a relative path, a symlinked route or a second
 /// name for the same directory all have to hit the same wall.
-pub(crate) struct Wall {
-	pub(crate) which: Which,
-	pub(crate) at: PathBuf,
+pub struct Wall {
+	pub which: Which,
+	pub at: PathBuf,
 	dev: u64,
 	ino: u64,
 }
@@ -300,7 +369,7 @@ impl Wall {
 
 	/// The line a verb says when it was pointed straight at this wall.
 	/// Names the path, so it reads alone or in a list of folders.
-	pub(crate) fn itself(&self) -> String {
+	pub fn itself(&self) -> String {
 		match self.which {
 			Which::Mount => format!(
 				"{} is your mount — I'd be copying your node back into itself.",
@@ -315,7 +384,7 @@ impl Wall {
 
 	/// The line `adopt` says when this wall stands *inside* the folder it
 	/// was asked to swap — the inverse of the inside-the-mount refusal.
-	pub(crate) fn holding(&self) -> String {
+	pub fn holding(&self) -> String {
 		match self.which {
 			Which::Mount => format!(
 				"Your mount ({}) is inside there — the window would point at itself.",
@@ -331,19 +400,19 @@ impl Wall {
 }
 
 /// dacru's footprint on this machine, resolved once per run.
-pub(crate) struct House {
+pub struct House {
 	walls: Vec<Wall>,
 }
 
 impl House {
 	/// The walls a verb run from this data dir has to walk around: every
 	/// live mount, and the data dir itself.
-	pub(crate) fn here(data: &Path) -> House { House::new(data, &live_mounts(data)) }
+	pub fn here(data: &Path) -> House { House::new(data, &live_mounts(data)) }
 
 	/// The same, with the mounts handed in — what `adopt` uses (it has
 	/// already found the mount it is about to point a window into) and what
 	/// the tests use (a mount is an ordinary folder to them).
-	pub(crate) fn new(data: &Path, mounts: &[PathBuf]) -> House {
+	pub fn new(data: &Path, mounts: &[PathBuf]) -> House {
 		let mut walls: Vec<Wall> = mounts
 			.iter()
 			.filter_map(|at| Wall::of(Which::Mount, at))
@@ -354,7 +423,7 @@ impl House {
 
 	/// Is this directory a wall? One `stat`, and only when there is
 	/// something to compare against — a walk with no house pays nothing.
-	pub(crate) fn wall(&self, dir: &Path) -> Option<&Wall> {
+	pub fn wall(&self, dir: &Path) -> Option<&Wall> {
 		if self.walls.is_empty() {
 			return None;
 		}
@@ -365,9 +434,29 @@ impl House {
 			.find(|w| w.dev == md.dev() && w.ino == md.ino())
 	}
 
+	/// Is this directory a wall, **or does one stand above it**?
+	///
+	/// The exact-match answer was the only one every verb had, and only
+	/// `adopt` guarded the ancestors — so `dacru ingest ~/tale/anything`
+	/// was accepted, walked the live mount, and filed a duplicate of the
+	/// node's own render back into the node (R6). The exact check stays
+	/// first because it is the honest one — device and inode, so a second
+	/// name for the same directory can't slip past — and the ancestry
+	/// check is by canonical path, which is what `Wall::at` already holds.
+	pub fn wall_or_within(&self, dir: &Path) -> Option<&Wall> {
+		if let Some(wall) = self.wall(dir) {
+			return Some(wall);
+		}
+		if self.walls.is_empty() {
+			return None;
+		}
+		let at = dir.canonicalize().ok()?;
+		self.walls.iter().find(|w| at.starts_with(&w.at))
+	}
+
 	/// The walls standing inside `root` — the reason adopting `~` would
 	/// rename the trash into itself.
-	pub(crate) fn inside(&self, root: &Path) -> Vec<&Wall> {
+	pub fn inside(&self, root: &Path) -> Vec<&Wall> {
 		let root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
 		self
 			.walls
@@ -375,6 +464,49 @@ impl House {
 			.filter(|w| w.at != root && w.at.starts_with(&root))
 			.collect()
 	}
+}
+
+// ── the preamble every folder-taking verb runs ─────────────────────────
+
+/// The folder a verb was pointed at, or the line to say instead.
+///
+/// Four copies of this preamble had drifted (D9): two of them checked
+/// readability before the wall and two after, one skipped the wall check
+/// entirely when the canonicalize failed, and — worst — three different
+/// verbs used `std::path::absolute` where `ingest` canonicalized, so a
+/// symlinked route to one folder produced a *second* `out_key` and the
+/// same tree was hashed and filed twice (C2).
+///
+/// One refusal order, for all of them:
+///
+/// 1. **canonicalize** — everything after it needs a real path, and it is
+///    what makes two spellings of one folder one folder;
+/// 2. **is it a folder** — this is about what the person typed, and "that
+///    isn't a folder" beats any answer about walls;
+/// 3. **the house, at it or above it** ([`House::wall_or_within`]) —
+///    before readability, because a mount the kernel has half torn down
+///    answers `ENOTCONN` to every stat, and "couldn't read your mount" is
+///    the wrong thing to say about a folder that was never ours to send;
+/// 4. **can it be read** — loud here, so the walk's own degrading to
+///    receipt lines never hides a root nobody can open.
+///
+/// `verb` names the caller in the one line a person is most likely to see:
+/// `"ingest"`, `"rehearse"`, `"adopt"`.
+pub fn rooted(dir: &Path, verb: &str, house: &House) -> Result<PathBuf, String> {
+	let root = dir
+		.canonicalize()
+		.map_err(|err| format!("Couldn't read {}: {err}", dir.display()))?;
+	if !root.is_dir() {
+		return Err(format!(
+			"{} isn't a folder — {verb} takes a folder.",
+			dir.display()
+		));
+	}
+	if let Some(wall) = house.wall_or_within(&root) {
+		return Err(wall.itself());
+	}
+	fs::read_dir(&root).map_err(|err| format!("Couldn't read {}: {err}", dir.display()))?;
+	Ok(root)
 }
 
 /// Where your mount is standing, if one is — the one answer to that
@@ -839,5 +971,123 @@ mod tests {
 		assert_eq!(unescape("/plain/path"), "/plain/path");
 		// A lone backslash is left exactly as it stood
 		assert_eq!(unescape("/odd\\x"), "/odd\\x");
+	}
+
+	/// R6: the wall used to be the exact folder and nothing else, so every
+	/// verb but `adopt` accepted a folder *inside* the mount.
+	#[test]
+	fn a_wall_stands_over_everything_under_it() {
+		let t = tmp_dir("within");
+		let home = t.path().join("home");
+		let data = home.join(".local/share/dacru");
+		let mount = home.join("tale");
+		fs::create_dir_all(data.join("trash/Photos_1")).unwrap();
+		fs::create_dir_all(mount.join("hosts/anna/Photos")).unwrap();
+		fs::create_dir_all(home.join("Photos")).unwrap();
+		let house = House::new(&data, &[mount.clone()]);
+
+		// At the wall, as before
+		assert_eq!(house.wall_or_within(&mount).unwrap().which, Which::Mount);
+		assert_eq!(house.wall_or_within(&data).unwrap().which, Which::Data);
+		// Under it — the case that used to be accepted
+		assert_eq!(
+			house
+				.wall_or_within(&mount.join("hosts/anna/Photos"))
+				.unwrap()
+				.which,
+			Which::Mount
+		);
+		assert_eq!(
+			house
+				.wall_or_within(&data.join("trash/Photos_1"))
+				.unwrap()
+				.which,
+			Which::Data
+		);
+		// Beside it, and above it, are still nobody's business but yours
+		assert!(house.wall_or_within(&home.join("Photos")).is_none());
+		assert!(
+			house.wall_or_within(&home).is_none(),
+			"a home that *holds* the house still adopts and ingests"
+		);
+		// A house with no walls costs nothing and refuses nothing
+		let empty = House::new(Path::new("/nonexistent/dacru"), &[]);
+		assert!(empty.wall_or_within(&mount).is_none());
+	}
+
+	/// D9/C2: one preamble, one refusal order — and the root it answers is
+	/// canonical, so a symlinked route to a folder is the same folder.
+	#[test]
+	fn the_preamble_refuses_in_one_order_and_answers_one_spelling() {
+		let t = tmp_dir("rooted");
+		let home = t.path().join("home");
+		let data = home.join(".local/share/dacru");
+		let mount = home.join("tale");
+		fs::create_dir_all(mount.join("hosts")).unwrap();
+		fs::create_dir_all(&data).unwrap();
+		fs::create_dir_all(home.join("Photos")).unwrap();
+		fs::write(home.join("notes.txt"), b"a file, not a folder").unwrap();
+		std::os::unix::fs::symlink(home.join("Photos"), home.join("Pics")).unwrap();
+		let house = House::new(&data, &[mount.clone()]);
+
+		// C2: two spellings, one answer — this is what kept one folder from
+		// growing two manifests
+		let straight = rooted(&home.join("Photos"), "ingest", &house).unwrap();
+		let round_about = rooted(&home.join("Pics"), "ingest", &house).unwrap();
+		assert_eq!(straight, round_about);
+		assert_eq!(straight, home.join("Photos").canonicalize().unwrap());
+
+		// A path that isn't there names itself in the line
+		let why = rooted(&home.join("nope"), "ingest", &house).unwrap_err();
+		assert!(
+			why.starts_with("Couldn't read ") && why.contains("nope"),
+			"{why}"
+		);
+		// A file is not a folder, and the verb says which verb it is
+		let why = rooted(&home.join("notes.txt"), "rehearse", &house).unwrap_err();
+		assert!(
+			why.ends_with("isn't a folder — rehearse takes a folder."),
+			"{why}"
+		);
+		// The house, at it and under it
+		assert!(
+			rooted(&mount, "ingest", &house)
+				.unwrap_err()
+				.contains("is your mount")
+		);
+		assert!(
+			rooted(&mount.join("hosts"), "ingest", &house)
+				.unwrap_err()
+				.contains("is your mount"),
+			"a folder inside the mount is refused as the mount"
+		);
+	}
+
+	/// P13: one table, and it knows every extension both of the old two did.
+	#[test]
+	fn one_media_table_answers_for_photos_and_videos() {
+		assert_eq!(media_mime("photo.JPG"), Some("image/jpeg"));
+		assert_eq!(media_mime("clip.MkV"), Some("video/x-matroska"));
+		// The three the takeout lane didn't know, and the mimes they gained
+		assert_eq!(media_mime("a.cr3"), Some("image/x-canon-cr3"));
+		assert_eq!(media_mime("a.raw"), Some("image/x-panasonic-raw"));
+		assert_eq!(media_mime("a.m2ts"), Some("video/mp2t"));
+		// Not ours to carry
+		assert_eq!(media_mime("notes.txt"), None);
+		assert_eq!(media_mime("Makefile"), None);
+		assert_eq!(media_mime(".hidden"), None, "all extension is no extension");
+		// A whole relative path answers by its last component's extension —
+		// the old rehearsal split on the first dot of the path and called
+		// `holiday.2019/list` a video
+		assert_eq!(media_mime("Photos/2019/lake.jpeg"), Some("image/jpeg"));
+		assert_eq!(media_mime("holiday.mp4/README"), None);
+		assert!(is_media("a.png") && !is_media("a.pngx"));
+		// Every row is lowercase and unique, or the lookup lies
+		let mut exts: Vec<&str> = MEDIA.iter().map(|(e, _)| *e).collect();
+		let count = exts.len();
+		exts.sort_unstable();
+		exts.dedup();
+		assert_eq!(exts.len(), count, "a duplicated extension");
+		assert!(MEDIA.iter().all(|(e, _)| *e == e.to_ascii_lowercase()));
 	}
 }

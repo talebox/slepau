@@ -16,8 +16,13 @@ use std::{
 
 use client::secret::TokenStore;
 
-use crate::ingest::{
-	self, ReceiptLine, Walked, fmt_bytes, fmt_count, load_manifest, out_key,
+use crate::{
+	fmt,
+	ingest::{self, Walked},
+	manifest, paths,
+	receipt::Line,
+	rules,
+	walk::Ground,
 };
 
 /// The `dacru rehearse <dirs…>` entry — watch's dry run, so it takes
@@ -26,33 +31,22 @@ use crate::ingest::{
 /// actually add up to. A folder that can't be read is said and skipped —
 /// it doesn't stop the rest.
 pub fn run(data: &Path, dirs: &[PathBuf], fast: bool) -> i32 {
-	let house = crate::rules::House::here(data);
+	let mut ground = Ground::here(data);
 	if let [dir] = dirs {
-		return one(data, dir, fast, &house);
+		return one(data, dir, fast, &mut ground);
 	}
-	multi(data, dirs, fast, &house)
+	multi(data, dirs, fast, &mut ground)
 }
 
-fn one(data: &Path, dir: &Path, fast: bool, house: &crate::rules::House) -> i32 {
-	let root = match dir.canonicalize() {
+fn one(data: &Path, dir: &Path, fast: bool, ground: &mut Ground) -> i32 {
+	let root = match rules::rooted(dir, "rehearse", ground.house()) {
 		Ok(root) => root,
-		Err(err) => {
-			eprintln!("Couldn't read {}: {err}", dir.display());
+		Err(why) => {
+			eprintln!("{why}");
 			return 1;
 		},
 	};
-	if !root.is_dir() {
-		eprintln!(
-			"{} isn't a folder — rehearse takes a folder.",
-			dir.display()
-		);
-		return 1;
-	}
-	if let Some(wall) = house.wall(&root) {
-		eprintln!("{}", wall.itself());
-		return 1;
-	}
-	match summary(data, &root, fast, house) {
+	match summary(data, &root, fast, ground) {
 		Ok(s) => {
 			print!("{s}");
 			0
@@ -68,7 +62,7 @@ fn one(data: &Path, dir: &Path, fast: bool, house: &crate::rules::House) -> i32 
 /// the hash-reuse key `watch` uses too), then everything merges into one
 /// plan with each path prefixed by the folder it came from, so "biggest"
 /// lines still say where a thing lives.
-fn multi(data: &Path, dirs: &[PathBuf], fast: bool, house: &crate::rules::House) -> i32 {
+fn multi(data: &Path, dirs: &[PathBuf], fast: bool, ground: &mut Ground) -> i32 {
 	let mut code = 0;
 	let mut merged = Walked::default();
 	let mut roots: Vec<RootLine> = Vec::new();
@@ -77,31 +71,22 @@ fn multi(data: &Path, dirs: &[PathBuf], fast: bool, house: &crate::rules::House)
 	// enough, and every later folder just counts it all the same way
 	let mut ask = !fast;
 	for dir in dirs {
-		let root = match dir.canonicalize() {
+		let root = match rules::rooted(dir, "rehearse", ground.house()) {
 			Ok(root) => root,
+			Err(why) => {
+				eprintln!("{why}");
+				code = 1;
+				continue;
+			},
+		};
+		let mut walked = match ingest::ladder(&root, ground, None) {
+			Ok(walked) => walked,
 			Err(err) => {
 				eprintln!("Couldn't read {}: {err}", dir.display());
 				code = 1;
 				continue;
 			},
 		};
-		if !root.is_dir() {
-			eprintln!("{} isn't a folder — rehearse takes folders.", dir.display());
-			code = 1;
-			continue;
-		}
-		if let Some(wall) = house.wall(&root) {
-			eprintln!("{}", wall.itself());
-			code = 1;
-			continue;
-		}
-		if let Err(err) = fs_check(&root) {
-			eprintln!("Couldn't read {}: {err}", dir.display());
-			code = 1;
-			continue;
-		}
-		let mut walked = Walked::default();
-		ingest::visit(&root, &root, &mut walked, None, house);
 		let answered = if ask {
 			let a = already_there(data, &root, &mut walked);
 			ask = a.is_some();
@@ -151,13 +136,8 @@ fn absorb(merged: &mut Walked, walked: Walked, label: &str) {
 		merged.links.push(l);
 	}
 	for mut line in walked.receipts {
-		match &mut line {
-			ReceiptLine::Named { rel, .. }
-			| ReceiptLine::Git { rel, .. }
-			| ReceiptLine::House { rel, .. }
-			| ReceiptLine::Symlink { rel, .. }
-			| ReceiptLine::Special { rel }
-			| ReceiptLine::Unreadable { rel, .. } => *rel = pre(rel),
+		if let Some(rel) = line.rel_mut() {
+			*rel = pre(rel);
 		}
 		merged.receipts.push(line);
 	}
@@ -172,16 +152,12 @@ pub(crate) fn summary(
 	data: &Path,
 	root: &Path,
 	fast: bool,
-	house: &crate::rules::House,
+	ground: &mut Ground,
 ) -> io::Result<String> {
-	// Fail loudly if the root itself can't be read — like the ingest
-	fs_check(root)?;
-	// The dry run tells the same truth the real run would, house included
-	if let Some(wall) = house.wall(root) {
-		return Err(io::Error::other(wall.itself()));
-	}
-	let mut walked = Walked::default();
-	ingest::visit(root, root, &mut walked, None, house);
+	// The dry run tells the same truth the real run would — the same walls,
+	// the same refusal when it is pointed at one, and loud if the root
+	// itself can't be read
+	let mut walked = ingest::ladder(root, ground, None)?;
 	let already = if fast {
 		None
 	} else {
@@ -193,32 +169,19 @@ pub(crate) fn summary(
 	))
 }
 
-fn fs_check(root: &Path) -> io::Result<()> { std::fs::read_dir(root).map(|_| ()) }
-
 /// The dedup rung, dry: hash (reusing the previous manifest's records),
 /// ask the node what it has, upload nothing. `None` when there's nobody
 /// to ask — not signed in, or the node never answered.
 fn already_there(data: &Path, root: &Path, walked: &mut Walked) -> Option<(u64, u64)> {
-	let Some(token) = client::secret::FileToken::new(data.join("token")).get() else {
+	let Some(token) = client::secret::FileToken::new(paths::token(data)).get() else {
 		eprintln!("Sign in to see what's already on your node — counting it all.");
 		return None;
 	};
-	let prev = load_manifest(
-		&data
-			.join("ingest")
-			.join(out_key(root))
-			.join("manifest.jsonl"),
-	);
-	println!("Reading {} files...", fmt_count(walked.files.len()));
-	ingest::hash_all(walked, &prev);
-	let mut seen = HashSet::new();
-	let unique: Vec<String> = walked
-		.files
-		.iter()
-		.filter_map(|f| f.hash.as_deref())
-		.filter(|h| seen.insert(*h))
-		.map(String::from)
-		.collect();
+	let key = manifest::out_key(root);
+	let (was, _) = manifest::last(&paths::ingest_manifest(data, &key));
+	println!("Reading {} files...", fmt::count(walked.files.len()));
+	ingest::hash_all(walked, &crate::hashing::prev_of(&was));
+	let unique = manifest::unique_hashes(&ingest::rows_of(walked));
 	let cfg = crate::send::config(crate::node_url(data, None));
 	let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
 	let missing: HashSet<String> =
@@ -307,8 +270,8 @@ fn plan(root: &Path, walked: &Walked, already: Option<(u64, u64)>) -> Plan {
 	let mut house = Vec::new();
 	for line in &walked.receipts {
 		match line {
-			ReceiptLine::House { which, rel } => house.push(which.passing(&root.join(rel))),
-			ReceiptLine::Named {
+			Line::House { which, rel } => house.push(which.passing(&root.join(rel))),
+			Line::Named {
 				rule,
 				rel,
 				bytes,
@@ -325,7 +288,7 @@ fn plan(root: &Path, walked: &Walked, already: Option<(u64, u64)>) -> Plan {
 				skipped_files += files;
 				biggest_skipped.push((rel.clone(), *bytes));
 			},
-			ReceiptLine::Git {
+			Line::Git {
 				rel, bytes, files, ..
 			} => {
 				add(
@@ -338,7 +301,7 @@ fn plan(root: &Path, walked: &Walked, already: Option<(u64, u64)>) -> Plan {
 				skipped_files += files;
 				biggest_skipped.push((rel.clone(), *bytes));
 			},
-			ReceiptLine::Unreadable { bytes, .. } if *bytes > 0 => {
+			Line::Unreadable { bytes, .. } if *bytes > 0 => {
 				add("unreadable", *bytes, 1, "files", "");
 				skipped_files += 1;
 			},
@@ -356,20 +319,18 @@ fn plan(root: &Path, walked: &Walked, already: Option<(u64, u64)>) -> Plan {
 		);
 	}
 	cats.sort_by_key(|c| std::cmp::Reverse(c.bytes));
-	biggest_skipped.sort_by_key(|(_, b)| std::cmp::Reverse(*b));
-	biggest_skipped.truncate(TOP);
-
-	let mut biggest_kept: Vec<(String, u64)> = walked
-		.files
-		.iter()
-		.map(|f| (f.rel.clone(), f.size))
-		.collect();
-	biggest_kept.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-	biggest_kept.truncate(TOP);
+	let biggest_skipped = biggest(biggest_skipped);
+	let biggest_kept = biggest(
+		walked
+			.files
+			.iter()
+			.map(|f| (f.rel.clone(), f.size))
+			.collect(),
+	);
 
 	let (mut media_files, mut media_bytes) = (0, 0);
 	for f in &walked.files {
-		if is_media(&f.rel) {
+		if rules::is_media(&f.rel) {
 			media_files += 1;
 			media_bytes += f.size;
 		}
@@ -389,19 +350,18 @@ fn plan(root: &Path, walked: &Walked, already: Option<(u64, u64)>) -> Plan {
 	}
 }
 
-/// Photos & videos, by extension — a count and its bytes, nothing fancier
-const MEDIA_EXTS: &[&str] = &[
-	// photos
-	"jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "avif", "tif", "tiff", "bmp",
-	// camera raw
-	"raw", "cr2", "cr3", "nef", "arw", "orf", "rw2", "dng", "raf", // videos
-	"mp4", "mov", "avi", "mkv", "webm", "m4v", "mpg", "mpeg", "mts", "m2ts", "3gp",
-];
-
-fn is_media(rel: &str) -> bool {
-	rel
-		.rsplit_once('.')
-		.is_some_and(|(_, ext)| MEDIA_EXTS.contains(&ext.to_ascii_lowercase().as_str()))
+/// The [`TOP`] heaviest of `all`, biggest first and ties by name.
+///
+/// A full sort to keep five is a sort of somebody's whole home (P13): the
+/// selection is linear, and only the five that survive it get ordered.
+fn biggest(mut all: Vec<(String, u64)>) -> Vec<(String, u64)> {
+	let heaviest = |a: &(String, u64), b: &(String, u64)| b.1.cmp(&a.1).then(a.0.cmp(&b.0));
+	if all.len() > TOP {
+		all.select_nth_unstable_by(TOP, heaviest);
+		all.truncate(TOP);
+	}
+	all.sort_by(heaviest);
+	all
 }
 
 fn render(name: &str, p: &Plan) -> String {
@@ -409,8 +369,8 @@ fn render(name: &str, p: &Plan) -> String {
 	let _ = writeln!(
 		s,
 		"Walked {name} — {} files, {}",
-		fmt_count(p.total_files as usize),
-		fmt_bytes(p.total_bytes)
+		fmt::count(p.total_files as usize),
+		fmt::bytes(p.total_bytes)
 	);
 	if !p.roots.is_empty() {
 		let width = p.roots.iter().map(|r| r.label.len()).max().unwrap_or(0);
@@ -419,28 +379,28 @@ fn render(name: &str, p: &Plan) -> String {
 				s,
 				"  {:<width$}  {:>8}  would save {}",
 				r.label,
-				fmt_bytes(r.bytes),
-				fmt_bytes(r.save_bytes)
+				fmt::bytes(r.bytes),
+				fmt::bytes(r.save_bytes)
 			);
 		}
 	}
 	let _ = writeln!(
 		s,
 		"Would save {} ({} files)",
-		fmt_bytes(p.save_bytes),
-		fmt_count(p.save_files as usize)
+		fmt::bytes(p.save_bytes),
+		fmt::count(p.save_files as usize)
 	);
 	if !p.skips.is_empty() {
 		let total: u64 = p.skips.iter().map(|c| c.bytes).sum();
-		let _ = writeln!(s, "Would skip {}:", fmt_bytes(total));
+		let _ = writeln!(s, "Would skip {}:", fmt::bytes(total));
 		let width = p.skips.iter().map(|c| c.category.len()).max().unwrap_or(0);
 		for c in &p.skips {
 			let _ = writeln!(
 				s,
 				"  {:<width$}  {:>8}  {:>7} {}{}",
 				c.category,
-				fmt_bytes(c.bytes),
-				fmt_count(c.count as usize),
+				fmt::bytes(c.bytes),
+				fmt::count(c.count as usize),
 				c.unit,
 				c.note
 			);
@@ -449,7 +409,7 @@ fn render(name: &str, p: &Plan) -> String {
 	let side = |items: &[(String, u64)]| {
 		items
 			.iter()
-			.map(|(rel, b)| format!("{rel} {}", fmt_bytes(*b)))
+			.map(|(rel, b)| format!("{rel} {}", fmt::bytes(*b)))
 			.collect::<Vec<_>>()
 			.join(" · ")
 	};
@@ -466,8 +426,8 @@ fn render(name: &str, p: &Plan) -> String {
 		let _ = writeln!(
 			s,
 			"Photos & videos found: {} ({})",
-			fmt_count(p.media_files as usize),
-			fmt_bytes(p.media_bytes)
+			fmt::count(p.media_files as usize),
+			fmt::bytes(p.media_bytes)
 		);
 	}
 	s
@@ -475,52 +435,26 @@ fn render(name: &str, p: &Plan) -> String {
 
 #[cfg(test)]
 mod tests {
-	use std::{
-		fs,
-		path::PathBuf,
-		process::{Command, Stdio},
-	};
+	use std::{fs, path::PathBuf};
 
 	use common::test_env::TmpDir;
 
 	use super::*;
+	// The fixture incantation lives with the rest of what git says (D15) —
+	// this module used to keep a second copy of it
+	use crate::git::sh as sh_git;
 
 	fn tmp_dir(test: &str) -> TmpDir { TmpDir::new("dacru_rehearse", test) }
 
 	/// A house with no walls — most of these fixtures are about the ladder
-	fn nowhere() -> crate::rules::House {
-		crate::rules::House::new(Path::new("/nonexistent/dacru"), &[])
+	fn nowhere() -> Ground {
+		Ground::of(rules::House::new(Path::new("/nonexistent/dacru"), &[]))
 	}
 
 	fn put(root: &Path, rel: &str, contents: &[u8]) {
 		let path = root.join(rel);
 		fs::create_dir_all(path.parent().unwrap()).unwrap();
 		fs::write(path, contents).unwrap();
-	}
-
-	fn sh_git(dir: &Path, args: &[&str]) {
-		let out = Command::new("git")
-			.arg("-C")
-			.arg(dir)
-			.args([
-				"-c",
-				"user.name=dacru",
-				"-c",
-				"user.email=dacru@test",
-				"-c",
-				"commit.gpgsign=false",
-				"-c",
-				"init.defaultBranch=main",
-			])
-			.args(args)
-			.stdin(Stdio::null())
-			.output()
-			.unwrap();
-		assert!(
-			out.status.success(),
-			"git {args:?} failed: {}",
-			String::from_utf8_lossy(&out.stderr)
-		);
 	}
 
 	/// A little home: docs, a photo, a movie, node_modules, a cargo
@@ -553,7 +487,7 @@ mod tests {
 		let root = fixture(&t);
 		let data = t.path().join("data");
 
-		let s = summary(&data, &root, true, &nowhere()).unwrap();
+		let s = summary(&data, &root, true, &mut nowhere()).unwrap();
 
 		// 5 kept files (a.txt, photo, movie, Cargo.toml, .git of the repo is
 		// skipped whole) — the walked line counts skipped ones too
@@ -590,8 +524,8 @@ mod tests {
 
 		// Not signed in: the slow path hashes but has nobody to ask —
 		// both modes agree, and neither shows the dedup line
-		let fast = summary(&data, &root, true, &nowhere()).unwrap();
-		let slow = summary(&data, &root, false, &nowhere()).unwrap();
+		let fast = summary(&data, &root, true, &mut nowhere()).unwrap();
+		let slow = summary(&data, &root, false, &mut nowhere()).unwrap();
 		assert!(!fast.contains("already on your node"));
 		assert!(!slow.contains("already on your node"));
 		assert!(fast.contains("Would save 5B (1 files)"), "{fast}");
@@ -608,11 +542,10 @@ mod tests {
 		put(&a, "site/node_modules/x.js", &[2u8; 20]);
 		put(&b, "movie.mp4", &[3u8; 40]);
 
-		let house = nowhere();
+		let mut ground = nowhere();
 		let mut merged = Walked::default();
 		for (root, label) in [(&a, "a"), (&b, "b")] {
-			let mut w = Walked::default();
-			ingest::visit(root, root, &mut w, None, &house);
+			let w = ingest::ladder(root, &mut ground, None).unwrap();
 			absorb(&mut merged, w, label);
 		}
 		let mut p = plan(Path::new(""), &merged, None);
@@ -650,7 +583,7 @@ mod tests {
 		put(&root, "site/node_modules/deep/b.js", &[2u8; 30]);
 		let data = t.path().join("data");
 
-		let s = summary(&data, &root, true, &nowhere()).unwrap();
+		let s = summary(&data, &root, true, &mut nowhere()).unwrap();
 
 		assert!(s.contains("Walked") && s.contains("3 files, 60B"), "{s}");
 		assert!(s.contains("Would save 10B (1 files)"), "{s}");
@@ -668,9 +601,9 @@ mod tests {
 		put(&mount, "chunks/groceries.md", b"# Groceries\n");
 		let data = root.join(".local/share/dacru");
 		put(&data, "token", b"v4.local.THE-TOKEN-ITSELF");
-		let house = crate::rules::House::new(&data, &[mount]);
+		let mut ground = Ground::of(rules::House::new(&data, &[mount]));
 
-		let s = summary(&data, &root, true, &house).unwrap();
+		let s = summary(&data, &root, true, &mut ground).unwrap();
 
 		assert!(
 			s.contains(&format!(
@@ -692,11 +625,22 @@ mod tests {
 		assert!(s.contains("Walked") && s.contains("1 files, 40B"), "{s}");
 
 		// And pointed straight at a wall, the rehearsal says so instead
-		let why = summary(&data, &data, true, &house).unwrap_err();
+		let why = summary(&data, &data, true, &mut ground).unwrap_err();
 		assert!(
 			why.to_string().contains("none of it is yours to send"),
 			"{why}"
 		);
+		// R6: and pointed *inside* one — which used to be accepted, and
+		// rehearsed the node's own render of the home back at the person
+		let inside = root.join("tale/chunks");
+		let why = summary(&data, &inside, true, &mut ground).unwrap_err();
+		assert!(why.to_string().contains("is your mount"), "{why}");
+		// The preamble both entries share answers the same way, so `one` and
+		// `multi` refuse it too — and nonzero
+		assert!(rules::rooted(&inside, "rehearse", ground.house()).is_err());
+		let inside_data = data.join("trash");
+		fs::create_dir_all(&inside_data).unwrap();
+		assert!(rules::rooted(&inside_data, "rehearse", ground.house()).is_err());
 	}
 
 	#[test]

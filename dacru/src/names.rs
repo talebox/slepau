@@ -18,11 +18,14 @@
 
 use std::collections::HashMap;
 
+use dacru::naming;
+
 use crate::tree::Id;
 
 /// Longest stem, in bytes. Filesystems cap names at 255; a suffixed clash
-/// still has to fit after this.
-pub const MAX_STEM_BYTES: usize = 200;
+/// still has to fit after this. The cap itself lives in
+/// [`dacru::naming`](naming), which owns the clash rule for every room.
+pub const MAX_STEM_BYTES: usize = naming::NAME_CAP;
 
 /// A directory, as the claims table keys it
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -110,23 +113,15 @@ impl Names {
 	}
 }
 
-/// `<base>_<id>`, with the base cut so the whole stem stays under the cap
-fn suffixed(base: &str, id: &str) -> String {
-	let room = MAX_STEM_BYTES.saturating_sub(id.len() + 1);
-	format!("{}_{id}", truncate(base, room))
-}
+/// `<base>_<id>`, with the base cut so the whole stem stays under the cap.
+///
+/// [`naming::suffixed`]'s appending mode — a note's stem takes its `.md`
+/// above this module, so there is no extension here to suffix *before*
+/// (which is the dock's shape, and the other half of the same function).
+fn suffixed(base: &str, id: &str) -> String { naming::suffixed(base, id, false) }
 
 /// Longest prefix of `v` that fits in `max` bytes, on a char boundary
-fn truncate(v: &str, max: usize) -> &str {
-	if v.len() <= max {
-		return v;
-	}
-	let mut end = max;
-	while !v.is_char_boundary(end) {
-		end -= 1;
-	}
-	&v[..end]
-}
+fn truncate(v: &str, max: usize) -> &str { naming::truncate_bytes(v, max) }
 
 #[cfg(test)]
 mod tests {

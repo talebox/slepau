@@ -15,7 +15,7 @@ mod tree;
 mod world;
 
 use std::{
-	io::{self, BufRead, Write},
+	io,
 	path::PathBuf,
 	sync::{Arc, Mutex},
 };
@@ -24,13 +24,13 @@ use clap::{Parser, Subcommand};
 use client::{
 	blobs::BlobCache,
 	cache::Cache,
-	conn::{self, Config},
+	conn,
 	journal::Journal,
 	secret::{DeviceKey, FileToken, TokenStore},
 };
-// The ingest pipeline and the rooms live in the library half
-// (`dacru::ingest`, `dacru::hosts`, `dacru::canon`), where the talebox
-// `it` suite can drive them for real — see `lib.rs`.
+// The ingest pipeline, the rooms and the session verbs live in the library
+// half (`dacru::ingest`, `dacru::hosts`, `dacru::canon`, `dacru::session`),
+// where the talebox `it` suite can drive them for real — see `lib.rs`.
 use dacru::{
 	adopt,
 	canon::TreeRoom,
@@ -40,7 +40,7 @@ use dacru::{
 	hosts::HostsRoom,
 	ingest,
 	kurji::KurjiRoom,
-	node_url, pin, rehearse, takeout, watch,
+	paths, pin, rehearse, session, takeout, watch,
 };
 use fs::DacruFs;
 use world::World;
@@ -169,21 +169,21 @@ enum Cmd {
 fn main() {
 	env_logger::init();
 	let cli = Cli::parse();
-	let data = data_dir(cli.data);
+	let data = session::data_dir(cli.data);
 	let code = match cli.cmd {
-		Cmd::Login { user, node } => login(&data, &user, node),
+		Cmd::Login { user, node } => session::login(&data, &user, node),
 		Cmd::Mount { dir, node } => mount(&data, &dir, node),
 		Cmd::Ingest { dir, yes } => ingest::run_cmd(&data, &dir, yes),
 		Cmd::Takeout { dir } => takeout::run(&data, &dir),
 		Cmd::Rehearse { dirs, fast } => rehearse::run(&data, &dirs, fast),
 		Cmd::Adopt { dir, undo } => adopt::run(&data, &dir, undo),
 		Cmd::Trash { empty } => adopt::trash_cmd(&data, empty),
-		Cmd::Logout => logout(&data),
+		Cmd::Logout => session::logout(&data),
 		Cmd::Watch { dirs, every, once } => watch::run(&data, dirs, every, once),
 		Cmd::Status { json } => status::run(&data, json),
 		Cmd::Daemon { dir, off } => daemon::install(&data, dir, off),
 		Cmd::Pin { path, off } => pin::pin(&data, &path, off),
-		Cmd::Rm { path } => rm(&path),
+		Cmd::Rm { path } => session::rm(&path),
 		Cmd::History { path } => history::run(&data, path.as_deref()),
 		Cmd::Undo { path } => history::undo(&data, &path),
 		Cmd::Restore { path, to } => history::restore(&data, &path, to),
@@ -191,202 +191,14 @@ fn main() {
 	std::process::exit(code);
 }
 
-/// The explicit delete verb. A root-level delete is still the one act
-/// that takes a whole note off the tree — so this one asks — but it is no
-/// longer the end: the owner keeps it for 30 days (`dacru history`).
-fn rm(path: &std::path::Path) -> i32 {
-	println!(
-		"This deletes the note. Your node keeps it 30 days — `dacru history` finds it."
-	);
-	print!("Type 'yes' to continue: ");
-	io::stdout().flush().ok();
-	let answer = io::stdin().lock().lines().next();
-	if !matches!(&answer, Some(Ok(v)) if v.trim() == "yes") {
-		println!("Left alone.");
-		return 0;
-	}
-	match std::fs::remove_file(path) {
-		Ok(()) => {
-			println!("Gone.");
-			0
-		},
-		Err(err) => {
-			eprintln!("Couldn't delete {}: {err}", path.display());
-			1
-		},
-	}
-}
-
-fn data_dir(flag: Option<PathBuf>) -> PathBuf {
-	flag
-		.or_else(|| std::env::var_os("DACRU_DATA").map(PathBuf::from))
-		.unwrap_or_else(|| {
-			std::env::var_os("XDG_DATA_HOME")
-				.map(PathBuf::from)
-				.or_else(|| {
-					std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"))
-				})
-				.unwrap_or_else(|| PathBuf::from("."))
-				.join("dacru")
-		})
-}
-
-fn config(node: String) -> Config {
-	Config {
-		node,
-		stream: "/chunk/stream".into(),
-		// chunk speaks brotli-binary replies
-		brotli: true,
-		primary: true,
-		pocket: None,
-	}
-}
-
-/// A media-door config for the hosts room: same node, plain HTTP GETs.
-fn media_config(node: String) -> Config {
-	Config {
-		node,
-		stream: "/kurji/stream".into(),
-		brotli: false,
-		primary: false,
-		pocket: None,
-	}
-}
-
-/// A lanli config for the facet rooms: same node, its own stream. lanli
-/// is optional — a door that never answers just means no facet rooms.
-fn lanli_config(node: String) -> Config {
-	Config {
-		node,
-		stream: client::facets::STREAM.into(),
-		brotli: false,
-		primary: false,
-		pocket: None,
-	}
-}
-
-/// Ask, and read one line with the terminal told not to echo it.
-///
-/// `None` is "no answer" — end of input, or a terminal that went away.
-///
-/// A copy of `pool::prompt::hidden`, which is the original and carries the
-/// reasoning. dacru depends on neither the pool nor anything the pool
-/// depends on, and linking a content-addressed store for one prompt is a
-/// worse trade than these twenty lines. Fix both if you fix either.
-fn hidden(prompt: &str) -> Option<String> {
-	print!("{prompt}");
-	io::stdout().flush().ok();
-
-	let fd = std::os::unix::io::AsRawFd::as_raw_fd(&io::stdin());
-	let mut was: libc::termios = unsafe { std::mem::zeroed() };
-	let masked = unsafe { libc::tcgetattr(fd, &mut was) } == 0;
-	if masked {
-		let mut quiet = was;
-		quiet.c_lflag &= !libc::ECHO;
-		unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &quiet) };
-	}
-
-	let line = io::stdin().lock().lines().next();
-
-	if masked {
-		// Put the flag back however the read went — a shell left with no
-		// echo is a broken terminal.
-		unsafe { libc::tcsetattr(fd, libc::TCSANOW, &was) };
-		// The Return the terminal was told not to echo.
-		println!();
-	}
-
-	match line {
-		Some(Ok(text)) => Some(text),
-		_ => None,
-	}
-}
-
-fn login(data: &std::path::Path, user: &str, node: Option<String>) -> i32 {
-	let node = node_url(data, node);
-	let Some(pass) = hidden("Password: ") else {
-		eprintln!("No password — run `dacru login` again when you're ready.");
-		return 1;
-	};
-	let cfg = config(node.clone());
-	let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
-	match rt.block_on(conn::login(&cfg, user, pass.trim())) {
-		Ok(token) => {
-			if let Err(err) = std::fs::create_dir_all(data)
-				.and_then(|_| std::fs::write(data.join("node"), &node))
-				.and_then(|_| FileToken::new(data.join("token")).set(&token))
-			{
-				eprintln!("Signed in, but couldn't save it ({err}).");
-				return 1;
-			}
-			// A login is the one moment we certainly hold a good token, so
-			// it is when this device says its name — which is what lets the
-			// session renew itself from here on, password or no password.
-			rt.block_on(enroll(data, &cfg, &token));
-			println!(
-				"Signed in. A mount that's up picks it up by itself; otherwise `dacru mount <dir>`."
-			);
-			0
-		},
-		Err(reason) => {
-			eprintln!("{reason}");
-			1
-		},
-	}
-}
-
-/// Tells the node which device this is, so it can renew the session
-/// without a password later. Best-effort: writes land either way, they
-/// just won't say who made them until a login gets through.
-async fn enroll(data: &std::path::Path, cfg: &Config, token: &str) {
-	let Ok(device) = DeviceKey::open(data.join("device.key")) else {
-		return;
-	};
-	let body = serde_json::json!({ "key": device.public() }).to_string();
-	match conn::post_raw(
-		cfg,
-		"/auth/user/device",
-		Some(token),
-		"application/json",
-		body.as_bytes(),
-	)
-	.await
-	{
-		Ok((status, _)) if (200..300).contains(&status) => {},
-		Ok((status, reason)) => log::warn!(
-			"Your node didn't take this device ({status}: {reason}); the session won't \
-			 renew on its own."
-		),
-		Err(reason) => log::warn!(
-			"Couldn't tell your node about this device: {reason}; the session won't renew \
-			 on its own."
-		),
-	}
-}
-
-/// Forgets the token without touching the journal — a re-`login` picks up
-/// right where you left off, exactly like the app's own logout.
-fn logout(data: &std::path::Path) -> i32 {
-	match FileToken::new(data.join("token")).clear() {
-		Ok(()) => {
-			println!("Signed out. `dacru login <user>` when you're ready.");
-			0
-		},
-		Err(err) => {
-			eprintln!("Couldn't clear the token at {}: {err}", data.display());
-			1
-		},
-	}
-}
-
 fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) -> i32 {
-	let cfg = config(node_url(data, node));
-	let token = FileToken::new(data.join("token")).get();
+	let cfg = session::config(data, node);
+	let token = FileToken::new(paths::token(data)).get();
 	if token.is_none() {
 		eprintln!("Not signed in — `dacru login <user>` first. Mounting the cache anyway.");
 	}
 
-	let cache = match Cache::open(data.join("cache.json")) {
+	let cache = match Cache::open(paths::cache(data)) {
 		Ok(c) => c,
 		Err(err) => {
 			eprintln!("Couldn't open {}: {err}", data.display());
@@ -395,13 +207,13 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 	};
 	let world = Arc::new(Mutex::new(World::new()));
 	sync::prime(&world, &cache);
-	world.lock().unwrap().load_grace(data.join("grace.json"));
+	world.lock().unwrap().load_grace(paths::grace(data));
 
 	// The rooms share one payload cache under the data dir (verified,
 	// size-bounded, ENOSPC when the quota's spent): hosts/ reads through
 	// it, the tree room (mounted at the root itself) reads and births
 	// through it
-	let blob_cache = match BlobCache::open(data.join("blobs"), client::blobs::DEFAULT_QUOTA)
+	let blob_cache = match BlobCache::open(paths::blobs(data), client::blobs::DEFAULT_QUOTA)
 	{
 		Ok(c) => Arc::new(Mutex::new(c)),
 		Err(err) => {
@@ -414,8 +226,8 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 	// with the token the syncer hands it (D9: the FUSE thread never
 	// touches a socket)
 	let (courier, errands) = Courier::new(
-		media_config(cfg.node.clone()),
-		Some(lanli_config(cfg.node.clone())),
+		session::media_config(cfg.node.clone()),
+		Some(session::lanli_config(cfg.node.clone())),
 		token.clone(),
 	);
 	let hosts_room = Arc::new(Mutex::new(HostsRoom::with_courier(
@@ -461,14 +273,14 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 	// A second device in every sense: its own key, its own journal. Opened
 	// before the mount, so a journal that won't open is a mount that never
 	// happens — not one that serves and drops every save (DACRU-3).
-	let device = match DeviceKey::open(data.join("device.key")) {
+	let device = match DeviceKey::open(paths::device_key(data)) {
 		Ok(k) => Arc::new(k),
 		Err(err) => {
 			eprintln!("Couldn't open your device key at {}: {err}", data.display());
 			return 1;
 		},
 	};
-	let journal = match Journal::open(data.join("journal")) {
+	let journal = match Journal::open(paths::journal(data)) {
 		Ok(j) => j.signed_by(device),
 		Err(err) => {
 			eprintln!("Couldn't open the journal at {}: {err}", data.display());
@@ -505,11 +317,11 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 	let mut unmounter = session.unmount_callable();
 	// Adopt reads this: where the window is, while a mount is up
 	if let Ok(here) = dir.canonicalize() {
-		std::fs::write(data.join("mountpoint"), here.to_string_lossy().as_bytes()).ok();
+		std::fs::write(paths::mountpoint(data), here.to_string_lossy().as_bytes()).ok();
 	}
 
 	// A stale marker from a previous run says nothing about this one
-	std::fs::remove_file(data.join(sync::SIGNED_OUT)).ok();
+	std::fs::remove_file(paths::signed_out(data)).ok();
 
 	// The wire lives on its own thread: fuser owns this one until unmount
 	let sync_world = world.clone();
@@ -555,7 +367,7 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 				retry_at: None,
 			};
 			syncer
-				.run(events, nudges, FileToken::new(data_owned.join("token")))
+				.run(events, nudges, FileToken::new(paths::token(&data_owned)))
 				.await;
 		});
 	});
@@ -574,7 +386,7 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 			// Grace names live until TTL *or unmount* — this is the unmount
 			world.lock().unwrap().clear_grace();
 			// …and the mount is no longer a wall the other verbs walk around
-			std::fs::remove_file(data.join("mountpoint")).ok();
+			std::fs::remove_file(paths::mountpoint(data)).ok();
 			0
 		},
 		Err(err) => {
@@ -635,6 +447,25 @@ mod tests {
 			tries.load(Ordering::SeqCst),
 			2,
 			"failed once, took the second time, done"
+		);
+	}
+
+	/// D14: the journal names live in `paths::journal_dirs` now, and the
+	/// outbox's is one of them. This is the seam where drift would come
+	/// back — `outbox` still owns its own `DIR` constant, so the two have
+	/// to be checked against each other until that module moves lib-side
+	/// and the constant becomes a re-export.
+	#[test]
+	fn the_outbox_is_the_directory_the_paths_table_names() {
+		let data = std::path::Path::new("/d");
+		let listed = paths::journal_dirs(data);
+		assert!(
+			listed
+				.iter()
+				.any(|(name, at)| *name == outbox::DIR && *at == data.join(outbox::DIR)),
+			"outbox::DIR is `{}`, and journal_dirs names {:?}",
+			outbox::DIR,
+			listed.iter().map(|(name, _)| *name).collect::<Vec<_>>()
 		);
 	}
 }

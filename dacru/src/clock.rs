@@ -1,17 +1,37 @@
 //! Just enough clock for a receipt: unix seconds → a civil date (UTC),
 //! no chrono in the tree. Howard Hinnant's civil-from-days, verbatim.
+//!
+//! It is also where "what time is it" is *defined*. Five copies of
+//! `SystemTime::now().duration_since(UNIX_EPOCH)` had grown across the
+//! crate (D11) — two in seconds, three in nanoseconds, each with its own
+//! `unwrap_or(0)` — and a clock nobody agrees on is a clock that shows up
+//! in a receipt as one time and in an mtime as another. Call sites move
+//! onto these when their own file is next open.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub(crate) fn now_secs() -> u64 {
+/// Unix seconds. A clock before 1970 (or a clock that refuses to answer)
+/// reads as the epoch rather than panicking: a receipt with a wrong date is
+/// worth more than no receipt.
+pub fn now_secs() -> u64 {
 	SystemTime::now()
 		.duration_since(UNIX_EPOCH)
 		.map(|d| d.as_secs())
 		.unwrap_or(0)
 }
 
+/// Unix nanoseconds, which is what an mtime is on the wire and in a
+/// manifest row. Truncated to 64 bits — the same arithmetic every copy of
+/// this did, and good until the year 2554.
+pub fn now_ns() -> u64 {
+	SystemTime::now()
+		.duration_since(UNIX_EPOCH)
+		.map(|d| d.as_nanos() as u64)
+		.unwrap_or(0)
+}
+
 /// `(year, month, day, hour, minute, second)`, UTC.
-pub(crate) fn civil(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
+pub fn civil(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
 	let days = (secs / 86_400) as i64;
 	let rem = secs % 86_400;
 	let z = days + 719_468;
@@ -35,19 +55,19 @@ pub(crate) fn civil(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
 }
 
 /// `2026-08-30` — the receipt's day, and the "today" of "14 files today".
-pub(crate) fn day(secs: u64) -> String {
+pub fn day(secs: u64) -> String {
 	let (y, m, d, ..) = civil(secs);
 	format!("{y:04}-{m:02}-{d:02}")
 }
 
 /// `2026-08-30 11:42:33` — a dated receipt line.
-pub(crate) fn date_time(secs: u64) -> String {
+pub fn date_time(secs: u64) -> String {
 	let (y, m, d, h, min, s) = civil(secs);
 	format!("{y:04}-{m:02}-{d:02} {h:02}:{min:02}:{s:02}")
 }
 
 /// `20260830-114233` — a trash entry's stamp: named, dated, sortable.
-pub(crate) fn stamp(secs: u64) -> String {
+pub fn stamp(secs: u64) -> String {
 	let (y, m, d, h, min, s) = civil(secs);
 	format!("{y:04}{m:02}{d:02}-{h:02}{min:02}{s:02}")
 }
@@ -63,5 +83,20 @@ mod tests {
 		assert_eq!(day(0), "1970-01-01");
 		assert_eq!(date_time(1_562_198_400), "2019-07-04 00:00:00");
 		assert_eq!(stamp(1_562_198_461), "20190704-000101");
+	}
+
+	/// The twins these replace all read the same wall clock, and the
+	/// nanosecond one is the second one times a billion — within the tick
+	/// it takes to ask twice.
+	#[test]
+	fn the_two_nows_agree_with_each_other() {
+		let secs = now_secs();
+		let ns = now_ns();
+		assert!(secs > 1_700_000_000, "a real clock, not the epoch");
+		let from_ns = ns / 1_000_000_000;
+		assert!(
+			from_ns.abs_diff(secs) <= 1,
+			"{from_ns} vs {secs} — one clock, two units"
+		);
 	}
 }

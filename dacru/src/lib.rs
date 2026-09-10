@@ -18,30 +18,58 @@
 //! [`watch`] passes (M7) — each testable in-crate with no kernel and no
 //! node in the loop. [`history`] (undo, restore, the trash) is the same
 //! kind of one-shot verb as adopt: a path map and a door, no mount of its
-//! own.
+//! own. Signing in, signing out and `rm` are [`session`]'s — the clap
+//! surface really does hold nothing now.
 //!
 //! The rooms hold no wire (D9): what they can't answer from local state
 //! they hand the [`courier`], which owns the sockets, the deadlines, the
 //! backoff and the tree room's [`drain`] — on the mount's sync thread, or
 //! on a thread of its own for a one-shot consumer.
+//!
+//! ## The layers
+//!
+//! Nothing above reaches down past its neighbour, and nothing below ever
+//! looks up (`docs/dacru_restructure.md` § "Target shape"):
+//!
+//! - **leaves**: [`paths`] (the data dir as code), [`atomic`] (one
+//!   durability policy), [`fmt`] (numbers a person can read), [`clock`],
+//!   [`naming`] (the clash rule), [`rules`] (the skip ladder);
+//! - **the verb spine**: [`manifest`], [`receipt`], [`hashing`], [`git`],
+//!   then [`walk`] over them, then the verbs — [`ingest`], [`rehearse`],
+//!   [`adopt`], [`watch`], [`takeout`], [`send`];
+//! - **the rooms**: [`room`] over `client` + [`courier`]; rooms never
+//!   import each other.
+//!
+//! Anything that speaks a wire shape lives in `client`, not here.
 
 pub mod adopt;
+pub mod atomic;
 pub mod canon;
-pub(crate) mod clock;
+pub mod clock;
 pub mod courier;
 #[cfg(test)]
 pub(crate) mod door;
 pub(crate) mod drain;
 pub mod facets;
+pub mod fmt;
+pub mod git;
+pub mod hashing;
 pub mod history;
 pub mod hosts;
 pub mod ingest;
 pub mod kurji;
+pub mod manifest;
+pub mod naming;
+pub mod paths;
 pub mod pin;
+pub mod receipt;
 pub mod rehearse;
+pub mod room;
 pub mod rules;
 pub mod send;
+pub mod session;
 pub mod takeout;
+pub mod walk;
 pub mod watch;
 
 /// The dev lane's front door — `[lanes.dev]` nginx in `config/routes.toml`.
@@ -50,13 +78,110 @@ pub mod watch;
 const DEV_DOOR: &str = "http://chunk.localhost:8000";
 
 /// `--node`, then what login saved, then the dev door.
+///
+/// The saved one is **checked before it is believed** (R19). It used to be
+/// written non-atomically, so a crash mid-login could leave half a URL —
+/// and every verb afterwards dialled it, with a connection error for a
+/// symptom and nothing pointing at the file. A value that doesn't read
+/// like a front door is said out loud once and skipped.
 pub fn node_url(data: &std::path::Path, flag: Option<String>) -> String {
 	flag
 		.or_else(|| {
-			std::fs::read_to_string(data.join("node"))
+			let at = paths::node(data);
+			let saved = std::fs::read_to_string(&at)
 				.ok()
 				.map(|v| v.trim().to_owned())
-				.filter(|v| !v.is_empty())
+				.filter(|v| !v.is_empty())?;
+			if !reads_like_a_door(&saved) {
+				eprintln!(
+					"The node saved in {} isn't a web address — using {DEV_DOOR} instead. \
+					 `dacru login <user> --node <url>` sets it right.",
+					at.display()
+				);
+				return None;
+			}
+			Some(saved)
 		})
 		.unwrap_or_else(|| DEV_DOOR.into())
+}
+
+/// `http://host` or `https://host[:port][/path]`, and nothing weird in it.
+///
+/// Deliberately loose: this is not a URL parser, it is the question "could
+/// a person have typed this as their node". What it exists to catch is the
+/// torn write — half a scheme, a stray NUL, a blank line.
+fn reads_like_a_door(v: &str) -> bool {
+	let Some(rest) = v
+		.strip_prefix("http://")
+		.or_else(|| v.strip_prefix("https://"))
+	else {
+		return false;
+	};
+	let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+	!host.is_empty()
+		&& !v
+			.chars()
+			.any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+}
+
+#[cfg(test)]
+mod tests {
+	use std::path::Path;
+
+	use common::test_env::TmpDir;
+
+	use super::*;
+
+	/// R19: `node` was a plain `fs::write`, so a crash could leave anything
+	/// at all in it — and whatever it left became the URL every verb dialled.
+	/// Now a broken one is skipped and said out loud.
+	#[test]
+	fn a_torn_node_file_never_becomes_a_dialled_address() {
+		let t = TmpDir::new("dacru_lib", "torn_node");
+		let data = t.path();
+		for torn in [
+			"http://",                    // the scheme landed, the host didn't
+			"htt",                        // half a scheme
+			"://tale.example",            // no scheme at all
+			"http://tale.example\u{0}xx", // a NUL from a short write
+			"http://tale example",        // a space where a host should be
+			"   ",                        // whitespace, which is no answer
+			"tale.example",               // a host with no scheme
+			"file:///etc/passwd",         // not a door dacru knows
+		] {
+			std::fs::write(data.join("node"), torn).unwrap();
+			assert_eq!(
+				node_url(data, None),
+				DEV_DOOR,
+				"{torn:?} should not have been dialled"
+			);
+		}
+	}
+
+	#[test]
+	fn a_saved_address_is_the_one_dialled() {
+		let t = TmpDir::new("dacru_lib", "saved_node");
+		let data = t.path();
+		for good in [
+			"https://tale.example",
+			"http://127.0.0.1:8000",
+			"http://chunk.localhost:8000",
+			"https://tale.example/behind/a/path",
+		] {
+			std::fs::write(data.join("node"), format!("{good}\n")).unwrap();
+			assert_eq!(node_url(data, None), good);
+		}
+	}
+
+	#[test]
+	fn the_flag_wins_and_no_file_means_the_dev_door() {
+		let t = TmpDir::new("dacru_lib", "ladder");
+		let data: &Path = t.path();
+		assert_eq!(node_url(data, None), DEV_DOOR, "nothing saved");
+		std::fs::write(data.join("node"), "https://tale.example").unwrap();
+		assert_eq!(
+			node_url(data, Some("https://other.example".into())),
+			"https://other.example"
+		);
+	}
 }

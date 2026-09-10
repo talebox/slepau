@@ -49,7 +49,14 @@ EnvironmentFile=-%E/dacru/mount.conf
 # it. Finding nothing is the normal case, hence the `-` on both.
 ExecStartPre=-/usr/bin/fusermount3 -u -z ${DACRU_MOUNT}
 ExecStartPre=-/usr/bin/mkdir -p ${DACRU_MOUNT}
-ExecStart=@DACRU@ mount ${DACRU_MOUNT}
+# The quotes are the path's, not decoration: systemd splits this line on
+# whitespace, so a dacru living under `~/My Tools` would otherwise be a
+# command called `/home/anna/My` with `Tools/dacru` as its first argument —
+# every login, without a word. Whatever fills @DACRU@ escapes what has to
+# be escaped inside them (`\`, `"`, and `%`, which starts a specifier);
+# `dacru daemon` does it in daemon.rs, the package with a plain text
+# replace, which is why the quotes live here rather than in either.
+ExecStart="@DACRU@" mount ${DACRU_MOUNT}
 
 # SIGTERM to the mount itself, never to the whole cgroup: the unmount runs
 # `fusermount3` as a child, and killing that mid-flight is how a mount gets

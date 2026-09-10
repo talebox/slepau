@@ -339,16 +339,51 @@ impl DB {
 	/// the dirs landed.
 	pub fn absorb_sweep(
 		&mut self,
-		mut facts: BTreeMap<B3, Facts>,
+		facts: BTreeMap<B3, Facts>,
+		dirs: BTreeMap<String, DirInfo>,
+	) -> u64 {
+		let seen = facts.keys().copied().collect();
+		self.land_sweep(facts, seen, dirs)
+	}
+
+	/// [`Self::absorb_sweep`] for a sweep that already did the diffing:
+	/// `derived` holds only the rows it says something new about, `seen`
+	/// every key it derived at all. The landing is the same landing — the
+	/// rows go in, the keys nothing said land in go out, and the index and
+	/// the groups are re-derived exactly once each.
+	///
+	/// Splitting it is what lets a sweep stop building a whole replacement
+	/// `facts` map before it can land anything (docs/ram.md, L-b/L2): the
+	/// derivation streams past a short read guard a page at a time and
+	/// arrives here holding only what moved. Everything a reader can
+	/// observe is unchanged, including how long this holds the write guard
+	/// — that is `SweepStats::lock_ms`, and it is measured, not claimed.
+	pub fn land_sweep(
+		&mut self,
+		mut derived: BTreeMap<B3, Facts>,
+		seen: BTreeSet<B3>,
 		dirs: BTreeMap<String, DirInfo>,
 	) -> u64 {
 		// What the model saw rides the facts, refilled from the cache on
 		// every derive — a dropped savefile and a re-sweep rebuild the
-		// captions
-		self.fill_looks(&mut facts);
-		let changed = self.facts_diff(&facts);
+		// captions. Filled *here*, under the one write guard, so a caption
+		// that landed while the sweep was walking still rides the row it
+		// belongs to; and the equality is asked again after it, so the
+		// count is what it always was.
+		self.fill_looks(&mut derived);
+		derived.retain(|b3, f| self.facts.get(b3) != Some(f));
+		let dropped: Vec<B3> = self
+			.facts
+			.keys()
+			.filter(|b3| !seen.contains(*b3))
+			.copied()
+			.collect();
+		let changed = (derived.len() + dropped.len()) as u64;
 		if changed > 0 {
-			self.facts = facts;
+			for b3 in dropped {
+				self.facts.remove(&b3);
+			}
+			self.facts.extend(derived);
 			self.retain_live();
 			self.rebuild_index();
 		}

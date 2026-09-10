@@ -410,12 +410,21 @@ impl DB {
 	/// captions from the cache and an unchanged corpus stays unchanged.
 	pub fn fill_looks(&self, facts: &mut BTreeMap<B3, Facts>) {
 		for (b3, f) in facts.iter_mut() {
-			if look::refills(&f.kind) {
-				f.set_look(self.look_of(&f.kind, b3).as_ref());
-			}
-			if hear::hears(&f.kind) {
-				f.heard = self.heard_of(b3).unwrap_or_default();
-			}
+			self.fill_look(b3, f);
+		}
+	}
+
+	/// [`Self::fill_looks`] for one row — what the sweep's paged
+	/// derivation calls, a row at a time, before it asks whether that row
+	/// changed. The live row carries looks a fresh derivation does not, so
+	/// a comparison made without this reports every row changed, every
+	/// sweep: worse than the cost it was trying to save.
+	pub(crate) fn fill_look(&self, b3: &B3, f: &mut Facts) {
+		if look::refills(&f.kind) {
+			f.set_look(self.look_of(&f.kind, b3).as_ref());
+		}
+		if hear::hears(&f.kind) {
+			f.heard = self.heard_of(b3).unwrap_or_default();
 		}
 	}
 

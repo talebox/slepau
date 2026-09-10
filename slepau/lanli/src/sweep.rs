@@ -371,10 +371,36 @@ struct TreePageIn {
 struct Spot {
 	/// The whole path, the deterministic tiebreak: smallest wins.
 	path: String,
-	dirs: Vec<String>,
+	/// Which walked directory it sits in — an index into
+	/// [`Walked::chains`], not a copy of the chain. 278k files live in a
+	/// few thousand directories, and a `Vec<String>` of ancestors *per
+	/// file* was most of what a sweep held at its peak (docs/ram.md, L-b).
+	chain: u32,
 	name: String,
 	mtime: u64,
 	entry: String,
+}
+
+/// What one tree walk found — see [`walk_tree`].
+struct Walked {
+	/// Hash → the one place it is shown from.
+	spots: HashMap<B3, Spot>,
+	/// Every walked directory's ancestor chain, in walk order; a spot
+	/// names its own by index. A household's tree has thousands of these,
+	/// never billions, so `u32` is the honest width.
+	chains: Vec<Vec<String>>,
+	/// Path → the listing tier 2 is asked about.
+	dirs: BTreeMap<String, DirInfo>,
+	/// Tree files seen — the stats' own column.
+	files: u64,
+	/// Hashes met only under a hidden corner.
+	hidden: HashSet<B3>,
+}
+
+impl Walked {
+	/// The ancestor chain a spot sits in — what [`derive_row`] hands the
+	/// floor rules.
+	fn dirs_of(&self, spot: &Spot) -> &[String] { &self.chains[spot.chain as usize] }
 }
 
 /// Why a page didn't answer — and whether asking again could help.
@@ -473,12 +499,12 @@ async fn get_page<T: serde::de::DeserializeOwned>(
 /// the cursor it was given is asking for the same page forever — a loop
 /// with a walk of every dir behind it. So the cursor must move, and a
 /// cursor that doesn't is an error somebody can read.
-async fn fetch_facts(
+async fn facts_pages(
 	client: &reqwest::Client,
 	base: &str,
-) -> Result<Vec<FactsRowIn>, String> {
+	mut page_landed: impl FnMut(Vec<FactsRowIn>),
+) -> Result<(), String> {
 	let url = format!("{base}/facts");
-	let mut rows = Vec::new();
 	let mut after = String::new();
 	for _ in 0..FACTS_PAGES {
 		let page: FactsPageIn = get_page(client, &url, &[
@@ -488,9 +514,9 @@ async fn fetch_facts(
 		.await?;
 		let next = page.rows.last().map(|r| r.b3.clone()).unwrap_or_default();
 		let more = page.more && !page.rows.is_empty();
-		rows.extend(page.rows);
+		page_landed(page.rows);
 		if !more {
-			return Ok(rows);
+			return Ok(());
 		}
 		if next <= after {
 			return Err(format!("{url}: the pages stopped moving at '{after}'"));
@@ -500,6 +526,19 @@ async fn fetch_facts(
 	Err(format!(
 		"{url}: over {FACTS_PAGES} pages and still more to come"
 	))
+}
+
+/// The whole feed in one `Vec` — the shape the sweep used to work in, and
+/// the one the paging tests still assert against. The sweep itself never
+/// holds it: it derives a page at a time ([`derive_pages`]).
+#[cfg(test)]
+async fn fetch_facts(
+	client: &reqwest::Client,
+	base: &str,
+) -> Result<Vec<FactsRowIn>, String> {
+	let mut rows = Vec::new();
+	facts_pages(client, base, |page| rows.extend(page)).await?;
+	Ok(rows)
 }
 
 /// Walks the whole tree, keeping one deterministic [`Spot`] per hash
@@ -517,14 +556,9 @@ async fn fetch_facts(
 /// at all" (an app upload — that one is organized). Only that exact
 /// corner: a user who ingests a dot-named folder of their own wants it
 /// filed like anything else.
-type Walked = (
-	HashMap<B3, Spot>,
-	BTreeMap<String, DirInfo>,
-	u64,
-	HashSet<B3>,
-);
 async fn walk_tree(client: &reqwest::Client, base: &str) -> Result<Walked, String> {
 	let mut spots: HashMap<B3, Spot> = HashMap::new();
+	let mut chains: Vec<Vec<String>> = Vec::new();
 	let mut dirs: BTreeMap<String, DirInfo> = BTreeMap::new();
 	let mut files = 0u64;
 	let mut hidden: HashSet<B3> = HashSet::new();
@@ -538,6 +572,9 @@ async fn walk_tree(client: &reqwest::Client, base: &str) -> Result<Walked, Strin
 	let mut pages = 0usize;
 	while let Some((id, chain, dark)) = stack.pop() {
 		let dir_path = chain.join("/");
+		// One entry per walked directory, shared by every file in it
+		let chain_idx = chains.len() as u32;
+		chains.push(chain.clone());
 		let mut info = DirInfo::default();
 		let mut after = String::new();
 		let url = format!("{base}/tree/{id}/list");
@@ -598,12 +635,12 @@ async fn walk_tree(client: &reqwest::Client, base: &str) -> Result<Walked, Strin
 						});
 						let Some(b3) = b3 else { continue };
 						info.files.insert(b3);
-						let path = format!("{}/{}", chain.join("/"), row.name);
+						let path = format!("{dir_path}/{}", row.name);
 						let better = spots.get(&b3).is_none_or(|spot| path < spot.path);
 						if better {
 							spots.insert(b3, Spot {
 								path,
-								dirs: chain.clone(),
+								chain: chain_idx,
 								name: row.name.clone(),
 								mtime: row.mtime,
 								entry: row.id.clone(),
@@ -641,7 +678,13 @@ async fn walk_tree(client: &reqwest::Client, base: &str) -> Result<Walked, Strin
 	if unreadable > 0 {
 		warn!("{unreadable} files came back without a readable content hash; skipped.");
 	}
-	Ok((spots, dirs, files, hidden))
+	Ok(Walked {
+		spots,
+		chains,
+		dirs,
+		files,
+		hidden,
+	})
 }
 
 /// The deterministic join: kurji's rows × the tree's spots → facts, one
@@ -649,24 +692,13 @@ async fn walk_tree(client: &reqwest::Client, base: &str) -> Result<Walked, Strin
 /// media holds no record for is skipped — no owner could see it anyway.
 /// Content living *only* under hidden paths (receipts, machine matter) is
 /// skipped too: auditable through the mount, never filed into a view.
-fn derive(
-	rows: &[FactsRowIn],
-	spots: &HashMap<B3, Spot>,
-	hidden: &HashSet<B3>,
-) -> BTreeMap<B3, Facts> {
-	let mut out = BTreeMap::new();
-	let mut unreadable = 0u64;
-	for row in rows {
-		// The facts feed's own edge — same rule as the tree walk's
-		let Ok(b3) = row.b3.parse::<B3>() else {
-			unreadable += 1;
-			continue;
-		};
-		let spot = spots.get(&b3);
-		if spot.is_none() && hidden.contains(&b3) {
-			continue;
+fn derive_row(b3: B3, row: &FactsRowIn, walked: &Walked) -> Option<Facts> {
+	{
+		let spot = walked.spots.get(&b3);
+		if spot.is_none() && walked.hidden.contains(&b3) {
+			return None;
 		}
-		let dirs: &[String] = spot.map(|s| s.dirs.as_slice()).unwrap_or(&[]);
+		let dirs: &[String] = spot.map(|s| walked.dirs_of(s)).unwrap_or(&[]);
 		let name = spot
 			.map(|s| s.name.clone())
 			.filter(|n| !n.is_empty())
@@ -698,7 +730,7 @@ fn derive(
 				row.created
 			},
 		});
-		out.insert(b3, Facts {
+		Some(Facts {
 			kind: verdict.kind.into(),
 			date: verdict.date_secs,
 			source: verdict.date_source,
@@ -743,15 +775,78 @@ fn derive(
 				.unwrap_or(0),
 			tagged: row.probe.as_ref().map(ProbeIn::tagged).unwrap_or_default(),
 			..Default::default()
-		});
+		})
 	}
+}
+
+/// [`derive_row`] over a whole feed at once — the shape the join is
+/// proved deterministic in, and the one the fixtures use. The sweep
+/// itself never builds this map: it derives a page at a time and keeps
+/// only what changed ([`derive_pages`]).
+#[cfg(test)]
+fn derive(rows: &[FactsRowIn], walked: &Walked) -> BTreeMap<B3, Facts> {
+	rows
+		.iter()
+		.filter_map(|row| {
+			let b3 = row.b3.parse::<B3>().ok()?;
+			Some((b3, derive_row(b3, row, walked)?))
+		})
+		.collect()
+}
+
+/// The facts feed, derived and diffed **at the door**: one page of rows
+/// in memory at a time, and out of it only the rows the live table
+/// disagrees with, plus one hash per record the feed named at all.
+///
+/// This is L2 (docs/ram.md). The sweep used to hold four corpus-sized
+/// structures at once — every feed row, every spot, a whole replacement
+/// `facts` map, and the live one — about 1.3 GB at 274k records, most of
+/// which glibc then kept. What it holds now is a page, the changed rows,
+/// and a `BTreeSet<B3>` (9 MB at 274k): a sweep that finds nothing new
+/// allocates the seen set and little else.
+///
+/// The read guard is taken **per page**, not per row and not for the
+/// walk: a row's look is filled from the cache before the comparison —
+/// the live row carries looks a fresh derivation lacks, and comparing
+/// without them would call every row changed — and both reads want the
+/// same guard. Nothing writes through it, so no door waits on the sweep
+/// until it lands ([`DB::land_sweep`]).
+async fn derive_pages(
+	client: &reqwest::Client,
+	base: &str,
+	db: &LockedAtomic<DB>,
+	walked: &Walked,
+) -> Result<(BTreeMap<B3, Facts>, BTreeSet<B3>), String> {
+	let mut changed: BTreeMap<B3, Facts> = BTreeMap::new();
+	let mut seen: BTreeSet<B3> = BTreeSet::new();
+	let mut unreadable = 0u64;
+	facts_pages(client, base, |rows| {
+		let db = read_db(db);
+		for row in &rows {
+			// The facts feed's own edge — same rule as the tree walk's
+			let Ok(b3) = row.b3.parse::<B3>() else {
+				unreadable += 1;
+				continue;
+			};
+			let Some(mut facts) = derive_row(b3, row, walked) else {
+				continue;
+			};
+			db.fill_look(&b3, &mut facts);
+			seen.insert(b3);
+			if db.get(&b3) != Some(&facts) {
+				changed.insert(b3, facts);
+			}
+		}
+	})
+	.await?;
 	if unreadable > 0 {
 		warn!("{unreadable} records came back without a readable content hash; skipped.");
 	}
-	out
+	Ok((changed, seen))
 }
 
-/// One full pass: read facts + tree, judge, diff in, reindex.
+/// One full pass: walk the tree, derive the feed against it page by
+/// page, land what moved, reindex.
 async fn sweep_once(
 	client: &reqwest::Client,
 	base: &str,
@@ -759,15 +854,22 @@ async fn sweep_once(
 	env: &PassEnv,
 ) -> Result<(SweepStats, u64, bool), String> {
 	let start = std::time::Instant::now();
-	let rows = fetch_facts(client, base).await?;
-	let (spots, dirs, files, hidden) = walk_tree(client, base).await?;
-	let new = derive(&rows, &spots, &hidden);
-	// One write lands the whole sweep ([`DB::absorb_sweep`]): the borrowed
-	// looks refilled from the cache, facts and dirs swapped together, one
-	// index rebuild, one regrouping. It used to be three calls under this
-	// same guard, and the middle one derived every group against the
-	// *previous* sweep's dirs before throwing them away — a second walk of
-	// every member, paid for by every reader on the box.
+	// The tree first, then the feed: the feed's rows are derived against
+	// the walk as each page lands, so nothing here ever holds the whole
+	// feed or a whole replacement `facts` map (docs/ram.md, L2).
+	let walked = walk_tree(client, base).await?;
+	let files = walked.files;
+	let (new, seen) = derive_pages(client, base, db, &walked).await?;
+	// Only the listings land; nothing below reads the walk itself. Letting
+	// the spots and the interned chains go here keeps them out of the
+	// sweep's peak, which is the write guard just below.
+	let Walked { dirs, .. } = walked;
+	// One write lands the whole sweep ([`DB::land_sweep`]): the changed
+	// rows' looks refilled from the cache, the rows and the dirs landed
+	// together, one index rebuild, one regrouping. It used to be three
+	// calls under this same guard, and the middle one derived every group
+	// against the *previous* sweep's dirs before throwing them away — a
+	// second walk of every member, paid for by every reader on the box.
 	//
 	// Every door reads through this guard, so what it holds is measured
 	// rather than assumed: `lock_ms` is the sweep's own account of how
@@ -775,9 +877,14 @@ async fn sweep_once(
 	let (changed, lock_ms) = {
 		let mut db = write_db(db);
 		let held = std::time::Instant::now();
-		let changed = db.absorb_sweep(new, dirs);
+		let changed = db.land_sweep(new, seen, dirs);
 		(changed, held.elapsed().as_millis() as u64)
 	};
+	// The sweep's peak — the walk, the changed rows, the seen set — has
+	// just gone, and glibc keeps what a peak asked for unless it is told
+	// otherwise. After the write guard drops, never inside it
+	// (docs/ram.md, A2; the contract's one extra `trim` site).
+	common::alloc::trim();
 	// The free rungs belong to the derivation, not to the budgeted pass
 	// behind it: the shelves a person reads the moment this sweep is
 	// accounted for are this sweep's own folds (`pass::derive_free`) — run
@@ -1117,17 +1224,35 @@ mod tests {
 		}
 	}
 
-	fn spot(path: &str, entry: &str, mtime: u64) -> Spot {
-		let mut parts: Vec<String> = path.split('/').map(String::from).collect();
-		let name = parts.pop().unwrap();
-		Spot {
-			path: path.into(),
-			dirs: parts,
-			name,
-			mtime,
-			entry: entry.into(),
+	/// A walk holding exactly these spots — `(hash, path, entry, mtime)`
+	/// each — and, where a test needs them, the hashes it met only in a
+	/// hidden corner. The ancestor chain comes off the path, the way the
+	/// real walk's does.
+	fn walked(spots: &[(B3, &str, &str, u64)], hidden: &[B3]) -> Walked {
+		let mut out = Walked {
+			spots: HashMap::new(),
+			chains: Vec::new(),
+			dirs: BTreeMap::new(),
+			files: spots.len() as u64,
+			hidden: hidden.iter().copied().collect(),
+		};
+		for (b3, path, entry, mtime) in spots {
+			let mut parts: Vec<String> = path.split('/').map(String::from).collect();
+			let name = parts.pop().unwrap();
+			out.chains.push(parts);
+			out.spots.insert(*b3, Spot {
+				path: (*path).into(),
+				chain: (out.chains.len() - 1) as u32,
+				name,
+				mtime: *mtime,
+				entry: (*entry).into(),
+			});
 		}
+		out
 	}
+
+	/// [`walked`] with nothing hidden — the common case.
+	fn seen(spots: &[(B3, &str, &str, u64)]) -> Walked { walked(spots, &[]) }
 
 	const JULY4: u64 = 1_562_198_400;
 
@@ -1313,20 +1438,21 @@ mod tests {
 			facts_row("aa", "shot.tif", "image/tiff", Some(JULY4 + 45_000)),
 			facts_row("bb", "", "", None),
 		];
-		let mut spots = HashMap::new();
-		spots.insert(
-			b3("aa"),
-			spot("hosts/laptop/photos/shot.tif", "e_aa", 42_000_000_000),
-		);
-		spots.insert(
-			b3("bb"),
-			spot(
+		let spots = seen(&[
+			(
+				b3("aa"),
+				"hosts/laptop/photos/shot.tif",
+				"e_aa",
+				42_000_000_000,
+			),
+			(
+				b3("bb"),
 				"hosts/laptop/Screenshots/Screenshot_2021-06-13.png",
 				"e_bb",
 				42_000_000_000,
 			),
-		);
-		let facts = derive(&rows, &spots, &HashSet::new());
+		]);
+		let facts = derive(&rows, &spots);
 
 		let a = &facts[&b3("aa")];
 		assert_eq!(a.kind, "image");
@@ -1344,7 +1470,7 @@ mod tests {
 		assert_eq!(b.source, rules::DateSource::Name);
 
 		// Pure: the same join again is byte-identical
-		assert_eq!(facts, derive(&rows, &spots, &HashSet::new()));
+		assert_eq!(facts, derive(&rows, &spots));
 	}
 
 	/// **A drop is not newborn bytes.** Anything with no place in the
@@ -1366,7 +1492,7 @@ mod tests {
 			batch: "drop_1".into(),
 			path: String::new(),
 		});
-		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
+		let facts = derive(&[row], &seen(&[]));
 		let d = &facts[&b3("dd")];
 		assert_eq!(d.mtime, 0, "nothing reported an mtime for it");
 		assert!(
@@ -1377,16 +1503,13 @@ mod tests {
 		assert_eq!((d.date, d.source), (now, rules::DateSource::Mtime));
 
 		// The tree's own report is untouched: a real mtime still gates
-		let mut spots = HashMap::new();
-		spots.insert(
+		let spots = seen(&[(
 			b3("dd"),
-			spot("hosts/laptop/pics/sunset.jpg", "e_dd", now * 1_000_000_000),
-		);
-		let facts = derive(
-			&[facts_row("dd", "sunset.jpg", "image/jpeg", None)],
-			&spots,
-			&HashSet::new(),
-		);
+			"hosts/laptop/pics/sunset.jpg",
+			"e_dd",
+			now * 1_000_000_000,
+		)]);
+		let facts = derive(&[facts_row("dd", "sunset.jpg", "image/jpeg", None)], &spots);
 		let d = &facts[&b3("dd")];
 		assert_eq!(d.mtime, now * 1_000_000_000);
 		assert!(!crate::pass::settled(d, now), "just written, still landing");
@@ -1401,7 +1524,7 @@ mod tests {
 			confidence: "exif".into(),
 		});
 		row.tier = "kept".into();
-		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
+		let facts = derive(&[row], &seen(&[]));
 		let e = &facts[&b3("ee")];
 		assert_eq!((e.date, e.source), (JULY4, rules::DateSource::Exif));
 		assert!(e.kept);
@@ -1412,7 +1535,7 @@ mod tests {
 			ts: JULY4 as i64,
 			confidence: "name".into(),
 		});
-		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
+		let facts = derive(&[row], &seen(&[]));
 		assert_eq!(facts[&b3("ff")].source, rules::DateSource::Mtime);
 		assert!(!facts[&b3("ff")].kept, "missing tier is curated");
 	}
@@ -1432,7 +1555,7 @@ mod tests {
 			ts: JULY4 as i64,
 			confidence: "told".into(),
 		});
-		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
+		let facts = derive(&[row], &seen(&[]));
 		let t = &facts[&b3("tt")];
 		assert_eq!((t.date, t.source), (JULY4, rules::DateSource::Told));
 		assert_ne!(
@@ -1453,7 +1576,7 @@ mod tests {
 			ts: JULY4 as i64,
 			confidence: "told".into(),
 		});
-		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
+		let facts = derive(&[row], &seen(&[]));
 		let u = &facts[&b3("uu")];
 		assert_eq!(
 			(u.date, u.source),
@@ -1476,7 +1599,7 @@ mod tests {
 			path: String::new(),
 		});
 		row.phash = Some(0xDEAD_BEEF);
-		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
+		let facts = derive(&[row], &seen(&[]));
 		let g = &facts[&b3("gg")];
 		assert_eq!(g.arrived, "ingest");
 		assert_eq!(g.ingest, "ingest_1_abc");
@@ -1490,7 +1613,7 @@ mod tests {
 			batch: "drop_1".into(),
 			path: String::new(),
 		});
-		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
+		let facts = derive(&[row], &seen(&[]));
 		assert!(facts[&b3("hh")].ingest.is_empty());
 	}
 
@@ -1498,7 +1621,7 @@ mod tests {
 	fn a_record_with_no_tree_spot_still_gets_judged() {
 		// A gallery upload: no path, no mtime — record name and created
 		let rows = vec![facts_row("cc", "song.mp3", "audio/mpeg", None)];
-		let facts = derive(&rows, &HashMap::new(), &HashSet::new());
+		let facts = derive(&rows, &seen(&[]));
 		let c = &facts[&b3("cc")];
 		assert_eq!(c.kind, "audio");
 		assert_eq!(c.source, rules::DateSource::Mtime);
@@ -1511,13 +1634,15 @@ mod tests {
 		// A receipt: media holds the blob, the tree holds it only under
 		// `.receipts/` — auditable through the mount, never a view's row
 		let rows = vec![facts_row("dd", "receipt.txt", "text/plain", None)];
-		let hidden: HashSet<B3> = [b3("dd")].into();
-		assert!(derive(&rows, &HashMap::new(), &hidden).is_empty());
+		let hidden = [b3("dd")];
+		assert!(derive(&rows, &walked(&[], &hidden)).is_empty());
 		// …but the same hash with a visible spot is organized normally:
 		// hidden means "only lives in a hidden corner", not "tainted"
-		let mut spots = HashMap::new();
-		spots.insert(b3("dd"), spot("hosts/laptop/notes/receipt.txt", "e_dd", 0));
-		assert_eq!(derive(&rows, &spots, &hidden).len(), 1);
+		let spots = walked(
+			&[(b3("dd"), "hosts/laptop/notes/receipt.txt", "e_dd", 0)],
+			&hidden,
+		);
+		assert_eq!(derive(&rows, &spots).len(), 1);
 	}
 
 	/// A facts feed that answers whatever the test tells it to, and

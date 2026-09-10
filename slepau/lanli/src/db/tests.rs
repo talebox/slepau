@@ -721,6 +721,83 @@ fn absorbing_a_sweep_lands_what_the_old_trio_landed_and_groups_once() {
 	assert_eq!(once.regroups(), before.1 + 1);
 }
 
+/// **L2's gate.** A sweep that found nothing new must not *write*
+/// anything either — not the index, and not the rows.
+///
+/// The count alone would pass on a landing that swapped the whole table
+/// for an equal one, which is exactly the corpus-sized map this lane
+/// exists to stop building (docs/ram.md, L-b). So the check is the
+/// address: an untouched `BTreeMap` leaves its values exactly where they
+/// were, and a wholesale swap cannot.
+#[test]
+fn a_sweep_that_found_nothing_new_never_rewrites_a_row() {
+	let (a, b) = (b3("aa"), b3("bb"));
+	let derived = || -> BTreeMap<B3, Facts> {
+		[
+			(a, row("image", JULY4, "lake.jpg", "id_a", "anna")),
+			(b, row("text", JUNE13, "notes.txt", "id_b", "anna")),
+		]
+		.into()
+	};
+	let mut db = DB::default();
+	assert_eq!(db.absorb_sweep(derived(), a_walk(&[&a, &b])), 2);
+
+	let was = (db.rebuilds(), db.get(&a).unwrap() as *const Facts);
+	assert_eq!(db.absorb_sweep(derived(), a_walk(&[&a, &b])), 0, "nothing");
+	assert_eq!(db.rebuilds(), was.0, "nothing moved, nothing rebuilt");
+	assert_eq!(
+		db.get(&a).unwrap() as *const Facts,
+		was.1,
+		"the row was never rewritten, only compared"
+	);
+
+	// …and the same landing, told a row apart, does write that one
+	let mut moved = derived();
+	moved.get_mut(&a).unwrap().name = "lake (1).jpg".into();
+	assert_eq!(db.absorb_sweep(moved, a_walk(&[&a, &b])), 1);
+	assert_eq!(db.get(&a).unwrap().name, "lake (1).jpg");
+	assert_eq!(db.rebuilds(), was.0 + 1, "and rebuilt the index once");
+}
+
+/// **L2's other half.** [`DB::land_sweep`] is what the sweep actually
+/// calls, holding only the rows it says something new about: it must land
+/// exactly what the wholesale form lands, drops included.
+#[test]
+fn landing_a_diff_lands_what_landing_the_whole_derivation_lands() {
+	let (a, b, c) = (b3("aa"), b3("bb"), b3("cc"));
+	let all = || -> BTreeMap<B3, Facts> {
+		[
+			(a, row("image", JULY4, "lake.jpg", "id_a", "anna")),
+			(b, row("text", JUNE13, "notes.txt", "id_b", "anna")),
+			(c, row("image", JUNE13, "cat.png", "id_c", "bob")),
+		]
+		.into()
+	};
+	let (mut whole, mut diffed) = (DB::default(), DB::default());
+	whole.absorb_sweep(all(), a_walk(&[&a, &b, &c]));
+	diffed.land_sweep(all(), [a, b, c].into(), a_walk(&[&a, &b, &c]));
+	assert_eq!(whole.facts, diffed.facts);
+
+	// One row healed, one gone: the wholesale form is handed the new
+	// derivation, the diffing one only what it noticed
+	let mut next = all();
+	next.remove(&c);
+	next.get_mut(&b).unwrap().name = "notes (1).txt".into();
+	let one = [(b, next[&b].clone())].into();
+	assert_eq!(whole.absorb_sweep(next, a_walk(&[&a, &b])), 2);
+	assert_eq!(
+		diffed.land_sweep(one, [a, b].into(), a_walk(&[&a, &b])),
+		2,
+		"one healed, one dropped — the same two"
+	);
+	assert_eq!(whole.facts, diffed.facts);
+	assert_eq!(whole.index, diffed.index);
+	assert!(
+		whole.get(&c).is_none(),
+		"what the sweep stopped saying went"
+	);
+}
+
 // ── P7/P8: the offset map, and the route to the bytes ────────────────
 
 /// **P7's gate.** The offset map moved behind an `Arc` so opening the

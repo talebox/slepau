@@ -80,7 +80,11 @@ pub const LEASE_NO_BYTES: &str = "the byte door wouldn't hand these over";
 
 /// The lease refusal's cache key: the content and the cap it was asked
 /// at, since a raised cap is a new question.
-fn lease_key(b3: &str, max: u64) -> String {
+///
+/// `pub(crate)` for one reader outside this file: the judgment cache's
+/// GC ([`crate::db::DB::gc_judgments`]) has to name every namespace that
+/// writes into it, and a namespace it cannot name is one it deletes.
+pub(crate) fn lease_key(b3: &str, max: u64) -> String {
 	judgment::key(LEASE_VERSION, &format!("{b3}\x00{max}"))
 }
 
@@ -738,7 +742,12 @@ pub async fn pass_once(
 				stats.clusters = read_db(&db).clusters_len() as u64;
 				false
 			};
-			(stats, moved)
+			// The tail's own housekeeping — nothing is ever pruned
+			// otherwise, and both of these are plain CPU and plain file
+			// I/O, which is why they ride in here beside the free rungs
+			// rather than on the async runtime (R7).
+			let tidied = tidy_the_files(&env, &db);
+			(stats, moved || tidied)
 		})
 		.await
 	};
@@ -2219,6 +2228,249 @@ async fn embed_one(
 				.collect()
 		})
 		.ok_or_else(|| EmbedErr::Other("the reply held no embedding".into()))
+}
+
+// ── the flat files' own tidying ──────────────────────────────────────────
+
+/// How dead a sidecar has to be before a pass rewrites it: **half of
+/// it**.
+///
+/// The file only ever appends, so every re-embed leaves the old row
+/// behind and every content that leaves the corpus leaves its 512 bytes
+/// there for good — "simply unread", which is true right up until it is
+/// most of the disk (R7). Half is the classic bound and it earns its
+/// place twice over: the file never grows past twice what it holds, and
+/// each rewrite reclaims at least as many bytes as it copies, so the
+/// copying is paid for once per byte over the life of the box however
+/// often the corpus churns. A tighter share would rewrite the whole
+/// corpus for a handful of departed photos.
+const COMPACT_DEAD_SHARE: u64 = 2;
+
+/// …and never for less than this, whatever the share says.
+///
+/// **A mebibyte**, about two thousand vectors. Below it the rewrite is
+/// the expensive part: a young box embeds a hundred records, drops
+/// ninety of them and would otherwise rewrite its sidecar every single
+/// pass to save forty kilobytes nobody was ever going to notice.
+const COMPACT_DEAD_MIN: u64 = 1024 * 1024;
+
+/// Rewrite one model's sidecar without the rows nothing points at, and
+/// answer whether it did.
+///
+/// **The crash ordering is: the new file durable, then the offsets.**
+/// The floats and the map that addresses them are two files, written
+/// separately, and only one of them is being replaced here — so the one
+/// order that survives a power cut is: write every live row into a fresh
+/// file, `sync` it, rename it into place, and let the offsets reach the
+/// savefile *after* that. Backwards — offsets first — a crash leaves a
+/// map naming rows in a file that never got them, and since a run of
+/// zero bytes decodes to a *valid* vector ("nothing to say"), nothing
+/// downstream could ever tell that from a text that had nothing to say.
+/// [`smuni::vectors::Sidecar::reach`] catches a file cut short; it
+/// cannot catch a long one full of holes. That is the whole of the fix,
+/// and it is why the caller is told the pass moved something: the
+/// savefile write is not optional after this.
+///
+/// **Never truncated in place.** The sidecar is mapped for reading, and
+/// shortening a file under a live mapping is a SIGBUS on the next touch
+/// — for this process and for any door mid-scan. A fresh file and a
+/// rename leave every open mapping addressing the inode it was taken
+/// from, which stays whole until the last reader lets go.
+///
+/// **The rename and the offsets land under one write guard.**
+/// [`crate::near::Vectors::open`] takes the map and the offset map
+/// together and they have to be one generation: a door that mapped the
+/// new file and addressed it with the old file's offsets would read
+/// every record as some other record — in bounds, so nothing would
+/// notice.
+///
+/// The offsets map is the compaction plan: what it names is what
+/// survives, in the order the old file held it, so the read is one
+/// forward pass. A row the old file cannot hand back does not reach the
+/// new one — it simply re-embeds, at inference cost, which is the
+/// sidecar's own promise.
+fn compact_sidecar(env: &PassEnv, db: &LockedAtomic<DB>, model: &str) -> bool {
+	if env.db_path.is_empty() || model.is_empty() {
+		return false; // no savefile, nowhere a sidecar could sit
+	}
+	let Some(index) = ({ read_db(db).vec_index(model).cloned() }) else {
+		return false;
+	};
+	if index.dim == 0 {
+		return false;
+	}
+	let row = smuni::vectors::row_bytes(index.dim) as u64;
+	let old = match Sidecar::open(&env.db_path, model) {
+		Ok(sidecar) => sidecar,
+		Err(err) => {
+			warn!("Couldn't open the vector sidecar to tidy it ({err}).");
+			return false;
+		},
+	};
+	let reach = old.reach();
+	// Only the rows the file actually holds are live bytes — an offset
+	// reaching past the end names nothing, and counting it as live would
+	// make a short sidecar look full ([`crate::db::VecIndex::wants`]).
+	let mut live: Vec<(&B3, u64)> = index
+		.offsets
+		.iter()
+		.filter(|(_, at)| at.saturating_add(row) <= reach)
+		.map(|(b3, at)| (b3, *at))
+		.collect();
+	live.sort_unstable_by_key(|(_, at)| *at);
+	let dead = reach.saturating_sub(live.len() as u64 * row);
+	if dead < COMPACT_DEAD_MIN || dead.saturating_mul(COMPACT_DEAD_SHARE) < reach {
+		return false;
+	}
+
+	// A name nothing else opens, beside the savefile so the rename never
+	// crosses a filesystem
+	let scratch = format!("{}.compacting", env.db_path);
+	let mut fresh = match Sidecar::open(&scratch, model) {
+		Ok(sidecar) => sidecar,
+		Err(err) => {
+			warn!("Couldn't open a fresh vector sidecar ({err}).");
+			return false;
+		},
+	};
+	let give_up = |fresh: Sidecar| {
+		let path = fresh.path().to_path_buf();
+		drop(fresh);
+		std::fs::remove_file(&path).ok();
+		false
+	};
+	if fresh.reach() > 0 {
+		// A leftover from a compaction that died part-way: it is nobody's
+		// vectors, and appending to it would address rows inside it
+		return give_up(fresh);
+	}
+	let mut buf = vec![0f32; index.dim as usize];
+	let mut moved: BTreeMap<B3, u64> = BTreeMap::new();
+	for (b3, at) in live {
+		if !old.get_into(at, &mut buf) {
+			continue; // the file can't hand this one back: it re-embeds
+		}
+		match fresh.append(&buf) {
+			Ok(landed) => {
+				moved.insert(b3.clone(), landed);
+			},
+			Err(err) => {
+				warn!("Couldn't write the fresh vector sidecar ({err}); the old one stands.");
+				return give_up(fresh);
+			},
+		}
+	}
+	// **Durable before anything names it.** Everything below this line
+	// only makes sense once these bytes are on the disk.
+	if let Err(err) = fresh.sync() {
+		warn!("Couldn't flush the fresh vector sidecar ({err}); the old one stands.");
+		return give_up(fresh);
+	}
+	let (from, onto) = (fresh.path().to_path_buf(), old.path().to_path_buf());
+	// Both mappings let go before the swap: the old inode outlives the
+	// rename for anyone still reading it, and this process has no reason
+	// to be one of them.
+	drop(fresh);
+	drop(old);
+	let mut db = write_db(db);
+	if let Err(err) = std::fs::rename(&from, &onto) {
+		warn!("Couldn't swap the vector sidecar in ({err}); the old one stands.");
+		std::fs::remove_file(&from).ok();
+		return false;
+	}
+	let (was, now) = (reach, moved.len() as u64 * row);
+	db.set_offsets(model, moved);
+	log::info!("Tidied the vectors for {model}: {was} bytes down to {now}.");
+	true
+}
+
+/// Unlink the sidecars of models nothing names any more, and answer how
+/// many went.
+///
+/// A model is a household's choice, and swapping one leaves its whole
+/// flat file on disk "simply unread" — hundreds of megabytes of floats
+/// for a model this box will never ask again (R7). The keep list is
+/// every model the offset maps name, plus the two this pass writes
+/// itself, so a file is only ever removed once nothing at all addresses
+/// it: the offsets went with the facts, or the model did.
+fn forget_stale_sidecars(env: &PassEnv, db: &LockedAtomic<DB>) -> usize {
+	if env.db_path.is_empty() {
+		return 0;
+	}
+	let path = std::path::Path::new(&env.db_path);
+	let (Some(dir), Some(stem)) = (path.parent(), path.file_name()) else {
+		return 0;
+	};
+	let prefix = format!("{}.vec.", stem.to_string_lossy());
+	// The names are the sidecar's own to compose (`VectorFile::beside`'s
+	// slug rule), so they are asked for rather than spelled out here —
+	// every one of these files already exists, so nothing is created by
+	// the asking.
+	let mut keep: BTreeSet<std::ffi::OsString> = BTreeSet::new();
+	let models: BTreeSet<String> = {
+		let db = read_db(db);
+		db.vector_models()
+			.chain([near::SIDECAR.to_string(), env.embed_model.clone()])
+			.filter(|m| !m.is_empty())
+			.collect()
+	};
+	for model in models {
+		if let Ok(sidecar) = Sidecar::open(&env.db_path, &model)
+			&& let Some(name) = sidecar.path().file_name()
+		{
+			keep.insert(name.to_owned());
+		}
+	}
+	let Ok(entries) = std::fs::read_dir(dir) else {
+		return 0;
+	};
+	let mut gone = 0;
+	for entry in entries.flatten() {
+		let name = entry.file_name();
+		if keep.contains(&name) {
+			continue;
+		}
+		if !name.to_string_lossy().starts_with(&prefix) {
+			continue;
+		}
+		match std::fs::remove_file(entry.path()) {
+			Ok(()) => {
+				log::info!(
+					"Dropped {} — no model names it any more.",
+					name.to_string_lossy()
+				);
+				gone += 1;
+			},
+			Err(err) => warn!("Couldn't drop {} ({err}).", name.to_string_lossy()),
+		}
+	}
+	gone
+}
+
+/// The pass's tail over the flat files and the judgment cache: rewrite
+/// what has gone mostly dead, drop the sidecars of models nothing names,
+/// and collect the cached answers nothing can reach.
+///
+/// Last in the pass, on purpose. The folds above read the sidecars and a
+/// compaction moves every offset that addresses them, and the live key
+/// set the GC recomputes is only true of the corpus once this pass's own
+/// looks, listens and judgments have landed in it.
+///
+/// Answers whether anything must reach the savefile before the box may
+/// crash: a compaction, and only a compaction. The GC is a pure
+/// retention — a savefile that misses it simply carries the rows one
+/// pass longer.
+fn tidy_the_files(env: &PassEnv, db: &LockedAtomic<DB>) -> bool {
+	let mut compacted = false;
+	for model in [near::SIDECAR.to_string(), env.embed_model.clone()] {
+		compacted |= compact_sidecar(env, db, &model);
+	}
+	forget_stale_sidecars(env, db);
+	let dropped = write_db(db).gc_judgments(env.blob_max);
+	if dropped > 0 {
+		log::info!("Let go of {dropped} cached answers nothing asks for any more.");
+	}
+	compacted
 }
 
 // ── clusters ──────────────────────────────────────────────────────────────────
@@ -3998,6 +4250,289 @@ mod tests {
 		}
 		drop(db_r);
 		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// A sidecar with `n` vectors in it and only the first `keep` of them
+	/// still in the facts — the shape every compaction test wants, and
+	/// the one thing about it that costs anything is the embedding.
+	fn dead_sidecar(name: &str, live_rows: usize) -> (PassEnv, LockedAtomic<DB>, u64) {
+		let dir = scratch(name);
+		let env = PassEnv {
+			db_path: dir.join("db.json").to_string_lossy().into_owned(),
+			..Default::default()
+		};
+		let row = smuni::vectors::row_bytes(embed("a").len() as u32) as u64;
+		let mut facts = BTreeMap::new();
+		for i in 0..live_rows * 3 {
+			facts.insert(
+				format!("{i:064x}"),
+				fact("text", &format!("note_{i}.txt"), 100 + i as u64),
+			);
+		}
+		let mut db = DB::default();
+		db.replace_facts(facts.clone());
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(db));
+		let mut stats = PassStats::default();
+		embed_pass(&env, &db, &mut stats);
+		assert_eq!(
+			stats.vectored,
+			live_rows as u64 * 3,
+			"every record embedded"
+		);
+		// Two thirds of them leave: past a mebibyte of dead bytes, and
+		// past half the file
+		facts.retain(|b3, _| {
+			usize::from_str_radix(b3.trim_start_matches('0'), 16).unwrap_or(0) < live_rows
+		});
+		assert_eq!(facts.len(), live_rows);
+		write_db(&db).replace_facts(facts);
+		(env, db, row)
+	}
+
+	/// **R7's files half.** The sidecar only ever appends, so a record
+	/// that leaves the corpus leaves its 512 bytes behind for the life of
+	/// the box — "simply unread", right up until it is most of the disk.
+	/// The offsets map is the compaction plan: what it names is copied
+	/// into a fresh file, and every one of those vectors still reads back
+	/// exactly as it was.
+	#[test]
+	fn a_sidecar_gone_mostly_dead_is_rewritten_and_every_vector_still_reads() {
+		let live_rows = (COMPACT_DEAD_MIN / 512 + 1) as usize;
+		let (env, db, row) = dead_sidecar("compact", live_rows);
+		let path = Sidecar::open(&env.db_path, near::SIDECAR)
+			.unwrap()
+			.path()
+			.to_path_buf();
+		let before = std::fs::metadata(&path).unwrap().len();
+
+		// What every surviving record's vector says, before the rewrite
+		let was: BTreeMap<B3, Vec<f32>> = {
+			let db = read_db(&db);
+			let index = db.vec_index(near::SIDECAR).unwrap();
+			let sidecar = Sidecar::open(&env.db_path, near::SIDECAR).unwrap();
+			let mut buf = vec![0f32; index.dim as usize];
+			index
+				.offsets
+				.iter()
+				.map(|(b3, at)| {
+					assert!(sidecar.get_into(*at, &mut buf), "{b3} is really there");
+					(b3.clone(), buf.clone())
+				})
+				.collect()
+		};
+		assert_eq!(was.len(), live_rows, "the departed took their offsets");
+
+		assert!(compact_sidecar(&env, &db, near::SIDECAR), "worth doing");
+		let after = std::fs::metadata(&path).unwrap().len();
+		assert_eq!(after, live_rows as u64 * row, "only the live rows are left");
+		assert!(after < before);
+		assert!(
+			!std::path::Path::new(&format!("{}.compacting", env.db_path)).exists(),
+			"nothing half-written left beside it"
+		);
+		{
+			let db_r = read_db(&db);
+			let index = db_r.vec_index(near::SIDECAR).unwrap();
+			let sidecar = Sidecar::open(&env.db_path, near::SIDECAR).unwrap();
+			let mut buf = vec![0f32; index.dim as usize];
+			assert_eq!(index.offsets.len(), live_rows);
+			for (b3, at) in index.offsets.iter() {
+				assert!(
+					sidecar.get_into(*at, &mut buf),
+					"{b3} still points at floats"
+				);
+				assert_eq!(
+					&buf, &was[b3],
+					"{b3} kept its own vector, not a neighbour's"
+				);
+			}
+			assert_eq!(
+				index.stamps.len(),
+				live_rows,
+				"the marks came down with them"
+			);
+		}
+
+		// …and the queue agrees: nothing re-embeds, so the offsets that
+		// landed are true of the evidence they were made from
+		let mut stats = PassStats::default();
+		embed_pass(&env, &db, &mut stats);
+		assert_eq!(
+			stats.vectored, 0,
+			"the compaction cost no inference: {stats:?}"
+		);
+		// A tidy file is not worth tidying again
+		assert!(!compact_sidecar(&env, &db, near::SIDECAR));
+		std::fs::remove_dir_all(std::path::Path::new(&env.db_path).parent().unwrap()).ok();
+	}
+
+	/// The rewrite is not free, so a file that is only a little dead is
+	/// left exactly as it is — the share and the floor both have to say
+	/// yes.
+	#[test]
+	fn a_sidecar_with_a_little_dead_in_it_is_left_alone() {
+		// A hundredth of the mebibyte floor: two thirds of it is dead and
+		// the share says yes, but there is nothing there worth the copy
+		let (env, db, _) =
+			dead_sidecar("compact_small", (COMPACT_DEAD_MIN / 512 / 100) as usize);
+		let path = Sidecar::open(&env.db_path, near::SIDECAR)
+			.unwrap()
+			.path()
+			.to_path_buf();
+		let before = std::fs::metadata(&path).unwrap().len();
+		assert!(
+			!compact_sidecar(&env, &db, near::SIDECAR),
+			"not worth it yet"
+		);
+		assert_eq!(std::fs::metadata(&path).unwrap().len(), before);
+		std::fs::remove_dir_all(std::path::Path::new(&env.db_path).parent().unwrap()).ok();
+	}
+
+	/// A model is a household's choice, and swapping one used to leave its
+	/// whole flat file on disk for good. It goes once nothing names it —
+	/// and only then: an offset map still pointing into it is a name.
+	#[test]
+	fn a_sidecar_no_model_names_any_more_is_dropped() {
+		let dir = scratch("stale_vec");
+		let env = PassEnv {
+			db_path: dir.join("db.json").to_string_lossy().into_owned(),
+			embed_model: "fake-embed".into(),
+			..Default::default()
+		};
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let file_of = |model: &str| {
+			Sidecar::open(&env.db_path, model)
+				.unwrap()
+				.path()
+				.to_path_buf()
+		};
+		let (mine, theirs, last_month) = (
+			file_of(near::SIDECAR),
+			file_of("fake-embed"),
+			file_of("last-months-model"),
+		);
+
+		// While the offsets still name it, it stays — whatever the
+		// settings now say the box embeds with
+		write_db(&db)
+			.add_vector("last-months-model", 4, "aa".repeat(32), 0, None)
+			.unwrap();
+		assert_eq!(forget_stale_sidecars(&env, &db), 0);
+		assert!(last_month.exists(), "an offset pointing into it is a name");
+
+		// The facts leave, the offsets go with them (`retain_live`), and
+		// now nothing addresses those floats at all
+		write_db(&db).set_offsets("last-months-model", BTreeMap::new());
+		assert_eq!(forget_stale_sidecars(&env, &db), 1);
+		assert!(!last_month.exists());
+		assert!(mine.exists() && theirs.exists(), "the two this box writes");
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// **R7's judgments half — and the half that costs money to get
+	/// wrong.** A key under a `PREVIOUS_VERSIONS` entry is not stale: it
+	/// is the answer the standing rule exists to keep, borrowed for free
+	/// until a fresh one is paid for. A GC that recomputed only the
+	/// current version's keys would throw every one of them away on its
+	/// first run, and the box would pay the big model all over again for
+	/// answers it already had.
+	#[test]
+	fn the_gc_keeps_an_answer_standing_under_an_older_version() {
+		let db = db_with(vec![("hosts/a/taxes", 3)]);
+		let mut db = write_db(&db);
+		let g = db.groups().values().next().expect("a group").clone();
+		let parent = g
+			.parent
+			.as_deref()
+			.and_then(|p| db.groups().get(p))
+			.and_then(|p| db.group_judgment(p))
+			.map(|(j, _)| j.clone());
+		let input = judge::canonical_input(&db, &g, parent.as_ref());
+		let older = judge::standing_hashes(&input);
+		let standing = older.first().expect("a version to stand under").clone();
+		let out = judge::parse_reply(GOOD).expect("the fixture parses");
+		db.remember(
+			standing.clone(),
+			judge::judgment_of("fake-big", &out, 0, 1000),
+		);
+		// …beside an answer to a question nobody in this house ever asked
+		let orphan = judge::input_hash("group: a pile that never existed\n");
+		db.remember(
+			orphan.clone(),
+			judge::judgment_of("fake-big", &out, 0, 1000),
+		);
+
+		assert_eq!(
+			db.gc_judgments(DEFAULT_BLOB_MAX),
+			1,
+			"the orphan, and only it"
+		);
+		assert!(
+			db.judgment(&standing).is_some(),
+			"the answer the standing rule is holding for this very group"
+		);
+		assert!(db.judgment(&orphan).is_none());
+		assert!(
+			db.judgment_standing(&judge::input_hash(&input), &older)
+				.is_some_and(|(_, standing)| standing),
+			"and the standing rule still finds it for this group's own input"
+		);
+	}
+
+	/// Every namespace that writes into the judgment cache has to be one
+	/// the GC can name, because a namespace it cannot name is one it
+	/// deletes — including the byte lease's cooling rows (R18), whose
+	/// loss would put the wedged blobs straight back in the queue.
+	#[test]
+	fn the_gc_keeps_every_live_namespace_and_lets_go_of_what_left() {
+		let (mut facts, info) = seeded_dir("notes", 3);
+		let b3 = facts.keys().next().expect("a record").clone();
+		let (film, gone) = ("ee".repeat(32), "ff".repeat(32));
+		facts.insert(film.clone(), fact("video", "birthday.mp4", 900));
+		let mut db = DB::default();
+		db.absorb_sweep(facts, [("hosts/a/notes".to_string(), info.clone())].into());
+		let out = judge::parse_reply(GOOD).expect("the fixture parses");
+		let good = judge::judgment_of("fake-big", &out, 0, 1000);
+		let cooling = |why: &str| judgment::refusal("kurji", why, 1000);
+
+		// One row per namespace, for content that is here…
+		let live = [
+			look::key_of("text", &b3),
+			lease_key(&b3, DEFAULT_BLOB_MAX),
+			look::key_of("video", &film),
+			hear::input_hash(&film),
+			tier2::input_hash(&tier2::canonical_listing("hosts/a/notes", &info)),
+		];
+		// …and the same for content that has left, plus two rows about
+		// content that is right here answering a question nobody asks of
+		// it: a lease taken at a cap that has moved, and a listen for a
+		// text file, which has nothing to hear
+		let dead = [
+			look::key_of("text", &gone),
+			hear::input_hash(&gone),
+			lease_key(&gone, DEFAULT_BLOB_MAX),
+			lease_key(&b3, DEFAULT_BLOB_MAX * 2),
+			hear::input_hash(&b3),
+			tier2::input_hash("path: hosts/a/somewhere-else\n"),
+		];
+		for key in live.iter().chain(dead.iter()) {
+			db.remember(key.clone(), good.clone());
+		}
+		db.remember(lease_key(&b3, DEFAULT_BLOB_MAX), cooling(LEASE_NO_BYTES));
+
+		assert_eq!(db.gc_judgments(DEFAULT_BLOB_MAX), dead.len());
+		for key in live {
+			assert!(db.judgment(&key).is_some(), "{key} is still read from");
+		}
+		for key in dead {
+			assert!(db.judgment(&key).is_none(), "{key} is nobody's question");
+		}
+		assert_eq!(
+			db.judgment(&lease_key(&b3, DEFAULT_BLOB_MAX))
+				.and_then(|j| j.refused()),
+			Some(LEASE_NO_BYTES),
+			"the byte door's cooling row is the whole of what stops a re-fetch"
+		);
 	}
 
 	#[tokio::test]

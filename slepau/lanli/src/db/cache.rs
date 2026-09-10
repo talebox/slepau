@@ -6,7 +6,7 @@
 //! The look and the listen are reads *out* of this table, which is why
 //! they live here and not with the facts they end up on.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde_json::Value;
 use smuni::judgment::{self, Judgment};
@@ -14,7 +14,7 @@ use smuni::judgment::{self, Judgment};
 use super::{B3, DB, DirInfo, Facts};
 use crate::{
 	hear::{self, Listened},
-	judge::Verdict,
+	judge::{self, Verdict},
 	look::{self, Look, Looked},
 	tier2,
 };
@@ -134,6 +134,127 @@ impl DB {
 	pub fn remember(&mut self, key: B3, judgment: Judgment) {
 		self.judgments.insert(key, judgment);
 		self.shelves_moved();
+	}
+
+	// ── the live-key GC ─────────────────────────────────────────
+
+	/// Every key anything on this box still reads a judgment under,
+	/// recomposed from the corpus as it stands. What is **not** in here is
+	/// a row nothing can ever ask for again: a caption for content that
+	/// left, a directory answer for a folder nobody walks, a pile that
+	/// scattered. Nothing pruned any of it before, so the table only ever
+	/// grew — for the life of the box (R7).
+	///
+	/// **Every namespace that writes into `judgments` must be named
+	/// here.** A missing one is not a leak, it is a *loss*: the GC would
+	/// drop rows that cost real tokens and answer for free forever after.
+	/// The five, and who reads each:
+	///
+	/// | namespace | the key | who reads it |
+	/// |---|---|---|
+	/// | the look, the read, the sound read | [`look::key_of`], [`look::standing_hashes`] | [`Self::look_of`], [`Self::look_candidates`] |
+	/// | the listen | [`hear::input_hash`] | [`Self::heard_of`] |
+	/// | the byte lease's cooling refusal | [`crate::pass::lease_key`] | `crate::pass::lease_pass` |
+	/// | tier 2's directory answer | the `tier2_keys` memo | [`Self::tier2_standing`] |
+	/// | a group's own judgment | every key a [`crate::judge::Judged`] row names, plus [`judge::input_hash`]/[`judge::standing_hashes`] over [`judge::canonical_input`] | [`Self::group_judgment`], `crate::pass::judge_pass` |
+	///
+	/// **Standing versions are the point, not an afterthought.** A key
+	/// under a `PREVIOUS_VERSIONS` entry is not stale — it is the answer
+	/// the standing rule exists to keep, borrowed for free until a fresh
+	/// one is paid for. So every namespace contributes its older
+	/// versions' keys too.
+	///
+	/// **The one thing it does not do is compose every group's input.**
+	/// [`judge::canonical_input`] is a subtree walk, a member table and a
+	/// blake3 over tens of kilobytes, and paying it per group per pass
+	/// would put back exactly the cost P3 took out. It is built only for
+	/// the groups the re-judgment rule says the standing answer no longer
+	/// covers — which in a settled corpus is almost none of them. For a
+	/// **covered** group the row it stands on is the one its
+	/// [`crate::judge::Judged`] memory names, which is retained by name a
+	/// few lines above, and the older-version keys of that same input are
+	/// dead by construction: had the group been re-judged since the bump,
+	/// its memory would name the fresh key instead.
+	fn live_judgment_keys(&self, blob_max: u64) -> HashSet<String> {
+		let mut live: HashSet<String> = HashSet::with_capacity(self.facts.len() * 2);
+		for (b3, f) in &self.facts {
+			live.insert(look::key_of(&f.kind, b3));
+			if f.kind != "audio" {
+				// The sound read has one version and no older one to stand
+				// on ([`look::SOUND_VERSION`]); every other kind may.
+				live.extend(look::standing_hashes(b3));
+			}
+			if hear::hears(&f.kind) {
+				live.insert(hear::input_hash(b3));
+			}
+			if f.kind == "text" {
+				live.insert(crate::pass::lease_key(b3, blob_max));
+			}
+		}
+		for (key, older) in self.tier2_keys.values() {
+			live.insert(key.clone());
+			live.extend(older.iter().cloned());
+		}
+		// Every key a re-judgment memory names — the description a person
+		// is looking at right now, and the refusal holding the next ask
+		// back beside it (C3). Rows for group ids that are not live are
+		// kept too, deliberately: `follow_regrouping` leaves a row whose
+		// pile merely scattered exactly where it is, "a person's words are
+		// not ours to tidy away on a guess", and the answer that row names
+		// is not ours either.
+		for then in self.judged.values() {
+			live.insert(then.key.clone());
+			if !then.refused_key.is_empty() {
+				live.insert(then.refused_key.clone());
+			}
+		}
+		for g in self.groups.values() {
+			let covered = self.judged.get(&g.id).is_some_and(|then| {
+				self
+					.judgments
+					.get(&then.key)
+					.is_some_and(|j| j.refused().is_none())
+					&& !judge::wants_rejudge(then, &judge::Marks::of(self, g))
+			});
+			if covered {
+				continue;
+			}
+			let parent = g
+				.parent
+				.as_deref()
+				.and_then(|p| self.groups.get(p))
+				.and_then(|p| self.group_judgment(p))
+				.map(|(j, _)| j);
+			let input = judge::canonical_input(self, g, parent);
+			live.insert(judge::input_hash(&input));
+			live.extend(judge::standing_hashes(&input));
+		}
+		live
+	}
+
+	/// Drops every cached judgment nothing can reach any more; answers how
+	/// many rows went. [`Self::live_judgment_keys`] is the whole of the
+	/// rule and carries the reasoning.
+	///
+	/// `blob_max` is the byte lease's current cap — half of its own cache
+	/// key, since a raised cap is a new question and the rows taken at the
+	/// old one are answers to a question nobody asks any more.
+	///
+	/// It runs at pass end, against maps the pass has already walked, and
+	/// it is a **pure retention**: nothing is rewritten, nothing is
+	/// re-keyed, and a row that survives means exactly what it meant. What
+	/// leaves is only ever re-derivable at the price it was first paid,
+	/// which is the cache's own promise read backwards.
+	pub fn gc_judgments(&mut self, blob_max: u64) -> usize {
+		let live = self.live_judgment_keys(blob_max);
+		let before = self.judgments.len();
+		self.judgments.retain(|key, _| live.contains(key));
+		let gone = before - self.judgments.len();
+		if gone > 0 {
+			// A tier-2 answer that left is a shelf that moved
+			self.shelves_moved();
+		}
+		gone
 	}
 
 	/// How many answers are borrowed from an older prompt version right

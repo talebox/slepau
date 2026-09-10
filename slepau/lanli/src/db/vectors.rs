@@ -127,6 +127,23 @@ impl DB {
 
 	pub fn vec_index(&self, model: &str) -> Option<&VecIndex> { self.vectors.get(model) }
 
+	/// Every model this box holds offsets for — the flat files that are
+	/// still addressed, and so the ones the pass's tidying must not unlink
+	/// (`crate::pass::forget_stale_sidecars`).
+	///
+	/// **An index with no offsets in it names nothing.** The row stays —
+	/// it remembers the model's dimension, which is what refuses a
+	/// mismatched sidecar if that model ever comes back — but the floats
+	/// it used to address left with the facts, and the file they sit in
+	/// is nobody's.
+	pub(crate) fn vector_models(&self) -> impl Iterator<Item = String> + '_ {
+		self
+			.vectors
+			.iter()
+			.filter(|(_, index)| !index.offsets.is_empty())
+			.map(|(model, _)| model.clone())
+	}
+
 	/// Drops what left with the facts: the offset and the stamp of a
 	/// vector for content the sweep no longer says anything about, and
 	/// the lease that read its head.
@@ -147,6 +164,29 @@ impl DB {
 			}
 			index.stamps.retain(|b3, _| facts.contains_key(b3));
 		}
+	}
+
+	/// Lands a compaction: one model's offsets, wholesale, for a sidecar
+	/// that has just been rewritten without the rows nothing pointed at
+	/// (`crate::pass::compact_sidecar`).
+	///
+	/// The stamps follow the offsets down. A row the old file could not
+	/// hand back does not reach the new one, and a stamp left behind for
+	/// it would say "the vector on disk is still true of this evidence"
+	/// about a vector that is no longer anywhere —
+	/// [`VecIndex::wants`] would catch it on the offset alone, but a mark
+	/// standing for nothing is a lie the next reader has to disprove.
+	///
+	/// **Called under the same write guard as the file's own rename**, so
+	/// no reader can map the new file and address it with the old file's
+	/// offsets: `crate::near::Vectors::open` takes the map and the
+	/// offsets together, and the two must be one generation.
+	pub(crate) fn set_offsets(&mut self, model: &str, offsets: BTreeMap<B3, u64>) {
+		let Some(index) = self.vectors.get_mut(model) else {
+			return;
+		};
+		index.stamps.retain(|b3, _| offsets.contains_key(b3));
+		index.offsets = Arc::new(offsets);
 	}
 
 	// ── the byte lease's answers ───────────────────────────────────────

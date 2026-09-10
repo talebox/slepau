@@ -1,4 +1,5 @@
 <script>
+	import { CHUNK } from "@stores/resources/chunk.ts"
 	import { slide } from "svelte/transition";
 	import { flip } from "svelte/animate";
 	import { navigate } from "routing";
@@ -14,7 +15,7 @@
 	const root = { id: "", props: { title: "Root" } };
 	let nodes = [],
 		parents = [root];
-	$: view$ = db.subscribeTo("views/graph" + (id ? "/" + id : ""), {
+	$: view$ = db.subscribeTo(CHUNK.view_graph(id || null), {
 		init: null,
 	});
 

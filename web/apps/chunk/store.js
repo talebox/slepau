@@ -7,6 +7,7 @@ import { applyDiff } from "@utils/utils"
 import { setStatus } from "@stores/status"
 import { report } from "@stores/chrome"
 import { SocketDB } from "@stores/socket"
+import { CHUNK } from "@stores/resources/chunk.ts"
 import { make_socket, in_app } from "@stores/bridge"
 import notifications from "@stores/notifications"
 import media from "@stores/media"
@@ -70,14 +71,14 @@ class ChunkDB extends SocketDB {
 					this.maybe_request_views()
 					// Every write is one more step back: an open history page
 					// (`chunks/<id>/history`) re-lists on the note's broadcast
-					this.maybe_request_update(`${m.resource}/history`)
+					this.maybe_request_update(CHUNK.history(parts[1]))
 				}
 			}
 		}
 
 		// Resource changes
 		if (m.resource && !m.value) {
-			if (m.resource === "chunks") {
+			if (m.resource === CHUNK.chunks) {
 				this.maybe_request_views()
 			}
 		}
@@ -137,7 +138,7 @@ export const receipts$ = writable([])
  * and the trash view has it.
  */
 const file_receipt = (ids) =>
-	db.send_promise({ resource: "views/trash" }).then(
+	db.send_promise({ resource: CHUNK.view_trash }).then(
 		([rows]) => receipts$.update((list) => receipts_add(list, receipt_of(ids, rows))),
 		() => receipts$.update((list) => receipts_add(list, receipt_of(ids, []))),
 	)
@@ -199,7 +200,7 @@ export const actions = {
 				const id = mint_id()
 				return setStatus(
 					report(
-						db.send_promise({ resource: `chunks/${id}/value`, value })
+						db.send_promise({ resource: CHUNK.value(id), value })
 					).then(
 						() => {
 							editing_id$.set(id)

@@ -1,4 +1,5 @@
 <script>
+	import { CHUNK } from "@stores/resources/chunk.ts"
 	import { at } from "../base";
 	import { slide, fade } from "svelte/transition";
 	import { flip } from "svelte/animate";
@@ -18,7 +19,7 @@
 	const root = { id: "", props: { title: "Root" } };
 	let nodes = undefined,
 		parents = [root];
-	$: view$ = db.subscribeTo("views/well" + (id ? "/" + id : ""), {
+	$: view$ = db.subscribeTo(CHUNK.view_well(id || null), {
 		init: null,
 	});
 

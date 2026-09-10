@@ -116,7 +116,9 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		lazy_static::initialize(&KP);
 	}
 
-	// Read cache
+	// The old `cache.json`, read once so the seal loop can seed its config
+	// row from it on the first boot after an upgrade (docs/ram.md, D5).
+	// Nothing writes it here any more.
 	let cache = Arc::new(RwLock::new(Cache::init(conf)));
 	// The spine (docs/persistence.md, step 2): redb is the truth once it
 	// exists; a savefile (or pool head, or legacy backup) imports into it
@@ -147,11 +149,11 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		conf,
 		app,
 		vec![backup],
-		Box::new(move || {
-			// No savefile on the way out: every accepted write was already
-			// committed durably. The seal loop cuts its free checkpoint and
-			// seals last.
-			cache.rlock().save(conf);
+		Box::new(|| {
+			// Nothing to do on the way out: every accepted write was already
+			// committed durably, the tick's mark is a spine config row
+			// (docs/ram.md, D5) and the seal loop cuts its free checkpoint
+			// and seals last.
 		}),
 	)
 	.await

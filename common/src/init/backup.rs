@@ -281,6 +281,18 @@ pub async fn spine_backup_service<S: crate::spine::Schema>(
 	let pool = super::pool();
 	publish_high_water(conf, pool, &dataset);
 
+	// **The tick's mark is a spine config row** (docs/ram.md, D5), not
+	// `cache.json`. A file, an atomic write and a `LockedAtomic<Cache>`
+	// threaded through every `serve.rs` — to persist one `u64` — beside a
+	// store that was already keeping this service's durable bookkeeping
+	// three feet away. `Cache` stays for the savefile services, which have
+	// no spine to put it in.
+	//
+	// `cache` is now read exactly once, and only on a box that has one:
+	// see [`K_LAST_BACKUP`].
+	let config = spine.clone();
+	let mut last_backup = backup_tick(&config, &cache);
+
 	let mut sealer = crate::spine::seal::Sealer::new(spine);
 	// See [`backup_service`]: the interval is a knob, asked every pass.
 	let mut last_scrub = get_secs();
@@ -289,10 +301,11 @@ pub async fn spine_backup_service<S: crate::spine::Schema>(
 
 	loop {
 		let now = get_secs();
-		let next_tick = cache.rlock().last_backup + BACKUP_EVERY_SECS;
+		let next_tick = last_backup + BACKUP_EVERY_SECS;
 
 		if now >= next_tick {
-			cache.wlock().last_backup = now;
+			last_backup = now;
+			note_backup(&config, now);
 			seal_at = Some(now);
 		}
 		// **A due fold schedules a seal** (docs/ram.md, S4), instead of
@@ -347,6 +360,39 @@ pub async fn spine_backup_service<S: crate::spine::Schema>(
 	}
 	// …and the last thing a node does is make the last thing it did durable.
 	seal_spine(conf, pool, &dataset, &mut sealer).await;
+}
+
+/// Where the 2-hourly tick keeps its mark, in the spine's config table.
+///
+/// **The migration is one read.** A box coming off an older build has a real
+/// `last_backup` in its `cache.json` and no row yet, so the first pass seeds
+/// the row from the `Cache` it was handed and never looks at it again. Losing
+/// the value entirely would cost one extra 2-hourly seal on the first boot
+/// after an upgrade, which is why this is a read and not a ceremony.
+const K_LAST_BACKUP: &str = "last_backup";
+
+/// Writes the tick's mark, durably, on its own transaction.
+///
+/// Best-effort on purpose: a box that cannot write this still has to keep
+/// sealing, and the cost of the loss is one extra seal after a restart.
+fn note_backup<S: crate::spine::Schema>(spine: &crate::spine::Spine<S>, secs: u64) {
+	if let Err(err) = spine.config_put(K_LAST_BACKUP, &secs) {
+		warn!("Couldn't note the backup tick: {err}");
+	}
+}
+
+/// Where this box's tick stands: the row, or the `cache.json` it is
+/// upgrading from — seeded into the row on the way past, so the file is
+/// never read again.
+fn backup_tick<S: crate::spine::Schema>(
+	spine: &crate::spine::Spine<S>,
+	cache: &LockedAtomic<Cache>,
+) -> u64 {
+	spine.config_get(K_LAST_BACKUP).unwrap_or_else(|| {
+		let secs = cache.rlock().last_backup;
+		note_backup(spine, secs);
+		secs
+	})
 }
 
 /// Where the last run left off, before anyone can ask.
@@ -852,6 +898,8 @@ fn prune_backups(folder: &Path) {
 
 #[cfg(test)]
 mod tests {
+	use std::sync::{Arc, RwLock};
+
 	use super::*;
 	use crate::test_env::TmpDir;
 
@@ -877,6 +925,44 @@ mod tests {
 			scrub_every(),
 			SECS_IN_DAY,
 			"and the pool is read back daily"
+		);
+	}
+
+	/// **The 2-hourly tick's mark moved to the spine** (docs/ram.md, D5),
+	/// and a box upgrading brings its old one along: the row is seeded from
+	/// `cache.json` exactly once, and after that the file says nothing.
+	///
+	/// The direction matters more than the value. A stale file that could
+	/// still pull the tick backwards would cost a box a seal it had already
+	/// done, every time it restarted.
+	#[test]
+	fn the_backup_tick_migrates_out_of_cache_json_once() {
+		let dir = tmp_dir("last_backup_row");
+		let spine =
+			crate::spine::Spine::<crate::spine::toy::Toy>::open(&dir.join("toy.redb"))
+				.expect("a spine");
+		assert_eq!(spine.config_get::<u64>(K_LAST_BACKUP), None, "a fresh box");
+
+		let upgrading = Arc::new(RwLock::new(Cache {
+			last_backup: 1_700_000_000,
+		}));
+		assert_eq!(
+			backup_tick(&spine, &upgrading),
+			1_700_000_000,
+			"the upgrade brings its tick along instead of sealing again at boot"
+		);
+		assert_eq!(
+			spine.config_get::<u64>(K_LAST_BACKUP),
+			Some(1_700_000_000),
+			"…and it is in the row now"
+		);
+
+		note_backup(&spine, 1_700_007_200);
+		let stale = Arc::new(RwLock::new(Cache { last_backup: 1 }));
+		assert_eq!(
+			backup_tick(&spine, &stale),
+			1_700_007_200,
+			"the row is the truth; a file left behind can't pull the tick back"
 		);
 	}
 

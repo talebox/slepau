@@ -6,7 +6,10 @@
 //! rides the savefile; what *does* ride is keyed by group id, which is
 //! why a re-key has to be migrated rather than forgotten.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+	collections::{BTreeMap, BTreeSet},
+	sync::{Arc, MutexGuard},
+};
 
 use smuni::judgment::Judgment;
 
@@ -281,16 +284,156 @@ impl DB {
 	/// memoizing off this is concerned, and over-invalidating is the only
 	/// honest side to be wrong on.
 	///
-	/// The verdicts themselves are still derived per call in
-	/// `crate::resolve` — 300k member clones a call, three times a
-	/// `/marks` — because the derivation and its memo have to live
-	/// together, and that move is phase 4's. This is the half that must
-	/// live here: the write paths, and what they promise.
+	/// [`Self::shelved`] is what stands on it, and it lives here beside
+	/// these hooks for exactly that reason: a memo and the writes that
+	/// invalidate it cannot live in different files and stay honest.
 	pub fn shelves_mark(&self) -> u64 { self.shelves_mark }
 
 	/// Bumps [`Self::shelves_mark`]. Private on purpose: a hook belongs
 	/// beside the write it stands for, never in a caller's hands.
 	pub(super) fn shelves_moved(&mut self) { self.shelves_mark += 1; }
+
+	// ── the shelves ───────────────────────────────────────────────────
+
+	/// Every content the librarian put somewhere other than the default
+	/// shelf, and how sure it is: a `system` place covers its whole
+	/// subtree at the place's own confidence — the unit a person
+	/// recognizes is the place, not the file, so the cover is that one
+	/// statement and not a guess that weakens on the way down — and a
+	/// `tuck` covers the pile that was tucked, parts included.
+	///
+	/// A person's own word wins over all of it, at 1.0: telling the box a
+	/// pile is `keep` takes it off the tucked shelf outright
+	/// (`docs/lanli.md`, "Memory — the floor nothing falls through").
+	///
+	/// **Derived once per stamp.** One `/marks` asks three shelf
+	/// questions and a view sends one per shelf clause; each used to walk
+	/// every group again, clone every shelved member again, and pay a
+	/// canonical listing and a hash again for every dir standing on an
+	/// older prompt. [`Self::shelves_mark`] names every write a verdict
+	/// rests on, so the answer stands until one of them moves — and it
+	/// marks on the *ask* for a write handle, which leaves this wrong
+	/// only in the direction of deriving once more.
+	///
+	/// The rows come back behind an `Arc`: a reader carries a refcount
+	/// out, not a copy of the map. Two readers on a cold memo both derive
+	/// and both store — nothing can write the DB while either holds the
+	/// read guard, so what they store is the stamp they derived under.
+	pub(crate) fn shelved(&self) -> Arc<BTreeMap<B3, (Shelf, f32)>> {
+		let mark = self.shelves_mark;
+		if let Some(rows) = self.shelved_memo().rows(mark) {
+			return rows;
+		}
+		let rows = Arc::new(self.derive_shelved());
+		self.shelved_memo().fill(mark, &rows);
+		rows
+	}
+
+	/// The memo's own guard, recovered rather than believed — the same
+	/// reasoning as the DB's ([`crate::db::read_db`]), and cheaper here:
+	/// a poisoned memo is a derivation that panicked, and this one
+	/// derives from nothing but tables that are still there.
+	fn shelved_memo(&self) -> MutexGuard<'_, ShelvedMemo> {
+		self.shelved.lock().unwrap_or_else(|p| p.into_inner())
+	}
+
+	/// [`Self::shelved`]'s walk — the shelf policy itself, in one place.
+	fn derive_shelved(&self) -> BTreeMap<B3, (Shelf, f32)> {
+		let left = self.left_places();
+		let mut out: BTreeMap<B3, (Shelf, f32)> = BTreeMap::new();
+		let sure = |j: &Judgment| (j.confidence().unwrap_or(0.0) as f32).clamp(0.0, 1.0);
+		// A place's own confidence, once per place: a directory judgment
+		// standing on the old prompt costs a canonical listing and a hash
+		// to look up, and one system tree may cover a thousand groups
+		let mut places: BTreeMap<&str, f32> = BTreeMap::new();
+		for (id, g) in self.groups() {
+			if let Some(place) = left.place_of(id) {
+				// The place that said it is the one whose confidence this is
+				let score = *places.entry(place).or_insert_with(|| {
+					self
+						.groups()
+						.get(place)
+						.and_then(|p| self.group_judgment(p))
+						.map_or(0.0, |(j, _)| sure(j))
+				});
+				for b3 in &g.members {
+					out.insert(b3.clone(), (Shelf::System, score));
+				}
+				continue;
+			}
+			let Some((j, _)) = self.group_judgment(g) else {
+				continue;
+			};
+			if j.shelf() == Some(Shelf::Tuck) {
+				for b3 in &g.members {
+					out.insert(b3.clone(), (Shelf::Tuck, sure(j)));
+				}
+				continue;
+			}
+			let parts = j.parts();
+			if parts.iter().any(|p| p.shelf == Shelf::Tuck) {
+				let by_name = crate::pass::names_of(self, g);
+				for part in parts.iter().filter(|p| p.shelf == Shelf::Tuck) {
+					for b3 in part.names.iter().filter_map(|n| by_name.get(n)).flatten() {
+						out.insert(b3.clone(), (Shelf::Tuck, sure(j)));
+					}
+				}
+			}
+		}
+		// Newest word last, so the newest word wins
+		let mut said: Vec<&crate::told::Told> = self.told().values().collect();
+		said.sort_by_key(|t| (t.when, t.id.clone()));
+		for t in said {
+			let Some(on) = t.shelf.as_deref().and_then(Shelf::parse) else {
+				continue;
+			};
+			for b3 in self.told_b3s(t) {
+				if on == Shelf::Keep {
+					out.remove(&b3);
+				} else {
+					out.insert(b3, (on, crate::resolve::TOLD_SCORE));
+				}
+			}
+		}
+		out
+	}
+}
+
+/// [`DB::shelved`]'s memo: the rows, and the stamp they were derived
+/// under. Empty until the first ask, stale the moment
+/// [`DB::shelves_mark`] moves past `at`.
+#[derive(Default, Debug)]
+pub(super) struct ShelvedMemo {
+	at: Option<u64>,
+	rows: Arc<BTreeMap<B3, (Shelf, f32)>>,
+	/// How many times the derivation actually ran. "Three shelf questions
+	/// cost one walk" is a promise with no other way to check it, so the
+	/// meter lives where the write-lock meters do — under `cfg(test)`
+	/// (see [`DB::rebuilds`]).
+	#[cfg(test)]
+	derives: u64,
+}
+
+impl ShelvedMemo {
+	/// The rows, when they were derived under `mark` and not before it.
+	fn rows(&self, mark: u64) -> Option<Arc<BTreeMap<B3, (Shelf, f32)>>> {
+		(self.at == Some(mark)).then(|| self.rows.clone())
+	}
+
+	fn fill(&mut self, mark: u64, rows: &Arc<BTreeMap<B3, (Shelf, f32)>>) {
+		self.at = Some(mark);
+		self.rows = rows.clone();
+		#[cfg(test)]
+		{
+			self.derives += 1;
+		}
+	}
+}
+
+#[cfg(test)]
+impl DB {
+	/// Shelf derivations so far — the memo's meter (see [`ShelvedMemo`]).
+	pub(crate) fn shelved_derives(&self) -> u64 { self.shelved_memo().derives }
 }
 
 /// Is this walked path the household's own tree (never judged, never

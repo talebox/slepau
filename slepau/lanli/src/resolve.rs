@@ -33,11 +33,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use smuni::judgment::Judgment;
 
 use crate::{
-	db::{B3, Card, DB},
-	judge::{Placard, Shelf},
+	db::{B3, DB},
+	judge::Shelf,
 	near::{Near, Vectors, anchor_of},
 	search, tier2,
 };
@@ -386,6 +385,10 @@ impl DB {
 	/// both halves are cut at the same floor, the three shelves partition
 	/// the corpus at every detent: loosening moves a record from `keep`
 	/// into `tuck`, never into neither.
+	///
+	/// The shelves themselves come off [`DB::shelved`], which derives them
+	/// once per stamp: three of these questions in one `/marks` are one
+	/// walk of the groups, not three.
 	pub(crate) fn shelf_scored(&self, shelf: &str, floor: f32) -> BTreeMap<B3, f32> {
 		let Some(asked) = Shelf::parse(shelf) else {
 			return BTreeMap::new();
@@ -399,80 +402,10 @@ impl DB {
 				.collect();
 		}
 		shelved
-			.into_iter()
+			.iter()
 			.filter(|(_, (on, score))| *on == asked && *score >= floor)
-			.map(|(b3, (_, score))| (b3, score))
+			.map(|(b3, (_, score))| (b3.clone(), *score))
 			.collect()
-	}
-
-	/// Every content the librarian put somewhere other than the default
-	/// shelf, and how sure it is: a `system` place covers its whole subtree
-	/// at the place's own confidence — the unit a person recognizes is the
-	/// place, not the file, so the cover is that one statement and not a
-	/// guess that weakens on the way down — and a `tuck` covers the pile
-	/// that was tucked, parts included.
-	///
-	/// A person's own word wins over all of it, at 1.0: telling the box a
-	/// pile is `keep` takes it off the tucked shelf outright
-	/// (`docs/lanli.md`, "Memory — the floor nothing falls through").
-	fn shelved(&self) -> BTreeMap<B3, (Shelf, f32)> {
-		let left = self.left_places();
-		let mut out: BTreeMap<B3, (Shelf, f32)> = BTreeMap::new();
-		let sure = |j: &Judgment| (j.confidence().unwrap_or(0.0) as f32).clamp(0.0, 1.0);
-		// A place's own confidence, once per place: a directory judgment
-		// standing on the old prompt costs a canonical listing and a hash
-		// to look up, and one system tree may cover a thousand groups
-		let mut places: BTreeMap<&str, f32> = BTreeMap::new();
-		for (id, g) in self.groups() {
-			if let Some(place) = left.place_of(id) {
-				// The place that said it is the one whose confidence this is
-				let score = *places.entry(place).or_insert_with(|| {
-					self
-						.groups()
-						.get(place)
-						.and_then(|p| self.group_judgment(p))
-						.map_or(0.0, |(j, _)| sure(j))
-				});
-				for b3 in &g.members {
-					out.insert(b3.clone(), (Shelf::System, score));
-				}
-				continue;
-			}
-			let Some((j, _)) = self.group_judgment(g) else {
-				continue;
-			};
-			if j.shelf() == Some(Shelf::Tuck) {
-				for b3 in &g.members {
-					out.insert(b3.clone(), (Shelf::Tuck, sure(j)));
-				}
-				continue;
-			}
-			let parts = j.parts();
-			if parts.iter().any(|p| p.shelf == Shelf::Tuck) {
-				let by_name = crate::pass::names_of(self, g);
-				for part in parts.iter().filter(|p| p.shelf == Shelf::Tuck) {
-					for b3 in part.names.iter().filter_map(|n| by_name.get(n)).flatten() {
-						out.insert(b3.clone(), (Shelf::Tuck, sure(j)));
-					}
-				}
-			}
-		}
-		// Newest word last, so the newest word wins
-		let mut said: Vec<&crate::told::Told> = self.told().values().collect();
-		said.sort_by_key(|t| (t.when, t.id.clone()));
-		for t in said {
-			let Some(on) = t.shelf.as_deref().and_then(Shelf::parse) else {
-				continue;
-			};
-			for b3 in self.told_b3s(t) {
-				if on == Shelf::Keep {
-					out.remove(&b3);
-				} else {
-					out.insert(b3, (on, TOLD_SCORE));
-				}
-			}
-		}
-		out
 	}
 
 	/// Every hash the told rows naming `name` under `field` cover —
@@ -495,8 +428,10 @@ impl DB {
 	/// What one told row covers right now, household-wide: its own hashes,
 	/// or — for a group-targeted correction — the group's live members, so
 	/// a pile that grows after the word still carries it. The scoped
-	/// version a door hands back is [`DB::told_members`].
-	fn told_b3s(&self, t: &crate::told::Told) -> BTreeSet<B3> {
+	/// version a door hands back is [`DB::told_members`]. `pub(crate)`:
+	/// the shelf walk ([`DB::shelved`]) reads a person's word by the same
+	/// rule, and there is only one rule.
+	pub(crate) fn told_b3s(&self, t: &crate::told::Told) -> BTreeSet<B3> {
 		if !t.b3s.is_empty() {
 			return t.b3s.iter().cloned().collect();
 		}
@@ -695,6 +630,8 @@ impl DB {
 #[cfg(test)]
 mod tests {
 	use std::collections::BTreeMap;
+
+	use smuni::judgment::Judgment;
 
 	use super::*;
 	use crate::{db::Facts, told::Said};
@@ -1722,6 +1659,49 @@ mod tests {
 		assert!(
 			ask("tuck").contains(&"id_tu1".to_string()),
 			"its pile stands"
+		);
+	}
+
+	/// **The shelves are derived once per stamp.** Every shelf question
+	/// used to re-walk every group, clone every shelved member and pay a
+	/// canonical listing and a hash per dir standing on an older prompt —
+	/// three times in one `/marks`, once more per shelf clause a view
+	/// sends. What keeps the memo honest is `shelves_mark`, so the other
+	/// half of this test is that a person's word still moves the answer
+	/// the instant it lands.
+	#[test]
+	fn three_shelf_questions_are_one_walk_and_a_word_still_moves_them() {
+		let mut db = shelved_box();
+		let ask = |db: &DB| {
+			for shelf in ["keep", "tuck", "system"] {
+				db.shelf_scored(shelf, WIDEST);
+			}
+		};
+		assert_eq!(db.shelved_derives(), 0, "nothing derives until it is asked");
+		ask(&db);
+		assert_eq!(db.shelved_derives(), 1, "one request, one walk");
+		ask(&db);
+		assert_eq!(db.shelved_derives(), 1, "and the next request, none at all");
+
+		let tucked = "tu0".repeat(32)[..64].to_string();
+		assert!(db.shelf_scored("tuck", WIDEST).contains_key(&tucked));
+		db.correct(
+			"anna",
+			&[tucked.clone()],
+			None,
+			"Keep these where they are.",
+			Said {
+				shelf: Some("keep"),
+				..Default::default()
+			},
+			9,
+		)
+		.unwrap();
+		ask(&db);
+		assert_eq!(db.shelved_derives(), 2, "a word said is a shelf moved");
+		assert!(
+			!db.shelf_scored("tuck", WIDEST).contains_key(&tucked),
+			"…and the answer moved with it"
 		);
 	}
 

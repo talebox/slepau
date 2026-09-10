@@ -29,7 +29,7 @@
 //! id — the same shape `/search`'s existing precedent hands the web, so
 //! the caller plugs the answer straight into the door it already has.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -518,19 +518,9 @@ impl DB {
 		if tokens.is_empty() {
 			return BTreeMap::new();
 		}
-		let groups = self.groups();
-		let mut told: HashMap<&B3, Vec<&str>> = HashMap::new();
-		for t in self.told().values() {
-			if !t.b3s.is_empty() {
-				for b3 in &t.b3s {
-					told.entry(b3).or_default().push(&t.text);
-				}
-			} else if let Some(g) = t.group.as_deref().and_then(|g| groups.get(g)) {
-				for b3 in &g.members {
-					told.entry(b3).or_default().push(&t.text);
-				}
-			}
-		}
+		// One inversion of the told table for the clause, the same one
+		// `/search` reads — never one lookup per record
+		let told = self.told_texts();
 		self
 			.facts_iter()
 			.filter(|(b3, f)| {

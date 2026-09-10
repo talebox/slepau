@@ -1016,27 +1016,51 @@ sigma, CJK, an empty needle).
 **The honest read: the premise was half right.** The allocation churn was
 real and is gone; the CPU win is 10–30 %, not an order of magnitude.
 
-### P12's guard-drop is OPEN, and the numbers point against this document's own instinct
+### P12's guard-drop did not land, and the refusal is measured
 
-P12's *streaming* half landed (`stale_recipes` composes, marks, and drops
+P12's *streaming* half landed (`stale_recipes` composes, marks and drops
 each non-stale text as it goes), which removes the 300–450 MB spike
-outright. **"Compose and hash outside the guard" did not land**, because
-the recipe's fields *are* the corpus's text: a snapshot that outlives the
-guard is the same hundreds of megabytes the finding indicts.
+outright. **"Compose and hash outside the guard" did not land**, and the
+reason is both structural and numeric:
 
-The enabler is `facts: Arc<BTreeMap<B3, Facts>>`. It was prototyped and
-reverted on the reasoning that `Arc::make_mut` would cost more than it
-saves — but the committed measurement says:
+- **Structural.** `facts` behind an `Arc` does not free the guard.
+  `stale_recipes` also reads `groups`, `labels`, `events`, `rule_labels`,
+  `told_index` and `vectors`; a *consistent* snapshot needs all seven.
+  Landing the sketch means Arc-ing six more fields across four db modules
+  — and two of them (`facts` via `adopt_looks`, `told_index` via the told
+  writes) are mutated **in place on the hot path**, so both would take a
+  copy there.
+- **Numeric** (release, F = 60k): the hold is **58 ms of READ guard**,
+  once per pass, and passes are minutes apart — doors keep answering
+  through a read guard; only a writer waits. One contended
+  `Arc::make_mut` is **36 ms**, 63 % of what it saves, and `adopt_looks`
+  runs every pass. For scale, `absorb_sweep` holds the **write** guard
+  longer than 58 ms on every sweep.
 
-- `embed_pass` read-guard hold: **358 ms**
-- one `facts` clone through `make_mut`: **42 ms**
+**This is a measured no, and it stands.** The honest alternative, if it
+is ever revisited, is chunked reads under repeated guards — which needs
+an owned b3→facts snapshot per chunk and is a design change, not a
+cleanup.
 
-which points the *other* way: dropping a 358 ms read guard for a 42 ms
-write-guard copy per row-landing sweep looks like a good trade, not a bad
-one. **This is an open question, not a settled refusal.** Whoever picks it
-up should re-measure both halves on one machine before deciding; the
-alternative direction is chunked reads under repeated guards, which needs
-an owned b3→facts snapshot per chunk and is a design change.
+*(An earlier draft of this table read the debug-build pair 358 ms / 42 ms
+as pointing the other way. The release numbers above and the structural
+argument settle it; the debug figures were measuring a different build
+and only one of the seven fields.)*
+
+### An open crash window in the compaction
+
+Not in the original findings, and **flagged rather than built**: between
+`compact_sidecar`'s rename and the caller's `save_db`, the on-disk
+savefile still holds the OLD offsets, which now address the NEW, shorter
+file. Offsets past its end re-embed correctly; **offsets that still land
+inside it name the wrong row.**
+
+Mitigated as far as the ratified sketch allows — the compaction is the
+last thing a pass does and forces the save by reporting `moved` — but not
+closed. Closing it needs one of two things nobody ratified: a `reach`
+generation on `VecIndex` (a sidecar *shorter* than the saved reach is
+"not our file" ⇒ drop the offsets and re-embed; append-only makes a
+longer one always safe), or clear-offsets → save → rename → save.
 
 ## Ledger — what landed, what did not, and what is new
 
@@ -1048,7 +1072,7 @@ rulings at their proposed defaults.
 
 **Landed partly, deliberately, with the reason recorded:**
 
-- **P12** — streaming yes, guard-drop open (above).
+- **P12** — streaming yes; the guard-drop is a measured refusal (above).
 - **C5** — landed in two halves: `READ_VERSION` was split out and the
   omission documented first, then the read path was actually keyed by it.
   The first half alone did not fix the finding, because `look_of` read a
@@ -1094,3 +1118,25 @@ rulings at their proposed defaults.
 **Rulings taken beyond the six:** a per-input failure counter above the
 status table (R1–R3 + N5), and Ruling 3 applied everywhere a told is read
 back rather than at one door.
+
+**Three things a later pass should know:**
+
+- **The GC's namespace coupling is the sharp edge.** Any new namespace
+  that writes into `judgments` must be added to `DB::live_judgment_keys`
+  in the same commit. A namespace it cannot name is a namespace it
+  **deletes** — silently, at the price those rows cost in tokens. The doc
+  comment carries a table; keep the table.
+- **C5's re-key has a one-off spend.** Every text head with a cached read
+  is re-read once under `READ_VERSION`, at the small model's price —
+  budgeted, standing-first, and the caption stays on screen throughout. A
+  test asserts exactly that rather than hiding it. A copy-forward on a
+  standing look hit would avoid it but would change the look's
+  version-bump policy in general, so it was not taken unilaterally.
+- **A pre-existing flake, now likelier.**
+  `a_stumble_with_an_answer_after_it_is_forgotten` drives the
+  process-global `STUMBLES` ledger with synthetic `now` values, and
+  `stumbled`'s TTL retain is relative to whatever `now` it is handed — so
+  a test calling `stumbled` with the real clock at the wrong moment wipes
+  its counter. The 5xx tests already did this; N5's two add more callers.
+  Never observed to fail across ~15 full runs. Fixing it means changing
+  an existing test's inputs.

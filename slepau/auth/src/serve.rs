@@ -21,7 +21,7 @@ use common::{
 	http::static_routes,
 	init::backup::spine_backup_service,
 	node::Slepau,
-	utils::{LockRecover, rate_limit},
+	utils::{LockRecover, LockedAtomic, rate_limit},
 };
 use hyper::StatusCode;
 use tokio::sync::watch;
@@ -44,75 +44,20 @@ pub const GREETING: &str = "\
 /// auth's slice of the environment: `AUTH_DB_PATH`, else `DB_PATH`, …
 pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 
-pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
-	let conf = conf();
-	common::sonnerie::init();
-
-	{
-		// Check that keys exist. Minting needs K_SECRET, verifying needs
-		// K_PUBLIC; the old symmetric K_PRIVATE isn't in the token path anymore.
-		lazy_static::initialize(&KP);
-	}
-
-	// Read cache
-	let cache = Arc::new(RwLock::new(Cache::init(conf)));
-	// The spine (docs/persistence.md, step 1): redb is the truth once it
-	// exists; a savefile (or pool head, or legacy backup) imports into it
-	// exactly once. Every mutation is committed durably at ack time — the
-	// 2-hour crash window is gone.
-	let db = Arc::new(RwLock::new(db::spine::boot(conf)));
-
-	// The placement doc beside the pool, and the root key that can sign the
-	// next one. Always present, even on a box that has never joined a
-	// federation: `Ceremony::view` explains itself, so the admin screens get
-	// a reason instead of a 404.
-	//
-	// The wire is taken from the node, not built here. In the one binary
-	// `talebox::serve` installs the plane before any service is built, so this
-	// is the very handle its transport drains: a signed doc reaches the peers
-	// on the click that signs it, and a flip stops demanding `--dead` for a
-	// peer that is plainly up. In the standalone `auth` binary there is no
-	// plane, so this is the default inert handle and `wired()` stays false —
-	// which is the honest answer for a box with no peers.
-	let ceremony = Arc::new(Ceremony::open().with_wire(common::node::wire()));
-
-	// **The box's own choices** (docs/auth_super.md, §9), in the one order
-	// they can be done in: bring them back from the pool if this box was
-	// restored and the disk has none, carry an upgrading box's `max_age` and
-	// household claims out of the spine's config rows into the one store,
-	// then read auth's own two into the fields the mint path uses.
-	//
-	// Before anything serves, because every other service on this box is
-	// already reading `knobs.json` off the disk — and because a login that
-	// landed between the restore and the read would mint against the wrong
-	// household defaults.
-	{
-		crate::knobs::materialize(common::init::pool(), &ceremony.me().unwrap_or_default());
-		let mut db = db.wlock();
-		db.lift_settings();
-		db.read_settings();
-	}
-
-	// Fold the revocation watermarks the DB knows about into `revoked.json`,
-	// max per user, so a box that lost (or restored an older) file agrees
-	// with itself again. A fold, never a replace: on a box that isn't auth's
-	// pen the same file holds the marks gossip carried in, which this DB
-	// learns of only when the head lands — replacing it at boot un-revoked
-	// them until the pen signed a newer watermark (AUTH-2).
-	crate::revoke::merge(db.rlock().revocations());
-	// And the device registry, for the same reason: a box that restored an
-	// older `devices.json` would otherwise call the family's own phones
-	// strangers until each of them logged in again. The push registry is
-	// the same walk of the same records, so it is republished in the same
-	// breath — a stale one wakes phones that no longer exist and misses the
-	// ones that do.
-	crate::device::publish(db.rlock().devices());
-	crate::push::publish(db.rlock().registrations());
-
-	// Mint-requests off pockets land here — where this box holds auth's pen,
-	// they come back as sessions sealed to the asking device (D7).
-	crate::refresh::register(db.clone());
-
+/// auth's routes, with no listener behind them.
+///
+/// Split out of [`build`] so the layer stack that actually serves — the
+/// role ladder (super, admin, member, public), the two limiter tiers,
+/// `authenticate` under all of it — is the one a test drives. A second
+/// router written for the tests would agree with this one right up until
+/// it didn't, and on this service what it would disagree about is which
+/// door a stranger may open.
+///
+/// The two arguments are every boot-time singleton auth's doors read. The
+/// cache and the shutdown receiver [`build`] also holds are the seal lane's
+/// and the exit's — auth has no socket, so no handler ever asked for
+/// either, and they used to ride the router as layers nobody read.
+pub fn router(db: LockedAtomic<db::DBAuth>, ceremony: Arc<Ceremony>) -> Router {
 	// let security_limit = |n, secs| {
 	// 	ServiceBuilder::new()
 	// 		.layer(HandleErrorLayer::new(|_| async { StatusCode::TOO_MANY_REQUESTS }))
@@ -140,8 +85,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 			.unwrap(),
 	);
 
-	// Build router
-	let app = Router::new()
+	Router::new()
 		// **The box's own doors.** Everything here is a machine, a key or a
 		// box-wide default — the half of the ladder a shell on this hardware
 		// would open anyway (docs/auth_super.md, "The rule").
@@ -258,15 +202,85 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 					StatusCode::SERVICE_UNAVAILABLE
 				}))
 				.concurrency_limit(100)
-				.layer(Extension(db.clone()))
-				.layer(Extension(ceremony))
-				.layer(Extension(cache.clone()))
-				.layer(Extension(shutdown_rx.clone())), // .layer(Extension(resource_tx.clone())),
-		);
+				.layer(Extension(db))
+				.layer(Extension(ceremony)),
+		)
 	// If we're local, then allow cors
 	// if URL.domain().and_then(|v| Some(v == "localhost")) == Some(true) {
 	// }
 	// app = app.layer(CorsLayer::permissive());
+}
+
+pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
+	let conf = conf();
+	common::sonnerie::init();
+
+	{
+		// Check that keys exist. Minting needs K_SECRET, verifying needs
+		// K_PUBLIC; the old symmetric K_PRIVATE isn't in the token path anymore.
+		lazy_static::initialize(&KP);
+	}
+
+	// Read cache
+	let cache = Arc::new(RwLock::new(Cache::init(conf)));
+	// The spine (docs/persistence.md, step 1): redb is the truth once it
+	// exists; a savefile (or pool head, or legacy backup) imports into it
+	// exactly once. Every mutation is committed durably at ack time — the
+	// 2-hour crash window is gone.
+	let db = Arc::new(RwLock::new(db::spine::boot(conf)));
+
+	// The placement doc beside the pool, and the root key that can sign the
+	// next one. Always present, even on a box that has never joined a
+	// federation: `Ceremony::view` explains itself, so the admin screens get
+	// a reason instead of a 404.
+	//
+	// The wire is taken from the node, not built here. In the one binary
+	// `talebox::serve` installs the plane before any service is built, so this
+	// is the very handle its transport drains: a signed doc reaches the peers
+	// on the click that signs it, and a flip stops demanding `--dead` for a
+	// peer that is plainly up. In the standalone `auth` binary there is no
+	// plane, so this is the default inert handle and `wired()` stays false —
+	// which is the honest answer for a box with no peers.
+	let ceremony = Arc::new(Ceremony::open().with_wire(common::node::wire()));
+
+	// **The box's own choices** (docs/auth_super.md, §9), in the one order
+	// they can be done in: bring them back from the pool if this box was
+	// restored and the disk has none, carry an upgrading box's `max_age` and
+	// household claims out of the spine's config rows into the one store,
+	// then read auth's own two into the fields the mint path uses.
+	//
+	// Before anything serves, because every other service on this box is
+	// already reading `knobs.json` off the disk — and because a login that
+	// landed between the restore and the read would mint against the wrong
+	// household defaults.
+	{
+		crate::knobs::materialize(common::init::pool(), &ceremony.me().unwrap_or_default());
+		let mut db = db.wlock();
+		db.lift_settings();
+		db.read_settings();
+	}
+
+	// Fold the revocation watermarks the DB knows about into `revoked.json`,
+	// max per user, so a box that lost (or restored an older) file agrees
+	// with itself again. A fold, never a replace: on a box that isn't auth's
+	// pen the same file holds the marks gossip carried in, which this DB
+	// learns of only when the head lands — replacing it at boot un-revoked
+	// them until the pen signed a newer watermark (AUTH-2).
+	crate::revoke::merge(db.rlock().revocations());
+	// And the device registry, for the same reason: a box that restored an
+	// older `devices.json` would otherwise call the family's own phones
+	// strangers until each of them logged in again. The push registry is
+	// the same walk of the same records, so it is republished in the same
+	// breath — a stale one wakes phones that no longer exist and misses the
+	// ones that do.
+	crate::device::publish(db.rlock().devices());
+	crate::push::publish(db.rlock().registrations());
+
+	// Mint-requests off pockets land here — where this box holds auth's pen,
+	// they come back as sessions sealed to the asking device (D7).
+	crate::refresh::register(db.clone());
+
+	let app = router(db.clone(), ceremony);
 
 	// The seal lane: checkpoint + ops-since into the pool, debounced on
 	// `notify_saved`. No plaintext dumps — the spine is write-through, so
@@ -276,7 +290,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		conf,
 		cache.clone(),
 		spine,
-		shutdown_rx.clone(),
+		shutdown_rx,
 	));
 
 	Slepau::bind(
@@ -291,4 +305,191 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		}),
 	)
 	.await
+}
+
+#[cfg(test)]
+mod tests {
+	//! The role ladder, against the router that actually serves.
+	//!
+	//! `flow::only_supers` and its two siblings decide nothing on their own:
+	//! what they gate is whichever routes were merged *inside* them, and
+	//! that mounting is the one thing a second router written for the tests
+	//! is free to disagree about. So these drive [`router`] — the very
+	//! function [`build`] calls — and knock on every door with each rung of
+	//! caller in turn.
+	//!
+	//! Every probe carries an empty body, so a door the caller may open dies
+	//! at its own extractor (400) or answers its own refusal (`NotFound`,
+	//! a ceremony's sentence). None of them mutate: the names are ones the
+	//! fixture doesn't have.
+
+	use axum::{body::Body, response::Response};
+	use tower::ServiceExt;
+
+	use super::*;
+	use crate::{
+		ends::fed::tests::{build as request, household, login_as},
+		user::Role,
+	};
+
+	/// The least standing that opens a door.
+	#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+	enum Rung {
+		Public,
+		Member,
+		Admin,
+		Keeper,
+	}
+
+	/// Every door auth mounts, and the rung it is mounted on.
+	///
+	/// Note `/fed/joins/{id}`: public to read (a joining box asking whether
+	/// its booking is still there, with no account to ask it with) and the
+	/// keeper's to delete. One path, two rungs — exactly the kind of thing a
+	/// test router copies wrong.
+	fn doors() -> Vec<(Rung, &'static str, &'static str)> {
+		vec![
+			// **The box's own doors** — machines, keys, placement.
+			(Rung::Keeper, "POST", "/users/ghost/reclaim"),
+			(Rung::Keeper, "GET", "/settings"),
+			(Rung::Keeper, "PUT", "/settings"),
+			(Rung::Keeper, "GET", "/fed/invites"),
+			(Rung::Keeper, "POST", "/fed/invites"),
+			(Rung::Keeper, "DELETE", "/fed/invites/babab-babab"),
+			(Rung::Keeper, "GET", "/fed/joins"),
+			(Rung::Keeper, "DELETE", "/fed/joins/babab-babab"),
+			(Rung::Keeper, "POST", "/fed/joins/babab-babab/approve"),
+			(Rung::Keeper, "POST", "/fed/flip"),
+			(Rung::Keeper, "POST", "/fed/root/handover"),
+			(Rung::Keeper, "PUT", "/fed/nodes/lusab/pins"),
+			// **The roster's doors** — who is in the house.
+			(Rung::Admin, "GET", "/users"),
+			(Rung::Admin, "POST", "/users"),
+			(Rung::Admin, "PATCH", "/users/ghost"),
+			(Rung::Admin, "DELETE", "/users/ghost"),
+			(Rung::Admin, "POST", "/users/ghost/revoke"),
+			(Rung::Admin, "POST", "/services"),
+			(Rung::Admin, "GET", "/invites"),
+			(Rung::Admin, "POST", "/invites"),
+			(Rung::Admin, "DELETE", "/invites/babab-babab"),
+			(Rung::Admin, "GET", "/desk"),
+			// The doc in force is every member's.
+			(Rung::Member, "GET", "/fed"),
+			// The doors a stranger has to reach: they are how you stop being
+			// one.
+			(Rung::Public, "POST", "/login"),
+			(Rung::Public, "POST", "/refresh"),
+			(Rung::Public, "GET", "/invite"),
+			(Rung::Public, "POST", "/invite"),
+			(Rung::Public, "POST", "/register"),
+			(Rung::Public, "POST", "/reset"),
+			(Rung::Public, "POST", "/fed/join"),
+			(Rung::Public, "GET", "/fed/doc"),
+			(Rung::Public, "GET", "/fed/joins/babab-babab"),
+			(Rung::Public, "GET", "/user/ghost/photo"),
+		]
+	}
+
+	/// **The gate's own refusal**, as a browser sees it: `flow`'s three
+	/// middlewares answer `DbError::AuthError`, a 403 whose whole body is
+	/// that one word. A door's own refusal never looks like this — auth's
+	/// CRUD says `"NotFound"`, a ceremony says a sentence in an object —
+	/// so this tells "the gate stopped you" apart from "the door did".
+	async fn gated(res: Response) -> bool {
+		if res.status() != StatusCode::FORBIDDEN {
+			return false;
+		}
+		let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		body.as_ref() == br#""AuthError""#
+	}
+
+	/// One knock, on a router built exactly as `build` builds it.
+	///
+	/// A fresh one per request on purpose: the limiter's state lives in the
+	/// config this function makes, so a table of 130 knocks would otherwise
+	/// answer 429 from the sixth on and every assertion below would pass for
+	/// the wrong reason.
+	async fn knock(
+		db: &LockedAtomic<db::DBAuth>,
+		ceremony: &Arc<Ceremony>,
+		cookie: Option<&str>,
+		method: &str,
+		uri: &str,
+	) -> Response {
+		let mut req = request(method, uri);
+		if let Some(cookie) = cookie {
+			req = req.header("Cookie", cookie);
+		}
+		router(db.clone(), ceremony.clone())
+			.oneshot(req.body(Body::empty()).unwrap())
+			.await
+			.unwrap()
+	}
+
+	/// **Every door, every rung**, through the real stack.
+	///
+	/// The one assertion is the ladder itself: a caller is stopped by the
+	/// gate exactly when the door sits above them, and never when it
+	/// doesn't. A ceremony route that grew outside `only_supers`, an admin
+	/// door merged one block too low, a public door that drifted inside a
+	/// gate — each is one red cell here, and none of them is visible in the
+	/// route table alone.
+	#[tokio::test]
+	async fn the_ladder_is_mounted_the_way_it_is_written() {
+		let (db, ceremony, _unrevoked) = household("serve_ladder");
+		db.wlock()
+			.new_user("mom", "mom's password", Role::Admin)
+			.unwrap();
+
+		let callers = [
+			(Rung::Public, None),
+			(
+				Rung::Member,
+				Some(login_as(&db, &ceremony, "grandma", "grandma's pass").await),
+			),
+			(
+				Rung::Admin,
+				Some(login_as(&db, &ceremony, "mom", "mom's password").await),
+			),
+			(
+				Rung::Keeper,
+				Some(login_as(&db, &ceremony, "john12", "john12").await),
+			),
+		];
+
+		for (standing, cookie) in &callers {
+			for (rung, method, uri) in doors() {
+				let res = knock(&db, &ceremony, cookie.as_deref(), method, uri).await;
+				assert_eq!(
+					gated(res).await,
+					rung > *standing,
+					"{method} {uri} is the {rung:?}'s door, knocked on by a {standing:?}"
+				);
+			}
+		}
+	}
+
+	/// **`/user` answers a stranger**, and that is not an oversight.
+	///
+	/// The five self-scoped doors (`/user`, its patch, `/user/device`,
+	/// `/user/sessions`, `/user/revoke`, `/logout`) carry no `auth_required`
+	/// layer: they are scoped by the record the token names, and for a
+	/// cookieless browser that name is `public`, which owns nothing. `/user`
+	/// is the one that must stay open — it is how the web app learns it is
+	/// signed out, and gating it would answer that question with a 403 the
+	/// login page has to guess the meaning of.
+	#[tokio::test]
+	async fn a_browser_with_no_cookie_learns_it_is_nobody() {
+		let (db, ceremony, _unrevoked) = household("serve_nobody");
+
+		let res = knock(&db, &ceremony, None, "GET", "/user").await;
+		assert_eq!(res.status(), StatusCode::OK);
+		let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		let claims: serde_json::Value = serde_json::from_slice(&body).unwrap();
+		assert_eq!(claims["user"], "public");
+	}
 }

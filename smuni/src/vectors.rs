@@ -9,14 +9,18 @@
 //! without its sidecar, or a row cut short mid-append, rebuilds on the
 //! next sweep instead of standing forever as a vector nobody can read.
 //!
-//! The path comes from the caller: [`VectorFile`]'s mmap is this crate's
-//! one impurity, and it reads a file somebody else named.
+//! The path comes from the caller: the mmap is this crate's one
+//! impurity, and it reads a file somebody else named.
 //!
-//! [`Sidecar`] is the same file as a handle — one open fd, one running
-//! offset, and a `&mut` append that makes the single-writer rule the
-//! type's business instead of a convention two files away. Prefer it;
-//! [`VectorFile`]'s free functions are what the first callers were
-//! written against and go when the last one moves.
+//! Two doors onto that file, and the split is deliberate.
+//! [`Sidecar`] is the writer: one open fd, one running offset, and a
+//! `&mut` append that makes the single-writer rule the type's business
+//! instead of a convention two files away. Everything that writes goes
+//! through it. [`VectorFile`] is what is left once that is true — the
+//! name rule ([`VectorFile::beside`]) and a read-only map
+//! ([`VectorFile::map`]), because [`Sidecar::open`] **creates** the file
+//! and a reader must never bring one into being: lanli opens this on
+//! every read door it has.
 //!
 //! The f16 codec is hand-rolled (25 lines beats a dependency): embeddings
 //! live in [-1, 1] where half precision loses nothing a cosine cares
@@ -131,7 +135,15 @@ pub fn decode_into(bytes: &[u8], out: &mut [f32]) -> usize {
 	n
 }
 
-/// The flat file the floats live in, one per model.
+/// The flat file the floats live in, one per model — as a name and a
+/// read-only map, which is the whole of it now that [`Sidecar`] owns
+/// every write.
+///
+/// It stays for the one thing the handle cannot do: **open nothing**.
+/// [`Sidecar::open`] creates the file, and lanli reads vectors on doors
+/// a person merely visits — a search, a resolve, a folder's colours — so
+/// a read that left a sidecar behind in whatever directory it was called
+/// from would be a file the box never asked for.
 pub struct VectorFile {
 	/// Where it sits. The caller named it; nothing here invents a path.
 	pub path: PathBuf,
@@ -152,18 +164,6 @@ impl VectorFile {
 		}
 	}
 
-	/// Appends one vector; answers the byte offset it landed at — the one
-	/// number the caller keeps.
-	pub fn append(&self, vec: &[f32]) -> std::io::Result<u64> {
-		let mut f = std::fs::OpenOptions::new()
-			.create(true)
-			.append(true)
-			.open(&self.path)?;
-		let offset = f.metadata()?.len();
-		f.write_all(&encode(vec))?;
-		Ok(offset)
-	}
-
 	/// The whole file, mapped. `None` when it doesn't exist yet (or is
 	/// empty — an empty mmap is an error on some platforms, and there is
 	/// nothing to scan anyway).
@@ -174,13 +174,6 @@ impl VectorFile {
 		}
 		unsafe { Mmap::map(&f) }.ok()
 	}
-
-	/// One row off the map. `None` past the end — a truncated sidecar
-	/// reads as "no vector", never a panic.
-	pub fn read(map: &Mmap, offset: u64, dim: u32) -> Option<Vec<f32>> {
-		let start = offset as usize;
-		map.get(start..start + row_bytes(dim)).map(decode)
-	}
 }
 
 /// The sidecar as a handle: one open file, one running offset, one
@@ -188,10 +181,10 @@ impl VectorFile {
 ///
 /// **`&mut self` on [`append`](Sidecar::append) is the single-writer
 /// rule**, and it is a rule with teeth because the alternative fails
-/// silently. [`VectorFile::append`] takes its offset from
-/// `metadata().len()`, which is only the row's address while exactly one
-/// appender exists — and nothing in that signature says so. Let two of
-/// them run: both read length X, `O_APPEND` lands their rows at X and
+/// silently. The free-function appender this replaced took its offset
+/// from `metadata().len()`, which is only the row's address while
+/// exactly one appender exists — and nothing in that signature said so.
+/// Let two of them run: both read length X, `O_APPEND` lands their rows at X and
 /// X + row, and both answer X. One record now addresses the other's
 /// vector — *in bounds*, so a caller's reach check sees a row that is
 /// there and never re-embeds it, and the wrong floats simply stand,
@@ -204,8 +197,8 @@ impl VectorFile {
 /// refuses — `docs/smuni.md`). One lanli per savefile is the assumption
 /// every consumer already makes; this is where it is written down.
 ///
-/// It also stops re-opening the file. [`VectorFile::append`] opens and
-/// stats per call — four syscalls a vector, over a million of them on a
+/// It also stops re-opening the file. The old appender opened and
+/// stat'd per call — four syscalls a vector, over a million of them on a
 /// first pass across a corpus. This one stats once, at
 /// [`Sidecar::open`], and adds the row it just wrote.
 pub struct Sidecar {
@@ -231,8 +224,10 @@ pub struct Sidecar {
 
 impl Sidecar {
 	/// Opens the sidecar for one model beside a caller's own file,
-	/// creating it if it isn't there. The name is [`VectorFile::beside`]'s,
-	/// so while both APIs exist they read and write the same bytes.
+	/// **creating it if it isn't there**. The name is
+	/// [`VectorFile::beside`]'s — one rule, one file, whichever door you
+	/// came through — and the creating is why a read-only caller uses
+	/// [`VectorFile::map`] instead.
 	///
 	/// An absent sidecar and an empty one say the same thing — no
 	/// vectors, reach 0, every offset past the end — and neither is an
@@ -316,8 +311,9 @@ impl Sidecar {
 
 	/// One row into a caller's own buffer: `out.len()` floats straight
 	/// off the f16 bytes, no allocation per row. `false` past the end — a
-	/// truncated sidecar reads as "no vector", never a panic, exactly as
-	/// [`VectorFile::read`] answers `None`.
+	/// truncated sidecar reads as "no vector", never a panic. A reader
+	/// working off [`VectorFile::map`] gets the same answer out of
+	/// [`decode_into`], which is the only other way these bytes are read.
 	///
 	/// Reads go through the map taken at [`Sidecar::open`] (re-taken by
 	/// [`Sidecar::sync`]); a mapping never grows with its file, so a row
@@ -452,8 +448,11 @@ mod tests {
 		assert!((f16_to_f32(f32_to_f16(tiny)) - tiny).abs() < 1e-6);
 	}
 
+	/// The read-only door, and the property it exists for: a caller that
+	/// only ever reads must leave no file behind. lanli opens this on
+	/// every door a person merely visits.
 	#[test]
-	fn the_sidecar_roundtrips_through_append_and_mmap() {
+	fn mapping_a_sidecar_that_is_not_there_creates_nothing() {
 		let dir = std::env::temp_dir().join(format!("smuni_vec_{}", std::process::id()));
 		std::fs::create_dir_all(&dir).unwrap();
 		let db_path = dir.join("db.json").to_string_lossy().into_owned();
@@ -461,20 +460,25 @@ mod tests {
 		std::fs::remove_file(&vf.path).ok();
 
 		assert!(vf.map().is_none(), "no file, no map, no error");
-		let a = vec![1.0f32, 0.0, 0.5];
-		let b = vec![0.0f32, 1.0, -0.5];
-		let off_a = vf.append(&a).unwrap();
-		let off_b = vf.append(&b).unwrap();
-		assert_eq!((off_a, off_b), (0, 6), "f16 rows are dim × 2 bytes");
+		assert!(!vf.path.exists(), "…and no file where there was none");
 
-		let map = vf.map().unwrap();
-		assert_eq!(VectorFile::read(&map, off_a, 3).unwrap(), a);
-		assert_eq!(VectorFile::read(&map, off_b, 3).unwrap(), b);
-		assert_eq!(
-			VectorFile::read(&map, off_b, 4),
-			None,
-			"past the end is no vector, not a panic"
+		// The name rule: any identity string is a legal filename, and two
+		// models never share a file
+		assert!(
+			vf.path.to_string_lossy().ends_with(".vec.household_embed"),
+			"{:?}",
+			vf.path
 		);
+		assert_ne!(
+			VectorFile::beside(&db_path, "potion-base-8M-f16").path,
+			vf.path,
+			"two models, two files"
+		);
+
+		// An empty file reads the same way as an absent one — nothing to
+		// scan is honestly nothing, never an error
+		std::fs::write(&vf.path, []).unwrap();
+		assert!(vf.map().is_none(), "an empty file has no rows either");
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
@@ -565,10 +569,11 @@ mod tests {
 		let (dir, db_path) = a_dir("reopen");
 		let model = "potion-base-8M-f16";
 		let row = row_bytes(3) as u64;
-		// Seeded through the old free functions — both APIs name one file
+		// Seeded straight into the file: what a previous run left behind,
+		// with no handle of ours open on it
 		let first = vec![1.0f32, 0.5, 0.0];
 		let vf = VectorFile::beside(&db_path, model);
-		assert_eq!(vf.append(&first).unwrap(), 0);
+		std::fs::write(&vf.path, encode(&first)).unwrap();
 
 		let mut s = Sidecar::open(&db_path, model).unwrap();
 		assert_eq!(s.reach(), row, "it starts from what the file already holds");
@@ -600,6 +605,9 @@ mod tests {
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
+	/// The writing door and the reading door are one file — the exact
+	/// path a reader takes: `beside` for the name, `map` for the bytes,
+	/// `decode_into` for the floats.
 	#[test]
 	fn the_sidecar_and_the_vector_file_read_one_file() {
 		let (dir, db_path) = a_dir("agree");
@@ -612,8 +620,15 @@ mod tests {
 		let vf = VectorFile::beside(&db_path, model);
 		assert_eq!(s.path(), vf.path, "one model, one name, one file");
 		let map = vf.map().expect("synced floats are there to map");
-		assert_eq!(VectorFile::read(&map, off_a, 3).unwrap(), a);
-		assert_eq!(VectorFile::read(&map, off_b, 3).unwrap(), b);
+		let row = |off: u64| {
+			let mut out = vec![0f32; 3];
+			let start = off as usize;
+			let filled = decode_into(&map[start..start + row_bytes(3)], &mut out);
+			assert_eq!(filled, 3);
+			out
+		};
+		assert_eq!(row(off_a), a);
+		assert_eq!(row(off_b), b);
 		std::fs::remove_dir_all(&dir).ok();
 	}
 

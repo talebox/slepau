@@ -39,8 +39,12 @@
 //! descendant of this module, which is what lets each submodule read the
 //! whole struct while only one of them writes any given field.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+	collections::{BTreeMap, BTreeSet},
+	sync::{RwLockReadGuard, RwLockWriteGuard},
+};
 
+use common::utils::LockedAtomic;
 use serde::{Deserialize, Serialize};
 use smuni::judgment::Judgment;
 
@@ -67,7 +71,7 @@ pub use facts::{DirEntry, DirInfo, Facts, confident};
 pub use grouping::{LeftPlaces, is_tree};
 pub use human::{AnswerState, GroupAnswer, ToldIndex};
 pub use render::{quint_of, quint_suffixed};
-pub use savefile::DBStats;
+pub use savefile::{DBStats, FORMAT};
 pub use vectors::{Lease, VecIndex};
 
 /// A full blake3, lowercase hex.
@@ -406,4 +410,22 @@ impl DB {
 		});
 		out.into_iter().map(|(b3, ..)| b3.clone()).collect()
 	}
+}
+
+/// The read guard, taken so one panic can't shut the box's doors.
+///
+/// `.read().unwrap()` is a promise that nothing ever panics while a
+/// writer holds the lock — and the sweep path is full of places that
+/// could. One of them poisons the lock and then **every** request after
+/// it panics too, and the periodic save gives up as well, until somebody
+/// restarts the process. A poisoned DB is not a corrupt one: what people
+/// said is written down eagerly and everything else is derived from a
+/// sweep, so carrying on is the honest answer and going deaf is not.
+pub fn read_db(db: &LockedAtomic<DB>) -> RwLockReadGuard<'_, DB> {
+	db.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The write guard, recovered the same way — see [`read_db`].
+pub fn write_db(db: &LockedAtomic<DB>) -> RwLockWriteGuard<'_, DB> {
+	db.write().unwrap_or_else(|poisoned| poisoned.into_inner())
 }

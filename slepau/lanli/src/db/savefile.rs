@@ -56,9 +56,16 @@ impl From<&DB> for DBStats {
 /// savefile with no such key simply has nobody's profile yet, and
 /// `leases` — what kurji's byte lease answered — the same way: an older
 /// savefile simply re-leases what it needs on the next pass.
+/// What this build writes, and the highest it knows how to read.
+///
+/// Bump it when a field's *meaning* moves; a field simply added is
+/// additive and needs no bump, which is why 7 has stood through
+/// `leases`, `phash` and `ingest`.
+pub const FORMAT: u32 = 7;
+
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
-struct DBData {
+pub(super) struct DBData {
 	format: u32,
 	facts: BTreeMap<B3, Facts>,
 	judgments: BTreeMap<B3, Judgment>,
@@ -92,10 +99,51 @@ impl From<DBData> for DB {
 		db
 	}
 }
+/// [`DBData`] without the copy — the same fields, the same names, in the
+/// same order, borrowed straight out of the DB under the read guard.
+///
+/// Writing the savefile used to clone the whole box first: facts,
+/// judgments, vectors, leases and everything people said, all duplicated
+/// before a byte was serialized. Three things do that on a schedule, and
+/// **every told write does it too** — so a person making five
+/// corrections in a row paid for five full copies of their library.
+/// Serde only ever reads what it is handed; there was never anything for
+/// it to own.
+#[derive(Serialize)]
+struct DBDataRef<'a> {
+	format: u32,
+	facts: &'a BTreeMap<B3, Facts>,
+	judgments: &'a BTreeMap<B3, Judgment>,
+	vectors: &'a BTreeMap<String, VecIndex>,
+	leases: &'a BTreeMap<B3, Lease>,
+	told: &'a BTreeMap<String, Told>,
+	judged: &'a BTreeMap<String, Judged>,
+	answers: &'a BTreeMap<String, GroupAnswer>,
+	profile: &'a BTreeMap<String, crate::profile::ProfileNote>,
+}
+impl<'a> From<&'a DB> for DBDataRef<'a> {
+	fn from(db: &'a DB) -> Self {
+		Self {
+			format: FORMAT,
+			facts: &db.facts,
+			judgments: &db.judgments,
+			vectors: &db.vectors,
+			leases: &db.leases,
+			told: &db.told,
+			judged: &db.judged,
+			answers: &db.answers,
+			profile: &db.profile,
+		}
+	}
+}
+
+/// The owned form, built the way it used to be — kept under `cfg(test)`
+/// alone, as the thing [`DBDataRef`] has to be byte-identical to.
+#[cfg(test)]
 impl From<&DB> for DBData {
 	fn from(db: &DB) -> Self {
 		Self {
-			format: 7,
+			format: FORMAT,
 			facts: db.facts.clone(),
 			judgments: db.judgments.clone(),
 			vectors: db.vectors.clone(),
@@ -109,11 +157,35 @@ impl From<&DB> for DBData {
 }
 impl Serialize for DB {
 	fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-		DBData::from(self).serialize(serializer)
+		DBDataRef::from(self).serialize(serializer)
 	}
 }
 impl<'de> Deserialize<'de> for DB {
 	fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-		DBData::deserialize(deserializer).map(Self::from)
+		let data = DBData::deserialize(deserializer)?;
+		if data.format > FORMAT {
+			refuse_the_future(data.format);
+		}
+		Ok(Self::from(data))
 	}
+}
+
+/// A savefile from a newer Talebox than this one, refused out loud.
+///
+/// Serde drops a field it doesn't know, so loading it would look like it
+/// worked and quietly leave `told`, `answers` and `profile` behind —
+/// the three tables nothing on this box can ever re-derive — and then
+/// save that over the file within the hour. The pool takes the same
+/// posture for the same reason (`common::init`'s `refuse_the_future`):
+/// refusing to start is the whole point, so it says why in one breath.
+fn refuse_the_future(found: u32) -> ! {
+	let message = format!(
+		"Your librarian's savefile came from a newer Talebox than this one \
+		(it says format {found}; this box reads {FORMAT}). Not starting: \
+		opening it would quietly lose everything you've told the librarian, \
+		and save over it within the hour. Update this box, or move that file \
+		aside and let it start fresh."
+	);
+	log::error!("{message}");
+	panic!("{message}");
 }

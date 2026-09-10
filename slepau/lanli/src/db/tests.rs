@@ -1,6 +1,6 @@
 use smuni::rules::DateSource;
 
-use super::*;
+use super::{savefile::DBData, *};
 
 fn row(kind: &str, date: u64, name: &str, media: &str, owner: &str) -> Facts {
 	Facts {
@@ -997,4 +997,82 @@ fn a_departed_hash_takes_its_vector_and_its_lease_with_it() {
 	assert!(db.lease(&a, 10).is_some(), "what stayed keeps its lease");
 	assert!(db.lease(&gone, 10).is_none());
 	assert_eq!(db.leases_len(), 1);
+}
+
+// ── P10 + R5: the crossing ───────────────────────────────────────────
+
+/// A DB with something in every table that rides the savefile — so the
+/// two ways of writing it have every field to disagree about.
+fn full() -> DB {
+	let a = "aa".repeat(32);
+	let mut db = seeded();
+	db.add_vector("m", 4, a.clone(), 512, Some(7)).unwrap();
+	db.remember_lease(a.clone(), Lease {
+		max: 10,
+		head: "the head".into(),
+		..Default::default()
+	});
+	db.remember("k".into(), smuni::judgment::Judgment {
+		output: serde_json::json!({ "label": "home" }),
+		..Default::default()
+	});
+	db.told_mut()
+		.insert("t1".into(), said("t1", 1, &[&a], None));
+	db.judged_mut().insert("g".into(), Judged {
+		key: "k".into(),
+		..Default::default()
+	});
+	db.answers_mut().insert("g".into(), GroupAnswer {
+		text: "mine".into(),
+		by: "anna".into(),
+		when: 2,
+		..Default::default()
+	});
+	db.tell_profile("anna", "I file by year", 3).unwrap();
+	db
+}
+
+/// **P10's gate.** Writing the savefile borrows now instead of cloning
+/// the whole box first — and the bytes must be the same ones, field for
+/// field, in the same order. Every told write goes through here, so
+/// five corrections in a row used to be five full copies of a library.
+#[test]
+fn borrowing_the_savefile_writes_the_same_bytes_as_cloning_it() {
+	let db = full();
+	let borrowed = serde_json::to_string(&db).unwrap();
+	let cloned = serde_json::to_string(&DBData::from(&db)).unwrap();
+	assert_eq!(borrowed, cloned);
+	// And it still comes back: the crossing is a round trip, not a write
+	let loaded: DB = serde_json::from_str(&borrowed).unwrap();
+	assert_eq!(serde_json::to_string(&loaded).unwrap(), borrowed);
+}
+
+/// **R5's gate.** Serde drops a field it doesn't know, so a savefile
+/// from a newer box loads looking fine and quietly leaves `told`,
+/// `answers` and `profile` behind — the three tables nothing here can
+/// re-derive — then saves that over the file within the hour. It
+/// refuses instead, out loud.
+#[test]
+#[should_panic(expected = "newer Talebox")]
+fn a_savefile_from_a_newer_box_refuses_to_load() {
+	let a = "aa".repeat(32);
+	let newer = format!(
+		r#"{{"format":{},"facts":{{"{a}":{{"kind":"image","name":"a.jpg"}}}}}}"#,
+		FORMAT + 1
+	);
+	let _: DB = serde_json::from_str(&newer).unwrap();
+}
+
+/// The gate is a ceiling, not an equality: this build's own format
+/// loads, and so does every older one it was ever written under.
+#[test]
+fn this_format_and_every_older_one_still_load() {
+	let a = "aa".repeat(32);
+	for format in 1..=FORMAT {
+		let old = format!(
+			r#"{{"format":{format},"facts":{{"{a}":{{"kind":"image","name":"a.jpg"}}}}}}"#
+		);
+		let db: DB = serde_json::from_str(&old).unwrap();
+		assert_eq!(db.get(&a).unwrap().name, "a.jpg", "format {format}");
+	}
 }

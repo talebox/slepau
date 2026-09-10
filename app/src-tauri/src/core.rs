@@ -16,6 +16,7 @@ use std::{
 };
 
 use client::{
+	MutexRecover,
 	cache::Cache,
 	conn::{self, Config, Event, Handle, Status, Uploads},
 	journal::{Journal, Outcome},
@@ -79,16 +80,12 @@ pub fn is_secondary(stream: &str) -> bool { SECONDARY_STREAMS.contains(&stream) 
 static LIVE: Mutex<Option<std::sync::Weak<Shell>>> = Mutex::new(None);
 
 /// Says this shell is the process's, once, from `setup`.
-pub fn attach(shell: &Arc<Shell>) { *LIVE.lock().unwrap() = Some(Arc::downgrade(shell)); }
+pub fn attach(shell: &Arc<Shell>) { *LIVE.mlock() = Some(Arc::downgrade(shell)); }
 
 /// The running shell, or nothing at all — which is a cold process, and
 /// means the caller may open one of its own.
 pub fn live() -> Option<Arc<Shell>> {
-	LIVE
-		.lock()
-		.unwrap()
-		.as_ref()
-		.and_then(std::sync::Weak::upgrade)
+	LIVE.mlock().as_ref().and_then(std::sync::Weak::upgrade)
 }
 
 /// The service a stream belongs to (`/kurji/stream` → `kurji`), which
@@ -295,7 +292,7 @@ impl Shell {
 		}
 	}
 
-	pub fn node(&self) -> Option<String> { self.node.lock().unwrap().clone() }
+	pub fn node(&self) -> Option<String> { self.node.mlock().clone() }
 
 	/// Where everything this shell keeps lives. Device-wide things sit at
 	/// the root of it (the signing key, the wake-up address); a household's
@@ -359,7 +356,7 @@ impl Shell {
 	}
 
 	/// The core's handle, when there is a node to talk to
-	pub fn handle(&self) -> Option<Handle> { self.core.lock().unwrap().clone() }
+	pub fn handle(&self) -> Option<Handle> { self.core.mlock().clone() }
 
 	/// Every wire the core holds — chunk's and the secondary ones. A token
 	/// change belongs to all of them: handing it only to the primary leaves
@@ -367,7 +364,7 @@ impl Shell {
 	/// answer.
 	pub fn handles(&self) -> Vec<Handle> {
 		let mut all: Vec<Handle> = self.handle().into_iter().collect();
-		all.extend(self.secondary.lock().unwrap().values().cloned());
+		all.extend(self.secondary.mlock().values().cloned());
 		all
 	}
 
@@ -376,7 +373,7 @@ impl Shell {
 	/// wrong service.
 	pub fn handle_for(&self, stream: &str) -> Option<Handle> {
 		if is_secondary(stream) {
-			self.secondary.lock().unwrap().get(stream).cloned()
+			self.secondary.mlock().get(stream).cloned()
 		} else {
 			self.handle()
 		}
@@ -385,8 +382,8 @@ impl Shell {
 	pub fn pending(&self) -> Pending {
 		// Queued deletes are pending writes like any other: they count, they
 		// name their notes, and "Syncing" covers their drain too.
-		let deletes = self.deletes.lock().unwrap().clone();
-		let live = self.live.lock().unwrap();
+		let deletes = self.deletes.mlock().clone();
+		let live = self.live.mlock();
 		let count = live.count + deletes.len();
 		let mut resources = live.resources.clone();
 		resources.extend(deletes.iter().map(|id| format!("chunks/{id}")));
@@ -400,7 +397,7 @@ impl Shell {
 
 	/// What the *journal* still holds — the delete drain waits on this, so a
 	/// queued create can't be deleted before it lands.
-	pub fn journal_count(&self) -> usize { self.live.lock().unwrap().count }
+	pub fn journal_count(&self) -> usize { self.live.mlock().count }
 
 	/// Canonical-as-of-last-sync with our own queued writes on top: the
 	/// cache is written at queue time, so what the user typed offline is
@@ -414,7 +411,7 @@ impl Shell {
 		if resource == "views/notes" {
 			return self.cached_notes();
 		}
-		let raw = self.cache.lock().unwrap().get(resource).map(str::to_owned);
+		let raw = self.cache.mlock().get(resource).map(str::to_owned);
 		if resource.starts_with("views/") {
 			return raw.map(|v| self.without_deleted(&v));
 		}
@@ -426,12 +423,7 @@ impl Shell {
 	/// preview shape, near enough for a list — and prepended, the way the
 	/// node sorts (newest first).
 	fn cached_notes(&self) -> Option<String> {
-		let raw = self
-			.cache
-			.lock()
-			.unwrap()
-			.get("views/notes")
-			.map(str::to_owned);
+		let raw = self.cache.mlock().get("views/notes").map(str::to_owned);
 		let mut rows: Vec<serde_json::Value> = raw
 			.as_deref()
 			.and_then(|v| serde_json::from_str(v).ok())
@@ -442,7 +434,7 @@ impl Shell {
 			.iter()
 			.filter_map(|r| row_id(r).map(str::to_owned))
 			.collect();
-		let pending = self.live.lock().unwrap().resources.clone();
+		let pending = self.live.mlock().resources.clone();
 		let mut fresh = Vec::new();
 		for resource in pending {
 			let Some(id) = resource
@@ -454,8 +446,7 @@ impl Shell {
 			if listed.contains(id) || deleted.contains(id) {
 				continue;
 			}
-			let Some(value) = self.cache.lock().unwrap().get(&resource).map(str::to_owned)
-			else {
+			let Some(value) = self.cache.mlock().get(&resource).map(str::to_owned) else {
 				continue;
 			};
 			fresh.push(serde_json::json!({
@@ -486,7 +477,7 @@ impl Shell {
 	}
 
 	fn deleted_ids(&self) -> HashSet<String> {
-		self.deletes.lock().unwrap().iter().cloned().collect()
+		self.deletes.mlock().iter().cloned().collect()
 	}
 
 	/// Queues ids the node couldn't be told to delete and hides them from
@@ -495,7 +486,7 @@ impl Shell {
 	pub fn queue_deletes(&self, ids: &[String]) {
 		let node = self.node();
 		{
-			let mut deletes = self.deletes.lock().unwrap();
+			let mut deletes = self.deletes.mlock();
 			for id in ids {
 				if !deletes.contains(id) {
 					deletes.push(id.clone());
@@ -503,30 +494,30 @@ impl Shell {
 			}
 			write_deletes(&self.data, node.as_deref(), &deletes);
 		}
-		let mut cache = self.cache.lock().unwrap();
+		let mut cache = self.cache.mlock();
 		for id in ids {
 			cache.remove(&format!("chunks/{id}"));
 			cache.remove(&format!("chunks/{id}/value"));
 		}
 	}
 
-	pub fn deletes(&self) -> Vec<String> { self.deletes.lock().unwrap().clone() }
+	pub fn deletes(&self) -> Vec<String> { self.deletes.mlock().clone() }
 
 	/// The node answered for these ids — they leave the queue.
 	pub fn confirm_deletes(&self, ids: &[String]) {
 		let node = self.node();
-		let mut deletes = self.deletes.lock().unwrap();
+		let mut deletes = self.deletes.mlock();
 		deletes.retain(|id| !ids.contains(id));
 		write_deletes(&self.data, node.as_deref(), &deletes);
 	}
 
 	/// Viewed media bytes, by their path-and-query key.
 	pub fn blob_get(&self, key: &str) -> Option<(String, Vec<u8>)> {
-		self.blobs.lock().unwrap().get(key)
+		self.blobs.mlock().get(key)
 	}
 
 	pub fn blob_put(&self, key: &str, content_type: &str, bytes: &[u8]) {
-		self.blobs.lock().unwrap().put(key, content_type, bytes);
+		self.blobs.mlock().put(key, content_type, bytes);
 	}
 
 	/// The node's search, answered from the mirror: a case-insensitive
@@ -538,7 +529,7 @@ impl Shell {
 			return Vec::new();
 		}
 		let deleted = self.deleted_ids();
-		let cache = self.cache.lock().unwrap();
+		let cache = self.cache.mlock();
 		let mut rows: Vec<(u64, serde_json::Value)> = cache
 			.entries()
 			.filter_map(|(resource, value)| {
@@ -565,20 +556,17 @@ impl Shell {
 	}
 
 	pub fn cache_set(&self, resource: &str, value: &str) {
-		self.cache.lock().unwrap().set(resource, value);
+		self.cache.mlock().set(resource, value);
 	}
 
-	pub fn cache_remove(&self, resource: &str) {
-		self.cache.lock().unwrap().remove(resource);
-	}
+	pub fn cache_remove(&self, resource: &str) { self.cache.mlock().remove(resource); }
 
 	/// [`cached`](Self::cached), for the stream the question belongs to.
 	pub fn cached_for(&self, stream: &str, resource: &str) -> Option<String> {
 		if is_secondary(stream) {
 			return self
 				.caches
-				.lock()
-				.unwrap()
+				.mlock()
 				.get(stream)
 				.and_then(|cache| cache.get(resource).map(str::to_owned));
 		}
@@ -588,7 +576,7 @@ impl Shell {
 	/// [`cache_set_from_node`](Self::cache_set_from_node), per stream.
 	pub fn cache_set_from_node_for(&self, stream: &str, resource: &str, wire: &str) {
 		if is_secondary(stream) {
-			if let Some(cache) = self.caches.lock().unwrap().get_mut(stream) {
+			if let Some(cache) = self.caches.mlock().get_mut(stream) {
 				cache.set(resource, &raw_from_wire(wire));
 			}
 		} else {
@@ -612,8 +600,7 @@ impl Shell {
 		let raw = raw_from_wire(wire);
 		self
 			.confirmed
-			.lock()
-			.unwrap()
+			.mlock()
 			.insert(resource.to_owned(), raw.clone());
 		self.cache_set(resource, &raw);
 	}
@@ -641,7 +628,7 @@ impl Shell {
 	/// to roll back to — nothing of this resource was ever read here, which
 	/// makes the write a create, and creates are re-minted, not re-based.
 	pub fn retract(&self, resource: &str) -> bool {
-		let confirmed = self.confirmed.lock().unwrap().get(resource).cloned();
+		let confirmed = self.confirmed.mlock().get(resource).cloned();
 		match confirmed {
 			Some(value) => {
 				self.cache_set(resource, &value);
@@ -652,10 +639,10 @@ impl Shell {
 	}
 
 	pub fn cache_flush(&self) {
-		if let Err(err) = self.cache.lock().unwrap().flush() {
+		if let Err(err) = self.cache.mlock().flush() {
 			warn!("Couldn't persist the cache: {err}");
 		}
-		for (stream, cache) in self.caches.lock().unwrap().iter_mut() {
+		for (stream, cache) in self.caches.mlock().iter_mut() {
 			if let Err(err) = cache.flush() {
 				warn!("Couldn't persist {}'s cache: {err}", service_of(stream));
 			}
@@ -692,16 +679,16 @@ impl Shell {
 		// different files, never sharing one
 		self.cache_flush();
 		write_node(&self.data, &node)?;
-		*self.node.lock().unwrap() = Some(node.clone());
-		*self.cache.lock().unwrap() = cache;
-		*self.caches.lock().unwrap() = caches;
+		*self.node.mlock() = Some(node.clone());
+		*self.cache.mlock() = cache;
+		*self.caches.mlock() = caches;
 		// Whose last word it was is part of the answer: another node's
 		// values are not something to roll this one's writes back to
-		self.confirmed.lock().unwrap().clear();
+		self.confirmed.mlock().clear();
 		// The delete queue and the media bytes are per node, like everything
 		// else under `nodes/`
-		*self.deletes.lock().unwrap() = read_deletes(&self.data, Some(&node));
-		*self.blobs.lock().unwrap() = BlobCache::new(blobs_dir(&self.data, Some(&node)));
+		*self.deletes.mlock() = read_deletes(&self.data, Some(&node));
+		*self.blobs.mlock() = BlobCache::new(blobs_dir(&self.data, Some(&node)));
 		self.start_inner(app).await;
 		Ok(self.info())
 	}
@@ -711,8 +698,8 @@ impl Shell {
 	/// generation, the one the next cores will speak under.
 	fn retire(&self) -> u64 {
 		let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-		let mut old: Vec<Handle> = self.core.lock().unwrap().take().into_iter().collect();
-		old.extend(self.secondary.lock().unwrap().drain().map(|(_, h)| h));
+		let mut old: Vec<Handle> = self.core.mlock().take().into_iter().collect();
+		old.extend(self.secondary.mlock().drain().map(|(_, h)| h));
 		for old in old {
 			old.shutdown();
 		}
@@ -762,7 +749,7 @@ impl Shell {
 		};
 		// What the member typed before a kill, put back in front of them
 		// before the journal moves into the core: see [`replay_pending`].
-		replay_pending(&mut self.cache.lock().unwrap(), &journal);
+		replay_pending(&mut self.cache.mlock(), &journal);
 		let generation = self.retire();
 		// Queued photos: the bytes beside the journal, posted over the same
 		// HTTP the webview's own uploads take. A spool we can't open costs
@@ -787,7 +774,7 @@ impl Shell {
 		let pending = journal.pending_count();
 		let (handle, events) =
 			conn::spawn_with(cfg.clone(), self.token().get(), journal, uploads);
-		*self.core.lock().unwrap() = Some(handle);
+		*self.core.mlock() = Some(handle);
 		info!(
 			"Core started against {}{} ({pending} queued).",
 			cfg.node, cfg.stream
@@ -812,11 +799,7 @@ impl Shell {
 				Ok(journal) => {
 					let (handle, events) =
 						conn::spawn_with(sec_cfg.clone(), self.token().get(), journal, None);
-					self
-						.secondary
-						.lock()
-						.unwrap()
-						.insert(stream.to_string(), handle);
+					self.secondary.mlock().insert(stream.to_string(), handle);
 					info!("Also carrying {}{}.", sec_cfg.node, sec_cfg.stream);
 					let app = app.clone();
 					tokio::spawn(
@@ -859,7 +842,7 @@ impl Shell {
 		};
 		let (handle, mut events) =
 			conn::spawn_with(cfg.clone(), self.token().get(), journal, None);
-		*self.core.lock().unwrap() = Some(handle);
+		*self.core.mlock() = Some(handle);
 		let (online, woke) = tokio::sync::oneshot::channel();
 		// The token store and not `&self`: the task outlives this call, and a
 		// pocket-minted session arriving mid-wake is worth keeping — it is
@@ -886,13 +869,13 @@ impl Shell {
 	}
 
 	fn set_status(&self, status: Status) {
-		let mut live = self.live.lock().unwrap();
+		let mut live = self.live.mlock();
 		live.status = status;
 		live.mark_synced();
 	}
 
 	fn set_queue(&self, count: usize, resources: Vec<String>) {
-		let mut live = self.live.lock().unwrap();
+		let mut live = self.live.mlock();
 		live.count = count;
 		live.resources = resources;
 		live.mark_synced();
@@ -1215,7 +1198,7 @@ async fn resync_walk(shell: &Arc<Shell>) -> Vec<crate::notify::Item> {
 		return arrived;
 	};
 
-	let pending: Vec<String> = shell.live.lock().unwrap().resources.clone();
+	let pending: Vec<String> = shell.live.mlock().resources.clone();
 	let is_pending = |resource: &str| pending.iter().any(|r| r == resource);
 	let deleted = shell.deleted_ids();
 	let alive: HashSet<&str> = rows.iter().map(|r| r.id.as_str()).collect();

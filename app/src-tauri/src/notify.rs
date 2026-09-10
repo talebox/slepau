@@ -30,7 +30,7 @@ use std::{
 	time::Duration,
 };
 
-use client::secret::TokenStore;
+use client::{MutexRecover, secret::TokenStore};
 use log::debug;
 use serde_json::Value;
 use tauri::{AppHandle, Manager, Runtime};
@@ -251,8 +251,8 @@ static WAITING: Mutex<Option<String>> = Mutex::new(None);
 
 /// Says what opening a path means, once, from `setup`.
 pub fn opens_with(open: Open) {
-	*OPENER.lock().unwrap() = Some(open.clone());
-	let waiting = WAITING.lock().unwrap().take();
+	*OPENER.mlock() = Some(open.clone());
+	let waiting = WAITING.mlock().take();
 	if let Some(path) = waiting {
 		open(&path);
 	}
@@ -260,10 +260,10 @@ pub fn opens_with(open: Open) {
 
 /// Open one of the shell's own paths, from anywhere.
 pub fn open(path: &str) {
-	let opener = OPENER.lock().unwrap().clone();
+	let opener = OPENER.mlock().clone();
 	match opener {
 		Some(open) => open(path),
-		None => *WAITING.lock().unwrap() = Some(path.to_owned()),
+		None => *WAITING.mlock() = Some(path.to_owned()),
 	}
 }
 
@@ -304,7 +304,7 @@ impl Deliver for Native {
 		if let Some(body) = &notice.body {
 			bubble.body(body);
 		}
-		if let Some(id) = self.standing.lock().unwrap().get(&notice.kind) {
+		if let Some(id) = self.standing.mlock().get(&notice.kind) {
 			bubble.id(*id);
 		}
 		#[cfg(all(unix, not(target_os = "macos")))]
@@ -317,11 +317,7 @@ impl Deliver for Native {
 			// per bubble, and at most three ever stand at once.
 			match bubble.action("default", "Open").show() {
 				Ok(handle) => {
-					self
-						.standing
-						.lock()
-						.unwrap()
-						.insert(notice.kind, handle.id());
+					self.standing.mlock().insert(notice.kind, handle.id());
 					let open = self.open.clone();
 					let path = notice.path.clone();
 					std::thread::spawn(move || {
@@ -468,9 +464,7 @@ impl Notify {
 	/// Points the told-set at this node's own file. The households on one
 	/// laptop don't share what they've been told, for the same reason they
 	/// don't share a journal.
-	pub fn point_at(&self, path: Option<PathBuf>) {
-		*self.told.lock().unwrap() = Told::open(path);
-	}
+	pub fn point_at(&self, path: Option<PathBuf>) { *self.told.mlock() = Told::open(path); }
 
 	/// Everything the projection just found, minus what we've already said.
 	/// `true` when this opened a window somebody has to close — i.e. when
@@ -480,7 +474,7 @@ impl Notify {
 		if fresh.is_empty() {
 			return false;
 		}
-		let mut waiting = self.waiting.lock().unwrap();
+		let mut waiting = self.waiting.mlock();
 		let already_open = waiting.contains_key(&kind);
 		waiting.entry(kind).or_default().extend(fresh);
 		!already_open
@@ -493,7 +487,7 @@ impl Notify {
 
 	/// Closes a kind's window: one sentence for everything in it.
 	pub fn flush(&self, kind: Kind) -> Option<Notice> {
-		let items = self.waiting.lock().unwrap().remove(&kind)?;
+		let items = self.waiting.mlock().remove(&kind)?;
 		let notice = compose(kind, &items)?;
 		self.deliver.deliver(&notice);
 		Some(notice)
@@ -505,7 +499,7 @@ impl Notify {
 		if !kind.informational() {
 			return items;
 		}
-		let mut told = self.told.lock().unwrap();
+		let mut told = self.told.mlock();
 		let fresh: Vec<Item> = items
 			.into_iter()
 			.filter(|item| told.mark(&key(kind, &item.key)))
@@ -533,18 +527,12 @@ pub fn state<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<Notify>> {
 static SPEAKER: Mutex<Option<std::sync::Weak<Notify>>> = Mutex::new(None);
 
 /// Says this budget is the process's, once, from `setup`.
-pub fn attach(notify: &Arc<Notify>) {
-	*SPEAKER.lock().unwrap() = Some(Arc::downgrade(notify));
-}
+pub fn attach(notify: &Arc<Notify>) { *SPEAKER.mlock() = Some(Arc::downgrade(notify)); }
 
 /// The running budget, or nothing — which is a cold process, and means the
 /// caller may keep one of its own for the length of a wake.
 pub fn speaker() -> Option<Arc<Notify>> {
-	SPEAKER
-		.lock()
-		.unwrap()
-		.as_ref()
-		.and_then(std::sync::Weak::upgrade)
+	SPEAKER.mlock().as_ref().and_then(std::sync::Weak::upgrade)
 }
 
 /// Points the told-set at a node's own file. Called when the core starts
@@ -861,7 +849,7 @@ mod tests {
 	struct Heard(Mutex<Vec<Notice>>);
 
 	impl Deliver for Arc<Heard> {
-		fn deliver(&self, notice: &Notice) { self.0.lock().unwrap().push(notice.clone()); }
+		fn deliver(&self, notice: &Notice) { self.0.mlock().push(notice.clone()); }
 	}
 
 	fn notifier() -> (Notify, Arc<Heard>) {
@@ -899,7 +887,7 @@ mod tests {
 		// The same note again — a re-edit, another ping, another walk
 		assert!(!notify.offer(Kind::Shared, vec![shared_item("babab_dabab", "anna")]));
 		assert!(notify.flush(Kind::Shared).is_none());
-		assert_eq!(heard.0.lock().unwrap().len(), 1);
+		assert_eq!(heard.0.mlock().len(), 1);
 	}
 
 	#[test]
@@ -917,7 +905,7 @@ mod tests {
 		notify.flush(Kind::Conflict);
 		assert!(notify.offer(Kind::Conflict, vec![copy]));
 		notify.flush(Kind::Conflict);
-		assert_eq!(heard.0.lock().unwrap().len(), 2);
+		assert_eq!(heard.0.mlock().len(), 2);
 	}
 
 	#[test]
@@ -928,7 +916,7 @@ mod tests {
 		assert!(!notify.offer(Kind::Shared, vec![shared_item("babab_dabad", "anna")]));
 		assert!(!notify.offer(Kind::Shared, vec![shared_item("babab_dabaf", "john")]));
 		notify.flush(Kind::Shared);
-		let said = heard.0.lock().unwrap();
+		let said = heard.0.mlock();
 		assert_eq!(said.len(), 1, "one bubble, not three");
 		assert_eq!(said[0].title, "3 notes shared with you.");
 		// Several things have one place to look
@@ -940,7 +928,7 @@ mod tests {
 		let (notify, heard) = notifier();
 		notify.offer(Kind::Shared, vec![shared_item("babab_dabab", "anna")]);
 		notify.flush(Kind::Shared);
-		let said = heard.0.lock().unwrap();
+		let said = heard.0.mlock();
 		assert_eq!(said[0].title, "anna shared a note with you.");
 		assert_eq!(said[0].body, None);
 		assert_eq!(said[0].path, "/app/chunk/edit/babab_dabab");
@@ -953,7 +941,7 @@ mod tests {
 		// said the moment they look away.
 		let (notify, heard) = notifier();
 		notify.hush(Kind::Shared, &[shared_item("babab_dabab", "anna")]);
-		assert!(heard.0.lock().unwrap().is_empty());
+		assert!(heard.0.mlock().is_empty());
 		assert!(!notify.offer(Kind::Shared, vec![shared_item("babab_dabab", "anna")]));
 		assert!(notify.flush(Kind::Shared).is_none());
 	}
@@ -968,7 +956,7 @@ mod tests {
 			path: conflicts_path(),
 		}]);
 		notify.flush(Kind::Conflict);
-		let said = heard.0.lock().unwrap();
+		let said = heard.0.mlock();
 		assert_eq!(said[0].title, "Groceries came back as a copy.");
 		assert_eq!(
 			said[0].body.as_deref(),
@@ -990,7 +978,7 @@ mod tests {
 			copy("babab_dabad"),
 		]);
 		notify.flush(Kind::Conflict);
-		let said = heard.0.lock().unwrap();
+		let said = heard.0.mlock();
 		assert_eq!(said[0].title, "2 notes came back as copies.");
 		assert_eq!(said[0].body, None);
 		assert_eq!(said[0].path, "/app/chunk/conflicts");

@@ -48,7 +48,7 @@
 use auth::UserClaims;
 use axum::{
 	Extension, Json,
-	extract::{Path, Query, Request},
+	extract::{Path, Query, Request, State},
 	http::{HeaderMap, HeaderValue, header},
 	middleware::Next,
 	response::Response,
@@ -108,7 +108,7 @@ pub struct FactsQuery {
 pub async fn facts(
 	Query(query): Query<FactsQuery>,
 	headers: HeaderMap,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<FactsPage>, (StatusCode, String)> {
 	librarian_only(&user_claims, &headers)?;
@@ -138,7 +138,7 @@ pub async fn blob_lease(
 	range: Option<TypedHeader<headers::Range>>,
 	ip: ClientIp,
 	headers_in: HeaderMap,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Response, (StatusCode, String)> {
 	librarian_only(&user_claims, &headers_in)?;
@@ -260,7 +260,7 @@ pub async fn hear_lease(
 	Query(query): Query<HearQuery>,
 	ip: ClientIp,
 	headers_in: HeaderMap,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Response, (StatusCode, String)> {
 	librarian_only(&user_claims, &headers_in)?;
@@ -387,8 +387,8 @@ pub async fn thumb_lease(
 	Query(query): Query<ThumbQuery>,
 	ip: ClientIp,
 	headers_in: HeaderMap,
-	Extension(db): Extension<LockedAtomic<DB>>,
-	Extension(task_tx): Extension<tokio::sync::mpsc::Sender<Task>>,
+	State(db): State<LockedAtomic<DB>>,
+	State(task_tx): State<tokio::sync::mpsc::Sender<Task>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Response, (StatusCode, String)> {
 	librarian_only(&user_claims, &headers_in)?;
@@ -654,7 +654,7 @@ mod tests {
 		let refused = facts(
 			Query(FactsQuery::default()),
 			HeaderMap::new(),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(member("anna")),
 		)
 		.await;
@@ -667,7 +667,7 @@ mod tests {
 		let page = facts(
 			Query(FactsQuery::default()),
 			HeaderMap::new(),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(librarian),
 		)
 		.await
@@ -705,7 +705,7 @@ mod tests {
 			range.map(TypedHeader),
 			test_ip(),
 			HeaderMap::new(),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(claims),
 		)
 		.await
@@ -840,8 +840,8 @@ mod tests {
 			Query(ThumbQuery { max }),
 			test_ip(),
 			HeaderMap::new(),
-			Extension(db.clone()),
-			Extension(task_tx.clone()),
+			State(db.clone()),
+			State(task_tx.clone()),
 			Extension(claims),
 		)
 		.await
@@ -858,7 +858,7 @@ mod tests {
 			Query(HearQuery { secs }),
 			test_ip(),
 			HeaderMap::new(),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(claims),
 		)
 		.await
@@ -1058,9 +1058,11 @@ mod tests {
 				"/kurji/{id}",
 				patch(crate::ends::media_patch.layer(from_fn(for_user))),
 			)
+			// Who is asking stays an extension; what the doors are wired to
+			// is the router's state, so a door needing more than this says
+			// so at compile time.
 			.layer(Extension(claims))
-			.layer(Extension(db.clone()))
-			.layer(Extension(tx))
+			.with_state(crate::serve::AppState::for_test(db.clone(), tx))
 	}
 
 	async fn knock(

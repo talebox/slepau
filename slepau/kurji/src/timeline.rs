@@ -18,7 +18,11 @@
 //! curated (in the gallery).
 
 use auth::UserClaims;
-use axum::{Extension, Json, extract::Query, http::StatusCode};
+use axum::{
+	Extension, Json,
+	extract::{Query, State},
+	http::StatusCode,
+};
 use common::utils::{LockRecover, LockedAtomic};
 use serde::{Deserialize, Serialize};
 
@@ -115,7 +119,7 @@ pub struct Timeline {
 
 pub async fn timeline(
 	Query(q): Query<TimelineQuery>,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<Timeline>, (StatusCode, String)> {
 	if user_claims.user == "public" {
@@ -260,7 +264,7 @@ mod tests {
 	}
 
 	async fn ask(db: &LockedAtomic<DB>, as_user: &str, q: TimelineQuery) -> Value {
-		let Json(t) = timeline(Query(q), Extension(db.clone()), Extension(user(as_user)))
+		let Json(t) = timeline(Query(q), State(db.clone()), Extension(user(as_user)))
 			.await
 			.unwrap();
 		serde_json::to_value(&t).unwrap()
@@ -444,7 +448,7 @@ mod tests {
 
 		let err = timeline(
 			Query(TimelineQuery::default()),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user("public")),
 		)
 		.await
@@ -455,7 +459,7 @@ mod tests {
 		// A cursor that isn't one is a request error, not a panic
 		let err = timeline(
 			Query(q(json!({"before": "not-a-ts"}))),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user("john")),
 		)
 		.await

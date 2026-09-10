@@ -43,7 +43,7 @@ use auth::UserClaims;
 use axum::{
 	Extension, Json,
 	body::Body,
-	extract::{Path, Query},
+	extract::{Path, Query, State},
 	http::{HeaderMap, HeaderValue, header},
 	response::{IntoResponse, Response},
 };
@@ -231,7 +231,7 @@ fn tail_of(tree: &Tree, mut id: EntryId) -> Vec<Hop> {
 pub async fn stat(
 	Path(id): Path<String>,
 	headers: HeaderMap,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<Row>, (StatusCode, String)> {
 	let asker = reader(&user_claims, &headers)?;
@@ -261,7 +261,7 @@ pub async fn list(
 	Path(id): Path<String>,
 	Query(query): Query<ListQuery>,
 	headers: HeaderMap,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<Page>, (StatusCode, String)> {
 	let asker = reader(&user_claims, &headers)?;
@@ -301,7 +301,7 @@ pub async fn lookup(
 	Path(id): Path<String>,
 	Query(query): Query<LookupQuery>,
 	headers: HeaderMap,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<Row>, (StatusCode, String)> {
 	let asker = reader(&user_claims, &headers)?;
@@ -352,7 +352,7 @@ pub struct Spots {
 /// `blob → entry` direction.
 pub async fn spots(
 	Path(id): Path<MediaId>,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<Spots>, (StatusCode, String)> {
 	logged_in(&user_claims)?;
@@ -560,7 +560,7 @@ pub async fn blob(
 	Query(query): Query<BlobQuery>,
 	range: Option<TypedHeader<headers::Range>>,
 	ip: ClientIp,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Response, (StatusCode, String)> {
 	logged_in(&user_claims)?;
@@ -717,8 +717,8 @@ pub async fn thumb(
 	Path(hash): Path<String>,
 	Query(query): Query<ThumbQuery>,
 	ip: ClientIp,
-	Extension(db): Extension<LockedAtomic<DB>>,
-	Extension(task_tx): Extension<tokio::sync::mpsc::Sender<Task>>,
+	State(db): State<LockedAtomic<DB>>,
+	State(task_tx): State<tokio::sync::mpsc::Sender<Task>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Response, (StatusCode, String)> {
 	logged_in(&user_claims)?;
@@ -1073,7 +1073,7 @@ mod tests {
 		stat(
 			Path(id.to_string()),
 			HeaderMap::new(),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user(as_user)),
 		)
 		.await
@@ -1122,7 +1122,7 @@ mod tests {
 				limit,
 			}),
 			HeaderMap::new(),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(claims),
 		)
 		.await
@@ -1140,7 +1140,7 @@ mod tests {
 			Path(id.to_string()),
 			Query(LookupQuery { name: name.into() }),
 			HeaderMap::new(),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user(as_user)),
 		)
 		.await
@@ -1153,7 +1153,7 @@ mod tests {
 		as_user: &str,
 		id: MediaId,
 	) -> Result<Spots, StatusCode> {
-		spots(Path(id), Extension(db.clone()), Extension(user(as_user)))
+		spots(Path(id), State(db.clone()), Extension(user(as_user)))
 			.await
 			.map(|Json(v)| v)
 			.map_err(|(s, _)| s)
@@ -1353,7 +1353,7 @@ mod tests {
 			}),
 			range.map(TypedHeader),
 			test_ip(),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user(as_user)),
 		)
 		.await
@@ -1409,8 +1409,8 @@ mod tests {
 			Path(hash.to_string()),
 			Query(ThumbQuery { max }),
 			test_ip(),
-			Extension(db.clone()),
-			Extension(task_tx.clone()),
+			State(db.clone()),
+			State(task_tx.clone()),
 			Extension(user(as_user)),
 		)
 		.await
@@ -1632,7 +1632,7 @@ mod tests {
 		let walked = stat(
 			Path("root".to_string()),
 			HeaderMap::new(),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(librarian.clone()),
 		)
 		.await;
@@ -1642,7 +1642,7 @@ mod tests {
 			Query(BlobQuery::default()),
 			None,
 			test_ip(),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(librarian),
 		)
 		.await;

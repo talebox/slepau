@@ -36,7 +36,7 @@
 use std::collections::HashSet;
 
 use auth::UserClaims;
-use axum::{Extension, Json};
+use axum::{Extension, Json, extract::State};
 use common::{
 	client_ip::ClientIp,
 	socket::{ResourceMessage, ResourceSender},
@@ -144,9 +144,9 @@ pub struct MkdirIn {
 /// `POST /tree/mkdir` — a fresh directory under `tree/`.
 pub async fn mkdir(
 	ip: ClientIp,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
-	Extension(tx_resource): Extension<ResourceSender>,
+	State(tx_resource): State<ResourceSender>,
 	Json(body): Json<MkdirIn>,
 ) -> Result<Json<Done>, (StatusCode, String)> {
 	logged_in(&user_claims)?;
@@ -181,9 +181,9 @@ pub struct MvIn {
 /// `POST /tree/mv` — move and/or rename: one row, whatever the entry holds.
 pub async fn mv(
 	ip: ClientIp,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
-	Extension(tx_resource): Extension<ResourceSender>,
+	State(tx_resource): State<ResourceSender>,
 	Json(body): Json<MvIn>,
 ) -> Result<Json<Done>, (StatusCode, String)> {
 	logged_in(&user_claims)?;
@@ -230,9 +230,9 @@ pub struct RmIn {
 /// after).
 pub async fn rm(
 	ip: ClientIp,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
-	Extension(tx_resource): Extension<ResourceSender>,
+	State(tx_resource): State<ResourceSender>,
 	Json(body): Json<RmIn>,
 ) -> Result<Json<Done>, (StatusCode, String)> {
 	logged_in(&user_claims)?;
@@ -287,9 +287,9 @@ pub struct LinkIn {
 /// here. The size is the store's own answer, never the caller's.
 pub async fn link(
 	ip: ClientIp,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
-	Extension(tx_resource): Extension<ResourceSender>,
+	State(tx_resource): State<ResourceSender>,
 	Json(body): Json<LinkIn>,
 ) -> Result<Json<Done>, (StatusCode, String)> {
 	logged_in(&user_claims)?;
@@ -438,9 +438,9 @@ fn invert(
 /// a copy of the tree first, so a refusal half-way leaves nothing moved.
 pub async fn undo(
 	ip: ClientIp,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
-	Extension(tx_resource): Extension<ResourceSender>,
+	State(tx_resource): State<ResourceSender>,
 	Json(body): Json<UndoIn>,
 ) -> Result<Json<Undone>, (StatusCode, String)> {
 	logged_in(&user_claims)?;
@@ -654,9 +654,9 @@ mod tests {
 	) -> Result<Done, (StatusCode, String)> {
 		let ext = (
 			test_ip(),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user(as_user)),
-			Extension(resource_tx()),
+			State(resource_tx()),
 		);
 		let done = match door {
 			"mkdir" => {
@@ -711,9 +711,9 @@ mod tests {
 	) -> Result<Undone, (StatusCode, String)> {
 		undo(
 			test_ip(),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user(as_user)),
-			Extension(resource_tx()),
+			State(resource_tx()),
 			Json(serde_json::from_value(body).unwrap()),
 		)
 		.await
@@ -1036,9 +1036,9 @@ mod tests {
 		let (tx, mut rx) = tokio::sync::broadcast::channel(8);
 		mv(
 			test_ip(),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user("anna")),
-			Extension(tx),
+			State(tx),
 			Json(MvIn {
 				id: a.to_quint(),
 				new_parent: b.to_quint(),
@@ -1238,8 +1238,8 @@ mod tests {
 			axum::extract::Path(id),
 			test_ip(),
 			Extension(user("anna")),
-			Extension(db.clone()),
-			Extension(tx),
+			State(db.clone()),
+			State(tx),
 		)
 		.await;
 		assert!(deleted.is_ok());

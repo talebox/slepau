@@ -6,7 +6,7 @@
 use auth::UserClaims;
 use axum::{
 	Extension, Json,
-	extract::{Path, Query},
+	extract::{Path, Query, State},
 	http::{HeaderMap, StatusCode},
 	response::{IntoResponse, Response},
 };
@@ -56,7 +56,7 @@ fn not_found(e: String) -> Response { refuse(StatusCode::NOT_FOUND, e) }
 /// of every reader on the box for the sake of a check that almost always
 /// answers "nothing to do" ([`DB::views_of_read`]).
 pub async fn views_list(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, Response> {
 	if let Some(r) = login_required(&user) {
@@ -135,7 +135,7 @@ pub struct ViewAnswer {
 /// `count` at all, behaves exactly as before.
 pub async fn views_get(
 	Path(id): Path<ViewId>,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user): Extension<UserClaims>,
 	headers: HeaderMap,
 	Query(query): Query<ViewGetQuery>,
@@ -216,7 +216,7 @@ fn clean_name(name: &str) -> Result<String, Response> {
 /// starter set first, on a person who has none yet
 /// ([`DB::ensure_starters`]).
 pub async fn views_post(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user): Extension<UserClaims>,
 	Json(body): Json<ViewCreate>,
 ) -> Result<impl IntoResponse, Response> {
@@ -260,8 +260,8 @@ pub struct ViewEdit {
 /// membership.
 pub async fn views_patch(
 	Path(id): Path<ViewId>,
-	Extension(db): Extension<LockedAtomic<DB>>,
-	Extension(tx_resource): Extension<ResourceSender>,
+	State(db): State<LockedAtomic<DB>>,
+	State(tx_resource): State<ResourceSender>,
 	Extension(user): Extension<UserClaims>,
 	Json(body): Json<ViewEdit>,
 ) -> Result<impl IntoResponse, Response> {
@@ -294,8 +294,8 @@ pub async fn views_patch(
 /// rendering everywhere the asker has it open.
 pub async fn views_delete(
 	Path(id): Path<ViewId>,
-	Extension(db): Extension<LockedAtomic<DB>>,
-	Extension(tx_resource): Extension<ResourceSender>,
+	State(db): State<LockedAtomic<DB>>,
+	State(tx_resource): State<ResourceSender>,
 	Extension(user): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, Response> {
 	if let Some(r) = login_required(&user) {
@@ -365,8 +365,8 @@ pub struct FenceBody {
 /// or undo reaches a second tab or the mount without a re-ask.
 pub async fn views_fence(
 	Path(id): Path<ViewId>,
-	Extension(db): Extension<LockedAtomic<DB>>,
-	Extension(tx_resource): Extension<ResourceSender>,
+	State(db): State<LockedAtomic<DB>>,
+	State(tx_resource): State<ResourceSender>,
 	Extension(user): Extension<UserClaims>,
 	headers: HeaderMap,
 	Json(body): Json<FenceBody>,
@@ -566,7 +566,7 @@ async fn unsay_all<P: Pen>(pen: &P, view: ViewId, said: &[Said]) {
 /// the same sentence, from the same failures.
 pub async fn views_edge(
 	Path(id): Path<ViewId>,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user): Extension<UserClaims>,
 	headers: HeaderMap,
 ) -> Result<impl IntoResponse, Response> {
@@ -653,7 +653,7 @@ const MAX_CANDIDATES: usize = 256;
 /// See [`DB::view_counts`] for the scoping rule and the honesty rules;
 /// `null` anywhere in the answer means "I couldn't ask", never "nothing".
 pub async fn views_counts(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user): Extension<UserClaims>,
 	headers: HeaderMap,
 	Json(body): Json<CountsBody>,
@@ -727,7 +727,7 @@ pub struct FactsMineQuery {
 /// everything the asker owns, and the client keeps what page one said.
 pub async fn facts_mine(
 	Query(query): Query<FactsMineQuery>,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, Response> {
 	if let Some(r) = login_required(&user) {
@@ -752,7 +752,7 @@ pub async fn facts_mine(
 /// `next`, the last id examined, while `more`.
 pub async fn facts_places(
 	Query(query): Query<FactsMineQuery>,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, Response> {
 	if let Some(r) = login_required(&user) {
@@ -802,14 +802,14 @@ mod tests {
 	#[tokio::test]
 	async fn views_list_mints_starters_and_refuses_public() {
 		let db = test_db();
-		let r = views_list(Extension(db.clone()), Extension(user("john")))
+		let r = views_list(State(db.clone()), Extension(user("john")))
 			.await
 			.map(IntoResponse::into_response)
 			.unwrap();
 		let v = body_json(r).await;
 		assert_eq!(v.as_array().unwrap().len(), 3);
 
-		let err = views_list(Extension(db), Extension(user("public")))
+		let err = views_list(State(db), Extension(user("public")))
 			.await
 			.map(IntoResponse::into_response)
 			.unwrap_err();
@@ -825,7 +825,7 @@ mod tests {
 	async fn creating_before_ever_listing_still_mints_the_starters() {
 		let db = test_db();
 		views_post(
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user("john")),
 			Json(ViewCreate {
 				name: "mine".into(),
@@ -837,7 +837,7 @@ mod tests {
 		.await
 		.map(IntoResponse::into_response)
 		.unwrap();
-		let listed = views_list(Extension(db), Extension(user("john")))
+		let listed = views_list(State(db), Extension(user("john")))
 			.await
 			.map(IntoResponse::into_response)
 			.unwrap();
@@ -874,7 +874,7 @@ mod tests {
 			"john".into(),
 		);
 		let created = views_post(
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user("john")),
 			Json(ViewCreate {
 				name: "  everything  ".into(),
@@ -892,7 +892,7 @@ mod tests {
 
 		let got = views_get(
 			Path(id),
-			Extension(db),
+			State(db),
 			Extension(user("john")),
 			HeaderMap::new(),
 			Query(ViewGetQuery::default()),
@@ -942,7 +942,7 @@ mod tests {
 			async move {
 				let got = views_get(
 					Path(view.id),
-					Extension(db),
+					State(db),
 					Extension(user("john")),
 					HeaderMap::new(),
 					Query(ViewGetQuery {
@@ -999,7 +999,7 @@ mod tests {
 		);
 		let got = views_get(
 			Path(view.id),
-			Extension(db),
+			State(db),
 			Extension(user("john")),
 			HeaderMap::new(),
 			Query(ViewGetQuery::default()),
@@ -1040,7 +1040,7 @@ mod tests {
 			async move {
 				let r = views_get(
 					Path(view.id),
-					Extension(db),
+					State(db),
 					Extension(user("john")),
 					HeaderMap::new(),
 					Query(ViewGetQuery { after: None, count }),
@@ -1091,7 +1091,7 @@ mod tests {
 		);
 		let got = views_edge(
 			Path(unanswerable.id),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user("john")),
 			HeaderMap::new(),
 		)
@@ -1117,7 +1117,7 @@ mod tests {
 		);
 		let got = views_edge(
 			Path(answerable.id),
-			Extension(db),
+			State(db),
 			Extension(user("john")),
 			HeaderMap::new(),
 		)
@@ -1137,7 +1137,7 @@ mod tests {
 	async fn a_blank_name_is_refused() {
 		let db = test_db();
 		let err = views_post(
-			Extension(db),
+			State(db),
 			Extension(user("john")),
 			Json(ViewCreate {
 				name: "   ".into(),
@@ -1172,8 +1172,8 @@ mod tests {
 
 		let edited = views_patch(
 			Path(view.id),
-			Extension(db.clone()),
-			Extension(tx.clone()),
+			State(db.clone()),
+			State(tx.clone()),
 			Extension(user("john")),
 			Json(ViewEdit {
 				membership: Some(Membership {
@@ -1194,8 +1194,8 @@ mod tests {
 
 		let deleted = views_delete(
 			Path(view.id),
-			Extension(db.clone()),
-			Extension(tx.clone()),
+			State(db.clone()),
+			State(tx.clone()),
 			Extension(user("john")),
 		)
 		.await
@@ -1207,7 +1207,7 @@ mod tests {
 
 		let err = views_get(
 			Path(view.id),
-			Extension(db),
+			State(db),
 			Extension(user("john")),
 			HeaderMap::new(),
 			Query(ViewGetQuery::default()),
@@ -1245,8 +1245,8 @@ mod tests {
 
 		let fenced = views_fence(
 			Path(view.id),
-			Extension(db.clone()),
-			Extension(tx.clone()),
+			State(db.clone()),
+			State(tx.clone()),
 			Extension(user("john")),
 			HeaderMap::new(),
 			Json(FenceBody {
@@ -1292,8 +1292,8 @@ mod tests {
 			async move {
 				let r = views_fence(
 					Path(view.id),
-					Extension(db),
-					Extension(tx),
+					State(db),
+					State(tx),
 					Extension(user("john")),
 					HeaderMap::new(),
 					Json(body),
@@ -1461,8 +1461,8 @@ mod tests {
 		);
 		let err = views_patch(
 			Path(view.id),
-			Extension(db.clone()),
-			Extension(tx.clone()),
+			State(db.clone()),
+			State(tx.clone()),
 			Extension(user("mallory")),
 			Json(ViewEdit::default()),
 		)
@@ -1472,8 +1472,8 @@ mod tests {
 		assert_eq!(err.status(), StatusCode::NOT_FOUND);
 		let err = views_delete(
 			Path(view.id),
-			Extension(db.clone()),
-			Extension(tx.clone()),
+			State(db.clone()),
+			State(tx.clone()),
 			Extension(user("mallory")),
 		)
 		.await
@@ -1519,7 +1519,7 @@ mod tests {
 			],
 		});
 		let r = views_counts(
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user("john")),
 			HeaderMap::new(),
 			Json(serde_json::from_value(body).unwrap()),
@@ -1589,7 +1589,7 @@ mod tests {
 			"ids_for": {"filter": {"type": "kind", "value": "document"}},
 		});
 		let r = views_counts(
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user("john")),
 			HeaderMap::new(),
 			Json(serde_json::from_value(body).unwrap()),
@@ -1613,7 +1613,7 @@ mod tests {
 		// Nobody asked: absent, not null — the same line `histogram`
 		// holds one field up.
 		let r = views_counts(
-			Extension(db),
+			State(db),
 			Extension(user("john")),
 			HeaderMap::new(),
 			Json(CountsBody::default()),
@@ -1629,7 +1629,7 @@ mod tests {
 	async fn the_counts_door_needs_a_login_and_bounds_the_rail() {
 		let db = test_db();
 		let err = views_counts(
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user("public")),
 			HeaderMap::new(),
 			Json(CountsBody::default()),
@@ -1640,7 +1640,7 @@ mod tests {
 		assert_eq!(err.status(), StatusCode::UNAUTHORIZED);
 
 		let err = views_counts(
-			Extension(db),
+			State(db),
 			Extension(user("john")),
 			HeaderMap::new(),
 			Json(CountsBody {
@@ -1655,7 +1655,7 @@ mod tests {
 
 		// …and a paint asked over more records than a grid could hold.
 		let err = views_counts(
-			Extension(test_db()),
+			State(test_db()),
 			Extension(user("john")),
 			HeaderMap::new(),
 			Json(CountsBody {
@@ -1747,7 +1747,7 @@ mod tests {
 						after: after.map(MediaId::from),
 						limit,
 					}),
-					Extension(db),
+					State(db),
 					Extension(user(who)),
 				)
 				.await
@@ -1805,7 +1805,7 @@ mod tests {
 		// …and the logged-out see nothing at all.
 		let err = facts_mine(
 			Query(FactsMineQuery::default()),
-			Extension(db),
+			State(db),
 			Extension(user("public")),
 		)
 		.await
@@ -1845,7 +1845,7 @@ mod tests {
 						after: after.map(MediaId::from),
 						limit,
 					}),
-					Extension(db),
+					State(db),
 					Extension(user("john")),
 				)
 				.await
@@ -1901,7 +1901,7 @@ mod tests {
 		let db = snapshot_db();
 		let r = facts_mine(
 			Query(FactsMineQuery::default()),
-			Extension(db),
+			State(db),
 			Extension(user("bob")),
 		)
 		.await
@@ -1920,7 +1920,7 @@ mod tests {
 		let db = snapshot_db();
 		let r = facts_places(
 			Query(FactsMineQuery::default()),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user("john")),
 		)
 		.await
@@ -1940,7 +1940,7 @@ mod tests {
 				after: Some(2u64.into()),
 				limit: None,
 			}),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user("john")),
 		)
 		.await
@@ -1953,7 +1953,7 @@ mod tests {
 		// bob's tree is his own: john's entry never names his row.
 		let r = facts_places(
 			Query(FactsMineQuery::default()),
-			Extension(db),
+			State(db),
 			Extension(user("bob")),
 		)
 		.await

@@ -4,7 +4,7 @@ use auth::UserClaims;
 use axum::{
 	Extension, Json,
 	body::Body,
-	extract::{Path, Query},
+	extract::{Path, Query, State},
 	http::{HeaderMap, HeaderValue, header},
 	response::{IntoResponse, Response},
 };
@@ -53,7 +53,7 @@ pub async fn media_get(
 	ip: ClientIp,
 	request_headers: HeaderMap,
 	Query(query): Query<MediaQuery>,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, Response> {
 	let path;
@@ -651,8 +651,8 @@ pub async fn media_delete(
 	Path(id): Path<MediaId>,
 	ip: ClientIp,
 	Extension(user_claims): Extension<UserClaims>,
-	Extension(db): Extension<LockedAtomic<DB>>,
-	Extension(tx_resource): Extension<ResourceSender>,
+	State(db): State<LockedAtomic<DB>>,
+	State(tx_resource): State<ResourceSender>,
 ) -> Result<impl IntoResponse, DbError> {
 	// `del_named`, not `del`: the names under `tree/` come off inside the
 	// same guarded mutation now, on the same commit as the record (the
@@ -711,7 +711,7 @@ pub async fn media_delete(
 pub async fn media_refs(
 	Path(id): Path<MediaId>,
 	Extension(user_claims): Extension<UserClaims>,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 ) -> Result<impl IntoResponse, DbError> {
 	let db = db.rlock();
 	db.get(id).ok_or(DbError::NotFound)?;
@@ -736,7 +736,7 @@ pub struct RefsIn {
 /// drop silently, and empty answers drop too.
 pub async fn media_refs_batch(
 	Extension(user_claims): Extension<UserClaims>,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Json(body): Json<RefsIn>,
 ) -> Result<impl IntoResponse, Response> {
 	if user_claims.user == "public" {
@@ -770,7 +770,7 @@ pub async fn media_refs_batch(
 /// place, person and machine. Admins only — this door sees every user.
 pub async fn breakdown(
 	ip: ClientIp,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
 	if !user_claims.is_admin() {
@@ -805,7 +805,7 @@ pub async fn claims_post(
 	Path(service): Path<String>,
 	ip: ClientIp,
 	headers: HeaderMap,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Json(body): Json<ClaimsIn>,
 ) -> Result<impl IntoResponse, DbError> {
 	if auth::service::from_headers(&headers).as_deref() != Some(service.as_str()) {
@@ -889,8 +889,8 @@ fn de_taken_set<'de, D: serde::Deserializer<'de>>(
 
 pub async fn media_patch(
 	Path(id): Path<MediaId>,
-	Extension(db): Extension<LockedAtomic<DB>>,
-	Extension(tx_resource): Extension<ResourceSender>,
+	State(db): State<LockedAtomic<DB>>,
+	State(tx_resource): State<ResourceSender>,
 	Extension(user_claims): Extension<UserClaims>,
 	for_user: Option<Extension<crate::librarian::ForUser>>,
 	Json(media_patch): Json<MediaPatch>,
@@ -1073,8 +1073,8 @@ impl Drop for TempGuard {
 ///
 /// Conversion happens after.
 pub async fn media_post(
-	Extension(db): Extension<LockedAtomic<DB>>,
-	Extension(tx_resource): Extension<ResourceSender>,
+	State(db): State<LockedAtomic<DB>>,
+	State(tx_resource): State<ResourceSender>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 	headers: HeaderMap,
@@ -1384,7 +1384,7 @@ pub async fn media_post(
 }
 
 pub async fn stats(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	// Extension(user_claims): Extension<UserClaims>,
 ) -> impl IntoResponse {
 	Json(DBStats::from(&*db.rlock()))
@@ -1448,7 +1448,7 @@ mod tests {
 			test_ip(),
 			HeaderMap::new(),
 			Query(query),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user(as_user)),
 		)
 		.await
@@ -1492,8 +1492,8 @@ mod tests {
 			Path(a),
 			test_ip(),
 			Extension(user("alice")),
-			Extension(db.clone()),
-			Extension(tx.clone()),
+			State(db.clone()),
+			State(tx.clone()),
 		)
 		.await;
 		assert!(deleted.is_ok(), "alice's delete is answered");
@@ -1515,8 +1515,8 @@ mod tests {
 			Path(b),
 			test_ip(),
 			Extension(user("bob")),
-			Extension(db.clone()),
-			Extension(tx),
+			State(db.clone()),
+			State(tx),
 		)
 		.await;
 		assert!(deleted.is_ok(), "bob's delete is answered");
@@ -1547,8 +1547,8 @@ mod tests {
 			Path(a),
 			test_ip(),
 			Extension(user("alice")),
-			Extension(db.clone()),
-			Extension(tx),
+			State(db.clone()),
+			State(tx),
 		)
 		.await;
 		assert!(deleted.is_ok());
@@ -1633,8 +1633,8 @@ mod tests {
 		let data = b"not a real png, but it has a size".to_vec();
 
 		let posted = media_post(
-			Extension(db.clone()),
-			Extension(tx_resource),
+			State(db.clone()),
+			State(tx_resource),
 			Extension(user("alice")),
 			test_ip(),
 			HeaderMap::new(),
@@ -1677,7 +1677,7 @@ mod tests {
 			test_ip(),
 			HeaderMap::new(),
 			Query(Default::default()),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user("bytes_reader")),
 		)
 		.await
@@ -1709,8 +1709,8 @@ mod tests {
 		headers.insert("x-batch", "drop_1".parse().unwrap());
 		headers.insert("x-path", "Photos%202019/june".parse().unwrap());
 		let posted = media_post(
-			Extension(db.clone()),
-			Extension(tx_resource),
+			State(db.clone()),
+			State(tx_resource),
 			// Not "alice": the test log is one folder for the whole binary,
 			// and her upload tests count bytes by user
 			Extension(user("blob_lander")),
@@ -1775,8 +1775,8 @@ mod tests {
 				.chain(futures::stream::pending::<Result<Vec<u8>, std::io::Error>>()),
 		);
 		let uploading = tokio::spawn(media_post(
-			Extension(db.clone()),
-			Extension(tx_resource),
+			State(db.clone()),
+			State(tx_resource),
 			Extension(user("aborter")),
 			test_ip(),
 			HeaderMap::new(),
@@ -1827,8 +1827,8 @@ mod tests {
 		let data = b"bytes a record still claims".to_vec();
 		let post = |body: Vec<u8>| {
 			media_post(
-				Extension(db.clone()),
-				Extension(tx_resource.clone()),
+				State(db.clone()),
+				State(tx_resource.clone()),
 				Extension(user("healer")),
 				test_ip(),
 				HeaderMap::new(),
@@ -2095,7 +2095,7 @@ mod tests {
 					test_ip(),
 					HeaderMap::new(),
 					Query(Default::default()),
-					Extension(db),
+					State(db),
 					Extension(user("alice")),
 				)
 				.await
@@ -2151,8 +2151,8 @@ mod tests {
 		let patch = |p: MediaPatch| {
 			media_patch(
 				Path(id),
-				Extension(db.clone()),
-				Extension(tx.clone()),
+				State(db.clone()),
+				State(tx.clone()),
 				Extension(user("alice")),
 				None,
 				Json(p),
@@ -2232,8 +2232,8 @@ mod tests {
 		let patch = |p: MediaPatch| {
 			media_patch(
 				Path(id),
-				Extension(db.clone()),
-				Extension(tx.clone()),
+				State(db.clone()),
+				State(tx.clone()),
 				Extension(user("alice")),
 				None,
 				Json(p),
@@ -2286,8 +2286,8 @@ mod tests {
 		let (tx, _rx) = tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
 
 		let posted = media_post(
-			Extension(db.clone()),
-			Extension(tx),
+			State(db.clone()),
+			State(tx),
 			Extension(user("public")),
 			test_ip(),
 			HeaderMap::new(),
@@ -2311,8 +2311,8 @@ mod tests {
 		let patch = |user: &str, shared: bool| {
 			media_patch(
 				Path(id),
-				Extension(db.clone()),
-				Extension(tx.clone()),
+				State(db.clone()),
+				State(tx.clone()),
 				Extension(super::UserClaims {
 					user: user.into(),
 					..Default::default()
@@ -2350,8 +2350,8 @@ mod tests {
 		let patch = |p: MediaPatch| {
 			media_patch(
 				Path(id),
-				Extension(db.clone()),
-				Extension(tx.clone()),
+				State(db.clone()),
+				State(tx.clone()),
 				Extension(user("alice")),
 				None,
 				Json(p),
@@ -2544,9 +2544,7 @@ mod tests {
 		let ask = |ids: Vec<MediaId>, as_user: &str| {
 			let db = db.clone();
 			let user = user(as_user);
-			async move {
-				media_refs_batch(Extension(user), Extension(db), Json(RefsIn { ids })).await
-			}
+			async move { media_refs_batch(Extension(user), State(db), Json(RefsIn { ids })).await }
 		};
 
 		let r = ask(vec![claimed, quiet, hers, 999u64.into()], "alice")
@@ -2584,7 +2582,7 @@ mod tests {
 
 		let ask = |claims: UserClaims| {
 			let db = db.clone();
-			async move { breakdown(test_ip(), Extension(db), Extension(claims)).await }
+			async move { breakdown(test_ip(), State(db), Extension(claims)).await }
 		};
 		assert!(ask(user("alice")).await.is_err(), "a member is refused");
 		assert!(ask(user("public")).await.is_err());

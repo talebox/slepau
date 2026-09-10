@@ -7,7 +7,7 @@ use std::{
 use auth::UserClaims;
 use axum::{
 	Extension,
-	extract::{ConnectInfo, WebSocketUpgrade},
+	extract::{ConnectInfo, State, WebSocketUpgrade},
 	response::Response,
 };
 use common::{
@@ -415,9 +415,9 @@ pub async fn websocket_handler(
 	ws: WebSocketUpgrade,
 	headers: axum::http::HeaderMap,
 	Extension(user): Extension<UserClaims>,
-	Extension(db): Extension<LockedAtomic<DB>>,
-	Extension(tx_resource): Extension<ResourceSender>,
-	Extension(rx_shutdown): Extension<watch::Receiver<()>>,
+	State(db): State<LockedAtomic<DB>>,
+	State(tx_resource): State<ResourceSender>,
+	State(rx_shutdown): State<watch::Receiver<()>>,
 	ConnectInfo(address): ConnectInfo<SocketAddr>,
 ) -> Response {
 	let opts = socket_opts(&user);
@@ -1795,7 +1795,7 @@ mod tests {
 		}))
 		.unwrap();
 		let created = crate::views::views_post(
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(auth::UserClaims {
 				user: "john".into(),
 				..Default::default()
@@ -1816,7 +1816,7 @@ mod tests {
 		// The REST door's own read: one view + its resolved count
 		let rest_answer = crate::views::views_get(
 			Path(id),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(auth::UserClaims {
 				user: "john".into(),
 				..Default::default()
@@ -1924,7 +1924,7 @@ mod tests {
 		}))
 		.unwrap();
 		let created = crate::views::views_post(
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(auth::UserClaims {
 				user: "john".into(),
 				..Default::default()
@@ -1945,7 +1945,7 @@ mod tests {
 		// The REST door: the resolved count and the members themselves
 		let rest_answer = crate::views::views_get(
 			Path(id),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(auth::UserClaims {
 				user: "john".into(),
 				..Default::default()

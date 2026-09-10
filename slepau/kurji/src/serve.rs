@@ -12,7 +12,7 @@ use std::{
 use axum::{
 	Extension, Router,
 	error_handling::HandleErrorLayer,
-	extract::DefaultBodyLimit,
+	extract::{DefaultBodyLimit, FromRef},
 	handler::Handler,
 	middleware::from_fn,
 	routing::{get, post},
@@ -51,6 +51,52 @@ pub const GREETING: &str = "\
 /// — but they are per-service names all the same.
 pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 
+/// Every boot-time singleton kurji's doors reach for, in one place.
+///
+/// The doors took these as `Extension`s — five layers, and a missing one
+/// a 500 found by whoever opened that door. As the router's state they
+/// are part of its type: forget one and the crate doesn't build. Each
+/// field derives [`FromRef`], so a door that wants the DB asks for the DB
+/// rather than for everything.
+///
+/// **Per-request values stay extensions**, which is what extensions are
+/// for: `auth::UserClaims` (who is asking) and [`librarian::ForUser`] (who
+/// they are asking *for*) arrive per request and belong nowhere near here.
+/// So does the [`Fence`], for a different reason — `common::fenced::
+/// fence_writes` is shared middleware, and shared middleware can only
+/// reach a request extension.
+#[derive(Clone, FromRef)]
+pub struct AppState {
+	/// The corpus, and every index derived from it.
+	pub db: LockedAtomic<db::DB>,
+	/// The fanout a door's ping rides out on (`common::socket`).
+	pub resource_tx: ResourceSender,
+	/// Where a door asks for the conversion it needs right now;
+	/// [`db::task::conversion_service`] drains the other end.
+	pub task_tx: mpsc::Sender<db::task::Task>,
+	/// So an open socket lets go when the box stops.
+	pub shutdown_rx: watch::Receiver<()>,
+}
+
+impl AppState {
+	/// The state a test's router runs on: a DB and a fanout that are real,
+	/// and nothing behind the other two.
+	///
+	/// A dropped task receiver and a dropped shutdown sender are exactly
+	/// what a unit test wants — a door that reaches for either is a door
+	/// that needs the conversion service or the socket loop, and it will
+	/// say so rather than quietly passing.
+	#[cfg(test)]
+	pub fn for_test(db: LockedAtomic<db::DB>, resource_tx: ResourceSender) -> Self {
+		Self {
+			db,
+			resource_tx,
+			task_tx: mpsc::channel(1).0,
+			shutdown_rx: watch::channel(()).1,
+		}
+	}
+}
+
 /// kurji's routes, with no listener behind them.
 ///
 /// Split out of [`build`] so the layer stack that actually serves — the
@@ -59,13 +105,7 @@ pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 /// tests would agree with this one right up until it didn't: the wiring
 /// was exercised only by the it-suite spawning a real binary, which is
 /// the most expensive place to catch the cheapest class of bug.
-pub fn router(
-	db: LockedAtomic<db::DB>,
-	resource_tx: ResourceSender,
-	task_tx: mpsc::Sender<db::task::Task>,
-	shutdown_rx: watch::Receiver<()>,
-	fence: Fence,
-) -> Router {
+pub fn router(state: AppState, fence: Fence) -> Router {
 	// Everything the fence guards, which is every unsafe method it carries
 	// and not one route at a time: kurji has no write that arrives as a
 	// safe one, so a per-route mount would be a dozen places to forget one.
@@ -118,15 +158,12 @@ pub fn router(
 					StatusCode::SERVICE_UNAVAILABLE
 				}))
 				.concurrency_limit(100)
-				.layer(Extension(shutdown_rx))
-				.layer(Extension(resource_tx))
-				.layer(Extension(task_tx))
-				.layer(Extension(db))
 				// Read by `common::fenced::fence_writes`, which is shared
 				// middleware and so can only reach a request extension — the
 				// one boot-time singleton that stays one.
 				.layer(Extension(fence)),
 		)
+		.with_state(state)
 }
 
 pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
@@ -238,10 +275,12 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	}
 
 	let app = router(
-		db.clone(),
-		resource_tx.clone(),
-		task_tx,
-		shutdown_rx.clone(),
+		AppState {
+			db: db.clone(),
+			resource_tx: resource_tx.clone(),
+			task_tx,
+			shutdown_rx: shutdown_rx.clone(),
+		},
 		common::node::fence(conf),
 	);
 
@@ -391,7 +430,7 @@ fn media_timeout() -> TimeoutLayer {
 /// first step of a write flow, and its refusal carries the owner's
 /// addresses — so a client learns where the pen went before it ships a
 /// batch of bytes, not after.
-fn reads_as_posts(prefix: &str) -> Router {
+fn reads_as_posts(prefix: &str) -> Router<AppState> {
 	Router::new()
 		// The backlinks read, batched: `{ids: […]}` → `{id: [claims]}`,
 		// owned ids only.
@@ -410,7 +449,7 @@ fn reads_as_posts(prefix: &str) -> Router {
 /// Every door but `/stream`, `/stats`, `/claims/{service}` and
 /// [`reads_as_posts`], once per spelling: nginx and the front door strip
 /// `/kurji/`, a direct dev port doesn't. lanli's shape, for lanli's reason.
-fn user_routes(prefix: &str) -> Router {
+fn user_routes(prefix: &str) -> Router<AppState> {
 	// The librarian's hand (`librarian::for_user`): on the tree's write
 	// doors and the record patch — those and nothing else — a request
 	// naming who it's for (`X-For`) runs as that member. A per-handler
@@ -633,12 +672,11 @@ mod test {
 	/// doing so would say so loudly rather than quietly passing.
 	fn app(fence: Fence) -> Router {
 		crate::test_env::log_db();
-		let (_shutdown, shutdown_rx) = watch::channel(());
 		router(
-			Arc::new(RwLock::new(db::DB::default())),
-			broadcast::channel::<ResourceMessage>(8).0,
-			mpsc::channel(8).0,
-			shutdown_rx,
+			AppState::for_test(
+				Arc::new(RwLock::new(db::DB::default())),
+				broadcast::channel::<ResourceMessage>(8).0,
+			),
 			fence,
 		)
 	}

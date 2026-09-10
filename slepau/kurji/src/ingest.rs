@@ -26,7 +26,7 @@ use auth::UserClaims;
 use axum::{
 	Extension, Json,
 	body::Body,
-	extract::{Multipart, Path, Query},
+	extract::{Multipart, Path, Query, State},
 };
 use common::{
 	client_ip::ClientIp,
@@ -87,7 +87,7 @@ pub struct HaveOut {
 /// ([`crate::db::def::orphan_sweep`]); asking for it again is what gets it
 /// its record back on the very next run.
 pub async fn have(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Json(body): Json<HaveIn>,
 ) -> Result<Json<HaveOut>, (StatusCode, String)> {
@@ -357,9 +357,9 @@ fn sync_temp(temp: &std::path::Path) -> Result<(), String> {
 /// points at them, and a name is handed out next to the record that
 /// claims it, so a run that dies mid-batch keeps what it finished.
 pub async fn blobs(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
-	Extension(tx_resource): Extension<ResourceSender>,
+	State(tx_resource): State<ResourceSender>,
 	ip: ClientIp,
 	headers: axum::http::HeaderMap,
 	mut multipart: Multipart,
@@ -726,9 +726,9 @@ async fn drain(body: Body) {
 /// door, idempotent by content address; a kill anywhere is answered by
 /// running again.
 pub async fn blob_slice(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
-	Extension(tx_resource): Extension<ResourceSender>,
+	State(tx_resource): State<ResourceSender>,
 	ip: ClientIp,
 	Path(hash): Path<String>,
 	Query(slice): Query<SliceIn>,
@@ -1037,9 +1037,9 @@ fn components(path: &str) -> Result<Vec<&str>, (StatusCode, String)> {
 /// created on the way, existing entries updated in place (the inode keeps
 /// its id; receipts are the history).
 pub async fn tree(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
-	Extension(tx_resource): Extension<ResourceSender>,
+	State(tx_resource): State<ResourceSender>,
 	ip: ClientIp,
 	Json(body): Json<TreeIn>,
 ) -> Result<Json<TreeOut>, (StatusCode, String)> {
@@ -1295,9 +1295,9 @@ mod tests {
 		parts: &[(&str, Option<&str>, &[u8])],
 	) -> BlobsOut {
 		blobs(
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user(as_user)),
-			Extension(resource_tx()),
+			State(resource_tx()),
 			test_ip(),
 			axum::http::HeaderMap::new(),
 			multipart_of(parts).await,
@@ -1309,9 +1309,9 @@ mod tests {
 
 	async fn post_tree(db: &LockedAtomic<DB>, as_user: &str, body: Value) -> TreeOut {
 		tree(
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user(as_user)),
-			Extension(resource_tx()),
+			State(resource_tx()),
 			test_ip(),
 			Json(serde_json::from_value(body).unwrap()),
 		)
@@ -1336,9 +1336,9 @@ mod tests {
 			headers.insert("x-batch", run.parse().unwrap());
 		}
 		blob_slice(
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user(as_user)),
-			Extension(resource_tx()),
+			State(resource_tx()),
 			test_ip(),
 			Path(hash.to_string()),
 			Query(SliceIn { size, offset }),
@@ -1368,7 +1368,7 @@ mod tests {
 
 		let ask = |hashes: Vec<String>| {
 			have(
-				Extension(db.clone()),
+				State(db.clone()),
 				Extension(user("ingester")),
 				Json(HaveIn { hashes }),
 			)
@@ -1396,7 +1396,7 @@ mod tests {
 		// bytes are the price of joining it, and the client sends them
 		let hers = hex_of(data);
 		let Json(out) = have(
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user("housemate")),
 			Json(HaveIn {
 				hashes: vec![hers.clone()],
@@ -1408,7 +1408,7 @@ mod tests {
 		// …and once they've sent them, it's theirs too
 		post_blobs(&db, "housemate", &[(&hers, None, data)]).await;
 		let Json(out) = have(
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user("housemate")),
 			Json(HaveIn { hashes: vec![hers] }),
 		)
@@ -1425,7 +1425,7 @@ mod tests {
 	async fn the_doors_need_a_login() {
 		let db = new_db();
 		let err = have(
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user("public")),
 			Json(HaveIn { hashes: vec![] }),
 		)
@@ -1435,9 +1435,9 @@ mod tests {
 		assert_eq!(err, Some(StatusCode::FORBIDDEN));
 
 		let err = blobs(
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user("public")),
-			Extension(resource_tx()),
+			State(resource_tx()),
 			test_ip(),
 			axum::http::HeaderMap::new(),
 			multipart_of(&[]).await,
@@ -1448,9 +1448,9 @@ mod tests {
 		assert_eq!(err, Some(StatusCode::FORBIDDEN));
 
 		let err = tree(
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user("public")),
-			Extension(resource_tx()),
+			State(resource_tx()),
 			test_ip(),
 			Json(TreeIn {
 				host: "laptop".into(),
@@ -1962,9 +1962,9 @@ mod tests {
 			.body(Body::from(body))
 			.unwrap();
 		let answer = blobs(
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user("keeper")),
-			Extension(resource_tx()),
+			State(resource_tx()),
 			test_ip(),
 			axum::http::HeaderMap::new(),
 			Multipart::from_request(req, &()).await.unwrap(),
@@ -2147,7 +2147,7 @@ mod tests {
 
 		// `have` tells her machine not to bother…
 		let Json(out) = have(
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user("anna")),
 			Json(HaveIn {
 				hashes: vec![hex.clone()],
@@ -2451,8 +2451,8 @@ mod tests {
 				format!("attachment; filename=\"{name}\"").parse().unwrap(),
 			);
 			let posted = crate::ends::media_post(
-				Extension(db.clone()),
-				Extension(tx.clone()),
+				State(db.clone()),
+				State(tx.clone()),
 				Extension(user("uploader")),
 				test_ip(),
 				headers,
@@ -2484,8 +2484,8 @@ mod tests {
 		let gallery_photo = b"the uploader's own photo".to_vec();
 		assert!(
 			crate::ends::media_post(
-				Extension(db.clone()),
-				Extension(tx.clone()),
+				State(db.clone()),
+				State(tx.clone()),
 				Extension(user("keeper")),
 				test_ip(),
 				axum::http::HeaderMap::new(),

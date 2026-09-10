@@ -17,7 +17,11 @@
 > — `docs/kurji.md`'s own seams 6 (profiles: the device placard's
 > rhythm evidence, the person profile, `JUDGE_VERSION` v4) and 7 (watch
 > discipline: `SETTLE_SECS` on mtime, churn-last ordering) landed; see
-> its seam list, not this doc's numbering, for those two.
+> its seam list, not this doc's numbering, for those two. **Updated
+> 2026-09-09** — tier 3 woke (`docs/smuni.md`: the weights ride the
+> binary, so every box embeds from first launch), and the crate went
+> through the hardening pass in `docs/lanli_smuni_hardening.md`. Neither
+> is a seam; both change what the answers below are made of.
 
 ## The card that prompted this (historical — the inbox is gone)
 
@@ -77,7 +81,7 @@ let room = match f.kind.as_str() { "image" => "photos", "video" => "videos", _ =
 Kind alone decides the room. A *correctly* labelled screenshot would
 still be proposed into `photos/`.
 
-## Seam status — 5 of 10 landed, 3 superseded before they started
+## Seam status — 6 of 10 landed, 3 superseded before they started
 
 `docs/lanli.md`'s seam list was the plan; `docs/kurji.md` (2026-09-08)
 replaced seams 1, 5 and 6 with its own render layer before any of the
@@ -88,21 +92,66 @@ views today.
 | # | seam | status | what is there |
 |---|---|---|---|
 | 1 | Shelves stand up on what is cached | **superseded** (`docs/kurji.md`) | never built; kurji's views (membership + layout + fence) are the one render layer now |
-| 2 | The judgment describes | **built** | `describe_group` (`judge.rs`), `JUDGE_VERSION` v3, v2 answers standing; the root-leave guard retired |
+| 2 | The judgment describes | **built** | `describe_group` (`judge.rs`), `JUDGE_VERSION` v4 (profile and rhythm evidence), v3 and v2 answers standing; the root-leave guard retired |
 | 3 | Corrections land in place | **built** | `POST /correct` (`told.rs`, `ends.rs`) — a told with structure (`b3s \| group`, `date?`, `label?`, `person?`, `hand?`), the `/when` reader behind it, `DELETE /told/{id}` takes a correction back whole; `POST /resolve` answers kurji's views' meaning filters from the index, no model call |
 | 4 | The inbox dies | **built** | `/proposals*`, receipts, the DATES pass, the filing page and the home strip's want-counts are gone; kurji's `lanli:file` cap withdrawn |
 | 5 | The sorting table | **superseded** (`docs/kurji.md`) | never built; the view builder's own review surface takes its job |
 | 6 | The mount speaks | **superseded** (`docs/kurji.md`) | never built; kurji's mount contract (four doors, the fence's verbs) owns this now |
 | 7 | The settle line | **built** | `GET /arrivals` (`arrivals.rs`): a drop, an ingest run, or a chain's day, most recent first, each with `{when, source, files, dated, reading, settled}`; settling is time alone (`SETTLE_SECS`, ≥ the chain gaps so a settled row can never reopen) |
-| 8 | Near-dups | **built** | the Hamming rung over `phash` (kurji ask #5) joins the stem/cosine ladder in `clusters.rs`, keyed per owner; a cluster folds to one row on `date/…` (`db.rs::rebuild_index`) while every member still answers `/about` and its own `dups/<cluster>/` listing; the look pass borrows the representative's caption for the rest, so a burst costs one look |
-| 9 | tavla's tools | **absent** | — |
+| 8 | Near-dups | **built** | the Hamming rung over `phash` (kurji ask #5) joins the stem/cosine ladder in `clusters.rs`, keyed per owner, with a cosine rung over the built-in embedder's vectors; a component is cut back to one owner-closed group per owner before it leaves, so a fold never crosses people; a cut folds to one row on `date/…` (`db/render.rs`) while every member still answers `/about` and its own `dups/<cluster>/` listing; the look pass borrows the representative's caption for the rest — downhill only, where its owners cover the member's — so a burst costs one look |
+| 9 | tavla's tools | **built** | `slepau/tavla/src/tools/`: `find_photos` over `GET /search`, `about.rs` over `/about?b3=`, `views.rs` over kurji's views (and its members door); every one a plain GET with the asker's own cookie, never tavla's service identity |
 | 10 | People | **absent** | no `faces`, no `by-person/`; `Told::person` exists in the schema (seam 3) but nothing writes it yet |
 
-Served today: `facets`, `facets/date/**`, `facets/kind/**`, `status`,
-`nudge` (socket); `/stats`, `/told*`, `/correct`, `/resolve`,
-`/vocabulary`, `/devices`, `/profile*`, `/about`, `/guesses`,
-`/arrivals`, `/search`, `/when` (HTTP). `/proposals*` and `/left` are
-gone — the first 404s, the second folded into the system shelf's job.
+Served today: `facets`, `facets/<path>`, `status`, `nudge` (socket);
+`/stats`, `/told*`, `/correct`, `/resolve`, `/members`, `/closest`,
+`/anchors`, `/colours`, `/marks`, `/vocabulary`, `/devices`,
+`/profile*`, `/about`, `/guesses`, `/arrivals`, `/search`, `/when`
+(HTTP). `/proposals*` and `/left` are gone — the first 404s, the second
+folded into the system shelf's job.
+
+Every one of those is **scoped to the asker**, all the way into the
+render: the count on a fold, the caption a near-dup borrows, a facet
+headline, `/devices`' rhythm and `/colours`' means, and how far a
+person's correction reaches. `GET /stats` and the socket's `status` are
+the one deliberate exception — household-wide totals to any logged-in
+user, the way kurji's are: how much there is and how far the box has
+got, never whose and never what. `docs/lanli.md`, "Shelves", holds the
+rule; `docs/lanli_smuni_hardening.md` holds the findings that got it
+there.
+
+## What the crate runs on now (2026-09-09)
+
+Not seams — the machinery underneath the answers above:
+
+- **Meaning is derivable and portable.** The floor rules, the near-dup
+  ladder, the vector sidecar, the judgment cache and a static embedder
+  whose weights ride the binary all live in `smuni/` (`docs/smuni.md`)
+  — a library with no door, no state and no network. lanli is its first
+  consumer, so the same corpus means the same thing on a phone, a NAS
+  and a laptop.
+- **Tier 3 is awake with nothing configured.** `pass::embed_pass`
+  composes each record's evidence — its name, its folder's words, its
+  kind, its labels and events, the folder's placard, the caption, the
+  tags, what people told it, what was seen and heard, the head of its
+  own bytes — and embeds it with the built-in model. Vectors land in a
+  sidecar keyed by the model *and* the recipe, with a blake3 mark per
+  record, so an unchanged corpus embeds nothing. The floats are made
+  durable before the offsets that name them.
+- **Every answer the model gives is cached by its input, never by
+  time.** Four prompt contracts (`look`, `hear`, `tier2`, `judge`),
+  each with a version in its key and its old versions left standing —
+  an answer a person already saw keeps rendering until the fresh one
+  lands. A version is never bumped silently; that is the sharpest rule
+  in the crate.
+- **One bad input can no longer stall a queue.** A door that refuses,
+  times out, or answers 200 with something that is not a reply is
+  counted against that input, not against the corpus: below the
+  threshold the pass backs off, at it the input gets a named cooling
+  refusal and the one behind it is served.
+- **A pass leaves less behind than it used to.** Offsets, stamps and
+  leases are retained against the live key set as a sweep folds, and
+  the group memory follows re-keyed groups rather than being orphaned
+  under an id nothing derives.
 
 ## The design's own refusals, then and now
 
@@ -150,9 +199,12 @@ seam 2's own describing:
   describes; the floor's own `kind` facet still exists for what no
   judgment has reached yet, by design (`docs/lanli.md`'s stance:
   unknown is a shelf, not a question).
-- **What's actually next**: seams 9 and 10 (tavla's tools, people) are
-  the only ones left unbuilt under this doc's own numbering; 1, 5 and 6
-  are `docs/kurji.md`'s to build now.
+- **What's actually next**: seam 10 (people) is the only one left
+  unbuilt under this doc's own numbering; 1, 5 and 6 are
+  `docs/kurji.md`'s to build now. Off the seam list, the named open
+  work is the sidecar's compaction (`docs/lanli.md`, open questions),
+  the image half of tier 3, and search learning meaning — the semantic
+  term needs a real library before its weight can be honest.
 
 Nothing here needs a fed lane. `rules.rs`, grouping and the facet index
 are pure; `tests/it/lanli.rs` gates the door.

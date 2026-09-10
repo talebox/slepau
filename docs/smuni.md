@@ -24,7 +24,14 @@ The founding sentence, inherited from the librarian and narrowed:
 
 - **Not a service.** No axum, no socket, no savefile, no config file.
   A pure library: functions in, values out. The one impurity is the
-  vector sidecar's mmap, and that takes a path from the caller.
+  vector sidecar's file, and that takes a path from the caller — two
+  doors onto it, and the split is the point. `Sidecar` is the writer:
+  one open fd, one running offset, and a `&mut` append that makes
+  "one writer" the type's business rather than a comment two files
+  away. `VectorFile` is the name rule and a read-only map, kept
+  because opening a `Sidecar` *creates* the file and lanli reads
+  vectors on doors a person merely visits — a read must never bring a
+  file into being.
 - **Not a model server, and not a model client.** No whisper, no llama,
   no ONNX runtime, no HTTP. The look, the listen and the judgment stay
   in lanli, behind the household's doors (`UPSTREAM_*`, `HEAR_URL`) —
@@ -335,3 +342,26 @@ Consequences, each honest:
 - **Other consumers.** The app and the client core could someday embed
   on-device (search over a mount, offline). smuni is axum-free by
   construction so nothing blocks it; no promise is made.
+- **Sidecar durability — closed 2026-09-09.** The file was appended to
+  through a free function that took its offset from `metadata().len()`,
+  which is only the row's address while exactly one appender exists —
+  and nothing in that signature said so. Two of them and both answer
+  the same offset, *in bounds*, so one record addresses another's
+  vector and the wrong floats simply stand, forever, scoring against
+  everything. `Sidecar`'s `&mut` makes that unrepresentable inside a
+  process; a partial write that leaves the file longer than the running
+  offset poisons the handle rather than handing out an address inside a
+  torn row. Two *processes* over one savefile directory are still two
+  appenders, and no lock is taken — a lock is a dependency this crate
+  refuses — so "one lanli per savefile" is written on the type as the
+  assumption every consumer already makes. Ordering is the caller's and
+  lanli keeps it: `sync()` before the offsets reach the savefile, so
+  the floats a stamp claims are on disk before the stamp is.
+- **Sidecar compaction — open, and it has one rule.** The file only
+  appends, so every re-embed leaks the row it replaced and a corpus
+  that churns grows a file nothing reads. Whoever builds it: write a
+  **new** file and rename, never truncate in place — this file is
+  mapped, and truncating under a live mapping is a SIGBUS, not an
+  error — and keep the ordering durability already keeps, the new file
+  first and the offsets after. The offset map is itself the compaction
+  plan.

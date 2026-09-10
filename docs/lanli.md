@@ -13,9 +13,11 @@
 > corrections — `docs/lanli.md` §Corrections, below). Read `docs/kurji.md`
 > first for the render layer, the mount contract, views, profiles and
 > the watch discipline; read on here for the engine. The code today is
-> `slepau/lanli/src/{rules,sweep,groups,judge,pass,
-> clusters,vectors,tier2,look,hear,told,resolve,search,about,when,
-> arrivals}.rs`;
+> `slepau/lanli/src/{sweep,groups,judge,pass,near,tier2,look,hear,
+> told,resolve,search,about,when,arrivals,profile,rhythm}.rs` plus
+> `db/` (facts, grouping, human, render, cache, vectors, savefile);
+> the floor rules, the near-dup ladder, the vector sidecar and the
+> judgment-cache discipline moved out to `smuni/` (`docs/smuni.md`);
 > port 4009, `node = true`, front-routed (`config/routes.toml`); gated
 > by `slepau/talebox/tests/it/{lanli,mount_facets}.rs` (the `filing`
 > suite retired with the inbox, seam 4). This document is the design
@@ -215,14 +217,22 @@ person never meets one. Every content belongs to one group by
 |---|---|---|
 | a drop | `drop_<ts>_<rand>` | the web mints one per `post_many` and stamps every file (`X-Batch`); kurji keeps it as `arrival {how: drop, batch}` |
 | an ingested directory | `hosts/<machine>/<path>` | dacru's ingest, the spot's parent |
-| a clock chain | `chain/<owner>/<first created>` | records that predate the stamp: one owner's drops whose `created` sit within `GROUP_GAP_SECS` (about a minute); and, stamped, one owner's one-file drops within `SINGLE_GAP_SECS` (hours — a phone's auto-upload is one group a day, not a big call each) |
+| a clock chain | `chain/<owners>/<first created>` | records that predate the stamp: one cohort's drops whose `created` sit within `GROUP_GAP_SECS` (about a minute); and, stamped, one cohort's one-file drops within `SINGLE_GAP_SECS` (hours — a phone's auto-upload is one group a day, not a big call each). `<owners>` is the whole owner set, sorted and joined with `+` — a separator no username can carry — so one person's chain still keys on their bare name, and two cohorts can never derive the same id |
 | a single | `one/<b3>` | a file with no company |
 
 The rules hold as before: no minimum size, no kind filter; groups
 nest (a judgment on the parent is context for the child; a drop is a
 directory without a path); identity is the provenance key, derived
 every sweep, never persisted; a group's owners are its members'
-owners united. An ingest run is stamped (`ingest_<ts>_<rand>`, dacru
+owners united.
+
+A chain's key is a fact about the corpus rather than about the group,
+and both halves move: an older record syncing in later takes `<first
+created>` back, and a co-owner's file joining takes `<owners>` from
+`anna` to `anna+bob`. So a chain re-keys, and re-keying must not be a
+forgetting — the judgment and the people's answers follow the members
+onto the group now holding most of them (`DB::regroup`), rather than
+staying behind on an id nothing derives any more. An ingest run is stamped (`ingest_<ts>_<rand>`, dacru
 ask #1, landed) — the directory stays the judgment unit, and the run
 is the **arrival**: the thing the settle line and the arrivals shelf
 speak about.
@@ -342,12 +352,29 @@ Properties, each load-bearing:
 - **Scoped at query time** to what the asker's token can read — the
   scoping invariant, unchanged. It reaches all the way down, not
   just to which rows come back:
-  - **A fold is counted the way the asker can see it.** A near-dup
-    component cuts into one owner-closed group per owner, and the
-    cut a person is shown is their own — so `dup_count` is exactly
-    what their `dups/<cluster>/` listing holds, and the cluster's
-    name derives off a file of theirs, never a fragment of a
-    housemate's.
+  - **A fold is counted the way the asker can see it.** Two files
+    only ever fold when they share an owner, so a near-dup
+    component is cut back to one owner-closed group per owner
+    before it leaves the ladder. The cuts overlap: a file several
+    people own sits in each of theirs, and no cut is dropped for
+    being contained in another — collapsing them is precisely how
+    a person ends up folded under a representative they cannot
+    see. The cut someone is shown is their own, the one holding
+    most of what they hold, so `dup_count` is exactly what their
+    `dups/<cluster>/` listing holds, and the cluster's name derives
+    off a file of theirs, never a fragment of a housemate's.
+  - **A cut is named `<stem>_<quint>`** off its own hash-smallest
+    member — the pile reads like the files in it, and the same
+    corpus names the same cuts on every machine that holds it. That
+    name is **not stable across sweeps**: a smaller hash arriving,
+    leaving or being renamed renames the facet. Accepted, not
+    overlooked. The churn is bounded to content the cut's own owner
+    holds, no cluster name is written down anywhere (clusters never
+    ride the savefile; a `dups/<cluster>/` path is resolved fresh
+    on every read), so the cost is a facet URL's stability — and
+    the alternative, a bare `dup_<quint>`, would cost every person
+    a readable name in their own URL forever to buy back a link
+    nobody bookmarks.
   - **A caption is lent downhill only.** A cluster's representative
     lends its look to the rest, and only where its owners cover the
     member's — the fold's own rule. Refused, the member pays for a
@@ -355,6 +382,11 @@ Properties, each load-bearing:
   - **A headline is what its own cells add up to.** `date/` counts
     the rows the timeline actually stands: a burst of twelve is one
     row there and one in the count.
+  - **An arrival is your own arrival.** For records that predate
+    the batch stamps, `GET /arrivals` answers the asker's own chain
+    — so a file two people own is one row on each of their lists
+    rather than two rows on both, and no housemate's name rides an
+    arrival's id.
   - **An aggregate is an answer like any other.** `GET /devices`'
     rhythm is the asker's own years — one shared folder must not
     hand them the shape of a housemate's decade — and `POST
@@ -557,6 +589,13 @@ judged and captioned first; the corpus nobody visits waits for the
 night budget. The librarian works where you're standing — which is
 how a pull system stays feeling instant without ever pushing.
 
+A nudge is **capped and validated** — a path or a hash, a bounded
+length, nonsense refused with a sentence — and deliberately **not**
+owner-gated. It buys no answer a person could not already ask for; it
+only moves their own place in a queue the box was going to spend
+anyway. Gating it would be permission machinery guarding a scheduler
+hint, which is the homework this design refuses.
+
 **Settling.** While an arrival (a drop, an ingest run, a chain's
 day) is still receiving files, the librarian judges freely and the
 shelves sharpen quietly. When it settles — no new member for
@@ -680,7 +719,7 @@ renders, and losing them costs one sweep.
 
 ## The shape
 
-A standard slepau: axum, `ends.rs`/`db.rs`/`socket.rs`, savefile via
+A standard slepau: axum, `ends.rs`/`db/`/`socket.rs`, savefile via
 `common::init`, PASETO through the front door. Service account
 `lanli` holding `lanli:read` and nothing else — kurji serves its
 views read-only to it, and the pen stays with people. **The scoping
@@ -824,7 +863,7 @@ by `tests/it/lanli.rs`:
    (`clusters::HAMMING_BITS`, keyed per owner) joins the stem/cosine
    ladder in `clusters.rs`'s one union-find, over `phash` from kurji
    (ask #5). A cluster folds to one row on the timeline
-   (`db.rs::rebuild_index` drops every member but the hash-smallest
+   (`db/render.rs`'s `rebuild_index` drops every member but the hash-smallest
    from `date/…`) while every member keeps answering its own `kind/…`,
    its `dups/<cluster>/` listing and `/about?b3=` — folding is a
    render, never a hiding. The look pass borrows the representative's
@@ -1018,10 +1057,24 @@ against a real kurji. The fed lanes are not for this.
   forever, with nothing logged. The queue asks the file now and not just
   the map: an offset reaching past the end of what it names is not a
   vector, and the next sweep rebuilds it. That is what "losing either half
-  is a rebuild at inference cost, never a loss" has to mean. Still open,
-  space only: the sidecar is never compacted, and `VectorFile::append` has
-  no fsync and no row atomicity — a torn row heals on the next sweep now
-  rather than persisting, but the write itself is not crash-atomic.
+  is a rebuild at inference cost, never a loss" has to mean.
+
+  **The durability half is closed too, 2026-09-09.** Appending goes
+  through one handle (`smuni::vectors::Sidecar`) whose `&mut` *is* the
+  single-writer rule — two appenders both taking their offset from the
+  file's length is how a record comes to address somebody else's vector,
+  in bounds and therefore forever — and the pass calls `sync()` before
+  the offsets reach the savefile. So the floats a stamp claims are on
+  disk before the stamp is, and a crash in between costs a re-embed and
+  never a wrong answer. A torn row is still not atomic and does not need
+  to be: it reads as no vector, and the next sweep writes it again.
+
+  **Still open, space only: the sidecar is never compacted.** Every
+  re-embed appends a row and leaks the old one, so a corpus that churns
+  grows a file nothing reads. Compaction must write a *new* file and
+  rename it — never truncate under a live map — and the ordering is the
+  same one durability already keeps: the new file durable first, the
+  offsets after.
 - **Two services still disagree about a name's date — open, and it needs
   a decision, 2026-09-09.** Half of this is fixed: `smuni::rules::
   name_date` had no sanity bounds at all, so `19750304.dat` was undated

@@ -9,6 +9,7 @@ use auth::{
 		invite::{InviteKind, InviteSet, NodeGrant},
 		node::{JoinRequest, NodeInviteSet},
 	},
+	serve::AppState,
 	user::Role,
 };
 use axum::body::Body;
@@ -27,8 +28,7 @@ fn app(db: LockedAtomic<DBAuth>, ceremony: Arc<Ceremony>) -> Router {
 				.layer(axum::middleware::from_fn(auth::validate::flow::only_admins)),
 		)
 		.layer(axum::middleware::from_fn(auth::validate::authenticate))
-		.layer(Extension(db))
-		.layer(Extension(ceremony))
+		.with_state(AppState { db, ceremony })
 }
 
 async fn knock(

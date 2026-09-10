@@ -55,10 +55,11 @@ use auth::{
 		Approved, Ceremony, DocView, FlipPlan, FlipSet, HandoverPlan, HandoverSet,
 		InviteFacts, PinPlan, PinsSet, Refused,
 	},
+	serve::AppState,
 };
 use axum::{
 	Json, Router,
-	extract::{Extension, Path},
+	extract::{Extension, Path, State},
 	response::IntoResponse,
 	routing::{delete, get, post, put},
 };
@@ -78,7 +79,7 @@ use serde::Serialize;
 /// mount it inside the same one, so "which doors are ceremonies" is written
 /// down once. A route that grew here and not in the gating test would be a
 /// ceremony anybody could reach.
-pub fn super_routes() -> Router {
+pub fn super_routes() -> Router<AppState> {
 	Router::new()
 		.route("/fed/invites", get(get_node_invites).post(post_node_invite))
 		.route("/fed/invites/{id}", delete(del_node_invite))
@@ -95,7 +96,7 @@ pub fn super_routes() -> Router {
 /// the same reason `/invite` is — the thing presenting the secret has no
 /// account yet, and the doc is self-authenticating (signed by the root key
 /// the joiner already pinned from the invite).
-pub fn public_routes() -> Router {
+pub fn public_routes() -> Router<AppState> {
 	Router::new()
 		.route("/fed/join", post(post_join))
 		.route("/fed/doc", get(get_signed_doc))
@@ -111,7 +112,7 @@ pub fn public_routes() -> Router {
 /// theirs, so neither is the queue), and how many people share the house is
 /// the belonging the home island's family line narrates — to members, not
 /// just to the person who can sign.
-pub fn member_routes() -> Router { Router::new().route("/fed", get(get_doc)) }
+pub fn member_routes() -> Router<AppState> { Router::new().route("/fed", get(get_doc)) }
 
 /// The doc in force. Never an error: a box with no federation answers with
 /// the reason, because a ceremony screen that 404s teaches nobody anything.
@@ -123,8 +124,8 @@ pub fn member_routes() -> Router { Router::new().route("/fed", get(get_doc)) }
 /// makes the member tier safe: `get_joins` refuses anyone but the keeper at
 /// the DB, and the queue reads 0 here.
 pub async fn get_doc(
-	Extension(ceremony): Extension<Arc<Ceremony>>,
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(ceremony): State<Arc<Ceremony>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Json<DocView> {
 	let mut view = ceremony.view();
@@ -150,8 +151,8 @@ pub struct NodeInviteLink {
 }
 
 pub async fn post_node_invite(
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
-	Extension(ceremony): Extension<Arc<Ceremony>>,
+	State(db): State<LockedAtomic<DBAuth>>,
+	State(ceremony): State<Arc<Ceremony>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 	Json(v): Json<NodeInviteSet>,
@@ -173,7 +174,7 @@ pub async fn post_node_invite(
 }
 
 pub async fn get_node_invites(
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, Refused> {
 	Ok(Json(db.rlock().get_node_invites(&user_claims.user)?))
@@ -181,7 +182,7 @@ pub async fn get_node_invites(
 
 pub async fn del_node_invite(
 	Path(id): Path<InviteId>,
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, Refused> {
@@ -205,7 +206,7 @@ pub async fn del_node_invite(
 /// before — a wake that outran it would send somebody to look at a booking
 /// that isn't there yet.
 pub async fn post_join(
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	ip: ClientIp,
 	Json(v): Json<JoinRequest>,
 ) -> Result<impl IntoResponse, Refused> {
@@ -235,7 +236,7 @@ pub async fn post_join(
 /// all): a joining box polling before its approval has landed gets a 404,
 /// keeps polling, and takes the doc the moment the keeper's click signs it.
 pub async fn get_signed_doc(
-	Extension(ceremony): Extension<Arc<Ceremony>>,
+	State(ceremony): State<Arc<Ceremony>>,
 ) -> Result<impl IntoResponse, Refused> {
 	match ceremony.signed()? {
 		Some(signed) => Ok(Json(signed)),
@@ -267,7 +268,7 @@ pub async fn get_signed_doc(
 /// 404 can ask `/fed/doc` once more and know which of the two happened.
 pub async fn get_join_status(
 	Path(id): Path<InviteId>,
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 ) -> Result<Json<JoinStatus>, Refused> {
 	if db.rlock().join_pending(id) {
 		Ok(Json(JoinStatus { pending: true }))
@@ -293,7 +294,7 @@ pub struct JoinStatus {
 }
 
 pub async fn get_joins(
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<Vec<Join>>, Refused> {
 	Ok(Json(db.rlock().get_joins(&user_claims.user)?))
@@ -306,8 +307,8 @@ pub async fn get_joins(
 /// screen rather than losing a box that already burned its link.
 pub async fn post_join_approve(
 	Path(id): Path<InviteId>,
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
-	Extension(ceremony): Extension<Arc<Ceremony>>,
+	State(db): State<LockedAtomic<DBAuth>>,
+	State(ceremony): State<Arc<Ceremony>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<Json<Approved>, Refused> {
@@ -328,7 +329,7 @@ pub async fn post_join_approve(
 
 pub async fn del_join(
 	Path(id): Path<InviteId>,
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, Refused> {
@@ -342,7 +343,7 @@ pub async fn del_join(
 /// what is about to happen" — same code path, so the sentence on the button
 /// and the thing behind it cannot drift.
 pub async fn post_flip(
-	Extension(ceremony): Extension<Arc<Ceremony>>,
+	State(ceremony): State<Arc<Ceremony>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 	Json(v): Json<FlipSet>,
@@ -368,7 +369,7 @@ pub async fn post_flip(
 /// the act itself signs a doc saying another box may sign, and sends nothing
 /// — [`HandoverPlan::owed`] is the walk that follows.
 pub async fn post_handover(
-	Extension(ceremony): Extension<Arc<Ceremony>>,
+	State(ceremony): State<Arc<Ceremony>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 	Json(v): Json<HandoverSet>,
@@ -397,7 +398,7 @@ pub async fn post_handover(
 /// and which lose one — before a click that signs an epoch.
 pub async fn put_pins(
 	Path(node): Path<String>,
-	Extension(ceremony): Extension<Arc<Ceremony>>,
+	State(ceremony): State<Arc<Ceremony>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 	Json(v): Json<PinsSet>,

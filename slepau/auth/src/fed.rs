@@ -203,9 +203,7 @@ impl Ceremony {
 	/// standalone `auth` binary has no plane to share.
 	pub fn open() -> Self {
 		let Some(pool) = common::init::pool() else {
-			return Self::none(
-				"This box has no pool open, so there's nowhere for a family to live yet.",
-			);
+			return Self::unfederated();
 		};
 		let shared = common::node::Plane::current()
 			.and_then(common::node::Plane::fed)
@@ -259,6 +257,15 @@ impl Ceremony {
 			Ok(fed) => Self::sharing(Arc::new(fed.as_node(node_pk)), root_secret),
 			Err(err) => Self::none(format!("The placement doc here doesn't read: {err}")),
 		}
+	}
+
+	/// **A ceremony with nothing behind it**: no pool, so nowhere for a
+	/// family to live yet. [`Ceremony::open`] hands this back on a box that
+	/// has no pool, and a test whose [`AppState`](crate::serve::AppState)
+	/// only cares about the roster builds one — same handle, same
+	/// explanation, one copy of the sentence.
+	pub(crate) fn unfederated() -> Self {
+		Self::none("This box has no pool open, so there's nowhere for a family to live yet.")
 	}
 
 	fn none(why: impl Into<String>) -> Self {

@@ -12,7 +12,7 @@ use auth::{
 };
 use axum::{
 	Json,
-	extract::{Extension, Path, Query},
+	extract::{Extension, Path, Query, State},
 	response::IntoResponse,
 };
 use common::{
@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 // NEW
 pub async fn post_user(
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Json((user, pass)): Json<(String, String)>,
 ) -> Result<impl IntoResponse, DbError> {
@@ -56,7 +56,7 @@ pub struct ServiceSet {
 	pub caps: BTreeSet<String>,
 }
 pub async fn post_service(
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 	Json(v): Json<ServiceSet>,
@@ -76,7 +76,7 @@ pub async fn post_service(
 /// Mints a single-use enrollment link. The secret comes back once, here,
 /// and is never readable again.
 pub async fn post_invite(
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 	Json(v): Json<InviteSet>,
@@ -90,7 +90,7 @@ pub async fn post_invite(
 use auth::claims::WithClaims;
 
 pub async fn get_invites(
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
 	Ok(Json(WithClaims::of(
@@ -99,7 +99,7 @@ pub async fn get_invites(
 }
 pub async fn del_invite(
 	Path(id): Path<InviteId>,
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
@@ -117,7 +117,7 @@ pub async fn del_invite(
 /// slepau reads the same watermark.
 pub async fn post_revoke_user(
 	Path(user_id): Path<String>,
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
@@ -135,7 +135,7 @@ pub async fn post_revoke_user(
 /// neither admin nor super, it just holds one capability. Admins and
 /// supers still pass, because [`UserClaims::can`] short-circuits for them.
 pub async fn get_status(
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
@@ -155,7 +155,7 @@ pub struct FilterQuery {
 // GET
 pub async fn get_users(
 	Query(filter): Query<FilterQuery>,
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
 	Ok(Json(WithClaims::of(db.rlock().get_users(
@@ -189,7 +189,7 @@ impl Default for CursorQuery {
 // PUT
 pub async fn put_user(
 	Path(user_id): Path<String>,
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Json(v): Json<UserSet>,
 ) -> Result<impl IntoResponse, DbError> {
@@ -207,7 +207,7 @@ pub async fn put_user(
 /// One request because the page is one page — and because auth answers 2/s
 /// per IP, so a screen that asked a door per band would 429 on a slow phone.
 pub async fn get_settings(
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
 	db.rlock().assert_super(&user_claims.user)?;
@@ -222,8 +222,8 @@ pub async fn get_settings(
 /// env said is what is underneath again (law 4 — a knob is a row only while
 /// it is turned).
 pub async fn put_settings(
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
-	Extension(ceremony): Extension<std::sync::Arc<auth::fed::Ceremony>>,
+	State(db): State<LockedAtomic<DBAuth>>,
+	State(ceremony): State<std::sync::Arc<auth::fed::Ceremony>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 	Json(v): Json<auth::knobs::GroupSet>,
@@ -239,7 +239,7 @@ pub async fn put_settings(
 // DEL
 pub async fn del_user(
 	Path(user_id): Path<String>,
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
@@ -255,7 +255,7 @@ pub async fn del_user(
 /// named what it is: the new holder inherits the old one's tale.
 pub async fn post_reclaim(
 	Path(user_id): Path<String>,
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 	Json(pass): Json<String>,

@@ -12,7 +12,7 @@ use auth::{
 };
 use axum::{
 	Json,
-	extract::{Extension, Path, Query},
+	extract::{Extension, Path, Query, State},
 	http::{HeaderMap, header},
 	response::IntoResponse,
 };
@@ -202,7 +202,7 @@ fn device_of(agent: Option<TypedHeader<headers::UserAgent>>) -> String {
 pub async fn login(
 	TypedHeader(host): TypedHeader<headers::Host>,
 	agent: Option<TypedHeader<headers::UserAgent>>,
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	ip: ClientIp,
 	Json(body): Json<AuthBody>,
 ) -> Result<impl IntoResponse, DbError> {
@@ -247,7 +247,7 @@ pub async fn login(
 /// Public and rate-limited like `/login`: it *is* a login, just one that
 /// a key answers for.
 pub async fn refresh(
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	ip: ClientIp,
 	Json(request): Json<client::envelope::MintRequest>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
@@ -283,7 +283,7 @@ pub struct InviteQuery {
 /// name the admin picked instead of guessing.
 pub async fn invite_peek(
 	Query(query): Query<InviteQuery>,
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	ip: ClientIp,
 ) -> Result<Json<InvitePeek>, DbError> {
 	db.rlock()
@@ -306,7 +306,7 @@ pub async fn invite_peek(
 pub async fn invite_redeem(
 	TypedHeader(host): TypedHeader<headers::Host>,
 	agent: Option<TypedHeader<headers::UserAgent>>,
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	ip: ClientIp,
 	Json(body): Json<InviteRedeem>,
 ) -> Result<impl IntoResponse, DbError> {
@@ -348,7 +348,7 @@ pub async fn invite_redeem(
 /// for the standalone dev/e2e lanes, and costs production nothing because
 /// the last-super invariant makes "empty" mean "unclaimed".
 pub async fn register(
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	ip: ClientIp,
 	Json(body): Json<AuthBody>,
 ) -> Result<impl IntoResponse, DbError> {
@@ -380,7 +380,7 @@ pub async fn register(
 /// supers included: resetting *others* without the old password is the
 /// admin endpoint's job (`mod_user.pass`), never this one's.
 pub async fn reset(
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	ip: ClientIp,
 	Json(body): Json<AuthBody>,
 ) -> Result<impl IntoResponse, DbError> {
@@ -404,7 +404,7 @@ pub async fn reset(
 }
 
 pub async fn user(
-	Extension(_db): Extension<LockedAtomic<DBAuth>>,
+	State(_db): State<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> impl IntoResponse {
@@ -414,7 +414,7 @@ pub async fn user(
 
 pub async fn user_photo(
 	Path(user): Path<String>,
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 ) -> impl IntoResponse {
 	db.rlock().user_photo(&user)
 }
@@ -446,7 +446,7 @@ pub struct DeviceEnroll {
 /// may carry grants nothing either: a wake has no body, so all it can do
 /// is tell this phone to come and look.
 pub async fn user_device(
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 	Json(body): Json<DeviceEnroll>,
@@ -478,7 +478,7 @@ pub async fn user_device(
 /// Self-scoped by construction: there is no name in the path, so the token
 /// presenting itself is the only thing this can be about.
 pub async fn user_sessions(
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
 	// The claims table rides along, so a member's own room can say what they
@@ -497,7 +497,7 @@ pub async fn user_sessions(
 /// Not a logout: a logout drops one cookie, and the phone left on a train is
 /// still holding a good token. This is the button for the phone.
 pub async fn user_revoke(
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
@@ -510,7 +510,7 @@ pub async fn user_revoke(
 
 /// Allows users to modify certain whitelisted claims.
 pub async fn user_patch(
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
+	State(db): State<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Json(patch): Json<Value>,
 ) -> Result<impl IntoResponse, DbError> {
@@ -595,7 +595,7 @@ mod tests {
 			.route("/refresh", axum::routing::post(refresh))
 			.route("/status", get(admin::get_status))
 			.layer(axum::middleware::from_fn(auth::validate::authenticate))
-			.layer(Extension(db))
+			.with_state(auth::serve::AppState::of(db))
 	}
 
 	/// A household with one super, a member, and a service account holding
@@ -1177,7 +1177,7 @@ mod tests {
 		let ip = ClientIp(std::net::IpAddr::from([203, 0, 113, 7]));
 		let res = admin::post_revoke_user(
 			axum::extract::Path("grandma".to_owned()),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(claims),
 			ip,
 		)
@@ -1214,7 +1214,7 @@ mod tests {
 				i: crate::db::invite::InviteId::from(404u32),
 				s: "not the secret".into(),
 			}),
-			Extension(db),
+			State(db),
 			ClientIp(std::net::IpAddr::from([203, 0, 113, 8])),
 		)
 		.await;

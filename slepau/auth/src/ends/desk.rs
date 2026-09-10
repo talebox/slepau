@@ -42,14 +42,19 @@ use auth::{
 	UserClaims,
 	db::{DBAuth, invite::DeskInvite, node::Join},
 	fed::Ceremony,
+	serve::AppState,
 };
-use axum::{Json, Router, extract::Extension, routing::get};
+use axum::{
+	Json, Router,
+	extract::{Extension, State},
+	routing::get,
+};
 use common::utils::{DbError, LockRecover, LockedAtomic};
 use serde::Serialize;
 
 /// The desk's door. One route, and a function anyway: the tests mount what
 /// `serve` mounts, so a door that grows here is gated in both places.
-pub fn admin_routes() -> Router { Router::new().route("/desk", get(get_desk)) }
+pub fn admin_routes() -> Router<AppState> { Router::new().route("/desk", get(get_desk)) }
 
 /// The whole desk, in the order a person reads it.
 #[derive(Serialize)]
@@ -78,8 +83,8 @@ pub struct DeskCounts {
 }
 
 pub async fn get_desk(
-	Extension(db): Extension<LockedAtomic<DBAuth>>,
-	Extension(ceremony): Extension<Arc<Ceremony>>,
+	State(db): State<LockedAtomic<DBAuth>>,
+	State(ceremony): State<Arc<Ceremony>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<DeskView>, DbError> {
 	let db = db.rlock();

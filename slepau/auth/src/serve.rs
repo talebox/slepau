@@ -10,8 +10,9 @@ use std::{
 };
 
 use axum::{
-	Extension, Router,
+	Router,
 	error_handling::HandleErrorLayer,
+	extract::FromRef,
 	routing::{delete, get, patch, post},
 };
 use common::{
@@ -44,6 +45,42 @@ pub const GREETING: &str = "\
 /// auth's slice of the environment: `AUTH_DB_PATH`, else `DB_PATH`, …
 pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 
+/// **Every boot-time singleton auth's doors read**, in one handle.
+///
+/// Two of them, and both are fields rather than `Extension` layers for the
+/// reason the lane exists: a layer nobody installed is a 500 at the door,
+/// found by whoever knocked; a field nobody filled in doesn't compile.
+/// `FromRef` is what keeps that from costing anything at the call sites —
+/// a handler that wants the DB still asks for the DB, not for the state.
+///
+/// What deliberately stays an extension: [`UserClaims`](crate::UserClaims)
+/// and the `TrustedToken` beside it. Those are per-request values, which is
+/// exactly what extensions are for; `authenticate` writes them on the way
+/// in and every door reads them off the request, not off the box.
+///
+/// The cache and the shutdown receiver [`build`] also holds are the seal
+/// lane's and the exit's — auth has no socket, so no handler ever asked for
+/// either.
+#[derive(Clone, FromRef)]
+pub struct AppState {
+	pub db: LockedAtomic<db::DBAuth>,
+	pub ceremony: Arc<Ceremony>,
+}
+
+#[cfg(test)]
+impl AppState {
+	/// The state a test builds when the roster is the half it cares about:
+	/// this box's DB, and a [`Ceremony`] with no federation behind it —
+	/// which is exactly what [`Ceremony::open`] hands a box with no pool,
+	/// so the doors answer a test the way they answer that box.
+	pub(crate) fn of(db: LockedAtomic<db::DBAuth>) -> Self {
+		Self {
+			db,
+			ceremony: Arc::new(Ceremony::unfederated()),
+		}
+	}
+}
+
 /// auth's routes, with no listener behind them.
 ///
 /// Split out of [`build`] so the layer stack that actually serves — the
@@ -52,12 +89,7 @@ pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 /// router written for the tests would agree with this one right up until
 /// it didn't, and on this service what it would disagree about is which
 /// door a stranger may open.
-///
-/// The two arguments are every boot-time singleton auth's doors read. The
-/// cache and the shutdown receiver [`build`] also holds are the seal lane's
-/// and the exit's — auth has no socket, so no handler ever asked for
-/// either, and they used to ride the router as layers nobody read.
-pub fn router(db: LockedAtomic<db::DBAuth>, ceremony: Arc<Ceremony>) -> Router {
+pub fn router(state: AppState) -> Router {
 	// let security_limit = |n, secs| {
 	// 	ServiceBuilder::new()
 	// 		.layer(HandleErrorLayer::new(|_| async { StatusCode::TOO_MANY_REQUESTS }))
@@ -201,10 +233,9 @@ pub fn router(db: LockedAtomic<db::DBAuth>, ceremony: Arc<Ceremony>) -> Router {
 				.layer(HandleErrorLayer::new(|_| async {
 					StatusCode::SERVICE_UNAVAILABLE
 				}))
-				.concurrency_limit(100)
-				.layer(Extension(db))
-				.layer(Extension(ceremony)),
+				.concurrency_limit(100),
 		)
+		.with_state(state)
 	// If we're local, then allow cors
 	// if URL.domain().and_then(|v| Some(v == "localhost")) == Some(true) {
 	// }
@@ -280,7 +311,10 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// they come back as sessions sealed to the asking device (D7).
 	crate::refresh::register(db.clone());
 
-	let app = router(db.clone(), ceremony);
+	let app = router(AppState {
+		db: db.clone(),
+		ceremony,
+	});
 
 	// The seal lane: checkpoint + ops-since into the pool, debounced on
 	// `notify_saved`. No plaintext dumps — the spine is write-through, so
@@ -422,10 +456,13 @@ mod tests {
 		if let Some(cookie) = cookie {
 			req = req.header("Cookie", cookie);
 		}
-		router(db.clone(), ceremony.clone())
-			.oneshot(req.body(Body::empty()).unwrap())
-			.await
-			.unwrap()
+		router(AppState {
+			db: db.clone(),
+			ceremony: ceremony.clone(),
+		})
+		.oneshot(req.body(Body::empty()).unwrap())
+		.await
+		.unwrap()
 	}
 
 	/// **Every door, every rung**, through the real stack.

@@ -11,7 +11,7 @@ use std::{
 	sync::{Arc, RwLock, RwLockReadGuard},
 };
 
-use auth::{db::invite::NodeGrant, user::Role};
+use auth::{db::invite::NodeGrant, serve::AppState, user::Role};
 use axum::{Router, body::Body, http::Request};
 use common::{
 	federation::{Doc, Fed, SignedDoc, Tier},
@@ -114,8 +114,7 @@ fn app(db: LockedAtomic<DBAuth>, ceremony: Arc<Ceremony>) -> Router {
 		)))
 		.merge(super::public_routes())
 		.layer(axum::middleware::from_fn(auth::validate::authenticate))
-		.layer(Extension(db))
-		.layer(Extension(ceremony))
+		.with_state(AppState { db, ceremony })
 }
 
 pub(crate) fn build(method: &str, uri: &str) -> axum::http::request::Builder {
@@ -157,8 +156,10 @@ pub(crate) async fn login_as(
 	let router = Router::new()
 		.route("/login", axum::routing::post(crate::ends::login))
 		.layer(axum::middleware::from_fn(auth::validate::authenticate))
-		.layer(Extension(db.clone()))
-		.layer(Extension(ceremony.clone()));
+		.with_state(AppState {
+			db: db.clone(),
+			ceremony: ceremony.clone(),
+		});
 	let res = router
 		.oneshot(
 			build("POST", uri)

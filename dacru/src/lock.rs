@@ -32,6 +32,21 @@
 //! [`LockOk::lock_ok`] is therefore the only spelling in production code.
 //! Tests keep `.lock().unwrap()` on purpose: in a test a poisoned lock is
 //! a *finding*, and it should be loud.
+//!
+//! **That exemption is deliberate and it is not a leftover.** A repo-wide
+//! count of raw guard takes finds ~70 in dacru; every one of them is in a
+//! `#[cfg(test)]` block or in `door.rs`, the scripted door that is
+//! itself test-only. When the clippy gate lands (`docs/ram.md`, G2) and
+//! it is asked to lint test targets too, what dacru owes it is one
+//! `#![allow(clippy::disallowed_methods)]` per test module — not a
+//! conversion. Converting them would delete the loudness this note exists
+//! to keep.
+//!
+//! This is `common::utils::MutexRecover::mlock`'s rule with two things
+//! `mlock` doesn't do — the once-per-poisoning line, and clearing the
+//! flag — and it is spelled here rather than borrowed because dacru is a
+//! client, not a slepau: it links `client`, and `common` only as a
+//! dev-dependency (see its `Cargo.toml`, and the line above it saying so).
 
 use std::sync::{Mutex, MutexGuard};
 

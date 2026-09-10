@@ -1,5 +1,5 @@
 use std::{
-	collections::{HashSet, VecDeque},
+	collections::HashSet,
 	net::SocketAddr,
 	sync::{Arc, Mutex},
 };
@@ -15,7 +15,7 @@ use common::{
 	client_ip::ClientIp,
 	fenced::Fence,
 	socket::{
-		MessageType, ResourceMessage, SEALED, SocketCtx, SocketMessage, SocketOpts,
+		Hit, MessageType, ResourceMessage, SEALED, SocketCtx, SocketMessage, SocketOpts,
 		upgrade_socket,
 	},
 	stage::Verdict,
@@ -100,6 +100,175 @@ pub async fn websocket_handler(
 			dispatch(m, ctx, &db, &user, ip, &staging, staged, &fence)
 		},
 	)
+}
+
+common::resources! {
+	/// **What chunk answers on its socket**, and the shape of every name it
+	/// pushes under.
+	///
+	/// Dispatch below matches on these variants, so a resource that gains a
+	/// row and no arm is a compile error rather than a `Resource '…' not
+	/// recognized` a user finds. The wire strings are exactly the ones chunk
+	/// has always spoken — a tab that hasn't reloaded is talking to this
+	/// table — and `resources_ts` writes them into the browser's copy.
+	///
+	/// Order matters: [`common::resource::find`] takes the first row that
+	/// matches, so the specific paths come before the catch-alls that end
+	/// each family. `the_table_is_well_formed` refuses a table where that
+	/// stops being true.
+	pub enum Chunk {
+		/// Your set of notes changed — re-ask the views you are holding.
+		Chunks = "chunks" (Push),
+		/// One note, as the editor reads it.
+		Note = "chunks/{id}" (Read),
+		/// Its text: read without a value, written with one.
+		Value = "chunks/{id}/value" (ReadWrite),
+		/// An edit, as a diff, to everyone still holding the old text.
+		ValueDiff = "chunks/{id}/value/diff" (Push),
+		/// Anything else under a value — refused by name, so a client can't
+		/// take a push for an answer.
+		ValueUnder = "chunks/{id}/value/{under}" (Refused),
+		/// The steps back this note has.
+		History = "chunks/{id}/history" (Read),
+		/// One step back: its text, or — with a value — a restore.
+		HistoryStep = "chunks/{id}/history/{n}" (ReadWrite),
+		/// A step back has nothing under it.
+		HistoryUnder = "chunks/{id}/history/{n}/{under}" (Refused),
+		/// A third segment a note doesn't answer.
+		NoteUnder = "chunks/{id}/{under}" (Refused),
+		/// Every note this user can see, newest first.
+		ViewNotes = "views/notes" (Read),
+		/// The conflicts inbox: every copy the user can see.
+		ViewConflicts = "views/conflicts" (Read),
+		/// What they deleted lately, still inside the window.
+		ViewTrash = "views/trash" (Read),
+		/// The well, from a root or from theirs.
+		ViewWell = "views/well/{root?}" (Read),
+		/// The graph, same two shapes.
+		ViewGraph = "views/graph/{root?}" (Read),
+		/// A view with no name, or a name there is no view for.
+		Views = "views/{name?}" (Refused),
+		/// This member's claims, with their note counts folded in.
+		User = "user" (Read),
+		/// How far this node's pool has caught up with its DB.
+		Sealed = "sealed" (Read),
+		/// The stage hands a pocket what it may carry.
+		UnionPickup = "union/pickup" (Ask),
+		/// …and hears what the pocket already holds.
+		UnionOffer = "union/offer" (Ask),
+		/// A pocket lands what it carried.
+		UnionCargo = "union/cargo" (Ask),
+		/// The devices a peer should trust.
+		UnionRegisters = "union/registers" (Ask),
+		/// …and the blobs behind them.
+		UnionBlobs = "union/blobs" (Ask),
+	}
+}
+
+/// The table's own pins — the half of W1 that stops a silent rename.
+#[cfg(test)]
+mod table {
+	use common::resource::{key_of, table_ok, write_ts};
+
+	use super::*;
+
+	#[test]
+	fn the_table_is_well_formed() { table_ok(Chunk::TABLE).unwrap() }
+
+	/// **Every name a client sends today still resolves, to the same row.**
+	///
+	/// This list is the wire, harvested from the app stores
+	/// (`web/apps/chunk/store.js`, `pages/Well.svelte`, `pages/Graph.svelte`),
+	/// the client core and dacru. A tab that hasn't reloaded is talking to
+	/// this dispatch, so a rename that doesn't break this list is a rename
+	/// that reaches a person as a blank panel.
+	#[test]
+	fn every_name_a_client_sends_still_resolves() {
+		let sends: &[(&str, Chunk)] = &[
+			("chunks", Chunk::Chunks),
+			("chunks/babab_dabab", Chunk::Note),
+			("chunks/babab_dabab/value", Chunk::Value),
+			("chunks/babab_dabab/value/diff", Chunk::ValueDiff),
+			("chunks/babab_dabab/history", Chunk::History),
+			("chunks/babab_dabab/history/0", Chunk::HistoryStep),
+			("views/notes", Chunk::ViewNotes),
+			("views/conflicts", Chunk::ViewConflicts),
+			("views/trash", Chunk::ViewTrash),
+			("views/well", Chunk::ViewWell),
+			("views/well/babab_dabab", Chunk::ViewWell),
+			("views/graph", Chunk::ViewGraph),
+			("views/graph/babab_dabab", Chunk::ViewGraph),
+			("user", Chunk::User),
+			("sealed", Chunk::Sealed),
+			("union/pickup", Chunk::UnionPickup),
+			("union/offer", Chunk::UnionOffer),
+			("union/cargo", Chunk::UnionCargo),
+			("union/registers", Chunk::UnionRegisters),
+			("union/blobs", Chunk::UnionBlobs),
+		];
+		for (resource, kind) in sends {
+			let hit = Chunk::find(resource)
+				.unwrap_or_else(|| panic!("'{resource}' is no longer a resource chunk knows"));
+			assert_eq!(hit.kind, *kind, "'{resource}' moved rows");
+		}
+	}
+
+	/// The refusals that have a reason written down keep answering, so the
+	/// table's catch-alls are reachable and not decoration.
+	#[test]
+	fn the_named_refusals_are_still_named() {
+		let cases = [
+			("chunks/babab_dabab/value/anything", Chunk::ValueUnder),
+			("chunks/babab_dabab/history/0/anything", Chunk::HistoryUnder),
+			("chunks/babab_dabab/anything", Chunk::NoteUnder),
+			("views", Chunk::Views),
+			("views/nope", Chunk::Views),
+		];
+		for (resource, kind) in cases {
+			assert_eq!(Chunk::find(resource).unwrap().kind, kind, "{resource}");
+		}
+		assert!(Chunk::find("nonsense").is_none());
+		assert!(Chunk::find("").is_none());
+	}
+
+	/// `sealed` is `common`'s constant, not a second spelling of it: the
+	/// loop pushes under [`SEALED`] and dispatch answers a poll for the same
+	/// name, and those must be one string.
+	#[test]
+	fn sealed_is_the_wire_constant() { assert_eq!(Chunk::Sealed.path(), SEALED) }
+
+	/// The browser's copy of this table, rewritten and checked.
+	///
+	/// The app stores held these names as bare literals with nothing tying
+	/// them to the service; now the table writes them. The file is committed
+	/// (`web/common/stores/resources/chunk.ts`) — a module the bundle imports
+	/// must not make a fresh clone's `build web` wait on a cargo test — and
+	/// this fails when it is stale, with the new text already written.
+	#[test]
+	fn the_browsers_copy_is_fresh() {
+		write_ts(
+			concat!(
+				env!("CARGO_MANIFEST_DIR"),
+				"/../../web/common/stores/resources/chunk.ts"
+			),
+			"CHUNK",
+			"chunk's socket surface, from `slepau/chunk/src/socket.rs`'s table.\n\
+			 \n\
+			 Every name the notes app sends, and every name chunk pushes under.\n\
+			 A key is the Rust variant in snake case; a path with `{…}` segments\n\
+			 is a function of them.",
+			Chunk::TABLE,
+		)
+		.unwrap()
+	}
+
+	/// A key is derived from the variant, so the two sides cannot end up with
+	/// two names for one resource.
+	#[test]
+	fn the_keys_are_the_variants() {
+		assert_eq!(key_of(Chunk::ValueDiff.row().name), "value_diff");
+		assert_eq!(key_of(Chunk::ViewWell.row().name), "view_well");
+	}
 }
 
 /// Chunks this user has a staged write held for, as ids.
@@ -200,195 +369,197 @@ fn dispatch(
 		)
 	};
 
-	let mut res = m.resource.split('/').collect::<VecDeque<_>>();
-	let mut piece = res.pop_front();
+	let Some(hit) = Chunk::find(&m.resource) else {
+		return Err(format!("Resource '{}' not recognized", m.resource));
+	};
 
-	if piece == Some("chunks") {
-		if let Some(id_str) = res.pop_front() {
-			let Ok(id) = id_str.parse::<ChunkId>() else {
-				return Err(format!("'{id_str}' is not a ChunkId"));
+	match hit.kind {
+		// A ping and nothing else: "the set of notes you can see changed".
+		// A request for it was never served and still isn't.
+		Chunk::Chunks => Ok(None),
+
+		Chunk::Note => {
+			let id = chunk_id(&hit)?;
+			let snap = db::read(db).snapshot();
+			let Some(v) = snap.get_chunk(id, user) else {
+				return not_found();
 			};
-			piece = res.pop_front();
+			log_actor_id("chunk_view", ip.0, user, id.inner().into());
+			Ok(Some(
+				(&ChunkView::from((&*snap, &v, user.as_str(), ViewType::Edit)).badge(&badges))
+					.into(),
+			))
+		},
 
-			if piece == Some("value") {
-				// `…/value/diff` is a name this box *pushes* under
-				// (`broadcast_edit`), never one it answers: a request for it fell
-				// through to the value's, and a client took the whole value for
-				// a diff — the editor garbled. Anything past `value` is refused
-				// by name, reads and writes alike.
-				if let Some(extra) = res.pop_front() {
-					return Err(format!(
-						"'{extra}' is not something a value answers; ask for chunks/{id}/value"
-					));
-				}
-				if let Some(value) = m.value {
-					// A journaled write (op and/or base present) gets idempotent
-					// replay, client-minted creates and conflict copies. Today's
-					// browser sends neither field and keeps exactly the behavior
-					// below.
-					if m.op.is_some() || m.base.is_some() {
-						// The outcome is a value; this is the one place that turns it
-						// into the reply a socket reads. A relayed entry takes the
-						// same value down a different road (`crate::relay`).
-						return match write_journaled(
-							Write {
-								id,
-								// The resource exactly as it arrived: what the stage
-								// journal replays home, and what the owner will see.
-								resource: m.resource.clone(),
-								value,
-								op: m.op,
-								base: m.base,
-								device: m.device,
-								sig: m.sig,
-								at: m.at,
-							},
-							ctx,
-							db,
-							user,
-							ip,
-							staging,
-							staged,
-							&badges,
-						)? {
-							Journaled::Landed(outcome) => outcome_reply(&outcome),
-							Journaled::Refused(why) => error_reply(&why),
-						};
-					}
-					// User wants to change a value
-					let db_chunk: DBChunk = (id, value.as_str()).into();
-					// Bound to the `let`: a `match` on the write's result keeps
-					// the guard alive for the whole arm, and the echo's view walk
-					// would then hold every reader on the box
-					let landed = db::write(db).update_chunk(db_chunk, user);
-					match landed {
-						Ok(landed) => {
-							broadcast_edit(ctx, landed, user, &badges);
-							conf().notify_saved();
-							log_actor_id("chunk_edit", ip.0, user, id.inner().into());
-							return Ok(Some(MessageType::Ok.into()));
-						},
-						Err(err) => {
-							log_actor_id("chunk_edit_error", ip.0, user, id.inner().into());
-							return Ok(Some((MessageType::Error, &reason(&err)).into()));
-						},
-					}
-				} else {
-					// Request for "chunks/<id>/value"
-					if let Some(v) = db::read(db).get_chunk(id, user) {
-						// Socket reads were the unlogged majority — without this the
-						// Alive story undercounts the very thing it narrates.
-						log_actor_id("chunk_view", ip.0, user, id.inner().into());
-						return Ok(Some((&ChunkValue::from(&v)).into()));
-					}
-				}
-			} else if piece.is_none() {
-				let snap = db::read(db).snapshot();
-				if let Some(v) = snap.get_chunk(id, user) {
-					log_actor_id("chunk_view", ip.0, user, id.inner().into());
-					return Ok(Some(
-						(&ChunkView::from((&*snap, &v, user.as_str(), ViewType::Edit))
-							.badge(&badges))
-							.into(),
-					));
-				}
-			} else if piece == Some("history") {
-				// The steps back: `chunks/<id>/history` lists them, `…/<n>`
-				// reads one's value, and `…/<n>` with any value restores it —
-				// a new version through the ordinary edit door, never a
-				// rewrite of what came before (`db::history`)
-				let Some(n) = res.pop_front() else {
-					return match db::read(db).history_views(id, user) {
-						Ok(views) => Ok(Some((&json!(views)).into())),
-						Err(err) => Ok(Some((MessageType::Error, &reason(&err)).into())),
-					};
+		Chunk::Value => {
+			let id = chunk_id(&hit)?;
+			let Some(value) = m.value else {
+				// Request for "chunks/<id>/value"
+				let Some(v) = db::read(db).get_chunk(id, user) else {
+					return not_found();
 				};
-				let Ok(n) = n.parse::<usize>() else {
-					return Err(format!("'{n}' is not a step back"));
-				};
-				// Same as past `value`: a step back has nothing under it
-				if let Some(extra) = res.pop_front() {
-					return Err(format!("'{extra}' is not something a step back answers"));
-				}
-				if m.value.is_none() {
-					let db = db::read(db);
-					return match db.history(id, user) {
-						Ok(steps) => match steps.get(n) {
-							Some(step) => Ok(Some((&json!(step.was.value)).into())),
-							None => Ok(Some((MessageType::Error, &"NotFound".to_string()).into())),
-						},
-						Err(err) => Ok(Some((MessageType::Error, &reason(&err)).into())),
-					};
-				}
-				let landed = db::write(db).restore_chunk(id, n, user);
-				return match landed {
-					Ok(landed) => {
-						broadcast_edit(ctx, landed, user, &badges);
-						conf().notify_saved();
-						log_actor_id("chunk_restore", ip.0, user, id.inner().into());
-						Ok(Some(MessageType::Ok.into()))
+				// Socket reads were the unlogged majority — without this the
+				// Alive story undercounts the very thing it narrates.
+				log_actor_id("chunk_view", ip.0, user, id.inner().into());
+				return Ok(Some((&ChunkValue::from(&v)).into()));
+			};
+			// A journaled write (op and/or base present) gets idempotent
+			// replay, client-minted creates and conflict copies. Today's
+			// browser sends neither field and keeps exactly the behavior
+			// below.
+			if m.op.is_some() || m.base.is_some() {
+				// The outcome is a value; this is the one place that turns it
+				// into the reply a socket reads. A relayed entry takes the
+				// same value down a different road (`crate::relay`).
+				return match write_journaled(
+					Write {
+						id,
+						// The resource exactly as it arrived: what the stage
+						// journal replays home, and what the owner will see.
+						resource: m.resource.clone(),
+						value,
+						op: m.op,
+						base: m.base,
+						device: m.device,
+						sig: m.sig,
+						at: m.at,
 					},
-					Err(err) => {
-						log_actor_id("chunk_restore_error", ip.0, user, id.inner().into());
-						Ok(Some((MessageType::Error, &reason(&err)).into()))
-					},
+					ctx,
+					db,
+					user,
+					ip,
+					staging,
+					staged,
+					&badges,
+				)? {
+					Journaled::Landed(outcome) => outcome_reply(&outcome),
+					Journaled::Refused(why) => error_reply(&why),
 				};
 			}
+			// User wants to change a value
+			let db_chunk: DBChunk = (id, value.as_str()).into();
+			// Bound to the `let`: a `match` on the write's result keeps
+			// the guard alive for the whole arm, and the echo's view walk
+			// would then hold every reader on the box
+			let landed = db::write(db).update_chunk(db_chunk, user);
+			match landed {
+				Ok(landed) => {
+					broadcast_edit(ctx, landed, user, &badges);
+					conf().notify_saved();
+					log_actor_id("chunk_edit", ip.0, user, id.inner().into());
+					Ok(Some(MessageType::Ok.into()))
+				},
+				Err(err) => {
+					log_actor_id("chunk_edit_error", ip.0, user, id.inner().into());
+					Ok(Some((MessageType::Error, &reason(&err)).into()))
+				},
+			}
+		},
 
-			return Ok(Some((MessageType::Error, &"NotFound".to_string()).into()));
-		}
-		// Request for "chunks" isn't served
-		return Ok(None);
-	} else if piece == Some("views") {
-		piece = res.pop_front();
-		let root_id = match res.pop_front() {
-			Some(id_str) => Some(
-				id_str
-					.parse::<ChunkId>()
-					.map_err(|_| format!("'{id_str}' is not a ChunkId"))?,
-			),
-			None => None,
-		};
-		if piece == Some("notes") {
-			return Ok(Some((&get_notes()).into()));
-		} else if piece == Some("conflicts") {
-			return Ok(Some((&get_conflicts()).into()));
-		} else if piece == Some("trash") {
-			// What the user deleted lately, still within the window
-			return Ok(Some((&json!(db::read(db).trash(user))).into()));
-		} else if piece == Some("well") {
-			return Ok(Some((&get_subtree(root_id, ViewType::Well)).into()));
-		} else if piece == Some("graph") {
-			return Ok(Some((&get_subtree(root_id, ViewType::Graph)).into()));
-		}
-		return Err("View needs a name".into());
-	} else if piece == Some("user") {
-		let mut user = json!(user_claims);
-		if let Value::Object(mut user_o) = user {
-			let chunks = db::read(db).get_chunks(&user_claims.user);
-			user_o.insert("notes_visible".into(), chunks.len().into());
-			user_o.insert(
-				"notes_owned".into(),
-				chunks
-					.iter()
-					.filter(|chunk| chunk.chunk().owner == user_claims.user)
-					.count()
-					.into(),
-			);
-			user_o.insert(
-				"notes_owned_public".into(),
-				chunks
-					.iter()
-					.filter(|chunk| {
-						chunk.chunk().owner == user_claims.user && chunk.has_access(&"public".into())
-					})
-					.count()
-					.into(),
-			);
-			user = json!(user_o);
-		}
-		return Ok(Some((&user).into()));
-	} else if piece == Some(SEALED) {
+		// `…/value/diff` is a name this box *pushes* under (`broadcast_edit`),
+		// never one it answers: a request for it fell through to the value's,
+		// and a client took the whole value for a diff — the editor garbled.
+		// Anything past `value` is refused by name, reads and writes alike.
+		Chunk::ValueDiff | Chunk::ValueUnder => {
+			let id = chunk_id(&hit)?;
+			let extra = hit.param("under").unwrap_or("diff");
+			Err(format!(
+				"'{extra}' is not something a value answers; ask for chunks/{id}/value"
+			))
+		},
+
+		// The steps back: `chunks/<id>/history` lists them, `…/<n>` reads
+		// one's value, and `…/<n>` with any value restores it — a new version
+		// through the ordinary edit door, never a rewrite of what came before
+		// (`db::history`)
+		Chunk::History => {
+			let id = chunk_id(&hit)?;
+			match db::read(db).history_views(id, user) {
+				Ok(views) => Ok(Some((&json!(views)).into())),
+				Err(err) => Ok(Some((MessageType::Error, &reason(&err)).into())),
+			}
+		},
+
+		Chunk::HistoryStep => {
+			let id = chunk_id(&hit)?;
+			let n = step_back(&hit)?;
+			if m.value.is_none() {
+				let db = db::read(db);
+				return match db.history(id, user) {
+					Ok(steps) => match steps.get(n) {
+						Some(step) => Ok(Some((&json!(step.was.value)).into())),
+						None => not_found(),
+					},
+					Err(err) => Ok(Some((MessageType::Error, &reason(&err)).into())),
+				};
+			}
+			let landed = db::write(db).restore_chunk(id, n, user);
+			match landed {
+				Ok(landed) => {
+					broadcast_edit(ctx, landed, user, &badges);
+					conf().notify_saved();
+					log_actor_id("chunk_restore", ip.0, user, id.inner().into());
+					Ok(Some(MessageType::Ok.into()))
+				},
+				Err(err) => {
+					log_actor_id("chunk_restore_error", ip.0, user, id.inner().into());
+					Ok(Some((MessageType::Error, &reason(&err)).into()))
+				},
+			}
+		},
+
+		// Same as past `value`: a step back has nothing under it
+		Chunk::HistoryUnder => {
+			chunk_id(&hit)?;
+			step_back(&hit)?;
+			let extra = hit.param("under").unwrap_or_default();
+			Err(format!("'{extra}' is not something a step back answers"))
+		},
+
+		// A third segment that is neither `value` nor `history`. The note may
+		// well exist; this is not a name it answers.
+		Chunk::NoteUnder => {
+			chunk_id(&hit)?;
+			not_found()
+		},
+
+		Chunk::ViewNotes => Ok(Some((&get_notes()).into())),
+		Chunk::ViewConflicts => Ok(Some((&get_conflicts()).into())),
+		// What the user deleted lately, still within the window
+		Chunk::ViewTrash => Ok(Some((&json!(db::read(db).trash(user))).into())),
+		Chunk::ViewWell => Ok(Some((&get_subtree(root_id(&hit)?, ViewType::Well)).into())),
+		Chunk::ViewGraph => Ok(Some((&get_subtree(root_id(&hit)?, ViewType::Graph)).into())),
+		Chunk::Views => Err("View needs a name".into()),
+
+		Chunk::User => {
+			let mut user = json!(user_claims);
+			if let Value::Object(mut user_o) = user {
+				let chunks = db::read(db).get_chunks(&user_claims.user);
+				user_o.insert("notes_visible".into(), chunks.len().into());
+				user_o.insert(
+					"notes_owned".into(),
+					chunks
+						.iter()
+						.filter(|chunk| chunk.chunk().owner == user_claims.user)
+						.count()
+						.into(),
+				);
+				user_o.insert(
+					"notes_owned_public".into(),
+					chunks
+						.iter()
+						.filter(|chunk| {
+							chunk.chunk().owner == user_claims.user
+								&& chunk.has_access(&"public".into())
+						})
+						.count()
+						.into(),
+				);
+				user = json!(user_o);
+			}
+			Ok(Some((&user).into()))
+		},
+
 		// How far this node's pool has caught up with its DB, pollable on
 		// connect. `common::socket` pushes the same value on every seal;
 		// `null` from a node that doesn't seal.
@@ -397,19 +568,56 @@ fn dispatch(
 		// logged-out HTTP request gets, and there is no HTTP route that
 		// hands out this node's sealed sequence. The safety screen asks for
 		// it with a token carrying `status:read`.
-		if user == "public" {
-			return Err(format!("'{SEALED}' needs an account"));
-		}
-		return Ok(Some((&json!(conf().sealed())).into()));
-	} else if piece == Some("union") {
+		Chunk::Sealed => {
+			if user == "public" {
+				return Err(format!("'{SEALED}' needs an account"));
+			}
+			Ok(Some((&json!(conf().sealed())).into()))
+		},
+
 		// Peer union, the client edge. The fence was deliberately *not* asked
 		// on the way in — `verdict_socket` reads any `value` as a write, and
 		// all three of these carry one — so the arms ask it themselves, by
 		// name. See `crate::union`.
-		return crate::union::dispatch(res.pop_front(), &m, ctx, db, user, staging, fence);
+		//
+		// The name comes off the row rather than out of a literal here, so
+		// the five live in the table with everything else even though the
+		// arms behind them are `crate::union`'s.
+		Chunk::UnionPickup
+		| Chunk::UnionOffer
+		| Chunk::UnionCargo
+		| Chunk::UnionRegisters
+		| Chunk::UnionBlobs => crate::union::dispatch(
+			hit.row.path.rsplit('/').next(),
+			&m,
+			ctx,
+			db,
+			user,
+			staging,
+			fence,
+		),
 	}
+}
 
-	Err(format!("Resource '{}' not recognized", m.resource))
+/// The reply for a note that isn't there, or isn't this user's to see.
+fn not_found() -> Result<Option<SocketMessage>, String> {
+	Ok(Some((MessageType::Error, &"NotFound".to_string()).into()))
+}
+
+/// The `{id}` a path carried, refused in the sentence chunk has always sent
+/// for a segment that isn't one. The wording is on the wire, so it stays.
+fn chunk_id(hit: &Hit<'_, Chunk>) -> Result<ChunkId, String> {
+	hit.parse("id", |v| format!("'{v}' is not a ChunkId"))
+}
+
+/// …and `{n}`, the step back.
+fn step_back(hit: &Hit<'_, Chunk>) -> Result<usize, String> {
+	hit.parse("n", |v| format!("'{v}' is not a step back"))
+}
+
+/// …and `{root?}`, which a subtree view may leave off to mean "from mine".
+fn root_id(hit: &Hit<'_, Chunk>) -> Result<Option<ChunkId>, String> {
+	hit.parse_opt("root", |v| format!("'{v}' is not a ChunkId"))
 }
 
 /// Tells everyone with access that a chunk's value moved: the diff for

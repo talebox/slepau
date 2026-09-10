@@ -15,6 +15,7 @@ pub mod knobs;
 pub mod node;
 pub mod proquint;
 pub mod push;
+pub mod resource;
 pub mod samn;
 pub mod socket;
 pub mod sonnerie;

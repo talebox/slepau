@@ -24,6 +24,11 @@ use tokio::{
 	time,
 };
 
+/// …and a service's *surface* is a table beside them ([`crate::resource`]):
+/// the names this loop's `handler` dispatches on, declared once and shared
+/// with the browser. Re-exported here because a `socket.rs` wanting one
+/// wants the loop too.
+pub use crate::resource::{Hit, Mode, Row, emit_ts, find, table_ok};
 use crate::{conf::Conf, utils::LockRecover};
 
 pub type ResourceSender = broadcast::Sender<ResourceMessage>;

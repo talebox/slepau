@@ -94,7 +94,9 @@ pub struct Group {
 	/// `hosts/<machine>` is 2; a drop's root is 0, a folder inside it 1+.
 	pub depth: u32,
 	/// The earliest member's arrival, seconds — the chain's key, the
-	/// drop's date line.
+	/// drop's date line. A group with no dated members of its own takes
+	/// its children's earliest, so a drop whose files all sit in folders
+	/// dates from its files instead of from 1970.
 	pub created: u64,
 }
 
@@ -357,7 +359,8 @@ pub fn groups(db: &DB) -> BTreeMap<String, Group> {
 			out.get_mut(&parent).unwrap().children.push(id.clone());
 		}
 	}
-	// Deepest first, so a parent sums children already summed
+	// Deepest first, so a parent sums children already summed — and dates
+	// itself from children already dated
 	let mut order: Vec<String> = ids.clone();
 	order.sort_by_key(|id| std::cmp::Reverse(id.matches('/').count()));
 	for id in order {
@@ -367,9 +370,28 @@ pub fn groups(db: &DB) -> BTreeMap<String, Group> {
 			.iter()
 			.map(|c| out.get(c).map(|g| g.total_files).unwrap_or(0))
 			.sum();
+		// A drop whose files all sit in folders has no member of its own to
+		// date its root by, and 0 renders as Jan 1 1970. Take the children's
+		// earliest instead; deepest first means an empty folder in between
+		// already has its own by now, so the date climbs from wherever the
+		// files actually are (R18).
+		let created = out[&id].created;
+		let created = if created > 0 {
+			created
+		} else {
+			out[&id]
+				.children
+				.iter()
+				.filter_map(|c| out.get(c))
+				.map(|g| g.created)
+				.filter(|c| *c > 0)
+				.min()
+				.unwrap_or(0)
+		};
 		let g = out.get_mut(&id).unwrap();
 		g.children.sort();
 		g.total_files = own + beneath;
+		g.created = created;
 	}
 	out
 }
@@ -621,6 +643,24 @@ mod tests {
 		let ours = &gs[&format!("chain/anna+bob/{T}")];
 		assert_eq!(ours.members, vec!["d1".to_string(), "d2".into()]);
 		assert_eq!(ours.owners, ["anna".to_string(), "bob".to_string()].into());
+	}
+
+	#[test]
+	fn a_drop_whose_files_all_sit_in_folders_dates_from_them() {
+		let db = db_of(vec![
+			("f1", dropped("a.jpg", "drop_two", "trip/day one", T + 60)),
+			("f2", dropped("b.jpg", "drop_two", "trip/day two", T)),
+		]);
+		let gs = groups(&db);
+		let root = &gs["drop/drop_two"];
+		assert!(root.members.is_empty(), "every file is in a folder");
+		assert_eq!(root.created, T, "the earliest file beneath, not 1970");
+		assert_eq!(root.label(), "drop 2025-08-28 12:00 (2 files)");
+		assert_eq!(
+			gs["drop/drop_two/trip"].created, T,
+			"an empty folder in between climbs too"
+		);
+		assert_eq!(gs["drop/drop_two/trip/day one"].created, T + 60);
 	}
 
 	#[test]

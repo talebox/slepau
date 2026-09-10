@@ -45,6 +45,12 @@ pub const PREVIOUS_VERSIONS: &[&str] = &["lanli-tier2-v2", "lanli-tier2-v1"];
 /// The doc's ~200 entries, deterministically the first N sorted by name.
 pub const LISTING_CAP: usize = 200;
 
+/// Chars of the model's one-sentence reason this keeps — the same room
+/// `crate::judge` gives it. A reply is bytes off a socket, and an
+/// uncapped string here is a megabyte in every cache row and every
+/// savefile the box writes from then on.
+pub const REASON_CAP: usize = 300;
+
 /// The confidence gate: at or above, the judgment renders as a `label/…`
 /// facet; below, it stays cached evidence for the tiers that come later.
 pub const LABEL_CONFIDENCE: f64 = 0.6;
@@ -218,7 +224,15 @@ pub fn parse_reply(text: &str) -> Result<Tier2Out, String> {
 		.as_f64()
 		.filter(|c| (0.0..=1.0).contains(c))
 		.ok_or("confidence wasn't a number in 0..1")?;
-	let reason = v["reason"].as_str().unwrap_or_default().to_string();
+	// One sentence a person can read — the same room judge.rs gives it.
+	// Unbounded, this is a model's chance to write a megabyte into every
+	// cache row and every savefile the box ever writes.
+	let reason: String = v["reason"]
+		.as_str()
+		.unwrap_or_default()
+		.chars()
+		.take(REASON_CAP)
+		.collect();
 	let date_range = match &v["date_range"] {
 		Value::Null => None,
 		Value::Array(range) => {

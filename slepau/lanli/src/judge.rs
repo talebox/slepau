@@ -61,6 +61,20 @@ pub fn listing_cap() -> usize {
 /// The most told texts the input carries, newest first.
 pub const TOLD_CAP: usize = 5;
 
+/// The most parts one split description may carry, and the most members
+/// one part may name.
+///
+/// A well-behaved model splits a mixed folder into a handful of piles.
+/// These are not about that: a reply is bytes off a socket, and every
+/// accepted array is a loop `render_labels` runs and a row the savefile
+/// carries forever. A door that answers ten thousand parts is refused
+/// past the cap, not obeyed.
+pub const PARTS_CAP: usize = 32;
+pub const PART_NAMES_CAP: usize = 512;
+
+/// The most highlights one description may carry — same reasoning.
+pub const WORTH_CAP: usize = 16;
+
 /// Chars of a caption, a told text or a what-line the input keeps.
 pub const LINE_CAP: usize = 120;
 
@@ -531,6 +545,7 @@ pub fn parse_reply(text: &str) -> Result<JudgeOut, String> {
 			let names: Vec<String> = p["names"]
 				.as_array()?
 				.iter()
+				.take(PART_NAMES_CAP)
 				.filter_map(Value::as_str)
 				.map(String::from)
 				.collect();
@@ -550,6 +565,7 @@ pub fn parse_reply(text: &str) -> Result<JudgeOut, String> {
 				when_guess: when_guess_of(&p["when_guess"]),
 			})
 		})
+		.take(PARTS_CAP)
 		.collect();
 	let worth_a_look: Vec<WorthALook> = v["worth_a_look"]
 		.as_array()
@@ -562,6 +578,7 @@ pub fn parse_reply(text: &str) -> Result<JudgeOut, String> {
 			})
 		})
 		.filter(|f| !f.name.is_empty())
+		.take(WORTH_CAP)
 		.collect();
 	Ok(JudgeOut {
 		what,
@@ -918,6 +935,43 @@ mod tests {
 			input.contains("parent: system — a project checkout"),
 			"{input}"
 		);
+	}
+
+	/// A reply is bytes off a socket, and every array it carries is a
+	/// loop the render runs and a row the savefile keeps forever. A door
+	/// that answers ten thousand parts is read up to the cap, not obeyed.
+	#[test]
+	fn a_reply_that_never_stops_talking_is_read_only_up_to_the_caps() {
+		let parts: Vec<Value> = (0..1000)
+			.map(|i| {
+				json!({ "names": [format!("f{i}.jpg")], "what": "a pile",
+					"shelf": "keep", "label": "x" })
+			})
+			.collect();
+		let worth: Vec<Value> = (0..1000)
+			.map(|i| json!({ "name": format!("f{i}.jpg"), "why": "nice" }))
+			.collect();
+		let names: Vec<Value> = (0..5000).map(|i| json!(format!("f{i}.jpg"))).collect();
+		let out = parse_reply(
+			&json!({
+				"what": "a mixed folder", "shelf": "keep", "confidence": 0.9,
+				"reason": "mixed", "parts": parts, "worth_a_look": worth,
+			})
+			.to_string(),
+		)
+		.unwrap();
+		assert_eq!(out.parts.len(), PARTS_CAP);
+		assert_eq!(out.worth_a_look.len(), WORTH_CAP);
+
+		let out = parse_reply(
+			&json!({
+				"what": "one big pile", "shelf": "keep", "confidence": 0.9, "reason": "",
+				"parts": [ { "names": names, "what": "all of it", "shelf": "keep" } ],
+			})
+			.to_string(),
+		)
+		.unwrap();
+		assert_eq!(out.parts[0].names.len(), PART_NAMES_CAP);
 	}
 
 	#[test]

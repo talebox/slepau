@@ -274,6 +274,66 @@ fn wont_take(who: &str, status: reqwest::StatusCode) -> String {
 	format!("{who} wouldn't take this one ({status})")
 }
 
+/// The most one model reply may weigh. A judgment is a paragraph and a
+/// handful of parts; a transcript of a minute of speech is a few hundred
+/// words; an embedding is a few thousand floats. Nothing honest here is
+/// megabytes.
+///
+/// It needs saying out loud because `res.json()` and `res.text()` buffer
+/// whatever the other end chooses to stream, bounded by nothing but
+/// [`REQUEST_SECS`] — and the landlord clause means these URLs are a
+/// household's own choice and may point anywhere. A door that answers
+/// forever would otherwise take the box's memory with it.
+pub const REPLY_BYTES_MAX: u64 = 4 * 1024 * 1024;
+
+/// Why a body wasn't read whole.
+enum BodyErr {
+	/// It declared, or streamed, more than the caller will hold. That is
+	/// a fact about the content, so it can be cached by name.
+	TooBig,
+	/// The stream broke part-way — nothing was learned.
+	Broke(String),
+}
+
+/// The whole body, or why not — and **never more than `max` bytes held**.
+///
+/// Two gates, because a door can lie by omission: the declared
+/// `Content-Length` is refused before a single byte is read, and the
+/// stream itself is measured chunk by chunk for the doors that declare
+/// nothing. Everything the pass reads off a socket comes through here.
+async fn body_within(mut res: reqwest::Response, max: u64) -> Result<Vec<u8>, BodyErr> {
+	if res.content_length().is_some_and(|len| len > max) {
+		return Err(BodyErr::TooBig);
+	}
+	let mut out: Vec<u8> = Vec::new();
+	loop {
+		match res.chunk().await {
+			Err(err) => return Err(BodyErr::Broke(why(&err))),
+			Ok(None) => return Ok(out),
+			Ok(Some(chunk)) => {
+				if out.len() as u64 + chunk.len() as u64 > max {
+					return Err(BodyErr::TooBig);
+				}
+				out.extend_from_slice(&chunk);
+			},
+		}
+	}
+}
+
+/// [`body_within`], parsed as the JSON a model door promised. The size
+/// cap is [`REPLY_BYTES_MAX`]; both failures read as one line.
+async fn reply_within(res: reqwest::Response) -> Result<Value, String> {
+	let body = body_within(res, REPLY_BYTES_MAX)
+		.await
+		.map_err(|err| match err {
+			BodyErr::TooBig => {
+				format!("the reply ran past the {REPLY_BYTES_MAX} bytes the box will hold")
+			},
+			BodyErr::Broke(why) => why,
+		})?;
+	serde_json::from_slice(&body).map_err(|err| err.to_string())
+}
+
 /// What an address said this pass, written through
 /// [`knobs::record`] so the settings page can say *answered 3 min ago*
 /// without any service growing a door that dials on request.
@@ -804,7 +864,7 @@ async fn judge_pass(
 								},
 							}
 						},
-						Ok(res) => match res.json::<Value>().await {
+						Ok(res) => match reply_within(res).await {
 							Ok(v) => Some(v),
 							Err(err) => {
 								warn!(
@@ -1055,10 +1115,7 @@ pub(crate) async fn ask_chat_heard(
 	if !res.status().is_success() {
 		return Err(ChatErr::Status(url, res.status()));
 	}
-	res
-		.json()
-		.await
-		.map_err(|err| ChatErr::Body(err.to_string()))
+	reply_within(res).await.map_err(ChatErr::Body)
 }
 
 /// The same call with only the reason kept — what the `/when` reader
@@ -1210,8 +1267,21 @@ async fn look_pass(
 				s if !s.is_success() => continue,
 				_ => {},
 			}
-			let Ok(bytes) = res.bytes().await else {
-				continue;
+			// The cap before the buffer, not after it: a door that answers
+			// more than the lease asked for is refused by name rather than
+			// held whole and then measured
+			let bytes = match body_within(res, env.blob_max).await {
+				Ok(bytes) => bytes,
+				Err(BodyErr::TooBig) => {
+					write_db(db).remember_lease(b3.clone(), Lease {
+						max: env.blob_max,
+						why: LEASE_TOO_BIG.into(),
+						..Default::default()
+					});
+					refuse(look::TOO_BIG, stats);
+					continue;
+				},
+				Err(BodyErr::Broke(_)) => continue,
 			};
 			stats.blob_bytes += bytes.len() as u64;
 			let head =
@@ -1263,13 +1333,17 @@ async fn look_pass(
 				refuse(look::NOT_A_PICTURE, stats);
 				continue;
 			}
-			let Ok(bytes) = res.bytes().await else {
-				continue;
+			// [`look::THUMB_BYTES_MAX`] enforced on the way in — the cap used
+			// to be checked *after* the whole thumb was in memory, which is
+			// no cap at all against a door that answers a gigabyte
+			let bytes = match body_within(res, look::THUMB_BYTES_MAX as u64).await {
+				Ok(bytes) => bytes,
+				Err(BodyErr::TooBig) => {
+					refuse(look::TOO_BIG, stats);
+					continue;
+				},
+				Err(BodyErr::Broke(_)) => continue,
 			};
-			if bytes.len() > look::THUMB_BYTES_MAX {
-				refuse(look::TOO_BIG, stats);
-				continue;
-			}
 			stats.blob_bytes += bytes.len() as u64;
 			look::request_body(&env.small_model, &mime, &bytes)
 		};
@@ -1432,18 +1506,21 @@ async fn hear_pass(
 			s if !s.is_success() => continue, // transient: next sweep
 			_ => {},
 		}
-		let Ok(bytes) = res.bytes().await else {
-			continue;
+		// Same discipline as the thumb: the cap decides before the bytes
+		// are held, never after
+		let bytes = match body_within(res, hear::EXCERPT_BYTES_MAX as u64).await {
+			Ok(bytes) => bytes,
+			Err(BodyErr::TooBig) => {
+				refuse(hear::TOO_BIG, stats);
+				continue;
+			},
+			Err(BodyErr::Broke(_)) => continue,
 		};
-		if bytes.len() > hear::EXCERPT_BYTES_MAX {
-			refuse(hear::TOO_BIG, stats);
-			continue;
-		}
 		stats.blob_bytes += bytes.len() as u64;
 
 		// The transcriber's own multipart: whisper.cpp and OpenAI's door
 		// read the same fields and answer the same `{text}`
-		let part = reqwest::multipart::Part::bytes(bytes.to_vec())
+		let part = reqwest::multipart::Part::bytes(bytes)
 			.file_name(format!("{b3}.wav"))
 			.mime_str("audio/wav")
 			.expect("a fixed mime parses");
@@ -1486,7 +1563,20 @@ async fn hear_pass(
 			warn!("The transcriber said {status} to {b3}; the rest waits.");
 			return landed;
 		}
-		let text = res.text().await.unwrap_or_default();
+		let text = match body_within(res, REPLY_BYTES_MAX).await {
+			Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+			Err(BodyErr::TooBig) => {
+				// Words, not a stream: a minute of speech that arrives as
+				// megabytes is a door misbehaving, and it is about *this*
+				// answer, so it is named and cached like any other refusal
+				refuse(hear::TOO_BIG, stats);
+				continue;
+			},
+			Err(BodyErr::Broke(why)) => {
+				warn!("The transcriber's answer broke off ({why}); the rest waits.");
+				return landed;
+			},
+		};
 		match hear::parse_reply(&text) {
 			Ok(heard) => {
 				db.write()
@@ -1575,8 +1665,21 @@ async fn lease_pass(
 		if !res.status().is_success() {
 			continue; // transient (a record mid-GC, a race): next sweep
 		}
-		let Ok(bytes) = res.bytes().await else {
-			continue;
+		let bytes = match body_within(res, env.blob_max).await {
+			Ok(bytes) => bytes,
+			Err(BodyErr::TooBig) => {
+				// The door answered past the cap it was handed: the same
+				// named skip a 413 earns, so the same bytes are never asked
+				// for twice
+				stats.embed_skipped += 1;
+				write_db(db).remember_lease(b3, Lease {
+					max: env.blob_max,
+					why: LEASE_TOO_BIG.into(),
+					..Default::default()
+				});
+				continue;
+			},
+			Err(BodyErr::Broke(_)) => continue,
 		};
 		stats.blob_bytes += bytes.len() as u64;
 		stats.leased += 1;
@@ -1731,10 +1834,7 @@ async fn embed_one(
 	if !res.status().is_success() {
 		return Err(EmbedErr::Other(format!("{url}: {}", res.status())));
 	}
-	let v: Value = res
-		.json()
-		.await
-		.map_err(|err| EmbedErr::Other(err.to_string()))?;
+	let v: Value = reply_within(res).await.map_err(EmbedErr::Other)?;
 	v["data"][0]["embedding"]
 		.as_array()
 		.map(|a| {
@@ -3518,6 +3618,51 @@ mod tests {
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(p.look_calls, 1);
 		assert!(!db.read().unwrap().get(&b3).unwrap().caption.is_empty());
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// **R4.** The thumb cap decides *before* the bytes are held. It used
+	/// to be checked after `res.bytes()` had the whole answer in memory,
+	/// which is no cap at all against a door that answers a gigabyte —
+	/// and the landlord clause means these URLs are a household's own
+	/// choice and may point anywhere.
+	#[tokio::test]
+	async fn a_thumb_past_the_cap_is_refused_by_name_and_never_held_whole() {
+		let up = Arc::new(Upstream {
+			look_reply: RwLock::new(LOOKED.into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("look_toobig");
+		let mut env = env_at(&base, &dir);
+		env.upstream = None;
+		let b3 = "11".repeat(32);
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		facts.insert(b3.clone(), fact("image", "huge.jpg", 100));
+		db.replace_facts(facts);
+		let db = Arc::new(RwLock::new(db));
+		let mut whopper = b"\xFF\xD8\xFF".to_vec();
+		whopper.resize(look::THUMB_BYTES_MAX + 1, b'x');
+		up.thumbs.write().unwrap().insert(b3.clone(), whopper);
+		let client = reqwest::Client::new();
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(
+			(p.look_calls, p.look_refusals, p.blob_bytes),
+			(0, 1, 0),
+			"no model call, no bytes counted: {p:?}"
+		);
+		assert_eq!(up.look_calls.load(Ordering::SeqCst), 0);
+		assert_eq!(
+			db.read()
+				.unwrap()
+				.judgment(&look::input_hash(&b3))
+				.unwrap()
+				.refused(),
+			Some(look::TOO_BIG),
+			"named, and final — a thumb that outweighs the cap always will"
+		);
 		std::fs::remove_dir_all(&dir).ok();
 	}
 

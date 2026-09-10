@@ -156,3 +156,13 @@ strip = "debuginfo"
 # collects them — that is how target/ reached 71 GB in two days.
 [profile.dev]
 debug = "line-tables-only"
+
+# smuni is built optimized even in dev. It is the one crate here nobody
+# steps through: pure functions over frozen tables, no state, no network,
+# no async — and its own tests, lanli's, and every dev-lane pass that
+# embeds run thousands of texts through it. Unoptimized it embeds ~7,600
+# texts/s here and ~111,000 optimized: a 15x tax every test that touches a
+# vector was paying, for a debugger nobody opens. Line tables are
+# unaffected, so a backtrace through it still carries file:line.
+[profile.dev.package.smuni]
+opt-level = 3

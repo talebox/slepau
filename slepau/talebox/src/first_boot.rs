@@ -754,19 +754,19 @@ fn refusal(err: &common::utils::DbError) -> String {
 	}
 }
 
-/// Same tmp-then-rename `common::init::save_db` does, so an interrupted
-/// write can't leave a truncated DB behind — and the same debug/release
-/// split (`style.md`, "Debug vs Release Serialization").
+/// The savefile, through the one atomic write
+/// (`common::init::write_atomic_with`) — which is what `save_db` uses, so
+/// there is one implementation of tmp-then-rename rather than a hand copy
+/// beside it. It also *fsyncs*, which the hand copy never did.
+///
+/// Compact in every build: the debug/release pretty split retired with
+/// docs/ram.md's L3, because a corpus-sized savefile pretty-printed in
+/// debug is the dev lane amplifying the exact problem it wants to debug.
 fn save_auth_db(path: &Path, db: &auth::db::DBAuth) -> PoolResult<()> {
-	#[cfg(debug_assertions)]
-	let data = serde_json::to_string_pretty(db).unwrap();
-	#[cfg(not(debug_assertions))]
-	let data = serde_json::to_string(db).unwrap();
-
-	let tmp = path.with_extension("json.tmp");
-	std::fs::write(&tmp, &data)
-		.and_then(|()| std::fs::rename(&tmp, path))
-		.map_err(|err| PoolError::Io(format!("Writing {}: {err}", path.display())))
+	common::init::write_atomic_with(path, |out| {
+		serde_json::to_writer(out, db).map_err(std::io::Error::other)
+	})
+	.map_err(|err| PoolError::Io(format!("Writing {}: {err}", path.display())))
 }
 
 /// Is this a fresh box — no PASETO keys and no pool yet? Used to decide

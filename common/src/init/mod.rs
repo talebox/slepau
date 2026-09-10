@@ -12,7 +12,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
 	conf::Conf,
-	utils::{LockedAtomic, POOL_FOLDER},
+	utils::{LockRecover, LockedAtomic, POOL_FOLDER},
 };
 
 pub mod backup;
@@ -245,21 +245,25 @@ pub(crate) fn save_db_quiet<T: Serialize>(
 		}
 	}
 
-	#[cfg(debug_assertions)]
-	let data = serde_json::to_string_pretty(&*db.read().unwrap()).unwrap();
-
-	#[cfg(not(debug_assertions))]
-	let data = serde_json::to_string(&*db.read().unwrap()).unwrap();
-
+	// **The savefile streams, and it is compact in every build**
+	// (docs/ram.md, L3). It used to be one `String` — 191 MB on lanli's
+	// dev box, and `to_string_pretty` in debug made it worse than the
+	// release it was meant to help debug. serde writes into the temp file
+	// through `write_atomic_with`'s `BufWriter` now, so the peak is the
+	// buffer and not the corpus, and `talebox doc`/`jq` are the
+	// pretty-printers they always should have been. The bytes a release
+	// wrote are unchanged; a dev savefile just gets smaller.
 	let db_path = conf.db_path.clone();
-	match write_atomic(Path::new(&db_path), data.as_bytes()) {
+	let saved = write_atomic_with(Path::new(&db_path), |out| {
+		serde_json::to_writer(out, &*db.rlock()).map_err(io::Error::other)
+	});
+	match saved {
 		Ok(()) => info!("DB saved on {db_path}"),
 		Err(e) => {
 			error!("Saving DB to path {db_path}: {e}");
 		},
 	};
 	// A whole-DB serialization just came and went (docs/ram.md, A2).
-	drop(data);
 	crate::alloc::trim();
 }
 

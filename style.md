@@ -721,15 +721,28 @@ async fn wait_terminate() {
 }
 ```
 
-### Debug vs Release Serialization
+### Serialization is compact, and corpus-sized bytes are a stream
+
+The savefile used to be pretty-printed in debug and compact in release.
+That split is **retired** (docs/ram.md, L3): a corpus-sized savefile
+pretty-printed in debug is the dev lane amplifying the exact problem it
+is there to debug — 191 MB of `String` on lanli's box. `talebox doc` and
+`jq` are the pretty-printers.
+
+Whole-DB bytes never become a `String` or a `Vec<u8>`. Serialize through
+the one atomic write, which hands serde a `BufWriter` and lands the file
+with the same fsync → rename → dir-fsync it always did:
 
 ```rust
-#[cfg(debug_assertions)]
-let data = serde_json::to_string_pretty(&*db.read().unwrap()).unwrap();
-
-#[cfg(not(debug_assertions))]
-let data = serde_json::to_string(&*db.read().unwrap()).unwrap();
+write_atomic_with(Path::new(&db_path), |out| {
+	serde_json::to_writer(out, &*db.rlock()).map_err(io::Error::other)
+})
 ```
+
+The rule behind it: **a slepau's resident set is `O(working set +
+compact indexes)`, never `O(corpus bytes)`.** Anything that scales with
+the corpus — a save, a seal, an export, a sweep — is a stream with a
+bounded buffer or a spool file, never a value held whole.
 
 ---
 

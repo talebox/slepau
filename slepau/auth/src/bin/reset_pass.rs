@@ -58,22 +58,16 @@ fn load() -> Result<DBAuth, String> {
 	serde_json::from_str(&data).map_err(|err| format!("Parsing {db_path}: {err}"))
 }
 
-/// The savefile-era write, kept for a box that hasn't migrated: same
-/// tmp-then-rename `common::init::save_db` does, so an interrupted write
-/// can't leave a truncated DB behind.
+/// The savefile-era write, kept for a box that hasn't migrated — through
+/// the one atomic write `save_db` uses (`common::init::write_atomic_with`)
+/// rather than a hand copy of it, and compact in every build now that
+/// docs/ram.md's L3 retired the debug/release pretty split.
 fn save(db: &DBAuth) -> Result<(), String> {
 	let path = conf().db_path.as_str();
-
-	#[cfg(debug_assertions)]
-	let data = serde_json::to_string_pretty(db).unwrap();
-
-	#[cfg(not(debug_assertions))]
-	let data = serde_json::to_string(db).unwrap();
-
-	let tmp = format!("{path}.tmp");
-	std::fs::write(&tmp, &data)
-		.and_then(|()| std::fs::rename(&tmp, path))
-		.map_err(|err| format!("Writing {path}: {err}"))
+	common::init::write_atomic_with(std::path::Path::new(path), |out| {
+		serde_json::to_writer(out, db).map_err(std::io::Error::other)
+	})
+	.map_err(|err| format!("Writing {path}: {err}"))
 }
 
 fn list(db: &DBAuth) {

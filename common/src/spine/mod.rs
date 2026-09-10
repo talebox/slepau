@@ -114,12 +114,18 @@ pub trait Schema: Sized + Send + Sync + 'static {
 	/// test: byte-for-byte with `to_vec(&Self::export(txn))` on a populated
 	/// fixture. Those bytes are a pool address; drift is silent dedup loss,
 	/// not a failure.
+	///
+	/// **`out` is not promised to be buffered, and serde_json writes a
+	/// token per `write_all`.** The default wraps it; an override must do
+	/// the same, or a corpus-sized export becomes millions of syscalls.
 	fn export_writer(
 		txn: &ReadTransaction,
 		out: &mut dyn std::io::Write,
 	) -> Result<(), String> {
 		let data = Self::export(txn)?;
-		serde_json::to_writer(out, &data).map_err(|e| e.to_string())
+		let mut out = std::io::BufWriter::new(out);
+		serde_json::to_writer(&mut out, &data).map_err(|e| e.to_string())?;
+		std::io::Write::flush(&mut out).map_err(|e| e.to_string())
 	}
 	/// The state tables' names — what the CLI's `ls` walks.
 	fn tables() -> &'static [&'static str];

@@ -101,6 +101,12 @@ impl DB {
 
 	/// A person's word on a group, open for writing — marked like
 	/// [`Self::judged_mut`], on the ask.
+	///
+	/// Tests only: the production path writes an answer through the door
+	/// that took it, never by reaching in here. Kept because seeding one
+	/// straight into the map is how the re-judgment rule and the regroup
+	/// migration are exercised without a socket.
+	#[cfg(test)]
 	pub(crate) fn answers_mut(&mut self) -> &mut BTreeMap<String, GroupAnswer> {
 		self.shelves_mark += 1;
 		&mut self.answers

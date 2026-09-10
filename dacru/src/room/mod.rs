@@ -613,13 +613,19 @@ pub fn settle(
 
 // ── the small refusals ───────────────────────────────────────────────
 
-/// A line (or the bytes it names) that won't land on disk, as errno. A
-/// journal's own refusal (its quota) speaks as `Other`; a full disk as
-/// `StorageFull`. Both are "no room": `ENOSPC`. Anything else is `EIO`.
+/// A line (or the bytes it names) that won't land on disk, as errno.
+/// "No room" — a full disk, or a journal refusing its own quota — is
+/// `ENOSPC`, which every program already handles. Anything else is
+/// `EIO`.
+///
+/// Both refusals say `StorageFull` now. The quota's used to arrive as a
+/// bare `Other`, so this had to read *every* `Other` as "no room" — and
+/// an ordinary IO error from anywhere in the crate reached the kernel as
+/// "your disk is full", which is a lie a person acts on.
 pub fn wont_land(who: &str, what: &str, err: std::io::Error) -> i32 {
 	log::warn!("{who}: couldn't {what}: {err}");
 	match err.kind() {
-		std::io::ErrorKind::StorageFull | std::io::ErrorKind::Other => libc::ENOSPC,
+		std::io::ErrorKind::StorageFull => libc::ENOSPC,
 		_ => libc::EIO,
 	}
 }
@@ -676,13 +682,30 @@ pub trait Room {
 
 	/// The last close. Every room here answers `Ok(())`; the chunk world's
 	/// own release answers with what the mount must do next (a save, a
-	/// delete — `world::Action`), and this widens to `Option<Action>` in
-	/// T4a, once `world.rs` is library-side. It can't name that type yet:
-	/// the world lives behind `main.rs` today.
+	/// delete — `world::Action`), so this wants to be
+	/// `Result<Option<Action>, i32>` for the day the world is a `Room`
+	/// too. Widening it is four one-line edits in the four rooms, which is
+	/// four files no single track owns — it waits for a track that does.
 	fn release(&mut self, ino: u64) -> Result<(), i32>;
 
 	/// What the entry wears in its xattrs.
 	fn badges(&self, ino: u64) -> Badges;
+
+	/// The kernel is done with this inode: it has dropped every reference
+	/// it had, and nothing outside the room can name it again until a
+	/// fresh `lookup` mints it back.
+	///
+	/// The dispatcher counts those references (one per answered `lookup`,
+	/// the kernel's own `nlookup` back per FUSE `forget`) and calls this
+	/// only at zero — but *what* is safe to let go of is the room's, not
+	/// the dispatcher's: an open write buffer, a queued birth's inode, a
+	/// listing another entry is keyed by. Which is why the default is to
+	/// keep everything. A room that grows a session map worth pruning
+	/// (`nodes`/`kids`/`fresh`, `file_aliases`, `dot_ino_of` — P14)
+	/// overrides this and drops exactly what it knows nobody needs; a
+	/// forget that took an inode a room still wanted would be a
+	/// correctness bug, not a leak.
+	fn forget(&mut self, _ino: u64) {}
 
 	// ── the write verbs ────────────────────────────────────────────────
 
@@ -915,8 +938,14 @@ mod tests {
 	#[test]
 	fn a_line_that_wont_land_is_enospc_or_eio() {
 		use std::io::{Error, ErrorKind};
+		// The journal's own quota, and a disk with nothing left: both are
+		// "no room", and both say so in the same word
 		assert_eq!(
-			wont_land("tree", "journal a write", Error::other("the queue is full")),
+			wont_land(
+				"tree",
+				"journal a write",
+				Error::new(ErrorKind::StorageFull, "the queue is full")
+			),
 			libc::ENOSPC
 		);
 		assert_eq!(
@@ -925,6 +954,12 @@ mod tests {
 		);
 		assert_eq!(
 			wont_land("dock", "save the photo", Error::from(ErrorKind::NotFound)),
+			libc::EIO
+		);
+		// An IO error that is not about room is not `ENOSPC` — telling a
+		// person their disk is full when it isn't is a lie they act on
+		assert_eq!(
+			wont_land("dock", "save the photo", Error::other("the drive said no")),
 			libc::EIO
 		);
 	}

@@ -151,14 +151,19 @@ impl<'a, K: Copy> Hit<'a, K> {
 
 /// `{name}` → `name`, `{name?}` → `name`, a literal → `None`.
 fn param_of(segment: &str) -> Option<&str> {
-	segment
-		.strip_prefix('{')?
-		.strip_suffix('}')
-		.map(|n| n.strip_suffix('?').unwrap_or(n))
+	let name = segment.strip_prefix('{')?.strip_suffix('}')?;
+	Some(name.trim_end_matches(['?', '*']))
 }
 
 /// Is this segment one a request may leave off?
 fn optional(segment: &str) -> bool { segment.ends_with("?}") }
+
+/// Does this segment take the rest of the resource, slashes and all?
+///
+/// lanli asks for `facets/<a filesystem path>`, so its parameter is not one
+/// segment but everything after the literal. Only a last segment may be a
+/// rest — [`table_ok`] refuses a table where one isn't.
+fn rest(segment: &str) -> bool { segment.ends_with("*}") }
 
 /// The row `resource` names, with its parameters bound.
 ///
@@ -185,10 +190,35 @@ fn bind<'a>(
 ) -> Option<[Option<(&'static str, &'a str)>; MAX_PARAMS]> {
 	let mut params = [None; MAX_PARAMS];
 	let mut n = 0;
+	let mut bound = |name, value| {
+		if n == MAX_PARAMS {
+			debug_assert!(false, "'{path}' has more than {MAX_PARAMS} parameters");
+			return None;
+		}
+		params[n] = Some((name, value));
+		n += 1;
+		Some(())
+	};
 	let mut pattern = path.split('/');
 	let mut given = resource.split('/');
+	// Where the next unconsumed segment of `resource` starts, so a `{name*}`
+	// can take what is left of the string with its slashes intact.
+	let mut at = 0;
 	loop {
-		match (pattern.next(), given.next()) {
+		let p = pattern.next();
+		// A rest parameter swallows everything from here on. Checked before
+		// the next segment is pulled, because it is the *string* it wants and
+		// not a segment of it.
+		if let Some(p) = p.filter(|p| rest(p)) {
+			let left = resource.get(at..).filter(|s| !s.is_empty())?;
+			bound(param_of(p)?, left)?;
+			return Some(params);
+		}
+		let g = given.next();
+		if let Some(g) = g {
+			at += g.len() + 1;
+		}
+		match (p, g) {
 			(None, None) => return Some(params),
 			// More segments than the shape has: `chunks/{id}/value/diff` is
 			// its own row, and anything past a shape that doesn't declare it
@@ -200,14 +230,7 @@ fn bind<'a>(
 			(Some(p), Some(g)) => match param_of(p) {
 				// An empty segment binds nothing: `chunks//value` is not a note.
 				Some(_) if g.is_empty() => return None,
-				Some(name) => {
-					if n == MAX_PARAMS {
-						debug_assert!(false, "'{path}' has more than {MAX_PARAMS} parameters");
-						return None;
-					}
-					params[n] = Some((name, g));
-					n += 1;
-				},
+				Some(name) => bound(name, g)?,
 				None if p != g => return None,
 				None => {},
 			},
@@ -221,6 +244,7 @@ fn bind<'a>(
 /// notice until a resource quietly stopped being reachable:
 ///
 /// - a path with more than [`MAX_PARAMS`] parameters (some would be dropped);
+/// - a `{name*}` that isn't the last segment (nothing after one is reached);
 /// - two rows with the same path (the second is dead);
 /// - a row shadowed by an earlier one — every row must match *itself*, with
 ///   its parameters filled with a stand-in, and get back its own kind.
@@ -240,6 +264,14 @@ pub fn table_ok<K: Copy + PartialEq + std::fmt::Debug>(
 		if params > MAX_PARAMS {
 			return Err(format!(
 				"'{}' has {params} parameters, max is {MAX_PARAMS}",
+				row.path
+			));
+		}
+		// A `{name*}` takes the rest of the string, so anything the table
+		// writes after one is a segment `bind` will never reach.
+		if row.path.split('/').rev().skip(1).any(rest) {
+			return Err(format!(
+				"'{}' has a rest parameter that isn't last",
 				row.path
 			));
 		}
@@ -514,6 +546,17 @@ mod tests {
 		}
 	}
 
+	crate::resources! {
+		/// lanli's shape, as a stand-in: a name whose parameter is a whole
+		/// filesystem path.
+		pub enum Rest {
+			/// Every facet.
+			Facets = "facets" (Read),
+			/// One, by the path it stands for — slashes and all.
+			Facet = "facets/{path*}" (Read),
+		}
+	}
+
 	#[test]
 	fn a_literal_path_matches_itself_and_nothing_else() {
 		assert_eq!(Test::find("things").unwrap().kind, Test::Things);
@@ -588,6 +631,31 @@ mod tests {
 		];
 		let err = table_ok(SHADOWED).unwrap_err();
 		assert!(err.contains("shadowed"), "{err}");
+	}
+
+	#[test]
+	fn a_rest_parameter_takes_the_slashes_too() {
+		// lanli's shape: `facets/<a filesystem path>`. Proving the table can
+		// hold a second service's need is how it stays a table and not
+		// chunk's router with a table's name on it.
+		let hit = Rest::find("facets/notes/2026/trip.md").unwrap();
+		assert_eq!(hit.kind, Rest::Facet);
+		assert_eq!(hit.param("path"), Some("notes/2026/trip.md"));
+		assert_eq!(Rest::find("facets/one").unwrap().param("path"), Some("one"));
+		// …and the bare name is still its own row, not an empty rest.
+		assert_eq!(Rest::find("facets").unwrap().kind, Rest::Facets);
+		assert!(Rest::find("facets/").is_none(), "an empty rest is no path");
+	}
+
+	#[test]
+	fn table_ok_catches_a_rest_that_isnt_last() {
+		static AFTER: &[(u8, Row)] = &[(0, Row {
+			name: "Bad",
+			path: "facets/{path*}/value",
+			mode: Mode::Read,
+			about: "",
+		})];
+		assert!(table_ok(AFTER).unwrap_err().contains("isn't last"));
 	}
 
 	#[test]

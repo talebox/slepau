@@ -70,6 +70,32 @@ Service `socket.rs` should only contain resource dispatch — the loop, reply
 bookkeeping, ping and broadcast filtering come from `common`. chunk speaks
 brotli-binary replies (`SocketOpts.brotli`), everyone else plain text.
 
+**A service's surface is a table**, not a hand-rolled router
+(`common/src/resource.rs`). One `common::resources!` block declares an enum
+and its table together, one row per resource:
+
+```rust
+Value = "chunks/{id}/value" (ReadWrite),   // `{id?}` may be left off,
+ValueDiff = "chunks/{id}/value/diff" (Push),  // `{path*}` takes the rest
+```
+
+`Chunk::find(&m.resource)` binds the `{…}` segments; `hit.parse("id", |v| …)`
+takes the caller's own refusal, because those sentences go over the wire.
+Dispatch then matches on the **variant**, so a row with no arm is a compile
+error. `Mode` says what the resource is: `Read`, `Write`, `ReadWrite`, `Ask`
+(a value in and a value back), `Push` (a name the node only broadcasts under)
+and `Refused` (the catch-all that ends a family, so the refusal can say why).
+
+The same table writes the browser's copy — `web/common/stores/resources/
+<service>.ts`, committed, rewritten and checked by the table's own test
+(`socket::table::the_browsers_copy_is_fresh`). Adding a resource is one row;
+renaming one has to get past `every_name_a_client_sends_still_resolves`, the
+generated file's diff, and that service's `.test.js`.
+
+**chunk is across; the others are not yet.** kurji, lanli, samn, tavla and
+zarci still split and `pop_front`. Their bodies stay where they are when they
+move — this replaces the walk over a split string, nothing else.
+
 ## Shell & island navigation
 
 The shell (`web/apps/talebox/shell.js`) is one Svelte root for the chrome,

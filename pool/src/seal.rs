@@ -211,14 +211,27 @@ impl FamilyKey {
 		}
 	}
 
-	/// The nonce is `keyed-blake3(family_key, plaintext)` truncated to
-	/// XChaCha20's 24 bytes. Deriving it from the plaintext makes the whole
-	/// seal deterministic, which is the only reason dedup works at all; and
+	/// `keyed-blake3(family_key, plaintext)` — the seal's one derivation
+	/// from the plaintext, and the only thing about a plaintext this key
+	/// ever computes before compressing it.
+	///
+	/// [`FamilyKey::nonce`] truncates it; the seal lane's
+	/// plain-hash → address cache uses it whole (docs/ram.md, S3). One
+	/// function, because a cache keyed on a *second* hash of the same
+	/// bytes would be a second opinion about what "the same plaintext"
+	/// means.
+	pub(crate) fn plain_key(&self, plain: &[u8]) -> [u8; 32] {
+		*blake3::keyed_hash(&self.0, plain).as_bytes()
+	}
+
+	/// The nonce is [`FamilyKey::plain_key`] truncated to XChaCha20's 24
+	/// bytes. Deriving it from the plaintext makes the whole seal
+	/// deterministic, which is the only reason dedup works at all; and
 	/// keying it on the family key means a non-keyholder can't confirm a
 	/// guessed plaintext by re-deriving the address.
 	fn nonce(&self, plain: &[u8]) -> [u8; 24] {
 		let mut nonce = [0u8; 24];
-		nonce.copy_from_slice(&blake3::keyed_hash(&self.0, plain).as_bytes()[..24]);
+		nonce.copy_from_slice(&self.plain_key(plain)[..24]);
 		nonce
 	}
 

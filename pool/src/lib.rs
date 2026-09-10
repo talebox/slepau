@@ -53,6 +53,10 @@
 //! - **[`Budget`]** caps how much *new* work one call does and paces the
 //!   seal loop. Exhausting it returns [`PoolError::BudgetExhausted`] with
 //!   the stats so far — a pause, not a failure; call again to continue.
+//! - **The crypto is asked for last.** A chunk this process has sealed
+//!   before is at an address it can name without compressing anything
+//!   ([`SealCache`]), so a re-seal of a barely-changed dataset costs a CDC
+//!   scan and one keyed hash per chunk instead of zstd+AEAD over all of it.
 //!
 //! ## The way out
 //!
@@ -83,7 +87,7 @@ use std::{
 	path::{Path, PathBuf},
 	sync::{
 		Arc, OnceLock, RwLock, RwLockReadGuard,
-		atomic::{AtomicBool, Ordering},
+		atomic::{AtomicBool, AtomicU64, Ordering},
 	},
 	thread,
 	time::{Duration, SystemTime, UNIX_EPOCH},
@@ -497,12 +501,51 @@ pub struct SealStats {
 	pub started_secs: u64,
 }
 
+/// How many plaintext chunks [`SealCache`] remembers before it forgets
+/// all of them. At 64 B a row that is ~70 MB in the worst case and a
+/// corpus of 64 GB to get there — a family pool reaches a few thousand.
+/// Clearing wholesale rather than evicting the oldest is deliberate: an
+/// LRU here is bookkeeping on the hot path to defend a bound nobody has
+/// ever approached, and a cleared cache costs one seal's crypto to
+/// re-warm.
+const SEAL_CACHE_MAX: usize = 1_000_000;
+
+/// **Ask before encrypting** (docs/ram.md, S3): the addresses this
+/// process has already seen the sealer produce, by plaintext.
+///
+/// `snapshot_chunks` used to run zstd+AEAD over every chunk *before*
+/// asking the store whether it already had the blob — 12 s of CPU to
+/// write 0 bytes on a re-seal that changed one record. The crypto makes
+/// the shortcut sound rather than clever: the nonce is
+/// `keyed-blake3(family_key, plaintext)` ([`FamilyKey::plain_key`]), so
+/// the ciphertext, and therefore the address, is a pure function of
+/// (key, plaintext, zstd version). A plaintext this process has sealed
+/// before lands on the same address it landed on before.
+///
+/// **In-process only, never persisted.** A restart re-warms on the first
+/// seal, which is also what makes a zstd bump harmless: a version that
+/// re-cuts the compressed stream cannot survive a restart into a lie
+/// about an address it no longer produces.
+#[derive(Default)]
+struct SealCache {
+	/// Which family key the rows below were sealed under. A pool that
+	/// takes its household's key ([`Pool::take_family_key`]) is a
+	/// different world with different addresses, and these rows go.
+	key_id: [u8; 32],
+	seen: std::collections::HashMap<[u8; 32], Address>,
+}
+
 /// The pool: a store, the family key that seals into it, and the node key
 /// that signs its heads.
 pub struct Pool {
 	root: PathBuf,
 	store: Store,
 	heads: Heads,
+	/// The plaintext → address shortcut, and the count of chunks that
+	/// missed it. See [`SealCache`]; the count is what
+	/// `a_re_seal_only_encrypts_what_changed` reads.
+	seal_cache: RwLock<SealCache>,
+	chunks_encrypted: AtomicU64,
 	/// The key everything is sealed under. Behind a lock because it changes
 	/// exactly once in a pool's life: a joiner boots on a key it minted and
 	/// takes the household's off the wire ([`Pool::take_family_key`]). A
@@ -622,6 +665,11 @@ impl Pool {
 			root,
 			store,
 			heads,
+			seal_cache: RwLock::new(SealCache {
+				key_id: family.id(),
+				..Default::default()
+			}),
+			chunks_encrypted: AtomicU64::new(0),
 			family: RwLock::new(family),
 			family_path,
 			retired: RwLock::new(retired),
@@ -744,6 +792,85 @@ impl Pool {
 		}
 	}
 
+	/// How many chunks this pool has actually compressed and encrypted
+	/// since it opened — what [`SealCache`] exists to keep near zero on a
+	/// re-seal. Manifests aren't counted: they are one blob per snapshot
+	/// and they always pay.
+	pub fn chunks_encrypted(&self) -> u64 { self.chunks_encrypted.load(Ordering::Relaxed) }
+
+	/// **The address this chunk is already at, if this process knows it**
+	/// (docs/ram.md, S3) — and the blob's clock touched on the way past,
+	/// which is the only other thing the full path would have done.
+	///
+	/// `None` is "seal it properly", and it covers three cases that must
+	/// not be told apart by a caller: a plaintext never seen, a family key
+	/// that has moved since the row was written, and — the one worth
+	/// spelling out — a remembered address whose blob **gc already swept**.
+	/// [`Store::freshen`] answering `Ok(false)` is that last one: a cache
+	/// hit whose bytes are gone is not a hit, and treating it as one would
+	/// put an address in a manifest with nothing behind it.
+	///
+	/// Release datasets never come here at all: they seal under a
+	/// dataset-derived key ([`Pool::seal_for`]), so the family key this
+	/// cache is keyed by says nothing about their addresses.
+	fn cached_address(&self, dataset: &str, plain: &[u8]) -> PoolResult<Option<Address>> {
+		if crate::release::is_channel_dataset(dataset) {
+			return Ok(None);
+		}
+		let key = self.family().plain_key(plain);
+		let Some(address) = self
+			.seal_cache
+			.read()
+			.unwrap_or_else(|e| e.into_inner())
+			.seen
+			.get(&key)
+			.copied()
+		else {
+			return Ok(None);
+		};
+		if self.store.freshen(&address)? {
+			return Ok(Some(address));
+		}
+		// Swept out from under us. Forget the row rather than asking the
+		// filesystem about it again on every chunk of every future seal.
+		self
+			.seal_cache
+			.write()
+			.unwrap_or_else(|e| e.into_inner())
+			.seen
+			.remove(&key);
+		Ok(None)
+	}
+
+	/// Remembers what a plaintext sealed to, so the next seal can skip the
+	/// crypto. Cheap enough to do on every miss; see [`SEAL_CACHE_MAX`]
+	/// for what happens when it fills.
+	fn remember_address(&self, dataset: &str, plain: &[u8], address: Address) {
+		if crate::release::is_channel_dataset(dataset) {
+			return;
+		}
+		let key_id = self.family_key_id();
+		let key = self.family().plain_key(plain);
+		let mut cache = self.seal_cache.write().unwrap_or_else(|e| e.into_inner());
+		if cache.key_id != key_id {
+			cache.seen.clear();
+			cache.key_id = key_id;
+		}
+		if cache.seen.len() >= SEAL_CACHE_MAX {
+			cache.seen.clear();
+		}
+		cache.seen.insert(key, address);
+	}
+
+	/// Drops every remembered address — what a family-key change owes,
+	/// since the rows predict ciphertext under a key this pool no longer
+	/// seals with.
+	fn forget_addresses(&self, key_id: [u8; 32]) {
+		let mut cache = self.seal_cache.write().unwrap_or_else(|e| e.into_inner());
+		cache.seen.clear();
+		cache.key_id = key_id;
+	}
+
 	fn unseal_for(&self, dataset: &str, sealed: &[u8]) -> PoolResult<Vec<u8>> {
 		if crate::release::is_channel_dataset(dataset) {
 			crate::release::release_sealer(dataset).unseal(sealed)
@@ -836,6 +963,10 @@ impl Pool {
 		}
 		seal::write_key(&retired_path, family.bytes())?;
 		seal::write_key(&self.family_path, key.bytes())?;
+		// Everything the seal cache remembers was an address under the key
+		// being replaced (docs/ram.md, S3) — a different world, and one a
+		// stale row would predict wrong addresses in.
+		self.forget_addresses(key.id());
 		let minted = std::mem::replace(&mut *family, key);
 		let mut retired = self.retired.write().unwrap_or_else(|e| e.into_inner());
 		if !retired.contains(&minted) {
@@ -991,21 +1122,35 @@ impl Pool {
 			let chunk = chunk?;
 			let plain = chunk.as_ref();
 			stats.plain_bytes += plain.len() as u64;
-			let sealed = self.seal_for(dataset, plain)?;
-			let address = Address::of(&sealed);
 			stats.chunks += 1;
-			let fresh = !self.store.has(&address);
-			// Every chunk goes through `put`: a miss writes it, a dedup hit
-			// touches its clock, so gc's "young blob" gate keeps a blob this
-			// snapshot just re-referenced.
-			self.store.put(&sealed)?;
-			if fresh {
-				stats.new_chunks += 1;
-				stats.sealed_bytes += sealed.len() as u64;
-				if let Some(pace) = budget.pace {
-					thread::sleep(pace);
-				}
-			}
+			// **Ask before encrypting** (docs/ram.md, S3). A chunk this
+			// process has sealed before is at an address it can name without
+			// compressing anything, and `cached_address` has already touched
+			// the blob's clock — which is the whole of what `put` would have
+			// done on its dedup path. It is a dedup hit, not a new chunk, so
+			// nothing here moves `new_chunks`, `sealed_bytes` or the budget.
+			let address = match self.cached_address(dataset, plain)? {
+				Some(address) => address,
+				None => {
+					let sealed = self.seal_for(dataset, plain)?;
+					self.chunks_encrypted.fetch_add(1, Ordering::Relaxed);
+					let address = Address::of(&sealed);
+					let fresh = !self.store.has(&address);
+					// Every chunk goes through `put`: a miss writes it, a dedup
+					// hit touches its clock, so gc's "young blob" gate keeps a
+					// blob this snapshot just re-referenced.
+					self.store.put(&sealed)?;
+					if fresh {
+						stats.new_chunks += 1;
+						stats.sealed_bytes += sealed.len() as u64;
+						if let Some(pace) = budget.pace {
+							thread::sleep(pace);
+						}
+					}
+					self.remember_address(dataset, plain, address);
+					address
+				},
+			};
 			addresses.push(address);
 			// Only a pause if there is anything left to pause for: a budget that
 			// runs out on the very last chunk has done the whole job

@@ -1252,6 +1252,136 @@ fn a_streamed_snapshot_is_the_buffered_one() {
 	assert_eq!(pool.restore_head(&empty).unwrap(), b"");
 }
 
+/// **Ask before encrypting** (docs/ram.md, S3). A seal used to run
+/// zstd+AEAD over every chunk before the store was asked whether it
+/// already held the blob — 12 s of CPU to write 0 bytes on a re-seal
+/// that changed nothing. What this pins is that skipping the crypto
+/// changes nothing else: the same manifest address, the same
+/// [`SealStats`], the same blobs on disk.
+#[test]
+fn a_re_seal_only_encrypts_what_changed() {
+	let (pool, dir) = pool("seal_cache");
+	let data = dbish(20_000, 71);
+	let (first, first_stats) = pool.snapshot("a", &data, &Budget::unlimited()).unwrap();
+	assert!(
+		first_stats.chunks > 1,
+		"the fixture must span several chunks"
+	);
+	assert_eq!(
+		pool.chunks_encrypted(),
+		first_stats.chunks as u64,
+		"a cold pool pays for every chunk"
+	);
+
+	// The same bytes again: every chunk is a hit, and the crypto path does
+	// not run once — while the stats and the head say exactly what they
+	// said when it did.
+	let cold = pool.chunks_encrypted();
+	let (again, stats) = pool.snapshot("b", &data, &Budget::unlimited()).unwrap();
+	assert_eq!(
+		pool.chunks_encrypted(),
+		cold,
+		"not one chunk was compressed or encrypted twice"
+	);
+	assert_eq!(stats.chunks, first_stats.chunks);
+	assert_eq!(stats.new_chunks, 0, "a cache hit is a dedup hit");
+	assert_eq!(stats.sealed_bytes, 0);
+	assert_eq!(stats.plain_bytes, data.len() as u64);
+	assert_eq!(
+		again.head.manifest, first.head.manifest,
+		"the same plaintext is the same manifest address"
+	);
+
+	// …and it is the *uncached* path's address too. A second handle on the
+	// same pool and the same keys has an empty cache, so this seals the
+	// long way round — which is what a box that restarted does.
+	let cold_handle = Pool::open_at(
+		dir.join("pool"),
+		&dir.join("keys/family.k"),
+		&dir.join("keys/node.k"),
+	)
+	.unwrap();
+	let (uncached, stats) = cold_handle
+		.snapshot("c", &data, &Budget::unlimited())
+		.unwrap();
+	assert_eq!(
+		uncached.head.manifest, first.head.manifest,
+		"the cache predicts what the crypto produces, it doesn't decide it"
+	);
+	assert_eq!(stats.new_chunks, 0);
+	assert_eq!(cold_handle.chunks_encrypted(), stats.chunks as u64);
+
+	// An appended tail: content-defined chunking re-cuts the end only, so
+	// exactly the chunks that are new pay, and nothing before them does.
+	let mut grown = data.clone();
+	grown.extend_from_slice(&dbish(400, 72));
+	let before = pool.chunks_encrypted();
+	let (_, stats) = pool.snapshot("a", &grown, &Budget::unlimited()).unwrap();
+	assert!(stats.new_chunks > 0, "the tail really is new");
+	assert_eq!(
+		pool.chunks_encrypted() - before,
+		stats.new_chunks as u64,
+		"only the new chunks paid for zstd+AEAD"
+	);
+
+	// **A hit whose blob gc already took is not a hit.** `freshen` says
+	// the bytes are gone and the seal falls through and writes them again,
+	// because an address in a manifest with nothing behind it is a head
+	// that can never be restored.
+	let victim = pool.manifest_of(&first).unwrap().chunks[1];
+	fs::remove_file(pool.store().path_of(&victim)).unwrap();
+	let (_, stats) = pool.snapshot("d", &data, &Budget::unlimited()).unwrap();
+	assert_eq!(stats.new_chunks, 1, "the swept blob was written again");
+	assert!(pool.store().has(&victim));
+	assert_eq!(pool.restore("d").unwrap(), data);
+}
+
+/// A family key arriving over the wire is a different world of addresses,
+/// and the S3 cache must not carry the old one into it.
+///
+/// It can't, structurally: the cache is keyed on
+/// `keyed-blake3(family_key, plaintext)`, so a lookup under the new key
+/// simply doesn't find rows written under the old one — the wholesale
+/// clear in `take_family_key` is hygiene on top of that. What is asserted
+/// here is the fact a keeper would notice either way: the same bytes seal
+/// afresh, to new addresses, under the key their family actually holds.
+#[test]
+fn a_key_swap_is_a_new_world_of_addresses() {
+	let dir = tmp("seal_cache_swap");
+	let open = |name: &str| {
+		Pool::open_at(
+			dir.join(name),
+			&dir.join(format!("{name}.family.k")),
+			&dir.join(format!("{name}.node.k")),
+		)
+		.unwrap()
+	};
+	let (north, south) = (open("north"), open("south"));
+	let data = dbish(2_000, 5);
+	let (before, _) = south.snapshot("a", &data, &Budget::unlimited()).unwrap();
+	let warm = south.chunks_encrypted();
+
+	let aad = b"north -> south @ 2";
+	let sealed = north.family_key_for(&south.node_public(), aad).unwrap();
+	south.take_family_key(&sealed, aad).unwrap();
+
+	let (after, stats) = south.snapshot("a", &data, &Budget::unlimited()).unwrap();
+	assert_ne!(
+		after.head.manifest, before.head.manifest,
+		"a new key seals the same bytes to new addresses"
+	);
+	assert_eq!(
+		south.chunks_encrypted() - warm,
+		stats.chunks as u64,
+		"every chunk was sealed afresh, not answered from the old key's rows"
+	);
+	assert_eq!(
+		stats.new_chunks, stats.chunks,
+		"and every one is a new blob"
+	);
+	assert_eq!(south.restore("a").unwrap(), data);
+}
+
 /// …and streaming restore is the buffered restore: same checks, one chunk
 /// in memory at a time, and a missing chunk still refuses by name.
 #[test]

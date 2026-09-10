@@ -33,6 +33,7 @@ use common::{
 	knobs,
 	utils::{LockedAtomic, get_secs},
 };
+use lazy_static::lazy_static;
 use log::warn;
 use serde_json::{Value, json};
 use smuni::{
@@ -269,6 +270,22 @@ fn why(err: &reqwest::Error) -> String {
 /// all would write one refusal per file in the corpus for a fault that
 /// has nothing to do with any of them.
 ///
+/// **Above the table: an input that keeps failing on its own.** A 5xx
+/// aborts the pass and caches nothing, which is the right answer to a
+/// door having a bad minute and the wrong one to the single file that
+/// breaks it every single time — the queues are deterministic, so that
+/// file leads again next sweep, and the stall survives the table (R3).
+/// So the give-ups are counted ([`stumbled`]): an input given up on
+/// [`STUMBLES_MAX`] times inside [`STUMBLE_TTL_SECS`] earns a named
+/// [`kept_failing`] refusal and the queue moves on, whatever the status
+/// said. The *shape* of the failures does the telling for free — a
+/// poisoned input leads its queue and fails on every attempt, while a
+/// door that is genuinely down aborts on its first candidate every pass,
+/// so nothing behind it ever gets a second try to count. And only what
+/// the door **answered** counts: a refused connection is no word about
+/// any input, and a box with its model unplugged must not slowly mark
+/// its whole corpus.
+///
 /// **Nothing here is ever final.** A refusal cools off for
 /// [`judgment::REFUSAL_TTL_SECS`] and is asked again, because the model
 /// behind these URLs is a knob: a household that swaps in something with
@@ -312,6 +329,75 @@ fn spend_of(status: reqwest::StatusCode) -> Spend {
 fn wont_take(who: &str, status: reqwest::StatusCode) -> String {
 	format!("{who} wouldn't take this one ({status})")
 }
+
+/// …and the one an input earns by stumbling [`STUMBLES_MAX`] times on
+/// its own. Same shape, different verb: nobody ever said this one was
+/// wrong, it just never worked.
+fn kept_failing(who: &str, status: reqwest::StatusCode) -> String {
+	format!("{who} kept failing on this one ({status})")
+}
+
+/// How many times an input may be given up on, on its own, before the
+/// queue stops waiting for it.
+///
+/// **Three.** One is a door restarting mid-answer. Two is that and a
+/// deploy. Three tries that all ended the same way, inside
+/// [`STUMBLE_TTL_SECS`], is a pattern — and by then the head of the
+/// queue has cost three whole passes, which is the rest of the corpus's
+/// turn spent on one file.
+const STUMBLES_MAX: u32 = 3;
+
+/// How long one stumble is held against an input.
+///
+/// **A day.** Three failures in an afternoon is an input a door will
+/// never take; three failures spread over a month is a door that had
+/// three bad days, and holding the first against the third would cool
+/// off a perfectly good file. Long enough that the judgments' own
+/// patience — doubling to [`ROOM_MAX_SECS`] — still fits three tries
+/// inside it.
+const STUMBLE_TTL_SECS: u64 = 24 * 3600;
+
+lazy_static! {
+	/// Inputs given up on lately: cache key → how many times, and when
+	/// the last one was. Small by construction — an entry leaves the moment its
+	/// input answers or earns its refusal, so only what is part-way up the
+	/// ladder is ever in here.
+	///
+	/// Runtime state, not a savefile row: the judgment cache is the box's
+	/// record of *verdicts on content*, and a stumble is no verdict — a row
+	/// there would show a person a refusal nobody has decided yet. Nothing
+	/// is lost to a restart that matters, because the refusal this earns
+	/// **is** cached: what a reboot forgets is a partial count, and the
+	/// sweep re-earns it within three sweeps of coming back up.
+	static ref STUMBLES: std::sync::Mutex<std::collections::HashMap<String, (u32, u64)>> =
+		Default::default();
+}
+
+/// One more give-up on this input, and **true** once it has stumbled
+/// [`STUMBLES_MAX`] times inside [`STUMBLE_TTL_SECS`] — the caller
+/// refuses it by name ([`kept_failing`]) and carries on down the queue.
+///
+/// The count clears as it says so: the cooling refusal is what holds the
+/// question back from here, and when that expires the input starts over
+/// with a clean slate. Nothing is refused for good by this rule.
+fn stumbled(key: &str, now: u64) -> bool {
+	let mut ledger = STUMBLES.lock().unwrap();
+	// Whatever nobody has failed on in a day was a different bad day
+	ledger.retain(|_, (_, when)| now.saturating_sub(*when) < STUMBLE_TTL_SECS);
+	let entry = ledger.entry(key.to_string()).or_insert((0, now));
+	entry.0 += 1;
+	entry.1 = now;
+	if entry.0 < STUMBLES_MAX {
+		return false;
+	}
+	ledger.remove(key);
+	true
+}
+
+/// The door handed back an answer for this input: whatever it owed, it
+/// doesn't any more. Two bad passes with a good one between them are two
+/// bad moments, not a file the box can't read.
+fn steadied(key: &str) { STUMBLES.lock().unwrap().remove(key); }
 
 /// The most one model reply may weigh. A judgment is a paragraph and a
 /// handful of parts; a transcript of a minute of speech is a few hundred
@@ -973,6 +1059,17 @@ async fn judge_pass(
 									continue;
 								},
 								Spend::Read | Spend::Unwell => {
+									// The same stall wearing a 5xx: a pile the box is unwell
+									// about *every* time leads this queue forever, and the
+									// patience doubling to four hours only makes the wait
+									// longer ([`Spend`], above the table).
+									if stumbled(&c.key, now) {
+										warn!(
+											"{url}: {status} — that pile has failed {STUMBLES_MAX} times now; it cools off and the next one is asked."
+										);
+										refuse_group(&c, &kept_failing("the big model", status), now, stats);
+										continue;
+									}
 									let room = give_room(db, get_secs());
 									warn!("{url}: {status} — the judgments wait {room}s.");
 									upstream_down = true;
@@ -995,6 +1092,7 @@ async fn judge_pass(
 						None => None,
 						Some(reply) => {
 							room_taken(db);
+							steadied(&c.key);
 							let content = answer_text(&reply);
 							let tokens = reply["usage"]["total_tokens"].as_u64().unwrap_or(0);
 							let judged = content
@@ -1500,14 +1598,23 @@ async fn look_pass(
 				// and — the queue being deterministic — migrates to the front
 				// of it, blocking every look behind it, every pass, for as
 				// long as the box runs (R2).
-				if let ChatErr::Status(_, status) = err
-					&& matches!(spend_of(status), Spend::Refuse)
-				{
-					warn!(
-						"The household model wouldn't look at this one ({status}); the next one still gets its turn."
-					);
-					refuse(&wont_take("the household model", status), stats);
-					continue;
+				if let ChatErr::Status(_, status) = err {
+					if matches!(spend_of(status), Spend::Refuse) {
+						warn!(
+							"The household model wouldn't look at this one ({status}); the next one still gets its turn."
+						);
+						refuse(&wont_take("the household model", status), stats);
+						continue;
+					}
+					// The same stall wearing a 5xx: a picture the model is unwell
+					// about every single time leads the queue forever ([`Spend`]).
+					if stumbled(&key, now) {
+						warn!(
+							"The household model has said {status} to this one {STUMBLES_MAX} times now; it cools off and the next one gets its turn."
+						);
+						refuse(&kept_failing("the household model", status), stats);
+						continue;
+					}
 				}
 				warn!(
 					"Couldn't reach the household model ({}); the rest waits.",
@@ -1517,6 +1624,7 @@ async fn look_pass(
 			},
 			Ok(reply) => {
 				dial.answered();
+				steadied(&key);
 				reply
 			},
 		};
@@ -1714,11 +1822,24 @@ async fn hear_pass(
 				refuse(&wont_take("the transcriber", status), stats);
 				continue;
 			}
+			// …and the other half of R3: a door that is unwell about this
+			// one minute of sound *every* time is the same stall wearing a
+			// 5xx ([`Spend`], above the table).
+			if stumbled(&key, now) {
+				warn!(
+					"The transcriber has said {status} to {b3} {STUMBLES_MAX} times now; it cools off and the next one gets its turn."
+				);
+				refuse(&kept_failing("the transcriber", status), stats);
+				continue;
+			}
 			warn!("The transcriber said {status} to {b3}; the rest waits.");
 			break; // what landed already still lands, below
 		}
 		let text = match body_within(res, REPLY_BYTES_MAX).await {
-			Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+			Ok(bytes) => {
+				steadied(&key);
+				String::from_utf8_lossy(&bytes).into_owned()
+			},
 			Err(BodyErr::TooBig) => {
 				// Words, not a stream: a minute of speech that arrives as
 				// megabytes is a door misbehaving, and it is about *this*
@@ -2213,6 +2334,30 @@ mod tests {
 		assert_eq!(db.read().unwrap().patience.big_backoff_secs, ROOM_MAX_SECS);
 		room_taken(&db);
 		assert_eq!(db.read().unwrap().patience, crate::db::Patience::default());
+	}
+
+	/// The count above the spend table is about *this input*, and only
+	/// while it keeps failing. Two bad passes with a good answer between
+	/// them are two bad moments, so the third failure is still owed the
+	/// benefit of the doubt — and a day later, so is the first.
+	#[test]
+	fn a_stumble_with_an_answer_after_it_is_forgotten() {
+		let key = "a key no pass in this file ever writes";
+		assert!(!stumbled(key, 100), "one is a door restarting mid-answer");
+		assert!(!stumbled(key, 200), "two is that and a deploy");
+		steadied(key);
+		assert!(!stumbled(key, 300), "the answer put it back to the first");
+		assert!(!stumbled(key, 400));
+		assert!(stumbled(key, 500), "three the same way is a pattern");
+		assert!(
+			!stumbled(key, 600),
+			"and the count starts over: nothing is refused for good by this rule"
+		);
+		assert!(!stumbled(key, 700), "two of the new round");
+		assert!(
+			!stumbled(key, 700 + STUMBLE_TTL_SECS),
+			"a day later is a different bad day: the two before it are forgotten"
+		);
 	}
 
 	/// Every name the pass asks the box for is a name the box's table has.
@@ -2977,6 +3122,66 @@ mod tests {
 			assert_eq!(db.judgments_len(), 0, "an unwell door teaches nothing");
 			assert!(db.judged().is_empty());
 			assert!(db.patience.big_until > 0, "room owed, doubling");
+		}
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// **R1's own 5xx half** — one policy, so the rule above the table
+	/// holds at the big model's door too. A pile the box is unwell about
+	/// *every single time* is not the box having a bad minute, and the
+	/// queue hands back the biggest pile first, so it is exactly the one
+	/// that poisons every judgment behind it. After [`STUMBLES_MAX`] tries
+	/// it cools off by name and the pile behind it is finally asked.
+	#[tokio::test]
+	async fn a_pile_that_fails_every_time_cools_off_and_the_next_one_is_judged() {
+		let up = Arc::new(Upstream {
+			chat_reply: RwLock::new(GOOD.into()),
+			chat_statuses: RwLock::new([500, 500, 500].into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("judge_500_stall");
+		let mut env = env_at(&base, &dir);
+		env.chat = None;
+		// Six files against two: the stubborn one sorts first and 500s
+		let db = db_with(vec![("hosts/a/stubborn", 6), ("hosts/a/quiet", 2)]);
+		let client = reqwest::Client::new();
+
+		for pass in 1..=2 {
+			let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+			assert_eq!(
+				(p.judge_calls, p.judge_refusals),
+				(1, 0),
+				"pass {pass}: one try, then the queue waits: {p:?}"
+			);
+			assert_eq!(
+				db.read().unwrap().judgments_len(),
+				0,
+				"below the count, an unwell door still teaches nothing"
+			);
+			// The room the box asked for is the sweep's to wait out; a test
+			// that slept it would be a test of `give_room`.
+			db.write().unwrap().patience.big_until = 0;
+		}
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(
+			(p.judge_calls, p.judge_refusals),
+			(2, 1),
+			"the third try cools the pile off and the next one is asked: {p:?}"
+		);
+		{
+			let db = db.read().unwrap();
+			let then = &db.judged()["hosts/a/stubborn"];
+			assert_eq!(
+				db.judgment(&then.key).unwrap().refused(),
+				Some("the big model kept failing on this one (500 Internal Server Error)"),
+				"named, and a person can read which status it kept saying"
+			);
+			assert!(
+				judgment_of_group(&db, "hosts/a/quiet").is_some(),
+				"the pile behind it was judged in the very same pass"
+			);
 		}
 		std::fs::remove_dir_all(&dir).ok();
 	}
@@ -3998,11 +4203,11 @@ mod tests {
 
 	/// A transcriber that is unwell says so about itself, not about the
 	/// sound: nothing is refused and the whole queue waits for the next
-	/// sweep. (The stall the plan named under R3 — a file the transcriber
-	/// answers **500** to, forever — is not closed by this: the queue is
-	/// deterministic, so the same file leads it again next sweep. Only a
-	/// 4xx is the door saying *this input* is wrong, and only that can be
-	/// cached as a verdict on the content.)
+	/// sweep. That is the right answer to the *first* 5xx — a door having a
+	/// bad minute must not leave a verdict on every file in the corpus.
+	/// What happens when the same minute of sound fails every time is the
+	/// rule above the table ([`Spend`], [`stumbled`]), and it is the test
+	/// below.
 	#[tokio::test]
 	async fn a_transcriber_that_is_unwell_refuses_nothing_and_the_queue_waits() {
 		let up = Arc::new(Upstream {
@@ -4037,6 +4242,84 @@ mod tests {
 			0,
 			"an unwell door teaches nothing about the sound"
 		);
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// **R3, the half the status table can't close.** One pass at a time, a
+	/// minute of sound the transcriber is *unwell* about looks exactly like
+	/// a transcriber having a bad minute — and the hear queue is
+	/// deterministic, so that same file leads it again next sweep, and the
+	/// one behind it is never heard at all. What tells them apart is how
+	/// the failures arrive: this one fails on every single attempt. After
+	/// [`STUMBLES_MAX`] of them it cools off by name and the listen carries
+	/// on.
+	#[tokio::test]
+	async fn a_sound_that_fails_every_time_cools_off_and_the_listen_carries_on() {
+		let up = Arc::new(Upstream {
+			hear_reply: RwLock::new(r#"{"text":"The minutes of the meeting."}"#.into()),
+			hear_statuses: RwLock::new([500, 500, 500].into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("hear_500_stall");
+		let mut env = env_at(&base, &dir);
+		env.upstream = None;
+		env.chat = None;
+		let (b_stuck, b_good) = ("88".repeat(32), "99".repeat(32));
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		facts.insert(b_stuck.clone(), fact("audio", "odd.wav", 1000));
+		facts.insert(b_good.clone(), fact("audio", "meeting.mp3", 1000));
+		db.replace_facts(facts);
+		let db = Arc::new(RwLock::new(db));
+		for b3 in [&b_stuck, &b_good] {
+			up.sounds
+				.write()
+				.unwrap()
+				.insert(b3.clone(), b"RIFF....WAVEfmt ".to_vec());
+		}
+		let client = reqwest::Client::new();
+		// The nudge names the head of the queue: the minute of sound the
+		// transcriber is unwell about is the one the rest waits behind
+		let first = Nudges {
+			b3s: vec![b_stuck.clone()],
+			..Default::default()
+		};
+
+		for pass in 1..=2 {
+			let (p, ..) = pass_once(&env, "t", &client, &db, &first).await;
+			assert_eq!(
+				(p.hear_calls, p.hear_refusals),
+				(1, 0),
+				"pass {pass}: one try, then the whole queue waits: {p:?}"
+			);
+			assert_eq!(
+				db.read().unwrap().judgments_len(),
+				0,
+				"below the count, an unwell door still teaches nothing"
+			);
+		}
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &first).await;
+		assert_eq!(
+			(p.hear_calls, p.hear_refusals),
+			(2, 1),
+			"the third try cools it off and the next sound is still sent: {p:?}"
+		);
+		{
+			let db = db.read().unwrap();
+			assert_eq!(
+				db.judgment(&hear::input_hash(&b_stuck)).unwrap().refused(),
+				Some("the transcriber kept failing on this one (500 Internal Server Error)"),
+				"named, and a person can read which status it kept saying"
+			);
+			assert_eq!(db.get(&b_stuck).unwrap().heard, "", "never made up");
+			assert_eq!(
+				db.get(&b_good).unwrap().heard,
+				"The minutes of the meeting.",
+				"the sound behind it is finally heard"
+			);
+		}
 		std::fs::remove_dir_all(&dir).ok();
 	}
 

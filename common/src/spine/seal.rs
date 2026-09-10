@@ -8,10 +8,12 @@
 //! reassembly.
 //!
 //! One heuristic, one trim rule derived from it, no independent timers:
-//! checkpoint when [`CHECKPOINT_OPS`] ops accumulated, or a day passed
-//! with at least one op — plus one free checkpoint on clean shutdown, so
-//! every clean restart is a fresh base. The trim (back to the
-//! second-newest checkpoint) lives in [`Spine::checkpoint_at`].
+//! checkpoint when [`CHECKPOINT_OPS`] ops accumulated — or a
+//! [`CHECKPOINT_ROW_SHARE`]th of the corpus, once that is the larger
+//! number — or a day passed with at least one op, plus one free
+//! checkpoint on clean shutdown, so every clean restart is a fresh base.
+//! The trim (back to the second-newest checkpoint) lives in
+//! [`Spine::checkpoint_at`].
 
 use std::{fmt, sync::Arc};
 
@@ -27,8 +29,22 @@ use crate::utils::SECS_IN_DAY;
 /// [`fold_pool_head`] refuses a number above this one by name
 /// ([`HeadError::FromTheFuture`]), before it folds a single field.
 pub const SPINE_SEAL_FORMAT: u32 = 1;
-/// Checkpoint when this many ops accumulated since the last one.
+/// Checkpoint when this many ops accumulated since the last one — the
+/// **floor**, for a corpus small enough that a quarter of it is fewer.
 pub const CHECKPOINT_OPS: u64 = 10_000;
+/// …scaled by the corpus above that floor: one op per this many rows
+/// (docs/ram.md, S4).
+///
+/// A fold costs the *whole* corpus — every op folded into `data` scatters
+/// across the id space, so nearly every CDC chunk re-cuts and the next
+/// seal re-encrypts and re-stores all of it. What triggers one therefore
+/// has to grow with the corpus, or a mass ingest into a big spine spends
+/// its life re-sealing: at 274k records a quarter is ~68k ops, four times
+/// fewer full re-seals than the flat 10k. A quarter and not the whole
+/// thing because the ops tail rides every head until the next fold, and a
+/// bounded fraction of the corpus is what keeps a boot's replay bounded
+/// too.
+pub const CHECKPOINT_ROW_SHARE: u64 = 4;
 /// …or when this long passed *and* at least one op landed.
 pub const CHECKPOINT_SECS: u64 = SECS_IN_DAY;
 
@@ -222,12 +238,24 @@ impl<S: Schema> Sealer<S> {
 		self.sealed = Some((self.newest().0, self.spine.oplog_end()));
 	}
 
-	/// The policy, verbatim from the doc: `ops_since_checkpoint > 10_000`
-	/// OR `24 h elapsed && at least 1 op`.
+	/// The policy: `ops_since_checkpoint > `[`Sealer::op_budget`] OR
+	/// `24 h elapsed && at least 1 op`.
 	pub fn checkpoint_due(&self, now: u64) -> bool {
 		let (seq, time) = self.newest();
 		let ops = self.spine.oplog_end().saturating_sub(seq);
-		ops > CHECKPOINT_OPS || (ops >= 1 && now >= time.saturating_add(CHECKPOINT_SECS))
+		ops > self.op_budget() || (ops >= 1 && now >= time.saturating_add(CHECKPOINT_SECS))
+	}
+
+	/// How many ops may pile up before folding them pays for itself:
+	/// [`CHECKPOINT_OPS`] on a small spine, a
+	/// [`CHECKPOINT_ROW_SHARE`]th of the corpus once that is more.
+	///
+	/// Read fresh every time rather than cached, because the number this
+	/// scales against is exactly what a mass ingest is changing while it
+	/// runs — and it is one `len()` per state table, which redb answers
+	/// off the table header.
+	fn op_budget(&self) -> u64 {
+		CHECKPOINT_OPS.max(self.spine.core_rows() / CHECKPOINT_ROW_SHARE)
 	}
 
 	/// Cuts a checkpoint now: re-export Data, serialize once, record the
@@ -334,6 +362,16 @@ mod tests {
 		assert_eq!(seqs.len(), 1);
 	}
 
+	/// `n` ops in one commit — a burst, without `n` transactions.
+	fn burst(n: u64) -> Vec<ToyOp> {
+		(0..n)
+			.map(|id| ToyOp::Put {
+				id,
+				text: String::new(),
+			})
+			.collect()
+	}
+
 	fn seqs(spine: &Spine<Toy>) -> Vec<u64> {
 		spine
 			.oplog_since(0, usize::MAX)
@@ -399,13 +437,12 @@ mod tests {
 		assert!(sealer.checkpoint_due(day_one + CHECKPOINT_SECS));
 
 		// A burst: due immediately once past the op budget
-		let ops: Vec<ToyOp> = (0..CHECKPOINT_OPS)
-			.map(|id| ToyOp::Put {
-				id,
-				text: String::new(),
-			})
-			.collect();
-		spine.commit(ToyRows::default(), ops, "", true);
+		assert_eq!(
+			sealer.op_budget(),
+			CHECKPOINT_OPS,
+			"two notes: the flat floor"
+		);
+		spine.commit(ToyRows::default(), burst(CHECKPOINT_OPS), "", true);
 		assert!(
 			sealer.checkpoint_due(day_one),
 			"over the op budget, no day needed"
@@ -418,6 +455,30 @@ mod tests {
 			None,
 			"nothing new, nothing recorded"
 		);
+
+		// **And the budget scales with the corpus** (docs/ram.md, S4). The
+		// spine above held two notes, so the flat floor decided everything
+		// asserted so far. Give it 80k rows and folding them costs 80k
+		// rows: 10k ops no longer buys that, 20k does.
+		let mut rows = ToyRows::default();
+		for id in 0..80_000u64 {
+			rows.put.push((id, String::new()));
+		}
+		spine.commit(rows, vec![], "", true);
+		assert_eq!(sealer.op_budget(), 20_000, "a quarter of 80k rows");
+		spine.commit(ToyRows::default(), burst(CHECKPOINT_OPS + 1), "", true);
+		assert!(
+			!sealer.checkpoint_due(day_one),
+			"10k ops doesn't fold an 80k-row spine any more"
+		);
+		spine.commit(ToyRows::default(), burst(CHECKPOINT_OPS), "", true);
+		assert!(sealer.checkpoint_due(day_one), "…and 20k does");
+		// The day rule is untouched by any of it: one op and a day is
+		// still a fold, however big the corpus got.
+		sealer.checkpoint(day_one).unwrap();
+		spine.commit(ToyRows::default(), burst(1), "", true);
+		assert!(!sealer.checkpoint_due(day_one));
+		assert!(sealer.checkpoint_due(day_one + CHECKPOINT_SECS));
 	}
 
 	/// Trim keeps a window back to the second-newest checkpoint — the

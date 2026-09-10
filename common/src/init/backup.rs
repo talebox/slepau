@@ -281,6 +281,16 @@ pub async fn spine_backup_service<S: crate::spine::Schema>(
 			cache.write().unwrap().last_backup = now;
 			seal_at = Some(now);
 		}
+		// **A due fold schedules a seal** (docs/ram.md, S4), instead of
+		// waiting out the 2-hourly tick. The debounce covers everything a
+		// door writes, because a door that writes says so; what this
+		// catches is the writer that doesn't — a sweep, an import, a
+		// replay off the wire — piling ops past the budget with nobody
+		// notifying, so the next boot would replay a log that outgrew its
+		// own checkpoint.
+		if seal_at.is_none() && sealer.checkpoint_due(now) {
+			seal_at = Some(now);
+		}
 		if seal_at.is_some_and(|at| now >= at) {
 			seal_at = match seal_spine(conf, pool, &dataset, &mut sealer).await {
 				// The budget ran out: pick up where we left off, soon

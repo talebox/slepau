@@ -125,6 +125,27 @@ pub trait Schema: Sized + Send + Sync + 'static {
 	fn tables() -> &'static [&'static str];
 	/// One table's row count, for `ls`/`verify`.
 	fn table_len(txn: &ReadTransaction, name: &str) -> Result<u64, String>;
+	/// How many rows of state this schema holds — what the seal lane's
+	/// checkpoint policy scales its op budget against (docs/ram.md, S4).
+	///
+	/// **The default sums every table [`Schema::tables`] names**, rather
+	/// than reading "the first one". Which table is the corpus is a fact
+	/// only the schema knows, and a default that read `tables()[0]` would
+	/// make the *order* of that list load-bearing with nothing to fail
+	/// when somebody reorders it. Over-counting an index-heavy schema only
+	/// lengthens the interval between folds — the direction this policy
+	/// moves anyway — and [`seal::CHECKPOINT_OPS`] is the floor
+	/// underneath, so nobody folds *less* often than they used to.
+	///
+	/// Every implementation is `table.len()`, which redb answers off the
+	/// table header: this runs on the seal loop's every wake.
+	fn core_rows(txn: &ReadTransaction) -> Result<u64, String> {
+		let mut rows = 0u64;
+		for name in Self::tables() {
+			rows = rows.saturating_add(Self::table_len(txn, name)?);
+		}
+		Ok(rows)
+	}
 	/// One record as greppable JSON, for the CLI's `cat <id>`. `Ok(None)`
 	/// is a well-formed id this spine doesn't hold.
 	fn cat(txn: &ReadTransaction, id: &str) -> Result<Option<serde_json::Value>, String>;
@@ -627,6 +648,24 @@ impl<S: Schema> Spine<S> {
 	pub fn cat(&self, id: &str) -> Result<Option<serde_json::Value>, String> {
 		let txn = self.db.begin_read().map_err(|e| e.to_string())?;
 		S::cat(&txn, id)
+	}
+
+	/// [`Schema::core_rows`] on its own read snapshot — what the seal
+	/// lane's checkpoint policy scales against.
+	///
+	/// `0` when the count can't be read, which lands the policy on its
+	/// flat [`seal::CHECKPOINT_OPS`] floor: a spine that won't answer how
+	/// big it is folds exactly as often as it did before there was a
+	/// scaling rule, rather than on a number nobody has.
+	pub fn core_rows(&self) -> u64 {
+		let read = || -> Result<u64, String> {
+			let txn = self.db.begin_read().map_err(|e| e.to_string())?;
+			S::core_rows(&txn)
+		};
+		read().unwrap_or_else(|e| {
+			error!("The spine couldn't count its rows: {e}");
+			0
+		})
 	}
 
 	/// Reclaims the file's never-shrinking space — a trim frees pages for

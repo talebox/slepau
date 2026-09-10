@@ -37,7 +37,7 @@ use memmap2::Mmap;
 use serde::Deserialize;
 use smuni::{
 	embed::{self, embed},
-	vectors::{VectorFile, cosine},
+	vectors::{VectorFile, cosine, decode_into, row_bytes},
 };
 
 use crate::{
@@ -45,6 +45,7 @@ use crate::{
 	groups::{Group, Provenance},
 	judge::Placard,
 	search, tier2,
+	told::Told,
 };
 
 /// The recipe's own version, the second half of the sidecar's key.
@@ -299,26 +300,77 @@ impl Vectors {
 	/// which is "not yet", not "not close": a record with no vector is
 	/// simply not a candidate until the next pass embeds it.
 	pub fn get(&self, b3: &str) -> Option<Vec<f32>> {
+		let mut row = Vec::new();
+		self.get_into(b3, &mut row).then_some(row)
+	}
+
+	/// One record's vector, decoded straight into a buffer the caller
+	/// already holds; `true` where there was a row to read.
+	///
+	/// The allocation [`Self::get`] makes is nothing once and everything
+	/// in a scan: the filter reads one row per vectored record and throws
+	/// a kilobyte of `Vec<f32>` away per cosine. One buffer, reused down
+	/// the whole walk, costs none of that.
+	///
+	/// A row the sidecar no longer reaches answers `false` — the same
+	/// "no vector" a record the sweep hasn't got to yet gets, never a
+	/// panic and never a zero-scored match pretending to be real
+	/// (`smuni::vectors`: losing the floats is a rebuild, not a loss).
+	pub fn get_into(&self, b3: &str, out: &mut Vec<f32>) -> bool {
 		if let Some(v) = self.held.get(b3) {
-			return Some(v.clone());
+			out.clear();
+			out.extend_from_slice(v);
+			return true;
 		}
-		let (map, offset) = (self.map.as_ref()?, *self.offsets.get(b3)?);
-		VectorFile::read(map, offset, self.dim)
+		let (Some(map), Some(offset)) = (self.map.as_ref(), self.offsets.get(b3)) else {
+			return false;
+		};
+		let start = *offset as usize;
+		let Some(bytes) = start
+			.checked_add(row_bytes(self.dim))
+			.and_then(|end| map.get(start..end))
+		else {
+			return false;
+		};
+		out.clear();
+		out.resize(self.dim as usize, 0.0);
+		let filled = decode_into(bytes, out);
+		out.truncate(filled);
+		true
+	}
+
+	/// Every record this handle can answer for, once each.
+	///
+	/// **Only these can score**, which is why the filter walks them
+	/// rather than the whole corpus: a record with no vector is not a
+	/// candidate at all. (A name that literally carries the asked word is
+	/// the one exception, and it comes off the facts —
+	/// [`DB::near_scored`].)
+	pub fn rows(&self) -> impl Iterator<Item = &B3> {
+		let mapped = self
+			.offsets
+			.keys()
+			.filter(|b3| !self.held.contains_key(*b3));
+		self.held.keys().chain(mapped)
 	}
 
 	pub fn is_empty(&self) -> bool { self.held.is_empty() && self.offsets.is_empty() }
+
+	/// The dimension the sidecar's rows carry — 0 where nothing is
+	/// mapped, which is what a buffer is sized off before a scan.
+	pub fn dim(&self) -> usize { self.dim as usize }
 
 	/// The mean of several records' vectors, re-normalized — a folder's
 	/// own direction. `None` when none of them has one.
 	pub fn mean<'a>(&self, b3s: impl Iterator<Item = &'a B3>) -> Option<Vec<f32>> {
 		let mut sum = vec![0f32; embed::DIMS];
+		let mut row: Vec<f32> = Vec::with_capacity(sum.len());
 		let mut n = 0f32;
 		for b3 in b3s {
-			let Some(v) = self.get(b3) else { continue };
-			if v.len() != sum.len() {
+			if !self.get_into(b3, &mut row) || row.len() != sum.len() {
 				continue;
 			}
-			for (s, x) in sum.iter_mut().zip(v) {
+			for (s, x) in sum.iter_mut().zip(&row) {
 				*s += x;
 			}
 			n += 1.0;
@@ -488,6 +540,26 @@ impl DB {
 		out
 	}
 
+	/// The folder **one** record sits in — the same answer
+	/// [`Self::places`] gives for it, without building the corpus-wide
+	/// map to read one row out of it.
+	///
+	/// The rule is that map's own: the last group in id order whose
+	/// provenance has a path at all, since a chain is a clock and a
+	/// drop's root is a drop, and neither is a folder. Members are
+	/// hash-sorted, so asking each group is a binary search rather than a
+	/// walk, and nothing is allocated but the answer.
+	pub fn place_of(&self, b3: &B3) -> String {
+		self
+			.groups()
+			.values()
+			.rev()
+			.filter(|g| g.members.binary_search(b3).is_ok())
+			.map(place_path)
+			.find(|p| !p.is_empty())
+			.unwrap_or_default()
+	}
+
 	/// The query vector one seed becomes. `None` is the one honest
 	/// absence here — a seed this box cannot resolve at all (an item it
 	/// has never heard of), which a caller must report as "I couldn't
@@ -497,18 +569,19 @@ impl DB {
 		match seed {
 			Seed::Word(w) => zeroed(embed(w)),
 			Seed::Item(id) => {
-				let (b3, f) = self.get(id).map(|f| (id.clone(), f)).or_else(|| {
-					self
-						.facts_iter()
-						.find(|(_, f)| f.media == *id)
-						.map(|(b3, f)| (b3.clone(), f))
-				})?;
-				vecs.get(&b3).or_else(|| {
+				// Named by content hash or by the media id kurji knows it
+				// as — a lookup either way ([`DB::by_media`]), where the
+				// second one used to be a walk of every fact on the box
+				let b3 = match self.get(id) {
+					Some(_) => id,
+					None => self.by_media(id)?,
+				};
+				let f = self.get(b3)?;
+				vecs.get(b3).or_else(|| {
 					// Not swept yet: the half of its recipe that costs no
 					// walk still points the same way, roughly
-					let places = self.places();
-					let place = places.get(&b3).map(String::as_str).unwrap_or_default();
-					zeroed(embed(&record_text(&Evidence::of(f, place))))
+					let place = self.place_of(b3);
+					zeroed(embed(&record_text(&Evidence::of(f, &place))))
 				})
 			},
 			Seed::Place(path) => self
@@ -555,8 +628,18 @@ impl DB {
 			_ => Vec::new(),
 		};
 		let mut out = BTreeMap::new();
-		for (b3, f) in self.facts_iter() {
-			let close = vecs.get(b3).map_or(0.0, |v| cosine(&q, &v));
+		// One buffer for the whole scan, and only the rows that can
+		// actually answer: a record with no vector scores 0 and is out
+		// before the cut, so walking every fact to decode nothing was
+		// paying a map lookup per record for it.
+		let mut row: Vec<f32> = Vec::with_capacity(vecs.dim().max(embed::DIMS));
+		for b3 in vecs.rows() {
+			let Some(f) = self.get(b3) else { continue };
+			let close = if vecs.get_into(b3, &mut row) {
+				cosine(&q, &row)
+			} else {
+				0.0
+			};
 			let literal = !asked.is_empty() && asked.iter().all(|t| search::hits(&f.name, t));
 			let score = if literal {
 				lift(LITERAL_FLOOR, close)
@@ -565,6 +648,19 @@ impl DB {
 			};
 			if (literal || close >= cut) && score > 0.0 {
 				out.insert(b3.clone(), score);
+			}
+		}
+		// A name that carries every asked word is a member whatever its
+		// cosine — including a record the sweep has embedded nothing for
+		// yet, which is the one row the walk above cannot see. It comes
+		// in at the floor exactly: that is where `lift` puts a closeness
+		// of nothing, and a floor is a confidence, so it is above zero.
+		if !asked.is_empty() {
+			for (b3, f) in self.facts_iter() {
+				if !asked.iter().all(|t| search::hits(&f.name, t)) || out.contains_key(b3) {
+					continue;
+				}
+				out.insert(b3.clone(), LITERAL_FLOOR);
 			}
 		}
 		out
@@ -593,6 +689,13 @@ impl DB {
 	/// `leased` answers the head of a document's own bytes for a hash, if
 	/// the lease ever got them — [`crate::pass::leased_head`] is the one
 	/// the pass passes in.
+	///
+	/// **The whole corpus at once, which is the cost nobody needed**: the
+	/// map it answers holds a kilobyte or two per record, all of it live
+	/// at the same moment, to find the handful of records whose evidence
+	/// moved. [`Self::stale_recipes`] walks the same evidence and keeps
+	/// only those — this one stays as the reference it is measured
+	/// against, and goes when the last caller does.
 	pub fn recipes(&self, leased: impl Fn(&B3) -> Option<String>) -> BTreeMap<B3, String> {
 		let places = self.places();
 		// Only what the facets themselves show: a label the box half
@@ -681,6 +784,146 @@ impl DB {
 			})
 			.collect()
 	}
+
+	/// **The embedding queue, in one streaming walk** — every record
+	/// whose recipe no longer matches the mark on the row the sidecar
+	/// holds for it, with the text that will be embedded and the mark to
+	/// file beside it.
+	///
+	/// Same evidence as [`Self::recipes`], same texts, same marks; what
+	/// differs is what is *kept*. The whole-corpus map held every
+	/// record's text at once — hundreds of megabytes on a full box, under
+	/// the read guard every door on that box waits behind — and then
+	/// threw all but a handful away. Here each text is composed, hashed
+	/// and **dropped where nothing is going to embed it**, so what
+	/// survives the walk is the queue itself.
+	///
+	/// The inversions are per-record lookups wherever one exists now:
+	/// what people said comes off [`DB::told_reaching`]'s index rather
+	/// than a scan of the told table with a group expansion per row, and
+	/// a folder's path is built once per folder instead of cloned once
+	/// per member.
+	///
+	/// `reach` is how far the floats on disk actually go
+	/// ([`crate::db::VecIndex::wants`]) — a sidecar restored short
+	/// re-embeds rather than trusting an offset into bytes that aren't
+	/// there. `leased` borrows the head of a document's own bytes; it is
+	/// the one field the walk cannot derive.
+	pub fn stale_recipes<'a>(
+		&'a self,
+		model: &str,
+		reach: u64,
+		leased: impl Fn(&B3) -> Option<&'a str>,
+	) -> Vec<(B3, String, u64)> {
+		let have = self.vec_index(model);
+		// Only what the facets themselves show: a label the box half
+		// believes is reachable by loosening a filter, but it has no
+		// business steering the vector every other question is asked
+		// against
+		let mut labels = believed(self.labels());
+		let events = believed(self.events());
+		for (name, members) in self.rule_labels() {
+			for b3 in members {
+				labels.entry(b3).or_default().insert(name.as_str());
+			}
+		}
+		// One walk of the groups for everything they answer: the folder's
+		// own sentence (once per folder rather than once per member — one
+		// judged directory may cover a thousand records), the path each
+		// folder stands for, and which group each record reads both off
+		let mut what: HashMap<&str, String> = HashMap::new();
+		let mut paths: HashMap<&str, String> = HashMap::new();
+		let mut member_of: HashMap<&B3, &str> = HashMap::new();
+		let mut placed_in: HashMap<&B3, &str> = HashMap::new();
+		for (id, g) in self.groups() {
+			if let Some(w) = self.group_judgment(g).and_then(|(j, _)| j.what()) {
+				what.insert(id.as_str(), w);
+			}
+			let path = place_path(g);
+			let placed = !path.is_empty();
+			if placed {
+				paths.insert(id.as_str(), path);
+			}
+			for b3 in &g.members {
+				member_of.insert(b3, id.as_str());
+				if placed {
+					placed_in.insert(b3, id.as_str());
+				}
+			}
+		}
+
+		let mut out = Vec::new();
+		for (b3, f) in self.facts_iter() {
+			// What people said rides wherever the pile does — a
+			// group-targeted word covers the group's live members, the
+			// same rule `/search` and `/resolve` read it by. In the
+			// table's own order, because these bytes are a mark: sorting
+			// them any other way would re-embed every record two people
+			// have spoken about, to say the same thing.
+			let mut said: Vec<&Told> = self.told_reaching(b3);
+			said.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+			let mut told: Vec<&str> = Vec::new();
+			let (mut told_labels, mut told_events): (Vec<&str>, Vec<&str>) =
+				(Vec::new(), Vec::new());
+			for t in said {
+				told.push(&t.text);
+				if let Some(p) = t.person.as_deref() {
+					told.push(p);
+				}
+				if let Some(l) = t.label.as_deref() {
+					told_labels.push(l);
+				}
+				if let Some(e) = t.event.as_deref() {
+					told_events.push(e);
+				}
+			}
+			let e = Evidence {
+				name: &f.name,
+				place: placed_in
+					.get(b3)
+					.and_then(|id| paths.get(id))
+					.map(String::as_str)
+					.unwrap_or_default(),
+				kind: &f.kind,
+				labels: names_worn(labels.get(b3), &told_labels),
+				events: names_worn(events.get(b3), &told_events),
+				what: member_of
+					.get(b3)
+					.and_then(|id| what.get(id))
+					.map(String::as_str)
+					.unwrap_or_default(),
+				caption: &f.caption,
+				tagged: &f.tagged,
+				told,
+				seen_text: &f.seen_text,
+				heard: &f.heard,
+				leased: leased(b3).unwrap_or_default(),
+			};
+			let text = record_text(&e);
+			let mark = stamp(&text);
+			// The streaming half: a text nothing is going to embed is let
+			// go here, at the end of its own turn, instead of being held
+			// to the end of the corpus with every other record's
+			if have.is_none_or(|v| v.stamps.get(b3) != Some(&mark) || v.wants(b3, reach)) {
+				out.push((b3.clone(), text, mark));
+			}
+		}
+		out
+	}
+}
+
+/// The names one record wears in its recipe: the ones the facets show,
+/// and whatever a person named outright in a word about it. One sorted
+/// set, so a told word joining them doesn't move the bytes around it.
+fn names_worn<'a>(shown: Option<&BTreeSet<&'a str>>, told: &[&'a str]) -> Vec<&'a str> {
+	if told.is_empty() {
+		return shown
+			.map(|s| s.iter().copied().collect())
+			.unwrap_or_default();
+	}
+	let mut all: BTreeSet<&'a str> = shown.cloned().unwrap_or_default();
+	all.extend(told.iter().copied());
+	all.into_iter().collect()
 }
 
 /// Member → the names it wears, at the floor the facets themselves show.
@@ -835,6 +1078,7 @@ pub fn anchor_of(v: &[f32]) -> Option<Placement> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::judge::Judged;
 
 	/// **A word has an anchor, so a label slab can wear the basis.** One
 	/// embed against the ten frozen phrases, and the five here land where
@@ -1771,6 +2015,378 @@ mod tests {
 			db.unvectored(SIDECAR, &recipes, 0).len(),
 			recipes.len(),
 			"a savefile restored without its floats rebuilds them all"
+		);
+	}
+
+	// ── the staged walk, against the map it replaces ────────────────────
+
+	/// The cap the fixture's lease was taken at — a lease row only
+	/// answers the question it was asked.
+	const CAP: u64 = 4096;
+
+	fn head_of(db: &DB, b3: &B3) -> Option<String> {
+		db.lease(b3, CAP)
+			.map(|l| l.head.clone())
+			.filter(|h| !h.is_empty())
+	}
+
+	/// The same answer, borrowed — what the staged walk takes, and one
+	/// fewer copy of every document head on the box.
+	fn head_ref<'a>(db: &'a DB, b3: &B3) -> Option<&'a str> {
+		db.lease(b3, CAP)
+			.map(|l| l.head.as_str())
+			.filter(|h| !h.is_empty())
+	}
+
+	fn walk_of(files: &[&B3]) -> BTreeMap<String, crate::db::DirInfo> {
+		let leaf = crate::db::DirInfo {
+			files: files.iter().map(|b3| (*b3).clone()).collect(),
+			total_files: files.len() as u64,
+			..Default::default()
+		};
+		[
+			(String::new(), crate::db::DirInfo::default()),
+			("hosts".into(), crate::db::DirInfo::default()),
+			("hosts/laptop".into(), crate::db::DirInfo::default()),
+			("hosts/laptop/pics".into(), leaf),
+		]
+		.into()
+	}
+
+	fn said(id: &str, when: u64, b3s: &[&B3], group: Option<&str>, text: &str) -> Told {
+		Told {
+			id: id.into(),
+			b3s: b3s.iter().map(|b3| (*b3).clone()).collect(),
+			group: group.map(str::to_string),
+			text: text.into(),
+			by: "anna".into(),
+			when,
+			..Default::default()
+		}
+	}
+
+	/// A small box with **every field of the recipe on it**: a walked
+	/// folder, a judged sentence over it, rendered labels and events, a
+	/// rule's own label, two told words (one naming a record, one naming
+	/// the pile) carrying a person, a topic and an occasion, and a leased
+	/// document head. Anything the two walks read differently shows up
+	/// here.
+	fn a_corpus_with_every_field() -> (DB, B3, B3) {
+		let (a, b) = ("1a".repeat(32), "2b".repeat(32));
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		facts.insert(a.clone(), Facts {
+			kind: "image".into(),
+			name: "IMG_20240704_lake.jpg".into(),
+			media: "id_lake".into(),
+			owners: ["anna".to_string()].into(),
+			caption: "a wooden jetty on a still lake at dawn".into(),
+			seen_text: "CAMP MERIDIAN".into(),
+			labels: ["camera".to_string()].into(),
+			..Default::default()
+		});
+		facts.insert(b.clone(), Facts {
+			kind: "text".into(),
+			name: "quarterly_report_2024.txt".into(),
+			media: "id_report".into(),
+			owners: ["anna".to_string()].into(),
+			tagged: "quarterly, finance, draft".into(),
+			heard: "and that closes the quarter".into(),
+			..Default::default()
+		});
+		db.absorb_sweep(facts.clone(), walk_of(&[&a, &b]));
+		// A sweep re-fills a picture's look fields off the look cache, so
+		// the caption goes back on after the walk has made the folder:
+		// this fixture is about what the recipe *reads*, not about where
+		// a caption comes from
+		db.replace_facts(facts);
+
+		db.set_labels_events(
+			[("finances".to_string(), [(b.clone(), 0.91f32)].into())].into(),
+			[("summer 1999".to_string(), [(a.clone(), 0.77f32)].into())].into(),
+		);
+		db.remember_lease(b.clone(), crate::db::Lease {
+			max: CAP,
+			head: ACME.into(),
+			..Default::default()
+		});
+		// The folder's own sentence, the way a judgment leaves it
+		db.remember("a_key".into(), smuni::judgment::Judgment {
+			model: "test".into(),
+			output: serde_json::json!({"what": "photos and paperwork from one summer"}),
+			..Default::default()
+		});
+		db.judged_mut().insert("hosts/laptop/pics".into(), Judged {
+			key: "a_key".into(),
+			..Default::default()
+		});
+		// One word about a record, one about the whole pile
+		db.told_mut().insert("t1".into(), Told {
+			person: Some("Rosa".into()),
+			label: Some("family".into()),
+			..said("t1", 10, &[&a], None, "Rosa on the jetty")
+		});
+		db.told_mut().insert("t2".into(), Told {
+			event: Some("the lake trip".into()),
+			..said(
+				"t2",
+				20,
+				&[],
+				Some("hosts/laptop/pics"),
+				"summer at the lake",
+			)
+		});
+		(db, a, b)
+	}
+
+	/// **P12's safety, and the whole of it**: the staged walk composes
+	/// what the whole-corpus map composed, byte for byte, and marks it
+	/// with the same number — on a corpus that exercises every field the
+	/// recipe reads. What it does differently is only ever *what it
+	/// keeps*.
+	#[test]
+	fn the_staged_walk_composes_what_the_whole_map_did() {
+		let (mut db, a, b) = a_corpus_with_every_field();
+		let recipes = db.recipes(|b3| head_of(&db, b3));
+		let staged = db.stale_recipes(SIDECAR, 0, |b3| head_ref(&db, b3));
+
+		assert_eq!(staged.len(), recipes.len(), "nothing embedded yet");
+		for (b3, text, mark) in &staged {
+			assert_eq!(text, &recipes[b3], "{b3}");
+			assert_eq!(*mark, stamp(text), "{b3}");
+		}
+		// …and the fixture really did reach every field, rather than
+		// agreeing about two empty strings
+		let lake = &recipes[&a];
+		let report = &recipes[&b];
+		for (field, text) in [
+			("the folder", "laptop pics"),
+			("the placard", "photos and paperwork from one summer"),
+			("the caption", "a wooden jetty"),
+			("the text seen", "CAMP MERIDIAN"),
+			("a rule's label", "camera"),
+			("a told label", "family"),
+			("a rendered event", "summer 1999"),
+			("a told event", "the lake trip"),
+			("what was said", "Rosa on the jetty"),
+			("who was named", "Rosa"),
+		] {
+			assert!(lake.contains(text), "{field} is missing:\n{lake}");
+		}
+		for (field, text) in [
+			("a rendered label", "finances"),
+			("the file's own tags", "quarterly, finance"),
+			("what was heard", "closes the quarter"),
+			("the leased head", "Acme Supply Co"),
+		] {
+			assert!(report.contains(text), "{field} is missing:\n{report}");
+		}
+
+		// Embed the lot, the way the pass does, and nothing is stale
+		const ROW: u64 = 512;
+		for (i, (b3, _, mark)) in staged.iter().enumerate() {
+			db.add_vector(SIDECAR, 256, b3.clone(), i as u64 * ROW, Some(*mark))
+				.unwrap();
+		}
+		let whole = staged.len() as u64 * ROW;
+		assert!(
+			db.stale_recipes(SIDECAR, whole, |b3| head_ref(&db, b3))
+				.is_empty(),
+			"a pass over an unchanged corpus embeds nothing"
+		);
+
+		// A word arrives, and exactly the row it reaches comes back —
+		// with the same rows, texts and marks the old pair answered
+		db.told_mut().insert(
+			"t3".into(),
+			said("t3", 30, &[&b], None, "this is the one they signed"),
+		);
+		let recipes = db.recipes(|b3| head_of(&db, b3));
+		let old: Vec<(B3, String, u64)> = db
+			.unvectored(SIDECAR, &recipes, whole)
+			.into_iter()
+			.map(|(b3, text, mark)| (b3.clone(), text.to_string(), mark))
+			.collect();
+		let staged = db.stale_recipes(SIDECAR, whole, |b3| head_ref(&db, b3));
+		assert_eq!(staged, old);
+		assert_eq!(staged.len(), 1, "one record heard something new");
+		assert_eq!(staged[0].0, b);
+
+		// …and a sidecar cut short re-embeds the rows it can no longer
+		// reach, whichever way it is asked
+		let short = db.stale_recipes(SIDECAR, ROW - 1, |b3| head_ref(&db, b3));
+		let old: Vec<(B3, String, u64)> = db
+			.unvectored(SIDECAR, &recipes, ROW - 1)
+			.into_iter()
+			.map(|(b3, text, mark)| (b3.clone(), text.to_string(), mark))
+			.collect();
+		assert_eq!(short, old);
+		assert_eq!(short.len(), 2, "neither row's floats are there any more");
+	}
+
+	/// A media id is a lookup, not a walk of every fact on the box — and
+	/// the record it lands on is the same one its content hash names.
+	/// A seed the box has never heard of is still the one honest absence.
+	#[test]
+	fn a_media_id_seed_is_a_lookup_and_lands_where_the_hash_does() {
+		let (db, vecs) = boxed();
+		let (b3, media) = db
+			.facts_iter()
+			.map(|(b3, f)| (b3.clone(), f.media.clone()))
+			.nth(3)
+			.unwrap();
+		assert_eq!(db.by_media(&media), Some(&b3), "the id is indexed");
+		let by_id = db.seed_vector(&Seed::Item(media), &vecs).unwrap();
+		let by_hash = db.seed_vector(&Seed::Item(b3), &vecs).unwrap();
+		assert_eq!(by_id, by_hash);
+		assert_eq!(db.seed_vector(&Seed::Item("id_nobody".into()), &vecs), None);
+	}
+
+	/// A record the sweep has embedded nothing for still points
+	/// somewhere: the half of its recipe that costs no walk, **with its
+	/// folder** — resolved off its own group rather than by building a
+	/// path for every record on the box.
+	#[test]
+	fn an_unswept_seed_still_knows_which_folder_it_is_in() {
+		let (db, a, _) = a_corpus_with_every_field();
+		assert_eq!(db.place_of(&a), "laptop/pics", "the folder, hosts stripped");
+		assert_eq!(
+			db.place_of(&"ff".repeat(32)),
+			"",
+			"a record in no folder is in no folder"
+		);
+		let f = db.get(&a).unwrap();
+		let seeded = db
+			.seed_vector(&Seed::Item("id_lake".into()), &Vectors::default())
+			.unwrap();
+		let by_hand = embed(&record_text(&Evidence::of(f, &db.place_of(&a))));
+		assert_eq!(seeded, by_hand);
+		// …and it is the same answer the corpus-wide map gives for it
+		assert_eq!(
+			db.places().get(&a).map(String::as_str).unwrap_or_default(),
+			db.place_of(&a)
+		);
+	}
+
+	/// The walk P8 replaced, kept as the thing the new one must answer
+	/// exactly: every fact, a vector decoded and allocated per row, a
+	/// literal name lifted off the floor.
+	fn scored_the_old_way(
+		db: &DB,
+		near: &Near,
+		loose: bool,
+		vecs: &Vectors,
+	) -> BTreeMap<B3, f32> {
+		let Some(q) = db.seed_vector(&near.seed, vecs) else {
+			return BTreeMap::new();
+		};
+		let cut = if loose { 0.0 } else { near.cut() };
+		let asked: Vec<String> = match &near.seed {
+			Seed::Word(w) => search::tokens(w),
+			_ => Vec::new(),
+		};
+		let mut out = BTreeMap::new();
+		for (b3, f) in db.facts_iter() {
+			let close = vecs.get(b3).map_or(0.0, |v| cosine(&q, &v));
+			let literal = !asked.is_empty() && asked.iter().all(|t| search::hits(&f.name, t));
+			let score = if literal {
+				lift(LITERAL_FLOOR, close)
+			} else {
+				close
+			};
+			if (literal || close >= cut) && score > 0.0 {
+				out.insert(b3.clone(), score);
+			}
+		}
+		out
+	}
+
+	/// **P8's gate.** Scoring the vectored rows instead of every fact is
+	/// a walk that costs less, not an answer that says less: the same
+	/// members at the same scores, for a word, a record, a folder and the
+	/// order's own loose ask — including the row nothing has embedded,
+	/// which is in on its name alone and at the floor exactly.
+	#[test]
+	fn the_offsets_walk_answers_what_the_facts_walk_answered() {
+		let (mut db, vecs) = boxed();
+		// One record the sweep has reached and the embedder hasn't
+		let mut facts: BTreeMap<B3, Facts> = db
+			.facts_iter()
+			.map(|(b3, f)| (b3.clone(), f.clone()))
+			.collect();
+		let unswept = "fe".repeat(32);
+		facts.insert(unswept.clone(), Facts {
+			kind: "document".into(),
+			name: "invoice_unswept_0001.pdf".into(),
+			media: "id_unswept".into(),
+			owners: ["anna".to_string()].into(),
+			..Default::default()
+		});
+		db.replace_facts(facts);
+		let me = db
+			.facts_iter()
+			.find(|(_, f)| f.name == "invoice_acme_0342.pdf")
+			.map(|(b3, _)| b3.clone())
+			.unwrap();
+
+		for (what, near, loose) in [
+			(
+				"a word with literal hits",
+				Seed::Word("invoice".into()),
+				false,
+			),
+			("a word with none", Seed::Word("money".into()), false),
+			("a record", Seed::Item(me.clone()), false),
+			("a folder", Seed::Place("laptop/Documents".into()), false),
+			("the order's loose ask", Seed::Word("invoice".into()), true),
+			("a seed nobody knows", Seed::Item("id_nobody".into()), false),
+		]
+		.map(|(what, seed, loose)| {
+			(
+				what,
+				Near {
+					seed,
+					threshold: None,
+				},
+				loose,
+			)
+		}) {
+			assert_eq!(
+				db.near_scored(&near, loose, &vecs),
+				scored_the_old_way(&db, &near, loose, &vecs),
+				"{what}"
+			);
+		}
+
+		// The unvectored row, spelled out: in on its name, at the floor,
+		// and never in on a cosine it doesn't have
+		let word = |w: &str| Near {
+			seed: Seed::Word(w.into()),
+			threshold: None,
+		};
+		assert_eq!(
+			db.near_scored(&word("invoice"), false, &vecs).get(&unswept),
+			Some(&LITERAL_FLOOR),
+			"a name carries the word whether or not a vector does"
+		);
+		assert!(
+			!db
+				.near_scored(&word("money"), true, &vecs)
+				.contains_key(&unswept),
+			"and nothing else lets it in"
+		);
+		assert!(
+			!db
+				.near_scored(
+					&Near {
+						seed: Seed::Item(me),
+						threshold: None
+					},
+					true,
+					&vecs
+				)
+				.contains_key(&unswept),
+			"a record seed has no names to carry"
 		);
 	}
 }

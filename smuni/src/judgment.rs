@@ -103,6 +103,12 @@ pub fn standing_keys(previous: &[&str], input: &str) -> Vec<String> {
 /// **A refusal never stands**: it was no answer, and the new version
 /// deserves its own try.
 ///
+/// A refusal doesn't *shadow* one either. The walk skips refused rows
+/// and keeps going down the vintages, so a v1 that broke the model
+/// cannot hide the good answer v0 gave: what the person already saw
+/// stays on screen until something better lands, and a version that
+/// only ever refused is as good as a version that never answered.
+///
 /// `get` is the cache: a savefile's dataset, a map, or nothing.
 pub fn standing<'a>(
 	key: &str,
@@ -114,8 +120,7 @@ pub fn standing<'a>(
 	}
 	older
 		.iter()
-		.find_map(|k| get(k))
-		.filter(|j| j.refused().is_none())
+		.find_map(|k| get(k).filter(|j| j.refused().is_none()))
 		.map(|j| (j, true))
 }
 
@@ -127,6 +132,7 @@ mod tests {
 
 	const V2: &str = "contract-v2";
 	const V1: &str = "contract-v1";
+	const V0: &str = "contract-v0";
 	const PREVIOUS: &[&str] = &[V1];
 
 	fn answer(when: u64) -> Judgment {
@@ -204,6 +210,35 @@ mod tests {
 			(j.refused(), borrowed),
 			(Some("the reply wasn't JSON"), false)
 		);
+	}
+
+	/// **A refusal doesn't shadow an older answer either.** With two
+	/// vintages behind the current one, a v1 that broke the model used to
+	/// stop the walk — the first version with *any* row won — and the good
+	/// v0 answer the person was already looking at vanished from under
+	/// them. "An old answer is borrowed" means the walk skips refusals and
+	/// keeps going, not that it gives up at the newest one it finds.
+	#[test]
+	fn a_refusal_under_a_newer_vintage_does_not_hide_an_older_answer() {
+		let input = "a pile two contracts old";
+		let fresh = key(V2, input);
+		let older = standing_keys(&[V1, V0], input);
+		let mut cache: BTreeMap<String, Judgment> = BTreeMap::new();
+		cache.insert(key(V0, input), answer(100));
+		cache.insert(key(V1, input), refusal("small", "the reply wasn't JSON", 5));
+
+		let (j, borrowed) = standing(&fresh, &older, |k| cache.get(k)).unwrap();
+		assert!(borrowed, "v0's answer is borrowed, not fresh");
+		assert_eq!(j.when, 100, "the v1 refusal was no answer to hide behind");
+
+		// Refusals all the way down are still no answer at all.
+		cache.insert(key(V0, input), refusal("small", "nothing to hear", 5));
+		assert!(standing(&fresh, &older, |k| cache.get(k)).is_none());
+
+		// And the newest *answer* still wins over an older one.
+		cache.insert(key(V1, input), answer(200));
+		let (j, borrowed) = standing(&fresh, &older, |k| cache.get(k)).unwrap();
+		assert_eq!((j.when, borrowed), (200, true), "newest first, still");
 	}
 
 	#[test]

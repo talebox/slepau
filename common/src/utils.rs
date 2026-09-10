@@ -541,9 +541,71 @@ mod tests {
 	use serde_json::json;
 
 	use super::{
-		LockRecover, MutexRecover, default_pool_folder, diff_calc, fnv1a, pool_dataset,
-		standardize,
+		DbError, LockRecover, MutexRecover, default_pool_folder, diff_calc, fnv1a,
+		pool_dataset, standardize,
 	};
+
+	/// **What every door answers, variant by variant.** The bodies are
+	/// parsed by clients (`web`'s `fetchE` renders `${status} ${body}`,
+	/// `client::conn` reads `NotFound` out of one), so this table is a
+	/// wire contract and not an implementation detail.
+	///
+	/// `NotFound` is `403` on purpose — see `IntoResponse`'s doc for the
+	/// two readers and the privacy doctrine that hold it there. If this
+	/// row goes red, read that before changing it.
+	#[test]
+	fn a_doors_answer_for_every_handled_error() {
+		use axum::response::IntoResponse;
+		use hyper::StatusCode;
+		for (err, status, body) in [
+			(DbError::UserTaken, StatusCode::CONFLICT, r#""UserTaken""#),
+			(DbError::AuthError, StatusCode::FORBIDDEN, r#""AuthError""#),
+			(DbError::NotFound, StatusCode::FORBIDDEN, r#""NotFound""#),
+			(
+				DbError::InvalidHost,
+				StatusCode::BAD_REQUEST,
+				r#""InvalidHost""#,
+			),
+			(
+				DbError::InvalidUsername("a-z, 0-9, _, 3 to 20 long"),
+				StatusCode::BAD_REQUEST,
+				r#"{"InvalidUsername":"a-z, 0-9, _, 3 to 20 long"}"#,
+			),
+			(
+				DbError::InvalidChunk("A note can't be its own parent."),
+				StatusCode::BAD_REQUEST,
+				r#"{"InvalidChunk":"A note can't be its own parent."}"#,
+			),
+			(
+				DbError::Refused("Nothing was changed.".into()),
+				StatusCode::FORBIDDEN,
+				"Nothing was changed.",
+			),
+			(
+				DbError::Custom("the disk said no".into()),
+				StatusCode::INTERNAL_SERVER_ERROR,
+				"the disk said no",
+			),
+		] {
+			assert_eq!(err.clone().body(), body, "{err:?}");
+			assert_eq!(err.clone().into_response().status(), status, "{err:?}");
+		}
+	}
+
+	/// The sentence half: what a terminal or an editor prints. `Display` is
+	/// never a debug print — `chunk`'s socket and the first-boot ceremony
+	/// both render straight through it now.
+	#[test]
+	fn display_is_the_house_sentence_and_never_a_debug_print() {
+		assert_eq!(
+			DbError::InvalidChunk("A note can't be its own parent.").to_string(),
+			"A note can't be its own parent."
+		);
+		assert_eq!(DbError::UserTaken.to_string(), "That name is taken.");
+		// The two clients match on, verbatim
+		assert_eq!(DbError::NotFound.to_string(), "NotFound");
+		assert_eq!(DbError::AuthError.to_string(), "AuthError");
+	}
 
 	/// One panic under a write guard poisons the lock forever: every
 	/// plain `.read().unwrap()` after it panics too, which is how one bad

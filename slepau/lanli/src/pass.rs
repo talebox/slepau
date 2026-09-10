@@ -489,16 +489,41 @@ pub struct Nudges {
 	pub paths: Vec<String>,
 	/// Content hashes — looked at and embedded first.
 	pub b3s: Vec<String>,
+	//
+	// A nudge only ever *reorders* spend, so what a pass cannot afford
+	// goes back through `crate::sweep::requeue_paths`/`requeue_b3s`
+	// instead of being dropped — the queue empties into one pass, and
+	// nothing used to put the unserved half back (R13).
 }
 
 impl Nudges {
+	/// Does a nudged path reach this group — is it the path itself, or
+	/// beneath it, or the parent of it?
+	///
+	/// Called once per candidate group per pass, and it used to allocate
+	/// two `format!`s per nudged path per call to do a prefix test.
 	fn covers(&self, group_id: &str) -> bool {
-		self.paths.iter().any(|p| {
-			group_id == p
-				|| group_id.starts_with(&format!("{p}/"))
-				|| p.starts_with(&format!("{group_id}/"))
-		})
+		self
+			.paths
+			.iter()
+			.any(|p| under(group_id, p) || under(p, group_id))
 	}
+
+	/// The hashes as a set. `b3s` is a `Vec`, and the look and hear queues
+	/// probe it from inside a sort comparator — O(n) per comparison, over
+	/// a queue that can be the whole corpus.
+	fn hashes(&self) -> std::collections::HashSet<&str> {
+		self.b3s.iter().map(String::as_str).collect()
+	}
+}
+
+/// Is `path` `root` itself, or something beneath it? A prefix test that
+/// stops at a directory boundary, so `a/bcd` is not beneath `a/b`.
+fn under(path: &str, root: &str) -> bool {
+	path == root
+		|| (path.len() > root.len()
+			&& path.starts_with(root)
+			&& path.as_bytes()[root.len()] == b'/')
 }
 
 /// One whole pass: the looks and reads over unseen content, the
@@ -529,11 +554,24 @@ pub async fn pass_once(
 	// fingerprint comparison per group and bumps nothing.
 	write_db(db).mark_churn(get_secs());
 
+	// One walk of every group's members for the whole pass: the look's
+	// queue and the listen's both weigh churn by it, and both used to
+	// build their own copy — a clone of every member hash and every group
+	// id, twice (P14). Nothing between them moves a group's membership.
+	let group_of = group_of_map(&read_db(db));
+	let nudged = nudges.hashes();
+
 	if let (Some(chat), Some(media)) = (&env.chat, &env.media) {
-		moved |= look_pass(env, media, chat, token, client, db, nudges, &mut stats).await;
+		moved |= look_pass(
+			env, media, chat, token, client, db, nudges, &nudged, &group_of, &mut stats,
+		)
+		.await;
 	}
 	if let (Some(hear), Some(media)) = (&env.hear, &env.media) {
-		moved |= hear_pass(env, media, hear, token, client, db, nudges, &mut stats).await;
+		moved |= hear_pass(
+			env, media, hear, token, client, db, nudges, &nudged, &group_of, &mut stats,
+		)
+		.await;
 	}
 	// The byte lease: kurji's own door, not a model's — it has no business
 	// waiting behind whether a household box is awake, which is where it
@@ -828,6 +866,10 @@ async fn judge_pass(
 	let mut landed = false;
 	let mut upstream_down = false;
 	let mut dial = Dial::on(BIG);
+	// Nudged paths this pass couldn't afford — handed back to the queue
+	// at the tail rather than dropped, which is what "stays nudged for
+	// the next" always claimed and never did (R13).
+	let mut unserved: Vec<String> = Vec::new();
 	// One group the big model took and said no to, by name: remembered
 	// under this group's own key so the TTL — not every pass — decides
 	// when to ask again, and `judged` written so the rule owns the retry.
@@ -869,7 +911,13 @@ async fn judge_pass(
 				if upstream_down || stats.judge_calls >= env.judge_budget {
 					// Budget spent (or the model away): the rest waits for
 					// the next sweep — cache hits still applied for free,
-					// old answers still standing
+					// old answers still standing. A nudge this pass couldn't
+					// afford goes back on the queue rather than being dropped
+					// on the floor, which is what "stays nudged for the next"
+					// always claimed and never did (R13).
+					if c.nudged {
+						unserved.push(c.group.id.clone());
+					}
 					None
 				} else {
 					stats.judge_calls += 1;
@@ -971,6 +1019,7 @@ async fn judge_pass(
 
 	// Labels and events out, from every judgment that stands — none inside
 	// a left place
+	crate::sweep::requeue_paths(unserved);
 	let (labels, events) = { render_labels(&read_db(db)) };
 	// One swap and one index rebuild for both maps: landing them one after
 	// the other built a whole index in between that nobody ever read, under
@@ -1202,12 +1251,13 @@ async fn look_pass(
 	client: &reqwest::Client,
 	db: &LockedAtomic<DB>,
 	nudges: &Nudges,
+	nudged: &std::collections::HashSet<&str>,
+	group_of: &std::collections::HashMap<B3, String>,
 	stats: &mut PassStats,
 ) -> bool {
 	let now0 = get_secs();
 	let mut queue: Vec<(B3, u64)> = {
 		let db = read_db(db);
-		let group_of = group_of_map(&db);
 		db.look_candidates()
 			.into_iter()
 			.filter(|b3| db.get(b3).is_some_and(|f| settled(f, now0)))
@@ -1222,10 +1272,9 @@ async fn look_pass(
 	// quiet photo to the small model's budget. Stable, so `look_candidates`'
 	// own order (standing, told, gallery, newest) still breaks every tie.
 	queue.sort_by(|a, b| {
-		nudges
-			.b3s
-			.contains(&b.0)
-			.cmp(&nudges.b3s.contains(&a.0))
+		nudged
+			.contains(b.0.as_str())
+			.cmp(&nudged.contains(a.0.as_str()))
 			.then(a.1.cmp(&b.1))
 	});
 	let queue: Vec<B3> = queue.into_iter().map(|(b3, _)| b3).collect();
@@ -1234,6 +1283,8 @@ async fn look_pass(
 	// Refusal-producing fetches are spend too ([`FETCH_BUDGET_FACTOR`])
 	let fetch_budget = env.look_budget.saturating_mul(FETCH_BUDGET_FACTOR);
 	let mut fetches = 0u64;
+	// What a person asked for and this pass couldn't afford (R13)
+	let mut unserved: Vec<B3> = Vec::new();
 
 	for b3 in queue {
 		let (kind, name, tagged, heard) = {
@@ -1275,7 +1326,12 @@ async fn look_pass(
 			_ => {},
 		}
 		if stats.look_calls >= env.look_budget {
-			continue; // budget spent: the rest waits for the next sweep
+			// Budget spent: the rest waits for the next sweep — and what a
+			// person asked for goes back on the nudge queue (R13)
+			if nudged.contains(b3.as_str()) {
+				unserved.push(b3.clone());
+			}
+			continue;
 		}
 		let refuse = |reason: &str, stats: &mut PassStats| {
 			stats.look_refusals += 1;
@@ -1289,6 +1345,9 @@ async fn look_pass(
 			look::request_body_heard(&env.small_model, &name, &tagged, &heard)
 		} else if kind == "text" {
 			if fetches >= fetch_budget {
+				if nudged.contains(b3.as_str()) {
+					unserved.push(b3.clone());
+				}
 				break; // the rest keep their place for the next sweep
 			}
 			fetches += 1;
@@ -1355,6 +1414,9 @@ async fn look_pass(
 			look::request_body_text(&env.small_model, &name, &head)
 		} else {
 			if fetches >= fetch_budget {
+				if nudged.contains(b3.as_str()) {
+					unserved.push(b3.clone());
+				}
 				break;
 			}
 			fetches += 1;
@@ -1462,6 +1524,7 @@ async fn look_pass(
 			Err(reason) => refuse(&reason, stats),
 		}
 	}
+	crate::sweep::requeue_b3s(unserved);
 	// Captions show now, not next sweep — including the ones that landed
 	// before the model or the byte door went quiet mid-pass. Every giving
 	// up above `break`s here rather than returning, because a caption a
@@ -1488,12 +1551,13 @@ async fn hear_pass(
 	client: &reqwest::Client,
 	db: &LockedAtomic<DB>,
 	nudges: &Nudges,
+	nudged: &std::collections::HashSet<&str>,
+	group_of: &std::collections::HashMap<B3, String>,
 	stats: &mut PassStats,
 ) -> bool {
 	let now0 = get_secs();
 	let mut queue: Vec<(B3, u64)> = {
 		let db = read_db(db);
-		let group_of = group_of_map(&db);
 		db.hear_candidates()
 			.into_iter()
 			.filter(|b3| db.get(b3).is_some_and(|f| settled(f, now0)))
@@ -1506,10 +1570,9 @@ async fn hear_pass(
 	// Same discipline as the look's queue: nudge first, then quiet over
 	// churny, ties broken by `hear_candidates`' own order.
 	queue.sort_by(|a, b| {
-		nudges
-			.b3s
-			.contains(&b.0)
-			.cmp(&nudges.b3s.contains(&a.0))
+		nudged
+			.contains(b.0.as_str())
+			.cmp(&nudged.contains(a.0.as_str()))
 			.then(a.1.cmp(&b.1))
 	});
 	let queue: Vec<B3> = queue.into_iter().map(|(b3, _)| b3).collect();
@@ -1519,6 +1582,8 @@ async fn hear_pass(
 	// 404 costs a round trip and a refusal row, model or no model
 	let fetch_budget = env.hear_budget.saturating_mul(FETCH_BUDGET_FACTOR);
 	let mut fetches = 0u64;
+	// What a person asked for and this pass couldn't afford (R13)
+	let mut unserved: Vec<B3> = Vec::new();
 	let model = env
 		.hear_model
 		.clone()
@@ -1542,6 +1607,9 @@ async fn hear_pass(
 			_ => {},
 		}
 		if stats.hear_calls >= env.hear_budget {
+			if nudged.contains(b3.as_str()) {
+				unserved.push(b3.clone());
+			}
 			continue; // budget spent: the rest waits for the next sweep
 		}
 		let refuse = |reason: &str, stats: &mut PassStats| {
@@ -1550,6 +1618,9 @@ async fn hear_pass(
 		};
 
 		if fetches >= fetch_budget {
+			if nudged.contains(b3.as_str()) {
+				unserved.push(b3.clone());
+			}
 			break; // the rest keep their place for the next sweep
 		}
 		fetches += 1;
@@ -1660,6 +1731,7 @@ async fn hear_pass(
 			Err(reason) => refuse(&reason, stats),
 		}
 	}
+	crate::sweep::requeue_b3s(unserved);
 	// The words show now, not next sweep — same rule as the look's tail:
 	// what a transcriber already answered lands whatever the next call did
 	landed && write_db(db).adopt_looks()
@@ -2044,6 +2116,27 @@ mod tests {
 
 	/// A silent big model gets room, doubling to a cap; one answer clears
 	/// it — and while it's owed, tiers 3–4 don't even knock.
+	/// **P14.** The prefix test `covers` does, without the two `format!`s
+	/// it used to allocate per nudged path per candidate group — and it
+	/// still stops at a directory boundary, so a nudge on `a/b` never
+	/// reaches `a/bcd`.
+	#[test]
+	fn a_nudge_reaches_a_path_its_parents_and_its_children_and_nothing_else() {
+		let nudges = Nudges {
+			paths: vec!["hosts/a/proj".into()],
+			..Default::default()
+		};
+		assert!(nudges.covers("hosts/a/proj"), "itself");
+		assert!(nudges.covers("hosts/a/proj/src"), "beneath it");
+		assert!(nudges.covers("hosts/a"), "and the way down to it");
+		assert!(
+			!nudges.covers("hosts/a/projector"),
+			"a name is not a folder"
+		);
+		assert!(!nudges.covers("hosts/b"), "nor a sibling");
+		assert!(!Nudges::default().covers("hosts/a"), "nobody asked");
+	}
+
 	#[test]
 	fn room_doubles_and_one_answer_clears_it() {
 		let db = std::sync::Arc::new(std::sync::RwLock::new(crate::db::DB::default()));

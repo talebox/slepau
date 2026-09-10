@@ -61,6 +61,7 @@ mod lanli;
 mod mount_facets;
 mod mount_hosts;
 mod mount_tree;
+mod mount_world;
 mod notify;
 mod one_binary;
 mod progra;

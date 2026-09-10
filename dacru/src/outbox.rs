@@ -28,10 +28,7 @@ use client::{
 use log::warn;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::world::Action;
-
-/// Under the data dir, beside `journal/` and `tree-journal/`.
-pub const DIR: &str = "outbox";
+use crate::{paths, world::Action};
 
 /// Every line's resource starts with this; the rest is minted, so no two
 /// actions ever coalesce — each one is its own save.
@@ -46,9 +43,12 @@ pub struct Outbox {
 
 impl Outbox {
 	/// Opens `data/outbox` — replaying what a previous mount left — and
-	/// the nudge the syncer waits on.
+	/// the nudge the syncer waits on. The directory's name is
+	/// [`paths::outbox`]'s: this module used to hold a `DIR` constant of its
+	/// own and `status` a third copy of the string, which is exactly the
+	/// drift D14 exists to kill.
 	pub fn open(data: &Path) -> io::Result<(Self, UnboundedReceiver<()>)> {
-		let journal = Journal::open(data.join(DIR))?;
+		let journal = Journal::open(paths::outbox(data))?;
 		let (nudge, nudges) = unbounded_channel();
 		Ok((
 			Self {
@@ -165,7 +165,7 @@ impl Outbox {
 		data: &Path,
 		bytes: u64,
 	) -> io::Result<(Self, UnboundedReceiver<()>)> {
-		let journal = Journal::open(data.join(DIR))?.with_quota(bytes);
+		let journal = Journal::open(paths::outbox(data))?.with_quota(bytes);
 		let (nudge, nudges) = unbounded_channel();
 		Ok((
 			Self {
@@ -271,5 +271,36 @@ mod tests {
 		assert_eq!(outbox.push(vec![save("gabab")]), Ok(()));
 		assert_eq!(outbox.pending_count(), 1);
 		assert_eq!(outbox.next().unwrap().1, save("gabab"));
+	}
+
+	/// D14: `status` sums the journals [`paths::journal_dirs`] names, and this
+	/// is one of them. The pin used to be a string comparison against a `DIR`
+	/// constant of our own (in `main.rs`, the only place that could see both
+	/// halves); now there is one spelling, so the honest question is the
+	/// behavioural one — a queued save really shows up where the reader looks
+	/// for it.
+	#[test]
+	fn the_outbox_is_the_directory_the_paths_table_names() {
+		let dir = TmpDir::new("dacru_outbox", "paths");
+		let (outbox, _nudges) = Outbox::open(&dir).unwrap();
+		outbox.push(vec![save("babab")]).unwrap();
+
+		let listed = paths::journal_dirs(&dir);
+		let (name, at) = listed
+			.iter()
+			.find(|(_, at)| *at == paths::outbox(&dir))
+			.unwrap_or_else(|| {
+				panic!(
+					"journal_dirs names {:?} — none of them is the outbox",
+					listed.iter().map(|(name, _)| *name).collect::<Vec<_>>()
+				)
+			});
+		assert_eq!(*name, "outbox", "the label is the directory on disk");
+		assert!(at.is_dir(), "…and opening the outbox made it");
+		assert_eq!(
+			Journal::open(at).unwrap().pending_count(),
+			1,
+			"a reader counting that directory sees the queued save"
+		);
 	}
 }

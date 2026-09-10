@@ -18,9 +18,7 @@
 
 use std::collections::HashMap;
 
-use dacru::naming;
-
-use crate::tree::Id;
+use crate::{naming, tree::Id};
 
 /// Longest stem, in bytes. Filesystems cap names at 255; a suffixed clash
 /// still has to fit after this. The cap itself lives in
@@ -80,6 +78,15 @@ impl Names {
 			// A reserved base belongs to its reserver, or to nobody here; an
 			// unreserved one goes to the incumbent — a claim held by a note
 			// that left this dir (or lost this base) is up for grabs
+			//
+			// A holder that *is* in this dir under a different base (its title
+			// moved, its grace name kept the old one) reserves this base for
+			// nobody: `ids` is what claims *this* base, so the arrivals all
+			// wear suffixes and the clean stem stays parked on the grace name
+			// that still resolves. That is right — but it is also the input
+			// that made the old full rebuild oscillate, one name flipping
+			// between rebuilds, so it is the first thing to reach for when a
+			// name won't hold still (P1's incremental projection).
 			let owner: Option<Id> = match reserved.get(&base) {
 				Some(holder) => ids.contains(holder).then(|| {
 					self.claims.insert(key, holder.clone());

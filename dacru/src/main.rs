@@ -4,15 +4,11 @@
 //! dir — on a laptop that also runs the app, dacru is a second device.
 //! See `docs/dacru.md`.
 
+// The mount's kernel door, and the unit that keeps one up. Everything else
+// dacru does lives in the library half, where the talebox `it` suite can
+// drive it for real — see `lib.rs`.
 mod daemon;
 mod fs;
-mod names;
-mod outbox;
-mod status;
-mod sync;
-mod title;
-mod tree;
-mod world;
 
 use std::{
 	io,
@@ -28,9 +24,10 @@ use client::{
 	journal::Journal,
 	secret::{DeviceKey, FileToken, TokenStore},
 };
-// The ingest pipeline, the rooms and the session verbs live in the library
-// half (`dacru::ingest`, `dacru::hosts`, `dacru::canon`, `dacru::session`),
-// where the talebox `it` suite can drive them for real — see `lib.rs`.
+// `outbox` and `world` are here for `fs.rs` as much as for `mount()`: the
+// FUSE glue is the one module still ours, and it reaches the chunk room and
+// its outbox through `crate::` — a name at the binary's root is what keeps
+// that spelling true now that both live in the library.
 use dacru::{
 	adopt,
 	canon::TreeRoom,
@@ -40,10 +37,10 @@ use dacru::{
 	hosts::HostsRoom,
 	ingest,
 	kurji::KurjiRoom,
-	paths, pin, rehearse, session, takeout, watch,
+	outbox, paths, pin, rehearse, session, status, sync, takeout, watch,
+	world::{self, World},
 };
 use fs::DacruFs;
-use world::World;
 
 #[derive(Parser)]
 #[command(name = "dacru", about = "The filesystem door: a mount, not a screen")]
@@ -447,25 +444,6 @@ mod tests {
 			tries.load(Ordering::SeqCst),
 			2,
 			"failed once, took the second time, done"
-		);
-	}
-
-	/// D14: the journal names live in `paths::journal_dirs` now, and the
-	/// outbox's is one of them. This is the seam where drift would come
-	/// back — `outbox` still owns its own `DIR` constant, so the two have
-	/// to be checked against each other until that module moves lib-side
-	/// and the constant becomes a re-export.
-	#[test]
-	fn the_outbox_is_the_directory_the_paths_table_names() {
-		let data = std::path::Path::new("/d");
-		let listed = paths::journal_dirs(data);
-		assert!(
-			listed
-				.iter()
-				.any(|(name, at)| *name == outbox::DIR && *at == data.join(outbox::DIR)),
-			"outbox::DIR is `{}`, and journal_dirs names {:?}",
-			outbox::DIR,
-			listed.iter().map(|(name, _)| *name).collect::<Vec<_>>()
 		);
 	}
 }

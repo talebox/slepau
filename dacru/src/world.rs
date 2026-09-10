@@ -19,10 +19,10 @@ use std::{
 	path::PathBuf,
 };
 
-use dacru::{atomic, clock};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+	atomic, clock,
 	names::{Dir, Names},
 	title,
 	tree::{Id, Note, Tree},

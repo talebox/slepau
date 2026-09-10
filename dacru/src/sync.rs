@@ -30,13 +30,15 @@ use client::{
 	journal::Outcome,
 	secret::TokenStore,
 };
-use dacru::{clock, courier::Courier, paths};
 use log::{info, warn};
 use serde::Deserialize;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{
+	clock,
+	courier::Courier,
 	outbox::Outbox,
+	paths, status,
 	tree::{Id, Note},
 	world::{Action, World},
 };
@@ -45,13 +47,6 @@ use crate::{
 /// `logout`) write it from another process, and a mount that's up should
 /// notice on its own, not at the next remount.
 const TOKEN_POLL: Duration = Duration::from_secs(15);
-
-/// The marker `dacru status` reads when a token exists but the node
-/// stopped knowing us — seconds since, beside the token.
-///
-/// The name is [`paths::signed_out`]'s; `status` still reads it through this
-/// re-export until that file is open for a reason of its own (D14).
-pub const SIGNED_OUT: &str = "signed_out";
 
 /// Where the mount keeps its own index in the cache: the ids it knew at
 /// last sync, so a cold start serves yesterday's tree before the wire
@@ -428,6 +423,10 @@ impl Syncer {
 		self
 			.cache
 			.set(IDS, &serde_json::to_string(&ids).unwrap_or_default());
+		// …and the count beside the cache, so `dacru status` can answer "how
+		// many notes are here" without parsing every note in it (P12). This
+		// is the only place the list's length changes.
+		status::note_count(&self.data, ids.len());
 		self.world.lock().unwrap().rebuild();
 	}
 

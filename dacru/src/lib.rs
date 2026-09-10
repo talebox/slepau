@@ -1,25 +1,27 @@
-//! dacru, as a library — **the ingest half, and the hosts room**.
+//! dacru, as a library — **everything except the kernel's own door**.
 //!
-//! The mount (fuser, the world, the chunk room) stays in the binary:
-//! nothing else may drive a FUSE session. The ingest pipeline is
-//! different — its acceptance (docs/anchor.md, M1) is "kill -9 mid-send
-//! and resume", and the talebox `it` suite proves that by running this
-//! very code in a real process it can kill. A library is the difference
-//! between that suite re-execing a test binary and a nested `cargo build`
-//! inside a test. The [`hosts`] room (M2) is a library module for the
-//! same reason: it is FUSE-agnostic by design, and the suite drives its
-//! syscall surface directly against a real node — no kernel in the loop.
+//! One rule decides what lives here: *can the talebox `it` suite drive it
+//! against a real node, in a process it can kill?* Everything can, except
+//! `fs.rs` — the fuser glue — which stays binary-side by design: nothing
+//! else may drive a FUSE session. So the ingest pipeline is a library
+//! (its acceptance, docs/anchor.md M1, is "kill -9 mid-send and resume",
+//! and a library is the difference between that suite re-execing a test
+//! binary and a nested `cargo build` inside a test), and so are the rooms
+//! — [`hosts`] (M2), [`canon`] (M3), [`facets`] (M4's render) — each
+//! FUSE-agnostic by design, driven syscall by syscall with no kernel in
+//! the loop.
 //!
-//! `main.rs` is the clap surface over this and holds no ingest or room
-//! behaviour of its own. The [`canon`] room (M3) — `tree/`, writable,
-//! journaled — lives here for the same reason: the mv-torture and
-//! two-machine gates drive its syscalls directly. So do the [`facets`]
-//! rooms (M4's render), the [`adopt`] ceremony's mechanics (M6) and the
-//! [`watch`] passes (M7) — each testable in-crate with no kernel and no
-//! node in the loop. [`history`] (undo, restore, the trash) is the same
-//! kind of one-shot verb as adopt: a path map and a door, no mount of its
-//! own. Signing in, signing out and `rm` are [`session`]'s — the clap
-//! surface really does hold nothing now.
+//! [`world`], [`sync`] and their neighbours joined them here: the mount's
+//! whole state and its wire half were binary-side for historical reasons
+//! only, which left the chunk room's semantics with in-file unit tests
+//! and `sync.rs` with none at all. They are the same shape as the rooms —
+//! state plus a door, no kernel — so the suite drives them too
+//! (`slepau/talebox/tests/it/mount_world.rs`).
+//!
+//! `main.rs` is the clap surface over this and holds no behaviour of its
+//! own: the [`adopt`] ceremony's mechanics (M6), the [`watch`] passes
+//! (M7), [`history`] (undo, restore, the trash) and [`session`] (signing
+//! in, signing out, `rm`) are all here.
 //!
 //! The rooms hold no wire (D9): what they can't answer from local state
 //! they hand the [`courier`], which owns the sockets, the deadlines, the
@@ -33,12 +35,14 @@
 //!
 //! - **leaves**: [`paths`] (the data dir as code), [`atomic`] (one
 //!   durability policy), [`fmt`] (numbers a person can read), [`clock`],
-//!   [`naming`] (the clash rule), [`rules`] (the skip ladder);
+//!   [`naming`] (the clash rule), [`rules`] (the skip ladder), [`title`]
+//!   (line 1), [`tree`] (the notes' model);
 //! - **the verb spine**: [`manifest`], [`receipt`], [`hashing`], [`git`],
 //!   then [`walk`] over them, then the verbs — [`ingest`], [`rehearse`],
 //!   [`adopt`], [`watch`], [`takeout`], [`send`];
 //! - **the rooms**: [`room`] over `client` + [`courier`]; rooms never
-//!   import each other.
+//!   import each other. The chunk room is [`world`] over [`names`] and
+//!   [`tree`], with [`outbox`] between it and [`sync`], its wire half.
 //!
 //! Anything that speaks a wire shape lives in `client`, not here.
 
@@ -59,7 +63,9 @@ pub mod hosts;
 pub mod ingest;
 pub mod kurji;
 pub mod manifest;
+pub mod names;
 pub mod naming;
+pub mod outbox;
 pub mod paths;
 pub mod pin;
 pub mod receipt;
@@ -68,9 +74,14 @@ pub mod room;
 pub mod rules;
 pub mod send;
 pub mod session;
+pub mod status;
+pub mod sync;
 pub mod takeout;
+pub mod title;
+pub mod tree;
 pub mod walk;
 pub mod watch;
+pub mod world;
 
 /// The dev lane's front door — `[lanes.dev]` nginx in `config/routes.toml`.
 /// dacru ships to boxes that have no repo to read the table from, so the one

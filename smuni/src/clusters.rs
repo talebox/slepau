@@ -33,7 +33,7 @@
 //! Pure — the vector lookup comes in as a closure, so the whole ladder is
 //! testable with fixture vectors and no file, no model, no service.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, hash_map::Entry};
 
 use lazy_static::lazy_static;
 use regex::Regex;
@@ -111,13 +111,29 @@ pub struct Member<'a> {
 struct UnionFind(Vec<usize>);
 impl UnionFind {
 	fn new(n: usize) -> Self { Self((0..n).collect()) }
+	/// Two passes, no recursion: walk to the root, then walk the same
+	/// path again pointing every node straight at it. Min-index union
+	/// plus this compression keeps the observed chains a few links long,
+	/// but "observed" is not a bound and this runs on a blocking thread
+	/// with a 2 MB stack — a loop needs no proof.
 	fn find(&mut self, i: usize) -> usize {
-		if self.0[i] != i {
-			let root = self.find(self.0[i]);
-			self.0[i] = root;
+		let mut root = i;
+		while self.0[root] != root {
+			root = self.0[root];
 		}
-		self.0[i]
+		let mut node = i;
+		while self.0[node] != node {
+			let next = self.0[node];
+			self.0[node] = root;
+			node = next;
+		}
+		root
 	}
+	/// The smaller index always wins, and that is the determinism
+	/// device, not an accident: a component's root ends up being its
+	/// minimum member no matter what order the rungs offered its edges
+	/// in, so a corpus folds the same way on every run and every
+	/// machine — and an index may hand the same pair over twice.
 	fn union(&mut self, a: usize, b: usize) {
 		let (a, b) = (self.find(a), self.find(b));
 		if a != b {
@@ -173,16 +189,20 @@ pub fn cluster(
 	// spans owners folds one person's photo under a representative they
 	// cannot see — the one thing "folding is a render, never a hiding"
 	// (`docs/lanli.md`, seam 8) forbids.
-	let mut by_stem: HashMap<(&str, &str, String), usize> = HashMap::new();
+	//
+	// The stem is derived once per member and borrowed once per owner: a
+	// file the whole household can see was otherwise one `String` clone
+	// per person, for a key that is read and dropped.
+	let stems: Vec<String> = members.iter().map(|m| norm_stem(m.name)).collect();
+	let mut by_stem: HashMap<(&str, &str, &str), usize> = HashMap::new();
 	for (i, m) in members.iter().enumerate() {
-		let stem = norm_stem(m.name);
-		if stem.is_empty() {
+		if stems[i].is_empty() {
 			continue;
 		}
 		for owner in m.owners {
-			match by_stem.entry((owner.as_str(), m.kind, stem.clone())) {
-				std::collections::hash_map::Entry::Occupied(first) => uf.union(*first.get(), i),
-				std::collections::hash_map::Entry::Vacant(slot) => {
+			match by_stem.entry((owner.as_str(), m.kind, stems[i].as_str())) {
+				Entry::Occupied(first) => uf.union(*first.get(), i),
+				Entry::Vacant(slot) => {
 					slot.insert(i);
 				},
 			}

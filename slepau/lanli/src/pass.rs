@@ -563,13 +563,13 @@ pub async fn pass_once(
 
 	if let (Some(chat), Some(media)) = (&env.chat, &env.media) {
 		moved |= look_pass(
-			env, media, chat, token, client, db, nudges, &nudged, &group_of, &mut stats,
+			env, media, chat, token, client, db, &nudged, &group_of, &mut stats,
 		)
 		.await;
 	}
 	if let (Some(hear), Some(media)) = (&env.hear, &env.media) {
 		moved |= hear_pass(
-			env, media, hear, token, client, db, nudges, &nudged, &group_of, &mut stats,
+			env, media, hear, token, client, db, &nudged, &group_of, &mut stats,
 		)
 		.await;
 	}
@@ -1262,7 +1262,6 @@ async fn look_pass(
 	token: &str,
 	client: &reqwest::Client,
 	db: &LockedAtomic<DB>,
-	nudges: &Nudges,
 	nudged: &std::collections::HashSet<&str>,
 	group_of: &std::collections::HashMap<B3, String>,
 	stats: &mut PassStats,
@@ -1562,7 +1561,6 @@ async fn hear_pass(
 	token: &str,
 	client: &reqwest::Client,
 	db: &LockedAtomic<DB>,
-	nudges: &Nudges,
 	nudged: &std::collections::HashSet<&str>,
 	group_of: &std::collections::HashMap<B3, String>,
 	stats: &mut PassStats,
@@ -1754,8 +1752,14 @@ async fn hear_pass(
 /// The head of a document's own bytes, as [`lease_pass`] cached them.
 /// `None` where the lease has not run yet, or refused.
 pub fn leased_head(db: &DB, b3: &B3, max: u64) -> Option<String> {
+	leased_head_ref(db, b3, max).map(str::to_string)
+}
+
+/// [`leased_head`] without the copy — what the streaming recipe walk
+/// takes, since it composes each text once and drops it again.
+pub fn leased_head_ref<'a>(db: &'a DB, b3: &B3, max: u64) -> Option<&'a str> {
 	db.lease(b3, max)
-		.map(|l| l.head.clone())
+		.map(|l| l.head.as_str())
 		.filter(|h| !h.is_empty())
 }
 
@@ -1905,13 +1909,17 @@ fn embed_pass(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) {
 	// How far the floats actually reach: an offset past it is a vector
 	// this box no longer holds, whatever the map says.
 	let reach = sidecar.reach();
+	// One streaming walk, not a whole-corpus map: `recipes` composed every
+	// record's recipe text at once — hundreds of megabytes on a full box,
+	// under the read guard every door waits behind — to find the handful
+	// whose mark had moved. Each text is composed, hashed and dropped
+	// where nothing is going to embed it, so what comes back *is* the
+	// queue (P12).
 	let queue: Vec<(B3, String, u64)> = {
 		let db = read_db(db);
-		let recipes = db.recipes(|b3| leased_head(&db, b3, env.blob_max));
-		db.unvectored(near::SIDECAR, &recipes, reach)
-			.into_iter()
-			.map(|(b3, text, mark)| (b3.clone(), text.to_string(), mark))
-			.collect()
+		db.stale_recipes(near::SIDECAR, reach, |b3| {
+			leased_head_ref(&db, b3, env.blob_max)
+		})
 	};
 	for (b3, text, mark) in queue {
 		let vector = embed(&text);

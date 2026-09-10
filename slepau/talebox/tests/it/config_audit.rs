@@ -112,10 +112,26 @@ fn the_shipped_one_binary_config_gives_every_service_its_own_files() {
 	assert_eq!(carried("auth", &env).pool_dataset, "auth");
 	assert_eq!(carried("chunk", &env).pool_dataset, "chunk");
 	// …and the data-at-rest rule, pinned: the service renamed, its dataset
-	// did not. `KURJI_DB_PATH` still points at a `media.db.json`, so every
-	// head a box already sealed is still the head this box reads
-	// (docs/kurji.md seam 5).
+	// did not. A box that started sealing under `media` has to keep reading
+	// the heads it wrote (docs/kurji.md seam 5).
 	assert_eq!(carried("kurji", &env).pool_dataset, "media");
+
+	// **And each one is said outright** (D4). This used to be derived from
+	// `DB_PATH`'s filename, which put identity for the most durable data a
+	// box holds on the spelling of a file first boot renames to `.imported`
+	// and never opens again — rename it and the box orphans every head it
+	// ever sealed. The media→kurji rename already paid that once, which is
+	// why `KURJI_DB_PATH` still had to point at a `media.db.json`
+	// *forever*. Now the two facts are two strings, and only this one is
+	// load-bearing.
+	for service in ["AUTH", "CHUNK", "KURJI"] {
+		assert!(
+			env.contains_key(&format!("{service}_POOL_DATASET")),
+			"config/talebox/dev.toml leaves {service}'s dataset to be derived \
+			 from its DB_PATH's filename; name it, or the file name can never \
+			 move again"
+		);
+	}
 }
 
 #[test]
@@ -437,8 +453,8 @@ fn no_config_claims_to_know_where_the_web_dist_is() {
 
 /// **The test knobs stay test knobs.**
 ///
-/// Two names make the shipped code cheaper on purpose, and both are only
-/// ever set by `tests/it/node/mod.rs`:
+/// Some names make the shipped code cheaper on purpose, and every one of
+/// them is set by `tests/it/node/mod.rs` and by nothing else:
 ///
 /// - `ARGON2_LIGHT` — argon2 at the cheapest legal parameters, so a suite
 ///   about sockets doesn't pay a second per box for a password hash. In a
@@ -446,13 +462,29 @@ fn no_config_claims_to_know_where_the_web_dist_is() {
 ///   a slow login, an unprotected one.
 /// - `TALEBOX_JOIN_POLL_MS` — the joiner's poll cadence. Harmless
 ///   comparatively, and still nothing a config should decide.
+/// - `POOL_FLIP_CRASH_AFTER`, `MEDIA_SPINE_KILL_DIR` — the two that make a
+///   process die mid-write, so the heal and the recovery can be proved.
 ///
 /// A knob that can be turned on by a file somebody copies is not a test
 /// knob; it is a setting. This is what keeps it from becoming one. Every
 /// file under `config/`, not just the ones the node loads: a name that
-/// appears anywhere in there is a name somebody will paste.
+/// appears anywhere in there is a name somebody will paste, and a commented
+/// example is a value in waiting.
+///
+/// The list is `config/names.toml`'s `scope = "test"` rows rather than two
+/// names typed here, so a test knob added later is covered the day it is
+/// declared — which is the day the schema check starts requiring it to be.
+/// The declaration files themselves are skipped: they say what these names
+/// *are*, which is the opposite of setting one.
 #[test]
 fn no_shipped_config_can_turn_a_test_knob_on() {
+	let knobs: Vec<&str> = common::conf::names()
+		.iter()
+		.filter(|n| n.scope == common::conf::Scope::Test)
+		.map(|n| n.name.as_str())
+		.collect();
+	assert!(knobs.len() >= 2, "the test knobs should have been readable");
+
 	let mut checked = 0;
 	let mut walk = vec![repo("config")];
 	while let Some(dir) = walk.pop() {
@@ -465,13 +497,19 @@ fn no_shipped_config_can_turn_a_test_knob_on() {
 			if path.extension().and_then(|e| e.to_str()) != Some("toml") {
 				continue;
 			}
+			// The schemas declare; the environments set. `names.toml` has to
+			// name every test knob — that is what makes this list right.
+			let name = path.file_name().unwrap_or_default().to_string_lossy();
+			if matches!(name.as_ref(), "names.toml" | "knobs.toml" | "claims.toml") {
+				continue;
+			}
 			checked += 1;
 			let text = fs::read_to_string(&path).unwrap();
-			for knob in ["ARGON2_LIGHT", "TALEBOX_JOIN_POLL_MS"] {
+			for knob in &knobs {
 				assert!(
 					!text.contains(knob),
 					"{} names {knob}. It is set by the test harness and by nothing \
-					else \u{2014} see pool::escrow::argon2_light.",
+					else \u{2014} see config/names.toml's scope = \"test\" rows.",
 					path.display()
 				);
 			}
@@ -777,6 +815,26 @@ fn tavla_tools() -> BTreeSet<String> {
 		.collect()
 }
 
+/// Every installer spelling `config/knobs.toml` says a knob shadows.
+///
+/// These are declared *there* and not in `config/names.toml`: a lifted
+/// setting's value belongs to the knob, and the env names live on only as
+/// aliases. The schema check below reads both lists for exactly that reason.
+fn knob_aliases() -> BTreeSet<String> {
+	read("config/knobs.toml")
+		.lines()
+		.filter_map(|line| line.trim().strip_prefix("env = ["))
+		.flat_map(|rest| {
+			rest
+				.trim_end_matches(']')
+				.split(',')
+				.map(|v| v.trim().trim_matches('"').to_owned())
+				.collect::<Vec<_>>()
+		})
+		.filter(|v| !v.is_empty())
+		.collect()
+}
+
 /// The `options` of one `set_of` in one of the two schema files.
 fn options_of(file: &str, knob: &str) -> BTreeSet<String> {
 	let text = read(file);
@@ -855,19 +913,7 @@ fn every_cap_the_code_names_is_an_option_on_the_claims_control() {
 /// alias — so this checks the *readers*, not the configs.
 #[test]
 fn nothing_still_reads_a_lifted_setting_by_its_env_name() {
-	let aliases: BTreeSet<String> = read("config/knobs.toml")
-		.lines()
-		.filter_map(|line| line.trim().strip_prefix("env = ["))
-		.flat_map(|rest| {
-			rest
-				.trim_end_matches(']')
-				.split(',')
-				.map(|v| v.trim().trim_matches('"').to_owned())
-				.collect::<Vec<_>>()
-		})
-		.filter(|v| !v.is_empty())
-		.collect();
-	assert!(!aliases.is_empty(), "the aliases should have been readable");
+	let aliases = knob_aliases();
 
 	// Where a lifted name may still legitimately appear: `common::knobs`
 	// resolves through them (that IS the alias mechanism), and the shipped
@@ -901,4 +947,179 @@ fn nothing_still_reads_a_lifted_setting_by_its_env_name() {
 		"a lifted setting is read by its knob name, never its env spelling:\n{}",
 		still.join("\n")
 	);
+}
+
+// ── the schema check ───────────────────────────────────────────────────────
+//
+// `config/names.toml` is the list of what is configuration, `config/knobs.toml`
+// the list of what is a setting. Between them they explain every name a box
+// may be handed, and these three tests are what makes that a fact rather than
+// an intention — in both directions, because dead config and unread config are
+// the same bug seen from two ends.
+//
+// This is the successor to policing dead names by hand. `WEB_DIST` and
+// `DB_INIT` keep their own tests above: those pin *why* each one is gone, in
+// prose a schema can't carry, and a check that catches a class is no reason to
+// forget the two instances that cost the most.
+
+/// Every shipped config that is an environment — `KEY="value"` lines, the
+/// shape `open … | load-env` reads. The tables beside them (`knobs.toml`,
+/// `claims.toml`, `regex.toml`, `routes.toml`, `names.toml`) are schemas,
+/// not environments, and nothing loads them into a process.
+fn env_files() -> Vec<String> {
+	let mut files = vec![
+		"config/dev.toml".to_owned(),
+		"config/prod.toml".to_owned(),
+		"config/talebox/dev.toml".to_owned(),
+		"config/talebox/prod.toml".to_owned(),
+	];
+	for service in common::conf::SERVICES {
+		for lane in ["dev", "prod"] {
+			let rest = format!("config/{service}/{lane}.toml");
+			if repo(&rest).is_file() {
+				files.push(rest);
+			}
+		}
+	}
+	files
+}
+
+/// **A config key nothing declares is refused.**
+///
+/// The failure this closes is `WEB_DIST`: six shipped configs named it, no
+/// slepau had read it in years, and it pointed at a Parcel target that never
+/// existed. Nothing failed while that was true — unread config reads like a
+/// fact, which is what makes it worse than no config at all. A hand-written
+/// test caught that one name once somebody noticed; this catches the class.
+///
+/// A key passes if `common::conf::declared_key` resolves it (whole, or as
+/// `{SERVICE}_{NAME}` over a declared name) or if it is an installer
+/// spelling `config/knobs.toml` says a knob shadows. Nothing else.
+#[test]
+fn every_shipped_config_key_is_declared_somewhere() {
+	let aliases = knob_aliases();
+	let alias = |key: &str| {
+		aliases.contains(key)
+			|| key.split_once('_').is_some_and(|(prefix, rest)| {
+				common::conf::SERVICES
+					.iter()
+					.any(|s| s.eq_ignore_ascii_case(prefix))
+					&& aliases.contains(rest)
+			})
+	};
+
+	let mut undeclared: Vec<String> = vec![];
+	let mut checked = 0;
+	for rest in env_files() {
+		for key in read_env(&rest).keys() {
+			checked += 1;
+			if common::conf::declared_key(key).is_none() && !alias(key) {
+				undeclared.push(format!("{rest} sets {key}"));
+			}
+		}
+	}
+	assert!(
+		checked > 100,
+		"only {checked} keys were read; the walk has drifted and this test is \
+		 asserting nothing"
+	);
+	assert!(
+		undeclared.is_empty(),
+		"config nothing reads is worse than no config \u{2014} it reads like a \
+		 fact. Declare the name in config/names.toml (or as a knob's `env` \
+		 alias in config/knobs.toml), or delete the line:\n{}",
+		undeclared.join("\n")
+	);
+}
+
+/// **…and a declared name nothing reads is refused too.**
+///
+/// The same bug from the other end: a name stops being read, the declaration
+/// stays, and the table starts lying about what a box does with its config.
+/// A table that is allowed to keep names nothing reads is a table nobody can
+/// trust to answer "what does this box actually look at".
+///
+/// Shipped sources only. `config/names.toml` deliberately holds no
+/// harness-only name (`IT_*`, `MATRIX_*`, the blind-anchor sidecars), so a
+/// declaration that only a test reads is a declaration that has gone stale.
+#[test]
+fn every_declared_name_is_a_name_something_reads() {
+	let shipped: String = crate::audit::rust_sources()
+		.into_iter()
+		.filter(|(path, _)| {
+			!path.contains("/tests/")
+				&& !path.ends_with("tests.rs")
+				&& !path.ends_with("test_env.rs")
+		})
+		.map(|(_, text)| text)
+		.collect();
+	assert!(
+		shipped.len() > 100_000,
+		"the sources should have been readable"
+	);
+
+	let unread: Vec<&str> = common::conf::names()
+		.iter()
+		.map(|name| name.name.as_str())
+		.filter(|name| !shipped.contains(&format!("\"{name}\"")))
+		.collect();
+	assert!(
+		unread.is_empty(),
+		"config/names.toml declares {unread:?}, which no shipped source reads. \
+		 A declaration nothing reads is the same lie as config nothing reads \
+		 \u{2014} take the row out, or find where the read went."
+	);
+}
+
+/// **The names that are files or ports are per-service, and the shared
+/// files are not** — the two halves of the same rule, pinned by name.
+///
+/// The first list is what `talebox::serve::check_collisions` refuses to boot
+/// without: two carried services holding one of these is silent data loss or
+/// a failed bind.
+///
+/// The second is the finding that came out of sorting them. `DEVICES_PATH`
+/// reads like auth's file and is not: `auth::device::{attribute, enroll,
+/// user_of}` are called from chunk (`socket.rs`, `union.rs`, `relay.rs`), so
+/// an `AUTH_DEVICES_PATH` would give auth one registry and chunk another,
+/// and a device enrolled through one door would be invisible at the other.
+/// Every name below it is the same shape: one file, whoever is asking.
+#[test]
+fn files_and_ports_are_per_service_and_the_shared_files_are_not() {
+	use common::conf::Scope;
+	let scope_of = |name: &str| {
+		common::conf::declared(name)
+			.unwrap_or_else(|| panic!("config/names.toml should declare {name}"))
+			.scope
+	};
+	for name in [
+		"DB_PATH",
+		"CACHE_PATH",
+		"DB_BACKUP_FOLDER",
+		"POOL_DATASET",
+		"SOCKET",
+		"URL",
+	] {
+		assert_eq!(
+			scope_of(name),
+			Scope::Service,
+			"{name} is a file or a port \u{2014} two carried services sharing \
+			 one is data loss or a failed bind"
+		);
+	}
+	for name in [
+		"DEVICES_PATH",
+		"REVOKED_PATH",
+		"PUSH_PATH",
+		"KNOBS_PATH",
+		"POOL_FOLDER",
+		"DB_PATH_LOG",
+	] {
+		assert_eq!(
+			scope_of(name),
+			Scope::Box,
+			"{name} is one file for the whole box; a prefixed second copy of it \
+			 is two answers to a question that has one"
+		);
+	}
 }

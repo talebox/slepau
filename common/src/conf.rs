@@ -513,10 +513,10 @@ mod tests {
 	fn every_name_the_configs_carry_is_declared() {
 		// The table's own floor — `config_audit` checks it against the
 		// shipped files; this checks the resolution rule underneath.
-		assert_eq!(declared_key("DB_PATH").map(|(n, s)| (n.scope, s)), Some((
-			Scope::Service,
-			None
-		)));
+		assert_eq!(
+			declared_key("DB_PATH").map(|(n, s)| (n.scope, s)),
+			Some((Scope::Service, None))
+		);
 		assert_eq!(
 			declared_key("CHUNK_DB_PATH").map(|(n, s)| (n.name.as_str(), s)),
 			Some(("DB_PATH", Some("chunk")))

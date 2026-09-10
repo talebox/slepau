@@ -15,6 +15,13 @@
 # The nushell lanes (`dev up`, `test fed`, `build web`) stay for humans:
 # they need nginx, ffmpeg, poppler and a shell env. Nothing here sources
 # `scripts/`.
+#
+# **Nothing runs this yet, and that is not a bug in the file.** `master`
+# tracks `rad` (Radicle); GitHub's `origin/master` is the January state,
+# 918 commits behind. So this is armed and inert: it fires the day someone
+# pushes master to GitHub, and until then "every gate on every push" is a
+# `pre-push` hook's job, not this file's. Worth knowing before anyone
+# concludes from a green tree that the gates ran.
 
 name: gates
 
@@ -118,6 +125,12 @@ jobs:
 # `test fed` / `test e2e` / `test app`: many minutes, several real boxes
 # behind real nginx, ports held throughout. They are the release gate, not
 # the push gate (AGENTS.md, Validation).
+#
+# `app/`: its own cargo workspace on purpose (root Cargo.toml, `exclude`),
+# so `--workspace` above does not reach it, and reaching it means apt
+# installing GTK and webkit2gtk on the runner. It has its own loop —
+# `app check` — and deserves its own job the day the shell breaks in a way
+# `client`'s suite doesn't catch.
 #
 # `cargo clippy`: the workspace carries hundreds of ordinary clippy
 # warnings today, so a clippy step would be noise nobody reads. Turning it

@@ -65,8 +65,9 @@ pub async fn chunks_get_id(
 	}
 }
 /// The page template, `web/dist/chunk/page.html`: baked in at build time
-/// from the prod build (`CHUNK_PAGE_PATH`, scripts/env.nu), so a release
-/// carries the one its own door serves.
+/// by `build.rs`, so a release carries the one its own door serves. With
+/// no bundle on disk the build takes the checked-in placeholder and says
+/// so — a type-check must not need Parcel to have run.
 ///
 /// `PAGE_TEMPLATE` points a running chunk at another copy. The dev lane
 /// needs it: nginx there serves `web/dist_watch` (scripts/nginx.nu), and
@@ -86,7 +87,7 @@ fn page_template() -> Cow<'static, str> {
 			},
 		}
 	}
-	Cow::Borrowed(include_str!(env!("CHUNK_PAGE_PATH")))
+	Cow::Borrowed(include_str!(concat!(env!("OUT_DIR"), "/page.html")))
 }
 /// Fills the template's slots: `PAGE_TITLE`, `PAGE_BODY`, and the edit
 /// button's `PAGE_EDIT_CLASS` / `PAGE_EDIT_HREF`. Slots are bare tokens, not

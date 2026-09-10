@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+	<title>PAGE_TITLE</title>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0" />
+	<!--
+		The page chunk bakes in when `web/dist/chunk/page.html` isn't there
+		(build.rs). Parcel's bundle names hashed stylesheets, so it can only
+		exist after `build web`; this file is what makes a *type-check* not
+		need one. Same slots, same words, none of the assets.
+	-->
+	<style>
+		body {
+			margin: 0 auto;
+			padding: 1rem;
+			max-width: 45rem;
+			font-family: system-ui, sans-serif;
+			line-height: 1.5;
+		}
+
+		img,
+		video {
+			max-width: 100%;
+		}
+
+		.edit-button {
+			display: none;
+		}
+
+		.edit-button.visible {
+			display: inline-block;
+		}
+	</style>
+</head>
+
+<body>
+	<!-- Slots the server fills, like PAGE_TITLE and PAGE_BODY: `visible` and the edit route for a member, blank for a guest -->
+	<a class="edit-button PAGE_EDIT_CLASS" href="PAGE_EDIT_HREF">
+		Edit
+		<svg width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
+			<path
+				d="M12.854.146a.5.5 0 0 0-.707 0L10.5 1.793 14.207 5.5l1.647-1.646a.5.5 0 0 0 0-.708l-3-3zm.646 6.061L9.793 2.5 3.293 9H3.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.207l6.5-6.5zm-7.468 7.468A.5.5 0 0 1 6 13.5V13h-.5a.5.5 0 0 1-.5-.5V12h-.5a.5.5 0 0 1-.5-.5V11h-.5a.5.5 0 0 1-.5-.5V10h-.5a.499.499 0 0 1-.175-.032l-.179.178a.5.5 0 0 0-.11.168l-2 5a.5.5 0 0 0 .65.65l5-2a.5.5 0 0 0 .168-.11l.178-.178z" />
+		</svg>
+	</a>
+
+	PAGE_BODY
+</body>
+
+</html>

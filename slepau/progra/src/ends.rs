@@ -14,7 +14,7 @@ use axum::{
 };
 use common::{
 	client_ip::ClientIp,
-	utils::LockedAtomic,
+	utils::{LockRecover, LockedAtomic},
 	vreji::{log_actor_id, log_actor_id_bytes},
 };
 use hyper::StatusCode;
@@ -125,7 +125,7 @@ pub async fn repos_post(
 ) -> Reply<Json<RepoView>> {
 	logged_in(&user_claims)?;
 	let name = checked_name(&body.name)?;
-	let mut db = db.write().unwrap();
+	let mut db = db.wlock();
 	let (id, created) =
 		db.create_or_match(&user_claims.user, &name, body.remote.as_deref());
 	if created {
@@ -140,8 +140,7 @@ pub async fn repos_list(
 ) -> Reply<Json<Vec<RepoView>>> {
 	logged_in(&user_claims)?;
 	Ok(Json(
-		db.read()
-			.unwrap()
+		db.rlock()
 			.list(&user_claims.user)
 			.iter()
 			.map(|(id, r)| (*id, r).into())
@@ -155,7 +154,7 @@ pub async fn repo_get(
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Reply<Json<RepoView>> {
 	logged_in(&user_claims)?;
-	let db = db.read().unwrap();
+	let db = db.rlock();
 	let repo = db.get(id).filter(|r| r.owner == user_claims.user);
 	repo.map(|r| Json((id, r).into())).ok_or_else(nothing)
 }
@@ -180,7 +179,7 @@ pub async fn bundle_post(
 ) -> Reply<Json<PushOut>> {
 	logged_in(&user_claims)?;
 	{
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		db.get(id)
 			.filter(|r| r.owner == user_claims.user)
 			.ok_or_else(nothing)?;
@@ -202,7 +201,7 @@ pub async fn bundle_push(
 ) -> Reply<Json<PushOut>> {
 	logged_in(&user_claims)?;
 	let name = checked_name(&query.name)?;
-	let (id, created) = db.write().unwrap().create_or_match(
+	let (id, created) = db.wlock().create_or_match(
 		&user_claims.user,
 		&name,
 		query.remote.as_deref().filter(|r| !r.is_empty()),
@@ -238,7 +237,7 @@ async fn push(
 
 	// The no-op: same bytes, already anchored, already claimed
 	let (name, unchanged) = {
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		let repo = db.get(id).ok_or_else(nothing)?;
 		(
 			repo.name.clone(),
@@ -286,8 +285,7 @@ async fn push(
 	}
 
 	let refs = header.refs.clone();
-	db.write()
-		.unwrap()
+	db.wlock()
 		.set_bundle(id, header.refs, &b3_hex, &media_id)
 		.ok_or_else(nothing)?;
 	log_actor_id_bytes("progra_bundle", ip.0, &user_claims.user, id.inner(), size);
@@ -309,7 +307,7 @@ pub async fn bundle_get(
 ) -> Reply<Response> {
 	logged_in(&user_claims)?;
 	let (name, b3_hex) = {
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		let repo = db
 			.get(id)
 			.filter(|r| r.owner == user_claims.user)

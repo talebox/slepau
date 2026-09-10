@@ -20,7 +20,7 @@
 use std::convert::Infallible;
 
 use axum::body::Bytes;
-use common::conf::Conf;
+use common::{conf::Conf, utils::MutexRecover};
 
 use crate::serve::SERVICE;
 
@@ -278,14 +278,14 @@ mod tests {
 						.and_then(|v| v.to_str().ok())
 						.unwrap_or_default()
 						.to_string();
-					*seen.lock().unwrap() = Some((ct, body.to_vec()));
+					*seen.mlock() = Some((ct, body.to_vec()));
 					Json(serde_json::json!({ "landed": [hex] }))
 				})
 			})
 			.route("/kurji", {
 				let seen = echo_seen.clone();
 				post(move |body: Bytes| async move {
-					*seen.lock().unwrap() = Some(body.to_vec());
+					*seen.mlock() = Some(body.to_vec());
 					Json(serde_json::json!({ "id": "vovab_kimuk" }))
 				})
 			});
@@ -304,8 +304,7 @@ mod tests {
 		assert_eq!(id, "vovab_kimuk");
 
 		let (content_type, blobs_body) = blobs_seen
-			.lock()
-			.unwrap()
+			.mlock()
 			.take()
 			.expect("the blobs door was knocked");
 		let boundary = content_type
@@ -327,7 +326,7 @@ mod tests {
 			"the payload crossed whole inside the frame"
 		);
 
-		let echoed = echo_seen.lock().unwrap().take().expect("the echo crossed");
+		let echoed = echo_seen.mlock().take().expect("the echo crossed");
 		assert_eq!(
 			&echoed[..],
 			&payload[..],

@@ -23,6 +23,7 @@ use common::{
 	conf::Conf,
 	init::{backup::backup_service, save_db},
 	node::Slepau,
+	utils::LockRecover,
 };
 use hyper::StatusCode;
 use log::warn;
@@ -142,7 +143,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		vec![backup],
 		Box::new(move || {
 			save_db(conf, &db, true);
-			cache.read().unwrap().save(conf);
+			cache.rlock().save(conf);
 		}),
 	)
 	.await

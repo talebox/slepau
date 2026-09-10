@@ -77,8 +77,20 @@ jobs:
       # share a checkout — never within one. A hosted runner is a fresh VM
       # per job. On a self-hosted runner, give it a concurrency group of
       # its own or expect `Connection refused`.
+      #
+      # Two tests assert a wall-clock window rather than waiting on a
+      # condition, and lose it on a busy machine (both were red here under
+      # five concurrent builds and green alone):
+      # `dacru room::queue::tests::a_slow_spool_read_never_blocks_a_syscall`
+      # and talebox's `mount_world::a_note_born_here_…_ack_clears_it`. A
+      # two-core runner is slower than the dev box, so expect them first.
+      # The fix belongs in those tests; a retry here would only hide them.
+      #
+      # `--no-fail-fast`, because cargo otherwise abandons every remaining
+      # test binary at the first failure: a flake in `dacru` (alphabetically
+      # early) hid talebox's whole `it` suite from this very run.
       - name: test
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
 
       # Debug and release are not the same program here: `save_db` picks
       # `to_string_pretty` vs `to_string` on `debug_assertions`, and the

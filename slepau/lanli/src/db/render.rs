@@ -11,7 +11,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use common::proquint::Proquint;
 use serde_json::{Value, json};
-use smuni::rules::DateSource;
 
 use super::{B3, DB, Facts};
 
@@ -65,13 +64,20 @@ impl DB {
 	/// `None` outside any cluster: no phash, nothing close enough, or no
 	/// company at all.
 	///
-	/// Not *the* cluster: a component now cuts into one group per owner
+	/// Not *the* cluster: a component cuts into one group per owner
 	/// (`smuni::clusters`' owner closure), so a co-owned photo sits in one
 	/// cut per person and this answers the lexicographically first of
-	/// them. That is exactly what the linear scan over a `BTreeMap` it
-	/// replaced already answered, deterministically. Which cut a *reader*
-	/// should be shown is the asker's own, and that is a render question
-	/// this does not try to settle — see [`Self::dups_of`].
+	/// them — whoever's it is. That made it the wrong question for a
+	/// reader (a household-wide count and a stranger's file name on
+	/// anna's leaf) and for the look (a caption lent uphill), so nothing
+	/// asks it any more: a reader is shown their own cut
+	/// ([`Self::dup_cut`]), the look walks every cut it may borrow from
+	/// ([`Self::dups_of`]).
+	///
+	/// Kept as the reference the index is proved against — the linear
+	/// scan over `clusters` it replaced answered exactly this, and
+	/// `db::tests` still holds it to that.
+	#[cfg(test)]
 	pub(super) fn dup_of(&self, b3: &str) -> Option<(&str, &BTreeSet<B3>)> {
 		let name = self.dup_index.get(b3)?.first()?;
 		self
@@ -80,16 +86,42 @@ impl DB {
 			.map(|(name, members)| (name.as_str(), members))
 	}
 
+	/// The near-dup cut to show `user`, and **how much of it is theirs** —
+	/// the one a `dups/<cluster>/` listing of theirs would actually fill.
+	/// `None` where they see no company at all.
+	///
+	/// A component cuts into one owner-closed group per owner, and the
+	/// cuts overlap (`smuni::clusters`, D2's ruling): the cut to read is
+	/// the one holding the most of the asker's own, first by cluster key
+	/// where two hold the same. Everything a person is told about a fold
+	/// then comes from that cut alone — the count they could go and see,
+	/// and a name derived off their own hash-smallest member rather than
+	/// off a housemate's file name.
+	fn dup_cut(&self, user: &str, b3: &str) -> Option<(&str, usize)> {
+		let mut best: Option<(&str, usize)> = None;
+		for (name, members) in self.dups_of(b3) {
+			let mine = members
+				.iter()
+				.filter(|b3| self.facts.get(*b3).is_some_and(|f| f.owners.contains(user)))
+				.count();
+			if best.is_none_or(|(_, most)| mine > most) {
+				best = Some((name, mine));
+			}
+		}
+		best
+	}
+
 	/// The content behind one kurji media id — the route to the bytes
 	/// read backwards. `None` for an id this box has never derived a fact
 	/// for, which is "not yet", not "no such thing".
 	pub fn by_media(&self, id: &str) -> Option<&B3> { self.media_index.get(id) }
 
-	/// Every near-dup cluster `b3` sits in, by cluster key — the whole
-	/// answer where [`Self::dup_of`] takes the first. A member co-owned
-	/// across a household sits in one owner-closed cut per owner, and the
-	/// cuts overlap on purpose (D2's ruling): the one a person should read
-	/// is the one their own name is in.
+	/// Every near-dup cluster `b3` sits in, by cluster key. A member
+	/// co-owned across a household sits in one owner-closed cut per
+	/// owner, and the cuts overlap on purpose (D2's ruling): the one a
+	/// person should read is the one their own name is in
+	/// ([`Self::dup_cut`]), and the one a caption may come from is any
+	/// whose representative covers them (`DB::look_of`).
 	pub fn dups_of(&self, b3: &str) -> impl Iterator<Item = (&str, &BTreeSet<B3>)> {
 		self
 			.dup_index
@@ -207,7 +239,7 @@ impl DB {
 		true
 	}
 
-	/// Rebuilds [`Self::dup_of`]'s map — member → every cluster key it
+	/// Rebuilds [`Self::dups_of`]'s map — member → every cluster key it
 	/// sits in. The one write path is [`Self::set_clusters`], which owns
 	/// `clusters`; nothing else may move either.
 	fn reindex_dups(&mut self) {
@@ -376,12 +408,13 @@ impl DB {
 			.values()
 			.filter(|f| f.owners.contains(user))
 			.count();
-		// by-date holds what has a real date — mtime dates nothing
-		let dated = self
-			.facts
-			.values()
-			.filter(|f| f.owners.contains(user) && f.source != DateSource::Mtime)
-			.count();
+		// by-date holds what has a real date — mtime dates nothing — and
+		// a headline is what its own cells add up to. Counted off the
+		// index like every other facet, because the timeline is the one
+		// render that *folds*: a burst of twelve stands there as one row,
+		// and a headline that counted the twelve would promise eleven
+		// rows nobody can open (`dups/<cluster>/` is where they are).
+		let dated = self.owned_under(user, "date");
 		let mut out = vec![
 			json!({ "facet": "date", "count": dated }),
 			json!({ "facet": "kind", "count": mine }),
@@ -487,15 +520,17 @@ impl DB {
 				if !told.is_empty() {
 					leaf["told"] = Value::Array(told);
 				}
-				// A near-dup cluster's own name and size — how a client finds
+				// A near-dup cut's own name and size — how a client finds
 				// the eleven a `date/…` row folded away (`dups/<cluster>/`,
 				// or `/about` on any one of them): folding is a render, never
-				// a hiding (seam 8's gate, the second half).
-				if let Some((cluster, members)) = self.dup_of(b3)
-					&& members.len() > 1
+				// a hiding (seam 8's gate, the second half). The asker's own
+				// cut, counted as they can see it, so the number here and
+				// the listing it points at are the same answer.
+				if let Some((cluster, mine)) = self.dup_cut(user, b3)
+					&& mine > 1
 				{
 					leaf["dup_cluster"] = json!(cluster);
-					leaf["dup_count"] = json!(members.len());
+					leaf["dup_count"] = json!(mine);
 				}
 				out.push(leaf);
 			}

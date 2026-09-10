@@ -430,6 +430,68 @@ fn a_housemates_caption_never_surfaces_on_a_photo_they_cant_see() {
 	assert!(!db.look_candidates().contains(&hers), "so it never queues");
 }
 
+/// **S1's gate.** `dup_count` is exactly what the asker's own
+/// `dups/<cluster>/` listing holds — the same number, out of the same
+/// cut. A component cuts into one owner-closed group per owner, and the
+/// leaf used to carry the household-wide count under whichever cut
+/// sorted first: anna learned how many copies bob keeps, read a fragment
+/// of his file name in the cluster key, and then got a different number
+/// when she opened it.
+#[test]
+fn a_dup_count_is_exactly_what_the_askers_own_listing_holds() {
+	let mut db = DB::default();
+	let mut new = BTreeMap::new();
+	let shared = "55".repeat(32);
+	let hers: Vec<B3> = ["11", "33"].iter().map(|s| s.repeat(32)).collect();
+	let his: Vec<B3> = ["22", "44"].iter().map(|s| s.repeat(32)).collect();
+	let mut both = photo("shared.jpg", "id_s", "anna");
+	both.owners.insert("bob".into());
+	new.insert(shared.clone(), both);
+	for (i, b3) in hers.iter().enumerate() {
+		new.insert(b3.clone(), photo("lake.jpg", &format!("id_h{i}"), "anna"));
+	}
+	for (i, b3) in his.iter().enumerate() {
+		new.insert(b3.clone(), photo("ledger.jpg", &format!("id_b{i}"), "bob"));
+	}
+	db.replace_facts(new);
+	// One component, two owner-closed cuts, overlapping on the shot they
+	// share — what `smuni::clusters` hands over for a shared album
+	let anna: BTreeSet<B3> = hers.iter().chain([&shared]).cloned().collect();
+	let bob: BTreeSet<B3> = his.iter().chain([&shared]).cloned().collect();
+	assert!(db.set_clusters(vec![anna.clone(), bob.clone()]));
+
+	for (user, mine, stem, theirs) in [
+		("anna", &anna, "lake", "ledger"),
+		("bob", &bob, "ledger", "lake"),
+	] {
+		let july = db.facet(user, "date/2019/07").unwrap();
+		for leaf in july["files"].as_array().unwrap() {
+			assert_eq!(leaf["dup_count"], mine.len(), "{user}: {leaf}");
+			// Named off a file they own themselves, never off a fragment
+			// of a housemate's
+			let cluster = leaf["dup_cluster"].as_str().unwrap();
+			assert!(
+				cluster.starts_with(&format!("{stem}_")),
+				"{user}: {cluster}"
+			);
+			assert!(!cluster.contains(theirs), "{user}: {cluster}");
+			// …and the listing it points at answers with exactly that
+			// many, every one of them theirs
+			let listing = db.facet(user, &format!("dups/{cluster}")).unwrap();
+			let files = listing["files"].as_array().unwrap();
+			assert_eq!(
+				files.len(),
+				mine.len(),
+				"{user}: the count and the listing are one answer"
+			);
+			for f in files {
+				let b3 = f["b3"].as_str().unwrap();
+				assert!(db.get(b3).unwrap().owners.contains(user), "{user}: {b3}");
+			}
+		}
+	}
+}
+
 /// A format-6 savefile predates `phash` and `ingest` — both new,
 /// additive fields must default cleanly, never poison the load.
 #[test]

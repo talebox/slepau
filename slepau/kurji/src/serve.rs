@@ -20,11 +20,11 @@ use axum::{
 use common::{
 	Cache,
 	conf::Conf,
-	fenced::fence_writes,
+	fenced::{Fence, fence_writes},
 	init::backup::spine_backup_service,
 	node::Slepau,
-	socket::{ResourceMessage, SocketOpts},
-	utils::LockRecover,
+	socket::{ResourceMessage, ResourceSender, SocketOpts},
+	utils::{LockRecover, LockedAtomic},
 };
 use hyper::StatusCode;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -50,6 +50,80 @@ pub const GREETING: &str = "\
 /// this crate: kurji is their only reader, so they were never a collision
 /// — but they are per-service names all the same.
 pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
+
+/// kurji's routes, with no listener behind them.
+///
+/// Split out of [`build`] so the layer stack that actually serves — the
+/// fence, the login, the librarian's hand, in the order they are really
+/// mounted — is the one a test drives. A second router written for the
+/// tests would agree with this one right up until it didn't: the wiring
+/// was exercised only by the it-suite spawning a real binary, which is
+/// the most expensive place to catch the cheapest class of bug.
+pub fn router(
+	db: LockedAtomic<db::DB>,
+	resource_tx: ResourceSender,
+	task_tx: mpsc::Sender<db::task::Task>,
+	shutdown_rx: watch::Receiver<()>,
+	fence: Fence,
+) -> Router {
+	let short_timeout = || {
+		TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(30))
+	};
+
+	Router::new()
+		.route(
+			"/stream",
+			// Members, and the librarian listening for pings — see
+			// `librarian::stream_auth` for why it isn't `auth_required`
+			get(socket::websocket_handler)
+				.layer::<_, std::convert::Infallible>(from_fn(librarian::stream_auth))
+				.layer(short_timeout()),
+		)
+		.route(
+			"/stats",
+			get(ends::stats)
+				.layer::<_, std::convert::Infallible>(from_fn(
+					auth::validate::flow::auth_required,
+				))
+				.layer(short_timeout()),
+		)
+		// The reference registry's write door (docs/anchor.md M0d): a sibling
+		// service states which media its records reference. Gated on a
+		// service token (auth::service), not a login.
+		.route(
+			"/claims/{service}",
+			post(ends::claims_post).layer(short_timeout()),
+		)
+		// Every other door, once per spelling — see [`user_routes`].
+		.merge(user_routes(""))
+		.merge(user_routes("/kurji"))
+		// Every route, unlike chunk's: kurji has no read that arrives as an
+		// unsafe method, so "unsafe method = write" is exactly right here and
+		// a per-route mount would only be four places to forget one.
+		//
+		// HTTP only, and deliberately. kurji's socket dispatch writes
+		// nothing — but `views/all/paged` carries its query in `value`, and
+		// `Fence::check_socket` reads a `value` as a write, so guarding the
+		// socket too would refuse a *read* on a fenced node. Reads are always
+		// served; see `common::fenced`.
+		.layer(from_fn(fence_writes))
+		.layer(axum::middleware::from_fn(auth::validate::authenticate))
+		.layer(
+			tower::ServiceBuilder::new()
+				.layer(HandleErrorLayer::new(|_| async {
+					StatusCode::SERVICE_UNAVAILABLE
+				}))
+				.concurrency_limit(100)
+				.layer(Extension(shutdown_rx))
+				.layer(Extension(resource_tx))
+				.layer(Extension(task_tx))
+				.layer(Extension(db))
+				// Read by `common::fenced::fence_writes`, which is shared
+				// middleware and so can only reach a request extension — the
+				// one boot-time singleton that stays one.
+				.layer(Extension(fence)),
+		)
+}
 
 pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let conf = conf();
@@ -159,62 +233,13 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		});
 	}
 
-	let short_timeout = || {
-		TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(30))
-	};
-
-	// Build router
-	let app = Router::new()
-		.route(
-			"/stream",
-			// Members, and the librarian listening for pings — see
-			// `librarian::stream_auth` for why it isn't `auth_required`
-			get(socket::websocket_handler)
-				.layer::<_, std::convert::Infallible>(from_fn(librarian::stream_auth))
-				.layer(short_timeout()),
-		)
-		.route(
-			"/stats",
-			get(ends::stats)
-				.layer::<_, std::convert::Infallible>(from_fn(
-					auth::validate::flow::auth_required,
-				))
-				.layer(short_timeout()),
-		)
-		// The reference registry's write door (docs/anchor.md M0d): a sibling
-		// service states which media its records reference. Gated on a
-		// service token (auth::service), not a login.
-		.route(
-			"/claims/{service}",
-			post(ends::claims_post).layer(short_timeout()),
-		)
-		// Every other door, once per spelling — see [`user_routes`].
-		.merge(user_routes(""))
-		.merge(user_routes("/kurji"))
-		// Every route, unlike chunk's: kurji has no read that arrives as an
-		// unsafe method, so "unsafe method = write" is exactly right here and
-		// a per-route mount would only be four places to forget one.
-		//
-		// HTTP only, and deliberately. kurji's socket dispatch writes
-		// nothing — but `views/all/paged` carries its query in `value`, and
-		// `Fence::check_socket` reads a `value` as a write, so guarding the
-		// socket too would refuse a *read* on a fenced node. Reads are always
-		// served; see `common::fenced`.
-		.layer(from_fn(fence_writes))
-		.layer(axum::middleware::from_fn(auth::validate::authenticate))
-		.layer(
-			tower::ServiceBuilder::new()
-				.layer(HandleErrorLayer::new(|_| async {
-					StatusCode::SERVICE_UNAVAILABLE
-				}))
-				.concurrency_limit(100)
-				.layer(Extension(shutdown_rx.clone()))
-				.layer(Extension(resource_tx.clone()))
-				.layer(Extension(task_tx.clone()))
-				.layer(Extension(hits.clone()))
-				.layer(Extension(db.clone()))
-				.layer(Extension(common::node::fence(conf))),
-		);
+	let app = router(
+		db.clone(),
+		resource_tx.clone(),
+		task_tx,
+		shutdown_rx.clone(),
+		common::node::fence(conf),
+	);
 
 	let conversion_service = tokio::spawn(db::task::conversion_service(
 		db.clone(),
@@ -559,15 +584,180 @@ pub fn socket_opts(user: &auth::UserClaims) -> SocketOpts {
 
 #[cfg(test)]
 mod test {
+	//! kurji's real layer stack, driven by `oneshot`.
+	//!
+	//! What these pin is the *mounting*, not the decisions: that the fence
+	//! is reached at all, that it sits outside the login so a logged-out
+	//! write meets the pen move rather than a 401, and that every door
+	//! answers under both spellings. Before [`router`] existed, the only
+	//! place any of that was exercised was the it-suite spawning a real
+	//! binary — the most expensive place to catch the cheapest bug.
+
+	use axum::body::Body;
+	use common::{federation::Fed, fenced::Fenced};
+	use hyper::Request;
+	use tower::ServiceExt;
+
 	use super::*;
 
-	/// The router builds, in both spellings. Cheap, and it is the only
-	/// place a route that collides with another (`views/counts` against
-	/// `views/{id}`, say) would ever be caught — the collision is a panic
-	/// at insert time, at boot, on a real box.
-	#[test]
-	fn every_door_mounts_in_both_spellings() {
-		let _ = user_routes("");
-		let _ = user_routes("/kurji");
+	/// The router `build` mounts, with nothing running behind it.
+	///
+	/// The DB is empty and the task receiver is dropped on the spot: every
+	/// door below answers before it needs either, and a door that stopped
+	/// doing so would say so loudly rather than quietly passing.
+	fn app(fence: Fence) -> Router {
+		crate::test_env::log_db();
+		let (_shutdown, shutdown_rx) = watch::channel(());
+		router(
+			Arc::new(RwLock::new(db::DB::default())),
+			broadcast::channel::<ResourceMessage>(8).0,
+			mpsc::channel(8).0,
+			shutdown_rx,
+			fence,
+		)
+	}
+
+	/// A box that held a placement doc and can't read one now
+	/// ([`Fed::closed`]): it refuses every write and serves every read.
+	///
+	/// The other fenced posture — the pen moved to a peer — needs a signed
+	/// doc and a root key to set up, and reaches [`fence_writes`] through
+	/// the very same [`Fence::check`]. What differs is the sentence in
+	/// [`Fenced`], and the sentence is not what is mounted here.
+	fn fenced() -> Fence {
+		let dir = std::env::temp_dir().join("kurji_fence_unread");
+		Fence::new(
+			Some(Arc::new(Fed::closed(&dir, WHY))),
+			"north",
+			"north/media",
+		)
+	}
+	const WHY: &str = "Your placement doc won't read.";
+
+	/// A request the way nginx hands one over — `x-real-ip` included, so a
+	/// door that reads the caller's address answers rather than 500ing,
+	/// which would make every `assert_ne!` below pass for the wrong reason.
+	fn req(method: &str, uri: &str, body: &'static str) -> Request<Body> {
+		Request::builder()
+			.method(method)
+			.uri(uri)
+			.header("x-real-ip", "127.0.0.1")
+			.header("content-type", "application/json")
+			.body(Body::from(body))
+			.unwrap()
+	}
+
+	async fn status_of(
+		fence: Fence,
+		method: &str,
+		uri: &str,
+		body: &'static str,
+	) -> StatusCode {
+		app(fence)
+			.oneshot(req(method, uri, body))
+			.await
+			.unwrap()
+			.status()
+	}
+
+	/// The pen moved, so a write is refused — and refused *before* the
+	/// login, which is the whole point of where the layer sits: a client
+	/// with a stale cookie must learn the pen moved, not that it is
+	/// logged out.
+	#[tokio::test]
+	async fn a_fenced_write_is_refused_before_anyone_asks_who_is_writing() {
+		let res = app(fenced())
+			.oneshot(req("POST", "/kurji/views", r#"{"name":"mine"}"#))
+			.await
+			.unwrap();
+		assert_eq!(res.status(), StatusCode::CONFLICT);
+		let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		let refused: Fenced = serde_json::from_slice(&bytes).unwrap();
+		assert_eq!(
+			refused.why, WHY,
+			"the refusal is the fence's, carried to the caller intact"
+		);
+	}
+
+	/// …and a solo box — every dev binary, every box that never joined a
+	/// federation — is refused nothing. Without this the test above would
+	/// pass just as well against a router that 409s everybody.
+	#[tokio::test]
+	async fn a_solo_box_is_refused_nothing() {
+		assert_ne!(
+			status_of(
+				Fence::solo("north", "north/media"),
+				"POST",
+				"/kurji/views",
+				r#"{"name":"mine"}"#
+			)
+			.await,
+			StatusCode::CONFLICT,
+		);
+	}
+
+	/// `docs/talebox_federation.md`: *"a fenced node refuses writes with
+	/// `Fenced` and serves reads"* — so a pen move must never cost the
+	/// gallery a page it could still draw.
+	#[tokio::test]
+	async fn a_fenced_node_still_serves_every_read() {
+		for (method, uri, body) in [
+			("GET", "/kurji/timeline", ""),
+			("GET", "/kurji/facts/mine", ""),
+			("GET", "/kurji/views", ""),
+		] {
+			assert_ne!(
+				status_of(fenced(), method, uri, body).await,
+				StatusCode::CONFLICT,
+				"{method} {uri} is a read; refusing it turns a pen move into an \
+				 outage"
+			);
+		}
+	}
+
+	/// Every door, in both spellings, through the stack that serves them:
+	/// nginx and the front door strip `/kurji/`, a direct dev port doesn't.
+	///
+	/// Building the router at all is half the value — a route that collides
+	/// with another (`views/counts` against `views/{id}`, say) panics at
+	/// insert time, on a real box, at boot. Driving it is the other half:
+	/// a door mounted under one spelling only builds perfectly well.
+	#[tokio::test]
+	async fn every_door_answers_in_both_spellings() {
+		for (method, uri, body) in [
+			("GET", "/timeline", ""),
+			("GET", "/views", ""),
+			(
+				"POST",
+				"/views/counts",
+				r#"{"membership":{},"candidates":[]}"#,
+			),
+			("GET", "/facts/mine", ""),
+			("GET", "/facts/places", ""),
+			("GET", "/breakdown", ""),
+			("POST", "/refs", r#"{"ids":[]}"#),
+			("POST", "/ingest/have", r#"{"hashes":[]}"#),
+			("GET", "/tree/babab_babab", ""),
+			("GET", "/blob/00", ""),
+		] {
+			for uri in [uri.to_string(), format!("/kurji{uri}")] {
+				assert_ne!(
+					status_of(Fence::solo("north", "north/media"), method, &uri, body).await,
+					StatusCode::NOT_FOUND,
+					"{method} {uri} isn't mounted"
+				);
+			}
+		}
+		// The upload door is the one that isn't `{prefix}{path}`: axum keeps
+		// `/kurji` and `/kurji/` apart, and the callers post to the first.
+		for uri in ["/", "/kurji"] {
+			assert_ne!(
+				status_of(Fence::solo("north", "north/media"), "POST", uri, "").await,
+				StatusCode::NOT_FOUND,
+				"POST {uri} isn't mounted"
+			);
+		}
 	}
 }

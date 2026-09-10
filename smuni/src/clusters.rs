@@ -7,7 +7,9 @@
 //!    can: two photos never share a name and are rarely close in size,
 //!    but a burst's frames are visually identical. Free, no model, gated
 //!    to pairs sharing an owner so two households' unrelated photos never
-//!    fold into one.
+//!    fold into one. Found by a multi-index probe over six blocks of the
+//!    hash, not by a pair loop: one person's 150k rasters are 1.1e10
+//!    pairs, and this rung re-runs every cycle.
 //! 1. **Exact dup** — already solved before this call: same hash, one row.
 //! 2. **Name-stem clustering** — free, deterministic: normalize the stem
 //!    (strip `_final`, `_v2`, `(1)`, `copy`, case), group within kind.
@@ -52,6 +54,23 @@ use crate::vectors::{dot, normalize};
 /// between "the same picture, re-encoded" (single digits) and "two
 /// different pictures of the same subject" (20+).
 pub const HAMMING_BITS: u32 = 10;
+
+/// Rung 0's split of the 64-bit dHash, as `(shift, width)`: six blocks
+/// of 11/11/11/11/10/10 bits. Six is exactly what [`HAMMING_BITS`] pays
+/// for — if all six blocks of a pair carried two or more flipped bits
+/// the distance would be at least 12, so a pair inside the budget always
+/// matches its partner *exactly* in some block, or one bit away from it.
+/// Asking each block for its own value and its ≤ 11 one-bit neighbours —
+/// 70 lookups a raster — therefore finds every pair the all-pairs scan
+/// found, and the popcount still decides which are real.
+///
+/// Narrower blocks, more of them, is the tempting trade and it is a
+/// trap: eleven blocks of six bits would pigeonhole a *zero*-error
+/// block and need no flips at all, but 2⁶ is 64 buckets and a
+/// household's whole photo roll lands in every one of them — the probe
+/// would hand back the quadratic scan it was built to replace.
+const HAMMING_BLOCKS: [(u32, u32); 6] =
+	[(0, 11), (11, 11), (22, 11), (33, 11), (44, 10), (54, 10)];
 
 /// Two same-kind, similar-sized files are one document when their
 /// embeddings agree this hard. MiniLM-class text vectors put true
@@ -142,6 +161,78 @@ impl UnionFind {
 	}
 }
 
+/// Rung 0: same owner, dHashes close — a burst, a retake, a resave.
+///
+/// Bucketed by owner first: that is both the correctness gate (never
+/// fold across owners) and the shape the index below is built inside —
+/// a bucket's real key is `(owner, block, bits)`, and the owner half is
+/// the loop.
+///
+/// Inside one owner it is multi-index hashing, not a pair loop. One
+/// person can hold a household's whole photo roll — 150k rasters is
+/// 1.1e10 pairs, a minute of a core, and this rung re-runs every cycle.
+/// So every raster is filed under each of its [`HAMMING_BLOCKS`], and
+/// then asks each of its own blocks — and their one-bit neighbours —
+/// who else is filed there. ~70 lookups instead of n comparisons, and
+/// the pigeonhole makes it exhaustive rather than approximate.
+fn hamming_rung(members: &[Member], uf: &mut UnionFind) {
+	let mut by_owner: HashMap<&str, Vec<(u64, usize)>> = HashMap::new();
+	for (i, m) in members.iter().enumerate() {
+		let Some(phash) = m.phash else { continue };
+		for owner in m.owners {
+			by_owner.entry(owner.as_str()).or_default().push((phash, i));
+		}
+	}
+	for bucket in by_owner.into_values() {
+		// One entry per *distinct* hash. Ten frames of a locked-off shot
+		// share a dHash exactly: fold them here at distance 0 and carry
+		// one of them into the index, because whatever is inside the
+		// budget of one is inside it of all. Without this a roll of blank
+		// scans — every dHash 0 — files the whole roll into one bucket
+		// and hands the quadratic scan straight back.
+		let mut reps: Vec<(u64, usize)> = Vec::new();
+		let mut first: HashMap<u64, usize> = HashMap::new();
+		for (phash, i) in bucket {
+			match first.entry(phash) {
+				Entry::Occupied(seen) => uf.union(*seen.get(), i),
+				Entry::Vacant(slot) => {
+					slot.insert(i);
+					reps.push((phash, i));
+				},
+			}
+		}
+		let mut index: HashMap<(usize, u64), Vec<usize>> = HashMap::new();
+		for (p, &(phash, _)) in reps.iter().enumerate() {
+			for (b, &(shift, width)) in HAMMING_BLOCKS.iter().enumerate() {
+				let bits = (phash >> shift) & ((1 << width) - 1);
+				index.entry((b, bits)).or_default().push(p);
+			}
+		}
+		for (p, &(phash, i)) in reps.iter().enumerate() {
+			for (b, &(shift, width)) in HAMMING_BLOCKS.iter().enumerate() {
+				let bits = (phash >> shift) & ((1 << width) - 1);
+				let probes = std::iter::once(bits).chain((0..width).map(|f| bits ^ (1 << f)));
+				for probe in probes {
+					let Some(filed) = index.get(&(b, probe)) else {
+						continue;
+					};
+					for &q in filed {
+						// Forward only: the pigeonhole is symmetric, so every
+						// pair is offered from its lower side as well
+						if q <= p {
+							continue;
+						}
+						let (other, j) = reps[q];
+						if (phash ^ other).count_ones() <= HAMMING_BITS {
+							uf.union(i, j);
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 /// The whole ladder: the Hamming rung over pictures always, rung 2
 /// (stems) always, rung 3 (cosine) wherever `vector` answers. Returns
 /// groups of ≥ 2 members, deterministically ordered.
@@ -150,38 +241,24 @@ pub fn cluster(
 	vector: impl Fn(&str) -> Option<Vec<f32>>,
 	threshold: f32,
 ) -> Vec<BTreeSet<String>> {
+	ladder(members, vector, threshold, hamming_rung)
+}
+
+/// [`cluster`] with rung 0 handed in. An index standing in for a scan of
+/// every pair is only worth having if it folds *exactly* what the scan
+/// folded, and the only honest proof of that is running both over the
+/// same corpus and demanding the same answer — so the rung is a
+/// parameter, the property test passes the old quadratic scan, and every
+/// other line of the ladder is shared rather than transcribed.
+fn ladder(
+	members: &[Member],
+	vector: impl Fn(&str) -> Option<Vec<f32>>,
+	threshold: f32,
+	hamming: impl Fn(&[Member], &mut UnionFind),
+) -> Vec<BTreeSet<String>> {
 	let mut uf = UnionFind::new(members.len());
 
-	// Rung 0: same owner, dHashes close — a burst, a retake, a resave.
-	// Bucketed by owner first: both the correctness gate (never fold
-	// across owners) and the whole of this rung's performance budget —
-	// the comparison is quadratic in one owner's own raster count, never
-	// the household's.
-	let mut by_owner: HashMap<&str, Vec<usize>> = HashMap::new();
-	for (i, m) in members.iter().enumerate() {
-		if m.phash.is_none() {
-			continue;
-		}
-		for owner in m.owners {
-			by_owner.entry(owner.as_str()).or_default().push(i);
-		}
-	}
-	for idx in by_owner.into_values() {
-		for a in 0..idx.len() {
-			for b in a + 1..idx.len() {
-				let (i, j) = (idx[a], idx[b]);
-				if uf.find(i) == uf.find(j) {
-					continue;
-				}
-				let (Some(pi), Some(pj)) = (members[i].phash, members[j].phash) else {
-					continue;
-				};
-				if (pi ^ pj).count_ones() <= HAMMING_BITS {
-					uf.union(i, j);
-				}
-			}
-		}
-	}
+	hamming(members, &mut uf);
 
 	// Rung 2: same owner, same kind, same normalized stem — free.
 	// Owner-keyed like rung 0, and for the same reason: two cameras both
@@ -510,5 +587,218 @@ mod tests {
 			picture(&c2, "b.jpg", 0b0111_1111_1111, &anna),
 		];
 		assert!(cluster(&members, |_| None, COSINE_THRESHOLD).is_empty());
+	}
+
+	// ── the index, against the scan it replaced ────────────────────────
+
+	/// Rung 0 as it stood: every pair of one owner's rasters, popcount
+	/// and all. Kept because it is the property test's reference — the
+	/// probe above is worth having only if it folds exactly this.
+	fn hamming_rung_quadratic(members: &[Member], uf: &mut UnionFind) {
+		let mut by_owner: HashMap<&str, Vec<usize>> = HashMap::new();
+		for (i, m) in members.iter().enumerate() {
+			if m.phash.is_none() {
+				continue;
+			}
+			for owner in m.owners {
+				by_owner.entry(owner.as_str()).or_default().push(i);
+			}
+		}
+		for idx in by_owner.into_values() {
+			for a in 0..idx.len() {
+				for b in a + 1..idx.len() {
+					let (i, j) = (idx[a], idx[b]);
+					if uf.find(i) == uf.find(j) {
+						continue;
+					}
+					let (Some(pi), Some(pj)) = (members[i].phash, members[j].phash) else {
+						continue;
+					};
+					if (pi ^ pj).count_ones() <= HAMMING_BITS {
+						uf.union(i, j);
+					}
+				}
+			}
+		}
+	}
+
+	/// SplitMix64 in nine lines. A corpus generator needs a stream of
+	/// bits, not a dependency (`docs/smuni.md`'s refusal), and a seed is
+	/// what makes a failing case reproducible.
+	struct Rng(u64);
+	impl Rng {
+		fn bits(&mut self) -> u64 {
+			self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+			let mut z = self.0;
+			z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+			z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+			z ^ (z >> 31)
+		}
+		fn below(&mut self, n: usize) -> usize { (self.bits() % n as u64) as usize }
+	}
+
+	/// A household's worth of noise, owned so the [`Member`]s can borrow
+	/// it: a few people with overlapping albums, a handful of scenes each
+	/// re-shot with a random number of bits flipped (landing on both
+	/// sides of [`HAMMING_BITS`]), names that sometimes share a stem,
+	/// sizes that sometimes share a band, vectors for about half of it —
+	/// and, now and then, a file nobody owns.
+	struct Corpus {
+		b3: Vec<String>,
+		kind: Vec<&'static str>,
+		name: Vec<String>,
+		size: Vec<u64>,
+		phash: Vec<Option<u64>>,
+		owners: Vec<BTreeSet<String>>,
+		vectors: HashMap<String, Vec<f32>>,
+	}
+
+	impl Corpus {
+		fn members(&self) -> Vec<Member<'_>> {
+			(0..self.b3.len())
+				.map(|i| Member {
+					b3: &self.b3[i],
+					kind: self.kind[i],
+					name: &self.name[i],
+					size: self.size[i],
+					phash: self.phash[i],
+					owners: &self.owners[i],
+				})
+				.collect()
+		}
+	}
+
+	fn corpus(seed: u64, n: usize) -> Corpus {
+		let mut r = Rng(seed);
+		let people = ["anna", "bob", "cleo", "dev"];
+		let stems = ["resume", "notes", "img_1234", "trip", "scan"];
+		let kinds = ["image", "text", "document"];
+		let scenes: Vec<u64> = (0..6).map(|_| r.bits()).collect();
+		let mut c = Corpus {
+			b3: vec![],
+			kind: vec![],
+			name: vec![],
+			size: vec![],
+			phash: vec![],
+			owners: vec![],
+			vectors: HashMap::new(),
+		};
+		for i in 0..n {
+			c.b3.push(format!("{i:06}").repeat(10));
+			c.kind.push(kinds[r.below(kinds.len())]);
+			let stem = stems[r.below(stems.len())];
+			c.name.push(match r.below(4) {
+				0 => format!("{stem}_final_v{}.docx", r.below(9)),
+				1 => format!("{stem} ({}).docx", r.below(9)),
+				2 => format!("{stem}_{i}.jpg"),
+				_ => format!("{stem}.txt"),
+			});
+			c.size.push(match r.below(3) {
+				0 => 10_000, // a crowd that shares one size exactly
+				1 => 10_000 + r.below(4_000) as u64,
+				_ => 1 + r.below(4_000_000) as u64,
+			});
+			c.phash.push(if r.below(3) == 0 {
+				None
+			} else {
+				let mut h = scenes[r.below(scenes.len())];
+				for _ in 0..r.below(17) {
+					h ^= 1u64 << r.below(64);
+				}
+				Some(h)
+			});
+			let mut owners = BTreeSet::new();
+			for _ in 0..1 + r.below(2) {
+				owners.insert(people[r.below(people.len())].to_string());
+			}
+			if r.below(20) == 0 {
+				owners.clear(); // nobody's file folds with nothing
+			}
+			c.owners.push(owners);
+			if r.below(2) == 0 {
+				let base = r.below(8);
+				let v: Vec<f32> = (0..8)
+					.map(|d| {
+						let core = if d == base { 6.0 } else { 0.0 };
+						let noise = (r.below(200) as f32 - 100.0) / 100.0;
+						if r.below(30) == 0 { 0.0 } else { core + noise }
+					})
+					.collect();
+				c.vectors.insert(c.b3[i].clone(), v);
+			}
+		}
+		c
+	}
+
+	/// The gate on [`hamming_rung`]: the index and the scan it replaced
+	/// fold the same corpus into the same groups — not similar, *equal*.
+	/// Random households, overlapping albums, scenes re-shot with noise
+	/// on both sides of the bit budget, sizes 0 through 2000. Every other
+	/// rung is literally the same code in both runs, so a difference here
+	/// can only be rung 0's.
+	#[test]
+	fn the_multi_index_probe_folds_exactly_what_the_pair_scan_folds() {
+		let mut folded = 0;
+		for n in [0, 1, 2, 3, 7, 31, 200, 2_000] {
+			for seed in 0..6u64 {
+				let c = corpus(seed * 977 + n as u64, n);
+				let members = c.members();
+				let lookup = |b3: &str| c.vectors.get(b3).cloned();
+				let fast = ladder(&members, &lookup, COSINE_THRESHOLD, hamming_rung);
+				let slow = ladder(&members, &lookup, COSINE_THRESHOLD, hamming_rung_quadratic);
+				assert_eq!(fast, slow, "n={n} seed={seed}");
+				folded += fast.len();
+			}
+		}
+		assert!(folded > 0, "the corpora never folded anything to compare");
+	}
+
+	/// Rung 0's number for the record (the plan's scale model puts one
+	/// owner at ~150k rasters). 20k here so a debug build stays a test
+	/// and not a coffee break — the pair scan this replaced is 2e8
+	/// comparisons at *this* size, and 1.1e10 at the model's.
+	#[test]
+	fn twenty_thousand_rasters_cluster_in_about_a_blink() {
+		let n = 20_000;
+		let mut r = Rng(0x5EED);
+		let scenes: Vec<u64> = (0..n / 8).map(|_| r.bits()).collect();
+		let b3: Vec<String> = (0..n).map(|i| format!("{i:06}").repeat(10)).collect();
+		let names: Vec<String> = (0..n).map(|i| format!("img_{i}.jpg")).collect();
+		let phash: Vec<Option<u64>> = (0..n)
+			.map(|_| {
+				let mut h = scenes[r.below(scenes.len())];
+				for _ in 0..r.below(9) {
+					h ^= 1u64 << r.below(64);
+				}
+				Some(h)
+			})
+			.collect();
+		let members: Vec<Member> = (0..n)
+			.map(|i| Member {
+				b3: &b3[i],
+				kind: "image",
+				name: &names[i],
+				size: 4_000_000,
+				phash: phash[i],
+				owners: &ANNA,
+			})
+			.collect();
+		let start = std::time::Instant::now();
+		let groups = cluster(&members, |_| None, COSINE_THRESHOLD);
+		let took = start.elapsed();
+		let start = std::time::Instant::now();
+		let same = ladder(&members, |_| None, COSINE_THRESHOLD, hamming_rung_quadratic);
+		let scan = start.elapsed();
+		println!(
+			"cluster: {n} rasters over {} scenes, one owner — {took:?} \
+			 ({} groups); the pair scan: {scan:?}",
+			scenes.len(),
+			groups.len()
+		);
+		assert_eq!(groups, same, "the same folds, both ways");
+		assert!(!groups.is_empty(), "a re-shot scene should fold");
+		// Loose on purpose: this is a number for the record, not a
+		// threshold. The shape it guards is "seconds, not minutes".
+		assert!(took.as_secs() < 60, "rung 0 took {took:?}");
 	}
 }

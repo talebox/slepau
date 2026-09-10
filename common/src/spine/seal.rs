@@ -14,6 +14,44 @@
 //! checkpoint on clean shutdown, so every clean restart is a fresh base.
 //! The trim (back to the second-newest checkpoint) lives in
 //! [`Spine::checkpoint_at`].
+//!
+//! ## What the addresses depend on (docs/ram.md, D6)
+//!
+//! The whole lane rests on one assumption: **the same state seals to the
+//! same addresses**. Break it and nothing fails — every head still verifies,
+//! every restore still works — while each seal stores a fresh copy of a
+//! corpus the pool already held, until the disk goes.
+//!
+//! Five things decide those addresses, and only two of them are ours:
+//!
+//! | | what it decides | version |
+//! |---|---|---|
+//! | `serde_json` (+ `ryu`, `itoa`) | the plaintext's own bytes: float rendering, escapes, key order | `1.0.151` / `1.0.23` / `1.0.18` |
+//! | `fastcdc` + `pool::chunker::CHUNKER_VERSION` | where the plaintext is cut | `5.0.0` / `1` |
+//! | `zstd` (really `zstd-sys`'s bundled libzstd) | the compressed bytes at level 3 | `0.14.0` / `2.1.0+zstd.1.5.7` |
+//! | `blake3` | the address of the sealed bytes, and the nonce derived from the plaintext | `1.8.7` |
+//! | this envelope's field order | which bytes CDC sees, and therefore what dedups across seals | [`SPINE_SEAL_FORMAT`] |
+//!
+//! `[workspace.dependencies]` cannot pin most of that: `ryu`, `itoa` and
+//! `zstd-sys` are transitive, and `zstd-sys` — the one that actually emits
+//! the compressed bytes — is two levels down. **`Cargo.lock` is the pin**,
+//! and it is committed for exactly this reason.
+//!
+//! When one of them moves anyway, the honest answer is not "revert": a
+//! re-seal is fine and safe. What you owe is *knowing you did it* — after
+//! the bump, this box's next seal shares no chunk with anything it or any
+//! peer wrote before, so the pool grows by a full copy of every dataset and
+//! the family's boxes stop deduping against each other until they are all on
+//! the new build. Plan the disk for it, and say so in the release notes.
+//!
+//! `pool::canon` is what tells you: one fixture, one fixed key, four
+//! constants, and a failure message naming which of the five moved. It is
+//! the only comparison in the tree that reaches across builds — every other
+//! byte-identity test in this repo (this module's
+//! `a_streamed_envelope_is_the_buffered_one`, kurji's
+//! `two_serializations_of_one_state_are_the_same_bytes`) compares two runs
+//! of the *same* build, so a dependency bump moves both sides together and
+//! they stay green.
 
 use std::{
 	fmt, fs, io,

@@ -5,7 +5,8 @@ use std::{
 };
 
 use crate::{
-	Budget, FED_DOC_FILE, Node, Policy, Pool, PoolError, SECS_IN_DAY, Spread, chunker,
+	Budget, FED_DOC_FILE, Node, Policy, Pool, PoolError, SECS_IN_DAY, Spread, canon,
+	chunker,
 	head::{
 		APPLIED_MAX_BYTES, Applied, HEAD_FORMAT, HEAD_FORMAT_APPLIED, HEAD_FORMAT_PLAIN,
 		Head, HighWater, NodeKey, Pen, SignedHead,
@@ -149,6 +150,42 @@ fn dedup_is_deterministic() {
 	// produces a different address — no confirmation attack for outsiders.
 	let other = FamilyKey::mint().seal(&plain).unwrap();
 	assert_ne!(Address::of(&a), Address::of(&other));
+}
+
+/// **The substrate pin** (docs/ram.md, D6) — the one test that goes red
+/// when a dependency bump moves the bytes under every dataset in the world.
+///
+/// Everything else in this file mints a fresh [`FamilyKey`] and compares two
+/// seals from *this* build, so a `zstd` or `serde_json` upgrade moves both
+/// sides together and they stay green. This one seals a fixed fixture under
+/// a fixed key through the production path and compares the result against
+/// constants written down in [`canon`] — the only comparison in the tree
+/// that reaches across builds. The four rungs each name a different
+/// suspect; [`canon`]'s module doc is the map.
+#[test]
+fn canonical_bytes_have_one_owner() {
+	let plain = canon::fixture();
+	canon::assert_plaintext(&plain);
+
+	// Rung 4 runs `Pool::snapshot` rather than re-deriving the address here:
+	// a second chunk → seal → manifest implementation would be a second
+	// opinion about the very thing being pinned.
+	let dir = tmp("canon");
+	canon::install_key(&dir.join("keys/family.k")).unwrap();
+	let pool = Pool::open_at(
+		dir.join("pool"),
+		&dir.join("keys/family.k"),
+		&dir.join("keys/node.k"),
+	)
+	.unwrap();
+	let (head, stats) = pool
+		.snapshot(canon::DATASET, &plain, &Budget::unlimited())
+		.unwrap();
+	canon::assert_manifest(&head.head.manifest, stats.chunks);
+
+	// …and the head folds back to the fixture, so a green pin is a pin on
+	// bytes that are actually recoverable rather than on a number.
+	assert_eq!(pool.restore(canon::DATASET).unwrap(), plain);
 }
 
 #[test]

@@ -97,6 +97,7 @@ use lazy_static::lazy_static;
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
 
+pub mod canon;
 pub mod chunker;
 pub mod cli;
 pub mod escrow;

@@ -111,6 +111,14 @@ blake3 = "1"
 samn-common = { path = "samn-common", features = ["std"] }
 # Pool: sealed, content-addressed storage (`pool/`). Deliberately absent
 # from `client`'s tree — the app never seals.
+#
+# `zstd`, `blake3`, `fastcdc` and `serde_json` above decide every address in
+# the pool, and a bump to any of them costs a full re-seal of every dataset
+# with nothing failing while it happens (docs/ram.md, D6). Caret ranges are
+# fine — the real pin is the committed `Cargo.lock`, since the crates that
+# actually emit the bytes (`zstd-sys`'s libzstd, `ryu`, `itoa`) are
+# transitive and cannot be named here. `pool::canon` is the detector; read
+# `common::spine::seal`'s module doc before changing one on purpose.
 zstd = "0.14"
 chacha20poly1305 = "0.11"
 fastcdc = "5"

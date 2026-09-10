@@ -54,6 +54,22 @@ struct EnvelopeIn<D, O> {
 	ops: Vec<OpEntry<O>>,
 }
 
+/// The one field a head is *probed* for, before anything corpus-sized is
+/// built from it (docs/ram.md, S5).
+///
+/// This used to be `serde_json::Value`: the whole head parsed into a tree
+/// of boxed nodes — 5–10× the head's size in heap — only to read one
+/// number off the top and throw the tree away. At 274k records that is
+/// ~2 GB at boot, and at 1M it is an OOM loop on the one day recovery
+/// matters. Serde skips every other field without allocating, and the
+/// number itself is borrowed straight out of the input as raw text, so
+/// "`spine_seal` is 'banana', not a format" still says what it found.
+#[derive(Deserialize)]
+struct Probe<'a> {
+	#[serde(borrow, default)]
+	spine_seal: Option<&'a RawValue>,
+}
+
 /// A pool head's bytes back into `(Data, ops)` — the boot ladder's half.
 /// An envelope folds (Data, then the service replays the ops via its own
 /// apply); a legacy head is plain Data JSON with no ops.
@@ -106,22 +122,40 @@ impl fmt::Display for HeadError {
 /// refuse by name. The format number is read **before** the envelope is
 /// folded: a newer build's envelope may well parse under today's field
 /// names, and folding it anyway is exactly reading data from the future.
+///
+/// Two scans, not a tree: [`Probe`] for the format, then the real shape
+/// straight off the same bytes. Nothing between the head on disk and the
+/// `Data` a boot keeps is ever resident (docs/ram.md, S5).
 pub fn fold_pool_head<S: Schema>(
 	bytes: &[u8],
 ) -> Result<(S::Data, Vec<OpEntry<S::Op>>, Option<u64>), HeadError> {
 	let err = |e: &dyn fmt::Display| HeadError::Parse(e.to_string());
-	let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| err(&e))?;
-	let Some(format) = value.get("spine_seal") else {
-		return Ok((
-			serde_json::from_value(value).map_err(|e| err(&e))?,
-			Vec::new(),
-			None,
-		));
+	// A legacy head is plain Data with no `spine_seal` anywhere in it
+	let plain = |bytes| -> Result<_, HeadError> {
+		let data: S::Data = serde_json::from_slice(bytes).map_err(|e| err(&e))?;
+		Ok((data, Vec::new(), None))
 	};
-	let format = format
-		.as_u64()
+	let probe: Probe = match serde_json::from_slice(bytes) {
+		Ok(probe) => probe,
+		// A `Data` that doesn't serialize as an object (an array, a bare
+		// number) is a legacy head the probe can't be shaped like, and it
+		// still has to fold. Bytes that aren't JSON at all are torn, and
+		// that is the refusal to report — not a second parse's complaint
+		// about a missing field.
+		Err(e) if e.classify() == serde_json::error::Category::Data => {
+			return plain(bytes);
+		},
+		Err(e) => return Err(err(&e)),
+	};
+	let Some(format) = probe.spine_seal else {
+		return plain(bytes);
+	};
+	let format = serde_json::from_str::<u64>(format.get())
+		.ok()
 		.and_then(|v| u32::try_from(v).ok())
-		.ok_or_else(|| HeadError::Parse(format!("`spine_seal` is {format}, not a format")))?;
+		.ok_or_else(|| {
+			HeadError::Parse(format!("`spine_seal` is {}, not a format", format.get()))
+		})?;
 	if format > SPINE_SEAL_FORMAT {
 		return Err(HeadError::FromTheFuture {
 			format,
@@ -129,7 +163,7 @@ pub fn fold_pool_head<S: Schema>(
 		});
 	}
 	let env: EnvelopeIn<S::Data, S::Op> =
-		serde_json::from_value(value).map_err(|e| err(&e))?;
+		serde_json::from_slice(bytes).map_err(|e| err(&e))?;
 	let end = env
 		.ops
 		.last()
@@ -519,5 +553,50 @@ mod tests {
 			fold_pool_head::<Toy>(torn).unwrap_err(),
 			HeadError::Parse(_)
 		));
+	}
+
+	/// **A head is probed, not parsed into a tree** (docs/ram.md, S5).
+	/// [`Probe`] replaced a `serde_json::Value` that cost 5–10× the head's
+	/// size in heap before a single field was folded, so what this pins is
+	/// the handful of inputs where a probe could differ from that tree:
+	/// each one has to refuse, or fold, exactly as it always did.
+	#[test]
+	fn a_head_is_probed_before_it_is_folded() {
+		let refusal = |bytes: &[u8]| match fold_pool_head::<Toy>(bytes) {
+			Err(HeadError::Parse(why)) => why,
+			other => panic!("expected a Parse refusal, got {:?}", other.map(|_| ())),
+		};
+
+		// A format that is not a number says so, and says what it found —
+		// the same sentence the tree walk produced.
+		assert!(
+			refusal(br#"{"spine_seal":"banana","checkpoint_seq":1,"data":{},"ops":[]}"#)
+				.contains(r#"`spine_seal` is "banana", not a format"#)
+		);
+		// …including one too big to be a format at all, which must never
+		// wrap into a number this build thinks it reads.
+		assert!(
+			refusal(br#"{"spine_seal":4294967296,"checkpoint_seq":1,"data":{},"ops":[]}"#)
+				.contains("not a format")
+		);
+
+		// Bytes that are not JSON are torn, and the refusal is about the
+		// bytes rather than a second parse's complaint about a field.
+		assert!(!refusal(b"{ this isn't json").is_empty());
+		// JSON that is not an object at all can't be probed and can't be
+		// this schema's Data either — it refuses instead of quietly
+		// folding to an empty world, which the seal loop would then write
+		// back over the head it came from.
+		assert!(!refusal(b"[1,2,3]").is_empty());
+
+		// And the head with no `spine_seal` is the legacy one: plain Data,
+		// no ops, no cursor.
+		let (_dir, spine) = setup("probe");
+		put(&spine, 1, "a");
+		let legacy = serde_json::to_vec(&spine.export().unwrap()).unwrap();
+		let (data, ops, end) = fold_pool_head::<Toy>(&legacy).unwrap();
+		assert_eq!(data, spine.export().unwrap());
+		assert!(ops.is_empty());
+		assert_eq!(end, None, "a legacy head carries no cursor");
 	}
 }

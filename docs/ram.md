@@ -413,16 +413,20 @@ rebuild-wholesale doctrine, the CLI door.
 
 ### The Part II budget (countable, grep-checkable)
 
-| | today | after |
-|---|---|---|
-| nightly feature gates | 3 (`common/src/lib.rs:1`, `samn/src/lib.rs:3-4`) | 0, stable pinned |
-| compile-time `env!` config sites | ~19 | 0 outside `build.rs`-owned |
-| raw guard unwraps | ~700 (auth 123) — the ~320 first counted was a plain grep, which misses `.read()\n\t.unwrap()` | 0, clippy-enforced |
-| `: Extension<` extractor params | 297 | ~125 (per-request only) |
-| `Result<_, String>` at boundaries | ~96 sigs, `Intake` included | 0 |
-| mutation implementations per kurji op | 2 | 1 |
-| producers of `DBData` bytes | 2 (one order-nondeterministic) | 1 |
-| audit/lint LOC standing in for structure | 1,277 | config → schema check; island lint advisory; route_audit stays (deferred) |
+**"now" measured 2026-09-10, after waves 0–3.** Where a row landed
+somewhere other than its target, the entry says so — a budget that
+quietly moves its own goalposts is worth nothing.
+
+| | today | after | now |
+|---|---|---|---|
+| nightly feature gates | 3 (`common/src/lib.rs:1`, `samn/src/lib.rs:3-4`) | 0, stable pinned | **0**; pinned, but on **nightly** — `rustfmt.toml`'s 11 nightly-only options don't error on stable, they warn and reformat (138 diffs in `common` alone). One decision, not one bug: the last code blocker is fixed and the target is 1.97.1, not `stable` |
+| compile-time `env!` config sites | ~19 | 0 outside `build.rs`-owned | **0** — proven with `env -i`, no `web/dist` |
+| raw guard unwraps | ~700 (auth 123) — the ~320 first counted was a plain grep, which misses `.read()\n\t.unwrap()` | 0, clippy-enforced | **0**, gated by `scripts/gates/guard_scan.py` in CI — clippy measured at 54 allows and refused (see G2) |
+| `: Extension<` extractor params | 297 | ~125 (per-request only) | **123, and every one is `UserClaims`/`ForUser`** — per-request, which is the pin |
+| `Result<_, String>` at boundaries | ~96 sigs, `Intake` included | 0 | **319** signatures, not 96 — but 152 were never boundaries (82 are one `Schema` signature repeated, 54 are `client`'s rendered sentences, 16 are `app/`). The measure that moved: **places branching on a sentence, now 3**, each argued (see E1) |
+| mutation implementations per kurji op | 2 | 1 | see D3 |
+| producers of `DBData` bytes | 2 (one order-nondeterministic) | 1 | **1** |
+| audit/lint LOC standing in for structure | 1,277 | config → schema check; island lint advisory; route_audit stays (deferred) | island lint **advisory**; config gained a **two-way schema check** over `config/names.toml` (75 names declared) — but `config_audit` did **not** shrink: most of it is structural audits, not dead-config policing, and the `WEB_DIST`/`DB_INIT` tests pin *why* in prose a schema can't carry |
 | CI | none | fmt + check + test + guard gate + island lint + release build — **armed but inert**: `master` tracks `rad`, and GitHub's `origin/master` is 918 commits behind (2026-01-21), so nothing runs it until someone pushes there |
 
 ### Lane T — toolchain & build self-sufficiency

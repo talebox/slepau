@@ -10,6 +10,7 @@ use log::{error, info, warn};
 
 use crate::db::{
 	DB,
+	blobs::fsync_dir,
 	extract::{self, Opener},
 	meta::{Exif, FileMeta},
 	plan::{self, Plan},
@@ -1033,31 +1034,6 @@ fn run_tool(
 		Ok(out) if out.status.success() => Ok(()),
 		Ok(out) => Err(fail(String::from_utf8_lossy(&out.stderr).to_string())),
 		Err(err) => Err(fail(err)),
-	}
-}
-
-/// Fsyncs a directory, so a name created in it survives a power cut.
-///
-/// A rename is atomic against a *crash*, not against losing power: the
-/// directory entry lives in the filesystem's own metadata, and until that
-/// is flushed the new name may simply not be there — or, worse, be there
-/// pointing at a file whose contents never landed (the hardening plan's
-/// R2, and D3 for the blob store's half of the same hazard).
-///
-/// Errors are logged, not raised: the artifact is written and renamed
-/// either way, and a filesystem that won't fsync a directory (some
-/// network mounts) must not turn every conversion into a failure.
-///
-/// **Wave 4a promotes this into `db/blobs.rs`** — the blob store's
-/// renames need the identical helper — and re-points this copy at it.
-fn fsync_dir(dir: &Path) {
-	match std::fs::File::open(dir) {
-		Ok(f) => {
-			if let Err(e) = f.sync_all() {
-				warn!("Couldn't sync '{}': {e}", dir.to_string_lossy());
-			}
-		},
-		Err(e) => warn!("Couldn't open '{}' to sync it: {e}", dir.to_string_lossy()),
 	}
 }
 

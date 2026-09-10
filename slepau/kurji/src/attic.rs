@@ -12,7 +12,10 @@
 //!   call, ≤[`MAX_PAGE`] rows per page — a 100k-file dir is ten calls,
 //!   not 100k. `after` is the last name of the previous page. Dir rows
 //!   carry their corridor folded ([`Row::tail`]): the lone-subfolder
-//!   chain below, so a UI can skip the hallways without guessing.
+//!   chain below, so a UI can skip the hallways without guessing. Every
+//!   row lists for anyone logged in; the *hash* on it is scoped to
+//!   whoever journaled the entry or holds a record for the bytes
+//!   ([`Asker`]) — a path is no secret, an address is.
 //! - `GET /tree/{id}/lookup?name=x` — one child, by name.
 //! - `GET /{id}/spots` — where a media record's bytes sit in the
 //!   `hosts/` trees: machine, folders, name, entry id — the lightbox's
@@ -80,14 +83,47 @@ fn logged_in(user_claims: &UserClaims) -> Result<(), (StatusCode, String)> {
 /// ask #1) — lanli reads the same views a mount does, read-only, and
 /// scopes its own answers per asker. The blob door stays owners-only:
 /// the librarian never holds a byte.
-fn reader(
-	user_claims: &UserClaims,
+///
+/// Answers who is asking, for the rows' sake ([`Asker`]).
+fn reader<'a>(
+	user_claims: &'a UserClaims,
 	headers: &HeaderMap,
-) -> Result<(), (StatusCode, String)> {
-	if crate::librarian::is_librarian(user_claims, headers) {
-		return Ok(());
+) -> Result<Asker<'a>, (StatusCode, String)> {
+	let librarian = crate::librarian::is_librarian(user_claims, headers);
+	if !librarian {
+		logged_in(user_claims)?;
 	}
-	logged_in(user_claims)
+	Ok(Asker {
+		user: &user_claims.user,
+		librarian,
+	})
+}
+
+/// Who is reading a listing — and so which rows get to carry their hash.
+///
+/// Paths are not the secret here; the hash is the capability (the
+/// hardening plan's D1). A row lists for anyone logged in, and its
+/// `blake3` rides only where it is already known: the entry this person
+/// journaled, or bytes they hold a record for — the same provenance
+/// scoping [`spots`] has always had.
+///
+/// The librarian is the exception, and not much of one: it reads the
+/// whole tree by design (`docs/lanli.md`, ask #1 — the hashes are how it
+/// tells a file's spots from its record) and it holds no bytes, because
+/// the blob door below is owners-only and a service owns nothing.
+/// TODO(kurji-hardening: wave5c) — `docs/kurji.md` says the household
+/// stance out loud.
+struct Asker<'a> {
+	user: &'a str,
+	librarian: bool,
+}
+impl Asker<'_> {
+	/// May this asker be told what these bytes are called?
+	fn knows(&self, e: &Entry, media_id: Option<MediaId>, db: &DB) -> bool {
+		self.librarian
+			|| e.provenance == self.user
+			|| media_id.is_some_and(|id| db.is_owner(id, self.user))
+	}
 }
 
 /// 404, and nothing more: whether an entry exists is its owner's business.
@@ -119,10 +155,16 @@ pub struct Row {
 	pub size: u64,
 	/// Nanoseconds since epoch, as the source machine reported it.
 	pub mtime: u64,
+	/// The bytes' address — **only for an asker who already knows it**
+	/// ([`Asker::knows`]): they journaled this entry, or they own a record
+	/// for the content. A row from somebody else's ingest still lists (a
+	/// path is not a secret) with its hash left off.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub blake3: Option<BlobHash>,
 	/// The media record holding these exact bytes, when one exists
 	/// (`DB::id_by_hash`) — the bridge to `/kurji/{id}` and its doors.
+	/// Not scoped: an id opens nothing on its own, every door behind it
+	/// asks who is knocking.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub media_id: Option<MediaId>,
 	/// The corridor under a folder, folded: an ingested tree is mostly
@@ -135,15 +177,16 @@ pub struct Row {
 	pub tail: Vec<Hop>,
 }
 impl Row {
-	fn of(name: &str, e: &Entry, db: &DB) -> Self {
+	fn of(name: &str, e: &Entry, db: &DB, asker: &Asker) -> Self {
+		let media_id = e.blob.as_ref().and_then(|b3| db.id_by_hash(b3));
 		Self {
 			name: name.into(),
 			id: e.id,
 			kind: e.kind,
 			size: e.size,
 			mtime: e.mtime,
-			blake3: e.blob,
-			media_id: e.blob.as_ref().and_then(|b3| db.id_by_hash(b3)),
+			blake3: asker.knows(e, media_id, db).then_some(e.blob).flatten(),
+			media_id,
 			tail: Vec::new(),
 		}
 	}
@@ -189,11 +232,11 @@ pub async fn stat(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<Row>, (StatusCode, String)> {
-	reader(&user_claims, &headers)?;
+	let asker = reader(&user_claims, &headers)?;
 	let id = entry_id(&id)?;
 	let db = db.rlock();
 	let entry = db.tree().stat(id).ok_or_else(nothing)?;
-	Ok(Json(Row::of("", entry, &db)))
+	Ok(Json(Row::of("", entry, &db, &asker)))
 }
 
 #[derive(Deserialize, Default)]
@@ -219,7 +262,7 @@ pub async fn list(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<Page>, (StatusCode, String)> {
-	reader(&user_claims, &headers)?;
+	let asker = reader(&user_claims, &headers)?;
 	let id = entry_id(&id)?;
 	let limit = query.limit.unwrap_or(MAX_PAGE).clamp(1, MAX_PAGE);
 	let db = db.rlock();
@@ -235,7 +278,7 @@ pub async fn list(
 	let mut entries: Vec<Row> = tree
 		.readdir_after(id, &query.after)
 		.take(limit + 1)
-		.map(|(name, e)| Row::of(name, e, &db))
+		.map(|(name, e)| Row::of(name, e, &db, &asker))
 		.collect();
 	let more = entries.len() > limit;
 	entries.truncate(limit);
@@ -259,7 +302,7 @@ pub async fn lookup(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<Row>, (StatusCode, String)> {
-	reader(&user_claims, &headers)?;
+	let asker = reader(&user_claims, &headers)?;
 	let id = entry_id(&id)?;
 	let db = db.rlock();
 	let tree = db.tree();
@@ -267,7 +310,7 @@ pub async fn lookup(
 		.lookup(id, &query.name)
 		.and_then(|child| tree.stat(child))
 		.ok_or_else(nothing)?;
-	Ok(Json(Row::of(&query.name, entry, &db)))
+	Ok(Json(Row::of(&query.name, entry, &db, &asker)))
 }
 
 /// The most spots one ask answers — plenty for a lightbox's provenance
@@ -300,10 +343,11 @@ pub struct Spots {
 /// [`MAX_SPOTS`], smallest paths first — lanli's "smallest path wins"
 /// instinct, so the cut is deterministic.
 ///
-/// v1 walks the `hosts/` trees whole on every ask: there is no
-/// blob→entry index ([`crate::db::tree`] keeps point lookups and range
-/// scans only), and at today's scale one in-memory walk beats another
-/// index to keep honest. Revisit if the trees outgrow it.
+/// One point lookup on the blob index ([`Tree::entries_of`]) and a
+/// parent-chain walk per name it answers — bounded by how many places
+/// these exact bytes sit, not by how big the trees are. It used to walk
+/// every `hosts/` tree whole on every ask, back when the tree kept no
+/// `blob → entry` direction.
 pub async fn spots(
 	Path(id): Path<MediaId>,
 	Extension(db): Extension<LockedAtomic<DB>>,
@@ -317,32 +361,34 @@ pub async fn spots(
 	let b3 = db.get(id).ok_or_else(nothing)?.rlock().meta.b3();
 	let tree = db.tree();
 	let mut spots = Vec::new();
-	if let (Some(b3), Some(hosts)) = (b3, tree.lookup(Tree::root(), "hosts")) {
-		for (host, machine) in tree.readdir(hosts) {
-			if machine.kind != EntryKind::Dir {
+	if let Some(b3) = b3 {
+		for entry in tree.entries_of(&b3) {
+			// Only what this person journaled: a housemate's copy of the
+			// same bytes on their machine is their spot, not ours
+			if tree.stat(entry).map(|e| e.provenance.as_str()) != Some(&user_claims.user) {
 				continue;
 			}
-			let mut stack = vec![(machine.id, Vec::new())];
-			while let Some((dir, dirs)) = stack.pop() {
-				for (name, e) in tree.readdir(dir) {
-					if e.kind == EntryKind::Dir {
-						// Receipts are the ingest's audit trail, not a place
-						if name == ".receipts" {
-							continue;
-						}
-						let mut below = dirs.clone();
-						below.push(name.to_string());
-						stack.push((e.id, below));
-					} else if e.blob == Some(b3) && e.provenance == user_claims.user {
-						spots.push(Spot {
-							host: host.to_string(),
-							dirs: dirs.clone(),
-							name: name.to_string(),
-							entry: e.id,
-						});
-					}
-				}
+			// `hosts/<machine>/<dirs…>/<name>` — anything else is not a spot
+			let Some(path) = tree.path_of(entry) else {
+				continue;
+			};
+			let mut parts = path.split('/');
+			if parts.next() != Some("hosts") {
+				continue;
 			}
+			let Some(host) = parts.next() else { continue };
+			let mut dirs: Vec<String> = parts.map(str::to_string).collect();
+			let Some(name) = dirs.pop() else { continue };
+			// Receipts are the ingest's audit trail, not a place
+			if dirs.iter().any(|d| d == ".receipts") {
+				continue;
+			}
+			spots.push(Spot {
+				host: host.to_string(),
+				dirs,
+				name,
+				entry,
+			});
 		}
 	}
 	spots.sort_by(|a, b| {
@@ -821,6 +867,86 @@ mod tests {
 		assert_eq!(looked.media_id, Some(media_id));
 	}
 
+	/// D1 at the read doors: a row is a path, and a path is no secret —
+	/// but the hash on it is the *address of the bytes*, and that is what
+	/// the blob door and the landing doors answer to. So it rides only to
+	/// someone who could already name it: whoever journaled the entry, or
+	/// whoever holds a record for the content. Everybody else still sees
+	/// the file is there.
+	#[tokio::test]
+	async fn a_row_lists_for_anyone_and_names_its_bytes_for_their_owner() {
+		let db = new_db();
+		let held = ingested(&db, "anna", b"anna's bytes, on anna's laptop");
+		let media_id = db.rlock().get_by_hash(&held).unwrap().rlock().id;
+		// An entry of hers whose bytes this box never landed
+		let unheld = BlobHash::from(blake3::hash(b"bytes nobody here holds"));
+		let (laptop, a_id);
+		{
+			let mut db = db.wlock();
+			let tree = db.tree_mut();
+			laptop = tree
+				.ensure_path(Tree::root(), ["hosts", "anna-laptop"], "anna")
+				.unwrap();
+			a_id = tree
+				.upsert(laptop, "a.bin", file_stat(29, 1, Some(held)), "anna")
+				.unwrap()
+				.0;
+			tree
+				.upsert(laptop, "b.bin", file_stat(23, 1, Some(unheld)), "anna")
+				.unwrap();
+		}
+		let dir = laptop.to_quint();
+		let named = |page: &Page, name: &str| {
+			page
+				.entries
+				.iter()
+				.find(|r| r.name == name)
+				.map(|r| r.blake3)
+				.expect("the row lists")
+		};
+
+		// The housemate sees the files, and is told nothing about the bytes
+		let page = list_of(&db, "bob", &dir, "", None).await.unwrap();
+		assert_eq!(page.entries.len(), 2, "the rows list for anyone logged in");
+		assert_eq!(named(&page, "a.bin"), None);
+		assert_eq!(named(&page, "b.bin"), None);
+		assert_eq!(
+			page.entries[0].media_id,
+			Some(media_id),
+			"the record's id is not the secret — its doors ask who's knocking"
+		);
+		// The point doors say the same thing
+		assert_eq!(
+			lookup_of(&db, "bob", &dir, "a.bin").await.unwrap().blake3,
+			None
+		);
+		assert_eq!(
+			stat_of(&db, "bob", &a_id.to_quint()).await.unwrap().blake3,
+			None
+		);
+
+		// Anna journaled them, so they are hers to name — held or not
+		let page = list_of(&db, "anna", &dir, "", None).await.unwrap();
+		assert_eq!(named(&page, "a.bin"), Some(held));
+		assert_eq!(named(&page, "b.bin"), Some(unheld));
+		assert_eq!(
+			stat_of(&db, "anna", &a_id.to_quint()).await.unwrap().blake3,
+			Some(held)
+		);
+
+		// Bob sends the same file and joins its record: now he can name
+		// those bytes — and still not the ones he has no record for
+		db.wlock().add_owner(media_id, "bob".into());
+		let page = list_of(&db, "bob", &dir, "", None).await.unwrap();
+		assert_eq!(named(&page, "a.bin"), Some(held), "he holds a record now");
+		assert_eq!(named(&page, "b.bin"), None);
+
+		// The librarian reads the whole tree by design and holds no bytes
+		let page = list_as(&db, librarian(), &dir).await.unwrap();
+		assert_eq!(named(&page, "a.bin"), Some(held));
+		assert_eq!(named(&page, "b.bin"), Some(unheld));
+	}
+
 	/// A dir row folds the hallway below it: `home` holding only `rubend`
 	/// holding only `Documents` answers as one row with a two-hop tail;
 	/// a room where a choice exists folds nothing.
@@ -932,6 +1058,33 @@ mod tests {
 		after: &str,
 		limit: Option<usize>,
 	) -> Result<Page, StatusCode> {
+		list_as_claims(db, user(as_user), id, after, limit).await
+	}
+
+	/// lanli's claims: the cap is what the tree walk reads as "the
+	/// librarian" ([`crate::librarian::is_librarian`]).
+	fn librarian() -> UserClaims {
+		let mut claims = user("lanli");
+		claims.caps = [auth::CAP_LANLI_READ.to_string()].into();
+		claims
+	}
+
+	/// One whole listing, for an asker who isn't just a username.
+	async fn list_as(
+		db: &LockedAtomic<DB>,
+		claims: UserClaims,
+		id: &str,
+	) -> Result<Page, StatusCode> {
+		list_as_claims(db, claims, id, "", None).await
+	}
+
+	async fn list_as_claims(
+		db: &LockedAtomic<DB>,
+		claims: UserClaims,
+		id: &str,
+		after: &str,
+		limit: Option<usize>,
+	) -> Result<Page, StatusCode> {
 		list(
 			Path(id.to_string()),
 			Query(ListQuery {
@@ -940,7 +1093,7 @@ mod tests {
 			}),
 			HeaderMap::new(),
 			Extension(db.clone()),
-			Extension(user(as_user)),
+			Extension(claims),
 		)
 		.await
 		.map(|Json(v)| v)

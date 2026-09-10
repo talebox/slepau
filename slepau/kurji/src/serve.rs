@@ -137,6 +137,11 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				// The blob store's half (MEDIA-4): blobs no record holds are
 				// counted, and collected past the history window
 				db::def::orphan_sweep(&scan_db.rlock(), since);
+				// The other direction (the plan's D2): blobs the records hold
+				// that the store has lost. The records stay — a re-upload
+				// heals them, and the pass names each one so a person can
+				// tell whether the bytes are gone or just moved.
+				db::blobs::verify(scan_db.rlock().hashes());
 				// The op-log keeps its window (MEDIA_HISTORY_WINDOW_SECS)
 				scan_db.rlock().trim_oplog();
 			})

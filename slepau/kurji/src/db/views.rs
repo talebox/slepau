@@ -68,6 +68,18 @@ pub struct View {
 	pub order: Order,
 	#[serde(default)]
 	pub fence: Fence,
+	/// The **edit generation**: how many times this view has been written,
+	/// bumped by [`DB::persist_view`] on every write there is — a rename, a
+	/// membership PATCH, a fence commit, a migration. It is what makes the
+	/// fence's two phases honest: [`DB::fence_plan`] reads under a read
+	/// lock, the tolds go over the wire with **no** lock held, and
+	/// [`DB::fence_commit`] refuses if the view moved in between, instead
+	/// of applying a plan that was decided about a different question.
+	///
+	/// `#[serde(default)]`, so every view written before it existed loads
+	/// as generation 0 and gets its first bump on its next write.
+	#[serde(default)]
+	pub edits: u64,
 	pub created: u64,
 	/// A worked example, minted the first time a person touches their
 	/// views at all ([`DB::ensure_starters`]) — deletable, and nothing
@@ -1024,6 +1036,10 @@ pub enum NameScheme {
 /// The view's accumulated human words (`docs/kurji.md`, "The fence"),
 /// written by [`DB::fence_view`]'s two verbs and folded on top of
 /// [`DB::resolve_membership`] by [`DB::resolve_view`].
+///
+/// Both lists hold each id at most once and neither grows past
+/// [`FENCE_CAP`] — [`DB::fence_commit`] is the only door that appends,
+/// and it holds both rules.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(default)]
 pub struct Fence {
@@ -1541,7 +1557,16 @@ pub type TellLanli<'a> = dyn Fn(&[String], &Told) -> Result<(), String> + 'a;
 /// the part that survives a box with no model: a field is sent only when
 /// the filter named it, never as `null`. Async, and called with no lock
 /// held, for [`lanli_resolve`]'s reasons exactly.
-pub async fn lanli_say(token: &str, b3s: &[String], told: &Told) -> Result<(), String> {
+///
+/// Answers the told's **id**, out of the row lanli hands back — the one
+/// thing that makes a told take-back-able ([`lanli_unsay`]). `Ok(None)`
+/// is the honest middle: the word landed, but this lanli didn't name it,
+/// so nothing here can ever take it back again.
+pub async fn lanli_say(
+	token: &str,
+	b3s: &[String],
+	told: &Told,
+) -> Result<Option<String>, String> {
 	let Some(base) = lanli_url() else {
 		return Err("Telling it needs lanli, and this box has none configured.".into());
 	};
@@ -1551,6 +1576,40 @@ pub async fn lanli_say(token: &str, b3s: &[String], told: &Told) -> Result<(), S
 		.header(reqwest::header::COOKIE, format!("auth={token}"))
 		.header("x-real-ip", "127.0.0.1")
 		.json(&body)
+		.send()
+		.await
+		.map_err(|e| format!("lanli didn't answer: {e}"))?;
+	if !res.status().is_success() {
+		return Err(format!("lanli said no: {}", res.status()));
+	}
+	let row: serde_json::Value = res.json().await.unwrap_or_default();
+	Ok(
+		row
+			.get("id")
+			.and_then(|id| id.as_str())
+			.map(|id| id.to_string()),
+	)
+}
+
+/// [`lanli_say`]'s inverse: `DELETE {lanli}/told/{id}` — the author's own
+/// take-back door (`slepau/lanli/src/ends.rs`'s `told_delete`), reached
+/// with the person's own token because the told was written in the
+/// person's own voice and nobody else may pull it.
+///
+/// Why kurji ever needs it: a drop-in's told is said over the wire with
+/// **no lock held**, and the commit that follows can still refuse (the
+/// view moved, [`View::edits`]). A refusal that left the sentence
+/// standing would have put words in someone's mouth for a membership
+/// that never happened — so the flow takes them back. Async, and called
+/// with no lock held, for [`lanli_say`]'s reasons exactly.
+pub async fn lanli_unsay(token: &str, told_id: &str) -> Result<(), String> {
+	let Some(base) = lanli_url() else {
+		return Err("Taking it back needs lanli, and this box has none configured.".into());
+	};
+	let res = LANLI
+		.delete(format!("{base}/told/{told_id}"))
+		.header(reqwest::header::COOKIE, format!("auth={token}"))
+		.header("x-real-ip", "127.0.0.1")
 		.send()
 		.await
 		.map_err(|e| format!("lanli didn't answer: {e}"))?;
@@ -1881,6 +1940,41 @@ pub struct FenceInResult {
 	pub refused: Vec<Refusal>,
 }
 
+/// How many ids one side of one view's fence may hold. The fence is a
+/// person's hand-corrections to a question, not a place to keep a list:
+/// a view that needs more than this many exceptions is a view whose
+/// question is wrong, and an uncapped vector here is a savefile that
+/// grows forever off a loop nobody is watching. Both sides are capped
+/// separately, and the refusal names the way out.
+pub const FENCE_CAP: usize = 4096;
+
+/// What a fence commit says when the view moved under its plan — one
+/// sentence, and the only thing the person has to do about it is the
+/// thing they were already doing. Named rather than written out twice so
+/// the door can answer it as the conflict it is (`409`) rather than
+/// dressing a race up as a missing view.
+pub const VIEW_MOVED: &str = "The view moved while we were asking — try again.";
+
+/// [`DB::fence_plan`]'s whole answer: the view's **edit generation** when
+/// the plan was made, and what each dropped id would need said.
+///
+/// The generation is the point. The plan is decided under a read lock,
+/// the tolds are said over the wire with none held, and
+/// [`DB::fence_commit`] takes the write lock afterwards — so between the
+/// two the view can be renamed, re-questioned, or deleted out from under
+/// the plan. Handing `at` back to the commit turns told-then-commit into
+/// told-then-verify-commit: a view that moved refuses, and the caller
+/// takes its tolds back ([`lanli_unsay`]).
+#[derive(Debug, Default)]
+pub struct FencePlan {
+	/// [`View::edits`] as the plan read it.
+	pub at: u64,
+	/// One outcome per *distinct* id asked for, in the order asked. An id
+	/// named twice in one call is planned once — asking twice is the same
+	/// as asking once, and the answer for it is its first outcome.
+	pub drops: Vec<Result<DropIn, Refusal>>,
+}
+
 /// The honesty line (`GET .../edge`): how many are in, how many *look
 /// close*, and which. `None` is the same honest-absent line a view's own
 /// count carries — a meaning filter needed lanli and it couldn't answer.
@@ -2182,7 +2276,18 @@ impl DB {
 	/// there is no partial row worth patching. Rides the savefile whole,
 	/// one JSON config key on the spine (`db::spine`'s `K_VIEWS`), same
 	/// courtesy as `public_sources`.
-	pub(super) fn persist_view(&mut self, view: &View) {
+	///
+	/// **Every write bumps [`View::edits`]** — this is the one door every
+	/// view write goes through, so it is the one place the edit generation
+	/// can be counted without a caller ever having to remember. The bump
+	/// counts from what is *stored*, never from the caller's copy, so a
+	/// caller holding a stale clone can't wind the generation back. The
+	/// written view is answered back for exactly that reason: a caller that
+	/// hands its copy on (`edit_view`, `create_view`, `fence_commit`) must
+	/// hand on the generation it actually wrote, not the one before it.
+	pub(super) fn persist_view(&mut self, view: &View) -> View {
+		let mut view = view.clone();
+		view.edits = self.views.get(&view.id).map_or(view.edits, |old| old.edits) + 1;
 		self.views.insert(view.id, view.clone());
 		if self.spine.is_some() {
 			let mut rows = spine::Rows::default();
@@ -2194,6 +2299,7 @@ impl DB {
 				true,
 			);
 		}
+		view
 	}
 
 	/// The memory half of [`Op::ViewSet`]/[`Op::ViewDel`] — the replay
@@ -2223,6 +2329,7 @@ impl DB {
 				layout,
 				order: Order::default(),
 				fence: Fence::default(),
+				edits: 0,
 				created: get_secs(),
 				starter: true,
 			};
@@ -2358,11 +2465,11 @@ impl DB {
 			layout,
 			order,
 			fence: Fence::default(),
+			edits: 0,
 			created: get_secs(),
 			starter: false,
 		};
-		self.persist_view(&view);
-		view
+		self.persist_view(&view)
 	}
 
 	/// Edits membership/layout/order/name — `None` leaves a field
@@ -2392,8 +2499,7 @@ impl DB {
 		if let Some(order) = order {
 			view.order = order;
 		}
-		self.persist_view(&view);
-		Ok(view)
+		Ok(self.persist_view(&view))
 	}
 
 	/// Deletes a view — a starter deletes like any other
@@ -2883,7 +2989,7 @@ impl DB {
 		tell: &TellLanli,
 	) -> Result<(View, FenceInResult), String> {
 		let mut result = FenceInResult::default();
-		for outcome in self.fence_plan(owner, id, in_ids)? {
+		for outcome in self.fence_plan(owner, id, in_ids)?.drops {
 			match outcome {
 				Err(refusal) => result.refused.push(refusal),
 				Ok(drop) => match drop.say(&|b3s, told| tell(b3s, told)) {
@@ -2892,7 +2998,14 @@ impl DB {
 				},
 			}
 		}
-		let view = self.fence_commit(owner, id, &result.added, out_ids, &[], &[])?;
+		// `None`: plan and commit share one `&mut self` here, so there is no
+		// gap for the view to move in — the generation check is the async
+		// door's ([`DB::fence_commit`]).
+		let (view, refused) =
+			self.fence_commit(owner, id, None, &result.added, out_ids, &[], &[])?;
+		// The committed view is the one authority on what landed.
+		result.added.retain(|id| view.fence.in_.contains(id));
+		result.refused.extend(refused);
 		Ok((view, result))
 	}
 
@@ -2902,12 +3015,24 @@ impl DB {
 	/// the person, and nothing may hold a lock across that (the blind
 	/// hunt's first red). An `Err` is still the view itself being
 	/// unreachable; a per-id refusal is an `Err` inside the list.
+	///
+	/// The answer carries the view's [`edit generation`](View::edits) as
+	/// [`FencePlan::at`], and the caller hands it back to
+	/// [`DB::fence_commit`]: a plan is about the view as it was, and a
+	/// view that moved while the tolds were in flight must refuse rather
+	/// than take a plan meant for a different question.
+	///
+	/// Two things are decided here rather than at the commit, and for the
+	/// same reason — a told is a sentence in the person's own voice, and
+	/// no id that cannot land may cost them one: an id asked for **twice**
+	/// is planned once, and an id that would push `fence.in_` past
+	/// [`FENCE_CAP`] is refused before anything is said.
 	pub fn fence_plan(
 		&self,
 		owner: &str,
 		id: ViewId,
 		in_ids: &[MediaId],
-	) -> Result<Vec<Result<DropIn, Refusal>>, String> {
+	) -> Result<FencePlan, String> {
 		let view = self
 			.get_view(id, owner)
 			.ok_or_else(|| "No view like that — it may have been deleted.".to_string())?;
@@ -2924,32 +3049,56 @@ impl DB {
 		// refusal that guessed at one would be the lie the table exists to
 		// prevent.
 		let local = self.local_facts(owner, &view.membership);
-		Ok(
-			in_ids
-				.iter()
-				.map(|&mid| {
-					if !owned.contains(&mid) {
-						return refuse(mid, "That's not yours to add.");
+		// Asking for the same id twice is asking once: it is planned once,
+		// told once, and answered once. Anything else says the person's
+		// sentence to lanli twice over for one drop.
+		let mut seen = BTreeSet::new();
+		let asked: Vec<MediaId> = in_ids
+			.iter()
+			.copied()
+			.filter(|id| seen.insert(*id))
+			.collect();
+		// The ceiling is decided *here*, before a single word is said: an id
+		// that can't land must never cost the person a sentence in their own
+		// voice (`FENCE_CAP`).
+		let mut room = FENCE_CAP.saturating_sub(view.fence.in_.len());
+		let drops = asked
+			.into_iter()
+			.map(|mid| {
+				if !owned.contains(&mid) {
+					return refuse(mid, "That's not yours to add.");
+				}
+				let Some(media) = self.get(mid) else {
+					return refuse(mid, "That one's gone.");
+				};
+				if !view.fence.in_.contains(&mid) {
+					if room == 0 {
+						return refuse(
+							mid,
+							"This view is holding all the hand-picks it can — take one out first.",
+						);
 					}
-					let Some(media) = self.get(mid) else {
-						return refuse(mid, "That one's gone.");
-					};
-					let media = media.rlock().clone();
-					let tolds = match drop_plan(&view.membership, &media, &local) {
-						Err(why) => return Err(Refusal { id: mid, why }),
-						Ok(tolds) => tolds,
-					};
-					let b3 = match (tolds.is_empty(), media.meta.b3()) {
-						(true, _) => String::new(),
-						(false, None) => {
-							return refuse(mid, "This file has no hash yet — try again in a moment.");
-						},
-						(false, Some(b3)) => b3.hex(),
-					};
-					Ok(DropIn { id: mid, b3, tolds })
-				})
-				.collect(),
-		)
+					room -= 1;
+				}
+				let media = media.rlock().clone();
+				let tolds = match drop_plan(&view.membership, &media, &local) {
+					Err(why) => return Err(Refusal { id: mid, why }),
+					Ok(tolds) => tolds,
+				};
+				let b3 = match (tolds.is_empty(), media.meta.b3()) {
+					(true, _) => String::new(),
+					(false, None) => {
+						return refuse(mid, "This file has no hash yet — try again in a moment.");
+					},
+					(false, Some(b3)) => b3.hex(),
+				};
+				Ok(DropIn { id: mid, b3, tolds })
+			})
+			.collect();
+		Ok(FencePlan {
+			at: view.edits,
+			drops,
+		})
 	}
 
 	/// [`DB::fence_view`]'s write half, and the whole of the fence's two
@@ -2975,37 +3124,129 @@ impl DB {
 	/// Order within one call: `added` and `out_ids` first (each clearing
 	/// the opposite list, as before), then `unin`/`unout`. An id named by
 	/// both an adding and an erasing verb ends up erased.
+	///
+	/// `at` is the [`FencePlan::at`] the plan was decided under, and this
+	/// is where the fence's two phases are made honest. `Some(gen)` and a
+	/// view whose [`View::edits`] has moved since **refuses the whole
+	/// call** — a rename, a re-questioning or a membership PATCH landed
+	/// while the tolds were in flight, and applying a plan decided about
+	/// the old question would leave the person's own sentences standing
+	/// for a membership that never happened. The caller takes them back
+	/// ([`lanli_unsay`]) and the person tries again. `None` is for the
+	/// synchronous composition ([`DB::fence_view`]), which holds the lock
+	/// from plan to commit and so has no gap to be honest about.
+	///
+	/// Everything the *adding* verbs write is checked here too, because
+	/// nothing else does: an `out` id must be one the asker owns and one
+	/// that still exists, and neither side of the fence may grow past
+	/// [`FENCE_CAP`]. An `unin`/`unout` id is checked against the list it
+	/// erases from instead of against the corpus — a record that is gone,
+	/// or no longer the asker's, is exactly the entry a person most needs
+	/// to be able to take back, and this is their only door to it.
+	///
+	/// The ids that don't pass are **dropped from the write and answered
+	/// for**, one sentence each, in the returned refusals — never a
+	/// silent no-op. `Err` stays what it always was: the view itself is
+	/// unreachable, or it moved.
 	pub fn fence_commit(
 		&mut self,
 		owner: &str,
 		id: ViewId,
+		at: Option<u64>,
 		added: &[MediaId],
 		out_ids: &[MediaId],
 		unin: &[MediaId],
 		unout: &[MediaId],
-	) -> Result<View, String> {
+	) -> Result<(View, Vec<Refusal>), String> {
 		let mut view = self
 			.get_view(id, owner)
 			.ok_or_else(|| "No view like that — it may have been deleted.".to_string())?;
-		for &mid in added {
-			if !view.fence.in_.contains(&mid) {
-				view.fence.in_.push(mid);
+		if at.is_some_and(|at| at != view.edits) {
+			return Err(VIEW_MOVED.into());
+		}
+		let mut refused: Vec<Refusal> = Vec::new();
+		let mut refuse = |id: MediaId, why: &str| {
+			refused.push(Refusal {
+				id,
+				why: why.into(),
+			})
+		};
+		// A drag-out writes an entry that outlives every re-sweep, so it
+		// gets the drop-in's own two checks — an id that is nobody's or
+		// nothing's would sit in `fence.out` forever, subtracting a row
+		// that was never there.
+		let mut out_ok: Vec<MediaId> = Vec::new();
+		{
+			let owned = self.owner_ids(owner);
+			let mut seen = BTreeSet::new();
+			for &mid in out_ids {
+				if !seen.insert(mid) {
+					continue;
+				}
+				if !owned.is_some_and(|ids| ids.contains(&mid)) {
+					refuse(mid, "That's not yours to take out.");
+				} else if self.get(mid).is_none() {
+					refuse(mid, "That one's gone.");
+				} else {
+					out_ok.push(mid);
+				}
 			}
+		}
+		// The ceiling, both sides, counted off what is already there
+		// (`FENCE_CAP`). The drop-ins were capped at plan time, before any
+		// of them cost a sentence; this is the same ceiling held again for
+		// the callers that never planned.
+		let mut room_in = FENCE_CAP.saturating_sub(view.fence.in_.len());
+		for &mid in added {
+			if view.fence.in_.contains(&mid) {
+				view.fence.out.retain(|x| *x != mid);
+				continue;
+			}
+			if room_in == 0 {
+				refuse(
+					mid,
+					"This view is holding all the hand-picks it can — take one out first.",
+				);
+				continue;
+			}
+			room_in -= 1;
+			view.fence.in_.push(mid);
 			view.fence.out.retain(|x| *x != mid);
 		}
-		for &mid in out_ids {
-			if !view.fence.out.contains(&mid) {
-				view.fence.out.push(mid);
+		let mut room_out = FENCE_CAP.saturating_sub(view.fence.out.len());
+		for mid in out_ok {
+			if view.fence.out.contains(&mid) {
+				view.fence.in_.retain(|x| *x != mid);
+				continue;
 			}
+			if room_out == 0 {
+				refuse(
+					mid,
+					"This view is holding all the taken-outs it can — put one back first.",
+				);
+				continue;
+			}
+			room_out -= 1;
+			view.fence.out.push(mid);
 			view.fence.in_.retain(|x| *x != mid);
 		}
 		// The erasing half — last, so it wins over an adding verb in the
 		// same call, and touching only its own list: an undo takes a word
-		// back, it never puts a different one in its place.
+		// back, it never puts a different one in its place. An id that was
+		// on neither list is answered for rather than passed over: "there
+		// was nothing there to take back" is a real answer, and a silent
+		// one would leave a toast claiming an undo that never happened.
+		for (ids, list) in [(unin, &view.fence.in_), (unout, &view.fence.out)] {
+			let mut seen = BTreeSet::new();
+			for &mid in ids {
+				if seen.insert(mid) && !list.contains(&mid) {
+					refuse(mid, "Nothing to take back there — it already isn't set.");
+				}
+			}
+		}
 		view.fence.in_.retain(|x| !unin.contains(x));
 		view.fence.out.retain(|x| !unout.contains(x));
-		self.persist_view(&view);
-		Ok(view)
+		Ok((self.persist_view(&view), refused))
 	}
 
 	/// `GET /kurji/views/{id}/edge` — the honesty line (`docs/kurji.md`,
@@ -3869,6 +4110,7 @@ mod tests {
 				name: NameScheme::Given,
 			},
 			fence: Fence::default(),
+			edits: 0,
 			created: 0,
 			starter: false,
 		}
@@ -3942,16 +4184,18 @@ mod tests {
 		);
 		let ask = no_ask();
 
-		let view = db
-			.fence_commit("john", view.id, &[], &[id], &[], &[])
+		let (view, refused) = db
+			.fence_commit("john", view.id, None, &[], &[id], &[], &[])
 			.unwrap();
+		assert!(refused.is_empty());
 		assert_eq!(view.fence.out, vec![id]);
 		assert!(!db.resolve_view("john", &view, &ask).unwrap().contains(&id));
 
 		// Never mind.
-		let view = db
-			.fence_commit("john", view.id, &[], &[], &[], &[id])
+		let (view, refused) = db
+			.fence_commit("john", view.id, None, &[], &[], &[], &[id])
 			.unwrap();
+		assert!(refused.is_empty());
 		assert!(view.fence.out.is_empty(), "the drag-out is erased");
 		assert!(
 			view.fence.in_.is_empty(),
@@ -3963,13 +4207,15 @@ mod tests {
 		);
 
 		// The mirror: `unin` takes a drop-in's entry back off `fence.in_`.
-		let view = db
-			.fence_commit("john", view.id, &[id], &[], &[], &[])
+		let (view, refused) = db
+			.fence_commit("john", view.id, None, &[id], &[], &[], &[])
 			.unwrap();
+		assert!(refused.is_empty());
 		assert_eq!(view.fence.in_, vec![id]);
-		let view = db
-			.fence_commit("john", view.id, &[], &[], &[id], &[])
+		let (view, refused) = db
+			.fence_commit("john", view.id, None, &[], &[], &[id], &[])
 			.unwrap();
+		assert!(refused.is_empty());
 		assert!(view.fence.in_.is_empty(), "the drop-in entry is erased");
 		assert!(view.fence.out.is_empty(), "and it is not a drag-out either");
 
@@ -4011,6 +4257,205 @@ mod tests {
 			"I don't know when this is from. Give it a date and it lands."
 		);
 		assert!(view.fence.in_.is_empty(), "never a silent no-op write");
+	}
+
+	/// The fence's two phases, made honest (S2). A plan is decided about
+	/// the view **as it was** — under a read lock the caller then drops,
+	/// because the tolds go over the wire with none held — so a view that
+	/// moved in the gap refuses the commit instead of applying a plan that
+	/// was about a different question. Nothing is written, the sentence
+	/// says what to do, and asking again works.
+	#[test]
+	fn a_stale_fence_plan_refuses_instead_of_applying() {
+		let mut db = test_db();
+		let id = db
+			.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
+			.rlock()
+			.id;
+		let view = db.create_view(
+			"john".into(),
+			"hand".into(),
+			Membership {
+				all_of: vec![Filter::Arrival(Arrived::Drop)],
+				..Default::default()
+			},
+			flat(Membership::default()).layout,
+			Order::default(),
+		);
+		let plan = db.fence_plan("john", view.id, &[id]).unwrap();
+		assert_eq!(plan.drops.len(), 1);
+
+		// …and while the tolds were in flight, the person re-asked the
+		// question from another tab.
+		db.edit_view(
+			view.id,
+			"john",
+			None,
+			Some(Membership {
+				all_of: vec![Filter::Kind(KindFacet::Image)],
+				..Default::default()
+			}),
+			None,
+			None,
+		)
+		.unwrap();
+
+		let why = db
+			.fence_commit("john", view.id, Some(plan.at), &[id], &[id], &[], &[])
+			.unwrap_err();
+		assert_eq!(why, "The view moved while we were asking — try again.");
+		let stored = db.get_view(view.id, "john").unwrap();
+		assert!(
+			stored.fence.in_.is_empty() && stored.fence.out.is_empty(),
+			"a refused commit writes nothing at all"
+		);
+
+		// Asking again, against the view as it now is, lands.
+		let plan = db.fence_plan("john", view.id, &[id]).unwrap();
+		let (view, refused) = db
+			.fence_commit("john", view.id, Some(plan.at), &[id], &[], &[], &[])
+			.unwrap();
+		assert!(refused.is_empty());
+		assert_eq!(view.fence.in_, vec![id]);
+	}
+
+	/// A drag-out writes an entry that outlives every re-sweep, so it is
+	/// checked the way a drop-in always was: an id that isn't the asker's
+	/// never lands, because an entry for a row they never had would sit
+	/// there subtracting nothing forever. The undoing verbs answer for
+	/// themselves too — "there was nothing to take back" is a real
+	/// answer, and a silent one would leave a toast claiming an undo that
+	/// never happened.
+	#[test]
+	fn fence_ids_that_arent_yours_dont_land() {
+		let mut db = test_db();
+		let mine = db.add(media(1, None, None), "john".into()).rlock().id;
+		let theirs = db.add(media(2, None, None), "mallory".into()).rlock().id;
+		let nobodys: MediaId = 99u64.into();
+		let view = db.create_view(
+			"john".into(),
+			"mine".into(),
+			Membership::default(),
+			flat(Membership::default()).layout,
+			Order::default(),
+		);
+
+		let (stored, refused) = db
+			.fence_commit(
+				"john",
+				view.id,
+				None,
+				&[],
+				&[mine, theirs, nobodys],
+				&[],
+				&[],
+			)
+			.unwrap();
+		assert_eq!(stored.fence.out, vec![mine], "only the one that is his");
+		let why = |id: MediaId| {
+			refused
+				.iter()
+				.find(|r| r.id == id)
+				.map(|r| r.why.as_str())
+				.unwrap_or("")
+		};
+		assert_eq!(why(theirs), "That's not yours to take out.");
+		assert_eq!(why(nobodys), "That's not yours to take out.");
+		assert_eq!(refused.len(), 2, "and the one that landed says nothing");
+
+		// The undoing verbs, against the list they actually erase from.
+		let (stored, refused) = db
+			.fence_commit("john", view.id, None, &[], &[], &[mine], &[theirs])
+			.unwrap();
+		assert_eq!(stored.fence.out, vec![mine], "neither undo touched it");
+		assert_eq!(refused.len(), 2);
+		assert!(
+			refused
+				.iter()
+				.all(|r| r.why == "Nothing to take back there — it already isn't set."),
+			"{refused:?}"
+		);
+
+		// …and the drop-in half was owner-checked all along.
+		let plan = db.fence_plan("john", view.id, &[theirs]).unwrap();
+		assert_eq!(
+			plan.drops[0].as_ref().unwrap_err().why,
+			"That's not yours to add."
+		);
+	}
+
+	/// Neither side of a fence grows forever ([`FENCE_CAP`]). A view
+	/// holding all it can says so, one sentence naming the way out,
+	/// instead of appending to a vector nothing ever trims — and the
+	/// drop-in half decides it at *plan* time, so an id that can't land
+	/// never costs the person a sentence in their own voice.
+	#[test]
+	fn a_full_fence_says_so_instead_of_growing() {
+		let mut db = test_db();
+		let id = db.add(media(1, None, None), "john".into()).rlock().id;
+		let mut view = flat(Membership {
+			all_of: vec![Filter::Label("wedding".into())],
+			..Default::default()
+		});
+		view.fence.in_ = (0..FENCE_CAP as u64).map(|i| (i + 1_000).into()).collect();
+		view.fence.out = (0..FENCE_CAP as u64)
+			.map(|i| (i + 100_000).into())
+			.collect();
+		let view = db.persist_view(&view);
+
+		let plan = db.fence_plan("john", view.id, &[id]).unwrap();
+		assert_eq!(
+			plan.drops[0].as_ref().unwrap_err().why,
+			"This view is holding all the hand-picks it can — take one out first."
+		);
+
+		let (stored, refused) = db
+			.fence_commit("john", view.id, Some(plan.at), &[], &[id], &[], &[])
+			.unwrap();
+		assert_eq!(refused.len(), 1);
+		assert_eq!(
+			refused[0].why,
+			"This view is holding all the taken-outs it can — put one back first."
+		);
+		assert_eq!(stored.fence.out.len(), FENCE_CAP, "not one past it");
+	}
+
+	/// Asking for the same drop twice is asking once: it is planned once,
+	/// so it costs one sentence and not two, and the fence holds one
+	/// entry either way.
+	#[test]
+	fn a_fence_verb_asked_twice_lands_once() {
+		let mut db = test_db();
+		let id = db
+			.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
+			.rlock()
+			.id;
+		let view = db.create_view(
+			"john".into(),
+			"hand".into(),
+			Membership {
+				all_of: vec![Filter::Arrival(Arrived::Drop)],
+				..Default::default()
+			},
+			flat(Membership::default()).layout,
+			Order::default(),
+		);
+		let plan = db.fence_plan("john", view.id, &[id, id]).unwrap();
+		assert_eq!(plan.drops.len(), 1, "planned once, so told once");
+
+		let (view, refused) = db
+			.fence_commit("john", view.id, Some(plan.at), &[id, id], &[], &[], &[])
+			.unwrap();
+		assert!(refused.is_empty());
+		assert_eq!(view.fence.in_, vec![id], "and one entry, not two");
+
+		let plan = db.fence_plan("john", view.id, &[]).unwrap();
+		let (view, refused) = db
+			.fence_commit("john", view.id, Some(plan.at), &[], &[id, id], &[], &[])
+			.unwrap();
+		assert!(refused.is_empty(), "{refused:?}");
+		assert_eq!(view.fence.out, vec![id]);
+		assert!(view.fence.in_.is_empty(), "the other list gave it up");
 	}
 
 	/// A `kind` filter is provenance-adjacent: a told can't change what a

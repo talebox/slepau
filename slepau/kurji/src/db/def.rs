@@ -1092,6 +1092,11 @@ impl DB {
 	pub fn id_by_hash(&self, hash: &super::meta::BlobHash) -> Option<MediaId> {
 		self.by_hash.get(hash).map(|t| t.id)
 	}
+	/// Every blob the index holds — what a pass that asks the store about
+	/// them walks ([`super::blobs::verify`], at boot).
+	pub fn hashes(&self) -> impl Iterator<Item = &super::meta::BlobHash> {
+		self.by_hash.keys()
+	}
 	/// Unlinks a blob the index no longer holds — the delete's last step,
 	/// after [`DB::del`] took the last tenant off. The check and the unlink
 	/// are one critical section: call it under the guard (a read guard is
@@ -2488,9 +2493,11 @@ pub struct Orphans {
 ///
 /// An orphan is counted at once and collected only past the grace
 /// window, [`MEDIA_HISTORY_WINDOW_SECS`] — docs/anchor.md's invariant,
-/// GC's grace ≥ the history window, so a within-window undo never points
-/// at collected bytes; and, trivially, no in-flight land (seconds old) is
-/// ever raced. `hosts/` names hold no bytes (they are provenance, as the
+/// GC's grace ≥ the history window, so *this sweep* never takes bytes a
+/// within-window undo could still want; and, trivially, no in-flight
+/// land (seconds old) is ever raced. Not the whole guard: a last-owner
+/// delete releases bytes immediately, and what refuses an undo that
+/// would name bytes nobody has anymore is `canon::undo`'s stat-and-refuse. `hosts/` names hold no bytes (they are provenance, as the
 /// delete door already says), and a `tree/` name comes with a record
 /// (`ingest::have` asks for bytes again until one exists). An empty index
 /// is not a sweep, it's a lost spine: everything is counted, nothing is

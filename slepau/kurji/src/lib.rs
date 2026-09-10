@@ -40,8 +40,14 @@ lazy_static! {
 	/// older than this are trimmed at boot (`db::spine`). The anchor's
 	/// invariant — **blob GC's grace period ≥ this window** — lives here:
 	/// the orphan sweep (`db::def::orphan_sweep`, at boot) reads this same
-	/// constant as its grace, so a retention-window undo never restores a
-	/// name pointing at collected bytes.
+	/// constant as its grace, so the *sweep* never collects bytes an undo
+	/// inside the window could still want (pinned by `db::blobs`'s
+	/// `the_gc_grace_covers_the_history_window`).
+	///
+	/// A floor, not a guarantee: a last-owner delete releases its bytes at
+	/// once, window or no window. The actual guard is the undo door's own
+	/// stat-and-refuse (`canon::undo` — "its bytes aren't here anymore —
+	/// bring the file back first").
 	pub static ref MEDIA_HISTORY_WINDOW_SECS: u64 = var("HISTORY_WINDOW_SECS")
 		.and_then(|v| v.trim().parse().ok())
 		.unwrap_or(90 * 24 * 60 * 60);

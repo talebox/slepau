@@ -37,6 +37,40 @@ pub fn hash_file(path: &Path) -> std::io::Result<BlobHash> {
 	Ok(hasher.finalize().into())
 }
 
+/// Makes a directory's own contents durable — call it after a rename that
+/// creates a name that has to survive a power cut.
+///
+/// A rename is atomic against a *crash*, not against losing power: the
+/// directory entry lives in the filesystem's own metadata, and until that
+/// is flushed the new name may simply not be there — or, worse, be there
+/// pointing at a file whose contents never landed. The record that names a
+/// blob commits durably (the spine's `barrier`), so without this the index
+/// could come back from a power cut pointing at a name the store never
+/// persisted (the hardening plan's D3; the conversion artifacts' half is
+/// R2, and `db::task::convert` calls through here too).
+///
+/// Errors are logged, not raised: the bytes are written and renamed either
+/// way, and a filesystem that won't fsync a directory (some network
+/// mounts) must not turn every upload into a failure.
+pub fn fsync_dir(dir: &Path) {
+	match std::fs::File::open(dir) {
+		Ok(f) => {
+			if let Err(e) = f.sync_all() {
+				log::warn!("Couldn't sync '{}': {e}", dir.to_string_lossy());
+			}
+		},
+		Err(e) => log::warn!("Couldn't open '{}' to sync it: {e}", dir.to_string_lossy()),
+	}
+}
+
+/// [`fsync_dir`] for a file's own leaf: the name that was just made lives
+/// in its parent, so that is what has to reach the disk.
+fn fsync_parent(path: &Path) {
+	if let Some(dir) = path.parent() {
+		fsync_dir(dir);
+	}
+}
+
 /// What a [`land`] answers: where the bytes sit, and whether the temp is
 /// still this door's to settle.
 #[derive(Debug)]
@@ -103,6 +137,9 @@ pub fn land_hashed(
 	std::fs::create_dir_all(dest.parent().unwrap())
 		.map_err(|e| format!("Couldn't make room in the store: {e}"))?;
 	std::fs::rename(temp, &dest).map_err(|e| format!("Couldn't land the upload: {e}"))?;
+	// The name reaches the disk too, not just the bytes ([`fsync_dir`]):
+	// the record about to point here commits durably
+	fsync_parent(&dest);
 	Ok(Landed { dest, temp: None })
 }
 
@@ -120,12 +157,20 @@ pub fn refuse_mismatch(temp: &Path, b3: &BlobHash, actual: &BlobHash) -> String 
 	)
 }
 
-/// The door's last step — under the DB guard, right after its record is
-/// on the index: the kept temp goes *into* the store when the blob went
-/// missing meanwhile (its last tenant deleted between the land and the
-/// add; the index now says these bytes are held, so they had better be
-/// there), and *away* when the blob is where it should be. A fresh land
-/// has nothing to settle. Answers whether the temp had to step in.
+/// The door's last step — under the DB guard, right before its record
+/// goes on the index: the kept temp goes *into* the store when the blob
+/// went missing meanwhile (its last tenant deleted between the land and
+/// the add; the index is about to say these bytes are held, so they had
+/// better be there), and *away* when the blob is where it should be.
+/// Answers whether the temp had to step in.
+///
+/// **`Err` means the store hasn't got these bytes** — the rename couldn't
+/// put them back, or (a fresh land, nothing to settle) they aren't where
+/// this door just put them. The store is asked either way, which is the
+/// point: a land that answered `Ok` seconds ago is not a stat, and a
+/// record indexed against a name at nothing is the anomaly nothing here
+/// detects (the hardening plan's D4, D2). The door refuses instead —
+/// `ingest::LEFT_MEANWHILE`, and the caller sends the bytes again.
 ///
 /// Under the guard because that is what makes the order total: a
 /// last-owner delete unlinks under the same guard
@@ -133,16 +178,30 @@ pub fn refuse_mismatch(temp: &Path, b3: &BlobHash, actual: &BlobHash) -> String 
 /// and the temp steps in — or after, against a record this door now
 /// co-owns, which is no last owner.
 pub fn settle(landed: &Landed) -> std::io::Result<bool> {
+	let here = landed.dest.exists();
 	let Some(temp) = &landed.temp else {
+		// A fresh land has nothing to settle, and is asked anyway
+		if !here {
+			return Err(gone(&landed.dest));
+		}
 		return Ok(false);
 	};
-	if landed.dest.exists() {
+	if here {
 		std::fs::remove_file(temp).ok();
 		return Ok(false);
 	}
 	std::fs::create_dir_all(landed.dest.parent().unwrap())?;
 	std::fs::rename(temp, &landed.dest)?;
+	fsync_parent(&landed.dest);
 	Ok(true)
+}
+
+/// The one word for a blob the store should hold and doesn't.
+fn gone(dest: &Path) -> std::io::Error {
+	std::io::Error::new(
+		std::io::ErrorKind::NotFound,
+		format!("'{}' isn't in the store", dest.to_string_lossy()),
+	)
 }
 
 /// Links (or copies) an existing original into the store *without removing
@@ -162,7 +221,60 @@ pub fn stage(src: &Path, b3: &BlobHash) -> std::io::Result<PathBuf> {
 		std::fs::copy(src, &part)?;
 		std::fs::rename(&part, &dest)?;
 	}
+	// The record flips to this name and commits durably — so does the name
+	fsync_parent(&dest);
 	Ok(dest)
+}
+
+/// The store's own answer about what it holds: every one of these known
+/// blobs statted, the missing ones handed back.
+///
+/// The direction nothing else looks in. The orphan sweep walks
+/// store → index (bytes no record holds); this walks index → store — a
+/// record whose blob is gone (a wiped folder, a half-run restore, a
+/// rename that never reached the disk), which every door then answers 404
+/// for, forever, with nothing saying why (the hardening plan's D2).
+///
+/// **The records stay.** A record is the person's; the bytes are what went
+/// missing, and they come back through the ordinary door — a re-upload of
+/// the same content heals the blob under the record it already has
+/// (`ends::media_post`'s heal path). What this pass buys is knowing:
+/// a line per hash, and a `media_missing` vreji row (blobs checked,
+/// missing, seconds, —, —) so the count is visible over time.
+///
+/// One stat per known blob, so it belongs beside the boot sweeps and
+/// nowhere near a request.
+///
+/// TODO(kurji-hardening: wire blobs::verify at boot)
+pub fn verify<'a>(hashes: impl Iterator<Item = &'a BlobHash>) -> Vec<BlobHash> {
+	let started = std::time::Instant::now();
+	let mut checked = 0u64;
+	let mut missing = Vec::new();
+	for b3 in hashes {
+		checked += 1;
+		if !path(b3).exists() {
+			log::error!(
+				"Blob {} is on record and not in the store — a re-upload of it heals the record.",
+				b3.hex()
+			);
+			missing.push(*b3);
+		}
+	}
+	common::vreji::log_node("media_missing", [
+		checked,
+		missing.len() as u64,
+		started.elapsed().as_secs(),
+		0,
+		0,
+	]);
+	if !missing.is_empty() {
+		log::error!(
+			"{} of {checked} recorded blob(s) aren't in the store; \
+			 their records are waiting for the bytes.",
+			missing.len()
+		);
+	}
+	missing
 }
 
 #[cfg(test)]
@@ -237,6 +349,118 @@ mod test {
 		assert!(settle(&known).unwrap(), "the temp stepped in");
 		assert_eq!(std::fs::read(&known.dest).unwrap(), data);
 		assert!(!temp_path.exists());
+	}
+
+	/// A land is not a stat: bytes this door put in the store seconds ago
+	/// can be gone by the time its record is written, and a `settle` that
+	/// waved a fresh land through indexed a record against a name at
+	/// nothing (the hardening plan's D4). The store is asked every time,
+	/// and the door hears about it.
+	#[test]
+	fn a_fresh_land_whose_blob_left_answers_the_door() {
+		test_env::init();
+		let data = b"settle: a fresh land that lost its bytes";
+		let b3 = b3_of(data);
+		let landed = land(&temp("settle_fresh", data), &b3).unwrap();
+		assert!(landed.temp.is_none(), "a fresh land, nothing to settle");
+		assert!(!settle(&landed).unwrap(), "the bytes are where it put them");
+
+		// The anomaly: they aren't there anymore
+		std::fs::remove_file(&landed.dest).unwrap();
+		let why = settle(&landed).unwrap_err();
+		assert_eq!(why.kind(), std::io::ErrorKind::NotFound);
+		assert!(
+			why.to_string().contains(&b3.hex()),
+			"the refusal names the blob: {why}"
+		);
+	}
+
+	/// The direction nothing else looks in (the hardening plan's D2):
+	/// records whose blobs the store has lost. Every known hash is
+	/// statted, the missing ones come back in the order they were asked
+	/// about, and the count rides a vreji row so the growth is seen.
+	#[test]
+	fn verify_names_the_blobs_the_store_has_lost() {
+		test_env::init();
+		crate::test_env::log_db();
+		let since = common::test_env::log_db_since();
+		let here_data = b"verify: still in the store";
+		let here = b3_of(here_data);
+		land(&temp("verify_here", here_data), &here).unwrap();
+		let gone_data = b"verify: wiped from under its record";
+		let gone = b3_of(gone_data);
+		let landed = land(&temp("verify_gone", gone_data), &gone).unwrap();
+		std::fs::remove_file(&landed.dest).unwrap();
+		// A record can name bytes this box never landed at all
+		let never = b3_of(b"verify: never landed here");
+
+		assert!(
+			verify([&here].into_iter()).is_empty(),
+			"a blob that's there is nothing to say"
+		);
+		assert_eq!(
+			verify([&here, &gone, &never].into_iter()),
+			vec![gone, never],
+			"the missing ones, in the order they were asked about"
+		);
+
+		let rows = common::test_env::node_logged_since("media_missing", since);
+		assert!(
+			rows.iter().any(|r| r[0] == 3 && r[1] == 2),
+			"the pass says how many it checked and how many were gone: {rows:?}"
+		);
+	}
+
+	/// docs/anchor.md's invariant, pinned: the blob GC's grace window and
+	/// the op-log's retention window are the **same knob**, so a
+	/// within-window undo can never point at collected bytes. Two knobs
+	/// that merely default to the same number would drift the first time
+	/// somebody made one configurable — and drift silently, because the
+	/// only observable difference is a restore, months later, of a name at
+	/// nothing. So the pin reads the source: both sites must name
+	/// [`kurji::MEDIA_HISTORY_WINDOW_SECS`] themselves.
+	///
+	/// (The window is the *floor*, not the guarantee: last-owner delete
+	/// releases bytes immediately, and what keeps that honest is the undo
+	/// door's own stat-and-refuse — `canon::undo`, "its bytes aren't here
+	/// anymore".)
+	#[test]
+	fn the_gc_grace_covers_the_history_window() {
+		const DEF: &str = include_str!("def.rs");
+		const KNOB: &str = "MEDIA_HISTORY_WINDOW_SECS";
+
+		/// One function's source, brace-matched from its signature.
+		fn body_of<'a>(src: &'a str, sig: &str) -> &'a str {
+			let at = src
+				.find(sig)
+				.unwrap_or_else(|| panic!("'{sig}' moved in def.rs — this pin follows it"));
+			let open = at + src[at..].find('{').expect("a body");
+			let mut depth = 0usize;
+			for (i, c) in src[open..].char_indices() {
+				match c {
+					'{' => depth += 1,
+					'}' => {
+						depth -= 1;
+						if depth == 0 {
+							return &src[open..=open + i];
+						}
+					},
+					_ => {},
+				}
+			}
+			panic!("'{sig}' never closes");
+		}
+
+		let sweep = body_of(DEF, "pub fn orphan_sweep(");
+		let trim = body_of(DEF, "pub fn trim_oplog(");
+		assert!(
+			sweep.contains(KNOB),
+			"the blob GC's grace reads some other knob now:\n{sweep}"
+		);
+		assert!(
+			trim.contains(KNOB),
+			"the op-log's retention reads some other knob now:\n{trim}"
+		);
 	}
 
 	#[test]

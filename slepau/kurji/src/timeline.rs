@@ -10,6 +10,8 @@
 //!   stable id order. The cursor is the last id — `next` carries it and
 //!   `before` takes it back (exclusive), same shape.
 //! - `kind=image|video|audio` narrows either mode.
+//! - `undated_count` is the undated wing's own number, and `null` on a
+//!   dated page — see [`Timeline::undated_count`].
 //!
 //! An entry's `blake3` is the content hash the attic thumb door
 //! (`GET /blob/{hash}/thumb`) takes; `on_display` says the record is
@@ -58,16 +60,15 @@ impl TimelineKind {
 
 /// The coarse kind of a record, when it's one the timeline speaks —
 /// documents and unknowns aren't memories, so they stay out of it.
+///
+/// The record's kind word is read **once** ([`KindFacet::word_of`], which
+/// parses probe, mime and extension) and matched against the three the
+/// timeline speaks; asking `KindFacet::matches` three times re-derived
+/// the same word three times, and this runs per record on every page.
 fn kind_of(media: &Media) -> Option<TimelineKind> {
-	if KindFacet::Image.matches(media) {
-		Some(TimelineKind::Image)
-	} else if KindFacet::Video.matches(media) {
-		Some(TimelineKind::Video)
-	} else if KindFacet::Audio.matches(media) {
-		Some(TimelineKind::Audio)
-	} else {
-		None
-	}
+	use TimelineKind::{Audio, Image, Video};
+	let word = KindFacet::word_of(media);
+	[Image, Video, Audio].into_iter().find(|k| k.word() == word)
 }
 
 #[derive(Serialize, Debug)]
@@ -99,8 +100,17 @@ pub struct Timeline {
 	pub entries: Vec<Entry>,
 	/// Pass back as `before` for the next page; `null` is the end.
 	pub next: serde_json::Value,
-	/// The caller's undated image/video/audio records, total.
-	pub undated_count: usize,
+	/// The caller's undated image/video/audio records, total — whole, not
+	/// this page's worth, and never narrowed by `kind`.
+	///
+	/// `null` on a dated page. Counting is a pass over everything the
+	/// caller owns; a dated page walks the (owner, ts) index and touches
+	/// only its own rows, so counting would *be* the cost of the request —
+	/// for a number that page doesn't render. The undated wing already
+	/// makes that pass, so there the number comes free. Ask
+	/// `?undated=true` for it — and read a `null` as "this page didn't
+	/// count", never as "none".
+	pub undated_count: Option<usize>,
 }
 
 pub async fn timeline(
@@ -124,34 +134,46 @@ pub async fn timeline(
 	};
 	let db = db.rlock();
 
-	// Cheap: one pass over what the caller owns
-	let undated_count = db
-		.owned(user)
-		.iter()
-		.filter(|m| {
-			let m = m.rlock();
-			m.taken.is_none() && kind_of(&m).is_some()
-		})
-		.count();
-
 	let mut entries: Vec<Entry> = vec![];
+	// Only the undated wing counts, and only because it's already walking
+	// what the caller owns — see [`Timeline::undated_count`]
+	let mut undated_count = None;
 	if q.undated {
 		let after = match &q.before {
 			Some(s) => Some(MediaId::from_quint(s).map_err(|_| bad_cursor(s))?),
 			None => None,
 		};
-		let mut owned = db.owned(user);
-		owned.sort_by_key(|m| m.rlock().id);
-		for media in owned {
-			let m = media.rlock();
-			if m.taken.is_some() || after.is_some_and(|a| m.id <= a) {
+		// One pass, one read lock per record: the undated media records,
+		// each with the kind and the sort key already in hand. The sort
+		// below then takes no lock at all — it used to take one *per
+		// comparison*, so a person's whole library was locked and unlocked
+		// `n log n` times to order a page.
+		let mut undated: Vec<(MediaId, TimelineKind, LockedAtomic<Media>)> = db
+			.owned(user)
+			.into_iter()
+			.filter_map(|media| {
+				let m = media.rlock();
+				if m.taken.is_some() {
+					return None;
+				}
+				let (id, kind) = (m.id, kind_of(&m)?);
+				drop(m);
+				Some((id, kind, media))
+			})
+			.collect();
+		undated_count = Some(undated.len());
+		undated.sort_by_key(|(id, ..)| *id);
+		// The cursor is a binary search, never a walk to it: the vector is in
+		// id order, so the page starts at the first id strictly past the
+		// cursor — `O(log n)`, however deep into the list the page sits. (The
+		// facts doors' cursor and the socket's view pages take the same
+		// shape; a linear skip here was the last one that didn't.)
+		let start = after.map_or(0, |a| undated.partition_point(|(id, ..)| *id <= a));
+		for (_, kind, media) in &undated[start..] {
+			if q.kind.is_some_and(|k| k != *kind) {
 				continue;
 			}
-			let Some(kind) = kind_of(&m) else { continue };
-			if q.kind.is_some_and(|k| k != kind) {
-				continue;
-			}
-			entries.push(Entry::of(&m, kind));
+			entries.push(Entry::of(&media.rlock(), *kind));
 			if entries.len() > limit {
 				break;
 			}
@@ -267,7 +289,12 @@ mod tests {
 		let v = ask(&db, "john", q(json!({"limit": 2}))).await;
 		assert_eq!(names(&v), ["new", "mid"], "newest first, any wing");
 		assert_eq!(v["next"], json!(200), "the cursor is the last ts");
-		assert_eq!(v["undated_count"], json!(1));
+		assert_eq!(
+			v["undated_count"],
+			Value::Null,
+			"a dated page rides the index — it doesn't scan to count what it \
+			 doesn't render (see the_dated_page_never_pays_for_the_undated_count)"
+		);
 		// The entry carries what the counter renders from
 		let e = &v["entries"][0];
 		assert_eq!(e["kind"], "video");
@@ -313,6 +340,97 @@ mod tests {
 		.await;
 		assert_eq!(names(&v), ["c"], "resumes just past the cursor");
 		assert_eq!(v["next"], Value::Null);
+	}
+
+	/// **The cursor lands between the ids, at every edge.** The undated
+	/// page resumes strictly past its cursor — found by binary search on a
+	/// vector already in id order, so a page deep in a big library costs
+	/// its own size and a `log n`, not a walk over everything before it.
+	/// The edges are the whole behaviour: a cursor *on* an id hands back
+	/// what follows it and never that id again, one below everything hands
+	/// back everything, and one past the end is an honest empty page, not a
+	/// wrap to the top. The count is the library's throughout — a cursor
+	/// pages, it never narrows.
+	#[tokio::test]
+	async fn an_undated_cursor_at_every_boundary_resumes_just_past_it() {
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		add(&db, 10, "a", "john", "image/png", true, None);
+		add(&db, 20, "b", "john", "image/png", true, None);
+		add(&db, 30, "c", "john", "image/png", true, None);
+		let at = |id: u64| -> Value {
+			let id: MediaId = id.into();
+			json!({"undated": true, "before": id.to_quint()})
+		};
+
+		// On an id: what follows it, forward, and never it again
+		let v = ask(&db, "john", q(at(20))).await;
+		assert_eq!(names(&v), ["c"], "exclusive, and forward");
+		assert_eq!(v["undated_count"], json!(3), "a cursor never narrows it");
+
+		// On the last id: empty, not a wrap to the top
+		let v = ask(&db, "john", q(at(30))).await;
+		assert!(names(&v).is_empty(), "the end says so with an empty page");
+		assert_eq!(v["next"], Value::Null);
+
+		// Below every id: the whole list
+		let v = ask(&db, "john", q(at(1))).await;
+		assert_eq!(names(&v), ["a", "b", "c"]);
+
+		// Past every id — one nobody holds: still empty, never everything
+		let v = ask(&db, "john", q(at(99))).await;
+		assert!(names(&v).is_empty());
+		assert_eq!(v["next"], Value::Null);
+		assert_eq!(v["undated_count"], json!(3));
+	}
+
+	/// **The count belongs to the wing that renders it.** Counting the
+	/// undated is a pass over everything the caller owns; the dated page
+	/// walks the (owner, ts) index and touches only its own rows, so
+	/// counting there would be the entire cost of the request — for a
+	/// number that page never shows. It answers `null` and stays O(page).
+	/// The undated wing walks what you own anyway, so its number is whole:
+	/// not the page's length, and not narrowed by `kind`.
+	#[tokio::test]
+	async fn the_dated_page_never_pays_for_the_undated_count() {
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		add(&db, 1, "dated a", "john", "image/png", true, Some(100));
+		add(&db, 2, "dated b", "john", "image/png", true, Some(200));
+		add(&db, 3, "loose pic", "john", "image/png", true, None);
+		add(&db, 4, "loose clip", "john", "video/mp4", true, None);
+		add(&db, 5, "loose song", "john", "audio/mpeg", true, None);
+		// Not a memory: never counted, either wing
+		add(&db, 6, "loose doc", "john", "application/pdf", true, None);
+		add(&db, 7, "hers", "nina", "image/png", true, None);
+
+		// Every shape of dated ask: no number, so no scan
+		for ask_q in [
+			json!({}),
+			json!({"limit": 1}),
+			json!({"before": "200"}),
+			json!({"kind": "image"}),
+		] {
+			let v = ask(&db, "john", q(ask_q.clone())).await;
+			assert_eq!(v["undated_count"], Value::Null, "dated ask {ask_q}");
+		}
+
+		// The undated wing carries it, whole — a one-row page still says 3
+		let v = ask(&db, "john", q(json!({"undated": true, "limit": 1}))).await;
+		assert_eq!(names(&v), ["loose pic"]);
+		assert_eq!(v["undated_count"], json!(3), "the total, not the page");
+
+		// …and `kind` narrows the page, never the number
+		let v = ask(
+			&db,
+			"john",
+			q(json!({"undated": true, "kind": "image", "limit": 1})),
+		)
+		.await;
+		assert_eq!(names(&v), ["loose pic"]);
+		assert_eq!(v["undated_count"], json!(3), "yours, not this kind's");
+
+		// It's the caller's own count, like everything else here
+		let v = ask(&db, "nina", q(json!({"undated": true}))).await;
+		assert_eq!(v["undated_count"], json!(1));
 	}
 
 	#[tokio::test]

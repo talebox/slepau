@@ -971,9 +971,9 @@ blocks the waves):**
 | 3 | 3a | P1 P2 P3 P4 P6 P11 P12 P13 R2 R5 R7-adopt R9 D8-core | kurji: def/mod/task/probe/version/serve/spine(db) | ☑ |
 | 3 | 3b | P3-site R3 D2-heal D8-site P15 | kurji: ends.rs | ☑ |
 | 3 | 3c | P2-page P5 P16 S8-server | kurji: socket/views/views(db) | ☑ |
-| 4 | 4a | D1 D2-detect D3 D4 D5 P8 | kurji: ingest/attic/blobs | ☐ |
-| 4 | 4b | S2 | kurji: views/views(db) | ☐ |
-| 4 | 4c | P7 P9 | kurji: timeline/taken | ☐ |
+| 4 | 4a | D1 D2-detect D3 D4 D5 P8 | kurji: ingest/attic/blobs | ☐☑ |
+| 4 | 4b | S2 | kurji: views/views(db) | ☐☑ |
+| 4 | 4c | P7 P9 | kurji: timeline/taken | ☑ |
 | 5 | 5a | S1 S3-mount S8-mount | client/counter, dacru/kurji | ☐ |
 | 5 | 5b | S3-web | web/apps/kurji/views.js | ☐ |
 | 5 | 5c | S5 S7 D1-doc D7 P10-doc S4-doc S9-pin | docs, meta.rs comment, config_audit | ☐ |

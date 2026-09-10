@@ -21,8 +21,8 @@ use crate::db::{
 	facts::MAX_PAGE,
 	views::{
 		Buckets, Edge, FenceInResult, Filter, IdsFor, Layout, MAX_CANDIDATE_IDS, Membership,
-		Order, Refusal, View, ViewId, answered, auth_cookie, lanli_resolve, lanli_say,
-		meaning_of, meaning_of_edge,
+		Order, Refusal, Told, VIEW_MOVED, View, ViewId, answered, auth_cookie, lanli_resolve,
+		lanli_say, lanli_unsay, meaning_of, meaning_of_edge,
 	},
 };
 
@@ -344,12 +344,23 @@ pub struct FenceBody {
 /// Answers `{view, added, refused, out, unin, unout}`: `added` are the
 /// ids that landed, `refused` is `[{id, why}]` with one sentence each
 /// (never a silent no-op), and the last three echo what was asked so a
-/// caller can pair a toast with its undo. Erasing verbs never refuse —
-/// there is no told to fail — so they carry no per-id answer.
+/// caller can pair a toast with its undo.
+///
+/// **Every verb can be refused, one id at a time**, and `refused` is
+/// where all four of them answer. A drag-out for something that isn't
+/// the asker's or isn't there any more writes an entry that would
+/// subtract a row nobody ever had; an `unin`/`unout` for an id that was
+/// on neither list undoes nothing; either side of the fence can be full
+/// (`FENCE_CAP`). None of those is a silent no-op here — they are
+/// dropped from the write and answered for.
 ///
 /// The mechanism is [`DB::fence_plan`] (what each id would need said)
 /// and [`DB::fence_commit`] (what landed and what was erased), with the
-/// telling in between and no lock held across it.
+/// telling in between and no lock held across it — see [`fence_flow`],
+/// which also takes the tolds back when the commit refuses.
+/// **`409`** is that refusal: the view moved while the tolds were in
+/// flight (a rename, a re-questioning, a delete), nothing was written,
+/// and the answer is the one sentence saying so.
 /// Broadcasts `views`, same as [`views_patch`], so a drop-in, drag-out
 /// or undo reaches a second tab or the mount without a re-ask.
 pub async fn views_fence(
@@ -363,57 +374,181 @@ pub async fn views_fence(
 	if let Some(r) = login_required(&user) {
 		return Err(r);
 	}
-	let token = auth_cookie(&headers).unwrap_or_default();
-	// Plan under a read lock, say the tolds with none held, commit under a
-	// write lock — a drop-in's told is a network hop, and the door that
-	// used to make it underneath `db.write()` blocked every other writer
-	// on the box for as long as lanli took to answer.
-	let plans = db
+	let pen = Lanli(auth_cookie(&headers).unwrap_or_default());
+	fence_flow(db, tx_resource, &user.user, id, body, &pen)
+		.await
+		.map(Json)
+}
+
+/// The two lanli doors a fence flow needs, behind one seam — the same
+/// reason `crate::db::views::TellLanli` is a closure on the synchronous
+/// side: this crate's own tests have no librarian to answer them, and the
+/// take-back is the half that only shows itself when a told *did* land.
+///
+/// `+ Send` on both futures is load-bearing: [`views_fence`] is an axum
+/// handler, and a handler's future has to be `Send` all the way down.
+trait Pen {
+	/// Says one told, as the person, answering the told's id.
+	/// `Ok(None)` — it landed, but this lanli didn't name it, so nothing
+	/// here can ever take it back.
+	fn say(
+		&self,
+		b3s: &[String],
+		told: &Told,
+	) -> impl Future<Output = Result<Option<String>, String>> + Send;
+	/// [`Pen::say`]'s inverse: takes one told back off lanli.
+	fn unsay(&self, told_id: &str) -> impl Future<Output = Result<(), String>> + Send;
+}
+
+/// The real pair — lanli's own doors, reached with the person's own
+/// cookie, because both the word and the taking back of it are theirs.
+struct Lanli(String);
+
+impl Pen for Lanli {
+	async fn say(&self, b3s: &[String], told: &Told) -> Result<Option<String>, String> {
+		lanli_say(&self.0, b3s, told).await
+	}
+	async fn unsay(&self, told_id: &str) -> Result<(), String> {
+		lanli_unsay(&self.0, told_id).await
+	}
+}
+
+/// One sentence this flow put into lanli in the person's voice, and the
+/// handle to take it back with. `told` is `None` when lanli didn't name
+/// the row — the one case nothing here can undo, and therefore the one
+/// case that has to be said out loud.
+struct Said {
+	media: MediaId,
+	told: Option<String>,
+	text: String,
+}
+
+/// [`views_fence`]'s whole flow, with lanli behind [`Pen`].
+///
+/// Plan under a read lock, say the tolds with **none** held, commit under
+/// a write lock — a drop-in's told is a network hop, and the door that
+/// used to make it underneath `db.write()` blocked every other writer on
+/// the box for as long as lanli took to answer.
+///
+/// The gap that buys is real, though, and this is where it is paid for.
+/// A plan is decided about the view as it was; between the plan and the
+/// commit the view can be renamed, re-questioned, patched or deleted, and
+/// [`DB::fence_commit`] refuses when it has ([`View::edits`]). A refusal
+/// then leaves sentences standing in the person's own voice for a
+/// membership that never happened — so every told this flow wrote that
+/// nothing came of is **taken back** ([`unsay_all`]), and what can't be
+/// taken back is logged loud.
+async fn fence_flow<P: Pen>(
+	db: LockedAtomic<DB>,
+	tx_resource: ResourceSender,
+	user: &str,
+	id: ViewId,
+	body: FenceBody,
+	pen: &P,
+) -> Result<serde_json::Value, Response> {
+	let plan = db
 		.rlock()
-		.fence_plan(&user.user, id, &body.in_)
+		.fence_plan(user, id, &body.in_)
 		.map_err(not_found)?;
 	let mut result = FenceInResult::default();
-	for outcome in plans {
+	// Every sentence that actually landed, whatever became of its drop —
+	// this is the list the flow has to be able to take back.
+	let mut said: Vec<Said> = Vec::new();
+	for outcome in plan.drops {
 		match outcome {
 			Err(refusal) => result.refused.push(refusal),
 			Ok(drop) => {
 				let b3s = [drop.b3.clone()];
 				let mut failed = None;
 				for told in &drop.tolds {
-					if let Err(why) = lanli_say(&token, &b3s, told).await {
-						failed = Some(why);
-						break;
+					match pen.say(&b3s, told).await {
+						Ok(id) => said.push(Said {
+							media: drop.id,
+							told: id,
+							text: told.text.clone(),
+						}),
+						Err(why) => {
+							failed = Some(why);
+							break;
+						},
 					}
 				}
 				match failed {
+					// A drop whose second told couldn't be said is refused —
+					// and the first one is no more meant than a refused
+					// commit's are, so it goes back too, below.
 					Some(why) => result.refused.push(Refusal { id: drop.id, why }),
 					None => result.added.push(drop.id),
 				}
 			},
 		}
 	}
-	let view = db
-		.wlock()
-		.fence_commit(
-			&user.user,
-			id,
-			&result.added,
-			&body.out,
-			&body.unin,
-			&body.unout,
-		)
-		.map_err(not_found)?;
+	let commit = db.wlock().fence_commit(
+		user,
+		id,
+		Some(plan.at),
+		&result.added,
+		&body.out,
+		&body.unin,
+		&body.unout,
+	);
+	let (view, refused) = match commit {
+		Ok(ok) => ok,
+		Err(why) => {
+			// Nothing landed, so nothing anyone said may stand.
+			unsay_all(pen, id, &said).await;
+			let status = if why == VIEW_MOVED {
+				StatusCode::CONFLICT
+			} else {
+				StatusCode::NOT_FOUND
+			};
+			return Err(refuse(status, why));
+		},
+	};
+	// The committed view is the one authority on what landed — an id the
+	// commit itself turned down (the ceiling) never joined the fence, and
+	// neither did one this same call then dragged straight back out. What
+	// didn't land isn't `added`, and its sentences are unmeant.
+	result.added.retain(|id| view.fence.in_.contains(id));
+	said.retain(|s| !view.fence.in_.contains(&s.media));
+	unsay_all(pen, id, &said).await;
+	result.refused.extend(refused);
 	tx_resource
-		.send(("views", [user.user.clone()].into()).into())
+		.send(("views", [user.to_string()].into()).into())
 		.ok();
-	Ok(Json(serde_json::json!({
+	Ok(serde_json::json!({
 		"view": view,
 		"added": result.added,
 		"refused": result.refused,
 		"out": body.out,
 		"unin": body.unin,
 		"unout": body.unout,
-	})))
+	}))
+}
+
+/// Takes back every sentence a fence flow wrote that nothing came of.
+///
+/// A drop-in's told is written in the person's own voice, and a drop that
+/// didn't happen must not leave one behind — that is the whole of it.
+/// What can't be taken back is said **loud** instead, with the view and
+/// the words: `told: None` means lanli never named the row, and a failing
+/// take-back means it can't be reached. Either way there is a sentence in
+/// someone's library that nobody meant, and the only honest thing left is
+/// to make it findable.
+async fn unsay_all<P: Pen>(pen: &P, view: ViewId, said: &[Said]) {
+	for s in said {
+		let why = match &s.told {
+			None => "lanli didn't name it".to_string(),
+			Some(told) => match pen.unsay(told).await {
+				Ok(()) => continue,
+				Err(why) => why,
+			},
+		};
+		log::error!(
+			"Couldn't take a told back off view {view} — {why}. It still says: {:?}",
+			s.text
+		);
+	}
 }
 
 /// `GET /kurji/views/{id}/edge` — the honesty line: `{in, close, near}`.
@@ -1211,6 +1346,103 @@ mod tests {
 		.await;
 		assert_eq!(unin["view"]["fence"]["in"], json!([]));
 		assert_eq!(unin["unin"], json!([media_id.to_quint()]));
+	}
+
+	/// A pen that answers like lanli does, and moves the view out from
+	/// under the plan the instant the told lands — the told-then-commit
+	/// race, made exact.
+	struct Moving {
+		db: LockedAtomic<DB>,
+		view: ViewId,
+		said: std::sync::Mutex<Vec<String>>,
+		unsaid: std::sync::Mutex<Vec<String>>,
+	}
+
+	impl Pen for Moving {
+		async fn say(&self, _: &[String], told: &Told) -> Result<Option<String>, String> {
+			self.said.lock().unwrap().push(told.text.clone());
+			self
+				.db
+				.wlock()
+				.edit_view(self.view, "john", Some("renamed".into()), None, None, None)
+				.unwrap();
+			Ok(Some("told_1".into()))
+		}
+		async fn unsay(&self, told_id: &str) -> Result<(), String> {
+			self.unsaid.lock().unwrap().push(told_id.to_string());
+			Ok(())
+		}
+	}
+
+	/// The told-then-commit gap, closed (S2). A drop-in says its sentence
+	/// with no lock held; if the view moves before the commit — a rename
+	/// from another tab, a re-questioning, a delete — the commit refuses,
+	/// and the sentence the person never got the membership for is
+	/// **taken back off lanli** instead of standing there in their voice.
+	#[tokio::test]
+	async fn a_refused_commit_unsays_its_tolds() {
+		let db = test_db();
+		let tx = resource_tx();
+		let media_id: MediaId = 1u64.into();
+		db.wlock().add(
+			crate::db::Media {
+				id: media_id,
+				meta: crate::db::meta::FileMeta::from(&vec![1u8]),
+				..Default::default()
+			},
+			"john".into(),
+		);
+		let view = db.wlock().create_view(
+			"john".into(),
+			"wedding".into(),
+			Membership {
+				all_of: vec![Filter::Label("wedding".into())],
+				..Default::default()
+			},
+			flat_layout(),
+			Order::default(),
+		);
+		let pen = Moving {
+			db: db.clone(),
+			view: view.id,
+			said: Default::default(),
+			unsaid: Default::default(),
+		};
+
+		let err = fence_flow(
+			db.clone(),
+			tx,
+			"john",
+			view.id,
+			FenceBody {
+				in_: vec![media_id],
+				..Default::default()
+			},
+			&pen,
+		)
+		.await
+		.unwrap_err();
+
+		assert_eq!(
+			err.status(),
+			StatusCode::CONFLICT,
+			"a view that moved is a conflict, not a missing view"
+		);
+		assert_eq!(pen.said.lock().unwrap().len(), 1, "the told did land");
+		assert_eq!(
+			pen.unsaid.lock().unwrap().as_slice(),
+			["told_1"],
+			"…and was taken straight back off lanli"
+		);
+		assert!(
+			db.rlock()
+				.get_view(view.id, "john")
+				.unwrap()
+				.fence
+				.in_
+				.is_empty(),
+			"and nothing joined the fence"
+		);
 	}
 
 	/// A stranger's edit/delete never touches someone else's view, and

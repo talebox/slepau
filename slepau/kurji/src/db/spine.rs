@@ -42,7 +42,7 @@ use redb::{ReadTransaction, ReadableTableMetadata, TableDefinition, WriteTransac
 
 use super::{
 	ClaimSource, DB, Media, MediaId,
-	def::DBData,
+	def::{self, DBData},
 	oplog::Op,
 	tree::{Entry, EntryId, Tree, TreeData},
 	views::{View, ViewId},
@@ -743,17 +743,83 @@ pub fn load(spine: Spine) -> DB {
 		// Dead rows are harmless; the load must not be
 		error!("Couldn't drop the stale policy rows: {e}");
 	}
-	let data = spine
-		.export()
-		.unwrap_or_else(|e| panic!("Couldn't read the spine back: {e}"));
+	let mut db =
+		read_db(&spine).unwrap_or_else(|e| panic!("Couldn't read the spine back: {e}"));
 	info!(
 		"The spine is the truth: {} media record(s), op-log at seq {}.",
-		data.media.len(),
+		db.media.len(),
 		spine.oplog_end()
 	);
-	let mut db = DB::from(data);
 	db.spine = Some(std::sync::Arc::new(spine));
 	db
+}
+
+/// [`load`]'s row loop (docs/ram.md, K3): every table scanned once,
+/// straight into the maps the DB keeps.
+///
+/// This used to be `spine.export()` → [`DBData`] → `DB::from`, which
+/// materialized the corpus **twice** at every boot — once as a
+/// `Vec<Media>` that was dropped a moment later, once as the map that
+/// survives — for a peak of ~2× live. The rows now go through
+/// [`def::DBBuild`], the same door `From<DBData>` feeds, so a record is
+/// touched once and the intermediate `DBData` never exists.
+///
+/// `From<DBData>` stays: the recovery ladder starts from owned data
+/// anyway, and this plan deletes producers, never readers.
+/// `a_streamed_load_is_the_buffered_one` pins the two against each other.
+fn read_db(spine: &Spine) -> Result<DB, String> {
+	let err = |e: &dyn std::fmt::Display| e.to_string();
+	let txn = spine.read_txn()?;
+	let mut build = def::DBBuild::default();
+
+	let records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
+	for row in records.range::<u64>(..).map_err(|e| err(&e))? {
+		let (_, v) = row.map_err(|e| err(&e))?;
+		build.record(serde_json::from_slice(v.value()).map_err(|e| err(&e))?);
+	}
+	// Ownership hangs weak refs off the records, so this scan comes second
+	// ([`def::DBBuild`]) — every record is in the map by now
+	let owners = txn.open_table(OWNERS).map_err(|e| err(&e))?;
+	for row in owners.range::<(&str, u64)>(..).map_err(|e| err(&e))? {
+		let (k, _) = row.map_err(|e| err(&e))?;
+		let (owner, id) = k.value();
+		build.own(owner, id.into());
+	}
+	let claims = txn.open_table(CLAIMS).map_err(|e| err(&e))?;
+	for row in claims.range::<u64>(..).map_err(|e| err(&e))? {
+		let (k, v) = row.map_err(|e| err(&e))?;
+		build.claim(
+			k.value().into(),
+			serde_json::from_slice(v.value()).map_err(|e| err(&e))?,
+		);
+	}
+
+	// The tree's two tables land in their map shapes directly
+	// ([`Tree::from_maps`]) — no `TreeData` in between either
+	let mut entries: HashMap<EntryId, Entry> = Default::default();
+	let entries_table = txn.open_table(ENTRIES).map_err(|e| err(&e))?;
+	for row in entries_table.range::<u64>(..).map_err(|e| err(&e))? {
+		let (_, v) = row.map_err(|e| err(&e))?;
+		let entry: Entry = serde_json::from_slice(v.value()).map_err(|e| err(&e))?;
+		entries.insert(entry.id, entry);
+	}
+	let mut children: BTreeMap<(EntryId, String), EntryId> = Default::default();
+	let children_table = txn.open_table(CHILDREN).map_err(|e| err(&e))?;
+	for row in children_table
+		.range::<(u64, &str)>(..)
+		.map_err(|e| err(&e))?
+	{
+		let (k, v) = row.map_err(|e| err(&e))?;
+		let (parent, name) = k.value();
+		children.insert((parent.into(), name.to_string()), v.value().into());
+	}
+
+	Ok(build.finish(
+		config_get_txn(&txn, K_PUBLIC_POST).unwrap_or(false),
+		config_get_txn(&txn, K_PUBLIC_SOURCES).unwrap_or_default(),
+		Tree::from_maps(entries, children),
+		load_views(&txn),
+	))
 }
 
 /// First boot: whatever the ladder found — a real savefile, a pool head,
@@ -1078,6 +1144,102 @@ mod test {
 		assert_eq!(a, b, "same state, same bytes — the seal dedups on this");
 	}
 
+	/// A box with something of everything, adopted into a spine at `dir`
+	/// and handed back live: probed and unprobed records, dated ones,
+	/// versions, three owners whose names don't sort the way they were
+	/// added, claims, a grant, a tree, views — and two records on one
+	/// blob, the one place `by_hash` has an order to get wrong.
+	///
+	/// Shared by the two identity pins (K1's export, K3's load), because a
+	/// fixture that isn't the same fixture proves less than it looks.
+	fn populated_box(dir: &std::path::Path) -> DB {
+		use crate::db::{
+			probe::{Probe, SourceKind},
+			views::{Layout, Membership, NameScheme, Order, Shape},
+		};
+
+		let mut db = DB::default();
+		for i in 1..40u64 {
+			let mut m = test_media(i, &vec![i as u8, 7]);
+			m.meta._type = "image/png".into();
+			// Half the corpus probed, half not — `Option<Probe>` has no
+			// `skip_serializing_if`, so both write a key, but a null and a
+			// struct are very different bytes
+			if i % 2 == 0 {
+				m.meta.probe = Some(Probe {
+					width: Some(64 + i as u32),
+					height: Some(48),
+					kind: SourceKind::Raster,
+					date_read: true,
+					..Default::default()
+				});
+				// Never persisted (`FileMeta::exif` is `#[serde(skip)]`) —
+				// here so the pins would catch it if that ever changed
+				m.meta.exif = Some(Default::default());
+			}
+			if i % 3 == 0 {
+				m.taken = Some(Taken {
+					ts: 1_700_000_000 + i as i64,
+					confidence: Confidence::Exif,
+				});
+			}
+			m.versions
+				.insert("type=image/webp".into(), Default::default());
+			db.add(m, ["zoe", "anna", "john"][i as usize % 3].into());
+		}
+		db.set_claims(claim("note1"), [MediaId::from(1u64), 3u64.into()].into());
+		db.set_claims(claim("note2"), [MediaId::from(2u64)].into());
+		db.set_public_mem("chunk", ["note1".to_string()].into());
+		let snaps = db
+			.tree_mut()
+			.ensure_path(Tree::root(), ["hosts", "pc", "snaps"], "anna")
+			.unwrap();
+		for i in 0..12u64 {
+			db.tree_mut()
+				.upsert(
+					snaps,
+					&format!("f{i:02}"),
+					Stat {
+						kind: EntryKind::File,
+						size: i,
+						mtime: i,
+						..Default::default()
+					},
+					"anna",
+				)
+				.unwrap();
+		}
+		adopt(&mut db, spine_at(dir));
+		for (owner, name) in [("anna", "trips"), ("john", "receipts")] {
+			db.create_view(
+				owner.into(),
+				name.into(),
+				Membership::default(),
+				Layout {
+					shape: Shape::Flat,
+					name: NameScheme::Given,
+				},
+				Order::default(),
+			);
+		}
+		// Two records on one blob. `add` refuses to make that — known bytes
+		// join the record that has them — so the twin is stated on the
+		// record and written through. `by_hash` then has a tenant count to
+		// get right, and *which* record it answers with is decided by the
+		// order the loader walks the corpus in.
+		let twin = db
+			.get(MediaId::from(4u64))
+			.unwrap()
+			.rlock()
+			.meta
+			.b3()
+			.unwrap();
+		let target = db.get(MediaId::from(5u64)).unwrap();
+		target.wlock().meta.set_b3(twin);
+		db.persist_media(&target, true);
+		db
+	}
+
 	/// The K1 pin, on one spine: what [`KurjiSchema::export_writer`]
 	/// streams is what `to_vec(&export())` buffers, to the byte.
 	fn assert_streamed_is_buffered(spine: &Spine, what: &str) {
@@ -1127,11 +1289,6 @@ mod test {
 	/// path gets from `Tree::from`.
 	#[test]
 	fn a_streamed_export_is_the_buffered_one() {
-		use crate::db::{
-			probe::{Probe, SourceKind},
-			views::{Layout, Membership, NameScheme, Order, Shape},
-		};
-
 		test_env::init();
 
 		// An empty box: every optional key absent
@@ -1142,79 +1299,30 @@ mod test {
 		drop(db);
 
 		let dir = tmp("stream_full");
-		let mut db = DB::default();
-		for i in 1..40u64 {
-			let mut m = test_media(i, &vec![i as u8, 7]);
-			m.meta._type = "image/png".into();
-			// Half the corpus probed, half not — `Option<Probe>` has no
-			// `skip_serializing_if`, so both write a key, but a null and a
-			// struct are very different bytes
-			if i % 2 == 0 {
-				m.meta.probe = Some(Probe {
-					width: Some(64 + i as u32),
-					height: Some(48),
-					kind: SourceKind::Raster,
-					date_read: true,
-					..Default::default()
-				});
-				// Never persisted (`FileMeta::exif` is `#[serde(skip)]`) —
-				// here so the pin would catch it if that ever changed
-				m.meta.exif = Some(Default::default());
-			}
-			if i % 3 == 0 {
-				m.taken = Some(Taken {
-					ts: 1_700_000_000 + i as i64,
-					confidence: Confidence::Exif,
-				});
-			}
-			m.versions
-				.insert("type=image/webp".into(), Default::default());
-			// Three owners with names that sort differently from their
-			// insertion order, so a scan that isn't `BTreeMap` order shows
-			db.add(m, ["zoe", "anna", "john"][i as usize % 3].into());
-		}
-		db.set_claims(claim("note1"), [MediaId::from(1u64), 3u64.into()].into());
-		db.set_claims(claim("note2"), [MediaId::from(2u64)].into());
-		db.set_public_mem("chunk", ["note1".to_string()].into());
-		let snaps = db
-			.tree_mut()
-			.ensure_path(Tree::root(), ["hosts", "pc", "snaps"], "anna")
-			.unwrap();
-		for i in 0..12u64 {
-			db.tree_mut()
-				.upsert(
-					snaps,
-					&format!("f{i:02}"),
-					Stat {
-						kind: EntryKind::File,
-						size: i,
-						mtime: i,
-						..Default::default()
-					},
-					"anna",
-				)
-				.unwrap();
-		}
-		adopt(&mut db, spine_at(&dir));
-		for (owner, name) in [("anna", "trips"), ("john", "receipts")] {
-			db.create_view(
-				owner.into(),
-				name.into(),
-				Membership::default(),
-				Layout {
-					shape: Shape::Flat,
-					name: NameScheme::Given,
-				},
-				Order::default(),
-			);
-		}
+		let mut db = populated_box(&dir);
 		assert_streamed_is_buffered(&db.spine().unwrap(), "a populated box");
 
-		// …and the same box with claims and grants gone, so the two
+		// …and the same box with its claims and its grant gone, so the two
 		// `skip_serializing_if` keys are walked absent as well as present
 		db.reconcile_claims("chunk", Default::default(), true);
-		db.set_public_mem("chunk", Default::default());
+		db.reconcile_public("chunk", &Default::default(), Default::default(), true);
 		db.persist_barrier();
+		{
+			// Both of those are memory-first APIs; the point of this fixture
+			// is the *rows*, so say so rather than assume it
+			let txn = db.spine().unwrap().read_txn().unwrap();
+			assert_eq!(
+				txn.open_table(CLAIMS).unwrap().len().unwrap(),
+				0,
+				"the claims left the spine, not just memory"
+			);
+			assert!(
+				config_get_txn::<BTreeSet<ClaimSource>>(&txn, K_PUBLIC_SOURCES)
+					.unwrap_or_default()
+					.is_empty(),
+				"…and so did the grant"
+			);
+		}
 		assert_streamed_is_buffered(&db.spine().unwrap(), "a box with no claims");
 		drop(db);
 
@@ -1235,6 +1343,80 @@ mod test {
 		drop(raw);
 		let spine = Spine::open(&path).unwrap();
 		assert_streamed_is_buffered(&spine, "a spine with no root row");
+	}
+
+	/// Every index a load *derives*, as one comparable value — the half
+	/// of a DB that serializing it doesn't cover. Flattened to sorted
+	/// strings because `Tenancy` and the weak refs in `by_owner` have no
+	/// equality of their own.
+	fn derived_indexes(db: &DB) -> Vec<String> {
+		let mut rows = vec![format!("conversion_bytes {}", db.conversion_bytes())];
+		for (hash, tenancy) in &db.by_hash {
+			rows.push(format!(
+				"by_hash {} {:?} {}",
+				hash.hex(),
+				tenancy.id,
+				tenancy.others
+			));
+		}
+		for (owner, medias) in &db.by_owner {
+			// Order matters here — `by_owner` is a list, not a set
+			let ids: Vec<u64> = medias
+				.iter()
+				.filter_map(|m| m.upgrade())
+				.map(|m| m.rlock().id.inner())
+				.collect();
+			rows.push(format!("by_owner {owner} {ids:?}"));
+		}
+		for (owner, ids) in &db.owner_ids {
+			rows.push(format!("owner_ids {owner} {ids:?}"));
+		}
+		for (owner, dated) in &db.by_taken {
+			rows.push(format!("by_taken {owner} {dated:?}"));
+		}
+		for (source, ids) in &db.by_claim {
+			rows.push(format!("by_claim {source:?} {ids:?}"));
+		}
+		for (id, sources) in &db.claims {
+			rows.push(format!("claims {id:?} {sources:?}"));
+		}
+		rows.sort();
+		rows
+	}
+
+	/// **Boot builds the DB the savefile path builds** (docs/ram.md, K3).
+	/// [`load`] streams redb's rows straight into the final maps now,
+	/// instead of `export() → DBData → From<DBData>` — which materialized
+	/// the corpus twice at every boot, once as a `Vec<Media>` nobody kept.
+	///
+	/// The two paths must land on the same DB. The bytes cover the
+	/// persisted half; the derived indexes are the half a serialization
+	/// can't see, and a `by_hash` naming the other twin or a `by_taken`
+	/// short one row breaks quietly, a page at a time, long after boot.
+	#[test]
+	fn a_streamed_load_is_the_buffered_one() {
+		test_env::init();
+		let dir = tmp("stream_load");
+		// redb holds its file exclusively, so the two loads take turns
+		drop(populated_box(&dir));
+
+		let streamed = load(spine_at(&dir));
+		let streamed_bytes = serde_json::to_vec(&streamed).unwrap();
+		let streamed_indexes = derived_indexes(&streamed);
+		assert!(!streamed.media.is_empty(), "the fixture actually loaded");
+		drop(streamed);
+
+		let buffered = DB::from(spine_at(&dir).export().unwrap());
+		assert_eq!(
+			String::from_utf8_lossy(&serde_json::to_vec(&buffered).unwrap()),
+			String::from_utf8_lossy(&streamed_bytes),
+			"the one-pass load and the `DBData` load disagree on what they hold"
+		);
+		assert_eq!(
+			derived_indexes(&buffered),
+			streamed_indexes,
+			"…or on an index they derive from it"
+		);
 	}
 
 	/// **The silent wipe, closed** (`docs/kurji.md`, the forward-compat

@@ -2660,107 +2660,166 @@ pub struct DBData {
 	pub(crate) views: BTreeMap<super::views::ViewId, super::views::View>,
 }
 
-/**
- * Creates a base implementation of RAM data from what was saved
- */
-impl From<DBData> for DB {
-	fn from(data: DBData) -> Self {
-		// The cache budget's running total, and the one-shot stamp of
-		// `VersionInfo::policy` for rows written before the field existed
-		// (the hardening plan's P1). Both are derived from the rows, so
-		// they're computed here, in the one place every load goes through —
-		// the savefile, the spine's `load`, and the recovery ladder alike.
-		// Only records that actually carry versions pay the stamp's planner
-		// round trips; a record with none has nothing to stamp.
-		let mut conversion_bytes = 0u64;
-		let media: HashMap<MediaId, LockedAtomic<Media>> = data
-			.media
-			.into_iter()
-			.map(|mut c| {
-				heal(&mut c);
-				if !c.versions.is_empty() {
-					stamp_policy(&mut c);
-					conversion_bytes += c.versions.values().map(|v| v.meta.size).sum::<u64>();
-				}
-				let id = c.id;
-				let arc = Arc::new(RwLock::new(c));
-				(id, arc)
-			})
-			.collect();
-		let by_owner: HashMap<String, Vec<common::utils::LockedWeak<Media>>> = data
-			.by_owner
-			.into_iter()
-			.map(|(owner, ids)| {
-				(
-					owner,
-					ids
-						.into_iter()
-						.filter_map(|id| media.get(&id).map(Arc::downgrade))
-						.collect(),
-				)
-			})
-			.collect();
+/// A [`DB`] under construction, fed one row at a time (docs/ram.md, K3).
+///
+/// **The one place a load derives an index.** Boot used to go
+/// `spine.export()` → [`DBData`] → `From<DBData>`, which held the whole
+/// corpus twice — once as a `Vec<Media>` nobody kept and once as the map
+/// that survives. `db::spine::load` now feeds redb's rows straight in
+/// here, and `From<DBData>` (the recovery ladder, `adopt`, the tests —
+/// paths that start from owned data anyway) feeds the same methods. Two
+/// callers, one derivation: the boot path and the savefile path can't
+/// drift apart, because there is nothing to drift.
+///
+/// `a_streamed_load_is_the_buffered_one` is the pin.
+///
+/// **Order matters in exactly one place:** every [`DBBuild::record`]
+/// comes before any [`DBBuild::own`]. Ownership hangs weak refs off the
+/// records, so an id whose record hasn't landed yet reads as unknown and
+/// is dropped — which is also what a savefile naming a record it doesn't
+/// carry deserves. Both callers scan records first.
+#[derive(Default)]
+pub(super) struct DBBuild {
+	media: HashMap<MediaId, LockedAtomic<Media>>,
+	by_owner: HashMap<String, Vec<common::utils::LockedWeak<Media>>>,
+	owner_ids: HashMap<String, BTreeSet<MediaId>>,
+	by_hash: HashMap<super::meta::BlobHash, Tenancy>,
+	claims: HashMap<MediaId, BTreeSet<ClaimSource>>,
+	by_claim: HashMap<ClaimSource, BTreeSet<MediaId>>,
+	by_taken: HashMap<String, BTreeSet<(i64, MediaId)>>,
+	conversion_bytes: u64,
+}
 
-		// The timeline's index is derived, like `by_hash`: (ts, id) per owner
-		// — and so is the cursor index, `owner_ids`: the ids themselves, in
-		// order, off the same weak refs
-		let mut by_taken: HashMap<String, BTreeSet<(i64, MediaId)>> = Default::default();
-		let mut owner_ids: HashMap<String, BTreeSet<MediaId>> = Default::default();
-		for (owner, medias) in &by_owner {
-			for m in medias.iter().filter_map(|w| w.upgrade()) {
-				let m = m.rlock();
-				owner_ids.entry(owner.clone()).or_default().insert(m.id);
-				if let Some(t) = m.taken {
-					by_taken
-						.entry(owner.clone())
-						.or_default()
-						.insert((t.ts, m.id));
-				}
-			}
+impl DBBuild {
+	/// One record, healed and indexed. The cache budget's running total
+	/// and the one-shot stamp of `VersionInfo::policy` for rows written
+	/// before the field existed (the hardening plan's P1) both happen
+	/// here — derived from the rows, so every load computes them the same
+	/// way. Only records that actually carry versions pay the stamp's
+	/// planner round trips.
+	pub(super) fn record(&mut self, mut media: Media) {
+		heal(&mut media);
+		if !media.versions.is_empty() {
+			stamp_policy(&mut media);
+			self.conversion_bytes += media.versions.values().map(|v| v.meta.size).sum::<u64>();
 		}
-
 		// One row per blob; twins from history count as tenants, so
-		// whichever goes first knows not to take the file
-		let mut by_hash: HashMap<super::meta::BlobHash, Tenancy> = Default::default();
-		for m in media.values() {
-			let m = m.rlock();
-			if let Some(b3) = m.meta.b3() {
-				index_tenant(&mut by_hash, b3, m.id);
-			}
+		// whichever goes first knows not to take the file. Fed in row
+		// order rather than off a `HashMap` walk, so which record a
+		// shared blob answers with is the same on every boot — the same
+		// trap K2 took out of the export, one index over.
+		if let Some(b3) = media.meta.b3() {
+			index_tenant(&mut self.by_hash, b3, media.id);
 		}
+		self.media.insert(media.id, Arc::new(RwLock::new(media)));
+	}
 
-		// The reverse index is derived, so only `claims` is persisted
-		let mut by_claim: HashMap<ClaimSource, BTreeSet<MediaId>> = Default::default();
-		for (id, sources) in &data.claims {
-			for source in sources {
-				by_claim.entry(source.clone()).or_default().insert(*id);
-			}
+	/// An owner with nothing of theirs yet. A savefile may name one whose
+	/// every id is gone; `From<DBData>` kept the key with an empty list,
+	/// so this keeps it too.
+	pub(super) fn owner(&mut self, owner: &str) {
+		self.by_owner.entry(owner.to_owned()).or_default();
+	}
+
+	/// One ownership row. The timeline's index and the cursor index are
+	/// derived from the same fact, so they're stated here rather than
+	/// walked out of `by_owner` afterwards.
+	pub(super) fn own(&mut self, owner: &str, id: MediaId) {
+		let found = self
+			.media
+			.get(&id)
+			.map(|arc| (Arc::downgrade(arc), arc.rlock().taken));
+		let list = self.by_owner.entry(owner.to_owned()).or_default();
+		let Some((weak, taken)) = found else { return };
+		list.push(weak);
+		self
+			.owner_ids
+			.entry(owner.to_owned())
+			.or_default()
+			.insert(id);
+		if let Some(t) = taken {
+			self
+				.by_taken
+				.entry(owner.to_owned())
+				.or_default()
+				.insert((t.ts, id));
 		}
+	}
 
-		// No pre-warm at load anymore (`docs/kurji.md`'s seam 1: conversion
-		// is demand-driven) — a boot mints zero conversions;
-		// `socket::prewarm_page` is the only door that queues one, on a
-		// view's or a mount's say-so.
-		Self {
-			allow_public_post: data.allow_public_post,
-			media,
-			by_owner,
-			owner_ids,
-			by_hash,
-			claims: data.claims.into_iter().collect(),
-			by_claim,
-			public_sources: data.public_sources,
-			by_taken,
-			tree: data.tree,
-			views: data.views.into_iter().collect(),
+	/// One claim row. The reverse index is derived, so only `claims` is
+	/// persisted.
+	pub(super) fn claim(&mut self, id: MediaId, sources: BTreeSet<ClaimSource>) {
+		for source in &sources {
+			self.by_claim.entry(source.clone()).or_default().insert(id);
+		}
+		self.claims.insert(id, sources);
+	}
+
+	/// The rows are in; the rest is what the caller read whole.
+	///
+	/// No pre-warm at load (`docs/kurji.md`'s seam 1: conversion is
+	/// demand-driven) — a boot mints zero conversions;
+	/// `socket::prewarm_page` is the only door that queues one, on a
+	/// view's or a mount's say-so.
+	pub(super) fn finish(
+		self,
+		allow_public_post: bool,
+		public_sources: BTreeSet<ClaimSource>,
+		tree: tree::Tree,
+		views: HashMap<views::ViewId, views::View>,
+	) -> DB {
+		DB {
+			allow_public_post,
+			media: self.media,
+			by_owner: self.by_owner,
+			owner_ids: self.owner_ids,
+			by_hash: self.by_hash,
+			claims: self.claims,
+			by_claim: self.by_claim,
+			public_sources,
+			by_taken: self.by_taken,
+			tree,
+			views,
 			task_queue: Default::default(),
 			queued: Default::default(),
 			task_wake: Default::default(),
 			hits: Default::default(),
-			conversion_bytes: conversion_bytes.into(),
+			conversion_bytes: self.conversion_bytes.into(),
 			evict_last: Default::default(),
 			spine: None,
 		}
+	}
+}
+
+/**
+ * Creates a base implementation of RAM data from what was saved
+ *
+ * The recovery ladder's shape: owned data in, a DB out. It reaches the
+ * final maps through [`DBBuild`], the same door `db::spine::load` feeds
+ * a row at a time — so "the savefile path and the boot path build the
+ * same DB" is true by construction rather than by inspection.
+ */
+impl From<DBData> for DB {
+	fn from(data: DBData) -> Self {
+		let mut build = DBBuild::default();
+		for media in data.media {
+			build.record(media);
+		}
+		for (owner, ids) in data.by_owner {
+			build.owner(&owner);
+			for id in ids {
+				build.own(&owner, id);
+			}
+		}
+		for (id, sources) in data.claims {
+			build.claim(id, sources);
+		}
+		build.finish(
+			data.allow_public_post,
+			data.public_sources,
+			data.tree,
+			data.views.into_iter().collect(),
+		)
 	}
 }
 

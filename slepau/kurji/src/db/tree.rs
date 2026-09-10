@@ -779,15 +779,17 @@ impl From<&Tree> for TreeData {
 		}
 	}
 }
-impl From<TreeData> for Tree {
-	fn from(data: TreeData) -> Self {
-		let children: BTreeMap<(EntryId, String), EntryId> = data
-			.children
-			.into_iter()
-			.map(|(parent, name, id)| ((parent, name), id))
-			.collect();
-		let entries: HashMap<EntryId, Entry> =
-			data.entries.into_iter().map(|e| (e.id, e)).collect();
+impl Tree {
+	/// The two persisted tables, already in their map shapes, plus the
+	/// two indexes that fall out of them — the load, without a `Vec` of
+	/// every entry standing between the rows and the map (docs/ram.md,
+	/// K3). [`From<TreeData>`] and `db::spine::load` both land here, so a
+	/// derived index can't be built one way from a savefile and another
+	/// way from redb.
+	pub(crate) fn from_maps(
+		entries: HashMap<EntryId, Entry>,
+		children: BTreeMap<(EntryId, String), EntryId>,
+	) -> Self {
 		// Derived, like `slots`: the savefile carries the entries, and the
 		// `blob → entry` direction falls out of them
 		let mut by_blob: HashMap<BlobHash, BTreeSet<EntryId>> = HashMap::new();
@@ -813,6 +815,19 @@ impl From<TreeData> for Tree {
 			.entry(Self::root())
 			.or_insert_with(Self::root_entry);
 		tree
+	}
+}
+
+impl From<TreeData> for Tree {
+	fn from(data: TreeData) -> Self {
+		Self::from_maps(
+			data.entries.into_iter().map(|e| (e.id, e)).collect(),
+			data
+				.children
+				.into_iter()
+				.map(|(parent, name, id)| ((parent, name), id))
+				.collect(),
+		)
 	}
 }
 impl Serialize for Tree {

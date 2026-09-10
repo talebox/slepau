@@ -618,6 +618,14 @@ mod tests {
 	}
 
 	#[test]
+	fn a_sidecar_is_at_home_behind_a_lock() {
+		// A handle kept beside the store and read from a door crosses
+		// threads; nothing inside it may quietly become a `RefCell`
+		fn both<T: Send + Sync>() {}
+		both::<Sidecar>();
+	}
+
+	#[test]
 	fn decode_into_fills_what_both_sides_hold() {
 		let bytes = encode(&[1.0f32, -0.5, 0.25]);
 		let mut out = vec![0f32; 3];

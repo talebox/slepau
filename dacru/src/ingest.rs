@@ -1,117 +1,57 @@
-//! `dacru ingest <dir>` — the local half: walk + hash, the ladder, receipts.
+//! `dacru ingest <dir>` — the local half: the ladder over the walk, then
+//! hash, manifest, receipt.
 //!
 //! Everything here is deterministic, zero AI (`docs/anchor.md` §ingest):
 //!
-//! 1. **Walk + hash** — full blake3 per file, streamed, parallel, disk-bound.
-//! 2. **The ladder, locally** — named-reproducible directories (`node_modules`,
-//!    caches, venvs — [`crate::rules`]) are skipped with a receipt line each; a git
-//!    repo with commits takes the native path when the node keeps repos: a
-//!    bundle of all refs goes to progra and the receipt's `git` line gains
-//!    `preserved=<repo-id>` (the seam grew a field, not a shape). Dirty
-//!    files ride the regular ingest — they're not in the bundle. Without
-//!    progra (it's optional) today's behavior holds: a clone *with a
-//!    remote* is receipted (`remote + commit + dirty`) and its bytes stay
-//!    home; a repo with no remote is ingested like anything else.
+//! 1. **Walk + hash** — [`crate::walk`] finds the files, [`crate::hashing`]
+//!    hashes them: full blake3, streamed, parallel, disk-bound.
+//! 2. **The ladder, locally** — named-reproducible directories
+//!    (`node_modules`, caches, venvs — [`crate::rules`]) are skipped with a
+//!    receipt line each; a git repo with commits takes the native path when
+//!    the node keeps repos: a bundle of all refs goes to progra and the
+//!    receipt's `git` line gains `preserved=<repo-id>` (the seam grew a
+//!    field, not a shape). Dirty files ride the regular ingest — they're not
+//!    in the bundle — and they go through the secrets ladder on their way,
+//!    which they did not use to (R2). Without progra (it's optional) today's
+//!    behavior holds: a clone *with a remote* is receipted (`remote +
+//!    commit + dirty`) and its bytes stay home; a repo with no remote is
+//!    ingested like anything else.
 //! 3. **The own-house rule** — the walk never enters dacru's own footprint
 //!    ([`crate::rules::House`]): the live mountpoint, and the data dir with
 //!    the token, the journal and the adoption trash in it. Each one gets a
 //!    receipt line of its own, because a hole nobody wrote down is the
-//!    thing this file exists to prevent.
-//! 6. **The receipt** — every byte we decided not to carry, accounted for.
+//!    thing this file exists to prevent — and a folder *inside* one of them
+//!    is refused outright, not walked (R6).
+//! 4. **The receipt** — every byte we decided not to carry, accounted for,
+//!    written whole ([`crate::receipt`]).
 //!
-//! The output is a manifest (JSON lines: `path`, `kind`, `size`, `mtime`,
-//! `blake3`) the wire half feeds the have-protocol next wave. A re-run is
-//! cheap: unchanged `(size, mtime)` reuses the recorded hash, which is also
-//! the resume story — content addressing makes the wire idempotent, so
-//! resuming is just running again. No HTTP here, on purpose.
+//! The output is a manifest ([`crate::manifest`]) the wire half feeds the
+//! have-protocol. A re-run is cheap: unchanged `(size, mtime)` reuses the
+//! recorded hash, which is also the resume story — content addressing makes
+//! the wire idempotent, so resuming is just running again. No HTTP here, on
+//! purpose.
+//!
+//! This file is the verb, not the machinery: the walk, the hashes, the
+//! manifest, the receipt and what git says all live beside it now.
 
 use std::{
-	collections::HashMap,
 	fs,
-	io::{self, BufRead, BufWriter, IsTerminal, Write},
+	io::{self, BufRead, IsTerminal, Write},
 	path::{Path, PathBuf},
-	process::{Command, Stdio},
-	sync::{
-		atomic::{AtomicUsize, Ordering},
-		mpsc,
-	},
-	time::UNIX_EPOCH,
 };
 
 use client::secret::TokenStore;
-use serde::{Deserialize, Serialize};
 
-/// One manifest line — the shape the have-protocol consumes (`send`)
-#[derive(Serialize, Deserialize)]
-pub(crate) struct Entry {
-	/// Relative to the ingest root, `/`-separated
-	pub(crate) path: String,
-	/// `file` or `symlink` — the tree door's kinds
-	pub(crate) kind: String,
-	pub(crate) size: u64,
-	/// Nanoseconds since the epoch — the re-run key together with `size`
-	pub(crate) mtime: u64,
-	/// Full blake3 of the contents, 64 hex chars — `None` for symlinks,
-	/// which carry no bytes
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub(crate) blake3: Option<String>,
-}
-
-/// One line of the receipt. The receipt is a seam — progra consumes the
-/// git line now — so it stays line-oriented and tab-separated (see
-/// [`write_receipt`] for the exact rendering). The `files` counts never
-/// hit the receipt — they feed the rehearsal summary.
-pub(crate) enum ReceiptLine {
-	/// `skip\t<rule>\t<path>\t<bytes>` — or `secret\t…` when the rule is
-	/// secrets-shaped, so no reader ever mistakes a key for something
-	/// rebuildable
-	Named {
-		rule: &'static crate::rules::Rule,
-		rel: String,
-		bytes: u64,
-		files: u64,
-	},
-	/// `git\t<path>\t<bytes>\t<remote>\t<commit>\tdirty=<n>[\tpreserved=<repo-id>]`,
-	/// then one `dirty\t<path>\t<file>` line per dirty file. `preserved`
-	/// names the progra repo now holding the bundle — an added field, never
-	/// a reshaped line.
-	Git {
-		rel: String,
-		bytes: u64,
-		files: u64,
-		remote: String,
-		commit: String,
-		dirty: Vec<String>,
-		preserved: Option<String>,
-	},
-	/// `house\t<mount|data>\t<path>` — one of dacru's own walls, walked
-	/// around. No byte count on purpose: the house isn't bytes of yours we
-	/// decided not to carry, and weighing it means walking into the very
-	/// thing being refused — a `du` of a live mount asks the node for every
-	/// listing it has.
-	House {
-		which: crate::rules::Which,
-		rel: String,
-	},
-	/// `symlink\t<path>\t<target>` — never followed, no bytes carried
-	Symlink { rel: String, target: String },
-	/// `special\t<path>` — fifos, sockets, devices
-	Special { rel: String },
-	/// `unreadable\t<path>\t<bytes>\t<why>`
-	Unreadable {
-		rel: String,
-		bytes: u64,
-		why: String,
-	},
-}
-
-pub(crate) struct FileMeta {
-	pub(crate) rel: String,
-	pub(crate) abs: PathBuf,
-	pub(crate) size: u64,
-	pub(crate) mtime: u64,
-	pub(crate) hash: Option<String>,
-}
+use crate::{
+	fmt,
+	git::Facts as GitFacts,
+	hashing::{self, FileMeta, Prev},
+	manifest::{self, Row},
+	paths,
+	receipt::{Line, Receipt},
+	rules,
+	walk::{self, Found, Ground, Rode, Sight, Sizes, Step},
+};
 
 /// A symlink the walk found — the mirror keeps its name (the tree entry),
 /// the receipt keeps its target. Never followed, no bytes carried.
@@ -120,11 +60,12 @@ pub(crate) struct LinkMeta {
 	pub(crate) mtime: u64,
 }
 
+/// What one walk collected. The [`Sight`] that fills it is [`Ladder`].
 #[derive(Default)]
 pub(crate) struct Walked {
 	pub(crate) files: Vec<FileMeta>,
 	pub(crate) links: Vec<LinkMeta>,
-	pub(crate) receipts: Vec<ReceiptLine>,
+	pub(crate) receipts: Vec<Line>,
 	pub(crate) skipped_bytes: u64,
 	/// The secrets' share of `skipped_bytes` — left home for what it is,
 	/// so the summaries never call it rebuildable
@@ -142,6 +83,15 @@ pub struct Outcome {
 	pub secret_bytes: u64,
 	pub manifest: PathBuf,
 	pub receipt: PathBuf,
+	/// The rows the manifest now holds, so nobody has to read the file back
+	/// to find out — `watch` used to parse it four times in one pass (P7).
+	pub rows: Vec<Row>,
+	/// A name for exactly this manifest — `watch`'s "the node took it up to
+	/// here" mark ([`manifest::fingerprint`]).
+	pub fingerprint: String,
+	/// Paths the previous manifest had and this one doesn't. Empty on a
+	/// first run, because there is nothing to have been deleted from.
+	pub gone: Vec<String>,
 }
 
 /// What handles a repo the walk found — hands it off whole, answering the
@@ -155,21 +105,18 @@ pub(crate) type Preserve<'a> = &'a dyn Fn(&Path, &GitFacts) -> Option<String>;
 /// repeat runs never see it. The ceremony asks a *human*: piped stdin
 /// (scripts, tests) walks straight in, same as `--yes`.
 pub fn run_cmd(data: &Path, dir: &Path, yes: bool) -> i32 {
-	// Pointed straight at a wall, before the ceremony gets a word in
-	let house = crate::rules::House::here(data);
-	if let Ok(root) = dir.canonicalize()
-		&& let Some(wall) = house.wall(&root)
-	{
-		eprintln!("{}", wall.itself());
-		return 1;
-	}
-	if !yes
-		&& io::stdin().is_terminal()
-		&& let Ok(root) = dir.canonicalize()
-		&& root.is_dir()
-		&& first_run(data, &root)
-	{
-		match crate::rehearse::summary(data, &root, true, &house) {
+	let mut ground = Ground::here(data);
+	// One preamble, one refusal order — pointed at a wall, or at a file, or
+	// at nothing, before the ceremony gets a word in
+	let root = match rules::rooted(dir, "ingest", ground.house()) {
+		Ok(root) => root,
+		Err(why) => {
+			eprintln!("{why}");
+			return 1;
+		},
+	};
+	if !yes && io::stdin().is_terminal() && first_run(data, &root) {
+		match crate::rehearse::summary(data, &root, true, &mut ground) {
 			Ok(s) => print!("{s}"),
 			Err(err) => {
 				eprintln!("Couldn't read {}: {err}", dir.display());
@@ -184,42 +131,33 @@ pub fn run_cmd(data: &Path, dir: &Path, yes: bool) -> i32 {
 			return 0;
 		}
 	}
-	run(data, dir)
+	run_rooted(data, &root, &mut ground)
 }
 
 /// Has this data dir ever finished a walk of this root? The receipt is
-/// written every run, so its absence is the first-time tell.
+/// written every run, so its absence is the first-time tell — which is
+/// also why it has to land whole or not at all (R8).
 pub(crate) fn first_run(data: &Path, root: &Path) -> bool {
-	!data
-		.join("ingest")
-		.join(out_key(root))
-		.join("receipt.txt")
-		.exists()
+	!paths::ingest_receipt(data, &manifest::out_key(root)).exists()
 }
 
 /// The ingest pipeline entry: the local half, then — signed in —
 /// the send (`crate::send`). One line per phase.
 pub fn run(data: &Path, dir: &Path) -> i32 {
-	let root = match dir.canonicalize() {
-		Ok(root) => root,
-		Err(err) => {
-			eprintln!("Couldn't read {}: {err}", dir.display());
-			return 1;
+	let mut ground = Ground::here(data);
+	match rules::rooted(dir, "ingest", ground.house()) {
+		Ok(root) => run_rooted(data, &root, &mut ground),
+		Err(why) => {
+			eprintln!("{why}");
+			1
 		},
-	};
-	if !root.is_dir() {
-		eprintln!("{} isn't a folder — ingest takes a folder.", dir.display());
-		return 1;
 	}
-	// The house, walked around from here down — and refused outright when
-	// it *is* what we were pointed at
-	let house = crate::rules::House::here(data);
-	if let Some(wall) = house.wall(&root) {
-		eprintln!("{}", wall.itself());
-		return 1;
-	}
-	let out_dir = data.join("ingest").join(out_key(&root));
-	let token = client::secret::FileToken::new(data.join("token")).get();
+}
+
+/// [`run`], past the preamble — the root is canonical and is not a wall.
+fn run_rooted(data: &Path, root: &Path, ground: &mut Ground) -> i32 {
+	let out_dir = paths::ingest_dir(data, &manifest::out_key(root));
+	let token = client::secret::FileToken::new(paths::token(data)).get();
 	// The git rule's native path: signed in, whole repos go to progra as
 	// bundles during the walk. Without a token (or without progra) the
 	// ladder's old rungs answer instead — never a failed ingest.
@@ -232,40 +170,43 @@ pub fn run(data: &Path, dir: &Path) -> i32 {
 	let preserve: Option<Preserve> = preserve_fn
 		.as_ref()
 		.map(|f| f as &dyn Fn(&Path, &GitFacts) -> Option<String>);
-	match ingest(&root, &out_dir, true, preserve, &house) {
+	match ingest(root, &out_dir, true, preserve, ground) {
 		Ok(o) => {
 			match o.reused {
-				0 => println!("Read {} files, {}.", fmt_count(o.files), fmt_bytes(o.bytes)),
+				0 => println!(
+					"Read {} files, {}.",
+					fmt::count(o.files),
+					fmt::bytes(o.bytes)
+				),
 				n => println!(
 					"Read {} files, {} — {} new, {} unchanged since last time.",
-					fmt_count(o.files),
-					fmt_bytes(o.bytes),
-					fmt_count(o.hashed),
-					fmt_count(n)
+					fmt::count(o.files),
+					fmt::bytes(o.bytes),
+					fmt::count(o.hashed),
+					fmt::count(n)
 				),
 			}
 			if o.skipped_bytes > o.secret_bytes {
 				println!(
 					"Skipped {} you can rebuild (see {}).",
-					fmt_bytes(o.skipped_bytes - o.secret_bytes),
+					fmt::bytes(o.skipped_bytes - o.secret_bytes),
 					o.receipt.display()
 				);
 			}
 			if o.secret_bytes > 0 {
-				println!("Your secrets stayed home ({}).", fmt_bytes(o.secret_bytes));
+				println!("Your secrets stayed home ({}).", fmt::bytes(o.secret_bytes));
 			}
 			if let Some(shelf) = &shelf
 				&& shelf.kept() > 0
 			{
-				println!("Kept {} repos safe on your node.", fmt_count(shelf.kept()));
+				println!("Kept {} repos safe on your node.", fmt::count(shelf.kept()));
 			}
 			match token {
-				Some(token) => crate::send::run(data, &root, &o, &token),
+				Some(token) => crate::send::run(data, root, &o, &token),
 				None => {
 					println!("Saved to {}.", o.manifest.display());
-					println!(
-						"Sign in first: `dacru login <user> --node <url>` — then run this again to send."
-					);
+					println!("{}", fmt::sign_in_line());
+					println!("Run this again once you are, and it'll send.");
 					0
 				},
 			}
@@ -281,8 +222,8 @@ pub fn run(data: &Path, dir: &Path) -> i32 {
 /// signed in — what [`run`], adopt's verify and the watcher's rescan all
 /// share. Quiet when `progress` is off.
 pub(crate) fn run_local(data: &Path, root: &Path, progress: bool) -> io::Result<Outcome> {
-	let out_dir = data.join("ingest").join(out_key(root));
-	let token = client::secret::FileToken::new(data.join("token")).get();
+	let out_dir = paths::ingest_dir(data, &manifest::out_key(root));
+	let token = client::secret::FileToken::new(paths::token(data)).get();
 	let shelf = token
 		.as_ref()
 		.map(|t| crate::send::RepoShelf::new(crate::node_url(data, None), t.clone()));
@@ -292,46 +233,56 @@ pub(crate) fn run_local(data: &Path, root: &Path, progress: bool) -> io::Result<
 	let preserve: Option<Preserve> = preserve_fn
 		.as_ref()
 		.map(|f| f as &dyn Fn(&Path, &GitFacts) -> Option<String>);
-	ingest(
-		root,
-		&out_dir,
-		progress,
-		preserve,
-		&crate::rules::House::here(data),
-	)
+	ingest(root, &out_dir, progress, preserve, &mut Ground::here(data))
 }
 
 /// The whole local pipeline: walk, ladder, hash, manifest, receipt.
 /// `progress` prints the one status line a human wants while it runs;
-/// `preserve` is the git rule's native path, when there is one; `house`
-/// is dacru's own footprint, which the walk goes around.
+/// `preserve` is the git rule's native path, when there is one; `ground`
+/// is dacru's own footprint (which the walk goes around) plus what it
+/// already knows about the folders it skips.
 pub(crate) fn ingest(
 	root: &Path,
 	out_dir: &Path,
 	progress: bool,
 	preserve: Option<Preserve>,
-	house: &crate::rules::House,
+	ground: &mut Ground,
 ) -> io::Result<Outcome> {
-	// The funnel every verb comes through, so the one refusal that matters
-	// most lives here too: a token must never ride a manifest.
-	if let Some(wall) = house.wall(root) {
-		return Err(io::Error::other(wall.itself()));
-	}
-	// Fail loudly if the root itself can't be read — everything deeper
-	// degrades to receipt lines instead.
-	fs::read_dir(root)?;
-	let mut walked = Walked::default();
-	visit(root, root, &mut walked, preserve, house);
+	let mut walked = ladder(root, ground, preserve)?;
 	if progress {
-		println!("Reading {} files...", fmt_count(walked.files.len()));
+		println!("Reading {} files...", fmt::count(walked.files.len()));
 	}
 	fs::create_dir_all(out_dir)?;
-	let manifest = out_dir.join("manifest.jsonl");
-	let receipt = out_dir.join("receipt.txt");
-	let prev = load_manifest(&manifest);
-	let (hashed, reused) = hash_all(&mut walked, &prev);
-	write_manifest(&manifest, &walked.files, &walked.links)?;
-	write_receipt(&receipt, root, &walked.receipts, walked.skipped_bytes)?;
+	let manifest_at = out_dir.join("manifest.jsonl");
+	let receipt_at = out_dir.join("receipt.txt");
+	// One read of the previous manifest, and one policy: a line we can't
+	// parse is a file we hash again, counted (D6)
+	let (was, garbled) = manifest::last(&manifest_at);
+	if garbled > 0 {
+		log::warn!(
+			"{} lines of {} wouldn't parse — those files were hashed again",
+			garbled,
+			manifest_at.display()
+		);
+		walked.receipts.push(Line::Garbled { lines: garbled });
+	}
+	let (hashed, reused) = hash_all(&mut walked, &hashing::prev_of(&was));
+	let rows = rows_of(&walked);
+	// A pass over a quiet folder writes the same bytes it wrote last time,
+	// and `watch` makes one of those every minute forever — so "identical"
+	// means "leave the file alone", mtime and all (P7). The fingerprint is
+	// the comparison, because comparing rows *is* the fingerprint.
+	let mark = manifest::fingerprint(&rows);
+	if garbled > 0 || !manifest_at.exists() || mark != manifest::fingerprint(&was) {
+		manifest::write(&manifest_at, &rows)?;
+	}
+	let mut paper = Receipt::new(
+		"ingest",
+		root,
+		"every byte left behind, and why — fields are tab-separated",
+	);
+	paper.walked(&walked.receipts);
+	paper.write_full(&receipt_at, walked.skipped_bytes)?;
 	Ok(Outcome {
 		files: walked.files.len(),
 		bytes: walked.files.iter().map(|f| f.size).sum(),
@@ -339,502 +290,228 @@ pub(crate) fn ingest(
 		reused,
 		skipped_bytes: walked.skipped_bytes,
 		secret_bytes: walked.secret_bytes,
-		manifest,
-		receipt,
+		manifest: manifest_at,
+		receipt: receipt_at,
+		gone: gone(&was, &rows),
+		fingerprint: mark,
+		rows,
 	})
 }
 
-/// One directory: the git rule for the directory itself, then the house
-/// and the named rules for each child. Never follows symlinks; sorted so
-/// re-runs are byte-identical.
-pub(crate) fn visit(
+/// The walk with the ingest's ladder on it — what the pipeline, the
+/// rehearsal and every watch pass share.
+pub(crate) fn ladder(
 	root: &Path,
-	dir: &Path,
-	w: &mut Walked,
+	ground: &mut Ground,
 	preserve: Option<Preserve>,
-	house: &crate::rules::House,
-) {
-	if dir.join(".git").symlink_metadata().is_ok()
-		&& let Some(facts) = git_probe(dir)
-	{
+) -> io::Result<Walked> {
+	let mut eye = Ladder {
+		preserve,
+		out: Walked::default(),
+		repo_line: None,
+	};
+	walk::walk(root, ground, &mut eye)?;
+	Ok(eye.out)
+}
+
+/// What the walk kept, as the manifest's rows: the files, then the links.
+pub(crate) fn rows_of(walked: &Walked) -> Vec<Row> {
+	let mut rows: Vec<Row> = walked
+		.files
+		.iter()
+		.map(|f| Row {
+			path: f.rel.clone(),
+			kind: "file".into(),
+			size: f.size,
+			mtime: f.mtime,
+			blake3: Some(f.hash.clone().expect("every kept file was hashed")),
+		})
+		.collect();
+	rows.extend(walked.links.iter().map(|l| Row {
+		path: l.rel.clone(),
+		kind: "symlink".into(),
+		size: 0,
+		mtime: l.mtime,
+		blake3: None,
+	}));
+	rows
+}
+
+/// Paths the last manifest had and this one doesn't. A first manifest has
+/// nothing to have been deleted from, so it reports nothing.
+fn gone(was: &[Row], now: &[Row]) -> Vec<String> {
+	if was.is_empty() {
+		return Vec::new();
+	}
+	let here: std::collections::HashSet<&str> =
+		now.iter().map(|r| r.path.as_str()).collect();
+	let mut left: Vec<String> = was
+		.iter()
+		.map(|r| r.path.as_str())
+		.filter(|p| !here.contains(p))
+		.map(String::from)
+		.collect();
+	left.sort();
+	left.dedup();
+	left
+}
+
+/// The hash pass, with what it lost folded into the receipts. The counts
+/// are `(hashed, reused)`.
+pub(crate) fn hash_all(walked: &mut Walked, prev: &Prev) -> (usize, usize) {
+	let tally = hashing::hash_all(&mut walked.files, prev);
+	for lost in tally.lost {
+		walked.skipped_bytes += lost.bytes;
+		walked.receipts.push(Line::Unreadable {
+			rel: lost.rel,
+			bytes: lost.bytes,
+			why: lost.why,
+		});
+	}
+	(tally.hashed, tally.reused)
+}
+
+/// The ingest's eye: the skip ladder's policy over a [`Walked`].
+struct Ladder<'a> {
+	preserve: Option<Preserve<'a>>,
+	out: Walked,
+	/// Where the [`Line::Git`] of the repo the walk is currently going
+	/// around sits, so [`Sight::rode`] can take the riders' bytes back out
+	/// of it. Not "the last line": the secrets ladder can put a line of its
+	/// own in between.
+	repo_line: Option<usize>,
+}
+
+impl Sight for Ladder<'_> {
+	/// The git rung. A bundle needs the whole story; without one, the
+	/// question is only "is there an upstream", and that answer costs one
+	/// process instead of three for every local clone in a home (P7).
+	fn about(&mut self, at: &Found, sizes: &mut Sizes) -> Step {
+		if at.abs.join(".git").symlink_metadata().is_err() {
+			return Step::In;
+		}
+		let depth = match self.preserve {
+			Some(_) => crate::git::Depth::Whole,
+			None => crate::git::Depth::Ladder,
+		};
+		let Some(facts) = crate::git::probe(at.abs, depth) else {
+			return Step::In;
+		};
 		// The native path first: a bundle on the node preserves the whole
 		// history — remote or not, and the clone with no remote is the one
 		// that dies with the laptop. Preserved or receipted-with-a-remote,
-		// the tree stays home; otherwise fall through and ingest it raw.
-		let preserved = preserve.and_then(|p| p(dir, &facts));
-		if preserved.is_some() || facts.remote.is_some() {
-			let (mut bytes, mut files) = du_all(dir);
-			if preserved.is_some() {
-				// Dirty files aren't in the bundle — they ride the regular
-				// ingest, so uncommitted work doesn't die with the laptop
-				for d in &facts.dirty {
-					// A rename's status names both ends; the bytes live at the new one
-					let name = d.rsplit(" -> ").next().unwrap_or(d);
-					let abs = dir.join(name);
-					let Ok(md) = abs.symlink_metadata() else {
-						continue;
-					};
-					if !md.is_file() {
-						continue;
-					}
-					bytes = bytes.saturating_sub(md.len());
-					files = files.saturating_sub(1);
-					w.files.push(FileMeta {
-						rel: rel_str(root, &abs),
-						abs,
-						size: md.len(),
-						mtime: mtime_ns(&md),
-						hash: None,
-					});
-				}
-			}
-			w.skipped_bytes += bytes;
-			w.receipts.push(ReceiptLine::Git {
-				rel: rel_str(root, dir),
-				bytes,
-				files,
-				remote: facts.remote.unwrap_or_default(),
-				commit: facts.commit,
-				dirty: facts.dirty,
-				preserved,
-			});
-			return;
+		// the tree stays home; otherwise walk it and ingest it raw.
+		let preserved = self.preserve.and_then(|p| p(at.abs, &facts));
+		if preserved.is_none() && facts.remote.is_none() {
+			return Step::In;
 		}
-	}
-	let entries = match fs::read_dir(dir) {
-		Ok(rd) => {
-			let mut v: Vec<_> = rd.filter_map(|e| e.ok()).collect();
-			v.sort_by_key(|e| e.file_name());
-			v
-		},
-		Err(err) => {
-			w.receipts.push(ReceiptLine::Unreadable {
-				rel: rel_str(root, dir),
-				bytes: 0,
-				why: err.to_string(),
-			});
-			return;
-		},
-	};
-	for entry in entries {
-		let abs = entry.path();
-		let rel = rel_str(root, &abs);
-		let Ok(ft) = entry.file_type() else {
-			w.receipts.push(ReceiptLine::Unreadable {
-				rel,
-				bytes: 0,
-				why: "couldn't stat".into(),
-			});
-			continue;
+		let (bytes, files) = sizes.of(at.abs);
+		// Dirty files aren't in the bundle — they ride the regular ingest,
+		// so uncommitted work doesn't die with the laptop. A rename's status
+		// names both ends; the bytes live at the new one.
+		let riders: Vec<PathBuf> = match preserved.is_some() {
+			true => facts.dirty.iter().map(|d| d.at.clone()).collect(),
+			false => Vec::new(),
 		};
-		if ft.is_symlink() {
-			let target = fs::read_link(&abs)
-				.map(|t| t.to_string_lossy().into_owned())
-				.unwrap_or_default();
-			// The mirror is faithful: the link's name rides the manifest as a
-			// `symlink` tree entry; its target stays in the receipt.
-			let mtime = abs.symlink_metadata().map(|md| mtime_ns(&md)).unwrap_or(0);
-			w.links.push(LinkMeta {
-				rel: rel.clone(),
-				mtime,
-			});
-			w.receipts.push(ReceiptLine::Symlink { rel, target });
-		} else if ft.is_dir() {
-			// The house first: a wall named `node_modules` is still a wall,
-			// and the mount is the one directory we must not weigh
-			if let Some(wall) = house.wall(&abs) {
-				w.receipts.push(ReceiptLine::House {
-					which: wall.which,
-					rel,
-				});
-			} else if let Some(rule) = crate::rules::matching(root, &abs) {
-				let (bytes, files) = du_all(&abs);
-				w.skipped_bytes += bytes;
-				if rule.secret() {
-					w.secret_bytes += bytes;
-				}
-				w.receipts.push(ReceiptLine::Named {
-					rule,
-					rel,
-					bytes,
-					files,
-				});
-			} else {
-				visit(root, &abs, w, preserve, house);
-			}
-		} else if ft.is_file() {
-			// Secret-shaped files never leave this machine — receipted, not
-			// carried
-			if let Some(rule) = crate::rules::matching_file(root, &abs) {
-				let bytes = entry.metadata().map(|md| md.len()).unwrap_or(0);
-				w.skipped_bytes += bytes;
-				w.secret_bytes += bytes;
-				w.receipts.push(ReceiptLine::Named {
-					rule,
-					rel,
-					bytes,
-					files: 1,
-				});
-				continue;
-			}
-			match entry.metadata() {
-				Ok(md) => w.files.push(FileMeta {
-					rel,
-					abs,
-					size: md.len(),
-					mtime: mtime_ns(&md),
-					hash: None,
-				}),
-				Err(err) => w.receipts.push(ReceiptLine::Unreadable {
-					rel,
-					bytes: 0,
-					why: err.to_string(),
-				}),
-			}
-		} else {
-			w.receipts.push(ReceiptLine::Special { rel });
+		self.out.skipped_bytes += bytes;
+		self.repo_line = Some(self.out.receipts.len());
+		self.out.receipts.push(Line::Git {
+			rel: at.rel.to_owned(),
+			bytes,
+			files,
+			remote: facts.remote.unwrap_or_default(),
+			commit: facts.commit,
+			dirty: facts.dirty.iter().map(|d| d.what.clone()).collect(),
+			preserved,
+		});
+		match riders.is_empty() {
+			true => Step::Over,
+			false => Step::OverExcept(riders),
 		}
 	}
-}
 
-/// The git rule's facts: the upstream (when there is one), where HEAD
-/// sits, and what's uncommitted.
-pub(crate) struct GitFacts {
-	pub(crate) remote: Option<String>,
-	pub(crate) commit: String,
-	pub(crate) dirty: Vec<String>,
-}
-
-/// The git rule's probe. `None` means no commits (or no `git` binary) —
-/// nothing a bundle could carry — and the tree is ingested normally.
-fn git_probe(dir: &Path) -> Option<GitFacts> {
-	let commit = git(dir, &["rev-parse", "HEAD"])?;
-	let remote = git(dir, &["remote"]).and_then(|remotes| {
-		let name = remotes
-			.lines()
-			.find(|l| *l == "origin")
-			.or_else(|| remotes.lines().next())?
-			.to_owned();
-		git(dir, &["remote", "get-url", &name])
-	});
-	// `XY <path>` — two status chars, a space, then the path
-	let dirty = git(dir, &["status", "--porcelain"])?
-		.lines()
-		.map(|l| l.get(3..).unwrap_or(l).to_owned())
-		.collect();
-	Some(GitFacts {
-		remote,
-		commit,
-		dirty,
-	})
-}
-
-/// One git call, never interactive; `None` on any failure
-pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<String> {
-	let out = Command::new("git")
-		.arg("--no-pager")
-		.arg("-C")
-		.arg(dir)
-		.args(args)
-		.env("GIT_TERMINAL_PROMPT", "0")
-		.stdin(Stdio::null())
-		.output()
-		.ok()?;
-	// trim_end only — porcelain status lines carry meaning in column one
-	out
-		.status
-		.success()
-		.then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
-}
-
-/// Bytes under a subtree we're not carrying — files only, symlinks not
-/// followed, unreadable corners count as zero (they weren't going anywhere
-/// either).
-pub(crate) fn du(dir: &Path) -> u64 { du_all(dir).0 }
-
-/// [`du`] plus a file count — the rehearsal's "how many" beside the bytes
-pub(crate) fn du_all(dir: &Path) -> (u64, u64) {
-	let Ok(rd) = fs::read_dir(dir) else {
-		return (0, 0);
-	};
-	rd.filter_map(|e| e.ok()).fold((0, 0), |(b, n), e| {
-		let Ok(ft) = e.file_type() else { return (b, n) };
-		if ft.is_dir() {
-			let (db, dn) = du_all(&e.path());
-			(b + db, n + dn)
-		} else if ft.is_file() {
-			(b + e.metadata().map(|m| m.len()).unwrap_or(0), n + 1)
-		} else {
-			(b, n)
-		}
-	})
-}
-
-/// Hashes every file that the previous manifest can't vouch for —
-/// unchanged `(size, mtime)` reuses the recorded hash. Parallel, streamed,
-/// disk-bound. Files that fail to read move to the receipt. Returns
-/// `(hashed, reused)`.
-pub(crate) fn hash_all(
-	walked: &mut Walked,
-	prev: &HashMap<String, (u64, u64, Option<String>)>,
-) -> (usize, usize) {
-	let mut files = std::mem::take(&mut walked.files);
-	let mut todo = Vec::new();
-	let mut reused = 0;
-	for (i, f) in files.iter_mut().enumerate() {
-		match prev.get(&f.rel) {
-			Some((size, mtime, Some(hash))) if *size == f.size && *mtime == f.mtime => {
-				f.hash = Some(hash.clone());
-				reused += 1;
-			},
-			_ => todo.push(i),
+	/// What rode out of a preserved repo is not left behind — the repo's
+	/// own line and the skipped total both come down by exactly that much.
+	fn rode(&mut self, _at: &Found, rode: &Rode) {
+		self.out.skipped_bytes = self.out.skipped_bytes.saturating_sub(rode.bytes);
+		let Some(at) = self.repo_line.take() else {
+			return;
+		};
+		if let Some(Line::Git { bytes, files, .. }) = self.out.receipts.get_mut(at) {
+			*bytes = bytes.saturating_sub(rode.bytes);
+			*files = files.saturating_sub(rode.files);
 		}
 	}
-	let mut results: Vec<Option<Result<String, String>>> =
-		files.iter().map(|_| None).collect();
-	if !todo.is_empty() {
-		let threads = std::thread::available_parallelism()
-			.map(|n| n.get())
-			.unwrap_or(4)
-			.min(16)
-			.min(todo.len());
-		let cursor = AtomicUsize::new(0);
-		let (tx, rx) = mpsc::channel();
-		let (files, todo, cursor) = (&files, &todo, &cursor);
-		std::thread::scope(|s| {
-			for _ in 0..threads {
-				let tx = tx.clone();
-				s.spawn(move || {
-					loop {
-						let k = cursor.fetch_add(1, Ordering::Relaxed);
-						let Some(&i) = todo.get(k) else { break };
-						tx.send((i, hash_file(&files[i].abs))).ok();
-					}
-				});
-			}
-			drop(tx);
-			for (i, res) in rx {
-				results[i] = Some(res);
-			}
+
+	fn file(&mut self, at: &Found, md: &fs::Metadata) {
+		self.out.files.push(FileMeta {
+			rel: at.rel.to_owned(),
+			abs: at.abs.to_owned(),
+			size: md.len(),
+			mtime: hashing::mtime_ns(md),
+			hash: None,
 		});
 	}
-	let mut hashed = 0;
-	for (i, mut f) in files.into_iter().enumerate() {
-		if f.hash.is_none() {
-			match results[i].take() {
-				Some(Ok(h)) => {
-					f.hash = Some(h);
-					hashed += 1;
-				},
-				Some(Err(why)) => {
-					walked.skipped_bytes += f.size;
-					walked.receipts.push(ReceiptLine::Unreadable {
-						rel: f.rel,
-						bytes: f.size,
-						why,
-					});
-					continue;
-				},
-				None => continue,
-			}
-		}
-		walked.files.push(f);
+
+	/// The mirror is faithful: the link's name rides the manifest as a
+	/// `symlink` tree entry; its target stays in the receipt.
+	fn link(&mut self, at: &Found, target: &str, mtime: u64) {
+		self.out.links.push(LinkMeta {
+			rel: at.rel.to_owned(),
+			mtime,
+		});
+		self.out.receipts.push(Line::Symlink {
+			rel: at.rel.to_owned(),
+			target: target.to_owned(),
+		});
 	}
-	(hashed, reused)
-}
 
-/// Full blake3, streamed — no full-file buffering
-fn hash_file(path: &Path) -> Result<String, String> {
-	let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
-	let mut hasher = blake3::Hasher::new();
-	io::copy(&mut file, &mut hasher).map_err(|e| e.to_string())?;
-	Ok(hasher.finalize().to_hex().to_string())
-}
-
-/// The previous run's manifest, keyed by path — the re-run/resume story
-pub(crate) fn load_manifest(path: &Path) -> HashMap<String, (u64, u64, Option<String>)> {
-	let Ok(file) = fs::File::open(path) else {
-		return HashMap::new();
-	};
-	io::BufReader::new(file)
-		.lines()
-		.map_while(Result::ok)
-		.filter_map(|l| serde_json::from_str::<Entry>(&l).ok())
-		.map(|e| (e.path, (e.size, e.mtime, e.blake3)))
-		.collect()
-}
-
-/// JSON lines, written whole then renamed into place — a crash mid-write
-/// leaves the previous manifest intact for the next resume.
-fn write_manifest(path: &Path, files: &[FileMeta], links: &[LinkMeta]) -> io::Result<()> {
-	let tmp = path.with_extension("tmp");
-	{
-		let mut w = BufWriter::new(fs::File::create(&tmp)?);
-		for f in files {
-			let entry = Entry {
-				path: f.rel.clone(),
-				kind: "file".into(),
-				size: f.size,
-				mtime: f.mtime,
-				blake3: Some(f.hash.clone().expect("every kept file was hashed")),
-			};
-			writeln!(w, "{}", serde_json::to_string(&entry)?)?;
-		}
-		for l in links {
-			let entry = Entry {
-				path: l.rel.clone(),
-				kind: "symlink".into(),
-				size: 0,
-				mtime: l.mtime,
-				blake3: None,
-			};
-			writeln!(w, "{}", serde_json::to_string(&entry)?)?;
-		}
-		w.flush()?;
+	fn special(&mut self, at: &Found) {
+		self.out.receipts.push(Line::Special {
+			rel: at.rel.to_owned(),
+		});
 	}
-	fs::rename(&tmp, path)
-}
 
-/// The receipt: every skipped byte, and why. Line-oriented and
-/// tab-separated — progra consumes this later, so the shapes in
-/// [`ReceiptLine`] are the contract. Ends with `total\t<bytes>`, after
-/// which the send may append `refused` lines (`crate::send`). The run's id
-/// never lands here: this file converges to one blob across re-runs.
-fn write_receipt(
-	path: &Path,
-	root: &Path,
-	lines: &[ReceiptLine],
-	total: u64,
-) -> io::Result<()> {
-	let mut w = BufWriter::new(fs::File::create(path)?);
-	writeln!(w, "# dacru ingest — {}", root.display())?;
-	writeln!(
-		w,
-		"# every byte left behind, and why — fields are tab-separated"
-	)?;
-	for line in lines {
-		match line {
-			ReceiptLine::Named {
-				rule, rel, bytes, ..
-			} => {
-				let kind = if rule.secret() { "secret" } else { "skip" };
-				writeln!(w, "{kind}\t{}\t{rel}\t{bytes}", rule.pattern)?
-			},
-			ReceiptLine::Git {
-				rel,
-				bytes,
-				remote,
-				commit,
-				dirty,
-				preserved,
-				..
-			} => {
-				write!(
-					w,
-					"git\t{rel}\t{bytes}\t{remote}\t{commit}\tdirty={}",
-					dirty.len()
-				)?;
-				if let Some(id) = preserved {
-					write!(w, "\tpreserved={id}")?;
-				}
-				writeln!(w)?;
-				for d in dirty {
-					writeln!(w, "dirty\t{rel}\t{d}")?;
-				}
-			},
-			ReceiptLine::House { which, rel } => writeln!(w, "house\t{}\t{rel}", which.word())?,
-			ReceiptLine::Symlink { rel, target } => writeln!(w, "symlink\t{rel}\t{target}")?,
-			ReceiptLine::Special { rel } => writeln!(w, "special\t{rel}")?,
-			ReceiptLine::Unreadable { rel, bytes, why } => {
-				writeln!(w, "unreadable\t{rel}\t{bytes}\t{why}")?
-			},
+	fn unreadable(&mut self, at: &Found, why: &str) {
+		self.out.receipts.push(Line::Unreadable {
+			rel: at.rel.to_owned(),
+			bytes: 0,
+			why: why.to_owned(),
+		});
+	}
+
+	fn ruled(&mut self, at: &Found, rule: &'static rules::Rule, bytes: u64, files: u64) {
+		self.out.skipped_bytes += bytes;
+		if rule.secret() {
+			self.out.secret_bytes += bytes;
 		}
+		self.out.receipts.push(Line::Named {
+			rule,
+			rel: at.rel.to_owned(),
+			bytes,
+			files,
+		});
 	}
-	writeln!(w, "total\t{total}")?;
-	w.flush()
-}
 
-fn rel_str(root: &Path, abs: &Path) -> String {
-	abs
-		.strip_prefix(root)
-		.unwrap_or(abs)
-		.to_string_lossy()
-		.into_owned()
-}
-
-pub(crate) fn mtime_ns(md: &fs::Metadata) -> u64 {
-	md.modified()
-		.ok()
-		.and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-		.map(|d| d.as_nanos() as u64)
-		.unwrap_or(0)
-}
-
-/// Where one root's manifest and receipt live under the data dir:
-/// `ingest/<name>_<hex8>` — the name for humans, the hash for uniqueness
-pub(crate) fn out_key(root: &Path) -> String {
-	let hex = blake3::hash(root.to_string_lossy().as_bytes()).to_hex();
-	let name = root
-		.file_name()
-		.map(|n| n.to_string_lossy().into_owned())
-		.unwrap_or_else(|| "root".into());
-	format!("{name}_{}", &hex.as_str()[..8])
-}
-
-pub(crate) fn fmt_count(n: usize) -> String {
-	let s = n.to_string();
-	let mut out = String::with_capacity(s.len() + s.len() / 3);
-	for (i, c) in s.chars().enumerate() {
-		if i > 0 && (s.len() - i) % 3 == 0 {
-			out.push(',');
-		}
-		out.push(c);
+	/// A secret among a preserved repo's dirty files (R2). Its bytes are
+	/// already inside the repo's own line, so they count as a secret and as
+	/// nothing else — but the line is written, because a key that stayed
+	/// home silently is exactly what a receipt is for.
+	fn held_back(&mut self, at: &Found, rule: &'static rules::Rule, bytes: u64) {
+		self.out.secret_bytes += bytes;
+		self.out.receipts.push(Line::Named {
+			rule,
+			rel: at.rel.to_owned(),
+			bytes,
+			files: 1,
+		});
 	}
-	out
-}
 
-/// A git call the fixtures make — asserts success. Lives out here so
-/// `adopt`'s tests can build a working tree too, rather than keeping a
-/// second copy of the incantation.
-#[cfg(test)]
-pub(crate) fn sh_git(dir: &Path, args: &[&str]) -> String {
-	let out = Command::new("git")
-		.arg("-C")
-		.arg(dir)
-		.args([
-			"-c",
-			"user.name=dacru",
-			"-c",
-			"user.email=dacru@test",
-			"-c",
-			"commit.gpgsign=false",
-			"-c",
-			"init.defaultBranch=main",
-		])
-		.args(args)
-		.stdin(Stdio::null())
-		.output()
-		.unwrap();
-	assert!(
-		out.status.success(),
-		"git {args:?} failed: {}",
-		String::from_utf8_lossy(&out.stderr)
-	);
-	String::from_utf8_lossy(&out.stdout).trim().to_owned()
-}
-
-pub(crate) fn fmt_bytes(b: u64) -> String {
-	const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];
-	let mut v = b as f64;
-	let mut u = 0;
-	while v >= 1000.0 && u < UNITS.len() - 1 {
-		v /= 1000.0;
-		u += 1;
-	}
-	if u == 0 {
-		format!("{b}B")
-	} else {
-		format!("{v:.1}{}", UNITS[u])
+	fn wall(&mut self, at: &Found, which: rules::Which) {
+		self.out.receipts.push(Line::House {
+			which,
+			rel: at.rel.to_owned(),
+		});
 	}
 }
 
@@ -843,7 +520,7 @@ mod tests {
 	use common::test_env::TmpDir;
 
 	use super::*;
-	use crate::rules::House;
+	use crate::{git::sh, rules::House};
 
 	/// The workspace's one guard (docs/dedup_2026-08-30.md 2.16) — kept on
 	/// panic with its path announced, gone otherwise.
@@ -866,22 +543,22 @@ mod tests {
 	) -> (Outcome, String, String) {
 		// A data dir nobody made yet is no wall at all — these fixtures are
 		// about the ladder, not the house
-		run_housed(root, out, preserve, &House::new(&out.join("nowhere"), &[]))
+		run_housed(root, out, preserve, House::new(&out.join("nowhere"), &[]))
 	}
 
 	fn run_housed(
 		root: &Path,
 		out: &Path,
 		preserve: Option<Preserve>,
-		house: &House,
+		house: House,
 	) -> (Outcome, String, String) {
-		let o = ingest(root, out, false, preserve, house).unwrap();
+		let o = ingest(root, out, false, preserve, &mut Ground::of(house)).unwrap();
 		let manifest = fs::read_to_string(&o.manifest).unwrap();
 		let receipt = fs::read_to_string(&o.receipt).unwrap();
 		(o, manifest, receipt)
 	}
 
-	fn entries(manifest: &str) -> Vec<Entry> {
+	fn entries(manifest: &str) -> Vec<Row> {
 		manifest
 			.lines()
 			.map(|l| serde_json::from_str(l).unwrap())
@@ -953,16 +630,16 @@ mod tests {
 		let root = t.path().join("home");
 		put(&root, "code/repo/tracked.txt", b"v1");
 		let repo = root.join("code/repo");
-		sh_git(&repo, &["init", "-q"]);
-		sh_git(&repo, &["add", "."]);
-		sh_git(&repo, &["commit", "-q", "-m", "one"]);
-		sh_git(&repo, &[
+		sh(&repo, &["init", "-q"]);
+		sh(&repo, &["add", "."]);
+		sh(&repo, &["commit", "-q", "-m", "one"]);
+		sh(&repo, &[
 			"remote",
 			"add",
 			"origin",
 			"https://example.com/repo.git",
 		]);
-		let head = sh_git(&repo, &["rev-parse", "HEAD"]);
+		let head = sh(&repo, &["rev-parse", "HEAD"]);
 		// dirty it: one modified tracked file, one untracked
 		put(&root, "code/repo/tracked.txt", b"v2 changed");
 		put(&root, "code/repo/untracked.txt", b"new");
@@ -997,11 +674,11 @@ mod tests {
 		let repo = root.join("code").join(name);
 		put(root, &format!("code/{name}/clean.txt"), b"committed");
 		put(root, &format!("code/{name}/tracked.txt"), b"v1");
-		sh_git(&repo, &["init", "-q"]);
-		sh_git(&repo, &["add", "."]);
-		sh_git(&repo, &["commit", "-q", "-m", "one"]);
+		sh(&repo, &["init", "-q"]);
+		sh(&repo, &["add", "."]);
+		sh(&repo, &["commit", "-q", "-m", "one"]);
 		if let Some(remote) = remote {
-			sh_git(&repo, &["remote", "add", "origin", remote]);
+			sh(&repo, &["remote", "add", "origin", remote]);
 		}
 		put(root, &format!("code/{name}/tracked.txt"), b"v2 changed");
 		put(root, &format!("code/{name}/untracked.txt"), b"new work");
@@ -1048,6 +725,53 @@ mod tests {
 		);
 	}
 
+	/// **R2**: a preserved repo's dirty files rode straight into `w.files`
+	/// with nobody asking the secrets ladder, so an untracked `.env`
+	/// uploaded. Every push goes through the ladder at the walk seam now.
+	#[test]
+	fn a_secret_in_a_preserved_repo_stays_home() {
+		let t = tmp_dir("preserved_secret");
+		let root = t.path().join("home");
+		repo_fixture(&root, "app", None);
+		// Untracked, un-ignored, and exactly what nobody wants uploaded
+		const KEY: &[u8] = b"STRIPE_KEY=sk_live_dontsendme";
+		put(&root, "code/app/.env", KEY);
+		let preserve = |_: &Path, _: &GitFacts| Some("babab_dabab".to_string());
+
+		let (o, manifest, receipt) =
+			run_preserving(&root, &t.path().join("out"), Some(&preserve));
+
+		let paths: Vec<String> = entries(&manifest).into_iter().map(|e| e.path).collect();
+		assert!(
+			!paths.iter().any(|p| p.ends_with(".env")),
+			"a secret rode the manifest out of a preserved repo: {paths:?}"
+		);
+		// Its own bytes, by hash — the thing that must never leave
+		let key = blake3::hash(KEY).to_hex().to_string();
+		assert!(
+			!entries(&manifest)
+				.iter()
+				.any(|e| e.blake3.as_deref() == Some(&key)),
+			"the key's bytes are in the manifest"
+		);
+		// The uncommitted work that isn't a secret still rides
+		assert!(
+			paths.contains(&"code/app/tracked.txt".to_owned()),
+			"{paths:?}"
+		);
+		// Receipted as a secret, never as a silent hole
+		let n = KEY.len() as u64;
+		assert!(
+			receipt.contains(&format!("secret\t.env*\tcode/app/.env\t{n}")),
+			"{receipt}"
+		);
+		assert_eq!(o.secret_bytes, n, "counted as a secret…");
+		// …and counted once: the repo's own line already weighs it
+		let git_line = receipt.lines().find(|l| l.starts_with("git\t")).unwrap();
+		let repo_bytes: u64 = git_line.split('\t').nth(2).unwrap().parse().unwrap();
+		assert_eq!(o.skipped_bytes, repo_bytes, "no byte counted twice");
+	}
+
 	#[test]
 	fn a_preserved_remote_repo_keeps_its_line_shape_plus_the_field() {
 		let t = tmp_dir("preserved_remote");
@@ -1091,9 +815,9 @@ mod tests {
 		let root = t.path().join("home");
 		put(&root, "code/local/notes.txt", b"only here");
 		let repo = root.join("code/local");
-		sh_git(&repo, &["init", "-q"]);
-		sh_git(&repo, &["add", "."]);
-		sh_git(&repo, &["commit", "-q", "-m", "one"]);
+		sh(&repo, &["init", "-q"]);
+		sh(&repo, &["add", "."]);
+		sh(&repo, &["commit", "-q", "-m", "one"]);
 
 		let (_, manifest, receipt) = run(&root, &t.path().join("out"));
 
@@ -1151,7 +875,7 @@ mod tests {
 	/// A home the way a laptop actually has it: the mount at `~/tale`, the
 	/// data dir under `~/.local/share/dacru`, and the person's own things
 	/// beside them. Answers `(root, house)`.
-	fn housed_home(t: &TmpDir) -> (PathBuf, House) {
+	fn housed_home(t: &TmpDir) -> (PathBuf, PathBuf, PathBuf) {
 		let root = t.path().join("home");
 		put(&root, "Photos/lake.jpg", b"water");
 		// The mount: the box's own render of what the node already holds
@@ -1163,15 +887,20 @@ mod tests {
 		put(&data, "token", b"v4.local.THE-TOKEN-ITSELF");
 		put(&data, "journal/000001", b"a pending edit");
 		put(&data, "trash/Photos_20260907-120000/lake.jpg", b"water");
-		(root, House::new(&data, &[mount]))
+		(root, mount, data)
+	}
+
+	fn housed(mount: &Path, data: &Path) -> House {
+		House::new(data, &[mount.to_path_buf()])
 	}
 
 	#[test]
 	fn the_walk_goes_around_the_mount_and_says_so() {
 		let t = tmp_dir("house_mount");
-		let (root, house) = housed_home(&t);
+		let (root, mount, data) = housed_home(&t);
 
-		let (o, manifest, receipt) = run_housed(&root, &t.path().join("out"), None, &house);
+		let (o, manifest, receipt) =
+			run_housed(&root, &t.path().join("out"), None, housed(&mount, &data));
 
 		let paths: Vec<String> = entries(&manifest).into_iter().map(|e| e.path).collect();
 		assert!(
@@ -1192,9 +921,10 @@ mod tests {
 	#[test]
 	fn a_token_never_rides_a_manifest() {
 		let t = tmp_dir("house_data");
-		let (root, house) = housed_home(&t);
+		let (root, mount, data) = housed_home(&t);
 
-		let (_, manifest, receipt) = run_housed(&root, &t.path().join("out"), None, &house);
+		let (_, manifest, receipt) =
+			run_housed(&root, &t.path().join("out"), None, housed(&mount, &data));
 
 		// The token's own bytes, by hash — the thing that must never leave
 		let token = blake3::hash(b"v4.local.THE-TOKEN-ITSELF")
@@ -1216,13 +946,16 @@ mod tests {
 		);
 	}
 
+	/// R6: pointed at a wall, and — the case that used to be *accepted* —
+	/// pointed at a folder inside one.
 	#[test]
 	fn pointed_straight_at_a_wall_it_refuses() {
 		let t = tmp_dir("house_root");
-		let (root, house) = housed_home(&t);
+		let (root, mount, data) = housed_home(&t);
 		let out = t.path().join("out");
+		let ground = || Ground::of(housed(&mount, &data));
 
-		let Err(why) = ingest(&root.join("tale"), &out, false, None, &house) else {
+		let Err(why) = ingest(&mount, &out, false, None, &mut ground()) else {
 			panic!("the mount must refuse to ingest itself")
 		};
 		assert!(
@@ -1231,8 +964,7 @@ mod tests {
 				.ends_with("is your mount — I'd be copying your node back into itself."),
 			"{why}"
 		);
-		let Err(why) = ingest(&root.join(".local/share/dacru"), &out, false, None, &house)
-		else {
+		let Err(why) = ingest(&data, &out, false, None, &mut ground()) else {
 			panic!("the data dir must refuse to ingest itself")
 		};
 		assert!(
@@ -1241,19 +973,31 @@ mod tests {
 				.ends_with("is where your token and journal live — none of it is yours to send."),
 			"{why}"
 		);
+		// Inside the mount: `dacru ingest ~/tale/anything` used to be
+		// accepted and file a duplicate of the node's own render
+		let inside = mount.join("hosts/anna-laptop/Photos");
+		let Err(why) = ingest(&inside, &out, false, None, &mut ground()) else {
+			panic!("a folder inside the mount must refuse too")
+		};
+		assert!(why.to_string().contains("is your mount"), "{why}");
+		// And the preamble every verb runs first says it before a walk starts
+		let house = housed(&mount, &data);
+		assert!(rules::rooted(&inside, "ingest", &house).is_err());
+		assert!(rules::rooted(&data.join("trash"), "ingest", &house).is_err());
+		assert!(root.is_dir(), "and nothing was written anywhere");
 	}
 
 	#[test]
 	fn an_adopted_window_is_recorded_never_walked_through() {
 		let t = tmp_dir("window");
-		let (root, house) = housed_home(&t);
+		let (root, mount, data) = housed_home(&t);
 		// What `dacru adopt` leaves behind: the folder is now a symlink into
 		// the mount's attic
 		let adopted = root.join("Albums");
-		std::os::unix::fs::symlink(root.join("tale/hosts/anna-laptop/Photos"), &adopted)
-			.unwrap();
+		std::os::unix::fs::symlink(mount.join("hosts/anna-laptop/Photos"), &adopted).unwrap();
 
-		let (_, manifest, receipt) = run_housed(&root, &t.path().join("out"), None, &house);
+		let (_, manifest, receipt) =
+			run_housed(&root, &t.path().join("out"), None, housed(&mount, &data));
 
 		let window = entries(&manifest)
 			.into_iter()
@@ -1280,10 +1024,94 @@ mod tests {
 		let (first, manifest_1, _) = run(&root, &out);
 		assert_eq!(first.hashed, 2);
 		assert_eq!(first.reused, 0);
+		assert!(first.gone.is_empty(), "a first manifest deletes nothing");
 
 		let (second, manifest_2, _) = run(&root, &out);
 		assert_eq!(second.hashed, 0, "unchanged (size, mtime) reuses the hash");
 		assert_eq!(second.reused, 2);
 		assert_eq!(manifest_1, manifest_2, "re-runs are byte-identical");
+		assert_eq!(second.fingerprint, first.fingerprint);
+
+		// A file that left is named, once, and only against a manifest that
+		// existed — this is what `watch` reads its deletions off
+		fs::remove_file(root.join("b/c.txt")).unwrap();
+		let (third, _, _) = run(&root, &out);
+		assert_eq!(third.gone, ["b/c.txt"]);
+		assert_ne!(third.fingerprint, first.fingerprint);
+	}
+
+	/// R8: a receipt killed mid-write used to suppress the first-ingest
+	/// ceremony forever (its existence *is* the tell) and feed `adopt`'s
+	/// parser half a line. It lands whole now — and a torn one from before
+	/// still reads.
+	#[test]
+	fn a_torn_receipt_still_lets_the_ceremony_and_the_parser_recover() {
+		let t = tmp_dir("torn");
+		let root = t.path().join("home");
+		put(&root, "site/node_modules/x.js", &[7u8; 30]);
+		put(&root, "keep.txt", b"mine");
+		let data = t.path().join("data");
+
+		assert!(first_run(&data, &root), "never walked");
+		let o = run_local(&data, &root, false).unwrap();
+		assert!(!first_run(&data, &root), "the receipt is the tell");
+		// The whole file, always: no `.tmp` beside it, and it ends in a total
+		assert!(!o.receipt.with_extension("txt.tmp").exists());
+		let whole = fs::read_to_string(&o.receipt).unwrap();
+		assert!(whole.ends_with("total\t30\n"), "{whole}");
+
+		// Now tear it the way the old truncating writer could, mid-line
+		let torn = &whole[..whole.find("total").unwrap() + 3];
+		fs::write(&o.receipt, torn).unwrap();
+		assert!(
+			!first_run(&data, &root),
+			"a torn receipt is still a receipt — the ceremony stays quiet"
+		);
+		let left = crate::receipt::parse_unwindowed(torn);
+		assert_eq!(left.len(), 1, "the whole lines still parse");
+		assert_eq!(left[0].rel, "site/node_modules");
+		// And the next run replaces it whole
+		let o = run_local(&data, &root, false).unwrap();
+		assert!(
+			fs::read_to_string(&o.receipt)
+				.unwrap()
+				.ends_with("total\t30\n")
+		);
+	}
+
+	/// D6: a manifest line that won't parse re-hashes that file — safe —
+	/// but it is *counted*, and the count lands in the receipt rather than
+	/// being swallowed.
+	#[test]
+	fn a_garbled_manifest_line_is_rehashed_and_confessed() {
+		let t = tmp_dir("garbled");
+		let root = t.path().join("home");
+		put(&root, "a.txt", b"hello");
+		put(&root, "b.txt", b"there");
+		let out = t.path().join("out");
+
+		let (first, _, _) = run(&root, &out);
+		assert_eq!(first.hashed, 2);
+		// Tear one row in half, the way a power cut on an old writer could
+		let text = fs::read_to_string(&first.manifest).unwrap();
+		let (good, bad) = text.split_once('\n').unwrap();
+		fs::write(
+			&first.manifest,
+			format!("{good}\n{}\n", &bad[..bad.len() / 2]),
+		)
+		.unwrap();
+
+		let (second, _, receipt) = run(&root, &out);
+		assert_eq!(
+			(second.hashed, second.reused),
+			(1, 1),
+			"the unreadable row's file is hashed again"
+		);
+		assert!(receipt.contains("garbled\t1\n"), "{receipt}");
+		// A healthy manifest says nothing about it at all. (The kind, with its
+		// tab — the receipt's first line names the folder, and this test's
+		// folder is called `garbled`.)
+		let (_, _, receipt) = run(&root, &out);
+		assert!(!receipt.contains("garbled\t"), "{receipt}");
 	}
 }

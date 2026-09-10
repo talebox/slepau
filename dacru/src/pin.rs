@@ -9,21 +9,25 @@
 //!
 //! A one-shot process, like the verbs in [`crate::history`], and for the
 //! same reason: it talks to the counter and the blob door directly rather
-//! than sharing a running mount's state. The promise survives anyway —
-//! `client::blobs` writes the pinned addresses beside the fanout, and
-//! every cache that opens there reads them back, so a pin outlives the
-//! mount, the restart, and the morning.
+//! than sharing a running mount's state. **That used to be a race** (R4):
+//! a second `BlobCache` over the live directory kept its pins in its own
+//! memory and read the sidecar only at open, so the mount could evict a
+//! blob this verb had just pinned — each instance also believing it had
+//! the whole quota to itself. The core keeps that promise honestly now:
+//! `client::blobs` re-reads the pins sidecar *before* it evicts anything,
+//! so a pin set here holds over there, and an unpin travels the same way
+//! back. What this file has to get right is the other half — opening the
+//! *same* directory the mount does, which is [`crate::paths::blobs`]'s
+//! answer and nobody else's.
 
 use std::path::Path;
 
 use client::{
 	blobs::{BlobCache, CacheError},
-	conn::Config,
 	counter as wire,
-	secret::{FileToken, TokenStore},
 };
 
-use crate::{history, ingest::fmt_bytes, node_url};
+use crate::{fmt, history, node_url, paths, session};
 
 /// `dacru pin <path>`, and `dacru pin --off <path>`. A path is resolved
 /// by the mount's own `user.talebox.id` badge, like the history verbs;
@@ -36,12 +40,15 @@ pub fn pin(data: &Path, what: &Path, off: bool) -> i32 {
 			return 1;
 		},
 	};
-	let Some(token) = FileToken::new(data.join("token")).get() else {
-		eprintln!("Sign in first: `dacru login <user>`.");
-		return 1;
+	let token = match session::signed_in(data) {
+		Ok((_, token)) => token,
+		Err(line) => {
+			eprintln!("{line}");
+			return 1;
+		},
 	};
-	let cfg = media_config(node_url(data, None));
-	let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
+	let cfg = session::media_config(node_url(data, None));
+	let rt = session::runtime();
 	let record = match rt.block_on(wire::record(&cfg, Some(&token), &id)) {
 		Ok(Some(record)) => record,
 		Ok(None) => {
@@ -62,7 +69,8 @@ pub fn pin(data: &Path, what: &Path, off: bool) -> i32 {
 		eprintln!("{name} has no bytes on your node yet.");
 		return 1;
 	};
-	let mut cache = match BlobCache::open(data.join("blobs"), client::blobs::DEFAULT_QUOTA)
+	// The mount's own cache, not a second one beside it
+	let mut cache = match BlobCache::open(paths::blobs(data), client::blobs::DEFAULT_QUOTA)
 	{
 		Ok(cache) => cache,
 		Err(err) => {
@@ -96,8 +104,8 @@ pub fn pin(data: &Path, what: &Path, off: bool) -> i32 {
 				CacheError::Full => eprintln!(
 					"No room for {name} — your cache holds {} of {}. Let something go with \
 					 `dacru pin --off <path>`.",
-					fmt_bytes(cache.used()),
-					fmt_bytes(cache.quota())
+					fmt::bytes(cache.used()),
+					fmt::bytes(cache.quota())
 				),
 				err => eprintln!("Couldn't keep {name}: {err}"),
 			}
@@ -110,27 +118,16 @@ pub fn pin(data: &Path, what: &Path, off: bool) -> i32 {
 	}
 	println!(
 		"Pinned {name} — {} of {} kept.",
-		fmt_bytes(cache.used()),
-		fmt_bytes(cache.quota())
+		fmt::bytes(cache.used()),
+		fmt::bytes(cache.quota())
 	);
 	0
 }
 
-/// A media-door config: the same node, kurji's own stream and blobs.
-/// Written here rather than borrowed from the binary so the verb works
-/// wherever the library is driven.
-fn media_config(node: String) -> Config {
-	Config {
-		node,
-		stream: wire::STREAM.into(),
-		brotli: false,
-		primary: false,
-		pocket: None,
-	}
-}
-
 #[cfg(test)]
 mod tests {
+	use common::test_env::TmpDir;
+
 	use super::*;
 
 	/// The routing decision, pinned where it lives: the counter is asked
@@ -138,9 +135,40 @@ mod tests {
 	/// `dacru/src/main.rs` builds for the media room.
 	#[test]
 	fn the_verb_asks_media_not_chunk() {
-		let cfg = media_config("http://tale.example".into());
+		let cfg = session::media_config("http://tale.example".into());
 		assert_eq!(cfg.stream, "/kurji/stream");
 		assert!(!cfg.brotli, "only chunk speaks brotli replies");
 		assert!(!cfg.primary, "a one-shot verb is nobody's home node");
+	}
+
+	/// **R4's other half.** The core keeps a pin across processes by
+	/// re-reading the sidecar before it evicts — but only for two caches
+	/// over the *same* directory. This verb and the mount must therefore
+	/// name that directory the same way, and there is exactly one place
+	/// that says what it is.
+	#[test]
+	fn the_verb_pins_in_the_mounts_own_cache() {
+		let t = TmpDir::new("dacru_pin", "same_dir");
+		let data = t.path();
+		// What `pin` opens…
+		let mine = BlobCache::open(paths::blobs(data), 1 << 20).expect("a cache");
+		drop(mine);
+		// …is what the mount opens (`main.rs`: `paths::blobs(data)`), and a
+		// pin set through one instance is honoured by the next
+		let a = b"the lake, at noon";
+		let hex = blake3::hash(a).to_hex().to_string();
+		let mut cli = BlobCache::open(paths::blobs(data), a.len() as u64).expect("a cache");
+		cli.put(&hex, a).expect("it fits");
+		assert!(cli.pin(&hex), "the CLI pins it");
+		let mut mount = BlobCache::open(paths::blobs(data), a.len() as u64).expect("a cache");
+		let other = b"the cabin, at dusk!!";
+		assert!(
+			matches!(
+				mount.put(&blake3::hash(other).to_hex().to_string(), other),
+				Err(CacheError::Full)
+			),
+			"the mount refuses rather than evicting what the CLI pinned"
+		);
+		assert!(mount.contains(&hex), "and the pinned bytes are still there");
 	}
 }

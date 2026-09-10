@@ -1,0 +1,471 @@
+//! Signing in, signing out, and the doors every verb opens first.
+//!
+//! `main.rs` is the clap surface and nothing else — [`lib.rs`](crate)
+//! has claimed that all along, and this module is what makes it true. What
+//! lives here is the answer to the four questions each of the sixteen
+//! verbs asks before it does anything: *where does dacru keep its things,
+//! am I signed in, which node, and what runtime do I block on.* Each of
+//! those had grown between four and ten copies (D10).
+
+use std::{
+	io::{self, BufRead, Write},
+	path::{Path, PathBuf},
+};
+
+use client::{
+	conn::{self, Config},
+	secret::{DeviceKey, FileToken, TokenStore},
+};
+
+use crate::{atomic, fmt, node_url, paths};
+
+/// Where dacru keeps its things: `--data`, then `$DACRU_DATA`, then
+/// `$XDG_DATA_HOME/dacru`, then `~/.local/share/dacru`. A home nobody can
+/// find degrades to the working directory rather than refusing to run.
+pub fn data_dir(flag: Option<PathBuf>) -> PathBuf {
+	flag
+		.or_else(|| std::env::var_os("DACRU_DATA").map(PathBuf::from))
+		.unwrap_or_else(|| {
+			std::env::var_os("XDG_DATA_HOME")
+				.map(PathBuf::from)
+				.or_else(|| {
+					std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"))
+				})
+				.unwrap_or_else(|| PathBuf::from("."))
+				.join("dacru")
+		})
+}
+
+/// The token store, when there is a token in it. `Err` is the one line to
+/// print — [`fmt::sign_in_line`] — so the eight call sites that used to
+/// spell it eight ways all say the same thing.
+///
+/// The store, not the string: a caller that only wants the token calls
+/// `TokenStore::get()` on it, which is guaranteed `Some` here. The ones
+/// that renew a session (the mount, watch) need the store itself.
+pub fn require_token(data: &Path) -> Result<FileToken, String> {
+	let store = FileToken::new(paths::token(data));
+	match store.get() {
+		Some(_) => Ok(store),
+		None => Err(fmt::sign_in_line().to_owned()),
+	}
+}
+
+/// [`require_token`] and the token itself, together.
+///
+/// Every verb that refuses without a token wants the string; `FileToken`
+/// isn't `Debug` and its `get()` is `Option`, so asking for the store and
+/// then the token again is `unwrap_or_default()` at eight call sites. The
+/// pair is what the sweep uses instead — the store for the ones that renew
+/// (the mount, watch), the string for the ones that just send.
+pub fn signed_in(data: &Path) -> Result<(FileToken, String), String> {
+	let store = require_token(data)?;
+	let token = store.get().ok_or_else(|| fmt::sign_in_line().to_owned())?;
+	Ok((store, token))
+}
+
+/// The chunk door — the one connection the journal belongs to, and the
+/// only one that speaks brotli-binary replies.
+pub fn config(data: &Path, node: Option<String>) -> Config {
+	door(node_url(data, node), "/chunk/stream", true, true)
+}
+
+/// The kurji door, for the hosts room and `pin`: same node, plain reads.
+pub fn media_config(node: String) -> Config { door(node, "/kurji/stream", false, false) }
+
+/// The lanli door, for the facet rooms: same node, its own stream. lanli
+/// is optional — a door that never answers just means no facet rooms.
+pub fn lanli_config(node: String) -> Config {
+	door(node, client::facets::STREAM, false, false)
+}
+
+/// The progra door, for the repo shelf: same node, plain POSTs. progra is
+/// optional too — a node that isn't taking repos just means the ingest
+/// ladder's older rungs answer instead.
+pub fn progra_config(node: String) -> Config {
+	door(node, "/progra/stream", false, false)
+}
+
+fn door(node: String, stream: &str, brotli: bool, primary: bool) -> Config {
+	Config {
+		node,
+		stream: stream.into(),
+		brotli,
+		primary,
+		pocket: None,
+	}
+}
+
+/// Runs one future to completion on a runtime of its own.
+///
+/// Ten verbs each built a `Runtime::new().expect("a tokio runtime")` of
+/// their own (D10). A runtime that won't start is a machine out of file
+/// descriptors or threads, which is worth a sentence rather than a
+/// backtrace — but it is still the end of the verb, so this exits rather
+/// than making every caller carry a `Result` for something none of them
+/// can do anything about.
+pub fn block_on<T>(f: impl std::future::Future<Output = T>) -> T { runtime().block_on(f) }
+
+/// The runtime itself, for the verbs that **hold** one.
+///
+/// [`block_on`] covers the common shape — a verb that goes to the node
+/// once — but four don't fit it: `send` and `pin` await twice around
+/// bookkeeping in between, `watch` keeps one across passes that are
+/// minutes apart, and `RepoShelf` hands one to a callback the walk calls
+/// per repo. A runtime per await there would be a runtime per repo, which
+/// is the wrong trade. Same failure, same sentence, one place — that is
+/// what D10 was about, not the shape of the call.
+///
+/// (One `Runtime::new` still stands outside this: `mount`'s wire thread,
+/// which spawns tasks *before* it blocks and reports a failed start back
+/// through its own channel rather than exiting — R21's, in `main.rs`.)
+pub fn runtime() -> tokio::runtime::Runtime {
+	match tokio::runtime::Runtime::new() {
+		Ok(rt) => rt,
+		Err(err) => {
+			eprintln!("Couldn't get going ({err}) — this machine is out of room.");
+			std::process::exit(1);
+		},
+	}
+}
+
+/// This machine's name — the `hosts/<host>/…` key an ingest files under,
+/// and the folder `adopt` points its window at. It lived in `send.rs`,
+/// which made `adopt` reach through the sender for it; it is a fact about
+/// the session, not about sending.
+pub fn hostname() -> String {
+	let mut buf = [0u8; 256];
+	// SAFETY: libc writes at most `len` bytes into a buffer we own
+	let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
+	let end = buf.iter().position(|&b| b == 0).unwrap_or(0);
+	if ok && end > 0 {
+		String::from_utf8_lossy(&buf[..end]).into_owned()
+	} else {
+		"unknown".into()
+	}
+}
+
+/// Ask, and read one line with the terminal told not to echo it.
+///
+/// `None` is "no answer" — end of input, or a terminal that went away.
+///
+/// A copy of `pool::prompt::hidden`, which is the original and carries the
+/// reasoning. dacru depends on neither the pool nor anything the pool
+/// depends on, and linking a content-addressed store for one prompt is a
+/// worse trade than these twenty lines. Fix both if you fix either.
+pub fn hidden(prompt: &str) -> Option<String> {
+	print!("{prompt}");
+	io::stdout().flush().ok();
+
+	let fd = std::os::unix::io::AsRawFd::as_raw_fd(&io::stdin());
+	let mut was: libc::termios = unsafe { std::mem::zeroed() };
+	let masked = unsafe { libc::tcgetattr(fd, &mut was) } == 0;
+	if masked {
+		let mut quiet = was;
+		quiet.c_lflag &= !libc::ECHO;
+		unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &quiet) };
+	}
+
+	let line = io::stdin().lock().lines().next();
+
+	if masked {
+		// Put the flag back however the read went — a shell left with no
+		// echo is a broken terminal.
+		unsafe { libc::tcsetattr(fd, libc::TCSANOW, &was) };
+		// The Return the terminal was told not to echo.
+		println!();
+	}
+
+	match line {
+		Some(Ok(text)) => Some(text),
+		_ => None,
+	}
+}
+
+// ── login ──────────────────────────────────────────────────────────────
+
+/// The exit code for "you are signed in, but this device didn't get named"
+/// — the session will need a password again when the token runs out. A
+/// code of its own so a script can tell it from a login that failed.
+pub const ENROLL_INCOMPLETE: i32 = 2;
+
+pub fn login(data: &Path, user: &str, node: Option<String>) -> i32 {
+	let node = node_url(data, node);
+	let Some(pass) = hidden("Password: ") else {
+		eprintln!("No password — run `dacru login` again when you're ready.");
+		return 1;
+	};
+	let cfg = config(data, Some(node.clone()));
+	// One runtime, one pass: sign in, write it down, then — while we
+	// certainly hold a good token — say what device this is, which is what
+	// lets the session renew itself from here on, password or no password.
+	let named = block_on(async {
+		let token = conn::login(&cfg, user, pass.trim()).await?;
+		save(data, &node, &token)
+			.map_err(|err| format!("Signed in, but couldn't save it ({err})."))?;
+		Ok::<_, String>(enroll(data, &cfg, &token).await)
+	});
+	match named {
+		Err(reason) => {
+			eprintln!("{reason}");
+			1
+		},
+		Ok(named) => {
+			println!(
+				"Signed in. A mount that's up picks it up by itself; otherwise `dacru mount <dir>`."
+			);
+			match named {
+				Ok(()) => 0,
+				Err(why) => {
+					// Loud, on stderr, in words — this used to be a `log::warn`
+					// nobody sees without RUST_LOG, and an exit 0 that said all
+					// was well (R19).
+					eprintln!("{why}");
+					eprintln!(
+						"You're signed in, but this device didn't get named — you'll be asked \
+						 for your password again later. `dacru login {user}` retries it."
+					);
+					ENROLL_INCOMPLETE
+				},
+			}
+		},
+	}
+}
+
+/// Writes down what a login learned: **the node first, then the token**,
+/// each atomically.
+///
+/// The order is the fix (R19). `node` used to be a plain `fs::write`
+/// *before* the token, so a crash mid-write left half a URL that every
+/// verb afterwards dialled. Both halves are atomic now, and the order is
+/// the one whose in-between state is harmless: a saved node with no token
+/// reads as "not signed in", which a second `dacru login` puts right. The
+/// other way round leaves a good token pointing nowhere.
+fn save(data: &Path, node: &str, token: &str) -> io::Result<()> {
+	std::fs::create_dir_all(data)?;
+	atomic::write(&paths::node(data), node.as_bytes())?;
+	// The token's own writer: `0600` from the first byte, and already
+	// atomic — the one writer that must stay in the client core.
+	FileToken::new(paths::token(data)).set(token)
+}
+
+/// Tells the node which device this is, so it can renew the session
+/// without a password later. `Err` is the line to say out loud: the writes
+/// still land either way, they just won't say who made them, and the
+/// session will need a password again when this token runs out.
+async fn enroll(data: &Path, cfg: &Config, token: &str) -> Result<(), String> {
+	let device = DeviceKey::open(paths::device_key(data))
+		.map_err(|err| format!("Couldn't open your device key: {err}"))?;
+	let body = serde_json::json!({ "key": device.public() }).to_string();
+	match conn::post_raw(
+		cfg,
+		"/auth/user/device",
+		Some(token),
+		"application/json",
+		body.as_bytes(),
+	)
+	.await
+	{
+		Ok((status, _)) if (200..300).contains(&status) => Ok(()),
+		Ok((status, reason)) => Err(format!(
+			"Your node didn't take this device ({status}: {reason})."
+		)),
+		Err(reason) => Err(format!(
+			"Couldn't tell your node about this device: {reason}"
+		)),
+	}
+}
+
+/// Forgets the token without touching the journal — a re-`login` picks up
+/// right where you left off, exactly like the app's own logout.
+pub fn logout(data: &Path) -> i32 {
+	match FileToken::new(paths::token(data)).clear() {
+		Ok(()) => {
+			println!("Signed out. `dacru login <user>` when you're ready.");
+			0
+		},
+		Err(err) => {
+			eprintln!("Couldn't clear the token at {}: {err}", data.display());
+			1
+		},
+	}
+}
+
+// ── rm ─────────────────────────────────────────────────────────────────
+
+/// The explicit delete verb. A root-level delete is still the one act
+/// that takes a whole note off the tree — so this one asks — but it is no
+/// longer the end: the owner keeps it for 30 days (`dacru history`).
+///
+/// Only notes, and only notes in a mount. This used to `remove_file` **any
+/// path at all** after printing that promise, so `dacru rm ~/taxes.pdf`
+/// deleted a plain local file for good and told you your node was keeping
+/// it (R1). The badge is the whole check.
+pub fn rm(path: &Path) -> i32 {
+	let note = match note_at(path) {
+		Ok(note) => note,
+		Err(why) => {
+			eprintln!("{why}");
+			return 1;
+		},
+	};
+	println!(
+		"This deletes the note. Your node keeps it 30 days — `dacru history` finds it."
+	);
+	print!("Type 'yes' to continue: ");
+	io::stdout().flush().ok();
+	let answer = io::stdin().lock().lines().next();
+	if !matches!(&answer, Some(Ok(v)) if v.trim() == "yes") {
+		println!("Left alone.");
+		return 0;
+	}
+	match std::fs::remove_file(&note) {
+		Ok(()) => {
+			println!("Gone.");
+			0
+		},
+		Err(err) => {
+			eprintln!("Couldn't delete {}: {err}", path.display());
+			1
+		},
+	}
+}
+
+/// The note at `path`, or the line saying why there isn't one.
+///
+/// The mount writes `user.talebox.id` on every note it serves and nothing
+/// else on this machine writes it, so the badge is what makes a path a
+/// note. `history::id_of` also answers for an id typed as-is — that is the
+/// only handle a *deleted* note has left — and canonicalizing first takes
+/// that door away: an absolute path can never read as a bare id, so what
+/// comes back here is the badge or nothing.
+///
+/// Returns the canonical path, because that is the one we checked.
+fn note_at(path: &Path) -> Result<PathBuf, String> {
+	let here = path
+		.canonicalize()
+		.map_err(|err| format!("Can't find {} ({err}).", path.display()))?;
+	match crate::history::id_of(&here) {
+		Ok(_) => Ok(here),
+		Err(_) => Err(format!(
+			"{} isn't a note in your mount.\ndacru only deletes notes it put there \
+			 — your own files stay yours.",
+			path.display()
+		)),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+	use common::test_env::TmpDir;
+
+	use super::*;
+
+	/// The badge, on a real file. `.tmp/` rather than tmpfs on purpose:
+	/// user xattrs are a filesystem feature, and the repo's disk has them
+	/// where `/tmp` may not.
+	fn badge(path: &Path, id: &str) -> bool {
+		let at = CString::new(path.as_os_str().as_bytes()).unwrap();
+		let name = CString::new("user.talebox.id").unwrap();
+		// SAFETY: both strings are NUL-terminated and outlive the call, and
+		// the value's length is what we hand over.
+		let n = unsafe {
+			libc::setxattr(at.as_ptr(), name.as_ptr(), id.as_ptr().cast(), id.len(), 0)
+		};
+		n == 0
+	}
+
+	/// R1: the verb that promised your node was keeping it deleted anything
+	/// you named. A plain file wears no badge, so it is not ours to touch.
+	#[test]
+	fn rm_refuses_a_file_that_is_not_a_note() {
+		let t = TmpDir::new("dacru_session", "rm_offmount");
+		let mine = t.path().join("taxes.pdf");
+		std::fs::write(&mine, b"a year of my life").unwrap();
+
+		let why = note_at(&mine).expect_err("a plain file is not a note");
+		assert!(
+			why.contains("isn't a note in your mount"),
+			"honest about what it is: {why}"
+		);
+		assert!(
+			why.contains("your own files stay yours"),
+			"and about what dacru won't do: {why}"
+		);
+		assert!(mine.exists(), "and it is still there");
+	}
+
+	/// The other half: a badged file *is* a note, and `rm` gets as far as
+	/// asking. (The confirmation prompt itself reads stdin, which a test
+	/// has none of — so this pins the check, which is the part R1 was
+	/// missing.)
+	#[test]
+	fn rm_takes_a_badged_note() {
+		let t = TmpDir::new_disk("dacru_session", "rm_badged");
+		let note = t.path().join("trip.md");
+		std::fs::write(&note, b"# Trip\n").unwrap();
+		if !badge(&note, "konud_gabov") {
+			eprintln!(
+				"skipping: {} won't hold a user xattr on this filesystem",
+				note.display()
+			);
+			return;
+		}
+		let found = note_at(&note).expect("a badged file is a note");
+		assert_eq!(found, note.canonicalize().unwrap());
+	}
+
+	/// An id typed as-is is `restore`'s handle, not `rm`'s: `rm` deletes
+	/// through the filesystem, so there has to be a file there.
+	#[test]
+	fn rm_refuses_a_bare_id() {
+		let why = note_at(Path::new("konud_gabov")).expect_err("no such file");
+		assert!(why.starts_with("Can't find"), "{why}");
+	}
+
+	/// R19: the node is written before the token, both atomically, so the
+	/// only in-between state a crash can leave is "signed out with a node
+	/// remembered" — which is harmless, and which a second login fixes.
+	#[test]
+	fn a_login_saves_the_node_before_the_token() {
+		let t = TmpDir::new("dacru_session", "save");
+		let data = t.path().join("dacru");
+		save(&data, "https://tale.example", "a.token.here").unwrap();
+		assert_eq!(
+			std::fs::read_to_string(paths::node(&data)).unwrap(),
+			"https://tale.example"
+		);
+		assert_eq!(
+			FileToken::new(paths::token(&data)).get().as_deref(),
+			Some("a.token.here")
+		);
+		// Neither writer leaves its scratch file behind
+		assert!(!data.join("node.tmp").exists());
+		assert!(!data.join("token.tmp").exists());
+	}
+
+	/// The crash window, spelled out: a node saved with no token is not a
+	/// half-signed-in device, it is a signed-out one.
+	#[test]
+	fn a_node_with_no_token_reads_as_signed_out() {
+		let t = TmpDir::new("dacru_session", "half");
+		let data = t.path().join("dacru");
+		std::fs::create_dir_all(&data).unwrap();
+		atomic::write(&paths::node(&data), b"https://tale.example").unwrap();
+		// `FileToken` is not `Debug`, so no `expect_err` here
+		let Err(why) = require_token(&data) else {
+			panic!("no token is no session");
+		};
+		assert_eq!(why, fmt::sign_in_line());
+		// …and the node it remembered is still the node it dials
+		assert_eq!(node_url(&data, None), "https://tale.example");
+	}
+
+	#[test]
+	fn the_data_dir_ladder_prefers_the_flag() {
+		let flagged = data_dir(Some(PathBuf::from("/somewhere/else")));
+		assert_eq!(flagged, Path::new("/somewhere/else"));
+	}
+}

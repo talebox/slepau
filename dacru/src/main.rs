@@ -4,46 +4,44 @@
 //! dir — on a laptop that also runs the app, dacru is a second device.
 //! See `docs/dacru.md`.
 
+// The mount's kernel door, and the unit that keeps one up. Everything else
+// dacru does lives in the library half, where the talebox `it` suite can
+// drive it for real — see `lib.rs`.
 mod daemon;
 mod fs;
-mod names;
-mod outbox;
-mod status;
-mod sync;
-mod title;
-mod tree;
-mod world;
 
 use std::{
-	io::{self, BufRead, Write},
+	io,
 	path::PathBuf,
-	sync::{Arc, Mutex},
+	sync::{
+		Arc, Mutex,
+		atomic::{AtomicBool, Ordering},
+	},
 };
 
 use clap::{Parser, Subcommand};
 use client::{
 	blobs::BlobCache,
 	cache::Cache,
-	conn::{self, Config},
+	conn,
 	journal::Journal,
 	secret::{DeviceKey, FileToken, TokenStore},
 };
-// The ingest pipeline and the rooms live in the library half
-// (`dacru::ingest`, `dacru::hosts`, `dacru::canon`), where the talebox
-// `it` suite can drive them for real — see `lib.rs`.
 use dacru::{
 	adopt,
 	canon::TreeRoom,
+	clock,
 	courier::Courier,
 	facets::{FacetRooms, NodeFacets},
 	history,
 	hosts::HostsRoom,
 	ingest,
-	kurji::KurjiRoom,
-	node_url, pin, rehearse, takeout, watch,
+	kurji::{KurjiRoom, NodeCounter},
+	lock::LockOk,
+	outbox, paths, pin, rehearse, session, status, sync, takeout, watch,
+	world::World,
 };
 use fs::DacruFs;
-use world::World;
 
 #[derive(Parser)]
 #[command(name = "dacru", about = "The filesystem door: a mount, not a screen")]
@@ -169,21 +167,21 @@ enum Cmd {
 fn main() {
 	env_logger::init();
 	let cli = Cli::parse();
-	let data = data_dir(cli.data);
+	let data = session::data_dir(cli.data);
 	let code = match cli.cmd {
-		Cmd::Login { user, node } => login(&data, &user, node),
+		Cmd::Login { user, node } => session::login(&data, &user, node),
 		Cmd::Mount { dir, node } => mount(&data, &dir, node),
 		Cmd::Ingest { dir, yes } => ingest::run_cmd(&data, &dir, yes),
 		Cmd::Takeout { dir } => takeout::run(&data, &dir),
 		Cmd::Rehearse { dirs, fast } => rehearse::run(&data, &dirs, fast),
 		Cmd::Adopt { dir, undo } => adopt::run(&data, &dir, undo),
 		Cmd::Trash { empty } => adopt::trash_cmd(&data, empty),
-		Cmd::Logout => logout(&data),
+		Cmd::Logout => session::logout(&data),
 		Cmd::Watch { dirs, every, once } => watch::run(&data, dirs, every, once),
 		Cmd::Status { json } => status::run(&data, json),
 		Cmd::Daemon { dir, off } => daemon::install(&data, dir, off),
 		Cmd::Pin { path, off } => pin::pin(&data, &path, off),
-		Cmd::Rm { path } => rm(&path),
+		Cmd::Rm { path } => session::rm(&path),
 		Cmd::History { path } => history::run(&data, path.as_deref()),
 		Cmd::Undo { path } => history::undo(&data, &path),
 		Cmd::Restore { path, to } => history::restore(&data, &path, to),
@@ -191,202 +189,80 @@ fn main() {
 	std::process::exit(code);
 }
 
-/// The explicit delete verb. A root-level delete is still the one act
-/// that takes a whole note off the tree — so this one asks — but it is no
-/// longer the end: the owner keeps it for 30 days (`dacru history`).
-fn rm(path: &std::path::Path) -> i32 {
-	println!(
-		"This deletes the note. Your node keeps it 30 days — `dacru history` finds it."
-	);
-	print!("Type 'yes' to continue: ");
-	io::stdout().flush().ok();
-	let answer = io::stdin().lock().lines().next();
-	if !matches!(&answer, Some(Ok(v)) if v.trim() == "yes") {
-		println!("Left alone.");
-		return 0;
-	}
-	match std::fs::remove_file(path) {
-		Ok(()) => {
-			println!("Gone.");
-			0
-		},
-		Err(err) => {
-			eprintln!("Couldn't delete {}: {err}", path.display());
-			1
-		},
-	}
-}
-
-fn data_dir(flag: Option<PathBuf>) -> PathBuf {
-	flag
-		.or_else(|| std::env::var_os("DACRU_DATA").map(PathBuf::from))
-		.unwrap_or_else(|| {
-			std::env::var_os("XDG_DATA_HOME")
-				.map(PathBuf::from)
-				.or_else(|| {
-					std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"))
-				})
-				.unwrap_or_else(|| PathBuf::from("."))
-				.join("dacru")
-		})
-}
-
-fn config(node: String) -> Config {
-	Config {
-		node,
-		stream: "/chunk/stream".into(),
-		// chunk speaks brotli-binary replies
-		brotli: true,
-		primary: true,
-		pocket: None,
-	}
-}
-
-/// A media-door config for the hosts room: same node, plain HTTP GETs.
-fn media_config(node: String) -> Config {
-	Config {
-		node,
-		stream: "/kurji/stream".into(),
-		brotli: false,
-		primary: false,
-		pocket: None,
-	}
-}
-
-/// A lanli config for the facet rooms: same node, its own stream. lanli
-/// is optional — a door that never answers just means no facet rooms.
-fn lanli_config(node: String) -> Config {
-	Config {
-		node,
-		stream: client::facets::STREAM.into(),
-		brotli: false,
-		primary: false,
-		pocket: None,
-	}
-}
-
-/// Ask, and read one line with the terminal told not to echo it.
+/// What each room's write queue may hold, as a fraction of the payload
+/// cache's quota.
 ///
-/// `None` is "no answer" — end of input, or a terminal that went away.
-///
-/// A copy of `pool::prompt::hidden`, which is the original and carries the
-/// reasoning. dacru depends on neither the pool nor anything the pool
-/// depends on, and linking a content-addressed store for one prompt is a
-/// worse trade than these twenty lines. Fix both if you fix either.
-fn hidden(prompt: &str) -> Option<String> {
-	print!("{prompt}");
-	io::stdout().flush().ok();
+/// A queued op is a line of JSON — a few hundred bytes — and the bytes it
+/// names live in the spool beside the cache, so this is not a size meant
+/// to match the payloads. It is the bound that makes a runaway queue an
+/// `ENOSPC` a person can see (DACRU-4/5) instead of a data dir that grows
+/// until the disk stops: a sixteenth of a laptop's default gigabyte is
+/// room for a few hundred thousand queued writes — far more work than the
+/// cache beside it can hold — and it shrinks with the cache on a box that
+/// sets a smaller one. Both queues get the same share: neither the tree
+/// nor the dock is the one that matters more.
+const QUEUE_SHARE: u64 = 16;
 
-	let fd = std::os::unix::io::AsRawFd::as_raw_fd(&io::stdin());
-	let mut was: libc::termios = unsafe { std::mem::zeroed() };
-	let masked = unsafe { libc::tcgetattr(fd, &mut was) } == 0;
-	if masked {
-		let mut quiet = was;
-		quiet.c_lflag &= !libc::ECHO;
-		unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &quiet) };
-	}
+/// The mount's way to end itself from another thread, once there is a
+/// mount to end. `None` until the kernel has it.
+type Unmounter = Arc<Mutex<Option<fuser::SessionUnmounter>>>;
 
-	let line = io::stdin().lock().lines().next();
-
-	if masked {
-		// Put the flag back however the read went — a shell left with no
-		// echo is a broken terminal.
-		unsafe { libc::tcsetattr(fd, libc::TCSANOW, &was) };
-		// The Return the terminal was told not to echo.
-		println!();
-	}
-
-	match line {
-		Some(Ok(text)) => Some(text),
-		_ => None,
-	}
+/// A mount whose wire half stopped serves a cache nobody is refreshing:
+/// every read is yesterday's and every save waits for a thread that isn't
+/// there. So if this thread ever ends before the teardown does — a panic,
+/// a runtime that wouldn't start — the mount is told (the badge `dacru
+/// status` and the app already read), the person is told, and the mount
+/// comes down (R21).
+struct Deaf {
+	world: Arc<Mutex<World>>,
+	data: PathBuf,
+	dir: PathBuf,
+	unmounter: Unmounter,
+	/// Set by the teardown before it stops the core: an orderly end says
+	/// nothing at all.
+	torn_down: Arc<AtomicBool>,
 }
 
-fn login(data: &std::path::Path, user: &str, node: Option<String>) -> i32 {
-	let node = node_url(data, node);
-	let Some(pass) = hidden("Password: ") else {
-		eprintln!("No password — run `dacru login` again when you're ready.");
-		return 1;
-	};
-	let cfg = config(node.clone());
-	let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
-	match rt.block_on(conn::login(&cfg, user, pass.trim())) {
-		Ok(token) => {
-			if let Err(err) = std::fs::create_dir_all(data)
-				.and_then(|_| std::fs::write(data.join("node"), &node))
-				.and_then(|_| FileToken::new(data.join("token")).set(&token))
-			{
-				eprintln!("Signed in, but couldn't save it ({err}).");
-				return 1;
-			}
-			// A login is the one moment we certainly hold a good token, so
-			// it is when this device says its name — which is what lets the
-			// session renew itself from here on, password or no password.
-			rt.block_on(enroll(data, &cfg, &token));
-			println!(
-				"Signed in. A mount that's up picks it up by itself; otherwise `dacru mount <dir>`."
+impl Drop for Deaf {
+	fn drop(&mut self) {
+		if self.torn_down.load(Ordering::SeqCst) {
+			return;
+		}
+		// The same badge a signed-out session wears, for the same reason:
+		// nothing here is reaching your node. Both halves of it, so the
+		// xattr on the root and `dacru status` in another terminal agree.
+		let now = clock::now_secs();
+		self.world.lock_ok().signed_out = Some(now);
+		std::fs::write(paths::signed_out(&self.data), now.to_string()).ok();
+		eprintln!(
+			"Lost the half of the mount that talks to your node — nothing here would \
+			 reach it. Unmounting {}; `dacru mount {}` starts over.",
+			self.dir.display(),
+			self.dir.display()
+		);
+		let unmounted = match self.unmounter.lock_ok().as_mut() {
+			Some(unmounter) => unmounter.unmount(),
+			None => Ok(()), // nothing mounted yet — nothing to strand
+		};
+		if let Err(err) = unmounted {
+			eprintln!(
+				"Couldn't unmount {} ({err}) — something still using it? Close it and \
+				 run `fusermount -u {}`.",
+				self.dir.display(),
+				self.dir.display()
 			);
-			0
-		},
-		Err(reason) => {
-			eprintln!("{reason}");
-			1
-		},
-	}
-}
-
-/// Tells the node which device this is, so it can renew the session
-/// without a password later. Best-effort: writes land either way, they
-/// just won't say who made them until a login gets through.
-async fn enroll(data: &std::path::Path, cfg: &Config, token: &str) {
-	let Ok(device) = DeviceKey::open(data.join("device.key")) else {
-		return;
-	};
-	let body = serde_json::json!({ "key": device.public() }).to_string();
-	match conn::post_raw(
-		cfg,
-		"/auth/user/device",
-		Some(token),
-		"application/json",
-		body.as_bytes(),
-	)
-	.await
-	{
-		Ok((status, _)) if (200..300).contains(&status) => {},
-		Ok((status, reason)) => log::warn!(
-			"Your node didn't take this device ({status}: {reason}); the session won't \
-			 renew on its own."
-		),
-		Err(reason) => log::warn!(
-			"Couldn't tell your node about this device: {reason}; the session won't renew \
-			 on its own."
-		),
-	}
-}
-
-/// Forgets the token without touching the journal — a re-`login` picks up
-/// right where you left off, exactly like the app's own logout.
-fn logout(data: &std::path::Path) -> i32 {
-	match FileToken::new(data.join("token")).clear() {
-		Ok(()) => {
-			println!("Signed out. `dacru login <user>` when you're ready.");
-			0
-		},
-		Err(err) => {
-			eprintln!("Couldn't clear the token at {}: {err}", data.display());
-			1
-		},
+		}
 	}
 }
 
 fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) -> i32 {
-	let cfg = config(node_url(data, node));
-	let token = FileToken::new(data.join("token")).get();
+	let cfg = session::config(data, node);
+	let token = FileToken::new(paths::token(data)).get();
 	if token.is_none() {
 		eprintln!("Not signed in — `dacru login <user>` first. Mounting the cache anyway.");
 	}
 
-	let cache = match Cache::open(data.join("cache.json")) {
+	let cache = match Cache::open(paths::cache(data)) {
 		Ok(c) => c,
 		Err(err) => {
 			eprintln!("Couldn't open {}: {err}", data.display());
@@ -395,27 +271,32 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 	};
 	let world = Arc::new(Mutex::new(World::new()));
 	sync::prime(&world, &cache);
-	world.lock().unwrap().load_grace(data.join("grace.json"));
+	world.lock_ok().load_grace(paths::grace(data));
 
 	// The rooms share one payload cache under the data dir (verified,
 	// size-bounded, ENOSPC when the quota's spent): hosts/ reads through
 	// it, the tree room (mounted at the root itself) reads and births
 	// through it
-	let blob_cache = match BlobCache::open(data.join("blobs"), client::blobs::DEFAULT_QUOTA)
-	{
+	let payloads = client::blobs::DEFAULT_QUOTA;
+	let blob_cache = match BlobCache::open(paths::blobs(data), payloads) {
 		Ok(c) => Arc::new(Mutex::new(c)),
 		Err(err) => {
 			eprintln!("Couldn't open the blob cache at {}: {err}", data.display());
 			return 1;
 		},
 	};
+	// …and both write queues are bounded off it (R16). They used to be
+	// `None` — unlimited — which left the whole ENOSPC design firing only
+	// on a truly full disk, and a runaway drainer filling the data dir
+	// with nobody to tell.
+	let queue = Some(payloads / QUEUE_SHARE);
 	// One courier for every room: the rooms answer from what they hold and
 	// hand it what they don't — it dials, on the sync thread's runtime,
 	// with the token the syncer hands it (D9: the FUSE thread never
 	// touches a socket)
 	let (courier, errands) = Courier::new(
-		media_config(cfg.node.clone()),
-		Some(lanli_config(cfg.node.clone())),
+		session::media_config(cfg.node.clone()),
+		Some(session::lanli_config(cfg.node.clone())),
 		token.clone(),
 	);
 	let hosts_room = Arc::new(Mutex::new(HostsRoom::with_courier(
@@ -425,7 +306,7 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 	// The tree room: the canonical root, writable — its ops journal under
 	// the data dir and the courier drains them whenever the node answers
 	let tree_room =
-		match TreeRoom::with_courier(courier.clone(), blob_cache.clone(), data, None) {
+		match TreeRoom::with_courier(courier.clone(), blob_cache.clone(), data, queue) {
 			Ok(r) => Arc::new(Mutex::new(r)),
 			Err(err) => {
 				eprintln!("Couldn't start the tree room: {err}");
@@ -440,8 +321,16 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 		blob_cache.clone(),
 	)));
 	// The dock: the counter as files — flat, mostly reads, and a dropped
-	// file rides its own spool to the gallery's upload door
-	let media_room = match KurjiRoom::with_courier(courier.clone(), blob_cache, data) {
+	// file rides its own spool to the gallery's upload door. Assembled by
+	// hand rather than through `with_courier`, which is the same three
+	// lines with no room for a quota.
+	let media_room = match KurjiRoom::with_wire(
+		Box::new(NodeCounter::with_courier(courier.clone())),
+		Some(courier.clone()),
+		blob_cache,
+		data,
+		queue,
+	) {
 		Ok(r) => Arc::new(Mutex::new(r)),
 		Err(err) => {
 			eprintln!("Couldn't start the media room: {err}");
@@ -461,14 +350,14 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 	// A second device in every sense: its own key, its own journal. Opened
 	// before the mount, so a journal that won't open is a mount that never
 	// happens — not one that serves and drops every save (DACRU-3).
-	let device = match DeviceKey::open(data.join("device.key")) {
+	let device = match DeviceKey::open(paths::device_key(data)) {
 		Ok(k) => Arc::new(k),
 		Err(err) => {
 			eprintln!("Couldn't open your device key at {}: {err}", data.display());
 			return 1;
 		},
 	};
-	let journal = match Journal::open(data.join("journal")) {
+	let journal = match Journal::open(paths::journal(data)) {
 		Ok(j) => j.signed_by(device),
 		Err(err) => {
 			eprintln!("Couldn't open the journal at {}: {err}", data.display());
@@ -476,8 +365,146 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 		},
 	};
 
-	// The mount next, so a failure (bad dir, fuse missing) is the only
-	// output — no wire chatter after a doomed start.
+	// ── the wire's own thread, up *before* the mount ────────────────────
+	//
+	// The signal handlers have to be installed before there is a kernel
+	// mount to strand, and tokio installs one where it is asked to: a
+	// SIGTERM between `Session::new` and a handler registered after it was
+	// plain default death, and default death leaves "Transport endpoint is
+	// not connected" behind for a person to clean up by hand (R21). The
+	// other way to close that window is fuse's own `auto_unmount`, which
+	// wants `allow_other` — every account on the machine reading your
+	// notes — so: registered first, and the main thread waits below until
+	// they are up.
+	//
+	// Nothing dials until the mount says go, which keeps the property the
+	// order used to keep: a doomed start says only what went wrong.
+	let unmounter: Unmounter = Arc::new(Mutex::new(None));
+	let torn_down = Arc::new(AtomicBool::new(false));
+	let (armed, listening) = std::sync::mpsc::channel::<Result<(), String>>();
+	let (say_go, go) = tokio::sync::oneshot::channel::<()>();
+	let (took_mount, mounted) = tokio::sync::oneshot::channel::<fuser::SessionUnmounter>();
+	let (dialed, core) = std::sync::mpsc::channel::<conn::Handle>();
+	let wire = std::thread::spawn({
+		let world = world.clone();
+		let data = data.to_owned();
+		let dir = dir.to_owned();
+		let outbox = outbox.clone();
+		let unmounter = unmounter.clone();
+		let torn_down = torn_down.clone();
+		move || {
+			let rt = match tokio::runtime::Runtime::new() {
+				Ok(rt) => rt,
+				Err(err) => {
+					armed.send(Err(err.to_string())).ok();
+					return;
+				},
+			};
+			let listeners = {
+				use tokio::signal::unix::{SignalKind, signal};
+				// `signal` installs the handler where it is called, and needs
+				// a runtime to hang it on — the one below, which then delivers
+				// what it caught. A signal that arrives before the mount does
+				// waits in the channel and unmounts the moment there is
+				// something to unmount.
+				let _on = rt.enter();
+				match (
+					signal(SignalKind::interrupt()),
+					signal(SignalKind::terminate()),
+				) {
+					(Ok(int), Ok(term)) => Ok((int, term)),
+					(Err(err), _) | (_, Err(err)) => Err(err.to_string()),
+				}
+			};
+			let (mut int, mut term) = match listeners {
+				Ok(both) => {
+					if armed.send(Ok(())).is_err() {
+						return; // nobody is mounting after all
+					}
+					both
+				},
+				Err(why) => {
+					armed.send(Err(why)).ok();
+					return;
+				},
+			};
+			// From here on this thread stopping is a mount nobody is
+			// refreshing — including a panic, which is why this is a guard
+			let _deaf = Deaf {
+				world: world.clone(),
+				data: data.clone(),
+				dir: dir.clone(),
+				unmounter,
+				torn_down,
+			};
+			rt.block_on(async move {
+				let (signals, heard) = tokio::sync::mpsc::unbounded_channel();
+				tokio::spawn(async move {
+					loop {
+						tokio::select! {
+							_ = int.recv() => {},
+							_ = term.recv() => {},
+						}
+						if signals.send(()).is_err() {
+							break;
+						}
+					}
+				});
+				tokio::spawn(async move {
+					// A kill must not strand the kernel mount ("Transport
+					// endpoint is not connected") — unmount on SIGINT/SIGTERM,
+					// which ends `run()`.
+					let Ok(mut unmounter) = mounted.await else {
+						return; // the mount never happened
+					};
+					unmount_on_signals(heard, || unmounter.unmount(), &dir).await;
+				});
+				if go.await.is_err() {
+					return; // a doomed start: not a byte on the wire
+				}
+				// The rooms' errands run here too — one runtime for the whole
+				// wire
+				tokio::spawn(errands.run());
+				let (handle, events) = conn::spawn(cfg.clone(), token.clone(), journal);
+				// The teardown's end of the core, so it can stop this loop and
+				// then wait for its last flush (R21)
+				if dialed.send(handle.clone()).is_err() {
+					return;
+				}
+				let syncer = sync::Syncer {
+					handle,
+					cache,
+					world,
+					cfg,
+					token,
+					courier,
+					data: data.clone(),
+					signed_out_since: None,
+					waiting: 0,
+					outbox,
+					retry_at: None,
+				};
+				syncer
+					.run(events, nudges, FileToken::new(paths::token(&data)))
+					.await;
+			});
+		}
+	});
+
+	// The handlers first, then the mount — so a failure (bad dir, fuse
+	// missing) is the only output, and no signal in between is a stranded
+	// mountpoint.
+	match listening.recv() {
+		Ok(Ok(())) => {},
+		Ok(Err(why)) => {
+			eprintln!("Couldn't get ready to unmount cleanly ({why}) — not mounting.");
+			return 1;
+		},
+		Err(_) => {
+			eprintln!("Couldn't start the half that talks to your node — not mounting.");
+			return 1;
+		},
+	}
 	let mut options = fuser::Config::default();
 	options.mount_options = vec![
 		fuser::MountOption::FSName("dacru".into()),
@@ -499,66 +526,35 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 		Ok(s) => s,
 		Err(err) => {
 			eprintln!("Couldn't mount {}: {err}", dir.display());
+			// Nothing was mounted and nothing dialed: an orderly end, so the
+			// wire thread's guard has nothing to announce on its way out.
+			torn_down.store(true, Ordering::SeqCst);
 			return 1;
 		},
 	};
-	let mut unmounter = session.unmount_callable();
+	// Both ends of the mount's own kill switch: the signals task waits for
+	// one, the wire thread's guard keeps the other for the day it stops
+	// without being asked to.
+	*unmounter.lock_ok() = Some(session.unmount_callable());
+	took_mount.send(session.unmount_callable()).ok();
 	// Adopt reads this: where the window is, while a mount is up
 	if let Ok(here) = dir.canonicalize() {
-		std::fs::write(data.join("mountpoint"), here.to_string_lossy().as_bytes()).ok();
+		std::fs::write(paths::mountpoint(data), here.to_string_lossy().as_bytes()).ok();
 	}
 
 	// A stale marker from a previous run says nothing about this one
-	std::fs::remove_file(data.join(sync::SIGNED_OUT)).ok();
+	std::fs::remove_file(paths::signed_out(data)).ok();
 
-	// The wire lives on its own thread: fuser owns this one until unmount
-	let sync_world = world.clone();
-	let data_owned = data.to_owned();
-	let mount_dir = dir.to_owned();
-	std::thread::spawn(move || {
-		let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
-		// A kill must not strand the kernel mount ("Transport endpoint is
-		// not connected") — unmount on SIGINT/SIGTERM, which ends `run()`.
-		rt.spawn(async move {
-			use tokio::signal::unix::{SignalKind, signal};
-			let mut int = signal(SignalKind::interrupt()).expect("a signal handler");
-			let mut term = signal(SignalKind::terminate()).expect("a signal handler");
-			let (signals, heard) = tokio::sync::mpsc::unbounded_channel();
-			tokio::spawn(async move {
-				loop {
-					tokio::select! {
-						_ = int.recv() => {},
-						_ = term.recv() => {},
-					}
-					if signals.send(()).is_err() {
-						break;
-					}
-				}
-			});
-			unmount_on_signals(heard, || unmounter.unmount(), &mount_dir).await;
-		});
-		// The rooms' errands run here too — one runtime for the whole wire
-		rt.spawn(errands.run());
-		rt.block_on(async move {
-			let (handle, events) = conn::spawn(cfg.clone(), token.clone(), journal);
-			let syncer = sync::Syncer {
-				handle,
-				cache,
-				world: sync_world,
-				cfg,
-				token,
-				courier,
-				data: data_owned.clone(),
-				signed_out_since: None,
-				waiting: 0,
-				outbox,
-				retry_at: None,
-			};
-			syncer
-				.run(events, nudges, FileToken::new(data_owned.join("token")))
-				.await;
-		});
-	});
+	// The mount is real: the wire may dial
+	say_go.send(()).ok();
+	let handle = match core.recv() {
+		Ok(handle) => handle,
+		Err(_) => {
+			// The guard on that thread has already said so and taken the
+			// mount down; there is nothing left here to serve.
+			return 1;
+		},
+	};
 
 	println!(
 		"Mounted at {} — .by-id/, hosts/, chunks/, kurji/ inside, plus your own \
@@ -569,14 +565,29 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 	// is the moment there really are files at the mountpoint. Nothing at
 	// all when nobody started us (`daemon::ready`).
 	daemon::ready();
-	match session.run() {
-		Ok(()) => {
-			// Grace names live until TTL *or unmount* — this is the unmount
-			world.lock().unwrap().clear_grace();
-			// …and the mount is no longer a wall the other verbs walk around
-			std::fs::remove_file(data.join("mountpoint")).ok();
-			0
-		},
+	let ran = session.run();
+
+	// ── the teardown ───────────────────────────────────────────────────
+	//
+	// In this order, and the order is the point (R21): the flag first, so
+	// the wire thread's guard knows this end is ours; then the core stops,
+	// which ends the syncer's loop; then we *wait* for that loop, because
+	// its last act is the cache flush that makes the next cold start
+	// honest; and only then is grace cleared — a syncer still running
+	// could otherwise write `grace.json` back out after the unmount and
+	// leave names behind that nothing will ever answer for.
+	torn_down.store(true, Ordering::SeqCst);
+	handle.shutdown();
+	if wire.join().is_err() {
+		eprintln!(
+			"The half that talks to your node ended badly — your last changes may still be waiting here."
+		);
+	}
+	world.lock_ok().clear_grace();
+	// …and the mount is no longer a wall the other verbs walk around
+	std::fs::remove_file(paths::mountpoint(data)).ok();
+	match ran {
+		Ok(()) => 0,
 		Err(err) => {
 			eprintln!("The mount at {} broke: {err}", dir.display());
 			1

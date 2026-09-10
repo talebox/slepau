@@ -319,7 +319,14 @@ must not do). The pipeline, all deterministic, zero AI:
    verified on land, idempotent by content, a kill — either side —
    answered by running again.
 5. **Journal the tree entries** under `hosts/<host>/…`, in batches.
-6. **Write the receipt.**
+6. **Write the receipt.** Since 2026-09-10 it is written whole (tmp + fsync +
+   rename) and **every path field is escaped** — `\\`, `\t`, `\n` — because the
+   receipt is tab-and-newline delimited and a filename holding either could
+   forge a line in the file `dacru adopt` and progra both parse. Anything
+   reading a receipt must unescape; `dacru`'s own reader is
+   `receipt::parse_unwindowed`. A takeout receipt can also carry `wall`, `skip`
+   and `secret` lines now, and a `garbled\t<n>` line when the previous
+   manifest had lines that would not read.
 
 Throughput honesty: hashing is disk-bound; a LAN moves 100MB/s–1GB/s.
 A 1TB first ingest is an overnight job, once per machine, resumable at

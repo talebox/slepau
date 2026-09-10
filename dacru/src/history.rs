@@ -17,20 +17,23 @@
 //! share the mount's journal — the same reason the true delete rides
 //! `DELETE /chunk/chunks`. Nothing here is dacru-special on the wire:
 //! `/chunk/history/<id>`, `/chunk/history/<id>/<n>` and `/chunk/trash` are
-//! the app's doors too.
+//! the app's doors too, and the reading of what they answer is the client
+//! core's (`conn::get_json` / `conn::post_empty`), not a third copy.
 
 use std::{ffi::CString, os::unix::ffi::OsStrExt, path::Path};
 
-use client::{
-	conn::{self, Config},
-	secret::TokenStore,
-};
+use client::conn::{self, Config};
 use serde::Deserialize;
 
-use crate::{clock, ingest::fmt_bytes, watch::ago};
+use crate::{clock, fmt, session};
 
 /// The badge the mount puts on every note — how a path names its id
 const XATTR_ID: &str = "user.talebox.id";
+
+/// The longest badge worth reading. A note's id is eleven bytes; this is
+/// only here so a hostile (or simply strange) filesystem can't make us
+/// allocate its idea of an xattr.
+const XATTR_CAP: usize = 1024;
 
 /// One step back, as the owner lists it
 #[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -51,6 +54,14 @@ impl Step {
 	fn name(&self) -> &str { self.title.as_deref().unwrap_or(&self.id) }
 }
 
+/// The note as the owner holds it right now — `GET /chunk/chunks/<id>`.
+/// Only the words, which is all a restore has to check.
+#[derive(Deserialize)]
+struct Held {
+	#[serde(default)]
+	value: String,
+}
+
 /// `dacru history [<path>]`
 pub fn run(data: &Path, what: Option<&Path>) -> i32 {
 	let Some(what) = what else {
@@ -63,13 +74,12 @@ pub fn run(data: &Path, what: Option<&Path>) -> i32 {
 			return 1;
 		},
 	};
-	let (cfg, token) = match session(data) {
-		Ok(v) => v,
-		Err(code) => return code,
-	};
-	let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
-	let steps: Vec<Step> =
-		match rt.block_on(get_json(&cfg, &format!("/chunk/history/{id}"), &token)) {
+	session::block_on(async move {
+		let (cfg, token) = match signed_in(data).await {
+			Ok(v) => v,
+			Err(code) => return code,
+		};
+		let steps: Vec<Step> = match ask(&cfg, &steps_at(&id), &token).await {
 			Ok(Some(v)) => v,
 			Ok(None) => {
 				println!(
@@ -78,47 +88,57 @@ pub fn run(data: &Path, what: Option<&Path>) -> i32 {
 				);
 				return 0;
 			},
-			Err(reason) => {
-				eprintln!("Couldn't ask your node: {reason}");
-				return 1;
-			},
+			Err(code) => return code,
 		};
-	for line in step_lines(&steps, clock::now_secs()) {
-		println!("{line}");
-	}
-	println!("`dacru undo <path>` steps back one; `dacru restore <path> --to <n>` picks.");
-	0
+		for line in step_lines(&steps, clock::now_secs()) {
+			println!("{line}");
+		}
+		println!(
+			"`dacru undo <path>` steps back one; `dacru restore <path> --to <n>` picks."
+		);
+		0
+	})
 }
 
 /// `dacru history` with no path: the trash
 fn trash(data: &Path) -> i32 {
-	let (cfg, token) = match session(data) {
-		Ok(v) => v,
-		Err(code) => return code,
-	};
-	let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
-	let rows: Vec<Step> = match rt.block_on(get_json(&cfg, "/chunk/trash", &token)) {
-		Ok(rows) => rows.unwrap_or_default(),
-		Err(reason) => {
-			eprintln!("Couldn't ask your node: {reason}");
-			return 1;
-		},
-	};
-	if rows.is_empty() {
-		println!("Nothing deleted lately.");
-		return 0;
-	}
-	for line in trash_lines(&rows, clock::now_secs()) {
-		println!("{line}");
-	}
-	println!("`dacru restore <id>` brings one back.");
-	0
+	session::block_on(async move {
+		let (cfg, token) = match signed_in(data).await {
+			Ok(v) => v,
+			Err(code) => return code,
+		};
+		let rows: Vec<Step> = match ask(&cfg, "/chunk/trash", &token).await {
+			Ok(rows) => rows.unwrap_or_default(),
+			Err(code) => return code,
+		};
+		if rows.is_empty() {
+			println!("Nothing deleted lately.");
+			return 0;
+		}
+		for line in trash_lines(&rows, clock::now_secs()) {
+			println!("{line}");
+		}
+		println!("`dacru restore <id>` brings one back.");
+		0
+	})
 }
 
 /// `dacru undo <path>` — back one step
 pub fn undo(data: &Path, what: &Path) -> i32 { restore(data, what, 0) }
 
 /// `dacru restore <path> --to <n>`
+///
+/// **The index is only true while nobody else writes** (R20). The door
+/// restores by position — step `n` counting back from now — and a write
+/// that lands between our reading of the list and our POST shifts every
+/// position by one, so the node puts back the version *next to* the one
+/// you picked and says nothing about it. Until it grows a door that pins
+/// a step by *when* (the chunk-side ask), the honest thing is to check
+/// afterwards: read the words that step held before the POST, and read
+/// what the note holds after it. Same words, and you got what you picked;
+/// different, and somebody wrote while we were looking — which is worth
+/// saying out loud, with the list as it stands now, rather than reporting
+/// a restore that didn't happen.
 pub fn restore(data: &Path, what: &Path, to: usize) -> i32 {
 	let id = match id_of(what) {
 		Ok(id) => id,
@@ -127,50 +147,71 @@ pub fn restore(data: &Path, what: &Path, to: usize) -> i32 {
 			return 1;
 		},
 	};
-	let (cfg, token) = match session(data) {
-		Ok(v) => v,
-		Err(code) => return code,
-	};
-	let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
-	// Look before leaping, so the receipt can say what came back
-	let step = match rt.block_on(get_json::<Vec<Step>>(
-		&cfg,
-		&format!("/chunk/history/{id}"),
-		&token,
-	)) {
-		Ok(Some(steps)) => steps.into_iter().find(|s| s.n == to),
-		Ok(None) => None,
-		Err(reason) => {
-			eprintln!("Couldn't ask your node: {reason}");
+	session::block_on(async move {
+		let (cfg, token) = match signed_in(data).await {
+			Ok(v) => v,
+			Err(code) => return code,
+		};
+		// Look before leaping, so the line at the end can say what came back
+		let steps: Vec<Step> = match ask(&cfg, &steps_at(&id), &token).await {
+			Ok(v) => v.unwrap_or_default(),
+			Err(code) => return code,
+		};
+		let Some(step) = steps.iter().find(|s| s.n == to).cloned() else {
+			println!(
+				"No step {to} on {} — `dacru history {}` shows what there is.",
+				what.display(),
+				what.display()
+			);
 			return 1;
-		},
-	};
-	let Some(step) = step else {
-		println!(
-			"No step {to} on {} — `dacru history {}` shows what there is.",
-			what.display(),
-			what.display()
-		);
-		return 1;
-	};
-	match rt.block_on(post(&cfg, &format!("/chunk/history/{id}/{to}"), &token)) {
-		Ok(()) => {
-			let when = ago(clock::now_secs().saturating_sub(step.at));
-			if xattr_id(what).is_some() {
-				println!("{} is what it was {when}.", step.name());
-			} else {
-				println!(
-					"{} is back. It'll show in the mount in a moment.",
-					step.name()
-				);
-			}
-			0
-		},
-		Err(reason) => {
+		};
+		// The words that step holds, before anything moves
+		let picked: Option<String> = match ask(&cfg, &step_at(&id, to), &token).await {
+			Ok(v) => v,
+			Err(code) => return code,
+		};
+
+		if let Err(reason) = conn::post_empty(&cfg, &step_at(&id, to), Some(&token)).await {
 			eprintln!("Couldn't restore {}: {reason}", step.name());
-			1
-		},
-	}
+			return 1;
+		}
+
+		// …and the words it holds now. Anything but a match means the
+		// position moved under us.
+		let landed: Option<Held> =
+			match ask(&cfg, &format!("/chunk/chunks/{id}"), &token).await {
+				Ok(v) => v,
+				Err(code) => return code,
+			};
+		let same = match (&picked, &landed) {
+			(Some(picked), Some(landed)) => *picked == landed.value,
+			_ => false,
+		};
+		if !same {
+			eprintln!(
+				"Someone wrote while we were looking, so that put back a different version."
+			);
+			if let Ok(Some(now)) = ask::<Vec<Step>>(&cfg, &steps_at(&id), &token).await {
+				eprintln!("Here's where {} stands now:", step.name());
+				for line in step_lines(&now, clock::now_secs()) {
+					eprintln!("{line}");
+				}
+			}
+			eprintln!("`dacru undo {}` takes it back one.", what.display());
+			return 1;
+		}
+
+		let when = fmt::ago(clock::now_secs().saturating_sub(step.at));
+		if xattr_id(what).is_some() {
+			println!("{} is what it was {when}.", step.name());
+		} else {
+			println!(
+				"{} is back. It'll show in the mount in a moment.",
+				step.name()
+			);
+		}
+		0
+	})
 }
 
 /// What `<path>` names: a note in the mount (by its badge), or an id
@@ -206,21 +247,26 @@ pub(crate) fn looks_like_id(s: &str) -> bool {
 		})
 }
 
-/// The mount's `user.talebox.id` on a path, when it's in a mount
+/// The mount's `user.talebox.id` on a path, when it's in a mount.
+///
+/// A note's id is eleven bytes, so one small buffer answers every badge
+/// there really is — but a buffer that's too small comes back as an
+/// error, and reading that error as "no badge" is how a longer one used
+/// to make `history <path>` say the file wasn't a note at all. So a value
+/// that doesn't fit is asked about rather than given up on.
 fn xattr_id(path: &Path) -> Option<String> {
 	let path = CString::new(path.as_os_str().as_bytes()).ok()?;
 	let name = CString::new(XATTR_ID).ok()?;
-	let mut buf = [0u8; 64];
-	// SAFETY: both strings are NUL-terminated and outlive the call; the
-	// buffer's length is what we pass, so the kernel writes within it.
-	let n = unsafe {
-		libc::getxattr(
-			path.as_ptr(),
-			name.as_ptr(),
-			buf.as_mut_ptr().cast(),
-			buf.len(),
-		)
-	};
+	let mut buf = vec![0u8; 64];
+	let mut n = read_xattr(&path, &name, &mut buf);
+	if n < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ERANGE) {
+		let want = read_xattr(&path, &name, &mut []);
+		if want <= 0 || want as usize > XATTR_CAP {
+			return None;
+		}
+		buf = vec![0u8; want as usize];
+		n = read_xattr(&path, &name, &mut buf);
+	}
 	if n <= 0 {
 		return None;
 	}
@@ -228,6 +274,21 @@ fn xattr_id(path: &Path) -> Option<String> {
 		.ok()
 		.map(|v| v.trim().to_owned())
 		.filter(|v| !v.is_empty())
+}
+
+/// One `getxattr` — or, with an empty buffer, how long the value is.
+fn read_xattr(path: &CString, name: &CString, buf: &mut [u8]) -> isize {
+	// SAFETY: both strings are NUL-terminated and outlive the call, and the
+	// length passed is the buffer's own, so the kernel writes within it. An
+	// empty buffer passes a length of zero, which only asks the size.
+	unsafe {
+		libc::getxattr(
+			path.as_ptr(),
+			name.as_ptr(),
+			buf.as_mut_ptr().cast(),
+			buf.len(),
+		)
+	}
 }
 
 /// A note's steps, one line each — newest first, as the owner lists them
@@ -238,9 +299,9 @@ pub(crate) fn step_lines(steps: &[Step], now: u64) -> Vec<String> {
 			format!(
 				"{:>3}  {:<10} {:<12} {}",
 				s.n,
-				ago(now.saturating_sub(s.at)),
+				fmt::ago(now.saturating_sub(s.at)),
 				s.by,
-				fmt_bytes(s.bytes)
+				fmt::bytes(s.bytes)
 			)
 		})
 		.collect()
@@ -254,8 +315,8 @@ pub(crate) fn trash_lines(rows: &[Step], now: u64) -> Vec<String> {
 			format!(
 				"{}  {:<10} {}  {}",
 				s.id,
-				ago(now.saturating_sub(s.at)),
-				fmt_bytes(s.bytes),
+				fmt::ago(now.saturating_sub(s.at)),
+				fmt::bytes(s.bytes),
 				s.name()
 			)
 		})
@@ -264,62 +325,45 @@ pub(crate) fn trash_lines(rows: &[Step], now: u64) -> Vec<String> {
 
 // ── the wire ───────────────────────────────────────────────────────────
 
-fn config(node: String) -> Config {
-	Config {
-		node,
-		stream: "/chunk/stream".into(),
-		brotli: true,
-		primary: false,
-		pocket: None,
-	}
-}
+fn steps_at(id: &str) -> String { format!("/chunk/history/{id}") }
 
-/// The saved token and node, or the one-line reason there isn't one
-fn session(data: &Path) -> Result<(Config, String), i32> {
-	let Some(token) = client::secret::FileToken::new(data.join("token")).get() else {
-		eprintln!("Sign in first: `dacru login <user> --node <url>`.");
+fn step_at(id: &str, n: usize) -> String { format!("/chunk/history/{id}/{n}") }
+
+/// The saved session and the door it belongs to, or the exit code after
+/// the one line that says why there isn't one.
+///
+/// The token is renewed here when it's near its end, so a verb typed
+/// after a long lunch doesn't fail on a session that ran out while
+/// nothing was watching it.
+async fn signed_in(data: &Path) -> Result<(Config, String), i32> {
+	if let Err(line) = session::require_token(data) {
+		eprintln!("{line}");
 		return Err(1);
-	};
-	Ok((config(crate::node_url(data, None)), token))
-}
-
-fn reason_of(status: u16, body: &str) -> String {
-	let body = body.trim();
-	if body.is_empty() {
-		format!("the node answered {status}")
-	} else {
-		format!("{status}: {body}")
+	}
+	let cfg = session::config(data, None);
+	match conn::keep_fresh(&cfg, data).await {
+		Some(token) => Ok((cfg, token)),
+		None => {
+			eprintln!("{}", fmt::sign_in_line());
+			Err(1)
+		},
 	}
 }
 
-/// One GET: 2xx parses as `T`, a not-found (the node's own, or an id it
-/// has no window on) is `None`, everything else is the node's reason.
-async fn get_json<T: for<'de> Deserialize<'de>>(
+/// One GET, with the node's own reason said out loud and turned into the
+/// exit code the verb answers with. `None` is the node's honest "not
+/// here" — a note with no window on it, an id it doesn't know.
+async fn ask<T: for<'de> Deserialize<'de>>(
 	cfg: &Config,
 	endpoint: &str,
 	token: &str,
-) -> Result<Option<T>, String> {
-	let (status, body) = conn::get_raw(cfg, endpoint, Some(token)).await?;
-	let text = String::from_utf8_lossy(&body);
-	if status == 404 || (status == 403 && text.contains("NotFound")) {
-		return Ok(None);
-	}
-	if !(200..300).contains(&status) {
-		return Err(reason_of(status, &text));
-	}
-	serde_json::from_str(&text)
-		.map(Some)
-		.map_err(|_| "the node's answer didn't make sense".into())
-}
-
-/// One empty POST: 2xx is done, everything else is the node's reason.
-async fn post(cfg: &Config, endpoint: &str, token: &str) -> Result<(), String> {
-	let (status, body) =
-		conn::post_raw(cfg, endpoint, Some(token), "application/json", b"").await?;
-	if (200..300).contains(&status) {
-		return Ok(());
-	}
-	Err(reason_of(status, &body))
+) -> Result<Option<T>, i32> {
+	conn::get_json(cfg, endpoint, Some(token))
+		.await
+		.map_err(|reason| {
+			eprintln!("Couldn't ask your node: {reason}");
+			1
+		})
 }
 
 #[cfg(test)]
@@ -386,5 +430,28 @@ mod tests {
 		// No title: the id stands in
 		let lines = trash_lines(&[step(0, now, "john", 3, None)], now);
 		assert!(lines[0].ends_with("konud_gabov"), "{}", lines[0]);
+	}
+
+	/// The three doors this module knocks on, spelled once each. A verb
+	/// that reaches for `/chunk/history/<id>/<n>` when it means the list is
+	/// the sort of thing R20's re-verification would then blame on a
+	/// concurrent writer.
+	#[test]
+	fn the_doors_are_the_apps_own() {
+		assert_eq!(steps_at("konud_gabov"), "/chunk/history/konud_gabov");
+		assert_eq!(step_at("konud_gabov", 0), "/chunk/history/konud_gabov/0");
+		assert_eq!(step_at("konud_gabov", 12), "/chunk/history/konud_gabov/12");
+	}
+
+	/// A badge nobody put there is no badge — and a path that isn't in a
+	/// mount at all answers the same way, rather than an error nobody can
+	/// act on.
+	#[test]
+	fn a_path_with_no_badge_has_no_id() {
+		let dir = common::test_env::TmpDir::new("dacru_history", "xattr");
+		let file = dir.join("plain.md");
+		std::fs::write(&file, b"# Plain\n").expect("a file");
+		assert_eq!(xattr_id(&file), None);
+		assert_eq!(xattr_id(&dir.join("nothing-here.md")), None);
 	}
 }

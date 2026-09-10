@@ -1510,6 +1510,99 @@ fn typing_on_a_note_a_camper_also_edited_never_touches_their_entry() {
 	);
 }
 
+// ── the read-only door (P12) ───────────────────────────────────────
+
+/// **A question may not be a write.** `pending_in` answers exactly what
+/// the journal itself would — the same ops, the same resources, its own
+/// queue and nobody else's — and leaves the walls as it found them: no
+/// directory made, no log compacted, no file held open.
+///
+/// This is the pin that lets a polled reader (`dacru status --json`, four
+/// journals per poll) stop carrying a hand-rolled copy of the record
+/// format around.
+#[test]
+fn the_read_only_count_is_the_journals_own() {
+	let dir = tmp_dir("pending_in");
+	let at = dir.join("j");
+	let mut j = Journal::open(&at).unwrap();
+	let a = j.push("chunks/babab/value", "# one\n", None).unwrap();
+	let b = j.push("chunks/dabab/value", "# two\n", None).unwrap();
+	j.push("chunks/fabab/value", "# three\n", None).unwrap();
+	// One answered for good, one acked under a sequence and waiting to be
+	// sealed — neither is waiting for the owner any more
+	j.ack(&a, Outcome::Applied, None).unwrap();
+	j.ack(&b, Outcome::Applied, Some(7)).unwrap();
+	// …and a write this device is only carrying for somebody else, which is
+	// never our promise
+	j.accept("john", &carried("gabab", 100)).unwrap();
+	let pending = j.pending_count();
+	let resources = j.pending_resources();
+	drop(j);
+
+	let shallow = pending_in(&at).unwrap();
+	assert_eq!(shallow.len(), pending, "{shallow:?} vs {pending} pending");
+	let named: Vec<&str> = shallow.iter().map(|e| e.resource.as_str()).collect();
+	assert_eq!(named, resources, "and it names the same one");
+	assert_eq!(shallow[0].value, "# three\n", "with its value on it");
+
+	// A directory that was never made is nothing waiting, not an error —
+	// and asking doesn't make one
+	let never = dir.join("never");
+	assert!(pending_in(&never).unwrap().is_empty());
+	assert!(!never.exists(), "a reader creates nothing");
+}
+
+/// The other half: reading a journal whose records have gone mostly dead
+/// — exactly the state `Journal::open` would compact — leaves the file
+/// byte for byte as it was. A poll runs against a mount that holds this
+/// file open and appends to it.
+#[test]
+fn a_read_only_count_never_rewrites_what_it_reads() {
+	let dir = tmp_dir("pending_in_read_only");
+	let at = dir.join("j");
+	let mut j = Journal::open(&at).unwrap();
+	let ops: Vec<String> = (0..12)
+		.map(|i| {
+			j.push(&format!("chunks/note{i}/value"), "# hi\n", None)
+				.unwrap()
+		})
+		.collect();
+	drop(j);
+	// Eleven answers, appended the way the writer appends them, to a log
+	// nobody was holding: the file is now mostly dead records and nobody
+	// has had the chance to tidy it. That is the state a mount's own file
+	// is in between compactions, and the state a poll must not "help" with.
+	{
+		let mut file = fs::OpenOptions::new()
+			.append(true)
+			.open(at.join(MINE))
+			.unwrap();
+		for op in &ops[..11] {
+			let line = serde_json::to_string(&Record::Ack {
+				op: op.clone(),
+				outcome: Outcome::Applied,
+			})
+			.unwrap();
+			writeln!(file, "{line}").unwrap();
+		}
+	}
+	let before = std::fs::read(at.join(MINE)).unwrap();
+
+	assert_eq!(pending_in(&at).unwrap().len(), 1);
+	assert_eq!(
+		std::fs::read(at.join(MINE)).unwrap(),
+		before,
+		"dead records and all: the writer owns this file, not the reader"
+	);
+	// …while the writer's own door is welcome to tidy it
+	let j = Journal::open(&at).unwrap();
+	assert_eq!(j.pending_count(), 1);
+	assert!(
+		std::fs::read(at.join(MINE)).unwrap().len() < before.len(),
+		"which is what makes the reader's restraint worth pinning"
+	);
+}
+
 // ── the quota: one knob, a ladder of types ─────────────────────────
 
 fn carried(op: &str, queued_at: u64) -> Entry {
@@ -1531,7 +1624,18 @@ fn quota_pressure_refuses_own_writes_visibly_and_never_trims_them() {
 	j.push("chunks/b/value", "2", None).unwrap();
 	let refused = j.push("chunks/c/value", "3", None);
 	assert!(refused.is_err(), "backpressure, not a silent queue");
-	assert!(refused.unwrap_err().to_string().contains("full"));
+	let refused = refused.unwrap_err();
+	assert!(refused.to_string().contains("full"));
+	// …and it says so in a *type*, not only in a sentence. A caller can't
+	// read prose: dacru's mount has to turn this into an errno, and while
+	// the refusal came back as a plain `Other` the only way to catch it was
+	// to call every `Other` from anywhere "the disk is full" — so a broken
+	// read somewhere else was reported to the kernel as `ENOSPC` too.
+	assert_eq!(
+		refused.kind(),
+		io::ErrorKind::StorageFull,
+		"a full queue is no room, and nothing else is"
+	);
 	// Nothing already queued moved: promise 2's floor.
 	assert_eq!(j.pending_count(), 2);
 	// The write a full queue can always afford: editing what is in it.
@@ -1562,7 +1666,8 @@ fn carried_entries_evict_first_and_own_never_do() {
 	assert!(j.carries("anna", "chunks/dabab/value"));
 	// A further carried entry is refused, not churned in: evicting one
 	// camper's write for another's is motion, not room.
-	assert!(j.accept("anna", &carried("fabab", 300)).is_err());
+	let refused = j.accept("anna", &carried("fabab", 300)).unwrap_err();
+	assert_eq!(refused.kind(), io::ErrorKind::StorageFull, "the same no");
 	assert_eq!((j.pending_count(), j.carried_count()), (1, 1));
 }
 

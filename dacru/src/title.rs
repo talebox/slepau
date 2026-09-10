@@ -203,24 +203,92 @@ mod tests {
 		assert_eq!(seed_value("", None), "");
 	}
 
+	/// The vectors that name a class of their own: each one is a rule the
+	/// two implementations have to agree about, not just a string that
+	/// happens to work.
+	const VOCABULARY: &[&str] = &[
+		"Groceries",
+		"E-mail drafts",
+		"2024-08 log",
+		"Café résumé",
+		"日記",
+		"  Trip  Notes ",
+		"A - B",
+		"",
+		"---",
+		// The same text, composed and decomposed: NFC is the whole reason
+		// this pair has to land on one answer
+		"Cafe\u{301} re\u{301}sume\u{301}",
+		"\u{FB01}sh",            // a ligature NFC leaves alone (NFKC wouldn't)
+		"a\u{308}\u{323}",       // two combining marks, canonical-ordered
+		"\u{1E0A}\u{323}",       // a composed char that still takes a mark
+		"E\u{301}",              // a mark on an uppercase letter, then lowered
+		"\u{130}",               // İ — one char, two after lowercasing
+		"straße",                // ß stays one char lowercased
+		"ǅungla",                // a titlecase char
+		"ΣΣΣ",                   // final-sigma country
+		"👩‍👩‍👧",                    // emoji joined by ZWJ
+		"🇦🇷",                    // regional indicators
+		"a\u{200B}b",            // a zero-width space: not alphanumeric
+		"\t Trip \n Notes \r\n", // whitespace runs that aren't spaces
+		"___",
+		"_ - _",
+		"-a-",
+		"a__b",
+		"Ⅷ",   // a numeric letter
+		"١٢٣", // Arabic-Indic digits
+		"\u{0}NUL\u{0}",
+		"emoji 🎉 in the middle",
+		"a\u{301}",
+		"\u{301}", // a bare combining mark
+	];
+
+	/// D12: `standardize` is a twin of `common::utils::standardize` on
+	/// purpose — the filename *is* the ref, and two vocabularies would be a
+	/// bug you only notice when a name stops resolving. The pin used to be
+	/// nine strings; it is now the classes that can actually pull the two
+	/// apart (composition, case folding that changes length, combining
+	/// marks, CJK, emoji and ZWJ, whitespace runs, separators, the empty
+	/// string) plus a few thousand seeded shuffles of them.
 	#[test]
 	fn standardize_matches_the_servers_vocabulary() {
-		for v in [
-			"Groceries",
-			"E-mail drafts",
-			"2024-08 log",
-			"Café résumé",
-			"日記",
-			"  Trip  Notes ",
-			"A - B",
-			"",
-			"---",
-		] {
+		let mut checked = 0;
+		let mut check = |v: &str| {
 			assert_eq!(
 				standardize(v),
 				common::utils::standardize(v),
 				"the twins drifted on {v:?}"
 			);
+			checked += 1;
+		};
+		for v in VOCABULARY {
+			check(v);
 		}
+		// Every pair of them, so a mark meets a letter it never met
+		for a in VOCABULARY {
+			for b in VOCABULARY {
+				check(&format!("{a}{b}"));
+			}
+		}
+		// …and longer strings drawn from the same classes, seeded so a
+		// failure reproduces exactly
+		let mut seed: u64 = 0xd12_5eed_1234_5678;
+		let mut next = || {
+			seed ^= seed << 13;
+			seed ^= seed >> 7;
+			seed ^= seed << 17;
+			seed
+		};
+		for _ in 0..2000 {
+			let parts = 1 + next() % 6;
+			let mut v = String::new();
+			for _ in 0..parts {
+				v.push_str(VOCABULARY[(next() % VOCABULARY.len() as u64) as usize]);
+			}
+			check(&v);
+		}
+		// One very long one: the caps and the allocations agree too
+		check(&"Trip notes ✨ ".repeat(500));
+		assert!(checked > 3000, "only {checked} vectors");
 	}
 }

@@ -1,0 +1,234 @@
+//! The model-output cache — `judgments` and the moods around it.
+//!
+//! Same input, same judgment, zero tokens, on any machine: every row here
+//! is keyed by the hash of what the model was shown, so a re-sweep, a
+//! second box or a dropped savefile rebuild the same answers for free.
+//! The look and the listen are reads *out* of this table, which is why
+//! they live here and not with the facts they end up on.
+
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+use smuni::judgment::{self, Judgment};
+
+use super::{B3, DB, DirInfo, Facts};
+use crate::{
+	hear::{self, Listened},
+	judge::Verdict,
+	look::{self, Look, Looked},
+	tier2,
+};
+
+/// The card fields every judged reply carries, whichever tier wrote it:
+/// the verdict an old directory judgment named, how sure the model was,
+/// and the one sentence a person reads. The row itself is
+/// [`smuni::judgment::Judgment`] — the cache's discipline is smuni's, the
+/// contract's vocabulary is lanli's.
+pub trait Card {
+	/// The verdict, when this row is a judgment at all (a look or a
+	/// refusal has no verdict). A row from before verdicts existed carries
+	/// a label and nothing else: a filing.
+	fn verdict(&self) -> Option<Verdict>;
+	/// How sure the model said it was, 0 to 1.
+	fn confidence(&self) -> Option<f64>;
+	/// The one sentence a person reads, when the model gave one.
+	fn reason(&self) -> Option<&str>;
+}
+
+impl Card for Judgment {
+	fn verdict(&self) -> Option<Verdict> {
+		if self.refused().is_some() {
+			return None;
+		}
+		match self.output.get("verdict").and_then(Value::as_str) {
+			Some(v) => Verdict::parse(v),
+			None if self.output.get("label").is_some() => Some(Verdict::File),
+			None => None,
+		}
+	}
+
+	fn confidence(&self) -> Option<f64> {
+		self.output.get("confidence").and_then(Value::as_f64)
+	}
+
+	fn reason(&self) -> Option<&str> {
+		self
+			.output
+			.get("reason")
+			.and_then(Value::as_str)
+			.filter(|r| !r.is_empty())
+	}
+}
+
+impl DB {
+	// ── the judgment cache ──────────────────────────────────────
+
+	pub fn judgments_len(&self) -> usize { self.judgments.len() }
+
+	pub fn judgment(&self, key: &str) -> Option<&Judgment> { self.judgments.get(key) }
+
+	/// The cache under the current key — else the answer still standing
+	/// under an older version's (`older`, newest first), flagged `true`.
+	/// A refusal never stands: it was no answer
+	/// ([`smuni::judgment::standing`] holds the rule; this dataset is the
+	/// store it reads).
+	pub fn judgment_standing(
+		&self,
+		key: &str,
+		older: &[String],
+	) -> Option<(&Judgment, bool)> {
+		judgment::standing(key, older, |k| self.judgments.get(k))
+	}
+
+	/// Tier 2's answer for one walked dir, current or standing.
+	pub fn tier2_judgment(&self, path: &str, dir: &DirInfo) -> Option<(&Judgment, bool)> {
+		let listing = tier2::canonical_listing(path, dir);
+		self.judgment_standing(
+			&tier2::input_hash(&listing),
+			&tier2::standing_hashes(&listing),
+		)
+	}
+
+	/// Caches one judgment (or refusal) under its input hash.
+	pub fn remember(&mut self, key: B3, judgment: Judgment) {
+		self.judgments.insert(key, judgment);
+	}
+
+	/// How many answers are borrowed from an older prompt version right
+	/// now — the groups standing on the old directory prompt, the look's
+	/// pictures.
+	pub fn standing_count(&self) -> u64 {
+		let groups = self
+			.groups
+			.values()
+			.filter(|g| self.group_judgment(g).is_some_and(|(_, s)| s))
+			.count();
+		let looks = self
+			.facts
+			.iter()
+			.filter(|(b3, f)| look::looks_at(&f.kind) && self.look_standing(b3))
+			.count();
+		(groups + looks) as u64
+	}
+
+	// ── the look ───────────────────────────────────────────────────
+
+	/// The cached look for one content, when the model has seen it — under
+	/// the current prompt, else the one still standing from an older one,
+	/// else — pictures only — borrowed from its near-dup cluster's own
+	/// representative: twelve near-identical shots cost one look, never
+	/// twelve (`smuni::clusters`, seam 8). Borrowing never touches the
+	/// cache itself, so a fresh look on any single member, or the
+	/// representative changing hands on a re-cluster, starts clean.
+	pub fn look_of(&self, kind: &str, b3: &str) -> Option<Look> {
+		if kind == "audio" {
+			// The sound read has one version and no standing older one
+			return self.judgment(&look::key_of(kind, b3))?.look();
+		}
+		if let Some((j, _)) =
+			self.judgment_standing(&look::input_hash(b3), &look::standing_hashes(b3))
+			&& let Some(look) = j.look()
+		{
+			return Some(look);
+		}
+		if kind != "image" {
+			return None;
+		}
+		let (_, members) = self.dup_of(b3)?;
+		let rep = members.iter().next()?;
+		if rep == b3 {
+			return None;
+		}
+		self
+			.judgment_standing(&look::input_hash(rep), &look::standing_hashes(rep))?
+			.0
+			.look()
+	}
+
+	/// Is this picture's caption borrowed from an older look?
+	pub(super) fn look_standing(&self, b3: &str) -> bool {
+		self
+			.judgment_standing(&look::input_hash(b3), &look::standing_hashes(b3))
+			.is_some_and(|(j, standing)| standing && j.look().is_some())
+	}
+
+	/// Does a fresh look never pay for `b3`? True for a near-dup cluster's
+	/// non-representative member once the representative already answers —
+	/// [`Self::look_of`] already stands in for it forever, so a candidate
+	/// queue asking for one anyway would spend the budget this rung exists
+	/// to save.
+	pub(super) fn borrows_a_look(&self, b3: &str) -> bool {
+		let Some((_, members)) = self.dup_of(b3) else {
+			return false;
+		};
+		let Some(rep) = members.iter().next() else {
+			return false;
+		};
+		rep != b3
+			&& self
+				.judgment_standing(&look::input_hash(rep), &look::standing_hashes(rep))
+				.is_some_and(|(j, _)| j.look().is_some())
+	}
+
+	/// The words a transcriber heard in this content, from the cache.
+	pub fn heard_of(&self, b3: &str) -> Option<String> {
+		self
+			.judgments
+			.get(&hear::input_hash(b3))
+			.and_then(|j| j.heard())
+			.map(|h| h.text)
+	}
+
+	/// Fills a derivation's look and listen fields from the cache —
+	/// called on every sweep before the diff, so a re-sweep rebuilds
+	/// captions from the cache and an unchanged corpus stays unchanged.
+	pub fn fill_looks(&self, facts: &mut BTreeMap<B3, Facts>) {
+		for (b3, f) in facts.iter_mut() {
+			if look::refills(&f.kind) {
+				f.set_look(self.look_of(&f.kind, b3).as_ref());
+			}
+			if hear::hears(&f.kind) {
+				f.heard = self.heard_of(b3).unwrap_or_default();
+			}
+		}
+	}
+
+	/// Re-fills every image's look fields from the cache — the pass calls
+	/// it after new looks land, so captions show without waiting for the
+	/// next sweep. Answers whether any row changed.
+	pub fn adopt_looks(&mut self) -> bool {
+		let mut changed = false;
+		let looks: Vec<(B3, Option<Look>)> = self
+			.facts
+			.iter()
+			.filter(|(_, f)| look::refills(&f.kind))
+			.map(|(b3, f)| (b3.clone(), self.look_of(&f.kind, b3)))
+			.collect();
+		for (b3, look) in looks {
+			let Some(f) = self.facts.get_mut(&b3) else {
+				continue;
+			};
+			let mut next = f.clone();
+			next.set_look(look.as_ref());
+			if next != *f {
+				*f = next;
+				changed = true;
+			}
+		}
+		let heards: Vec<(B3, String)> = self
+			.facts
+			.iter()
+			.filter(|(_, f)| hear::hears(&f.kind))
+			.map(|(b3, _)| (b3.clone(), self.heard_of(b3).unwrap_or_default()))
+			.collect();
+		for (b3, heard) in heards {
+			if let Some(f) = self.facts.get_mut(&b3) {
+				if f.heard != heard {
+					f.heard = heard;
+					changed = true;
+				}
+			}
+		}
+		changed
+	}
+}

@@ -1,0 +1,397 @@
+use smuni::rules::DateSource;
+
+use super::*;
+
+fn row(kind: &str, date: u64, name: &str, media: &str, owner: &str) -> Facts {
+	Facts {
+		kind: kind.into(),
+		date,
+		// A dated row carries a real source — an mtime dates nothing,
+		// so a Default (Mtime) row would file under no by-date at all
+		source: DateSource::Name,
+		name: name.into(),
+		media: media.into(),
+		size: 10,
+		mtime: date * 1_000_000_000,
+		owners: [owner.to_string()].into(),
+		..Default::default()
+	}
+}
+
+const JULY4: u64 = 1_562_198_400; // 2019-07-04
+const JUNE13: u64 = 1_623_542_400; // 2021-06-13
+
+fn seeded() -> DB {
+	let mut db = DB::default();
+	let mut new = BTreeMap::new();
+	new.insert(
+		"aa".repeat(32),
+		row("image", JULY4, "lake.jpg", "id_a", "anna"),
+	);
+	new.insert(
+		"bb".repeat(32),
+		row("image", JULY4, "lake.jpg", "id_b", "anna"),
+	);
+	new.insert(
+		"cc".repeat(32),
+		row("text", JUNE13, "notes.txt", "id_c", "anna"),
+	);
+	new.insert(
+		"dd".repeat(32),
+		row("image", JUNE13, "cat.png", "id_d", "bob"),
+	);
+	db.replace_facts(new);
+	db
+}
+
+#[test]
+fn same_hash_in_twice_is_one_judgment() {
+	let mut db = DB::default();
+	let mut new = BTreeMap::new();
+	// The same content judged from two machines' sweeps is one row
+	new.insert(
+		"aa".repeat(32),
+		row("image", JULY4, "lake.jpg", "id_a", "anna"),
+	);
+	assert_eq!(db.replace_facts(new.clone()), 1);
+	assert_eq!(db.replace_facts(new.clone()), 0, "unchanged writes nothing");
+	assert_eq!(db.facts_len(), 1);
+	// A healed name is one changed row, not a second judgment
+	new.get_mut(&"aa".repeat(32)).unwrap().name = "lake (1).jpg".into();
+	assert_eq!(db.replace_facts(new), 1);
+	assert_eq!(db.facts_len(), 1);
+}
+
+#[test]
+fn facets_serve_the_docs_shapes_scoped_to_the_asker() {
+	let db = seeded();
+	// The root: every facet, counted for the asker
+	assert_eq!(
+		db.facets("anna"),
+		serde_json::json!([
+			{ "facet": "date", "count": 3 },
+			{ "facet": "kind", "count": 3 },
+		])
+	);
+	// Years, then months, then leaves
+	let years = db.facet("anna", "date").unwrap();
+	assert_eq!(
+		years["dirs"],
+		serde_json::json!([
+			{ "name": "2019", "count": 2 },
+			{ "name": "2021", "count": 1 },
+		])
+	);
+	let months = db.facet("anna", "date/2019").unwrap();
+	assert_eq!(
+		months["dirs"],
+		serde_json::json!([{ "name": "07", "count": 2 }])
+	);
+	// Kind mirrors the same shape
+	let kinds = db.facet("anna", "kind").unwrap();
+	assert_eq!(
+		kinds["dirs"],
+		serde_json::json!([
+			{ "name": "image", "count": 2 },
+			{ "name": "text", "count": 1 },
+		])
+	);
+	// Scoping is per-asker: bob sees his cat and nothing of anna's
+	let bob = db.facet("bob", "date").unwrap();
+	assert_eq!(
+		bob["dirs"],
+		serde_json::json!([{ "name": "2021", "count": 1 }])
+	);
+	let empty = db.facet("nadie", "date").unwrap();
+	assert_eq!(empty["dirs"], serde_json::json!([]));
+	// Nonsense is a refusal, not an empty answer
+	assert!(db.facet("anna", "topic").is_err());
+	assert!(db.facet("anna", "date/1999/01").is_err());
+}
+
+#[test]
+fn leaves_are_contents_and_clashes_wear_the_quint_suffix() {
+	let db = seeded();
+	let july = db.facet("anna", "date/2019/07").unwrap();
+	let names: Vec<&str> = july["files"]
+		.as_array()
+		.unwrap()
+		.iter()
+		.map(|f| f["name"].as_str().unwrap())
+		.collect();
+	// Two different contents named lake.jpg: the hash-smallest keeps
+	// the clean name, the other wears its quint before the extension
+	assert_eq!(names.len(), 2);
+	assert_eq!(names[0], "lake.jpg");
+	let suffixed = quint_suffixed("lake.jpg", &"bb".repeat(32));
+	assert_eq!(names[1], suffixed);
+	assert!(suffixed.starts_with("lake_") && suffixed.ends_with(".jpg"));
+	// Leaves carry the route to the bytes: b3 + media id
+	let leaf = &july["files"][0];
+	assert_eq!(leaf["b3"], serde_json::json!("aa".repeat(32)));
+	assert_eq!(leaf["media"], "id_a");
+}
+
+#[test]
+fn regeneration_is_idempotent_savefile_or_not() {
+	let db = seeded();
+	// Through the savefile: identical facets
+	let json = serde_json::to_string(&db).unwrap();
+	let loaded: DB = serde_json::from_str(&json).unwrap();
+	for path in ["date", "date/2019/07", "kind", "kind/image"] {
+		assert_eq!(
+			db.facet("anna", path).unwrap(),
+			loaded.facet("anna", path).unwrap(),
+			"{path}"
+		);
+	}
+	// Dropping the savefile is a re-sweep: the same derivation into an
+	// empty DB answers the same views (regenerability, L0's gate)
+	let mut fresh = DB::default();
+	let mut new = BTreeMap::new();
+	new.insert(
+		"aa".repeat(32),
+		row("image", JULY4, "lake.jpg", "id_a", "anna"),
+	);
+	new.insert(
+		"bb".repeat(32),
+		row("image", JULY4, "lake.jpg", "id_b", "anna"),
+	);
+	new.insert(
+		"cc".repeat(32),
+		row("text", JUNE13, "notes.txt", "id_c", "anna"),
+	);
+	new.insert(
+		"dd".repeat(32),
+		row("image", JUNE13, "cat.png", "id_d", "bob"),
+	);
+	fresh.replace_facts(new);
+	assert_eq!(
+		db.facet("anna", "date/2019/07").unwrap(),
+		fresh.facet("anna", "date/2019/07").unwrap()
+	);
+}
+
+#[test]
+fn the_quint_suffix_is_stable_and_extension_aware() {
+	let b3 = "aa".repeat(32);
+	assert_eq!(quint_of(&b3), quint_of(&b3));
+	assert_ne!(quint_of(&b3), quint_of(&"bb".repeat(32)));
+	assert!(quint_suffixed("noext", &b3).starts_with("noext_"));
+	let s = quint_suffixed(".hidden", &b3);
+	assert!(s.starts_with(".hidden_"), "{s}: a dotfile has no extension");
+}
+
+// ── seam 8: near-dup folding ─────────────────────────────────────────
+
+fn photo(name: &str, media: &str, owner: &str) -> Facts {
+	Facts {
+		kind: "image".into(),
+		date: JULY4,
+		source: DateSource::Name,
+		name: name.into(),
+		media: media.into(),
+		size: 10,
+		owners: [owner.to_string()].into(),
+		..Default::default()
+	}
+}
+
+/// **Seam 8's gate, both halves.** A burst of twelve near-identical
+/// shots is one row on the timeline — the budget saving — and every
+/// one of the twelve still answers on its own hash: folding is a
+/// render, `facts` never loses a row.
+#[test]
+fn a_burst_of_twelve_is_one_row_on_the_timeline_and_all_twelve_still_answer() {
+	let mut db = DB::default();
+	let mut new = BTreeMap::new();
+	for i in 0..12 {
+		let b3 = format!("{i:02}").repeat(32);
+		new.insert(
+			b3.clone(),
+			photo(&format!("IMG_{i:04}.jpg"), &format!("id_{i}"), "anna"),
+		);
+	}
+	db.replace_facts(new);
+	let members: BTreeSet<B3> = (0..12).map(|i| format!("{i:02}").repeat(32)).collect();
+	assert!(db.set_clusters(vec![members.clone()]));
+
+	// One row on the timeline…
+	let july = db.facet("anna", "date/2019/07").unwrap();
+	assert_eq!(july["files"].as_array().unwrap().len(), 1, "{july}");
+	let leaf = &july["files"][0];
+	assert_eq!(leaf["dup_count"], 12);
+
+	// …but by-kind still lists every unique content, and every one of
+	// the twelve still answers `about()` on its own hash — folding
+	// never hides
+	let kind = db.facet("anna", "kind/image").unwrap();
+	assert_eq!(kind["files"].as_array().unwrap().len(), 12, "{kind}");
+	for b3 in &members {
+		assert!(db.get(b3).is_some(), "{b3}: still a row in facts");
+	}
+}
+
+/// `docs/lanli.md`, seam 8: **"folding is a render, never a hiding"**.
+/// A member only folds into a row that stands *in its own place* — the
+/// same `date/…` cell, under a representative its owner can actually
+/// see. Two cameras both emit `IMG_1234.jpg`; the stem rung used to
+/// union the two people's photos into one cluster, and the
+/// hash-smaller one then took the other's photo off their timeline
+/// with no row left to find it by.
+#[test]
+fn a_fold_never_takes_a_photo_off_its_own_owners_timeline() {
+	let mut db = DB::default();
+	let mut new = BTreeMap::new();
+	let (hers, his) = ("aa".repeat(32), "bb".repeat(32));
+	new.insert(hers.clone(), photo("IMG_1234.jpg", "id_a", "anna"));
+	new.insert(his.clone(), photo("IMG_1234.jpg", "id_b", "bob"));
+	db.replace_facts(new);
+	assert!(db.set_clusters(vec![[hers, his].into()]));
+
+	for (owner, media) in [("anna", "id_a"), ("bob", "id_b")] {
+		let july = db.facet(owner, "date/2019/07").unwrap();
+		assert_eq!(
+			july["files"].as_array().unwrap().len(),
+			1,
+			"{owner} kept their own July: {july}"
+		);
+		assert_eq!(july["files"][0]["media"], media, "{owner}");
+	}
+}
+
+/// Two different `IMG_1234.jpg` a month apart are one cluster by name
+/// alone — and each month keeps its own row. A fold is one row where
+/// twelve stood, never one month emptied to fill another.
+#[test]
+fn a_fold_never_empties_one_month_to_fill_another() {
+	let mut db = DB::default();
+	let mut new = BTreeMap::new();
+	let (july, august) = ("aa".repeat(32), "bb".repeat(32));
+	new.insert(july.clone(), photo("IMG_1234.jpg", "id_a", "anna"));
+	let mut later = photo("IMG_1234.jpg", "id_b", "anna");
+	later.date = JULY4 + 40 * 24 * 3600;
+	new.insert(august.clone(), later);
+	db.replace_facts(new);
+	assert!(db.set_clusters(vec![[july, august].into()]));
+
+	for key in ["date/2019/07", "date/2019/08"] {
+		let cell = db.facet("anna", key).unwrap();
+		assert_eq!(cell["files"].as_array().unwrap().len(), 1, "{key}: {cell}");
+	}
+}
+
+/// An mtime dates nothing (`keys_of`), so a representative dated only
+/// by one sits in no `date/…` cell at all — folding into it would be
+/// folding into nothing, and the whole cluster would leave the
+/// timeline together.
+#[test]
+fn an_undated_representative_never_takes_its_cluster_off_the_timeline() {
+	let mut db = DB::default();
+	let mut new = BTreeMap::new();
+	let (rep, dated) = ("aa".repeat(32), "bb".repeat(32));
+	let mut undated = photo("IMG_1234.jpg", "id_a", "anna");
+	undated.source = DateSource::Mtime;
+	new.insert(rep.clone(), undated);
+	new.insert(dated.clone(), photo("IMG_1234.jpg", "id_b", "anna"));
+	db.replace_facts(new);
+	assert!(db.set_clusters(vec![[rep, dated].into()]));
+
+	let july = db.facet("anna", "date/2019/07").unwrap();
+	assert_eq!(july["files"].as_array().unwrap().len(), 1, "{july}");
+	assert_eq!(july["files"][0]["media"], "id_b");
+}
+
+/// A cluster of one member (nothing near it after all) folds nothing —
+/// the fold only applies once there is company to fold into.
+#[test]
+fn a_cluster_of_one_folds_nothing() {
+	let mut db = DB::default();
+	let mut new = BTreeMap::new();
+	new.insert("aa".repeat(32), photo("a.jpg", "id_a", "anna"));
+	db.replace_facts(new);
+	let solo: BTreeSet<B3> = ["aa".repeat(32)].into();
+	db.set_clusters(vec![solo]);
+	let july = db.facet("anna", "date/2019/07").unwrap();
+	assert_eq!(july["files"].as_array().unwrap().len(), 1);
+	assert!(july["files"][0].get("dup_count").is_none());
+}
+
+/// A photo with no look of its own borrows its cluster representative's
+/// caption — the look pass never has to spend a call on it, and the
+/// candidate queue agrees there is nothing left to ask for.
+#[test]
+fn a_near_dup_borrows_its_representatives_look_and_never_queues_for_its_own() {
+	let mut db = DB::default();
+	let mut new = BTreeMap::new();
+	let (rep, other) = ("aa".repeat(32), "bb".repeat(32));
+	new.insert(rep.clone(), photo("a.jpg", "id_a", "anna"));
+	new.insert(other.clone(), photo("b.jpg", "id_b", "anna"));
+	db.replace_facts(new);
+	let cluster: BTreeSet<B3> = [rep.clone(), other.clone()].into();
+	db.set_clusters(vec![cluster]);
+
+	// Nobody has a look yet: both still queue
+	let queue = db.look_candidates();
+	assert!(queue.contains(&rep) && queue.contains(&other));
+	assert!(db.look_of("image", &other).is_none());
+
+	// The representative gets looked at…
+	db.remember(
+		crate::look::input_hash(&rep),
+		crate::look::judgment_of(
+			"m",
+			&crate::look::Look {
+				caption: "a lake".into(),
+				..Default::default()
+			},
+			0,
+			1,
+		),
+	);
+
+	// …and the other member's look is answered for free, and never
+	// queued again — the budget saving the seam exists for
+	assert_eq!(db.look_of("image", &other).unwrap().caption, "a lake");
+	let queue = db.look_candidates();
+	assert!(!queue.contains(&other), "{queue:?}");
+	assert!(
+		!queue.contains(&rep),
+		"the representative has its own look now too"
+	);
+}
+
+/// A format-6 savefile predates `phash` and `ingest` — both new,
+/// additive fields must default cleanly, never poison the load.
+#[test]
+fn an_old_savefile_with_no_phash_or_ingest_still_loads() {
+	let a = "aa".repeat(32);
+	let old = format!(
+		r#"{{"format":6,"facts":{{"{a}":{{
+			"kind":"image","name":"a.jpg","media":"id_a",
+			"owners":["anna"]
+		}}}}}}"#
+	);
+	let db: DB = serde_json::from_str(&old).unwrap();
+	let f = db.get(&a).unwrap();
+	assert_eq!(f.phash, None);
+	assert_eq!(f.ingest, "");
+	assert_eq!(f.name, "a.jpg");
+}
+
+/// Format 6 predates the person profile (`crate::profile`, kurji seam
+/// 6) — no `profile` key at all. Additive, like `phash`/`ingest`: an
+/// old savefile simply has nobody's profile yet, never a poisoned load.
+#[test]
+fn a_format_6_savefile_with_no_profile_key_still_loads() {
+	let a = "aa".repeat(32);
+	let old = format!(
+		r#"{{"format":6,"facts":{{"{a}":{{
+			"kind":"image","name":"a.jpg","media":"id_a",
+			"owners":["anna"]
+		}}}}}}"#
+	);
+	let db: DB = serde_json::from_str(&old).unwrap();
+	assert_eq!(db.profile_len(), 0);
+	assert_eq!(db.profile_for("anna").len(), 0);
+}

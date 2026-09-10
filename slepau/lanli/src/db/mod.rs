@@ -1,0 +1,317 @@
+//! The librarian's datasets — hash first, id second (`docs/lanli.md`).
+//!
+//! - **`facts`** — the deterministic tier's output, one row per unique
+//!   content, keyed by the full blake3 (lowercase hex, the same address
+//!   kurji's blob store uses). Dedup already matched the second machine's
+//!   files to content the first machine judged, so a hash-keyed row
+//!   transfers across machines, hosts trees and renames for free.
+//!   `name`/`entry`/`media` are denormalized from kurji's tree at
+//!   derivation time and healed on the next sweep.
+//! - **`judgments`** — the model-output cache, keyed by the input's hash:
+//!   tier 2 rows under blake3(prompt-version ‖ canonical listing), tier
+//!   3's skip rows under blake3(embed-version ‖ cap ‖ content hash). Same
+//!   input, same judgment, zero tokens, on any machine. Refusals are rows
+//!   too — named, so a malformed reply is never re-asked every sweep and
+//!   never a made-up label.
+//! - **`vectors`** — the offset maps only. The floats live in the flat
+//!   f16 sidecars (`smuni::vectors`), never in the savefile.
+//! - **`told`** — what people said about content, in their words
+//!   (`crate::told`). The one dataset here that is NOT regenerable; it
+//!   rides the savefile whole.
+//! - **the facet index, dirs, labels and clusters** — derived, never
+//!   persisted: dropping the savefile and re-sweeping (plus one semantic
+//!   pass over the cache) rebuilds identical facets from views alone.
+//!
+//! Node-prefixed resource ids (the plan's second key, for content-less
+//! things like chunks) wait for their first customer; the hash column is
+//! the whole of v1.
+//!
+//! ## The shape
+//!
+//! [`DB`] itself stays whole here — one struct, private fields — and the
+//! submodules carry its methods, each next to the state it writes:
+//! [`facts`] the derivation's rows, [`cache`] the model-output cache and
+//! the look, [`render`] the facet index and everything derived for a
+//! reader, [`grouping`] the dirs and the groups judgment happens on,
+//! [`vectors`] the sidecar's offset maps, [`human`] the tables nobody can
+//! re-derive, [`savefile`] the crossing. The columns are an ownership
+//! *convention*, not a Rust boundary: a private field is visible to every
+//! descendant of this module, which is what lets each submodule read the
+//! whole struct while only one of them writes any given field.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+use smuni::judgment::Judgment;
+
+use crate::{
+	groups::Group,
+	hear,
+	judge::Judged,
+	look::{self, Looked},
+	told::Told,
+};
+
+mod cache;
+mod facts;
+mod grouping;
+mod human;
+mod render;
+mod savefile;
+#[cfg(test)]
+mod tests;
+mod vectors;
+
+pub use cache::Card;
+pub use facts::{DirEntry, DirInfo, Facts, confident};
+pub use grouping::{LeftPlaces, is_tree};
+pub use human::{AnswerState, GroupAnswer};
+pub use render::{quint_of, quint_suffixed};
+pub use savefile::DBStats;
+pub use vectors::{Lease, VecIndex};
+
+/// A full blake3, lowercase hex.
+pub type B3 = String;
+
+/// What one sweep did — the honesty row. `blob_bytes` is the cost promise
+/// made countable: the deterministic sweep has no fetch path for content,
+/// so a sweep that judged everything with this at zero judged it from
+/// facts alone. (Tier 3's size-capped byte lease is accounted separately,
+/// on [`PassStats`].)
+#[derive(Serialize, Deserialize, Clone, Copy, Default, Debug)]
+#[serde(default)]
+pub struct SweepStats {
+	/// Tree files seen this pass.
+	pub files: u64,
+	/// Facts rows after the pass — unique judged content.
+	pub uniques: u64,
+	/// Rows written (added, updated or dropped) this pass.
+	pub changed: u64,
+	/// Bytes of file *content* fetched to judge. Always 0 in tiers 0–1.
+	pub blob_bytes: u64,
+	pub ms: u64,
+	/// Seconds since epoch.
+	pub when: u64,
+}
+
+/// What one semantic pass did — the budget and the meter, visible in
+/// `status` beside the sweep's account.
+#[derive(Serialize, Deserialize, Clone, Copy, Default, Debug)]
+#[serde(default)]
+pub struct PassStats {
+	/// The judgments — groups shown to the big model: the per-sweep call
+	/// cap this pass ran under, the calls actually made, the groups that
+	/// stood on what they were judged (zero tokens each), the malformed
+	/// replies refused (and cached, briefly).
+	pub judge_budget: u64,
+	pub judge_calls: u64,
+	pub judge_hits: u64,
+	pub judge_refusals: u64,
+	/// Contents embedded by the **household door** this pass (tier 3's
+	/// optional rung 2).
+	pub embedded: u64,
+	/// Contents embedded by the **built-in model** this pass (rung 1) —
+	/// free of tokens and of network, so it carries no budget and no
+	/// meter, only this count.
+	pub vectored: u64,
+	/// Contents whose bytes came through the size-capped lease this pass.
+	pub leased: u64,
+	/// Contents skipped with a named reason (the lease said too big).
+	pub embed_skipped: u64,
+	/// Bytes of content fetched through the size-capped lease.
+	pub blob_bytes: u64,
+	/// Near-dup groups after the pass.
+	pub clusters: u64,
+	/// The look — pictures and text heads shown to the small model: the
+	/// per-sweep cap, the calls made, the cache's free answers, the named
+	/// refusals.
+	pub look_budget: u64,
+	pub look_calls: u64,
+	pub look_hits: u64,
+	pub look_refusals: u64,
+	pub hear_budget: u64,
+	pub hear_calls: u64,
+	pub hear_hits: u64,
+	pub hear_refusals: u64,
+	/// Judgments currently borrowed from an older prompt version — the
+	/// answers that keep standing until the fresh ones land.
+	pub standing: u64,
+	pub ms: u64,
+	/// Seconds since epoch.
+	pub when: u64,
+}
+
+/// The big model's mood, remembered across passes and never persisted:
+/// a box that answered 404 to embeddings doesn't embed, and one that
+/// timed out or was busy gets room — a doubling wait before the next try,
+/// so the librarian never queues behind a person's own question every
+/// sweep (`pass::give_room`).
+#[derive(Default, Debug, Clone, Copy, PartialEq)]
+pub struct Patience {
+	/// `/v1/embeddings` answered 404: tier 3 is off until a restart.
+	pub no_embeddings: bool,
+	/// The current wait, seconds — 0 until the first silence.
+	pub big_backoff_secs: u64,
+	/// Don't ask the big model before this, epoch seconds.
+	pub big_until: u64,
+}
+
+#[derive(Default, Debug)]
+pub struct DB {
+	/// The big model's mood — see [`Patience`]. Derived, never persisted.
+	pub patience: Patience,
+	facts: BTreeMap<B3, Facts>,
+	judgments: BTreeMap<B3, Judgment>,
+	/// Facet key (`date/2019/07`, `kind/image`, `label/home/taxes`,
+	/// `dups/resume_babab…`) → members. Keys exist at full depth only;
+	/// intermediate dirs are derived by range scan.
+	index: BTreeMap<String, BTreeSet<B3>>,
+	/// The walked directories — derived by every sweep, never persisted.
+	dirs: BTreeMap<String, DirInfo>,
+	/// The groups (`crate::groups`) — derived from the facts and the dirs
+	/// whenever either lands, never persisted.
+	groups: BTreeMap<String, Group>,
+	/// The judgment cache's rendered topic labels: label → member → score.
+	/// Derived every pass from the judgment cache × the current dirs;
+	/// never persisted — the placard field survives, kurji's views are
+	/// the ones that filter by it.
+	///
+	/// The score is how sure the box is that this content wears this
+	/// label (`docs/kurji.md`'s item 8): a judgment's own confidence, and
+	/// weaker the further down a tree it was inherited
+	/// (`crate::pass::UP_DECAY`). Everything the pass renders is kept,
+	/// whatever the score; a filter's `min` decides what it answers with
+	/// ([`crate::resolve`]).
+	labels: BTreeMap<String, BTreeMap<B3, f32>>,
+	/// The judgment cache's rendered event names: event → member → score.
+	/// Same shape and lifecycle as `labels`, one placard field over.
+	events: BTreeMap<String, BTreeMap<B3, f32>>,
+	/// The floor's own labels — `camera`, `screenshot`, `whatsapp`,
+	/// `download` (`smuni::rules`) — as an index: label → members.
+	/// Derived from `facts` by [`Self::rebuild_index`], never persisted.
+	/// A rule is deterministic, so every member here scores 1.0: on a box
+	/// with no model configured these four are the only meaning there is,
+	/// and until they joined the index they reached no facet, no
+	/// vocabulary and no filter at all.
+	rule_labels: BTreeMap<String, BTreeSet<B3>>,
+	/// Tier 3's rendered output: cluster name → members. Derived; never
+	/// persisted.
+	clusters: BTreeMap<String, BTreeSet<B3>>,
+	/// What the standing clusters were derived from besides the facts —
+	/// the ladder's model, its threshold and how far that sidecar's floats
+	/// reached (`crate::pass`'s recluster). Runtime-only like [`Patience`]:
+	/// a restart forgets it, so the first sweep after a load always
+	/// re-derives the folds — clusters never ride the savefile.
+	pub(crate) clusters_from: Option<(String, f32, u64)>,
+	/// Vector offset maps, per model — these do ride the savefile.
+	vectors: BTreeMap<String, VecIndex>,
+	/// What the byte lease answered, by content hash. Rides the savefile:
+	/// re-derivable, but only by asking kurji for every text file again.
+	leases: BTreeMap<B3, Lease>,
+	/// What people said (`crate::told`), by id. Rides the savefile — the
+	/// one table here nothing could ever re-derive.
+	told: BTreeMap<String, Told>,
+	/// What each group was judged on, last time (`crate::judge::Judged`),
+	/// by group id — the re-judgment rule's memory. Rides the savefile.
+	judged: BTreeMap<String, Judged>,
+	/// A person's word on a group (`GroupAnswer`), by group id — no door
+	/// writes here since the inbox retired (seam 4); it rides the savefile
+	/// as memory `judge::answer_mark`/`canonical_input` still read into
+	/// the next judgment's prompt, and it is where a correction (seam 3,
+	/// not yet built) would land its own words.
+	answers: BTreeMap<String, GroupAnswer>,
+	/// What a person said about *themselves* — how they like things filed,
+	/// named, dated (`crate::profile`). Told data like `told`, and like it,
+	/// non-regenerable: rides the savefile whole, deletable only by its
+	/// author.
+	profile: BTreeMap<String, crate::profile::ProfileNote>,
+	pub last_sweep: Option<SweepStats>,
+	pub last_pass: Option<PassStats>,
+	/// Today's churn per group (`crate::pass`'s watch discipline, "churn
+	/// queues last") — a member-set fingerprint and how many times it's
+	/// changed since midnight UTC. Derived, and runtime-only like
+	/// [`Patience`]: a restart forgets today's count, which only ever
+	/// costs a churny place its demotion for the little while it takes to
+	/// change once more.
+	churn: BTreeMap<String, Churn>,
+}
+
+/// One group's churn mark — see [`DB::mark_churn`].
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+struct Churn {
+	/// The calendar day (UTC, `secs / 86_400`) this count is for.
+	day: u64,
+	/// Distinct member-set states seen today, including the first — 1
+	/// means "seen once today," which is not churn; only 2 or more is.
+	count: u64,
+	/// A cheap fingerprint (first 8 bytes of blake3 over the sorted
+	/// member hashes) of the last member-set seen.
+	key: u64,
+}
+
+impl DB {
+	/// Sound nobody has listened to yet, in the order it's worth hearing:
+	/// what a person spoke about first, the gallery before the attic,
+	/// newest first. Refusals still cooling off are the pass's to skip.
+	pub fn hear_candidates(&self) -> Vec<B3> {
+		let told: BTreeSet<&B3> = self.told.values().flat_map(|t| t.b3s.iter()).collect();
+		let mut out: Vec<(&B3, &Facts)> = self
+			.facts
+			.iter()
+			.filter(|(b3, f)| {
+				hear::hears(&f.kind) && !f.owners.is_empty() && self.heard_of(b3).is_none()
+			})
+			.collect();
+		out.sort_by(|a, b| {
+			told
+				.contains(b.0)
+				.cmp(&told.contains(a.0))
+				.then(a.1.kept.cmp(&b.1.kept))
+				.then(b.1.created.cmp(&a.1.created))
+				.then(a.0.cmp(b.0))
+		});
+		out.into_iter().map(|(b3, _)| b3.clone()).collect()
+	}
+
+	/// The look's queue: images the current prompt hasn't seen — the ones
+	/// standing on an older look first (the caption a person sees stays
+	/// while the fresh one comes), then curated before kept, newest
+	/// `created` first, hash as the tie. A near-dup cluster's
+	/// non-representative members drop out the moment the representative
+	/// has a look — [`Self::look_of`] already answers for them, so nothing
+	/// here is ever a look worth asking for (seam 8's budget saving).
+	/// Cloned on purpose: the caller looks over the network and must not
+	/// sit on the lock.
+	pub fn look_candidates(&self) -> Vec<B3> {
+		let told: BTreeSet<&B3> = self.told.values().flat_map(|t| t.b3s.iter()).collect();
+		let mut out: Vec<(&B3, &Facts, bool)> = self
+			.facts
+			.iter()
+			.filter(|(b3, f)| {
+				(look::looks_at(&f.kind) || look::reads_sound(&f.kind, &f.heard))
+					&& !f.owners.is_empty()
+					&& self
+						.judgments
+						.get(&look::key_of(&f.kind, b3))
+						.and_then(|j| j.look())
+						.is_none()
+					&& !self.borrows_a_look(b3)
+			})
+			.map(|(b3, f)| (b3, f, self.look_standing(b3)))
+			.collect();
+		// Standing first (a caption someone saw, refreshed), then what a
+		// person spoke about, the gallery before the attic, the biggest
+		// pictures before the icons, newest first — an order for *when*;
+		// nothing is left out
+		out.sort_by(|a, b| {
+			b.2
+				.cmp(&a.2)
+				.then(told.contains(b.0).cmp(&told.contains(a.0)))
+				.then(a.1.kept.cmp(&b.1.kept))
+				.then(b.1.pixels.cmp(&a.1.pixels))
+				.then(b.1.created.cmp(&a.1.created))
+				.then(a.0.cmp(b.0))
+		});
+		out.into_iter().map(|(b3, ..)| b3.clone()).collect()
+	}
+}

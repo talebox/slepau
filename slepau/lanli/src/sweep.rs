@@ -1297,7 +1297,7 @@ mod tests {
 	/// and no budget, so they run with the facts they render over.
 	#[tokio::test]
 	async fn the_sweeps_account_and_its_folds_land_together() {
-		keys();
+		crate::test_keys();
 		// A burst: three shots, one owner, one dHash — the free rung, no
 		// name, size or model in common to have caught them.
 		let rows: Vec<serde_json::Value> = (1..=3)
@@ -1366,36 +1366,9 @@ mod tests {
 	/// completion inside its select arm holds the whole box down: `finish()`
 	/// never writes lanli's DB and cache, and a staged self-update never
 	/// takes its re-exec.
-	/// Key files for the service token the sweep mints on its way out the
-	/// door — `auth::validate::KP` panics without them, and a worktree has
-	/// none. tavla grows its own for the same reason (`tavla::lifecycle`):
-	/// auth's `test_env` is `pub(crate)` over there.
-	fn keys() {
-		static ONCE: std::sync::Once = std::sync::Once::new();
-		ONCE.call_once(|| {
-			use pasetors::{
-				keys::{AsymmetricKeyPair, Generate},
-				version4::V4,
-			};
-			let dir = std::path::Path::new(concat!(
-				env!("CARGO_MANIFEST_DIR"),
-				"/../../.tmp/test_lanli_keys"
-			));
-			std::fs::remove_dir_all(dir).ok();
-			std::fs::create_dir_all(dir).unwrap();
-			let kp = AsymmetricKeyPair::<V4>::generate().unwrap();
-			std::fs::write(dir.join("public.k"), kp.public.as_bytes()).unwrap();
-			std::fs::write(dir.join("secret.k"), kp.secret.as_bytes()).unwrap();
-			// FIXME: Audit that the environment access only happens in single-threaded code.
-			unsafe { std::env::set_var("K_PUBLIC", dir.join("public.k")) };
-			// FIXME: Audit that the environment access only happens in single-threaded code.
-			unsafe { std::env::set_var("K_SECRET", dir.join("secret.k")) };
-		});
-	}
-
 	#[tokio::test]
 	async fn a_shutdown_doesnt_wait_for_a_door_that_never_answers() {
-		keys();
+		crate::test_keys();
 		// A door that accepts and then says nothing, ever. The sweep's first
 		// request stays pending until the client's own timeout, minutes off.
 		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1694,7 +1667,7 @@ mod tests {
 	/// whole walk in memory while that ran.
 	#[tokio::test]
 	async fn a_feed_whose_pages_stop_moving_is_an_error_not_a_loop() {
-		keys();
+		crate::test_keys();
 		let (base, asked) =
 			facts_door(|_| (axum::http::StatusCode::OK, one_page("aa", true))).await;
 		let Err(err) = fetch_facts(&reqwest::Client::new(), &base).await else {
@@ -1714,7 +1687,7 @@ mod tests {
 	/// token on each. The door is asked again where it stumbled.
 	#[tokio::test]
 	async fn a_page_that_stumbles_is_asked_again_not_the_walk_behind_it() {
-		keys();
+		crate::test_keys();
 		let (base, asked) = facts_door(|asked| match asked {
 			1 => (
 				axum::http::StatusCode::SERVICE_UNAVAILABLE,
@@ -1736,7 +1709,7 @@ mod tests {
 	/// the spot and the cadence brings it back with a fresh token.
 	#[tokio::test]
 	async fn a_door_that_says_no_is_taken_at_its_word() {
-		keys();
+		crate::test_keys();
 		let (base, asked) =
 			facts_door(|_| (axum::http::StatusCode::BAD_REQUEST, serde_json::json!({}))).await;
 		let Err(err) = fetch_facts(&reqwest::Client::new(), &base).await else {
@@ -1755,7 +1728,7 @@ mod tests {
 	/// what to reach for first.
 	#[test]
 	fn the_nudge_queue_forgets_the_oldest_name_and_takes_the_unserved_back() {
-		keys();
+		crate::test_keys();
 		take_nudges();
 		for i in 0..NUDGE_CAP + 10 {
 			nudge_path(&format!("/hosts/laptop/{i:04}/"));
@@ -1808,7 +1781,7 @@ mod tests {
 	/// waited for it.
 	#[tokio::test]
 	async fn a_sweep_lands_facts_and_dirs_with_one_regrouping() {
-		keys();
+		crate::test_keys();
 		// One record, so the near-dup ladder has no cut to make and what
 		// the counters see is the landing itself.
 		let b3 = b3("aa");

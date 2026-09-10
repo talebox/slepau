@@ -18,8 +18,8 @@ use common::{
 	conf::Conf,
 	init::{backup::backup_service, save_db},
 	node::Slepau,
-	socket::{ResourceMessage, SocketOpts},
-	utils::rate_limit,
+	socket::{ResourceMessage, ResourceSender, SocketOpts},
+	utils::{LockedAtomic, rate_limit},
 };
 use hyper::StatusCode;
 use tokio::sync::{broadcast, watch};
@@ -86,6 +86,36 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		shutdown_rx.clone(),
 	));
 
+	let app = router(db.clone(), resource_tx.clone(), saver, shutdown_rx.clone());
+
+	Slepau::bind(
+		conf,
+		app,
+		vec![sweeper, watcher, backup, saving],
+		Box::new(move || {
+			save_db(conf, &db, true);
+			cache.read().unwrap().save(conf);
+		}),
+	)
+	.await
+	// The ping plane: judged facets re-request views wherever they render.
+	// Inert without a `common::node::Plane`, which is every dev binary.
+	.with_resource(resource_tx, shutdown_rx)
+}
+
+/// lanli's routes, with no listener behind them.
+///
+/// Split out of [`build`] so the layer stack that actually serves — who
+/// may pass, on which tier, under which timeout — is the one a test
+/// drives. A second router written for the tests would agree with this
+/// one right up until it didn't, and what it would disagree about is
+/// whether a door is behind the gate.
+pub fn router(
+	db: LockedAtomic<db::DB>,
+	resource_tx: ResourceSender,
+	saver: ends::Saver,
+	shutdown_rx: watch::Receiver<()>,
+) -> Router {
 	let short_timeout = || {
 		TimeoutLayer::with_status_code(
 			StatusCode::REQUEST_TIMEOUT,
@@ -125,7 +155,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 
 	// Both spellings, like kurji: nginx and the front door strip
 	// `/lanli/`, a direct dev port doesn't.
-	let app = Router::new()
+	Router::new()
 		.route(
 			"/stream",
 			get(socket::websocket_handler)
@@ -178,25 +208,11 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 					StatusCode::SERVICE_UNAVAILABLE
 				}))
 				.concurrency_limit(100)
-				.layer(Extension(shutdown_rx.clone()))
-				.layer(Extension(resource_tx.clone()))
+				.layer(Extension(shutdown_rx))
+				.layer(Extension(resource_tx))
 				.layer(Extension(saver))
-				.layer(Extension(db.clone())),
-		);
-
-	Slepau::bind(
-		conf,
-		app,
-		vec![sweeper, watcher, backup, saving],
-		Box::new(move || {
-			save_db(conf, &db, true);
-			cache.read().unwrap().save(conf);
-		}),
-	)
-	.await
-	// The ping plane: judged facets re-request views wherever they render.
-	// Inert without a `common::node::Plane`, which is every dev binary.
-	.with_resource(resource_tx, shutdown_rx)
+				.layer(Extension(db)),
+		)
 }
 
 /// The logged-in doors — proposals, told, about, search — once per spelling:
@@ -266,5 +282,233 @@ pub fn socket_opts(user: &auth::UserClaims) -> SocketOpts {
 		conf: Some(conf()),
 		valid: Some(auth::revoke::still_valid(user)),
 		..Default::default()
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	//! **The gate, against the router that actually serves.**
+	//!
+	//! Every answer lanli gives is scoped to what the asker owns
+	//! (`docs/lanli.md`, seam 4), and that scoping holds only while every
+	//! door sits behind `auth_required`. Nothing about the router enforces
+	//! it: the doors are merged from three sub-routers in two spellings,
+	//! each carrying its own gate, so a route hung on the outer chain
+	//! instead of [`user_routes`] would still be authenticated — as
+	//! `public` — and then answered. Until this, the only thing that could
+	//! have caught that was the it-suite spawning the binary.
+
+	use std::{
+		collections::BTreeMap,
+		net::SocketAddr,
+		sync::{Arc, RwLock},
+	};
+
+	use axum::{body::Body, extract::ConnectInfo};
+	use hyper::{Request, Response};
+	use tower::ServiceExt;
+
+	use super::*;
+	use crate::db::{DB, Facts, b3};
+
+	/// Every door lanli mounts, as `(method, path, body)` under a spelling.
+	///
+	/// `{b3}`, `{told}` and `{profile}` are filled in from the fixture: the
+	/// three doors that name something have to name something real, or the
+	/// handler's own "Nothing there." would be indistinguishable from a
+	/// route that was never mounted. Everything else is asked in the shape
+	/// that costs nothing — no model, no vreji record, no walk — because
+	/// what is under test is the stack in front of the handler, not the
+	/// handler.
+	const DOORS: &[(&str, &str, &str)] = &[
+		("GET", "/stream", ""),
+		("GET", "/stats", ""),
+		("GET", "/told", ""),
+		("POST", "/told", "{}"),
+		("DELETE", "/told/{told}", ""),
+		("GET", "/about?b3={b3}", ""),
+		("POST", "/guesses", "{}"),
+		("GET", "/arrivals", ""),
+		("GET", "/search", ""),
+		("POST", "/resolve", "{}"),
+		("POST", "/members", "{}"),
+		("POST", "/closest", "{}"),
+		("GET", "/anchors", ""),
+		("POST", "/colours", "{}"),
+		("GET", "/vocabulary", ""),
+		("GET", "/marks", ""),
+		("GET", "/devices", ""),
+		("GET", "/profile", ""),
+		("POST", "/profile", "{}"),
+		("DELETE", "/profile/{profile}", ""),
+		("POST", "/when", "{}"),
+		("POST", "/correct", "{}"),
+	];
+
+	/// The two spellings every door answers on: nginx and the front door
+	/// strip `/lanli/`, a direct dev port doesn't. Each is driven from the
+	/// one list above, so a door that reaches only one of them is a fail
+	/// rather than a page that works everywhere except behind nginx.
+	const SPELLINGS: [&str; 2] = ["", "/lanli"];
+
+	/// anna's one picture, one thing she said about it and one word about
+	/// herself — per spelling, because the two `DELETE`s below really do
+	/// take a row back and the second spelling must find its own.
+	fn fixture() -> (LockedAtomic<DB>, [String; 2], [String; 2]) {
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		facts.insert(b3("aa"), Facts {
+			kind: "image".into(),
+			name: "lake.jpg".into(),
+			media: "id_a".into(),
+			owners: ["anna".to_string()].into(),
+			..Default::default()
+		});
+		db.replace_facts(facts);
+		let told = [0, 1].map(|n| {
+			db.tell("anna", &[b3("aa")], &format!("summer {n}"), 7 + n)
+				.unwrap()
+				.id
+		});
+		let profile = [0, 1].map(|n| {
+			db.tell_profile("anna", &format!("I file by year {n}"), 7 + n)
+				.unwrap()
+				.id
+		});
+		(Arc::new(RwLock::new(db)), told, profile)
+	}
+
+	/// A member's own cookie, signed by this box — issuer and audience the
+	/// literal `talebox`, exactly as auth's own `mint` writes them (its
+	/// `mint` is `pub(crate)`, so this is the nearest a neighbour crate
+	/// gets).
+	fn cookie(user: &str) -> String {
+		crate::test_keys();
+		let mut claims = pasetors::claims::Claims::new().unwrap();
+		claims.issuer("talebox").unwrap();
+		claims.audience("talebox").unwrap();
+		claims.add_additional("user", user).unwrap();
+		let token =
+			pasetors::public::sign(&auth::validate::KP.secret, &claims, None, None).unwrap();
+		format!("auth={token}")
+	}
+
+	/// One request, the way nginx hands one over.
+	///
+	/// A loopback `ConnectInfo` plus a distinct `x-real-ip` per call is not
+	/// decoration: [`common::client_ip::ClientIpKey`] is what the limiter
+	/// keys on and answers 500 without, and the whole door list is more
+	/// requests than the relaxed tier's burst — one address for all of them
+	/// would measure the token bucket instead of the gate.
+	async fn ask(
+		app: &Router,
+		nth: usize,
+		door: (&str, &str, &str),
+		who: Option<&str>,
+	) -> Response<Body> {
+		let (method, path, body) = door;
+		let mut req = Request::builder()
+			.method(method)
+			.uri(path)
+			.header("content-type", "application/json")
+			.header("x-real-ip", format!("10.{}.{}.1", nth / 250, nth % 250))
+			.extension(ConnectInfo("127.0.0.1:9999".parse::<SocketAddr>().unwrap()));
+		if let Some(cookie) = who {
+			req = req.header("cookie", cookie);
+		}
+		app
+			.clone()
+			.oneshot(req.body(Body::from(body.to_string())).unwrap())
+			.await
+			.unwrap()
+	}
+
+	/// The door list against one live fixture, with `{…}` filled in.
+	fn doors(
+		spelling: &str,
+		told: &str,
+		profile: &str,
+	) -> Vec<(&'static str, String, &'static str)> {
+		DOORS
+			.iter()
+			.map(|(method, path, body)| {
+				let path = path
+					.replace("{b3}", b3("aa").hex().as_ref())
+					.replace("{told}", told)
+					.replace("{profile}", profile);
+				(*method, format!("{spelling}{path}"), *body)
+			})
+			.collect()
+	}
+
+	/// **No door answers a stranger, in either spelling.**
+	///
+	/// The refusal is `auth_required`'s own 403, not a 404: a door that
+	/// isn't mounted and a door that refuses look the same to a caller and
+	/// must not look the same to this test, or a renamed route would pass
+	/// it forever.
+	#[tokio::test]
+	async fn a_stranger_gets_no_door_in_either_spelling() {
+		let (db, told, profile) = fixture();
+		let (_shutdown, shutdown_rx) = watch::channel(());
+		let app = router(
+			db,
+			broadcast::channel::<ResourceMessage>(8).0,
+			ends::Saver::new(),
+			shutdown_rx,
+		);
+
+		let mut nth = 0;
+		for (i, spelling) in SPELLINGS.iter().enumerate() {
+			for (method, path, body) in doors(spelling, &told[i], &profile[i]) {
+				nth += 1;
+				let status = ask(&app, nth, (method, &path, body), None).await.status();
+				assert_eq!(
+					status,
+					StatusCode::FORBIDDEN,
+					"{method} {path} answered a stranger"
+				);
+			}
+		}
+	}
+
+	/// **…and every one of them opens for a member.**
+	///
+	/// The other half of the same claim, and the one that keeps the list
+	/// above honest: a `404` here is a route this router doesn't mount, a
+	/// `403` is a gate that refuses its own members, and a `500` is a
+	/// dependency the layer stack forgot to hand the handler — which is
+	/// the failure the whole typed-state lane exists to turn into a
+	/// compile error.
+	#[tokio::test]
+	async fn a_member_reaches_every_door_in_either_spelling() {
+		let (db, told, profile) = fixture();
+		let (_shutdown, shutdown_rx) = watch::channel(());
+		let app = router(
+			db,
+			broadcast::channel::<ResourceMessage>(8).0,
+			ends::Saver::new(),
+			shutdown_rx,
+		);
+		let anna = cookie("anna");
+
+		let mut nth = 500;
+		for (i, spelling) in SPELLINGS.iter().enumerate() {
+			for (method, path, body) in doors(spelling, &told[i], &profile[i]) {
+				nth += 1;
+				let status = ask(&app, nth, (method, &path, body), Some(&anna))
+					.await
+					.status();
+				assert!(
+					!matches!(
+						status,
+						StatusCode::NOT_FOUND
+							| StatusCode::FORBIDDEN
+							| StatusCode::INTERNAL_SERVER_ERROR
+					),
+					"{method} {path} answered {status}"
+				);
+			}
+		}
 	}
 }

@@ -58,6 +58,41 @@ pub mod when;
 /// `LANLI_<NAME>`, else `<NAME>` — [`common::conf::Conf`]'s rule.
 pub(crate) fn var(name: &str) -> Option<String> { Conf::var(serve::SERVICE, name) }
 
+/// Key files for the tokens the tests mint — `auth::validate::KP` panics
+/// without them, and a fresh clone has none. tavla grows its own for the
+/// same reason (`tavla::lifecycle`): auth's `test_env` is `pub(crate)`
+/// over there.
+///
+/// **One pair for the whole test binary**, which is why it lives here and
+/// not in each test module. Two `Once`s writing two pairs can interleave —
+/// `K_PUBLIC` from the second, `K_SECRET` from the first — and `KP` then
+/// holds halves of different keys for the life of the process: every token
+/// it signs verifies against nothing, and every door reads the asker as
+/// `public`.
+#[cfg(test)]
+pub(crate) fn test_keys() {
+	static ONCE: std::sync::Once = std::sync::Once::new();
+	ONCE.call_once(|| {
+		use pasetors::{
+			keys::{AsymmetricKeyPair, Generate},
+			version4::V4,
+		};
+		let dir = std::path::Path::new(concat!(
+			env!("CARGO_MANIFEST_DIR"),
+			"/../../.tmp/test_lanli_keys"
+		));
+		std::fs::remove_dir_all(dir).ok();
+		std::fs::create_dir_all(dir).unwrap();
+		let kp = AsymmetricKeyPair::<V4>::generate().unwrap();
+		std::fs::write(dir.join("public.k"), kp.public.as_bytes()).unwrap();
+		std::fs::write(dir.join("secret.k"), kp.secret.as_bytes()).unwrap();
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("K_PUBLIC", dir.join("public.k")) };
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("K_SECRET", dir.join("secret.k")) };
+	});
+}
+
 /// Where media listens, if this box knows: `LANLI_KURJI_URL`, `KURJI_URL`
 /// (the one binary's config and the stack set it), else `KURJI_SOCKET`
 /// dressed as a loopback URL. `None` means there are no facts to read —

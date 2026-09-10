@@ -526,6 +526,13 @@ impl DB {
 	/// The folder each record sits in, as a path with `hosts/` stripped —
 	/// the recipe's second line, and the one field the play room never
 	/// gave a record. Built in one walk over the groups.
+	///
+	/// **A test oracle.** [`Self::place_of`] answers this for one record
+	/// without building the corpus-wide map, and took its last real
+	/// caller (P12); [`Self::recipes`], which is the other one, is an
+	/// oracle now too. It stays because the staged walk is proved against
+	/// it, and it is not compiled into the box.
+	#[cfg(test)]
 	pub fn places(&self) -> HashMap<&B3, String> {
 		let mut out = HashMap::new();
 		for g in self.groups().values() {
@@ -694,8 +701,15 @@ impl DB {
 	/// map it answers holds a kilobyte or two per record, all of it live
 	/// at the same moment, to find the handful of records whose evidence
 	/// moved. [`Self::stale_recipes`] walks the same evidence and keeps
-	/// only those — this one stays as the reference it is measured
-	/// against, and goes when the last caller does.
+	/// only those, and took the last real caller with it (P12).
+	///
+	/// **So this is a test oracle now, and nothing else.** It is kept —
+	/// deliberately, behind `cfg(test)` — because the staged walk is
+	/// proved against it: two implementations of the same recipe that
+	/// have to agree text for text, which is a far stronger statement
+	/// than either one asserted on its own. It is not compiled into the
+	/// box, so the corpus-wide map it builds costs a running box nothing.
+	#[cfg(test)]
 	pub fn recipes(&self, leased: impl Fn(&B3) -> Option<String>) -> BTreeMap<B3, String> {
 		let places = self.places();
 		// Only what the facets themselves show: a label the box half

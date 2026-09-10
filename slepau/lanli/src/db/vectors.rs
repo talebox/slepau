@@ -255,6 +255,12 @@ impl DB {
 	/// name, its folder and its caption are text, and a picture nobody can
 	/// ask "like this" about is the whole complaint `docs/kurji.md`'s item
 	/// 10 opens with.
+	///
+	/// **A test oracle**, like the whole-corpus [`DB::recipes`] it filters:
+	/// `stale_recipes` composes and drops each text in one walk and *is*
+	/// the queue, so the pass no longer builds a map to filter (P12). The
+	/// pair is kept so the staged walk stays proved against the plain one.
+	#[cfg(test)]
 	pub fn unvectored<'a>(
 		&'a self,
 		model: &str,

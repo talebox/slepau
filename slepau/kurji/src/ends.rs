@@ -1318,12 +1318,13 @@ pub async fn media_post(
 			// A whole-file container's EXIF isn't retained
 			// (`meta::EXIF_RETAIN_MAX`) — take the transient look for this
 			// one probe, dropped with it
-			let exif = exif.or_else(|| Exif::transient_from_path(&own));
-			probe::probe_path(&own, &mime, exif.as_ref())
+			let exif = exif.or_else(|| Exif::transient_from_path(&own).map(Box::new));
+			probe::probe_path(&own, &mime, exif.as_deref())
 		})
 		.await
 		.ok()
-		.flatten();
+		.flatten()
+		.map(Box::new);
 	}
 
 	// The date ladder, at the door: the fresh probe's capture date, or a
@@ -1340,10 +1341,10 @@ pub async fn media_post(
 				// What it came in with: one drag-and-drop is one batch — what
 				// "came in together" means to the librarian — and, for a dropped
 				// folder, where in it this file sat
-				arrival: Some(
+				arrival: Some(Box::new(
 					crate::db::Arrival::dropped(crate::db::Arrival::batch_of(&headers))
 						.along(crate::db::Arrival::path_of(&headers)),
-				),
+				)),
 				..Default::default()
 			},
 			user_claims.user.clone(),

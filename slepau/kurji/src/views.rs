@@ -1687,7 +1687,7 @@ mod tests {
 					id: 1u64.into(),
 					name: "photo.jpg".into(),
 					meta: crate::db::meta::FileMeta::from(&vec![1u8]),
-					arrival: Some(crate::db::Arrival::dropped("b1")),
+					arrival: Some(Box::new(crate::db::Arrival::dropped("b1"))),
 					..Default::default()
 				},
 				"john".into(),
@@ -1698,7 +1698,7 @@ mod tests {
 					name: "notes.txt".into(),
 					meta: crate::db::meta::FileMeta::from(&vec![2u8]),
 					counted: false,
-					arrival: Some(crate::db::Arrival::ingested("r1")),
+					arrival: Some(Box::new(crate::db::Arrival::ingested("r1"))),
 					..Default::default()
 				},
 				"john".into(),
@@ -1830,7 +1830,7 @@ mod tests {
 						id: id.into(),
 						meta: crate::db::meta::FileMeta::from(&vec![id as u8]),
 						counted: false,
-						arrival: Some(crate::db::Arrival::ingested("r2")),
+						arrival: Some(Box::new(crate::db::Arrival::ingested("r2"))),
 						..Default::default()
 					},
 					"john".into(),

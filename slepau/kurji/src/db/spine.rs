@@ -1166,13 +1166,13 @@ mod test {
 			// `skip_serializing_if`, so both write a key, but a null and a
 			// struct are very different bytes
 			if i % 2 == 0 {
-				m.meta.probe = Some(Probe {
+				m.meta.probe = Some(Box::new(Probe {
 					width: Some(64 + i as u32),
 					height: Some(48),
 					kind: SourceKind::Raster,
 					date_read: true,
 					..Default::default()
-				});
+				}));
 				// Never persisted (`FileMeta::exif` is `#[serde(skip)]`) —
 				// here so the pins would catch it if that ever changed
 				m.meta.exif = Some(Default::default());

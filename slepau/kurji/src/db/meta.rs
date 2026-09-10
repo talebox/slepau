@@ -131,17 +131,23 @@ pub struct FileMeta {
 
 	/// Probed facts (dimensions, codecs, duration, ...), see `db::probe`.
 	/// None on legacy media until the sweep or a conversion fills it in.
-	pub probe: Option<Probe>,
+	///
+	/// **Boxed** (docs/ram.md, K4): [`Probe`] is ~180 B of mostly-`None`
+	/// options, and it used to sit inline in every record whether or not
+	/// there was anything to say — an unprobed corpus paid for it too.
+	/// `Option<Box<T>>` is 8 B when absent and serializes exactly as
+	/// `Option<T>`, so no byte on disk moves.
+	pub probe: Option<Box<Probe>>,
 
 	#[serde(skip)]
-	pub exif: Option<Exif>,
+	pub exif: Option<Box<Exif>>,
 }
 
 impl From<&Vec<u8>> for FileMeta {
 	fn from(value: &Vec<u8>) -> Self {
 		let _type = infer::get(value);
 		let mime_type = _type.map(|v| v.mime_type()).unwrap_or_default();
-		let extra = Exif::from_img(value);
+		let extra = Exif::from_img(value).map(Box::new);
 		let b3 = BlobHash::from(blake3::hash(value));
 
 		Self {
@@ -176,7 +182,7 @@ impl FileMeta {
 	) -> Self {
 		let _type = infer::get_from_path(path).ok().flatten();
 		let mime_type = _type.map(|v| v.mime_type()).unwrap_or_default();
-		let extra = Exif::from_path(path);
+		let extra = Exif::from_path(path).map(Box::new);
 		let b3 = b3.or_else(|| super::blobs::hash_file(path).ok());
 
 		Self {

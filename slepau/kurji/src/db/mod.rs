@@ -140,8 +140,13 @@ pub struct Media {
 	/// How it arrived ([`Arrival`]): a person's drop, with the drop it came
 	/// in with, or an ingest run. Additive: records from before the stamp
 	/// have none, and the librarian falls back to the clock for those.
+	///
+	/// **Boxed** (docs/ram.md, K4): two `String`s and a tag, 56 B inline on
+	/// every record whether or not one ever arrived with a batch.
+	/// `Option<Box<T>>` is 8 B when absent and serializes exactly as
+	/// `Option<T>` — no byte on disk moves.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub arrival: Option<Arrival>,
+	pub arrival: Option<Box<Arrival>>,
 }
 
 /// `versions`, sorted by key on the way out. The map is hashed in RAM, and
@@ -194,7 +199,7 @@ struct MediaWire {
 	versions: HashMap<version::VersionString, VersionInfo>,
 	created: u64,
 	taken: Option<taken::Taken>,
-	arrival: Option<Arrival>,
+	arrival: Option<Box<Arrival>>,
 }
 impl<'de> Deserialize<'de> for Media {
 	fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -745,6 +750,32 @@ impl From<&DB> for DBStats {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// **A record's size is a decision, not an accident** (docs/ram.md,
+	/// K4). Every record the box holds is one of these, resident, so a
+	/// field added inline here costs `size_of` × the corpus: one
+	/// `Option<u64>` that is almost always `None` is 8 MB at a million
+	/// records, and `Probe` — 232 B of mostly-absent options — was 232 MB.
+	///
+	/// Boxing `probe`, `exif` and `arrival` took a record from **504 B to
+	/// 216 B**. What is left is all load-bearing and stays inline:
+	/// `meta.b3` (40 B) is the dedup key, present on every record and
+	/// copied out on every ingest lookup — a `Box` there would trade 32
+	/// inline bytes for a pointer *and* a 32-B allocation; `versions`
+	/// (48 B) is a `HashMap` that allocates nothing while empty; `name`
+	/// and `meta._type` are the two `String`s a record is about.
+	///
+	/// So this is not a budget with room in it. If it fails, the question
+	/// isn't the number — it's whether the new field belongs inline or
+	/// behind a `Box`.
+	#[test]
+	fn a_record_stays_small() {
+		let size = std::mem::size_of::<Media>();
+		assert!(
+			size <= 216,
+			"Media grew to {size} B — inline, or behind a Box? (docs/ram.md, K4)"
+		);
+	}
 
 	fn with_path(raw: &str) -> String {
 		let mut h = axum::http::HeaderMap::new();

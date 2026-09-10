@@ -181,7 +181,7 @@ impl DB {
 				size: m.meta.size,
 				created: m.created,
 				taken: m.taken,
-				arrival: m.arrival.clone(),
+				arrival: m.arrival.as_deref().cloned(),
 				counted: m.counted,
 				w: probe.and_then(|p| p.width),
 				h: probe.and_then(|p| p.height),
@@ -254,7 +254,7 @@ mod test {
 			id: id.into(),
 			name: name.into(),
 			meta: FileMeta::from(&id.to_le_bytes().to_vec()),
-			arrival: Some(Arrival::ingested("run")),
+			arrival: Some(Box::new(Arrival::ingested("run"))),
 			..Default::default()
 		};
 		db.add(media, owner.into());

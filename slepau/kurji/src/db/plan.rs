@@ -1171,19 +1171,19 @@ mod test {
 	fn raster_meta(w: u32, h: u32, mime: &str) -> FileMeta {
 		let mut m = FileMeta::default();
 		m._type = mime.into();
-		m.probe = Some(Probe {
+		m.probe = Some(Box::new(Probe {
 			width: Some(w),
 			height: Some(h),
 			kind: SourceKind::Raster,
 			..Default::default()
-		});
+		}));
 		m
 	}
 
 	fn video_meta(mime: &str, c_v: &str, c_a: Option<&str>, b_v: u64) -> FileMeta {
 		let mut m = FileMeta::default();
 		m._type = mime.into();
-		m.probe = Some(Probe {
+		m.probe = Some(Box::new(Probe {
 			width: Some(1920),
 			height: Some(1080),
 			duration: Some(30.0),
@@ -1195,21 +1195,21 @@ mod test {
 			has_audio: c_a.is_some(),
 			kind: SourceKind::Video,
 			..Default::default()
-		});
+		}));
 		m
 	}
 
 	fn audio_meta(mime: &str, c_a: &str, b_a: u64) -> FileMeta {
 		let mut m = FileMeta::default();
 		m._type = mime.into();
-		m.probe = Some(Probe {
+		m.probe = Some(Box::new(Probe {
 			duration: Some(180.0),
 			c_a: Some(c_a.into()),
 			b_a: Some(b_a),
 			has_audio: true,
 			kind: SourceKind::Audio,
 			..Default::default()
-		});
+		}));
 		m
 	}
 
@@ -1223,19 +1223,19 @@ mod test {
 	fn raster_artifact(mime: &str, w: u32, h: u32) -> VersionInfo {
 		let mut info = VersionInfo::default();
 		info.meta._type = mime.into();
-		info.meta.probe = Some(Probe {
+		info.meta.probe = Some(Box::new(Probe {
 			width: Some(w),
 			height: Some(h),
 			kind: SourceKind::Raster,
 			..Default::default()
-		});
+		}));
 		info
 	}
 
 	fn video_artifact(mime: &str, w: u32, h: u32, fps: Option<f32>) -> VersionInfo {
 		let mut info = VersionInfo::default();
 		info.meta._type = mime.into();
-		info.meta.probe = Some(Probe {
+		info.meta.probe = Some(Box::new(Probe {
 			width: Some(w),
 			height: Some(h),
 			duration: Some(30.0),
@@ -1245,7 +1245,7 @@ mod test {
 			has_audio: true,
 			kind: SourceKind::Video,
 			..Default::default()
-		});
+		}));
 		info
 	}
 
@@ -1988,10 +1988,10 @@ mod test {
 		// A source the browser can't render never stands in for its own page
 		let mut pdf = FileMeta::default();
 		pdf._type = "application/pdf".into();
-		pdf.probe = Some(Probe {
+		pdf.probe = Some(Box::new(Probe {
 			kind: SourceKind::Document,
 			..Default::default()
-		});
+		}));
 		assert!(standin(&pdf, &request("type=image/webp&max=2000_2"), &none).is_none());
 	}
 
@@ -2241,7 +2241,7 @@ mod test {
 	fn unknown_kind_is_invalid_but_original_serves() {
 		let mut m = FileMeta::default();
 		m._type = "application/zip".into();
-		m.probe = Some(Probe::default());
+		m.probe = Some(Box::new(Probe::default()));
 		assert!(matches!(
 			plan(&m, &request("type=image/webp"), &Default::default()),
 			Plan::Invalid(_)
@@ -2256,10 +2256,10 @@ mod test {
 	fn kind_meta(mime: &str, kind: SourceKind) -> FileMeta {
 		let mut m = FileMeta::default();
 		m._type = mime.into();
-		m.probe = Some(Probe {
+		m.probe = Some(Box::new(Probe {
 			kind,
 			..Default::default()
-		});
+		}));
 		m
 	}
 	fn document_meta(pages: u32) -> FileMeta {

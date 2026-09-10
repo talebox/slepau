@@ -73,13 +73,13 @@ pub fn do_convert(
 		// the transient look rides it: the probe and the orientation bake
 		// (`raster_pass`) both read it.
 		if m.exif.is_none() {
-			m.exif = Exif::transient_from_path(&path_in);
+			m.exif = Exif::transient_from_path(&path_in).map(Box::new);
 		}
 		// …and the decode the probe makes for that phash is handed straight
 		// to the raster pass, which used to do its own (P6's "decodes twice")
 		let (probe, decoded) =
-			probe::probe_with_image(&path_in, &m._type, m.exif.as_ref(), wants_phash);
-		m.probe = probe;
+			probe::probe_with_image(&path_in, &m._type, m.exif.as_deref(), wants_phash);
+		m.probe = probe.map(Box::new);
 		(m, decoded)
 	};
 	// Write the probe back if the DB didn't have it yet
@@ -121,9 +121,13 @@ pub fn do_convert(
 		Plan::Invalid(e) => Err((_ref, e)),
 		// The output *is* the original: its probe is the one we just took,
 		// so nothing re-reads the file to learn what it already says
-		Plan::ServeOriginal => {
-			link_or_copy(&path_in, &path_part, &path_out, _ref, meta.probe.clone())
-		},
+		Plan::ServeOriginal => link_or_copy(
+			&path_in,
+			&path_part,
+			&path_out,
+			_ref,
+			meta.probe.as_deref().cloned(),
+		),
 		Plan::ServeExisting(key) => {
 			let src = VersionReference::from((_ref.id, key)).path_out();
 			link_or_copy(&src, &path_part, &path_out, _ref, None)
@@ -148,7 +152,13 @@ pub fn do_convert(
 				"image/jpeg" | "image/png" | "image/webp" | "image/gif"
 			);
 			if displayable && !v.strict && !v.has_transform() && meta_out.size >= meta.size {
-				return link_or_copy(&path_in, &path_part, &path_out, _ref, meta.probe.clone());
+				return link_or_copy(
+					&path_in,
+					&path_part,
+					&path_out,
+					_ref,
+					meta.probe.as_deref().cloned(),
+				);
 			}
 			Ok((_ref, meta_out, path))
 		})(),
@@ -272,7 +282,7 @@ fn transcode(
 			Opener::Image(format) => raster_pass_with(
 				path_in,
 				format,
-				meta.exif.as_ref(),
+				meta.exif.as_deref(),
 				v,
 				path_part,
 				path_out,
@@ -773,7 +783,7 @@ fn transcode_video(
 	threads: usize,
 ) -> Converted {
 	let targets_image = v._type.as_deref().map_or(false, |t| t.starts_with("image"));
-	let probe = meta.probe.as_ref();
+	let probe = meta.probe.as_deref();
 	// Version keys name codec *families*, so picking the encoder is the executor's
 	// job — and it's the seam hardware acceleration plugs into
 	let encoder = v.c_v.as_deref().map(extract::video_encoder);
@@ -1072,7 +1082,9 @@ fn finish(
 		fsync_dir(dir);
 	}
 	let mut meta_out = FileMeta::from_path(&path_out.to_path_buf());
-	meta_out.probe = probe.or_else(|| probe::probe_path(path_out, &meta_out._type, None));
+	meta_out.probe = probe
+		.or_else(|| probe::probe_path(path_out, &meta_out._type, None))
+		.map(Box::new);
 	if is_link {
 		// A hard link isn't new bytes: don't double-count the user quota.
 		// A cross-volume *copy* is, and keeps its real size.
@@ -1643,7 +1655,7 @@ mod test {
 		}
 
 		let mut meta = FileMeta::from_path(&audio);
-		meta.probe = probe::probe_path(&audio, &meta._type, None);
+		meta.probe = probe::probe_path(&audio, &meta._type, None).map(Box::new);
 		assert!(meta.probe.as_ref().unwrap().has_cover);
 		let (_, meta_out, path) = audio_poster(
 			&meta,
@@ -1699,7 +1711,7 @@ mod test {
 			return;
 		}
 		let mut meta = FileMeta::from_path(&video);
-		meta.probe = probe::probe_path(&video, &meta._type, None);
+		meta.probe = probe::probe_path(&video, &meta._type, None).map(Box::new);
 		let converted = transcode_video(
 			&meta,
 			&version("type=image/jpeg&ss=1&strict=1&max=160_2"),
@@ -1734,7 +1746,7 @@ mod test {
 			return;
 		}
 		let mut meta = FileMeta::from_path(&video);
-		meta.probe = probe::probe_path(&video, &meta._type, None);
+		meta.probe = probe::probe_path(&video, &meta._type, None).map(Box::new);
 		let converted = transcode_video(
 			&meta,
 			&version("type=image/webp&sprite=160"),

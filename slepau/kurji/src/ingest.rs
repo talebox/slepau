@@ -270,7 +270,7 @@ async fn record_landed(
 								name: filename,
 								counted: false,
 								meta,
-								arrival: Some(arrival.clone()),
+								arrival: Some(Box::new(arrival.clone())),
 								..Default::default()
 							},
 							user.to_string(),

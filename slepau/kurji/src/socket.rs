@@ -1023,13 +1023,13 @@ mod tests {
 		// The probe is authoritative over a useless mime...
 		edit_meta(&db, clip, |m| {
 			m._type = "application/octet-stream".into();
-			m.probe = Some(Probe {
+			m.probe = Some(Box::new(Probe {
 				kind: SourceKind::Video,
 				..Default::default()
-			});
+			}));
 		});
 		// ...but an empty (failed) probe falls back to the mime
-		edit_meta(&db, mystery, |m| m.probe = Some(Probe::default()));
+		edit_meta(&db, mystery, |m| m.probe = Some(Box::new(Probe::default())));
 
 		let names_for = |kind: KindFacet| {
 			let r = dispatch(
@@ -1325,8 +1325,10 @@ mod tests {
 		let db = test_db();
 		let dropped = add_media(&db, 1, "By Hand", "john", 1);
 		let ingested = add_media(&db, 2, "From A Machine", "john", 2);
-		db.rlock().get(dropped).unwrap().wlock().arrival = Some(Arrival::dropped("b1"));
-		db.rlock().get(ingested).unwrap().wlock().arrival = Some(Arrival::ingested("run1"));
+		db.rlock().get(dropped).unwrap().wlock().arrival =
+			Some(Box::new(Arrival::dropped("b1")));
+		db.rlock().get(ingested).unwrap().wlock().arrival =
+			Some(Box::new(Arrival::ingested("run1")));
 		let view = db.wlock().create_view(
 			"john".into(),
 			"hand-picked".into(),
@@ -1372,7 +1374,8 @@ mod tests {
 		let older = add_media(&db, 2, "Also By Hand", "john", 2);
 		add_media(&db, 3, "From A Machine", "john", 3);
 		for id in [dropped, older] {
-			db.rlock().get(id).unwrap().wlock().arrival = Some(Arrival::dropped("b1"));
+			db.rlock().get(id).unwrap().wlock().arrival =
+				Some(Box::new(Arrival::dropped("b1")));
 		}
 		let page = |order: Order| {
 			let view = db.wlock().create_view(
@@ -1743,7 +1746,8 @@ mod tests {
 
 		let db = test_db();
 		let hand = add_media(&db, 1, "By Hand", "john", 1);
-		db.rlock().get(hand).unwrap().wlock().arrival = Some(Arrival::dropped("b1"));
+		db.rlock().get(hand).unwrap().wlock().arrival =
+			Some(Box::new(Arrival::dropped("b1")));
 		// A real content hash, unlike `add_media`'s default meta, so the
 		// tree can name it by blob and `by_hash` can find it back.
 		let filed = db

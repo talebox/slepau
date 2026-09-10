@@ -96,11 +96,11 @@ impl DB {
 					_type: m.meta._type.clone(),
 					size: m.meta.size,
 					created: m.created,
-					probe: m.meta.probe.clone(),
+					probe: m.meta.probe.as_deref().cloned(),
 					owners: owners.remove(&m.id).unwrap_or_default(),
 					taken: m.taken,
 					phash: m.meta.probe.as_ref().and_then(|p| p.phash),
-					arrival: m.arrival.clone(),
+					arrival: m.arrival.as_deref().cloned(),
 				})
 			})
 			.collect();

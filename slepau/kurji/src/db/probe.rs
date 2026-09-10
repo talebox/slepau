@@ -788,8 +788,8 @@ pub async fn probe_sweep(
 				let exif = meta
 					.exif
 					.take()
-					.or_else(|| Exif::transient_from_path(&path));
-				probe_path(&path, &meta._type, exif.as_ref())
+					.or_else(|| Exif::transient_from_path(&path).map(Box::new));
+				probe_path(&path, &meta._type, exif.as_deref())
 			});
 			// A probe reads a file, and a blocking read can't be cancelled — on
 			// a two-gigabyte video it runs for seconds. So the *wait* gives way
@@ -814,7 +814,7 @@ pub async fn probe_sweep(
 						None => {
 							// A failed probe still gets recorded (as an empty one)
 							// so we don't retry it on every boot
-							m.meta.probe = Some(probed.unwrap_or_else(Probe::unreadable));
+							m.meta.probe = Some(Box::new(probed.unwrap_or_else(Probe::unreadable)));
 							filled = true;
 						},
 						// Probed before anyone looked for a date: the date (and,
@@ -1040,7 +1040,7 @@ mod test {
 		assert_eq!(meta._type, "image/tiff", "the sniffer reads the container");
 		assert!(meta.exif.is_some(), "the exif reader reads it too");
 
-		let probe = probe_path(&path, &meta._type, meta.exif.as_ref()).unwrap();
+		let probe = probe_path(&path, &meta._type, meta.exif.as_deref()).unwrap();
 		// 2019-07-04 12:30:00 UTC
 		assert_eq!(probe.taken, Some(1_562_243_400));
 		assert!(probe.date_read, "the probe says it looked");
@@ -1068,9 +1068,9 @@ mod test {
 		let exif = meta
 			.exif
 			.take()
-			.or_else(|| Exif::transient_from_path(&path));
+			.or_else(|| Exif::transient_from_path(&path).map(Box::new));
 		assert!(exif.is_some(), "the transient look still reads it");
-		let probe = probe_path(&path, &meta._type, exif.as_ref()).unwrap();
+		let probe = probe_path(&path, &meta._type, exif.as_deref()).unwrap();
 		// 2019-07-04 12:30:00 UTC
 		assert_eq!(probe.taken, Some(1_562_243_400), "the date rides the probe");
 	}
@@ -1098,7 +1098,7 @@ mod test {
 			let meta = FileMeta::from_path(&path);
 			assert_eq!(meta._type, mime, "{name}: the sniffer names the container");
 			assert!(meta.exif.is_some(), "{name}: the exif reader reads it");
-			let probe = probe_path(&path, &meta._type, meta.exif.as_ref()).unwrap();
+			let probe = probe_path(&path, &meta._type, meta.exif.as_deref()).unwrap();
 			assert_eq!(probe.kind, SourceKind::Raw, "{name}");
 			// 2022-09-13 08:56:24 UTC
 			assert_eq!(probe.taken, Some(1_663_059_384), "{name}");
@@ -1144,12 +1144,12 @@ mod test {
 		std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
 		std::fs::write(&blob, &bytes).unwrap();
 		// The probe an older binary recorded: the kind, and never a date
-		meta.probe = Some(Probe {
+		meta.probe = Some(Box::new(Probe {
 			kind: SourceKind::Raw,
 			width: Some(5184),
 			height: Some(3456),
 			..Default::default()
-		});
+		}));
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let id = db.rlock().new_id().unwrap();
 		db.wlock().add(
@@ -1495,14 +1495,14 @@ mod test {
 		std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
 		std::fs::write(&blob, &bytes).unwrap();
 		// The probe an older binary recorded: dims and dates, no phash yet
-		meta.probe = Some(Probe {
+		meta.probe = Some(Box::new(Probe {
 			kind: SourceKind::Raster,
 			width: Some(64),
 			height: Some(64),
 			date_read: true,
 			tags_read: true,
 			..Default::default()
-		});
+		}));
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let id = db.rlock().new_id().unwrap();
 		db.wlock().add(
@@ -1570,10 +1570,10 @@ mod test {
 		let expected = phash_of_rendered(&rendered).unwrap();
 
 		let mut meta = FileMeta::from(&vec![1u8, 2, 3]);
-		meta.probe = Some(Probe {
+		meta.probe = Some(Box::new(Probe {
 			kind: SourceKind::Raw,
 			..Default::default()
-		});
+		}));
 		let media: LockedAtomic<Media> = Arc::new(RwLock::new(Media {
 			meta,
 			..Default::default()
@@ -1611,11 +1611,11 @@ mod test {
 		gradient(16, 16).save(&rendered).unwrap();
 
 		let mut meta = FileMeta::from(&vec![1u8, 2, 3]);
-		meta.probe = Some(Probe {
+		meta.probe = Some(Box::new(Probe {
 			kind: SourceKind::Raster,
 			phash: None,
 			..Default::default()
-		});
+		}));
 		let media: LockedAtomic<Media> = Arc::new(RwLock::new(Media {
 			meta,
 			..Default::default()

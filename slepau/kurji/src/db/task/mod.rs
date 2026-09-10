@@ -482,12 +482,12 @@ mod test {
 	fn raster_meta(kind: SourceKind, w: u32, h: u32) -> FileMeta {
 		let mut meta = FileMeta::default();
 		meta._type = "image/png".into();
-		meta.probe = Some(Probe {
+		meta.probe = Some(Box::new(Probe {
 			kind,
 			width: Some(w),
 			height: Some(h),
 			..Default::default()
-		});
+		}));
 		meta
 	}
 

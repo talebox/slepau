@@ -4003,10 +4003,10 @@ mod test {
 		// bytes sniff as text/plain, which no <img> can render
 		let mut meta = FileMeta::from(&vec![60u8, 61]);
 		meta._type = "".into();
-		meta.probe = Some(crate::db::probe::Probe {
+		meta.probe = Some(Box::new(crate::db::probe::Probe {
 			kind: crate::db::probe::SourceKind::Vector,
 			..Default::default()
-		});
+		}));
 		let id = db
 			.add(
 				Media {
@@ -4048,12 +4048,12 @@ mod test {
 		let mut db = DB::default();
 		let mut meta = FileMeta::from(&vec![21u8, 22]);
 		meta._type = "image/png".into();
-		meta.probe = Some(Probe {
+		meta.probe = Some(Box::new(Probe {
 			width: Some(4000),
 			height: Some(4000),
 			kind: SourceKind::Raster,
 			..Default::default()
-		});
+		}));
 		let id = db
 			.add(
 				Media {
@@ -4073,12 +4073,12 @@ mod test {
 			let mut media = media.wlock();
 			let info = media.versions.entry(rung.clone()).or_default();
 			info.meta._type = "image/webp".into();
-			info.meta.probe = Some(Probe {
+			info.meta.probe = Some(Box::new(Probe {
 				width: Some(500),
 				height: Some(500),
 				kind: SourceKind::Raster,
 				..Default::default()
-			});
+			}));
 		}
 		let path = rung_ref.path_out();
 		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -4208,7 +4208,7 @@ mod test {
 		};
 		media.meta._type = "video/mp4".into();
 		// A transient ffprobe failure records an empty probe
-		media.meta.probe = Some(Probe::default());
+		media.meta.probe = Some(Box::new(Probe::default()));
 		let mut failed = VersionInfo::default();
 		failed.error = Some("disk full".into());
 		media
@@ -4244,10 +4244,10 @@ mod test {
 			..Default::default()
 		};
 		media.meta._type = "text/plain".into();
-		media.meta.probe = Some(Probe {
+		media.meta.probe = Some(Box::new(Probe {
 			kind: SourceKind::Vector,
 			..Default::default()
-		});
+		}));
 		heal(&mut media);
 		assert!(media.meta.probe.is_some());
 
@@ -4258,10 +4258,10 @@ mod test {
 			..Default::default()
 		};
 		media.meta._type = "image/tiff".into();
-		media.meta.probe = Some(Probe {
+		media.meta.probe = Some(Box::new(Probe {
 			kind: SourceKind::Raw,
 			..Default::default()
-		});
+		}));
 		heal(&mut media);
 		assert!(media.meta.probe.is_some());
 	}
@@ -4337,12 +4337,12 @@ mod test {
 		let mut db = DB::default();
 		let mut meta = FileMeta::from(&vec![30u8]);
 		meta._type = "image/png".into();
-		meta.probe = Some(crate::db::probe::Probe {
+		meta.probe = Some(Box::new(crate::db::probe::Probe {
 			width: Some(4000),
 			height: Some(4000),
 			kind: SourceKind::Raster,
 			..Default::default()
-		});
+		}));
 		let id = db
 			.add(
 				Media {
@@ -4855,12 +4855,12 @@ mod test {
 		let mut db = DB::default();
 		let mut meta = FileMeta::from(&vec![41u8, 42]);
 		meta._type = "image/png".into();
-		meta.probe = Some(Probe {
+		meta.probe = Some(Box::new(Probe {
 			width: Some(4000),
 			height: Some(4000),
 			kind: SourceKind::Raster,
 			..Default::default()
-		});
+		}));
 		let id = db
 			.add(
 				Media {
@@ -4880,12 +4880,12 @@ mod test {
 			let mut media = media.wlock();
 			let info = media.versions.entry(rung.clone()).or_default();
 			info.meta._type = "image/webp".into();
-			info.meta.probe = Some(Probe {
+			info.meta.probe = Some(Box::new(Probe {
 				width: Some(500),
 				height: Some(500),
 				kind: SourceKind::Raster,
 				..Default::default()
-			});
+			}));
 		}
 		let path = VersionReference::from((id, rung.clone())).path_out();
 		std::fs::create_dir_all(path.parent().unwrap()).unwrap();

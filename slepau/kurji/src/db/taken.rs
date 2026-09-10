@@ -299,15 +299,15 @@ mod test {
 	#[test]
 	fn capture_metadata_outranks_the_name_and_mtime_never_speaks() {
 		let mut meta = FileMeta::default();
-		meta.probe = Some(Probe {
+		meta.probe = Some(Box::new(Probe {
 			taken: Some(1_562_889_600),
 			..Default::default()
-		});
+		}));
 		let t = derive(&meta, "20010101_000000.jpg").unwrap();
 		assert_eq!((t.ts, t.confidence), (1_562_889_600, Confidence::Exif));
 
 		// An empty probe defers to the name
-		meta.probe = Some(Probe::default());
+		meta.probe = Some(Box::new(Probe::default()));
 		let t = derive(&meta, "20010101_000000.jpg").unwrap();
 		assert_eq!(t.confidence, Confidence::Name);
 
@@ -315,10 +315,10 @@ mod test {
 		assert_eq!(derive(&meta, "holiday.jpg"), None);
 
 		// A pre-1990 metadata date is a broken clock, not a fact
-		meta.probe = Some(Probe {
+		meta.probe = Some(Box::new(Probe {
 			taken: Some(100),
 			..Default::default()
-		});
+		}));
 		assert_eq!(derive(&meta, "x.jpg"), None);
 	}
 
@@ -332,10 +332,10 @@ mod test {
 			name: "20010101_000000.jpg".into(),
 			..Default::default()
 		};
-		media.meta.probe = Some(Probe {
+		media.meta.probe = Some(Box::new(Probe {
 			taken: Some(1_562_889_600),
 			..Default::default()
-		});
+		}));
 		media.taken = derive(&media.meta, &media.name);
 		assert_eq!(media.taken.unwrap().confidence, Confidence::Exif);
 		db.wlock().add(media, "john".into());
@@ -375,10 +375,10 @@ mod test {
 			name: "beach.jpg".into(),
 			..Default::default()
 		};
-		media.meta.probe = Some(Probe {
+		media.meta.probe = Some(Box::new(Probe {
 			taken: Some(1_600_000_000),
 			..Default::default()
-		});
+		}));
 		db.wlock().add(media, "john".into());
 		let get = || db.rlock().get(1u64.into()).unwrap().rlock().taken;
 		date_fresh_probe(&db, 1u64.into());
@@ -408,10 +408,10 @@ mod test {
 				..Default::default()
 			};
 			if taken.is_some() {
-				media.meta.probe = Some(Probe {
+				media.meta.probe = Some(Box::new(Probe {
 					taken,
 					..Default::default()
-				});
+				}));
 			}
 			db.wlock().add(media, "john".into());
 		};

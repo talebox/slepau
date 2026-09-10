@@ -3800,7 +3800,7 @@ mod tests {
 		Media {
 			id: id.into(),
 			meta: FileMeta::from(&vec![id as u8]),
-			arrival,
+			arrival: arrival.map(Box::new),
 			taken: taken_ts.map(|ts| crate::db::taken::Taken {
 				ts,
 				confidence: crate::db::taken::Confidence::Told,

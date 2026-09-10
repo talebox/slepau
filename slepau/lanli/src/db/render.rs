@@ -122,6 +122,28 @@ impl DB {
 		true
 	}
 
+	/// Both rendered maps in one swap and one rebuild. The pass renders
+	/// them together off one walk of the judgment cache and lands them
+	/// one after the other, so the index it built in between is a whole
+	/// pass over the facts that nobody ever reads — and it is built under
+	/// the write guard, where every door on the box waits for it.
+	///
+	/// The pair each keep their own entry point for one phase while the
+	/// pass moves over ([`Self::set_labels`], [`Self::set_events`]).
+	pub fn set_labels_events(
+		&mut self,
+		labels: BTreeMap<String, BTreeMap<B3, f32>>,
+		events: BTreeMap<String, BTreeMap<B3, f32>>,
+	) -> bool {
+		if labels == self.labels && events == self.events {
+			return false;
+		}
+		self.labels = labels;
+		self.events = events;
+		self.rebuild_index();
+		true
+	}
+
 	/// Replaces the near-dup clusters wholesale, naming each group
 	/// `<stem>_<quint>` off its hash-smallest member — deterministic, so
 	/// the same corpus names the same clusters on any machine.
@@ -218,6 +240,10 @@ impl DB {
 	/// timeline, and a housemate's photo would stand in for one they
 	/// can't see.
 	pub fn rebuild_index(&mut self) {
+		#[cfg(test)]
+		{
+			self.rebuilds += 1;
+		}
 		self.index.clear();
 		self.rule_labels.clear();
 		// The floor's own labels, gathered off the facts: a rule fired, so
@@ -246,12 +272,27 @@ impl DB {
 				folded.entry(b3).or_insert(rep);
 			}
 		}
+		// What each representative files under, and who may see it, once
+		// per cluster instead of once per folded member: the guard below
+		// asks the same two questions of the same handful of reps for
+		// every one of a burst's twelve, and `keys_of` is two `format!`s
+		// a piece.
+		let reps: BTreeSet<&B3> = folded.values().copied().collect();
+		let rep_stands: BTreeMap<&B3, (Vec<String>, &BTreeSet<String>)> = reps
+			.into_iter()
+			.filter_map(|rep| {
+				self
+					.facts
+					.get(rep)
+					.map(|r| (rep, (Self::keys_of(r), &r.owners)))
+			})
+			.collect();
 		for (b3, facts) in &self.facts {
 			for key in Self::keys_of(facts) {
 				if key.starts_with("date/")
 					&& folded.get(b3).is_some_and(|rep| {
-						self.facts.get(*rep).is_some_and(|r| {
-							Self::keys_of(r).contains(&key) && facts.owners.is_subset(&r.owners)
+						rep_stands.get(*rep).is_some_and(|(keys, owners)| {
+							keys.contains(&key) && facts.owners.is_subset(owners)
 						})
 					}) {
 					continue;

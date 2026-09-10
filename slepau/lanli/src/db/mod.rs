@@ -246,6 +246,25 @@ pub struct DB {
 	/// costs a churny place its demotion for the little while it takes to
 	/// change once more.
 	churn: BTreeMap<String, Churn>,
+	/// How many times the index has been rebuilt, and how many times the
+	/// groups have been re-derived. Both are whole passes over the corpus
+	/// under the write guard, and "how many of these does one cycle do"
+	/// is a promise with no other way to check it — so the meter exists
+	/// only under `cfg(test)`, where [`Self::rebuilds`] and
+	/// [`Self::regroups`] read it.
+	#[cfg(test)]
+	rebuilds: u64,
+	#[cfg(test)]
+	regroups: u64,
+}
+
+#[cfg(test)]
+impl DB {
+	/// Index rebuilds so far — the write lock's meter (see the fields).
+	pub(crate) fn rebuilds(&self) -> u64 { self.rebuilds }
+
+	/// Group re-derivations so far.
+	pub(crate) fn regroups(&self) -> u64 { self.regroups }
 }
 
 /// One group's churn mark — see [`DB::mark_churn`].

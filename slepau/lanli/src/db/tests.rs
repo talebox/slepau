@@ -495,3 +495,38 @@ fn two_cuts_sharing_a_first_member_both_survive_with_distinct_names() {
 		"naming must not depend on the order the ladder handed the cuts over"
 	);
 }
+
+// ── P4: one rebuild where the pass tail took two ─────────────────────
+
+fn scores(name: &str, b3: &str) -> BTreeMap<String, BTreeMap<B3, f32>> {
+	[(name.to_string(), [(b3.to_string(), 0.9)].into())].into()
+}
+
+/// **P4's gate.** Landing both rendered maps together answers the same
+/// index the old pair answered, and pays for one pass over the facts
+/// instead of two — the second was built under the write guard and read
+/// by nobody.
+#[test]
+fn labels_and_events_land_together_in_one_rebuild() {
+	let a = "aa".repeat(32);
+	let (labels, events) = (scores("home/taxes", &a), scores("birthday", &a));
+
+	let mut apart = seeded();
+	let before = apart.rebuilds();
+	assert!(apart.set_labels(labels.clone()));
+	assert!(apart.set_events(events.clone()));
+	assert_eq!(apart.rebuilds() - before, 2, "the old pair rebuilt twice");
+
+	let mut together = seeded();
+	let before = together.rebuilds();
+	assert!(together.set_labels_events(labels.clone(), events.clone()));
+	assert_eq!(together.rebuilds() - before, 1, "one swap, one rebuild");
+
+	assert_eq!(apart.index, together.index);
+	assert_eq!(apart.labels, together.labels);
+	assert_eq!(apart.events, together.events);
+	// Landing the same pair again is nothing moved, and nothing rebuilt
+	let before = together.rebuilds();
+	assert!(!together.set_labels_events(labels, events));
+	assert_eq!(together.rebuilds(), before);
+}

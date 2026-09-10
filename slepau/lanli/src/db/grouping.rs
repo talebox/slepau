@@ -138,7 +138,13 @@ impl DB {
 	}
 
 	/// Re-derives the groups from the facts and the dirs as they stand.
-	pub fn regroup(&mut self) { self.groups = groups::groups(self); }
+	pub fn regroup(&mut self) {
+		#[cfg(test)]
+		{
+			self.regroups += 1;
+		}
+		self.groups = groups::groups(self);
+	}
 
 	/// The groups, by id — the unit of judgment.
 	pub fn groups(&self) -> &BTreeMap<String, Group> { &self.groups }

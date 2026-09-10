@@ -53,11 +53,11 @@ pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 
 /// Every boot-time singleton kurji's doors reach for, in one place.
 ///
-/// The doors took these as `Extension`s — five layers, and a missing one
-/// a 500 found by whoever opened that door. As the router's state they
-/// are part of its type: forget one and the crate doesn't build. Each
-/// field derives [`FromRef`], so a door that wants the DB asks for the DB
-/// rather than for everything.
+/// The doors took these as `Extension`s — 58 params off four layers, and
+/// a missing layer a 500 found by whoever opened that door. As the
+/// router's state they are part of its type: forget one and the crate
+/// doesn't build. Each field derives [`FromRef`], so a door that wants
+/// the DB asks for the DB rather than for everything.
 ///
 /// **Per-request values stay extensions**, which is what extensions are
 /// for: `auth::UserClaims` (who is asking) and [`librarian::ForUser`] (who

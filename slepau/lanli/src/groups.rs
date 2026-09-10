@@ -8,10 +8,13 @@
 //!
 //! Identity is the provenance key, derived every sweep, never persisted;
 //! a person's answers hang off it (`crate::db::DB::answers`) and survive
-//! re-derivation. A chain's key is its first member's
-//! arrival, so a late member joins without re-keying it. Groups nest —
-//! a directory under a directory, a folder inside a drop — and a parent's
-//! judgment is context for the child's.
+//! re-derivation — as long as the key still derives. A chain's key is its
+//! first member's arrival, and an *older* member arriving late moves that
+//! first: the chain comes back under a new id, and the `judged`/`answers`
+//! rows keyed to the old one are orphans until
+//! [`crate::db::DB::regroup`] migrates them onto the group now holding
+//! their members. Groups nest — a directory under a directory, a folder
+//! inside a drop — and a parent's judgment is context for the child's.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -308,6 +311,14 @@ pub fn groups(db: &DB) -> BTreeMap<String, Group> {
 	}
 
 	// ── chains: one cohort's loose arrivals, by the clock ──
+	// `chain/<owners>/<first created>`, and `first` is a fact about the
+	// corpus rather than about the group: an older record syncing in later,
+	// or a member bridging two runs, moves it and the chain re-keys.
+	// Nothing here follows the move — `crate::db::DB::regroup` migrates the
+	// `judged`/`answers` rows whose group id vanished onto the group now
+	// holding their members. That migration is load-bearing on the first
+	// boot after the owner-set keys land, too: every co-owned chain
+	// re-keys at once, from `chain/anna/…` to `chain/anna+bob/…`.
 	let (group_gap, single_gap) = gaps();
 	for ((owners, stamped), mut rows) in loose {
 		rows.sort();

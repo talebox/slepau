@@ -109,6 +109,94 @@ pub fn service_of_dataset(dataset: &str) -> Option<&'static str> {
 		})
 }
 
+// ── the declared names ──────────────────────────────────────────────────────
+
+/// **The list of what is configuration** — `config/names.toml`, baked in at
+/// build the way `config/knobs.toml` and `config/regex.toml` already are.
+///
+/// Declaredness has to be uniform or it is decoration. Before this table the
+/// per-service names were declared by [`Conf::build`] happening to read them,
+/// the box-level ones by a `lazy_static` somewhere in some crate, and the
+/// test knobs by a hand-written list inside `config_audit` — three kinds of
+/// declaration, so three things to forget. What was in fact forgotten was
+/// `WEB_DIST`: shipped in six configs, read by nothing, pointing at a Parcel
+/// target that had never existed. Unread config reads like a fact.
+///
+/// The file itself says what each scope means and what is deliberately left
+/// out of it.
+const NAMES_TOML: &str = include_str!("../../config/names.toml");
+
+/// What an env name is *about* — and therefore who may disagree about it.
+/// See `config/names.toml` for what each one commits to.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+	/// Per-service, through [`Conf::var`]. Every file and every port.
+	Service,
+	/// One value for the whole box, whoever is asking.
+	Box,
+	/// The one binary's own — `talebox`, not a slepau it carries.
+	Node,
+	/// A test harness's, and no config file's.
+	Test,
+}
+
+/// One declared env name.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct Name {
+	pub name: String,
+	pub scope: Scope,
+	/// One clause: what it decides, for whoever is changing it.
+	pub about: String,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct Names {
+	#[serde(default, rename = "name")]
+	names: Vec<Name>,
+}
+
+/// Panics on a table that doesn't parse, and that is the point: a build
+/// whose config declaration is unreadable is a build that can't tell
+/// configuration from a typo.
+fn parse_names(text: &str) -> Vec<Name> {
+	toml::from_str::<Names>(text)
+		.expect("config/names.toml is the config declaration; it must parse")
+		.names
+}
+
+/// Every env name this repo reads, as `config/names.toml` writes it down.
+pub fn names() -> &'static [Name] {
+	static NAMES: OnceLock<Vec<Name>> = OnceLock::new();
+	NAMES.get_or_init(|| parse_names(NAMES_TOML))
+}
+
+/// The declaration for `name`, or `None` for a name nothing here reads.
+pub fn declared(name: &str) -> Option<&'static Name> {
+	names().iter().find(|v| v.name == name)
+}
+
+/// What a config key means: the declared name it resolves to, and the
+/// service whose prefix it carried, if any.
+///
+/// `AUTH_DB_PATH` is `DB_PATH` for `auth`; a bare `DB_PATH` is `DB_PATH`
+/// for whoever reads it. `KURJI_SOCKET` is declared whole *and* resolves as
+/// `SOCKET` for kurji — the same fact said twice, and either reading is
+/// right, so the whole name is tried first.
+///
+/// `None` is a key this repo reads nowhere.
+pub fn declared_key(key: &str) -> Option<(&'static Name, Option<&'static str>)> {
+	if let Some(name) = declared(key) {
+		return Some((name, None));
+	}
+	let (prefix, rest) = key.split_once('_')?;
+	let service = SERVICES
+		.iter()
+		.find(|s| s.eq_ignore_ascii_case(prefix))
+		.copied()?;
+	declared(rest).map(|name| (name, Some(service)))
+}
+
 /// One service's slice of the process environment, plus the per-service
 /// state that used to be a global static. Resolved once, on [`Conf::of`].
 pub struct Conf {

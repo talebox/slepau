@@ -35,6 +35,7 @@ use std::{
 	time::Duration,
 };
 
+use common::utils::MutexRecover;
 use serde_json::json as j;
 
 use crate::node::{self, Node, founded, json, request, until};
@@ -104,7 +105,7 @@ impl Distributor {
 					if len > 0 {
 						stream.read_exact(&mut body).ok();
 					}
-					record.lock().unwrap().push(Poke {
+					record.mlock().push(Poke {
 						path,
 						body: body.len(),
 					});
@@ -129,8 +130,7 @@ impl Distributor {
 		let want = format!("/{whose}");
 		self
 			.seen
-			.lock()
-			.unwrap()
+			.mlock()
 			.iter()
 			.filter(|poke| poke.path == want)
 			.cloned()

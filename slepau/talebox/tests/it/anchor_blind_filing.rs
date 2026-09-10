@@ -67,6 +67,7 @@ use std::{
 	time::Duration,
 };
 
+use common::utils::MutexRecover;
 use serde_json::{Value, json as j};
 
 use crate::node::{self, Node, Spawn};
@@ -267,9 +268,9 @@ struct Stub {
 }
 
 impl Stub {
-	fn count(&self) -> usize { self.calls.lock().unwrap().len() }
+	fn count(&self) -> usize { self.calls.mlock().len() }
 
-	fn snapshot(&self) -> Vec<(String, String)> { self.calls.lock().unwrap().clone() }
+	fn snapshot(&self) -> Vec<(String, String)> { self.calls.mlock().clone() }
 
 	/// Every judgment so far: the bodies of the `chat/completions`
 	/// requests. A `GET /v1/models` is the librarian's patience probe
@@ -332,7 +333,7 @@ fn stub_upstream(content: &'static str) -> Stub {
 				// Keep-alive: serve requests on this connection until EOF.
 				while let Some((path, body)) = read_http_request(&mut s) {
 					let tool = tool_named(&body).unwrap_or_else(|| "describe_group".into());
-					log.lock().unwrap().push((path, body));
+					log.mlock().push((path, body));
 					let reply = j!({
 						"choices": [{
 							"index": 0,

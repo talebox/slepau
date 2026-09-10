@@ -9,7 +9,10 @@
 use std::collections::BTreeSet;
 
 use axum::http::Method;
-use common::federation::{CAP_BLIND, CAP_MEMBER, Doc, NodeEntry};
+use common::{
+	federation::{CAP_BLIND, CAP_MEMBER, Doc, NodeEntry},
+	utils::MutexRecover,
+};
 
 use super::*;
 
@@ -458,7 +461,7 @@ async fn resolved(
 	let answer = resolve(id, |service, path| {
 		let knocks = &knocks;
 		Box::pin(async move {
-			knocks.lock().unwrap().push((service, path));
+			knocks.mlock().push((service, path));
 			let status = script
 				.iter()
 				.find(|(who, _)| *who == service)

@@ -42,6 +42,7 @@ use std::{
 	time::{Duration, Instant},
 };
 
+use common::utils::MutexRecover;
 use pasetors::{
 	keys::{AsymmetricKeyPair, Generate},
 	version4::V4,
@@ -561,7 +562,7 @@ pub fn drain(
 			if read == 0 {
 				return;
 			}
-			let mut out = into.lock().unwrap();
+			let mut out = into.mlock();
 			out.push_str(&String::from_utf8_lossy(&buf[..read]));
 			if out.len() > KEEP * 2 {
 				// On a char boundary, or `String::drain` panics on a multi-byte
@@ -617,7 +618,7 @@ impl Node {
 	pub fn stop_talking(&mut self) { self.tty.take(); }
 
 	/// Everything the box has printed so far.
-	pub fn output(&self) -> String { self.out.lock().unwrap().clone() }
+	pub fn output(&self) -> String { self.out.mlock().clone() }
 
 	/// Blocks until the child exits, and hands back what it printed. The
 	/// ceremony suites assert on this: a refusal a family can act on is a
@@ -646,7 +647,7 @@ impl Node {
 	/// the machine out.
 	pub fn wait_for_line(&mut self, needle: &str, within: Duration) -> String {
 		let found = poll(within, Duration::from_millis(100), || {
-			if self.out.lock().unwrap().contains(needle) {
+			if self.out.mlock().contains(needle) {
 				return Some(());
 			}
 			// A box that exited is never going to print it. Read the corpse
@@ -658,7 +659,7 @@ impl Node {
 					// Let the drains finish before quoting the output, or the
 					// panic message is missing the last thing it printed.
 					std::thread::sleep(Duration::from_millis(100));
-					if self.out.lock().unwrap().contains(needle) {
+					if self.out.mlock().contains(needle) {
 						return Some(());
 					}
 					panic!(

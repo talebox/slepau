@@ -27,6 +27,7 @@ use std::{
 };
 
 use client::blobs::BlobCache;
+use common::utils::MutexRecover;
 use dacru::{
 	facets::{FacetRooms, NodeFacets},
 	hosts::{HOSTS_ROOT_INO, HostsRoom},
@@ -148,7 +149,7 @@ fn the_rooms_render_lanlis_views_and_vanish_gracefully_without_it() {
 		librarian.child.kill().ok();
 		panic!(
 			"lanli never settled.\n— lanli said —\n{}\n— the box said —\n{}",
-			librarian.out.lock().unwrap(),
+			librarian.out.mlock(),
 			box_.output()
 		);
 	}

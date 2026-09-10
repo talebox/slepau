@@ -49,7 +49,7 @@ use client::{
 	conn::{Config, Event, Handle, Status},
 	journal::{Acked, Outcome},
 };
-use common::utils::LockedAtomic;
+use common::utils::{LockRecover, LockedAtomic};
 use tokio::{net::TcpListener, sync::mpsc};
 
 use super::*;
@@ -297,14 +297,13 @@ pub(crate) fn copied(from: &std::path::Path, to: &std::path::Path) {
 /// (`chunk::db::ops`). The seal/unseal crypto around exactly these bytes
 /// is pinned in the pool's own tests.
 pub(crate) fn restored(db: &LockedAtomic<ChunkDB>) -> LockedAtomic<ChunkDB> {
-	let plain = serde_json::to_vec(&*db.read().unwrap()).unwrap();
+	let plain = serde_json::to_vec(&*db.rlock()).unwrap();
 	Arc::new(RwLock::new(serde_json::from_slice(&plain).unwrap()))
 }
 
 /// The raw value a door holds for a chunk, for asserting what landed.
 pub(crate) fn value_at(db: &LockedAtomic<ChunkDB>, id: &str) -> Option<String> {
-	db.read()
-		.unwrap()
+	db.rlock()
 		.get_chunk_(id.parse().ok()?)
 		.map(|v| v.chunk().value.clone())
 }
@@ -466,8 +465,7 @@ async fn a_journal_queued_at_one_door_drains_at_its_successor_exactly_once() {
 	// 3. The D3 window rides the real fed wire: the head north signs
 	// carries its ring's applied window, and east receives it whole.
 	let applied: Applied = db_a
-		.read()
-		.unwrap()
+		.rlock()
 		.applied()
 		.into_iter()
 		.map(|held| (held.user, held.op))
@@ -524,7 +522,7 @@ async fn a_journal_queued_at_one_door_drains_at_its_successor_exactly_once() {
 	})
 	.await;
 	assert_eq!(
-		db_c.read().unwrap().get_chunks("john").len(),
+		db_c.rlock().get_chunks("john").len(),
 		3,
 		"exactly the three notes — no copy, no second create"
 	);
@@ -566,7 +564,7 @@ async fn a_journal_queued_at_one_door_drains_at_its_successor_exactly_once() {
 	let (_, outcome, landed) = acked(&mut rx, 1).await.remove(0);
 	assert_eq!(outcome, Outcome::Created);
 	assert_eq!(landed.as_deref(), Some(fresh.as_str()));
-	assert_eq!(db_c.read().unwrap().get_chunks("john").len(), 4);
+	assert_eq!(db_c.rlock().get_chunks("john").len(), 4);
 	stopped(&handle, &mut rx).await;
 }
 
@@ -678,14 +676,12 @@ fn died_before_the_seal(journal: &std::path::Path, op: &str, outcome: Outcome) {
 /// is the one the door recorded for `op` itself. Answers how many it took.
 fn forgotten(db: &LockedAtomic<ChunkDB>, user: &str, op: &str) -> usize {
 	let recorded = db
-		.read()
-		.unwrap()
+		.rlock()
 		.op_seen(user, op)
 		.expect("the door remembers the op it applied");
 	let mut written = 0;
-	while db.read().unwrap().op_seen(user, op).is_some() {
-		db.write()
-			.unwrap()
+	while db.rlock().op_seen(user, op).is_some() {
+		db.wlock()
 			.op_record(user, &client::proto::mint_op(), recorded.clone());
 		written += 1;
 		assert!(written <= 100_000, "the ring never forgets {op}?");
@@ -738,7 +734,7 @@ async fn a_create_the_ring_forgot_goes_again_and_makes_no_second_note() {
 		(op.as_str(), Outcome::Created, Some(id.as_str()))
 	);
 	stopped(&handle, &mut rx).await;
-	assert!(db.read().unwrap().op_seen("john", &op).is_some());
+	assert!(db.rlock().op_seen("john", &op).is_some());
 
 	// 3. The phone died before the seal; the door forgot the op meanwhile.
 	died_before_the_seal(&twin, &op, Outcome::Created);
@@ -749,7 +745,7 @@ async fn a_create_the_ring_forgot_goes_again_and_makes_no_second_note() {
 
 	// The promise: one note, the one that landed, nothing beside it.
 	assert_eq!(
-		db.read().unwrap().get_chunks("john").len(),
+		db.rlock().get_chunks("john").len(),
 		1,
 		"a resent create the ring forgot (after {written} other writes) must not make a second note"
 	);
@@ -814,7 +810,7 @@ async fn an_edit_the_ring_forgot_goes_again_and_mints_no_copy() {
 
 	// The promise: the note as the edit left it, and no copy of it.
 	assert_eq!(
-		db.read().unwrap().get_chunks("john").len(),
+		db.rlock().get_chunks("john").len(),
 		1,
 		"a resent edit the ring forgot (after {written} other writes) must not mint a conflict copy of what already landed"
 	);

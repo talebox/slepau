@@ -24,6 +24,7 @@ use common::{
 	node::Delivered,
 	socket::{PEN_MOVED, ResourceMessage},
 	stage,
+	utils::LockRecover,
 	wire::{
 		Beacon, SealedKey, Wire, WireHandle, WireKey, datasets_behind, fence_by_delivery,
 	},
@@ -195,7 +196,7 @@ impl Node {
 	/// `connector` field.
 	#[cfg(test)]
 	pub(super) fn set_connector(&self, connector: super::transport::Connector) {
-		*self.connector.write().unwrap() = Some(connector);
+		*self.connector.wlock() = Some(connector);
 	}
 
 	/// This box's name in the doc in force — one quint, and the prefix of
@@ -207,7 +208,7 @@ impl Node {
 	/// Peers that have missed [`PEER_DOWN_SECS`] of beacons. The front door
 	/// reads this to decide whether a foreign id is worth a 307 or whether
 	/// it should serve what this box holds instead.
-	pub fn down(&self) -> Arc<BTreeSet<String>> { self.down.read().unwrap().clone() }
+	pub fn down(&self) -> Arc<BTreeSet<String>> { self.down.rlock().clone() }
 
 	/// **The doc on disk, re-read** — what the beacon loop does every tick,
 	/// so a doc another process wrote beside the pool (`talebox doc sign`,
@@ -369,7 +370,7 @@ impl Node {
 		vreji::fed::log_beacon(beacon);
 		let name = from.to_owned();
 		{
-			let mut peers = self.peers.write().unwrap();
+			let mut peers = self.peers.wlock();
 			peers.insert(name.clone(), Seen {
 				beacon: beacon.clone(),
 				at: pool::now_secs(),
@@ -572,7 +573,7 @@ impl Node {
 		let now = pool::now_secs();
 		let mut down = BTreeSet::new();
 		let mut live = BTreeSet::new();
-		let mut peers = self.peers.write().unwrap();
+		let mut peers = self.peers.wlock();
 		for (name, seen) in peers.iter_mut() {
 			let silent = now.saturating_sub(seen.at);
 			if silent < PEER_DOWN_SECS {
@@ -594,7 +595,7 @@ impl Node {
 			warn!("[fed] {name} has been silent for {silent}s.");
 		}
 		let returned: BTreeSet<String> = {
-			let mut slot = self.down.write().unwrap();
+			let mut slot = self.down.wlock();
 			let back = slot.difference(&down).cloned().collect();
 			*slot = Arc::new(down);
 			back
@@ -614,8 +615,7 @@ impl Node {
 	pub fn beacons(&self) -> BTreeMap<String, Beacon> {
 		self
 			.peers
-			.read()
-			.unwrap()
+			.rlock()
 			.iter()
 			.map(|(name, seen)| (name.clone(), seen.beacon.clone()))
 			.collect()
@@ -984,7 +984,7 @@ impl std::fmt::Display for Demotion {
 
 impl Node {
 	/// Every pen this box has lost since boot, oldest first.
-	pub fn demotions(&self) -> Vec<Demotion> { self.demotions.read().unwrap().clone() }
+	pub fn demotions(&self) -> Vec<Demotion> { self.demotions.rlock().clone() }
 
 	/// **Failure walkthrough 4's trigger.** A doc just took a pen this box
 	/// held; replay whatever tail it owes the node that took it.
@@ -1047,7 +1047,7 @@ impl Node {
 				replayed,
 			};
 			info!("[fed] {demotion}");
-			self.demotions.write().unwrap().push(demotion);
+			self.demotions.wlock().push(demotion);
 		}
 	}
 

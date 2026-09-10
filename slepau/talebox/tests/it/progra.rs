@@ -25,6 +25,7 @@ use std::{
 	time::Duration,
 };
 
+use common::utils::MutexRecover;
 use serde_json::Value;
 
 use crate::{
@@ -172,7 +173,7 @@ fn a_repo_without_a_remote_is_preserved_and_clones_back_whole() {
 	assert!(
 		out.contains("Kept 1 repos safe on your node."),
 		"the shelf says what it kept:\n{out}\n— progra said —\n{}",
-		shelf.out.lock().unwrap()
+		shelf.out.mlock()
 	);
 
 	// The receipt: the same git line shape, plus the one added field

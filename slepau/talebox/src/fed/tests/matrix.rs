@@ -13,6 +13,8 @@
 //! same two invariants off every node. Everything else (peer aging
 //! especially — the weather header says why) stays out.
 
+use common::utils::MutexRecover;
+
 use super::*;
 
 /// One box's place in a mesh, for [`mesh`]: the household it sits in, the
@@ -474,7 +476,7 @@ async fn a_peer_that_lags_the_wire_queue_loses_pings_but_never_heads() {
 		tokio::spawn(async move {
 			loop {
 				match rx.recv().await {
-					Ok(m) => seen.lock().unwrap().push(m.message.resource.clone()),
+					Ok(m) => seen.mlock().push(m.message.resource.clone()),
 					Err(broadcast::error::RecvError::Lagged(_)) => continue,
 					Err(broadcast::error::RecvError::Closed) => return,
 				}
@@ -524,7 +526,7 @@ async fn a_peer_that_lags_the_wire_queue_loses_pings_but_never_heads() {
 	);
 
 	// The pings: the newest survived the skip …
-	let seen = seen.lock().unwrap();
+	let seen = seen.mlock();
 	assert!(
 		seen.iter().any(|r| r == "matrix_lag_survivor"),
 		"the newest ping rides the drained queue to south's fanout (seed {seed})"

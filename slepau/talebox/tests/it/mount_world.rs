@@ -42,6 +42,7 @@ use client::{
 	journal::Journal,
 	secret::{DeviceKey, FileToken, TokenStore},
 };
+use common::utils::MutexRecover;
 use dacru::{
 	courier::Courier,
 	outbox::Outbox,
@@ -98,7 +99,7 @@ impl Mount {
 		let world = Arc::new(Mutex::new(World::new()));
 		// The cold-start half: yesterday's tree, before the wire answers
 		sync::prime(&world, &cache);
-		world.lock().unwrap().load_grace(paths::grace(data));
+		world.mlock().load_grace(paths::grace(data));
 		let (outbox, nudges) = Outbox::open(data).expect("an outbox");
 		let device =
 			Arc::new(DeviceKey::open(paths::device_key(data)).expect("a device key"));
@@ -146,7 +147,7 @@ impl Mount {
 	/// T4a: shutdown, join the wire thread, then clear the grace names.
 	fn down(self) {
 		self.handle.shutdown();
-		self.world.lock().unwrap().clear_grace();
+		self.world.mlock().clear_grace();
 		let waited = self
 			.rt
 			.block_on(async { tokio::time::timeout(Duration::from_secs(10), self.wire).await });
@@ -156,7 +157,7 @@ impl Mount {
 
 	/// Every note this mount holds, by id.
 	fn ids(&self) -> Vec<String> {
-		let world = self.world.lock().unwrap();
+		let world = self.world.mlock();
 		let mut ids: Vec<String> = world.tree.ids().cloned().collect();
 		ids.sort();
 		ids
@@ -164,7 +165,7 @@ impl Mount {
 
 	/// What the root lists, the way a `readdir` would see it.
 	fn names(&self) -> Vec<String> {
-		let world = self.world.lock().unwrap();
+		let world = self.world.mlock();
 		world
 			.entries(ROOT_INO)
 			.unwrap_or_default()
@@ -175,7 +176,7 @@ impl Mount {
 
 	/// What the file called `name` holds — the world's own read path.
 	fn bytes(&self, name: &str) -> Option<String> {
-		let world = self.world.lock().unwrap();
+		let world = self.world.mlock();
 		let ino = world.lookup(ROOT_INO, name)?.ino;
 		world
 			.read_bytes(ino)
@@ -187,7 +188,7 @@ impl Mount {
 	/// Answers the id it was minted under.
 	fn birth(&self, name: &str, text: &str) -> String {
 		let actions = {
-			let mut world = self.world.lock().unwrap();
+			let mut world = self.world.mlock();
 			let ino = world.create(ROOT_INO, name, true).expect("a create");
 			world.write(ino, 0, text.as_bytes()).expect("a write");
 			world.release(ino)
@@ -207,7 +208,7 @@ impl Mount {
 	/// An edit to a note that already exists: write, close, ride the outbox.
 	fn edit(&self, name: &str, text: &str) {
 		let actions = {
-			let mut world = self.world.lock().unwrap();
+			let mut world = self.world.mlock();
 			let ino = world
 				.lookup(ROOT_INO, name)
 				.expect("a note by that name")
@@ -222,7 +223,7 @@ impl Mount {
 
 	/// Everything this device still owes the owner is home.
 	fn settled(&self, id: &str) -> bool {
-		self.outbox.pending_count() == 0 && !self.world.lock().unwrap().is_dirty(id)
+		self.outbox.pending_count() == 0 && !self.world.mlock().is_dirty(id)
 	}
 }
 
@@ -328,7 +329,7 @@ fn a_note_born_here_lands_on_the_node_and_the_ack_clears_it() {
 		until(PATIENCE, || mount.settled(&id)),
 		"the ack never cleared the note (outbox {}, dirty {})",
 		mount.outbox.pending_count(),
-		mount.world.lock().unwrap().is_dirty(&id)
+		mount.world.mlock().is_dirty(&id)
 	);
 	// One note here, under the name line 1 gave it — and no `until`, which
 	// is the point. "Settled" used to be able to go true before the core
@@ -354,7 +355,7 @@ fn a_note_born_here_lands_on_the_node_and_the_ack_clears_it() {
 	// and the new listing from the same held state, so nothing the wire is
 	// doing meanwhile can be read in between
 	let (actions, after) = {
-		let mut world = mount.world.lock().unwrap();
+		let mut world = mount.world.mlock();
 		let actions = world.unlink(ROOT_INO, "trip.md").expect("the true delete");
 		let after: Vec<String> = world
 			.entries(ROOT_INO)
@@ -476,7 +477,7 @@ fn a_cold_start_serves_the_cache_then_resyncs_what_moved() {
 		"the resync never wrote the notes count beside the cache"
 	);
 	let by_title = |m: &Mount, title: &str| -> String {
-		let world = m.world.lock().unwrap();
+		let world = m.world.mlock();
 		world
 			.tree
 			.ids()
@@ -514,7 +515,7 @@ fn a_cold_start_serves_the_cache_then_resyncs_what_moved() {
 	let yesterday = Arc::new(Mutex::new(World::new()));
 	sync::prime(&yesterday, &cache);
 	assert_eq!(
-		yesterday.lock().unwrap().tree.len(),
+		yesterday.mlock().tree.len(),
 		9,
 		"a cold start serves yesterday's tree before the wire answers"
 	);
@@ -531,7 +532,7 @@ fn a_cold_start_serves_the_cache_then_resyncs_what_moved() {
 		"a note the node no longer lists is gone from the mount"
 	);
 	let held = |m: &Mount, id: &str| -> Option<String> {
-		let world = m.world.lock().unwrap();
+		let world = m.world.mlock();
 		world.tree.get(id).map(|n| n.value.clone())
 	};
 	assert!(
@@ -587,7 +588,7 @@ fn a_mount_with_no_session_says_so_and_picks_up_a_login() {
 		box_.output()
 	);
 	assert!(
-		mount.world.lock().unwrap().signed_out.is_some(),
+		mount.world.mlock().signed_out.is_some(),
 		"…and the mount itself knows, so the root can wear the badge"
 	);
 	assert!(
@@ -611,7 +612,7 @@ fn a_mount_with_no_session_says_so_and_picks_up_a_login() {
 		"…and never asked for the notes it could suddenly see"
 	);
 	assert_eq!(
-		mount.world.lock().unwrap().signed_out,
+		mount.world.mlock().signed_out,
 		None,
 		"the badge comes off with the marker"
 	);
@@ -640,8 +641,7 @@ fn a_wire_retitle_leaves_a_grace_name_that_outlives_a_crash() {
 	);
 	let ino = mount
 		.world
-		.lock()
-		.unwrap()
+		.mlock()
 		.lookup(ROOT_INO, "trip.md")
 		.expect("the note is a file")
 		.ino;
@@ -663,8 +663,7 @@ fn a_wire_retitle_leaves_a_grace_name_that_outlives_a_crash() {
 	assert_eq!(
 		mount
 			.world
-			.lock()
-			.unwrap()
+			.mlock()
 			.lookup(ROOT_INO, "trip.md")
 			.map(|e| e.ino),
 		Some(ino),
@@ -683,14 +682,10 @@ fn a_wire_retitle_leaves_a_grace_name_that_outlives_a_crash() {
 		let cache = Cache::open(paths::cache(&data)).expect("the cache");
 		sync::prime(&after_crash, &cache);
 	}
-	after_crash.lock().unwrap().load_grace(paths::grace(&data));
-	after_crash.lock().unwrap().rebuild();
+	after_crash.mlock().load_grace(paths::grace(&data));
+	after_crash.mlock().rebuild();
 	assert_eq!(
-		after_crash
-			.lock()
-			.unwrap()
-			.lookup(ROOT_INO, "trip.md")
-			.is_some(),
+		after_crash.mlock().lookup(ROOT_INO, "trip.md").is_some(),
 		true,
 		"the name a crash interrupted still resolves"
 	);

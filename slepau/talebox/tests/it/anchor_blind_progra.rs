@@ -41,6 +41,8 @@ use std::{
 	time::Duration,
 };
 
+use common::utils::MutexRecover;
+
 use crate::node::{self, Node, Spawn, free_port, poll};
 
 // ── the sidecar ────────────────────────────────────────────────────────
@@ -124,7 +126,7 @@ impl Sidecar {
 		assert!(
 			up.is_some(),
 			"progra never answered on {port}:\n{}",
-			out.lock().unwrap()
+			out.mlock()
 		);
 		Self {
 			child: Some(child),
@@ -133,7 +135,7 @@ impl Sidecar {
 		}
 	}
 
-	fn output(&self) -> String { self.out.lock().unwrap().clone() }
+	fn output(&self) -> String { self.out.mlock().clone() }
 }
 
 // ── raw HTTP, binary-safe ──────────────────────────────────────────────

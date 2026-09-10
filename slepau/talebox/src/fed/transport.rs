@@ -28,6 +28,7 @@ use axum::{
 };
 use common::{
 	federation::{Doc, SignedDoc},
+	utils::LockRecover,
 	wire::{Backoff, Hello, Peer, Proof, WIRE_QUEUE, Wire, WireKey, verify_proof},
 };
 use futures_util::{SinkExt, StreamExt};
@@ -155,7 +156,7 @@ impl Links {
 	/// close, and the claim says so (`replaced`), so the log can tell a
 	/// takeover from a first wiring.
 	pub(super) fn claim(&self, peer: &str) -> Option<Held> {
-		let mut slots = self.slots.write().unwrap();
+		let mut slots = self.slots.wlock();
 		let replaced = match slots.get(peer) {
 			None => false,
 			Some(slot) if slot.heard.elapsed() >= Duration::from_secs(STALE_SECS) => true,
@@ -178,7 +179,7 @@ impl Links {
 
 	/// A frame came in on the connection holding `held`.
 	pub(super) fn heard(&self, peer: &str, held: &Held) {
-		if let Some(slot) = self.slots.write().unwrap().get_mut(peer) {
+		if let Some(slot) = self.slots.wlock().get_mut(peer) {
 			if slot.serial == held.serial {
 				slot.heard = time::Instant::now();
 			}
@@ -188,7 +189,7 @@ impl Links {
 	/// Forgets the claim — if it is still `held`'s. A slot taken over belongs
 	/// to the newer session, and the old one leaving must not take it along.
 	pub(super) fn release(&self, peer: &str, held: &Held) {
-		let mut slots = self.slots.write().unwrap();
+		let mut slots = self.slots.wlock();
 		if slots
 			.get(peer)
 			.is_some_and(|slot| slot.serial == held.serial)
@@ -197,9 +198,7 @@ impl Links {
 		}
 	}
 
-	pub(super) fn holds(&self, peer: &str) -> bool {
-		self.slots.read().unwrap().contains_key(peer)
-	}
+	pub(super) fn holds(&self, peer: &str) -> bool { self.slots.rlock().contains_key(peer) }
 }
 
 // ── who dials whom ──────────────────────────────────────────────
@@ -514,8 +513,7 @@ pub async fn session(node: Arc<Node>, peer: Peer, mut link: Link) {
 	let up = pool::now_secs().saturating_sub(opened);
 	let epoch = node
 		.peers
-		.read()
-		.unwrap()
+		.rlock()
 		.get(&name)
 		.map(|s| s.beacon.epoch)
 		.unwrap_or(0);
@@ -788,7 +786,7 @@ pub(super) type Connector = Arc<
 async fn connect_link(node: &Node, addr: &str) -> Result<Link, String> {
 	#[cfg(test)]
 	{
-		let connector = node.connector.read().unwrap().clone();
+		let connector = node.connector.rlock().clone();
 		if let Some(connect) = connector {
 			return connect(addr.to_owned()).await;
 		}

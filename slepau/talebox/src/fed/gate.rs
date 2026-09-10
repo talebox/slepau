@@ -13,7 +13,7 @@ use std::{
 	sync::{Arc, RwLock},
 };
 
-use common::{federation::Doc, wire::Beacon};
+use common::{federation::Doc, utils::LockRecover, wire::Beacon};
 use log::info;
 use pool::release::Gate;
 use tokio::{sync::watch, task::JoinHandle};
@@ -241,12 +241,12 @@ pub fn wave_gate(
 		// Once per reason, not once a tick: a held node should be visible in
 		// a log a human reads, and a held node repeating itself every minute
 		// is how a log stops being read.
-		if *said.read().unwrap() != wave.why {
+		if *said.rlock() != wave.why {
 			match wave.ready {
 				true => info!("[fed] {}", wave.why),
 				false => info!("[fed] Holding the self-update. {}", wave.why),
 			}
-			*said.write().unwrap() = wave.why.clone();
+			*said.wlock() = wave.why.clone();
 		}
 		wave.ready
 	})

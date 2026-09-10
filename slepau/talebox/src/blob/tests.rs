@@ -15,7 +15,10 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-use common::federation::{CAP_BLIND, CAP_MEMBER, CAP_MOBILE, NodeEntry, SignedDoc};
+use common::{
+	federation::{CAP_BLIND, CAP_MEMBER, CAP_MOBILE, NodeEntry, SignedDoc},
+	utils::MutexRecover,
+};
 use pool::{Policy, Spread, release::RootKey, scrub::HealOpts, seal::write_key32};
 
 use super::*;
@@ -531,7 +534,7 @@ fn a_byte_budget_counts_bytes() {
 	// them — the blob still counts, the bytes come back.
 	claims.refund(0, 90);
 	assert_eq!(
-		claims.spent.lock().unwrap().new_chunks,
+		claims.spent.mlock().new_chunks,
 		2,
 		"a refused charge costs nothing, and a refund of bytes keeps the blob"
 	);

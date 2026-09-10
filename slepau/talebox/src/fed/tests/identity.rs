@@ -14,7 +14,10 @@
 //! holder could keep a dead node out of the down set and inflate the
 //! release gate's reader count by beaconing in its name.
 
-use common::wire::{Hello, Proof};
+use common::{
+	utils::LockRecover,
+	wire::{Hello, Proof},
+};
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::{WebSocketStream, accept_async, tungstenite::Message};
@@ -193,7 +196,7 @@ async fn a_beacon_in_another_nodes_name_is_not_that_nodes_heartbeat() {
 		"a beacon in somebody else's name is answered with nothing"
 	);
 	{
-		let peers = na.peers.read().unwrap();
+		let peers = na.peers.rlock();
 		assert!(
 			!peers.contains_key(&c.name),
 			"c was never heard from: b said so, and b is not c"
@@ -207,7 +210,7 @@ async fn a_beacon_in_another_nodes_name_is_not_that_nodes_heartbeat() {
 	let truth = Wire::Beacon(Beacon::now(&b.name, 1, 0)).encode().unwrap();
 	inbound(&na, &b.name, &truth);
 	assert!(
-		na.peers.read().unwrap().contains_key(&b.name),
+		na.peers.rlock().contains_key(&b.name),
 		"the honest beacon lands exactly as before"
 	);
 }

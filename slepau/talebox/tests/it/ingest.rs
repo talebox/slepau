@@ -26,6 +26,7 @@ use std::{
 	time::Duration,
 };
 
+use common::utils::MutexRecover;
 use serde_json::Value;
 
 use crate::{
@@ -94,7 +95,7 @@ impl Dacru {
 		for handle in self.drains.iter_mut().flat_map(Option::take) {
 			handle.join().ok();
 		}
-		(status.success(), self.out.lock().unwrap().clone())
+		(status.success(), self.out.mlock().clone())
 	}
 
 	/// The kill a power cut is: SIGKILL, no goodbyes.
@@ -104,7 +105,7 @@ impl Dacru {
 		for handle in self.drains.iter_mut().flat_map(Option::take) {
 			handle.join().ok();
 		}
-		self.out.lock().unwrap().clone()
+		self.out.mlock().clone()
 	}
 
 	/// Is it still running? Panics with its output if it exited — a dacru
@@ -113,7 +114,7 @@ impl Dacru {
 		if let Ok(Some(status)) = self.child.try_wait() {
 			panic!(
 				"dacru exited ({status}) before the suite got to it:\n{}",
-				self.out.lock().unwrap()
+				self.out.mlock()
 			);
 		}
 	}

@@ -44,6 +44,7 @@ use std::{
 	time::Duration,
 };
 
+use common::utils::MutexRecover;
 use serde_json::{Value, json};
 
 use crate::{
@@ -358,7 +359,7 @@ fn the_attic_reads_organized_without_a_byte_fetched() {
 		librarian.child.kill().ok();
 		panic!(
 			"lanli never settled on {uniques} judged contents.\n— lanli said —\n{}\n— the box said —\n{}",
-			librarian.out.lock().unwrap(),
+			librarian.out.mlock(),
 			box_.output()
 		);
 	};
@@ -510,7 +511,7 @@ async fn stub_chat(
 			"the judgment hands the model its one tool"
 		);
 		stub.big_calls.fetch_add(1, Ordering::SeqCst);
-		stub.big_saw.lock().unwrap().push_str(user);
+		stub.big_saw.mlock().push_str(user);
 		if user.contains("main.go") || user.contains("one by one") {
 			// (The paste has no name of its own — its group reads "one by
 			// one", a chain of one — and no content ever reaches this model.)
@@ -523,7 +524,7 @@ async fn stub_chat(
 	} else {
 		// The read: a text's head, to the small model
 		stub.small_calls.fetch_add(1, Ordering::SeqCst);
-		stub.small_saw.lock().unwrap().push_str(user);
+		stub.small_saw.mlock().push_str(user);
 		READ
 	};
 	// The typed way: the box answers the tool it was handed, arguments as
@@ -682,7 +683,7 @@ fn groups_are_judged_live_within_the_budget() {
 		librarian.child.kill().ok();
 		panic!(
 			"the judgments never settled.\n— lanli said —\n{}\n— the box said —\n{}",
-			librarian.out.lock().unwrap(),
+			librarian.out.mlock(),
 			box_.output()
 		);
 	};
@@ -704,7 +705,7 @@ fn groups_are_judged_live_within_the_budget() {
 	// The read: the receipt's head crossed the lease to the small model;
 	// the big model saw names and evidence, never a byte of content
 	assert!(
-		stub.small_saw.lock().unwrap().contains("3 pears, 1 ladder"),
+		stub.small_saw.mlock().contains("3 pears, 1 ladder"),
 		"the read saw the residue's bytes — the lease served them"
 	);
 	for secret in [
@@ -714,14 +715,14 @@ fn groups_are_judged_live_within_the_budget() {
 		"NOWHERE_TO_REASON_FROM",
 	] {
 		assert!(
-			!stub.big_saw.lock().unwrap().contains(secret),
+			!stub.big_saw.mlock().contains(secret),
 			"content never reaches the big model: {secret}"
 		);
 	}
 	// The cap: the over-cap file was never leased whole to anybody — not
 	// read, not embedded — and the skip is named, not silent
 	assert!(
-		!stub.small_saw.lock().unwrap().contains("NEVER_LEASED"),
+		!stub.small_saw.mlock().contains("NEVER_LEASED"),
 		"the over-cap bytes never crossed"
 	);
 	assert!(
@@ -819,7 +820,7 @@ fn the_look_remembers_and_answers_in_your_words() {
 		librarian.child.kill().ok();
 		panic!(
 			"the look never landed (is kurji's /librarian/thumb door there?).\n— status —\n{status}\n— lanli said —\n{}\n— the box said —\n{}",
-			librarian.out.lock().unwrap(),
+			librarian.out.mlock(),
 			box_.output()
 		);
 	};

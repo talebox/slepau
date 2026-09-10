@@ -26,6 +26,7 @@ use common::{
 	blob::BlobKey,
 	federation::{CAP_MEMBER, Doc, Fed, NodeEntry, SignedDoc},
 	node::Plane as NodePlane,
+	utils::MutexRecover,
 	wire::WireHandle,
 };
 use pool::{
@@ -99,8 +100,7 @@ impl Pen {
 	fn took(&self) -> Vec<(String, String, String)> {
 		self
 			.took
-			.lock()
-			.unwrap()
+			.mlock()
 			.iter()
 			.map(|(from, user, entry)| (from.clone(), user.clone(), entry.op.clone()))
 			.collect()
@@ -111,8 +111,7 @@ impl Intake for Pen {
 	fn seen(&self, user: &str, op: &str) -> bool {
 		self
 			.seen
-			.lock()
-			.unwrap()
+			.mlock()
 			.contains(&(user.to_owned(), op.to_owned()))
 	}
 
@@ -122,13 +121,11 @@ impl Intake for Pen {
 		}
 		self
 			.took
-			.lock()
-			.unwrap()
+			.mlock()
 			.push((from.into(), user.into(), entry.clone()));
 		self
 			.seen
-			.lock()
-			.unwrap()
+			.mlock()
 			.insert((user.to_owned(), entry.op.clone()));
 		Ok(Took::new(Outcome::Applied, Some(7)))
 	}
@@ -331,7 +328,7 @@ async fn what_the_pen_lacks_rides_over_and_what_it_already_had_clears_for_free()
 	assert_eq!(count.cleared, 2, "both left the queue");
 	assert_eq!(count.refused, 0);
 	assert_eq!(
-		journal.lock().unwrap().carried_count(),
+		journal.mlock().carried_count(),
 		0,
 		"the stage is empty: the campers' grey checks fill while they're off-grid"
 	);
@@ -478,7 +475,7 @@ async fn a_refused_landing_leaves_the_write_on_the_carriers_disk() {
 	assert_eq!(count.refused, 1);
 	assert_eq!(count.cleared, 0);
 	assert_eq!(
-		journal.lock().unwrap().carried_count(),
+		journal.mlock().carried_count(),
 		1,
 		"the carrier is still holding it, which is the only honest thing to do"
 	);
@@ -519,8 +516,7 @@ async fn a_head_clears_the_queue_with_nobody_in_the_middle() {
 	// John's write went home in his own pocket last Saturday, and was acked
 	// under a sequence this box has been waiting on ever since.
 	journal
-		.lock()
-		.unwrap()
+		.mlock()
 		.land(&[Landing::landed(
 			&Held::new("john", "b"),
 			Took::new(Outcome::Applied, Some(4)),
@@ -531,7 +527,7 @@ async fn a_head_clears_the_queue_with_nobody_in_the_middle() {
 	let head = north.head(&north.dataset("chunk"), 5, applied);
 	assert_eq!(news(&head.head, &journal), (1, 1));
 	assert_eq!(
-		journal.lock().unwrap().carried_count(),
+		journal.mlock().carried_count(),
 		0,
 		"anna's grey check fills at a campsite with no signal, off a signature \
 		 that drove past in somebody's pocket"

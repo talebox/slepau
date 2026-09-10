@@ -44,6 +44,7 @@ use common::{
 	node::Plane,
 	socket::{PEN_MOVED, ResourceMessage, ResourceSender, SocketMessage},
 	stage::{self, Reach},
+	utils::LockRecover,
 	wire::{Beacon, Ping, SealedKey, WIRE_QUEUE, Wire, WireHandle, WireKey},
 };
 use pool::{
@@ -2214,7 +2215,7 @@ fn a_stage_stages_only_once_the_sweep_has_seen_the_owner_go_quiet() {
 	);
 
 	// 2. The peer beaconed once and then went silent past the down window.
-	na.peers.write().unwrap().insert(b.name.clone(), Seen {
+	na.peers.wlock().insert(b.name.clone(), Seen {
 		beacon: Beacon::now(b.name.clone(), 1, 0),
 		at: pool::now_secs().saturating_sub(PEER_DOWN_SECS + 1),
 		down_logged: false,
@@ -2230,7 +2231,7 @@ fn a_stage_stages_only_once_the_sweep_has_seen_the_owner_go_quiet() {
 
 	// 3. The WAN comes back. Asked per call, never cached, so the very next
 	// write is fenced again — no restart, which is the point of `Reach`.
-	na.peers.write().unwrap().get_mut(&b.name).unwrap().at = pool::now_secs();
+	na.peers.wlock().get_mut(&b.name).unwrap().at = pool::now_secs();
 	assert!(
 		na.sweep_down().contains(&b.name),
 		"the sweep has to report the peer that came back \u{2014} it is the stage \

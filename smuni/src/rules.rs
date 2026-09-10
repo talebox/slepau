@@ -311,14 +311,28 @@ pub fn name_date_plausible(secs: u64) -> bool {
 /// sanity-bounded by [`name_date_plausible`], so `19750304.dat` and
 /// `20991231.dat` are numbers rather than dates, and are numbers on
 /// **both** sides of the wire.
+///
+/// **The first *plausible* match wins, not the first match.** A name
+/// often carries more than one run of eight digits — `20991231_20190704`
+/// is a serial and a date, in that order — and stopping at the first one
+/// threw away a real date because a number happened to be spelled first.
+/// The scan walks every match of each shape and takes the first that is
+/// both a calendar date and inside the window.
 pub fn name_date(name: &str) -> Option<u64> {
 	for re in [&*DASHED, &*COMPACT] {
-		if let Some(c) = re.captures(name) {
-			let (y, m, d) = (
-				c[1].parse::<i64>().ok()?,
-				c[2].parse::<i64>().ok()?,
-				c[3].parse::<i64>().ok()?,
-			);
+		let mut from = 0;
+		while let Some(c) = re.captures_at(name, from) {
+			// Resume *on* the separator the match just ate, not after it:
+			// the trailing `[^0-9]` and the next match's leading one are the
+			// same character in `20991231_20190704`, and a plain
+			// `captures_iter` would swallow it and miss the second date.
+			// Group 3 always exists and always ends past `from`, so this
+			// advances.
+			from = c.get(3).map_or(name.len(), |g| g.end());
+			let num = |i: usize| c[i].parse::<i64>().ok();
+			let (Some(y), Some(m), Some(d)) = (num(1), num(2), num(3)) else {
+				continue;
+			};
 			if let Some(secs) = civil_secs(y, m, d).filter(|s| name_date_plausible(*s)) {
 				return Some(secs);
 			}
@@ -329,17 +343,27 @@ pub fn name_date(name: &str) -> Option<u64> {
 
 /// Midnight of a civil date as seconds since epoch (days-from-civil,
 /// Hinnant's algorithm). `None` for nonsense and for pre-epoch dates.
+///
+/// **A date that isn't one gets no answer, not the nearest one.** The
+/// algorithm is happy to be handed February 31st and will hand back
+/// March 3rd — a date the floor cannot vouch for, spelled with the
+/// confidence of one it can. So the seconds are converted back with
+/// [`civil_ymd`] and kept only if they still say what was asked. Never
+/// wrong, only quiet.
 pub fn civil_secs(y: i64, m: i64, d: i64) -> Option<u64> {
 	if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
 		return None;
 	}
-	let y = if m <= 2 { y - 1 } else { y };
-	let era = if y >= 0 { y } else { y - 399 } / 400;
-	let yoe = y - era * 400;
+	let shifted = if m <= 2 { y - 1 } else { y };
+	let era = if shifted >= 0 { shifted } else { shifted - 399 } / 400;
+	let yoe = shifted - era * 400;
 	let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
 	let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
 	let days = era * 146097 + doe - 719468;
-	u64::try_from(days).ok().map(|days| days * 86400)
+	u64::try_from(days)
+		.ok()
+		.and_then(|days| days.checked_mul(86400))
+		.filter(|secs| civil_ymd(*secs) == (y, m as u32, d as u32))
 }
 
 /// The civil `(year, month, day)` of an epoch second (civil-from-days).
@@ -663,6 +687,58 @@ mod tests {
 			a, b,
 			"same input, same judgment — the cache's whole premise"
 		);
+	}
+
+	/// **A calendar the floor can't vouch for gets no date at all.**
+	/// Hinnant's days-from-civil is happy to be handed February 31st and
+	/// answers March 3rd — a wrong date wearing a right one's clothes,
+	/// which is worse than an absent one: a record `confident` calls
+	/// dated is a record tier 2 never looks at again. So every answer is
+	/// converted back and has to still say what was asked.
+	#[test]
+	fn a_day_that_never_happened_is_no_date() {
+		for (y, m, d) in [
+			(2019, 2, 30),
+			(2019, 2, 31),
+			(2019, 4, 31),
+			(2019, 6, 31),
+			(2019, 9, 31),
+			(2019, 11, 31),
+			(2019, 2, 29), // 2019 is not a leap year
+			(1900, 2, 29), // …nor is a century that isn't a fourth one
+		] {
+			assert_eq!(civil_secs(y, m, d), None, "{y}-{m:02}-{d:02}");
+		}
+		// The leap days that did happen still answer, and round-trip.
+		for (y, m, d) in [(2000, 2, 29), (2016, 2, 29), (2019, 2, 28)] {
+			assert_eq!(
+				civil_secs(y, m, d).map(civil_ymd),
+				Some((y, m as u32, d as u32)),
+				"{y}-{m:02}-{d:02}"
+			);
+		}
+		// …and a name spelling one is a number, not a date near it.
+		assert_eq!(name_date("2019-02-31 lake.jpg"), None);
+		assert_eq!(name_date("20190231_123456.jpg"), None);
+	}
+
+	/// **The first *plausible* match wins, not the first match.** Phones
+	/// and exporters put a serial in front of the date often enough that
+	/// stopping at the first eight digits threw real dates away — and the
+	/// two runs share their separator, so the scan has to resume *on* it.
+	#[test]
+	fn a_name_takes_its_first_plausible_date_not_its_first_number() {
+		// A serial past the horizon, then the real date.
+		assert_eq!(name_date("20991231_20190704.jpg"), Some(JULY4));
+		assert_eq!(name_date("2099-12-31_2019-07-04.jpg"), Some(JULY4));
+		// A serial before the floor, then the real date.
+		assert_eq!(name_date("19750304-20190704.jpg"), Some(JULY4));
+		// A day that never happened, then one that did.
+		assert_eq!(name_date("20190231_20190704.jpg"), Some(JULY4));
+		// The plausible one first still wins — order is not reversed.
+		assert_eq!(name_date("20190704_20991231.jpg"), Some(JULY4));
+		// And a name that is only numbers is still only numbers.
+		assert_eq!(name_date("20991231_19750304.jpg"), None);
 	}
 
 	#[test]

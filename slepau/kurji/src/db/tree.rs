@@ -120,15 +120,9 @@ impl Default for Tree {
 	fn default() -> Self {
 		let root = Self::root();
 		let mut entries = HashMap::new();
-		// The root is where a tree starts, not something this box wrote: no
-		// op carries it, so a clock stamp here would be the one entry a
-		// replay of the log could never reproduce. Zero, on every box.
-		entries.insert(root, Entry {
-			id: root,
-			kind: EntryKind::Dir,
-			created: 0,
-			..Default::default()
-		});
+		// The root is where a tree starts, not something this box wrote
+		// ([`Tree::root_entry`])
+		entries.insert(root, Self::root_entry());
 		Self {
 			entries,
 			children: Default::default(),
@@ -156,6 +150,24 @@ impl Tree {
 	/// The one fixed inode: `/`, parent of `hosts/` (and later `tree/`).
 	/// Reserved — [`Tree::new_id`] never hands it out.
 	pub fn root() -> EntryId { 0u64.into() }
+
+	/// The root row itself. Not something this box wrote: no op carries
+	/// it, so a clock stamp here would be the one entry a replay of the
+	/// log could never reproduce. Zero, on every box.
+	///
+	/// One function because three paths mint it — [`Tree::default`], the
+	/// [`TreeData`] load, and the spine's streaming export
+	/// (`db::spine::export_writer`, docs/ram.md K1), which has to emit the
+	/// same bytes the load's root would have serialized to. A field added
+	/// here in two places out of three is an export that stops matching.
+	pub(crate) fn root_entry() -> Entry {
+		Entry {
+			id: Self::root(),
+			kind: EntryKind::Dir,
+			created: 0,
+			..Default::default()
+		}
+	}
 
 	/// Nothing journaled yet — just the root sitting there. What the
 	/// savefile skips.
@@ -795,13 +807,11 @@ impl From<TreeData> for Tree {
 			dirt: Default::default(),
 		};
 		// A savefile from before the tree (or an emptied one) still gets a root
-		// — stamped the way `Default` stamps it, see there
-		tree.entries.entry(Self::root()).or_insert_with(|| Entry {
-			id: Self::root(),
-			kind: EntryKind::Dir,
-			created: 0,
-			..Default::default()
-		});
+		// — stamped the way `Default` stamps it ([`Tree::root_entry`])
+		tree
+			.entries
+			.entry(Self::root())
+			.or_insert_with(Self::root_entry);
 		tree
 	}
 }

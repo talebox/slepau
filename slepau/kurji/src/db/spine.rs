@@ -27,7 +27,8 @@
 //! leaves no marker and the next boot simply imports again.
 
 use std::{
-	collections::HashMap,
+	collections::{BTreeMap, BTreeSet, HashMap},
+	io::Write,
 	path::{Path, PathBuf},
 };
 
@@ -40,7 +41,7 @@ use log::{error, info};
 use redb::{ReadTransaction, ReadableTableMetadata, TableDefinition, WriteTransaction};
 
 use super::{
-	DB, Media, MediaId,
+	ClaimSource, DB, Media, MediaId,
 	def::DBData,
 	oplog::Op,
 	tree::{Entry, EntryId, Tree, TreeData},
@@ -230,6 +231,19 @@ impl Rows {
 /// Kurji's [`Schema`]: the six state tables, savefile-shaped [`DBData`],
 /// the op vocabulary from [`super::oplog`].
 pub struct KurjiSchema;
+
+/// One JSON literal — the punctuation [`KurjiSchema::export_writer`]
+/// supplies where the buffered path had a container do it for it.
+fn lit(out: &mut dyn Write, s: &str) -> Result<(), String> {
+	out.write_all(s.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// One value, byte for byte as `serde_json::to_vec` would write it —
+/// including as an object *key*: serde_json escapes a string key through
+/// the same writer it escapes a string value through.
+fn val<T: serde::Serialize + ?Sized>(out: &mut dyn Write, v: &T) -> Result<(), String> {
+	serde_json::to_writer(out, v).map_err(|e| e.to_string())
+}
 
 impl Schema for KurjiSchema {
 	const SERVICE: &'static str = "kurji";
@@ -465,6 +479,158 @@ impl Schema for KurjiSchema {
 		}
 		data.tree = Tree::from(tree);
 		Ok(data)
+	}
+
+	/// [`Schema::export`]'s streaming twin (docs/ram.md, K1): the same
+	/// bytes, written a row at a time, so a checkpoint never holds the
+	/// corpus as a `Vec<Media>` *and* again as a 180 MB `Vec<u8>`.
+	///
+	/// **These bytes are a pool address.** Every field below is written in
+	/// [`DBData`]'s serde order, omitted under exactly its
+	/// `skip_serializing_if`, and ordered the way its `BTree*` container
+	/// would have ordered it — redb's key order is the same order, which
+	/// is why a range scan can stand in for the collect. A row goes through
+	/// `Media`/`Entry` and back out rather than straight from the table:
+	/// the stored bytes are not necessarily what serde writes today (the
+	/// wire shim folds a retired field, `sorted_versions` orders the map),
+	/// and `export` round-trips them too.
+	///
+	/// `a_streamed_export_is_the_buffered_one` is the pin. Drift here is
+	/// silent dedup loss — nothing fails while it happens.
+	fn export_writer(
+		txn: &ReadTransaction,
+		out: &mut dyn std::io::Write,
+	) -> Result<(), String> {
+		let err = |e: &dyn std::fmt::Display| e.to_string();
+		// serde_json writes a token at a time, so an unbuffered `out` would
+		// be a syscall per brace. The seal lane hands us a `BufWriter`
+		// already — this layer is then a memcpy, and a caller that forgets
+		// one still pays nothing.
+		let mut buffered = std::io::BufWriter::new(out);
+		let out = &mut buffered;
+
+		lit(out, "{\"allow_public_post\":")?;
+		val(out, &config_get_txn(txn, K_PUBLIC_POST).unwrap_or(false))?;
+
+		lit(out, ",\"media\":[")?;
+		let records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
+		let mut first = true;
+		for row in records.range::<u64>(..).map_err(|e| err(&e))? {
+			let (_, v) = row.map_err(|e| err(&e))?;
+			let media: Media = serde_json::from_slice(v.value()).map_err(|e| err(&e))?;
+			if !first {
+				lit(out, ",")?;
+			}
+			first = false;
+			val(out, &media)?;
+		}
+		lit(out, "]")?;
+
+		// `by_owner` is a `BTreeMap<String, BTreeSet<MediaId>>`; the owners
+		// table is keyed `(owner, id)` and redb compares tuples element by
+		// element, so one scan hands them over already grouped and sorted.
+		lit(out, ",\"by_owner\":{")?;
+		let owners = txn.open_table(OWNERS).map_err(|e| err(&e))?;
+		let mut open: Option<String> = None;
+		for row in owners.range::<(&str, u64)>(..).map_err(|e| err(&e))? {
+			let (k, _) = row.map_err(|e| err(&e))?;
+			let (owner, id) = k.value();
+			if open.as_deref() == Some(owner) {
+				lit(out, ",")?;
+			} else {
+				if open.is_some() {
+					lit(out, "],")?;
+				}
+				val(out, owner)?;
+				lit(out, ":[")?;
+				open = Some(owner.to_string());
+			}
+			val(out, &MediaId::from(id))?;
+		}
+		if open.is_some() {
+			lit(out, "]")?;
+		}
+		lit(out, "}")?;
+
+		// An empty registry is an absent key, so a db.json from before it
+		// existed round-trips unchanged (`DBData::claims`)
+		let claims = txn.open_table(CLAIMS).map_err(|e| err(&e))?;
+		if claims.len().map_err(|e| err(&e))? > 0 {
+			lit(out, ",\"claims\":{")?;
+			let mut first = true;
+			for row in claims.range::<u64>(..).map_err(|e| err(&e))? {
+				let (k, v) = row.map_err(|e| err(&e))?;
+				let sources: BTreeSet<ClaimSource> =
+					serde_json::from_slice(v.value()).map_err(|e| err(&e))?;
+				if !first {
+					lit(out, ",")?;
+				}
+				first = false;
+				val(out, &MediaId::from(k.value()))?;
+				lit(out, ":")?;
+				val(out, &sources)?;
+			}
+			lit(out, "}")?;
+		}
+
+		let public: BTreeSet<ClaimSource> =
+			config_get_txn(txn, K_PUBLIC_SOURCES).unwrap_or_default();
+		if !public.is_empty() {
+			lit(out, ",\"public_sources\":")?;
+			val(out, &public)?;
+		}
+
+		// `Tree::is_empty` asks whether *`children`* is empty — a rows-only
+		// tree (entries and no slots) still omits the whole key, exactly as
+		// the buffered path does
+		let entries = txn.open_table(ENTRIES).map_err(|e| err(&e))?;
+		let children = txn.open_table(CHILDREN).map_err(|e| err(&e))?;
+		if children.len().map_err(|e| err(&e))? > 0 {
+			lit(out, ",\"tree\":{\"entries\":[")?;
+			// `Tree::from` mints a root when the rows carry none, and the
+			// export sorts by id — where a root (id 0) lands first
+			let mut first = true;
+			if entries
+				.get(Tree::root().inner())
+				.map_err(|e| err(&e))?
+				.is_none()
+			{
+				val(out, &Tree::root_entry())?;
+				first = false;
+			}
+			for row in entries.range::<u64>(..).map_err(|e| err(&e))? {
+				let (_, v) = row.map_err(|e| err(&e))?;
+				let entry: Entry = serde_json::from_slice(v.value()).map_err(|e| err(&e))?;
+				if !first {
+					lit(out, ",")?;
+				}
+				first = false;
+				val(out, &entry)?;
+			}
+			lit(out, "],\"children\":[")?;
+			let mut first = true;
+			for row in children.range::<(u64, &str)>(..).map_err(|e| err(&e))? {
+				let (k, v) = row.map_err(|e| err(&e))?;
+				let (parent, name) = k.value();
+				if !first {
+					lit(out, ",")?;
+				}
+				first = false;
+				val(
+					out,
+					&(EntryId::from(parent), name, EntryId::from(v.value())),
+				)?;
+			}
+			lit(out, "]}")?;
+		}
+
+		let views: BTreeMap<ViewId, View> = load_views(txn).into_iter().collect();
+		if !views.is_empty() {
+			lit(out, ",\"views\":")?;
+			val(out, &views)?;
+		}
+		lit(out, "}")?;
+		out.flush().map_err(|e| err(&e))
 	}
 
 	fn tables() -> &'static [&'static str] {
@@ -910,6 +1076,165 @@ mod test {
 		let a = serde_json::to_string(&spine.export().unwrap()).unwrap();
 		let b = serde_json::to_string(&spine.export().unwrap()).unwrap();
 		assert_eq!(a, b, "same state, same bytes — the seal dedups on this");
+	}
+
+	/// The K1 pin, on one spine: what [`KurjiSchema::export_writer`]
+	/// streams is what `to_vec(&export())` buffers, to the byte.
+	fn assert_streamed_is_buffered(spine: &Spine, what: &str) {
+		let buffered = serde_json::to_vec(&spine.export().unwrap()).unwrap();
+		let mut streamed = Vec::new();
+		spine.export_writer_with_seq(&mut streamed).unwrap();
+		if streamed == buffered {
+			return;
+		}
+		// A corpus-sized dump names nothing. The byte where they part is
+		// the whole finding — with enough either side to see which field
+		// it is.
+		let at = streamed
+			.iter()
+			.zip(&buffered)
+			.position(|(a, b)| a != b)
+			.unwrap_or(streamed.len().min(buffered.len()));
+		let window = |v: &[u8]| {
+			String::from_utf8_lossy(&v[at.saturating_sub(120)..(at + 120).min(v.len())])
+				.into_owned()
+		};
+		panic!(
+			"{what}: the streamed export drifted from the buffered one at byte {at} \
+			 ({} streamed vs {} buffered)\n  streamed: …{}…\n  buffered: …{}…",
+			streamed.len(),
+			buffered.len(),
+			window(&streamed),
+			window(&buffered)
+		);
+	}
+
+	/// **The streamed export is the buffered export, byte for byte**
+	/// (docs/ram.md, K1). `export_writer` writes JSON straight off the
+	/// tables — no `Vec<Media>`, no [`DBData`], no 180 MB `Vec<u8>` — and
+	/// those bytes are what the seal chunks and addresses. A field written
+	/// out of `DBData`'s order, a `skip_serializing_if` that fires on a
+	/// different condition, or a range scan whose order isn't its
+	/// `BTreeMap`'s re-addresses every chunk after the first difference:
+	/// dedup goes to zero and *nothing fails while it happens*. Which is
+	/// why this is a test and not a review note.
+	///
+	/// Four fixtures, so both sides of every optional key are walked: an
+	/// empty box (no claims, no grants, no tree, no views), a populated one
+	/// (records with and without a probe, several owners, claims, grants, a
+	/// tree, views), and a spine whose entries table carries no root row —
+	/// the one branch where the writer has to *mint* a row the buffered
+	/// path gets from `Tree::from`.
+	#[test]
+	fn a_streamed_export_is_the_buffered_one() {
+		use crate::db::{
+			probe::{Probe, SourceKind},
+			views::{Layout, Membership, NameScheme, Order, Shape},
+		};
+
+		test_env::init();
+
+		// An empty box: every optional key absent
+		let empty = tmp("stream_empty");
+		let mut db = DB::default();
+		adopt(&mut db, spine_at(&empty));
+		assert_streamed_is_buffered(&db.spine().unwrap(), "an empty box");
+		drop(db);
+
+		let dir = tmp("stream_full");
+		let mut db = DB::default();
+		for i in 1..40u64 {
+			let mut m = test_media(i, &vec![i as u8, 7]);
+			m.meta._type = "image/png".into();
+			// Half the corpus probed, half not — `Option<Probe>` has no
+			// `skip_serializing_if`, so both write a key, but a null and a
+			// struct are very different bytes
+			if i % 2 == 0 {
+				m.meta.probe = Some(Probe {
+					width: Some(64 + i as u32),
+					height: Some(48),
+					kind: SourceKind::Raster,
+					date_read: true,
+					..Default::default()
+				});
+				// Never persisted (`FileMeta::exif` is `#[serde(skip)]`) —
+				// here so the pin would catch it if that ever changed
+				m.meta.exif = Some(Default::default());
+			}
+			if i % 3 == 0 {
+				m.taken = Some(Taken {
+					ts: 1_700_000_000 + i as i64,
+					confidence: Confidence::Exif,
+				});
+			}
+			m.versions
+				.insert("type=image/webp".into(), Default::default());
+			// Three owners with names that sort differently from their
+			// insertion order, so a scan that isn't `BTreeMap` order shows
+			db.add(m, ["zoe", "anna", "john"][i as usize % 3].into());
+		}
+		db.set_claims(claim("note1"), [MediaId::from(1u64), 3u64.into()].into());
+		db.set_claims(claim("note2"), [MediaId::from(2u64)].into());
+		db.set_public_mem("chunk", ["note1".to_string()].into());
+		let snaps = db
+			.tree_mut()
+			.ensure_path(Tree::root(), ["hosts", "pc", "snaps"], "anna")
+			.unwrap();
+		for i in 0..12u64 {
+			db.tree_mut()
+				.upsert(
+					snaps,
+					&format!("f{i:02}"),
+					Stat {
+						kind: EntryKind::File,
+						size: i,
+						mtime: i,
+						..Default::default()
+					},
+					"anna",
+				)
+				.unwrap();
+		}
+		adopt(&mut db, spine_at(&dir));
+		for (owner, name) in [("anna", "trips"), ("john", "receipts")] {
+			db.create_view(
+				owner.into(),
+				name.into(),
+				Membership::default(),
+				Layout {
+					shape: Shape::Flat,
+					name: NameScheme::Given,
+				},
+				Order::default(),
+			);
+		}
+		assert_streamed_is_buffered(&db.spine().unwrap(), "a populated box");
+
+		// …and the same box with claims and grants gone, so the two
+		// `skip_serializing_if` keys are walked absent as well as present
+		db.reconcile_claims("chunk", Default::default(), true);
+		db.set_public_mem("chunk", Default::default());
+		db.persist_barrier();
+		assert_streamed_is_buffered(&db.spine().unwrap(), "a box with no claims");
+		drop(db);
+
+		// The rootless entries table: `Tree::from` mints a root the rows
+		// don't carry, and the writer has to mint the same one. Nothing
+		// journals the root, so the only way here is to take the row out.
+		let path = dir.join("spine.redb");
+		let raw = redb::Database::open(&path).unwrap();
+		let txn = raw.begin_write().unwrap();
+		{
+			let mut entries = txn.open_table(ENTRIES).unwrap();
+			assert!(
+				entries.remove(Tree::root().inner()).unwrap().is_some(),
+				"the import wrote a root row"
+			);
+		}
+		txn.commit().unwrap();
+		drop(raw);
+		let spine = Spine::open(&path).unwrap();
+		assert_streamed_is_buffered(&spine, "a spine with no root row");
 	}
 
 	/// **The silent wipe, closed** (`docs/kurji.md`, the forward-compat

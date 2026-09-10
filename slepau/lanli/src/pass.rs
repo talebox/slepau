@@ -2402,10 +2402,13 @@ fn forget_stale_sidecars(env: &PassEnv, db: &LockedAtomic<DB>) -> usize {
 		return 0;
 	};
 	let prefix = format!("{}.vec.", stem.to_string_lossy());
-	// The names are the sidecar's own to compose (`VectorFile::beside`'s
-	// slug rule), so they are asked for rather than spelled out here —
-	// every one of these files already exists, so nothing is created by
-	// the asking.
+	// The names are the sidecar's own to compose, so they are asked for
+	// rather than spelled out here — through
+	// [`smuni::vectors::VectorFile::beside`] and never
+	// [`Sidecar::open`], which *creates*: the two models this box writes
+	// are on the keep list unconditionally, and one of them may never
+	// have been embedded under at all. Composing a name must not bring a
+	// file into being.
 	let mut keep: BTreeSet<std::ffi::OsString> = BTreeSet::new();
 	let models: BTreeSet<String> = {
 		let db = read_db(db);
@@ -2415,8 +2418,9 @@ fn forget_stale_sidecars(env: &PassEnv, db: &LockedAtomic<DB>) -> usize {
 			.collect()
 	};
 	for model in models {
-		if let Ok(sidecar) = Sidecar::open(&env.db_path, &model)
-			&& let Some(name) = sidecar.path().file_name()
+		if let Some(name) = smuni::vectors::VectorFile::beside(&env.db_path, &model)
+			.path
+			.file_name()
 		{
 			keep.insert(name.to_owned());
 		}
@@ -2466,8 +2470,12 @@ fn tidy_the_files(env: &PassEnv, db: &LockedAtomic<DB>) -> bool {
 		compacted |= compact_sidecar(env, db, &model);
 	}
 	forget_stale_sidecars(env, db);
-	let dropped = write_db(db).gc_judgments(env.blob_max);
-	if dropped > 0 {
+	// Named under the read guard, dropped by name under the write one:
+	// recomposing the live key set is the expensive half and no door
+	// needs to wait through it (see [`DB::doomed_judgments`]).
+	let doomed = { read_db(db).doomed_judgments(env.blob_max) };
+	if !doomed.is_empty() {
+		let dropped = write_db(db).forget_judgments(&doomed);
 		log::info!("Let go of {dropped} cached answers nothing asks for any more.");
 	}
 	compacted
@@ -4429,6 +4437,134 @@ mod tests {
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
+	/// **The numbers behind R7 and P12, measured rather than argued.**
+	///
+	/// Every claim about what the tidying is worth — and what the pass
+	/// pays for it — is arithmetic until somebody runs it, so this is the
+	/// place that runs it. Not a gate: it builds a household's worth of
+	/// corpus and embeds all of it, which is seconds rather than
+	/// milliseconds, and it asserts only the *directions* (smaller after
+	/// than before). Read the numbers with
+	///
+	/// ```text
+	/// cargo test -p lanli the_tidying_measured -- --ignored --nocapture
+	/// ```
+	///
+	/// The four it prints, in the order the plan asks for them: the read
+	/// guard `embed_pass` holds while it composes the queue (P12's gate —
+	/// the hold an `Arc` would buy back), what the GC costs on a corpus
+	/// with nothing to collect (what every pass pays), the savefile before
+	/// and after R7's pruning, and the sidecar before and after the
+	/// compaction.
+	#[test]
+	#[ignore = "a measurement, not a gate — run it with --ignored --nocapture"]
+	fn the_tidying_measured() {
+		use std::time::Instant;
+
+		// A household that held sixty thousand things and now holds
+		// twenty: the shape every one of these numbers is about
+		const HELD: usize = 60_000;
+		const LIVE: usize = 20_000;
+		let dir = scratch("measured");
+		let env = PassEnv {
+			db_path: dir.join("db.json").to_string_lossy().into_owned(),
+			blob_max: DEFAULT_BLOB_MAX,
+			..Default::default()
+		};
+		let mut facts = BTreeMap::new();
+		for i in 0..HELD {
+			facts.insert(
+				format!("{i:064x}"),
+				fact("text", &format!("note_{i}.txt"), 100 + i as u64),
+			);
+		}
+		let mut db = DB::default();
+		db.replace_facts(facts.clone());
+		// One look and one leased head apiece — what a box that has been
+		// running a while is actually carrying
+		let looked = look::parse_reply(LOOKED).expect("the fixture parses");
+		for b3 in facts.keys() {
+			db.remember(
+				look::key_of("text", b3),
+				look::judgment_of("fake-small", &looked, 42, 1000),
+			);
+			db.remember_lease(b3.clone(), Lease {
+				max: env.blob_max,
+				head: "The head of a document, as the lease kept it.".into(),
+				..Default::default()
+			});
+		}
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(db));
+		let mut stats = PassStats::default();
+		embed_pass(&env, &db, &mut stats);
+		assert_eq!(stats.vectored, HELD as u64);
+
+		// P12's gate: the read guard the queue is composed under
+		let reach = Sidecar::open(&env.db_path, near::SIDECAR).unwrap().reach();
+		let at = Instant::now();
+		let queued = {
+			let db = read_db(&db);
+			db.stale_recipes(near::SIDECAR, reach, |b3| {
+				leased_head_ref(&db, b3, env.blob_max)
+			})
+			.len()
+		};
+		let hold = at.elapsed();
+		assert_eq!(queued, 0, "an unchanged corpus queues nothing");
+
+		let sidecar = Sidecar::open(&env.db_path, near::SIDECAR)
+			.unwrap()
+			.path()
+			.to_path_buf();
+		let grown_save = serde_json::to_string(&*read_db(&db)).unwrap().len();
+		let grown_vec = std::fs::metadata(&sidecar).unwrap().len();
+
+		// What the GC costs a pass that has nothing to collect — the
+		// number every pass pays, whether or not anything left
+		let at = Instant::now();
+		let idle = read_db(&db).doomed_judgments(env.blob_max);
+		let gc_clean = at.elapsed();
+		assert!(idle.is_empty(), "nothing has left yet");
+
+		// P12's other side: what an `Arc<BTreeMap<B3, Facts>>` costs the
+		// moment a writer has to `make_mut` while a reader holds it
+		let at = Instant::now();
+		let copy = facts.clone();
+		let make_mut = at.elapsed();
+		drop(copy);
+
+		// Two thirds of it leaves
+		facts.retain(|b3, _| {
+			usize::from_str_radix(b3.trim_start_matches('0'), 16).unwrap_or(0) < LIVE
+		});
+		write_db(&db).replace_facts(facts);
+		let at = Instant::now();
+		let doomed = read_db(&db).doomed_judgments(env.blob_max);
+		let gc_named = at.elapsed();
+		let at = Instant::now();
+		let dropped = write_db(&db).forget_judgments(&doomed);
+		let gc_dropped = at.elapsed();
+		assert_eq!(dropped, HELD - LIVE);
+		let pruned_save = serde_json::to_string(&*read_db(&db)).unwrap().len();
+
+		let at = Instant::now();
+		assert!(compact_sidecar(&env, &db, near::SIDECAR));
+		let compacted = at.elapsed();
+		let pruned_vec = std::fs::metadata(&sidecar).unwrap().len();
+
+		assert!(pruned_save < grown_save && pruned_vec < grown_vec);
+		println!("\n  {HELD} records held, {LIVE} still there\n");
+		println!("  embed_pass read-guard hold    {hold:?}  (P12's gate)");
+		println!("  one facts clone (make_mut)    {make_mut:?}  (P12's price)");
+		println!("  doomed_judgments, nothing out {gc_clean:?}  (read guard)");
+		println!("  doomed_judgments, two thirds  {gc_named:?}  (read guard)");
+		println!("  forget_judgments              {gc_dropped:?}  (write guard)");
+		println!("  compact_sidecar               {compacted:?}");
+		println!("  savefile   {grown_save} -> {pruned_save} bytes");
+		println!("  sidecar    {grown_vec} -> {pruned_vec} bytes\n");
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
 	/// **R7's judgments half — and the half that costs money to get
 	/// wrong.** A key under a `PREVIOUS_VERSIONS` entry is not stale: it
 	/// is the answer the standing rule exists to keep, borrowed for free
@@ -4477,6 +4613,58 @@ mod tests {
 				.is_some_and(|(_, standing)| standing),
 			"and the standing rule still finds it for this group's own input"
 		);
+	}
+
+	/// **C5's other half — a re-key is only safe if the old key stands.**
+	/// A text's head used to be cached under the picture look's contract,
+	/// so a reworded picture prompt re-read every document in the house
+	/// and a reworded read re-looked at every photo. A read is versioned
+	/// apart now, which moves the key every existing head sits at — and
+	/// the whole of what makes that safe is that the read still asks
+	/// under the look's versions too. Nothing a person can already see
+	/// goes dark, and the GC keeps the row that is holding it up.
+	#[test]
+	fn a_head_read_under_the_old_contract_still_answers_and_is_not_collected() {
+		let (facts, info) = seeded_dir("notes", 2);
+		let b3 = facts.keys().next().expect("a record").clone();
+		let mut db = DB::default();
+		db.absorb_sweep(facts, [("hosts/a/notes".to_string(), info)].into());
+		// A read cached the way a box that ran last week cached it
+		let was = look::input_hash(&b3);
+		assert_ne!(was, look::key_of("text", &b3), "the key really moved");
+		let read = look::parse_reply(LOOKED).expect("the fixture parses");
+		db.remember(
+			was.clone(),
+			look::judgment_of("fake-small", &read, 42, 1000),
+		);
+
+		let now = db.look_of("text", &b3).expect("the head still reads back");
+		assert!(now.caption.starts_with("A paddle boat"));
+		assert!(
+			db.judgment_standing(
+				&look::key_of("text", &b3),
+				&look::standing_keys_of("text", &b3)
+			)
+			.is_some_and(|(_, standing)| standing),
+			"borrowed, not current — which is what a re-key means"
+		);
+		// And the honest cost of the move, asserted rather than hoped:
+		// the head is back in the queue, so it is read once more under
+		// its own contract. The caption above stays on screen the whole
+		// time, and standing candidates are the ones the queue takes
+		// first.
+		assert!(
+			db.look_candidates().contains(&b3),
+			"a moved key is re-read once, at the small model's price"
+		);
+		assert_eq!(db.gc_judgments(DEFAULT_BLOB_MAX), 0, "nothing to collect");
+		assert!(
+			db.judgment(&was).is_some(),
+			"the row holding that caption up is not the GC's to take"
+		);
+		// A track's words were never under the look's contract, so nothing
+		// there stands — the read's own version is all there has ever been
+		assert!(look::standing_keys_of("audio", &b3).is_empty());
 	}
 
 	/// Every namespace that writes into the judgment cache has to be one
@@ -5142,7 +5330,9 @@ mod tests {
 		{
 			let db = db.read().unwrap();
 			assert_eq!(
-				db.judgment(&look::input_hash(&gone[0])).unwrap().refused(),
+				db.judgment(&look::key_of("text", &gone[0]))
+					.unwrap()
+					.refused(),
 				Some(NO_BYTES),
 				"the read says what is actually missing"
 			);

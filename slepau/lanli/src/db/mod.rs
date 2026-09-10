@@ -404,7 +404,7 @@ impl DB {
 						.is_none()
 					&& !self.borrows_a_look(b3)
 			})
-			.map(|(b3, f)| (b3, f, self.look_standing(b3)))
+			.map(|(b3, f)| (b3, f, self.look_standing(&f.kind, b3)))
 			.collect();
 		// Standing first (a caption someone saw, refreshed), then what a
 		// person spoke about, the gallery before the attic, the biggest

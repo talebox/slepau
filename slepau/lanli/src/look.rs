@@ -124,23 +124,60 @@ pub fn refills(kind: &str) -> bool { looks_at(kind) || kind == "audio" }
 /// the change that earns one.
 pub const READ_VERSION: &str = "lanli-look-sound-v1";
 
-/// The cache key of a content's look, by kind: the read's for a track's
-/// words, the picture look's for anything with a picture or a head.
+/// Does this kind get **read** rather than looked at — words in, words
+/// out, with no picture anywhere near the request?
 ///
-/// **A text's head is still keyed under [`LOOK_VERSION`] and should not
-/// be** — a head is words, so a reworded picture prompt re-reads every
-/// text in the house for nothing. What blocks the move is not here:
-/// `DB::look_of` reads a non-audio look back through [`input_hash`],
-/// which has no kind to route on, so routing `"text"` here would part
-/// the write key from the read key and every text caption would vanish.
-/// The move is one commit — `look_of`/`look_standing` calling this and a
-/// `standing_keys_of` beside it, then `"text"` joining the arm below —
-/// and it belongs to whoever holds `db/cache.rs`.
+/// Two of them: a track's transcript ([`request_body_heard`]) and a
+/// document's own head ([`request_body_text`]). Everything else the look
+/// reaches goes as a thumb — a video's poster and a document's first
+/// page included — and is a picture look however little it looks like a
+/// photograph.
+pub fn reads(kind: &str) -> bool { matches!(kind, "audio" | "text") }
+
+/// The cache key of a content's look, by kind: the read's for words, the
+/// picture look's for a picture.
+///
+/// **A read is versioned apart from a look** ([`READ_VERSION`]), and
+/// [`reads`] is where the line falls. Before that line existed a text's
+/// head was keyed under [`LOOK_VERSION`], which meant a reworded picture
+/// prompt re-read every text in the house and a reworded read re-looked
+/// at every photo — one contract standing for two, each paying the
+/// other's bumps (C5).
+///
+/// The move is a re-key, so the old keys stay standing:
+/// [`standing_keys_of`] answers a read under every version of the
+/// picture look's contract too, which is where the heads cached before
+/// this actually sit. Nothing a person can see goes dark — the read
+/// simply comes back the next time the queue reaches it.
 pub fn key_of(kind: &str, b3: &str) -> String {
-	if kind == "audio" {
+	if reads(kind) {
 		input_hash_versioned(READ_VERSION, b3)
 	} else {
 		input_hash(b3)
+	}
+}
+
+/// The keys a cached look or read may still be standing under, by kind —
+/// newest first, the order [`smuni::judgment::standing`] reads them in.
+///
+/// Three answers, and each is a different history:
+///
+/// - **a text's head** was keyed under the *picture look's* contract
+///   until [`key_of`] routed it to [`READ_VERSION`], so every version
+///   that contract has ever had is a place a head may still be cached —
+///   the current one first, then [`PREVIOUS_VERSIONS`];
+/// - **a track's words** were minted at [`READ_VERSION`] and have never
+///   been anywhere else, so there is nothing older to stand on;
+/// - **a picture** stands where it always did ([`standing_hashes`]).
+pub fn standing_keys_of(kind: &str, b3: &str) -> Vec<String> {
+	match kind {
+		"text" => {
+			let mut older = vec![input_hash(b3)];
+			older.extend(standing_hashes(b3));
+			older
+		},
+		"audio" => Vec::new(),
+		_ => standing_hashes(b3),
 	}
 }
 

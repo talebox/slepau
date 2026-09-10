@@ -27,7 +27,7 @@ use common::{
 	node::Slepau,
 	socket::{ResourceMessage, ResourceSender},
 	stage::Stage,
-	utils::{LockedAtomic, rate_limit},
+	utils::{LockRecover, LockedAtomic, rate_limit},
 };
 use hyper::StatusCode;
 use tokio::sync::{broadcast, watch};
@@ -305,7 +305,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 			// No savefile on the way out: every accepted write was already
 			// committed durably. The seal loop cuts its free checkpoint and
 			// seals last.
-			cache.read().unwrap().save(conf);
+			cache.rlock().save(conf);
 		}),
 	)
 	.await

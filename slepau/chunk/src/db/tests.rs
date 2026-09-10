@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use common::utils::{DbError, fnv1a};
+use common::utils::{DbError, LockRecover, fnv1a};
 use serde_json::{Value, json};
 
 use super::{DB, GraphView, dbchunk::DBChunk};
@@ -725,7 +725,7 @@ fn opposite_walks_do_not_deadlock() {
 		let db = db.clone();
 		std::thread::spawn(move || {
 			for _ in 0..2000 {
-				let snap = db.read().unwrap().snapshot();
+				let snap = db.rlock().snapshot();
 				let child = snap.get_chunk(id_note1, "john").unwrap();
 				let view = ChunkView::from((&*snap, &child, "john", ViewType::Edit));
 				assert_eq!(view.parents, Some(1));
@@ -737,7 +737,7 @@ fn opposite_walks_do_not_deadlock() {
 		let db = db.clone();
 		std::thread::spawn(move || {
 			for _ in 0..2000 {
-				let snap = db.read().unwrap().snapshot();
+				let snap = db.rlock().snapshot();
 				let root = snap.get_chunk(id_notes, "john");
 				snap.subtree(
 					root.as_ref(),

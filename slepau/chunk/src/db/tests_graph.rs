@@ -18,6 +18,7 @@ use std::{
 	time::{Duration, Instant},
 };
 
+use common::utils::LockRecover;
 use serde_json::json;
 
 use super::{DB, dbchunk::DBChunk, def::DBData, graph::Graph};
@@ -70,8 +71,7 @@ fn a_writer_relinking_under_a_listing_never_panics() {
 			while !stop.load(Ordering::Relaxed) {
 				let target = if n % 2 == 0 { id_p } else { id_q };
 				n += 1;
-				db.write()
-					.unwrap()
+				db.wlock()
 					.set_chunk(
 						(
 							id_c,
@@ -90,7 +90,7 @@ fn a_writer_relinking_under_a_listing_never_panics() {
 			thread::spawn(move || {
 				while !stop.load(Ordering::Relaxed) {
 					// The notes listing: the snapshot under the guard, views after it
-					let snap = db.read().unwrap().snapshot();
+					let snap = db.rlock().snapshot();
 					let views: Vec<ChunkView> = snap
 						.get_chunks("john")
 						.iter()
@@ -98,7 +98,7 @@ fn a_writer_relinking_under_a_listing_never_panics() {
 						.collect();
 					assert!(views.len() >= 6);
 					// The well: the parent's subtree, one level down
-					let snap = db.read().unwrap().snapshot();
+					let snap = db.rlock().snapshot();
 					let root = snap.get_chunk(id_p, "john").unwrap();
 					let tree = snap.subtree(
 						Some(&root),
@@ -161,8 +161,7 @@ fn an_edit_climbing_against_a_view_descending_completes() {
 				let mut n = 0u32;
 				while started.elapsed() < run_for {
 					n += 1;
-					db.write()
-						.unwrap()
+					db.wlock()
 						.set_chunk(
 							(id_x, format!("# X -> {id_c}\nsave {n}").as_str()).into(),
 							"john",
@@ -175,7 +174,7 @@ fn an_edit_climbing_against_a_view_descending_completes() {
 			let db = db.clone();
 			thread::spawn(move || {
 				while started.elapsed() < run_for {
-					let snap = db.read().unwrap().snapshot();
+					let snap = db.rlock().snapshot();
 					let p = snap.get_chunk(id_p, "john").unwrap();
 					let view = ChunkView::from((&*snap, &p, "john", ViewType::Well));
 					assert_eq!(view.children, Some(1));

@@ -19,7 +19,7 @@ use common::{
 		SocketOpts, upgrade_socket,
 	},
 	stage::Verdict,
-	utils::{DbError, LockedAtomic, REGEX_TITLE},
+	utils::{DbError, LockRecover, LockedAtomic, REGEX_TITLE},
 	vreji::log_actor_id,
 };
 use log::warn;
@@ -912,8 +912,7 @@ mod tests {
 
 		let (tx_resource, rx_resource) = broadcast::channel(16);
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
-		db.write()
-			.unwrap()
+		db.wlock()
 			.set_chunk("# Notes\nshare: nina r".into(), "john")
 			.unwrap();
 		(db, SocketCtx::new(tx_resource), rx_resource)
@@ -935,13 +934,7 @@ mod tests {
 
 	/// The id of the one seeded chunk
 	fn seed_id(db: &LockedAtomic<DB>) -> ChunkId {
-		db.read()
-			.unwrap()
-			.get_chunks("john")
-			.first()
-			.unwrap()
-			.chunk()
-			.id
+		db.rlock().get_chunks("john").first().unwrap().chunk().id
 	}
 
 	/// Parses a reply's value as JSON
@@ -1000,13 +993,7 @@ mod tests {
 	}
 
 	fn value_of(db: &LockedAtomic<DB>, id: ChunkId) -> String {
-		db.read()
-			.unwrap()
-			.get_chunk_(id)
-			.unwrap()
-			.chunk()
-			.value
-			.clone()
+		db.rlock().get_chunk_(id).unwrap().chunk().value.clone()
 	}
 
 	/// **The echo of an edit is built after the write guard.** The Edit
@@ -1220,15 +1207,13 @@ mod tests {
 		let (db, ctx, _rx) = test_setup();
 		let id = seed_id(&db);
 		// What a node that seals recorded for this op the first time round
-		db.write()
-			.unwrap()
-			.op_record("john", "babab_dabab", OpOutcome {
-				outcome: Outcome::Applied,
-				id,
-				conflict_id: None,
-				seq: Some(5),
-				staged: false,
-			});
+		db.wlock().op_record("john", "babab_dabab", OpOutcome {
+			outcome: Outcome::Applied,
+			id,
+			conflict_id: None,
+			seq: Some(5),
+			staged: false,
+		});
 		let r = dispatch(
 			write(id, "# Sent twice\n", Some("babab_dabab"), Some("1")),
 			&ctx,
@@ -1316,7 +1301,7 @@ mod tests {
 		assert_eq!(value_json(&r), json!("IdTaken"));
 		assert_eq!(value_of(&db, id), "# Notes\nshare: nina r");
 		// Refused writes aren't recorded: the client re-mints and retries
-		assert_eq!(db.read().unwrap().op_seen("john", "babab_dabab"), None);
+		assert_eq!(db.rlock().op_seen("john", "babab_dabab"), None);
 	}
 
 	#[test]
@@ -1400,7 +1385,7 @@ mod tests {
 
 		// The copy is the writer's, carries the marker, keeps their text,
 		// and hangs off the original so it surfaces in place
-		let copy = db.read().unwrap().get_chunk(copy_id, "john").unwrap();
+		let copy = db.rlock().get_chunk(copy_id, "john").unwrap();
 		assert_eq!(copy.chunk().owner, "john");
 		assert!(copy.chunk().value.contains("written on the train"));
 		assert_eq!(
@@ -1414,7 +1399,7 @@ mod tests {
 			Some("Notes (babab_dabab)".to_owned())
 		);
 		assert_eq!(
-			db.read().unwrap().parents(copy_id, None)[0].chunk().id,
+			db.rlock().parents(copy_id, None)[0].chunk().id,
 			id,
 			"the copy is a child of the original"
 		);
@@ -1473,7 +1458,7 @@ mod tests {
 		.unwrap()
 		.unwrap();
 		assert_eq!(value_json(&r), json!("AuthError"));
-		assert_eq!(db.read().unwrap().get_chunks("nina").len(), 1);
+		assert_eq!(db.rlock().get_chunks("nina").len(), 1);
 	}
 
 	#[test]
@@ -1568,7 +1553,7 @@ mod tests {
 		assert!(err.contains("prove"), "{err}");
 		assert_eq!(value_of(&db, id), before, "nothing was changed");
 		assert!(
-			db.read().unwrap().op_seen("john", "babab_dabab").is_none(),
+			db.rlock().op_seen("john", "babab_dabab").is_none(),
 			"and the op is still unspent, so the real write can still land"
 		);
 	}
@@ -1976,10 +1961,7 @@ mod tests {
 			.unwrap();
 		assert_eq!(value_json(&r), json!([]));
 
-		db.write()
-			.unwrap()
-			.del_chunk(HashSet::from([id]), "john")
-			.unwrap();
+		db.wlock().del_chunk(HashSet::from([id]), "john").unwrap();
 		let r = dispatch(msg("views/trash"), &ctx, &db, &user("john"), test_ip())
 			.unwrap()
 			.unwrap();
@@ -2079,7 +2061,7 @@ mod tests {
 	fn seed_public(db: &LockedAtomic<DB>) -> ChunkId {
 		let chunk: DBChunk = "# Public\nHello world\nshare: public r".into();
 		let id = chunk.chunk().id;
-		db.write().unwrap().set_chunk(chunk, "john").unwrap();
+		db.wlock().set_chunk(chunk, "john").unwrap();
 		id
 	}
 
@@ -2193,7 +2175,7 @@ mod tests {
 		assert_eq!(r._type, Some(MessageType::Error));
 
 		assert_eq!(value_of(&db, id), before, "nothing public sent landed");
-		assert_eq!(db.read().unwrap().get_chunks("public").len(), 0);
+		assert_eq!(db.rlock().get_chunks("public").len(), 0);
 	}
 
 	#[test]
@@ -2698,10 +2680,7 @@ mod tests {
 				.unwrap()
 				.contains("anna")
 		);
-		assert!(
-			db.read().unwrap().get_chunk_(id).is_none(),
-			"and nothing landed"
-		);
+		assert!(db.rlock().get_chunk_(id).is_none(), "and nothing landed");
 
 		// Signed — by the carrier's own device. The proof is real, and it is
 		// his, not hers.
@@ -2723,7 +2702,7 @@ mod tests {
 				.unwrap()
 				.contains("john")
 		);
-		assert!(db.read().unwrap().get_chunk_(id).is_none());
+		assert!(db.rlock().get_chunk_(id).is_none());
 
 		// Signed by Anna's enrolled device: the entry vouches for itself, and
 		// lands as her write — whoever carried it.
@@ -2741,7 +2720,7 @@ mod tests {
 			landings.landings[0].outcome,
 			Some(client::journal::Outcome::Created)
 		);
-		let chunk = db.read().unwrap().get_chunk_(id).unwrap();
+		let chunk = db.rlock().get_chunk_(id).unwrap();
 		assert_eq!(
 			chunk.chunk().owner,
 			"anna",
@@ -2827,7 +2806,7 @@ mod tests {
 			"and where the pen went: {err}"
 		);
 		assert!(
-			db.read().unwrap().get_chunk_(id).is_none(),
+			db.rlock().get_chunk_(id).is_none(),
 			"nothing taken — a second carrier is how one refusal becomes three copies"
 		);
 

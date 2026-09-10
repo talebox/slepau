@@ -3,10 +3,10 @@ use std::{
 	cell::Cell,
 	collections::BTreeMap,
 	ops::{Deref, DerefMut},
-	sync::{Arc, PoisonError, RwLockReadGuard, RwLockWriteGuard},
+	sync::{Arc, RwLockReadGuard, RwLockWriteGuard},
 };
 
-use common::utils::LockedAtomic;
+use common::utils::{LockRecover, LockedAtomic};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -79,16 +79,18 @@ impl DB {
 /// note that isn't there is filtered, not trusted), so what a recovered
 /// guard shows is at worst one write's links missing until that note is
 /// saved again.
-pub fn read(db: &LockedAtomic<DB>) -> RwLockReadGuard<'_, DB> {
-	db.read().unwrap_or_else(PoisonError::into_inner)
-}
+///
+/// The recovery itself is [`LockRecover`]'s, not a second copy of it —
+/// this wrapper exists for [`write`]'s counter and for the name, and a
+/// rule the whole box keeps is one the whole box spells one way.
+pub fn read(db: &LockedAtomic<DB>) -> RwLockReadGuard<'_, DB> { db.rlock() }
 
 /// The DB's write guard; see [`read`] for the poison rule.
 ///
 /// Counts itself on this thread ([`writing`]), so a caller that builds a
 /// listing after a write can prove it let go first.
 pub fn write(db: &LockedAtomic<DB>) -> WriteGuard<'_> {
-	let guard = db.write().unwrap_or_else(PoisonError::into_inner);
+	let guard = db.wlock();
 	WRITING.with(|w| w.set(w.get() + 1));
 	WriteGuard(guard)
 }

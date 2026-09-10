@@ -61,7 +61,7 @@ use common::{
 	client_ip::ClientIp,
 	node::Intake,
 	socket::{ResourceSender, SocketCtx},
-	utils::LockedAtomic,
+	utils::{LockRecover, LockedAtomic},
 	vreji::log_actor_id,
 };
 use log::{info, warn};
@@ -271,8 +271,7 @@ mod tests {
 
 		let (tx_resource, _rx) = broadcast::channel::<ResourceMessage>(16);
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
-		db.write()
-			.unwrap()
+		db.wlock()
 			.set_chunk("# Notes\nshare: nina r".into(), "john")
 			.unwrap();
 		let relay = Relay::new(db.clone(), tx_resource);
@@ -281,13 +280,7 @@ mod tests {
 
 	/// The id of the one seeded chunk
 	fn seed_id(db: &LockedAtomic<DB>) -> ChunkId {
-		db.read()
-			.unwrap()
-			.get_chunks("john")
-			.first()
-			.unwrap()
-			.chunk()
-			.id
+		db.rlock().get_chunks("john").first().unwrap().chunk().id
 	}
 
 	/// The base marker a client holds for a chunk: its `value_hash`
@@ -296,13 +289,7 @@ mod tests {
 	}
 
 	fn value_of(db: &LockedAtomic<DB>, id: ChunkId) -> String {
-		db.read()
-			.unwrap()
-			.get_chunk_(id)
-			.unwrap()
-			.chunk()
-			.value
-			.clone()
+		db.rlock().get_chunk_(id).unwrap().chunk().value.clone()
 	}
 
 	/// What a camper queued, signed by the phone that queued it — the whole
@@ -357,7 +344,7 @@ mod tests {
 
 		assert_eq!(took.outcome, client::journal::Outcome::Applied);
 		assert!(value_of(&db, id).contains("tent"));
-		let recorded = db.read().unwrap().op_seen("john", "babab_dabab").unwrap();
+		let recorded = db.rlock().op_seen("john", "babab_dabab").unwrap();
 		assert_eq!(
 			recorded.id, id,
 			"the ring remembers it under the author's name, not the carrier's"
@@ -492,7 +479,7 @@ mod tests {
 		// john wrote it, nina is named in its `share:`, anna is a stranger —
 		// and each of them gets the answer their own socket would get.
 		for user in ["john", "nina", "anna"] {
-			let socket = db.read().unwrap().get_chunk(id, user).is_some();
+			let socket = db.rlock().get_chunk(id, user).is_some();
 			assert_eq!(
 				relay.readable(user, &resource),
 				socket,
@@ -537,7 +524,7 @@ mod tests {
 	fn a_chunk_that_doesnt_exist_yet_is_readable_by_nobody() {
 		let (db, relay) = owner();
 		let unmade: ChunkId = "lusab-babad".parse().unwrap();
-		assert!(db.read().unwrap().get_chunk_(unmade).is_none());
+		assert!(db.rlock().get_chunk_(unmade).is_none());
 		assert!(!relay.readable("john", &format!("chunks/{unmade}/value")));
 	}
 
@@ -585,8 +572,7 @@ mod tests {
 			"the original is never touched, and nothing is merged: {landed}"
 		);
 		let copy = db
-			.read()
-			.unwrap()
+			.rlock()
 			.op_seen("john", "lusab_babad")
 			.unwrap()
 			.conflict_id

@@ -3,17 +3,16 @@ use std::{collections::VecDeque, net::SocketAddr};
 use auth::UserClaims;
 use axum::{
 	Extension,
-	extract::{ConnectInfo, WebSocketUpgrade},
+	extract::{ConnectInfo, State, WebSocketUpgrade},
 	response::Response,
 };
 use common::{
-	socket::{MessageType, ResourceSender, SocketMessage, upgrade_socket},
+	socket::{MessageType, SocketMessage, upgrade_socket},
 	utils::{LockRecover, LockedAtomic},
 };
-use tokio::sync::watch;
 
 use crate::{
-	serve::{conf, socket_opts},
+	serve::{AppState, conf, socket_opts},
 	store::{
 		Store,
 		defs::{ItemId, Product},
@@ -22,20 +21,19 @@ use crate::{
 
 pub async fn websocket_handler(
 	ws: WebSocketUpgrade,
+	State(app): State<AppState>,
 	Extension(user): Extension<UserClaims>,
-	Extension(db): Extension<LockedAtomic<Store>>,
-	Extension(tx_resource): Extension<ResourceSender>,
-	Extension(rx_shutdown): Extension<watch::Receiver<()>>,
 	ConnectInfo(address): ConnectInfo<SocketAddr>,
 ) -> Response {
 	let opts = socket_opts(&user);
 	let actor = user.user.clone();
+	let db = app.db;
 	upgrade_socket(
 		ws,
 		user.user,
 		address,
-		tx_resource,
-		rx_shutdown,
+		app.resource_tx,
+		app.shutdown_rx,
 		opts,
 		move |m, _ctx| dispatch(m, &db, &actor),
 	)

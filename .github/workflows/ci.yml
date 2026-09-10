@@ -44,11 +44,14 @@ jobs:
         with:
           submodules: recursive # samn-common/
 
-      # Materializes the pin before anything is timed against it, and puts
-      # the compiler's identity in the log where a "works on my machine"
-      # argument can be settled by reading it.
+      # With no toolchain argument this installs *the active toolchain* —
+      # rust-toolchain.toml's channel and its components — so the pin is
+      # materialized before anything is timed against it. Not `rustup
+      # show`: since rustup 1.28 that reports without installing.
       - name: toolchain
-        run: rustup show active-toolchain
+        run: |
+          rustup toolchain install --no-self-update
+          rustup show active-toolchain
       - uses: Swatinem/rust-cache@v2
 
       - name: fmt

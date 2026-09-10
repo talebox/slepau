@@ -94,6 +94,10 @@ pub struct SweepStats {
 	/// Bytes of file *content* fetched to judge. Always 0 in tiers 0–1.
 	pub blob_bytes: u64,
 	pub ms: u64,
+	/// How long the landing held the write guard ([`DB::absorb_sweep`])
+	/// — the part of `ms` every door on the box waited through. The rest
+	/// of a sweep is spent reading kurji, where nothing is blocked.
+	pub lock_ms: u64,
 	/// Seconds since epoch.
 	pub when: u64,
 }

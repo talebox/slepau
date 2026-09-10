@@ -276,6 +276,7 @@ Always on (root + everything every screen drags in):
 
 Always on (root + everything every screen drags in):
 - Run.svelte — http: `GET /release/latest` · links: `/release/latest`, `/`
+- @utils/updates.js — http: `GET /release/latest`
 
 ### Shell.svelte — `shell.html`
 

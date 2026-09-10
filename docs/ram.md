@@ -912,6 +912,67 @@ From wave 1.5 on, T3's CI runs the cheap gates on every push.
 - **Svelte 5** — 74k web LOC accruing migration cost on Svelte 4; its
   own doc, after W2 stabilizes the shell.
 
+## What landed (2026-09-10, waves 0–3)
+
+Every lane in both parts was executed. Five lanes landed differently from
+the plan and each says so where it is written: **P3** withdrawn (its
+premise inverted; its named alternative then measured and also refused),
+**G2** built as a 40-line gate rather than clippy (which measured at 54
+allows), **N1** re-scoped bottom-up and not built, **L4** declined on
+accounting, **D4**'s rename verb refused on correctness. Those five are
+the plan being wrong, found by building it.
+
+The corrections worth carrying forward, because each cost a real
+investigation:
+
+- **The counts in this doc were proxies, and three were wrong.** Raw
+  guards were ~700, not ~320 (a plain grep misses `.read()` with the
+  `.unwrap()` on the next line — and then a *second* blind spot, the
+  `.map_err`/`if let Ok` spellings, is why "auth is at zero" was said
+  twice before it was true). `Result<_, String>` was 319, not ~96.
+  Ambient config names were 29 across 10 blocks, not 58 across 31.
+- **A count is not the property.** auth's last two guards were
+  `.map_err(|_| "auth's DB is poisoned")?` on the session-refresh door:
+  one panic anywhere and *every* later refresh failed with that sentence
+  until a restart, while `/login` — same records, same mint, through
+  `rlock` — kept letting people in. No `.unwrap()` grep would ever have
+  shown it.
+
+Bugs the work found that nothing was looking for:
+
+- **A fenced node was refusing two reads** (`POST /kurji/views/counts`,
+  `POST /kurji/refs`), breaking `talebox_federation.md`'s promise that a
+  fenced node serves reads. Found by P1's first oneshot test, which is
+  the whole argument for P1.
+- **Two mutexes taken in a `Drop`** (`lasna::Pending`, `tavla::TurnState`)
+  — a panic while already unwinding aborts the process, not the request.
+- **A refused share renamed the record anyway**, in RAM, on no row and in
+  no journal, until a reboot quietly took it back (D3).
+- **A deleted record's artifacts stayed on the cache budget** on one of
+  three delete paths, so a box that folded a pool head evicted thumbnails
+  for nothing (D3).
+- **`app/` had 64 raw guards, every one production code** — the shell's
+  node handle, cache, delete queue and notification spine, on a person's
+  laptop where "restart the box" means force-quitting the app. It was in
+  nobody's plan.
+- **The workspace's test log folder was shared and wiped per process**,
+  so any two test binaries run at once destroyed each other's records —
+  the same shape as kurji's fixture race, five crates wide.
+- **`talebox spine` decided whether the box was running by grepping
+  redb's own wording.** A patch-release reword would have silently
+  degraded the message with nothing failing.
+- **serde_json writes `3.4028235e+38` but `1.1754944e-38`** — a positive
+  exponent carries a `+`, a negative one does not. Every pool address
+  depends on it; it is a named witness in `pool::canon` now.
+
+Still open, by name: an `rss_watch` before/after on a real corpus (the
+dev lane was down for this work, so every RAM claim here is structural —
+the transients are gone by construction and pinned by tests — not
+measured in bytes); the N1 burn-down's five steps; `fence_writes` failing
+open when a router stops handing it a `Fence`; and W2's shell seam, whose
+failure mode is a blank page that no unit test can see and which wants
+one pass of a browser.
+
 ## Findings log (this investigation)
 
 Beyond the incident notes, found and folded into the plan above:

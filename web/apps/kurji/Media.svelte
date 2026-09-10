@@ -75,11 +75,16 @@
 	// A binary has nothing to show either way — grid mode always gets the
 	// text tile, whether the request wanted an image (a cell's thumb) or the
 	// file itself (the stage): both would only be a broken element.
+	//
+	// "Binary" is a claim about a record we actually hold, though — hence
+	// the `meta` test. A host with nothing but an id (the rail's near
+	// misses) can only make `kind_of` say "unknown", and drawing *that* as
+	// a file with no bytes turns every photo into "untitled · FILE".
 	function as_of(media, query, grid) {
 		const q = query_from_uri(query) ?? {};
 		const wants = q.type?.startsWith("image") ?? false;
 		const kind = kind_of(media);
-		return grid && kind === "unknown"
+		return grid && kind === "unknown" && !!media?.meta
 			? "binary"
 			: wants
 				? "image"
@@ -784,9 +789,16 @@
 			transition: none;
 		}
 	}
+	/* The tile IS the content, not an overlay on it — so it fills its cell
+	   the way the <img> above does, instead of positioning itself against
+	   whatever ancestor happens to be positioned. It used to be `absolute;
+	   inset: 0`, and in a host that gave it no positioned box (the rail's
+	   near misses) it escaped to the room's own `.main` and covered the
+	   whole screen with one grey "untitled" card. */
 	.binary {
-		position: absolute;
-		inset: 0;
+		width: 100%;
+		height: 100%;
+		box-sizing: border-box;
 		display: flex;
 		flex-direction: column;
 		align-items: center;

@@ -132,6 +132,39 @@ export const RING_WORD = "hsl(265 70% 62%)"
 export const on_counter = (fact) => fact?.arrival?.how === "drop" || !!fact?.counted
 
 /**
+ * A facts row as the record `Media.svelte` wants — every field is the
+ * row's own claim, and the object is memoised so a repaint never reads as
+ * a new record to Media's gate.
+ *
+ * Handing Media a bare `{id}` is not the same thing: with no `meta` at
+ * all it can only answer "unknown kind", and in grid mode that draws the
+ * binary tile — a photo shown as "untitled · FILE".
+ */
+const P_KIND = { image: "raster", video: "video", audio: "audio", document: "document" }
+const SYNTH = new WeakMap()
+export const media_of = (fact) => {
+	let m = SYNTH.get(fact)
+	if (!m)
+		SYNTH.set(
+			fact,
+			(m = {
+				id: fact.id,
+				name: fact.name,
+				meta: {
+					size: fact.size,
+					probe: {
+						kind: P_KIND[fact.kind],
+						width: fact.w,
+						height: fact.h,
+						duration: fact.dur,
+					},
+				},
+			})
+		)
+	return m
+}
+
+/**
  * One clock's reading for a facts row, in seconds — or `undefined`, the
  * honest "I don't know when this is from". `mtime` is the tree's word and
  * lives on the `facts/places` row, so it reads nothing until that walk

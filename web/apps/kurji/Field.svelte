@@ -32,6 +32,7 @@
 	import TreeBox from "./TreeBox.svelte";
 	import { bytes_to_pretty } from "@utils/utils";
 	import { person_hues } from "./anchors";
+	import { THUMB_SMALL, thumb_href } from "./attic";
 	import {
 		KIND_GLYPH,
 		KIND_HUE,
@@ -42,6 +43,7 @@
 		fact_label,
 		fact_title,
 		fmt_when,
+		media_of,
 		on_counter,
 		span_of,
 	} from "./lens";
@@ -136,36 +138,12 @@
 	// ── the thumbnails: real pixels, honestly asked for ─────────────────
 	// On the counter, the four kinds the pre-warmed poster key serves ride
 	// the Media component (waveforms and first pages included); an attic
-	// image/video asks the machines' thumb door by content hash; every
-	// other kind wears its glyph and asks for nothing.
+	// image/video asks the machines' thumb door by content hash, at the
+	// cells' own size (`THUMB_SMALL` — a 46px cell has no use for a 500²
+	// raster, and 400 of them held decoded is what makes a field crawl);
+	// every other kind wears its glyph and asks for nothing.
 	const MEDIA_KINDS = ["image", "video", "audio", "document"];
 	const ATTIC_THUMBS = ["image", "video"];
-	// Media wants its own shape; every field of the stand-in is the facts
-	// row's own claim, and the object is memoised so a repaint never reads
-	// as a new record to Media's gate.
-	const P_KIND = { image: "raster", video: "video", audio: "audio", document: "document" };
-	const SYNTH = new WeakMap();
-	const media_of = (fact) => {
-		let m = SYNTH.get(fact);
-		if (!m)
-			SYNTH.set(
-				fact,
-				(m = {
-					id: fact.id,
-					name: fact.name,
-					meta: {
-						size: fact.size,
-						probe: {
-							kind: P_KIND[fact.kind],
-							width: fact.w,
-							height: fact.h,
-							duration: fact.dur,
-						},
-					},
-				}),
-			);
-		return m;
-	};
 	// The thumb door's 204 lands as an error — remembered, so the glyph
 	// holds and the ask never repeats (All.svelte's idiom).
 	let no_thumb = new Set();
@@ -231,7 +209,7 @@
 							{:else if !on_counter(fact) && ATTIC_THUMBS.includes(fact.kind) && fact.b3 && !no_thumb.has(fact.b3)}
 								<img
 									class="thumb"
-									src="/kurji/blob/{fact.b3}/thumb"
+									src={thumb_href({ blake3: fact.b3 }, THUMB_SMALL)}
 									alt={fact_label(fact)}
 									loading="lazy"
 									on:error={() => thumbless(fact)}

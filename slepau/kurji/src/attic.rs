@@ -28,10 +28,12 @@
 //!   answer wears it as `Content-Disposition` and a `Content-Type` read
 //!   from its extension ([`mime_of_name`] — pdfs and text open instead of
 //!   downloading; the default stays octet-stream).
-//! - `GET /blob/{hash}/thumb` — a small look at the same bytes (docs/
+//! - `GET /blob/{hash}/thumb?max=` — a small look at the same bytes (docs/
 //!   anchor.md, M2b): derived on first ask through the planner's
 //!   on-demand lane, cached as a version, `204` for kinds that have
-//!   none. Same gate as the blob door. See [`thumb`].
+//!   none. Same gate as the blob door. `max` is roughly how wide the
+//!   look should be, for a grid that paints its thumbs tiny. See
+//!   [`thumb`] and [`thumb_version`].
 //!
 //! Shaped for a FUSE client on purpose: a listing row carries everything
 //! `readdir` *and* the `stat`s behind it need, so a file manager opening
@@ -59,6 +61,7 @@ use tokio_util::io::ReaderStream;
 use crate::db::{
 	DB, MediaId, blobs as store,
 	meta::BlobHash,
+	plan,
 	probe::SourceKind,
 	task::Task,
 	tree::{Entry, EntryId, EntryKind, Tree},
@@ -637,20 +640,47 @@ pub async fn blob(
 /// attic lives in this crate, so the second customer is a caller, not
 /// a crate boundary.
 ///
-/// Image kinds share the gallery's own thumb key (`max=500_2` is what
-/// the gallery asks every media for), so a later promotion finds the
-/// artifact already built; video grabs the `ss=1` frame the curated
+/// Unasked, image kinds share the gallery's own thumb key (`max=500_2`
+/// is what the gallery asks every media for), so a later promotion finds
+/// the artifact already built; video grabs the `ss=1` frame the curated
 /// poster uses (frame 0 of real-world video is routinely black).
 /// `None` is "this kind has no thumb" — audio and documents stay
 /// glyphs in the attic for now — and the door answers [`no_thumb`].
-pub(crate) fn thumb_version(kind: SourceKind) -> Option<VersionString> {
+///
+/// `max` is how wide the look is wanted, and exists because that one key
+/// serves surfaces three sizes apart: the browse flow's rows are 170–270
+/// px tall and want every one of those pixels, while the attic's 40px
+/// rows and the field's 34–46px cells were each decoding a 500² raster
+/// — up to 60× the pixels they paint, all of them held decoded for as
+/// long as the grid is on screen. Snapped *down* to the planner's own
+/// ladder ([`plan::rung_at_most`]) and never above the default, so the
+/// door builds rungs the rest of the system already shares (`125_2`,
+/// `250_2`, `500_2`) and no ask of it costs more than it used to.
+pub(crate) fn thumb_version(kind: SourceKind, max: Option<u32>) -> Option<VersionString> {
+	let side = plan::rung_at_most(max.unwrap_or(THUMB_MAX).min(THUMB_MAX) as usize);
 	match kind {
 		SourceKind::Raster | SourceKind::Raw | SourceKind::Vector => {
-			Some("type=image/webp&max=500_2".into())
+			Some(format!("type=image/webp&max={side}_2").as_str().into())
 		},
-		SourceKind::Video => Some("type=image/webp&max=500_2&ss=1".into()),
+		SourceKind::Video => {
+			Some(format!("type=image/webp&max={side}_2&ss=1").as_str().into())
+		},
 		_ => None,
 	}
+}
+
+/// The biggest look the thumb door makes, and what it makes unasked — the
+/// gallery's key, which is what this door always answered.
+const THUMB_MAX: u32 = 500;
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct ThumbQuery {
+	/// About how wide the look should be, in pixels: `max=125` for a dense
+	/// grid's cell, nothing for the browse flow's own look. See
+	/// [`thumb_version`] — the value lands on a ladder rung, and bigger
+	/// than the default is not a thing a thumbnail door offers.
+	max: Option<u32>,
 }
 
 /// `204`: "this file has no thumbnail" — an answer, not an error, so the
@@ -685,6 +715,7 @@ fn no_thumb() -> Response {
 /// glyph".
 pub async fn thumb(
 	Path(hash): Path<String>,
+	Query(query): Query<ThumbQuery>,
 	ip: ClientIp,
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(task_tx): Extension<tokio::sync::mpsc::Sender<Task>>,
@@ -722,7 +753,7 @@ pub async fn thumb(
 			.map(|p| p.kind)
 			.unwrap_or_else(|| SourceKind::from_mime(&m.meta._type))
 	};
-	let Some(version) = thumb_version(kind) else {
+	let Some(version) = thumb_version(kind, query.max) else {
 		return Ok(no_thumb());
 	};
 
@@ -1364,8 +1395,19 @@ mod tests {
 		as_user: &str,
 		hash: &str,
 	) -> Result<Response, StatusCode> {
+		get_thumb_max(db, task_tx, as_user, hash, None).await
+	}
+
+	async fn get_thumb_max(
+		db: &LockedAtomic<DB>,
+		task_tx: &tokio::sync::mpsc::Sender<Task>,
+		as_user: &str,
+		hash: &str,
+		max: Option<u32>,
+	) -> Result<Response, StatusCode> {
 		thumb(
 			Path(hash.to_string()),
+			Query(ThumbQuery { max }),
 			test_ip(),
 			Extension(db.clone()),
 			Extension(task_tx.clone()),
@@ -1373,6 +1415,24 @@ mod tests {
 		)
 		.await
 		.map_err(|(s, _)| s)
+	}
+
+	/// A real png with content no encoder can compress away, so "smaller"
+	/// is a fact about bytes and not about a flat colour. Deterministic:
+	/// the pixel is a hash of where it sits.
+	fn noisy_png(w: u32, h: u32) -> Vec<u8> {
+		let mut bytes = std::io::Cursor::new(Vec::new());
+		image::ImageBuffer::from_fn(w, h, |x, y| {
+			let n = (x as u64)
+				.wrapping_mul(2_654_435_761)
+				.wrapping_add((y as u64).wrapping_mul(40_503))
+				^ 0x9E37_79B9_7F4A_7C15;
+			let n = n.wrapping_mul(6_364_136_223_846_793_005) >> 29;
+			image::Rgb([n as u8, (n >> 8) as u8, (n >> 16) as u8])
+		})
+		.write_to(&mut bytes, image::ImageFormat::Png)
+		.unwrap();
+		bytes.into_inner()
 	}
 
 	/// A real (tiny) png, so the raster pass has something to decode.
@@ -1469,19 +1529,93 @@ mod tests {
 		use crate::db::probe::SourceKind::*;
 		for kind in [Raster, Raw, Vector] {
 			assert_eq!(
-				thumb_version(kind),
+				thumb_version(kind, None),
 				Some("type=image/webp&max=500_2".into()),
 				"{kind:?} shares the gallery's thumb key"
 			);
 		}
 		assert_eq!(
-			thumb_version(Video),
+			thumb_version(Video, None),
 			Some("type=image/webp&max=500_2&ss=1".into()),
 			"video skips the routinely-black frame 0"
 		);
 		for kind in [Audio, Document, Unknown] {
-			assert_eq!(thumb_version(kind), None, "{kind:?} keeps its glyph");
+			assert_eq!(thumb_version(kind, None), None, "{kind:?} keeps its glyph");
 		}
+	}
+
+	/// A dense grid's ask lands on a ladder rung, always one the planner
+	/// would have quantized to itself and never bigger than the default —
+	/// so the door can't be talked into minting a key nothing else shares,
+	/// or into building something heavier than it always did.
+	#[test]
+	fn a_smaller_look_lands_on_a_rung_of_its_own() {
+		use crate::db::probe::SourceKind::*;
+		let key = |max| thumb_version(Raster, Some(max)).unwrap();
+		// The grids' own ask: ~128px of cell, the ladder's bottom rung
+		assert_eq!(key(128), "type=image/webp&max=125_2".into());
+		assert_eq!(key(125), "type=image/webp&max=125_2".into());
+		// Below the bottom, and above the top: the rungs at the ends
+		assert_eq!(key(1), "type=image/webp&max=125_2".into());
+		assert_eq!(key(4000), "type=image/webp&max=500_2".into());
+		// In between, the rung under the ask — never the one over it
+		assert_eq!(key(499), "type=image/webp&max=250_2".into());
+		assert_eq!(key(500), "type=image/webp&max=500_2".into());
+		// Video keeps its frame, whatever the size
+		assert_eq!(
+			thumb_version(Video, Some(128)),
+			Some("type=image/webp&max=125_2&ss=1".into())
+		);
+		// And a kind with no picture still has none
+		assert_eq!(thumb_version(Audio, Some(128)), None);
+	}
+
+	/// The dense grids' own look, end to end: its own rung, a fraction of
+	/// the bytes, and the flow's key exactly where it always was — so a
+	/// 40px row stops holding a 500² raster decoded to paint 1600 pixels.
+	#[tokio::test]
+	async fn the_grids_look_is_its_own_far_lighter_rung() {
+		let db = new_db();
+		let b3 = ingested(&db, "anna", &noisy_png(800, 600));
+		let (task_tx, _shutdown) = service(&db);
+
+		let r = get_thumb_max(&db, &task_tx, "anna", &b3.hex(), Some(125))
+			.await
+			.unwrap();
+		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(r.headers().get(header::CONTENT_TYPE).unwrap(), "image/webp");
+		let small = body_of(r).await.len();
+
+		let r = get_thumb(&db, &task_tx, "anna", &b3.hex()).await.unwrap();
+		assert_eq!(r.status(), StatusCode::OK);
+		let flow = body_of(r).await.len();
+		assert!(
+			small * 4 < flow,
+			"the grid's look is a fraction of the flow's: {small} B vs {flow} B"
+		);
+
+		// Two rungs side by side: asking for a small one builds nothing else
+		// and moves nothing — the gallery's own key is still there, and the
+		// next ask of either is a cache hit
+		let keys = {
+			let db = db.rlock();
+			let media = db.get_by_hash(&b3).unwrap();
+			let mut keys = media
+				.rlock()
+				.versions
+				.keys()
+				.map(|k| k.to_string())
+				.collect::<Vec<_>>();
+			keys.sort();
+			keys
+		};
+		assert_eq!(keys.len(), 2, "{keys:?}");
+		assert!(keys.iter().any(|k| k.contains("125_2")), "{keys:?}");
+		assert!(keys.iter().any(|k| k.contains("500_2")), "{keys:?}");
+		get_thumb_max(&db, &task_tx, "anna", &b3.hex(), Some(125))
+			.await
+			.unwrap();
+		assert_eq!(db.rlock().tasks_len(), 0, "a cache hit schedules nothing");
 	}
 
 	#[tokio::test]

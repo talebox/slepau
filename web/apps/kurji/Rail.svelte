@@ -783,7 +783,13 @@
 				<div class="near-list">
 					{#each edge.near as media_id (media_id)}
 						<div class="near-item">
-							<Media media={{ id: media_id }} query="type=image/webp&max=500_2" grid />
+							<!-- The thumb's own box: square, positioned, clipped. Media's
+							     placeholder and its binary tile lay themselves over the
+							     cell they're given, and without one here they took the
+							     whole room. -->
+							<div class="near-thumb">
+								<Media media={{ id: media_id }} query="type=image/webp&max=500_2" grid />
+							</div>
 							<div class="near-actions">
 								<button on:click={() => on_fence("in", media_id)}>In</button>
 								<button on:click={() => on_fence("out", media_id)}>Out</button>
@@ -1309,8 +1315,11 @@
 		width: 7rem;
 		flex: none;
 	}
-	.near-item :global(img) {
+	.near-thumb {
+		position: relative;
 		aspect-ratio: 1;
+		overflow: hidden;
+		border-radius: 4px;
 	}
 	.near-actions {
 		display: flex;

@@ -30,6 +30,7 @@
 	 * content hash; every other kind wears its kind's hue and asks the
 	 * network for nothing.
 	 */
+	import { THUMB_SMALL, thumb_href } from "./attic";
 	import { KIND_HUE, fact_label, on_counter } from "./lens";
 
 	/** A laid-out node from `build_tree`: `{span, across, kids, minis, …}`. */
@@ -55,6 +56,11 @@
 	// (image/video/audio/document — waveforms and first pages are under it
 	// too), the attic's thumb door for what its converters render, and
 	// nothing at all for the rest — a request that can only 204 is litter.
+	// A mini is the smallest picture the room ever draws, so the attic's
+	// half asks for the smallest rung the door makes (`THUMB_SMALL`); the
+	// counter's half is stuck at the poster key until the pre-warmed image
+	// ladder grows a small rung of its own — offering one it doesn't have
+	// would queue a build per mini.
 	const COUNTER_THUMBS = ["image", "video", "audio", "document"];
 	const ATTIC_THUMBS = ["image", "video"];
 	const thumb = (fact) => {
@@ -63,7 +69,7 @@
 				? `/kurji/kurji/${fact.id}?type=image/webp&max=500_2`
 				: undefined;
 		return ATTIC_THUMBS.includes(fact.kind) && fact.b3
-			? `/kurji/blob/${fact.b3}/thumb`
+			? thumb_href({ blake3: fact.b3 }, THUMB_SMALL)
 			: undefined;
 	};
 	// A cell this size is smaller than a glyph, so a file with no picture

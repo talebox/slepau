@@ -14,8 +14,9 @@
  *   `after` is the last name of the previous page
  * - `GET /kurji/tree/{id}/lookup?name=` — one child
  * - `GET /kurji/blob/{64hex}` — the original bytes
- * - `GET /kurji/blob/{64hex}/thumb` — a small look at them, derived on
- *   the first ask and cached; `204` when the kind has no thumb
+ * - `GET /kurji/blob/{64hex}/thumb?max=` — a small look at them, derived
+ *   on the first ask and cached; `204` when the kind has no thumb.
+ *   `max` is how wide the look is wanted — a grid asks for its own size
  *
  * Dependency- and DOM-free, like `file_icons.js`.
  */
@@ -149,10 +150,21 @@ export function preview_kind(name) {
 	return null
 }
 
+/** The look a dense grid asks for: the planner's bottom rung, ~125px on
+ * the long side. A 40px row and a 46px cell were each holding a 500²
+ * raster decoded for as long as the grid was on screen — up to 60× the
+ * pixels they paint, dozens at a time. Big enough for a retina cell,
+ * and the door snaps anything else to a rung anyway (`attic::
+ * thumb_version`). */
+export const THUMB_SMALL = 125
+
 /** The thumb door, by content hash — derived server-side on first ask,
  * cached after; a `204` means "no thumb", and the `<img>`'s error event
- * is the glyph's cue. */
-export const thumb_href = (e) => `/kurji/blob/${e.blake3}/thumb`
+ * is the glyph's cue. `max` is how wide the look is wanted (see
+ * [THUMB_SMALL]); without it the door answers the browse flow's own
+ * 500², which is what its 170–270px rows actually paint. */
+export const thumb_href = (e, max) =>
+	`/kurji/blob/${e.blake3}/thumb${max ? `?max=${max}` : ""}`
 
 // What the thumb door will actually try: image and video kinds —
 // including svg and the camera formats a browser can't show raw (heic,

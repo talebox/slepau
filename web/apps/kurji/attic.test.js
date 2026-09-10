@@ -17,6 +17,7 @@ import {
 	preview_kind,
 	row_emoji,
 	pretty_mtime,
+	THUMB_SMALL,
 	thumb_href,
 	wants_thumb,
 } from "./attic.js"
@@ -193,6 +194,11 @@ test("a file previews as what raw bytes can honestly show", () => {
 test("thumbs ask by content hash, and only for kinds the door will thumb", () => {
 	const b3 = "ab".repeat(32)
 	assert.equal(thumb_href({ blake3: b3 }), `/kurji/blob/${b3}/thumb`)
+	// A dense grid asks for its own size; the rows and the field's cells do
+	assert.equal(
+		thumb_href({ blake3: b3 }, THUMB_SMALL),
+		`/kurji/blob/${b3}/thumb?max=125`
+	)
 
 	assert.ok(wants_thumb({ kind: "file", blake3: b3, name: "IMG_2041.JPG" }))
 	assert.ok(wants_thumb({ kind: "file", blake3: b3, name: "clip.MOV" }))

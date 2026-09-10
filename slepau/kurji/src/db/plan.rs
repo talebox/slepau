@@ -475,6 +475,19 @@ fn ladder_up<T: Copy + PartialOrd>(v: T, ladder: &[T]) -> T {
 	ladder.iter().copied().find(|l| *l >= v).unwrap_or(v)
 }
 fn quantize_dim(v: usize) -> usize { ladder_up(v.max(1), &DIM_LADDER) }
+/// The biggest rung *no larger* than `px` — the bottom one when `px` sits
+/// below it. For a door that wants "about this big" without minting an
+/// off-ladder key: [`quantize`] snaps up, which is right for a display bound
+/// (never blurrier than asked) and wrong for a thumbnail, where `max=128`
+/// would build `250_2` — 4× the pixels a 40px row paints.
+pub fn rung_at_most(px: usize) -> usize {
+	DIM_LADDER
+		.iter()
+		.copied()
+		.rev()
+		.find(|l| *l <= px)
+		.unwrap_or(DIM_LADDER[0])
+}
 fn quantize_max(max: Max) -> Max {
 	match max {
 		Max::Absolute(x, y) => Max::Absolute(x.map(quantize_dim), y.map(quantize_dim)),

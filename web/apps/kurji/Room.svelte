@@ -60,7 +60,7 @@
 	} from "./store";
 	import { sweep, offer } from "./engine";
 	import { need_sets, ask_sets, cached } from "./snapshot";
-	import { KIND_GLYPH, ext_word, fact_label, fact_title } from "./lens";
+	import { KIND_GLYPH, ext_word, fact_label, fact_title, media_of } from "./lens";
 	import { sentence_of } from "./rail";
 	import { create_album, album_path } from "./albums";
 	import { thumb_href } from "./attic";
@@ -972,7 +972,7 @@
 							<!-- The counter wing: pre-warmed derives, an honest
 							     srcset (sizes ≈ the cell's real width). -->
 							<Media
-								media={{ id: item.fact.id }}
+								media={media_of(item.fact)}
 								query="type=image/webp&max=500_2"
 								sizes="{Math.round(ar_of(item.fact) * 320)}px"
 								grid

@@ -14,8 +14,9 @@
 	 * never yanks you elsewhere.
 	 *
 	 * Read-only, and light: rows carry a name, a size, a date and — for
-	 * image/video kinds — a lazy thumbnail (`thumb_href`), derived by the
-	 * server on the first look and answered `204` when a kind has none,
+	 * image/video kinds — a lazy thumbnail (`thumb_href` at `THUMB_SMALL`,
+	 * the row's own 40px worth of pixels and not the flow's), derived by
+	 * the server on the first look and answered `204` when a kind has none,
 	 * which drops the row back to its glyph without error noise. Only
 	 * loaded pages render, so a 100k dir never asks for 100k thumbs. A
 	 * file is always a plain `<a download>` first. Kinds raw bytes can
@@ -51,6 +52,7 @@
 		preview_kind,
 		row_emoji,
 		pretty_mtime,
+		THUMB_SMALL,
 		thumb_href,
 		wants_thumb,
 	} from "./attic";
@@ -294,7 +296,7 @@
 						{#if wants_thumb(e) && !no_thumb.has(e.blake3)}
 							<img
 								class="glyph thumb"
-								src={thumb_href(e)}
+								src={thumb_href(e, THUMB_SMALL)}
 								alt=""
 								loading="lazy"
 								on:error={() => (no_thumb = new Set(no_thumb).add(e.blake3))}

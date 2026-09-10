@@ -456,6 +456,16 @@ Why round up and not down: `max` is a display hint. Rounding down degrades
 what the user sees; rounding up costs bytes but browsers downscale
 invisibly. Up preserves intent.
 
+The one caller that wants the rung *under* its number asks for it before
+the planner sees a key: the attic's thumb door (`attic::thumb_version`,
+`?max=`), whose surfaces are 40px rows and 34–46px cells. There, up is
+the wrong bias — `max=128` would build `250_2`, 4× the pixels the cell
+paints — so the door snaps its ask down with `plan::rung_at_most` and
+never above its own default (`500_2`, the browse flow's own look, which
+is what that door always answered). A door naming rungs, not the ladder
+changing its mind: the keys it mints are `125_2`/`250_2`/`500_2`, which
+the rest of the system already shares.
+
 Quantizing before tightening keeps normalize idempotent: ladder values map
 to themselves, and tightening either keeps a ladder value or drops it.
 

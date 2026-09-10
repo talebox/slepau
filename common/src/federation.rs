@@ -80,6 +80,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
 	proquint::{Proquint, Quintable},
+	utils::MutexRecover,
 	wire::{WIRE_MAX_BYTES, Wire},
 };
 
@@ -935,7 +936,7 @@ impl Fed {
 	/// `take_doc` on another thread, a click in auth, `doc sign` in another
 	/// process.
 	fn hold(&self) -> PoolResult<Hold<'_>> {
-		let thread = self.write.lock().unwrap_or_else(|p| p.into_inner());
+		let thread = self.write.mlock();
 		let process = DirLock::take(&self.dir)?;
 		Ok(Hold {
 			_thread: thread,

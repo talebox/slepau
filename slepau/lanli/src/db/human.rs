@@ -88,13 +88,21 @@ impl DB {
 
 	pub(crate) fn judged(&self) -> &BTreeMap<String, Judged> { &self.judged }
 
+	/// The re-judgment memory, open for writing. Marks the shelf verdicts
+	/// moved on the *ask*, not on the write: a handle out is a write as
+	/// far as anything memoizing off [`DB::shelves_mark`] is concerned,
+	/// and over-invalidating is the only honest side to be wrong on.
 	pub(crate) fn judged_mut(&mut self) -> &mut BTreeMap<String, Judged> {
+		self.shelves_mark += 1;
 		&mut self.judged
 	}
 
 	pub(crate) fn answers(&self) -> &BTreeMap<String, GroupAnswer> { &self.answers }
 
+	/// A person's word on a group, open for writing — marked like
+	/// [`Self::judged_mut`], on the ask.
 	pub(crate) fn answers_mut(&mut self) -> &mut BTreeMap<String, GroupAnswer> {
+		self.shelves_mark += 1;
 		&mut self.answers
 	}
 }
@@ -136,6 +144,7 @@ impl<'a> ToldWrite<'a> {
 	pub(crate) fn insert(self, id: String, row: Told) -> Option<Told> {
 		let old = self.db.told.insert(id, row);
 		self.db.reindex_told();
+		self.db.shelves_moved();
 		old
 	}
 
@@ -143,6 +152,7 @@ impl<'a> ToldWrite<'a> {
 	pub(crate) fn remove(self, id: &str) -> Option<Told> {
 		let old = self.db.told.remove(id);
 		self.db.reindex_told();
+		self.db.shelves_moved();
 		old
 	}
 

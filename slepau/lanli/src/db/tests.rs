@@ -536,6 +536,9 @@ fn labels_and_events_land_together_in_one_rebuild() {
 fn dir_of(files: &[&str], subdirs: u64) -> DirInfo {
 	DirInfo {
 		files: files.iter().map(|s| s.to_string()).collect(),
+		// The listing tier 2 is asked about counts the children, so a dir
+		// that gained or lost one is a different question
+		total_files: files.len() as u64,
 		subdirs,
 		..Default::default()
 	}
@@ -749,4 +752,92 @@ fn the_told_index_answers_what_the_table_scan_answered() {
 		assert_eq!(ids(db.told_reaching(b3)), scanned_told(&db, b3), "{b3}");
 	}
 	assert!(db.told_reaching(&b).is_empty());
+}
+
+// ── P9's state half: the tier-2 keys, and the shelf stamp ────────────
+
+/// **P9's memo, the half that lives here.** The keys tier 2 files a
+/// walked dir's judgment under come off the memo, and they are the very
+/// keys deriving the listing by hand produces — the thing every shelf
+/// question asked for once per group, three times over, per request.
+#[test]
+fn a_walked_dirs_tier2_keys_come_off_the_memo_and_say_the_same_thing() {
+	let (a, b) = ("aa".repeat(32), "bb".repeat(32));
+	let mut db = DB::default();
+	db.absorb_sweep(
+		[
+			(a.clone(), row("image", JULY4, "lake.jpg", "id_a", "anna")),
+			(b.clone(), row("text", JUNE13, "notes.txt", "id_b", "anna")),
+		]
+		.into(),
+		a_walk(&[&a, &b]),
+	);
+
+	// Nothing judged yet: both ways answer nothing, and agree about it
+	assert!(db.tier2_standing(PICS).is_none());
+	let dir = db.dirs()[PICS].clone();
+	assert!(db.tier2_judgment(PICS, &dir).is_none());
+
+	// A judgment lands under the key the listing derives…
+	let listing = crate::tier2::canonical_listing(PICS, &dir);
+	let key = crate::tier2::input_hash(&listing);
+	db.remember(key.clone(), smuni::judgment::Judgment {
+		output: serde_json::json!({ "label": "pics", "confidence": 0.9 }),
+		..Default::default()
+	});
+
+	// …and the memo finds it, exactly as deriving the listing would
+	let memoed = db.tier2_standing(PICS).expect("the memo answers");
+	let derived = db.tier2_judgment(PICS, &dir).expect("the listing answers");
+	assert_eq!(memoed.0.output, derived.0.output);
+	assert_eq!(memoed.1, derived.1);
+
+	// A path nobody walked has no keys — never a guess
+	assert!(db.tier2_standing("hosts/laptop/nowhere").is_none());
+
+	// And the memo follows the walk: the same dir with a file gone is a
+	// different listing, so the old answer no longer stands
+	db.absorb_sweep(
+		[(a.clone(), row("image", JULY4, "lake.jpg", "id_a", "anna"))].into(),
+		a_walk(&[&a]),
+	);
+	assert!(
+		db.tier2_standing(PICS).is_none(),
+		"a changed dir is a new question"
+	);
+}
+
+/// The shelf stamp is what a memo of the verdicts has to check itself
+/// against, so every write that could move one has to bump it — and a
+/// read never may.
+#[test]
+fn every_write_a_shelf_verdict_rests_on_bumps_the_stamp() {
+	let a = "aa".repeat(32);
+	let mut db = seeded();
+
+	let mark = db.shelves_mark();
+	assert_eq!(db.facets("anna"), db.facets("anna"));
+	assert_eq!(db.shelves_mark(), mark, "reading moves nothing");
+
+	for step in 0..5 {
+		let before = db.shelves_mark();
+		match step {
+			0 => db.remember("k".into(), smuni::judgment::Judgment::default()),
+			1 => db.regroup(),
+			2 => {
+				db.told_mut()
+					.insert("t1".into(), said("t1", 1, &[&a], None));
+			},
+			3 => {
+				db.judged_mut();
+			},
+			_ => {
+				db.answers_mut();
+			},
+		}
+		assert!(
+			db.shelves_mark() > before,
+			"step {step} left the stamp behind"
+		);
+	}
 }

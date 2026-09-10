@@ -223,6 +223,16 @@ pub struct DB {
 	/// per thumbnail, per word. Maintained on every told write and on
 	/// [`DB::regroup`]; derived, never persisted.
 	told_index: ToldIndex,
+	/// Tier 2's cache keys per walked dir path: the current prompt's hash
+	/// and the older ones an answer may still stand under. Deriving them
+	/// is a sort, a ~10 KB canonical listing and up to four blake3s, and
+	/// every shelf question asked for them once per group, three times
+	/// over, per request. Rebuilt whenever `dirs` lands
+	/// ([`DB::reindex_tier2`]); derived, never persisted.
+	tier2_keys: BTreeMap<String, (String, Vec<String>)>,
+	/// Bumped whenever anything a shelf verdict is derived from moves —
+	/// see [`DB::shelves_mark`], which names every hook.
+	shelves_mark: u64,
 	/// What the standing clusters were derived from besides the facts —
 	/// the ladder's model, its threshold and how far that sidecar's floats
 	/// reached (`crate::pass`'s recluster). Runtime-only like [`Patience`]:
@@ -326,6 +336,7 @@ impl DB {
 			self.rebuild_index();
 		}
 		self.dirs = dirs;
+		self.reindex_tier2();
 		self.regroup();
 		changed
 	}

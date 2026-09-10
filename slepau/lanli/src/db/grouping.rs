@@ -134,6 +134,7 @@ impl DB {
 	/// The sweep's other product: what the tree looked like, per dir.
 	pub fn set_dirs(&mut self, dirs: BTreeMap<String, DirInfo>) {
 		self.dirs = dirs;
+		self.reindex_tier2();
 		self.regroup();
 	}
 
@@ -147,6 +148,7 @@ impl DB {
 		}
 		self.groups = groups::groups(self);
 		self.reindex_told();
+		self.shelves_moved();
 	}
 
 	/// The groups, by id — the unit of judgment.
@@ -167,13 +169,34 @@ impl DB {
 		{
 			return Some((j, false));
 		}
-		if let crate::groups::Provenance::Dir { path } = &g.kind
-			&& let Some(dir) = self.dirs.get(path)
-		{
-			return self.tier2_judgment(path, dir).map(|(j, _)| (j, true));
+		if let crate::groups::Provenance::Dir { path } = &g.kind {
+			return self.tier2_standing(path).map(|(j, _)| (j, true));
 		}
 		None
 	}
+
+	/// Something a shelf verdict is derived from moved — the stamp every
+	/// memo of `crate::resolve`'s `shelved` has to check itself against.
+	///
+	/// **The hooks, and they are all of them**: [`DB::remember`] (a fresh
+	/// judgment), [`DB::regroup`] (the piles moved, and `set_dirs` and
+	/// `absorb_sweep` come through it), the told writes (`ToldWrite` —
+	/// a person's own word wins over any verdict), and asking for write
+	/// access to `judged` or `answers`. The last two bump on the *ask*,
+	/// not on the write: a handle out is a write as far as anything
+	/// memoizing off this is concerned, and over-invalidating is the only
+	/// honest side to be wrong on.
+	///
+	/// The verdicts themselves are still derived per call in
+	/// `crate::resolve` — 300k member clones a call, three times a
+	/// `/marks` — because the derivation and its memo have to live
+	/// together, and that move is phase 4's. This is the half that must
+	/// live here: the write paths, and what they promise.
+	pub fn shelves_mark(&self) -> u64 { self.shelves_mark }
+
+	/// Bumps [`Self::shelves_mark`]. Private on purpose: a hook belongs
+	/// beside the write it stands for, never in a caller's hands.
+	pub(super) fn shelves_moved(&mut self) { self.shelves_mark += 1; }
 }
 
 /// Is this walked path the household's own tree (never judged, never

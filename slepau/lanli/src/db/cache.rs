@@ -80,7 +80,13 @@ impl DB {
 		judgment::standing(key, older, |k| self.judgments.get(k))
 	}
 
-	/// Tier 2's answer for one walked dir, current or standing.
+	/// Tier 2's answer for one walked dir, current or standing — derived
+	/// from the listing handed in, whoever composed it.
+	///
+	/// For one of the dirs this box actually walked, ask
+	/// [`Self::tier2_standing`] instead: it reads the same answer off the
+	/// memo and skips the sort, the ~10 KB canonical listing and the four
+	/// blake3s this pays every single call.
 	pub fn tier2_judgment(&self, path: &str, dir: &DirInfo) -> Option<(&Judgment, bool)> {
 		let listing = tier2::canonical_listing(path, dir);
 		self.judgment_standing(
@@ -89,9 +95,45 @@ impl DB {
 		)
 	}
 
+	/// Tier 2's answer for one **walked** dir, off the memoized keys —
+	/// [`Self::tier2_judgment`]'s answer for `dirs[path]`, without
+	/// re-deriving what the keys are. `None` for a path this box never
+	/// walked.
+	///
+	/// This is the read every shelf question makes once per group, three
+	/// times over, per request (`crate::resolve`'s `shelved`, through
+	/// `left_places` and `group_judgment`).
+	pub(super) fn tier2_standing(&self, path: &str) -> Option<(&Judgment, bool)> {
+		let (key, older) = self.tier2_keys.get(path)?;
+		self.judgment_standing(key, older)
+	}
+
+	/// Re-derives the tier-2 cache keys for every walked dir: the current
+	/// prompt's, and the older ones an answer may still be standing under.
+	///
+	/// **The hook is `dirs` landing** — [`DB::set_dirs`] and
+	/// [`DB::absorb_sweep`], the only two places it moves. The keys are a
+	/// pure function of the path and its listing, so nothing else can
+	/// stale them; a prompt version bump is a restart.
+	pub(super) fn reindex_tier2(&mut self) {
+		self.tier2_keys = self
+			.dirs
+			.iter()
+			.map(|(path, dir)| {
+				let listing = tier2::canonical_listing(path, dir);
+				let keys = (
+					tier2::input_hash(&listing),
+					tier2::standing_hashes(&listing),
+				);
+				(path.clone(), keys)
+			})
+			.collect();
+	}
+
 	/// Caches one judgment (or refusal) under its input hash.
 	pub fn remember(&mut self, key: B3, judgment: Judgment) {
 		self.judgments.insert(key, judgment);
+		self.shelves_moved();
 	}
 
 	/// How many answers are borrowed from an older prompt version right

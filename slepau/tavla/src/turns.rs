@@ -32,6 +32,7 @@ use std::{
 };
 
 use bytes::Bytes;
+use common::utils::MutexRecover;
 use futures::Stream;
 use tokio::sync::{broadcast, watch};
 
@@ -63,7 +64,7 @@ struct Throttle(Mutex<Option<Instant>>);
 
 impl Throttle {
 	fn open(&self, every: Duration) -> bool {
-		let mut last = self.0.lock().unwrap();
+		let mut last = self.0.mlock();
 		if last.is_none_or(|t| t.elapsed() >= every) {
 			*last = Some(Instant::now());
 			return true;
@@ -161,14 +162,14 @@ impl Turn {
 		})
 	}
 
-	fn touch(&self) { *self.progress.lock().unwrap() = Instant::now(); }
+	fn touch(&self) { *self.progress.mlock() = Instant::now(); }
 
 	/// How long since the turn last said anything.
-	pub fn idle(&self) -> Duration { self.progress.lock().unwrap().elapsed() }
+	pub fn idle(&self) -> Duration { self.progress.mlock().elapsed() }
 
 	/// The turn as the transcript view shows it (`Transcript::pending`).
 	pub fn pending(&self) -> Pending {
-		let p = self.pending.lock().unwrap();
+		let p = self.pending.mlock();
 		Pending {
 			message: p.msg.clone(),
 			thinking: p.thinking.clone(),
@@ -209,7 +210,7 @@ impl Turn {
 			return;
 		}
 		{
-			let mut p = self.pending.lock().unwrap();
+			let mut p = self.pending.mlock();
 			if let Some(c) = content {
 				p.push_text(c);
 			}
@@ -224,7 +225,7 @@ impl Turn {
 	pub fn note(&self, text: &str) {
 		self.touch();
 		self.frame(&delta_json(text, false));
-		self.pending.lock().unwrap().push_text(text);
+		self.pending.mlock().push_text(text);
 		self.ping();
 	}
 
@@ -232,7 +233,7 @@ impl Turn {
 	pub fn note_thinking(&self, text: &str) {
 		self.touch();
 		self.frame(&delta_json(text, true));
-		self.pending.lock().unwrap().thinking.push_str(text);
+		self.pending.mlock().thinking.push_str(text);
 		self.ping();
 	}
 
@@ -242,7 +243,7 @@ impl Turn {
 	pub fn tool_start(&self, calls: &[ToolCall]) {
 		self.touch();
 		{
-			let mut p = self.pending.lock().unwrap();
+			let mut p = self.pending.mlock();
 			let tools = calls
 				.iter()
 				.map(|c| ToolView {
@@ -278,7 +279,7 @@ impl Turn {
 
 	fn with_tool(&self, id: &str, f: impl FnOnce(&mut ToolView)) -> bool {
 		self.touch();
-		let mut p = self.pending.lock().unwrap();
+		let mut p = self.pending.mlock();
 		let tool = p.msg.parts.iter_mut().rev().find_map(|part| match part {
 			Part::Tools { tools } => tools.iter_mut().find(|t| t.id == id && !t.done),
 			_ => None,
@@ -396,7 +397,7 @@ impl Turns {
 		anchor: Option<String>,
 		node: String,
 	) -> Result<Arc<Turn>, Arc<Turn>> {
-		let mut map = self.inner.lock().unwrap();
+		let mut map = self.inner.mlock();
 		let key = (user.to_string(), conversation.to_string());
 		if let Some(running) = map.get(&key) {
 			return Err(running.clone());
@@ -409,8 +410,7 @@ impl Turns {
 	pub fn get(&self, user: &str, conversation: &str) -> Option<Arc<Turn>> {
 		self
 			.inner
-			.lock()
-			.unwrap()
+			.mlock()
 			.get(&(user.to_string(), conversation.to_string()))
 			.cloned()
 	}
@@ -425,8 +425,7 @@ impl Turns {
 	pub fn holds(&self, turn: &Arc<Turn>) -> bool {
 		self
 			.inner
-			.lock()
-			.unwrap()
+			.mlock()
 			.get(&(turn.user.clone(), turn.conversation.clone()))
 			.is_some_and(|t| Arc::ptr_eq(t, turn))
 	}
@@ -434,7 +433,7 @@ impl Turns {
 	/// Take `turn` off the registry — only if it is still the one there, so
 	/// a slow finish never evicts a successor. Answers whether it was.
 	pub fn finish(&self, turn: &Arc<Turn>) -> bool {
-		let mut map = self.inner.lock().unwrap();
+		let mut map = self.inner.mlock();
 		let key = (turn.user.clone(), turn.conversation.clone());
 		if map.get(&key).is_some_and(|t| Arc::ptr_eq(t, turn)) {
 			map.remove(&key);
@@ -449,7 +448,7 @@ impl Turns {
 	/// what was reaped.
 	pub fn reap(&self, ttl: Duration) -> Vec<Arc<Turn>> {
 		let stale: Vec<Arc<Turn>> = {
-			let mut map = self.inner.lock().unwrap();
+			let mut map = self.inner.mlock();
 			let keys: Vec<_> = map
 				.iter()
 				.filter(|(_, t)| t.idle() >= ttl)

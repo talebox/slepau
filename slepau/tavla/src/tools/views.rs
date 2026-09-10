@@ -17,6 +17,7 @@
 //! names and counts — a page of every view's members would bloat a plain
 //! "what views do I have" answer for nothing the question asked.
 
+use common::utils::MutexRecover;
 use serde_json::{Value, json};
 
 use super::lanli_client::get_json;
@@ -221,7 +222,7 @@ mod tests {
 			.and_then(|v| v.to_str().ok())
 			.unwrap_or_default()
 			.to_string();
-		b.cookies.lock().unwrap().push(cookie.clone());
+		b.cookies.mlock().push(cookie.clone());
 		axum::Json(views_for(owner_of(&cookie)))
 	}
 
@@ -241,7 +242,7 @@ mod tests {
 			.and_then(|v| v.to_str().ok())
 			.unwrap_or_default()
 			.to_string();
-		b.cookies.lock().unwrap().push(cookie.clone());
+		b.cookies.mlock().push(cookie.clone());
 		let mine = views_for(owner_of(&cookie));
 		match mine
 			.as_array()
@@ -397,7 +398,7 @@ mod tests {
 		let bob_own = run_tool(json!({"name": "tax"}), ctx_at(&base, "bob-token")).await;
 		assert_eq!(bob_own["members"], json!(["t1"]), "{bob_own}");
 
-		let cookies = b.cookies.lock().unwrap();
+		let cookies = b.cookies.mlock();
 		assert!(cookies.iter().all(|c| c == "auth=bob-token"));
 	}
 

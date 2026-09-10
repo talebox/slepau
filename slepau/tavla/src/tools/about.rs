@@ -10,6 +10,7 @@
 //! `seen_text`, `people`, `when_guess`, `look_kind`, `told`) — everything
 //! a person has said about it, newest word first.
 
+use common::utils::MutexRecover;
 use serde_json::{Value, json};
 
 use super::lanli_client::get_json;
@@ -126,7 +127,7 @@ mod tests {
 			.and_then(|v| v.to_str().ok())
 			.unwrap_or_default()
 			.to_string();
-		b.cookies.lock().unwrap().push(cookie.clone());
+		b.cookies.mlock().push(cookie.clone());
 		let owner = if cookie.contains("anna") {
 			"anna"
 		} else {
@@ -174,7 +175,7 @@ mod tests {
 		let anna = run_tool(json!({"b3": B3_ANNA}), ctx_at(&base, "anna-token")).await;
 		assert_eq!(anna["caption"], "Dad laughing.");
 
-		let cookies = b.cookies.lock().unwrap().clone();
+		let cookies = b.cookies.mlock().clone();
 		assert_eq!(cookies, vec!["auth=anna-token".to_string()]);
 	}
 

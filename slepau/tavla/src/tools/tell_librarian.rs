@@ -16,6 +16,7 @@
 //! ids/b3s come from a `find_photos` result in hand.
 
 use chrono::NaiveDate;
+use common::utils::MutexRecover;
 use serde_json::{Value, json};
 
 use super::lanli_client::{patch_json, post_json};
@@ -298,7 +299,7 @@ mod tests {
 			.and_then(|v| v.to_str().ok())
 			.unwrap_or_default()
 			.to_string();
-		b.patches.lock().unwrap().push((id.clone(), body, cookie));
+		b.patches.mlock().push((id.clone(), body, cookie));
 		axum::Json(json!({"id": id}))
 	}
 
@@ -349,7 +350,7 @@ mod tests {
 		assert_eq!(out["dated"], json!(["babab_dabab", "dabab_babab"]));
 		assert_eq!(out["errors"], json!([]));
 
-		let patches = b.patches.lock().unwrap();
+		let patches = b.patches.mlock();
 		assert_eq!(patches.len(), 2);
 		let ts = date_to_ts("2019-07-04").unwrap();
 		assert!(
@@ -376,7 +377,7 @@ mod tests {
 		.await;
 		assert_eq!(out["told"]["text"], "Grandma's lake trip.");
 		assert_eq!(out["dated"], json!([]));
-		assert!(b.patches.lock().unwrap().is_empty());
+		assert!(b.patches.mlock().is_empty());
 
 		// No say-so about what: a named refusal, no wire touched
 		let out = run_tool(json!({"b3s": [B3]}), ctx_at(&base)).await;

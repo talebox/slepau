@@ -29,6 +29,7 @@ use bytes::Bytes;
 use common::{
 	client_ip::ClientIp,
 	socket::{ResourceMessage, SocketMessage},
+	utils::MutexRecover,
 };
 use futures::StreamExt;
 use serde_json::{Value, json};
@@ -57,8 +58,7 @@ pub(super) type Bodies = Arc<Mutex<VecDeque<mpsc::UnboundedReceiver<Bytes>>>>;
 /// streamed frame by frame as the test feeds its channel.
 pub(super) async fn next_body(State(bodies): State<Bodies>) -> Response {
 	let rx = bodies
-		.lock()
-		.unwrap()
+		.mlock()
 		.pop_front()
 		.expect("a scripted upstream body");
 	(

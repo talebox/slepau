@@ -28,6 +28,13 @@
 //! two people would hide one's photo behind a row the other owns and
 //! caption it with a picture they never took.
 //!
+//! The gate is pairwise and union-find is transitive, though, so a
+//! co-owned file bridges — anna's photo to a shared one, the shared one
+//! to bob's, and the component names all three. So the components are
+//! **cut back per owner** before they leave ([`cluster`]): a member
+//! several people own turns up in each of their groups, and no group
+//! ever names a file its owner cannot see.
+//!
 //! All three rungs land in the same union-find, so a document caught by
 //! its stem and a photo caught by its dHash come out of [`cluster`] as one
 //! undifferentiated list of groups — the caller names and stores them the
@@ -250,6 +257,13 @@ fn hamming_rung(members: &[Member], uf: &mut UnionFind) {
 /// The whole ladder: the Hamming rung over pictures always, rung 2
 /// (stems) always, rung 3 (cosine) wherever `vector` answers. Returns
 /// groups of ≥ 2 members, deterministically ordered.
+///
+/// Every rung gates on a shared owner pairwise, and then the components
+/// are cut back to owner-closed groups before they leave — a co-owned
+/// file otherwise bridges two people's near-dups into one group naming
+/// files neither of them fully owns. So a member several people own can
+/// appear in more than one group here, once per owner whose share of its
+/// component differs.
 pub fn cluster(
 	members: &[Member],
 	vector: impl Fn(&str) -> Option<Vec<f32>>,
@@ -349,18 +363,61 @@ fn ladder(
 		}
 	}
 
-	// Groups of two or more, in a stable order
-	let mut groups: HashMap<usize, BTreeSet<String>> = HashMap::new();
+	// The components, cut back to owner-closed groups.
+	//
+	// Every rung's gate is pairwise, but union-find is transitive, and a
+	// co-owned file bridges: anna's photo folds with one from a shared
+	// album, the shared one folds with bob's, and the component names all
+	// three — so anna's file would fold under a representative bob owns
+	// and bob's under one anna owns. The gate exists precisely to forbid
+	// that, so the cut happens here rather than in the caller.
+	//
+	// What leaves is, per owner, the members of a component that owner
+	// can see — the *whole* component's share, not only the part
+	// reachable through that owner's own edges. That is the simplest cut
+	// that keeps the promise the gate is for: every member of an emitted
+	// group shares that group's owner, so nobody is ever folded under a
+	// representative they cannot see. It does let a fold's evidence run
+	// through a bridge only its owners saw — but a shared album is
+	// exactly that bridge, the ladder already folds transitively through
+	// files a person *can* see, and the alternative (re-running every
+	// rung once per owner) buys a narrower answer for a much larger bill.
+	//
+	// A member several people own therefore appears in each of their
+	// groups; two owners whose share of one component is the same set
+	// emit it once.
+	let mut components: HashMap<usize, Vec<usize>> = HashMap::new();
 	for i in 0..members.len() {
 		let root = uf.find(i);
-		groups
-			.entry(root)
-			.or_default()
-			.insert(members[i].b3.to_string());
+		components.entry(root).or_default().push(i);
 	}
-	let mut out: Vec<BTreeSet<String>> =
-		groups.into_values().filter(|g| g.len() >= 2).collect();
-	out.sort_by(|a, b| a.first().cmp(&b.first()));
+	let mut out: Vec<BTreeSet<String>> = Vec::new();
+	for part in components.into_values() {
+		if part.len() < 2 {
+			continue;
+		}
+		// A household's people, never a corpus: this stays a handful
+		let mut owners: BTreeSet<&str> = BTreeSet::new();
+		for &i in &part {
+			owners.extend(members[i].owners.iter().map(String::as_str));
+		}
+		for owner in owners {
+			let group: BTreeSet<String> = part
+				.iter()
+				.filter(|&&i| members[i].owners.contains(owner))
+				.map(|&i| members[i].b3.to_string())
+				.collect();
+			if group.len() >= 2 {
+				out.push(group);
+			}
+		}
+	}
+	// Sorted whole rather than by first member alone: two owners' cuts of
+	// one component can now start at the same file, and a total order is
+	// what makes "deterministic" mean something. It refines the old one —
+	// first member still decides first.
+	out.sort();
+	out.dedup();
 	out
 }
 
@@ -608,6 +665,69 @@ mod tests {
 			picture(&c2, "b.jpg", 0b0111_1111_1111, &anna),
 		];
 		assert!(cluster(&members, |_| None, COSINE_THRESHOLD).is_empty());
+	}
+
+	/// The bridge the pairwise gate can't see on its own: anna's photo, a
+	/// shared album's, and bob's, each pair inside the bit budget with
+	/// its neighbour and anna's 16 bits from bob's. Every union is
+	/// owner-gated and every union is right — but the component names all
+	/// three, and a cluster folds to one timeline row lending one look,
+	/// so anna's photo would sit behind a row bob owns. The cut is per
+	/// owner: two groups, and neither one names a stranger.
+	#[test]
+	fn a_shared_album_never_bridges_two_strangers_into_one_group() {
+		let anna: BTreeSet<String> = ["anna".to_string()].into();
+		let bob: BTreeSet<String> = ["bob".to_string()].into();
+		let both: BTreeSet<String> = ["anna".to_string(), "bob".to_string()].into();
+		let (a, b, c) = ("a1".repeat(32), "b1".repeat(32), "c1".repeat(32));
+		let members = vec![
+			picture(&a, "hers.jpg", 0x0000, &anna),
+			picture(&b, "ours.jpg", 0x00FF, &both),
+			picture(&c, "his.jpg", 0xFFFF, &bob),
+		];
+		let groups = cluster(&members, |_| None, COSINE_THRESHOLD);
+		assert_eq!(groups.len(), 2, "{groups:?}");
+		assert_eq!(groups[0], [a.clone(), b.clone()].into(), "anna's share");
+		assert_eq!(groups[1], [b.clone(), c.clone()].into(), "bob's share");
+		// …and the promise itself, stated as the check it is
+		for group in &groups {
+			for x in group {
+				for y in group {
+					let ox = members.iter().find(|m| m.b3 == x.as_str()).unwrap().owners;
+					let oy = members.iter().find(|m| m.b3 == y.as_str()).unwrap().owners;
+					assert!(!ox.is_disjoint(oy), "{x} folded with {y}, nobody in common");
+				}
+			}
+		}
+	}
+
+	/// The same promise over random households, where the bridges are
+	/// accidental rather than constructed: no group anywhere names two
+	/// files with nobody in common.
+	#[test]
+	fn no_group_ever_names_two_files_with_nobody_in_common() {
+		for n in [7, 31, 200, 2_000] {
+			for seed in 0..4u64 {
+				let c = corpus(seed * 31 + 7, n);
+				let members = c.members();
+				let lookup = |b3: &str| c.vectors.get(b3).cloned();
+				for group in cluster(&members, lookup, COSINE_THRESHOLD) {
+					let mut shared: Option<BTreeSet<String>> = None;
+					for b3 in &group {
+						let i = members.iter().position(|m| m.b3 == b3.as_str()).unwrap();
+						let owners = &c.owners[i];
+						shared = Some(match shared {
+							None => owners.clone(),
+							Some(so_far) => so_far.intersection(owners).cloned().collect(),
+						});
+					}
+					assert!(
+						shared.is_some_and(|s| !s.is_empty()),
+						"n={n} seed={seed}: {group:?} shares nobody"
+					);
+				}
+			}
+		}
 	}
 
 	/// What [`SIZE_WINDOW`] costs, stated so it can never become an

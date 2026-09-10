@@ -78,6 +78,27 @@ pub enum State {
 	Red,
 }
 
+/// The node-record keys this screen reads.
+///
+/// The pen writes them (`common::init::backup`, `pool`); nothing here can
+/// stop a producer renaming one out from under these — that seam is still
+/// two crates wide. What they do buy is the half vreji owns: one spelling
+/// per key, beside [`NODE_DISK`] and the `FED_*` set that already work this
+/// way, so the day the producers get a shared registry there is one place
+/// here to point at it.
+///
+/// The columns each one carries are on the struct it fills, below.
+pub const POOL_SEAL: &str = "pool_seal";
+/// A scrub pass over the pool's blobs.
+pub const POOL_SCRUB: &str = "pool_scrub";
+/// A collection: what it kept, what it swept.
+pub const POOL_GC: &str = "pool_gc";
+/// A seal that could not place as many copies as the policy asks for.
+pub const POOL_SHORTFALL: &str = "pool_shortfall";
+/// A conflict copy chunk made — an actor record, not a node one, counted
+/// here because "did anything lose an edit" is a safety question.
+pub const CHUNK_CONFLICT: &str = "chunk_conflict";
+
 /// `pool_seal` — seq, chunks, new chunks, sealed bytes, seconds
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Seal {
@@ -252,7 +273,7 @@ fn disk(path: &str) -> Option<Disk> {
 pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 	let age = |at: u64| now.saturating_sub(at);
 
-	let seal = newest_node(db, "pool_seal").map(|(at, v)| Seal {
+	let seal = newest_node(db, POOL_SEAL).map(|(at, v)| Seal {
 		at,
 		age_secs: age(at),
 		seq: v[0],
@@ -261,7 +282,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 		bytes: v[3],
 		took_secs: v[4],
 	});
-	let scrub = newest_node(db, "pool_scrub").map(|(at, v)| Scrub {
+	let scrub = newest_node(db, POOL_SCRUB).map(|(at, v)| Scrub {
 		at,
 		age_secs: age(at),
 		checked: v[0],
@@ -269,7 +290,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 		corrupt: v[2],
 		took_secs: v[3],
 	});
-	let gc = newest_node(db, "pool_gc").map(|(at, v)| Gc {
+	let gc = newest_node(db, POOL_GC).map(|(at, v)| Gc {
 		at,
 		age_secs: age(at),
 		heads_kept: v[0],
@@ -278,7 +299,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 		swept: v[3],
 		bytes_freed: v[4],
 	});
-	let shortfall = newest_node(db, "pool_shortfall")
+	let shortfall = newest_node(db, POOL_SHORTFALL)
 		.map(|(at, v)| Shortfall {
 			at,
 			seq: v[0],
@@ -292,7 +313,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 		.filter(|s| seal.as_ref().map(|v| s.seq >= v.seq).unwrap_or(true));
 
 	let conflicts = db
-		.get("chunk_conflict")
+		.get(CHUNK_CONFLICT)
 		.into_iter()
 		.filter_map(|r| RecordValues::parse(&r))
 		.fold(Conflicts::default(), |mut acc, r| {

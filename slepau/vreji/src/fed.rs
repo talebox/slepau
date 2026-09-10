@@ -68,7 +68,7 @@ use pool::{
 use serde::Serialize;
 use sonnerie::{DatabaseReader, Record};
 
-use crate::safety::pretty_secs;
+use crate::safety::{POOL_SEAL, pretty_secs};
 
 /// A wire exchange with a peer that completed.
 pub const FED_SYNC: &str = "fed_sync";
@@ -635,9 +635,9 @@ pub fn status(db: &DatabaseReader, now: u64) -> Status {
 	// it, plus the newest seal whatever its age: the head is the head, and
 	// a peer behind a box that hasn't sealed in months is behind by at
 	// least that long (`behind` falls back to the oldest rung it has).
-	let newest = newest_node(db, "pool_seal");
+	let newest = newest_node(db, POOL_SEAL);
 	let mut seals: Vec<(u64, u64)> =
-		node_records(db, "pool_seal", now.saturating_sub(HISTORY_WINDOW_SECS))
+		node_records(db, POOL_SEAL, now.saturating_sub(HISTORY_WINDOW_SECS))
 			.into_iter()
 			.map(|(at, v)| (v[0], at))
 			.collect();

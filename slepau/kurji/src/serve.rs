@@ -325,7 +325,10 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 			// instead of being lost.
 			db.rlock().flush_hits();
 			db.rlock().persist_barrier();
-			cache.rlock().save(conf);
+			// No `cache.save` here: the backup tick lives in a spine config
+			// row now (docs/ram.md, D5) and this only ever rewrote
+			// `cache.json` with the value the box booted with. auth, chunk
+			// and zarci dropped theirs with the move; kurji's was the last.
 		}),
 	)
 	.await

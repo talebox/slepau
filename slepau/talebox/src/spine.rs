@@ -319,9 +319,13 @@ fn open<S: Schema>(path: &Path) -> Result<Spine<S>, String> {
 		));
 	}
 	Spine::open(path).map_err(|e| {
-		// redb's `DatabaseError::DatabaseAlreadyOpen`, by its one wording
-		if e.contains("already open") {
-			"The box is running — stop it first, it holds the spine.".into()
+		// `common::spine::BOX_IS_RUNNING`, which `Spine::open` produces off
+		// redb's *type*. This used to grep `"already open"` out of redb's own
+		// message — a sentence a patch release could reword, after which this
+		// silently became "Couldn't open …" and stopped telling anyone what
+		// to do.
+		if e == common::spine::BOX_IS_RUNNING {
+			e
 		} else {
 			format!("Couldn't open {}: {e}", path.display())
 		}

@@ -317,8 +317,6 @@ pub fn standardize(v: &str) -> String {
 pub enum DbError {
 	UserTaken,
 	AuthError,
-	InvalidHost,
-	InvalidSite(&'static str),
 	InvalidUsername(&'static str),
 	InvalidPassword(&'static str),
 	InvalidChunk(&'static str),
@@ -329,7 +327,7 @@ pub enum DbError {
 	/// half of that pair and means the opposite: *we* broke, `500`, and
 	/// the string is for a log. A refusal answered as a fault teaches a
 	/// person nothing and reads as a bug; a refusal answered as a serde
-	/// blob (`{"InvalidSite":"…"}`, what every other variant here
+	/// blob (`{"InvalidUsername":"…"}`, what every other variant here
 	/// serializes to) reads as a machine word. `web`'s own `fetchE`
 	/// renders `${status} ${body}`, so the bare sentence is what a person
 	/// actually sees.
@@ -352,9 +350,7 @@ impl DbError {
 			// "You may not", and the shape the flow middlewares answer with —
 			// `auth::serve`'s `gated` reads exactly `403 "AuthError"`.
 			DbError::AuthError | DbError::Refused(_) => Kind::Refused,
-			DbError::InvalidHost
-			| DbError::InvalidSite(_)
-			| DbError::InvalidUsername(_)
+			DbError::InvalidUsername(_)
 			| DbError::InvalidPassword(_)
 			| DbError::InvalidChunk(_) => Kind::Invalid,
 			// The `From<&str>`/`From<String>` target, so every stringly `?`
@@ -404,9 +400,7 @@ impl std::fmt::Display for DbError {
 			DbError::UserTaken => f.write_str("That name is taken."),
 			DbError::AuthError => f.write_str("AuthError"),
 			DbError::NotFound => f.write_str("NotFound"),
-			DbError::InvalidHost => f.write_str("InvalidHost"),
-			DbError::InvalidSite(v)
-			| DbError::InvalidUsername(v)
+			DbError::InvalidUsername(v)
 			| DbError::InvalidPassword(v)
 			| DbError::InvalidChunk(v) => f.write_str(v),
 			DbError::Custom(v) | DbError::Refused(v) => f.write_str(v),
@@ -594,11 +588,6 @@ mod tests {
 			(DbError::UserTaken, StatusCode::CONFLICT, r#""UserTaken""#),
 			(DbError::AuthError, StatusCode::FORBIDDEN, r#""AuthError""#),
 			(DbError::NotFound, StatusCode::FORBIDDEN, r#""NotFound""#),
-			(
-				DbError::InvalidHost,
-				StatusCode::BAD_REQUEST,
-				r#""InvalidHost""#,
-			),
 			(
 				DbError::InvalidUsername("a-z, 0-9, _, 3 to 20 long"),
 				StatusCode::BAD_REQUEST,

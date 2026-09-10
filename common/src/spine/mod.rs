@@ -60,6 +60,14 @@ const K_INITIALIZED: &str = "initialized";
 const K_NEXT_SEQ: &str = "oplog_next_seq";
 const K_CHECKPOINTS: &str = "checkpoints";
 
+/// What [`Spine::open`] says when the file is held by a running box —
+/// the one refusal a caller acts on differently, so it is a constant both
+/// sides name rather than a sentence one side greps out of the other.
+///
+/// The voice is the tale's: what happened, and what to do about it.
+pub const BOX_IS_RUNNING: &str =
+	"The box is running — stop it first, it holds the spine.";
+
 /// How many [`Checkpoint`]s the bookkeeping keeps. The trim rule only
 /// needs two (the newest and the federation-headroom generation behind
 /// it); a couple more cost nothing and help a human read the history.
@@ -222,7 +230,18 @@ impl<S: Schema> Spine<S> {
 		let db = Database::builder()
 			.set_cache_size(cache_mb(S::SERVICE) * 1024 * 1024)
 			.create(path)
-			.map_err(|e| e.to_string())?;
+			.map_err(|e| match e {
+				// **Matched on redb's type, not on redb's wording.** The CLI
+				// wants to say "stop the box first" rather than "couldn't
+				// open", and it used to find out by grepping `"already open"`
+				// out of this string — a sentence belonging to a crate that
+				// may reword it in any patch release, after which the CLI
+				// silently degrades to the generic message and nobody learns
+				// why. [`BOX_IS_RUNNING`] is ours, and the CLI compares
+				// against the constant.
+				redb::DatabaseError::DatabaseAlreadyOpen => BOX_IS_RUNNING.to_string(),
+				other => other.to_string(),
+			})?;
 		// Seqs start at 1, so `oplog_since(0, …)` is "everything"
 		let next_seq = read_config(&db, K_NEXT_SEQ)
 			.and_then(|v| serde_json::from_slice(&v).ok())

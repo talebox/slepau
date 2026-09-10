@@ -13,7 +13,8 @@
 > stays in the foreground — seam 4's second half (real views rendering
 > under `kurji/`, not just the counter's flat top level), and the facet
 > room's verbs (§The facet room; lanli's seam 6, asks #2–#4 in
-> `docs/lanli.md`).
+> `docs/lanli.md`). **The restructure** (dedup, robustness, performance —
+> audited 2026-09-09) is planned whole in `docs/dacru_restructure.md`.
 
 *A mount, not a screen.* This document records the design settled in the
 2026-08-28 brainstorm: what dacru is, the chunk room's complete mapping,

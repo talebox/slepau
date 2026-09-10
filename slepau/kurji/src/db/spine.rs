@@ -2271,11 +2271,20 @@ mod test {
 			db.get(MediaId::from(records)).is_some(),
 			"everything came back"
 		);
+		// A load holds no records now (docs/ram.md, K5), so this is 10k
+		// *cold* reads: a redb get, a parse and a heal each. The work
+		// didn't appear — it moved off boot and onto first use.
 		let t = Instant::now();
 		for i in 1..=10_000u64 {
 			std::hint::black_box(db.get(MediaId::from(i)));
 		}
 		let get_loaded = t.elapsed();
+		// …and the same ids again, hot: what the cache is for
+		let t = Instant::now();
+		for i in 1..=10_000u64 {
+			std::hint::black_box(db.get(MediaId::from(i)));
+		}
+		let get_hot = t.elapsed();
 		let t = Instant::now();
 		for _ in 0..10_000 {
 			std::hint::black_box(db.tree().stat(file));
@@ -2293,8 +2302,9 @@ mod test {
 		eprintln!(
 			"{records} records + {}k entries — journaled adds: {write_records:?}, \
 			 journaled tree writes: {write:?} ({dirs} commits), boot load: {boot:?}, \
-			 get x10k: {get_loaded:?}, stat x10k: {stat_live:?} live / {stat_loaded:?} loaded, \
-			 readdir(100): {readdir_live:?} live / {readdir_loaded:?} loaded",
+			 get x10k: {get_loaded:?} cold / {get_hot:?} hot, stat x10k: {stat_live:?} live \
+			 / {stat_loaded:?} loaded, readdir(100): {readdir_live:?} live / \
+			 {readdir_loaded:?} loaded",
 			dirs * files / 1000
 		);
 	}

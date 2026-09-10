@@ -532,13 +532,40 @@ fsync today, and where they genuinely do (`mod_user`, `del_user`,
 P3 leaves untouched. The third stated cost, poison-per-user, is gone
 anyway as of G1.
 
-What would actually deliver the goal: take the durable commit out from
-under the outer write guard — a commit-sequencing change in
-`auth/db/spine.rs`, not a data-structure change. Whoever picks that up
-also owes a decision on the per-user lock's *second* job, the per-record
-write ordering `record_session`'s comment relies on ("two concurrent
-logins can't land their rows out of order"), which a plain `Arc<User>`
-field does not provide.
+The obvious alternative — take the durable commit out from under the
+outer write guard, a commit-sequencing change rather than a
+data-structure one — **was then measured, and is also a no.**
+
+The design is smaller than it first looks: `commit` passes
+`durable: false` (redb `Durability::None`, the batch lane kurji already
+uses) and each door barriers after its guards drop and before it acks.
+The per-record ordering question dissolves, because the commit still
+happens inside the same lock as the memory mutation; only the *sync*
+moves out.
+
+The numbers say it buys nothing here (throwaway probe, real auth spine,
+40 commits each, this box's SSD): durable commit **571 µs/op**,
+non-durable **169 µs**, one barrier **629 µs**, and a login's real shape
+— row + one op, durable — **775 µs/op**. auth writes **one record per
+human action**, so every request pays its own barrier: 169 + 629 =
+**798 µs batched against 775 µs today.** The box does the same work. What
+it buys is ~0.5 ms less *lock hold* per login, against a durable-ack
+convention at 22 sites whose failure mode — a write acked but rolled back
+on crash — is invisible to every test that doesn't kill the process, plus
+8 restructures on the login path itself. kurji's batch lane pays off
+because an ingest shares one barrier across hundreds of rows; auth has no
+such burst, at boot either. A slower disk scales both sides equally.
+
+Ruled out along the way: `enroll_device`'s two projection republishes
+(every login is a heartbeat) are **not** a durable cost —
+`device::publish`/`push::publish` are `fs::write` + rename with no fsync,
+so they are page-cache writes.
+
+So the standing position is: the only fsync per auth write is the
+spine's, it is ~0.6 ms, and it blocks readers only on the `db.wlock()`
+doors — admin edits and invite redeem, a few times a day. If someone
+still wants it gone it is its own wave, and it wants a *structural*
+barrier (a commit that cannot be acked un-synced), not a convention.
 
 ### Lane D — the data residue
 

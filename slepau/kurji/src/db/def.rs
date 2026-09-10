@@ -822,8 +822,15 @@ impl DB {
 			!ids.is_empty()
 		});
 	}
+	/// A record onto the box, under `owner` — the upload/ingest door's
+	/// verb, and the one that decides what the mutation *is*.
+	///
+	/// **The mutation itself is [`DB::apply`]'s** (docs/ram.md, D3): this
+	/// states the op and hands it over, so the seven derived indexes are
+	/// maintained in one place rather than here and again in the replay.
+	/// What stays here is what a replay must never do — mint a `created`
+	/// stamp, decide the dedup join, write rows, journal.
 	pub fn add(&mut self, mut media: Media, owner: String) -> LockedAtomic<Media> {
-		let _media;
 		let is_new = !self.media.contains(media.id);
 		// The insert is the check (MEDIA-1): the doors look the hash up
 		// under a read guard, then land and probe across awaits before they
@@ -842,14 +849,7 @@ impl DB {
 			}
 			return self.own(existing, owner);
 		}
-		if is_new {
-			media.created = get_secs();
-			let id = media.id;
-			if let Some(b3) = media.meta.b3() {
-				self.index_hash(b3, id);
-			}
-			_media = self.media.born(media);
-		} else {
+		if !is_new {
 			let Some(held) = self.get(media.id) else {
 				// The id is on the box and its row won't read — `get` has
 				// already said so at `error!`. Handing back a second live
@@ -858,46 +858,30 @@ impl DB {
 				// door's own error path takes it.
 				return LockedAtomic::new(RwLock::new(media));
 			};
-			_media = held;
-		}
-		let id = _media.rlock().id;
-
-		let owner_added = !self.owns(&owner, id);
-		// A dated record feeds this owner's timeline index
-		let taken_ts = _media.rlock().taken.map(|t| t.ts);
-		if owner_added {
-			self.owner_ids_add(&owner, id);
-			if let Some(ts) = taken_ts {
-				self.taken_index_add(&owner, id, ts);
-			}
+			return self.own(held, owner);
 		}
 
-		// The write-through: the record row (fresh only), the owner row, the
-		// journal. The batch lane — an ingest lands thousands of these per
-		// request and the door ends with one barrier.
-		if self.spine.is_some() && (is_new || owner_added) {
+		media.created = get_secs();
+		let id = media.id;
+		let taken_ts = media.taken.map(|t| t.ts);
+		let op = Op::MediaAdd {
+			media: Box::new(media),
+			owner: owner.clone(),
+		};
+		self.apply(&op);
+		let _media = self.get(id).expect("apply just put it there");
+
+		// The write-through: the record row, the owner row, the journal.
+		// The batch lane — an ingest lands thousands of these per request
+		// and the door ends with one barrier.
+		if self.spine.is_some() {
 			let mut rows = Rows::default();
-			let mut ops = vec![];
-			if is_new {
-				let snapshot = _media.rlock().clone();
-				rows.records_put.push(snapshot.clone());
-				ops.push(Op::MediaAdd {
-					media: Box::new(snapshot),
-					owner: owner.clone(),
-				});
-			} else {
-				ops.push(Op::OwnerAdd {
-					id,
-					owner: owner.clone(),
-				});
-			}
+			rows.records_put.push(_media.rlock().clone());
 			rows.owners_put.push((owner.clone(), id));
-			if owner_added {
-				if let Some(ts) = taken_ts {
-					rows.taken_put.push((owner.clone(), ts, id));
-				}
+			if let Some(ts) = taken_ts {
+				rows.taken_put.push((owner.clone(), ts, id));
 			}
-			self.spine_commit(rows, ops, &owner, false);
+			self.spine_commit(rows, vec![op], &owner, false);
 		}
 
 		_media
@@ -925,17 +909,15 @@ impl DB {
 		counted: bool,
 	) -> Result<(), DbError> {
 		let media = self.get(id).ok_or(DbError::NotFound)?;
-		{
-			let mut m = media.wlock();
-			if m.counted == counted {
-				return Ok(());
-			}
-			m.counted = counted;
+		if media.rlock().counted == counted {
+			return Ok(());
 		}
+		let op = Op::CounterSet { id, counted };
+		self.apply(&op);
 		if self.spine.is_some() {
 			let mut rows = Rows::default();
 			rows.records_put.push(media.rlock().clone());
-			self.spine_commit(rows, vec![Op::CounterSet { id, counted }], "", true);
+			self.spine_commit(rows, vec![op], "", true);
 		}
 		for owner in self.owners_of(id) {
 			self.ensure_starters(&owner);
@@ -1023,106 +1005,96 @@ impl DB {
 		durable: bool,
 	) -> Result<Media, DbError> {
 		let media = self.get(id).ok_or(DbError::NotFound)?;
-		// The record exactly as disk has it, kept until the commit lands —
-		// the rollback for a write that doesn't stick (the hardening plan's
-		// R7). Cheap: one record, and only while this call runs.
-		let before = media.rlock().clone();
-		let (snapshot, old_taken, new_taken) = {
-			let mut m = media.wlock();
+		// **The whole outcome is decided before anything moves** (docs/
+		// ram.md, D3). The mutation itself is [`DB::apply`]'s, so the
+		// record and its date index are maintained in one place rather
+		// than here and again in the replay — and a refusal now leaves
+		// the record exactly as it was. It didn't: the rename went in
+		// before the `shared` check ran, so refusing a share on an attic
+		// record left the new name in memory, on no row and in no
+		// journal, until a reboot quietly undid it.
+		let (op, undo, old_taken, new_taken) = {
+			let m = media.rlock();
+			if shared == Some(true) && !DB::on_the_counter(&m) {
+				// A refusal, not a fault: `Custom` is the one variant that
+				// answers 500 (`common::utils`), and a person asking to share
+				// something is owed the sentence, not a server error.
+				return Err(DbError::Refused(
+					"That one's in the attic — nobody put it out. Add it to a \
+					 view first, then you can share it."
+						.into(),
+				));
+			}
 			let renamed = name.as_ref().is_some_and(|v| *v != m.name);
-			if let Some(v) = &name {
-				m.name = v.clone();
-			}
-			if let Some(v) = shared {
-				if v && !DB::on_the_counter(&m) {
-					// A refusal, not a fault: `Custom` is the one variant that
-					// answers 500 (`common::utils`), and a person asking to share
-					// something is owed the sentence, not a server error.
-					return Err(DbError::Refused(
-						"That one's in the attic — nobody put it out. Add it to a \
-						 view first, then you can share it."
-							.into(),
-					));
-				}
-				m.shared = v;
-			}
+			// The date ladder falls back off the name the patch *lands*,
+			// which is the new one when there is one
+			let landed = name.clone().unwrap_or_else(|| m.name.clone());
 			let old = m.taken;
 			let new = match taken {
-				Some(set) => set.or_else(|| taken::derive(&m.meta, &m.name)),
+				Some(set) => set.or_else(|| taken::derive(&m.meta, &landed)),
 				None
 					if renamed && !old.is_some_and(|t| t.confidence != taken::Confidence::Name) =>
 				{
-					taken::derive(&m.meta, &m.name)
+					taken::derive(&m.meta, &landed)
 				},
 				None => old,
 			};
-			m.taken = new;
-			(m.clone(), old, new)
-		};
-		// The outcome, when the date moved — what the journal carries, so a
-		// replay lands the same date without re-deriving
-		let taken = (new_taken != old_taken).then_some(new_taken);
-		let owners = if taken.is_some() {
-			let owners = self.owners_of(id);
-			for owner in &owners {
-				if let Some(t) = old_taken {
-					self.taken_index_del(owner, id, t.ts);
-				}
-				if let Some(t) = new_taken {
-					self.taken_index_add(owner, id, t.ts);
-				}
-			}
-			owners
-		} else {
-			vec![]
-		};
-		if name.is_some() || shared.is_some() || taken.is_some() {
-			let mut rows = Rows::default();
-			rows.records_put.push(snapshot.clone());
-			if taken.is_some() {
-				for owner in &owners {
-					if let Some(t) = old_taken {
-						rows.taken_del.push((owner.clone(), t.ts, id));
-					}
-					if let Some(t) = new_taken {
-						rows.taken_put.push((owner.clone(), t.ts, id));
-					}
-				}
-			}
-			let ops = vec![Op::MediaPatch {
+			// What disk still says, as an op — the rollback for a write
+			// that doesn't stick (the hardening plan's R7). Only the three
+			// fields a patch can move, so a version count bumped meanwhile
+			// isn't clobbered on the way back.
+			let undo = Op::MediaPatch {
 				id,
-				name,
+				name: Some(m.name.clone()),
+				shared: Some(m.shared),
+				taken: Some(old),
+			};
+			let op = Op::MediaPatch {
+				id,
+				name: name.clone(),
 				shared,
-				taken,
-			}];
-			// The durable spelling is the one a door acknowledges to a
-			// person, so it has to stick or say so (the hardening plan's
-			// R7); the batch spelling belongs to a bulk caller that ends
-			// with its own barrier, and its failure is that barrier's to
-			// report.
-			//
-			// On a refusal memory goes back to what disk still says — the
-			// record and its date index both — so the person's next read
-			// shows the old name rather than a rename that only ever
-			// existed in RAM until the next reboot silently undid it.
-			if durable {
-				if let Err(e) = self.commit_acked(rows, ops, "") {
-					*media.wlock() = before;
-					if taken.is_some() {
-						for owner in &owners {
-							if let Some(t) = new_taken {
-								self.taken_index_del(owner, id, t.ts);
-							}
-							if let Some(t) = old_taken {
-								self.taken_index_add(owner, id, t.ts);
-							}
-						}
-					}
-					return Err(e);
-				}
-			} else {
-				self.spine_commit(rows, ops, "", false);
+				// The outcome, when the date moved — what the journal
+				// carries, so a replay lands the same date without
+				// re-deriving
+				taken: (new != old).then_some(new),
+			};
+			(op, undo, old, new)
+		};
+		let moved = new_taken != old_taken;
+		if name.is_none() && shared.is_none() && !moved {
+			return Ok(media.rlock().clone());
+		}
+		self.apply(&op);
+		let snapshot = media.rlock().clone();
+
+		let mut rows = Rows::default();
+		rows.records_put.push(snapshot.clone());
+		let owners = if moved { self.owners_of(id) } else { vec![] };
+		for owner in &owners {
+			if let Some(t) = old_taken {
+				rows.taken_del.push((owner.clone(), t.ts, id));
 			}
+			if let Some(t) = new_taken {
+				rows.taken_put.push((owner.clone(), t.ts, id));
+			}
+		}
+		// The durable spelling is the one a door acknowledges to a
+		// person, so it has to stick or say so (the hardening plan's
+		// R7); the batch spelling belongs to a bulk caller that ends
+		// with its own barrier, and its failure is that barrier's to
+		// report.
+		//
+		// On a refusal memory goes back to what disk still says — the
+		// record and its date index both — so the person's next read
+		// shows the old name rather than a rename that only ever
+		// existed in RAM until the next reboot silently undid it.
+		if durable {
+			if let Err(e) = self.commit_acked(rows, vec![op], "") {
+				self.apply(&undo);
+				return Err(e);
+			}
+		} else {
+			self.spine_commit(rows, vec![op], "", false);
 		}
 		Ok(snapshot)
 	}
@@ -1143,25 +1115,18 @@ impl DB {
 		if self.owns(&owner, id) {
 			return media;
 		}
-		self.owner_ids_add(&owner, id);
 		let taken_ts = media.rlock().taken.map(|t| t.ts);
-		if let Some(ts) = taken_ts {
-			self.taken_index_add(&owner, id, ts);
-		}
+		let op = Op::OwnerAdd {
+			id,
+			owner: owner.clone(),
+		};
+		self.apply(&op);
 		let mut rows = Rows::default();
 		rows.owners_put.push((owner.clone(), id));
 		if let Some(ts) = taken_ts {
 			rows.taken_put.push((owner.clone(), ts, id));
 		}
-		self.spine_commit(
-			rows,
-			vec![Op::OwnerAdd {
-				id,
-				owner: owner.clone(),
-			}],
-			&owner,
-			false,
-		);
+		self.spine_commit(rows, vec![op], &owner, false);
 		media
 	}
 	/// Finds media by its full content hash, for upload deduplication.
@@ -1700,12 +1665,11 @@ impl DB {
 		if self.claims.contains_key(&id) || self.has_user_owner(id) {
 			return None;
 		}
-		self.purge_tasks(id);
-		self.media.gone(id);
-		self.owner_ids_purge(id);
-		if let Some(b3) = media.rlock().meta.b3() {
-			self.unindex_hash(&b3, id);
-		}
+		// One op, the same one the replay of this delete will apply
+		// (docs/ram.md, D3). This used to state it by hand and forget the
+		// timeline index, so a record collected here left `by_taken`
+		// pointing at an id the box no longer had.
+		self.apply(&Op::MediaDel { id });
 		Some(media)
 	}
 
@@ -1952,21 +1916,21 @@ impl DB {
 		if !self.is_owner(id, user) {
 			return Err(DbError::AuthError);
 		}
-		// Remove this user's ownership — their timeline row goes with it
-		self.owner_ids_del(user, id);
+		// Remove this user's ownership — their timeline row goes with it.
+		// The mutation is [`DB::apply`]'s (docs/ram.md, D3); the rows and
+		// the journal are this path's.
 		let taken_ts = media.rlock().taken.map(|t| t.ts);
-		if let Some(ts) = taken_ts {
-			self.taken_index_del(user, id, ts);
-		}
+		let owner_del = Op::OwnerDel {
+			id,
+			owner: user.into(),
+		};
+		self.apply(&owner_del);
 		let mut rows = Rows::default();
 		rows.owners_del.push((user.into(), id));
 		if let Some(ts) = taken_ts {
 			rows.taken_del.push((user.into(), ts, id));
 		}
-		let mut ops = vec![Op::OwnerDel {
-			id,
-			owner: user.into(),
-		}];
+		let mut ops = vec![owner_del];
 		let owners_left = self.has_user_owner(id);
 		if owners_left || self.claims.contains_key(&id) {
 			// Acknowledged the moment this returns, so the write has to
@@ -1980,17 +1944,12 @@ impl DB {
 		}
 
 		// No owners left: the media goes, and its pending work with it —
-		// answered, not dropped
-		self.purge_tasks(id);
-		self.media.gone(id);
-		self.owner_ids_purge(id);
+		// answered, not dropped. Everything in-memory that means is one
+		// op: the record out of the cache, off every index, its version
+		// bytes off the cache budget, its tasks answered.
 		let b3 = media.rlock().meta.b3();
-		if let Some(b3) = b3 {
-			self.unindex_hash(&b3, id);
-		}
-		// The record's version rows leave the budget's running total with it
-		let freed: u64 = media.rlock().versions.values().map(|v| v.meta.size).sum();
-		self.conversion_add(0, freed);
+		let media_del = Op::MediaDel { id };
+		self.apply(&media_del);
 		// The names point at bytes, not records: they come off only when no
 		// record holds those bytes anymore — the same test `release_blob`
 		// makes before it unlinks the file.
@@ -2005,7 +1964,7 @@ impl DB {
 			ops.extend(dirt);
 		}
 		rows.records_del.push(id);
-		ops.push(Op::MediaDel { id });
+		ops.push(media_del);
 		self.commit_acked(rows, ops, user)?;
 
 		Ok((Some(media), unfiled))
@@ -3200,6 +3159,88 @@ mod test {
 		assert!(matches!(db.del(id, "alice"), Ok(Some(_))));
 		assert!(db.get(id).is_none());
 		assert!(db.get_all("alice").is_empty());
+	}
+
+	/// **A refusal leaves the record where it was** (docs/ram.md, D3).
+	///
+	/// `patch` used to write the new name into memory and *then* check
+	/// whether the record was allowed to be shared. Refusing after that
+	/// left the rename in RAM on no row and in no journal, so the person
+	/// saw a name their box had never agreed to, until a reboot quietly
+	/// took it back. The whole outcome is decided before anything moves
+	/// now, so there is nothing to undo.
+	#[test]
+	fn a_refused_share_doesnt_rename_the_record_anyway() {
+		test_env::init();
+		let mut db = DB::default();
+		let mut media = test_media(1, &vec![4u8, 5, 6]);
+		media.name = "before.png".into();
+		// In the attic: no hand put it out, so it can't be shared
+		media.counted = false;
+		let id = db.add(media, "alice".into()).rlock().id;
+
+		let refused = db.patch(id, Some("after.png".into()), Some(true), None);
+		assert!(
+			matches!(refused, Err(DbError::Refused(_))),
+			"sharing an attic record is refused"
+		);
+		let held = db.get(id).unwrap();
+		assert_eq!(
+			held.rlock().name,
+			"before.png",
+			"the refused patch renamed the record anyway"
+		);
+		assert!(!held.rlock().shared);
+	}
+
+	/// **An orphan takes everything it accounted for with it** (docs/
+	/// ram.md, D3).
+	///
+	/// There were three spellings of "this record is gone": `del_named`,
+	/// `set_claims`'s orphan collection, and the op-log's `MediaDel`
+	/// replaying either of them. Each maintained a different subset —
+	/// the orphan collection never took the record's artifacts off the
+	/// cache budget's running total, and the replay never did either, so
+	/// a box that folded a pool head booted believing it was closer to
+	/// its budget than it was and evicted thumbnails for nothing.
+	///
+	/// One implementation now: all three are `apply(Op::MediaDel)`.
+	#[test]
+	fn a_collected_orphan_leaves_nothing_of_itself_behind() {
+		test_env::init();
+		let mut db = DB::default();
+		let mut media = test_media(1, &vec![9u8, 9, 9]);
+		media.taken = Some(taken::Taken {
+			ts: 1_700_000_000,
+			confidence: taken::Confidence::Told,
+		});
+		let id = db.add(media, "alice".into()).rlock().id;
+		let mut artifact = VersionInfo::default();
+		artifact.meta.size = 4096;
+		db.record_version(id, "type=image/webp".into(), artifact);
+		db.set_claims(claim("note1"), [id].into());
+		assert_eq!(db.conversion_bytes(), 4096);
+		assert_eq!(db.dated_desc("alice", None).count(), 1);
+
+		// alice lets go; the claim is the only reason it still exists
+		db.del(id, "alice").unwrap();
+		assert!(db.get(id).is_some(), "the claim keeps it alive");
+
+		// …and now the claim does too: nothing is left, so the record goes
+		let removed = db.set_claims(claim("note1"), Default::default());
+		assert_eq!(removed.len(), 1, "the orphan was collected");
+		assert!(db.get(id).is_none());
+		assert_eq!(
+			db.conversion_bytes(),
+			0,
+			"its artifacts still count against the cache budget"
+		);
+		assert_eq!(db.conversion_bytes(), db.conversion_bytes_recount());
+		assert_eq!(
+			db.dated_desc("alice", None).count(),
+			0,
+			"…and nothing else is left pointing at it either"
+		);
 	}
 
 	#[test]

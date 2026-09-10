@@ -23,8 +23,8 @@ Two parts now. **Part I** (lanes S, L, K, A) is that fire. **Part II**
 persistence, build-vs-buy, cross-cutting. Its one-line diagnosis sits at
 the top of Part II; the short form is that every hard-won fix in this
 repo stopped at the border of the service that learned it. Done, for
-this doc, means both parts hold — and enforce themselves (compiler,
-clippy, CI), not by being remembered.
+this doc, means both parts hold — and enforce themselves (the compiler,
+the type system, a gate that runs), not by being remembered.
 
 ## The rule
 
@@ -409,7 +409,9 @@ rebuild-wholesale doctrine, the CLI door.
 8. **Identity never derives from a filename.**
 9. **Config resolves through two mechanisms** — `Conf` (plumbing) and
    knobs (choices) — not six.
-10. **Every gate runs on every push.**
+10. **Every gate is a command, and the list is short enough to run.**
+    (Not "on every push" — see T3: this repo has no CI, and a vendored
+    workflow for a forge it does not use is dead config.)
 
 ### The Part II budget (countable, grep-checkable)
 
@@ -421,13 +423,13 @@ quietly moves its own goalposts is worth nothing.
 |---|---|---|---|
 | nightly feature gates | 3 (`common/src/lib.rs:1`, `samn/src/lib.rs:3-4`) | 0, stable pinned | **0**; pinned, but on **nightly** — `rustfmt.toml`'s 11 nightly-only options don't error on stable, they warn and reformat (138 diffs in `common` alone). One decision, not one bug: the last code blocker is fixed and the target is 1.97.1, not `stable` |
 | compile-time `env!` config sites | ~19 | 0 outside `build.rs`-owned | **0** — proven with `env -i`, no `web/dist` |
-| raw guard unwraps | ~700 (auth 123) — the ~320 first counted was a plain grep, which misses `.read()\n\t.unwrap()` | 0, clippy-enforced | **0**, gated by `scripts/gates/guard_scan.py` in CI — clippy measured at 54 allows and refused (see G2) |
+| raw guard unwraps | ~700 (auth 123) — the ~320 first counted was a plain grep, which misses `.read()\n\t.unwrap()` | 0, clippy-enforced | **0**, gated by `agent guards` (`scripts/gates/guard_scan.py`) — clippy measured at 54 allows and refused (see G2) |
 | `: Extension<` extractor params | 297 | ~125 (per-request only) | **123, and every one is `UserClaims`/`ForUser`** — per-request, which is the pin |
 | `Result<_, String>` at boundaries | ~96 sigs, `Intake` included | 0 | **319** signatures, not 96 — but 152 were never boundaries (82 are one `Schema` signature repeated, 54 are `client`'s rendered sentences, 16 are `app/`). The measure that moved: **places branching on a sentence, now 3**, each argued (see E1) |
 | mutation implementations per kurji op | 2 | 1 | see D3 |
 | producers of `DBData` bytes | 2 (one order-nondeterministic) | 1 | **1** |
 | audit/lint LOC standing in for structure | 1,277 | config → schema check; island lint advisory; route_audit stays (deferred) | island lint **advisory**; config gained a **two-way schema check** over `config/names.toml` (75 names declared) — but `config_audit` did **not** shrink: most of it is structural audits, not dead-config policing, and the `WEB_DIST`/`DB_INIT` tests pin *why* in prose a schema can't carry |
-| CI | none | fmt + check + test + guard gate + island lint + release build — **armed but inert**: `master` tracks `rad`, and GitHub's `origin/master` is 918 commits behind (2026-01-21), so nothing runs it until someone pushes there |
+| CI | none | **withdrawn** — `master` tracks `rad`, not GitHub, so a vendored workflow would be dead config with a YAML extension (see T3). The gates are the `agent *` lane, `agent guards` included; making them run on every push is a pre-push hook, a local decision |
 
 ### Lane T — toolchain & build self-sufficiency
 
@@ -439,7 +441,7 @@ placement — two-branch it; `linked_list_remove`/`linked_list_retain`
 (`samn/src/lib.rs:3-4`, used at `db/mod.rs:141,182,188`) become
 `VecDeque` + index. Stable cargo also ends the target-dir hemorrhage
 AGENTS.md documents (40 GB in two days, no GC on this nightly).
-*Test:* CI builds on the pinned stable.
+*Test:* the workspace builds on the pinned stable.
 
 **T2. The env moves into `build.rs`.** A ~25-line `common/build.rs`
 reads `config/regex.toml` (`toml` is already a workspace dep;
@@ -459,12 +461,27 @@ toml→shell step), most of `scripts/agent.nu`'s reason to exist, the
 hand-parsed toml in `web/common/utils/formatting.test.js`.
 *Test:* `cargo check` on a fresh clone, empty env, no `web/dist`.
 
-**T3. CI.** After T1/T2 it is ~40 lines: `cargo fmt --check`, `cargo
-check --workspace`, `cargo test --workspace`,
-`node web/lint_islands.js`, one release-profile build (the
-debug≠release seams). The nushell lanes stay for humans; CI stops
-needing them. Every gate the repo already built — config audit, route
-audit, the it-suite — finally runs on every push instead of on memory.
+**T3. ~~CI.~~ Withdrawn — this repo has no CI to write for.**
+
+The item assumed a GitHub workflow: ~40 lines running `cargo fmt
+--check`, `cargo check --workspace`, `cargo test --workspace`,
+`node web/lint_islands.js` and one release-profile build. One was
+written, and it was wrong twice over. **`master` tracks `rad`**
+(Radicle) — the GitHub remote is 918 commits and eight months behind, so
+nothing would ever have run it; and a vendored `.github/workflows/` is a
+config for somebody else's machine sitting in a repo that does not use
+it, which is the same class of lie as dead config (`WEB_DIST`, C1).
+
+**The gates stay; the nushell lanes are where they live.** `agent fmt`,
+`agent check`, `agent test`, `agent nginx` and the new `agent guards`
+(G2's scanner) are the list, and they are the list AGENTS.md already
+tells a human to run. What rule 10 ("every gate runs on every push")
+actually wants here is a **pre-push hook**, which is a local decision
+about a local workflow — not something this doc should have assumed.
+
+*What did land from this lane:* T1's pin and T2's build scripts, which
+are what made the gates runnable from a bare shell in the first place.
+The `agent guards` command is the only new one.
 
 ### Lane G — the lock doctrine, finished
 
@@ -509,13 +526,13 @@ does not match.
 What shipped instead refuses exactly one shape and nothing else:
 `.read()`/`.write()`/`.lock()` followed by `.unwrap()`/`.expect()`, across
 a line break, outside `//` prose. 40 lines, no config, no allows, 40 ms,
-and it runs in CI on every push. Two escape hatches, both demanding a
+and it runs as `agent guards`. Two escape hatches, both demanding a
 reason: `// raw guard: …` above a site, and `//! raw guards: …` for a
 whole file — the second existing for exactly one caller, dacru, whose 66
 sites are all under `#[cfg(test)]` across ten files while its production
 locks go through its own `lock_ok`.
 
-The tree is at zero. Lands after G1, rides T3's CI.
+The tree is at zero. Lands after G1.
 
 ### Lane P — state plumbing
 
@@ -847,9 +864,8 @@ Wave 1 — the structural lane (disjoint write scopes, one parallel wave):
 Wave 1.5 — the enforcement seam (after wave 1 merges, before K5):
 - P1 + P2 (routers extracted, typed state) — **must precede K5's
   reshape** of kurji's call sites.
-- G2 (`clippy.toml`) once G1 leaves zero raw sites.
-- T3 (CI) once bare cargo works — from here every later wave is gated
-  mechanically, not by memory.
+- G2 (the guard gate) once G1 leaves zero raw sites.
+- T3 — withdrawn, see the lane: this repo has no CI to write for.
 
 Wave 2 — the committed rebuild, measured:
 - K5 (bounded mirror — committed; M1's measurement informs timing)
@@ -874,7 +890,7 @@ it-suite). RSS protocol per wave:
 `sh .tmp/rss_watch.sh 10 36` before/after under a repeatable load (one
 re-sweep, one ingest batch, three seal cycles), once plain and once with
 `MALLOC_ARENA_MAX=2` as the retention control; numbers land in this doc.
-From wave 1.5 on, T3's CI runs the cheap gates on every push.
+The cheap gates are the `agent *` lane, run per wave.
 
 ## Deferred, by name
 
@@ -1024,8 +1040,9 @@ build-vs-buy, cross-cutting), the findings that set its lanes:
   (`pool_dataset`, `utils.rs:189`; media→kurji already paid) (→ D4).
 - Byte-determinism for dedup spans ≥7 sites with no owning test (→ D6).
 - ~19 compile-time `env!` config sites and no `common/build.rs` — bare
-  cargo fails by design; 3 nightly feature gates, no toolchain pin, no
-  CI (→ T1–T3).
+  cargo fails by design; 3 nightly feature gates, no toolchain pin
+  (→ T1/T2). The "no CI" half of this finding was answered by withdrawing
+  T3, not by building one: `master` tracks `rad`.
 - Errors are strings at every boundary — zero thiserror/anyhow in the
   workspace, ~96 `Result<_, String>`, `Intake` included, `DbError`
   answering 403 to nearly everything (→ E1).

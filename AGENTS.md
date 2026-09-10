@@ -201,6 +201,7 @@ nu -c 'source scripts/source.nu; agent test talebox first_boot::'   # …one mod
 nu -c 'source scripts/source.nu; agent fmt'                         # cargo fmt --check
 nu -c 'source scripts/source.nu; agent web'                         # production web bundles
 nu -c 'source scripts/source.nu; agent nginx'                       # nginx -t on every flavor
+nu -c 'source scripts/source.nu; agent guards'                      # every guard recovers (docs/ram.md, G2)
 ```
 
 They live in `scripts/agent.nu` and are not in `commands`' index — that one

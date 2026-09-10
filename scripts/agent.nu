@@ -96,3 +96,18 @@ export def "agent nginx" [] {
 	agent_env
 	nginx check
 }
+
+# Every guard recovers (AGENTS.md; `common::utils::LockRecover`).
+#
+# Refuses `.read()`/`.write()`/`.lock()` followed by `.unwrap()`/`.expect()`
+# — the one shape that is always wrong, because `std` poisons a lock forever
+# and a `.lock().unwrap()` in a `Drop` that is already unwinding aborts the
+# process. Clippy's `disallowed-methods` was measured for this job and
+# refused: it bans the *method*, so it cannot tell the bug from the fix, and
+# it wanted 54 `#[allow]`s (docs/ram.md, G2).
+#
+# Two escape hatches, each demanding a reason: `// raw guard: …` above one
+# site, `//! raw guards: …` for a whole file. Clean prints nothing.
+export def "agent guards" [] {
+	python3 scripts/gates/guard_scan.py .
+}

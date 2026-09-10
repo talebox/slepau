@@ -1,6 +1,15 @@
 # kurji — solid & fast: the hardening plan
 
-> **Status: plan settled 2026-09-09, execution not started.** This document
+> **Status: executed 2026-09-09. All seven waves landed; see the tracking
+> table at the foot.** The one thing left is item 7 of the Definition of
+> done — the real-box smoke on the 263k box, which only its owner can run.
+> Measured after: one places page at 200k records + 500k entries takes
+> **51 ms** (it took 30 s+ and hung the box), 200k journaled adds **202.7 s**
+> against a 238.3 s baseline, boot load **7.46 s** against 7.9 s. Suites:
+> kurji 420, common 245, client 193, dacru 137+65, chunk 137, talebox
+> 234+190, matrix 12, web 780 — all green, `nginx check` clean.
+>
+> This document
 > folds four read-only audits (deduplication, robustness, performance,
 > seams — each ran with full source access and ran the crate's own tests)
 > plus one **live production incident** (the `facts/places` hang, verified
@@ -964,17 +973,17 @@ blocks the waves):**
 
 | wave | agent | items | write set (top level) | done |
 |------|-------|-------|----------------------|------|
-| 0 | 0a | I1 server | kurji: tree/facts_mine/views(db)/def/mod/views.rs, docs/room.md | ☐ |
-| 0 | 0b | I1 client | web/apps/kurji/snapshot.* | ☐ |
-| 1 | 1a | R1-infra, R7 | common/utils, common/spine | ☐ |
-| 2 | 2a | R1-sites, R4, R6, S6, R8-comment | kurji-wide (solo) | ☐ |
-| 3 | 3a | P1 P2 P3 P4 P6 P11 P12 P13 R2 R5 R7-adopt R9 D8-core | kurji: def/mod/task/probe/version/serve/spine(db) | ☐ |
-| 3 | 3b | P3-site R3 D2-heal D8-site P15 | kurji: ends.rs | ☐ |
-| 3 | 3c | P2-page P5 P16 S8-server | kurji: socket/views/views(db) | ☐ |
-| 4 | 4a | D1 D2-detect D3 D4 D5 P8 | kurji: ingest/attic/blobs | ☐ |
-| 4 | 4b | S2 | kurji: views/views(db) | ☐ |
-| 4 | 4c | P7 P9 | kurji: timeline/taken | ☐ |
-| 5 | 5a | S1 S3-mount S8-mount | client/counter, dacru/kurji | ☐ |
-| 5 | 5b | S3-web | web/apps/kurji/views.js | ☐ |
-| 5 | 5c | S5 S7 D1-doc D7 P10-doc S4-doc S9-pin | docs, meta.rs comment, config_audit | ☐ |
-| 6 | — | R8 P10 D6 S4 S9-chunk + DoD | decided per item | ☐ |
+| 0 | 0a | I1 server | kurji: tree/facts_mine/views(db)/def/mod/views.rs, docs/room.md | ☑ |
+| 0 | 0b | I1 client | web/apps/kurji/snapshot.* | ☑ |
+| 1 | 1a | R1-infra, R7 | common/utils, common/spine | ☑ |
+| 2 | 2a | R1-sites, R4, R6, S6, R8-comment | kurji-wide (solo) | ☑ |
+| 3 | 3a | P1 P2 P3 P4 P6 P11 P12 P13 R2 R5 R7-adopt R9 D8-core | kurji: def/mod/task/probe/version/serve/spine(db) | ☑ |
+| 3 | 3b | P3-site R3 D2-heal D8-site P15 | kurji: ends.rs | ☑ |
+| 3 | 3c | P2-page P5 P16 S8-server | kurji: socket/views/views(db) | ☑ |
+| 4 | 4a | D1 D2-detect D3 D4 D5 P8 | kurji: ingest/attic/blobs | ☐☑ |
+| 4 | 4b | S2 | kurji: views/views(db) | ☐☑ |
+| 4 | 4c | P7 P9 | kurji: timeline/taken | ☑ |
+| 5 | 5a | S1 S3-mount S8-mount | client/counter, dacru/kurji | ☐☑ |
+| 5 | 5b | S3-web | web/apps/kurji/views.js | ☐☑ |
+| 5 | 5c | S5 S7 D1-doc D7 P10-doc S4-doc S9-pin | docs, meta.rs comment, config_audit | ☐☑ |
+| 6 | 6a/6b | R8 P10 D6 S4 S9-chunk + DoD | decided per item | ☑ |

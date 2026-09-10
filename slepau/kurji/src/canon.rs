@@ -40,7 +40,7 @@ use axum::{Extension, Json};
 use common::{
 	client_ip::ClientIp,
 	socket::{ResourceMessage, ResourceSender},
-	utils::LockedAtomic,
+	utils::{LockRecover, LockedAtomic},
 	vreji::log_actor_id,
 };
 use hyper::StatusCode;
@@ -151,7 +151,7 @@ pub async fn mkdir(
 ) -> Result<Json<Done>, (StatusCode, String)> {
 	logged_in(&user_claims)?;
 	let (id, seqs) = {
-		let mut db = db.write().unwrap();
+		let mut db = db.wlock();
 		let user = user_claims.user.clone();
 		let tree = db.tree_mut();
 		let base = tree_base(tree, &user)?;
@@ -188,7 +188,7 @@ pub async fn mv(
 ) -> Result<Json<Done>, (StatusCode, String)> {
 	logged_in(&user_claims)?;
 	let (id, seqs, witnesses) = {
-		let mut db = db.write().unwrap();
+		let mut db = db.wlock();
 		let user = user_claims.user.clone();
 		let tree = db.tree_mut();
 		let base = tree_base(tree, &user)?;
@@ -237,7 +237,7 @@ pub async fn rm(
 ) -> Result<Json<Done>, (StatusCode, String)> {
 	logged_in(&user_claims)?;
 	let (id, seqs) = {
-		let mut db = db.write().unwrap();
+		let mut db = db.wlock();
 		let user = user_claims.user.clone();
 		let base = tree_base(db.tree_mut(), &user)?;
 		let id = resolve(db.tree(), base, &body.id)?;
@@ -246,7 +246,7 @@ pub async fn rm(
 		if let Some(b3) = db.tree().stat(id).and_then(|e| e.blob) {
 			let claimed = db
 				.get_by_hash(&b3)
-				.map(|m| m.read().unwrap().id)
+				.map(|m| m.rlock().id)
 				.map(|media_id| db.referenced_by(media_id))
 				.unwrap_or_default();
 			if !claimed.is_empty() {
@@ -297,7 +297,7 @@ pub async fn link(
 		.map(|m| m.len())
 		.map_err(|_| bad("Those bytes aren't here yet — send them first."))?;
 	let (id, seqs) = {
-		let mut db = db.write().unwrap();
+		let mut db = db.wlock();
 		let user = user_claims.user.clone();
 		let tree = db.tree_mut();
 		let base = tree_base(tree, &user)?;
@@ -452,7 +452,7 @@ pub async fn undo(
 		return Err(bad("Say which changes to put back — their seq numbers."));
 	}
 	let (undone, seqs) = {
-		let mut db = db.write().unwrap();
+		let mut db = db.wlock();
 		let user = user_claims.user.clone();
 
 		// Read every row first — the window may have let one go
@@ -515,7 +515,7 @@ pub async fn undo(
 			if let Some(b3) = linked {
 				let claimed = db
 					.get_by_hash(&b3)
-					.map(|m| m.read().unwrap().id)
+					.map(|m| m.rlock().id)
 					.map(|media_id| db.referenced_by(media_id))
 					.unwrap_or_default();
 				if !claimed.is_empty() {
@@ -754,7 +754,7 @@ mod tests {
 		let db = new_db();
 		// A hosts/ provenance tree, the way an ingest journals one
 		let (host_dir, host_file) = {
-			let mut db = db.write().unwrap();
+			let mut db = db.wlock();
 			let tree = db.tree_mut();
 			let dir = tree
 				.ensure_path(Tree::root(), ["hosts", "laptop", "docs"], "anna")
@@ -826,12 +826,7 @@ mod tests {
 			assert_eq!(err.0, StatusCode::FORBIDDEN, "{door} into hosts/");
 		}
 		// …and hosts/ itself can't be moved or removed
-		let hosts = db
-			.read()
-			.unwrap()
-			.tree()
-			.lookup(Tree::root(), "hosts")
-			.unwrap();
+		let hosts = db.rlock().tree().lookup(Tree::root(), "hosts").unwrap();
 		let err = call(
 			&db,
 			"anna",
@@ -871,7 +866,7 @@ mod tests {
 		.await
 		.unwrap();
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let entry = db.tree().stat(id).unwrap();
 			assert_eq!(entry.blob, Some(b3));
 			assert_eq!(entry.size, data.len() as u64);
@@ -893,7 +888,7 @@ mod tests {
 		call(&db, "anna", "rm", json!({"id": "kept.txt"}))
 			.await
 			.unwrap();
-		assert!(db.read().unwrap().tree().stat(id).is_none());
+		assert!(db.rlock().tree().stat(id).is_none());
 		assert!(
 			store::path(&b3).exists(),
 			"rm is a demotion from views, never a byte operation"
@@ -916,8 +911,8 @@ mod tests {
 		let b3 = land(data);
 		// The content has a record (dedup's owner table) and a claim on it
 		let media_id = {
-			let mut w = db.write().unwrap();
-			let id = w.new_id();
+			let mut w = db.wlock();
+			let id = w.new_id().unwrap();
 			let mut meta = crate::db::meta::FileMeta::from(&data.to_vec());
 			meta.set_b3(b3);
 			w.add(
@@ -953,12 +948,12 @@ mod tests {
 		assert!(err.1.contains("chunk babab_dabab"), "{}", err.1);
 
 		// The claim released, the same rm goes through
-		db.write().unwrap().reconcile_claims(
+		db.wlock().reconcile_claims(
 			"chunk",
 			[("babab_dabab".to_string(), [].into())].into(),
 			false,
 		);
-		assert!(db.read().unwrap().referenced_by(media_id).is_empty());
+		assert!(db.rlock().referenced_by(media_id).is_empty());
 		call(&db, "anna", "rm", json!({"id": entry.to_quint()}))
 			.await
 			.unwrap();
@@ -993,7 +988,7 @@ mod tests {
 		)
 		.await
 		.unwrap();
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		let tree = db.tree();
 		// Same dir id, same child id, same edge under it: nothing rewrote
 		let base = tree.lookup(Tree::root(), "tree").unwrap();
@@ -1009,8 +1004,8 @@ mod tests {
 	async fn a_move_names_its_mover_and_reaches_only_who_could_already_see_it() {
 		let db = new_db();
 		{
-			let mut w = db.write().unwrap();
-			let id = w.new_id();
+			let mut w = db.wlock();
+			let id = w.new_id().unwrap();
 			w.add(
 				Media {
 					id,
@@ -1020,7 +1015,7 @@ mod tests {
 				},
 				"anna".into(),
 			);
-			let id = w.new_id();
+			let id = w.new_id().unwrap();
 			w.add(
 				Media {
 					id,
@@ -1112,7 +1107,7 @@ mod tests {
 	async fn undo_inverts_every_human_op_kind() {
 		let (db, _dir) = spined("inverts");
 		let lookup = |db: &LockedAtomic<DB>, path: &[&str]| -> Option<EntryId> {
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let tree = db.tree();
 			let mut cur = tree.lookup(Tree::root(), "tree")?;
 			for name in path {
@@ -1178,7 +1173,7 @@ mod tests {
 			.unwrap();
 		assert_eq!(lookup(&db, &["photos", "lake.jpg"]), Some(file));
 		assert_eq!(
-			db.read().unwrap().tree().stat(file).and_then(|e| e.blob),
+			db.rlock().tree().stat(file).and_then(|e| e.blob),
 			Some(b3),
 			"the re-linked entry names the same content"
 		);
@@ -1215,8 +1210,7 @@ mod tests {
 		let record = |db: &LockedAtomic<DB>, id: u64| {
 			let mut meta = crate::db::meta::FileMeta::from(&data.to_vec());
 			meta._type = "image/png".into();
-			db.write()
-				.unwrap()
+			db.wlock()
 				.add(
 					crate::db::Media {
 						id: id.into(),
@@ -1225,8 +1219,7 @@ mod tests {
 					},
 					"anna".into(),
 				)
-				.read()
-				.unwrap()
+				.rlock()
 				.id
 		};
 		let id = record(&db, 1);
@@ -1251,10 +1244,9 @@ mod tests {
 		.await;
 		assert!(deleted.is_ok());
 		assert!(!store::path(&b3).exists(), "the bytes went");
-		assert!(db.read().unwrap().tree().stat(file).is_none(), "unfiled");
+		assert!(db.rlock().tree().stat(file).is_none(), "unfiled");
 		let seq = db
-			.read()
-			.unwrap()
+			.rlock()
 			.spine()
 			.unwrap()
 			.oplog_since(0, usize::MAX)
@@ -1268,14 +1260,14 @@ mod tests {
 			.expect_err("a name at nothing");
 		assert_eq!(err.0, StatusCode::CONFLICT);
 		assert!(err.1.contains("bytes"), "{}", err.1);
-		assert!(db.read().unwrap().tree().stat(file).is_none());
+		assert!(db.rlock().tree().stat(file).is_none());
 
 		// The bytes come back (a re-upload births their record); the name follows
 		assert_eq!(land(data), b3);
 		record(&db, 2);
 		undo_call(&db, "anna", json!({"seq": seq})).await.unwrap();
 		assert_eq!(
-			db.read().unwrap().tree().stat(file).and_then(|e| e.blob),
+			db.rlock().tree().stat(file).and_then(|e| e.blob),
 			Some(b3),
 			"the name is back, on the same bytes"
 		);
@@ -1318,7 +1310,7 @@ mod tests {
 		);
 
 		// …and nothing moved: all-or-nothing held
-		let db_r = db.read().unwrap();
+		let db_r = db.rlock();
 		let base = db_r.tree().lookup(Tree::root(), "tree").unwrap();
 		assert!(db_r.tree().lookup(base, "g.txt").is_some());
 		drop(db_r);
@@ -1332,7 +1324,7 @@ mod tests {
 			.collect();
 		let put_back = undo_call(&db, "anna", json!({"seqs": both})).await.unwrap();
 		assert_eq!(put_back.undone.len(), 2);
-		let db_r = db.read().unwrap();
+		let db_r = db.rlock();
 		let base = db_r.tree().lookup(Tree::root(), "tree").unwrap();
 		let a = db_r.tree().lookup(base, "a").unwrap();
 		assert!(db_r.tree().lookup(base, "g.txt").is_none());
@@ -1390,7 +1382,7 @@ mod tests {
 			.unwrap_err();
 		assert_eq!(err.0, StatusCode::CONFLICT);
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let base = db.tree().lookup(Tree::root(), "tree").unwrap();
 			let d = db.tree().lookup(base, "d").expect("nothing moved");
 			assert!(db.tree().lookup(d, "f.txt").is_some(), "nothing moved");
@@ -1404,7 +1396,7 @@ mod tests {
 			.copied()
 			.collect();
 		undo_call(&db, "anna", json!({"seqs": both})).await.unwrap();
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		let base = db.tree().lookup(Tree::root(), "tree").unwrap();
 		assert!(db.tree().lookup(base, "d").is_none());
 	}

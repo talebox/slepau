@@ -57,8 +57,8 @@ debounced, on `media` resource pings and told writes):
 
 | door | serves | shape |
 |---|---|---|
-| `GET /kurji/facts/mine?after&limit` | every owned record's local facts, bar the ones still crossing | rows `{id, b3, name, kind, size, created, taken?{ts,confidence}, arrival?{how,batch?,path?}, counted, w?, h?, dur?}`, paged ~10k, `more`, `arriving` |
-| `GET /kurji/facts/places?after&limit` | one tree walk, lazily (tree layout, machine strip, mtime clock, the resolve readout) | rows `{id, paths:[..], mtime?}`, paged |
+| `GET /kurji/facts/mine?after&limit` | every owned record's local facts, bar the ones still crossing | rows `{id, b3, name, kind, size, created, taken?{ts,confidence}, arrival?{how,batch?,path?}, counted, w?, h?, dur?}`, paged ~10k, `more`, `arriving?` (first page only) |
+| `GET /kurji/facts/places?after&limit` | where those records sit, pulled lazily (tree layout, machine strip, mtime clock, the resolve readout) | rows `{id, paths:[..], mtime?}`, `more`, `next?` |
 | `GET /lanli/marks` | the librarian's own scores, word-major | `{words: [{word, kind: label\|person\|event\|shelf, marks: [[id, score, told]]}], colours: [[id, anchor, purity]]}` — owner-scoped, floored at 0.01, scores 2 dp |
 
 Sizes are known: 10 k records ≈ 1–3 MB facts + 0.7–1.5 MB marks raw, 5–10×
@@ -66,16 +66,33 @@ smaller compressed; the play room already swept 30 k records synchronously.
 First paint renders as pages land. Scale seam (≥100 k): move the sweep to a
 worker, then consider WASM/vectors — named, not built.
 
+**A page costs its own size, and `places` pages a range of ids.** Both doors
+walk the asker's ids in order and stop at the page — never the corpus. For
+`mine` that reads the obvious way: `limit` rows, resume from the last one
+while `more`. For `places` it doesn't, because a row exists only where a
+tree names the record: a page examines the `limit` ids after `after` and
+answers however many of them are placed, which on a box of drops is often
+far fewer, sometimes none. So **`more` can be true with an empty `rows`**,
+and the cursor to resume from is `next` — the last id *examined*, which
+runs ahead of the last row — never the last row's id. A client loops while
+`more`, advancing by `next`. (Before this, one `places` page walked every
+tree entry twice and built a path string for every record on the box; a
+263 k-record box spent that on each of the fifty-three pages a snapshot
+pulls, 408'd every one of them, and stopped answering anything else while
+it tried.)
+
 **Still crossing sits out.** dacru sends a run's content first and its
 paths last (`docs/anchor.md` §ingest), so between the two an ingested
 record holds its bytes and nothing else — no place, and no name, because
 the name comes off the tree leg. There is nothing the room can say about
 such a row, and a real home ingest makes tens of thousands of them at
 once, which is a library of junk crowding out everything that did arrive.
-`facts/mine` leaves them out and says how many in `arriving` — the same
-total on every page, counted before the cursor, so a line drawn from it
-can't flicker while the snapshot pages. A record joins the moment its leg
-names it. A drop is never this (it carries its filename on the door), and
+`facts/mine` leaves them out and says how many in `arriving` — **on the
+first page and no other**: the count is a pass over everything the person
+owns, and re-stating it on every page of a big box is exactly the cost that
+hung one. The client keeps what page one said (`fold_arriving`), so a line
+drawn from it still can't flicker while the snapshot pages. A record joins
+the moment its leg names it. A drop is never this (it carries its filename on the door), and
 neither is a record from before the arrival stamp — only an ingest names
 its content after the fact.
 
@@ -187,9 +204,10 @@ grammar; quiet pills keep their slots.
 2. **`Membership.folders_out`** (kurji): `#[serde(default)]`, subtractive twin
    of `folders` in `resolve_membership` — the resolve popover's ×.
 3. **`GET /kurji/facts/mine`**, **`GET /kurji/facts/places`** (kurji): the
-   facts-door idiom (`db/facts.rs`), owner-scoped via `db.owned(user)`, shapes
-   as §2. `places` does the one tree walk (`mtimes_by_record`'s) and carries
-   mtime.
+   facts-door idiom (`db/facts.rs`), owner-scoped and cursored over the
+   owner's own id index, shapes as §2. `places` reads the tree's blob index
+   per record (`Tree::entries_of`) and folds the same `mtime` clock the
+   filter answers by; neither door walks the tree or the corpus.
 4. **`GET /lanli/marks`** (lanli): the `vocabulary()` walk floored at 0.01,
    answering `(id, score, told)` per word plus the colours block. Person is
    told-only by construction; shelf derives in the same walk.

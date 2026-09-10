@@ -10,16 +10,19 @@ use axum::{
 	http::{HeaderMap, StatusCode},
 	response::{IntoResponse, Response},
 };
-use common::{socket::ResourceSender, utils::LockedAtomic};
+use common::{
+	socket::ResourceSender,
+	utils::{LockRecover, LockedAtomic},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::db::{
 	DB, MediaId,
 	facts::MAX_PAGE,
 	views::{
-		Buckets, FenceInResult, Filter, IdsFor, Layout, MAX_CANDIDATE_IDS, Membership, Order,
-		Refusal, View, ViewId, answered, auth_cookie, lanli_resolve, lanli_say, meaning_of,
-		meaning_of_edge,
+		Buckets, Edge, FenceInResult, Filter, IdsFor, Layout, MAX_CANDIDATE_IDS, Membership,
+		Order, Refusal, Told, VIEW_MOVED, View, ViewId, answered, auth_cookie, lanli_resolve,
+		lanli_say, lanli_unsay, meaning_of, meaning_of_edge,
 	},
 };
 
@@ -46,6 +49,12 @@ fn not_found(e: String) -> Response { refuse(StatusCode::NOT_FOUND, e) }
 /// the starter set the first time this person touches their views —
 /// `POST /kurji/views` mints them too, so a person who builds their own
 /// view first still meets the worked examples.
+///
+/// **The read comes first.** Listing is a read; only the mint is a write,
+/// and a person mints once. Taking the global write lock per listing —
+/// which is what every chrome render did — was a queued writer in front
+/// of every reader on the box for the sake of a check that almost always
+/// answers "nothing to do" ([`DB::views_of_read`]).
 pub async fn views_list(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user): Extension<UserClaims>,
@@ -53,7 +62,11 @@ pub async fn views_list(
 	if let Some(r) = login_required(&user) {
 		return Err(r);
 	}
-	Ok(Json(db.write().unwrap().views_of(&user.user)))
+	let listed = db.rlock().views_of_read(&user.user);
+	Ok(Json(match listed {
+		Some(views) => views,
+		None => db.wlock().views_of(&user.user),
+	}))
 }
 
 /// A page of a view's own resolved ids is cheap here because the count
@@ -134,8 +147,7 @@ pub async fn views_get(
 	// anything: the meaning half is resolved over the network, and no DB
 	// lock may be held across that (the blind hunt's first red).
 	let view = db
-		.read()
-		.unwrap()
+		.rlock()
 		.get_view(id, &user.user)
 		.ok_or_else(|| not_found("No view like that — it may have been deleted.".into()))?;
 	if !query.wants_count() {
@@ -151,8 +163,7 @@ pub async fn views_get(
 	let resolved = match &meaning {
 		Err(_) => None,
 		Ok(answers) => db
-			.read()
-			.unwrap()
+			.rlock()
 			.resolve_view(&user.user, &view, &answered(answers))
 			.ok(),
 	};
@@ -214,7 +225,7 @@ pub async fn views_post(
 	}
 	let name = clean_name(&body.name)?;
 	let view = {
-		let mut db = db.write().unwrap();
+		let mut db = db.wlock();
 		// First, so a person whose very first act is building a view of
 		// their own still meets the worked examples: `ensure_starters`
 		// bails the moment they hold any view at all, and this door used
@@ -262,8 +273,7 @@ pub async fn views_patch(
 		None => None,
 	};
 	let view = db
-		.write()
-		.unwrap()
+		.wlock()
 		.edit_view(
 			id,
 			&user.user,
@@ -291,10 +301,7 @@ pub async fn views_delete(
 	if let Some(r) = login_required(&user) {
 		return Err(r);
 	}
-	db.write()
-		.unwrap()
-		.delete_view(id, &user.user)
-		.map_err(not_found)?;
+	db.wlock().delete_view(id, &user.user).map_err(not_found)?;
 	tx_resource
 		.send(("views", [user.user.clone()].into()).into())
 		.ok();
@@ -337,12 +344,23 @@ pub struct FenceBody {
 /// Answers `{view, added, refused, out, unin, unout}`: `added` are the
 /// ids that landed, `refused` is `[{id, why}]` with one sentence each
 /// (never a silent no-op), and the last three echo what was asked so a
-/// caller can pair a toast with its undo. Erasing verbs never refuse —
-/// there is no told to fail — so they carry no per-id answer.
+/// caller can pair a toast with its undo.
+///
+/// **Every verb can be refused, one id at a time**, and `refused` is
+/// where all four of them answer. A drag-out for something that isn't
+/// the asker's or isn't there any more writes an entry that would
+/// subtract a row nobody ever had; an `unin`/`unout` for an id that was
+/// on neither list undoes nothing; either side of the fence can be full
+/// (`FENCE_CAP`). None of those is a silent no-op here — they are
+/// dropped from the write and answered for.
 ///
 /// The mechanism is [`DB::fence_plan`] (what each id would need said)
 /// and [`DB::fence_commit`] (what landed and what was erased), with the
-/// telling in between and no lock held across it.
+/// telling in between and no lock held across it — see [`fence_flow`],
+/// which also takes the tolds back when the commit refuses.
+/// **`409`** is that refusal: the view moved while the tolds were in
+/// flight (a rename, a re-questioning, a delete), nothing was written,
+/// and the answer is the one sentence saying so.
 /// Broadcasts `views`, same as [`views_patch`], so a drop-in, drag-out
 /// or undo reaches a second tab or the mount without a re-ask.
 pub async fn views_fence(
@@ -356,59 +374,181 @@ pub async fn views_fence(
 	if let Some(r) = login_required(&user) {
 		return Err(r);
 	}
-	let token = auth_cookie(&headers).unwrap_or_default();
-	// Plan under a read lock, say the tolds with none held, commit under a
-	// write lock — a drop-in's told is a network hop, and the door that
-	// used to make it underneath `db.write()` blocked every other writer
-	// on the box for as long as lanli took to answer.
-	let plans = db
-		.read()
-		.unwrap()
-		.fence_plan(&user.user, id, &body.in_)
+	let pen = Lanli(auth_cookie(&headers).unwrap_or_default());
+	fence_flow(db, tx_resource, &user.user, id, body, &pen)
+		.await
+		.map(Json)
+}
+
+/// The two lanli doors a fence flow needs, behind one seam — the same
+/// reason `crate::db::views::TellLanli` is a closure on the synchronous
+/// side: this crate's own tests have no librarian to answer them, and the
+/// take-back is the half that only shows itself when a told *did* land.
+///
+/// `+ Send` on both futures is load-bearing: [`views_fence`] is an axum
+/// handler, and a handler's future has to be `Send` all the way down.
+trait Pen {
+	/// Says one told, as the person, answering the told's id.
+	/// `Ok(None)` — it landed, but this lanli didn't name it, so nothing
+	/// here can ever take it back.
+	fn say(
+		&self,
+		b3s: &[String],
+		told: &Told,
+	) -> impl Future<Output = Result<Option<String>, String>> + Send;
+	/// [`Pen::say`]'s inverse: takes one told back off lanli.
+	fn unsay(&self, told_id: &str) -> impl Future<Output = Result<(), String>> + Send;
+}
+
+/// The real pair — lanli's own doors, reached with the person's own
+/// cookie, because both the word and the taking back of it are theirs.
+struct Lanli(String);
+
+impl Pen for Lanli {
+	async fn say(&self, b3s: &[String], told: &Told) -> Result<Option<String>, String> {
+		lanli_say(&self.0, b3s, told).await
+	}
+	async fn unsay(&self, told_id: &str) -> Result<(), String> {
+		lanli_unsay(&self.0, told_id).await
+	}
+}
+
+/// One sentence this flow put into lanli in the person's voice, and the
+/// handle to take it back with. `told` is `None` when lanli didn't name
+/// the row — the one case nothing here can undo, and therefore the one
+/// case that has to be said out loud.
+struct Said {
+	media: MediaId,
+	told: Option<String>,
+	text: String,
+}
+
+/// [`views_fence`]'s whole flow, with lanli behind [`Pen`].
+///
+/// Plan under a read lock, say the tolds with **none** held, commit under
+/// a write lock — a drop-in's told is a network hop, and the door that
+/// used to make it underneath `db.write()` blocked every other writer on
+/// the box for as long as lanli took to answer.
+///
+/// The gap that buys is real, though, and this is where it is paid for.
+/// A plan is decided about the view as it was; between the plan and the
+/// commit the view can be renamed, re-questioned, patched or deleted, and
+/// [`DB::fence_commit`] refuses when it has ([`View::edits`]). A refusal
+/// then leaves sentences standing in the person's own voice for a
+/// membership that never happened — so every told this flow wrote that
+/// nothing came of is **taken back** ([`unsay_all`]), and what can't be
+/// taken back is logged loud.
+async fn fence_flow<P: Pen>(
+	db: LockedAtomic<DB>,
+	tx_resource: ResourceSender,
+	user: &str,
+	id: ViewId,
+	body: FenceBody,
+	pen: &P,
+) -> Result<serde_json::Value, Response> {
+	let plan = db
+		.rlock()
+		.fence_plan(user, id, &body.in_)
 		.map_err(not_found)?;
 	let mut result = FenceInResult::default();
-	for outcome in plans {
+	// Every sentence that actually landed, whatever became of its drop —
+	// this is the list the flow has to be able to take back.
+	let mut said: Vec<Said> = Vec::new();
+	for outcome in plan.drops {
 		match outcome {
 			Err(refusal) => result.refused.push(refusal),
 			Ok(drop) => {
 				let b3s = [drop.b3.clone()];
 				let mut failed = None;
 				for told in &drop.tolds {
-					if let Err(why) = lanli_say(&token, &b3s, told).await {
-						failed = Some(why);
-						break;
+					match pen.say(&b3s, told).await {
+						Ok(id) => said.push(Said {
+							media: drop.id,
+							told: id,
+							text: told.text.clone(),
+						}),
+						Err(why) => {
+							failed = Some(why);
+							break;
+						},
 					}
 				}
 				match failed {
+					// A drop whose second told couldn't be said is refused —
+					// and the first one is no more meant than a refused
+					// commit's are, so it goes back too, below.
 					Some(why) => result.refused.push(Refusal { id: drop.id, why }),
 					None => result.added.push(drop.id),
 				}
 			},
 		}
 	}
-	let view = db
-		.write()
-		.unwrap()
-		.fence_commit(
-			&user.user,
-			id,
-			&result.added,
-			&body.out,
-			&body.unin,
-			&body.unout,
-		)
-		.map_err(not_found)?;
+	let commit = db.wlock().fence_commit(
+		user,
+		id,
+		Some(plan.at),
+		&result.added,
+		&body.out,
+		&body.unin,
+		&body.unout,
+	);
+	let (view, refused) = match commit {
+		Ok(ok) => ok,
+		Err(why) => {
+			// Nothing landed, so nothing anyone said may stand.
+			unsay_all(pen, id, &said).await;
+			let status = if why == VIEW_MOVED {
+				StatusCode::CONFLICT
+			} else {
+				StatusCode::NOT_FOUND
+			};
+			return Err(refuse(status, why));
+		},
+	};
+	// The committed view is the one authority on what landed — an id the
+	// commit itself turned down (the ceiling) never joined the fence, and
+	// neither did one this same call then dragged straight back out. What
+	// didn't land isn't `added`, and its sentences are unmeant.
+	result.added.retain(|id| view.fence.in_.contains(id));
+	said.retain(|s| !view.fence.in_.contains(&s.media));
+	unsay_all(pen, id, &said).await;
+	result.refused.extend(refused);
 	tx_resource
-		.send(("views", [user.user.clone()].into()).into())
+		.send(("views", [user.to_string()].into()).into())
 		.ok();
-	Ok(Json(serde_json::json!({
+	Ok(serde_json::json!({
 		"view": view,
 		"added": result.added,
 		"refused": result.refused,
 		"out": body.out,
 		"unin": body.unin,
 		"unout": body.unout,
-	})))
+	}))
+}
+
+/// Takes back every sentence a fence flow wrote that nothing came of.
+///
+/// A drop-in's told is written in the person's own voice, and a drop that
+/// didn't happen must not leave one behind — that is the whole of it.
+/// What can't be taken back is said **loud** instead, with the view and
+/// the words: `told: None` means lanli never named the row, and a failing
+/// take-back means it can't be reached. Either way there is a sentence in
+/// someone's library that nobody meant, and the only honest thing left is
+/// to make it findable.
+async fn unsay_all<P: Pen>(pen: &P, view: ViewId, said: &[Said]) {
+	for s in said {
+		let why = match &s.told {
+			None => "lanli didn't name it".to_string(),
+			Some(told) => match pen.unsay(told).await {
+				Ok(()) => continue,
+				Err(why) => why,
+			},
+		};
+		log::error!(
+			"Couldn't take a told back off view {view} — {why}. It still says: {:?}",
+			s.text
+		);
+	}
 }
 
 /// `GET /kurji/views/{id}/edge` — the honesty line: `{in, close, near}`.
@@ -416,6 +556,14 @@ pub async fn views_fence(
 /// carries, never a guessed number (`docs/kurji.md`, "What must not
 /// happen"). See [`DB::view_edge`] for the mechanism and the per-filter
 /// near-miss definitions.
+///
+/// …and a `reason` beside them when they are absent, because this was the
+/// one honest-absent door that said nothing about why: `{in: null,
+/// close: null, near: []}` reads identically whether the librarian
+/// couldn't be reached or the question simply can't be asked here, and an
+/// asker who can't tell those apart can't act on either. The paged door
+/// has answered its own `reason` all along ([`crate::socket`]); this is
+/// the same sentence, from the same failures.
 pub async fn views_edge(
 	Path(id): Path<ViewId>,
 	Extension(db): Extension<LockedAtomic<DB>>,
@@ -426,20 +574,18 @@ pub async fn views_edge(
 		return Err(r);
 	}
 	let view = db
-		.read()
-		.unwrap()
+		.rlock()
 		.get_view(id, &user.user)
 		.ok_or_else(|| not_found("No view like that — it may have been deleted.".into()))?;
 	let token = auth_cookie(&headers).unwrap_or_default();
 	// Same order as `views_get`: the meaning half asked with no lock held,
 	// including the near-miss band's own extra ask (`meaning_of_edge`).
 	let edge = match lanli_resolve(&token, &meaning_of_edge(&view.membership)).await {
-		Err(_) => Default::default(),
+		Err(why) => Edge::unaskable(why),
 		Ok(answers) => db
-			.read()
-			.unwrap()
+			.rlock()
 			.view_edge(&user.user, &view, &answered(&answers))
-			.unwrap_or_default(),
+			.unwrap_or_else(Edge::unaskable),
 	};
 	Ok(Json(edge))
 }
@@ -473,9 +619,8 @@ const MAX_CANDIDATES: usize = 256;
 ///
 /// It **reads and never writes** — the builder it replaces PATCHed the
 /// real view once per candidate, eight spine writes to read seven counts,
-/// which is why a rail of sixty chips was never going to work. Per-IP
-/// rate limits are real (`common::utils::rate_limit`), so this is one
-/// request for a whole rail and the client debounces.
+/// which is why a rail of sixty chips was never going to work. One
+/// request for a whole rail, and the client debounces.
 ///
 /// **`ids_for` is the half a chip needs to paint** (`docs/kurji.md`,
 /// item 6's other end): *a strip is a lens before it's a filter* — hover
@@ -498,12 +643,12 @@ const MAX_CANDIDATES: usize = 256;
 /// [`crate::db::views::MAX_CANDIDATE_IDS`] with `more: true` when it
 /// cuts.
 ///
-/// **The client debounces.** Per-IP rate limits are real
-/// (`common::utils::rate_limit`: one request per 2 s, burst 5), and a
-/// hover fires far faster than that. The rail already debounces at
-/// 400 ms; a hover should ride the same beat — settle first, then ask
-/// once, and remember the answer, because the membership doesn't change
-/// while a pointer moves along a rail.
+/// **The client debounces.** Nothing here throttles a caller — kurji has
+/// no per-IP rate limit — and a hover fires far faster than a corpus walk
+/// wants to be asked. The rail already debounces at 400 ms; a hover
+/// should ride the same beat — settle first, then ask once, and remember
+/// the answer, because the membership doesn't change while a pointer
+/// moves along a rail.
 ///
 /// See [`DB::view_counts`] for the scoping rule and the honesty rules;
 /// `null` anywhere in the answer means "I couldn't ask", never "nothing".
@@ -551,7 +696,7 @@ pub async fn views_counts(
 		Ok(answers) => answered(answers)(asked),
 		Err(why) => Err(why.clone()),
 	};
-	let counts = db.read().unwrap().view_counts(
+	let counts = db.rlock().view_counts(
 		&user.user,
 		&body.membership,
 		&body.candidates,
@@ -577,6 +722,9 @@ pub struct FactsMineQuery {
 /// engine evaluates local filters over, so a hover never rides the
 /// network. Ordinary login, like the views — the librarian's own feed
 /// (`GET /facts`) stays whole-box and gated.
+///
+/// `arriving` rides the **first** page only — the count is a pass over
+/// everything the asker owns, and the client keeps what page one said.
 pub async fn facts_mine(
 	Query(query): Query<FactsMineQuery>,
 	Extension(db): Extension<LockedAtomic<DB>>,
@@ -586,7 +734,7 @@ pub async fn facts_mine(
 		return Err(r);
 	}
 	let limit = query.limit.unwrap_or(MAX_PAGE);
-	Ok(Json(db.read().unwrap().facts_mine_page(
+	Ok(Json(db.rlock().facts_mine_page(
 		&user.user,
 		query.after,
 		limit,
@@ -596,9 +744,12 @@ pub async fn facts_mine(
 /// `GET /kurji/facts/places?after=<id>&limit=` — where the asker's
 /// records live and when a machine last wrote them (`docs/room.md` §2):
 /// the tree layout, the machine strip, the mtime clock and the resolve
-/// readout. One tree walk per request, built once and paged
-/// ([`DB::facts_places_page`]) — the client pulls this lazily and
-/// rarely, so the walk is paid on ask.
+/// readout.
+///
+/// A page is the `limit` ids after `after`, and rows exist only for the
+/// ones a tree names — so it can answer fewer rows than `limit`, or none,
+/// and still have pages after it ([`DB::facts_places_page`]). Resume from
+/// `next`, the last id examined, while `more`.
 pub async fn facts_places(
 	Query(query): Query<FactsMineQuery>,
 	Extension(db): Extension<LockedAtomic<DB>>,
@@ -608,7 +759,7 @@ pub async fn facts_places(
 		return Err(r);
 	}
 	let limit = query.limit.unwrap_or(MAX_PAGE);
-	Ok(Json(db.read().unwrap().facts_places_page(
+	Ok(Json(db.rlock().facts_places_page(
 		&user.user,
 		query.after,
 		limit,
@@ -714,7 +865,7 @@ mod tests {
 	#[tokio::test]
 	async fn create_then_get_answers_the_view_and_its_count() {
 		let db = test_db();
-		db.write().unwrap().add(
+		db.wlock().add(
 			crate::db::Media {
 				id: 1u64.into(),
 				meta: crate::db::meta::FileMeta::from(&vec![1u8]),
@@ -770,7 +921,7 @@ mod tests {
 	async fn views_get_pages_members_with_after() {
 		let db = test_db();
 		for id in [1u64, 2, 3] {
-			db.write().unwrap().add(
+			db.wlock().add(
 				crate::db::Media {
 					id: id.into(),
 					meta: crate::db::meta::FileMeta::from(&vec![id as u8]),
@@ -779,7 +930,7 @@ mod tests {
 				"john".into(),
 			);
 		}
-		let view = db.write().unwrap().create_view(
+		let view = db.wlock().create_view(
 			"john".into(),
 			"everything".into(),
 			Membership::default(),
@@ -836,7 +987,7 @@ mod tests {
 	#[tokio::test]
 	async fn views_get_members_are_honestly_absent_when_meaning_cant_resolve() {
 		let db = test_db();
-		let view = db.write().unwrap().create_view(
+		let view = db.wlock().create_view(
 			"john".into(),
 			"wedding".into(),
 			Membership {
@@ -869,7 +1020,7 @@ mod tests {
 	#[tokio::test]
 	async fn count_zero_skips_the_resolve_and_leaves_the_fields_out() {
 		let db = test_db();
-		db.write().unwrap().add(
+		db.wlock().add(
 			crate::db::Media {
 				id: 1u64.into(),
 				meta: crate::db::meta::FileMeta::from(&vec![1u8]),
@@ -877,7 +1028,7 @@ mod tests {
 			},
 			"john".into(),
 		);
-		let view = db.write().unwrap().create_view(
+		let view = db.wlock().create_view(
 			"john".into(),
 			"everything".into(),
 			Membership::default(),
@@ -917,6 +1068,70 @@ mod tests {
 		assert_eq!(on["count"], json!(1), "anything but 0/false still counts");
 	}
 
+	/// **The honesty line finally says why.** `{in: null, close: null,
+	/// near: []}` reads exactly the same whether nothing came close or
+	/// the librarian couldn't be reached, and an asker who can't tell
+	/// those apart can't act on either — this was the one honest-absent
+	/// door with no reason on it. And a door that *can* answer says
+	/// nothing extra: the reason is **absent**, not `null`, which is the
+	/// same "you didn't ask" / "it couldn't be had" line every other
+	/// field here keeps.
+	#[tokio::test]
+	async fn an_edge_that_cant_ask_says_why() {
+		let db = test_db();
+		let unanswerable = db.wlock().create_view(
+			"john".into(),
+			"wedding".into(),
+			Membership {
+				all_of: vec![Filter::Label("wedding".into())],
+				..Default::default()
+			},
+			flat_layout(),
+			Order::default(),
+		);
+		let got = views_edge(
+			Path(unanswerable.id),
+			Extension(db.clone()),
+			Extension(user("john")),
+			HeaderMap::new(),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		let got = body_json(got).await;
+		assert_eq!(got["in"], Value::Null, "no guessed count");
+		assert_eq!(got["close"], Value::Null);
+		assert_eq!(got["near"], json!([]));
+		let why = got["reason"]
+			.as_str()
+			.expect("the edge says why it couldn't answer");
+		assert!(why.contains("lanli"), "{why}");
+
+		// A question this box can answer on its own carries no excuse.
+		let answerable = db.wlock().create_view(
+			"john".into(),
+			"everything".into(),
+			Membership::default(),
+			flat_layout(),
+			Order::default(),
+		);
+		let got = views_edge(
+			Path(answerable.id),
+			Extension(db),
+			Extension(user("john")),
+			HeaderMap::new(),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		let got = body_json(got).await;
+		assert_eq!(got["in"], json!(0));
+		assert!(
+			got.get("reason").is_none(),
+			"an answer needs no excuse for itself"
+		);
+	}
+
 	/// A blank name refuses instead of minting an unnamed view.
 	#[tokio::test]
 	async fn a_blank_name_is_refused() {
@@ -947,7 +1162,7 @@ mod tests {
 		let db = test_db();
 		let tx = resource_tx();
 		let mut rx = tx.subscribe();
-		let view = db.write().unwrap().create_view(
+		let view = db.wlock().create_view(
 			"john".into(),
 			"mine".into(),
 			Membership::default(),
@@ -1012,7 +1227,7 @@ mod tests {
 		let tx = resource_tx();
 		let mut rx = tx.subscribe();
 		let media_id: MediaId = 1u64.into();
-		db.write().unwrap().add(
+		db.wlock().add(
 			crate::db::Media {
 				id: media_id,
 				meta: crate::db::meta::FileMeta::from(&vec![1u8]),
@@ -1020,7 +1235,7 @@ mod tests {
 			},
 			"john".into(),
 		);
-		let view = db.write().unwrap().create_view(
+		let view = db.wlock().create_view(
 			"john".into(),
 			"mine".into(),
 			Membership::default(),
@@ -1057,7 +1272,7 @@ mod tests {
 		let db = test_db();
 		let tx = resource_tx();
 		let media_id: MediaId = 1u64.into();
-		db.write().unwrap().add(
+		db.wlock().add(
 			crate::db::Media {
 				id: media_id,
 				meta: crate::db::meta::FileMeta::from(&vec![1u8]),
@@ -1065,7 +1280,7 @@ mod tests {
 			},
 			"john".into(),
 		);
-		let view = db.write().unwrap().create_view(
+		let view = db.wlock().create_view(
 			"john".into(),
 			"mine".into(),
 			Membership::default(),
@@ -1133,6 +1348,103 @@ mod tests {
 		assert_eq!(unin["unin"], json!([media_id.to_quint()]));
 	}
 
+	/// A pen that answers like lanli does, and moves the view out from
+	/// under the plan the instant the told lands — the told-then-commit
+	/// race, made exact.
+	struct Moving {
+		db: LockedAtomic<DB>,
+		view: ViewId,
+		said: std::sync::Mutex<Vec<String>>,
+		unsaid: std::sync::Mutex<Vec<String>>,
+	}
+
+	impl Pen for Moving {
+		async fn say(&self, _: &[String], told: &Told) -> Result<Option<String>, String> {
+			self.said.lock().unwrap().push(told.text.clone());
+			self
+				.db
+				.wlock()
+				.edit_view(self.view, "john", Some("renamed".into()), None, None, None)
+				.unwrap();
+			Ok(Some("told_1".into()))
+		}
+		async fn unsay(&self, told_id: &str) -> Result<(), String> {
+			self.unsaid.lock().unwrap().push(told_id.to_string());
+			Ok(())
+		}
+	}
+
+	/// The told-then-commit gap, closed (S2). A drop-in says its sentence
+	/// with no lock held; if the view moves before the commit — a rename
+	/// from another tab, a re-questioning, a delete — the commit refuses,
+	/// and the sentence the person never got the membership for is
+	/// **taken back off lanli** instead of standing there in their voice.
+	#[tokio::test]
+	async fn a_refused_commit_unsays_its_tolds() {
+		let db = test_db();
+		let tx = resource_tx();
+		let media_id: MediaId = 1u64.into();
+		db.wlock().add(
+			crate::db::Media {
+				id: media_id,
+				meta: crate::db::meta::FileMeta::from(&vec![1u8]),
+				..Default::default()
+			},
+			"john".into(),
+		);
+		let view = db.wlock().create_view(
+			"john".into(),
+			"wedding".into(),
+			Membership {
+				all_of: vec![Filter::Label("wedding".into())],
+				..Default::default()
+			},
+			flat_layout(),
+			Order::default(),
+		);
+		let pen = Moving {
+			db: db.clone(),
+			view: view.id,
+			said: Default::default(),
+			unsaid: Default::default(),
+		};
+
+		let err = fence_flow(
+			db.clone(),
+			tx,
+			"john",
+			view.id,
+			FenceBody {
+				in_: vec![media_id],
+				..Default::default()
+			},
+			&pen,
+		)
+		.await
+		.unwrap_err();
+
+		assert_eq!(
+			err.status(),
+			StatusCode::CONFLICT,
+			"a view that moved is a conflict, not a missing view"
+		);
+		assert_eq!(pen.said.lock().unwrap().len(), 1, "the told did land");
+		assert_eq!(
+			pen.unsaid.lock().unwrap().as_slice(),
+			["told_1"],
+			"…and was taken straight back off lanli"
+		);
+		assert!(
+			db.rlock()
+				.get_view(view.id, "john")
+				.unwrap()
+				.fence
+				.in_
+				.is_empty(),
+			"and nothing joined the fence"
+		);
+	}
+
 	/// A stranger's edit/delete never touches someone else's view, and
 	/// never pings either — nothing happened for a ping to announce.
 	#[tokio::test]
@@ -1140,7 +1452,7 @@ mod tests {
 		let db = test_db();
 		let tx = resource_tx();
 		let mut rx = tx.subscribe();
-		let view = db.write().unwrap().create_view(
+		let view = db.wlock().create_view(
 			"john".into(),
 			"mine".into(),
 			Membership::default(),
@@ -1169,7 +1481,7 @@ mod tests {
 		.unwrap_err();
 		assert!(rx.try_recv().is_err(), "a refused edit/delete pings nobody");
 		assert_eq!(err.status(), StatusCode::NOT_FOUND);
-		assert!(db.read().unwrap().get_view(view.id, "john").is_some());
+		assert!(db.rlock().get_view(view.id, "john").is_some());
 	}
 
 	/// `POST /kurji/views/counts` — one request, a whole rail. The chip
@@ -1190,14 +1502,14 @@ mod tests {
 				..Default::default()
 			};
 			m.meta._type = mime.into();
-			db.write().unwrap().add(m, "john".into());
+			db.wlock().add(m, "john".into());
 		};
 		add(1, "a.jpg", "image/jpeg");
 		add(2, "b.jpg", "image/jpeg");
 		add(3, "c.pdf", "application/pdf");
 		add(4, "d.rs", "");
 
-		let before = db.write().unwrap().views_of("john").len();
+		let before = db.wlock().views_of("john").len();
 		let body = serde_json::json!({
 			"membership": {"all_of": [{"type": "kind", "value": "image"}]},
 			"candidates": [
@@ -1242,7 +1554,7 @@ mod tests {
 			"nobody asked for the strip: absent, not null"
 		);
 		assert_eq!(
-			db.write().unwrap().views_of("john").len(),
+			db.wlock().views_of("john").len(),
 			before,
 			"the counts door writes nothing — not even a view"
 		);
@@ -1264,15 +1576,11 @@ mod tests {
 			m.meta._type = mime.into();
 			m
 		};
-		db.write()
-			.unwrap()
-			.add(img(1, "a.jpg", "image/jpeg"), "john".into());
+		db.wlock().add(img(1, "a.jpg", "image/jpeg"), "john".into());
 		let pdf = db
-			.write()
-			.unwrap()
+			.wlock()
 			.add(img(2, "b.pdf", "application/pdf"), "john".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 
 		let body = json!({
@@ -1373,7 +1681,7 @@ mod tests {
 		use crate::db::tree::{EntryKind, Stat, Tree};
 		let db = test_db();
 		{
-			let mut db = db.write().unwrap();
+			let mut db = db.wlock();
 			db.add(
 				crate::db::Media {
 					id: 1u64.into(),
@@ -1404,14 +1712,7 @@ mod tests {
 				"bob".into(),
 			);
 			// The ingest's spot in the tree: 7 s, in the entry's nanoseconds.
-			let b3 = db
-				.get(2u64.into())
-				.unwrap()
-				.read()
-				.unwrap()
-				.meta
-				.b3()
-				.unwrap();
+			let b3 = db.get(2u64.into()).unwrap().rlock().meta.b3().unwrap();
 			let dir = db
 				.tree_mut()
 				.ensure_path(Tree::root(), ["hosts", "laptop", "notes"], "john")
@@ -1522,7 +1823,7 @@ mod tests {
 	async fn a_record_still_crossing_sits_out_and_is_counted() {
 		let db = snapshot_db();
 		{
-			let mut w = db.write().unwrap();
+			let mut w = db.wlock();
 			for id in [4u64, 5u64] {
 				w.add(
 					crate::db::Media {
@@ -1562,18 +1863,23 @@ mod tests {
 		);
 		assert_eq!(v["arriving"], json!(2), "…and they're said, not dropped");
 
-		// Counted before the cursor, so every page carries the same total —
-		// the room's line can't flicker as it pages.
+		// Counted on the first page and nowhere else: the count is a pass
+		// over everything the person owns, and re-stating it on all
+		// fifty-three pages of a big box is exactly the cost this door was
+		// hanging over. A later page doesn't say it at all — the client
+		// keeps what page one said (`snapshot.js`, `fold_arriving`).
 		let first = ask(None, Some(1)).await;
 		assert_eq!(first["arriving"], json!(2));
 		assert_eq!(first["more"], json!(true));
 		let rest = ask(Some(1), Some(1)).await;
-		assert_eq!(rest["arriving"], json!(2));
+		assert!(
+			rest.get("arriving").is_none(),
+			"the count rides page one only: {rest:#}"
+		);
 
 		// The tree leg lands and names one: it joins on the next ask, and
 		// the count comes down with it.
-		db.write()
-			.unwrap()
+		db.wlock()
 			.patch_with(4u64.into(), Some("landed.txt".into()), None, None, false)
 			.unwrap();
 		let v = ask(None, None).await;

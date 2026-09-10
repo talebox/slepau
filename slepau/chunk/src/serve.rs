@@ -82,6 +82,12 @@ pub fn router(
 		// the service that owns the inbox. See `ends::conflicts_get` for the
 		// vreji-record count this replaces, and the three ways it was wrong.
 		.route("/conflicts", get(ends::conflicts_get))
+		// The standing answer to "is delete-safety on here?" — `status:read`,
+		// the same gate and the same shape as auth's own `/status`. A box
+		// with no kurji keeps no reference registry, which is a legitimate
+		// configuration and used to be indistinguishable from a mis-wired
+		// one; see `ends::status_get`.
+		.route("/status", get(ends::status_get))
 		// "Download my data": promise 9's self-service half. Here rather than
 		// behind an admin gate on purpose — the exit hatch is a personal right,
 		// and the read scope it exports is the one this service already owns.

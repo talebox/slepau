@@ -2,6 +2,9 @@
 //!
 //! - `POST /ingest/have` — the have-protocol: a batch of hashes in, the
 //!   missing subset out. On the second machine this is the whole trick.
+//!   Had means *you* have it: a record you own, not merely a blob this box
+//!   holds — a hash is an address, never a key to somebody else's content
+//!   (`docs/kurji.md`, "The household stance").
 //! - `POST /ingest/blobs` — batched blob landing: multipart, each part
 //!   named by the blake3 of its bytes, hashed as it streams and verified
 //!   before it's named, idempotent by content address. Every landed blob
@@ -28,7 +31,7 @@ use axum::{
 use common::{
 	client_ip::ClientIp,
 	socket::ResourceSender,
-	utils::LockedAtomic,
+	utils::{LockRecover, LockedAtomic, MutexRecover},
 	vreji::{log_actor_id, log_actor_id_bytes, log_actor_subject},
 };
 use hyper::StatusCode;
@@ -70,11 +73,19 @@ pub struct HaveOut {
 
 /// The have-protocol: which of these hashes aren't anchored here yet?
 ///
-/// Anchored means *on record*: the index (`by_hash`, one lookup a hash)
-/// is the truth, not a stat on the fanout. A blob the store holds with no
-/// record — a land whose add never came — is an orphan the boot sweep
-/// collects past its grace ([`crate::db::def::orphan_sweep`]); asking for
-/// it again is what gets it its record back on the very next run.
+/// Anchored means *on record, for you*: the index (`by_hash`, one lookup
+/// a hash) is the truth, not a stat on the fanout — and the record has to
+/// be one the asker owns. Bytes a housemate uploaded are missing as far
+/// as this door is concerned, and the client sends them; that is the
+/// honest cost of joining content somebody else brought here, because a
+/// hash is not a key to it (`record_landed`, the hardening plan's D1).
+/// The second-machine trick is untouched: same person, new box, same
+/// owner — the answer is "had", and nothing crosses the wire.
+///
+/// A blob the store holds with no record — a land whose add never came —
+/// is an orphan the boot sweep collects past its grace
+/// ([`crate::db::def::orphan_sweep`]); asking for it again is what gets it
+/// its record back on the very next run.
 pub async fn have(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
@@ -99,10 +110,10 @@ pub async fn have(
 		})?);
 	}
 	let missing = {
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		hashes
 			.into_iter()
-			.filter(|b3| db.id_by_hash(b3).is_none())
+			.filter(|b3| !owns_bytes(&db, b3, &user_claims.user))
 			.map(|b3| b3.hex())
 			.collect()
 	};
@@ -124,6 +135,23 @@ pub struct BlobsOut {
 const LEFT_MEANWHILE: &str =
 	"Those bytes left while you were sending them — send them again.";
 
+/// The one answer for a hash somebody hoped would open by itself.
+const SEND_THE_BYTES: &str =
+	"Send the file itself — its name alone doesn't open it here.";
+
+/// Is this person already on the record for these bytes?
+///
+/// The whole of the trust boundary the ingest doors keep (the hardening
+/// plan's D1). Owning a record for the content is what makes a hash yours
+/// to skip past: an owner re-sending their own file is the second machine
+/// and rides by unread, and everybody else sends the bytes and has them
+/// measured, whatever the store already holds. Content-address dedup is
+/// untouched by that — a verified copy of bytes the store has is never
+/// written twice ([`store::land_hashed`] keeps the temp instead).
+fn owns_bytes(db: &DB, b3: &BlobHash, user: &str) -> bool {
+	db.id_by_hash(b3).is_some_and(|id| db.is_owner(id, user))
+}
+
 /// The tail every landing door shares — the batch door per part, the
 /// sliced door on its last slice: the bytes are anchored, make sure the
 /// caller owns a record for them, under one guard with the store's last
@@ -134,12 +162,23 @@ const LEFT_MEANWHILE: &str =
 /// Dedup semantics: existing content gains an owner, and `on_the_counter`
 /// is never flipped here — a gallery record stays on the counter, fresh
 /// content is born off it (no quota, no gallery view, derivables on
-/// demand only). `landing` is this door's own land when the store didn't
-/// hold the bytes yet; `None` reads straight off the store. `size` is the
-/// door's own byte count where it streamed the bytes itself, which saves
-/// the meta pass a stat; `None` where it didn't and the stat is the only
-/// way to know. Answers whether the bytes are on record — `false` is
-/// [`LEFT_MEANWHILE`].
+/// demand only).
+///
+/// **Joining somebody else's record takes the bytes** (the hardening
+/// plan's D1): `measured` says this door hashed them *this request* and
+/// they answered to the name. Without that, a hash mentioned by a
+/// stranger is not a claim — it is refused with [`SEND_THE_BYTES`], and
+/// the honest send that follows costs one upload and still stores nothing
+/// twice. An owner re-sending their own content needs nothing measured:
+/// they are already on the record, which is what makes the skip-unread
+/// fast paths above safe.
+///
+/// `landing` is this door's own land when the store didn't hold the bytes
+/// yet; `None` reads straight off the store. `size` is the door's own byte
+/// count where it streamed the bytes itself, which saves the meta pass a
+/// stat; `None` where it didn't and the stat is the only way to know.
+/// Answers `None` when the bytes are on record, and the sentence to
+/// refuse with otherwise.
 async fn record_landed(
 	db: &LockedAtomic<DB>,
 	user: &str,
@@ -148,9 +187,10 @@ async fn record_landed(
 	filename: String,
 	landing: &Option<store::Landed>,
 	size: Option<u64>,
-) -> Result<bool, (StatusCode, String)> {
+	measured: bool,
+) -> Result<Option<&'static str>, (StatusCode, String)> {
 	let dest = store::path(&b3);
-	let existing = db.read().unwrap().id_by_hash(&b3);
+	let existing = db.rlock().id_by_hash(&b3);
 	// Mime sniff + exif only — no probe, no pre-warm: the attic builds
 	// derivables on demand. Only a fresh record needs it, read off the
 	// copy nobody can unlink under us where there is one
@@ -175,16 +215,40 @@ async fn record_landed(
 			)
 		},
 	};
-	let recorded = {
-		let mut db = db.write().unwrap();
+	// A refused id (see `DB::new_id`) is the door's only failure here, and
+	// it is carried out of the guarded block rather than returned from
+	// inside it.
+	let mut refused: Option<String> = None;
+	let answer = {
+		let mut db = db.wlock();
+		// The store's last word, first (MEDIA-1b, and the plan's D4): a kept
+		// temp steps into a blob whose last owner unlinked it, and a settle
+		// that can't answer for the bytes means the store hasn't got them —
+		// nothing gets indexed against a name at nothing.
+		let held = match landing {
+			Some(l) => match store::settle(l) {
+				Ok(_) => true,
+				Err(e) => {
+					log::error!(
+						"Blob {} isn't in the store after landing it ({e}) — refusing the record.",
+						b3.hex()
+					);
+					false
+				},
+			},
+			None => dest.exists(),
+		};
+		// Somebody else's record opens for the bytes, never for their name
+		let mine = db
+			.id_by_hash(&b3)
+			.is_none_or(|id| measured || db.is_owner(id, user));
+		if !mine {
+			return Ok(Some(SEND_THE_BYTES));
+		}
 		let joined = db
 			.id_by_hash(&b3)
 			.and_then(|id| {
-				if !filename.is_empty()
-					&& db
-						.get(id)
-						.is_some_and(|m| m.read().unwrap().name.is_empty())
-				{
+				if !filename.is_empty() && db.get(id).is_some_and(|m| m.rlock().name.is_empty()) {
 					// Through `DB::patch`, so the spine and the journal see it too
 					// — and non-durably: this door's promise is thousands of parts
 					// and one fsync, which a durable patch per part would break
@@ -196,33 +260,36 @@ async fn record_landed(
 			.is_some();
 		let recorded = joined
 			|| match meta {
-				// Ours (fresh, or a kept temp about to step in), or still
-				// in the store: on record from here
-				Some(meta) if landing.is_some() || dest.exists() => {
-					let id = db.new_id();
-					db.add(
-						Media {
-							id,
-							name: filename,
-							counted: false,
-							meta,
-							arrival: Some(arrival.clone()),
-							..Default::default()
-						},
-						user.to_string(),
-					);
-					true
+				// The store has them — this door's own land, settled, or a
+				// blob that was already here: on record from now on
+				Some(meta) if held => match db.new_id() {
+					Ok(id) => {
+						db.add(
+							Media {
+								id,
+								name: filename,
+								counted: false,
+								meta,
+								arrival: Some(arrival.clone()),
+								..Default::default()
+							},
+							user.to_string(),
+						);
+						true
+					},
+					Err(e) => {
+						refused = Some(e);
+						false
+					},
 				},
 				_ => false,
 			};
-		if let Some(l) = landing
-			&& let Err(e) = store::settle(l)
-		{
-			log::error!("Couldn't settle the temp for blob {}: {e}", b3.hex());
-		}
-		recorded
+		(!recorded).then_some(LEFT_MEANWHILE)
 	};
-	Ok(recorded)
+	if let Some(e) = refused {
+		return Err((StatusCode::INTERNAL_SERVER_ERROR, e));
+	}
+	Ok(answer)
 }
 
 /// One part of a batch, from the write loop to the record: its bytes are
@@ -250,6 +317,16 @@ struct Spool {
 	/// The count the meta pass takes instead of a stat.
 	size: u64,
 }
+
+/// How many of a batch's fsyncs are in the air at once (the plan's P8).
+///
+/// An fsync is mostly waiting: the thread sits on the disk's answer, and
+/// one at a time a thousand small parts cost a thousand of those waits
+/// end to end — seconds, on a home ingest of 10k files. A handful in
+/// flight lets the device coalesce them and answer in near the time of
+/// one. Small on purpose: this runs on the blocking pool, beside every
+/// conversion, and past a handful the disk is the queue anyway.
+const SYNC_FAN: usize = 8;
 
 /// One temp made durable: reopened here and closed again, so a batch of a
 /// thousand parts never holds a thousand descriptors.
@@ -330,9 +407,16 @@ pub async fn blobs(
 
 		let dest = store::path(&b3);
 		// A part whose blob the store already holds rides by unread — no
-		// spool, and the record below reads straight off the store.
+		// spool, and the record below reads straight off the store. Only
+		// for someone already on the record for those bytes, though: the
+		// skip is an owner's shortcut past their own content (the second
+		// machine), and for anybody else the bytes are the price of
+		// joining (the plan's D1). Dedup is not what's being paid — a
+		// verified copy of content the store has never lands twice.
 		let mut spool = None;
-		if !dest.exists() {
+		// Bound here so the read guard is gone before the stream below
+		let skip = dest.exists() && owns_bytes(&db.rlock(), &b3, &user_claims.user);
+		if !skip {
 			// Stream to a `.part` first (a crash never leaves a file that
 			// looks complete), hashing the bytes as they pass: the store is
 			// handed what it would otherwise read the whole file back to
@@ -400,32 +484,47 @@ pub async fn blobs(
 		});
 	}
 
-	// Phase 2 — the whole request's fsyncs, in one blocking hop. What got
-	// batched is the *waiting*: a sync per part meant the next part's bytes
-	// couldn't start moving until the disk answered for the last one, so a
-	// thousand parts were a thousand round trips taken one at a time. Now
-	// every write is already issued when the first sync waits — the disk
-	// gets a queue instead of a question — and the parts written behind that
-	// first one share the journal commit it pays for. All of them before
-	// any name is handed out: no name in the store points at a blob whose
-	// bytes aren't on the disk.
-	let temps: Vec<Option<std::path::PathBuf>> = pending
+	// Phase 2 — the whole request's fsyncs, over a small fan of blocking
+	// workers. What got batched is the *waiting*: a sync per part meant the
+	// next part's bytes couldn't start moving until the disk answered for
+	// the last one, so a thousand parts were a thousand round trips taken
+	// one at a time. Even batched they were still taken one at a time, and
+	// a home ingest is thousands of them (the plan's P8) — so the batch's
+	// syncs go out [`SYNC_FAN`] at a time and the disk answers them the way
+	// it wants to. All of them before any name is handed out: no name in
+	// the store points at a blob whose bytes aren't on the disk.
+	let mut synced: Vec<Option<String>> = vec![None; pending.len()];
+	let jobs: Vec<(usize, std::path::PathBuf)> = pending
 		.iter()
-		.map(|p| p.spool.as_ref().map(|s| s.path.clone()))
+		.enumerate()
+		.filter_map(|(i, p)| p.spool.as_ref().map(|s| (i, s.path.clone())))
 		.collect();
-	let synced = tokio::task::spawn_blocking(move || {
-		temps
-			.iter()
-			.map(|temp| temp.as_deref().and_then(|temp| sync_temp(temp).err()))
-			.collect::<Vec<_>>()
-	})
-	.await
-	.map_err(|e| {
-		(
-			StatusCode::INTERNAL_SERVER_ERROR,
-			format!("Sync error: {e}"),
-		)
-	})?;
+	if !jobs.is_empty() {
+		let per = jobs.len().div_ceil(jobs.len().min(SYNC_FAN));
+		let fan: Vec<_> = jobs
+			.chunks(per)
+			.map(|chunk| {
+				let chunk = chunk.to_vec();
+				tokio::task::spawn_blocking(move || {
+					chunk
+						.into_iter()
+						.map(|(i, temp)| (i, sync_temp(&temp).err()))
+						.collect::<Vec<_>>()
+				})
+			})
+			.collect();
+		for worker in fan {
+			let done = worker.await.map_err(|e| {
+				(
+					StatusCode::INTERNAL_SERVER_ERROR,
+					format!("Sync error: {e}"),
+				)
+			})?;
+			for (i, failed) in done {
+				synced[i] = failed;
+			}
+		}
+	}
 
 	// Phase 3 — name them and record them, in the order they arrived. The
 	// naming stays next to its record on purpose: a client dying here (the
@@ -474,9 +573,12 @@ pub async fn blobs(
 		}
 
 		// The bytes are anchored — the shared tail ensures the caller owns
-		// a record for them and settles the kept temp ([`record_landed`])
+		// a record for them and settles the kept temp ([`record_landed`]).
+		// A part with a spool was streamed and hashed by the write loop
+		// above, and a lying one never got this far: that is the measure
+		// the tail asks for before it joins somebody else's record.
 		let size = p.spool.as_ref().map(|s| s.size);
-		let recorded = record_landed(
+		let why = record_landed(
 			&db,
 			&user_claims.user,
 			&arrival,
@@ -484,6 +586,7 @@ pub async fn blobs(
 			p.filename,
 			&p.landing,
 			size,
+			p.spool.is_some(),
 		)
 		.await?;
 		// Settled either way — into the store, or away; the guard has
@@ -491,10 +594,10 @@ pub async fn blobs(
 		if let Some(s) = &mut p.spool {
 			s.guard.disarm();
 		}
-		if !recorded {
+		if let Some(why) = why {
 			refused.push(Refused {
 				hash: p.b3.hex(),
-				why: LEFT_MEANWHILE.into(),
+				why: why.into(),
 			});
 			continue;
 		}
@@ -504,7 +607,7 @@ pub async fn blobs(
 	// The batch lane's promise: thousands of parts, one round of fsyncs and
 	// one commit — durable before the answer says "landed" — and a nudge so
 	// the debounced seal follows in seconds
-	db.read().unwrap().persist_barrier();
+	db.rlock().persist_barrier();
 	crate::serve::conf().notify_saved();
 
 	// One row per call — a batch can be thousands of parts; the id column
@@ -595,14 +698,13 @@ struct FlightSeat(String);
 impl FlightSeat {
 	fn take(hex: &str) -> Option<Self> {
 		in_flight()
-			.lock()
-			.unwrap()
+			.mlock()
 			.insert(hex.to_string())
 			.then(|| Self(hex.into()))
 	}
 }
 impl Drop for FlightSeat {
-	fn drop(&mut self) { in_flight().lock().unwrap().remove(&self.0); }
+	fn drop(&mut self) { in_flight().mlock().remove(&self.0); }
 }
 
 /// Reads out a body nobody wants, so an early answer is readable: nginx
@@ -665,14 +767,18 @@ pub async fn blob_slice(
 		})?;
 	}
 
-	// Already home: idempotent by content address, whatever the offset or
-	// body say — a resume after the last slice landed is this no-op. The
-	// record is still ensured, so an orphan heals on a re-send here the
-	// same way it does through the batch door.
+	// Already home *and already this person's*: idempotent by content
+	// address, whatever the offset or body say — a resume after the last
+	// slice landed is this no-op, and so is the second machine's re-send.
+	// Content somebody else brought here doesn't skip: it goes down the
+	// slicing lane below like anything unheld, and the bytes are what buys
+	// the record (the plan's D1). An orphan — bytes with no record at all
+	// — is nobody's yet, so it takes the same lane, and the send that
+	// crosses it heals it exactly as the batch door does.
 	let dest = store::path(&b3);
-	if dest.exists() {
+	if dest.exists() && owns_bytes(&db.rlock(), &b3, &user_claims.user) {
 		drain(body).await;
-		let recorded = record_landed(
+		let why = record_landed(
 			&db,
 			&user_claims.user,
 			&arrival,
@@ -680,12 +786,13 @@ pub async fn blob_slice(
 			String::new(),
 			&None,
 			None,
+			false,
 		)
 		.await?;
-		if !recorded {
-			return answer(StatusCode::OK, false, 0, Some(LEFT_MEANWHILE.into()));
+		if let Some(why) = why {
+			return answer(StatusCode::OK, false, 0, Some(why.into()));
 		}
-		db.read().unwrap().persist_barrier();
+		db.rlock().persist_barrier();
 		crate::serve::conf().notify_saved();
 		return answer(StatusCode::OK, true, slice.size, None);
 	}
@@ -833,7 +940,9 @@ pub async fn blob_slice(
 			return answer(StatusCode::OK, false, 0, Some(why));
 		},
 	};
-	let recorded = record_landed(
+	// Every byte of this blob crossed this door and answered to its name —
+	// the measure the tail asks for before joining somebody else's record
+	let why = record_landed(
 		&db,
 		&user_claims.user,
 		&arrival,
@@ -841,16 +950,17 @@ pub async fn blob_slice(
 		String::new(),
 		&landing,
 		None,
+		true,
 	)
 	.await?;
 	std::fs::remove_file(slice_off(&b3)).ok();
-	if !recorded {
-		return answer(StatusCode::OK, false, 0, Some(LEFT_MEANWHILE.into()));
+	if let Some(why) = why {
+		return answer(StatusCode::OK, false, 0, Some(why.into()));
 	}
 
 	// The lane's promise, like the batch door's: durable before the answer
 	// says "landed" — and the same one-row log and nudge, for one blob
-	db.read().unwrap().persist_barrier();
+	db.rlock().persist_barrier();
 	crate::serve::conf().notify_saved();
 	log_actor_id_bytes("media_ingest_blob", ip.0, &user_claims.user, 1, slice.size);
 	crate::db::probe::nudge();
@@ -956,7 +1066,7 @@ pub async fn tree(
 	// pass below.
 	let mut naming: Vec<(BlobHash, String)> = Vec::new();
 	{
-		let mut db = db.write().unwrap();
+		let mut db = db.wlock();
 		let user = user_claims.user.as_str();
 		'journal: {
 			let tree = db.tree_mut();
@@ -1045,10 +1155,7 @@ pub async fn tree(
 			if !db.is_owner(id, &user_claims.user) {
 				continue;
 			}
-			if db
-				.get(id)
-				.is_some_and(|m| m.read().unwrap().name.is_empty())
-			{
+			if db.get(id).is_some_and(|m| m.rlock().name.is_empty()) {
 				// Through `DB::patch`, so the spine, the journal and the date
 				// ladder's name rung all see it — same lane as the blob doors'
 				db.patch_with(id, Some(leaf), None, None, false).ok();
@@ -1242,10 +1349,13 @@ mod tests {
 		.map(|(status, Json(v))| (status, v))
 	}
 
-	/// Anchored means on record. Bytes in the store with no record — a land
-	/// whose add never came — are asked for again, and the re-send is what
-	/// gets them their record back (MEDIA-4's other half: an orphan heals
-	/// on the next run instead of waiting for the sweep).
+	/// Anchored means on record, *for the asker*. Bytes in the store with
+	/// no record — a land whose add never came — are asked for again, and
+	/// the re-send is what gets them their record back (MEDIA-4's other
+	/// half: an orphan heals on the next run instead of waiting for the
+	/// sweep). So are bytes only a housemate has a record for: this door
+	/// answers what *you* have, never what the box has, because a hash
+	/// alone doesn't join you to somebody else's content (D1).
 	#[tokio::test]
 	async fn have_answers_the_missing_subset() {
 		let db = new_db();
@@ -1276,14 +1386,35 @@ mod tests {
 		let out = post_blobs(&db, "ingester", &[(&orphan, None, orphan_data)]).await;
 		assert_eq!(out.landed, vec![orphan.clone()]);
 		assert!(
-			db.read()
-				.unwrap()
-				.id_by_hash(&orphan.parse().unwrap())
-				.is_some(),
+			db.rlock().id_by_hash(&orphan.parse().unwrap()).is_some(),
 			"on record now"
 		);
 		let Json(out) = ask(vec![orphan]).await.unwrap();
 		assert!(out.missing.is_empty());
+
+		// A housemate's content is missing as far as this asker goes — the
+		// bytes are the price of joining it, and the client sends them
+		let hers = hex_of(data);
+		let Json(out) = have(
+			Extension(db.clone()),
+			Extension(user("housemate")),
+			Json(HaveIn {
+				hashes: vec![hers.clone()],
+			}),
+		)
+		.await
+		.unwrap();
+		assert_eq!(out.missing, vec![hers.clone()], "not yours, not had");
+		// …and once they've sent them, it's theirs too
+		post_blobs(&db, "housemate", &[(&hers, None, data)]).await;
+		let Json(out) = have(
+			Extension(db.clone()),
+			Extension(user("housemate")),
+			Json(HaveIn { hashes: vec![hers] }),
+		)
+		.await
+		.unwrap();
+		assert!(out.missing.is_empty(), "on their record now");
 
 		// And garbage is named, not guessed at
 		let err = ask(vec!["not-a-hash".into()]).await;
@@ -1379,9 +1510,9 @@ mod tests {
 			!slice_part(&b3).exists() && !slice_off(&b3).exists(),
 			"nothing half-anything left behind"
 		);
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		let media = db.get_by_hash(&b3).expect("a record was born");
-		let media = media.read().unwrap();
+		let media = media.rlock();
 		assert!(!DB::on_the_counter(&media), "kept: born off the counter");
 		assert!(db.is_owner(media.id, "keeper"));
 		let arrival = media.arrival.as_ref().expect("the provenance fact");
@@ -1418,10 +1549,18 @@ mod tests {
 		assert_eq!(fs::read(store::path(&b3)).unwrap(), data);
 	}
 
-	/// Idempotent by content address: after the blob landed, any re-POST —
-	/// whatever its offset or body — answers landed and moves nothing. And
-	/// bytes in the store with no record (an orphan) get their record on
-	/// the re-send, exactly like the batch door.
+	/// Idempotent by content address, **for the person on the record**:
+	/// after their blob landed, any re-POST of it — whatever its offset or
+	/// body — answers landed and moves nothing. That is the second
+	/// machine's shortcut, and it is an owner's shortcut past their own
+	/// content: this door used to take it for anyone who said the hash,
+	/// which was the whole of D1's claim-by-hash chain, and it is now
+	/// scoped to owners (a housemate's ask is
+	/// `a_hash_alone_is_not_a_key_to_someone_elses_bytes`).
+	///
+	/// Bytes in the store with no record (an orphan) belong to nobody yet,
+	/// so they take the ordinary lane — and the send that crosses it gets
+	/// them their record, exactly like the batch door.
 	#[tokio::test]
 	async fn reposting_after_landed_is_a_noop_and_heals_orphans() {
 		let db = new_db();
@@ -1432,14 +1571,7 @@ mod tests {
 		post_slice(&db, "keeper", &hex, size, 0, &data, None)
 			.await
 			.unwrap();
-		let id = db
-			.read()
-			.unwrap()
-			.get_by_hash(&b3)
-			.unwrap()
-			.read()
-			.unwrap()
-			.id;
+		let id = db.rlock().get_by_hash(&b3).unwrap().rlock().id;
 
 		// Nonsense offset and size, garbage body: still just "landed"
 		let (status, out) = post_slice(&db, "keeper", &hex, 999, 424242, b"whatever", None)
@@ -1448,18 +1580,17 @@ mod tests {
 		assert_eq!((status, out.landed), (StatusCode::OK, true));
 		assert_eq!(fs::read(store::path(&b3)).unwrap(), data, "nothing moved");
 		assert_eq!(
-			db.read()
-				.unwrap()
-				.get_by_hash(&b3)
-				.unwrap()
-				.read()
-				.unwrap()
-				.id,
+			db.rlock().get_by_hash(&b3).unwrap().rlock().id,
 			id,
 			"the same record answers"
 		);
+		assert!(
+			!slice_part(&b3).exists(),
+			"an owner's re-post never opens a part"
+		);
 
-		// An orphan — bytes anchored, no record — heals on a re-send here
+		// An orphan — bytes anchored, no record — heals on a re-send here.
+		// Nobody owns them, so the send is a real one: the bytes cross.
 		let orphan_data = b"sliced: landed, never recorded";
 		let orphan = land(orphan_data);
 		let (status, out) = post_slice(
@@ -1468,16 +1599,19 @@ mod tests {
 			&orphan.hex(),
 			orphan_data.len() as u64,
 			0,
-			b"",
+			orphan_data,
 			None,
 		)
 		.await
 		.unwrap();
 		assert_eq!((status, out.landed), (StatusCode::OK, true));
-		assert!(
-			db.read().unwrap().get_by_hash(&orphan).is_some(),
-			"on record now"
+		assert!(db.rlock().get_by_hash(&orphan).is_some(), "on record now");
+		assert_eq!(
+			fs::read(store::path(&orphan)).unwrap(),
+			orphan_data,
+			"the bytes that were already there stayed"
 		);
+		assert!(!slice_part(&orphan).exists(), "and no part is left behind");
 	}
 
 	/// A finished part that doesn't answer to its name is refused with a
@@ -1515,7 +1649,7 @@ mod tests {
 			!store::path(&b3).exists(),
 			"nothing lands under a lying name"
 		);
-		assert!(db.read().unwrap().get_by_hash(&b3).is_none(), "no record");
+		assert!(db.rlock().get_by_hash(&b3).is_none(), "no record");
 
 		// Starting over is clean: the next first slice appends at 0
 		let (status, out) = post_slice(&db, "keeper", &lying, size, 0, &data[..4], None)
@@ -1645,12 +1779,12 @@ mod tests {
 		assert_eq!(out.landed, vec![hex_of(a), hex_of(b)]);
 		assert!(out.refused.is_empty());
 
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		for data in [a, b] {
 			let b3 = BlobHash::from(blake3::hash(data));
 			assert_eq!(fs::read(store::path(&b3)).unwrap(), data, "bytes anchored");
 			let media = db.get_by_hash(&b3).expect("a record was born");
-			let media = media.read().unwrap();
+			let media = media.rlock();
 			assert!(!DB::on_the_counter(&media), "born off the counter");
 			assert!(db.is_owner(media.id, "keeper"));
 		}
@@ -1658,13 +1792,11 @@ mod tests {
 			db.get(
 				db.get_by_hash(&BlobHash::from(blake3::hash(a)))
 					.unwrap()
-					.read()
-					.unwrap()
+					.rlock()
 					.id
 			)
 			.unwrap()
-			.read()
-			.unwrap()
+			.rlock()
 			.name,
 			"first.txt"
 		);
@@ -1729,12 +1861,12 @@ mod tests {
 		assert_eq!(out.landed, hexes, "every part, in the order it arrived");
 		assert!(out.refused.is_empty());
 
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		for (i, body) in bodies.iter().enumerate() {
 			let b3 = BlobHash::from(blake3::hash(body));
 			assert_eq!(fs::read(store::path(&b3)).unwrap(), *body, "bytes anchored");
 			let media = db.get_by_hash(&b3).expect("a record was born");
-			let media = media.read().unwrap();
+			let media = media.rlock();
 			assert!(db.is_owner(media.id, "keeper"));
 			assert_eq!(media.name, names[i]);
 			// The door counted these bytes on their way through; the meta
@@ -1753,7 +1885,8 @@ mod tests {
 	async fn a_mixed_batch_lands_the_honest_and_drops_the_liar() {
 		let db = new_db();
 		// In the store with no record: what a crash between a land and its
-		// add leaves, and the door reads its size off a stat
+		// add leaves. Nobody owns those bytes, so this part crosses like
+		// any other and its send is what gets them their record (D1)
 		let held = b"mixed: bytes the store already holds".as_slice();
 		let held_hex = land(held).hex();
 		let fresh = b"mixed: bytes nobody has yet".as_slice();
@@ -1782,12 +1915,12 @@ mod tests {
 		assert!(temps_of(&claimed).is_empty(), "the liar's spool is gone");
 		assert!(temps_of(&fresh_hex).is_empty());
 
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		for data in [held, fresh] {
 			let b3 = BlobHash::from(blake3::hash(data));
 			assert_eq!(fs::read(store::path(&b3)).unwrap(), data, "bytes anchored");
 			let media = db.get_by_hash(&b3).expect("on record");
-			let media = media.read().unwrap();
+			let media = media.rlock();
 			assert!(db.is_owner(media.id, "keeper"));
 			assert_eq!(media.meta.size, data.len() as u64);
 		}
@@ -1855,8 +1988,7 @@ mod tests {
 			"nothing landed: the batch never reached its hop"
 		);
 		assert!(
-			db.read()
-				.unwrap()
+			db.rlock()
 				.get_by_hash(&BlobHash::from(blake3::hash(whole)))
 				.is_none(),
 			"and nothing was recorded"
@@ -1865,6 +1997,14 @@ mod tests {
 
 	/// Re-posting is `landed` again (never an error), dedup adds owners,
 	/// and an already-curated record is never flipped back to the attic.
+	///
+	/// What changed with D1 is the *price* of that second owner: joining a
+	/// record somebody else made takes the bytes, streamed and hashed by
+	/// this door on this request. The stranger's part no longer rides by
+	/// unread — it is the honest upload above, and it costs one upload,
+	/// never a second copy in the store: dedup is content-addressed and
+	/// [`store::land_hashed`] keeps the temp rather than overwriting a
+	/// blob that's already there.
 	#[tokio::test]
 	async fn reposting_is_idempotent_and_dedup_adds_owners() {
 		let db = new_db();
@@ -1874,33 +2014,162 @@ mod tests {
 		let out = post_blobs(&db, "first", &[(&hex, None, data)]).await;
 		assert_eq!(out.landed, vec![hex.clone()]);
 		let id = {
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let media = db.get_by_hash(&BlobHash::from(blake3::hash(data))).unwrap();
-			let id = media.read().unwrap().id;
-			assert!(!DB::on_the_counter(&media.read().unwrap()));
+			let id = media.rlock().id;
+			assert!(!DB::on_the_counter(&media.rlock()));
 			id
 		};
 
-		// Again, as somebody else: landed, same record, one more owner
+		// Again, as somebody else, with the bytes: landed, same record, one
+		// more owner — and the store still holds exactly one copy of them
 		let out = post_blobs(&db, "second", &[(&hex, None, data)]).await;
 		assert_eq!(out.landed, vec![hex.clone()]);
 		assert!(out.refused.is_empty(), "a re-post is not an error");
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			assert!(db.is_owner(id, "first"));
 			assert!(db.is_owner(id, "second"));
+			assert_eq!(
+				db.get_by_hash(&BlobHash::from(blake3::hash(data)))
+					.unwrap()
+					.rlock()
+					.id,
+				id,
+				"one record for the bytes, not one each"
+			);
 		}
+		assert_eq!(fs::read(store::path(&hex.parse().unwrap())).unwrap(), data);
+		assert!(
+			temps_of(&hex).is_empty(),
+			"the joiner's copy was let go, not landed twice"
+		);
 
 		// Promote it, ingest the same bytes again — the gallery keeps it
-		db.write().unwrap().put_on_the_counter(id, true).unwrap();
+		db.wlock().put_on_the_counter(id, true).unwrap();
 		let curated_data = data;
 		post_blobs(&db, "third", &[(&hex, None, curated_data)]).await;
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		assert!(
-			DB::on_the_counter(&db.get(id).unwrap().read().unwrap()),
+			DB::on_the_counter(&db.get(id).unwrap().rlock()),
 			"ingest never takes a record off the counter"
 		);
 		assert!(db.is_owner(id, "third"));
+	}
+
+	/// D1, the whole chain, closed: an address is not a credential.
+	///
+	/// A hash is easy to come by — a listing row, a journal entry, a
+	/// housemate's screen — and it used to be enough: name it at either
+	/// landing door with nothing behind it and the box wrote you onto the
+	/// record, which is what the blob door reads ownership from. So the
+	/// skip-past-the-bytes shortcut is an *owner's*, and everyone else
+	/// sends the file. Sending it is all it takes — this is a household,
+	/// not a vault — but sending it is not nothing, and it is exactly what
+	/// nobody who only harvested the name can do.
+	#[tokio::test]
+	async fn a_hash_alone_is_not_a_key_to_someone_elses_bytes() {
+		let db = new_db();
+		let data = b"anna's photo, nobody else's yet".as_slice();
+		let hex = hex_of(data);
+		let b3: BlobHash = hex.parse().unwrap();
+		post_blobs(&db, "anna", &[(&hex, Some("photo.jpg"), data)]).await;
+		let id = db.rlock().get_by_hash(&b3).unwrap().rlock().id;
+
+		// Bob, the batch door, the name and an empty body
+		let out = post_blobs(&db, "bob", &[(&hex, None, b"")]).await;
+		assert!(out.landed.is_empty(), "nothing landed for the asking");
+		assert_eq!(out.refused.len(), 1);
+		assert_eq!(out.refused[0].hash, hex);
+		assert!(!db.rlock().is_owner(id, "bob"), "and no ownership either");
+
+		// Bob, the sliced door, the plan's own attack: `?size=1`, no body
+		let (status, out) = post_slice(&db, "bob", &hex, 1, 0, b"", None).await.unwrap();
+		assert_eq!((status, out.landed), (StatusCode::OK, false));
+		assert!(!db.rlock().is_owner(id, "bob"));
+		// …and with a body that isn't the file, the store's own refusal
+		let (_, out) = post_slice(&db, "bob", &hex, 1, 0, b"x", None)
+			.await
+			.unwrap();
+		assert!(!out.landed);
+		assert!(out.refused.is_some(), "bytes that lie are said so");
+		assert!(!db.rlock().is_owner(id, "bob"));
+
+		// The shared tail says it in one sentence, whichever door asks
+		let why = record_landed(
+			&db,
+			"bob",
+			&crate::db::Arrival::ingested(""),
+			b3,
+			String::new(),
+			&None,
+			None,
+			false,
+		)
+		.await
+		.unwrap();
+		assert_eq!(why, Some(SEND_THE_BYTES));
+
+		// Anna's bytes never moved, and her record is still hers alone
+		assert_eq!(fs::read(store::path(&b3)).unwrap(), data);
+		assert!(temps_of(&hex).is_empty());
+		{
+			let db = db.rlock();
+			assert!(db.is_owner(id, "anna"));
+			assert_eq!(db.owned("bob").len(), 0);
+		}
+
+		// Now Bob sends the file itself: one owner more, one record still
+		let out = post_blobs(&db, "bob", &[(&hex, None, data)]).await;
+		assert_eq!(out.landed, vec![hex.clone()]);
+		let db = db.rlock();
+		assert!(db.is_owner(id, "bob"), "the bytes bought the record");
+		assert_eq!(
+			db.get_by_hash(&b3).unwrap().rlock().id,
+			id,
+			"the same record — dedup never made a second"
+		);
+		assert_eq!(fs::read(store::path(&b3)).unwrap(), data);
+	}
+
+	/// The have-protocol's whole trick, and D1 doesn't touch it: the same
+	/// person on a second machine is already on the record, so her parts
+	/// ride by unread — no spool, no re-read of a 4 GB video, nothing on
+	/// the wire but the names.
+	#[tokio::test]
+	async fn the_second_machine_still_rides_by_unread() {
+		let db = new_db();
+		let data = b"the same photo, on the laptop and on the phone".as_slice();
+		let hex = hex_of(data);
+		let b3: BlobHash = hex.parse().unwrap();
+		post_blobs(&db, "anna", &[(&hex, Some("photo.jpg"), data)]).await;
+		let id = db.rlock().get_by_hash(&b3).unwrap().rlock().id;
+
+		// `have` tells her machine not to bother…
+		let Json(out) = have(
+			Extension(db.clone()),
+			Extension(user("anna")),
+			Json(HaveIn {
+				hashes: vec![hex.clone()],
+			}),
+		)
+		.await
+		.unwrap();
+		assert!(out.missing.is_empty(), "she already has it here");
+
+		// …and a part that comes anyway is never read: the body could be
+		// anything, because the record it names is already hers
+		let out = post_blobs(&db, "anna", &[(&hex, None, b"not the bytes at all")]).await;
+		assert_eq!(out.landed, vec![hex.clone()]);
+		assert!(out.refused.is_empty());
+		assert!(temps_of(&hex).is_empty(), "nothing was spooled");
+		let db = db.rlock();
+		assert_eq!(
+			fs::read(store::path(&b3)).unwrap(),
+			data,
+			"her bytes, untouched"
+		);
+		assert_eq!(db.get_by_hash(&b3).unwrap().rlock().id, id);
 	}
 
 	/// The journal: `hosts/<host>/<root>/…`, implicit dirs on the way, the
@@ -1925,7 +2194,7 @@ mod tests {
 		.await;
 		assert_eq!((out.created, out.updated), (3, 0));
 
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		let tree = db.tree();
 		let home =
 			["hosts", "laptop", "home", "alice"]
@@ -1972,13 +2241,9 @@ mod tests {
 		// The batch door's own shape: the part is named for the hash, and
 		// carries no filename at all
 		post_blobs(&db, "bob", &[(hash.as_str(), None, bytes)]).await;
-		let id = db
-			.read()
-			.unwrap()
-			.id_by_hash(&hash.parse().unwrap())
-			.unwrap();
+		let id = db.rlock().id_by_hash(&hash.parse().unwrap()).unwrap();
 		assert_eq!(
-			db.read().unwrap().get(id).unwrap().read().unwrap().name,
+			db.rlock().get(id).unwrap().rlock().name,
 			"",
 			"nothing named it yet"
 		);
@@ -1997,15 +2262,14 @@ mod tests {
 		)
 		.await;
 		assert_eq!(
-			db.read().unwrap().get(id).unwrap().read().unwrap().name,
+			db.rlock().get(id).unwrap().rlock().name,
 			"lake.jpg",
 			"the leaf, not the path"
 		);
 
 		// A second leg for the same bytes doesn't rename it, and neither
 		// does a later filing over a name a person chose
-		db.write()
-			.unwrap()
+		db.wlock()
 			.patch(id, Some("dusk.jpg".into()), None, None)
 			.unwrap();
 		post_tree(
@@ -2022,7 +2286,7 @@ mod tests {
 		)
 		.await;
 		assert_eq!(
-			db.read().unwrap().get(id).unwrap().read().unwrap().name,
+			db.rlock().get(id).unwrap().rlock().name,
 			"dusk.jpg",
 			"only an empty name fills — a rename outranks any later leg"
 		);
@@ -2036,11 +2300,7 @@ mod tests {
 		let bytes = b"bob's own";
 		let hash = hex_of(bytes);
 		post_blobs(&db, "bob", &[(hash.as_str(), None, bytes)]).await;
-		let id = db
-			.read()
-			.unwrap()
-			.id_by_hash(&hash.parse().unwrap())
-			.unwrap();
+		let id = db.rlock().id_by_hash(&hash.parse().unwrap()).unwrap();
 
 		post_tree(
 			&db,
@@ -2056,7 +2316,7 @@ mod tests {
 		)
 		.await;
 		assert_eq!(
-			db.read().unwrap().get(id).unwrap().read().unwrap().name,
+			db.rlock().get(id).unwrap().rlock().name,
 			"",
 			"eve's path names eve's records, nobody else's"
 		);
@@ -2080,7 +2340,7 @@ mod tests {
 		let out = post_tree(&db, "bob", body(1)).await;
 		assert_eq!((out.created, out.updated), (2, 0));
 		let id = {
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let tree = db.tree();
 			let data = tree.lookup(Tree::root(), "hosts").unwrap();
 			let data = tree.lookup(data, "pc").unwrap();
@@ -2092,7 +2352,7 @@ mod tests {
 		let out = post_tree(&db, "bob", body(2)).await;
 		assert_eq!((out.created, out.updated), (0, 2), "an upsert, not a copy");
 
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		let tree = db.tree();
 		let entry = tree.stat(id).expect("the inode survived the re-ingest");
 		assert_eq!((entry.size, entry.mtime), (2, 2), "updated in place");
@@ -2119,18 +2379,13 @@ mod tests {
 		assert_eq!(laptop.landed, vec![hex.clone()]);
 		assert_eq!(phone.landed, vec![hex.clone()]);
 
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		let b3: BlobHash = hex.parse().unwrap();
-		let record = db
-			.get_by_hash(&b3)
-			.expect("a record was born")
-			.read()
-			.unwrap()
-			.id;
+		let record = db.get_by_hash(&b3).expect("a record was born").rlock().id;
 		let ids = |owner: &str| {
 			db.owned(owner)
 				.iter()
-				.map(|m| m.read().unwrap().id)
+				.map(|m| m.rlock().id)
 				.collect::<Vec<_>>()
 		};
 		assert_eq!(ids("laptop"), vec![record], "one record for the laptop");
@@ -2168,12 +2423,11 @@ mod tests {
 		for (_, data) in &files {
 			let b3 = BlobHash::from(blake3::hash(data));
 			let media = db
-				.read()
-				.unwrap()
+				.rlock()
 				.get_by_hash(&b3)
 				.expect("a record was born, whatever the kind");
 			assert!(
-				media.read().unwrap().arrival.is_some(),
+				media.rlock().arrival.is_some(),
 				"the provenance fact landed too"
 			);
 		}
@@ -2208,7 +2462,7 @@ mod tests {
 			assert!(posted.is_ok(), "{name} was refused for its kind");
 		}
 		assert_eq!(
-			db.read().unwrap().get_all("uploader").len(),
+			db.rlock().get_all("uploader").len(),
 			3,
 			"all three landed as gallery records"
 		);
@@ -2242,11 +2496,10 @@ mod tests {
 			"the upload lands"
 		);
 		let gallery_before: Vec<MediaId> = db
-			.read()
-			.unwrap()
+			.rlock()
 			.get_all("keeper")
 			.iter()
-			.map(|m| m.read().unwrap().id)
+			.map(|m| m.rlock().id)
 			.collect();
 		assert_eq!(gallery_before.len(), 1, "one gallery record to start");
 
@@ -2283,18 +2536,17 @@ mod tests {
 
 		// The gate: the gallery view is identical, and nothing was minted
 		let gallery_after: Vec<MediaId> = db
-			.read()
-			.unwrap()
+			.rlock()
 			.get_all("keeper")
 			.iter()
-			.map(|m| m.read().unwrap().id)
+			.map(|m| m.rlock().id)
 			.collect();
 		assert_eq!(
 			gallery_after, gallery_before,
 			"the gallery view is byte-identical after the ingest"
 		);
 		assert_eq!(
-			db.read().unwrap().tasks_len(),
+			db.rlock().tasks_len(),
 			0,
 			"zero conversions minted by the ingest"
 		);
@@ -2305,16 +2557,17 @@ mod tests {
 		// the other nineteen home files or the gallery photo
 		let (asked_hex, _) = home.last().unwrap();
 		let asked_id = db
-			.read()
-			.unwrap()
+			.rlock()
 			.get_by_hash(&asked_hex.parse().unwrap())
 			.unwrap()
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
-		db.write().unwrap().prewarm(&[asked_id]);
+		// The demand signal itself, through the door the socket's own
+		// pages send it from ([`crate::socket::prewarm_page`]) — never a
+		// second spelling of the same ask.
+		crate::socket::prewarm_page(&db, &[asked_id]);
 		assert_eq!(
-			db.read().unwrap().tasks_len(),
+			db.rlock().tasks_len(),
 			2,
 			"exactly this record's own policy versions, nothing else"
 		);

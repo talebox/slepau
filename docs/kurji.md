@@ -3,7 +3,10 @@
 > **Status: design settled 2026-09-08. Every seam built 2026-09-08 —
 > seam 1 (the corpus widens), seam 2 (views stand up), seam 3 (the fence),
 > seam 4 (the mount renders views), seam 5 (the rename), seam 6 (profiles)
-> and seam 7 (watch discipline).** This document
+> and seam 7 (watch discipline). Hardened 2026-09-09 —
+> `docs/kurji_hardening.md` carries the four audits (dedup, robustness,
+> performance, seams) and the waves that answered them; the paragraphs
+> below are corrected to what those waves landed.** This document
 > records the brainstorm that asked `docs/lanli.md`'s shelf design one
 > question it had no good answer to: *who decides the shape a person's
 > library renders in?* Every answer that let the librarian shape
@@ -89,6 +92,65 @@ by arrival path. **"Curated" now means: in somebody's view.** Nothing
 else. kurji keeps custody facts; worth lives in what people made
 visible.
 
+## The household stance — a hash is an address, not a key
+
+**Built 2026-09-09** (the hardening plan's D1). kurji is a household
+box and its rooms are meant to be walked, but auth keeps real people
+apart, and the doors that hand out *bytes* have to keep the same line
+the doors that hand out records do. The stance, in one sentence: **a
+blake3 is where content lives, never permission to have it.**
+
+Four things follow, and all four are what shipped:
+
+- **Joining somebody else's content costs the bytes.** The ingest
+  tail adds an owner to an existing record only when the door hashed
+  what was sent *this request* and it answered to the name. A bare
+  hash from someone not already on the record is refused with one
+  sentence — "Send the file itself — its name alone doesn't open it
+  here." — and the honest send that follows is one upload
+  (`slepau/kurji/src/ingest.rs`,
+  `a_hash_alone_is_not_a_key_to_someone_elses_bytes`).
+- **Dedup is untouched by that.** A verified copy of content the
+  store already holds is never written twice: the land keeps its temp
+  and the record joins the blob that is already there. The price of
+  joining is the *transfer*, never a second copy on disk
+  (`reposting_is_idempotent_and_dedup_adds_owners`).
+- **The second-machine trick survives whole.** Both skip-unread fast
+  paths — the batch door's per-part skip and the sliced door's
+  already-home short circuit — are scoped to people already on the
+  record, and `POST /ingest/have` answers *missing* for anything the
+  asker doesn't own. Same person, new box: the answer is still "had",
+  and nothing crosses the wire. Somebody else's file simply streams,
+  which is what it always should have cost.
+- **The attic scopes the hash, not the row.** `list`/`stat`/`lookup`
+  still list every entry to anyone logged in — a path is not a secret,
+  and a listing that hid rows would make the tree unwalkable — but a
+  row's `blake3` rides only where it is already known: the entry this
+  person journaled, or bytes they hold a record for. That is the
+  scoping `spots` always had, applied to the rest of the walk
+  (`slepau/kurji/src/attic.rs`,
+  `listings_name_the_record_behind_the_bytes`).
+
+**The librarian is exempt, deliberately.** lanli's sweep authenticates
+as the service and needs every hash it can see, because the hash is how
+it tells a file's spots from its record; take the exemption away and
+the sweep silently stops joining. It costs nothing, because the blob
+door itself stays owners-only and a service owns nothing — lanli can
+read what the bytes are *called* and never read the bytes. If a future
+reader finds that arm and reaches for the tidy-up, this paragraph is
+why not.
+
+**One residual, named rather than left unwritten.** The sliced door's
+resume state is keyed by hash alone (`ingest_<hex>.part`), so
+"measured this request" means *the door* measured the whole part — not
+that one asker supplied every byte of it. Somebody who already knows
+the exact remaining bytes of an in-flight upload can finish it and
+become an owner. They substantially possess the content by then, which
+is why this was judged an edge and not a hole; closing it properly
+needs a per-user part name, and the boot reaper's carve-out for
+resumable uploads matches that exact filename shape, so the two land
+together or not at all.
+
 ## The tier's two jobs — performance without castes
 
 The tier earned its keep twice, and only one job retires:
@@ -99,16 +161,44 @@ The tier earned its keep twice, and only one job retires:
   old curated wing exactly. The tier was a cached answer to a
   provenance query — keep the fact, drop the cache.
 - **The scheduling job — survives, keyed by demand instead.** The
-  expensive things were never records (~300k rows ≈ 40 MB in memory,
-  the savefile pattern's proven scale; redb behind the same API past
-  ~1M; view queries over in-memory maps answer in milliseconds at
-  household size). The costs are conversion CPU and cache bytes, and
-  those follow **visibility**: thumbs and conversions on first
-  request, cached by content hash, pre-warmed only for what a view
-  actually renders or a mount faults in; the probe reaches everything
-  eventually — budgeted, attention-first, lanli's look discipline
-  applied to bytes; the cache dir evicts by LRU. The dead laptop's
-  150k photos cost nothing until somebody opens a window onto them.
+  expensive things were never records (the savefile pattern's proven
+  scale; redb behind the same API past ~1M; view queries over in-memory
+  maps answer in milliseconds at household size). **What a record
+  actually costs, measured 2026-09-09** (the hardening plan's P10): a
+  `Media` and its probe are ~550–900 B, and every version a record
+  carries embeds a whole `FileMeta` in its `VersionInfo` (~350–450 B
+  each) — so a gallery record with its thumb ladder is **1.5–2.5 KB**,
+  and 300k of them are **200–400 MB**, not the 40 MB this paragraph
+  claimed for a year. Add the sealer, which pins a whole-DB JSON export
+  in memory between checkpoints (`common/src/spine/seal.rs`, refreshed
+  per 10k ops or per day) — a second copy of the corpus, in the
+  fattest encoding it has.
+
+  **Both fixes are parked, and that is a decision** (2026-09-09, wave 6
+  of `docs/kurji_hardening.md`): slimming `VersionInfo.meta` to the
+  fields serving actually reads, boxing `Probe`, and streaming the
+  sealer's base instead of holding it. The first two are kurji's own
+  and would land in an afternoon. The third isn't kurji's at all —
+  `common/src/spine/seal.rs` is the one sealer *every* service with a
+  spine runs (auth, chunk, kurji and zarci all spawn
+  `spine_backup_service`), and its cached base is what makes a seal
+  between checkpoints cheap. Changing that is a cross-slepau change
+  with a cross-slepau gate, and it is not the tail of a kurji effort;
+  it gets its own, or it rides along the next time someone is in
+  `seal.rs` anyway. What un-parks it is a real box short of memory, not
+  a model. The number moves; the shape of the argument doesn't —
+  records are still the cheap half.
+
+  The costs are conversion CPU and cache bytes, and those follow
+  **visibility**: thumbs and conversions on first request, cached under
+  a name derived from the *record and the version asked for* rather
+  than from the bytes (`VersionReference::filename_out` — the originals
+  behind them are content-addressed, the derivatives aren't; see the
+  parked D6 below), pre-warmed only for what a view actually renders or
+  a mount faults in; the probe reaches everything eventually — budgeted,
+  attention-first, lanli's look discipline applied to bytes; the cache
+  dir evicts by LRU. The dead laptop's 150k photos cost nothing until
+  somebody opens a window onto them.
 
 ## Views — membership, layout, fence
 
@@ -195,19 +285,53 @@ Two invariants fall out of the table, and both are tested
 kind's negative told is legal, for every member, always, because a
 view the user can't take something out of is a view that lies — and
 **a refusal names the door that works**, never "unsupported filter."
-`POST /kurji/views/{id}/fence {in: [id], out: [id]}` is the door: a
-drag-out appends to `fence.out` unconditionally (`DB::fence_view`); a
-drop-in runs the table above per filter in the view's membership,
-writes the told it needs through lanli's `POST /correct` **as the
-person** (their own token, never kurji's service identity), and only
-then joins `fence.in_` — visible at once, before lanli's next pass
-ever folds the told in. A label rides across as a *label*
+`POST /kurji/views/{id}/fence {in, out, unin, unout}` is the door, and
+it has four verbs: drop in, drag out, and the undo of each. A drop-in
+runs the table above per filter in the view's membership, writes the
+told it needs through lanli's `POST /correct` **as the person** (their
+own token, never kurji's service identity), and only then joins
+`fence.in_` — visible at once, before lanli's next pass ever folds the
+told in. A label rides across as a *label*
 (`POST /correct {b3s, text, label}`), not only as the sentence: the
 reader that pulls a topic out of words needs a model, and "always
 invertible" has to hold on a box that has none — otherwise the drop
-lands in the fence and no other room in the house ever agrees. A folder-referenced view (`research/`'s shape)
-refuses a drop outright: entering it is a real `mv`, not this door's
-verb.
+lands in the fence and no other room in the house ever agrees. A
+folder-referenced view (`research/`'s shape) refuses a drop outright:
+entering it is a real `mv`, not this door's verb.
+
+**Rebuilt 2026-09-09 — the door says nothing it can't stand behind**
+(the hardening plan's S2). Saying a told and writing the fence used to
+be two steps with an open gap between them: the plan was made under a
+read lock, the tolds went over the wire with no lock held, and the
+commit took the write lock afterwards — so a view renamed, re-questioned
+or deleted mid-flight got words written into lanli in the person's own
+voice that nothing ever unsaid. Four changes close it, and none of them
+is visible when nothing goes wrong:
+
+- **A view carries an edit generation** (`View.edits`, bumped by the one
+  door every view write goes through). `DB::fence_plan` hands it back;
+  `DB::fence_commit` refuses a stale one. Told-then-commit became
+  told-then-verify-commit.
+- **A stale commit is a `409`**, with one sentence — "The view moved
+  while we were asking — try again." — and it is a *conflict*, not a
+  missing view, because the thing to do about it is the thing the
+  person was already doing.
+- **Tolds already said are taken back.** A refused commit unsays each
+  told lanli named, through the same `/correct` door that said it;
+  where no inverse exists the failure is logged loud with the view id
+  and the told's text, because a word in somebody's voice that nobody
+  can retract is the one thing worth shouting about.
+- **Every verb refuses per id, and neither side grows forever.** A
+  drag-out for something that isn't yours or isn't there, an
+  `unin`/`unout` for an id on neither list, an id past the
+  4096-per-side ceiling: all of them come back in `refused` with a
+  sentence, never as a silent no-op. Drop-ins are capped at *plan*
+  time, before anything is said — an id that could never land must not
+  cost a person a sentence in their own voice.
+
+Gates: `a_stale_fence_plan_refuses_instead_of_applying`,
+`a_refused_commit_unsays_its_tolds`,
+`fence_ids_that_arent_yours_dont_land`.
 
 ### Two renderers, one spec
 
@@ -216,12 +340,61 @@ verb.
 | `research/` — folders by reference + strays | referenced folders render as pass-through subtrees (writes land in the real place — `.by-id/`'s trick); strays as files at the root | folder cards that open; file rows beneath |
 | `wedding/` — flat, `name: datetime`, `group: by-month` | `2024_08/2024_08_01_12_01_01.jpg` — extension kept, collisions take `_2` | a photo grid with month section headers |
 | drop in / drag out | `mv` in, `mv` out | drag in, drag out |
-| the honesty line | the view dir's status file | one quiet line on the view's page |
+| the honesty line | the view dir's status file: how many are in, and why the view might be short | one quiet line on the view's page |
 
-Filenames derive from **immutable facts** (datetime + hash tiebreak,
+Filenames derive from **immutable facts** (the datetime a person means,
 extension always kept), which settles the old parked question about
 rendered names: churn only bites when names derive from *mutable*
 judgments (captions); fact-derived names are rsync-stable forever.
+**Two files that land the same second take a plain `_2`, `_3`, …** —
+not a hash tiebreak, which an earlier draft of this paragraph promised
+and no renderer ever built. A number says "these two share a timestamp"
+plainly; a proquint would only look like an id
+(`dacru/src/kurji.rs`,
+`datetime_names_are_fact_derived_and_collide_with_a_plain_number`).
+
+**Layout parity, spelled out 2026-09-09** (the hardening plan's S3/S1).
+"One spec, two renderers" was true of *membership* from the start — one
+`DB::resolve_view` sits behind both surfaces, so who is in a view can
+never disagree — and loose about *grouping*, in both directions and
+without saying so. It is written down now, and both halves were brought
+up to the same words:
+
+| layout | dacru (the mount) | the web UI |
+|---|---|---|
+| `flat` | no subdirectories | one long list |
+| `by-date` | `YYYY_MM/` subdirectories | month headers, newest first |
+| `by-kind` | the record's own kind word, the eight | the same eight, in the same order |
+| `by-person` | one `ungrouped/` bucket | a section per person named, the rest in `ungrouped` |
+| `group-by-<label>` | one `ungrouped/` bucket | has-it / hasn't, `ungrouped` when nobody answered |
+| `tree` | flat (no renderer yet) | the grid's own Tree (`tree.js`) |
+
+Three rules hold it together. **The eight kinds are one vocabulary** —
+`smuni::rules::kind_of_parts` decides them, `KindFacet::word_of` puts
+the word on a facts row, and both surfaces bucket by that word instead
+of re-deriving five families off a mime prefix (the mount's
+`Record::kind_word`, the web's `KIND_FACETS` order in `Room.svelte` and
+now in `views.js`'s `sections_of` too). It is the one grouping that
+needs no librarian, so it is the one that *cannot* degrade. **A degrade
+is visible**: where a surface can't draw a grouping, its members land in
+one bucket the other surface spells the same way (`ungrouped`), and the
+web owes one line saying why — a layout that quietly does nothing is a
+layout that lies. That line is written (`views.js`'s `layout_notice`,
+one sentence per shape) and the room has yet to render it; wiring it
+into the head lines is the follow-up, and the sentence is the part that
+had to be decided. **A layout the renderer has never
+heard of draws flat and never fails**: the client
+mirrors the server's own wire tolerance, an unreadable word parses as
+`Shape::Unknown`, and the views list is parsed per item, so one hostile
+or newer view can never take the whole `kurji/` tier down with it
+(`client/src/counter.rs`, `one_unreadable_view_doesnt_take_the_list_down`;
+`dacru/src/kurji.rs`, `an_unknown_layout_renders_flat_never_eio`,
+`kind_buckets_speak_the_eight_words`,
+`an_unshaped_group_lands_in_ungrouped`). `tree` is offered in the
+builder because the web's grid really draws it (item 5, `tree.js`); the
+mount takes it as a shape it doesn't know yet and lists the members
+flat, which is why the option in the picker says where the shape shows
+up rather than promising it everywhere.
 
 ### Honesty — a view that can't lie about its edges
 
@@ -256,6 +429,25 @@ pull surface never maintained (`DB::view_edge`,
 - **Free text has no band beyond itself** — lanli's `Text` filter is
   already the loosest match kurji has; there's no weaker field left to
   widen into.
+
+**Which surface says what, corrected 2026-09-09** (the hardening plan's
+S8). The near-miss half of the line is the `/edge` door's, and `/edge`
+is REST — the mount reads views over the socket and **never dials it**,
+so the sentence above ("the view's page, its status file") is only true
+of the page. What a view's `.status` file carries in the mount is the
+other half, and all of it honest: how many are in, and — when the
+answer came back short or unranked — why. That "why" is new: the edge
+door used to be the one honest-absent surface with no reason attached,
+answering `{in: null, close: null, near: []}` whether nothing matched
+or the librarian was down. `Edge` carries a `reason` now, populated on
+a lanli failure exactly like a paged answer's, so a caller can tell
+"nothing is close" from "I couldn't ask"
+(`views::tests::an_edge_that_cant_ask_says_why`), and the mount renders
+the paged answer's own reason into `.status` — including the case where
+every member is there but the *order* isn't the one the view asked for,
+which used to be dropped on the floor. Teaching the mount to dial
+`/edge` is a follow-up; until then the near-miss count lives on the web
+page alone, and no file claims otherwise.
 
 ### Where views are born, and live
 
@@ -800,12 +992,41 @@ both in `slepau/lanli/src/pass.rs`:
    definition — proven this far as one `DB::resolve_membership` behind
    both a socket and a REST handler
    (`slepau/kurji/src/socket.rs::the_socket_and_the_rest_door_agree_on_one_views_definition`);
-   the mount surface itself is seam 4.
+   the mount surface itself is seam 4. **The meaning half crosses too,
+   as of 2026-09-09** (the hardening plan's S4). That first test
+   crosses the *folder* view and fakes the meaning view absent inside
+   it, as its own comment says, because lanli's `/resolve` was a
+   sibling seam when it was written. It is joined now by
+   `socket::tests::the_socket_and_the_rest_door_agree_on_a_meaning_view_too`,
+   which takes one label view through `views_get` and
+   `views/{id}/paged` and requires the same membership from both,
+   narrowed in both directions a librarian's answer has to be narrowed
+   — a record it names that the asker doesn't own, and one under the
+   view's floor. Everything under the fake is real: the floor, the
+   owner's corpus, the fence, the page. What it fakes is the transport
+   to lanli and nothing else, so `closest`'s rank still wants a real
+   librarian.
+
+   The two quiet-librarian tests stay, because a librarian that can't
+   answer is a different failure than one that can:
+   `views::tests::views_get_members_are_honestly_absent_when_meaning_cant_resolve`
+   for the REST door and
+   `socket::tests::a_view_needing_a_down_lanli_answers_honestly_incomplete`
+   for the socket.
+
+   Note for anyone widening this further: the fixture the hardening
+   plan believed existed did not. The `MeaningAnswers` helpers live in
+   `db/views.rs`'s own tests and reach `DB::resolve_view` directly,
+   which neither door goes through — both call the librarian
+   themselves. The thread-local stand-in at the transport
+   (`views::fake_lanli`) was built for this gate.
 3. **The fence — built 2026-09-08.** Drop-in/drag-out as tolds,
    refusals with a sentence, the honesty line. `DB::resolve_view`
    folds the fence on top of `DB::resolve_membership` so a mount and a
-   web listing can never disagree; `DB::fence_view` is the two verbs,
-   `DB::view_edge` the honesty line (`slepau/kurji/src/db/views.rs`).
+   web listing can never disagree; `DB::fence_plan`/`DB::fence_commit`
+   are the verbs (`DB::fence_view` is the both-in-one wrapper the
+   in-crate callers still use), `DB::view_edge` the honesty line
+   (`slepau/kurji/src/db/views.rs`).
    **Fixed 2026-09-08 (the blind hunt's first red):** every meaning
    filter is asked of lanli *before* a DB lock is taken and over an
    async client (`views::lanli_resolve`, `views::answered`), and a
@@ -819,6 +1040,16 @@ both in `slepau/lanli/src/pass.rs`:
    (`db::views::tests::a_drag_out_always_works_and_survives_a_resweep`);
    an undated drop into a date-range view refuses politely
    (`db::views::tests::an_undated_drop_into_a_date_range_view_refuses_politely`).
+   **Rebuilt 2026-09-09 (the hardening plan's S2):** the told-then-commit
+   gap closed — the plan carries the view's edit generation, a commit
+   whose view moved answers `409` with "The view moved while we were
+   asking — try again.", the tolds already said are taken back, all
+   four verbs refuse per id in `refused`, and neither side of the fence
+   grows past 4096 (the drop-in ceiling enforced at plan time, so a
+   doomed id never costs a sentence). See "The fence" above; gates
+   `a_stale_fence_plan_refuses_instead_of_applying`,
+   `a_refused_commit_unsays_its_tolds`,
+   `fence_ids_that_arent_yours_dont_land`.
 4. **The mount contract — built 2026-09-08.** `tree/` door retires
    into the root; views render under `kurji/`; the single-view
    collapse with both forms resolving. Gate: a fresh mount lists
@@ -835,7 +1066,11 @@ both in `slepau/lanli/src/pass.rs`:
    the only thing that can prove the FUSE syscall wiring itself.
    `by-person`/`group-by-<label>` degrade to one `ungrouped/` bucket
    until dacru has a meaning door of its own — a follow-up, not a
-   silent misgroup.
+   silent misgroup. **2026-09-09:** `by-kind`'s buckets speak the
+   record's own eight kind words instead of five mime families, a
+   layout this build can't draw lists flat instead of failing the
+   tier, and `.status` renders the paged answer's reason — see "Two
+   renderers, one spec" and "Honesty" above.
 5. **The rename — built 2026-09-08, phase 8's first item.** `media` →
    `kurji`: the crate (`slepau/kurji`), the web app
    (`web/apps/kurji`, its parcel target and island-registry entry), the
@@ -854,6 +1089,21 @@ both in `slepau/lanli/src/pass.rs`:
      node, the web dist, dacru, the app — updates to the same binary
      together, so there is no older client to stay compatible with, and a
      second spelling would only be a second thing to keep true.
+
+     **The one casualty, named 2026-09-09 (the hardening plan's S7):**
+     a `/media/<id>` URL that a person typed *into a note* is content,
+     not a route this repo controls, and those 404 now. The `(media/<id>)`
+     embed is fine — it is rewritten at render time
+     (`slepau/chunk/src/format.rs`, `embedded_media_uses_canonical_keys`),
+     so every picture and video in every note still resolves. What
+     doesn't is the plain link the editor used to type when a single
+     file was dropped onto a text selection; it writes `/kurji/<id>`
+     today, and the old spelling survives only in note bodies written
+     before the rename. Until now that was acknowledged in one comment
+     in `web/apps/chunk/pages/Edit.svelte` and nowhere a person would
+     look. Nobody has asked for a rewrite pass over stored bodies, and
+     a redirect would be the second spelling this bullet refuses — so
+     it stays a casualty, written down.
    - **The data at rest did not rename.** `KURJI_DB_PATH` still reads
      `node/media.db.json`; the folders are still `node/media` and
      `node/media_cache`; `MEDIA_FOLDER`/`CACHE_FOLDER` keep their base
@@ -895,6 +1145,97 @@ both in `slepau/lanli/src/pass.rs`:
 
 ## Open questions — parked, not lost
 
+- **The `/_media/` handshake — a known edge, written down 2026-09-09**
+  (the hardening plan's S9). kurji can hand a resolved file to nginx's
+  `sendfile()` instead of streaming it (`MEDIA_XACCEL`, off by default
+  — `docs/kurji_planner.md`'s serving endgame). Both sides have to name
+  the same internal location, and only one of them can check: the
+  renderer hardcodes `/_media/` (`scripts/nginx.nu`) and the service
+  takes whatever the env says. Set the knob to anything else and every
+  download 404s with nothing in any log to explain it — the last silent
+  door left in this service. Every shipped config leaves it unset,
+  every rendered flavor declares `/_media/` `internal`, and
+  `slepau/talebox/tests/it/config_audit.rs`'s
+  `the_shipped_configs_only_offload_under_media` keeps it that way, so
+  the edge is only reachable by hand-editing a config. Closing it
+  properly means the renderer taking the prefix from the same place the
+  service does; nobody has needed that yet.
+- **Per-IP rate limiting — declined 2026-09-09** (the hardening plan's
+  R8). auth and chunk answer one request per 2 s per IP with a burst of
+  5 (`common::utils::rate_limit`, plus a relaxed 5/s tier on some of
+  auth's routes). kurji has `concurrency_limit(100)` and a per-route
+  timeout and nothing else, and that stays. Four reasons, and the last
+  one is a standing condition rather than an excuse:
+
+  **kurji's write doors are the mount's doors.** `dacru` and the client
+  core drive `/kurji/ingest/{have,blobs,blob,tree}` and
+  `/kurji/tree/{mkdir,mv,rm,link}` (`client/src/batch.rs`,
+  `client/src/canon.rs`). A home ingest is ten thousand files and a bulk
+  rename is a thousand moves — legitimate bursts of exactly the shape a
+  per-IP limit punishes. auth's and chunk's doors have no client like
+  that, which is why the same knob is right there and wrong here; the
+  test lanes already set `RATE_LIMIT_FACTOR=1000` to stop chunk's
+  limiter from turning a mount burst into a crawl (AGENTS.md, under
+  "Gotchas"), and that is the future this door would be buying.
+
+  **The threat the finding names is the task queue, and a limit on the
+  view doors wouldn't touch it.** The queue is fed by media GETs
+  (`slepau/kurji/src/ends.rs` resolves, then queues what isn't built)
+  and by the socket's page prewarm (`socket::prewarm_page`, which reads
+  under the read guard and takes the write lock only when there is
+  something to queue) — never by a view write. Rate-limiting only the doors
+  it is safe to rate-limit would be a gesture at the finding, not a fix
+  for it.
+
+  **What bounds it today.** Conversion execution is slot-bounded and
+  pixel-priced (`slepau/kurji/src/db/task/mod.rs`: a raster costs slots
+  by its source pixels, at least one, never more than the box has);
+  per-media versions are capped (`VERSIONS_CAP = 64`,
+  `slepau/kurji/src/db/plan.rs`); wave 3 made the duplicate test a set
+  lookup instead of a walk of the whole backlog and prices a task once
+  at enqueue instead of re-weighing every candidate on every fill loop;
+  `concurrency_limit(100)` caps requests in flight; every door carries a
+  timeout; and every write door refuses a logged-out caller (`logged_in`
+  on the mount's doors, `login_required` on the view doors). The cost of
+  a flood is memory and queue time, not durability and not somebody
+  else's data.
+
+  **What would change the decision**: a queue that grows without bound
+  in a real box's vreji rows; or a write door that stops requiring a
+  login — `media.guest_posts` is precisely that door, off unless a
+  keeper has made this box a guestbook, so a box that turns it on has
+  already met this condition and should get the limiter; or a
+  deployment where kurji faces the internet without the mount inside
+  the same trust boundary. Any one of those, and the relaxed tier goes
+  on first — the read doors before the mount's.
+
+  The two comments that claimed a per-IP limit already existed were
+  wrong and were deleted in wave 2 (`slepau/kurji/src/views.rs`), so
+  the code no longer lies about this in either direction.
+- **Content-keyed cache artifacts — parked 2026-09-09** (the hardening
+  plan's D6). A derived artifact is named
+  `hash_stable("{record id}:{version}")`
+  (`VersionReference::filename_out`, `slepau/kurji/src/db/version.rs`),
+  so the same bytes ingested under two records convert twice, and a
+  delete-and-re-upload re-pays every rung of the ladder it had already
+  climbed. Naming them `(blake3, version)` instead would survive that
+  churn the way the originals already do — blobs are content-addressed
+  (`slepau/kurji/src/db/blobs.rs`) — and would close a second, much
+  smaller thing: the name is a u64 quint, so a collision would silently
+  hand two records one cache file, with nothing anywhere to detect it
+  (birthday odds ≈ N²/2⁶⁵ — negligible at household size, which is why
+  it is a footnote and not a finding). The reason not to do it: it
+  renames every cache file that exists, so the migration either walks
+  the whole cache dir or throws away every warm artifact on every box,
+  and **nothing has shown the churn is real**. The signal that un-parks
+  it is evidence, not argument: tenant twins — two people ingesting the
+  same file — or delete-and-re-upload churn showing up in a real box's
+  vreji rows.
+- **The sealer's pinned base — parked 2026-09-09** (the hardening plan's
+  P10). The numbers, the reason and what would un-park it live in "The
+  tier's two jobs" above, beside the record-memory figures they belong
+  to; the short version is that `common/src/spine/seal.rs` is shared by
+  every service with a spine, so it is its own effort with its own gate.
 - **The write-semantics table — answered 2026-09-08.** Folded into
   "The fence" section above, verbatim, ahead of seam 3's build.
 - **The terminal view grammar — post-1.0, 2026-09-08.**

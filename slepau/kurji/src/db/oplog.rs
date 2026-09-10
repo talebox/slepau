@@ -26,6 +26,7 @@ use std::{
 	sync::{Arc, RwLock},
 };
 
+use common::utils::LockRecover;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -175,15 +176,17 @@ impl DB {
 				if let Some(medias) = self.by_owner.get_mut(owner) {
 					medias.retain(|v| !v.ptr_eq(&weak));
 				}
-				if let Some(t) = media.read().unwrap().taken {
+				self.owner_ids_del(owner, *id);
+				if let Some(t) = media.rlock().taken {
 					self.taken_index_del(owner, *id, t.ts);
 				}
 			},
 			Op::MediaDel { id } => {
 				self.purge_tasks(*id);
 				if let Some(media) = self.media.remove(id) {
+					self.owner_ids_purge(*id);
 					let (b3, taken) = {
-						let m = media.read().unwrap();
+						let m = media.rlock();
 						(m.meta.b3(), m.taken)
 					};
 					if let Some(b3) = b3 {
@@ -200,7 +203,7 @@ impl DB {
 			},
 			Op::CounterSet { id, counted } => {
 				let Some(media) = self.get(*id) else { return };
-				media.write().unwrap().counted = *counted;
+				media.wlock().counted = *counted;
 			},
 			Op::MediaPatch {
 				id,
@@ -210,7 +213,7 @@ impl DB {
 			} => {
 				let Some(media) = self.get(*id) else { return };
 				let old_taken = {
-					let mut m = media.write().unwrap();
+					let mut m = media.wlock();
 					if let Some(v) = name {
 						m.name = v.clone();
 					}
@@ -259,7 +262,9 @@ impl DB {
 	}
 
 	/// [`Op::MediaAdd`]/[`Op::OwnerAdd`]'s shared half: one weak ref into
-	/// the owner index, once.
+	/// the owner index, once — and the id onto the cursor index beside it,
+	/// the way [`DB::add`] does, so a boot that folds ops-since a
+	/// checkpoint ends holding the same indexes a live box would.
 	fn apply_owner(&mut self, id: MediaId, owner: &str) {
 		let Some(media) = self.get(id) else { return };
 		let weak = Arc::downgrade(&media);
@@ -273,7 +278,8 @@ impl DB {
 			}
 		};
 		if added {
-			if let Some(t) = media.read().unwrap().taken {
+			self.owner_ids_add(owner, id);
+			if let Some(t) = media.rlock().taken {
 				self.taken_index_add(owner, id, t.ts);
 			}
 		}

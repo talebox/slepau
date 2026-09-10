@@ -6,7 +6,7 @@ use std::{
 };
 
 use common::{
-	utils::{DbError, LockedAtomic, get_secs},
+	utils::{DbError, LockRecover, LockedAtomic, get_secs},
 	vreji::log_node,
 };
 use kurji::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_HISTORY_WINDOW_SECS, MEDIA_LEGACY_OWNER};
@@ -23,9 +23,83 @@ use super::{
 	taken::{self, Taken},
 	task::Task,
 	tree,
-	version::{VersionPath, VersionReference, VersionString},
+	version::{ReadResolved, VersionPath, VersionReference, VersionString},
 	views,
 };
+
+/// What a door says when the write it already decided on didn't reach the
+/// disk (the hardening plan's R7).
+///
+/// The spine logs and counts the failure itself; this is the half the
+/// person gets. "Nothing was lost" is the literal truth: the transaction
+/// was all-or-nothing, so the thing they asked to change is exactly as it
+/// was, and asking again is the whole fix.
+pub const COMMIT_REFUSED: &str =
+	"Couldn't make that stick — nothing was lost, try again.";
+
+/// How often the cache budget's eviction pass may run, in seconds.
+///
+/// It walks every version row, so running it per finished conversion
+/// during an import was the whole of the hardening plan's P1. A box over
+/// budget stays over for at most this long — the per-record
+/// [`plan::VERSIONS_CAP`] is still enforced inline — and a box under
+/// budget never runs it at all.
+const EVICT_DEBOUNCE_SECS: u64 = 30;
+
+/// Instruments the hardening plan's acceptance tests read — **`cfg(test)`
+/// only**, so a release binary carries neither the cells nor the
+/// increments. They count things a unit test can't otherwise see: how
+/// often the eviction pass actually ran, whether it asked the planner,
+/// how many transactions and barriers a batch cost.
+///
+/// **Per thread, not per process.** The suite runs dozens of tests at
+/// once and most of them commit something; a shared counter would measure
+/// the whole suite instead of the span under test. Every one of these
+/// paths is synchronous, so "this thread" is exactly the operation the
+/// caller is asking about.
+#[cfg(test)]
+pub(crate) mod test_counters {
+	use std::cell::Cell;
+
+	thread_local! {
+		/// Every call to [`super::DB::persist_barrier`], spine or no spine.
+		pub(crate) static BARRIERS: Cell<usize> = const { Cell::new(0) };
+		/// Every call to [`super::DB::spine_commit`], spine or no spine.
+		pub(crate) static COMMITS: Cell<usize> = const { Cell::new(0) };
+		/// Every [`super::DB::persist_media`] with `durable: true`.
+		pub(crate) static DURABLE_ROWS: Cell<usize> = const { Cell::new(0) };
+		/// Budget eviction passes that got past the debounce and the
+		/// short-circuits — the scan itself.
+		pub(crate) static EVICTIONS: Cell<usize> = const { Cell::new(0) };
+		/// Planner runs ([`super::policy_keys`]) — the per-record
+		/// `plan::plan` round trips the old eviction paid across the whole
+		/// corpus, per finished conversion.
+		pub(crate) static PLANNER: Cell<usize> = const { Cell::new(0) };
+		/// Planner runs that happened *inside* an eviction pass. The plan's
+		/// P1 gate: this must stay zero.
+		pub(crate) static PLANNER_IN_EVICTION: Cell<usize> = const { Cell::new(0) };
+	}
+
+	pub(crate) fn get(c: &'static std::thread::LocalKey<Cell<usize>>) -> usize {
+		c.with(|c| c.get())
+	}
+	pub(crate) fn add(c: &'static std::thread::LocalKey<Cell<usize>>, n: usize) {
+		c.with(|c| c.set(c.get() + n));
+	}
+	pub(crate) fn bump(c: &'static std::thread::LocalKey<Cell<usize>>) { add(c, 1) }
+}
+
+/// The planner's answer for one request, before either public shape puts
+/// its own words on it — [`DB::resolve`]'s return, projected into
+/// [`VersionPath`] for the old callers and [`ReadResolved`] for the
+/// serving doors.
+enum Resolved {
+	/// This file, with the row's own metadata.
+	Serve(PathBuf, super::meta::FileMeta),
+	/// Not on disk. This is the fully-specified reference to build.
+	Build(VersionReference),
+	Failed(DbError),
+}
 
 /// One blob's row in the dedup index: the record a hash lookup answers
 /// with, and how many more records hold the same bytes. Dedup keeps
@@ -59,49 +133,159 @@ fn index_tenant(
 }
 
 impl DB {
-	pub fn new_id(&self) -> MediaId {
-		let mut id;
-		let mut i = 0;
-		loop {
-			id = Default::default();
+	/// A free [`MediaId`]. Refuses rather than panics: every caller holds
+	/// the db's guard, and a panic there poisons the lock for every door
+	/// (see the hardening plan's R1). The error is the sentence a door
+	/// hands the person.
+	pub fn new_id(&self) -> Result<MediaId, String> {
+		for _ in 0..12 {
+			let id = MediaId::default();
 			if !self.media.contains_key(&id) {
-				break;
+				return Ok(id);
 			}
-			if i > 10 {
-				panic!("ID clashing too much");
-			}
-			i += 1;
 		}
-		id
+		log::error!("new_id found no free id in 12 tries — the id space is crowded");
+		Err("Couldn't file that one — try again.".into())
 	}
 
 	/// Resolves a version to a servable path, via the planner: the original when it
 	/// already satisfies the request, an existing artifact when one fits, a queued
 	/// conversion otherwise. Files that went missing (cache wipes, ...) transparently
 	/// turn into a re-conversion request.
+	///
+	/// The old shape, kept for the callers that only ever wanted a path
+	/// (`attic`, `librarian`). Everything that serves a person goes through
+	/// [`DB::resolve_version_read`], which says the same things with the
+	/// stand-in and the eta already in hand.
 	pub fn version_path(&self, _ref: VersionReference) -> VersionPath {
+		match self.resolve(&_ref) {
+			Resolved::Serve(path, _) => VersionPath::Ready(path),
+			Resolved::Build(_ref) => VersionPath::Queue(_ref),
+			Resolved::Failed(e) => VersionPath::Failed(e),
+		}
+	}
+
+	/// The planner's answer for one request, **read-only**: no redb
+	/// transaction, no queueing, nothing but the DB's read guard and the
+	/// record's own lock (the hardening plan's P2/P3/R5). The shared core
+	/// of [`DB::version_path`] and [`DB::resolve_version_read`].
+	fn resolve(&self, _ref: &VersionReference) -> Resolved {
 		let Some(media) = self.get(_ref.id) else {
-			return VersionPath::Failed(format!("Media {} not found", _ref.id).into());
+			return Resolved::Failed(format!("Media {} not found", _ref.id).into());
 		};
 
 		// Plan under the read lock, then drop it: resolving a hit bumps the
 		// artifact's count, which needs the media's own write lock
 		let id;
 		let plan = {
-			let media = media.read().unwrap();
+			let media = media.rlock();
 			id = media.id;
 			let request = match _ref.version.to_version() {
 				Ok(v) => v,
-				Err(e) => return VersionPath::Failed(e),
+				Err(e) => return Resolved::Failed(e),
 			};
 			plan::plan(&media.meta, &request, &media.versions)
 		};
 		match plan {
-			Plan::ServeOriginal => VersionPath::Ready(media.read().unwrap().original_path()),
-			Plan::Invalid(e) => VersionPath::Failed(e),
+			Plan::ServeOriginal => {
+				let m = media.rlock();
+				Resolved::Serve(m.original_path(), m.meta.clone())
+			},
+			Plan::Invalid(e) => Resolved::Failed(e),
 			Plan::ServeExisting(key) => self.resolve_key(&media, id, key),
 			Plan::Remux(v) | Plan::Transcode(v) => self.resolve_key(&media, id, (&v).into()),
 		}
+	}
+
+	/// One explicit version, resolved for serving and nothing else — the
+	/// pinned read-only contract (`ReadResolved`). Takes `&self`, never
+	/// mutates the DB, never opens a transaction: a `NeedsBuild` is the
+	/// caller's cue to take the write guard once and call
+	/// [`DB::queue_build`].
+	pub fn resolve_version_read(&self, _ref: &VersionReference) -> ReadResolved {
+		match self.resolve(_ref) {
+			Resolved::Serve(path, meta) => ReadResolved::Serve(path, meta),
+			// The sentence rides along: "No converter for 'application/pdf' on
+			// this server." is a deterministic 400 about the URL, and a bare
+			// "not found" would throw the only useful half of it away
+			Resolved::Failed(e) => ReadResolved::Failed(e),
+			Resolved::Build(_ref) => self.build_or_standin(_ref),
+		}
+	}
+
+	/// A build that hasn't happened yet, answered the ladder's way: an
+	/// already-built rung of the same family stands in *now* (never a
+	/// final answer, so nothing caches it for a year), otherwise the
+	/// caller is told to queue the real thing.
+	fn build_or_standin(&self, _ref: VersionReference) -> ReadResolved {
+		// The row rides along everywhere but here: a stand-in served from
+		// this door always carries an `x-upgrade-eta`, and nginx drops that
+		// header across an internal redirect — so `ends.rs` never offloads
+		// one, and the type it would have saved an open on is a type it
+		// reads off the bytes it is streaming anyway.
+		match self.standin_path(&_ref) {
+			Some((path, _meta)) => {
+				let eta = self.build_eta(_ref.id, &_ref.version);
+				// The reference rides along: serving a rung is only half the
+				// answer, and the caller can't rebuild this key from its own
+				// request — it is the planner's normalized one (amendment 1).
+				ReadResolved::StandIn(path, eta.max(0.).ceil() as u64, _ref)
+			},
+			None => ReadResolved::NeedsBuild(_ref),
+		}
+	}
+
+	/// [`DB::resolve_default_read`]'s answer plus the one thing the enum
+	/// can't carry: whether falling back to the original is the *final*
+	/// word. Media we don't have is a final answer (there is nothing else
+	/// coming); a default whose plan is broken is retried at the next
+	/// boot, so its fallback stays provisional.
+	fn default_read(&self, id: MediaId) -> (ReadResolved, bool) {
+		let Some(media) = self.get(id) else {
+			return (ReadResolved::Failed(DbError::NotFound), true);
+		};
+		// Nothing to build for this kind: the original *is* the answer
+		let Some(default) = self.default_version_of(&media.rlock()) else {
+			let m = media.rlock();
+			return (ReadResolved::Serve(m.original_path(), m.meta.clone()), true);
+		};
+		match self.resolve(&(id, default).into()) {
+			Resolved::Serve(path, meta) => (ReadResolved::Serve(path, meta), true),
+			// A recorded failure is retried at next boot, so it may yet change
+			Resolved::Failed(e) => (ReadResolved::Failed(e), false),
+			// The ladder's promise holds for the default too: for a source
+			// whose original no element can render (an svg or a camera raw —
+			// the kinds whose default *is* a render), an already-built rung is
+			// an answer and the original is not.
+			Resolved::Build(_ref) => (self.build_or_standin(_ref), false),
+		}
+	}
+
+	/// What a bare `/kurji/{id}` resolves to, read-only — the stage's
+	/// default and the busiest URL kurji serves. The pinned contract's
+	/// other half; see [`DB::resolve_version_read`].
+	pub fn resolve_default_read(&self, id: MediaId) -> ReadResolved {
+		self.default_read(id).0
+	}
+
+	/// The one write escalation a serving path makes: queue this build.
+	/// Wraps [`DB::queue`], so a door takes the write guard once, queues
+	/// everything it needs, and drops it (the hardening plan's P3).
+	///
+	/// **The priority is the caller's to say, and it is not a detail.**
+	/// [`DB::queue`] files anything above `0` *ahead of its equals* — "a
+	/// viewer is holding a connection open for this" — and a `0` at the
+	/// very back — "nobody is watching; warm it when there's room". So:
+	///
+	/// - `10` when someone is waiting on this exact answer (a version URL
+	///   that will hold, or a stand-in the viewer is looking at right now),
+	/// - `0` for pre-warm and for the bare display URL, which never holds
+	///   the connection and falls back to the original meanwhile.
+	///
+	/// Merging is by reference, so queueing an already-queued build is a
+	/// no-op and no caller needs to check first.
+	pub fn queue_build(&mut self, priority: usize, _ref: VersionReference) {
+		self.queue((priority, _ref).into())
 	}
 
 	/// Ids of media the probe sweep still owes a visit: no probe yet
@@ -115,14 +299,14 @@ impl DB {
 			.media
 			.values()
 			.filter(|m| {
-				let m = m.read().unwrap();
+				let m = m.rlock();
 				m.meta.probe.as_ref().map_or(true, |p| {
 					!p.date_read
 						|| (!p.tags_read && p.kind == SourceKind::Audio)
 						|| (!p.phash_read && p.kind == SourceKind::Raster)
 				})
 			})
-			.map(|m| m.read().unwrap().id)
+			.map(|m| m.rlock().id)
 			.collect()
 	}
 	/// Queues default version if it hasn't been built, returning the Path to the original.
@@ -133,35 +317,27 @@ impl DB {
 	/// fallback must not be cached for a year, or the first viewer's browser
 	/// pins it forever. The eta rides along as `x-upgrade-eta`, so the viewer
 	/// can upgrade in place.
+	/// [`DB::resolve_default_read`] and the queueing behind it, in one
+	/// `&mut self` call — what a caller that has no use for the split
+	/// still gets. The serving door takes the read-only half instead: it
+	/// holds the write guard only when the answer is `NeedsBuild`.
 	pub fn default_version_path(&mut self, id: MediaId) -> (PathBuf, bool, Option<f32>) {
-		let mut is_final = true;
-		// Check if the media exists
-		if let Some(media) = self.get(id) {
-			let default_version = self.default_version_of(&media.read().unwrap());
-			// Check if there's any default version for this media
-			if let Some(default_version) = default_version {
-				match self.version_path((id, default_version.to_owned()).into()) {
-					VersionPath::Ready(path) => return (path, true, None),
-					VersionPath::Queue(_ref) => {
-						// The ladder's promise holds for the default too: for a
-						// source whose original no element can render (an svg or a
-						// camera raw — the kinds whose default *is* a render), an
-						// already-built rung is an answer and the original is not.
-						let standin = self.standin_path(&_ref);
-						let eta = self.build_eta(id, &_ref.version);
-						self.queue((0, _ref).into());
-						if let Some(standin) = standin {
-							return (standin, false, Some(eta));
-						}
-						is_final = false;
-					},
-					// A recorded failure is retried at next boot, so it may yet change
-					VersionPath::Failed(_) => is_final = false,
-				}
-			}
+		let (resolved, is_final) = self.default_read(id);
+		match resolved {
+			ReadResolved::Serve(path, _) => (path, is_final, None),
+			ReadResolved::StandIn(path, _, _ref) => {
+				// The eta at full precision — the read-only shape rounds it to
+				// whole seconds for the header, this one predates that
+				let eta = self.build_eta(id, &_ref.version);
+				self.queue((0, _ref).into());
+				(path, false, Some(eta))
+			},
+			ReadResolved::NeedsBuild(_ref) => {
+				self.queue((0, _ref).into());
+				(self.original_path(id), false, None)
+			},
+			ReadResolved::Failed(_) => (self.original_path(id), is_final, None),
 		}
-
-		(self.original_path(id), is_final, None)
 	}
 
 	/// Where media `id`'s original bytes live: the blob store when the
@@ -171,7 +347,7 @@ impl DB {
 	pub fn original_path(&self, id: MediaId) -> PathBuf {
 		self
 			.get(id)
-			.map(|m| m.read().unwrap().original_path())
+			.map(|m| m.rlock().original_path())
 			.unwrap_or_else(|| blobs::legacy_path(id))
 	}
 
@@ -197,7 +373,7 @@ impl DB {
 	pub fn is_shared(&self, id: MediaId) -> bool {
 		self
 			.get(id)
-			.map(|media| media.read().unwrap().shared)
+			.map(|media| media.rlock().shared)
 			.unwrap_or(false)
 	}
 
@@ -220,66 +396,110 @@ impl DB {
 	/// `Err` is reserved for requests that can never be satisfied — an
 	/// unknown media, an impossible version — which are deterministic
 	/// answers about the URL, not "come back later".
+	///
+	/// The [`FileMeta`](super::meta::FileMeta) is the row's own, exactly as
+	/// [`ReadResolved::Serve`] carries it for the logged-in door: the type
+	/// the encoder (or the upload's probe) wrote down, so an X-Accel
+	/// offload never has to open the file and sniff its first bytes (the
+	/// plan's P15). Every answer this door gives carries one now — an
+	/// *artifact* stand-in included, since [`DB::standin_path`] hands back
+	/// the row it read the count off ([`Option`] because the caller's field
+	/// is one; a row from before types were kept still types as nothing,
+	/// and nothing is what the door sniffs on).
 	pub fn public_version_path(
 		&self,
 		id: MediaId,
 		version: &VersionString,
-	) -> Result<(PathBuf, bool), DbError> {
+	) -> Result<(PathBuf, bool, Option<super::meta::FileMeta>), DbError> {
 		let media = self.get(id).ok_or(DbError::NotFound)?;
-		let original = media.read().unwrap().original_path();
+		let (original, original_meta) = {
+			let m = media.rlock();
+			(m.original_path(), m.meta.clone())
+		};
 
 		let wanted = if version.0.is_empty() {
 			// An empty request means "whatever this media's default is";
 			// with no default there is nothing but the original
-			match self.default_version_of(&media.read().unwrap()) {
+			match self.default_version_of(&media.rlock()) {
 				Some(v) => v,
-				None => return Ok((original, true)),
+				None => return Ok((original, true, Some(original_meta))),
 			}
 		} else {
 			version.to_owned()
 		};
 
-		match self.version_path((id, wanted).into()) {
-			VersionPath::Ready(path) => Ok((path, true)),
-			VersionPath::Failed(e) => Err(e),
+		match self.resolve(&(id, wanted).into()) {
+			Resolved::Serve(path, meta) => Ok((path, true, Some(meta))),
+			Resolved::Failed(e) => Err(e),
 			// The one branch that matters: not built, and we won't build it.
 			// A rung that already exists still beats the heavyweight original
-			VersionPath::Queue(_ref) => {
-				Ok((self.standin_path(&_ref).unwrap_or(original), false))
-			},
+			Resolved::Build(_ref) => Ok(match self.standin_path(&_ref) {
+				// Whatever the ladder handed back is typed by the row that
+				// answered for it — the record's own when the original stands
+				// in for its own conversion, the artifact's when it is some
+				// other key's file. The share-link tier is exactly the traffic
+				// the X-Accel offload exists for, and this is the last case
+				// that used to make it reopen and sniff (the plan's P15).
+				Some((path, meta)) => (path, false, Some(meta)),
+				None => (original, false, Some(original_meta)),
+			}),
 		}
 	}
 
 	/// The best already-built stand-in for a queued version, or `None` when
 	/// the item is genuinely cold — see [`plan::standin`] for what qualifies.
 	///
+	/// **The path comes with the row that answered for it**, the way
+	/// [`DB::resolve_key`] hands one back: the stand-in's own
+	/// [`meta::FileMeta`] for an artifact, the record's for the original,
+	/// so a door that offloads to nginx never opens the file to guess its
+	/// type (the hardening plan's P15). A key whose row went missing —
+	/// a file in the cache dir nothing has a row for — types as
+	/// `FileMeta::default()`, whose empty mime is the caller's cue to
+	/// sniff, exactly as `resolve_key` does with the same case.
+	///
 	/// `&self` on purpose: serving a stand-in must never schedule work. The
 	/// caller decides whether the real build gets queued behind it.
-	pub fn standin_path(&self, _ref: &VersionReference) -> Option<PathBuf> {
+	pub fn standin_path(
+		&self,
+		_ref: &VersionReference,
+	) -> Option<(PathBuf, super::meta::FileMeta)> {
 		let media = self.get(_ref.id)?;
 		let request = _ref.version.to_version().ok()?;
 		let standin = {
-			let media = media.read().unwrap();
+			let media = media.rlock();
 			plan::standin(&media.meta, &request, &media.versions)?
 		};
 		let path = match &standin {
 			plan::Standin::Artifact(key) => {
 				VersionReference::from((_ref.id, key.clone())).path_out()
 			},
-			plan::Standin::Original => media.read().unwrap().original_path(),
+			plan::Standin::Original => media.rlock().original_path(),
 		};
 		if !path.exists() {
 			return None;
 		}
-		// Serving it is usage: keep the eviction ledger honest
-		if let plan::Standin::Artifact(key) = &standin {
-			if let Some(info) = media.write().unwrap().versions.get_mut(key) {
-				info.count += 1;
-				info.last_hit = get_secs();
-			}
-			self.persist_media(&media, false);
-		}
-		Some(path)
+		// Serving it is usage: keep the eviction ledger honest. In memory
+		// only — the row's write-through rides the [`HitLog`] flusher now,
+		// so a hit never opens a redb transaction under the DB's read guard
+		// (the hardening plan's P2/R5). The row's type is read here, in the
+		// same guard as the bump, since it is the same row.
+		let meta = match &standin {
+			plan::Standin::Artifact(key) => {
+				let meta = match media.wlock().versions.get_mut(key) {
+					Some(info) => {
+						info.count += 1;
+						info.last_hit = get_secs();
+						info.meta.clone()
+					},
+					None => Default::default(),
+				};
+				self.hits.mark(_ref.id);
+				meta
+			},
+			plan::Standin::Original => media.rlock().meta.clone(),
+		};
+		Some((path, meta))
 	}
 
 	/// Roughly how long a cold build of `version` will take, for the long-build
@@ -287,7 +507,7 @@ impl DB {
 	/// have costs nothing to not build.
 	pub fn build_eta(&self, id: MediaId, version: &VersionString) -> f32 {
 		self.get(id).map_or(0., |media| {
-			let media = media.read().unwrap();
+			let media = media.rlock();
 			plan::build_eta(&media.meta, &version.to_version().unwrap_or_default())
 		})
 	}
@@ -295,86 +515,85 @@ impl DB {
 	/// The deque is kept sorted by priority (descending) at all times, so
 	/// enqueueing is a partition point and an insert — never a full sort
 	/// under the write lock (a batch ingest queues thousands of these).
-	pub fn queue(&mut self, task: Task) {
-		match self.task_queue.iter().position(|v| v._ref == task._ref) {
-			Some(i) => {
-				info!("Merged task {}.", task._ref);
-				self.task_queue[i].callbacks.extend(task.callbacks);
-				// Promotion is the one merge that can break the order: pull it
-				// out and re-insert at its new place, after its new equals —
-				// exactly where the old stable sort would have left it
-				if task.priority > self.task_queue[i].priority {
-					let mut promoted = self.task_queue.remove(i).unwrap();
-					promoted.priority = task.priority;
-					let at = self
-						.task_queue
-						.partition_point(|t| t.priority >= promoted.priority);
-					self.task_queue.insert(at, promoted);
-				}
-				// No wake: the service already knows about this task, and a merge
-				// never changes whether anything fits the budget, only the order
-			},
-			None => {
-				info!("Scheduled task {}.", task._ref);
-				// Ahead of its equals for urgent work (a viewer is waiting),
-				// behind them for background pre-warm — what push_front/push_back
-				// did before the sort this replaces
-				let at = if task.priority > 0 {
-					self
-						.task_queue
-						.partition_point(|t| t.priority > task.priority)
-				} else {
-					self.task_queue.len()
-				};
-				self.task_queue.insert(at, task);
-				// New work: ring the conversion service so it starts now, not at
-				// the next poll — 5 seconds of dispatch lag on an idle box used
-				// to dwarf the build itself
-				self.task_wake.notify_one();
-			},
+	///
+	/// The merge test rides `queued`, a set beside the deque: a batch
+	/// ingest enqueues thousands of these and every one of them used to
+	/// walk the whole backlog looking for its twin (the hardening plan's
+	/// P11). The walk that remains is the *insert*, which a `VecDeque`
+	/// needs anyway, and it only happens for work that is genuinely new.
+	pub fn queue(&mut self, mut task: Task) {
+		// Priced once, at enqueue, off the record as it is now — `pick_task`
+		// re-weighed every candidate on every fill loop, taking a per-media
+		// lock and a serde round trip each time (P11)
+		task.price(self);
+		if !self.queued.contains(&task._ref) {
+			info!("Scheduled task {}.", task._ref);
+			// Ahead of its equals for urgent work (a viewer is waiting),
+			// behind them for background pre-warm — what push_front/push_back
+			// did before the sort this replaces
+			let at = if task.priority > 0 {
+				self
+					.task_queue
+					.partition_point(|t| t.priority > task.priority)
+			} else {
+				self.task_queue.len()
+			};
+			self.queued.insert(task._ref.clone());
+			self.task_queue.insert(at, task);
+			// New work: ring the conversion service so it starts now, not at
+			// the next poll — 5 seconds of dispatch lag on an idle box used
+			// to dwarf the build itself
+			self.task_wake.notify_one();
+			return;
 		}
+		self.merge(task);
 	}
 
-	/// This media's own policy-driven versions ([`INITIAL_VERSIONS`]),
-	/// queued at background priority if they aren't already servable.
-	/// Never called at birth or at boot anymore (`docs/kurji.md`,
-	/// "the scheduling job — survives, keyed by demand instead") — only
-	/// [`DB::prewarm`], on a view's or a mount's say-so.
-	fn _prewarm_one(&mut self, media: &LockedAtomic<Media>) {
-		let id = media.read().unwrap().id;
-
-		// Which criteria apply is decided up front, with the read guard scoped
-		// to that decision: `version_path` takes the media's *write* lock to
-		// bump counts, and std locks aren't reentrant.
-		let wanted = {
-			let m = media.read().unwrap();
-			INITIAL_VERSIONS
-				.iter()
-				.filter(|(criteria, _)| criteria.matches(&m))
-				.flat_map(|(_, queries)| queries.iter().map(|q| q.version.clone()))
-				.collect::<Vec<_>>()
+	/// A task the queue already holds: fold the newcomer's waiters in, and
+	/// re-place it if it just got more urgent.
+	fn merge(&mut self, task: Task) {
+		let Some(i) = self.task_queue.iter().position(|v| v._ref == task._ref) else {
+			// `queued` said it was here and it isn't: the set drifted from
+			// the deque. The records are the truth — take the work rather
+			// than drop it, and let the set heal.
+			log::error!("Task {} was queued but isn't in the deque.", task._ref);
+			self.queued.remove(&task._ref);
+			self.queue(task);
+			return;
 		};
+		info!("Merged task {}.", task._ref);
+		self.task_queue[i].callbacks.extend(task.callbacks);
+		// Promotion is the one merge that can break the order: pull it
+		// out and re-insert at its new place, after its new equals —
+		// exactly where the old stable sort would have left it
+		if task.priority > self.task_queue[i].priority {
+			let mut promoted = self.task_queue.remove(i).unwrap();
+			promoted.priority = task.priority;
+			let at = self
+				.task_queue
+				.partition_point(|t| t.priority >= promoted.priority);
+			self.task_queue.insert(at, promoted);
+		}
+		// No wake: the service already knows about this task, and a merge
+		// never changes whether anything fits the budget, only the order
+	}
 
-		for version in wanted {
-			// If the version isn't readily servable
-			if let VersionPath::Queue(_ref) = self.version_path((id, version).into()) {
-				self.queue((0, _ref).into())
-			}
+	/// Takes one task off the queue by reference — the completion path's
+	/// half of `queued`'s bookkeeping.
+	pub(crate) fn take_task(&mut self, _ref: &VersionReference) -> Option<Task> {
+		self.queued.remove(_ref);
+		let i = self.task_queue.iter().position(|v| v._ref == *_ref)?;
+		self.task_queue.remove(i)
+	}
+
+	/// Marks a queued task as started, and says whether it was there to
+	/// mark — the conversion service's fill loop.
+	pub(crate) fn start_task(&mut self, _ref: &VersionReference) {
+		if let Some(task) = self.task_queue.iter_mut().find(|t| t._ref == *_ref) {
+			task.started = Some(std::time::Instant::now());
 		}
 	}
-	/// The demand signal (`docs/kurji.md`'s seam 1 gate): a view's page or
-	/// a mount's fault-in asks for these ids' derivables, queued at
-	/// background priority — below a live viewer's own wait, above
-	/// nothing. Never at add, never at boot, and never gated on
-	/// [`DB::on_the_counter`]: whoever calls this already decided what's
-	/// worth warming (the gallery's page, a rendered view, a mount's
-	/// `open()`). An id nobody holds anymore is skipped, not an error.
-	pub fn prewarm(&mut self, ids: &[MediaId]) {
-		let medias: Vec<_> = ids.iter().filter_map(|id| self.get(*id)).collect();
-		for m in &medias {
-			self._prewarm_one(m);
-		}
-	}
+
 	pub fn get(&self, id: MediaId) -> Option<LockedAtomic<Media>> {
 		self.media.get(&id).map(|v| v.to_owned())
 	}
@@ -389,7 +608,7 @@ impl DB {
 			.map(|v| {
 				v.iter()
 					.filter_map(|v| v.upgrade())
-					.filter(|m| Self::on_the_counter(&m.read().unwrap()))
+					.filter(|m| Self::on_the_counter(&m.rlock()))
 					.collect()
 			})
 			.unwrap_or_default()
@@ -415,6 +634,62 @@ impl DB {
 			.map(|v| v.iter().filter_map(|v| v.upgrade()).collect())
 			.unwrap_or_default()
 	}
+
+	/// The ids `owner` holds, ascending — the cursor index (`owner_ids`),
+	/// read-only. `None` for someone who owns nothing, so a caller can tell
+	/// "nobody by that name" from "an empty set".
+	pub(crate) fn owner_ids(&self, owner: &str) -> Option<&BTreeSet<MediaId>> {
+		self.owner_ids.get(owner)
+	}
+
+	/// [`DB::owner_ids`], resumed strictly past `after` — the snapshot
+	/// doors' page (`super::facts_mine`). One range scan on the set, so a
+	/// page costs its own size and nothing more, however much the person
+	/// owns.
+	pub(crate) fn owner_ids_after(
+		&self,
+		owner: &str,
+		after: Option<MediaId>,
+	) -> impl Iterator<Item = MediaId> + '_ {
+		use std::ops::Bound::{Excluded, Unbounded};
+		let low = after.map_or(Unbounded, Excluded);
+		self
+			.owner_ids(owner)
+			.into_iter()
+			.flat_map(move |ids| ids.range((low, Unbounded)))
+			.copied()
+	}
+
+	/// One ownership onto the cursor index — [`DB::add`]/[`DB::add_owner`]
+	/// and the op-log's replay, wherever a weak ref joins `by_owner`.
+	pub(crate) fn owner_ids_add(&mut self, owner: &str, id: MediaId) {
+		self
+			.owner_ids
+			.entry(owner.to_owned())
+			.or_default()
+			.insert(id);
+	}
+
+	/// One ownership off it. The row goes with the owner's last id — an
+	/// empty set would be a household name nobody holds anything under.
+	pub(crate) fn owner_ids_del(&mut self, owner: &str, id: MediaId) {
+		if let Some(ids) = self.owner_ids.get_mut(owner) {
+			ids.remove(&id);
+			if ids.is_empty() {
+				self.owner_ids.remove(owner);
+			}
+		}
+	}
+
+	/// A record off *everybody's* index — what a record leaving `media`
+	/// means, since the id itself is gone. Cheap: one pass over the
+	/// household's names, never over their records.
+	pub(crate) fn owner_ids_purge(&mut self, id: MediaId) {
+		self.owner_ids.retain(|_, ids| {
+			ids.remove(&id);
+			!ids.is_empty()
+		});
+	}
 	pub fn add(&mut self, mut media: Media, owner: String) -> LockedAtomic<Media> {
 		let _media;
 		let is_new = !self.media.contains_key(&media.id);
@@ -428,14 +703,12 @@ impl DB {
 			&& let Some(b3) = media.meta.b3()
 			&& let Some(existing) = self.get_by_hash(&b3)
 		{
-			let existing_id = existing.read().unwrap().id;
+			let existing_id = existing.rlock().id;
 			// An empty name fills from the newcomer, as the doors' fast path does
-			if !media.name.is_empty() && existing.read().unwrap().name.is_empty() {
+			if !media.name.is_empty() && existing.rlock().name.is_empty() {
 				self.patch(existing_id, Some(media.name), None, None).ok();
 			}
-			return self
-				.add_owner(existing_id, owner)
-				.expect("just found by hash");
+			return self.own(existing, owner);
 		}
 		if is_new {
 			media.created = get_secs();
@@ -448,7 +721,7 @@ impl DB {
 		} else {
 			_media = self.media.get(&media.id).unwrap().to_owned();
 		}
-		let id = _media.read().unwrap().id;
+		let id = _media.rlock().id;
 
 		let _media_weak = Arc::downgrade(&_media);
 		let medias = self.by_owner.entry(owner.clone()).or_default();
@@ -459,8 +732,9 @@ impl DB {
 			true
 		};
 		// A dated record feeds this owner's timeline index
-		let taken_ts = _media.read().unwrap().taken.map(|t| t.ts);
+		let taken_ts = _media.rlock().taken.map(|t| t.ts);
 		if owner_added {
+			self.owner_ids_add(&owner, id);
 			if let Some(ts) = taken_ts {
 				self.taken_index_add(&owner, id, ts);
 			}
@@ -473,7 +747,7 @@ impl DB {
 			let mut rows = Rows::default();
 			let mut ops = vec![];
 			if is_new {
-				let snapshot = _media.read().unwrap().clone();
+				let snapshot = _media.rlock().clone();
 				rows.records_put.push(snapshot.clone());
 				ops.push(Op::MediaAdd {
 					media: Box::new(snapshot),
@@ -500,8 +774,8 @@ impl DB {
 	/// hand"): sets [`Media::counted`], one of the two facts
 	/// [`DB::on_the_counter`] checks. Zero bytes move either way, and
 	/// nothing here schedules a build anymore — warmth follows demand
-	/// ([`DB::prewarm`]), not this flag. `shared` is a fact of its own and
-	/// never moves with it.
+	/// ([`crate::socket::prewarm_page`]), not this flag. `shared` is a fact
+	/// of its own and never moves with it.
 	///
 	/// **The fence's write-time half of the promotion, too** (`docs/
 	/// kurji.md`'s write-semantics table): every current owner's "added by
@@ -520,7 +794,7 @@ impl DB {
 	) -> Result<(), DbError> {
 		let media = self.get(id).ok_or(DbError::NotFound)?;
 		{
-			let mut m = media.write().unwrap();
+			let mut m = media.wlock();
 			if m.counted == counted {
 				return Ok(());
 			}
@@ -528,7 +802,7 @@ impl DB {
 		}
 		if self.spine.is_some() {
 			let mut rows = Rows::default();
-			rows.records_put.push(media.read().unwrap().clone());
+			rows.records_put.push(media.rlock().clone());
 			self.spine_commit(rows, vec![Op::CounterSet { id, counted }], "", true);
 		}
 		for owner in self.owners_of(id) {
@@ -557,7 +831,7 @@ impl DB {
 					changed = true;
 				}
 				if views::Filter::Arrival(Arrived::Drop)
-					.matches_local(&media.read().unwrap(), &views::Local::default())
+					.matches_local(&media.rlock(), &views::Local::default())
 					&& !view.fence.out.contains(&id)
 				{
 					view.fence.out.push(id);
@@ -617,8 +891,12 @@ impl DB {
 		durable: bool,
 	) -> Result<Media, DbError> {
 		let media = self.get(id).ok_or(DbError::NotFound)?;
+		// The record exactly as disk has it, kept until the commit lands —
+		// the rollback for a write that doesn't stick (the hardening plan's
+		// R7). Cheap: one record, and only while this call runs.
+		let before = media.rlock().clone();
 		let (snapshot, old_taken, new_taken) = {
-			let mut m = media.write().unwrap();
+			let mut m = media.wlock();
 			let renamed = name.as_ref().is_some_and(|v| *v != m.name);
 			if let Some(v) = &name {
 				m.name = v.clone();
@@ -679,17 +957,40 @@ impl DB {
 					}
 				}
 			}
-			self.spine_commit(
-				rows,
-				vec![Op::MediaPatch {
-					id,
-					name,
-					shared,
-					taken,
-				}],
-				"",
-				durable,
-			);
+			let ops = vec![Op::MediaPatch {
+				id,
+				name,
+				shared,
+				taken,
+			}];
+			// The durable spelling is the one a door acknowledges to a
+			// person, so it has to stick or say so (the hardening plan's
+			// R7); the batch spelling belongs to a bulk caller that ends
+			// with its own barrier, and its failure is that barrier's to
+			// report.
+			//
+			// On a refusal memory goes back to what disk still says — the
+			// record and its date index both — so the person's next read
+			// shows the old name rather than a rename that only ever
+			// existed in RAM until the next reboot silently undid it.
+			if durable {
+				if let Err(e) = self.commit_acked(rows, ops, "") {
+					*media.wlock() = before;
+					if taken.is_some() {
+						for owner in &owners {
+							if let Some(t) = new_taken {
+								self.taken_index_del(owner, id, t.ts);
+							}
+							if let Some(t) = old_taken {
+								self.taken_index_add(owner, id, t.ts);
+							}
+						}
+					}
+					return Err(e);
+				}
+			} else {
+				self.spine_commit(rows, ops, "", false);
+			}
 		}
 		Ok(snapshot)
 	}
@@ -698,13 +999,23 @@ impl DB {
 	/// (used when an upload dedups to already-stored content).
 	pub fn add_owner(&mut self, id: MediaId, owner: String) -> Option<LockedAtomic<Media>> {
 		let media = self.get(id)?;
+		Some(self.own(media, owner))
+	}
+
+	/// [`DB::add_owner`] with the record already in hand — the half that
+	/// never looks anything up. [`DB::add`]'s dedup join found the record by
+	/// hash and calls straight through, so there is no second lookup to
+	/// miss and nothing to assert about (the hardening plan's R1).
+	fn own(&mut self, media: LockedAtomic<Media>, owner: String) -> LockedAtomic<Media> {
+		let id = media.rlock().id;
 		let media_weak = Arc::downgrade(&media);
 		let medias = self.by_owner.entry(owner.clone()).or_default();
 		if medias.iter().any(|v| v.ptr_eq(&media_weak)) {
-			return Some(media);
+			return media;
 		}
 		medias.push(media_weak);
-		let taken_ts = media.read().unwrap().taken.map(|t| t.ts);
+		self.owner_ids_add(&owner, id);
+		let taken_ts = media.rlock().taken.map(|t| t.ts);
 		if let Some(ts) = taken_ts {
 			self.taken_index_add(&owner, id, ts);
 		}
@@ -722,7 +1033,7 @@ impl DB {
 			&owner,
 			false,
 		);
-		Some(media)
+		media
 	}
 	/// Finds media by its full content hash, for upload deduplication.
 	/// Exact by construction since M0b — the key is the whole blake3, so a
@@ -755,7 +1066,7 @@ impl DB {
 		// The row's record left: a sibling answers from now on. The scan is
 		// for history's twins only — dedup never makes any
 		let survivor = self.media.values().find_map(|m| {
-			let m = m.read().unwrap();
+			let m = m.rlock();
 			(m.id != id && m.meta.b3() == Some(*b3)).then_some(m.id)
 		});
 		match survivor {
@@ -770,6 +1081,11 @@ impl DB {
 	/// bridge from a tree entry to its media record.
 	pub fn id_by_hash(&self, hash: &super::meta::BlobHash) -> Option<MediaId> {
 		self.by_hash.get(hash).map(|t| t.id)
+	}
+	/// Every blob the index holds — what a pass that asks the store about
+	/// them walks ([`super::blobs::verify`], at boot).
+	pub fn hashes(&self) -> impl Iterator<Item = &super::meta::BlobHash> {
+		self.by_hash.keys()
 	}
 	/// Unlinks a blob the index no longer holds — the delete's last step,
 	/// after [`DB::del`] took the last tenant off. The check and the unlink
@@ -799,6 +1115,7 @@ impl DB {
 			.partition(|task| task._ref.id == id);
 		self.task_queue = kept.into();
 		for task in gone {
+			self.queued.remove(&task._ref);
 			for callback in task.callbacks {
 				callback.send(Err(DbError::NotFound)).ok();
 			}
@@ -843,31 +1160,37 @@ impl DB {
 		}
 	}
 
-	/// Every owner of every record, one scan — the backfill's batch helper
+	/// Every owner of every record, one pass — the backfill's batch helper
 	/// (a per-record scan would be quadratic).
+	///
+	/// The cursor index turned inside out ([`DB::owner_ids`]), never
+	/// `by_owner` walked: this used to upgrade a weak ref and take a
+	/// record's read lock for every (owner, record) pair on the box, to
+	/// learn ids the index already had. The locks were the cheap half of
+	/// the argument — the real one is that a scan which can disagree with
+	/// an index is a race waiting for a reader. An id whose record is gone
+	/// stays out, so the answer means exactly what it always did.
 	pub(crate) fn owners_map(&self) -> HashMap<MediaId, Vec<String>> {
 		let mut map: HashMap<MediaId, Vec<String>> = Default::default();
-		for (owner, medias) in &self.by_owner {
-			for m in medias.iter().filter_map(|w| w.upgrade()) {
-				map
-					.entry(m.read().unwrap().id)
-					.or_default()
-					.push(owner.clone());
+		for (owner, ids) in &self.owner_ids {
+			for id in ids.iter().filter(|id| self.media.contains_key(id)) {
+				map.entry(*id).or_default().push(owner.clone());
 			}
 		}
 		map
 	}
 
 	/// Everyone who owns `id` — [`DB::owners_map`]'s single-record spelling.
+	/// One `log n` lookup per household name, off the cursor index, rather
+	/// than a scan of everything each of them owns.
 	pub(crate) fn owners_of(&self, id: MediaId) -> Vec<String> {
-		let Some(media) = self.get(id) else {
+		if self.get(id).is_none() {
 			return vec![];
-		};
-		let weak = Arc::downgrade(&media);
+		}
 		self
-			.by_owner
+			.owner_ids
 			.iter()
-			.filter(|(_, medias)| medias.iter().any(|v| v.ptr_eq(&weak)))
+			.filter(|(_, ids)| ids.contains(&id))
 			.map(|(owner, _)| owner.clone())
 			.collect()
 	}
@@ -898,11 +1221,11 @@ impl DB {
 		owners: &[String],
 	) {
 		let Some(media) = self.get(id) else { return };
-		let old = media.read().unwrap().taken;
+		let old = media.rlock().taken;
 		if old == taken {
 			return;
 		}
-		media.write().unwrap().taken = taken;
+		media.wlock().taken = taken;
 		for owner in owners {
 			if let Some(t) = old {
 				self.taken_index_del(owner, id, t.ts);
@@ -913,7 +1236,7 @@ impl DB {
 		}
 		if self.spine.is_some() {
 			let mut rows = Rows::default();
-			rows.records_put.push(media.read().unwrap().clone());
+			rows.records_put.push(media.rlock().clone());
 			for owner in owners {
 				if let Some(t) = old {
 					rows.taken_del.push((owner.clone(), t.ts, id));
@@ -925,19 +1248,13 @@ impl DB {
 			self.spine_commit(rows, vec![], "", false);
 		}
 	}
-	/// Checks that media `id` exists and belongs to `user`.
+	/// Checks that media `id` exists and belongs to `user`. One `log n`
+	/// lookup on the cursor index (`owner_ids`) — this is asked once per
+	/// attic request and once per record on a snapshot page, and it used to
+	/// be a `ptr_eq` scan of everything the person owns.
 	pub fn is_owner(&self, id: MediaId, user: &str) -> bool {
-		match self.media.get(&id) {
-			Some(media) => {
-				let media_weak = Arc::downgrade(media);
-				self
-					.by_owner
-					.get(user)
-					.map(|u| u.iter().any(|v| v.ptr_eq(&media_weak)))
-					.unwrap_or(false)
-			},
-			None => false,
-		}
+		self.media.contains_key(&id)
+			&& self.owner_ids(user).is_some_and(|ids| ids.contains(&id))
 	}
 	/// The version keys this media's defaults resolve to.
 	///
@@ -946,27 +1263,7 @@ impl DB {
 	/// Resolved through the planner rather than compared as raw strings, because
 	/// a stored default (`c_v=h264&…`) and the key it actually builds (fully
 	/// specified) aren't the same string.
-	fn protected_keys(&self, media: &Media) -> HashSet<VersionString> {
-		DEFAULT_VERSION
-			.iter()
-			.filter(|(criteria, _)| criteria.matches(media))
-			.map(|(_, version)| version.to_owned())
-			.chain(
-				INITIAL_VERSIONS
-					.iter()
-					.filter(|(criteria, _)| criteria.matches(media))
-					.flat_map(|(_, queries)| queries.iter().map(|q| q.version.clone())),
-			)
-			.filter_map(|raw| {
-				let request = raw.to_version().ok()?;
-				match plan::plan(&media.meta, &request, &media.versions) {
-					Plan::ServeExisting(key) => Some(key),
-					Plan::Remux(v) | Plan::Transcode(v) => Some((&v).into()),
-					Plan::ServeOriginal | Plan::Invalid(_) => None,
-				}
-			})
-			.collect()
-	}
+	fn protected_keys(&self, media: &Media) -> HashSet<VersionString> { policy_keys(media) }
 
 	/// Does this media's own policy (defaults + pre-warm) want this version?
 	///
@@ -978,7 +1275,7 @@ impl DB {
 		self
 			.get(id)
 			.map(|media| {
-				let media = media.read().unwrap();
+				let media = media.rlock();
 				self.protected_keys(&media).contains(key)
 			})
 			.unwrap_or(false)
@@ -1004,31 +1301,97 @@ impl DB {
 			return vec![];
 		};
 		let evicted = {
-			let mut media = media.write().unwrap();
-			media.versions.insert(key.clone(), info);
+			let mut media = media.wlock();
+			let freed = media
+				.versions
+				.insert(key.clone(), info)
+				.map(|old| old.meta.size)
+				.unwrap_or(0);
+			// Protection decided once, here, off the static policy tables —
+			// never again by re-planning the whole corpus at eviction time
+			// (the hardening plan's P1)
+			let policy = self.protected_keys(&media).contains(&key);
+			let added = match media.versions.get_mut(&key) {
+				Some(row) => {
+					row.policy = policy;
+					row.meta.size
+				},
+				None => 0,
+			};
+			self.conversion_add(added, freed);
 			if media.versions.len() <= VERSIONS_CAP {
 				None
 			} else {
-				let protected = self.protected_keys(&media);
 				media
 					.versions
 					.iter()
-					.filter(|(k, _)| **k != key && !protected.contains(*k))
+					.filter(|(k, v)| **k != key && !v.policy)
 					.min_by_key(|(_, info)| (info.count, std::cmp::Reverse(info.meta.size)))
 					.map(|(k, _)| k.clone())
 					.map(|victim| {
 						info!("Evicting version {victim} of {id}, {} kept.", VERSIONS_CAP);
-						media.versions.remove(&victim);
+						let gone = media.versions.remove(&victim);
+						self.conversion_add(0, gone.map(|v| v.meta.size).unwrap_or(0));
 						VersionReference::from((id, victim)).path_out()
 					})
 			}
 		};
-		// A finished conversion is real work — its row goes durable at once.
-		// Derived, so no journal entry (see `super::oplog`).
-		self.persist_media(&media, true);
+		// A finished conversion is real work, but it no longer buys its own
+		// fsync: completions arrive in batches and the conversion service
+		// ends each drained batch with one barrier (the hardening plan's
+		// P4). Derived, so no journal entry (see `super::oplog`).
+		self.persist_media(&media, false);
 		let mut evicted: Vec<PathBuf> = evicted.into_iter().collect();
 		evicted.extend(self.evict_cache_to_budget());
 		evicted
+	}
+
+	/// The running conversion-byte total, moved by `added - freed`.
+	/// Saturating both ways: a drifted total must never wrap into
+	/// "eighteen exabytes over budget" and start evicting the world.
+	fn conversion_add(&self, added: u64, freed: u64) {
+		use std::sync::atomic::Ordering;
+		if added >= freed {
+			self
+				.conversion_bytes
+				.fetch_add(added - freed, Ordering::Relaxed);
+		} else {
+			let d = freed - added;
+			// `try_update` rather than `fetch_sub`: the total is derived and
+			// can drift below what a caller thinks it removed
+			self
+				.conversion_bytes
+				.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+					Some(v.saturating_sub(d))
+				})
+				.ok();
+		}
+	}
+
+	/// Every version row's bytes, summed — what the cache budget is
+	/// measured against, kept as a running total instead of re-counted
+	/// (the hardening plan's P1).
+	pub(crate) fn conversion_bytes(&self) -> u64 {
+		self
+			.conversion_bytes
+			.load(std::sync::atomic::Ordering::Relaxed)
+	}
+
+	/// The same number, counted the slow way — the invariant's check.
+	/// Tests only: it walks every record.
+	#[cfg(test)]
+	pub(crate) fn conversion_bytes_recount(&self) -> u64 {
+		self
+			.media
+			.values()
+			.map(|m| {
+				m.rlock()
+					.versions
+					.values()
+					.map(|v| v.meta.size)
+					.sum::<u64>()
+			})
+			.sum()
 	}
 
 	/// The cache dir's byte budget, enforced (`docs/kurji.md`'s seam 1:
@@ -1042,8 +1405,41 @@ impl DB {
 	/// (frees the most disk fastest). Never a record's own protected keys
 	/// ([`DB::protected_keys`]): evicting a default just means rebuilding
 	/// it on the very next view of that media, forever.
+	/// Debounced, and only when the running total says we're actually over
+	/// (the hardening plan's P1). This is called from inside the
+	/// conversion loop, once per completion; the pass it guards used to be
+	/// O(corpus × planner) with a durable fsync per evicted row, so a busy
+	/// import paid seconds of CPU per finished thumbnail. Now a completion
+	/// that isn't over budget costs two atomic loads, and a box that *is*
+	/// over runs the scan at most once every [`EVICT_DEBOUNCE_SECS`].
 	fn evict_cache_to_budget(&self) -> Vec<PathBuf> {
-		self.evict_over_budget(kurji::cache_max_bytes())
+		self.evict_debounced(kurji::cache_max_bytes())
+	}
+
+	/// [`DB::evict_cache_to_budget`]'s pass, taking the budget as a
+	/// parameter rather than asking the knob — same reason
+	/// [`DB::evict_over_budget`] does: the debounce and the
+	/// short-circuits are testable without a setting no test can vary
+	/// mid-process.
+	fn evict_debounced(&self, budget: u64) -> Vec<PathBuf> {
+		use std::sync::atomic::Ordering;
+		if budget == 0 || self.conversion_bytes() <= budget {
+			return vec![];
+		}
+		let now = get_secs();
+		let last = self.evict_last.load(Ordering::Relaxed);
+		if now.saturating_sub(last) < EVICT_DEBOUNCE_SECS {
+			return vec![];
+		}
+		// One winner per window: whoever moves the stamp runs the pass
+		if self
+			.evict_last
+			.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+			.is_err()
+		{
+			return vec![];
+		}
+		self.evict_over_budget(budget)
 	}
 
 	/// [`DB::evict_cache_to_budget`]'s pass, taking the budget as a
@@ -1054,6 +1450,24 @@ impl DB {
 		if budget == 0 {
 			return vec![];
 		}
+		#[cfg(test)]
+		let planner_before = test_counters::get(&test_counters::PLANNER);
+		#[cfg(test)]
+		test_counters::bump(&test_counters::EVICTIONS);
+		let out = self.evict_scan(budget);
+		#[cfg(test)]
+		test_counters::add(
+			&test_counters::PLANNER_IN_EVICTION,
+			test_counters::get(&test_counters::PLANNER) - planner_before,
+		);
+		out
+	}
+
+	/// The scan itself: **no planner, no serde, one pass over the version
+	/// rows**. Protection is read off the row (`VersionInfo::policy`,
+	/// stamped when the row was written), which is what took the planner
+	/// out of the inner loop.
+	fn evict_scan(&self, budget: u64) -> Vec<PathBuf> {
 		struct Candidate {
 			id: MediaId,
 			key: VersionString,
@@ -1063,11 +1477,10 @@ impl DB {
 		let mut total = 0u64;
 		let mut candidates = vec![];
 		for (id, media) in &self.media {
-			let media = media.read().unwrap();
-			let protected = self.protected_keys(&media);
+			let media = media.rlock();
 			for (key, info) in &media.versions {
 				total += info.meta.size;
-				if !protected.contains(key) {
+				if !info.policy {
 					candidates.push(Candidate {
 						id: *id,
 						key: key.clone(),
@@ -1077,11 +1490,19 @@ impl DB {
 				}
 			}
 		}
+		// The walk just counted the truth: take the drift, whatever caused it
+		self
+			.conversion_bytes
+			.store(total, std::sync::atomic::Ordering::Relaxed);
 		if total <= budget {
 			return vec![];
 		}
 		candidates.sort_by_key(|c| (c.last_hit, std::cmp::Reverse(c.size)));
 		let mut evicted = vec![];
+		// Every touched row in one batch-lane transaction, one barrier at
+		// the end — where this used to fsync once per evicted row, with the
+		// DB's guard held across the lot (the hardening plan's P1)
+		let mut touched: BTreeSet<MediaId> = Default::default();
 		for c in candidates {
 			if total <= budget {
 				break;
@@ -1089,16 +1510,25 @@ impl DB {
 			let Some(media) = self.get(c.id) else {
 				continue;
 			};
-			let removed = media.write().unwrap().versions.remove(&c.key).is_some();
-			if removed {
+			if media.wlock().versions.remove(&c.key).is_some() {
+				touched.insert(c.id);
 				total = total.saturating_sub(c.size);
-				self.persist_media(&media, true);
+				self.conversion_add(0, c.size);
 				info!(
 					"Evicting version {} of {} over the {budget}-byte cache budget.",
 					c.key, c.id
 				);
 				evicted.push(VersionReference::from((c.id, c.key)).path_out());
 			}
+		}
+		if !touched.is_empty() {
+			let rows: Vec<Media> = touched
+				.iter()
+				.filter_map(|id| self.get(*id))
+				.map(|m| m.rlock().clone())
+				.collect();
+			self.persist_records(rows);
+			self.persist_barrier();
 		}
 		evicted
 	}
@@ -1133,7 +1563,8 @@ impl DB {
 		}
 		self.purge_tasks(id);
 		let media = self.media.remove(&id)?;
-		if let Some(b3) = media.read().unwrap().meta.b3() {
+		self.owner_ids_purge(id);
+		if let Some(b3) = media.rlock().meta.b3() {
 			self.unindex_hash(&b3, id);
 		}
 		Some(media)
@@ -1167,7 +1598,7 @@ impl DB {
 				ids,
 			}];
 			for media in &removed {
-				let id = media.read().unwrap().id;
+				let id = media.rlock().id;
 				rows.records_del.push(id);
 				ops.push(Op::MediaDel { id });
 			}
@@ -1356,6 +1787,26 @@ impl DB {
 		id: MediaId,
 		user: &str,
 	) -> Result<Option<LockedAtomic<Media>>, DbError> {
+		self.del_named(id, user).map(|(media, _)| media)
+	}
+
+	/// [`DB::del`] with the `tree/` names it took off (D8).
+	///
+	/// The unfiling used to run in the door, *after* the delete's durable
+	/// commit and outside it: a crash in between stranded names pointing
+	/// at bytes nobody holds, and no pass ever reconciled them. It happens
+	/// here now, inside the same guarded mutation, and its tree ops ride
+	/// the same commit as the record's removal — so the names and the
+	/// record go together or neither does. Boot sweeps up anything a
+	/// pre-fix crash left ([`reconcile_tree`]).
+	///
+	/// The names come off exactly when the *bytes* do: a blob another
+	/// record still holds keeps its names, same as before.
+	pub fn del_named(
+		&mut self,
+		id: MediaId,
+		user: &str,
+	) -> Result<(Option<LockedAtomic<Media>>, Vec<String>), DbError> {
 		// Get media
 		let media = self.get(id).ok_or(DbError::NotFound)?;
 		// Check that media belongs to owner
@@ -1368,7 +1819,8 @@ impl DB {
 		if let Some(medias) = self.by_owner.get_mut(user) {
 			medias.retain(|v| !v.ptr_eq(&media_weak));
 		}
-		let taken_ts = media.read().unwrap().taken.map(|t| t.ts);
+		self.owner_ids_del(user, id);
+		let taken_ts = media.rlock().taken.map(|t| t.ts);
 		if let Some(ts) = taken_ts {
 			self.taken_index_del(user, id, ts);
 		}
@@ -1387,8 +1839,14 @@ impl DB {
 			.flatten()
 			.any(|v| v.ptr_eq(&media_weak));
 		if owners_left || self.claims.contains_key(&id) {
-			self.spine_commit(rows, ops, user, true);
-			return Ok(None);
+			// Acknowledged the moment this returns, so the write has to
+			// stick. Nothing is rolled back on failure: memory has already
+			// dropped the ownership and the caller answers a refusal, so the
+			// next boot — which rebuilds the indexes from the rows — puts the
+			// ownership back. Memory ⊆ disk is restored by re-reading disk,
+			// which is the honest direction for a delete.
+			self.commit_acked(rows, ops, user)?;
+			return Ok((None, Vec::new()));
 		}
 
 		// No owners left: the media goes, and its pending work with it —
@@ -1398,14 +1856,50 @@ impl DB {
 			.media
 			.remove(&id)
 			.expect("Media has to exist, we just used it.");
-		if let Some(b3) = media.read().unwrap().meta.b3() {
+		self.owner_ids_purge(id);
+		let b3 = media.rlock().meta.b3();
+		if let Some(b3) = b3 {
 			self.unindex_hash(&b3, id);
+		}
+		// The record's version rows leave the budget's running total with it
+		let freed: u64 = media.rlock().versions.values().map(|v| v.meta.size).sum();
+		self.conversion_add(0, freed);
+		// The names point at bytes, not records: they come off only when no
+		// record holds those bytes anymore — the same test `release_blob`
+		// makes before it unlinks the file.
+		let unfiled = match b3 {
+			Some(b3) if !self.by_hash.contains_key(&b3) => self.unfile(&b3),
+			_ => Vec::new(),
+		};
+		// …and the tree ops ride this commit, not a second one
+		if !unfiled.is_empty() {
+			let dirt = self.tree.take_dirt();
+			tree_rows(&dirt, &mut rows);
+			ops.extend(dirt);
 		}
 		rows.records_del.push(id);
 		ops.push(Op::MediaDel { id });
-		self.spine_commit(rows, ops, user, true);
+		self.commit_acked(rows, ops, user)?;
 
-		Ok(Some(media))
+		Ok((Some(media), unfiled))
+	}
+
+	/// One durable commit for a mutation the door is about to acknowledge
+	/// (the hardening plan's R7). The spine's failure is already logged
+	/// and counted; what this adds is the refusal, in the sentence the
+	/// door hands the person.
+	fn commit_acked(
+		&self,
+		rows: Rows,
+		ops: Vec<Op>,
+		actor: &str,
+	) -> Result<Vec<u64>, DbError> {
+		// `Custom` on purpose: this is a 500, not a refusal — we broke, the
+		// person did nothing wrong, and the sentence is what they read
+		// (`DbError::into_response` sends `Custom`'s string as the body).
+		self
+			.try_spine_commit(rows, ops, actor, true)
+			.map_err(|_| DbError::Custom(COMMIT_REFUSED.into()))
 	}
 
 	/// The names a record's bytes have under `tree/` come off when the
@@ -1441,30 +1935,91 @@ impl DB {
 		paths
 	}
 
+	/// The stragglers a pre-fix crashed delete left behind (D8): names
+	/// under `tree/` for bytes no record holds and the store doesn't have.
+	///
+	/// [`DB::del_named`] unfiles inside its own commit now, so nothing new
+	/// gets stranded; this is the one-pass reconcile for what already was.
+	/// Deliberately narrower than "no record holds it": a name whose bytes
+	/// are still in the store is a name that still points at something —
+	/// only a name pointing at *nothing* comes off. Journaled like any
+	/// other unfiling, so the tree's undo can put it back with the bytes.
+	/// Answers how many names it took off.
+	pub fn reconcile_tree(&mut self) -> usize {
+		let Some(canonical) = self.tree.lookup(tree::Tree::root(), "tree") else {
+			return 0;
+		};
+		// The blobs named under `tree/` that no record holds — one pass over
+		// the tree's file entries, then a stat for the (normally zero) few
+		// that got this far
+		let mut orphans: HashSet<super::meta::BlobHash> = Default::default();
+		for entry in self.tree.files() {
+			if let Some(b3) = entry.blob
+				&& !self.by_hash.contains_key(&b3)
+				&& self.tree.is_under(canonical, entry.id)
+			{
+				orphans.insert(b3);
+			}
+		}
+		let stranded: Vec<super::meta::BlobHash> = orphans
+			.into_iter()
+			.filter(|b3| !blobs::path(b3).exists())
+			.collect();
+		let mut off = 0;
+		for b3 in stranded {
+			off += self
+				.unfile(&b3)
+				.iter()
+				.filter(|p| !p.ends_with('/'))
+				.count();
+		}
+		if off > 0 {
+			log::info!("Took {off} tree name(s) off bytes no record holds anymore.");
+		}
+		off
+	}
+
 	/// Serves a built version's cache file, or asks to (re)build it when missing.
 	///
 	/// Every artifact hit passes through here, so this is where the use count gets
-	/// bumped — eviction (P4) needs real usage data more than it needs elegance.
+	/// bumped — eviction needs real usage data more than it needs elegance.
+	///
+	/// The bump is **memory only**. This runs under the DB's read guard on
+	/// the busiest path kurji has, and it used to clone the whole record,
+	/// serialize it and open a redb write transaction right there — a
+	/// process-wide single-writer convoy per thumbnail GET (the hardening
+	/// plan's P2/R5). The record is marked in the [`HitLog`] instead, and
+	/// `crate::serve`'s flusher writes every dirty row back in one batched
+	/// transaction every 5 s. The durable LRU signal therefore lags memory
+	/// by up to five seconds; a crash in that window costs a few counts,
+	/// which are hints.
 	fn resolve_key(
 		&self,
 		media: &LockedAtomic<Media>,
 		id: MediaId,
 		key: VersionString,
-	) -> VersionPath {
+	) -> Resolved {
 		let _ref = VersionReference::from((id, key));
 		let path = _ref.path_out();
-		if path.exists() {
-			if let Some(info) = media.write().unwrap().versions.get_mut(&_ref.version) {
-				info.count += 1;
-				info.last_hit = get_secs();
-			}
-			// A count is a hint: the row rides the batch lane, made durable
-			// by whichever durable commit comes next
-			self.persist_media(media, false);
-			VersionPath::Ready(path)
-		} else {
-			VersionPath::Queue(_ref)
+		if !path.exists() {
+			return Resolved::Build(_ref);
 		}
+		let meta = {
+			let mut media = media.wlock();
+			match media.versions.get_mut(&_ref.version) {
+				Some(info) => {
+					info.count += 1;
+					info.last_hit = get_secs();
+					info.meta.clone()
+				},
+				// The planner named a key the record doesn't carry — a file in
+				// the cache dir the row for went away. Serve it; the sweep
+				// takes it when nothing references it.
+				None => Default::default(),
+			}
+		};
+		self.hits.mark(id);
+		Resolved::Serve(path, meta)
 	}
 
 	// ── the write-through (M0b) — memory mutates, the spine follows ───────
@@ -1479,6 +2034,8 @@ impl DB {
 		actor: &str,
 		durable: bool,
 	) -> Vec<u64> {
+		#[cfg(test)]
+		test_counters::bump(&test_counters::COMMITS);
 		if let Some(spine) = &self.spine {
 			spine.commit(rows, ops, actor, durable)
 		} else {
@@ -1486,24 +2043,76 @@ impl DB {
 		}
 	}
 
+	/// [`DB::spine_commit`] with the failure handed back instead of
+	/// swallowed — for the mutations a door has already acknowledged
+	/// (the hardening plan's R7). A `DB` with no spine (every unit test)
+	/// wrote nothing and says `Ok`, so a spine-less box never refuses.
+	pub(crate) fn try_spine_commit(
+		&self,
+		rows: Rows,
+		ops: Vec<Op>,
+		actor: &str,
+		durable: bool,
+	) -> Result<Vec<u64>, String> {
+		#[cfg(test)]
+		test_counters::bump(&test_counters::COMMITS);
+		match &self.spine {
+			Some(spine) => spine.try_commit(rows, ops, actor, durable),
+			None => Ok(Vec::new()),
+		}
+	}
+
 	/// Re-writes one record's row — for derived facts (counts, probes,
 	/// learned hashes, finished versions) that ride the state table but
 	/// never the op-log. `durable: false` is the hint lane.
 	pub(crate) fn persist_media(&self, media: &LockedAtomic<Media>, durable: bool) {
+		#[cfg(test)]
+		if durable {
+			test_counters::bump(&test_counters::DURABLE_ROWS);
+		}
 		if self.spine.is_none() {
 			return;
 		}
 		let mut rows = Rows::default();
-		rows.records_put.push(media.read().unwrap().clone());
+		rows.records_put.push(media.rlock().clone());
 		self.spine_commit(rows, vec![], "", durable);
 	}
 
 	/// One durable, empty commit — a door's end-of-request fsync for the
 	/// batch lane. A no-op without a spine.
 	pub fn persist_barrier(&self) {
+		#[cfg(test)]
+		test_counters::bump(&test_counters::BARRIERS);
 		if let Some(spine) = &self.spine {
 			spine.barrier();
 		}
+	}
+
+	/// Writes back every record the [`HitLog`] collected since the last
+	/// flush — the serving path's write-through, batched (the hardening
+	/// plan's P2/R5).
+	///
+	/// One redb transaction for all of them, on the batch lane
+	/// (`Durability::None`, no barrier): counts and hit times are hints
+	/// the eviction reads, so they ride whichever durable commit comes
+	/// next rather than paying an fsync of their own. Answers how many
+	/// rows it wrote.
+	///
+	/// The set is drained *before* the DB guard is taken, so nothing ever
+	/// holds the hit log's mutex and a DB guard at the same time.
+	pub fn flush_hits(&self) -> usize {
+		let dirty = self.hits.drain();
+		if dirty.is_empty() {
+			return 0;
+		}
+		let rows: Vec<Media> = dirty
+			.iter()
+			.filter_map(|id| self.get(*id))
+			.map(|m| m.rlock().clone())
+			.collect();
+		let n = rows.len();
+		self.persist_records(rows);
+		n
 	}
 
 	/// Drains the tree's outbox into one commit: rows + ops, one fsync for
@@ -1517,45 +2126,7 @@ impl DB {
 			return Vec::new();
 		}
 		let mut rows = Rows::default();
-		for op in &ops {
-			match op {
-				Op::TreeMkdir {
-					entry,
-					parent,
-					name,
-				}
-				| Op::TreeUpsert {
-					entry,
-					parent,
-					name,
-				}
-				| Op::TreeLink {
-					entry,
-					parent,
-					name,
-				} => {
-					rows.entries_put.push(entry.clone());
-					rows.children_put.push((*parent, name.clone(), entry.id));
-				},
-				Op::TreeMv {
-					id,
-					from_parent,
-					from_name,
-					parent,
-					name,
-				} => {
-					rows.children_del.push((*from_parent, from_name.clone()));
-					rows.children_put.push((*parent, name.clone(), *id));
-				},
-				Op::TreeRm {
-					id, parent, name, ..
-				} => {
-					rows.entries_del.push(*id);
-					rows.children_del.push((*parent, name.clone()));
-				},
-				_ => {},
-			}
-		}
+		tree_rows(&ops, &mut rows);
 		self.spine_commit(rows, ops, actor, true)
 	}
 
@@ -1573,7 +2144,7 @@ impl DB {
 		let mut out = Breakdown::default();
 		// Places: by record, so a three-owner record is one record
 		for m in self.media.values() {
-			let m = m.read().unwrap();
+			let m = m.rlock();
 			let versions: u64 = m.versions.values().map(|v| v.meta.size).sum();
 			out.places.conversions.size += versions;
 			let place = if Self::on_the_counter(&m) {
@@ -1595,7 +2166,7 @@ impl DB {
 					stowed_size: 0,
 				};
 				for m in medias.iter().filter_map(|w| w.upgrade()) {
-					let m = m.read().unwrap();
+					let m = m.rlock();
 					if Self::on_the_counter(&m) {
 						row.gallery_size += m.meta.size;
 					} else {
@@ -1652,6 +2223,51 @@ impl DB {
 	}
 }
 
+/// The state rows one batch of tree ops implies, appended to `rows` —
+/// [`DB::flush_tree`]'s half, shared with [`DB::del_named`] so an
+/// unfiling can ride the delete's own commit instead of a second one.
+fn tree_rows(ops: &[Op], rows: &mut Rows) {
+	for op in ops {
+		match op {
+			Op::TreeMkdir {
+				entry,
+				parent,
+				name,
+			}
+			| Op::TreeUpsert {
+				entry,
+				parent,
+				name,
+			}
+			| Op::TreeLink {
+				entry,
+				parent,
+				name,
+			} => {
+				rows.entries_put.push(entry.clone());
+				rows.children_put.push((*parent, name.clone(), entry.id));
+			},
+			Op::TreeMv {
+				id,
+				from_parent,
+				from_name,
+				parent,
+				name,
+			} => {
+				rows.children_del.push((*from_parent, from_name.clone()));
+				rows.children_put.push((*parent, name.clone(), *id));
+			},
+			Op::TreeRm {
+				id, parent, name, ..
+			} => {
+				rows.entries_del.push(*id);
+				rows.children_del.push((*parent, name.clone()));
+			},
+			_ => {},
+		}
+	}
+}
+
 /// Written before `since` — the line between a leftover and live work
 /// (MEDIA-2). The sweeps run with the doors open, so a file younger than
 /// the sweep's start is an upload or a conversion in flight, whatever the
@@ -1665,10 +2281,38 @@ fn older_than(entry: &std::fs::DirEntry, since: SystemTime) -> bool {
 		.is_ok_and(|at| at < since)
 }
 
+/// The sliced door's resume state, by name: `ingest_<64 hex>.part` and
+/// its `.off` sidecar (`super::super::ingest`'s `slice_part`/`slice_off`).
+///
+/// The batch door's spools are `ingest_<hash>_<id>.part` — two segments,
+/// so they don't match — and the web door's are a bare `<hash>.part`.
+/// Only the resumable pair is spared by the boot reaper, and only it: a
+/// name that isn't exactly this shape is a leftover.
+fn is_resumable_slice(name: &str) -> bool {
+	let Some(rest) = name.strip_prefix("ingest_") else {
+		return false;
+	};
+	let Some(hex) = rest
+		.strip_suffix(".part")
+		.or_else(|| rest.strip_suffix(".off"))
+	else {
+		return false;
+	};
+	hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// Reaps `*.part` leftovers from uploads that crashed mid-stream — and
 /// the sliced door's `*.off` sidecars, which vouch for parts that die
 /// with them — the ones written before `since`. Top level only — that's
 /// where uploads stage — so it stays cheap at any blob-store size.
+///
+/// **The sliced door's own resume state is spared** (the hardening plan's
+/// R9). Its `ingest_<hex>.part`/`.off` pair *is* the resume point of a
+/// multi-gigabyte upload that a person expects to pick up where it left
+/// off; reaping it at boot silently restarted them from zero. It is swept
+/// only once it is older than the history window
+/// ([`kurji::MEDIA_HISTORY_WINDOW_SECS`]) — long past any upload anybody
+/// is still coming back to, and the same grace the blob GC keeps.
 pub fn clean_parts(since: SystemTime) {
 	clean_parts_in(Path::new(MEDIA_FOLDER.as_str()), since)
 }
@@ -1676,19 +2320,24 @@ pub fn clean_parts_in(folder: &Path, since: SystemTime) {
 	let Ok(entries) = std::fs::read_dir(folder) else {
 		return;
 	};
+	let stale = since
+		.checked_sub(Duration::from_secs(*kurji::MEDIA_HISTORY_WINDOW_SECS))
+		.unwrap_or(SystemTime::UNIX_EPOCH);
 	for entry in entries.flatten() {
 		let name = entry.file_name();
-		if name
-			.to_str()
-			.is_some_and(|n| n.ends_with(".part") || n.ends_with(".off"))
-			&& older_than(&entry, since)
-		{
-			info!(
-				"Removing leftover partial upload '{}'",
-				name.to_string_lossy()
-			);
-			std::fs::remove_file(entry.path()).ok();
+		let Some(n) = name.to_str() else { continue };
+		if !(n.ends_with(".part") || n.ends_with(".off")) {
+			continue;
 		}
+		let cutoff = if is_resumable_slice(n) { stale } else { since };
+		if !older_than(&entry, cutoff) {
+			continue;
+		}
+		info!(
+			"Removing leftover partial upload '{}'",
+			name.to_string_lossy()
+		);
+		std::fs::remove_file(entry.path()).ok();
 	}
 }
 
@@ -1699,10 +2348,10 @@ pub fn clean_parts_in(folder: &Path, since: SystemTime) {
 /// at any scale.
 pub fn migrate_legacy(db: &LockedAtomic<DB>) {
 	let pending: Vec<LockedAtomic<Media>> = {
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		db.media
 			.values()
-			.filter(|m| m.read().unwrap().meta.b3().is_none())
+			.filter(|m| m.rlock().meta.b3().is_none())
 			.cloned()
 			.collect()
 	};
@@ -1712,7 +2361,7 @@ pub fn migrate_legacy(db: &LockedAtomic<DB>) {
 	let mut moved = 0usize;
 	for media in pending {
 		let (id, old_hash) = {
-			let m = media.read().unwrap();
+			let m = media.rlock();
 			(m.id, m.meta.hash())
 		};
 		let flat = blobs::legacy_path(id);
@@ -1736,8 +2385,8 @@ pub fn migrate_legacy(db: &LockedAtomic<DB>) {
 		{
 			// The record learns its full hash; the dedup index (keyed by it
 			// since M0b, so the record wasn't in it yet) gains its row
-			let mut db = db.write().unwrap();
-			let mut m = media.write().unwrap();
+			let mut db = db.wlock();
+			let mut m = media.wlock();
 			m.meta.set_b3(b3);
 			// …possibly as a tenant: a legacy file that hashes to bytes some
 			// record already holds shares that blob from here on
@@ -1745,11 +2394,11 @@ pub fn migrate_legacy(db: &LockedAtomic<DB>) {
 		}
 		// A learned hash is derived from the bytes themselves — the row
 		// updates on the batch lane, no journal entry
-		db.read().unwrap().persist_media(&media, false);
+		db.rlock().persist_media(&media, false);
 		std::fs::remove_file(&flat).ok();
 		moved += 1;
 	}
-	db.read().unwrap().persist_barrier();
+	db.rlock().persist_barrier();
 	info!("Moved {moved} legacy original(s) into the blob store.");
 }
 
@@ -1768,7 +2417,7 @@ pub fn load_existing(db: LockedAtomic<DB>) {
 				continue;
 			};
 			// Known ids are `migrate_legacy`'s, below
-			if db.read().unwrap().get(id).is_some() {
+			if db.rlock().get(id).is_some() {
 				continue;
 			}
 			let media = Media::from((id, &entry.path()));
@@ -1778,7 +2427,7 @@ pub fn load_existing(db: LockedAtomic<DB>) {
 				continue;
 			}
 			{
-				let mut db = db.write().unwrap();
+				let mut db = db.wlock();
 				// Bytes already on record need no record of their own: the
 				// stray file was a copy, and the store holds the one blob
 				if db.get_by_hash(&b3).is_none() {
@@ -1790,7 +2439,7 @@ pub fn load_existing(db: LockedAtomic<DB>) {
 	}
 	// Known records still pointing at flat files come along too
 	migrate_legacy(&db);
-	db.read().unwrap().persist_barrier();
+	db.rlock().persist_barrier();
 }
 
 /// Removes cache files that no media version references anymore
@@ -1804,7 +2453,7 @@ pub fn cache_sweep_in(cache: &Path, db: &DB, since: SystemTime) {
 		.media
 		.values()
 		.flat_map(|m| {
-			let m = m.read().unwrap();
+			let m = m.rlock();
 			m.versions
 				.keys()
 				.map(|v| VersionReference::from((m.id, v.clone())).filename_out())
@@ -1842,9 +2491,11 @@ pub struct Orphans {
 ///
 /// An orphan is counted at once and collected only past the grace
 /// window, [`MEDIA_HISTORY_WINDOW_SECS`] — docs/anchor.md's invariant,
-/// GC's grace ≥ the history window, so a within-window undo never points
-/// at collected bytes; and, trivially, no in-flight land (seconds old) is
-/// ever raced. `hosts/` names hold no bytes (they are provenance, as the
+/// GC's grace ≥ the history window, so *this sweep* never takes bytes a
+/// within-window undo could still want; and, trivially, no in-flight
+/// land (seconds old) is ever raced. Not the whole guard: a last-owner
+/// delete releases bytes immediately, and what refuses an undo that
+/// would name bytes nobody has anymore is `canon::undo`'s stat-and-refuse. `hosts/` names hold no bytes (they are provenance, as the
 /// delete door already says), and a `tree/` name comes with a record
 /// (`ingest::have` asks for bytes again until one exists). An empty index
 /// is not a sweep, it's a lost spine: everything is counted, nothing is
@@ -2014,11 +2665,23 @@ pub struct DBData {
  */
 impl From<DBData> for DB {
 	fn from(data: DBData) -> Self {
+		// The cache budget's running total, and the one-shot stamp of
+		// `VersionInfo::policy` for rows written before the field existed
+		// (the hardening plan's P1). Both are derived from the rows, so
+		// they're computed here, in the one place every load goes through —
+		// the savefile, the spine's `load`, and the recovery ladder alike.
+		// Only records that actually carry versions pay the stamp's planner
+		// round trips; a record with none has nothing to stamp.
+		let mut conversion_bytes = 0u64;
 		let media: HashMap<MediaId, LockedAtomic<Media>> = data
 			.media
 			.into_iter()
 			.map(|mut c| {
 				heal(&mut c);
+				if !c.versions.is_empty() {
+					stamp_policy(&mut c);
+					conversion_bytes += c.versions.values().map(|v| v.meta.size).sum::<u64>();
+				}
 				let id = c.id;
 				let arc = Arc::new(RwLock::new(c));
 				(id, arc)
@@ -2039,10 +2702,14 @@ impl From<DBData> for DB {
 			.collect();
 
 		// The timeline's index is derived, like `by_hash`: (ts, id) per owner
+		// — and so is the cursor index, `owner_ids`: the ids themselves, in
+		// order, off the same weak refs
 		let mut by_taken: HashMap<String, BTreeSet<(i64, MediaId)>> = Default::default();
+		let mut owner_ids: HashMap<String, BTreeSet<MediaId>> = Default::default();
 		for (owner, medias) in &by_owner {
 			for m in medias.iter().filter_map(|w| w.upgrade()) {
-				let m = m.read().unwrap();
+				let m = m.rlock();
+				owner_ids.entry(owner.clone()).or_default().insert(m.id);
 				if let Some(t) = m.taken {
 					by_taken
 						.entry(owner.clone())
@@ -2056,7 +2723,7 @@ impl From<DBData> for DB {
 		// whichever goes first knows not to take the file
 		let mut by_hash: HashMap<super::meta::BlobHash, Tenancy> = Default::default();
 		for m in media.values() {
-			let m = m.read().unwrap();
+			let m = m.rlock();
 			if let Some(b3) = m.meta.b3() {
 				index_tenant(&mut by_hash, b3, m.id);
 			}
@@ -2071,12 +2738,14 @@ impl From<DBData> for DB {
 		}
 
 		// No pre-warm at load anymore (`docs/kurji.md`'s seam 1: conversion
-		// is demand-driven) — a boot mints zero conversions; `DB::prewarm`
-		// is the only door that queues one, on a view's or a mount's say-so.
+		// is demand-driven) — a boot mints zero conversions;
+		// `socket::prewarm_page` is the only door that queues one, on a
+		// view's or a mount's say-so.
 		Self {
 			allow_public_post: data.allow_public_post,
 			media,
 			by_owner,
+			owner_ids,
 			by_hash,
 			claims: data.claims.into_iter().collect(),
 			by_claim,
@@ -2085,8 +2754,61 @@ impl From<DBData> for DB {
 			tree: data.tree,
 			views: data.views.into_iter().collect(),
 			task_queue: Default::default(),
+			queued: Default::default(),
 			task_wake: Default::default(),
+			hits: Default::default(),
+			conversion_bytes: conversion_bytes.into(),
+			evict_last: Default::default(),
 			spine: None,
+		}
+	}
+}
+
+/// The version keys this media's *own* policy resolves to — its default
+/// and its pre-warm rungs ([`DEFAULT_VERSION`], [`INITIAL_VERSIONS`]),
+/// run through the planner because a stored default (`c_v=h264&…`) and
+/// the key it actually builds (fully specified) aren't the same string.
+///
+/// The 2–4 `plan::plan` round trips in here are the ones the hardening
+/// plan's P1 took out of eviction's inner loop: this is asked **once per
+/// written row** now ([`DB::record_version`]) and once per record at boot
+/// ([`stamp_policy`]), never per record per completed conversion.
+fn policy_keys(media: &Media) -> HashSet<VersionString> {
+	#[cfg(test)]
+	test_counters::bump(&test_counters::PLANNER);
+	DEFAULT_VERSION
+		.iter()
+		.filter(|(criteria, _)| criteria.matches(media))
+		.map(|(_, version)| version.to_owned())
+		.chain(
+			INITIAL_VERSIONS
+				.iter()
+				.filter(|(criteria, _)| criteria.matches(media))
+				.flat_map(|(_, queries)| queries.iter().map(|q| q.version.clone())),
+		)
+		.filter_map(|raw| {
+			let request = raw.to_version().ok()?;
+			match plan::plan(&media.meta, &request, &media.versions) {
+				Plan::ServeExisting(key) => Some(key),
+				Plan::Remux(v) | Plan::Transcode(v) => Some((&v).into()),
+				Plan::ServeOriginal | Plan::Invalid(_) => None,
+			}
+		})
+		.collect()
+}
+
+/// Stamps [`VersionInfo::policy`] on every one of this record's own
+/// policy keys — the boot pass behind the field's `#[serde(default)]`
+/// (the hardening plan's P1).
+///
+/// Same static tables the write-time stamp reads
+/// ([`DB::protected_keys`]), so a row loaded from before the field lands
+/// exactly where a row written after it would. Idempotent, and free for a
+/// record with no versions — the caller skips those.
+fn stamp_policy(media: &mut Media) {
+	for key in policy_keys(media) {
+		if let Some(info) = media.versions.get_mut(&key) {
+			info.policy = true;
 		}
 	}
 }
@@ -2097,11 +2819,7 @@ impl From<&DB> for DBData {
 	fn from(db: &DB) -> Self {
 		Self {
 			allow_public_post: db.allow_public_post,
-			media: db
-				.media
-				.values()
-				.map(|v| v.read().unwrap().clone())
-				.collect(),
+			media: db.media.values().map(|v| v.rlock().clone()).collect(),
 			// by_owner: db.by_owner.clone(),
 			by_owner: db
 				.by_owner
@@ -2111,7 +2829,7 @@ impl From<&DB> for DBData {
 						owner.to_owned(),
 						medias
 							.iter()
-							.filter_map(|v| v.upgrade().map(|v| v.read().unwrap().id))
+							.filter_map(|v| v.upgrade().map(|v| v.rlock().id))
 							.collect(),
 					)
 				})
@@ -2173,11 +2891,7 @@ mod test {
 		test_env::init();
 		let mut db = DB::default();
 		let data = vec![1u8, 2, 3];
-		let id = db
-			.add(test_media(1, &data), "alice".into())
-			.read()
-			.unwrap()
-			.id;
+		let id = db.add(test_media(1, &data), "alice".into()).rlock().id;
 
 		assert!(db.is_owner(id, "alice"));
 		assert!(!db.is_owner(id, "mallory"));
@@ -2266,6 +2980,127 @@ mod test {
 		assert!(db.unfile(&b3).is_empty(), "nothing left to unfile");
 	}
 
+	/// D8: the unfiling happens **inside** the delete, not after it in the
+	/// door. A record's last owner deleting it takes its `tree/` names
+	/// with it, in the same guarded mutation that removes the record —
+	/// and the names stay when another record still holds the bytes.
+	#[test]
+	fn a_delete_takes_the_tree_names_with_it() {
+		test_env::init();
+		let mut db = DB::default();
+		let data = vec![41u8, 42, 43];
+		let b3 = FileMeta::from(&data).b3().unwrap();
+		db.add(test_media(41, &data), "alice".into());
+		db.add_owner(41u64.into(), "bob".into());
+		let stat = tree::Stat {
+			kind: tree::EntryKind::File,
+			blob: Some(b3),
+			size: 3,
+			mtime: 1,
+		};
+		{
+			let tree = db.tree_mut();
+			let laptop = tree
+				.ensure_path(tree::Tree::root(), ["hosts", "laptop"], "alice")
+				.unwrap();
+			let year = tree
+				.ensure_path(tree::Tree::root(), ["tree", "2026"], "alice")
+				.unwrap();
+			tree.upsert(laptop, "clip.mp4", stat, "alice").unwrap();
+			tree.upsert(year, "clip.mp4", stat, "alice").unwrap();
+		}
+
+		// One of two owners leaves: the bytes stay, so the names do
+		let (media, unfiled) = db.del_named(41u64.into(), "alice").unwrap();
+		assert!(media.is_none(), "bob still owns it");
+		assert!(
+			unfiled.is_empty(),
+			"names point at bytes, and the bytes stay"
+		);
+		let canonical = db.tree().lookup(tree::Tree::root(), "tree").unwrap();
+		assert!(db.tree().lookup(canonical, "2026").is_some());
+
+		// The last owner leaves: the bytes go, and the names with them
+		let (media, mut unfiled) = db.del_named(41u64.into(), "bob").unwrap();
+		assert!(media.is_some(), "the record went");
+		unfiled.sort();
+		assert_eq!(unfiled, ["tree/2026/", "tree/2026/clip.mp4"]);
+		assert!(
+			db.tree().lookup(canonical, "2026").is_none(),
+			"the emptied folder went with its last file"
+		);
+		let hosts = db.tree().lookup(tree::Tree::root(), "hosts").unwrap();
+		let laptop = db.tree().lookup(hosts, "laptop").unwrap();
+		assert!(
+			db.tree().lookup(laptop, "clip.mp4").is_some(),
+			"provenance stays"
+		);
+		assert!(
+			db.tree_mut().take_dirt().is_empty(),
+			"the tree ops rode the delete's own commit"
+		);
+	}
+
+	/// D8's boot half: a delete that crashed between its commit and the
+	/// door's unfiling left a `tree/` name pointing at nothing. One pass
+	/// takes those off — and leaves alone any name whose bytes are still
+	/// in the store, whatever the records say.
+	#[test]
+	fn boot_reconciles_tree_names_that_point_at_nothing() {
+		test_env::init();
+		let mut db = DB::default();
+		let gone = FileMeta::from(&vec![51u8, 52]).b3().unwrap();
+		let here = FileMeta::from(&vec![53u8, 54]).b3().unwrap();
+		let kept = blobs::path(&here);
+		std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+		std::fs::write(&kept, [53u8, 54]).unwrap();
+		let stat = |b3| tree::Stat {
+			kind: tree::EntryKind::File,
+			blob: Some(b3),
+			size: 2,
+			mtime: 1,
+		};
+		{
+			let tree = db.tree_mut();
+			let canonical = tree
+				.ensure_path(tree::Tree::root(), ["tree", "old"], "alice")
+				.unwrap();
+			let laptop = tree
+				.ensure_path(tree::Tree::root(), ["hosts", "laptop"], "alice")
+				.unwrap();
+			tree
+				.upsert(canonical, "stranded.bin", stat(gone), "alice")
+				.unwrap();
+			tree
+				.upsert(canonical, "still_here.bin", stat(here), "alice")
+				.unwrap();
+			tree
+				.upsert(laptop, "stranded.bin", stat(gone), "alice")
+				.unwrap();
+		}
+		db.tree_mut().take_dirt();
+
+		assert_eq!(db.reconcile_tree(), 1, "one name pointed at nothing");
+		let canonical = db.tree().lookup(tree::Tree::root(), "tree").unwrap();
+		let old = db.tree().lookup(canonical, "old").unwrap();
+		assert!(db.tree().lookup(old, "stranded.bin").is_none());
+		assert!(
+			db.tree().lookup(old, "still_here.bin").is_some(),
+			"bytes in the store keep their name, record or no record"
+		);
+		let hosts = db.tree().lookup(tree::Tree::root(), "hosts").unwrap();
+		let laptop = db.tree().lookup(hosts, "laptop").unwrap();
+		assert!(
+			db.tree().lookup(laptop, "stranded.bin").is_some(),
+			"provenance is not a claim that the bytes are here"
+		);
+		assert!(
+			!db.tree_mut().take_dirt().is_empty(),
+			"journaled, so the tree's undo can put it back with the bytes"
+		);
+		assert_eq!(db.reconcile_tree(), 0, "nothing left to reconcile");
+	}
+
 	#[test]
 	fn dedup_and_multi_owner() {
 		test_env::init();
@@ -2275,15 +3110,11 @@ mod test {
 		// alphabet, not an index key
 		let hash = FileMeta::from(&data).b3().unwrap();
 
-		let id = db
-			.add(test_media(1, &data), "alice".into())
-			.read()
-			.unwrap()
-			.id;
+		let id = db.add(test_media(1, &data), "alice".into()).rlock().id;
 
 		// An upload of identical content finds the existing media
 		let existing = db.get_by_hash(&hash).expect("hash should be indexed");
-		assert_eq!(existing.read().unwrap().id, id);
+		assert_eq!(existing.rlock().id, id);
 
 		// The second uploader becomes an additional owner of the same media
 		db.add_owner(id, "bob".into());
@@ -2330,15 +3161,11 @@ mod test {
 		let mut db = DB::default();
 		let data = vec![10u8, 20, 30];
 		let b3 = FileMeta::from(&data).b3().unwrap();
-		let first = db
-			.add(test_media(1, &data), "alice".into())
-			.read()
-			.unwrap()
-			.id;
+		let first = db.add(test_media(1, &data), "alice".into()).rlock().id;
 
 		let mut twin = test_media(2, &data);
 		twin.name = "sunset.jpg".into();
-		let second = db.add(twin, "bob".into()).read().unwrap().id;
+		let second = db.add(twin, "bob".into()).rlock().id;
 		assert_eq!(
 			second, first,
 			"the insert answers with the record that already holds these bytes"
@@ -2346,14 +3173,14 @@ mod test {
 		assert!(db.get(2u64.into()).is_none(), "one blob, one record");
 		assert!(db.is_owner(first, "alice"));
 		assert!(db.is_owner(first, "bob"), "the joiner became an owner");
-		assert_eq!(db.get_by_hash(&b3).unwrap().read().unwrap().id, first);
+		assert_eq!(db.get_by_hash(&b3).unwrap().rlock().id, first);
 		// An empty name fills from the joiner, like the doors' fast path…
-		assert_eq!(db.get(first).unwrap().read().unwrap().name, "sunset.jpg");
+		assert_eq!(db.get(first).unwrap().rlock().name, "sunset.jpg");
 		// …and a name an owner set is never overwritten
 		let mut third = test_media(3, &data);
 		third.name = "IMG_0001.jpg".into();
 		db.add(third, "carol".into());
-		assert_eq!(db.get(first).unwrap().read().unwrap().name, "sunset.jpg");
+		assert_eq!(db.get(first).unwrap().rlock().name, "sunset.jpg");
 
 		// One owner leaving keeps the record; the last takes it
 		assert!(matches!(db.del(first, "bob"), Ok(None)));
@@ -2372,11 +3199,7 @@ mod test {
 		let mut db = DB::default();
 		let data = vec![40u8, 50, 60];
 		let b3 = FileMeta::from(&data).b3().unwrap();
-		let a = db
-			.add(test_media(1, &data), "alice".into())
-			.read()
-			.unwrap()
-			.id;
+		let a = db.add(test_media(1, &data), "alice".into()).rlock().id;
 		// The twin arrives the way history does: replayed, not added
 		db.apply(&Op::MediaAdd {
 			media: Box::new(test_media(2, &data)),
@@ -2388,16 +3211,12 @@ mod test {
 		// Whichever tenant goes first, the bytes still have a record
 		assert!(matches!(db.del(a, "alice"), Ok(Some(_))));
 		assert_eq!(
-			db.get_by_hash(&b3).map(|m| m.read().unwrap().id),
+			db.get_by_hash(&b3).map(|m| m.rlock().id),
 			Some(b),
 			"the survivor answers for the hash"
 		);
 		// A third upload of the same bytes now joins the survivor
-		let joined = db
-			.add(test_media(3, &data), "carol".into())
-			.read()
-			.unwrap()
-			.id;
+		let joined = db.add(test_media(3, &data), "carol".into()).rlock().id;
 		assert_eq!(joined, b);
 		assert!(matches!(db.del(b, "carol"), Ok(None)));
 		assert!(matches!(db.del(b, "bob"), Ok(Some(_))));
@@ -2408,18 +3227,14 @@ mod test {
 
 		// The same through the replay door: a journaled delete of one
 		// tenant leaves the other indexed
-		let a = db
-			.add(test_media(4, &data), "alice".into())
-			.read()
-			.unwrap()
-			.id;
+		let a = db.add(test_media(4, &data), "alice".into()).rlock().id;
 		db.apply(&Op::MediaAdd {
 			media: Box::new(test_media(5, &data)),
 			owner: "bob".into(),
 		});
 		db.apply(&Op::MediaDel { id: a });
 		assert_eq!(
-			db.get_by_hash(&b3).map(|m| m.read().unwrap().id),
+			db.get_by_hash(&b3).map(|m| m.rlock().id),
 			Some(MediaId::from(5u64))
 		);
 		db.apply(&Op::MediaDel { id: 5u64.into() });
@@ -2437,11 +3252,7 @@ mod test {
 		let path = blobs::path(&b3);
 		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
 		std::fs::write(&path, &data).unwrap();
-		let id = db
-			.add(test_media(1, &data), "alice".into())
-			.read()
-			.unwrap()
-			.id;
+		let id = db.add(test_media(1, &data), "alice".into()).rlock().id;
 
 		assert_eq!(db.release_blob(&b3), Ok(false), "held: nothing moves");
 		assert!(path.exists());
@@ -2462,11 +3273,7 @@ mod test {
 		test_env::init();
 		let mut db = DB::default();
 		let data = vec![70u8, 71, 72];
-		let id = db
-			.add(test_media(1, &data), "alice".into())
-			.read()
-			.unwrap()
-			.id;
+		let id = db.add(test_media(1, &data), "alice".into()).rlock().id;
 		let (tx, mut rx) = tokio::sync::oneshot::channel();
 		let _ref =
 			VersionReference::from((id, VersionString::from("type=image/webp&max=500_2")));
@@ -2588,11 +3395,7 @@ mod test {
 		let mut db = DB::default();
 		let data = vec![10u8, 11, 12];
 		let hash = FileMeta::from(&data).b3().unwrap();
-		let id = db
-			.add(test_media(1, &data), "alice".into())
-			.read()
-			.unwrap()
-			.id;
+		let id = db.add(test_media(1, &data), "alice".into()).rlock().id;
 
 		// A note states its references
 		let removed = db.reconcile_claims(
@@ -2634,11 +3437,7 @@ mod test {
 		test_env::init();
 		let mut db = DB::default();
 		let data = vec![13u8, 14, 15];
-		let id = db
-			.add(test_media(1, &data), "alice".into())
-			.read()
-			.unwrap()
-			.id;
+		let id = db.add(test_media(1, &data), "alice".into()).rlock().id;
 
 		db.reconcile_claims(
 			"chunk",
@@ -2673,11 +3472,7 @@ mod test {
 		test_env::init();
 		let mut db = DB::default();
 		let data = vec![16u8, 17, 18];
-		let id = db
-			.add(test_media(1, &data), "alice".into())
-			.read()
-			.unwrap()
-			.id;
+		let id = db.add(test_media(1, &data), "alice".into()).rlock().id;
 		db.reconcile_claims("chunk", [("note1".to_string(), [id].into())].into(), false);
 
 		// No gallery, no quota, no rights — a claim only keeps bytes alive
@@ -2717,11 +3512,7 @@ mod test {
 		test_env::init();
 		let mut db = DB::default();
 		let data = vec![19u8, 20, 21];
-		let id = db
-			.add(test_media(1, &data), "alice".into())
-			.read()
-			.unwrap()
-			.id;
+		let id = db.add(test_media(1, &data), "alice".into()).rlock().id;
 		db.reconcile_claims("chunk", [("note1".to_string(), [id].into())].into(), false);
 
 		// Through the savefile and back: the claim survives, and so does the
@@ -2760,13 +3551,13 @@ mod test {
 		assert!(media.meta.b3().is_none(), "the savefile predates the store");
 
 		let db = Arc::new(RwLock::new(DB::default()));
-		db.write().unwrap().add(media, "alice".into());
+		db.wlock().add(media, "alice".into());
 		// …with its original sitting flat in `MEDIA_FOLDER`, named by id
 		let flat = blobs::legacy_path(id);
 		std::fs::create_dir_all(flat.parent().unwrap()).unwrap();
 		std::fs::write(&flat, &data).unwrap();
 		assert_eq!(
-			db.read().unwrap().original_path(id),
+			db.rlock().original_path(id),
 			flat,
 			"until the migration runs, the record points at the flat file"
 		);
@@ -2774,18 +3565,18 @@ mod test {
 		migrate_legacy(&db);
 
 		let b3 = {
-			let media = db.read().unwrap().get(id).unwrap();
-			let b3 = media.read().unwrap().meta.b3();
+			let media = db.rlock().get(id).unwrap();
+			let b3 = media.rlock().meta.b3();
 			b3.expect("the record learned its full hash")
 		};
 		assert_eq!(b3, BlobHash::from(blake3::hash(&data)));
 		let blob = blobs::path(&b3);
 		assert_eq!(std::fs::read(&blob).unwrap(), data);
 		assert!(!flat.exists(), "the flat file moved, not copied");
-		assert_eq!(db.read().unwrap().original_path(id), blob);
+		assert_eq!(db.rlock().original_path(id), blob);
 		// A record that predates the store is dedup-invisible until the
 		// migration teaches it its full hash — then the index knows it
-		assert!(db.read().unwrap().get_by_hash(&b3).is_some());
+		assert!(db.rlock().get_by_hash(&b3).is_some());
 
 		// A second run is the no-op that makes boot instant
 		migrate_legacy(&db);
@@ -2933,7 +3724,7 @@ mod test {
 				meta,
 				..Default::default()
 			};
-			db.add(media, "alice".into()).read().unwrap().id
+			db.add(media, "alice".into()).rlock().id
 		};
 
 		// Empty version resolves to the original file
@@ -2958,7 +3749,7 @@ mod test {
 		// A version recorded with an error reports the failure
 		{
 			let media = db.get(id).unwrap();
-			let mut media = media.write().unwrap();
+			let mut media = media.wlock();
 			let info = media
 				.versions
 				.entry(VersionString::from("type=image/webp"))
@@ -2973,7 +3764,7 @@ mod test {
 		// A built version whose cache file is missing self-heals into a re-conversion
 		{
 			let media = db.get(id).unwrap();
-			let mut media = media.write().unwrap();
+			let mut media = media.wlock();
 			let info = media
 				.versions
 				.get_mut(&VersionString::from("type=image/webp"))
@@ -3007,8 +3798,7 @@ mod test {
 				},
 				"alice".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 
 		let (path, is_final, _eta) = db.default_version_path(id);
@@ -3036,8 +3826,7 @@ mod test {
 				},
 				"alice".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		let (_, is_final, _) = db.default_version_path(id);
 		assert!(
@@ -3057,8 +3846,7 @@ mod test {
 				},
 				"alice".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		assert!(db.default_version_path(id).1);
 	}
@@ -3085,15 +3873,14 @@ mod test {
 				},
 				"alice".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 
 		let rung = VersionString::from("max=500_2&type=image/webp");
 		let rung_ref = VersionReference::from((id, rung.clone()));
 		{
 			let media = db.get(id).unwrap();
-			let mut media = media.write().unwrap();
+			let mut media = media.wlock();
 			let info = media.versions.entry(rung.clone()).or_default();
 			info.meta._type = "image/webp".into();
 			info.meta.probe = Some(Probe {
@@ -3113,12 +3900,16 @@ mod test {
 			matches!(db.version_path(want.clone()), VersionPath::Queue(_)),
 			"the 2000 must still be a real build — stand-ins are not answers"
 		);
-		assert_eq!(db.standin_path(&want), Some(path.clone()));
+		let (served, meta) = db.standin_path(&want).expect("the built rung stands in");
+		assert_eq!(served, path);
+		assert_eq!(
+			meta._type, "image/webp",
+			"the rung's own row types it, so no door has to open the file"
+		);
 		let count = db
 			.get(id)
 			.unwrap()
-			.read()
-			.unwrap()
+			.rlock()
 			.versions
 			.get(&rung)
 			.unwrap()
@@ -3128,7 +3919,7 @@ mod test {
 		// A rung whose file is gone isn't a stand-in (and the original isn't
 		// on disk in this test either)
 		std::fs::remove_file(&path).ok();
-		assert_eq!(db.standin_path(&want), None);
+		assert!(db.standin_path(&want).is_none());
 	}
 
 	#[test]
@@ -3146,19 +3937,14 @@ mod test {
 				},
 				"alice".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 
 		let key = VersionString::from("type=image/webp");
 		let _ref = VersionReference::from((id, key.clone()));
 		{
 			let media = db.get(id).unwrap();
-			media
-				.write()
-				.unwrap()
-				.versions
-				.insert(key.clone(), <_>::default());
+			media.wlock().versions.insert(key.clone(), <_>::default());
 		}
 		// Stand in for a built artifact
 		let path = _ref.path_out();
@@ -3173,8 +3959,7 @@ mod test {
 		let count = db
 			.get(id)
 			.unwrap()
-			.read()
-			.unwrap()
+			.rlock()
 			.versions
 			.get(&key)
 			.unwrap()
@@ -3306,8 +4091,7 @@ mod test {
 				},
 				"alice".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id
 		};
 		let mp3 = add(20, "audio/mpeg");
@@ -3348,8 +4132,7 @@ mod test {
 				},
 				"alice".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 
 		assert!(db.wants(id, &VersionString::from("max=1000_2&ss=1&type=image/webp")));
@@ -3379,8 +4162,7 @@ mod test {
 				},
 				"alice".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 
 		// The default this media pre-warms is protected from eviction
@@ -3398,8 +4180,7 @@ mod test {
 		let versions = |db: &DB| {
 			db.get(id)
 				.unwrap()
-				.read()
-				.unwrap()
+				.rlock()
 				.versions
 				.keys()
 				.cloned()
@@ -3493,33 +4274,180 @@ mod test {
 		assert!(
 			db.get(a)
 				.unwrap()
-				.read()
-				.unwrap()
+				.rlock()
 				.versions
 				.contains_key(&default_key),
 			"defaults are never evicted"
 		);
+		assert!(!db.get(a).unwrap().rlock().versions.contains_key(&key(0)));
 		assert!(
-			!db
-				.get(a)
-				.unwrap()
-				.read()
-				.unwrap()
-				.versions
-				.contains_key(&key(0))
-		);
-		assert!(
-			db.get(b)
-				.unwrap()
-				.read()
-				.unwrap()
-				.versions
-				.contains_key(&key(0)),
+			db.get(b).unwrap().rlock().versions.contains_key(&key(0)),
 			"the newer hit survives — eviction stops once under budget"
 		);
 
 		// Comfortably under budget: nothing left to evict
 		assert!(db.evict_over_budget(1_000_000).is_empty());
+	}
+
+	/// The hardening plan's P1: eviction runs at most once per debounce
+	/// window however many conversions land, and the pass it runs asks the
+	/// planner **nothing** — protection rides the row now, stamped when
+	/// the row was written.
+	#[test]
+	fn eviction_is_debounced_and_never_asks_the_planner() {
+		test_env::init();
+		let mut db = DB::default();
+		let key = |i: usize| VersionString::from(&format!("crop=1x1+{i}+0")[..]);
+		let entry = |size: u64, last_hit: u64| {
+			let mut info = VersionInfo::default();
+			info.meta.size = size;
+			info.last_hit = last_hit;
+			info
+		};
+		// Twenty records, one evictable artifact each, oldest hit first
+		let ids: Vec<MediaId> = (100..120u64).map(|i| png(&mut db, i)).collect();
+		for (n, id) in ids.iter().enumerate() {
+			db.record_version(*id, key(n), entry(100, n as u64 + 1));
+		}
+		assert_eq!(
+			db.conversion_bytes(),
+			db.conversion_bytes_recount(),
+			"the running total agrees with a full recount"
+		);
+
+		// A budget half of what's there, and one "conversion finished" per
+		// record — the loop the old pass ran its whole-corpus planner scan
+		// inside, once each
+		let budget = db.conversion_bytes() / 2;
+		let passes = test_counters::get(&test_counters::EVICTIONS);
+		let asked = test_counters::get(&test_counters::PLANNER_IN_EVICTION);
+		let mut evicted = 0;
+		for _ in &ids {
+			evicted += db.evict_debounced(budget).len();
+		}
+		assert_eq!(
+			test_counters::get(&test_counters::EVICTIONS) - passes,
+			1,
+			"twenty completions, one pass"
+		);
+		assert_eq!(
+			test_counters::get(&test_counters::PLANNER_IN_EVICTION) - asked,
+			0,
+			"and the pass never asks the planner"
+		);
+		assert_eq!(evicted, 10, "half the artifacts, oldest hit first");
+		assert!(db.conversion_bytes() <= budget, "back under budget");
+		assert_eq!(db.conversion_bytes(), db.conversion_bytes_recount());
+		// The oldest went, the newest stayed
+		assert!(
+			!db
+				.get(ids[0])
+				.unwrap()
+				.rlock()
+				.versions
+				.contains_key(&key(0))
+		);
+		assert!(
+			db.get(ids[19])
+				.unwrap()
+				.rlock()
+				.versions
+				.contains_key(&key(19))
+		);
+
+		// Still over? Doesn't matter — the window hasn't passed
+		let passes = test_counters::get(&test_counters::EVICTIONS);
+		assert!(db.evict_debounced(1).is_empty(), "debounced");
+		assert_eq!(test_counters::get(&test_counters::EVICTIONS), passes);
+		// …and a box under budget never runs it at all
+		let mut fresh = DB::default();
+		let id = png(&mut fresh, 200);
+		fresh.record_version(id, key(0), entry(10, 1));
+		let passes = test_counters::get(&test_counters::EVICTIONS);
+		assert!(fresh.evict_debounced(1_000_000).is_empty());
+		assert!(fresh.evict_debounced(0).is_empty(), "0 is still no budget");
+		assert_eq!(
+			test_counters::get(&test_counters::EVICTIONS),
+			passes,
+			"under budget, or no budget: no scan"
+		);
+	}
+
+	/// A record's own policy versions are exempt from the byte budget, and
+	/// the exemption is decided when the row is written — including for
+	/// rows written before the field existed, which the boot pass stamps.
+	#[test]
+	fn a_policy_version_is_stamped_at_write_and_at_boot() {
+		test_env::init();
+		let mut db = DB::default();
+		let id = png(&mut db, 210);
+		let default_key = VersionString::from("max=2000_2&type=image/webp");
+		let crop = VersionString::from("crop=1x1+0+0");
+		db.record_version(id, default_key.clone(), VersionInfo::default());
+		db.record_version(id, crop.clone(), VersionInfo::default());
+		{
+			let m = db.get(id).unwrap();
+			let m = m.rlock();
+			assert!(m.versions[&default_key].policy, "a default is policy");
+			assert!(!m.versions[&crop].policy, "an arbitrary crop is not");
+		}
+
+		// A savefile from before the field: `policy` defaults to false, and
+		// the load stamps it back from the same static tables
+		let mut data = DBData::from(&db);
+		for m in &mut data.media {
+			for info in m.versions.values_mut() {
+				info.policy = false;
+			}
+		}
+		let loaded = DB::from(data);
+		let m = loaded.get(id).unwrap();
+		let m = m.rlock();
+		assert!(m.versions[&default_key].policy, "the boot pass stamps it");
+		assert!(!m.versions[&crop].policy);
+	}
+
+	/// The hardening plan's R9: an interrupted resumable upload is state,
+	/// not litter. Boot's reaper takes every other `.part` and leaves the
+	/// sliced door's pair alone — until it's older than the history
+	/// window, which is nobody's upload anymore.
+	#[test]
+	fn a_resumable_slice_survives_a_reboot() {
+		test_env::init();
+		let dir = kurji::test_env::TmpDir::new("def", "resumable");
+		let hex = "a".repeat(64);
+		let write = |name: &str| {
+			let p = dir.path().join(name);
+			std::fs::write(&p, b"bytes").unwrap();
+			p
+		};
+		let slice = write(&format!("ingest_{hex}.part"));
+		let sidecar = write(&format!("ingest_{hex}.off"));
+		let batch = write(&format!("ingest_{hex}_babab_babab.part"));
+		let web = write(&format!("{hex}.part"));
+
+		// A boot right now: everything on disk predates it
+		clean_parts_in(dir.path(), SystemTime::now());
+		assert!(slice.exists(), "the resume point stays");
+		assert!(sidecar.exists(), "…and what it's acked, with it");
+		assert!(!batch.exists(), "a batch door's spool is a leftover");
+		assert!(!web.exists(), "so is the web door's");
+
+		// Past the history window it's litter like the rest
+		age(
+			&slice,
+			Duration::from_secs(*kurji::MEDIA_HISTORY_WINDOW_SECS + 60),
+		);
+		age(
+			&sidecar,
+			Duration::from_secs(*kurji::MEDIA_HISTORY_WINDOW_SECS + 60),
+		);
+		clean_parts_in(dir.path(), SystemTime::now());
+		assert!(
+			!slice.exists(),
+			"nobody is coming back for a 90-day-old upload"
+		);
+		assert!(!sidecar.exists());
 	}
 
 	#[test]
@@ -3545,8 +4473,7 @@ mod test {
 			},
 			"alice".into(),
 		)
-		.read()
-		.unwrap()
+		.rlock()
 		.id
 	}
 
@@ -3616,8 +4543,7 @@ mod test {
 				},
 				"alice".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		assert_eq!(db.tasks_len(), 0, "nothing pre-warms off the counter");
 
@@ -3630,14 +4556,14 @@ mod test {
 		let original = db.original_path(id);
 		db.put_on_the_counter(id, true).unwrap();
 		assert_eq!(db.tasks_len(), 0, "promotion doesn't schedule either");
-		assert!(DB::on_the_counter(&db.get(id).unwrap().read().unwrap()));
+		assert!(DB::on_the_counter(&db.get(id).unwrap().rlock()));
 		assert_eq!(db.original_path(id), original, "zero bytes moved");
 
 		// Taking it back off the counter doesn't touch `shared` — they're
 		// independent facts now
-		db.get(id).unwrap().write().unwrap().shared = true;
+		db.get(id).unwrap().wlock().shared = true;
 		db.put_on_the_counter(id, false).unwrap();
-		assert!(!DB::on_the_counter(&db.get(id).unwrap().read().unwrap()));
+		assert!(!DB::on_the_counter(&db.get(id).unwrap().rlock()));
 		assert!(
 			db.is_shared(id),
 			"the counter and the share bit don't move together"
@@ -3653,7 +4579,7 @@ mod test {
 		assert!(!db.is_shared(id), "an id is not a credential");
 		assert!(!db.is_shared(999u64.into()), "nor is a made-up one");
 
-		db.get(id).unwrap().write().unwrap().shared = true;
+		db.get(id).unwrap().wlock().shared = true;
 		assert!(db.is_shared(id));
 	}
 
@@ -3672,19 +4598,20 @@ mod test {
 		// An empty request whose default isn't built: the original, marked
 		// provisional — and *not* queued, where `default_version_path` would
 		// have queued it
-		assert_eq!(
-			db.public_version_path(id, &VersionString::default())
-				.unwrap(),
-			(original.clone(), false)
-		);
+		let (path, is_final, meta) = db
+			.public_version_path(id, &VersionString::default())
+			.unwrap();
+		assert_eq!((path, is_final), (original.clone(), false));
+		// …and the original's own row rides along, so the X-Accel offload
+		// never opens the file to guess its type (P15)
+		assert_eq!(meta.map(|m| m._type), Some("image/png".to_string()));
 		assert_eq!(db.tasks_len(), queued, "public traffic queues nothing");
 
 		// A specific version that isn't built: the original, same rule
 		let key = VersionString::from("type=image/webp");
-		assert_eq!(
-			db.public_version_path(id, &key).unwrap(),
-			(original.clone(), false)
-		);
+		let (path, is_final, meta) = db.public_version_path(id, &key).unwrap();
+		assert_eq!((path, is_final), (original.clone(), false));
+		assert_eq!(meta.map(|m| m._type), Some("image/png".to_string()));
 		assert_eq!(db.tasks_len(), queued);
 
 		// Once the artifact exists (the owner previewed it, or the upload
@@ -3695,21 +4622,25 @@ mod test {
 		std::fs::write(&path, b"artifact").unwrap();
 		db.get(id)
 			.unwrap()
-			.write()
-			.unwrap()
+			.wlock()
 			.versions
 			.insert(key.clone(), <_>::default());
 
+		let served = db.public_version_path(id, &key).unwrap();
 		assert_eq!(
-			db.public_version_path(id, &key).unwrap(),
+			(served.0, served.1),
 			(path.clone(), true),
 			"an already-cached conversion is served, and is the final answer"
+		);
+		assert!(
+			served.2.is_some(),
+			"the artifact's row answers for it, so the door never has to sniff"
 		);
 		assert_eq!(db.tasks_len(), queued);
 
 		// `raw`-equivalent: the original itself is always servable, from the
 		// content-addressed store
-		let b3 = db.get(id).unwrap().read().unwrap().meta.b3().unwrap();
+		let b3 = db.get(id).unwrap().rlock().meta.b3().unwrap();
 		assert_eq!(original, blobs::path(&b3));
 
 		// An unknown media is a deterministic refusal, not a queued build
@@ -3718,6 +4649,67 @@ mod test {
 			Err(DbError::NotFound)
 		));
 		assert_eq!(db.tasks_len(), queued);
+
+		std::fs::remove_file(&path).ok();
+	}
+
+	/// The share-link tier is exactly the traffic the X-Accel offload
+	/// exists for, and a *stand-in* is the case that used to slip through
+	/// it: the ladder answers with some other key's file, so the row this
+	/// call already read is the wrong one and the door reopened the file
+	/// to sniff it. The rung answers for itself now (the plan's P15).
+	#[test]
+	fn a_public_stand_in_carries_the_row_that_answered_for_it() {
+		test_env::init();
+		use crate::db::probe::Probe;
+		let mut db = DB::default();
+		let mut meta = FileMeta::from(&vec![41u8, 42]);
+		meta._type = "image/png".into();
+		meta.probe = Some(Probe {
+			width: Some(4000),
+			height: Some(4000),
+			kind: SourceKind::Raster,
+			..Default::default()
+		});
+		let id = db
+			.add(
+				Media {
+					id: 41u64.into(),
+					meta,
+					..Default::default()
+				},
+				"alice".into(),
+			)
+			.rlock()
+			.id;
+
+		// The small rung exists; the big one the visitor asks for doesn't
+		let rung = VersionString::from("max=500_2&type=image/webp");
+		{
+			let media = db.get(id).unwrap();
+			let mut media = media.wlock();
+			let info = media.versions.entry(rung.clone()).or_default();
+			info.meta._type = "image/webp".into();
+			info.meta.probe = Some(Probe {
+				width: Some(500),
+				height: Some(500),
+				kind: SourceKind::Raster,
+				..Default::default()
+			});
+		}
+		let path = VersionReference::from((id, rung.clone())).path_out();
+		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+		std::fs::write(&path, b"rung").unwrap();
+
+		let asked = VersionString::from("max=2000_2&type=image/webp");
+		let (served, is_final, meta) = db.public_version_path(id, &asked).unwrap();
+		assert_eq!(served, path, "the built rung stands in for the ask");
+		assert!(!is_final, "a stand-in is never the last word");
+		assert_eq!(
+			meta.map(|m| m._type),
+			Some("image/webp".to_string()),
+			"the rung's own row types it — no reopen, no sniff"
+		);
 
 		std::fs::remove_file(&path).ok();
 	}
@@ -3734,7 +4726,7 @@ mod test {
 		let key = VersionString::from("type=image/webp");
 		{
 			let media = db.get(id).unwrap();
-			let mut media = media.write().unwrap();
+			let mut media = media.wlock();
 			media.versions.entry(key.clone()).or_default().error = Some("boom".into());
 		}
 		assert!(db.public_version_path(id, &key).is_err());
@@ -3749,7 +4741,7 @@ mod test {
 		let mut db = DB::default();
 		let gallery = db.add(test_media(1, &vec![0u8; 10]), "john".into());
 		let kept = db.add(test_media(2, &vec![0u8; 20]), "john".into());
-		kept.write().unwrap().counted = false;
+		kept.wlock().counted = false;
 		// A conversion on each wing
 		let artifact = |size: u64| {
 			let mut info = VersionInfo::default();
@@ -3757,13 +4749,11 @@ mod test {
 			info
 		};
 		gallery
-			.write()
-			.unwrap()
+			.wlock()
 			.versions
 			.insert(VersionString::from("max=2000_2"), artifact(5));
 		kept
-			.write()
-			.unwrap()
+			.wlock()
 			.versions
 			.insert(VersionString::from("max=2000_2"), artifact(7));
 
@@ -3783,11 +4773,10 @@ mod test {
 		let a = db.add(test_media(1, &shared_bytes), "john".into());
 		db.add_owner(1u64.into(), "nina".into()); // dedup: one record, two owners
 		let kept = db.add(test_media(2, &vec![2u8; 4]), "nina".into());
-		kept.write().unwrap().counted = false;
+		kept.wlock().counted = false;
 		let mut info = VersionInfo::default();
 		info.meta.size = 3;
-		a.write()
-			.unwrap()
+		a.wlock()
 			.versions
 			.insert(VersionString::from("max=2000_2"), info);
 
@@ -3836,7 +4825,7 @@ mod test {
 		let mut db = DB::default();
 		let id: MediaId = 1u64.into();
 		db.add(test_media(1, &vec![1u8, 2]), "john".into());
-		db.get(id).unwrap().write().unwrap().counted = false;
+		db.get(id).unwrap().wlock().counted = false;
 		assert!(
 			!db.public_readable(id),
 			"off the counter and unclaimed: dark"

@@ -163,6 +163,29 @@ fn load_views(txn: &ReadTransaction) -> HashMap<ViewId, View> {
 /// Where the spine lives: under kurji's data folder, beside the blobs.
 pub fn path() -> PathBuf { Path::new(MEDIA_FOLDER.as_str()).join("spine.redb") }
 
+impl DB {
+	/// Many record rows, one transaction — the batch lane's multi-row
+	/// write ([`DB::flush_hits`], the budget eviction's row updates).
+	///
+	/// One `begin_write`, N inserts, one commit, `Durability::None`, and
+	/// **no barrier**: whichever durable commit comes next carries them to
+	/// disk. That is the whole point — the paths that call this were
+	/// paying one transaction (and, for eviction, one *fsync*) per record,
+	/// with the DB's guard held over every one of them (the hardening
+	/// plan's P1/P2). A `DB` with no spine — every unit test — writes
+	/// nothing and says so by doing nothing.
+	pub(crate) fn persist_records(&self, medias: Vec<Media>) {
+		if medias.is_empty() {
+			return;
+		}
+		let rows = Rows {
+			records_put: medias,
+			..Default::default()
+		};
+		self.spine_commit(rows, vec![], "", false);
+	}
+}
+
 /// The row-level half of one commit. Deletes apply before puts, per
 /// table, so a batch that vacates a slot and refills it lands right.
 #[derive(Default)]
@@ -589,7 +612,7 @@ pub fn adopt(db: &mut DB, spine: Spine) {
 mod test {
 	use std::{collections::BTreeSet, time::Instant};
 
-	use common::utils::get_secs;
+	use common::utils::{LockRecover, get_secs};
 	use kurji::test_env::{self, TmpDir};
 	use serde_json::Value;
 
@@ -645,6 +668,85 @@ mod test {
 		v
 	}
 
+	/// The hardening plan's P2/R5: serving a built artifact bumps its
+	/// counters in memory and touches the spine **not at all**. The rows
+	/// move when the flusher runs — and the whole batch of them costs one
+	/// transaction, not one per hit.
+	#[test]
+	fn a_cache_hit_never_writes_through() {
+		test_env::init();
+		let dir = tmp("hits");
+		let mut db = DB::default();
+		// Two records, each with one built artifact on disk
+		let key = crate::db::version::VersionString::from("type=image/webp");
+		let ids = [1u64, 2u64].map(MediaId::from);
+		let mut paths = vec![];
+		for id in ids {
+			let mut media = test_media(id.inner(), &vec![id.inner() as u8, 9]);
+			media.meta._type = "image/png".into();
+			media.versions.insert(key.clone(), Default::default());
+			db.add(media, "anna".into());
+			let path = crate::db::version::VersionReference::from((id, key.clone())).path_out();
+			std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+			std::fs::write(&path, b"artifact").unwrap();
+			paths.push(path);
+		}
+		adopt(&mut db, spine_at(&dir));
+
+		// What the row says right now, straight off redb
+		let on_disk = |db: &DB, id: MediaId| -> usize {
+			let data = db.spine().unwrap().export().unwrap();
+			data
+				.media
+				.iter()
+				.find(|m| m.id == id)
+				.and_then(|m| m.versions.get(&key).map(|v| v.count))
+				.unwrap_or(0)
+		};
+		assert_eq!(on_disk(&db, ids[0]), 0);
+
+		// Four hits across the two records — the 99% path
+		for id in ids {
+			for _ in 0..2 {
+				assert!(matches!(
+					db.version_path((id, key.clone()).into()),
+					crate::db::version::VersionPath::Ready(_)
+				));
+			}
+		}
+		assert_eq!(
+			db.get(ids[0]).unwrap().rlock().versions[&key].count,
+			2,
+			"memory counts every hit, as it always did"
+		);
+		assert_eq!(
+			(on_disk(&db, ids[0]), on_disk(&db, ids[1])),
+			(0, 0),
+			"…and not one of them wrote through"
+		);
+
+		// The flusher: one batched transaction covers both records
+		let commits =
+			crate::db::def::test_counters::get(&crate::db::def::test_counters::COMMITS);
+		assert_eq!(db.flush_hits(), 2, "both dirty records, once each");
+		assert_eq!(
+			crate::db::def::test_counters::get(&crate::db::def::test_counters::COMMITS)
+				- commits,
+			1,
+			"one transaction for the batch"
+		);
+		assert_eq!(
+			(on_disk(&db, ids[0]), on_disk(&db, ids[1])),
+			(2, 2),
+			"the counts are on disk now"
+		);
+		assert_eq!(db.flush_hits(), 0, "nothing dirty, nothing written");
+
+		for path in paths {
+			std::fs::remove_file(path).ok();
+		}
+	}
+
 	/// The date ladder and the public-claim grants ride the spine: the
 	/// import writes the taken index and the grants row, commits maintain
 	/// them, and a reload rebuilds the same state.
@@ -687,10 +789,7 @@ mod test {
 		drop(db);
 
 		let db = load(spine_at(&dir));
-		let dated: Vec<MediaId> = db
-			.dated_desc("john", None)
-			.map(|m| m.read().unwrap().id)
-			.collect();
+		let dated: Vec<MediaId> = db.dated_desc("john", None).map(|m| m.rlock().id).collect();
 		assert_eq!(
 			dated,
 			vec![3u64.into(), 2u64.into(), 1u64.into()],
@@ -944,14 +1043,12 @@ mod test {
 		let mut old = DB::default();
 		let a = old
 			.add(test_media(1, &vec![1u8, 2, 3]), "alice".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		old.add_owner(a, "bob".into());
 		let b = old
 			.add(test_media(2, &vec![4u8, 5]), "bob".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		old.put_on_the_counter(b, false).unwrap();
 		old.set_claims(claim("babab_dabab"), [a].into());
@@ -996,17 +1093,13 @@ mod test {
 		assert_eq!(db.get_all("bob").len(), 1, "the kept record stays hidden");
 		assert_eq!(db.referenced_by(a), vec![claim("babab_dabab")]);
 		let hash = FileMeta::from(&vec![1u8, 2, 3]).b3().unwrap();
-		assert_eq!(db.get_by_hash(&hash).unwrap().read().unwrap().id, a);
+		assert_eq!(db.get_by_hash(&hash).unwrap().rlock().id, a);
 		assert_eq!(db.tree().lookup(dir_id, "a.txt"), Some(file_id));
 		assert_eq!(db.tree().stat(file_id).unwrap().mtime, 7);
 
 		// …and a mutation after the load writes through like any other
 		let mut db = db;
-		let c = db
-			.add(test_media(3, &vec![9u8]), "carol".into())
-			.read()
-			.unwrap()
-			.id;
+		let c = db.add(test_media(3, &vec![9u8]), "carol".into()).rlock().id;
 		db.persist_barrier();
 		let again = canonical(&db);
 		drop(db);
@@ -1028,8 +1121,7 @@ mod test {
 		// One of everything the log records
 		let a = db
 			.add(test_media(1, &vec![1u8, 2, 3]), "alice".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		db.add_owner(a, "bob".into());
 		db.patch(a, Some("sunset.jpg".into()), Some(true), None)
@@ -1041,18 +1133,12 @@ mod test {
 		db.patch(a, Some("IMG-20190712-WA0001.jpg".into()), None, Some(None))
 			.unwrap();
 		assert_eq!(
-			db.get(a)
-				.unwrap()
-				.read()
-				.unwrap()
-				.taken
-				.map(|t| t.confidence),
+			db.get(a).unwrap().rlock().taken.map(|t| t.confidence),
 			Some(Confidence::Name)
 		);
 		let b = db
 			.add(test_media(2, &vec![4u8, 5]), "bob".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		db.put_on_the_counter(b, false).unwrap();
 		let base = db
@@ -1084,8 +1170,7 @@ mod test {
 		// orphan's removal is its own journal entry
 		let c = db
 			.add(test_media(3, &vec![7u8, 8]), "carol".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		db.set_claims(claim("kobab_kobab"), [c].into());
 		assert!(matches!(db.del(c, "carol"), Ok(None)));

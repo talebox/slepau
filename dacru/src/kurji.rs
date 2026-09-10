@@ -1600,6 +1600,10 @@ fn librarian_text(name: &str, layout: &wire::Layout, count: usize) -> Vec<u8> {
 		wire::Shape::ByKind => "by-kind".to_string(),
 		wire::Shape::ByPerson => "by-person".to_string(),
 		wire::Shape::GroupBy(label) => format!("group-by-{label}"),
+		// The degrade says so out loud: a layout drawn flat because this
+		// box can't draw it is not the same thing as a flat view
+		// (`docs/kurji.md`, "Honesty" — degrade visibly, never silently).
+		wire::Shape::Unknown => "a layout this box can't draw yet, so it's flat here".into(),
 	};
 	let names = match layout.name {
 		wire::NameScheme::Given => "given",
@@ -1617,46 +1621,65 @@ fn librarian_text(name: &str, layout: &wire::Layout, count: usize) -> Vec<u8> {
 /// The status file's one line — a pull surface, read only when a person
 /// looks (`docs/kurji.md`: "never a badge, never a count that nags").
 /// The near-miss half of the honesty line ("9 more look close") needs
-/// kurji's `/edge` door, not yet built as this seam lands; what's here
-/// is the half dacru can already say honestly: how many are in, and —
-/// when a meaning filter couldn't resolve — why the view might be short.
+/// kurji's `/edge` door, which the mount doesn't dial; what's here is the
+/// half the paged answer already carries: how many are in, and — when a
+/// meaning filter couldn't resolve — why the view might be short.
+///
+/// A reason can ride a **whole** answer too: the members are all of them,
+/// but the order isn't the one the view asked for, because ranking them
+/// needed the librarian (`slepau/kurji/src/db/views.rs::ordered_page`,
+/// and the same sentence `/edge` answers with since the door grew its
+/// `reason`). That used to be dropped on the floor here — a view quietly
+/// in the wrong order is exactly the silent subset this file exists to
+/// refuse.
+///
+/// So the reason is the whole sentence when there is one: a view can be
+/// short because the librarian is quiet **or** because the counter sent a
+/// row nobody could read (`client::counter`'s page walk), and naming the
+/// librarian for both would be a wrong answer to "why is my album
+/// missing photos?".
 fn status_text(count: usize, complete: bool, reason: Option<&str>) -> Vec<u8> {
 	let mut line = format!("{count} in this view.\n");
-	if !complete {
-		line.push_str(&format!(
-			"Part of it needs your librarian, and it's quiet right now{}.\n",
-			reason.map(|r| format!(": {r}")).unwrap_or_default()
-		));
+	match (complete, reason) {
+		(false, Some(why)) => line.push_str(&format!("Some of it isn't here: {why}.\n")),
+		(false, None) => {
+			line.push_str("Part of it needs your librarian, and it's quiet right now.\n")
+		},
+		(true, Some(why)) => line.push_str(&format!(
+			"All of it's here, just not in the order you asked for: {why}.\n"
+		)),
+		(true, None) => {},
 	}
 	line.into_bytes()
 }
 
 /// A view's grouping shape, as a subdirectory name — `docs/kurji.md`:
 /// "Layouts that group... render as subdirectories; flat does not."
-/// `ByPerson`/`GroupBy` need meaning data (people, labels) dacru has no
-/// door of its own for yet — everything lands in one bucket until that
-/// door exists (see the report's open item), which is honest-degraded,
-/// never a silent misgroup.
+///
+/// Two degrades, both loud rather than wrong:
+///
+/// - `ByPerson`/`GroupBy` need meaning data (people, labels) dacru has no
+///   door of its own for yet, so everything lands in one `ungrouped/`
+///   bucket until that door exists — honest-degraded, never a silent
+///   misgroup.
+/// - a shape this build can't draw ([`wire::Shape::Unknown`], which is
+///   where `tree` lands until the mount renders it) draws **flat**, the
+///   server's own rule for a layout it can't read. A render is never
+///   worth an `EIO`.
 fn group_key(shape: &wire::Shape, r: &Record) -> Option<String> {
 	match shape {
-		wire::Shape::Flat => None,
+		wire::Shape::Flat | wire::Shape::Unknown => None,
 		wire::Shape::ByDate => {
 			let days = (r.mtime_ns() / 1_000_000_000 / 86_400) as i64;
 			let (y, m, _d) = civil_from_days(days);
 			Some(format!("{y:04}_{m:02}"))
 		},
-		wire::Shape::ByKind => Some(mime_bucket(&r.meta.mime).to_string()),
+		// The record's own kind word, in the facet's eight
+		// (`Record::kind_word`) — the same call the `kind` filter matches
+		// by, so a `by-kind` view's buckets and its membership can never
+		// mean different things by "document".
+		wire::Shape::ByKind => Some(r.kind_word().to_string()),
 		wire::Shape::ByPerson | wire::Shape::GroupBy(_) => Some("ungrouped".to_string()),
-	}
-}
-
-fn mime_bucket(mime: &str) -> &'static str {
-	match mime.split('/').next().unwrap_or("") {
-		"image" => "image",
-		"video" => "video",
-		"audio" => "audio",
-		"text" | "application" => "document",
-		_ => "other",
 	}
 }
 
@@ -1844,6 +1867,19 @@ mod tests {
 			},
 			created,
 			taken: None,
+			kind: None,
+		}
+	}
+
+	/// A record whose bytes are a mime and a name, for the buckets — the
+	/// two facts a paged row actually carries about what a thing is.
+	fn record_of(id: &str, name: &str, mime: &str) -> Record {
+		Record {
+			meta: client::counter::Meta {
+				mime: mime.into(),
+				..record(id, name, b"x", 0).meta
+			},
+			..record(id, name, b"x", 0)
 		}
 	}
 
@@ -2515,6 +2551,137 @@ mod tests {
 		);
 	}
 
+	/// A layout this build can't draw — `tree`, or anything a newer
+	/// Talebox knows — renders **flat** and says so, and never takes the
+	/// tier down with it: a render is not worth an `EIO` for every view in
+	/// `kurji/`. The shape comes off the wire the way the counter sends
+	/// it, so this pins the whole path, not just the enum.
+	#[test]
+	fn an_unknown_layout_renders_flat_never_eio() {
+		let tree: wire::ViewMeta = serde_json::from_str(
+			r#"{"id":"babab_dabab","name":"trip","owner":"john","membership":{},
+			    "layout":{"shape":"tree","name":"given"},"fence":{},"created":1}"#,
+		)
+		.expect("a layout this build can't draw still reads");
+		assert_eq!(tree.layout.shape, wire::Shape::Unknown);
+		let mut pages = HashMap::new();
+		pages.insert("babab_dabab".to_string(), complete(two_records()));
+		let mut r = room_with_views("unknown_shape", vec![tree], pages);
+
+		// The tier stands: the room lists, the view is there, its members
+		// are there — flat, no bucket invented for a shape nobody read.
+		let top = r.room.root_view_rows().expect("no EIO for the tier");
+		assert!(top.iter().any(|e| e.name == "trip" && e.is_dir));
+		let dir = r.room.root_view_lookup("trip").unwrap();
+		let rows = r.room.readdir(dir.ino).unwrap();
+		assert_eq!(
+			rows
+				.iter()
+				.filter(|e| !e.name.starts_with('.'))
+				.map(|e| (e.name.as_str(), e.is_dir))
+				.collect::<Vec<_>>(),
+			[("lake.jpg", false), ("cabin.png", false)],
+			"flat means flat: {rows:?}"
+		);
+
+		// …and the degrade is visible, never silent
+		let librarian = r.room.lookup(dir.ino, VIEW_LIBRARIAN).unwrap();
+		r.room.open(librarian.ino, false, false).unwrap();
+		let text = String::from_utf8(r.room.read(librarian.ino, 0, 4096).unwrap()).unwrap();
+		assert!(
+			text.contains("can't draw yet") && text.contains("flat"),
+			"the librarian says which layout it drew: {text}"
+		);
+	}
+
+	/// `by-kind` buckets speak the facet's **eight** words
+	/// (`docs/kurji.md` item 4, `smuni::rules::kind_of_parts`) — not the
+	/// five mime families the mount used to fold them into, where a text
+	/// file and a zip were both "document".
+	#[test]
+	fn kind_buckets_speak_the_eight_words() {
+		let view = view_meta(
+			"babab_dabab",
+			"everything",
+			wire::Shape::ByKind,
+			wire::NameScheme::Given,
+			0,
+		);
+		let records = vec![
+			record_of("aaaaa_aaaaa", "lake.jpg", "image/jpeg"),
+			record_of("babab_babab", "clip.mp4", "video/mp4"),
+			record_of("cabab_cabab", "song.flac", "audio/flac"),
+			record_of("dabab_dabab", "lease.pdf", "application/pdf"),
+			record_of("fabab_fabab", "notes.txt", "text/plain"),
+			record_of("gabab_gabab", "trip.zip", "application/zip"),
+			// No mime for either: the name is the only leg `code` has,
+			// and a thing nobody can place is `other`, never a sixth
+			// family with a document's name on it
+			record_of("habab_habab", "main.rs", ""),
+			record_of("jabab_jabab", "blob.bin", ""),
+		];
+		let mut pages = HashMap::new();
+		pages.insert("babab_dabab".to_string(), complete(records));
+		let mut r = room_with_views("bykind", vec![view], pages);
+		let dir = r.room.root_view_lookup("everything").unwrap();
+		let rows = r.room.readdir(dir.ino).unwrap();
+		let mut buckets: Vec<&str> = rows
+			.iter()
+			.filter(|e| e.is_dir)
+			.map(|e| e.name.as_str())
+			.collect();
+		buckets.sort_unstable();
+		assert_eq!(buckets, [
+			"archive", "audio", "code", "document", "image", "other", "text", "video"
+		]);
+		// The one the old five got wrong, spelled out: text is text
+		let text = rows.iter().find(|e| e.name == "text").unwrap();
+		assert_eq!(
+			r.room
+				.readdir(text.ino)
+				.unwrap()
+				.iter()
+				.map(|e| e.name.as_str())
+				.collect::<Vec<_>>(),
+			["notes.txt"]
+		);
+	}
+
+	/// A grouping the mount has no door for yet lands in one honest
+	/// `ungrouped/` bucket — never a silent misgroup, and never a bucket
+	/// per person the mount made up.
+	#[test]
+	fn an_unshaped_group_lands_in_ungrouped() {
+		for (test, shape) in [
+			("byperson", wire::Shape::ByPerson),
+			("groupby", wire::Shape::GroupBy("trip".into())),
+		] {
+			let view = view_meta("babab_dabab", "faces", shape, wire::NameScheme::Given, 0);
+			let mut pages = HashMap::new();
+			pages.insert("babab_dabab".to_string(), complete(two_records()));
+			let mut r = room_with_views(test, vec![view], pages);
+			let dir = r.room.root_view_lookup("faces").unwrap();
+			let rows = r.room.readdir(dir.ino).unwrap();
+			let buckets: Vec<&str> = rows
+				.iter()
+				.filter(|e| e.is_dir)
+				.map(|e| e.name.as_str())
+				.collect();
+			assert_eq!(buckets, ["ungrouped"], "{test}: one bucket, honestly");
+			let ungrouped = rows.iter().find(|e| e.name == "ungrouped").unwrap();
+			assert_eq!(
+				r.room
+					.readdir(ungrouped.ino)
+					.unwrap()
+					.iter()
+					.map(|e| e.name.as_str())
+					.collect::<Vec<_>>(),
+				["lake.jpg", "cabin.png"],
+				"{test}: every member is in it"
+			);
+		}
+	}
+
 	/// The status file is the honesty line: how many are in, and — when
 	/// a meaning filter couldn't resolve — why the view might be short.
 	/// `docs/kurji.md`: "a view that can't lie about its edges."
@@ -2543,12 +2710,49 @@ mod tests {
 		let bytes = r.room.read(status.ino, 0, 4096).unwrap();
 		let text = String::from_utf8(bytes).unwrap();
 		assert!(text.contains("0 in this view"));
+		assert!(text.contains("Some of it isn't here"));
 		assert!(text.contains("lanli isn't configured on this box"));
 
 		let librarian = r.room.lookup(dir.ino, VIEW_LIBRARIAN).unwrap();
 		r.room.open(librarian.ino, false, false).unwrap();
 		let bytes = r.room.read(librarian.ino, 0, 4096).unwrap();
 		assert!(String::from_utf8(bytes).unwrap().contains("wedding"));
+	}
+
+	/// A reason rides a **whole** answer too: every member is here, but
+	/// the order isn't the one the view asked for, because ranking them
+	/// needed the librarian. `.status` says it — the sentence the paged
+	/// door (and `/edge`) already carries used to be dropped on the
+	/// floor, which made a wrongly-ordered view look like a right one.
+	#[test]
+	fn a_whole_view_in_the_wrong_order_says_so() {
+		let view = view_meta(
+			"babab_dabab",
+			"closest",
+			wire::Shape::Flat,
+			wire::NameScheme::Given,
+			0,
+		);
+		let mut pages = HashMap::new();
+		pages.insert("babab_dabab".to_string(), wire::Listing {
+			records: two_records(),
+			complete: true,
+			reason: Some("lanli isn't configured on this box".into()),
+		});
+		let mut r = room_with_views("order", vec![view], pages);
+		let dir = r.room.root_view_lookup("closest").unwrap();
+		let status = r.room.lookup(dir.ino, VIEW_STATUS).unwrap();
+		r.room.open(status.ino, false, false).unwrap();
+		let text = String::from_utf8(r.room.read(status.ino, 0, 4096).unwrap()).unwrap();
+		assert!(text.contains("2 in this view"));
+		assert!(
+			text.contains("lanli isn't configured on this box"),
+			"the reason is said, not swallowed: {text}"
+		);
+		assert!(
+			!text.contains("needs your librarian, and it's quiet"),
+			"a whole view is never reported short: {text}"
+		);
 	}
 
 	/// No verbs that move a user's file: a view renders, it doesn't take

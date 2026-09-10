@@ -24,6 +24,7 @@ use common::{
 	init::backup::spine_backup_service,
 	node::Slepau,
 	socket::{ResourceMessage, SocketOpts},
+	utils::LockRecover,
 };
 use hyper::StatusCode;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -62,7 +63,13 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// burst (a browsed dir's thumbs all ask at once); the service drains
 	// it greedily, so senders shouldn't stall on capacity.
 	let (task_tx, task_rx) = mpsc::channel(64);
-	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(16);
+	// 256 and not 16 (the hardening plan's P13): a wave of finished
+	// conversions — a page of thumbs, an import's backlog draining — used
+	// to overrun a 16-slot ring, and a lagged socket *skips* the pings it
+	// missed (`common::socket`), so a viewer sat on stand-ins until they
+	// asked for something again. The ring is pointers; the insurance is
+	// cheap. Lagged-skip stays the backstop.
+	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(256);
 
 	// The pusher rides the same fanout the sockets do — one subscriber per
 	// service process, beside the socket loop rather than in
@@ -74,6 +81,10 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// savefile (or pool head, or legacy backup) imports into it exactly once
 	let db = db::spine::boot(conf);
 	let db = Arc::new(RwLock::new(db));
+	// Handed out once, the way the conversion service takes `task_wake`:
+	// the serving doors mark a record here after their guards drop, and
+	// nothing on that path opens a transaction (the hardening plan's P2).
+	let hits = db.rlock().hits();
 	// The sweeps' all-clear: the conversion service queues but starts
 	// nothing until this fires (MEDIA-2). The load fills the queue before
 	// the folders have been looked at, and a conversion racing the sweeps
@@ -107,18 +118,32 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				// before the fence existed folds into "added by hand" now,
 				// additively and idempotently, so an old box's view-based
 				// renderers agree with its gallery from this boot on
-				scan_db.write().unwrap().migrate_hand_promotions();
+				scan_db.wlock().migrate_hand_promotions();
 				// The rolling window's migration (`docs/kurji.md`, item 1):
 				// a "recent arrivals" starter frozen at `now - 30 days` on
 				// the day it was minted starts rolling. Starters only — a
 				// person's own absolute range is their question
-				scan_db.write().unwrap().migrate_rolling_starters();
-				db::def::cache_sweep(&scan_db.read().unwrap(), since);
+				scan_db.wlock().migrate_rolling_starters();
+				// D8's reconcile: names under `tree/` for bytes no record
+				// holds and the store doesn't have — what a delete that
+				// crashed between its commit and the door's unfiling left
+				// behind, before `DB::del` absorbed that step. One pass,
+				// journaled like any other unfiling.
+				let unfiled = scan_db.wlock().reconcile_tree();
+				if unfiled > 0 {
+					scan_db.wlock().flush_tree("");
+				}
+				db::def::cache_sweep(&scan_db.rlock(), since);
 				// The blob store's half (MEDIA-4): blobs no record holds are
 				// counted, and collected past the history window
-				db::def::orphan_sweep(&scan_db.read().unwrap(), since);
+				db::def::orphan_sweep(&scan_db.rlock(), since);
+				// The other direction (the plan's D2): blobs the records hold
+				// that the store has lost. The records stay — a re-upload
+				// heals them, and the pass names each one so a person can
+				// tell whether the bytes are gone or just moved.
+				db::blobs::verify(scan_db.rlock().hashes());
 				// The op-log keeps its window (MEDIA_HISTORY_WINDOW_SECS)
-				scan_db.read().unwrap().trim_oplog();
+				scan_db.rlock().trim_oplog();
 			})
 			.await
 			.ok();
@@ -186,6 +211,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				.layer(Extension(shutdown_rx.clone()))
 				.layer(Extension(resource_tx.clone()))
 				.layer(Extension(task_tx.clone()))
+				.layer(Extension(hits.clone()))
 				.layer(Extension(db.clone()))
 				.layer(Extension(common::node::fence(conf))),
 		);
@@ -198,12 +224,19 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		swept_rx,
 	));
 
+	// The serving path's write-through, batched (the hardening plan's
+	// P2/R5): every cache hit marks its record here, and this writes the
+	// dirty rows back in one transaction — instead of a redb write per
+	// thumbnail GET, under the DB's read guard.
+	let hit_flusher =
+		tokio::spawn(hit_flusher(db.clone(), hits.clone(), shutdown_rx.clone()));
+
 	// The seal lane: checkpoint + ops-since into the pool, debounced on
 	// `notify_saved` — the doors notify at their barriers, so the household
 	// RPO is the debounce, not a 2-hour timer. No plaintext dumps — the
 	// spine is write-through, so there is nothing to save on a timer
 	// anymore (`talebox spine kurji export` is the break-glass).
-	let spine = db.read().unwrap().spine().expect("boot attached the spine");
+	let spine = db.rlock().spine().expect("boot attached the spine");
 	let backup = tokio::spawn(spine_backup_service(
 		conf,
 		cache.clone(),
@@ -214,14 +247,17 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	Slepau::bind(
 		conf,
 		app,
-		vec![conversion_service, maintenance_handle, backup],
+		vec![conversion_service, maintenance_handle, backup, hit_flusher],
 		Box::new(move || {
 			// No savefile on the way out (M0b): every accepted write is
 			// already committed to the spine — one durable barrier makes
 			// the batch lane's tail crash-proof too. The seal loop cuts
-			// its free checkpoint and seals last.
-			db.read().unwrap().persist_barrier();
-			cache.read().unwrap().save(conf);
+			// its free checkpoint and seals last. The hit log drains first,
+			// so the LRU signal the flusher was holding rides that barrier
+			// instead of being lost.
+			db.rlock().flush_hits();
+			db.rlock().persist_barrier();
+			cache.rlock().save(conf);
 		}),
 	)
 	.await
@@ -229,6 +265,74 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// view here. Inert without a `common::node::Plane`, which is every dev
 	// binary.
 	.with_resource(resource_tx, shutdown_rx)
+}
+
+/// Writes the serving path's hit counters back, in batches.
+///
+/// Every cache hit used to be a redb write transaction — a full record
+/// clone, a JSON serialize and a process-wide single-writer commit —
+/// taken while the handler held the DB's read guard, on the busiest URL
+/// kurji has (the hardening plan's P2/R5). The bump stayed in memory; the
+/// write moved here.
+///
+/// It drains every [`FLUSH_EVERY`] **or** as soon as
+/// [`FLUSH_DIRTY`] records are waiting, whichever comes first, and once
+/// more on the way out (`Slepau::bind`'s exit hook, which also barriers).
+/// So the LRU signal on disk may lag memory by up to five seconds. That
+/// is the trade this exists to make: `count`/`last_hit` are hints the
+/// eviction reads, losing a few costs at most one artifact evicted a
+/// little early, and the alternative was an fsync-lane convoy per
+/// thumbnail.
+///
+/// **There is deliberately no drain before a seal or a checkpoint**, and
+/// the reason is worth writing down so nobody re-derives it:
+///
+/// - What lags is the hint and only the hint. The set is marked exactly
+///   where `count`/`last_hit` move ([`db::HitLog`], `DB::resolve_key` and
+///   `DB::standin_path` — the only two markers there are), so a checkpoint
+///   that runs mid-window is never missing a record's content or its
+///   existence; every other write already went down its own durable path.
+/// - A checkpoint that misses up to five seconds of hint bumps costs a
+///   slightly stale eviction order after a restore — a warm artifact
+///   looking a little colder than it was — and nothing else.
+/// - Wiring it would mean handing `common::init::backup`'s
+///   `spine_backup_service` a kurji DB handle it has no other use for,
+///   which couples a service every slepau shares to one slepau's cache
+///   bookkeeping. Too much rope for a hint.
+async fn hit_flusher(
+	db: Arc<RwLock<db::DB>>,
+	hits: db::HitLog,
+	mut shutdown_rx: watch::Receiver<()>,
+) {
+	/// How long a hit may sit in memory before its row is written.
+	const FLUSH_EVERY: Duration = Duration::from_secs(5);
+	/// …or how many records may pile up first, whichever comes first.
+	const FLUSH_DIRTY: usize = 256;
+	/// How often the pile is looked at, when it isn't full yet.
+	const POLL: Duration = Duration::from_millis(200);
+
+	let mut last = std::time::Instant::now();
+	loop {
+		tokio::select! {
+			_ = shutdown_rx.changed() => break,
+			_ = tokio::time::sleep(POLL) => {},
+		}
+		let due = last.elapsed() >= FLUSH_EVERY || hits.len() >= FLUSH_DIRTY;
+		if !due {
+			continue;
+		}
+		last = std::time::Instant::now();
+		let db = db.clone();
+		// The drain and the commit are blocking work (a redb transaction);
+		// off the async loop, like every other write kurji makes
+		tokio::task::spawn_blocking(move || db.rlock().flush_hits())
+			.await
+			.ok();
+	}
+	// Whatever is left goes now, so a graceful stop doesn't drop it
+	tokio::task::spawn_blocking(move || db.rlock().flush_hits())
+		.await
+		.ok();
 }
 
 /// Every door but `/stream`, `/stats` and `/claims/{service}`, once per

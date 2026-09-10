@@ -1,12 +1,12 @@
 use std::{
 	collections::HashMap,
 	hash::{Hash, Hasher},
-	time::Instant,
+	time::{Duration, Instant},
 };
 
 use common::{
 	socket::{ResourceMessage, SocketMessage},
-	utils::{DbError, LockedAtomic},
+	utils::{DbError, LockRecover, LockedAtomic},
 };
 use log::info;
 use serde::{Deserialize, Serialize};
@@ -14,11 +14,13 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use super::{
 	DB, Media,
-	probe::{self, SourceKind},
+	probe::SourceKind,
 	version::{VersionReference, VersionString},
 };
 
 pub mod convert;
+
+use convert::Converted;
 
 #[derive(Default, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TaskCriteria(String);
@@ -64,6 +66,32 @@ pub struct Task {
 	pub callbacks: Vec<TaskOneshot>,
 	pub started: Option<Instant>,
 	pub replace: bool,
+	/// What this build costs in conversion slots, priced once at enqueue
+	/// ([`Task::price`]) — and the parsed request it was priced from.
+	///
+	/// `pick_task` used to re-derive both for every candidate on every
+	/// fill loop — a per-media lock plus a `VersionString → Version` serde
+	/// round trip each — which on a 500-deep backlog is a full pass of
+	/// both per spawned task, under the global write guard (the hardening
+	/// plan's P11). Neither the record's probe nor the request moves while
+	/// the task waits, so the number is settled the moment it lands.
+	pub weight: usize,
+	/// The slot budget `weight` was priced against — `num_cpus::get()` in
+	/// every running box, so the cached price is always the right one
+	/// there. A caller asking about a *different* budget (the scheduler's
+	/// own tests, which pin the arithmetic at a fixed cpu count) gets a
+	/// fresh price instead of a stale one.
+	pub priced_for: usize,
+}
+
+impl Task {
+	/// Prices this task against the box it will run on. Called by
+	/// [`DB::queue`] the moment the task lands, so the fill loop only ever
+	/// reads the number.
+	pub(crate) fn price(&mut self, db: &DB) {
+		self.priced_for = num_cpus::get();
+		self.weight = task_weight(db, &self._ref, self.priced_for);
+	}
 }
 impl From<(usize, VersionReference)> for Task {
 	fn from((priority, _ref): (usize, VersionReference)) -> Self {
@@ -111,7 +139,7 @@ fn task_weight(db: &DB, _ref: &VersionReference, cpus: usize) -> usize {
 	let Some(media) = db.get(_ref.id) else {
 		return 1;
 	};
-	let media = media.read().unwrap();
+	let media = media.rlock();
 	let kind = media
 		.meta
 		.probe
@@ -147,6 +175,9 @@ fn task_weight(db: &DB, _ref: &VersionReference, cpus: usize) -> usize {
 /// forever on a box with fewer cores than its weight. A burst of 500
 /// on-demand asks (one attic dir listing's thumbs) queues 500 tasks,
 /// but only what fits `cpus` ever runs at once.
+///
+/// The walk reads each candidate's cached price ([`Task::weight`]) — no
+/// per-media lock, no serde, no planner (the hardening plan's P11).
 fn pick_task(db: &DB, used: usize, cpus: usize) -> Option<(VersionReference, usize)> {
 	let free = cpus.saturating_sub(used);
 	// A full budget starts nothing — say so without walking a (possibly
@@ -157,9 +188,122 @@ fn pick_task(db: &DB, used: usize, cpus: usize) -> Option<(VersionReference, usi
 	db.task_queue
 		.iter()
 		.filter(|t| t.started.is_none())
-		.map(|t| (t, task_weight(db, &t._ref, cpus)))
+		.map(|t| {
+			let weight = if t.priced_for == cpus {
+				t.weight
+			} else {
+				task_weight(db, &t._ref, cpus)
+			};
+			(t, weight)
+		})
 		.find(|(_, weight)| used == 0 || *weight <= free)
 		.map(|(t, weight)| (t._ref.to_owned(), weight))
+}
+
+/// What one drained batch of completions left for the loop to do.
+#[derive(Default)]
+struct Finished {
+	/// Artifacts that belong to nothing anymore — deleted records, evicted
+	/// rows — for the caller to unlink off the runtime.
+	stale: Vec<std::path::PathBuf>,
+	/// Each finished task's waiters, with the error to hand them (`None`
+	/// is success).
+	waiters: Vec<(Vec<TaskOneshot>, Option<DbError>)>,
+	/// Records whose rows moved — one `media/{id}` ping each.
+	changed: Vec<super::MediaId>,
+}
+
+/// Records a whole batch of finished conversions — **one durable barrier
+/// for the batch, not one fsync each** (the hardening plan's P4).
+///
+/// Every completion used to take the DB's read guard, write its row
+/// durably (an fsync, on the async loop) and decode the artifact again
+/// for a phash. The decode moved into `convert::do_convert`, which is on
+/// the blocking pool and had just written the file; the rows ride the
+/// batch lane and this ends with the one barrier that makes all of them
+/// durable together.
+///
+/// Split out of the loop so it can be tested without a real conversion:
+/// hand it the results a batch of builds would have produced.
+fn record_completions(db: &LockedAtomic<DB>, done: Vec<Converted>) -> Finished {
+	let mut out = Finished::default();
+	let mut landed = Vec::with_capacity(done.len());
+	for v in done {
+		match v {
+			Ok((_ref, meta, out_path)) => {
+				info!("Task {_ref} success!");
+				landed.push((_ref, Some(meta), Some(out_path), None));
+			},
+			Err((_ref, err)) => {
+				log::error!("Task {_ref} failed: {err:?}");
+				landed.push((_ref, None, None, Some(err)));
+			},
+		}
+	}
+	// The queue's bookkeeping for the whole batch, in one write hold
+	let tasks: Vec<Option<Task>> = {
+		let mut db = db.wlock();
+		landed.iter().map(|(_ref, ..)| db.take_task(_ref)).collect()
+	};
+
+	let mut wrote = false;
+	{
+		let db = db.rlock();
+		for ((_ref, meta, out_path, err), task) in landed.into_iter().zip(tasks) {
+			// The artifact's fate: onto its record, or off the disk. A task
+			// the queue no longer has finished a file all the same — its
+			// media was deleted while the build ran (`DB::del` purges pending
+			// work and answers its waiters) — and that file belongs to
+			// nothing: it goes now, not at the next boot's sweep (MEDIA-5)
+			let Some(task) = task else {
+				out.stale.extend(out_path);
+				continue;
+			};
+			// The queue stamps `started` when it spawns the task, so a
+			// finished task always has one. If the invariant ever breaks, the
+			// build still lands with an unknown build time — this runs
+			// *outside* the conversion's `catch_unwind`, and a panic here
+			// would kill the conversion service for the life of the process
+			// (the hardening plan's R4).
+			let time = task.started.map(|s| s.elapsed()).unwrap_or_else(|| {
+				log::error!(
+					"Task {_ref} finished without a start stamp — the queue's \
+					 started-before-finished invariant broke"
+				);
+				Duration::default()
+			});
+			match db.get(_ref.id) {
+				Some(m) => {
+					// Only modify time/meta on versioninfo
+					let mut info = m
+						.rlock()
+						.versions
+						.get(&_ref.version)
+						.cloned()
+						.unwrap_or_default();
+					info.time = time.as_secs_f32();
+					info.meta = meta.unwrap_or_default();
+					info.error = err.clone().map(|v| format!("{v:?}"));
+					// Insertion is where the per-media cap is enforced, so an
+					// evicted artifact's file comes back here to be deleted
+					out
+						.stale
+						.extend(db.record_version(_ref.id, _ref.version.clone(), info));
+					wrote = true;
+				},
+				// Remove the file, most likely the entry was deleted.
+				None => out.stale.extend(out_path),
+			}
+			out.waiters.push((task.callbacks, err));
+			out.changed.push(_ref.id);
+		}
+		// The batch's one fsync: every row above rode the batch lane, and
+		// this is what makes all of them durable together
+		if wrote {
+			db.persist_barrier();
+		}
+	}
+	out
 }
 
 pub async fn conversion_service(
@@ -183,9 +327,9 @@ pub async fn conversion_service(
 
 	let cpus = num_cpus::get();
 	// Rung by `DB::queue` on every direct enqueue (media_get's wait path,
-	// stand-in upgrades, `DB::prewarm`'s demand signal) — the producers
+	// stand-in upgrades, `socket::prewarm_page`'s demand signal) — the producers
 	// that don't go through `task_rx`. The sleep below is only a backstop.
-	let wake = db.read().unwrap().task_wake.clone();
+	let wake = db.rlock().task_wake.clone();
 	let send_tasks = |db: &DB| {
 		tx_resource
 			.send(SocketMessage::from(("tasks", &db.tasks_len())).into())
@@ -194,7 +338,7 @@ pub async fn conversion_service(
 	loop {
 		if ready {
 			let db_handle = db.clone();
-			let mut db = db.write().unwrap();
+			let mut db = db.wlock();
 			let mut spawned = false;
 			// This loop fills the JoinSet with tasks.
 			loop {
@@ -203,9 +347,7 @@ pub async fn conversion_service(
 					break;
 				};
 
-				if let Some(task) = db.task_queue.iter_mut().find(|t| t._ref == _ref) {
-					task.started = Some(Instant::now());
-				}
+				db.start_task(&_ref);
 				in_flight.insert(_ref.clone(), weight);
 
 				let db_handle = db_handle.clone();
@@ -241,110 +383,52 @@ pub async fn conversion_service(
 				ready = true;
 			}
 			r = handles.join_next(), if !handles.is_empty() => {
-				let joined = r.unwrap().map(|(_ref_done, result)| {
-					// Release the slots first, whatever happened inside
-					in_flight.remove(&_ref_done);
-					result
-				}).flatten();
-				match joined {
-					Ok(v) => {
-
-						let _ref;
-						let meta;
-						let out_path;
-						let err;
-						match v {
-							Ok((__ref, _meta, _out_path)) => {
-								log::info!("Task {} success!", __ref);
-								_ref = __ref;
-								meta = Some(_meta);
-								out_path = Some(_out_path);
-								err = None;
+				// Everything that has finished, in one go. Completions arrive
+				// in waves — a page of thumbs finishes within milliseconds of
+				// itself — and each one used to cost its own durable fsync
+				// under the DB's read guard (the hardening plan's P4). Drained
+				// together, they cost one barrier for the batch.
+				let mut done = Vec::new();
+				let mut next = r;
+				while let Some(res) = next {
+					match res {
+						Ok((_ref_done, result)) => {
+							// Release the slots first, whatever happened inside
+							in_flight.remove(&_ref_done);
+							match result {
+								Ok(v) => done.push(v),
+								Err(join_err) => log::error!("Task failed: {join_err}"),
 							}
-							Err((__ref, _err)) => {
-								log::error!("Task {} failed: {_err:?}", __ref);
-								_ref = __ref;
-								meta = None;
-								out_path = None;
-								err = Some(_err);
-							}
-						}
-
-						let task;
-						{
-							let mut db = db.write().unwrap();
-							task = db.task_queue.iter().position(|v| v._ref == _ref).and_then(|p| db.task_queue.remove(p));
-						}
-
-						// The artifact's fate: onto its record, or off the disk. A
-						// task the queue no longer has finished a file all the same
-						// — its media was deleted while the build ran (`DB::del`
-						// purges pending work and answers its waiters) — and that
-						// file belongs to nothing: it goes now, not at the next
-						// boot's sweep (MEDIA-5)
-						let mut stale = Vec::new();
-						if let Some(task) = &task {
-
-							let time = Instant::now() - task.started.expect("This task should have started before finishing :|");
-
-							// let meta: FileMeta = (&data).into();
-							// tokio::fs::write(out_path.clone(), data).await.unwrap();
-							{
-								let db = db.read().unwrap();
-								if let Some(m) = db.get(task._ref.id) {
-									// A raw/heic's first display raster is the earliest point
-									// the in-process decoder can compute a phash at all (`docs/
-									// kurji.md`'s carried finding: the probe pass is raster-only,
-									// so a HEIC or a camera raw never got one) — off this build's
-									// output, once, before `meta` moves into the version row below.
-									if let (Some(path), Some(meta_out)) = (&out_path, &meta) {
-										probe::learn_phash_from_render(&m, path, meta_out);
-									}
-									// Only modify time/meta on versioninfo
-									let mut info = m.read().unwrap().versions.get(&task._ref.version).cloned().unwrap_or_default();
-									info.time = time.as_secs_f32();
-									info.meta = meta.unwrap_or_default();
-									info.error = err.clone().map(|v| format!("{v:?}"));
-
-									// Insertion is where the per-media cap is enforced, so an
-									// evicted artifact's file comes back here to be deleted
-									stale.extend(db.record_version(task._ref.id, task._ref.version.clone(), info));
-								}else {
-									// Remove the file, most likely the entry was deleted.
-									stale.extend(out_path);
-								}
-							}
-						} else {
-							stale.extend(out_path);
-						}
-						for path in stale {
-							tokio::fs::remove_file(path).await.ok();
-						}
-						// The count goes out *after* the file work, like the
-						// callbacks do: anyone acting on "that build is done" —
-						// a waiter, a listing, a test — finds the disk already
-						// settled, by construction rather than by timing
-						send_tasks(&db.read().unwrap());
-						if let Some(task) = task {
-							// Notify
-							for callback in task.callbacks {
-								if let Some(err) = err.clone() {
-									callback.send(Err(err)).ok();
-								}else{
-									callback.send(Ok(())).ok();
-								}
-							}
-							// Notify
-							tx_resource.send(format!("media/{}", task._ref.id).as_str().into()).ok();
+						},
+						Err(join_err) => log::error!("Task failed: {join_err}"),
+					}
+					next = handles.try_join_next();
+				}
+				if !done.is_empty() {
+					let finished = record_completions(&db, done);
+					for path in finished.stale {
+						tokio::fs::remove_file(path).await.ok();
+					}
+					// The count goes out *after* the file work, like the
+					// callbacks do: anyone acting on "that build is done" —
+					// a waiter, a listing, a test — finds the disk already
+					// settled, by construction rather than by timing
+					send_tasks(&db.rlock());
+					for (callbacks, err) in finished.waiters {
+						for callback in callbacks {
+							match err.clone() {
+								Some(err) => callback.send(Err(err)).ok(),
+								None => callback.send(Ok(())).ok(),
+							};
 						}
 					}
-					Err(join_err) => {
-						log::error!("Task failed: {join_err}")
+					for id in finished.changed {
+						tx_resource.send(format!("media/{id}").as_str().into()).ok();
 					}
 				}
 			}
 			Some(task) = task_rx.recv() => {
-				let mut db = db.write().unwrap();
+				let mut db = db.wlock();
 				db.queue(task);
 				// The channel is a burst lane (a dir listing's thumbs): drain
 				// what's already waiting so one scan starts the whole batch
@@ -359,7 +443,7 @@ pub async fn conversion_service(
 
 	// Anyone still awaiting a build gets an answer, not a hang that stalls
 	// the graceful shutdown behind a request that can never finish
-	for task in db.write().unwrap().task_queue.iter_mut() {
+	for task in db.wlock().task_queue.iter_mut() {
 		for callback in task.callbacks.drain(..) {
 			callback.send(Err(DbError::from("Shutting down"))).ok();
 		}
@@ -390,7 +474,7 @@ mod test {
 			meta,
 			..Default::default()
 		};
-		let id = db.add(media, "alice".into()).read().unwrap().id;
+		let id = db.add(media, "alice".into()).rlock().id;
 		(db, id)
 	}
 
@@ -421,7 +505,7 @@ mod test {
 				meta: raster_meta(kind, w, h),
 				..Default::default()
 			};
-			let id = db.add(media, "alice".into()).read().unwrap().id;
+			let id = db.add(media, "alice".into()).rlock().id;
 			task_weight(&db, &VersionReference::from((id, thumb.clone())), cpus)
 		};
 		assert_eq!(
@@ -604,6 +688,70 @@ mod test {
 		);
 	}
 
+	/// The hardening plan's P4: a batch of finished conversions costs
+	/// **one** durable barrier, not one fsync each — and no durable row
+	/// commit at all, since the batch lane plus that barrier is what makes
+	/// them durable together.
+	#[test]
+	fn completion_batches_share_one_barrier() {
+		use crate::db::def::test_counters as c;
+		crate::test_env::init();
+		let db = LockedAtomic::new(std::sync::RwLock::new(DB::default()));
+		let key = VersionString::from("type=image/webp");
+		let mut done = Vec::new();
+		{
+			let mut w = db.wlock();
+			for i in 60..64u64 {
+				let mut meta = FileMeta::default();
+				meta._type = "image/png".into();
+				let id = w
+					.add(
+						Media {
+							id: i.into(),
+							meta,
+							..Default::default()
+						},
+						"anna".into(),
+					)
+					.rlock()
+					.id;
+				let _ref = VersionReference::from((id, key.clone()));
+				w.queue((10, _ref.clone()).into());
+				w.start_task(&_ref);
+				done.push(Ok((_ref.clone(), FileMeta::default(), _ref.path_out())));
+			}
+		}
+
+		let barriers = c::get(&c::BARRIERS);
+		let durable = c::get(&c::DURABLE_ROWS);
+		let finished = record_completions(&db, done);
+		assert_eq!(
+			c::get(&c::BARRIERS) - barriers,
+			1,
+			"four completions, one barrier"
+		);
+		assert_eq!(
+			c::get(&c::DURABLE_ROWS) - durable,
+			0,
+			"the rows ride the batch lane; the barrier is what syncs them"
+		);
+		assert_eq!(finished.changed.len(), 4, "each record pinged once");
+		assert_eq!(finished.waiters.len(), 4);
+		assert_eq!(db.rlock().tasks_len(), 0, "the queue is drained");
+		for i in 60..64u64 {
+			assert!(
+				db.rlock()
+					.get(MediaId::from(i))
+					.unwrap()
+					.rlock()
+					.versions
+					.contains_key(&key),
+				"every build landed on its record"
+			);
+		}
+		assert!(finished.stale.is_empty());
+	}
+
 	/// A handler awaiting a build must get an answer on shutdown — an
 	/// error, a result, or a dropped channel — never a hang that stalls
 	/// the graceful exit behind a request that can no longer finish.
@@ -654,7 +802,7 @@ mod test {
 		image::RgbImage::new(5000, 5000)
 			.save_with_format(&original, image::ImageFormat::Png)
 			.unwrap();
-		db.write().unwrap().add(
+		db.wlock().add(
 			Media {
 				id,
 				meta: raster_meta(SourceKind::Raster, 5000, 5000),
@@ -687,8 +835,7 @@ mod test {
 		tokio::time::timeout(std::time::Duration::from_secs(10), async {
 			loop {
 				let started = db
-					.read()
-					.unwrap()
+					.rlock()
 					.task_queue
 					.iter()
 					.any(|t| t._ref == _ref && t.started.is_some());
@@ -705,7 +852,7 @@ mod test {
 		tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 		while resource_rx.try_recv().is_ok() {}
 
-		assert!(matches!(db.write().unwrap().del(id, "alice"), Ok(Some(_))));
+		assert!(matches!(db.wlock().del(id, "alice"), Ok(Some(_))));
 		let answer = tokio::time::timeout(std::time::Duration::from_secs(5), receiver)
 			.await
 			.expect("answered at once, not left hanging");
@@ -776,7 +923,7 @@ mod test {
 			"nothing converts before the sweeps are done"
 		);
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			let task = db
 				.task_queue
 				.iter()

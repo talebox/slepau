@@ -412,7 +412,7 @@
 				{/each}
 			</span>
 			<select class="shape" value={shape} on:change={(e) => set_shape(e.target.value)}>
-				{#each SHAPES as s}<option value={s.value}>{s.label}</option>{/each}
+				{#each SHAPES as s}<option value={s.value} title={s.note}>{s.label}</option>{/each}
 			</select>
 			<span class="grow" />
 			<button class="quiet" on:click={clear} title="Start the question again">clear</button>
@@ -771,22 +771,27 @@
 		</div>
 	</section>
 
-	<!-- the near-misses — a saved view's alone, one tap in, one tap out -->
-	{#if view && edge?.near?.length}
+	<!-- the near-misses — a saved view's alone, one tap in, one tap out.
+	     An edge that couldn't be worked out keeps the head line and drops
+	     the list: the door says why it's empty (`edge_line`'s `reason`),
+	     and a strip that just vanishes says nothing at all. -->
+	{#if view && (edge?.near?.length || edge?.reason)}
 		<section class="strip near" role="group" style="--sc:var(--text-muted)">
 			<h3><i class="sdot" />Near misses <small>{edge_line(edge)}</small></h3>
-			<p class="hint-line">One tap in, one tap out. This is the only place these show.</p>
-			<div class="near-list">
-				{#each edge.near as media_id (media_id)}
-					<div class="near-item">
-						<Media media={{ id: media_id }} query="type=image/webp&max=500_2" grid />
-						<div class="near-actions">
-							<button on:click={() => on_fence("in", media_id)}>In</button>
-							<button on:click={() => on_fence("out", media_id)}>Out</button>
+			{#if edge?.near?.length}
+				<p class="hint-line">One tap in, one tap out. This is the only place these show.</p>
+				<div class="near-list">
+					{#each edge.near as media_id (media_id)}
+						<div class="near-item">
+							<Media media={{ id: media_id }} query="type=image/webp&max=500_2" grid />
+							<div class="near-actions">
+								<button on:click={() => on_fence("in", media_id)}>In</button>
+								<button on:click={() => on_fence("out", media_id)}>Out</button>
+							</div>
 						</div>
-					</div>
-				{/each}
-			</div>
+					{/each}
+				</div>
+			{/if}
 		</section>
 	{/if}
 </aside>

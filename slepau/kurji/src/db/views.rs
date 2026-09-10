@@ -39,12 +39,12 @@ use std::collections::{BTreeSet, HashMap};
 
 use common::{
 	proquint::Proquint,
-	utils::{LockedAtomic, get_secs},
+	utils::{LockRecover, LockedAtomic, get_secs},
 };
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize, ser::SerializeStruct};
 
-use super::{Arrived, DB, Media, MediaId, meta, oplog::Op, spine, tree, view::KindFacet};
+use super::{Arrived, DB, Media, MediaId, oplog::Op, spine, tree, view::KindFacet};
 
 /// A view's own id — a proquint, like every other id
 /// ([`docs/anchor.md`]'s convention; see [`MediaId`]).
@@ -68,6 +68,18 @@ pub struct View {
 	pub order: Order,
 	#[serde(default)]
 	pub fence: Fence,
+	/// The **edit generation**: how many times this view has been written,
+	/// bumped by [`DB::persist_view`] on every write there is — a rename, a
+	/// membership PATCH, a fence commit, a migration. It is what makes the
+	/// fence's two phases honest: [`DB::fence_plan`] reads under a read
+	/// lock, the tolds go over the wire with **no** lock held, and
+	/// [`DB::fence_commit`] refuses if the view moved in between, instead
+	/// of applying a plan that was decided about a different question.
+	///
+	/// `#[serde(default)]`, so every view written before it existed loads
+	/// as generation 0 and gets its first bump on its next write.
+	#[serde(default)]
+	pub edits: u64,
 	pub created: u64,
 	/// A worked example, minted the first time a person touches their
 	/// views at all ([`DB::ensure_starters`]) — deletable, and nothing
@@ -1024,6 +1036,10 @@ pub enum NameScheme {
 /// The view's accumulated human words (`docs/kurji.md`, "The fence"),
 /// written by [`DB::fence_view`]'s two verbs and folded on top of
 /// [`DB::resolve_membership`] by [`DB::resolve_view`].
+///
+/// Both lists hold each id at most once and neither grows past
+/// [`FENCE_CAP`] — [`DB::fence_commit`] is the only door that appends,
+/// and it holds both rules.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(default)]
 pub struct Fence {
@@ -1177,6 +1193,55 @@ lazy_static! {
 const NO_LANLI: &str = "Meaning filters (label, person, event, text) need lanli, and \
                         this box has none configured.";
 
+#[cfg(test)]
+thread_local! {
+	/// The librarian **this thread** is pretending to have — the one seam
+	/// a test can answer a meaning filter through, read by both doors
+	/// below ([`lanli_resolve`] for the REST half, [`lanli_resolve_now`]
+	/// for the socket's).
+	///
+	/// Faking a librarian any other way means a real listener plus
+	/// `KURJI_LANLI_URL`, and that is process-global state in a binary
+	/// whose other tests are asserting this box has *no* librarian
+	/// (`socket::tests::a_view_needing_a_down_lanli_answers_honestly_incomplete`,
+	/// `views::tests::views_get_members_are_honestly_absent_when_meaning_cant_resolve`)
+	/// — one `set_var` and they start passing against somebody else's
+	/// fake. A thread-local can't reach them: it is set on the test's own
+	/// thread, read on that same thread by both entry points, and gone
+	/// when the guard drops.
+	///
+	/// It stands in at the *transport* and nowhere else, so everything
+	/// under it stays real: [`answered`]'s floors, the owner's own corpus,
+	/// the fence, the page.
+	static FAKE_LANLI: std::cell::RefCell<Option<MeaningAnswers>> =
+		const { std::cell::RefCell::new(None) };
+}
+
+/// Answers every meaning ask on this thread with `answers` until the
+/// guard drops. Membership only — `closest`'s rank ([`lanli_closest`])
+/// still wants a real librarian.
+#[cfg(test)]
+pub(crate) fn fake_lanli(answers: MeaningAnswers) -> FakeLanli {
+	FAKE_LANLI.with(|f| *f.borrow_mut() = Some(answers));
+	FakeLanli
+}
+
+/// [`fake_lanli`]'s guard: the pretence lasts exactly as long as this
+/// does, so a test can't leak a librarian into the one that runs after it
+/// on the same thread.
+#[cfg(test)]
+pub(crate) struct FakeLanli;
+#[cfg(test)]
+impl Drop for FakeLanli {
+	fn drop(&mut self) { FAKE_LANLI.with(|f| *f.borrow_mut() = None); }
+}
+
+/// What the fake would say, if this thread has one. A filter it holds no
+/// answer for is left out, so [`answered`] still draws the honest-absent
+/// line over it rather than reading it as an empty set.
+#[cfg(test)]
+fn faked_lanli() -> Option<MeaningAnswers> { FAKE_LANLI.with(|f| f.borrow().clone()) }
+
 /// The real ask: **one** `POST {lanli}/members {filters: […]} → {sets:
 /// [[[id, score], …], …]}` — one scored set per requested filter, in
 /// request order, never merged. One request for a whole membership, and
@@ -1207,6 +1272,12 @@ pub async fn lanli_resolve(
 ) -> Result<MeaningAnswers, String> {
 	if filters.is_empty() {
 		return Ok(Vec::new());
+	}
+	// A librarian this thread is pretending to have ([`fake_lanli`]),
+	// answered before the URL is even looked up.
+	#[cfg(test)]
+	if let Some(answers) = faked_lanli() {
+		return Ok(answers);
 	}
 	let Some(base) = lanli_url() else {
 		return Err(NO_LANLI.into());
@@ -1433,6 +1504,13 @@ pub fn lanli_resolve_now(
 	if filters.is_empty() {
 		return Ok(Vec::new());
 	}
+	// Asked *here*, on the caller's own thread: [`ask_now`] runs the
+	// future on a thread of its own wherever there is no multi-thread
+	// runtime to lend, and a thread-local doesn't travel.
+	#[cfg(test)]
+	if let Some(answers) = faked_lanli() {
+		return Ok(answers);
+	}
 	ask_now(lanli_resolve(token, filters))
 }
 
@@ -1497,11 +1575,7 @@ pub fn rank_by_closest(
 		return;
 	}
 	items.sort_by_cached_key(|m| {
-		let score = ranked
-			.get(&m.read().unwrap().id)
-			.copied()
-			.unwrap_or(0.0)
-			.max(0.0);
+		let score = ranked.get(&m.rlock().id).copied().unwrap_or(0.0).max(0.0);
 		// `f32` has no `Ord`, and these are cosines: six decimals is far
 		// past anything that separates two records.
 		std::cmp::Reverse((score * 1_000_000.0) as i64)
@@ -1545,7 +1619,16 @@ pub type TellLanli<'a> = dyn Fn(&[String], &Told) -> Result<(), String> + 'a;
 /// the part that survives a box with no model: a field is sent only when
 /// the filter named it, never as `null`. Async, and called with no lock
 /// held, for [`lanli_resolve`]'s reasons exactly.
-pub async fn lanli_say(token: &str, b3s: &[String], told: &Told) -> Result<(), String> {
+///
+/// Answers the told's **id**, out of the row lanli hands back — the one
+/// thing that makes a told take-back-able ([`lanli_unsay`]). `Ok(None)`
+/// is the honest middle: the word landed, but this lanli didn't name it,
+/// so nothing here can ever take it back again.
+pub async fn lanli_say(
+	token: &str,
+	b3s: &[String],
+	told: &Told,
+) -> Result<Option<String>, String> {
 	let Some(base) = lanli_url() else {
 		return Err("Telling it needs lanli, and this box has none configured.".into());
 	};
@@ -1555,6 +1638,40 @@ pub async fn lanli_say(token: &str, b3s: &[String], told: &Told) -> Result<(), S
 		.header(reqwest::header::COOKIE, format!("auth={token}"))
 		.header("x-real-ip", "127.0.0.1")
 		.json(&body)
+		.send()
+		.await
+		.map_err(|e| format!("lanli didn't answer: {e}"))?;
+	if !res.status().is_success() {
+		return Err(format!("lanli said no: {}", res.status()));
+	}
+	let row: serde_json::Value = res.json().await.unwrap_or_default();
+	Ok(
+		row
+			.get("id")
+			.and_then(|id| id.as_str())
+			.map(|id| id.to_string()),
+	)
+}
+
+/// [`lanli_say`]'s inverse: `DELETE {lanli}/told/{id}` — the author's own
+/// take-back door (`slepau/lanli/src/ends.rs`'s `told_delete`), reached
+/// with the person's own token because the told was written in the
+/// person's own voice and nobody else may pull it.
+///
+/// Why kurji ever needs it: a drop-in's told is said over the wire with
+/// **no lock held**, and the commit that follows can still refuse (the
+/// view moved, [`View::edits`]). A refusal that left the sentence
+/// standing would have put words in someone's mouth for a membership
+/// that never happened — so the flow takes them back. Async, and called
+/// with no lock held, for [`lanli_say`]'s reasons exactly.
+pub async fn lanli_unsay(token: &str, told_id: &str) -> Result<(), String> {
+	let Some(base) = lanli_url() else {
+		return Err("Taking it back needs lanli, and this box has none configured.".into());
+	};
+	let res = LANLI
+		.delete(format!("{base}/told/{told_id}"))
+		.header(reqwest::header::COOKIE, format!("auth={token}"))
+		.header("x-real-ip", "127.0.0.1")
 		.send()
 		.await
 		.map_err(|e| format!("lanli didn't answer: {e}"))?;
@@ -1885,6 +2002,41 @@ pub struct FenceInResult {
 	pub refused: Vec<Refusal>,
 }
 
+/// How many ids one side of one view's fence may hold. The fence is a
+/// person's hand-corrections to a question, not a place to keep a list:
+/// a view that needs more than this many exceptions is a view whose
+/// question is wrong, and an uncapped vector here is a savefile that
+/// grows forever off a loop nobody is watching. Both sides are capped
+/// separately, and the refusal names the way out.
+pub const FENCE_CAP: usize = 4096;
+
+/// What a fence commit says when the view moved under its plan — one
+/// sentence, and the only thing the person has to do about it is the
+/// thing they were already doing. Named rather than written out twice so
+/// the door can answer it as the conflict it is (`409`) rather than
+/// dressing a race up as a missing view.
+pub const VIEW_MOVED: &str = "The view moved while we were asking — try again.";
+
+/// [`DB::fence_plan`]'s whole answer: the view's **edit generation** when
+/// the plan was made, and what each dropped id would need said.
+///
+/// The generation is the point. The plan is decided under a read lock,
+/// the tolds are said over the wire with none held, and
+/// [`DB::fence_commit`] takes the write lock afterwards — so between the
+/// two the view can be renamed, re-questioned, or deleted out from under
+/// the plan. Handing `at` back to the commit turns told-then-commit into
+/// told-then-verify-commit: a view that moved refuses, and the caller
+/// takes its tolds back ([`lanli_unsay`]).
+#[derive(Debug, Default)]
+pub struct FencePlan {
+	/// [`View::edits`] as the plan read it.
+	pub at: u64,
+	/// One outcome per *distinct* id asked for, in the order asked. An id
+	/// named twice in one call is planned once — asking twice is the same
+	/// as asking once, and the answer for it is its first outcome.
+	pub drops: Vec<Result<DropIn, Refusal>>,
+}
+
 /// The honesty line (`GET .../edge`): how many are in, how many *look
 /// close*, and which. `None` is the same honest-absent line a view's own
 /// count carries — a meaning filter needed lanli and it couldn't answer.
@@ -1894,6 +2046,26 @@ pub struct Edge {
 	pub in_: Option<usize>,
 	pub close: Option<usize>,
 	pub near: Vec<MediaId>,
+	/// **Why** the three above are absent, when they are. This was the
+	/// one honest-absent door with no reason attached: `{in: null,
+	/// close: null, near: []}` reads the same whether nothing matched or
+	/// the librarian couldn't be asked, and an asker who can't tell them
+	/// apart can't act on either. Same sentence the paged door answers
+	/// with (`crate::socket`'s `reason`), left out of the answer
+	/// entirely when there's nothing to explain — old clients ignore it.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub reason: Option<String>,
+}
+
+impl Edge {
+	/// The honest-absent answer, with the reason attached — every field
+	/// `None`/empty, exactly as [`Edge::default`], plus why.
+	pub fn unaskable(why: String) -> Self {
+		Self {
+			reason: Some(why),
+			..Default::default()
+		}
+	}
 }
 
 /// What the When strip asks for: which clock to draw, and how many
@@ -2166,7 +2338,18 @@ impl DB {
 	/// there is no partial row worth patching. Rides the savefile whole,
 	/// one JSON config key on the spine (`db::spine`'s `K_VIEWS`), same
 	/// courtesy as `public_sources`.
-	pub(super) fn persist_view(&mut self, view: &View) {
+	///
+	/// **Every write bumps [`View::edits`]** — this is the one door every
+	/// view write goes through, so it is the one place the edit generation
+	/// can be counted without a caller ever having to remember. The bump
+	/// counts from what is *stored*, never from the caller's copy, so a
+	/// caller holding a stale clone can't wind the generation back. The
+	/// written view is answered back for exactly that reason: a caller that
+	/// hands its copy on (`edit_view`, `create_view`, `fence_commit`) must
+	/// hand on the generation it actually wrote, not the one before it.
+	pub(super) fn persist_view(&mut self, view: &View) -> View {
+		let mut view = view.clone();
+		view.edits = self.views.get(&view.id).map_or(view.edits, |old| old.edits) + 1;
 		self.views.insert(view.id, view.clone());
 		if self.spine.is_some() {
 			let mut rows = spine::Rows::default();
@@ -2178,6 +2361,7 @@ impl DB {
 				true,
 			);
 		}
+		view
 	}
 
 	/// The memory half of [`Op::ViewSet`]/[`Op::ViewDel`] — the replay
@@ -2207,6 +2391,7 @@ impl DB {
 				layout,
 				order: Order::default(),
 				fence: Fence::default(),
+				edits: 0,
 				created: get_secs(),
 				starter: true,
 			};
@@ -2297,14 +2482,29 @@ impl DB {
 	/// the first time they've been asked for.
 	pub fn views_of(&mut self, owner: &str) -> Vec<View> {
 		self.ensure_starters(owner);
+		self.views_of_read(owner).unwrap_or_default()
+	}
+
+	/// [`DB::views_of`] without the minting: `None` — never an empty
+	/// `Vec` — for a person whose views haven't been minted yet, which is
+	/// the **one** case that needs the global write lock.
+	///
+	/// Both list doors (`GET /kurji/views`, the socket's `views`) used to
+	/// take that lock every time, for every listing, to find out there
+	/// was nothing to mint. A person mints once in their life; everyone
+	/// else reads.
+	pub fn views_of_read(&self, owner: &str) -> Option<Vec<View>> {
 		let mut out: Vec<View> = self
 			.views
 			.values()
 			.filter(|v| v.owner == owner)
 			.cloned()
 			.collect();
+		if out.is_empty() {
+			return None;
+		}
 		out.sort_by_key(|v| v.created);
-		out
+		Some(out)
 	}
 
 	pub fn get_view(&self, id: ViewId, owner: &str) -> Option<View> {
@@ -2327,11 +2527,11 @@ impl DB {
 			layout,
 			order,
 			fence: Fence::default(),
+			edits: 0,
 			created: get_secs(),
 			starter: false,
 		};
-		self.persist_view(&view);
-		view
+		self.persist_view(&view)
 	}
 
 	/// Edits membership/layout/order/name — `None` leaves a field
@@ -2361,8 +2561,7 @@ impl DB {
 		if let Some(order) = order {
 			view.order = order;
 		}
-		self.persist_view(&view);
-		Ok(view)
+		Ok(self.persist_view(&view))
 	}
 
 	/// Deletes a view — a starter deletes like any other
@@ -2416,14 +2615,17 @@ impl DB {
 		let groups_empty = membership.all_of.is_empty()
 			&& membership.any_of.is_empty()
 			&& membership.none_of.is_empty();
-		let universe = self.owned(owner);
 		if groups_empty && membership.folders.is_empty() {
 			// Totally empty: the timeline starter's "everything" — minus
 			// what `folders_out` shuts out, the one narrowing a blank
 			// question can still carry (`docs/room.md` §5). The shortcut
 			// must never skip the subtraction.
+			//
+			// Straight off the owner index (wave 0a): the box's most-asked
+			// view is this one, and it used to upgrade every weak ref and
+			// take every record's lock to learn ids it already had indexed.
 			let mut result: BTreeSet<MediaId> =
-				universe.iter().map(|m| m.read().unwrap().id).collect();
+				self.owner_ids(owner).cloned().unwrap_or_default();
 			self.subtract_folders_out(owner, membership, &mut result);
 			return Ok(result);
 		}
@@ -2458,6 +2660,10 @@ impl DB {
 		// clock a rolling window rolls against, the machines the tree
 		// names, the mtimes the machines reported.
 		let local = self.local_facts(owner, membership);
+		// The records themselves, and only now: the two shortcuts above
+		// answer out of the owner index without upgrading a single weak
+		// ref, and this is the one branch that has to read each record.
+		let universe = self.owned(owner);
 
 		// lanli's own door ANDs a whole request's filters together
 		// (`slepau/lanli/src/resolve.rs`) — the right shape for one
@@ -2487,7 +2693,7 @@ impl DB {
 		let mut result: BTreeSet<MediaId> = universe
 			.iter()
 			.filter_map(|locked| {
-				let media = locked.read().unwrap();
+				let media = locked.rlock();
 				let all_ok = membership.all_of.iter().all(|f| matches(f, &media));
 				let any_ok = membership.any_of.is_empty()
 					|| membership.any_of.iter().any(|f| matches(f, &media));
@@ -2509,12 +2715,15 @@ impl DB {
 	/// unresolvable path (a typo, a folder since renamed) answers empty,
 	/// not an error — a folder reference is a fact about the tree, and a
 	/// missing one is honestly nothing, the same way an unknown id is.
+	///
+	/// The owner's id set is **read, not rebuilt** (wave 0a's
+	/// [`DB::owner_ids`]): this used to walk every record the person owns
+	/// and take its lock, once per folder path in the question — and
+	/// [`DB::subtract_folders_out`] then did the whole thing again.
 	fn folder_members(&self, owner: &str, path: &str) -> BTreeSet<MediaId> {
-		let owned_ids: BTreeSet<MediaId> = self
-			.owned(owner)
-			.iter()
-			.map(|m| m.read().unwrap().id)
-			.collect();
+		let Some(owned_ids) = self.owner_ids(owner) else {
+			return BTreeSet::new();
+		};
 		let Some(root) = self.resolve_tree_path(path) else {
 			return BTreeSet::new();
 		};
@@ -2605,9 +2814,12 @@ impl DB {
 	/// **newest** entry wins, because the same bytes on three machines
 	/// have three answers and "when was this last written anywhere" is the
 	/// one a person means. Nanoseconds on the entry, seconds here — every
-	/// other clock in the grammar is seconds. `pub(super)` so the places
-	/// snapshot door ([`super::facts_mine`]) reads the same clock the
-	/// `mtime` filter answers by.
+	/// other clock in the grammar is seconds.
+	///
+	/// The **whole box**, one walk: what a filter over an unresolved
+	/// membership genuinely needs. A caller that already knows which
+	/// records it is asking about folds the same clock off the blob index
+	/// instead ([`DB::place_facts_of`]) — same reading, no walk.
 	pub(super) fn mtimes_by_record(&self) -> HashMap<MediaId, u64> {
 		let mut out: HashMap<MediaId, u64> = HashMap::new();
 		for entry in self.tree.files() {
@@ -2642,14 +2854,14 @@ impl DB {
 	/// renderer splits one string into the machine, the folders and the
 	/// leaf, and a record no tree names is simply absent (a loose cell).
 	///
-	/// **One pass, whatever the page holds.** The tree's `blob → entry`
-	/// direction has no index — [`tree::Tree::named`] says so in its own
-	/// doc — and a per-record ask would be 96 scans of every entry the box
-	/// holds for one page. So this inverts it once, exactly the way
-	/// [`DB::mtimes_by_record`] does, and for the same reason agent K1
-	/// found for `Machine`: `tree_mut()` hands `&mut Tree` to four
-	/// callers, so there is no chokepoint a maintained index could be
-	/// kept honest at.
+	/// **Page-priced, never box-priced.** The tree keeps the
+	/// `blob → entry` direction itself now ([`tree::Tree::entries_of`]), so
+	/// this is one point lookup per record and a path walk per entry that
+	/// actually names it — no walk of the box's entries, no path string
+	/// built for a record nobody asked about. (It used to invert the whole
+	/// tree per call, which was fine for the socket's page of ninety-six
+	/// and was what hung a 263k-record box when `facts/places` fed it
+	/// everything.)
 	///
 	/// Scoped twice, like `attic::spots` which it replaces for a page:
 	/// only entries **this asker journaled** (`provenance`), so a shared
@@ -2659,42 +2871,70 @@ impl DB {
 	/// record, so a cut is deterministic rather than whichever entry the
 	/// walk reached first.
 	pub fn places_of(&self, owner: &str, ids: &[MediaId]) -> HashMap<MediaId, Vec<String>> {
-		// The page's own blobs, looked up once: the walk below then asks a
-		// map of ninety-six rather than the box's whole `by_hash`, which is
-		// the difference between a cache-resident probe and a miss per
-		// entry. A blob addresses exactly one record (`DB::add`'s dedup),
-		// so this can't collide.
-		let mut want: HashMap<meta::BlobHash, MediaId> = HashMap::new();
+		self
+			.place_facts_of(owner, ids)
+			.into_iter()
+			.map(|(id, (paths, _))| (id, paths))
+			.collect()
+	}
+
+	/// [`DB::places_of`] and the `mtime` clock in one pass — the snapshot
+	/// door's whole answer (`super::facts_mine`), so `facts/places` reads
+	/// the tree exactly once per record instead of walking it twice per
+	/// page.
+	///
+	/// The paths are [`DB::places_of`]'s, scoped and capped identically.
+	/// The clock is [`DB::mtimes_by_record`]'s, verbatim: the **newest**
+	/// entry naming those bytes **anywhere** — every machine's, not only
+	/// this asker's, and receipts included — because that is the reading
+	/// the `mtime` filter answers by, and the room's local sweep must
+	/// agree with the box's own answer (`docs/room.md` §2, the honesty
+	/// rule). A `0` mtime is a hand drop with no machine behind it and 1970
+	/// is not an honest answer, so it sits out; nanoseconds on the entry,
+	/// seconds here.
+	///
+	/// A record no entry of the asker's names is **absent**, not an empty
+	/// row — a loose cell, same as [`DB::places_of`] answers.
+	pub(super) fn place_facts_of(
+		&self,
+		owner: &str,
+		ids: &[MediaId],
+	) -> HashMap<MediaId, (Vec<String>, Option<u64>)> {
+		let mut out: HashMap<MediaId, (Vec<String>, Option<u64>)> = HashMap::new();
 		for id in ids {
 			if !self.is_owner(*id, owner) {
 				continue;
 			}
-			if let Some(b3) = self.get(*id).and_then(|m| m.read().unwrap().meta.b3()) {
-				want.insert(b3, *id);
-			}
-		}
-		let mut out: HashMap<MediaId, Vec<String>> = HashMap::new();
-		if want.is_empty() {
-			return out;
-		}
-		for entry in self.tree.files() {
-			let Some(id) = entry.blob.and_then(|b3| want.get(&b3)) else {
+			let Some(b3) = self.get(*id).and_then(|m| m.rlock().meta.b3()) else {
 				continue;
 			};
-			if entry.provenance != owner {
+			let mut paths: Vec<String> = Vec::new();
+			let mut mtime: Option<u64> = None;
+			for entry_id in self.tree.entries_of(&b3) {
+				let Some(entry) = self.tree.stat(entry_id) else {
+					continue;
+				};
+				if entry.mtime > 0 {
+					let secs = entry.mtime / 1_000_000_000;
+					mtime = Some(mtime.map_or(secs, |cur: u64| cur.max(secs)));
+				}
+				if entry.provenance != owner {
+					continue;
+				}
+				let Some(path) = self.tree.path_of(entry_id) else {
+					continue;
+				};
+				if path.split('/').any(|seg| seg == ".receipts") {
+					continue;
+				}
+				paths.push(path);
+			}
+			if paths.is_empty() {
 				continue;
 			}
-			let Some(path) = self.tree.path_of(entry.id) else {
-				continue;
-			};
-			if path.split('/').any(|seg| seg == ".receipts") {
-				continue;
-			}
-			out.entry(*id).or_default().push(path);
-		}
-		for places in out.values_mut() {
-			places.sort_by(|a, b| (a.split('/').count(), a).cmp(&(b.split('/').count(), b)));
-			places.truncate(MAX_PLACES);
+			paths.sort_by(|a, b| (a.split('/').count(), a).cmp(&(b.split('/').count(), b)));
+			paths.truncate(MAX_PLACES);
+			out.insert(*id, (paths, mtime));
 		}
 		out
 	}
@@ -2741,7 +2981,7 @@ impl DB {
 						held
 							.iter()
 							.filter_map(|m| m.upgrade())
-							.any(|m| m.read().unwrap().id == *id)
+							.any(|m| m.rlock().id == *id)
 					});
 				(!mine).then(|| {
 					"\"Like this\" points at a file I don't have. Pick another one.".into()
@@ -2770,15 +3010,13 @@ impl DB {
 		ask_lanli: &AskLanli,
 	) -> Result<BTreeSet<MediaId>, String> {
 		let mut ids = self.resolve_membership(owner, &view.membership, ask_lanli)?;
-		if !view.fence.in_.is_empty() {
-			let owned: BTreeSet<MediaId> = self
-				.owned(owner)
-				.iter()
-				.map(|m| m.read().unwrap().id)
-				.collect();
+		if !view.fence.in_.is_empty()
+			&& let Some(owned) = self.owner_ids(owner)
+		{
 			// Still owner-checked here, even though `fence_view` only ever
 			// writes ids `owner` held at the time — a deleted record's
-			// stale fence entry must never resurrect a phantom row.
+			// stale fence entry must never resurrect a phantom row. Off the
+			// owner index (wave 0a), never rebuilt per resolve.
 			ids.extend(view.fence.in_.iter().filter(|id| owned.contains(id)));
 		}
 		for id in &view.fence.out {
@@ -2813,7 +3051,7 @@ impl DB {
 		tell: &TellLanli,
 	) -> Result<(View, FenceInResult), String> {
 		let mut result = FenceInResult::default();
-		for outcome in self.fence_plan(owner, id, in_ids)? {
+		for outcome in self.fence_plan(owner, id, in_ids)?.drops {
 			match outcome {
 				Err(refusal) => result.refused.push(refusal),
 				Ok(drop) => match drop.say(&|b3s, told| tell(b3s, told)) {
@@ -2822,7 +3060,14 @@ impl DB {
 				},
 			}
 		}
-		let view = self.fence_commit(owner, id, &result.added, out_ids, &[], &[])?;
+		// `None`: plan and commit share one `&mut self` here, so there is no
+		// gap for the view to move in — the generation check is the async
+		// door's ([`DB::fence_commit`]).
+		let (view, refused) =
+			self.fence_commit(owner, id, None, &result.added, out_ids, &[], &[])?;
+		// The committed view is the one authority on what landed.
+		result.added.retain(|id| view.fence.in_.contains(id));
+		result.refused.extend(refused);
 		Ok((view, result))
 	}
 
@@ -2832,20 +3077,33 @@ impl DB {
 	/// the person, and nothing may hold a lock across that (the blind
 	/// hunt's first red). An `Err` is still the view itself being
 	/// unreachable; a per-id refusal is an `Err` inside the list.
+	///
+	/// The answer carries the view's [`edit generation`](View::edits) as
+	/// [`FencePlan::at`], and the caller hands it back to
+	/// [`DB::fence_commit`]: a plan is about the view as it was, and a
+	/// view that moved while the tolds were in flight must refuse rather
+	/// than take a plan meant for a different question.
+	///
+	/// Two things are decided here rather than at the commit, and for the
+	/// same reason — a told is a sentence in the person's own voice, and
+	/// no id that cannot land may cost them one: an id asked for **twice**
+	/// is planned once, and an id that would push `fence.in_` past
+	/// [`FENCE_CAP`] is refused before anything is said.
 	pub fn fence_plan(
 		&self,
 		owner: &str,
 		id: ViewId,
 		in_ids: &[MediaId],
-	) -> Result<Vec<Result<DropIn, Refusal>>, String> {
+	) -> Result<FencePlan, String> {
 		let view = self
 			.get_view(id, owner)
 			.ok_or_else(|| "No view like that — it may have been deleted.".to_string())?;
-		let owned: BTreeSet<MediaId> = self
-			.owned(owner)
-			.iter()
-			.map(|m| m.read().unwrap().id)
-			.collect();
+		// The owner's ids off the cursor index (wave 0a), never rebuilt:
+		// this is a membership question, and the index is the answer to it
+		// — `owned()` upgraded every weak ref and took every record's lock
+		// to hand back ids it already holds. `None` is someone who owns
+		// nothing, which refuses every drop, exactly as an empty set did.
+		let owned = self.owner_ids(owner);
 		let refuse = |id: MediaId, why: &str| {
 			Err(Refusal {
 				id,
@@ -2857,32 +3115,56 @@ impl DB {
 		// refusal that guessed at one would be the lie the table exists to
 		// prevent.
 		let local = self.local_facts(owner, &view.membership);
-		Ok(
-			in_ids
-				.iter()
-				.map(|&mid| {
-					if !owned.contains(&mid) {
-						return refuse(mid, "That's not yours to add.");
+		// Asking for the same id twice is asking once: it is planned once,
+		// told once, and answered once. Anything else says the person's
+		// sentence to lanli twice over for one drop.
+		let mut seen = BTreeSet::new();
+		let asked: Vec<MediaId> = in_ids
+			.iter()
+			.copied()
+			.filter(|id| seen.insert(*id))
+			.collect();
+		// The ceiling is decided *here*, before a single word is said: an id
+		// that can't land must never cost the person a sentence in their own
+		// voice (`FENCE_CAP`).
+		let mut room = FENCE_CAP.saturating_sub(view.fence.in_.len());
+		let drops = asked
+			.into_iter()
+			.map(|mid| {
+				if !owned.is_some_and(|ids| ids.contains(&mid)) {
+					return refuse(mid, "That's not yours to add.");
+				}
+				let Some(media) = self.get(mid) else {
+					return refuse(mid, "That one's gone.");
+				};
+				if !view.fence.in_.contains(&mid) {
+					if room == 0 {
+						return refuse(
+							mid,
+							"This view is holding all the hand-picks it can — take one out first.",
+						);
 					}
-					let Some(media) = self.get(mid) else {
-						return refuse(mid, "That one's gone.");
-					};
-					let media = media.read().unwrap().clone();
-					let tolds = match drop_plan(&view.membership, &media, &local) {
-						Err(why) => return Err(Refusal { id: mid, why }),
-						Ok(tolds) => tolds,
-					};
-					let b3 = match (tolds.is_empty(), media.meta.b3()) {
-						(true, _) => String::new(),
-						(false, None) => {
-							return refuse(mid, "This file has no hash yet — try again in a moment.");
-						},
-						(false, Some(b3)) => b3.hex(),
-					};
-					Ok(DropIn { id: mid, b3, tolds })
-				})
-				.collect(),
-		)
+					room -= 1;
+				}
+				let media = media.rlock().clone();
+				let tolds = match drop_plan(&view.membership, &media, &local) {
+					Err(why) => return Err(Refusal { id: mid, why }),
+					Ok(tolds) => tolds,
+				};
+				let b3 = match (tolds.is_empty(), media.meta.b3()) {
+					(true, _) => String::new(),
+					(false, None) => {
+						return refuse(mid, "This file has no hash yet — try again in a moment.");
+					},
+					(false, Some(b3)) => b3.hex(),
+				};
+				Ok(DropIn { id: mid, b3, tolds })
+			})
+			.collect();
+		Ok(FencePlan {
+			at: view.edits,
+			drops,
+		})
 	}
 
 	/// [`DB::fence_view`]'s write half, and the whole of the fence's two
@@ -2908,37 +3190,129 @@ impl DB {
 	/// Order within one call: `added` and `out_ids` first (each clearing
 	/// the opposite list, as before), then `unin`/`unout`. An id named by
 	/// both an adding and an erasing verb ends up erased.
+	///
+	/// `at` is the [`FencePlan::at`] the plan was decided under, and this
+	/// is where the fence's two phases are made honest. `Some(gen)` and a
+	/// view whose [`View::edits`] has moved since **refuses the whole
+	/// call** — a rename, a re-questioning or a membership PATCH landed
+	/// while the tolds were in flight, and applying a plan decided about
+	/// the old question would leave the person's own sentences standing
+	/// for a membership that never happened. The caller takes them back
+	/// ([`lanli_unsay`]) and the person tries again. `None` is for the
+	/// synchronous composition ([`DB::fence_view`]), which holds the lock
+	/// from plan to commit and so has no gap to be honest about.
+	///
+	/// Everything the *adding* verbs write is checked here too, because
+	/// nothing else does: an `out` id must be one the asker owns and one
+	/// that still exists, and neither side of the fence may grow past
+	/// [`FENCE_CAP`]. An `unin`/`unout` id is checked against the list it
+	/// erases from instead of against the corpus — a record that is gone,
+	/// or no longer the asker's, is exactly the entry a person most needs
+	/// to be able to take back, and this is their only door to it.
+	///
+	/// The ids that don't pass are **dropped from the write and answered
+	/// for**, one sentence each, in the returned refusals — never a
+	/// silent no-op. `Err` stays what it always was: the view itself is
+	/// unreachable, or it moved.
 	pub fn fence_commit(
 		&mut self,
 		owner: &str,
 		id: ViewId,
+		at: Option<u64>,
 		added: &[MediaId],
 		out_ids: &[MediaId],
 		unin: &[MediaId],
 		unout: &[MediaId],
-	) -> Result<View, String> {
+	) -> Result<(View, Vec<Refusal>), String> {
 		let mut view = self
 			.get_view(id, owner)
 			.ok_or_else(|| "No view like that — it may have been deleted.".to_string())?;
-		for &mid in added {
-			if !view.fence.in_.contains(&mid) {
-				view.fence.in_.push(mid);
+		if at.is_some_and(|at| at != view.edits) {
+			return Err(VIEW_MOVED.into());
+		}
+		let mut refused: Vec<Refusal> = Vec::new();
+		let mut refuse = |id: MediaId, why: &str| {
+			refused.push(Refusal {
+				id,
+				why: why.into(),
+			})
+		};
+		// A drag-out writes an entry that outlives every re-sweep, so it
+		// gets the drop-in's own two checks — an id that is nobody's or
+		// nothing's would sit in `fence.out` forever, subtracting a row
+		// that was never there.
+		let mut out_ok: Vec<MediaId> = Vec::new();
+		{
+			let owned = self.owner_ids(owner);
+			let mut seen = BTreeSet::new();
+			for &mid in out_ids {
+				if !seen.insert(mid) {
+					continue;
+				}
+				if !owned.is_some_and(|ids| ids.contains(&mid)) {
+					refuse(mid, "That's not yours to take out.");
+				} else if self.get(mid).is_none() {
+					refuse(mid, "That one's gone.");
+				} else {
+					out_ok.push(mid);
+				}
 			}
+		}
+		// The ceiling, both sides, counted off what is already there
+		// (`FENCE_CAP`). The drop-ins were capped at plan time, before any
+		// of them cost a sentence; this is the same ceiling held again for
+		// the callers that never planned.
+		let mut room_in = FENCE_CAP.saturating_sub(view.fence.in_.len());
+		for &mid in added {
+			if view.fence.in_.contains(&mid) {
+				view.fence.out.retain(|x| *x != mid);
+				continue;
+			}
+			if room_in == 0 {
+				refuse(
+					mid,
+					"This view is holding all the hand-picks it can — take one out first.",
+				);
+				continue;
+			}
+			room_in -= 1;
+			view.fence.in_.push(mid);
 			view.fence.out.retain(|x| *x != mid);
 		}
-		for &mid in out_ids {
-			if !view.fence.out.contains(&mid) {
-				view.fence.out.push(mid);
+		let mut room_out = FENCE_CAP.saturating_sub(view.fence.out.len());
+		for mid in out_ok {
+			if view.fence.out.contains(&mid) {
+				view.fence.in_.retain(|x| *x != mid);
+				continue;
 			}
+			if room_out == 0 {
+				refuse(
+					mid,
+					"This view is holding all the taken-outs it can — put one back first.",
+				);
+				continue;
+			}
+			room_out -= 1;
+			view.fence.out.push(mid);
 			view.fence.in_.retain(|x| *x != mid);
 		}
 		// The erasing half — last, so it wins over an adding verb in the
 		// same call, and touching only its own list: an undo takes a word
-		// back, it never puts a different one in its place.
+		// back, it never puts a different one in its place. An id that was
+		// on neither list is answered for rather than passed over: "there
+		// was nothing there to take back" is a real answer, and a silent
+		// one would leave a toast claiming an undo that never happened.
+		for (ids, list) in [(unin, &view.fence.in_), (unout, &view.fence.out)] {
+			let mut seen = BTreeSet::new();
+			for &mid in ids {
+				if seen.insert(mid) && !list.contains(&mid) {
+					refuse(mid, "Nothing to take back there — it already isn't set.");
+				}
+			}
+		}
 		view.fence.in_.retain(|x| !unin.contains(x));
 		view.fence.out.retain(|x| !unout.contains(x));
-		self.persist_view(&view);
-		Ok(view)
+		Ok((self.persist_view(&view), refused))
 	}
 
 	/// `GET /kurji/views/{id}/edge` — the honesty line (`docs/kurji.md`,
@@ -2985,6 +3359,8 @@ impl DB {
 			in_: Some(in_ids.len()),
 			close: Some(near.len()),
 			near: near.into_iter().collect(),
+			// An answer that came back needs no excuse for itself
+			reason: None,
 		})
 	}
 
@@ -3026,7 +3402,7 @@ impl DB {
 				};
 				for id in &candidates {
 					let Some(media) = self.get(*id) else { continue };
-					let m = media.read().unwrap();
+					let m = media.rlock();
 					let Some(ts) = clock.of(&m, &local) else {
 						continue;
 					};
@@ -3208,7 +3584,7 @@ impl DB {
 		let mut hits_any: Vec<Option<bool>> = Vec::new();
 		let mut hits_none: Vec<Option<bool>> = Vec::new();
 		for locked in self.owned(owner) {
-			let media = locked.read().unwrap();
+			let media = locked.rlock();
 			hits_all.clear();
 			hits_any.clear();
 			hits_none.clear();
@@ -3377,7 +3753,7 @@ impl DB {
 				.owned(&owner)
 				.iter()
 				.filter_map(|m| {
-					let m = m.read().unwrap();
+					let m = m.rlock();
 					(m.counted
 						&& !Filter::Arrival(Arrived::Drop).matches_local(&m, &Local::default()))
 					.then_some(m.id)
@@ -3458,8 +3834,7 @@ mod tests {
 		let mut db = test_db();
 		let dropped = db
 			.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		db.add(
 			media(2, Some(Arrival::ingested("run1")), None),
@@ -3482,8 +3857,7 @@ mod tests {
 		let mut db = test_db();
 		let recent = db
 			.add(media(1, None, Some(2_000)), "john".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		db.add(media(2, None, Some(500)), "john".into());
 		db.add(media(3, None, None), "john".into()); // undated never matches a date range
@@ -3507,16 +3881,8 @@ mod tests {
 	#[test]
 	fn none_of_excludes_a_meaning_match() {
 		let mut db = test_db();
-		let a = db
-			.add(media(1, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
-		let b = db
-			.add(media(2, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
+		let a = db.add(media(1, None, None), "john".into()).rlock().id;
+		let b = db.add(media(2, None, None), "john".into()).rlock().id;
 		let membership = Membership {
 			none_of: vec![Filter::Label("spam".into())],
 			..Default::default()
@@ -3559,13 +3925,9 @@ mod tests {
 	#[test]
 	fn folders_alone_answer_only_the_folder_not_everything() {
 		let mut db = test_db();
-		let a = db
-			.add(media(1, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
+		let a = db.add(media(1, None, None), "john".into()).rlock().id;
 		db.add(media(2, None, None), "john".into()); // not in the folder
-		let a_hash = db.get(a).unwrap().read().unwrap().meta.b3().unwrap();
+		let a_hash = db.get(a).unwrap().rlock().meta.b3().unwrap();
 		let dir = db
 			.tree_mut()
 			.ensure_path(tree::Tree::root(), ["hosts", "laptop", "research"], "john")
@@ -3617,23 +3979,11 @@ mod tests {
 	#[test]
 	fn folders_out_subtracts_from_every_shape_of_the_question() {
 		let mut db = test_db();
-		let loose = db
-			.add(media(1, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
-		let kept = db
-			.add(media(2, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
-		let shut = db
-			.add(media(3, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
+		let loose = db.add(media(1, None, None), "john".into()).rlock().id;
+		let kept = db.add(media(2, None, None), "john".into()).rlock().id;
+		let shut = db.add(media(3, None, None), "john".into()).rlock().id;
 		let mut place = |dirs: [&str; 3], name: &str, id: MediaId| {
-			let b3 = db.get(id).unwrap().read().unwrap().meta.b3().unwrap();
+			let b3 = db.get(id).unwrap().rlock().meta.b3().unwrap();
 			let dir = db
 				.tree_mut()
 				.ensure_path(tree::Tree::root(), dirs, "john")
@@ -3715,8 +4065,7 @@ mod tests {
 		let mut db = test_db();
 		let dropped = db
 			.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		db.add(
 			media(2, Some(Arrival::ingested("run")), None),
@@ -3827,6 +4176,7 @@ mod tests {
 				name: NameScheme::Given,
 			},
 			fence: Fence::default(),
+			edits: 0,
 			created: 0,
 			starter: false,
 		}
@@ -3848,8 +4198,7 @@ mod tests {
 		let mut db = test_db();
 		let id = db
 			.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		let view = db.create_view(
 			"john".into(),
@@ -3887,8 +4236,7 @@ mod tests {
 		let mut db = test_db();
 		let id = db
 			.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		let view = db.create_view(
 			"john".into(),
@@ -3902,16 +4250,18 @@ mod tests {
 		);
 		let ask = no_ask();
 
-		let view = db
-			.fence_commit("john", view.id, &[], &[id], &[], &[])
+		let (view, refused) = db
+			.fence_commit("john", view.id, None, &[], &[id], &[], &[])
 			.unwrap();
+		assert!(refused.is_empty());
 		assert_eq!(view.fence.out, vec![id]);
 		assert!(!db.resolve_view("john", &view, &ask).unwrap().contains(&id));
 
 		// Never mind.
-		let view = db
-			.fence_commit("john", view.id, &[], &[], &[], &[id])
+		let (view, refused) = db
+			.fence_commit("john", view.id, None, &[], &[], &[], &[id])
 			.unwrap();
+		assert!(refused.is_empty());
 		assert!(view.fence.out.is_empty(), "the drag-out is erased");
 		assert!(
 			view.fence.in_.is_empty(),
@@ -3923,13 +4273,15 @@ mod tests {
 		);
 
 		// The mirror: `unin` takes a drop-in's entry back off `fence.in_`.
-		let view = db
-			.fence_commit("john", view.id, &[id], &[], &[], &[])
+		let (view, refused) = db
+			.fence_commit("john", view.id, None, &[id], &[], &[], &[])
 			.unwrap();
+		assert!(refused.is_empty());
 		assert_eq!(view.fence.in_, vec![id]);
-		let view = db
-			.fence_commit("john", view.id, &[], &[], &[id], &[])
+		let (view, refused) = db
+			.fence_commit("john", view.id, None, &[], &[], &[id], &[])
 			.unwrap();
+		assert!(refused.is_empty());
 		assert!(view.fence.in_.is_empty(), "the drop-in entry is erased");
 		assert!(view.fence.out.is_empty(), "and it is not a drag-out either");
 
@@ -3945,11 +4297,7 @@ mod tests {
 	#[test]
 	fn an_undated_drop_into_a_date_range_view_refuses_politely() {
 		let mut db = test_db();
-		let id = db
-			.add(media(1, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
+		let id = db.add(media(1, None, None), "john".into()).rlock().id;
 		let view = db.create_view(
 			"john".into(),
 			"recent".into(),
@@ -3977,6 +4325,205 @@ mod tests {
 		assert!(view.fence.in_.is_empty(), "never a silent no-op write");
 	}
 
+	/// The fence's two phases, made honest (S2). A plan is decided about
+	/// the view **as it was** — under a read lock the caller then drops,
+	/// because the tolds go over the wire with none held — so a view that
+	/// moved in the gap refuses the commit instead of applying a plan that
+	/// was about a different question. Nothing is written, the sentence
+	/// says what to do, and asking again works.
+	#[test]
+	fn a_stale_fence_plan_refuses_instead_of_applying() {
+		let mut db = test_db();
+		let id = db
+			.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
+			.rlock()
+			.id;
+		let view = db.create_view(
+			"john".into(),
+			"hand".into(),
+			Membership {
+				all_of: vec![Filter::Arrival(Arrived::Drop)],
+				..Default::default()
+			},
+			flat(Membership::default()).layout,
+			Order::default(),
+		);
+		let plan = db.fence_plan("john", view.id, &[id]).unwrap();
+		assert_eq!(plan.drops.len(), 1);
+
+		// …and while the tolds were in flight, the person re-asked the
+		// question from another tab.
+		db.edit_view(
+			view.id,
+			"john",
+			None,
+			Some(Membership {
+				all_of: vec![Filter::Kind(KindFacet::Image)],
+				..Default::default()
+			}),
+			None,
+			None,
+		)
+		.unwrap();
+
+		let why = db
+			.fence_commit("john", view.id, Some(plan.at), &[id], &[id], &[], &[])
+			.unwrap_err();
+		assert_eq!(why, "The view moved while we were asking — try again.");
+		let stored = db.get_view(view.id, "john").unwrap();
+		assert!(
+			stored.fence.in_.is_empty() && stored.fence.out.is_empty(),
+			"a refused commit writes nothing at all"
+		);
+
+		// Asking again, against the view as it now is, lands.
+		let plan = db.fence_plan("john", view.id, &[id]).unwrap();
+		let (view, refused) = db
+			.fence_commit("john", view.id, Some(plan.at), &[id], &[], &[], &[])
+			.unwrap();
+		assert!(refused.is_empty());
+		assert_eq!(view.fence.in_, vec![id]);
+	}
+
+	/// A drag-out writes an entry that outlives every re-sweep, so it is
+	/// checked the way a drop-in always was: an id that isn't the asker's
+	/// never lands, because an entry for a row they never had would sit
+	/// there subtracting nothing forever. The undoing verbs answer for
+	/// themselves too — "there was nothing to take back" is a real
+	/// answer, and a silent one would leave a toast claiming an undo that
+	/// never happened.
+	#[test]
+	fn fence_ids_that_arent_yours_dont_land() {
+		let mut db = test_db();
+		let mine = db.add(media(1, None, None), "john".into()).rlock().id;
+		let theirs = db.add(media(2, None, None), "mallory".into()).rlock().id;
+		let nobodys: MediaId = 99u64.into();
+		let view = db.create_view(
+			"john".into(),
+			"mine".into(),
+			Membership::default(),
+			flat(Membership::default()).layout,
+			Order::default(),
+		);
+
+		let (stored, refused) = db
+			.fence_commit(
+				"john",
+				view.id,
+				None,
+				&[],
+				&[mine, theirs, nobodys],
+				&[],
+				&[],
+			)
+			.unwrap();
+		assert_eq!(stored.fence.out, vec![mine], "only the one that is his");
+		let why = |id: MediaId| {
+			refused
+				.iter()
+				.find(|r| r.id == id)
+				.map(|r| r.why.as_str())
+				.unwrap_or("")
+		};
+		assert_eq!(why(theirs), "That's not yours to take out.");
+		assert_eq!(why(nobodys), "That's not yours to take out.");
+		assert_eq!(refused.len(), 2, "and the one that landed says nothing");
+
+		// The undoing verbs, against the list they actually erase from.
+		let (stored, refused) = db
+			.fence_commit("john", view.id, None, &[], &[], &[mine], &[theirs])
+			.unwrap();
+		assert_eq!(stored.fence.out, vec![mine], "neither undo touched it");
+		assert_eq!(refused.len(), 2);
+		assert!(
+			refused
+				.iter()
+				.all(|r| r.why == "Nothing to take back there — it already isn't set."),
+			"{refused:?}"
+		);
+
+		// …and the drop-in half was owner-checked all along.
+		let plan = db.fence_plan("john", view.id, &[theirs]).unwrap();
+		assert_eq!(
+			plan.drops[0].as_ref().unwrap_err().why,
+			"That's not yours to add."
+		);
+	}
+
+	/// Neither side of a fence grows forever ([`FENCE_CAP`]). A view
+	/// holding all it can says so, one sentence naming the way out,
+	/// instead of appending to a vector nothing ever trims — and the
+	/// drop-in half decides it at *plan* time, so an id that can't land
+	/// never costs the person a sentence in their own voice.
+	#[test]
+	fn a_full_fence_says_so_instead_of_growing() {
+		let mut db = test_db();
+		let id = db.add(media(1, None, None), "john".into()).rlock().id;
+		let mut view = flat(Membership {
+			all_of: vec![Filter::Label("wedding".into())],
+			..Default::default()
+		});
+		view.fence.in_ = (0..FENCE_CAP as u64).map(|i| (i + 1_000).into()).collect();
+		view.fence.out = (0..FENCE_CAP as u64)
+			.map(|i| (i + 100_000).into())
+			.collect();
+		let view = db.persist_view(&view);
+
+		let plan = db.fence_plan("john", view.id, &[id]).unwrap();
+		assert_eq!(
+			plan.drops[0].as_ref().unwrap_err().why,
+			"This view is holding all the hand-picks it can — take one out first."
+		);
+
+		let (stored, refused) = db
+			.fence_commit("john", view.id, Some(plan.at), &[], &[id], &[], &[])
+			.unwrap();
+		assert_eq!(refused.len(), 1);
+		assert_eq!(
+			refused[0].why,
+			"This view is holding all the taken-outs it can — put one back first."
+		);
+		assert_eq!(stored.fence.out.len(), FENCE_CAP, "not one past it");
+	}
+
+	/// Asking for the same drop twice is asking once: it is planned once,
+	/// so it costs one sentence and not two, and the fence holds one
+	/// entry either way.
+	#[test]
+	fn a_fence_verb_asked_twice_lands_once() {
+		let mut db = test_db();
+		let id = db
+			.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
+			.rlock()
+			.id;
+		let view = db.create_view(
+			"john".into(),
+			"hand".into(),
+			Membership {
+				all_of: vec![Filter::Arrival(Arrived::Drop)],
+				..Default::default()
+			},
+			flat(Membership::default()).layout,
+			Order::default(),
+		);
+		let plan = db.fence_plan("john", view.id, &[id, id]).unwrap();
+		assert_eq!(plan.drops.len(), 1, "planned once, so told once");
+
+		let (view, refused) = db
+			.fence_commit("john", view.id, Some(plan.at), &[id, id], &[], &[], &[])
+			.unwrap();
+		assert!(refused.is_empty());
+		assert_eq!(view.fence.in_, vec![id], "and one entry, not two");
+
+		let plan = db.fence_plan("john", view.id, &[]).unwrap();
+		let (view, refused) = db
+			.fence_commit("john", view.id, Some(plan.at), &[], &[id, id], &[], &[])
+			.unwrap();
+		assert!(refused.is_empty(), "{refused:?}");
+		assert_eq!(view.fence.out, vec![id]);
+		assert!(view.fence.in_.is_empty(), "the other list gave it up");
+	}
+
 	/// A `kind` filter is provenance-adjacent: a told can't change what a
 	/// file *is*, so a drop refuses, naming both sides.
 	#[test]
@@ -3984,7 +4531,7 @@ mod tests {
 		let mut db = test_db();
 		let mut doc = media(1, Some(Arrival::dropped("b1")), None);
 		doc.meta._type = "application/pdf".into();
-		let id = db.add(doc, "john".into()).read().unwrap().id;
+		let id = db.add(doc, "john".into()).rlock().id;
 		let view = db.create_view(
 			"john".into(),
 			"photos".into(),
@@ -4010,8 +4557,7 @@ mod tests {
 		let mut db = test_db();
 		let id = db
 			.add(media(1, Some(Arrival::ingested("r1")), None), "john".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		let view = db.create_view(
 			"john".into(),
@@ -4038,11 +4584,7 @@ mod tests {
 	#[test]
 	fn label_person_event_drops_write_a_told_and_land_at_once() {
 		let mut db = test_db();
-		let id = db
-			.add(media(1, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
+		let id = db.add(media(1, None, None), "john".into()).rlock().id;
 		let view = db.create_view(
 			"john".into(),
 			"wedding".into(),
@@ -4093,11 +4635,7 @@ mod tests {
 	fn a_person_and_an_event_drop_ride_across_structured_not_just_as_words() {
 		let said = |filter: Filter| -> Told {
 			let mut db = test_db();
-			let id = db
-				.add(media(1, None, None), "john".into())
-				.read()
-				.unwrap()
-				.id;
+			let id = db.add(media(1, None, None), "john".into()).rlock().id;
 			let view = db.create_view(
 				"john".into(),
 				"meaning".into(),
@@ -4168,11 +4706,7 @@ mod tests {
 	fn an_any_of_drop_never_picks_the_word_for_you() {
 		let drop_into = |any_of: Vec<Filter>, arrival: Option<Arrival>| {
 			let mut db = test_db();
-			let id = db
-				.add(media(1, arrival, None), "john".into())
-				.read()
-				.unwrap()
-				.id;
+			let id = db.add(media(1, arrival, None), "john".into()).rlock().id;
 			let view = db.create_view(
 				"john".into(),
 				"either".into(),
@@ -4227,11 +4761,7 @@ mod tests {
 	#[test]
 	fn a_text_filter_drop_refuses_offering_a_tag_instead() {
 		let mut db = test_db();
-		let id = db
-			.add(media(1, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
+		let id = db.add(media(1, None, None), "john".into()).rlock().id;
 		let view = db.create_view(
 			"john".into(),
 			"cake".into(),
@@ -4256,11 +4786,7 @@ mod tests {
 	#[test]
 	fn a_folder_only_view_refuses_a_drop_a_move_is_the_verb() {
 		let mut db = test_db();
-		let id = db
-			.add(media(1, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
+		let id = db.add(media(1, None, None), "john".into()).rlock().id;
 		let view = db.create_view(
 			"john".into(),
 			"research".into(),
@@ -4299,11 +4825,7 @@ mod tests {
 	#[test]
 	fn an_id_you_dont_own_cannot_be_dropped_in() {
 		let mut db = test_db();
-		let theirs = db
-			.add(media(1, None, None), "mallory".into())
-			.read()
-			.unwrap()
-			.id;
+		let theirs = db.add(media(1, None, None), "mallory".into()).rlock().id;
 		let view = db.create_view(
 			"john".into(),
 			"mine".into(),
@@ -4333,8 +4855,7 @@ mod tests {
 				},
 				"john".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		// Never touched by hand: stays out.
 		let untouched = db
@@ -4345,8 +4866,7 @@ mod tests {
 				},
 				"john".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		db.migrate_hand_promotions();
 		let view = db
@@ -4379,8 +4899,7 @@ mod tests {
 				},
 				"john".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		db.put_on_the_counter(id, true).unwrap();
 		let view = db
@@ -4407,21 +4926,15 @@ mod tests {
 		let mut db = test_db();
 		let in_range = db
 			.add(media(1, None, Some(2_000)), "john".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
-		let near = db
-			.add(media(2, None, Some(999)), "john".into())
-			.read()
-			.unwrap()
-			.id;
+		let near = db.add(media(2, None, Some(999)), "john".into()).rlock().id;
 		let far = db
 			.add(
 				media(3, None, Some(1_000 - 40 * 24 * 60 * 60)),
 				"john".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		let view = db.create_view(
 			"john".into(),
@@ -4452,21 +4965,9 @@ mod tests {
 	#[test]
 	fn view_edge_label_near_via_a_weaker_text_hit() {
 		let mut db = test_db();
-		let tagged = db
-			.add(media(1, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
-		let mentioned = db
-			.add(media(2, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
-		let unrelated = db
-			.add(media(3, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
+		let tagged = db.add(media(1, None, None), "john".into()).rlock().id;
+		let mentioned = db.add(media(2, None, None), "john".into()).rlock().id;
+		let unrelated = db.add(media(3, None, None), "john".into()).rlock().id;
 		let view = db.create_view(
 			"john".into(),
 			"wedding".into(),
@@ -4660,15 +5161,14 @@ mod tests {
 		let mut db = test_db();
 		let mut dropped = media(1, Some(Arrival::dropped("b1")), None);
 		dropped.counted = false; // arrival alone carries a drop
-		let dropped = db.add(dropped, "john".into()).read().unwrap().id;
+		let dropped = db.add(dropped, "john".into()).rlock().id;
 		let mut stowed = media(2, Some(Arrival::ingested("r1")), None);
 		stowed.counted = false;
-		let stowed = db.add(stowed, "john".into()).read().unwrap().id;
+		let stowed = db.add(stowed, "john".into()).rlock().id;
 		// …and an ingest a hand later promoted: `counted`, without a drop.
 		let promoted = db
 			.add(media(3, Some(Arrival::ingested("r1")), None), "john".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 
 		let resolve = |want: bool| {
@@ -4755,8 +5255,7 @@ mod tests {
 		let now = get_secs();
 		let recent = db
 			.add(media(1, None, Some((now - 5 * day) as i64)), "john".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		db.add(
 			media(2, None, Some((now - 200 * day) as i64)),
@@ -4792,7 +5291,7 @@ mod tests {
 		};
 		let m = db.get(recent).unwrap();
 		assert!(
-			!f.matches_local(&m.read().unwrap(), &later),
+			!f.matches_local(&m.rlock(), &later),
 			"a year on, five-days-ago is not in the last 30 days"
 		);
 	}
@@ -4861,12 +5360,12 @@ mod tests {
 		let mut db = test_db();
 		let mut undated = media(1, None, None);
 		undated.created = 5_000;
-		let undated = db.add(undated, "john".into()).read().unwrap().id;
+		let undated = db.add(undated, "john".into()).rlock().id;
 		let mut dated = media(2, None, Some(1_500));
 		dated.created = 9_000;
-		let dated = db.add(dated, "john".into()).read().unwrap().id;
+		let dated = db.add(dated, "john".into()).rlock().id;
 		// One of them sits in a machine's tree, with an mtime on it.
-		let b3 = db.get(undated).unwrap().read().unwrap().meta.b3().unwrap();
+		let b3 = db.get(undated).unwrap().rlock().meta.b3().unwrap();
 		let dir = db
 			.tree_mut()
 			.ensure_path(tree::Tree::root(), ["hosts", "laptop"], "john")
@@ -4904,7 +5403,7 @@ mod tests {
 			"no clock named is `taken`, exactly as before"
 		);
 		assert_eq!(ask_for(Some(Clock::Taken), 1_000, 2_000), [dated].into());
-		let born = db.get(undated).unwrap().read().unwrap().created;
+		let born = db.get(undated).unwrap().rlock().created;
 		assert_eq!(
 			ask_for(Some(Clock::Created), born, born),
 			[undated, dated].into(),
@@ -4942,19 +5441,11 @@ mod tests {
 	#[test]
 	fn a_machine_filter_answers_off_the_hosts_tree() {
 		let mut db = test_db();
-		let laptop = db
-			.add(media(1, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
-		let desktop = db
-			.add(media(2, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
+		let laptop = db.add(media(1, None, None), "john".into()).rlock().id;
+		let desktop = db.add(media(2, None, None), "john".into()).rlock().id;
 		db.add(media(3, None, None), "john".into()); // never on a machine
 		for (id, machine) in [(laptop, "laptop"), (desktop, "desktop")] {
-			let b3 = db.get(id).unwrap().read().unwrap().meta.b3().unwrap();
+			let b3 = db.get(id).unwrap().rlock().meta.b3().unwrap();
 			let dir = db
 				.tree_mut()
 				.ensure_path(tree::Tree::root(), ["hosts", machine, "Downloads"], "john")
@@ -5236,12 +5727,7 @@ mod tests {
 	fn a_near_membership_resolves_to_the_records_lanli_scored() {
 		let mut db = test_db();
 		let ids: Vec<MediaId> = (1..=3)
-			.map(|id| {
-				db.add(media(id, None, None), "john".into())
-					.read()
-					.unwrap()
-					.id
-			})
+			.map(|id| db.add(media(id, None, None), "john".into()).rlock().id)
 			.collect();
 		let near = Filter::Near {
 			seed: Seed::Word("invoices".into()),
@@ -5272,17 +5758,11 @@ mod tests {
 	fn ranking_by_closest_never_changes_who_is_in() {
 		let mut db = test_db();
 		let ids: Vec<MediaId> = (1..=4)
-			.map(|id| {
-				db.add(media(id, None, None), "john".into())
-					.read()
-					.unwrap()
-					.id
-			})
+			.map(|id| db.add(media(id, None, None), "john".into()).rlock().id)
 			.collect();
 		let mut members: Vec<LockedAtomic<Media>> =
 			ids.iter().filter_map(|id| db.get(*id)).collect();
-		let before: BTreeSet<MediaId> =
-			members.iter().map(|m| m.read().unwrap().id).collect();
+		let before: BTreeSet<MediaId> = members.iter().map(|m| m.rlock().id).collect();
 
 		// Two of them ranked, one member lanli never mentions, and one
 		// score for a record this view doesn't hold at all.
@@ -5294,7 +5774,7 @@ mod tests {
 		.into_iter()
 		.collect();
 		rank_by_closest(&mut members, &ranked);
-		let after: Vec<MediaId> = members.iter().map(|m| m.read().unwrap().id).collect();
+		let after: Vec<MediaId> = members.iter().map(|m| m.rlock().id).collect();
 		assert_eq!(
 			after.iter().copied().collect::<BTreeSet<_>>(),
 			before,
@@ -5316,13 +5796,7 @@ mod tests {
 		let mut same: Vec<LockedAtomic<Media>> =
 			ids.iter().filter_map(|id| db.get(*id)).collect();
 		rank_by_closest(&mut same, &HashMap::new());
-		assert_eq!(
-			same
-				.iter()
-				.map(|m| m.read().unwrap().id)
-				.collect::<Vec<_>>(),
-			ids
-		);
+		assert_eq!(same.iter().map(|m| m.rlock().id).collect::<Vec<_>>(), ids);
 	}
 
 	/// **A fallback is never silent.** `Closest` needs a librarian, and a
@@ -5370,11 +5844,7 @@ mod tests {
 	#[test]
 	fn a_seed_this_box_never_heard_of_is_i_couldnt_ask_not_zero() {
 		let mut db = test_db();
-		let held = db
-			.add(media(1, None, None), "john".into())
-			.read()
-			.unwrap()
-			.id;
+		let held = db.add(media(1, None, None), "john".into()).rlock().id;
 		let gone = MediaId::from(404u64);
 
 		let missing = Filter::Near {
@@ -5598,9 +6068,9 @@ mod tests {
 			m.meta._type = "application/pdf".into();
 			m
 		};
-		let early_photo = db.add(img(1, 1_000), "john".into()).read().unwrap().id;
+		let early_photo = db.add(img(1, 1_000), "john".into()).rlock().id;
 		db.add(img(2, 5_000), "john".into());
-		let early_doc = db.add(doc(3, 1_000), "john".into()).read().unwrap().id;
+		let early_doc = db.add(doc(3, 1_000), "john".into()).rlock().id;
 		db.add(doc(4, 5_000), "john".into());
 
 		// The question so far: photos, from the early window — the same
@@ -5775,8 +6245,7 @@ mod tests {
 		let mut db = test_db();
 		let dropped = db
 			.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		db.add(media(2, Some(Arrival::ingested("r1")), None), "john".into());
 		// The question asks two things; only one of them can be answered.
@@ -5866,8 +6335,7 @@ mod tests {
 			let mut db = test_db();
 			let id = db
 				.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
-				.read()
-				.unwrap()
+				.rlock()
 				.id;
 			let view = db.create_view(
 				"john".into(),
@@ -5966,7 +6434,7 @@ mod tests {
 		// because arrival can't be rewritten.
 		let refuse_with = |membership: Membership, m: Media| -> String {
 			let mut db = test_db();
-			let id = db.add(m, "john".into()).read().unwrap().id;
+			let id = db.add(m, "john".into()).rlock().id;
 			let view = db.create_view(
 				"john".into(),
 				"v".into(),
@@ -6010,8 +6478,7 @@ mod tests {
 		let mut db = test_db();
 		let id = db
 			.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
 		let view = db.create_view(
 			"john".into(),
@@ -6077,8 +6544,7 @@ mod tests {
 			let mut db = test_db();
 			let id = db
 				.add(media(1, Some(Arrival::dropped("b1")), None), "john".into())
-				.read()
-				.unwrap()
+				.rlock()
 				.id;
 			let view = db.create_view(
 				"john".into(),

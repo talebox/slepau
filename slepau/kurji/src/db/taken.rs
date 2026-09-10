@@ -17,7 +17,7 @@
 //!    would forge a memory, and a fabricated date is worse than none
 //!    (design decision, recorded here).
 
-use common::utils::{LockedAtomic, get_secs};
+use common::utils::{LockRecover, LockedAtomic, get_secs};
 use lazy_static::lazy_static;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -158,10 +158,10 @@ pub fn date_fresh_probe(db: &LockedAtomic<DB>, id: MediaId) {
 	// the write lock, and an `if let` scrutinee's guard survives the
 	// then-branch
 	let derived = {
-		let Some(m) = db.read().unwrap().get(id) else {
+		let Some(m) = db.rlock().get(id) else {
 			return;
 		};
-		let m = m.read().unwrap();
+		let m = m.rlock();
 		if m.taken.is_none() {
 			derive(&m.meta, &m.name)
 		} else {
@@ -169,7 +169,7 @@ pub fn date_fresh_probe(db: &LockedAtomic<DB>, id: MediaId) {
 		}
 	};
 	if derived.is_some() {
-		db.write().unwrap().set_taken(id, derived);
+		db.wlock().set_taken(id, derived);
 	}
 }
 
@@ -181,11 +181,11 @@ pub fn date_fresh_probe(db: &LockedAtomic<DB>, id: MediaId) {
 /// carrying a date — told, or off any rung — is left alone.
 pub fn backfill(db: &LockedAtomic<DB>) {
 	let (pending, undated): (Vec<(MediaId, Taken)>, Vec<MediaId>) = {
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		let mut pending = Vec::new();
 		let mut undated = Vec::new();
 		for m in db.media.values() {
-			let m = m.read().unwrap();
+			let m = m.rlock();
 			match m.taken {
 				None => {
 					if let Some(t) = derive(&m.meta, &m.name) {
@@ -208,7 +208,7 @@ pub fn backfill(db: &LockedAtomic<DB>) {
 		return;
 	}
 	let (count, cleared) = (pending.len(), undated.len());
-	let mut db = db.write().unwrap();
+	let mut db = db.wlock();
 	// Owners once — per-record scans would be quadratic
 	let owners = db.owners_map();
 	let nobody = vec![];
@@ -338,27 +338,18 @@ mod test {
 		});
 		media.taken = derive(&media.meta, &media.name);
 		assert_eq!(media.taken.unwrap().confidence, Confidence::Exif);
-		db.write().unwrap().add(media, "john".into());
-		let get = || {
-			db.read()
-				.unwrap()
-				.get(1u64.into())
-				.unwrap()
-				.read()
-				.unwrap()
-				.taken
-		};
+		db.wlock().add(media, "john".into());
+		let get = || db.rlock().get(1u64.into()).unwrap().rlock().taken;
 
 		// Told, and the index follows the person
 		let by_hand = told(1_700_000_000).unwrap();
 		assert_eq!(by_hand.confidence, Confidence::Told);
-		db.write().unwrap().set_taken(1u64.into(), Some(by_hand));
+		db.wlock().set_taken(1u64.into(), Some(by_hand));
 		assert_eq!(get(), Some(by_hand));
 		let dated: Vec<i64> = db
-			.read()
-			.unwrap()
+			.rlock()
 			.dated_desc("john", None)
-			.map(|m| m.read().unwrap().taken.unwrap().ts)
+			.map(|m| m.rlock().taken.unwrap().ts)
 			.collect();
 		assert_eq!(dated, vec![1_700_000_000]);
 
@@ -388,16 +379,8 @@ mod test {
 			taken: Some(1_600_000_000),
 			..Default::default()
 		});
-		db.write().unwrap().add(media, "john".into());
-		let get = || {
-			db.read()
-				.unwrap()
-				.get(1u64.into())
-				.unwrap()
-				.read()
-				.unwrap()
-				.taken
-		};
+		db.wlock().add(media, "john".into());
+		let get = || db.rlock().get(1u64.into()).unwrap().rlock().taken;
 		date_fresh_probe(&db, 1u64.into());
 		assert_eq!(
 			get().map(|t| (t.ts, t.confidence)),
@@ -408,7 +391,7 @@ mod test {
 			ts: 1_562_889_600,
 			confidence: Confidence::Name,
 		};
-		db.write().unwrap().set_taken(1u64.into(), Some(name_dated));
+		db.wlock().set_taken(1u64.into(), Some(name_dated));
 		date_fresh_probe(&db, 1u64.into());
 		assert_eq!(get(), Some(name_dated));
 	}
@@ -430,7 +413,7 @@ mod test {
 					..Default::default()
 				});
 			}
-			db.write().unwrap().add(media, "john".into());
+			db.wlock().add(media, "john".into());
 		};
 		add(1, "IMG-20190712-WA0001.jpg", None); // name rung
 		add(2, "beach.jpg", Some(1_600_000_000)); // stored probe rung
@@ -438,11 +421,11 @@ mod test {
 
 		backfill(&db);
 
-		let db = db.read().unwrap();
+		let db = db.rlock();
 		let dated: Vec<(MediaId, i64)> = db
 			.dated_desc("john", None)
 			.map(|m| {
-				let m = m.read().unwrap();
+				let m = m.rlock();
 				(m.id, m.taken.unwrap().ts)
 			})
 			.collect();
@@ -453,11 +436,11 @@ mod test {
 		// The cursor is exclusive
 		let page: Vec<MediaId> = db
 			.dated_desc("john", Some(1_600_000_000))
-			.map(|m| m.read().unwrap().id)
+			.map(|m| m.rlock().id)
 			.collect();
 		assert_eq!(page, vec![1u64.into()]);
 		assert_eq!(
-			db.get(3u64.into()).unwrap().read().unwrap().taken,
+			db.get(3u64.into()).unwrap().rlock().taken,
 			None,
 			"no rung answered: undated, never mtime"
 		);

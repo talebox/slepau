@@ -484,6 +484,85 @@ fn no_shipped_config_can_turn_a_test_knob_on() {
 	);
 }
 
+/// **The sendfile() offload is spelled the same on both sides of the
+/// wire, or every download 404s.**
+///
+/// `MEDIA_XACCEL` names an *internal* nginx location for kurji to hand
+/// resolved files to (`docs/kurji_planner.md`'s serving endgame). nginx
+/// only declares one — `/_media/original/` and `/_media/cache/`, hardcoded
+/// in `scripts/nginx.nu` — and nothing anywhere reconciles the two: point
+/// the knob at `/files/` and kurji answers every GET with an
+/// `X-Accel-Redirect` into a location that does not exist. nginx returns
+/// 404, the service logs a success, and no line in either log says why.
+/// That is the hardening plan's S9 residual, and this is what keeps it
+/// theoretical: the shipped configs either leave the knob unset or name
+/// exactly `/_media/`.
+///
+/// Commented-out lines count. A config's example value is the value
+/// somebody uncomments, so a stale one is the same trap with one extra
+/// step — the same reason `no_shipped_config_can_turn_a_test_knob_on`
+/// reads the whole file rather than the keys the loader would see. Both
+/// spellings are checked (`Conf::var` reads `KURJI_MEDIA_XACCEL` first,
+/// bare `MEDIA_XACCEL` second), and the renderer is checked from its own
+/// end, so the day the prefix moves it moves in both places or not at all.
+#[test]
+fn the_shipped_configs_only_offload_under_media() {
+	const PREFIX: &str = "/_media/";
+	let mut checked = 0;
+	let mut named = 0;
+	let mut walk = vec![repo("config")];
+	while let Some(dir) = walk.pop() {
+		for entry in fs::read_dir(&dir).expect("config/ should be readable") {
+			let path = entry.unwrap().path();
+			if path.is_dir() {
+				walk.push(path);
+				continue;
+			}
+			if path.extension().and_then(|e| e.to_str()) != Some("toml") {
+				continue;
+			}
+			checked += 1;
+			for line in fs::read_to_string(&path).unwrap().lines() {
+				// A commented example is a value in waiting; read it the same way
+				let line = line.trim().trim_start_matches('#').trim();
+				let Some((key, value)) = line.split_once('=') else {
+					continue;
+				};
+				if !key.trim().ends_with("MEDIA_XACCEL") {
+					continue;
+				}
+				named += 1;
+				let value = value.trim().trim_matches('"').trim_matches('\'');
+				assert_eq!(
+					value,
+					PREFIX,
+					"{} sets {} to '{value}'. nginx declares {PREFIX} and nothing \
+					 else \u{2014} a different prefix is a 404 on every download, \
+					 with nothing in either log to say so.",
+					path.display(),
+					key.trim()
+				);
+			}
+		}
+	}
+	assert!(
+		checked > 5,
+		"only {checked} config files were read; the walk \
+		has drifted and this test is asserting nothing"
+	);
+	// The other end of the same handshake: the renderer has to keep
+	// declaring the prefix the configs are allowed to name.
+	let renderer = read("scripts/nginx.nu");
+	for location in ["/_media/original/", "/_media/cache/"] {
+		assert!(
+			renderer.contains(location),
+			"scripts/nginx.nu no longer declares {location}. Either the offload \
+			 prefix moved and config/ wasn't told (named in {named} place(s)), or \
+			 the internal locations went away and MEDIA_XACCEL is now unusable."
+		);
+	}
+}
+
 /// The front door's routing table (`routing.rs`) is *generated from the
 /// table* (`build.rs`), so a page or a service added there reaches the
 /// door without anyone editing Rust. This reads the generated source back

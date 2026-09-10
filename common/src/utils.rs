@@ -9,12 +9,68 @@ use serde::Serialize;
 pub type LockedAtomic<T> = Arc<RwLock<T>>;
 pub type LockedWeak<T> = Weak<RwLock<T>>;
 
+/// Guards that survive a poisoned lock — take every [`LockedAtomic`]
+/// through these, never through `.read().unwrap()`.
+///
+/// `std`'s `RwLock` poisons itself forever the moment a thread panics
+/// holding one of its guards, and every `.read().unwrap()` afterwards
+/// panics too. So one panic inside one write block doesn't cost one
+/// request: it bricks every door on the box until a human restarts it.
+///
+/// Stepping over the poison isn't free either. The spine is the truth on
+/// disk and every in-memory index is derived and rebuilt at boot, so a
+/// recovered guard can hand out one record's half-applied mutation until
+/// the next boot. One stale record beats a dead box — and the two halves
+/// belong together: recovery here, *plus* removing the known panic sites
+/// under guards, is strictly better than either alone (R1,
+/// `docs/kurji_hardening.md`).
+pub trait LockRecover<T: ?Sized> {
+	/// A read guard, poisoned or not.
+	fn rlock(&self) -> RwLockReadGuard<'_, T>;
+	/// A write guard, poisoned or not.
+	fn wlock(&self) -> RwLockWriteGuard<'_, T>;
+}
+
+impl<T: ?Sized> LockRecover<T> for RwLock<T> {
+	fn rlock(&self) -> RwLockReadGuard<'_, T> {
+		self.read().unwrap_or_else(PoisonError::into_inner)
+	}
+	fn wlock(&self) -> RwLockWriteGuard<'_, T> {
+		self.write().unwrap_or_else(PoisonError::into_inner)
+	}
+}
+
+/// [`LockRecover`] for a `Mutex`, and the same honest trade: a recovered
+/// guard can hand out whatever the panicking thread left half-done,
+/// which beats the alternative.
+///
+/// Here the alternative is worse than an outage. A `Mutex` is usually
+/// taken by small bookkeeping — an in-flight set, a registry — and the
+/// place that bookkeeping is *released* is a `Drop`. A `.lock().unwrap()`
+/// there panics on a poisoned mutex, and a panic inside a `Drop` that is
+/// already unwinding another panic aborts the process: not one door, not
+/// every door, the whole box, instantly and with no chance to answer
+/// anyone. A mutex taken in a `Drop` goes through here, never through
+/// `.lock().unwrap()`.
+pub trait MutexRecover<T: ?Sized> {
+	/// The guard, poisoned or not.
+	fn mlock(&self) -> MutexGuard<'_, T>;
+}
+
+impl<T: ?Sized> MutexRecover<T> for Mutex<T> {
+	fn mlock(&self) -> MutexGuard<'_, T> {
+		self.lock().unwrap_or_else(PoisonError::into_inner)
+	}
+}
+
 use std::{
 	collections::hash_map::DefaultHasher,
 	env,
 	hash::{Hash, Hasher},
 	path::Path,
-	sync::{Arc, RwLock, Weak},
+	sync::{
+		Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak,
+	},
 	time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -377,9 +433,76 @@ pub async fn wait_terminate() { terminate_signal().await }
 
 #[cfg(test)]
 mod tests {
+	use std::sync::{Arc, Mutex, RwLock};
+
 	use serde_json::json;
 
-	use super::{default_pool_folder, diff_calc, fnv1a, pool_dataset, standardize};
+	use super::{
+		LockRecover, MutexRecover, default_pool_folder, diff_calc, fnv1a, pool_dataset,
+		standardize,
+	};
+
+	/// One panic under a write guard poisons the lock forever: every
+	/// plain `.read().unwrap()` after it panics too, which is how one bad
+	/// record takes a whole box down. [`LockRecover`] steps over it.
+	#[test]
+	fn a_poisoned_lock_recovers_instead_of_cascading() {
+		let lock = Arc::new(RwLock::new(vec!["landed".to_string()]));
+
+		// A thread dies holding the write guard, halfway through its work
+		let poisoner = lock.clone();
+		std::thread::spawn(move || {
+			let mut guard = poisoner.write().unwrap();
+			guard.push("half applied".into());
+			panic!("a panic site under a guard");
+		})
+		.join()
+		.expect_err("the thread panicked, as the test needs it to");
+
+		// The plain shape is now a panic for everyone, reader or writer —
+		// this is the cascade, proven rather than assumed
+		assert!(lock.read().is_err(), "the lock is poisoned");
+		assert!(lock.write().is_err(), "…for writers too");
+
+		// The recovering shape keeps serving. The half-applied mutation is
+		// visible: exactly the tradeoff the trait documents
+		assert_eq!(lock.rlock().len(), 2, "a poisoned lock still reads");
+		lock.wlock().push("after".into());
+		assert_eq!(lock.rlock().len(), 3, "and still writes");
+	}
+
+	/// The same poison one step sharper: a `Mutex` is what small
+	/// bookkeeping is taken under, and bookkeeping is released in a
+	/// `Drop` — where a panic mid-unwind aborts the process instead of
+	/// just failing the request. [`MutexRecover`] keeps the cleanup quiet.
+	#[test]
+	fn a_poisoned_mutex_recovers_instead_of_aborting_in_drop() {
+		let lock = Arc::new(Mutex::new(vec!["landed".to_string()]));
+
+		// A thread dies holding the guard, halfway through its work
+		let poisoner = lock.clone();
+		std::thread::spawn(move || {
+			let mut guard = poisoner.lock().unwrap();
+			guard.push("half applied".into());
+			panic!("a panic site under a guard");
+		})
+		.join()
+		.expect_err("the thread panicked, as the test needs it to");
+
+		// The plain shape is now a panic for everyone — the cascade,
+		// proven rather than assumed
+		assert!(lock.lock().is_err(), "the mutex is poisoned");
+		assert_eq!(lock.mlock().len(), 2, "a poisoned mutex still locks");
+
+		// And the shape that matters: a `Drop` that takes the lock to
+		// clean up after itself still runs, and still cleans up
+		struct InFlight(Arc<Mutex<Vec<String>>>);
+		impl Drop for InFlight {
+			fn drop(&mut self) { self.0.mlock().push("cleaned up".into()); }
+		}
+		drop(InFlight(lock.clone()));
+		assert_eq!(lock.mlock().len(), 3, "the cleanup landed anyway");
+	}
 
 	#[test]
 	fn a_db_path_names_its_dataset() {

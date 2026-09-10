@@ -1,4 +1,8 @@
-use std::{collections::VecDeque, net::SocketAddr};
+use std::{
+	cell::RefCell,
+	collections::{BTreeSet, HashMap, VecDeque},
+	net::SocketAddr,
+};
 
 use auth::UserClaims;
 use axum::{
@@ -7,23 +11,405 @@ use axum::{
 	response::Response,
 };
 use common::{
-	socket::{ResourceSender, SocketMessage, upgrade_socket},
-	utils::LockedAtomic,
+	socket::{ResourceMessage, ResourceSender, SocketMessage, upgrade_socket},
+	utils::{LockRecover, LockedAtomic},
 };
 use serde_json::json;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 use crate::{
 	db::{
-		DB, MediaId,
-		view::{Cursor, CursorQuery, MediaVec, SortType},
-		views::{self, ViewId},
+		DB, INITIAL_VERSIONS, Media, MediaId,
+		version::{VersionPath, VersionReference},
+		view::{Cursor, CursorQuery, KindFacet, MediaVec, SortType},
+		views::{self, Order, View, ViewId},
 	},
 	serve::socket_opts,
 };
 
 /// Don't let clients ask for unbounded pages
 const MAX_PAGE_LIMIT: usize = 100;
+
+/// How many views one socket remembers a resolution for. A person
+/// scrolls one view at a time and flips between a handful; past that the
+/// oldest goes, because a client that names a thousand views must not
+/// make this box remember a thousand membership lists.
+///
+/// The cost is real and worth naming: a remembered view holds its
+/// membership twice over (the set, and the cut's order plus its cursor
+/// index), so a hundred-thousand-member view is a few megabytes on this
+/// socket until a ping retires it. The page it replaces built the same
+/// lists on *every* step and threw them away.
+const REMEMBERED_VIEWS: usize = 4;
+
+/// One cut of a membership: what a page query asked of it, the order that
+/// came out, and where every id sits in that order.
+///
+/// A different sort, kind facet or search re-cuts — off the membership
+/// already in hand, so it costs the records and never the corpus, and
+/// never a second word to the librarian. That is what makes typing into a
+/// view's search box cheap: the question hasn't changed, only the sieve.
+struct Cut {
+	sort: SortType,
+	kind: Option<KindFacet>,
+	/// Already lowercased and emptied-to-`None`, exactly as the page
+	/// filter reads it.
+	search: Option<String>,
+	/// The membership, ranked, filtered and sorted. This is the page
+	/// order itself, and every page of it is a slice.
+	order: Vec<MediaId>,
+	/// `order`'s ids, sorted, each beside its place in it: the cursor,
+	/// found by binary search instead of walking the list to it.
+	by_id: Vec<(MediaId, usize)>,
+}
+
+impl Cut {
+	fn answers(
+		&self,
+		sort: SortType,
+		kind: Option<KindFacet>,
+		search: &Option<String>,
+	) -> bool {
+		self.sort == sort && self.kind == kind && self.search == *search
+	}
+}
+
+/// One view's resolution, as this socket last made it.
+struct CachedView {
+	/// What was resolved — the whole record, not its id: a membership
+	/// edit, a fence tap and an order change all land here, and comparing
+	/// it is a few string compares against a page that costs a corpus
+	/// walk.
+	view: View,
+	/// The membership: resolved, fenced, and independent of anything the
+	/// page query asks. The librarian's own answer is spent making this
+	/// and is not kept — the only thing that could need it again is a
+	/// re-resolve, and a re-resolve only happens after a ping has already
+	/// retired all of this.
+	ids: BTreeSet<MediaId>,
+	/// lanli's rank for `order=closest`, kept because a re-cut needs it —
+	/// so the second round trip happens once per resolution rather than
+	/// once per page.
+	ranked: HashMap<MediaId, f32>,
+	/// What the page is **actually** ordered in, and why that isn't what
+	/// was asked for ([`views::ordered_page`]) — decided with the
+	/// membership, so a second page can't claim a different order than
+	/// the first.
+	ordered: Order,
+	order_reason: Option<String>,
+	/// The last cut this socket answered from.
+	cut: Cut,
+}
+
+/// One connection's memory of the view pages it has already resolved.
+///
+/// A view's page used to re-resolve and re-sort the whole membership on
+/// every scroll step — a corpus walk, a lanli round trip or two, a global
+/// lock round trip *per member id*, and a cursor that walked the list
+/// from the top to find where the last page ended. At a hundred thousand
+/// members that is tens of milliseconds per step, all of it re-deriving
+/// an answer that hasn't changed since the step before.
+///
+/// **The invalidation signal is the one already on the wire**: the same
+/// resource ping that tells the client to re-ask retires what this socket
+/// remembers ([`common::socket::ResourceSender`]). Every ping counts, not
+/// just the obviously-relevant ones — `media` and `media/{id}` for
+/// records, `tree`/`ingest/tree` for the folder half, `views` for the
+/// question itself — because the cheap mistake is re-resolving a page
+/// that didn't need it, and the expensive one is answering a page that
+/// did. A box mid-conversion pings often and this remembers little; a
+/// settled library pings not at all and it remembers everything. Neither
+/// is ever worse than resolving every page, which is what happened
+/// before.
+///
+/// Per socket, never shared: no lock, no global state, and it dies with
+/// the connection.
+#[derive(Default)]
+pub struct ViewPages {
+	/// This socket's own ear on the broadcast. `None` (the default) is a
+	/// caller with no ping stream at all — the tests, which then get
+	/// exactly today's resolve-every-page behavior.
+	pings: Option<broadcast::Receiver<ResourceMessage>>,
+	/// Most recently asked first.
+	views: Vec<CachedView>,
+}
+
+impl ViewPages {
+	/// This socket's memory, listening on `pings`.
+	pub fn new(pings: broadcast::Receiver<ResourceMessage>) -> Self {
+		Self {
+			pings: Some(pings),
+			views: Vec::new(),
+		}
+	}
+
+	/// Anything pinged since the last page retires everything remembered.
+	/// A lagged receiver counts as a ping — we know something happened
+	/// and not what, which is exactly when to forget.
+	fn settle(&mut self) {
+		use broadcast::error::TryRecvError;
+		let Some(pings) = self.pings.as_mut() else {
+			return;
+		};
+		let mut moved = false;
+		loop {
+			match pings.try_recv() {
+				Ok(_) | Err(TryRecvError::Lagged(_)) => moved = true,
+				Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+			}
+		}
+		if moved {
+			self.views.clear();
+		}
+	}
+
+	/// The page `query` names out of `view` — resolving the membership
+	/// first if this socket doesn't hold it, and re-cutting it if the
+	/// query asks for a different sort, facet or search than the last one
+	/// did.
+	///
+	/// Answers the page's ids, the order it is actually in, and the
+	/// reason it isn't the one asked for. `Err` is the honesty line: a
+	/// meaning filter needed lanli and it couldn't answer.
+	fn page(
+		&mut self,
+		db: &LockedAtomic<DB>,
+		user: &str,
+		auth_token: &str,
+		view: &View,
+		query: &CursorQuery,
+	) -> Result<(Vec<MediaId>, Order, Option<String>), String> {
+		self.settle();
+		let sort = query.sort;
+		let kind = query.kind;
+		let search = query
+			.search
+			.as_deref()
+			.map(str::to_lowercase)
+			.filter(|s| !s.is_empty());
+		let held = match self.views.iter().position(|c| c.view == *view) {
+			Some(i) => {
+				// Asked for, so it goes to the front of the queue to be
+				// forgotten last.
+				self.views[..=i].rotate_right(1);
+				&mut self.views[0]
+			},
+			None => {
+				let resolved = resolve_fresh(db, user, auth_token, view, sort, kind, &search)?;
+				self.views.insert(0, resolved);
+				self.views.truncate(REMEMBERED_VIEWS);
+				&mut self.views[0]
+			},
+		};
+		if !held.cut.answers(sort, kind, &search) {
+			let recut = cut_of(db, &held.ids, &held.ranked, sort, kind, search);
+			held.cut = recut;
+		}
+		Ok((
+			page_of(&held.cut.order, &held.cut.by_id, query),
+			held.ordered,
+			held.order_reason.clone(),
+		))
+	}
+}
+
+/// One view, resolved from scratch: lanli first with no lock in hand,
+/// then the membership, then the first cut of it.
+///
+/// **lanli is asked before any lock is taken** (`views::lanli_resolve_now`'s
+/// own doc: a network hop under `db.read()` is how the meaning half used
+/// to hang the door). Both asks it makes — the membership's and
+/// `closest`'s rank — happen here, once per resolution rather than once
+/// per page.
+fn resolve_fresh(
+	db: &LockedAtomic<DB>,
+	user: &str,
+	auth_token: &str,
+	view: &View,
+	sort: SortType,
+	kind: Option<KindFacet>,
+	search: &Option<String>,
+) -> Result<CachedView, String> {
+	let meaning = views::meaning_of(&view.membership);
+	let answers = views::lanli_resolve_now(auth_token, &meaning)?;
+	let ids = db
+		.rlock()
+		.resolve_view(user, view, &views::answered(&answers))?;
+	// The view's own order (item 9), which is part of the *question* and
+	// not the layout — asked with no lock held, like everything else lanli
+	// answers. `Closest` is a rank over the membership already decided
+	// above, never a second gate, and an order lanli can't answer degrades
+	// to newest rather than refusing the page: a render falls back, a
+	// question does not.
+	let asked = view.effective_order();
+	let answered = if asked == Order::Closest {
+		views::lanli_closest_now(auth_token, &meaning)
+	} else {
+		Ok(Default::default())
+	};
+	let (ordered, ranked, order_reason) = views::ordered_page(asked, answered);
+	let cut = cut_of(db, &ids, &ranked, sort, kind, search.clone());
+	Ok(CachedView {
+		view: view.clone(),
+		ids,
+		ranked,
+		ordered,
+		order_reason,
+		cut,
+	})
+}
+
+/// A membership, cut into a page order: the records read once, sorted,
+/// ranked, then sieved by the facet and the search.
+///
+/// **One** read guard for the whole membership. This used to be one
+/// global lock round trip per member id, which at a hundred thousand
+/// members is a hundred thousand of them for one page.
+fn cut_of(
+	db: &LockedAtomic<DB>,
+	ids: &BTreeSet<MediaId>,
+	ranked: &HashMap<MediaId, f32>,
+	sort: SortType,
+	kind: Option<KindFacet>,
+	search: Option<String>,
+) -> Cut {
+	let members: Vec<LockedAtomic<Media>> = {
+		let db = db.rlock();
+		ids.iter().filter_map(|id| db.get(*id)).collect()
+	};
+	let mut chunks: MediaVec = members.into();
+	chunks.sort(sort);
+	// Stable, so every record lanli said nothing about keeps the sort
+	// above as its tie-break.
+	views::rank_by_closest(&mut chunks.0, ranked);
+	let order: Vec<MediaId> = chunks
+		.0
+		.iter()
+		.filter_map(|v| {
+			let m = v.rlock();
+			let keep = kind.map_or(true, |k| k.matches(&m))
+				&& search.as_ref().map_or(true, |s| {
+					m.name.to_lowercase().contains(s.as_str())
+						|| m.id.to_quint().contains(s.as_str())
+				});
+			keep.then_some(m.id)
+		})
+		.collect();
+	let mut by_id: Vec<(MediaId, usize)> =
+		order.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+	by_id.sort_unstable_by_key(|(id, _)| *id);
+	Cut {
+		sort,
+		kind,
+		search,
+		order,
+		by_id,
+	}
+}
+
+/// The slice of `order` a cursor query names.
+///
+/// The cursor is **inclusive** and it always has been (`After(b)` on
+/// `[c, b, a]` answers `[b, a]`, `Before(b)` answers `[b, c]`), and a
+/// cursor naming an id this order doesn't hold answers nothing — both
+/// exactly as the `skip_while` walk this replaces. `by_id` turns finding
+/// it from a walk of the whole list into a binary search.
+fn page_of(
+	order: &[MediaId],
+	by_id: &[(MediaId, usize)],
+	query: &CursorQuery,
+) -> Vec<MediaId> {
+	let limit = query.limit.min(MAX_PAGE_LIMIT);
+	let at = |id: MediaId| {
+		by_id
+			.binary_search_by(|(seen, _)| seen.cmp(&id))
+			.ok()
+			.and_then(|i| by_id.get(i).map(|(_, at)| *at))
+	};
+	match query.cursor {
+		Some(Cursor::After(id)) => match at(id) {
+			Some(i) => order[i..].iter().take(limit).copied().collect(),
+			None => Vec::new(),
+		},
+		// Backwards from the cursor, towards the newer end
+		Some(Cursor::Before(id)) => match at(id) {
+			Some(i) => order[..=i].iter().rev().take(limit).copied().collect(),
+			None => Vec::new(),
+		},
+		None => order.iter().take(limit).copied().collect(),
+	}
+}
+
+/// The demand signal (`docs/kurji.md`'s seam 1 gate), split in two so a
+/// page never holds the global write lock to find out it had nothing to
+/// do.
+///
+/// A warm page of a hundred records used to end in `db.write()` across
+/// ~200 stats and ~200 redb transactions — one write hold, and because
+/// std's `RwLock` is effectively write-preferring, a queued writer blocks
+/// every reader arriving behind it. That is the convoy that makes the
+/// whole box feel slow while a gallery scrolls.
+///
+/// So: a read pass finds what is genuinely missing, and the write lock is
+/// taken **only** when there is something to queue — once, for all of it.
+/// Nothing here writes a record through: the GETs this page is about to
+/// make record their own hits, and the prewarm's write-through was pure
+/// amplification on top of them.
+///
+/// The read pass asks [`DB::version_path`] rather than the wave's
+/// [`DB::resolve_version_read`], and the difference is only the answer's
+/// shape: both run the same read-only planner core (`DB::resolve`, `&self`,
+/// no transaction), but `ReadResolved::StandIn` **drops the reference it
+/// resolved**, and a reference is the only thing a prewarm has to say.
+/// Standing in is a serving decision — "show something now"; building is
+/// this one — "and have the real rung by the time they look again". A
+/// version whose sibling rung already stands in for it still has to be
+/// built, or the stand-in is what the box shows forever.
+///
+/// `pub(crate)` for one reader outside this module: seam 1's own gate,
+/// `ingest::tests::a_whole_home_ingest_mints_nothing_until_asked`, which
+/// has to send the demand signal the real doors send. `DB::prewarm` was
+/// that spelling until this replaced it — a `&mut self` door that stat'd
+/// its way through a page under the global write lock (the plan's P2) —
+/// and it is gone rather than kept beside this one, so there is exactly
+/// one way to warm a page and it is the one with no write lock in it.
+pub(crate) fn prewarm_page(db: &LockedAtomic<DB>, ids: &[MediaId]) {
+	let mut queue: Vec<VersionReference> = Vec::new();
+	{
+		let db = db.rlock();
+		for id in ids {
+			let Some(media) = db.get(*id) else { continue };
+			// Which criteria apply is decided up front, with the media's
+			// own read guard scoped to that decision.
+			let wanted: Vec<_> = {
+				let m = media.rlock();
+				INITIAL_VERSIONS
+					.iter()
+					.filter(|(criteria, _)| criteria.matches(&m))
+					.flat_map(|(_, queries)| queries.iter().map(|q| q.version.clone()))
+					.collect()
+			};
+			for version in wanted {
+				// Not readily servable, so this is the reference to build —
+				// the planner's own, never the one the criteria named, since
+				// a request normalizes into the key the artifact lands under.
+				if let VersionPath::Queue(_ref) = db.version_path((*id, version).into()) {
+					queue.push(_ref);
+				}
+			}
+		}
+	}
+	if queue.is_empty() {
+		return;
+	}
+	let mut db = db.wlock();
+	for _ref in queue {
+		// Priority `0`: nobody is waiting on any of these. A page of a
+		// hundred records queued at the viewer-is-waiting priority would sit
+		// in front of the GET someone actually opened.
+		db.queue_build(0, _ref);
+	}
+}
 
 pub async fn websocket_handler(
 	ws: WebSocketUpgrade,
@@ -41,6 +427,12 @@ pub async fn websocket_handler(
 	// asker's token") — read once, off the upgrade request's own cookie,
 	// since `UserClaims` doesn't carry it back out.
 	let auth_token = views::auth_cookie(&headers).unwrap_or_default();
+	// This connection's own memory of the view pages it has resolved,
+	// listening on the very broadcast that tells its client to re-ask
+	// ([`ViewPages`]). Subscribed before `tx_resource` is handed on, and
+	// owned by the dispatch closure, so nothing here is shared with
+	// another socket.
+	let pages = RefCell::new(ViewPages::new(tx_resource.subscribe()));
 	upgrade_socket(
 		ws,
 		user.user,
@@ -48,7 +440,7 @@ pub async fn websocket_handler(
 		tx_resource,
 		rx_shutdown,
 		opts,
-		move |m, _ctx| dispatch(m, &db, &dispatch_user, &auth_token),
+		move |m, _ctx| dispatch(m, &db, &dispatch_user, &auth_token, &mut pages.borrow_mut()),
 	)
 }
 
@@ -58,9 +450,10 @@ fn dispatch(
 	db: &LockedAtomic<DB>,
 	user: &str,
 	auth_token: &str,
+	pages: &mut ViewPages,
 ) -> Result<Option<SocketMessage>, String> {
 	let get_all = || {
-		let mut chunks: MediaVec = db.read().unwrap().get_all(user).into();
+		let mut chunks: MediaVec = db.rlock().get_all(user).into();
 		chunks.sort(SortType::Created);
 
 		json!(Vec::<crate::db::Media>::from(chunks))
@@ -78,9 +471,9 @@ fn dispatch(
 		// change nothing.
 		let naming = search.is_some() && !query.ids.is_empty();
 		let mut chunks: MediaVec = if naming {
-			db.read().unwrap().owned(user).into()
+			db.rlock().owned(user).into()
 		} else {
-			db.read().unwrap().get_all(user).into()
+			db.rlock().get_all(user).into()
 		};
 		chunks.sort(query.sort);
 		let limit = query.limit.min(MAX_PAGE_LIMIT);
@@ -88,7 +481,7 @@ fn dispatch(
 			.0
 			.iter()
 			.filter(|v| {
-				let m = v.read().unwrap();
+				let m = v.rlock();
 				let named = naming && query.ids.contains(&m.id);
 				(DB::on_the_counter(&m) || named)
 					&& query.kind.map_or(true, |k| k.matches(&m))
@@ -103,31 +496,33 @@ fn dispatch(
 		let data = match query.cursor {
 			Some(Cursor::Before(id)) => iter
 				.rev()
-				.skip_while(|v| v.read().unwrap().id != id)
+				.skip_while(|v| v.rlock().id != id)
 				.take(limit)
-				.map(|f| f.read().unwrap().clone())
+				.map(|f| f.rlock().clone())
 				.collect::<Vec<_>>(),
 			Some(Cursor::After(id)) => iter
-				.skip_while(|v| v.read().unwrap().id != id)
+				.skip_while(|v| v.rlock().id != id)
 				.take(limit)
-				.map(|f| f.read().unwrap().clone())
+				.map(|f| f.rlock().clone())
 				.collect::<Vec<_>>(),
 			None => iter
 				.take(limit)
-				.map(|f| f.read().unwrap().clone())
+				.map(|f| f.rlock().clone())
 				.collect::<Vec<_>>(),
 		};
 		// The demand signal (docs/kurji.md, seam 1): a page answered is a
 		// page about to render, so its derivables warm at background
-		// priority — never at add, never at boot, only here.
+		// priority — never at add, never at boot, only here. Read first,
+		// and the write lock only for what's genuinely missing
+		// ([`prewarm_page`]).
 		let ids: Vec<MediaId> = data.iter().map(|m| m.id).collect();
-		db.write().unwrap().prewarm(&ids);
+		prewarm_page(db, &ids);
 		json!({"query": query,"data":data})
 	};
-	// A membership view's own page: resolved fresh (`docs/kurji.md`'s
-	// seam 2) then paged with the gallery's own cursor/limit/sort/kind/
-	// search — `CursorQuery`'s shape stays one protocol, per the ratified
-	// view contract. `complete: false` is the honesty line: a meaning
+	// A membership view's own page: resolved through the one definition
+	// every door reads (`docs/kurji.md`'s seam 2), then paged with the
+	// gallery's own cursor/limit/sort/kind/search — `CursorQuery`'s shape
+	// stays one protocol, per the ratified view contract. `complete: false` is the honesty line: a meaning
 	// filter needed lanli and it couldn't answer, so `data` is empty
 	// rather than a plausible subset (`docs/kurji.md`, "What must not
 	// happen").
@@ -138,100 +533,52 @@ fn dispatch(
 	// - `places` — where each record lives, one slash path per place, and
 	//   several per record when the same bytes sit on several machines
 	//   (item 5's tree layout, `DB::places_of`). Only when the query asks:
-	//   the answer costs one walk of the tree and a flat grid wants none
-	//   of it.
+	//   the answer costs one lookup per record in the tree's blob index
+	//   and a flat grid wants none of it.
 	// - `order` and, when it fell back, `reason` — what the page is
 	//   *actually* sorted in. A `closest` that couldn't reach the
 	//   librarian is newest and says so, with the reason attached;
 	//   `complete` stays true because the membership is whole, and only
 	//   the render fell back.
-	let get_view_paged = |view: &crate::db::views::View, query: CursorQuery| {
-		// lanli is asked first, with no lock in hand (`views::lanli_resolve`'s
-		// doc: a network hop under `db.read()` is how the meaning half used
-		// to hang the door), then the resolution reads the answers back.
-		let ids = views::lanli_resolve_now(auth_token, &views::meaning_of(&view.membership))
-			.and_then(|answers| {
-				db.read()
-					.unwrap()
-					.resolve_view(user, view, &views::answered(&answers))
-			});
-		let ids = match ids {
-			Ok(ids) => ids,
-			Err(reason) => {
-				return json!({
-					"query": query,
-					"data": Vec::<crate::db::Media>::new(),
-					"complete": false,
-					"reason": reason,
-				});
-			},
-		};
-		// The view's own order (item 9), which is part of the *question*
-		// and not the layout — asked with no lock held, like everything
-		// else lanli answers. `Closest` is a rank over the membership
-		// already decided above, never a second gate, and an order lanli
-		// can't answer degrades to newest rather than refusing the page:
-		// a render falls back, a question does not.
-		let asked = view.effective_order();
-		let answered = if asked == views::Order::Closest {
-			views::lanli_closest_now(auth_token, &views::meaning_of(&view.membership))
-		} else {
-			Ok(Default::default())
-		};
-		let (ordered, ranked, order_reason) = views::ordered_page(asked, answered);
-		let search = query
-			.search
-			.as_deref()
-			.map(str::to_lowercase)
-			.filter(|s| !s.is_empty());
-		let members: Vec<LockedAtomic<crate::db::Media>> = ids
-			.iter()
-			.filter_map(|id| db.read().unwrap().get(*id))
-			.collect();
-		let mut chunks: MediaVec = members.into();
-		chunks.sort(query.sort);
-		// Stable, so every record lanli said nothing about keeps the sort
-		// above as its tie-break.
-		views::rank_by_closest(&mut chunks.0, &ranked);
-		let limit = query.limit.min(MAX_PAGE_LIMIT);
-		let items = chunks
-			.0
-			.iter()
-			.filter(|v| {
-				let m = v.read().unwrap();
-				query.kind.map_or(true, |k| k.matches(&m))
-					&& search.as_ref().map_or(true, |s| {
-						m.name.to_lowercase().contains(s.as_str())
-							|| m.id.to_quint().contains(s.as_str())
-					})
-			})
-			.collect::<Vec<_>>();
-		let iter = items.iter();
-		let data = match query.cursor {
-			Some(Cursor::Before(id)) => iter
-				.rev()
-				.skip_while(|v| v.read().unwrap().id != id)
-				.take(limit)
-				.map(|f| f.read().unwrap().clone())
-				.collect::<Vec<_>>(),
-			Some(Cursor::After(id)) => iter
-				.skip_while(|v| v.read().unwrap().id != id)
-				.take(limit)
-				.map(|f| f.read().unwrap().clone())
-				.collect::<Vec<_>>(),
-			None => iter
-				.take(limit)
-				.map(|f| f.read().unwrap().clone())
-				.collect::<Vec<_>>(),
+	//
+	// The resolution itself is **remembered for this socket**
+	// ([`ViewPages`]) and retired by the resource pings that already tell
+	// the client to re-ask, so a scroll pays for the membership once
+	// rather than once per step. lanli is still asked before any lock is
+	// taken — that ordering is the seam, and the cache sits behind it,
+	// never in front of it.
+	let get_view_paged = |view: &View, query: CursorQuery, pages: &mut ViewPages| {
+		let (ids, ordered, order_reason) =
+			match pages.page(db, user, auth_token, view, &query) {
+				Ok(page) => page,
+				Err(reason) => {
+					return json!({
+						"query": query,
+						"data": Vec::<Media>::new(),
+						"complete": false,
+						"reason": reason,
+					});
+				},
+			};
+		// One read guard for this page's records — the order above already
+		// decided who is on it, so this is a slice's worth of lookups, not
+		// the membership's.
+		let data: Vec<Media> = {
+			let db = db.rlock();
+			ids
+				.iter()
+				.filter_map(|id| db.get(*id))
+				.map(|m| m.rlock().clone())
+				.collect()
 		};
 		let warm: Vec<MediaId> = data.iter().map(|m| m.id).collect();
-		db.write().unwrap().prewarm(&warm);
+		prewarm_page(db, &warm);
 		// Where each record on this page lives (item 5), when the render
-		// asked: one walk of the tree per page, never one ask per record
-		// (`DB::places_of`).
-		let places = query
-			.places
-			.then(|| db.read().unwrap().places_of(user, &warm));
+		// asked: one point lookup per record in the tree's own
+		// `blob → entry` index, never a walk of the tree (wave 0a gave it
+		// that index; `DB::places_of` used to invert the whole thing per
+		// call).
+		let places = query.places.then(|| db.rlock().places_of(user, &warm));
 		let mut answer = json!({
 			"query": query,
 			"data": data,
@@ -266,7 +613,7 @@ fn dispatch(
 		if !res.is_empty() {
 			return unknown();
 		}
-		return Ok(Some((&db.read().unwrap().tasks_len()).into()));
+		return Ok(Some((&db.rlock().tasks_len()).into()));
 	} else if piece == Some("media") {
 		let root_id = res.pop_front().map(MediaId::from_quint);
 		if let Some(Ok(id)) = root_id {
@@ -274,7 +621,7 @@ fn dispatch(
 				return unknown();
 			}
 			return Ok(Some(
-				(&db.read().unwrap().get(id).map(crate::db::Media::from)).into(),
+				(&db.rlock().get(id).map(crate::db::Media::from)).into(),
 			));
 		}
 		return Err("Media request needs a valid id".into());
@@ -284,8 +631,14 @@ fn dispatch(
 		if piece.is_none() {
 			// The list, whole — a builder re-renders here on a ping (the
 			// ratified view contract, kurji seam 2's socket door). Minting
-			// the starter set on first ask lives inside `views_of`.
-			let list = db.write().unwrap().views_of(user);
+			// the starter set on first ask lives inside `views_of`, and
+			// only that first ask of a person's life needs the write lock
+			// (`DB::views_of_read`): every listing after it is a read.
+			let listed = db.rlock().views_of_read(user);
+			let list = match listed {
+				Some(views) => views,
+				None => db.wlock().views_of(user),
+			};
 			return Ok(Some((&list).into()));
 		}
 		if piece == Some("all") {
@@ -320,7 +673,7 @@ fn dispatch(
 		if res.pop_front() != Some("paged") || !res.is_empty() {
 			return unknown();
 		}
-		let Some(view) = db.read().unwrap().get_view(id, user) else {
+		let Some(view) = db.rlock().get_view(id, user) else {
 			return Err(format!("View '{piece:?}' not recognized"));
 		};
 		let cursor_query = m
@@ -328,12 +681,12 @@ fn dispatch(
 			.as_deref()
 			.and_then(|value| serde_json::from_str::<CursorQuery>(value).ok())
 			.unwrap_or_default();
-		return Ok(Some((&get_view_paged(&view, cursor_query)).into()));
+		return Ok(Some((&get_view_paged(&view, cursor_query, pages)).into()));
 	} else if piece == Some("user") {
 		if !res.is_empty() {
 			return unknown();
 		}
-		let stats = db.read().unwrap().user_stats(user);
+		let stats = db.rlock().user_stats(user);
 
 		return Ok(Some((&stats).into()));
 	}
@@ -362,14 +715,28 @@ mod tests {
 
 	/// Shadows `super::dispatch` for every test below: production dispatch
 	/// also takes the asker's own token (`views/{id}/paged`'s lanli ask,
-	/// kurji seam 2) — nothing here needs one, so this shim keeps every
-	/// existing 3-arg call site as it was.
+	/// kurji seam 2) and this socket's own page memory ([`ViewPages`]) —
+	/// nothing here needs either, so this shim keeps every existing 3-arg
+	/// call site as it was. A fresh, ping-less [`ViewPages`] per call is
+	/// a cold cache every time, i.e. exactly the resolve-every-page
+	/// behavior these tests were written against.
 	fn dispatch(
 		m: SocketMessage,
 		db: &LockedAtomic<DB>,
 		user: &str,
 	) -> Result<Option<SocketMessage>, String> {
-		super::dispatch(m, db, user, "")
+		super::dispatch(m, db, user, "", &mut ViewPages::default())
+	}
+
+	/// …and the same door with a socket's memory carried across calls,
+	/// for the two tests that are about that memory.
+	fn dispatch_on(
+		m: SocketMessage,
+		db: &LockedAtomic<DB>,
+		user: &str,
+		pages: &mut ViewPages,
+	) -> Result<Option<SocketMessage>, String> {
+		super::dispatch(m, db, user, "", pages)
 	}
 
 	fn msg(resource: &str) -> SocketMessage {
@@ -397,8 +764,8 @@ mod tests {
 			meta,
 			..Default::default()
 		};
-		let locked = db.write().unwrap().add(media, owner.into());
-		locked.write().unwrap().created = created;
+		let locked = db.wlock().add(media, owner.into());
+		locked.wlock().created = created;
 		id.into()
 	}
 
@@ -411,7 +778,7 @@ mod tests {
 			meta: FileMeta::from(&vec![id as u8]),
 			..Default::default()
 		};
-		db.write().unwrap().add(media, owner.into());
+		db.wlock().add(media, owner.into());
 		id.into()
 	}
 
@@ -430,8 +797,8 @@ mod tests {
 	/// Post-add surgery on a media's meta — the socket layer reads whatever
 	/// the DB holds, so tests shape it directly.
 	fn edit_meta(db: &LockedAtomic<DB>, id: MediaId, f: impl FnOnce(&mut FileMeta)) {
-		let m = db.read().unwrap().get(id).unwrap();
-		f(&mut m.write().unwrap().meta);
+		let m = db.rlock().get(id).unwrap();
+		f(&mut m.wlock().meta);
 	}
 
 	fn paged_msg(query: &CursorQuery) -> SocketMessage {
@@ -477,13 +844,7 @@ mod tests {
 		let db = test_db();
 		add_media(&db, 1, "Gallery Cat", "john", 1); // size 10
 		let kept = add_media(&db, 2, "Attic Box", "john", 2); // size 20
-		db.read()
-			.unwrap()
-			.get(kept)
-			.unwrap()
-			.write()
-			.unwrap()
-			.counted = false;
+		db.rlock().get(kept).unwrap().wlock().counted = false;
 
 		let r = dispatch(msg("views/all"), &db, "john").unwrap().unwrap();
 		let v = value_json(&r);
@@ -621,10 +982,7 @@ mod tests {
 		// answers from either wing — the librarian's hits are attic photos
 		// as often as not
 		let attic = add_media(&db, 6, "Autumn forest", "john", 6);
-		db.write()
-			.unwrap()
-			.put_on_the_counter(attic, false)
-			.unwrap();
+		db.wlock().put_on_the_counter(attic, false).unwrap();
 		assert_eq!(
 			names(CursorQuery {
 				search: Some("autumn".into()),
@@ -848,7 +1206,7 @@ mod tests {
 
 		let _ref =
 			VersionReference::from((MediaId::from(1u64), VersionString::from("max=100x100")));
-		db.write().unwrap().queue((0, _ref).into());
+		db.wlock().queue((0, _ref).into());
 
 		let r = dispatch(msg("tasks"), &db, "john").unwrap().unwrap();
 		assert_eq!(value_json(&r), json!(1));
@@ -967,21 +1325,9 @@ mod tests {
 		let db = test_db();
 		let dropped = add_media(&db, 1, "By Hand", "john", 1);
 		let ingested = add_media(&db, 2, "From A Machine", "john", 2);
-		db.read()
-			.unwrap()
-			.get(dropped)
-			.unwrap()
-			.write()
-			.unwrap()
-			.arrival = Some(Arrival::dropped("b1"));
-		db.read()
-			.unwrap()
-			.get(ingested)
-			.unwrap()
-			.write()
-			.unwrap()
-			.arrival = Some(Arrival::ingested("run1"));
-		let view = db.write().unwrap().create_view(
+		db.rlock().get(dropped).unwrap().wlock().arrival = Some(Arrival::dropped("b1"));
+		db.rlock().get(ingested).unwrap().wlock().arrival = Some(Arrival::ingested("run1"));
+		let view = db.wlock().create_view(
 			"john".into(),
 			"hand-picked".into(),
 			Membership {
@@ -1026,11 +1372,10 @@ mod tests {
 		let older = add_media(&db, 2, "Also By Hand", "john", 2);
 		add_media(&db, 3, "From A Machine", "john", 3);
 		for id in [dropped, older] {
-			db.read().unwrap().get(id).unwrap().write().unwrap().arrival =
-				Some(Arrival::dropped("b1"));
+			db.rlock().get(id).unwrap().wlock().arrival = Some(Arrival::dropped("b1"));
 		}
 		let page = |order: Order| {
-			let view = db.write().unwrap().create_view(
+			let view = db.wlock().create_view(
 				"john".into(),
 				String::from(order),
 				Membership {
@@ -1081,17 +1426,7 @@ mod tests {
 		let travelling = add_blobbed(&db, 1, "a.bin", "john");
 		let home = add_blobbed(&db, 2, "b.bin", "john");
 		add_blobbed(&db, 3, "c.bin", "john"); // no tree ever names it
-		let b3 = |id: MediaId| {
-			db.read()
-				.unwrap()
-				.get(id)
-				.unwrap()
-				.read()
-				.unwrap()
-				.meta
-				.b3()
-				.unwrap()
-		};
+		let b3 = |id: MediaId| db.rlock().get(id).unwrap().rlock().meta.b3().unwrap();
 		// The same bytes on three machines, plus the same record twice on
 		// one of them.
 		for (machine, dir, name, id, who) in [
@@ -1110,13 +1445,11 @@ mod tests {
 			// statement below is a deadlock, not a nesting.
 			let blob = Some(b3(id));
 			let parent = db
-				.write()
-				.unwrap()
+				.wlock()
 				.tree_mut()
 				.ensure_path(crate::db::tree::Tree::root(), ["hosts", machine, dir], who)
 				.unwrap();
-			db.write()
-				.unwrap()
+			db.wlock()
 				.tree_mut()
 				.upsert(
 					parent,
@@ -1132,7 +1465,7 @@ mod tests {
 				.unwrap();
 		}
 
-		let view = db.write().unwrap().create_view(
+		let view = db.wlock().create_view(
 			"john".into(),
 			"everything".into(),
 			Membership::default(),
@@ -1193,7 +1526,7 @@ mod tests {
 	#[test]
 	fn a_view_by_id_is_owner_scoped() {
 		let db = test_db();
-		let view = db.write().unwrap().create_view(
+		let view = db.wlock().create_view(
 			"john".into(),
 			"mine".into(),
 			Membership::default(),
@@ -1219,7 +1552,7 @@ mod tests {
 	fn a_view_needing_a_down_lanli_answers_honestly_incomplete() {
 		let db = test_db();
 		add_media(&db, 1, "Something", "john", 1);
-		let view = db.write().unwrap().create_view(
+		let view = db.wlock().create_view(
 			"john".into(),
 			"wedding".into(),
 			Membership {
@@ -1244,13 +1577,156 @@ mod tests {
 		assert_eq!(v["data"].as_array().unwrap().len(), 0);
 	}
 
+	/// **A scroll resolves once.** Every page of a view used to re-ask
+	/// lanli, re-walk the corpus and re-sort the whole membership; a
+	/// socket remembers the order it answered from, and the *one* thing
+	/// that retires it is the resource ping that already tells the client
+	/// to re-ask (`ViewPages`).
+	///
+	/// Driven through a change nobody announced, which is the only way to
+	/// tell "answered again" from "answered from memory": a record joins
+	/// the view with no ping sent, and the page must not notice — then
+	/// the ping lands and it must.
+	#[test]
+	fn a_second_page_reuses_the_resolution_until_a_ping() {
+		let db = test_db();
+		add_media(&db, 1, "One", "john", 1);
+		add_media(&db, 2, "Two", "john", 2);
+		let view = db.wlock().create_view(
+			"john".into(),
+			"everything".into(),
+			Membership::default(),
+			flat_layout(),
+			Order::default(),
+		);
+		// The real broadcast, not a stand-in for one: this is the same
+		// channel every door already pings on.
+		let (tx, _subscribed) = tokio::sync::broadcast::channel::<ResourceMessage>(16);
+		let mut pages = ViewPages::new(tx.subscribe());
+		let names = |pages: &mut ViewPages| -> Vec<String> {
+			let r = dispatch_on(
+				msg(&format!("views/{}/paged", view.id.to_quint())),
+				&db,
+				"john",
+				pages,
+			)
+			.unwrap()
+			.unwrap();
+			value_json(&r)["data"]
+				.as_array()
+				.unwrap()
+				.iter()
+				.map(|m| m["name"].as_str().unwrap().to_string())
+				.collect()
+		};
+		assert_eq!(names(&mut pages), ["Two", "One"]);
+
+		// A record joins the view, silently.
+		add_media(&db, 3, "Three", "john", 3);
+		assert_eq!(
+			names(&mut pages),
+			["Two", "One"],
+			"the second page came out of the first page's resolution"
+		);
+
+		// …and the ping that tells the client to re-ask is what makes this
+		// socket resolve again.
+		tx.send("media".into()).unwrap();
+		assert_eq!(
+			names(&mut pages),
+			["Three", "Two", "One"],
+			"a ping retires what this socket remembered"
+		);
+	}
+
+	/// **The page's demand signal never queues behind the write lock for
+	/// work that doesn't exist.** A warm page of a hundred records used to
+	/// end in `db.write()` across ~200 stats and ~200 redb transactions,
+	/// and std's `RwLock` is effectively write-preferring — so that one
+	/// hold stalls every reader arriving behind it, for nothing.
+	///
+	/// Asserted by holding the global read guard against the door: a page
+	/// whose derivables are all built has to answer *while a reader holds
+	/// the lock*, which it can only do without taking the writer's side.
+	/// The cold page above it is the control — the read pass does find
+	/// work, and does escalate, when there is any.
+	#[test]
+	fn prewarm_never_holds_the_write_lock_for_built_versions() {
+		crate::test_env::init();
+		let db = test_db();
+		// Ids far from every other test's: an artifact's filename is
+		// `hash(id:version)` in one shared cache folder.
+		let ids = [9_001u64, 9_002];
+		for id in ids {
+			let media = add_media(&db, id, "Photo", "john", id);
+			edit_meta(&db, media, |m| m._type = "image/png".into());
+		}
+		let query = CursorQuery::default();
+
+		// Cold: the read pass finds the ladder missing and escalates once.
+		dispatch(paged_msg(&query), &db, "john").unwrap().unwrap();
+		assert!(
+			db.rlock().tasks_len() > 0,
+			"a cold page still queues what isn't built"
+		);
+
+		// Built, for real: every reference the planner would queue now has
+		// its file.
+		let built: Vec<VersionReference> = ids
+			.iter()
+			.flat_map(|id| {
+				["type=image/webp&max=2000_2", "type=image/webp&max=1000_2"]
+					.iter()
+					.filter_map(|v| {
+						match db
+							.rlock()
+							.version_path(((*id).into(), VersionString::from(*v)).into())
+						{
+							VersionPath::Queue(_ref) => Some(_ref),
+							_ => None,
+						}
+					})
+					.collect::<Vec<_>>()
+			})
+			.collect();
+		assert!(!built.is_empty(), "there was something to build");
+		for _ref in &built {
+			let at = _ref.path_out();
+			if let Some(dir) = at.parent() {
+				std::fs::create_dir_all(dir).unwrap();
+			}
+			std::fs::write(at, b"artifact").unwrap();
+		}
+
+		// Warm: answered with a reader on the lock the whole time.
+		let elsewhere = db.clone();
+		let (tx, rx) = std::sync::mpsc::channel();
+		let held = db.rlock();
+		let door = std::thread::spawn(move || {
+			let answered = dispatch(paged_msg(&CursorQuery::default()), &elsewhere, "john");
+			tx.send(()).ok();
+			answered
+		});
+		let landed = rx.recv_timeout(std::time::Duration::from_secs(5));
+		drop(held);
+		let answered = door.join().unwrap();
+		assert!(
+			landed.is_ok(),
+			"a page with nothing to build waited on the global write lock"
+		);
+		assert!(answered.unwrap().is_some(), "and it answered");
+	}
+
 	/// The seam's gate, in miniature: one view — "wedding" (a meaning
 	/// filter, faked absent here since B2's `/resolve` is a sibling seam)
 	/// and "research" (a folder by reference) — answers the same members
 	/// through the socket door dacru will render from and the REST door
 	/// the web builder will render from. Both read `DB::resolve_view`
 	/// (`resolve_membership` plus the fence, seam 3) through the exact
-	/// same `View` record; this pins that they agree.
+	/// same `View` record; this pins that they agree. The meaning half
+	/// crosses in [`the_socket_and_the_rest_door_agree_on_a_meaning_view_too`]
+	/// (the hardening plan's S4), which stands a librarian in at the
+	/// transport instead of doing without one.
 	#[tokio::test]
 	async fn the_socket_and_the_rest_door_agree_on_one_views_definition() {
 		use axum::{
@@ -1267,18 +1743,11 @@ mod tests {
 
 		let db = test_db();
 		let hand = add_media(&db, 1, "By Hand", "john", 1);
-		db.read()
-			.unwrap()
-			.get(hand)
-			.unwrap()
-			.write()
-			.unwrap()
-			.arrival = Some(Arrival::dropped("b1"));
+		db.rlock().get(hand).unwrap().wlock().arrival = Some(Arrival::dropped("b1"));
 		// A real content hash, unlike `add_media`'s default meta, so the
 		// tree can name it by blob and `by_hash` can find it back.
 		let filed = db
-			.write()
-			.unwrap()
+			.wlock()
 			.add(
 				Media {
 					id: 2u64.into(),
@@ -1288,21 +1757,11 @@ mod tests {
 				},
 				"john".into(),
 			)
-			.read()
-			.unwrap()
+			.rlock()
 			.id;
-		let filed_hash = db
-			.read()
-			.unwrap()
-			.get(filed)
-			.unwrap()
-			.read()
-			.unwrap()
-			.meta
-			.b3()
-			.unwrap();
+		let filed_hash = db.rlock().get(filed).unwrap().rlock().meta.b3().unwrap();
 		{
-			let mut db = db.write().unwrap();
+			let mut db = db.wlock();
 			let dir = db
 				.tree_mut()
 				.ensure_path(Tree::root(), ["hosts", "laptop", "research"], "john")
@@ -1396,6 +1855,149 @@ mod tests {
 			socket_names.len(),
 			rest_answer["count"].as_u64().unwrap() as usize
 		);
-		let _ = DBData::from(&*db.read().unwrap()); // touches nothing; keeps the import honest
+		let _ = DBData::from(&*db.rlock()); // touches nothing; keeps the import honest
+	}
+
+	/// The seam's gate, the half the test above fakes absent: a
+	/// **meaning** view — "wedding", a label nothing local can answer —
+	/// crossing the socket door dacru renders from and the REST door the
+	/// web builder renders from, on one definition, the way the folder
+	/// view already does (the hardening plan's S4).
+	///
+	/// The librarian is stood in for at the transport it speaks over
+	/// ([`views::fake_lanli`], this thread only), which is the whole of
+	/// the pretence: the filter's own floor, the asker's corpus, the
+	/// fence and the page are all the real thing on both sides. What it
+	/// pins is that a librarian's answer means the same membership
+	/// whichever door asked — including the two ways it must *narrow*: a
+	/// record lanli names that john doesn't own is nobody's to show him,
+	/// and one it is only half sure of doesn't clear the floor.
+	#[tokio::test]
+	async fn the_socket_and_the_rest_door_agree_on_a_meaning_view_too() {
+		use axum::{
+			Json,
+			extract::{Path, Query},
+			http::HeaderMap,
+			response::IntoResponse,
+		};
+
+		use crate::db::views::{Detent, Scored};
+
+		let db = test_db();
+		let one = add_media(&db, 11, "Wedding One", "john", 1);
+		let two = add_media(&db, 12, "Wedding Two", "john", 2);
+		add_media(&db, 13, "Not The Wedding", "john", 3);
+		let hers = add_media(&db, 14, "Someone Else's Wedding", "mallory", 4);
+		let hazy = add_media(&db, 15, "Might Be The Wedding", "john", 5);
+
+		// What the librarian says, and nothing else: two certain, one
+		// barely (under the `certain` floor the view asks for), and one
+		// that isn't john's to see at all.
+		let asked = Filter::Label(Scored {
+			name: "wedding".into(),
+			min: Some(Detent::Certain),
+		});
+		let _lanli = views::fake_lanli(vec![(
+			asked.clone(),
+			[
+				(one, 0.95f32),
+				(two, 0.9f32),
+				(hers, 0.99f32),
+				(hazy, 0.5f32),
+			]
+			.into_iter()
+			.collect(),
+		)]);
+
+		// Created through the exact web-builder door, off the wire shape —
+		// the detent rides the filter's value, item 8's own spelling.
+		let body: crate::views::ViewCreate = serde_json::from_value(json!({
+			"name": "wedding",
+			"membership": {
+				"all_of": [{"type": "label", "value": {"name": "wedding", "min": "certain"}}]
+			},
+			"layout": {"shape": "flat", "name": "given"}
+		}))
+		.unwrap();
+		let created = crate::views::views_post(
+			Extension(db.clone()),
+			Extension(auth::UserClaims {
+				user: "john".into(),
+				..Default::default()
+			}),
+			Json(body),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		let created: Value = {
+			let bytes = axum::body::to_bytes(created.into_body(), usize::MAX)
+				.await
+				.unwrap();
+			serde_json::from_slice(&bytes).unwrap()
+		};
+		let id: ViewId = created["id"].as_str().unwrap().parse().unwrap();
+
+		// The REST door: the resolved count and the members themselves
+		let rest_answer = crate::views::views_get(
+			Path(id),
+			Extension(db.clone()),
+			Extension(auth::UserClaims {
+				user: "john".into(),
+				..Default::default()
+			}),
+			HeaderMap::new(),
+			Query(crate::views::ViewGetQuery::default()),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		let rest_answer: Value = {
+			let bytes = axum::body::to_bytes(rest_answer.into_body(), usize::MAX)
+				.await
+				.unwrap();
+			serde_json::from_slice(&bytes).unwrap()
+		};
+		let rest_members: Vec<String> = rest_answer["members"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.map(|id| id.as_str().unwrap().to_string())
+			.collect();
+		assert_eq!(
+			rest_members,
+			[one.to_quint(), two.to_quint()],
+			"the certain two, and only john's"
+		);
+		assert_eq!(rest_answer["count"], json!(2));
+
+		// The socket door: the same view's members, paged
+		let socket_answer =
+			dispatch(msg(&format!("views/{}/paged", id.to_quint())), &db, "john")
+				.unwrap()
+				.unwrap();
+		let socket_answer = value_json(&socket_answer);
+		assert_eq!(
+			socket_answer["complete"], true,
+			"the librarian answered, so the page is whole"
+		);
+		let mut socket_members: Vec<String> = socket_answer["data"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.map(|m| m["id"].as_str().unwrap().to_string())
+			.collect();
+		socket_members.sort();
+
+		// One definition, both surfaces — never "Not The Wedding", never
+		// "Might Be The Wedding", never Mallory's. Compared as sets: a
+		// page is in the cut's order, a REST read in the membership's.
+		let mut rest_sorted = rest_members.clone();
+		rest_sorted.sort();
+		assert_eq!(socket_members, rest_sorted);
+		assert_eq!(
+			socket_members.len(),
+			rest_answer["count"].as_u64().unwrap() as usize
+		);
 	}
 }

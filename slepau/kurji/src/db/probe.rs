@@ -1,7 +1,9 @@
 use std::{collections::HashMap, path::Path, sync::OnceLock, time::Duration};
 
-use common::{socket::ResourceSender, utils::LockedAtomic};
-use image::GenericImageView;
+use common::{
+	socket::ResourceSender,
+	utils::{LockRecover, LockedAtomic},
+};
 use log::info;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
@@ -203,9 +205,70 @@ impl Probe {
 	}
 }
 
+thread_local! {
+	/// How many full image decodes **this thread** has made — `cfg(test)`
+	/// only, for the hardening plan's "decodes once" gate.
+	///
+	/// Per thread and not per process on purpose: the test suite runs
+	/// dozens of tests at once and several of them decode, so a shared
+	/// counter would measure the whole suite. A build runs its probe and
+	/// its raster pass on one thread, which is exactly the span the gate
+	/// is about.
+	#[cfg(test)]
+	static DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+#[cfg(test)]
+pub(crate) fn decodes() -> usize { DECODES.with(|d| d.get()) }
+/// Counts one whole-image decode made outside this module — the
+/// conversion pipeline's own `load_limited`. Both count here so the gate
+/// measures every decode of a build, not just the probe's.
+#[cfg(test)]
+pub(crate) fn count_decode() { DECODES.with(|d| d.set(d.get() + 1)); }
+
+/// One whole-image decode, under the same limits the conversion pipeline
+/// uses (`db::task::convert`'s `load_limited`): an image here is
+/// attacker-supplied, and a 60000×60000 PNG would otherwise OOM the whole
+/// binary rather than just this look.
+fn decode_limited(path: &Path) -> Option<image::DynamicImage> {
+	#[cfg(test)]
+	count_decode();
+	let mut reader = image::ImageReader::open(path)
+		.ok()?
+		.with_guessed_format()
+		.ok()?;
+	let mut limits = image::Limits::default();
+	limits.max_alloc = Some(1 << 30); // 1 GiB
+	limits.max_image_width = Some(32_768);
+	limits.max_image_height = Some(32_768);
+	reader.limits(limits);
+	reader.decode().ok()
+}
+
 /// Probes a file, returning what we could learn. Never fails hard:
 /// unknown/unreadable files just yield less information.
 pub fn probe_path(path: &Path, mime: &str, exif: Option<&Exif>) -> Option<Probe> {
+	probe_with_image(path, mime, exif, true).0
+}
+
+/// [`probe_path`], with the decode it made handed back.
+///
+/// Two things the conversion pipeline needs and the sweep doesn't (the
+/// hardening plan's P6). `want_phash: false` skips the decode entirely
+/// for a record that already has one — the phash of a file's pixels does
+/// not change. And when a decode *does* happen, the image comes back
+/// instead of being dropped, so `raster_pass` builds from it rather than
+/// decoding the same file a second time. Already EXIF-oriented, which is
+/// exactly what that pass wants.
+///
+/// The image is only ever `Some` for a [`SourceKind::Raster`]: every other
+/// kind is measured without a full decode (ffprobe, the tiff walk) or
+/// needs an external converter this pass never shells out to.
+pub fn probe_with_image(
+	path: &Path,
+	mime: &str,
+	exif: Option<&Exif>,
+	want_phash: bool,
+) -> (Option<Probe>, Option<image::DynamicImage>) {
 	let kind = kind_of(mime, path);
 	let probe = match kind {
 		// A raw hiding in a tiff (a DNG) is measured by its picture before
@@ -227,41 +290,23 @@ pub fn probe_path(path: &Path, mime: &str, exif: Option<&Exif>) -> Option<Probe>
 	// The taken date is read whatever the kind turned out to be — a raw the
 	// raster reader couldn't measure still knows when it was shot. EXIF
 	// first; a container date the av probe already found stands otherwise.
-	probe.map(|mut p| {
+	let mut img = None;
+	let probe = probe.map(|mut p| {
 		p.taken = exif.and_then(exif_taken).or(p.taken);
 		p.date_read = true;
 		p.tags_read = true;
 		// Only a kind the in-process decoder resolved to a raster has one to
 		// hash — a raw or heic's picture lives behind an external converter
-		// the probe pass doesn't invoke (see `phash_of`).
-		if p.kind == SourceKind::Raster {
-			p.phash = phash_of(path, exif);
+		// the probe pass doesn't invoke.
+		if p.kind == SourceKind::Raster && want_phash {
+			let decoded = decode_limited(path).map(|i| bake_orientation(i, exif));
+			p.phash = decoded.as_ref().map(dhash);
+			img = decoded;
 		}
 		p.phash_read = true;
 		p
-	})
-}
-
-/// A 64-bit dHash of the display-space raster (`docs/lanli.md`, media ask
-/// #5): downscale to 9×8 grayscale and record, for each row, whether each
-/// pixel is darker than its right neighbour — the classic horizontal-
-/// gradient dHash, 64 bits. A re-encode that keeps the picture keeps the
-/// hash (the gradient survives recompression); two unrelated pictures
-/// differ in roughly half their bits.
-///
-/// Decoded in-process with the crate's existing `image` dependency — no
-/// new one added. Only ever called for [`SourceKind::Raster`]: a raw or a
-/// heic would need the same external converter the thumbnail pipeline
-/// calls (`db/task/convert.rs`), which the probe pass never shells out to.
-fn phash_of(path: &Path, exif: Option<&Exif>) -> Option<u64> {
-	let img = image::ImageReader::open(path)
-		.ok()?
-		.with_guessed_format()
-		.ok()?
-		.decode()
-		.ok()?;
-	let img = bake_orientation(img, exif);
-	Some(dhash(&img))
+	});
+	(probe, img)
 }
 
 /// A raw/heic's phash, computed off its *first display raster* instead of
@@ -275,13 +320,7 @@ fn phash_of(path: &Path, exif: Option<&Exif>) -> Option<u64> {
 /// Already display-oriented by the conversion that built it (`raster_pass`
 /// bakes EXIF orientation before its own crop/resize) — no baking here.
 pub(crate) fn phash_of_rendered(path: &Path) -> Option<u64> {
-	let img = image::ImageReader::open(path)
-		.ok()?
-		.with_guessed_format()
-		.ok()?
-		.decode()
-		.ok()?;
-	Some(dhash(&img))
+	Some(dhash(&decode_limited(path)?))
 }
 
 /// The conversion completion's hook (`db/task/mod.rs`): a build that just
@@ -299,8 +338,7 @@ pub(crate) fn learn_phash_from_render(
 		return;
 	}
 	let needs_it = media
-		.read()
-		.unwrap()
+		.rlock()
 		.meta
 		.probe
 		.as_ref()
@@ -309,16 +347,28 @@ pub(crate) fn learn_phash_from_render(
 		return;
 	}
 	if let Some(hash) = phash_of_rendered(out_path)
-		&& let Some(p) = media.write().unwrap().meta.probe.as_mut()
+		&& let Some(p) = media.wlock().meta.probe.as_mut()
 	{
 		p.phash = Some(hash);
 	}
 }
 
-/// The dHash's math alone, off an already-decoded, already-oriented image
-/// — shared by [`phash_of`] (bakes EXIF orientation itself first) and
-/// [`phash_of_rendered`] (already oriented by the conversion that built
-/// its input).
+/// A 64-bit dHash of the display-space raster (`docs/lanli.md`, media ask
+/// #5): downscale to 9×8 grayscale and record, for each row, whether each
+/// pixel is darker than its right neighbour — the classic horizontal-
+/// gradient dHash, 64 bits. A re-encode that keeps the picture keeps the
+/// hash (the gradient survives recompression); two unrelated pictures
+/// differ in roughly half their bits.
+///
+/// The math alone, off an already-decoded, already-oriented image —
+/// shared by [`probe_with_image`] (which bakes EXIF orientation first,
+/// and only ever for a [`SourceKind::Raster`]: a raw or a heic's picture
+/// lives behind the same external converter the thumbnail pipeline calls,
+/// which the probe pass never shells out to) and [`phash_of_rendered`]
+/// (already oriented by the conversion that built its input).
+///
+/// Decoded in-process with the crate's existing `image` dependency — no
+/// new one added.
 fn dhash(img: &image::DynamicImage) -> u64 {
 	let small =
 		image::imageops::resize(&img.to_luma8(), 9, 8, image::imageops::FilterType::Triangle);
@@ -702,7 +752,7 @@ pub async fn probe_sweep(
 	shutdown: &mut watch::Receiver<()>,
 ) {
 	loop {
-		let pending = db.read().unwrap().unprobed();
+		let pending = db.rlock().unprobed();
 		if pending.is_empty() {
 			// Parked until an ingest lands something unprobed; the timer
 			// catches a wake that slipped between the drain and here.
@@ -722,9 +772,9 @@ pub async fn probe_sweep(
 			// its exif — the two facts this sweep is after — and re-hashing
 			// every byte the box holds to learn what it already wrote down.
 			let (path, b3, size) = {
-				let db = db.read().unwrap();
+				let db = db.rlock();
 				let known = db.get(id).map(|m| {
-					let m = m.read().unwrap();
+					let m = m.rlock();
 					(m.meta.b3(), m.meta.size)
 				});
 				let (b3, size) = known.unwrap_or((None, 0));
@@ -756,10 +806,10 @@ pub async fn probe_sweep(
 			// the write lock, and an `if let` scrutinee's read guard survives
 			// the then-branch — a self-deadlock that parks a writer and (the
 			// lock preferring writers) wedges every reader behind it.
-			let media = db.read().unwrap().get(id);
+			let media = db.rlock().get(id);
 			if let Some(m) = media {
 				{
-					let mut m = m.write().unwrap();
+					let mut m = m.wlock();
 					match m.meta.probe.as_mut() {
 						None => {
 							// A failed probe still gets recorded (as an empty one)
@@ -803,7 +853,7 @@ pub async fn probe_sweep(
 				if filled {
 					// Derived facts — the row updates, no journal entry; a
 					// crash just means one re-probe
-					db.read().unwrap().persist_media(&m, false);
+					db.rlock().persist_media(&m, false);
 					// The date ladder rides the fresh probe: capture metadata
 					// first, the name second — never mtime, and never over a
 					// date already on the record (`super::taken`)
@@ -812,8 +862,18 @@ pub async fn probe_sweep(
 			}
 			if filled {
 				// Facts just landed on the record — tell the fanout, so the
-				// librarian (and any open view) re-reads them
-				tx_resource.send(format!("media/{id}").as_str().into()).ok();
+				// librarian (and any open view) re-reads them. **Scoped to
+				// this record's owners** (the hardening plan's P12): a big
+				// import sends one of these every 100 ms for hours, and an
+				// unscoped ping woke every open socket on the box, whoever
+				// they were and whatever they were looking at.
+				let owners: std::collections::HashSet<String> =
+					db.rlock().owners_of(id).into_iter().collect();
+				if !owners.is_empty() {
+					tx_resource
+						.send((format!("media/{id}").as_str(), owners).into())
+						.ok();
+				}
 			}
 			tokio::time::sleep(Duration::from_millis(100)).await;
 		}
@@ -1091,8 +1151,8 @@ mod test {
 			..Default::default()
 		});
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
-		let id = db.read().unwrap().new_id();
-		db.write().unwrap().add(
+		let id = db.rlock().new_id().unwrap();
+		db.wlock().add(
 			Media {
 				id,
 				name: "IMG_8930.CR2".into(),
@@ -1101,7 +1161,7 @@ mod test {
 			},
 			"anna".into(),
 		);
-		assert_eq!(db.read().unwrap().unprobed(), vec![id], "it's owed a visit");
+		assert_eq!(db.rlock().unprobed(), vec![id], "it's owed a visit");
 
 		let (tx, mut rx) = tokio::sync::broadcast::channel(8);
 		let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(());
@@ -1117,14 +1177,14 @@ mod test {
 		shutdown_tx.send(()).unwrap();
 		sweep.await.unwrap();
 
-		let m = db.read().unwrap().get(id).unwrap();
-		let m = m.read().unwrap();
+		let m = db.rlock().get(id).unwrap();
+		let m = m.rlock();
 		let probe = m.meta.probe.as_ref().unwrap();
 		assert_eq!(probe.taken, Some(1_663_059_384), "the date joined");
 		assert!(probe.date_read);
 		assert_eq!(probe.dims(), Some((5184, 3456)), "the old facts stand");
 		assert_eq!(m.taken.map(|t| t.confidence), Some(Confidence::Exif));
-		assert!(db.read().unwrap().unprobed().is_empty(), "once is enough");
+		assert!(db.rlock().unprobed().is_empty(), "once is enough");
 	}
 
 	#[test]
@@ -1444,8 +1504,8 @@ mod test {
 			..Default::default()
 		});
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
-		let id = db.read().unwrap().new_id();
-		db.write().unwrap().add(
+		let id = db.rlock().new_id().unwrap();
+		db.wlock().add(
 			Media {
 				id,
 				name: "old.png".into(),
@@ -1454,11 +1514,7 @@ mod test {
 			},
 			"anna".into(),
 		);
-		assert_eq!(
-			db.read().unwrap().unprobed(),
-			vec![id],
-			"it's owed a phash visit"
-		);
+		assert_eq!(db.rlock().unprobed(), vec![id], "it's owed a phash visit");
 
 		let (tx, mut rx) = tokio::sync::broadcast::channel(8);
 		let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(());
@@ -1474,13 +1530,13 @@ mod test {
 		shutdown_tx.send(()).unwrap();
 		sweep.await.unwrap();
 
-		let m = db.read().unwrap().get(id).unwrap();
-		let m = m.read().unwrap();
+		let m = db.rlock().get(id).unwrap();
+		let m = m.rlock();
 		let probe = m.meta.probe.as_ref().unwrap();
 		assert!(probe.phash.is_some(), "the phash joined");
 		assert!(probe.phash_read);
 		assert_eq!(probe.dims(), Some((64, 64)), "the old facts still stand");
-		assert!(db.read().unwrap().unprobed().is_empty(), "once is enough");
+		assert!(db.rlock().unprobed().is_empty(), "once is enough");
 	}
 
 	/// The raster hash and the "rendered" hash are the same math — a
@@ -1526,7 +1582,7 @@ mod test {
 		meta_out._type = "image/webp".into();
 		learn_phash_from_render(&media, &rendered, &meta_out);
 		assert_eq!(
-			media.read().unwrap().meta.probe.as_ref().unwrap().phash,
+			media.rlock().meta.probe.as_ref().unwrap().phash,
 			Some(expected)
 		);
 
@@ -1537,7 +1593,7 @@ mod test {
 		gradient(8, 8).save(&other).unwrap();
 		learn_phash_from_render(&media, &other, &meta_out);
 		assert_eq!(
-			media.read().unwrap().meta.probe.as_ref().unwrap().phash,
+			media.rlock().meta.probe.as_ref().unwrap().phash,
 			Some(expected),
 			"already has one — not re-learned from a different render"
 		);
@@ -1568,7 +1624,7 @@ mod test {
 		meta_out._type = "image/webp".into();
 		learn_phash_from_render(&media, &rendered, &meta_out);
 		assert_eq!(
-			media.read().unwrap().meta.probe.as_ref().unwrap().phash,
+			media.rlock().meta.probe.as_ref().unwrap().phash,
 			None,
 			"a plain raster's phash comes from the probe pass, not this hook"
 		);

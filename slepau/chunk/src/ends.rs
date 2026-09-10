@@ -320,6 +320,42 @@ pub async fn conflicts_get(
 	Ok(Json(ConflictsSummary { copies, last_at }))
 }
 
+/// What chunk can honestly tell a status reader about itself.
+///
+/// One row today: the reference registry this box feeds
+/// ([`crate::claims`]). auth's `DBAuthStats` is the sibling — same
+/// capability, same shape, same reason — and the struct is here rather
+/// than inlined so a second row can join it without changing what the
+/// first one is called.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct ChunkStatus {
+	pub claims: crate::claims::ClaimsStatus,
+}
+
+/// `GET /status` — read-only, gated on [`auth::CAP_STATUS_READ`], exactly
+/// like auth's own.
+///
+/// Delete-safety is kurji's promise and chunk's job: kurji refuses to lose
+/// a file a note still shows, and it only knows what the notes show
+/// because [`crate::claims`] keeps telling it. A box with no kurji turns
+/// that off, which is *fine* — but it looked identical to a box someone
+/// mis-wired, because the only thing that ever said so was one warn at
+/// boot. This is the same fact, standing, so it can be asked instead of
+/// caught (the hardening plan's S9).
+///
+/// Unlogged, like [`conflicts_get`] and `/vreji/safety`: a status row is
+/// polled, and a log line per poll is noise, not a record.
+pub async fn status_get(
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<impl IntoResponse, DbError> {
+	if !user_claims.can(auth::CAP_STATUS_READ) {
+		return Err(DbError::AuthError);
+	}
+	Ok(Json(ChunkStatus {
+		claims: crate::claims::status(),
+	}))
+}
+
 #[derive(Debug, Deserialize, Default)]
 pub struct ChunkIn {
 	id: Option<ChunkId>,
@@ -481,6 +517,38 @@ mod tests {
 			user: name.into(),
 			..Default::default()
 		}
+	}
+
+	/// The status row is for the safety screen and the people who hold the
+	/// desk, not for everyone with a login — the capability is the gate,
+	/// and supers pass it by short-circuit like they do everywhere.
+	///
+	/// Says nothing about what the row *contains*: `claims::STATUS` is one
+	/// global and its own test owns it.
+	#[tokio::test]
+	async fn the_status_door_answers_only_a_status_reader() {
+		for who in ["public", "john"] {
+			assert!(
+				status_get(Extension(user(who))).await.is_err(),
+				"{who} holds no capability, so there is no row for them"
+			);
+		}
+
+		let reader = UserClaims {
+			user: "screen".into(),
+			caps: [auth::CAP_STATUS_READ.to_string()].into(),
+			..Default::default()
+		};
+		let r = status_get(Extension(reader)).await.unwrap().into_response();
+		assert_eq!(r.status(), StatusCode::OK);
+		let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		let row: serde_json::Value = serde_json::from_slice(&body).unwrap();
+		assert!(
+			row["claims"]["on"].is_boolean(),
+			"the registry answers on/off, always — that is the whole row"
+		);
 	}
 
 	/// A DB with one chunk shared with `public` and one that isn't.

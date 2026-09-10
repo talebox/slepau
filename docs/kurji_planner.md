@@ -30,8 +30,10 @@ Status:
   ceiling at plan time, with the encoder's own backstop (MEDIA-6).
 - **2026-09-08** — `docs/kurji.md`'s seam 1: pre-warm retired from
   `DB::add` and boot (an upload or an ingest now mints zero conversions on
-  its own) and became purely demand-driven through `DB::prewarm`, called
-  by the gallery's paged view and, later, a mount's fault-in. The
+  its own) and became purely demand-driven through the paged view's own
+  pre-warm, called by the gallery's paged view and, later, a mount's
+  fault-in. (Spelled `DB::prewarm` until 2026-09-09; it is
+  `socket::prewarm_page` now — same signal, off the global write lock.) The
   `curated`/`kept` tier this section's "gallery" language assumed also
   retired from the record — `DB::on_the_counter` is the read now — with no
   change to what gets built or when a version is servable. The per-media
@@ -54,8 +56,8 @@ Status:
   `GET/PATCH/DELETE /kurji/views/{id}`, socket `views` (the list) and
   `views/{id}/paged` (members, `CursorQuery`'s cursor shape unchanged).
   Pre-warm still only follows a page actually rendered — a view's paged
-  read calls `DB::prewarm` on exactly the ids it answers, same discipline
-  as the gallery's own paging.
+  read pre-warms exactly the ids it answers, same discipline as the
+  gallery's own paging.
 - **2026-09-08** — `docs/kurji.md`'s seam 3: the fence gets its two
   verbs. `DB::fence_view` (`POST /kurji/views/{id}/fence
   {in: [id], out: [id]}`) — a drag-out always appends to `fence.out`,
@@ -141,6 +143,29 @@ Status:
   really does carry a `kurji` dataset — and its home is wiped at the start
   of every run, so there is nothing there to orphan. Moving real data at
   rest is its own migration seam, and nobody has asked for it.
+
+- **2026-09-09** — the hardening pass (`docs/kurji_hardening.md`). Nothing
+  the planner *decides* moved; what moved is where the deciding happens and
+  what it costs. The serving path is read-only now: a bare `/kurji/{id}` and
+  a keyed version both resolve under the DB's **read** guard
+  (`resolve_default_read` / `resolve_version_read`, `ReadResolved`), and the
+  write guard is taken only to queue a build that doesn't exist yet — the
+  hit's redb write transaction is off the request path entirely (P2/P3).
+  The cache-budget pass stopped being an O(corpus × planner) scan per
+  finished conversion: a running conversion-byte total short-circuits it,
+  and a box that really is over budget scans at most once per
+  `EVICT_DEBOUNCE_SECS` (P1; what it evicts, and never evicts, is
+  unchanged). A completion no longer decodes or fsyncs on the async loop —
+  the phash a raw/heic learns from its first render runs on the blocking
+  pool that just wrote the file, and a batch of completions shares one
+  `persist_barrier` (P4). The conversion reads its source **once**: the
+  record's own blake3 and size are reused instead of re-hashing the file,
+  and the probe's decode is handed straight to the raster pass instead of
+  each doing its own (P6). Artifacts fsync before they are named, and the
+  directory that holds the new name is fsynced too (R2/D3), so power loss
+  can no longer pin a truncated artifact under an immutable URL. The boot
+  reaper spares the sliced door's `ingest_<hex>.part`/`.off` pair, which
+  *is* the resume point of a multi-gigabyte upload (R9).
 
 Sections tagged *(P4)* / *(P5)* / *(P6)* below are **as built** unless they say
 otherwise.
@@ -809,10 +834,11 @@ qualifies — no task is even queued.
 
 **2026-09-08 — kurji seam 1: pre-warm turned demand-driven.** `DB::add` and
 boot's `From<DBData> for DB` no longer call this pass eagerly — an upload or
-an ingest mints **zero** conversions on its own. `DB::prewarm(&[MediaId])` is
-the only door: the gallery's paged socket view calls it with the ids of the
-page it just answered (background priority), and a mount's fault-in is the
-same signal from the other surface (`docs/kurji.md`, "the scheduling job —
+an ingest mints **zero** conversions on its own. `socket::prewarm_page` is
+the only door (`DB::prewarm` until 2026-09-09, when the hardening plan's P2
+took the pass off the global write lock): the gallery's paged socket view
+calls it with the ids of the page it just answered (background priority),
+and a mount's fault-in is the same signal from the other surface (`docs/kurji.md`, "the scheduling job —
 survives, keyed by demand instead"). Every "pre-warmed" reference below still
 describes *what* gets built — `initial_versions`' key set is unchanged — just
 not *when* anymore.
@@ -872,9 +898,13 @@ where the setting goes when kurji gets the same pass.
    the default version is still building, so a first viewer's browser pinned
    the heavyweight original for a year and never fetched the built default.
    Now `public, max-age=31536000, immutable` only for resolved, final
-   artifacts; `no-cache` when we're standing in for one
-   (`default_version_path` returns that flag). (`immutable` also kills
-   revalidation requests on back/forward navigation.)
+   artifacts; `no-cache` when we're standing in for one. (`immutable`
+   also kills revalidation requests on back/forward navigation.) The
+   serving door reads that bit off `resolve_default_read`'s answer
+   now — a `Serve` is final, a `StandIn` or a `NeedsBuild` is not (the
+   hardening plan's P3, which took the bare URL off the global write
+   lock). `default_version_path` still returns the flag alongside the
+   path for the callers that have no use for the split.
 6. **`sendfile()` instead of a streaming task** *(P6, opt-in)*: with
    `MEDIA_XACCEL` set, item 3 stops being the hot path — nginx pushes the
    bytes from the page cache and answers ranges itself. The `ReaderStream`
@@ -950,11 +980,29 @@ it runs, and what the frontend does with facts it has had all along.
     --media-dir <path> --media-cache-dir <path>`): originals and artifacts are
     two folders, and putting them on two volumes is the supported storage
     tiering, so one alias could never cover both.
-  - The **content-type sniff stays**. Artifacts are bare hashes and originals
-    bare proquints — no extensions — so nginx would type every file
+  - **`/_media/` is spelled in two places and checked in neither** (2026-09-09,
+    the hardening plan's S9). The renderer hardcodes the prefix; the service
+    takes whatever `MEDIA_XACCEL` says; nothing cross-checks them. Point the
+    knob at anything else and every download 404s, with nothing in either
+    log — the same failure the opt-in exists to avoid, one config line
+    further along. What holds it today is that no shipped config sets it
+    (`config/kurji/dev.toml` carries the value commented out, spelled
+    `/_media/`) and `slepau/talebox/tests/it/config_audit.rs`'s
+    `the_shipped_configs_only_offload_under_media` fails if one ever does
+    with a different value. The real fix is for the renderer to read the
+    prefix from where the service reads it; it is parked, not forgotten.
+  - **The content type stays ours to decide.** Artifacts are bare hashes and
+    originals bare proquints — no extensions — so nginx would type every file
     `application/octet-stream`. nginx keeps an upstream `Content-Type` and
     `Cache-Control` across the redirect (and replaces our `Content-Length: 0`
-    with the file's own), so those are still ours to decide.
+    with the file's own), so both are still ours.
+    - **The sniff itself is gone from the offload path** (2026-09-09, the
+      hardening plan's P15): the row already knows what the file is
+      (`VersionInfo.meta._type`), so an offloaded answer names the type off
+      the row and never opens, fstats or reads 64 bytes of a file it isn't
+      going to push. The 64-byte sniff survives as the fallback under the
+      streaming path, for legacy rows written before types were kept
+      (`the_rows_own_type_beats_a_sniff_of_the_first_bytes`).
   - The hand-rolled range code **stays** as the un-offloaded path: it's what
     serves `type=auto`, and what serves everything at all on a box without the
     nginx side.
@@ -1188,7 +1236,12 @@ frontend change at all. P6 is where the frontend finally reads the probe
   `0` (a copy that counted as zero bytes would undercount quotas).
 - **`.part` everywhere**: uploads and conversions; boot reaps stragglers;
   `cache_sweep` only trusts final names, and version keys are normalized at
-  queue time so `filename_out` is stable.
+  queue time so `filename_out` is stable. **One exception, by name**: the
+  sliced ingest door's `ingest_<64 hex>.part` and its `.off` sidecar are
+  the resume point of an upload somebody expects to pick up after a reboot,
+  so the reaper keeps them until the history window instead of `since`
+  (`def::is_resumable_slice` matches that shape exactly — a batch spool is
+  `ingest_<hash>_<id>.part`, two segments, and is reaped as before).
 - **`blobs::land` keeps its temp when the store already holds the bytes**
   — the door settles it (`blobs::settle`) under the same guard as its
   record, so a last-owner delete in between can't leave a record at

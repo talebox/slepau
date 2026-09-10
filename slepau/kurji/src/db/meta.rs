@@ -58,7 +58,9 @@ impl Exif {
 	}
 }
 
-/// Stable content hash (first 8 bytes of blake3), used for dedup and cache filenames.
+/// Stable short hash (first 8 bytes of blake3) — the cache-filename
+/// alphabet ([`super::version::VersionReference::filename_out`]) and the
+/// legacy `FileMeta::hash` field, **not** the dedup key.
 /// Unlike `std`'s DefaultHasher this is guaranteed stable across compiler versions.
 pub fn digest_to_quint(digest: &blake3::Hash) -> Proquint<u64> {
 	let mut bytes = [0u8; 8];
@@ -70,16 +72,25 @@ pub fn hash_stable(data: &[u8]) -> Proquint<u64> { digest_to_quint(&blake3::hash
 /// A full blake3 content hash — the blob store's address
 /// ([`super::blobs::path`], `blobs/ab/cd/<hex>`), lowercase hex on the wire.
 ///
-/// The short quint hash ([`digest_to_quint`]) stays what it was: the dedup
-/// index key and the cache-filename alphabet. This is the one records carry
-/// so the bytes can be found, verified and (later) synced by content.
+/// **This is the dedup key.** `DB::by_hash` is keyed by the whole 32 bytes
+/// (widened from the 64-bit quint at M0b, `super::DB::by_hash`), which is
+/// what `id_by_hash`/`get_by_hash` look up and what the ingest doors decide
+/// possession against. It is also the one records carry, so the bytes can
+/// be found, verified and (later) synced by content.
+///
+/// The short quint hash ([`digest_to_quint`]) kept only the *filename*
+/// half of its old job: cache artifacts are named from it
+/// ([`super::version::VersionReference::filename_out`]), and
+/// `FileMeta::hash` still carries it per record, in lockstep via
+/// [`BlobHash::quint`], so the legacy migration can tell a record that
+/// disagrees with its own file.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct BlobHash([u8; 32]);
 
 impl BlobHash {
 	pub fn hex(&self) -> String { blake3::Hash::from(self.0).to_hex().to_string() }
-	/// The first 8 bytes as a quint — the legacy short hash, kept in
-	/// lockstep so the dedup index can never disagree with the store.
+	/// The first 8 bytes as a quint — the legacy short hash, derived from
+	/// this one so the two can never disagree (see the type's own note).
 	pub fn quint(&self) -> Proquint<u64> { digest_to_quint(&blake3::Hash::from(self.0)) }
 }
 impl From<blake3::Hash> for BlobHash {
@@ -147,8 +158,8 @@ impl From<&Vec<u8>> for FileMeta {
 impl FileMeta {
 	pub fn hash(&self) -> Proquint<u64> { self.hash }
 	pub fn b3(&self) -> Option<BlobHash> { self.b3 }
-	/// Learns the full hash (the migration's write); the short hash follows
-	/// so the dedup index can't disagree with the store.
+	/// Learns the full hash (the migration's write); the legacy short hash
+	/// follows from it, so the two can't disagree.
 	pub fn set_b3(&mut self, b3: BlobHash) {
 		self.hash = b3.quint();
 		self.b3 = Some(b3);

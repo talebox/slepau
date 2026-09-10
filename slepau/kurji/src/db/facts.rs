@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use common::utils::LockRecover;
 use serde::{Deserialize, Serialize};
 
 use super::{DB, MediaId, probe::Probe, taken::Taken};
@@ -73,7 +74,7 @@ impl DB {
 			for m in list {
 				if let Some(m) = m.upgrade() {
 					owners
-						.entry(m.read().unwrap().id)
+						.entry(m.rlock().id)
 						.or_default()
 						.insert(owner.clone());
 				}
@@ -83,7 +84,7 @@ impl DB {
 			.media
 			.values()
 			.filter_map(|m| {
-				let m = m.read().unwrap();
+				let m = m.rlock();
 				let b3 = m.meta.b3()?.hex();
 				if b3.as_str() <= after {
 					return None;
@@ -119,7 +120,7 @@ mod test {
 		let meta = FileMeta::from(&bytes.to_vec());
 		let hex = meta.b3().unwrap().hex();
 		let media = Media {
-			id: db.new_id(),
+			id: db.new_id().unwrap(),
 			name: name.into(),
 			counted: !kept,
 			meta,
@@ -136,7 +137,7 @@ mod test {
 		let b = add(&mut db, b"two", "two.txt", "anna", false);
 		// The dup gains an owner, not a row
 		let existing = db.get_by_hash(&b.parse::<crate::db::meta::BlobHash>().unwrap());
-		db.add_owner(existing.unwrap().read().unwrap().id, "bob".into());
+		db.add_owner(existing.unwrap().rlock().id, "bob".into());
 
 		let mut hashes = vec![a.clone(), b.clone()];
 		hashes.sort();

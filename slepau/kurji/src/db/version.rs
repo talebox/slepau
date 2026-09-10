@@ -5,7 +5,10 @@ use kurji::CACHE_FOLDER;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{MediaId, meta::hash_stable};
+use super::{
+	MediaId,
+	meta::{FileMeta, hash_stable},
+};
 
 /// Every path into a `Version` is string-valued — query strings and version
 /// keys — so its fields serialize as the strings they arrive as.
@@ -474,6 +477,45 @@ impl VersionReference {
 	}
 }
 
+/// What a **read-only** resolve answers ([`super::DB::resolve_version_read`],
+/// [`super::DB::resolve_default_read`]) — the 99% serving path, decided
+/// entirely under the DB's read guard with no redb transaction anywhere in
+/// it (the hardening plan's P2/P3/R5).
+///
+/// The old shape ([`VersionPath`], plus `default_version_path`'s
+/// `(path, is_final, eta)` triple) folded three different answers into a
+/// path and a flag, and needed `&mut self` to say "not built" because
+/// saying it also queued the build. Here the four answers are four
+/// variants, none of them writes, and the caller decides — in its own
+/// `wlock()`, once — whether to escalate to [`super::DB::queue_build`].
+#[derive(Debug)]
+pub enum ReadResolved {
+	/// Serve this file now; the [`FileMeta`] is the version row's own.
+	Serve(PathBuf, FileMeta),
+	/// Nothing built yet, but a rung of the same family is on disk: serve
+	/// that as a stand-in, and tell the asker roughly how many seconds
+	/// until the real thing. Never a final answer — no cache pins it.
+	///
+	/// The reference is the **planner's own normalized one** — the key the
+	/// real artifact will live under, which a caller cannot reconstruct
+	/// from the request it made. Serving the rung is only half the answer:
+	/// the caller must also `queue_build` this, or the stand-in becomes
+	/// permanent (contract amendment 1).
+	StandIn(PathBuf, u64, VersionReference),
+	/// Not built and nothing to stand in for it. The caller escalates to
+	/// [`super::DB::queue_build`] and waits as it always did.
+	NeedsBuild(VersionReference),
+	/// Unknown media, an impossible version, or a recorded failure — a
+	/// deterministic answer about the URL, not "come back later".
+	///
+	/// The error is carried, not flattened into a bare "no": the sentence
+	/// *is* the answer here ("No converter for 'application/pdf' on this
+	/// server.", "Can't turn 'image/png' into 'video/mp4'.") and the door
+	/// hands it straight to the person as a 400 (`ends::version_error`).
+	/// `DbError::NotFound` is the genuinely-absent case.
+	Failed(DbError),
+}
+
 /// The result of resolving a version to a servable path.
 pub enum VersionPath {
 	/// File exists and can be served
@@ -515,6 +557,11 @@ impl From<&VersionString> for Version {
 	fn from(value: &VersionString) -> Self { value.to_version().unwrap() }
 }
 
+/// **Code literals only.** Panics on anything that isn't a version key —
+/// which is what you want for a constant written in this repo, and never
+/// what you want for a string that came off a disk or a wire. Everything
+/// with an untrusted string in hand goes through [`VersionString::new`]
+/// (fallible) or `Deserialize` (forgiving, see below).
 impl From<&str> for VersionString {
 	fn from(value: &str) -> Self { Self::new(value).unwrap() }
 }
@@ -556,12 +603,25 @@ impl Display for VersionString {
 		write!(f, "{}", self.0)
 	}
 }
+/// Forgiving by design, and deliberately *not* routed through the
+/// panicking [`From<&str>`]: these keys come off the spine's record rows
+/// and the op log (`super::spine`, `super::oplog`), so a single malformed
+/// one used to be a boot panic-loop — the box would never come up again
+/// (the hardening plan's R6). A key that doesn't parse is kept verbatim,
+/// un-normalized, with one warning: it resolves to nothing, serves
+/// nothing, and stays visible instead of taking the whole record with it.
+/// The HTTP doors never reach this — they parse a [`Version`]'s fields and
+/// answer 400 — so nothing lenient here loosens a request.
 impl<'de> Deserialize<'de> for VersionString {
 	fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
 	where
 		D: serde::Deserializer<'de>,
 	{
-		Ok(Self::from(String::deserialize(deserializer)?.as_str()))
+		let raw = String::deserialize(deserializer)?;
+		Ok(Self::new(&raw).unwrap_or_else(|e| {
+			log::warn!("Version key '{raw}' doesn't parse ({e:?}) — kept as written");
+			Self(raw)
+		}))
 	}
 }
 
@@ -597,6 +657,50 @@ mod test {
 			"max=100_2&type=img/test",
 			VersionString::from("max=100_2&type=img/test").0,
 			"Should only allow Version key and should reorder alphabetically."
+		);
+	}
+
+	/// A version key that can't be parsed used to take the whole box with
+	/// it: `Deserialize` routed through the panicking `From<&str>`, and
+	/// records come off the spine and the op log at boot — so one bad key
+	/// meant a panic-loop nobody could boot out of (the hardening plan's
+	/// R6). Now it loads verbatim, warns once, and the record's other
+	/// versions are untouched.
+	#[test]
+	fn a_malformed_persisted_version_key_loads_with_a_warning_not_a_panic() {
+		use crate::db::{Media, VersionInfo};
+
+		let good = VersionString::from("type=image/webp");
+		let hostile = VersionString("too=many=equals".into());
+		let mut media = Media {
+			name: "keepsake.jpg".into(),
+			..Default::default()
+		};
+		media.versions.insert(good.clone(), VersionInfo::default());
+		media
+			.versions
+			.insert(hostile.clone(), VersionInfo::default());
+
+		let json = serde_json::to_string(&media).unwrap();
+		let back: Media = serde_json::from_str(&json).unwrap();
+
+		// The record loaded whole — the hostile key rode along as written
+		assert_eq!(back.versions.len(), 2);
+		assert!(back.versions.contains_key(&hostile), "kept verbatim");
+		// ...un-normalized, and still resolving to nothing, which is what
+		// makes keeping it safe
+		let (key, _) = back.versions.get_key_value(&hostile).unwrap();
+		assert_eq!(key.0, "too=many=equals");
+		assert!(key.to_version().is_err());
+		// The record's other versions still serve
+		assert!(back.versions.contains_key(&good));
+		assert_eq!(
+			back.versions.get_key_value(&good).unwrap().0.0,
+			"type=image/webp"
+		);
+		assert_eq!(
+			good.to_version().unwrap()._type.as_deref(),
+			Some("image/webp")
 		);
 	}
 

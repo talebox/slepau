@@ -24,12 +24,20 @@
 //! tables: point lookups ([`Tree::stat`], [`Tree::lookup`]), one range scan
 //! ([`Tree::readdir`]), never an iteration over all entries.
 //!
+//! Two indexes are derived rather than stored — rebuilt from the entries on
+//! load, exactly like `DB`'s own: `slots` ([`Tree::slot_of`]), which keeps
+//! the ancestor walk and [`Tree::mv`] point lookups, and `by_blob`
+//! ([`Tree::entries_of`]), which answers "where do these bytes sit" without
+//! a walk. Both are maintained by the write methods below, which is why
+//! every field is private: an entry written around them would make an index
+//! lie.
+//!
 //! Names are `String` for now — Linux names are bytes, not unicode, and the
 //! parked question (docs/anchor.md, "Open questions") leans verbatim bytes
 //! in `children` keys eventually; until a non-UTF-8 name actually walks in,
 //! `String` keeps the savefile readable and the code simple.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use common::{proquint::Proquint, utils::get_secs};
 use serde::{Deserialize, Serialize};
@@ -88,6 +96,19 @@ pub struct Tree {
 	/// rebuilt on load, like `DB::by_hash` — and what keeps [`Tree::mv`] and
 	/// the ancestor walk point lookups instead of scans.
 	slots: HashMap<EntryId, (EntryId, String)>,
+	/// Reverse of `Entry::blob`, file entries only: which entries name each
+	/// blob. Not persisted — rebuilt on load like `slots` — and maintained
+	/// by every method that writes an entry ([`Tree::ensure_dir`],
+	/// [`Tree::upsert`], [`Tree::link`], [`Tree::rm`], [`Tree::restore`],
+	/// [`Tree::apply`]; [`Tree::mkdir`] births no blob and [`Tree::mv`]
+	/// moves a slot, never bytes). Every field here is private precisely so
+	/// those are the only ways in: an entry written around them would make
+	/// this index lie, and the whole point of it is that it doesn't.
+	///
+	/// [`Tree::entries_of`] is what reads it — the `blob → entry` direction
+	/// a page of records asks for, one point lookup per record instead of a
+	/// walk of every entry the box holds.
+	by_blob: HashMap<BlobHash, BTreeSet<EntryId>>,
 	/// What changed since the last flush — the ops, verbatim, that
 	/// `DB::flush_tree` turns into spine rows and op-log entries in one
 	/// commit. A whole ingest batch is one fsync this way. Not persisted,
@@ -112,6 +133,7 @@ impl Default for Tree {
 			entries,
 			children: Default::default(),
 			slots: Default::default(),
+			by_blob: Default::default(),
 			dirt: Default::default(),
 		}
 	}
@@ -139,18 +161,29 @@ impl Tree {
 	/// savefile skips.
 	pub fn is_empty(&self) -> bool { self.children.is_empty() }
 
-	fn new_id(&self) -> EntryId {
-		let mut i = 0;
-		loop {
+	/// A free [`EntryId`]. Refuses rather than panics: this runs under the
+	/// db's write guard, and a panic there poisons the lock for every door
+	/// (see the hardening plan's R1).
+	fn new_id(&self) -> Result<EntryId, String> {
+		for _ in 0..12 {
 			let id = EntryId::default();
 			if id != Self::root() && !self.entries.contains_key(&id) {
-				return id;
+				return Ok(id);
 			}
-			if i > 10 {
-				panic!("EntryId clashing too much");
-			}
-			i += 1;
 		}
+		log::error!("tree: new_id found no free id in 12 tries — the id space is crowded");
+		Err("Couldn't file that one — try again.".into())
+	}
+
+	/// The entry a slot points at. A miss means `children` and `entries`
+	/// disagree, which the tree's own writes never do — so it is logged as
+	/// the invariant break it is, and refused instead of panicking under
+	/// the write guard.
+	fn entry_mut(&mut self, id: EntryId) -> Result<&mut Entry, String> {
+		self.entries.get_mut(&id).ok_or_else(|| {
+			log::error!("tree: slot names entry {id}, which isn't in the tree");
+			String::from("Couldn't file that one — try again.")
+		})
 	}
 
 	/// One point lookup.
@@ -207,24 +240,61 @@ impl Tree {
 		Some(parts.join("/"))
 	}
 
-	/// Every file entry in the tree, in no order. The `blob → entry`
-	/// direction has no index (see [`Tree::named`]), so a caller that
-	/// needs it for *every* record inverts it here — once, for a whole
-	/// resolve, never once per record.
+	/// Every file entry in the tree, in no order — the whole-box question
+	/// (the `mtime` filter's map, say). A caller that only wants *these
+	/// records'* entries asks [`Tree::entries_of`] instead: that one is a
+	/// point lookup per record, this one is a walk of everything.
 	pub fn files(&self) -> impl Iterator<Item = &Entry> {
 		self.entries.values().filter(|e| e.kind == EntryKind::File)
 	}
 
-	/// Every file entry naming these bytes, wherever it sits. A scan of the
-	/// entries — the one question the tree has no index for, asked once per
-	/// record delete, never per read.
-	pub fn named(&self, blob: &BlobHash) -> Vec<EntryId> {
-		self
-			.entries
-			.values()
-			.filter(|e| e.kind == EntryKind::File && e.blob.as_ref() == Some(blob))
-			.map(|e| e.id)
-			.collect()
+	/// Every file entry naming these bytes, wherever it sits, ascending by
+	/// id — one point lookup on `by_blob`, never a walk. The `blob → entry`
+	/// direction a page of records asks for.
+	pub fn entries_of(&self, b3: &BlobHash) -> impl Iterator<Item = EntryId> + '_ {
+		self.by_blob.get(b3).into_iter().flatten().copied()
+	}
+
+	/// [`Tree::entries_of`], collected — what a caller that mutates the
+	/// tree as it goes (an unfiling) needs, since it can't hold a borrow.
+	pub fn named(&self, blob: &BlobHash) -> Vec<EntryId> { self.entries_of(blob).collect() }
+
+	/// The `by_blob` key an entry answers to: file entries with bytes, and
+	/// nothing else — the same population [`Tree::files`] walks.
+	fn blob_key(entry: &Entry) -> Option<BlobHash> {
+		(entry.kind == EntryKind::File)
+			.then_some(entry.blob)
+			.flatten()
+	}
+
+	/// Puts an entry on the blob index (nothing, for a dir or a bare name).
+	fn index_blob(&mut self, id: EntryId, blob: Option<BlobHash>) {
+		if let Some(b3) = blob {
+			self.by_blob.entry(b3).or_default().insert(id);
+		}
+	}
+
+	/// Takes an entry off it, and the row with the last entry — an empty
+	/// set would be a blob this tree no longer names, kept forever.
+	fn unindex_blob(&mut self, id: EntryId, blob: Option<BlobHash>) {
+		if let Some(b3) = blob
+			&& let Some(set) = self.by_blob.get_mut(&b3)
+		{
+			set.remove(&id);
+			if set.is_empty() {
+				self.by_blob.remove(&b3);
+			}
+		}
+	}
+
+	/// One entry's row on the index, moved from whatever it named before to
+	/// whatever it names now — the shared half of every in-place write.
+	fn reindex_blob(&mut self, id: EntryId, was: Option<BlobHash>, now: Option<BlobHash>) {
+		if was == now {
+			return;
+		}
+		self.unindex_blob(id, was);
+		self.index_blob(id, now);
 	}
 
 	/// One point lookup on the `children` table.
@@ -272,21 +342,25 @@ impl Tree {
 			return Err("That folder isn't in the tree anymore.".into());
 		}
 		if let Some(id) = self.lookup(parent, name) {
-			let entry = self.entries.get_mut(&id).unwrap();
+			let entry = self.entry_mut(id)?;
 			if entry.kind == EntryKind::Dir && entry.blob.is_none() {
 				// Already what it should be — nothing to write, nothing to log
 				return Ok(id);
 			}
+			let was = Self::blob_key(entry);
 			entry.kind = EntryKind::Dir;
 			entry.blob = None;
-			self.dirt.push(Op::TreeUpsert {
+			let dirt = Op::TreeUpsert {
 				entry: entry.clone(),
 				parent,
 				name: name.into(),
-			});
+			};
+			// A file flipping to a folder stops naming its bytes
+			self.reindex_blob(id, was, None);
+			self.dirt.push(dirt);
 			return Ok(id);
 		}
-		let id = self.new_id();
+		let id = self.new_id()?;
 		let entry = Entry {
 			id,
 			kind: EntryKind::Dir,
@@ -335,7 +409,7 @@ impl Tree {
 			return Err("That folder isn't in the tree anymore.".into());
 		}
 		if let Some(id) = self.lookup(parent, name) {
-			let entry = self.entries.get_mut(&id).unwrap();
+			let entry = self.entry_mut(id)?;
 			if entry.kind == stat.kind
 				&& entry.blob == stat.blob
 				&& entry.size == stat.size
@@ -346,19 +420,24 @@ impl Tree {
 				// near-zero journal
 				return Ok((id, false));
 			}
+			let was = Self::blob_key(entry);
 			entry.kind = stat.kind;
 			entry.blob = stat.blob;
 			entry.size = stat.size;
 			entry.mtime = stat.mtime;
 			entry.provenance = provenance.into();
-			self.dirt.push(Op::TreeUpsert {
+			let now = Self::blob_key(entry);
+			let dirt = Op::TreeUpsert {
 				entry: entry.clone(),
 				parent,
 				name: name.into(),
-			});
+			};
+			// The same slot, other bytes: the index follows the entry
+			self.reindex_blob(id, was, now);
+			self.dirt.push(dirt);
 			return Ok((id, false));
 		}
-		let id = self.new_id();
+		let id = self.new_id()?;
 		let entry = Entry {
 			id,
 			kind: stat.kind,
@@ -373,9 +452,11 @@ impl Tree {
 			parent,
 			name: name.into(),
 		});
+		let blob = Self::blob_key(&entry);
 		self.entries.insert(id, entry);
 		self.children.insert((parent, name.into()), id);
 		self.slots.insert(id, (parent, name.into()));
+		self.index_blob(id, blob);
 		Ok((id, true))
 	}
 
@@ -400,7 +481,7 @@ impl Tree {
 		if self.lookup(parent, name).is_some() {
 			return Err(format!("'{name}' is already there."));
 		}
-		let id = self.new_id();
+		let id = self.new_id()?;
 		let entry = Entry {
 			id,
 			kind: EntryKind::Dir,
@@ -439,7 +520,7 @@ impl Tree {
 		if self.lookup(parent, name).is_some() {
 			return Err(format!("'{name}' is already there."));
 		}
-		let id = self.new_id();
+		let id = self.new_id()?;
 		let entry = Entry {
 			id,
 			kind: stat.kind,
@@ -454,9 +535,11 @@ impl Tree {
 			parent,
 			name: name.into(),
 		});
+		let blob = Self::blob_key(&entry);
 		self.entries.insert(id, entry);
 		self.children.insert((parent, name.into()), id);
 		self.slots.insert(id, (parent, name.into()));
+		self.index_blob(id, blob);
 		Ok(id)
 	}
 
@@ -517,12 +600,16 @@ impl Tree {
 		if self.has_children(id) {
 			return Err("That folder still has things in it.".into());
 		}
+		// The entry comes off first: a slot with no entry is an invariant
+		// break, and refusing before any of the indexes move leaves the tree
+		// exactly as it was.
+		let entry = self.entries.remove(&id).ok_or_else(|| {
+			log::error!("tree: slot names entry {id}, which isn't in the tree");
+			String::from("Couldn't remove that one — try again.")
+		})?;
 		self.children.remove(&(parent, name.clone()));
 		self.slots.remove(&id);
-		let entry = self
-			.entries
-			.remove(&id)
-			.expect("a slot always has its entry");
+		self.unindex_blob(id, Self::blob_key(&entry));
 		// The entry rides the journal row whole, so `restore` (the undo) can
 		// re-link it without guessing
 		self.dirt.push(Op::TreeRm {
@@ -590,9 +677,11 @@ impl Tree {
 			parent,
 			name: name.into(),
 		});
+		let (id, blob) = (entry.id, Self::blob_key(&entry));
 		self.children.insert((parent, name.into()), entry.id);
 		self.slots.insert(entry.id, (parent, name.into()));
 		self.entries.insert(entry.id, entry);
+		self.index_blob(id, blob);
 		Ok(())
 	}
 
@@ -621,9 +710,12 @@ impl Tree {
 				parent,
 				name,
 			} => {
+				let was = self.entries.get(&entry.id).and_then(Self::blob_key);
+				let now = Self::blob_key(entry);
 				self.entries.insert(entry.id, entry.clone());
 				self.children.insert((*parent, name.clone()), entry.id);
 				self.slots.insert(entry.id, (*parent, name.clone()));
+				self.reindex_blob(entry.id, was, now);
 			},
 			Op::TreeMv {
 				id, parent, name, ..
@@ -638,7 +730,9 @@ impl Tree {
 				if let Some(old) = self.slots.remove(id) {
 					self.children.remove(&old);
 				}
-				self.entries.remove(id);
+				if let Some(entry) = self.entries.remove(id) {
+					self.unindex_blob(*id, Self::blob_key(&entry));
+				}
 			},
 			_ => {},
 		}
@@ -680,13 +774,24 @@ impl From<TreeData> for Tree {
 			.into_iter()
 			.map(|(parent, name, id)| ((parent, name), id))
 			.collect();
+		let entries: HashMap<EntryId, Entry> =
+			data.entries.into_iter().map(|e| (e.id, e)).collect();
+		// Derived, like `slots`: the savefile carries the entries, and the
+		// `blob → entry` direction falls out of them
+		let mut by_blob: HashMap<BlobHash, BTreeSet<EntryId>> = HashMap::new();
+		for entry in entries.values() {
+			if let Some(b3) = Self::blob_key(entry) {
+				by_blob.entry(b3).or_default().insert(entry.id);
+			}
+		}
 		let mut tree = Self {
-			entries: data.entries.into_iter().map(|e| (e.id, e)).collect(),
+			entries,
 			slots: children
 				.iter()
 				.map(|((parent, name), id)| (*id, (*parent, name.clone())))
 				.collect(),
 			children,
+			by_blob,
 			dirt: Default::default(),
 		};
 		// A savefile from before the tree (or an emptied one) still gets a root
@@ -1043,6 +1148,112 @@ mod test {
 		// rm-then-recreate: the name is free again, the id is fresh
 		let again = tree.mkdir(Tree::root(), "docs", "anna").unwrap();
 		assert_ne!(again, dir);
+	}
+
+	/// The blob index is derived state, and derived state that can disagree
+	/// with the entries is worse than no index at all — every read of
+	/// "where do these bytes sit" would be a quiet lie. So: interleave the
+	/// write verbs, and after each one compare [`Tree::entries_of`] against
+	/// a brute-force walk of every entry; then round-trip the savefile and
+	/// compare again, because the index is rebuilt on load, not stored.
+	#[test]
+	fn the_blob_index_agrees_with_a_full_walk_after_upsert_mv_rm_and_reload() {
+		let blobs: Vec<BlobHash> = (0..4u8)
+			.map(|i| blake3::hash(&[i]).into())
+			.collect::<Vec<_>>();
+		// Every blob the walk could possibly answer for, plus one nothing
+		// names, so an index row that outlived its entry shows up too
+		let agrees = |tree: &Tree, when: &str| {
+			for b3 in blobs.iter() {
+				let mut walked: Vec<EntryId> = tree
+					.entries
+					.values()
+					.filter(|e| e.kind == EntryKind::File && e.blob.as_ref() == Some(b3))
+					.map(|e| e.id)
+					.collect();
+				walked.sort();
+				let indexed: Vec<EntryId> = tree.entries_of(b3).collect();
+				assert_eq!(indexed, walked, "{when}: the index disagrees on {b3:?}");
+			}
+			// …and no row survives its last entry
+			for (b3, ids) in &tree.by_blob {
+				assert!(!ids.is_empty(), "{when}: an empty row for {b3:?}");
+			}
+		};
+
+		let mut tree = Tree::default();
+		let a = tree
+			.ensure_path(Tree::root(), ["hosts", "pc"], "anna")
+			.unwrap();
+		let b = tree
+			.ensure_path(Tree::root(), ["tree", "keep"], "anna")
+			.unwrap();
+		agrees(&tree, "an empty tree");
+
+		// Born: two names over one blob, one over another
+		let (one, _) = tree
+			.upsert(a, "one.bin", stat_file(1, 5, Some(blobs[0])), "anna")
+			.unwrap();
+		let (two, _) = tree
+			.upsert(b, "two.bin", stat_file(1, 5, Some(blobs[0])), "anna")
+			.unwrap();
+		let (three, _) = tree
+			.upsert(a, "three.bin", stat_file(1, 5, Some(blobs[1])), "anna")
+			.unwrap();
+		agrees(&tree, "after three upserts");
+		assert_eq!(tree.entries_of(&blobs[0]).count(), 2, "one blob, two names");
+
+		// Re-ingested with other bytes: the row moves, it doesn't fork
+		tree
+			.upsert(a, "one.bin", stat_file(2, 6, Some(blobs[2])), "anna")
+			.unwrap();
+		agrees(&tree, "after an upsert onto other bytes");
+		assert!(!tree.entries_of(&blobs[0]).any(|id| id == one));
+
+		// A rename moves a slot, never bytes
+		tree.mv(three, b, Some("renamed.bin")).unwrap();
+		agrees(&tree, "after a mv");
+		assert!(tree.entries_of(&blobs[1]).any(|id| id == three));
+
+		// A hardlink is a second entry over bytes already there
+		let linked = tree
+			.link(b, "linked.bin", stat_file(1, 5, Some(blobs[1])), "anna")
+			.unwrap();
+		agrees(&tree, "after a link");
+		assert_eq!(tree.entries_of(&blobs[1]).count(), 2);
+
+		// An unlink takes its row with it, and the last one takes the blob's
+		tree.rm(two).unwrap();
+		tree.rm(three).unwrap();
+		tree.rm(linked).unwrap();
+		agrees(&tree, "after three rms");
+		assert_eq!(
+			tree.entries_of(&blobs[1]).count(),
+			0,
+			"nothing names it now"
+		);
+		assert!(!tree.by_blob.contains_key(&blobs[1]), "and no row for it");
+
+		// A file flipping to a folder stops naming its bytes
+		let (flip, _) = tree
+			.upsert(a, "flip", stat_file(1, 5, Some(blobs[3])), "anna")
+			.unwrap();
+		assert_eq!(tree.entries_of(&blobs[3]).next(), Some(flip));
+		tree.ensure_dir(a, "flip", "anna").unwrap();
+		agrees(&tree, "after a file became a folder");
+		assert_eq!(tree.entries_of(&blobs[3]).count(), 0);
+
+		// Rebuilt on load, not stored: the same answers come back
+		let json = serde_json::to_string(&tree).unwrap();
+		let mut loaded: Tree = serde_json::from_str(&json).unwrap();
+		agrees(&loaded, "after a savefile round trip");
+		assert_eq!(loaded.entries_of(&blobs[2]).next(), Some(one));
+		// …and the rebuilt index still keeps up with a write
+		loaded
+			.upsert(b, "after.bin", stat_file(1, 5, Some(blobs[0])), "anna")
+			.unwrap();
+		loaded.rm(one).unwrap();
+		agrees(&loaded, "after writing to a loaded tree");
 	}
 
 	#[test]

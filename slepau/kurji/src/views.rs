@@ -771,6 +771,7 @@ mod tests {
 	use std::sync::{Arc, RwLock};
 
 	use axum::body::to_bytes;
+	use common::utils::MutexRecover;
 	use serde_json::{Value, json};
 
 	use super::*;
@@ -1360,7 +1361,7 @@ mod tests {
 
 	impl Pen for Moving {
 		async fn say(&self, _: &[String], told: &Told) -> Result<Option<String>, String> {
-			self.said.lock().unwrap().push(told.text.clone());
+			self.said.mlock().push(told.text.clone());
 			self
 				.db
 				.wlock()
@@ -1369,7 +1370,7 @@ mod tests {
 			Ok(Some("told_1".into()))
 		}
 		async fn unsay(&self, told_id: &str) -> Result<(), String> {
-			self.unsaid.lock().unwrap().push(told_id.to_string());
+			self.unsaid.mlock().push(told_id.to_string());
 			Ok(())
 		}
 	}
@@ -1428,9 +1429,9 @@ mod tests {
 			StatusCode::CONFLICT,
 			"a view that moved is a conflict, not a missing view"
 		);
-		assert_eq!(pen.said.lock().unwrap().len(), 1, "the told did land");
+		assert_eq!(pen.said.mlock().len(), 1, "the told did land");
 		assert_eq!(
-			pen.unsaid.lock().unwrap().as_slice(),
+			pen.unsaid.mlock().as_slice(),
 			["told_1"],
 			"…and was taken straight back off lanli"
 		);

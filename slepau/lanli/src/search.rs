@@ -49,57 +49,50 @@ pub fn tokens(q: &str) -> Vec<String> {
 /// `crate::resolve`'s text filter is the same match, one door over, and
 /// `crate::near`'s literal floor is a third.
 ///
-/// **It allocates nothing, and it has to stay that way.** This is the
+/// **It allocates nothing on the road it usually takes.** This is the
 /// match primitive under three full-corpus walks, and it used to lower a
 /// *copy* of every field it was handed — the name, the caption, the
-/// tags, and whole OCR blobs — once per token per record. At a corpus
-/// worth talking about that is millions of transient strings per
-/// question, built and thrown away under the read guard while every
-/// other door waits. The fold happens a char at a time here instead,
-/// against a `token` the caller has already lowered ([`tokens`]).
+/// tags, and whole OCR blobs — once per token per record: millions of
+/// transient strings per question on a corpus worth talking about, built
+/// and thrown away under the read guard while every other door waits.
+/// An ASCII field against an ASCII needle — a file name, a caption, a
+/// page of scanned Latin text — walks the bytes instead and folds the
+/// one byte it is comparing, which is both cheaper and quiet.
 ///
-/// It answers exactly what lowering the copy answered, with one
-/// deliberate exception: `str::to_lowercase` folds a final `Σ` to `ς` by
-/// reading the letters around it, which no per-char fold can see. A
-/// field carrying one takes the old allocating path — rare enough to
-/// cost nothing, and the alternative would be to quietly answer
-/// something new.
+/// **Anything else takes the old path, on purpose.** Lowering a whole
+/// string is not a per-char fold: `str::to_lowercase` reads a final `Σ`
+/// in the context of its neighbours, `İ` grows a combining dot that cuts
+/// its word in two, `ẞ` folds to two letters. std does all of that
+/// correctly and fast, and a hand-rolled fold that answers *nearly* the
+/// same is a search that quietly finds something new — which is the one
+/// thing no speed buys back. So a field or a needle with a byte over
+/// 0x7F is lowered exactly as it always was.
 pub(crate) fn hits(field: &str, token: &str) -> bool {
 	// `"".split(…)` yields one empty piece and every piece starts with
 	// the empty needle: nothing asked has always matched everything.
 	if token.is_empty() {
 		return true;
 	}
-	// What is left of the token in the word being read; `None` once this
-	// word has disagreed, a fresh token again at every boundary.
-	let mut rest = Some(token.chars());
-	for c in field.chars() {
-		if c == 'Σ' {
-			return lowered_hits(&field.to_lowercase(), token);
-		}
-		for folded in c.to_lowercase() {
-			if !folded.is_alphanumeric() {
-				rest = Some(token.chars());
-				continue;
-			}
-			let Some(r) = rest.as_mut() else { continue };
-			match r.next() {
-				// Every char of the token landed, in order, from a word's
-				// own start — which is what `starts_with` said
-				Some(want) if want == folded => {
-					if r.as_str().is_empty() {
-						return true;
-					}
-				},
-				_ => rest = None,
-			}
-		}
+	if !field.is_ascii() || !token.is_ascii() {
+		return lowered_hits(&field.to_lowercase(), token);
 	}
-	false
+	let token = token.as_bytes();
+	field
+		.as_bytes()
+		.split(|b| !b.is_ascii_alphanumeric())
+		.any(|word| {
+			// Only the field folds — a needle the caller never lowered is a
+			// needle that never matched, then and now
+			word.len() >= token.len()
+				&& word
+					.iter()
+					.zip(token)
+					.all(|(w, t)| w.to_ascii_lowercase() == *t)
+		})
 }
 
-/// [`hits`] over an already-lowered field — the definition, kept for the
-/// one field the fast path hands back (see its `Σ` note).
+/// [`hits`] over an already-lowered field — the definition itself, and
+/// what everything but plain ASCII still goes through.
 fn lowered_hits(lowered: &str, token: &str) -> bool {
 	lowered
 		.split(|c: char| !c.is_alphanumeric())
@@ -317,15 +310,15 @@ mod tests {
 			.any(|w| w.starts_with(token))
 	}
 
-	/// **The fold answers what the copy answered.** [`hits`] no longer
-	/// lowers a copy of every field it tests, and a search that finds
-	/// something new is a bug however much faster it got. The table is
-	/// the strings that make case folding interesting: ASCII, accents,
+	/// **The byte path answers what the copy answered.** [`hits`] no
+	/// longer lowers a copy of every field it tests, and a search that
+	/// finds something new is a bug however much faster it got. The table
+	/// is the strings that make case folding interesting: ASCII, accents,
 	/// Turkish's two I's, German's ß, CJK, the ligatures that fold to two
 	/// letters, Greek's context-folded final sigma — and an empty needle,
 	/// which has always matched everything.
 	#[test]
-	fn the_char_fold_answers_what_the_lowercased_copy_answered() {
+	fn the_byte_path_answers_what_the_lowercased_copy_answered() {
 		let fields = [
 			"",
 			" ",
@@ -376,5 +369,15 @@ mod tests {
 		assert!(hits("", ""), "…including of nothing");
 		let greek = tokens("ΟΔΟΣ");
 		assert!(hits("ΟΔΟΣ", &greek[0]), "the final sigma the copy folds");
+		// The needle decides the road as much as the field does
+		assert!(
+			!hits("lake", "LAKE"),
+			"a needle nobody lowered never matched"
+		);
+		assert!(
+			hits("A-B_c", "b"),
+			"every run of letters and digits is a word"
+		);
+		assert!(!hits("ab-cd", "ab-c"), "…and a word never spans the gap");
 	}
 }

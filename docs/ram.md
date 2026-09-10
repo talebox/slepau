@@ -423,7 +423,7 @@ rebuild-wholesale doctrine, the CLI door.
 | mutation implementations per kurji op | 2 | 1 |
 | producers of `DBData` bytes | 2 (one order-nondeterministic) | 1 |
 | audit/lint LOC standing in for structure | 1,277 | config → schema check; island lint advisory; route_audit stays (deferred) |
-| CI | none | fmt + check + test + island lint + release build |
+| CI | none | fmt + check + test + guard gate + island lint + release build — **armed but inert**: `master` tracks `rad`, and GitHub's `origin/master` is 918 commits behind (2026-01-21), so nothing runs it until someone pushes there |
 
 ### Lane T — toolchain & build self-sufficiency
 
@@ -476,10 +476,42 @@ disciplines collapse to one: chunk's `db::read/write` and lanli's
 `read_db/write_db` keep their extras and delegate to `LockRecover`.
 Mechanical — kurji proved the migration at 662 sites.
 
-**G2. clippy enforces it.** `clippy.toml` `disallowed-methods` for
-`RwLock::read`, `RwLock::write`, `Mutex::lock`; the recover shims carry
-the one `#[allow]`. The doctrine stops being prose. Lands after G1
-(zero raw sites), rides T3's CI.
+**G2. The doctrine gets a gate — ~~clippy~~, `scripts/gates/guard_scan.py`
+(built 2026-09-10; clippy measured and refused).**
+
+The item said: `clippy.toml` `disallowed-methods` for `RwLock::read`,
+`RwLock::write`, `Mutex::lock`, with *the recover shims carrying the one
+`#[allow]`*. Measured with that exact config over
+`--workspace --all-targets`, it needs **54 allows across 20 files** —
+pool 21, common 19, talebox 6, chunk 5, lanli 2, and one each in
+client/tavla/dacru. Four are the shims. **The other fifty are decisions:**
+`pool/src/head.rs` declines a write on poison in ten places rather than
+half-apply a pen; `init/backup.rs` refuses to seal a snapshot it can't
+trust and logs why; `utils.rs`'s two tests *assert* the cascade.
+
+`disallowed-methods` bans the **method**, not the mistake, so it cannot
+tell `.read().unwrap()` — the bug — from `if let Ok(g) = x.read()`, which
+is one of the fixes. A lint that must be `#[allow]`ed fifty times teaches
+the opposite of what it is for, and this doc's own rule says not to land
+it in that state.
+
+Two independent problems finish the argument. `pool` and `client` sit
+**below** `common` and cannot import `LockRecover`/`MutexRecover` at all
+(`pool` may not even see `client` — `the_pool_never_reaches_the_app` pins
+that), so a workspace-wide ban has *no legal spelling to offer them*. And
+it has a hole: `pool/src/head.rs:890` takes `try_lock()`, which the ban
+does not match.
+
+What shipped instead refuses exactly one shape and nothing else:
+`.read()`/`.write()`/`.lock()` followed by `.unwrap()`/`.expect()`, across
+a line break, outside `//` prose. 40 lines, no config, no allows, 40 ms,
+and it runs in CI on every push. Two escape hatches, both demanding a
+reason: `// raw guard: …` above a site, and `//! raw guards: …` for a
+whole file — the second existing for exactly one caller, dacru, whose 66
+sites are all under `#[cfg(test)]` across ten files while its production
+locks go through its own `lock_ok`.
+
+The tree is at zero. Lands after G1, rides T3's CI.
 
 ### Lane P — state plumbing
 

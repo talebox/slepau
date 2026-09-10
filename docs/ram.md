@@ -417,7 +417,7 @@ rebuild-wholesale doctrine, the CLI door.
 |---|---|---|
 | nightly feature gates | 3 (`common/src/lib.rs:1`, `samn/src/lib.rs:3-4`) | 0, stable pinned |
 | compile-time `env!` config sites | ~19 | 0 outside `build.rs`-owned |
-| raw guard unwraps | ~320 (auth ~90) | 0, clippy-enforced |
+| raw guard unwraps | ~700 (auth 123) — the ~320 first counted was a plain grep, which misses `.read()\n\t.unwrap()` | 0, clippy-enforced |
 | `: Extension<` extractor params | 297 | ~125 (per-request only) |
 | `Result<_, String>` at boundaries | ~96 sigs, `Intake` included | 0 |
 | mutation implementations per kurji op | 2 | 1 |
@@ -464,8 +464,9 @@ audit, the it-suite — finally runs on every push instead of on memory.
 
 ### Lane G — the lock doctrine, finished
 
-**G1. Migrate the remaining ~320 raw guard unwraps.** auth first: ~90
-raw `.read()/.write().unwrap()` sites, ≈65 on prod paths (`db/mod.rs`,
+**G1. Migrate the remaining raw guard unwraps** — ~700, not the ~320
+first counted: a plain grep misses the many sites where the `.unwrap()`
+sits on its own line. auth first: 123 of them, ≈65 on prod paths (`db/mod.rs`,
 `ends/admin.rs`, `ends/fed.rs`) — the front door retains the
 brick-the-box failure mode kurji already diagnosed as severity-H and
 paid to fix (`docs/kurji_hardening.md`, R1); one panic under auth's
@@ -503,15 +504,41 @@ extractor edits.
 *Order:* P1/P2 land **before K5** reshapes kurji's `get`/`get_all`
 seams — reshaping every call site twice is the expensive order.
 
-**P3. auth drops its per-user locks.** A family roster is dozens of
-rows; `BTreeMap<String, LockedAtomic<User>>` (`db/mod.rs:36`) buys no
+**P3. ~~auth drops its per-user locks.~~ Withdrawn — the premise was
+inverted (2026-09-10, found while building it).**
+
+What this item said: a family roster is dozens of rows, so
+`BTreeMap<String, LockedAtomic<User>>` (`db/mod.rs:36`) buys no
 contention relief and costs a second lock layer, poison-per-user, and
-durable spine commits made while both locks are held
-(`db/modify.rs` → `db/spine.rs`) — every reader on the box queues
-behind an fsync. chunk's one-lock model at family scale:
-`BTreeMap<String, Arc<User>>` + `Arc::make_mut` per write. ~100–200
-LOC of guard ceremony out. After G1, so the interim is safe; auth's
-test suite runs whole.
+durable spine commits made while both locks are held — every reader on
+the box queueing behind an fsync. Take chunk's one-lock model:
+`BTreeMap<String, Arc<User>>` + `Arc::make_mut`.
+
+Why that is wrong. `record_session`, `revoke`, `revoke_self` and
+`enroll_device` (`db/mod.rs:205,224,264,283`) all take **`&self`**, and
+the comment there says why: *the user lives behind its own lock, so this
+doesn't need the DB's write lock and logins stay concurrent.* Every call
+site agrees — `ends/mod.rs:209,219,326,461,504` and `ends/admin.rs:124`
+are all `db.rlock()`. So the per-user lock is not ceremony: **it is what
+lets every login and device enrolment write, and durably commit, under
+the DB's shared guard.** `Arc::make_mut` needs `&mut self` for all four,
+which turns the box's hottest write path into an *exclusive* guard held
+across the fsync. That is the stall this item claims to remove; this item
+would create it.
+
+The premise is inverted twice over: readers do **not** queue behind that
+fsync today, and where they genuinely do (`mod_user`, `del_user`,
+`reset`, invite redeem — all `db.wlock()`) it is the **outer** lock, which
+P3 leaves untouched. The third stated cost, poison-per-user, is gone
+anyway as of G1.
+
+What would actually deliver the goal: take the durable commit out from
+under the outer write guard — a commit-sequencing change in
+`auth/db/spine.rs`, not a data-structure change. Whoever picks that up
+also owes a decision on the per-user lock's *second* job, the per-record
+write ordering `record_session`'s comment relies on ("two concurrent
+logins can't land their rows out of order"), which a plain `Arc<User>`
+field does not provide.
 
 ### Lane D — the data residue
 

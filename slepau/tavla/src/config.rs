@@ -44,9 +44,24 @@ fn secs(name: &str, default: u64) -> Duration {
 /// household wants of its assistant is `assistant.house_rules`, a textarea
 /// in Settings, appended to what the assistant already knows about itself.
 ///
-/// `TAVLA_DATA_FOLDER` overrides. The debug default keeps savefiles under
-/// the repo's `.tmp/`, where every other slepau's dev lane puts them; a
-/// release binary uses `./data` next to wherever it runs.
+/// `TAVLA_DATA_FOLDER` decides, and the one binary always sets it
+/// (`talebox::first_boot::default_config`), so the defaults below are the
+/// standalone binary's answer. **Both are absolute**: the debug one is the
+/// repo's `.tmp/`, where every other slepau's dev lane puts its savefiles,
+/// and the release one is [`beside_the_binary`].
+///
+/// The release default used to be a bare `data`, which resolves against
+/// the **cwd** — the same folder right up until somebody starts the
+/// service from somewhere else: a systemd unit with no `WorkingDirectory`,
+/// a shell sitting in `/`, an operator in `/tmp`. Then tavla makes a
+/// second, empty data dir and every conversation on the box looks gone.
+/// Nothing errors and nothing is lost; the savefiles are fine, in a folder
+/// nobody named, and the person looking at an empty assistant has no
+/// thread to pull. An absolute default cannot do that.
+///
+/// Not a setting, deliberately: `config/knobs.toml`'s own sorting rule is
+/// that *where things are* is plumbing, and a data directory a phone could
+/// re-point mid-run is a box answering out of two folders at once.
 pub fn data_dir() -> PathBuf {
 	if let Some(dir) = var("DATA_FOLDER") {
 		return PathBuf::from(dir);
@@ -56,7 +71,28 @@ pub fn data_dir() -> PathBuf {
 	return PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.tmp/tavla");
 
 	#[cfg(not(debug_assertions))]
-	PathBuf::from("data")
+	beside(std::env::current_exe().ok())
+}
+
+/// `<the folder `exe` is in>/data` — the release default.
+///
+/// The binary's own path, because it is the one thing about a deployment
+/// that is true however the process was started. A box installed at
+/// `/opt/tavla` keeps writing `/opt/tavla/data`, exactly as it did while
+/// it was being started from `/opt/tavla`; what changes is that it keeps
+/// writing there when it isn't.
+///
+/// `None` — the executable's path unreadable, which is not a reason to
+/// refuse to start — falls back to the old cwd-relative `data`. Takes its
+/// input rather than reading it so the rule can be asserted; the `cfg`
+/// above is then one line, and not a branch that only compiles in the
+/// profile nobody checks.
+fn beside(exe: Option<PathBuf>) -> PathBuf {
+	exe
+		.as_deref()
+		.and_then(std::path::Path::parent)
+		.unwrap_or_else(|| std::path::Path::new(""))
+		.join("data")
 }
 
 // ============================================================================
@@ -243,6 +279,20 @@ mod tests {
 	fn test_data_dir() {
 		// Debug builds land in the repo's .tmp; either way the leaf is tavla's.
 		assert!(data_dir().ends_with("tavla") || data_dir().ends_with("data"));
+	}
+
+	/// **The release data dir is absolute**, so a service started from the
+	/// wrong directory writes where it always did rather than making a
+	/// second, empty one that looks like the data is gone.
+	#[test]
+	fn the_release_default_hangs_off_the_binary_not_the_cwd() {
+		assert_eq!(
+			beside(Some(PathBuf::from("/opt/tavla/tavla"))),
+			PathBuf::from("/opt/tavla/data")
+		);
+		// Unreadable is the one case that keeps the old, cwd-relative
+		// answer: no path is no reason to refuse to start.
+		assert_eq!(beside(None), PathBuf::from("data"));
 	}
 
 	#[test]

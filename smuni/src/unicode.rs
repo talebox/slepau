@@ -44,8 +44,18 @@ pub(crate) fn is_cjk(c: char) -> bool { in_ranges(CJK, c) }
 /// Whether the pre-tokenizer splits this character off on its own: ASCII
 /// punctuation, plus Unicode's punctuation categories. Symbols are not
 /// punctuation unless they are ASCII, so `+` splits and `√` does not.
+///
+/// ASCII never reaches the table. `words` asks this per character and a
+/// recipe is ~95 % ASCII, so every letter was paying for a binary search
+/// over 200-odd ranges to be told "no". The table's first four ranges
+/// *are* `is_ascii_punctuation` — which is not a coincidence to be
+/// trusted quietly, so all 128 code points are checked against the table
+/// this shortcut replaces (`the_ascii_shortcut_answers_what_the_table_does`).
 pub(crate) fn is_punctuation(c: char) -> bool {
-	c.is_ascii_punctuation() || in_ranges(PUNCTUATION, c)
+	if c.is_ascii() {
+		return c.is_ascii_punctuation();
+	}
+	in_ranges(PUNCTUATION, c)
 }
 
 /// One character's canonical decomposition with the nonspacing marks
@@ -212,6 +222,24 @@ mod tests {
 	/// wide. It costs nothing, and this is why: the vocabulary this
 	/// tokenizer feeds has no mark in any of its 29,528 tokens, because a
 	/// tokenizer that strips accents can never produce one.
+	/// **The fast path has to be the same path.** [`is_punctuation`] skips
+	/// the table for ASCII, and the golden fixtures are the tokenizer's
+	/// contract: if the table classified even one of the 128 ASCII code
+	/// points differently, the shortcut would silently re-tokenize every
+	/// recipe and every id would move. So the shortcut is checked against
+	/// the table it replaces, character by character.
+	#[test]
+	fn the_ascii_shortcut_answers_what_the_table_does() {
+		for cp in 0u8..128 {
+			let c = cp as char;
+			assert_eq!(
+				c.is_ascii_punctuation(),
+				in_ranges(PUNCTUATION, c),
+				"U+{cp:02X} ({c:?}): the shortcut and the table disagree"
+			);
+		}
+	}
+
 	#[test]
 	fn the_frozen_tables_cost_the_vocabulary_nothing() {
 		let mn = Regex::new(r"^\p{Mn}$").unwrap();

@@ -706,6 +706,7 @@ mod tests {
 	/// files with nobody in common.
 	#[test]
 	fn no_group_ever_names_two_files_with_nobody_in_common() {
+		let mut checked = 0;
 		for n in [7, 31, 200, 2_000] {
 			for seed in 0..4u64 {
 				let c = corpus(seed * 31 + 7, n);
@@ -725,9 +726,12 @@ mod tests {
 						shared.is_some_and(|s| !s.is_empty()),
 						"n={n} seed={seed}: {group:?} shares nobody"
 					);
+					checked += 1;
 				}
 			}
 		}
+		println!("owner-closure held over {checked} groups");
+		assert!(checked > 0, "the corpora folded nothing to check");
 	}
 
 	/// What [`SIZE_WINDOW`] costs, stated so it can never become an

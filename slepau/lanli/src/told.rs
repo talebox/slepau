@@ -7,7 +7,11 @@
 //! Scoped like everything else: a person may only tell about content they
 //! own (the rest of a request's hashes are silently dropped; none left is
 //! a refusal), reads answer only what the asker owns, and a row is deleted
-//! only by its author.
+//! only by its author. A word's **reach** is scoped the same way: it
+//! covers the members its author owns, so a folder on a shared machine
+//! never lets one housemate's sentence land on another's files (Ruling 3
+//! — the join lives in [`DB::told_for`], since whose content this is
+//! lives in `facts`, not on the row).
 //!
 //! **Seam 3** (`docs/lanli.md`, "Corrections") adds structure: a told may
 //! target a whole group instead of naming every member (the 27-scan gate
@@ -130,6 +134,13 @@ impl Told {
 	/// Does this row say something about `b3` — named directly, or as a
 	/// member of the group it targets (resolved live: a group grows, and
 	/// the word it stands under still covers the new arrivals)?
+	///
+	/// A pure predicate over the row and the piles — and household-wide,
+	/// like the index that replaced it in the hot paths
+	/// ([`DB::told_reaching`]). Who owns what lives in `facts`, so both
+	/// the asker's scope and Ruling 3's author-owned reach are joins the
+	/// door makes ([`DB::told_for`]), never something a row answers about
+	/// itself.
 	pub fn covers(&self, b3: &str, groups: &BTreeMap<String, Group>) -> bool {
 		if self.b3s.iter().any(|h| h == b3) {
 			return true;
@@ -181,10 +192,30 @@ impl<'a> Said<'a> {
 	}
 }
 
+/// One field into the hash, under its own name: `<field> NUL <value> NUL`.
+/// The name is what makes the value unambiguous — see [`told_id`].
+fn hash_field(h: &mut blake3::Hasher, field: &str, value: &str) {
+	h.update(field.as_bytes()).update(b"\x00");
+	h.update(value.as_bytes()).update(b"\x00");
+}
+
 /// A stable-enough id: a quint of blake3 over who, when, what and about
 /// what — the same statement twice in one second is one row, on purpose.
 /// The named meaning rides it too, so two drop-ins in the same second
 /// ("Rosa" here, "Ana" there) are two rows, not one overwriting the other.
+///
+/// **Every field goes in under its own name.** A bare list of values made
+/// `label: "Rosa"` and `person: "Rosa"` the same bytes, so a drop-in into
+/// a label view and one into a person view, in the same second, were one
+/// row and the second silently replaced the first. A field left unsaid
+/// left no trace at all, which collided the same way — `person` alone
+/// against `label` alone. Naming each one costs nothing and takes the
+/// whole question away.
+///
+/// Only rows written from here on are keyed this way. An id is data the
+/// moment it lands, never re-derived: everything already on the record
+/// keeps the id it was told under, and the doors that name a row by id —
+/// the reader's second pass, `DELETE /told/{id}` — go on finding it.
 fn told_id(
 	by: &str,
 	when: u64,
@@ -194,20 +225,24 @@ fn told_id(
 	said: &Said,
 ) -> String {
 	let mut h = blake3::Hasher::new();
-	h.update(by.as_bytes()).update(b"\x00");
-	h.update(&when.to_le_bytes());
-	h.update(text.as_bytes()).update(b"\x00");
+	hash_field(&mut h, "by", by);
+	h.update(b"when\x00").update(&when.to_le_bytes());
+	hash_field(&mut h, "text", text);
 	for b3 in b3s {
-		h.update(b3.as_bytes()).update(b"\x00");
+		hash_field(&mut h, "b3", b3);
 	}
 	if let Some(g) = group {
-		h.update(g.as_bytes()).update(b"\x00");
+		hash_field(&mut h, "group", g);
 	}
-	for named in [said.label, said.person, said.event, said.shelf]
-		.into_iter()
-		.flatten()
-	{
-		h.update(named.as_bytes()).update(b"\x00");
+	for (field, named) in [
+		("label", said.label),
+		("person", said.person),
+		("event", said.event),
+		("shelf", said.shelf),
+	] {
+		if let Some(value) = named {
+			hash_field(&mut h, field, value);
+		}
 	}
 	quint_of(&h.finalize().to_hex())
 }
@@ -334,11 +369,18 @@ impl DB {
 		id: &str,
 		reading: crate::when::Reading,
 	) -> Option<Told> {
+		// `get_mut` and not `insert`: a reading only ever writes `date`,
+		// `label` and `text`, and the told index is made of `b3s` and
+		// `group` — nothing here moves what a row reaches.
 		let row = self.told_mut().get_mut(id).filter(|t| t.by == user)?;
 		row.date = row.date.take().or(reading.date);
 		row.label = row.label.take().or(reading.place);
 		let note = reading.note.trim();
-		if !note.is_empty() {
+		// The note stands in place of a person's own sentence, so it
+		// wears the person's own cap: a model that runs away — or a
+		// reply crafted to make it — writes nothing at all, and the
+		// sentence that actually landed stands.
+		if !note.is_empty() && note.chars().count() <= TEXT_MAX {
 			row.text = note.to_string();
 		}
 		Some(row.clone())
@@ -351,6 +393,10 @@ impl DB {
 	/// any of its members' owners (`groups::owners_of`), so a shared
 	/// machine's directory holds housemates' content this asker may
 	/// neither see nor write. Scoped like every other read here.
+	///
+	/// Asker-scoped, not author-scoped: `POST /correct` is the one door
+	/// that asks, and it asks as the author of the row it just wrote —
+	/// where the two are the same set, and Ruling 3's reach with them.
 	pub fn told_members(&self, user: &str, t: &Told) -> Vec<B3> {
 		let all = if !t.b3s.is_empty() {
 			t.b3s.clone()
@@ -369,18 +415,32 @@ impl DB {
 
 	/// `GET /told?b3=` — everything said about one content the asker owns,
 	/// oldest first.
+	///
+	/// **A word reaches the members its author owns** (Ruling 3). A group
+	/// belongs to any of its members' owners (`groups::owners_of`), so a
+	/// folder on a shared machine used to carry anna's word onto bob's
+	/// photos: her sentence rendered under his thumbnail and her date
+	/// dissolved his band. Content they genuinely share still hears both
+	/// of them — a shared file is a file they both own.
+	///
+	/// Two lookups, where this used to walk the whole told table asking
+	/// every row whether it covered this hash, with `covers()` walking a
+	/// targeted group's members linearly to answer. The index
+	/// ([`DB::told_reaching`]) stays **author-agnostic** on purpose: it
+	/// inverts `told` × `groups`, one shape for the whole household, and
+	/// the author-owned join happens here, on the handful of rows that
+	/// come back. Keep it that way — an index that knew about owners
+	/// would need rebuilding every time a file changed hands.
 	pub fn told_for(&self, user: &str, b3: &str) -> Vec<&Told> {
-		if !self.get(b3).is_some_and(|f| f.owners.contains(user)) {
+		let Some(f) = self.get(b3).filter(|f| f.owners.contains(user)) else {
 			return Vec::new();
-		}
-		let groups = self.groups();
-		let mut rows: Vec<&Told> = self
-			.told()
-			.values()
-			.filter(|t| t.covers(b3, groups))
-			.collect();
-		rows.sort_by(|a, b| a.when.cmp(&b.when).then(a.id.cmp(&b.id)));
-		rows
+		};
+		// Already `(when, id)`-sorted — oldest first, as the doors read it
+		self
+			.told_reaching(b3)
+			.into_iter()
+			.filter(|t| f.owners.contains(&t.by))
+			.collect()
 	}
 
 	/// `GET /told` — the table, as its author: everything *you* have said,
@@ -873,5 +933,224 @@ mod tests {
 		assert_eq!(told[0].date, None, "no structure, none invented");
 		assert_eq!(told[0].group, None);
 		assert_eq!(told[0].event, None, "a field that didn't exist then");
+	}
+
+	// ── R16: told hygiene ───────────────────────────────────────────────
+
+	/// **R16.** Two drop-ins in the same second, into two different views,
+	/// carrying the same word: `label: "Rosa"` and `person: "Rosa"` are
+	/// two different things said, and the id has to know it. Hashed as
+	/// bare values they were the same bytes, and the second row silently
+	/// replaced the first — a person dropped a photo into Rosa's face and
+	/// lost the label they had just put on it.
+	#[test]
+	fn the_same_word_under_two_different_fields_is_two_rows() {
+		let mut db = db();
+		let a = "aa".repeat(32);
+		let drop_in = |db: &mut DB, said| {
+			db.correct("anna", &[a.clone()], None, "Rosa", said, 7)
+				.unwrap()
+				.id
+		};
+		let label = drop_in(&mut db, Said {
+			label: Some("Rosa"),
+			..Default::default()
+		});
+		let person = drop_in(&mut db, Said {
+			person: Some("Rosa"),
+			..Default::default()
+		});
+		let event = drop_in(&mut db, Said {
+			event: Some("Rosa"),
+			..Default::default()
+		});
+		assert_ne!(label, person, "a label is not a name on the record");
+		assert_ne!(person, event, "nor a name an occasion");
+		assert_ne!(label, event);
+		assert_eq!(db.told_len(), 3, "none of them overwrote another");
+
+		// And the promise that made this a hash in the first place still
+		// stands: the same statement twice in one second is one row
+		let again = drop_in(&mut db, Said {
+			label: Some("Rosa"),
+			..Default::default()
+		});
+		assert_eq!(again, label, "the same word twice in a second");
+		assert_eq!(db.told_len(), 3);
+	}
+
+	/// **R16's other half.** An id is data the moment it lands, never
+	/// re-derived — so a row written before the hash learned its field
+	/// names keeps the id it was told under, and every door that names a
+	/// row by id goes on finding it: the reader's second pass and the
+	/// author's delete alike.
+	#[test]
+	fn an_id_written_under_the_old_hash_still_answers() {
+		let a = "aa".repeat(32);
+		let old = format!(
+			r#"{{"format":7,"told":{{"lusab_ludab":{{
+				"id":"lusab_ludab","b3s":["{a}"],"person":"Rosa",
+				"text":"Rosa is in this one","by":"anna","when":7
+			}}}}}}"#
+		);
+		let mut db: DB = serde_json::from_str(&old).unwrap();
+		let mut facts = BTreeMap::new();
+		facts.insert(a.clone(), Facts {
+			kind: "image".into(),
+			name: "a.jpg".into(),
+			media: "id_a".into(),
+			owners: ["anna".to_string()].into(),
+			..Default::default()
+		});
+		db.replace_facts(facts);
+
+		let told = db.told_for("anna", &a);
+		assert_eq!(told.len(), 1);
+		assert_eq!(told[0].id, "lusab_ludab", "the id it landed with");
+		assert_eq!(told[0].person.as_deref(), Some("Rosa"));
+		// The reader still sharpens that very row, by that very id
+		let sharpened = db
+			.read_into(
+				"anna",
+				"lusab_ludab",
+				reading(Some("1999"), None, "at the lake"),
+			)
+			.unwrap();
+		assert_eq!(sharpened.date.as_deref(), Some("1999"));
+		assert_eq!(db.told_len(), 1, "never a second row");
+		// And the author still takes it back by it
+		assert!(db.untell("anna", "lusab_ludab").is_ok());
+		assert_eq!(db.told_len(), 0);
+	}
+
+	/// A reader's note stands **in place of** a person's own sentence, so
+	/// it wears the person's own cap: a model that runs away — or a reply
+	/// crafted to make it — writes nothing at all, and the word that
+	/// actually landed stands. The rest of the reading still lands; a
+	/// long note is not a bad date.
+	#[test]
+	fn a_readers_runaway_note_never_replaces_the_sentence() {
+		let mut db = db();
+		let a = "aa".repeat(32);
+		let row = db
+			.correct(
+				"anna",
+				&[a.clone()],
+				None,
+				"summer at the lake",
+				Said::default(),
+				7,
+			)
+			.unwrap();
+		let runaway = "x".repeat(TEXT_MAX + 1);
+		let row = db
+			.read_into("anna", &row.id, reading(Some("1999"), None, &runaway))
+			.unwrap();
+		assert_eq!(
+			row.text, "summer at the lake",
+			"the person's own word stands"
+		);
+		assert_eq!(
+			row.date.as_deref(),
+			Some("1999"),
+			"the reading still landed"
+		);
+		// Right at the cap it is a note like any other
+		let fits = "y".repeat(TEXT_MAX);
+		let row = db
+			.read_into("anna", &row.id, reading(None, None, &fits))
+			.unwrap();
+		assert_eq!(row.text, fits);
+	}
+
+	// ── S2 (Ruling 3): a word reaches its author's own ──────────────────
+
+	/// Who said each of these, in the order they answer.
+	fn authors(rows: Vec<&Told>) -> Vec<&str> {
+		rows.iter().map(|t| t.by.as_str()).collect()
+	}
+
+	/// A shared machine's folder, holding anna's files, bob's, and one
+	/// they both own.
+	fn db_with_shared_folder() -> (DB, String) {
+		let mut db = DB::default();
+		let mut new = BTreeMap::new();
+		for (id, owners) in [
+			("s1", ["anna"].as_slice()),
+			("s2", ["bob"].as_slice()),
+			("s3", ["anna", "bob"].as_slice()),
+		] {
+			new.insert(id.repeat(32), Facts {
+				kind: "image".into(),
+				name: format!("{id}.jpg"),
+				media: format!("id_{id}"),
+				owners: owners.iter().map(|o| o.to_string()).collect(),
+				when_guess: "1990s".into(),
+				..Default::default()
+			});
+		}
+		db.replace_facts(new);
+		let group = "hosts/shared/photos".to_string();
+		let mut dirs = BTreeMap::new();
+		dirs.insert(group.clone(), DirInfo {
+			files: ["s1", "s2", "s3"].iter().map(|s| s.repeat(32)).collect(),
+			..Default::default()
+		});
+		db.set_dirs(dirs);
+		(db, group)
+	}
+
+	/// **Ruling 3.** A folder on a shared machine belongs to everyone
+	/// whose files sit in it (`groups::owners_of`), and a word said about
+	/// the pile used to reach every live member of it — anna's sentence
+	/// rendered under bob's thumbnail. A word reaches the members its
+	/// author owns: bob's files stay his, and the one they share hears
+	/// them both.
+	#[test]
+	fn a_correction_reaches_only_the_members_its_author_owns() {
+		let (mut db, group) = db_with_shared_folder();
+		let (s1, s2, s3) = ("s1".repeat(32), "s2".repeat(32), "s3".repeat(32));
+		let hers = db
+			.correct(
+				"anna",
+				&[],
+				Some(&group),
+				"summer 1999 at the lake",
+				Said::default(),
+				7,
+			)
+			.unwrap();
+		assert_eq!(db.told_for("anna", &s1).len(), 1, "her own file");
+		assert!(
+			db.told_for("bob", &s2).is_empty(),
+			"bob's file — her word never reached it"
+		);
+		assert_eq!(
+			db.told_for("bob", &s3)[0].id,
+			hers.id,
+			"the one they share is a file they both own"
+		);
+
+		// Bob's own word about the same pile is the mirror image
+		db.correct(
+			"bob",
+			&[],
+			Some(&group),
+			"the shared folder",
+			Said::default(),
+			8,
+		)
+		.unwrap();
+		assert_eq!(
+			authors(db.told_for("anna", &s1)),
+			["anna"],
+			"a housemate's word never lands on her files"
+		);
+		assert_eq!(authors(db.told_for("bob", &s2)), ["bob"], "nor hers on his");
+		assert_eq!(
+			authors(db.told_for("bob", &s3)),
+			["anna", "bob"],
+			"and the shared one hears both, oldest first"
+		);
 	}
 }

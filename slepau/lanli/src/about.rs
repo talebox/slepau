@@ -13,13 +13,29 @@
 //! A told `date` (`crate::told`, direct or through the group it covers)
 //! outranks it on sight: the band dissolves the instant a person's word
 //! lands, with no sweep and no model call, and comes back the instant
-//! `DELETE /told/{id}` takes the word back.
+//! `DELETE /told/{id}` takes the word back. A person's word, and not a
+//! housemate's — on a shared machine a folder belongs to everyone whose
+//! files are in it, and a word only reaches the members its author owns
+//! (`crate::told`, Ruling 3).
 
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
-use crate::db::{B3, DB};
+use crate::{
+	db::{B3, DB, Facts},
+	told::Told,
+};
+
+/// The band a content still wears, given what was told about it: a
+/// model's guess (`Facts::when_guess`) stands until a person's date
+/// lands, and comes back the instant that word is taken back. The one
+/// rule `/about` and `/guesses` both render by — off rows the caller
+/// already has, so nobody asks the told table twice for one answer.
+fn guess_standing<'a>(f: &'a Facts, told: &[&Told]) -> Option<&'a str> {
+	(!f.when_guess.is_empty() && !told.iter().any(|t| t.date.is_some()))
+		.then_some(f.when_guess.as_str())
+}
 
 impl DB {
 	/// The librarian's view of one content the asker owns; `None` when it
@@ -47,11 +63,14 @@ impl DB {
 		if let Some(people) = f.people {
 			out.insert("people".into(), people.into());
 		}
+		// One ask, for both the rows below and the band above: `/about`
+		// used to fetch told twice, here and again inside
+		// `when_guess_for`, and each fetch walked the whole told table.
 		// `told_for` answers oldest first; a person reads the latest word first
 		let told_rows = self.told_for(user, b3);
 		// The band dissolves the instant a person's date lands — no sweep,
 		// no model call — and a taken-back told brings the guess right back
-		if let Some(guess) = self.when_guess_for(user, b3) {
+		if let Some(guess) = guess_standing(f, &told_rows) {
 			out.insert("when_guess".into(), guess.into());
 		}
 		if !f.look_kind.is_empty() {
@@ -89,11 +108,12 @@ impl DB {
 	/// dated by a person's word.
 	fn when_guess_for(&self, user: &str, b3: &str) -> Option<&str> {
 		let f = self.get(b3).filter(|f| f.owners.contains(user))?;
+		// The guess first: a content no model ever guessed at has no band
+		// to lose, and asks nothing of told at all.
 		if f.when_guess.is_empty() {
 			return None;
 		}
-		let dated = self.told_for(user, b3).iter().any(|t| t.date.is_some());
-		(!dated).then_some(f.when_guess.as_str())
+		guess_standing(f, &self.told_for(user, b3))
 	}
 
 	/// `POST /guesses` — the bulk sibling of `/about`'s `when_guess` field
@@ -102,6 +122,13 @@ impl DB {
 	/// a list). Scoped exactly like `/about`: an unowned hash, one never
 	/// heard of, or one already dated by a told word is simply absent
 	/// from the reply — never an error, never a placeholder.
+	///
+	/// One told lookup per thumbnail that has a band to lose, off the
+	/// told index — where a page of 200 thumbnails used to walk the whole
+	/// told table 200 times over, asking every row whether it covered
+	/// this hash and walking a targeted group's members linearly to
+	/// answer. The band and `/about`'s are the same rule read the same
+	/// way ([`guess_standing`]), never a second opinion.
 	pub fn guesses(&self, user: &str, b3s: &[B3]) -> BTreeMap<B3, String> {
 		b3s
 			.iter()
@@ -241,5 +268,104 @@ mod tests {
 				"{b3}: the next render forgets, and the guess is back"
 			);
 		}
+	}
+
+	/// **Ruling 3 at the door.** A band is a person's own to lose. A
+	/// folder on a shared machine belongs to everyone whose files sit in
+	/// it, so anna's date used to dissolve bob's band and her sentence
+	/// used to render under his thumbnail; now her word reaches the
+	/// members she owns, the one they share hears them both, and bob's
+	/// own files keep their guess until bob says something.
+	///
+	/// And `/guesses` answers exactly what `/about` answers — the bulk
+	/// sibling reads the one rule, off the one told lookup, never a
+	/// second opinion.
+	#[test]
+	fn a_housemates_date_never_dissolves_your_band_and_guesses_agrees_with_about() {
+		use crate::db::DirInfo;
+
+		let mut db = DB::default();
+		let mut new = BTreeMap::new();
+		for (id, owners) in [
+			("s1", ["anna"].as_slice()),
+			("s2", ["bob"].as_slice()),
+			("s3", ["anna", "bob"].as_slice()),
+		] {
+			new.insert(id.repeat(32), Facts {
+				kind: "image".into(),
+				name: format!("{id}.jpg"),
+				media: format!("id_{id}"),
+				owners: owners.iter().map(|o| o.to_string()).collect(),
+				when_guess: "1990s".into(),
+				..Default::default()
+			});
+		}
+		db.replace_facts(new);
+		let group = "hosts/shared/photos".to_string();
+		let mut dirs = BTreeMap::new();
+		dirs.insert(group.clone(), DirInfo {
+			files: ["s1", "s2", "s3"].iter().map(|s| s.repeat(32)).collect(),
+			..Default::default()
+		});
+		db.set_dirs(dirs);
+		let all: Vec<B3> = ["s1", "s2", "s3"].iter().map(|s| s.repeat(32)).collect();
+
+		let row = db
+			.correct(
+				"anna",
+				&[],
+				Some(&group),
+				"summer 1999 at the lake",
+				Default::default(),
+				9,
+			)
+			.unwrap();
+		db.read_into("anna", &row.id, crate::when::Reading {
+			date: Some("1999".into()),
+			place: None,
+			note: "at the lake".into(),
+		})
+		.unwrap();
+
+		let hers = db.about("anna", &all[0]).unwrap();
+		assert!(
+			hers.get("when_guess").is_none(),
+			"her word, her band: {hers}"
+		);
+		let his = db.about("bob", &all[1]).unwrap();
+		assert_eq!(his["when_guess"], "1990s", "his band stands: {his}");
+		assert!(
+			his.get("told").is_none(),
+			"and her sentence never renders on his file: {his}"
+		);
+		let shared = db.about("bob", &all[2]).unwrap();
+		assert!(
+			shared.get("when_guess").is_none(),
+			"the one they both own is dated for both: {shared}"
+		);
+		assert_eq!(shared["told"][0]["date"], "1999");
+
+		// The bulk sibling agrees, for everyone who asks, on every hash —
+		// including the ones that aren't theirs to be told about at all
+		for user in ["anna", "bob"] {
+			let bulk = db.guesses(user, &all);
+			for b3 in &all {
+				let one = db
+					.about(user, b3)
+					.and_then(|v| v["when_guess"].as_str().map(str::to_string));
+				assert_eq!(bulk.get(b3).cloned(), one, "{user} {b3}");
+			}
+		}
+		assert_eq!(
+			db.guesses("bob", &all),
+			[(all[1].clone(), "1990s".to_string())].into(),
+			"his own, still banded"
+		);
+		assert!(db.guesses("anna", &all).is_empty(), "hers are all dated");
+
+		// Taken back, every band comes back
+		db.untell("anna", &row.id).unwrap();
+		assert_eq!(db.guesses("anna", &all).len(), 2, "s1 and s3 are hers");
+		assert_eq!(db.guesses("bob", &all).len(), 2, "s2 and s3 are his");
 	}
 }

@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use auth::{
 	CAP_STATUS_READ, UserClaims,
 	db::{
-		DBAuth, Settings,
+		DBAuth,
 		get::AnyFilter,
 		invite::{InviteId, InviteSet},
 		stats::DBAuthStats,

@@ -96,13 +96,23 @@ pub fn answer(
 			);
 		},
 	}
-	let db = db.read().map_err(|_| "auth's DB is poisoned")?;
+	// `rlock`, not `read`. These two were the last raw guards in auth, and
+	// they were the ones that mattered: `std` poisons a lock forever, so one
+	// panic under a guard anywhere in this process used to answer *every*
+	// later refresh with "auth's DB is poisoned" until somebody restarted the
+	// box — while `/login`, reading the same records to mint the same
+	// session, recovered and let people in. Two doors, one DB, two answers,
+	// and the one nobody sees is the phone in a pocket quietly failing to
+	// renew (docs/kurji_hardening.md R1). Refusing heals nothing; it turns a
+	// lock flag into an outage. The record's own guard below
+	// (`record_session`) has always recovered — this only stops the read from
+	// disagreeing with the write.
+	let db = db.rlock();
 	let user = db
 		.users
 		.get(&request.user)
 		.ok_or("no such member here")?
-		.read()
-		.map_err(|_| "auth's DB is poisoned")?
+		.rlock()
 		.clone();
 	if !user.active {
 		return Err("that member is deactivated".into());

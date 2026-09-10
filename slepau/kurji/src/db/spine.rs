@@ -771,27 +771,57 @@ pub fn boot(conf: &'static Conf) -> DB {
 		panic!("Couldn't open the spine at {path:?}: {e}");
 	});
 	if spine.initialized() {
+		return load(spine);
+	}
+	// First boot: the recovery ladder, once
+	// ([`common::spine::boot::ladder`]).
+	let (data, ops) = common::spine::boot::ladder::<KurjiSchema>(conf);
+	let db = if ops.is_empty() {
+		// **Straight in** (docs/ram.md, D1). A savefile, a legacy backup
+		// or an empty world is already `DBData`, which is already the
+		// import's shape — so it goes into the spine as it stands and the
+		// ordinary load reads it back. It used to go
+		// `DBData` → `DB::from` → `DBData::from(&DB)` → import, which held
+		// the corpus three times over at the one moment a box is *also*
+		// holding whatever the ladder just parsed.
+		//
+		// Importing pre-heal rows is safe because `heal` and the policy
+		// stamp are a *load*'s job, not an import's — `def::hydrate` runs
+		// them on every record every load, and now on every record read
+		// back afterwards. The count-verified import is untouched.
+		import(&data, &spine);
 		load(spine)
 	} else {
-		let mut db = ladder(conf);
+		// A pool head with ops since its checkpoint. The ops are a
+		// `DB`-shaped replay ([`DB::apply`]) and the *folded* state is
+		// what has to be imported, so this rung keeps the fold — one
+		// implementation of "ops become state", on the path where losing
+		// them would be losing the last thing the box did.
+		let mut db = DB::from(data);
+		for entry in &ops {
+			db.apply(&entry.op);
+		}
 		adopt(&mut db, spine);
-		// The savefile is imported and verified — set it aside rather than
-		// delete it, so the pre-transplant original survives verbatim.
-		common::spine::set_aside_savefile(&conf.db_path);
 		db
-	}
+	};
+	// The savefile is imported and verified — set it aside rather than
+	// delete it, so the pre-transplant original survives verbatim.
+	common::spine::set_aside_savefile(&conf.db_path);
+	db
 }
 
-/// The recovery ladder ([`common::spine::boot::ladder`]), kurji-shaped:
-/// whatever Data it found, plus an envelope head's ops-since replayed
-/// through [`DB::apply`], folds into a [`DB`].
-fn ladder(conf: &'static Conf) -> DB {
-	let (data, ops) = common::spine::boot::ladder::<KurjiSchema>(conf);
-	let mut db = DB::from(data);
-	for entry in &ops {
-		db.apply(&entry.op);
-	}
-	db
+/// The one-time import, with the sentence a keeper reads. Refusing to
+/// start is right here: a half-adopted box that serves is worse than one
+/// that doesn't.
+fn import(data: &DBData, spine: &Spine) {
+	spine
+		.import(data)
+		.unwrap_or_else(|e| panic!("Couldn't import the savefile into the spine: {e}"));
+	info!(
+		"Imported the savefile into the spine ({} media record(s), counts verified) — \
+		 redb is the truth now.",
+		data.media.len()
+	);
 }
 
 /// Second boot onward: the spine is the truth, loaded whole into the same
@@ -883,21 +913,17 @@ fn read_db(spine: &Spine) -> Result<DB, String> {
 	))
 }
 
-/// First boot: whatever the ladder found — a real savefile, a pool head,
-/// or an empty world — goes into the spine in one transaction, counts
-/// verified before the commit, and the savefile is never read again
-/// (though the backup service keeps exporting snapshots beside the pool;
-/// see [`boot`]).
+/// A `DB` already in hand, written into a fresh spine in one
+/// transaction, counts verified before the commit — the pool-head rung
+/// of first boot ([`boot`]), where the ops have been folded into state
+/// and only a `DB` knows what that state is, and every test that wants a
+/// spine behind a box it built by hand.
+///
+/// The savefile rung doesn't come through here any more (docs/ram.md,
+/// D1): its `DBData` goes straight to [`import`], with no `DB` in
+/// between to convert back out of.
 pub fn adopt(db: &mut DB, spine: Spine) {
-	let data = DBData::from(&*db);
-	spine
-		.import(&data)
-		.unwrap_or_else(|e| panic!("Couldn't import the savefile into the spine: {e}"));
-	info!(
-		"Imported the savefile into the spine ({} media record(s), counts verified) — \
-		 redb is the truth now.",
-		data.media.len()
-	);
+	import(&DBData::from(&*db), &spine);
 	db.attach_spine(spine);
 }
 
@@ -1440,6 +1466,81 @@ mod test {
 		}
 		rows.sort();
 		rows
+	}
+
+	/// **The two first-boot rungs land on the same box** (docs/ram.md,
+	/// D1).
+	///
+	/// A savefile's `DBData` now goes straight into the spine, where it
+	/// used to be folded into a `DB` and converted back out
+	/// (`DBData` → `DB::from` → `DBData::from(&DB)` → import) — three
+	/// copies of the corpus at the one moment a box is also holding what
+	/// the ladder just parsed.
+	///
+	/// The thing that makes it safe is that `heal` and the policy stamp
+	/// are a *load*'s job, not an import's: the imported rows are the
+	/// savefile's, unhealed, and `def::hydrate` heals every record on the
+	/// way back. The fixture carries an errored version row — exactly
+	/// what `heal` drops — so this test would notice if that stopped
+	/// being true.
+	#[test]
+	fn importing_the_ladders_data_lands_where_folding_it_did() {
+		test_env::init();
+		let a = tmp("d1_import");
+		let b = tmp("d1_fold");
+
+		// A savefile, as the ladder hands one over
+		let savefile = {
+			let mut db = DB::default();
+			for i in 1..12u64 {
+				let mut m = test_media(i, &vec![i as u8, 4]);
+				m.meta._type = "image/png".into();
+				if i % 3 == 0 {
+					m.taken = Some(Taken {
+						ts: 1_700_000_000 + i as i64,
+						confidence: Confidence::Exif,
+					});
+				}
+				// A build that failed. `heal` drops it on load, so the two
+				// rungs only agree if the import path heals on the way back.
+				if i % 4 == 0 {
+					m.versions
+						.insert("type=image/webp".into(), crate::db::VersionInfo {
+							error: Some("disk full".into()),
+							..Default::default()
+						});
+				}
+				db.add(m, ["anna", "john"][i as usize % 2].into());
+			}
+			db.set_claims(claim("note1"), [MediaId::from(1u64)].into());
+			serde_json::to_string(&DBData::from(&db)).unwrap()
+		};
+		let parse = || serde_json::from_str::<DBData>(&savefile).unwrap();
+
+		// The rung this change is about: the data goes in as it stands
+		let imported = {
+			import(&parse(), &spine_at(&a));
+			load(spine_at(&a))
+		};
+		// …and the one it replaced, still here for a pool head's ops
+		let folded = {
+			let mut db = DB::from(parse());
+			adopt(&mut db, spine_at(&b));
+			drop(db);
+			load(spine_at(&b))
+		};
+
+		assert!(imported.record_count() > 8, "the fixture actually loaded");
+		assert_eq!(
+			serde_json::to_string(&DBData::from(&imported)).unwrap(),
+			serde_json::to_string(&DBData::from(&folded)).unwrap(),
+			"importing the ladder's data and folding it first disagree on what the box holds"
+		);
+		assert_eq!(
+			derived_indexes(&imported),
+			derived_indexes(&folded),
+			"…or on an index they derive from it"
+		);
 	}
 
 	// ── the record cache (docs/ram.md, K5) ─────────────────────────────

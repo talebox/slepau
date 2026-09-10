@@ -340,7 +340,33 @@ Properties, each load-bearing:
 - **Regenerable and proven so:** dropping the savefile and
   re-sweeping rebuilds identical shelves.
 - **Scoped at query time** to what the asker's token can read — the
-  scoping invariant, unchanged.
+  scoping invariant, unchanged. It reaches all the way down, not
+  just to which rows come back:
+  - **A fold is counted the way the asker can see it.** A near-dup
+    component cuts into one owner-closed group per owner, and the
+    cut a person is shown is their own — so `dup_count` is exactly
+    what their `dups/<cluster>/` listing holds, and the cluster's
+    name derives off a file of theirs, never a fragment of a
+    housemate's.
+  - **A caption is lent downhill only.** A cluster's representative
+    lends its look to the rest, and only where its owners cover the
+    member's — the fold's own rule. Refused, the member pays for a
+    look of its own rather than sitting captionless.
+  - **A headline is what its own cells add up to.** `date/` counts
+    the rows the timeline actually stands: a burst of twelve is one
+    row there and one in the count.
+  - **An aggregate is an answer like any other.** `GET /devices`'
+    rhythm is the asker's own years — one shared folder must not
+    hand them the shape of a housemate's decade — and `POST
+    /colours`' folder hue is the mean of their own members. A
+    machine's *placard* is not scoped: it is the household's own
+    account of what the box is for, and it is the sentence that door
+    exists to carry.
+- **One named exception: `GET /stats` and the socket's `status` are
+  household-wide.** Table sizes, the last sweep's account, what the
+  pass is spending on — logged-in, like kurji's. They say how much
+  there is and how far the box has got, never whose and never what.
+  Every door that names content is scoped.
 - **Every shelf explains itself.** A shelf head carries `{what, why,
   confidence, judged}` — the ⓘ in the island, the `.librarian` note
   in the mount. Transparency is how a librarian that never asks
@@ -427,7 +453,16 @@ field at all; both stay honestly empty, by name, not by accident.
 
 A `group` targets a whole pile at once — the 27-scan gate: name the
 band, not each scan; resolved against the live groups at read time, so
-a pile that grows after the word still carries it. The reply carries
+a pile that grows after the word still carries it. **And a word
+reaches the members its author owns.** A pile belongs to everyone with
+a file in it, so a folder on a shared machine holds housemates'
+content — a correction is a person's word about their own things, not
+a label stuck on the pile for the whole house. The fence is the same
+wherever the word is read back afterwards: `/about`, the facet leaf,
+`/resolve`, `/search`, the shelf walk, and the evidence a record's
+vector is composed from, so no two of them can disagree. Hashes named
+outright need no narrowing — a person can only ever name what they
+own. The reply carries
 `members`: the b3s and media ids it covers right now. The client
 applies what changes facts: a date lands through kurji's `taken` door
 at told confidence, **run by the client as the person** — the page or
@@ -793,13 +828,16 @@ by `tests/it/lanli.rs`:
    from `date/…`) while every member keeps answering its own `kind/…`,
    its `dups/<cluster>/` listing and `/about?b3=` — folding is a
    render, never a hiding. The look pass borrows the representative's
-   caption for the rest (`DB::look_of`, `DB::borrows_a_look`), so a
-   burst spends one look, never twelve. Gate: a burst of twelve is one
+   caption for the rest (`DB::look_of`, `DB::borrows_a_look`) — where
+   its owners cover theirs, downhill only — so a burst spends one
+   look, never twelve. Gate: a burst of twelve is one
    row, and all twelve are still found by `/about` — proven by
    `db::tests::a_burst_of_twelve_is_one_row_on_the_timeline_and_all_
    twelve_still_answer`; the one-look budget saving by
    `db::tests::a_near_dup_borrows_its_representatives_look_and_never_
-   queues_for_its_own`.
+   queues_for_its_own`; the owner rule by
+   `db::tests::a_housemates_caption_never_surfaces_on_a_photo_they_
+   cant_see`.
 9. **Built, 2026-09-08 — `shelves` superseded by kurji's `views`
    (`docs/kurji.md`).** tavla's tools (`slepau/tavla/src/tools/`):
    `find_photos` already was `search` over `GET /search` and stands as

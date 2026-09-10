@@ -24,7 +24,7 @@ use tokio::{
 	time,
 };
 
-use crate::conf::Conf;
+use crate::{conf::Conf, utils::LockRecover};
 
 pub type ResourceSender = broadcast::Sender<ResourceMessage>;
 
@@ -265,7 +265,7 @@ impl SocketCtx {
 	}
 	/// Broadcast a message, skipping its echo when it comes back around
 	pub fn notify(&self, m: ResourceMessage) {
-		self.own_ids.write().unwrap().insert(m.id);
+		self.own_ids.wlock().insert(m.id);
 		self.tx_resource.send(m).ok();
 	}
 }
@@ -322,7 +322,7 @@ fn handle_resource(
 		}
 	}
 	// Skip echoes of messages this socket sent itself
-	if ctx.own_ids.write().unwrap().remove(&message.id) {
+	if ctx.own_ids.wlock().remove(&message.id) {
 		return Ok(None);
 	}
 	// Only continue if the connected user is part of the list of users in the message
@@ -705,7 +705,7 @@ mod tests {
 			close_all: true,
 			..ResourceMessage::from("fed/owner/lusab/chunk")
 		};
-		ctx.own_ids.write().unwrap().insert(m.id);
+		ctx.own_ids.wlock().insert(m.id);
 		assert_eq!(handle_resource("anna", &ctx, m), Err(()));
 	}
 
@@ -716,7 +716,7 @@ mod tests {
 			close_for_users: Some(users(&["anna"])),
 			..ResourceMessage::from("chunks")
 		};
-		ctx.own_ids.write().unwrap().insert(m.id);
+		ctx.own_ids.wlock().insert(m.id);
 		assert_eq!(handle_resource("anna", &ctx, m), Err(()));
 	}
 
@@ -724,7 +724,7 @@ mod tests {
 	fn own_echo_is_skipped_once() {
 		let ctx = test_ctx();
 		let m = ResourceMessage::from("chunks");
-		ctx.own_ids.write().unwrap().insert(m.id);
+		ctx.own_ids.wlock().insert(m.id);
 		assert_eq!(handle_resource("anna", &ctx, m.clone()), Ok(None));
 		// The id is consumed: the same message again is delivered normally
 		assert!(matches!(handle_resource("anna", &ctx, m), Ok(Some(_))));

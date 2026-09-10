@@ -2934,7 +2934,7 @@ fn media_id(body: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::test_env::TmpDir;
+	use crate::{MutexRecover, test_env::TmpDir};
 
 	fn cfg(node: &str) -> Config {
 		Config {
@@ -3118,12 +3118,11 @@ mod tests {
 	}
 
 	impl FakeMedia {
-		fn photos(&self) -> usize { self.stored.lock().unwrap().len() }
+		fn photos(&self) -> usize { self.stored.mlock().len() }
 		fn ops(&self) -> Vec<String> {
 			self
 				.posts
-				.lock()
-				.unwrap()
+				.mlock()
 				.iter()
 				.map(|(op, _)| op.clone())
 				.collect()
@@ -3141,8 +3140,8 @@ mod tests {
 			let me = self.clone();
 			Box::pin(async move {
 				let bytes = std::fs::read(&path).expect("the spooled file");
-				me.posts.lock().unwrap().push((op, bytes.clone()));
-				let mut stored = me.stored.lock().unwrap();
+				me.posts.mlock().push((op, bytes.clone()));
+				let mut stored = me.stored.mlock();
 				let duplicate = stored.contains_key(&bytes);
 				let id = stored
 					.entry(bytes)
@@ -3150,7 +3149,7 @@ mod tests {
 					.clone();
 				drop(stored);
 				// Applied either way; only the answer is lost
-				let mut lose = me.lose.lock().unwrap();
+				let mut lose = me.lose.mlock();
 				if *lose > 0 {
 					*lose -= 1;
 					return Posted::Unreachable("the answer never came back".into());
@@ -3249,7 +3248,7 @@ mod tests {
 		// was lost, the phone died. The retry must not make a second photo.
 		let dir = upload_dir("ambiguous");
 		let node = Arc::new(FakeMedia::default());
-		*node.lose.lock().unwrap() = 1;
+		*node.lose.mlock() = 1;
 		let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
 		let (up_tx, mut up_rx) = mpsc::unbounded_channel();
 
@@ -3440,7 +3439,7 @@ mod tests {
 				}
 				body.extend_from_slice(&chunk[..n]);
 			}
-			*got_.lock().unwrap() = (head, body);
+			*got_.mlock() = (head, body);
 			let answer = format!(
 				"HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
 				reply.len()
@@ -3478,7 +3477,7 @@ mod tests {
 			matches!(posted, Posted::Landed { id: Some(id), .. } if id == "babab_dabab"),
 			"the answer reads as a landing"
 		);
-		let got = got.lock().unwrap();
+		let got = got.mlock();
 		let (head, body) = (&got.0, &got.1);
 		assert!(
 			head.contains(&format!("content-length: {}", bytes.len())),
@@ -4061,8 +4060,8 @@ mod tests {
 	}
 
 	impl FakeNode {
-		fn ops_received(&self) -> Vec<String> { self.received.lock().unwrap().clone() }
-		fn ops_applied(&self) -> Vec<String> { self.applied.lock().unwrap().clone() }
+		fn ops_received(&self) -> Vec<String> { self.received.mlock().clone() }
+		fn ops_applied(&self) -> Vec<String> { self.applied.mlock().clone() }
 	}
 
 	/// Plays the node's half of one session: answers journaled writes per
@@ -4082,12 +4081,12 @@ mod tests {
 					let Message::Text(t) = m else { continue };
 					let Some(m) = proto::from_text(&t) else { continue };
 					let Some(op) = m.op.clone() else { continue };
-					node.received.lock().unwrap().push(op.clone());
+					node.received.mlock().push(op.clone());
 					let answer = weather(&op);
 					if matches!(answer, Answer::Dropped) {
 						continue;
 					}
-					let mut applied = node.applied.lock().unwrap();
+					let mut applied = node.applied.mlock();
 					let duplicate = applied.contains(&op);
 					if !duplicate {
 						applied.push(op.clone());
@@ -4586,7 +4585,7 @@ mod tests {
 			brotli: false,
 			primary: true,
 			connector: Some(pipe_door_with(doors_tx, move |token| {
-				seen.lock().unwrap().push(token);
+				seen.mlock().push(token);
 			})),
 			..cfg(&format!("http://127.0.0.1:{port}"))
 		};
@@ -4661,7 +4660,7 @@ mod tests {
 		);
 		// …and the next dial rides it
 		let _door = doors.recv().await.expect("the third dial");
-		assert_eq!(rode.lock().unwrap()[2].as_deref(), Some("fresh.token"));
+		assert_eq!(rode.mlock()[2].as_deref(), Some("fresh.token"));
 		handle.shutdown();
 	}
 
@@ -4763,8 +4762,7 @@ mod tests {
 		);
 		assert!(
 			asked
-				.lock()
-				.unwrap()
+				.mlock()
 				.0
 				.starts_with("GET /chunk/history/konud_gabov"),
 			"a GET, at the endpoint it was given"
@@ -4787,7 +4785,7 @@ mod tests {
 			post_empty(&cfg, "/chunk/rebuild", Some("tok")).await,
 			Ok(())
 		);
-		assert!(asked.lock().unwrap().0.starts_with("POST /chunk/rebuild"));
+		assert!(asked.mlock().0.starts_with("POST /chunk/rebuild"));
 		let (cfg, _) = media_door(500, "");
 		assert_eq!(
 			post_empty(&cfg, "/x", None).await,

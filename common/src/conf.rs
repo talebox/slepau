@@ -54,7 +54,7 @@ use std::{
 pub use client::proto::Sealed;
 use tokio::sync::{Notify, watch};
 
-use crate::utils::pool_dataset;
+use crate::utils::{LockRecover, pool_dataset};
 
 /// Every slepau there is. [`Conf::of`] accepts these names and no others,
 /// so `CHNUK_DB_PATH` fails loudly instead of silently defaulting.
@@ -156,10 +156,10 @@ impl Conf {
 			"'{service}' isn't a slepau; config would resolve to nothing. \
 			One of {SERVICES:?}."
 		);
-		if let Some(v) = registry().read().unwrap().get(service) {
+		if let Some(v) = registry().rlock().get(service) {
 			return v;
 		}
-		let mut confs = registry().write().unwrap();
+		let mut confs = registry().wlock();
 		// Another thread may have won the race to build it
 		confs
 			.entry(service)

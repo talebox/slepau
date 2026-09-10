@@ -338,7 +338,7 @@ mod tests {
 	};
 
 	use super::*;
-	use crate::{secret::DeviceKey, test_env::TmpDir};
+	use crate::{MutexRecover, secret::DeviceKey, test_env::TmpDir};
 
 	/// One request as the door read it — enough to hold the wire to its
 	/// promises without keeping a big body in the test's RAM either.
@@ -423,7 +423,7 @@ mod tests {
 					}
 					got.bytes += n as u64;
 				}
-				asked_.lock().unwrap().push(got);
+				asked_.mlock().push(got);
 				let reply = format!(
 					"HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
 					body.len()
@@ -556,7 +556,7 @@ mod tests {
 		assert_eq!(record.id, "konud_gabov");
 		assert_eq!(record.taken_ts(), Some(42));
 
-		let asked = asked.lock().unwrap();
+		let asked = asked.mlock();
 		assert_eq!(asked.len(), 1, "one file, one request");
 		let got = &asked[0];
 		assert_eq!(got.method(), "POST");
@@ -589,7 +589,7 @@ mod tests {
 		post_file(&cfg, &mut auth, None, &a_jpg(&path), &quick())
 			.await
 			.unwrap();
-		let asked = asked.lock().unwrap();
+		let asked = asked.mlock();
 		assert_eq!(asked[0].header(X_PATH), None);
 		assert_eq!(asked[0].header(batch::X_BATCH), None, "no run, no stamp");
 		// …and a caller with no idea what it is sending says so honestly
@@ -600,7 +600,7 @@ mod tests {
 			.await
 			.unwrap();
 		assert_eq!(
-			asked.lock().unwrap()[0].header("content-type"),
+			asked.mlock()[0].header("content-type"),
 			Some("application/octet-stream")
 		);
 	}
@@ -683,7 +683,7 @@ mod tests {
 		)
 		.await
 		.expect("it crossed");
-		let asked = asked.lock().unwrap();
+		let asked = asked.mlock();
 		assert_eq!(
 			asked[0].header("content-length").map(str::to_owned),
 			Some(bytes.len().to_string()),
@@ -712,7 +712,7 @@ mod tests {
 		);
 		assert_eq!(nope.to_string(), "401: your session ran out");
 		assert_eq!(
-			asked.lock().unwrap().len(),
+			asked.mlock().len(),
 			1,
 			"and it didn't climb the ladder for it: a 401 is an answer"
 		);
@@ -765,11 +765,7 @@ mod tests {
 			.await
 			.expect_err("nobody answered");
 		assert!(matches!(nope, Nope::Wire(_)), "{nope:?}");
-		assert_eq!(
-			asked.lock().unwrap().len(),
-			4,
-			"it climbed the whole ladder first"
-		);
+		assert_eq!(asked.mlock().len(), 4, "it climbed the whole ladder first");
 	}
 
 	/// **A 408 keeps the photo.** The node gave up reading the request —
@@ -799,7 +795,7 @@ mod tests {
 			.await
 			.expect_err("too big is too big");
 		assert!(matches!(nope, Nope::Refused(_)), "{nope:?}");
-		assert_eq!(asked.lock().unwrap().len(), 1, "and it asked once");
+		assert_eq!(asked.mlock().len(), 1, "and it asked once");
 	}
 
 	/// The renewal, end to end: the drop door says the session is done, the
@@ -834,7 +830,7 @@ mod tests {
 			Some(fresh.as_str()),
 			"saved, so the next verb doesn't ask again"
 		);
-		let asked = asked.lock().unwrap();
+		let asked = asked.mlock();
 		assert_eq!(asked.len(), 3, "refused, renewed, taken");
 		assert_eq!(asked[0].header("cookie"), Some(&*format!("auth={stale}")));
 		assert_eq!(asked[1].path(), "/auth/refresh");
@@ -864,7 +860,7 @@ mod tests {
 		assert!(matches!(nope, Nope::SignedOut(_)), "{nope:?}");
 		assert_eq!(auth.renewals(), 1);
 		assert_eq!(
-			asked.lock().unwrap().len(),
+			asked.mlock().len(),
 			3,
 			"refused, renewed, refused — and stopped"
 		);
@@ -881,7 +877,7 @@ mod tests {
 			.await
 			.expect("the date took");
 		assert_eq!(landed, 1700, "the node's word for it, not ours");
-		let asked = asked.lock().unwrap();
+		let asked = asked.mlock();
 		assert_eq!(asked[0].method(), "PATCH");
 		assert_eq!(asked[0].path(), "/kurji/konud_gabov");
 		assert_eq!(asked[0].header("content-type"), Some("application/json"));

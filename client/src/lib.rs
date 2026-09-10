@@ -69,3 +69,30 @@ pub mod conn;
 #[cfg(feature = "conn")]
 pub mod media;
 pub mod proto;
+
+/// A `Mutex` guard that survives a poisoned lock — the same doctrine
+/// [`common::utils::MutexRecover`] carries, spelled again here because the
+/// client core sits *below* `common` and cannot reach it.
+///
+/// `std`'s `Mutex` poisons itself forever the moment a thread panics
+/// holding its guard, and every `.lock().unwrap()` afterwards panics too.
+/// In a mount that means one bad payload takes out every later listing;
+/// in a `Drop` that is already unwinding it aborts the process outright.
+/// A recovered guard can hand out whatever the panicking thread left
+/// half-done — one stale byte-count beats a dead mount.
+///
+/// Two copies of eight lines is the cheap answer while there are two.
+/// A third leaf wanting them is the signal to give the doctrine a crate
+/// of its own, below both `client` and `pool`.
+pub trait MutexRecover<T: ?Sized> {
+	/// The guard, poisoned or not.
+	fn mlock(&self) -> std::sync::MutexGuard<'_, T>;
+}
+
+impl<T: ?Sized> MutexRecover<T> for std::sync::Mutex<T> {
+	fn mlock(&self) -> std::sync::MutexGuard<'_, T> {
+		self
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+	}
+}

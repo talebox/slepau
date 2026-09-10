@@ -62,6 +62,7 @@ use crate::{
 	fenced::Fence,
 	socket::{ResourceMessage, ResourceSender},
 	stage::{Reach, Stage},
+	utils::LockRecover,
 	wire::{Ping, WireHandle},
 };
 
@@ -575,7 +576,7 @@ impl Plane {
 		service: &'static str,
 		journal: Arc<std::sync::Mutex<Journal>>,
 	) {
-		self.stages.write().unwrap().insert(service, journal);
+		self.stages.wlock().insert(service, journal);
 	}
 
 	/// Every registered stage journal, by service. Empty on every box a human
@@ -583,8 +584,7 @@ impl Plane {
 	pub fn stages(&self) -> Vec<(&'static str, Arc<std::sync::Mutex<Journal>>)> {
 		self
 			.stages
-			.read()
-			.unwrap()
+			.rlock()
 			.iter()
 			.map(|(service, journal)| (*service, journal.clone()))
 			.collect()
@@ -593,28 +593,28 @@ impl Plane {
 	/// One carried service's fanout — what `talebox` could not reach before
 	/// this type existed.
 	pub fn resource(&self, service: &str) -> Option<ResourceSender> {
-		self.resources.read().unwrap().get(service).cloned()
+		self.resources.rlock().get(service).cloned()
 	}
 
 	/// **Where a register off a pocket goes.** Registered by the node binary
 	/// once its wire exists, read by [`crate::gossip::exchange`] — so a doc
 	/// or head off a pocket takes exactly the path one off the wire takes.
 	pub fn register_gossip(&self, gossip: Arc<dyn crate::gossip::Gossip>) {
-		*self.gossip.write().unwrap() = Some(gossip);
+		*self.gossip.wlock() = Some(gossip);
 	}
 
 	pub fn gossip(&self) -> Option<Arc<dyn crate::gossip::Gossip>> {
-		self.gossip.read().unwrap().clone()
+		self.gossip.rlock().clone()
 	}
 
 	/// **What answers a mint-request.** Registered by auth's `serve`, asked
 	/// by the gossip exchange wherever a request comes off a pocket.
 	pub fn register_minter(&self, minter: Arc<dyn crate::gossip::Minter>) {
-		*self.minter.write().unwrap() = Some(minter);
+		*self.minter.wlock() = Some(minter);
 	}
 
 	pub fn minter(&self) -> Option<Arc<dyn crate::gossip::Minter>> {
-		self.minter.read().unwrap().clone()
+		self.minter.rlock().clone()
 	}
 
 	/// **Where a relayed entry lands.** Registered by the service that owns
@@ -627,14 +627,14 @@ impl Plane {
 	/// fence is what refuses a write this box may not take, on this path as
 	/// on every other.
 	pub fn register_intake(&self, service: &'static str, intake: Arc<dyn Intake>) {
-		self.intakes.write().unwrap().insert(service, intake);
+		self.intakes.wlock().insert(service, intake);
 	}
 
 	/// One carried service's intake, or `None` for a slepau this box doesn't
 	/// carry — the same shrug [`Delivered::Unknown`] is, and right for the
 	/// same reason.
 	pub fn intake(&self, service: &str) -> Option<Arc<dyn Intake>> {
-		self.intakes.read().unwrap().get(service).cloned()
+		self.intakes.rlock().get(service).cloned()
 	}
 
 	/// **Who is actually up**, as the node's wire last counted it.
@@ -650,15 +650,13 @@ impl Plane {
 	/// it is a slot here rather than a second channel: the transport lives
 	/// in the `talebox` bin and the ceremony lives in `auth`, and neither
 	/// can name the other's type.
-	pub fn live_peers(&self) -> Option<Arc<BTreeSet<String>>> {
-		self.live.read().unwrap().clone()
-	}
+	pub fn live_peers(&self) -> Option<Arc<BTreeSet<String>>> { self.live.rlock().clone() }
 
 	/// The transport's end of [`Plane::live_peers`]. Called on every sweep,
 	/// so a peer that went quiet stops being deliverable within one sweep
 	/// rather than at the next restart.
 	pub fn set_live_peers(&self, live: BTreeSet<String>) {
-		*self.live.write().unwrap() = Some(Arc::new(live));
+		*self.live.wlock() = Some(Arc::new(live));
 	}
 
 	/// Joins one carried service's fanout to this plane, both ways at once.
@@ -672,7 +670,7 @@ impl Plane {
 		shutdown: watch::Receiver<()>,
 	) -> JoinHandle<()> {
 		let rx = tx.subscribe();
-		self.resources.write().unwrap().insert(service, tx);
+		self.resources.wlock().insert(service, tx);
 		tokio::spawn(fanout(service, self.wire.clone(), rx, shutdown))
 	}
 
@@ -683,7 +681,7 @@ impl Plane {
 	/// never a reason to stop: a box carrying four services with no browser
 	/// open on three of them is the normal case.
 	pub fn broadcast(&self, message: ResourceMessage) {
-		for tx in self.resources.read().unwrap().values() {
+		for tx in self.resources.rlock().values() {
 			tx.send(message.clone()).ok();
 		}
 	}

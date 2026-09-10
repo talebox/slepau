@@ -784,6 +784,7 @@ pub(crate) mod wire {
 		};
 
 		use super::*;
+		use crate::MutexRecover;
 
 		/// A scripted door: answers in order, one connection per ask, and
 		/// keeps each request's path and body for the asserts — dacru's
@@ -836,7 +837,7 @@ pub(crate) mod wire {
 						stream.read_exact(&mut rest).ok();
 					}
 					raw.extend_from_slice(&rest);
-					asked_.lock().unwrap().push((path, raw));
+					asked_.mlock().push((path, raw));
 					let reply = format!(
 						"HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
 						body.len()
@@ -953,7 +954,7 @@ pub(crate) mod wire {
 			assert_eq!(reply.landed, vec![blob.hash.clone()]);
 			assert!(reply.refused.is_empty());
 			let hash = &blob.hash;
-			let asked = asked.lock().unwrap();
+			let asked = asked.mlock();
 			assert_eq!(
 				asked.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(),
 				vec![
@@ -986,7 +987,7 @@ pub(crate) mod wire {
 					.expect("the resync lands");
 			assert_eq!(reply.landed, vec![blob.hash.clone()]);
 			assert_eq!(resumed, vec![6], "the caller hears where it picked up");
-			let asked = asked.lock().unwrap();
+			let asked = asked.mlock();
 			assert_eq!(
 				asked.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(),
 				vec![
@@ -1076,7 +1077,7 @@ pub(crate) mod wire {
 			// The one request carried the healthy blob whole and not a byte
 			// of the shrunk one — and closed clean at its announced length
 			// (the door read exactly content-length bytes to answer at all)
-			let asked = asked.lock().unwrap();
+			let asked = asked.mlock();
 			assert_eq!(asked.len(), 1, "one request, refused-at-home rides none");
 			let body = String::from_utf8_lossy(&asked[0].1);
 			assert!(body.contains(&blobs[0].hash), "{body}");
@@ -1119,7 +1120,7 @@ pub(crate) mod wire {
 			.map_err(|e| e.why)
 			.expect("a slow-down is a wait, not a no");
 			assert_eq!(text, r#"{"missing":["aa"]}"#);
-			let asked = asked.lock().unwrap();
+			let asked = asked.mlock();
 			assert_eq!(asked.len(), 3, "it asked again, twice");
 			assert!(
 				asked
@@ -1153,7 +1154,7 @@ pub(crate) mod wire {
 			.expect_err("final, by policy");
 			assert_eq!(e.status, Some(429));
 			assert_eq!(e.why, "429: slow down");
-			assert_eq!(asked.lock().unwrap().len(), 1, "asked once, then home");
+			assert_eq!(asked.mlock().len(), 1, "asked once, then home");
 		}
 
 		/// **R13, where it actually bit**: one 429 from a rate-limited door
@@ -1176,7 +1177,7 @@ pub(crate) mod wire {
 			assert_eq!(reply.landed.len(), 2);
 			assert!(reply.refused.is_empty());
 			assert!(unaccounted(&blobs, &reply).is_empty());
-			let asked = asked.lock().unwrap();
+			let asked = asked.mlock();
 			assert_eq!(asked.len(), 2, "it waited and sent the batch again");
 			for (_, body) in asked.iter() {
 				let body = String::from_utf8_lossy(body);

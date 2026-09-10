@@ -36,6 +36,8 @@ use std::{
 	sync::Mutex,
 };
 
+use crate::MutexRecover;
+
 /// A comfortable default for a laptop's read cache: 1 GiB.
 pub const DEFAULT_QUOTA: u64 = 1024 * 1024 * 1024;
 
@@ -277,14 +279,14 @@ impl BlobCache {
 		hex: &str,
 		bytes: &[u8],
 	) -> Result<PathBuf, CacheError> {
-		let spot = match cache.lock().unwrap().reserve(hex, bytes)? {
+		let spot = match cache.mlock().reserve(hex, bytes)? {
 			Spot::Have(path) => return Ok(path),
 			Spot::Room(spot) => spot,
 		};
 		match spot.write(bytes) {
-			Ok(()) => cache.lock().unwrap().commit(spot),
+			Ok(()) => cache.mlock().commit(spot),
 			Err(err) => {
-				cache.lock().unwrap().abandon(spot);
+				cache.mlock().abandon(spot);
 				Err(err.into())
 			},
 		}
@@ -818,22 +820,22 @@ mod tests {
 		// What `Reserved::write` does, with the lock deliberately taken from
 		// the outside first: if landing held it, this would deadlock (a
 		// std::sync::Mutex is not reentrant) rather than answer.
-		let spot = match cache.lock().unwrap().reserve(&hex, data).unwrap() {
+		let spot = match cache.mlock().reserve(&hex, data).unwrap() {
 			Spot::Room(spot) => spot,
 			Spot::Have(_) => panic!("nothing has landed yet"),
 		};
 		assert!(
-			!cache.lock().unwrap().contains(&hex),
+			!cache.mlock().contains(&hex),
 			"a blob on its way is not one the cache holds"
 		);
 		spot.write(data).unwrap();
 		assert!(spot.part().exists(), "the bytes are down under a tmp name");
 		assert!(!spot.path().exists(), "…and not under the real one yet");
-		let path = cache.lock().unwrap().commit(spot).unwrap();
+		let path = cache.mlock().commit(spot).unwrap();
 		assert_eq!(fs::read(&path).unwrap(), data);
-		assert_eq!(cache.lock().unwrap().used(), data.len() as u64);
+		assert_eq!(cache.mlock().used(), data.len() as u64);
 		assert_eq!(BlobCache::land(&cache, &hex, data).unwrap(), path);
-		assert_eq!(cache.lock().unwrap().len(), 1, "landing twice is a touch");
+		assert_eq!(cache.mlock().len(), 1, "landing twice is a touch");
 	}
 
 	/// Room held for bytes in the air is spent against the quota — two

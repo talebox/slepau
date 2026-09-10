@@ -63,6 +63,7 @@ use tokio::sync::broadcast;
 use crate::{
 	federation::{Doc, SignedDoc, Tier},
 	socket::{ResourceMessage, ResourceSender, SocketMessage},
+	utils::LockRecover,
 };
 
 /// The ceiling on one encoded message.
@@ -792,7 +793,7 @@ impl WireHandle {
 	/// to; see [`Ping::service`].
 	pub fn broadcast_ping_from(&self, service: &str, m: &ResourceMessage) -> bool {
 		// The braces first, so the remembered id is spent either way.
-		let echo = self.0.delivered.write().unwrap().forget(m.id);
+		let echo = self.0.delivered.wlock().forget(m.id);
 		if echo || m.hops > 0 {
 			return false;
 		}
@@ -811,7 +812,7 @@ impl WireHandle {
 			return false;
 		}
 		let m = ResourceMessage::from(ping);
-		self.0.delivered.write().unwrap().remember(m.id);
+		self.0.delivered.wlock().remember(m.id);
 		tx.send(m).ok();
 		true
 	}

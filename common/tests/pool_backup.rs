@@ -25,7 +25,7 @@ use common::{
 	init::{backup::backup_service, init, pool},
 	node::{Intake, Plane},
 	test_env::TmpDir,
-	utils::{LockedAtomic, get_secs},
+	utils::{LockRecover, LockedAtomic, get_secs},
 	wire::WireHandle,
 };
 use serde_json::{Value, json};
@@ -125,7 +125,7 @@ async fn the_seal_loop_debounces_and_the_pool_recovers_the_db() {
 
 	// A burst of saves, the way a person typing produces them
 	for i in 0..10 {
-		db.write().unwrap()["notes"] = json!([format!("edit {i}")]);
+		db.wlock()["notes"] = json!([format!("edit {i}")]);
 		conf.notify_saved();
 		tokio::time::sleep(Duration::from_millis(60)).await;
 	}

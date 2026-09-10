@@ -72,7 +72,9 @@ use crate::{
 	Cache,
 	conf::Conf,
 	knobs,
-	utils::{LockedAtomic, SECS_IN_DAY, SECS_IN_HOUR, SECS_START_OF_TALEBOX, get_secs},
+	utils::{
+		LockRecover, LockedAtomic, SECS_IN_DAY, SECS_IN_HOUR, SECS_START_OF_TALEBOX, get_secs,
+	},
 	vreji::log_node,
 };
 
@@ -207,10 +209,10 @@ pub async fn backup_service<T: Serialize>(
 	// already trims after every seal.
 	loop {
 		let now = get_secs();
-		let next_backup = cache.read().unwrap().last_backup + BACKUP_EVERY_SECS;
+		let next_backup = cache.rlock().last_backup + BACKUP_EVERY_SECS;
 
 		if now >= next_backup {
-			cache.write().unwrap().last_backup = now;
+			cache.wlock().last_backup = now;
 			legacy_backup(&db, backup_folder, now);
 			// The loop's own save must not schedule another seal, or the
 			// two would chase each other every five seconds forever
@@ -283,10 +285,10 @@ pub async fn spine_backup_service<S: crate::spine::Schema>(
 
 	loop {
 		let now = get_secs();
-		let next_tick = cache.read().unwrap().last_backup + BACKUP_EVERY_SECS;
+		let next_tick = cache.rlock().last_backup + BACKUP_EVERY_SECS;
 
 		if now >= next_tick {
-			cache.write().unwrap().last_backup = now;
+			cache.wlock().last_backup = now;
 			seal_at = Some(now);
 		}
 		// **A due fold schedules a seal** (docs/ram.md, S4), instead of

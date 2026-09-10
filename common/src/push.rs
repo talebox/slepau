@@ -60,7 +60,11 @@ use log::{debug, error};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::{socket::ResourceSender, utils::get_secs, vreji::log_node};
+use crate::{
+	socket::ResourceSender,
+	utils::{LockRecover, MutexRecover, get_secs},
+	vreji::log_node,
+};
 
 lazy_static! {
 	/// Where auth publishes the registry — beside `revoked.json` and
@@ -169,12 +173,12 @@ fn reload(cache: &mut Cache, path: &str, now: u64) {
 pub fn registrations() -> Vec<Registration> {
 	let now = get_secs();
 	{
-		let cache = CACHE.read().unwrap();
+		let cache = CACHE.rlock();
 		if cache.checked == now {
 			return cache.rows.clone();
 		}
 	}
-	let mut cache = CACHE.write().unwrap();
+	let mut cache = CACHE.wlock();
 	reload(&mut cache, PUSH_PATH.as_str(), now);
 	cache.rows.clone()
 }
@@ -206,7 +210,7 @@ fn pick(rows: &[Registration], audience: &Audience) -> Vec<Registration> {
 /// next ping of the same burst. The device learns on its next open, which
 /// is the floor this whole feature sits on.
 fn due(rows: Vec<Registration>, now: u64) -> Vec<Registration> {
-	let mut last = LAST_WOKE.lock().unwrap();
+	let mut last = LAST_WOKE.mlock();
 	rows
 		.into_iter()
 		.filter(|row| match last.get(&row.endpoint) {

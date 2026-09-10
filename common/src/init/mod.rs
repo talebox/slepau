@@ -588,7 +588,7 @@ mod tests {
 		assert_eq!(read_db::<Value>(&conf.db_path), Some(db("one")));
 		let first = fs::metadata(&conf.db_path).unwrap();
 
-		*held.write().unwrap() = db("two");
+		*held.wlock() = db("two");
 		save_db_quiet(&conf, &held, false);
 		assert_eq!(read_db::<Value>(&conf.db_path), Some(db("two")));
 		#[cfg(unix)]

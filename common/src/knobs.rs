@@ -43,7 +43,7 @@ use log::error;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::utils::{POOL_FOLDER, get_secs};
+use crate::utils::{LockRecover, POOL_FOLDER, get_secs};
 
 /// The schema, baked in at build. One copy, in the repo, read by both sides.
 const SCHEMA_TOML: &str = include_str!("../../config/knobs.toml");
@@ -235,12 +235,12 @@ fn reload(cache: &mut Cache, path: &str, now: u64) {
 pub fn turned() -> BTreeMap<String, Value> {
 	let now = get_secs();
 	{
-		let cache = TURNED.read().unwrap();
+		let cache = TURNED.rlock();
 		if cache.checked == now {
 			return cache.rows.clone();
 		}
 	}
-	let mut cache = TURNED.write().unwrap();
+	let mut cache = TURNED.wlock();
 	reload(&mut cache, KNOBS_PATH.as_str(), now);
 	cache.rows.clone()
 }
@@ -251,7 +251,7 @@ pub fn turned() -> BTreeMap<String, Value> {
 /// a save followed immediately by a read is exactly what the settings page
 /// does.
 pub fn forget() {
-	let mut cache = TURNED.write().unwrap();
+	let mut cache = TURNED.wlock();
 	*cache = Cache::default();
 }
 
@@ -442,7 +442,7 @@ pub struct Outcome {
 pub fn record(knob: &str, answered: bool, why: &str) {
 	let now = get_secs();
 	{
-		let wrote = WROTE.read().unwrap();
+		let wrote = WROTE.rlock();
 		if let Some((at, said)) = wrote.get(knob)
 			&& *said == answered
 			&& now.saturating_sub(*at) < OUTCOME_FLOOR_SECS
@@ -450,10 +450,7 @@ pub fn record(knob: &str, answered: bool, why: &str) {
 			return;
 		}
 	}
-	WROTE
-		.write()
-		.unwrap()
-		.insert(knob.to_owned(), (now, answered));
+	WROTE.wlock().insert(knob.to_owned(), (now, answered));
 
 	let mut all = outcomes();
 	all.insert(knob.to_owned(), Outcome {

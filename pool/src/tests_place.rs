@@ -64,6 +64,12 @@ impl FakeWire {
 		})
 	}
 	fn claims(&self) -> usize { self.claims.load(Ordering::SeqCst) }
+	/// The claim set's guard, poisoned or not — the pool's own recovery
+	/// idiom (`Pool::family`), so a failed assert under this lock fails
+	/// one test rather than every later one in the binary.
+	fn recover(&self) -> std::sync::MutexGuard<'_, HashSet<(Address, [u8; 32])>> {
+		self.held.lock().unwrap_or_else(|e| e.into_inner())
+	}
 }
 
 impl Placer for FakeWire {
@@ -72,11 +78,11 @@ impl Placer for FakeWire {
 		if self.refuse {
 			return Ok(false);
 		}
-		self.held.lock().unwrap().insert((*address, node.key));
+		self.recover().insert((*address, node.key));
 		Ok(true)
 	}
 	fn holds(&self, address: &Address, node: &Node) -> PoolResult<bool> {
-		Ok(self.held.lock().unwrap().contains(&(*address, node.key)))
+		Ok(self.recover().contains(&(*address, node.key)))
 	}
 }
 

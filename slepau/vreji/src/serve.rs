@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use auth::validate::KP;
-use axum::{Extension, Router, error_handling::HandleErrorLayer, routing::get};
+use axum::{Router, error_handling::HandleErrorLayer, routing::get};
 use common::{
 	conf::Conf,
 	knobs,
@@ -66,20 +66,26 @@ fn keeping(secs: u64) -> Policy {
 	}
 }
 
-pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
-	let conf = conf();
-	common::sonnerie::init();
-
-	{
-		// Check that keys exist
-		lazy_static::initialize(&KP);
-	}
-
-	// Build router. Four endpoints, each pulling real weight
-	// (`docs/ui/vreji.md`): `query` and `series` share the one
-	// window/group/period grammar (counted vs aggregated), `records` is the
-	// raw feed with its `before` cursor, `safety` the verdict.
-	let app = Router::new()
+/// vreji's routes, with no listener behind them.
+///
+/// Split out of [`build`] so the layer stack that actually serves is the
+/// one the tests drive — and here that stack *is* the feature: three of
+/// these four doors are supers-only and the fourth deliberately is not,
+/// which is a fact about where one `.layer` sits in this expression and
+/// about nothing else. A second router written for the tests would agree
+/// with this one right up until it didn't.
+///
+/// No state and no extensions: vreji keeps no DB of its own (the records
+/// are sonnerie's, reached through `common::sonnerie::db`) and every
+/// handler here wants only who is asking, which is a per-request value
+/// and stays an extension. The `shutdown_rx` this used to layer in was
+/// read by nobody.
+pub fn router() -> Router {
+	// Four endpoints, each pulling real weight (`docs/ui/vreji.md`):
+	// `query` and `series` share the one window/group/period grammar
+	// (counted vs aggregated), `records` is the raw feed with its `before`
+	// cursor, `safety` the verdict.
+	Router::new()
 		.route("/query", get(ends::query))
 		.route("/series", get(ends::series))
 		.route("/records", get(ends::records))
@@ -99,9 +105,20 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				.layer(HandleErrorLayer::new(|_| async {
 					StatusCode::SERVICE_UNAVAILABLE
 				}))
-				.concurrency_limit(100)
-				.layer(Extension(shutdown_rx.clone())), // .layer(Extension(resource_tx.clone())),
-		);
+				.concurrency_limit(100),
+		)
+}
+
+pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
+	let conf = conf();
+	common::sonnerie::init();
+
+	{
+		// Check that keys exist
+		lazy_static::initialize(&KP);
+	}
+
+	let app = router();
 
 	// `retention`, not `retention()`: the sweep is asked at every upkeep, so
 	// a keeper shortening how long the log is kept is obeyed within two
@@ -124,9 +141,61 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 mod tests {
 	use std::collections::BTreeMap;
 
+	use axum::body::Body;
 	use common::utils::SECS_IN_DAY;
+	use hyper::Request;
+	use tower::ServiceExt;
 
 	use super::*;
+
+	fn req(method: &str, uri: &str) -> Request<Body> {
+		Request::builder()
+			.method(method)
+			.uri(uri)
+			.body(Body::empty())
+			.unwrap()
+	}
+
+	/// **Where the `only_supers` layer sits is the whole feature**, and it
+	/// is invisible: three routes are registered above it and `/safety`
+	/// below, so moving that one line takes the front door's safety strip
+	/// away from the read-only status account — silently, on a box nobody
+	/// notices until a keeper looks for the question that stopped
+	/// rendering.
+	///
+	/// Told apart by the method router, which is the only thing that can:
+	/// both gates refuse the public with the same 403, but a POST reaches
+	/// the router's own 405 *only* where no middleware refused it first.
+	#[tokio::test]
+	async fn the_safety_screen_is_the_one_door_outside_only_supers() {
+		let status = |method: &'static str, uri: &'static str| async move {
+			router().oneshot(req(method, uri)).await.unwrap().status()
+		};
+		for uri in ["/query", "/series", "/records"] {
+			assert_eq!(
+				status("GET", uri).await,
+				StatusCode::FORBIDDEN,
+				"{uri} is a keeper's door"
+			);
+			assert_eq!(
+				status("POST", uri).await,
+				StatusCode::FORBIDDEN,
+				"{uri} is refused before the method router is asked, which is \
+				 what being under `only_supers` looks like from out here"
+			);
+		}
+		assert_eq!(
+			status("POST", "/safety").await,
+			StatusCode::METHOD_NOT_ALLOWED,
+			"nothing wrapped `/safety` on the way in — it answers for itself"
+		);
+		assert_eq!(
+			status("GET", "/safety").await,
+			StatusCode::FORBIDDEN,
+			"and what it answers the public with is its own `status:read` \
+			 check, not a super's gate"
+		);
+	}
 
 	/// Nobody has said anything: the log keeps everything, which is what a
 	/// box has always done and what people expect of a record.

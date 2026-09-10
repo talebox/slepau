@@ -65,7 +65,7 @@ mod vectors;
 pub use cache::Card;
 pub use facts::{DirEntry, DirInfo, Facts, confident};
 pub use grouping::{LeftPlaces, is_tree};
-pub use human::{AnswerState, GroupAnswer};
+pub use human::{AnswerState, GroupAnswer, ToldIndex};
 pub use render::{quint_of, quint_suffixed};
 pub use savefile::DBStats;
 pub use vectors::{Lease, VecIndex};
@@ -216,6 +216,13 @@ pub struct DB {
 	/// the hash-smallest row wins where two ever share an id, which is
 	/// what the walk it replaces already answered.
 	media_index: BTreeMap<String, B3>,
+	/// b3 → the told rows that reach it, group targets already expanded
+	/// through the live groups ([`ToldIndex`]). Six read paths asked "what
+	/// was said about this?" by scanning the whole table with a linear
+	/// walk of each targeted group's members per row — per facet leaf,
+	/// per thumbnail, per word. Maintained on every told write and on
+	/// [`DB::regroup`]; derived, never persisted.
+	told_index: ToldIndex,
 	/// What the standing clusters were derived from besides the facts —
 	/// the ladder's model, its threshold and how far that sidecar's floats
 	/// reached (`crate::pass`'s recluster). Runtime-only like [`Patience`]:

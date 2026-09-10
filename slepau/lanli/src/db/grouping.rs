@@ -137,13 +137,16 @@ impl DB {
 		self.regroup();
 	}
 
-	/// Re-derives the groups from the facts and the dirs as they stand.
+	/// Re-derives the groups from the facts and the dirs as they stand —
+	/// and re-inverts the told index with them, because a word said about
+	/// a pile covers whatever the pile holds now.
 	pub fn regroup(&mut self) {
 		#[cfg(test)]
 		{
 			self.regroups += 1;
 		}
 		self.groups = groups::groups(self);
+		self.reindex_told();
 	}
 
 	/// The groups, by id — the unit of judgment.

@@ -541,12 +541,15 @@ fn dir_of(files: &[&str], subdirs: u64) -> DirInfo {
 	}
 }
 
-fn a_walk(a: &str, b: &str) -> BTreeMap<String, DirInfo> {
+/// The one walked place every group test here shares.
+const PICS: &str = "hosts/laptop/pics";
+
+fn a_walk(files: &[&str]) -> BTreeMap<String, DirInfo> {
 	[
 		(String::new(), dir_of(&[], 1)),
 		("hosts".into(), dir_of(&[], 1)),
 		("hosts/laptop".into(), dir_of(&[], 1)),
-		("hosts/laptop/pics".into(), dir_of(&[a, b], 0)),
+		(PICS.into(), dir_of(files, 0)),
 	]
 	.into()
 }
@@ -571,11 +574,11 @@ fn absorbing_a_sweep_lands_what_the_old_trio_landed_and_groups_once() {
 	let mut new = derived();
 	trio.fill_looks(&mut new);
 	let trio_changed = trio.replace_facts(new);
-	trio.set_dirs(a_walk(&a, &b));
+	trio.set_dirs(a_walk(&[&a, &b]));
 
 	// One landing
 	let mut once = DB::default();
-	let once_changed = once.absorb_sweep(derived(), a_walk(&a, &b));
+	let once_changed = once.absorb_sweep(derived(), a_walk(&[&a, &b]));
 
 	assert_eq!(once_changed, trio_changed, "the same rows changed");
 	assert_eq!(once_changed, 2);
@@ -606,7 +609,7 @@ fn absorbing_a_sweep_lands_what_the_old_trio_landed_and_groups_once() {
 	// A sweep that found nothing new still lands its dirs, and still
 	// leaves the index alone — it derives from facts, not from the walk
 	let before = (once.rebuilds(), once.regroups());
-	assert_eq!(once.absorb_sweep(derived(), a_walk(&a, &b)), 0);
+	assert_eq!(once.absorb_sweep(derived(), a_walk(&[&a, &b])), 0);
 	assert_eq!(once.rebuilds(), before.0, "nothing moved, nothing rebuilt");
 	assert_eq!(once.regroups(), before.1 + 1);
 }
@@ -654,4 +657,96 @@ fn a_media_id_finds_its_content_without_walking_the_corpus() {
 	new.insert("aa".repeat(32), row("text", JULY4, "n.txt", "", "anna"));
 	db.replace_facts(new);
 	assert_eq!(db.by_media(""), None);
+}
+
+// ── P11: the told inversion ──────────────────────────────────────────
+
+/// What every caller did before the index: a walk of the whole told
+/// table, asking each row whether it covers this content — and `covers`
+/// walking the targeted group's members linearly to answer.
+fn scanned_told(db: &DB, b3: &str) -> Vec<String> {
+	let groups = db.groups();
+	let mut rows: Vec<&Told> = db
+		.told()
+		.values()
+		.filter(|t| t.covers(b3, groups))
+		.collect();
+	rows.sort_by(|a, b| a.when.cmp(&b.when).then(a.id.cmp(&b.id)));
+	rows.iter().map(|t| t.id.clone()).collect()
+}
+
+fn ids(rows: Vec<&Told>) -> Vec<String> { rows.iter().map(|t| t.id.clone()).collect() }
+
+fn said(id: &str, when: u64, b3s: &[&str], group: Option<&str>) -> Told {
+	Told {
+		id: id.into(),
+		b3s: b3s.iter().map(|s| s.to_string()).collect(),
+		group: group.map(str::to_string),
+		text: "something".into(),
+		by: "anna".into(),
+		when,
+		..Default::default()
+	}
+}
+
+/// **P11's gate.** The index answers exactly what the table scan
+/// answered — the rows naming a content outright, and the rows that
+/// named the pile it sits in — and it follows the pile rather than
+/// freezing it, which is the whole reason `covers()` resolved groups
+/// live in the first place.
+#[test]
+fn the_told_index_answers_what_the_table_scan_answered() {
+	let (a, b, c) = ("aa".repeat(32), "bb".repeat(32), "cc".repeat(32));
+	let derived = |all: bool| -> BTreeMap<B3, Facts> {
+		let mut rows: BTreeMap<B3, Facts> = [
+			(a.clone(), row("image", JULY4, "lake.jpg", "id_a", "anna")),
+			(b.clone(), row("text", JUNE13, "notes.txt", "id_b", "anna")),
+		]
+		.into();
+		if all {
+			rows.insert(c.clone(), row("image", JULY4, "late.jpg", "id_c", "anna"));
+		}
+		rows
+	};
+	let mut db = DB::default();
+	db.absorb_sweep(derived(false), a_walk(&[&a, &b]));
+	assert!(db.groups().contains_key(PICS), "the walk made a place");
+
+	db.told_mut()
+		.insert("t1".into(), said("t1", 1, &[&a], None));
+	db.told_mut()
+		.insert("t2".into(), said("t2", 2, &[], Some(PICS)));
+
+	for b3 in [&a, &b] {
+		assert_eq!(ids(db.told_reaching(b3)), scanned_told(&db, b3), "{b3}");
+		// …and it is a drop-in for the door, which still scans: same rows,
+		// same order, for content the asker owns
+		assert_eq!(
+			ids(db.told_reaching(b3)),
+			ids(db.told_for("anna", b3)),
+			"{b3}"
+		);
+	}
+	assert_eq!(ids(db.told_reaching(&a)), ["t1", "t2"]);
+	assert_eq!(ids(db.told_reaching(&b)), ["t2"]);
+
+	// A file joins the pile: the word said about the pile reaches it too
+	db.absorb_sweep(derived(true), a_walk(&[&a, &b, &c]));
+	assert_eq!(ids(db.told_reaching(&c)), scanned_told(&db, &c));
+	assert_eq!(ids(db.told_reaching(&c)), ["t2"]);
+
+	// Sharpening a row's words never moves what it reaches
+	db.read_into("anna", "t1", crate::when::Reading {
+		date: None,
+		place: None,
+		note: "at the lake".into(),
+	});
+	assert_eq!(ids(db.told_reaching(&a)), scanned_told(&db, &a));
+
+	// And taking a word back takes it out of the index
+	db.told_mut().remove("t2");
+	for b3 in [&a, &b, &c] {
+		assert_eq!(ids(db.told_reaching(b3)), scanned_told(&db, b3), "{b3}");
+	}
+	assert!(db.told_reaching(&b).is_empty());
 }

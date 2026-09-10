@@ -511,12 +511,14 @@ impl DB {
 				if !f.caption.is_empty() {
 					leaf["caption"] = json!(f.caption);
 				}
-				// `told_reaching` and not `told_for`: `visible` already
-				// joined every member here against the asker, so the
-				// ownership guard `told_for` opens with is a second lookup
-				// with a known answer — and this one is off the told index
-				// rather than a scan of the whole table per leaf
-				let told: Vec<Value> = self.told_reaching(b3).iter().map(|t| t.leaf()).collect();
+				// `told_owned` and not `told_for`: `visible` already joined
+				// every member here against the asker, so the ownership
+				// guard `told_for` opens with is a second lookup with a
+				// known answer — the fence below it (a word reaches the
+				// members its author owns, Ruling 3) is the same one, and
+				// it reads off the told index rather than a scan of the
+				// whole table per leaf
+				let told: Vec<Value> = self.told_owned(f, b3).iter().map(|t| t.leaf()).collect();
 				if !told.is_empty() {
 					leaf["told"] = Value::Array(told);
 				}

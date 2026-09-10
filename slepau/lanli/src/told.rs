@@ -435,6 +435,24 @@ impl DB {
 		let Some(f) = self.get(b3).filter(|f| f.owners.contains(user)) else {
 			return Vec::new();
 		};
+		self.told_owned(f, b3)
+	}
+
+	/// Ruling 3's fence alone: everything said about one content **by the
+	/// people who own it**, oldest first — [`Self::told_for`] without the
+	/// asker join in front of it, for the paths that have already made it
+	/// (a facet leaf, where `visible` joined every member against the
+	/// asker a moment ago) or have no asker to make it with (the evidence
+	/// a vector is composed from, `crate::near`).
+	///
+	/// Takes the [`Facts`](crate::db::Facts) rather than looking them up:
+	/// every caller is holding the row already, and this runs per leaf and
+	/// per record.
+	pub(crate) fn told_owned<'a>(
+		&'a self,
+		f: &crate::db::Facts,
+		b3: &str,
+	) -> Vec<&'a Told> {
 		// Already `(when, id)`-sorted — oldest first, as the doors read it
 		self
 			.told_reaching(b3)
@@ -1151,6 +1169,60 @@ mod tests {
 			authors(db.told_for("bob", &s3)),
 			["anna", "bob"],
 			"and the shared one hears both, oldest first"
+		);
+	}
+
+	/// **Ruling 3 is a rule about a word's reach, not a quirk of one
+	/// door.** `/about` was only the first place a sentence is read back:
+	/// a facet leaf renders the same rows under a thumbnail, and the
+	/// recipe a record's vector is composed from embeds them as evidence.
+	/// A vector carrying anna's sentence steers bob's search by words
+	/// `/about` will never show him — the reach is the same either way.
+	#[test]
+	fn a_housemates_word_reaches_neither_his_leaf_nor_his_vector() {
+		let (mut db, group) = db_with_shared_folder();
+		let (s2, s3) = ("s2".repeat(32), "s3".repeat(32));
+		db.correct(
+			"anna",
+			&[],
+			Some(&group),
+			"summer 1999 at the lake",
+			Said::default(),
+			7,
+		)
+		.unwrap();
+
+		let images = db.facet("bob", "kind/image").unwrap();
+		let leaf = |b3: &str| {
+			images["files"]
+				.as_array()
+				.unwrap()
+				.iter()
+				.find(|f| f["b3"] == b3)
+				.unwrap_or_else(|| panic!("{b3}: bob's own listing"))
+				.clone()
+		};
+		assert!(
+			leaf(&s2).get("told").is_none(),
+			"his file hears nothing of hers: {images}"
+		);
+		assert_eq!(
+			leaf(&s3)["told"][0]["text"],
+			"summer 1999 at the lake",
+			"the one they share hears her"
+		);
+
+		// …and the same fence on the evidence a vector is made of
+		let recipes = db.recipes(|_| None);
+		assert!(
+			!recipes[&s2].contains("lake"),
+			"his vector is made of his own: {}",
+			recipes[&s2]
+		);
+		assert!(
+			recipes[&s3].contains("lake"),
+			"the shared one carries it: {}",
+			recipes[&s3]
 		);
 	}
 }

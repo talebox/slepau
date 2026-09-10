@@ -710,8 +710,10 @@ impl DB {
 			}
 		}
 		// What people said rides wherever the pile does — a group-targeted
-		// word covers the group's live members, the same rule `/search`
-		// and `/resolve` read it by
+		// word covers the live members **its author owns**, the same rule
+		// `/search` and `/resolve` read it by (Ruling 3;
+		// [`Self::stale_recipes`] asks it the other way round, per record,
+		// and must answer the same)
 		let groups = self.groups();
 		let mut told: HashMap<&B3, Vec<&str>> = HashMap::new();
 		for t in self.told().values() {
@@ -725,6 +727,9 @@ impl DB {
 					.unwrap_or_default()
 			};
 			for b3 in reach {
+				if !self.get(b3).is_some_and(|f| f.owners.contains(&t.by)) {
+					continue;
+				}
 				let said = told.entry(b3).or_default();
 				said.push(&t.text);
 				if let Some(l) = t.label.as_deref() {
@@ -799,10 +804,10 @@ impl DB {
 	/// survives the walk is the queue itself.
 	///
 	/// The inversions are per-record lookups wherever one exists now:
-	/// what people said comes off [`DB::told_reaching`]'s index rather
-	/// than a scan of the told table with a group expansion per row, and
-	/// a folder's path is built once per folder instead of cloned once
-	/// per member.
+	/// what people said comes off [`DB::told_owned`]'s index rather than
+	/// a scan of the told table with a group expansion per row, and a
+	/// folder's path is built once per folder instead of cloned once per
+	/// member.
 	///
 	/// `reach` is how far the floats on disk actually go
 	/// ([`crate::db::VecIndex::wants`]) — a sidecar restored short
@@ -855,12 +860,16 @@ impl DB {
 		let mut out = Vec::new();
 		for (b3, f) in self.facts_iter() {
 			// What people said rides wherever the pile does — a
-			// group-targeted word covers the group's live members, the
-			// same rule `/search` and `/resolve` read it by. In the
-			// table's own order, because these bytes are a mark: sorting
-			// them any other way would re-embed every record two people
-			// have spoken about, to say the same thing.
-			let mut said: Vec<&Told> = self.told_reaching(b3);
+			// group-targeted word covers the live members **its author
+			// owns**, the same rule `/search`, `/resolve` and `/about`
+			// read it by (Ruling 3). A vector is reach like any other
+			// render: a housemate's sentence about a shared folder must
+			// not become part of what your file *means*, steering your
+			// search results with words `/about` will never show you. In
+			// the table's own order, because these bytes are a mark:
+			// sorting them any other way would re-embed every record two
+			// people have spoken about, to say the same thing.
+			let mut said: Vec<&Told> = self.told_owned(f, b3);
 			said.sort_unstable_by(|a, b| a.id.cmp(&b.id));
 			let mut told: Vec<&str> = Vec::new();
 			let (mut told_labels, mut told_events): (Vec<&str>, Vec<&str>) =

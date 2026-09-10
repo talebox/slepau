@@ -509,6 +509,17 @@ impl<S: Schema> EnvelopeReader<S> {
 	/// what collected 277,091 entries into one `Vec` when seals fell
 	/// behind, and a head with that many ops is exactly the head nobody
 	/// can afford to build twice.
+	///
+	/// **Each page is its own read snapshot**, which is where this differs
+	/// from the buffered twin's single collect. Ops landing *while* the
+	/// stream runs are welcome — they only make the head cover more than
+	/// it promised. A **trim** would not be: `Spine::checkpoint_at` drops
+	/// entries behind the second-newest checkpoint, so a checkpoint cut
+	/// mid-stream could take ops out of the middle of this array and leave
+	/// a fold that replays a gap. Nothing can: one `Sealer` per spine, and
+	/// it holds `&mut self` from the first byte of the envelope to the
+	/// last. A future caller that gives a second writer the power to
+	/// checkpoint owes this reader a read transaction of its own.
 	fn page(&mut self) -> io::Result<bool> {
 		let ops = self.spine.oplog_since(self.cursor, OPS_PAGE);
 		let Some(last) = ops.last() else {

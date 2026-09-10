@@ -50,15 +50,35 @@ pub enum Provenance {
 	Drop { batch: String, path: String },
 	/// An ingested directory — the walked path (`hosts/<machine>/…`).
 	Dir { path: String },
-	/// One owner's drops chained on the clock.
-	Chain { owner: String },
+	/// One cohort's drops chained on the clock — the whole owner set, not
+	/// one owner of it: a file two people share chains once, into a group
+	/// either of them can answer. "Is this chain mine?" is
+	/// `owners.contains(user)`, no id to take apart.
+	Chain { owners: BTreeSet<String> },
+}
+
+/// The owner segment of a chain's id: the set, sorted, joined with `+`.
+///
+/// `+` is a separator no name can carry — auth allows `[a-z0-9_]{3,10}`
+/// (`config/regex.toml`) — so two different cohorts can never derive the
+/// same segment. `_` would be ambiguous both ways (`anna_b` + `ob` reads
+/// the same as `anna` + `b_ob`) and is the house's proquint separator
+/// besides; `/` would make the flat `chain/<owners>/<first>` look nested.
+/// A `BTreeSet` is already sorted, so the same cohort keys the same every
+/// sweep.
+fn chain_key(owners: &BTreeSet<String>) -> String {
+	owners
+		.iter()
+		.map(String::as_str)
+		.collect::<Vec<_>>()
+		.join("+")
 }
 
 /// One group, as [`groups`] derives it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Group {
 	/// `drop/<batch>[/<path>]`, the dir path itself, or
-	/// `chain/<owner>/<first created>`.
+	/// `chain/<owners>/<first created>` — [`chain_key`] joins the owners.
 	pub id: String,
 	pub kind: Provenance,
 	/// The members' owners, united: a shared machine or an event two
@@ -189,9 +209,11 @@ pub fn groups(db: &DB) -> BTreeMap<String, Group> {
 
 	// ── drops: the stamp, and the folder inside it ──
 	let mut by_drop: BTreeMap<&str, Vec<(&str, &B3)>> = BTreeMap::new();
-	// Loose arrivals per owner, the stamped one-file drops apart from the
-	// records that predate the stamp: each chains by its own gap
-	let mut loose: BTreeMap<(&str, bool), Vec<(u64, &B3)>> = BTreeMap::new();
+	// Loose arrivals per owner *set*, the stamped one-file drops apart from
+	// the records that predate the stamp: each chains by its own gap. The
+	// bucket is the whole set, never one owner at a time — a co-owned file
+	// belongs to one chain both of them hold, not to one chain each (D4).
+	let mut loose: BTreeMap<(&BTreeSet<String>, bool), Vec<(u64, &B3)>> = BTreeMap::new();
 	for (b3, f) in db.facts_iter() {
 		if f.owners.is_empty() || f.arrived == "ingest" || spotted.contains(b3) {
 			continue;
@@ -202,28 +224,24 @@ pub fn groups(db: &DB) -> BTreeMap<String, Group> {
 				.or_default()
 				.push((f.drop_path.as_str(), b3));
 		} else if f.created > 0 {
-			for owner in &f.owners {
-				loose
-					.entry((owner, false))
-					.or_default()
-					.push((f.created, b3));
-			}
+			loose
+				.entry((&f.owners, false))
+				.or_default()
+				.push((f.created, b3));
 		}
 	}
 	for (batch, mut rows) in by_drop {
 		if rows.len() == 1 && rows[0].0.is_empty() {
-			// One file by hand joins its owner's chain: a phone's day, one
-			// group — never a big call per photo
+			// One file by hand joins its owners' chain: a phone's day, one
+			// group — never a big call per photo, and never one per owner
 			let b3 = rows[0].1;
 			if let Some(f) = db.get(b3)
 				&& f.created > 0
 			{
-				for owner in &f.owners {
-					loose
-						.entry((owner, true))
-						.or_default()
-						.push((f.created, b3));
-				}
+				loose
+					.entry((&f.owners, true))
+					.or_default()
+					.push((f.created, b3));
 			}
 			continue;
 		}
@@ -287,11 +305,12 @@ pub fn groups(db: &DB) -> BTreeMap<String, Group> {
 		}
 	}
 
-	// ── chains: one owner's loose arrivals, by the clock ──
+	// ── chains: one cohort's loose arrivals, by the clock ──
 	let (group_gap, single_gap) = gaps();
-	for ((owner, stamped), mut rows) in loose {
+	for ((owners, stamped), mut rows) in loose {
 		rows.sort();
 		let gap = if stamped { single_gap } else { group_gap };
+		let key = chain_key(owners);
 		let mut run: Vec<(u64, &B3)> = Vec::new();
 		let close = |run: &mut Vec<(u64, &B3)>, out: &mut BTreeMap<String, Group>| {
 			if run.is_empty() {
@@ -301,13 +320,13 @@ pub fn groups(db: &DB) -> BTreeMap<String, Group> {
 			let mut members: Vec<B3> = run.iter().map(|(_, b3)| (*b3).clone()).collect();
 			members.sort();
 			members.dedup();
-			let id = format!("chain/{owner}/{first}");
+			let id = format!("chain/{key}/{first}");
 			out.insert(id.clone(), Group {
 				id,
 				kind: Provenance::Chain {
-					owner: owner.to_string(),
+					owners: owners.clone(),
 				},
-				owners: [owner.to_string()].into(),
+				owners: owners.clone(),
 				members,
 				parent: None,
 				children: Vec::new(),
@@ -411,7 +430,7 @@ mod tests {
 		);
 		assert_eq!(
 			g(Provenance::Chain {
-				owner: "anna".into()
+				owners: ["anna".to_string()].into()
 			})
 			.from_line(),
 			"one by one, Aug 28 2025"
@@ -455,6 +474,22 @@ mod tests {
 			owners: ["anna".to_string()].into(),
 			created,
 			..Default::default()
+		}
+	}
+
+	/// An old record like [`old`], but shared by a cohort.
+	fn shared(name: &str, owners: &[&str], created: u64) -> Facts {
+		Facts {
+			owners: owners.iter().map(|o| o.to_string()).collect(),
+			..old(name, created)
+		}
+	}
+
+	/// A one-file drop like [`dropped`], but shared by a cohort.
+	fn shared_drop(name: &str, drop: &str, owners: &[&str], created: u64) -> Facts {
+		Facts {
+			owners: owners.iter().map(|o| o.to_string()).collect(),
+			..dropped(name, drop, "", created)
 		}
 	}
 
@@ -523,6 +558,69 @@ mod tests {
 			1,
 			"a single is a chain of one"
 		);
+	}
+
+	#[test]
+	fn a_file_two_people_share_chains_once_not_once_each() {
+		// anna's own, bob's own, and one they both hold: three cohorts,
+		// three chains, and the shared file sits in exactly one of them
+		let db = db_of(vec![
+			("c1", shared("anna.jpg", &["anna"], T)),
+			("c2", shared("ours.jpg", &["anna", "bob"], T + 1)),
+			("c3", shared("bob.jpg", &["bob"], T + 2)),
+		]);
+		let gs = groups(&db);
+		let mut ids: Vec<&String> = gs.keys().collect();
+		ids.sort();
+		assert_eq!(ids, vec![
+			&format!("chain/anna+bob/{}", T + 1),
+			&format!("chain/anna/{}", T),
+			&format!("chain/bob/{}", T + 2),
+		]);
+		let ours = &gs[&format!("chain/anna+bob/{}", T + 1)];
+		assert_eq!(ours.members, vec!["c2".to_string()]);
+		let both: BTreeSet<String> = ["anna".to_string(), "bob".to_string()].into();
+		assert_eq!(
+			ours.owners, both,
+			"one group, asked once, either can answer"
+		);
+		assert_eq!(ours.kind, Provenance::Chain {
+			owners: both.clone()
+		});
+		let holding: Vec<&String> = gs
+			.values()
+			.filter(|g| g.members.iter().any(|b3| b3 == "c2"))
+			.map(|g| &g.id)
+			.collect();
+		assert_eq!(
+			holding.len(),
+			1,
+			"every content belongs to one group: {holding:?}"
+		);
+	}
+
+	#[test]
+	fn a_one_file_drop_two_people_share_joins_one_chain() {
+		// The by-hand path falls back to the chain, and it must fall back
+		// to the cohort's chain — not to one chain per owner
+		let db = db_of(vec![
+			("d1", shared_drop("ours.jpg", "drop_a", &["anna", "bob"], T)),
+			(
+				"d2",
+				shared_drop("more.jpg", "drop_b", &["anna", "bob"], T + 900),
+			),
+			("d3", shared_drop("mine.jpg", "drop_c", &["anna"], T + 30)),
+		]);
+		let gs = groups(&db);
+		let mut ids: Vec<&String> = gs.keys().collect();
+		ids.sort();
+		assert_eq!(ids, vec![
+			&format!("chain/anna+bob/{T}"),
+			&format!("chain/anna/{}", T + 30),
+		]);
+		let ours = &gs[&format!("chain/anna+bob/{T}")];
+		assert_eq!(ours.members, vec!["d1".to_string(), "d2".into()]);
+		assert_eq!(ours.owners, ["anna".to_string(), "bob".to_string()].into());
 	}
 
 	#[test]

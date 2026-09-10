@@ -18,7 +18,7 @@ use crate::db::{
 	version::{Max, Ss, Version, VersionReference},
 };
 
-type Converted =
+pub(crate) type Converted =
 	Result<(VersionReference, FileMeta, PathBuf), (VersionReference, DbError)>;
 
 /// Does conversion, this is the function spawned
@@ -47,8 +47,26 @@ pub fn do_convert(
 	// looks complete, the rename is atomic, and cache_sweep reaps leftovers
 	let path_part = out_folder.join(format!("{}.part", _ref.filename_out()));
 
-	let meta = {
-		let mut m = FileMeta::from_path(&path_in);
+	// What the record already knows about its own bytes. The original is
+	// content-addressed, so its hash and size were settled the moment it
+	// landed; re-blake3ing the whole file per task was one of the three
+	// reads of the source the hardening plan's P6 counted. A phash it
+	// already has is the other: the probe only decodes when there is one
+	// to learn.
+	let (known_b3, known_size, wants_phash) = match db.rlock().get(_ref.id) {
+		Some(m) => {
+			let m = m.rlock();
+			let phash = m.meta.probe.as_ref().and_then(|p| p.phash);
+			(m.meta.b3(), Some(m.meta.size), phash.is_none())
+		},
+		None => (None, None, true),
+	};
+	let (meta, decoded) = {
+		let mut m = match known_b3 {
+			Some(b3) => FileMeta::from_path_parts(&path_in, Some(b3), known_size),
+			// A record from before the blob store, or none at all: hash it
+			None => FileMeta::from_path(&path_in),
+		};
 		// A whole-file container's EXIF isn't retained (`meta::EXIF_RETAIN_MAX`).
 		// This meta is the task's own — dropped with it, never a record's — so
 		// the transient look rides it: the probe and the orientation bake
@@ -56,8 +74,12 @@ pub fn do_convert(
 		if m.exif.is_none() {
 			m.exif = Exif::transient_from_path(&path_in);
 		}
-		m.probe = probe::probe_path(&path_in, &m._type, m.exif.as_ref());
-		m
+		// …and the decode the probe makes for that phash is handed straight
+		// to the raster pass, which used to do its own (P6's "decodes twice")
+		let (probe, decoded) =
+			probe::probe_with_image(&path_in, &m._type, m.exif.as_ref(), wants_phash);
+		m.probe = probe;
+		(m, decoded)
 	};
 	// Write the probe back if the DB didn't have it yet
 	if let Some(media) = db.rlock().get(_ref.id) {
@@ -93,17 +115,25 @@ pub fn do_convert(
 		}
 	}
 
-	match plan {
+	let id = _ref.id;
+	let built = match plan {
 		Plan::Invalid(e) => Err((_ref, e)),
-		Plan::ServeOriginal => link_or_copy(&path_in, &path_part, &path_out, _ref),
+		// The output *is* the original: its probe is the one we just took,
+		// so nothing re-reads the file to learn what it already says
+		Plan::ServeOriginal => {
+			link_or_copy(&path_in, &path_part, &path_out, _ref, meta.probe.clone())
+		},
 		Plan::ServeExisting(key) => {
 			let src = VersionReference::from((_ref.id, key)).path_out();
-			link_or_copy(&src, &path_part, &path_out, _ref)
+			link_or_copy(&src, &path_part, &path_out, _ref, None)
 		},
 		Plan::Remux(v) => remux(&meta, &v, &path_in, &path_part, &path_out, _ref),
-		Plan::Transcode(v) => {
-			let (_ref, meta_out, path) =
-				transcode(&meta, &v, &path_in, &path_part, &path_out, _ref, threads)?;
+		// A closure so the `?` below leaves *this arm*, not `do_convert` —
+		// the phash step after the match has to run whatever happened
+		Plan::Transcode(v) => (|| {
+			let (_ref, meta_out, path) = transcode(
+				&meta, &v, &path_in, &path_part, &path_out, _ref, threads, decoded,
+			)?;
 			// Backstop on the pipeline's promise: a viewing copy is never heavier
 			// than its source. When the encode comes out at least as big (a
 			// well-compressed original, a marginal resize) and nothing about the
@@ -117,11 +147,25 @@ pub fn do_convert(
 				"image/jpeg" | "image/png" | "image/webp" | "image/gif"
 			);
 			if displayable && !v.strict && !v.has_transform() && meta_out.size >= meta.size {
-				return link_or_copy(&path_in, &path_part, &path_out, _ref);
+				return link_or_copy(&path_in, &path_part, &path_out, _ref, meta.probe.clone());
 			}
 			Ok((_ref, meta_out, path))
-		},
+		})(),
+	};
+
+	// A raw/heic's first display raster is the earliest point the in-process
+	// decoder can compute a phash at all (`docs/kurji.md`'s carried finding:
+	// the probe pass is raster-only, so a HEIC or a camera raw never got
+	// one) — off this build's output, once. It runs here, on the blocking
+	// pool that just wrote the file, rather than on the async loop under the
+	// DB's read guard where the completion path used to do it (the
+	// hardening plan's P4).
+	if let Ok((_, meta_out, path)) = &built
+		&& let Some(m) = db.rlock().get(id)
+	{
+		probe::learn_phash_from_render(&m, path, meta_out);
 	}
+	built
 }
 
 /// The request turned out satisfiable by an existing file: reference it
@@ -132,6 +176,7 @@ fn link_or_copy(
 	path_part: &Path,
 	path_out: &Path,
 	_ref: VersionReference,
+	probe: Option<Probe>,
 ) -> Converted {
 	std::fs::remove_file(path_part).ok(); // stale .part from a crash
 	let linked = match std::fs::hard_link(src, path_part) {
@@ -152,7 +197,7 @@ fn link_or_copy(
 		"{} {_ref} instead of converting",
 		if linked { "Linked" } else { "Copied" }
 	);
-	finish(path_part, path_out, _ref, linked)
+	finish(path_part, path_out, _ref, linked, probe)
 }
 
 /// Container swap without re-encoding: seconds instead of minutes, lossless
@@ -186,9 +231,13 @@ fn remux(
 		&_ref,
 		tool::remux(duration(meta)),
 	)?;
-	finish(path_part, path_out, _ref, false)
+	finish(path_part, path_out, _ref, false, None)
 }
 
+/// `decoded` is the probe's own decode of `path_in`, when it made one —
+/// handed on so the raster pass doesn't decode the same file twice (the
+/// hardening plan's P6). Already EXIF-oriented, like the pass's own
+/// decode would be.
 fn transcode(
 	meta: &FileMeta,
 	v: &Version,
@@ -197,6 +246,7 @@ fn transcode(
 	path_out: &Path,
 	_ref: VersionReference,
 	threads: usize,
+	decoded: Option<DynamicImage>,
 ) -> Converted {
 	let kind = meta
 		.probe
@@ -218,7 +268,7 @@ fn transcode(
 		// Everything else is a still: whoever can open it writes an intermediate
 		// raster, and one shared pass crops, resizes and encodes it
 		other => match extract::opener(other, &meta._type) {
-			Opener::Image(format) => raster_pass(
+			Opener::Image(format) => raster_pass_with(
 				path_in,
 				format,
 				meta.exif.as_ref(),
@@ -226,6 +276,7 @@ fn transcode(
 				path_part,
 				path_out,
 				_ref,
+				decoded,
 			),
 			Opener::Tool(tool) => {
 				let mut tried = tool;
@@ -265,16 +316,41 @@ fn raster_pass(
 	path_out: &Path,
 	_ref: VersionReference,
 ) -> Converted {
+	raster_pass_with(path_in, format_in, exif, v, path_part, path_out, _ref, None)
+}
+
+/// [`raster_pass`] with the source already decoded, when somebody up the
+/// line had to decode it anyway (the probe's phash — the hardening plan's
+/// P6). A handed-in image is **already EXIF-oriented**; the bake below is
+/// for the ones this pass decodes itself.
+#[allow(clippy::too_many_arguments)]
+fn raster_pass_with(
+	path_in: &Path,
+	format_in: ImageFormat,
+	exif: Option<&Exif>,
+	v: &Version,
+	path_part: &Path,
+	path_out: &Path,
+	_ref: VersionReference,
+	decoded: Option<DynamicImage>,
+) -> Converted {
 	let mut format = format_in;
-	let mut img =
-		load_limited(path_in, format).map_err(|err| (_ref.clone(), err.into()))?;
+	let reused = decoded.is_some();
+	let mut img = match decoded {
+		Some(img) => img,
+		None => load_limited(path_in, format).map_err(|err| (_ref.clone(), err.into()))?,
+	};
 
 	// Bake EXIF orientation in before anything else; probe dims are
 	// display-space, so downstream math never thinks about orientation
-	if let Some(orientation) = exif.and_then(|v| v.to_exif()).and_then(|e| {
-		e.get_field(exif::Tag::Orientation, exif::In::PRIMARY)
-			.cloned()
-	}) {
+	if let Some(orientation) = (!reused)
+		.then_some(exif)
+		.flatten()
+		.and_then(|v| v.to_exif())
+		.and_then(|e| {
+			e.get_field(exif::Tag::Orientation, exif::In::PRIMARY)
+				.cloned()
+		}) {
 		if let Some(v) = orientation.value.get_uint(0) {
 			if [2, 4].contains(&v) {
 				img = img.fliph();
@@ -323,7 +399,21 @@ fn raster_pass(
 			.map_err(|err| (_ref.clone(), err.to_string().into()))?;
 	}
 
-	finish(path_part, path_out, _ref, false)
+	// The pass knows exactly what it just wrote: no re-decode to find out
+	// (the hardening plan's P6). Display-space by construction — the
+	// orientation was baked before the crop and the resize. An artifact's
+	// own phash is nobody's input (the *record*'s is what near-dup reads),
+	// so it is honestly absent rather than paid for.
+	let probe = Probe {
+		width: Some(img.width()),
+		height: Some(img.height()),
+		kind: SourceKind::Raster,
+		date_read: true,
+		tags_read: true,
+		phash_read: true,
+		..Default::default()
+	};
+	finish(path_part, path_out, _ref, false, Some(probe))
 }
 
 /// SIMD downscale via `fast_image_resize`: an order of magnitude faster than
@@ -800,7 +890,7 @@ fn transcode_video(
 		)?;
 	}
 
-	finish(path_part, path_out, _ref, false)
+	finish(path_part, path_out, _ref, false, None)
 }
 
 /// The `-t` value for a trim. Always a duration, never an end timestamp:
@@ -852,7 +942,7 @@ fn transcode_audio(
 		&_ref,
 		tool::transcode(duration(meta)),
 	)?;
-	finish(path_part, path_out, _ref, false)
+	finish(path_part, path_out, _ref, false, None)
 }
 
 /// Fast presets: conversions run in the background, server responsiveness
@@ -905,6 +995,8 @@ fn duration(meta: &FileMeta) -> Option<f32> {
 /// 60000×60000 PNG would otherwise OOM the whole binary (every route in it),
 /// not just this task.
 fn load_limited(path: &Path, format: ImageFormat) -> Result<DynamicImage, String> {
+	#[cfg(test)]
+	probe::count_decode();
 	let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
 	let mut reader = image::ImageReader::with_format(std::io::BufReader::new(file), format);
 	let mut limits = image::Limits::default();
@@ -944,17 +1036,67 @@ fn run_tool(
 	}
 }
 
-/// Renames the `.part` into place and probes the result for the versions map
+/// Fsyncs a directory, so a name created in it survives a power cut.
+///
+/// A rename is atomic against a *crash*, not against losing power: the
+/// directory entry lives in the filesystem's own metadata, and until that
+/// is flushed the new name may simply not be there — or, worse, be there
+/// pointing at a file whose contents never landed (the hardening plan's
+/// R2, and D3 for the blob store's half of the same hazard).
+///
+/// Errors are logged, not raised: the artifact is written and renamed
+/// either way, and a filesystem that won't fsync a directory (some
+/// network mounts) must not turn every conversion into a failure.
+///
+/// **Wave 4a promotes this into `db/blobs.rs`** — the blob store's
+/// renames need the identical helper — and re-points this copy at it.
+fn fsync_dir(dir: &Path) {
+	match std::fs::File::open(dir) {
+		Ok(f) => {
+			if let Err(e) = f.sync_all() {
+				warn!("Couldn't sync '{}': {e}", dir.to_string_lossy());
+			}
+		},
+		Err(e) => warn!("Couldn't open '{}' to sync it: {e}", dir.to_string_lossy()),
+	}
+}
+
+/// Renames the `.part` into place and describes the result for the
+/// versions map.
+///
+/// **The bytes reach the disk before the name does** (the hardening plan's
+/// R2). The artifact's URL is served `immutable, max-age=31536000` and the
+/// version row commits *durably* right after, so a power cut between the
+/// rename and the data hitting the platter used to pin a truncated file
+/// under a URL nothing would ever re-check. `sync_all` on the `.part`,
+/// then the rename, then an fsync of the directory that now carries the
+/// name.
+///
+/// `probe` is what the pass that built the file already knows about it;
+/// `None` falls back to reading the output, which is what a container
+/// remux or a linked artifact still needs (the hardening plan's P6).
 fn finish(
 	path_part: &Path,
 	path_out: &Path,
 	_ref: VersionReference,
 	is_link: bool,
+	probe: Option<Probe>,
 ) -> Converted {
+	match std::fs::File::open(path_part) {
+		Ok(f) => {
+			if let Err(e) = f.sync_all() {
+				warn!("Couldn't sync {_ref}'s output: {e}");
+			}
+		},
+		Err(e) => warn!("Couldn't open {_ref}'s output to sync it: {e}"),
+	}
 	std::fs::rename(path_part, path_out)
 		.map_err(|e| (_ref.clone(), format!("Rename error: {e}").into()))?;
+	if let Some(dir) = path_out.parent() {
+		fsync_dir(dir);
+	}
 	let mut meta_out = FileMeta::from_path(&path_out.to_path_buf());
-	meta_out.probe = probe::probe_path(path_out, &meta_out._type, None);
+	meta_out.probe = probe.or_else(|| probe::probe_path(path_out, &meta_out._type, None));
 	if is_link {
 		// A hard link isn't new bytes: don't double-count the user quota.
 		// A cross-volume *copy* is, and keeps its real size.
@@ -1220,6 +1362,95 @@ mod test {
 	/// the test failed — see [`TmpDir`]. It also covers the early `return`s
 	/// below, which used to leak a folder every time a converter was absent.
 	fn temp_dir(name: &str) -> TmpDir { TmpDir::new("extract_test", name) }
+
+	/// The hardening plan's P6: a build reads its source once and decodes
+	/// it once. The record already carries the bytes' hash, so nothing
+	/// re-blake3s the original; the probe's decode is the raster pass's
+	/// decode; and a record that already has a phash gets no decode at
+	/// all beyond the encode's own.
+	#[test]
+	fn a_conversion_reuses_the_records_hash_and_decodes_once() {
+		use common::utils::LockedAtomic;
+
+		use crate::db::{DB, Media, MediaId, probe::SourceKind};
+		kurji::test_env::init();
+		let dir = temp_dir("decode_once");
+		let id = MediaId::from(7100u64);
+		// Into the blob store, the way an upload lands: the record knows its
+		// bytes' hash, which is the half this test is about
+		let staged = dir.path().join("in.png");
+		image::RgbImage::from_fn(300, 200, |x, y| {
+			image::Rgb([(x % 251) as u8, (y % 241) as u8, ((x ^ y) % 239) as u8])
+		})
+		.save_with_format(&staged, image::ImageFormat::Png)
+		.unwrap();
+		let meta = FileMeta::from_path(&staged);
+		let recorded = meta.b3().expect("an upload knows its bytes");
+		let original = crate::db::blobs::path(&recorded);
+		crate::db::blobs::stage(&staged, &recorded).unwrap();
+
+		let db = LockedAtomic::new(std::sync::RwLock::new(DB::default()));
+		db.wlock().add(
+			Media {
+				id,
+				meta,
+				..Default::default()
+			},
+			"anna".into(),
+		);
+
+		// A cold build: one decode, for the phash it is about to learn —
+		// and the raster pass builds from that same image
+		let _ref = VersionReference::from((id, VersionString::from("max=100_2")));
+		let before = probe::decodes();
+		let (_, meta_out, out) = do_convert(db.clone(), _ref.clone(), 1).expect("built");
+		assert_eq!(
+			probe::decodes() - before,
+			1,
+			"one decode for the whole build"
+		);
+		assert!(
+			meta_out.probe.is_some(),
+			"…and it still describes its output"
+		);
+		let probe = meta_out.probe.unwrap();
+		assert_eq!(probe.kind, SourceKind::Raster);
+		assert_eq!(
+			probe.dims(),
+			Some(dims_of(&out)),
+			"the row describes the file the encoder actually wrote"
+		);
+
+		// The record's own hash is untouched, and it learned its phash
+		{
+			let m = db.rlock().get(id).unwrap();
+			let m = m.rlock();
+			assert_eq!(
+				m.meta.b3(),
+				Some(recorded),
+				"nothing re-hashed the original"
+			);
+			assert!(
+				m.meta.probe.as_ref().and_then(|p| p.phash).is_some(),
+				"the one decode paid for the phash too"
+			);
+		}
+
+		// A second build of the same source: the phash is already known, so
+		// the probe skips its decode and only the raster pass decodes
+		std::fs::remove_file(&out).ok();
+		let _ref2 = VersionReference::from((id, VersionString::from("max=50_2")));
+		let before = probe::decodes();
+		do_convert(db.clone(), _ref2.clone(), 1).expect("built");
+		assert_eq!(
+			probe::decodes() - before,
+			1,
+			"still one decode — the probe's is skipped, the pass's is the build"
+		);
+
+		std::fs::remove_file(_ref2.path_out()).ok();
+		std::fs::remove_file(original).ok();
+	}
 
 	/// Artifacts are named by hash, with no extension, so the format has to be
 	/// sniffed rather than guessed from the path.

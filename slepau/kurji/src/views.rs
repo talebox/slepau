@@ -20,9 +20,9 @@ use crate::db::{
 	DB, MediaId,
 	facts::MAX_PAGE,
 	views::{
-		Buckets, FenceInResult, Filter, IdsFor, Layout, MAX_CANDIDATE_IDS, Membership, Order,
-		Refusal, View, ViewId, answered, auth_cookie, lanli_resolve, lanli_say, meaning_of,
-		meaning_of_edge,
+		Buckets, Edge, FenceInResult, Filter, IdsFor, Layout, MAX_CANDIDATE_IDS, Membership,
+		Order, Refusal, View, ViewId, answered, auth_cookie, lanli_resolve, lanli_say,
+		meaning_of, meaning_of_edge,
 	},
 };
 
@@ -49,6 +49,12 @@ fn not_found(e: String) -> Response { refuse(StatusCode::NOT_FOUND, e) }
 /// the starter set the first time this person touches their views —
 /// `POST /kurji/views` mints them too, so a person who builds their own
 /// view first still meets the worked examples.
+///
+/// **The read comes first.** Listing is a read; only the mint is a write,
+/// and a person mints once. Taking the global write lock per listing —
+/// which is what every chrome render did — was a queued writer in front
+/// of every reader on the box for the sake of a check that almost always
+/// answers "nothing to do" ([`DB::views_of_read`]).
 pub async fn views_list(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user): Extension<UserClaims>,
@@ -56,7 +62,11 @@ pub async fn views_list(
 	if let Some(r) = login_required(&user) {
 		return Err(r);
 	}
-	Ok(Json(db.wlock().views_of(&user.user)))
+	let listed = db.rlock().views_of_read(&user.user);
+	Ok(Json(match listed {
+		Some(views) => views,
+		None => db.wlock().views_of(&user.user),
+	}))
 }
 
 /// A page of a view's own resolved ids is cheap here because the count
@@ -411,6 +421,14 @@ pub async fn views_fence(
 /// carries, never a guessed number (`docs/kurji.md`, "What must not
 /// happen"). See [`DB::view_edge`] for the mechanism and the per-filter
 /// near-miss definitions.
+///
+/// …and a `reason` beside them when they are absent, because this was the
+/// one honest-absent door that said nothing about why: `{in: null,
+/// close: null, near: []}` reads identically whether the librarian
+/// couldn't be reached or the question simply can't be asked here, and an
+/// asker who can't tell those apart can't act on either. The paged door
+/// has answered its own `reason` all along ([`crate::socket`]); this is
+/// the same sentence, from the same failures.
 pub async fn views_edge(
 	Path(id): Path<ViewId>,
 	Extension(db): Extension<LockedAtomic<DB>>,
@@ -428,11 +446,11 @@ pub async fn views_edge(
 	// Same order as `views_get`: the meaning half asked with no lock held,
 	// including the near-miss band's own extra ask (`meaning_of_edge`).
 	let edge = match lanli_resolve(&token, &meaning_of_edge(&view.membership)).await {
-		Err(_) => Default::default(),
+		Err(why) => Edge::unaskable(why),
 		Ok(answers) => db
 			.rlock()
 			.view_edge(&user.user, &view, &answered(&answers))
-			.unwrap_or_default(),
+			.unwrap_or_else(Edge::unaskable),
 	};
 	Ok(Json(edge))
 }
@@ -913,6 +931,70 @@ mod tests {
 		assert_eq!(default["members"], json!([MediaId::from(1u64).to_quint()]));
 		let on = get(Some("1")).await;
 		assert_eq!(on["count"], json!(1), "anything but 0/false still counts");
+	}
+
+	/// **The honesty line finally says why.** `{in: null, close: null,
+	/// near: []}` reads exactly the same whether nothing came close or
+	/// the librarian couldn't be reached, and an asker who can't tell
+	/// those apart can't act on either — this was the one honest-absent
+	/// door with no reason on it. And a door that *can* answer says
+	/// nothing extra: the reason is **absent**, not `null`, which is the
+	/// same "you didn't ask" / "it couldn't be had" line every other
+	/// field here keeps.
+	#[tokio::test]
+	async fn an_edge_that_cant_ask_says_why() {
+		let db = test_db();
+		let unanswerable = db.wlock().create_view(
+			"john".into(),
+			"wedding".into(),
+			Membership {
+				all_of: vec![Filter::Label("wedding".into())],
+				..Default::default()
+			},
+			flat_layout(),
+			Order::default(),
+		);
+		let got = views_edge(
+			Path(unanswerable.id),
+			Extension(db.clone()),
+			Extension(user("john")),
+			HeaderMap::new(),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		let got = body_json(got).await;
+		assert_eq!(got["in"], Value::Null, "no guessed count");
+		assert_eq!(got["close"], Value::Null);
+		assert_eq!(got["near"], json!([]));
+		let why = got["reason"]
+			.as_str()
+			.expect("the edge says why it couldn't answer");
+		assert!(why.contains("lanli"), "{why}");
+
+		// A question this box can answer on its own carries no excuse.
+		let answerable = db.wlock().create_view(
+			"john".into(),
+			"everything".into(),
+			Membership::default(),
+			flat_layout(),
+			Order::default(),
+		);
+		let got = views_edge(
+			Path(answerable.id),
+			Extension(db),
+			Extension(user("john")),
+			HeaderMap::new(),
+		)
+		.await
+		.map(IntoResponse::into_response)
+		.unwrap();
+		let got = body_json(got).await;
+		assert_eq!(got["in"], json!(0));
+		assert!(
+			got.get("reason").is_none(),
+			"an answer needs no excuse for itself"
+		);
 	}
 
 	/// A blank name refuses instead of minting an unnamed view.

@@ -7,32 +7,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{Media, probe::SourceKind};
 
-// #[derive(Serialize, Debug, Default)]
-// pub struct MediaView {
-// 	pub id: MediaId,
-// 	pub cache:
-// 	pub created: Option<u64>,
-// }
-
-// #[derive(PartialEq, Eq, Clone, Copy)]
-// pub enum ViewType {
-// 	Edit,
-// 	Notes,
-// 	Well,
-// 	Graph,
-// }
-// impl From<LockedAtomic<Media>> for MediaView {
-// 	fn from(value: LockedAtomic<Media>) -> Self {
-//       Self::from(&value)
-//   }
-// }
-// impl From<&LockedAtomic<Media>> for MediaView {
-// 	fn from(value: &LockedAtomic<Media>) -> Self {
-//     let mut value = value.wlock();
-
-//   }
-// }
-
 impl From<LockedAtomic<Media>> for Media {
 	fn from(rc: LockedAtomic<Media>) -> Self { rc.rlock().clone() }
 }

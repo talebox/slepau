@@ -35,9 +35,69 @@ pub mod version;
 pub mod view;
 pub mod views;
 
+pub use version::ReadResolved;
+
 /// MediaId uses u64 for a max of 2^64 combinations for less collisions.
 /// As many as the neurons of 200 million humans combined.
 pub type MediaId = Proquint<u64>;
+
+/// Which records have been served since the last flush — the LRU signal's
+/// write-through, moved off the serving path (the hardening plan's P2/R5).
+///
+/// Every cache hit used to clone the whole `Media`, serialize it and open
+/// a redb write transaction, all while the handler held the DB's read
+/// guard: a process-wide single-writer convoy in the middle of the 99%
+/// path. The in-memory `count`/`last_hit` bumps stay exactly where they
+/// were (a per-media lock, nanoseconds); only the disk write moves here.
+///
+/// The mark happens **where the bump happens** — inside the resolve, under
+/// the DB's read guard, into this type's own mutex (`DB::resolve_key`,
+/// [`DB::standin_path`]). That is the point: a row is marked exactly when
+/// its `count`/`last_hit` actually moved, so a GET that served an original
+/// (no version row, nothing changed) dirties nothing for the flusher to
+/// re-write. What must never happen under a DB guard is the **redb
+/// write**, and that is what moved out; a `HashSet::insert` behind a
+/// mutex nobody holds across a DB guard is not a convoy. (The flusher
+/// drains the set *before* it touches the DB, so this mutex is never held
+/// while waiting on one — the one order that could bite.)
+///
+/// The flusher in `crate::serve` drains the set every 5 s or 256 dirty
+/// ids, whichever comes first, and once more at graceful shutdown. So the
+/// durable LRU signal may lag memory by up to five seconds. That is
+/// deliberate and safe: `count`/`last_hit` are hints eviction reads, a
+/// lost one costs at most one artifact evicted a little early, and the
+/// alternative was a write transaction per thumbnail GET.
+///
+/// Handed out of [`DB`] at boot the way `task_wake` is — cloned out from
+/// behind the lock once, then used without ever taking it again.
+#[derive(Clone, Default, Debug)]
+pub struct HitLog(std::sync::Arc<std::sync::Mutex<std::collections::HashSet<MediaId>>>);
+
+impl HitLog {
+	/// This record's hit counters just moved. Costs one `HashSet` insert
+	/// behind this type's own mutex, so the resolve calls it in place,
+	/// beside the bump it belongs to — the DB's read guard is fine to
+	/// hold across it; a redb transaction never was.
+	pub fn mark(&self, id: MediaId) {
+		use common::utils::MutexRecover;
+		self.0.mlock().insert(id);
+	}
+	/// How many records are waiting to be written back — the flusher's
+	/// "256 dirty ids" trigger.
+	pub fn len(&self) -> usize {
+		use common::utils::MutexRecover;
+		self.0.mlock().len()
+	}
+	pub fn is_empty(&self) -> bool { self.len() == 0 }
+	/// Takes the dirty set, leaving an empty one behind. The flusher does
+	/// this *before* it touches the DB, so it never waits on a DB guard
+	/// while holding this mutex — which is what keeps the two orders from
+	/// meeting.
+	pub fn drain(&self) -> std::collections::HashSet<MediaId> {
+		use common::utils::MutexRecover;
+		std::mem::take(&mut *self.0.mlock())
+	}
+}
 
 #[derive(Serialize, Clone, Debug)]
 pub struct Media {
@@ -386,7 +446,31 @@ pub struct VersionInfo {
 	/// possible age, first in line to go.
 	#[serde(default)]
 	pub(crate) last_hit: u64,
+	/// This row is one of its record's *own* policy versions — a default
+	/// or a pre-warm rung ([`DEFAULT_VERSION`], [`INITIAL_VERSIONS`]) —
+	/// and so exempt from eviction: dropping one just means rebuilding it
+	/// on the very next view of that media, forever.
+	///
+	/// **Decided at write time, not at scan time** (the hardening plan's
+	/// P1). Eviction used to re-derive this by running the planner 2–4×
+	/// per record across the whole corpus, per finished conversion; now
+	/// [`DB::record_version`] asks the static tables once, for the one key
+	/// it is inserting, and the answer rides the row. `#[serde(default)]`,
+	/// so rows from before this field load as `false` and the boot pass in
+	/// `impl From<DBData> for DB` stamps them from the same tables.
+	///
+	/// The one behavioural difference: protection is now sticky. A key the
+	/// policy resolved to when it was built keeps its exemption even if a
+	/// later, better artifact takes over as the policy's answer. That is
+	/// conservative in the safe direction — a few more bytes kept, never a
+	/// default evicted — and it costs a re-derivation of the whole corpus
+	/// to avoid.
+	#[serde(default, skip_serializing_if = "is_false")]
+	pub(crate) policy: bool,
 }
+
+/// `#[serde(skip_serializing_if)]`'s predicate for a plain `bool`.
+fn is_false(b: &bool) -> bool { !*b }
 
 impl From<(MediaId, &PathBuf)> for Media {
 	fn from((id, path): (MediaId, &PathBuf)) -> Self {
@@ -530,10 +614,35 @@ pub struct DB {
 	views: HashMap<views::ViewId, views::View>,
 
 	task_queue: VecDeque<task::Task>,
+	/// What `task_queue` holds, by reference — the merge test, in O(1).
+	/// A batch ingest queues thousands of these and every one of them used
+	/// to walk the whole deque looking for its twin (the hardening plan's
+	/// P11). Derived from `task_queue` and kept in step by the three places
+	/// that touch it: [`DB::queue`], [`DB::purge_tasks`], and the
+	/// conversion service's completion drain ([`DB::take_task`]).
+	queued: std::collections::HashSet<version::VersionReference>,
 	/// Rung by [`DB::queue`] whenever new work lands, so the conversion
 	/// service starts it now instead of at its next poll. An `Arc` because
 	/// the service clones it out from behind the DB's lock and sleeps on it.
 	task_wake: std::sync::Arc<tokio::sync::Notify>,
+	/// Records whose in-memory hit counters have moved since the last
+	/// flush ([`HitLog`]) — the write-through the serving path no longer
+	/// does inline. Handed out at boot exactly like `task_wake`.
+	hits: HitLog,
+	/// Every version row's `meta.size`, summed — the cache byte budget's
+	/// running total, so eviction can ask "are we over?" without walking
+	/// the corpus (the hardening plan's P1). Derived: summed at boot from
+	/// the rows (after `def::heal` has dropped what it drops), and
+	/// maintained at every place a version row is inserted or removed —
+	/// [`DB::record_version`], the eviction pass, [`DB::del`]. An atomic
+	/// because `record_version` runs under a *read* guard; the records
+	/// themselves mutate through their own per-media locks. The eviction
+	/// scan re-states it from its own walk, so any drift heals there.
+	conversion_bytes: std::sync::atomic::AtomicU64,
+	/// When the last budget eviction pass ran, in seconds since epoch —
+	/// the debounce ([`DB::evict_cache_to_budget`]). `0` means "never",
+	/// so the first pass after boot runs at once.
+	evict_last: std::sync::atomic::AtomicU64,
 
 	/// The truth on disk (M0b): every mutation writes through, the op-log
 	/// rides each commit. `None` is a DB that lives in memory only — the
@@ -544,6 +653,12 @@ impl DB {
 	pub fn tasks_len(&self) -> usize { self.task_queue.len() }
 	pub fn tree(&self) -> &tree::Tree { &self.tree }
 	pub fn tree_mut(&mut self) -> &mut tree::Tree { &mut self.tree }
+	/// The hit log ([`HitLog`]) — cloned out from behind the lock once, at
+	/// boot, the way the conversion service takes `task_wake`. The resolve
+	/// marks a record here when it bumps its counters; `crate::serve`'s
+	/// flusher writes the rows back. Doors don't mark: they'd mark GETs
+	/// that changed no row.
+	pub fn hits(&self) -> HitLog { self.hits.clone() }
 
 	/// The one predicate every gallery-shaped read now collapses to
 	/// (`docs/kurji.md`, "the tier's two jobs"): a person's own upload

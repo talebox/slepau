@@ -5,7 +5,10 @@ use kurji::CACHE_FOLDER;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{MediaId, meta::hash_stable};
+use super::{
+	MediaId,
+	meta::{FileMeta, hash_stable},
+};
 
 /// Every path into a `Version` is string-valued — query strings and version
 /// keys — so its fields serialize as the strings they arrive as.
@@ -472,6 +475,45 @@ impl VersionReference {
 	pub fn filename_out(&self) -> String {
 		hash_stable(format!("{}:{}", self.id, self.version).as_bytes()).to_quint()
 	}
+}
+
+/// What a **read-only** resolve answers ([`super::DB::resolve_version_read`],
+/// [`super::DB::resolve_default_read`]) — the 99% serving path, decided
+/// entirely under the DB's read guard with no redb transaction anywhere in
+/// it (the hardening plan's P2/P3/R5).
+///
+/// The old shape ([`VersionPath`], plus `default_version_path`'s
+/// `(path, is_final, eta)` triple) folded three different answers into a
+/// path and a flag, and needed `&mut self` to say "not built" because
+/// saying it also queued the build. Here the four answers are four
+/// variants, none of them writes, and the caller decides — in its own
+/// `wlock()`, once — whether to escalate to [`super::DB::queue_build`].
+#[derive(Debug)]
+pub enum ReadResolved {
+	/// Serve this file now; the [`FileMeta`] is the version row's own.
+	Serve(PathBuf, FileMeta),
+	/// Nothing built yet, but a rung of the same family is on disk: serve
+	/// that as a stand-in, and tell the asker roughly how many seconds
+	/// until the real thing. Never a final answer — no cache pins it.
+	///
+	/// The reference is the **planner's own normalized one** — the key the
+	/// real artifact will live under, which a caller cannot reconstruct
+	/// from the request it made. Serving the rung is only half the answer:
+	/// the caller must also `queue_build` this, or the stand-in becomes
+	/// permanent (contract amendment 1).
+	StandIn(PathBuf, u64, VersionReference),
+	/// Not built and nothing to stand in for it. The caller escalates to
+	/// [`super::DB::queue_build`] and waits as it always did.
+	NeedsBuild(VersionReference),
+	/// Unknown media, an impossible version, or a recorded failure — a
+	/// deterministic answer about the URL, not "come back later".
+	///
+	/// The error is carried, not flattened into a bare "no": the sentence
+	/// *is* the answer here ("No converter for 'application/pdf' on this
+	/// server.", "Can't turn 'image/png' into 'video/mp4'.") and the door
+	/// hands it straight to the person as a 400 (`ends::version_error`).
+	/// `DbError::NotFound` is the genuinely-absent case.
+	Failed(DbError),
 }
 
 /// The result of resolving a version to a servable path.

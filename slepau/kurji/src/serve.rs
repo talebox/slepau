@@ -63,7 +63,13 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// burst (a browsed dir's thumbs all ask at once); the service drains
 	// it greedily, so senders shouldn't stall on capacity.
 	let (task_tx, task_rx) = mpsc::channel(64);
-	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(16);
+	// 256 and not 16 (the hardening plan's P13): a wave of finished
+	// conversions — a page of thumbs, an import's backlog draining — used
+	// to overrun a 16-slot ring, and a lagged socket *skips* the pings it
+	// missed (`common::socket`), so a viewer sat on stand-ins until they
+	// asked for something again. The ring is pointers; the insurance is
+	// cheap. Lagged-skip stays the backstop.
+	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(256);
 
 	// The pusher rides the same fanout the sockets do — one subscriber per
 	// service process, beside the socket loop rather than in
@@ -75,6 +81,10 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// savefile (or pool head, or legacy backup) imports into it exactly once
 	let db = db::spine::boot(conf);
 	let db = Arc::new(RwLock::new(db));
+	// Handed out once, the way the conversion service takes `task_wake`:
+	// the serving doors mark a record here after their guards drop, and
+	// nothing on that path opens a transaction (the hardening plan's P2).
+	let hits = db.rlock().hits();
 	// The sweeps' all-clear: the conversion service queues but starts
 	// nothing until this fires (MEDIA-2). The load fills the queue before
 	// the folders have been looked at, and a conversion racing the sweeps
@@ -114,6 +124,15 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				// the day it was minted starts rolling. Starters only — a
 				// person's own absolute range is their question
 				scan_db.wlock().migrate_rolling_starters();
+				// D8's reconcile: names under `tree/` for bytes no record
+				// holds and the store doesn't have — what a delete that
+				// crashed between its commit and the door's unfiling left
+				// behind, before `DB::del` absorbed that step. One pass,
+				// journaled like any other unfiling.
+				let unfiled = scan_db.wlock().reconcile_tree();
+				if unfiled > 0 {
+					scan_db.wlock().flush_tree("");
+				}
 				db::def::cache_sweep(&scan_db.rlock(), since);
 				// The blob store's half (MEDIA-4): blobs no record holds are
 				// counted, and collected past the history window
@@ -187,6 +206,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				.layer(Extension(shutdown_rx.clone()))
 				.layer(Extension(resource_tx.clone()))
 				.layer(Extension(task_tx.clone()))
+				.layer(Extension(hits.clone()))
 				.layer(Extension(db.clone()))
 				.layer(Extension(common::node::fence(conf))),
 		);
@@ -198,6 +218,13 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		task_rx,
 		swept_rx,
 	));
+
+	// The serving path's write-through, batched (the hardening plan's
+	// P2/R5): every cache hit marks its record here, and this writes the
+	// dirty rows back in one transaction — instead of a redb write per
+	// thumbnail GET, under the DB's read guard.
+	let hit_flusher =
+		tokio::spawn(hit_flusher(db.clone(), hits.clone(), shutdown_rx.clone()));
 
 	// The seal lane: checkpoint + ops-since into the pool, debounced on
 	// `notify_saved` — the doors notify at their barriers, so the household
@@ -215,12 +242,15 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	Slepau::bind(
 		conf,
 		app,
-		vec![conversion_service, maintenance_handle, backup],
+		vec![conversion_service, maintenance_handle, backup, hit_flusher],
 		Box::new(move || {
 			// No savefile on the way out (M0b): every accepted write is
 			// already committed to the spine — one durable barrier makes
 			// the batch lane's tail crash-proof too. The seal loop cuts
-			// its free checkpoint and seals last.
+			// its free checkpoint and seals last. The hit log drains first,
+			// so the LRU signal the flusher was holding rides that barrier
+			// instead of being lost.
+			db.rlock().flush_hits();
 			db.rlock().persist_barrier();
 			cache.rlock().save(conf);
 		}),
@@ -230,6 +260,58 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// view here. Inert without a `common::node::Plane`, which is every dev
 	// binary.
 	.with_resource(resource_tx, shutdown_rx)
+}
+
+/// Writes the serving path's hit counters back, in batches.
+///
+/// Every cache hit used to be a redb write transaction — a full record
+/// clone, a JSON serialize and a process-wide single-writer commit —
+/// taken while the handler held the DB's read guard, on the busiest URL
+/// kurji has (the hardening plan's P2/R5). The bump stayed in memory; the
+/// write moved here.
+///
+/// It drains every [`FLUSH_EVERY`] **or** as soon as
+/// [`FLUSH_DIRTY`] records are waiting, whichever comes first, and once
+/// more on the way out (`Slepau::bind`'s exit hook, which also barriers).
+/// So the LRU signal on disk may lag memory by up to five seconds. That
+/// is the trade this exists to make: `count`/`last_hit` are hints the
+/// eviction reads, losing a few costs at most one artifact evicted a
+/// little early, and the alternative was an fsync-lane convoy per
+/// thumbnail.
+async fn hit_flusher(
+	db: Arc<RwLock<db::DB>>,
+	hits: db::HitLog,
+	mut shutdown_rx: watch::Receiver<()>,
+) {
+	/// How long a hit may sit in memory before its row is written.
+	const FLUSH_EVERY: Duration = Duration::from_secs(5);
+	/// …or how many records may pile up first, whichever comes first.
+	const FLUSH_DIRTY: usize = 256;
+	/// How often the pile is looked at, when it isn't full yet.
+	const POLL: Duration = Duration::from_millis(200);
+
+	let mut last = std::time::Instant::now();
+	loop {
+		tokio::select! {
+			_ = shutdown_rx.changed() => break,
+			_ = tokio::time::sleep(POLL) => {},
+		}
+		let due = last.elapsed() >= FLUSH_EVERY || hits.len() >= FLUSH_DIRTY;
+		if !due {
+			continue;
+		}
+		last = std::time::Instant::now();
+		let db = db.clone();
+		// The drain and the commit are blocking work (a redb transaction);
+		// off the async loop, like every other write kurji makes
+		tokio::task::spawn_blocking(move || db.rlock().flush_hits())
+			.await
+			.ok();
+	}
+	// Whatever is left goes now, so a graceful stop doesn't drop it
+	tokio::task::spawn_blocking(move || db.rlock().flush_hits())
+		.await
+		.ok();
 }
 
 /// Every door but `/stream`, `/stats` and `/claims/{service}`, once per

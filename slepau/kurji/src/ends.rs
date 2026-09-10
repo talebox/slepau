@@ -15,7 +15,7 @@ use common::{
 	utils::{DbError, LockRecover, LockedAtomic},
 	vreji::{log_actor, log_actor_id, log_actor_id_bytes},
 };
-use futures::{future::join_all, join};
+use futures::future::join_all;
 use hyper::StatusCode;
 use kurji::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_XACCEL};
 use log::info;
@@ -28,7 +28,7 @@ use crate::db::{
 	meta::{BlobHash, Exif, FileMeta},
 	plan, probe, taken,
 	task::Task,
-	version::{Version, VersionPath, VersionReference},
+	version::{ReadResolved, Version, VersionReference},
 };
 
 /// The header that hands a resolved file to nginx's `sendfile()`.
@@ -94,6 +94,12 @@ pub async fn media_get(
 	// Set when the stand-in came off the ladder with a build queued behind
 	// it — becomes the `x-upgrade-eta` header.
 	let mut upgrade_eta: Option<f32> = None;
+	// What the row says this file is. Better than a sniff of its first 64
+	// bytes and free — the resolve just read the row — and it is what lets
+	// the X-Accel offload below answer without opening anything (P15).
+	// `None` for a path no row answered for: a `raw` original, or an
+	// artifact off the ladder standing in for another key.
+	let mut row_meta: Option<FileMeta> = None;
 
 	if wants_raw {
 		// Return original path
@@ -110,95 +116,227 @@ pub async fn media_get(
 			.map_err(version_error)?;
 		path = resolved.0;
 		is_final = resolved.1;
+		// The share-link tier is exactly the traffic the X-Accel offload
+		// exists for, so it gets the row's own type too — no open, no
+		// fstat, no 64-byte sniff (the plan's P15)
+		row_meta = resolved.2;
 	} else if version_empty {
-		// If default_version path exists, return that path,
-		// or schedule a default_version task and return a stand-in rung
-		// (falling back to the original) while it builds
-		let resolved = db.wlock().default_version_path(id);
-		path = resolved.0;
-		is_final = resolved.1;
-		upgrade_eta = resolved.2;
+		// The bare URL is the stage's default and the busiest thing kurji
+		// serves: resolved under the *read* guard — planner, stat and the
+		// row's own count bump included. The write guard is taken only when
+		// nobody has built this yet, and only to queue it (the hardening
+		// plan's P3). Note: bound first, so no guard is held across the
+		// escalation.
+		let resolved = db.rlock().resolve_default_read(id);
+		match resolved {
+			ReadResolved::Serve(_path, meta) => {
+				path = _path;
+				row_meta = Some(meta);
+			},
+			// The ladder's promise holds for the default too: for a source
+			// whose original no element can render (an svg or a camera raw —
+			// the kinds whose default *is* a render), an already-built rung is
+			// an answer and the original is not. Serve it, and put the real
+			// build behind it — a stand-in is often a finished version of the
+			// same family (the 1000 rung standing in for the 2000), so a door
+			// that queued nothing here would serve the small one for ever.
+			// `queue_build` merges by reference: asking twice costs nothing.
+			// Priority `0`, the background lane this URL has always used:
+			// nobody is held on this connection — it answers now, with the
+			// stand-in, and the real rung lands for the next look.
+			ReadResolved::StandIn(_path, eta, _ref) => {
+				db.wlock().queue_build(0, _ref);
+				path = _path;
+				is_final = false;
+				upgrade_eta = Some(eta as f32);
+			},
+			// Genuinely cold: queue the build and fall back to the original
+			// meanwhile — this URL never holds the connection open, and a
+			// fallback must not be cached for a year.
+			ReadResolved::NeedsBuild(_ref) => {
+				db.wlock().queue_build(0, _ref);
+				path = db.rlock().original_path(id);
+				is_final = false;
+			},
+			// Media we don't have — the open below is the 404 it always was —
+			// or a default whose plan is broken, which the next boot retries;
+			// either way the original standing in for it isn't the last word.
+			// The bare display URL doesn't refuse: it shows what it has.
+			ReadResolved::Failed(_) => {
+				path = db.rlock().original_path(id);
+				is_final = false;
+			},
+		}
 	} else {
 		// Wait for task, someone wants something specific
 		let _ref: VersionReference = (id, (&version).into()).into();
 		// Note: bound first so the read guard drops before any await
-		let resolved = db.rlock().version_path(_ref);
+		let resolved = db.rlock().resolve_version_read(&_ref);
+		// Quality constraints are quantized, so the reachable artifact space
+		// per media is finite and the public may trigger those builds.
+		// Transforms can't be quantized (`crop=…+10+20` and `+11+20` are
+		// legitimately different content), so *creating* one needs an account.
+		// Serving an already-built one stays public — share links keep working,
+		// because the owner built the artifact by previewing it. Versions our
+		// own policy pre-warms (the `ss=1` poster) are exempt: that's our
+		// request, not the caller's.
+		if matches!(
+			resolved,
+			ReadResolved::StandIn(..) | ReadResolved::NeedsBuild(..)
+		) {
+			let ours = db.rlock().wants(id, &_ref.version);
+			if user_claims.user == "public" && version.has_transform() && !ours {
+				return Err(
+					(
+						StatusCode::FORBIDDEN,
+						"Building a cropped/trimmed version requires an account.",
+					)
+						.into_response(),
+				);
+			}
+		}
 		match resolved {
-			VersionPath::Ready(_path) => path = _path,
-			VersionPath::Failed(e) => return Err(version_error(e)),
-			VersionPath::Queue(_ref) => {
-				// Quality constraints are quantized, so the reachable artifact space
-				// per media is finite and the public may trigger those builds.
-				// Transforms can't be quantized (`crop=…+10+20` and `+11+20` are
-				// legitimately different content), so *creating* one needs an account.
-				// Serving an already-built one stays public — share links keep working,
-				// because the owner built the artifact by previewing it. Versions our
-				// own policy pre-warms (the `ss=1` poster) are exempt: that's our
-				// request, not the caller's.
-				let ours = db.rlock().wants(id, &_ref.version);
-				if user_claims.user == "public" && version.has_transform() && !ours {
-					return Err(
-						(
-							StatusCode::FORBIDDEN,
-							"Building a cropped/trimmed version requires an account.",
-						)
-							.into_response(),
-					);
-				}
-				// The ladder's promise: a display URL never answers with nothing.
-				// If any rung of the same family already exists — a smaller build,
-				// or a web-safe original — serve it *now* as a stand-in and queue
-				// the real build behind it. Only a genuinely cold item still gets
-				// the 202-or-wait dance below.
-				let standin = db.rlock().standin_path(&_ref);
+			ReadResolved::Serve(_path, meta) => {
+				path = _path;
+				row_meta = Some(meta);
+			},
+			// The ladder's promise: a display URL never answers with nothing.
+			// A rung of the same family already exists — serve it *now*, and
+			// queue the asked-for build behind it (see the bare URL above for
+			// why the queueing isn't optional).
+			ReadResolved::StandIn(_path, eta, _ref) => {
+				db.wlock().queue_build(10, _ref);
+				path = _path;
+				is_final = false;
+				upgrade_eta = Some(eta as f32);
+			},
+			// The why *is* the answer here: "No converter for
+			// 'application/pdf' on this server." and "page 9 of a 1-page
+			// document" are deterministic 400s about the URL, and a bare 404
+			// would lose the only half a person can act on. The read-only
+			// resolve carries the sentence out, so nothing re-resolves for it.
+			ReadResolved::Failed(e) => return Err(version_error(e)),
+			ReadResolved::NeedsBuild(_ref) => {
 				let eta = db.rlock().build_eta(id, &_ref.version);
-				if let Some(standin) = standin {
-					db.wlock().queue((10, _ref).into());
-					path = standin;
-					is_final = false;
-					upgrade_eta = Some(eta);
-				} else if eta > plan::LONG_BUILD_SECS {
+				if eta > plan::LONG_BUILD_SECS {
 					// A cold build of a long video takes minutes. Holding the connection
 					// toward the route's 600s timeout risks spending all of it and *still*
 					// answering an error; queue the work and say when to come back instead.
-					db.wlock().queue((10, _ref).into());
+					db.wlock().queue_build(10, _ref);
 					return Err(building_response(eta));
-				} else {
-					let (sender, receiver) = tokio::sync::oneshot::channel();
-					let task = Task::from((10, _ref.clone(), sender));
-					db.wlock().queue(task);
-					// Answered one way or another: the build's result, the
-					// sentence a delete mid-build leaves (`DB::purge_tasks`,
-					// MEDIA-5), or a loop that went away
-					receiver
-						.await
-						.map_err(|_| {
-							(
-								StatusCode::SERVICE_UNAVAILABLE,
-								"The conversion went away before it answered — try again.",
-							)
-								.into_response()
-						})?
-						.map_err(|e| match e {
-							DbError::NotFound => (
-								StatusCode::GONE,
-								"That file was deleted while I was converting it.",
-							)
-								.into_response(),
-							e => e.into_response(),
-						})?;
-					path = match db.rlock().version_path(_ref) {
-						VersionPath::Ready(_path) => _path,
-						_ => {
-							return Err(
-								(StatusCode::NOT_FOUND, "Version missing after conversion")
-									.into_response(),
-							);
-						},
-					};
+				}
+				let (sender, receiver) = tokio::sync::oneshot::channel();
+				// Not `queue_build`: this task carries the caller's channel, so
+				// the build answers the person waiting on it
+				let task = Task::from((10, _ref.clone(), sender));
+				db.wlock().queue(task);
+				// Answered one way or another: the build's result, the
+				// sentence a delete mid-build leaves (`DB::purge_tasks`,
+				// MEDIA-5), or a loop that went away
+				receiver
+					.await
+					.map_err(|_| {
+						(
+							StatusCode::SERVICE_UNAVAILABLE,
+							"The conversion went away before it answered — try again.",
+						)
+							.into_response()
+					})?
+					.map_err(|e| match e {
+						DbError::NotFound => (
+							StatusCode::GONE,
+							"That file was deleted while I was converting it.",
+						)
+							.into_response(),
+						e => e.into_response(),
+					})?;
+				let built = db.rlock().resolve_version_read(&_ref);
+				match built {
+					ReadResolved::Serve(_path, meta) => {
+						path = _path;
+						row_meta = Some(meta);
+					},
+					_ => {
+						return Err(
+							(StatusCode::NOT_FOUND, "Version missing after conversion").into_response(),
+						);
+					},
 				}
 			},
 		}
+	}
+
+	let log_get = |bytes: u64| {
+		log_actor_id_bytes("media_get", ip.0, &user_claims.user, id.inner(), bytes)
+	};
+
+	let mut headers = HeaderMap::new();
+	// Version URLs are content-hashed, so a resolved artifact can be pinned
+	// forever (`immutable` also skips revalidation on back/forward). A
+	// fallback-while-building must not be cached at all — `no-store`,
+	// since these bytes never mean this URL for long. Note the browser
+	// *still* reuses a same-document image by URL regardless of any
+	// cache header; the viewer works around that pin with its own
+	// upgrade list (Media.svelte).
+	headers.insert(
+		header::CACHE_CONTROL,
+		HeaderValue::from_static(if is_final {
+			"public, max-age=31536000, immutable"
+		} else {
+			"no-store"
+		}),
+	);
+	// A stand-in says when to look again, so a viewer can upgrade in place
+	// instead of keeping the small rung until the next visit
+	if let Some(eta) = upgrade_eta {
+		let secs = (eta.ceil().max(1.) as u64).min(300);
+		headers.insert(X_UPGRADE_ETA, HeaderValue::from(secs));
+	}
+	// `type=auto` is the one query whose *answer* depends on a request header,
+	// so it's the one URL that isn't content-addressed by itself. Without this,
+	// a shared cache would hand a webp to a client that can't read one.
+	if negotiated {
+		headers.insert(header::VARY, HeaderValue::from_static("accept"));
+	}
+
+	// Hand the bytes to nginx when it's configured to take them: native
+	// `sendfile()` + range handling, and no Rust task babysitting a slow
+	// download.
+	//
+	// Not for a negotiated response: nginx keeps `Content-Type` and
+	// `Cache-Control` across an internal redirect but *drops* `Vary` (verified
+	// against nginx 1.30), and a `Vary`-less negotiated response is a cache
+	// poisoning waiting to happen. `auto` is thumbnails; sendfile buys nothing
+	// there anyway. Nor for a ladder stand-in: the redirect would drop
+	// `x-upgrade-eta` too, and a stand-in is transient by definition.
+	let accel = accel_uri(&path)
+		.filter(|_| !negotiated && upgrade_eta.is_none())
+		// A URI we can't put in a header means we stream it, not that we fail
+		.and_then(|uri| HeaderValue::from_str(&uri).ok());
+
+	// An offload the row can type needs nothing from the file at all — not
+	// the open, not the fstat, not the 64 bytes this used to read back just
+	// to sniff (the plan's P15). Cache filenames are bare hashes, so nginx
+	// can't type them itself and the header has to be ours; the row already
+	// knows, because the encoder that wrote the artifact said so. Rows from
+	// before types were kept fall through to the sniff below.
+	if let Some(uri) = accel.as_ref()
+		&& let Some(meta) = row_meta.as_ref().filter(|m| !m._type.is_empty())
+	{
+		headers.insert(
+			header::CONTENT_TYPE,
+			HeaderValue::from_str(&meta._type)
+				.unwrap_or_else(|_| HeaderValue::from_static("text/plain")),
+		);
+		headers.insert(X_ACCEL_REDIRECT, uri.clone());
+		// The whole file, as far as this process can know — the row's own
+		// count, since nobody here opened it. nginx takes the range from
+		// here, and a byte count nobody can see is worse than the
+		// artifact's own size.
+		log_get(meta.size);
+		// Accept-Ranges/Content-Range are nginx's to set now; ours would
+		// describe a body we aren't sending
+		return Ok((StatusCode::OK, headers, Body::empty()).into_response());
 	}
 
 	let mut file = match tokio::fs::File::open(&path).await {
@@ -227,9 +365,6 @@ pub async fn media_get(
 			);
 		},
 	};
-	let log_get = |bytes: u64| {
-		log_actor_id_bytes("media_get", ip.0, &user_claims.user, id.inner(), bytes)
-	};
 
 	let mut buf = [0u8; 64];
 	if let Ok(_buf_size) = file.read(&mut buf).await {
@@ -244,60 +379,23 @@ pub async fn media_get(
 					.into_response(),
 			);
 		}
-		let _type = infer::get(&buf);
-
-		let mut headers = HeaderMap::new();
+		// The row's word first, the sniff behind it: 64 bytes of guessing
+		// can only lose to what the encoder (or the upload's probe) already
+		// wrote down, and the two lanes of this door must not disagree
+		// about what a file is depending on whether nginx serves it.
+		let sniffed = infer::get(&buf).map(|_type| _type.mime_type());
+		let _type = row_meta
+			.as_ref()
+			.map(|meta| meta._type.as_str())
+			.filter(|_type| !_type.is_empty())
+			.or(sniffed)
+			.unwrap_or("text/plain");
 		headers.insert(
 			header::CONTENT_TYPE,
-			HeaderValue::from_str(match _type {
-				Some(_type) => _type.mime_type(),
-				None => "text/plain",
-			})
-			.unwrap_or_else(|_| HeaderValue::from_static("text/plain")),
+			HeaderValue::from_str(_type)
+				.unwrap_or_else(|_| HeaderValue::from_static("text/plain")),
 		);
-		// Version URLs are content-hashed, so a resolved artifact can be pinned
-		// forever (`immutable` also skips revalidation on back/forward). A
-		// fallback-while-building must not be cached at all — `no-store`,
-		// since these bytes never mean this URL for long. Note the browser
-		// *still* reuses a same-document image by URL regardless of any
-		// cache header; the viewer works around that pin with its own
-		// upgrade list (Media.svelte).
-		headers.insert(
-			header::CACHE_CONTROL,
-			HeaderValue::from_static(if is_final {
-				"public, max-age=31536000, immutable"
-			} else {
-				"no-store"
-			}),
-		);
-		// A stand-in says when to look again, so a viewer can upgrade in place
-		// instead of keeping the small rung until the next visit
-		if let Some(eta) = upgrade_eta {
-			let secs = (eta.ceil().max(1.) as u64).min(300);
-			headers.insert(X_UPGRADE_ETA, HeaderValue::from(secs));
-		}
-		// `type=auto` is the one query whose *answer* depends on a request header,
-		// so it's the one URL that isn't content-addressed by itself. Without this,
-		// a shared cache would hand a webp to a client that can't read one.
-		if negotiated {
-			headers.insert(header::VARY, HeaderValue::from_static("accept"));
-		}
 
-		// Hand the bytes to nginx when it's configured to take them: native
-		// `sendfile()` + range handling, and no Rust task babysitting a slow
-		// download. Deliberately after the sniff — cache filenames are bare
-		// hashes, so nginx would type every artifact `application/octet-stream`.
-		//
-		// Not for a negotiated response: nginx keeps `Content-Type` and
-		// `Cache-Control` across an internal redirect but *drops* `Vary` (verified
-		// against nginx 1.30), and a `Vary`-less negotiated response is a cache
-		// poisoning waiting to happen. `auto` is thumbnails; sendfile buys nothing
-		// there anyway. Nor for a ladder stand-in: the redirect would drop
-		// `x-upgrade-eta` too, and a stand-in is transient by definition.
-		let accel = accel_uri(&path)
-			.filter(|_| !negotiated && upgrade_eta.is_none())
-			// A URI we can't put in a header means we stream it, not that we fail
-			.and_then(|uri| HeaderValue::from_str(&uri).ok());
 		if let Some(uri) = accel {
 			headers.insert(X_ACCEL_REDIRECT, uri);
 			// The whole file, as far as this process can know: nginx takes the
@@ -508,7 +606,7 @@ pub struct MediaDeleted {
 	#[serde(skip_serializing_if = "Vec::is_empty")]
 	pub referenced_by: Vec<ClaimSource>,
 	/// The names under `tree/` that came off with the bytes
-	/// (`DB::unfile`) — `tree/videos/2026/06/clip.mp4`, and any folder
+	/// ([`DB::del_named`]) — `tree/videos/2026/06/clip.mp4`, and any folder
 	/// that left empty, `tree/videos/2026/06/` — so the asker can say
 	/// where it was filed. `hosts/` names stay as provenance.
 	#[serde(skip_serializing_if = "Vec::is_empty")]
@@ -556,7 +654,12 @@ pub async fn media_delete(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(tx_resource): Extension<ResourceSender>,
 ) -> Result<impl IntoResponse, DbError> {
-	let deleted = db.wlock().del(id, &user_claims.user)?;
+	// `del_named`, not `del`: the names under `tree/` come off inside the
+	// same guarded mutation now, on the same commit as the record (the
+	// plan's D8 — the door used to unfile *after* the durable commit, so a
+	// crash in between stranded them). It hands back the ones it took, so
+	// the answer can still say where the file was filed.
+	let (deleted, unfiled) = db.wlock().del_named(id, &user_claims.user)?;
 	// The row is durable already; this wakes the debounced seal
 	crate::serve::conf().notify_saved();
 
@@ -566,6 +669,11 @@ pub async fn media_delete(
 	tx_resource
 		.send(("media", [user_claims.user.to_owned()].into()).into())
 		.ok();
+	// A name pointing at nothing is the worse answer, so the names went
+	// with the bytes — the tree's listeners re-ask
+	if !unfiled.is_empty() {
+		tx_resource.send("tree".into()).ok();
+	}
 
 	match deleted {
 		// Others still want this media — owners, or referrers (a note, an
@@ -583,27 +691,11 @@ pub async fn media_delete(
 				unfiled: vec![],
 			}))
 		},
-		// No owners left: remove all files, and the names the tree gave
-		// them — a name pointing at nothing is the worse answer
+		// No owners left: the files go, and the names came off with the
+		// record's own commit above
 		Some(media) => {
 			let media = Media::from(media);
-			let bytes_gone = remove_media_files(&db, &media).await?;
-			// Names point at bytes, not records: they come off only when
-			// the bytes did
-			let unfiled = match media.meta.b3() {
-				Some(b3) if bytes_gone => {
-					let mut db = db.wlock();
-					let paths = db.unfile(&b3);
-					if !paths.is_empty() {
-						db.flush_tree(&user_claims.user);
-					}
-					paths
-				},
-				_ => vec![],
-			};
-			if !unfiled.is_empty() {
-				tx_resource.send("tree".into()).ok();
-			}
+			remove_media_files(&db, &media).await?;
 			Ok(Json(MediaDeleted {
 				media,
 				removed: true,
@@ -953,6 +1045,30 @@ pub(crate) fn sanitize_filename(name: &str) -> String {
 	cleaned.trim().to_string()
 }
 
+/// Takes a spooled `.part` with it on drop — including the drop nobody
+/// writes code after: this handler's future dying with its client
+/// mid-stream. Every exit that isn't the happy one is a crash this cleans
+/// up at once instead of leaving up to a whole body in `MEDIA_FOLDER`
+/// until the next boot's [`crate::db::def::clean_parts`] (the hardening
+/// plan's R3).
+///
+/// A mirror of the batch doors' guard (`crate::ingest`'s `TempGuard`),
+/// which is private to that module and holds its spools exactly this way.
+/// Keep the two in step.
+struct TempGuard(Option<std::path::PathBuf>);
+impl TempGuard {
+	fn over(temp: &std::path::Path) -> Self { Self(Some(temp.to_path_buf())) }
+	/// The temp is landed, settled or refused away — stop owning it.
+	fn disarm(&mut self) { self.0 = None; }
+}
+impl Drop for TempGuard {
+	fn drop(&mut self) {
+		if let Some(temp) = &self.0 {
+			std::fs::remove_file(temp).ok();
+		}
+	}
+}
+
 /// Body arrives, we write to disk and return id
 ///
 /// Conversion happens after.
@@ -1031,8 +1147,12 @@ pub async fn media_post(
 	// Written with a `.part` suffix first so a crash never leaves a file that looks complete,
 	// and so the final rename is atomic
 	let temp_path = path.join(format!("{}.part", id.to_quint()));
+	// …and owned from here on, so no exit can leave it behind — least of
+	// all the exit nobody writes code after: a client that hangs up
+	// mid-body drops this future where it stands.
+	let mut temp_guard = TempGuard::over(&temp_path);
 
-	// Streams the body to disk while hashing it, the partial file is removed on any failure
+	// Streams the body to disk while hashing it; the guard takes the spool on any failure
 	let write_result = async {
 		let mut file = tokio::fs::File::create(&temp_path).await.map_err(|e| {
 			(
@@ -1077,7 +1197,7 @@ pub async fn media_post(
 	let (size, hash) = match write_result {
 		Ok(v) => v,
 		Err(err) => {
-			tokio::fs::remove_file(&temp_path).await.ok();
+			// The spool goes with the guard, on this return like on any other
 			log_actor("media_post_error", ip.0, &user_claims.user);
 			return Err(err);
 		},
@@ -1111,8 +1231,33 @@ pub async fn media_post(
 	};
 	if let Some((existing_id, media, filled_name)) = joined {
 		// The blob is that record's, and this upload co-owns it now: no
-		// last-owner delete can reach it, and the temp has nothing to add
-		tokio::fs::remove_file(&temp_path).await.ok();
+		// last-owner delete can reach it, and the temp has nothing to add —
+		// the guard takes it on the way out.
+		//
+		// Unless the store hasn't got the bytes. A record whose blob went
+		// missing (a wiped folder, a half-run restore) is exactly what
+		// these bytes heal, and dropping the temp here destroyed the only
+		// copy in the building (the plan's D2). We hashed every byte on
+		// the way in, so `land_hashed` is the honest door: it re-checks
+		// under itself and keeps the temp if the blob turned up meanwhile.
+		if !blobs::path(&b3).exists() {
+			let temp = temp_path.clone();
+			let landed =
+				tokio::task::spawn_blocking(move || blobs::land_hashed(&temp, &b3, &b3)).await;
+			match landed {
+				Ok(Ok(landed)) if landed.temp.is_none() => {
+					temp_guard.disarm();
+					log::warn!(
+						"Blob {} was missing under record {existing_id}; this upload put it back.",
+						b3.hex()
+					);
+				},
+				// The blob turned up between the stat and the land: nothing to heal
+				Ok(Ok(_)) => {},
+				Ok(Err(e)) => log::error!("Couldn't heal blob {}: {e}", b3.hex()),
+				Err(e) => log::error!("Couldn't heal blob {}: {e}", b3.hex()),
+			}
+		}
 		let media = media.rlock().clone();
 		db.rlock().persist_barrier();
 		crate::serve::conf().notify_saved();
@@ -1210,6 +1355,10 @@ pub async fn media_post(
 		}
 		media
 	};
+	// Landed and settled: the spool is the store's business now, not ours.
+	// A settle that failed leaves it where it is — the record claims those
+	// bytes, and the next boot's sweep is a better judge than this handler.
+	temp_guard.disarm();
 	let media = media.rlock().clone();
 	// The add rode the batch lane — durable before the 200 says so
 	db.rlock().persist_barrier();
@@ -1589,6 +1738,182 @@ mod tests {
 		assert!(
 			!blobs::legacy_path(media.id).exists(),
 			"nothing lands flat anymore"
+		);
+	}
+
+	/// Every `.part` in `MEDIA_FOLDER` whose bytes start with `mark` —
+	/// the only way to tell this test's spool from a parallel test's, since
+	/// the folder is one for the whole binary and the name is a minted id.
+	fn spools_of(mark: &[u8]) -> Vec<std::path::PathBuf> {
+		fs::read_dir(MEDIA_FOLDER.as_str())
+			.expect("the media folder is there")
+			.filter_map(|e| e.ok())
+			.map(|e| e.path())
+			.filter(|p| p.extension().and_then(|x| x.to_str()) == Some("part"))
+			.filter(|p| fs::read(p).is_ok_and(|b| b.starts_with(mark)))
+			.collect()
+	}
+
+	/// R3: a client that goes away mid-upload leaves nothing behind. Its
+	/// future is dropped where it stands — no error path runs, no line
+	/// after the `await` executes — so only a drop-guard can take the
+	/// spool with it. Up to a whole 200 MB body used to sit in
+	/// `MEDIA_FOLDER` until the next boot's `clean_parts`.
+	#[tokio::test]
+	async fn an_aborted_upload_leaves_no_part_behind() {
+		crate::test_env::init();
+		crate::test_env::log_db();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let (tx_resource, _rx) =
+			tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
+		// One chunk, then a body that never says another word: a connection
+		// nobody is on the other end of anymore
+		const MARK: &[u8] = b"half an upload, then silence";
+		let body = Body::from_stream(
+			futures::stream::once(async { Ok::<_, std::io::Error>(MARK.to_vec()) })
+				.chain(futures::stream::pending::<Result<Vec<u8>, std::io::Error>>()),
+		);
+		let uploading = tokio::spawn(media_post(
+			Extension(db.clone()),
+			Extension(tx_resource),
+			Extension(user("aborter")),
+			test_ip(),
+			HeaderMap::new(),
+			body,
+		));
+
+		// The spool is really on disk first — otherwise this would pass on a
+		// handler that never wrote a byte
+		let mut spooled = spools_of(MARK);
+		for _ in 0..200 {
+			if !spooled.is_empty() {
+				break;
+			}
+			tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+			spooled = spools_of(MARK);
+		}
+		assert_eq!(spooled.len(), 1, "the body's first chunk is spooled");
+		assert!(
+			!uploading.is_finished(),
+			"…and the upload is still waiting on the rest of it"
+		);
+
+		// The client hangs up
+		uploading.abort();
+		assert!(uploading.await.is_err(), "the handler was dropped mid-body");
+
+		assert!(
+			spools_of(MARK).is_empty(),
+			"a dropped upload leaves no spool behind: {spooled:?}"
+		);
+		assert!(
+			db.rlock().get_all("aborter").is_empty(),
+			"and no record either"
+		);
+	}
+
+	/// D2: the bytes a dedup join is holding are the ones that heal a
+	/// record whose blob went missing. Throwing them away was destroying
+	/// the only copy in the building — and nothing else ever re-sends
+	/// them, because `have` answers from the index.
+	#[tokio::test]
+	async fn a_reupload_heals_a_record_whose_blob_went_missing() {
+		crate::test_env::init();
+		crate::test_env::log_db();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let (tx_resource, _rx) =
+			tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
+		let data = b"bytes a record still claims".to_vec();
+		let post = |body: Vec<u8>| {
+			media_post(
+				Extension(db.clone()),
+				Extension(tx_resource.clone()),
+				Extension(user("healer")),
+				test_ip(),
+				HeaderMap::new(),
+				Body::from(body),
+			)
+		};
+
+		assert!(post(data.clone()).await.is_ok(), "the first upload lands");
+		let b3 = BlobHash::from(blake3::hash(&data));
+		let blob = blobs::path(&b3);
+		assert!(blob.exists(), "…in the store");
+
+		// The store loses them: a wiped folder, a half-run restore. The
+		// record still says they're held.
+		fs::remove_file(&blob).unwrap();
+
+		assert!(
+			post(data.clone()).await.is_ok(),
+			"the same bytes arrive again"
+		);
+		assert_eq!(
+			fs::read(&blob).ok(),
+			Some(data.clone()),
+			"the re-upload put the bytes back where the record says they are"
+		);
+		assert!(spools_of(&data).is_empty(), "and left no spool behind");
+		assert_eq!(
+			db.rlock().get_all("healer").len(),
+			1,
+			"the join is still a join — one record, not two"
+		);
+	}
+
+	/// P15: the row already knows what the file is — the encoder that
+	/// wrote the artifact said so, and the upload's probe said so for an
+	/// original — so the door answers with that and not with a guess at
+	/// the first 64 bytes. The X-Accel half of the same fix skips the open
+	/// entirely; this is the half that shows without nginx.
+	#[tokio::test]
+	async fn the_rows_own_type_beats_a_sniff_of_the_first_bytes() {
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		// Four bytes `infer` can make nothing of, on a record that says png
+		let id = seed(&db, 62, false);
+
+		// A request the original already satisfies: served as-is, off the row
+		let r = get(&db, id, "alice", version("type=image/png")).await;
+		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(
+			r.headers().get(header::CONTENT_TYPE).unwrap(),
+			"image/png",
+			"the row's word, not the sniff's `text/plain`"
+		);
+	}
+
+	/// A version that can never exist is a *request* error, and the sentence
+	/// is the whole answer — "Can't turn 'image/png' into 'video/mp4'." tells
+	/// a person what to ask for instead; a bare 404 tells them nothing.
+	///
+	/// The read-only resolve is what the door asks now
+	/// (`DB::resolve_version_read`), so the refusal has to survive that
+	/// shape — it used to be flattened into "not found" and re-resolved on
+	/// the error path to get the words back, with nothing pinning either.
+	#[tokio::test]
+	async fn a_refusal_keeps_its_sentence_through_the_read_only_door() {
+		crate::test_env::init();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = seed(&db, 63, false);
+		let queued = db.rlock().tasks_len();
+
+		let r = get(&db, id, "alice", version("type=video/mp4")).await;
+		assert_eq!(
+			r.status(),
+			StatusCode::BAD_REQUEST,
+			"an impossible version is the URL's fault, not the server's"
+		);
+		let why = axum::body::to_bytes(r.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		assert_eq!(
+			String::from_utf8_lossy(&why),
+			"Can't turn 'image/png' into 'video/mp4'."
+		);
+		assert_eq!(
+			db.rlock().tasks_len(),
+			queued,
+			"nothing to build, so nothing queued"
 		);
 	}
 

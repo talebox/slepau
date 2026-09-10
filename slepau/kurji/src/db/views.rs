@@ -1890,6 +1890,26 @@ pub struct Edge {
 	pub in_: Option<usize>,
 	pub close: Option<usize>,
 	pub near: Vec<MediaId>,
+	/// **Why** the three above are absent, when they are. This was the
+	/// one honest-absent door with no reason attached: `{in: null,
+	/// close: null, near: []}` reads the same whether nothing matched or
+	/// the librarian couldn't be asked, and an asker who can't tell them
+	/// apart can't act on either. Same sentence the paged door answers
+	/// with (`crate::socket`'s `reason`), left out of the answer
+	/// entirely when there's nothing to explain — old clients ignore it.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub reason: Option<String>,
+}
+
+impl Edge {
+	/// The honest-absent answer, with the reason attached — every field
+	/// `None`/empty, exactly as [`Edge::default`], plus why.
+	pub fn unaskable(why: String) -> Self {
+		Self {
+			reason: Some(why),
+			..Default::default()
+		}
+	}
 }
 
 /// What the When strip asks for: which clock to draw, and how many
@@ -2293,14 +2313,29 @@ impl DB {
 	/// the first time they've been asked for.
 	pub fn views_of(&mut self, owner: &str) -> Vec<View> {
 		self.ensure_starters(owner);
+		self.views_of_read(owner).unwrap_or_default()
+	}
+
+	/// [`DB::views_of`] without the minting: `None` — never an empty
+	/// `Vec` — for a person whose views haven't been minted yet, which is
+	/// the **one** case that needs the global write lock.
+	///
+	/// Both list doors (`GET /kurji/views`, the socket's `views`) used to
+	/// take that lock every time, for every listing, to find out there
+	/// was nothing to mint. A person mints once in their life; everyone
+	/// else reads.
+	pub fn views_of_read(&self, owner: &str) -> Option<Vec<View>> {
 		let mut out: Vec<View> = self
 			.views
 			.values()
 			.filter(|v| v.owner == owner)
 			.cloned()
 			.collect();
+		if out.is_empty() {
+			return None;
+		}
 		out.sort_by_key(|v| v.created);
-		out
+		Some(out)
 	}
 
 	pub fn get_view(&self, id: ViewId, owner: &str) -> Option<View> {
@@ -2412,13 +2447,17 @@ impl DB {
 		let groups_empty = membership.all_of.is_empty()
 			&& membership.any_of.is_empty()
 			&& membership.none_of.is_empty();
-		let universe = self.owned(owner);
 		if groups_empty && membership.folders.is_empty() {
 			// Totally empty: the timeline starter's "everything" — minus
 			// what `folders_out` shuts out, the one narrowing a blank
 			// question can still carry (`docs/room.md` §5). The shortcut
 			// must never skip the subtraction.
-			let mut result: BTreeSet<MediaId> = universe.iter().map(|m| m.rlock().id).collect();
+			//
+			// Straight off the owner index (wave 0a): the box's most-asked
+			// view is this one, and it used to upgrade every weak ref and
+			// take every record's lock to learn ids it already had indexed.
+			let mut result: BTreeSet<MediaId> =
+				self.owner_ids(owner).cloned().unwrap_or_default();
 			self.subtract_folders_out(owner, membership, &mut result);
 			return Ok(result);
 		}
@@ -2453,6 +2492,10 @@ impl DB {
 		// clock a rolling window rolls against, the machines the tree
 		// names, the mtimes the machines reported.
 		let local = self.local_facts(owner, membership);
+		// The records themselves, and only now: the two shortcuts above
+		// answer out of the owner index without upgrading a single weak
+		// ref, and this is the one branch that has to read each record.
+		let universe = self.owned(owner);
 
 		// lanli's own door ANDs a whole request's filters together
 		// (`slepau/lanli/src/resolve.rs`) — the right shape for one
@@ -2504,9 +2547,15 @@ impl DB {
 	/// unresolvable path (a typo, a folder since renamed) answers empty,
 	/// not an error — a folder reference is a fact about the tree, and a
 	/// missing one is honestly nothing, the same way an unknown id is.
+	///
+	/// The owner's id set is **read, not rebuilt** (wave 0a's
+	/// [`DB::owner_ids`]): this used to walk every record the person owns
+	/// and take its lock, once per folder path in the question — and
+	/// [`DB::subtract_folders_out`] then did the whole thing again.
 	fn folder_members(&self, owner: &str, path: &str) -> BTreeSet<MediaId> {
-		let owned_ids: BTreeSet<MediaId> =
-			self.owned(owner).iter().map(|m| m.rlock().id).collect();
+		let Some(owned_ids) = self.owner_ids(owner) else {
+			return BTreeSet::new();
+		};
 		let Some(root) = self.resolve_tree_path(path) else {
 			return BTreeSet::new();
 		};
@@ -2793,12 +2842,13 @@ impl DB {
 		ask_lanli: &AskLanli,
 	) -> Result<BTreeSet<MediaId>, String> {
 		let mut ids = self.resolve_membership(owner, &view.membership, ask_lanli)?;
-		if !view.fence.in_.is_empty() {
-			let owned: BTreeSet<MediaId> =
-				self.owned(owner).iter().map(|m| m.rlock().id).collect();
+		if !view.fence.in_.is_empty()
+			&& let Some(owned) = self.owner_ids(owner)
+		{
 			// Still owner-checked here, even though `fence_view` only ever
 			// writes ids `owner` held at the time — a deleted record's
-			// stale fence entry must never resurrect a phantom row.
+			// stale fence entry must never resurrect a phantom row. Off the
+			// owner index (wave 0a), never rebuilt per resolve.
 			ids.extend(view.fence.in_.iter().filter(|id| owned.contains(id)));
 		}
 		for id in &view.fence.out {
@@ -3002,6 +3052,8 @@ impl DB {
 			in_: Some(in_ids.len()),
 			close: Some(near.len()),
 			near: near.into_iter().collect(),
+			// An answer that came back needs no excuse for itself
+			reason: None,
 		})
 	}
 

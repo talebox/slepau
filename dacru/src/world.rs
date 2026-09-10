@@ -1069,8 +1069,13 @@ impl World {
 	/// The mutable bytes behind an inode, snapshotting a note's value
 	/// into a buffer on first touch
 	fn buffer_of(&mut self, ino: u64) -> Option<&mut Vec<u8>> {
-		if let Some(l) = self.locals.get_mut(&ino) {
-			return Some(&mut l.data);
+		// `contains_key` then `get_mut`, and not one `if let`: the early
+		// return out of a `get_mut` borrows `self.locals` for the whole
+		// function, so `note_of_file` below can't take its shared borrow.
+		// NLL problem case #3 — the pinned nightly accepts it, stable does
+		// not, and the block underneath already spells it this way.
+		if self.locals.contains_key(&ino) {
+			return Some(&mut self.locals.get_mut(&ino)?.data);
 		}
 		if !self.buffers.contains_key(&ino) {
 			let value = self

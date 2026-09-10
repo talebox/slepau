@@ -318,8 +318,9 @@ export def "dev status" [--all]: nothing -> table {
 	$known | append $strays
 }
 
-# `cargo check` over the workspace. The REGEX_* vars are read at compile
-# time, which is why bare cargo can't build this repo without the env.
+# `cargo check` over the workspace. Bare cargo builds this repo fine now —
+# `common/build.rs` and friends bake the grammar (docs/ram.md, T2) — the
+# env is loaded because the other `dev` lanes want config/dev.toml.
 export def check [] {
 	load_env_dev
 
@@ -414,7 +415,7 @@ export def "dev nginx" [--port: int, --sudo] {
 #   dev dacru -- watch ~/notes --every 30   # a bare `--` before any dacru flag
 
 # Runs dacru against the dev lane: everything after `dev dacru` goes to the
-# binary as-is, env loaded (REGEX_* are compile-time), with its own data dir
+# binary as-is, env loaded (config/dev.toml, at runtime), with its own data dir
 # (.tmp/dacru) so it never touches a real ~/.local/share/dacru install.
 export def "dev dacru" [...args: string] {
 	load_env_dev

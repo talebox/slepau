@@ -11,7 +11,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
 const toml = readFileSync(new URL("../../../config/regex.toml", import.meta.url), "utf8")
-for (const [, name, value] of toml.matchAll(/^(\w+) = '(.*)'$/gm))
+for (const [, name, value] of toml.matchAll(/^(\w+) = ['"](.*)['"]$/gm))
 	process.env[`REGEX_${name}`] ??= value
 
 const {

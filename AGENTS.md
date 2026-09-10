@@ -139,10 +139,14 @@ For the full set of commands run `commands`, or read the scripts in
 `weather.nu`, `build.nu`, `test.nu`, `app.nu`, `release.nu`, `daily.nu`,
 `atlas.nu`, `optics.nu`, `help.nu`, `agent.nu`).
 
-Plain Cargo also works from the workspace root, **but only with the dev
-environment loaded** — `REGEX_*` vars are read at compile time (`env!` in
-`common/src/utils.rs`), so bare `cargo` fails without them. From a non-nushell
-(e.g. an agent's `sh`), wrap commands like this:
+**Plain Cargo works from the workspace root, with an empty env and no
+`web/dist`.** `common/build.rs` and `dacru/build.rs` bake
+`config/regex.toml` themselves and `slepau/chunk/build.rs` resolves the
+page template, so nothing the compiler needs comes from the shell any
+more (docs/ram.md, T2) — rust-analyzer is green on a fresh clone. What
+still wants the env is the *runtime* (`config/dev.toml`) and the *web*
+build (Parcel inlines `process.env.REGEX_*`). From a non-nushell (e.g. an
+agent's `sh`), wrap commands like this:
 
 **Agents: use the `agent *` commands** — they load the env themselves and
 keep output plain (no color, no progress bars) and small: warnings are
@@ -171,8 +175,9 @@ nu -c 'source scripts/source.nu; test e2e'           # full-stack e2e (see docs/
 nu -c 'source scripts/source.nu; test matrix'        # floor A of docs/matrix.md, ~11 s
 nu -c 'source scripts/source.nu; test app'           # the headless shell lane (docs/app_testing.md)
 
-# Raw cargo needs the env loaded first — prefer `agent check`/`agent test`,
-# which do this and keep the transcript clean:
+# Raw cargo compiles fine on its own now; the wrapper is still worth it
+# for a plain, small transcript — and `dev`/`test` lanes need the env at
+# *runtime* (config/dev.toml), which `load_env_dev` is for:
 nu -c 'source scripts/source.nu; load_env_dev; cargo build -p kurji'
 ```
 
@@ -319,7 +324,8 @@ Hard rules:
 - ARM cross-compile/deploy flow is documented in `readme.md` ("For arm").
 - Cross-island links must be plain `<a href>` (via `app_href`), not `button` + `navigate()` — see "Shell & island navigation"; `navigate()` alone doesn't swap islands. `web/lint_islands.js` refuses a literal crossing before every `build web` (and in `yarn test`); `Link` refuses a computed one at dev time.
 - **Per-IP rate limits are real in dev.** chunk and auth answer one request per 2 s per IP with a burst of 5 (`common::utils::rate_limit`, `slepau/chunk/src/serve.rs`, `slepau/auth/src/serve.rs`; auth has a relaxed 5/s tier for some routes). Scripts that hit the API back-to-back get 429, and a burst of writes into the dacru mount lands slowly — pace loops, or set `RATE_LIMIT_FACTOR=1000` the way the test lanes do.
-- Raw `cargo` needs `load_env_dev` first (`REGEX_*` are compile-time `env!`s) — `agent check`/`agent test` do it for you.
+- Raw `cargo` no longer needs `load_env_dev` to *compile* — build scripts bake the grammar (docs/ram.md, T2). It still needs it to *run* anything that reads `config/dev.toml`, and `build web` still needs `REGEX_*` in the shell for Parcel.
+- **`cargo fmt` needs the pinned nightly.** `rustfmt.toml` sets eleven nightly-only options (the hard-tab/width/import-grouping house style). Stable rustfmt doesn't error on them — it warns and formats with the defaults, which reformats the tree. `rust-toolchain.toml` is what keeps everyone on the same one.
 - Nushell is not sh: redirect with `out+err> file` / `out+err>| complete`, never `2>&1`; `error make` is the exception path; a `--` is needed before flags meant for a wrapped binary (`dev dacru -- watch ~/notes --every 30`).
 - `git worktree remove` refuses a worktree that grew submodule clones (`samn-common/`): `rm -rf <path>` then `git worktree prune`.
 - `docs/ui/atlas.md` is generated — `atlas render` after touching routes, stores or links, never by hand.

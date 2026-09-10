@@ -9,7 +9,7 @@ use common::{
 	proquint::Proquint,
 	samn::{log_info, log_limbs},
 	socket::{ResourceMessage, SocketMessage},
-	utils::LockedAtomic,
+	utils::{LockRecover, LockedAtomic},
 };
 use embedded_hal::digital::InputPin;
 use linux_embedded_hal::{CdevPin, SpidevDevice};
@@ -95,7 +95,7 @@ pub async fn radio_service(
 				let now = time::OffsetDateTime::now_local().unwrap();
 
 				// Every minute check the scheduler
-				let mut db = db.write().unwrap();
+				let mut db = db.wlock();
 				for event in db.schedule.events.clone() {
 					// If it's time for the event
 					if !event.time.matches(&now) {
@@ -128,9 +128,9 @@ pub async fn radio_service(
 		let mut pin_awake = false;
 		tokio::select! {
 			Some(message) = radio_rx.recv() => {
-				let non_instant_command = db.write().unwrap().queue_command(message);
+				let non_instant_command = db.wlock().queue_command(message);
 				if non_instant_command {
-					send_commands_changed(&db.read().unwrap());
+					send_commands_changed(&db.rlock());
 				}
 			}
 			// Make polling functions for IRQ pins
@@ -153,15 +153,15 @@ pub async fn radio_service(
 					.or_else(|_| {
 						postcard::from_bytes::<Message>(payload.data()).map(|v| (v, false))
 					}) {
-				let id_node_db = payload.address().and_then(|address| {
-					db.read().unwrap().addresses.get_by_right(&address).copied()
-				});
+				let id_node_db = payload
+					.address()
+					.and_then(|address| db.rlock().addresses.get_by_right(&address).copied());
 
 				match (message.clone(), id_node_db, payload.address()) {
 					(Message::SearchingNetwork(node_id), _, Some(payload_address)) => {
 						// Only use node_id
 						let node_addr = {
-							let mut db = db.write().unwrap();
+							let mut db = db.wlock();
 							let known = db.addresses.contains_left(&node_id);
 							let node_addr = db.issue_address(node_id, is_nrf);
 							if !known {
@@ -197,12 +197,11 @@ pub async fn radio_service(
 						Some(id_node_db),
 						Some(payload_address),
 					) => {
-						let mut changed_commands = db.write().unwrap().maybe_queue_update(id_node_db);
+						let mut changed_commands = db.wlock().maybe_queue_update(id_node_db);
 
 						// println!("hearbeats: {:?}\ncommand_messages: {:?}", heartbeats, command_messages);
 						// Send a command to the node if one is available
-						let command_message =
-							db.write().unwrap().get_next_command_message(id_node_db);
+						let command_message = db.wlock().get_next_command_message(id_node_db);
 						if let Some((command_id, command_message)) = command_message {
 							changed_commands = true;
 
@@ -233,8 +232,7 @@ pub async fn radio_service(
 						match &response {
 							Response::Info(info) => {
 								log_info(id_node_db, info);
-								db.write()
-									.unwrap()
+								db.wlock()
 									.radio_info
 									.entry(id_node_db)
 									.and_modify(|(_, _, _, _info)| {
@@ -250,15 +248,13 @@ pub async fn radio_service(
 							Response::Limbs(limbs) => {
 								let limbs = limbs.iter().flatten().cloned().collect::<Vec<_>>();
 								log_limbs(id_node_db, &limbs);
-								db.write()
-									.unwrap()
+								db.wlock()
 									.limbs_cache
 									.entry(id_node_db)
 									.and_modify(|_limbs| *_limbs = limbs);
 							},
 							Response::Heartbeat(seconds) => {
-								db.write()
-									.unwrap()
+								db.wlock()
 									.radio_info
 									.entry(id_node_db)
 									.and_modify(|(_, _, seconds_, _)| {
@@ -270,17 +266,16 @@ pub async fn radio_service(
 						}
 						// Call back anything that needed this command
 						if let Some(callback) =
-							id_command.and_then(|id| db.write().unwrap().get_response_callback(id))
+							id_command.and_then(|id| db.wlock().get_response_callback(id))
 						{
 							callback.send(response).ok();
 						}
 						// Update ui commands
 						if changed_commands {
-							send_commands_changed(&db.read().unwrap());
+							send_commands_changed(&db.rlock());
 						}
 						// Update the heartbeat
-						db.write()
-							.unwrap()
+						db.wlock()
 							.radio_info
 							.entry(id_node_db)
 							.and_modify(|(instant, last, _, _)| {
@@ -333,7 +328,7 @@ pub async fn radio_service(
 		}
 
 		// Send out instant message
-		let instant_command = db.write().unwrap().get_next_instant_command_message();
+		let instant_command = db.wlock().get_next_instant_command_message();
 		if let Some((command_id, node_address, command_message)) = instant_command {
 			// Send command
 			let message = Message::Message(MessageData::Command {

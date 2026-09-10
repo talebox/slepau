@@ -9,7 +9,7 @@ use axum::{
 use common::{
 	proquint::Proquint,
 	socket::{ResourceSender, SocketMessage, upgrade_socket},
-	utils::LockedAtomic,
+	utils::{LockRecover, LockedAtomic},
 };
 use log::info;
 use samn_common::node::{LimbId, NodeId};
@@ -60,7 +60,7 @@ fn dispatch(
 	let piece = res.pop_front();
 
 	if piece == Some("commands") {
-		return Ok(Some((&db.read().unwrap().commands()).into()));
+		return Ok(Some((&db.rlock().commands()).into()));
 	} else if piece == Some("edit") {
 		if let Some(node_id) = res
 			.pop_front()
@@ -71,7 +71,7 @@ fn dispatch(
 				.to_owned()
 				.and_then(|v| serde_json::from_str::<NodeUiData>(&v).ok())
 			{
-				db.write().unwrap().set_ui_data(node_id.inner(), ui_data);
+				db.wlock().set_ui_data(node_id.inner(), ui_data);
 				// Precious blob content: poke the seal loop (interim rule
 				// until samn gets a spine)
 				conf().notify_saved();
@@ -82,13 +82,13 @@ fn dispatch(
 		if let Some(schedule_raw) = m.value.clone() {
 			// set_schedule writes schedule.txt itself; the notify covers the
 			// debounced pool seal (interim rule until samn gets a spine)
-			db.write().unwrap().set_schedule(schedule_raw);
+			db.wlock().set_schedule(schedule_raw);
 			conf().notify_saved();
 		}
 		let raw;
 		let parsed;
 		{
-			let db = db.read().unwrap();
+			let db = db.rlock();
 			raw = db.schedule_raw.clone();
 			parsed = db.schedule.clone();
 		}
@@ -119,7 +119,7 @@ fn dispatch(
 						// Node Detail
 						// views/nodes/<node_id>
 						return Ok(Some(
-							(&views::node_previews_with_cache(&mut db.write().unwrap(), Some(node_id))
+							(&views::node_previews_with_cache(&mut db.wlock(), Some(node_id))
 								.get(&node_id))
 								.into(),
 						));
@@ -128,7 +128,7 @@ fn dispatch(
 					// All nodes preview
 					// views/nodes
 					return Ok(Some(
-						(&views::node_previews_with_cache(&mut db.write().unwrap(), None)).into(),
+						(&views::node_previews_with_cache(&mut db.wlock(), None)).into(),
 					));
 				}
 			}
@@ -208,7 +208,7 @@ mod tests {
 		assert_eq!(value_json(&r), json!([]));
 
 		// A queued command shows up
-		db.write().unwrap().command_messages.push_back((
+		db.wlock().command_messages.push_back((
 			CommandMessage {
 				for_id: 16u32.into(),
 				command: Command::Info,
@@ -235,10 +235,7 @@ mod tests {
 		assert_eq!(r, Ok(None));
 
 		// But the ui_data was actually stored
-		assert_eq!(
-			db.read().unwrap().node_ui_data.get(&16u32).unwrap().name,
-			"Kitchen"
-		);
+		assert_eq!(db.rlock().node_ui_data.get(&16u32).unwrap().name, "Kitchen");
 	}
 
 	#[test]
@@ -250,7 +247,7 @@ mod tests {
 			Err("Resource 'edit/nope' not recognized".into())
 		);
 		// Nothing was stored
-		assert!(db.read().unwrap().node_ui_data.is_empty());
+		assert!(db.rlock().node_ui_data.is_empty());
 	}
 
 	#[test]
@@ -268,7 +265,7 @@ mod tests {
 			dispatch(msg(&resource), &db),
 			Err(format!("Resource '{resource}' not recognized"))
 		);
-		assert!(db.read().unwrap().node_ui_data.is_empty());
+		assert!(db.rlock().node_ui_data.is_empty());
 	}
 
 	#[test]
@@ -299,7 +296,7 @@ mod tests {
 		assert_eq!(value_json(&r), json!({}));
 
 		// A known node shows up as a preview with the seeded limb
-		db.write().unwrap().issue_address(16, true);
+		db.wlock().issue_address(16, true);
 		let r = dispatch(msg("views/nodes"), &db).unwrap().unwrap();
 		let v = value_json(&r);
 		let preview = &v[&node_quint()];
@@ -317,7 +314,7 @@ mod tests {
 	fn views_nodes_single() {
 		test_init();
 		let db = test_db();
-		db.write().unwrap().issue_address(16, true);
+		db.wlock().issue_address(16, true);
 
 		let r = dispatch(msg(&format!("views/nodes/{}", node_quint())), &db)
 			.unwrap()

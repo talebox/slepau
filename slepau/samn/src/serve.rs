@@ -24,6 +24,7 @@ use common::{
 	node::Slepau,
 	socket::{ResourceMessage, SocketOpts},
 	sonnerie::{maintenance_service, retention::Sweep},
+	utils::LockRecover,
 };
 use hyper::StatusCode;
 use tokio::sync::{broadcast, mpsc, watch};
@@ -122,7 +123,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		vec![backup, compact, radio],
 		Box::new(move || {
 			save_db(conf, &db, true);
-			cache.read().unwrap().save(conf);
+			cache.rlock().save(conf);
 		}),
 	)
 	.await

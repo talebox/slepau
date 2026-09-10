@@ -40,7 +40,7 @@ use redb::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::utils::get_secs;
+use crate::{conf::Conf, utils::get_secs};
 
 pub mod boot;
 pub mod config;
@@ -65,16 +65,21 @@ const K_CHECKPOINTS: &str = "checkpoints";
 /// it); a couple more cost nothing and help a human read the history.
 const CHECKPOINTS_KEPT: usize = 4;
 
-lazy_static::lazy_static! {
-	/// redb's page-cache ceiling, in MiB. The builder's default is 1 GiB
-	/// *per database* — with a spine per slepau on one box, that default
-	/// was most of an OOM'd box's resident baseline. 256 MiB is plenty for
-	/// a write-through spine; `SPINE_CACHE_MB` raises it where a box has
-	/// memory to spend.
-	pub static ref SPINE_CACHE_MB: usize = std::env::var("SPINE_CACHE_MB")
-		.ok()
+/// redb's page-cache ceiling for one spine, in MiB.
+///
+/// The builder's default is 1 GiB **per database** — with a spine per
+/// slepau on one box, that default was most of an OOM'd box's resident
+/// baseline. 256 MiB is plenty for a write-through spine.
+///
+/// Per-service ([`Conf::var`]), not a process-wide static: the one binary
+/// opens five of these, and the service whose corpus is 274k records is
+/// not the one holding eight users. `{SERVICE}_SPINE_CACHE_MB` raises
+/// (or lowers) one of them; bare `SPINE_CACHE_MB` still moves them all,
+/// which is what every existing config means.
+fn cache_mb(service: &str) -> usize {
+	Conf::var(service, "SPINE_CACHE_MB")
 		.and_then(|v| v.parse().ok())
-		.unwrap_or(256);
+		.unwrap_or(256)
 }
 
 /// What a service teaches the core about its data: the state tables, the
@@ -215,7 +220,7 @@ impl<S: Schema> Spine<S> {
 			std::fs::create_dir_all(parent).ok();
 		}
 		let db = Database::builder()
-			.set_cache_size(*SPINE_CACHE_MB * 1024 * 1024)
+			.set_cache_size(cache_mb(S::SERVICE) * 1024 * 1024)
 			.create(path)
 			.map_err(|e| e.to_string())?;
 		// Seqs start at 1, so `oplog_since(0, …)` is "everything"

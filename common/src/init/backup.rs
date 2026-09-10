@@ -10,7 +10,7 @@
 //!   covers all of them: the RPO against the local disk is seconds, not
 //!   hours. The spool is there because the corpus may not be in RAM
 //!   (docs/ram.md, S2) — see [`Spool`].
-//! - **The first seal is budgeted.** [`POOL_SEAL_MAX_BYTES`] of *new*
+//! - **The first seal is budgeted.** `POOL_SEAL_MAX_BYTES` of *new*
 //!   sealed bytes per pass; `BudgetExhausted` is a pause, logged as
 //!   progress and resumed [`SEAL_RESUME_SECS`] later. First boot after an
 //!   upgrade on Pi-class hardware must not look like a hang.
@@ -93,21 +93,6 @@ const SEAL_RESUME_SECS: u64 = 5;
 /// nobody reads the records of.
 const GC_EVERY_SECS: u64 = SECS_IN_DAY;
 
-lazy_static::lazy_static! {
-	/// New sealed bytes one pass may write before pausing. 64 MiB keeps a
-	/// Pi answering while it works through a first big seal; `0` uncaps it.
-	pub static ref POOL_SEAL_MAX_BYTES: u64 = std::env::var("POOL_SEAL_MAX_BYTES")
-		.ok()
-		.and_then(|v| v.parse().ok())
-		.unwrap_or(64 * 1024 * 1024);
-	/// Milliseconds to rest after each newly written blob. Off by default;
-	/// a loaded Pi is the machine that wants it.
-	pub static ref POOL_SEAL_PACE_MS: u64 = std::env::var("POOL_SEAL_PACE_MS")
-		.ok()
-		.and_then(|v| v.parse().ok())
-		.unwrap_or(0);
-}
-
 // ── the three settings this loop asks about, every pass ─────────────────
 //
 // Asked at the moment of use and never pinned into a static: the whole
@@ -155,11 +140,30 @@ fn keep(said: &str) -> Retention {
 		.unwrap_or_default()
 }
 
-fn budget() -> Budget {
+/// What one seal pass of `service`'s dataset may spend.
+///
+/// - `POOL_SEAL_MAX_BYTES`: new sealed bytes before pausing. 64 MiB keeps a
+///   Pi answering while it works through a first big seal; `0` uncaps it.
+/// - `POOL_SEAL_PACE_MS`: milliseconds to rest after each newly written
+///   blob. Off by default; a loaded Pi is the machine that wants it.
+///
+/// Per-service ([`Conf::var`]), not a pair of process-wide statics: on the
+/// one binary the gallery's first seal and auth's are the same loop with
+/// two very different appetites, and a budget that could only be set for
+/// all five was a budget set for the biggest. Bare `POOL_SEAL_MAX_BYTES`
+/// still moves them all, which is what `config/prod.toml` means today.
+fn budget(service: &str) -> Budget {
+	// `0` is "no cap", and it has to survive the parse: an unset name means
+	// the default, a `0` means uncapped, and collapsing the two would put a
+	// 64 MiB ceiling back on a box that deliberately took it off.
+	let said = |name| Conf::var(service, name).and_then(|v| v.parse::<u64>().ok());
 	Budget {
-		max_new_bytes: (*POOL_SEAL_MAX_BYTES > 0).then_some(*POOL_SEAL_MAX_BYTES),
+		max_new_bytes: Some(said("POOL_SEAL_MAX_BYTES").unwrap_or(64 * 1024 * 1024))
+			.filter(|v| *v > 0),
 		max_new_blobs: None,
-		pace: (*POOL_SEAL_PACE_MS > 0).then(|| Duration::from_millis(*POOL_SEAL_PACE_MS)),
+		pace: said("POOL_SEAL_PACE_MS")
+			.filter(|v| *v > 0)
+			.map(Duration::from_millis),
 	}
 }
 
@@ -504,7 +508,7 @@ async fn seal_bytes<R: io::Read + Send + 'static>(
 	plain: R,
 ) -> Option<Paused> {
 	let name = dataset.to_owned();
-	let budget = budget();
+	let budget = budget(conf.service);
 	// zstd + AEAD over the whole DB is not something to do on the runtime
 	let done = tokio::task::spawn_blocking(move || {
 		let out = pool.snapshot_reader_with(&name, plain, &budget, applied);

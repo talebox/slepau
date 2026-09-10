@@ -4,6 +4,7 @@ use std::{collections::HashMap, env, str::FromStr, sync::Arc, time::Duration};
 
 use client::accept_client_connections;
 use common::{
+	conf::Conf,
 	proquint::Proquint,
 	utils::{log_env, terminate_signal},
 };
@@ -18,6 +19,10 @@ use tokio::{
 	sync::{RwLock, oneshot},
 	time::sleep,
 };
+
+/// This slepau's name — the [`Conf::var`] prefix, so `LASNA_LOCAL_ADDR`
+/// resolves before a bare `LOCAL_ADDR` does.
+const SERVICE: &str = "lasna";
 
 type DeviceId = Proquint<u16>;
 type SessionId = Proquint<u32>;
@@ -34,8 +39,11 @@ lazy_static! {
 	static ref DEVICE_CONNECTIONS: Arc<RwLock<HashMap<DeviceId, DeviceConnection>>> =
 		Arc::new(RwLock::new(HashMap::new()));
 	static ref PENDING_CONNECTIONS: PendingConnections = Default::default();
-	static ref LOCAL_ADDR: String =
-		env::var("LOCAL_ADDR").unwrap_or_else(|_| "127.0.0.1:80".into());
+	/// What the device leg forwards to. Through [`Conf::var`], so a box
+	/// that runs lasna beside anything else can say `LASNA_LOCAL_ADDR`
+	/// rather than put a name this generic in the shared env.
+	static ref LOCAL_ADDR: String = Conf::var(SERVICE, "LOCAL_ADDR")
+		.unwrap_or_else(|| "127.0.0.1:80".into());
 	/// Shared secret both tunnel ends put on their handshake lines.
 	static ref LASNA_SECRET: Option<String> =
 		env::var("LASNA_SECRET").ok().filter(|v| !v.is_empty());

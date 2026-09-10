@@ -17,9 +17,10 @@
 //!    no model, no vectors, and it works on a box that never loaded one.
 //! 3. **Embedding near-dup** — same document re-exported, re-saved:
 //!    different bytes, same meaning. Cosine over candidates gated to the
-//!    same kind and similar sizes, threshold + union-find. Candidates are
-//!    a size-sorted sliding window, so the scan never goes quadratic on
-//!    the whole corpus.
+//!    same owner and kind and similar sizes, threshold + union-find.
+//!    Candidates are a size-sorted sliding window bounded by
+//!    [`SIZE_WINDOW`], so the scan never goes quadratic on the whole
+//!    corpus — not even on 50k notes that all happen to be one size.
 //!
 //! **Every rung shares one owner gate**: two members only ever fold when
 //! they share an owner. A cluster folds to one row on the timeline and
@@ -81,6 +82,19 @@ pub const COSINE_THRESHOLD: f32 = 0.92;
 /// bigger is at most twice the smaller — a re-export moves size a little,
 /// a different document usually a lot.
 pub const SIZE_BAND: u64 = 2;
+
+/// How many size-nearest neighbours one member is compared against in
+/// rung 3, at most. [`SIZE_BAND`] is a band, not a bound: 50k notes all
+/// within 2× of each other is 1.25e9 pairs and minutes of a core, every
+/// cycle, and small text files are exactly the corpus that happens to.
+///
+/// This is a recall trade and it is the honest one. Candidates are
+/// walked size-nearest first, a true re-export sits within a few percent
+/// of its original, and what falls off the end of the window is the far
+/// edge of the band where a fold was already the unlikely answer.
+/// Union-find still chains, so a long run of gradually-growing near-dups
+/// folds whole even when its ends are further apart than this.
+pub const SIZE_WINDOW: usize = 200;
 
 lazy_static! {
 	/// One trailing version marker, separators included — applied
@@ -286,28 +300,38 @@ fn ladder(
 		}
 	}
 
-	// Rung 3: same kind, sizes within the band, embeddings agree. A pair
-	// where either side has no vector can never fold here — and mid-ingest
-	// that is most members — so the candidate lists carry only members
-	// whose vector answers, each fetched once (the worst case the lazy
-	// fetch already paid). Vectors are normalized on the way in: cosine of
-	// raw vectors is dot of unit ones, so the pair loop pays one
-	// multiply-add per lane and recomputes no norms. A zero vector has no
-	// unit and is similar to nothing (the cosine's own rule), so it stays
-	// out with the vectorless.
+	// Rung 3: same owner, same kind, sizes within the band, embeddings
+	// agree. A pair where either side has no vector can never fold here —
+	// and mid-ingest that is most members — so the candidate lists carry
+	// only members whose vector answers, each fetched once (the worst
+	// case the lazy fetch already paid). Vectors are normalized on the way
+	// in: cosine of raw vectors is dot of unit ones, so the pair loop pays
+	// one multiply-add per lane and recomputes no norms. A zero vector has
+	// no unit and is similar to nothing (the cosine's own rule), so it
+	// stays out with the vectorless.
+	//
+	// Owner-keyed like rungs 0 and 2, which is a saving twice over: the
+	// gate stops being a set intersection paid per pair, and one person's
+	// documents are the only quadratic surface left.
 	let mut vecs: Vec<Option<Vec<f32>>> = Vec::with_capacity(members.len());
-	let mut by_kind: HashMap<&str, Vec<usize>> = HashMap::new();
+	let mut by_owner_kind: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
 	for (i, m) in members.iter().enumerate() {
 		let v = vector(m.b3).and_then(|mut v| normalize(&mut v).then_some(v));
 		if v.is_some() {
-			by_kind.entry(m.kind).or_default().push(i);
+			for owner in m.owners {
+				by_owner_kind
+					.entry((owner.as_str(), m.kind))
+					.or_default()
+					.push(i);
+			}
 		}
 		vecs.push(v);
 	}
-	for (_, mut idx) in by_kind {
+	for mut idx in by_owner_kind.into_values() {
 		idx.sort_by_key(|i| (members[*i].size, members[*i].b3));
 		for a in 0..idx.len() {
-			for b in a + 1..idx.len() {
+			let window = idx.len().min(a + 1 + SIZE_WINDOW);
+			for b in a + 1..window {
 				let (i, j) = (idx[a], idx[b]);
 				if members[j].size > members[i].size.max(1).saturating_mul(SIZE_BAND) {
 					break; // sorted: everything further is further away
@@ -315,10 +339,7 @@ fn ladder(
 				if uf.find(i) == uf.find(j) {
 					continue;
 				}
-				// The same owner gate every other rung wears
-				if members[i].owners.is_disjoint(members[j].owners) {
-					continue;
-				}
+				// The owner gate is this bucket's own key now
 				// idx holds only vectored members, so both answer
 				let (va, vb) = (vecs[i].as_ref().unwrap(), vecs[j].as_ref().unwrap());
 				if dot(va, vb) >= threshold {
@@ -587,6 +608,51 @@ mod tests {
 			picture(&c2, "b.jpg", 0b0111_1111_1111, &anna),
 		];
 		assert!(cluster(&members, |_| None, COSINE_THRESHOLD).is_empty());
+	}
+
+	/// What [`SIZE_WINDOW`] costs, stated so it can never become an
+	/// accident: a shelf of same-size notes where only the first and the
+	/// last are re-exports of each other. Inside the window they still
+	/// find each other; one candidate further apart and they never do.
+	/// The trade is deliberate — a re-export sits *near* its original in
+	/// size, and the alternative is minutes of a core on a corpus of
+	/// uniformly small text.
+	#[test]
+	fn the_candidate_window_is_a_bound_and_not_only_a_band() {
+		// Everyone gets their own axis, so the only pair above the
+		// threshold is the one we plant: the last note repeats the first
+		let twins_apart = |gap: usize| -> bool {
+			let n = gap + 1;
+			let b3: Vec<String> = (0..n).map(|i| format!("{i:06}").repeat(10)).collect();
+			let names: Vec<String> = (0..n).map(|i| format!("note_{i}_x.txt")).collect();
+			let members: Vec<Member> = (0..n)
+				.map(|i| Member {
+					b3: &b3[i],
+					kind: "text",
+					name: &names[i],
+					size: 10_000,
+					phash: None,
+					owners: &ANNA,
+				})
+				.collect();
+			let vecs: HashMap<String, Vec<f32>> = (0..n)
+				.map(|i| {
+					let mut v = vec![0.0; n];
+					v[if i == n - 1 { 0 } else { i }] = 1.0;
+					(b3[i].clone(), v)
+				})
+				.collect();
+			let lookup = |b3: &str| vecs.get(b3).cloned();
+			!cluster(&members, lookup, COSINE_THRESHOLD).is_empty()
+		};
+		assert!(
+			twins_apart(SIZE_WINDOW),
+			"inside the window, the pair folds"
+		);
+		assert!(
+			!twins_apart(SIZE_WINDOW + 1),
+			"one past it, the window is the bound — the documented trade"
+		);
 	}
 
 	// ── the index, against the scan it replaced ────────────────────────

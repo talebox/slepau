@@ -1,5 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { strip_comments } from "../../lint_islands.js"
 import {
 	empty_membership,
 	is_blank_membership,
@@ -22,8 +24,15 @@ import {
 	fence_refusals,
 	debounce_trailing,
 	by_date_sections,
+	by_kind_sections,
+	by_label_sections,
+	by_person_sections,
 	flat_sections,
+	kind_word,
+	layout_notice,
 	sections_of,
+	KIND_FACETS,
+	UNGROUPED,
 	FRESH_NAME,
 	is_fresh_untouched,
 	filter_name,
@@ -46,6 +55,8 @@ import {
 	counts_gap,
 	ids_painted,
 	apply_fence,
+	fence_body,
+	FENCE_VERBS,
 	SHAPES,
 } from "./views.js"
 
@@ -152,6 +163,31 @@ test("edge_line is the doc's own example, verbatim in shape", () => {
 	assert.equal(edge_line(null), "Can't tell what's close yet.")
 })
 
+// `GET /kurji/views/{id}/edge` grew a `reason` beside its nulls: "we
+// couldn't ask" and "nothing is close" read identically without it, and
+// an asker who can't tell them apart can't act on either.
+test("an edge that couldn't be worked out says why, when the door said why", () => {
+	assert.equal(
+		edge_line({ in: null, close: null, near: [], reason: "lanli couldn't be asked." }),
+		"Can't tell what's close yet — lanli couldn't be asked.",
+	)
+	assert.equal(
+		edge_line({ in: null, reason: "lanli said no: 503 Service Unavailable" }),
+		"Can't tell what's close yet — lanli said no: 503 Service Unavailable.",
+		"one sentence, one full stop",
+	)
+	assert.equal(
+		edge_line({ in: null }),
+		"Can't tell what's close yet.",
+		"an older box sends no reason, and gets no invented one",
+	)
+	assert.equal(
+		edge_line({ in: 212, close: 9, reason: "ignored" }),
+		"212 in, 9 more look close.",
+		"and a real answer is never explained away",
+	)
+})
+
 test("inventory_line speaks the corpus's own words for kind and arrival", () => {
 	assert.equal(inventory_line(make_filter("kind", "image"), 212), "212 images")
 	assert.equal(inventory_line(make_filter("arrival", "drop"), 9), "9 added by hand")
@@ -249,6 +285,171 @@ test("by_date_sections groups dated members under month headers and tails the un
 	)
 })
 
+// The snapshot's own marks shape (`snapshot.js`'s `fold_marks`): words
+// keyed `"<kind>:<word>"`, each holding `Map<id, {s, told}>`.
+const marks_of = (rows) =>
+	new Map(
+		rows.map(([kind, word, scores]) => [
+			`${kind}:${word}`,
+			{ kind, word, marks: new Map(scores.map(([id, s]) => [id, { s, told: false }])) },
+		]),
+	)
+const headers = (items) => items.filter((i) => i.month).map((i) => i.month)
+const keys = (items) => items.filter((i) => i.month).map((i) => i.key)
+const under = (items, month) => {
+	const at = items.findIndex((i) => i.month === month)
+	if (at < 0) return []
+	const out = []
+	for (const item of items.slice(at + 1)) {
+		if (item.month) break
+		out.push(item.media.id)
+	}
+	return out
+}
+
+test("by_kind_sections speaks the eight kind words the record carries", () => {
+	const one = KIND_FACETS.map((kind, i) => ({ id: `k${i}`, kind }))
+	const out = by_kind_sections(one)
+	assert.deepEqual(
+		keys(out),
+		KIND_FACETS.map((k) => `k:${k}`),
+		"a section per facet, in the facet's own order",
+	)
+	assert.deepEqual(
+		headers(out),
+		KIND_FACETS.map((k) => {
+			const w = kind_word(k)
+			return w.charAt(0).toUpperCase() + w.slice(1)
+		}),
+		"headers wear the plural word, capitalized",
+	)
+	assert.deepEqual(
+		out.filter((i) => i.media).map((i) => i.media.id),
+		one.map((m) => m.id),
+		"every member kept, none doubled",
+	)
+})
+
+test("a record with no kind is other, and a newer box's word sections after the eight", () => {
+	const out = by_kind_sections([
+		{ id: "a", kind: "hologram" },
+		{ id: "b" },
+		{ id: "c", kind: "image" },
+	])
+	assert.deepEqual(keys(out), ["k:image", "k:other", "k:hologram"], "the eight first")
+	assert.deepEqual(under(out, "Other files"), ["b"], "no kind means other")
+	assert.deepEqual(under(out, "Hologram"), ["a"], "and an unknown word keeps its own name")
+})
+
+test("by_person_sections cuts one section per person named, in one alphabetical order", () => {
+	const marks = marks_of([
+		["person", "rosa", [["b", 0.9]]],
+		["person", "ana", [["a", 0.8]]],
+	])
+	const out = by_person_sections([{ id: "a" }, { id: "b" }, { id: "c" }], marks)
+	assert.deepEqual(keys(out), ["p:ana", "p:rosa", "ungrouped"])
+	assert.deepEqual(headers(out), ["ana", "rosa", "No one named"])
+	assert.deepEqual(under(out, "ana"), ["a"])
+	assert.deepEqual(under(out, "rosa"), ["b"])
+	assert.deepEqual(under(out, "No one named"), ["c"], "nobody named keeps the tail")
+})
+
+test("a person the librarian is only wondering about doesn't get the record", () => {
+	const marks = marks_of([["person", "ana", [["a", 0.4]]]])
+	const out = by_person_sections([{ id: "a" }], marks)
+	assert.deepEqual(headers(out), ["No one named"], "under the view's own floor is not a claim")
+	assert.deepEqual(under(out, "No one named"), ["a"])
+})
+
+test("with no librarian answer at all, by-person is one honest ungrouped bucket", () => {
+	const out = by_person_sections([{ id: "a" }, { id: "b" }])
+	assert.deepEqual(keys(out), [UNGROUPED], "the mount's own bucket name")
+	assert.deepEqual(headers(out), ["Ungrouped"])
+	assert.deepEqual(under(out, "Ungrouped"), ["a", "b"], "nothing dropped, nothing misgrouped")
+	assert.equal(
+		layout_notice(layout_wire("by-person"), undefined),
+		"No one's been named yet, so it's all one pile.",
+		"and it says so out loud",
+	)
+})
+
+test("by_label_sections splits has from hasn't at the view's own floor", () => {
+	const marks = marks_of([["label", "beach", [["a", 0.9], ["b", 0.3]]]])
+	const out = by_label_sections([{ id: "a" }, { id: "b" }, { id: "c" }], marks, "beach")
+	assert.deepEqual(keys(out), ["g:beach", UNGROUPED])
+	assert.deepEqual(headers(out), ["“beach”", "Not “beach”"])
+	assert.deepEqual(under(out, "“beach”"), ["a"])
+	assert.deepEqual(under(out, "Not “beach”"), ["b", "c"], "a guess under the floor is a hasn't")
+	const backed = layout_wire("group-by", "beach")
+	assert.equal(layout_notice(backed, marks), "", "a real grouping owes no notice")
+})
+
+test("a label the librarian never answered for leaves the view ungrouped, and says so", () => {
+	const out = by_label_sections([{ id: "a" }], new Map(), "beach")
+	assert.deepEqual(keys(out), [UNGROUPED], "never a “Not beach” it can't stand behind")
+	assert.deepEqual(headers(out), ["Ungrouped"])
+	assert.equal(
+		layout_notice(layout_wire("group-by", "beach"), new Map()),
+		"Nothing's labelled “beach” yet, so it's all one pile.",
+	)
+	assert.equal(
+		layout_notice(layout_wire("group-by", "")),
+		"Pick a label to group by.",
+		"and a shape with no label asks for one",
+	)
+})
+
+// ── the honesty rule, in the layout picker ────────────────────────────────
+
+test("a layout this build has never heard of renders flat, and says so out loud", () => {
+	const medias = [{ id: "a", kind: "image" }, { id: "b" }]
+	assert.deepEqual(
+		sections_of({ shape: "spiral", name: "given" }, medias),
+		flat_sections(medias),
+		"unknown degrades to flat, never to nothing",
+	)
+	assert.equal(
+		layout_notice({ shape: "spiral", name: "given" }),
+		"This box doesn't know that layout yet — here it's a plain list.",
+	)
+})
+
+// The grid is the *only* renderer of `tree` (`Room.svelte` → `Field.svelte`
+// → `TreeBox`). The mount is not: `tree` reaches the client as an unknown
+// shape and a view wearing it lists flat there, saying so in `.librarian`.
+// So neither the note nor the notice may promise a folder in the mount —
+// a tooltip promising a rendering that doesn't happen is the same lie as a
+// layout that silently does nothing.
+test("tree falls through to flat here, and points at the one renderer that owns it", () => {
+	const medias = [{ id: "a" }]
+	assert.deepEqual(sections_of(layout_wire("tree", ""), medias), flat_sections(medias))
+	const notice = layout_notice(layout_wire("tree", ""))
+	assert.match(notice, /grid/, "it says where it shows up")
+	const note = SHAPES.find((s) => s.value === "tree").note
+	assert.match(note, /grid/, "and the picker says it before anyone picks it")
+	for (const claim of [notice, note])
+		assert.ok(
+			!/Talebox folder|mount|drive/i.test(claim),
+			`the mount draws this one flat — ${claim}`,
+		)
+})
+
+test("a sectioning that is the real thing owes no notice", () => {
+	const marks = marks_of([["person", "ana", [["a", 0.9]]]])
+	for (const shape of ["flat", "by-date", "by-kind"])
+		assert.equal(layout_notice(layout_wire(shape, "")), "", shape)
+	assert.equal(layout_notice(layout_wire("by-person"), marks), "")
+})
+
+test("every shape on offer is one some surface really draws", () => {
+	for (const s of SHAPES) {
+		assert.ok(s.note, `${s.value} says what it does`)
+		const drawn =
+			s.value === "tree" || sections_of(layout_wire(s.value, "x"), [{ id: "a" }]).length > 0
+		assert.ok(drawn, `${s.value} has a renderer`)
+	}
+})
+
 // ── the abandoned-draft courtesy ──────────────────────────────────────────
 
 test("a freshly-minted, never-touched view is fresh-untouched", () => {
@@ -280,10 +481,122 @@ test("renaming, filtering or reshaping a fresh view un-marks it", () => {
 	)
 })
 
-test("sections_of routes by-date to sectioning and everything else to flat", () => {
-	const jan = { id: "a", taken: { ts: Date.UTC(2024, 0, 15) / 1000 } }
+test("sections_of routes every grouping shape, and only flat comes back bare", () => {
+	const jan = { id: "a", kind: "image", taken: { ts: Date.UTC(2024, 0, 15) / 1000 } }
+	const marks = marks_of([
+		["person", "ana", [["a", 0.9]]],
+		["label", "beach", [["a", 0.9]]],
+	])
 	assert.equal(sections_of(layout_wire("flat"), [jan]).length, 1, "no header")
 	assert.equal(sections_of(layout_wire("by-date"), [jan]).length, 2, "one header, one cell")
+	assert.equal(sections_of(layout_wire("by-kind"), [jan]).length, 2, "kind sections too")
+	assert.equal(
+		sections_of(layout_wire("by-person"), [jan], marks)[0].month,
+		"ana",
+		"and by-person, off the librarian's own answer",
+	)
+	assert.equal(
+		sections_of(layout_wire("group-by", "beach"), [jan], marks)[0].month,
+		"“beach”",
+		"and group-by, at the label it was given",
+	)
+})
+
+// ── the room's own wiring ─────────────────────────────────────────────────
+// `node --test` can't mount a Svelte component (no parcel, no DOM), so the
+// screen's half of the parity is pinned two ways: the call shape it makes,
+// exercised here for real, and the source itself — because the bug being
+// nailed shut was a *second* grouping living inline in `Room.svelte`,
+// claiming things this module refuses to claim.
+
+// Comments blanked (the island lint's own `strip_comments`), so a note
+// *about* the old claim doesn't read as the claim.
+const room_src = strip_comments(
+	readFileSync(new URL("./Room.svelte", import.meta.url), "utf8"),
+)
+const rail_src = readFileSync(new URL("./Rail.svelte", import.meta.url), "utf8")
+
+test("the room groups through this module, and keeps no second copy of its own", () => {
+	assert.match(room_src, /sections_of\(/, "the grouped shapes come from here")
+	assert.ok(
+		!/Not\s*“/.test(room_src),
+		"and nothing on the screen writes its own “Not x” — that claim is by_label_sections', and only when the librarian answered",
+	)
+	for (const gone of ["person_groups", "kind_groups", "label_groups"])
+		assert.ok(!room_src.includes(gone), `${gone} was the inline copy — it's gone`)
+	assert.match(room_src, /layout_notice\(/, "and a degraded layout says so on screen")
+})
+
+test("the shape picker wears its note, so a layout says where it draws", () => {
+	assert.match(
+		rail_src,
+		/<option[^>]*title=\{s\.note\}/,
+		"every SHAPES note reaches a person, the ORDERS idiom",
+	)
+})
+
+test("every fence call in the room reads back what was refused", () => {
+	const calls = (re) => (room_src.match(re) ?? []).length
+	assert.ok(calls(/fence_view\b/g) > 1, "the room does fence")
+	assert.ok(
+		calls(/fence_refusals\b/g) >= calls(/fence_view\b/g),
+		"a refusal rides inside a 200 — a call that doesn't read it is a silent no-op",
+	)
+})
+
+// The room hands `sections_of` the snapshot's own rows and the snapshot's
+// own marks (`snapshot.js`: `facts` is `Map<id, row>`, `marks` is
+// `Map<"<kind>:<word>", {kind, word, marks}>`). Both floors below were
+// real defects on that screen: a person section built on *any* mark at
+// all, and a tail that said “Not x” when nobody had answered.
+test("a hunch never files a photo under someone's name", () => {
+	const rows = [
+		{ id: "a", kind: "image", created: 2 },
+		{ id: "b", kind: "image", created: 1 },
+	]
+	const marks = marks_of([["person", "ana", [["a", 0.02]]]])
+	const out = sections_of(layout_wire("by-person", ""), rows, marks)
+	assert.deepEqual(headers(out), ["No one named"], "0.02 is a wonder, not a name")
+	assert.deepEqual(under(out, "No one named"), ["a", "b"])
+	const sure = marks_of([["person", "ana", [["a", 0.9]]]])
+	assert.deepEqual(
+		headers(sections_of(layout_wire("by-person", ""), rows, sure)),
+		["ana", "No one named"],
+		"and a real answer still gets its section",
+	)
+})
+
+test("the room's group-by tail never claims a negative nobody answered", () => {
+	const rows = [{ id: "a", kind: "image" }]
+	const quiet = sections_of(layout_wire("group-by", "beach"), rows, new Map())
+	assert.deepEqual(headers(quiet), ["Ungrouped"], "we never got told is not it isn't beach")
+	assert.equal(
+		layout_notice(layout_wire("group-by", "beach"), new Map()),
+		"Nothing's labelled “beach” yet, so it's all one pile.",
+		"and the screen's second quiet line says why",
+	)
+	const answered = marks_of([["label", "beach", [["a", 0.9]]]])
+	assert.deepEqual(
+		headers(sections_of(layout_wire("group-by", "beach"), [...rows, { id: "b" }], answered)),
+		["“beach”", "Not “beach”"],
+		"an answer we did get may say the negative",
+	)
+})
+
+// ── the fence's four verbs ───────────────────────────────────────────────
+
+test("all four fence verbs reach the door, and only the four", () => {
+	assert.deepEqual(FENCE_VERBS, ["in", "out", "unin", "unout"])
+	assert.deepEqual(
+		fence_body({ in: ["a"], out: ["b"], unin: ["c"], unout: ["d"] }),
+		{ in: ["a"], out: ["b"], unin: ["c"], unout: ["d"] },
+		"an undo the helper drops is a POST that does nothing and says nothing",
+	)
+	for (const verb of FENCE_VERBS)
+		assert.deepEqual(fence_body({ [verb]: ["m"] }), { [verb]: ["m"] }, verb)
+	assert.deepEqual(fence_body({ in: [], out: undefined }), {}, "an empty list isn't asked")
+	assert.deepEqual(fence_body({ sideways: ["a"] }), {}, "and a word that isn't a verb never rides")
+	assert.deepEqual(fence_body(), {})
 })
 
 // ── item 8: a filter is a score, and the wire only grows when tuned ───────

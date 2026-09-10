@@ -243,9 +243,8 @@ pub fn stage(src: &Path, b3: &BlobHash) -> std::io::Result<PathBuf> {
 /// missing, seconds, —, —) so the count is visible over time.
 ///
 /// One stat per known blob, so it belongs beside the boot sweeps and
-/// nowhere near a request.
-///
-/// TODO(kurji-hardening: wire blobs::verify at boot)
+/// nowhere near a request — `serve.rs` calls it there, right after
+/// `orphan_sweep`, which walks the same ground in the other direction.
 pub fn verify<'a>(hashes: impl Iterator<Item = &'a BlobHash>) -> Vec<BlobHash> {
 	let started = std::time::Instant::now();
 	let mut checked = 0u64;

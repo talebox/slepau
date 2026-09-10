@@ -277,20 +277,65 @@ walked in through.
   (falling back to `created`), with a **plain `_2`** on collision
   (`with_id`'s suffix-before-extension shape, reused, not a proquint:
   two different photos can genuinely share a timestamp). `by-date`
-  groups into `YYYY_MM/` subdirectories and `by-kind` into a mime
-  family (`image/`, `video/`, `audio/`, `document/`, `other/`);
-  `by-person`/`group-by-<label>` need meaning data dacru has no door
-  of its own for yet, so everything lands in one `ungrouped/` bucket
-  — honestly degraded, never a silent misgroup (a follow-up once
-  dacru can ask lanli directly).
+  groups into `YYYY_MM/` subdirectories; `by-person`/`group-by-<label>`
+  need meaning data dacru has no door of its own for yet, so everything
+  lands in one `ungrouped/` bucket — honestly degraded, never a silent
+  misgroup (a follow-up once dacru can ask lanli directly), and pinned
+  by `an_unshaped_group_lands_in_ungrouped`.
+- **`by-kind` buckets by the eight kind words** — `image/`, `video/`,
+  `audio/`, `document/`, `text/`, `archive/`, `code/`, `other/`
+  (2026-09-09, the hardening plan's S3). It used to fold everything
+  into five mime families of its own making, with `text/*` and
+  `application/*` both landing in `document/` — so a checkout's worth
+  of source and a pile of zips disappeared into the bucket the PDFs
+  were in, and the mount's `by-kind/` and the same view's `kind` filter
+  meant different things by the word. The eight are
+  `smuni::rules::kind_of_parts`' (`docs/kurji.md`, item 4), and the
+  mount reads them off `Record::kind_word`: the node's own word where
+  the door sent one (`facts/mine` rows carry `kind`), the same
+  mime-then-extension mirror otherwise.
+
+  **A word this build doesn't know is re-derived, never rendered.**
+  That is a mount rule before it is a parity rule: a kind word here
+  becomes a *directory name*, so a string off the wire must never
+  reach a path. An unrecognized `kind` is treated as though the door
+  had said nothing — derived like any other row, landing in `other` —
+  rather than minting a directory nobody asked for
+  (`kind_buckets_speak_the_eight_words`).
+- **A layout this build can't draw lists flat** (2026-09-09, the
+  hardening plan's S1). The client's `Shape` had five variants and no
+  catch-all while the server had seven and a documented degrade, so a
+  single view with an unknown layout failed the whole `Vec<ViewMeta>`
+  parse and took **the entire `kurji/` views tier** to `EIO` with it.
+  Two fixes: the wire tolerates an unknown word as `Shape::Unknown` and
+  degrades it to flat in `group_key`, the server's own rule (a render
+  can fall back; a question cannot), and the views list is parsed **per
+  element**, dropping only the items that can't be read, with one warn.
+  One hostile view can no longer take the tier down
+  (`an_unknown_layout_renders_flat_never_eio`,
+  `one_unreadable_view_doesnt_take_the_list_down`).
+
+  **There is deliberately no `Tree` variant on this side.** The server
+  has one (`Shape::Tree`, the wire half of item 5) and the web offers
+  and persists it, which is exactly why the tolerance had to exist
+  first: `"tree"` parses here as `Unknown` and lists flat, and it stays
+  that way until the mount actually renders trees. Adding the variant
+  before the renderer would only move the lie from the parse to the
+  listing.
 - **`.librarian` and `.status`, per view root** (dacru asks #3, #4 —
   re-aimed at views): `.librarian` explains the view itself (name,
   layout, member count) the way a shelf explains its inference;
   `.status` carries the honesty line — how many members are in, and,
   when a meaning filter couldn't resolve, why. The near-miss half of
-  the honesty line ("9 more look close") needs kurji's `/edge` door,
-  not built as this seam lands; `.status` says what's already honest
-  without it.
+  the honesty line ("9 more look close") is kurji's `GET
+  /kurji/views/{id}/edge`, a REST door the mount doesn't dial (it reads
+  views over the socket), so `.status` says what the paged answer
+  already carries and never claims the rest. **2026-09-09:** it also
+  says when the members are all there but the *order* isn't the one the
+  view asked for — a `closest` view whose ranking needed a librarian
+  that was quiet answers complete, with a reason, and a view silently
+  in the wrong order is exactly the kind of small lie this file exists
+  to refuse.
 - **No verbs that move a user's file.** `create`/`mkdir`/`unlink` under
   a view dir refuse (`EPERM`, one sentence logged); `mv` into or out of
   a view is the generic kurji-room rename refusal, extended with a

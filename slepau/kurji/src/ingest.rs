@@ -4,8 +4,7 @@
 //!   missing subset out. On the second machine this is the whole trick.
 //!   Had means *you* have it: a record you own, not merely a blob this box
 //!   holds — a hash is an address, never a key to somebody else's content
-//!   (`docs/kurji.md`'s household stance; TODO(kurji-hardening: wave5c)
-//!   writes that paragraph).
+//!   (`docs/kurji.md`, "The household stance").
 //! - `POST /ingest/blobs` — batched blob landing: multipart, each part
 //!   named by the blake3 of its bytes, hashed as it streams and verified
 //!   before it's named, idempotent by content address. Every landed blob

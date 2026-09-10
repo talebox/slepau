@@ -110,9 +110,8 @@ fn reader<'a>(
 /// The librarian is the exception, and not much of one: it reads the
 /// whole tree by design (`docs/lanli.md`, ask #1 — the hashes are how it
 /// tells a file's spots from its record) and it holds no bytes, because
-/// the blob door below is owners-only and a service owns nothing.
-/// TODO(kurji-hardening: wave5c) — `docs/kurji.md` says the household
-/// stance out loud.
+/// the blob door below is owners-only and a service owns nothing
+/// (`docs/kurji.md`, "The household stance").
 struct Asker<'a> {
 	user: &'a str,
 	librarian: bool,

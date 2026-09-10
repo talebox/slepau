@@ -55,6 +55,13 @@
 	export let paint = undefined;
 	export let strength = null;
 	export let settling = [];
+	/** What the shape on the picker isn't doing, when nobody above us is
+	 * saying it (`views.js`'s `layout_notice`). The browse split has head
+	 * lines of its own and passes `""`; the build split has none, and the
+	 * field only ever draws flat-or-tree — so without this a grouping
+	 * shape renders flat there with nothing said, which is the one thing
+	 * a degrade may not do. */
+	export let layout_note = "";
 	export let on_open = undefined;
 	export let on_remove = undefined;
 	export let on_clear = undefined;
@@ -182,6 +189,9 @@
 		{/if}
 		{#if treeless}
 			<span class="note">the tree hasn't answered yet</span>
+		{/if}
+		{#if layout_note}
+			<span class="note">{layout_note}</span>
 		{/if}
 		<span class="grow" />
 		<span class="seg">

@@ -67,7 +67,6 @@
 	import { delete_shape } from "./refs";
 	import { drops_from_data_transfer, path_headers } from "./drop_paths";
 	import {
-		KIND_FACETS,
 		apply_fence,
 		clock_of,
 		count_word,
@@ -80,10 +79,11 @@
 		get_view,
 		group_of,
 		is_blank_membership,
-		kind_word,
+		layout_notice,
 		layout_wire,
 		patch_view,
 		refusal_sentence,
+		sections_of,
 		shape_of,
 		view_room_path,
 	} from "./views";
@@ -371,66 +371,37 @@
 
 	function order_for_display(mids, snap, question, biggest) {
 		if (biggest) return mids;
-		const shape = question.layout;
-		if (shape === "by-person") return group_order(person_groups(mids, snap));
-		if (shape === "by-kind") return group_order(kind_groups(mids, snap));
-		if (shape === "group-by")
-			return group_order(label_groups(mids, snap, question.group ?? ""));
+		if (GROUPED.has(question.layout))
+			return grouped_sections(mids, snap, question)
+				.filter((i) => i.media)
+				.map((i) => i.media.id);
 		if (question.order === "closest") return mids;
 		const ts = (mid) => fact_ts(snap, snap.facts.get(mid), question.clock);
 		const dated = mids.filter((m) => ts(m) != null).sort((a, b) => ts(b) - ts(a));
 		const undated = mids.filter((m) => ts(m) == null);
 		return undated.length ? [...dated, ...undated] : dated;
 	}
-	const group_order = (groups) => groups.flatMap((g) => g.ids);
 
-	/** Groups for `by-person`: first person mark wins, people in one
-	 * stable alphabetical order (offer's own); the unclaimed tail says so. */
-	function person_groups(mids, snap) {
-		const people = [];
-		for (const e of (snap.marks ?? new Map()).values())
-			if (e.kind === "person") people.push(e);
-		people.sort((a, b) => a.word.localeCompare(b.word));
-		const groups = new Map();
-		const loose = [];
-		for (const mid of mids) {
-			const who = people.find((p) => p.marks.has(mid));
-			if (!who) {
-				loose.push(mid);
-				continue;
-			}
-			if (!groups.has(who.word)) groups.set(who.word, { label: who.word, ids: [] });
-			groups.get(who.word).ids.push(mid);
-		}
-		const out = [...groups.values()];
-		if (loose.length) out.push({ label: "No one named", ids: loose });
-		return out;
-	}
-	const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
-	function kind_groups(mids, snap) {
-		const groups = new Map();
-		for (const mid of mids) {
-			const k = snap.facts.get(mid)?.kind ?? "other";
-			if (!groups.has(k)) groups.set(k, { label: cap(kind_word(k)), ids: [] });
-			groups.get(k).ids.push(mid);
-		}
-		return [
-			...KIND_FACETS.filter((k) => groups.has(k)),
-			...[...groups.keys()].filter((k) => !KIND_FACETS.includes(k)),
-		].map((k) => groups.get(k));
-	}
-	/** `group-by` a label: has/hasn't, at the index's own default floor. */
-	function label_groups(mids, snap, word) {
-		const marks = snap.marks?.get(`label:${word}`)?.marks;
-		const has = [];
-		const hasnt = [];
-		for (const mid of mids) ((marks?.get(mid)?.s ?? 0) >= 0.6 ? has : hasnt).push(mid);
-		const out = [];
-		if (has.length) out.push({ label: `“${word}”`, ids: has });
-		if (hasnt.length)
-			out.push({ label: word ? `Not “${word}”` : "Everything else", ids: hasnt });
-		return out;
-	}
+	// ── the grouped shapes are `views.js`'s, not this file's ────────────
+	// One sectioning for the screen and the mount both (`docs/kurji.md`,
+	// "Two renderers, one spec"): the room used to group inline, which is
+	// how it came to claim `Not “x”` for a label the librarian never
+	// answered for, and to file a photo under a person off a 0.02 hunch.
+	// `sections_of` reads at the view's own floor and says *Ungrouped*
+	// where there's no answer to stand on, with `layout_notice` saying
+	// why. `by-date` stays this file's: the room sections on the
+	// *question's* clock and cuts a day header under each month, neither
+	// of which a bare list section knows. `tree` is the field's branch.
+	const GROUPED = new Set(["by-person", "by-kind", "group-by"]);
+	/** ids → the snapshot's own rows, which are what `sections_of` calls a
+	 * media: each carries its `id`, its `kind` and its clocks. */
+	const facts_of = (mids, snap) => mids.map((mid) => snap.facts.get(mid)).filter(Boolean);
+	const grouped_sections = (mids, snap, question) =>
+		sections_of(
+			layout_wire(question.layout, question.group ?? ""),
+			facts_of(mids, snap),
+			snap.marks,
+		);
 
 	// ── the browse flow, windowed (review §4.1: local ids, windowed render) ─
 	const STEP = 240;
@@ -452,29 +423,20 @@
 	 * *moves* shared cells instead of tearing them down (All's own move). */
 	function make_items(slice, snap, question, biggest) {
 		if (!snap) return [];
-		const shape = question.layout;
 		if (!biggest) {
-			if (shape === "by-person") return group_items(person_groups(slice, snap), "p", snap);
-			if (shape === "by-kind") return group_items(kind_groups(slice, snap), "k", snap);
-			if (shape === "group-by")
-				return group_items(label_groups(slice, snap, question.group ?? ""), "g", snap);
+			// A section's header is `{key, month}` — the shared list's own
+			// field name — and its cells come back as `{key, media}`, which
+			// here is the snapshot row this grid draws.
+			if (GROUPED.has(question.layout))
+				return grouped_sections(slice, snap, question).map((i) =>
+					i.media ? { key: i.key, fact: i.media } : i,
+				);
 			if (question.order !== "closest") return date_items(slice, snap, question.clock);
 		}
 		// Biggest and closest are their own narration — no date story.
 		return slice
 			.map((mid) => ({ key: mid, fact: snap.facts.get(mid) }))
 			.filter((i) => i.fact);
-	}
-	function group_items(groups, tag, snap) {
-		const out = [];
-		for (const g of groups) {
-			out.push({ key: `${tag}:${g.label}`, month: g.label });
-			for (const mid of g.ids) {
-				const fact = snap.facts.get(mid);
-				if (fact) out.push({ key: mid, fact });
-			}
-		}
-		return out;
 	}
 	/** Month + day headers off the question's clock; the undated land in
 	 * one honest "Sometime" tail (the ordering put them last already). */
@@ -640,6 +602,21 @@
 		const s = sentence_of(question.membership, filter_label);
 		return `${question.q ? `${s} · “${question.q}”` : s} · ${n}`;
 	}
+	/** The second quiet line: what the shape on the picker isn't doing —
+	 * a layout that degrades has to say so (`views.js`'s `layout_notice`,
+	 * the same honesty as a count we couldn't get). `tree` is the one
+	 * shape this screen really draws, in the field below, so its "a list
+	 * can't draw a tree" apology would be a lie here.
+	 *
+	 * Both splits say it. Browse renders it as a head line here; the
+	 * build split has no head lines, so the same sentence goes down to
+	 * the field's own head (`Field.svelte`'s `layout_note`, beside
+	 * `treeless`) — the field draws flat-or-tree by its own toggle, so
+	 * every grouping shape is flat there and has to admit it. */
+	$: layout_line =
+		question.layout === "tree"
+			? ""
+			: layout_notice(layout_wire(question.layout, question.group), snap?.marks);
 	$: narrowed = !!question.q || !is_blank_membership(question.membership);
 
 	// ── toolbar tools: search (the Words tail) and Biggest ──────────────
@@ -904,6 +881,7 @@
 					{paint}
 					strength={swept?.strength}
 					{settling}
+					layout_note={layout_line}
 					on_open={open_media}
 					on_remove={view ? take_out : null}
 					on_clear={clear_question}
@@ -930,6 +908,9 @@
 	{:else}
 		{#if head_line}
 			<p class="quiet-line">{head_line}</p>
+		{/if}
+		{#if layout_line}
+			<p class="quiet-line">{layout_line}</p>
 		{/if}
 		{#if settling.length}
 			<p class="quiet-line" transition:slide={{ duration: 150 }}>

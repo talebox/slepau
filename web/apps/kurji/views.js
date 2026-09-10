@@ -463,16 +463,30 @@ export const remove_folder_out = (membership, path) => ({
 
 // ── layout — a spec, not a place ──────────────────────────────────────────
 
+/**
+ * Every layout on offer — and **only** what some surface really draws
+ * (`docs/kurji.md`, "Two renderers, one spec"): the list surface
+ * sections five of them here (`sections_of`), and `tree` is the sixth
+ * because the grid draws it — `Room.svelte` hands it to `Field.svelte`,
+ * which lays it out off `tree.js` into `TreeBox`. The **mount** doesn't:
+ * `tree` reaches the client as an unknown shape and a view wearing it
+ * lists flat there, with `.librarian` saying so (`dacru/src/kurji.rs`'s
+ * `librarian_text`). `note` is the word the picker wears as a title,
+ * `ORDERS`' own idiom: a shape that draws somewhere in particular has
+ * to say where, or picking it looks like nothing happened — and a note
+ * promising a rendering that doesn't happen is the same lie the other
+ * way round.
+ */
 export const SHAPES = [
-	{ value: "flat", label: "Flat" },
-	{ value: "by-date", label: "By date" },
-	{ value: "by-person", label: "By person" },
-	{ value: "by-kind", label: "By kind" },
-	{ value: "group-by", label: "Group by a label" },
+	{ value: "flat", label: "Flat", note: "one long list" },
+	{ value: "by-date", label: "By date", note: "months, newest first" },
+	{ value: "by-person", label: "By person", note: "one section per person named" },
+	{ value: "by-kind", label: "By kind", note: "pictures, video, notes — eight kinds" },
+	{ value: "group-by", label: "Group by a label", note: "has it, hasn't" },
 	// Where these things live (item 5). Offered only now that the page
 	// can answer `places` — a layout with nothing to build itself from
 	// had no business being in this list (`tree.js`).
-	{ value: "tree", label: "Tree" },
+	{ value: "tree", label: "Tree", note: "your folders, here in the grid" },
 ]
 
 /** `shape` is `"flat" | "by-date" | "by-person" | "by-kind" | "group-by"
@@ -552,9 +566,19 @@ export const count_label = (count) =>
 /** The one quiet line a built view carries: `{in, close}` →
  * "212 in, 9 more look close." (`docs/kurji.md`, "Honesty"). `in: null`
  * is the same honest-absent as a null count; `close` of 0 drops its own
- * clause rather than saying "0 more". */
+ * clause rather than saying "0 more".
+ *
+ * An absent answer says **why** when the door told us: `GET
+ * /kurji/views/{id}/edge` carries a `reason` beside the nulls (the same
+ * sentence the paged door has always answered with, and the one the
+ * mount puts in `.status`), and "we couldn't ask" and "there's nothing
+ * close" are two different facts. No reason on the wire — an older box,
+ * or a door with nothing to explain — keeps the plain line. */
 export const edge_line = (edge) => {
-	if (!edge || edge.in == null) return "Can't tell what's close yet."
+	if (!edge || edge.in == null)
+		return edge?.reason
+			? `Can't tell what's close yet — ${String(edge.reason).replace(/([^.!?])$/, "$1.")}`
+			: "Can't tell what's close yet."
 	const close = edge.close ?? 0
 	return close > 0
 		? `${count_word(edge.in)} in, ${count_word(close)} more look close.`
@@ -623,16 +647,22 @@ export const detent_row = (cumulative = []) => {
  * dialog (`docs/kurji.md`'s brief: "show that sentence as it is given").
  * `fetchE` rejects with `"<status> <body>"`; this drops the leading code,
  * the one thing about the wire that isn't the sentence itself. Covers the
- * rare "the view itself is gone" rejection — the ordinary per-id refusal
- * comes back as a 200, see `fence_refusals` below. */
+ * two whole-call rejections — the view is gone (`404`), or it moved while
+ * we were asking (`409`, "The view moved while we were asking — try
+ * again.", nothing written) — where the per-id refusal comes back inside a
+ * `200`, see `fence_refusals` below. */
 export const refusal_sentence = (err) => String(err ?? "").replace(/^\d{3}\s*/, "")
 
 /**
- * `POST /kurji/views/{id}/fence`'s answer is always 200 for a live view —
- * a drop-in that can't be made true is one entry in `refused`, never a
- * thrown error (`slepau/kurji/src/views.rs`'s `views_fence`: "refuses one
- * sentence at a time, never a silent no-op"). This is that sentence,
- * ready for a notification, one per refused id.
+ * `POST /kurji/views/{id}/fence` answers `{view, added, refused, out,
+ * unin, unout}`, and **all four verbs refuse one id at a time**: a
+ * drop-in, drag-out, `unin` or `unout` that can't be made true is one
+ * `{id, why}` in `refused` — never a silent no-op, never a thrown error
+ * (`slepau/kurji/src/views.rs`'s `views_fence`). Either side of the fence
+ * is capped at `FENCE_CAP` (4096), and hitting it is refused the same
+ * way. This is that sentence, ready for a notification, one per refused
+ * id; the whole call only throws when the view is gone or moved
+ * (`refusal_sentence` above).
  */
 export const fence_refusals = (result) => (result?.refused ?? []).map((r) => r.why)
 
@@ -701,11 +731,60 @@ export const debounce_trailing = (fn, ms) => {
 
 // ── rendering a built view — the grid's grouping ──────────────────────────
 
-/** `layout.shape` groups its members for section headers; `flat` (and any
- * shape this module doesn't otherwise section) just lists them. Mirrors
- * `All.svelte`'s own timeline grouping (`make_t_items`), off `taken.ts` —
- * a view can hold undated members the timeline never shows, so those land
- * in one "Undated" tail instead of being dropped. */
+// One section list, two item kinds: a header is `{key, month}` — the
+// timeline's own field name, kept so **one** renderer serves every shape
+// — and a cell is `{key, media}`. Everything below builds that list; the
+// branch is `sections_of`, and `layout_notice` is the line it owes a
+// person when the sectioning isn't the real thing.
+
+/** The name the ungrouped bucket wears, the mount's own word for the
+ * same degrade (`dacru/src/kurji.rs`'s `group_key`: "everything lands in
+ * one bucket... honest-degraded, never a silent misgroup") — so the two
+ * surfaces bucket alike, and a person moving between them meets one
+ * vocabulary. */
+export const UNGROUPED = "ungrouped"
+
+/** `likely` (`Detent::floor`, the same 0.6 `engine.js`'s `FLOORS` pins).
+ * `GET /lanli/marks` ships every guess it has down to 0.01, so a section
+ * header — which is a *claim* about what a thing is — reads at the
+ * view's own default detent instead of at the widest one. */
+const LIKELY_FLOOR = 0.6
+
+const cap_first = (s) => String(s).charAt(0).toUpperCase() + String(s).slice(1)
+
+/** Groups → the one flat keyed list a grid renders: a header, then its
+ * cells, in the groups' own order. An empty group never gets a header —
+ * a section with nothing under it is furniture. */
+const section_items = (groups) => {
+	const out = []
+	for (const g of groups) {
+		if (!g.medias.length) continue
+		out.push({ key: g.key, month: g.label })
+		for (const media of g.medias) out.push({ key: media.id, media })
+	}
+	return out
+}
+
+/** The librarian's words of one kind out of a snapshot's marks
+ * (`snapshot.js`'s `fold_marks` keys them `"<kind>:<word>"`); empty when
+ * it hasn't answered, which is a degrade and never a throw. */
+const words_of = (marks, kind) => {
+	if (typeof marks?.values !== "function") return []
+	const out = []
+	for (const w of marks.values()) if (w?.kind === kind && w.word) out.push(w)
+	return out
+}
+
+/** One word's scores, `Map<id, {s}>` — `undefined` when the librarian
+ * never said anything about it, which is not the same as nobody carrying
+ * it and is why the callers below tell those two apart. */
+const word_marks = (marks, kind, word) =>
+	word && typeof marks?.get === "function" ? marks.get(`${kind}:${word}`)?.marks : undefined
+
+/** `by-date`: one header per month off `taken.ts`, mirroring
+ * `All.svelte`'s own timeline grouping (`make_t_items`) — a view can hold
+ * undated members the timeline never shows, so those land in one
+ * "Undated" tail instead of being dropped. */
 export const by_date_sections = (medias = []) => {
 	const out = []
 	let last_month
@@ -731,9 +810,161 @@ export const by_date_sections = (medias = []) => {
 
 export const flat_sections = (medias = []) => medias.map((media) => ({ key: media.id, media }))
 
-/** Which sectioning a layout wants — the view page's one branch. */
-export const sections_of = (layout, medias) =>
-	shape_of(layout) === "by-date" ? by_date_sections(medias) : flat_sections(medias)
+/**
+ * `by-kind`: the eight words the record carries itself (`KIND_FACETS`,
+ * `KindFacet` server-side — the very field the wire puts on a facts row),
+ * in that order, and a ninth word a newer box knows after them rather
+ * than swept into "other". The mount buckets by the same eight
+ * (`dacru/src/kurji.rs`'s `group_key`), which is the whole point: kind is
+ * media's own answer, no librarian in it, so **this shape can't degrade**
+ * — the two surfaces owe each other the same sections.
+ */
+export const by_kind_sections = (medias = []) => {
+	const groups = new Map()
+	for (const media of medias) {
+		if (!media) continue
+		const kind = media.kind || "other"
+		if (!groups.has(kind)) groups.set(kind, [])
+		groups.get(kind).push(media)
+	}
+	const order = [
+		...KIND_FACETS.filter((k) => groups.has(k)),
+		...[...groups.keys()].filter((k) => !KIND_FACETS.includes(k)),
+	]
+	return section_items(
+		order.map((k) => ({
+			key: `k:${k}`,
+			label: cap_first(kind_word(k)),
+			medias: groups.get(k),
+		})),
+	)
+}
+
+/**
+ * `by-person`: one section per person the librarian named, in one stable
+ * alphabetical order, the first name that claims a record winning it —
+ * and everyone nobody named in the `UNGROUPED` tail, which is where
+ * **all** of them land when lanli hasn't answered at all (the mount's own
+ * degrade). `marks` is the snapshot's map (`snapshot.js`'s `fold_marks`):
+ * `Map<"person:<word>", {kind, word, marks: Map<id, {s}>}>`; leave it out
+ * and the whole view is honestly ungrouped.
+ */
+export const by_person_sections = (medias = [], marks) => {
+	const people = words_of(marks, "person").sort((a, b) => a.word.localeCompare(b.word))
+	const named = new Map(people.map((p) => [p.word, []]))
+	const loose = []
+	for (const media of medias) {
+		if (!media) continue
+		const who = people.find((p) => (p.marks?.get(media.id)?.s ?? 0) >= LIKELY_FLOOR)
+		if (who) named.get(who.word).push(media)
+		else loose.push(media)
+	}
+	return section_items([
+		...people.map((p) => ({ key: `p:${p.word}`, label: p.word, medias: named.get(p.word) })),
+		{
+			key: UNGROUPED,
+			label: people.length ? "No one named" : cap_first(UNGROUPED),
+			medias: loose,
+		},
+	])
+}
+
+/**
+ * `group-by <label>`: what the librarian marks with that word, then the
+ * `UNGROUPED` tail for the rest — the same two-way split the room reads,
+ * at the same floor. A word nobody carries (or a librarian that never
+ * answered) leaves every record in the tail, and the tail says
+ * *"Ungrouped"* rather than *Not “x”*, because "we couldn't ask" and "it
+ * isn't x" are two different claims. `layout_notice` is the line that
+ * says which.
+ */
+export const by_label_sections = (medias = [], marks, word) => {
+	const scores = word_marks(marks, "label", word)
+	const has = []
+	const hasnt = []
+	for (const media of medias) {
+		if (!media) continue
+		if ((scores?.get(media.id)?.s ?? 0) >= LIKELY_FLOOR) has.push(media)
+		else hasnt.push(media)
+	}
+	return section_items([
+		{ key: `g:${word ?? ""}`, label: `“${word ?? ""}”`, medias: has },
+		{
+			key: UNGROUPED,
+			// Only a word the librarian actually answered for may claim a
+			// negative; otherwise the tail is the mount's own bucket.
+			label: scores?.size ? `Not “${word}”` : cap_first(UNGROUPED),
+			medias: hasnt,
+		},
+	])
+}
+
+/**
+ * Which sectioning a layout wants — the list surface's one branch, and
+ * the web half of the parity the mount keeps (`docs/kurji.md`, "Two
+ * renderers, one spec"). Five of `SHAPES`' six are this module's; `tree`
+ * is no list's — it is the field's, `Field.svelte` off `tree.js` — and a
+ * shape this build has never heard of falls through to flat the way the
+ * record's own wire tolerates an unknown one.
+ *
+ * **Both of those fall-throughs owe a sentence** — `layout_notice`'s.
+ * Sectioning `by-date` alone and letting the other four render flat with
+ * nothing said was the bug this replaced: a layout that quietly does
+ * nothing is a layout that lies.
+ *
+ * `Room.svelte` is the caller, and it hands the three *grouping* shapes
+ * here — that is where the parity has to hold, because a section header
+ * is a claim about what a thing is. It keeps `by-date` itself: the room
+ * sections on the question's own clock and cuts a day header under each
+ * month, and this list knows neither.
+ */
+export const sections_of = (layout, medias, marks) => {
+	switch (shape_of(layout)) {
+		case "by-date":
+			return by_date_sections(medias)
+		case "by-kind":
+			return by_kind_sections(medias)
+		case "by-person":
+			return by_person_sections(medias, marks)
+		case "group-by":
+			return by_label_sections(medias, marks, group_of(layout))
+		default:
+			return flat_sections(medias)
+	}
+}
+
+/**
+ * The one line a layout owes a person when what's on screen isn't what
+ * the shape promised — `""` when the sectioning is the real thing. Same
+ * honesty this file already keeps for a count it couldn't get
+ * (`count_label`, `counts_gap`): degrade **visibly**, never silently. A
+ * renderer that drops this line is back to the silent flat render it
+ * replaced.
+ */
+export const layout_notice = (layout, marks) => {
+	const shape = shape_of(layout)
+	switch (shape) {
+		case "flat":
+		case "by-date":
+		case "by-kind":
+			return ""
+		case "tree":
+			return "A list can't draw a tree — the grid can."
+		case "by-person":
+			return words_of(marks, "person").length
+				? ""
+				: "No one's been named yet, so it's all one pile."
+		case "group-by": {
+			const word = group_of(layout)
+			if (!word) return "Pick a label to group by."
+			return word_marks(marks, "label", word)?.size
+				? ""
+				: `Nothing's labelled “${word}” yet, so it's all one pile.`
+		}
+		default:
+			return "This box doesn't know that layout yet — here it's a plain list."
+	}
+}
 
 // ── the doors (`CONTRACT-views.md`) ───────────────────────────────────────
 
@@ -772,23 +1003,44 @@ export const delete_view = async (id) => {
 	return fetchE(`/kurji/views/${id}`, { method: "DELETE" })
 }
 
+/** The fence's four verbs, the door's own words (`slepau/kurji/src/
+ * views.rs`'s `FenceBody`): drop-in, drag-out, and the undo of each —
+ * `unin` erases a drop-in's entry, `unout` puts a dragged-out record
+ * back on the membership's own terms. */
+export const FENCE_VERBS = ["in", "out", "unin", "unout"]
+
+/** What [`fence_view`] puts on the wire, on its own so it can be read
+ * without one: the four verbs, in the door's own order, and nothing
+ * else. A word that isn't a verb never reaches the door — it would be
+ * ignored there, which is the silent no-op again. */
+export const fence_body = (verbs = {}) => {
+	const body = {}
+	for (const verb of FENCE_VERBS) if (verbs[verb]?.length) body[verb] = verbs[verb]
+	return body
+}
+
 /**
- * `POST /kurji/views/{id}/fence` `{in?: [id], out?: [id]}` — the two
- * verbs, always available (`CONTRACT-views.md`, "The fence, precisely").
- * Landing from agent C1 the same wave this was built; the shape here is
- * the ratified contract's, not yet read off the running door.
+ * `POST /kurji/views/{id}/fence` `{in?, out?, unin?, unout?}`, every one
+ * a list of ids (`CONTRACT-views.md`, "The fence, precisely"). All four
+ * ride, because a verb this helper doesn't carry is a body the door
+ * receives empty — a POST that does nothing and says nothing, which is
+ * the one thing a fence must never be. An empty list is left out
+ * entirely rather than sent as `[]`. The answer is `fence_refusals`' —
+ * every verb refuses one id at a time, inside a `200`.
  */
-export const fence_view = async (id, { in: in_ids, out: out_ids } = {}) => {
+export const fence_view = async (id, verbs = {}) => {
 	const { fetchJson } = await net()
-	return fetchJson(`/kurji/views/${id}/fence`, {
-		body: { ...(in_ids?.length ? { in: in_ids } : {}), ...(out_ids?.length ? { out: out_ids } : {}) },
-	}).then((v) => v.json())
+	return fetchJson(`/kurji/views/${id}/fence`, { body: fence_body(verbs) }).then((v) =>
+		v.json(),
+	)
 }
 
 /**
  * `GET /kurji/views/{id}/edge` — the near-misses, for the builder alone
- * (`docs/kurji.md`: "there is no separate review room"). Same shape as
- * `fence_view` above: ratified, not yet confirmed against a running door.
+ * (`docs/kurji.md`: "there is no separate review room"). `{in, close,
+ * near}`, and a `reason` beside them when the first two are `null` —
+ * both of which `edge_line` says, because an absent answer with no why
+ * attached is one nobody can act on.
  */
 export const edge_of = async (id) => {
 	const { fetchE } = await net()

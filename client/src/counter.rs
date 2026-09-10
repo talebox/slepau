@@ -81,7 +81,24 @@ pub struct Record {
 	/// When it was captured, when anybody knows.
 	#[serde(default)]
 	pub taken: Option<Taken>,
+	/// The node's own word for what this is, one of [`KINDS`] — the
+	/// `facts/mine` rows carry it (`slepau/kurji/src/db/facts_mine.rs`,
+	/// `KindFacet::word_of`), a view's paged rows don't yet. Absent is
+	/// "the door didn't say", not "unknown kind": [`Record::kind_word`] is
+	/// what a renderer asks either way.
+	#[serde(default)]
+	pub kind: Option<String>,
 }
+
+/// The eight words a kind comes in (`docs/kurji.md`, item 4) — decided in
+/// one place, `smuni::rules::kind_of_parts`, which this crate can't link
+/// (no server deps, and it builds for Android). So: the node's own word
+/// wins whenever the door sends one, and what's below is the mirror for
+/// a door that doesn't — mime, then the name's extension, exactly the
+/// two legs `kind_of_parts` has left once the probe is off the wire.
+pub const KINDS: [&str; 8] = [
+	"image", "video", "audio", "document", "text", "archive", "code", "other",
+];
 
 impl Record {
 	/// The timestamp a `stat` should show: when it was taken, if that's
@@ -95,6 +112,98 @@ impl Record {
 			.unwrap_or(self.created);
 		secs.saturating_mul(1_000_000_000)
 	}
+
+	/// What kind of thing this is, in the counter's own eight words — the
+	/// record's if the door sent one it can read, derived otherwise. Never
+	/// a ninth word: a kind this build doesn't know is derived like any
+	/// other row, which lands it in `other` rather than minting a bucket
+	/// nobody asked for (and, at a mount, a directory name off the wire).
+	pub fn kind_word(&self) -> &str {
+		match self.kind.as_deref() {
+			Some(word) if KINDS.contains(&word) => word,
+			_ => kind_from_mime(&self.meta.mime)
+				.or_else(|| kind_from_name(&self.name))
+				.unwrap_or("other"),
+		}
+	}
+}
+
+/// The mime leg of [`Record::kind_word`] — `smuni::rules`' own, verbatim:
+/// the office/e-book family and the archive family first, since both live
+/// under `application/`, then the type prefix.
+fn kind_from_mime(mime: &str) -> Option<&'static str> {
+	if mime.is_empty() {
+		return None;
+	}
+	if mime == "application/pdf"
+		|| mime.starts_with("application/msword")
+		|| mime.starts_with("application/vnd.openxmlformats")
+		|| mime.starts_with("application/vnd.oasis.opendocument")
+		|| mime == "application/epub+zip"
+	{
+		return Some("document");
+	}
+	if matches!(
+		mime,
+		"application/zip"
+			| "application/x-tar"
+			| "application/gzip"
+			| "application/x-bzip2"
+			| "application/x-xz"
+			| "application/x-7z-compressed"
+			| "application/vnd.rar"
+			| "application/x-rar-compressed"
+			| "application/x-iso9660-image"
+	) {
+		return Some("archive");
+	}
+	match mime.split('/').next() {
+		Some("image") => Some("image"),
+		Some("video") => Some("video"),
+		Some("audio") => Some("audio"),
+		Some("text") => Some("text"),
+		_ => None,
+	}
+}
+
+/// The name leg — the honest third one, because a sniffer sees no mime at
+/// all on plain text and code, and `code` has no mime family to sit in.
+fn kind_from_name(name: &str) -> Option<&'static str> {
+	let (stem, ext) = name.rsplit_once('.')?;
+	if stem.is_empty() || ext.is_empty() || ext.len() > 9 {
+		return None;
+	}
+	let ext = ext.to_lowercase();
+	let table: &[(&'static str, &[&str])] = &[
+		("image", &[
+			"jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "avif", "tif", "tiff", "bmp",
+			"svg", "cr2", "nef", "dng", "arw",
+		]),
+		("video", &[
+			"mp4", "mkv", "mov", "avi", "webm", "m4v", "mts", "3gp", "wmv", "flv",
+		]),
+		("audio", &[
+			"mp3", "flac", "wav", "ogg", "m4a", "opus", "aac", "wma", "aiff",
+		]),
+		("document", &[
+			"pdf", "doc", "docx", "odt", "xls", "xlsx", "ods", "ppt", "pptx", "odp", "rtf",
+			"epub",
+		]),
+		("text", &[
+			"txt", "md", "markdown", "csv", "json", "toml", "yaml", "yml", "log", "ini",
+		]),
+		("archive", &[
+			"zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "iso", "dmg",
+		]),
+		("code", &[
+			"rs", "py", "js", "ts", "jsx", "tsx", "c", "h", "cpp", "hpp", "java", "go", "rb",
+			"php", "sh", "nu", "swift", "kt", "cs", "css", "html", "svelte",
+		]),
+	];
+	table
+		.iter()
+		.find(|(_, exts)| exts.contains(&ext.as_str()))
+		.map(|(kind, _)| *kind)
 }
 
 /// One page of the counter's view — or a view's own. `complete` and
@@ -102,10 +211,14 @@ impl Record {
 /// `slepau/kurji/src/socket.rs::get_view_paged`); the root listing never
 /// sets them, so they default true/absent — the honest shape for a
 /// listing that never needed lanli in the first place.
+///
+/// The rows stay **unread** here on purpose: a page parsed whole is only
+/// as readable as its worst row, and one row nobody can read must never
+/// cost a person the other ninety-nine ([`read_page`]).
 #[derive(Debug, Default, Deserialize)]
 struct Paged {
 	#[serde(default)]
-	data: Vec<Record>,
+	data: Vec<serde_json::Value>,
 	#[serde(default = "complete_default")]
 	complete: bool,
 	#[serde(default)]
@@ -118,8 +231,7 @@ fn complete_default() -> bool { true }
 /// (`docs/kurji.md`, "Layout is a spec, not a place"): the shape decides
 /// whether the mount groups a view's members into subdirectories, and
 /// `name` decides what a member's filename is derived from.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Shape {
 	Flat,
 	ByDate,
@@ -127,6 +239,45 @@ pub enum Shape {
 	ByKind,
 	/// `group-by-<label>` — the label named, not the word "label".
 	GroupBy(String),
+	/// A shape this renderer can't draw — one a newer Talebox knows, and
+	/// `tree` (`slepau/kurji/src/db/views.rs`'s `Shape::Tree`) until the
+	/// mount grows a renderer for it. **Degrades to [`Shape::Flat`]**, the
+	/// server's own rule: a layout is a render, so a view never vanishes
+	/// — and never takes the whole list with it — over one.
+	Unknown,
+}
+
+/// The two wire shapes a layout comes in — a word, or the one tagged
+/// object — plus everything else, which is what [`Shape::Unknown`] is
+/// for. Serde's `#[serde(other)]` needs a tagged enum and this is
+/// neither, so the fallback is spelled out — the same way kurji's own
+/// `ShapeWire` spells it (`slepau/kurji/src/db/views.rs`), because the
+/// two halves of one vocabulary must never disagree about a word.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ShapeWire {
+	Word(String),
+	Group {
+		#[serde(rename = "group-by")]
+		group_by: String,
+	},
+	Other(serde::de::IgnoredAny),
+}
+
+impl<'de> Deserialize<'de> for Shape {
+	fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+		Ok(match ShapeWire::deserialize(d)? {
+			ShapeWire::Word(w) => match w.as_str() {
+				"flat" => Shape::Flat,
+				"by-date" => Shape::ByDate,
+				"by-person" => Shape::ByPerson,
+				"by-kind" => Shape::ByKind,
+				_ => Shape::Unknown,
+			},
+			ShapeWire::Group { group_by } => Shape::GroupBy(group_by),
+			ShapeWire::Other(_) => Shape::Unknown,
+		})
+	}
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -165,7 +316,9 @@ pub struct ViewMeta {
 /// What a view's own listing carries besides its rows: whether it's the
 /// honest whole, or a meaning filter (label/person/event/text) lanli
 /// couldn't resolve — `docs/kurji.md`'s rule that a view never renders a
-/// plausible subset silently. The root listing is always complete.
+/// plausible subset silently. The root listing is always complete —
+/// unless the counter sent a row nobody could read, which shortens any
+/// listing and says so through these same two fields ([`read_page`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Listing {
 	pub records: Vec<Record>,
@@ -228,6 +381,153 @@ fn classify(status: u16, text: &str) -> Result<Reply, String> {
 	}))
 }
 
+fn garbled<E>(_: E) -> String { "the counter's answer didn't make sense".into() }
+
+/// The views list, read **one row at a time** — pure, so the tolerance is
+/// pinned without a server.
+///
+/// A list parsed whole is only as readable as its worst row, and this
+/// list is the mount's whole `kurji/` views tier: one view carrying
+/// something this build can't read used to mean no views at all, which
+/// at a mount is `EIO` for every one of them. So a row that won't parse
+/// is dropped with one line in the log and the rest of the list stands.
+/// Only an answer that isn't a list at all is an error.
+fn read_views(answer: &str) -> Result<Vec<ViewMeta>, String> {
+	let rows: Vec<serde_json::Value> = serde_json::from_str(answer).map_err(garbled)?;
+	Ok(
+		rows
+			.into_iter()
+			.filter_map(|row| match serde_json::from_value::<ViewMeta>(row) {
+				Ok(view) => Some(view),
+				Err(err) => {
+					log::warn!("A view this build can't read, left out of the list: {err}");
+					None
+				},
+			})
+			.collect(),
+	)
+}
+
+/// One page, read: the rows that made sense of it, where the next ask
+/// resumes, and how many rows the counter sent that nobody could read.
+#[derive(Debug)]
+struct PageRows {
+	records: Vec<Record>,
+	/// The door's own last row id — `None` ends the walk.
+	after: Option<String>,
+	dropped: usize,
+	complete: bool,
+	reason: Option<String>,
+}
+
+/// One page of a listing, read **one row at a time** — the tolerance
+/// [`read_views`] gives the views list, one level down, and pure for the
+/// same reason. A row nobody can read costs a person that row; it must
+/// never cost them the view, which at a mount is `EIO` for every file in
+/// it.
+///
+/// Three rules keep a dropped row from turning into a quiet lie:
+///
+/// - **The cursor comes off the door's page, not the readable part of
+///   it.** `after` is the last row the counter sent that yields an id —
+///   readable or not, from the row's own `id` or from the record read
+///   out of it — so a drop never moves where the next page starts: no
+///   row walked twice, none stepped over.
+/// - **A short page is never handed back as a whole one.** Every drop is
+///   counted and [`honest`] turns any count above zero into `complete:
+///   false` with a reason that says so — the channel a view already has
+///   for exactly this (`docs/kurji.md`: never a plausible subset,
+///   silently). The count a caller sees is the rows it actually got, so
+///   the count and the rows can't disagree.
+/// - **An answer that isn't a page is still an error.** Only rows
+///   degrade.
+fn read_page(answer: &str, after: Option<&str>) -> Result<PageRows, String> {
+	let page: Paged = serde_json::from_str(answer).map_err(garbled)?;
+	let id_of = |row: &serde_json::Value| -> Option<String> {
+		row.get("id")?.as_str().map(str::to_string)
+	};
+	// kurji's cursor is inclusive: the first row of every page past the
+	// first is the last row of the one before. Dropped by the door's own
+	// id, so an unreadable row can never smuggle it back in.
+	let rows: Vec<serde_json::Value> = page
+		.data
+		.into_iter()
+		.skip_while(|row| after.is_some() && id_of(row).as_deref() == after)
+		.collect();
+	let mut next: Option<String> = None;
+	let mut dropped = 0usize;
+	let mut records = Vec::with_capacity(rows.len());
+	for row in rows {
+		// Where the next page resumes: this row's own `id`, or — serde
+		// reads a struct out of a bare array too, so a readable row need
+		// not have carried the key — the one the record read out of it.
+		// Taken row by row, so "the last row of the page" means exactly
+		// that, parsed or dropped.
+		let id = id_of(&row);
+		match serde_json::from_value::<Record>(row) {
+			Ok(record) => {
+				next = id.or_else(|| Some(record.id.clone()));
+				records.push(record);
+			},
+			Err(err) => {
+				dropped += 1;
+				if id.is_some() {
+					next = id;
+				}
+				log::warn!("A record this build can't read, left off the page: {err}");
+			},
+		}
+	}
+	// `next` is `None` only for an empty page — the walk's honest end —
+	// or for one where no row yielded an id at all, and that one is
+	// always already counted in `dropped`: a row with neither its own id
+	// nor a record's is a row nothing parsed.
+	Ok(PageRows {
+		records,
+		after: next,
+		dropped,
+		complete: page.complete,
+		reason: page.reason,
+	})
+}
+
+/// What a finished walk owes its caller: rows it couldn't read make the
+/// listing **short**, and it says so through the two fields a view
+/// already carries for being short.
+///
+/// The choice this makes, deliberately: a dropped row rides the honesty
+/// channel, not the error one. `Err` here is `EIO` at a mount — a whole
+/// view unreadable over one row, the very thing the row-by-row read
+/// exists to stop — and a person can't act on an `EIO`. `complete:
+/// false` with a reason is the same shape a meaning filter lanli
+/// couldn't resolve already answers with, and the mount already puts it
+/// on the view's `.status`.
+fn honest(
+	records: Vec<Record>,
+	complete: bool,
+	reason: Option<String>,
+	dropped: usize,
+) -> Listing {
+	if dropped == 0 {
+		return Listing {
+			records,
+			complete,
+			reason,
+		};
+	}
+	let left_out = format!("{dropped} of them came back in a shape I couldn't read");
+	Listing {
+		records,
+		complete: false,
+		// Both facts, neither lost — the door's own reason first, since a
+		// half nobody could even ask for is the bigger absence.
+		reason: Some(match reason {
+			Some(why) => format!("{why}; {left_out}"),
+			None => left_out,
+		}),
+	}
+}
+
 /// The body of one page ask — pure, so the shape is pinned without a
 /// server. `after` resumes past a page's last row.
 fn page_query(after: Option<&str>, limit: usize) -> String {
@@ -256,8 +556,6 @@ mod wire {
 	/// never hang. The room's own patience is shorter still; this is the
 	/// backstop.
 	const PATIENCE: Duration = Duration::from_secs(10);
-
-	fn garbled<E>(_: E) -> String { "the counter's answer didn't make sense".into() }
 
 	/// A connection with a question or two on it. One socket, asks
 	/// numbered in order — the counter answers each with the id it was
@@ -335,7 +633,9 @@ mod wire {
 	/// grows one optional view parameter rather than a second protocol").
 	/// A view whose meaning half lanli couldn't resolve answers one empty
 	/// page with `complete: false` and `reason` set — never a walk that
-	/// quietly stops early.
+	/// quietly stops early. A row the counter sends that this build can't
+	/// read is left off the page the same way ([`read_page`]) and comes
+	/// back through those same two fields, never as a plausible whole.
 	pub async fn records_of(
 		cfg: &Config,
 		token: Option<&str>,
@@ -357,36 +657,32 @@ mod wire {
 		let mut after: Option<String> = None;
 		let mut complete = true;
 		let mut reason = None;
+		let mut dropped = 0usize;
 		for _ in 0..MAX_PAGES {
 			let body = page_query(after.as_deref(), PAGE);
 			let Some(answer) = asking.ask(&resource, Some(body)).await? else {
 				asking.close().await;
 				return Err(format!("the counter wouldn't answer {resource}"));
 			};
-			let page: Paged = serde_json::from_str(&answer).map_err(garbled)?;
+			let page = read_page(&answer, after.as_deref())?;
 			complete = page.complete;
 			reason = page.reason;
-			let fresh: Vec<Record> = page
-				.data
-				.into_iter()
-				.skip_while(|r| Some(&r.id) == after.as_ref())
-				.collect();
-			let Some(last) = fresh.last().map(|r| r.id.clone()) else {
-				break;
-			};
-			out.extend(fresh);
+			dropped += page.dropped;
+			out.extend(page.records);
+			// The door added nothing more — or nothing it added could be
+			// resumed from, which is a stop rather than an end, and one
+			// `dropped` has already counted.
+			let Some(last) = page.after else { break };
 			after = Some(last);
 		}
 		asking.close().await;
-		Ok(Listing {
-			records: out,
-			complete,
-			reason,
-		})
+		Ok(honest(out, complete, reason, dropped))
 	}
 
 	/// The asker's own views, whole — small enough that a builder (or a
-	/// mount) just asks once, no paging.
+	/// mount) just asks once, no paging. Read row by row
+	/// (`read_views`): a view this build can't read is one view
+	/// missing, never the list.
 	pub async fn views(cfg: &Config, token: Option<&str>) -> Result<Vec<ViewMeta>, String> {
 		let answer = tokio::time::timeout(PATIENCE, async {
 			let mut asking = Asking::open(cfg, token).await?;
@@ -398,7 +694,7 @@ mod wire {
 		.map_err(|_| "the counter took too long".to_string())??;
 		match answer.as_deref() {
 			None | Some("null") => Ok(Vec::new()),
-			Some(v) => serde_json::from_str(v).map_err(garbled),
+			Some(v) => read_views(v),
 		}
 	}
 
@@ -513,6 +809,221 @@ mod tests {
 		.unwrap();
 		assert_eq!(v.layout.shape, Shape::GroupBy("trip".into()));
 		assert_eq!(v.layout.name, NameScheme::Given);
+	}
+
+	/// A shape this build can't draw is a shape, not a broken view: the
+	/// server's own tolerance, mirrored (`db/views.rs`'s `ShapeWire`).
+	/// `tree` lives here until the mount grows a renderer for it.
+	#[test]
+	fn a_shape_this_build_cant_draw_still_reads() {
+		let shape = |s: &str| -> Shape {
+			serde_json::from_str::<ViewMeta>(&format!(
+				r#"{{"id":"babab_dabab","name":"n","layout":{{"shape":{s},"name":"given"}}}}"#
+			))
+			.expect("a layout never refuses to parse")
+			.layout
+			.shape
+		};
+		assert_eq!(shape(r#""tree""#), Shape::Unknown);
+		assert_eq!(shape(r#""unknown""#), Shape::Unknown);
+		assert_eq!(shape(r#""by-hologram""#), Shape::Unknown);
+		// Not a word at all, and the tagged object nobody knows
+		assert_eq!(shape("7"), Shape::Unknown);
+		assert_eq!(shape(r#"{"cluster-by":"face"}"#), Shape::Unknown);
+		// …and the five it does draw keep reading as themselves
+		assert_eq!(shape(r#""flat""#), Shape::Flat);
+		assert_eq!(shape(r#""by-date""#), Shape::ByDate);
+		assert_eq!(shape(r#""by-kind""#), Shape::ByKind);
+		assert_eq!(shape(r#""by-person""#), Shape::ByPerson);
+		assert_eq!(
+			shape(r#"{"group-by":"trip"}"#),
+			Shape::GroupBy("trip".into())
+		);
+	}
+
+	/// One view nobody can read is one view missing — never the list, and
+	/// so never `EIO` for the mount's whole `kurji/` tier.
+	#[test]
+	fn one_unreadable_view_doesnt_take_the_list_down() {
+		let list = r#"[
+			{"id":"babab_dabab","name":"wedding",
+			 "layout":{"shape":"by-date","name":"datetime"},"created":1},
+			{"id":"kolab_domur","name":"headless"},
+			{"id":"lusab_babad","name":"odd",
+			 "layout":{"shape":"flat","name":"emoji"},"created":2},
+			{"id":"parob_tinug","name":"trip",
+			 "layout":{"shape":"tree","name":"given"},"created":3}
+		]"#;
+		let views = read_views(list).expect("a list of views is a list");
+		assert_eq!(
+			views.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(),
+			["wedding", "trip"],
+			"the two readable ones stand; the layout-less and the \
+			 unknown-name-scheme ones are dropped, not the list"
+		);
+		// The tree one reads whole — its shape is just one this build
+		// draws flat
+		assert_eq!(views[1].layout.shape, Shape::Unknown);
+		assert_eq!(views[1].layout.name, NameScheme::Given);
+		// An answer that isn't a list at all is still an error
+		assert!(read_views("{\"id\":\"babab_dabab\"}").is_err());
+		assert!(read_views("not json").is_err());
+		assert_eq!(read_views("[]").unwrap(), Vec::new());
+	}
+
+	/// One record nobody can read is one record missing — never the view,
+	/// and so never `EIO` for every file in it. The rule [`read_views`]
+	/// holds for the list, one level down; and the two ways a drop could
+	/// have lied instead — a cursor that moves, a short page passed off
+	/// as a whole one — are pinned here too.
+	#[test]
+	fn one_unreadable_record_doesnt_take_the_view_down() {
+		let read = read_page(
+			r#"{"query":{},"data":[
+			     {"id":"babab_dabab","name":"lake.jpg","meta":{"size":17}},
+			     {"name":"nameless.jpg","meta":{"size":3}},
+			     {"id":7},
+			     {"id":"kolab_domur","name":"cabin.png","meta":{"size":9}}
+			   ]}"#,
+			None,
+		)
+		.expect("a page is a page");
+		assert_eq!(
+			read
+				.records
+				.iter()
+				.map(|r| r.id.as_str())
+				.collect::<Vec<_>>(),
+			["babab_dabab", "kolab_domur"],
+			"the two readable rows stand; the id-less ones are dropped"
+		);
+		assert_eq!(read.dropped, 2);
+		assert_eq!(read.after.as_deref(), Some("kolab_domur"));
+
+		// The cursor is the *door's* last row, even when that row is the
+		// one nobody could read: a drop never moves where the next page
+		// starts, so no row is walked twice and none is stepped over.
+		let tail = read_page(
+			r#"{"data":[{"id":"babab_dabab","name":"a.jpg"},
+			            {"id":"kolab_domur","created":"soon"}]}"#,
+			None,
+		)
+		.unwrap();
+		assert_eq!(tail.records.len(), 1);
+		assert_eq!(tail.dropped, 1);
+		assert_eq!(tail.after.as_deref(), Some("kolab_domur"));
+
+		// The inclusive cursor's own row is still dropped exactly once,
+		// by the door's id, not by whether it parsed
+		let resumed = read_page(
+			r#"{"data":[{"id":"babab_dabab","name":"a.jpg"},
+			            {"id":"kolab_domur","name":"b.jpg"}]}"#,
+			Some("babab_dabab"),
+		)
+		.unwrap();
+		assert_eq!(
+			resumed
+				.records
+				.iter()
+				.map(|r| r.id.as_str())
+				.collect::<Vec<_>>(),
+			["kolab_domur"]
+		);
+
+		// A page with nothing to resume from ends the walk — and is
+		// already counted, so the listing can't call itself whole
+		let blind = read_page(r#"{"data":[{"nope":1},{"nope":2}]}"#, None).unwrap();
+		assert!(blind.after.is_none() && blind.records.is_empty());
+		assert_eq!(blind.dropped, 2);
+
+		// A readable row that carried no `id` key still moves the cursor
+		// — serde reads a record out of a bare array, and a walk that
+		// stopped there would stop early while calling itself whole
+		let seq = read_page(r#"{"data":[["babab_dabab","a.jpg"]]}"#, None).unwrap();
+		assert_eq!(seq.dropped, 0);
+		assert_eq!(seq.records.len(), 1);
+		assert_eq!(seq.after.as_deref(), Some("babab_dabab"));
+
+		// An answer that isn't a page is still an error — only rows
+		// degrade
+		assert!(read_page("[1,2]", None).is_err());
+		assert!(read_page("not json", None).is_err());
+
+		// …and a short walk never hands itself back as a whole one
+		let whole = honest(vec![], true, None, 0);
+		assert!(whole.complete && whole.reason.is_none());
+		let short = honest(vec![], true, None, 2);
+		assert!(!short.complete);
+		assert_eq!(
+			short.reason.as_deref(),
+			Some("2 of them came back in a shape I couldn't read")
+		);
+		// Both facts, neither lost
+		let both = honest(vec![], false, Some("lanli is quiet".into()), 1);
+		assert!(!both.complete);
+		assert_eq!(
+			both.reason.as_deref(),
+			Some("lanli is quiet; 1 of them came back in a shape I couldn't read")
+		);
+	}
+
+	/// A record's kind is the node's own word when the door sends one,
+	/// and one of the same eight derived when it doesn't — the mount's
+	/// `by-kind` buckets can never be a ninth word.
+	#[test]
+	fn a_records_kind_is_the_nodes_word_or_the_same_eight_derived() {
+		let of = |json: &str| -> String {
+			serde_json::from_str::<Record>(json)
+				.unwrap()
+				.kind_word()
+				.into()
+		};
+		// The door's own word wins over anything derivable
+		assert_eq!(
+			of(r#"{"id":"a","name":"notes.txt","kind":"code","meta":{"type":"text/plain"}}"#),
+			"code"
+		);
+		// A ninth word is derived like any other row, never rendered
+		assert_eq!(
+			of(r#"{"id":"a","name":"x.jpg","kind":"hologram","meta":{"type":""}}"#),
+			"image"
+		);
+		// mime first…
+		assert_eq!(of(r#"{"id":"a","meta":{"type":"image/jpeg"}}"#), "image");
+		assert_eq!(of(r#"{"id":"a","meta":{"type":"video/mp4"}}"#), "video");
+		assert_eq!(of(r#"{"id":"a","meta":{"type":"audio/flac"}}"#), "audio");
+		assert_eq!(
+			of(r#"{"id":"a","meta":{"type":"application/pdf"}}"#),
+			"document"
+		);
+		assert_eq!(
+			of(r#"{"id":"a","meta":{"type":"application/zip"}}"#),
+			"archive"
+		);
+		assert_eq!(of(r#"{"id":"a","meta":{"type":"text/plain"}}"#), "text");
+		// …then the name, which is the only leg `code` has
+		assert_eq!(
+			of(r#"{"id":"a","name":"main.rs","meta":{"type":""}}"#),
+			"code"
+		);
+		assert_eq!(
+			of(r#"{"id":"a","name":"trip.tar.gz","meta":{"type":""}}"#),
+			"archive"
+		);
+		assert_eq!(
+			of(r#"{"id":"a","name":"read.me","meta":{"type":""}}"#),
+			"other"
+		);
+		assert_eq!(
+			of(r#"{"id":"a","name":"nodots","meta":{"type":""}}"#),
+			"other"
+		);
+		// Every word it can answer is one of the eight
+		for word in [
+			"image", "video", "audio", "document", "text", "archive", "code", "other",
+		] {
+			assert!(KINDS.contains(&word));
+		}
 	}
 
 	/// The root listing never carries an honesty half; a view's own page

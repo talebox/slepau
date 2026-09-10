@@ -29,38 +29,36 @@ use std::net::SocketAddr;
 use auth::UserClaims;
 use axum::{
 	Extension,
-	extract::{ConnectInfo, WebSocketUpgrade},
+	extract::{ConnectInfo, State, WebSocketUpgrade},
 	response::Response,
 };
 use common::{
-	socket::{ResourceSender, SocketMessage, upgrade_socket},
+	socket::{SocketMessage, upgrade_socket},
 	utils::LockedAtomic,
 };
 use serde::Deserialize;
-use tokio::sync::watch;
 
 use crate::{
 	db::{DB, DBStats},
-	serve::socket_opts,
+	serve::{AppState, socket_opts},
 	sweep,
 };
 
 pub async fn websocket_handler(
 	ws: WebSocketUpgrade,
+	State(state): State<AppState>,
 	Extension(user): Extension<UserClaims>,
-	Extension(db): Extension<LockedAtomic<DB>>,
-	Extension(tx_resource): Extension<ResourceSender>,
-	Extension(rx_shutdown): Extension<watch::Receiver<()>>,
 	ConnectInfo(address): ConnectInfo<SocketAddr>,
 ) -> Response {
 	let opts = socket_opts(&user);
 	let dispatch_user = user.user.clone();
+	let db = state.db;
 	upgrade_socket(
 		ws,
 		user.user,
 		address,
-		tx_resource,
-		rx_shutdown,
+		state.resource_tx,
+		state.shutdown_rx,
 		opts,
 		move |m, _ctx| dispatch(m, &db, &dispatch_user),
 	)

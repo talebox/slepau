@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use serde_json::Value;
-use smuni::judgment::{self, Judgment};
+use smuni::judgment::Judgment;
 
 use super::{B3, DB, DirInfo, Facts};
 use crate::{

@@ -20,12 +20,11 @@ use std::{
 use auth::UserClaims;
 use axum::{
 	Extension, Json,
-	extract::{Path, Query},
+	extract::{Path, Query, State},
 	response::IntoResponse,
 };
 use common::{
 	client_ip::ClientIp,
-	socket::ResourceSender,
 	utils::{LockedAtomic, get_secs},
 	vreji::log_actor,
 };
@@ -38,7 +37,9 @@ use tokio::sync::{Notify, watch};
 
 use crate::{
 	db::{B3, DB, DBStats, read_db, write_db},
-	near, resolve, search, told, when,
+	near, resolve, search,
+	serve::AppState,
+	told, when,
 };
 
 // ── the caps ────────────────────────────────────────────────────────────
@@ -192,7 +193,7 @@ pub async fn when(
 
 /// `GET /stats` — the two tables' sizes and the last sweep's account.
 /// Logged-in, like kurji's.
-pub async fn stats(Extension(db): Extension<LockedAtomic<DB>>) -> impl IntoResponse {
+pub async fn stats(State(db): State<LockedAtomic<DB>>) -> impl IntoResponse {
 	Json(DBStats::from(&*read_db(&db)))
 }
 
@@ -208,23 +209,21 @@ pub struct TellBody {
 /// `POST /told` `{b3s, text}` — says something about content you own.
 /// Hashes that aren't yours are dropped quietly; none left is a 400.
 pub async fn told_post(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(state): State<AppState>,
 	Extension(user_claims): Extension<UserClaims>,
-	Extension(tx_resource): Extension<ResourceSender>,
-	Extension(saver): Extension<Saver>,
 	ip: ClientIp,
 	Json(body): Json<TellBody>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
 	at_most(body.b3s.len(), MAX_B3S, "hashes")?;
-	let row = write_db(&db)
+	let row = write_db(&state.db)
 		.tell(&user_claims.user, &body.b3s, &body.text, get_secs())
 		.map_err(|why| (StatusCode::BAD_REQUEST, why))?;
 	log_actor("lanli_told", ip.0, &user_claims.user);
 	// A told fact is the one thing here nobody can recompute: written down
 	// within the debounce, never left for shutdown
-	saver.mark();
+	state.saver.mark();
 	// The leaves carry what was said — open views re-request off this
-	tx_resource.send("facets".into()).ok();
+	state.resource_tx.send("facets".into()).ok();
 	Ok(Json(row.view()))
 }
 
@@ -329,10 +328,8 @@ where
 /// each of `members`, as the person, with the person's own token; lanli
 /// only remembers the word.
 pub async fn correct(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(state): State<AppState>,
 	Extension(user_claims): Extension<UserClaims>,
-	Extension(tx_resource): Extension<ResourceSender>,
-	Extension(saver): Extension<Saver>,
 	ip: ClientIp,
 	Json(body): Json<CorrectBody>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
@@ -340,7 +337,7 @@ pub async fn correct(
 		return Err((StatusCode::BAD_REQUEST, "Say something first.".into()));
 	}
 	at_most(body.b3s.len(), MAX_B3S, "hashes")?;
-	let row = land_then_read(&db, &user_claims.user, &body, |text| async move {
+	let row = land_then_read(&state.db, &user_claims.user, &body, |text| async move {
 		let bound = Duration::from_secs(CORRECT_READ_SECS);
 		match tokio::time::timeout(bound, read_sentence(&text)).await {
 			Ok(reading) => reading.map_err(ReadErr::why),
@@ -350,10 +347,10 @@ pub async fn correct(
 	.await
 	.map_err(|why| (StatusCode::BAD_REQUEST, why))?;
 	log_actor("lanli_correct", ip.0, &user_claims.user);
-	saver.mark();
-	tx_resource.send("facets".into()).ok();
+	state.saver.mark();
+	state.resource_tx.send("facets".into()).ok();
 	let members: Vec<Value> = {
-		let db = read_db(&db);
+		let db = read_db(&state.db);
 		db.told_members(&user_claims.user, &row)
 			.iter()
 			.filter_map(|b3| db.get(b3).map(|f| json!({ "b3": b3, "media": f.media })))
@@ -376,7 +373,7 @@ pub struct ToldQuery {
 /// `DELETE /told/{id}`: it is what makes that delete discoverable at all.
 pub async fn told_get(
 	Query(query): Query<ToldQuery>,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> impl IntoResponse {
 	let db = read_db(&db);
@@ -395,12 +392,10 @@ pub async fn told_get(
 /// `DELETE /told/{id}` — the author takes it back; nobody else can.
 pub async fn told_delete(
 	Path(id): Path<String>,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(state): State<AppState>,
 	Extension(user_claims): Extension<UserClaims>,
-	Extension(tx_resource): Extension<ResourceSender>,
-	Extension(saver): Extension<Saver>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-	write_db(&db)
+	write_db(&state.db)
 		.untell(&user_claims.user, &id)
 		.map_err(|(there, why)| {
 			(
@@ -412,8 +407,8 @@ pub async fn told_delete(
 				why,
 			)
 		})?;
-	saver.mark();
-	tx_resource.send("facets".into()).ok();
+	state.saver.mark();
+	state.resource_tx.send("facets".into()).ok();
 	Ok(Json(json!({ "id": id })))
 }
 
@@ -524,7 +519,7 @@ pub struct AboutQuery {
 /// never heard of, is a 404.
 pub async fn about(
 	Query(query): Query<AboutQuery>,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
 	// What isn't a hash is nothing this box has heard of — the same
@@ -550,7 +545,7 @@ pub struct SearchQuery {
 /// `[ { media, b3, name, caption, score } ]`. Nothing asked is a 400.
 pub async fn search(
 	Query(query): Query<SearchQuery>,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<Json<Vec<Value>>, (StatusCode, String)> {
@@ -575,7 +570,7 @@ pub async fn search(
 /// here pushes, counts or badges, and nothing here is ever asked twice a
 /// day about the same thing.
 pub async fn arrivals(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Json<Value> {
 	let rows: Vec<Value> = read_db(&db)
@@ -601,7 +596,7 @@ pub struct GuessesBody {
 /// yours, never heard of, already dated by a told word — is simply
 /// missing from the reply, never an error.
 pub async fn guesses(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Json(body): Json<GuessesBody>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
@@ -624,7 +619,7 @@ pub struct ResolveBody {
 /// scoped to the asker like `/search`. Never a model call — this sits on
 /// the render path. Answers `{ids: [<media id>, …]}`.
 pub async fn resolve(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Json(body): Json<ResolveBody>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
@@ -650,7 +645,7 @@ pub struct MembersBody {
 /// strongest first. Scoped to the asker like `/resolve`, and never a
 /// model call.
 pub async fn members(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Json(body): Json<MembersBody>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
@@ -678,7 +673,7 @@ pub async fn members(
 /// nothing about is unranked, not last — the caller keeps its own
 /// tie-break for those.
 pub async fn closest(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Json(body): Json<MembersBody>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
@@ -741,7 +736,7 @@ pub struct ColoursBody {
 /// request for a rail**, never one per slab, which is the same rule the
 /// `ids` half already follows.
 pub async fn colours(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Json(body): Json<ColoursBody>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
@@ -818,7 +813,7 @@ pub async fn colours(
 /// even picked. Counted at the default floor, which is what tapping the
 /// chip returns. Never a model call.
 pub async fn vocabulary(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Json<Value> {
 	Json(json!(read_db(&db).vocabulary(&user_claims.user)))
@@ -850,7 +845,7 @@ pub struct MarksQuery {
 /// colours ride the first page only ([`crate::db::DB::marks_after`]).
 pub async fn marks(
 	Query(query): Query<MarksQuery>,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Json<resolve::Marks> {
 	let db = read_db(&db);
@@ -871,7 +866,7 @@ pub async fn marks(
 /// (`docs/kurji.md`, "The device profile"). A pull surface, never
 /// announced.
 pub async fn devices(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Json<Value> {
 	Json(json!(read_db(&db).device_profiles(&user_claims.user)))
@@ -891,19 +886,17 @@ pub struct ProfileBody {
 /// every judgment for a group this person owns, and is the same door
 /// tavla reads into its own context.
 pub async fn profile_post(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(state): State<AppState>,
 	Extension(user_claims): Extension<UserClaims>,
-	Extension(tx_resource): Extension<ResourceSender>,
-	Extension(saver): Extension<Saver>,
 	ip: ClientIp,
 	Json(body): Json<ProfileBody>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-	let row = write_db(&db)
+	let row = write_db(&state.db)
 		.tell_profile(&user_claims.user, &body.text, get_secs())
 		.map_err(|why| (StatusCode::BAD_REQUEST, why))?;
 	log_actor("lanli_profile", ip.0, &user_claims.user);
-	saver.mark();
-	tx_resource.send("facets".into()).ok();
+	state.saver.mark();
+	state.resource_tx.send("facets".into()).ok();
 	Ok(Json(row.view()))
 }
 
@@ -911,7 +904,7 @@ pub async fn profile_post(
 /// oldest first: the exact door tavla reads, so the mouth and the memory
 /// stay one entity to the user.
 pub async fn profile_get(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Json<Value> {
 	let rows: Vec<Value> = read_db(&db)
@@ -925,11 +918,10 @@ pub async fn profile_get(
 /// `DELETE /profile/{id}` — the author takes it back; nobody else can.
 pub async fn profile_delete(
 	Path(id): Path<String>,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(state): State<AppState>,
 	Extension(user_claims): Extension<UserClaims>,
-	Extension(saver): Extension<Saver>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-	write_db(&db)
+	write_db(&state.db)
 		.untell_profile(&user_claims.user, &id)
 		.map_err(|(there, why)| {
 			(
@@ -941,7 +933,7 @@ pub async fn profile_delete(
 				why,
 			)
 		})?;
-	saver.mark();
+	state.saver.mark();
 	Ok(Json(json!({ "id": id })))
 }
 
@@ -986,7 +978,7 @@ mod tests {
 		let db = db();
 		let ask = async |words: Vec<&str>| {
 			colours(
-				Extension(db.clone()),
+				State(db.clone()),
 				Extension(UserClaims {
 					user: "anna".into(),
 					..Default::default()
@@ -1111,7 +1103,7 @@ mod tests {
 	async fn ask_marks(db: &LockedAtomic<DB>, user: &str) -> Value {
 		let answer = marks(
 			Query(MarksQuery::default()),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(UserClaims {
 				user: user.into(),
 				..Default::default()
@@ -1221,7 +1213,7 @@ mod tests {
 						after,
 						limit: Some(limit),
 					}),
-					Extension(db),
+					State(db),
 					Extension(UserClaims {
 						user: "anna".into(),
 						..Default::default()
@@ -1364,7 +1356,7 @@ mod tests {
 		};
 		let ask = async |n: usize| {
 			resolve(
-				Extension(db.clone()),
+				State(db.clone()),
 				Extension(anna()),
 				Json(ResolveBody {
 					filters: clauses(n),
@@ -1389,16 +1381,16 @@ mod tests {
 				})
 			};
 			let out = if door == "members" {
-				members(Extension(db.clone()), Extension(anna()), body()).await
+				members(State(db.clone()), Extension(anna()), body()).await
 			} else {
-				closest(Extension(db.clone()), Extension(anna()), body()).await
+				closest(State(db.clone()), Extension(anna()), body()).await
 			};
 			assert_eq!(out.unwrap_err().0, StatusCode::BAD_REQUEST, "{door}");
 		}
 
 		// …and the hash lists, where the body is the lookup count.
 		let (status, why) = guesses(
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(anna()),
 			Json(GuessesBody {
 				b3s: std::iter::repeat_n(b3("aa"), MAX_B3S + 1).collect(),

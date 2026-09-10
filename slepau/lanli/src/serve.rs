@@ -8,7 +8,8 @@
 use std::sync::{Arc, RwLock};
 
 use axum::{
-	Extension, Router,
+	Router,
+	extract::FromRef,
 	middleware::from_fn,
 	routing::{delete, get, post},
 };
@@ -43,6 +44,37 @@ pub const GREETING: &str = "\
 
 /// lanli's slice of the environment: `LANLI_DB_PATH`, else `DB_PATH`, …
 pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
+
+/// The boot-time singletons the doors reach for, handed to [`router`] as
+/// one value instead of four layers.
+///
+/// The difference is *when you find out*: an `Extension` some refactor
+/// stopped mounting is a 500 at whichever door a person opened first,
+/// and a missing field here is a compile error. Only the singletons move
+/// — `UserClaims` and the client's address are per-request values and
+/// stay extractors, which is what extensions are for (`docs/ram.md`,
+/// Part II's pins).
+#[derive(Clone)]
+pub struct AppState {
+	/// Everything lanli derived and everything it was told, behind one
+	/// lock — taken through [`crate::db::read_db`]/[`crate::db::write_db`],
+	/// never `.read().unwrap()`.
+	pub db: LockedAtomic<db::DB>,
+	/// The ping plane: a word landing re-requests the views that show it.
+	pub resource_tx: ResourceSender,
+	/// The savefile's one hand (R11) — the told doors mark, one task
+	/// writes.
+	pub saver: ends::Saver,
+	/// The leave signal a socket selects on, so a shutdown doesn't wait
+	/// for whoever is still connected.
+	pub shutdown_rx: watch::Receiver<()>,
+}
+
+/// **The table alone**, for the fourteen read doors that want nothing
+/// else: a handler asking one thing shouldn't have to name four.
+impl FromRef<AppState> for LockedAtomic<db::DB> {
+	fn from_ref(state: &AppState) -> Self { state.db.clone() }
+}
 
 pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let conf = conf();
@@ -86,7 +118,12 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		shutdown_rx.clone(),
 	));
 
-	let app = router(db.clone(), resource_tx.clone(), saver, shutdown_rx.clone());
+	let app = router(AppState {
+		db: db.clone(),
+		resource_tx: resource_tx.clone(),
+		saver,
+		shutdown_rx: shutdown_rx.clone(),
+	});
 
 	Slepau::bind(
 		conf,
@@ -110,12 +147,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 /// drives. A second router written for the tests would agree with this
 /// one right up until it didn't, and what it would disagree about is
 /// whether a door is behind the gate.
-pub fn router(
-	db: LockedAtomic<db::DB>,
-	resource_tx: ResourceSender,
-	saver: ends::Saver,
-	shutdown_rx: watch::Receiver<()>,
-) -> Router {
+pub fn router(state: AppState) -> Router {
 	let short_timeout = || {
 		TimeoutLayer::with_status_code(
 			StatusCode::REQUEST_TIMEOUT,
@@ -207,18 +239,15 @@ pub fn router(
 				.layer(axum::error_handling::HandleErrorLayer::new(|_| async {
 					StatusCode::SERVICE_UNAVAILABLE
 				}))
-				.concurrency_limit(100)
-				.layer(Extension(shutdown_rx))
-				.layer(Extension(resource_tx))
-				.layer(Extension(saver))
-				.layer(Extension(db)),
+				.concurrency_limit(100),
 		)
+		.with_state(state)
 }
 
 /// The logged-in doors — proposals, told, about, search — once per spelling:
 /// nginx and the front door strip `/lanli/`, a direct dev port doesn't.
 /// All short.
-fn user_routes(prefix: &str) -> Router {
+fn user_routes(prefix: &str) -> Router<AppState> {
 	let short_timeout = || {
 		TimeoutLayer::with_status_code(
 			StatusCode::REQUEST_TIMEOUT,
@@ -262,7 +291,7 @@ fn user_routes(prefix: &str) -> Router {
 /// [`user_routes`] for one reason: they are the only doors here whose
 /// cost is somebody else's machine, so they carry the strict tier while
 /// the views carry the relaxed one.
-fn model_routes(prefix: &str) -> Router {
+fn model_routes(prefix: &str) -> Router<AppState> {
 	Router::new()
 		.route(&format!("{prefix}/when"), post(ends::when))
 		.route(&format!("{prefix}/correct"), post(ends::correct))
@@ -451,12 +480,12 @@ mod tests {
 	async fn a_stranger_gets_no_door_in_either_spelling() {
 		let (db, told, profile) = fixture();
 		let (_shutdown, shutdown_rx) = watch::channel(());
-		let app = router(
+		let app = router(AppState {
 			db,
-			broadcast::channel::<ResourceMessage>(8).0,
-			ends::Saver::new(),
+			resource_tx: broadcast::channel::<ResourceMessage>(8).0,
+			saver: ends::Saver::new(),
 			shutdown_rx,
-		);
+		});
 
 		let mut nth = 0;
 		for (i, spelling) in SPELLINGS.iter().enumerate() {
@@ -484,12 +513,12 @@ mod tests {
 	async fn a_member_reaches_every_door_in_either_spelling() {
 		let (db, told, profile) = fixture();
 		let (_shutdown, shutdown_rx) = watch::channel(());
-		let app = router(
+		let app = router(AppState {
 			db,
-			broadcast::channel::<ResourceMessage>(8).0,
-			ends::Saver::new(),
+			resource_tx: broadcast::channel::<ResourceMessage>(8).0,
+			saver: ends::Saver::new(),
 			shutdown_rx,
-		);
+		});
 		let anna = cookie("anna");
 
 		let mut nth = 500;

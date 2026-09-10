@@ -621,10 +621,25 @@ struct Candidate {
 }
 
 /// Judge the groups: cache first, the rule for what stands, budget for
-/// the rest, labels out as facets. Parents before children, so a
-/// parent's description is the child's context; a `shelf: system`
-/// covers its subtree this very pass — nothing beneath is separately
-/// described. Never sits on the DB lock across a call.
+/// the rest, labels out as facets. Never sits on the DB lock across a
+/// call.
+///
+/// **Parents before children**, and the queue is partitioned rather than
+/// merely tie-broken on it: nudged first, and then, *within each half*,
+/// shallowest first. Sorting on churn before depth put a busy parent
+/// behind its own quiet children, and a `shelf: system` that lands after
+/// the children were already spent has saved nothing — the whole point of
+/// [`crate::db::LeftPlaces`] is that a covered subtree is never separately
+/// described, and it can only cover what has not been asked yet.
+///
+/// What depth-first does **not** buy is the parent's *words* reaching the
+/// child this pass. The child's `canonical_input` is snapshotted under one
+/// read guard before any call goes out, so the `parent:` line it carries
+/// is last pass's answer, always. That is cross-pass by construction and
+/// it is fine: a description settles in two rounds instead of one, and the
+/// cache makes the second round free unless the parent's word actually
+/// changed the child's input. The thing that *does* land this very pass is
+/// the `system` cover.
 async fn judge_pass(
 	env: &PassEnv,
 	upstream: &str,
@@ -760,17 +775,21 @@ async fn judge_pass(
 			db.remember(key, j);
 		}
 	}
-	// Nudged first, then the quiet over the churny (`docs/kurji.md`,
-	// "churn queues last" — a busy directory goes to the back of the
-	// budget, never the front of it), then what stands on an older answer
-	// (cheapest to lose, and the person sees continuity), parents before
-	// children, then the biggest drops and directories, newest first
+	// Two partitions — what a person is looking at, then everything else
+	// — and **depth decides inside each of them**, so a parent is always
+	// asked before its own children and a `system` cover can still spare
+	// the subtree beneath it (C7). Only then the doctrine's own
+	// tie-breaks: the quiet over the churny (`docs/kurji.md`, "churn
+	// queues last" — a busy directory goes to the back of the budget,
+	// never the front of it), what stands on an older answer (cheapest to
+	// lose, and the person sees continuity), then the biggest drops and
+	// directories, newest first.
 	queue.sort_by(|a, b| {
 		b.nudged
 			.cmp(&a.nudged)
+			.then(a.group.depth.cmp(&b.group.depth))
 			.then(a.churn.cmp(&b.churn))
 			.then(b.standing.cmp(&a.standing))
-			.then(a.group.depth.cmp(&b.group.depth))
 			.then(b.group.total_files.cmp(&a.group.total_files))
 			.then(b.group.created.cmp(&a.group.created))
 			.then(a.group.id.cmp(&b.group.id))
@@ -845,10 +864,10 @@ async fn judge_pass(
 							let status = res.status();
 							match spend_of(status) {
 								// A household box answers 400 to a pile that
-								// overflows its context, and the queue hands it the
-								// *biggest* group first — so without this the one
-								// group that can never be judged is the one that
-								// poisons every judgment behind it (R1)
+								// overflows its context window — and a queue that
+								// aborts on it hands it back first every sweep, so
+								// the one group that can never be judged is the one
+								// that poisons every judgment behind it (R1)
 								Spend::Refuse => {
 									warn!(
 										"{url}: {status} — that pile is refused by name; the next one is asked."
@@ -925,10 +944,10 @@ async fn judge_pass(
 	// Labels and events out, from every judgment that stands — none inside
 	// a left place
 	let (labels, events) = { render_labels(&read_db(db)) };
-	let mut db = write_db(db);
-	let labels_moved = db.set_labels(labels);
-	let events_moved = db.set_events(events);
-	labels_moved || events_moved || landed
+	// One swap and one index rebuild for both maps: landing them one after
+	// the other built a whole index in between that nobody ever read, under
+	// the write guard every door on the box waits behind (P4).
+	write_db(db).set_labels_events(labels, events) || landed
 }
 
 /// How much a label weakens per directory it falls down (`docs/kurji.md`,
@@ -993,14 +1012,14 @@ pub fn render_labels(
 			.map(|c| (c as f32).clamp(0.0, 1.0))
 			.unwrap_or(0.0);
 		// Members a part names carry that part's own placard instead of
-		// the group's; the group's own label/event never doubles up on them
+		// the group's; the group's own label/event never doubles up on
+		// them. The parts run **first** for exactly that reason — the
+		// group's event used to be filed on every member before `named`
+		// was populated, so a part-named member ended up under both
+		// occasions while the label loop, filtering the same set, gave it
+		// only one (C7).
 		let mut named: BTreeSet<B3> = BTreeSet::new();
 		if let Some(j) = &own {
-			if let Some(event) = j.event() {
-				for b3 in &g.members {
-					file(&mut events, event, b3, sure);
-				}
-			}
 			if !j.parts().is_empty() {
 				let by_name = names_of(db, g);
 				for part in j.parts() {
@@ -1025,6 +1044,11 @@ pub fn render_labels(
 							}
 						}
 					}
+				}
+			}
+			if let Some(event) = j.event() {
+				for b3 in g.members.iter().filter(|b3| !named.contains(*b3)) {
+					file(&mut events, event, b3, sure);
 				}
 			}
 		}
@@ -2095,6 +2119,9 @@ mod tests {
 		/// The transcriber's calls and its canned `{text}` reply.
 		hear_calls: AtomicUsize,
 		hear_reply: RwLock<String>,
+		/// The `group:` line of every judgment asked, in the order asked —
+		/// the judge queue itself, observable.
+		asked: RwLock<Vec<String>>,
 		/// Statuses answered instead of a reply, one popped per call — how
 		/// a test poisons exactly the first N questions of a kind and then
 		/// watches what the queue behind them does.
@@ -2161,6 +2188,10 @@ mod tests {
 			(&up.chat_calls, &up.chat_statuses)
 		};
 		counter.fetch_add(1, Ordering::SeqCst);
+		if !looking && let Some(input) = body["messages"][1]["content"].as_str() {
+			let head = input.lines().next().unwrap_or_default().to_string();
+			up.asked.write().unwrap().push(head);
+		}
 		if let Some(status) = poisoned(queue) {
 			return (
 				status,
@@ -2540,6 +2571,92 @@ mod tests {
 			"stale refusals become questions again: {p:?}"
 		);
 		assert!(db.read().unwrap().facet("anna", "label/home/taxes").is_ok());
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// **C7 — and P3's proof.** The queue's own order, pinned.
+	///
+	/// It used to sort nudged > churn > standing > *then* depth, which put
+	/// a churny parent behind its own quiet children: a `shelf: system` on
+	/// the parent then landed after the children had already been asked,
+	/// and the cover it exists to give was worth nothing. Depth decides
+	/// inside each partition now.
+	///
+	/// The same assertion is what says P3 changed nothing: computing the
+	/// cheap marks before the expensive `canonical_input` moves *when*
+	/// work is done, never *what* is queued or in which order.
+	#[tokio::test]
+	async fn the_queue_asks_parents_before_children_and_the_nudge_still_jumps_it() {
+		let up = Arc::new(Upstream {
+			chat_reply: RwLock::new(GOOD.into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("queue_order");
+		let mut env = env_at(&base, &dir);
+		env.chat = None;
+		let db = db_with(vec![
+			("hosts/a/proj", 2),
+			("hosts/a/proj/src", 1),
+			("hosts/a/proj/doc", 1),
+			("hosts/b/notes", 1),
+		]);
+		// The parent is the busy one — a build rewriting its own output —
+		// and used to sort behind both of its quiet children because of it
+		db.write().unwrap().mark_churn(get_secs());
+		{
+			let mut db = db.write().unwrap();
+			let mut dirs = db.dirs().clone();
+			let proj = dirs.get_mut("hosts/a/proj").unwrap();
+			let gone = proj.files.iter().next().cloned().unwrap();
+			proj.files.remove(&gone);
+			proj.total_files -= 1;
+			db.set_dirs(dirs);
+		}
+		db.write().unwrap().mark_churn(get_secs());
+
+		let client = reqwest::Client::new();
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p.judge_calls, 4, "{p:?}");
+		let heads = |up: &Upstream| -> Vec<String> {
+			up.asked
+				.read()
+				.unwrap()
+				.iter()
+				.map(|line| {
+					line
+						.trim_start_matches("group: dir ")
+						.split(' ')
+						.next()
+						.unwrap_or_default()
+						.to_string()
+				})
+				.collect()
+		};
+		assert_eq!(
+			heads(&up),
+			[
+				"hosts/b/notes",
+				"hosts/a/proj",
+				"hosts/a/proj/doc",
+				"hosts/a/proj/src",
+			],
+			"every parent before any child, and inside one depth the quiet \
+			 before the churny — the busy parent used to sort behind its own \
+			 children, which is where the system cover went to waste"
+		);
+
+		// …and the nudge is still a partition of its own, ahead of depth:
+		// what a person is looking at is asked first, parent or not.
+		up.asked.write().unwrap().clear();
+		db.write().unwrap().judged_mut().clear();
+		let looking = Nudges {
+			paths: vec!["hosts/a/proj/src".into()],
+			..Default::default()
+		};
+		let (p, ..) = pass_once(&env, "t", &client, &db, &looking).await;
+		assert_eq!(p.judge_calls, 0, "every answer is cached: {p:?}");
+		assert!(up.asked.read().unwrap().is_empty());
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
@@ -4049,6 +4166,54 @@ mod tests {
 				.len(),
 			3,
 			"kept, not shown — a looser ask reaches the whole tree"
+		);
+	}
+
+	/// **C7.** A member a part names wears that part's placard, not the
+	/// group's — and that used to hold for the label and not the event.
+	/// The group's occasion was filed on every member *before* the parts
+	/// had populated `named`, so a part-named member ended up under two
+	/// occasions while its label loop, filtering the very same set, gave
+	/// it one.
+	#[test]
+	fn a_part_named_member_wears_the_parts_occasion_and_not_the_groups() {
+		let db = db_with(vec![("hosts/a/scans", 3)]);
+		{
+			let mut db_w = db.write().unwrap();
+			let listing = {
+				let info = db_w.dirs().get("hosts/a/scans").unwrap();
+				tier2::canonical_listing("hosts/a/scans", info)
+			};
+			db_w.remember(tier2::input_hash(&listing), Judgment {
+				model: "big".into(),
+				output: json!({ "what": "the lake trip", "shelf": "keep",
+						"event": "the lake trip", "confidence": 0.9, "reason": "",
+						"parts": [ { "names": ["scans_0.txt"], "what": "the receipts",
+							"shelf": "keep", "label": "finances", "event": "tax season" } ] }),
+				tokens: 1,
+				when: 1,
+			});
+		}
+		let db_r = db.read().unwrap();
+		let (_, events) = render_labels(&db_r);
+		let named = db_r.groups()["hosts/a/scans"]
+			.members
+			.iter()
+			.find(|b3| db_r.get(b3).unwrap().name == "scans_0.txt")
+			.expect("the part named one of them")
+			.clone();
+		assert!(
+			events["tax season"].contains_key(&named),
+			"the part's own occasion: {events:?}"
+		);
+		assert!(
+			!events["the lake trip"].contains_key(&named),
+			"and not the group's on top of it: {events:?}"
+		);
+		assert_eq!(
+			events["the lake trip"].len(),
+			2,
+			"the two the part said nothing about: {events:?}"
 		);
 	}
 

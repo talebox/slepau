@@ -1,3 +1,4 @@
+use common::utils::LockRecover;
 use tokio::sync::oneshot;
 
 use crate::{
@@ -155,18 +156,13 @@ fn pending_sessions_dont_leak() {
 	// NEW_CONNECTION write, or the 30s wait timing out.
 	let failed: Result<()> = (|| {
 		let _pending = Pending::new(session_id, tx);
-		assert!(
-			PENDING_CONNECTIONS
-				.read()
-				.unwrap()
-				.contains_key(&session_id)
-		);
+		assert!(PENDING_CONNECTIONS.rlock().contains_key(&session_id));
 		Err(Error::DeviceStreamRequestFailed)
 	})();
 
 	assert!(failed.is_err());
 	assert!(
-		PENDING_CONNECTIONS.read().unwrap().is_empty(),
+		PENDING_CONNECTIONS.rlock().is_empty(),
 		"the entry is gone once the handler leaves"
 	);
 }

@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use common::utils::LockRecover;
 use log::{error, trace};
 use tokio::{io::AsyncWriteExt, net::TcpListener, select, sync::oneshot, time::timeout};
 
@@ -40,12 +41,12 @@ pub async fn accept_client_connections(
 pub struct Pending(SessionId);
 impl Pending {
 	pub fn new(session_id: SessionId, tx: oneshot::Sender<Leg>) -> Self {
-		PENDING_CONNECTIONS.write().unwrap().insert(session_id, tx);
+		PENDING_CONNECTIONS.wlock().insert(session_id, tx);
 		Self(session_id)
 	}
 }
 impl Drop for Pending {
-	fn drop(&mut self) { PENDING_CONNECTIONS.write().unwrap().remove(&self.0); }
+	fn drop(&mut self) { PENDING_CONNECTIONS.wlock().remove(&self.0); }
 }
 
 // Handle client connections and forward data

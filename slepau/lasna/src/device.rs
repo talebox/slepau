@@ -7,6 +7,7 @@
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
+use common::utils::LockRecover;
 use log::{error, info, trace, warn};
 use socket2::TcpKeepalive;
 use tokio::{
@@ -138,7 +139,7 @@ async fn handle_device_connection(
 		},
 		Handshake::Session(session_id) => {
 			// Taken synchronously; nothing awaits while the map is locked.
-			let tx = PENDING_CONNECTIONS.write().unwrap().remove(&session_id);
+			let tx = PENDING_CONNECTIONS.wlock().remove(&session_id);
 			let Some(tx) = tx else {
 				return Err(Error::NoPendingSession(session_id));
 			};

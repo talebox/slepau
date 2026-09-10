@@ -108,6 +108,9 @@ fn state(config: AppConfig) -> AppState {
 		config: Arc::new(config),
 		turns: Turns::new(),
 		resource_tx: broadcast::channel(64).0,
+		// The sender is kept by the caller in production; here nothing
+		// shuts anything down, and no test drives the socket loop.
+		shutdown_rx: watch::channel(()).1,
 	}
 }
 
@@ -115,7 +118,7 @@ fn state(config: AppConfig) -> AppState {
 fn app(upstream: &str) -> (Router, AppState) {
 	keys();
 	let state = state(quick(upstream));
-	(serve::router(state.clone(), watch::channel(()).1), state)
+	(serve::router(state.clone()), state)
 }
 
 /// A request the way nginx hands one over: `x-real-ip` names the client

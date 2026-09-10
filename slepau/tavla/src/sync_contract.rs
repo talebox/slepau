@@ -115,6 +115,9 @@ async fn rig(bodies: Bodies, gate: Arc<Semaphore>) -> AppState {
 		config: Arc::new(config),
 		turns: Turns::new(),
 		resource_tx: broadcast::channel(64).0,
+		// Nothing here shuts anything down, and no test drives the socket
+		// loop — the receiver is the state's, not this rig's.
+		shutdown_rx: tokio::sync::watch::channel(()).1,
 	}
 }
 

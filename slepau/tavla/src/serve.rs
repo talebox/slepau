@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use axum::{
-	Extension, Router,
+	Router,
 	extract::DefaultBodyLimit,
 	middleware::from_fn,
 	routing::{any, delete, get, patch, post},
@@ -48,13 +48,18 @@ pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 
 /// Shared handler state: the config, the one pooled HTTP client
 /// (connection pooling only works when reused), the turns running right
-/// now, and the fanout the stream's pings ride.
+/// now, the fanout the stream's pings ride, and the shutdown the socket
+/// loop watches.
+///
+/// Boot-time singletons only. Who is asking ([`auth::UserClaims`]) stays
+/// a request extension — that is what extensions are for.
 #[derive(Clone)]
 pub struct AppState {
 	pub config: Arc<AppConfig>,
 	pub client: reqwest::Client,
 	pub turns: Arc<Turns>,
 	pub resource_tx: ResourceSender,
+	pub shutdown_rx: watch::Receiver<()>,
 }
 
 pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
@@ -84,6 +89,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		config: Arc::new(config),
 		turns: Turns::new(),
 		resource_tx,
+		shutdown_rx: shutdown_rx.clone(),
 	};
 
 	// The reference registry's keeper: states what conversations reference
@@ -93,7 +99,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// registry, so a leak never locks its conversation until a restart.
 	let reaper = tokio::spawn(Turns::reaper(state.turns.clone(), shutdown_rx.clone()));
 
-	let app = router(state, shutdown_rx);
+	let app = router(state);
 	Slepau::bind(conf, app, vec![claims, reaper], Box::new(|| {})).await
 }
 
@@ -108,7 +114,7 @@ pub const BODY_MAX: usize = 2 * 1024 * 1024;
 /// may pass, how much they may carry, how often — is the one the tests
 /// drive. A second router written for the tests would agree with this one
 /// right up until it didn't.
-pub fn router(state: AppState, shutdown_rx: watch::Receiver<()>) -> Router {
+pub fn router(state: AppState) -> Router {
 	// The per-address limiter every slepau mounts (chunk, auth, lasna), in
 	// auth's two tiers: the standard one on the API, a relaxed one on the
 	// charts — a transcript loads its charts in one burst, and a 429 on
@@ -164,11 +170,7 @@ pub fn router(state: AppState, shutdown_rx: watch::Receiver<()>) -> Router {
 		.layer(from_fn(auth::validate::authenticate))
 		.layer(limiter(5, 30));
 
-	Router::new()
-		.merge(api)
-		.merge(charts)
-		.layer(Extension(shutdown_rx))
-		.with_state(state)
+	Router::new().merge(api).merge(charts).with_state(state)
 }
 
 /// The doors only a signed-in member may open, under `prefix`.

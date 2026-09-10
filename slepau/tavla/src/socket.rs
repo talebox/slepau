@@ -34,7 +34,6 @@ use axum::{
 use common::socket::{
 	ResourceMessage, ResourceSender, SocketMessage, SocketOpts, upgrade_socket,
 };
-use tokio::sync::watch;
 
 use crate::{
 	conversation::{
@@ -75,7 +74,6 @@ pub async fn websocket_handler(
 	ws: WebSocketUpgrade,
 	State(app): State<AppState>,
 	Extension(user): Extension<UserClaims>,
-	Extension(rx_shutdown): Extension<watch::Receiver<()>>,
 	ConnectInfo(address): ConnectInfo<SocketAddr>,
 ) -> Response {
 	let opts = socket_opts(&user);
@@ -86,7 +84,7 @@ pub async fn websocket_handler(
 		user.user,
 		address,
 		app.resource_tx.clone(),
-		rx_shutdown,
+		app.shutdown_rx.clone(),
 		opts,
 		move |m, _ctx| dispatch(m, &turns, &dispatch_user),
 	)

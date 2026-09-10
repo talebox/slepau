@@ -708,24 +708,42 @@ pub(crate) fn write_journaled(
 				// make one true.
 				outcome.seq = None;
 				if let Some(op) = &op {
-					let held = journal.lock().map_err(|_| ()).and_then(|mut j| {
-						// The author's proof rides along verbatim, clock included: a
-						// stage that dropped it would hand the owner an entry nobody
-						// can attribute, signed by nothing and carried by a Pi.
-						j.accept_write(
-							user,
-							op,
-							&resource,
-							&value,
-							journal_base.as_deref(),
-							device.as_deref(),
-							sig.as_deref(),
-							at,
-						)
-						.map_err(|err| {
-							warn!("Stage journal refused {op} for {user}: {err}");
+					// **The one guard in this crate that does not recover, on
+					// purpose.** `accept_write` appends to a file: a panic under
+					// this guard can leave a torn record, and recovering to
+					// append *after* it would hand the owner an unreplayable
+					// journal while the client clears its copy on our ack —
+					// promise 2's silent loss, with a signature on it. Refusing
+					// is right. What was wrong is that the refusal was silent:
+					// once poisoned this stage declines every staged write for
+					// everyone until a restart, and the only signal was the text
+					// handed to whoever happened to write next.
+					let held = journal
+						.lock()
+						.map_err(|_| {
+							log::error!(
+								"The stage journal is poisoned; this stage refuses staged \
+								 writes until it is restarted."
+							);
 						})
-					});
+						.and_then(|mut j| {
+							// The author's proof rides along verbatim, clock included: a
+							// stage that dropped it would hand the owner an entry nobody
+							// can attribute, signed by nothing and carried by a Pi.
+							j.accept_write(
+								user,
+								op,
+								&resource,
+								&value,
+								journal_base.as_deref(),
+								device.as_deref(),
+								sig.as_deref(),
+								at,
+							)
+							.map_err(|err| {
+								warn!("Stage journal refused {op} for {user}: {err}");
+							})
+						});
 					if held.is_err() {
 						// The write is in the local view and nowhere durable. Say so
 						// rather than acking it: an entry the client clears on our

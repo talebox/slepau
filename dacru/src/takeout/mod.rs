@@ -40,6 +40,10 @@
 //! doc forbids ("write paths are the client core's, full stop"). What
 //! stays here is what a *reader* decides: which photo, under what name, in
 //! what album, with what date.
+//! raw guards: the takes below `#[cfg(test)]` are deliberate. Every
+//! production lock in this crate goes through `lock_ok` (`src/lock.rs`),
+//! which also clears the poison and names the caller once; in a test a
+//! poisoned lock is a finding and it should be loud.
 
 pub(crate) mod plan;
 

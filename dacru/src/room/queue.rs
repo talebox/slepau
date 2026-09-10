@@ -27,6 +27,10 @@
 //! drain — the bytes are on disk and the line names them. A refusal (an
 //! answer that won't change on a retry) leaves the queue *seen*: silently
 //! dropping somebody's photo is the thing this design exists to prevent.
+//! raw guards: the takes below `#[cfg(test)]` are deliberate. Every
+//! production lock in this crate goes through `lock_ok` (`src/lock.rs`),
+//! which also clears the poison and names the caller once; in a test a
+//! poisoned lock is a finding and it should be loud.
 
 use std::{
 	collections::HashSet,

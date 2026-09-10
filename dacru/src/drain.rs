@@ -21,6 +21,10 @@
 //! (DACRU-1's taxonomy in `client::canon::classify`) — is acked `Dropped`
 //! and surfaced so the room forgets its overlay and the node's truth
 //! returns on the next listing.
+//! raw guards: the takes below `#[cfg(test)]` are deliberate. Every
+//! production lock in this crate goes through `lock_ok` (`src/lock.rs`),
+//! which also clears the poison and names the caller once; in a test a
+//! poisoned lock is a finding and it should be loud.
 
 use std::{
 	collections::HashSet,

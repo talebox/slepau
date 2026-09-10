@@ -64,6 +64,16 @@ jobs:
       - name: fmt
         run: cargo fmt --check
 
+      # Every guard recovers (AGENTS.md; `common::utils::LockRecover`).
+      # This is G2's job, done by 40 lines instead of clippy's
+      # `disallowed-methods`: that bans the *method*, and 50 sites in this
+      # tree take a raw guard on purpose — declining a write on poison is
+      # a decision, not the bug. A lint needing 54 `#[allow]`s teaches the
+      # opposite of what it is for. `scripts/gates/guard_scan.py --help`
+      # for the two escape hatches.
+      - name: guards
+        run: python3 scripts/gates/guard_scan.py .
+
       # `--all-targets`, because plain `cargo check` never compiles
       # `#[cfg(test)]` code — which is exactly where a rename rots
       # unnoticed until someone runs the suite.

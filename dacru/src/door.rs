@@ -11,6 +11,10 @@
 //! off-by-one traps in each. [`Asked`] is the one copy; a fake that needs
 //! to *decide* what to answer (rather than read a script) uses
 //! [`read_request`] and [`answer`] and keeps only its own decision.
+//! raw guards: the takes below `#[cfg(test)]` are deliberate. Every
+//! production lock in this crate goes through `lock_ok` (`src/lock.rs`),
+//! which also clears the poison and names the caller once; in a test a
+//! poisoned lock is a finding and it should be loud.
 
 use std::{
 	io::{self, Read, Write},

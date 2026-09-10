@@ -45,6 +45,10 @@
 //! like [`crate::hosts`] and [`crate::facets`], with the counter behind
 //! [`Counter`] so the in-crate tests drive every syscall with no kernel
 //! and no node.
+//! raw guards: the takes below `#[cfg(test)]` are deliberate. Every
+//! production lock in this crate goes through `lock_ok` (`src/lock.rs`),
+//! which also clears the poison and names the caller once; in a test a
+//! poisoned lock is a finding and it should be loud.
 
 use std::{
 	collections::{HashMap, HashSet},

@@ -13,6 +13,10 @@
 //! Writes never leave here as bytes: every mutation becomes an
 //! [`Action`] — a journal-bound value edit or the one HTTP delete — and
 //! the sync side is the only thing that touches the wire.
+//! raw guards: the takes below `#[cfg(test)]` are deliberate. Every
+//! production lock in this crate goes through `lock_ok` (`src/lock.rs`),
+//! which also clears the poison and names the caller once; in a test a
+//! poisoned lock is a finding and it should be loud.
 
 use std::{
 	collections::{HashMap, HashSet},

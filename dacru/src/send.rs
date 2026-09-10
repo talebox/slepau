@@ -15,6 +15,10 @@
 //! librarian makes of it (`docs/lanli.md`). It stays out of `receipt.txt`
 //! on purpose: that file converges to one blob, and a re-run must move
 //! nothing.
+//! raw guards: the takes below `#[cfg(test)]` are deliberate. Every
+//! production lock in this crate goes through `lock_ok` (`src/lock.rs`),
+//! which also clears the poison and names the caller once; in a test a
+//! poisoned lock is a finding and it should be loud.
 
 use std::{
 	cell::Cell,

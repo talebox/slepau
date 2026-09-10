@@ -462,6 +462,7 @@ mod tests {
 		// A thread dies holding the write guard, halfway through its work
 		let poisoner = lock.clone();
 		std::thread::spawn(move || {
+			// raw guard: poisoning the lock is the point of the test
 			let mut guard = poisoner.write().unwrap();
 			guard.push("half applied".into());
 			panic!("a panic site under a guard");
@@ -492,6 +493,7 @@ mod tests {
 		// A thread dies holding the guard, halfway through its work
 		let poisoner = lock.clone();
 		std::thread::spawn(move || {
+			// raw guard: poisoning the lock is the point of the test
 			let mut guard = poisoner.lock().unwrap();
 			guard.push("half applied".into());
 			panic!("a panic site under a guard");

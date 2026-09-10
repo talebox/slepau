@@ -31,6 +31,10 @@
 //! every room); a one-shot consumer — the talebox `it` suite driving a
 //! room kernel-free — gets a courier on a thread of its own from
 //! [`Courier::spawn`].
+//! raw guards: the takes below `#[cfg(test)]` are deliberate. Every
+//! production lock in this crate goes through `lock_ok` (`src/lock.rs`),
+//! which also clears the poison and names the caller once; in a test a
+//! poisoned lock is a finding and it should be loud.
 
 use std::{
 	collections::HashMap,

@@ -1164,9 +1164,18 @@ impl DB {
 		// broke mid-way is not proof there is no sibling, so it leaves the
 		// row pointing where it did and says so; the next boot rebuilds
 		// this index from the rows anyway.
+		// `contains` and not just the row: a batch that orphans several
+		// records at once (`set_claims`) takes them out of the cache one
+		// at a time and writes all their `records_del` in one commit at
+		// the end, so the rows of the ones already gone are still there.
+		// A twin about to be deleted is not a survivor.
 		let mut survivor = None;
 		if let Err(e) = self.for_each_record(|m| {
-			if survivor.is_none() && m.id != id && m.meta.b3() == Some(*b3) {
+			if survivor.is_none()
+				&& m.id != id
+				&& m.meta.b3() == Some(*b3)
+				&& self.media.contains(m.id)
+			{
 				survivor = Some(m.id);
 			}
 		}) {

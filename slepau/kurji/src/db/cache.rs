@@ -167,9 +167,23 @@ impl MediaCache {
 
 	/// Every *resident* record, for the one case where residency is the
 	/// truth: a `DB` with no spine.
+	///
+	/// The handles are collected under this type's mutex and the
+	/// callback runs after it is dropped. `f` takes each record's own
+	/// guard, and a writer holding one of those and then asking for a
+	/// record is the other order — the only place the two locks could
+	/// ever meet, closed by never holding both.
 	pub(super) fn for_each_resident(&self, mut f: impl FnMut(&LockedAtomic<Media>)) {
-		let inner = self.0.mlock();
-		for media in inner.hot.values().chain(inner.cold.values()) {
+		let held: Vec<LockedAtomic<Media>> = {
+			let inner = self.0.mlock();
+			inner
+				.hot
+				.values()
+				.chain(inner.cold.values())
+				.cloned()
+				.collect()
+		};
+		for media in &held {
 			f(media);
 		}
 	}

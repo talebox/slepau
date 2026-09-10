@@ -930,13 +930,22 @@ impl Pool {
 		reader: impl Read,
 		budget: &Budget,
 	) -> PoolResult<(SignedHead, SealStats)> {
-		self.snapshot_chunks(
-			dataset,
-			chunker::cut_stream(reader),
-			budget,
-			Applied::default(),
-			None,
-		)
+		self.snapshot_reader_with(dataset, reader, budget, Applied::default())
+	}
+
+	/// [`Pool::snapshot_reader`] with the ops this pen applied riding the
+	/// head — [`Pool::snapshot_with`]'s streaming twin, and what the two
+	/// backup lanes call once their bytes became a spool file
+	/// (docs/ram.md, S2). The head is byte-identical to the buffered
+	/// path's for the same plaintext and the same [`Applied`].
+	pub fn snapshot_reader_with(
+		&self,
+		dataset: &str,
+		reader: impl Read,
+		budget: &Budget,
+		applied: Applied,
+	) -> PoolResult<(SignedHead, SealStats)> {
+		self.snapshot_chunks(dataset, chunker::cut_stream(reader), budget, applied, None)
 	}
 
 	fn snapshot_full(

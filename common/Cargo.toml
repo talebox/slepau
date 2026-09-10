@@ -58,3 +58,8 @@ reqwest.workspace = true
 # interval for free. Dev-only, so no shipped binary can pause its own clock.
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+
+# glibc's `mallopt`/`malloc_trim` — `common::alloc` (docs/ram.md, Lane A).
+# Target-gated so musl/macOS builds don't carry it for two no-op fns.
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc.workspace = true

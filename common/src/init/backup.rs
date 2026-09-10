@@ -183,6 +183,20 @@ pub async fn backup_service<T: Serialize>(
 	// after a budget ran out
 	let mut seal_at: Option<u64> = None;
 
+	// **S1's skip is the spine lane's, not this one's** (docs/ram.md).
+	// `spine_backup_service` can prove a seal has nothing to say —
+	// `(checkpoint_seq, oplog_end)` is a ledger, and an envelope built from
+	// two identical readings is the head already in the pool, byte for
+	// byte. This lane has no such fact. `notify_saved` is a hint a writer
+	// chooses to raise, so "nobody notified" is not "nothing changed", and
+	// the seal here reads the **live DB**, not the file — skipping on a
+	// hint would silently narrow "the last thing a node does is make the
+	// last thing it did durable" into "…if someone remembered to say so".
+	// The measurement agrees it would buy nothing: lanli, the one savefile
+	// service whose corpus is big, was watched to confirmation on
+	// 2026-09-10 and *none* of its seals were no-ops — its ratchet is the
+	// transient shape (L2/L3) and arena retention (A2), which this loop
+	// already trims after every seal.
 	loop {
 		let now = get_secs();
 		let next_backup = cache.read().unwrap().last_backup + BACKUP_EVERY_SECS;
@@ -372,6 +386,11 @@ async fn seal_spine<S: crate::spine::Schema>(
 	sealer: &mut crate::spine::seal::Sealer<S>,
 ) -> Option<Paused> {
 	let pool = pool?;
+	// A seal with nothing to say costs nothing (docs/ram.md, S1). Asked
+	// before the envelope, because building it is the expensive half.
+	if sealer.nothing_to_seal(get_secs()) {
+		return None;
+	}
 	// Before the bytes — the same promise `seal` keeps, spelled out there
 	let applied = applied(conf);
 	let plain = match sealer.envelope(get_secs()) {
@@ -381,7 +400,13 @@ async fn seal_spine<S: crate::spine::Schema>(
 			return None;
 		},
 	};
-	seal_bytes(conf, pool, dataset, applied, plain).await
+	let paused = seal_bytes(conf, pool, dataset, applied, plain).await;
+	if paused.is_none() {
+		// Only a seal that finished: a paused one covered part of the
+		// bytes and its resume must not be skipped.
+		sealer.note_sealed();
+	}
+	paused
 }
 
 /// The shared tail of both lanes: the bytes, whoever shaped them, into
@@ -398,7 +423,12 @@ async fn seal_bytes(
 	let budget = budget();
 	// zstd + AEAD over the whole DB is not something to do on the runtime
 	let done = tokio::task::spawn_blocking(move || {
-		pool.snapshot_with(&name, &plain, &budget, applied)
+		let out = pool.snapshot_with(&name, &plain, &budget, applied);
+		// The seal's transients are the biggest thing this process
+		// allocates; hand the arena's pages back before the next one
+		// (docs/ram.md, A2). On the blocking pool, off the hot path.
+		crate::alloc::trim();
+		out
 	})
 	.await;
 

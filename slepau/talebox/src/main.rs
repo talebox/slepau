@@ -68,6 +68,10 @@ enum Cmd {
 }
 
 fn main() {
+	// Before anything allocates in earnest (docs/ram.md, Lane A). The one
+	// binary carries five services in one process, so it is the box where
+	// arena retention compounds hardest.
+	common::alloc::tune();
 	let cli = Cli::parse();
 	let env = Env::default()
 		.filter_or("LOG_LEVEL", "info")

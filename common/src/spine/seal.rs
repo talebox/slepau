@@ -144,10 +144,49 @@ pub fn fold_pool_head<S: Schema>(
 pub struct Sealer<S: Schema> {
 	spine: Arc<Spine<S>>,
 	base: Option<(Checkpoint, Vec<u8>)>,
+	/// `(checkpoint_seq, oplog_end)` as of the last seal that *landed* —
+	/// [`Sealer::nothing_to_seal`]'s whole state. `None` until one has, so
+	/// the first seal after a boot always runs.
+	sealed: Option<(u64, u64)>,
 }
 
 impl<S: Schema> Sealer<S> {
-	pub fn new(spine: Arc<Spine<S>>) -> Self { Self { spine, base: None } }
+	pub fn new(spine: Arc<Spine<S>>) -> Self {
+		Self {
+			spine,
+			base: None,
+			sealed: None,
+		}
+	}
+
+	/// **A seal with nothing to say costs nothing** (docs/ram.md, S1).
+	///
+	/// True when neither the newest checkpoint nor the op-log's end has
+	/// moved since the last landed seal, and no checkpoint is due. The
+	/// envelope those three facts produce is the one already in the pool,
+	/// byte for byte — so building it would be a full CDC scan, a
+	/// zstd+AEAD pass over the whole checkpoint and ~1900 filesystem
+	/// touches to write nothing. That was kurji's pegged core at idle.
+	///
+	/// Safe against GC by reachability: GC marks from the heads, and the
+	/// head this seal would have re-minted references nothing the standing
+	/// one doesn't. (The dedup-hit clock touch in [`pool::store::Store::
+	/// put`] exists for the seal-races-GC window, which a seal that never
+	/// starts cannot be in.)
+	pub fn nothing_to_seal(&self, now: u64) -> bool {
+		let Some((seq, end)) = self.sealed else {
+			return false;
+		};
+		!self.checkpoint_due(now) && self.newest().0 == seq && self.spine.oplog_end() == end
+	}
+
+	/// Records that a seal landed — what [`Sealer::nothing_to_seal`] reads.
+	/// Called only for a seal that finished: a budget-paused one covered
+	/// part of the bytes, and skipping the resume would leave the pool
+	/// holding half an envelope with no head.
+	pub fn note_sealed(&mut self) {
+		self.sealed = Some((self.newest().0, self.spine.oplog_end()));
+	}
 
 	/// The policy, verbatim from the doc: `ops_since_checkpoint > 10_000`
 	/// OR `24 h elapsed && at least 1 op`.
@@ -405,6 +444,44 @@ mod tests {
 			spine.checkpoints().len(),
 			before.len() + 1,
 			"a fresh base was cut"
+		);
+	}
+
+	/// **A seal with nothing to say costs nothing** (docs/ram.md, S1).
+	/// Two seals with no writes between them: the second has the same
+	/// checkpoint and the same op-log end, so it would re-mint the head
+	/// already in the pool — a full CDC scan and a zstd+AEAD pass to write
+	/// nothing. It is skipped, and any real change un-skips it.
+	#[test]
+	fn a_seal_with_nothing_to_say_is_skipped() {
+		let (_dir, spine) = setup("noop");
+		let now = get_secs();
+		let mut sealer = Sealer::new(spine.clone());
+
+		// Before the first seal there is nothing to compare against
+		put(&spine, 1, "a");
+		assert!(!sealer.nothing_to_seal(now), "the first seal always runs");
+
+		let first = sealer.envelope(now).unwrap();
+		sealer.note_sealed();
+		assert!(
+			sealer.nothing_to_seal(now),
+			"nothing moved: the second seal has the same bytes to say"
+		);
+		// …and they really are the same bytes — the skip loses nothing
+		assert_eq!(first, sealer.envelope(now).unwrap());
+
+		// One op is enough to un-skip it
+		put(&spine, 2, "b");
+		assert!(!sealer.nothing_to_seal(now), "an op is news");
+		sealer.envelope(now).unwrap();
+		sealer.note_sealed();
+
+		// A due checkpoint un-skips it too, even with no new op: the fold
+		// changes what the envelope says about the same state.
+		assert!(
+			!sealer.nothing_to_seal(now + CHECKPOINT_SECS),
+			"a due checkpoint is news"
 		);
 	}
 

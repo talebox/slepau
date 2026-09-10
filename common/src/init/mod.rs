@@ -16,7 +16,6 @@ use crate::{
 };
 
 pub mod backup;
-pub mod magic_bean;
 
 /// This node's pool, opened once per process.
 ///
@@ -71,9 +70,11 @@ pub fn pool() -> Option<&'static Pool> {
 ///   pool head, past the backups. Under M1's pool that is not a no-op: the
 ///   empty DB is sealed over that head within the hour. It is the exact
 ///   failure [`refuse_the_future`] exists to refuse.
-/// - The mechanism it fronted — `GET /api/mirror/{MAGIC_BEAN}`
-///   ([`magic_bean::mirror_bean`]) — is mounted by no service, so
-///   uncommenting could never have worked either.
+/// - The mechanism it fronted — `GET /api/mirror/{MAGIC_BEAN}`, in a
+///   `magic_bean` module — was mounted by no service, so uncommenting
+///   could never have worked either. That module is deleted too
+///   (docs/ram.md, D5): dead code that a reader has to re-derive is dead
+///   twice.
 ///
 /// Cloning a node from another node is the pool's job now: `export` /
 /// `import`, or recovery from a head (`docs/talebox_family.md`,
@@ -257,6 +258,9 @@ pub(crate) fn save_db_quiet<T: Serialize>(
 			error!("Saving DB to path {db_path}: {e}");
 		},
 	};
+	// A whole-DB serialization just came and went (docs/ram.md, A2).
+	drop(data);
+	crate::alloc::trim();
 }
 
 /// **The one atomic write in the crate.** `bytes` go to `<path>.tmp`, are
@@ -269,13 +273,31 @@ pub(crate) fn save_db_quiet<T: Serialize>(
 /// What [`save_db`] and [`crate::Cache::save`] write through, and what to
 /// reach for before copying a tmp-then-rename of your own.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+	write_atomic_with(path, |file| file.write_all(bytes))
+}
+
+/// [`write_atomic`] for bytes nobody should hold all of at once
+/// (docs/ram.md, L3/S2): the closure writes straight into the temp file,
+/// through a [`BufWriter`], and the same fsync-then-rename-then-fsync
+/// dance lands it. `save_db` and the seal lanes' spool go through here —
+/// a corpus-sized savefile is a stream, never a `String`.
+///
+/// The closure's error takes the temp file with it, exactly as a failed
+/// `write_all` does, so a refused serialization can't leave a half file
+/// under `path`.
+pub fn write_atomic_with<F>(path: &Path, write: F) -> io::Result<()>
+where
+	F: FnOnce(&mut dyn Write) -> io::Result<()>,
+{
 	let mut tmp = path.as_os_str().to_owned();
 	tmp.push(".tmp");
 	let tmp = PathBuf::from(tmp);
 	let landed = fs::File::create(&tmp)
-		.and_then(|mut file| {
-			file.write_all(bytes)?;
-			file.sync_all()
+		.and_then(|file| {
+			let mut buf = io::BufWriter::new(file);
+			write(&mut buf)?;
+			buf.flush()?;
+			buf.into_inner().map_err(io::Error::other)?.sync_all()
 		})
 		.and_then(|()| fs::rename(&tmp, path));
 	if let Err(err) = landed {

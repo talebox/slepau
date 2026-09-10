@@ -2813,13 +2813,24 @@ fn stamp_policy(media: &mut Media) {
 	}
 }
 /**
- * From a reference because we're saving backups all the time, and it's easier to clone the underlying data
+ * The owned conversion, for the two cold paths that genuinely need
+ * ownership — `adopt`'s first-boot import and the tests.
+ *
+ * **`media` is sorted by id** (docs/ram.md, K2). It used to be
+ * `db.media.values()`, a `HashMap` walk, so two exports of one state
+ * disagreed on record order — the exact trap `sorted_versions` was built
+ * against, one field over. Bytes that reorder re-address every CDC chunk
+ * after the first difference, which is dedup silently going to zero, and
+ * nothing fails while it happens. Everything else here already collects
+ * into a `BTree*`, which sorts for free.
  */
 impl From<&DB> for DBData {
 	fn from(db: &DB) -> Self {
+		let mut media: Vec<Media> = db.media.values().map(|v| v.rlock().clone()).collect();
+		media.sort_unstable_by_key(|m| m.id);
 		Self {
 			allow_public_post: db.allow_public_post,
-			media: db.media.values().map(|v| v.rlock().clone()).collect(),
+			media,
 			// by_owner: db.by_owner.clone(),
 			by_owner: db
 				.by_owner
@@ -2842,12 +2853,90 @@ impl From<&DB> for DBData {
 	}
 }
 
+/// The records as a sequence, in id order, each serialized under its own
+/// read guard — so the whole corpus is never cloned to write it once.
+///
+/// [`DBData::media`] is a `Vec<Media>`; producing one meant deep-cloning
+/// every record, `Probe`, `Exif` and versions map included, before serde
+/// saw a byte. Serde only ever *reads* what it is handed.
+struct MediaSeq<'a>(&'a HashMap<MediaId, LockedAtomic<Media>>);
+
+impl Serialize for MediaSeq<'_> {
+	fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+	where
+		S: serde::Serializer,
+	{
+		use serde::ser::SerializeSeq;
+		let mut ids: Vec<MediaId> = self.0.keys().copied().collect();
+		ids.sort_unstable();
+		let mut seq = serializer.serialize_seq(Some(ids.len()))?;
+		for id in &ids {
+			let entry = self.0.get(id).expect("just listed");
+			seq.serialize_element(&*entry.rlock())?;
+		}
+		seq.end()
+	}
+}
+
+/// [`DBData`] without the copy — the same fields, the same names, in the
+/// same order, borrowed straight out of the DB (docs/ram.md, K2; lanli's
+/// `db::savefile::DBDataRef` is the template).
+///
+/// Byte-identical to `DBData::from(&db)`, which is what
+/// `two_serializations_of_one_state_are_the_same_bytes` pins — those
+/// bytes are a pool address.
+#[derive(Serialize)]
+struct DBDataRef<'a> {
+	allow_public_post: bool,
+	media: MediaSeq<'a>,
+	by_owner: BTreeMap<&'a str, BTreeSet<MediaId>>,
+	#[serde(skip_serializing_if = "BTreeMap::is_empty")]
+	claims: BTreeMap<MediaId, &'a BTreeSet<ClaimSource>>,
+	#[serde(skip_serializing_if = "set_is_empty")]
+	public_sources: &'a BTreeSet<ClaimSource>,
+	#[serde(skip_serializing_if = "tree_is_empty")]
+	tree: &'a tree::Tree,
+	#[serde(skip_serializing_if = "BTreeMap::is_empty")]
+	views: BTreeMap<super::views::ViewId, &'a super::views::View>,
+}
+
+// serde hands `skip_serializing_if` a reference to the *field*, and the
+// field is already a reference — so the stock `is_empty` paths don't fit.
+fn set_is_empty(set: &&BTreeSet<ClaimSource>) -> bool { set.is_empty() }
+fn tree_is_empty(tree: &&tree::Tree) -> bool { tree.is_empty() }
+
+impl<'a> From<&'a DB> for DBDataRef<'a> {
+	fn from(db: &'a DB) -> Self {
+		Self {
+			allow_public_post: db.allow_public_post,
+			media: MediaSeq(&db.media),
+			by_owner: db
+				.by_owner
+				.iter()
+				.map(|(owner, medias)| {
+					(
+						owner.as_str(),
+						medias
+							.iter()
+							.filter_map(|v| v.upgrade().map(|v| v.rlock().id))
+							.collect(),
+					)
+				})
+				.collect(),
+			claims: db.claims.iter().map(|(id, s)| (*id, s)).collect(),
+			public_sources: &db.public_sources,
+			tree: &db.tree,
+			views: db.views.iter().map(|(id, v)| (*id, v)).collect(),
+		}
+	}
+}
+
 impl Serialize for DB {
 	fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
 	where
 		S: serde::Serializer,
 	{
-		DBData::from(self).serialize(serializer)
+		DBDataRef::from(self).serialize(serializer)
 	}
 }
 impl<'de> Deserialize<'de> for DB {
@@ -3505,6 +3594,48 @@ mod test {
 		);
 		assert!(removed.is_empty());
 		assert!(db.referenced_by(ghost).is_empty());
+	}
+
+	/// **Same state, same bytes** (docs/ram.md, K2). Two exports of one DB
+	/// must be byte-identical, and the borrowing serializer must agree
+	/// with the owned one to the byte — these bytes are a pool address,
+	/// and a reordering export re-addresses every CDC chunk after the
+	/// first difference. Nothing fails while dedup goes to zero, which is
+	/// why this is a test and not a review note.
+	#[test]
+	fn two_serializations_of_one_state_are_the_same_bytes() {
+		test_env::init();
+		let mut db = DB::default();
+		// Enough records that a HashMap walk would not accidentally agree
+		for id in 1..=64u64 {
+			db.add(test_media(id, &vec![id as u8, 7, 9]), "alice".into());
+		}
+		for id in 65..=80u64 {
+			db.add(test_media(id, &vec![id as u8, 3]), "bob".into());
+		}
+		db.reconcile_claims(
+			"chunk",
+			[("note1".to_string(), [MediaId::from(3u64)].into())].into(),
+			false,
+		);
+
+		let once = serde_json::to_vec(&db).unwrap();
+		let twice = serde_json::to_vec(&db).unwrap();
+		assert_eq!(once, twice, "two exports of one state disagreed");
+
+		// …and the borrowing path is the owned path, byte for byte
+		let owned = serde_json::to_vec(&DBData::from(&db)).unwrap();
+		assert_eq!(
+			once, owned,
+			"DBDataRef drifted from DBData — the savefile changed shape"
+		);
+
+		// The order is *ids ascending*, not whatever the map felt like
+		let back: DBData = serde_json::from_slice(&once).unwrap();
+		let ids: Vec<MediaId> = back.media.iter().map(|m| m.id).collect();
+		let mut sorted = ids.clone();
+		sorted.sort_unstable();
+		assert_eq!(ids, sorted, "records are exported in id order");
 	}
 
 	#[test]

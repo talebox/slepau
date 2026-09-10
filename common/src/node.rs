@@ -227,6 +227,8 @@ where
 	F: FnOnce(watch::Receiver<()>) -> Fut,
 	Fut: Future<Output = Slepau>,
 {
+	// Before anything allocates in earnest (docs/ram.md, Lane A).
+	crate::alloc::tune();
 	let env = Env::default()
 		.filter_or("LOG_LEVEL", "info")
 		.write_style_or("LOG_STYLE", "auto");

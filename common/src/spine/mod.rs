@@ -103,6 +103,24 @@ pub trait Schema: Sized + Send + Sync + 'static {
 	fn import(txn: &WriteTransaction, data: &Self::Data) -> Result<(), String>;
 	/// Everything back out, savefile-shaped — one range scan per table.
 	fn export(txn: &ReadTransaction) -> Result<Self::Data, String>;
+	/// [`Schema::export`]'s streaming twin: the same bytes
+	/// `serde_json::to_writer(&Schema::export(txn))` would write, without
+	/// ever holding a corpus-sized `Data` or a corpus-sized `Vec<u8>`
+	/// (docs/ram.md, S2/K1).
+	///
+	/// **The default delegates**, so a schema whose corpus is small — auth,
+	/// chunk, zarci — is correct by construction and never has to write a
+	/// second byte-producer. A schema that overrides it owes the identity
+	/// test: byte-for-byte with `to_vec(&Self::export(txn))` on a populated
+	/// fixture. Those bytes are a pool address; drift is silent dedup loss,
+	/// not a failure.
+	fn export_writer(
+		txn: &ReadTransaction,
+		out: &mut dyn std::io::Write,
+	) -> Result<(), String> {
+		let data = Self::export(txn)?;
+		serde_json::to_writer(out, &data).map_err(|e| e.to_string())
+	}
 	/// The state tables' names — what the CLI's `ls` walks.
 	fn tables() -> &'static [&'static str];
 	/// One table's row count, for `ls`/`verify`.
@@ -223,6 +241,20 @@ impl<S: Schema> Spine<S> {
 		let data = S::export(&txn)?;
 		let seq = config_get_txn(&txn, K_NEXT_SEQ).unwrap_or(1);
 		Ok((data, seq))
+	}
+
+	/// [`Spine::export_with_seq`] as a stream: the export's bytes go to
+	/// `out` ([`Schema::export_writer`]) and only the seq comes back, so a
+	/// corpus-sized checkpoint never exists as a `Data` *or* a `Vec<u8>`
+	/// (docs/ram.md, S2). One read transaction covers both, exactly as the
+	/// buffered twin does — the seq belongs to the state that was written.
+	pub fn export_writer_with_seq(
+		&self,
+		out: &mut dyn std::io::Write,
+	) -> Result<u64, String> {
+		let txn = self.db.begin_read().map_err(|e| e.to_string())?;
+		S::export_writer(&txn, out)?;
+		Ok(config_get_txn(&txn, K_NEXT_SEQ).unwrap_or(1))
 	}
 
 	/// The write-through: one transaction of row changes plus their ops.

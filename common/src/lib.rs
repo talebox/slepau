@@ -1,6 +1,7 @@
 #![feature(stmt_expr_attributes)]
 use serde::{Deserialize, Serialize};
 
+pub mod alloc;
 pub mod blob;
 pub mod cache;
 pub mod client_ip;

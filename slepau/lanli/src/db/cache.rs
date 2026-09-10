@@ -157,7 +157,7 @@ impl DB {
 
 	/// The cached look for one content, when the model has seen it — under
 	/// the current prompt, else the one still standing from an older one,
-	/// else — pictures only — borrowed from its near-dup cluster's own
+	/// else — pictures only — borrowed from a near-dup cut's own
 	/// representative: twelve near-identical shots cost one look, never
 	/// twelve (`smuni::clusters`, seam 8). Borrowing never touches the
 	/// cache itself, so a fresh look on any single member, or the
@@ -176,15 +176,7 @@ impl DB {
 		if kind != "image" {
 			return None;
 		}
-		let (_, members) = self.dup_of(b3)?;
-		let rep = members.iter().next()?;
-		if rep == b3 {
-			return None;
-		}
-		self
-			.judgment_standing(&look::input_hash(rep), &look::standing_hashes(rep))?
-			.0
-			.look()
+		self.borrowed_look(b3)?.look()
 	}
 
 	/// Is this picture's caption borrowed from an older look?
@@ -194,22 +186,50 @@ impl DB {
 			.is_some_and(|(j, standing)| standing && j.look().is_some())
 	}
 
-	/// Does a fresh look never pay for `b3`? True for a near-dup cluster's
-	/// non-representative member once the representative already answers —
-	/// [`Self::look_of`] already stands in for it forever, so a candidate
-	/// queue asking for one anyway would spend the budget this rung exists
-	/// to save.
+	/// Does a fresh look never pay for `b3`? True once a near-dup cut
+	/// lends it one — [`Self::look_of`] already stands in for it forever,
+	/// so a candidate queue asking for one anyway would spend the budget
+	/// this rung exists to save. False the moment the loan is refused,
+	/// which is the whole of what keeps a photo that may not borrow from
+	/// sitting captionless: it goes back in the queue and pays for its
+	/// own look.
 	pub(super) fn borrows_a_look(&self, b3: &str) -> bool {
-		let Some((_, members)) = self.dup_of(b3) else {
-			return false;
-		};
-		let Some(rep) = members.iter().next() else {
-			return false;
-		};
-		rep != b3
-			&& self
-				.judgment_standing(&look::input_hash(rep), &look::standing_hashes(rep))
-				.is_some_and(|(j, _)| j.look().is_some())
+		self.borrowed_look(b3).is_some()
+	}
+
+	/// The cached row a near-dup cut lends `b3` — its representative's
+	/// look, when there is one to lend and the loan is allowed. The one
+	/// place the borrow is decided, so what [`Self::look_of`] renders and
+	/// what [`Self::borrows_a_look`] takes off the look queue can never
+	/// disagree.
+	///
+	/// **A caption is lent downhill only: `rep.owners ⊇ b3.owners`** — the
+	/// fold's own rule (`DB::rebuild_index`), applied to the borrow.
+	/// 0.88 cosine and ten Hamming bits admit crops, overlays and
+	/// re-encodes, and a cut is owner-closed but not owner-*equal*: a cut
+	/// of anna's can hold a photo only she owns beside one she shares with
+	/// bob, and the smaller hash decides which lends. Without the rule bob
+	/// reads a sentence written about a picture he has never been shown,
+	/// under a thumbnail he owns, and it ranks his searches too.
+	///
+	/// Every cut is asked, not just the first: a member several people own
+	/// sits in one cut per owner, and the rule above means the lender —
+	/// when there is a legal one at all — is a member of every one of
+	/// them. The owners are read off this same generation of `facts`, the
+	/// one the cuts were made from, so the rule is never applied against a
+	/// set the ladder never saw.
+	fn borrowed_look(&self, b3: &str) -> Option<&Judgment> {
+		let owners = &self.facts.get(b3)?.owners;
+		self.dups_of(b3).find_map(|(_, members)| {
+			let rep = members.first().filter(|rep| rep.as_str() != b3)?;
+			self
+				.facts
+				.get(rep)
+				.filter(|r| owners.is_subset(&r.owners))?;
+			let (j, _) =
+				self.judgment_standing(&look::input_hash(rep), &look::standing_hashes(rep))?;
+			j.look().is_some().then_some(j)
+		})
 	}
 
 	/// The words a transcriber heard in this content, from the cache.

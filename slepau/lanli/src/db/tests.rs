@@ -361,6 +361,75 @@ fn a_near_dup_borrows_its_representatives_look_and_never_queues_for_its_own() {
 	);
 }
 
+/// **D3's gate.** A caption is lent *downhill* only — from a
+/// representative whose owners cover the member's. A cut is
+/// owner-closed but not owner-*equal*: anna's cut can hold a photo only
+/// she owns beside one she shares with bob, and the smaller hash
+/// decides which of the two lends. Lent uphill, bob reads a sentence
+/// written about a picture nobody ever showed him, under a thumbnail he
+/// owns — and it ranks his searches too.
+///
+/// Owner closure (`smuni::clusters`) already stopped two strangers'
+/// photos from sharing a cut at all; this is the direction it leaves
+/// open, and the one that still bites.
+#[test]
+fn a_housemates_caption_never_surfaces_on_a_photo_they_cant_see() {
+	fn caption(db: &mut DB, b3: &B3, text: &str) {
+		db.remember(
+			crate::look::input_hash(b3),
+			crate::look::judgment_of(
+				"m",
+				&crate::look::Look {
+					caption: text.into(),
+					..Default::default()
+				},
+				0,
+				1,
+			),
+		);
+	}
+
+	// Uphill: the representative is anna's alone, the member is hers
+	// *and* bob's
+	let mut db = DB::default();
+	let (rep, shared) = ("aa".repeat(32), "bb".repeat(32));
+	let mut new = BTreeMap::new();
+	new.insert(rep.clone(), photo("a.jpg", "id_a", "anna"));
+	let mut both = photo("b.jpg", "id_b", "anna");
+	both.owners.insert("bob".into());
+	new.insert(shared.clone(), both);
+	db.replace_facts(new);
+	assert!(db.set_clusters(vec![[rep.clone(), shared.clone()].into()]));
+	caption(&mut db, &rep, "a lake");
+
+	assert!(
+		db.look_of("image", &shared).is_none(),
+		"bob would be reading a photo of hers"
+	);
+	// …and it is not left captionless for it: a refused loan puts the
+	// member back in the queue to pay for a look of its own
+	assert!(db.look_candidates().contains(&shared), "so it asks for one");
+
+	// Downhill: the representative is the shared shot, the member hers
+	let mut db = DB::default();
+	let (rep, hers) = ("aa".repeat(32), "bb".repeat(32));
+	let mut new = BTreeMap::new();
+	let mut both = photo("a.jpg", "id_a", "anna");
+	both.owners.insert("bob".into());
+	new.insert(rep.clone(), both);
+	new.insert(hers.clone(), photo("b.jpg", "id_b", "anna"));
+	db.replace_facts(new);
+	assert!(db.set_clusters(vec![[rep.clone(), hers.clone()].into()]));
+	caption(&mut db, &rep, "a lake");
+
+	assert_eq!(
+		db.look_of("image", &hers).unwrap().caption,
+		"a lake",
+		"everyone who owns hers owns the one it borrows from"
+	);
+	assert!(!db.look_candidates().contains(&hers), "so it never queues");
+}
+
 /// A format-6 savefile predates `phash` and `ingest` — both new,
 /// additive fields must default cleanly, never poison the load.
 #[test]

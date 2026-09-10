@@ -3,14 +3,99 @@
 //! (`connection: close`) — and remembers what was asked. Past the script
 //! the listener is gone and a dial fails, which the wire reads as "nobody
 //! answered". Shared by the rooms' and the courier's tests.
+//!
+//! It is also where the **request framer** lives (D15). Three hand-rolled
+//! fakes had grown their own copy of "read the head to the blank line,
+//! then exactly the body its `content-length` announces" — this door,
+//! `send.rs`'s busy door and `takeout.rs`'s stateful node — with the same
+//! off-by-one traps in each. [`Asked`] is the one copy; a fake that needs
+//! to *decide* what to answer (rather than read a script) uses
+//! [`read_request`] and [`answer`] and keeps only its own decision.
 
 use std::{
-	io::{Read, Write},
-	net::TcpListener,
+	io::{self, Read, Write},
+	net::{TcpListener, TcpStream},
 	sync::{Arc, Mutex},
 };
 
 use client::conn::Config;
+
+/// One request, off the socket: the method and path asked for, the head as
+/// it arrived, and exactly the body it announced.
+pub(crate) struct Asked {
+	pub method: String,
+	pub path: String,
+	pub head: String,
+	pub body: Vec<u8>,
+}
+
+impl Asked {
+	/// One header, if it's there — case-insensitively, the way HTTP means
+	/// it.
+	pub fn header(&self, name: &str) -> Option<&str> {
+		self.head.lines().find_map(|line| {
+			line
+				.split_once(':')
+				.filter(|(key, _)| key.eq_ignore_ascii_case(name))
+				.map(|(_, value)| value.trim())
+		})
+	}
+}
+
+/// Reads one request whole: the head up to the blank line, then exactly
+/// the announced body — so the client's write never sees a reset before
+/// its own read.
+pub(crate) fn read_request(stream: &mut TcpStream) -> io::Result<Asked> {
+	let mut raw = Vec::new();
+	let mut chunk = [0u8; 4096];
+	loop {
+		let read = stream.read(&mut chunk)?;
+		if read == 0 {
+			return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+		}
+		raw.extend_from_slice(&chunk[..read]);
+		let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+			continue;
+		};
+		let head = String::from_utf8_lossy(&raw[..end]).into_owned();
+		let mut start = head.split_whitespace();
+		let method = start.next().unwrap_or("?").to_string();
+		let path = start.next().unwrap_or("?").to_string();
+		let announced: usize = head
+			.lines()
+			.find_map(|line| {
+				line
+					.split_once(':')
+					.filter(|(key, _)| key.eq_ignore_ascii_case("content-length"))
+			})
+			.and_then(|(_, value)| value.trim().parse().ok())
+			.unwrap_or(0);
+		let mut body = raw[end + 4..].to_vec();
+		if body.len() < announced {
+			let mut rest = vec![0u8; announced - body.len()];
+			stream.read_exact(&mut rest)?;
+			body.extend_from_slice(&rest);
+		}
+		body.truncate(announced);
+		return Ok(Asked {
+			method,
+			path,
+			head,
+			body,
+		});
+	}
+}
+
+/// Answers one request and closes — the shape `client::conn` dials.
+pub(crate) fn answer(stream: &mut TcpStream, status: u16, body: &[u8]) -> io::Result<()> {
+	let head = format!(
+		"HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+		body.len()
+	);
+	stream.write_all(head.as_bytes())?;
+	stream.write_all(body)?;
+	stream.flush()
+}
 
 pub(crate) struct Door {
 	pub port: u16,
@@ -66,47 +151,10 @@ impl Door {
 						continue;
 					},
 				};
-				// The head, then exactly the body it announces — so the
-				// room's write never sees a reset before its read
-				let mut raw = Vec::new();
-				let mut chunk = [0u8; 4096];
-				let body_len = loop {
-					let n = stream.read(&mut chunk).unwrap_or(0);
-					if n == 0 {
-						break 0;
-					}
-					raw.extend_from_slice(&chunk[..n]);
-					if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-						let head = String::from_utf8_lossy(&raw[..end]).into_owned();
-						let want: usize = head
-							.lines()
-							.find_map(|l| {
-								l.split_once(':')
-									.filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-							})
-							.and_then(|(_, v)| v.trim().parse().ok())
-							.unwrap_or(0);
-						let path = head
-							.lines()
-							.next()
-							.and_then(|l| l.split_whitespace().nth(1))
-							.unwrap_or("?")
-							.to_string();
-						asked_.lock().unwrap().push(path);
-						let have = raw.len() - end - 4;
-						break want.saturating_sub(have);
-					}
-				};
-				let mut rest = vec![0u8; body_len];
-				if body_len > 0 {
-					stream.read_exact(&mut rest).ok();
+				if let Ok(request) = read_request(&mut stream) {
+					asked_.lock().unwrap().push(request.path);
 				}
-				let reply = format!(
-					"HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-					body.len()
-				);
-				stream.write_all(reply.as_bytes()).ok();
-				stream.flush().ok();
+				self::answer(&mut stream, status, body.as_bytes()).ok();
 			}
 		});
 		Self { port, asked }
@@ -124,5 +172,40 @@ impl Door {
 			primary: false,
 			pocket: None,
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use std::net::TcpStream;
+
+	use super::*;
+
+	/// The framer, against a request written in two pieces with the body
+	/// split across them — which is what a real socket does, and what each
+	/// hand-rolled copy of this got subtly differently.
+	#[test]
+	fn the_framer_reads_a_head_and_exactly_its_body() {
+		let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+		let port = listener.local_addr().unwrap().port();
+		std::thread::spawn(move || {
+			let mut client = TcpStream::connect(("127.0.0.1", port)).expect("a dial");
+			client
+				.write_all(b"POST /kurji/ingest/blobs?x=1 HTTP/1.1\r\ncontent-length: 11\r\nAuthorization: Bearer t\r\n\r\nhel")
+				.unwrap();
+			client.flush().unwrap();
+			// …and the rest a moment later, plus bytes nobody announced
+			std::thread::sleep(std::time::Duration::from_millis(20));
+			client.write_all(b"lo world!!!").unwrap();
+			client.flush().unwrap();
+		});
+		let (mut stream, _) = listener.accept().expect("a connection");
+		let asked = read_request(&mut stream).expect("a whole request");
+		assert_eq!(asked.method, "POST");
+		assert_eq!(asked.path, "/kurji/ingest/blobs?x=1");
+		assert_eq!(asked.body, b"hello world", "exactly what it announced");
+		assert_eq!(asked.header("content-length"), Some("11"));
+		assert_eq!(asked.header("authorization"), Some("Bearer t"), "any case");
+		assert_eq!(asked.header("nope"), None);
 	}
 }

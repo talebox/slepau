@@ -18,11 +18,12 @@
 
 use std::collections::HashMap;
 
-use crate::tree::Id;
+use crate::{naming, tree::Id};
 
 /// Longest stem, in bytes. Filesystems cap names at 255; a suffixed clash
-/// still has to fit after this.
-pub const MAX_STEM_BYTES: usize = 200;
+/// still has to fit after this. The cap itself lives in
+/// [`dacru::naming`](naming), which owns the clash rule for every room.
+pub const MAX_STEM_BYTES: usize = naming::NAME_CAP;
 
 /// A directory, as the claims table keys it
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -77,6 +78,15 @@ impl Names {
 			// A reserved base belongs to its reserver, or to nobody here; an
 			// unreserved one goes to the incumbent — a claim held by a note
 			// that left this dir (or lost this base) is up for grabs
+			//
+			// A holder that *is* in this dir under a different base (its title
+			// moved, its grace name kept the old one) reserves this base for
+			// nobody: `ids` is what claims *this* base, so the arrivals all
+			// wear suffixes and the clean stem stays parked on the grace name
+			// that still resolves. That is right — but it is also the input
+			// that made the old full rebuild oscillate, one name flipping
+			// between rebuilds, so it is the first thing to reach for when a
+			// name won't hold still (P1's incremental projection).
 			let owner: Option<Id> = match reserved.get(&base) {
 				Some(holder) => ids.contains(holder).then(|| {
 					self.claims.insert(key, holder.clone());
@@ -84,11 +94,10 @@ impl Names {
 				}),
 				None => match self.claims.get(&key) {
 					Some(held) if ids.contains(held) => Some(held.clone()),
-					_ => {
-						let first = ids[0].clone();
+					_ => ids.first().map(|first| {
 						self.claims.insert(key, first.clone());
-						Some(first)
-					},
+						first.clone()
+					}),
 				},
 			};
 			for id in ids {
@@ -110,23 +119,15 @@ impl Names {
 	}
 }
 
-/// `<base>_<id>`, with the base cut so the whole stem stays under the cap
-fn suffixed(base: &str, id: &str) -> String {
-	let room = MAX_STEM_BYTES.saturating_sub(id.len() + 1);
-	format!("{}_{id}", truncate(base, room))
-}
+/// `<base>_<id>`, with the base cut so the whole stem stays under the cap.
+///
+/// [`naming::suffixed`]'s appending mode — a note's stem takes its `.md`
+/// above this module, so there is no extension here to suffix *before*
+/// (which is the dock's shape, and the other half of the same function).
+fn suffixed(base: &str, id: &str) -> String { naming::suffixed(base, id, false) }
 
 /// Longest prefix of `v` that fits in `max` bytes, on a char boundary
-fn truncate(v: &str, max: usize) -> &str {
-	if v.len() <= max {
-		return v;
-	}
-	let mut end = max;
-	while !v.is_char_boundary(end) {
-		end -= 1;
-	}
-	&v[..end]
-}
+fn truncate(v: &str, max: usize) -> &str { naming::truncate_bytes(v, max) }
 
 #[cfg(test)]
 mod tests {

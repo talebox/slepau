@@ -13,21 +13,31 @@
 //! the `mountpoint` marker's own bug, and the reason the mount question
 //! goes to the kernel ([`rules::mount_here`]) instead. A run that answers
 //! is also its own proof that dacru is installed and can read its things.
+//!
+//! The one number that *is* read off a sidecar is `notes` — how much of
+//! your tale this machine could serve with the wire down ([`note_count`]).
+//! It is a summary of the cache, which is itself a cache: nothing in it
+//! can be a lie about the session, the mount or what's waiting, and when
+//! it isn't there the cache gets counted the slow way. Everything an
+//! honesty widget shows red still comes from the walls.
 
-use std::path::{Path, PathBuf};
+use std::{
+	collections::HashSet,
+	fs,
+	path::{Path, PathBuf},
+};
 
 use client::{
 	cache::Cache,
-	journal::Journal,
 	secret::{FileToken, TokenStore},
-};
-use dacru::{
-	node_url, rules,
-	watch::{self, WatchStatus},
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{outbox, sync};
+use crate::{
+	atomic, clock, fmt, node_url, paths, rules, sync,
+	watch::{self, WatchStatus},
+	world::Action,
+};
 
 /// Where the session stands.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -141,7 +151,7 @@ impl Status {
 					1 => "1 folder".to_string(),
 					n => format!("{n} folders"),
 				},
-				watch::ago(self.now.saturating_sub(w.last_sync)),
+				fmt::ago(self.now.saturating_sub(w.last_sync)),
 				w.files_today
 			));
 		}
@@ -166,7 +176,7 @@ fn line(f: &Facts, session: Session, since: Option<u64>) -> String {
 		Session::None => "Not signed in — `dacru login <user>` first.".into(),
 		Session::Out => format!(
 			"Signed out since {}, {}. `dacru login {}` to reconnect.",
-			watch::ago(f.now.saturating_sub(since.unwrap_or(f.now))),
+			fmt::ago(f.now.saturating_sub(since.unwrap_or(f.now))),
 			sync::waiting(f.waiting),
 			who()
 		),
@@ -195,42 +205,110 @@ fn line(f: &Facts, session: Session, since: Option<u64>) -> String {
 /// kernel's mount table and the watch's own record. Everything the mount
 /// already keeps — nothing written for the sake of being read.
 fn gather(data: &Path) -> Facts {
-	let token = FileToken::new(data.join("token")).get();
+	let token = FileToken::new(paths::token(data)).get();
 	let claims = token.as_deref().and_then(client::secret::claims);
-	let notes = Cache::open(data.join("cache.json"))
+	Facts {
+		now: clock::now_secs(),
+		token: token.is_some(),
+		user: claims.as_ref().map(|c| c.user.clone()),
+		expires: claims.as_ref().map(|c| c.exp),
+		marker: fs::read_to_string(paths::signed_out(data))
+			.ok()
+			.and_then(|v| v.trim().parse::<u64>().ok()),
+		waiting: waiting_in(data),
+		notes: notes_in(data),
+		node: node_url(data, None),
+		data: data.to_owned(),
+		mounted_at: rules::mount_here(data),
+		watching: watch::status_of(data),
+	}
+}
+
+/// Where the notes count lives: beside the cache it counts, named after it
+/// so the two can't drift apart on disk.
+fn notes_at(data: &Path) -> PathBuf { paths::cache(data).with_extension("count") }
+
+/// The syncer, saying how many notes the cache now holds (P12).
+///
+/// `status --json` is polled — by the app's honesty widget, by whatever a
+/// person wires up — and counting the ids meant parsing the whole cache:
+/// every note's view *and* its text, to answer a number. So the one place
+/// the list's length changes writes it down. A few notes out of date after
+/// a hard kill costs a slightly wrong count in a sentence; the numbers a
+/// reader acts on are read off the walls in [`gather`].
+pub fn note_count(data: &Path, notes: usize) {
+	if let Err(err) = atomic::write(&notes_at(data), notes.to_string().as_bytes()) {
+		log::debug!("Couldn't write the notes count ({err}); status will count them.");
+	}
+}
+
+/// How many notes this machine could serve with the wire down.
+///
+/// The sidecar when it's there, the whole cache when it isn't — a mount
+/// from before this file existed, or one that has never finished a sync,
+/// must not read as an empty machine.
+fn notes_in(data: &Path) -> usize {
+	let counted = fs::read_to_string(notes_at(data))
+		.ok()
+		.and_then(|v| v.trim().parse::<usize>().ok());
+	if let Some(notes) = counted {
+		return notes;
+	}
+	Cache::open(paths::cache(data))
 		.ok()
 		.and_then(|c| {
 			c.get(sync::IDS)
 				.and_then(|v| serde_json::from_str::<Vec<String>>(v).ok())
 		})
 		.map(|v| v.len())
-		.unwrap_or(0);
-	// This device's own edits still waiting for the owner: the notes'
-	// journal, the tree room's, the dock's photos, and the saves the mount
-	// hadn't handed the wire half yet — read the way the mount reads them
-	let waiting: usize = ["journal", "tree-journal", "dock-journal", outbox::DIR]
-		.iter()
-		.filter(|dir| data.join(dir).is_dir())
-		.filter_map(|dir| Journal::open(data.join(dir)).ok())
-		.map(|j| j.pending_count())
-		.sum();
-	Facts {
-		now: std::time::SystemTime::now()
-			.duration_since(std::time::UNIX_EPOCH)
-			.map(|d| d.as_secs())
-			.unwrap_or(0),
-		token: token.is_some(),
-		user: claims.as_ref().map(|c| c.user.clone()),
-		expires: claims.as_ref().map(|c| c.exp),
-		marker: std::fs::read_to_string(data.join(sync::SIGNED_OUT))
-			.ok()
-			.and_then(|v| v.trim().parse::<u64>().ok()),
-		waiting,
-		notes,
-		node: node_url(data, None),
-		data: data.to_owned(),
-		mounted_at: rules::mount_here(data),
-		watching: watch::status_of(data),
+		.unwrap_or(0)
+}
+
+/// What this device still owes the owner, counted **once per thing
+/// waiting** — the notes' journal, the tree room's, the dock's photos, and
+/// the saves the mount hadn't handed the wire half yet.
+///
+/// One save really is in two queues for a moment: the outbox holds its line
+/// until the syncer has carried it out, and the core's journal holds the
+/// write from the moment it took it (that overlap is the point — the ack
+/// never outruns the disk). Summing the four counts said "2 edits waiting"
+/// for one edit, which is a reader's artifact of a shape that is right, so
+/// the fix is the reader's: nothing in `outbox.rs` can see the other queue.
+/// Naming each waiting thing once answers it, and reads better besides.
+///
+/// It reads through `client::journal::pending_in`, the core's **read-only**
+/// door, and never `Journal::open` (P12): opening a journal is a *write* —
+/// it makes the directory, and it may compact a log the mount is holding
+/// open and appending to. `dacru status --json` is polled, by the app's
+/// widget and by whatever a person wires up, so it leaves the walls exactly
+/// as it found them. This used to be forty-odd lines of the journal's
+/// record shape, hand-rolled here, with a test to prove the copy agreed
+/// (D11); the door exists now, so the copy is gone and the test moved on to
+/// pinning the promise.
+fn waiting_in(data: &Path) -> usize {
+	let outbox = paths::outbox(data);
+	let mut waiting: HashSet<String> = HashSet::new();
+	for (_, at) in paths::journal_dirs(data) {
+		// An outbox line is a wrapper minted per save; what waits is the
+		// action inside it, under the very resource the core's journal
+		// queues it as
+		let wraps_actions = at == outbox;
+		for entry in client::journal::pending_in(&at).unwrap_or_default() {
+			waiting.insert(match wraps_actions {
+				true => action_target(&entry.value).unwrap_or(entry.resource),
+				false => entry.resource,
+			});
+		}
+	}
+	waiting.len()
+}
+
+/// What an outbox line is about: `chunks/<id>/value` for a save,
+/// `chunks/<id>` for the one true delete.
+fn action_target(value: &str) -> Option<String> {
+	match serde_json::from_str::<Action>(value).ok()? {
+		Action::Write { resource, .. } => Some(resource),
+		Action::Delete { id } => Some(format!("chunks/{id}")),
 	}
 }
 
@@ -257,9 +335,22 @@ pub fn run(data: &Path, json: bool) -> i32 {
 
 #[cfg(test)]
 mod tests {
+	use client::journal::{Journal, Outcome};
+	use common::test_env::TmpDir;
+
 	use super::*;
 
 	const HOUR: u64 = 3_600;
+
+	/// A save, the way the mount's outbox wraps one.
+	fn queued_save(id: &str) -> String {
+		serde_json::to_string(&Action::Write {
+			resource: format!("chunks/{id}/value"),
+			value: "# Hi\n".into(),
+			base: None,
+		})
+		.unwrap()
+	}
 
 	fn facts() -> Facts {
 		Facts {
@@ -439,5 +530,182 @@ mod tests {
 		assert!(good["signed_out_since"].is_null());
 		assert!(good["mounted_at"].is_null());
 		assert_eq!(good["session"], "in");
+	}
+
+	// ── what the disk said (P12) ─────────────────────────────────────────
+
+	/// The read-only replay answers what the journal itself would: the same
+	/// ops, the same resources, and nothing that belongs to somebody else.
+	/// This is the pin that lets `status` read a journal without opening one
+	/// — it used to hold a hand-rolled reader of the journal's record shape
+	/// beside the real one, and it existed to prove the copy agreed. The
+	/// copy is gone (`client::journal::pending_in` is the read-only door
+	/// now, D11); the pin stays, because "a poll sees exactly what the
+	/// writer has queued" is the promise, not the reader that made it.
+	#[test]
+	fn the_shallow_count_is_the_journals_own() {
+		let t = TmpDir::new("dacru_status", "shallow");
+		let at = paths::journal(t.path());
+		let mut journal = Journal::open(&at).unwrap();
+		let a = journal.push("chunks/babab/value", "# one\n", None).unwrap();
+		let b = journal.push("chunks/dabab/value", "# two\n", None).unwrap();
+		let c = journal
+			.push("chunks/fabab/value", "# three\n", None)
+			.unwrap();
+		// One answered for good, one acked under a sequence and waiting to be
+		// sealed — neither is waiting for the owner anymore
+		journal.ack(&a, Outcome::Applied, None).unwrap();
+		journal.ack(&b, Outcome::Applied, Some(7)).unwrap();
+		// …and a write this device is only carrying for somebody else, which
+		// is never our promise
+		journal
+			.accept("john", &client::journal::Entry {
+				op: "carried".into(),
+				resource: "chunks/gabab/value".into(),
+				value: "# john's\n".into(),
+				..Default::default()
+			})
+			.unwrap();
+		let pending = journal.pending_count();
+		let resources = journal.pending_resources();
+		drop(journal);
+
+		let shallow = client::journal::pending_in(&at).expect("a read-only replay");
+		assert_eq!(shallow.len(), pending, "{shallow:?} vs {pending} pending");
+		let mut got: Vec<&str> = shallow.iter().map(|e| e.resource.as_str()).collect();
+		got.sort_unstable();
+		assert_eq!(got, ["chunks/fabab/value"], "and it names the same one");
+		assert_eq!(resources, ["chunks/fabab/value"]);
+		assert_eq!(shallow[0].value, "# three\n", "with its value");
+		let _ = c;
+
+		// A directory that was never made is nothing waiting, not an error —
+		// and reading it doesn't make one
+		let never = paths::tree_journal(t.path());
+		assert!(
+			client::journal::pending_in(&never)
+				.expect("nothing there is not an error")
+				.is_empty()
+		);
+		assert!(!never.exists(), "a reader creates nothing");
+	}
+
+	/// **A poll must not rewrite what it reads.** `Journal::open` is a
+	/// writer's door: it makes the directory, and it compacts a log whose
+	/// records have gone mostly dead — while the mount that owns the file
+	/// holds it open and appends to it. `dacru status --json` is polled, by
+	/// the app's widget and by whatever a person wires up, so it reads the
+	/// walls and leaves them exactly as it found them — dead records and
+	/// all.
+	#[test]
+	fn a_status_poll_leaves_every_journal_exactly_as_it_found_it() {
+		let t = TmpDir::new("dacru_status", "read_only");
+		let data = t.path();
+		let at = paths::journal(data);
+		let mut journal = Journal::open(&at).unwrap();
+		let ops: Vec<String> = (0..3)
+			.map(|i| {
+				journal
+					.push(&format!("chunks/note{i}/value"), "# hi\n", None)
+					.unwrap()
+			})
+			.collect();
+		// Two answered, one still waiting: the file now holds more dead
+		// records than live ones, which is the state a compaction is for
+		for op in &ops[..2] {
+			journal.ack(op, Outcome::Applied, None).unwrap();
+		}
+		let log = fs::read_dir(&at)
+			.unwrap()
+			.flatten()
+			.map(|e| e.path())
+			.find(|p| p.extension().is_some_and(|x| x == "journal"))
+			.expect("the journal wrote a log");
+		let before = fs::read(&log).unwrap();
+		let stamp = fs::metadata(&log).unwrap().modified().unwrap();
+		let records = |bytes: &[u8]| bytes.iter().filter(|b| **b == b'\n').count();
+		assert_eq!(records(&before), 5, "3 saves and 2 acks are on disk");
+		drop(journal);
+
+		let facts = gather(data);
+		assert_eq!(facts.waiting, 1, "one save is still waiting");
+		assert_eq!(fs::read(&log).unwrap(), before, "byte for byte");
+		assert_eq!(fs::metadata(&log).unwrap().modified().unwrap(), stamp);
+		// …and it invented none of the other three either
+		for (_, dir) in paths::journal_dirs(data) {
+			assert_eq!(
+				dir.is_dir(),
+				dir == at,
+				"{dir:?} — status makes no directories"
+			);
+		}
+	}
+
+	/// The double-count: one save is briefly in the outbox *and* in the
+	/// core's journal, which is the design working (the ack never outruns
+	/// the disk) — but a person reading "2 edits waiting" for one edit is
+	/// being told something false. Each waiting thing counts once.
+	#[test]
+	fn one_save_riding_two_queues_is_one_edit_waiting() {
+		let t = TmpDir::new("dacru_status", "double");
+		let data = t.path();
+		let mut notes = Journal::open(paths::journal(data)).unwrap();
+		notes.push("chunks/babab/value", "# one\n", None).unwrap();
+		let mut outbox = Journal::open(paths::outbox(data)).unwrap();
+		// Mid-carry_out: the line is still in the outbox, and the write is
+		// already in the journal above
+		outbox
+			.push("dacru/outbox/aaaaa_bbbbb", &queued_save("babab"), None)
+			.unwrap();
+		drop((notes, outbox));
+		assert_eq!(waiting_in(data), 1, "one edit, said once");
+
+		// A save the syncer hasn't carried out yet is its own edit, though
+		let mut outbox = Journal::open(paths::outbox(data)).unwrap();
+		outbox
+			.push("dacru/outbox/ccccc_ddddd", &queued_save("dabab"), None)
+			.unwrap();
+		// …and so is the one true delete
+		outbox
+			.push(
+				"dacru/outbox/eeeee_fffff",
+				&serde_json::to_string(&Action::Delete { id: "fabab".into() }).unwrap(),
+				None,
+			)
+			.unwrap();
+		drop(outbox);
+		assert_eq!(waiting_in(data), 3);
+
+		// The other two journals are their own namespaces — a tree op and a
+		// dropped photo are things waiting too
+		let mut tree = Journal::open(paths::tree_journal(data)).unwrap();
+		tree.push("tree/mkdir/docs", "{}", None).unwrap();
+		let mut dock = Journal::open(paths::dock_journal(data)).unwrap();
+		dock.push("kurji/records/img_0001", "{}", None).unwrap();
+		drop((tree, dock));
+		assert_eq!(waiting_in(data), 5);
+	}
+
+	/// The notes count comes off the sidecar the syncer keeps, and off the
+	/// cache itself when there is none — a mount from before that file
+	/// existed must not read as an empty machine.
+	#[test]
+	fn the_notes_count_reads_the_sidecar_and_falls_back_to_the_cache() {
+		let t = TmpDir::new("dacru_status", "notes");
+		let data = t.path();
+		assert_eq!(notes_in(data), 0, "nothing here yet");
+
+		let ids = ["babab", "dabab", "fabab"];
+		let mut cache = client::cache::Cache::open(paths::cache(data)).unwrap();
+		cache.set(sync::IDS, &serde_json::to_string(&ids).unwrap());
+		cache.flush().unwrap();
+		assert_eq!(notes_in(data), 3, "counted the slow way");
+
+		note_count(data, 3);
+		assert_eq!(notes_in(data), 3, "…and the same off the sidecar");
+		assert!(
+			notes_at(data).starts_with(data),
+			"the count lives beside the cache it counts"
+		);
 	}
 }

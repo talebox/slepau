@@ -16,10 +16,11 @@
 //!   ≤[`MAX_HASHES`] per call.
 //!
 //! The splitting ([`split`]) and framing ([`multipart`]) are pure and
-//! tested here without a server; the senders retry with backoff on
-//! network errors and 5xx (a 4xx is a refusal to surface, never to retry)
-//! and ride the same hand-rolled HTTP `conn::login` uses — one TLS stack
-//! for the whole core.
+//! tested here without a server; the senders retry on [`RetryPolicy`]'s
+//! ladder — network errors, 5xx and "slow down" are weather to wait out,
+//! any other 4xx is a refusal to surface — and ride the same hand-rolled
+//! HTTP `conn::login` uses, one TLS stack for the whole core. That ladder
+//! is the core's only one: [`crate::media`]'s doors climb it too.
 //!
 //! Every door takes a `run` — one [`run_id`] per ingest, stamped on each
 //! call as [`X_BATCH`] — so media files a run's content under one
@@ -30,7 +31,7 @@
 use std::{
 	collections::HashSet,
 	path::PathBuf,
-	time::{SystemTime, UNIX_EPOCH},
+	time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
@@ -54,13 +55,18 @@ pub const MAX_HASHES: usize = 10_000;
 /// on `POST /kurji/kurji`, so media keeps both as `arrival.batch`.
 pub const X_BATCH: &str = "X-Batch";
 
-/// One ingest run's id: `ingest_<seconds since the epoch, base 36>_<6
-/// random base-36 chars>` — the web's `drop_<ts>_<rand>` shape with the
-/// door's name on it. dacru mints one per `ingest`, `adopt` and `watch`
-/// cycle, stamps every call of that run with it, and writes it in the
-/// receipt, so a night's ingest can be matched to what the librarian
-/// grouped. Only `[0-9a-z_]`: header-clean, and exactly what media keeps.
-pub fn run_id() -> String {
+/// One run's id: `<door>_<seconds since the epoch, base 36>_<6 random
+/// base-36 chars>` — the web's `drop_<ts>_<rand>` shape with the door's
+/// name on it. A run is one drop: it rides [`X_BATCH`] on everything that
+/// crosses under it and media keeps it as `arrival.batch`, which is what
+/// "came in together" means to the librarian. Only `[0-9a-z_]`:
+/// header-clean, and exactly what media keeps.
+///
+/// The doors that mint one: `ingest` (below), and a Takeout import, whose
+/// `takeout_…` used to be a second copy of this with a weaker tail —
+/// process id xor nanoseconds, which two imports started in the same
+/// second by the same shell collide on (D11).
+pub fn run_id_for(door: &str) -> String {
 	let secs = SystemTime::now()
 		.duration_since(UNIX_EPOCH)
 		.map(|d| d.as_secs())
@@ -68,8 +74,14 @@ pub fn run_id() -> String {
 	let tail: String = (0..6)
 		.map(|_| BASE36[(rand::random::<u32>() % 36) as usize] as char)
 		.collect();
-	format!("ingest_{}_{tail}", base36(secs))
+	format!("{door}_{}_{tail}", base36(secs))
 }
+
+/// [`run_id_for`] the ingest doors: dacru mints one per `ingest`, `adopt`
+/// and `watch` cycle, stamps every call of that run with it, and writes it
+/// in the receipt, so a night's ingest can be matched to what the
+/// librarian grouped.
+pub fn run_id() -> String { run_id_for("ingest") }
 
 const BASE36: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
 
@@ -338,28 +350,87 @@ pub fn tree_bodies(host: &str, root: &str, entries: &[TreeEntry]) -> Vec<String>
 		.collect()
 }
 
-#[cfg(feature = "conn")]
-mod wire {
-	use std::time::Duration;
+/// Attempts per request. Network errors and 5xx wait and go again
+/// ([`RETRY_START`], doubling); a 4xx is an answer, not a weather
+/// condition, and returns at once.
+const TRIES: u32 = 4;
+const RETRY_START: Duration = Duration::from_secs(1);
 
+/// The tell a node is asking us to slow down, in a person's words. Not a
+/// refusal to put in a receipt — a wait to sit out.
+pub const SLOW_DOWN: &str = "the node asked us to slow down";
+
+/// How hard one request tries before the wire is called weather — the one
+/// ladder every door in the core climbs, so there is one place to reason
+/// about how long a bad minute costs.
+///
+/// [`Self::default`] is what these doors have always done — four
+/// attempts, a second's wait doubling from there — plus the one thing
+/// that changed with it: **being asked to slow down (429) is weather, not
+/// an answer.** Per-IP limits here are real (one request per 2 s, burst 5),
+/// and a single 429 used to kill a whole ingest at its first `send_blobs`
+/// while a Takeout import waited the same 429 out (R13). The ladder's
+/// last two waits are 2 s and 4 s, so it clears that window rather than
+/// hammering it. Every other 4xx is still an answer and returns at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetryPolicy {
+	/// Attempts, the first one included
+	pub tries: u32,
+	/// The first wait; each one after it doubles
+	pub start: Duration,
+	/// Is a 429 weather to wait out, or a refusal to hand back?
+	pub retry_429: bool,
+}
+
+impl Default for RetryPolicy {
+	fn default() -> Self {
+		Self {
+			tries: TRIES,
+			start: RETRY_START,
+			retry_429: true,
+		}
+	}
+}
+
+/// **Is a status weather, or the node's own answer?** One taxonomy for
+/// the whole core.
+///
+/// Weather is anything the node could answer differently in a minute: a
+/// node that is drowning (5xx), one asking us to slow down (429), one
+/// that gave up reading a request under us (408), and a session it
+/// couldn't read at all (401 — a login away, never a lost photo).
+/// Everything else — a 413, a 403 about the file, a 404 — is an answer
+/// that won't change, and the caller hands it back.
+///
+/// It lives here because it was written out three times and the copies
+/// drifted: `408` was weather to [`crate::counter`] and to
+/// [`crate::conn::Posted`] but a refusal to [`crate::media`], so the day
+/// the kurji dock moved onto `media::post_file` a request timeout stopped
+/// being retried and started dropping the photo instead. Whoever adds the
+/// fourth door asks this, and there is nothing to keep in step.
+///
+/// This is about the *final* answer, not the retry ladder: [`wire::call`]
+/// still returns every 4xx at once (429 excepted, on
+/// [`RetryPolicy::retry_429`]) — waiting out a 401 without renewing
+/// anything, or a 408 with the same slow body, only spends somebody's
+/// minute.
+pub fn weather(status: u16) -> bool { status >= 500 || matches!(status, 401 | 408 | 429) }
+
+#[cfg(feature = "conn")]
+pub(crate) mod wire {
 	use super::*;
 	use crate::conn::{self, Config};
-
-	/// Attempts per request. Network errors and 5xx wait and go again
-	/// ([`RETRY_START`], doubling); a 4xx is an answer, not a weather
-	/// condition, and returns at once.
-	const TRIES: u32 = 4;
-	const RETRY_START: Duration = Duration::from_secs(1);
 
 	/// A call that didn't land: the node's status when it answered at all —
 	/// so a caller can treat one answer (a 413 on blobs) as refusals — or
 	/// `None` for weather: timeouts, dial failures, a run of 5xx. `body` is
 	/// the raw answer when there was one — a 409 on the sliced door carries
-	/// where to pick up.
-	struct CallErr {
-		status: Option<u16>,
-		why: String,
-		body: String,
+	/// where to pick up, and a 403 carries whether the no was about the
+	/// session ([`crate::media`]).
+	pub(crate) struct CallErr {
+		pub(crate) status: Option<u16>,
+		pub(crate) why: String,
+		pub(crate) body: String,
 	}
 
 	impl CallErr {
@@ -372,51 +443,60 @@ mod wire {
 		}
 	}
 
-	/// One request end to end: POST, bounded retries with backoff, and the
-	/// 2xx body out. `body` is the streaming seam ([`conn::Body`]): bytes in
-	/// hand or segments read off disk — replayable either way, so a retry
-	/// re-reads the files instead of holding them. `Err` carries the refusal
-	/// or the last failure.
-	async fn call(
+	/// **One request end to end**: the verb, bounded retries on `policy`'s
+	/// ladder, and the 2xx body out. The core's one HTTP retry loop — the
+	/// ingest doors here and the media doors ([`crate::media`]) climb it, so
+	/// "how long does a bad minute cost" has one answer (D5).
+	///
+	/// `body` is the streaming seam ([`conn::Body`]): bytes in hand or
+	/// segments read off disk — replayable either way, so a retry re-reads
+	/// the files instead of holding them. `Err` carries the refusal or the
+	/// last failure.
+	pub(crate) async fn call(
 		cfg: &Config,
+		method: &str,
 		endpoint: &str,
 		token: Option<&str>,
 		headers: &[(&str, &str)],
 		content_type: &str,
 		body: conn::Body<'_>,
+		policy: &RetryPolicy,
 	) -> Result<String, CallErr> {
 		let patience = conn::upload_timeout(body.len() as usize);
-		let mut wait = RETRY_START;
+		let mut wait = policy.start;
 		let mut last = CallErr::weather(String::new());
-		for attempt in 0..TRIES {
+		for attempt in 0..policy.tries.max(1) {
 			if attempt > 0 {
 				tokio::time::sleep(wait).await;
 				wait *= 2;
 			}
 			let posted = tokio::time::timeout(
 				patience,
-				conn::send_body(cfg, "POST", endpoint, token, content_type, headers, body),
+				conn::send_body(cfg, method, endpoint, token, content_type, headers, body),
 			)
 			.await;
 			match posted {
 				Ok(Ok((status, text))) if (200..300).contains(&status) => return Ok(text),
-				Ok(Ok((status, text))) if status < 500 => {
-					let reason = text.trim();
-					let why = if reason.is_empty() {
-						format!("the node answered {status}")
-					} else {
-						format!("{status}: {reason}")
-					};
-					return Err(CallErr {
-						status: Some(status),
-						why,
+				// Asked to slow down: a wait to sit out, not a no to carry
+				// home — the node will take this exact request in a moment
+				Ok(Ok((429, text))) if policy.retry_429 => {
+					last = CallErr {
+						status: Some(429),
+						why: SLOW_DOWN.into(),
 						body: text,
-					});
+					}
 				},
-				Ok(Ok((status, _))) => {
+				Ok(Ok((status, text))) => {
+					if status < 500 {
+						return Err(CallErr {
+							status: Some(status),
+							why: conn::reason(status, &text),
+							body: text,
+						});
+					}
 					last = CallErr {
 						status: Some(status),
-						why: format!("the node answered {status}"),
+						why: conn::reason(status, ""),
 						body: String::new(),
 					}
 				},
@@ -427,7 +507,9 @@ mod wire {
 		Err(last)
 	}
 
-	fn garbled<E>(_: E) -> String { "the node's answer didn't make sense".into() }
+	pub(crate) fn garbled<E>(_: E) -> String {
+		"the node's answer didn't make sense".into()
+	}
 
 	/// The run's stamp as request headers: `X-Batch: <run>`, or nothing
 	fn stamp(run: Option<&str>) -> Vec<(&'static str, &str)> {
@@ -452,11 +534,13 @@ mod wire {
 		for body in have_bodies(hashes) {
 			let text = call(
 				cfg,
+				"POST",
 				HAVE,
 				token,
 				&headers,
 				"application/json",
 				conn::Body::Bytes(body.as_bytes()),
+				&RetryPolicy::default(),
 			)
 			.await
 			.map_err(|e| e.why)?;
@@ -506,7 +590,18 @@ mod wire {
 		}
 		let m = multipart_blobs(sound.iter().copied());
 		let body = conn::Body::Segments(&m.segments);
-		let text = match call(cfg, BLOBS, token, &stamp(run), &m.content_type, body).await {
+		let text = match call(
+			cfg,
+			"POST",
+			BLOBS,
+			token,
+			&stamp(run),
+			&m.content_type,
+			body,
+			&RetryPolicy::default(),
+		)
+		.await
+		{
 			Ok(text) => text,
 			// The door capped the whole request: an answer about size, not
 			// weather. Every blob aboard stays home, named, and the run
@@ -563,6 +658,7 @@ mod wire {
 		};
 		let slice = slice.max(1);
 		let headers = stamp(run);
+		let policy = RetryPolicy::default();
 		let mut offset = 0u64;
 		let mut appended = false;
 		// Consecutive 409s without an append land somewhere: a node that
@@ -587,11 +683,13 @@ mod wire {
 			let endpoint = format!("{BLOB}/{}?size={}&offset={offset}", blob.hash, blob.size);
 			let posted = call(
 				cfg,
+				"POST",
 				&endpoint,
 				token,
 				&headers,
 				"application/octet-stream",
 				conn::Body::Segments(&window),
+				&policy,
 			)
 			.await;
 			match posted {
@@ -624,7 +722,7 @@ mod wire {
 						return Err(garbled(()));
 					}
 					stubborn += 1;
-					if stubborn >= TRIES {
+					if stubborn >= policy.tries {
 						return Err("the node kept disagreeing about where we were".into());
 					}
 					if !appended && offset == 0 && reply.offset > 0 {
@@ -660,11 +758,13 @@ mod wire {
 		for body in tree_bodies(host, root, entries) {
 			let text = call(
 				cfg,
+				"POST",
 				TREE,
 				token,
 				&headers,
 				"application/json",
 				conn::Body::Bytes(body.as_bytes()),
+				&RetryPolicy::default(),
 			)
 			.await
 			.map_err(|e| e.why)?;
@@ -987,6 +1087,103 @@ mod wire {
 			);
 			assert!(body.ends_with("--\r\n"), "the multipart closed clean");
 		}
+
+		/// **R13, at the seam**: a node asking us to slow down is weather.
+		/// The ladder waits and asks the same question again, and the second
+		/// answer is the one the caller gets — with the request's body
+		/// crossing whole both times (it re-reads, it doesn't hold).
+		#[tokio::test]
+		async fn a_slow_down_is_waited_out_and_the_next_answer_stands() {
+			let (cfg, asked) = script_door(vec![
+				(429, "slow down"),
+				(429, "slow down"),
+				(200, r#"{"missing":["aa"]}"#),
+			]);
+			// The default's ladder with the waits shrunk: the same three
+			// retries, in milliseconds instead of seconds
+			let quick = RetryPolicy {
+				start: Duration::from_millis(5),
+				..RetryPolicy::default()
+			};
+			let text = call(
+				&cfg,
+				"POST",
+				HAVE,
+				Some("tok"),
+				&[],
+				"application/json",
+				conn::Body::Bytes(br#"{"hashes":["aa"]}"#),
+				&quick,
+			)
+			.await
+			.map_err(|e| e.why)
+			.expect("a slow-down is a wait, not a no");
+			assert_eq!(text, r#"{"missing":["aa"]}"#);
+			let asked = asked.lock().unwrap();
+			assert_eq!(asked.len(), 3, "it asked again, twice");
+			assert!(
+				asked
+					.iter()
+					.all(|(_, b)| b.ends_with(br#"{"hashes":["aa"]}"#)),
+				"the same question, whole, every time"
+			);
+		}
+
+		/// …and a policy that treats it as final gets the old behavior back:
+		/// one 429, one refusal, no wait. This is the fork D5 found — the two
+		/// copies of this loop disagreed about exactly this — kept as a knob
+		/// instead of a second loop.
+		#[tokio::test]
+		async fn a_policy_that_wont_wait_hands_the_slow_down_back() {
+			let (cfg, asked) = script_door(vec![(429, "slow down"), (200, "{}")]);
+			let e = call(
+				&cfg,
+				"POST",
+				HAVE,
+				Some("tok"),
+				&[],
+				"application/json",
+				conn::Body::Bytes(b"{}"),
+				&RetryPolicy {
+					retry_429: false,
+					..RetryPolicy::default()
+				},
+			)
+			.await
+			.expect_err("final, by policy");
+			assert_eq!(e.status, Some(429));
+			assert_eq!(e.why, "429: slow down");
+			assert_eq!(asked.lock().unwrap().len(), 1, "asked once, then home");
+		}
+
+		/// **R13, where it actually bit**: one 429 from a rate-limited door
+		/// killed a whole `ingest` — `send_blobs` handed the run an `Err` and
+		/// the run died with it. Now the blobs cross on the second ask. This
+		/// one rides the production ladder, so it sits out a real second.
+		#[tokio::test]
+		async fn one_slow_down_no_longer_kills_an_ingest() {
+			let (_dir, blobs) = two_on_disk();
+			let (cfg, asked) = script_door(vec![
+				(429, "slow down"),
+				(
+					200,
+					r#"{"landed":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]}"#,
+				),
+			]);
+			let reply = send_blobs(&cfg, Some("tok"), Some("ingest_t1h69s_aaaaaa"), &blobs)
+				.await
+				.expect("the run lives");
+			assert_eq!(reply.landed.len(), 2);
+			assert!(reply.refused.is_empty());
+			assert!(unaccounted(&blobs, &reply).is_empty());
+			let asked = asked.lock().unwrap();
+			assert_eq!(asked.len(), 2, "it waited and sent the batch again");
+			for (_, body) in asked.iter() {
+				let body = String::from_utf8_lossy(body);
+				assert!(body.contains("\r\n\r\naaa\r\n"), "the bytes rode intact");
+				assert!(body.ends_with("--\r\n"), "…and the multipart closed clean");
+			}
+		}
 	}
 }
 
@@ -1026,6 +1223,76 @@ mod tests {
 			"header-clean, and exactly what media keeps: {id}"
 		);
 		assert_ne!(run_id(), id, "two mints differ");
+	}
+
+	/// D11: the Takeout import's `takeout_…` was a second copy of this with
+	/// a weaker tail. One mint, any door — same shape, same entropy, and
+	/// two runs of the same door in the same second still differ.
+	#[test]
+	fn any_door_mints_the_same_shape_with_the_same_entropy() {
+		let id = run_id_for("takeout");
+		let parts: Vec<&str> = id.split('_').collect();
+		assert_eq!(parts.len(), 3, "{id}");
+		assert_eq!(parts[0], "takeout");
+		u64::from_str_radix(parts[1], 36).expect("base-36 seconds");
+		assert_eq!(parts[2].len(), 6, "the full tail, not a xor of two smalls");
+		assert!(
+			id.bytes()
+				.all(|b| b.is_ascii_digit() || b.is_ascii_lowercase() || b == b'_'),
+			"header-clean: {id}"
+		);
+		assert_ne!(
+			run_id_for("takeout"),
+			id,
+			"two imports in one second differ"
+		);
+		// The ingest door is this function, so the two can't drift
+		assert!(run_id().starts_with("ingest_"));
+	}
+
+	/// R13: the one thing that changed about the ladder is 429. Everything
+	/// else — four attempts, a second's wait — is what these doors have
+	/// always done, and a test says so out loud so a later tweak is a
+	/// decision, not a drift.
+	#[test]
+	fn the_default_ladder_is_todays_plus_waiting_out_a_slow_down() {
+		let policy = RetryPolicy::default();
+		assert_eq!(policy.tries, 4);
+		assert_eq!(policy.start, Duration::from_secs(1));
+		assert!(policy.retry_429, "R13: a slow-down is weather, not a no");
+		// 1 s, 2 s, 4 s: the last two clear the 2 s per-IP window a dev
+		// lane's node holds us to
+		let waits: Vec<Duration> = (0..policy.tries - 1)
+			.scan(policy.start, |w, _| {
+				let this = *w;
+				*w *= 2;
+				Some(this)
+			})
+			.collect();
+		assert_eq!(waits, vec![
+			Duration::from_secs(1),
+			Duration::from_secs(2),
+			Duration::from_secs(4)
+		]);
+	}
+
+	/// **The one taxonomy, written down.** Three doors used to carry a copy
+	/// of this each and one of them had 408 on the wrong side — which is how
+	/// a photo the node timed out reading became a photo the node refused,
+	/// and a queued birth became a dropped one. The table is here so the
+	/// next door asks instead of copying.
+	#[test]
+	fn one_taxonomy_says_what_is_weather_and_what_is_an_answer() {
+		// Come back later: it can all be a different answer in a minute
+		for status in [401, 408, 429, 500, 502, 503, 504] {
+			assert!(weather(status), "{status} is worth asking again");
+		}
+		// The node's own no, and asking twice only wastes a minute
+		for status in [400, 403, 404, 409, 413, 415, 422] {
+			assert!(!weather(status), "{status} won't be a different answer");
+		}
+		// 2xx never reaches here, but it is nobody's weather either
+		assert!(!weather(200) && !weather(204));
 	}
 
 	#[test]

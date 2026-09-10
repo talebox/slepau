@@ -14,19 +14,28 @@
 //! - **A crawler earns metadata only.** A listing, a `stat`, an
 //!   `ls -l` of ten thousand photos moves no bytes. `open()` is the human
 //!   gesture that faults a payload in through the shared blob cache; a
-//!   `read` on a file nobody opened is `EBADF`, never a fetch nobody
+//!   `read` on a file nobody opened is `EBADF` ([`room::no_crawling`], the
+//!   one place the four rooms differ on purpose), never a fetch nobody
 //!   asked for. [`crate::pin`] is the other gesture — fetching ahead, on
 //!   purpose.
 //! - **Quota pressure is `ENOSPC`.** The cache refuses visibly when it's
 //!   spent, and what somebody pinned is never what goes.
 //!
 //! Writes are **births only**. Dropping a file in spools its bytes beside
-//! the journal and journals one line naming them (`client::upload::Spool`,
-//! exactly the app's own uploads), and the syscall answers there — the ack
-//! is the journal. The drainer POSTs it to the gallery's own upload door
-//! and the record comes back with its id. Writing *over* a record isn't a
-//! thing the counter sells, so the dock doesn't either: `EPERM`, with a
-//! sentence in the log.
+//! the journal and journals one line naming them
+//! ([`crate::room::queue`], exactly the app's own uploads), and the
+//! syscall answers there — the ack is the journal. The drainer streams it
+//! to the gallery's own drop door and the record comes back with its id.
+//! Writing *over* a record isn't a thing the counter sells, so the dock
+//! doesn't either: `EPERM`, with a sentence in the log.
+//!
+//! The machinery under all of that is [`crate::room`]'s, shared with the
+//! other three rooms (D1): the mint, the errand desk, the freshness
+//! ladder, the write buffers, the fault-in, the errnos, the fold of what
+//! the drainer settled, and — with the tree room — the queue and its one
+//! drainer (D2). What's left here is the dock's own: that its entries are
+//! the counter's records, that a write is a birth and nothing else, and
+//! the views tier it renders underneath.
 //!
 //! The room holds no wire (D9): what it can't answer from what it holds
 //! it hands the [`Courier`] and waits bounded — `EAGAIN` past the
@@ -39,34 +48,38 @@
 
 use std::{
 	collections::{HashMap, HashSet},
-	io::{Read, Seek},
 	path::{Path, PathBuf},
-	sync::{Arc, Mutex},
+	sync::{
+		Arc, Mutex,
+		atomic::{AtomicU64, Ordering},
+	},
 	time::{Duration, Instant},
 };
 
 use client::{
-	blobs::{BlobCache, CacheError},
+	batch::RetryPolicy,
+	blobs::BlobCache,
 	conn::Config,
 	counter::{self as wire, Record},
-	journal::{Journal, Outcome},
-	upload::{Spool, Upload},
+	media,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc::UnboundedReceiver, watch};
 
+pub use crate::room::{HOLD, KURJI_BIT};
 use crate::{
-	canon::TREE_BIT,
-	courier::{Courier, Delivery, Fetch, Landed, Miss, Waiting},
-	drain::{Nudge, Settled},
-	facets::{Ask, FACET_BIT},
-	hosts::{Entry, HOSTS_BIT, Meta},
+	clock,
+	courier::{Courier, Errands, Fetch, Landed},
+	lock::LockOk,
+	naming::{self, Claims, Mode},
+	paths,
+	room::{
+		self, Ask, Badges, Entry, Fold, Hold, Meta, Mint, Room,
+		queue::{self, Carry, Line, Reply, SpooledQueue},
+	},
+	world::Action,
 };
 
-/// The room's inode range: bit 59 set. 63 is the hosts room's, 62 the
-/// tree room's, 61 the facet rooms', 60 the chunk door's; the notes
-/// themselves count upward from 1. Nobody meets anybody.
-pub const KURJI_BIT: u64 = 1 << 59;
 /// The `kurji/` dir itself, at the mount root — the facet rooms
 /// (`by-date/`, `by-kind/`) render as its subdirectories now
 /// (docs/kurji.md seam 4: they're views, and views live under `kurji/`).
@@ -75,39 +88,16 @@ pub const KURJI_ROOT_INO: u64 = KURJI_BIT | 1;
 /// too. The mount's door never moved.
 pub const KURJI_NAME: &str = "kurji";
 
-/// How long a listing keeps answering before the counter is asked again
-/// — the hosts room's TTL, and the bound within which a photo somebody
-/// else just added shows up here.
-const FRESH: Duration = Duration::from_secs(10);
-
-/// How long the explicit [`KurjiRoom::drain`] waits for a pass to end — a
-/// one-shot consumer's wait, never a syscall's.
-const DRAIN_PATIENCE: Duration = Duration::from_secs(60);
-
-/// Bytes of dropped files the room holds in memory at once, across open
-/// write buffers. Past it a file is `EFBIG` and a write that would spend
-/// it `ENOSPC` — the bound that makes `truncate -s 1T` an errno instead
-/// of an allocation that takes the process down (DACRU-4), the tree
-/// room's rule verbatim.
-pub const HOLD: u64 = 1 << 30;
-
-/// The longest filename the room will spell, in bytes — the chunk room's
-/// cap, and most filesystems'.
-const NAME_MAX: usize = 200;
+/// What this room calls itself in a log line.
+const WHO: &str = "dock";
 
 /// Every queued birth's resource starts with this; the spool's own minted
 /// name finishes it, so two photos never coalesce into one line.
 const RESOURCE_PREFIX: &str = "media/dock/";
 
-/// After the wire fails, how long the drainer waits before trying again
-/// — then longer each time, up to the cap; a nudge resets it. The tree
-/// drainer's numbers.
-const BACKOFF_START: Duration = Duration::from_secs(5);
-const BACKOFF_MAX: Duration = Duration::from_secs(60);
-
 /// Is this inode the kurji room's to answer?
 pub fn in_room(ino: u64) -> bool {
-	ino & KURJI_BIT != 0 && ino & (HOSTS_BIT | TREE_BIT | FACET_BIT) == 0
+	matches!(room::route_bit(ino), Some(room::Bit::Kurji))
 }
 
 // ── the wire ─────────────────────────────────────────────────────────
@@ -128,13 +118,20 @@ pub trait Counter: Send {
 	/// answer is the honesty line: a meaning filter needed lanli and
 	/// couldn't get it — never a plausible subset rendered silently.
 	fn view_records(&mut self, id: &str, wait: bool) -> Ask<wire::Listing>;
+
+	/// What the last answer actually cost on the wire, and hasn't been
+	/// counted yet. One, unless the door paged — or none at all, when the
+	/// courier answered out of its own backoff without dialling anybody.
+	/// That is the honest number, and the one the gates assert.
+	fn asked(&mut self) -> u64 { 1 }
 }
 
 /// The real counter: kurji's own paged view and its blob door, through
-/// the courier.
+/// the courier's errand desk.
 pub struct NodeCounter {
-	courier: Courier,
-	waiting: Waiting,
+	errands: Errands,
+	/// What the room has already been told about.
+	counted: u64,
 }
 
 impl NodeCounter {
@@ -146,65 +143,71 @@ impl NodeCounter {
 
 	pub fn with_courier(courier: Courier) -> Self {
 		Self {
-			courier,
-			waiting: Waiting::default(),
+			errands: Errands::new(WHO, courier),
+			counted: 0,
 		}
 	}
+}
 
-	fn ask(&mut self, fetch: Fetch, wait: bool) -> Ask<Landed> {
-		let got = if wait {
-			self.courier.fetch(&mut self.waiting, fetch)
-		} else {
-			self.courier.poll(&mut self.waiting, fetch)
-		};
-		match got {
-			Ok(Delivery {
-				landed: Ok(landed), ..
-			}) => Ask::Answered(landed),
-			Ok(Delivery {
-				landed: Err(why), ..
-			}) => Ask::Failed(why),
-			Err(Miss::Wait) => Ask::Wait,
-			Err(Miss::Gone) => Ask::Failed("the wire half is gone".into()),
-		}
+/// One errand's answer, narrowed to the shape the asker wanted. A wire
+/// that answers the wrong thing is a wire that failed.
+fn one<T>(got: Ask<Landed>, pick: impl FnOnce(Landed) -> Option<T>) -> Ask<T> {
+	match got {
+		Ask::Answered(landed) => match pick(landed) {
+			Some(v) => Ask::Answered(v),
+			None => Ask::Failed("the wire answered the wrong thing".into()),
+		},
+		Ask::Wait => Ask::Wait,
+		Ask::Failed(why) => Ask::Failed(why),
 	}
 }
 
 impl Counter for NodeCounter {
 	fn records(&mut self, wait: bool) -> Ask<Vec<Record>> {
-		match self.ask(Fetch::Records, wait) {
-			Ask::Answered(Landed::Records(rows)) => Ask::Answered(rows),
-			Ask::Answered(_) => Ask::Failed("the wire answered the wrong thing".into()),
-			Ask::Wait => Ask::Wait,
-			Ask::Failed(why) => Ask::Failed(why),
-		}
+		one(
+			self.errands.errand(Fetch::Records, wait),
+			|landed| match landed {
+				Landed::Records(rows) => Some(rows),
+				_ => None,
+			},
+		)
 	}
 
 	fn blob(&mut self, hex: &str) -> Ask<Option<Vec<u8>>> {
-		match self.ask(Fetch::Blob(hex.into()), true) {
-			Ask::Answered(Landed::Blob(bytes)) => Ask::Answered(bytes),
-			Ask::Answered(_) => Ask::Failed("the wire answered the wrong thing".into()),
-			Ask::Wait => Ask::Wait,
-			Ask::Failed(why) => Ask::Failed(why),
-		}
+		one(
+			self.errands.errand(Fetch::Blob(hex.into()), true),
+			|landed| match landed {
+				Landed::Blob(bytes) => Some(bytes),
+				_ => None,
+			},
+		)
 	}
 
 	fn views(&mut self, wait: bool) -> Ask<Vec<wire::ViewMeta>> {
-		match self.ask(Fetch::Views, wait) {
-			Ask::Answered(Landed::Views(v)) => Ask::Answered(v),
-			Ask::Answered(_) => Ask::Failed("the wire answered the wrong thing".into()),
-			Ask::Wait => Ask::Wait,
-			Ask::Failed(why) => Ask::Failed(why),
-		}
+		one(
+			self.errands.errand(Fetch::Views, wait),
+			|landed| match landed {
+				Landed::Views(v) => Some(v),
+				_ => None,
+			},
+		)
 	}
 
 	fn view_records(&mut self, id: &str, wait: bool) -> Ask<wire::Listing> {
-		match self.ask(Fetch::ViewRecords(id.into()), wait) {
-			Ask::Answered(Landed::ViewRecords(l)) => Ask::Answered(l),
-			Ask::Answered(_) => Ask::Failed("the wire answered the wrong thing".into()),
-			Ask::Wait => Ask::Wait,
-			Ask::Failed(why) => Ask::Failed(why),
-		}
+		one(
+			self.errands.errand(Fetch::ViewRecords(id.into()), wait),
+			|landed| match landed {
+				Landed::ViewRecords(l) => Some(l),
+				_ => None,
+			},
+		)
+	}
+
+	fn asked(&mut self) -> u64 {
+		let all = self.errands.calls();
+		let new = all.saturating_sub(self.counted);
+		self.counted = all;
+		new
 	}
 }
 
@@ -223,264 +226,131 @@ pub(crate) struct Birth {
 	pub spool: String,
 }
 
-/// The dock's write queue: journal + spool, shared between the room (on
-/// the FUSE thread) and the drainer (on the courier's runtime), the way
-/// [`crate::drain::TreeQueue`] is. Neither side holds the lock across a
-/// wait.
-pub(crate) struct DockQueue {
-	journal: Journal,
-	spool: Spool,
-	/// Settled since the room last looked.
-	settled: Vec<Settled>,
-	/// Requests the drainer made since the room last counted.
-	requests: u64,
+impl Line for Birth {
+	/// A birth is nothing but its bytes and the name to hang on them.
+	fn spool(&self) -> Option<&str> { Some(&self.spool) }
 }
+
+/// The dock's write queue — [`SpooledQueue`]'s, with a birth for a line.
+pub(crate) type DockQueue = SpooledQueue<Birth>;
+
+/// The dock drainer's inbox.
+pub(crate) type Wake = queue::Wake<Birth>;
 
 impl DockQueue {
 	/// `data` is dacru's data dir: `dock-journal/` and `dock-spool/` under
 	/// it. `quota` bounds the journal — pressure refuses new births
 	/// visibly (`ENOSPC`), never trims.
 	pub fn open(data: &Path, quota: Option<u64>) -> std::io::Result<Self> {
-		let mut journal = Journal::open(data.join("dock-journal"))?;
-		if let Some(bytes) = quota {
-			journal = journal.with_quota(bytes);
-		}
-		Ok(Self {
-			journal,
-			spool: Spool::open(data.join("dock-spool"))?,
-			settled: Vec::new(),
-			requests: 0,
-		})
+		SpooledQueue::open_in(
+			paths::dock_journal(data),
+			paths::dock_spool(data),
+			quota,
+			RESOURCE_PREFIX,
+		)
 	}
 
-	/// A birth, in one hold of the queue: the bytes spooled (fsync'd),
-	/// then the line naming them journaled. [`Self::sweep_spool`] takes
-	/// this same lock, so it can never run between the two and take the
-	/// bytes of a file that was about to be named. A line that won't land
-	/// unspools the bytes: nothing lingers unnamed.
-	pub fn push(
+	/// A birth, in one hold of the queue: the bytes spooled (fsync'd), then
+	/// the line naming them journaled.
+	pub fn push_birth(
 		&mut self,
 		bytes: &[u8],
 		name: &str,
 		mime: &str,
 		blake3: &str,
 	) -> std::io::Result<String> {
-		let upload = self.spool.add(bytes, mime)?;
-		let birth = Birth {
+		let (_upload, op_id) = self.push_spooled(bytes, mime, |upload| Birth {
 			name: name.to_owned(),
 			mime: mime.to_owned(),
 			size: upload.size,
 			blake3: blake3.to_owned(),
 			spool: upload.file.clone(),
+		})?;
+		Ok(op_id)
+	}
+
+	/// Every queued birth, oldest first — the tests read the journal back.
+	#[cfg(test)]
+	pub fn births(&self) -> Vec<Birth> { self.queued() }
+}
+
+/// **One try per pass, and no ladder inside it.** The journal is this
+/// lane's retry: a line that didn't land is still on disk, and the pass
+/// backs off (5 s, doubling, capped at a minute) and goes again with a
+/// token that may by then be fresh. Climbing a ladder *inside* a drain
+/// would only hold the queue behind a node that has already said "slow
+/// down".
+const ONE_TRY: RetryPolicy = RetryPolicy {
+	tries: 1,
+	start: Duration::from_secs(1),
+	retry_429: false,
+};
+
+/// The dock's half of a drain: the gallery's own drop door, streaming.
+pub(crate) struct Dock {
+	cfg: Config,
+	token: watch::Receiver<Option<String>>,
+	asked: AtomicU64,
+}
+
+impl Dock {
+	pub fn new(cfg: Config, token: watch::Receiver<Option<String>>) -> Self {
+		Self {
+			cfg,
+			token,
+			asked: AtomicU64::new(0),
+		}
+	}
+}
+
+impl Carry for Dock {
+	const WHO: &'static str = WHO;
+
+	type Item = Birth;
+
+	/// The photo, **streamed off the spool** — [`client::media::post_file`],
+	/// the same door and the same disposition header the web's own
+	/// drag-and-drop uses, with the file left where it is and only a range
+	/// of it on the wire (R3/P5: the dock used to read the whole thing into
+	/// memory, under the queue's lock, while every syscall in the room
+	/// waited on that lock).
+	///
+	/// Bytes that aren't there any more (a swept spool, a wiped disk) are a
+	/// refusal, not a wire failure: a retry can never find them.
+	async fn send(&self, birth: &Birth, spool: Option<&Path>) -> Result<Reply, String> {
+		let Some(path) = spool else {
+			return Ok(Reply::Refused("its bytes aren't named any more".into()));
 		};
-		let value = serde_json::to_string(&birth).expect("a birth is always serializable");
-		match self
-			.journal
-			.push(&format!("{RESOURCE_PREFIX}{}", upload.file), &value, None)
-		{
-			Ok(op_id) => Ok(op_id),
-			Err(err) => {
-				std::fs::remove_file(self.spool.path(&upload)).ok();
-				Err(err)
-			},
+		let token = self.token.borrow().clone();
+		let mut auth = media::Auth::new(token.unwrap_or_default(), None);
+		let arrival = media::Arrival {
+			path,
+			name: &birth.name,
+			album: "",
+			size: birth.size,
+			mime: &birth.mime,
+		};
+		self.asked.fetch_add(1, Ordering::SeqCst);
+		match media::post_file(&self.cfg, &mut auth, None, &arrival, &ONE_TRY).await {
+			Ok(record) => Ok(Reply::Done { id: record.id }),
+			Err(media::Nope::Refused(why)) => Ok(Reply::Refused(why)),
+			// Nobody answered, or nobody is signed in here any more: either
+			// way the photo waits. Offline is a slower drain, and a session
+			// that ran out is a login away — never a lost drop.
+			Err(media::Nope::Wire(why) | media::Nope::SignedOut(why)) => Err(why),
 		}
 	}
 
-	/// Births still on their way home.
-	pub fn pending_count(&self) -> usize { self.journal.pending_count() }
-
-	/// What settled since the room last took it, and what it cost.
-	pub fn take_settled(&mut self) -> (Vec<Settled>, u64) {
-		(
-			std::mem::take(&mut self.settled),
-			std::mem::take(&mut self.requests),
-		)
-	}
-
-	/// Keeps the spool to exactly the files queued births still name.
-	/// Only ever under the queue's lock — the hold [`Self::push`] takes is
-	/// what keeps a birth's bytes safe from it.
-	fn sweep_spool(&self) {
-		let keep: HashSet<String> = self
-			.journal
-			.iter()
-			.filter_map(|e| serde_json::from_str::<Birth>(&e.value).ok())
-			.map(|b| b.spool)
-			.collect();
-		let Ok(entries) = std::fs::read_dir(self.spool.dir()) else {
-			return;
-		};
-		for entry in entries.flatten() {
-			let name = entry.file_name().to_string_lossy().into_owned();
-			if !keep.contains(&name) {
-				std::fs::remove_file(entry.path()).ok();
-			}
-		}
-	}
-
-	#[cfg(test)]
-	pub fn births(&self) -> Vec<Birth> {
-		self
-			.journal
-			.iter()
-			.filter_map(|e| serde_json::from_str(&e.value).ok())
-			.collect()
-	}
-
-	#[cfg(test)]
-	pub fn spooled(&self) -> usize {
-		std::fs::read_dir(self.spool.dir())
-			.map(|d| d.count())
-			.unwrap_or(0)
-	}
+	fn asked(&self) -> u64 { self.asked.swap(0, Ordering::SeqCst) }
 }
 
-/// The dock drainer's inbox — one channel, so the queue always arrives
-/// before the first nudge about it.
-pub(crate) enum Wake {
-	Nudge(Nudge),
-	/// The room's queue, handed once.
-	Queue(Arc<Mutex<DockQueue>>),
-}
-
-/// How a pass ended.
-enum Pass {
-	Empty,
-	Failed,
-}
-
-/// The drainer: waits for a queue, then for nudges and its own retries.
-/// Offline is a slower drain — the bytes are on disk and the line is
-/// fsync'd, so a laptop that dropped forty photos on a train hands them
-/// over when it gets home.
+/// The drainer, as the courier spawns it.
 pub(crate) async fn drain(
-	mut inbox: UnboundedReceiver<Wake>,
+	inbox: UnboundedReceiver<Wake>,
 	cfg: Config,
 	token: watch::Receiver<Option<String>>,
 ) {
-	let mut queue: Option<Arc<Mutex<DockQueue>>> = None;
-	let mut retry_at: Option<Instant> = None;
-	let mut backoff = BACKOFF_START;
-	loop {
-		let nudge = tokio::select! {
-			woke = inbox.recv() => match woke {
-				None => return,
-				Some(Wake::Nudge(n)) => n,
-				// What the last mount left in the queue goes first
-				Some(Wake::Queue(q)) => {
-					queue = Some(q);
-					Nudge { force: true, reply: None }
-				},
-			},
-			_ = async {
-				match retry_at {
-					Some(at) => tokio::time::sleep_until(at.into()).await,
-					None => std::future::pending::<()>().await,
-				}
-			} => Nudge { force: false, reply: None },
-		};
-		let backing_off = retry_at.is_some_and(|at| Instant::now() < at);
-		if nudge.force {
-			backoff = BACKOFF_START;
-		}
-		if let Some(q) = &queue
-			&& (nudge.force || !backing_off)
-		{
-			match pass(q, &cfg, &token).await {
-				Pass::Empty => {
-					retry_at = None;
-					backoff = BACKOFF_START;
-				},
-				Pass::Failed => {
-					retry_at = Some(Instant::now() + backoff);
-					backoff = (backoff * 2).min(BACKOFF_MAX);
-				},
-			}
-		}
-		if let Some(reply) = nudge.reply {
-			reply.try_send(()).ok();
-		}
-	}
-}
-
-/// One pass: FIFO until the queue is empty or the wire fails. A refusal
-/// leaves the queue *seen* — silently dropping somebody's photo is the
-/// thing this whole design exists to prevent.
-async fn pass(
-	queue: &Arc<Mutex<DockQueue>>,
-	cfg: &Config,
-	token: &watch::Receiver<Option<String>>,
-) -> Pass {
-	let mut acked = false;
-	let end = loop {
-		let Some(entry) = queue.lock().unwrap().journal.next_unsent().cloned() else {
-			break Pass::Empty;
-		};
-		let Ok(birth) = serde_json::from_str::<Birth>(&entry.value) else {
-			log::warn!(
-				"dock: a queued birth wasn't readable, letting it go ({}).",
-				entry.op
-			);
-			let mut q = queue.lock().unwrap();
-			q.journal.ack(&entry.op, Outcome::Dropped, None).ok();
-			q.settled.push(Settled::Unreadable { op: entry.op });
-			continue;
-		};
-		// Through `Spool::path`, never a raw join: a `spool` read back from
-		// a tampered journal must not become a path out of the spool
-		let bytes = {
-			let q = queue.lock().unwrap();
-			std::fs::read(q.spool.path(&Upload {
-				file: birth.spool.clone(),
-				mime: birth.mime.clone(),
-				size: birth.size,
-			}))
-		};
-		let bytes = match bytes {
-			Ok(bytes) => bytes,
-			// The bytes a line promised are gone (a swept spool, a wiped
-			// disk): a retry can never find them, so say so and let it go
-			Err(err) => {
-				log::warn!("dock: {}'s bytes are gone ({err}).", birth.name);
-				let mut q = queue.lock().unwrap();
-				q.journal.ack(&entry.op, Outcome::Dropped, None).ok();
-				q.settled.push(Settled::Refused {
-					op: entry.op,
-					why: format!("its bytes are gone: {err}"),
-				});
-				acked = true;
-				continue;
-			},
-		};
-		let token = token.borrow().clone();
-		let reply = wire::post(cfg, token.as_deref(), &birth.name, &birth.mime, &bytes).await;
-		let mut q = queue.lock().unwrap();
-		q.requests += 1;
-		match reply {
-			Ok(wire::Reply::Took(record)) => {
-				q.journal.ack(&entry.op, Outcome::Applied, None).ok();
-				q.settled.push(Settled::Landed {
-					op: entry.op,
-					id: record.id,
-				});
-				acked = true;
-			},
-			Ok(wire::Reply::Refused(why)) => {
-				log::warn!("dock: your node wouldn't take {}: {why}", birth.name);
-				q.journal.ack(&entry.op, Outcome::Dropped, None).ok();
-				q.settled.push(Settled::Refused { op: entry.op, why });
-				acked = true;
-			},
-			Err(why) => {
-				log::debug!("dock: can't reach the node ({why}); the queue waits.");
-				break Pass::Failed;
-			},
-		}
-	};
-	if acked {
-		queue.lock().unwrap().sweep_spool();
-	}
-	end
+	queue::drain(inbox, Dock::new(cfg, token)).await
 }
 
 // ── the room ─────────────────────────────────────────────────────────
@@ -506,25 +376,23 @@ pub struct KurjiRoom {
 	cache: Arc<Mutex<BlobCache>>,
 	queue: Arc<Mutex<DockQueue>>,
 	/// Session-stable inos per record id — an open fd survives a refresh.
-	ino_of: HashMap<String, u64>,
-	/// The filename each record wears *here*. The incumbent keeps the
-	/// clean name; a later record with the same name wears the suffix —
-	/// per device, exactly the chunk room's clash rule, so a path never
-	/// silently changes which photo it means under your feet.
-	name_of: HashMap<String, String>,
+	mint: Mint,
+	/// Who holds which clean name, per directory: the room's own flat
+	/// listing, and every directory the views tier renders. Fed
+	/// **created-ascending**, which is what makes the answer survive a
+	/// remount (R17).
+	claims: Claims<u64>,
 	known: HashMap<u64, Known>,
 	rows: Vec<(String, u64)>,
 	by_name: HashMap<String, u64>,
 	fresh: Option<Instant>,
 	/// Which local inode each queued birth will name when it acks.
 	queued_ino: HashMap<String, u64>,
-	/// Open write buffers — a file being dropped in.
-	bufs: HashMap<u64, Vec<u8>>,
-	/// What the open buffers may hold together — [`HOLD`], smaller in tests.
-	hold: u64,
-	/// Opened (read) files → where their bytes sit in the cache.
-	opened: HashMap<u64, PathBuf>,
-	next_ino: u64,
+	/// Open write buffers — a file being dropped in, and the bound on what
+	/// they may hold together.
+	bufs: Hold,
+	/// Opened (read) files, each held open for as long as it is (P5).
+	opened: room::Opened,
 	calls: u64,
 
 	// ── the views tier: `kurji/<view>/` (docs/kurji.md seam 4, second
@@ -533,7 +401,7 @@ pub struct KurjiRoom {
 	views: HashMap<String, ViewEntry>,
 	/// The dirname each view wears at `kurji/`'s own top level → its id.
 	/// Sibling views sharing a name wear the clash suffix
-	/// ([`with_id`]); a name a real record or a facet room already
+	/// ([`naming::suffixed`]); a name a real record or a facet room already
 	/// answers to is never fought over here — `fs.rs`'s merge skips it,
 	/// the same courtesy it gives a facet room.
 	view_by_name: HashMap<String, String>,
@@ -576,6 +444,10 @@ struct ViewEntry {
 	/// `None` until the first `lookup`/`readdir` actually descends into
 	/// it, the same lazy-content shape [`crate::facets`] uses.
 	fresh: Option<Instant>,
+	/// What the last answer was made of ([`shape_of`]) — an answer that
+	/// says the same thing as the one already rendered is stamped fresh
+	/// and nothing is rebuilt (P5).
+	shape: Option<[u8; 32]>,
 	/// Whether the last content refresh was the honest whole
 	/// (`docs/kurji.md`'s rule: never a plausible subset, silently).
 	complete: bool,
@@ -590,6 +462,16 @@ struct ViewEntry {
 struct Dir {
 	rows: Vec<(String, u64, bool)>,
 	by_name: HashMap<String, u64>,
+}
+
+/// One member of a view, worked out once: which directory it lands in,
+/// which inode it wears, and what the clash rule needs to name it.
+struct Placed {
+	dir: u64,
+	ino: u64,
+	base: String,
+	id: String,
+	created: u64,
 }
 
 impl KurjiRoom {
@@ -634,18 +516,15 @@ impl KurjiRoom {
 			courier,
 			cache,
 			queue,
-			ino_of: HashMap::new(),
-			name_of: HashMap::new(),
+			mint: Mint::new(room::Bit::Kurji),
+			claims: Claims::new(),
 			known: HashMap::new(),
 			rows: Vec::new(),
 			by_name: HashMap::new(),
 			fresh: None,
 			queued_ino: HashMap::new(),
-			bufs: HashMap::new(),
-			hold: HOLD,
-			opened: HashMap::new(),
-			// 1 is the room's own root
-			next_ino: 2,
+			bufs: Hold::new(HOLD),
+			opened: room::Opened::new(),
 			calls: 0,
 			views: HashMap::new(),
 			view_by_name: HashMap::new(),
@@ -658,15 +537,19 @@ impl KurjiRoom {
 		})
 	}
 
-	/// How many times the wire answered anything (a wait isn't an answer).
+	/// How many requests the wire made on this room's behalf — the drainer's
+	/// included, since it spends them carrying this room's writes.
 	pub fn wire_calls(&self) -> u64 { self.calls }
+
+	/// What the last answer cost, folded into the room's count.
+	fn counted(&mut self) { self.calls += self.wire.asked(); }
 
 	/// Bytes the (shared) cache holds — zero until somebody actually opens
 	/// something, which is the crawler rule made assertable.
-	pub fn cached_bytes(&self) -> u64 { self.cache.lock().unwrap().used() }
+	pub fn cached_bytes(&self) -> u64 { self.cache.lock_ok().used() }
 
 	/// Births still on their way home — the grey check's number.
-	pub fn pending_count(&self) -> usize { self.queue.lock().unwrap().pending_count() }
+	pub fn pending_count(&self) -> usize { self.queue.lock_ok().pending_count() }
 
 	/// The record id behind an inode — the xattr badge. A birth the node
 	/// hasn't taken yet has none, which is the honest answer.
@@ -684,11 +567,7 @@ impl KurjiRoom {
 	/// A file whose bytes haven't been faulted in yet.
 	pub fn is_placeholder(&self, ino: u64) -> bool {
 		self.known.get(&ino).is_some_and(|k| {
-			!self.bufs.contains_key(&ino)
-				&& !k
-					.b3
-					.as_deref()
-					.is_some_and(|hex| self.cache.lock().unwrap().contains(hex))
+			room::is_placeholder(&self.cache, k.b3.as_deref(), self.bufs.holds(ino))
 		})
 	}
 
@@ -699,7 +578,7 @@ impl KurjiRoom {
 	/// one-shot consumer uses; never a syscall's.
 	pub fn drain(&mut self) -> usize {
 		if let Some(courier) = &self.courier {
-			courier.drain_dock(DRAIN_PATIENCE);
+			courier.drain_dock(room::DRAIN_PATIENCE);
 		}
 		self.settle()
 	}
@@ -708,26 +587,24 @@ impl KurjiRoom {
 	/// landed birth names its record; a refused one leaves the room, and
 	/// the counter's truth returns on the next listing.
 	fn settle(&mut self) -> usize {
-		let (settled, requests) = self.queue.lock().unwrap().take_settled();
+		let (settled, requests) = self.queue.lock_ok().take_settled();
 		self.calls += requests;
 		let n = settled.len();
-		for s in settled {
-			match s {
-				Settled::Landed { op, id } => {
-					let Some(ino) = self.queued_ino.remove(&op) else {
-						continue;
-					};
-					if let Some(k) = self.known.get_mut(&ino) {
-						k.id = Some(id.clone());
-						self.name_of.insert(id.clone(), k.name.clone());
+		for fold in room::settle(WHO, &mut self.queued_ino, settled) {
+			match fold {
+				Fold::Landed { ino, id, .. } => {
+					if let Some(ino) = ino {
+						if let Some(k) = self.known.get_mut(&ino) {
+							k.id = Some(id.clone());
+						}
+						self.mint.names(&id, ino);
 					}
-					self.ino_of.insert(id, ino);
 				},
-				Settled::Refused { op, why } => {
-					log::warn!("dock: a photo didn't land ({why}).");
-					self.forget_birth(&op);
+				Fold::Gone { ino, .. } => {
+					if let Some(ino) = ino {
+						self.forget_birth(ino);
+					}
 				},
-				Settled::Unreadable { op } => self.forget_birth(&op),
 			}
 		}
 		n
@@ -735,34 +612,16 @@ impl KurjiRoom {
 
 	/// A birth that will never land: its row goes, and the next listing is
 	/// the truth.
-	fn forget_birth(&mut self, op: &str) {
-		let Some(ino) = self.queued_ino.remove(op) else {
-			return;
-		};
+	fn forget_birth(&mut self, ino: u64) {
 		if let Some(k) = self.known.remove(&ino) {
 			self.by_name.remove(&k.name);
 			self.rows.retain(|(_, i)| *i != ino);
 		}
-		self.bufs.remove(&ino);
+		self.bufs.forget(ino);
 		self.opened.remove(&ino);
 	}
 
 	// ── the projection ─────────────────────────────────────────────────
-
-	fn alloc_ino(&mut self) -> u64 {
-		let ino = KURJI_BIT | self.next_ino;
-		self.next_ino += 1;
-		ino
-	}
-
-	fn ino_for_id(&mut self, id: &str) -> u64 {
-		if let Some(ino) = self.ino_of.get(id) {
-			return *ino;
-		}
-		let ino = self.alloc_ino();
-		self.ino_of.insert(id.into(), ino);
-		ino
-	}
 
 	fn meta_of(&self, ino: u64) -> Option<Meta> {
 		if ino == KURJI_ROOT_INO || self.dirs.contains_key(&ino) {
@@ -784,51 +643,104 @@ impl KurjiRoom {
 		self.known.get(&ino).map(|k| Meta {
 			ino,
 			is_dir: false,
-			size: self
-				.bufs
-				.get(&ino)
-				.map(|b| b.len() as u64)
-				.unwrap_or(k.size),
+			// An open write buffer is the size's truth until release commits
+			// it, so a refused release leaves the entry as it was
+			size: self.bufs.size(ino).unwrap_or(k.size),
 			mtime_ns: k.mtime_ns,
 		})
 	}
 
-	/// The counter's answer, folded in. Names are settled here and
-	/// remembered: a record that already wears a name here keeps it.
+	/// The counter's answer, folded in.
+	///
+	/// Names are settled by the one clash rule ([`Claims`]), fed
+	/// **created-ascending**: the earliest-created record keeps the clean
+	/// name and every later one wears its id before the extension. That
+	/// order is why the answer survives a remount — it used to be
+	/// first-seen-wins over a listing the counter hands over newest-first,
+	/// so which photo `IMG_1234.jpg` meant could quietly swap when the
+	/// mount came back up (R17).
 	fn learn(&mut self, records: Vec<Record>) {
-		// The names already spoken for: this device's incumbents, and the
-		// births still on their way (their row is real, their id isn't yet)
-		let live: HashSet<String> = records.iter().map(|r| r.id.clone()).collect();
-		self.name_of.retain(|id, _| live.contains(id));
-		let mut taken: HashSet<String> = self.name_of.values().cloned().collect();
-		let unborn: Vec<u64> = self
+		let live: HashSet<&str> = records.iter().map(|r| r.id.as_str()).collect();
+		// The births still on their way are the earliest incumbents here:
+		// their row is already a file under somebody's hand, and a name must
+		// not move under it. They hold their claim under a key of their own
+		// until an ack gives them the node's.
+		let mut unborn: Vec<(u64, String)> = self
 			.known
 			.iter()
 			.filter(|(_, k)| k.id.is_none())
-			.map(|(ino, _)| *ino)
+			.map(|(ino, k)| (*ino, k.name.clone()))
 			.collect();
-		for ino in &unborn {
-			if let Some(k) = self.known.get(ino) {
-				taken.insert(k.name.clone());
+		unborn.sort();
+		// **R25** — the window between a birth's ack reaching the queue and
+		// this room folding it in. The counter can list the new record before
+		// [`Self::settle`] has said which inode it names, and the merge then
+		// minted a *second* inode for it: two rows for one photo, and the
+		// first inode a ghost for the rest of the session. Content is the
+		// identity, so the arriving record adopts the inode its own bytes
+		// already have.
+		let mut adopted: HashSet<u64> = HashSet::new();
+		for r in &records {
+			let Some(hex) = r.meta.b3.as_deref() else {
+				continue;
+			};
+			if self.mint.known(&r.id).is_some() {
+				continue;
+			}
+			let mine = unborn.iter().map(|(ino, _)| *ino).find(|ino| {
+				!adopted.contains(ino)
+					&& self.known.get(ino).and_then(|k| k.b3.as_deref()) == Some(hex)
+			});
+			if let Some(ino) = mine {
+				self.mint.names(&r.id, ino);
+				adopted.insert(ino);
 			}
 		}
+		// A birth that just became a record holds its name under the record's
+		// id from here, not under the claim it was carrying
+		let mut members: Vec<(String, String)> = unborn
+			.iter()
+			.filter(|(ino, _)| !adopted.contains(ino))
+			.map(|(ino, name)| (pending_key(*ino), name.clone()))
+			.collect();
+		let mut ordered: Vec<&Record> = records.iter().collect();
+		// Created-ascending, ties broken by id so the order is total — two
+		// photos really can share a second
+		ordered.sort_by(|a, b| a.created.cmp(&b.created).then_with(|| a.id.cmp(&b.id)));
+		members.extend(
+			ordered
+				.iter()
+				.map(|r| (r.id.clone(), file_name(&r.name, &r.id))),
+		);
+		let named: HashMap<String, String> = self
+			.claims
+			.relist(&KURJI_ROOT_INO, &members, Mode::Ext)
+			.into_iter()
+			.collect();
+		// A record the counter no longer lists is gone from the room. Its
+		// inode stays reserved for the session, so an open fd never lands on
+		// somebody else's photo — and a handle already open keeps reading
+		// (POSIX): the bytes are cached, and only `release` lets them go.
+		let gone: Vec<u64> = self
+			.known
+			.iter()
+			.filter(|(ino, k)| {
+				k.id.as_deref().is_some_and(|id| !live.contains(id)) && !self.bufs.holds(**ino)
+			})
+			.map(|(ino, _)| *ino)
+			.collect();
+		for ino in gone {
+			self.known.remove(&ino);
+		}
+		// The listing keeps the counter's own order; only the *names* come
+		// from the created-ascending pass above
 		let mut rows = Vec::with_capacity(records.len() + unborn.len());
 		for r in &records {
-			let ino = self.ino_for_id(&r.id);
-			let name = match self.name_of.get(&r.id) {
-				Some(name) => name.clone(),
-				None => {
-					let want = file_name(&r.name, &r.id);
-					let name = if taken.contains(&want) {
-						with_id(&want, &r.id)
-					} else {
-						want
-					};
-					taken.insert(name.clone());
-					self.name_of.insert(r.id.clone(), name.clone());
-					name
-				},
-			};
+			let ino = self.mint.of(&r.id);
+			let name = named
+				.get(&r.id)
+				.cloned()
+				.unwrap_or_else(|| file_name(&r.name, &r.id));
 			self.known.insert(ino, Known {
 				id: Some(r.id.clone()),
 				name: name.clone(),
@@ -839,25 +751,10 @@ impl KurjiRoom {
 			});
 			rows.push((name, ino));
 		}
-		// A record the counter no longer lists is gone from the room; the
-		// inode stays reserved for the session, so an open fd never lands
-		// on somebody else's photo
-		let gone: Vec<u64> = self
-			.known
-			.iter()
-			.filter(|(ino, k)| {
-				k.id.as_deref().is_some_and(|id| !live.contains(id))
-					&& !self.bufs.contains_key(ino)
-			})
-			.map(|(ino, _)| *ino)
-			.collect();
-		for ino in gone {
-			self.known.remove(&ino);
-			self.opened.remove(&ino);
-		}
-		for ino in unborn {
-			if let Some(k) = self.known.get(&ino) {
-				rows.push((k.name.clone(), ino));
+		for (ino, _) in &unborn {
+			// One that landed in this very merge is a record now, not a birth
+			if let Some(k) = self.known.get(ino).filter(|k| k.id.is_none()) {
+				rows.push((k.name.clone(), *ino));
 			}
 		}
 		self.by_name = rows.iter().map(|(n, i)| (n.clone(), *i)).collect();
@@ -865,16 +762,22 @@ impl KurjiRoom {
 		self.fresh = Some(Instant::now());
 	}
 
-	/// The room's listing: fresh, or held and refreshed behind the answer,
-	/// or — never held — asked for now, bounded.
+	/// The room's listing, up the shared ladder ([`room::rung`]): fresh, or
+	/// held and refreshed behind the answer, or — never held — asked for
+	/// now, bounded.
 	fn listing(&mut self) -> Result<(), i32> {
-		if self.fresh.is_some_and(|at| at.elapsed() < FRESH) {
+		let rung = room::rung(self.fresh, room::FRESH);
+		if rung == room::Rung::Serve {
 			return Ok(());
 		}
-		let cold = self.fresh.is_none();
+		let cold = rung == room::Rung::Wait;
 		match self.wire.records(cold) {
 			Ask::Answered(records) => {
-				self.calls += 1;
+				self.counted();
+				// What the drainer settled goes in *before* the counter's
+				// answer merges: a birth whose ack is still sitting in the
+				// queue would otherwise be met here as a stranger (R25)
+				self.settle();
 				self.learn(records);
 				Ok(())
 			},
@@ -883,9 +786,9 @@ impl KurjiRoom {
 			Ask::Wait if cold => Err(libc::EAGAIN),
 			Ask::Wait => Ok(()),
 			Ask::Failed(why) => {
-				self.calls += 1;
+				self.counted();
 				if cold {
-					return Err(eio(why));
+					return Err(room::eio(WHO, why));
 				}
 				log::debug!("dock: a refresh didn't land ({why}); serving what's here.");
 				Ok(())
@@ -924,16 +827,17 @@ impl KurjiRoom {
 		Err(libc::ENOTDIR)
 	}
 
-	/// `readdir`, whole — the kernel pages through it by offset. The
-	/// room's own root is flat; a view (or one of its group
-	/// subdirectories) answers what [`Self::ensure_view_content`] built.
-	pub fn readdir(&mut self, ino: u64) -> Result<Vec<Entry>, i32> {
+	/// One page of a directory's rows — `want` bounds it, and the whole
+	/// listing is just the widest page (P3: the kernel pages a big
+	/// directory by offset, and this room used to clone all of it per page).
+	fn page(&mut self, ino: u64, from: usize, want: usize) -> Result<Vec<Entry>, i32> {
 		self.settle();
 		if ino == KURJI_ROOT_INO {
 			self.listing()?;
+			let from = from.min(self.rows.len());
+			let to = from.saturating_add(want).min(self.rows.len());
 			return Ok(
-				self
-					.rows
+				self.rows[from..to]
 					.iter()
 					.map(|(name, ino)| Entry {
 						name: name.clone(),
@@ -945,24 +849,33 @@ impl KurjiRoom {
 		}
 		if self.dirs.contains_key(&ino) {
 			self.ensure_view_content(ino)?;
+			let Some(dir) = self.dirs.get(&ino) else {
+				return Ok(Vec::new());
+			};
+			let from = from.min(dir.rows.len());
+			let to = from.saturating_add(want).min(dir.rows.len());
 			return Ok(
-				self
-					.dirs
-					.get(&ino)
-					.map(|d| {
-						d.rows
-							.iter()
-							.map(|(name, ino, is_dir)| Entry {
-								name: name.clone(),
-								ino: *ino,
-								is_dir: *is_dir,
-							})
-							.collect()
+				dir.rows[from..to]
+					.iter()
+					.map(|(name, ino, is_dir)| Entry {
+						name: name.clone(),
+						ino: *ino,
+						is_dir: *is_dir,
 					})
-					.unwrap_or_default(),
+					.collect(),
 			);
 		}
 		Err(libc::ENOTDIR)
+	}
+
+	/// `readdir`, whole — the convenience for a one-shot consumer, which is
+	/// what the talebox `it` suite is when it drives this room without a
+	/// kernel. The room's own root is flat; a view (or one of its group
+	/// subdirectories) answers what [`Self::ensure_view_content`] built.
+	/// The kernel's own answer is [`Room::readdir`], a page at a time; this
+	/// one is not on its way out.
+	pub fn readdir(&mut self, ino: u64) -> Result<Vec<Entry>, i32> {
+		self.page(ino, 0, usize::MAX)
 	}
 
 	/// `mkdir` — `EPERM`, always. The counter refuses folders and so does
@@ -989,7 +902,7 @@ impl KurjiRoom {
 		}
 		let k = self.known.get(&ino).ok_or(libc::ENOENT)?;
 		if write {
-			if self.bufs.contains_key(&ino) {
+			if self.bufs.holds(ino) {
 				return Ok(());
 			}
 			log::warn!(
@@ -999,86 +912,62 @@ impl KurjiRoom {
 			);
 			return Err(libc::EPERM);
 		}
-		if self.bufs.contains_key(&ino) {
+		if self.bufs.holds(ino) {
 			return Ok(());
 		}
 		// A record whose bytes predate the blob store has a size and no
 		// payload to give
 		let hex = k.b3.clone().ok_or(libc::ENODATA)?;
-		if let Some(path) = self.cache.lock().unwrap().get(&hex) {
-			self.opened.insert(ino, path);
-			return Ok(());
-		}
-		let bytes = match self.wire.blob(&hex) {
-			Ask::Answered(Some(bytes)) => {
-				self.calls += 1;
-				bytes
-			},
-			Ask::Answered(None) => {
-				self.calls += 1;
-				return Err(libc::ENODATA);
-			},
-			Ask::Wait => return Err(libc::EAGAIN),
-			Ask::Failed(why) => {
-				self.calls += 1;
-				return Err(eio(why));
-			},
-		};
-		let path = land(&self.cache, &hex, &bytes)?;
+		let path = self.fault(&hex)?;
 		self.opened.insert(ino, path);
 		Ok(())
 	}
 
+	/// The payload behind a hash, into the shared cache — a hit costs
+	/// nothing, a miss is one bounded ask.
+	fn fault(&mut self, hex: &str) -> Result<PathBuf, i32> {
+		let Self {
+			cache, wire, calls, ..
+		} = self;
+		room::fault_in(cache, WHO, hex, || blob(wire, calls, hex))
+	}
+
 	/// `read`: offset + size out of the open buffer, or out of the payload
 	/// `open()` faulted in. **Never a fetch of its own** — a read on a
-	/// placeholder nobody opened is `EBADF`, because the want list comes
-	/// from a human gesture and not from a crawler. A cache that moved
-	/// under an open file is refaulted once: that gesture already happened.
+	/// placeholder nobody opened is `EBADF` ([`room::no_crawling`]),
+	/// because the want list comes from a human gesture and not from a
+	/// crawler. A cache that moved under an open file is refaulted once:
+	/// that gesture already happened.
 	pub fn read(&mut self, ino: u64, offset: u64, size: u32) -> Result<Vec<u8>, i32> {
 		if let Some(text) = self.texts.get(&ino) {
-			let start = (offset as usize).min(text.len());
-			let end = start.saturating_add(size as usize).min(text.len());
-			return Ok(text[start..end].to_vec());
+			return Ok(room::slice(text, offset, size));
 		}
-		if let Some(buf) = self.bufs.get(&ino) {
-			let start = (offset as usize).min(buf.len());
-			let end = start.saturating_add(size as usize).min(buf.len());
-			return Ok(buf[start..end].to_vec());
+		if let Some(bytes) = self.bufs.read(ino, offset, size) {
+			return Ok(bytes);
 		}
+		// The dock's own policy, and the one place the four rooms differ on
+		// purpose: the others fault an unopened read in, this one refuses it
 		if !self.opened.contains_key(&ino) {
-			return Err(libc::EBADF);
+			return Err(room::no_crawling().unwrap_err());
 		}
-		for retry in [false, true] {
-			let path = self.opened.get(&ino).ok_or(libc::EIO)?;
-			match read_at(path, offset, size) {
-				Ok(bytes) => return Ok(bytes),
-				Err(_) if !retry => {
-					// The cache moved under us — drop the stale path and
-					// fault back in, once
-					self.opened.remove(&ino);
-					self.open(ino, false, false)?;
-				},
-				Err(_) => return Err(libc::EIO),
-			}
-		}
-		Err(libc::EIO)
+		// An open handle keeps reading even if the gallery deleted the record
+		// (POSIX): the bytes are cached, and the hash is only what a re-fault
+		// would need if the cache moved under us
+		let hex = self.known.get(&ino).and_then(|k| k.b3.clone());
+		let Self {
+			cache,
+			wire,
+			calls,
+			opened,
+			..
+		} = self;
+		room::read_open(opened, ino, offset, size, || match &hex {
+			Some(hex) => room::fault_in(cache, WHO, hex, || blob(wire, calls, hex)),
+			None => Err(libc::EIO),
+		})
 	}
 
 	// ── the write syscalls: births, and nothing else ───────────────────
-
-	/// A name the room can hold: nothing empty, no separators, no
-	/// dots-only.
-	fn check_name(name: &str) -> Result<(), i32> {
-		if name.is_empty()
-			|| name == "."
-			|| name == ".."
-			|| name.contains(['/', '\0'])
-			|| name.len() > NAME_MAX
-		{
-			return Err(libc::EINVAL);
-		}
-		Ok(())
-	}
 
 	/// `create` — the start of a birth: an empty file and an open write
 	/// buffer. Over a name the counter already holds it is `EPERM`: a
@@ -1099,12 +988,12 @@ impl KurjiRoom {
 		if parent != KURJI_ROOT_INO {
 			return Err(libc::ENOTDIR);
 		}
-		Self::check_name(name)?;
+		room::check_name(name)?;
 		// Best effort: a cold counter still takes a drop (offline births
 		// are the point of the spool)
 		self.listing().ok();
 		if let Some(ino) = self.by_name.get(name).copied() {
-			if self.bufs.contains_key(&ino) {
+			if self.bufs.holds(ino) {
 				return Err(libc::EEXIST);
 			}
 			log::warn!(
@@ -1113,67 +1002,31 @@ impl KurjiRoom {
 			);
 			return Err(libc::EPERM);
 		}
-		let ino = self.alloc_ino();
+		let ino = self.mint.alloc();
 		self.known.insert(ino, Known {
 			id: None,
 			name: name.into(),
 			size: 0,
-			mtime_ns: now_ns(),
+			mtime_ns: clock::now_ns(),
 			b3: None,
 			mime: String::new(),
 		});
 		self.by_name.insert(name.into(), ino);
 		self.rows.push((name.into(), ino));
-		self.bufs.insert(ino, Vec::new());
+		self.bufs.start(ino);
 		self.meta_of(ino).ok_or(libc::EIO)
-	}
-
-	/// A buffer may grow to `end` bytes — bounded twice: one file never
-	/// past the hold (`EFBIG`), and the open buffers together never past
-	/// it either (`ENOSPC`). Checked before a byte is allocated.
-	fn room_for(&self, ino: u64, end: u64) -> Result<usize, i32> {
-		if end > self.hold {
-			return Err(libc::EFBIG);
-		}
-		let others: u64 = self
-			.bufs
-			.iter()
-			.filter(|(k, _)| **k != ino)
-			.map(|(_, b)| b.len() as u64)
-			.sum();
-		if others.saturating_add(end) > self.hold {
-			return Err(libc::ENOSPC);
-		}
-		Ok(end as usize)
 	}
 
 	/// `truncate` (setattr's size) — belongs to an open write buffer;
 	/// resizing a record's bytes in place isn't a thing the counter sells.
 	pub fn truncate(&mut self, ino: u64, size: u64) -> Result<(), i32> {
-		if !self.bufs.contains_key(&ino) {
-			return Err(libc::EPERM);
-		}
-		let size = self.room_for(ino, size)?;
-		if let Some(buf) = self.bufs.get_mut(&ino) {
-			buf.resize(size, 0);
-		}
-		Ok(())
+		self.bufs.truncate(ino, size)
 	}
 
 	/// `write` — into the open buffer; the wire sees nothing until the
 	/// last close.
 	pub fn write(&mut self, ino: u64, offset: u64, data: &[u8]) -> Result<u32, i32> {
-		if !self.bufs.contains_key(&ino) {
-			return Err(libc::EPERM);
-		}
-		let end = offset.checked_add(data.len() as u64).ok_or(libc::EFBIG)?;
-		let end = self.room_for(ino, end)?;
-		let buf = self.bufs.get_mut(&ino).ok_or(libc::EPERM)?;
-		if buf.len() < end {
-			buf.resize(end, 0);
-		}
-		buf[offset as usize..end].copy_from_slice(data);
-		Ok(data.len() as u32)
+		self.bufs.write(ino, offset, data)
 	}
 
 	/// `release` — the last close, and the commit: a closed write buffer
@@ -1183,7 +1036,7 @@ impl KurjiRoom {
 	pub fn release(&mut self, ino: u64) -> Result<(), i32> {
 		self.settle();
 		self.opened.remove(&ino);
-		let Some(buf) = self.bufs.remove(&ino) else {
+		let Some(buf) = self.bufs.take(ino) else {
 			return Ok(());
 		};
 		let (name, mime) = {
@@ -1194,28 +1047,25 @@ impl KurjiRoom {
 		let size = buf.len() as u64;
 		let pushed = self
 			.queue
-			.lock()
-			.unwrap()
-			.push(&buf, &name, &mime, &hex)
-			.map_err(|err| wont_land("save the photo", err));
+			.lock_ok()
+			.push_birth(&buf, &name, &mime, &hex)
+			.map_err(|err| room::wont_land(WHO, "save the photo", err));
 		let op_id = match pushed {
 			Ok(op_id) => op_id,
 			Err(errno) => {
 				// A line that won't land leaves no half-born row behind
-				self.known.remove(&ino);
-				self.by_name.remove(&name);
-				self.rows.retain(|(_, i)| *i != ino);
+				self.forget_birth(ino);
 				return Err(errno);
 			},
 		};
 		self.queued_ino.insert(op_id, ino);
 		if let Some(k) = self.known.get_mut(&ino) {
 			k.size = size;
-			k.mtime_ns = now_ns();
+			k.mtime_ns = clock::now_ns();
 			k.b3 = Some(hex.clone());
 		}
 		// The bytes are ours already — a re-open reads locally, best effort
-		self.cache.lock().unwrap().put(&hex, &buf).ok();
+		room::land(&self.cache, WHO, &hex, &buf).ok();
 		if let Some(courier) = &self.courier {
 			courier.nudge_dock();
 		}
@@ -1252,26 +1102,29 @@ impl KurjiRoom {
 	/// content itself (`ensure_view_content`) is fetched lazily, the
 	/// first time a syscall actually descends into one.
 	fn refresh_views(&mut self) -> Result<(), i32> {
-		if self.views_fresh.is_some_and(|at| at.elapsed() < FRESH) {
+		let rung = room::rung(self.views_fresh, room::FRESH);
+		if rung == room::Rung::Serve {
 			return Ok(());
 		}
-		let cold = self.views_fresh.is_none();
+		let cold = rung == room::Rung::Wait;
 		let mut list = match self.wire.views(cold) {
 			Ask::Answered(list) => {
-				self.calls += 1;
+				self.counted();
 				list
 			},
 			Ask::Wait if cold => return Err(libc::EAGAIN),
 			Ask::Wait => return Ok(()),
 			Ask::Failed(why) => {
-				self.calls += 1;
+				self.counted();
 				if cold {
-					return Err(eio(why));
+					return Err(room::eio(WHO, why));
 				}
 				log::debug!("dock: a views refresh didn't land ({why}); serving what's here.");
 				return Ok(());
 			},
 		};
+		// Created-ascending, like the records: the view that was made first
+		// keeps the clean dirname
 		list.sort_by_key(|v| v.created);
 		let live: HashSet<String> = list.iter().map(|v| v.id.clone()).collect();
 		let gone: Vec<String> = self
@@ -1289,7 +1142,7 @@ impl KurjiRoom {
 		for v in &list {
 			let root_ino = match self.views.get(&v.id) {
 				Some(entry) => entry.root_ino,
-				None => self.alloc_ino(),
+				None => self.mint.alloc(),
 			};
 			self.dir_owner.insert(root_ino, v.id.clone());
 			self.dirs.entry(root_ino).or_default();
@@ -1298,13 +1151,14 @@ impl KurjiRoom {
 				layout: v.layout.clone(),
 				root_ino,
 				fresh: None,
+				shape: None,
 				complete: true,
 				reason: None,
 			});
 			entry.name = v.name.clone();
 			entry.layout = v.layout.clone();
 			let dirname = if taken.contains(&v.name) {
-				with_id(&v.name, &v.id)
+				naming::suffixed(&v.name, &v.id, true)
 			} else {
 				v.name.clone()
 			};
@@ -1316,9 +1170,15 @@ impl KurjiRoom {
 	}
 
 	/// A view that's gone: every directory it minted (its own root, and
-	/// any group subdirectory) forgets its content. The member inodes
-	/// stay reserved for the session — [`Self::learn`]'s own rule for a
-	/// record the counter stops listing, applied here to a view instead.
+	/// any group subdirectory) forgets its content, its synthetic files
+	/// and the names it held. The member inodes stay reserved for the
+	/// session — [`Self::learn`]'s own rule for a record the counter stops
+	/// listing, applied here to a view instead.
+	///
+	/// **R18** — this used to drop `texts` by *directory* inode, and texts
+	/// are keyed by the inode of the dot-file itself. So it dropped
+	/// nothing: a deleted view's `.librarian` and `.status` went on
+	/// answering for the rest of the mount, and `dot_ino_of` never shrank.
 	fn forget_view(&mut self, id: &str) {
 		let dead: Vec<u64> = self
 			.dir_owner
@@ -1329,37 +1189,51 @@ impl KurjiRoom {
 		for ino in dead {
 			self.dir_owner.remove(&ino);
 			self.dirs.remove(&ino);
+			self.claims.forget(&ino);
+			// The dot-files are keyed by their own inode, not the dir's
+			let dots: Vec<(u64, String)> = self
+				.dot_ino_of
+				.keys()
+				.filter(|(at, _)| *at == ino)
+				.cloned()
+				.collect();
+			for key in dots {
+				if let Some(dot) = self.dot_ino_of.remove(&key) {
+					self.texts.remove(&dot);
+				}
+			}
 			self.texts.remove(&ino);
 		}
 		self.group_ino_of.retain(|(vid, _), _| vid != id);
 	}
 
 	/// A view's own content — its root's rows and every group
-	/// subdirectory's — fetched once per [`FRESH`] window and rebuilt
-	/// wholesale, the same held-or-wait shape [`Self::listing`] gives the
-	/// flat room. `dir_ino` may be the view's own root or one of its
-	/// group subdirectories; either refreshes the whole view, since one
-	/// paged walk answers both at once.
+	/// subdirectory's — fetched once per [`room::FRESH`] window, the same
+	/// held-or-wait shape [`Self::listing`] gives the flat room.
+	/// `dir_ino` may be the view's own root or one of its group
+	/// subdirectories; either refreshes the whole view, since one paged
+	/// walk answers both at once.
 	fn ensure_view_content(&mut self, dir_ino: u64) -> Result<(), i32> {
 		let Some(id) = self.dir_owner.get(&dir_ino).cloned() else {
 			return Ok(());
 		};
 		let fresh = self.views.get(&id).and_then(|e| e.fresh);
-		if fresh.is_some_and(|at| at.elapsed() < FRESH) {
+		let rung = room::rung(fresh, room::FRESH);
+		if rung == room::Rung::Serve {
 			return Ok(());
 		}
-		let cold = fresh.is_none();
+		let cold = rung == room::Rung::Wait;
 		let listing = match self.wire.view_records(&id, cold) {
 			Ask::Answered(l) => {
-				self.calls += 1;
+				self.counted();
 				l
 			},
 			Ask::Wait if cold => return Err(libc::EAGAIN),
 			Ask::Wait => return Ok(()),
 			Ask::Failed(why) => {
-				self.calls += 1;
+				self.counted();
 				if cold {
-					return Err(eio(why));
+					return Err(room::eio(WHO, why));
 				}
 				log::debug!("dock: {id}'s refresh didn't land ({why}); serving what's here.");
 				return Ok(());
@@ -1371,9 +1245,14 @@ impl KurjiRoom {
 
 	/// Rebuilds one view's whole directory tree off a fresh paged answer
 	/// — the root's rows, every group subdirectory's, `.librarian` and
-	/// the status line. Member inodes come from the *same* `ino_of`/
-	/// `known` the flat room shares: a photo opened through a view is
-	/// the identical open the flat listing would have served.
+	/// the status line. Member inodes come from the *same* mint the flat
+	/// room shares: a photo opened through a view is the identical open
+	/// the flat listing would have served.
+	///
+	/// An answer that says exactly what the last one said rebuilds nothing
+	/// (P5): a view being browsed re-fetches every ten seconds, and
+	/// re-minting every row, group and text each time is work nobody asked
+	/// for.
 	fn build_view(&mut self, id: &str, listing: wire::Listing) {
 		let Some((name, layout, root_ino)) = self
 			.views
@@ -1382,6 +1261,13 @@ impl KurjiRoom {
 		else {
 			return;
 		};
+		let shape = shape_of(&listing);
+		if self.views.get(id).and_then(|e| e.shape) == Some(shape) {
+			if let Some(e) = self.views.get_mut(id) {
+				e.fresh = Some(Instant::now());
+			}
+			return;
+		}
 		self.dirs.entry(root_ino).or_default();
 		if let Some(d) = self.dirs.get_mut(&root_ino) {
 			d.rows.clear();
@@ -1399,8 +1285,14 @@ impl KurjiRoom {
 				d.by_name.clear();
 			}
 		}
+		// Every member's inode, its base name and which directory it lands
+		// in — worked out once, so the clash rule can be handed each
+		// directory's whole membership at once (which is what frees the name
+		// of a member that left).
+		let numbered = matches!(layout.name, wire::NameScheme::Datetime);
+		let mut placed: Vec<Placed> = Vec::with_capacity(listing.records.len());
 		for r in &listing.records {
-			let member_ino = self.ino_for_id(&r.id);
+			let member_ino = self.mint.of(&r.id);
 			self.known.insert(member_ino, Known {
 				id: Some(r.id.clone()),
 				name: r.name.clone(),
@@ -1413,7 +1305,6 @@ impl KurjiRoom {
 				wire::NameScheme::Given => file_name(&r.name, &r.id),
 				wire::NameScheme::Datetime => datetime_name(r.mtime_ns(), &r.name),
 			};
-			let numbered = matches!(layout.name, wire::NameScheme::Datetime);
 			let target = match group_key(&layout.shape, r) {
 				None => root_ino,
 				Some(key) => {
@@ -1429,7 +1320,41 @@ impl KurjiRoom {
 					gino
 				},
 			};
-			self.place_member(target, &base, member_ino, numbered, &r.id);
+			placed.push(Placed {
+				dir: target,
+				ino: member_ino,
+				base,
+				id: r.id.clone(),
+				created: r.created,
+			});
+		}
+		// A record the node listed twice is one row here
+		let mut seen: HashSet<(u64, String)> = HashSet::new();
+		placed.retain(|p| seen.insert((p.dir, p.id.clone())));
+		// One directory at a time, its members **created-ascending** (R17's
+		// rule, and for the same reason): `Given` names clash by id — the
+		// chunk room's suffix — and `Datetime` names by a plain `_2`, `_3`,
+		// because two different photos can genuinely share a timestamp and a
+		// number says that plainer than another proquint would
+		// (`docs/kurji.md`: "collisions taking `_2` before the extension").
+		let mode = if numbered { Mode::Numbered } else { Mode::Ext };
+		let mut names: HashMap<String, String> = HashMap::new();
+		for dir_ino in placed.iter().map(|p| p.dir).collect::<HashSet<u64>>() {
+			let mut members: Vec<&Placed> =
+				placed.iter().filter(|p| p.dir == dir_ino).collect();
+			members.sort_by(|a, b| a.created.cmp(&b.created).then_with(|| a.id.cmp(&b.id)));
+			let members: Vec<(String, String)> = members
+				.into_iter()
+				.map(|p| (p.id.clone(), p.base.clone()))
+				.collect();
+			names.extend(self.claims.relist(&dir_ino, &members, mode));
+		}
+		// …and the rows themselves keep the listing's own order
+		for p in &placed {
+			let name = names.get(&p.id).cloned().unwrap_or_else(|| p.base.clone());
+			let dir = self.dirs.entry(p.dir).or_default();
+			dir.by_name.insert(name.clone(), p.ino);
+			dir.rows.push((name, p.ino, false));
 		}
 		let librarian_ino = self.dot_ino(root_ino, VIEW_LIBRARIAN);
 		let status_ino = self.dot_ino(root_ino, VIEW_STATUS);
@@ -1453,6 +1378,7 @@ impl KurjiRoom {
 		}
 		if let Some(e) = self.views.get_mut(id) {
 			e.fresh = Some(Instant::now());
+			e.shape = Some(shape);
 			e.complete = listing.complete;
 			e.reason = listing.reason;
 		}
@@ -1466,7 +1392,7 @@ impl KurjiRoom {
 		{
 			return ino;
 		}
-		let ino = self.alloc_ino();
+		let ino = self.mint.alloc();
 		self
 			.group_ino_of
 			.insert((view_id.to_string(), key.to_string()), ino);
@@ -1480,47 +1406,9 @@ impl KurjiRoom {
 		if let Some(&ino) = self.dot_ino_of.get(&(dir_ino, name.to_string())) {
 			return ino;
 		}
-		let ino = self.alloc_ino();
+		let ino = self.mint.alloc();
 		self.dot_ino_of.insert((dir_ino, name.to_string()), ino);
 		ino
-	}
-
-	/// Places one member under `dir_ino` at `base`, or — on a clash — a
-	/// collision-free variant: `Given` names clash by id (chunk room's
-	/// suffix, [`with_id`]); `Datetime` names clash by a plain `_2`, `_3`
-	/// (`docs/kurji.md`: "collisions taking `_2` before the extension" —
-	/// two different photos can genuinely share a timestamp, and a
-	/// number says that plainer than another proquint would).
-	fn place_member(
-		&mut self,
-		dir_ino: u64,
-		base: &str,
-		member_ino: u64,
-		numbered: bool,
-		id: &str,
-	) {
-		let dir = self.dirs.entry(dir_ino).or_default();
-		if !dir.by_name.contains_key(base) {
-			dir.by_name.insert(base.to_string(), member_ino);
-			dir.rows.push((base.to_string(), member_ino, false));
-			return;
-		}
-		if numbered {
-			let mut n: u32 = 2;
-			loop {
-				let candidate = with_id(base, &n.to_string());
-				if !dir.by_name.contains_key(&candidate) {
-					dir.by_name.insert(candidate.clone(), member_ino);
-					dir.rows.push((candidate, member_ino, false));
-					return;
-				}
-				n += 1;
-			}
-		} else {
-			let candidate = with_id(base, id);
-			dir.by_name.insert(candidate.clone(), member_ino);
-			dir.rows.push((candidate, member_ino, false));
-		}
 	}
 
 	/// `kurji/`'s own top level, past real records and facet rooms
@@ -1538,8 +1426,9 @@ impl KurjiRoom {
 				.ok_or(libc::ENOENT)?;
 			return self.meta_of(root_ino).ok_or(libc::ENOENT);
 		}
-		if self.views.len() == 1 {
-			let root_ino = self.views.values().next().map(|e| e.root_ino).unwrap();
+		if self.views.len() == 1
+			&& let Some(root_ino) = self.views.values().next().map(|e| e.root_ino)
+		{
 			self.ensure_view_content(root_ino)?;
 			if let Some(ino) = self
 				.dirs
@@ -1569,8 +1458,9 @@ impl KurjiRoom {
 				})
 			})
 			.collect();
-		if self.views.len() == 1 {
-			let root_ino = self.views.values().next().map(|e| e.root_ino).unwrap();
+		if self.views.len() == 1
+			&& let Some(root_ino) = self.views.values().next().map(|e| e.root_ino)
+		{
 			self.ensure_view_content(root_ino)?;
 			if let Some(d) = self.dirs.get(&root_ino) {
 				out.extend(d.rows.iter().map(|(name, ino, is_dir)| Entry {
@@ -1582,6 +1472,137 @@ impl KurjiRoom {
 		}
 		Ok(out)
 	}
+}
+
+impl Room for KurjiRoom {
+	fn attr(&mut self, ino: u64) -> Result<Meta, i32> { KurjiRoom::attr(self, ino) }
+
+	fn lookup(&mut self, parent: u64, name: &str) -> Result<Meta, i32> {
+		KurjiRoom::lookup(self, parent, name)
+	}
+
+	fn readdir(&mut self, ino: u64, from: i64) -> Result<Vec<Entry>, i32> {
+		self.page(ino, from.max(0) as usize, room::PAGE)
+	}
+
+	/// A birth's write-open is the one the room already holds; `trunc` is
+	/// nothing to it, because a record's bytes are never rewritten.
+	fn open(&mut self, ino: u64, write: bool, trunc: bool) -> Result<(), i32> {
+		KurjiRoom::open(self, ino, write, trunc)
+	}
+
+	fn read(&mut self, ino: u64, offset: u64, size: u32) -> Result<Vec<u8>, i32> {
+		KurjiRoom::read(self, ino, offset, size)
+	}
+
+	/// A birth's last close is the dock's cue to send, and it sends on its
+	/// own queue — so there is nothing here for the mount to carry.
+	fn release(&mut self, ino: u64) -> Result<Option<Action>, i32> {
+		KurjiRoom::release(self, ino).map(|()| None)
+	}
+
+	fn badges(&self, ino: u64) -> Badges {
+		Badges {
+			id: self.id_of(ino),
+			pending: self.is_pending(ino),
+			placeholder: self.is_placeholder(ino),
+		}
+	}
+
+	fn create(&mut self, parent: u64, name: &str) -> Result<Meta, i32> {
+		KurjiRoom::create(self, parent, name)
+	}
+
+	/// Not `EROFS`: the dock takes writes, just never this one.
+	fn mkdir(&mut self, parent: u64, name: &str) -> Result<Meta, i32> {
+		KurjiRoom::mkdir(self, parent, name)
+	}
+
+	/// The other half of [`Self::mkdir`]'s refusal, and `EPERM` for the
+	/// same reason: there are no folders here to take away. The trait's
+	/// default would say `EROFS` — "not here" — and the dock takes
+	/// writes, so that would be the wrong sentence.
+	fn rmdir(&mut self, _parent: u64, _name: &str) -> Result<(), i32> { Err(libc::EPERM) }
+
+	fn unlink(&mut self, parent: u64, name: &str) -> Result<(), i32> {
+		KurjiRoom::unlink(self, parent, name)
+	}
+
+	/// A record's name is the counter's, and renaming it here would be a
+	/// mutation the counter doesn't sell — rename it in the gallery. A view
+	/// directory is the same refusal for a different reason: a view renders
+	/// a query, it doesn't take a drop-in by `mv` (that's the fence's own
+	/// verb, `docs/kurji.md`, not wired to this room yet).
+	fn rename(
+		&mut self,
+		parent: u64,
+		_name: &str,
+		new_parent: u64,
+		_new_name: &str,
+	) -> Result<(), i32> {
+		if self.is_view_dir(parent) || self.is_view_dir(new_parent) {
+			log::info!(
+				"dock: a view renders a query — it doesn't take a drop-in by `mv` yet. \
+				 Move the file in your own tree; the view picks it up if it matches."
+			);
+		}
+		Err(libc::EPERM)
+	}
+
+	fn truncate(&mut self, ino: u64, size: u64) -> Result<(), i32> {
+		KurjiRoom::truncate(self, ino, size)
+	}
+
+	fn write(&mut self, ino: u64, offset: u64, data: &[u8]) -> Result<u32, i32> {
+		KurjiRoom::write(self, ino, offset, data)
+	}
+}
+
+/// The bytes behind a hash, off the wire — what [`room::fault_in`] asks
+/// for on a cache miss. A wait isn't an answer, so it costs nothing.
+fn blob(wire: &mut Box<dyn Counter>, calls: &mut u64, hex: &str) -> Result<Vec<u8>, i32> {
+	match wire.blob(hex) {
+		Ask::Answered(Some(bytes)) => {
+			*calls += wire.asked();
+			Ok(bytes)
+		},
+		Ask::Answered(None) => {
+			*calls += wire.asked();
+			Err(libc::ENODATA)
+		},
+		Ask::Wait => Err(libc::EAGAIN),
+		Ask::Failed(why) => {
+			*calls += wire.asked();
+			Err(room::eio(WHO, why))
+		},
+	}
+}
+
+/// The claim a birth holds until the node names it. Never a record id: a
+/// record id is a pair of proquints, and this has a digit in it.
+fn pending_key(ino: u64) -> String { format!("pending_{ino}") }
+
+/// What a view's answer is made of — its members, their names, sizes and
+/// dates, and the honesty line. Two answers with the same shape render
+/// identically, so the second one costs nothing (P5). Streamed, never
+/// buffered: a fifty-thousand-member view must not build a two-megabyte
+/// string to find out it hasn't changed.
+fn shape_of(listing: &wire::Listing) -> [u8; 32] {
+	let mut h = blake3::Hasher::new();
+	for r in &listing.records {
+		h.update(r.id.as_bytes());
+		h.update(b"\t");
+		h.update(r.name.as_bytes());
+		h.update(b"\t");
+		h.update(&r.meta.size.to_le_bytes());
+		h.update(&r.mtime_ns().to_le_bytes());
+		h.update(r.meta.mime.as_bytes());
+		h.update(r.meta.b3.as_deref().unwrap_or("").as_bytes());
+		h.update(b"\n");
+	}
+	h.update(&[listing.complete as u8]);
+	h.update(listing.reason.as_deref().unwrap_or("").as_bytes());
+	*h.finalize().as_bytes()
 }
 
 /// `.librarian` — a view explains itself, adapted from the shelf's own
@@ -1670,8 +1691,7 @@ fn group_key(shape: &wire::Shape, r: &Record) -> Option<String> {
 	match shape {
 		wire::Shape::Flat | wire::Shape::Unknown => None,
 		wire::Shape::ByDate => {
-			let days = (r.mtime_ns() / 1_000_000_000 / 86_400) as i64;
-			let (y, m, _d) = civil_from_days(days);
+			let (y, m, ..) = clock::civil(r.mtime_ns() / 1_000_000_000);
 			Some(format!("{y:04}_{m:02}"))
 		},
 		// The record's own kind word, in the facet's eight
@@ -1683,36 +1703,23 @@ fn group_key(shape: &wire::Shape, r: &Record) -> Option<String> {
 	}
 }
 
-/// Days since the Unix epoch → (year, month, day), UTC, no leap seconds
-/// — Howard Hinnant's `civil_from_days`
-/// (<http://howardhinnant.github.io/date_algorithms.html>), so a
-/// `Datetime` name doesn't need a new dependency for one calendar date.
-/// Every other epoch-seconds field in this codebase already means UTC;
-/// this keeps meaning the same thing.
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-	let z = z + 719_468;
-	let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-	let doe = (z - era * 146_097) as u64;
-	let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-	let y = yoe as i64 + era * 400;
-	let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-	let mp = (5 * doy + 2) / 153;
-	let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-	let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-	let y = if m <= 2 { y + 1 } else { y };
-	(y, m, d)
+fn mime_bucket(mime: &str) -> &'static str {
+	match mime.split('/').next().unwrap_or("") {
+		"image" => "image",
+		"video" => "video",
+		"audio" => "audio",
+		"text" | "application" => "document",
+		_ => "other",
+	}
 }
 
 /// `2024_08_01_12_01_01.jpg` — the `Datetime` name scheme
 /// (`docs/kurji.md`, "Filenames"): the moment a person means (taken,
 /// falling back to created — [`Record::mtime_ns`]'s own rule), extension
-/// always kept.
+/// always kept. The calendar is [`clock::civil`]'s, which is where this
+/// crate's one copy of Hinnant's algorithm lives.
 fn datetime_name(ts_ns: u64, given: &str) -> String {
-	let secs = (ts_ns / 1_000_000_000) as i64;
-	let days = secs.div_euclid(86_400);
-	let sod = secs.rem_euclid(86_400);
-	let (y, m, d) = civil_from_days(days);
-	let (hh, mm, ss) = (sod / 3600, (sod % 3600) / 60, sod % 60);
+	let (y, m, d, hh, mm, ss) = clock::civil(ts_ns / 1_000_000_000);
 	let stem = format!("{y:04}_{m:02}_{d:02}_{hh:02}_{mm:02}_{ss:02}");
 	match given.rsplit_once('.') {
 		Some((_, ext)) if !ext.is_empty() => format!("{stem}.{ext}"),
@@ -1720,110 +1727,23 @@ fn datetime_name(ts_ns: u64, given: &str) -> String {
 	}
 }
 
-/// Lands bytes in the shared cache, as errno. The quota being spent is
-/// `ENOSPC` — the error every program already handles — and what somebody
-/// pinned is never what goes to make room.
-fn land(cache: &Arc<Mutex<BlobCache>>, hex: &str, bytes: &[u8]) -> Result<PathBuf, i32> {
-	cache
-		.lock()
-		.unwrap()
-		.put(hex, bytes)
-		.map_err(|err| match err {
-			CacheError::Full => libc::ENOSPC,
-			CacheError::Lied | CacheError::Io(_) => {
-				log::warn!("dock: couldn't land {hex}: {err}");
-				libc::EIO
-			},
-		})
-}
-
-fn read_at(path: &Path, offset: u64, size: u32) -> std::io::Result<Vec<u8>> {
-	let mut file = std::fs::File::open(path)?;
-	file.seek(std::io::SeekFrom::Start(offset))?;
-	let mut out = Vec::with_capacity(size as usize);
-	file.take(size as u64).read_to_end(&mut out)?;
-	Ok(out)
-}
-
-fn now_ns() -> u64 {
-	std::time::SystemTime::now()
-		.duration_since(std::time::UNIX_EPOCH)
-		.map(|d| d.as_nanos() as u64)
-		.unwrap_or(0)
-}
-
-/// A wire that didn't answer is an IO error the caller retries by asking
-/// again — the mount stays honest instead of hanging.
-fn eio(err: String) -> i32 {
-	log::warn!("dock: {err}");
-	libc::EIO
-}
-
-/// A line (or the bytes it names) that won't land on disk, as errno —
-/// the tree room's taxonomy: the journal's own quota and a full disk are
-/// both "no room".
-fn wont_land(what: &str, err: std::io::Error) -> i32 {
-	log::warn!("dock: couldn't {what}: {err}");
-	match err.kind() {
-		std::io::ErrorKind::StorageFull | std::io::ErrorKind::Other => libc::ENOSPC,
-		_ => libc::EIO,
-	}
-}
-
 /// A record's name as a filename: the leaf, no control characters, never
-/// a path and never a dot-name, capped at [`NAME_MAX`] bytes. A record
-/// nobody named degrades to its id — the chunk room's rule for an empty
-/// ref, and `.by-id/`'s spelling.
+/// a path and never a dot-name, capped at [`naming::NAME_CAP`] bytes. A
+/// record nobody named degrades to its id — the chunk room's rule for an
+/// empty ref, and `.by-id/`'s spelling.
+///
+/// The dock's own, because "what does the counter call this" is the
+/// dock's question; the *clash* half of it is [`naming`]'s, shared with
+/// the notes room (D3).
 fn file_name(name: &str, id: &str) -> String {
 	let leaf = name.rsplit(['/', '\\']).next().unwrap_or("");
 	let cleaned: String = leaf.trim().chars().filter(|c| !c.is_control()).collect();
-	let cleaned = truncate_bytes(cleaned.trim(), NAME_MAX);
+	let cleaned = naming::truncate_bytes(cleaned.trim(), naming::NAME_CAP);
 	if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
 		return id.to_string();
 	}
 	cleaned.to_string()
 }
-
-/// `lake_babab_dabab.jpg` — the clash suffix, before the extension so the
-/// name still says what kind of file it is. The arriving record wears it;
-/// the incumbent keeps the clean name.
-fn with_id(name: &str, id: &str) -> String {
-	if name == id {
-		return name.to_string();
-	}
-	let full = match name.rsplit_once('.') {
-		Some((stem, ext)) if !stem.is_empty() => format!("{stem}_{id}.{ext}"),
-		_ => format!("{name}_{id}"),
-	};
-	// A suffixed name must still fit — trim the stem, never the id
-	if full.len() <= NAME_MAX {
-		return full;
-	}
-	match name.rsplit_once('.') {
-		Some((stem, ext)) if !stem.is_empty() => {
-			let room = NAME_MAX.saturating_sub(id.len() + ext.len() + 2);
-			format!("{}_{id}.{ext}", truncate_bytes(stem, room))
-		},
-		_ => format!(
-			"{}_{id}",
-			truncate_bytes(name, NAME_MAX.saturating_sub(id.len() + 1))
-		),
-	}
-}
-
-/// The longest prefix of `s` that fits in `max` bytes without cutting a
-/// character in half.
-fn truncate_bytes(s: &str, max: usize) -> &str {
-	if s.len() <= max {
-		return s;
-	}
-	let mut end = max;
-	while end > 0 && !s.is_char_boundary(end) {
-		end -= 1;
-	}
-	&s[..end]
-}
-
 #[cfg(test)]
 mod tests {
 	use std::sync::atomic::{AtomicU64, Ordering};
@@ -2174,8 +2094,15 @@ mod tests {
 		);
 	}
 
-	/// Two photos with one name: the incumbent keeps it, the arriving one
-	/// wears its id — the chunk room's clash rule, per device.
+	/// Two photos with one name: the **earliest-created** one keeps it, the
+	/// later one wears its id — the chunk room's clash rule, per device.
+	///
+	/// *Changed deliberately (R17).* It used to be first-seen-wins over a
+	/// listing the counter hands over newest-first, so the clean name went
+	/// to whichever photo the wire happened to mention first. The suffix
+	/// now follows creation order instead, which is a fact about the
+	/// photos rather than about the listing — see the remount test below
+	/// for why that matters.
 	#[test]
 	fn two_photos_with_one_name_never_collide() {
 		let records = vec![
@@ -2186,16 +2113,59 @@ mod tests {
 		];
 		let mut r = room_with("clash", records, &[], 0, 0, 1 << 20, None);
 		let rows = r.readdir(KURJI_ROOT_INO).unwrap();
+		// The listing keeps the counter's own order; only the names moved
 		assert_eq!(rows.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), [
+			"IMG_1234_babab_dabab.jpg",
 			"IMG_1234.jpg",
-			"IMG_1234_kolab_domur.jpg",
 			"lusab_babad"
 		]);
 		// The incumbent keeps resolving to the same photo across a refresh
 		let first = r.lookup(KURJI_ROOT_INO, "IMG_1234.jpg").unwrap().ino;
 		r.forget();
 		assert_eq!(r.lookup(KURJI_ROOT_INO, "IMG_1234.jpg").unwrap().ino, first);
-		assert_eq!(r.id_of(first).as_deref(), Some("babab_dabab"));
+		assert_eq!(
+			r.id_of(first).as_deref(),
+			Some("kolab_domur"),
+			"the one made first holds the clean name"
+		);
+	}
+
+	/// **R17** — the same photos, the same names, whichever order the wire
+	/// hands them over.
+	///
+	/// The clash rule used to be first-seen-wins, and the counter's own
+	/// listing is newest-first, so a mount that came back up while a *newer*
+	/// photo happened to page in first gave that one the clean name — and
+	/// `IMG_1234.jpg` silently meant a different photo than it had that
+	/// morning. Names come off creation order now: a fact about the photos,
+	/// not about the listing.
+	#[test]
+	fn a_remount_never_swaps_which_photo_a_clean_name_means() {
+		let older = record("babab_dabab", "IMG_1234.jpg", LAKE, 100);
+		let newer = record("kolab_domur", "IMG_1234.jpg", CABIN, 200);
+		// One mount hears about them newest-first, the next oldest-first
+		let mut names = Vec::new();
+		for (nth, records) in [vec![newer.clone(), older.clone()], vec![
+			older.clone(),
+			newer.clone(),
+		]]
+		.into_iter()
+		.enumerate()
+		{
+			let mut r = room_with(&format!("remount{nth}"), records, &[], 0, 0, 1 << 20, None);
+			let clean = r.lookup(KURJI_ROOT_INO, "IMG_1234.jpg").expect("the name");
+			names.push(r.id_of(clean.ino).expect("a record behind it"));
+			// …and the other one is reachable under its suffixed name
+			assert!(
+				r.lookup(KURJI_ROOT_INO, "IMG_1234_kolab_domur.jpg").is_ok(),
+				"the later photo wears its id"
+			);
+		}
+		assert_eq!(
+			names[0], names[1],
+			"a remount must not change which photo a clean name means"
+		);
+		assert_eq!(names[0], "babab_dabab", "the one made first keeps it");
 	}
 
 	/// D9: the room never dials on the dispatch thread. A listing it has
@@ -2218,7 +2188,7 @@ mod tests {
 			asks: Arc::new(AtomicU64::new(0)),
 			..Default::default()
 		});
-		r.room.fresh = Some(Instant::now() - FRESH * 2);
+		r.room.fresh = Some(room::soft_stale(room::FRESH));
 		let t0 = Instant::now();
 		assert_eq!(
 			r.readdir(KURJI_ROOT_INO).unwrap().len(),
@@ -2359,7 +2329,7 @@ mod tests {
 	#[test]
 	fn a_wild_size_is_an_errno_not_an_allocation() {
 		let mut r = room_with("hold", vec![], &[], 0, 0, 1 << 20, None);
-		r.room.hold = 64;
+		r.room.bufs.set_hold(64);
 		let meta = r.create(KURJI_ROOT_INO, "big.bin").unwrap();
 		assert_eq!(r.truncate(meta.ino, 1 << 40), Err(libc::EFBIG));
 		assert_eq!(r.write(meta.ino, u64::MAX - 1, b"xx"), Err(libc::EFBIG));
@@ -2381,13 +2351,29 @@ mod tests {
 		assert_eq!(file_name("  ", "babab_dabab"), "babab_dabab");
 		assert_eq!(file_name(".", "babab_dabab"), "babab_dabab");
 		assert_eq!(file_name("a\tb.jpg", "babab_dabab"), "ab.jpg");
-		assert_eq!(file_name(&"a".repeat(300), "babab_dabab").len(), NAME_MAX);
+		assert_eq!(
+			file_name(&"a".repeat(300), "babab_dabab").len(),
+			naming::NAME_CAP
+		);
 		// The clash suffix goes before the extension, and still fits
-		assert_eq!(with_id("lake.jpg", "babab_dabab"), "lake_babab_dabab.jpg");
-		assert_eq!(with_id("README", "babab_dabab"), "README_babab_dabab");
-		assert_eq!(with_id("babab_dabab", "babab_dabab"), "babab_dabab");
-		let long = with_id(&format!("{}.jpg", "a".repeat(NAME_MAX - 4)), "babab_dabab");
-		assert!(long.len() <= NAME_MAX && long.ends_with("_babab_dabab.jpg"));
+		assert_eq!(
+			naming::suffixed("lake.jpg", "babab_dabab", true),
+			"lake_babab_dabab.jpg"
+		);
+		assert_eq!(
+			naming::suffixed("README", "babab_dabab", true),
+			"README_babab_dabab"
+		);
+		assert_eq!(
+			naming::suffixed("babab_dabab", "babab_dabab", true),
+			"babab_dabab"
+		);
+		let long = naming::suffixed(
+			&format!("{}.jpg", "a".repeat(naming::NAME_CAP - 4)),
+			"babab_dabab",
+			true,
+		);
+		assert!(long.len() <= naming::NAME_CAP && long.ends_with("_babab_dabab.jpg"));
 	}
 
 	// ── the views tier: `kurji/<view>/` (docs/kurji.md seam 4, second
@@ -2775,5 +2761,292 @@ mod tests {
 		assert_eq!(r.room.mkdir(dir.ino, "sub"), Err(libc::EPERM));
 		assert_eq!(r.room.unlink(dir.ino, "lake.jpg"), Err(libc::EPERM));
 		assert!(r.room.is_view_dir(dir.ino));
+		// …and the same refusal through the trait `fs.rs` dispatches
+		assert_eq!(
+			room::Room::rename(&mut r.room, dir.ino, "lake.jpg", dir.ino, "b.jpg"),
+			Err(libc::EPERM)
+		);
+		// `rmdir kurji/<view>` too: the dock takes writes, so its refusals
+		// are `EPERM` ("not that gesture"), never the trait's `EROFS`.
+		assert_eq!(
+			room::Room::rmdir(&mut r.room, KURJI_ROOT_INO, "wedding"),
+			Err(libc::EPERM)
+		);
+		assert_eq!(
+			room::Room::rmdir(&mut r.room, dir.ino, "sub"),
+			Err(libc::EPERM)
+		);
+	}
+
+	/// **R18** — a view that goes away leaves nothing behind.
+	///
+	/// `forget_view` dropped `texts` by *directory* inode, and a
+	/// `.librarian` is keyed by its own inode: so it dropped nothing. A
+	/// deleted view's dot-files went on answering for the rest of the
+	/// mount, and `dot_ino_of` never shrank.
+	#[test]
+	fn a_deleted_view_leaves_nothing_behind() {
+		let wedding = view_meta(
+			"babab_dabab",
+			"wedding",
+			wire::Shape::Flat,
+			wire::NameScheme::Given,
+			0,
+		);
+		let mut pages = HashMap::new();
+		pages.insert("babab_dabab".to_string(), complete(two_records()));
+		let mut r = room_with_views("forget_view", vec![wedding], pages);
+		let dir = r.room.root_view_lookup("wedding").expect("the view");
+		let librarian = r
+			.room
+			.lookup(dir.ino, VIEW_LIBRARIAN)
+			.expect(".librarian is a real file");
+		r.room.open(librarian.ino, false, false).unwrap();
+		assert!(!r.room.read(librarian.ino, 0, 4096).unwrap().is_empty());
+
+		// The gallery deletes the view; the next refresh says so
+		r.room.wire = Box::new(FakeCounter::default());
+		r.room.views_fresh = None;
+		assert_eq!(
+			r.room.root_view_lookup("wedding"),
+			Err(libc::ENOENT),
+			"the view is gone"
+		);
+		assert_eq!(r.room.attr(dir.ino), Err(libc::ENOENT), "…and its dir");
+		assert_eq!(
+			r.room.attr(librarian.ino),
+			Err(libc::ENOENT),
+			"…and no ghost .librarian answers forever"
+		);
+		assert_eq!(r.room.read(librarian.ino, 0, 4096), Err(libc::EBADF));
+		assert!(r.room.texts.is_empty(), "nothing left in the texts table");
+		assert!(
+			r.room.dot_ino_of.is_empty(),
+			"nor in the dot-inode table it was minting into"
+		);
+	}
+
+	/// **R25** — a record that arrives before its own ack is still one
+	/// photo.
+	///
+	/// The counter can list a birth the node has just taken before the
+	/// drainer's ack has been folded into this room. The merge used to meet
+	/// it as a stranger and mint a *second* inode: two rows for one photo,
+	/// and the inode an open fd was holding a ghost for the rest of the
+	/// session. Content is the identity.
+	#[test]
+	fn a_record_that_arrives_before_its_own_ack_is_still_one_photo() {
+		let mut r = room_with("learn_settle", vec![], &[], 0, 0, 1 << 20, None);
+		r.readdir(KURJI_ROOT_INO).unwrap();
+		let meta = r.create(KURJI_ROOT_INO, "new.png").expect("a birth starts");
+		r.write(meta.ino, 0, b"fresh bytes").unwrap();
+		r.release(meta.ino).expect("the last close commits");
+
+		// The node took it and the counter lists it — before the ack lands
+		r.room.wire = Box::new(FakeCounter {
+			records: vec![record("rusab_gutov", "new.png", b"fresh bytes", 9)],
+			..Default::default()
+		});
+		r.forget();
+		let rows = r.readdir(KURJI_ROOT_INO).unwrap();
+		assert_eq!(rows.len(), 1, "one photo, one row: {rows:?}");
+		assert_eq!(
+			rows[0].name, "new.png",
+			"and it keeps the name it was given"
+		);
+		assert_eq!(
+			rows[0].ino, meta.ino,
+			"…under the inode an open fd already has"
+		);
+		assert_eq!(r.id_of(meta.ino).as_deref(), Some("rusab_gutov"));
+	}
+
+	/// An open fd keeps reading a record the gallery deleted (POSIX). The
+	/// bytes are cached and the handle is a promise; it used to turn
+	/// `EBADF` the moment the counter stopped listing the record, so a copy
+	/// halfway through a photo failed with the file still open.
+	#[test]
+	fn an_open_photo_keeps_reading_after_the_gallery_deletes_it() {
+		let mut r = room_with(
+			"deleted_open",
+			two_records(),
+			&[LAKE, CABIN],
+			0,
+			0,
+			1 << 20,
+			None,
+		);
+		let lake = r.lookup(KURJI_ROOT_INO, "lake.jpg").unwrap();
+		r.open(lake.ino, false, false).unwrap();
+		assert_eq!(r.read(lake.ino, 0, 64).unwrap(), LAKE);
+
+		// The gallery takes it off the counter while the file is open
+		r.room.wire = Box::new(FakeCounter {
+			records: vec![record("kolab_domur", "cabin.png", CABIN, 1_600_000_000)],
+			..Default::default()
+		});
+		r.forget();
+		assert_eq!(
+			r.lookup(KURJI_ROOT_INO, "lake.jpg"),
+			Err(libc::ENOENT),
+			"gone from the room"
+		);
+		assert_eq!(
+			r.read(lake.ino, 4, 4).unwrap(),
+			&LAKE[4..8],
+			"the handle reads on"
+		);
+		r.release(lake.ino).unwrap();
+		assert_eq!(
+			r.read(lake.ino, 0, 64),
+			Err(libc::EBADF),
+			"and only the last close ends it"
+		);
+	}
+
+	/// The tree room's sweep race, ported to the dock (D2): a birth spools
+	/// its bytes and then journals the line naming them, while the drainer
+	/// — ending a pass on its own thread — sweeps the spool to what queued
+	/// lines name. A sweep between the two took the bytes of a file that
+	/// was about to be named. The two are one hold of the queue: the sweep
+	/// waits.
+	#[test]
+	fn a_sweep_between_the_spool_and_the_line_cant_take_a_birth() {
+		let mut r = room_with("dock_sweep_race", vec![], &[], 0, 0, 1 << 20, None);
+		let queue = r.room.queue.clone();
+		r.room.queue.lock().unwrap().between_spool_and_line = Some(Box::new(move || {
+			// The drainer, on its thread, sweeps now — and is given ample time
+			let q = queue.clone();
+			std::thread::spawn(move || q.lock().unwrap().sweep_spool());
+			std::thread::sleep(Duration::from_millis(300));
+		}));
+		let meta = r.create(KURJI_ROOT_INO, "new.png").unwrap();
+		r.write(meta.ino, 0, b"fresh bytes").unwrap();
+		assert_eq!(r.release(meta.ino), Ok(()));
+		let queue = r.room.queue.lock().unwrap();
+		assert_eq!(
+			queue.spooled(),
+			1,
+			"the bytes about to be named survive the sweep"
+		);
+		assert_eq!(queue.pending_count(), 1);
+	}
+
+	/// **R3 at the room's own door.** Every syscall here begins with
+	/// `settle()`, which takes the queue's lock — and the drainer used to
+	/// hold that lock for the whole of a `read` of the spooled photo. A
+	/// gigabyte on a slow disk froze `stat`, `ls` and `open` under
+	/// `kurji/` until it finished. The bytes never touch the lock now: the
+	/// drainer takes it to learn a path and streams from the file.
+	#[test]
+	fn a_birth_on_its_way_never_freezes_the_room() {
+		// A node that accepts and never answers: the pass is in flight for
+		// as long as this test cares to look
+		let door = Door::stalled();
+		let courier = Courier::spawn(door.config(), None, Some("t".into()))
+			.expect("a courier")
+			.with_patience(Duration::from_millis(200));
+		let mut r = room_with(
+			"drain_vs_syscall",
+			vec![],
+			&[],
+			0,
+			0,
+			1 << 20,
+			Some(courier),
+		);
+		let meta = r.create(KURJI_ROOT_INO, "big.png").unwrap();
+		r.write(meta.ino, 0, &vec![7u8; 256 * 1024]).unwrap();
+		r.release(meta.ino)
+			.expect("the close commits and nudges the dock");
+
+		let began = Instant::now();
+		let mut worst = Duration::ZERO;
+		let mut stats = 0u32;
+		while began.elapsed() < Duration::from_millis(300) {
+			let at = Instant::now();
+			r.attr(meta.ino)
+				.expect("a stat, while the photo is crossing");
+			worst = worst.max(at.elapsed());
+			stats += 1;
+			std::thread::yield_now();
+		}
+		assert!(stats > 50, "only {stats} stats got through in 300 ms");
+		assert!(
+			worst < Duration::from_millis(50),
+			"a stat waited {worst:?} behind the drainer"
+		);
+		assert_eq!(r.pending_count(), 1, "…and the photo really was on its way");
+	}
+
+	/// The trait `fs.rs` will dispatch through answers a *page*, not the
+	/// whole listing: the kernel asks again with the next offset, and a
+	/// counter with 100k photos on it stops being quadratic (P3).
+	#[test]
+	fn the_trait_answers_one_page_at_a_time() {
+		let records: Vec<Record> = (0..(room::PAGE + 20))
+			.map(|n| {
+				record(
+					&format!("id{n:05}"),
+					&format!("f{n:05}.jpg"),
+					b"x",
+					n as u64,
+				)
+			})
+			.collect();
+		let mut r = room_with("paged", records, &[], 0, 0, 1 << 20, None);
+		let first = room::Room::readdir(&mut r.room, KURJI_ROOT_INO, 0).expect("a page");
+		assert_eq!(first.len(), room::PAGE, "a page, not the lot");
+		let next =
+			room::Room::readdir(&mut r.room, KURJI_ROOT_INO, room::PAGE as i64).unwrap();
+		assert_eq!(next.len(), 20, "the last page is short");
+		assert!(
+			room::Room::readdir(&mut r.room, KURJI_ROOT_INO, 10_000)
+				.unwrap()
+				.is_empty(),
+			"past the end is the end"
+		);
+		assert_eq!(r.wire_calls(), 1, "one fetch answered every page");
+		// And the badges the mount hangs on a row
+		assert_eq!(room::Room::badges(&r.room, first[0].ino), Badges {
+			id: Some("id00000".into()),
+			pending: false,
+			placeholder: true,
+		});
+	}
+
+	/// A view that hasn't changed rebuilds nothing (P5) — and the rows it
+	/// already had are still exactly one each, which is what a rebuild that
+	/// forgot to clear would get wrong.
+	#[test]
+	fn a_view_that_says_the_same_thing_twice_is_built_once() {
+		let view = view_meta(
+			"babab_dabab",
+			"wedding",
+			wire::Shape::Flat,
+			wire::NameScheme::Given,
+			0,
+		);
+		let mut pages = HashMap::new();
+		pages.insert("babab_dabab".to_string(), complete(two_records()));
+		let mut r = room_with_views("view_shape", vec![view], pages);
+		let dir = r.room.root_view_lookup("wedding").unwrap();
+		let before = r.room.readdir(dir.ino).unwrap();
+		let lake = before.iter().find(|e| e.name == "lake.jpg").unwrap().ino;
+		// The freshness window lapses and the same answer comes back
+		if let Some(e) = r.room.views.get_mut("babab_dabab") {
+			e.fresh = Some(room::soft_stale(room::FRESH));
+		}
+		let after = r.room.readdir(dir.ino).unwrap();
+		assert_eq!(
+			after.len(),
+			before.len(),
+			"no row is listed twice: {after:?}"
+		);
+		assert_eq!(
+			after.iter().find(|e| e.name == "lake.jpg").unwrap().ino,
+			lake,
+			"and an open fd's inode never moved"
+		);
 	}
 }

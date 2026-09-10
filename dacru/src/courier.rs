@@ -72,6 +72,40 @@ const RECHECK: Duration = Duration::from_secs(1);
 /// After the wire fails, how long errands answer "down" without dialing.
 const WIRE_BACKOFF: Duration = Duration::from_secs(5);
 
+/// After a write fails, how long before it goes again — then longer each
+/// time, up to the cap.
+pub const BACKOFF_START: Duration = Duration::from_secs(5);
+pub const BACKOFF_MAX: Duration = Duration::from_secs(60);
+
+/// One retry ladder: five seconds after the first failure, doubling to a
+/// minute, and back to the start the moment somebody insists.
+///
+/// Every lane that waits out a dead wire wants exactly this, and each had
+/// grown its own: the queue drainer's two constants
+/// ([`crate::room::queue`]), and the outbox's flat thirty seconds — which
+/// meant a blip cost half a minute and a node that had been down for an
+/// hour was asked just as often as one that stumbled once. One ladder, so
+/// a lane's patience is a property of *that lane's* failures and nothing
+/// else.
+#[derive(Debug, Clone, Copy)]
+pub struct Backoff(Duration);
+
+impl Default for Backoff {
+	fn default() -> Self { Self(BACKOFF_START) }
+}
+
+impl Backoff {
+	/// How long to wait after this failure. The next one waits longer.
+	pub fn again(&mut self) -> Duration {
+		let wait = self.0;
+		self.0 = (self.0 * 2).min(BACKOFF_MAX);
+		wait
+	}
+
+	/// The wire answered, or somebody insists: start over.
+	pub fn reset(&mut self) { self.0 = BACKOFF_START; }
+}
+
 /// Something a room needs from the wire and doesn't hold.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Fetch {
@@ -129,6 +163,125 @@ pub enum Miss {
 	Gone,
 }
 
+/// What the wire said to one ask — the shape a room whose wire is a trait
+/// speaks (`crate::kurji::Counter`, `crate::facets::FacetWire`).
+#[derive(Debug)]
+pub enum Ask<T> {
+	Answered(T),
+	/// Still on its way — ask again (the caller decides whether to wait).
+	Wait,
+	/// Nobody answered, or the wire is down: the reason.
+	Failed(String),
+}
+
+/// A room's errand desk: the courier, the fetches still on their way, and
+/// the count of what the wire actually did on this room's behalf.
+///
+/// Four rooms had grown the same two translations (D1) — `ask`, which
+/// waits bounded and speaks errno, and `glance`, which never waits — in
+/// two idioms: the tree and the attic answered `Result<Landed, i32>`, the
+/// dock and the facet rooms an [`Ask`] their own wire traits are shaped
+/// around. Both are here now, over one [`Waiting`] and one counter.
+///
+/// The counter counts **per delivery**: a listing that took three pages
+/// cost three requests, and an errand the courier answered out of its own
+/// backoff without dialling cost none. That is the honest number, and the
+/// one the 100k gate asserts.
+pub struct Errands {
+	/// The room, for its log lines — `tree`, `hosts`, `dock`, `facets`.
+	who: &'static str,
+	courier: Courier,
+	waiting: Waiting,
+	calls: u64,
+}
+
+impl Errands {
+	pub fn new(who: &'static str, courier: Courier) -> Self {
+		Self {
+			who,
+			courier,
+			waiting: Waiting::default(),
+			calls: 0,
+		}
+	}
+
+	/// Waits (bounded) for a fetch. `EAGAIN` while it's still on its way,
+	/// `EIO` when the wire failed.
+	pub fn ask(&mut self, fetch: Fetch) -> Result<Landed, i32> {
+		match self.errand(fetch, true) {
+			Ask::Answered(landed) => Ok(landed),
+			Ask::Wait => Err(libc::EAGAIN),
+			Ask::Failed(why) => Err(eio(self.who, why)),
+		}
+	}
+
+	/// What has landed of a fetch, starting it if nobody has — no waiting.
+	/// The refresh behind a stale answer: a miss is a debug line, because
+	/// what the room already holds is the answer.
+	pub fn glance(&mut self, fetch: Fetch) -> Option<Landed> {
+		match self.errand(fetch, false) {
+			Ask::Answered(landed) => Some(landed),
+			Ask::Wait => None,
+			Ask::Failed(why) => {
+				log::debug!(
+					"{}: a refresh didn't land ({why}); serving what's here.",
+					self.who
+				);
+				None
+			},
+		}
+	}
+
+	/// The same errand, answered as an [`Ask`] instead of an errno. `wait`
+	/// says whether the caller has nothing to answer with and will hold
+	/// (bounded) for it, or is refreshing behind an answer it already has.
+	pub fn errand(&mut self, fetch: Fetch, wait: bool) -> Ask<Landed> {
+		let got = if wait {
+			self.courier.fetch(&mut self.waiting, fetch)
+		} else {
+			self.courier.poll(&mut self.waiting, fetch)
+		};
+		match got {
+			Ok(Delivery { landed, requests }) => {
+				self.calls += requests;
+				match landed {
+					Ok(landed) => Ask::Answered(landed),
+					Err(why) => Ask::Failed(why),
+				}
+			},
+			Err(Miss::Wait) => Ask::Wait,
+			Err(Miss::Gone) => Ask::Failed("the wire half is gone".into()),
+		}
+	}
+
+	/// How many requests the wire made on this room's behalf.
+	pub fn calls(&self) -> u64 { self.calls }
+
+	/// Requests somebody else made on the room's behalf — the drainer's,
+	/// which its queue counts and the room folds in when it settles.
+	pub fn drainer_asked(&mut self, requests: u64) { self.calls += requests; }
+
+	/// This device just wrote in a directory: forget what's on its way
+	/// about it (P10).
+	pub fn wrote(&mut self, dir_id: &str) { self.waiting.wrote(dir_id); }
+
+	/// The courier itself — for the queue handovers, the nudges and the
+	/// explicit drains, which are errands of a different kind.
+	pub fn courier(&self) -> &Courier { &self.courier }
+
+	/// Is this fetch still on its way? The rooms' tests ask, to pin what a
+	/// write does and doesn't invalidate.
+	#[cfg(test)]
+	pub fn waiting_on(&self, fetch: &Fetch) -> bool { self.waiting.on.contains_key(fetch) }
+}
+
+/// A wire that didn't answer is an IO error the caller retries by asking
+/// again — the mount stays honest instead of hanging.
+pub fn eio(who: &str, err: impl std::fmt::Display) -> i32 {
+	log::warn!("{who}: {err}");
+	libc::EIO
+}
+
 enum Errand {
 	Fetch {
 		fetch: Fetch,
@@ -174,24 +327,124 @@ impl Fetch {
 /// The fetches a room is still waiting on — a syscall that gave up at
 /// [`PATIENCE`] leaves its receiver here, and the next ask for the same
 /// thing finds the answer instead of asking twice.
-#[derive(Default)]
-pub struct Waiting(HashMap<Fetch, (Instant, mpsc::Receiver<Delivery>)>);
+pub struct Waiting {
+	on: HashMap<Fetch, (Instant, mpsc::Receiver<Delivery>)>,
+	ttl: Duration,
+}
+
+impl Default for Waiting {
+	fn default() -> Self {
+		Self {
+			on: HashMap::new(),
+			ttl: WAITING_TTL,
+		}
+	}
+}
 
 impl Waiting {
+	/// A shorter memory than [`WAITING_TTL`] — the tests', so the pruning
+	/// is assertable without a minute of sleeping.
+	pub fn with_ttl(ttl: Duration) -> Self {
+		Self {
+			on: HashMap::new(),
+			ttl,
+		}
+	}
+
+	/// Forgets the fetches nobody came back for — on the way in as well as
+	/// out. It used to happen only on a `take`, so a receiver whose syscall
+	/// never asked again sat here, rows and all, until somebody happened to
+	/// want the very same thing.
+	fn prune(&mut self) {
+		let ttl = self.ttl;
+		self.on.retain(|_, (since, _)| since.elapsed() < ttl);
+	}
+
 	fn take(&mut self, fetch: &Fetch) -> Option<mpsc::Receiver<Delivery>> {
-		self.0.retain(|_, (since, _)| since.elapsed() < WAITING_TTL);
-		self.0.remove(fetch).map(|(_, rx)| rx)
+		self.prune();
+		self.on.remove(fetch).map(|(_, rx)| rx)
 	}
 
 	fn stash(&mut self, fetch: Fetch, rx: mpsc::Receiver<Delivery>) {
-		self.0.insert(fetch, (Instant::now(), rx));
+		// The stale ones go first, so the one being stashed is never one of
+		// them
+		self.prune();
+		self.on.insert(fetch, (Instant::now(), rx));
 	}
 
-	/// A local write invalidates every listing on its way: one that landed
-	/// after it would show the tree as it was before.
-	pub fn drop_listings(&mut self) {
-		self.0.retain(|fetch, _| matches!(fetch, Fetch::Blob(_)));
+	/// A local write in one directory invalidates the fetches that would
+	/// answer with it as it was before the write: that directory's listing,
+	/// and lookups under it.
+	///
+	/// **Nothing else moves** (P10). This used to drop every non-`Blob`
+	/// fetch on its way — the tree's own root id, the counter's records,
+	/// another directory's listing — so a stream of writes kept restarting
+	/// refreshes that had nothing to do with them.
+	pub fn wrote(&mut self, dir_id: &str) {
+		self.on.retain(|fetch, _| match fetch {
+			Fetch::Listing { dir_id: d } => d != dir_id,
+			Fetch::Lookup { parent_id, .. } => parent_id != dir_id,
+			_ => true,
+		});
 	}
+}
+
+/// One syscall's whole chain of asks, sharing one patience (P15).
+///
+/// A room's lock is held across the courier's bounded wait — accepted
+/// design (DACRU-2): a cold listing costs one patience and the mount stays
+/// a mount. What is not accepted is *stacking* those waits. One `ls
+/// kurji/something` misses the flat room, then the facet rooms, then the
+/// views tier, and each cold ask used to start its own ten seconds — half
+/// a minute for one lookup. A chain opened at the top of a syscall hands
+/// the whole chain one deadline: the first cold ask spends it, the rest
+/// answer at once, and every one of them keeps going behind the answer, so
+/// the next ask finds it landed.
+///
+/// It lasts as long as the guard, and nests: an inner chain hands the
+/// outer one's deadline back when it ends.
+#[must_use = "the chain lasts exactly as long as this guard"]
+pub struct Chain(Option<Instant>);
+
+impl Drop for Chain {
+	fn drop(&mut self) { CHAIN.set(self.0); }
+}
+
+thread_local! {
+	/// The deadline every ask on this thread shares while a [`Chain`] is
+	/// open. Thread-local because that is what one syscall *is*: fuser
+	/// dispatches them one at a time, on one thread.
+	static CHAIN: std::cell::Cell<Option<Instant>> =
+		const { std::cell::Cell::new(None) };
+}
+
+/// Opens a [`Chain`]: from here until the guard drops, every ask this
+/// thread makes shares `patience` between them.
+pub fn one_syscall(patience: Duration) -> Chain {
+	Chain(CHAIN.replace(Some(Instant::now() + patience)))
+}
+
+/// What's left of the open chain's patience — `None` when no chain is
+/// open, which is every caller that isn't a syscall.
+fn left_to_wait() -> Option<Duration> {
+	CHAIN
+		.get()
+		.map(|by| by.saturating_duration_since(Instant::now()))
+}
+
+/// A wait of nothing is a look, not a wait: `recv_timeout(0)` isn't
+/// promised to check the channel at all.
+fn recv_within(
+	rx: &mpsc::Receiver<Delivery>,
+	wait: Duration,
+) -> Result<Delivery, RecvTimeoutError> {
+	if wait.is_zero() {
+		return rx.try_recv().map_err(|gone| match gone {
+			mpsc::TryRecvError::Empty => RecvTimeoutError::Timeout,
+			mpsc::TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
+		});
+	}
+	rx.recv_timeout(wait)
 }
 
 impl Courier {
@@ -245,14 +498,19 @@ impl Courier {
 
 	/// Hands the wire `fetch` — or finds it already on its way — and waits
 	/// for the delivery: up to the patience the first time, [`RECHECK`]
-	/// on every ask after that. A wait that runs out leaves the fetch in
-	/// `waiting` for the next ask.
+	/// on every ask after that, and never past the deadline an open
+	/// [`Chain`] set for this whole syscall (P15). A wait that runs out
+	/// leaves the fetch in `waiting` for the next ask.
 	pub fn fetch(&self, waiting: &mut Waiting, fetch: Fetch) -> Result<Delivery, Miss> {
 		let (rx, wait) = match waiting.take(&fetch) {
 			Some(rx) => (rx, RECHECK),
 			None => (self.start(fetch.clone())?, self.patience),
 		};
-		match rx.recv_timeout(wait) {
+		let wait = match left_to_wait() {
+			Some(left) => wait.min(left),
+			None => wait,
+		};
+		match recv_within(&rx, wait) {
 			Ok(delivery) => Ok(delivery),
 			Err(RecvTimeoutError::Timeout) => {
 				waiting.stash(fetch, rx);
@@ -344,7 +602,16 @@ impl Courier {
 			.ok();
 	}
 
-	/// The node is back (or somebody insists): drain now, backoff or not.
+	/// The node is back (or somebody insists): **every** queue drains now,
+	/// backoff or not.
+	///
+	/// Both of them, which it did not use to be. The syncer pokes here the
+	/// moment the core says `Online`, and the poke reached the tree's
+	/// drainer only — so a laptop that opened its lid sent its folder
+	/// changes at once and left the photos sitting in the dock for the rest
+	/// of a sixty-second backoff that the wire coming back had already made
+	/// meaningless. A reconnect is news for everything that was waiting on
+	/// the wire.
 	pub fn poke(&self) {
 		self
 			.tx
@@ -352,6 +619,13 @@ impl Courier {
 				force: true,
 				reply: None,
 			}))
+			.ok();
+		self
+			.tx
+			.send(Errand::Dock(dock::Wake::Nudge(Nudge {
+				force: true,
+				reply: None,
+			})))
 			.ok();
 	}
 
@@ -595,13 +869,28 @@ async fn listing(
 
 #[cfg(test)]
 mod tests {
+	use common::test_env::TmpDir;
+
 	use super::*;
-	use crate::door::Door;
+	use crate::{canon::Op, door::Door, drain::TreeQueue, kurji::DockQueue};
 
 	fn courier_at(door: &Door, patience: Duration) -> Courier {
 		Courier::spawn(door.config(), None, Some("t".into()))
 			.expect("a courier")
 			.with_patience(patience)
+	}
+
+	/// Waits for `f`, up to `patience` — something on another thread has
+	/// happened by then or it hasn't.
+	fn until(patience: Duration, mut f: impl FnMut() -> bool) -> bool {
+		let began = Instant::now();
+		while began.elapsed() < patience {
+			if f() {
+				return true;
+			}
+			std::thread::sleep(Duration::from_millis(10));
+		}
+		false
 	}
 
 	/// DACRU-2: a door that accepts and never answers. The room's ask
@@ -620,7 +909,7 @@ mod tests {
 			Some(Miss::Wait)
 		);
 		assert!(t0.elapsed() < patience * 4, "{:?}", t0.elapsed());
-		assert!(waiting.0.contains_key(&fetch), "still on its way");
+		assert!(waiting.on.contains_key(&fetch), "still on its way");
 		// A second ask waits briefly, not the whole patience again
 		let t1 = Instant::now();
 		assert_eq!(courier.fetch(&mut waiting, fetch).err(), Some(Miss::Wait));
@@ -695,6 +984,209 @@ mod tests {
 		assert_eq!(d.requests, 1);
 	}
 
+	/// P15: one syscall's chain of asks shares one patience. Two cold
+	/// fetches in a row used to cost two full waits — three of them, on the
+	/// `kurji/` lookup chain, cost thirty seconds for one `ls`.
+	#[test]
+	fn a_chain_of_asks_spends_one_patience_between_them() {
+		let door = Door::stalled();
+		let patience = Duration::from_millis(400);
+		let courier = courier_at(&door, patience);
+		let mut waiting = Waiting::default();
+		let first_ask = |waiting: &mut Waiting| {
+			let t = Instant::now();
+			assert_eq!(
+				courier
+					.fetch(waiting, Fetch::Listing { dir_id: "a".into() })
+					.err(),
+				Some(Miss::Wait)
+			);
+			t.elapsed()
+		};
+		let second_ask = |waiting: &mut Waiting| {
+			let t = Instant::now();
+			assert_eq!(
+				courier
+					.fetch(waiting, Fetch::Listing { dir_id: "b".into() })
+					.err(),
+				Some(Miss::Wait)
+			);
+			t.elapsed()
+		};
+		// Without a chain, every ask is its own syscall and waits its own
+		// patience — a one-shot consumer's shape, and the stacking P15 names
+		assert!(
+			second_ask(&mut waiting) >= patience / 2,
+			"no chain, no bound"
+		);
+
+		let mut waiting = Waiting::default();
+		let _chain = one_syscall(patience);
+		let cold = first_ask(&mut waiting);
+		let stacked = second_ask(&mut waiting);
+		assert!(
+			cold >= patience / 2,
+			"the first ask really waited: {cold:?}"
+		);
+		assert!(
+			stacked < patience / 3,
+			"the chain's patience was spent: {stacked:?}"
+		);
+	}
+
+	/// The chain ends with its guard, and a nested one hands the outer
+	/// deadline back.
+	#[test]
+	fn a_chain_ends_when_its_guard_does() {
+		assert!(left_to_wait().is_none(), "no chain to start with");
+		{
+			let _outer = one_syscall(Duration::from_secs(30));
+			let outer = left_to_wait().expect("a chain is open");
+			{
+				let _inner = one_syscall(Duration::from_millis(1));
+				assert!(left_to_wait().unwrap() < outer, "the inner one is shorter");
+			}
+			assert!(
+				left_to_wait().unwrap() > Duration::from_secs(20),
+				"the outer one is back"
+			);
+		}
+		assert!(left_to_wait().is_none(), "and gone with its guard");
+	}
+
+	/// P10: a write in one directory forgets what's on its way about *that*
+	/// directory. Everything else on the wire is still true.
+	#[test]
+	fn a_write_only_forgets_its_own_directory() {
+		let door = Door::stalled();
+		let courier = courier_at(&door, Duration::from_millis(50));
+		let mut waiting = Waiting::default();
+		let on_its_way = [
+			Fetch::RootId("tree"),
+			Fetch::Records,
+			Fetch::Listing {
+				dir_id: "d1".into(),
+			},
+			Fetch::Listing {
+				dir_id: "d2".into(),
+			},
+			Fetch::Lookup {
+				parent_id: "d1".into(),
+				name: "a".into(),
+			},
+			Fetch::Blob("aa".repeat(32)),
+		];
+		for fetch in &on_its_way {
+			assert_eq!(
+				courier.fetch(&mut waiting, fetch.clone()).err(),
+				Some(Miss::Wait)
+			);
+		}
+		assert_eq!(waiting.on.len(), on_its_way.len());
+		waiting.wrote("d1");
+		let mut left: Vec<String> = waiting.on.keys().map(|f| format!("{f:?}")).collect();
+		left.sort();
+		assert_eq!(left.len(), 4, "only d1's listing and lookup went: {left:?}");
+		assert!(left.iter().any(|f| f.contains("RootId")), "{left:?}");
+		assert!(left.iter().any(|f| f.contains("Records")), "{left:?}");
+		assert!(left.iter().any(|f| f.contains("d2")), "{left:?}");
+		assert!(left.iter().any(|f| f.contains("Blob")), "{left:?}");
+	}
+
+	/// A receiver nobody comes back for is dropped on the way past, not
+	/// when somebody happens to want the same thing again.
+	#[test]
+	fn a_fetch_nobody_asks_about_again_is_pruned_eagerly() {
+		let door = Door::stalled();
+		let courier = courier_at(&door, Duration::from_millis(20));
+		let mut waiting = Waiting::with_ttl(Duration::ZERO);
+		assert_eq!(
+			courier
+				.fetch(&mut waiting, Fetch::Listing { dir_id: "a".into() })
+				.err(),
+			Some(Miss::Wait)
+		);
+		assert_eq!(
+			courier
+				.fetch(&mut waiting, Fetch::Listing { dir_id: "b".into() })
+				.err(),
+			Some(Miss::Wait)
+		);
+		assert_eq!(waiting.on.len(), 1, "the first one didn't linger");
+	}
+
+	/// **A reconnect is news for every queue.** The syncer pokes the moment
+	/// the core says the node is back; the poke used to reach the tree's
+	/// drainer alone, so the dock sat out the rest of its own backoff — up
+	/// to a minute — with the wire already answering. A laptop that opened
+	/// its lid sent its folders at once and its photos a minute later, for
+	/// no reason anybody could see.
+	#[test]
+	fn a_reconnect_wakes_both_drains() {
+		let dir = TmpDir::new("dacru_courier", "poke_both");
+		let door = Door::forever(500, "the node is unwell");
+		let tree = Arc::new(Mutex::new(
+			TreeQueue::open(dir.path(), None).expect("a tree queue"),
+		));
+		tree
+			.lock()
+			.unwrap()
+			.push(&Op::Mkdir {
+				path: "photos".into(),
+			})
+			.expect("a folder on its way");
+		let dock = Arc::new(Mutex::new(
+			DockQueue::open(dir.path(), None).expect("a dock queue"),
+		));
+		dock
+			.lock()
+			.unwrap()
+			.push_birth(b"a photo", "lake.jpg", "image/jpeg", &"aa".repeat(32))
+			.expect("a photo on its way");
+
+		let courier =
+			Courier::spawn(door.config(), None, Some("t".into())).expect("a courier");
+		courier.adopt(tree);
+		courier.dock(dock);
+
+		// Both go, both meet a node that isn't well, both settle into a
+		// backoff of their own
+		let tried = |what: &str| door.asked().iter().filter(|p| p.contains(what)).count();
+		assert!(
+			until(Duration::from_secs(10), || tried("/tree/") > 0
+				&& tried("/kurji/kurji") > 0),
+			"both drains had a first go: {:?}",
+			door.asked()
+		);
+		let (tree_was, dock_was) = (tried("/tree/"), tried("/kurji/kurji"));
+
+		// The node is back. Well inside [`BACKOFF_START`], so what moves
+		// here is the poke and nothing else.
+		courier.poke();
+		assert!(
+			until(BACKOFF_START / 2, || tried("/tree/") > tree_was
+				&& tried("/kurji/kurji") > dock_was),
+			"the poke reached one drain and not the other: {:?}",
+			door.asked()
+		);
+	}
+
+	/// One ladder, shared: five seconds, doubling to a minute, and back to
+	/// the start when somebody insists.
+	#[test]
+	fn a_backoff_doubles_to_a_cap_and_starts_over_on_a_poke() {
+		let mut ladder = Backoff::default();
+		assert_eq!(ladder.again(), BACKOFF_START, "a blip costs seconds");
+		assert_eq!(ladder.again(), BACKOFF_START * 2);
+		assert_eq!(ladder.again(), BACKOFF_START * 4);
+		for _ in 0..20 {
+			ladder.again();
+		}
+		assert_eq!(ladder.again(), BACKOFF_MAX, "and never more than the cap");
+		ladder.reset();
+		assert_eq!(ladder.again(), BACKOFF_START, "the node is back");
+	}
+
 	/// The structural pin: no room, and nothing on the FUSE thread, owns a
 	/// runtime or blocks on the wire. The courier and the CLI verbs are the
 	/// wire's only homes.
@@ -705,6 +1197,7 @@ mod tests {
 			("canon.rs", include_str!("canon.rs")),
 			("facets.rs", include_str!("facets.rs")),
 			("kurji.rs", include_str!("kurji.rs")),
+			("room/mod.rs", include_str!("room/mod.rs")),
 			("fs.rs", include_str!("fs.rs")),
 			("world.rs", include_str!("world.rs")),
 		] {

@@ -12,6 +12,13 @@
 //! upsert land on the finished hash. inotify is the named upgrade, when
 //! the workspace grows the dep.
 //!
+//! **A pass over a quiet folder writes nothing.** It used to rewrite the
+//! manifest and the receipt every minute forever, whether anything had
+//! changed or not, and re-`du` every named skip dir to put the same number
+//! back in the same line (P7). The manifest's fingerprint decides now: same
+//! rows, no write; and the weight of a folder we go around is remembered by
+//! `(dev, ino, mtime)` across passes.
+//!
 //! **A batch is sent until the node took it.** The manifest records
 //! what's hashed; a mark beside it (`sent.txt`, the manifest's
 //! fingerprint) records what the node last took whole, and it moves
@@ -29,11 +36,16 @@
 //! not "erase it from my node" — the rolling receipt notes it, the tree
 //! entry stays. An adopted folder needs no watcher at all: it is a
 //! window into the mount, and the mount journals its writes live.
+//!
+//! **The walls are resolved every pass.** They used to be found once,
+//! before the loop, so a mount started (or a folder adopted) an hour into
+//! a run was not a wall — and the walk crossed into the live mount and
+//! re-ingested the node's own render of the home until somebody restarted
+//! it (R5).
 
 use std::{
-	collections::{HashMap, HashSet},
+	collections::HashMap,
 	fs,
-	io::Write,
 	path::{Path, PathBuf},
 	time::Duration,
 };
@@ -42,38 +54,17 @@ use client::secret::TokenStore;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-	clock,
-	ingest::{self, Outcome, fmt_count},
-	send,
+	atomic, clock, fmt,
+	ingest::{self, Outcome},
+	manifest, paths, receipt,
+	rules::House,
+	send, session,
+	walk::Ground,
 };
-
-fn registry_path(data: &Path) -> PathBuf { data.join("watch.json") }
-
-fn receipt_path(data: &Path) -> PathBuf { data.join("watch-receipt.txt") }
-
-fn status_path(data: &Path) -> PathBuf { data.join("watch-status.json") }
-
-/// Where a root's "sent up to" mark lives, beside its manifest
-fn sent_path(out_dir: &Path) -> PathBuf { out_dir.join("sent.txt") }
-
-/// The manifest's fingerprint: re-runs write it byte-identical, so this
-/// names "what's hashed" — and, once the node took it, "what's sent"
-fn fingerprint(manifest: &Path) -> Option<String> {
-	fs::read(manifest)
-		.ok()
-		.map(|bytes| blake3::hash(&bytes).to_hex().to_string())
-}
-
-/// Whole, then renamed into place: a crash mid-write leaves the old file
-fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
-	let tmp = path.with_extension("tmp");
-	fs::write(&tmp, text)?;
-	fs::rename(&tmp, path)
-}
 
 /// The folders `dacru watch` remembers.
 pub fn registered(data: &Path) -> Vec<PathBuf> {
-	fs::read_to_string(registry_path(data))
+	fs::read_to_string(paths::watch_registry(data))
 		.ok()
 		.and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
 		.unwrap_or_default()
@@ -82,20 +73,34 @@ pub fn registered(data: &Path) -> Vec<PathBuf> {
 		.collect()
 }
 
-/// Remembers `dirs` for the next run — absolute, deduped.
+/// Remembers `dirs` for the next run — canonical, deduped.
+///
+/// Canonical, not merely absolute (C2): `ingest` canonicalizes, so a
+/// symlinked route registered here used to give the same folder a second
+/// `out_key` — a second manifest, a second set of hashes, everything filed
+/// twice. A folder that isn't there yet keeps its absolute spelling, so
+/// `dacru watch /media/usb/Photos` can be registered before the drive is
+/// plugged in.
 pub fn register(data: &Path, dirs: &[PathBuf]) -> std::io::Result<()> {
 	let mut all: Vec<String> = registered(data)
 		.iter()
 		.map(|p| p.to_string_lossy().into_owned())
 		.collect();
 	for dir in dirs {
-		let abs = std::path::absolute(dir)?.to_string_lossy().into_owned();
-		if !all.contains(&abs) {
-			all.push(abs);
+		let at = match dir.canonicalize() {
+			Ok(at) => at,
+			Err(_) => std::path::absolute(dir)?,
+		};
+		let at = at.to_string_lossy().into_owned();
+		if !all.contains(&at) {
+			all.push(at);
 		}
 	}
 	fs::create_dir_all(data)?;
-	write_atomic(&registry_path(data), &serde_json::to_string_pretty(&all)?)
+	atomic::write(
+		&paths::watch_registry(data),
+		serde_json::to_string_pretty(&all)?.as_bytes(),
+	)
 }
 
 /// The one line `dacru status` reads: how many folders, when the last
@@ -115,7 +120,7 @@ pub struct WatchStatus {
 }
 
 pub fn status_of(data: &Path) -> Option<WatchStatus> {
-	serde_json::from_str(&fs::read_to_string(status_path(data)).ok()?).ok()
+	serde_json::from_str(&fs::read_to_string(paths::watch_status(data)).ok()?).ok()
 }
 
 fn bump_status(data: &Path, watching: usize, files: u64, left_home: usize, now: u64) {
@@ -131,17 +136,8 @@ fn bump_status(data: &Path, watching: usize, files: u64, left_home: usize, now: 
 	// The last pass's count, not a sum: what is left home right now
 	s.left_home = left_home;
 	if let Ok(text) = serde_json::to_string(&s) {
-		write_atomic(&status_path(data), &text).ok();
-	}
-}
-
-/// "just now" / "2m ago" / "3h ago" / "2d ago".
-pub fn ago(secs: u64) -> String {
-	match secs {
-		0..60 => "just now".into(),
-		60..3_600 => format!("{}m ago", secs / 60),
-		3_600..86_400 => format!("{}h ago", secs / 3_600),
-		_ => format!("{}d ago", secs / 86_400),
+		fs::create_dir_all(data).ok();
+		atomic::write(&paths::watch_status(data), text.as_bytes()).ok();
 	}
 }
 
@@ -171,11 +167,12 @@ pub(crate) struct SendReport {
 impl SendReport {
 	/// The wire's numbers with the hashes turned back into paths — the
 	/// receipts speak paths, because people read them.
-	fn of(entries: &[ingest::Entry], stats: send::SendStats) -> Self {
-		let rel: HashMap<&str, &str> = entries
-			.iter()
-			.filter_map(|e| e.blake3.as_deref().map(|h| (h, e.path.as_str())))
-			.collect();
+	///
+	/// The path is the *first* one that carries the hash (C5), which is the
+	/// one the send offered: two identical files are one upload, and naming
+	/// the other copy in the refusal only puzzles the reader.
+	fn of(rows: &[manifest::Row], stats: send::SendStats) -> Self {
+		let rel = manifest::path_of(rows);
 		SendReport {
 			sent: stats.sent,
 			refused: stats
@@ -197,35 +194,30 @@ impl SendReport {
 /// next pass, quiet folder or not. `run` is this cycle's id — one for
 /// every folder of the pass, on the wire and in the receipt. `send` is
 /// the seam — the wire in the CLI, a closure in the tests.
+///
+/// The folder's manifest is read (and parsed) exactly once per pass, by
+/// the walk itself: the deletion diff and the send both come off the rows
+/// it answers with. It used to be read four times, twice under two
+/// different bad-line policies (P7, D6).
 pub(crate) fn pass_dir(
 	data: &Path,
 	root: &Path,
 	first: bool,
 	run: &str,
-	house: &crate::rules::House,
+	ground: &mut Ground,
 	send: &mut dyn FnMut(&Outcome) -> Result<SendReport, String>,
 ) -> Result<DirOutcome, String> {
-	let out_dir = data.join("ingest").join(ingest::out_key(root));
-	let manifest = out_dir.join("manifest.jsonl");
-	let prev: HashSet<String> = ingest::load_manifest(&manifest).into_keys().collect();
-	let outcome = ingest::ingest(root, &out_dir, false, None, house)
+	let key = manifest::out_key(root);
+	let outcome = ingest::ingest(root, &paths::ingest_dir(data, &key), false, None, ground)
 		.map_err(|err| format!("couldn't read the folder: {err}"))?;
-	let now_paths: HashSet<String> = ingest::load_manifest(&outcome.manifest)
-		.into_keys()
-		.collect();
-	let mut deleted: Vec<String> = if prev.is_empty() {
-		// The first manifest ever — nothing to have deleted from
-		Vec::new()
-	} else {
-		prev.difference(&now_paths).cloned().collect()
-	};
-	deleted.sort();
+	let deleted = outcome.gone.clone();
 	let changed = outcome.hashed;
 	// The mark moves only once the node took a batch: while the manifest
 	// and the mark differ, something hashed hasn't been sent, and this
 	// pass sends it — a change, a deletion, or a send that failed
-	let hashed_now = fingerprint(&outcome.manifest);
-	let pending = hashed_now != fs::read_to_string(sent_path(&out_dir)).ok();
+	let mark_at = paths::watch_sent(data, &key);
+	let pending =
+		fs::read_to_string(&mark_at).ok().as_deref() != Some(outcome.fingerprint.as_str());
 	let mut sent = 0;
 	let mut refused: Vec<(String, String)> = Vec::new();
 	if first || pending {
@@ -235,16 +227,16 @@ pub(crate) fn pass_dir(
 		// The mark records what the node took *whole*: a refusal keeps the
 		// folder pending, so every pass answers again for what stayed home
 		// (the send gate keeps that cheap) and the receipts stay honest
-		if refused.is_empty()
-			&& let Some(mark) = &hashed_now
-		{
+		if refused.is_empty() {
 			// Best-effort: a mark that didn't land costs one more send,
 			// and the have-protocol makes that cheap
-			write_atomic(&sent_path(&out_dir), mark).ok();
+			atomic::write(&mark_at, outcome.fingerprint.as_bytes()).ok();
 		}
 	}
 	if changed > 0 || sent > 0 || !deleted.is_empty() || !refused.is_empty() {
-		receipt(data, root, run, changed, sent, &deleted, &refused).ok();
+		if let Err(err) = receipt(data, root, run, changed, sent, &deleted, &refused) {
+			println!("Couldn't write down that pass ({err}) — the files still went.");
+		}
 	}
 	Ok(DirOutcome {
 		changed,
@@ -257,7 +249,8 @@ pub(crate) fn pass_dir(
 /// One dated batch in the rolling receipt: a `sync` line (ending in the
 /// cycle's `run=` id), then one `deleted` line per path that left this
 /// machine — the attic keeps — and one `refused` line per blob the node
-/// wouldn't take, with its why.
+/// wouldn't take, with its why. The lines themselves are
+/// [`crate::receipt`]'s, so every path in them is escaped (R23).
 fn receipt(
 	data: &Path,
 	root: &Path,
@@ -267,31 +260,27 @@ fn receipt(
 	deleted: &[String],
 	refused: &[(String, String)],
 ) -> std::io::Result<()> {
-	fs::create_dir_all(data)?;
-	let mut w = fs::OpenOptions::new()
-		.create(true)
-		.append(true)
-		.open(receipt_path(data))?;
 	let stamp = clock::date_time(clock::now_secs());
-	// `refused=` only when there is anything to confess — the line keeps
-	// its old shape on every clean pass
-	let held = match refused.len() {
-		0 => String::new(),
-		n => format!("\trefused={n}"),
-	};
-	writeln!(
-		w,
-		"sync\t{stamp}\t{}\tchanged={changed}\tsent={sent}\tdeleted={}{held}\trun={run}",
-		root.display(),
-		deleted.len()
-	)?;
-	for rel in deleted {
-		writeln!(w, "deleted\t{stamp}\t{}\t{rel}", root.display())?;
-	}
-	for (rel, why) in refused {
-		writeln!(w, "refused\t{stamp}\t{}\t{rel}\t{why}", root.display())?;
-	}
-	Ok(())
+	let mut lines = vec![receipt::synced(
+		&stamp,
+		root,
+		changed,
+		sent,
+		deleted.len(),
+		refused.len(),
+		run,
+	)];
+	lines.extend(
+		deleted
+			.iter()
+			.map(|rel| receipt::deleted_pass(&stamp, root, rel)),
+	);
+	lines.extend(
+		refused
+			.iter()
+			.map(|(rel, why)| receipt::refused_pass(&stamp, root, rel, why)),
+	);
+	receipt::append(&paths::watch_receipt(data), &lines)
 }
 
 /// What one pass over every folder amounted to — the numbers `run`'s
@@ -320,7 +309,7 @@ pub(crate) fn pass_all(
 	list: &[PathBuf],
 	first: bool,
 	run: &str,
-	house: &crate::rules::House,
+	ground: &mut Ground,
 	send: &mut dyn FnMut(&Path, &Outcome) -> Result<SendReport, String>,
 ) -> PassSummary {
 	let mut pass = PassSummary {
@@ -329,19 +318,19 @@ pub(crate) fn pass_all(
 		errored: false,
 	};
 	for root in list {
-		match pass_dir(data, root, first, run, house, &mut |o| send(root, o)) {
+		match pass_dir(data, root, first, run, ground, &mut |o| send(root, o)) {
 			Ok(d) => {
 				let up = d.changed.saturating_sub(d.refused);
 				pass.flowed += up.max(d.sent) as u64;
 				pass.left_home += d.refused;
 				if up > 0 {
 					match up - d.sent.min(up) {
-						0 => println!("{}: {} files up.", root.display(), fmt_count(up)),
+						0 => println!("{}: {} files up.", root.display(), fmt::count(up)),
 						known => println!(
 							"{}: {} files up — {} already there.",
 							root.display(),
-							fmt_count(up),
-							fmt_count(known)
+							fmt::count(up),
+							fmt::count(known)
 						),
 					}
 				} else if d.sent > 0 {
@@ -350,14 +339,14 @@ pub(crate) fn pass_all(
 					println!(
 						"{}: {} files up — the ones that were waiting.",
 						root.display(),
-						fmt_count(d.sent)
+						fmt::count(d.sent)
 					);
 				}
 				if !d.deleted.is_empty() {
 					println!(
 						"{}: noted {} deletions — your node keeps its copies.",
 						root.display(),
-						fmt_count(d.deleted.len())
+						fmt::count(d.deleted.len())
 					);
 				}
 			},
@@ -373,6 +362,37 @@ pub(crate) fn pass_all(
 	pass
 }
 
+/// Is this folder still one `watch` should look at?
+///
+/// A window (what `adopt` leaves behind) and a wall are permanent answers
+/// — said once, then dropped from this run. A folder that merely isn't
+/// there right now is dropped on the first look and *kept* after that: a
+/// drive comes back, and the pass's own line says why it couldn't be read.
+fn watchable(dir: &Path, house: &House, first: bool) -> bool {
+	match fs::symlink_metadata(dir) {
+		Ok(md) if md.file_type().is_symlink() => {
+			println!(
+				"{} is a window now — the mount keeps it synced.",
+				dir.display()
+			);
+			false
+		},
+		Ok(md) if md.is_dir() => match house.wall_or_within(dir) {
+			Some(wall) => {
+				println!("{}", wall.itself());
+				false
+			},
+			None => true,
+		},
+		_ => {
+			if first {
+				println!("{} isn't there right now — skipping it.", dir.display());
+			}
+			!first
+		},
+	}
+}
+
 /// `dacru watch [dirs...]` — registers `dirs`, then keeps every
 /// registered folder flowing. `once` does one pass and leaves (the
 /// scriptable shape); otherwise it stays until Ctrl-C.
@@ -383,38 +403,20 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 		eprintln!("Couldn't remember those folders: {err}");
 		return 1;
 	}
-	// The house is resolved once per run: the walls every pass goes around,
-	// and the folders a person may have registered by mistake
-	let house = crate::rules::House::here(data);
+	// The walls, and what we know about the folders we go around. Both are
+	// per-pass: the walls are resolved again every time (R5), the folder
+	// weights are kept (P7).
+	let mut ground = Ground::here(data);
 	let mut list = registered(data);
-	list.retain(|dir| match fs::symlink_metadata(dir) {
-		Ok(md) if md.file_type().is_symlink() => {
-			println!(
-				"{} is a window now — the mount keeps it synced.",
-				dir.display()
-			);
-			false
-		},
-		Ok(md) if md.is_dir() => match house.wall(dir) {
-			Some(wall) => {
-				println!("{}", wall.itself());
-				false
-			},
-			None => true,
-		},
-		_ => {
-			println!("{} isn't there right now — skipping it.", dir.display());
-			false
-		},
-	});
+	list.retain(|dir| watchable(dir, ground.house(), true));
 	if list.is_empty() {
 		println!("Nothing to watch yet — `dacru watch <folder>` to start.");
 		return 0;
 	}
 	let cfg = send::config(crate::node_url(data, None));
-	let rt = tokio::runtime::Runtime::new().expect("a tokio runtime");
+	let rt = session::runtime();
 	let Some(mut token) = session_token(data, &cfg, &rt) else {
-		eprintln!("Sign in first: `dacru login <user> --node <url>`.");
+		eprintln!("{}", fmt::sign_in_line());
 		return 1;
 	};
 	println!(
@@ -437,17 +439,24 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 		// here the way a mount's does, or the third morning refuses everything
 		if !first {
 			token = session_token(data, &cfg, &rt).unwrap_or(token);
+			// A mount that came up, or a folder somebody adopted, since the
+			// last look. Both are walls now, and neither was one before (R5).
+			ground.reground(data);
+			list.retain(|dir| watchable(dir, ground.house(), false));
+			if list.is_empty() {
+				println!("Nothing left to watch — `dacru watch <folder>` to start again.");
+				return 0;
+			}
 		}
 		// One run id per cycle: every folder's calls carry it
 		let run = client::batch::run_id();
 		let mut sender = |root: &Path, o: &Outcome| -> Result<SendReport, String> {
-			let entries = send::entries_of(&o.manifest).map_err(|err| err.to_string())?;
 			let stats = rt.block_on(send::send(
 				&cfg,
 				Some(&token),
 				&run,
 				root,
-				&entries,
+				&o.rows,
 				false,
 				&gate,
 				send::slice_bytes(),
@@ -455,20 +464,25 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 			if stats.refused.is_empty() {
 				told.remove(root);
 			} else {
-				send::receipt_refusals(&o.receipt, &entries, &stats.refused).ok();
+				if let Err(err) = send::receipt_refusals(&o.receipt, &o.rows, &stats.refused) {
+					println!(
+						"Couldn't write the refusals into {} ({err}).",
+						o.receipt.display()
+					);
+				}
 				if told.get(root) != Some(&stats.refused.len()) {
 					println!(
 						"Your node refused {} from {} — see {}.",
-						fmt_count(stats.refused.len()),
+						fmt::count(stats.refused.len()),
 						root.display(),
 						o.receipt.display()
 					);
 					told.insert(root.to_path_buf(), stats.refused.len());
 				}
 			}
-			Ok(SendReport::of(&entries, stats))
+			Ok(SendReport::of(&o.rows, stats))
 		};
-		let pass = pass_all(data, &list, first, &run, &house, &mut sender);
+		let pass = pass_all(data, &list, first, &run, &mut ground, &mut sender);
 		bump_status(
 			data,
 			list.len(),
@@ -493,8 +507,7 @@ pub fn session_token(
 	cfg: &client::conn::Config,
 	rt: &tokio::runtime::Runtime,
 ) -> Option<String> {
-	let store = client::secret::FileToken::new(data.join("token"));
-	let token = store.get()?;
+	let (store, token) = session::signed_in(data).ok()?;
 	let now = clock::now_secs();
 	if !client::conn::due(&token, now) {
 		return Some(token);
@@ -502,7 +515,7 @@ pub fn session_token(
 	let user = client::secret::claims(&token)
 		.map(|c| c.user)
 		.filter(|u| !u.is_empty())?;
-	let key = client::secret::DeviceKey::open(data.join("device.key")).ok()?;
+	let key = client::secret::DeviceKey::open(paths::device_key(data)).ok()?;
 	match rt.block_on(client::conn::refresh(cfg, &key, &user)) {
 		Ok(fresh) => {
 			store.set(&fresh).ok();
@@ -519,6 +532,8 @@ pub fn session_token(
 
 #[cfg(test)]
 mod tests {
+	use std::os::unix::fs::MetadataExt;
+
 	use common::test_env::TmpDir;
 
 	use super::*;
@@ -529,9 +544,7 @@ mod tests {
 	fn tmp_dir(tag: &str) -> TmpDir { TmpDir::new("dacru_watch", tag) }
 
 	/// A house with no walls — most passes here are about the sent mark
-	fn nowhere() -> crate::rules::House {
-		crate::rules::House::new(Path::new("/nonexistent/dacru"), &[])
-	}
+	fn nowhere() -> Ground { Ground::of(House::new(Path::new("/nonexistent/dacru"), &[])) }
 
 	fn put(dir: &Path, rel: &str, contents: &str) {
 		let path = dir.join(rel);
@@ -581,16 +594,16 @@ mod tests {
 		let mut sender = counting(calls.clone());
 
 		// The first pass syncs (and ships the one file)
-		let d = pass_dir(&data, &root, true, RUN, &nowhere(), &mut sender).unwrap();
+		let d = pass_dir(&data, &root, true, RUN, &mut nowhere(), &mut sender).unwrap();
 		assert_eq!((d.changed, d.sent, d.deleted.len()), (1, 1, 0));
 
 		// A new file arrives: the next pass picks up exactly it
 		put(&root, "two.txt", "two");
-		let d = pass_dir(&data, &root, false, RUN, &nowhere(), &mut sender).unwrap();
+		let d = pass_dir(&data, &root, false, RUN, &mut nowhere(), &mut sender).unwrap();
 		assert_eq!((d.changed, d.sent), (1, 1), "only the newcomer is hashed");
 		assert_eq!(calls.get(), 2);
 
-		let receipt = fs::read_to_string(receipt_path(&data)).unwrap();
+		let receipt = fs::read_to_string(paths::watch_receipt(&data)).unwrap();
 		let syncs: Vec<&str> = receipt
 			.lines()
 			.filter(|l| l.starts_with("sync\t"))
@@ -613,14 +626,14 @@ mod tests {
 		put(&root, "gone.txt", "gone");
 		let calls = std::rc::Rc::new(std::cell::Cell::new(0));
 		let mut sender = counting(calls.clone());
-		pass_dir(&data, &root, true, RUN, &nowhere(), &mut sender).unwrap();
+		pass_dir(&data, &root, true, RUN, &mut nowhere(), &mut sender).unwrap();
 
 		fs::remove_file(root.join("gone.txt")).unwrap();
-		let d = pass_dir(&data, &root, false, RUN, &nowhere(), &mut sender).unwrap();
+		let d = pass_dir(&data, &root, false, RUN, &mut nowhere(), &mut sender).unwrap();
 		assert_eq!(d.deleted, vec!["gone.txt".to_string()]);
 		assert_eq!(d.changed, 0, "a deletion changes no content");
 
-		let receipt = fs::read_to_string(receipt_path(&data)).unwrap();
+		let receipt = fs::read_to_string(paths::watch_receipt(&data)).unwrap();
 		assert!(
 			receipt
 				.lines()
@@ -637,14 +650,65 @@ mod tests {
 		put(&root, "same.txt", "same");
 		let calls = std::rc::Rc::new(std::cell::Cell::new(0));
 		let mut sender = counting(calls.clone());
-		pass_dir(&data, &root, true, RUN, &nowhere(), &mut sender).unwrap();
+		pass_dir(&data, &root, true, RUN, &mut nowhere(), &mut sender).unwrap();
 		assert_eq!(calls.get(), 1);
 		// Nothing moved: the wire stays quiet and the receipt grows nothing
-		let before = fs::read_to_string(receipt_path(&data)).unwrap();
-		let d = pass_dir(&data, &root, false, RUN, &nowhere(), &mut sender).unwrap();
+		let before = fs::read_to_string(paths::watch_receipt(&data)).unwrap();
+		let d = pass_dir(&data, &root, false, RUN, &mut nowhere(), &mut sender).unwrap();
 		assert_eq!((d.changed, d.sent), (0, 0));
 		assert_eq!(calls.get(), 1, "no changes, no send");
-		assert_eq!(fs::read_to_string(receipt_path(&data)).unwrap(), before);
+		assert_eq!(
+			fs::read_to_string(paths::watch_receipt(&data)).unwrap(),
+			before
+		);
+	}
+
+	/// P7: a pass over a quiet folder used to rewrite the manifest *and*
+	/// the folder receipt, every minute, forever — and re-`du` every named
+	/// skip dir to put the same number back in the same line. Nothing is
+	/// touched now, which the inodes prove: an atomic write always lands a
+	/// new one.
+	#[test]
+	fn a_quiet_pass_writes_nothing_at_all() {
+		let tmp = tmp_dir("untouched");
+		let data = tmp.path().join("data");
+		let root = tmp.path().join("Home");
+		put(&root, "notes.txt", "mine");
+		put(&root, "site/node_modules/x.js", "rebuildable");
+		let mut ground = nowhere();
+		let mut sender = |o: &Outcome| Ok::<SendReport, String>(crossed(o.hashed));
+		let d = pass_dir(&data, &root, true, RUN, &mut ground, &mut sender).unwrap();
+		assert_eq!(d.changed, 1);
+
+		let key = manifest::out_key(&root);
+		let files = [
+			paths::ingest_manifest(&data, &key),
+			paths::ingest_receipt(&data, &key),
+			paths::watch_sent(&data, &key),
+		];
+		let stamps = |files: &[PathBuf]| -> Vec<(u64, u64)> {
+			files
+				.iter()
+				.map(|at| {
+					let md = fs::metadata(at).unwrap();
+					(md.ino(), crate::hashing::mtime_ns(&md))
+				})
+				.collect()
+		};
+		let before = stamps(&files);
+
+		// Two more passes, nothing changed in the folder
+		for _ in 0..2 {
+			let d = pass_dir(&data, &root, false, RUN, &mut ground, &mut sender).unwrap();
+			assert_eq!((d.changed, d.sent), (0, 0));
+		}
+		assert_eq!(stamps(&files), before, "a quiet pass rewrote something");
+
+		// And a real change still lands, so this isn't a cache that lies
+		put(&root, "notes.txt", "mine, edited");
+		let d = pass_dir(&data, &root, false, RUN, &mut ground, &mut sender).unwrap();
+		assert_eq!((d.changed, d.sent), (1, 1));
+		assert_ne!(stamps(&files), before);
 	}
 
 	#[test]
@@ -659,7 +723,7 @@ mod tests {
 			&root,
 			true,
 			RUN,
-			&nowhere(),
+			&mut nowhere(),
 			&mut counting(calls.clone()),
 		)
 		.unwrap();
@@ -669,18 +733,18 @@ mod tests {
 		put(&root, "two.txt", "two");
 		let mut down =
 			|_: &Outcome| Err::<SendReport, String>("your node didn't answer".into());
-		let why = pass_dir(&data, &root, false, RUN, &nowhere(), &mut down).unwrap_err();
+		let why = pass_dir(&data, &root, false, RUN, &mut nowhere(), &mut down).unwrap_err();
 		assert_eq!(why, "your node didn't answer");
 
 		// The folder stays quiet — the newcomer still has to go
 		let mut wire = |_: &Outcome| Ok::<SendReport, String>(crossed(1));
-		let d = pass_dir(&data, &root, false, RUN, &nowhere(), &mut wire).unwrap();
+		let d = pass_dir(&data, &root, false, RUN, &mut nowhere(), &mut wire).unwrap();
 		assert_eq!(
 			(d.changed, d.sent),
 			(0, 1),
 			"nothing new to hash, and the held file crosses"
 		);
-		let receipt = fs::read_to_string(receipt_path(&data)).unwrap();
+		let receipt = fs::read_to_string(paths::watch_receipt(&data)).unwrap();
 		assert!(
 			receipt
 				.lines()
@@ -695,7 +759,7 @@ mod tests {
 			&root,
 			false,
 			RUN,
-			&nowhere(),
+			&mut nowhere(),
 			&mut counting(again.clone()),
 		)
 		.unwrap();
@@ -716,9 +780,9 @@ mod tests {
 		let why = "too big to send in one piece — it stayed home";
 
 		let mut refusing = |_: &Outcome| Ok::<SendReport, String>(stayed(1, "big.mkv"));
-		let d = pass_dir(&data, &root, true, RUN, &nowhere(), &mut refusing).unwrap();
+		let d = pass_dir(&data, &root, true, RUN, &mut nowhere(), &mut refusing).unwrap();
 		assert_eq!((d.changed, d.sent, d.refused), (2, 1, 1));
-		let receipt = fs::read_to_string(receipt_path(&data)).unwrap();
+		let receipt = fs::read_to_string(paths::watch_receipt(&data)).unwrap();
 		assert!(
 			receipt.lines().any(|l| l.starts_with("sync\t")
 				&& l.contains("\tchanged=2\tsent=1\tdeleted=0\trefused=1\t")),
@@ -734,13 +798,13 @@ mod tests {
 		// The folder is quiet, but the mark didn't move: the next pass
 		// answers again for the one still home — receipted again, too
 		let mut still = |_: &Outcome| Ok::<SendReport, String>(stayed(0, "big.mkv"));
-		let d = pass_dir(&data, &root, false, RUN, &nowhere(), &mut still).unwrap();
+		let d = pass_dir(&data, &root, false, RUN, &mut nowhere(), &mut still).unwrap();
 		assert_eq!(
 			(d.changed, d.sent, d.refused),
 			(0, 0, 1),
 			"re-refused, not forgotten"
 		);
-		let receipt = fs::read_to_string(receipt_path(&data)).unwrap();
+		let receipt = fs::read_to_string(paths::watch_receipt(&data)).unwrap();
 		assert!(
 			receipt.lines().any(|l| l.starts_with("sync\t")
 				&& l.contains("\tchanged=0\tsent=0\tdeleted=0\trefused=1\t")),
@@ -749,7 +813,7 @@ mod tests {
 
 		// The node finally takes it whole: the mark moves…
 		let mut taken = |_: &Outcome| Ok::<SendReport, String>(crossed(1));
-		let d = pass_dir(&data, &root, false, RUN, &nowhere(), &mut taken).unwrap();
+		let d = pass_dir(&data, &root, false, RUN, &mut nowhere(), &mut taken).unwrap();
 		assert_eq!((d.sent, d.refused), (1, 0));
 
 		// …and the next quiet pass is truly quiet
@@ -759,16 +823,17 @@ mod tests {
 			&root,
 			false,
 			RUN,
-			&nowhere(),
+			&mut nowhere(),
 			&mut counting(calls.clone()),
 		)
 		.unwrap();
 		assert_eq!(calls.get(), 0, "taken whole — nothing left to answer for");
 	}
 
-	/// `receipt.txt` converges: every rescan rewrites it whole, which wipes
-	/// appended refusal lines — and the re-refusal re-appends them, every
-	/// pass. One line, not a growing pile, and never a silent absence.
+	/// `receipt.txt` converges: a rescan that finds anything different
+	/// rewrites it whole, which wipes appended refusal lines — and the
+	/// re-refusal re-appends them, every pass. One line, not a growing
+	/// pile, and never a silent absence.
 	#[test]
 	fn the_folder_receipt_regains_its_refusal_lines_each_pass() {
 		let tmp = tmp_dir("receipt_cycle");
@@ -780,18 +845,14 @@ mod tests {
 		// The real sender's moves: append the refusals to the folder's
 		// receipt, then report — what `run`'s closure does over the wire
 		let mut sender = |o: &Outcome| -> Result<SendReport, String> {
-			let entries = send::entries_of(&o.manifest).map_err(|e| e.to_string())?;
 			let refused = vec![client::batch::Refusal {
 				hash: hash.clone(),
 				why: why.into(),
 			}];
-			send::receipt_refusals(&o.receipt, &entries, &refused).ok();
+			send::receipt_refusals(&o.receipt, &o.rows, &refused).unwrap();
 			Ok(stayed(0, "big.mkv"))
 		};
-		let receipt = data
-			.join("ingest")
-			.join(ingest::out_key(&root))
-			.join("receipt.txt");
+		let receipt = paths::ingest_receipt(&data, &manifest::out_key(&root));
 		let refusal_lines = |receipt: &PathBuf| {
 			fs::read_to_string(receipt)
 				.unwrap()
@@ -800,9 +861,9 @@ mod tests {
 				.count()
 		};
 
-		pass_dir(&data, &root, true, RUN, &nowhere(), &mut sender).unwrap();
+		pass_dir(&data, &root, true, RUN, &mut nowhere(), &mut sender).unwrap();
 		assert_eq!(refusal_lines(&receipt), 1, "pass 1 wrote the refusal");
-		pass_dir(&data, &root, false, RUN, &nowhere(), &mut sender).unwrap();
+		pass_dir(&data, &root, false, RUN, &mut nowhere(), &mut sender).unwrap();
 		assert_eq!(
 			refusal_lines(&receipt),
 			1,
@@ -836,7 +897,7 @@ mod tests {
 				Ok(crossed(o.hashed))
 			}
 		};
-		let pass = pass_all(&data, &list, true, RUN, &nowhere(), &mut send);
+		let pass = pass_all(&data, &list, true, RUN, &mut nowhere(), &mut send);
 		assert_eq!((pass.left_home, pass.errored), (1, false));
 		assert_eq!(pass.flowed, 1, "what stayed home didn't flow");
 		assert_eq!(pass.exit_code(), 1, "a refusal is not a clean once");
@@ -844,7 +905,7 @@ mod tests {
 		// A folder that can't even be sent for is nonzero too
 		let mut down =
 			|_: &Path, _: &Outcome| Err::<SendReport, String>("your node didn't answer".into());
-		let pass = pass_all(&data, &list, false, RUN, &nowhere(), &mut down);
+		let pass = pass_all(&data, &list, false, RUN, &mut nowhere(), &mut down);
 		assert!(
 			pass.errored,
 			"folder A was still pending, and the wire died"
@@ -853,7 +914,7 @@ mod tests {
 
 		// Everything crosses: a clean exit, and nothing left home
 		let mut fine = |_: &Path, o: &Outcome| Ok::<SendReport, String>(crossed(o.hashed));
-		let pass = pass_all(&data, &list, false, RUN, &nowhere(), &mut fine);
+		let pass = pass_all(&data, &list, false, RUN, &mut nowhere(), &mut fine);
 		assert_eq!((pass.left_home, pass.errored), (0, false));
 		assert_eq!(pass.exit_code(), 0, "quiet and whole — a clean once");
 	}
@@ -870,25 +931,16 @@ mod tests {
 		let data = root.join(".local/share/dacru");
 		put(&data, "token", "v4.local.THE-TOKEN-ITSELF");
 		put(&data, "trash/Photos_20260907-120000/lake.jpg", "water");
-		let house = crate::rules::House::new(&data, &[mount]);
+		let mut ground = Ground::of(House::new(&data, &[mount.clone()]));
 
 		let shipped = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
 		let seen = shipped.clone();
 		let mut sender = |o: &Outcome| -> Result<SendReport, String> {
-			*seen.borrow_mut() = fs::read_to_string(&o.manifest)
-				.unwrap()
-				.lines()
-				.map(|l| {
-					serde_json::from_str::<serde_json::Value>(l).unwrap()["path"]
-						.as_str()
-						.unwrap()
-						.to_owned()
-				})
-				.collect();
+			*seen.borrow_mut() = o.rows.iter().map(|r| r.path.clone()).collect();
 			Ok(crossed(o.hashed))
 		};
 
-		let d = pass_dir(&data, &root, true, RUN, &house, &mut sender).unwrap();
+		let d = pass_dir(&data, &root, true, RUN, &mut ground, &mut sender).unwrap();
 
 		assert_eq!(
 			shipped.borrow().as_slice(),
@@ -897,13 +949,9 @@ mod tests {
 		);
 		assert_eq!(d.changed, 1);
 		// Receipted, both walls, every pass
-		let receipt = fs::read_to_string(
-			data
-				.join("ingest")
-				.join(ingest::out_key(&root))
-				.join("receipt.txt"),
-		)
-		.unwrap();
+		let receipt =
+			fs::read_to_string(paths::ingest_receipt(&data, &manifest::out_key(&root)))
+				.unwrap();
 		assert!(receipt.contains("house\tmount\ttale\n"), "{receipt}");
 		assert!(
 			receipt.contains("house\tdata\t.local/share/dacru\n"),
@@ -913,8 +961,46 @@ mod tests {
 		// A second pass is quiet: the walls didn't move, and nothing of hers
 		// changed — the walk around them is not itself a change
 		let mut again = |o: &Outcome| Ok::<SendReport, String>(crossed(o.hashed));
-		let d = pass_dir(&data, &root, false, RUN, &house, &mut again).unwrap();
+		let d = pass_dir(&data, &root, false, RUN, &mut ground, &mut again).unwrap();
 		assert_eq!((d.changed, d.sent, d.deleted.len()), (0, 0, 0));
+
+		// R5/R6: a folder *inside* the mount is refused, pass after pass —
+		// it used to be walked, and the node's own render re-ingested
+		let inside = mount.join("hosts/anna-laptop");
+		let why = pass_dir(&data, &inside, true, RUN, &mut ground, &mut again).unwrap_err();
+		assert!(why.contains("is your mount"), "{why}");
+		// And such a folder is dropped from a running watch, with its line
+		assert!(!watchable(&inside, ground.house(), false));
+		assert!(watchable(&root, ground.house(), false), "the home stays");
+	}
+
+	/// R5: the walls used to be resolved once, before the loop — so a
+	/// folder adopted (or a mount started) an hour in was not a wall, and
+	/// the walk crossed into it until somebody restarted the watcher.
+	#[test]
+	fn the_walls_are_found_again_every_pass() {
+		let tmp = tmp_dir("reground");
+		let home = tmp.path().join("home");
+		let data = home.join(".local/share/dacru");
+		put(&home, "Photos/lake.jpg", "water");
+		fs::create_dir_all(&data).unwrap();
+		// A run that began before the data dir existed saw no walls at all
+		let mut ground = Ground::of(House::new(Path::new("/nonexistent/dacru"), &[]));
+		assert!(ground.house().wall_or_within(&data).is_none());
+
+		// One `reground` later, the folder dacru keeps its token in is a
+		// wall — and so is everything under it
+		ground.reground(&data);
+		assert!(ground.house().wall_or_within(&data).is_some());
+		let trash = data.join("trash/Photos_1");
+		fs::create_dir_all(&trash).unwrap();
+		assert!(ground.house().wall_or_within(&trash).is_some());
+		assert!(
+			ground
+				.house()
+				.wall_or_within(&home.join("Photos"))
+				.is_none()
+		);
 	}
 
 	#[test]
@@ -940,22 +1026,39 @@ mod tests {
 		assert_eq!(s.left_home, 0);
 	}
 
+	/// C2: the registry keeps the same spelling `ingest` does, so one
+	/// folder reached two ways is one folder — it used to grow a second
+	/// `out_key`, a second manifest, and be hashed and filed twice.
 	#[test]
-	fn the_registry_remembers_and_dedupes() {
+	fn the_registry_remembers_dedupes_and_agrees_with_ingest() {
 		let tmp = tmp_dir("registry");
-		let data = tmp.path().to_owned();
+		let data = tmp.path().join("data");
 		let a = tmp.path().join("A");
 		let b = tmp.path().join("B");
+		fs::create_dir_all(&a).unwrap();
+		fs::create_dir_all(&b).unwrap();
 		register(&data, &[a.clone(), b.clone()]).unwrap();
 		register(&data, &[a.clone()]).unwrap();
-		assert_eq!(registered(&data), vec![a, b]);
-	}
+		assert_eq!(registered(&data), vec![
+			a.canonicalize().unwrap(),
+			b.canonicalize().unwrap()
+		]);
 
-	#[test]
-	fn ago_reads_like_a_human_said_it() {
-		assert_eq!(ago(5), "just now");
-		assert_eq!(ago(120), "2m ago");
-		assert_eq!(ago(7_200), "2h ago");
-		assert_eq!(ago(200_000), "2d ago");
+		// The same folder by a symlinked route is the same folder
+		let side = tmp.path().join("A-again");
+		std::os::unix::fs::symlink(&a, &side).unwrap();
+		register(&data, &[side]).unwrap();
+		assert_eq!(registered(&data).len(), 2, "no second entry for one folder");
+		assert_eq!(
+			manifest::out_key(&registered(&data)[0]),
+			manifest::out_key(&a.canonicalize().unwrap()),
+			"and its working dir is the one `ingest` would use"
+		);
+
+		// A folder that isn't there yet is remembered by its absolute name —
+		// a drive can be registered before it is plugged in
+		let later = tmp.path().join("usb/Photos");
+		register(&data, &[later.clone()]).unwrap();
+		assert!(registered(&data).contains(&later));
 	}
 }

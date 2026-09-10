@@ -28,13 +28,20 @@
 //! a `tree/link` names them.
 //!
 //! Reads never dial either (D9): a listing the room holds answers at once
-//! — stale past [`FRESH`], refreshed behind the answer, which is the
+//! — stale past [`room::FRESH`], refreshed behind the answer, which is the
 //! honest mechanism two machines share: machine B sees machine A's edit
 //! within that bound. A listing never held, or the bytes behind a
 //! placeholder, are one bounded wait on the [`Courier`]: `EAGAIN` past
 //! its patience, never a frozen mount. While this device's own ops are
-//! still queued, its truth is here (like the chunk world's dirty notes)
-//! and listings don't refetch under it.
+//! still queued **for a directory**, that directory's truth is here (like
+//! the chunk world's dirty notes) and its listing doesn't refetch under
+//! them.
+//!
+//! The machinery under all of that is [`crate::room`]'s, shared with the
+//! other three rooms (D1): the mint, the errands, the freshness ladder,
+//! the write buffers, the fault-in, the errnos, the fold of what the
+//! drainer settled. What's left here is the tree's own — its ops, its
+//! paths, its collision rules.
 //!
 //! FUSE-agnostic and in the library half, like [`crate::hosts`], so the
 //! talebox `it` suite drives the syscall surface against a real node with
@@ -42,27 +49,24 @@
 
 use std::{
 	collections::{BTreeMap, HashMap},
-	io::{Read, Seek},
-	path::{Path, PathBuf},
+	path::Path,
 	sync::{Arc, Mutex},
-	time::{Duration, Instant},
+	time::Instant,
 };
 
-use client::{
-	blobs::{BlobCache, CacheError},
-	conn::Config,
-};
+use client::{blobs::BlobCache, conn::Config};
 use serde::{Deserialize, Serialize};
 
+pub use crate::room::{HOLD, TREE_BIT};
 use crate::{
-	courier::{Courier, Delivery, Fetch, Landed, Miss, Waiting},
-	drain::{Settled, TreeQueue},
-	hosts::{Entry, HOSTS_BIT, Meta},
+	clock,
+	courier::{Courier, Errands, Fetch, Landed},
+	drain::TreeQueue,
+	lock::LockOk,
+	room::{self, Badges, Entry, Fold, Freshening, Hold, Meta, Mint, Room},
+	world::Action,
 };
 
-/// The room's inode range: bit 62 set (and 63 clear — that's the hosts
-/// room's). The chunk room counts upward from 1; nobody meets anybody.
-pub const TREE_BIT: u64 = 1 << 62;
 /// The room's own root — no longer named at the mount (the `tree/` door
 /// retired into the root itself, docs/kurji.md seam 4); `fs.rs` still
 /// gives this inode a value distinct from the FUSE root's so the two can
@@ -73,27 +77,15 @@ pub const TREE_ROOT_INO: u64 = TREE_BIT | 1;
 /// FUSE surface presents this room now; that naming is `fs.rs`'s call.
 pub const TREE_NAME: &str = "tree";
 
-/// How long a listing keeps answering before the node is asked again —
-/// the bound within which another machine's edit becomes visible here.
-const FRESH: Duration = Duration::from_secs(10);
-
-/// How long the explicit [`TreeRoom::drain`] waits for the pass to end —
-/// a one-shot consumer's wait, never a syscall's.
-const DRAIN_PATIENCE: Duration = Duration::from_secs(60);
-
 /// Every queued op's resource starts with this; the rest is minted, so no
 /// two ops ever coalesce (each one is its own promise).
 pub const RESOURCE_PREFIX: &str = "media/tree/";
 
-/// Bytes of dropped files the room holds in memory at once, across open
-/// write buffers — one file may take it all. Past it a file is `EFBIG`, a
-/// write that would spend it `ENOSPC`: the bound that makes `truncate -s
-/// 1T` an errno instead of an allocation that takes the process — and
-/// every memory-only draft with it — down (DACRU-4).
-pub const HOLD: u64 = 1 << 30;
+/// What this room calls itself in a log line.
+const WHO: &str = "tree";
 
 /// Is this inode the tree room's to answer?
-pub fn in_room(ino: u64) -> bool { ino & TREE_BIT != 0 && ino & HOSTS_BIT == 0 }
+pub fn in_room(ino: u64) -> bool { matches!(room::route_bit(ino), Some(room::Bit::Tree)) }
 
 /// One journaled write, exactly as it crosses the disk. Paths are relative
 /// to `tree/` and captured at queue time — FIFO replay is what keeps them
@@ -154,8 +146,7 @@ struct Node {
 }
 
 pub struct TreeRoom {
-	courier: Courier,
-	waiting: Waiting,
+	errands: Errands,
 	/// Shared with the hosts room: one cache, one quota.
 	cache: Arc<Mutex<BlobCache>>,
 	/// The write path's home — every mutation lands here first, always;
@@ -164,7 +155,7 @@ pub struct TreeRoom {
 	nodes: HashMap<u64, Node>,
 	kids: HashMap<u64, BTreeMap<String, u64>>,
 	/// Session-stable inos per server id — an open fd survives a refresh.
-	ino_of: HashMap<String, u64>,
+	mint: Mint,
 	/// When each listing was last learned from the node. Absent = never
 	/// held (or forgotten): the next ask waits for the node.
 	fresh: HashMap<u64, Instant>,
@@ -172,14 +163,18 @@ pub struct TreeRoom {
 	base_id: Option<String>,
 	/// Which local node each queued op will name when it acks.
 	queued_ino: HashMap<String, u64>,
+	/// Which directories each queued op touches — and, folded the other
+	/// way round, how many queued ops touch each directory. That is what
+	/// makes "my truth is here" a statement about *one* directory (R11):
+	/// the room-wide count answered `[]` for every directory it had never
+	/// listed, so a mount that came up offline over a leftover queue read
+	/// as an empty tree instead of one still on its way.
+	queued_dirs: HashMap<String, Vec<u64>>,
+	pending_in: HashMap<u64, usize>,
 	/// Open write buffers — a file being dropped in.
-	bufs: HashMap<u64, Vec<u8>>,
-	/// What the open buffers may hold together — [`HOLD`], smaller in tests.
-	hold: u64,
-	/// Opened (read) files → where their bytes sit in the cache.
-	opened: HashMap<u64, PathBuf>,
-	next_ino: u64,
-	calls: u64,
+	bufs: Hold,
+	/// Opened (read) files, each held open for as long as it is (P5).
+	opened: room::Opened,
 }
 
 impl TreeRoom {
@@ -208,33 +203,30 @@ impl TreeRoom {
 		// The drainer's from here on: what a previous mount left goes first
 		courier.adopt(queue.clone());
 		Ok(Self {
-			courier,
-			waiting: Waiting::default(),
+			errands: Errands::new(WHO, courier),
 			cache,
 			queue,
 			nodes: HashMap::new(),
 			kids: HashMap::new(),
-			ino_of: HashMap::new(),
+			mint: Mint::new(room::Bit::Tree),
 			fresh: HashMap::new(),
 			base_id: None,
 			queued_ino: HashMap::new(),
-			bufs: HashMap::new(),
-			hold: HOLD,
-			opened: HashMap::new(),
-			// 1 is the room's own root
-			next_ino: 2,
-			calls: 0,
+			queued_dirs: HashMap::new(),
+			pending_in: HashMap::new(),
+			bufs: Hold::new(HOLD),
+			opened: room::Opened::new(),
 		})
 	}
 
 	/// How many requests the wire made on this room's behalf.
-	pub fn wire_calls(&self) -> u64 { self.calls }
+	pub fn wire_calls(&self) -> u64 { self.errands.calls() }
 
 	/// Writes still on their way home — the grey check's number.
-	pub fn pending_count(&self) -> usize { self.queue.lock().unwrap().pending_count() }
+	pub fn pending_count(&self) -> usize { self.queue.lock_ok().pending_count() }
 
 	/// Bytes the (shared) cache holds.
-	pub fn cached_bytes(&self) -> u64 { self.cache.lock().unwrap().used() }
+	pub fn cached_bytes(&self) -> u64 { self.cache.lock_ok().used() }
 
 	/// The entry id behind an inode — the xattr badge.
 	pub fn id_of(&self, ino: u64) -> Option<String> {
@@ -247,11 +239,7 @@ impl TreeRoom {
 	/// A file whose bytes haven't been faulted in yet.
 	pub fn is_placeholder(&self, ino: u64) -> bool {
 		self.nodes.get(&ino).is_some_and(|n| {
-			!n.is_dir
-				&& !n
-					.blake3
-					.as_deref()
-					.is_some_and(|hex| self.cache.lock().unwrap().contains(hex))
+			!n.is_dir && room::is_placeholder(&self.cache, n.blake3.as_deref(), false)
 		})
 	}
 
@@ -259,91 +247,89 @@ impl TreeRoom {
 	/// the next ask waits for the node instead of serving what's here.
 	pub fn forget(&mut self) { self.fresh.clear(); }
 
-	// ── the courier, counted ───────────────────────────────────────────
-
-	/// Waits (bounded) for a fetch. `EAGAIN` while it's still on its way,
-	/// `EIO` when the wire failed.
-	fn ask(&mut self, fetch: Fetch) -> Result<Landed, i32> {
-		match self.courier.fetch(&mut self.waiting, fetch) {
-			Ok(Delivery { landed, requests }) => {
-				self.calls += requests;
-				landed.map_err(eio)
-			},
-			Err(Miss::Wait) => Err(libc::EAGAIN),
-			Err(Miss::Gone) => Err(libc::EIO),
-		}
-	}
-
-	/// What has landed of a fetch, starting it if nobody has — no waiting.
-	fn glance(&mut self, fetch: Fetch) -> Option<Landed> {
-		match self.courier.poll(&mut self.waiting, fetch) {
-			Ok(Delivery { landed, requests }) => {
-				self.calls += requests;
-				match landed {
-					Ok(landed) => Some(landed),
-					Err(why) => {
-						log::debug!("tree: a refresh didn't land ({why}); serving what's here.");
-						None
-					},
-				}
-			},
-			Err(_) => None,
-		}
-	}
+	// ── what the drainer settled ───────────────────────────────────────
 
 	/// What the drainer settled since the last syscall, folded in: a
-	/// landed op names its node; a refused one is gone, and the node's
-	/// truth returns on the next listing. Answers how many.
+	/// landed op names its node; one that will never land takes its entry
+	/// with it, and the node's truth returns on the next listing. Answers
+	/// how many.
 	fn settle(&mut self) -> usize {
-		let (settled, requests) = self.queue.lock().unwrap().take_settled();
-		self.calls += requests;
+		let (settled, requests) = self.queue.lock_ok().take_settled();
+		self.errands.drainer_asked(requests);
 		let n = settled.len();
-		for s in settled {
-			match s {
-				Settled::Landed { op, id } => {
-					if let Some(ino) = self.queued_ino.remove(&op) {
+		for fold in room::settle(WHO, &mut self.queued_ino, settled) {
+			match fold {
+				Fold::Landed { op, ino, id } => {
+					self.unqueue(&op);
+					if let Some(ino) = ino {
 						if let Some(node) = self.nodes.get_mut(&ino) {
 							node.id = Some(id.clone());
 						}
-						self.ino_of.insert(id, ino);
+						self.mint.names(&id, ino);
 					}
 				},
-				Settled::Refused { op, .. } => {
-					self.queued_ino.remove(&op);
-					self.forget();
-				},
-				Settled::Unreadable { op } => {
-					self.queued_ino.remove(&op);
+				Fold::Gone { op, ino, refused } => {
+					self.unqueue(&op);
+					// R7: the entry goes with the op. It used to stay, with no
+					// id — and `learn` re-merges every unlanded local entry
+					// into each fresh listing, so a refused folder haunted the
+					// view for the rest of the mount, and no amount of
+					// re-listing could make it go away.
+					if let Some(ino) = ino {
+						self.forget_birth(ino);
+					}
+					// A refusal means the node knows something this room
+					// doesn't: every listing goes stale, not just this one's
+					if refused.is_some() {
+						self.forget();
+					}
 				},
 			}
 		}
 		n
 	}
 
+	/// An op is off the queue: the directories it was holding local are
+	/// one op less pending.
+	fn unqueue(&mut self, op: &str) {
+		for dir in self.queued_dirs.remove(op).unwrap_or_default() {
+			if let Some(left) = self.pending_in.get_mut(&dir) {
+				*left = left.saturating_sub(1);
+				if *left == 0 {
+					self.pending_in.remove(&dir);
+				}
+			}
+		}
+	}
+
+	/// An entry whose birth will never land: out of the view, out of its
+	/// parent's listing, out of the mint. Descendants of a refused folder
+	/// become unreachable with it — nothing lists them, and the node's own
+	/// listing is the truth from here.
+	fn forget_birth(&mut self, ino: u64) {
+		self.bufs.forget(ino);
+		self.opened.remove(&ino);
+		self.kids.remove(&ino);
+		self.fresh.remove(&ino);
+		if let Some(node) = self.nodes.remove(&ino) {
+			if let Some(kids) = self.kids.get_mut(&node.parent) {
+				kids.remove(&node.name);
+			}
+			if let Some(id) = node.id {
+				self.mint.forget(&id);
+			}
+		}
+	}
+
 	/// Drains now and waits for the pass to end — the explicit verb a
 	/// one-shot consumer (the `it` suite) uses; the mount never does, its
 	/// syscalls answer once the line is down. Answers how many ops settled.
 	pub fn drain(&mut self) -> usize {
-		self.courier.drain(DRAIN_PATIENCE);
+		self.errands.courier().drain(room::DRAIN_PATIENCE);
 		self.settle()
 	}
 
 	// ── the projection ─────────────────────────────────────────────────
-
-	fn alloc_ino(&mut self) -> u64 {
-		let ino = TREE_BIT | self.next_ino;
-		self.next_ino += 1;
-		ino
-	}
-
-	fn ino_for_id(&mut self, id: &str) -> u64 {
-		if let Some(ino) = self.ino_of.get(id) {
-			return *ino;
-		}
-		let ino = self.alloc_ino();
-		self.ino_of.insert(id.into(), ino);
-		ino
-	}
 
 	/// The `/`-path of an inode, relative to `tree/` (`""` is the root).
 	fn path_of(&self, ino: u64) -> Option<String> {
@@ -392,7 +378,7 @@ impl TreeRoom {
 			is_dir: n.is_dir,
 			// An open write buffer is the size's truth until release commits
 			// it — so a refused release leaves the entry as it was
-			size: self.bufs.get(&ino).map_or(n.size, |b| b.len() as u64),
+			size: self.bufs.size(ino).unwrap_or(n.size),
 			mtime_ns: n.mtime_ns,
 		})
 	}
@@ -411,7 +397,7 @@ impl TreeRoom {
 		if self.base_id.is_some() {
 			return Ok(self.base_id.clone());
 		}
-		match self.ask(Fetch::RootId(TREE_NAME))? {
+		match self.errands.ask(Fetch::RootId(TREE_NAME))? {
 			Landed::RootId(Some(row)) => {
 				self.base_id = Some(row.id.clone());
 				Ok(Some(row.id))
@@ -433,7 +419,7 @@ impl TreeRoom {
 		};
 		let mut kids = BTreeMap::new();
 		for row in &rows {
-			let child = self.ino_for_id(&row.id);
+			let child = self.mint.of(&row.id);
 			self.nodes.insert(child, Node {
 				parent: ino,
 				name: row.name.clone(),
@@ -458,19 +444,28 @@ impl TreeRoom {
 		Ok(())
 	}
 
-	/// A directory's listing: fresh, or held and refreshed behind the
-	/// answer, or — never held — waited for, bounded. Never under this
-	/// device's own queued ops: while writes are pending, the truth is here.
+	/// A directory's listing: the shared ladder ([`room::freshen`]) —
+	/// fresh, or held and refreshed behind the answer, or, never held,
+	/// waited for, bounded — wrapped in this room's own local-truth guard.
+	///
+	/// The guard is a directory at a time (R11). While one of this device's
+	/// ops is queued *for this directory*, its truth is here: a listing
+	/// would answer with the directory as it was before the op. It used to
+	/// be the room-wide pending count, which meant any queued write
+	/// manufactured an **empty** listing for every directory the room had
+	/// never fetched — so a mount that came up offline over a leftover
+	/// queue read the whole tree as `[]` instead of "still coming", and a
+	/// person re-dropped files that were never lost.
 	fn listing(&mut self, ino: u64) -> Result<(), i32> {
 		if self.nodes.get(&ino).is_some_and(|n| !n.is_dir) {
 			return Err(libc::ENOTDIR);
 		}
-		let held = self.fresh.get(&ino).map(|t| t.elapsed() < FRESH);
-		if held == Some(true) {
+		let since = self.fresh.get(&ino).copied();
+		if room::rung(since, room::FRESH) == room::Rung::Serve {
 			return Ok(());
 		}
-		if self.pending_count() > 0 {
-			// Serve the local view; freshness returns when the queue empties
+		if self.pending_in.contains_key(&ino) {
+			// Serve the local view; freshness returns when this dir's ops land
 			self.kids.entry(ino).or_default();
 			return Ok(());
 		}
@@ -481,47 +476,59 @@ impl TreeRoom {
 			return Ok(());
 		};
 		let fetch = Fetch::Listing { dir_id };
-		match held {
-			Some(false) => {
-				if let Some(landed) = self.glance(fetch) {
-					self.learn(ino, landed)?;
-				}
-				Ok(())
-			},
-			_ => match self.ask(fetch) {
-				Ok(landed) => self.learn(ino, landed),
-				// Still coming, or the wire failed: what's here answers if
-				// anything is, and stays soft-stale so nobody waits again
-				Err(errno) => match self.kids.get(&ino) {
-					Some(_) => {
-						self.fresh.insert(ino, Instant::now() - FRESH);
-						Ok(())
-					},
-					None => Err(errno),
+		match room::freshen(&mut self.errands, since, room::FRESH, fetch) {
+			Freshening::Held | Freshening::Serve => Ok(()),
+			Freshening::Learn(landed) => self.learn(ino, landed),
+			// Still coming, or the wire failed: what's here answers if
+			// anything is, and stays soft-stale so nobody waits again
+			Freshening::Cold(errno) => match self.kids.get(&ino) {
+				Some(_) => {
+					self.fresh.insert(ino, room::soft_stale(room::FRESH));
+					Ok(())
 				},
+				None => Err(errno),
 			},
 		}
 	}
 
 	/// Lands one op in the journal (fsync'd), remembering which local node
-	/// it will name, and nudges the drainer. Quota pressure refuses visibly:
-	/// `ENOSPC`; a line that won't land is `EIO`.
-	fn journal_op(&mut self, op: &Op, ino: Option<u64>) -> Result<(), i32> {
-		let pushed = self.queue.lock().unwrap().push(op);
-		let op_id = pushed.map_err(|err| wont_land("journal a write", err))?;
-		self.journaled(op_id, ino);
+	/// it will name and which directories it holds local, and nudges the
+	/// drainer. Quota pressure refuses visibly: `ENOSPC`; a line that won't
+	/// land is `EIO`.
+	fn journal_op(&mut self, op: &Op, ino: Option<u64>, dirs: &[u64]) -> Result<(), i32> {
+		let pushed = self.queue.lock_ok().push(op);
+		let op_id = pushed.map_err(|err| room::wont_land(WHO, "journal a write", err))?;
+		self.journaled(op_id, ino, dirs);
 		Ok(())
 	}
 
-	/// A line is down: remember which node it names, and nudge the drainer.
-	fn journaled(&mut self, op_id: String, ino: Option<u64>) {
+	/// A line is down: remember what it names, forget what's on its way
+	/// about the directories it changes, and nudge the drainer.
+	fn journaled(&mut self, op_id: String, ino: Option<u64>, dirs: &[u64]) {
 		if let Some(ino) = ino {
-			self.queued_ino.insert(op_id, ino);
+			self.queued_ino.insert(op_id.clone(), ino);
 		}
-		// A listing on its way would land the tree as it was before this
-		// write; the next ask starts over once the queue is empty
-		self.waiting.drop_listings();
-		self.courier.nudge();
+		for dir in dirs {
+			*self.pending_in.entry(*dir).or_insert(0) += 1;
+			// A listing of this dir on its way would land it as it was before
+			// the write. Only this dir's, though (P10): the tree's root id
+			// and another dir's listing are still true, and dropping them all
+			// meant a stream of writes kept restarting every refresh.
+			if let Some(id) = self.id_known(*dir) {
+				self.errands.wrote(&id);
+			}
+		}
+		self.queued_dirs.insert(op_id, dirs.to_vec());
+		self.errands.courier().nudge();
+	}
+
+	/// The node's own id for a directory, if this room knows it — never a
+	/// question for the wire.
+	fn id_known(&self, ino: u64) -> Option<String> {
+		if ino == TREE_ROOT_INO {
+			return self.base_id.clone();
+		}
+		self.nodes.get(&ino).and_then(|n| n.id.clone())
 	}
 
 	// ── the read syscalls ──────────────────────────────────────────────
@@ -531,14 +538,10 @@ impl TreeRoom {
 	pub fn attr(&mut self, ino: u64) -> Result<Meta, i32> {
 		self.settle();
 		if ino == TREE_ROOT_INO {
-			return Ok(self.meta_of(ino).unwrap());
+			return self.meta_of(ino).ok_or(libc::ENOENT);
 		}
 		let parent = self.nodes.get(&ino).ok_or(libc::ENOENT)?.parent;
-		if self
-			.fresh
-			.get(&parent)
-			.is_some_and(|t| t.elapsed() >= FRESH)
-		{
+		if room::rung(self.fresh.get(&parent).copied(), room::FRESH) == room::Rung::Refresh {
 			self.listing(parent).ok();
 		}
 		self.meta_of(ino).ok_or(libc::ENOENT)
@@ -556,8 +559,9 @@ impl TreeRoom {
 		self.meta_of(ino).ok_or(libc::ENOENT)
 	}
 
-	/// `readdir`, whole.
-	pub fn readdir(&mut self, ino: u64) -> Result<Vec<Entry>, i32> {
+	/// One page of a dir's rows — `want` bounds it, and the whole listing
+	/// is just the widest page.
+	fn page(&mut self, ino: u64, from: usize, want: usize) -> Result<Vec<Entry>, i32> {
 		self.settle();
 		if ino != TREE_ROOT_INO && !self.nodes.get(&ino).is_some_and(|n| n.is_dir) {
 			return Err(if self.nodes.contains_key(&ino) {
@@ -567,44 +571,41 @@ impl TreeRoom {
 			});
 		}
 		self.listing(ino)?;
+		let Some(kids) = self.kids.get(&ino) else {
+			return Ok(Vec::new());
+		};
+		let rows: Vec<(String, u64)> = kids
+			.iter()
+			.skip(from)
+			.take(want)
+			.map(|(name, child)| (name.clone(), *child))
+			.collect();
 		Ok(
-			self
-				.kids
-				.get(&ino)
-				.map(|k| {
-					k.iter()
-						.map(|(name, child)| Entry {
-							name: name.clone(),
-							ino: *child,
-							is_dir: self.nodes.get(child).is_some_and(|n| n.is_dir),
-						})
-						.collect()
+			rows
+				.into_iter()
+				.map(|(name, child)| Entry {
+					name,
+					ino: child,
+					is_dir: self.nodes.get(&child).is_some_and(|n| n.is_dir),
 				})
-				.unwrap_or_default(),
+				.collect(),
 		)
+	}
+
+	/// `readdir`, whole — the convenience for a one-shot consumer, which is
+	/// what the talebox `it` suite is when it drives this room without a
+	/// kernel. The kernel's own answer is [`Room::readdir`], a page at a
+	/// time; this one is not on its way out.
+	pub fn readdir(&mut self, ino: u64) -> Result<Vec<Entry>, i32> {
+		self.page(ino, 0, usize::MAX)
 	}
 
 	// ── the write syscalls — each one journals ─────────────────────────
 
-	/// A name the tree can hold: nothing empty, no separators, no dots-only.
-	fn check_name(name: &str) -> Result<(), i32> {
-		if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
-			return Err(libc::EINVAL);
-		}
-		Ok(())
-	}
-
-	fn now_ns() -> u64 {
-		std::time::SystemTime::now()
-			.duration_since(std::time::UNIX_EPOCH)
-			.map(|d| d.as_nanos() as u64)
-			.unwrap_or(0)
-	}
-
 	/// `mkdir`.
 	pub fn mkdir(&mut self, parent: u64, name: &str) -> Result<Meta, i32> {
 		self.settle();
-		Self::check_name(name)?;
+		room::check_name(name)?;
 		self.listing(parent).ok(); // best effort — offline mkdir still works
 		if !(parent == TREE_ROOT_INO || self.nodes.get(&parent).is_some_and(|n| n.is_dir)) {
 			return Err(libc::ENOTDIR);
@@ -612,18 +613,18 @@ impl TreeRoom {
 		if self.kids.get(&parent).is_some_and(|k| k.contains_key(name)) {
 			return Err(libc::EEXIST);
 		}
-		let ino = self.alloc_ino();
+		let ino = self.mint.alloc();
 		self.nodes.insert(ino, Node {
 			parent,
 			name: name.into(),
 			id: None,
 			is_dir: true,
 			size: 0,
-			mtime_ns: Self::now_ns(),
+			mtime_ns: clock::now_ns(),
 			blake3: None,
 		});
 		let path = self.path_of(ino).ok_or(libc::EIO)?;
-		if let Err(errno) = self.journal_op(&Op::Mkdir { path }, Some(ino)) {
+		if let Err(errno) = self.journal_op(&Op::Mkdir { path }, Some(ino), &[parent]) {
 			self.nodes.remove(&ino);
 			return Err(errno);
 		}
@@ -644,7 +645,7 @@ impl TreeRoom {
 		new_name: &str,
 	) -> Result<(), i32> {
 		self.settle();
-		Self::check_name(new_name)?;
+		room::check_name(new_name)?;
 		self.listing(parent).ok();
 		self.listing(new_parent).ok();
 		let ino = self
@@ -678,7 +679,7 @@ impl TreeRoom {
 			dir => format!("{dir}/{new_name}"),
 		};
 		// The journal first — a refused queue must not half-apply
-		self.journal_op(&Op::Mv { from, to }, None)?;
+		self.journal_op(&Op::Mv { from, to }, None, &[parent, new_parent])?;
 		if let Some(k) = self.kids.get_mut(&parent) {
 			k.remove(name);
 		}
@@ -706,14 +707,14 @@ impl TreeRoom {
 			return Err(libc::EISDIR);
 		}
 		let path = self.path_of(ino).ok_or(libc::EIO)?;
-		self.journal_op(&Op::Rm { path }, None)?;
+		self.journal_op(&Op::Rm { path }, None, &[parent])?;
 		if let Some(k) = self.kids.get_mut(&parent) {
 			k.remove(name);
 		}
 		if let Some(node) = self.nodes.remove(&ino)
 			&& let Some(id) = node.id
 		{
-			self.ino_of.remove(&id);
+			self.mint.forget(&id);
 		}
 		Ok(())
 	}
@@ -735,7 +736,7 @@ impl TreeRoom {
 			return Err(libc::ENOTEMPTY);
 		}
 		let path = self.path_of(ino).ok_or(libc::EIO)?;
-		self.journal_op(&Op::Rm { path }, None)?;
+		self.journal_op(&Op::Rm { path }, None, &[parent])?;
 		if let Some(k) = self.kids.get_mut(&parent) {
 			k.remove(name);
 		}
@@ -743,7 +744,7 @@ impl TreeRoom {
 		if let Some(node) = self.nodes.remove(&ino)
 			&& let Some(id) = node.id
 		{
-			self.ino_of.remove(&id);
+			self.mint.forget(&id);
 		}
 		Ok(())
 	}
@@ -753,7 +754,7 @@ impl TreeRoom {
 	/// unlink and a fresh one be born at release).
 	pub fn create(&mut self, parent: u64, name: &str) -> Result<Meta, i32> {
 		self.settle();
-		Self::check_name(name)?;
+		room::check_name(name)?;
 		self.listing(parent).ok();
 		if !(parent == TREE_ROOT_INO || self.nodes.get(&parent).is_some_and(|n| n.is_dir)) {
 			return Err(libc::ENOTDIR);
@@ -767,14 +768,14 @@ impl TreeRoom {
 				ino
 			},
 			None => {
-				let ino = self.alloc_ino();
+				let ino = self.mint.alloc();
 				self.nodes.insert(ino, Node {
 					parent,
 					name: name.into(),
 					id: None,
 					is_dir: false,
 					size: 0,
-					mtime_ns: Self::now_ns(),
+					mtime_ns: clock::now_ns(),
 					blake3: None,
 				});
 				self
@@ -785,7 +786,7 @@ impl TreeRoom {
 				ino
 			},
 		};
-		self.bufs.insert(ino, Vec::new());
+		self.bufs.start(ino);
 		self.meta_of(ino).ok_or(libc::EIO)
 	}
 
@@ -800,122 +801,84 @@ impl TreeRoom {
 			return Err(libc::EISDIR);
 		}
 		if write {
-			if self.bufs.contains_key(&ino) {
+			if self.bufs.holds(ino) {
 				if trunc {
-					self.bufs.insert(ino, Vec::new());
+					self.bufs.start(ino);
 				}
 				return Ok(());
 			}
 			if !trunc {
 				return Err(libc::EPERM);
 			}
-			self.bufs.insert(ino, Vec::new());
+			self.bufs.start(ino);
 			return Ok(());
 		}
-		if self.bufs.contains_key(&ino) {
+		if self.bufs.holds(ino) {
 			return Ok(());
 		}
 		let hex = node.blake3.clone().ok_or(libc::ENODATA)?;
-		if let Some(path) = self.cache.lock().unwrap().get(&hex) {
-			self.opened.insert(ino, path);
-			return Ok(());
-		}
-		let bytes = match self.ask(Fetch::Blob(hex.clone()))? {
-			Landed::Blob(Some(bytes)) => bytes,
-			Landed::Blob(None) => return Err(libc::ENODATA),
-			_ => return Err(libc::EIO),
-		};
-		let path = self
-			.cache
-			.lock()
-			.unwrap()
-			.put(&hex, &bytes)
-			.map_err(|err| match err {
-				CacheError::Full => libc::ENOSPC,
-				CacheError::Lied | CacheError::Io(_) => {
-					log::warn!("tree: couldn't land {hex}: {err}");
-					libc::EIO
-				},
-			})?;
-		self.opened.insert(ino, path);
+		let Self {
+			cache,
+			errands,
+			opened,
+			..
+		} = self;
+		let path = room::fault_in(cache, WHO, &hex, || blob(errands, &hex))?;
+		opened.insert(ino, path);
 		Ok(())
-	}
-
-	/// A buffer may grow to `end` bytes — bounded twice: one file never past
-	/// the hold (`EFBIG`), and the open buffers together never past it
-	/// either (`ENOSPC`). Checked before a byte is allocated, so a wild size
-	/// is an errno, never an allocation that takes the process down.
-	fn room_for(&self, ino: u64, end: u64) -> Result<usize, i32> {
-		if end > self.hold {
-			return Err(libc::EFBIG);
-		}
-		let others: u64 = self
-			.bufs
-			.iter()
-			.filter(|(k, _)| **k != ino)
-			.map(|(_, b)| b.len() as u64)
-			.sum();
-		if others.saturating_add(end) > self.hold {
-			return Err(libc::ENOSPC);
-		}
-		Ok(end as usize)
 	}
 
 	/// `truncate` (setattr's size) — belongs to an open write buffer;
 	/// resizing anchored bytes in place isn't a thing the room sells.
 	pub fn truncate(&mut self, ino: u64, size: u64) -> Result<(), i32> {
-		if !self.bufs.contains_key(&ino) {
-			return Err(libc::EPERM);
-		}
-		let size = self.room_for(ino, size)?;
-		if let Some(buf) = self.bufs.get_mut(&ino) {
-			buf.resize(size, 0);
-		}
-		Ok(())
+		self.bufs.truncate(ino, size)
 	}
 
 	/// `write` — into the open buffer; the wire sees nothing until release.
 	pub fn write(&mut self, ino: u64, offset: u64, data: &[u8]) -> Result<u32, i32> {
-		if !self.bufs.contains_key(&ino) {
-			return Err(libc::EPERM);
-		}
-		let end = offset.checked_add(data.len() as u64).ok_or(libc::EFBIG)?;
-		let end = self.room_for(ino, end)?;
-		let buf = self.bufs.get_mut(&ino).ok_or(libc::EPERM)?;
-		if buf.len() < end {
-			buf.resize(end, 0);
-		}
-		buf[offset as usize..end].copy_from_slice(data);
-		Ok(data.len() as u32)
+		self.bufs.write(ino, offset, data)
 	}
 
-	/// `read`.
+	/// `read` — out of the open buffer if a file is being dropped in, and
+	/// otherwise out of the payload the cache holds, faulted back in once if
+	/// the cache moved under an open handle.
 	pub fn read(&mut self, ino: u64, offset: u64, size: u32) -> Result<Vec<u8>, i32> {
-		if let Some(buf) = self.bufs.get(&ino) {
-			let start = (offset as usize).min(buf.len());
-			let end = start.saturating_add(size as usize).min(buf.len());
-			return Ok(buf[start..end].to_vec());
+		if let Some(bytes) = self.bufs.read(ino, offset, size) {
+			return Ok(bytes);
 		}
-		for retry in [false, true] {
-			if !self.opened.contains_key(&ino) {
-				self.open(ino, false, false)?;
-			}
-			if let Some(buf) = self.bufs.get(&ino) {
-				// open() found an open buffer after all
-				let start = (offset as usize).min(buf.len());
-				let end = start.saturating_add(size as usize).min(buf.len());
-				return Ok(buf[start..end].to_vec());
-			}
-			let path = self.opened.get(&ino).ok_or(libc::EIO)?;
-			match read_at(path, offset, size) {
-				Ok(bytes) => return Ok(bytes),
-				Err(_) if !retry => {
-					self.opened.remove(&ino);
-				},
-				Err(_) => return Err(libc::EIO),
-			}
+		if !self.opened.contains_key(&ino) {
+			// The fault-in path the crawler rule allows here: a read is an
+			// explicit gesture, and it folds in whatever the drainer settled
+			self.settle();
 		}
-		Err(libc::EIO)
+		// An open handle keeps reading even if the entry went (POSIX); the
+		// hash is only what a re-fault would need
+		let hex = match (self.bytes_of(ino), self.opened.contains_key(&ino)) {
+			(Ok(hex), _) => Some(hex),
+			(Err(_), true) => None,
+			(Err(errno), false) => return Err(errno),
+		};
+		let Self {
+			cache,
+			errands,
+			opened,
+			..
+		} = self;
+		room::read_open(opened, ino, offset, size, || match &hex {
+			Some(hex) => room::fault_in(cache, WHO, hex, || blob(errands, hex)),
+			None => Err(libc::EIO),
+		})
+	}
+
+	/// The hash behind a file — what the cache and the wire both name its
+	/// bytes by. A dir has none, and neither does an entry born here whose
+	/// bytes never landed.
+	fn bytes_of(&self, ino: u64) -> Result<String, i32> {
+		let node = self.nodes.get(&ino).ok_or(libc::ENOENT)?;
+		if node.is_dir {
+			return Err(libc::EISDIR);
+		}
+		node.blake3.clone().ok_or(libc::ENODATA)
 	}
 
 	/// `release` — the last close, and the commit: a closed write buffer
@@ -925,35 +888,33 @@ impl TreeRoom {
 	pub fn release(&mut self, ino: u64) -> Result<(), i32> {
 		self.settle();
 		self.opened.remove(&ino);
-		let Some(buf) = self.bufs.remove(&ino) else {
+		let Some(buf) = self.bufs.take(ino) else {
 			return Ok(());
 		};
 		let path = self.path_of(ino).ok_or(libc::EIO)?;
+		let parent = self.nodes.get(&ino).map(|n| n.parent);
 		let hex = blake3::hash(&buf).to_hex().to_string();
-		let mtime = Self::now_ns();
+		let mtime = clock::now_ns();
 		let size = buf.len() as u64;
 		let rewrite = self.nodes.get(&ino).is_some_and(|n| n.id.is_some());
 		// The bytes and the line naming them, in one hold of the queue — the
 		// drainer's sweep can't come between (it did, once). And the journal
 		// before anything local changes: a refused line leaves the old
 		// version standing, here and on the node (DACRU-5)
-		let pushed = self
-			.queue
-			.lock()
-			.unwrap()
-			.push_link(&buf, |upload| Op::Link {
-				path,
-				blake3: hex.clone(),
-				size,
-				mtime,
-				spool: upload.file.clone(),
-				rewrite,
-			});
-		let (_upload, op_id) = pushed.map_err(|err| wont_land("save the file", err))?;
-		self.journaled(op_id, Some(ino));
+		let pushed = self.queue.lock_ok().push_link(&buf, |upload| Op::Link {
+			path,
+			blake3: hex.clone(),
+			size,
+			mtime,
+			spool: upload.file.clone(),
+			rewrite,
+		});
+		let (_upload, op_id) =
+			pushed.map_err(|err| room::wont_land(WHO, "save the file", err))?;
+		self.journaled(op_id, Some(ino), parent.as_slice());
 		// A rewrite: the old id stops naming this inode; the ack brings the new
 		if let Some(id) = self.nodes.get_mut(&ino).and_then(|n| n.id.take()) {
-			self.ino_of.remove(&id);
+			self.mint.forget(&id);
 		}
 		if let Some(node) = self.nodes.get_mut(&ino) {
 			node.size = size;
@@ -961,39 +922,96 @@ impl TreeRoom {
 			node.blake3 = Some(hex.clone());
 		}
 		// The bytes are ours already — a re-open reads locally, best effort
-		self.cache.lock().unwrap().put(&hex, &buf).ok();
+		self.cache.lock_ok().put(&hex, &buf).ok();
 		Ok(())
 	}
 }
 
-fn read_at(path: &std::path::Path, offset: u64, size: u32) -> std::io::Result<Vec<u8>> {
-	let mut file = std::fs::File::open(path)?;
-	file.seek(std::io::SeekFrom::Start(offset))?;
-	let mut out = Vec::with_capacity(size as usize);
-	file.take(size as u64).read_to_end(&mut out)?;
-	Ok(out)
+/// The bytes behind a hash, off the wire — what [`room::fault_in`] asks
+/// for on a cache miss.
+fn blob(errands: &mut Errands, hex: &str) -> Result<Vec<u8>, i32> {
+	match errands.ask(Fetch::Blob(hex.into()))? {
+		Landed::Blob(Some(bytes)) => Ok(bytes),
+		Landed::Blob(None) => Err(libc::ENODATA),
+		_ => Err(libc::EIO),
+	}
 }
 
-/// A wire that didn't answer is an IO error the caller retries by asking
-/// again — the mount stays honest instead of hanging.
-fn eio(err: String) -> i32 {
-	log::warn!("tree: {err}");
-	libc::EIO
-}
+impl Room for TreeRoom {
+	fn attr(&mut self, ino: u64) -> Result<Meta, i32> { TreeRoom::attr(self, ino) }
 
-/// A line (or the bytes it names) that won't land on disk, as errno. The
-/// journal's own refusal (its quota) speaks as `Other`; a full disk as
-/// `StorageFull`. Both are "no room": `ENOSPC`. Anything else is `EIO`.
-fn wont_land(what: &str, err: std::io::Error) -> i32 {
-	log::warn!("tree: couldn't {what}: {err}");
-	match err.kind() {
-		std::io::ErrorKind::StorageFull | std::io::ErrorKind::Other => libc::ENOSPC,
-		_ => libc::EIO,
+	fn lookup(&mut self, parent: u64, name: &str) -> Result<Meta, i32> {
+		TreeRoom::lookup(self, parent, name)
+	}
+
+	fn readdir(&mut self, ino: u64, from: i64) -> Result<Vec<Entry>, i32> {
+		self.page(ino, from.max(0) as usize, room::PAGE)
+	}
+
+	fn open(&mut self, ino: u64, write: bool, trunc: bool) -> Result<(), i32> {
+		TreeRoom::open(self, ino, write, trunc)
+	}
+
+	fn read(&mut self, ino: u64, offset: u64, size: u32) -> Result<Vec<u8>, i32> {
+		TreeRoom::read(self, ino, offset, size)
+	}
+
+	/// Nothing leaves the box because a tree file was closed — a birth
+	/// here rides its own queue, not the close.
+	fn release(&mut self, ino: u64) -> Result<Option<Action>, i32> {
+		TreeRoom::release(self, ino).map(|()| None)
+	}
+
+	fn badges(&self, ino: u64) -> Badges {
+		Badges {
+			id: self.id_of(ino),
+			// The tree's own badge for a write on its way is the room-wide
+			// grey check, not a per-entry one: an entry with no id yet is
+			// exactly one this device made and the node hasn't taken
+			pending: self.nodes.get(&ino).is_some_and(|n| n.id.is_none()),
+			placeholder: self.is_placeholder(ino),
+		}
+	}
+
+	fn create(&mut self, parent: u64, name: &str) -> Result<Meta, i32> {
+		TreeRoom::create(self, parent, name)
+	}
+
+	fn mkdir(&mut self, parent: u64, name: &str) -> Result<Meta, i32> {
+		TreeRoom::mkdir(self, parent, name)
+	}
+
+	fn unlink(&mut self, parent: u64, name: &str) -> Result<(), i32> {
+		TreeRoom::unlink(self, parent, name)
+	}
+
+	fn rmdir(&mut self, parent: u64, name: &str) -> Result<(), i32> {
+		TreeRoom::rmdir(self, parent, name)
+	}
+
+	fn rename(
+		&mut self,
+		parent: u64,
+		name: &str,
+		new_parent: u64,
+		new_name: &str,
+	) -> Result<(), i32> {
+		TreeRoom::rename(self, parent, name, new_parent, new_name)
+	}
+
+	fn truncate(&mut self, ino: u64, size: u64) -> Result<(), i32> {
+		TreeRoom::truncate(self, ino, size)
+	}
+
+	fn write(&mut self, ino: u64, offset: u64, data: &[u8]) -> Result<u32, i32> {
+		TreeRoom::write(self, ino, offset, data)
 	}
 }
 
 #[cfg(test)]
 mod tests {
+	use std::time::Duration;
+
 	use common::test_env::TmpDir;
 
 	use super::*;
@@ -1075,7 +1093,7 @@ mod tests {
 
 	/// An entry the node already holds, as a listing would have left it.
 	fn seed_file(room: &mut TreeRoom, name: &str, id: &str, bytes: &[u8]) -> u64 {
-		let ino = room.alloc_ino();
+		let ino = room.mint.alloc();
 		room.nodes.insert(ino, Node {
 			parent: TREE_ROOT_INO,
 			name: name.into(),
@@ -1090,7 +1108,7 @@ mod tests {
 			.entry(TREE_ROOT_INO)
 			.or_default()
 			.insert(name.into(), ino);
-		room.ino_of.insert(id.into(), ino);
+		room.mint.names(id, ino);
 		ino
 	}
 
@@ -1191,7 +1209,7 @@ mod tests {
 		);
 		assert_eq!(room.meta_of(a).unwrap().size, 0, "nothing landed");
 
-		room.hold = 16;
+		room.bufs.set_hold(16);
 		assert!(room.write(a, 0, &[7u8; 12]).is_ok());
 		let b = room.create(TREE_ROOT_INO, "b.bin").unwrap().ino;
 		assert!(room.write(b, 0, &[7u8; 4]).is_ok(), "exactly full is fine");
@@ -1227,7 +1245,7 @@ mod tests {
 			"the close itself is fine: the bytes are journaled"
 		);
 		// The drainer's first pass, nudged by the close: have, then the name
-		assert!(room.courier.settle(PATIENT), "the pass ends");
+		assert!(room.errands.courier().settle(PATIENT), "the pass ends");
 		room.settle();
 		assert_eq!(door.asked(), vec!["/kurji/ingest/have", "/kurji/tree/link"]);
 		assert_eq!(room.pending_count(), 1, "the 401 must not drop the op");
@@ -1302,8 +1320,8 @@ mod tests {
 		]);
 		assert_eq!(room.pending_count(), 0);
 		assert_eq!(room.nodes[&ino].id.as_deref(), Some("new_id"));
-		assert_eq!(room.ino_of.get("new_id"), Some(&ino));
-		assert!(!room.ino_of.contains_key("old_id"));
+		assert_eq!(room.mint.known("new_id"), Some(ino));
+		assert_eq!(room.mint.known("old_id"), None);
 	}
 
 	/// A retry after the wire died between the rm and the link: the old
@@ -1382,7 +1400,7 @@ mod tests {
 			assert_eq!(room.pending_count(), 1);
 		}
 		let room = room_at(&door, &dir, None, PATIENT);
-		assert!(room.courier.drain(PATIENT));
+		assert!(room.errands.courier().drain(PATIENT));
 		assert_eq!(room.pending_count(), 0, "carried out at the next mount");
 		assert_eq!(door.asked(), vec!["/kurji/tree/mkdir"]);
 	}
@@ -1404,5 +1422,216 @@ mod tests {
 		want.extend_from_slice(&[0, 0, 0, 0, 0xbf]);
 		assert_eq!(room.read(ino, 0, 64), Ok(want));
 		assert_eq!(room.release(ino), Ok(()), "and it's born");
+	}
+
+	/// **R7** — a refused birth used to be a permanent ghost. The node says
+	/// no (a name somebody else won, say); the op left the queue, but the
+	/// entry stayed, with no id — and `learn` re-merges every unlanded local
+	/// entry into each fresh listing, so no amount of re-listing could make
+	/// it go away. It's gone now, and what the node holds is the view.
+	///
+	/// *An announced behaviour change: a refused write disappears from the
+	/// listing instead of ghosting.*
+	#[test]
+	fn a_refused_birth_leaves_the_view_and_a_relist_agrees() {
+		let dir = TmpDir::new("dacru_canon", "refused_birth");
+		let door = Door::open(vec![
+			// the birth: the bytes are already there, and the link is refused
+			(200, r#"{"missing":[]}"#),
+			(409, "somebody else holds that name"),
+			// and then the node's own listing, which never had it
+			(
+				200,
+				r#"{"entries":[{"name":"theirs.txt","id":"t","kind":"file"}],"more":false}"#,
+			),
+		]);
+		let mut room = room_at(&door, &dir, None, PATIENT);
+		let (ino, released) = birth(&mut room, "mine.txt", b"mine");
+		assert_eq!(
+			released,
+			Ok(()),
+			"the close is fine: the bytes are journaled"
+		);
+		assert_eq!(room.drain(), 1, "the node answered — with a no");
+		assert_eq!(room.pending_count(), 0, "the op is off the queue");
+
+		let listed: Vec<String> = room
+			.readdir(TREE_ROOT_INO)
+			.expect("the root lists")
+			.into_iter()
+			.map(|e| e.name)
+			.collect();
+		assert_eq!(listed, vec!["theirs.txt"], "the refused birth is gone");
+		assert_eq!(room.attr(ino), Err(libc::ENOENT), "and stats as gone");
+		assert_eq!(room.lookup(TREE_ROOT_INO, "mine.txt"), Err(libc::ENOENT));
+		// A second listing agrees — this is where the ghost used to come back
+		let again: Vec<String> = room
+			.readdir(TREE_ROOT_INO)
+			.expect("the root lists again")
+			.into_iter()
+			.map(|e| e.name)
+			.collect();
+		assert_eq!(again, vec!["theirs.txt"], "the view converged");
+	}
+
+	/// A refused `mkdir` goes the same way, and takes its own listing with
+	/// it — nothing under a folder the node refused is reachable.
+	#[test]
+	fn a_refused_mkdir_takes_its_listing_with_it() {
+		let dir = TmpDir::new("dacru_canon", "refused_mkdir");
+		let door = Door::open(vec![
+			(403, "not your tree"),
+			(200, r#"{"entries":[],"more":false}"#),
+		]);
+		let mut room = room_at(&door, &dir, None, PATIENT);
+		let made = room.mkdir(TREE_ROOT_INO, "notes").expect("a local mkdir");
+		assert_eq!(room.drain(), 1);
+		assert_eq!(room.readdir(TREE_ROOT_INO), Ok(vec![]), "not in the root");
+		assert_eq!(room.readdir(made.ino), Err(libc::ENOENT), "and not a dir");
+	}
+
+	/// **R11** — a queue the last mount left is not a reason to answer `[]`.
+	/// The room-wide pending count used to manufacture an empty listing for
+	/// every directory it had never fetched, so a mount that came up offline
+	/// over a leftover queue read the whole tree as empty — and a person
+	/// re-dropped files that were never lost, making duplicate Links.
+	#[test]
+	fn a_leftover_queue_never_reads_as_an_empty_tree() {
+		let dir = TmpDir::new("dacru_canon", "leftover_listing");
+		{
+			// A mount that queued an op and never carried it out
+			let mut room = room_at(&Door::open(vec![]), &dir, None, PATIENT);
+			room.mkdir(TREE_ROOT_INO, "d").unwrap();
+			assert_eq!(room.pending_count(), 1);
+		}
+		let door = Door::stalled();
+		let mut room = room_at(&door, &dir, None, Duration::from_millis(200));
+		room.fresh.clear(); // a fresh mount holds no listing
+		assert_eq!(room.pending_count(), 1, "the queue survived");
+		assert_eq!(
+			room.readdir(TREE_ROOT_INO),
+			Err(libc::EAGAIN),
+			"still coming — never an empty tree"
+		);
+		assert_eq!(
+			room.lookup(TREE_ROOT_INO, "anything"),
+			Err(libc::EAGAIN),
+			"and a lookup says the same"
+		);
+	}
+
+	/// …while a directory with an op of *its own* queued still serves the
+	/// local view: a listing would answer with it as it was before the op.
+	#[test]
+	fn a_dir_this_device_just_wrote_in_serves_what_it_knows() {
+		let dir = TmpDir::new("dacru_canon", "pending_dir");
+		let door = Door::stalled();
+		let mut room = room_at(&door, &dir, None, Duration::from_millis(200));
+		let d = room.mkdir(TREE_ROOT_INO, "d").expect("a local mkdir");
+		room.fresh.clear();
+		let rows = room
+			.readdir(TREE_ROOT_INO)
+			.expect("the root has a queued op of its own");
+		assert_eq!(rows.len(), 1, "the folder this device just made");
+		assert_eq!(rows[0].name, "d");
+		// The folder itself has no op of its own and no id on the node — the
+		// honest answer is that it's empty, not that it's still coming
+		assert_eq!(room.readdir(d.ino), Ok(vec![]));
+	}
+
+	/// A name no filesystem would hold is refused here, where it can still
+	/// be explained — the cap the dock had and the tree room didn't.
+	#[test]
+	fn a_name_too_long_to_be_a_filename_is_refused() {
+		let dir = TmpDir::new("dacru_canon", "long_name");
+		let door = Door::open(vec![]);
+		let mut room = room_at(&door, &dir, None, PATIENT);
+		let long = "a".repeat(crate::naming::NAME_CAP + 1);
+		assert_eq!(room.create(TREE_ROOT_INO, &long).err(), Some(libc::EINVAL));
+		assert_eq!(room.mkdir(TREE_ROOT_INO, &long).err(), Some(libc::EINVAL));
+		assert_eq!(room.pending_count(), 0, "nothing rode the journal");
+		assert!(room.create(TREE_ROOT_INO, "fine.txt").is_ok());
+	}
+
+	/// **P10** — a write forgets what's on its way about the directory it
+	/// wrote in, and nothing else. Every non-`Blob` fetch used to go, the
+	/// tree's own root id and the counter's records included, so a stream of
+	/// writes kept restarting refreshes that had nothing to do with them.
+	#[test]
+	fn a_write_only_forgets_its_own_dirs_refresh() {
+		let dir = TmpDir::new("dacru_canon", "scoped_drops");
+		let door = Door::stalled();
+		let mut room = room_at(&door, &dir, None, Duration::from_millis(100));
+		// A child the node knows, so its listing has an id to be asked by
+		let kid = room.mint.alloc();
+		room.nodes.insert(kid, Node {
+			parent: TREE_ROOT_INO,
+			name: "kid".into(),
+			id: Some("kid_id".into()),
+			is_dir: true,
+			size: 0,
+			mtime_ns: 1,
+			blake3: None,
+		});
+		room
+			.kids
+			.entry(TREE_ROOT_INO)
+			.or_default()
+			.insert("kid".into(), kid);
+		room.mint.names("kid_id", kid);
+		room.fresh.clear();
+		assert_eq!(room.readdir(kid), Err(libc::EAGAIN), "cold, and on its way");
+		assert!(room.readdir(TREE_ROOT_INO).is_ok(), "what's here answers");
+		let roots = Fetch::Listing {
+			dir_id: "tree_id".into(),
+		};
+		let kids = Fetch::Listing {
+			dir_id: "kid_id".into(),
+		};
+		assert!(
+			room.errands.waiting_on(&roots),
+			"the root's listing is coming"
+		);
+		assert!(room.errands.waiting_on(&kids), "and the child's");
+
+		room.mkdir(TREE_ROOT_INO, "made").expect("a local mkdir");
+		assert!(
+			!room.errands.waiting_on(&roots),
+			"the root's own refresh would land it as it was before the mkdir"
+		);
+		assert!(
+			room.errands.waiting_on(&kids),
+			"the child's refresh is still true — the write wasn't in it"
+		);
+	}
+
+	/// The trait `fs.rs` will dispatch through answers a page at a time,
+	/// out of the same sorted listing `readdir` answers whole (P3).
+	#[test]
+	fn the_trait_answers_one_page_at_a_time() {
+		let dir = TmpDir::new("dacru_canon", "pages");
+		let door = Door::open(vec![]);
+		let mut room = room_at(&door, &dir, None, PATIENT);
+		for n in 0..(room::PAGE + 5) {
+			room
+				.mkdir(TREE_ROOT_INO, &format!("d{n:05}"))
+				.expect("a local mkdir");
+		}
+		let first = Room::readdir(&mut room, TREE_ROOT_INO, 0).expect("a page");
+		assert_eq!(first.len(), room::PAGE, "a page, not the lot");
+		assert_eq!(first[0].name, "d00000");
+		let next = Room::readdir(&mut room, TREE_ROOT_INO, room::PAGE as i64).unwrap();
+		assert_eq!(next.len(), 5, "the last page is short");
+		assert_eq!(next[0].name, format!("d{:05}", room::PAGE));
+		assert!(
+			Room::readdir(&mut room, TREE_ROOT_INO, 99_999)
+				.unwrap()
+				.is_empty()
+		);
+		assert_eq!(
+			room.readdir(TREE_ROOT_INO).unwrap().len(),
+			room::PAGE + 5,
+			"and the whole listing is still the whole listing"
+		);
 	}
 }

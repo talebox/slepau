@@ -8,8 +8,14 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
 const toml = readFileSync(new URL("../../../config/regex.toml", import.meta.url), "utf8")
-for (const [, name, value] of toml.matchAll(/^(\w+) = '(.*)'$/gm))
+// Both quote styles. The table writes patterns as TOML literal strings and
+// the human-readable hints as basic ones, and a name this pass skips is not
+// an error anywhere downstream — `new RegExp(undefined)` is `/undefined/`,
+// which quietly matches nothing this suite feeds it.
+for (const [, name, value] of toml.matchAll(/^(\w+) = ['"](.*)['"]$/gm))
 	process.env[`REGEX_${name}`] ??= value
+for (const name of ["TITLE", "ACCESS", "PROQUINT"])
+	if (!process.env[`REGEX_${name}`]) throw new Error(`config/regex.toml: no ${name}`)
 
 const { chunkValueToHtml, mdToHtml, valueTransform } = await import("./formatting.js")
 

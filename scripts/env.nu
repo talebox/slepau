@@ -1,12 +1,20 @@
 #!/bin/nu
 
-# The env every script and every cargo invocation needs: config/regex.toml
-# (read at compile time by common's `env!`), the version, the build time.
+# The env the *web* build needs: config/regex.toml (Parcel inlines
+# `process.env.REGEX_*` — web/common/utils/regex.js), the version, the
+# build time.
+#
+# Cargo needs none of it. `common/build.rs` and `dacru/build.rs` read the
+# same table themselves and chunk's page template resolves in
+# `slepau/chunk/build.rs`, so bare `cargo check` works and rust-analyzer is
+# green on a fresh clone (docs/ram.md, T2). `CHUNK_PAGE_PATH` used to be
+# set here and is deliberately gone: pointing every build at a bundle that
+# a clone hasn't built yet is exactly the failure T2 removed. It survives
+# as an *override* the build script reads when something sets it.
 export def --env load_env [] {
 	open "config/regex.toml" | flatten | rotate --ccw | rename name value | reduce -f {} {|it,acc| $acc | upsert $"REGEX_($it.name)" $it.value} | load-env
 	$env.APP_VERSION = (open Cargo.toml | get workspace.package.version)
 	$env.APP_BUILD_TIME = (date now | format date "%D %R")
-	$env.CHUNK_PAGE_PATH = $"(pwd)/web/dist/chunk/page.html"
 }
 
 # `load_env` plus config/prod.toml.

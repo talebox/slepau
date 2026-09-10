@@ -695,18 +695,17 @@ async fn judge_pass(
 			// unless something the rule watches moved — or a person is
 			// looking at it right now (the nudge), in which case the group
 			// is re-read as it stands, and the cache says what that costs
-			if !nudged
-				&& let Some(then) = db.judged().get(&g.id)
-				&& let Some(j) = db.judgment(&then.key)
-			{
-				let rejudge = judge::wants_rejudge(then, &marks);
-				let fresh_refusal = j.refused().is_some()
-					&& now.saturating_sub(j.when) < judgment::REFUSAL_TTL_SECS;
-				if j.refused().is_none() && !rejudge {
+			if !nudged && let Some(then) = db.judged().get(&g.id) {
+				let standing = db.judgment(&then.key).filter(|j| j.refused().is_none());
+				if standing.is_some() && !judge::wants_rejudge(then, &marks) {
 					stats.judge_hits += 1;
 					continue;
 				}
-				if fresh_refusal {
+				// A refusal on this group, still cooling off. It rides
+				// beside the standing key rather than in place of it (C3),
+				// so only the *asking* waits — the description a person can
+				// already see is untouched.
+				if judge::refusal_cooling(then, now, |k| db.judgment(k)) {
 					continue;
 				}
 			}
@@ -802,8 +801,22 @@ async fn judge_pass(
 			c.key.clone(),
 			judgment::refusal(&env.big_model, reason, now),
 		);
-		db.judged_mut()
-			.insert(c.group.id.clone(), c.marks.judged(&c.key, now));
+		// Whatever the person can already see stays on screen: `key` keeps
+		// naming the standing description and the refusal rides in its own
+		// fields (C3). Only when this group has never had a good answer
+		// does its own input key stand in.
+		let standing = db
+			.judged()
+			.get(&c.group.id)
+			.filter(|then| {
+				db.judgment(&then.key)
+					.is_some_and(|j| j.refused().is_none())
+			})
+			.map(|then| then.key.clone());
+		let row = c
+			.marks
+			.refused(standing.as_deref().unwrap_or(&c.key), &c.key, now);
+		db.judged_mut().insert(c.group.id.clone(), row);
 	};
 	for c in queue {
 		if left.beneath(&c.group.id) {
@@ -2718,6 +2731,80 @@ mod tests {
 			assert!(db.judged().is_empty());
 			assert!(db.patience.big_until > 0, "room owed, doubling");
 		}
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// **C3.** "What a person already saw stays." A refusal used to be
+	/// written into `judged.key` itself, and `group_judgment` wants an
+	/// answer that isn't refused — so the description a person was
+	/// looking at vanished from the facets for an hour and a budget,
+	/// because a model had gone strange for one reply. The refusal rides
+	/// beside the standing key now.
+	#[tokio::test]
+	async fn a_refusal_holds_the_asking_back_and_leaves_the_placard_standing() {
+		let up = Arc::new(Upstream {
+			chat_reply: RwLock::new(GOOD.into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("refusal_render");
+		let mut env = env_at(&base, &dir);
+		env.chat = None;
+		let db = db_with(vec![("hosts/a/taxes", 3)]);
+		let client = reqwest::Client::new();
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p.judge_calls, 1, "{p:?}");
+		let good = db.read().unwrap().judged()["hosts/a/taxes"].key.clone();
+		assert!(db.read().unwrap().facet("anna", "label/home/taxes").is_ok());
+
+		// A person says something, which is a new question — and the model
+		// answers it with prose
+		db.write()
+			.unwrap()
+			.told_mut()
+			.insert("t1".into(), crate::told::Told {
+				id: "t1".into(),
+				group: Some("hosts/a/taxes".into()),
+				text: "these are the 2019 letters".into(),
+				by: "anna".into(),
+				when: 500,
+				..Default::default()
+			});
+		*up.chat_reply.write().unwrap() = "Sure! Here you go.".into();
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!((p.judge_calls, p.judge_refusals), (1, 1), "{p:?}");
+		{
+			let db = db.read().unwrap();
+			let then = &db.judged()["hosts/a/taxes"];
+			assert_eq!(then.key, good, "the standing key never moved");
+			assert!(
+				!then.refused_key.is_empty(),
+				"and the refusal is remembered"
+			);
+			assert_eq!(
+				db.judgment(&then.refused_key).unwrap().refused(),
+				Some("the reply wasn't JSON"),
+				"named"
+			);
+			assert_eq!(
+				judgment_of_group(&db, "hosts/a/taxes")
+					.as_ref()
+					.and_then(|j| j.topic().map(str::to_string))
+					.as_deref(),
+				Some("home/taxes"),
+				"the description a person can see is still there"
+			);
+			assert!(
+				db.facet("anna", "label/home/taxes").is_ok(),
+				"and so is the facet it renders"
+			);
+		}
+
+		// Fresh refusal: the question waits, and the placard keeps standing
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!((p.judge_calls, p.judge_refusals), (0, 0), "{p:?}");
+		assert!(db.read().unwrap().facet("anna", "label/home/taxes").is_ok());
 		std::fs::remove_dir_all(&dir).ok();
 	}
 

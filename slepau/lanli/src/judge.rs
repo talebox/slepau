@@ -19,7 +19,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use smuni::{
-	judgment::Judgment,
+	judgment::{self, Judgment},
 	rules::{DateSource, civil_ymd},
 };
 
@@ -727,6 +727,41 @@ pub struct Judged {
 	/// changed.
 	pub names: u64,
 	pub when: u64,
+	/// The key of the last **refusal** on this group, and when it landed
+	/// — empty and 0 when the last word was a real answer.
+	///
+	/// A refusal used to be written into `key` itself, which un-rendered
+	/// the description a person was already looking at: `group_judgment`
+	/// wants an answer that isn't refused, so the facets lost the pile
+	/// for an hour and a budget while a model that had gone strange got
+	/// its next go. The refusal belongs beside the standing key, not in
+	/// place of it — the TTL still holds the asking back, and what a
+	/// person already saw stays (C3).
+	pub refused_key: String,
+	pub refused_when: u64,
+}
+
+/// Is the last refusal on this group still cooling off — has the
+/// question been asked and turned down inside the TTL, so it is not
+/// worth asking again yet? `cached` answers the judgment cache.
+///
+/// **One clock, not two.** The refusal row carries when it landed and
+/// that is the clock the TTL has always run on; `refused_when` is the
+/// fallback for a refusal the cache has since dropped, and a row from
+/// before the sibling fields kept its refusal in `key` itself, which
+/// reads exactly the same way.
+pub fn refusal_cooling<'a>(
+	then: &Judged,
+	now: u64,
+	cached: impl Fn(&str) -> Option<&'a Judgment>,
+) -> bool {
+	if !then.refused_key.is_empty() {
+		return match cached(&then.refused_key) {
+			Some(j) => j.cooling(now, judgment::REFUSAL_TTL_SECS),
+			None => now.saturating_sub(then.refused_when) < judgment::REFUSAL_TTL_SECS,
+		};
+	}
+	cached(&then.key).is_some_and(|j| j.cooling(now, judgment::REFUSAL_TTL_SECS))
 }
 
 /// What a group looks like **right now**, as the re-judgment rule
@@ -766,8 +801,8 @@ impl Marks {
 		}
 	}
 
-	/// The memory to keep once this group has been judged — or refused —
-	/// under `key`.
+	/// The memory to keep once this group has been judged under `key`. A
+	/// good answer clears whatever refusal stood before it.
 	pub fn judged(&self, key: &str, when: u64) -> Judged {
 		Judged {
 			key: key.to_string(),
@@ -778,6 +813,21 @@ impl Marks {
 			answer: self.answer,
 			names: self.names,
 			when,
+			refused_key: String::new(),
+			refused_when: 0,
+		}
+	}
+
+	/// The memory to keep when the question was **refused**: `standing`
+	/// still names whatever the person can see (the description that was
+	/// already there, or this input's own key when there was none), and
+	/// the refusal rides beside it so the TTL can hold the next ask back
+	/// without evicting the render (C3).
+	pub fn refused(&self, standing: &str, refusal: &str, when: u64) -> Judged {
+		Judged {
+			refused_key: refusal.to_string(),
+			refused_when: when,
+			..self.judged(standing, when)
 		}
 	}
 }

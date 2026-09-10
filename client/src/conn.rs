@@ -19,7 +19,11 @@
 //! when the door says no does anyone hear [`Status::SignedOut`].
 
 use std::{
-	collections::HashMap, future::Future, path::PathBuf, pin::Pin, sync::Arc,
+	collections::HashMap,
+	future::Future,
+	path::{Path, PathBuf},
+	pin::Pin,
+	sync::Arc,
 	time::Duration,
 };
 
@@ -2013,6 +2017,81 @@ pub async fn refresh(
 	String::from_utf8(plain).map_err(|_| format!("{host}'s session isn't text"))
 }
 
+/// What the one token goes by in a data dir. Named here because the
+/// renewal below reads it, and a second spelling of "token" would be a
+/// second session.
+pub const TOKEN_FILE: &str = "token";
+/// …and this device's identity key, which is what vouches for a renewal.
+pub const DEVICE_KEY_FILE: &str = "device.key";
+
+/// **Asks the door for a fresh session and saves it** — [`refresh`] with
+/// the data dir's keys found for you, and the answer written where the
+/// next verb will look. No due check: this is for a caller the node has
+/// just told its token is done (`crate::media`).
+///
+/// `Err` is the reason in a person's words, and nothing was written.
+pub async fn renew_saved(cfg: &Config, data: &Path) -> Result<String, String> {
+	use secret::TokenStore;
+	let store = secret::FileToken::new(data.join(TOKEN_FILE));
+	let token = store
+		.get()
+		.ok_or("there's no session here to renew — sign in first")?;
+	let user = secret::claims(&token)
+		.map(|c| c.user)
+		.filter(|u| !u.is_empty())
+		.ok_or("that session doesn't say whose it is")?;
+	let key = DeviceKey::open(data.join(DEVICE_KEY_FILE))
+		.map_err(|err| format!("couldn't read this device's key: {err}"))?;
+	let fresh = refresh(cfg, &key, &user).await?;
+	store
+		.set(&fresh)
+		.map_err(|err| format!("couldn't save the new session: {err}"))?;
+	Ok(fresh)
+}
+
+/// **The token to send with, renewed at the door when it's due** — what a
+/// mount's session does on its own ([`due`] → [`refresh`]), for the
+/// one-shot verbs and the watcher that have no session running.
+///
+/// `None` means nobody is signed in here. A renewal that doesn't take
+/// leaves the old token in hand — the node is the one who gets to judge
+/// it, and a send that then fails says so — and hands `(user, why)` to
+/// `on_trouble`, which is where a caller puts its one warm line.
+///
+/// Safe for two processes over one data dir (a mount and a CLI verb, which
+/// is the normal case): both may ask, both get a usable session, and the
+/// last writer wins. The token file is written whole and renamed
+/// ([`secret::FileToken`]), so a reader sees one session or the other and
+/// never half of one.
+pub async fn keep_fresh_with(
+	cfg: &Config,
+	data: &Path,
+	on_trouble: impl FnOnce(&str, &str),
+) -> Option<String> {
+	use secret::TokenStore;
+	let token = secret::FileToken::new(data.join(TOKEN_FILE)).get()?;
+	if !due(&token, now_secs()) {
+		return Some(token);
+	}
+	match renew_saved(cfg, data).await {
+		Ok(fresh) => Some(fresh),
+		Err(why) => {
+			let user = secret::claims(&token).map(|c| c.user).unwrap_or_default();
+			on_trouble(&user, &why);
+			Some(token)
+		},
+	}
+}
+
+/// [`keep_fresh_with`], with the trouble logged rather than said out loud
+/// — for a caller with nowhere to say it.
+pub async fn keep_fresh(cfg: &Config, data: &Path) -> Option<String> {
+	keep_fresh_with(cfg, data, |user, why| {
+		warn!("Couldn't renew {user}'s session: {why}")
+	})
+	.await
+}
+
 /// The renewal's memory across sessions: when it last asked, and whether
 /// the person has been told it isn't working. One line the first time, a
 /// debug line after — a mount that can't renew is news once, not every
@@ -2397,6 +2476,59 @@ pub async fn delete_json(
 		.and_then(|c| c.parse::<u16>().ok())
 		.ok_or_else(|| format!("{host} didn't answer with HTTP"))?;
 	Ok((status, body.trim().to_string()))
+}
+
+/// **A refusal in the node's own words**: what it said, with the status in
+/// front of it — and just the status when it said nothing. Every door in
+/// this crate hands its `Err` back through here, so a person sees one
+/// shape whichever one they knocked on.
+pub fn reason(status: u16, body: &str) -> String {
+	let body = body.trim();
+	if body.is_empty() {
+		format!("the node answered {status}")
+	} else {
+		format!("{status}: {body}")
+	}
+}
+
+/// One GET whose answer is JSON: 2xx parses as `T`, a not-found is `None`,
+/// anything else is the node's [`reason`].
+///
+/// Two shapes of not-found, because a node has two ways of not having
+/// something for you: its own 404, and chunk's `403 NotFound` — an id that
+/// exists but that this session has no window on. Neither is an error to
+/// carry up; both mean "not here for you".
+pub async fn get_json<T: for<'de> Deserialize<'de>>(
+	cfg: &Config,
+	endpoint: &str,
+	token: Option<&str>,
+) -> Result<Option<T>, String> {
+	let (status, body) = get_raw(cfg, endpoint, token).await?;
+	let text = String::from_utf8_lossy(&body);
+	if status == 404 || (status == 403 && text.contains("NotFound")) {
+		return Ok(None);
+	}
+	if !(200..300).contains(&status) {
+		return Err(reason(status, &text));
+	}
+	serde_json::from_str(&text)
+		.map(Some)
+		.map_err(|_| "the node's answer didn't make sense".into())
+}
+
+/// One POST with nothing to say — the doors that *do* something rather
+/// than take something. 2xx is done; anything else is the node's
+/// [`reason`].
+pub async fn post_empty(
+	cfg: &Config,
+	endpoint: &str,
+	token: Option<&str>,
+) -> Result<(), String> {
+	let (status, body) = post_raw(cfg, endpoint, token, "application/json", b"").await?;
+	if (200..300).contains(&status) {
+		return Ok(());
+	}
+	Err(reason(status, &body))
 }
 
 /// Pulls `auth=<token>` out of the response's Set-Cookie lines
@@ -4523,5 +4655,135 @@ mod tests {
 		let _door = doors.recv().await.expect("the third dial");
 		assert_eq!(rode.lock().unwrap()[2].as_deref(), Some("fresh.token"));
 		handle.shutdown();
+	}
+
+	// ── the one-shot verbs' renewal (D10) ────────────────────────────────
+
+	/// A saved session for `user`, running out at `exp`.
+	fn saved_token(data: &Path, user: &str, exp: u64) -> String {
+		use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine};
+		use secret::TokenStore;
+		let claims = serde_json::json!({"user": user, "exp": rfc3339_of(exp)}).to_string();
+		let mut bytes = claims.into_bytes();
+		bytes.extend_from_slice(&[0u8; 64]);
+		let token = format!("v4.public.{}", BASE64_URL_SAFE_NO_PAD.encode(bytes));
+		secret::FileToken::new(data.join(TOKEN_FILE))
+			.set(&token)
+			.unwrap();
+		token
+	}
+
+	/// **A session with life left is not renewed** — and not even dialled
+	/// for. A verb that runs every minute must not ask the door every minute.
+	#[tokio::test]
+	async fn a_session_with_life_left_is_the_one_you_send_with() {
+		let dir = TmpDir::new("client_conn", "keep_fresh_held");
+		let token = saved_token(&dir, "anna", now_secs() + 30 * 24 * 3600);
+		// A port nobody is listening on: dialling it at all would fail
+		let cfg = cfg("http://127.0.0.1:1");
+		assert_eq!(keep_fresh(&cfg, &dir).await.as_deref(), Some(&*token));
+		// …and no token at all is no session, not an error
+		let empty = TmpDir::new("client_conn", "keep_fresh_none");
+		assert_eq!(keep_fresh(&cfg, &empty).await, None);
+	}
+
+	/// **A session at its cliff is renewed at the home door and saved** —
+	/// the one renewal story a mount, `watch` and every one-shot verb share,
+	/// so the next verb finds a fresh token instead of asking again.
+	#[tokio::test]
+	async fn a_due_session_is_renewed_at_the_door_and_written_down() {
+		use secret::TokenStore;
+		let dir = TmpDir::new("client_conn", "keep_fresh_renew");
+		saved_token(&dir, "john", now_secs().saturating_sub(3600));
+		DeviceKey::open(dir.join(DEVICE_KEY_FILE)).unwrap();
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let port = listener.local_addr().unwrap().port();
+		let asks = Arc::new(AtomicUsize::new(0));
+		let (go, go_rx) = mpsc::unbounded_channel();
+		tokio::spawn(refresh_door(listener, "fresh.token", asks.clone(), go_rx));
+		go.send(()).unwrap();
+		let cfg = cfg(&format!("http://127.0.0.1:{port}"));
+		assert_eq!(keep_fresh(&cfg, &dir).await.as_deref(), Some("fresh.token"));
+		assert_eq!(asks.load(Ordering::SeqCst), 1, "asked once");
+		assert_eq!(
+			secret::FileToken::new(dir.join(TOKEN_FILE))
+				.get()
+				.as_deref(),
+			Some("fresh.token"),
+			"saved where the next verb looks"
+		);
+	}
+
+	/// A renewal the door won't give: the old token rides on — the node is
+	/// the one who gets to judge it — and the caller hears who and why, once,
+	/// for its one warm line.
+	#[tokio::test]
+	async fn a_renewal_the_door_refuses_leaves_the_old_session_and_says_so() {
+		let dir = TmpDir::new("client_conn", "keep_fresh_refused");
+		let old = saved_token(&dir, "john", now_secs().saturating_sub(3600));
+		DeviceKey::open(dir.join(DEVICE_KEY_FILE)).unwrap();
+		let (cfg, _) = media_door(403, "this device isn't enrolled here");
+		let mut heard = Vec::new();
+		let token = keep_fresh_with(&cfg, &dir, |user, why| {
+			heard.push((user.to_owned(), why.to_owned()))
+		})
+		.await;
+		assert_eq!(token.as_deref(), Some(&*old), "the node judges it, not us");
+		assert_eq!(heard.len(), 1, "said once: {heard:?}");
+		assert_eq!(heard[0].0, "john", "who to sign in as, if it comes to that");
+		assert!(
+			heard[0].1.contains("isn't enrolled"),
+			"the door's own reason: {}",
+			heard[0].1
+		);
+	}
+
+	/// The JSON GET's two shapes of not-here: the node's own 404, and
+	/// chunk's `403 NotFound` for an id this session has no window on.
+	/// Neither is an error to carry up — a refusal that *is* one comes back
+	/// in the node's own words, which is what [`reason`] is for.
+	#[tokio::test]
+	async fn a_json_get_reads_not_here_two_ways_and_a_no_in_words() {
+		#[derive(Deserialize, Debug, PartialEq)]
+		struct Step {
+			n: u64,
+		}
+		let (cfg, asked) = media_door(200, r#"{"n":3}"#);
+		assert_eq!(
+			get_json::<Step>(&cfg, "/chunk/history/konud_gabov", Some("tok")).await,
+			Ok(Some(Step { n: 3 }))
+		);
+		assert!(
+			asked
+				.lock()
+				.unwrap()
+				.0
+				.starts_with("GET /chunk/history/konud_gabov"),
+			"a GET, at the endpoint it was given"
+		);
+		let (cfg, _) = media_door(404, "");
+		assert_eq!(get_json::<Step>(&cfg, "/x", None).await, Ok(None));
+		let (cfg, _) = media_door(403, r#""NotFound""#);
+		assert_eq!(get_json::<Step>(&cfg, "/x", None).await, Ok(None));
+		let (cfg, _) = media_door(403, r#""AuthError""#);
+		assert_eq!(
+			get_json::<Step>(&cfg, "/x", None).await,
+			Err(r#"403: "AuthError""#.into())
+		);
+		let (cfg, _) = media_door(200, "not json");
+		assert!(get_json::<Step>(&cfg, "/x", None).await.is_err());
+		// …and the empty POST, for the doors that do something rather than
+		// take something
+		let (cfg, asked) = media_door(200, "");
+		assert_eq!(
+			post_empty(&cfg, "/chunk/rebuild", Some("tok")).await,
+			Ok(())
+		);
+		assert!(asked.lock().unwrap().0.starts_with("POST /chunk/rebuild"));
+		let (cfg, _) = media_door(500, "");
+		assert_eq!(
+			post_empty(&cfg, "/x", None).await,
+			Err("the node answered 500".into())
+		);
 	}
 }

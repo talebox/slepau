@@ -18,6 +18,15 @@
 //!   written to a `pins` sidecar beside the fanout (one line each) and
 //!   [`BlobCache::open`] reads them back, so a blob the person told the
 //!   mount to keep is still kept the next morning.
+//!
+//! And the rule those two only keep together: **the dir is the truth, not
+//! this process's memory of it.** One data dir can have two caches open at
+//! once — `dacru pin` opens its own over the live mount's (R4) — so the
+//! sidecar is the shared record of what is pinned, read again before
+//! anything is ever deleted, and never rewritten from one instance's idea
+//! of the whole set. Same for the bytes: an eviction pass re-scans, so two
+//! instances can't each spend the whole quota and leave the dir at twice
+//! its bound.
 
 use std::{
 	collections::{BTreeSet, HashMap},
@@ -84,6 +93,40 @@ fn address(hex: &str) -> Option<String> {
 		.map(|h| h.to_hex().to_string())
 }
 
+/// Everything the fanout holds right now: `(address, bytes, mtime secs)`,
+/// oldest first — so last-use order survives a restart roughly in shape,
+/// and so a second instance's landings are visible to this one at all.
+/// Anything not named like an address is not a blob and is not counted.
+fn scan(dir: &Path) -> io::Result<Vec<(String, u64, u64)>> {
+	let mut found: Vec<(String, u64, u64)> = Vec::new();
+	for l1 in fs::read_dir(dir)?.flatten() {
+		if !l1.path().is_dir() {
+			continue;
+		}
+		for l2 in fs::read_dir(l1.path())?.flatten() {
+			if !l2.path().is_dir() {
+				continue;
+			}
+			for f in fs::read_dir(l2.path())?.flatten() {
+				let name = f.file_name().to_string_lossy().into_owned();
+				if address(&name).as_deref() != Some(name.as_str()) {
+					continue;
+				}
+				let Ok(meta) = f.metadata() else { continue };
+				let mtime = meta
+					.modified()
+					.ok()
+					.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+					.map(|d| d.as_secs())
+					.unwrap_or(0);
+				found.push((name, meta.len(), mtime));
+			}
+		}
+	}
+	found.sort_by_key(|(_, _, mtime)| *mtime);
+	Ok(found)
+}
+
 impl BlobCache {
 	/// Opens (and scans) the cache at `dir`, creating it if it's new.
 	/// Last-use order is seeded from file mtimes, so LRU survives a
@@ -91,32 +134,7 @@ impl BlobCache {
 	pub fn open(dir: impl Into<PathBuf>, quota: u64) -> io::Result<Self> {
 		let dir = dir.into();
 		fs::create_dir_all(&dir)?;
-		let mut found: Vec<(String, u64, u64)> = Vec::new();
-		for l1 in fs::read_dir(&dir)?.flatten() {
-			if !l1.path().is_dir() {
-				continue;
-			}
-			for l2 in fs::read_dir(l1.path())?.flatten() {
-				if !l2.path().is_dir() {
-					continue;
-				}
-				for f in fs::read_dir(l2.path())?.flatten() {
-					let name = f.file_name().to_string_lossy().into_owned();
-					if address(&name).as_deref() != Some(name.as_str()) {
-						continue;
-					}
-					let Ok(meta) = f.metadata() else { continue };
-					let mtime = meta
-						.modified()
-						.ok()
-						.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-						.map(|d| d.as_secs())
-						.unwrap_or(0);
-					found.push((name, meta.len(), mtime));
-				}
-			}
-		}
-		found.sort_by_key(|(_, _, mtime)| *mtime);
+		let found = scan(&dir)?;
 		let used = found.iter().map(|(_, size, _)| size).sum();
 		let tick = found.len() as u64;
 		// What the person told the mount to keep, last time it ran
@@ -184,9 +202,20 @@ impl BlobCache {
 		if size > self.quota {
 			return Err(CacheError::Full);
 		}
-		while self.used + size > self.quota {
-			if !self.evict_one() {
-				return Err(CacheError::Full);
+		if self.used + size > self.quota {
+			// About to delete somebody's bytes: look at the dir first, so we
+			// can't evict what another instance just pinned, and can't spend a
+			// quota it is already spending (R4)
+			self.resync();
+			// It may have landed there while we weren't looking, and it may
+			// now fit without evicting anything at all
+			if let Some(path) = self.get(&hex) {
+				return Ok(path);
+			}
+			while self.used + size > self.quota {
+				if !self.evict_one() {
+					return Err(CacheError::Full);
+				}
 			}
 		}
 		let path = fanout(&self.dir, &hex);
@@ -196,13 +225,62 @@ impl BlobCache {
 		fs::write(&part, bytes)?;
 		fs::rename(&part, &path)?;
 		self.tick += 1;
-		self.slots.insert(hex, Slot {
+		// Nothing here was pinned: a blob already on the disk was answered
+		// above, and one that is only in the sidecar has no slot to pin
+		let was = self.slots.insert(hex, Slot {
 			size,
 			last: self.tick,
 			pinned: false,
 		});
-		self.used += size;
+		// Twice-counted bytes are how a cache comes to believe it is fuller
+		// than the disk is: replacing a slot replaces its weight, it never
+		// adds to it
+		self.used = self.used.saturating_sub(was.map_or(0, |s| s.size)) + size;
 		Ok(path)
+	}
+
+	/// **Re-reads the dir**: what is on it, what is pinned. The shared
+	/// record wins over this process's memory of it — a blob another
+	/// instance pinned is pinned here too, a blob it evicted stops counting
+	/// against our quota, and one it landed starts counting.
+	///
+	/// Called before any eviction pass, which is the only moment it matters
+	/// and the only moment worth the scan (a full cache faulting steadily
+	/// pays one dir walk per fault; deleting a pinned blob costs more).
+	/// Last-use order is ours to keep: a slot we already know keeps the tick
+	/// it earned, and a blob this process has never read is colder than one
+	/// it has, which is exactly what LRU means from here.
+	fn resync(&mut self) {
+		let Ok(found) = scan(&self.dir) else {
+			return;
+		};
+		let pinned = read_pins(&self.dir);
+		// Strangers first, in the scan's oldest-mtime-first order (`None`
+		// sorts under `Some`, and the sort is stable), then the ones we know
+		// in the order they earned. Re-numbered after, so the ticks say the
+		// same thing they said before with the strangers folded in.
+		let mut order: Vec<(String, u64, Option<u64>)> = found
+			.into_iter()
+			.map(|(hex, size, _)| {
+				let last = self.slots.get(&hex).map(|s| s.last);
+				(hex, size, last)
+			})
+			.collect();
+		order.sort_by(|a, b| a.2.cmp(&b.2));
+		self.used = order.iter().map(|(_, size, _)| size).sum();
+		self.tick = order.len() as u64;
+		self.slots = order
+			.into_iter()
+			.enumerate()
+			.map(|(i, (hex, size, _))| {
+				let pinned = pinned.contains(&hex);
+				(hex, Slot {
+					size,
+					last: i as u64,
+					pinned,
+				})
+			})
+			.collect();
 	}
 
 	/// Drops the least-recently-used unpinned blob. `false` when nothing
@@ -224,43 +302,54 @@ impl BlobCache {
 		true
 	}
 
-	/// Marks a blob never-evict (the `dacru pin` promise), across restarts.
-	/// `false` when it isn't here to pin.
+	/// Marks a blob never-evict (the `dacru pin` promise), across restarts
+	/// and across instances. `false` when it isn't here to pin.
 	pub fn pin(&mut self, hex: &str) -> bool { self.set_pin(hex, true) }
 	pub fn unpin(&mut self, hex: &str) -> bool { self.set_pin(hex, false) }
 	fn set_pin(&mut self, hex: &str, pinned: bool) -> bool {
 		let Some(hex) = address(hex) else {
 			return false;
 		};
+		if !self.slots.contains_key(&hex) {
+			// It may be there and simply not ours: the mount faulted it in
+			// after this cache opened, and `dacru pin` shouldn't answer "it
+			// isn't here" about a blob that is (R4)
+			self.resync();
+		}
 		let Some(slot) = self.slots.get_mut(&hex) else {
 			return false;
 		};
-		if slot.pinned == pinned {
-			return true;
-		}
 		slot.pinned = pinned;
-		// The bit is only a promise if it outlives the process
-		self.persist_pins();
+		// The bit is only a promise if it outlives the process — and it is
+		// written even when we already believed it, because "we already
+		// believed it" says nothing about what the sidecar holds
+		self.persist_pins(&hex, pinned);
 		true
 	}
 
-	/// Writes the pinned addresses to the `pins` sidecar, whole
-	/// (`write_whole_with`), so a crash never leaves a half-written
-	/// promise. A best effort: a pin the disk refuses is still honoured this
-	/// run, just not remembered.
-	fn persist_pins(&self) {
-		let pinned: BTreeSet<&str> = self
-			.slots
-			.iter()
-			.filter(|(_, s)| s.pinned)
-			.map(|(hex, _)| hex.as_str())
-			.collect();
+	/// Records this one change in the `pins` sidecar: read what is pinned,
+	/// add or drop this address, write the set back whole
+	/// (`write_whole_with`), so a crash never leaves a half-written promise.
+	///
+	/// One address at a time, never the whole set from memory: the sidecar is
+	/// shared with whatever other instance has this dir open, and rewriting
+	/// it from our slots alone would silently forget a blob that instance
+	/// pinned (R4). A best effort in the other direction too — a write the
+	/// disk refuses means the pin is honoured until the next eviction pass
+	/// reads the sidecar back, and not after.
+	fn persist_pins(&self, hex: &str, pinned: bool) {
+		let mut set: BTreeSet<String> = read_pins(&self.dir).into_iter().collect();
+		if pinned {
+			set.insert(hex.to_owned());
+		} else {
+			set.remove(hex);
+		}
 		let path = self.dir.join(PINS_FILE);
-		if pinned.is_empty() {
+		if set.is_empty() {
 			fs::remove_file(&path).ok();
 			return;
 		}
-		let mut body = pinned.into_iter().collect::<Vec<_>>().join("\n");
+		let mut body = set.into_iter().collect::<Vec<_>>().join("\n");
 		body.push('\n');
 		write_whole_with(&path, |file| file.write_all(body.as_bytes())).ok();
 	}
@@ -463,6 +552,122 @@ mod tests {
 			!cache.contains(&hex_of(a)),
 			"unpinned, it's evictable again"
 		);
+	}
+
+	/// Every blob byte the dir is actually holding, whoever put it there.
+	fn bytes_in(dir: &Path) -> u64 {
+		scan(dir).unwrap().iter().map(|(_, size, _)| size).sum()
+	}
+
+	/// **R4**: `dacru pin` opens a second cache over the live mount's dir, so
+	/// a pin made there lives in *that* process's memory and the sidecar is
+	/// the only thing the mount can see. The mount must not evict what the
+	/// person just told it to keep — which is the whole promise `pin` makes.
+	#[test]
+	fn a_pin_another_instance_just_made_is_honoured() {
+		let tmp = TmpDir::new("blobs", "pin_race");
+		let dir = tmp.join("cache");
+		let (a, b, c) = (b"aaaa", b"bbbb", b"cccc");
+		// The mount, with both blobs faulted in and no pins to its name
+		let mut mount = BlobCache::open(&dir, 8).unwrap();
+		mount.put(&hex_of(a), a).unwrap();
+		mount.put(&hex_of(b), b).unwrap();
+		// `dacru pin`: its own cache over the same dir, pinning one
+		let mut cli = BlobCache::open(&dir, 8).unwrap();
+		assert!(cli.pin(&hex_of(a)));
+		// …and now the mount, which never heard about it, needs room
+		mount.put(&hex_of(c), c).unwrap();
+		assert!(
+			mount.contains(&hex_of(a)),
+			"the pin the other instance made held"
+		);
+		assert!(
+			fanout(&dir, &hex_of(a)).exists(),
+			"…and the bytes are there"
+		);
+		assert!(!mount.contains(&hex_of(b)), "the unpinned one went instead");
+		// And the CLI's unpin travels the same way back
+		assert!(cli.unpin(&hex_of(a)));
+		let mut mount = BlobCache::open(&dir, 8).unwrap();
+		mount.put(&hex_of(b"dddd"), b"dddd").unwrap();
+		mount.put(&hex_of(b"eeee"), b"eeee").unwrap();
+		assert!(
+			!mount.contains(&hex_of(a)),
+			"unpinned over there, evictable over here"
+		);
+	}
+
+	/// The same disagreement the other way round: `dacru pin` names a blob
+	/// the *mount* faulted in after the CLI's cache opened. It is on the
+	/// disk, so "it isn't in your cache yet" would be a lie.
+	#[test]
+	fn a_blob_the_other_instance_faulted_in_can_still_be_pinned() {
+		let tmp = TmpDir::new("blobs", "pin_late");
+		let dir = tmp.join("cache");
+		let mut cli = BlobCache::open(&dir, 64).unwrap();
+		let mut mount = BlobCache::open(&dir, 64).unwrap();
+		let late = b"landed after the CLI looked";
+		mount.put(&hex_of(late), late).unwrap();
+		assert!(!cli.contains(&hex_of(late)), "the CLI hasn't heard yet");
+		assert!(
+			cli.pin(&hex_of(late)),
+			"…and pins it anyway, because it is there"
+		);
+		assert_eq!(
+			fs::read_to_string(dir.join(PINS_FILE)).unwrap(),
+			format!("{}\n", hex_of(late))
+		);
+		// A name that is nowhere is still no
+		assert!(!cli.pin(&hex_of(b"never landed")));
+	}
+
+	/// A pin written by one instance must not be forgotten by the next one
+	/// that writes the sidecar: it is a shared record, so each write is one
+	/// address changing, never one process's whole idea of the set.
+	#[test]
+	fn one_instances_pin_write_doesnt_forget_anothers() {
+		let tmp = TmpDir::new("blobs", "pin_sidecar");
+		let dir = tmp.join("cache");
+		let (a, b) = (b"aaaa", b"bbbb");
+		let mut first = BlobCache::open(&dir, 64).unwrap();
+		first.put(&hex_of(a), a).unwrap();
+		first.put(&hex_of(b), b).unwrap();
+		let mut second = BlobCache::open(&dir, 64).unwrap();
+		assert!(first.pin(&hex_of(a)));
+		assert!(second.pin(&hex_of(b)));
+		let written = fs::read_to_string(dir.join(PINS_FILE)).unwrap();
+		let mut lines: Vec<&str> = written.lines().collect();
+		lines.sort();
+		let mut want = [hex_of(a), hex_of(b)];
+		want.sort();
+		assert_eq!(lines, want, "both pins are in the sidecar");
+	}
+
+	/// The other half of R4: two instances each believed the whole quota was
+	/// theirs, so the dir grew past its bound with nobody counting. An
+	/// eviction pass counts what is on the disk, not what this process
+	/// remembers putting there.
+	#[test]
+	fn an_eviction_pass_counts_the_dir_not_this_process() {
+		let tmp = TmpDir::new("blobs", "quota_race");
+		let dir = tmp.join("cache");
+		let mut mount = BlobCache::open(&dir, 8).unwrap();
+		let mut cli = BlobCache::open(&dir, 8).unwrap();
+		mount.put(&hex_of(b"aaaa"), b"aaaa").unwrap();
+		mount.put(&hex_of(b"bbbb"), b"bbbb").unwrap();
+		// Neither has felt pressure yet, so both still believe their own
+		// arithmetic and the dir is over the bound
+		cli.put(&hex_of(b"cccc"), b"cccc").unwrap();
+		assert_eq!(bytes_in(&dir), 12);
+		// The next land that needs room reads the dir and trims to the bound
+		mount.put(&hex_of(b"dddd"), b"dddd").unwrap();
+		assert_eq!(
+			bytes_in(&dir),
+			8,
+			"the quota is the dir's, not one instance's"
+		);
+		assert_eq!(mount.used(), 8, "and it knows what it is holding");
+		assert!(mount.contains(&hex_of(b"dddd")));
 	}
 
 	/// The pins a person set must be there whole after a crash — the old

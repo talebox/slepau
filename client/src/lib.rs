@@ -24,6 +24,10 @@
 //!   journal, drained over HTTP.
 //! - [`batch`] — many small things per request: the ingest doors' have /
 //!   blobs / tree, bounded, retried, idempotent by content address.
+//! - [`media`] — one file per request, the other way in: the drop door a
+//!   bulk import (dacru's Takeout reader) crosses one photo at a time,
+//!   streamed off disk, with the session renewed under it when it runs out
+//!   mid-run.
 //! - [`hosts`] — the tree read client: how a mount walks the `hosts/`
 //!   provenance trees and faults bytes in.
 //! - [`facets`] — the facet view client: how a mount renders lanli's
@@ -55,4 +59,8 @@ pub mod upload;
 
 #[cfg(feature = "conn")]
 pub mod conn;
+/// One file at a time through kurji's drop door — the wire half of a bulk
+/// import. Needs a wire, so it rides the `conn` feature like `conn` itself.
+#[cfg(feature = "conn")]
+pub mod media;
 pub mod proto;

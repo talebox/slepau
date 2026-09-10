@@ -172,10 +172,6 @@ impl DB {
 			Op::OwnerAdd { id, owner } => self.apply_owner(*id, owner),
 			Op::OwnerDel { id, owner } => {
 				let Some(media) = self.get(*id) else { return };
-				let weak = Arc::downgrade(&media);
-				if let Some(medias) = self.by_owner.get_mut(owner) {
-					medias.retain(|v| !v.ptr_eq(&weak));
-				}
 				self.owner_ids_del(owner, *id);
 				if let Some(t) = media.rlock().taken {
 					self.taken_index_del(owner, *id, t.ts);
@@ -261,27 +257,18 @@ impl DB {
 		}
 	}
 
-	/// [`Op::MediaAdd`]/[`Op::OwnerAdd`]'s shared half: one weak ref into
-	/// the owner index, once — and the id onto the cursor index beside it,
-	/// the way [`DB::add`] does, so a boot that folds ops-since a
-	/// checkpoint ends holding the same indexes a live box would.
+	/// [`Op::MediaAdd`]/[`Op::OwnerAdd`]'s shared half: the id onto the
+	/// ownership index and the date onto the timeline's, once and the way
+	/// [`DB::add`] does — so a boot that folds ops-since a checkpoint ends
+	/// holding the same indexes a live box would.
 	fn apply_owner(&mut self, id: MediaId, owner: &str) {
 		let Some(media) = self.get(id) else { return };
-		let weak = Arc::downgrade(&media);
-		let added = {
-			let medias = self.by_owner.entry(owner.into()).or_default();
-			if medias.iter().any(|v| v.ptr_eq(&weak)) {
-				false
-			} else {
-				medias.push(weak);
-				true
-			}
-		};
-		if added {
-			self.owner_ids_add(owner, id);
-			if let Some(t) = media.rlock().taken {
-				self.taken_index_add(owner, id, t.ts);
-			}
+		if self.owns(owner, id) {
+			return;
+		}
+		self.owner_ids_add(owner, id);
+		if let Some(t) = media.rlock().taken {
+			self.taken_index_add(owner, id, t.ts);
 		}
 	}
 }

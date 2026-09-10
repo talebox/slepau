@@ -5,7 +5,7 @@ use std::{
 
 use common::{
 	proquint::Proquint,
-	utils::{LockRecover, LockedAtomic, LockedWeak},
+	utils::{LockRecover, LockedAtomic},
 };
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
@@ -389,33 +389,27 @@ impl std::ops::Add<Self> for MediaStats {
 		}
 	}
 }
-impl From<&LockedWeak<Media>> for MediaStats {
-	fn from(value: &LockedWeak<Media>) -> Self {
-		value
-			.upgrade()
-			.map(|v| {
-				let v = v.rlock();
-				let versions = v.versions.values().fold(0, |a, v| a + v.meta.size);
-				let place = PlaceStats {
-					count: 1,
-					size: v.meta.size,
-				};
-				let curated = DB::on_the_counter(&v);
-				Self {
-					size: if curated { v.meta.size + versions } else { 0 },
-					gallery: if curated { place } else { Default::default() },
-					stowed: if curated { Default::default() } else { place },
-					conversions: ConversionStats { size: versions },
-				}
-			})
-			.unwrap_or_default()
+impl From<&Media> for MediaStats {
+	fn from(v: &Media) -> Self {
+		let versions = v.versions.values().fold(0, |a, v| a + v.meta.size);
+		let place = PlaceStats {
+			count: 1,
+			size: v.meta.size,
+		};
+		let curated = DB::on_the_counter(v);
+		Self {
+			size: if curated { v.meta.size + versions } else { 0 },
+			gallery: if curated { place } else { Default::default() },
+			stowed: if curated { Default::default() } else { place },
+			conversions: ConversionStats { size: versions },
+		}
 	}
 }
-impl<'a> FromIterator<&'a LockedWeak<Media>> for MediaStats {
-	fn from_iter<T: IntoIterator<Item = &'a LockedWeak<Media>>>(iter: T) -> Self {
+impl FromIterator<LockedAtomic<Media>> for MediaStats {
+	fn from_iter<T: IntoIterator<Item = LockedAtomic<Media>>>(iter: T) -> Self {
 		iter
 			.into_iter()
-			.map(Self::from)
+			.map(|m| Self::from(&*m.rlock()))
 			.fold(Default::default(), |a, v| a + v)
 	}
 }
@@ -562,20 +556,26 @@ pub struct DB {
 	pub allow_public_post: bool,
 
 	media: HashMap<MediaId, LockedAtomic<Media>>,
-	by_owner: HashMap<String, Vec<LockedWeak<Media>>>,
-	/// `owner → their record ids, ascending` — the cursor index. Derived
-	/// from `by_owner`, never persisted (the spine's `owners` table is the
-	/// on-disk truth, same as `by_owner`), and kept in step at every one of
-	/// the places ownership moves: [`DB::add`], [`DB::add_owner`],
-	/// [`DB::del`], the record collections, the op-log's replay, and the
-	/// boot rebuild that derives it in the first place.
+	/// `owner → their record ids, ascending` — **the** ownership index.
+	/// Never persisted (the spine's `owners` table is the on-disk truth),
+	/// and kept in step at every one of the places ownership moves:
+	/// [`DB::add`], [`DB::add_owner`], [`DB::del`], the record
+	/// collections, the op-log's replay, and the boot rebuild that
+	/// derives it in the first place.
 	///
-	/// `by_owner` holds weak refs in arrival order, so "does this person
-	/// own that id" was a `ptr_eq` scan of everything they own and "their
-	/// ids, in order, past this one" meant materializing and sorting the
-	/// lot — per page. This answers both in a `log n` lookup:
-	/// [`DB::is_owner`], and the snapshot doors' range
-	/// ([`DB::owner_ids_after`]).
+	/// **It replaced a `by_owner: HashMap<String, Vec<LockedWeak<Media>>>`**
+	/// (docs/ram.md, K5). Weak refs *into the record map* answered every
+	/// ownership question — `owned`, `get_all`, `user_stats`,
+	/// `has_user_owner`, the breakdown's people — which was fine while
+	/// every record was resident forever and a silent short answer the
+	/// moment the record map became a cache: a weak whose record was
+	/// evicted just stops being in the list, and nothing fails. Ids
+	/// can't rot. An id here whose record is gone is skipped by the one
+	/// lookup that reads it, so the answers mean exactly what they did.
+	///
+	/// A name with no ids is not an owner: the entry goes with its last
+	/// id ([`DB::owner_ids_del`]), which is also what the `owners` table
+	/// says — there is no row for someone who holds nothing.
 	owner_ids: HashMap<String, BTreeSet<MediaId>>,
 	/// Full content hash ([`meta::BlobHash`], blake3) -> the record holding
 	/// those bytes, for upload deduplication. Rebuilt from `media` on load,

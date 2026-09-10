@@ -55,8 +55,8 @@ pub type Spine = common::spine::Spine<KurjiSchema>;
 /// ride along: they're derived, but they're cheap here and losing them
 /// would re-run real work.
 const RECORDS: TableDefinition<u64, &[u8]> = TableDefinition::new("records");
-/// `(owner, id) → ()` — one row per ownership; the `by_owner` index is
-/// this table, hot in memory.
+/// `(owner, id) → ()` — one row per ownership; the in-memory
+/// `owner_ids` index is this table, hot.
 const OWNERS: TableDefinition<(&str, u64), ()> = TableDefinition::new("owners");
 /// `id → BTreeSet<ClaimSource>` (JSON) — the reference registry.
 const CLAIMS: TableDefinition<u64, &[u8]> = TableDefinition::new("claims");
@@ -1354,8 +1354,7 @@ mod test {
 
 	/// Every index a load *derives*, as one comparable value — the half
 	/// of a DB that serializing it doesn't cover. Flattened to sorted
-	/// strings because `Tenancy` and the weak refs in `by_owner` have no
-	/// equality of their own.
+	/// strings because `Tenancy` has no equality of its own.
 	fn derived_indexes(db: &DB) -> Vec<String> {
 		let mut rows = vec![format!("conversion_bytes {}", db.conversion_bytes())];
 		for (hash, tenancy) in &db.by_hash {
@@ -1365,15 +1364,6 @@ mod test {
 				tenancy.id,
 				tenancy.others
 			));
-		}
-		for (owner, medias) in &db.by_owner {
-			// Order matters here — `by_owner` is a list, not a set
-			let ids: Vec<u64> = medias
-				.iter()
-				.filter_map(|m| m.upgrade())
-				.map(|m| m.rlock().id.inner())
-				.collect();
-			rows.push(format!("by_owner {owner} {ids:?}"));
 		}
 		for (owner, ids) in &db.owner_ids {
 			rows.push(format!("owner_ids {owner} {ids:?}"));

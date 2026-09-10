@@ -597,42 +597,49 @@ impl DB {
 	pub fn get(&self, id: MediaId) -> Option<LockedAtomic<Media>> {
 		self.media.get(&id).map(|v| v.to_owned())
 	}
+	/// [`DB::get`] for a run of ids, skipping the ones that aren't here —
+	/// what every "everything this person owns" answer goes through.
+	/// One call so the record cache can fill a whole page's misses under
+	/// a single read transaction instead of opening one per record.
+	pub(crate) fn get_many(
+		&self,
+		ids: impl IntoIterator<Item = MediaId>,
+	) -> Vec<LockedAtomic<Media>> {
+		ids.into_iter().filter_map(|id| self.get(id)).collect()
+	}
 	/// The gallery listing: on the counter only. The rest (`docs/kurji.md`'s
 	/// backdrop) has no listing anywhere yet — its own read-only door is
 	/// M2b — and every existing view goes through here, which is what
 	/// keeps that true.
 	pub fn get_all(&self, user: &str) -> Vec<LockedAtomic<Media>> {
 		self
-			.by_owner
-			.get(user)
-			.map(|v| {
-				v.iter()
-					.filter_map(|v| v.upgrade())
-					.filter(|m| Self::on_the_counter(&m.rlock()))
-					.collect()
-			})
-			.unwrap_or_default()
+			.owned(user)
+			.into_iter()
+			.filter(|m| Self::on_the_counter(&m.rlock()))
+			.collect()
 	}
 	/// The user's ledger, both wings. Quota accounting rides `size`, which
 	/// stays curated-only (originals + conversions), as ever — the attic
 	/// doesn't count against the gallery's quota. The gallery/stowed/
 	/// conversions split covers everything they own; see [`MediaStats`].
 	pub fn user_stats(&self, user: &str) -> MediaStats {
-		self
-			.by_owner
-			.get(user)
-			.map(|v| v.iter().collect())
-			.unwrap_or_default()
+		self.owned(user).into_iter().collect()
 	}
 
 	/// Everything `user` owns, both wings — the timeline's population.
 	/// The gallery listings stay [`DB::get_all`] (curated only).
+	///
+	/// Off the cursor index ([`DB::owner_ids`]), one [`DB::get`] each —
+	/// `by_owner`'s weak refs are gone (docs/ram.md, K5). This is the one
+	/// read path that is O(what one person owns) rather than O(a page),
+	/// which is why the record cache's fill is batched: a person browsing
+	/// after a boot faults their own corpus in under **one** read
+	/// transaction, not one per record.
 	pub fn owned(&self, user: &str) -> Vec<LockedAtomic<Media>> {
-		self
-			.by_owner
-			.get(user)
-			.map(|v| v.iter().filter_map(|v| v.upgrade()).collect())
-			.unwrap_or_default()
+		let Some(ids) = self.owner_ids.get(user) else {
+			return Vec::new();
+		};
+		self.get_many(ids.iter().copied())
 	}
 
 	/// The ids `owner` holds, ascending — the cursor index (`owner_ids`),
@@ -660,8 +667,18 @@ impl DB {
 			.copied()
 	}
 
+	/// Does `owner` hold `id`? The index's own question, with nothing said
+	/// about whether the record is still here — [`DB::is_owner`] is the
+	/// one that asks both, and the write paths already know the record is.
+	pub(crate) fn owns(&self, owner: &str, id: MediaId) -> bool {
+		self
+			.owner_ids
+			.get(owner)
+			.is_some_and(|ids| ids.contains(&id))
+	}
+
 	/// One ownership onto the cursor index — [`DB::add`]/[`DB::add_owner`]
-	/// and the op-log's replay, wherever a weak ref joins `by_owner`.
+	/// and the op-log's replay, wherever an ownership is born.
 	pub(crate) fn owner_ids_add(&mut self, owner: &str, id: MediaId) {
 		self
 			.owner_ids
@@ -723,14 +740,7 @@ impl DB {
 		}
 		let id = _media.rlock().id;
 
-		let _media_weak = Arc::downgrade(&_media);
-		let medias = self.by_owner.entry(owner.clone()).or_default();
-		let owner_added = if medias.iter().any(|v| v.ptr_eq(&_media_weak)) {
-			false
-		} else {
-			medias.push(_media_weak);
-			true
-		};
+		let owner_added = !self.owns(&owner, id);
 		// A dated record feeds this owner's timeline index
 		let taken_ts = _media.rlock().taken.map(|t| t.ts);
 		if owner_added {
@@ -1008,12 +1018,9 @@ impl DB {
 	/// miss and nothing to assert about (the hardening plan's R1).
 	fn own(&mut self, media: LockedAtomic<Media>, owner: String) -> LockedAtomic<Media> {
 		let id = media.rlock().id;
-		let media_weak = Arc::downgrade(&media);
-		let medias = self.by_owner.entry(owner.clone()).or_default();
-		if medias.iter().any(|v| v.ptr_eq(&media_weak)) {
+		if self.owns(&owner, id) {
 			return media;
 		}
-		medias.push(media_weak);
 		self.owner_ids_add(&owner, id);
 		let taken_ts = media.rlock().taken.map(|t| t.ts);
 		if let Some(ts) = taken_ts {
@@ -1163,10 +1170,10 @@ impl DB {
 	/// Every owner of every record, one pass — the backfill's batch helper
 	/// (a per-record scan would be quadratic).
 	///
-	/// The cursor index turned inside out ([`DB::owner_ids`]), never
-	/// `by_owner` walked: this used to upgrade a weak ref and take a
-	/// record's read lock for every (owner, record) pair on the box, to
-	/// learn ids the index already had. The locks were the cheap half of
+	/// The ownership index turned inside out ([`DB::owner_ids`]): this
+	/// used to upgrade a weak ref and take a record's read lock for every
+	/// (owner, record) pair on the box, to learn ids the index already
+	/// had. The locks were the cheap half of
 	/// the argument — the real one is that a scan which can disagree with
 	/// an index is a race waiting for a reader. An id whose record is gone
 	/// stays out, so the answer means exactly what it always did.
@@ -1201,7 +1208,7 @@ impl DB {
 	/// (`docs/lanli.md`, media ask #7). An anonymous share-link viewer
 	/// never appears here.
 	pub(crate) fn known_users(&self) -> std::collections::HashSet<String> {
-		self.by_owner.keys().cloned().collect()
+		self.owner_ids.keys().cloned().collect()
 	}
 
 	/// Sets a record's capture date: the record, the per-owner index and
@@ -1545,20 +1552,15 @@ impl DB {
 
 	/// Does any *user* own this media? Claims deliberately don't count —
 	/// they keep bytes alive but grant nothing.
-	fn has_user_owner(&self, media: &LockedAtomic<Media>) -> bool {
-		let media_weak = Arc::downgrade(media);
-		self
-			.by_owner
-			.values()
-			.flatten()
-			.any(|v| v.ptr_eq(&media_weak))
+	fn has_user_owner(&self, id: MediaId) -> bool {
+		self.owner_ids.values().any(|ids| ids.contains(&id))
 	}
 
 	/// Removes a record nothing owns and nothing claims. `None` when it's
 	/// still wanted, or was never here. The caller deletes the files.
 	fn collect_orphan(&mut self, id: MediaId) -> Option<LockedAtomic<Media>> {
 		let media = self.get(id)?;
-		if self.claims.contains_key(&id) || self.has_user_owner(&media) {
+		if self.claims.contains_key(&id) || self.has_user_owner(id) {
 			return None;
 		}
 		self.purge_tasks(id);
@@ -1813,12 +1815,7 @@ impl DB {
 		if !self.is_owner(id, user) {
 			return Err(DbError::AuthError);
 		}
-		let media_weak = Arc::downgrade(&media);
-
 		// Remove this user's ownership — their timeline row goes with it
-		if let Some(medias) = self.by_owner.get_mut(user) {
-			medias.retain(|v| !v.ptr_eq(&media_weak));
-		}
 		self.owner_ids_del(user, id);
 		let taken_ts = media.rlock().taken.map(|t| t.ts);
 		if let Some(ts) = taken_ts {
@@ -1833,11 +1830,7 @@ impl DB {
 			id,
 			owner: user.into(),
 		}];
-		let owners_left = self
-			.by_owner
-			.values()
-			.flatten()
-			.any(|v| v.ptr_eq(&media_weak));
+		let owners_left = self.has_user_owner(id);
 		if owners_left || self.claims.contains_key(&id) {
 			// Acknowledged the moment this returns, so the write has to
 			// stick. Nothing is rolled back on failure: memory has already
@@ -2157,15 +2150,15 @@ impl DB {
 		}
 		// People: by ownership — each owner holds the file
 		out.people = self
-			.by_owner
+			.owner_ids
 			.iter()
-			.map(|(user, medias)| {
+			.map(|(user, ids)| {
 				let mut row = PersonUse {
 					user: user.clone(),
 					gallery_size: 0,
 					stowed_size: 0,
 				};
-				for m in medias.iter().filter_map(|w| w.upgrade()) {
+				for m in self.get_many(ids.iter().copied()) {
 					let m = m.rlock();
 					if Self::on_the_counter(&m) {
 						row.gallery_size += m.meta.size;
@@ -2681,7 +2674,6 @@ pub struct DBData {
 #[derive(Default)]
 pub(super) struct DBBuild {
 	media: HashMap<MediaId, LockedAtomic<Media>>,
-	by_owner: HashMap<String, Vec<common::utils::LockedWeak<Media>>>,
 	owner_ids: HashMap<String, BTreeSet<MediaId>>,
 	by_hash: HashMap<super::meta::BlobHash, Tenancy>,
 	claims: HashMap<MediaId, BTreeSet<ClaimSource>>,
@@ -2714,24 +2706,18 @@ impl DBBuild {
 		self.media.insert(media.id, Arc::new(RwLock::new(media)));
 	}
 
-	/// An owner with nothing of theirs yet. A savefile may name one whose
-	/// every id is gone; `From<DBData>` kept the key with an empty list,
-	/// so this keeps it too.
-	pub(super) fn owner(&mut self, owner: &str) {
-		self.by_owner.entry(owner.to_owned()).or_default();
-	}
-
-	/// One ownership row. The timeline's index and the cursor index are
-	/// derived from the same fact, so they're stated here rather than
-	/// walked out of `by_owner` afterwards.
+	/// One ownership row. The timeline's index rides the same fact, so
+	/// it's stated here rather than walked back out afterwards.
+	///
+	/// An id whose record didn't land is dropped — the savefile named a
+	/// record it doesn't carry, and an ownership of nothing is not an
+	/// ownership. A *name* with no surviving id therefore doesn't appear
+	/// at all, which is what the spine's `owners` table says too: there
+	/// is no row for someone who holds nothing.
 	pub(super) fn own(&mut self, owner: &str, id: MediaId) {
-		let found = self
-			.media
-			.get(&id)
-			.map(|arc| (Arc::downgrade(arc), arc.rlock().taken));
-		let list = self.by_owner.entry(owner.to_owned()).or_default();
-		let Some((weak, taken)) = found else { return };
-		list.push(weak);
+		let Some(taken) = self.media.get(&id).map(|arc| arc.rlock().taken) else {
+			return;
+		};
 		self
 			.owner_ids
 			.entry(owner.to_owned())
@@ -2771,7 +2757,6 @@ impl DBBuild {
 		DB {
 			allow_public_post,
 			media: self.media,
-			by_owner: self.by_owner,
 			owner_ids: self.owner_ids,
 			by_hash: self.by_hash,
 			claims: self.claims,
@@ -2806,7 +2791,6 @@ impl From<DBData> for DB {
 			build.record(media);
 		}
 		for (owner, ids) in data.by_owner {
-			build.owner(&owner);
 			for id in ids {
 				build.own(&owner, id);
 			}
@@ -2890,19 +2874,10 @@ impl From<&DB> for DBData {
 		Self {
 			allow_public_post: db.allow_public_post,
 			media,
-			// by_owner: db.by_owner.clone(),
 			by_owner: db
-				.by_owner
+				.owner_ids
 				.iter()
-				.map(|(owner, medias)| {
-					(
-						owner.to_owned(),
-						medias
-							.iter()
-							.filter_map(|v| v.upgrade().map(|v| v.rlock().id))
-							.collect(),
-					)
-				})
+				.map(|(owner, ids)| (owner.to_owned(), ids.clone()))
 				.collect(),
 			claims: db.claims.iter().map(|(id, s)| (*id, s.clone())).collect(),
 			public_sources: db.public_sources.clone(),
@@ -2948,7 +2923,7 @@ impl Serialize for MediaSeq<'_> {
 struct DBDataRef<'a> {
 	allow_public_post: bool,
 	media: MediaSeq<'a>,
-	by_owner: BTreeMap<&'a str, BTreeSet<MediaId>>,
+	by_owner: BTreeMap<&'a str, &'a BTreeSet<MediaId>>,
 	#[serde(skip_serializing_if = "BTreeMap::is_empty")]
 	claims: BTreeMap<MediaId, &'a BTreeSet<ClaimSource>>,
 	#[serde(skip_serializing_if = "set_is_empty")]
@@ -2970,17 +2945,9 @@ impl<'a> From<&'a DB> for DBDataRef<'a> {
 			allow_public_post: db.allow_public_post,
 			media: MediaSeq(&db.media),
 			by_owner: db
-				.by_owner
+				.owner_ids
 				.iter()
-				.map(|(owner, medias)| {
-					(
-						owner.as_str(),
-						medias
-							.iter()
-							.filter_map(|v| v.upgrade().map(|v| v.rlock().id))
-							.collect(),
-					)
-				})
+				.map(|(owner, ids)| (owner.as_str(), ids))
 				.collect(),
 			claims: db.claims.iter().map(|(id, s)| (*id, s)).collect(),
 			public_sources: &db.public_sources,

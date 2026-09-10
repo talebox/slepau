@@ -70,15 +70,8 @@ impl DB {
 		let limit = limit.clamp(1, MAX_PAGE);
 		// Who owns what, one pass — the map is small (ids), the records big
 		let mut owners: HashMap<MediaId, BTreeSet<String>> = HashMap::new();
-		for (owner, list) in &self.by_owner {
-			for m in list {
-				if let Some(m) = m.upgrade() {
-					owners
-						.entry(m.rlock().id)
-						.or_default()
-						.insert(owner.clone());
-				}
-			}
+		for (id, names) in self.owners_map() {
+			owners.entry(id).or_default().extend(names);
 		}
 		let mut rows: Vec<FactsRow> = self
 			.media

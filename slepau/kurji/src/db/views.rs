@@ -2976,13 +2976,7 @@ impl DB {
 				// one lookup, and that is the case a stale view actually
 				// hits. Only a record that *does* exist pays the owner
 				// scan.
-				let mine = self.get(*id).is_some()
-					&& self.by_owner.get(owner).is_some_and(|held| {
-						held
-							.iter()
-							.filter_map(|m| m.upgrade())
-							.any(|m| m.rlock().id == *id)
-					});
+				let mine = self.is_owner(*id, owner);
 				(!mine).then(|| {
 					"\"Like this\" points at a file I don't have. Pick another one.".into()
 				})
@@ -3747,7 +3741,7 @@ impl DB {
 	/// migration needs, so a box that predates the arrival stamp doesn't
 	/// wait for a UI visit to keep its old promotions visible to a view.
 	pub fn migrate_hand_promotions(&mut self) {
-		let owners: Vec<String> = self.by_owner.keys().cloned().collect();
+		let owners: Vec<String> = self.known_users().into_iter().collect();
 		for owner in owners {
 			let hand_ids: Vec<MediaId> = self
 				.owned(&owner)

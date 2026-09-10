@@ -14,13 +14,16 @@ use axum::{
 };
 use common::{
 	Cache,
+	client_ip::ClientIpKey,
 	conf::Conf,
 	init::{backup::backup_service, save_db},
 	node::Slepau,
 	socket::{ResourceMessage, SocketOpts},
+	utils::rate_limit,
 };
 use hyper::StatusCode;
 use tokio::sync::{broadcast, watch};
+use tower_governor::{GovernorLayer, governor::GovernorConfigBuilder};
 use tower_http::timeout::TimeoutLayer;
 
 use crate::{db, ends, socket, sweep};
@@ -68,12 +71,57 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		shutdown_rx.clone(),
 	));
 
+	// The savefile's one hand (R11): the told doors mark, this writes.
+	// `clear_poison` because [`crate::db::read_db`] carries on through a
+	// poisoned lock — recovering the guard and then refusing to save would
+	// keep the doors open and quietly stop writing down what people say.
+	let saver = ends::Saver::new();
+	let saving = tokio::spawn(ends::saver_service(
+		saver.clone(),
+		{
+			let db = db.clone();
+			Arc::new(move || save_db(conf, &db, true))
+		},
+		ends::SAVE_DEBOUNCE,
+		shutdown_rx.clone(),
+	));
+
 	let short_timeout = || {
 		TimeoutLayer::with_status_code(
 			StatusCode::REQUEST_TIMEOUT,
 			std::time::Duration::from_secs(30),
 		)
 	};
+
+	// **The per-ip limiter** (R8), the same one chunk and auth carry. lanli
+	// had none, behind a stack that was only a 503 handler, a concurrency
+	// limit of 100 and a 30 s timeout — so one caller could hold a hundred
+	// 30-second model reads at once, and `/search` and `/marks` amplify a
+	// request into a walk of the corpus.
+	//
+	// Two tiers, auth's numbers: **strict** on the two doors that fan out
+	// to the household model, which is the scarcest thing on the box and
+	// the one a person spends one sentence at a time; **relaxed** on the
+	// views, where a room legitimately asks several questions to paint one
+	// screen. `RATE_LIMIT_FACTOR` lifts both for the test lanes.
+	let (period, burst) = rate_limit(2, 5);
+	let strict = Arc::new(
+		GovernorConfigBuilder::default()
+			.key_extractor(ClientIpKey)
+			.per_millisecond(period)
+			.burst_size(burst)
+			.finish()
+			.unwrap(),
+	);
+	let (period, burst) = rate_limit(5, 30);
+	let relaxed = Arc::new(
+		GovernorConfigBuilder::default()
+			.key_extractor(ClientIpKey)
+			.per_millisecond(period)
+			.burst_size(burst)
+			.finish()
+			.unwrap(),
+	);
 
 	// Both spellings, like kurji: nginx and the front door strip
 	// `/lanli/`, a direct dev port doesn't.
@@ -115,6 +163,14 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		// door lives here (docs/lanli.md, seam 4).
 		.merge(user_routes(""))
 		.merge(user_routes("/lanli"))
+		.layer(GovernorLayer::new(relaxed))
+		// The two that reach the model, on the strict tier.
+		.merge(
+			Router::new()
+				.merge(model_routes(""))
+				.merge(model_routes("/lanli"))
+				.layer(GovernorLayer::new(strict)),
+		)
 		.layer(axum::middleware::from_fn(auth::validate::authenticate))
 		.layer(
 			tower::ServiceBuilder::new()
@@ -124,13 +180,14 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				.concurrency_limit(100)
 				.layer(Extension(shutdown_rx.clone()))
 				.layer(Extension(resource_tx.clone()))
+				.layer(Extension(saver))
 				.layer(Extension(db.clone())),
 		);
 
 	Slepau::bind(
 		conf,
 		app,
-		vec![sweeper, watcher, backup],
+		vec![sweeper, watcher, backup, saving],
 		Box::new(move || {
 			save_db(conf, &db, true);
 			cache.read().unwrap().save(conf);
@@ -162,8 +219,6 @@ fn user_routes(prefix: &str) -> Router {
 		.route(&format!("{prefix}/guesses"), post(ends::guesses))
 		.route(&format!("{prefix}/arrivals"), get(ends::arrivals))
 		.route(&format!("{prefix}/search"), get(ends::search))
-		.route(&format!("{prefix}/when"), post(ends::when))
-		.route(&format!("{prefix}/correct"), post(ends::correct))
 		.route(&format!("{prefix}/resolve"), post(ends::resolve))
 		.route(&format!("{prefix}/members"), post(ends::members))
 		.route(&format!("{prefix}/closest"), post(ends::closest))
@@ -183,6 +238,24 @@ fn user_routes(prefix: &str) -> Router {
 		.layer((
 			from_fn(auth::validate::flow::auth_required),
 			short_timeout(),
+		))
+}
+
+/// The two doors that fan out to the household model — `/when` reads a
+/// sentence, `/correct` writes the word and then reads it. Split out of
+/// [`user_routes`] for one reason: they are the only doors here whose
+/// cost is somebody else's machine, so they carry the strict tier while
+/// the views carry the relaxed one.
+fn model_routes(prefix: &str) -> Router {
+	Router::new()
+		.route(&format!("{prefix}/when"), post(ends::when))
+		.route(&format!("{prefix}/correct"), post(ends::correct))
+		.layer((
+			from_fn(auth::validate::flow::auth_required),
+			TimeoutLayer::with_status_code(
+				StatusCode::REQUEST_TIMEOUT,
+				std::time::Duration::from_secs(30),
+			),
 		))
 }
 

@@ -40,6 +40,10 @@ blake3.workspace = true
 tokio-tungstenite.workspace = true
 futures-util.workspace = true
 
+# The per-ip limiter the doors carry (R8) — the same one chunk and auth
+# have, keyed by `common::client_ip::ClientIpKey`.
+tower_governor.workspace = true
+
 lazy_static.workspace = true
 log.workspace = true
 env_logger.workspace = true

@@ -8,7 +8,14 @@
 //! (`docs/lanli.md`, seam 4): a card apparatus would be permission
 //! machinery for a pen the librarian no longer holds.
 
-use std::collections::HashSet;
+use std::{
+	collections::HashSet,
+	sync::{
+		Arc,
+		atomic::{AtomicBool, Ordering},
+	},
+	time::Duration,
+};
 
 use auth::UserClaims;
 use axum::{
@@ -23,18 +30,111 @@ use common::{
 	vreji::log_actor,
 };
 use hyper::StatusCode;
+use lazy_static::lazy_static;
+use log::error;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::{Notify, watch};
 
 use crate::{
-	db::{B3, DB, DBStats},
+	db::{B3, DB, DBStats, read_db, write_db},
 	near, resolve, search, told, when,
 };
+
+// ── the caps ────────────────────────────────────────────────────────────
+//
+// Every door below answers out of a walk of what the asker owns, so the
+// size of a body is the size of the work: a clause is a pass, a hash is a
+// lookup, an id is a comparison against every record. Unbounded, a 2 MB
+// body is thousands of full-corpus walks inside one request — one
+// person's request, the whole box's walk, and no rate limit can price it
+// because it is a single call.
+//
+// These are ceilings a real caller never reaches: a rail is sixty slabs,
+// a page of thumbnails a few hundred, a question a handful of clauses.
+// Past them the answer is a 400 that names the ceiling, so a caller can
+// shrink the ask instead of guessing.
+
+/// Clauses in one `/resolve`, `/members` or `/closest` — each is its own
+/// pass over what the asker owns.
+const MAX_FILTERS: usize = 32;
+
+/// Hashes named in one `/told`, `/correct` or `/guesses` body.
+const MAX_B3S: usize = 4096;
+
+/// Records or folders one `/colours` ask may place.
+const MAX_COLOUR_IDS: usize = 1024;
+
+/// How many words one ask may colour. A rail is sixty slabs; a caller
+/// sending thousands is asking this box to run the model thousands of
+/// times for one hover, which is the cost the whole one-walk shape
+/// exists to remove.
+const MAX_COLOUR_WORDS: usize = 128;
+
+/// The one refusal all of them answer with, so every door says it the
+/// same way.
+fn at_most(got: usize, cap: usize, what: &str) -> Result<(), (StatusCode, String)> {
+	if got > cap {
+		return Err((
+			StatusCode::BAD_REQUEST,
+			format!("That's more than {cap} {what} at once."),
+		));
+	}
+	Ok(())
+}
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct WhenBody {
 	text: String,
+}
+
+lazy_static! {
+	/// The reader's one client, for the life of the process — the sweep
+	/// has held its own since it was written. Built per call it was a new
+	/// connection pool, a new TLS setup and a fresh `.expect` on every
+	/// `/when` and every `/correct`, which is a lot of ceremony for a
+	/// request whose whole point is that a model is slow.
+	static ref READER: reqwest::Client = reqwest::Client::builder()
+		.connect_timeout(Duration::from_secs(5))
+		.timeout(Duration::from_secs(30))
+		.build()
+		.expect("a plain http client builds");
+}
+
+/// Why there is no reading — the two answers, told apart by *what
+/// happened* rather than by how the sentence about it was worded.
+///
+/// `/when` used to pick 503 from 502 by testing whether the message
+/// started with "No model", which makes every one of these strings part
+/// of the wire contract: reword one and a box with no model configured
+/// starts reporting a broken upstream. Nobody would ever see that
+/// coming, so the shape says it instead.
+#[derive(Debug)]
+pub enum ReadErr {
+	/// Nothing is wrong — there is just nobody on this box to ask.
+	NoModel,
+	/// A model that didn't answer, or didn't answer the shape.
+	Bad(String),
+}
+
+impl ReadErr {
+	/// What the person reads. Both are the librarian's own voice: a
+	/// missing model is not an error, it is a year being enough.
+	fn why(self) -> String {
+		match self {
+			ReadErr::NoModel => "No model here to read it — a year will do.".into(),
+			ReadErr::Bad(why) => why,
+		}
+	}
+
+	/// 503 for "not here", 502 for "here and unhelpful".
+	fn status(&self) -> StatusCode {
+		match self {
+			ReadErr::NoModel => StatusCode::SERVICE_UNAVAILABLE,
+			ReadErr::Bad(_) => StatusCode::BAD_GATEWAY,
+		}
+	}
 }
 
 /// The reading step behind `/when` and `/correct` (`docs/lanli.md`,
@@ -43,27 +143,22 @@ pub struct WhenBody {
 /// model slips — and the small one stands in when there is no big one;
 /// `Err` names why there's no reading (no model configured, or a reply
 /// that wasn't the shape), never a made-up date.
-async fn read_sentence(text: &str) -> Result<when::Reading, String> {
+async fn read_sentence(text: &str) -> Result<when::Reading, ReadErr> {
 	let env = crate::pass::PassEnv::from_env();
 	let (chat, model) = match (env.upstream.as_deref(), env.chat.as_deref()) {
 		(Some(big), _) => (big, env.big_model.as_str()),
 		(None, Some(small)) => (small, env.small_model.as_str()),
-		(None, None) => return Err("No model here to read it — a year will do.".into()),
+		(None, None) => return Err(ReadErr::NoModel),
 	};
-	let client = reqwest::Client::builder()
-		.connect_timeout(std::time::Duration::from_secs(5))
-		.timeout(std::time::Duration::from_secs(30))
-		.build()
-		.expect("a plain http client builds");
 	let today = when::today_line(get_secs());
 	let reply =
-		crate::pass::ask_chat(&client, chat, &when::request_body(model, &today, text))
+		crate::pass::ask_chat(&READER, chat, &when::request_body(model, &today, text))
 			.await
-			.map_err(|err| format!("The model didn't answer: {err}"))?;
+			.map_err(|err| ReadErr::Bad(format!("The model didn't answer: {err}")))?;
 	crate::pass::answer_text(&reply)
 		.ok_or("the reply had no content".to_string())
 		.and_then(|c| when::parse_reply(&c))
-		.map_err(|why| format!("I couldn't read that: {why}"))
+		.map_err(|why| ReadErr::Bad(format!("I couldn't read that: {why}")))
 }
 
 /// `POST /when` `{text}` — the librarian reads a when and a where out of
@@ -82,14 +177,9 @@ pub async fn when(
 		return Err((StatusCode::BAD_REQUEST, "Say something first.".into()));
 	}
 	log_actor("lanli_when", ip.0, &user_claims.user);
-	let reading = read_sentence(&text).await.map_err(|why| {
-		let status = if why.starts_with("No model") {
-			StatusCode::SERVICE_UNAVAILABLE
-		} else {
-			StatusCode::BAD_GATEWAY
-		};
-		(status, why)
-	})?;
+	let reading = read_sentence(&text)
+		.await
+		.map_err(|err| (err.status(), err.why()))?;
 	let note = if reading.note.is_empty() {
 		text.clone()
 	} else {
@@ -103,7 +193,7 @@ pub async fn when(
 /// `GET /stats` — the two tables' sizes and the last sweep's account.
 /// Logged-in, like kurji's.
 pub async fn stats(Extension(db): Extension<LockedAtomic<DB>>) -> impl IntoResponse {
-	Json(DBStats::from(&*db.read().unwrap()))
+	Json(DBStats::from(&*read_db(&db)))
 }
 
 // ── told ────────────────────────────────────────────────────────────────
@@ -121,18 +211,18 @@ pub async fn told_post(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Extension(tx_resource): Extension<ResourceSender>,
+	Extension(saver): Extension<Saver>,
 	ip: ClientIp,
 	Json(body): Json<TellBody>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-	let row = db
-		.write()
-		.unwrap()
+	at_most(body.b3s.len(), MAX_B3S, "hashes")?;
+	let row = write_db(&db)
 		.tell(&user_claims.user, &body.b3s, &body.text, get_secs())
 		.map_err(|why| (StatusCode::BAD_REQUEST, why))?;
 	log_actor("lanli_told", ip.0, &user_claims.user);
-	// A told fact is the one thing here nobody can recompute: on disk now,
-	// not at shutdown
-	write_down(&db).await;
+	// A told fact is the one thing here nobody can recompute: written down
+	// within the debounce, never left for shutdown
+	saver.mark();
 	// The leaves carry what was said — open views re-request off this
 	tx_resource.send("facets".into()).ok();
 	Ok(Json(row.view()))
@@ -203,7 +293,7 @@ where
 		event: body.event.as_deref(),
 		shelf: body.shelf.as_deref(),
 	};
-	let row = db.write().unwrap().correct(
+	let row = write_db(db).correct(
 		user,
 		&body.b3s,
 		body.group.as_deref(),
@@ -218,8 +308,7 @@ where
 		return Ok(row);
 	};
 	Ok(
-		db.write()
-			.unwrap()
+		write_db(db)
 			.read_into(user, &row.id, reading)
 			.unwrap_or(row),
 	)
@@ -243,26 +332,28 @@ pub async fn correct(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Extension(tx_resource): Extension<ResourceSender>,
+	Extension(saver): Extension<Saver>,
 	ip: ClientIp,
 	Json(body): Json<CorrectBody>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
 	if body.text.trim().is_empty() {
 		return Err((StatusCode::BAD_REQUEST, "Say something first.".into()));
 	}
+	at_most(body.b3s.len(), MAX_B3S, "hashes")?;
 	let row = land_then_read(&db, &user_claims.user, &body, |text| async move {
-		let bound = std::time::Duration::from_secs(CORRECT_READ_SECS);
+		let bound = Duration::from_secs(CORRECT_READ_SECS);
 		match tokio::time::timeout(bound, read_sentence(&text)).await {
-			Ok(reading) => reading,
+			Ok(reading) => reading.map_err(ReadErr::why),
 			Err(_) => Err("The model took too long — the word landed anyway.".into()),
 		}
 	})
 	.await
 	.map_err(|why| (StatusCode::BAD_REQUEST, why))?;
 	log_actor("lanli_correct", ip.0, &user_claims.user);
-	write_down(&db).await;
+	saver.mark();
 	tx_resource.send("facets".into()).ok();
 	let members: Vec<Value> = {
-		let db = db.read().unwrap();
+		let db = read_db(&db);
 		db.told_members(&user_claims.user, &row)
 			.iter()
 			.filter_map(|b3| db.get(b3).map(|f| json!({ "b3": b3, "media": f.media })))
@@ -288,7 +379,7 @@ pub async fn told_get(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> impl IntoResponse {
-	let db = db.read().unwrap();
+	let db = read_db(&db);
 	let rows: Vec<Value> = match &query.b3 {
 		Some(b3) => db.told_for(&user_claims.user, b3),
 		None => db.told_by(&user_claims.user),
@@ -305,9 +396,9 @@ pub async fn told_delete(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Extension(tx_resource): Extension<ResourceSender>,
+	Extension(saver): Extension<Saver>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-	db.write()
-		.unwrap()
+	write_db(&db)
 		.untell(&user_claims.user, &id)
 		.map_err(|(there, why)| {
 			(
@@ -319,20 +410,105 @@ pub async fn told_delete(
 				why,
 			)
 		})?;
-	write_down(&db).await;
+	saver.mark();
 	tx_resource.send("facets".into()).ok();
 	Ok(Json(json!({ "id": id })))
 }
 
-/// The savefile, written off the runtime — what the told doors call after
-/// a write, so a crash never eats what a person said.
-async fn write_down(db: &LockedAtomic<DB>) {
-	let db = db.clone();
-	tokio::task::spawn_blocking(move || {
-		common::init::save_db(crate::serve::conf(), &db, false)
-	})
-	.await
-	.ok();
+// ── the savefile ────────────────────────────────────────────────────────
+
+/// How long a told write waits for its neighbours. Long enough that a
+/// drop-in correcting twenty files is one write instead of twenty, short
+/// enough that "I said that" and "it is written down" are the same moment
+/// to a person.
+pub const SAVE_DEBOUNCE: Duration = Duration::from_secs(2);
+
+/// The told doors' hand on the savefile: they mark, one task writes.
+///
+/// A told fact is the one thing here nobody can recompute, so every told
+/// door used to write it through — and writing it through means
+/// serializing the *whole* savefile, every fact and judgment and offset,
+/// before the door answers. At the honest corpus that is tens of
+/// megabytes per sentence, paid once per file of a twenty-file drop-in,
+/// while the runtime holds a blocking thread and the door holds the
+/// person.
+///
+/// So the doors mark instead. What a person said is on disk within
+/// [`SAVE_DEBOUNCE`] of their saying it, and **a dirty DB is always
+/// flushed on the way out** ([`saver_service`]) — a debounce that lost
+/// the last correction at shutdown would be a worse bug than the write
+/// amplification it fixes.
+#[derive(Clone, Default)]
+pub struct Saver(Arc<Dirty>);
+
+/// The flag is the truth and the notify is only a nudge: a wake that goes
+/// missing costs a wait, never a word, because the flag is still up for
+/// the next mark and for the shutdown flush.
+#[derive(Default)]
+struct Dirty {
+	set: AtomicBool,
+	wake: Notify,
+}
+
+impl Saver {
+	pub fn new() -> Self { Self::default() }
+
+	/// Something nobody can recompute just changed — write it down soon.
+	pub fn mark(&self) {
+		self.0.set.store(true, Ordering::SeqCst);
+		self.0.wake.notify_one();
+	}
+
+	/// Takes the flag: true once per burst, for the one hand that writes.
+	fn take(&self) -> bool { self.0.set.swap(false, Ordering::SeqCst) }
+}
+
+/// The one hand that writes the savefile — [`common::init::save_db`] in
+/// the service, a counter in the test that proves a burst is one write.
+pub type SaveFn = Arc<dyn Fn() + Send + Sync>;
+
+/// The saver loop: sleep until the first mark, wait out `debounce` so the
+/// rest of the burst joins it, write once. On shutdown it writes whatever
+/// is still dirty before it leaves. `debounce` is [`SAVE_DEBOUNCE`] in
+/// the service; the tests hand it a brisk one so they measure the
+/// coalescing rather than the clock.
+///
+/// **Failures are loud.** `save_db` says so itself when the file won't
+/// write; a writer that *panicked* used to disappear into a `.ok()`, so
+/// "on disk now" could be quietly false. Here the flag goes straight back
+/// up and the next mark — or the flush on the way out — tries again.
+pub async fn saver_service(
+	saver: Saver,
+	save: SaveFn,
+	debounce: Duration,
+	mut shutdown_rx: watch::Receiver<()>,
+) {
+	loop {
+		tokio::select! {
+			() = saver.0.wake.notified() => {},
+			_ = shutdown_rx.changed() => break,
+		}
+		tokio::select! {
+			() = tokio::time::sleep(debounce) => {},
+			_ = shutdown_rx.changed() => break,
+		}
+		write_down(&saver, &save).await;
+	}
+	// The way out: what a person said two seconds ago is not theirs to
+	// lose because the box was asked to stop.
+	write_down(&saver, &save).await;
+}
+
+/// One write of the savefile, if there is anything to write.
+async fn write_down(saver: &Saver, save: &SaveFn) {
+	if !saver.take() {
+		return;
+	}
+	let save = save.clone();
+	if let Err(err) = tokio::task::spawn_blocking(move || save()).await {
+		saver.mark();
+		error!("The savefile didn't get written, so it is still owed: {err}");
+	}
 }
 
 #[derive(Deserialize, Default)]
@@ -349,8 +525,7 @@ pub async fn about(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-	db.read()
-		.unwrap()
+	read_db(&db)
 		.about(&user_claims.user, &query.b3)
 		.map(Json)
 		.ok_or((StatusCode::NOT_FOUND, "Nothing there.".into()))
@@ -376,7 +551,7 @@ pub async fn search(
 	if search::tokens(&query.q).is_empty() {
 		return Err((StatusCode::BAD_REQUEST, "What are you looking for?".into()));
 	}
-	let rows = db.read().unwrap().search(
+	let rows = read_db(&db).search(
 		&user_claims.user,
 		&query.q,
 		query.limit.unwrap_or(search::LIMIT),
@@ -397,9 +572,7 @@ pub async fn arrivals(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Json<Value> {
-	let rows: Vec<Value> = db
-		.read()
-		.unwrap()
+	let rows: Vec<Value> = read_db(&db)
 		.arrivals(&user_claims.user, get_secs())
 		.iter()
 		.map(crate::arrivals::Arrival::view)
@@ -425,9 +598,10 @@ pub async fn guesses(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Json(body): Json<GuessesBody>,
-) -> Json<Value> {
-	let out = db.read().unwrap().guesses(&user_claims.user, &body.b3s);
-	Json(json!(out))
+) -> Result<Json<Value>, (StatusCode, String)> {
+	at_most(body.b3s.len(), MAX_B3S, "hashes")?;
+	let out = read_db(&db).guesses(&user_claims.user, &body.b3s);
+	Ok(Json(json!(out)))
 }
 
 // ── resolve ──────────────────────────────────────────────────────────────
@@ -447,11 +621,12 @@ pub async fn resolve(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Json(body): Json<ResolveBody>,
-) -> Json<Value> {
-	let db = db.read().unwrap();
+) -> Result<Json<Value>, (StatusCode, String)> {
+	at_most(body.filters.len(), MAX_FILTERS, "filters")?;
+	let db = read_db(&db);
 	let vecs = db.vectors(&crate::serve::conf().db_path);
 	let ids = db.resolve(&user_claims.user, &body.filters, &vecs);
-	Json(json!({ "ids": ids }))
+	Ok(Json(json!({ "ids": ids })))
 }
 
 #[derive(Deserialize, Default)]
@@ -472,11 +647,12 @@ pub async fn members(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Json(body): Json<MembersBody>,
-) -> Json<Value> {
-	let db = db.read().unwrap();
+) -> Result<Json<Value>, (StatusCode, String)> {
+	at_most(body.filters.len(), MAX_FILTERS, "filters")?;
+	let db = read_db(&db);
 	let vecs = db.vectors(&crate::serve::conf().db_path);
 	let sets = db.members(&user_claims.user, &body.filters, &vecs);
-	Json(json!({ "sets": sets }))
+	Ok(Json(json!({ "sets": sets })))
 }
 
 /// `POST /closest` `{filters: […]}` — **the order, never the gate**
@@ -499,11 +675,12 @@ pub async fn closest(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Json(body): Json<MembersBody>,
-) -> Json<Value> {
-	let db = db.read().unwrap();
+) -> Result<Json<Value>, (StatusCode, String)> {
+	at_most(body.filters.len(), MAX_FILTERS, "filters")?;
+	let db = read_db(&db);
 	let vecs = db.vectors(&crate::serve::conf().db_path);
 	let out = db.closest(&user_claims.user, &body.filters, &vecs);
-	Json(json!({ "closest": out }))
+	Ok(Json(json!({ "closest": out })))
 }
 
 // ── the anchors ────────────────────────────────────────────────────────────
@@ -536,12 +713,6 @@ pub struct ColoursBody {
 	words: Vec<String>,
 }
 
-/// How many words one ask may colour. A rail is sixty slabs; a caller
-/// sending thousands is asking this box to run the model thousands of
-/// times for one hover, which is the cost the whole one-walk shape
-/// exists to remove.
-const MAX_COLOUR_WORDS: usize = 128;
-
 /// `POST /colours` `{ids?: […], places?: […], words?: […]}` — where
 /// records, folders and bare words sit against the fixed basis:
 /// `[<id|path|word>, <anchor key>, <purity>]` each, under `records`,
@@ -568,13 +739,10 @@ pub async fn colours(
 	Extension(user_claims): Extension<UserClaims>,
 	Json(body): Json<ColoursBody>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-	if body.words.len() > MAX_COLOUR_WORDS {
-		return Err((
-			StatusCode::BAD_REQUEST,
-			format!("That's more than {MAX_COLOUR_WORDS} words to colour at once."),
-		));
-	}
-	let db = db.read().unwrap();
+	at_most(body.words.len(), MAX_COLOUR_WORDS, "words to colour")?;
+	at_most(body.ids.len(), MAX_COLOUR_IDS, "records to colour")?;
+	at_most(body.places.len(), MAX_COLOUR_IDS, "folders to colour")?;
+	let db = read_db(&db);
 	let vecs = db.vectors(&crate::serve::conf().db_path);
 	let user = &user_claims.user;
 	let row = |id: &str, p: near::Placement| json!([id, p.anchor, p.purity]);
@@ -582,6 +750,9 @@ pub async fn colours(
 	// must not cost two hundred scans of the corpus
 	let asked: HashSet<&str> = body.ids.iter().map(String::as_str).collect();
 	let mut records = Vec::new();
+	// One buffer down the whole walk, not a kilobyte of `Vec<f32>` thrown
+	// away per record ([`near::Vectors::get_into`]).
+	let mut vector: Vec<f32> = Vec::with_capacity(vecs.dim());
 	for (b3, f) in db.facts_iter() {
 		if !f.owners.contains(user) {
 			continue;
@@ -591,7 +762,10 @@ pub async fn colours(
 		{
 			continue;
 		}
-		if let Some(p) = vecs.get(b3).and_then(|v| near::anchor_of(&v)) {
+		if !vecs.get_into(b3, &mut vector) {
+			continue;
+		}
+		if let Some(p) = near::anchor_of(&vector) {
 			records.push(row(&f.media, p));
 		}
 	}
@@ -631,7 +805,7 @@ pub async fn vocabulary(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Json<Value> {
-	Json(json!(db.read().unwrap().vocabulary(&user_claims.user)))
+	Json(json!(read_db(&db).vocabulary(&user_claims.user)))
 }
 
 /// `GET /marks` — the librarian's own scores in bulk, word-major, plus
@@ -648,7 +822,7 @@ pub async fn marks(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Json<resolve::Marks> {
-	let db = db.read().unwrap();
+	let db = read_db(&db);
 	let vecs = db.vectors(&crate::serve::conf().db_path);
 	Json(db.marks(&user_claims.user, &vecs))
 }
@@ -664,7 +838,7 @@ pub async fn devices(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Json<Value> {
-	Json(json!(db.read().unwrap().device_profiles(&user_claims.user)))
+	Json(json!(read_db(&db).device_profiles(&user_claims.user)))
 }
 
 // ── the person profile ───────────────────────────────────────────────────
@@ -684,16 +858,15 @@ pub async fn profile_post(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Extension(tx_resource): Extension<ResourceSender>,
+	Extension(saver): Extension<Saver>,
 	ip: ClientIp,
 	Json(body): Json<ProfileBody>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-	let row = db
-		.write()
-		.unwrap()
+	let row = write_db(&db)
 		.tell_profile(&user_claims.user, &body.text, get_secs())
 		.map_err(|why| (StatusCode::BAD_REQUEST, why))?;
 	log_actor("lanli_profile", ip.0, &user_claims.user);
-	write_down(&db).await;
+	saver.mark();
 	tx_resource.send("facets".into()).ok();
 	Ok(Json(row.view()))
 }
@@ -705,9 +878,7 @@ pub async fn profile_get(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Json<Value> {
-	let rows: Vec<Value> = db
-		.read()
-		.unwrap()
+	let rows: Vec<Value> = read_db(&db)
 		.profile_for(&user_claims.user)
 		.iter()
 		.map(|n| n.view())
@@ -720,9 +891,9 @@ pub async fn profile_delete(
 	Path(id): Path<String>,
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
+	Extension(saver): Extension<Saver>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-	db.write()
-		.unwrap()
+	write_db(&db)
 		.untell_profile(&user_claims.user, &id)
 		.map_err(|(there, why)| {
 			(
@@ -734,7 +905,7 @@ pub async fn profile_delete(
 				why,
 			)
 		})?;
-	write_down(&db).await;
+	saver.mark();
 	Ok(Json(json!({ "id": id })))
 }
 
@@ -744,7 +915,7 @@ mod tests {
 		collections::BTreeMap,
 		sync::{
 			Arc, RwLock,
-			atomic::{AtomicBool, Ordering},
+			atomic::{AtomicBool, AtomicUsize, Ordering},
 		},
 	};
 
@@ -1087,5 +1258,171 @@ mod tests {
 		assert_eq!(row.date.as_deref(), Some("1999"));
 		assert_eq!(row.text, "at the lake");
 		assert_eq!(db.read().unwrap().told_len(), 1, "one row, sharpened");
+	}
+
+	// ── the caps ──────────────────────────────────────────────────────────
+
+	/// **A body's size is the box's work.** One `/resolve` clause is a
+	/// pass over everything the asker owns, so thousands of them in one
+	/// body is thousands of walks under a single request — which no
+	/// per-ip limit can price, because it *is* a single request. The
+	/// ceiling is far above what a room ever asks for (a rail is sixty
+	/// slabs, a question a handful of clauses), and past it the answer
+	/// names the ceiling so a caller can shrink the ask.
+	#[tokio::test]
+	async fn an_over_cap_filter_body_answers_400() {
+		let db = db();
+		let anna = || UserClaims {
+			user: "anna".into(),
+			..Default::default()
+		};
+		let clauses = |n: usize| {
+			std::iter::repeat_n(
+				resolve::Filter {
+					text: Some("x".into()),
+					..Default::default()
+				},
+				n,
+			)
+			.collect::<Vec<_>>()
+		};
+		let ask = async |n: usize| {
+			resolve(
+				Extension(db.clone()),
+				Extension(anna()),
+				Json(ResolveBody {
+					filters: clauses(n),
+				}),
+			)
+			.await
+		};
+		assert!(
+			ask(MAX_FILTERS).await.is_ok(),
+			"the ceiling itself is a fine question"
+		);
+		let (status, why) = ask(MAX_FILTERS + 1).await.unwrap_err();
+		assert_eq!(status, StatusCode::BAD_REQUEST);
+		assert!(why.contains(&format!("{MAX_FILTERS} filters")), "{why}");
+
+		// The same cap on `/resolve`'s two scored siblings, which walk the
+		// corpus once per clause the same way.
+		for door in ["members", "closest"] {
+			let body = || {
+				Json(MembersBody {
+					filters: clauses(MAX_FILTERS + 1),
+				})
+			};
+			let out = if door == "members" {
+				members(Extension(db.clone()), Extension(anna()), body()).await
+			} else {
+				closest(Extension(db.clone()), Extension(anna()), body()).await
+			};
+			assert_eq!(out.unwrap_err().0, StatusCode::BAD_REQUEST, "{door}");
+		}
+
+		// …and the hash lists, where the body is the lookup count.
+		let (status, why) = guesses(
+			Extension(db.clone()),
+			Extension(anna()),
+			Json(GuessesBody {
+				b3s: std::iter::repeat_n("aa".repeat(32), MAX_B3S + 1).collect(),
+			}),
+		)
+		.await
+		.unwrap_err();
+		assert_eq!(status, StatusCode::BAD_REQUEST);
+		assert!(why.contains(&format!("{MAX_B3S} hashes")), "{why}");
+	}
+
+	// ── the savefile ──────────────────────────────────────────────────────
+
+	/// A saver whose hand is a counter, so a test can watch how many times
+	/// the savefile *would* have been written.
+	fn counting_saver() -> (Saver, SaveFn, Arc<AtomicUsize>) {
+		let saves = Arc::new(AtomicUsize::new(0));
+		let hand: SaveFn = {
+			let saves = saves.clone();
+			Arc::new(move || {
+				saves.fetch_add(1, Ordering::SeqCst);
+			})
+		};
+		(Saver::new(), hand, saves)
+	}
+
+	/// A brisk debounce: the tests are about coalescing, not the clock.
+	const BRISK: Duration = Duration::from_millis(20);
+
+	/// Waits until the counter reaches `n`, then answers what it holds —
+	/// the write lands on a blocking thread, so "did it happen yet" is a
+	/// poll and never a sleep of exactly the right length.
+	async fn wrote(saves: &AtomicUsize, n: usize) -> usize {
+		for _ in 0..400 {
+			if saves.load(Ordering::SeqCst) >= n {
+				break;
+			}
+			tokio::time::sleep(Duration::from_millis(5)).await;
+		}
+		saves.load(Ordering::SeqCst)
+	}
+
+	/// **A drop-in is one write, not twenty** (R11). Every told door used
+	/// to serialize the whole savefile before it answered — tens of
+	/// megabytes at the honest corpus, once per corrected file. The doors
+	/// mark now, and the window coalesces the burst into a single write;
+	/// the word after the window still gets its own.
+	#[tokio::test]
+	async fn a_burst_of_corrections_coalesces_to_one_save() {
+		let (saver, hand, saves) = counting_saver();
+		let (shutdown_tx, shutdown_rx) = watch::channel(());
+		let task = tokio::spawn(saver_service(saver.clone(), hand, BRISK, shutdown_rx));
+
+		for _ in 0..20 {
+			saver.mark();
+		}
+		assert_eq!(wrote(&saves, 1).await, 1, "twenty words, one write");
+		tokio::time::sleep(BRISK * 5).await;
+		assert_eq!(saves.load(Ordering::SeqCst), 1, "and it stays one");
+
+		// A window, not a lid: what is said after it gets its own write.
+		saver.mark();
+		assert_eq!(wrote(&saves, 2).await, 2);
+
+		shutdown_tx.send(()).unwrap();
+		task.await.unwrap();
+		assert_eq!(
+			saves.load(Ordering::SeqCst),
+			2,
+			"nothing owed on the way out, nothing written"
+		);
+	}
+
+	/// **The last correction of the day is not the price of the
+	/// debounce.** A saver that dropped whatever was still inside its
+	/// window when the box was asked to stop would be a worse bug than
+	/// the write amplification it replaced — so the way out flushes.
+	#[tokio::test]
+	async fn a_dirty_db_is_flushed_at_shutdown() {
+		let (saver, hand, saves) = counting_saver();
+		let (shutdown_tx, shutdown_rx) = watch::channel(());
+		let task = tokio::spawn(saver_service(saver.clone(), hand, BRISK, shutdown_rx));
+
+		saver.mark();
+		shutdown_tx.send(()).unwrap();
+		task.await.unwrap();
+		assert_eq!(
+			saves.load(Ordering::SeqCst),
+			1,
+			"what a person just said rides the shutdown out"
+		);
+
+		// And a sender that simply went away is a shutdown too — the task
+		// leaves rather than spinning, and still writes what it owes.
+		let (saver, hand, saves) = counting_saver();
+		let (shutdown_tx, shutdown_rx) = watch::channel(());
+		let task = tokio::spawn(saver_service(saver.clone(), hand, BRISK, shutdown_rx));
+		saver.mark();
+		drop(shutdown_tx);
+		task.await.unwrap();
+		assert_eq!(saves.load(Ordering::SeqCst), 1);
 	}
 }

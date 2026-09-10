@@ -123,6 +123,13 @@ pub(crate) fn lanli_at(
 		// A brisk cadence for the test — a knob on the shipped loop, not a
 		// different code path (the pings are what make it prompt anyway)
 		.env("LANLI_SWEEP_SECS", "2")
+		// lanli's doors carry the same per-ip limiter chunk and auth do
+		// (`lanli::serve`, R8), and this suite drives them far harder than
+		// a household ever will: three socket asks every 250 ms while it
+		// waits for a sweep to settle. Same lift `node::env` gives the box
+		// and `scripts/stack.nu` gives the stack — the limit is real
+		// everywhere else, including dev.
+		.env("RATE_LIMIT_FACTOR", "1000")
 		// The box's identity: same keys = same box, which is exactly what
 		// lets the service token verify at kurji's librarian door
 		.env("K_PUBLIC", box_.dir.join("public.k"))

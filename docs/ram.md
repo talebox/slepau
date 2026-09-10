@@ -680,16 +680,59 @@ on a kind instead of grepping a sentence.
 
 **N1. `Slepau::bind` takes an `Arc<Plane>`** (default: a solo plane);
 `talebox::serve` builds the carried one and passes it down;
-`Plane::install`/`Plane::current` become shims, then die. Today the
-plane is a process-global only the one binary installs, unit tests
-cannot install one at all ("would leak into every other test" —
-`common/src/node/tests.rs:10`), and so the topology that *ships* —
-five services, one process, one plane — is exactly the one exercised
-only by the expensive lanes. After N1, carried topologies construct
-in-process (the matrix floor-A pattern already does this), the
-build-before-install ordering becomes a type-level fact, and the
-stringly service-name registries gain a constructor they can be checked
-at. The ~10 `build()` call sites plus `node.rs`'s free functions.
+`Plane::install`/`Plane::current` become shims, then die.
+
+**Re-scoped 2026-09-10, before building it. Two corrections:**
+
+*The stated motivation is wrong.* This said unit tests "cannot install
+one at all" and so the shipped topology is exercised only by the
+expensive lanes. Not so: `common/src/node/tests.rs:106` and `:261` each
+build a `Plane` **by hand**, join **two carried services'** fanouts to
+it and assert the routing — in one process, no install, no spawning. The
+test N1 promised to make possible is already in the tree, and
+`cargo test -p talebox --lib` exercises a carried plane in the 45-second
+tier, not a fed lane.
+
+*What the global actually costs is different, and it is a real bug.* A
+binary can install **one**, so three `talebox` test modules carry prose
+about a `OnceLock` singleton harness — `fed/tests.rs:14-22` and
+`:252-299` (a 45-line comment on why `plane()` must be the binary's only
+installer), `union/tests.rs:139-143`, and `canon/tests.rs:88-95`, which
+records an *observed* cross-file flake: "a second installer racing the
+first would leave `fed::tests`' handle joined to nothing — which shows up
+as one of its ping tests failing, in another file, on some runs." That is
+the harm, in the tree, today. The fix is still worth it; the reason is
+that, not the testability claim.
+
+*And the size was under-counted by 4×.* Not "~10 `build()` call sites
+plus `node.rs`'s free functions" — **46 production sites in 17 files
+across 9 crates**: `Plane::current()` 32, the free functions
+(`node::fence`/`doc`/`close_sessions`/`wire`) 11, `Slepau::bind` 10,
+`.with_resource` 3, `Plane::install` 6. Four of them are not threading
+problems but design decisions, each with a doc comment saying so:
+`socket.rs:219`'s `PenWatch::of` (built per websocket connection),
+`init/backup.rs:580`'s `applied` (inside the backup task),
+`gossip.rs:607,693`, and `auth/db/mod.rs:388` — whose `node.rs:795`
+counterpart says outright *"for a caller that has no plane to ask —
+which is auth, whose DB cannot name the node type it is carried by."*
+
+**Do it bottom-up, from the readers, not from `bind`.** Starting at
+`bind` breaks ten services' `serve.rs` on the first commit and still
+leaves 21 readers on the global, so the burn-down never starts. Reversed,
+every commit is green and the count only falls:
+
+1. `common::socket::PenWatch` takes a plane through `SocketOpts`.
+2. `init::backup::applied` takes one through `backup_service`.
+3. `common::gossip::{take, answer, exchange}` take `&Plane`.
+4. `auth::DB` gets a close-sessions callback instead of the free
+   function — the one that needs a design decision, not a parameter
+   (a plane field on `DB` is a field the savefile must not serialize and
+   that every `DB::default()` has to supply).
+5. *Then* `bind` takes the `Arc<Plane>`, the ten call sites change
+   mechanically, and `install`/`current` die with nothing left reading
+   them.
+
+Step 5 is this item as originally written. Steps 1–4 are the work.
 
 ### Lane C — config converges
 

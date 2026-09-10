@@ -5,6 +5,7 @@ pub mod blob;
 pub mod cache;
 pub mod client_ip;
 pub mod conf;
+pub mod error;
 pub mod federation;
 pub mod fenced;
 pub mod gossip;

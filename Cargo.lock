@@ -1149,6 +1149,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sonnerie",
+ "thiserror 2.0.20",
  "tokio",
  "toml 1.1.5+spec-1.1.0",
  "tower 0.5.3",

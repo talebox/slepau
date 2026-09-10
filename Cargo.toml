@@ -135,6 +135,10 @@ memmap2 = "0.9"
 # existing `DB` API — embedded, crash-safe, no daemon. The one honest
 # divergence from the savefile pattern the other slepau share.
 redb = "4"
+# The boundary vocabulary's `Display` (`common::error`): five kinds, and
+# the house's own sentence on each. Derive-only, no runtime — it exists so
+# a sentence lives in one place instead of being re-spelled at every door.
+thiserror = "2"
 
 [profile.release]
 # Thin LTO: most of the benefit of full LTO, parallelized and much faster.

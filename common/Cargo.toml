@@ -52,6 +52,9 @@ base64.workspace = true
 # The pusher's one outbound call (`common::push`): an empty POST to a
 # distributor the device chose. Already in the tree through lanli and tavla.
 reqwest.workspace = true
+# The boundary vocabulary (`common::error`): five kinds, one `Display` per
+# sentence, so a door renders the house's words instead of a debug print.
+thiserror.workspace = true
 
 # `test-util` is `start_paused` for the socket loop's revocation pins (the
 # same deal `client` makes for conn's stall/flap pins): a twenty-second

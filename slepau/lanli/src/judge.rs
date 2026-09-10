@@ -714,6 +714,11 @@ pub struct Judged {
 	pub members: u64,
 	pub evidence: u64,
 	pub told: u64,
+	/// The told texts as one number ([`told_mark`]) at the time. 0 on
+	/// rows from before the mark existed — unknown, so the group is
+	/// looked at once more; the cache answers for free if nothing really
+	/// moved.
+	pub told_mark: u64,
 	/// The mark of the person's answer on the group at the time
 	/// ([`answer_mark`]) — a dismissal is a word too.
 	pub answer: u64,
@@ -738,6 +743,10 @@ pub struct Marks {
 	pub members: u64,
 	pub evidence: u64,
 	pub told: u64,
+	/// The told texts themselves as one number ([`told_mark`]) — the
+	/// count alone could never see the words change once the cap was
+	/// full.
+	pub told_mark: u64,
 	pub answer: u64,
 	pub names: u64,
 }
@@ -746,10 +755,12 @@ impl Marks {
 	/// One group's marks, gathered in one place so no caller can forget
 	/// one and quietly stop re-judging.
 	pub fn of(db: &DB, g: &Group) -> Self {
+		let told = told_texts(db, &g.id, &g.members);
 		Self {
 			members: g.members.len() as u64,
 			evidence: evidence_count(db, &g.members),
-			told: told_texts(db, &g.id, &g.members).len() as u64,
+			told: told.len() as u64,
+			told_mark: told_mark(&told),
 			answer: answer_mark(db, &g.id),
 			names: names_mark(db, &g.members),
 		}
@@ -763,6 +774,7 @@ impl Marks {
 			members: self.members,
 			evidence: self.evidence,
 			told: self.told,
+			told_mark: self.told_mark,
 			answer: self.answer,
 			names: self.names,
 			when,
@@ -781,6 +793,28 @@ pub fn names_mark(db: &DB, members: &[B3]) -> u64 {
 	let mut h = blake3::Hasher::new();
 	for n in names {
 		h.update(n.as_bytes()).update(b"\x00");
+	}
+	let hex = h.finalize();
+	u64::from_le_bytes(hex.as_bytes()[..8].try_into().expect("8 of 32")).max(1)
+}
+
+/// What people said about this pile, as one number — the very texts
+/// [`canonical_input`] carries, in the order it carries them.
+///
+/// The rule used to compare a **count** ([`told_texts`] capped at
+/// [`TOLD_CAP`]), which meant that past the cap a person's words could
+/// never reach the librarian again: the sixth word, or a delete and an
+/// add inside one window, moves the input the model is asked on and
+/// leaves the count exactly where it was, so the rule skipped before the
+/// cache was ever consulted and the correction was ignored for good.
+///
+/// Never 0 for a real answer, the same discipline [`names_mark`] keeps:
+/// a stored 0 is a row from before the mark existed, which means
+/// *unknown*, and unknown is a reason to look again — never a match.
+pub fn told_mark(texts: &[String]) -> u64 {
+	let mut h = blake3::Hasher::new();
+	for t in texts {
+		h.update(t.as_bytes()).update(b"\x00");
 	}
 	let hex = h.finalize();
 	u64::from_le_bytes(hex.as_bytes()[..8].try_into().expect("8 of 32")).max(1)
@@ -815,14 +849,19 @@ pub fn answer_mark(db: &DB, group: &str) -> u64 {
 
 /// The rule: a standing judgment covers new members until the group's
 /// membership has grown by [`REJUDGE_GROWTH`] or a fifth, a person told
-/// or answered something about it (a dismissal included), evidence
+/// or answered something about it (a dismissal included — and *changed*
+/// as much as added, which is what [`told_mark`] is for), evidence
 /// landed on its members that the judgment never saw, or a member was
 /// renamed (a bare upload named a second later). A new file alone
 /// re-asks nothing. A nudge steps around the rule and re-reads the group
 /// as it stands — the cache is by input, so the same input still answers
 /// for free; only a changed one costs a call.
 pub fn wants_rejudge(then: &Judged, now: &Marks) -> bool {
-	if now.told != then.told || now.answer != then.answer || now.evidence > then.evidence {
+	if now.told != then.told
+		|| now.told_mark != then.told_mark
+		|| now.answer != then.answer
+		|| now.evidence > then.evidence
+	{
 		return true;
 	}
 	// The same members under different names: a rename, not growth (the
@@ -1029,6 +1068,7 @@ mod tests {
 			members,
 			evidence,
 			told,
+			told_mark: then.told_mark,
 			answer,
 			names,
 		};
@@ -1067,6 +1107,55 @@ mod tests {
 		assert!(
 			!wants_rejudge(&old, &now(30, 20, 0, 0, 6)),
 			"a row from before the mark knows no names: unknown, not changed"
+		);
+	}
+
+	/// **C1.** Past [`TOLD_CAP`] the *count* stops moving, so the rule
+	/// used to be blind to a person's words from the sixth on: the input
+	/// the model is asked on changed and the rule skipped before the
+	/// cache was ever consulted. The mark sees it.
+	#[test]
+	fn a_sixth_word_moves_the_mark_even_though_the_count_stands_still() {
+		let five: Vec<String> = (0..TOLD_CAP).map(|i| format!("word {i}")).collect();
+		let then = Judged {
+			key: "k".into(),
+			members: 30,
+			evidence: 20,
+			told: TOLD_CAP as u64,
+			told_mark: told_mark(&five),
+			when: 1,
+			..Default::default()
+		};
+		let marks = |texts: &[String]| Marks {
+			members: 30,
+			evidence: 20,
+			told: texts.len() as u64,
+			told_mark: told_mark(texts),
+			..Default::default()
+		};
+		assert!(!wants_rejudge(&then, &marks(&five)), "nothing was said");
+
+		// The sixth word displaces the oldest: still five texts, still
+		// five in the count, and a different five
+		let mut sixth = five.clone();
+		sixth.remove(TOLD_CAP - 1);
+		sixth.insert(0, "actually, this is the lake trip".into());
+		assert_eq!(sixth.len(), TOLD_CAP, "the count cannot see this");
+		assert!(
+			wants_rejudge(&then, &marks(&sixth)),
+			"a person's words reach the librarian past the cap"
+		);
+
+		// And a row from before the mark existed is *unknown*, never a
+		// match — it gets looked at once, and the cache answers for free
+		// if the input really is the same
+		let before = Judged {
+			told_mark: 0,
+			..then.clone()
+		};
+		assert!(
+			wants_rejudge(&before, &marks(&five)),
+			"an old row's zero mark means unknown, not 'still the same'"
 		);
 	}
 

@@ -2721,6 +2721,82 @@ mod tests {
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
+	/// **C1, end to end.** Five words about a pile fill
+	/// [`judge::TOLD_CAP`]. The sixth used to be ignored *for good*: it
+	/// displaced the oldest inside `canonical_input` — a different
+	/// question, a different cache key — while the rule, comparing a
+	/// capped count of five against a capped count of five, skipped the
+	/// group before the cache was ever consulted. The mark sees it.
+	#[tokio::test]
+	async fn a_sixth_word_about_a_pile_is_judged_and_not_swallowed_by_the_cap() {
+		let up = Arc::new(Upstream {
+			chat_reply: RwLock::new(GOOD.into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("told_cap");
+		let mut env = env_at(&base, &dir);
+		env.chat = None;
+		let db = db_with(vec![("hosts/a/mess", 3)]);
+		let word = |id: &str, when: u64, text: &str| crate::told::Told {
+			id: id.into(),
+			group: Some("hosts/a/mess".into()),
+			text: text.into(),
+			by: "anna".into(),
+			when,
+			..Default::default()
+		};
+		for i in 0..judge::TOLD_CAP {
+			let id = format!("t{i}");
+			let row = word(&id, 100 + i as u64, &format!("word {i}"));
+			db.write().unwrap().told_mut().insert(id, row);
+		}
+		let client = reqwest::Client::new();
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p.judge_calls, 1, "{p:?}");
+		let (five, mark) = {
+			let db = db.read().unwrap();
+			let then = &db.judged()["hosts/a/mess"];
+			let g = db.groups().get("hosts/a/mess").unwrap();
+			let texts = judge::told_texts(&db, &g.id, &g.members);
+			assert_eq!(texts.len(), judge::TOLD_CAP, "the cap is full");
+			assert_eq!(then.told, judge::TOLD_CAP as u64);
+			(texts, then.told_mark)
+		};
+		assert_ne!(mark, 0, "the mark rode the judgment");
+
+		// Nothing said: the same question, answered from the cache
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!((p.judge_calls, p.judge_hits), (0, 1), "{p:?}");
+
+		// The sixth word — newest, so it displaces the oldest of the five.
+		// The count cannot move; the words did.
+		db.write().unwrap().told_mut().insert(
+			"t9".into(),
+			word("t9", 999, "actually these are the lake trip receipts"),
+		);
+		{
+			let db = db.read().unwrap();
+			let g = db.groups().get("hosts/a/mess").unwrap();
+			let texts = judge::told_texts(&db, &g.id, &g.members);
+			assert_eq!(texts.len(), judge::TOLD_CAP, "still five");
+			assert_ne!(texts, five, "and a different five");
+		}
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(
+			p.judge_calls, 1,
+			"the person's words reach the librarian past the cap: {p:?}"
+		);
+		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 2);
+		assert_ne!(
+			db.read().unwrap().judged()["hosts/a/mess"].told_mark,
+			mark,
+			"and the memory moved with them"
+		);
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
 	/// docs/lanli.md, seam 2: "an old description is borrowed, never
 	/// mixed" across a `JUDGE_VERSION` bump. A group whose canonical input
 	/// was already answered under the previous version — but that has no

@@ -1,5 +1,5 @@
 use std::{
-	collections::{HashMap, LinkedList},
+	collections::{HashMap, VecDeque},
 	path::PathBuf,
 	time::Instant,
 };
@@ -76,16 +76,23 @@ pub struct DB {
 	pub command_id: u8,
 
 	// Normal command messages get sent out after a message from a node
+	//
+	// The three queues below are `VecDeque`, not `LinkedList`: every use is
+	// push at the back, pop at the front, or a `position` walk followed by
+	// one middle removal — the shape a ring buffer is for. A linked list
+	// paid a heap node per queued command for the same O(n) walk, and its
+	// `remove`/`retain` were nightly-only, which is what kept this crate off
+	// stable (docs/ram.md, T1).
 	#[serde(skip)]
-	pub command_messages: LinkedList<(CommandMessage, Option<oneshot::Sender<Response>>)>,
+	pub command_messages: VecDeque<(CommandMessage, Option<oneshot::Sender<Response>>)>,
 
 	/// Instant command messages get sent out immediately
 	#[serde(skip)]
 	pub command_messages_instant:
-		LinkedList<(CommandMessage, Option<oneshot::Sender<Response>>)>,
+		VecDeque<(CommandMessage, Option<oneshot::Sender<Response>>)>,
 
 	#[serde(skip)]
-	pub response_callbacks: LinkedList<(u8, oneshot::Sender<Response>)>,
+	pub response_callbacks: VecDeque<(u8, oneshot::Sender<Response>)>,
 }
 
 impl DB {
@@ -133,22 +140,18 @@ impl DB {
 		&mut self,
 		id_node_db: u32,
 	) -> Option<(u8, CommandMessage)> {
-		if let Some(i) = self
+		let i = self
 			.command_messages
 			.iter()
-			.position(|(m, _)| m.for_id.inner() == id_node_db)
-		{
-			let (message, callback) = self.command_messages.remove(i);
-			let command_id = self.next_command_id();
-			// Add callback to another array with an id
-			// so we know what to call later if we receive a response
-			if let Some(callback) = callback {
-				self.response_callbacks.push_back((command_id, callback));
-			}
-			Some((command_id, message))
-		} else {
-			None
+			.position(|(m, _)| m.for_id.inner() == id_node_db)?;
+		let (message, callback) = self.command_messages.remove(i)?;
+		let command_id = self.next_command_id();
+		// Add callback to another array with an id
+		// so we know what to call later if we receive a response
+		if let Some(callback) = callback {
+			self.response_callbacks.push_back((command_id, callback));
 		}
+		Some((command_id, message))
 	}
 	pub fn get_next_instant_command_message(
 		&mut self,
@@ -180,16 +183,14 @@ impl DB {
 		self
 			.response_callbacks
 			.retain(|(_, callback)| !callback.is_closed());
-		if let Some(i) = self
+		let i = self
 			.response_callbacks
 			.iter()
-			.position(|(id_command_, _)| *id_command_ == id_command)
-		{
-			let (_, callback) = self.response_callbacks.remove(i);
-			Some(callback)
-		} else {
-			None
-		}
+			.position(|(id_command_, _)| *id_command_ == id_command)?;
+		self
+			.response_callbacks
+			.remove(i)
+			.map(|(_, callback)| callback)
 	}
 
 	pub fn next_command_id(&mut self) -> u8 {

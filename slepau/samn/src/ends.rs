@@ -1,4 +1,8 @@
-use axum::{Extension, Json, extract::Path, response::IntoResponse};
+use axum::{
+	Json,
+	extract::{Path, State},
+	response::IntoResponse,
+};
 use common::{
 	sonnerie::{db, record_json},
 	utils::DbError,
@@ -17,7 +21,7 @@ pub async fn log_get(Path(key): Path<String>) -> Result<impl IntoResponse, DbErr
 
 /// Queues a command to a node and doesn't wait for it
 pub async fn command(
-	Extension(radio_tx): Extension<mpsc::Sender<RadioSyncType>>,
+	State(radio_tx): State<mpsc::Sender<RadioSyncType>>,
 	Json(command): Json<CommandMessage>,
 ) -> Result<impl IntoResponse, DbError> {
 	radio_tx.send((command, None)).await.unwrap();
@@ -26,7 +30,7 @@ pub async fn command(
 
 /// Queues a command to a node and waits for it
 pub async fn command_response(
-	Extension(radio_tx): Extension<mpsc::Sender<RadioSyncType>>,
+	State(radio_tx): State<mpsc::Sender<RadioSyncType>>,
 	Json(command): Json<CommandMessage>,
 ) -> Result<impl IntoResponse, DbError> {
 	let (tx, rx) = oneshot::channel();

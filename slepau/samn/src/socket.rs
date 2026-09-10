@@ -3,40 +3,38 @@ use std::{collections::VecDeque, net::SocketAddr, time::Instant};
 use auth::UserClaims;
 use axum::{
 	Extension,
-	extract::{ConnectInfo, WebSocketUpgrade},
+	extract::{ConnectInfo, State, WebSocketUpgrade},
 	response::Response,
 };
 use common::{
 	proquint::Proquint,
-	socket::{ResourceSender, SocketMessage, upgrade_socket},
+	socket::{SocketMessage, upgrade_socket},
 	utils::{LockRecover, LockedAtomic},
 };
 use log::info;
 use samn_common::node::{LimbId, NodeId};
 use serde_json::json;
-use tokio::sync::watch;
 
 use crate::{
 	db::{DB, NodeUiData},
-	serve::{conf, socket_opts},
+	serve::{AppState, conf, socket_opts},
 	views::{self, LimbQuery, limb_history},
 };
 
 pub async fn websocket_handler(
 	ws: WebSocketUpgrade,
+	State(app): State<AppState>,
 	Extension(user): Extension<UserClaims>,
-	Extension(db): Extension<LockedAtomic<DB>>,
-	Extension(tx_resource): Extension<ResourceSender>,
-	Extension(rx_shutdown): Extension<watch::Receiver<()>>,
 	ConnectInfo(address): ConnectInfo<SocketAddr>,
 ) -> Response {
 	let opts = socket_opts(&user);
+	let db = app.db;
 	upgrade_socket(
 		ws,
 		user.user,
 		address,
-		tx_resource,
-		rx_shutdown,
+		app.resource_tx,
+		app.shutdown_rx,
 		opts,
 		move |m, _ctx| {
 			let start = Instant::now();

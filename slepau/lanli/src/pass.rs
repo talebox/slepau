@@ -58,6 +58,31 @@ pub const DEFAULT_BLOB_MAX: u64 = 256 * 1024;
 /// than the cap. Named, cached, and final until the cap is raised.
 pub const LEASE_TOO_BIG: &str = "content too big for the byte lease";
 
+/// The read's cooling refusal when the byte door has no bytes for this
+/// content (404) — a record mid-GC, a media that hasn't stored them yet.
+/// It used to borrow [`look::NO_THUMB`], which says "there is no picture
+/// of it": true of a photo, nonsense about a text file, and the wrong
+/// sentence for a person reading why their note was never read.
+pub const NO_BYTES: &str = "media had no bytes for it";
+
+/// The byte lease's own refusal contract — its cache namespace, and the
+/// one reason it names.
+///
+/// [`lease_pass`] used to answer a persistent non-413 failure with a bare
+/// `continue`, remembering nothing: the same wedged blobs then filled the
+/// whole batch on every pass, forever, and nothing behind them was ever
+/// leased. A cooling refusal moves them out of the queue for an hour and
+/// lets the rest through, which is the same discipline the look keeps for
+/// a thumb that isn't there yet.
+pub const LEASE_VERSION: &str = "lanli-lease-v1";
+pub const LEASE_NO_BYTES: &str = "the byte door wouldn't hand these over";
+
+/// The lease refusal's cache key: the content and the cap it was asked
+/// at, since a raised cap is a new question.
+fn lease_key(b3: &str, max: u64) -> String {
+	judgment::key(LEASE_VERSION, &format!("{b3}\x00{max}"))
+}
+
 /// How much of a leased document is remembered, in characters.
 ///
 /// A mean-pooled static embedding saturates fast, and the head of a
@@ -1278,7 +1303,7 @@ async fn look_pass(
 			let res = match res {
 				Err(err) => {
 					warn!("Couldn't reach kurji's byte lease ({err}); the rest waits.");
-					return landed;
+					break; // what landed already still lands, below
 				},
 				Ok(res) => res,
 			};
@@ -1295,7 +1320,7 @@ async fn look_pass(
 					continue;
 				},
 				reqwest::StatusCode::NOT_FOUND => {
-					refuse(look::NO_THUMB, stats);
+					refuse(NO_BYTES, stats);
 					continue;
 				},
 				s if !s.is_success() => continue,
@@ -1343,7 +1368,7 @@ async fn look_pass(
 			let res = match res {
 				Err(err) => {
 					warn!("Couldn't reach kurji's thumbs ({err}); the rest waits.");
-					return landed;
+					break; // what landed already still lands, below
 				},
 				Ok(res) => res,
 			};
@@ -1415,7 +1440,7 @@ async fn look_pass(
 					"Couldn't reach the household model ({}); the rest waits.",
 					err.why()
 				);
-				return landed;
+				break; // what landed already still lands, below
 			},
 			Ok(reply) => {
 				dial.answered();
@@ -1437,7 +1462,11 @@ async fn look_pass(
 			Err(reason) => refuse(&reason, stats),
 		}
 	}
-	// Captions show now, not next sweep
+	// Captions show now, not next sweep — including the ones that landed
+	// before the model or the byte door went quiet mid-pass. Every giving
+	// up above `break`s here rather than returning, because a caption a
+	// person could be reading has nothing to do with whichever call came
+	// after it (R18).
 	landed && write_db(db).adopt_looks()
 }
 
@@ -1534,7 +1563,7 @@ async fn hear_pass(
 		let res = match res {
 			Err(err) => {
 				warn!("Couldn't reach kurji's excerpts ({err}); the rest waits.");
-				return landed;
+				break; // what landed already still lands, below
 			},
 			Ok(res) => res,
 		};
@@ -1583,7 +1612,7 @@ async fn hear_pass(
 			Err(err) => {
 				dial.silent(&why(&err));
 				warn!("Couldn't reach the transcriber ({err}); the rest waits.");
-				return landed;
+				break; // what landed already still lands, below
 			},
 			Ok(res) => {
 				// It is there, whatever it thinks of this minute of sound.
@@ -1605,7 +1634,7 @@ async fn hear_pass(
 				continue;
 			}
 			warn!("The transcriber said {status} to {b3}; the rest waits.");
-			return landed;
+			break; // what landed already still lands, below
 		}
 		let text = match body_within(res, REPLY_BYTES_MAX).await {
 			Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
@@ -1618,7 +1647,7 @@ async fn hear_pass(
 			},
 			Err(BodyErr::Broke(why)) => {
 				warn!("The transcriber's answer broke off ({why}); the rest waits.");
-				return landed;
+				break; // what landed already still lands, below
 			},
 		};
 		match hear::parse_reply(&text) {
@@ -1631,7 +1660,8 @@ async fn hear_pass(
 			Err(reason) => refuse(&reason, stats),
 		}
 	}
-	// The words show now, not next sweep
+	// The words show now, not next sweep — same rule as the look's tail:
+	// what a transcriber already answered lands whatever the next call did
 	landed && write_db(db).adopt_looks()
 }
 
@@ -1667,12 +1697,20 @@ async fn lease_pass(
 	nudges: &Nudges,
 	stats: &mut PassStats,
 ) {
+	let now = get_secs();
 	let mut queue: Vec<B3> = {
 		let db = read_db(db);
 		db.facts_iter()
 			.filter(|(b3, f)| {
-				// content can't change under its hash: an answer is final
-				f.kind == "text" && db.lease(b3, env.blob_max).is_none()
+				// content can't change under its hash: an answer is final —
+				// and a door that wouldn't hand the bytes over is cooling
+				// off, not an answer, so it steps out of the queue rather
+				// than filling the batch every pass forever
+				f.kind == "text"
+					&& db.lease(b3, env.blob_max).is_none()
+					&& !db
+						.judgment(&lease_key(b3, env.blob_max))
+						.is_some_and(|j| j.cooling(now, judgment::REFUSAL_TTL_SECS))
 			})
 			.map(|(b3, _)| b3.clone())
 			.collect()
@@ -1681,6 +1719,15 @@ async fn lease_pass(
 	queue.truncate(EMBED_BATCH);
 
 	for b3 in queue {
+		// One named, cooling row for a door that answered but not with
+		// bytes — the alternative was remembering nothing and asking the
+		// same wedged blobs again on every pass
+		let cool = |db: &LockedAtomic<DB>| {
+			write_db(db).remember(
+				lease_key(&b3, env.blob_max),
+				judgment::refusal("kurji", LEASE_NO_BYTES, now),
+			);
+		};
 		let res = client
 			.get(format!("{media}/librarian/blob/{b3}"))
 			.query(&[("max", env.blob_max.to_string())])
@@ -1699,7 +1746,7 @@ async fn lease_pass(
 			// The lease said too big: a named skip, cached — not a silent
 			// hole, and never a retry loop
 			stats.embed_skipped += 1;
-			write_db(db).remember_lease(b3, Lease {
+			write_db(db).remember_lease(b3.clone(), Lease {
 				max: env.blob_max,
 				why: LEASE_TOO_BIG.into(),
 				..Default::default()
@@ -1707,7 +1754,10 @@ async fn lease_pass(
 			continue;
 		}
 		if !res.status().is_success() {
-			continue; // transient (a record mid-GC, a race): next sweep
+			// A record mid-GC, a race, a door that has no bytes for this
+			// one: cool it off for the TTL and let the queue behind it move
+			cool(db);
+			continue;
 		}
 		let bytes = match body_within(res, env.blob_max).await {
 			Ok(bytes) => bytes,
@@ -1716,19 +1766,22 @@ async fn lease_pass(
 				// named skip a 413 earns, so the same bytes are never asked
 				// for twice
 				stats.embed_skipped += 1;
-				write_db(db).remember_lease(b3, Lease {
+				write_db(db).remember_lease(b3.clone(), Lease {
 					max: env.blob_max,
 					why: LEASE_TOO_BIG.into(),
 					..Default::default()
 				});
 				continue;
 			},
-			Err(BodyErr::Broke(_)) => continue,
+			Err(BodyErr::Broke(_)) => {
+				cool(db);
+				continue;
+			},
 		};
 		stats.blob_bytes += bytes.len() as u64;
 		stats.leased += 1;
 		let text = String::from_utf8_lossy(&bytes).into_owned();
-		write_db(db).remember_lease(b3, Lease {
+		write_db(db).remember_lease(b3.clone(), Lease {
 			max: env.blob_max,
 			head: text.chars().take(LEASE_HEAD).collect(),
 			..Default::default()
@@ -2128,6 +2181,9 @@ mod tests {
 		chat_reply: RwLock<String>,
 		/// b3 → bytes; a missing hash answers 413 (the lease's "too big").
 		blobs: RwLock<std::collections::HashMap<String, Vec<u8>>>,
+		/// …unless it is named here, where the door answers 404 instead:
+		/// a record mid-GC, bytes the media never stored.
+		blobs_gone: RwLock<BTreeSet<String>>,
 		/// b3 → JPEG bytes; a missing hash answers 415 (not a picture).
 		thumbs: RwLock<std::collections::HashMap<String, Vec<u8>>>,
 		/// Chat calls that carried a picture — the look's, split from tier
@@ -2251,6 +2307,9 @@ mod tests {
 		Path(b3): Path<String>,
 	) -> impl IntoResponse {
 		up.lease_calls.fetch_add(1, Ordering::SeqCst);
+		if up.blobs_gone.read().unwrap().contains(&b3) {
+			return (StatusCode::NOT_FOUND, Vec::new());
+		}
 		match up.blobs.read().unwrap().get(&b3) {
 			Some(bytes) => (StatusCode::OK, bytes.clone()),
 			None => (StatusCode::PAYLOAD_TOO_LARGE, Vec::new()),
@@ -3905,6 +3964,64 @@ mod tests {
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(p.look_calls, 1);
 		assert!(!db.read().unwrap().get(&b3).unwrap().caption.is_empty());
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// **R18.** Two things the byte door used to get wrong.
+	///
+	/// A text whose bytes aren't there was refused as "media had no thumb
+	/// for it" — true of a photo, nonsense about a note, and the wrong
+	/// sentence for the person reading why it was never read. And
+	/// `lease_pass` answered a persistent failure with a bare `continue`,
+	/// remembering nothing, so the same wedged blobs filled its whole
+	/// batch on every pass and nothing behind them was ever leased.
+	#[tokio::test]
+	async fn a_byte_door_with_no_bytes_says_so_once_and_cools_off() {
+		let up = Arc::new(Upstream {
+			look_reply: RwLock::new(LOOKED.into()),
+			..Default::default()
+		});
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("no_bytes");
+		let mut env = env_at(&base, &dir);
+		env.upstream = None;
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		let gone: Vec<B3> = (0..3u8).map(|i| format!("{i:02x}").repeat(32)).collect();
+		for (i, b3) in gone.iter().enumerate() {
+			facts.insert(b3.clone(), fact("text", &format!("note_{i}.md"), 100));
+		}
+		db.replace_facts(facts);
+		let db = Arc::new(RwLock::new(db));
+		up.blobs_gone.write().unwrap().extend(gone.iter().cloned());
+		let client = reqwest::Client::new();
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert!(p.leased == 0 && p.look_calls == 0, "{p:?}");
+		{
+			let db = db.read().unwrap();
+			assert_eq!(
+				db.judgment(&look::input_hash(&gone[0])).unwrap().refused(),
+				Some(NO_BYTES),
+				"the read says what is actually missing"
+			);
+		}
+		let asked = up.lease_calls.load(Ordering::SeqCst);
+		assert!(asked > 0, "the door was asked");
+
+		// Again: nothing is asked twice — the read's refusal is cooling and
+		// so is the lease's, so the batch is free for whatever is behind it
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(
+			(p.leased, p.look_calls, p.look_refusals),
+			(0, 0, 0),
+			"{p:?}"
+		);
+		assert_eq!(
+			up.lease_calls.load(Ordering::SeqCst),
+			asked,
+			"a wedged blob steps out of the queue instead of filling it forever"
+		);
 		std::fs::remove_dir_all(&dir).ok();
 	}
 

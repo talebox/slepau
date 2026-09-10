@@ -73,20 +73,32 @@ brotli-binary replies (`SocketOpts.brotli`), everyone else plain text.
 ## Shell & island navigation
 
 The shell (`web/apps/talebox/shell.js`) is one Svelte root for the chrome,
-plus a separate root per island swapped into `#island`. **Island swaps happen
-in `show()`** — called on boot, on `popstate`, and by the document-level
-`<a>`-click delegator, which calls `navigate()` *and* `show()` together.
+plus a separate root per island swapped into `#island`.
 
-The footgun: `navigate()` alone only does `pushState` — it does **not** swap
-islands. Calling it to reach another island changes the URL but leaves the
-old island mounted; its router has no route for the new path and renders
-nothing (blank page, fixed on reload because boot calls `show()`).
+**The swap hangs off the URL moving, not off the caller.** One history seam
+(`web/apps/talebox/seam.js`: `pushState` + `replaceState` wrapped, plus
+`popstate`) calls `cross()` for every URL move under `/app`, whoever moved it
+— a delegated `<a>` click, a `<Link>`, a bare `navigate()`, a raw
+`history.pushState`, the back button. So **`navigate()` anywhere is a swap**,
+and there is no longer a way to move the URL and leave the old island mounted
+with no route for it. `seam.test.js` pins the mechanism (fires on
+push/replace/pop, silent under `hold`, never swallows the wrapped call).
 
-Rule: **a cross-island link is an ordinary `<a href>`** built with
-`app_href(name, "/app/...")` (`@stores/registry`), never `button` +
-`navigate()`. The shell's delegation calls `show()` and keeps middle-click /
-new-tab working; on a standalone door `app_href` returns the cross-app URL and
-the `<a>` becomes a real page load. See `Identity.svelte`'s Settings and the
+Two shapes of crossing, differing only in when the URL moved: `cross(to)`
+raises the cover *then* moves it (the click delegator), `cross()` catches up
+with a move that already happened (the seam, `popstate`). `hold(fn)` is the
+one escape hatch — it moves the URL without waking the seam, for a caller
+doing the swap itself: the dive, which brings its own screen-sized gear
+instead of the shell's slab.
+
+Still prefer **an ordinary `<a href>`** built with `app_href(name,
+"/app/...")` (`@stores/registry`) for a cross-island link — not because a
+router link blanks the page any more, but because an `<a>` keeps middle-click,
+new-tab and "copy link address", and because `app_href` is the one spelling
+that also works on an app's own door, where `/app/chunk/...` doesn't exist and
+there is no shell to swap anything. `web/lint_islands.js` reports literal
+crossings and `Link` reports computed ones at dev time; both are **advisory**
+now — they print, they don't fail. See `Identity.svelte`'s Settings and the
 mark in `Shell.svelte`.
 
 ## Setup & Commands
@@ -322,7 +334,7 @@ Hard rules:
 - Release profile has `lto = "thin"`, `debug = 0` and `strip = "debuginfo"`: no DWARF in the shipped binary, so backtraces name every frame (symtab) but carry no `at file:line` and no inlined-frame expansion. The `panicked at file:line:col` line is a static string and survives regardless. Dev is `debug = "line-tables-only"` — backtraces keep file:line, but a debugger can no longer inspect variables.
 - **`target/` grows fast and nothing prunes it.** On this cargo nightly there is no `target/debug/deps/`: each build fingerprint gets a full artifact set under `target/debug/build/<pkg>/<hash>/`, and cargo never collects the stale ones (3160 of them, 40 GB, in two days — talebox alone had 108). `incremental/` accumulates the same way. The batch lanes opt out with `no_incremental` (`env.nu`, sets `CARGO_INCREMENTAL=0`); the dev loop keeps it. When it balloons, `cargo clean` is the only prune — this nightly has no `--gc` or age flag.
 - ARM cross-compile/deploy flow is documented in `readme.md` ("For arm").
-- Cross-island links must be plain `<a href>` (via `app_href`), not `button` + `navigate()` — see "Shell & island navigation"; `navigate()` alone doesn't swap islands. `web/lint_islands.js` refuses a literal crossing before every `build web` (and in `yarn test`); `Link` refuses a computed one at dev time.
+- Cross-island links should be plain `<a href>` (via `app_href`) — see "Shell & island navigation". `navigate()` *does* swap islands now (the history seam), so this is about middle-click/new-tab and about a link that also works on the app's own door, not about a blank page. `web/lint_islands.js` and `Link`'s dev-time check both print and carry on.
 - **Per-IP rate limits are real in dev.** chunk and auth answer one request per 2 s per IP with a burst of 5 (`common::utils::rate_limit`, `slepau/chunk/src/serve.rs`, `slepau/auth/src/serve.rs`; auth has a relaxed 5/s tier for some routes). Scripts that hit the API back-to-back get 429, and a burst of writes into the dacru mount lands slowly — pace loops, or set `RATE_LIMIT_FACTOR=1000` the way the test lanes do.
 - Raw `cargo` no longer needs `load_env_dev` to *compile* — build scripts bake the grammar (docs/ram.md, T2). It still needs it to *run* anything that reads `config/dev.toml`, and `build web` still needs `REGEX_*` in the shell for Parcel.
 - **`cargo fmt` needs the pinned nightly.** `rustfmt.toml` sets eleven nightly-only options (the hard-tab/width/import-grouping house style). Stable rustfmt doesn't error on them — it warns and formats with the defaults, which reformats the tree. `rust-toolchain.toml` is what keeps everyone on the same one.

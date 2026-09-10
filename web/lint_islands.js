@@ -1,32 +1,37 @@
 /**
- * The island lint: no island links into another the way that blanks the page.
+ * The island lint — **advisory**: no island links into another by a spelling
+ * that only works in one door.
  *
- * The shell (`apps/talebox/shell.js`) swaps islands in `show()`, which its
- * click delegator calls beside `navigate()`. `routing`'s `<Link>` and a bare
- * `navigate()` call neither — they push the URL and leave the old island
- * mounted, whose router has no route for the new path and renders nothing.
- * The rule (AGENTS.md, "Shell & island navigation"): a cross-island link is
- * a plain `<a href>` built with `app_href`, and that is what this checks —
+ * It used to guard a blank page. The shell swapped islands in `show()`, which
+ * only its click delegator called, so a `<Link>` or a bare `navigate()` pushed
+ * the URL and left the old island mounted with no route for it — nothing
+ * rendered until a reload. That is gone: the shell subscribes to one history
+ * seam (`apps/talebox/shell.js`, "The history seam") and swaps there, so
+ * `navigate()` anywhere *is* a swap, including the `to`s no regex can see.
  *
- *   - no `<Link to>` / `navigate()` whose literal resolves to another island;
- *   - no `navigate(app_href(…))` / `<Link to={app_href(…)}>` at all — `app_href`
- *     builds a real link for an `<a href>`, and the router can't cross on it;
- *   - no literal `href` into another island — `/app/chunk/…` only exists
- *     inside the shell; `app_href("chunk", "/app/…")` holds through either door.
+ * What is left is real but smaller, and it is about *doors*, not the shell:
+ *
+ *   - a literal `href`/`to` into another island — `/app/chunk/…` is a path
+ *     that only exists inside the shell, and on chunk's own door it is a 404;
+ *     `app_href("chunk", "/app/…")` is the one spelling that holds in both;
+ *   - `navigate(app_href(…))` / `<Link to={app_href(…)}>` — outside the shell
+ *     `app_href` returns another app's door (often another origin), which is a
+ *     page load and not something a router can push;
+ *   - and, inside the shell, an `<a href>` is still the better shape than a
+ *     router link: it keeps middle-click, new-tab and "copy link address".
+ *
+ * None of that is a page that blanks, so none of it stops a build. This
+ * prints and exits 0; `build web` and `yarn test` report the lines and carry
+ * on. (`git log --` this file for the version that exited 1.)
  *
  * Which prefixes are islands comes from `common/stores/registry.js` (read as
  * text, like registry.test.js does — importing it drags `@utils/base` through
  * an alias node can't follow) and `island_prefix` from `common/utils/base.js`,
- * so a new island is guarded the moment it is registered. Only literals are
+ * so a new island is noticed the moment it is registered. Only literals are
  * checked — a `to` computed at runtime is the browser half's job, in
- * `common/routing/Link.svelte`, which refuses a cross-island `to` at dev time
- * with the same RULE. Comments are blanked first: a crossing left commented
- * out (chunk's Drawer) is not a live one.
- *
- * Run over the tree by `build web` (so `agent web`, `build node` and a release
- * refuse first) and by `yarn test` (lint_islands.test.js): `node
- * web/lint_islands.js` prints one `file:line: what — rule` per finding and
- * exits 1, or prints nothing.
+ * `common/routing/Link.svelte`, which says the same RULE at dev time and then
+ * navigates anyway. Comments are blanked first: a crossing left commented out
+ * (chunk's Drawer) is not a live one.
  */
 
 import { readdirSync, readFileSync } from "node:fs"
@@ -36,9 +41,9 @@ import { island_prefix } from "./common/utils/base.js"
 
 const WEB = new URL("./", import.meta.url)
 
-/** The one sentence a crossing is refused with, here and in Link.svelte. */
+/** The one sentence a crossing is advised with, here and in Link.svelte. */
 export const RULE =
-	"Cross islands with a plain <a href={app_href(…)}>: <Link> and navigate() only move the URL and leave this island mounted — a blank page."
+	"Cross islands with a plain <a href={app_href(…)}>: it is the only spelling that holds through either door, and it keeps middle-click and new-tab."
 
 /** `[{name, prefix}]` for every island the registry lists, longest prefix first. */
 export const ISLANDS = (() => {
@@ -163,5 +168,7 @@ export function lint_tree() {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
 	const findings = lint_tree()
 	for (const f of findings) console.error(f)
-	process.exit(findings.length ? 1 : 0)
+	// Advisory: printed, never fatal. The shell's history seam holds the
+	// invariant these lines used to stand in for — see the note at the top.
+	process.exit(0)
 }

@@ -15,6 +15,7 @@ import { navigate } from "routing";
 import { REGISTRY, match_route, owns } from "@stores/registry";
 import { mount_island } from "@stores/islands";
 import { raise, drop } from "@stores/cover";
+import { watch_history } from "./seam.js";
 
 new Shell({
 	target: document.getElementById("chrome"),
@@ -62,48 +63,83 @@ async function show() {
  * animation, and the ones that don't cost exactly as much with nothing in
  * front of them.
  *
- * The cover goes up before the URL moves, not after. An island still on screen
- * re-renders when its router hears a path it doesn't have a view for, and that
- * is a frame's work spent on a picture about to be thrown away — better it is
- * thrown away behind something.
+ * Two shapes, and the difference is only *when* the URL moved:
+ *
+ *   `cross(to)`  we are about to move it — the cover goes up first
+ *   `cross()`    it already moved and we are catching up
+ *
+ * The cover goes up before the URL moves where we have the choice. An island
+ * still on screen re-renders when its router hears a path it doesn't have a
+ * view for, and that is a frame's work spent on a picture about to be thrown
+ * away — better it is thrown away behind something.
  */
 async function cross(to) {
 	const path = to ? new URL(to, location.href).pathname : location.pathname;
 	// An island's *internal* move: no swap, so nothing to cover and nothing to
 	// wait for. Its own router hears the navigation and `show` would no-op.
 	const next = match_route(path);
-	if (on(next)) return void (to && navigate(to));
-	// A back/forward has no `to`: the browser moved the URL before `popstate`
-	// fired, so the old island's router is about to hear a path it doesn't own
-	// and re-render behind a slab that is still fading up. Tear it down here,
-	// in the synchronous prefix of this handler — the shell's listener is
-	// registered first, so this runs before the routing lib's own popstate
-	// listener, and there is nothing left to re-render. The body still wears
-	// the departing island's hue (`mount_island` cuts it on mount, not on
-	// destroy), so the slab — captured at the raise just below — is the same
-	// colour as the ground, and the fade-up plays over nothing. The reveal
-	// is unchanged.
+	if (on(next)) return void (to && move(to));
+	// The URL moved before we heard (a back/forward, or a `navigate()` the
+	// seam below caught), so the old island's router is about to hear a path
+	// it doesn't own and re-render behind a slab that is still fading up. Tear
+	// it down here, in the synchronous prefix of this handler — the seam's
+	// `popstate` listener is registered at boot, ahead of any island router's,
+	// and its `pushState` wrapper runs inside the call itself, before
+	// `routing`'s `navigate` notifies anyone. Either way there is nothing left
+	// to re-render by the time the routers hear. The body
+	// still wears the departing island's hue (`mount_island` cuts it on mount,
+	// not on destroy), so the slab — captured at the raise just below — is the
+	// same colour as the ground, and the fade-up plays over nothing. The
+	// reveal is unchanged.
 	if (!to) { current?.destroy(); current = undefined; }
 	// …told where we are going, so the slab can play the arrival's atoms.
 	const covered = await raise(next);
-	if (to) navigate(to);
+	if (to) move(to);
 	await show();
 	if (covered) drop();
 }
 
+/**
+ * Paths this shell has an island for — the same strict question the click
+ * delegator asks, because `match_route` falls back to home for anything under
+ * /app. A URL move to anywhere else (a login bounce, an app's own door) is not
+ * a crossing and there is nothing to swap to.
+ */
+const ours = (path) => REGISTRY.some((r) => owns(r, path));
+
+/**
+ * **Every** URL move swaps the island, whoever moved it (`./seam.js`).
+ *
+ * `navigate()` used to move the URL and nothing else. The island on screen
+ * stayed mounted, its router had no route for the new path, and the page went
+ * blank until a reload — the shell's one footgun, and the most confusing shape
+ * a bug can take, because reloading fixes it. The swap now hangs off the URL
+ * moving rather than off the caller remembering to ask for it, so `navigate()`
+ * anywhere *is* `show()`.
+ *
+ * Registered at boot, which is what puts the seam's `popstate` listener ahead
+ * of every island router's — see `cross`.
+ */
+const hold = watch_history(() => ours(location.pathname) && cross());
+
+/**
+ * `navigate`, with the seam held shut: this caller is doing the swap itself,
+ * or is the crossing that already raised the cover.
+ */
+const move = (to, opts) => hold(() => navigate(to, opts));
+
 show();
-// Back/forward across islands. Same-island history is the island router's,
-// and `show` no-ops for it.
-addEventListener("popstate", () => cross());
 
 /**
  * The machine's own door (`Machine.svelte`). A dive navigates at the moment
  * the picked gear covers the screen — there is no real click left by then to
- * delegate, and `navigate()` alone would move the URL without swapping the
- * island (the shell's one footgun). One event, same two calls as a click.
+ * delegate. It is the one crossing that must *not* raise the shell's slab: it
+ * brought its own cover, and two covers over one swap is one of them fading up
+ * over nothing. So it does the swap itself and holds the seam shut while the
+ * URL moves.
  */
 addEventListener("shell:navigate", (e) => {
-	navigate(e.detail);
+	move(e.detail);
 	show();
 });
 
@@ -151,15 +187,14 @@ addEventListener("click", (e) => {
 		return;
 	}
 	if (url.origin !== location.origin) return;
-	// Only paths this shell actually owns. `match_route` falls back to home
-	// for anything under /app, so ask the registry the strict question.
-	if (!REGISTRY.some((r) => owns(r, url.pathname))) return;
+	// Only paths this shell actually owns — the same question the seam asks.
+	if (!ours(url.pathname)) return;
 
 	e.preventDefault();
-	// Through the router's history, not `history.pushState`: `routing`'s
-	// listeners are how the islands' Routers hear about the move — one history
-	// for the whole page, or the shell and its islands disagree about where
-	// they are.
+	// Through the router's history (`cross` → `move` → `navigate`), not a bare
+	// `history.pushState`: `routing`'s listeners are how the islands' Routers
+	// hear about the move — one history for the whole page, or the shell and
+	// its islands disagree about where they are.
 	//
 	// It is also why **every** link comes through here, crossing or not: because
 	// this is the islands' own history, a link *within* the island you are on is

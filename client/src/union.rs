@@ -191,10 +191,17 @@ impl Landing {
 	}
 
 	/// Either, from what an intake answered.
-	pub fn of(held: &Held, took: Result<Took, String>) -> Self {
+	///
+	/// Generic over the refusal rather than taking a `String`: the owner's
+	/// end (`common::node::Intake::take`) answers a kinded error now, and
+	/// this crate is the one that must not learn `common`'s types — it
+	/// builds for Android and `common` drags a whole server in. `Display`
+	/// is all a landing ever wanted from a refusal anyway: [`Landing::why`]
+	/// is for a person to read, never for anyone to parse.
+	pub fn of<E: std::fmt::Display>(held: &Held, took: Result<Took, E>) -> Self {
 		match took {
 			Ok(took) => Self::landed(held, took),
-			Err(why) => Self::refused(held, why),
+			Err(why) => Self::refused(held, why.to_string()),
 		}
 	}
 
@@ -365,8 +372,8 @@ mod tests {
 	#[test]
 	fn a_refusal_is_a_different_fact_from_an_outcome() {
 		let landed =
-			Landing::of(&held("anna", "a"), Ok(Took::new(Outcome::Applied, Some(7))));
-		let refused = Landing::of(&held("anna", "b"), Err("not a chunk id".into()));
+			Landing::of::<&str>(&held("anna", "a"), Ok(Took::new(Outcome::Applied, Some(7))));
+		let refused = Landing::of(&held("anna", "b"), Err("not a chunk id"));
 		assert_eq!(landed.outcome, Some(Outcome::Applied));
 		assert_eq!(landed.seq, Some(7));
 		assert_eq!(landed.why, None);

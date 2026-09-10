@@ -65,8 +65,13 @@ struct Reader;
 impl Intake for Reader {
 	fn seen(&self, _user: &str, _op: &str) -> bool { false }
 
-	fn take(&self, _from: &str, _user: &str, _entry: &Entry) -> Result<Took, String> {
-		Err("this reader holds no pen".into())
+	fn take(
+		&self,
+		_from: &str,
+		_user: &str,
+		_entry: &Entry,
+	) -> Result<Took, common::error::Error> {
+		Err(common::error::Error::refused("this reader holds no pen"))
 	}
 
 	fn canon(&self, snapshot: &[u8]) -> Option<CanonSnapshot> {

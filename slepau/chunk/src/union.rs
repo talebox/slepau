@@ -75,6 +75,7 @@ use std::collections::HashSet;
 
 use client::union::{Cargo, Carried, Held, Landing, Landings, Offer, UNION_MAX, wanted};
 use common::{
+	error::Error,
 	fenced::Fence,
 	node::Intake,
 	socket::{SocketCtx, SocketMessage},
@@ -322,7 +323,7 @@ fn blobs(m: &SocketMessage, user: &str) -> Result<Option<SocketMessage>, String>
 /// The why is in the module docs; the shape is: the carrier's own writes
 /// need nothing (the token already says who they are), everybody else's need
 /// a proof this box can name.
-fn vouch(carrier: &str, carried: &Carried) -> Result<(), String> {
+fn vouch(carrier: &str, carried: &Carried) -> Result<(), Error> {
 	if carried.user == carrier {
 		return Ok(());
 	}
@@ -331,26 +332,28 @@ fn vouch(carrier: &str, carried: &Carried) -> Result<(), String> {
 	// `None`, deliberately — a signature that doesn't cover what it rode with
 	// is not a lesser kind of proof.
 	let Some(device) = carried.entry.signed_by() else {
-		return Err(format!(
+		return Err(Error::refused(format!(
 			"it claims to be {claimed}'s and nothing proves it. Somebody else's \
 			 pocket can't vouch for {claimed}; their own device has to. Nothing \
 			 was changed."
-		));
+		)));
 	};
 	let id = client::secret::device_id(device).unwrap_or_else(|| "?".into());
 	match auth::device::user_of(device) {
 		Some(owner) if owner == *claimed => Ok(()),
-		Some(owner) => Err(format!(
+		Some(owner) => Err(Error::refused(format!(
 			"it claims to be {claimed}'s, but its proof is {owner}'s device ({id}). \
 			 Nothing was changed."
-		)),
+		))),
 		// A shrug on the token path — the socket vouches for the author there —
 		// and a refusal here, where nothing does. The entry is not lost: it
 		// stays with the carrier until a box that knows the device is asked.
-		None => Err(format!(
+		// `Refused`, not `NotFound`: a device this box has never met is a fact
+		// about today, and the next box asked may know it.
+		None => Err(Error::refused(format!(
 			"it claims to be {claimed}'s, signed by a device this box has never \
 			 met ({id}), and a pocket can't vouch for {claimed}. Nothing was \
 			 changed."
-		)),
+		))),
 	}
 }

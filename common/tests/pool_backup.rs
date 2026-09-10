@@ -65,8 +65,15 @@ struct Pen;
 impl Intake for Pen {
 	fn seen(&self, _user: &str, _op: &str) -> bool { false }
 
-	fn take(&self, _from: &str, _user: &str, _entry: &Entry) -> Result<Took, String> {
-		Err("nothing is carried in this test".into())
+	fn take(
+		&self,
+		_from: &str,
+		_user: &str,
+		_entry: &Entry,
+	) -> Result<Took, common::error::Error> {
+		Err(common::error::Error::refused(
+			"nothing is carried in this test",
+		))
 	}
 
 	fn applied(&self) -> Vec<Held> {

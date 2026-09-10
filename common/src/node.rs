@@ -370,7 +370,24 @@ pub trait Intake: Send + Sync {
 
 	/// Apply one relayed entry **as its author's write**, and say what
 	/// happened. `Err` is a refusal: the carrier keeps the entry.
-	fn take(&self, from: &str, user: &str, entry: &Entry) -> Result<Took, String>;
+	///
+	/// The refusal carries a [`Kind`](crate::error::Kind) as well as the
+	/// sentence, because the two halves of "no" are different facts to a
+	/// carrier. A [`Refused`](crate::error::Error::Refused) is about this
+	/// box's state and could go the other way on the next round; an
+	/// [`Invalid`](crate::error::Error::Invalid) — a resource this pen has
+	/// no shape for — will refuse identically forever. **Nothing branches
+	/// on that yet, on purpose**: the carrier still keeps every refused
+	/// entry, because dropping somebody's note on the strength of one
+	/// classification is the silent loss promise 2 refuses. The kind is
+	/// here so the day that decision is made, it can be made on a fact
+	/// rather than on a `contains("isn't a chunk's value")`.
+	fn take(
+		&self,
+		from: &str,
+		user: &str,
+		entry: &Entry,
+	) -> Result<Took, crate::error::Error>;
 
 	/// **The same dedupe question, asked the other way round**: not "did this
 	/// one land" but "which ones did", newest first.

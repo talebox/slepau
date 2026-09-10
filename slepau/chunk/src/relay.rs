@@ -184,8 +184,15 @@ impl Intake for Relay {
 		readable(&self.db, user, resource)
 	}
 
-	fn take(&self, from: &str, user: &str, entry: &Entry) -> Result<Took, String> {
-		let id = chunk_id(&entry.resource)?;
+	fn take(
+		&self,
+		from: &str,
+		user: &str,
+		entry: &Entry,
+	) -> Result<Took, common::error::Error> {
+		// `Invalid`, not `Refused`: a resource this pen has no shape for is
+		// not a state that could change on the next round.
+		let id = chunk_id(&entry.resource).map_err(common::error::Error::Invalid)?;
 		// A relayed write came off no socket of ours, so there is no echo to
 		// suppress: a fresh context notifies everybody, this box included,
 		// which is what a write nobody here is holding a connection for
@@ -240,7 +247,9 @@ impl Intake for Relay {
 			// loss promise 2 refuses.
 			Ok(Journaled::Refused(why)) | Err(why) => {
 				warn!("Refused {user}'s '{}' from {from}: {why}", entry.op);
-				Err(why)
+				// The pen's own no, in the pen's own words — the same sentence
+				// its socket hands a person, unchanged.
+				Err(common::error::Error::Refused(why))
 			},
 		}
 	}
@@ -407,7 +416,10 @@ mod tests {
 		queued.value = "# Notes\nno tent\nshare: nina r".into();
 
 		let err = relay.take("babab-dabab", "john", &queued).unwrap_err();
-		assert!(err.contains("prove"), "{err}");
+		// A refusal, not a malformed resource: the words are the pen's own
+		// and the kind is what a carrier would branch on.
+		assert_eq!(err.kind(), common::error::Kind::Refused);
+		assert!(err.to_string().contains("prove"), "{err}");
 		assert_eq!(value_of(&db, id), before, "nothing was changed");
 		assert!(
 			!relay.seen("john", "babab_dabab"),
@@ -437,7 +449,7 @@ mod tests {
 				),
 			)
 			.unwrap_err();
-		assert!(err.contains("nina"), "{err}");
+		assert!(err.to_string().contains("nina"), "{err}");
 		assert_eq!(value_of(&db, id), before, "nothing was changed");
 	}
 

@@ -115,9 +115,14 @@ impl Intake for Pen {
 			.contains(&(user.to_owned(), op.to_owned()))
 	}
 
-	fn take(&self, from: &str, user: &str, entry: &Entry) -> Result<Took, String> {
+	fn take(
+		&self,
+		from: &str,
+		user: &str,
+		entry: &Entry,
+	) -> Result<Took, common::error::Error> {
 		if let Some(why) = &self.refuses {
-			return Err(why.clone());
+			return Err(common::error::Error::Refused(why.clone()));
 		}
 		self
 			.took

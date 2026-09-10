@@ -197,6 +197,39 @@ fn dataset_segment(v: &str) -> String {
 /// cut to 32 characters, which is exactly what `pool`'s
 /// `Heads::check_name` accepts — a DB path can never invent a folder name
 /// inside the pool.
+///
+/// **This is the fallback, not the answer.** `{SERVICE}_POOL_DATASET` is
+/// what the shipped configs and `talebox::first_boot::default_config` set,
+/// because identity for the most durable data a box holds should not hang
+/// off the spelling of a file — least of all one that gets renamed
+/// `.imported` at first boot and never opened again (docs/ram.md, D4). The
+/// two agree byte for byte, pinned by
+/// `conf::tests::the_dataset_default_is_exactly_the_filename_derivation`;
+/// what the name buys is that `DB_PATH` may now move without a box
+/// orphaning every head it ever sealed.
+///
+/// **Renaming the dataset itself is a different operation, and there is
+/// deliberately no verb for it.** Three things would have to move together
+/// and only the first is inside the pool:
+///
+/// - every head re-signed, because `Head::signing_payload` covers the
+///   dataset — so only a box holding the pen, whose own key signed every
+///   head under the old name, could do it at all. A replica's heads are a
+///   peer's history and re-signing them is claiming authorship;
+/// - the placement doc, which names datasets in `[datasets.*]`, in every
+///   `pin`, and by the `<prefix>/` half of the name. A rename that skipped
+///   it would leave pins pinning nothing and peers replicating a name this
+///   box no longer writes. That is an epoch, i.e. `talebox doc checkout`'s
+///   shape, not a pool operation;
+/// - `{SERVICE}_POOL_DATASET`, on the box, before the service starts
+///   again. Miss it and the service seals under the old name into a
+///   directory the rename removed — a brand-new dataset at seq 1, losing
+///   nothing on disk and losing the durability chain entirely.
+///
+/// A verb can do the first and refuse on the second; it can neither make
+/// the third atomic with the other two nor tell whether the box is
+/// stopped. A rename that is right only when a human also remembers two
+/// things is worse than no rename at all.
 pub fn pool_dataset(db_path: &str) -> String {
 	let path = Path::new(db_path);
 	let folder = || {

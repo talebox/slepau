@@ -211,6 +211,11 @@ pub struct Conf {
 	/// The dataset this service's DB seals under, inside the *one*
 	/// [`crate::utils::POOL_FOLDER`]. Distinct names are what let the one
 	/// binary collapse five pools into one.
+	///
+	/// `{SERVICE}_POOL_DATASET`, and the shipped configs all set it. The
+	/// fallback derives it from `db_path`'s filename, which is what it used
+	/// to be and only that — see [`pool_dataset`] for why a name of its own
+	/// matters and why renaming one has no verb.
 	pub pool_dataset: String,
 	/// The socket we listen to requests from.
 	pub socket: SocketAddr,

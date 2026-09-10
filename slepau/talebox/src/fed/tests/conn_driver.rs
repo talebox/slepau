@@ -145,15 +145,13 @@ pub(crate) async fn door_at(
 	let addr = listener.local_addr().unwrap();
 	let (shutdown, shutdown_rx) = watch::channel(());
 	let resource_tx = broadcast::channel(128).0;
-	let cache = Arc::new(RwLock::new(common::Cache::default()));
-	let app = chunk::serve::router(
-		fence,
-		None,
-		db.clone(),
-		cache,
-		resource_tx.clone(),
+	let app = chunk::serve::router(chunk::serve::AppState {
+		db: db.clone(),
+		resource_tx: resource_tx.clone(),
 		shutdown_rx,
-	)
+		fence,
+		staging: None,
+	})
 	// The one part nginx plays that the driver has to: the rate limiter's
 	// key extractor answers 500 without an `x-real-ip`.
 	.layer(axum::middleware::from_fn(

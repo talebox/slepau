@@ -7,7 +7,7 @@ use std::{
 use auth::UserClaims;
 use axum::{
 	Extension,
-	extract::{ConnectInfo, WebSocketUpgrade},
+	extract::{ConnectInfo, State, WebSocketUpgrade},
 	response::Response,
 };
 use client::journal::Journal;
@@ -15,16 +15,15 @@ use common::{
 	client_ip::ClientIp,
 	fenced::Fence,
 	socket::{
-		MessageType, ResourceMessage, ResourceSender, SEALED, SocketCtx, SocketMessage,
-		SocketOpts, upgrade_socket,
+		MessageType, ResourceMessage, SEALED, SocketCtx, SocketMessage, SocketOpts,
+		upgrade_socket,
 	},
 	stage::Verdict,
-	utils::{DbError, LockRecover, LockedAtomic, REGEX_TITLE},
+	utils::{DbError, LockedAtomic, REGEX_TITLE},
 	vreji::log_actor_id,
 };
 use log::warn;
 use serde_json::{Value, json};
-use tokio::sync::watch;
 
 use crate::{
 	db::{
@@ -36,7 +35,7 @@ use crate::{
 		user_access::Access,
 		view::{CONFLICT_OF, ChunkValue, ChunkVec, ChunkView, SortType, ViewType},
 	},
-	serve::conf,
+	serve::{AppState, conf},
 };
 
 /// This node's stage journal, when a human elected shared-stage mode.
@@ -48,15 +47,19 @@ pub type Staging = Option<Arc<Mutex<Journal>>>;
 
 pub async fn websocket_handler(
 	ws: WebSocketUpgrade,
+	State(app): State<AppState>,
 	Extension(user): Extension<UserClaims>,
-	Extension(db): Extension<LockedAtomic<DB>>,
-	Extension(tx_resource): Extension<ResourceSender>,
-	Extension(rx_shutdown): Extension<watch::Receiver<()>>,
-	Extension(fence): Extension<Fence>,
-	Extension(staging): Extension<Staging>,
 	ip: ClientIp,
 	ConnectInfo(address): ConnectInfo<SocketAddr>,
 ) -> Response {
+	let AppState {
+		db,
+		resource_tx,
+		shutdown_rx,
+		fence,
+		staging,
+		..
+	} = app;
 	let opts = SocketOpts {
 		brotli: true,
 		conf: Some(conf()),
@@ -68,8 +71,8 @@ pub async fn websocket_handler(
 		ws,
 		user.user.clone(),
 		address,
-		tx_resource,
-		rx_shutdown,
+		resource_tx,
+		shutdown_rx,
 		opts,
 		// The same [`Fence`] the router's `fence_writes` layer holds, and
 		// the same decision — now with the stage's third answer in it. A
@@ -868,7 +871,7 @@ mod tests {
 	};
 
 	use client::secret::DeviceKey;
-	use common::utils::fnv1a;
+	use common::utils::{LockRecover, fnv1a};
 	use tokio::sync::broadcast;
 
 	use super::*;

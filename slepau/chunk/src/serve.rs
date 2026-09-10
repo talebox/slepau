@@ -14,6 +14,7 @@ use auth::validate::KP;
 use axum::{
 	Extension, Router,
 	error_handling::HandleErrorLayer,
+	extract::FromRef,
 	middleware::from_fn,
 	routing::{get, post, put},
 };
@@ -51,20 +52,39 @@ pub const GREETING: &str = "\
 /// chunk's slice of the environment: `CHUNK_DB_PATH`, else `DB_PATH`, …
 pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 
+/// Shared handler state: the DB, the fanout the edit pings ride, the
+/// shutdown the socket loop watches, the [`Fence`] both doors ask, and —
+/// on the one box in a glovebox — the journal a staged write lands in.
+///
+/// Boot-time singletons only. Who is asking ([`auth::UserClaims`]) and
+/// where from ([`common::client_ip::ClientIp`]) stay request extensions;
+/// that is what extensions are for.
+#[derive(Clone)]
+pub struct AppState {
+	pub db: LockedAtomic<db::DB>,
+	pub resource_tx: ResourceSender,
+	pub shutdown_rx: watch::Receiver<()>,
+	pub fence: Fence,
+	pub staging: Staging,
+}
+
+/// Most doors want the DB alone, three of them also want the fanout, and
+/// the socket wants everything. `FromRef` lets each ask for what it uses,
+/// so a handler's signature still names its own dependencies.
+impl FromRef<AppState> for LockedAtomic<db::DB> {
+	fn from_ref(state: &AppState) -> Self { state.db.clone() }
+}
+impl FromRef<AppState> for ResourceSender {
+	fn from_ref(state: &AppState) -> Self { state.resource_tx.clone() }
+}
+
 /// chunk's routes, with no listener behind them.
 ///
 /// Split out of [`build`] so the layer stack that actually serves — fence
 /// included, in the order it is really mounted — can be exercised by a
 /// test. A second router written for the tests would agree with this one
 /// right up until it didn't.
-pub fn router(
-	fence: Fence,
-	staging: Staging,
-	db: LockedAtomic<db::DB>,
-	cache: LockedAtomic<Cache>,
-	resource_tx: ResourceSender,
-	shutdown_rx: watch::Receiver<()>,
-) -> Router {
+pub fn router(state: AppState) -> Router {
 	let (period, burst) = rate_limit(2, 5);
 	let governor_conf = Arc::new(
 		GovernorConfigBuilder::default()
@@ -143,17 +163,19 @@ pub fn router(
 					StatusCode::SERVICE_UNAVAILABLE
 				}))
 				.concurrency_limit(100)
-				.layer(Extension(db))
-				.layer(Extension(cache))
-				.layer(Extension(shutdown_rx))
-				.layer(Extension(resource_tx))
-				// The socket half of the same decision reads it off here, so
-				// both doors answer out of one `Fence`.
-				.layer(Extension(fence))
-				// And, on the one box in a glovebox, where its verdict of
-				// `Staged` puts the write. `None` everywhere else.
-				.layer(Extension(staging)),
+				// **The one extension left, and it is not chunk's to move.**
+				// `fence_writes` above is `common`'s, and its signature reads
+				// `Option<Extension<Fence>>` on purpose: a service not yet
+				// wired into a federation has no fence and must keep working.
+				// So a router that stopped handing it one would not fail — it
+				// would quietly stop fencing, and a node that no longer holds
+				// the pen would start taking writes. Handed from the very
+				// field the socket half reads (`AppState::fence`), so the two
+				// doors cannot answer out of two `Fence`s; when `common`
+				// grows a state-aware twin this line goes with it.
+				.layer(Extension(state.fence.clone())),
 		)
+		.with_state(state)
 }
 
 /// `<db dir>/stage/` — beside the DB, because the two are the same
@@ -268,14 +290,13 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// the same doc, the same node name and the same wire. See
 	// `common::stage` and `common::node::Plane::fence`.
 	let (fence, journal) = staging(conf, common::node::fence(conf));
-	let app = router(
+	let app = router(AppState {
+		db: db.clone(),
+		resource_tx: resource_tx.clone(),
+		shutdown_rx: shutdown_rx.clone(),
 		fence,
-		journal,
-		db.clone(),
-		cache.clone(),
-		resource_tx.clone(),
-		shutdown_rx.clone(),
-	);
+		staging: journal,
+	});
 
 	// The seal lane: checkpoint + ops-since into the pool, debounced on
 	// `notify_saved` — chunk notifies per write, so the household RPO is
@@ -374,14 +395,13 @@ mod tests {
 	fn app(fence: Fence) -> Router {
 		crate::test_env::log_db();
 		let (_shutdown, shutdown_rx) = watch::channel(());
-		router(
-			fence,
-			None,
-			Arc::new(RwLock::new(db::DB::default())),
-			Arc::new(RwLock::new(Cache::default())),
-			broadcast::channel::<ResourceMessage>(8).0,
+		router(AppState {
+			db: Arc::new(RwLock::new(db::DB::default())),
+			resource_tx: broadcast::channel::<ResourceMessage>(8).0,
 			shutdown_rx,
-		)
+			fence,
+			staging: None,
+		})
 	}
 
 	/// A journaled write, the way the app's journal sends one over the

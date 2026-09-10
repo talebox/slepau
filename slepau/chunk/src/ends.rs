@@ -3,7 +3,7 @@ use std::{borrow::Cow, collections::HashSet};
 use auth::UserClaims;
 use axum::{
 	Json,
-	extract::{Extension, Path},
+	extract::{Extension, Path, State},
 	http::header::CONTENT_SECURITY_POLICY,
 	response::IntoResponse,
 };
@@ -31,28 +31,9 @@ use crate::{
 	serve::SERVICE,
 };
 
-// pub async fn chunks_get(
-// 	Extension(db): Extension<LockedAtomic<DB>>,
-// 	Extension(user_claims): Extension<UserClaims>,
-// ) -> Result<impl IntoResponse, DbError> {
-// 	info!("User is {}.", &user_claims.user);
-
-// 	let mut chunks: Vec<Chunk> = db
-// 		.write()
-// 		.unwrap()
-// 		.get_chunks(&user_claims.user)
-// 		.into_iter()
-// 		.map(|v| v.read().unwrap().chunk().clone())
-// 		.collect();
-// 	chunks.sort_by_key(|v| -(v.modified as i64));
-
-// 	trace!("GET /chunks len {}", chunks.len());
-
-// 	Ok(Json(chunks))
-// }
 pub async fn chunks_get_id(
 	Path(id): Path<ChunkId>,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
@@ -149,7 +130,7 @@ fn page_response(status: StatusCode, page: String) -> impl IntoResponse {
 /// reads: a shell on the machine is a ceremony, a cookie is not.
 pub async fn page_get_id(
 	Path(id): Path<ChunkId>,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
@@ -232,7 +213,7 @@ async fn search_(
 	))
 }
 pub async fn search_get(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	Path(term): Path<String>,
 ) -> Result<impl IntoResponse, DbError> {
@@ -240,7 +221,7 @@ pub async fn search_get(
 }
 
 pub async fn search_post(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	term: String,
 ) -> Result<impl IntoResponse, DbError> {
@@ -261,7 +242,7 @@ pub async fn search_post(
 ///
 /// Logged, because an exit hatch nobody can audit is its own kind of leak.
 pub async fn export(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
@@ -304,7 +285,7 @@ pub struct ConflictsSummary {
 /// home polls it on every landing, and it answers "is anything waiting on
 /// me", not who read what.
 pub async fn conflicts_get(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
 	let mut copies = 0;
@@ -364,9 +345,9 @@ pub struct ChunkIn {
 }
 
 pub async fn chunks_put(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
-	Extension(tx_r): Extension<ResourceSender>,
+	State(tx_r): State<ResourceSender>,
 	ip: ClientIp,
 	Json(body): Json<ChunkIn>,
 ) -> Result<impl IntoResponse, DbError> {
@@ -416,9 +397,9 @@ pub async fn chunks_put(
 }
 
 pub async fn chunks_del(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
-	Extension(tx_r): Extension<ResourceSender>,
+	State(tx_r): State<ResourceSender>,
 	ip: ClientIp,
 	Json(input): Json<HashSet<ChunkId>>,
 ) -> Result<impl IntoResponse, DbError> {
@@ -440,7 +421,7 @@ pub async fn chunks_del(
 /// same rows the socket's `chunks/<id>/history` answers; see `db::history`.
 pub async fn history_get(
 	Path(id): Path<ChunkId>,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
 	Ok(Json(db::read(&db).history_views(id, &user_claims.user)?))
@@ -449,7 +430,7 @@ pub async fn history_get(
 /// One step's value, as it was — `GET /history/{id}/{n}`.
 pub async fn history_step_get(
 	Path((id, n)): Path<(ChunkId, usize)>,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
 	let db = db::read(&db);
@@ -463,9 +444,9 @@ pub async fn history_step_get(
 /// under the same id), so the value it replaces is the next step back.
 pub async fn history_restore(
 	Path((id, n)): Path<(ChunkId, usize)>,
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
-	Extension(tx_r): Extension<ResourceSender>,
+	State(tx_r): State<ResourceSender>,
 	ip: ClientIp,
 ) -> Result<impl IntoResponse, DbError> {
 	let landed = db::write(&db).restore_chunk(id, n, &user_claims.user)?;
@@ -493,7 +474,7 @@ pub async fn history_restore(
 
 /// What the caller deleted lately and can still bring back — `GET /trash`.
 pub async fn trash_get(
-	Extension(db): Extension<LockedAtomic<DB>>,
+	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<impl IntoResponse, DbError> {
 	Ok(Json(db::read(&db).trash(&user_claims.user)))
@@ -564,7 +545,7 @@ mod tests {
 
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		{
-			let mut db = db.write().unwrap();
+			let mut db = db::write(&db);
 			db.set_chunk(shared, "john").unwrap();
 			db.set_chunk(private, "john").unwrap();
 		}
@@ -579,7 +560,7 @@ mod tests {
 
 		let r = page_get_id(
 			Path(id_shared),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user("public")),
 			test_ip(),
 		)
@@ -591,7 +572,7 @@ mod tests {
 		// ...and the private one is a not-found page, offering a login
 		let r = page_get_id(
 			Path(id_private),
-			Extension(db.clone()),
+			State(db.clone()),
 			Extension(user("public")),
 			test_ip(),
 		)
@@ -601,7 +582,7 @@ mod tests {
 		assert_eq!(r.status(), StatusCode::NOT_FOUND);
 
 		// The listing stays empty either way
-		assert_eq!(db.read().unwrap().get_chunks("public").len(), 0);
+		assert_eq!(db::read(&db).get_chunks("public").len(), 0);
 	}
 
 	/// Every page is a sandbox with an opaque origin (CHUNK-5, D3): the raw
@@ -614,7 +595,7 @@ mod tests {
 		let (db, id_shared, id_private) = test_setup();
 		let raw: DBChunk = "# Raw\n<script>alert(1)</script>\nshare: public r".into();
 		let id_raw = raw.chunk().id;
-		db.write().unwrap().set_chunk(raw, "john").unwrap();
+		db::write(&db).set_chunk(raw, "john").unwrap();
 
 		for (id, who, status) in [
 			(id_shared, "public", StatusCode::OK),
@@ -622,15 +603,10 @@ mod tests {
 			(id_raw, "public", StatusCode::OK),
 			(id_private, "public", StatusCode::NOT_FOUND),
 		] {
-			let r = page_get_id(
-				Path(id),
-				Extension(db.clone()),
-				Extension(user(who)),
-				test_ip(),
-			)
-			.await
-			.unwrap()
-			.into_response();
+			let r = page_get_id(Path(id), State(db.clone()), Extension(user(who)), test_ip())
+				.await
+				.unwrap()
+				.into_response();
 			assert_eq!(r.status(), status, "{who} reading {id}");
 			assert_eq!(
 				r.headers()
@@ -680,7 +656,7 @@ mod tests {
 		assert!(
 			chunks_get_id(
 				Path(id_shared),
-				Extension(db.clone()),
+				State(db.clone()),
 				Extension(user("public")),
 				test_ip(),
 			)
@@ -691,7 +667,7 @@ mod tests {
 		assert!(
 			chunks_get_id(
 				Path(id_private),
-				Extension(db.clone()),
+				State(db.clone()),
 				Extension(user("public")),
 				test_ip(),
 			)
@@ -707,14 +683,10 @@ mod tests {
 	async fn search_finds_nothing_for_public() {
 		let (db, _shared, _private) = test_setup();
 
-		let r = search_post(
-			Extension(db.clone()),
-			Extension(user("public")),
-			"Hello".into(),
-		)
-		.await
-		.unwrap()
-		.into_response();
+		let r = search_post(State(db.clone()), Extension(user("public")), "Hello".into())
+			.await
+			.unwrap()
+			.into_response();
 		let body = axum::body::to_bytes(r.into_body(), usize::MAX)
 			.await
 			.unwrap();
@@ -725,7 +697,7 @@ mod tests {
 		);
 
 		// The same term does find it for someone who can see it
-		let r = search_post(Extension(db), Extension(user("john")), "Hello".into())
+		let r = search_post(State(db), Extension(user("john")), "Hello".into())
 			.await
 			.unwrap()
 			.into_response();
@@ -736,7 +708,7 @@ mod tests {
 	}
 
 	async fn exported(db: &LockedAtomic<DB>, who: &str) -> String {
-		let r = export(Extension(db.clone()), Extension(user(who)), test_ip())
+		let r = export(State(db.clone()), Extension(user(who)), test_ip())
 			.await
 			.expect("'download my data' is a personal right")
 			.into_response();
@@ -779,7 +751,7 @@ mod tests {
 		let (db, _shared, _private) = test_setup();
 		assert!(
 			matches!(
-				export(Extension(db), Extension(user("public")), test_ip()).await,
+				export(State(db), Extension(user("public")), test_ip()).await,
 				Err(DbError::AuthError)
 			),
 			"a logged-out reader gets a link's worth of the house, never an export"
@@ -787,7 +759,7 @@ mod tests {
 	}
 
 	async fn conflicts_of(db: &LockedAtomic<DB>, who: &str) -> serde_json::Value {
-		let r = conflicts_get(Extension(db.clone()), Extension(user(who)))
+		let r = conflicts_get(State(db.clone()), Extension(user(who)))
 			.await
 			.unwrap()
 			.into_response();
@@ -808,7 +780,7 @@ mod tests {
 		let original: DBChunk = "# Notes\nthe words".into();
 		let original_id = original.chunk().id;
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
-		db.write().unwrap().set_chunk(original, "john").unwrap();
+		db::write(&db).set_chunk(original, "john").unwrap();
 
 		// No copies — the strip renders nothing
 		assert_eq!(conflicts_of(&db, "john").await["copies"], 0);
@@ -820,7 +792,7 @@ mod tests {
 		);
 		let copy: DBChunk = value.as_str().into();
 		let copy_id = copy.chunk().id;
-		db.write().unwrap().set_chunk(copy, "john").unwrap();
+		db::write(&db).set_chunk(copy, "john").unwrap();
 
 		let mine = conflicts_of(&db, "john").await;
 		assert_eq!(mine["copies"], 1);
@@ -842,8 +814,7 @@ mod tests {
 		);
 
 		// Resolving is deleting the copy — the answer is live, not a log
-		db.write()
-			.unwrap()
+		db::write(&db)
 			.del_chunk(HashSet::from([copy_id]), "john")
 			.unwrap();
 		assert_eq!(

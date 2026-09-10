@@ -61,7 +61,7 @@ use common::{
 	client_ip::ClientIp,
 	node::Intake,
 	socket::{ResourceSender, SocketCtx},
-	utils::{LockRecover, LockedAtomic},
+	utils::LockedAtomic,
 	vreji::log_actor_id,
 };
 use log::{info, warn};
@@ -258,7 +258,10 @@ mod tests {
 	use std::sync::{Arc, RwLock};
 
 	use client::secret::DeviceKey;
-	use common::{socket::ResourceMessage, utils::fnv1a};
+	use common::{
+		socket::ResourceMessage,
+		utils::{LockRecover, fnv1a},
+	};
 	use tokio::sync::broadcast;
 
 	use super::*;

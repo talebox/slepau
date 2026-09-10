@@ -724,6 +724,52 @@ pub struct Judged {
 	pub when: u64,
 }
 
+/// What a group looks like **right now**, as the re-judgment rule
+/// compares it against the [`Judged`] row of the last time.
+///
+/// They travel as a set because they are the cheap half of a candidate,
+/// and the rule answers off them alone. [`canonical_input`] — a whole
+/// subtree walk, a member table with two map reads a row, blake3 over
+/// tens of kilobytes — is built only for the groups whose marks say the
+/// standing answer no longer covers them, which in a settled corpus is
+/// almost none of them (P3).
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Marks {
+	pub members: u64,
+	pub evidence: u64,
+	pub told: u64,
+	pub answer: u64,
+	pub names: u64,
+}
+
+impl Marks {
+	/// One group's marks, gathered in one place so no caller can forget
+	/// one and quietly stop re-judging.
+	pub fn of(db: &DB, g: &Group) -> Self {
+		Self {
+			members: g.members.len() as u64,
+			evidence: evidence_count(db, &g.members),
+			told: told_texts(db, &g.id, &g.members).len() as u64,
+			answer: answer_mark(db, &g.id),
+			names: names_mark(db, &g.members),
+		}
+	}
+
+	/// The memory to keep once this group has been judged — or refused —
+	/// under `key`.
+	pub fn judged(&self, key: &str, when: u64) -> Judged {
+		Judged {
+			key: key.to_string(),
+			members: self.members,
+			evidence: self.evidence,
+			told: self.told,
+			answer: self.answer,
+			names: self.names,
+			when,
+		}
+	}
+}
+
 /// The members' names as one number: a file uploaded bare and named a
 /// second later must be read again with its name.
 pub fn names_mark(db: &DB, members: &[B3]) -> u64 {
@@ -775,23 +821,16 @@ pub fn answer_mark(db: &DB, group: &str) -> u64 {
 /// re-asks nothing. A nudge steps around the rule and re-reads the group
 /// as it stands — the cache is by input, so the same input still answers
 /// for free; only a changed one costs a call.
-pub fn wants_rejudge(
-	then: &Judged,
-	members: u64,
-	evidence: u64,
-	told: u64,
-	answer: u64,
-	names: u64,
-) -> bool {
-	if told != then.told || answer != then.answer || evidence > then.evidence {
+pub fn wants_rejudge(then: &Judged, now: &Marks) -> bool {
+	if now.told != then.told || now.answer != then.answer || now.evidence > then.evidence {
 		return true;
 	}
 	// The same members under different names: a rename, not growth (the
 	// growth rule owns that; a new file would change the mark too)
-	if then.names != 0 && members == then.members && names != then.names {
+	if then.names != 0 && now.members == then.members && now.names != then.names {
 		return true;
 	}
-	let grown = members.saturating_sub(then.members);
+	let grown = now.members.saturating_sub(then.members);
 	grown >= REJUDGE_GROWTH || grown * 5 >= then.members.max(1)
 }
 
@@ -984,30 +1023,41 @@ mod tests {
 			answer: 0,
 			names: 5,
 			when: 1,
+			..Default::default()
 		};
-		assert!(!wants_rejudge(&then, 31, 20, 0, 0, 5), "one new file");
-		assert!(!wants_rejudge(&then, 35, 20, 0, 0, 5), "five of thirty");
-		assert!(wants_rejudge(&then, 36, 20, 0, 0, 5), "a fifth");
-		assert!(wants_rejudge(&then, 40, 20, 0, 0, 5), "ten");
-		assert!(wants_rejudge(&then, 30, 21, 0, 0, 5), "a look landed");
+		let now = |members, evidence, told, answer, names| Marks {
+			members,
+			evidence,
+			told,
+			answer,
+			names,
+		};
+		assert!(!wants_rejudge(&then, &now(31, 20, 0, 0, 5)), "one new file");
 		assert!(
-			wants_rejudge(&then, 30, 20, 1, 0, 5),
+			!wants_rejudge(&then, &now(35, 20, 0, 0, 5)),
+			"five of thirty"
+		);
+		assert!(wants_rejudge(&then, &now(36, 20, 0, 0, 5)), "a fifth");
+		assert!(wants_rejudge(&then, &now(40, 20, 0, 0, 5)), "ten");
+		assert!(wants_rejudge(&then, &now(30, 21, 0, 0, 5)), "a look landed");
+		assert!(
+			wants_rejudge(&then, &now(30, 20, 1, 0, 5)),
 			"someone said something"
 		);
 		assert!(
-			wants_rejudge(&then, 30, 20, 0, 7, 5),
+			wants_rejudge(&then, &now(30, 20, 0, 7, 5)),
 			"someone answered — a no is a word too"
 		);
 		assert!(
-			wants_rejudge(&then, 30, 20, 0, 0, 6),
+			wants_rejudge(&then, &now(30, 20, 0, 0, 6)),
 			"a member was renamed"
 		);
 		assert!(
-			!wants_rejudge(&then, 31, 20, 0, 0, 6),
+			!wants_rejudge(&then, &now(31, 20, 0, 0, 6)),
 			"one new file changes the names too — still nothing"
 		);
 		assert!(
-			!wants_rejudge(&then, 29, 20, 0, 0, 5),
+			!wants_rejudge(&then, &now(29, 20, 0, 0, 5)),
 			"shrinking is nothing"
 		);
 		let old = Judged {
@@ -1015,7 +1065,7 @@ mod tests {
 			..then.clone()
 		};
 		assert!(
-			!wants_rejudge(&old, 30, 20, 0, 0, 6),
+			!wants_rejudge(&old, &now(30, 20, 0, 0, 6)),
 			"a row from before the mark knows no names: unknown, not changed"
 		);
 	}

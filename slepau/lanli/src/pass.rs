@@ -46,7 +46,7 @@ use crate::{
 	db::{B3, Card, DB, Lease, PassStats, read_db, write_db},
 	groups::Group,
 	hear,
-	judge::{self, Judged, Placard, Shelf},
+	judge::{self, Placard, Shelf},
 	look, near,
 };
 
@@ -610,10 +610,9 @@ struct Candidate {
 	/// judgment this group stood on before the rule re-asked).
 	standing: bool,
 	nudged: bool,
-	evidence: u64,
-	told: u64,
-	answer: u64,
-	names: u64,
+	/// What the group looked like when it was queued — what the rule
+	/// compared against, and what the `Judged` row remembers.
+	marks: judge::Marks,
 	/// Today's churn (`DB::churn_of`) — a churny group sorts toward the
 	/// back of the queue, never the budget's front (`docs/kurji.md`,
 	/// "churn queues last").
@@ -682,18 +681,14 @@ async fn judge_pass(
 			if !settled_group {
 				continue;
 			}
-			let parent = g
-				.parent
-				.as_deref()
-				.and_then(|p| db.groups().get(p))
-				.and_then(|p| db.group_judgment(p))
-				.map(|(j, _)| j);
-			let input = judge::canonical_input(&db, g, parent);
-			let key = judge::input_hash(&input);
-			let evidence = judge::evidence_count(&db, &g.members);
-			let told = judge::told_texts(&db, &g.id, &g.members).len() as u64;
-			let answer = judge::answer_mark(&db, &g.id);
-			let names = judge::names_mark(&db, &g.members);
+			// **The cheap half first.** The rule answers off the marks
+			// alone, and in a settled corpus it says "still covered" for
+			// almost every group — so building `canonical_input` before
+			// asking it meant a subtree walk, a told/answers/profile scan,
+			// a member table and a blake3 over tens of kilobytes per group,
+			// every pass, under this one read guard, thrown away a line
+			// later. Even at `judge_budget == 0` (P3).
+			let marks = judge::Marks::of(&db, g);
 			let nudged = nudges.covers(&g.id);
 			let churn = db.churn_of(&g.id);
 			// The rule: what it was judged on last time still covers it,
@@ -704,14 +699,7 @@ async fn judge_pass(
 				&& let Some(then) = db.judged().get(&g.id)
 				&& let Some(j) = db.judgment(&then.key)
 			{
-				let rejudge = judge::wants_rejudge(
-					then,
-					g.members.len() as u64,
-					evidence,
-					told,
-					answer,
-					names,
-				);
+				let rejudge = judge::wants_rejudge(then, &marks);
 				let fresh_refusal = j.refused().is_some()
 					&& now.saturating_sub(j.when) < judgment::REFUSAL_TTL_SECS;
 				if j.refused().is_none() && !rejudge {
@@ -722,6 +710,16 @@ async fn judge_pass(
 					continue;
 				}
 			}
+			// Past the rule: this group is a real question, so it is worth
+			// composing the words that ask it.
+			let parent = g
+				.parent
+				.as_deref()
+				.and_then(|p| db.groups().get(p))
+				.and_then(|p| db.group_judgment(p))
+				.map(|(j, _)| j);
+			let input = judge::canonical_input(&db, g, parent);
+			let key = judge::input_hash(&input);
 			match db.judgment_standing(&key, &judge::standing_hashes(&input)) {
 				Some((j, standing)) if j.refused().is_none() => {
 					// The same input, described before (another machine, a
@@ -740,10 +738,7 @@ async fn judge_pass(
 						key,
 						standing,
 						nudged,
-						evidence,
-						told,
-						answer,
-						names,
+						marks,
 						churn,
 					});
 					continue;
@@ -760,10 +755,7 @@ async fn judge_pass(
 				key,
 				standing,
 				nudged,
-				evidence,
-				told,
-				answer,
-				names,
+				marks,
 				churn,
 			});
 		}
@@ -810,15 +802,8 @@ async fn judge_pass(
 			c.key.clone(),
 			judgment::refusal(&env.big_model, reason, now),
 		);
-		db.judged_mut().insert(c.group.id.clone(), Judged {
-			key: c.key.clone(),
-			members: c.group.members.len() as u64,
-			evidence: c.evidence,
-			told: c.told,
-			answer: c.answer,
-			names: c.names,
-			when: now,
-		});
+		db.judged_mut()
+			.insert(c.group.id.clone(), c.marks.judged(&c.key, now));
 	};
 	for c in queue {
 		if left.beneath(&c.group.id) {
@@ -924,18 +909,9 @@ async fn judge_pass(
 			},
 		};
 		let Some(judgment) = judgment else { continue };
-		{
-			let mut db = write_db(db);
-			db.judged_mut().insert(c.group.id.clone(), Judged {
-				key: c.key.clone(),
-				members: c.group.members.len() as u64,
-				evidence: c.evidence,
-				told: c.told,
-				answer: c.answer,
-				names: c.names,
-				when: now,
-			});
-		}
+		write_db(db)
+			.judged_mut()
+			.insert(c.group.id.clone(), c.marks.judged(&c.key, now));
 		if judgment.shelf() == Some(Shelf::System) {
 			left.insert(&c.group.id);
 		}

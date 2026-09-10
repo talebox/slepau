@@ -1183,6 +1183,13 @@ mod test {
 					confidence: Confidence::Exif,
 				});
 			}
+			// A third of them came in with a batch. `arrival` is
+			// `skip_serializing_if = "Option::is_none"`, and K4 put it
+			// behind a `Box` — the pin needs both sides of that skip, or
+			// nothing would have noticed if the box changed the condition.
+			if i % 3 == 1 {
+				m.arrival = Some(Box::new(crate::db::Arrival::ingested(format!("run_{i}"))));
+			}
 			m.versions
 				.insert("type=image/webp".into(), Default::default());
 			db.add(m, ["zoe", "anna", "john"][i as usize % 3].into());

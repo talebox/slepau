@@ -66,11 +66,18 @@ pub fn router(
 	shutdown_rx: watch::Receiver<()>,
 	fence: Fence,
 ) -> Router {
-	let short_timeout = || {
-		TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(30))
-	};
-
-	Router::new()
+	// Everything the fence guards, which is every unsafe method it carries
+	// and not one route at a time: kurji has no write that arrives as a
+	// safe one, so a per-route mount would be a dozen places to forget one.
+	// What the blanket costs is the exception it can't express — the reads
+	// that arrive as POST, lifted out below by hand.
+	//
+	// HTTP only, and deliberately. kurji's socket dispatch writes nothing —
+	// but `views/all/paged` carries its query in `value`, and
+	// `Fence::check_socket` reads a `value` as a write, so guarding the
+	// socket too would refuse a *read* on a fenced node. Reads are always
+	// served; see `common::fenced`.
+	let fenced = Router::new()
 		.route(
 			"/stream",
 			// Members, and the librarian listening for pings — see
@@ -97,16 +104,13 @@ pub fn router(
 		// Every other door, once per spelling — see [`user_routes`].
 		.merge(user_routes(""))
 		.merge(user_routes("/kurji"))
-		// Every route, unlike chunk's: kurji has no read that arrives as an
-		// unsafe method, so "unsafe method = write" is exactly right here and
-		// a per-route mount would only be four places to forget one.
-		//
-		// HTTP only, and deliberately. kurji's socket dispatch writes
-		// nothing — but `views/all/paged` carries its query in `value`, and
-		// `Fence::check_socket` reads a `value` as a write, so guarding the
-		// socket too would refuse a *read* on a fenced node. Reads are always
-		// served; see `common::fenced`.
-		.layer(from_fn(fence_writes))
+		.layer(from_fn(fence_writes));
+
+	Router::new()
+		.merge(fenced)
+		// …and outside it, the reads that only look like writes.
+		.merge(reads_as_posts(""))
+		.merge(reads_as_posts("/kurji"))
 		.layer(axum::middleware::from_fn(auth::validate::authenticate))
 		.layer(
 			tower::ServiceBuilder::new()
@@ -360,19 +364,53 @@ async fn hit_flusher(
 		.ok();
 }
 
-/// Every door but `/stream`, `/stats` and `/claims/{service}`, once per
-/// spelling: nginx and the front door strip `/kurji/`, a direct dev port
-/// doesn't. lanli's shape, for lanli's reason.
-fn user_routes(prefix: &str) -> Router {
-	// Media routes get a generous timeout: uploads can be big and slow,
-	// and version-specific GETs wait on conversions (video can take minutes)
-	let media_timeout = || {
-		TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(600))
-	};
-	let short_timeout = || {
-		TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(30))
-	};
+/// What every door but the media ones runs under.
+fn short_timeout() -> TimeoutLayer {
+	TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(30))
+}
 
+/// Media routes get a generous one: uploads can be big and slow, and
+/// version-specific GETs wait on conversions (video can take minutes).
+fn media_timeout() -> TimeoutLayer {
+	TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(600))
+}
+
+/// The two reads that arrive as POST, mounted **outside** the fence.
+///
+/// `docs/talebox_federation.md`: *"a fenced node refuses writes with
+/// `Fenced` and serves reads"*. Both of these read and nothing else — they
+/// are POSTs because their question doesn't fit a query string, not
+/// because they change anything — so a 409 here turns a pen move into a
+/// broken page on a box holding every byte the answer needs: the view
+/// builder prices no chip, the gallery draws no backlinks strip.
+/// `views/counts` is the sharper of the two, since it *was* a PATCH of a
+/// real view once per chip until it was made a read (`docs/kurji.md`, item
+/// 6); refusing it hands that cost straight back.
+///
+/// `ingest/have` reads too and is deliberately **not** here: it is the
+/// first step of a write flow, and its refusal carries the owner's
+/// addresses — so a client learns where the pen went before it ships a
+/// batch of bytes, not after.
+fn reads_as_posts(prefix: &str) -> Router {
+	Router::new()
+		// The backlinks read, batched: `{ids: […]}` → `{id: [claims]}`,
+		// owned ids only.
+		.route(
+			&format!("{prefix}/refs"),
+			post(ends::media_refs_batch).layer(short_timeout()),
+		)
+		// Live counts, one door (`docs/kurji.md`, item 6): every candidate
+		// filter's count given the rest of the question, in one pass.
+		.route(
+			&format!("{prefix}/views/counts"),
+			post(views::views_counts).layer(short_timeout()),
+		)
+}
+
+/// Every door but `/stream`, `/stats`, `/claims/{service}` and
+/// [`reads_as_posts`], once per spelling: nginx and the front door strip
+/// `/kurji/`, a direct dev port doesn't. lanli's shape, for lanli's reason.
+fn user_routes(prefix: &str) -> Router {
 	// The librarian's hand (`librarian::for_user`): on the tree's write
 	// doors and the record patch — those and nothing else — a request
 	// naming who it's for (`X-For`) runs as that member. A per-handler
@@ -402,11 +440,6 @@ fn user_routes(prefix: &str) -> Router {
 		.route(
 			&format!("{prefix}/{{id}}/spots"),
 			get(attic::spots).layer(short_timeout()),
-		)
-		// …and batched: `{ids: […]}` → `{id: [claims]}`, owned ids only
-		.route(
-			&format!("{prefix}/refs"),
-			post(ends::media_refs_batch).layer(short_timeout()),
 		)
 		// The timeline: the caller's media by capture date (the date
 		// ladder), plus its undated shelf — see `crate::timeline`
@@ -445,13 +478,6 @@ fn user_routes(prefix: &str) -> Router {
 		.route(
 			&format!("{prefix}/views/{{id}}/edge"),
 			get(views::views_edge).layer(short_timeout()),
-		)
-		// Live counts, one door (`docs/kurji.md`, item 6): every candidate
-		// filter's count given the rest of the question, in one pass. Reads
-		// only — the builder used to PATCH a real view once per chip.
-		.route(
-			&format!("{prefix}/views/counts"),
-			post(views::views_counts).layer(short_timeout()),
 		)
 		// The snapshot doors (`docs/room.md` §2): the asker's own facts and
 		// places, paged by id — ordinary logins, like the views; the
@@ -701,12 +727,24 @@ mod test {
 	/// `docs/talebox_federation.md`: *"a fenced node refuses writes with
 	/// `Fenced` and serves reads"* — so a pen move must never cost the
 	/// gallery a page it could still draw.
+	///
+	/// The two POSTs are the ones that matter, and the reason
+	/// [`reads_as_posts`] exists: they were inside the blanket
+	/// `fence_writes` and answered 409 on a fenced box, which is this
+	/// promise broken by the one thing that can't tell a read from a write
+	/// — the method.
 	#[tokio::test]
 	async fn a_fenced_node_still_serves_every_read() {
 		for (method, uri, body) in [
 			("GET", "/kurji/timeline", ""),
 			("GET", "/kurji/facts/mine", ""),
 			("GET", "/kurji/views", ""),
+			(
+				"POST",
+				"/kurji/views/counts",
+				r#"{"membership":{},"candidates":[]}"#,
+			),
+			("POST", "/kurji/refs", r#"{"ids":[]}"#),
 		] {
 			assert_ne!(
 				status_of(fenced(), method, uri, body).await,

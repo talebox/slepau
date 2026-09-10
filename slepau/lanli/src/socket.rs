@@ -167,7 +167,7 @@ mod tests {
 	use serde_json::{Value, json};
 
 	use super::*;
-	use crate::db::Facts;
+	use crate::db::{Facts, b3};
 
 	fn msg(resource: &str) -> SocketMessage {
 		SocketMessage {
@@ -183,7 +183,7 @@ mod tests {
 	fn test_db() -> LockedAtomic<DB> {
 		let mut db = DB::default();
 		let mut new = BTreeMap::new();
-		new.insert("aa".repeat(32), Facts {
+		new.insert(b3("aa"), Facts {
 			kind: "image".into(),
 			date: 1_562_198_400, // 2019-07-04
 			// A real source — an mtime dates nothing, so a Default (Mtime)
@@ -285,10 +285,10 @@ mod tests {
 		// …and what it can use still lands, silently. The hash is the one
 		// `sweep`'s own test requeues, so a queue shared by both tests
 		// dedups instead of disagreeing.
-		let hash = json!({ "b3": "aa".repeat(32) }).to_string();
+		let hash = json!({ "b3": b3("aa") }).to_string();
 		assert_eq!(dispatch(nudge(&hash), &db, "anna"), Ok(None));
 		assert_eq!(dispatch(nudge("{}"), &db, "anna"), Ok(None), "a bare nudge");
-		let extra = json!({ "b3": "aa".repeat(32), "hint": 1 }).to_string();
+		let extra = json!({ "b3": b3("aa"), "hint": 1 }).to_string();
 		assert_eq!(
 			dispatch(nudge(&extra), &db, "anna"),
 			Ok(None),

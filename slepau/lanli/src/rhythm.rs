@@ -87,7 +87,10 @@ mod tests {
 	use std::collections::BTreeSet;
 
 	use super::*;
-	use crate::{db::Facts, groups::Provenance};
+	use crate::{
+		db::{Facts, b3},
+		groups::Provenance,
+	};
 
 	/// A civil date as nanoseconds since epoch — `smuni::rules::civil_secs`
 	/// (Hinnant's days-from-civil, the same algorithm `civil_ymd` inverts),
@@ -124,20 +127,20 @@ mod tests {
 	fn rhythm_lines_render_a_span_or_a_single_year_or_nothing_at_all() {
 		let mut db = DB::default();
 		let mut facts = std::collections::BTreeMap::new();
-		facts.insert("aa".repeat(32), fact(ymd_mtime(2014, 3, 1)));
-		facts.insert("bb".repeat(32), fact(ymd_mtime(2019, 7, 4)));
-		facts.insert("cc".repeat(32), fact(0)); // no mtime at all
+		facts.insert(b3("aa"), fact(ymd_mtime(2014, 3, 1)));
+		facts.insert(b3("bb"), fact(ymd_mtime(2019, 7, 4)));
+		facts.insert(b3("cc"), fact(0)); // no mtime at all
 		db.replace_facts(facts);
-		let members: Vec<B3> = ["aa", "bb", "cc"].iter().map(|s| s.repeat(32)).collect();
+		let members: Vec<B3> = ["aa", "bb", "cc"].iter().map(|s| b3(&s)).collect();
 		assert_eq!(
 			rhythm_line(&db, &members).as_deref(),
 			Some("active 2014-2019")
 		);
 
-		let one_year: Vec<B3> = ["bb".repeat(32)].into();
+		let one_year: Vec<B3> = [b3("bb")].into();
 		assert_eq!(rhythm_line(&db, &one_year).as_deref(), Some("active 2019"));
 
-		let none: Vec<B3> = ["cc".repeat(32)].into();
+		let none: Vec<B3> = [b3("cc")].into();
 		assert_eq!(rhythm_line(&db, &none), None, "no evidence, no guess");
 	}
 
@@ -148,7 +151,7 @@ mod tests {
 			id: id.into(),
 			kind: Provenance::Dir { path: id.into() },
 			owners: Default::default(),
-			members: members.iter().map(|s| s.repeat(32)).collect(),
+			members: members.iter().map(|s| b3(&s)).collect(),
 			parent: None,
 			children: children.iter().map(|s| s.to_string()).collect(),
 			total_files: 0,
@@ -164,7 +167,7 @@ mod tests {
 		let all: BTreeSet<B3> = subtree_members(&groups, "hosts/a").into_iter().collect();
 		assert_eq!(
 			all,
-			["r1", "r2", "r3"].iter().map(|s| s.repeat(32)).collect(),
+			["r1", "r2", "r3"].iter().map(|s| b3(&s)).collect(),
 			"every level, not just the direct members"
 		);
 	}

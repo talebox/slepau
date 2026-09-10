@@ -299,7 +299,7 @@ impl Vectors {
 	/// One record's vector. `None` where the sweep has not reached it —
 	/// which is "not yet", not "not close": a record with no vector is
 	/// simply not a candidate until the next pass embeds it.
-	pub fn get(&self, b3: &str) -> Option<Vec<f32>> {
+	pub fn get(&self, b3: &B3) -> Option<Vec<f32>> {
 		let mut row = Vec::new();
 		self.get_into(b3, &mut row).then_some(row)
 	}
@@ -316,7 +316,7 @@ impl Vectors {
 	/// "no vector" a record the sweep hasn't got to yet gets, never a
 	/// panic and never a zero-scored match pretending to be real
 	/// (`smuni::vectors`: losing the floats is a rebuild, not a loss).
-	pub fn get_into(&self, b3: &str, out: &mut Vec<f32>) -> bool {
+	pub fn get_into(&self, b3: &B3, out: &mut Vec<f32>) -> bool {
 		if let Some(v) = self.held.get(b3) {
 			out.clear();
 			out.extend_from_slice(v);
@@ -579,15 +579,15 @@ impl DB {
 				// Named by content hash or by the media id kurji knows it
 				// as — a lookup either way ([`DB::by_media`]), where the
 				// second one used to be a walk of every fact on the box
-				let b3 = match self.get(id) {
-					Some(_) => id,
-					None => self.by_media(id)?,
+				let b3 = match id.parse::<B3>() {
+					Ok(b3) if self.get(&b3).is_some() => b3,
+					_ => *self.by_media(id)?,
 				};
-				let f = self.get(b3)?;
-				vecs.get(b3).or_else(|| {
+				let f = self.get(&b3)?;
+				vecs.get(&b3).or_else(|| {
 					// Not swept yet: the half of its recipe that costs no
 					// walk still points the same way, roughly
-					let place = self.place_of(b3);
+					let place = self.place_of(&b3);
 					zeroed(embed(&record_text(&Evidence::of(f, &place))))
 				})
 			},
@@ -1101,7 +1101,7 @@ pub fn anchor_of(v: &[f32]) -> Option<Placement> {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::judge::Judged;
+	use crate::{db::b3, judge::Judged};
 
 	/// **A word has an anchor, so a label slab can wear the basis.** One
 	/// embed against the ten frozen phrases, and the five here land where
@@ -1828,7 +1828,7 @@ mod tests {
 		let mut db = DB::default();
 		let mut facts = BTreeMap::new();
 		for (i, r) in rows.iter().enumerate() {
-			facts.insert(format!("{i:02x}").repeat(32), Facts {
+			facts.insert(b3(&format!("{i:02x}")), Facts {
 				kind: r.e.kind.into(),
 				name: r.e.name.into(),
 				media: format!("id_{i}"),
@@ -2052,7 +2052,7 @@ mod tests {
 			dim: 256,
 			..Default::default()
 		};
-		Arc::make_mut(&mut index.offsets).insert("aa".repeat(32), 0);
+		Arc::make_mut(&mut index.offsets).insert(b3("aa"), 0);
 		assert_eq!(Arc::strong_count(&index.offsets), 1);
 		let opened = Vectors::open("", Some(&index));
 		assert_eq!(
@@ -2119,7 +2119,7 @@ mod tests {
 	/// document head. Anything the two walks read differently shows up
 	/// here.
 	fn a_corpus_with_every_field() -> (DB, B3, B3) {
-		let (a, b) = ("1a".repeat(32), "2b".repeat(32));
+		let (a, b) = (b3("1a"), b3("2b"));
 		let mut db = DB::default();
 		let mut facts = BTreeMap::new();
 		facts.insert(a.clone(), Facts {
@@ -2158,13 +2158,13 @@ mod tests {
 			..Default::default()
 		});
 		// The folder's own sentence, the way a judgment leaves it
-		db.remember("a_key".into(), smuni::judgment::Judgment {
+		db.remember(b3("a_key"), smuni::judgment::Judgment {
 			model: "test".into(),
 			output: serde_json::json!({"what": "photos and paperwork from one summer"}),
 			..Default::default()
 		});
 		db.judged_mut().insert("hosts/laptop/pics".into(), Judged {
-			key: "a_key".into(),
+			key: b3("a_key").to_string(),
 			..Default::default()
 		});
 		// One word about a record, one about the whole pile
@@ -2284,7 +2284,7 @@ mod tests {
 			.unwrap();
 		assert_eq!(db.by_media(&media), Some(&b3), "the id is indexed");
 		let by_id = db.seed_vector(&Seed::Item(media), &vecs).unwrap();
-		let by_hash = db.seed_vector(&Seed::Item(b3), &vecs).unwrap();
+		let by_hash = db.seed_vector(&Seed::Item(b3.to_string()), &vecs).unwrap();
 		assert_eq!(by_id, by_hash);
 		assert_eq!(db.seed_vector(&Seed::Item("id_nobody".into()), &vecs), None);
 	}
@@ -2298,7 +2298,7 @@ mod tests {
 		let (db, a, _) = a_corpus_with_every_field();
 		assert_eq!(db.place_of(&a), "laptop/pics", "the folder, hosts stripped");
 		assert_eq!(
-			db.place_of(&"ff".repeat(32)),
+			db.place_of(&b3("ff")),
 			"",
 			"a record in no folder is in no folder"
 		);
@@ -2361,7 +2361,7 @@ mod tests {
 			.facts_iter()
 			.map(|(b3, f)| (b3.clone(), f.clone()))
 			.collect();
-		let unswept = "fe".repeat(32);
+		let unswept = b3("fe");
 		facts.insert(unswept.clone(), Facts {
 			kind: "document".into(),
 			name: "invoice_unswept_0001.pdf".into(),
@@ -2383,7 +2383,7 @@ mod tests {
 				false,
 			),
 			("a word with none", Seed::Word("money".into()), false),
-			("a record", Seed::Item(me.clone()), false),
+			("a record", Seed::Item(me.to_string()), false),
 			("a folder", Seed::Place("laptop/Documents".into()), false),
 			("the order's loose ask", Seed::Word("invoice".into()), true),
 			("a seed nobody knows", Seed::Item("id_nobody".into()), false),
@@ -2426,7 +2426,7 @@ mod tests {
 			!db
 				.near_scored(
 					&Near {
-						seed: Seed::Item(me),
+						seed: Seed::Item(me.to_string()),
 						threshold: None
 					},
 					true,

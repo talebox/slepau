@@ -243,7 +243,7 @@ mod tests {
 	use std::collections::BTreeMap;
 
 	use super::*;
-	use crate::db::Facts;
+	use crate::db::{Facts, b3};
 
 	fn fact(name: &str, owner: &str, caption: &str, tags: &[&str]) -> Facts {
 		Facts {
@@ -263,14 +263,14 @@ mod tests {
 		let mut new = BTreeMap::new();
 		// A photo whose NAME says lake…
 		new.insert(
-			"aa".repeat(32),
+			b3("aa"),
 			fact("lake_house.jpg", "anna", "A red barn in a field.", &[
 				"barn",
 			]),
 		);
 		// …one whose CAPTION says lake…
 		new.insert(
-			"bb".repeat(32),
+			b3("bb"),
 			fact(
 				"IMG_0001.jpg",
 				"anna",
@@ -279,13 +279,10 @@ mod tests {
 			),
 		);
 		// …and bob's, which mentions lakes everywhere
-		new.insert(
-			"cc".repeat(32),
-			fact("lake.jpg", "bob", "A lake.", &["lake"]),
-		);
+		new.insert(b3("cc"), fact("lake.jpg", "bob", "A lake.", &["lake"]));
 		db.replace_facts(new);
 		// …and one anna TOLD about
-		db.tell("anna", &["aa".repeat(32)], "grandma's lake trip", 7)
+		db.tell("anna", &[b3("aa")], "grandma's lake trip", 7)
 			.unwrap();
 
 		let rows = db.search("anna", "Lake", LIMIT);

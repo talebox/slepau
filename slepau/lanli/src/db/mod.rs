@@ -56,6 +56,7 @@ use crate::{
 	told::Told,
 };
 
+mod b3;
 mod cache;
 mod facts;
 mod grouping;
@@ -66,6 +67,9 @@ mod savefile;
 mod tests;
 mod vectors;
 
+#[cfg(test)]
+pub(crate) use b3::b3;
+pub use b3::{B3, Hex};
 pub use cache::Card;
 pub use facts::{DirEntry, DirInfo, Facts, confident};
 pub use grouping::{LeftPlaces, is_tree};
@@ -73,9 +77,6 @@ pub use human::{AnswerState, GroupAnswer, ToldIndex};
 pub use render::{quint_of, quint_suffixed};
 pub use savefile::{DBStats, FORMAT};
 pub use vectors::{Lease, VecIndex};
-
-/// A full blake3, lowercase hex.
-pub type B3 = String;
 
 /// What one sweep did — the honesty row. `blob_bytes` is the cost promise
 /// made countable: the deterministic sweep has no fetch path for content,
@@ -237,7 +238,7 @@ pub struct DB {
 	/// every shelf question asked for them once per group, three times
 	/// over, per request. Rebuilt whenever `dirs` lands
 	/// ([`DB::reindex_tier2`]); derived, never persisted.
-	tier2_keys: BTreeMap<String, (String, Vec<String>)>,
+	tier2_keys: BTreeMap<String, (B3, Vec<B3>)>,
 	/// Bumped whenever anything a shelf verdict is derived from moves —
 	/// see [`DB::shelves_mark`], which names every hook.
 	shelves_mark: u64,

@@ -405,18 +405,21 @@ fn cap(s: &str, max: usize) -> String {
 /// named too: a better model does not re-describe the corpus on its own.
 /// Re-asking is [`JUDGE_VERSION`]'s job, and a version bump is a
 /// deliberate act, not a side effect of changing a config line.
-pub fn input_hash(input: &str) -> String { input_hash_versioned(JUDGE_VERSION, input) }
+pub fn input_hash(input: &str) -> B3 { input_hash_versioned(JUDGE_VERSION, input) }
 
 /// [`input_hash`] with the version explicit — what makes "a prompt bump
 /// re-asks, but an old answer stands" testable instead of asserted.
-pub fn input_hash_versioned(version: &str, input: &str) -> String {
-	smuni::judgment::key(version, input)
+pub fn input_hash_versioned(version: &str, input: &str) -> B3 {
+	B3::of_key(smuni::judgment::key(version, input))
 }
 
 /// The keys an old description may still stand under — [`PREVIOUS_VERSIONS`],
 /// newest first.
-pub fn standing_hashes(input: &str) -> Vec<String> {
-	smuni::judgment::standing_keys(PREVIOUS_VERSIONS, input)
+pub fn standing_hashes(input: &str) -> Vec<B3> {
+	PREVIOUS_VERSIONS
+		.iter()
+		.map(|v| input_hash_versioned(v, input))
+		.collect()
 }
 
 /// The request body — OpenAI-compatible, non-streaming, temperature 0.
@@ -765,6 +768,20 @@ pub struct Judged {
 	pub refused_when: u64,
 }
 
+impl Judged {
+	/// The cache key this group's description is standing on, as a hash.
+	///
+	/// The row keeps both keys as **hex**, and that is deliberate: the
+	/// savefile spells them that way, and `refused_key`'s emptiness is how
+	/// a row says "the last word was a real answer" — which no 32-byte
+	/// hash can say. So the parse happens here, in one place, and an empty
+	/// field is honestly `None`.
+	pub fn answered(&self) -> Option<B3> { B3::parse(&self.key).ok() }
+
+	/// The key of the last refusal on this group, when there was one.
+	pub fn refusal(&self) -> Option<B3> { B3::parse(&self.refused_key).ok() }
+}
+
 /// Is the last refusal on this group still cooling off — has the
 /// question been asked and turned down inside the TTL, so it is not
 /// worth asking again yet? `cached` answers the judgment cache.
@@ -777,15 +794,18 @@ pub struct Judged {
 pub fn refusal_cooling<'a>(
 	then: &Judged,
 	now: u64,
-	cached: impl Fn(&str) -> Option<&'a Judgment>,
+	cached: impl Fn(&B3) -> Option<&'a Judgment>,
 ) -> bool {
-	if !then.refused_key.is_empty() {
-		return match cached(&then.refused_key) {
+	if let Some(refused) = then.refusal() {
+		return match cached(&refused) {
 			Some(j) => j.cooling(now, judgment::REFUSAL_TTL_SECS),
 			None => now.saturating_sub(then.refused_when) < judgment::REFUSAL_TTL_SECS,
 		};
 	}
-	cached(&then.key).is_some_and(|j| j.cooling(now, judgment::REFUSAL_TTL_SECS))
+	then
+		.answered()
+		.and_then(|key| cached(&key))
+		.is_some_and(|j| j.cooling(now, judgment::REFUSAL_TTL_SECS))
 }
 
 /// What a group looks like **right now**, as the re-judgment rule
@@ -827,7 +847,7 @@ impl Marks {
 
 	/// The memory to keep once this group has been judged under `key`. A
 	/// good answer clears whatever refusal stood before it.
-	pub fn judged(&self, key: &str, when: u64) -> Judged {
+	pub fn judged(&self, key: &B3, when: u64) -> Judged {
 		Judged {
 			key: key.to_string(),
 			members: self.members,
@@ -847,7 +867,7 @@ impl Marks {
 	/// already there, or this input's own key when there was none), and
 	/// the refusal rides beside it so the TTL can hold the next ask back
 	/// without evicting the render (C3).
-	pub fn refused(&self, standing: &str, refusal: &str, when: u64) -> Judged {
+	pub fn refused(&self, standing: &B3, refusal: &B3, when: u64) -> Judged {
 		Judged {
 			refused_key: refusal.to_string(),
 			refused_when: when,
@@ -957,6 +977,7 @@ pub fn wants_judgment(f: &crate::db::Facts) -> bool {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::db::b3;
 
 	#[test]
 	fn a_reply_is_read_strictly_and_a_shelf_is_required() {
@@ -1066,11 +1087,11 @@ mod tests {
 		use crate::db::{DirInfo, Facts};
 		let mut db = DB::default();
 		let mut facts = BTreeMap::new();
-		for (b3, year) in [("aa", 2014i64), ("bb", 2019)] {
-			facts.insert(b3.repeat(32), Facts {
+		for (stem, year) in [("aa", 2014i64), ("bb", 2019)] {
+			facts.insert(b3(stem), Facts {
 				kind: "document".into(),
-				name: format!("{b3}.pdf"),
-				media: format!("id_{b3}"),
+				name: format!("{stem}.pdf"),
+				media: format!("id_{stem}"),
 				owners: ["anna".to_string()].into(),
 				mtime: smuni::rules::civil_secs(year, 3, 1).unwrap() * 1_000_000_000,
 				..Default::default()
@@ -1079,7 +1100,7 @@ mod tests {
 		db.replace_facts(facts);
 		let mut dirs = BTreeMap::new();
 		dirs.insert("hosts/oldlaptop".to_string(), DirInfo {
-			files: ["aa", "bb"].iter().map(|b| b.repeat(32)).collect(),
+			files: ["aa", "bb"].iter().map(|b| b3(&b)).collect(),
 			..Default::default()
 		});
 		db.set_dirs(dirs);

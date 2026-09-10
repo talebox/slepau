@@ -24,22 +24,10 @@ const JUNE13: u64 = 1_623_542_400; // 2021-06-13
 fn seeded() -> DB {
 	let mut db = DB::default();
 	let mut new = BTreeMap::new();
-	new.insert(
-		"aa".repeat(32),
-		row("image", JULY4, "lake.jpg", "id_a", "anna"),
-	);
-	new.insert(
-		"bb".repeat(32),
-		row("image", JULY4, "lake.jpg", "id_b", "anna"),
-	);
-	new.insert(
-		"cc".repeat(32),
-		row("text", JUNE13, "notes.txt", "id_c", "anna"),
-	);
-	new.insert(
-		"dd".repeat(32),
-		row("image", JUNE13, "cat.png", "id_d", "bob"),
-	);
+	new.insert(b3("aa"), row("image", JULY4, "lake.jpg", "id_a", "anna"));
+	new.insert(b3("bb"), row("image", JULY4, "lake.jpg", "id_b", "anna"));
+	new.insert(b3("cc"), row("text", JUNE13, "notes.txt", "id_c", "anna"));
+	new.insert(b3("dd"), row("image", JUNE13, "cat.png", "id_d", "bob"));
 	db.replace_facts(new);
 	db
 }
@@ -49,15 +37,12 @@ fn same_hash_in_twice_is_one_judgment() {
 	let mut db = DB::default();
 	let mut new = BTreeMap::new();
 	// The same content judged from two machines' sweeps is one row
-	new.insert(
-		"aa".repeat(32),
-		row("image", JULY4, "lake.jpg", "id_a", "anna"),
-	);
+	new.insert(b3("aa"), row("image", JULY4, "lake.jpg", "id_a", "anna"));
 	assert_eq!(db.replace_facts(new.clone()), 1);
 	assert_eq!(db.replace_facts(new.clone()), 0, "unchanged writes nothing");
 	assert_eq!(db.facts_len(), 1);
 	// A healed name is one changed row, not a second judgment
-	new.get_mut(&"aa".repeat(32)).unwrap().name = "lake (1).jpg".into();
+	new.get_mut(&b3("aa")).unwrap().name = "lake (1).jpg".into();
 	assert_eq!(db.replace_facts(new), 1);
 	assert_eq!(db.facts_len(), 1);
 }
@@ -123,12 +108,12 @@ fn leaves_are_contents_and_clashes_wear_the_quint_suffix() {
 	// the clean name, the other wears its quint before the extension
 	assert_eq!(names.len(), 2);
 	assert_eq!(names[0], "lake.jpg");
-	let suffixed = quint_suffixed("lake.jpg", &"bb".repeat(32));
+	let suffixed = quint_suffixed("lake.jpg", &b3("bb"));
 	assert_eq!(names[1], suffixed);
 	assert!(suffixed.starts_with("lake_") && suffixed.ends_with(".jpg"));
 	// Leaves carry the route to the bytes: b3 + media id
 	let leaf = &july["files"][0];
-	assert_eq!(leaf["b3"], serde_json::json!("aa".repeat(32)));
+	assert_eq!(leaf["b3"], serde_json::json!(b3("aa")));
 	assert_eq!(leaf["media"], "id_a");
 }
 
@@ -149,22 +134,10 @@ fn regeneration_is_idempotent_savefile_or_not() {
 	// empty DB answers the same views (regenerability, L0's gate)
 	let mut fresh = DB::default();
 	let mut new = BTreeMap::new();
-	new.insert(
-		"aa".repeat(32),
-		row("image", JULY4, "lake.jpg", "id_a", "anna"),
-	);
-	new.insert(
-		"bb".repeat(32),
-		row("image", JULY4, "lake.jpg", "id_b", "anna"),
-	);
-	new.insert(
-		"cc".repeat(32),
-		row("text", JUNE13, "notes.txt", "id_c", "anna"),
-	);
-	new.insert(
-		"dd".repeat(32),
-		row("image", JUNE13, "cat.png", "id_d", "bob"),
-	);
+	new.insert(b3("aa"), row("image", JULY4, "lake.jpg", "id_a", "anna"));
+	new.insert(b3("bb"), row("image", JULY4, "lake.jpg", "id_b", "anna"));
+	new.insert(b3("cc"), row("text", JUNE13, "notes.txt", "id_c", "anna"));
+	new.insert(b3("dd"), row("image", JUNE13, "cat.png", "id_d", "bob"));
 	fresh.replace_facts(new);
 	assert_eq!(
 		db.facet("anna", "date/2019/07").unwrap(),
@@ -174,11 +147,11 @@ fn regeneration_is_idempotent_savefile_or_not() {
 
 #[test]
 fn the_quint_suffix_is_stable_and_extension_aware() {
-	let b3 = "aa".repeat(32);
-	assert_eq!(quint_of(&b3), quint_of(&b3));
-	assert_ne!(quint_of(&b3), quint_of(&"bb".repeat(32)));
-	assert!(quint_suffixed("noext", &b3).starts_with("noext_"));
-	let s = quint_suffixed(".hidden", &b3);
+	let one = b3("aa");
+	assert_eq!(quint_of(&one), quint_of(&one));
+	assert_ne!(quint_of(&one), quint_of(&b3("bb")));
+	assert!(quint_suffixed("noext", &one).starts_with("noext_"));
+	let s = quint_suffixed(".hidden", &one);
 	assert!(s.starts_with(".hidden_"), "{s}: a dotfile has no extension");
 }
 
@@ -206,14 +179,14 @@ fn a_burst_of_twelve_is_one_row_on_the_timeline_and_all_twelve_still_answer() {
 	let mut db = DB::default();
 	let mut new = BTreeMap::new();
 	for i in 0..12 {
-		let b3 = format!("{i:02}").repeat(32);
+		let b3 = b3(&format!("{i:02}"));
 		new.insert(
 			b3.clone(),
 			photo(&format!("IMG_{i:04}.jpg"), &format!("id_{i}"), "anna"),
 		);
 	}
 	db.replace_facts(new);
-	let members: BTreeSet<B3> = (0..12).map(|i| format!("{i:02}").repeat(32)).collect();
+	let members: BTreeSet<B3> = (0..12).map(|i| b3(&format!("{i:02}"))).collect();
 	assert!(db.set_clusters(vec![members.clone()]));
 
 	// One row on the timeline…
@@ -243,7 +216,7 @@ fn a_burst_of_twelve_is_one_row_on_the_timeline_and_all_twelve_still_answer() {
 fn a_fold_never_takes_a_photo_off_its_own_owners_timeline() {
 	let mut db = DB::default();
 	let mut new = BTreeMap::new();
-	let (hers, his) = ("aa".repeat(32), "bb".repeat(32));
+	let (hers, his) = (b3("aa"), b3("bb"));
 	new.insert(hers.clone(), photo("IMG_1234.jpg", "id_a", "anna"));
 	new.insert(his.clone(), photo("IMG_1234.jpg", "id_b", "bob"));
 	db.replace_facts(new);
@@ -267,7 +240,7 @@ fn a_fold_never_takes_a_photo_off_its_own_owners_timeline() {
 fn a_fold_never_empties_one_month_to_fill_another() {
 	let mut db = DB::default();
 	let mut new = BTreeMap::new();
-	let (july, august) = ("aa".repeat(32), "bb".repeat(32));
+	let (july, august) = (b3("aa"), b3("bb"));
 	new.insert(july.clone(), photo("IMG_1234.jpg", "id_a", "anna"));
 	let mut later = photo("IMG_1234.jpg", "id_b", "anna");
 	later.date = JULY4 + 40 * 24 * 3600;
@@ -289,7 +262,7 @@ fn a_fold_never_empties_one_month_to_fill_another() {
 fn an_undated_representative_never_takes_its_cluster_off_the_timeline() {
 	let mut db = DB::default();
 	let mut new = BTreeMap::new();
-	let (rep, dated) = ("aa".repeat(32), "bb".repeat(32));
+	let (rep, dated) = (b3("aa"), b3("bb"));
 	let mut undated = photo("IMG_1234.jpg", "id_a", "anna");
 	undated.source = DateSource::Mtime;
 	new.insert(rep.clone(), undated);
@@ -308,9 +281,9 @@ fn an_undated_representative_never_takes_its_cluster_off_the_timeline() {
 fn a_cluster_of_one_folds_nothing() {
 	let mut db = DB::default();
 	let mut new = BTreeMap::new();
-	new.insert("aa".repeat(32), photo("a.jpg", "id_a", "anna"));
+	new.insert(b3("aa"), photo("a.jpg", "id_a", "anna"));
 	db.replace_facts(new);
-	let solo: BTreeSet<B3> = ["aa".repeat(32)].into();
+	let solo: BTreeSet<B3> = [b3("aa")].into();
 	db.set_clusters(vec![solo]);
 	let july = db.facet("anna", "date/2019/07").unwrap();
 	assert_eq!(july["files"].as_array().unwrap().len(), 1);
@@ -324,7 +297,7 @@ fn a_cluster_of_one_folds_nothing() {
 fn a_near_dup_borrows_its_representatives_look_and_never_queues_for_its_own() {
 	let mut db = DB::default();
 	let mut new = BTreeMap::new();
-	let (rep, other) = ("aa".repeat(32), "bb".repeat(32));
+	let (rep, other) = (b3("aa"), b3("bb"));
 	new.insert(rep.clone(), photo("a.jpg", "id_a", "anna"));
 	new.insert(other.clone(), photo("b.jpg", "id_b", "anna"));
 	db.replace_facts(new);
@@ -392,7 +365,7 @@ fn a_housemates_caption_never_surfaces_on_a_photo_they_cant_see() {
 	// Uphill: the representative is anna's alone, the member is hers
 	// *and* bob's
 	let mut db = DB::default();
-	let (rep, shared) = ("aa".repeat(32), "bb".repeat(32));
+	let (rep, shared) = (b3("aa"), b3("bb"));
 	let mut new = BTreeMap::new();
 	new.insert(rep.clone(), photo("a.jpg", "id_a", "anna"));
 	let mut both = photo("b.jpg", "id_b", "anna");
@@ -412,7 +385,7 @@ fn a_housemates_caption_never_surfaces_on_a_photo_they_cant_see() {
 
 	// Downhill: the representative is the shared shot, the member hers
 	let mut db = DB::default();
-	let (rep, hers) = ("aa".repeat(32), "bb".repeat(32));
+	let (rep, hers) = (b3("aa"), b3("bb"));
 	let mut new = BTreeMap::new();
 	let mut both = photo("a.jpg", "id_a", "anna");
 	both.owners.insert("bob".into());
@@ -441,9 +414,9 @@ fn a_housemates_caption_never_surfaces_on_a_photo_they_cant_see() {
 fn a_dup_count_is_exactly_what_the_askers_own_listing_holds() {
 	let mut db = DB::default();
 	let mut new = BTreeMap::new();
-	let shared = "55".repeat(32);
-	let hers: Vec<B3> = ["11", "33"].iter().map(|s| s.repeat(32)).collect();
-	let his: Vec<B3> = ["22", "44"].iter().map(|s| s.repeat(32)).collect();
+	let shared = b3("55");
+	let hers: Vec<B3> = ["11", "33"].iter().map(|s| b3(&s)).collect();
+	let his: Vec<B3> = ["22", "44"].iter().map(|s| b3(&s)).collect();
 	let mut both = photo("shared.jpg", "id_s", "anna");
 	both.owners.insert("bob".into());
 	new.insert(shared.clone(), both);
@@ -485,8 +458,8 @@ fn a_dup_count_is_exactly_what_the_askers_own_listing_holds() {
 				"{user}: the count and the listing are one answer"
 			);
 			for f in files {
-				let b3 = f["b3"].as_str().unwrap();
-				assert!(db.get(b3).unwrap().owners.contains(user), "{user}: {b3}");
+				let b3: B3 = f["b3"].as_str().unwrap().parse().unwrap();
+				assert!(db.get(&b3).unwrap().owners.contains(user), "{user}: {b3}");
 			}
 		}
 	}
@@ -496,7 +469,7 @@ fn a_dup_count_is_exactly_what_the_askers_own_listing_holds() {
 /// additive fields must default cleanly, never poison the load.
 #[test]
 fn an_old_savefile_with_no_phash_or_ingest_still_loads() {
-	let a = "aa".repeat(32);
+	let a = b3("aa");
 	let old = format!(
 		r#"{{"format":6,"facts":{{"{a}":{{
 			"kind":"image","name":"a.jpg","media":"id_a",
@@ -515,7 +488,7 @@ fn an_old_savefile_with_no_phash_or_ingest_still_loads() {
 /// old savefile simply has nobody's profile yet, never a poisoned load.
 #[test]
 fn a_format_6_savefile_with_no_profile_key_still_loads() {
-	let a = "aa".repeat(32);
+	let a = b3("aa");
 	let old = format!(
 		r#"{{"format":6,"facts":{{"{a}":{{
 			"kind":"image","name":"a.jpg","media":"id_a",
@@ -532,7 +505,7 @@ fn a_format_6_savefile_with_no_profile_key_still_loads() {
 /// What `dup_of` was before the index: a scan for the first cluster key
 /// whose members hold `b3`. The map has to answer exactly this, or the
 /// look's borrowing and the leaf's `dup_cluster` quietly changed hands.
-fn scanned_dup_of<'a>(db: &'a DB, b3: &str) -> Option<(&'a str, &'a BTreeSet<B3>)> {
+fn scanned_dup_of<'a>(db: &'a DB, b3: &B3) -> Option<(&'a str, &'a BTreeSet<B3>)> {
 	db.clusters
 		.iter()
 		.find(|(_, members)| members.contains(b3))
@@ -547,8 +520,8 @@ fn scanned_dup_of<'a>(db: &'a DB, b3: &str) -> Option<(&'a str, &'a BTreeSet<B3>
 fn the_dup_index_answers_exactly_what_the_old_scan_answered() {
 	let mut db = DB::default();
 	let mut new = BTreeMap::new();
-	let (shared, hers, his) = ("11".repeat(32), "22".repeat(32), "33".repeat(32));
-	let alone = "44".repeat(32);
+	let (shared, hers, his) = (b3("11"), b3("22"), b3("33"));
+	let alone = b3("44");
 	let mut both = photo("IMG_0001.jpg", "id_s", "anna");
 	both.owners.insert("bob".into());
 	new.insert(shared.clone(), both);
@@ -588,7 +561,7 @@ fn the_dup_index_answers_exactly_what_the_old_scan_answered() {
 fn two_cuts_sharing_a_first_member_both_survive_with_distinct_names() {
 	let mut db = DB::default();
 	let mut new = BTreeMap::new();
-	let (shared, hers, his) = ("11".repeat(32), "22".repeat(32), "33".repeat(32));
+	let (shared, hers, his) = (b3("11"), b3("22"), b3("33"));
 	let mut both = photo("IMG_0001.jpg", "id_s", "anna");
 	both.owners.insert("bob".into());
 	new.insert(shared.clone(), both);
@@ -629,8 +602,8 @@ fn two_cuts_sharing_a_first_member_both_survive_with_distinct_names() {
 
 // ── P4: one rebuild where the pass tail took two ─────────────────────
 
-fn scores(name: &str, b3: &str) -> BTreeMap<String, BTreeMap<B3, f32>> {
-	[(name.to_string(), [(b3.to_string(), 0.9)].into())].into()
+fn scores(name: &str, b3: &B3) -> BTreeMap<String, BTreeMap<B3, f32>> {
+	[(name.to_string(), [(*b3, 0.9)].into())].into()
 }
 
 /// **P4's gate.** Landing both rendered maps together answers the same
@@ -639,7 +612,7 @@ fn scores(name: &str, b3: &str) -> BTreeMap<String, BTreeMap<B3, f32>> {
 /// by nobody.
 #[test]
 fn labels_and_events_land_together_in_one_rebuild() {
-	let a = "aa".repeat(32);
+	let a = b3("aa");
 	let (labels, events) = (scores("home/taxes", &a), scores("birthday", &a));
 
 	let mut apart = seeded();
@@ -664,9 +637,9 @@ fn labels_and_events_land_together_in_one_rebuild() {
 
 // ── P6: the sweep lands once ─────────────────────────────────────────
 
-fn dir_of(files: &[&str], subdirs: u64) -> DirInfo {
+fn dir_of(files: &[&B3], subdirs: u64) -> DirInfo {
 	DirInfo {
-		files: files.iter().map(|s| s.to_string()).collect(),
+		files: files.iter().copied().copied().collect(),
 		// The listing tier 2 is asked about counts the children, so a dir
 		// that gained or lost one is a different question
 		total_files: files.len() as u64,
@@ -678,7 +651,7 @@ fn dir_of(files: &[&str], subdirs: u64) -> DirInfo {
 /// The one walked place every group test here shares.
 const PICS: &str = "hosts/laptop/pics";
 
-fn a_walk(files: &[&str]) -> BTreeMap<String, DirInfo> {
+fn a_walk(files: &[&B3]) -> BTreeMap<String, DirInfo> {
 	[
 		(String::new(), dir_of(&[], 1)),
 		("hosts".into(), dir_of(&[], 1)),
@@ -694,7 +667,7 @@ fn a_walk(files: &[&str]) -> BTreeMap<String, DirInfo> {
 /// against the dirs this very sweep was about to replace.
 #[test]
 fn absorbing_a_sweep_lands_what_the_old_trio_landed_and_groups_once() {
-	let (a, b) = ("aa".repeat(32), "bb".repeat(32));
+	let (a, b) = (b3("aa"), b3("bb"));
 	let derived = || -> BTreeMap<B3, Facts> {
 		[
 			(a.clone(), row("image", JULY4, "lake.jpg", "id_a", "anna")),
@@ -757,11 +730,15 @@ fn absorbing_a_sweep_lands_what_the_old_trio_landed_and_groups_once() {
 #[test]
 fn the_offset_map_still_rides_the_savefile_as_a_bare_map() {
 	let mut db = seeded();
-	let a = "aa".repeat(32);
+	let a = b3("aa");
 	db.add_vector("m", 4, a.clone(), 512, Some(7)).unwrap();
 	let json = serde_json::to_string(&db).unwrap();
 	let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-	assert_eq!(value["vectors"]["m"]["offsets"][&a], 512, "{json}");
+	assert_eq!(
+		value["vectors"]["m"]["offsets"][a.to_string()],
+		512,
+		"{json}"
+	);
 
 	let loaded: DB = serde_json::from_str(&json).unwrap();
 	assert_eq!(loaded.vec_index("m"), db.vec_index("m"));
@@ -781,14 +758,14 @@ fn a_media_id_finds_its_content_without_walking_the_corpus() {
 			.map(|(b3, _)| b3);
 		assert_eq!(db.by_media(&f.media), walked, "{b3}");
 	}
-	assert_eq!(db.by_media("id_a"), Some(&"aa".repeat(32)));
+	assert_eq!(db.by_media("id_a"), Some(&b3("aa")));
 	assert_eq!(db.by_media("nope"), None);
 
 	// A row with no media id files under no id at all: an empty ask must
 	// never land on some arbitrary record
 	let mut db = DB::default();
 	let mut new = BTreeMap::new();
-	new.insert("aa".repeat(32), row("text", JULY4, "n.txt", "", "anna"));
+	new.insert(b3("aa"), row("text", JULY4, "n.txt", "", "anna"));
 	db.replace_facts(new);
 	assert_eq!(db.by_media(""), None);
 }
@@ -798,7 +775,7 @@ fn a_media_id_finds_its_content_without_walking_the_corpus() {
 /// What every caller did before the index: a walk of the whole told
 /// table, asking each row whether it covers this content — and `covers`
 /// walking the targeted group's members linearly to answer.
-fn scanned_told(db: &DB, b3: &str) -> Vec<String> {
+fn scanned_told(db: &DB, b3: &B3) -> Vec<String> {
 	let groups = db.groups();
 	let mut rows: Vec<&Told> = db
 		.told()
@@ -811,10 +788,10 @@ fn scanned_told(db: &DB, b3: &str) -> Vec<String> {
 
 fn ids(rows: Vec<&Told>) -> Vec<String> { rows.iter().map(|t| t.id.clone()).collect() }
 
-fn said(id: &str, when: u64, b3s: &[&str], group: Option<&str>) -> Told {
+fn said(id: &str, when: u64, b3s: &[&B3], group: Option<&str>) -> Told {
 	Told {
 		id: id.into(),
-		b3s: b3s.iter().map(|s| s.to_string()).collect(),
+		b3s: b3s.iter().copied().copied().collect(),
 		group: group.map(str::to_string),
 		text: "something".into(),
 		by: "anna".into(),
@@ -830,7 +807,7 @@ fn said(id: &str, when: u64, b3s: &[&str], group: Option<&str>) -> Told {
 /// live in the first place.
 #[test]
 fn the_told_index_answers_what_the_table_scan_answered() {
-	let (a, b, c) = ("aa".repeat(32), "bb".repeat(32), "cc".repeat(32));
+	let (a, b, c) = (b3("aa"), b3("bb"), b3("cc"));
 	let derived = |all: bool| -> BTreeMap<B3, Facts> {
 		let mut rows: BTreeMap<B3, Facts> = [
 			(a.clone(), row("image", JULY4, "lake.jpg", "id_a", "anna")),
@@ -893,7 +870,7 @@ fn the_told_index_answers_what_the_table_scan_answered() {
 /// question asked for once per group, three times over, per request.
 #[test]
 fn a_walked_dirs_tier2_keys_come_off_the_memo_and_say_the_same_thing() {
-	let (a, b) = ("aa".repeat(32), "bb".repeat(32));
+	let (a, b) = (b3("aa"), b3("bb"));
 	let mut db = DB::default();
 	db.absorb_sweep(
 		[
@@ -943,7 +920,7 @@ fn a_walked_dirs_tier2_keys_come_off_the_memo_and_say_the_same_thing() {
 /// read never may.
 #[test]
 fn every_write_a_shelf_verdict_rests_on_bumps_the_stamp() {
-	let a = "aa".repeat(32);
+	let a = b3("aa");
 	let mut db = seeded();
 
 	let mark = db.shelves_mark();
@@ -953,7 +930,7 @@ fn every_write_a_shelf_verdict_rests_on_bumps_the_stamp() {
 	for step in 0..5 {
 		let before = db.shelves_mark();
 		match step {
-			0 => db.remember("k".into(), smuni::judgment::Judgment::default()),
+			0 => db.remember(b3("k"), smuni::judgment::Judgment::default()),
 			1 => db.regroup(),
 			2 => {
 				db.told_mut()
@@ -998,7 +975,7 @@ fn one_group(db: &DB) -> String {
 #[test]
 fn a_chain_that_re_keys_carries_its_answer_with_it() {
 	let t = 1_700_000_000;
-	let (a, b, early) = ("aa".repeat(32), "bb".repeat(32), "11".repeat(32));
+	let (a, b, early) = (b3("aa"), b3("bb"), b3("11"));
 	let mut db = DB::default();
 	db.replace_facts(
 		[
@@ -1011,7 +988,7 @@ fn a_chain_that_re_keys_carries_its_answer_with_it() {
 	assert!(old_id.starts_with("chain/"), "{old_id}");
 
 	db.judged_mut().insert(old_id.clone(), Judged {
-		key: "k".into(),
+		key: b3("k").to_string(),
 		members: 2,
 		..Default::default()
 	});
@@ -1036,7 +1013,11 @@ fn a_chain_that_re_keys_carries_its_answer_with_it() {
 
 	assert!(!db.judged().contains_key(&old_id), "nothing left behind");
 	assert!(!db.answers().contains_key(&old_id));
-	assert_eq!(db.judged()[&new_id].key, "k", "the memory followed");
+	assert_eq!(
+		db.judged()[&new_id].key,
+		b3("k").to_string(),
+		"the memory followed"
+	);
 	assert_eq!(db.answers()[&new_id].text, "the trip", "so did the words");
 }
 
@@ -1047,7 +1028,7 @@ fn a_chain_that_re_keys_carries_its_answer_with_it() {
 #[test]
 fn rows_go_only_when_nothing_they_were_about_is_left() {
 	let t = 1_700_000_000;
-	let (a, b) = ("aa".repeat(32), "bb".repeat(32));
+	let (a, b) = (b3("aa"), b3("bb"));
 	let chained = || -> BTreeMap<B3, Facts> {
 		[
 			(a.clone(), loose("a.jpg", t, "anna")),
@@ -1060,7 +1041,7 @@ fn rows_go_only_when_nothing_they_were_about_is_left() {
 	let id = one_group(&db);
 	let mark = |db: &mut DB, id: &str| {
 		db.judged_mut().insert(id.to_string(), Judged {
-			key: "k".into(),
+			key: b3("k").to_string(),
 			..Default::default()
 		});
 		db.answers_mut().insert(id.to_string(), GroupAnswer {
@@ -1089,7 +1070,7 @@ fn rows_go_only_when_nothing_they_were_about_is_left() {
 	db.replace_facts(chained());
 	let id = one_group(&db);
 	mark(&mut db, &id);
-	db.replace_facts([("cc".repeat(32), loose("c.jpg", t, "bob"))].into());
+	db.replace_facts([(b3("cc"), loose("c.jpg", t, "bob"))].into());
 	assert!(!db.judged().contains_key(&id), "{:?}", db.judged().keys());
 	assert!(!db.answers().contains_key(&id));
 }
@@ -1101,7 +1082,7 @@ fn rows_go_only_when_nothing_they_were_about_is_left() {
 #[test]
 fn a_departed_hash_takes_its_vector_and_its_lease_with_it() {
 	let mut db = seeded();
-	let (a, gone) = ("aa".repeat(32), "dd".repeat(32));
+	let (a, gone) = (b3("aa"), b3("dd"));
 	db.add_vector("m", 4, a.clone(), 0, Some(1)).unwrap();
 	db.add_vector("m", 4, gone.clone(), 512, Some(2)).unwrap();
 	for b3 in [&a, &gone] {
@@ -1135,7 +1116,7 @@ fn a_departed_hash_takes_its_vector_and_its_lease_with_it() {
 /// A DB with something in every table that rides the savefile — so the
 /// two ways of writing it have every field to disagree about.
 fn full() -> DB {
-	let a = "aa".repeat(32);
+	let a = b3("aa");
 	let mut db = seeded();
 	db.add_vector("m", 4, a.clone(), 512, Some(7)).unwrap();
 	db.remember_lease(a.clone(), Lease {
@@ -1143,14 +1124,14 @@ fn full() -> DB {
 		head: "the head".into(),
 		..Default::default()
 	});
-	db.remember("k".into(), smuni::judgment::Judgment {
+	db.remember(b3("k"), smuni::judgment::Judgment {
 		output: serde_json::json!({ "label": "home" }),
 		..Default::default()
 	});
 	db.told_mut()
 		.insert("t1".into(), said("t1", 1, &[&a], None));
 	db.judged_mut().insert("g".into(), Judged {
-		key: "k".into(),
+		key: b3("k").to_string(),
 		..Default::default()
 	});
 	db.answers_mut().insert("g".into(), GroupAnswer {
@@ -1186,7 +1167,7 @@ fn borrowing_the_savefile_writes_the_same_bytes_as_cloning_it() {
 #[test]
 #[should_panic(expected = "newer Talebox")]
 fn a_savefile_from_a_newer_box_refuses_to_load() {
-	let a = "aa".repeat(32);
+	let a = b3("aa");
 	let newer = format!(
 		r#"{{"format":{},"facts":{{"{a}":{{"kind":"image","name":"a.jpg"}}}}}}"#,
 		FORMAT + 1
@@ -1198,7 +1179,7 @@ fn a_savefile_from_a_newer_box_refuses_to_load() {
 /// loads, and so does every older one it was ever written under.
 #[test]
 fn this_format_and_every_older_one_still_load() {
-	let a = "aa".repeat(32);
+	let a = b3("aa");
 	for format in 1..=FORMAT {
 		let old = format!(
 			r#"{{"format":{format},"facts":{{"{a}":{{"kind":"image","name":"a.jpg"}}}}}}"#
@@ -1206,4 +1187,57 @@ fn this_format_and_every_older_one_still_load() {
 		let db: DB = serde_json::from_str(&old).unwrap();
 		assert_eq!(db.get(&a).unwrap().name, "a.jpg", "format {format}");
 	}
+}
+
+/// **The savefile's bytes did not move when a hash stopped being a
+/// `String`.** Every hash-keyed table still crosses as a JSON object with
+/// 64-character lowercase hex keys, in hex order; every hash-valued field
+/// still crosses as a hex string; `FORMAT` is still 7.
+///
+/// Checked in as the literal a previous build wrote, rather than
+/// round-tripped through a helper: a round-trip only proves the two
+/// halves agree with each other, and what has to hold is that they agree
+/// with the file already on somebody's disk. Read it in, write it out,
+/// demand the same bytes back.
+#[test]
+fn a_savefile_written_before_the_change_is_written_the_same_way_now() {
+	const SAVED: &str = concat!(
+		r#"{"format":7,"facts":{"#,
+		r#""6161616161616161616161616161616161616161616161616161616161616161":"#,
+		r#"{"kind":"image","date":1562198400,"source":"name","name":"lake.jpg","#,
+		r#""media":"id_a","size":10,"mtime":1562198400000000000,"owners":["anna"]},"#,
+		r#""6262626262626262626262626262626262626262626262626262626262626262":"#,
+		r#"{"kind":"text","date":1623542400,"source":"name","name":"notes.txt","#,
+		r#""media":"id_b","size":10,"mtime":1623542400000000000,"owners":["anna"]}},"#,
+		r#""judgments":{"6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b":"#,
+		r#"{"model":"small","output":{"caption":"a lake"},"tokens":12,"when":9}},"#,
+		r#""vectors":{"m":{"dim":4,"offsets":"#,
+		r#"{"6161616161616161616161616161616161616161616161616161616161616161":512},"#,
+		r#""stamps":{"6161616161616161616161616161616161616161616161616161616161616161":7}}},"#,
+		r#""leases":{"6262626262626262626262626262626262626262626262626262626262626262":"#,
+		r#"{"max":10,"head":"the head"}},"#,
+		r#""told":{"t1":{"id":"t1","b3s":"#,
+		r#"["6161616161616161616161616161616161616161616161616161616161616161"],"#,
+		r#""text":"grandma rowing","by":"anna","when":9}},"#,
+		r#""judged":{"hosts/laptop/pics":"#,
+		r#"{"key":"6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b","#,
+		r#""members":2,"evidence":0,"told":0,"told_mark":0,"answer":0,"names":0,"#,
+		r#""when":1,"refused_key":"","refused_when":0}},"#,
+		r#""answers":{},"profile":{}}"#,
+	);
+	let db: DB = serde_json::from_str(SAVED).expect("an old savefile still loads");
+	assert_eq!(
+		serde_json::to_string(&db).unwrap(),
+		SAVED,
+		"the savefile is byte-for-byte what it was"
+	);
+	// …and the tables really arrived, keyed by the hash rather than by
+	// sixty-four characters that happen to look like one
+	assert_eq!(db.facts_len(), 2);
+	assert_eq!(db.get(&b3("aa")).unwrap().name, "lake.jpg");
+	assert!(db.judgment(&b3("k")).is_some());
+	assert_eq!(db.lease(&b3("bb"), 10).unwrap().head, "the head");
+	assert_eq!(db.vec_index("m").unwrap().offsets[&b3("aa")], 512);
+	assert_eq!(db.told()["t1"].b3s, vec![b3("aa")]);
+	assert_eq!(db.judged()["hosts/laptop/pics"].answered(), Some(b3("k")));
 }

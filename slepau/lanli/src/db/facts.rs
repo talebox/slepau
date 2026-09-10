@@ -152,7 +152,7 @@ pub fn confident(f: &Facts) -> bool {
 impl DB {
 	pub fn facts_len(&self) -> usize { self.facts.len() }
 
-	pub fn get(&self, b3: &str) -> Option<&Facts> { self.facts.get(b3) }
+	pub fn get(&self, b3: &B3) -> Option<&Facts> { self.facts.get(b3) }
 
 	/// Every judged content — the cluster ladder's projection.
 	pub fn facts_iter(&self) -> impl Iterator<Item = (&B3, &Facts)> { self.facts.iter() }

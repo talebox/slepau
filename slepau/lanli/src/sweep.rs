@@ -86,19 +86,30 @@ lazy_static! {
 /// Dedup is the set's, not a scan's: a UI that reopens the same unjudged
 /// view fifty times a minute costs fifty lookups, not fifty walks of
 /// everything named so far.
-#[derive(Default)]
-struct Names {
+///
+/// Generic over what a name *is* because the two queues no longer agree:
+/// a path is a string, and a hash is thirty-two bytes ([`B3`]).
+struct Names<T> {
 	/// Who is in — the dedup.
-	seen: BTreeSet<String>,
+	seen: BTreeSet<T>,
 	/// …and the order they arrived in, so the cap knows what's oldest.
-	order: VecDeque<String>,
+	order: VecDeque<T>,
 }
 
-impl Names {
-	fn push(&mut self, name: String) {
-		// A name of nothing names nothing — the tree's root is every
-		// group, and no queue can put "everything" first.
-		if name.is_empty() || !self.seen.insert(name.clone()) {
+/// Empty, whatever the names are — `#[derive(Default)]` would ask `T`
+/// for one, and a hash has no honest zero.
+impl<T> Default for Names<T> {
+	fn default() -> Self {
+		Self {
+			seen: BTreeSet::new(),
+			order: VecDeque::new(),
+		}
+	}
+}
+
+impl<T: Ord + Clone> Names<T> {
+	fn push(&mut self, name: T) {
+		if !self.seen.insert(name.clone()) {
 			return;
 		}
 		self.order.push_back(name);
@@ -114,8 +125,8 @@ impl Names {
 /// the embedder.
 #[derive(Default)]
 struct NudgeQueue {
-	paths: Names,
-	b3s: Names,
+	paths: Names<String>,
+	b3s: Names<B3>,
 }
 
 /// The queue, recovered from a poisoned lock the way the db's guards are
@@ -135,13 +146,25 @@ pub fn nudge() { NUDGE.notify_one(); }
 
 /// A named nudge: this tree path's dirs jump tier 2's queue.
 pub fn nudge_path(path: &str) {
-	nudged().paths.push(path.trim_matches('/').to_string());
+	let path = path.trim_matches('/');
+	// A name of nothing names nothing — the tree's root is every group,
+	// and no queue can put "everything" first.
+	if path.is_empty() {
+		return;
+	}
+	nudged().paths.push(path.to_string());
 	nudge();
 }
 
 /// A named nudge: this content embeds first.
+///
+/// The door is open to anyone with a socket, so what isn't a hash names
+/// nothing and is dropped here — a nudge only ever reorders work that
+/// would happen anyway, and there is nothing to report to a caller that
+/// never waits for an answer.
 pub fn nudge_b3(b3: &str) {
-	nudged().b3s.push(b3.to_string());
+	let Ok(b3) = b3.parse() else { return };
+	nudged().b3s.push(b3);
 	nudge();
 }
 
@@ -167,7 +190,7 @@ pub fn requeue_paths(paths: impl IntoIterator<Item = String>) {
 
 /// The hashes a pass couldn't afford, back on the queue — see
 /// [`requeue_paths`].
-pub fn requeue_b3s(b3s: impl IntoIterator<Item = String>) {
+pub fn requeue_b3s(b3s: impl IntoIterator<Item = B3>) {
 	let mut queue = nudged();
 	for b3 in b3s {
 		queue.b3s.push(b3);
@@ -505,6 +528,8 @@ async fn walk_tree(client: &reqwest::Client, base: &str) -> Result<Walked, Strin
 	let mut dirs: BTreeMap<String, DirInfo> = BTreeMap::new();
 	let mut files = 0u64;
 	let mut hidden: HashSet<B3> = HashSet::new();
+	// Tree rows whose `blake3` wasn't one — a broken door, named once.
+	let mut unreadable = 0u64;
 	let mut stack: Vec<(String, Vec<String>, bool)> =
 		vec![("root".into(), Vec::new(), false)];
 	// One budget for the whole walk, every dir counted together: the tree
@@ -548,9 +573,18 @@ async fn walk_tree(client: &reqwest::Client, base: &str) -> Result<Walked, Strin
 						});
 					},
 					"file" => {
+						// The hash is parsed here and nowhere else: kurji's doors
+						// spell it in hex, the datasets hold the thirty-two bytes,
+						// and a row whose hash is neither could never be looked up
+						// again anyway. Counted rather than dropped in silence.
+						let b3 = row.blake3.as_deref().map(str::parse::<B3>);
+						if matches!(b3, Some(Err(_))) {
+							unreadable += 1;
+						}
+						let b3 = b3.and_then(Result::ok);
 						if dark {
-							if let Some(b3) = &row.blake3 {
-								hidden.insert(b3.clone());
+							if let Some(b3) = b3 {
+								hidden.insert(b3);
 							}
 							continue;
 						}
@@ -562,12 +596,12 @@ async fn walk_tree(client: &reqwest::Client, base: &str) -> Result<Walked, Strin
 							mtime_secs: row.mtime / 1_000_000_000,
 							dir: false,
 						});
-						let Some(b3) = &row.blake3 else { continue };
-						info.files.insert(b3.clone());
+						let Some(b3) = b3 else { continue };
+						info.files.insert(b3);
 						let path = format!("{}/{}", chain.join("/"), row.name);
-						let better = spots.get(b3).is_none_or(|spot| path < spot.path);
+						let better = spots.get(&b3).is_none_or(|spot| path < spot.path);
 						if better {
-							spots.insert(b3.clone(), Spot {
+							spots.insert(b3, Spot {
 								path,
 								dirs: chain.clone(),
 								name: row.name.clone(),
@@ -604,6 +638,9 @@ async fn walk_tree(client: &reqwest::Client, base: &str) -> Result<Walked, Strin
 		info.entries.truncate(LISTING_CAP);
 		dirs.insert(dir_path, info);
 	}
+	if unreadable > 0 {
+		warn!("{unreadable} files came back without a readable content hash; skipped.");
+	}
 	Ok((spots, dirs, files, hidden))
 }
 
@@ -618,9 +655,15 @@ fn derive(
 	hidden: &HashSet<B3>,
 ) -> BTreeMap<B3, Facts> {
 	let mut out = BTreeMap::new();
+	let mut unreadable = 0u64;
 	for row in rows {
-		let spot = spots.get(&row.b3);
-		if spot.is_none() && hidden.contains(&row.b3) {
+		// The facts feed's own edge — same rule as the tree walk's
+		let Ok(b3) = row.b3.parse::<B3>() else {
+			unreadable += 1;
+			continue;
+		};
+		let spot = spots.get(&b3);
+		if spot.is_none() && hidden.contains(&b3) {
 			continue;
 		}
 		let dirs: &[String] = spot.map(|s| s.dirs.as_slice()).unwrap_or(&[]);
@@ -655,7 +698,7 @@ fn derive(
 				row.created
 			},
 		});
-		out.insert(row.b3.clone(), Facts {
+		out.insert(b3, Facts {
 			kind: verdict.kind.into(),
 			date: verdict.date_secs,
 			source: verdict.date_source,
@@ -701,6 +744,9 @@ fn derive(
 			tagged: row.probe.as_ref().map(ProbeIn::tagged).unwrap_or_default(),
 			..Default::default()
 		});
+	}
+	if unreadable > 0 {
+		warn!("{unreadable} records came back without a readable content hash; skipped.");
 	}
 	out
 }
@@ -1023,6 +1069,7 @@ mod tests {
 	use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 	use super::*;
+	use crate::db::b3;
 
 	/// Zero seconds is not a hot loop. It is the resting value of every
 	/// count the box hands out, and for a cadence it can only mean
@@ -1052,10 +1099,10 @@ mod tests {
 		assert_eq!(every(900), std::time::Duration::from_secs(900));
 	}
 
-	fn facts_row(b3: &str, name: &str, mime: &str, taken: Option<u64>) -> FactsRowIn {
+	fn facts_row(stem: &str, name: &str, mime: &str, taken: Option<u64>) -> FactsRowIn {
 		FactsRowIn {
-			b3: b3.into(),
-			id: format!("id_{b3}"),
+			b3: b3(stem).to_string(),
+			id: format!("id_{stem}"),
 			name: name.into(),
 			mime: mime.into(),
 			size: 9,
@@ -1131,7 +1178,7 @@ mod tests {
 		let rows: Vec<serde_json::Value> = (1..=3)
 			.map(|i| {
 				serde_json::json!({
-					"b3": format!("{i:02}").repeat(32),
+					"b3": b3(&format!("{i:02}")),
 					"id": format!("id{i}"),
 					"name": format!("IMG_000{i}.jpg"),
 					"type": "image/jpeg",
@@ -1268,11 +1315,11 @@ mod tests {
 		];
 		let mut spots = HashMap::new();
 		spots.insert(
-			"aa".to_string(),
+			b3("aa"),
 			spot("hosts/laptop/photos/shot.tif", "e_aa", 42_000_000_000),
 		);
 		spots.insert(
-			"bb".to_string(),
+			b3("bb"),
 			spot(
 				"hosts/laptop/Screenshots/Screenshot_2021-06-13.png",
 				"e_bb",
@@ -1281,7 +1328,7 @@ mod tests {
 		);
 		let facts = derive(&rows, &spots, &HashSet::new());
 
-		let a = &facts[&"aa".to_string()];
+		let a = &facts[&b3("aa")];
 		assert_eq!(a.kind, "image");
 		assert_eq!(
 			(a.date, a.source),
@@ -1291,7 +1338,7 @@ mod tests {
 		assert_eq!((a.entry.as_str(), a.media.as_str()), ("e_aa", "id_aa"));
 		assert_eq!(a.owners, ["anna".to_string()].into());
 
-		let b = &facts[&"bb".to_string()];
+		let b = &facts[&b3("bb")];
 		assert_eq!(b.name, "Screenshot_2021-06-13.png", "the tree names it");
 		assert!(b.labels.contains("screenshot"));
 		assert_eq!(b.source, rules::DateSource::Name);
@@ -1320,7 +1367,7 @@ mod tests {
 			path: String::new(),
 		});
 		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
-		let d = &facts[&"dd".to_string()];
+		let d = &facts[&b3("dd")];
 		assert_eq!(d.mtime, 0, "nothing reported an mtime for it");
 		assert!(
 			crate::pass::settled(d, now),
@@ -1332,7 +1379,7 @@ mod tests {
 		// The tree's own report is untouched: a real mtime still gates
 		let mut spots = HashMap::new();
 		spots.insert(
-			"dd".to_string(),
+			b3("dd"),
 			spot("hosts/laptop/pics/sunset.jpg", "e_dd", now * 1_000_000_000),
 		);
 		let facts = derive(
@@ -1340,7 +1387,7 @@ mod tests {
 			&spots,
 			&HashSet::new(),
 		);
-		let d = &facts[&"dd".to_string()];
+		let d = &facts[&b3("dd")];
 		assert_eq!(d.mtime, now * 1_000_000_000);
 		assert!(!crate::pass::settled(d, now), "just written, still landing");
 	}
@@ -1355,7 +1402,7 @@ mod tests {
 		});
 		row.tier = "kept".into();
 		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
-		let e = &facts[&"ee".to_string()];
+		let e = &facts[&b3("ee")];
 		assert_eq!((e.date, e.source), (JULY4, rules::DateSource::Exif));
 		assert!(e.kept);
 		assert_eq!(e.created, 1_600_000_000);
@@ -1366,8 +1413,8 @@ mod tests {
 			confidence: "name".into(),
 		});
 		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
-		assert_eq!(facts[&"ff".to_string()].source, rules::DateSource::Mtime);
-		assert!(!facts[&"ff".to_string()].kept, "missing tier is curated");
+		assert_eq!(facts[&b3("ff")].source, rules::DateSource::Mtime);
+		assert!(!facts[&b3("ff")].kept, "missing tier is curated");
 	}
 
 	/// **A person's word arrives as a person's word.** kurji's `told`
@@ -1386,7 +1433,7 @@ mod tests {
 			confidence: "told".into(),
 		});
 		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
-		let t = &facts[&"tt".to_string()];
+		let t = &facts[&b3("tt")];
 		assert_eq!((t.date, t.source), (JULY4, rules::DateSource::Told));
 		assert_ne!(
 			t.source,
@@ -1407,7 +1454,7 @@ mod tests {
 			confidence: "told".into(),
 		});
 		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
-		let u = &facts[&"uu".to_string()];
+		let u = &facts[&b3("uu")];
 		assert_eq!(
 			(u.date, u.source),
 			(JULY4 + 45_000, rules::DateSource::Exif)
@@ -1430,7 +1477,7 @@ mod tests {
 		});
 		row.phash = Some(0xDEAD_BEEF);
 		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
-		let g = &facts[&"gg".to_string()];
+		let g = &facts[&b3("gg")];
 		assert_eq!(g.arrived, "ingest");
 		assert_eq!(g.ingest, "ingest_1_abc");
 		assert!(g.drop.is_empty(), "an ingest never wears a drop batch");
@@ -1444,7 +1491,7 @@ mod tests {
 			path: String::new(),
 		});
 		let facts = derive(&[row], &HashMap::new(), &HashSet::new());
-		assert!(facts[&"hh".to_string()].ingest.is_empty());
+		assert!(facts[&b3("hh")].ingest.is_empty());
 	}
 
 	#[test]
@@ -1452,7 +1499,7 @@ mod tests {
 		// A gallery upload: no path, no mtime — record name and created
 		let rows = vec![facts_row("cc", "song.mp3", "audio/mpeg", None)];
 		let facts = derive(&rows, &HashMap::new(), &HashSet::new());
-		let c = &facts[&"cc".to_string()];
+		let c = &facts[&b3("cc")];
 		assert_eq!(c.kind, "audio");
 		assert_eq!(c.source, rules::DateSource::Mtime);
 		assert_eq!(c.date, 1_600_000_000, "created stands in for mtime");
@@ -1464,15 +1511,12 @@ mod tests {
 		// A receipt: media holds the blob, the tree holds it only under
 		// `.receipts/` — auditable through the mount, never a view's row
 		let rows = vec![facts_row("dd", "receipt.txt", "text/plain", None)];
-		let hidden: HashSet<B3> = ["dd".to_string()].into();
+		let hidden: HashSet<B3> = [b3("dd")].into();
 		assert!(derive(&rows, &HashMap::new(), &hidden).is_empty());
 		// …but the same hash with a visible spot is organized normally:
 		// hidden means "only lives in a hidden corner", not "tainted"
 		let mut spots = HashMap::new();
-		spots.insert(
-			"dd".to_string(),
-			spot("hosts/laptop/notes/receipt.txt", "e_dd", 0),
-		);
+		spots.insert(b3("dd"), spot("hosts/laptop/notes/receipt.txt", "e_dd", 0));
 		assert_eq!(derive(&rows, &spots, &hidden).len(), 1);
 	}
 
@@ -1618,7 +1662,7 @@ mod tests {
 		// requeue is silent: it must never wake the loop, or a name
 		// nobody can afford would sweep the box every debounce forever.
 		requeue_paths(taken.paths.iter().take(3).cloned());
-		requeue_b3s(["aa".repeat(32)]);
+		requeue_b3s([b3("aa")]);
 		let again = take_nudges();
 		assert_eq!(
 			again.paths.len(),
@@ -1642,7 +1686,7 @@ mod tests {
 		keys();
 		// One record, so the near-dup ladder has no cut to make and what
 		// the counters see is the landing itself.
-		let b3 = "aa".repeat(32);
+		let b3 = b3("aa");
 		let rows = vec![serde_json::json!({
 			"b3": b3, "id": "id1", "name": "a.txt", "type": "text/plain",
 			"size": 9, "created": 1_600_000_000, "owners": ["anna"],

@@ -193,7 +193,7 @@ impl DB {
 
 	/// What the lease said about this content **at this cap**. A row taken
 	/// at a different cap is not an answer to this question.
-	pub fn lease(&self, b3: &str, max: u64) -> Option<&Lease> {
+	pub fn lease(&self, b3: &B3, max: u64) -> Option<&Lease> {
 		self.leases.get(b3).filter(|l| l.max == max)
 	}
 

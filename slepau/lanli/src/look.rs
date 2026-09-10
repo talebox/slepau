@@ -36,6 +36,8 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 use smuni::judgment::Judgment;
 
+use crate::db::B3;
+
 /// The prompt contract's version — the cache key's first half. Changing a
 /// word of the prompts or the thumb size must bump this.
 pub const LOOK_VERSION: &str = "lanli-look-v2";
@@ -149,7 +151,7 @@ pub fn reads(kind: &str) -> bool { matches!(kind, "audio" | "text") }
 /// picture look's contract too, which is where the heads cached before
 /// this actually sit. Nothing a person can see goes dark — the read
 /// simply comes back the next time the queue reaches it.
-pub fn key_of(kind: &str, b3: &str) -> String {
+pub fn key_of(kind: &str, b3: &B3) -> B3 {
 	if reads(kind) {
 		input_hash_versioned(READ_VERSION, b3)
 	} else {
@@ -169,7 +171,7 @@ pub fn key_of(kind: &str, b3: &str) -> String {
 /// - **a track's words** were minted at [`READ_VERSION`] and have never
 ///   been anywhere else, so there is nothing older to stand on;
 /// - **a picture** stands where it always did ([`standing_hashes`]).
-pub fn standing_keys_of(kind: &str, b3: &str) -> Vec<String> {
+pub fn standing_keys_of(kind: &str, b3: &B3) -> Vec<B3> {
 	match kind {
 		"text" => {
 			let mut older = vec![input_hash(b3)];
@@ -234,17 +236,20 @@ pub fn tool() -> Value {
 pub fn final_refusal(reason: &str) -> bool { reason == TOO_BIG }
 
 /// The judgment cache's key: blake3(version ‖ NUL ‖ content hash), hex.
-pub fn input_hash(b3: &str) -> String { input_hash_versioned(LOOK_VERSION, b3) }
+pub fn input_hash(b3: &B3) -> B3 { input_hash_versioned(LOOK_VERSION, b3) }
 
 /// [`input_hash`] with the version explicit.
-pub fn input_hash_versioned(version: &str, b3: &str) -> String {
-	smuni::judgment::key(version, b3)
+pub fn input_hash_versioned(version: &str, b3: &B3) -> B3 {
+	B3::of_key(smuni::judgment::key(version, &b3.hex()))
 }
 
 /// The keys an old look may still stand under — [`PREVIOUS_VERSIONS`],
 /// newest first.
-pub fn standing_hashes(b3: &str) -> Vec<String> {
-	smuni::judgment::standing_keys(PREVIOUS_VERSIONS, b3)
+pub fn standing_hashes(b3: &B3) -> Vec<B3> {
+	PREVIOUS_VERSIONS
+		.iter()
+		.map(|v| input_hash_versioned(v, b3))
+		.collect()
 }
 
 /// The request body — OpenAI-compatible, non-streaming, temperature 0, the
@@ -447,6 +452,7 @@ mod tests {
 	use smuni::judgment::refusal;
 
 	use super::*;
+	use crate::db::b3;
 
 	const GOOD: &str = r#"{"caption": "A paddle boat floats on a lake in front of a bridge in a park.", "tags": ["lake","bridge","paddle boat","park","trees","people","water","nature"], "people": 30, "text": null, "when": "1990s", "kind": "photo"}"#;
 
@@ -527,12 +533,12 @@ mod tests {
 
 	#[test]
 	fn the_cache_key_is_the_content_and_the_version() {
-		let b3 = "ab".repeat(32);
-		assert_eq!(input_hash(&b3), input_hash(&b3));
-		assert_ne!(input_hash(&b3), input_hash(&"cd".repeat(32)));
+		let one = b3("ab");
+		assert_eq!(input_hash(&one), input_hash(&one));
+		assert_ne!(input_hash(&one), input_hash(&b3("cd")));
 		assert_ne!(
-			input_hash(&b3),
-			crate::judge::input_hash(&b3),
+			input_hash(&one),
+			crate::judge::input_hash(&one.to_string()),
 			"a look never collides with a judgment"
 		);
 	}
@@ -541,7 +547,7 @@ mod tests {
 	/// to one must not touch what the other has already answered.
 	#[test]
 	fn a_read_and_a_look_are_versioned_apart() {
-		let b3 = "ab".repeat(32);
+		let b3 = b3("ab");
 		assert_ne!(READ_VERSION, LOOK_VERSION, "two contracts, two versions");
 		assert_ne!(
 			key_of("audio", &b3),

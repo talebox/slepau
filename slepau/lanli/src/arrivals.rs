@@ -206,7 +206,7 @@ impl DB {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::db::Facts;
+	use crate::db::{Facts, b3};
 
 	const DAY: u64 = 86_400;
 	// Midnight UTC, Aug 28 2025 — a clean multiple of a day so the day
@@ -242,12 +242,7 @@ mod tests {
 
 	fn db_of(rows: Vec<(&str, Facts)>) -> DB {
 		let mut db = DB::default();
-		db.replace_facts(
-			rows
-				.into_iter()
-				.map(|(b3, f)| (b3.to_string(), f))
-				.collect(),
-		);
+		db.replace_facts(rows.into_iter().map(|(stem, f)| (b3(stem), f)).collect());
 		db
 	}
 

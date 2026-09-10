@@ -261,7 +261,7 @@ impl DB {
 	/// older prompt.
 	pub fn group_judgment(&self, g: &crate::groups::Group) -> Option<(&Judgment, bool)> {
 		if let Some(then) = self.judged.get(&g.id)
-			&& let Some(j) = self.judgments.get(&then.key)
+			&& let Some(j) = then.answered().and_then(|key| self.judgments.get(&key))
 			&& j.refused().is_none()
 		{
 			return Some((j, false));

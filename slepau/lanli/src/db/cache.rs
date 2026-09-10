@@ -65,19 +65,29 @@ impl DB {
 
 	pub fn judgments_len(&self) -> usize { self.judgments.len() }
 
-	pub fn judgment(&self, key: &str) -> Option<&Judgment> { self.judgments.get(key) }
+	pub fn judgment(&self, key: &B3) -> Option<&Judgment> { self.judgments.get(key) }
 
 	/// The cache under the current key — else the answer still standing
 	/// under an older version's (`older`, newest first), flagged `true`.
 	/// A refusal never stands: it was no answer
 	/// ([`smuni::judgment::standing`] holds the rule; this dataset is the
 	/// store it reads).
-	pub fn judgment_standing(
-		&self,
-		key: &str,
-		older: &[String],
-	) -> Option<(&Judgment, bool)> {
-		judgment::standing(key, older, |k| self.judgments.get(k))
+	pub fn judgment_standing(&self, key: &B3, older: &[B3]) -> Option<(&Judgment, bool)> {
+		// The rule is [`smuni::judgment::standing`]'s and belongs there — a
+		// refusal never stands, and never shadows the older answer under it.
+		// It is transcribed rather than called because that signature takes
+		// its keys as `&str`/`&[String]`, and handing it hex would mean
+		// spelling out a `Vec<String>` of standing keys per candidate row,
+		// per pass — the allocation this whole change exists to delete.
+		// Making it generic over the key is a three-line change in smuni;
+		// until then the two must be read together.
+		if let Some(j) = self.judgments.get(key) {
+			return Some((j, false));
+		}
+		older
+			.iter()
+			.find_map(|k| self.judgments.get(k).filter(|j| j.refused().is_none()))
+			.map(|j| (j, true))
 	}
 
 	/// Tier 2's answer for one walked dir, current or standing — derived
@@ -175,8 +185,8 @@ impl DB {
 	/// few lines above, and the older-version keys of that same input are
 	/// dead by construction: had the group been re-judged since the bump,
 	/// its memory would name the fresh key instead.
-	fn live_judgment_keys(&self, blob_max: u64) -> HashSet<String> {
-		let mut live: HashSet<String> = HashSet::with_capacity(self.facts.len() * 2);
+	fn live_judgment_keys(&self, blob_max: u64) -> HashSet<B3> {
+		let mut live: HashSet<B3> = HashSet::with_capacity(self.facts.len() * 2);
 		for (b3, f) in &self.facts {
 			// Both by kind, because the key is: a read and a look are two
 			// contracts, and what a read may still be standing on is not
@@ -191,8 +201,8 @@ impl DB {
 			}
 		}
 		for (key, older) in self.tier2_keys.values() {
-			live.insert(key.clone());
-			live.extend(older.iter().cloned());
+			live.insert(*key);
+			live.extend(older.iter().copied());
 		}
 		// Every key a re-judgment memory names — the description a person
 		// is looking at right now, and the refusal holding the next ask
@@ -201,17 +211,19 @@ impl DB {
 		// pile merely scattered exactly where it is, "a person's words are
 		// not ours to tidy away on a guess", and the answer that row names
 		// is not ours either.
+		// A [`Judged`] row keeps its keys as the hex it was written with —
+		// `refused_key`'s emptiness is how the savefile says "no refusal",
+		// and there is no empty hash. So they are parsed here, and a row
+		// with no refusal simply names nothing.
 		for then in self.judged.values() {
-			live.insert(then.key.clone());
-			if !then.refused_key.is_empty() {
-				live.insert(then.refused_key.clone());
-			}
+			live.extend(B3::parse(&then.key));
+			live.extend(B3::parse(&then.refused_key));
 		}
 		for g in self.groups.values() {
 			let covered = self.judged.get(&g.id).is_some_and(|then| {
-				self
-					.judgments
-					.get(&then.key)
+				B3::parse(&then.key)
+					.ok()
+					.and_then(|key| self.judgments.get(&key))
 					.is_some_and(|j| j.refused().is_none())
 					&& !judge::wants_rejudge(then, &judge::Marks::of(self, g))
 			});
@@ -318,7 +330,7 @@ impl DB {
 	/// the pass writes under has a kind in it — and this read has to ask
 	/// under the same one, or a text's caption goes looking in the
 	/// picture look's namespace and finds nothing at all (C5).
-	pub fn look_of(&self, kind: &str, b3: &str) -> Option<Look> {
+	pub fn look_of(&self, kind: &str, b3: &B3) -> Option<Look> {
 		if let Some((j, _)) =
 			self.judgment_standing(&look::key_of(kind, b3), &look::standing_keys_of(kind, b3))
 			&& let Some(look) = j.look()
@@ -332,7 +344,7 @@ impl DB {
 	}
 
 	/// Is this content's caption borrowed from an older contract's key?
-	pub(super) fn look_standing(&self, kind: &str, b3: &str) -> bool {
+	pub(super) fn look_standing(&self, kind: &str, b3: &B3) -> bool {
 		self
 			.judgment_standing(&look::key_of(kind, b3), &look::standing_keys_of(kind, b3))
 			.is_some_and(|(j, standing)| standing && j.look().is_some())
@@ -345,7 +357,7 @@ impl DB {
 	/// which is the whole of what keeps a photo that may not borrow from
 	/// sitting captionless: it goes back in the queue and pays for its
 	/// own look.
-	pub(super) fn borrows_a_look(&self, b3: &str) -> bool {
+	pub(super) fn borrows_a_look(&self, b3: &B3) -> bool {
 		self.borrowed_look(b3).is_some()
 	}
 
@@ -370,10 +382,10 @@ impl DB {
 	/// them. The owners are read off this same generation of `facts`, the
 	/// one the cuts were made from, so the rule is never applied against a
 	/// set the ladder never saw.
-	fn borrowed_look(&self, b3: &str) -> Option<&Judgment> {
+	fn borrowed_look(&self, b3: &B3) -> Option<&Judgment> {
 		let owners = &self.facts.get(b3)?.owners;
 		self.dups_of(b3).find_map(|(_, members)| {
-			let rep = members.first().filter(|rep| rep.as_str() != b3)?;
+			let rep = members.first().filter(|rep| *rep != b3)?;
 			self
 				.facts
 				.get(rep)
@@ -385,7 +397,7 @@ impl DB {
 	}
 
 	/// The words a transcriber heard in this content, from the cache.
-	pub fn heard_of(&self, b3: &str) -> Option<String> {
+	pub fn heard_of(&self, b3: &B3) -> Option<String> {
 		self
 			.judgments
 			.get(&hear::input_hash(b3))

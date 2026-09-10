@@ -31,6 +31,8 @@
 use serde_json::{Value, json};
 use smuni::judgment::Judgment;
 
+use crate::db::B3;
+
 /// The contract's version — the cache key's first half. Changing the
 /// excerpt's length or what counts as a word must bump this.
 pub const HEAR_VERSION: &str = "lanli-hear-v1";
@@ -69,7 +71,9 @@ pub fn final_refusal(reason: &str) -> bool {
 }
 
 /// The judgment cache's key: blake3(version ‖ NUL ‖ content hash), hex.
-pub fn input_hash(b3: &str) -> String { smuni::judgment::key(HEAR_VERSION, b3) }
+pub fn input_hash(b3: &B3) -> B3 {
+	B3::of_key(smuni::judgment::key(HEAR_VERSION, &b3.hex()))
+}
 
 /// What a well-behaved reply parses into: the words, one line.
 #[derive(Debug, PartialEq, Default, Clone)]
@@ -142,6 +146,7 @@ mod tests {
 	use smuni::judgment::refusal;
 
 	use super::*;
+	use crate::db::b3;
 
 	#[test]
 	fn words_come_back_as_one_line_and_silence_is_a_named_refusal() {
@@ -185,7 +190,7 @@ mod tests {
 		assert!(refusal("whisper", NO_SOUND, 5).heard().is_none());
 		assert!(final_refusal(NO_SOUND) && final_refusal(NOTHING_HEARD));
 		assert!(!final_refusal(NO_EXCERPT));
-		assert_ne!(input_hash("aa"), input_hash("ab"));
+		assert_ne!(input_hash(&b3("aa")), input_hash(&b3("ab")));
 		assert!(hears("audio") && hears("video") && !hears("image"));
 	}
 }

@@ -30,7 +30,7 @@
 use serde_json::{Value, json};
 use smuni::{judgment::Judgment, rules::civil_ymd};
 
-use crate::db::DirInfo;
+use crate::db::{B3, DirInfo};
 
 /// The prompt contract's version — the cache key's first half. Changing a
 /// word of [`SYSTEM_PROMPT`] or the listing's shape must bump this, so old
@@ -177,20 +177,21 @@ pub fn canonical_listing(path: &str, dir: &DirInfo) -> String {
 fn one_line(s: &str) -> String { s.replace(['\t', '\n'], " ") }
 
 /// The judgment cache's key: blake3(version ‖ NUL ‖ listing), hex.
-pub fn input_hash(listing: &str) -> String {
-	input_hash_versioned(PROMPT_VERSION, listing)
-}
+pub fn input_hash(listing: &str) -> B3 { input_hash_versioned(PROMPT_VERSION, listing) }
 
 /// [`input_hash`] with the version explicit — what makes "a prompt bump
 /// re-asks" testable instead of asserted.
-pub fn input_hash_versioned(version: &str, listing: &str) -> String {
-	smuni::judgment::key(version, listing)
+pub fn input_hash_versioned(version: &str, listing: &str) -> B3 {
+	B3::of_key(smuni::judgment::key(version, listing))
 }
 
 /// The keys an old answer may still stand under — [`PREVIOUS_VERSIONS`],
 /// newest first.
-pub fn standing_hashes(listing: &str) -> Vec<String> {
-	smuni::judgment::standing_keys(PREVIOUS_VERSIONS, listing)
+pub fn standing_hashes(listing: &str) -> Vec<B3> {
+	PREVIOUS_VERSIONS
+		.iter()
+		.map(|v| input_hash_versioned(v, listing))
+		.collect()
 }
 
 /// The request body — OpenAI-compatible, non-streaming, temperature 0 (a

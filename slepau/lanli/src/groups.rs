@@ -428,7 +428,7 @@ fn created_of(db: &DB, members: &[B3]) -> u64 {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::db::{DirInfo, Facts};
+	use crate::db::{DirInfo, Facts, b3};
 
 	const T: u64 = 1_756_382_400; // 2026-08-28 12:00 UTC
 
@@ -528,12 +528,7 @@ mod tests {
 
 	fn db_of(rows: Vec<(&str, Facts)>) -> DB {
 		let mut db = DB::default();
-		db.replace_facts(
-			rows
-				.into_iter()
-				.map(|(b3, f)| (b3.to_string(), f))
-				.collect(),
-		);
+		db.replace_facts(rows.into_iter().map(|(stem, f)| (b3(stem), f)).collect());
 		db
 	}
 
@@ -550,7 +545,7 @@ mod tests {
 		]);
 		let gs = groups(&db);
 		let root = &gs["drop/drop_one"];
-		assert_eq!(root.members, vec!["a1".to_string(), "a2".into()]);
+		assert_eq!(root.members, vec![b3("a1"), b3("a2")]);
 		assert_eq!(root.children, vec!["drop/drop_one/Photos 2019".to_string()]);
 		assert_eq!(root.total_files, 4);
 		assert_eq!(root.depth, 0);
@@ -611,7 +606,7 @@ mod tests {
 			&format!("chain/bob/{}", T + 2),
 		]);
 		let ours = &gs[&format!("chain/anna+bob/{}", T + 1)];
-		assert_eq!(ours.members, vec!["c2".to_string()]);
+		assert_eq!(ours.members, vec![b3("c2")]);
 		let both: BTreeSet<String> = ["anna".to_string(), "bob".to_string()].into();
 		assert_eq!(
 			ours.owners, both,
@@ -622,7 +617,7 @@ mod tests {
 		});
 		let holding: Vec<&String> = gs
 			.values()
-			.filter(|g| g.members.iter().any(|b3| b3 == "c2"))
+			.filter(|g| g.members.contains(&b3("c2")))
 			.map(|g| &g.id)
 			.collect();
 		assert_eq!(
@@ -652,7 +647,7 @@ mod tests {
 			&format!("chain/anna/{}", T + 30),
 		]);
 		let ours = &gs[&format!("chain/anna+bob/{T}")];
-		assert_eq!(ours.members, vec!["d1".to_string(), "d2".into()]);
+		assert_eq!(ours.members, vec![b3("d1"), b3("d2")]);
 		assert_eq!(ours.owners, ["anna".to_string(), "bob".to_string()].into());
 	}
 
@@ -682,7 +677,7 @@ mod tests {
 			("t1", old("filed.jpg", T)),
 		]);
 		let dir = |files: &[&str], subdirs: u64| DirInfo {
-			files: files.iter().map(|s| s.to_string()).collect(),
+			files: files.iter().map(|s| b3(s)).collect(),
 			subdirs,
 			..Default::default()
 		};

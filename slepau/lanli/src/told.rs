@@ -141,7 +141,7 @@ impl Told {
 	/// the asker's scope and Ruling 3's author-owned reach are joins the
 	/// door makes ([`DB::told_for`]), never something a row answers about
 	/// itself.
-	pub fn covers(&self, b3: &str, groups: &BTreeMap<String, Group>) -> bool {
+	pub fn covers(&self, b3: &B3, groups: &BTreeMap<String, Group>) -> bool {
 		if self.b3s.iter().any(|h| h == b3) {
 			return true;
 		}
@@ -229,7 +229,7 @@ fn told_id(
 	h.update(b"when\x00").update(&when.to_le_bytes());
 	hash_field(&mut h, "text", text);
 	for b3 in b3s {
-		hash_field(&mut h, "b3", b3);
+		hash_field(&mut h, "b3", &b3.hex());
 	}
 	if let Some(g) = group {
 		hash_field(&mut h, "group", g);
@@ -244,7 +244,7 @@ fn told_id(
 			hash_field(&mut h, field, value);
 		}
 	}
-	quint_of(&h.finalize().to_hex())
+	quint_of(&B3::from(h.finalize()))
 }
 
 impl DB {
@@ -431,7 +431,7 @@ impl DB {
 	/// the author-owned join happens here, on the handful of rows that
 	/// come back. Keep it that way — an index that knew about owners
 	/// would need rebuilding every time a file changed hands.
-	pub fn told_for(&self, user: &str, b3: &str) -> Vec<&Told> {
+	pub fn told_for(&self, user: &str, b3: &B3) -> Vec<&Told> {
 		let Some(f) = self.get(b3).filter(|f| f.owners.contains(user)) else {
 			return Vec::new();
 		};
@@ -448,11 +448,7 @@ impl DB {
 	/// Takes the [`Facts`](crate::db::Facts) rather than looking them up:
 	/// every caller is holding the row already, and this runs per leaf and
 	/// per record.
-	pub(crate) fn told_owned<'a>(
-		&'a self,
-		f: &crate::db::Facts,
-		b3: &str,
-	) -> Vec<&'a Told> {
+	pub(crate) fn told_owned<'a>(&'a self, f: &crate::db::Facts, b3: &B3) -> Vec<&'a Told> {
 		// Already `(when, id)`-sorted — oldest first, as the doors read it
 		self
 			.told_reaching(b3)
@@ -493,16 +489,16 @@ mod tests {
 	use std::collections::BTreeMap;
 
 	use super::*;
-	use crate::db::Facts;
+	use crate::db::{Facts, b3};
 
 	fn db() -> DB {
 		let mut db = DB::default();
 		let mut new = BTreeMap::new();
-		for (b3, owner) in [("aa", "anna"), ("bb", "anna"), ("cc", "bob")] {
-			new.insert(b3.repeat(32), Facts {
+		for (stem, owner) in [("aa", "anna"), ("bb", "anna"), ("cc", "bob")] {
+			new.insert(b3(stem), Facts {
 				kind: "image".into(),
-				name: format!("{b3}.jpg"),
-				media: format!("id_{b3}"),
+				name: format!("{stem}.jpg"),
+				media: format!("id_{stem}"),
 				owners: [owner.to_string()].into(),
 				..Default::default()
 			});
@@ -514,12 +510,12 @@ mod tests {
 	#[test]
 	fn telling_is_scoped_to_what_you_own() {
 		let mut db = db();
-		let (a, b, c) = ("aa".repeat(32), "bb".repeat(32), "cc".repeat(32));
+		let (a, b, c) = (b3("aa"), b3("bb"), b3("cc"));
 		// Bob's photo and a hash nobody has are dropped silently
 		let row = db
 			.tell(
 				"anna",
-				&[a.clone(), c.clone(), "ff".repeat(32), a.clone()],
+				&[a.clone(), c.clone(), b3("ff"), a.clone()],
 				"  grandma's lake trip  ",
 				7,
 			)
@@ -552,7 +548,7 @@ mod tests {
 	#[test]
 	fn the_told_table_answers_its_author_their_own_words_newest_first() {
 		let mut db = db();
-		let (a, c) = ("aa".repeat(32), "cc".repeat(32));
+		let (a, c) = (b3("aa"), b3("cc"));
 		db.tell("anna", &[a.clone()], "the lake", 7).unwrap();
 		db.tell("anna", &[a.clone()], "grandma's trip", 9).unwrap();
 		db.tell("bob", &[c], "bob's own word", 8).unwrap();
@@ -575,7 +571,7 @@ mod tests {
 	#[test]
 	fn only_the_author_takes_it_back_and_it_rides_the_savefile() {
 		let mut db = db();
-		let a = "aa".repeat(32);
+		let a = b3("aa");
 		let row = db.tell("anna", &[a.clone()], "the lake", 7).unwrap();
 		// Through the savefile: the row is still there — it can't be
 		// re-derived from anything
@@ -611,7 +607,7 @@ mod tests {
 		let mut db = DB::default();
 		let mut new = BTreeMap::new();
 		for id in ["s1", "s2", "s3"] {
-			new.insert(id.repeat(32), Facts {
+			new.insert(b3(&id), Facts {
 				kind: "image".into(),
 				name: format!("{id}.jpg"),
 				media: format!("id_{id}"),
@@ -623,7 +619,7 @@ mod tests {
 		let group_id = "hosts/laptop/scans".to_string();
 		let mut dirs = BTreeMap::new();
 		dirs.insert(group_id.clone(), DirInfo {
-			files: ["s1", "s2", "s3"].iter().map(|s| s.repeat(32)).collect(),
+			files: ["s1", "s2", "s3"].iter().map(|s| b3(&s)).collect(),
 			..Default::default()
 		});
 		db.set_dirs(dirs);
@@ -633,7 +629,7 @@ mod tests {
 	#[test]
 	fn a_group_correction_dates_every_member_by_naming_none_of_them() {
 		let (mut db, group) = db_with_group();
-		let members: Vec<B3> = ["s1", "s2", "s3"].iter().map(|s| s.repeat(32)).collect();
+		let members: Vec<B3> = ["s1", "s2", "s3"].iter().map(|s| b3(&s)).collect();
 		let row = db
 			.correct(
 				"anna",
@@ -677,7 +673,7 @@ mod tests {
 	#[test]
 	fn correcting_with_no_reading_still_lands_as_a_told() {
 		let mut db = db();
-		let a = "aa".repeat(32);
+		let a = b3("aa");
 		// No model configured, or a reply that wasn't the shape: the
 		// sentence still rides, verbatim, with no date invented
 		let row = db
@@ -699,7 +695,7 @@ mod tests {
 	#[test]
 	fn a_reading_with_an_empty_note_falls_back_to_the_sentence() {
 		let mut db = db();
-		let a = "aa".repeat(32);
+		let a = b3("aa");
 		let row = db
 			.correct("anna", &[a], None, "1999", Said::default(), 7)
 			.unwrap();
@@ -721,7 +717,7 @@ mod tests {
 		let mut db = DB::default();
 		let mut new = BTreeMap::new();
 		for (id, owner) in [("s1", "anna"), ("s2", "anna"), ("s3", "bob")] {
-			new.insert(id.repeat(32), Facts {
+			new.insert(b3(&id), Facts {
 				kind: "image".into(),
 				name: format!("{id}.jpg"),
 				media: format!("id_{id}"),
@@ -733,7 +729,7 @@ mod tests {
 		let group = "hosts/shared/photos".to_string();
 		let mut dirs = BTreeMap::new();
 		dirs.insert(group.clone(), DirInfo {
-			files: ["s1", "s2", "s3"].iter().map(|s| s.repeat(32)).collect(),
+			files: ["s1", "s2", "s3"].iter().map(|s| b3(&s)).collect(),
 			..Default::default()
 		});
 		db.set_dirs(dirs);
@@ -755,12 +751,12 @@ mod tests {
 			.unwrap();
 		assert_eq!(
 			db.told_members("anna", &row),
-			["s1".repeat(32), "s2".repeat(32)],
+			[b3("s1"), b3("s2")],
 			"anna's own, and only anna's"
 		);
 		assert_eq!(
 			db.told_members("bob", &row),
-			["s3".repeat(32)],
+			[b3("s3")],
 			"and bob's answer is his own"
 		);
 	}
@@ -774,7 +770,7 @@ mod tests {
 	#[test]
 	fn a_correction_lands_first_and_a_reading_only_sharpens_it_after() {
 		let mut db = db();
-		let a = "aa".repeat(32);
+		let a = b3("aa");
 		let row = db
 			.correct(
 				"anna",
@@ -817,7 +813,7 @@ mod tests {
 		let row = db
 			.correct(
 				"anna",
-				&["aa".repeat(32)],
+				&[b3("aa")],
 				None,
 				"This wears the wedding label.",
 				Said {
@@ -864,14 +860,7 @@ mod tests {
 		assert_eq!(err, "Say something first.");
 		// A hash that isn't anna's, with no group
 		let err = db
-			.correct(
-				"anna",
-				&["cc".repeat(32)],
-				None,
-				"not mine",
-				Said::default(),
-				7,
-			)
+			.correct("anna", &[b3("cc")], None, "not mine", Said::default(), 7)
 			.unwrap_err();
 		assert_eq!(err, "None of that is yours to tell about.");
 	}
@@ -885,7 +874,7 @@ mod tests {
 		let mut db = DB::default();
 		let mut new = BTreeMap::new();
 		for (i, id) in ["s1", "s2", "s3"].iter().enumerate() {
-			new.insert(id.repeat(32), Facts {
+			new.insert(b3(&id), Facts {
 				kind: "image".into(),
 				name: format!("{id}.jpg"),
 				media: format!("id_{id}"),
@@ -916,7 +905,7 @@ mod tests {
 			loaded.groups().contains_key(&group),
 			"the group re-derives from facts alone, no sweep needed"
 		);
-		let member = "s1".repeat(32);
+		let member = b3("s1");
 		let told = loaded.told_for("anna", &member);
 		assert_eq!(told[0].label.as_deref(), Some("finances/taxes"));
 		assert_eq!(told[0].group.as_deref(), Some(group.as_str()));
@@ -927,7 +916,7 @@ mod tests {
 	fn an_old_told_with_no_structure_still_loads() {
 		// Format 6's `told` table before seam 3 — no group/date/label/
 		// person/hand at all. serde's defaults must still read it.
-		let a = "aa".repeat(32);
+		let a = b3("aa");
 		let old = format!(
 			r#"{{"format":6,"told":{{"tid_1":{{
 				"id":"tid_1","b3s":["{a}"],
@@ -964,7 +953,7 @@ mod tests {
 	#[test]
 	fn the_same_word_under_two_different_fields_is_two_rows() {
 		let mut db = db();
-		let a = "aa".repeat(32);
+		let a = b3("aa");
 		let drop_in = |db: &mut DB, said| {
 			db.correct("anna", &[a.clone()], None, "Rosa", said, 7)
 				.unwrap()
@@ -1004,7 +993,7 @@ mod tests {
 	/// author's delete alike.
 	#[test]
 	fn an_id_written_under_the_old_hash_still_answers() {
-		let a = "aa".repeat(32);
+		let a = b3("aa");
 		let old = format!(
 			r#"{{"format":7,"told":{{"lusab_ludab":{{
 				"id":"lusab_ludab","b3s":["{a}"],"person":"Rosa",
@@ -1049,7 +1038,7 @@ mod tests {
 	#[test]
 	fn a_readers_runaway_note_never_replaces_the_sentence() {
 		let mut db = db();
-		let a = "aa".repeat(32);
+		let a = b3("aa");
 		let row = db
 			.correct(
 				"anna",
@@ -1098,7 +1087,7 @@ mod tests {
 			("s2", ["bob"].as_slice()),
 			("s3", ["anna", "bob"].as_slice()),
 		] {
-			new.insert(id.repeat(32), Facts {
+			new.insert(b3(&id), Facts {
 				kind: "image".into(),
 				name: format!("{id}.jpg"),
 				media: format!("id_{id}"),
@@ -1111,7 +1100,7 @@ mod tests {
 		let group = "hosts/shared/photos".to_string();
 		let mut dirs = BTreeMap::new();
 		dirs.insert(group.clone(), DirInfo {
-			files: ["s1", "s2", "s3"].iter().map(|s| s.repeat(32)).collect(),
+			files: ["s1", "s2", "s3"].iter().map(|s| b3(&s)).collect(),
 			..Default::default()
 		});
 		db.set_dirs(dirs);
@@ -1127,7 +1116,7 @@ mod tests {
 	#[test]
 	fn a_correction_reaches_only_the_members_its_author_owns() {
 		let (mut db, group) = db_with_shared_folder();
-		let (s1, s2, s3) = ("s1".repeat(32), "s2".repeat(32), "s3".repeat(32));
+		let (s1, s2, s3) = (b3("s1"), b3("s2"), b3("s3"));
 		let hers = db
 			.correct(
 				"anna",
@@ -1181,7 +1170,7 @@ mod tests {
 	#[test]
 	fn a_housemates_word_reaches_neither_his_leaf_nor_his_vector() {
 		let (mut db, group) = db_with_shared_folder();
-		let (s2, s3) = ("s2".repeat(32), "s3".repeat(32));
+		let (s2, s3) = (b3("s2"), b3("s3"));
 		db.correct(
 			"anna",
 			&[],
@@ -1193,12 +1182,12 @@ mod tests {
 		.unwrap();
 
 		let images = db.facet("bob", "kind/image").unwrap();
-		let leaf = |b3: &str| {
+		let leaf = |b3: &B3| {
 			images["files"]
 				.as_array()
 				.unwrap()
 				.iter()
-				.find(|f| f["b3"] == b3)
+				.find(|f| f["b3"] == b3.to_string())
 				.unwrap_or_else(|| panic!("{b3}: bob's own listing"))
 				.clone()
 		};

@@ -78,7 +78,7 @@ impl DB {
 	/// scan over `clusters` it replaced answered exactly this, and
 	/// `db::tests` still holds it to that.
 	#[cfg(test)]
-	pub(super) fn dup_of(&self, b3: &str) -> Option<(&str, &BTreeSet<B3>)> {
+	pub(super) fn dup_of(&self, b3: &B3) -> Option<(&str, &BTreeSet<B3>)> {
 		let name = self.dup_index.get(b3)?.first()?;
 		self
 			.clusters
@@ -97,7 +97,7 @@ impl DB {
 	/// then comes from that cut alone — the count they could go and see,
 	/// and a name derived off their own hash-smallest member rather than
 	/// off a housemate's file name.
-	fn dup_cut(&self, user: &str, b3: &str) -> Option<(&str, usize)> {
+	fn dup_cut(&self, user: &str, b3: &B3) -> Option<(&str, usize)> {
 		let mut best: Option<(&str, usize)> = None;
 		for (name, members) in self.dups_of(b3) {
 			let mine = members
@@ -122,7 +122,7 @@ impl DB {
 	/// person should read is the one their own name is in
 	/// ([`Self::dup_cut`]), and the one a caption may come from is any
 	/// whose representative covers them (`DB::look_of`).
-	pub fn dups_of(&self, b3: &str) -> impl Iterator<Item = (&str, &BTreeSet<B3>)> {
+	pub fn dups_of(&self, b3: &B3) -> impl Iterator<Item = (&str, &BTreeSet<B3>)> {
 		self
 			.dup_index
 			.get(b3)
@@ -544,7 +544,7 @@ impl DB {
 
 /// `photo.jpg` + `<hash>` → `photo_<quint>.jpg` — the u64 short-hash's one
 /// honest job, again (`digest_to_quint`'s twin over the hex spelling).
-pub fn quint_suffixed(name: &str, b3: &str) -> String {
+pub fn quint_suffixed(name: &str, b3: &B3) -> String {
 	let quint = quint_of(b3);
 	match name.rsplit_once('.') {
 		Some((stem, ext)) if !stem.is_empty() => format!("{stem}_{quint}.{ext}"),
@@ -552,17 +552,10 @@ pub fn quint_suffixed(name: &str, b3: &str) -> String {
 	}
 }
 
-/// The first 8 bytes of a blake3's hex, as one u64 quint.
-pub fn quint_of(b3: &str) -> String {
-	let mut bytes = [0u8; 8];
-	for (i, byte) in bytes.iter_mut().enumerate() {
-		*byte = b3
-			.get(i * 2..i * 2 + 2)
-			.and_then(|h| u8::from_str_radix(h, 16).ok())
-			.unwrap_or_default();
-	}
-	Proquint::from(u64::from_le_bytes(bytes)).to_quint()
-}
+/// The first 8 bytes of a blake3, as one u64 quint — the same eight the
+/// hex-keyed version read off characters 0–15, so every name already
+/// spelled out of one is the name it keeps.
+pub fn quint_of(b3: &B3) -> String { Proquint::from(b3.head_u64()).to_quint() }
 
 /// A cluster's own quint, off its whole member set — what disambiguates
 /// two owner-closed cuts of one component that share a hash-smallest
@@ -572,7 +565,11 @@ pub fn quint_of(b3: &str) -> String {
 fn members_mark(members: &BTreeSet<B3>) -> String {
 	let mut h = blake3::Hasher::new();
 	for b3 in members {
-		h.update(b3.as_bytes()).update(b"\x00");
+		// The **hex**, as it always was: a cut's name is derived, not
+		// persisted, but it is a facet path a person has open — feeding the
+		// raw bytes here would rename every contested cut on the box for
+		// nothing.
+		h.update(b3.hex().as_bytes()).update(b"\x00");
 	}
-	quint_of(&h.finalize().to_hex())
+	quint_of(&B3::from(h.finalize()))
 }

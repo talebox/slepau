@@ -380,8 +380,10 @@ pub async fn told_get(
 	Extension(user_claims): Extension<UserClaims>,
 ) -> impl IntoResponse {
 	let db = read_db(&db);
-	let rows: Vec<Value> = match &query.b3 {
-		Some(b3) => db.told_for(&user_claims.user, b3),
+	let rows: Vec<Value> = match query.b3.as_deref().map(str::parse) {
+		// What isn't a hash is nothing said, the way an unknown hash is
+		Some(Ok(b3)) => db.told_for(&user_claims.user, &b3),
+		Some(Err(_)) => Vec::new(),
 		None => db.told_by(&user_claims.user),
 	}
 	.iter()
@@ -525,10 +527,14 @@ pub async fn about(
 	Extension(db): Extension<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
+	// What isn't a hash is nothing this box has heard of — the same
+	// answer an unknown hash gets, in the same words
+	let nothing = || (StatusCode::NOT_FOUND, "Nothing there.".to_string());
+	let b3 = query.b3.parse().map_err(|_| nothing())?;
 	read_db(&db)
-		.about(&user_claims.user, &query.b3)
+		.about(&user_claims.user, &b3)
 		.map(Json)
-		.ok_or((StatusCode::NOT_FOUND, "Nothing there.".into()))
+		.ok_or_else(nothing)
 }
 
 // ── search ────────────────────────────────────────────────────────────────
@@ -758,7 +764,7 @@ pub async fn colours(
 			continue;
 		}
 		if !asked.is_empty()
-			&& !(asked.contains(f.media.as_str()) || asked.contains(b3.as_str()))
+			&& !(asked.contains(f.media.as_str()) || asked.contains(&*b3.hex()))
 		{
 			continue;
 		}
@@ -786,7 +792,7 @@ pub async fn colours(
 			let mine = g
 				.members
 				.iter()
-				.filter(|b3| db.get(b3.as_str()).is_some_and(|f| f.owners.contains(user)));
+				.filter(|b3| db.get(b3).is_some_and(|f| f.owners.contains(user)));
 			let p = near::anchor_of(&vecs.mean(mine)?)?;
 			Some(row(path, p))
 		})
@@ -950,12 +956,12 @@ mod tests {
 	};
 
 	use super::*;
-	use crate::db::Facts;
+	use crate::db::{Facts, b3};
 
 	fn db() -> LockedAtomic<DB> {
 		let mut db = DB::default();
 		let mut new = BTreeMap::new();
-		new.insert("aa".repeat(32), Facts {
+		new.insert(b3("aa"), Facts {
 			kind: "image".into(),
 			name: "a.jpg".into(),
 			media: "id_a".into(),
@@ -1030,12 +1036,7 @@ mod tests {
 	/// leak through.
 	fn marks_db() -> LockedAtomic<DB> {
 		let mut db = DB::default();
-		let (a, b, c, d) = (
-			"aa".repeat(32),
-			"bb".repeat(32),
-			"cc".repeat(32),
-			"dd".repeat(32),
-		);
+		let (a, b, c, d) = (b3("aa"), b3("bb"), b3("cc"), b3("dd"));
 		let fact = |name: &str, media: &str, owner: &str| Facts {
 			kind: "image".into(),
 			name: name.into(),
@@ -1249,7 +1250,7 @@ mod tests {
 
 	fn body(text: &str, label: Option<&str>) -> CorrectBody {
 		CorrectBody {
-			b3s: vec!["aa".repeat(32)],
+			b3s: vec![b3("aa")],
 			text: text.into(),
 			label: label.map(String::from),
 			..Default::default()
@@ -1400,7 +1401,7 @@ mod tests {
 			Extension(db.clone()),
 			Extension(anna()),
 			Json(GuessesBody {
-				b3s: std::iter::repeat_n("aa".repeat(32), MAX_B3S + 1).collect(),
+				b3s: std::iter::repeat_n(b3("aa"), MAX_B3S + 1).collect(),
 			}),
 		)
 		.await

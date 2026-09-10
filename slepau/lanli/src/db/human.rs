@@ -34,7 +34,7 @@ impl DB {
 	/// One lookup, where every caller used to walk the whole told table
 	/// asking each row `covers()` — which itself walked the targeted
 	/// group's members linearly, per row, per content asked about.
-	pub(crate) fn told_reaching(&self, b3: &str) -> Vec<&Told> {
+	pub(crate) fn told_reaching(&self, b3: &B3) -> Vec<&Told> {
 		let mut rows: Vec<&Told> = self
 			.told_index
 			.rows(b3)
@@ -127,7 +127,7 @@ pub struct ToldIndex(BTreeMap<B3, BTreeSet<String>>);
 impl ToldIndex {
 	/// The ids of the rows reaching one content — in id order, which is
 	/// not the order a reader wants; [`DB::told_reaching`] sorts.
-	pub fn rows(&self, b3: &str) -> impl Iterator<Item = &String> {
+	pub fn rows(&self, b3: &B3) -> impl Iterator<Item = &String> {
 		self.0.get(b3).into_iter().flatten()
 	}
 

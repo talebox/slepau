@@ -761,7 +761,10 @@ mod tests {
 	use smuni::judgment::Judgment;
 
 	use super::*;
-	use crate::{db::Facts, told::Said};
+	use crate::{
+		db::{Facts, b3},
+		told::Said,
+	};
 
 	fn filter(f: Filter) -> Vec<Filter> { vec![f] }
 
@@ -785,10 +788,10 @@ mod tests {
 
 	/// A judgment the model was `sure` of, over one whole group.
 	fn judged(db: &mut DB, group: &str, output: Value, sure: f64) {
-		let key = format!("k_{group}");
+		let key = b3(&format!("k_{group}"));
 		let mut output = output;
 		output["confidence"] = json!(sure);
-		db.remember(key.clone(), Judgment {
+		db.remember(key, Judgment {
 			model: "big".into(),
 			output,
 			tokens: 1,
@@ -796,7 +799,7 @@ mod tests {
 		});
 		db.judged_mut()
 			.insert(group.to_string(), crate::judge::Judged {
-				key,
+				key: key.to_string(),
 				..Default::default()
 			});
 	}
@@ -804,7 +807,7 @@ mod tests {
 	fn seeded() -> DB {
 		let mut db = DB::default();
 		let mut new = BTreeMap::new();
-		new.insert("aa".repeat(32), Facts {
+		new.insert(b3("aa"), Facts {
 			kind: "image".into(),
 			name: "wedding1.jpg".into(),
 			media: "id_a".into(),
@@ -812,7 +815,7 @@ mod tests {
 			caption: "Rosa dances at the wedding.".into(),
 			..Default::default()
 		});
-		new.insert("bb".repeat(32), Facts {
+		new.insert(b3("bb"), Facts {
 			kind: "image".into(),
 			name: "wedding2.jpg".into(),
 			media: "id_b".into(),
@@ -821,7 +824,7 @@ mod tests {
 			..Default::default()
 		});
 		// bob's own wedding photo — never answers anna's asks
-		new.insert("cc".repeat(32), Facts {
+		new.insert(b3("cc"), Facts {
 			kind: "image".into(),
 			name: "wedding3.jpg".into(),
 			media: "id_c".into(),
@@ -840,7 +843,7 @@ mod tests {
 	/// coarsest signal in the question, and the order cannot.
 	#[test]
 	fn the_gate_and_the_order_are_two_different_reducers() {
-		let (a, b, c) = ("aa".repeat(32), "bb".repeat(32), "cc".repeat(32));
+		let (a, b, c) = (b3("aa"), b3("bb"), b3("cc"));
 		// `a` answers both clauses; `b` answers one strongly and one
 		// barely; `c` half-answers both.
 		let one: BTreeMap<B3, f32> =
@@ -870,7 +873,7 @@ mod tests {
 	fn closest_is_an_order_and_reaches_under_the_gate() {
 		let mut db = seeded();
 		// A guess the box only half believes — under the facet floor
-		db.set_labels(rendered("cake", [&"bb".repeat(32)], 0.3));
+		db.set_labels(rendered("cake", [&b3("bb")], 0.3));
 		let ask = filter(Filter {
 			label: Some("cake".into()),
 			..Default::default()
@@ -911,8 +914,7 @@ mod tests {
 	#[test]
 	fn text_matches_the_look_and_the_told_word_never_the_name_or_a_label() {
 		let mut db = seeded();
-		db.tell("anna", &["bb".repeat(32)], "our wedding cake", 7)
-			.unwrap();
+		db.tell("anna", &[b3("bb")], "our wedding cake", 7).unwrap();
 		let ids = db.resolve(
 			"anna",
 			&filter(Filter {
@@ -930,11 +932,11 @@ mod tests {
 	#[test]
 	fn label_resolves_the_index_and_a_tolds_correction_together() {
 		let mut db = seeded();
-		db.set_labels(rendered("home/taxes", [&"aa".repeat(32)], 1.0));
+		db.set_labels(rendered("home/taxes", [&b3("aa")], 1.0));
 		let row = db
 			.correct(
 				"anna",
-				&["bb".repeat(32)],
+				&[b3("bb")],
 				None,
 				"file it under home/taxes too",
 				Default::default(),
@@ -971,7 +973,7 @@ mod tests {
 		let row = db
 			.correct(
 				"anna",
-				&["bb".repeat(32)],
+				&[b3("bb")],
 				None,
 				"This wears the wedding label.",
 				Said {
@@ -1003,7 +1005,7 @@ mod tests {
 		let row = db
 			.correct(
 				"anna",
-				&["bb".repeat(32)],
+				&[b3("bb")],
 				None,
 				"put it in finances",
 				Said {
@@ -1034,7 +1036,7 @@ mod tests {
 	#[test]
 	fn a_person_and_an_event_named_outright_are_meaning_every_room_agrees_with() {
 		let mut db = seeded();
-		let (a, b) = ("aa".repeat(32), "bb".repeat(32));
+		let (a, b) = (b3("aa"), b3("bb"));
 		// The judge rendered an event over anna's first photo…
 		db.set_events(rendered("Rosa's wedding", [&a], 1.0));
 
@@ -1130,7 +1132,7 @@ mod tests {
 		let mut db = seeded();
 		db.correct(
 			"anna",
-			&["bb".repeat(32)],
+			&[b3("bb")],
 			None,
 			"This wears the wedding label.",
 			Said {
@@ -1173,13 +1175,8 @@ mod tests {
 	#[test]
 	fn multiple_filters_intersect() {
 		let mut db = seeded();
-		db.set_labels(rendered(
-			"wedding",
-			[&"aa".repeat(32), &"bb".repeat(32)],
-			1.0,
-		));
-		db.tell("anna", &["aa".repeat(32)], "rosa's toast", 7)
-			.unwrap();
+		db.set_labels(rendered("wedding", [&b3("aa"), &b3("bb")], 1.0));
+		db.tell("anna", &[b3("aa")], "rosa's toast", 7).unwrap();
 		let ids = db.resolve(
 			"anna",
 			&[
@@ -1205,15 +1202,11 @@ mod tests {
 	#[test]
 	fn vocabulary_counts_labels_events_and_told_people_scoped_to_the_asker() {
 		let mut db = seeded();
-		db.set_labels(rendered(
-			"wedding",
-			[&"aa".repeat(32), &"bb".repeat(32)],
-			1.0,
-		));
-		db.set_events(rendered("wedding day", [&"aa".repeat(32)], 1.0));
+		db.set_labels(rendered("wedding", [&b3("aa"), &b3("bb")], 1.0));
+		db.set_events(rendered("wedding day", [&b3("aa")], 1.0));
 		db.told_mut().insert("t1".into(), crate::told::Told {
 			id: "t1".into(),
-			b3s: vec!["aa".repeat(32)],
+			b3s: vec![b3("aa")],
 			text: "that's rosa".into(),
 			person: Some("rosa".into()),
 			by: "anna".into(),
@@ -1265,7 +1258,7 @@ mod tests {
 		.into_iter()
 		.enumerate()
 		{
-			new.insert(format!("{i}a").repeat(32), Facts {
+			new.insert(b3(&format!("{i}a")), Facts {
 				kind: "image".into(),
 				name: name.into(),
 				media: format!("id_{i}"),
@@ -1275,7 +1268,7 @@ mod tests {
 			});
 		}
 		// bob's own download — never answers anna's ask
-		new.insert("bb".repeat(32), Facts {
+		new.insert(b3("bb"), Facts {
 			kind: "document".into(),
 			name: "his.pdf".into(),
 			media: "id_bob".into(),
@@ -1347,7 +1340,7 @@ mod tests {
 	#[test]
 	fn a_rendered_topic_merges_with_the_rule_that_shares_its_name() {
 		let mut db = DB::default();
-		let (a, b) = ("aa".repeat(32), "bb".repeat(32));
+		let (a, b) = (b3("aa"), b3("bb"));
 		let mut new = BTreeMap::new();
 		new.insert(a.clone(), Facts {
 			kind: "document".into(),
@@ -1392,7 +1385,7 @@ mod tests {
 	#[test]
 	fn a_labels_weak_half_is_kept_and_only_a_looser_ask_ever_finds_it() {
 		let mut db = seeded();
-		let a = "aa".repeat(32);
+		let a = b3("aa");
 		db.set_labels(rendered("blurry", [&a], 0.4));
 
 		let ask = |min: Option<f32>| {
@@ -1444,7 +1437,7 @@ mod tests {
 		let mut db = seeded();
 		db.correct(
 			"anna",
-			&["bb".repeat(32)],
+			&[b3("bb")],
 			None,
 			"This wears the wedding label.",
 			Said {
@@ -1477,7 +1470,7 @@ mod tests {
 	#[test]
 	fn members_answers_a_scored_set_per_filter_in_request_order() {
 		let mut db = seeded();
-		let (a, b) = ("aa".repeat(32), "bb".repeat(32));
+		let (a, b) = (b3("aa"), b3("bb"));
 		db.set_labels(rendered("wedding", [&a, &b], 0.9));
 		db.correct(
 			"anna",
@@ -1541,7 +1534,7 @@ mod tests {
 	#[test]
 	fn a_filter_that_names_two_things_is_worth_its_weaker_half() {
 		let mut db = seeded();
-		let a = "aa".repeat(32);
+		let a = b3("aa");
 		db.set_labels(rendered("wedding", [&a], 0.7));
 		db.set_events(rendered("the toast", [&a], 0.95));
 		assert_eq!(
@@ -1564,7 +1557,7 @@ mod tests {
 	/// joins its owner's chain instead).
 	fn dropped(facts: &mut BTreeMap<B3, Facts>, batch: &str, path: &str, tag: &str) {
 		for i in 0..2u64 {
-			facts.insert(format!("{tag}{i}").repeat(32)[..64].to_string(), Facts {
+			facts.insert(b3(&format!("{tag}{i}")), Facts {
 				kind: "image".into(),
 				name: format!("{tag}_{i}.jpg"),
 				media: format!("id_{tag}{i}"),
@@ -1677,10 +1670,14 @@ mod tests {
 		let db = shelved_box();
 		let (labels, _) = crate::pass::render_labels(&db);
 		let filed: Vec<&B3> = labels.values().flat_map(|m| m.keys()).collect();
+		// The two left places' own members, named the way the fixture
+		// spelled them — a hash has no prefix to read any more
+		let left: BTreeSet<B3> = ["sy", "in"]
+			.into_iter()
+			.flat_map(|tag| (0..2u64).map(move |i| b3(&format!("{tag}{i}"))))
+			.collect();
 		assert!(
-			filed
-				.iter()
-				.all(|b3| !b3.starts_with("sy") && !b3.starts_with("in")),
+			filed.iter().all(|b3| !left.contains(b3)),
 			"nothing in a left place is filed: {filed:?}"
 		);
 		assert_eq!(
@@ -1754,7 +1751,7 @@ mod tests {
 	#[test]
 	fn a_person_can_say_where_a_pile_sits() {
 		let mut db = shelved_box();
-		let tucked = "tu0".repeat(32)[..64].to_string();
+		let tucked = b3("tu0");
 		db.correct(
 			"anna",
 			&[tucked],
@@ -1810,7 +1807,7 @@ mod tests {
 		ask(&db);
 		assert_eq!(db.shelved_derives(), 1, "and the next request, none at all");
 
-		let tucked = "tu0".repeat(32)[..64].to_string();
+		let tucked = b3("tu0");
 		assert!(db.shelf_scored("tuck", WIDEST).contains_key(&tucked));
 		db.correct(
 			"anna",
@@ -1844,10 +1841,7 @@ mod tests {
 	fn one_pass_over_the_told_table_answers_what_a_walk_per_word_did() {
 		// The dropped box, because a word aimed at a whole pile needs a pile
 		let mut db = shelved_box();
-		let (a, b) = (
-			"sy0".repeat(32)[..64].to_string(),
-			"ke0".repeat(32)[..64].to_string(),
-		);
+		let (a, b) = (b3("sy0"), b3("ke0"));
 		db.correct(
 			"anna",
 			&[a],
@@ -1945,19 +1939,16 @@ mod tests {
 		let mut db = DB::default();
 		let mut facts = BTreeMap::new();
 		for (i, owner) in ["anna", "bob"].into_iter().enumerate() {
-			facts.insert(
-				format!("{owner:.2}{i}").repeat(32)[..64].to_string(),
-				Facts {
-					kind: "image".into(),
-					name: format!("shared_{i}.jpg"),
-					media: format!("id_{owner}"),
-					owners: [owner.to_string()].into(),
-					created: 1000 + i as u64,
-					arrived: "drop".into(),
-					drop: "d9".into(),
-					..Default::default()
-				},
-			);
+			facts.insert(b3(&format!("{owner:.2}{i}")), Facts {
+				kind: "image".into(),
+				name: format!("shared_{i}.jpg"),
+				media: format!("id_{owner}"),
+				owners: [owner.to_string()].into(),
+				created: 1000 + i as u64,
+				arrived: "drop".into(),
+				drop: "d9".into(),
+				..Default::default()
+			});
 		}
 		db.replace_facts(facts);
 		let pile = "drop/d9";
@@ -2021,9 +2012,9 @@ mod tests {
 			[
 				// anna's — the finances anchor's own phrase, so the anchor
 				// is certain by construction
-				("aa".repeat(32), smuni::embed::embed(finances.1)),
+				(b3("aa"), smuni::embed::embed(finances.1)),
 				// bob's — never in anna's answer
-				("cc".repeat(32), smuni::embed::embed(music.1)),
+				(b3("cc"), smuni::embed::embed(music.1)),
 			]
 			.into(),
 		);
@@ -2047,7 +2038,7 @@ mod tests {
 	#[test]
 	fn the_marks_cursor_walks_every_word_once_and_then_stops() {
 		let mut db = seeded();
-		let (a, b) = ("aa".repeat(32), "bb".repeat(32));
+		let (a, b) = (b3("aa"), b3("bb"));
 		db.set_labels(rendered("wedding", [&a, &b], 1.0));
 		db.set_events(rendered("wedding day", [&a], 1.0));
 		db.correct(

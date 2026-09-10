@@ -40,10 +40,10 @@ fn guess_standing<'a>(f: &'a Facts, told: &[&Told]) -> Option<&'a str> {
 impl DB {
 	/// The librarian's view of one content the asker owns; `None` when it
 	/// isn't theirs, or isn't known at all.
-	pub fn about(&self, user: &str, b3: &str) -> Option<Value> {
+	pub fn about(&self, user: &str, b3: &B3) -> Option<Value> {
 		let f = self.get(b3).filter(|f| f.owners.contains(user))?;
 		let mut out = Map::new();
-		out.insert("b3".into(), b3.into());
+		out.insert("b3".into(), b3.to_string().into());
 		out.insert("media".into(), f.media.as_str().into());
 		if !f.caption.is_empty() {
 			out.insert("caption".into(), f.caption.as_str().into());
@@ -106,7 +106,7 @@ impl DB {
 	/// fresh every time so a taken-back told brings the guess right back.
 	/// `None` for anything not the asker's, never guessed, or already
 	/// dated by a person's word.
-	fn when_guess_for(&self, user: &str, b3: &str) -> Option<&str> {
+	fn when_guess_for(&self, user: &str, b3: &B3) -> Option<&str> {
 		let f = self.get(b3).filter(|f| f.owners.contains(user))?;
 		// The guess first: a content no model ever guessed at has no band
 		// to lose, and asks nothing of told at all.
@@ -142,13 +142,13 @@ mod tests {
 	use std::collections::BTreeMap;
 
 	use super::*;
-	use crate::db::Facts;
+	use crate::db::{Facts, b3};
 
 	#[test]
 	fn about_is_scoped_and_skips_what_is_empty() {
 		let mut db = DB::default();
 		let mut new = BTreeMap::new();
-		let (a, b) = ("aa".repeat(32), "bb".repeat(32));
+		let (a, b) = (b3("aa"), b3("bb"));
 		new.insert(a.clone(), Facts {
 			kind: "image".into(),
 			name: "IMG_0001.jpg".into(),
@@ -174,7 +174,7 @@ mod tests {
 		db.tell("anna", &[a.clone()], "grandma rowing", 9).unwrap();
 
 		let v = db.about("anna", &a).unwrap();
-		assert_eq!(v["b3"], a);
+		assert_eq!(v["b3"], a.to_string());
 		assert_eq!(v["media"], "id_aa");
 		assert_eq!(v["caption"], "A paddle boat floats on a lake.");
 		assert_eq!(v["tags"], json!(["lake", "boat"]));
@@ -192,10 +192,7 @@ mod tests {
 		assert_eq!(bare, json!({ "b3": b, "media": "id_bb" }));
 
 		assert!(db.about("bob", &a).is_none(), "not bob's");
-		assert!(
-			db.about("anna", &"ff".repeat(32)).is_none(),
-			"never heard of it"
-		);
+		assert!(db.about("anna", &b3("ff")).is_none(), "never heard of it");
 	}
 
 	/// **The seam 3 gate**: "summer 1999 at the lake" typed on the band
@@ -209,7 +206,7 @@ mod tests {
 		let mut db = DB::default();
 		let mut new = BTreeMap::new();
 		for id in ["s1", "s2", "s3"] {
-			new.insert(id.repeat(32), Facts {
+			new.insert(b3(&id), Facts {
 				kind: "image".into(),
 				name: format!("{id}.jpg"),
 				media: format!("id_{id}"),
@@ -222,12 +219,12 @@ mod tests {
 		let group = "hosts/laptop/scans".to_string();
 		let mut dirs = BTreeMap::new();
 		dirs.insert(group.clone(), DirInfo {
-			files: ["s1", "s2", "s3"].iter().map(|s| s.repeat(32)).collect(),
+			files: ["s1", "s2", "s3"].iter().map(|s| b3(&s)).collect(),
 			..Default::default()
 		});
 		db.set_dirs(dirs);
 
-		let members: Vec<String> = ["s1", "s2", "s3"].iter().map(|s| s.repeat(32)).collect();
+		let members: Vec<B3> = ["s1", "s2", "s3"].iter().map(|s| b3(s)).collect();
 		for b3 in &members {
 			assert_eq!(
 				db.about("anna", b3).unwrap()["when_guess"],
@@ -291,7 +288,7 @@ mod tests {
 			("s2", ["bob"].as_slice()),
 			("s3", ["anna", "bob"].as_slice()),
 		] {
-			new.insert(id.repeat(32), Facts {
+			new.insert(b3(&id), Facts {
 				kind: "image".into(),
 				name: format!("{id}.jpg"),
 				media: format!("id_{id}"),
@@ -304,11 +301,11 @@ mod tests {
 		let group = "hosts/shared/photos".to_string();
 		let mut dirs = BTreeMap::new();
 		dirs.insert(group.clone(), DirInfo {
-			files: ["s1", "s2", "s3"].iter().map(|s| s.repeat(32)).collect(),
+			files: ["s1", "s2", "s3"].iter().map(|s| b3(&s)).collect(),
 			..Default::default()
 		});
 		db.set_dirs(dirs);
-		let all: Vec<B3> = ["s1", "s2", "s3"].iter().map(|s| s.repeat(32)).collect();
+		let all: Vec<B3> = ["s1", "s2", "s3"].iter().map(|s| b3(&s)).collect();
 
 		let row = db
 			.correct(

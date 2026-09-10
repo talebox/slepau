@@ -49,7 +49,7 @@ fn note_id(by: &str, when: u64, text: &str) -> String {
 	h.update(by.as_bytes()).update(b"\x00");
 	h.update(&when.to_le_bytes());
 	h.update(text.as_bytes());
-	quint_of(&h.finalize().to_hex())
+	quint_of(&B3::from(h.finalize()))
 }
 
 impl DB {
@@ -224,12 +224,12 @@ mod tests {
 	use std::collections::BTreeMap;
 
 	use super::*;
-	use crate::db::{DirInfo, Facts};
+	use crate::db::{DirInfo, Facts, b3};
 
 	fn db() -> DB {
 		let mut db = DB::default();
 		let mut new = BTreeMap::new();
-		new.insert("aa".repeat(32), Facts {
+		new.insert(b3("aa"), Facts {
 			kind: "image".into(),
 			name: "a.jpg".into(),
 			media: "id_a".into(),
@@ -308,7 +308,7 @@ mod tests {
 	fn seed_machine(db: &mut DB, machine: &str, owner: &str, members: &[&str]) {
 		let mut facts = BTreeMap::new();
 		for m in members {
-			facts.insert(m.repeat(32), Facts {
+			facts.insert(b3(&m), Facts {
 				kind: "document".into(),
 				name: format!("{m}.pdf"),
 				media: format!("id_{m}"),
@@ -325,7 +325,7 @@ mod tests {
 		db.replace_facts(all);
 		let mut dirs = BTreeMap::new();
 		dirs.insert(format!("hosts/{machine}"), DirInfo {
-			files: members.iter().map(|m| m.repeat(32)).collect(),
+			files: members.iter().map(|m| b3(&m)).collect(),
 			..Default::default()
 		});
 		db.set_dirs(dirs);
@@ -356,7 +356,7 @@ mod tests {
 		// real call.
 		db.judged_mut()
 			.insert("hosts/oldlaptop".into(), crate::judge::Judged {
-				key,
+				key: key.to_string(),
 				members: g.members.len() as u64,
 				when: 1,
 				..Default::default()
@@ -389,7 +389,7 @@ mod tests {
 			.map(|(b, f)| (b.clone(), f.clone()))
 			.collect();
 		for m in ["t1", "t2"] {
-			facts.insert(m.repeat(32), Facts {
+			facts.insert(b3(&m), Facts {
 				kind: "document".into(),
 				name: format!("{m}.pdf"),
 				media: format!("id_{m}"),
@@ -403,7 +403,7 @@ mod tests {
 		let mut dirs = BTreeMap::new();
 		dirs.insert("hosts/tidy".to_string(), DirInfo::default());
 		dirs.insert("hosts/tidy/Documents".to_string(), DirInfo {
-			files: ["t1", "t2"].iter().map(|m| m.repeat(32)).collect(),
+			files: ["t1", "t2"].iter().map(|m| b3(&m)).collect(),
 			..Default::default()
 		});
 		db.set_dirs(dirs);
@@ -452,7 +452,7 @@ mod tests {
 		{
 			let f = db
 				.facts_iter()
-				.find(|(b, _)| **b == "r1".repeat(32))
+				.find(|(b, _)| **b == b3("r1"))
 				.map(|(b, _)| b.clone())
 				.unwrap();
 			let mut facts: BTreeMap<B3, Facts> = db
@@ -482,7 +482,7 @@ mod tests {
 			("bb", "hers_too", vec!["anna"], year(2011)),
 			("cc", "shared", vec!["anna", "bob"], year(2021)),
 		] {
-			facts.insert(hash.repeat(32), Facts {
+			facts.insert(b3(&hash), Facts {
 				kind: "document".into(),
 				name: format!("{name}.pdf"),
 				media: format!("id_{name}"),

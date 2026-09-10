@@ -2018,6 +2018,30 @@ mod tests {
 		);
 	}
 
+	/// **P7's whole point, pinned.** Opening the sidecar for one question
+	/// takes a refcount of the offset map, never a copy: every door on
+	/// the box opens one before a single cosine, and at a full corpus the
+	/// copy was hundreds of thousands of `String → u64` nodes churned per
+	/// request.
+	#[test]
+	fn opening_the_sidecar_for_a_question_copies_no_offsets() {
+		let mut index = VecIndex {
+			dim: 256,
+			..Default::default()
+		};
+		Arc::make_mut(&mut index.offsets).insert("aa".repeat(32), 0);
+		assert_eq!(Arc::strong_count(&index.offsets), 1);
+		let opened = Vectors::open("", Some(&index));
+		assert_eq!(
+			Arc::strong_count(&index.offsets),
+			2,
+			"a question holds the same map, not its own copy"
+		);
+		assert!(!opened.is_empty());
+		drop(opened);
+		assert_eq!(Arc::strong_count(&index.offsets), 1);
+	}
+
 	// ── the staged walk, against the map it replaces ────────────────────
 
 	/// The cap the fixture's lease was taken at — a lease row only

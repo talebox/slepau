@@ -453,6 +453,81 @@ mod tests {
 		assert!(!std::ptr::eq(Conf::of("auth"), Conf::of("chunk")));
 	}
 
+	/// **`POOL_DATASET`'s default is byte-for-byte the old derivation**, for
+	/// every path a real deployment points a service at.
+	///
+	/// This is the whole compatibility story of D4. The dataset used to be
+	/// nothing but [`pool_dataset`] over `DB_PATH`, so naming it explicitly
+	/// is only safe while the two agree exactly; the day they don't, a box
+	/// that upgrades starts sealing under a dataset with no history and
+	/// orphans every head it ever wrote. So the shipped configs and
+	/// `first_boot::default_config` now say the name outright — and the
+	/// value they say is the one below.
+	#[test]
+	fn the_dataset_default_is_exactly_the_filename_derivation() {
+		let derived = |service: &'static str, db_path: &'static str| {
+			Conf::resolve_from(service, |name| {
+				(name == "DB_PATH").then(|| db_path.to_owned())
+			})
+			.pool_dataset
+		};
+		for (service, db_path, dataset) in [
+			// What `first_boot::default_config` and config/talebox/prod.toml
+			// point a released box at…
+			("auth", "node/auth.db.json", "auth"),
+			("chunk", "node/chunk.db.json", "chunk"),
+			("kurji", "node/media.db.json", "media"),
+			// …the dev lanes, one binary and per-service…
+			("kurji", ".tmp/node/media.db.json", "media"),
+			("chunk", ".tmp/chunk.db.json", "chunk"),
+			("zarci", ".tmp/zarci.db.json", "zarci"),
+			// …and the two shapes the derivation itself is about: a generic
+			// file name takes the folder's, and nothing at all is `db`.
+			("chunk", ".tmp/chunk/db.json", "chunk"),
+			("auth", "db.json", "db"),
+		] {
+			assert_eq!(derived(service, db_path), dataset, "{db_path}");
+			assert_eq!(
+				derived(service, db_path),
+				pool_dataset(db_path),
+				"the default has to *be* the derivation, not agree with it today"
+			);
+		}
+	}
+
+	#[test]
+	fn a_named_dataset_beats_the_filename() {
+		// The point of naming it: `DB_PATH` can move without the box losing
+		// its heads. kurji's file is called `media.db.json` for exactly this
+		// reason, and this is what lets that stop being true.
+		let conf = Conf::resolve_from("kurji", |name| match name {
+			"KURJI_DB_PATH" => Some("node/kurji.db.json".to_owned()),
+			"KURJI_POOL_DATASET" => Some("media".to_owned()),
+			_ => None,
+		});
+		assert_eq!(conf.db_path, "node/kurji.db.json");
+		assert_eq!(conf.pool_dataset, "media");
+	}
+
+	#[test]
+	fn every_name_the_configs_carry_is_declared() {
+		// The table's own floor — `config_audit` checks it against the
+		// shipped files; this checks the resolution rule underneath.
+		assert_eq!(declared_key("DB_PATH").map(|(n, s)| (n.scope, s)), Some((
+			Scope::Service,
+			None
+		)));
+		assert_eq!(
+			declared_key("CHUNK_DB_PATH").map(|(n, s)| (n.name.as_str(), s)),
+			Some(("DB_PATH", Some("chunk")))
+		);
+		assert_eq!(declared("K_PRIVATE").map(|n| n.scope), Some(Scope::Box));
+		// A typo'd prefix is not a namespace, and a name nothing reads is
+		// not configuration.
+		assert!(declared_key("CHNUK_DB_PATH").is_none());
+		assert!(declared_key("WEB_DIST").is_none());
+	}
+
 	#[test]
 	fn the_sealed_sequence_is_per_service() {
 		let (auth, chunk) = (Conf::of("auth"), Conf::of("chunk"));

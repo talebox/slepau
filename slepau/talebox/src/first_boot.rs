@@ -413,9 +413,19 @@ fn default_config(data: &Path) {
 	// Per-service DB/cache/backup paths, under the data dir. The env
 	// *names* carry each service's own prefix; the file names are what is
 	// already on those disks — kurji's stayed `media.*` when the service
-	// was renamed, because the pool dataset is derived from `DB_PATH`'s
-	// filename and moving it would orphan every head already sealed.
+	// was renamed, because a box that started sealing under `media` has to
+	// keep reading the heads it wrote.
+	//
+	// **The dataset is named outright** (D4), and that is what lets the
+	// file names move. It used to be derived from `DB_PATH`'s filename, so
+	// identity for the most durable data a box holds hung off the spelling
+	// of a file that first boot renames to `.imported` and never opens
+	// again: rename it and the box orphans every head it ever sealed. The
+	// value below is byte-for-byte what the derivation gives today, so no
+	// box in the field moves; what changes is that the two facts are no
+	// longer the same string.
 	for (svc, file) in [("auth", "auth"), ("chunk", "chunk"), ("kurji", "media")] {
+		p(svc, "POOL_DATASET", file);
 		p(
 			svc,
 			"DB_PATH",

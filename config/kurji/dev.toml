@@ -2,13 +2,18 @@
 # `common::conf` resolves `{SERVICE}_{NAME}` first and `{NAME}` second — so
 # the one binary's `KURJI_*` lines in config/talebox/dev.toml override them.
 #
-# The *values* still say `media`, on purpose: `pool_dataset` is derived from
-# DB_PATH's filename, so renaming a path here would orphan every sealed head
-# an existing box holds. The service renamed; its data at rest did not.
+# The *values* still say `media`, on purpose: the service renamed, its data
+# at rest did not, and a box that started sealing under `media` has to keep
+# reading the heads it wrote.
+#
+# POOL_DATASET says so outright now, instead of being derived from DB_PATH's
+# filename — which is what used to make renaming any of these paths orphan
+# every sealed head an existing box holds.
 DB_BACKUP_FOLDER=".tmp/media_back"
 CACHE_PATH=".tmp/media.cache.json"
 CACHE_FOLDER=".tmp/media_cache"
 MEDIA_FOLDER=".tmp/media"
+POOL_DATASET="media"
 DB_PATH=".tmp/media.db.json"
 
 SOCKET="0.0.0.0:4003"

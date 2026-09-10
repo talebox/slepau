@@ -1,5 +1,6 @@
 DB_BACKUP_FOLDER=".tmp/auth_back"
 CACHE_PATH=".tmp/auth.cache.json"
+POOL_DATASET="auth"
 DB_PATH=".tmp/auth.db.json"
 
 SOCKET="0.0.0.0:4001"

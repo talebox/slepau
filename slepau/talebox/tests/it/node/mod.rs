@@ -183,10 +183,15 @@ pub fn env_for(dir: &Path, ports: &Ports) -> Vec<(String, String)> {
 		// `target/debug/talebox` that every test shares.
 		("TALEBOX_BINARY", p("talebox")),
 		("AUTH_SOCKET", s(ports.auth)),
+		// The dataset each service seals under, said outright rather than
+		// derived from `DB_PATH`'s filename (D4). The values are what the
+		// derivation gave, so nothing a suite already sealed moves.
+		("AUTH_POOL_DATASET", "auth".to_owned()),
 		("AUTH_DB_PATH", p("auth.db.json")),
 		("AUTH_CACHE_PATH", p("auth.cache.json")),
 		("AUTH_DB_BACKUP_FOLDER", p("auth_back")),
 		("CHUNK_SOCKET", s(ports.chunk)),
+		("CHUNK_POOL_DATASET", "chunk".to_owned()),
 		("CHUNK_DB_PATH", p("chunk.db.json")),
 		("CHUNK_CACHE_PATH", p("chunk.cache.json")),
 		("CHUNK_DB_BACKUP_FOLDER", p("chunk_back")),
@@ -194,6 +199,7 @@ pub fn env_for(dir: &Path, ports: &Ports) -> Vec<(String, String)> {
 		// spelling the shipped config keeps, because a pool dataset is
 		// named after `DB_PATH`'s file (docs/kurji.md seam 5).
 		("KURJI_SOCKET", s(ports.kurji)),
+		("KURJI_POOL_DATASET", "media".to_owned()),
 		("KURJI_DB_PATH", p("media.db.json")),
 		("KURJI_CACHE_PATH", p("media.cache.json")),
 		("KURJI_DB_BACKUP_FOLDER", p("media_back")),

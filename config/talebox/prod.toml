@@ -7,11 +7,13 @@
 # under one node/ folder.
 
 AUTH_SOCKET="0.0.0.0:4001"
+AUTH_POOL_DATASET="auth"
 AUTH_DB_PATH="node/auth.db.json"
 AUTH_CACHE_PATH="node/auth.cache.json"
 AUTH_DB_BACKUP_FOLDER="node/auth_back"
 
 CHUNK_SOCKET="0.0.0.0:4002"
+CHUNK_POOL_DATASET="chunk"
 CHUNK_DB_PATH="node/chunk.db.json"
 CHUNK_CACHE_PATH="node/chunk.cache.json"
 CHUNK_DB_BACKUP_FOLDER="node/chunk_back"
@@ -21,6 +23,7 @@ CHUNK_DB_BACKUP_FOLDER="node/chunk_back"
 # DB_PATH's filename, so a renamed path would orphan every sealed head an
 # existing box holds and boot it on a fresh, empty spine.
 KURJI_SOCKET="0.0.0.0:4003"
+KURJI_POOL_DATASET="media"
 KURJI_DB_PATH="node/media.db.json"
 KURJI_CACHE_PATH="node/media.cache.json"
 KURJI_DB_BACKUP_FOLDER="node/media_back"

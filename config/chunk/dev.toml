@@ -1,5 +1,6 @@
 DB_BACKUP_FOLDER=".tmp/chunk_back"
 CACHE_PATH=".tmp/chunk.cache.json"
+POOL_DATASET="chunk"
 DB_PATH=".tmp/chunk.db.json"
 
 SOCKET="0.0.0.0:4002"

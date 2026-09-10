@@ -382,10 +382,16 @@ impl Spool {
 	/// mistaken for a backup by anything scanning for dumps.
 	fn beside(db_path: &str) -> Self { Self(PathBuf::from(format!("{db_path}.seal"))) }
 
-	/// Writes the spool through a `BufWriter`. No fsync and no
-	/// temp-then-rename on purpose: nothing ever reads a spool a *later*
-	/// process wrote, so its durability is worth exactly nothing and its
-	/// cost — a corpus-sized flush to the platter — is real.
+	/// Writes the spool through a `BufWriter`. **No fsync and no
+	/// temp-then-rename**, and that is load-bearing rather than lazy.
+	///
+	/// Nothing ever reads a spool a *later* process wrote, so its
+	/// durability is worth exactly nothing — and this write happens with
+	/// the DB's read guard held, which is what makes the bytes one
+	/// consistent reading. An fsync here would hold every writer out for
+	/// a corpus-sized flush to the platter. Unsynced, the guard covers a
+	/// serialization plus a memcpy into the page cache, which is the same
+	/// order of work the `to_vec` it replaced did under the same guard.
 	fn write<F>(&self, write: F) -> io::Result<()>
 	where
 		F: FnOnce(&mut dyn io::Write) -> io::Result<()>,

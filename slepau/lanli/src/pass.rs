@@ -39,7 +39,7 @@ use smuni::{
 	clusters::{self, COSINE_THRESHOLD, Member},
 	embed::embed,
 	judgment::{self, Judgment},
-	vectors::VectorFile,
+	vectors::Sidecar,
 };
 
 use crate::{
@@ -615,7 +615,22 @@ pub async fn pass_once(
 		let (env, db, mut stats) = (env.clone(), db.clone(), stats);
 		tokio::task::spawn_blocking(move || {
 			embed_pass(&env, &db, &mut stats);
-			let moved = recluster(&env, &db, &mut stats);
+			// **One recluster per cycle** (D7). The sweep's own tail
+			// ([`derive_free`]) folded these very facts a moment ago, and
+			// nothing between there and here moves what the ladder reads: a
+			// pass adopts captions and judgments, and the folds are made of
+			// kind, name, size, phash and owners. So unless something was
+			// appended to a sidecar since — which [`ladder_choice`]'s reach
+			// sees — the whole-corpus ladder would recompute the answer the
+			// box is already holding. A restart has no provenance at all and
+			// always folds; a caller that swapped facts without a sweep gets
+			// the fold on the next one.
+			let moved = if ladder_stale(&env, &db) {
+				recluster(&env, &db, &mut stats)
+			} else {
+				stats.clusters = read_db(&db).clusters_len() as u64;
+				false
+			};
 			(stats, moved)
 		})
 		.await
@@ -666,11 +681,8 @@ pub async fn pass_once(
 pub fn derive_free(env: &PassEnv, db: &LockedAtomic<DB>, settled: bool) -> (u64, bool) {
 	let mut stats = PassStats::default();
 	embed_pass(env, db, &mut stats);
-	if settled && stats.vectored == 0 {
-		let current = Some(ladder_choice(env, db));
-		if read_db(db).clusters_from == current {
-			return (0, false);
-		}
+	if settled && stats.vectored == 0 && !ladder_stale(env, db) {
+		return (0, false);
 	}
 	let moved = recluster(env, db, &mut stats);
 	(stats.vectored, moved)
@@ -1883,10 +1895,16 @@ fn embed_pass(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) {
 	if env.db_path.is_empty() {
 		return; // no savefile, nowhere to put a sidecar beside it
 	}
-	let vf = VectorFile::beside(&env.db_path, near::SIDECAR);
+	let mut sidecar = match Sidecar::open(&env.db_path, near::SIDECAR) {
+		Ok(sidecar) => sidecar,
+		Err(err) => {
+			warn!("Couldn't open the vector sidecar ({err}).");
+			return;
+		},
+	};
 	// How far the floats actually reach: an offset past it is a vector
 	// this box no longer holds, whatever the map says.
-	let reach = std::fs::metadata(&vf.path).map(|m| m.len()).unwrap_or(0);
+	let reach = sidecar.reach();
 	let queue: Vec<(B3, String, u64)> = {
 		let db = read_db(db);
 		let recipes = db.recipes(|b3| leased_head(&db, b3, env.blob_max));
@@ -1897,10 +1915,10 @@ fn embed_pass(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) {
 	};
 	for (b3, text, mark) in queue {
 		let vector = embed(&text);
-		let offset = match vf.append(&vector) {
+		let offset = match sidecar.append(&vector) {
 			Err(err) => {
 				warn!("Couldn't grow the vector sidecar ({err}).");
-				return;
+				break;
 			},
 			Ok(offset) => offset,
 		};
@@ -1908,9 +1926,18 @@ fn embed_pass(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) {
 			write_db(db).add_vector(near::SIDECAR, vector.len() as u32, b3, offset, Some(mark));
 		if let Err(err) = added {
 			warn!("{err} — embedding stops until the mismatch is looked at.");
-			return;
+			break;
 		}
 		stats.vectored += 1;
+	}
+	// **The floats are durable before the offsets are.** The savefile the
+	// caller writes after this carries offsets into a file whose tail the
+	// kernel may still be holding; on a power cut a `data=writeback`
+	// filesystem can persist the length and zero the pages, and a zero row
+	// is a *valid* vector ("nothing to say") that nothing could ever
+	// detect afterwards. So: every exit from here syncs (R6).
+	if let Err(err) = sidecar.sync() {
+		warn!("Couldn't flush the vector sidecar ({err}); the offsets wait too.");
 	}
 }
 
@@ -1930,8 +1957,14 @@ async fn tier3_pass(
 	nudges: &Nudges,
 	stats: &mut PassStats,
 ) {
-	let vf = VectorFile::beside(&env.db_path, &env.embed_model);
-	let reach = std::fs::metadata(&vf.path).map(|m| m.len()).unwrap_or(0);
+	let mut sidecar = match Sidecar::open(&env.db_path, &env.embed_model) {
+		Ok(sidecar) => sidecar,
+		Err(err) => {
+			warn!("Couldn't open the vector sidecar ({err}).");
+			return;
+		},
+	};
+	let reach = sidecar.reach();
 	let mut queue = { read_db(db).text_candidates(&env.embed_model, reach) };
 	queue.sort_by_key(|b3| !nudges.b3s.contains(b3));
 	queue.truncate(EMBED_BATCH);
@@ -1948,20 +1981,20 @@ async fn tier3_pass(
 				// Not a fault to retry every sweep: this box doesn't embed
 				warn!("{url} answered 404 — no embeddings there; tier 3 is off until a restart.");
 				write_db(db).patience.no_embeddings = true;
-				return;
+				break;
 			},
 			Err(EmbedErr::Other(err)) => {
 				let room = give_room(db, get_secs());
 				warn!("The embeddings upstream said no ({err}); tiers 3–4 wait {room}s.");
-				return;
+				break;
 			},
 			Ok(v) if v.is_empty() => continue,
 			Ok(v) => v,
 		};
-		let offset = match vf.append(&vector) {
+		let offset = match sidecar.append(&vector) {
 			Err(err) => {
 				warn!("Couldn't grow the vector sidecar ({err}).");
-				return;
+				break;
 			},
 			Ok(offset) => offset,
 		};
@@ -1969,9 +2002,13 @@ async fn tier3_pass(
 			write_db(db).add_vector(&env.embed_model, vector.len() as u32, b3, offset, None);
 		if let Err(err) = added {
 			warn!("{err} — embedding stops until the mismatch is looked at.");
-			return;
+			break;
 		}
 		stats.embedded += 1;
+	}
+	// Durable floats before durable offsets, same as rung 1's (R6)
+	if let Err(err) = sidecar.sync() {
+		warn!("Couldn't flush the vector sidecar ({err}); the offsets wait too.");
 	}
 }
 
@@ -2031,10 +2068,23 @@ fn ladder_choice(env: &PassEnv, db: &LockedAtomic<DB>) -> (String, f32, u64) {
 			_ => (near::SIDECAR.to_string(), near::NEAR_DUP_COSINE),
 		}
 	};
-	let reach = std::fs::metadata(&VectorFile::beside(&env.db_path, &model).path)
-		.map(|m| m.len())
+	let reach = (!env.db_path.is_empty())
+		.then(|| Sidecar::open(&env.db_path, &model).ok().map(|s| s.reach()))
+		.flatten()
 		.unwrap_or(0);
 	(model, threshold, reach)
+}
+
+/// Has anything the ladder folds from moved since it last ran, this boot?
+///
+/// The folds are a pure function of the facts, the model, the threshold
+/// and how far the picked model's floats reach — [`ladder_choice`] is all
+/// four but the facts, and the facts only move when a sweep lands them.
+/// A `None` provenance is a restart: clusters never ride the savefile, so
+/// a fresh boot always folds.
+fn ladder_stale(env: &PassEnv, db: &LockedAtomic<DB>) -> bool {
+	let current = Some(ladder_choice(env, db));
+	read_db(db).clusters_from != current
 }
 
 /// The near-dup ladder over the current facts: stems always, cosine
@@ -2042,8 +2092,11 @@ fn ladder_choice(env: &PassEnv, db: &LockedAtomic<DB>) -> (String, f32, u64) {
 /// still gets the free rung.
 fn recluster(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) -> bool {
 	let (model, threshold, reach) = ladder_choice(env, db);
-	let vf = VectorFile::beside(&env.db_path, &model);
-	let map = vf.map();
+	// Read-only here, and `open` would create the file — a box with no
+	// savefile has nowhere to keep one, and the stem rung stands alone
+	let sidecar = (!env.db_path.is_empty())
+		.then(|| Sidecar::open(&env.db_path, &model).ok())
+		.flatten();
 
 	// Snapshot the projection, then cluster without the lock
 	type Row = (B3, String, String, u64, Option<u64>, BTreeSet<String>);
@@ -2076,8 +2129,11 @@ fn recluster(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) -> boo
 		})
 		.collect();
 	let lookup = |b3: &str| -> Option<Vec<f32>> {
-		let (map, index) = (map.as_ref()?, index.as_ref()?);
-		VectorFile::read(map, *index.offsets.get(b3)?, index.dim)
+		let (sidecar, index) = (sidecar.as_ref()?, index.as_ref()?);
+		let mut row = vec![0f32; index.dim as usize];
+		sidecar
+			.get_into(*index.offsets.get(b3)?, &mut row)
+			.then_some(row)
 	};
 	let groups = clusters::cluster(&members, lookup, threshold);
 	stats.clusters = groups.len() as u64;
@@ -3510,6 +3566,69 @@ mod tests {
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
+	/// **D7.** The ladder used to run whole-corpus **twice** a cycle: the
+	/// sweep's tail folds the facts it just landed, and then the pass's
+	/// tail folded the very same ones again. Nothing between them moves
+	/// what a fold is made of — a pass adopts captions and judgments, and
+	/// the ladder reads kind, name, size, phash and owners — so unless
+	/// something was appended to a sidecar, the second run recomputes the
+	/// answer the box is already holding.
+	#[tokio::test]
+	async fn the_ladder_folds_once_a_cycle_and_not_again_for_nothing() {
+		let up = Arc::new(Upstream::default());
+		let base = fake_box(up.clone()).await;
+		let dir = scratch("one_fold");
+		let mut env = env_at(&base, &dir);
+		(env.chat, env.upstream, env.hear) = (None, None, None);
+		let (a, b) = ("aa".repeat(32), "bb".repeat(32));
+		let mut db = DB::default();
+		let mut facts = BTreeMap::new();
+		facts.insert(a.clone(), fact("image", "IMG_4021.JPG", 1000));
+		facts.insert(b.clone(), fact("image", "beach-sunset.jpg", 1100));
+		db.replace_facts(facts);
+		let db = Arc::new(RwLock::new(db));
+		let client = reqwest::Client::new();
+
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p.vectored, 2, "{p:?}");
+
+		// A cut nothing derived, planted where a re-fold would sweep it away
+		let bogus: BTreeSet<B3> = [a.clone(), b.clone()].into();
+		assert!(db.write().unwrap().set_clusters(vec![bogus]));
+
+		// Nothing embedded, no facts swapped: the standing fold is the
+		// answer, and the pass says so rather than deriving it again
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(
+			(p.vectored, p.clusters),
+			(0, 1),
+			"the whole-corpus ladder did not run a second time: {p:?}"
+		);
+		assert!(
+			db.read().unwrap().dups_of(&a).next().is_some(),
+			"the planted cut is still standing"
+		);
+
+		// One new record appends a vector, the reach moves, and the ladder
+		// is stale again — the made-up cut goes with the re-derivation
+		{
+			let mut db_w = db.write().unwrap();
+			let mut again: BTreeMap<B3, Facts> = db_w
+				.facts_iter()
+				.map(|(b3, f)| (b3.clone(), f.clone()))
+				.collect();
+			again.insert("cc".repeat(32), fact("image", "kitchen.png", 900));
+			db_w.replace_facts(again);
+		}
+		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		assert_eq!(p.vectored, 1, "{p:?}");
+		assert!(
+			db.read().unwrap().dups_of(&a).next().is_none(),
+			"folded again, from the facts"
+		);
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
 	/// **Losing the floats is a rebuild, never a loss** (`smuni::vectors`),
 	/// wired end to end. The offset map rides the savefile; the floats are
 	/// a file beside it that nothing backs up, so a box can wake holding
@@ -3529,7 +3648,10 @@ mod tests {
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
 		let client = reqwest::Client::new();
-		let sidecar = VectorFile::beside(&env.db_path, near::SIDECAR).path;
+		let sidecar = Sidecar::open(&env.db_path, near::SIDECAR)
+			.unwrap()
+			.path()
+			.to_path_buf();
 
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(p.vectored, 2);
@@ -3552,12 +3674,11 @@ mod tests {
 		assert_eq!(p.vectored, 2, "both, from nothing: {p:?}");
 		let db_r = db.read().unwrap();
 		let index = db_r.vec_index(near::SIDECAR).unwrap();
-		let map = VectorFile::beside(&env.db_path, near::SIDECAR)
-			.map()
-			.unwrap();
+		let reader = Sidecar::open(&env.db_path, near::SIDECAR).unwrap();
+		let mut row = vec![0f32; index.dim as usize];
 		for b3 in index.offsets.keys() {
 			assert!(
-				VectorFile::read(&map, index.offsets[b3], index.dim).is_some(),
+				reader.get_into(index.offsets[b3], &mut row),
 				"{b3} points at floats that are actually there"
 			);
 		}

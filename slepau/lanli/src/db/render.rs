@@ -149,6 +149,11 @@ impl DB {
 		true
 	}
 
+	/// How many near-dup cuts the ladder is holding right now — what a
+	/// pass reports when it skipped re-folding because nothing moved
+	/// (`crate::pass`, D7).
+	pub fn clusters_len(&self) -> usize { self.clusters.len() }
+
 	/// Replaces the near-dup clusters wholesale, naming each group
 	/// `<stem>_<quint>` off its hash-smallest member — deterministic, so
 	/// the same corpus names the same clusters on any machine.

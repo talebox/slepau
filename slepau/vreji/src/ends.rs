@@ -21,7 +21,7 @@ use axum::{
 use common::{
 	client_ip::ClientIp,
 	sonnerie::db,
-	utils::{LockedAtomic, get_secs},
+	utils::{LockRecover, LockedAtomic, get_secs},
 	vreji::{RecordValues, alias_key, alias_names, log_actor},
 };
 use lazy_static::lazy_static;
@@ -69,7 +69,7 @@ lazy_static! {
 /// Takes its map and its clock so the rule can be tested without a
 /// wall-clock wait; the endpoints pass [`QUERY_SEEN`] and [`get_secs`].
 fn coalesce(seen: &LockedAtomic<HashMap<String, u64>>, user: &str, now: u64) -> bool {
-	let mut seen = seen.write().unwrap();
+	let mut seen = seen.wlock();
 	if let Some(at) = seen.get(user) {
 		if now.saturating_sub(*at) < QUERY_COALESCE_SECS {
 			return false;
@@ -117,13 +117,13 @@ fn cached_in(
 	compute: impl FnOnce() -> Value,
 ) -> Value {
 	let fresh = |time: u64| now.saturating_sub(time) < CACHE_TTL_SECS;
-	if let Some((time, value)) = cache.read().unwrap().get(key) {
+	if let Some((time, value)) = cache.rlock().get(key) {
 		if fresh(*time) {
 			return value.clone();
 		}
 	}
 	let value = compute();
-	let mut cache = cache.write().unwrap();
+	let mut cache = cache.wlock();
 	cache.retain(|_, (time, _)| fresh(*time));
 	if cache.len() >= CACHE_MAX {
 		let oldest = cache
@@ -842,11 +842,11 @@ mod tests {
 		for i in 0..10 {
 			cached_in(&cache, &format!("query?from={i}"), t, || json!(i));
 		}
-		assert_eq!(cache.read().unwrap().len(), 10, "fresh answers are kept");
+		assert_eq!(cache.rlock().len(), 10, "fresh answers are kept");
 
 		cached_in(&cache, "query?from=99", t + CACHE_TTL_SECS, || json!(99));
 		assert_eq!(
-			cache.read().unwrap().len(),
+			cache.rlock().len(),
 			1,
 			"every stale answer went with the insert"
 		);
@@ -866,7 +866,7 @@ mod tests {
 			cached_in(&cache, &format!("records?to={i}"), t + i / 10, || json!(i));
 		}
 
-		let cache = cache.read().unwrap();
+		let cache = cache.rlock();
 		assert_eq!(cache.len(), CACHE_MAX);
 		for i in 0..10 {
 			assert!(

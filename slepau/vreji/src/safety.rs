@@ -49,7 +49,9 @@ use auth::{CAP_STATUS_READ, UserClaims};
 use axum::{Extension, Json, response::IntoResponse};
 use common::{
 	sonnerie::{log_dir, open_at},
-	utils::{DbError, LockedAtomic, POOL_FOLDER, SECS_IN_DAY, SECS_IN_HOUR, get_secs},
+	utils::{
+		DbError, LockRecover, LockedAtomic, POOL_FOLDER, SECS_IN_DAY, SECS_IN_HOUR, get_secs,
+	},
 	vreji::{RecordValues, log_node},
 };
 use lazy_static::lazy_static;
@@ -719,13 +721,13 @@ fn cached(
 	now: u64,
 	compute: impl FnOnce() -> Result<Value, DbError>,
 ) -> Result<Value, DbError> {
-	if let Some((at, value)) = cache.read().unwrap().as_ref() {
+	if let Some((at, value)) = cache.rlock().as_ref() {
 		if now.saturating_sub(*at) < SCREEN_TTL_SECS {
 			return Ok(value.clone());
 		}
 	}
 	let value = compute()?;
-	*cache.write().unwrap() = Some((now, value.clone()));
+	*cache.wlock() = Some((now, value.clone()));
 	Ok(value)
 }
 

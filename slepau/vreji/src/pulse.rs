@@ -53,7 +53,7 @@ use common::{
 	push::{self, Audience},
 	socket::ResourceMessage,
 	sonnerie::log_dir,
-	utils::{SECS_IN_DAY, get_secs},
+	utils::{MutexRecover, SECS_IN_DAY, get_secs},
 };
 use log::{debug, info};
 use tokio::sync::watch;
@@ -405,7 +405,7 @@ mod tests {
 				move |_| {
 					let s = s.clone();
 					async move {
-						let state = *s.lock().unwrap();
+						let state = *s.mlock();
 						Some(state)
 					}
 				},
@@ -421,7 +421,7 @@ mod tests {
 			}
 		}
 
-		fn turn(&self, state: State) { *self.state.lock().unwrap() = state; }
+		fn turn(&self, state: State) { *self.state.mlock() = state; }
 
 		/// A few ticks of the watcher's cadence. Under a paused clock this
 		/// is instant — nothing here waits five real minutes for anything.

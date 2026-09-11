@@ -26,7 +26,7 @@ use tower_governor::{GovernorLayer, governor::GovernorConfigBuilder};
 use tower_http::timeout::TimeoutLayer;
 
 use crate::{
-	socket,
+	relay, socket,
 	store::{self, Store},
 };
 
@@ -127,6 +127,17 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let db = Arc::new(RwLock::new(store::spine::boot(conf)));
 
 	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(16);
+
+	// Where a cargo of facts that arrived from another box becomes this
+	// box's log. Registered on the plane, unconditionally — who may write
+	// this dataset is the record's runtime answer, and the fence is what
+	// refuses what this box may not take, on this path as on every other.
+	if let Some(plane) = common::node::Plane::current() {
+		plane.register_intake(
+			SERVICE,
+			Arc::new(relay::Relay::new(db.clone(), resource_tx.clone())),
+		);
+	}
 
 	let app = router(AppState {
 		db: db.clone(),

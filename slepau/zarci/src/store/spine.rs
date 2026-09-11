@@ -18,20 +18,30 @@
 //! ladder (savefile → pool head → legacy backups → default) is read one
 //! last time and imported in a single transaction; a crash mid-import
 //! leaves no marker and the next boot simply imports again.
+//!
+//! **The facts face** (`docs/family_services.md`, zarci): on a fold-lane
+//! dataset every member holds the whole log, and this is where a cargo of
+//! facts lands — [`adopt_facts`] adopts, folds and writes the row diff in
+//! **one** transaction ([`Spine::union_facts_with`]), then [`reload`] hands
+//! back the state the rows now say. The fold itself is `store::fold`.
 
 use std::{
 	borrow::Borrow,
+	collections::BTreeSet,
 	path::{Path, PathBuf},
 	sync::Arc,
 };
 
 use common::{
 	conf::Conf,
-	spine::{Schema, config_get_txn, config_put_txn, json},
+	spine::{Fact, FactKey, Schema, config_get_txn, config_put_txn, json},
 	utils::get_secs,
 };
-use log::{error, info};
-use redb::{ReadTransaction, ReadableTableMetadata, TableDefinition, WriteTransaction};
+use log::info;
+use redb::{
+	ReadTransaction, ReadableTable, ReadableTableMetadata, TableDefinition,
+	WriteTransaction,
+};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -75,6 +85,10 @@ fn item_key_u64(key: &ItemKey) -> u64 {
 #[derive(Default)]
 pub struct Rows {
 	pub events_put: Vec<(u64, Event)>,
+	/// Event rows the fold no longer holds — canonical positions beyond the
+	/// fold's length. The events table is the log's cache, rewritten whole;
+	/// items are never touched (a row no fact can speak for survives).
+	pub events_del: Vec<u64>,
 	pub products_put: Vec<Product>,
 	pub products_del: Vec<ItemId>,
 	pub items_put: Vec<Item>,
@@ -84,6 +98,7 @@ pub struct Rows {
 impl Rows {
 	fn is_empty(&self) -> bool {
 		self.events_put.is_empty()
+			&& self.events_del.is_empty()
 			&& self.products_put.is_empty()
 			&& self.products_del.is_empty()
 			&& self.items_put.is_empty()
@@ -98,7 +113,10 @@ impl Rows {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
-	/// One sale/inventory event appended at `index` — the money row.
+	/// One sale/inventory event appended at `index` — the money row. The
+	/// index is **advisory**: the fold orders events by
+	/// `(counter, author, op_id)`, never arrival, and rewrites the rows in
+	/// that canonical order (docs/family_services.md, zarci).
 	EventPush {
 		index: u64,
 		event: Event,
@@ -113,15 +131,42 @@ pub enum Op {
 	},
 }
 
+/// **One fact's counter, beside its body**, as auth's `Stamped` is for the
+/// roster. The store's fold orders events by `(counter, author, op_id)`, and
+/// the counter is the author's own: the ordinal of the fact in the sequence
+/// *they* minted, never a wall clock and never an arrival order. A box
+/// derives its next counter from every fact of that author its log already
+/// holds ([`Spine::next_counter`]), so a write made after seeing a peer's
+/// fact sorts after it, and two boxes that wrote concurrently tie — broken
+/// by the author's name, then by the fact's own id.
+///
+/// **The body is flattened**, so an entry keeps the spelling it always had:
+/// `op` is the tag and the body sits beside it. The counter defaults to
+/// zero so an entry a pre-family spine wrote still reads (it is a new
+/// field, and a new field defaults); those entries sort before every
+/// countered fact, which is where unmigrated local history belongs.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Stamped {
+	/// The author's ordinal for this fact.
+	#[serde(default)]
+	pub counter: u64,
+	#[serde(flatten)]
+	pub op: Op,
+}
+
+impl Stamped {
+	pub fn new(counter: u64, op: Op) -> Self { Self { counter, op } }
+}
+
 /// Zarci's [`Schema`]: three state tables, the savefile-shaped [`Store`]
-/// itself as `Data` (its derived `stock` and its spine handle are
-/// `#[serde(skip)]`), and the [`Op`] vocabulary above.
+/// itself as `Data` (its derived `stock`/`shortfall` and its spine handle
+/// are `#[serde(skip)]`), and the [`Stamped`] fact vocabulary above.
 pub struct ZarciSchema;
 
 impl Schema for ZarciSchema {
 	const SERVICE: &'static str = "zarci";
 	type Data = Store;
-	type Op = Op;
+	type Op = Stamped;
 	type Rows = Rows;
 
 	fn rows_empty(rows: &Rows) -> bool { rows.is_empty() }
@@ -129,6 +174,9 @@ impl Schema for ZarciSchema {
 	fn apply_rows(txn: &WriteTransaction, rows: &Rows) -> Result<(), String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let mut events = txn.open_table(EVENTS).map_err(|e| err(&e))?;
+		for index in &rows.events_del {
+			events.remove(*index).map_err(|e| err(&e))?;
+		}
 		for (index, event) in &rows.events_put {
 			events
 				.insert(*index, json(event)?.as_slice())
@@ -216,6 +264,7 @@ impl Schema for ZarciSchema {
 			items: Default::default(),
 			products: Default::default(),
 			stock: Default::default(),
+			shortfall: Default::default(),
 			spine: None,
 		};
 		let events = txn.open_table(EVENTS).map_err(|e| err(&e))?;
@@ -285,6 +334,99 @@ pub fn export_json(path: &Path) -> Result<serde_json::Value, String> {
 	common::spine::export_json::<ZarciSchema>(path)
 }
 
+/// [`Spine::union_facts_with`]'s rows half: the fold's row diff, built off
+/// the transaction's own tables.
+///
+/// **Events are rewritten whole, in the fold's canonical order** — the
+/// table is the log's cache, not a second truth, and one canonical order is
+/// what two boxes can agree on. Products are touched only for the ids the
+/// log can speak for (`ProductSet`/`ProductDel`); a row no fact names — an
+/// item, or a product a savefile import carried in before the migration
+/// wave deletes those — survives exactly as it stands.
+fn rows_for(
+	txn: &WriteTransaction,
+	_fresh: &[Fact<Stamped>],
+	data: &Store,
+) -> Result<Rows, String> {
+	let err = |e: &dyn std::fmt::Display| e.to_string();
+	let mut rows = Rows::default();
+
+	// Events: canonical positions 0..n, and the stale tail the fold's
+	// shorter length leaves behind.
+	let events = txn.open_table(EVENTS).map_err(|e| err(&e))?;
+	let held = events.len().map_err(|e| err(&e))?;
+	for index in (data.events.len() as u64)..held {
+		rows.events_del.push(index);
+	}
+	drop(events);
+	for (index, event) in data.events.iter().enumerate() {
+		rows.events_put.push((index as u64, event.clone()));
+	}
+
+	// Products: the ids this log's facts can speak for.
+	let mut spoken: BTreeSet<ItemId> = BTreeSet::new();
+	for entry in Spine::oplog_since_txn(txn, 0, usize::MAX)? {
+		match &entry.op.op {
+			Op::ProductSet { id, .. } | Op::ProductDel { id } => {
+				spoken.insert(*id);
+			},
+			Op::EventPush { .. } => {},
+		}
+	}
+	let products = txn.open_table(PRODUCTS).map_err(|e| err(&e))?;
+	for row in products.range::<u32>(..).map_err(|e| err(&e))? {
+		let (key, _) = row.map_err(|e| err(&e))?;
+		let id: ItemId = key.value().into();
+		if spoken.contains(&id) && !data.products.contains_key(&id) {
+			rows.products_del.push(id);
+		}
+	}
+	drop(products);
+	for product in data.products.values() {
+		rows.products_put.push(product.clone());
+	}
+	Ok(rows)
+}
+
+/// **The union receiver's one call**: adopt the facts, fold them, and make
+/// the rows say what the fold says — one durable transaction
+/// ([`Spine::union_facts_with`]), so a crash can no longer leave rows
+/// behind the log boot trusts.
+pub fn adopt_facts(
+	spine: &Spine,
+	facts: &[Fact<Stamped>],
+) -> Result<(usize, Store), String> {
+	spine.union_facts_with(facts, rows_for)
+}
+
+/// The in-memory state a union receiver swaps in after its one
+/// transaction: the rows exactly as redb now holds them — [`load`]'s shape,
+/// including a row no fact can speak for — with the stock refolded
+/// totalized.
+pub fn reload(spine: &Arc<Spine>) -> Result<Store, String> {
+	let mut store = spine.export()?;
+	store.take_stock();
+	store.spine = Some(spine.clone());
+	Ok(store)
+}
+
+/// Installs this box's fact key, when it has one, so every op committed from
+/// here on carries a proof (`docs/family_cutover.md` §2).
+///
+/// **No `K_NODE` in reach is the test shape**, and a keyless spine takes
+/// unsigned facts on purpose; production always has the key, minted at pool
+/// open. A key file that is there and unreadable is neither shape, and
+/// carrying on would silently return to signing nothing — so that one is
+/// fatal, like a spine that won't open.
+fn sign_facts(spine: &Spine) {
+	let path = Path::new(pool::K_NODE.as_str());
+	match FactKey::load(path) {
+		Ok(key) => spine.sign_facts_with(key),
+		Err(pool::PoolError::NotFound(_)) => {},
+		Err(e) => panic!("Couldn't load the node key at {path:?}: {e}"),
+	}
+}
+
 /// zarci's boot: the spine when it's the truth, the old recovery ladder
 /// (savefile → pool head → legacy backups) imported once when it isn't.
 pub fn boot(conf: &'static Conf) -> Store {
@@ -294,6 +436,10 @@ pub fn boot(conf: &'static Conf) -> Store {
 		// rebuild an empty world over it
 		panic!("Couldn't open the spine at {path:?}: {e}");
 	});
+	// The fact key goes in before anything can commit: a box that signs its
+	// heads signs its facts with the same key, and the log already on disk
+	// has its next ops signed too.
+	sign_facts(&spine);
 	if spine.initialized() {
 		load(spine)
 	} else {
@@ -327,6 +473,10 @@ pub fn load(spine: Spine) -> Store {
 /// or an empty world — goes into the spine in one transaction, counts
 /// verified before the commit, and the savefile is never read again.
 pub fn adopt(store: &mut Store, spine: Spine) {
+	// A caller that builds a spine here rather than through [`boot`] — the
+	// tests, the CLI's import path — gets the box key installed the same
+	// way, so the log's next ops are signed.
+	sign_facts(&spine);
 	spine
 		.import(store)
 		.unwrap_or_else(|e| panic!("Couldn't import the savefile into the spine: {e}"));
@@ -350,13 +500,9 @@ fn ladder(conf: &'static Conf) -> Store {
 	store
 }
 
-/// The boot fold: `stock` from the events, or a loud error and an empty
-/// stock — the events are intact either way.
-fn fold_stock(store: &mut Store) {
-	if let Err(e) = store.take_stock() {
-		error!("The stock fold refused an event out of history: {e:?} — stock starts empty.");
-	}
-}
+/// The boot fold: `stock` and the named shortfall from the events. Total —
+/// history is never refused, and the events are intact either way.
+fn fold_stock(store: &mut Store) { store.take_stock(); }
 
 #[cfg(test)]
 mod tests {
@@ -406,7 +552,7 @@ mod tests {
 		// the one-time import
 		let mut db: Store = serde_json::from_value(savefile).unwrap();
 		assert!(db.stock.is_empty(), "the serialized stock is ignored");
-		db.take_stock().unwrap();
+		db.take_stock();
 		assert_eq!(db.stock.get(&55), Some(&3), "the fold rebuilt it");
 		let spine = spine_at(&dir);
 		assert!(!spine.initialized(), "a fresh spine has no marker");
@@ -454,7 +600,7 @@ mod tests {
 		for entry in &ops {
 			fresh.apply(&entry.op);
 		}
-		fresh.take_stock().unwrap();
+		fresh.take_stock();
 		assert_eq!(
 			canonical(&fresh),
 			canonical(&db),

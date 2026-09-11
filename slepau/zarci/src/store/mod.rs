@@ -19,7 +19,9 @@
  * will have the name of the customer and their shipping address.
  */
 pub mod defs;
+pub mod fold;
 pub mod spine;
+pub mod union;
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -27,7 +29,7 @@ use common::utils::get_secs;
 use defs::*;
 use serde::{Deserialize, Serialize};
 
-use self::spine::{Op, Rows};
+use self::spine::{Op, Rows, Stamped};
 
 #[derive(Serialize, Debug)]
 pub enum StoreError {
@@ -35,6 +37,14 @@ pub enum StoreError {
 }
 
 type Stock = HashMap<u32, u32>;
+
+/// **The clamped shortfall**: per item, the units the log's subtractions
+/// could not take because the stock had already gone to zero — a union of
+/// two parted sales lands here instead of refusing one sale out of the log.
+/// A fold product like `Store::stock`, never serialized; see
+/// `Store::take_stock` and `store::fold`.
+pub type Shortfall = std::collections::BTreeMap<ItemId, u64>;
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Store {
 	creation_time: u64,
@@ -50,12 +60,18 @@ pub struct Store {
 
 	/// The current inventory available.
 	///
-	/// Derived: a fold over `events` ([`Store::take_stock`]), rebuilt at
+	/// Derived: a fold over `events` (`Store::take_stock`), rebuilt at
 	/// boot and kept incrementally by [`Store::push`] — never serialized.
 	/// An old savefile that carries a `stock` key still parses; the key is
 	/// ignored.
 	#[serde(skip)]
 	stock: Stock,
+
+	/// The units a totalized subtraction had to clamp, per item — the named
+	/// shortfall (`docs/family_services.md`, zarci). Derived exactly like
+	/// `stock`, and never serialized for the same reason.
+	#[serde(skip)]
+	shortfall: Shortfall,
 
 	/// The spine (docs/persistence.md, step 2): redb as the truth on
 	/// disk. Every mutation commits its rows and its op here, durably —
@@ -76,21 +92,53 @@ impl Default for Store {
 			events: Default::default(),
 			items: Default::default(),
 			stock: Default::default(),
+			shortfall: Default::default(),
 			spine: None,
 		}
 	}
 }
 impl Store {
+	/// A Store with no wall clock in it — the fold's own constructor. The
+	/// `Default` impl stamps `creation_time = now`, which is a config row's
+	/// business, never a fact's (`docs/family_services.md`, zarci); a fold
+	/// that read a clock would not be a pure function of its facts.
+	pub(crate) fn empty() -> Self {
+		Self {
+			creation_time: 0,
+			..Default::default()
+		}
+	}
+
 	/// The spine, once [`spine::boot`] attached it — what the seal lane
 	/// rides.
 	pub fn spine(&self) -> Option<Arc<spine::Spine>> { self.spine.clone() }
 
+	/// The named, clamped shortfall the fold landed — what a screen reads
+	/// ("two people sold the same unit while parted"), never a refusal.
+	pub fn shortfall(&self) -> &Shortfall { &self.shortfall }
+
 	/// The write-through: one durable transaction of row changes plus
 	/// their ops. A no-op without a spine — the unit tests' Store, and
 	/// exactly what a savefile-era Store was.
+	///
+	/// **Every op is stamped here** — the one place a fact is minted, as
+	/// auth's `DBAuth::commit` is for its roster. The counter is the
+	/// spine's own ([`common::spine::Spine::next_counter`]: one above every
+	/// fact of that author this log holds), so a write made after seeing a
+	/// peer's fact sorts after it; facts adopted from a peer keep the
+	/// counter their author gave them (`store::union`).
 	fn commit(&self, rows: Rows, ops: Vec<Op>, actor: &str) {
 		if let Some(spine) = &self.spine {
-			spine.commit(rows, ops, actor, true);
+			let mut counter = spine.next_counter(actor);
+			let stamped: Vec<Stamped> = ops
+				.into_iter()
+				.map(|op| {
+					let stamped = Stamped::new(counter, op);
+					counter += 1;
+					stamped
+				})
+				.collect();
+			spine.commit(rows, stamped, actor, true);
 		}
 	}
 
@@ -101,8 +149,11 @@ impl Store {
 	/// the boot refolds it after the replay.
 	///
 	/// Never writes through — replay is not a new mutation to journal.
-	pub fn apply(&mut self, op: &Op) {
-		match op {
+	/// The stamped counter is not read here: replay is the writer's own
+	/// order, and [`fold_store`](fold::fold_store) is where a *set* of
+	/// facts becomes state.
+	pub fn apply(&mut self, op: &Stamped) {
+		match &op.op {
 			Op::EventPush { index, event } => {
 				let index = *index as usize;
 				if index < self.events.len() {
@@ -151,12 +202,18 @@ impl Store {
 	}
 	pub fn products(&self) -> Vec<Product> { self.products.values().cloned().collect() }
 	pub fn push(&mut self, event: Event, actor: &str) -> Result<(), StoreError> {
-		// Perform business logic to make sure the event is valid.
+		// The door's courtesy check: a person at the shop is told "not
+		// enough in stock" before the event is committed. The merge rule is
+		// the totalized fold and never refuses (`store::fold`): a union of
+		// two boxes' sales lands every event and names the clamped
+		// shortfall, because two people really did sell the same unit.
+		Self::fits(&self.stock, &event)?;
 
-		// Then take stock and push it to the list of events
-		self.stock = Self::take_stock_of_event(self.stock.clone(), &event)?;
 		let index = self.events.len() as u64;
 		self.events.push(event.clone());
+		// The event just passed the check, so this changes no shortfall; the
+		// fold is still the one writer of both derived maps.
+		Self::apply_event(&mut self.stock, &mut self.shortfall, &event);
 		self.commit(
 			Rows {
 				events_put: vec![(index, event.clone())],
@@ -168,18 +225,50 @@ impl Store {
 		Ok(())
 	}
 
-	// The full rebuild — the boot fold, and for when events are edited
-	// rather than pushed.
-	fn take_stock(&mut self) -> Result<(), StoreError> {
-		let mut new_stock = Default::default();
+	// The full rebuild — the boot fold, the union fold, and for when events
+	// are edited rather than pushed. **Total**: every event lands, a
+	// subtraction the running stock cannot cover clamps at zero, and the
+	/// missing units are named in `Store::shortfall`. Nothing is refused
+	// and nothing is dropped (`docs/family_services.md`, zarci).
+	fn take_stock(&mut self) {
+		let mut stock = Stock::default();
+		let mut shortfall = Shortfall::default();
 		for event in self.events.iter() {
-			new_stock = Self::take_stock_of_event(new_stock, &event)?;
+			Self::apply_event(&mut stock, &mut shortfall, event);
 		}
-		self.stock = new_stock;
+		self.stock = stock;
+		self.shortfall = shortfall;
+	}
+
+	/// Would this event apply without clamping? Only the door asks — the
+	/// fold's arithmetic cannot say no.
+	fn fits(stock: &Stock, event: &Event) -> Result<(), StoreError> {
+		for item in event.items.iter() {
+			let item_count = if item.sc.is_count() {
+				item.sc.payload()
+			} else {
+				1
+			};
+			if !matches!(event.ty, EventType::Lost | EventType::Order { .. }) {
+				continue;
+			}
+			let held = stock.get(&item.id.inner()).copied().unwrap_or(0);
+			if held < item_count {
+				return Err(StoreError::NotEnoughInStock(format!(
+					"Item {:?} only has {:?} in stock. {:?} attempting to remove {:?}.",
+					item.id, held, event.ty, item_count
+				)));
+			}
+		}
 		Ok(())
 	}
 
-	fn take_stock_of_event(mut stock: Stock, event: &Event) -> Result<Stock, StoreError> {
+	/// **One event onto the running stock, totalized.** Stocked and Cancel
+	/// add; Lost and Order take what is there and clamp at zero; the units
+	/// that could not be taken land in `shortfall` under their item's name.
+	/// The same walk is the door's incremental step and the boot/union
+	/// fold's, so the two can never disagree about the counts.
+	fn apply_event(stock: &mut Stock, shortfall: &mut Shortfall, event: &Event) {
 		for item in event.items.iter() {
 			let item_count = if item.sc.is_count() {
 				item.sc.payload()
@@ -189,30 +278,22 @@ impl Store {
 			match event.ty {
 				EventType::Stocked | EventType::Cancel { order_id: _ } => {
 					stock
-						.entry(*item.id)
+						.entry(item.id.inner())
 						.and_modify(|v| *v += item_count)
 						.or_insert(item_count);
 				},
 				EventType::Lost | EventType::Order { order_id: _ } => {
-					if let Some(stock_item) = stock.get_mut(&item.id) {
-						if *stock_item < item_count {
-							return Err(StoreError::NotEnoughInStock(format!(
-								"Item {:?} only has {:?} in stock. {:?} attemting to remove {:?}.",
-								item.id, *stock_item, event.ty, item_count
-							)));
-						}
-						*stock_item -= item_count;
-					} else {
-						return Err(StoreError::NotEnoughInStock(format!(
-							"Item {:?} has never been stocked. {:?} attemting to remove {:?}.",
-							item.id, event.ty, item_count
-						)));
+					let held = stock.entry(item.id.inner()).or_insert(0);
+					let taken = (*held).min(item_count);
+					*held -= taken;
+					let missing = item_count - taken;
+					if missing > 0 {
+						*shortfall.entry(item.id).or_insert(0) += u64::from(missing);
 					}
 				},
 				_ => {},
 			};
 		}
-		Ok(stock)
 	}
 }
 

@@ -1,19 +1,21 @@
 # The services — one fold each
 
-> **Status: plan, written 2026-09-11.** One section per service: today's
-> shape, the fact vocabulary, the merge rule, what materializes, what a
-> first boot rebuilds, the tests that hold it, and what retires. It serves
+> **Status: wave 1 in progress (2026-09-11).** Built: **vreji** (fold,
+> adapter, tests — registration deliberately not called, per its policy
+> section) and **zarci** (fold, one-transaction materialize, registered
+> relay). Not yet: knobs and progra (wave 1), waves 2–4. One section per
+> service: today's shape, the fact vocabulary, the merge rule, what
+> materializes, what a first boot rebuilds, the tests that hold it, and
+> what retires. It serves
 > G3 (`docs/timeline.md`): vreji, zarci, tavla, kurji, samn, progra, lanli
 > and the knobs each get an author-signed fact vocabulary and a pure fold
 > per `docs/replication.md`'s merge table. chunk and auth are the worked
 > examples: pointers here, not plans.
 >
-> **It depends on `docs/family_cutover.md` (to write).** Cutover owns the
+> **`docs/family_cutover.md` is built (C0–C3).** Cutover owns the
 > envelope — what a replicated op carries to prove its author, how an
 > author's counter is minted, how the live receiver hands a `Cargo<S::Op>`
-> to a service, how marks gate trimming. Nothing here redesigns it, and a
-> slice may build its fold and its two-box test against `common::spine`'s
-> `Fact`/`Fold` before that doc settles — it may not invent an envelope.
+> to a service, how marks gate trimming. Nothing here redesigns it.
 
 ## The seam, and the checklist
 
@@ -111,6 +113,15 @@ nothing; a retention test asserts a trim cannot cut inside a live mark
 once cutover's gate exists. No matrix cell until the policy question
 below is decided. **Retires:** nothing — no pen, no fence, no stage.
 
+**Built 2026-09-11 (wave 1).** `db/{mod,spine}.rs` and `relay.rs` carry
+the vocabulary (`Stamped<LogRecord>`, op id = blake3 of the canonical
+JSON), the union-by-construction fold, the one-transaction materialize
+into sonnerie's `s` column (VREJI-3-skippable), the `Intake` adapter and
+boot signing. **Registration is deliberately not called** —
+`register_intake` is what puts the log on the union ride the plan's
+policy section refuses, so the adapter stands tested where it is and the
+stop condition is honored, not silently decided.
+
 **Stop condition.** If the family wants its activity log answerable at
 any member box, that is a design change: sonnerie's local-only,
 multi-process, append-only store would need a spine of signed records
@@ -167,6 +178,16 @@ rule.
 names one writer (`[datasets.zarci] write = "<the shop's box>"`); the
 fold then has one author and today's refusal stays true. A record choice,
 not a workaround.
+
+**Built 2026-09-11 (wave 1).** `store/fold.rs`, `store/union.rs` and
+`relay.rs` land the three ops as `Stamped` facts, the LWW/tombstone
+product fold, the totalizing stock fold with the named clamped shortfall
+(`Store::shortfall`), one-transaction materialization, the registered
+`Intake` adapter (the relay is live on the beacon sweep), and boot
+signing. 8 new cells (two-box convergence, order independence, tombstone
+revival, the partitioned oversell, relay idempotence). Still open, named:
+the events door (`Store::push` has none — not built here), and the
+savefile-row migration, which the migration wave owns.
 
 ## knobs — family words, box words
 

@@ -63,18 +63,18 @@ use pool::{
 
 #[derive(Subcommand, Clone, Debug)]
 pub enum DocCmd {
-	/// Print the doc in force: who is enrolled, who owns what, where blobs
-	/// land, and whether the signature holds.
+	/// Print the record in force: the family, the policies, the epoch,
+	/// and whether the signature holds.
 	Show(ShowArgs),
-	/// Write the first doc — epoch 1, this box, root tier. First boot does
-	/// this for a new household; this is the same thing for a box that was
-	/// set up by hand.
+	/// Write the first record — epoch 1, this box, root tier. First boot
+	/// does this for a new household; this is the same thing for a box that
+	/// was set up by hand.
 	Init(InitArgs),
 	/// Epoch+1 and sign. The root key is required, which is the point.
 	Sign(SignArgs),
-	/// Hand the doc in force to the peers.
+	/// Hand the record in force to the peers.
 	Push(PushArgs),
-	/// Move a dataset's pen to another node. The prevent posture, elected
+	/// Move a dataset's pen to another box. The prevent posture, elected
 	/// knowingly for a long relocation.
 	Checkout(CheckoutArgs),
 }
@@ -92,16 +92,16 @@ pub struct DocArgs {
 	/// The symmetric sealing key (default: $K_FAMILY).
 	#[arg(long = "k-family", value_name = "FILE")]
 	pub family: Option<PathBuf>,
-	/// This node's Ed25519 signing key (default: $K_NODE). Its public half
-	/// is this box's name in the doc.
+	/// This box's Ed25519 signing key (default: $K_NODE). Its public half
+	/// is this box's name in the record.
 	#[arg(long = "k-node", value_name = "FILE")]
 	pub node: Option<PathBuf>,
 	/// The family root's secret (default: $K_ROOT). Only the root-tier box
 	/// has one, and only it can sign.
 	#[arg(long = "k-root", value_name = "FILE")]
 	pub root: Option<PathBuf>,
-	/// Its public half (default: $K_ROOT_PUB) — what every node checks the
-	/// doc against.
+	/// Its public half (default: $K_ROOT_PUB) — what every box checks the
+	/// record against.
 	#[arg(long = "k-root-pub", value_name = "FILE")]
 	pub root_pub: Option<PathBuf>,
 }
@@ -120,8 +120,9 @@ pub struct ShowArgs {
 pub struct InitArgs {
 	#[command(flatten)]
 	pub doc: DocArgs,
-	/// The unit `spread` counts (default: $POOL_HOUSEHOLD, else `home`).
-	/// Two copies in one house are one fire.
+	/// The household this box is in — the fire `facts` and `blobs` count
+	/// (default: $POOL_HOUSEHOLD, else `home`). Two copies in one house are
+	/// one fire.
 	#[arg(long, value_name = "NAME")]
 	pub household: Option<String>,
 }
@@ -130,7 +131,7 @@ pub struct InitArgs {
 pub struct SignArgs {
 	#[command(flatten)]
 	pub doc: DocArgs,
-	/// A hand-edited TOML body to sign. Without it the doc in force is
+	/// A hand-edited TOML body to sign. Without it the record in force is
 	/// signed unchanged, which bumps the epoch and fences everyone behind.
 	#[arg(long, value_name = "FILE")]
 	pub file: Option<PathBuf>,
@@ -146,14 +147,14 @@ pub struct PushArgs {
 pub struct CheckoutArgs {
 	#[command(flatten)]
 	pub doc: DocArgs,
-	/// The dataset whose pen moves — `<node>/<service>`, the way the doc
-	/// spells it.
+	/// The dataset whose pen moves — `chunk`, or `tuvok/chunk` on a legacy
+	/// record.
 	pub dataset: String,
-	/// The node taking the pen. It has to be enrolled, and it has to be able
-	/// to serve: a blind holder holds ciphertext and can't be an owner.
-	#[arg(long, value_name = "NODE")]
+	/// The box taking the pen. It has to be enrolled, and it has to be able
+	/// to serve: a blind holder holds ciphertext and can't be a writer.
+	#[arg(long, value_name = "BOX")]
 	pub to: String,
-	/// Attest that the node losing the pen is dead — the one override on a
+	/// Attest that the box losing the pen is dead — the one override on a
 	/// flip that cannot be fenced. Flipping away from a corpse can't split a
 	/// brain that isn't there; flipping away from a box that was merely
 	/// asleep costs conflict copies when it returns and demotes.
@@ -239,7 +240,7 @@ fn show(args: ShowArgs) -> PoolResult<()> {
 		// `doc show` with no --body is the one that consoles.
 		let Some(body) = report.body() else {
 			return Err(PoolError::NotFound(format!(
-				"No placement doc at {:?}, so there is no body to print. Plain \
+				"There is no record at {:?}, so there is no body to print. Plain \
 				 `talebox doc show` says what this box is instead.",
 				report.doc_path
 			)));
@@ -347,11 +348,11 @@ impl fmt::Display for ShowReport {
 			State::Unreadable(why) => {
 				return write!(
 					f,
-					"There is a placement doc at {:?} and it cannot be read.\n  \
+					"There is a record at {:?} and it cannot be read.\n  \
 					 {why}\n\n\
-					 Nothing on this box acts on a doc it can't parse, so the node \
-					 is running local-only. Take the doc again from the root node \
-					 (`talebox doc push` there), or delete the file to go back to a \
+					 Nothing on this box acts on a record it can't parse, so the node \
+					 is\nrunning local-only. Take the record again from the root box \
+					 (`talebox doc\npush` there), or delete the file to go back to a \
 					 federation of zero.",
 					self.doc_path
 				);
@@ -363,7 +364,7 @@ impl fmt::Display for ShowReport {
 			} => (signed, doc, checked),
 		};
 
-		writeln!(f, "placement doc  {:?}", self.fed_dir)?;
+		writeln!(f, "record       {:?}", self.fed_dir)?;
 		writeln!(
 			f,
 			"  epoch      {}   (highest this box has accepted: {})",
@@ -383,8 +384,8 @@ impl fmt::Display for ShowReport {
 				writeln!(
 					f,
 					"  signature  unchecked \u{2014} this is a parse, not a check. A box \
-					 with no\n             root public half can't tell its family's doc \
-					 from a stranger's."
+					 with no\n             root public half can't tell its family's \
+					 record from a stranger's."
 				)?;
 			},
 			Checked::Failed(why) => {
@@ -392,12 +393,11 @@ impl fmt::Display for ShowReport {
 				writeln!(f, "  signature  DOES NOT VERIFY \u{2014} {why}")?;
 				writeln!(
 					f,
-					"             Do not act on this. Take the doc again from the root \
-					 node."
+					"             Do not act on this. Take the record again from the \
+					 root box."
 				)?;
 			},
 		}
-
 		match doc.node_by_key(&self.me) {
 			Some((name, entry)) => writeln!(
 				f,
@@ -407,23 +407,30 @@ impl fmt::Display for ShowReport {
 			)?,
 			None => writeln!(
 				f,
-				"  this box   not in this doc \u{2014} node {}\n             it holds and \
-				 verifies, and owns nothing by prefix",
+				"  this box   not in this record \u{2014} box {}\n             it holds \
+				 and verifies, and no dataset's write names it",
 				hex::encode(self.me)
 			)?,
 		}
 
+		// The family: one line a box, its address under it. This half is
+		// what a person reads with their eyes, so it stays one screen even
+		// when the record doesn't.
+		writeln!(f, "\n  boxes      {}", doc.boxes.len())?;
 		let total: u32 = doc.placement_nodes().iter().map(|n| n.share).sum();
-		writeln!(f, "  boxes      {}", doc.boxes.len())?;
 		for (name, entry) in &doc.boxes {
 			writeln!(
 				f,
-				"    {:<7} {:<7} {:<10} share {:<4} {}{}",
-				name,
+				"    {name:<8} {:<7} {:<9} share {:<4} {}{}{}",
 				entry.tier().as_str(),
 				entry.household,
 				entry.share,
 				placement_of(entry, total),
+				if entry.pin.is_empty() {
+					String::new()
+				} else {
+					format!("  pin {}", entry.pin.join(", "))
+				},
 				if entry.key == self.me {
 					"  \u{2190} this box"
 				} else {
@@ -433,44 +440,34 @@ impl fmt::Display for ShowReport {
 			match entry.at.is_empty() {
 				true => writeln!(
 					f,
-					"    {:<7} no address \u{2014} nobody dials it; it dials out",
-					""
+					"             no address \u{2014} nobody dials it; it dials out"
 				)?,
-				false => writeln!(f, "    {:<7} {}", "", entry.at.join(", "))?,
-			}
-			for pin in &entry.pin {
-				writeln!(f, "    {:<7} pin {}", "", pin)?;
+				false => writeln!(f, "             at {}", entry.at.join(", "))?,
 			}
 		}
 
+		// Effective policy: the defaults line is the floor, and each dataset
+		// line is that dataset's overrides already merged over it.
 		writeln!(
 			f,
-			"  datasets   named bare; a writer says which box holds the history"
+			"\n  datasets   named bare; write names the box that holds the history"
 		)?;
 		if doc.datasets.is_empty() {
 			writeln!(
 				f,
-				"             no overrides \u{2014} which is the healthy case."
+				"             no overrides \u{2014} every dataset follows the defaults."
 			)?;
 		}
 		for dataset in doc.datasets.keys() {
-			let policy = doc.policy_for(dataset);
-			if let Write::Boxes(names) = &policy.write {
-				if names.len() == 1 {
-					writeln!(f, "    {dataset} \u{2192} {}", names[0])?;
-				}
-			}
-			if doc.datasets.get(dataset) != Some(&DatasetEntry::default()) {
-				writeln!(f, "    {dataset}   {}", policy_line(&policy))?;
-			}
+			writeln!(
+				f,
+				"    {dataset:<12} {}",
+				policy_line(&doc.policy_for(dataset))
+			)?;
 		}
 		writeln!(f, "  defaults   {}", policy_line(&doc.dataset_defaults))?;
 
-		writeln!(f, "\n  the body, as signed:")?;
-		for line in signed.doc.lines() {
-			writeln!(f, "    {line}")?;
-		}
-		Ok(())
+		write!(f, "\n  last sign  {}", last_sign(&signed.doc, doc.epoch))
 	}
 }
 
@@ -483,7 +480,7 @@ impl fmt::Display for Unfederated<'_> {
 	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
 		writeln!(
 			f,
-			"This box isn't federated yet \u{2014} no placement doc at {:?}.",
+			"This box isn't federated yet \u{2014} no record at {:?}.",
 			self.0
 		)?;
 		writeln!(
@@ -494,7 +491,7 @@ impl fmt::Display for Unfederated<'_> {
 		)?;
 		write!(
 			f,
-			"\nA doc arrives one of three ways: first boot writes an epoch-1 one \
+			"\nA record arrives one of three ways: first boot writes an epoch-1 one \
 			 for a\nnew household, `talebox doc init` writes one for a box that \
 			 already has a\npool, and the join ceremony delivers the family's."
 		)
@@ -597,13 +594,7 @@ pub fn bootstrap(
 	if addrs.is_empty() {
 		// `Doc::check` says the same thing in the record's words. A person at
 		// a terminal needs the knob that fixes it, not the rule it broke.
-		return Err(PoolError::Refused(
-			"This box knows no address of its own, and a record needs one box anyone \
-			 can dial \u{2014} set TALEBOX_ADDR to the front door other boxes reach you \
-			 at (or bind this box's own door to a host, not a wildcard), then run \
-			 this again."
-				.into(),
-		));
+		return Err(no_address());
 	}
 	let node = Doc::node_name(&pool.node_public());
 	let doc = Doc::bootstrap_at(&node, pool.node_public(), household, addrs.clone());
@@ -623,13 +614,25 @@ pub fn bootstrap(
 	}))
 }
 
+/// The refusal a box with no address meets on the founding path.
+///
+/// `Doc::check` says the same thing in the record's words, and
+/// [`bootstrap`] would raise it after minting the root key. First boot
+/// wants it *before* it asks a human where the box lives, so the sentence
+/// lives here once and both callers say it identically.
+pub(crate) fn no_address() -> PoolError {
+	PoolError::Refused(
+		"This box knows no address of its own, and a record needs one box anyone \
+		 can dial \u{2014} set TALEBOX_ADDR to the front door other boxes reach you at \
+		 (or bind this box's own door to a host, not a wildcard), then run this \
+		 again."
+			.into(),
+	)
+}
+
 impl fmt::Display for Bootstrap {
 	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-		writeln!(
-			f,
-			"wrote the first placement doc \u{2014} epoch {}",
-			self.epoch
-		)?;
+		writeln!(f, "wrote the first record \u{2014} epoch {}", self.epoch)?;
 		writeln!(
 			f,
 			"  this box   {}, household {}, root tier",
@@ -1112,9 +1115,9 @@ pub fn plan_move(doc: &Doc, dataset: &str, to: &str) -> PoolResult<Move> {
 
 	let Some(entry) = doc.node(to) else {
 		return Err(PoolError::Refused(format!(
-			"'{to}' is not a node in this placement doc, so it cannot hold a pen. \
-			 Enrol it first \u{2014} the join ceremony is `talebox join`, or the invite \
-			 screen in auth's admin."
+			"'{to}' is not a box in this record, so it cannot hold a pen. Enrol it \
+			 first \u{2014} the join ceremony is `talebox join`, or the invite screen in \
+			 auth's admin."
 		)));
 	};
 	// Serving means unsealing. A blind holder holds ciphertext and has no
@@ -1124,24 +1127,24 @@ pub fn plan_move(doc: &Doc, dataset: &str, to: &str) -> PoolResult<Move> {
 	if !entry.serves() {
 		return Err(PoolError::Refused(format!(
 			"'{to}' is a {} \u{2014} it holds ciphertext and has no key to unseal it \
-			 with, so it cannot be an owner. Owning means serving reads and \
+			 with, so it cannot be the writer. Writing means serving reads and \
 			 accepting writes in plaintext.\nGive it the member tier first, or pick \
-			 a node that already has it.",
+			 a box that already has it.",
 			entry.tier().as_str()
 		)));
 	}
 
 	let Some(from) = doc.owner_of(dataset).map(|v| v.to_owned()) else {
 		return Err(PoolError::Refused(format!(
-			"'{dataset}' has no owner in this doc, so there is no pen to move. \
-			 Ownership follows the prefix: a dataset whose first quint names no node \
-			 is local everywhere, which is chapter 2 and works fine."
+			"'{dataset}' has no writer in this record, so there is no pen to move. \
+			 A dataset whose first quint names no box is local everywhere, which is \
+			 chapter 2 and works fine."
 		)));
 	};
 	if from == to {
 		return Err(PoolError::Refused(format!(
-			"'{to}' already holds '{dataset}'. Nothing to do, and a doc signed to say \
-			 so would fence every peer for no reason."
+			"'{to}' already holds '{dataset}'. Nothing to do, and a record signed to \
+			 say so would fence every peer for no reason."
 		)));
 	}
 
@@ -1765,7 +1768,7 @@ fn filed_epoch(fed_dir: &Path) -> u64 {
 /// [`common::federation`] is the long form.
 fn tier_means(tier: Tier) -> &'static str {
 	match tier {
-		Tier::Root => "mints ids, serves reads, signs the doc",
+		Tier::Root => "mints ids, serves reads, signs the record",
 		Tier::Member => "holds the family key, serves reads",
 		Tier::Blind => "holds ciphertext, serves nothing plaintext",
 	}
@@ -1803,12 +1806,58 @@ fn write_line(write: &Write) -> String {
 
 fn policy_line(policy: &DatasetPolicy) -> String {
 	format!(
-		"facts {}, blobs {}, write {}, keep {}",
+		"facts {}, blobs {}, write {}, history {}",
 		width_line(policy.facts),
 		width_line(policy.blobs),
 		write_line(&policy.write),
 		policy.history
 	)
+}
+
+/// What `show` can say about the sign that put the body in force.
+///
+/// A record keeps no older body: [`Fed::sign`] overwrites `doc.json`, and
+/// the fence beside it is one number. So there is no diff to replay, and
+/// inventing one would be fiction. What the box *can* read is whether the
+/// body is still written in the old spelling — [`Doc::from_toml`]
+/// normalizes on every read, and only a signature persists the new spelling
+/// — so for those the honest answer is what the next sign will rewrite.
+/// That is how `doc show` answers family.md's acceptance 7 for a box whose
+/// last sign left no history behind.
+fn last_sign(body: &str, epoch: u64) -> String {
+	if old_spelling(body) {
+		format!(
+			"epoch {epoch} \u{2014} the body in force is signed in the old spelling; the\n             \
+			 next sign rewrites it in the record's words: nodes \u{2192} boxes,\n             \
+			 node_pk \u{2192} key, caps \u{2192} root/blind/mobile, weight \u{2192} share,\n             \
+			 addrs \u{2192} at, pin loses its closure, policy.default \u{2192}\n             \
+			 dataset_defaults, copies \u{2192} blobs, keep \u{2192} history, and a\n             \
+			 \"box/name\" dataset loses its prefix (write names the box)."
+		)
+	} else {
+		format!(
+			"epoch {epoch} \u{2014} in the record's words. A record keeps no older body,\n             \
+			 so the diff its signing printed is not re-readable here."
+		)
+	}
+}
+
+/// Is this signed body written in the old spelling — `nodes` where the
+/// record says `boxes`, `policy` where it says `dataset_defaults`?
+///
+/// [`Doc::from_toml`] reads both and [`Doc::to_toml`] writes only the new
+/// one, so a body like this is one sign away from being rewritten in the
+/// record's words. The question is asked of the signed text — the same
+/// bytes the signature covers — and a comment that happens to look like an
+/// old table header would only over-report a rewrite, never misread a
+/// signature.
+fn old_spelling(body: &str) -> bool {
+	let table = |name: &str| {
+		body
+			.lines()
+			.any(|line| line.trim_start().starts_with(&format!("[{name}.")))
+	};
+	table("nodes") || (table("policy") && !table("boxes"))
 }
 
 #[cfg(test)]
@@ -1825,8 +1874,6 @@ mod tests {
 	//! The unreachable peer is a real address with nothing behind it, so the
 	//! partition under test is the one a dropped household link produces
 	//! rather than a mocked-out `Err`.
-
-	use std::collections::BTreeSet;
 
 	use super::*;
 
@@ -2015,7 +2062,7 @@ mod tests {
 		let why = plan_move(&doc, &format!("{me}/chunk"), "lusab")
 			.unwrap_err()
 			.to_string();
-		assert!(why.contains("not a node"), "{why}");
+		assert!(why.contains("not a box"), "{why}");
 		assert!(why.contains("join ceremony"), "{why}");
 	}
 
@@ -2026,7 +2073,7 @@ mod tests {
 		let why = plan_move(&doc, "lusab/chunk", &peer)
 			.unwrap_err()
 			.to_string();
-		assert!(why.contains("no owner"), "{why}");
+		assert!(why.contains("no writer"), "{why}");
 
 		// …and moving a pen to the hand already holding it fences every peer
 		// for nothing.

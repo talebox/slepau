@@ -13,7 +13,7 @@
 //! | PASETO keys | files absent | minted by `auth::keys::generate` |
 //! | pool keys | files absent | minted by `Pool::open_at` (auto) |
 //! | family root key | file absent | minted by `RootKey::load_or_mint` |
-//! | the placement doc | absent from the pool | epoch 1, this node, root tier, at the address the box knows ([`my_addrs`]) — signed and printed |
+//! | the record | absent from the pool | epoch 1, this box, root tier, the household a person names (its own name on a bare Enter), at the address the box knows ([`my_addrs`]) — signed and printed |
 //! | the front door | — | nothing to install: the binary routes itself (`crate::web`); the URL is printed |
 //! | the first super | nobody in auth's DB | the account prompt: username + password, written into auth's DB (docs/auth_roles.md, Decision 3) |
 //! | escrow (object #0) | absent from the pool | the ceremony: passphrase generated, printed once, human confirms |
@@ -38,8 +38,9 @@ use std::{
 	path::{Path, PathBuf},
 };
 
+use common::federation::Doc;
 use pool::{
-	K_FAMILY, K_NODE, K_ROOT, K_ROOT_PUB, POOL_HOUSEHOLD, Pool, PoolError, PoolResult,
+	K_FAMILY, K_NODE, K_ROOT, K_ROOT_PUB, Pool, PoolError, PoolResult,
 	escrow::{Secrets, escrow_seal},
 };
 
@@ -153,7 +154,7 @@ pub fn run() -> PoolResult<()> {
 			// signal that the box is up. The invariants are still checked
 			// like every other: a box set up by hand that has no super gets
 			// the same prompt on its next interactive boot.
-			ensure_doc(&pool)?;
+			ensure_doc(&pool, &household(&pool, false)?, my_addrs())?;
 			ensure_super(&pool)?;
 			ensure_escrow(&pool)?;
 			Ok(())
@@ -171,7 +172,14 @@ pub fn run() -> PoolResult<()> {
 		// the tale's order (docs/tales/its_alive.md): the ceremony first,
 		// then the box hands you somewhere to go.
 		BootPath::NewHousehold => {
-			ensure_doc(&pool)?;
+			// A record needs one box anyone can dial. Say so before asking
+			// a human anything, not after — `doc::no_address` is the one
+			// sentence both founding paths refuse with.
+			let addrs = my_addrs();
+			if addrs.is_empty() {
+				return Err(crate::doc::no_address());
+			}
+			ensure_doc(&pool, &household(&pool, true)?, addrs)?;
 			ensure_super(&pool)?;
 			ensure_escrow(&pool)?;
 			println!();
@@ -508,23 +516,25 @@ fn ensure_pool() -> PoolResult<Pool> {
 	Ok(pool)
 }
 
-/// The epoch-1 placement doc — "a federation of one", in fact rather than
-/// in spirit — and the family root key that signs it.
+/// The epoch-1 record — "a federation of one", in fact rather than in
+/// spirit — and the family root key that signs it.
 ///
-/// No new human question: the root key is minted exactly the way the pool's
-/// keys are, because a box that can hold photos and cannot say who is in
-/// the family is a half-built box. Writing the doc on day one means every
-/// mechanism downstream — routing, placement, fencing — has something to
-/// read from the first second, and the second node is a diff rather than a
-/// migration.
+/// The household is the one answer this asks a human for, and [`household`]
+/// has already asked it: a number on `facts` or `blobs` counts households,
+/// so the box has to say which fire it sits in. The root key itself is
+/// minted exactly the way the pool's keys are, because a box that can hold
+/// photos and cannot say who is in the family is a half-built box. Writing
+/// the record on day one means every mechanism downstream — routing,
+/// placement, fencing — has something to read from the first second, and
+/// the second box is a diff rather than a migration.
 ///
-/// The node's name is printed because it is the first quint of every ID
-/// this box will ever mint. The human should meet it now, not the first
-/// time they see it in a URL.
-fn ensure_doc(pool: &Pool) -> PoolResult<()> {
+/// The box's name is printed because it is the first quint of every ID this
+/// box will ever mint. The human should meet it now, not the first time
+/// they see it in a URL.
+fn ensure_doc(pool: &Pool, household: &str, addrs: Vec<String>) -> PoolResult<()> {
 	let secret = PathBuf::from(env_or("K_ROOT", K_ROOT.as_str()));
 	let public = PathBuf::from(env_or("K_ROOT_PUB", K_ROOT_PUB.as_str()));
-	match crate::doc::bootstrap(pool, &POOL_HOUSEHOLD, &secret, &public, my_addrs())? {
+	match crate::doc::bootstrap(pool, household, &secret, &public, addrs)? {
 		Bootstrapped::Already { epoch, .. } => {
 			println!("Placement doc: found (epoch {epoch})");
 		},
@@ -546,6 +556,40 @@ fn ensure_doc(pool: &Pool) -> PoolResult<()> {
 		},
 	}
 	Ok(())
+}
+
+/// The household a founding box writes: where it lives, the fire a number on
+/// `facts` or `blobs` counts.
+///
+/// A person at the terminal is asked where the box lives, and a bare Enter
+/// means a household of its own — the box's own derived name, which is the
+/// same answer the record gives a box that says nothing. `POOL_HOUSEHOLD`
+/// is the override it has always been, so a box the config already houses
+/// is not asked. With nobody at the terminal and nothing configured, the box
+/// takes its own name; the old fallback, the literal `home`, claimed every
+/// box shared one fire. The variable is read raw, not through
+/// [`pool::POOL_HOUSEHOLD`]: that static's own `home` fallback is the old
+/// claim in disguise, and this has to tell *set* from unset.
+fn household(pool: &Pool, ask: bool) -> PoolResult<String> {
+	let own = Doc::node_name(&pool.node_public());
+	if let Ok(set) = std::env::var("POOL_HOUSEHOLD") {
+		let set = set.trim();
+		if !set.is_empty() {
+			return Ok(set.to_owned());
+		}
+	}
+	if !ask || !is_tty() {
+		return Ok(own);
+	}
+	println!();
+	println!("Where does this box live?");
+	print!("Household [{own}]: ");
+	io::stdout().flush().ok();
+	Ok(match io::stdin().lock().lines().next() {
+		Some(Ok(typed)) if !typed.trim().is_empty() => typed.trim().to_owned(),
+		// A bare Enter — or no answer at all — is a household of its own.
+		_ => own,
+	})
 }
 
 /// Says where the browser reaches the box. Nothing to install and nothing

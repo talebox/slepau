@@ -17,7 +17,7 @@
 use std::{fs, path::Path, process::Output};
 
 use common::federation::{Doc, SignedDoc, Tier};
-use pool::{Pool, escrow::Escrow, seal::read_key32};
+use pool::{Pool, escrow::Escrow, release::RootKey, seal::read_key32};
 
 use crate::{node, tmp::TmpDir};
 
@@ -116,7 +116,10 @@ fn first_boot_signs_an_epoch_one_doc_naming_this_box_root() {
 		Tier::Root,
 		"the founding box holds the pen: {printed}"
 	);
-	assert_eq!(entry.household, "home", "POOL_HOUSEHOLD's default");
+	assert_eq!(
+		entry.household, name,
+		"no household named, so its own name is the honest answer: {printed}"
+	);
 
 	// And the human met the name, because it is the prefix of every id
 	// this box will ever mint.
@@ -176,7 +179,7 @@ fn show_on_an_unfederated_box_is_friendly() {
 }
 
 #[test]
-fn show_prints_the_doc_the_epoch_and_that_it_verifies() {
+fn show_prints_the_family_the_epoch_and_that_it_verifies() {
 	let dir = tmp("show");
 	ok(&talebox(&dir, &["doc", "init"]), "doc init");
 	let text = ok(&talebox(&dir, &["doc", "show"]), "doc show");
@@ -184,13 +187,31 @@ fn show_prints_the_doc_the_epoch_and_that_it_verifies() {
 
 	assert!(text.contains("epoch      1"), "the epoch:\n{text}");
 	assert!(text.contains("signature  verifies"), "the check:\n{text}");
-	assert!(text.contains(&me), "which node this box is:\n{text}");
-	assert!(text.contains("a writer says"), "who writes what:\n{text}");
 	assert!(
-		text.contains("of new blobs"),
-		"the placement share:\n{text}"
+		text.contains(&format!("this box   {me}")),
+		"which box this is:\n{text}"
 	);
-	assert!(text.contains("[boxes."), "the body, as signed:\n{text}");
+	assert!(text.contains("boxes      1"), "the family:\n{text}");
+	assert!(
+		text.contains("defaults   facts everywhere, blobs 2, write member"),
+		"the policies:\n{text}"
+	);
+	assert!(
+		text.contains("last sign  epoch 1"),
+		"and what the sign left:\n{text}"
+	);
+
+	// Acceptance 7: one screen. The signed body is behind `--body` now, so
+	// a one-box family is a dozen lines, not a page of TOML.
+	assert!(
+		text.lines().count() <= 24,
+		"doc show should fit one screen ({} lines):\n{text}",
+		text.lines().count()
+	);
+	assert!(
+		!text.contains("[boxes."),
+		"the body is not the human view any more:\n{text}"
+	);
 
 	// `--body` is the other half of the edit loop: it prints bytes, and
 	// exactly the bytes that were signed.
@@ -203,6 +224,127 @@ fn show_prints_the_doc_the_epoch_and_that_it_verifies() {
 		envelope(&dir).doc,
 		"--body is the signed text, verbatim"
 	);
+}
+
+/// **The whole family on one screen** — family.md acceptance 7: boxes,
+/// policies, epoch, and what the last sign changed. A rich record: three
+/// boxes (root, member, blind+mobile), an address, a pin, a dataset whose
+/// policy leaves the defaults.
+#[test]
+fn show_fits_a_whole_family_on_one_screen() {
+	let dir = tmp("show_family");
+	ok(&talebox(&dir, &["doc", "init"]), "doc init");
+	let me = Doc::node_name(&node_public(&dir));
+	let peer = Doc::node_name(&[7u8; 32]);
+	let blind = Doc::node_name(&[8u8; 32]);
+
+	let edited = dir.join("family.toml");
+	fs::write(
+		&edited,
+		format!(
+			"{}\n\
+			 [boxes.{peer}]\n\
+			 at = [\"https://south.example:4000\"]\n\
+			 key = \"ed25519:{}\"\n\
+			 household = \"south\"\n\
+			 share = 2\n\
+			 pin = [\"chunk\"]\n\
+			 \n\
+			 [boxes.{blind}]\n\
+			 key = \"ed25519:{}\"\n\
+			 household = \"east\"\n\
+			 blind = true\n\
+			 mobile = true\n\
+			 \n\
+			 [datasets.samn]\n\
+			 facts = \"writer\"\n\
+			 blobs = \"writer\"\n\
+			 write = \"{me}\"\n",
+			envelope(&dir).doc,
+			hex::encode([7u8; 32]),
+			hex::encode([8u8; 32])
+		),
+	)
+	.unwrap();
+	ok(
+		&talebox(&dir, &["doc", "sign", "--file", edited.to_str().unwrap()]),
+		"doc sign --file",
+	);
+
+	let text = ok(&talebox(&dir, &["doc", "show"]), "doc show");
+	for needle in [
+		"boxes      3",
+		peer.as_str(),
+		"south",
+		"pin chunk",
+		"https://south.example:4000",
+		"blind",
+		"mobile",
+		"facts writer, blobs writer, write ",
+		"defaults   facts everywhere, blobs 2, write member",
+		"epoch 2",
+	] {
+		assert!(text.contains(needle), "missing {needle:?}:\n{text}");
+	}
+	assert!(
+		text.lines().count() <= 26,
+		"a three-box family should still fit one screen ({} lines):\n{text}",
+		text.lines().count()
+	);
+}
+
+/// **What the last migration sign changed.** A record keeps no older body,
+/// so `doc show` cannot replay a diff that was never kept; what it *can*
+/// say is that the body in force is still signed in the old spelling, and
+/// what the next sign will rewrite. Acceptance 7's clause, answered
+/// honestly (the slice report says why).
+#[test]
+fn show_names_the_rewrite_a_record_signed_in_the_old_spelling_is_owed() {
+	let dir = tmp("show_old");
+	ok(&talebox(&dir, &["doc", "init"]), "doc init");
+
+	// The old spelling as a box would have signed it before this wave:
+	// `nodes`, `caps`, `weight`, `addrs`, and a `policy.default` table.
+	let name = Doc::node_name(&node_public(&dir));
+	let old = format!(
+		"format = 1\n\
+		 epoch = 7\n\
+		 \n\
+		 [policy.default]\n\
+		 copies = 2\n\
+		 keep = \"90d,12m\"\n\
+		 \n\
+		 [nodes.{name}]\n\
+		 addrs = [\"http://127.0.0.1:4000\"]\n\
+		 node_pk = \"{}\"\n\
+		 household = \"home\"\n\
+		 caps = [\"member\", \"root\"]\n\
+		 weight = 1\n",
+		hex::encode(node_public(&dir))
+	);
+	let key = RootKey::load(&dir.join("root.k"))
+		.unwrap()
+		.expect("doc init minted the root secret");
+	let sig = key.sign_bytes(&SignedDoc::signing_payload(&old));
+	let signed = SignedDoc {
+		doc: old,
+		root: key.public(),
+		sig,
+	};
+	fs::write(doc_path(&dir), serde_json::to_string(&signed).unwrap()).unwrap();
+
+	let text = ok(&talebox(&dir, &["doc", "show"]), "doc show");
+	assert!(text.contains("epoch      7"), "the old epoch:\n{text}");
+	assert!(
+		text.contains("old spelling") && text.contains("next sign rewrites it"),
+		"the rewrite the next sign owes is named:\n{text}"
+	);
+	assert!(
+		text.contains("nodes") && text.contains("boxes") && text.contains("caps"),
+		"with the old and new spellings:\n{text}"
+	);
+	// The record reads as the new one, whatever spelling the file carries.
+	assert!(text.contains("boxes      1"), "{text}");
 }
 
 // ── sign ───────────────────────────────────────────────────────────────

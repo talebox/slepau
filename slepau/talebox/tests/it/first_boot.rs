@@ -12,6 +12,7 @@ use std::{
 	process::{Command, Stdio},
 };
 
+use common::federation::Doc;
 use pool::Pool;
 
 // `free_port` is the harness's collision-proof counter, not a local
@@ -197,4 +198,71 @@ fn the_first_boot_gate_can_be_skipped() {
 		!stdout.contains("Recovery ceremony"),
 		"the gate didn't run: {stdout}"
 	);
+}
+
+// ── the founding ceremony, one question longer ─────────────────────────
+
+/// **Where does this box live?** The household is the fire a number on
+/// `facts` or `blobs` counts, so first boot asks before it signs — with the
+/// box's own derived name offered, because a box that says nothing is a
+/// household of its own. A typed word wins; a bare Enter keeps the default.
+///
+/// No TTY means no question and the same default, asserted in
+/// `doc::first_boot_signs_an_epoch_one_doc_naming_this_box_root`.
+#[test]
+fn a_founding_human_is_asked_where_the_box_lives() {
+	// `POOL_HOUSEHOLD` empty rather than inherited: the house rule is that
+	// a configured household is not asked about, and the dev env this test
+	// lane loads carries `home`. This is the unconfigured box.
+	let mut own = node::Spawn::new("first_boot", "household_own")
+		.first_boot(true)
+		.interactive()
+		.env("POOL_HOUSEHOLD", "")
+		.start();
+	own.wait_for_line("What do we do?", node::CEREMONY);
+	own.say("1");
+	own.wait_for_line("Where does this box live?", node::CEREMONY);
+	own.say("");
+	own.wait_for_line("Placement doc: signed, epoch 1", node::CEREMONY);
+	let doc = founding_doc(&own);
+	let name = doc.boxes.keys().next().expect("one founding box").clone();
+	assert_eq!(
+		doc.boxes[&name].household,
+		name,
+		"a bare Enter is a household of its own:\n{}",
+		own.output()
+	);
+	own.stop();
+
+	let mut named = node::Spawn::new("first_boot", "household_named")
+		.first_boot(true)
+		.interactive()
+		.env("POOL_HOUSEHOLD", "")
+		.start();
+	named.wait_for_line("What do we do?", node::CEREMONY);
+	named.say("1");
+	named.wait_for_line("Where does this box live?", node::CEREMONY);
+	named.say("north");
+	named.wait_for_line("Placement doc: signed, epoch 1", node::CEREMONY);
+	assert_eq!(
+		founding_doc(&named)
+			.boxes
+			.values()
+			.next()
+			.unwrap()
+			.household,
+		"north",
+		"the human's word is the household:\n{}",
+		named.output()
+	);
+	named.stop();
+}
+
+/// The founding record, read off disk while the ceremony is still asking its
+/// first admin for a password.
+fn founding_doc(box_: &node::Node) -> Doc {
+	let text = fs::read_to_string(box_.file("pool/fed/doc.json"))
+		.expect("the record lands before the rest of the ceremony");
+	let envelope: serde_json::Value = serde_json::from_str(&text).unwrap();
+	Doc::from_toml(envelope["doc"].as_str().expect("a signed body")).unwrap()
 }

@@ -259,7 +259,7 @@ about = "what happened last time each address was dialled"
 [[name]]
 name = "K_PRIVATE"
 scope = "box"
-about = "the PASETO private key"
+about = "the legacy symmetric key, out of the token path since M0; written so older slepau boot"
 
 [[name]]
 name = "K_PUBLIC"
@@ -269,7 +269,7 @@ about = "the PASETO public key"
 [[name]]
 name = "K_SECRET"
 scope = "box"
-about = "the PASETO symmetric key"
+about = "the Ed25519 signing key that mints every login token; K_PUBLIC verifies them"
 
 [[name]]
 name = "K_FAMILY"

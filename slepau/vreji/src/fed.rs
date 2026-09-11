@@ -1,4 +1,4 @@
-//! The `fed/*` record family — what a federated node writes down about the
+//! The `fed/*` record family — what a federated box writes down about the
 //! federation, and how the safety screen and `talebox status` read it back.
 //!
 //! Observability ships *with* the first replica, not after it: operating a
@@ -20,12 +20,21 @@
 //! | `fed_epoch` | whose doc | epoch observed | epoch we held | accepted (1/0) | — |
 //! | `fed_fence` | who owns it now | doc epoch that moved it | writes refused | — | — |
 //! | `fed_heal` | blobs checked | blobs short | copies placed | blobs deferred | bytes copied |
-//! | `fed_beacon` | peer | its doc epoch | its build | its head high-water | free bytes there |
+//! | `fed_beacon` | peer | its doc epoch | its build | its highest head | free bytes there |
 //! | `fed_peer_down` | peer | last beacon heard (unix secs) | seconds silent | its last doc epoch | its last build |
 //! | `fed_k_health` | blobs checked | blobs below policy | worst copies held | copies wanted | households enrolled |
 //! | `fed_key` | who sent it | its doc epoch | what happened (1 took it, 2 already held, 0 refused) | — | — |
 //!
-//! A *peer* is a node name — one quint by construction
+//! One number deserves a caveat before a sentence is built on it:
+//! `fed_beacon`'s fourth column is the **highest** head across every log
+//! the peer carries, because five columns don't hold a map — the author
+//! whose log that mark belongs to is not in the row. Replica currency
+//! therefore reads against this box's own `pool_seal` history, so the one
+//! author its sentence can name is this box: "kilim is behind your log".
+//! Per-author marks — "this box is behind tuvok's log" — are Wave 2's
+//! engine work, not something invented here.
+//!
+//! A *peer* is a box name — one quint by construction
 //! ([`common::federation::Doc::node_name`]), which is 16 bits, so it fits a
 //! column exactly ([`node_id`] / [`node_name`]). A *build* is
 //! [`version_number`]'s encoding — `major`·10⁶ + `minor`·10³ + `patch`, so
@@ -33,11 +42,11 @@
 //!
 //! ## Merged logs are safe by construction
 //!
-//! These series union-merge across nodes like any other, and two nodes
-//! writing `fed_beacon` about the same third node land in one series. That
+//! These series union-merge across boxes like any other, and two boxes
+//! writing `fed_beacon` about the same third box land in one series. That
 //! is why the peer is a *column* and not part of the key: the readers here
 //! fold by peer and keep the newest, so a merged log answers the same
-//! questions a single node's does. Foreign schemas under the same key are
+//! questions a single box's does. Foreign schemas under the same key are
 //! skipped rather than misread — [`common::vreji::RecordValues::parse`]
 //! declines these five-`u64` rows for the same reason [`node_values`]
 //! declines an ip-log row.
@@ -114,12 +123,12 @@ pub const REPLICA_STALE_SECS: u64 = SECS_IN_HOUR;
 
 // ── columns are numbers: the two encodings ─────────────────────────────
 
-/// A node name as a column.
+/// A box name as a column.
 ///
-/// Node names are one quint by construction — [`common::federation::Doc::node_name`]
-/// derives them from the first two bytes of the node key precisely so the
-/// name is 16 bits and can be the first quint of every ID that node mints.
-/// A name that isn't a quint records as `0`; the doc refuses those at
+/// Box names are one quint by construction — [`common::federation::Doc::node_name`]
+/// derives them from the first two bytes of the box's key precisely so the
+/// name is 16 bits and can be the first quint of every ID that box mints.
+/// A name that isn't a quint records as `0`; the record refuses those at
 /// signing time, so a `0` here means a call site invented a name.
 pub fn node_id(name: &str) -> u64 {
 	Proquint::<u16>::from_quint(name)
@@ -184,7 +193,7 @@ pub fn log_key(peer: &str, epoch: u64, took: u64) {
 	log_node(FED_KEY, [node_id(peer), epoch, took, 0, 0]);
 }
 
-/// Writes refused here because this node no longer owns the dataset.
+/// Writes refused here because this box no longer owns the dataset.
 ///
 /// `owner` is who holds the pen now, which is the only part of a fence a
 /// person can act on ("your app is talking to the wrong box"). The dataset's
@@ -217,9 +226,12 @@ pub fn log_heal(r: &HealResult) {
 
 /// A peer's beacon, as heard here.
 ///
-/// The head high-water is the **highest sequence across every dataset the
-/// peer beacons**, because "is my replica current?" is a per-node question
-/// before it is a per-dataset one, and five columns don't hold a map.
+/// Column 3 is the **highest head across every log the peer carries**, not
+/// a per-author mark: the beacon has a map, the row doesn't. It is read
+/// against this box's own `pool_seal` history, so that is the log replica
+/// currency can name — "kilim is behind your log". How far behind *this
+/// box* is on tuvok's log needs per-author marks, which Wave 2's engine
+/// lands; the screen does not fake it.
 ///
 /// [`Beacon::secs`] is not a column: the record's own timestamp is when *we*
 /// heard it, and that is what [`PEER_DOWN_SECS`] must be measured against —
@@ -237,7 +249,7 @@ pub fn log_beacon(b: &Beacon) {
 /// A peer that has been silent longer than [`PEER_DOWN_SECS`].
 ///
 /// The screen derives down-ness from beacon age on its own, so this record
-/// is not what makes a peer down — it is the *account* of when this node
+/// is not what makes a peer down — it is the *account* of when this box
 /// noticed, which is what survives into a merged log and answers "how long
 /// has north actually been off" after everyone is back.
 pub fn log_peer_down(
@@ -260,10 +272,10 @@ pub fn log_peer_down(
 ///
 /// The companion of [`log_heal`] — same pass, two records, because a heal
 /// says what it *did* and this says where the pool stands. `households` is
-/// the count enrolled in the doc's placement set, not the count holding any
-/// one blob: with `copies:2` and two households a fire leaves one copy and
-/// nowhere to heal into, and the screen can only say so if it knows there is
-/// no third house.
+/// the count enrolled in the record, not the count holding any one blob:
+/// with `blobs = 2` and two households a fire leaves one copy and nowhere
+/// to heal into, and the screen can only say so if it knows there is no
+/// third house.
 ///
 /// `0` in any slot means "the pass didn't say", never "none" — the readers
 /// treat an unknown `wanted` as a column they must stay quiet about rather
@@ -289,7 +301,7 @@ pub fn log_k_health(
 /// One [`log_node`] record as (seconds, five columns), or `None` for a row
 /// written under some other schema.
 ///
-/// The check is the whole reason a merged multi-node log is safe: an ip-log
+/// The check is the whole reason a merged multi-box log is safe: an ip-log
 /// row under the same key is skipped rather than read as a sequence number,
 /// exactly as [`common::vreji::RecordValues::parse`] skips these.
 pub fn node_values(r: &Record) -> Option<(u64, [u64; 5])> {
@@ -309,7 +321,7 @@ pub fn node_values(r: &Record) -> Option<(u64, [u64; 5])> {
 /// (VREJI-1). The same 90 days media keeps its op-log for.
 ///
 /// Everything else the screen reads is a newest-per-key or a
-/// newest-per-node, folded off the stream without holding any of it —
+/// newest-per-box, folded off the stream without holding any of it —
 /// sonnerie reads a key oldest-first and has no time index, so the pass
 /// is still a pass over the key's whole history, but a year of beacons is
 /// never a `Vec` in memory again. A peer further behind than the window
@@ -353,30 +365,36 @@ pub fn node_records(db: &DatabaseReader, key: &str, since: u64) -> Vec<(u64, [u6
 /// skew columns are rows of these.
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct Peer {
+	/// Its name in the record — one quint.
 	pub node: String,
-	/// When this node last *heard* it — our clock, never the peer's.
+	/// When this box last *heard* it — our clock, never the peer's.
 	pub at: u64,
 	pub silent_secs: u64,
 	/// Silent past [`PEER_DOWN_SECS`], or explicitly written down as gone.
 	pub down: bool,
 	pub epoch: u64,
 	pub build: String,
-	/// Its head high-water, across every dataset it beacons.
+	/// The highest head it carries, across every log it beacons — one
+	/// number, not a map. The row cannot say whose log the mark is from
+	/// (see [`log_beacon`]).
 	pub seq: u64,
 	pub free_bytes: u64,
-	/// How old the newest write it holds is, here. `0` is current.
+	/// How old the newest of *this box's* seals it holds is, here. `0` is
+	/// current.
 	///
-	/// Measured against our own seal history rather than against a clock:
-	/// a peer at sequence 12 is as current as this pool was when it sealed
-	/// 12, which is a sentence a person can act on. "Two sequences behind"
-	/// is not.
+	/// The ruler is this box's own `pool_seal` history, so the log the gap
+	/// is on is this box's — the one author this row can name. A peer at
+	/// sequence 12 is as current as this pool was when it sealed 12, which
+	/// is a sentence a person can act on; "two sequences behind" is not.
+	/// Per-author currency needs per-author marks (Wave 2).
 	pub behind_secs: u64,
+	/// Holds this box's newest seal — or this box has sealed nothing yet.
 	pub current: bool,
 	/// When the wire last carried a completed exchange with it.
 	pub synced_at: Option<u64>,
 }
 
-/// A write this node refused because the pen moved.
+/// A write this box refused because the pen moved.
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct Fence {
 	pub at: u64,
@@ -385,7 +403,7 @@ pub struct Fence {
 	pub refused: u64,
 }
 
-/// Which node runs which build. Accepted at family scale — nodes update one
+/// Which box runs which build. Accepted at family scale — boxes update one
 /// at a time, so skew *is* the release wave working — which is why this is
 /// informational and never red.
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
@@ -405,14 +423,14 @@ pub struct BuildSkew {
 impl BuildSkew {
 	pub fn skewed(&self) -> bool { self.local_behind || !self.behind.is_empty() }
 
-	/// "kilim 0.4.1, this node 0.4.2" — the list a sentence embeds.
+	/// "kilim 0.4.1, this box 0.4.2" — the list a sentence embeds.
 	pub fn listed(&self) -> String {
 		let mut parts: Vec<String> = self
 			.peers
 			.iter()
 			.map(|(node, build)| format!("{node} {build}"))
 			.collect();
-		parts.push(format!("this node {}", self.local));
+		parts.push(format!("this box {}", self.local));
 		parts.join(", ")
 	}
 }
@@ -455,7 +473,7 @@ pub struct Heal {
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct Status {
 	pub now: u64,
-	/// This node's own head high-water, from `pool_seal`.
+	/// This box's own head, the newest sequence in its `pool_seal` history.
 	pub seq: u64,
 	/// The newest doc epoch anybody has been seen operating under.
 	pub epoch: u64,
@@ -463,7 +481,7 @@ pub struct Status {
 	pub build: String,
 	/// One row per peer ever heard from, by name.
 	pub peers: Vec<Peer>,
-	/// The most recent fenced write, if this node has ever lost a pen.
+	/// The most recent fenced write, if this box has ever lost a pen.
 	pub fence: Option<Fence>,
 }
 
@@ -506,7 +524,7 @@ impl Status {
 	///
 	/// Current is two claims and a screen that makes only one of them lies
 	/// by omission: every peer holds what this box has sealed, *and* this box
-	/// holds what its peers have. A node two hundred sequences behind its
+	/// holds what its peers have. A box two hundred sequences behind its
 	/// neighbour would otherwise read as perfectly current, because every
 	/// peer is indeed caught up with **it**.
 	///
@@ -529,14 +547,14 @@ impl Status {
 				));
 			} else if !p.current {
 				said.push(format!(
-					"{} is {} behind this box",
+					"{} is {} behind your log",
 					p.node,
 					pretty_secs(p.behind_secs)
 				));
 			}
 			if p.seq > self.seq {
 				said.push(format!(
-					"this box is {} seq behind {}",
+					"this box is {} seq behind the head {} carries",
 					p.seq - self.seq,
 					p.node
 				));
@@ -576,7 +594,7 @@ impl Display for Status {
 			} else if p.current {
 				"current".to_string()
 			} else {
-				format!("{} behind", pretty_secs(p.behind_secs))
+				format!("{} behind your log", pretty_secs(p.behind_secs))
 			};
 			let head = match p.seq.cmp(&self.seq) {
 				Ordering::Less => format!("{} (-{})", p.seq, self.seq - p.seq),
@@ -648,8 +666,8 @@ pub fn status(db: &DatabaseReader, now: u64) -> Status {
 
 	let mut beacons: BTreeMap<u64, (u64, [u64; 5])> = BTreeMap::new();
 	for (at, v) in node_stream(db, FED_BEACON) {
-		// Newest wins; a merged log interleaves two nodes' hearings of the
-		// same third node and both are equally true, just not equally recent.
+		// Newest wins; a merged log interleaves two boxes' hearings of the
+		// same third box and both are equally true, just not equally recent.
 		let e = beacons.entry(v[0]).or_insert((at, v));
 		if at >= e.0 {
 			*e = (at, v);
@@ -673,7 +691,7 @@ pub fn status(db: &DatabaseReader, now: u64) -> Status {
 	for id in ids {
 		let beacon = beacons.get(&id);
 		let down = downs.get(&id);
-		// A node we only ever wrote down as gone still gets a row: silence is
+		// A box we only ever wrote down as gone still gets a row: silence is
 		// the thing worth seeing, and dropping it would make a dead peer
 		// indistinguishable from one that never existed.
 		let (at, v) = beacon.copied().unwrap_or_else(|| {
@@ -688,7 +706,7 @@ pub fn status(db: &DatabaseReader, now: u64) -> Status {
 			at,
 			silent_secs,
 			// Either we noticed since its last beacon, or it has simply been
-			// quiet for too long — a node that dies before writing the record
+			// quiet for too long — a box that dies before writing the record
 			// must still show as down.
 			down: silent_secs > PEER_DOWN_SECS
 				|| down.map(|(d_at, _)| *d_at >= at).unwrap_or(false),
@@ -726,13 +744,17 @@ pub fn status(db: &DatabaseReader, now: u64) -> Status {
 	}
 }
 
-/// How old, here, the newest write a peer holds is.
+/// How old, here, the newest of this box's writes a peer holds is.
 ///
 /// A peer at sequence `theirs` holds everything this pool had sealed by the
 /// time it reached `theirs` — so the answer is the age of that seal, not a
 /// difference between sequence numbers and not the age of its last beacon. A
 /// peer that has never fallen behind, and a pool that has never sealed, both
 /// answer `0`: current.
+///
+/// The peer's number is the one aggregate head its beacon records, so whose
+/// log the seal is on — this box's — is the only name the row has. See
+/// [`log_beacon`].
 fn behind(seals: &[(u64, u64)], ours: u64, theirs: u64, now: u64) -> u64 {
 	if theirs >= ours {
 		return 0;
@@ -806,7 +828,7 @@ mod tests {
 	#[test]
 	fn a_node_name_survives_the_round_trip() {
 		// One quint in, the same quint out — the column is the name, not a
-		// hash of it, so a merged log reads back as node names.
+		// hash of it, so a merged log reads back as box names.
 		let mut key = [0u8; 32];
 		key[..2].copy_from_slice(&[0x3d, 0x9f]);
 		let name = common::federation::Doc::node_name(&key);
@@ -868,12 +890,16 @@ mod tests {
 		assert!(
 			theirs
 				.verdict()
-				.contains("kilim is 2 hour(s) behind this box")
+				.contains("kilim is 2 hour(s) behind your log"),
+			"{}",
+			theirs.verdict()
 		);
 
 		let ours = status_of(10, vec![peer("kilim", 14, 0)]);
 		assert!(
-			ours.verdict().contains("this box is 4 seq behind kilim"),
+			ours
+				.verdict()
+				.contains("this box is 4 seq behind the head kilim carries"),
 			"{}",
 			ours.verdict()
 		);
@@ -892,7 +918,11 @@ mod tests {
 		assert!(printed.contains("build 0.4.1 (ours 0.4.2)"), "{printed}");
 		assert!(printed.contains("epoch 47 (newest 48)"), "{printed}");
 		assert!(
-			printed.contains("builds: kilim 0.4.1, this node 0.4.2"),
+			printed.contains("2 hour(s) behind your log"),
+			"the gap names the log it is on: {printed}"
+		);
+		assert!(
+			printed.contains("builds: kilim 0.4.1, this box 0.4.2"),
 			"{printed}"
 		);
 	}

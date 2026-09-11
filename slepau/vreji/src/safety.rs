@@ -1,7 +1,7 @@
 //! The safety screen.
 //!
 //! One question — *is the family's data safe?* — answered from the
-//! records the node writes about itself. Everything here is read out of
+//! records the box writes about itself. Everything here is read out of
 //! the local vreji DB (`pool_seal`, `pool_scrub`, `pool_gc`,
 //! `pool_shortfall`, chunk's `chunk_conflict`, and the `fed/*` family in
 //! [`crate::fed`]), plus one `df` for the disk row. No new source of
@@ -11,10 +11,9 @@
 //!
 //! - **green** — sealed recently, last scrub clean, policy satisfied,
 //!   and a spare household to heal into.
-//! - **amber** — a *visible state, never an error*. `copies: 2` ×
-//!   `spread: "households"` is unsatisfiable on one box, so the screen
-//!   says "one household" and explains the shortfall in a sentence a
-//!   family member understands.
+//! - **amber** — a *visible state, never an error*. `blobs = 2` on a
+//!   family of one is unsatisfiable, so the screen says "one household"
+//!   and explains the shortfall in a sentence a family member understands.
 //! - **red** — scrub found a blob that doesn't match its address, or a
 //!   file in a real federation is down to its last copy. The remedy is
 //!   stated and it is honest.
@@ -23,16 +22,18 @@
 //!
 //! Chapter 2 named these and left them empty; the wire fills them:
 //!
-//! - **K-health** ([`KHealth`]) — copies held against copies wanted, and
-//!   across how many households. Two households on `copies: 2` is
-//!   **amber**, not green: a fire leaves one copy and nowhere to heal it
-//!   back to. This column makes that amber *accurate*; it never turns it
-//!   green.
+//! - **K-health** ([`KHealth`]) — blobs holding fewer copies than they
+//!   should, and across how many households. Two households on
+//!   `blobs = 2` is **amber**, not green: a fire leaves one copy and
+//!   nowhere to heal it back to. This column makes that amber *accurate*;
+//!   it never turns it green.
 //! - **Replica currency** ([`crate::fed::Peer`]) — for each peer, how far
-//!   behind its head high-water is, in seconds of this pool's own seal
-//!   history. "Is my replica current?" is answerable from this row alone.
-//! - **Build skew** ([`BuildSkew`]) — which build each node beacons.
-//!   Amber at worst and usually not even that: nodes update one at a
+//!   behind **your log** it is, in seconds of this box's own seal history:
+//!   "kilim is 2 hours behind your log". The beacon row keeps one highest
+//!   head per peer and no author, so this box is the one author the
+//!   sentence can name; per-author currency is Wave 2's.
+//! - **Build skew** ([`BuildSkew`]) — which build each box beacons.
+//!   Amber at worst and usually not even that: boxes update one at a
 //!   time, so skew for an hour after a release is the wave working.
 //!
 //! All three are quiet on a pool of one. There are no beacons to read, and
@@ -146,7 +147,7 @@ pub struct Shortfall {
 }
 
 /// Conflicts as the *log* remembers them: every `chunk_conflict` record
-/// this box ever wrote, node-wide — how often stale writes fork here, and
+/// this box ever wrote, box-wide — how often stale writes fork here, and
 /// when the last one did. Caretaker telemetry, **not** a pendency count: an
 /// append-only log never decrements, so a resolved copy still counts here.
 /// The live, per-member "waiting on you" number is chunk's to answer
@@ -164,7 +165,7 @@ pub struct Disk {
 	/// folder yet.
 	///
 	/// One `POOL_FOLDER` per box (M3 collapsed the per-service ones; the
-	/// datasets keep them apart), so this is the node's number: every
+	/// datasets keep them apart), so this is the box's number: every
 	/// slepau's sealed bytes, whichever process is asking.
 	pub pool_bytes: Option<u64>,
 	pub free_bytes: u64,
@@ -232,7 +233,7 @@ fn folder_bytes(path: &Path) -> u64 {
 /// The nearest ancestor of `path` that exists.
 ///
 /// The pool folder may not be there yet (a service that seals nothing,
-/// a node on its first boot), and "this directory doesn't exist" is not
+/// a box on its first boot), and "this directory doesn't exist" is not
 /// an answer to "how full is the disk" — the filesystem it *would* live
 /// on is.
 fn nearest_existing(path: &Path) -> Option<&Path> {
@@ -347,7 +348,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 			format!(
 				"{} of {} sealed files failed checksum verification. \
 				Restore those from a sealed export — healing needs a second \
-				household, and this node has none to heal from.",
+				household, and there is none to heal from.",
 				s.corrupt, s.checked
 			),
 		),
@@ -363,7 +364,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 			"scrub",
 			State::Amber,
 			"Nothing has been verified yet — the first scrub runs a day \
-			after the node starts."
+			after this box starts."
 				.into(),
 		),
 	}
@@ -382,7 +383,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 		None => worry(
 			"seal",
 			State::Amber,
-			"Nothing has been sealed yet. Either this node has no pool, or \
+			"Nothing has been sealed yet. Either this box has no pool, or \
 			it hasn't finished its first backup."
 				.into(),
 		),
@@ -413,7 +414,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 	let k_health = fed::k_health(db);
 	let builds = fed.builds();
 
-	// K-health. `pool_shortfall` above is this node's account of one seal;
+	// K-health. `pool_shortfall` above is this box's account of one seal;
 	// this is where the federation actually stands.
 	let last_copy = k_health.as_ref().is_some_and(one_copy);
 	// Only true when it is the *whole* story: a pool that is also short has
@@ -491,7 +492,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 				"peers",
 				State::Amber,
 				format!(
-					"{}'s copy is {} behind this one, so anything changed since \
+					"{} is {} behind your log, so anything changed since \
 					then is only saved here so far.",
 					p.node,
 					pretty_secs(p.behind_secs)
@@ -501,7 +502,7 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 	}
 
 	// Build skew. Amber at worst, on purpose: the release wave promotes one
-	// node at a time, so a version apart is what a working update looks
+	// box at a time, so a version apart is what a working update looks
 	// like from the middle. Worth knowing, never worth alarming.
 	if let Some(b) = &builds {
 		if b.skewed() {
@@ -924,12 +925,12 @@ mod tests {
 		);
 		assert!(
 			why.contains("second household"),
-			"and it must not imply this node can heal itself: {why}"
+			"and it must not imply this box can heal itself: {why}"
 		);
 		assert_eq!(s.scrub.unwrap().corrupt, 1);
 	}
 
-	/// A node with no records at all is honest about knowing nothing.
+	/// A box with no records at all is honest about knowing nothing.
 	#[test]
 	fn a_node_with_no_records_is_amber_not_green() {
 		let dir = test_db();
@@ -1135,7 +1136,8 @@ mod tests {
 	}
 
 	/// Replica currency, the whole question: is my replica current, and if
-	/// not, how far back does it stop — in seconds, from records alone.
+	/// not, how far back does it stop — in seconds, on whose log, from
+	/// records alone.
 	#[test]
 	fn replica_currency_answers_current_and_how_far_behind() {
 		let dir = test_db();
@@ -1180,10 +1182,71 @@ mod tests {
 
 		assert_eq!(s.state, State::Amber, "{:?}", s.reasons);
 		let why = s.reasons.join(" ");
-		assert!(why.contains("ravok's copy is 2 hour(s) behind"), "{why}");
+		assert!(why.contains("ravok is 2 hour(s) behind your log"), "{why}");
 		assert!(
 			!why.contains("kilim"),
 			"a current replica says nothing: {why}"
+		);
+	}
+
+	/// The currency sentence names the log the gap is on — this box's, the
+	/// one author the beacon row can name. Per-author marks are Wave 2's;
+	/// until then the screen says "your log", never a bare "behind".
+	#[test]
+	fn replica_currency_names_the_log_the_gap_is_on() {
+		let dir = test_db();
+		let build = version_number(env!("CARGO_PKG_VERSION"));
+		write(&dir, &[
+			// The ruler: this pool's own seal history, seq → when.
+			("pool_seal", NOW - 7200, [10, 800, 3, 30_000, 1]),
+			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
+			// peer, epoch, build, head high-water, free bytes
+			("fed_beacon", NOW - 30, [
+				fed::node_id("tuvok"),
+				48,
+				build,
+				10,
+				8,
+			]),
+		]);
+
+		let s = read_at(&dir);
+		let why = s.reasons.join(" ");
+		assert!(
+			why.contains("tuvok is 2 hour(s) behind your log"),
+			"the gap says whose log it is on: {why}"
+		);
+		assert!(
+			!why.contains("tuvok is behind"),
+			"'behind' is never left bare: {why}"
+		);
+	}
+
+	/// K-health counts **households**, never boxes and never "nodes": the
+	/// count is households enrolled to spread across, which is the whole
+	/// two-households honesty line.
+	#[test]
+	fn k_health_says_households_never_nodes() {
+		let dir = test_db();
+		write(&dir, &[
+			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
+			// checked, below policy, worst copies, wanted, households
+			("fed_k_health", NOW - 60, [900, 700, 2, 2, 3]),
+		]);
+
+		let s = read_at(&dir);
+		let k = s.k_health.as_ref().expect("a standing pass");
+		assert_eq!(k.households, 3, "the column is households, not boxes");
+		let why = s.reasons.join(" ");
+		assert!(
+			why.contains("households that should hold them"),
+			"the sentence counts households: {why}"
+		);
+		assert!(
+			!why.contains("node"),
+			"no reason calls a box or a household a node: {why}"
 		);
 	}
 
@@ -1293,7 +1356,7 @@ mod tests {
 	}
 
 	/// Build skew is visible, sayable, and never red — the release wave
-	/// promotes one node at a time, so a version apart is what a working
+	/// promotes one box at a time, so a version apart is what a working
 	/// update looks like from the middle.
 	#[test]
 	fn build_skew_is_visible_and_never_red() {
@@ -1333,7 +1396,7 @@ mod tests {
 		);
 	}
 
-	/// Every node on the same build says nothing.
+	/// Every box on the same build says nothing.
 	#[test]
 	fn no_build_skew_is_green() {
 		let dir = test_db();

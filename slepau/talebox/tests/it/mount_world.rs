@@ -106,8 +106,11 @@ impl Mount {
 		let journal = Journal::open(paths::journal(data))
 			.expect("a journal")
 			.signed_by(device);
-		let (courier, errands) =
-			Courier::new(session::media_config(cfg.node.clone()), None, token.clone());
+		let (courier, errands) = Courier::new(
+			session::media_config(cfg.target.base.clone()),
+			None,
+			token.clone(),
+		);
 
 		let rt = tokio::runtime::Runtime::new().expect("a runtime");
 		let guard = rt.enter();

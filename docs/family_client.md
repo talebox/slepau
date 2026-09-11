@@ -1,7 +1,8 @@
 # The client and the app — a key, and any box
 
 > **Status: F0 (the record a client can hold), F1 (the store and the
-> boot ladder) and F2 (the `conn` split) built 2026-09-11; F3–F7 not.** It owns the row
+> boot ladder), F2 (the `conn` split) and F3 (target-first dialing) built
+> 2026-09-11; F4–F7 not.** It owns the row
 > `docs/timeline.md` §5 gives it: the client core (`client/`) and the app
 > (`app/`) — key-first boot, the record cache, dialing and failover,
 > sessions, and what retires from `conn`. `docs/family.md` and
@@ -28,10 +29,11 @@ a client forever), and `client_headless` (the test lanes). All three go
 through `client::family`'s store and boot; only the app draws the key
 entry.
 
-## What `conn` is today (verified 2026-09-11)
+## What `conn` was (verified 2026-09-11, before F2/F3)
 
-`client/src/conn.rs` is 4,795 lines and says it plainly: *"the one
-connection to the configured home node."* The shape to replace:
+F2 split the file and F3 replaced the shape below; this is the record of
+what they replaced. `client/src/conn.rs` was 4,795 lines and said it
+plainly: *"the one connection to the configured home node."*
 
 - **One address, typed once.** `Config { node: String, stream, brotli,
   primary, pocket }` (`conn.rs:127`); `Config::address()`
@@ -325,7 +327,7 @@ one wave is not edited by another wave at the same time.
 | F0 (built 2026-09-11) | serial, no behavior | `client/Cargo.toml`, `client/src/record.rs`, `client/src/record/tests.rs`, `client/src/lib.rs`, `common/src/federation/tests.rs` | `agent test client record::`, `agent test common federation::` |
 | F1 (built 2026-09-11) | serial; waits on W1/W3 | `client/src/family/{mod,store,source,reach,tests}.rs`, `client/src/lib.rs` | `agent test client family::` |
 | F2 (built 2026-09-11) | serial, only the §5 split | `client/src/conn.rs` → `client/src/conn/{mod,dial,session,pocket,http,renew,tests}.rs` | `agent test client` (existing cells, moved) |
-| F3 | serial, the core cut | `client/src/conn/{mod,dial}.rs`, `client/src/family/mod.rs`, `client/src/bin/headless.rs`, `client/src/{batch,counter,media,hosts}.rs`, `dacru/src/{session,lib,main}.rs`, `slepau/talebox/src/fed/tests/{conn_driver,conn_blind}.rs`, `web/e2e/{core,kurji_offline,sync}.test.js` | `agent test client`, `agent test dacru`, `test matrix`, `test e2e` (its env changed) |
+| F3 (built 2026-09-11) | serial, the core cut | `client/src/conn/{mod,dial}.rs`, `client/src/family/mod.rs`, `client/src/bin/headless.rs`, `client/src/{batch,counter,media,hosts}.rs`, `dacru/src/{session,lib,main}.rs`, `slepau/talebox/src/fed/tests/{conn_driver,conn_blind}.rs`, `web/e2e/{core,kurji_offline,sync}.test.js` | `agent test client`, `agent test dacru`, `test matrix`, `test e2e` (its env changed) |
 | F4 | serial | `client/src/conn/{mod,renew,session,tests}.rs`, `slepau/talebox/src/fed/tests/conn_driver.rs`, `docs/replication.md` (status note only) | `agent test client`, `agent test auth`, `test matrix`, `test fed --m1` |
 | F5 | serial; waits on W5 | `app/src-tauri/src/core.rs` → `core/{mod,family,paths}.rs`, `app/src-tauri/src/{commands,lib,http,protocol}.rs`, `app/src-tauri/src/bin/headless.rs`, `app/src/{shell.js,bridge.js,bridge.test.js}`, `web/e2e/shell.test.js`, `scripts/{stack,test,app}.nu`, `app/readme.md`, `docs/offline.md`, `docs/app_testing.md` | `app check`, `test app` |
 | F6 | serial | `app/src-tauri/src/{core/family.rs,commands.rs}`, `app/src/{bridge.js,bridge.test.js,shell.js}`, `web/common/utils/origin.js`, `web/apps/talebox/Shell.svelte`, `web/apps/auth/Account.svelte`, `docs/ui/chrome.md` | `app check`, web unit tests, `test app` if a scenario lands |
@@ -373,25 +375,34 @@ become a `Session` struct's fields and its 536 lines break into
 stay green; public paths (`client::conn::*`) are re-exported from
 `mod.rs` so F3's diff is semantics.
 
-**F3 — target-first dialing.** `Config` becomes
-`{ target: Target, stream, brotli, primary, pocket, family: Arc<FamilyCell> }`;
-`conn/dial.rs` owns the dial plan, per-target windows and the `Failover`;
-HTTP helpers take the resolved `Target`, which ripples through `batch`,
-`counter`, `media`, `hosts`, dacru and `client_headless`; the connect
+**F3 (built 2026-09-11) — target-first dialing.** `Config` becomes
+`{ target: Target, stream, brotli, primary, pocket, family:
+Option<Arc<FamilyCell>> }`; the `Option` is the compatibility road —
+`Config::at`, an address → a one-target plan, burned down by F5 (the app)
+and F7 (the residue). `conn/dial.rs` owns the dial plan, per-target
+windows and the `Failover`; HTTP helpers walk the same plan (a transport
+failure steps on, an HTTP answer never does), which left `batch`,
+`counter`, `media` and `hosts`' public signatures unchanged. The connect
 prologue calls the record repair through `RecordSource::AtBase` — every
 box answers `/f/<its own root>` (the directory plan settled that), and
-`GET /f/<key>/at` may fold in as a second repair road. dacru stops
-taking URLs: `login --family <key|invite>` resolves and stores the
-family; every verb reads it. New matrix cells in `conn_driver.rs` — real
-doors, real listeners (`docs/matrix.md`'s no-seam rule; the record
-fetches are served by a real loopback HTTP stub, so what is proven is
-the shipped GET): `a_key_alone_boots_against_the_second_box`,
+`GET /f/<key>/at` may fold in as a second repair road. dacru stops taking
+URLs: `login --family <key|invite>` resolves and stores the family; every
+verb reads it (its token and local leaves stay on the legacy paths until
+F7). New matrix cells in `conn_driver.rs` — real doors, real listeners
+(`docs/matrix.md`'s no-seam rule; the record fetches are served by a real
+loopback HTTP stub, so what is proven is the shipped GET):
+`a_key_alone_boots_against_the_second_box`,
 `a_stale_record_is_refused_and_repaired_on_contact`,
 `a_dead_seed_yields_to_the_boxes_own_reach_card`,
 `a_journal_queued_at_one_box_drains_at_the_next`. In-tree cells pin the
-dial-plan order, the per-target backoff, and that an unparseable `at` is
-skipped, not fatal. **The app does not compile between F3 and F5** — the
-cut lands as F3–F5 together; nothing ships or is advertised in between.
+dial-plan order, the per-target backoff, that an unparseable `at` is
+skipped, not fatal, and that an HTTP 4xx never causes a hop. **The app
+does not compile between F3 and F5** — the cut lands as F3–F5 together;
+nothing ships or is advertised in between. (F3's write set as written
+missed five compile-forced fixture sites — `client/src/conn/tests.rs`,
+`dacru/src/{door,send}.rs`, `slepau/talebox/tests/it/{node/api,mount_world}.rs`
+— and dacru's token leaf stays legacy until F7; both are noted so F7
+sweeps them.)
 
 **F4 — sessions.** The client asks the answering box for renewal and
 falls through to the next on failure; `MintRequest.host` is the target's

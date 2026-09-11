@@ -46,35 +46,28 @@ use crate::{
 	upload::{self, Spool, Upload},
 };
 
-fn cfg(node: &str) -> Config {
-	Config {
-		node: node.into(),
-		stream: "/chunk/stream".into(),
-		brotli: true,
-		primary: true,
-		pocket: None,
-		connector: None,
-	}
-}
+fn cfg(node: &str) -> Config { Config::at(node, "/chunk/stream", true, true).unwrap() }
+
+/// A target nothing needs to answer: the upload lanes take one from the
+/// drain, and these fixtures only care that it travels.
+fn a_target() -> Target { Target::parse("http://127.0.0.1:1").unwrap() }
 
 #[test]
 fn node_addresses() {
+	let parse = |node: &str| Target::parse(node).map(|t| (t.tls, t.host, t.port));
 	assert_eq!(
-		cfg("https://chunk.talebox.dev").address(),
+		parse("https://chunk.talebox.dev"),
 		Ok((true, "chunk.talebox.dev".into(), 443))
 	);
 	// A WireGuard address, typed once on first run
 	assert_eq!(
-		cfg("http://10.0.0.2:8080/").address(),
+		parse("http://10.0.0.2:8080/"),
 		Ok((false, "10.0.0.2".into(), 8080))
 	);
-	assert_eq!(
-		cfg("https://[::1]").address(),
-		Ok((true, "[::1]".into(), 443))
-	);
-	assert!(cfg("chunk.talebox.dev").address().is_err(), "no scheme");
-	assert!(cfg("https://host:nope").address().is_err(), "bad port");
-	assert!(cfg("https://").address().is_err(), "no host");
+	assert_eq!(parse("https://[::1]"), Ok((true, "::1".into(), 443)));
+	assert!(parse("chunk.talebox.dev").is_err(), "no scheme");
+	assert!(parse("https://host:nope").is_err(), "bad port");
+	assert!(parse("https://").is_err(), "no host");
 }
 
 #[test]
@@ -242,6 +235,7 @@ impl Uploader for Arc<FakeMedia> {
 	fn post(
 		&self,
 		_token: Option<String>,
+		_target: Target,
 		_upload: Upload,
 		path: PathBuf,
 		op: String,
@@ -327,7 +321,7 @@ async fn a_photo_drains_over_http_and_its_bytes_leave_with_the_entry() {
 	);
 
 	j.mark_sent(&entry.op);
-	start_upload(&entry, Some(&uploads), Some("tok"), &up_tx).unwrap();
+	start_upload(&entry, Some(&uploads), Some("tok"), a_target(), &up_tx).unwrap();
 	let (op, resource, posted) = up_rx.recv().await.unwrap();
 	assert_eq!(
 		(op.as_str(), resource.as_str()),
@@ -367,7 +361,7 @@ async fn an_ambiguous_failure_retries_and_leaves_one_photo() {
 		queue_upload(&mut j, Some(&uploads), b"a photo", "image/jpeg", &ev_tx).unwrap();
 		let entry = next_upload(&j).unwrap();
 		j.mark_sent(&entry.op);
-		start_upload(&entry, Some(&uploads), None, &up_tx).unwrap();
+		start_upload(&entry, Some(&uploads), None, a_target(), &up_tx).unwrap();
 		let (op, resource, posted) = up_rx.recv().await.unwrap();
 		assert!(
 			matches!(posted, Posted::Unreachable(_)),
@@ -389,7 +383,7 @@ async fn an_ambiguous_failure_retries_and_leaves_one_photo() {
 	assert_eq!(entry.op, op, "under the same op id");
 
 	j.mark_sent(&entry.op);
-	start_upload(&entry, Some(&uploads), None, &up_tx).unwrap();
+	start_upload(&entry, Some(&uploads), None, a_target(), &up_tx).unwrap();
 	let (op, resource, posted) = up_rx.recv().await.unwrap();
 	on_posted(op, resource, posted, &mut j, Some(&uploads), &ev_tx);
 
@@ -465,7 +459,7 @@ fn an_upload_with_no_uploader_is_refused_out_loud() {
 	let entry = next_upload(&j).unwrap();
 	std::fs::remove_file(uploads.spool.path(&Upload::of(&entry).unwrap())).unwrap();
 	let (up_tx, _up_rx) = mpsc::unbounded_channel();
-	let err = start_upload(&entry, Some(&uploads), None, &up_tx).unwrap_err();
+	let err = start_upload(&entry, Some(&uploads), None, a_target(), &up_tx).unwrap_err();
 	assert!(err.contains("is gone"), "{err}");
 }
 
@@ -570,9 +564,11 @@ async fn a_spooled_file_streams_out_whole_and_byte_for_byte() {
 	let path = dir.join("spooled");
 	std::fs::write(&path, &bytes).unwrap();
 	let (cfg, got) = media_door(200, r#"{"id":"babab_dabab"}"#);
-	let posted = NodeUploader::new(cfg, MEDIA_POST)
+	let target = cfg.target.clone();
+	let posted = NodeUploader::new(MEDIA_POST)
 		.post(
 			Some("tok".into()),
+			target,
 			Upload {
 				file: "spooled".into(),
 				mime: "image/jpeg".into(),
@@ -607,9 +603,10 @@ async fn a_file_that_changed_size_since_queueing_stays_home() {
 	let path = dir.join("spooled");
 	std::fs::write(&path, b"short now").unwrap();
 	// Nothing listens here: a refusal must not even dial
-	let posted = NodeUploader::new(cfg("http://127.0.0.1:1"), MEDIA_POST)
+	let posted = NodeUploader::new(MEDIA_POST)
 		.post(
 			None,
+			a_target(),
 			Upload {
 				file: "spooled".into(),
 				mime: String::new(),
@@ -1525,7 +1522,7 @@ async fn a_door_that_accepts_and_never_answers_errors_within_the_deadline() {
 		drop(held);
 	});
 	let c = cfg(&format!("http://127.0.0.1:{port}"));
-	let mut stream = open(&c).await.expect("the dial itself is fine");
+	let mut stream = open(&c.target).await.expect("the dial itself is fine");
 	stream.write_all(b"GET /x HTTP/1.1\r\n\r\n").await.unwrap();
 	let idle = Duration::from_millis(300);
 	let t0 = std::time::Instant::now();

@@ -25,6 +25,22 @@ const BIN = process.env.E2E_CORE_BIN
 /** A node address nothing is listening on: the network being gone, exactly */
 const DEAD = "http://127.0.0.1:1"
 
+/**
+ * The lane's key-first env, when it hands one over: `TALEBOX_ROOT` plus a
+ * record file (`TALEBOX_RECORD`), which `test.nu` exports once F5's lanes
+ * land. A case that asks for `DEAD` is asking for an unreachable box on
+ * purpose, so it keeps the address road; the key-first offline story is a
+ * scenario step (stop the door), not a fake address.
+ */
+const family_env = (node) =>
+	node === DEAD
+		? {}
+		: Object.fromEntries(
+				["TALEBOX_ROOT", "TALEBOX_RECORD", "TALEBOX_DIRECTORY"]
+					.filter((key) => process.env[key])
+					.map((key) => [key, process.env[key]])
+			)
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 /** Every core we've started, so a failing test can't leave one holding stdio */
@@ -39,6 +55,7 @@ class Core {
 		this.proc = spawn(BIN, [], {
 			env: {
 				...process.env,
+				...family_env(node),
 				TALEBOX_NODE: node,
 				TALEBOX_DATA: data,
 				TALEBOX_BROTLI: "1",

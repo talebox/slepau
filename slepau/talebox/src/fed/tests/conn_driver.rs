@@ -48,7 +48,15 @@ use std::sync::{OnceLock, RwLock};
 use chunk::db::DB as ChunkDB;
 use client::{
 	conn::{Config, Event, Handle, Status},
+	family::{
+		FamilyCell,
+		reach::ReachCache,
+		source::{Directory, File, RecordSource},
+		store::Store,
+	},
 	journal::{Acked, Outcome},
+	reach::SignedReach,
+	record::SignedRecord as ClientSigned,
 };
 use common::utils::{LockRecover, LockedAtomic};
 use tokio::{net::TcpListener, sync::mpsc};
@@ -74,6 +82,33 @@ fn fixture_dir() -> &'static std::path::Path {
 /// carrying it around. Nothing here needs an unpredictable key.
 const NODE_SEED: [u8; 32] = [0x42; 32];
 
+/// The seed of the fixture family root: fixed, so a cell can mint a record
+/// (`a_record`) and the signer's record agree without passing a key around.
+const ROOT_SEED: [u8; 32] = [0x24; 32];
+
+/// The seed of the family root the *client* records are signed under — a
+/// separate key from the plane's, so a cell's record never touches the doc
+/// `auth::session::resolve` reads.
+const CLIENT_SEED: [u8; 32] = [0x25; 32];
+
+/// The fixture family's root secret. `RootKey::from_bytes` is deterministic,
+/// so every caller rebuilds the same key the fed signed its doc with.
+pub(crate) fn root_key() -> RootKey { RootKey::from_bytes(ROOT_SEED) }
+
+/// The root the client records are signed under. Plain `SignedDoc::sign` —
+/// no `Fed` state, so parallel cells never race over a doc in force.
+fn client_root() -> RootKey { RootKey::from_bytes(CLIENT_SEED) }
+
+/// This process's box name — what a record calls the door whose key is
+/// [`NODE_SEED`].
+pub(crate) fn node_name() -> String { box_name(NODE_SEED) }
+
+/// The name a record derives for any box seed: one quint off the public
+/// key, `Doc::node_name`'s own rule.
+pub(crate) fn box_name(seed: [u8; 32]) -> String {
+	Doc::node_name(&WireKey::from_bytes(seed).public())
+}
+
 /// **The record this process's box-signed sessions verify against**, minted
 /// once and handed to the one plane.
 ///
@@ -95,7 +130,7 @@ pub(crate) fn session_fed() -> Arc<Fed> {
 			fs::create_dir_all(dir).unwrap();
 			// The box's own half: one node key, and the record that names it.
 			fs::write(dir.join("node.k"), NODE_SEED).unwrap();
-			let root = RootKey::mint();
+			let root = root_key();
 			fs::write(dir.join("root.pub"), root.public()).unwrap();
 			let node_pk = WireKey::from_bytes(NODE_SEED).public();
 			let fed = Fed::open(&dir.join("pool"), root.public()).unwrap();
@@ -197,7 +232,16 @@ pub(crate) struct Door {
 	/// (128, `chunk::serve::build`'s), so a lag cell measures the real
 	/// queue and not a convenient one.
 	pub(crate) resource_tx: ResourceSender,
+	/// The serving task, kept so [`Door::down`] can stop it: aborting it
+	/// drops the listener and every connection it holds.
+	serve: tokio::task::JoinHandle<()>,
 	_shutdown: watch::Sender<()>,
+}
+
+impl Door {
+	/// **The wire dying under a session**, as real as a power cut: the
+	/// listener closes and every connection it holds is dropped.
+	pub(crate) fn down(self) { self.serve.abort(); }
 }
 
 /// Boots a [`Door`] on any free loopback port. `fence` decides what the
@@ -214,6 +258,27 @@ pub(crate) async fn door_at(
 	listener: TcpListener,
 	fence: Fence,
 	db: LockedAtomic<ChunkDB>,
+) -> Door {
+	door_with(listener, fence, db, None).await
+}
+
+/// [`door_at`] **with the box's own record**: the same chunk router plus a
+/// real `GET /f/<own root>` answering `record` — the HTTP the connect
+/// prologue's repair fetches (`docs/family_directory.md`'s W1 spelling).
+pub(crate) async fn door_serving(
+	listener: TcpListener,
+	fence: Fence,
+	db: LockedAtomic<ChunkDB>,
+	record: ClientSigned,
+) -> Door {
+	door_with(listener, fence, db, Some(record)).await
+}
+
+async fn door_with(
+	listener: TcpListener,
+	fence: Fence,
+	db: LockedAtomic<ChunkDB>,
+	record: Option<ClientSigned>,
 ) -> Door {
 	bootstrap();
 	let addr = listener.local_addr().unwrap();
@@ -237,7 +302,31 @@ pub(crate) async fn door_at(
 			next.run(req).await
 		},
 	));
-	tokio::spawn(async move {
+	let app = match record {
+		None => app,
+		Some(record) => {
+			let body = serde_json::to_string(&record).unwrap();
+			let root = hex::encode(record.root);
+			// One route, the box's own record, and a 404 for any other key —
+			// exactly what W1's endpoint answers.
+			app.route(
+				"/f/{key}",
+				axum::routing::get(
+					move |axum::extract::Path(key): axum::extract::Path<String>| {
+						let (body, root) = (body.clone(), root.clone());
+						async move {
+							if key == root {
+								(axum::http::StatusCode::OK, body)
+							} else {
+								(axum::http::StatusCode::NOT_FOUND, String::new())
+							}
+						}
+					},
+				),
+			)
+		},
+	};
+	let serve = tokio::spawn(async move {
 		axum::serve(
 			listener,
 			app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -249,13 +338,102 @@ pub(crate) async fn door_at(
 		node: format!("http://{addr}"),
 		db,
 		resource_tx,
+		serve,
 		_shutdown: shutdown,
 	}
 }
 
-/// Spawns the real client core against `node` — the `Config` the app
-/// builds (`brotli: true`, chunk's real stream path, the primary
-/// connection's whoami and sealed probes) with a [`token`] for `user`.
+/// A real record, signed by the fixture root: one box per
+/// `(name, seed, at)`, the first as bootstrap. This is a `Doc` in full —
+/// `Fed::sign` runs production's own checks — projected to the client's
+/// envelope, so boot's verify/fence run against real signed bytes.
+pub(crate) fn a_record(epoch: u64, boxes: &[(&str, [u8; 32], &str)]) -> ClientSigned {
+	let mut doc = {
+		let (name, seed, at) = boxes[0];
+		Doc::bootstrap_at(name, WireKey::from_bytes(seed).public(), "test", vec![
+			at.to_string(),
+		])
+	};
+	doc.epoch = epoch;
+	for (name, seed, at) in &boxes[1..] {
+		doc.boxes.insert((*name).to_string(), BoxEntry {
+			key: WireKey::from_bytes(*seed).public(),
+			household: "test".into(),
+			share: 1,
+			at: vec![(*at).to_string()],
+			root: false,
+			blind: false,
+			mobile: false,
+			pin: vec![],
+		});
+	}
+	let signed = SignedDoc::sign(&client_root(), &doc).unwrap();
+	serde_json::from_value(serde_json::to_value(signed).unwrap()).unwrap()
+}
+
+/// The family store a journal's core uses: `<journal>.family` beside it, so
+/// two cores in one test (a phone and its lost-ack twin) never share one.
+fn store_for(journal: &std::path::Path) -> Store {
+	Store::open(journal.with_extension("family")).expect("a writable family store")
+}
+
+/// Boots `signed` through the real ladder — a record file on disk, the
+/// family store, `boot`'s verify and fence — and hands back the cell and
+/// the store it lives in, for a cell that wants to assert on either.
+pub(crate) fn booted(
+	signed: &ClientSigned,
+	journal: &std::path::Path,
+) -> (Arc<FamilyCell>, Store) {
+	let store = store_for(journal);
+	let doc = journal.with_extension("doc.json");
+	fs::write(&doc, serde_json::to_string(signed).unwrap()).unwrap();
+	let sources: Vec<Box<dyn RecordSource>> = vec![Box::new(File::new(&doc))];
+	let family = FamilyCell::boot(store.clone(), &signed.root, &sources)
+		.expect("the fixture's record boots");
+	(family, store)
+}
+
+/// The real client core over an already-booted family: the plan, the card
+/// cache and `last_good` in the config, the real websocket underneath.
+pub(crate) fn core_over(
+	family: Arc<FamilyCell>,
+	journal: &std::path::Path,
+	tok: Option<String>,
+) -> (Handle, mpsc::UnboundedReceiver<Event>) {
+	let cfg = Config::over(family, "/stream", true, true).expect("a dialable family");
+	let journal = Journal::open(journal).expect("a journal directory");
+	client::conn::spawn(cfg, tok, journal)
+}
+
+/// A record that names this process's box at `node`, fenced above whatever
+/// the store already holds: `core_at`/`core_with_token` reuse one journal
+/// across a test ("the same device, later, somewhere else"), and two
+/// records at one epoch are a fork — the lower digest wins, which would
+/// silently keep the earlier address.
+fn recording(node: &str, journal: &std::path::Path) -> ClientSigned {
+	let root = client_root().public();
+	let next = store_for(journal)
+		.cached(&root)
+		.map_or(1, |held| held.record.epoch + 1);
+	a_record(next, &[(&node_name(), NODE_SEED, node)])
+}
+
+/// Spawns the real client core against `node` — a family whose record
+/// names this process's box at that address (`brotli: true`, chunk's real
+/// stream path, the primary connection's whoami and sealed probes) with a
+/// token of the caller's choosing. `None` is the stale phone's slot: a
+/// garbage or expired cookie.
+pub(crate) fn core_with_token(
+	node: &str,
+	journal: &std::path::Path,
+	tok: Option<String>,
+) -> (Handle, mpsc::UnboundedReceiver<Event>) {
+	let signed = recording(node, journal);
+	let (family, _store) = booted(&signed, journal);
+	core_over(family, journal, tok)
+}
+
+/// [`core_with_token`] with a [`token`] for `user` — the app's own shape.
 ///
 /// `journal` is the phone's disk: reopen the same directory across cores
 /// and the queue is exactly what survived — which is how a cell says
@@ -265,15 +443,7 @@ pub(crate) fn core_at(
 	journal: &std::path::Path,
 	user: &str,
 ) -> (Handle, mpsc::UnboundedReceiver<Event>) {
-	let cfg = Config {
-		node: node.to_owned(),
-		stream: "/stream".into(),
-		brotli: true,
-		primary: true,
-		pocket: None,
-	};
-	let journal = Journal::open(journal).expect("a journal directory");
-	client::conn::spawn(cfg, Some(token(user)), journal)
+	core_with_token(node, journal, Some(token(user)))
 }
 
 /// Waits for the next event `pick` claims, letting everything else pass —
@@ -891,4 +1061,290 @@ async fn an_edit_the_ring_forgot_goes_again_and_mints_no_copy() {
 		"a resent edit the ring forgot (after {written} other writes) must not mint a conflict copy of what already landed"
 	);
 	assert_eq!(value_at(&db, &id).as_deref(), Some("# Milk\noat, three"));
+}
+
+// ── F3: the dial plan on real wires ──────────────────────────────────────
+
+/// A real loopback HTTP directory: one `std` listener, one answer per
+/// accepted connection, serving `signed` on `/f/<its root>` and 404 for
+/// anything else. The shipped plain fetcher dials it for real — this is the
+/// no-seam rule's record source, not an injected `RecordSource`.
+fn record_stub(signed: &ClientSigned) -> String {
+	let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+	let base = format!("http://{}", listener.local_addr().unwrap());
+	let body = serde_json::to_string(signed).unwrap();
+	let path = format!("/f/{}", hex::encode(signed.root));
+	// The thread outlives the cell and exits with the process; there is no
+	// stop signal because a test's whole life is one boot.
+	std::thread::spawn(move || {
+		use std::io::{Read, Write};
+		for stream in listener.incoming() {
+			let Ok(mut stream) = stream else { break };
+			let mut raw = Vec::new();
+			let mut buf = [0u8; 1024];
+			while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+				let Ok(n) = stream.read(&mut buf) else { break };
+				if n == 0 {
+					break;
+				}
+				raw.extend_from_slice(&buf[..n]);
+			}
+			let request = String::from_utf8_lossy(&raw);
+			let line = request.lines().next().unwrap_or_default();
+			let (status, reply) = if line == format!("GET {path} HTTP/1.1") {
+				("200 OK", body.clone())
+			} else {
+				("404 Not Found", String::new())
+			};
+			let answer = format!(
+				"HTTP/1.1 {status}\r\ncontent-type: application/json\r\n\
+				 content-length: {}\r\nconnection: close\r\n\r\n{reply}",
+				reply.len()
+			);
+			stream.write_all(answer.as_bytes()).ok();
+		}
+	});
+	base
+}
+
+/// A reach card signed by the fixture box's own key — the box's half, with
+/// `common::reach::CardKey`; the client never signs one.
+fn a_card(at: &str, secs: u64) -> SignedReach {
+	let signed = common::reach::CardKey::from_bytes(NODE_SEED)
+		.sign(&common::reach::ReachCard {
+			key: [0u8; 32],
+			at: vec![at.to_string()],
+			relay: String::new(),
+			secs,
+		})
+		.unwrap();
+	serde_json::from_value(serde_json::to_value(signed).unwrap()).unwrap()
+}
+
+/// An address nobody is listening on: bound once so the OS hands it out,
+/// then released.
+async fn vacant() -> SocketAddr {
+	let held = TcpListener::bind("127.0.0.1:0").await.unwrap();
+	held.local_addr().unwrap()
+}
+
+/// **A key alone boots against the second box.** The record is fetched from
+/// a real loopback directory (the shipped `GET /f/<root>`), names a dead
+/// seed first and the live door second, and the journal — queued before
+/// anything answered — drains where the plan landed. Nothing here is a
+/// `RecordSource` fake: the directory is a listener, the dial is TCP, the
+/// websocket real.
+#[tokio::test]
+async fn a_key_alone_boots_against_the_second_box() {
+	let tmp = TmpDir::new("conn_boot");
+	let journal = tmp.0.join("journal");
+	let dead = vacant().await;
+	let door_b = door(
+		Fence::solo("kilim", "chunk"),
+		Arc::new(RwLock::new(ChunkDB::default())),
+	)
+	.await;
+	let signed = a_record(1, &[
+		(&box_name([0x51; 32]), [0x51; 32], &format!("http://{dead}")),
+		(&node_name(), NODE_SEED, &door_b.node),
+	]);
+	let store = store_for(&journal);
+	let stub = record_stub(&signed);
+	let sources: Vec<Box<dyn RecordSource>> = vec![Box::new(Directory::new(vec![stub]))];
+	let family =
+		FamilyCell::boot(store, &signed.root, &sources).expect("the stub's record boots");
+	let (handle, mut rx) = core_over(family, &journal, Some(token("john")));
+
+	online(&handle, &mut rx).await;
+	let id = client::proto::mint_op();
+	handle.write(&format!("chunks/{id}/value"), "# Two\nnote", None);
+	let (_, outcome, landed) = acked(&mut rx, 1).await.remove(0);
+	assert_eq!(outcome, Outcome::Created);
+	assert_eq!(landed.as_deref(), Some(id.as_str()));
+	assert!(
+		value_at(&door_b.db, &id).is_some(),
+		"the write drained at the second box"
+	);
+	stopped(&handle, &mut rx).await;
+}
+
+/// **A dead seed yields to the box's own reach card.** The record's only
+/// road is a dead address; the card — signed by the box itself, keyed to
+/// the key the record names — carries the live one, and the plan reaches
+/// for it only after the seed has failed.
+#[tokio::test]
+async fn a_dead_seed_yields_to_the_boxes_own_reach_card() {
+	let tmp = TmpDir::new("conn_card");
+	let journal = tmp.0.join("journal");
+	let dead = vacant().await;
+	let door_b = door(
+		Fence::solo("kilim", "chunk"),
+		Arc::new(RwLock::new(ChunkDB::default())),
+	)
+	.await;
+	let signed = a_record(1, &[(&node_name(), NODE_SEED, &format!("http://{dead}"))]);
+	// The card is seeded before boot, exactly as a beacon would have left it,
+	// and the record is cached so boot starts from disk with no source.
+	let store = store_for(&journal);
+	let record = signed.verify(&signed.root).unwrap();
+	store
+		.save_record(&signed.root, &signed, &record)
+		.expect("a writable cache");
+	let mut cards = ReachCache::open(store.reach_path(&signed.root), &record);
+	assert!(
+		cards.accept(a_card(&door_b.node, 9), &record).unwrap(),
+		"the record names the card's box"
+	);
+	let sources: Vec<Box<dyn RecordSource>> = Vec::new();
+	let family =
+		FamilyCell::boot(store, &signed.root, &sources).expect("the cache holds the record");
+	let (handle, mut rx) = core_over(family, &journal, Some(token("john")));
+
+	online(&handle, &mut rx).await;
+	let id = client::proto::mint_op();
+	handle.write(&format!("chunks/{id}/value"), "# Found you\n", None);
+	let (_, outcome, landed) = acked(&mut rx, 1).await.remove(0);
+	assert_eq!(outcome, Outcome::Created);
+	assert_eq!(landed.as_deref(), Some(id.as_str()));
+	assert!(
+		value_at(&door_b.db, &id).is_some(),
+		"the card's address was the one that answered"
+	);
+	stopped(&handle, &mut rx).await;
+}
+
+/// **A stale record is refused and repaired on contact.** The cache holds
+/// epoch 1 and boots; the box holds epoch 2 and serves it on `GET /f/<root>`
+/// in the connect prologue. The family moves to 2 without the session
+/// noticing — and when the same box offers epoch 1 back, the fence refuses
+/// it and the cache stays where it was.
+#[tokio::test]
+async fn a_stale_record_is_refused_and_repaired_on_contact() {
+	let tmp = TmpDir::new("conn_repair");
+	let journal = tmp.0.join("journal");
+	let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+	let addr = listener.local_addr().unwrap();
+	let node = format!("http://{addr}");
+	let fresh = a_record(2, &[(&node_name(), NODE_SEED, &node)]);
+	let stale = a_record(1, &[(&node_name(), NODE_SEED, &node)]);
+	let door_a = door_serving(
+		listener,
+		Fence::solo("kilim", "chunk"),
+		Arc::new(RwLock::new(ChunkDB::default())),
+		fresh.clone(),
+	)
+	.await;
+	let store = store_for(&journal);
+	store
+		.save_record(&stale.root, &stale, &stale.verify(&stale.root).unwrap())
+		.expect("a writable cache");
+	let sources: Vec<Box<dyn RecordSource>> = Vec::new();
+	let family = FamilyCell::boot(store.clone(), &stale.root, &sources)
+		.expect("the cache holds the stale record");
+	let (handle, mut rx) = core_over(family.clone(), &journal, Some(token("john")));
+
+	online(&handle, &mut rx).await;
+	until("the repair to adopt epoch 2", || {
+		store
+			.cached(&stale.root)
+			.is_some_and(|held| held.record.epoch == 2)
+	})
+	.await;
+	// The session never noticed: a write still lands at the box.
+	let id = client::proto::mint_op();
+	handle.write(&format!("chunks/{id}/value"), "# Repaired\n", None);
+	let (_, outcome, _) = acked(&mut rx, 1).await.remove(0);
+	assert_eq!(outcome, Outcome::Created);
+	assert!(value_at(&door_a.db, &id).is_some());
+
+	// …and a record behind what we hold is refused, stated, never adopted.
+	let verdict = family.repair(&stale).expect("the candidate verifies");
+	assert_eq!(verdict, client::family::Fence::Behind);
+	assert_eq!(
+		store.cached(&stale.root).unwrap().record.epoch,
+		2,
+		"the cache is still the winner"
+	);
+	stopped(&handle, &mut rx).await;
+}
+
+/// **A journal queued at one box drains at the next.** The record names two
+/// live doors; the core lands its first write at A, then A's wire dies
+/// mid-session and the second note — queued while the session is dying —
+/// drains at B, the next road the plan offers. What already landed stays
+/// where it landed.
+#[tokio::test]
+async fn a_journal_queued_at_one_box_drains_at_the_next() {
+	let tmp = TmpDir::new("conn_next");
+	let journal = tmp.0.join("journal");
+	let db_a: LockedAtomic<ChunkDB> = Arc::new(RwLock::new(ChunkDB::default()));
+	let db_b: LockedAtomic<ChunkDB> = Arc::new(RwLock::new(ChunkDB::default()));
+	let door_a = door(Fence::solo("kilim", "chunk"), db_a.clone()).await;
+	let door_b = door(Fence::solo("kilim", "chunk"), db_b.clone()).await;
+	// The plan walks the record's boxes in BTreeMap order — by name, not by
+	// the order this cell names them — so the first road is whichever name
+	// sorts lower.
+	let (node, other) = (node_name(), box_name([0x52; 32]));
+	let a_first = node < other;
+	let (first_name, first_seed, first_at, second_name, second_seed, second_at) = if a_first
+	{
+		(
+			node.as_str(),
+			NODE_SEED,
+			door_a.node.as_str(),
+			other.as_str(),
+			[0x52; 32],
+			door_b.node.as_str(),
+		)
+	} else {
+		(
+			other.as_str(),
+			[0x52; 32],
+			door_b.node.as_str(),
+			node.as_str(),
+			NODE_SEED,
+			door_a.node.as_str(),
+		)
+	};
+	let signed = a_record(1, &[
+		(first_name, first_seed, first_at),
+		(second_name, second_seed, second_at),
+	]);
+	let (db_first, db_second) = if a_first {
+		(&db_a, &db_b)
+	} else {
+		(&db_b, &db_a)
+	};
+	let (family, _store) = booted(&signed, &journal);
+	let (handle, mut rx) = core_over(family, &journal, Some(token("john")));
+
+	// The first note lands at the first road — this is the box the journal
+	// was queued against while the session was alive.
+	online(&handle, &mut rx).await;
+	let first = client::proto::mint_op();
+	handle.write(&format!("chunks/{first}/value"), "# At one\n", None);
+	let (_, outcome, _) = acked(&mut rx, 1).await.remove(0);
+	assert_eq!(outcome, Outcome::Created);
+	assert!(value_at(db_first, &first).is_some());
+
+	// That wire dies under the session; the next note is queued mid-drain.
+	if a_first {
+		door_a.down();
+	} else {
+		door_b.down();
+	}
+	let second = client::proto::mint_op();
+	handle.write(&format!("chunks/{second}/value"), "# At the next\n", None);
+	let (_, outcome, landed) = acked(&mut rx, 1).await.remove(0);
+	assert_eq!(outcome, Outcome::Created, "the next road carried it");
+	assert_eq!(landed.as_deref(), Some(second.as_str()));
+	assert!(
+		value_at(db_second, &second).is_some(),
+		"the note queued as the first box died drained at the next"
+	);
+	assert!(
+		value_at(db_first, &first).is_some(),
+		"and what had already landed stayed there"
+	);
+	stopped(&handle, &mut rx).await;
 }

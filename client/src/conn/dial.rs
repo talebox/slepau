@@ -1,22 +1,46 @@
-//! Getting onto the wire and waiting out an outage: the dial, the backoff,
-//! and the offline wait that keeps journaling while nobody answers.
+//! Getting onto the wire and waiting out an outage: the dial plan, the
+//! per-target failure windows, and the offline wait that keeps journaling
+//! while nobody answers.
+//!
+//! The plan is a pure function of the family's record plus the reach cache
+//! (`crate::family::FamilyCell::plan`), consumed here in two pieces:
+//! [`Failover`] remembers which roads failed and when they may be tried
+//! again, and the `run` loop walks the plan in order, so a dead seed costs
+//! one dial and the next box's turn comes immediately. When every road is
+//! in its window the loop falls back to the old overall backoff (10s, ×1.3,
+//! capped at 60s) and [`offline_wait`] keeps the journal open for business.
+//!
+//! The connect prologue also repairs: the box that just answered is asked
+//! for `GET /f/<its own root>` through [`crate::family::source::AtBase`],
+//! and the answer is offered to the cell under boot's verify/fence rules —
+//! never fatally to the session. [`TlsFetch`] is the wire half that makes
+//! an `https://` directory or box askable; `http://` delegates to the pure
+//! fetcher.
 //!
 //! The transport lives here too — one TLS stack for the websocket and for
 //! the hand-rolled HTTP (`super::http`), so the core has exactly one
 //! [`tls_config`].
 
-use std::{sync::Arc, time::Duration};
+use std::{
+	collections::HashMap,
+	io::{Read, Write},
+	net::{TcpStream as StdTcp, ToSocketAddrs},
+	sync::Arc,
+	time::Duration,
+};
 
 use log::{debug, error, info};
 use tokio::{
 	io::{AsyncRead, AsyncWrite},
 	net::TcpStream,
 	sync::mpsc,
-	time,
+	time::{self, Instant},
 };
 use tokio_rustls::{
 	TlsConnector,
-	rustls::{ClientConfig, RootCertStore, pki_types::ServerName},
+	rustls::{
+		ClientConfig, ClientConnection, RootCertStore, StreamOwned, pki_types::ServerName,
+	},
 };
 use tokio_tungstenite::{
 	WebSocketStream, client_async,
@@ -24,17 +48,29 @@ use tokio_tungstenite::{
 };
 
 use super::{
-	Command, Config, Event, Handle, Status, Uploads, publish_pending, queue, queue_upload,
+	Command, Config, Event, Handle, Status, Target, Uploads, publish_pending, queue,
+	queue_upload,
 	renew::Renewal,
 	session::{Session, Wire},
 	sweep,
 };
-use crate::{journal::Journal, pocket::Pocket};
+use crate::{
+	family::{
+		FamilyCell, Fence,
+		source::{AtBase, Fetch, HttpAnswer, Plain, RecordSource, SourceError},
+	},
+	journal::Journal,
+	pocket::Pocket,
+};
 
 /// Mirrors `SocketDB.timeout_ms`
 const BACKOFF_START: Duration = Duration::from_secs(10);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long one road that failed sits out before it is offered again. The
+/// longest of the all-dead backoffs, so a dead seed cannot re-cost the
+/// ladder every cycle while the other roads are still being walked.
+const TARGET_WINDOW: Duration = BACKOFF_MAX;
 
 /// Why a session ended
 pub(super) enum Exit {
@@ -67,8 +103,81 @@ pub fn spawn_with(
 	(Handle(cmd_tx), ev_rx)
 }
 
+/// The dial ladder's memory: when each road may be tried again, and the
+/// all-dead backoff that is today's loop, unchanged.
+///
+/// A road that failed is out for [`TARGET_WINDOW`]; [`Failover::pick`] asks
+/// the connection's plan for the first road not in a window. When every
+/// road is in one, [`Failover::wait`] says how long — the window's own
+/// remainder, or the growing backoff, whichever is sooner — and
+/// [`Failover::grow`] nudges the backoff through the old 10s → ×1.3 → 60s
+/// ladder. A box answering, a poke or a fresh token clears the windows:
+/// "try now" means the whole plan, not the remainder of a penalty.
+pub(super) struct Failover {
+	windows: HashMap<String, Instant>,
+	backoff: Duration,
+}
+
+impl Failover {
+	fn new() -> Self {
+		Self {
+			windows: HashMap::new(),
+			backoff: BACKOFF_START,
+		}
+	}
+
+	/// The next road the plan offers, if one is due.
+	fn pick(&mut self, cfg: &Config) -> Option<Target> {
+		let now = Instant::now();
+		let failed: Vec<String> = self
+			.windows
+			.iter()
+			.filter(|(_, until)| **until > now)
+			.map(|(base, _)| base.clone())
+			.collect();
+		cfg.targets(&failed).into_iter().next()
+	}
+
+	/// This road didn't answer. It sits out its window.
+	fn failed(&mut self, target: &Target) {
+		self
+			.windows
+			.insert(target.base.clone(), Instant::now() + TARGET_WINDOW);
+	}
+
+	/// A box answered: the ladder resets, and the backoff goes home.
+	fn answered(&mut self) {
+		self.windows.clear();
+		self.backoff = BACKOFF_START;
+	}
+
+	/// Try the whole plan now — a poke, a fresh token, a renew.
+	fn reset(&mut self) { self.windows.clear(); }
+
+	/// How long to wait when every road is in a window.
+	fn wait(&self) -> Duration {
+		let now = Instant::now();
+		let soonest = self
+			.windows
+			.values()
+			.filter(|until| **until > now)
+			.min()
+			.copied();
+		match soonest {
+			Some(until) => (until - now).min(self.backoff),
+			None => self.backoff,
+		}
+	}
+
+	fn grow(&mut self) {
+		self.backoff = Duration::from_secs_f64(
+			(self.backoff.as_secs_f64() * 1.3).min(BACKOFF_MAX.as_secs_f64()),
+		);
+	}
+}
+
 async fn run(
-	cfg: Config,
+	mut cfg: Config,
 	mut token: Option<String>,
 	mut journal: Journal,
 	uploads: Option<Uploads>,
@@ -91,10 +200,10 @@ async fn run(
 			None
 		},
 	});
-	let mut backoff = BACKOFF_START;
+	let mut failover = Failover::new();
 	// The first failure of an outage is news; the retries after it aren't
 	let mut outage_told = false;
-	// The session's renewal at the home door, remembered across reconnects
+	// The session's renewal at the answering box, remembered across reconnects
 	let mut renewal = Renewal::default();
 	// The renewal's answer lands here, off the socket. The channel is the
 	// core's, not the session's: a socket that dies between the ask and the
@@ -107,6 +216,36 @@ async fn run(
 		// Nothing is in flight after a drop: the whole queue is eligible
 		journal.reset_sent();
 
+		// The plan: the answering box first, then the family's other roads.
+		// Every road in a failure window means every road has been tried:
+		// fall back to today's overall backoff, in full.
+		let Some(target) = failover.pick(&cfg) else {
+			ev_tx
+				.send(Event::Status(Status::Offline(
+					"Connection lost, reconnecting…".into(),
+				)))
+				.ok();
+			let wait = failover.wait();
+			failover.grow();
+			match offline_wait(
+				wait,
+				&mut journal,
+				uploads.as_ref(),
+				&mut token,
+				&mut cmd_rx,
+				&ev_tx,
+			)
+			.await
+			{
+				Woke::Stop => break,
+				Woke::Elapsed => {},
+				// "Try now" is the whole plan, not the rest of a penalty.
+				Woke::Poke | Woke::Token => failover.reset(),
+			}
+			continue;
+		};
+		cfg.target = target.clone();
+
 		let exit = match dial(
 			&cfg,
 			&mut token,
@@ -118,9 +257,16 @@ async fn run(
 		.await
 		{
 			Dialed::Ws(ws) => {
-				backoff = BACKOFF_START;
+				failover.answered();
 				outage_told = false;
-				info!("Connected to {}{}", cfg.node, cfg.stream);
+				if let Some(family) = cfg.family.clone() {
+					family.answered(&target);
+					// The first contact repairs: the box that answered is
+					// asked for its own record, and the answer rides the
+					// boot fence. Never fatal to the session.
+					repair(family, cfg.target.base.clone());
+				}
+				info!("Connected to {}{}", cfg.target.base, cfg.stream);
 				Session::new(ws, &cfg, uploads.as_ref(), Wire {
 					journal: &mut journal,
 					pocket: &mut pocket,
@@ -134,54 +280,63 @@ async fn run(
 				.run()
 				.await
 			},
-			// A fresh token arrived mid-dial: try again with it, now
-			Dialed::Retry => continue,
+			// A fresh token arrived mid-dial: try again with it, now,
+			// across the whole plan.
+			Dialed::Retry => {
+				failover.reset();
+				continue;
+			},
 			Dialed::Shutdown => break,
 			Dialed::Failed(err) => {
+				failover.failed(&target);
 				ev_tx.send(Event::Status(Status::Offline(err.clone()))).ok();
 				if outage_told {
-					debug!("Still can't reach {}: {err}", cfg.node);
+					debug!("Still can't reach {}: {err}", cfg.target.base);
 				} else {
 					outage_told = true;
-					info!("Couldn't reach {}: {err}", cfg.node);
+					info!("Couldn't reach {}: {err}", cfg.target.base);
 				}
-				Exit::Reconnect { now: false }
+				// The next road's turn comes immediately. The failed one's
+				// window is what keeps it from re-costing every cycle.
+				continue;
 			},
 		};
 
-		let wait = match exit {
+		match exit {
 			Exit::Shutdown => break,
-			// A fresh token deserves an immediate attempt, not a minute
-			// of staring at "signed out"
-			Exit::Reconnect { now: true } => Duration::ZERO,
-			Exit::Reconnect { now: false } => backoff,
-		};
-		if wait > Duration::ZERO {
-			ev_tx
-				.send(Event::Status(Status::Offline(
-					"Connection lost, reconnecting…".into(),
-				)))
-				.ok();
-			backoff = Duration::from_secs_f64(
-				(backoff.as_secs_f64() * 1.3).min(BACKOFF_MAX.as_secs_f64()),
-			);
-			// Offline is still open for business: writes keep landing in
-			// the journal while we wait
-			if !offline_wait(
-				wait,
-				&mut journal,
-				uploads.as_ref(),
-				&mut token,
-				&mut cmd_rx,
-				&ev_tx,
-			)
-			.await
-			{
-				break;
-			}
+			// A renew or a poke: the whole plan, now.
+			Exit::Reconnect { now: true } => failover.reset(),
+			// The wire died on this box; the next dial takes the next road.
+			Exit::Reconnect { now: false } => failover.failed(&target),
 		}
 	}
 	info!("Core stopped.");
+}
+
+/// **The connect prologue's repair**: ask the box that just answered for
+/// `/f/<its own root>` and offer the answer to the family, under boot's
+/// verify/fence rules. Runs off the runtime's worker (the fetcher is
+/// blocking), and every outcome — a box that doesn't serve it, a wire that
+/// times out, a record behind the cache, a fork it loses — is a log line,
+/// never fatal to the session.
+fn repair(family: Arc<FamilyCell>, base: String) {
+	let root = family.root();
+	tokio::task::spawn_blocking(move || {
+		let source = AtBase::with_fetch(base.clone(), Arc::new(TlsFetch));
+		match source.record(&root) {
+			Ok(candidate) => match family.repair(&candidate) {
+				Ok(Fence::Adopt) => info!(
+					"{base} moved the family's record to epoch {}.",
+					family.epoch()
+				),
+				Ok(verdict) => {
+					debug!("{base}'s record didn't move the family ({verdict:?}).")
+				},
+				Err(err) => debug!("{base}'s record wasn't adopted: {err}"),
+			},
+			Err(err) => debug!("{base} didn't answer for the family's record: {err}"),
+		}
+	});
 }
 
 /// What [`dial`] came back with.
@@ -262,7 +417,17 @@ async fn dial(
 	}
 }
 
-/// Accepts commands for `wait`. `false` when the app asked us to stop.
+/// How the offline wait ended — the caller acts on it, so plain `bool`
+/// isn't enough: a poke or a token deserves "try the whole plan now", while
+/// an elapsed timer just walks into the ordinary next cycle.
+enum Woke {
+	Elapsed,
+	Poke,
+	Token,
+	Stop,
+}
+
+/// Accepts commands for `wait`. [`Woke::Stop`] when the app asked us to stop.
 async fn offline_wait(
 	wait: Duration,
 	journal: &mut Journal,
@@ -270,22 +435,22 @@ async fn offline_wait(
 	token: &mut Option<String>,
 	cmd_rx: &mut mpsc::UnboundedReceiver<Command>,
 	ev_tx: &mpsc::UnboundedSender<Event>,
-) -> bool {
+) -> Woke {
 	let until = time::sleep(wait);
 	tokio::pin!(until);
 	loop {
 		tokio::select! {
-			_ = &mut until => return true,
+			_ = &mut until => return Woke::Elapsed,
 			c = cmd_rx.recv() => match c {
-				None | Some(Command::Shutdown) => return false,
+				None | Some(Command::Shutdown) => return Woke::Stop,
 				// A fresh token means try now, not in a minute. Losing it
 				// here would reconnect us as nobody.
 				Some(Command::SetToken(v)) => {
 					*token = v;
-					return true;
+					return Woke::Token;
 				},
 				// Coming back to the app is the same news: try now, not in a minute
-				Some(Command::Poke) => return true,
+				Some(Command::Poke) => return Woke::Poke,
 				Some(Command::Write { resource, value, base }) => {
 					queue(journal, &resource, &value, base.as_deref(), ev_tx).ok();
 				},
@@ -365,7 +530,7 @@ impl AsyncWrite for Stream {
 	}
 }
 
-/// The one TLS config for everything that dials home: the websocket here,
+/// The one TLS config for everything that dials a box: the websocket here,
 /// and the app's reqwest (`tls_backend_preconfigured`). WebPKI roots baked
 /// in — no platform verifier, which on Android would panic without a JNI
 /// init nobody does.
@@ -386,14 +551,14 @@ pub fn tls_config() -> Arc<ClientConfig> {
 		.clone()
 }
 
-pub(super) async fn open(cfg: &Config) -> Result<Stream, String> {
-	let (tls, host, port) = cfg.address()?;
+pub(super) async fn open(target: &Target) -> Result<Stream, String> {
+	let (host, port) = (target.host.clone(), target.port);
 	let tcp = time::timeout(CONNECT_TIMEOUT, TcpStream::connect((host.as_str(), port)))
 		.await
 		.map_err(|_| format!("{host}:{port} didn't answer"))?
 		.map_err(|err| format!("{host}:{port}: {err}"))?;
 	tcp.set_nodelay(true).ok();
-	if !tls {
+	if !target.tls {
 		return Ok(Stream::Plain(tcp));
 	}
 	let name = ServerName::try_from(host.clone())
@@ -409,14 +574,15 @@ pub(crate) async fn connect(
 	cfg: &Config,
 	token: Option<&str>,
 ) -> Result<WebSocketStream<Stream>, String> {
-	let (tls, host, port) = cfg.address()?;
-	let stream = open(cfg).await?;
-	let scheme = if tls { "wss" } else { "ws" };
+	let target = &cfg.target;
+	let stream = open(target).await?;
+	let scheme = if target.tls { "wss" } else { "ws" };
+	let authority = target.authority();
 	// A hand-built request is taken as-is: tungstenite only fills these in
 	// when it builds the request itself
 	let mut req = Request::builder()
-		.uri(format!("{scheme}://{host}:{port}{}", cfg.stream))
-		.header("Host", format!("{host}:{port}"))
+		.uri(format!("{scheme}://{authority}{}", cfg.stream))
+		.header("Host", authority)
 		.header("Connection", "Upgrade")
 		.header("Upgrade", "websocket")
 		.header("Sec-WebSocket-Version", "13")
@@ -428,10 +594,289 @@ pub(crate) async fn connect(
 	}
 	let req = req
 		.body(())
-		.map_err(|err| format!("Bad request for {}: {err}", cfg.node))?;
+		.map_err(|err| format!("Bad request for {}: {err}", target.base))?;
 	let (ws, _) = time::timeout(CONNECT_TIMEOUT, client_async(req, stream))
 		.await
-		.map_err(|_| format!("{} didn't finish the handshake", cfg.node))?
-		.map_err(|err| format!("{}: {err}", cfg.node))?;
+		.map_err(|_| format!("{} didn't finish the handshake", target.base))?
+		.map_err(|err| format!("{}: {err}", target.base))?;
 	Ok(ws)
+}
+
+// The fetch the boot ladder and the repair use
+
+/// One GET's whole budget, matching `family::source`'s plain fetcher.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The most answer the ladder will read, matching `family::source`.
+const ANSWER_MAX: usize = 64 * 1024;
+
+/// **The source's `Fetch`, with TLS.** `family::source`'s [`Plain`] speaks
+/// `http://` only and refuses `https://` by name; this is the wire half F3
+/// injects through `Directory::with_fetch`/`AtBase::with_fetch`, so a
+/// directory or a box behind a real certificate is askable at boot and at
+/// first contact.
+///
+/// Blocking on purpose: boot and repair run before (or beside) the
+/// connection's own socket, and the one TLS stack is [`tls_config`], the
+/// same one the websocket dials with.
+pub struct TlsFetch;
+
+impl Fetch for TlsFetch {
+	fn get(&self, url: &str) -> Result<HttpAnswer, SourceError> {
+		if url.starts_with("http://") {
+			return Plain.get(url);
+		}
+		let target = Target::parse(url).map_err(|err| SourceError::Transport {
+			base: url.to_string(),
+			detail: err.to_string(),
+		})?;
+		if !target.tls {
+			return Plain.get(url);
+		}
+		fetch_tls(&target)
+	}
+}
+
+fn fetch_tls(target: &Target) -> Result<HttpAnswer, SourceError> {
+	let transport = |err: String| SourceError::Transport {
+		base: target.base.clone(),
+		detail: err,
+	};
+	let addr = (target.host.as_str(), target.port)
+		.to_socket_addrs()
+		.map_err(|err| transport(format!("{} doesn't resolve: {err}", target.host)))?
+		.next()
+		.ok_or_else(|| transport(format!("{} resolves to no address", target.host)))?;
+	let tcp = StdTcp::connect_timeout(&addr, FETCH_TIMEOUT)
+		.map_err(|err| transport(err.to_string()))?;
+	tcp.set_read_timeout(Some(FETCH_TIMEOUT)).ok();
+	tcp.set_write_timeout(Some(FETCH_TIMEOUT)).ok();
+	let name = ServerName::try_from(target.host.clone())
+		.map_err(|_| transport(format!("'{}' is not a valid server name", target.host)))?;
+	let conn = ClientConnection::new(tls_config(), name)
+		.map_err(|err| transport(err.to_string()))?;
+	let mut stream = StreamOwned::new(conn, tcp);
+	let request = format!(
+		"GET {} HTTP/1.1\r\nhost: {}\r\naccept: application/json\r\n\
+		 connection: close\r\n\r\n",
+		target.path(),
+		target.authority()
+	);
+	stream
+		.write_all(request.as_bytes())
+		.map_err(|err| transport(err.to_string()))?;
+	let mut raw = Vec::new();
+	stream
+		.take(ANSWER_MAX as u64 + 1)
+		.read_to_end(&mut raw)
+		.map_err(|err| transport(err.to_string()))?;
+	if raw.len() > ANSWER_MAX {
+		return Err(transport(format!("the answer is over {ANSWER_MAX} bytes")));
+	}
+	let split = raw
+		.windows(4)
+		.position(|window| window == b"\r\n\r\n")
+		.ok_or_else(|| transport("no HTTP head in the answer".to_string()))?;
+	let head = std::str::from_utf8(&raw[..split])
+		.map_err(|_| transport("the HTTP head isn't text".to_string()))?;
+	let status = head
+		.lines()
+		.next()
+		.and_then(|line| line.split_whitespace().nth(1))
+		.and_then(|code| code.parse::<u16>().ok())
+		.ok_or_else(|| transport("the status line doesn't read".to_string()))?;
+	let body = String::from_utf8(raw[split + 4..].to_vec())
+		.map_err(|_| transport("the answer isn't UTF-8".to_string()))?;
+	Ok(HttpAnswer { status, body })
+}
+
+#[cfg(test)]
+mod tests {
+	//! F3's live half against real loopback sockets: the per-target window
+	//! and the all-dead backoff, the seed-before-card order on the wire, and
+	//! the rule that an HTTP answer never causes a hop while a dead wire
+	//! does. The pure plan cells live beside [`crate::family`]'s.
+
+	use std::sync::atomic::{AtomicUsize, Ordering};
+
+	use ed25519_dalek::{Signer, SigningKey};
+	use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+	use super::*;
+	use crate::{
+		conn::{Config, get_raw},
+		family::{Boot, BootOrigin, store::Store},
+		record::SignedRecord,
+		test_env::TmpDir,
+	};
+
+	fn pen() -> SigningKey { SigningKey::from_bytes(&rand::random()) }
+
+	fn key_of(pen: &SigningKey) -> [u8; 32] { pen.verifying_key().to_bytes() }
+
+	fn sign(text: &str, root: &SigningKey) -> SignedRecord {
+		let mut payload = b"talebox-doc-v1".to_vec();
+		payload.extend_from_slice(&(text.len() as u32).to_le_bytes());
+		payload.extend_from_slice(text.as_bytes());
+		SignedRecord {
+			doc: text.to_string(),
+			root: key_of(root),
+			sig: root.sign(&payload).to_bytes(),
+		}
+	}
+
+	/// A cell over a signed record naming `boxes`, all at their real
+	/// loopback addresses.
+	fn cell(tmp: &TmpDir, boxes: &[(&str, &SigningKey, &str)]) -> Arc<FamilyCell> {
+		let root = pen();
+		let mut body = format!(
+			"format = 1\nepoch = 1\nroot = \"ed25519:{}\"\n",
+			hex::encode(key_of(&root))
+		);
+		for (name, box_pen, at) in boxes {
+			body.push_str(&format!(
+				"\n[boxes.{name}]\nkey = \"ed25519:{}\"\nat = [\"{at}\"]\nroot = false\n\
+				 blind = false\nmobile = false\n",
+				hex::encode(key_of(box_pen))
+			));
+		}
+		let signed = sign(&body, &root);
+		let record = signed.verify(&key_of(&root)).unwrap();
+		let store = Store::open(&**tmp).unwrap();
+		FamilyCell::from_boot(store, Boot {
+			signed,
+			record,
+			origin: BootOrigin::Source("test".into()),
+			behind: Vec::new(),
+		})
+	}
+
+	fn cfg_over(family: Arc<FamilyCell>) -> Config {
+		let target = family.first_target().unwrap();
+		Config {
+			target,
+			stream: "/chunk/stream".into(),
+			brotli: false,
+			primary: false,
+			pocket: None,
+			family: Some(family),
+			connector: None,
+		}
+	}
+
+	/// A real loopback HTTP door that counts every request and answers the
+	/// same status. Runs until the test drops the runtime.
+	async fn stub(status: u16, body: &'static str, hits: Arc<AtomicUsize>) -> String {
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let base = format!("http://{}", listener.local_addr().unwrap());
+		tokio::spawn(async move {
+			loop {
+				let Ok((mut stream, _)) = listener.accept().await else {
+					return;
+				};
+				hits.fetch_add(1, Ordering::SeqCst);
+				let mut raw = [0u8; 4096];
+				stream.read(&mut raw).await.ok();
+				let reply = format!(
+					"HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+					body.len()
+				);
+				stream.write_all(reply.as_bytes()).await.ok();
+			}
+		});
+		base
+	}
+
+	/// An address nobody is listening on: bound once and given straight back.
+	async fn vacant() -> String {
+		let held = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		format!("http://{}", held.local_addr().unwrap())
+	}
+
+	/// The plan walks its roads and a failed one costs one dial, not a wait:
+	/// the next box's turn is immediate, and only when every road is spent
+	/// does the old all-dead backoff (10 s → ×1.3 → 60 s) take over.
+	#[tokio::test(start_paused = true)]
+	async fn a_failed_road_sits_out_its_window_and_the_ladder_moves_on() {
+		let tmp = TmpDir::new("client_dial", "ladder");
+		let (anna, bob) = (pen(), pen());
+		let cell = cell(&tmp, &[
+			("anna", &anna, "http://anna.example:4000"),
+			("bob", &bob, "http://bob.example:4000"),
+		]);
+		let cfg = cfg_over(cell);
+		let mut failover = Failover::new();
+
+		let first = failover.pick(&cfg).expect("a road");
+		assert_eq!(first.base, "http://anna.example:4000");
+		failover.failed(&first);
+		let second = failover.pick(&cfg).expect("the next road is due now");
+		assert_eq!(second.base, "http://bob.example:4000");
+		failover.failed(&second);
+		assert!(
+			failover.pick(&cfg).is_none(),
+			"every road sits out its window"
+		);
+
+		let first_wait = failover.wait();
+		assert!(
+			first_wait <= BACKOFF_START,
+			"the all-dead wait starts at the old backoff: {first_wait:?}"
+		);
+		failover.grow();
+		assert!(failover.wait() > BACKOFF_START, "and grows from there");
+
+		// The window runs out and the first road is offered again.
+		time::advance(TARGET_WINDOW + Duration::from_secs(1)).await;
+		assert_eq!(
+			failover.pick(&cfg).expect("the window lapsed").base,
+			"http://anna.example:4000"
+		);
+	}
+
+	/// A 4xx is the box's word, not a lost wire: the helper returns it and
+	/// never touches the next box. (A 5xx is the same — the plan's rule is
+	/// "an HTTP answer", any answer.)
+	#[tokio::test]
+	async fn an_http_answer_never_causes_a_hop() {
+		let tmp = TmpDir::new("client_dial", "no_hop");
+		let (anna, bob) = (pen(), pen());
+		let anna_hits = Arc::new(AtomicUsize::new(0));
+		let bob_hits = Arc::new(AtomicUsize::new(0));
+		let anna_at = stub(403, "not for you", anna_hits.clone()).await;
+		let bob_at = stub(200, "fine", bob_hits.clone()).await;
+		let cell = cell(&tmp, &[("anna", &anna, &anna_at), ("bob", &bob, &bob_at)]);
+		let cfg = cfg_over(cell);
+
+		let (status, body) = get_raw(&cfg, "/x", None).await.expect("an answer");
+		assert_eq!(status, 403);
+		assert_eq!(body, b"not for you");
+		assert_eq!(
+			anna_hits.load(Ordering::SeqCst),
+			1,
+			"the first box was asked"
+		);
+		assert_eq!(
+			bob_hits.load(Ordering::SeqCst),
+			0,
+			"an HTTP refusal is not a hop"
+		);
+	}
+
+	/// A wire that doesn't answer is a hop: the next box's answer comes back.
+	#[tokio::test]
+	async fn a_dead_targets_wire_steps_to_the_next_box() {
+		let tmp = TmpDir::new("client_dial", "hop");
+		let (anna, bob) = (pen(), pen());
+		let dead = vacant().await;
+		let bob_hits = Arc::new(AtomicUsize::new(0));
+		let bob_at = stub(200, "from bob", bob_hits.clone()).await;
+		let cell = cell(&tmp, &[("anna", &anna, &dead), ("bob", &bob, &bob_at)]);
+		let cfg = cfg_over(cell);
+
+		let (status, body) = get_raw(&cfg, "/x", None).await.expect("the next box");
+		assert_eq!(status, 200);
+		assert_eq!(body, b"from bob");
+		assert_eq!(bob_hits.load(Ordering::SeqCst), 1);
+	}
 }

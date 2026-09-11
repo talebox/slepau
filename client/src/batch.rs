@@ -845,14 +845,13 @@ pub(crate) mod wire {
 					stream.write_all(reply.as_bytes()).ok();
 				}
 			});
-			let cfg = Config {
-				node: format!("http://127.0.0.1:{port}"),
-				stream: "/kurji/stream".into(),
-				brotli: false,
-				primary: false,
-				pocket: None,
-				connector: None,
-			};
+			let cfg = Config::at(
+				format!("http://127.0.0.1:{port}"),
+				"/kurji/stream",
+				false,
+				false,
+			)
+			.unwrap();
 			(cfg, asked)
 		}
 

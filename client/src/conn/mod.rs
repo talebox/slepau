@@ -1,27 +1,30 @@
-//! The one connection to the configured home node.
+//! The one connection to the family's boxes.
 //!
-//! Reconnect backoff mirrors `SocketDB`'s (10s, ×1.3, capped at 60s) so
-//! the app and the browser behave the same way when the network goes.
+//! Reconnect backoff mirrors `SocketDB`'s (10s, ×1.3, capped at 60s); on top
+//! of it, each target ([`Target`]) carries its own failure window, so one
+//! dead seed does not re-cost the ladder every cycle. A session that dies
+//! re-dials the next target; the plan comes from the family's record
+//! ([`crate::family::FamilyCell`]) — a key, never a server.
 //! On every (re)connect the journal drains **before anything else**: the
 //! owner hears what happened offline before it hears what we want now.
 //!
 //! After the drain, the pocket speaks (`crate::union`): `union/pickup`
-//! collects whatever the node was holding for us, then `union/offer` and
+//! collects whatever the box was holding for us, then `union/offer` and
 //! `union/cargo` deliver what we carry for other people. The own-queue
 //! path is untouched — a carried entry rides the exchange, never the
 //! drain, and [`Event::Pending`] counts this device's own writes exactly
 //! as before, because a write John carries for Anna is not John's promise.
 //!
 //! The session also keeps itself alive: near its cliff — or past it, when
-//! the node answers the whoami probe with `public` — it asks the home door
-//! for a fresh one ([`refresh`]), signed by this device, and reconnects
-//! with the answer. The app hears [`Event::Token`] and persists it; only
-//! when the door says no does anyone hear [`Status::SignedOut`].
+//! the box answers the whoami probe with `public` — it asks the box that
+//! answered for a fresh one ([`refresh`]), signed by this device, and
+//! reconnects with the answer. The app hears [`Event::Token`] and persists
+//! it; only when the door says no does anyone hear [`Status::SignedOut`].
 //!
-//! The seams behind this facade: `dial` gets onto the wire and waits out
-//! an outage, `session` owns one connected socket, `pocket` carries the
-//! campsite and freshness exchanges, `http` is the one hand-rolled HTTP
-//! and TLS stack, and `renew` keeps the token alive.
+//! The seams behind this facade: `dial` gets onto the wire, owns the dial
+//! plan and waits out an outage, `session` owns one connected socket,
+//! `pocket` carries the campsite and freshness exchanges, `http` is the one
+//! hand-rolled HTTP and TLS stack, and `renew` keeps the token alive.
 
 mod dial;
 mod http;
@@ -44,7 +47,7 @@ pub(crate) use self::{
 	http::{Body, send_body},
 };
 pub use self::{
-	dial::{spawn, spawn_with, tls_config},
+	dial::{TlsFetch, spawn, spawn_with, tls_config},
 	http::{
 		MEDIA_POST, NodeUploader, delete_json, get_json, get_raw, login, post_empty,
 		post_raw, post_raw_with, reason, send_raw, upload_timeout,
@@ -54,18 +57,22 @@ pub use self::{
 		refresh_ahead, renew_saved,
 	},
 };
+pub use crate::family::{Target, TargetError};
 use crate::{
+	family::FamilyCell,
 	journal::{Journal, Outcome},
 	proto::SocketMessage,
 	upload::{Spool, Upload},
 };
 
-/// The configured home node. Members type this once, on first run.
+/// The connected box. The plan is [`Config::targets`]: the answering box
+/// first, then the family's other boxes, or the single compat target.
 #[derive(Clone, Debug)]
 pub struct Config {
-	/// `https://host[:port]` — own domain, DDNS, or a WireGuard address
-	pub node: String,
-	/// The service's socket path on that node, e.g. `/chunk/stream`
+	/// Where this connection is standing right now. `run` rotates it as the
+	/// dial plan moves; a one-shot caller sets it to its first planned road.
+	pub target: Target,
+	/// The service's socket path on that box, e.g. `/chunk/stream`
 	pub stream: String,
 	/// chunk speaks brotli-compressed binary replies; everyone else text
 	pub brotli: bool,
@@ -74,16 +81,21 @@ pub struct Config {
 	/// The core holds one of those, and — since the app carries kurji's
 	/// stream as well as chunk's — possibly others that only carry reads.
 	/// A secondary connection skips the whoami probe and the seal poll:
-	/// both are questions about the *node*, already asked and answered on
+	/// both are questions about the *box*, already asked and answered on
 	/// the primary, and a service that doesn't recognize them would log an
 	/// error for a question nobody needed to ask twice.
 	pub primary: bool,
 	/// Where this device's [`crate::pocket::Pocket`] lives — the registers, requests,
-	/// envelopes and payload bytes it carries between nodes (D5–D7).
+	/// envelopes and payload bytes it carries between boxes (D5–D7).
 	/// `None` is a core that syncs its own writes and carries no freshness,
 	/// which is every secondary connection and every caller from before
 	/// there were pockets.
 	pub pocket: Option<std::path::PathBuf>,
+	/// The family this connection serves: the record in force, its boxes and
+	/// `last_good`. `None` is the address-shaped compatibility construction
+	/// ([`Config::at`]) — one target, no plan, no repair road. The app's
+	/// F5 migration retires it; F7 sweeps the residue.
+	pub family: Option<Arc<FamilyCell>>,
 	/// The session's way onto the wire, swappable only in a test build:
 	/// `None` is the real [`connect`], and a test hands in a connector
 	/// that answers with a websocket over an in-memory pipe instead — the
@@ -116,34 +128,76 @@ impl std::fmt::Debug for TestConnector {
 }
 
 impl Config {
-	/// (tls, host, port)
-	fn address(&self) -> Result<(bool, String, u16), String> {
-		let (tls, rest) = match self.node.split_once("://") {
-			Some(("https", rest)) => (true, rest),
-			Some(("http", rest)) => (false, rest),
-			_ => {
-				return Err(format!(
-					"'{}' needs an http:// or https:// scheme",
-					self.node
-				));
+	/// **The compatibility constructor: one address, one target.** The app's
+	/// `core.rs` and dacru's un-migrated one-shot doors still build
+	/// address-shaped connections; this is the one spelling left for them,
+	/// and it is deliberately bare — no family means no plan, no cards, no
+	/// first-contact repair.
+	///
+	/// **Burn-down owner: F5** migrates the app off it (`core/family.rs`
+	/// carries the family cell); F7 sweeps whatever remains, per
+	/// `docs/family_client.md`'s retire table rows 1 and 9.
+	pub fn at(
+		node: impl Into<String>,
+		stream: impl Into<String>,
+		brotli: bool,
+		primary: bool,
+	) -> Result<Self, TargetError> {
+		Ok(Self {
+			target: Target::parse(&node.into())?,
+			stream: stream.into(),
+			brotli,
+			primary,
+			pocket: None,
+			family: None,
+			#[cfg(test)]
+			connector: None,
+		})
+	}
+
+	/// A connection over a booted family, standing on the first road the
+	/// plan offers. `Err` is the record that names nowhere to dial — the
+	/// app shows it instead of a URL prompt.
+	pub fn over(
+		family: Arc<FamilyCell>,
+		stream: impl Into<String>,
+		brotli: bool,
+		primary: bool,
+	) -> Result<Self, TargetError> {
+		let target = family.first_target().ok_or(TargetError::NoRoad)?;
+		Ok(Self {
+			target,
+			stream: stream.into(),
+			brotli,
+			primary,
+			pocket: None,
+			family: Some(family),
+			#[cfg(test)]
+			connector: None,
+		})
+	}
+
+	/// **The dial plan for this connection**: the family's roads with this
+	/// connection's current target first (the answering box), or the one
+	/// compat target. `failed` are the roads already tried this cycle —
+	/// [`crate::family::reach::roads`]' own list, so a box's card is offered
+	/// only once its seeds are spent.
+	pub fn targets(&self, failed: &[String]) -> Vec<Target> {
+		match &self.family {
+			Some(family) => {
+				let mut plan = family.plan(failed);
+				match plan.iter().position(|t| *t == self.target) {
+					Some(at) => plan.swap(0, at),
+					None if !failed.contains(&self.target.base) => {
+						plan.insert(0, self.target.clone())
+					},
+					None => {},
+				}
+				plan
 			},
-		};
-		let rest = rest.trim_end_matches('/');
-		let default_port = if tls { 443 } else { 80 };
-		// A bare ipv6 literal ends in ']': its colons aren't a port
-		let (host, port) = match rest.rsplit_once(':') {
-			Some((host, port)) if !rest.ends_with(']') => (
-				host,
-				port
-					.parse::<u16>()
-					.map_err(|_| format!("'{port}' is not a port"))?,
-			),
-			_ => (rest, default_port),
-		};
-		if host.is_empty() {
-			return Err(format!("'{}' has no host", self.node));
+			None if failed.contains(&self.target.base) => Vec::new(),
+			None => vec![self.target.clone()],
 		}
-		Ok((tls, host.to_owned(), port))
 	}
 }
 
@@ -339,18 +393,20 @@ pub enum Posted {
 	Unreachable(String),
 }
 
-/// Posts a spooled upload to the node.
+/// Posts a spooled upload to the box the session is standing on.
 ///
 /// A trait because the host owns the HTTP: the app hands the core an
-/// uploader built on the bridge's own transport (cookie, node resolution
+/// uploader built on the bridge's own transport (cookie, target resolution
 /// and all), and the headless core uses [`NodeUploader`].
 ///
 /// `op` is the journal's op id, carried on the request so a retry is one
-/// request end to end wherever anybody is reading logs.
+/// request end to end wherever anybody is reading logs. `target` is the
+/// drain's — the answering box, not a stored address.
 pub trait Uploader: Send + Sync + 'static {
 	fn post(
 		&self,
 		token: Option<String>,
+		target: Target,
 		upload: Upload,
 		path: PathBuf,
 		op: String,

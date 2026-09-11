@@ -4,20 +4,33 @@
 //! has claimed that all along, and this module is what makes it true. What
 //! lives here is the answer to the four questions each of the sixteen
 //! verbs asks before it does anything: *where does dacru keep its things,
-//! am I signed in, which node, and what runtime do I block on.* Each of
+//! am I signed in, which box, and what runtime do I block on.* Each of
 //! those had grown between four and ten copies (D10).
+//!
+//! **Key first.** `dacru login --family <hex key|invite>` boots a family
+//! through `client::family` — the record is stored and becomes the active
+//! one — and every later `config(data, None)` dials its plan instead of a
+//! saved URL. The legacy `node` file and `node_url` fallback stay as the
+//! bridge for an install that has not chosen a family yet; F7 sweeps them
+//! (`docs/family_client.md`, retire rows 8 and 14).
 
 use std::{
 	io::{self, BufRead, Write},
 	path::{Path, PathBuf},
+	sync::Arc,
 };
 
 use client::{
-	conn::{self, Config},
+	conn::{self, Config, TlsFetch},
+	family::{
+		Boot, BootOrigin, FamilyCell,
+		source::{AtBase, Directory, RecordSource, bases_from},
+		store::Store,
+	},
 	secret::{DeviceKey, FileToken, TokenStore},
 };
 
-use crate::{atomic, fmt, node_url, paths};
+use crate::{DEV_DOOR, atomic, fmt, node_url, paths};
 
 /// Where dacru keeps its things: `--data`, then `$DACRU_DATA`, then
 /// `$XDG_DATA_HOME/dacru`, then `~/.local/share/dacru`. A home nobody can
@@ -66,33 +79,68 @@ pub fn signed_in(data: &Path) -> Result<(FileToken, String), String> {
 
 /// The chunk door — the one connection the journal belongs to, and the
 /// only one that speaks brotli-binary replies.
+///
+/// With no explicit address and an active family, this is a **family
+/// connection**: the record's plan, its cards and `last_good` travel in the
+/// config, and the box that answered is the next dial's first hop. Without
+/// one, the compatibility road (an address → one target, no plan) still
+/// answers — the same bridge `node_url` keeps.
 pub fn config(data: &Path, node: Option<String>) -> Config {
+	if node.is_none() {
+		if let Some(cfg) = family_config(data, "/chunk/stream", true, true) {
+			return cfg;
+		}
+	}
 	door(node_url(data, node), "/chunk/stream", true, true)
 }
 
-/// The kurji door, for the hosts room and `pin`: same node, plain reads.
+/// A connection over the active family's cached record. `None` when no
+/// family is active or none has been booted yet — the caller falls back to
+/// the address road.
+fn family_config(
+	data: &Path,
+	stream: &str,
+	brotli: bool,
+	primary: bool,
+) -> Option<Config> {
+	let store = Store::open(data).ok()?;
+	let entry = store.active()?;
+	let cached = store.cached(&entry.root)?;
+	let family = FamilyCell::from_boot(store, Boot {
+		signed: cached.signed,
+		record: cached.record,
+		origin: BootOrigin::Cache,
+		behind: Vec::new(),
+	});
+	Config::over(family, stream, brotli, primary).ok()
+}
+
+/// The kurji door, for the hosts room and `pin`: same box, plain reads.
 pub fn media_config(node: String) -> Config { door(node, "/kurji/stream", false, false) }
 
-/// The lanli door, for the facet rooms: same node, its own stream. lanli
+/// The lanli door, for the facet rooms: same box, its own stream. lanli
 /// is optional — a door that never answers just means no facet rooms.
 pub fn lanli_config(node: String) -> Config {
 	door(node, client::facets::STREAM, false, false)
 }
 
-/// The progra door, for the repo shelf: same node, plain POSTs. progra is
-/// optional too — a node that isn't taking repos just means the ingest
+/// The progra door, for the repo shelf: same box, plain POSTs. progra is
+/// optional too — a box that isn't taking repos just means the ingest
 /// ladder's older rungs answer instead.
 pub fn progra_config(node: String) -> Config {
 	door(node, "/progra/stream", false, false)
 }
 
+/// One target, no family — the compatibility construction. A saved
+/// address that doesn't parse falls back to the dev door with one line,
+/// which is what [`node_url`] already promised its callers.
 fn door(node: String, stream: &str, brotli: bool, primary: bool) -> Config {
-	Config {
-		node,
-		stream: stream.into(),
-		brotli,
-		primary,
-		pocket: None,
+	match Config::at(node, stream, brotli, primary) {
+		Ok(cfg) => cfg,
+		Err(err) => {
+			eprintln!("{err} Using {DEV_DOOR} instead.");
+			Config::at(DEV_DOOR, stream, brotli, primary).expect("the dev door is a target")
+		},
 	}
 }
 
@@ -189,8 +237,17 @@ pub fn hidden(prompt: &str) -> Option<String> {
 /// code of its own so a script can tell it from a login that failed.
 pub const ENROLL_INCOMPLETE: i32 = 2;
 
-pub fn login(data: &Path, user: &str, node: Option<String>) -> i32 {
-	let node = node_url(data, node);
+pub fn login(data: &Path, user: &str, family: Option<String>) -> i32 {
+	match family {
+		Some(spec) => login_family(data, user, &spec),
+		None => login_door(data, user),
+	}
+}
+
+/// The legacy road: the saved node (or the dev door), one target plus the
+/// address `node_url` resolves. F7 retires it with `--node`'s residue.
+fn login_door(data: &Path, user: &str) -> i32 {
+	let node = node_url(data, None);
 	let Some(pass) = hidden("Password: ") else {
 		eprintln!("No password — run `dacru login` again when you're ready.");
 		return 1;
@@ -205,6 +262,80 @@ pub fn login(data: &Path, user: &str, node: Option<String>) -> i32 {
 			.map_err(|err| format!("Signed in, but couldn't save it ({err})."))?;
 		Ok::<_, String>(enroll(data, &cfg, &token).await)
 	});
+	signed_in_verdict(user, named)
+}
+
+/// **Key first**: `--family` is the root key in hex or the invite blob
+/// `{root, secret?, at?}` (`docs/family_directory.md` W5). Boot the record
+/// through `client::family` — the invite's `at` is the first road when it
+/// carries one, the directory list the next — store the family as the
+/// active one, then sign in over its dial plan. The session itself stays
+/// at [`paths::token`] until F7 moves dacru's leaves under the family.
+fn login_family(data: &Path, user: &str, spec: &str) -> i32 {
+	let (root, at) = match family_spec(spec) {
+		Ok(spec) => spec,
+		Err(why) => {
+			eprintln!("{why}");
+			return 1;
+		},
+	};
+	let store = match Store::open(data) {
+		Ok(store) => store,
+		Err(err) => {
+			eprintln!("{err}");
+			return 1;
+		},
+	};
+	let mut sources: Vec<Box<dyn RecordSource>> = Vec::new();
+	if let Some(at) = at {
+		sources.push(Box::new(AtBase::with_fetch(at, Arc::new(TlsFetch))));
+	}
+	let configured = std::env::var("TALEBOX_DIRECTORY").ok();
+	let bases = bases_from(configured.as_deref());
+	if !bases.is_empty() {
+		sources.push(Box::new(Directory::with_fetch(bases, Arc::new(TlsFetch))));
+	}
+	let family = match FamilyCell::boot(store, &root, &sources) {
+		Ok(family) => family,
+		Err(err) => {
+			eprintln!("{err}");
+			return 1;
+		},
+	};
+	let name = match family.store().switch(&root) {
+		Ok(entry) => entry.name,
+		Err(err) => {
+			eprintln!("{err}");
+			return 1;
+		},
+	};
+	let cfg = match Config::over(family, "/chunk/stream", true, true) {
+		Ok(cfg) => cfg,
+		Err(err) => {
+			eprintln!("{err}");
+			return 1;
+		},
+	};
+	let Some(pass) = hidden("Password: ") else {
+		eprintln!("No password — run `dacru login` again when you're ready.");
+		return 1;
+	};
+	let named = block_on(async {
+		let token = conn::login(&cfg, user, pass.trim()).await?;
+		// The one token a dacru holds; its home is still the legacy leaf
+		// until F7's layout sweep.
+		FileToken::new(paths::token(data))
+			.set(&token)
+			.map_err(|err| format!("Signed in, but couldn't save it ({err})."))?;
+		Ok::<_, String>(enroll(data, &cfg, &token).await)
+	});
+	println!("Family: {name}.");
+	signed_in_verdict(user, named)
+}
+
+/// The shared tail of both login roads: say what happened, in the exit
+/// codes scripts already know.
+fn signed_in_verdict(user: &str, named: Result<Result<(), String>, String>) -> i32 {
 	match named {
 		Err(reason) => {
 			eprintln!("{reason}");
@@ -230,6 +361,46 @@ pub fn login(data: &Path, user: &str, node: Option<String>) -> i32 {
 			}
 		},
 	}
+}
+
+/// `--family`: the root key in hex, or the invite JSON. Returns the key
+/// and the invite's optional first road. Written by hand because dacru,
+/// unlike every service, carries no `hex` dependency — and a wrong byte
+/// here is a wrong family, so the length is checked first.
+fn family_spec(spec: &str) -> Result<([u8; 32], Option<String>), String> {
+	let text = spec.trim();
+	if text.is_empty() {
+		return Err("`--family` needs a root key or an invite.".to_string());
+	}
+	if text.starts_with('{') {
+		let invite: serde_json::Value = serde_json::from_str(text)
+			.map_err(|err| format!("That invite didn't read: {err}."))?;
+		let root = invite
+			.get("root")
+			.and_then(|v| v.as_str())
+			.ok_or_else(|| "That invite carries no root key.".to_string())?;
+		let root = parse_family_key(root)
+			.ok_or_else(|| "That invite's root isn't 64 hex digits.".to_string())?;
+		let at = invite.get("at").and_then(|v| v.as_str()).map(str::to_owned);
+		return Ok((root, at));
+	}
+	let root = parse_family_key(text)
+		.ok_or_else(|| format!("'{text}' isn't a 64-hex-digit family key or an invite."))?;
+	Ok((root, None))
+}
+
+/// 64 hex digits → 32 bytes. The invite parser and the typed key share it,
+/// so a malformed key is refused once, by name.
+fn parse_family_key(text: &str) -> Option<[u8; 32]> {
+	let text = text.trim();
+	if text.len() != 64 {
+		return None;
+	}
+	let mut out = [0u8; 32];
+	for (i, byte) in out.iter_mut().enumerate() {
+		*byte = u8::from_str_radix(text.get(i * 2..i * 2 + 2)?, 16).ok()?;
+	}
+	Some(out)
 }
 
 /// Writes down what a login learned: **the node first, then the token**,

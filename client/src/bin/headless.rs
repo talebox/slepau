@@ -5,12 +5,18 @@
 //! walkthrough describes without a browser or a phone in the loop.
 //!
 //! ```text
-//! TALEBOX_NODE=http://chunk.localhost:8123 TALEBOX_DATA=.tmp/e2e/phone \
+//! TALEBOX_ROOT=<64 hex> TALEBOX_RECORD=<doc.json> TALEBOX_DATA=.tmp/e2e/phone \
 //!   client_headless
 //! {"cmd":"login","user":"alice","pass":"alice-pass-1"}
 //! {"cmd":"write","resource":"chunks/babab_dabab/value","value":"# Note\n"}
 //! {"cmd":"pending"}
 //! ```
+//!
+//! Key first: `TALEBOX_ROOT` is the root public key in hex, `TALEBOX_RECORD`
+//! a record file (`{doc, root, sig}`) and `TALEBOX_DIRECTORY` the directory
+//! list — the record is booted through the family store, and the journal,
+//! token and spool live under the family. `TALEBOX_NODE` is the
+//! compatibility road (one address, no family), named for F7's sweep.
 //!
 //! Kill it mid-queue and start it again: the journal is a real file, so
 //! the queue is exactly where it was.
@@ -19,7 +25,14 @@ use std::{env, path::PathBuf, sync::Arc};
 
 use client::{
 	cache::Cache,
-	conn::{self, Config, Event, Handle, MEDIA_POST, NodeUploader, Status, Uploads},
+	conn::{
+		self, Config, Event, Handle, MEDIA_POST, NodeUploader, Status, TlsFetch, Uploads,
+	},
+	family::{
+		FamilyCell,
+		source::{Directory, File, RecordSource, bases_from},
+		store::Store,
+	},
 	journal::Journal,
 	secret::{DeviceKey, FileToken, TokenStore},
 	upload::Spool,
@@ -75,35 +88,95 @@ fn out(v: serde_json::Value) {
 }
 
 async fn run() {
-	let cfg = Config {
-		node: env::var("TALEBOX_NODE").unwrap_or_else(|_| "http://localhost:4002".into()),
-		stream: env::var("TALEBOX_STREAM").unwrap_or_else(|_| "/chunk/stream".into()),
-		// chunk speaks brotli-binary replies
-		brotli: env::var("TALEBOX_BROTLI").map(|v| v != "0").unwrap_or(true),
-		// The headless core carries one stream, and it's the journal's
-		primary: true,
-		pocket: None,
-	};
 	let data: PathBuf = env::var("TALEBOX_DATA")
 		.unwrap_or_else(|_| ".tmp/talebox".into())
 		.into();
-	// The pocket rides beside the journal: registers, envelopes and wanted
-	// bytes, carried between whatever nodes this device visits (D5–D7).
-	let cfg = Config {
-		pocket: Some(data.join("pocket")),
-		..cfg
-	};
+	let stream = env::var("TALEBOX_STREAM").unwrap_or_else(|_| "/chunk/stream".into());
+	// chunk speaks brotli-binary replies
+	let brotli = env::var("TALEBOX_BROTLI").map(|v| v != "0").unwrap_or(true);
 
-	let token_store = FileToken::new(data.join("token"));
+	// Key first, when a root is given: boot the record through the family
+	// store and keep every leaf under the family. Otherwise the address
+	// road — one target, no plan — until F7 sweeps it.
+	let (
+		mut cfg,
+		token_store,
+		journal_path,
+		spool_dir,
+		pocket_dir,
+		cache_path,
+		device_path,
+	) = match env::var("TALEBOX_ROOT") {
+		Ok(root_hex) => {
+			let Some(root) = parse_root(&root_hex) else {
+				out(json!({"event": "fatal", "reason": "TALEBOX_ROOT isn't 64 hex digits"}));
+				return;
+			};
+			let store = match Store::open(&data) {
+				Ok(store) => store,
+				Err(err) => {
+					out(json!({"event": "fatal", "reason": err.to_string()}));
+					return;
+				},
+			};
+			let sources = record_sources();
+			let family = match FamilyCell::boot(store.clone(), &root, &sources) {
+				Ok(family) => family,
+				Err(err) => {
+					out(json!({"event": "fatal", "reason": err.to_string()}));
+					return;
+				},
+			};
+			let cfg = match Config::over(family, stream, brotli, true) {
+				Ok(cfg) => cfg,
+				Err(err) => {
+					out(json!({"event": "fatal", "reason": err.to_string()}));
+					return;
+				},
+			};
+			(
+				cfg,
+				store.token(&root),
+				store.journal_path(&root),
+				store.spool_dir(&root),
+				store.pocket_dir(&root),
+				store.cache_path(&root),
+				store.device_key_path(),
+			)
+		},
+		Err(_) => {
+			let node =
+				env::var("TALEBOX_NODE").unwrap_or_else(|_| "http://localhost:4002".into());
+			let cfg = match Config::at(node, stream, brotli, true) {
+				Ok(cfg) => cfg,
+				Err(err) => {
+					out(json!({"event": "fatal", "reason": err.to_string()}));
+					return;
+				},
+			};
+			(
+				cfg,
+				FileToken::new(data.join("token")),
+				data.join("journal"),
+				data.join("spool"),
+				data.join("pocket"),
+				data.join("cache.json"),
+				data.join("device.key"),
+			)
+		},
+	};
+	// The pocket rides beside the journal: registers, envelopes and wanted
+	// bytes, carried between whatever boxes this device visits (D5–D7).
+	cfg.pocket = Some(pocket_dir);
+
 	// One key per data dir, beside the journal it signs for: a walkthrough
 	// that kills this binary and starts it again is the same device coming
 	// back, so the entries it queued stay attributable to it.
-	let device =
-		Arc::new(DeviceKey::open(data.join("device.key")).expect("a writable device key"));
-	let journal = Journal::open(data.join("journal"))
+	let device = Arc::new(DeviceKey::open(device_path).expect("a writable device key"));
+	let journal = Journal::open(journal_path)
 		.expect("a writable journal")
 		.signed_by(device.clone());
-	let mut cache = Cache::open(data.join("cache.json")).expect("a writable cache");
+	let mut cache = Cache::open(cache_path).expect("a writable cache");
 	out(json!({
 		"event": "ready",
 		"pending": journal.pending_count(),
@@ -114,9 +187,8 @@ async fn run() {
 	// The app hands the core an uploader built on the bridge's transport;
 	// here the core carries its own, so the headless one is whole.
 	let uploads = Uploads::new(
-		Spool::open(data.join("spool")).expect("a writable spool"),
+		Spool::open(spool_dir).expect("a writable spool"),
 		Arc::new(NodeUploader::new(
-			cfg.clone(),
 			env::var("TALEBOX_MEDIA_POST").unwrap_or_else(|_| MEDIA_POST.into()),
 		)),
 	);
@@ -150,6 +222,29 @@ async fn run() {
 	handle.shutdown();
 	cache.flush().ok();
 	out(json!({"event": "bye"}));
+}
+
+/// `TALEBOX_ROOT`: the root public key in hex.
+fn parse_root(hex_root: &str) -> Option<[u8; 32]> {
+	hex::decode(hex_root.trim()).ok()?.try_into().ok()
+}
+
+/// The record sources, in the boot ladder's order: the file the lane
+/// handed us, then the directory list (`TALEBOX_DIRECTORY` replaces the
+/// compiled default; an off value means ask nobody).
+fn record_sources() -> Vec<Box<dyn RecordSource>> {
+	let mut sources: Vec<Box<dyn RecordSource>> = Vec::new();
+	if let Ok(path) = env::var("TALEBOX_RECORD") {
+		if !path.trim().is_empty() {
+			sources.push(Box::new(File::new(path)));
+		}
+	}
+	let configured = env::var("TALEBOX_DIRECTORY").ok();
+	let bases = bases_from(configured.as_deref());
+	if !bases.is_empty() {
+		sources.push(Box::new(Directory::with_fetch(bases, Arc::new(TlsFetch))));
+	}
+	sources
 }
 
 /// What the core last said about the queue

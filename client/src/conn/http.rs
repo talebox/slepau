@@ -6,9 +6,17 @@
 //! exactly, not approximately. Every answer is read through
 //! [`read_answer`]'s idle deadline, so a door that accepts and never
 //! answers is an error the caller can act on (DACRU-2, P7).
+//!
+//! **One-shots obey the dial plan.** Every helper here tries the
+//! connection's current target first and steps to the next box on a
+//! *transport* failure only — an HTTP answer, 2xx or 500, is the box's word
+//! and never causes a hop. Uploads are the exception by design: the drain
+//! hands [`Uploader::post`] the box it is standing on, so a photo goes
+//! exactly where the session is.
 
 use std::{future::Future, path::PathBuf, pin::Pin, time::Duration};
 
+use log::debug;
 use serde::Deserialize;
 use tokio::{
 	io::{AsyncReadExt, AsyncWriteExt},
@@ -16,7 +24,7 @@ use tokio::{
 };
 
 use super::{
-	Config, Posted, Uploader,
+	Config, Posted, Target, Uploader,
 	dial::{Stream, open},
 };
 use crate::{batch::Segment, upload::Upload};
@@ -60,13 +68,46 @@ pub(super) async fn read_answer(
 ///
 /// Deliberately a hand-rolled request: one TLS stack for the whole core
 /// keeps the app's dependency tree (and its Android build) honest, and
-/// the cookie has to be handled exactly, not approximately.
+/// the cookie has to be handled exactly, not approximately. The current
+/// target is asked first; a wire that doesn't answer steps to the next box,
+/// while an HTTP refusal — a wrong password is the box's word — comes
+/// straight back.
 pub async fn login(cfg: &Config, user: &str, pass: &str) -> Result<String, String> {
-	let (_, host, port) = cfg.address()?;
-	let mut stream = open(cfg).await?;
 	let body = serde_json::json!({"user": user, "pass": pass}).to_string();
+	let targets = cfg.targets(&[]);
+	let mut last = None;
+	for (i, target) in targets.iter().enumerate() {
+		match login_at(target, &body).await {
+			Ok((head, body)) => {
+				let status = status_of(&head, target)?;
+				if status != 200 {
+					let reason = body.trim();
+					return Err(if reason.is_empty() {
+						format!("Login failed ({status})")
+					} else {
+						format!("Login failed ({status}): {reason}")
+					});
+				}
+				return auth_cookie(&head).ok_or_else(|| "Login gave us no token".to_owned());
+			},
+			Err(reason) => {
+				last = Some(reason);
+				if i + 1 < targets.len() {
+					debug!("{} didn't answer; trying the next box.", target.base);
+				}
+			},
+		}
+	}
+	Err(last.unwrap_or_else(|| "There's no box in this family to ask.".into()))
+}
+
+/// One login attempt, at one target. `Err` is a transport failure only —
+/// the status line comes back to the caller as an answer.
+async fn login_at(target: &Target, body: &str) -> Result<(String, String), String> {
+	let host = target.authority();
+	let mut stream = open(target).await?;
 	let req = format!(
-		"POST /login HTTP/1.1\r\nHost: {host}:{port}\r\ncontent-type: application/json\r\n\
+		"POST /login HTTP/1.1\r\nHost: {host}\r\ncontent-type: application/json\r\n\
 		 content-length: {}\r\nconnection: close\r\n\r\n{body}",
 		body.len()
 	);
@@ -82,37 +123,50 @@ pub async fn login(cfg: &Config, user: &str, pass: &str) -> Result<String, Strin
 	read_answer(&mut stream, &mut raw, &host, READ_IDLE).await?;
 	let text = String::from_utf8_lossy(&raw);
 	let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
-	let status = head
+	Ok((head.to_string(), body.to_string()))
+}
+
+/// The status line of one answer, or why it wasn't one.
+fn status_of(head: &str, target: &Target) -> Result<u16, String> {
+	head
 		.lines()
 		.next()
 		.and_then(|l| l.split_whitespace().nth(1))
 		.and_then(|c| c.parse::<u16>().ok())
-		.ok_or_else(|| format!("{host} didn't answer with HTTP"))?;
-	if status != 200 {
-		let reason = body.trim();
-		return Err(if reason.is_empty() {
-			format!("Login failed ({status})")
-		} else {
-			format!("Login failed ({status}): {reason}")
-		});
-	}
-	auth_cookie(head).ok_or_else(|| "Login gave us no token".to_owned())
+		.ok_or_else(|| format!("{} didn't answer with HTTP", target.authority()))
 }
 
 /// One DELETE with a JSON body, hand-rolled the way [`login`] is and for
 /// the same reason: one TLS stack for the whole core. dacru's true delete
 /// (`rm` at the mount root) rides here — the one write the journal
-/// doesn't express, sent the same way the app would send it.
+/// doesn't express, sent the same way the app would send it. A transport
+/// failure steps to the next box; the answering box's status is the answer.
 pub async fn delete_json(
 	cfg: &Config,
 	endpoint: &str,
 	token: Option<&str>,
 	body: &str,
 ) -> Result<(u16, String), String> {
-	let (_, host, port) = cfg.address()?;
-	let mut stream = open(cfg).await?;
+	let mut last = None;
+	for target in cfg.targets(&[]) {
+		match delete_at(&target, endpoint, token, body).await {
+			Ok(answer) => return Ok(answer),
+			Err(reason) => last = Some(reason),
+		}
+	}
+	Err(last.unwrap_or_else(|| "There's no box in this family to ask.".into()))
+}
+
+async fn delete_at(
+	target: &Target,
+	endpoint: &str,
+	token: Option<&str>,
+	body: &str,
+) -> Result<(u16, String), String> {
+	let host = target.authority();
+	let mut stream = open(target).await?;
 	let mut head = format!(
-		"DELETE {endpoint} HTTP/1.1\r\nHost: {host}:{port}\r\ncontent-type: application/json\r\n\
+		"DELETE {endpoint} HTTP/1.1\r\nHost: {host}\r\ncontent-type: application/json\r\n\
 		 content-length: {}\r\nconnection: close\r\n",
 		body.len()
 	);
@@ -135,12 +189,7 @@ pub async fn delete_json(
 	read_answer(&mut stream, &mut raw, &host, READ_IDLE).await?;
 	let text = String::from_utf8_lossy(&raw);
 	let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
-	let status = head
-		.lines()
-		.next()
-		.and_then(|l| l.split_whitespace().nth(1))
-		.and_then(|c| c.parse::<u16>().ok())
-		.ok_or_else(|| format!("{host} didn't answer with HTTP"))?;
+	let status = status_of(head, target)?;
 	Ok((status, body.trim().to_string()))
 }
 
@@ -220,29 +269,23 @@ pub const MEDIA_POST: &str = "/kurji/kurji";
 /// an [`Uploader`] built on that. This exists so the headless core is
 /// whole, which is what `test_e2e` drives.
 pub struct NodeUploader {
-	cfg: Config,
 	/// The upload endpoint, e.g. [`MEDIA_POST`]
 	path: String,
 }
 
 impl NodeUploader {
-	pub fn new(cfg: Config, path: impl Into<String>) -> Self {
-		Self {
-			cfg,
-			path: path.into(),
-		}
-	}
+	pub fn new(path: impl Into<String>) -> Self { Self { path: path.into() } }
 }
 
 impl Uploader for NodeUploader {
 	fn post(
 		&self,
 		token: Option<String>,
+		target: Target,
 		upload: Upload,
 		path: PathBuf,
 		op: String,
 	) -> Pin<Box<dyn Future<Output = Posted> + Send>> {
-		let cfg = self.cfg.clone();
 		let endpoint = self.path.clone();
 		Box::pin(async move {
 			// The recorded size becomes the content-length the wire promises,
@@ -268,7 +311,7 @@ impl Uploader for NodeUploader {
 			};
 			// Streamed off disk — a spooled photo or dacru's repo bundle is
 			// never whole in memory. `x-talebox-op` carries the journal's op
-			// id, so a retry is one request end to end in the node's log;
+			// id, so a retry is one request end to end in the box's log;
 			// media dedups on content, not on this.
 			let file = [Segment::File {
 				path,
@@ -278,8 +321,8 @@ impl Uploader for NodeUploader {
 			let patience = upload_timeout(len as usize);
 			match time::timeout(
 				patience,
-				send_body(
-					&cfg,
+				send_body_at(
+					&target,
 					"POST",
 					&endpoint,
 					token.as_deref(),
@@ -389,9 +432,12 @@ const STREAM_BUF: usize = 256 * 1024;
 /// head with an exact content-length, then the body — in hand, or copied
 /// off disk in [`STREAM_BUF`] steps. Before the head goes out, every file
 /// range is checked to still cover its plan: a stale plan refuses cleanly
-/// here rather than tearing a request the node has already started
+/// here rather than tearing a request the box has already started
 /// reading. (A file that shrinks *mid-copy* still tears one — its length
 /// was already promised — and the next attempt's check answers that.)
+///
+/// The plan is walked the way [`login`] walks it: a transport failure
+/// steps to the next box, an HTTP answer never does.
 pub(crate) async fn send_body(
 	cfg: &Config,
 	method: &str,
@@ -401,7 +447,34 @@ pub(crate) async fn send_body(
 	headers: &[(&str, &str)],
 	body: Body<'_>,
 ) -> Result<(u16, String), String> {
-	let (_, host, port) = cfg.address()?;
+	let targets = cfg.targets(&[]);
+	let mut last = None;
+	for (i, target) in targets.iter().enumerate() {
+		match send_body_at(target, method, endpoint, token, content_type, headers, body).await
+		{
+			Ok(answer) => return Ok(answer),
+			Err(reason) => {
+				last = Some(reason);
+				if i + 1 < targets.len() {
+					debug!("{} didn't answer; trying the next box.", target.base);
+				}
+			},
+		}
+	}
+	Err(last.unwrap_or_else(|| "There's no box in this family to ask.".into()))
+}
+
+/// One request, at one target. `Err` is a transport failure only.
+async fn send_body_at(
+	target: &Target,
+	method: &str,
+	endpoint: &str,
+	token: Option<&str>,
+	content_type: &str,
+	headers: &[(&str, &str)],
+	body: Body<'_>,
+) -> Result<(u16, String), String> {
+	let host = target.authority();
 	if let Body::Segments(segments) = body {
 		for seg in segments {
 			if let Segment::File { path, offset, len } = seg {
@@ -417,9 +490,9 @@ pub(crate) async fn send_body(
 			}
 		}
 	}
-	let mut stream = open(cfg).await?;
+	let mut stream = open(target).await?;
 	let mut head = format!(
-		"{method} {endpoint} HTTP/1.1\r\nHost: {host}:{port}\r\ncontent-type: {content_type}\r\n\
+		"{method} {endpoint} HTTP/1.1\r\nHost: {host}\r\ncontent-type: {content_type}\r\n\
 		 content-length: {}\r\nconnection: close\r\n",
 		body.len()
 	);
@@ -469,12 +542,7 @@ pub(crate) async fn send_body(
 	read_answer(&mut stream, &mut raw, &host, READ_IDLE).await?;
 	let text = String::from_utf8_lossy(&raw);
 	let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
-	let status = head
-		.lines()
-		.next()
-		.and_then(|l| l.split_whitespace().nth(1))
-		.and_then(|c| c.parse::<u16>().ok())
-		.ok_or_else(|| format!("{host} didn't answer with HTTP"))?;
+	let status = status_of(head, target)?;
 	Ok((status, body.to_owned()))
 }
 
@@ -482,16 +550,38 @@ pub(crate) async fn send_body(
 /// TLS stack for the whole core. **Binary-safe** — the blob door answers
 /// raw bytes, and a lossy string round-trip would corrupt them — which is
 /// why this returns `Vec<u8>` where [`post_raw`] returns text. The mount's
-/// read doors (`crate::hosts`) ride here.
+/// read doors (`crate::hosts`) ride here. A transport failure steps to the
+/// next box; any HTTP answer is the answer.
 pub async fn get_raw(
 	cfg: &Config,
 	endpoint: &str,
 	token: Option<&str>,
 ) -> Result<(u16, Vec<u8>), String> {
-	let (_, host, port) = cfg.address()?;
-	let mut stream = open(cfg).await?;
+	let targets = cfg.targets(&[]);
+	let mut last = None;
+	for (i, target) in targets.iter().enumerate() {
+		match get_at(target, endpoint, token).await {
+			Ok(answer) => return Ok(answer),
+			Err(reason) => {
+				last = Some(reason);
+				if i + 1 < targets.len() {
+					debug!("{} didn't answer; trying the next box.", target.base);
+				}
+			},
+		}
+	}
+	Err(last.unwrap_or_else(|| "There's no box in this family to ask.".into()))
+}
+
+async fn get_at(
+	target: &Target,
+	endpoint: &str,
+	token: Option<&str>,
+) -> Result<(u16, Vec<u8>), String> {
+	let host = target.authority();
+	let mut stream = open(target).await?;
 	let mut head =
-		format!("GET {endpoint} HTTP/1.1\r\nHost: {host}:{port}\r\nconnection: close\r\n");
+		format!("GET {endpoint} HTTP/1.1\r\nHost: {host}\r\nconnection: close\r\n");
 	if let Some(token) = token {
 		head.push_str(&format!("cookie: auth={token}\r\n"));
 	}
@@ -510,14 +600,9 @@ pub async fn get_raw(
 		.position(|w| w == b"\r\n\r\n")
 		.ok_or_else(|| format!("{host} didn't answer with HTTP"))?;
 	let head = String::from_utf8_lossy(&raw[..at]);
-	let status = head
-		.lines()
-		.next()
-		.and_then(|l| l.split_whitespace().nth(1))
-		.and_then(|c| c.parse::<u16>().ok())
-		.ok_or_else(|| format!("{host} didn't answer with HTTP"))?;
+	let status = status_of(&head, target)?;
 	let body = &raw[at + 4..];
-	// A proxy in front (the node's own door) may re-frame the body chunked;
+	// A proxy in front (the box's own door) may re-frame the body chunked;
 	// the framing is not the bytes
 	let chunked = head.lines().any(|l| {
 		l.split_once(':').is_some_and(|(k, v)| {

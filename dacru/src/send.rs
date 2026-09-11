@@ -649,9 +649,10 @@ impl RepoShelf {
 		if let Some(remote) = &facts.remote {
 			endpoint.push_str(&format!("&remote={}", query_escape(remote)));
 		}
-		let uploader = NodeUploader::new(self.cfg.clone(), endpoint);
+		let uploader = NodeUploader::new(endpoint);
 		let posted = self.rt.block_on(uploader.post(
 			Some(self.token.clone()),
+			self.cfg.target.clone(),
 			Upload {
 				file: String::new(),
 				mime: "application/octet-stream".into(),

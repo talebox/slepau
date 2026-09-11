@@ -1221,14 +1221,13 @@ mod tests {
 					});
 				}
 			});
-			let cfg = Config {
-				node: format!("http://127.0.0.1:{port}"),
-				stream: crate::counter::STREAM.into(),
-				brotli: false,
-				primary: false,
-				pocket: None,
-				connector: None,
-			};
+			let cfg = Config::at(
+				format!("http://127.0.0.1:{port}"),
+				crate::counter::STREAM,
+				false,
+				false,
+			)
+			.unwrap();
 			(cfg, asked)
 		}
 

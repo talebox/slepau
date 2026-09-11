@@ -107,8 +107,8 @@ pub(super) struct Session<'a, S> {
 	signed_out: bool,
 	/// Held while the renewal is in flight, said only if it fails
 	signed_out_untold: bool,
-	/// The renewal at the home door: its answer lands on `renew_rx`, off the
-	/// socket and off this session — the channel is the core's, so a session
+	/// The renewal at the answering box: its answer lands on `renew_rx`, off
+	/// the socket and off this session — the channel is the core's, so a session
 	/// the node downgraded to `public` can ask before it says "signed out",
 	/// and the answer to that ask survives even if the socket dies first.
 	/// The token may simply have run out overnight, and a mount that wakes up
@@ -165,7 +165,7 @@ where
 		let last_ping = Instant::now();
 		// The freshness exchange's host, so auth can resolve the site the
 		// way a login's `Host` header does.
-		let host = cfg.address().map(|(_, host, _)| host).unwrap_or_default();
+		let host = cfg.target.host.clone();
 		Self {
 			tx,
 			rx,
@@ -447,9 +447,13 @@ where
 		};
 		self.journal.mark_sent(&entry.op);
 		self.uploading = true;
-		if let Err(reason) =
-			start_upload(&entry, self.uploads, self.token.as_deref(), &self.up_tx)
-		{
+		if let Err(reason) = start_upload(
+			&entry,
+			self.uploads,
+			self.token.as_deref(),
+			self.cfg.target.clone(),
+			&self.up_tx,
+		) {
 			self.uploading = false;
 			warn!("Couldn't post {}: {reason}", entry.resource);
 			self
@@ -812,7 +816,7 @@ where
 		self.draining = !self.signed_out && !self.probing;
 	}
 
-	/// The home door answered the renewal ask.
+	/// The answering box answered the renewal ask.
 	fn renewed(&mut self, answer: Result<String, String>) -> Option<Exit> {
 		self.renewing = false;
 		match answer {
@@ -890,7 +894,9 @@ pub(super) struct OutcomeReply {
 	pub(super) staged: bool,
 }
 
-/// Hands a spooled upload to the uploader, on a task of its own.
+/// Hands a spooled upload to the uploader, on a task of its own. `target`
+/// is the box the session is standing on — the drain's own, not a stored
+/// address.
 ///
 /// `Err` is a reason the entry can't be posted at all — no uploader, an
 /// unreadable entry, bytes that are gone — and the caller says so out
@@ -899,6 +905,7 @@ pub(super) fn start_upload(
 	entry: &Entry,
 	uploads: Option<&Uploads>,
 	token: Option<&str>,
+	target: super::Target,
 	up_tx: &mpsc::UnboundedSender<(String, String, Posted)>,
 ) -> Result<(), String> {
 	let uploads = uploads.ok_or("this core doesn't carry uploads")?;
@@ -922,7 +929,7 @@ pub(super) fn start_upload(
 	let up_tx = up_tx.clone();
 	debug!("Posting {resource} ({} bytes, retry={retry}).", upload.size);
 	tokio::spawn(async move {
-		let posted = uploader.post(token, upload, path, op.clone()).await;
+		let posted = uploader.post(token, target, upload, path, op.clone()).await;
 		// media answers a deduped POST exactly as it answers a stored one,
 		// so what makes this a *duplicate* is our own record of having
 		// asked before — the node can't tell us something it doesn't know.

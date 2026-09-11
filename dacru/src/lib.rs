@@ -90,15 +90,25 @@ pub mod world;
 /// dev fallback is written down here, once, named for its source.
 const DEV_DOOR: &str = "http://chunk.localhost:8000";
 
-/// `--node`, then what login saved, then the dev door.
+/// `--node`, then the active family's first road, then what login saved,
+/// then the dev door.
 ///
-/// The saved one is **checked before it is believed** (R19). It used to be
-/// written non-atomically, so a crash mid-login could leave half a URL —
+/// **Key first**: when a family has been booted (`dacru login --family`),
+/// its cached record names the boxes, and the first road in record order is
+/// what every verb that only knows the data dir should dial. The plan's
+/// `last_good` isn't persisted, so this is the record's own order — what a
+/// fresh boot would pick. The saved `node` file is the compatibility road
+/// for an install that never chose a family; F7 sweeps it
+/// (`docs/family_client.md`, retire row 8).
+///
+/// The saved address is **checked before it is believed** (R19). It used to
+/// be written non-atomically, so a crash mid-login could leave half a URL —
 /// and every verb afterwards dialled it, with a connection error for a
 /// symptom and nothing pointing at the file. A value that doesn't read
 /// like a front door is said out loud once and skipped.
 pub fn node_url(data: &std::path::Path, flag: Option<String>) -> String {
 	flag
+		.or_else(|| family_door(data))
 		.or_else(|| {
 			let at = paths::node(data);
 			let saved = std::fs::read_to_string(&at)
@@ -108,7 +118,7 @@ pub fn node_url(data: &std::path::Path, flag: Option<String>) -> String {
 			if !reads_like_a_door(&saved) {
 				eprintln!(
 					"The node saved in {} isn't a web address — using {DEV_DOOR} instead. \
-					 `dacru login <user> --node <url>` sets it right.",
+					 `dacru login <user> --family <key>` sets a family up instead.",
 					at.display()
 				);
 				return None;
@@ -116,6 +126,28 @@ pub fn node_url(data: &std::path::Path, flag: Option<String>) -> String {
 			Some(saved)
 		})
 		.unwrap_or_else(|| DEV_DOOR.into())
+}
+
+/// The active family's first dialable road, if one is held: the record in
+/// force, boxes in their own order, blind and mobile skipped — the same
+/// first road `FamilyCell::first_target` would pick.
+fn family_door(data: &std::path::Path) -> Option<String> {
+	let store = client::family::store::Store::open(data).ok()?;
+	let entry = store.active()?;
+	let cached = store.cached(&entry.root)?;
+	for view in cached.record.boxes.values() {
+		if view.blind || view.mobile {
+			continue;
+		}
+		if let Some(at) = view
+			.at
+			.iter()
+			.find(|at| client::family::Target::parse(at).is_ok())
+		{
+			return Some(at.clone());
+		}
+	}
+	None
 }
 
 /// `http://host` or `https://host[:port][/path]`, and nothing weird in it.

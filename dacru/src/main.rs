@@ -56,20 +56,17 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-	/// Sign in to your node. A mount that's up picks it up by itself
+	/// Sign in to your family. A mount that's up picks it up by itself
 	Login {
 		user: String,
-		/// Your node, e.g. `https://tale.example` — saved for `mount`
+		/// The family root key in hex, or an invite `{root, secret, at?}` —
+		/// saved, stored and dialled from then on
 		#[arg(long)]
-		node: Option<String>,
+		family: Option<String>,
 	},
 	/// Mount your notes at a directory — stays in the foreground, Ctrl-C
 	/// unmounts. `dacru daemon` keeps one up for you instead
-	Mount {
-		dir: PathBuf,
-		#[arg(long)]
-		node: Option<String>,
-	},
+	Mount { dir: PathBuf },
 	/// Read a folder and send it to your node — a manifest and a receipt
 	/// stay behind, and running it again picks up where it left off
 	Ingest {
@@ -169,8 +166,8 @@ fn main() {
 	let cli = Cli::parse();
 	let data = session::data_dir(cli.data);
 	let code = match cli.cmd {
-		Cmd::Login { user, node } => session::login(&data, &user, node),
-		Cmd::Mount { dir, node } => mount(&data, &dir, node),
+		Cmd::Login { user, family } => session::login(&data, &user, family),
+		Cmd::Mount { dir } => mount(&data, &dir),
 		Cmd::Ingest { dir, yes } => ingest::run_cmd(&data, &dir, yes),
 		Cmd::Takeout { dir } => takeout::run(&data, &dir),
 		Cmd::Rehearse { dirs, fast } => rehearse::run(&data, &dirs, fast),
@@ -255,8 +252,8 @@ impl Drop for Deaf {
 	}
 }
 
-fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) -> i32 {
-	let cfg = session::config(data, node);
+fn mount(data: &std::path::Path, dir: &std::path::Path) -> i32 {
+	let cfg = session::config(data, None);
 	let token = FileToken::new(paths::token(data)).get();
 	if token.is_none() {
 		eprintln!("Not signed in — `dacru login <user>` first. Mounting the cache anyway.");
@@ -295,8 +292,8 @@ fn mount(data: &std::path::Path, dir: &std::path::Path, node: Option<String>) ->
 	// with the token the syncer hands it (D9: the FUSE thread never
 	// touches a socket)
 	let (courier, errands) = Courier::new(
-		session::media_config(cfg.node.clone()),
-		Some(session::lanli_config(cfg.node.clone())),
+		session::media_config(cfg.target.base.clone()),
+		Some(session::lanli_config(cfg.target.base.clone())),
 		token.clone(),
 	);
 	let hosts_room = Arc::new(Mutex::new(HostsRoom::with_courier(

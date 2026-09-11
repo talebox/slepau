@@ -42,6 +42,26 @@ let phone
 /** B: the same account, a second login — a second device, not a second tab */
 let laptop
 
+/**
+ * A core with the lane's key-first env in place, when there is one:
+ * `clients.mjs`'s `Core` spreads `process.env`, so the root and the record
+ * file only have to be in it for the spawn. `DEAD` is an address-road case
+ * (an unreachable box on purpose), so it runs with the family env removed;
+ * F5 folds this into `clients.mjs` once `test.nu` exports
+ * `TALEBOX_ROOT`/`TALEBOX_RECORD`.
+ */
+function core_at(data, node) {
+	const keys = ["TALEBOX_ROOT", "TALEBOX_RECORD", "TALEBOX_DIRECTORY"]
+	const saved = keys.map((key) => [key, process.env[key]])
+	if (node === DEAD) for (const key of keys) delete process.env[key]
+	const core = new Core(data, node)
+	for (const [key, value] of saved) {
+		if (value === undefined) delete process.env[key]
+		else process.env[key] = value
+	}
+	return core
+}
+
 before(async () => {
 	dir = mkdtempSync(join(tmpdir(), "talebox-sync-"))
 	await register(new CookieJar(), USER, PASS)
@@ -66,7 +86,7 @@ test("a note written in airplane mode reaches a second device", async (t) => {
 	const id = quint()
 	const note = `# On the train\n\nwritten in airplane mode ${Date.now()}\n`
 
-	let core = new Core(data, DEAD)
+	let core = core_at(data, DEAD)
 	await core.ready()
 	await core.waitFor(
 		(e) => e.event === "status" && e.state === "offline",
@@ -89,7 +109,7 @@ test("a note written in airplane mode reaches a second device", async (t) => {
 
 	// The network returns. No user action on either device.
 	b.forget()
-	core = new Core(data, BASE)
+	core = core_at(data, BASE)
 	t.after(() => core.stop())
 	await core.ready()
 	await core.signIn(USER, PASS)
@@ -116,7 +136,7 @@ test("a second device sees the first one's edit without asking for it", async (t
 	const b = await new SocketClient("/chunk/stream", laptop).opened
 	t.after(() => b.close())
 
-	const core = new Core(join(dir, "edit"), BASE)
+	const core = core_at(join(dir, "edit"), BASE)
 	t.after(() => core.stop())
 	await core.ready()
 	await core.signIn(USER, PASS)
@@ -163,7 +183,7 @@ test("a share carries the note to a second account", async (t) => {
 	t.after(() => c.close())
 	assert.equal((await c.ask("user")).user, OTHER)
 
-	const core = new Core(join(dir, "share"), BASE)
+	const core = core_at(join(dir, "share"), BASE)
 	t.after(() => core.stop())
 	await core.ready()
 	await core.signIn(USER, PASS)

@@ -23,14 +23,13 @@
 //!   words land under someone else's name.
 
 use std::{
-	path::Path,
 	sync::RwLock,
 	time::{SystemTime, UNIX_EPOCH},
 };
 
 use chunk::db::DB as ChunkDB;
 use client::{
-	conn::{Config, Event, Handle, Status},
+	conn::{Event, Handle, Status},
 	journal::Outcome,
 	proto::mint_op,
 };
@@ -39,8 +38,8 @@ use tokio::{net::TcpListener, sync::mpsc};
 
 use super::{
 	conn_driver::{
-		Door, acked, bootstrap, copied, core_at, door, door_at, online, plucked, restored,
-		signer, stopped, token, value_at,
+		Door, acked, bootstrap, copied, core_at, core_with_token, door, door_at, online,
+		plucked, restored, signer, stopped, token, value_at,
 	},
 	*,
 };
@@ -131,24 +130,7 @@ async fn hash_of(handle: &Handle, id: &str) -> String {
 	find_hash(&view).expect("the view to carry value_hash")
 }
 
-/// The core the driver builds, but under a token of the cell's choosing
-/// — garbage, expired, whatever a stale phone might hold.
-fn core_with_token(
-	node: &str,
-	journal: &Path,
-	tok: Option<String>,
-) -> (Handle, mpsc::UnboundedReceiver<Event>) {
-	let cfg = Config {
-		node: node.to_owned(),
-		stream: "/stream".into(),
-		brotli: true,
-		primary: true,
-		pocket: None,
-	};
-	let journal = Journal::open(journal).expect("a journal directory");
-	client::conn::spawn(cfg, tok, journal)
-}
-
+/// Revocation state is process-global (one watermark file, one cache)
 /// Waits for `SignedOut`, poking the wire along. Coming `Online` instead
 /// is the failure: the whole point is that this session must be refused.
 async fn signed_out(handle: &Handle, rx: &mut mpsc::UnboundedReceiver<Event>) {

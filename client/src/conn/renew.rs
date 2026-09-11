@@ -1,6 +1,6 @@
-//! Renewing at home: the same signed mint-request a pocket carries, asked
-//! at the door instead — and the memory that keeps a mount from asking on
-//! every connect.
+//! Renewing at the answering box: the same signed mint-request a pocket
+//! carries, asked at the door instead — and the memory that keeps a mount
+//! from asking on every connect.
 
 use std::{path::Path, sync::Arc, time::Duration};
 
@@ -20,8 +20,8 @@ use crate::{
 const REFRESH_AHEAD_SECS: u64 = 2 * 24 * 3600;
 /// The freshness window a refresh request rides a pocket under.
 pub(super) const REFRESH_WINDOW_SECS: u64 = 7 * 24 * 3600;
-/// The home door's refresh (`/auth/refresh`): where a session sitting at
-/// home renews, with the same signed request a pocket would carry.
+/// The answering box's refresh (`/auth/refresh`): where a session renews,
+/// with the same signed request a pocket would carry.
 const REFRESH_POST: &str = "/auth/refresh";
 /// A request asked at the door is answered now, so its window is only as
 /// wide as the two clocks might disagree: this much either side.
@@ -48,19 +48,21 @@ pub fn due(token: &str, now: u64) -> bool {
 		.is_some_and(|c| c.exp.saturating_sub(now) < refresh_ahead(c.life()))
 }
 
-/// **Asks the home door for a fresh session** (D7 without the pocket):
+/// **Asks the answering box for a fresh session** (D7 without the pocket):
 /// `user`'s, signed by this device, answered with an envelope only this
-/// device can open. The token in hand isn't sent — the node knows this key
+/// device can open. The token in hand isn't sent — the box knows this key
 /// from a login, and that is what vouches — so this works exactly as well
 /// the morning after a cliff as the evening before it.
 ///
-/// `Err` is the door's reason in a person's words, or the wire's.
+/// `Err` is the door's reason in a person's words, or the wire's. The
+/// next-box fall-through is F4's (`docs/family_client.md`'s retire row 5);
+/// here the request goes to the box the session answered at.
 pub async fn refresh(
 	cfg: &Config,
 	key: &DeviceKey,
 	user: &str,
 ) -> Result<String, String> {
-	let (_, host, _) = cfg.address()?;
+	let host = cfg.target.host.clone();
 	let now = now_secs();
 	let request = MintRequest::new(
 		user,
@@ -217,7 +219,7 @@ impl Renewal {
 		};
 		self.asked = Some(Instant::now());
 		self.pending = true;
-		debug!("Asking {} for a fresh session as {user}.", cfg.node);
+		debug!("Asking {} for a fresh session as {user}.", cfg.target.base);
 		let (cfg, reply) = (cfg.clone(), reply.clone());
 		tokio::spawn(async move {
 			reply.send(refresh(&cfg, &key, &user).await).ok();
@@ -234,7 +236,7 @@ impl Renewal {
 		self.pending = false;
 		let line = if signed_out {
 			format!(
-				"Signed out — the node wouldn't renew the session: {reason}. Waiting for a login."
+				"Signed out — the box wouldn't renew the session: {reason}. Waiting for a login."
 			)
 		} else {
 			format!("Couldn't renew the session ({reason}); trying again later.")

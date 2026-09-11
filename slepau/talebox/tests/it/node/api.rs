@@ -21,13 +21,8 @@ use super::{Node, SUPER, cookie_of, json, request};
 /// `mount_hosts::door_config` vs `mount_facets::lanli_config`, which
 /// differed only in the stream (docs/dedup_2026-08-30.md 2.17).
 pub fn door_config(box_: &Node, stream: &str) -> Config {
-	Config {
-		node: box_.door(),
-		stream: stream.into(),
-		brotli: false,
-		primary: false,
-		pocket: None,
-	}
+	Config::at(box_.door(), stream, false, false)
+		.expect("a running box's own door is a target")
 }
 
 /// The first `POST /register` on an empty DB is the bootstrap arm: it mints

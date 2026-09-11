@@ -169,13 +169,13 @@ impl Door {
 
 	/// A media-door config pointed at this door.
 	pub fn config(&self) -> Config {
-		Config {
-			node: format!("http://127.0.0.1:{}", self.port),
-			stream: "/kurji/stream".into(),
-			brotli: false,
-			primary: false,
-			pocket: None,
-		}
+		Config::at(
+			format!("http://127.0.0.1:{}", self.port),
+			"/kurji/stream",
+			false,
+			false,
+		)
+		.expect("a loopback address is a target")
 	}
 }
 

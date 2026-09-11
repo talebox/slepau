@@ -109,6 +109,21 @@ fn a_box_lists_the_door_it_knows_and_none_it_doesnt() {
 
 // ── the ceremony's grammar ──────────────────────────────────────────────────
 
+/// The join prompt shows one example blob. It is the shape [`Invite::parse`]
+/// takes — a prompt that teaches a shape the reader refuses is a ceremony
+/// that fails on the human's first paste.
+#[test]
+fn the_shape_the_join_prompt_shows_is_the_one_the_reader_takes() {
+	let invite = Invite::parse(INVITE_EXAMPLE)
+		.expect("the prompt has to show a blob the reader takes");
+	assert!(!invite.root.trim().is_empty());
+	assert!(!invite.secret.trim().is_empty());
+	assert!(
+		invite.door().is_some(),
+		"the example teaches the at field too, or nobody knows it exists"
+	);
+}
+
 /// The restore ceremony prints commands for a family to type on the worst
 /// day, so each one must parse against the CLI this binary actually mounts.
 /// These strings drifted once already (`--kit` on what is a positional arg),

@@ -4,14 +4,24 @@
 //! in this module can serve: it has no record, so it cannot dial the wire
 //! ([`super::handshake`] wants a record on both sides), and it has no
 //! account, so it cannot authenticate to anything. Its whole conversation
-//! is three unauthenticated HTTP calls at whatever front door the invite
-//! carried:
+//! is unauthenticated HTTP calls at the family's doors:
 //!
 //! | call | asks |
 //! |---|---|
+//! | `GET /f/<root>` | *what does the family's record say?* — asked of the invite's `at`, or of the directory when the paste carries no address |
 //! | `POST /auth/fed/join` | *redeem this secret and book me* |
 //! | `GET /auth/fed/doc` | *is there a record that enrols me yet?* |
 //! | `GET /auth/fed/joins/{id}` | *is my booking still on the approver's screen?* |
+//!
+//! ## The invite is `{root, secret, at?}`
+//!
+//! One spelling, three fields ([`Invite`], `docs/family.md`, W5 of
+//! `docs/family_directory.md`). `at` is optional: the one address the
+//! admin's hand pointed at is the first road when it is there, and with no
+//! address [`find_record`] asks the directory and [`doors`] offers the
+//! record's dialable member boxes in order. Under today's authority only
+//! the box that minted the link can redeem it, so a door that refuses is
+//! not the end while another remains.
 //!
 //! It lives beside the transport rather than beside the terminal ceremony
 //! that drives it, because it talks to `auth::ends::fed`'s doors and hands
@@ -32,7 +42,7 @@
 //!
 //! ## Prefixes are load-bearing
 //!
-//! The invite's address is a **front door**, and every front door \u2014 nginx's
+//! Every address here is a **front door**, and every front door \u2014 nginx's
 //! and [`crate::web`]'s alike \u2014 exposes auth only under its own prefix.
 //! `/fed/join` is where auth mounts the handler; `/auth/fed/join` is what a
 //! joiner types. The ceremony once shipped dialing the second-to-last of
@@ -45,6 +55,10 @@ use std::{
 	time::{Duration, Instant},
 };
 
+use client::{
+	family::source::bases_from,
+	record::{Record, SignedRecord},
+};
 use common::federation::{Doc, Fed, SignedDoc};
 use log::debug;
 use pool::{K_ROOT_PUB, Pool, PoolError, PoolResult, seal::write_key32};
@@ -64,76 +78,68 @@ const JOIN_STATUS_PATH: &str = "/auth/fed/joins/";
 
 // ── what a human pastes, and what a reboot reads ───────────────────────
 
-/// The pasteable invite. The record's words are `{root, secret, at?}` — the
-/// family's root key, a one-time secret, and at most one address to call.
-/// The id and the offered tier still ride along when the admin screen writes
-/// them: the id is how the root box finds the link to burn, and the tier is
-/// what the approval screen promised. Both are optional, because the three
-/// the record names are the whole of what a box must be handed.
+/// The pasteable invite — the record's words, exactly: `{root, secret, at?}`.
+///
+/// `root` is the family's root public key (64 hex), `secret` the one-time
+/// credential, and `at` at most one address to knock on first. Nothing else
+/// parses: the id and the tier the admin screen shows are the mint's and the
+/// signed record's business, and a blob from the old five-field generation
+/// is refused by name rather than half-read with its address silently
+/// dropped (`docs/family_directory.md`'s W5 settled the one spelling).
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Invite {
-	/// `http(s)://host:port` — the root box's front door, when the invite
-	/// offers one. `at` is the record's word for it and `addr` is the
-	/// spelling the admin screen writes today; both parse. A blob that names
-	/// neither parses too — and is refused where a door is actually needed
-	/// ([`post_join`]), never at the paste.
-	#[serde(default, alias = "at")]
-	pub addr: String,
 	/// The root public key, hex. The joining box pins this and refuses every
 	/// record that isn't signed by it.
 	pub root: String,
-	/// The invite id (a proquint), when the blob carries one. It is how the
-	/// root box finds the link to burn; a blob without one is redeemed by
-	/// its secret alone, and simply has no booking to poll for a decline
-	/// ([`Pending::id`] is empty then).
-	#[serde(default)]
-	pub id: String,
 	/// The one-time secret. Burned at redemption, never stored raw.
 	pub secret: String,
-	/// The tier the invite offers. Informational here: the record's tier
-	/// comes from the grant the root box keeps behind the secret.
+	/// `http(s)://host:port` — where to knock first, when the admin's screen
+	/// knew an address. Absent or empty is a legal invite: the address-less
+	/// road ([`find_record`], [`doors`]) asks the directory and tries the
+	/// boxes the record names.
 	#[serde(default)]
-	pub tier: String,
+	pub at: String,
 }
 
 impl Invite {
-	/// The door to call, when the blob names one.
+	/// The door to call first, when the blob names one.
 	pub fn door(&self) -> Option<&str> {
-		let addr = self.addr.trim();
-		(!addr.is_empty()).then_some(addr)
+		let at = self.at.trim();
+		(!at.is_empty()).then_some(at)
 	}
 
 	/// Parses what the human pasted, refusing with the *shape* it wanted.
 	///
 	/// The failure a family actually hits is pasting the fingerprint instead
 	/// of the blob, or a copy that lost its tail — so the message names the
-	/// thing to copy rather than the serde error alone.
+	/// thing to copy rather than the serde error alone. An old five-field
+	/// blob names its stray field here too, because clean install does not
+	/// read it (`deny_unknown_fields`).
 	pub fn parse(text: &str) -> PoolResult<Self> {
 		serde_json::from_str(text.trim()).map_err(|e| {
 			PoolError::Refused(format!(
 				"That isn't a valid invite: {e}.\n\
 				 The invite is the JSON blob from the root box's admin screen — \
-				 the one the QR encodes and the Copy button writes."
+				 {{\"root\":\"…\",\"secret\":\"…\"}}, plus \"at\" when the box \
+				 knows where to call."
 			))
 		})
 	}
 }
 
-/// What `join.pending` holds between runs: the root box's address, the root
-/// fingerprint to verify the doc against, and the id of the booking we are
-/// waiting on. Written when the join is posted, deleted when the doc lands.
+/// What `join.pending` holds between runs: the family root to verify the doc
+/// against, the one-time secret, and the door that answered — empty until one
+/// has, and empty is what lets the next run ask the directory again instead of
+/// asking the human for the paste a second time. Deleted when the doc lands.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Pending {
-	pub addr: String,
 	pub root: String,
-	/// The invite id, which *is* the join id — [`JOIN_STATUS_PATH`] is how a
-	/// resumed poll tells a decline from an admin who hasn't clicked yet.
-	///
-	/// `default` because a `join.pending` written by an older binary has no
-	/// id, and losing the resume would be a worse regression than losing the
-	/// decline signal on one upgrade.
+	pub secret: String,
+	/// The address that answered the join. Empty means "nothing booked yet —
+	/// resolve again" ([`crate::first_boot`]'s resume path).
 	#[serde(default)]
-	pub id: String,
+	pub at: String,
 }
 
 /// The file that marks a join in progress. Its presence at the top of
@@ -142,14 +148,15 @@ pub struct Pending {
 pub fn pending_file(data_dir: &Path) -> PathBuf { data_dir.join("join.pending") }
 
 impl Pending {
+	/// The door a resume polls, when one has answered.
+	pub fn door(&self) -> Option<&str> {
+		let at = self.at.trim();
+		(!at.is_empty()).then_some(at)
+	}
+
 	pub fn write(&self, data_dir: &Path) -> PoolResult<()> {
-		// A pending file with no address can never resume: [`look_for_doc`]
-		// would knock on `""` until the timeout. Refused before it is
-		// written, so an invite with no door leaves no half-state behind to
-		// poll from.
-		if self.addr.trim().is_empty() {
-			return Err(no_door());
-		}
+		// No address is legal now (W5): the file keeps `{root, secret}` for
+		// the directory road, and a reboot retries rather than re-pastes.
 		std::fs::write(
 			pending_file(data_dir),
 			serde_json::to_vec(self).map_err(|e| PoolError::Io(e.to_string()))?,
@@ -193,38 +200,182 @@ pub fn pin_root(root: &[u8; 32]) -> PoolResult<()> {
 	write_key32(&path, root)
 }
 
+// ── where to knock ─────────────────────────────────────────────────────
+
+/// **The doors to knock on, in order.** The invite's `at` is always first —
+/// the one address the admin's own hand wrote — and the record's dialable
+/// member boxes follow in the record's own order. Blind and mobile boxes and
+/// boxes with no address are skipped, the same skips the client's dial plan
+/// makes; a road the list already holds is not tried twice.
+///
+/// Pure over the record it is handed, so the order is a test without a box;
+/// [`find_record`] is the I/O half, and [`post_join`] consumes the list.
+pub fn doors(invite: &Invite, record: Option<&Record>) -> Vec<String> {
+	let mut out: Vec<String> = Vec::new();
+	if let Some(at) = invite.door() {
+		out.push(at.to_owned());
+	}
+	if let Some(record) = record {
+		for view in record.boxes.values() {
+			if view.blind || view.mobile {
+				continue;
+			}
+			for at in &view.at {
+				let at = at.trim();
+				if !at.is_empty() && !out.iter().any(|door| door == at) {
+					out.push(at.to_owned());
+				}
+			}
+		}
+	}
+	out
+}
+
+/// **Ask for the family's record the way a client would**, and believe an
+/// answer only after [`SignedRecord::verify`] proves it under the key the
+/// invite pinned.
+///
+/// The invite's `at` is the short circuit: when it names one, that box is
+/// asked for its own `/f/<root>` (W1: every box answers its own) and no
+/// directory is consulted. With no `at` the compiled default list plus
+/// `TALEBOX_DIRECTORY` is asked in order (`bases_from`'s convention: an off
+/// value is an empty list). `None` when nobody answered anything usable.
+pub fn find_record(invite: &Invite, root: &[u8; 32]) -> Option<Record> {
+	match invite.door() {
+		Some(at) => record_from(at, root),
+		None => {
+			let configured = std::env::var("TALEBOX_DIRECTORY").ok();
+			bases_from(configured.as_deref())
+				.into_iter()
+				.find_map(|base| record_from(&base, root))
+		},
+	}
+}
+
+/// One `GET <base>/f/<root>`, verified. Any answer that isn't this family's
+/// record is a debug line, not a refusal: the next base, or the post's own
+/// error, is what a human reads.
+fn record_from(base: &str, root: &[u8; 32]) -> Option<Record> {
+	let path = format!("/f/{}", hex::encode(root));
+	match Http::block_on(Http::fetch(base, "GET", &path, None, Vec::new())) {
+		Ok(Ok((status, body))) if status.as_u16() == 200 => {
+			let signed: SignedRecord = match serde_json::from_slice(&body) {
+				Ok(signed) => signed,
+				Err(e) => {
+					debug!("{base}'s answer to {path} isn't a record: {e}");
+					return None;
+				},
+			};
+			match signed.verify(root) {
+				Ok(record) => Some(record),
+				Err(e) => {
+					debug!("{base} answered a record that isn't this family's: {e}");
+					None
+				},
+			}
+		},
+		Ok(Ok((status, _))) => {
+			debug!("{base} answered HTTP {status} for {path}");
+			None
+		},
+		Ok(Err(e)) => {
+			debug!("{base} didn't answer for {path}: {e}");
+			None
+		},
+		Err(e) => {
+			debug!("no runtime to ask {base} for {path}: {e}");
+			None
+		},
+	}
+}
+
+/// The refusal a key with no road earns — `docs/family_client.md`'s one
+/// sentence, taken from the client's own error so the terminal and the app
+/// cannot drift.
+pub fn nowhere() -> PoolError {
+	PoolError::Refused(
+		client::family::BootError::Nowhere { behind: Vec::new() }.to_string(),
+	)
+}
+
 // ── the three calls ────────────────────────────────────────────────────
 
-/// `POST /auth/fed/join`: present the secret, this box's own key, the word
-/// this box lives under, and where to dial it back.
+/// The booking a door minted, and which door did it.
+pub struct Booked {
+	/// The address that answered — remembered in `join.pending`, so a reboot
+	/// polls rather than posting the burned secret again.
+	pub at: String,
+	/// The booking's id, read off the reply. `GET /auth/fed/joins/{id}` is the
+	/// decline signal, so a live wait can tell *no* from *not yet* even though
+	/// the invite itself no longer carries an id.
+	pub id: String,
+}
+
+/// `POST /auth/fed/join` at the first door that books us: present the secret,
+/// this box's own key, the word this box lives under, and where to dial it
+/// back.
 ///
-/// The secret burns here; the box key is public and never travels again.
-/// `addrs` is what this box knows about its own door
+/// The secret burns at the door that answers; the box key is public and never
+/// travels again. `addrs` is what this box knows about its own door
 /// ([`crate::first_boot::my_addrs`]); it lands in the entry the approval
 /// signs, so the root box can dial this one. Empty is legitimate — a
-/// phone-shaped box behind NAT — since a box nobody can dial still dials
-/// the root, and one address between the two is all a wire needs.
+/// phone-shaped box behind NAT — since a box nobody can dial still dials the
+/// family, and one address between the two is all a wire needs.
 ///
-/// The household is this box's own word ([`my_household`]): the invite's
-/// suggestion is a seed, and the approval signs what the box says.
-pub fn post_join(invite: &Invite, pool: &Pool, addrs: &[String]) -> PoolResult<()> {
-	let Some(addr) = invite.door() else {
-		return Err(no_door());
-	};
+/// A door that refuses is not the end while another remains: under today's
+/// authority only the box that minted the link can redeem it, so the record's
+/// other boxes are tried before the first refusal is reported. The household
+/// is this box's own word ([`my_household`]): the invite's suggestion is a
+/// seed, and the approval signs what the box says.
+pub fn post_join(
+	invite: &Invite,
+	doors: &[String],
+	pool: &Pool,
+	addrs: &[String],
+) -> PoolResult<Booked> {
 	let node_pk = pool.node_public();
 	let household = my_household(std::env::var("POOL_HOUSEHOLD").ok().as_deref(), &node_pk);
 	let body = join_body(invite, &node_pk, addrs, &household);
-	let (status, body) =
-		request(addr, "POST", JOIN_PATH, Some(body.to_string().into_bytes()))
-			.map_err(|e| PoolError::Refused(format!("{e} — is the root box running?")))?;
-	if status != 200 {
-		let why = String::from_utf8_lossy(&body);
-		return Err(PoolError::Refused(format!(
-			"The root box refused the join (HTTP {status}): {why}\n\
-			 Check that the invite is fresh and the address is right."
-		)));
+	let mut refused: Option<String> = None;
+	for door in doors {
+		match request(door, "POST", JOIN_PATH, Some(body.to_string().into_bytes())) {
+			Ok((200, reply)) => {
+				return Ok(Booked {
+					at: door.clone(),
+					id: booking_id(&reply),
+				});
+			},
+			Ok((status, reply)) => {
+				let why = String::from_utf8_lossy(&reply);
+				debug!("{door} refused the join (HTTP {status}): {why}");
+				refused.get_or_insert_with(|| {
+					format!("{door} refused the join (HTTP {status}): {why}")
+				});
+			},
+			Err(e) => {
+				debug!("{door} didn't answer the join: {e}");
+				refused.get_or_insert_with(|| format!("{door} didn't answer: {e}"));
+			},
+		}
 	}
-	Ok(())
+	Err(PoolError::Refused(match refused {
+		Some(why) => format!(
+			"The family wouldn't book the join — {why}\n\
+			 Check that the invite is fresh and the address is right."
+		),
+		None => nowhere().to_string(),
+	}))
+}
+
+/// The booking id out of a `POST /fed/join` reply — the `Join` the door
+/// serializes. Empty when the reply doesn't name one: the wait then simply
+/// can't ask the decline question (`/fed/doc` is still the whole enrollment
+/// signal), and an enrollment lands all the same.
+fn booking_id(reply: &[u8]) -> String {
+	serde_json::from_slice::<serde_json::Value>(reply)
+		.ok()
+		.and_then(|v| v["id"].as_str().map(str::to_owned))
+		.unwrap_or_default()
 }
 
 /// The join as posted — what `auth`'s `JoinRequest` reads. Its own function
@@ -232,28 +383,21 @@ pub fn post_join(invite: &Invite, pool: &Pool, addrs: &[String]) -> PoolResult<(
 /// `addrs: []` whatever the box knew, which left the joiner's entry
 /// address-less in every record an approval ever signed (FED-11).
 ///
-/// `at` is the record's word, and `addrs` is the same list under the
-/// spelling a root box of an older generation reads — carried beside it so
-/// a fresh box can still join one whose binary predates the rename. The id
-/// is left out when the paste didn't carry one, which is the shape the
-/// record's invite names; the root box finds the link by its secret then.
+/// `at` is the record's word and the only spelling: the pre-`family.md`
+/// `addrs` and the invite-riding `id` both went with the five-field blob
+/// (W5), and the root box finds the link by its secret alone.
 pub fn join_body(
 	invite: &Invite,
 	node_pk: &[u8; 32],
 	addrs: &[String],
 	household: &str,
 ) -> serde_json::Value {
-	let mut body = serde_json::json!({
+	serde_json::json!({
 		"secret": invite.secret,
 		"node_pk": hex::encode(node_pk),
 		"at": addrs,
-		"addrs": addrs,
 		"household": household,
-	});
-	if !invite.id.trim().is_empty() {
-		body["id"] = serde_json::Value::String(invite.id.trim().to_owned());
-	}
-	body
+	})
 }
 
 /// **The word this box says about where it lives.**
@@ -273,20 +417,6 @@ pub fn my_household(configured: Option<&str>, node_pk: &[u8; 32]) -> String {
 	} else {
 		configured.to_owned()
 	}
-}
-
-/// The refusal an invite without an address earns where a door is needed.
-///
-/// `at` is optional in the record's words, and a box with nothing to call
-/// cannot post a join: nothing is built to find a family by its root key yet
-/// (`docs/family.md`'s directory is not built). Said once, here, so the
-/// paste-time and post-time refusals stay one sentence.
-fn no_door() -> PoolError {
-	PoolError::Refused(
-		"This invite doesn't say where to call \u{2014} ask the admin to mint one from \
-		 the root box's own door."
-			.into(),
-	)
 }
 
 /// What the doc said about us, once it says anything at all.
@@ -454,8 +584,9 @@ pub fn wait_for_doc(
 		}
 
 		// The doc doesn't enrol us. Is that "not yet", or "no"? Only our own
-		// booking knows. An id we never recorded (a `join.pending` from an older
-		// binary) skips the question rather than guessing an answer.
+		// booking knows — and only a live run holds its id (the reply's; a resumed
+		// wait polls the doc alone). An empty id skips the question rather than
+		// guessing an answer.
 		if !join_id.is_empty() && booking(addr, join_id) == Booking::Gone {
 			// Approval signs the doc *before* deleting the join, so one more look
 			// is what makes "gone" mean *declined* and nothing else.

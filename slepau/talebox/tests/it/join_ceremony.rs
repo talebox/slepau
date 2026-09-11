@@ -44,14 +44,16 @@ fn mint(box_: &Node, cookie: &str, tier: &str, household: &str) -> serde_json::V
 	json(&res)
 }
 
-/// The blob `NodeInviteLink.svelte` would put in the QR code — the five
+/// The blob `NodeInviteLink.svelte` would put in the QR code — the three
 /// fields, built here exactly as that component builds them, so the shape
-/// under test is the one a human really pastes.
+/// under test is the one a human really pastes: `{root, secret, at}` (W5).
 ///
-/// `addrs` comes from this box's own doc entry, which first boot fills from
+/// `at` comes from this box's own doc entry, which first boot fills from
 /// the door the box is bound to (FED-11) — so the invite carries the address
 /// a peer will dial, and the screen's `share_origin()` is the fallback for a
-/// box that knows none, not the only source there is.
+/// box that knows none, not the only source there is. The `tier` and
+/// `household` still mint the grant; they are shown on the screen and never
+/// written into the paste line.
 fn invite(box_: &Node, cookie: &str, tier: &str, household: &str) -> String {
 	let mint = mint(box_, cookie, tier, household);
 	assert_eq!(
@@ -61,11 +63,9 @@ fn invite(box_: &Node, cookie: &str, tier: &str, household: &str) -> String {
 		 bound to: {mint}"
 	);
 	j!({
-		"addr": mint["addrs"][0],
 		"root": mint["root"],
-		"id": mint["id"],
 		"secret": mint["secret"],
-		"tier": mint["grant"]["tier"],
+		"at": mint["addrs"][0],
 	})
 	.to_string()
 }
@@ -77,7 +77,8 @@ fn invite(box_: &Node, cookie: &str, tier: &str, household: &str) -> String {
 /// `POOL_HOUSEHOLD` is set per joiner rather than inherited: the test process
 /// carries the dev shell's env (`agent test` loads `config/dev.toml`), and a
 /// household that leaks in from the shell is one the assertion below cannot
-/// tell apart from the box's own word.
+/// tell apart from the box's own word. `extra` carries the directory road's
+/// `TALEBOX_DIRECTORY` and the shortened timeouts.
 fn joiner(test: &str, invite: &str, extra: &[(&str, &str)]) -> Node {
 	let mut spawn = Spawn::new("join", test)
 		.first_boot(true)
@@ -321,9 +322,9 @@ fn the_household_is_the_joiners_own_word_not_the_invites() {
 
 /// **The record's invite is three fields, and a box that pasted one joins.**
 /// `{root, secret, at?}` has no id, so the root box finds the link by its
-/// secret; the joiner has no id to poll a decline with, so it simply watches
-/// `/fed/doc` until the click lands. This is the shape `docs/family.md`
-/// names, end to end.
+/// secret; the booking's id comes back in the join reply, which is what lets
+/// the live wait tell a decline from an admin who hasn't clicked. This is the
+/// shape `docs/family.md` names, end to end.
 #[test]
 fn a_three_field_invite_joins_without_an_id() {
 	let north = north("spec_blob");
@@ -358,40 +359,101 @@ fn a_three_field_invite_joins_without_an_id() {
 	assert!(!south.file("join.pending").is_file());
 }
 
-/// **An invite with no address is refused where a door is needed.** `at?` is
-/// optional in the record's words, and there is no directory to find a family
-/// by its root key yet, so the refusal says what to ask for — and it fires
-/// before `join.pending` is written, so a refused invite leaves nothing to
-/// poll and nothing booked.
+/// **An address-less invite with no directory says so honestly.** `at?` is
+/// optional, and with no directory answering there is nowhere to ask yet:
+/// the sentence is `family_client.md`'s, the pending file keeps the secret
+/// (so a later run resumes the search instead of asking for the paste a
+/// second time), and nothing is booked at the box.
 #[test]
-fn an_invite_without_an_address_is_refused_and_books_nothing() {
+fn an_invite_without_an_address_and_no_directory_books_nothing() {
 	let north = north("no_addr_invite");
 	let cookie = admin_cookie(&north);
 	let mint = mint(&north, &cookie, "member", "south");
 	// The record's invite, minus the optional address.
 	let link = j!({"root": mint["root"], "secret": mint["secret"]}).to_string();
 
-	let mut south = joiner("no_addr_joiner", &link, &[(
-		"TALEBOX_JOIN_TIMEOUT_SECS",
-		"5",
-	)]);
+	let mut south = joiner("no_addr_joiner", &link, &[("TALEBOX_DIRECTORY", "0")]);
 	let (ok, out) = south.wait_out();
 	assert!(
 		!ok,
 		"there is nowhere to post, so this box must not pretend to join:\n{out}"
 	);
 	assert!(
-		out.contains("doesn't say where to call"),
-		"the refusal has to say what the invite is missing:\n{out}"
+		out.contains("nowhere to ask"),
+		"the honest sentence is the contract (docs/family_client.md):\n{out}"
 	);
 	assert!(
-		!south.file("join.pending").is_file(),
-		"nothing was half-written for a resume to find"
+		south.file("join.pending").is_file(),
+		"the secret has to survive, or the directory road can never resume"
 	);
 	assert!(
 		joins(&north, &cookie).is_empty(),
 		"a box with nothing to call booked nothing"
 	);
+}
+
+/// **A key alone is enough.** The paste carries no address; the joiner asks
+/// the directory — this box's own door, which answers `/f/<root>` from the
+/// record in force (W1) — verifies the record against the root the invite
+/// pinned, and posts to the box it names. No address in the invite, one real
+/// join out the far end.
+#[test]
+fn an_invite_without_an_address_joins_through_a_directory_this_box_serves() {
+	let north = north("dir_road");
+	let cookie = admin_cookie(&north);
+	let mint = mint(&north, &cookie, "member", "south");
+	// The record's invite, minus the optional address.
+	let link = j!({"root": mint["root"], "secret": mint["secret"]}).to_string();
+
+	let door = north.door();
+	let mut south = joiner("dir_road_joiner", &link, &[(
+		"TALEBOX_DIRECTORY",
+		door.as_str(),
+	)]);
+	south.wait_for_line("needs to approve", CEREMONY);
+	approve(&north, &cookie);
+	assert!(
+		until(CEREMONY, || south.epoch() == Some(2)),
+		"a joiner with no address joins over the directory road:\n{}",
+		south.output()
+	);
+	assert!(!south.file("join.pending").is_file());
+}
+
+/// **A join with no address resumes from its pending file.** First run: no
+/// address, no directory — the honest sentence, and `join.pending` keeps
+/// `{root, secret}`. Second run: the same box, no invite pasted (the secret
+/// is the only copy the box needs), the directory now answering; it resolves
+/// the record, books, and enrols.
+#[test]
+fn a_join_with_no_address_resumes_from_its_pending_file() {
+	let north = north("resume_dir");
+	let cookie = admin_cookie(&north);
+	let mint = mint(&north, &cookie, "member", "south");
+	let link = j!({"root": mint["root"], "secret": mint["secret"]}).to_string();
+
+	let mut first = joiner("resume_dir_first", &link, &[("TALEBOX_DIRECTORY", "0")]);
+	let (ok, out) = first.wait_out();
+	assert!(!ok, "nowhere to ask yet, so this run cannot join:\n{out}");
+	assert!(out.contains("nowhere to ask"), "{out}");
+	assert!(first.file("join.pending").is_file());
+
+	// The directory is reachable now — it was the network, or the box came
+	// up — and the paste is behind us: the pending secret is what posts.
+	let door = north.door();
+	let mut second = Spawn::again(&first)
+		.first_boot(true)
+		.env("TALEBOX_DIRECTORY", door.as_str())
+		.start();
+	second.wait_for_line("Resuming your join", CEREMONY);
+	second.wait_for_line("needs to approve", CEREMONY);
+	approve(&north, &cookie);
+	assert!(
+		until(CEREMONY, || second.epoch() == Some(2)),
+		"the resumed join has to finish without the invite:\n{}",
+		second.output()
+	);
+	assert!(!second.file("join.pending").is_file());
 }
 
 // ── the unhappy paths, which are what a polling client cannot tell apart ──
@@ -606,17 +668,28 @@ fn two_boxes_joining_at_once_become_two_nodes() {
 	);
 }
 
-/// The tier the human offered is the tier the doc granted. The invite carries
-/// it, the screen shows it, and until something compares the two a downgrade
-/// between the offer and the signature is invisible to the box being enrolled.
+/// The tier the human offered is the tier the doc granted. The paste line
+/// doesn't carry it (W5 — the grant stays behind the secret, and the joiner
+/// learns its tier from the signed record), so the offer is read off the mint
+/// the admin's screen received, and then compared with the entry the click
+/// signed. A downgrade between offer and signature stays invisible to the box
+/// being enrolled unless something compares the two.
 #[test]
-fn the_tier_in_the_invite_is_the_tier_the_doc_grants() {
+fn the_tier_the_screen_offers_is_the_tier_the_doc_grants() {
 	let north = north("tier");
 	let cookie = admin_cookie(&north);
 	for (tier, test) in [("blind", "tier_blind"), ("member", "tier_member")] {
-		let link = invite(&north, &cookie, tier, "south");
-		let parsed: serde_json::Value = serde_json::from_str(&link).unwrap();
-		assert_eq!(parsed["tier"], tier, "the invite carries the offered tier");
+		let minted = mint(&north, &cookie, tier, "south");
+		assert_eq!(
+			minted["grant"]["tier"], tier,
+			"the screen shows the tier the human offered: {minted}"
+		);
+		let link = j!({
+			"root": minted["root"],
+			"secret": minted["secret"],
+			"at": minted["addrs"][0],
+		})
+		.to_string();
 
 		let mut south = joiner(test, &link, &[]);
 		south.wait_for_line("needs to approve", CEREMONY);

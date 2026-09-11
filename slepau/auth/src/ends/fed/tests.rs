@@ -14,7 +14,7 @@ use std::{
 use auth::{db::invite::NodeGrant, serve::AppState, user::Role};
 use axum::{Router, body::Body, http::Request};
 use common::{
-	federation::{Doc, Fed, SignedDoc, Tier, Write},
+	federation::{BoxEntry, Doc, Fed, SignedDoc, Tier, Write},
 	utils::LockRecover,
 };
 use hyper::StatusCode;
@@ -90,6 +90,53 @@ pub(crate) fn household_at(
 			),
 		)
 		.unwrap();
+
+	let mut db = DBAuth::default();
+	db.new_user("john12", "john12", Role::Super).unwrap();
+	db.new_user("grandma", "grandma's pass", Role::Member)
+		.unwrap();
+
+	(
+		Arc::new(RwLock::new(db)),
+		Arc::new(Ceremony::at(&dir, &public, &secret, node_pk)),
+		unrevoked,
+	)
+}
+
+/// A household whose **minting box has no address of its own**: north is the
+/// root and signs, south is the one dialable box, so a mint's `addrs` comes
+/// back empty — the state `NodeInviteLink.svelte`'s `share_origin()` fallback
+/// exists for (a box behind NAT, whose door nobody else can reach).
+///
+/// `Doc::check` refuses a record whose only box has no address (FED-11), so
+/// this state needs the second box; it is a real family shape, not a fixture
+/// trick.
+fn household_without_a_door_of_its_own(
+	test: &str,
+) -> (
+	LockedAtomic<DBAuth>,
+	Arc<Ceremony>,
+	RwLockReadGuard<'static, ()>,
+) {
+	let unrevoked = auth::test_env::unrevoked_guard();
+	let dir = tmp(test);
+	let (secret, public) = (dir.join("root.k"), dir.join("root.pub"));
+	let root = RootKey::load_or_mint(&secret, &public).unwrap();
+	let node_pk = key(1);
+	let south = key(2);
+	let fed = Fed::open(&dir, root.public()).unwrap();
+	let mut doc = Doc::bootstrap(&Doc::node_name(&node_pk), node_pk, "north");
+	doc.boxes.insert(Doc::node_name(&south), BoxEntry {
+		key: south,
+		household: "south".into(),
+		share: 1,
+		at: vec!["http://south.example:4000".into()],
+		root: false,
+		blind: false,
+		mobile: false,
+		pin: vec![],
+	});
+	fed.sign(&root, &doc).unwrap();
 
 	let mut db = DBAuth::default();
 	db.new_user("john12", "john12", Role::Super).unwrap();
@@ -756,13 +803,14 @@ async fn the_flip_door_refuses_what_it_cannot_fence() {
 // `grant.tier` and stopped there.
 
 /// Every field the admin screen reads off a mint, named here so removing one
-/// breaks this test instead of breaking a QR code.
-const READ_BY_THE_SCREEN: [&str; 6] =
-	["id", "secret", "root", "grant", "expires", "addrs"];
+/// breaks this test instead of breaking a QR code. The id is not one of them
+/// since W5: the paste line carries no id, and the screen only shows the
+/// link, the tier, the household and the expiry.
+const READ_BY_THE_SCREEN: [&str; 5] = ["secret", "root", "grant", "expires", "addrs"];
 
-/// The five the joining box requires, which is a *subset* on purpose: the blob
-/// carries what a box cannot learn later and nothing else.
-const READ_BY_THE_JOINER: [&str; 5] = ["addr", "root", "id", "secret", "tier"];
+/// The three the joining box requires, which is a *subset* on purpose: the
+/// blob carries what a box cannot learn later and nothing else.
+const READ_BY_THE_JOINER: [&str; 3] = ["at", "root", "secret"];
 
 async fn mint(
 	db: &LockedAtomic<DBAuth>,
@@ -802,10 +850,11 @@ async fn a_mint_carries_every_field_the_admin_screen_reads() {
 			 doesn't carry it: {minted}"
 		);
 	}
-	// The two the screen reaches *through* the flattening.
+	// The two the screen reaches *through* the flattening — shown, never
+	// pasted: the joining box learns its grant from the signed record (W5).
 	assert!(
 		minted["grant"]["tier"].is_string(),
-		"the screen writes `tier: invite.grant.tier` into the blob: {minted}"
+		"the screen prints `invite.grant.tier` in its own sentence: {minted}"
 	);
 	assert!(
 		minted["grant"]["household"].is_string(),
@@ -873,13 +922,12 @@ async fn the_blob_the_screen_writes_is_the_blob_the_joining_box_reads() {
 	let admin = login_as(&db, &ceremony, "john12", "john12").await;
 	let minted = mint(&db, &ceremony, &admin, "blind", "south").await;
 
-	// web/apps/auth/NodeInviteLink.svelte, lines 17-23.
+	// web/apps/auth/NodeInviteLink.svelte, the paste line: `{root, secret, at}`
+	// with `at = invite.addrs?.[0] || share_origin()`.
 	let blob = json!({
-		"addr": "http://north.example:4000",
+		"at": "http://north.example:4000",
 		"root": minted["root"],
-		"id": minted["id"],
 		"secret": minted["secret"],
-		"tier": minted["grant"]["tier"],
 	});
 
 	let keys: BTreeSet<&str> = blob
@@ -891,7 +939,7 @@ async fn the_blob_the_screen_writes_is_the_blob_the_joining_box_reads() {
 	assert_eq!(
 		keys,
 		READ_BY_THE_JOINER.into_iter().collect::<BTreeSet<_>>(),
-		"the blob is five fields: what a box cannot learn later, and nothing else"
+		"the blob is three fields (W5): what a box cannot learn later, and nothing else"
 	);
 	for (name, value) in blob.as_object().unwrap() {
 		assert!(
@@ -900,12 +948,11 @@ async fn the_blob_the_screen_writes_is_the_blob_the_joining_box_reads() {
 			 Rust reader takes String: {value}"
 		);
 	}
-	// The id survives as a string on both sides: it is a `Proquint<u32>` on the
-	// wire and a `String` in the joiner, which only works because Proquint's
-	// Deserialize takes a str.
+	// The reader's `at` is optional, but the screen always has one to write:
+	// the box's own address, or the door the admin is standing at.
 	assert!(
-		blob["id"].as_str().unwrap().contains('-') || blob["id"].as_str().unwrap().len() >= 5,
-		"an invite id is a proquint, not a number: {blob}"
+		blob["at"].as_str().is_some_and(|at| !at.is_empty()),
+		"the screen's at is an address or a fallback, never nothing: {blob}"
 	);
 }
 
@@ -932,8 +979,9 @@ async fn generate_js_fixtures() {
 	//
 	// Shadowing the binding does not drop it; a scope does.
 	{
-		// A founding box that knows no door: `addrs` empty, the screen's fallback.
-		let (db, ceremony, _unrevoked) = household("js_fixtures");
+		// A founding box whose own door nobody can dial (`household_without_a_`
+		// `door_of_its_own`): `addrs` empty, the screen's fallback branch.
+		let (db, ceremony, _unrevoked) = household_without_a_door_of_its_own("js_fixtures");
 		let admin = login_as(&db, &ceremony, "john12", "john12").await;
 		cases.push(mint(&db, &ceremony, &admin, "blind", "south").await);
 	}

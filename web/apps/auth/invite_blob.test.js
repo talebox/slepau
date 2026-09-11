@@ -2,9 +2,9 @@
  * The invite blob contract, JS side.
  *
  * `NodeInviteLink.svelte` pastes one line of JSON; `slepau/talebox/src/
- * first_boot.rs`'s `struct Invite { addr, root, id, secret, tier }` is the
- * only thing that ever reads it. Nothing in either language asserted that
- * shape, so a renamed field would only surface as a box that can't join.
+ * first_boot.rs`'s `struct Invite { root, secret, at }` is the only thing that
+ * ever reads it. Nothing in either language asserted that shape, so a renamed
+ * field would only surface as a box that can't join.
  *
  * The component is Svelte and can't be imported without a compiler, so the
  * handful of lines it builds the blob with are mirrored in `build_blob` and
@@ -12,7 +12,8 @@
  * generated from auth's `NodeInviteLink` (`slepau/auth/src/ends/fed.rs`) the
  * way `diffs.json` is generated from `diff_calc`. Both directions are
  * asserted: the mint carries everything the component reads, and the blob
- * carries exactly what the joining box parses and nothing else.
+ * carries exactly what the joining box parses and nothing else (W5's three
+ * fields — `{root, secret, at}`).
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
@@ -42,21 +43,20 @@ const mints = (() => {
 })()
 
 /**
- * Exactly what `first_boot.rs` deserializes. `tier` is `#[serde(default)]`
- * there, every other field is required — and a field the struct doesn't have
- * is a field the admin read out over the phone for nothing.
+ * Exactly what `first_boot.rs` deserializes (W5): `root`, `secret`, and the
+ * optional `at`. Every other field the mint happens to carry is the screen's
+ * business, and a field the struct doesn't have is a field the admin read out
+ * over the phone for nothing.
  */
-const INVITE_FIELDS = ["addr", "root", "id", "secret", "tier"]
+const INVITE_FIELDS = ["root", "secret", "at"]
 
-/** Mirrors NodeInviteLink.svelte's `addr` + `text` (L12-23) */
+/** Mirrors NodeInviteLink.svelte's `addr` + `text` (L16-26) */
 const build_blob = (mint, origin) => {
-	const addr = mint.addrs?.[0] || origin
+	const at = mint.addrs?.[0] || origin
 	return {
-		addr,
 		root: mint.root,
-		id: mint.id,
 		secret: mint.secret,
-		tier: mint.grant.tier,
+		at,
 	}
 }
 
@@ -68,16 +68,18 @@ const stale = (what) => `${what}. Regenerate the fixture:\n  ${REGENERATE}`
 test("every minted invite carries what the paste line reads", () => {
 	for (const mint of mints) {
 		const where = JSON.stringify(mint)
-		// The component reads exactly these four off the mint; a rename on the
-		// Rust side lands here and not in a box that can't join
-		assert.equal(typeof mint.id, "string", stale(`no id in ${where}`))
-		assert.equal(typeof mint.secret, "string", stale(`no secret in ${where}`))
+		// The component writes exactly these three; a rename on the Rust side
+		// lands here and not in a box that can't join
 		assert.equal(typeof mint.root, "string", stale(`no root in ${where}`))
-		assert.equal(typeof mint.grant?.tier, "string", stale(`no grant.tier in ${where}`))
-		assert.ok(mint.id.length, "an invite with no id")
+		assert.equal(typeof mint.secret, "string", stale(`no secret in ${where}`))
 		assert.ok(mint.secret.length, "an invite whose secret never leaves the db")
-		// …and these three, which the screen shows rather than pastes
+		// …and these, which the screen shows rather than pastes
 		assert.equal(typeof mint.expires, "number", stale(`no expires in ${where}`))
+		assert.equal(
+			typeof mint.grant?.tier,
+			"string",
+			stale(`no grant.tier in ${where}`)
+		)
 		assert.equal(
 			typeof mint.grant?.household,
 			"string",
@@ -97,16 +99,16 @@ test("root is a full 32-byte fingerprint, lowercase hex", () => {
 })
 
 test("every address a box offers carries a scheme", () => {
-	// `Invite.addr` is documented as `http(s)://host:port` and is dialed
+	// `Invite.at` is documented as `http(s)://host:port` and is dialed
 	// verbatim by first boot; a bare host would be dialed as a path
 	for (const mint of mints) {
-		for (const addr of mint.addrs) {
-			assert.match(addr, /^https?:\/\/[^/]+/, `'${addr}' is not dialable`)
+		for (const at of mint.addrs) {
+			assert.match(at, /^https?:\/\/[^/]+/, `'${at}' is not dialable`)
 		}
 	}
 })
 
-test("addr is the box's own address, or the door the admin is standing at", () => {
+test("at is the box's own address, or the door the admin is standing at", () => {
 	const with_addr = mints.filter((m) => m.addrs.length)
 	const without = mints.filter((m) => !m.addrs.length)
 	// A box that answers on a name the admin never typed is the case the
@@ -115,28 +117,34 @@ test("addr is the box's own address, or the door the admin is standing at", () =
 	assert.ok(without.length, stale("no mint without an address"))
 
 	for (const mint of with_addr) {
-		assert.equal(build_blob(mint, ORIGIN).addr, mint.addrs[0])
+		assert.equal(build_blob(mint, ORIGIN).at, mint.addrs[0])
 	}
 	for (const mint of without) {
-		assert.equal(build_blob(mint, ORIGIN).addr, ORIGIN)
+		assert.equal(build_blob(mint, ORIGIN).at, ORIGIN)
 	}
 	// Either way it is dialable
 	for (const mint of mints) {
-		assert.match(build_blob(mint, ORIGIN).addr, /^https?:\/\/[^/]+/)
+		assert.match(build_blob(mint, ORIGIN).at, /^https?:\/\/[^/]+/)
 	}
 })
 
-test("tier comes off the grant, as the tier's own name", () => {
+test("tier and household are shown, never pasted", () => {
 	for (const mint of mints) {
 		const blob = build_blob(mint, ORIGIN)
-		assert.equal(blob.tier, mint.grant.tier)
-		// `Tier` serializes lowercase (common/src/federation.rs); first boot
-		// compares the string, so "Blind" would silently mean nothing
-		assert.match(blob.tier, /^(blind|member|root)$/)
+		// The screen prints the offer in its own sentence
+		assert.match(mint.grant.tier, /^(blind|member|root)$/)
+		assert.equal(typeof mint.grant.household, "string")
+		// …and the paste line carries no grant at all: the joining box learns
+		// its tier and household from the signed record, so shipping them in a
+		// link a text message carries would be saying it twice
+		assert.equal("tier" in blob, false)
+		assert.equal("grant" in blob, false)
+		assert.equal("household" in blob, false)
+		assert.equal("id" in blob, false)
 	}
 })
 
-test("the blob is exactly the five fields the joining box parses", () => {
+test("the blob is exactly the three fields the joining box parses", () => {
 	for (const mint of mints) {
 		const blob = build_blob(mint, ORIGIN)
 		assert.deepEqual(
@@ -144,13 +152,8 @@ test("the blob is exactly the five fields the joining box parses", () => {
 			[...INVITE_FIELDS].sort(),
 			`the paste line's fields drifted from first_boot.rs's Invite`
 		)
-		// One line, five strings: nothing nested, and nothing to parse twice
+		// One line, three strings: nothing nested, and nothing to parse twice
 		for (const k of INVITE_FIELDS) assert.equal(typeof blob[k], "string", k)
-		// The grant is the admin's business, not the joining box's — it learns
-		// its household and weight from the signed doc, so shipping them in a
-		// link a text message carries would be saying it twice
-		assert.equal("grant" in blob, false)
-		assert.equal("household" in blob, false)
 		// And nothing the mint happens to include comes along for the ride
 		assert.equal("node" in blob, false)
 		assert.equal("epoch" in blob, false)

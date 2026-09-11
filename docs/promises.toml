@@ -121,7 +121,7 @@ covers = [
 	"pool/src/seal/tests.rs:a_pool_takes_the_households_key_once_and_retires_its_own",
 	"pool/src/seal/tests.rs:a_swap_that_died_between_its_two_writes_still_takes_the_households_key",
 	"slepau/auth/src/fed/tests.rs:an_approval_on_a_box_with_an_address_says_the_wire_will_form",
-	"slepau/talebox/tests/it/join_ceremony.rs:the_tier_in_the_invite_is_the_tier_the_doc_grants",
+	"slepau/talebox/tests/it/join_ceremony.rs:the_tier_the_screen_offers_is_the_tier_the_doc_grants",
 	"slepau/talebox/tests/it/join_ceremony.rs:an_enrolled_member_ends_up_holding_the_keys_its_tier_promises",
 ]
 
@@ -384,7 +384,16 @@ covers = [
 	"common/src/federation/tests.rs:a_listing_field_round_trips_and_a_body_that_says_nothing_is_unlisted",
 	"slepau/talebox/tests/it/doc.rs:show_prints_the_spoken_name_and_the_listing_toggle",
 	"slepau/talebox/tests/it/doc.rs:publish_puts_the_record_at_every_configured_directory",
+	"slepau/talebox/src/fed/join/tests.rs:the_invite_the_admin_screen_writes_is_three_fields",
+	"slepau/talebox/src/fed/join/tests.rs:an_invite_with_no_address_asks_a_directory_then_the_records_boxes",
+	"slepau/talebox/src/fed/join/tests.rs:an_invite_with_at_goes_there_first_and_the_record_follows",
+	"slepau/talebox/src/fed/join/tests.rs:an_invite_with_no_door_still_leaves_a_pending_file_for_the_directory_road",
+	"slepau/talebox/src/first_boot/tests.rs:the_shape_the_join_prompt_shows_is_the_one_the_reader_takes",
+	"slepau/talebox/tests/it/join_ceremony.rs:an_invite_without_an_address_and_no_directory_books_nothing",
+	"slepau/talebox/tests/it/join_ceremony.rs:an_invite_without_an_address_joins_through_a_directory_this_box_serves",
+	"slepau/talebox/tests/it/join_ceremony.rs:a_join_with_no_address_resumes_from_its_pending_file",
+	"slepau/auth/src/ends/fed/tests.rs:the_blob_the_screen_writes_is_the_blob_the_joining_box_reads",
 ]
 pending = [
-	"the rest of the road is unbuilt: the address-less invite (W5) and the client's key-first boot (F1–F5). Listing and the publisher (W2) are built and covered above; W8's `test fed` cell would close the walk — a bare key and no cookie at both real doors, and a new epoch reaching a real directory.",
+	"the rest of the road is unbuilt: the client's key-first boot and the app's first-run parser (F4–F5, whose covers F7 reconciles) and the any-box invite fold (W6, waiting on the live union receiver) have no cells here yet; W8's `test fed` cell would close the walk — a bare key and no cookie at both real doors, and a new epoch reaching a real directory.",
 ]

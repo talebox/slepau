@@ -15,15 +15,14 @@
 	// origin is the webview's, and it must not leak into the invite JSON.
 	let addr = invite.addrs?.[0] || share_origin();
 
-	// One line, four fields: where to call, who to trust, the secret, and
-	// the tier being offered. Everything the joining box needs to verify the
-	// first document it ever sees, and nothing it could learn later.
+	// One line, three fields: who to trust, the secret, and where to call
+	// first. The id, the tier and the household are this screen's business —
+	// the joining box learns its grant from the signed record — so they are
+	// shown here and never written into the paste line (W5).
 	$: text = JSON.stringify({
-		addr,
 		root: invite.root,
-		id: invite.id,
 		secret: invite.secret,
-		tier: invite.grant.tier,
+		at: addr,
 	});
 	$: qr = qr_svg(text);
 	$: left = second_to_pretty(

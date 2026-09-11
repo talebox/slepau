@@ -94,15 +94,16 @@ impl From<&Invite> for NodeInviteView {
 /// What the joining box posts to redeem its link.
 ///
 /// The record's invite is `{root, secret, at?}`: no id, no tier, at most
-/// one address. The admin screen's blob carries an id and a tier besides,
-/// so every field here is at home whether the paste named it or not.
+/// one address. The join body carries the record's spelling of the address,
+/// `at`, and nothing else — the pre-`family.md` `addrs` spelling is gone
+/// (W5's clean install).
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct JoinRequest {
-	/// The invite id, when the paste carried one. The admin screen's blob
-	/// does, and then one lookup finds the link. The record's blob doesn't,
-	/// and then the secret itself is the lookup — see
-	/// [`DBAuth::node_invite_by_secret`].
+	/// The invite id, when the poster carried one. A paste of the record's
+	/// `{root, secret, at?}` never does; this is the door the join body of an
+	/// older generation still knocks on, and [`DBAuth::node_invite_by_secret`]
+	/// is the live path.
 	pub id: Option<InviteId>,
 	pub secret: String,
 	/// The public half of the box key it minted for itself. It never sends
@@ -112,10 +113,6 @@ pub struct JoinRequest {
 	/// behind NAT is reached through its lasna address or not at all, and
 	/// the record says so by listing nothing.
 	pub at: Vec<String>,
-	/// The same list under the spelling a joiner of an older generation
-	/// posts. Read only when `at` is empty; `talebox`'s `join_body` carries
-	/// both so a fresh box can still join an older root box.
-	pub addrs: Vec<String>,
 	/// The household the box says it lives in. Empty from an older joiner,
 	/// and then the invite's suggested one is the fallback
 	/// ([`Join::household`]).
@@ -275,13 +272,13 @@ impl DBAuth {
 	/// boxes racing the same link produce one join and one refusal rather
 	/// than two boxes claiming one invite's tier.
 	///
-	/// The link is found by its id when the paste carried one, and by its
-	/// secret alone when it didn't — the record's invite has no id.
+	/// The link is found by its secret alone when the join posts the record's
+	/// `{root, secret, at?}` shape, and by its id when an older join body names
+	/// one — the three-field invite has no id to carry.
 	pub fn redeem_node_invite(&mut self, v: JoinRequest) -> Result<Join, DbError> {
 		let now = get_secs();
 		let node_pk = parse_node_pk(&v.node_pk)?;
-		let at = if v.at.is_empty() { v.addrs } else { v.at };
-		let addrs = clean_addrs(at)?;
+		let addrs = clean_addrs(v.at)?;
 
 		let (id, grant, issuer) = match v.id {
 			Some(id) => {

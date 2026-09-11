@@ -20,12 +20,13 @@
 //!
 //! Federation's *join* ceremony runs inline: a box joining an existing
 //! household mints its node key, pins the root fingerprint from the invite,
-//! POSTs to the root box's `/fed/join`, and polls `GET /fed/doc` until the
-//! admin's click signs epoch+1 — all inside [`run`], no second command. The
-//! doc arrives over HTTP rather than the wire because the wire's handshake
-//! requires a doc on both sides, and the joiner has none until that click
-//! lands. Recovery-kit restore (a lost household) is the third path, and it
-//! *does* use the exit hatch — see [`run`].
+//! finds a door — the invite's `at`, or the directory's record and its boxes
+//! when the paste names no address — POSTs to `/auth/fed/join`, and polls
+//! `GET /fed/doc` until the admin's click signs epoch+1 — all inside [`run`],
+//! no second command. The doc arrives over HTTP rather than the wire because
+//! the wire's handshake requires a doc on both sides, and the joiner has none
+//! until that click lands. Recovery-kit restore (a lost household) is the
+//! third path, and it *does* use the exit hatch — see [`run`].
 //!
 //! **This file is the terminal and nothing else**: the menu, the prompts,
 //! the passphrase gate, and the printing. The joiner's actual conversation
@@ -208,9 +209,16 @@ enum BootPath {
 	AlreadySetup,
 }
 
+/// The example the join prompt shows. A constant so `tests.rs` can parse the
+/// very string the ceremony prints: a prompt that teaches a shape the reader
+/// refuses is a ceremony that fails on the human's first paste.
+pub(crate) const INVITE_EXAMPLE: &str =
+	r#"{"root":"<64 hex>","secret":"<one-time>","at":"http://<box>:4000"}"#;
+
 /// **The join ceremony, inline.** The terminal half: ask for the invite,
-/// pin the root it names, post the join, and stand at the door printing
-/// what [`crate::fed::join`] learns until it learns something final.
+/// pin the root it names, find a door to the family, post the join, and
+/// stand there printing what [`crate::fed::join`] learns until it learns
+/// something final.
 ///
 /// Skips [`ensure_doc`] (which would bootstrap a federation-of-one — wrong
 /// for a joiner) and [`ensure_escrow`] (a joining box isn't the root; the
@@ -218,8 +226,7 @@ enum BootPath {
 fn join_ceremony(data_dir: &Path, pool: &Pool) -> PoolResult<()> {
 	println!();
 	println!("Paste the invite link from the root box:");
-	println!("  (the JSON blob: {{\"addr\":\"http://...\",\"root\":\"...\",");
-	println!("   \"id\":\"...\",\"secret\":\"...\",\"tier\":\"...\"}})");
+	println!("  (the JSON blob: {INVITE_EXAMPLE})");
 	print!("Invite: ");
 	io::stdout().flush().ok();
 
@@ -241,30 +248,91 @@ fn join_ceremony(data_dir: &Path, pool: &Pool) -> PoolResult<()> {
 		&invite.root.get(..8).unwrap_or(&invite.root)
 	);
 
-	// Save the join state before posting, so a reboot or a timeout doesn't
-	// lose the address to poll.
-	Pending {
-		addr: invite.addr.clone(),
+	// Written before anything is dialed: the secret is what a re-run needs
+	// when no door was found yet, and `at` may legitimately be empty (W5).
+	let pending = Pending {
 		root: invite.root.clone(),
-		id: invite.id.clone(),
+		secret: invite.secret.clone(),
+		at: invite.at.trim().to_owned(),
+	};
+	pending.write(data_dir)?;
+
+	let Some(booked) = knock(&invite, &root, pool)? else {
+		return nowhere_to_ask();
+	};
+	// The door that answered is what a reboot polls. Rewriting is what keeps a
+	// resume from posting the burned secret again on the directory road.
+	if booked.at != pending.at {
+		Pending {
+			root: pending.root,
+			secret: pending.secret,
+			at: booked.at.clone(),
+		}
+		.write(data_dir)?;
 	}
-	.write(data_dir)?;
-
-	println!("Sending your join to {} …", invite.addr);
-	join::post_join(&invite, pool, &my_addrs())?;
-	println!("Booked. An admin needs to approve you.");
-
-	// The admin's click signs epoch+1; the doc appears on GET /fed/doc the
-	// moment after.
-	wait_at_the_door(&invite.addr, &root, &invite.id, pool, data_dir)
+	wait_at_the_door(&booked.at, &root, &booked.id, pool, data_dir)
 }
 
-/// Resume a join started on a previous run: read the pending state and poll.
+/// Resume a join started on a previous run: read the pending state and poll
+/// the door that answered — or, when none has, knock again with the secret
+/// the file kept. The address-less road is why the secret is in there: the
+/// paste is single-use at the door, but nothing burned if no door was found.
 fn resume_join(data_dir: &Path, pool: &Pool) -> PoolResult<()> {
 	let pending = Pending::read(data_dir)?;
 	let root = join::decode_root(&pending.root)?;
-	println!("Waiting for the placement doc from {} …", pending.addr);
-	wait_at_the_door(&pending.addr, &root, &pending.id, pool, data_dir)
+	if let Some(at) = pending.door() {
+		println!("Waiting for the placement doc from {at} …");
+		return wait_at_the_door(at, &root, "", pool, data_dir);
+	}
+	let invite = Invite {
+		root: pending.root.clone(),
+		secret: pending.secret.clone(),
+		at: String::new(),
+	};
+	let Some(booked) = knock(&invite, &root, pool)? else {
+		return nowhere_to_ask();
+	};
+	Pending {
+		root: pending.root,
+		secret: pending.secret,
+		at: booked.at.clone(),
+	}
+	.write(data_dir)?;
+	wait_at_the_door(&booked.at, &root, &booked.id, pool, data_dir)
+}
+
+/// Find a door and book the join at it. The invite's `at` is the short road;
+/// with no address the directory's record names the boxes to try, in order
+/// ([`crate::fed::join::doors`]). `None` means there is nowhere to ask at
+/// all — no address, and no directory answering.
+///
+/// The two printed beats live here so the paste path and the resumed
+/// directory road say exactly the same words.
+fn knock(
+	invite: &Invite,
+	root: &[u8; 32],
+	pool: &Pool,
+) -> PoolResult<Option<join::Booked>> {
+	let record = join::find_record(invite, root);
+	let doors = join::doors(invite, record.as_ref());
+	let Some(first) = doors.first() else {
+		return Ok(None);
+	};
+	println!("Sending your join to {first} …");
+	let booked = join::post_join(invite, &doors, pool, &my_addrs())?;
+	println!("Booked. An admin needs to approve you.");
+	Ok(Some(booked))
+}
+
+/// The honest end of a key with no road yet: `docs/family_client.md`'s
+/// sentence, and where a human goes from here. The pending file is already
+/// on disk, so a re-run picks the search up rather than asking for the paste
+/// again.
+fn nowhere_to_ask() -> PoolResult<()> {
+	println!();
+	println!("I have your key but nowhere to ask for it yet.");
+	println!("Ask for an invite with an address, or re-run once the directory is up.");
+	Err(join::nowhere())
 }
 
 /// [`join::wait_for_doc`], with a human watching.

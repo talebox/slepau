@@ -850,11 +850,12 @@ fn a_bare_secret_that_matches_nothing_is_refused() {
 	);
 }
 
-/// The address rides under both spellings: `at` is the record's word, and
-/// `addrs` is what a root box of an older generation reads from a fresh
-/// joiner's body. Either alone is a whole address list.
+/// The address the joining box posts is the record's word, `at` — now the
+/// *only* spelling the join reads. W5 dropped `addrs` (the pre-`family.md`
+/// fallback), so a body that still posts it books with no addresses rather
+/// than half-migrating them.
 #[test]
-fn the_join_reads_at_and_the_old_addrs() {
+fn the_join_reads_the_joiners_at_and_not_the_old_addrs() {
 	let mut db = household();
 	let (id, secret) = node_invite(&mut db, Tier::Member);
 
@@ -870,18 +871,17 @@ fn the_join_reads_at_and_the_old_addrs() {
 	assert_eq!(join.addrs, vec!["https://at.example:4000"]);
 
 	let (id, secret) = node_invite(&mut db, Tier::Member);
-	let addrs: JoinRequest = serde_json::from_value(json!({
+	let old: JoinRequest = serde_json::from_value(json!({
 		"id": id.to_string(),
 		"secret": secret,
 		"node_pk": hex::encode(node_key(19)),
 		"addrs": ["https://addrs.example:4000"],
 	}))
 	.unwrap();
-	let join = db.redeem_node_invite(addrs).unwrap();
-	assert_eq!(
-		join.addrs,
-		vec!["https://addrs.example:4000"],
-		"an older joiner's spelling still lands"
+	let join = db.redeem_node_invite(old).unwrap();
+	assert!(
+		join.addrs.is_empty(),
+		"the old spelling is not read, so it is not an address list: {join:?}"
 	);
 }
 

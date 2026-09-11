@@ -1,0 +1,560 @@
+# The services — one fold each
+
+> **Status: plan, written 2026-09-11.** One section per service: today's
+> shape, the fact vocabulary, the merge rule, what materializes, what a
+> first boot rebuilds, the tests that hold it, and what retires. It serves
+> G3 (`docs/timeline.md`): vreji, zarci, tavla, kurji, samn, progra, lanli
+> and the knobs each get an author-signed fact vocabulary and a pure fold
+> per `docs/replication.md`'s merge table. chunk and auth are the worked
+> examples: pointers here, not plans.
+>
+> **It depends on `docs/family_cutover.md` (to write).** Cutover owns the
+> envelope — what a replicated op carries to prove its author, how an
+> author's counter is minted, how the live receiver hands a `Cargo<S::Op>`
+> to a service, how marks gate trimming. Nothing here redesigns it, and a
+> slice may build its fold and its two-box test against `common::spine`'s
+> `Fact`/`Fold` before that doc settles — it may not invent an envelope.
+
+## The seam, and the checklist
+
+Already built, and all a slice may lean on: `Fact<O>`/`Fold`
+(`common/src/spine/facts.rs`) — `op_id(op)` is the op's stable name under
+its author, `(author, op_id)` the whole identity, `fold` pure;
+`Spine::{facts, apply_facts, union_facts, marks}` — the log as a set,
+idempotent, marks per author for the seal; the receiver — one call per
+landing cargo, chunk's `adopt_facts(spine, facts) -> (landed, DBData)` or
+auth's `DBAuth::absorb(&mut self, facts)`. Cutover settles the envelope,
+the live hop, the `oplog_trim` gate and the one-writer mailbox. Every
+slice answers this list; one that cannot says so and stops.
+
+1. The ops are `<svc>_schema`'s `Op`; `op_id` is stable under `(author,
+   op_id)` — a re-delivery appends nothing.
+2. The fold is a function of the fact *set*: both delivery orders, equal
+   `Data`.
+3. Ops carry what a fold needs — an author-local counter where LWW
+   decides, `op_id` where a write must be named, `base` where it stands on
+   something.
+4. Materialize writes state in **one transaction**, touching **only** ids
+   the log can speak for; a row no fact accounts for survives (chunk's
+   rule).
+5. The dataset row is bare and explicit (`facts`/`blobs`/`write`/`history`
+   as its section says); `POOL_DATASET` names it.
+6. New fields default so this build's spines still read; pre-`family.md`
+   spellings are deleted, not read.
+7. No trim in front of a live mark; until cutover gates `oplog_trim`, the
+   dataset's front stays and the slice says so.
+8. A two-box convergence test **in the service's own crate**, in-process
+   spines, no sockets; a matrix cell when the merge rule is load-bearing —
+   the cell file is the slice's, the `mod` line the batch integrator's.
+9. Docs touched tell the new truth; `agent fmt` and `agent check
+   --warnings` are clean.
+
+**No slice deletes a mechanism whose replacement has not landed**
+(`docs/family_implementation.md`). The fence, stage, checkout and prefix
+deletions are the cutover wave's.
+
+## chunk and auth — the pattern to imitate
+
+- **chunk** (`slepau/chunk/src/db/spine.rs`, `db/fold.rs`, `relay.rs`):
+  `Op` whole, `ChunkSchema: Fold`, `adopt_facts` = apply → fold →
+  `materialize` in one transaction; concurrent words become one conflict
+  copy under an id derived from the losing op; deletes are tombstones.
+  Witness: `adopting_facts_materializes_the_fold_whatever_the_order`,
+  matrix cell `fed/tests/matrix/chunk.rs`.
+- **auth** (`slepau/auth/src/db/spine.rs`, `db/union.rs`): `Stamped`
+  counter beside the body, `next_counter` at mint, `commit_op` as the
+  smallest door, `absorb`/`refold`; per-field LWW by `(counter, author,
+  op_id)`, a tombstone a newer reclaim revives, a watermark that only
+  grows. Witnesses in `union.rs`.
+
+## vreji — the box's own record
+
+**Today.** No spine and no `db/`: records are sonnerie's, under
+`DB_PATH_LOG` (`common/src/sonnerie.rs`), written through
+`common::vreji`'s batching writer by every slepau on the box (`log_actor*`,
+`log_boot`, `log_samn`, `log_node`), read by `slepau/vreji/src/ends.rs`,
+`safety.rs` and `fed.rs`. Multi-process append is sonnerie's reason to
+exist (`docs/persistence.md`). No mutation door, no op-log, no
+`POOL_DATASET`, nothing sealed. Retention is `storage.log_keep`, swept by
+the 2-hourly upkeep.
+
+**Vocabulary.** One record is one fact: `LogRecord { key, at, ip, user,
+id, bytes, subject }` — the columns `RecordValues::parse` already reads.
+The author is **the box** (its record name): a record is the box's
+observation of its own traffic, never the observed person's word. `op_id`
+is the canonical-bytes hash, as auth's counter-less facts are named; a
+per-author counter rides beside it so `marks` can count. Proof: the box's
+node key over the fact — cutover's envelope.
+
+**Merge.** `docs/replication.md`'s append-only series row: **union by
+construction**, ordered by `(author, counter)` across authors and `(at,
+op_id)` inside one author's run — the timestamp is payload, never a merge
+key. Retention trims behind the union of live marks, never inside a live
+window.
+
+**Materialize. Migrate.** The fold writes sonnerie transactions under the
+record's key, one `CreateTx` per batch, carrying a row a reader cannot
+parse verbatim (VREJI-3's rule) and never re-appending an `(author,
+op_id)` already in the fact log; the applied set lives in the spine of
+facts, because sonnerie is append-only and cannot rewrite a row it holds.
+Clean install draws the honest line: **the activity log is the box's
+own** — records are observations of this box's traffic, read by this
+box's safety screen; it gets **no `[datasets.vreji]` row** and the union
+verb never offers it, exactly as `/var/log` is not family data. The
+vocabulary and fold still ship, with their test, so a restore of the
+box's own log — and a future decision to replicate — has a shape to stand
+on.
+
+**Tests.** `slepau/vreji/src/db/` (new): two in-process spines, records
+adopted in both orders fold to the same series, re-delivery appends
+nothing; a retention test asserts a trim cannot cut inside a live mark
+once cutover's gate exists. No matrix cell until the policy question
+below is decided. **Retires:** nothing — no pen, no fence, no stage.
+
+**Stop condition.** If the family wants its activity log answerable at
+any member box, that is a design change: sonnerie's local-only,
+multi-process, append-only store would need a spine of signed records
+with sonnerie demoted to a derived index, and `facts = "everywhere"` on
+an unbounded series is the opposite of "if it is big, place it". Stop and
+report; `docs/replication.md`'s row and `docs/persistence.md`'s
+local-only rule disagree (Contradictions).
+
+## zarci — the store's series
+
+**Today.** A spine (`zarci.spine.redb`) with `events`, `products`,
+`items`; `Store` is already a fold (`take_stock`, rebuilt at boot, never
+serialized). Ops: `EventPush { index, event }`, `ProductSet { id,
+product }`, `ProductDel { id }` (`store/spine.rs`); every commit durable;
+`POOL_DATASET=zarci`. The **only** production door is the socket's
+`products` resource — and it never reaches `Store::push`: `ends.rs` is
+empty and no web code posts an event (Contradictions).
+
+**Vocabulary.** The three ops keep their names and gain `counter` and
+`op_id` (the `Stamped` pattern); `EventPush.index` stays for old rows and
+becomes advisory — the fold orders by `(counter, author, op_id)`, never
+arrival. Authors: the person at the door; proof the session plus the
+envelope's device signature where the client carried one.
+`creation_time` stays a config row.
+
+**Merge.** Events: append-only union by construction. Products: LWW by
+`(counter, author, op_id)` per id, `ProductDel` a tombstone that wins
+anything older (a newer `ProductSet` revives). The stock fold must become
+**total**: today `take_stock_of_event` returns `NotEnoughInStock`, and a
+union of two partitioned sales can hit it for one unit. The fold lands
+every event, clamps at zero, and names the shortfall in the folded state
+— nothing silently merged or dropped, and "two people sold the same unit
+while parted" is a sentence on a screen, not a refusal that keeps one
+sale out of the log.
+
+**Materialize. Migrate.** Fold → `events` rows in canonical order,
+`products` rows, `stock` rebuilt in memory; one transaction; `items` has
+no op and no writer (a row no fact speaks for survives). Savefile-import
+rows have no facts, which is why migration deletes them: the savefile,
+the recovery ladder and the ignored `stock` key retire, first boot is
+empty, `.tmp/` wiped, old spine formats dropped. A shop re-enters
+products; events are new.
+
+**Tests.** In `slepau/zarci/src/store/`: two in-process spines, events
+pushed in both orders converge; concurrent `ProductSet`s pick one winner
+and a tombstone beats an older set; a partitioned oversell folds to one
+clamped, named shortfall on both boxes. A matrix cell once the door
+question below is settled. **Retires:** the fenced single-writer posture
+if the family chooses multi-writer (zarci mounts no `Fence` today);
+`push`'s local refusal becomes the door's courtesy check, not the merge
+rule.
+
+**Stop condition.** If the family wants "never oversell", the record
+names one writer (`[datasets.zarci] write = "<the shop's box>"`); the
+fold then has one author and today's refusal stays true. A record choice,
+not a workaround.
+
+## knobs — family words, box words
+
+**Today.** `config/knobs.toml` (schema, kinds, defaults, installer
+aliases, baked in by `common::knobs`); `knobs.json` (turned rows, beside
+the pool, mtime-cached, every service reads it, **auth is the only
+writer**); `knobs.state.json` (dial outcomes, never sealed). The settings
+door is `slepau/auth/src/knobs.rs`: `save` writes the file group by
+group, `seal` seals it as `<node>/knobs`, `materialize` brings a restored
+box's choices back. `Op::SettingsSet` in auth's spine carried the old
+`max_age`/claims pair.
+
+**Vocabulary.** New ops in auth's spine — knobs have no service of their
+own, and auth owns the store and the file: `KnobSet { scope, name, value }`
+and `KnobUnset { scope, name }`, `scope` being `family` or `box`. Author:
+the keeper (their username); proof the session and envelope, as every
+auth op; `Stamped`'s counter orders them, `op_id` is the hash.
+
+**Merge.** `docs/replication.md` step 6: LWW by `(counter, author)` per
+`(scope, name)` register; `KnobUnset` a tombstone; "back to default" an
+unset. A **family** row folds on every box; a **box** row folds only into
+the file of the box it names, and its presence is the divergence the page
+shows. **A `Kind::Secret` value is never a family fact**: facts are
+plaintext at rest on every member box, and a replicated fact cannot keep
+the page's "the value only ever leaves this box". A secret stays a local
+row.
+
+**Materialize. Migrate.** The folded family rows plus this box's own rows
+become `knobs.json` in one `common::init::write_atomic`, defaults
+dropping rows (the reach-for-default rule); auth still writes, now the
+fold and not the request alone. `<node>/knobs` is a legacy `box/name`
+dataset name and is **not read** (the clean-install rule): family rows
+come back from auth's facts, this box's rows live in its file, and the
+slice names the box-local restore path it keeps (the pool's
+self-snapshot is legal; a `box/name` *family* dataset is not). The
+`SettingsSet` lift retires with the savefile.
+
+**Tests.** In `slepau/auth/src/knobs` (or `common/src/knobs/tests.rs` for
+the fold): two in-process boxes, a family model URL set at one answers at
+the other; a box override shadows it and shows as divergence; a secret
+never crosses; an unset uncovers the default — replication.md step 6's
+own gate. **Retires:** the `<node>/knobs` spelling, `SettingsSet` as a
+live path, and the per-node fence that kept another box's pen off these
+choices.
+
+## tavla — the transcripts
+
+**Today.** Files, not tables: `TAVLA_DATA_FOLDER`'s
+`conversations/<user>/<id>.md` (markdown trees, `save_conversation` whole
+at a time, `write_atomic`) and `users/<user>.json`. `ConversationTree`
+holds `nodes` (`key`, `parent_id`, `children`, `message`, `timestamp`)
+and `ClientMetrics` (`seq`, `head`, `turn_count`, `effort`, …). Writes
+come through the OpenAI-shaped HTTP proxy; the socket is read-only views
+plus pings; a running turn is runtime state in `Turns`
+(`docs/tavla_sync.md` is the sync contract). No spine, no `POOL_DATASET`.
+
+**Vocabulary.** Messages are facts (`docs/replication.md`):
+`MessageAdded { conversation, node, parent, message, at }`, carried whole
+with `op_id` and a counter; `HeadMoved`, `TitleSet`, `EffortSet` and
+`ConversationDeleted` are small registers with tombstones. The
+conversation id is device-minted (`docs/tavla_sync.md`) and rides the
+first fact, so a retried POST cannot make two. **Node keys stop being
+"count of nodes"** — today's `mint_key` hands two boxes the same key for
+two concurrent children; a node's key derives from `(parent key, author,
+counter, canonical message)`, so one fact computes one key everywhere.
+Authors: the person; the assistant's finished answer is a fact **authored
+by the running box**, proof the envelope's, and a running turn is never a
+fact.
+
+**Merge.** Messages: union by construction, a transcript their order by
+`(counter, author, op_id)`; heads/titles/efforts LWW per conversation;
+deletion a tombstone. A user's message and the box's answer are two facts
+from two authors, ordered by the same rule — deterministic even when the
+model answered before the union saw the ask.
+
+**Materialize. Migrate.** The fold rebuilds tree and metrics in memory
+and writes the affected markdown files (`write_atomic` per conversation)
+plus `users/*.json`; one pass, changed files only; the "file that won't
+parse is never written over" refusal stays on the load path. `seq` is a
+view counter recomputed from the fold, never a fact;
+`last_seen`/`turn_count` derive from the message facts' payload times.
+Old `.json` conversations and the `.md` migration path are
+pre-`family.md` spellings, deleted not read; `.tmp/tavla` wiped; first
+boot empty. A conversation is not precious enough to justify a compat
+reader, and the clean-install rule offers none.
+
+**Tests.** In `slepau/tavla/src/conversation/`: two in-process spines;
+concurrent messages under one parent converge to the same tree, keys and
+all; a concurrent head move picks the same head on both; a delete removes
+it everywhere; re-materializing changes no file. `docs/tavla_sync.md`'s
+device rules still hold against the folded views. **Retires:** nothing
+with a pen; `seq` stops being truth and becomes a view counter.
+
+## kurji — records are facts, bytes are blobs
+
+**Today.** A spine (`spine.redb`) with `records`, `owners`, `claims`,
+`tree_entries`, `tree_children`, `taken`, plus config keys (views, public
+sources); an op-log (`db/oplog.rs`) whose `Op` vocabulary is already the
+shape a fold wants: `MediaAdd`, `OwnerAdd/Del`, `MediaDel`, `CounterSet`,
+`MediaPatch`, `ClaimsSet`, `PublicSet`, `ViewSet/Del`,
+`TreeMkdir/Upsert/Link/Mv/Rm`. Ops are replay-ordered and carry no
+`op_id`/counter; `DB::apply` is the order-dependent reader. Originals are
+local files (`MEDIA_FOLDER/blobs/ab/cd/<hex>`), not pool blobs; the
+socket writes nothing; every mutation is an HTTP door with a member token
+or the librarian's `X-For` hand. `POOL_DATASET=media` (the rename's
+deliberate at-rest name); today one kurji box owns the anchor
+(`docs/anchor.md`).
+
+**Vocabulary.** The existing ops **are** the vocabulary — no new names
+invented. Each gains `counter` and `op_id` beside its body (the `Stamped`
+pattern; additive, so this build's spines read). Authors: the
+uploader/patcher/owner for member ops; the claiming service for
+`ClaimsSet`/`PublicSet` (its service token); the box for derived
+migrations. Proof: the session and envelope for people, the service-token
+mint for services.
+
+**Identity, decided now because a fold cannot guess.** Two boxes
+uploading the same bytes must fold to one record: new records' `MediaId`
+is **derived from the blake3** (first 8 bytes, proquint; a re-derivation
+salt on collision) instead of `new_id`'s random draw, and the fold
+dedupes by hash first (the `facts.rs` feed is already keyed that way).
+Tree entry ids derive from `(parent, name)` at creation, so a concurrent
+`TreeUpsert` of one path makes one entry. The clean install means no
+pre-family id space survives; facts still carry the id they were born
+with for replay.
+
+**Merge.** Records: registers — LWW per field by `(counter, author,
+op_id)`, `MediaDel` a tombstone that wins older facts, `CounterSet` a LWW
+boolean, `MediaPatch` per-field. Owners: grow-only sets (`OwnerAdd`
+unions; `OwnerDel` wins the adds below it). Claims and public grants: LWW
+per `(service, referrer)`. Views: `ViewSet` whole, `ViewDel` a tombstone.
+Tree: each op replayed in `(counter, author)` order; a slot
+(`parent/name`) is a register, so a concurrent `mv` leaves both names
+pointing at the entry — visible, never silent loss. Re-ingest stays
+idempotent by hash, so re-delivery is a no-op.
+
+**Materialize. Migrate.** The fold writes the six tables in one
+transaction. Conservative rule, chunk's: only ids the log can speak for
+are touched; a row no fact accounts for survives. A tombstone never
+cascades: tree entries, claims and owners that reference a deleted record
+are dangling, the read paths skip a missing id, and GC is mark-and-sweep
+with the marks as the permission slip. `VersionString`'s panicking
+deserialize (`docs/kurji_hardening.md` R6) is a pre-planted bug for this
+road: it lands red-first before the fold ships. Migration deletes the
+savefile ladder and the pre-fanout flat originals, wipes `.tmp/media`,
+and first boot is empty; a re-ingest rebuilds records, owners, claims and
+the tree.
+
+**The bytes half.** "Records are facts, bytes are blobs" comes true only
+when kurji's originals enter the pool; the blob plane already places,
+heals, scrubs, claims and 307s (`slepau/talebox/src/blob.rs`). The slice
+moves the fanout behind the pool's addresses (or registers each landed
+blob with the pool) and keeps ingest's hash idempotence; a replica that
+folds a fact before holding the bytes answers a 307 to a holder — the one
+cross-box redirect family.md keeps. The larger half; it may land as its
+own slice.
+
+**Tests.** In `slepau/kurji/src/db/`: two in-process spines, records
+minted for the same b3 on both boxes fold to one row; concurrent patches
+pick the same winner; a tombstone beats an older set and a newer re-add
+revives; tree mv/rm converge; re-materializing is idempotent. Matrix cell
+`fed/tests/matrix/kurji.rs` for the records half; the blobs half's gate
+is a floor-B cell (a record whose bytes live only at the other box opens
+through a 307). **Retires:** the "one kurji owns the anchor" posture and
+the `fence_writes` mount (`slepau/kurji/src/serve.rs`) — kept only if a
+family names one writer; the prefix-era `media` dataset name.
+
+## samn — the antenna keeps its pen
+
+**Today.** A JSON blob (`common::init::save_db`, sealed by
+`backup_service`) holding `addresses` (`BiMap<NodeId, NodeAddress>`) and
+`node_ui_data`; `schedule.txt` (`db/schedule.rs`) as its own
+human-editable file; readings in sonnerie; radio queues and `radio_info`
+runtime state (`#[serde(skip)]`). The socket writes
+`set_ui_data`/`set_schedule`; the radio loop writes addresses and
+readings. No spine, no `POOL_DATASET`.
+
+**Vocabulary.** `NodeNamed { id, name }`, `AddressIssued { id, address,
+radio }`, `ScheduleSet { raw }` — plus the readings samn already logs to
+sonnerie (never facts). Author: **the box that owns the radio**, node-key
+proof; the address a fact carries is the writer's word, never re-derived
+by a replica. `facts = "writer"`, `blobs = "writer"`, `write = "<the
+antenna's box>"` — the `[datasets.samn]` row `docs/doc_format.toml`
+already shows.
+
+**Merge.** `docs/replication.md`'s samn row: the antenna's word is local
+by policy. The vocabulary still folds — LWW by `(counter, author)` per
+node id, `ScheduleSet` a whole-text register — so a writer change replays
+one history, and a fact that reaches any other door is **carried to the
+writer, not folded** (family.md's mailbox). A box that is not the writer
+holds facts and must not serve them as its own state.
+
+**Materialize. Migrate.** The fold writes the blob's `addresses` and
+`node_ui_data` and restates `schedule.txt`; one transaction for the blob,
+the schedule's own fsynced tmp-then-rename for the file. Runtime fields
+stay untouched and are rebuilt by the radio loop, as today. The old blob,
+the schedule file and the savefile ladder are deleted; first boot empty
+and nodes appear when they check in — samn's own "stateless by design"
+readme says so. `.tmp/` wiped.
+
+**Tests.** In `slepau/samn/src/db/`: a writer box and a carrier box — the
+carrier adopts facts and folds nothing, the writer folds them; a writer
+flip replays the same addresses and schedule on the new writer; a
+re-delivery is a no-op. No matrix cell: one writer is the point, and the
+mailbox is cutover's cell. **Retires:** nothing of samn's own; the
+two-hourly snapshot retires behind the writer's spine, but the pen, the
+fence and the refusal stay — G3's "a single-writer dataset still has
+one."
+
+## progra — repos are registers
+
+**Today.** One savefile (`PROGRA_DB_PATH`), repos keyed by random
+`RepoId`, each `{ name, owner, remote, refs, bundle, media, updated }`;
+`create_or_match` (owner+remote, else owner+name) and `set_bundle`
+(idempotent on same bytes). Bundle bytes live in kurji through
+`anchor.rs` (have → blobs → dedup echo → claims). No spine, no
+`POOL_DATASET`; no repo-delete door.
+
+**Vocabulary.** `RepoOpened { id, owner, name, remote }` and `RepoPushed
+{ id, refs, bundle, media, base }`, `base` being the bundle hash the push
+was made against. `RepoId` derives from `(owner, remote-or-name)`
+(blake3, proquint), so a repo asked for at two boxes is one repo —
+today's random `new_id` cannot promise that. Author: the pushing person;
+proof the session and envelope. `media` names a kurji record, so a bundle
+is a blob fact and its bytes are placed, never replicated.
+
+**Merge.** LWW by `(counter, author, op_id)` per repo; `refs` is the
+register's body (the map moves whole). A push whose `base` does not match
+the standing bundle is a **loser**: the fold keeps the winner and names
+the loser in a `lost` list on the repo view — nothing silently dropped,
+and nothing lost anyway: the loser's bundle is anchored under its own
+hash, so the person pulls and re-pushes. No tombstone: no door deletes a
+repo.
+
+**Materialize. Migrate.** A new spine beside the savefile, `repos_put` in
+one transaction; the conservative rule (rows no fact speaks for survive),
+the import run once and set aside as kurji's and chunk's ladders already
+do. The savefile and the fallback are deleted, not read; `.tmp/progra`
+wiped; first boot empty. Repos return on the next push (the bundle header
+carries its refs); a repo nobody re-pushes does not exist — the clean
+cut's price, said out loud.
+
+**Tests.** In `slepau/progra/src/`: two in-process spines; opening the
+same repo at both boxes converges to one id; concurrent pushes with
+different bases pick one deterministic winner and name the loser; a
+re-push of the standing bundle is `Unchanged`. No matrix cell: two
+registers. **Retires:** nothing with a pen; the savefile ladder.
+
+## lanli — told is a register, meaning is a cache
+
+**Today.** A savefile (format 7, `db/savefile.rs`) holding facts (keyed
+by blake3), judgments (keyed by the input hash), vector offset maps,
+leases, and everything people said (`told`, `judged`, `answers`,
+`profile`); the index, dirs, labels and clusters rebuild on load. Vector
+floats are flat f16 sidecars outside the savefile (`smuni::vectors`),
+derivative and local. No spine, no `POOL_DATASET`. `told` is the one
+table nobody can re-derive (`docs/lanli.md`); its id is already
+content-derived (`told_id`), and `untell` deletes it.
+
+**Vocabulary.** `FactSet { b3, facts }` (the deterministic tier's row),
+`JudgmentCached { key, judgment }`, `ToldSet { told }` / `ToldUnset { id }`,
+`AnswerSet { key, answer }`, `ProfileSet { key, note }`. Authors: the
+sweep is the box's (its own derivation, box-key proof); told, answers and
+profiles are people's (session and envelope proof). `op_id`/counter ride
+every fact; a judgment key already names the input, so a re-judgment of
+an unchanged input is one fact.
+
+**Merge.** Registers, LWW by `(counter, author)` per key — facts per b3,
+judgments per key (the model is not deterministic; the last word wins,
+deterministically by counter), told/answers/profile per their own ids.
+`ToldUnset` is a tombstone (the author's `DELETE /told/{id}`); a later
+`ToldSet` under the same id revives. Vectors are **never facts**: f16
+sidecars are derived, stay where the bytes are, and a replica re-embeds
+or reads numbers; leases are runtime state. No `blobs` policy: lanli
+places no bytes.
+
+**Materialize. Migrate.** A spine beside the savefile carrying the same
+table shape (`LanliSchema`), one transaction per materialize; the index
+and facets rebuild from the rows as they already do. The conservative
+rule, plus one line: a `JudgmentCached` whose fact set has since moved is
+still a row — the cache is a cache, and the sweep re-derives only what it
+must. Format 7 is a pre-`family.md` spelling: the savefile is deleted,
+not read, and `.tmp/lanli` wiped. A re-sweep rebuilds facts and judgments
+for whatever bytes are in kurji; **told, answers and profiles are gone**
+with the old world — the one irrecoverable loss of this cut, and the
+clean-install rule owns it.
+
+**Tests.** In `slepau/lanli/src/db/`: two in-process spines; a told
+written at one box answers at the other; an untell tombstones it on both;
+concurrent judgments of one key converge on one row; the facets rebuild
+identically from the folded tables. No matrix cell. **Retires:** nothing
+with a pen; the savefile ladder and format-7 readers.
+
+## The waves
+
+Every batch is one parallel wave, one agent per service, disjoint
+directories; the `test matrix` `mod` lines are one integrator's commit at
+the batch's seam. A wave ends green — its slices' tests, `agent check
+--warnings`, `agent fmt`, `test matrix` where a cell landed — and the
+orchestrator commits each slice.
+
+| wave | services | write sets | gate |
+|---|---|---|---|
+| **0** | cutover settles the envelope + receiver | `docs/family_cutover.md`, `common/src/spine/`, `slepau/talebox/src/union.rs`, `pool/src/head.rs` | cutover's own (`test matrix` converges two in-process boxes) |
+| **1** | vreji, zarci, knobs, progra | `slepau/vreji/src/**`; `slepau/zarci/src/**`; `common/src/knobs.rs` + `slepau/auth/src/knobs.rs` + `slepau/auth/src/db/spine.rs`; `slepau/progra/src/**` | `agent test vreji`, `agent test zarci`, `agent test auth`, `agent test progra`; `agent check --warnings`; `agent fmt` |
+| **2** | tavla, lanli | `slepau/tavla/src/**`; `slepau/lanli/src/**` | `agent test tavla`, `agent test lanli`; then workspace `agent test` |
+| **3** | kurji — records, then blobs | `slepau/kurji/src/**` (the blobs half may touch `slepau/talebox/src/blob.rs` — one owner, named) | `agent test kurji`, `test matrix` (records cell), a floor-B cell for the 307 |
+| **4** | samn — writer-only | `slepau/samn/src/**` (a `samn-common/` touch is a submodule bump: stop and report) | `agent test samn` |
+
+The order is `docs/timeline.md` §4's: easy series first, then tavla, then
+kurji's records + blobs, then samn's writer-only. progra sits in wave 1
+because its merge is two registers and no bytes; lanli in wave 2 because
+its registers are steady and its derived half is a cache. The fed lanes
+(`test fed`, `test e2e`, `test app`) belong to the live receiver and the
+deletion wave, not to these batches; a slice that believes it needs one
+says why first, and prefers `test fed --m1`.
+
+## Cross-service hazards
+
+1. **Five of eight have no log.** progra, lanli, samn, tavla and vreji
+   keep files or blobs, not spines; knobs keeps a JSON file, vreji
+   sonnerie. A pure fold needs a fact log, so each slice's first task is
+   a spine (chunk's/kurji's transplant shape) or an explicit no-spine
+   decision (vreji). Wave 1's real cost; not a formality.
+2. **Children reference ids.** kurji's tree entries → media → b3, claims
+   → media; progra repo → kurji media; tavla conversations → kurji
+   images; lanli told → b3; samn schedule → node ids. Tombstones never
+   cascade; a dangling id is a skipped row, and GC needs the marks.
+3. **Retention and trim meet marks.** vreji's and samn's sonnerie sweeps,
+   `oplog_trim`, kurji's history window and GC, chunk's 32-step window:
+   nothing trims inside a live mark's window. Until cutover's gate lands,
+   a dataset's log front stays.
+4. **Two boxes mint ids.** Where a fact can be authored twice for one
+   entity the id must be derivable (kurji records from b3, progra repos
+   from the natural key, tavla node keys from content), or the fold makes
+   two entities where a person sees one file. A random id in a fact is a
+   fork by another name.
+5. **Concurrency where losing is material.** progra's refs, zarci's
+   stock, knobs' two keepers: LWW picks deterministically, but the
+   loser's semantics differ from a serial check. The escape hatch is
+   family.md's own: name one writer in the record.
+6. **Secrets and visibility.** Facts are plaintext at rest on every
+   member box; knobs' `Kind::Secret` values and any service token stay
+   out of the fact lane.
+7. **A fact may name bytes no box here holds.** Records are everywhere,
+   blobs placed; every fold tolerates an absent blob (307 or an honest
+   absence), and the safety screen reports shortfall, not failure.
+
+## Contradictions found
+
+- **zarci's events have no door.** `Store::push` — the sales events the
+  readme and `docs/persistence.md` call the truth — is called only from
+  tests: the socket dispatches `products` alone, `ends.rs` is empty,
+  `web/apps/zarci` posts no events. The event path needs a door before it
+  can be replicated anywhere.
+- **zarci's socket is hand-rolled** (`split('/')` + `pop_front`,
+  `slepau/zarci/src/socket.rs`), not a `common::resources!` table
+  (`docs/best_practices.md` §2). The W1 burn-down and this slice both
+  touch that file; one owner at a time.
+- **vreji: replicate or not?** `docs/replication.md`'s merge table lists
+  vreji as a replicated append-only series; `docs/persistence.md` says
+  observation stores stay local, "sonnerie stays a leaf", and "lanli,
+  vreji, lasna stay as they are". This plan takes the local reading and
+  names the stop.
+- **`<node>/knobs` vs the clean install.** `docs/persistence.md`'s
+  amendment seals the box's choices as `<node>/knobs`; the timeline
+  deletes legacy `box/name` dataset names. Same spelling; the knobs
+  section says what replaces it.
+- **kurji's op-log was never a fold.** `DB::apply` replays in order and
+  `MediaPatch` is a diff; the vocab is fold-shaped but not fold-safe.
+  Counters and id derivation are the gap, not new ops. Also
+  `docs/kurji_hardening.md` R6: `VersionString`'s panicking deserialize
+  is a live foot-gun on exactly this path.
+
+## Open questions
+
+1. Does the family want the activity log answerable at any box (vreji
+   replicated), accepting an unbounded series on every member? This plan
+   says no; confirm.
+2. The box-local restore path for knobs' own rows once `<node>/knobs` is
+   deleted — pool self-snapshot, the recovery kit's data folder, or a new
+   spelling? The knobs slice reports its call.
+3. zarci: multi-writer with a visible clamped shortfall, or one writer
+   named in the record? This plan prefers naming one writer for a shop
+   that means "never oversell".
+4. progra: the derived `RepoId` and the lost-push list change ids for new
+   repos; confirm the clean cut makes that free (it should — no
+   pre-family repo survives it).
+5. lanli's `told` loss is accepted only because §0 says no installed box
+   is worth keeping. If a real household's told rows must survive, that
+   is a migration, not a wave.

@@ -305,12 +305,16 @@ ops + tombstones with derived node keys (two boxes' concurrent children
 never collide) and content-derived messages; the fold writes only changed
 files and `materialize_all` repairs at boot; `relay.rs` registers the
 facts face and pings affected users. 19 new cells including two boxes
-converging on concurrent children with byte-identical files. **Named
-needs:** the one binary must give tavla a pool dataset
-(`TAVLA_POOL_DATASET="tavla"`; its `Conf` has no `DB_PATH`, so the
-derivation says `db`) and a seal lane beyond redb commits; file rendering
-now comes from the fold, so `from`/`to`/`last_context` are not written
-and the time context re-injects each turn.
+converging on concurrent children with byte-identical files. **Both named
+needs closed (2026-09-11):** `TAVLA_POOL_DATASET="tavla"` is said
+outright in `config/talebox/{dev,prod}.toml` and
+`config/tavla/{dev,prod}.toml` (its `Conf` has no `DB_PATH`, so the
+derivation answered `db`), the one binary's `Carried` says `has_db` and
+first boot's defaults name it, and its seal lane runs
+`spine_backup_service` over `tavla.spine.redb` — sealing dataset `tavla`,
+the zarci shape. File rendering now comes from the fold, so
+`from`/`to`/`last_context` are not written and the time context re-injects
+each turn.
 
 ## kurji — records are facts, bytes are blobs
 

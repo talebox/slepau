@@ -499,7 +499,15 @@ fn default_config(data: &Path) {
 	// value below is byte-for-byte what the derivation gives today, so no
 	// box in the field moves; what changes is that the two facts are no
 	// longer the same string.
-	for (svc, file) in [("auth", "auth"), ("chunk", "chunk"), ("kurji", "media")] {
+	// tavla's spine lives under `TAVLA_DATA_FOLDER` (`tavla.spine.redb`),
+	// not at the DB_PATH below — but it seals under a dataset like the rest,
+	// and an unnamed one would derive `db` and share it.
+	for (svc, file) in [
+		("auth", "auth"),
+		("chunk", "chunk"),
+		("kurji", "media"),
+		("tavla", "tavla"),
+	] {
 		p(svc, "POOL_DATASET", file);
 		p(
 			svc,

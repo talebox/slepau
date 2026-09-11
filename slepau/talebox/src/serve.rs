@@ -79,9 +79,10 @@ pub fn carried() -> Vec<Carried> {
 		},
 		Carried {
 			name: tavla::serve::SERVICE,
-			// tavla's savefiles are markdown under TAVLA_DATA_FOLDER, not a
-			// DB/cache/pool of its own — like vreji, only SOCKET must differ
-			has_db: false,
+			// tavla's transcripts live in a spine under TAVLA_DATA_FOLDER
+			// (`tavla.spine.redb`) and seal under the `tavla` dataset, so its
+			// pool name has to differ like every DB_PATH service's.
+			has_db: true,
 			build: |rx| Box::pin(tavla::serve::build(rx)),
 		},
 		Carried {

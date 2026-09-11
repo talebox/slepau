@@ -90,9 +90,10 @@ fn the_shipped_one_binary_config_gives_every_service_its_own_files() {
 		let conf = carried(service, &env);
 		for (name, value) in per_service(&conf) {
 			// vreji has no DB of its own — its records are sonnerie's, under
-			// the one DB_PATH_LOG — and tavla's savefiles are markdown under
-			// TAVLA_DATA_FOLDER, so both are allowed to fall back
-			if matches!(service, "vreji" | "tavla") && name != "SOCKET" {
+			// the one DB_PATH_LOG — so it is allowed to fall back. tavla's
+			// spine is under TAVLA_DATA_FOLDER, not at a DB_PATH, but it
+			// seals under a pool dataset like every service that does.
+			if service == "vreji" && name != "SOCKET" {
 				continue;
 			}
 			if let Some(other) = seen.insert((name, value.clone()), service) {
@@ -115,6 +116,11 @@ fn the_shipped_one_binary_config_gives_every_service_its_own_files() {
 	// did not. A box that started sealing under `media` has to keep reading
 	// the heads it wrote (docs/kurji.md seam 5).
 	assert_eq!(carried("kurji", &env).pool_dataset, "media");
+	// tavla's `Conf` has no DB_PATH for the derivation to read, so this
+	// name is the whole fix: unsaid, it answered `db` and would share the
+	// one POOL_FOLDER with any other fallback (docs/family_services.md,
+	// tavla's built note).
+	assert_eq!(carried("tavla", &env).pool_dataset, "tavla");
 
 	// **And each one is said outright** (D4). This used to be derived from
 	// `DB_PATH`'s filename, which put identity for the most durable data a
@@ -124,7 +130,7 @@ fn the_shipped_one_binary_config_gives_every_service_its_own_files() {
 	// why `KURJI_DB_PATH` still had to point at a `media.db.json`
 	// *forever*. Now the two facts are two strings, and only this one is
 	// load-bearing.
-	for service in ["AUTH", "CHUNK", "KURJI"] {
+	for service in ["AUTH", "CHUNK", "KURJI", "TAVLA"] {
 		assert!(
 			env.contains_key(&format!("{service}_POOL_DATASET")),
 			"config/talebox/dev.toml leaves {service}'s dataset to be derived \

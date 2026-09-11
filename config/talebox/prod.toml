@@ -52,6 +52,9 @@ PROGRA_CACHE_PATH="node/progra.cache.json"
 PROGRA_DB_BACKUP_FOLDER="node/progra_back"
 
 TAVLA_SOCKET="0.0.0.0:4008"
+# tavla's spine is `TAVLA_DATA_FOLDER/tavla.spine.redb`, not a DB_PATH, so
+# the dataset name is the one per-service name it must be told outright.
+TAVLA_POOL_DATASET="tavla"
 TAVLA_DATA_FOLDER="node/tavla"
 # Inference stays a configured URL, never a placement concern.
 TAVLA_UPSTREAM_URL="http://tarak:8079"

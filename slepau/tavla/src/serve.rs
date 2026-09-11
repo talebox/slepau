@@ -5,7 +5,7 @@
 //! no CORS here: nginx (or the node's own front door) serves the web dist
 //! and terminates the doors — a slepau answers its API and nothing else.
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use axum::{
 	Router,
@@ -14,11 +14,13 @@ use axum::{
 	routing::{any, delete, get, patch, post},
 };
 use common::{
+	Cache,
 	client_ip::ClientIpKey,
 	conf::Conf,
+	init::backup::spine_backup_service,
 	node::Slepau,
 	socket::{ResourceMessage, ResourceSender},
-	utils::rate_limit,
+	utils::{LockRecover, rate_limit},
 };
 use log::warn;
 use tokio::sync::{broadcast, watch};
@@ -93,6 +95,20 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// through), and repairs the markdown files the log already speaks for —
 	// the files are the fold's view, never its input.
 	let spine = spine::boot();
+	// The old `cache.json`, read once so the seal loop can seed its config
+	// row from it on the first boot after an upgrade (docs/ram.md, D5).
+	// Nothing writes it here any more.
+	let cache = Arc::new(RwLock::new(Cache::init(conf)));
+	// The seal lane: checkpoint + ops-since into the pool, debounced on
+	// `notify_saved`. redb commits are the log's truth on this box; the seal
+	// is what publishes the dataset's history past it (the zarci lane,
+	// docs/family_services.md tavla).
+	let backup = tokio::spawn(spine_backup_service(
+		conf,
+		cache,
+		spine.rlock().clone(),
+		shutdown_rx.clone(),
+	));
 	// Where a cargo of facts that arrived from another box becomes this box's
 	// log. Registered on the plane, unconditionally — who may write this
 	// dataset is the record's runtime answer, and the fence is what refuses
@@ -123,7 +139,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let reaper = tokio::spawn(Turns::reaper(state.turns.clone(), shutdown_rx.clone()));
 
 	let app = router(state);
-	Slepau::bind(conf, app, vec![claims, reaper], Box::new(|| {})).await
+	Slepau::bind(conf, app, vec![claims, reaper, backup], Box::new(|| {})).await
 }
 
 /// The most a request body may carry — the passthrough's, and (through

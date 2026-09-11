@@ -1,5 +1,9 @@
 # tavla's dev lane (`dev service tavla`). The one binary reads the same
 # names with the TAVLA_ prefix from config/talebox/*.toml.
+# The transcripts' fact log (DATA_FOLDER/tavla.spine.redb) seals into the
+# one pool under this dataset. Said outright: tavla has no DB_PATH for the
+# derivation to read, so unsaid it would answer `db`.
+POOL_DATASET="tavla"
 DATA_FOLDER=".tmp/tavla"
 
 SOCKET="0.0.0.0:4008"

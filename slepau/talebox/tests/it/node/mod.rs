@@ -238,6 +238,10 @@ pub fn env_for(dir: &Path, ports: &Ports) -> Vec<(String, String)> {
 		("KURJI_MEDIA_FOLDER", p("media")),
 		("KURJI_CACHE_FOLDER", p("media_cache")),
 		("TAVLA_SOCKET", s(ports.tavla)),
+		// The dataset, said outright: tavla's spine has no DB_PATH for the
+		// derivation to read, and the one binary's collision check holds it
+		// to this name.
+		("TAVLA_POOL_DATASET", "tavla".to_owned()),
 		("TAVLA_DATA_FOLDER", p("tavla")),
 		("VREJI_SOCKET", s(ports.vreji)),
 		("TALEBOX_WEB_SOCKET", s(ports.web)),

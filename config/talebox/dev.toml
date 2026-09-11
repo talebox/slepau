@@ -42,6 +42,9 @@ VREJI_URL="http://localhost:4004"
 
 TAVLA_SOCKET="0.0.0.0:4008"
 TAVLA_URL="http://localhost:4008"
+# tavla's spine is `TAVLA_DATA_FOLDER/tavla.spine.redb`, not a DB_PATH, so
+# the dataset name is the one per-service name it must be told outright.
+TAVLA_POOL_DATASET="tavla"
 TAVLA_DATA_FOLDER=".tmp/node/tavla"
 # Inference stays a configured URL, never a placement concern.
 #

@@ -14,7 +14,8 @@
 > under `kurji/`, not just the counter's flat top level), and the facet
 > room's verbs (§The facet room; lanli's seam 6, asks #2–#4 in
 > `docs/lanli.md`). **The restructure** (dedup, robustness, performance —
-> audited 2026-09-09) is planned whole in `docs/dacru_restructure.md`.
+> audited 2026-09-09) landed 2026-09-10; its named residuals are in
+> §Open questions.
 
 *A mount, not a screen.* This document records the design settled in the
 2026-08-28 brainstorm: what dacru is, the chunk room's complete mapping,
@@ -656,8 +657,7 @@ run-collapsing, and macOS NFC/NFD normalization pinned one way (NFC).
 
 ### Two more chunk-side asks — from the 2026-09-10 restructure
 
-Both are node-side doors dacru can only work around, not close. Written up in
-full in `docs/dacru_restructure.md` § "Chunk-side asks".
+Both are node-side doors dacru can only work around, not close.
 
 **1. An `at`-pinned restore.** `POST /chunk/history/<id>/<n>` restores by
 *position*. A write landing between a client's read of the list and its POST
@@ -786,3 +786,15 @@ window is the owner's, not the cache's.
   it ever returns it arrives as FUSE-passthrough writeback (kernel
   6.9+) with a local-only lane and hot-set pinning — a second summit,
   after 1.0, not a phase.
+- **The restructure's named residuals (2026-09-10).** Each was found and
+  deliberately left, with its price written down: the ack-clears-dirty
+  hole narrowed to a note with two queued lines where the first is acked
+  while the second is stuck (a flicker, not a fork); `conn::send_body`
+  still dials fresh per file, so takeout pays a handshake each (keep-alive
+  needs a real response-body parser); the blob quota is honest, not exact
+  (two processes that never feel pressure can each land up to their own
+  belief, and the first eviction pass trims the directory to the truth); a
+  root listing truncated at the page wall still looks whole to the flat
+  room (`counter::records()` drops `complete`); no it-suite drives a dock
+  birth against a real node; and no kernel mount was exercised by the
+  restructure's tracks — the manual gate should be run before a release.

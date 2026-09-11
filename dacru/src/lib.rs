@@ -31,7 +31,7 @@
 //! ## The layers
 //!
 //! Nothing above reaches down past its neighbour, and nothing below ever
-//! looks up (`docs/dacru_restructure.md` § "Target shape"):
+//! looks up:
 //!
 //! - **leaves**: [`paths`] (the data dir as code), [`atomic`] (one
 //!   durability policy), [`fmt`] (numbers a person can read), [`clock`],

@@ -9,7 +9,7 @@
 > with `agent check`, `agent fmt`, the door suites and the whole workspace
 > green. Parents:
 > `docs/lanli.md` (the librarian's design), `docs/smuni.md` (the portable
-> core), `docs/lanli_now.md` (what the crate did before tier 3 woke).
+> core).
 > This document is the product of one full read of both crates
 > (~20,400 lines) against four questions asked together: *does the
 > dedup keep its promises*, *what breaks under load or malice*, *where
@@ -933,7 +933,7 @@ the asker's own `dups/` listing length.
   and Phase 3 already bumped what it touched; batch the rest.
 - Docs: `docs/smuni.md` + `docs/lanli.md` open-questions updated
   (compaction and fsync close; chain re-keying closes; the scoping
-  rulings recorded), `docs/lanli_now.md` refreshed, and this document's
+  rulings recorded), and this document's
   status line flipped per phase as they land.
 
 Gate: `cargo test --workspace` + `agent fmt` + `agent check`; the

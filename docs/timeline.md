@@ -4,8 +4,10 @@
 > supersedes the 2026-09-06 phase plan. This document is the orchestration
 > layer: it says what "finished" means, names each goal's proof, and points
 > at the plans and ledgers that own the detail — it does not restate them.
-> The design of record is `docs/family.md` and `docs/replication.md`; where
-> this document and those disagree about what a mechanism is, they win.
+> **How the work is done — the gates, the seams, the errors, the sizes — is
+> `docs/best_practices.md`, and every wave follows it.** The design of
+> record is `docs/family.md` and `docs/replication.md`; where this document
+> and those disagree about what a mechanism is, they win.
 
 The one-sentence trajectory: **the family's data lives on every member box
 and answers from any of them; a phone needs a key and nothing else; and
@@ -251,7 +253,8 @@ cover; the camping checklist automates every item it can. **Finish:**
 ## 4. The order
 
 Dependency order, not a calendar. A wave ends green — `agent check`, its
-tests, `agent fmt`, and for engine waves `test matrix` — with its docs'
+tests, `agent fmt`, and for engine waves `test matrix`; the full gate list
+and what each gate owes is `docs/best_practices.md` §1 — with its docs'
 status lines flipped and `promises.toml` reconciled in the same commits.
 
 1. **Cutover — the clean cut.** First strip, then build: delete every
@@ -274,7 +277,9 @@ status lines flipped and `promises.toml` reconciled in the same commits.
 6. **Day one and the voice** — G8, riding the same waves where it can.
 7. **The camping trip**, then the drill, then the family moves in.
 
-**Wave rules.** One owner per file per wave; agents do not run git and the
+**Wave rules.** Every wave follows `docs/best_practices.md`: its gates are
+this plan's definition of green, and its rules bind commits and reviews,
+not just plans. One owner per file per wave; agents do not run git and the
 orchestrator commits each seam. New data-plane work follows the blind rule
 for its hunt cells (AGENTS.md). A finding lands in `docs/matrix.md` as a
 dated entry either way.
@@ -285,9 +290,15 @@ dated entry either way.
 
 Write these as their wave starts; they are plans, not records — the record
 stays `docs/family.md` and the engine stays `docs/replication.md`.
+`docs/best_practices.md` is the one standing row: rules, not a plan, in
+force now. **A row whose wave has passed is deleted, not archived**,
+unless the doc says on its face that it is the record of a closed set
+(`docs/best_practices.md` §9) — `docs/family_implementation.md` is the one
+example.
 
 | doc | owns |
 |---|---|
+| `docs/best_practices.md` | how the work is done: the gates, one spelling per seam, errors, state, sizes, bytes, tests, dependencies — binding on every wave, commit and review |
 | `docs/family_cutover.md` | the compatibility strip list, the fact envelope, the live receiver, the one-writer mailbox, marks→GC, then the deletions |
 | `docs/family_client.md` | the client core and the app: key-first boot, record cache, dialing/failover, sessions, what retires from `conn` |
 | `docs/family_directory.md` | `/f/<key>`, listing, reach cards, addresses invites, relays, multi-family |

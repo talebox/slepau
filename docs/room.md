@@ -38,7 +38,7 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   server mint until the person names it** — the name input in the rail head is
   the save affordance (`create_view`, then `navigate(v/{id})`). The
   `is_fresh_untouched` mint-on-New dance and the abandoned-draft courtesy
-  delete are gone (review §4.6 asked; this delivers).
+  delete are gone.
 - A **saved view auto-saves**: edits PATCH on one trailing debounce (800 ms).
   The debounce is persistence etiquette only — nothing on screen waits for it.
 - **`ViewPage.svelte` is deleted**; its drop-to-fence moves onto `Room` and

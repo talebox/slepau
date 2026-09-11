@@ -1,11 +1,15 @@
 # Builder, room and bench (2026-09-09)
 
-> **Status: §1–§2 resolved.** The open questions (§6) came back answered and
-> were ratified into **`docs/room.md`**, which landed the same day: the room
-> merge (the tabs are the views), the snapshot doors (`/kurji/facts/mine`,
-> `/kurji/facts/places`, `/lanli/marks`), the local engine (`engine.js`), and
-> the Room/Rail/Field split. Track A and B below are done; **Track C — the
-> bench (§3) — is still open** and is this document's remaining life.
+> **Status: §1–§2 resolved, and their subject since dissolved.** The open
+> questions (§6) came back answered and were ratified into **`docs/room.md`**,
+> which landed the same day: the room merge (the tabs are the views), the
+> snapshot doors (`/kurji/facts/mine`, `/kurji/facts/places`, `/lanli/marks`),
+> the local engine (`engine.js`), and the Room/Rail/Field split, which deleted
+> `ViewBuilder`/`ViewGrid`/`ViewPage` (`a48a0757`). Track A and B below are
+> done; **Track C — the bench (§3) — is still open** and is this document's
+> remaining life. §1–§2's audit and §4's citations name the pre-merge
+> components: read them as history — the cells the merge closed are marked so
+> in §4.
 
 > Produced 2026-09-09 at commit `9e0789d9`
 > by three parallel read-only deep-dives — the builder's fidelity against the
@@ -302,10 +306,10 @@ resource; a live count for the word being typed; the header's spread line and
 per-shelf and per-type chip hues; the kind glyph; the person dot; the date
 caption; the certainty ring; and the dense measured grid in the flat preview.
 
-Also stale: `docs/ui/atlas.md:170–174` lists `ViewBuilder.svelte` with two
-doors and predates `POST /kurji/views/counts`, `/lanli/colours`,
-`/lanli/anchors`, `/lanli/devices` and the `views/{id}/paged` resource.
-`atlas render`.
+FIXED: `docs/ui/atlas.md` was re-rendered (`52f0dbf6`) — it carries
+`Room.svelte` (`:181`) and all five doors this paragraph said it predated
+(`views/counts`, `/lanli/colours`, `/lanli/anchors`, `/lanli/devices`,
+`views/{id}/paged`).
 
 ### 1.8 The close-the-gap list, ordered by felt difference
 
@@ -354,8 +358,7 @@ touch **none** of them — they hold everything locally. Two consequences:
 the builder's preview has no `on_open`, so you cannot open a cell in the
 lightbox from the builder at all; and `ViewPage.open()` explicitly *blanks*
 `view_list$` (`ViewPage.svelte:69`), so the lightbox's ←/→ is dead inside a
-built view (still-open review finding §2.9,
-`docs/review_phase7_2026-09-08.md:155–157`).
+built view (§4.2 below).
 
 ### 2.2 The tab was never ratified
 
@@ -385,9 +388,9 @@ Every doctrinal line points the other way:
   surface** … inventory-first". Not a room, not a tab. And what landed is a
   card list with neither counts nor thumbs (`Views.svelte:108–124`) — not
   even the thing that sentence asked for.
-- `docs/review_phase7_2026-09-08.md:226–227` — "the organizing idea: **the
-  preview is the view — build it by touching it**", and `:240–242`, "one
-  screen, two panes". That is what `631af0f8` built, inside a tab.
+- The organizing idea — "**the preview is the view — build it by
+  touching it**", one screen, two panes — is what `631af0f8` built,
+  inside a tab.
 
 And the prototype's own IA is the answer in twelve lines
 (`Strips.svelte:1170–1184`): **the tabs are views. "Library" is one of them.
@@ -434,10 +437,9 @@ this is a *view for the owner*, not a listing others see)." Confirmed by
 
 The doc's claim describes the *gallery* door (`views/all/paged` → `get_all` →
 `on_the_counter`), not the timeline door it names. And the confusion it
-creates was already logged: `docs/review_phase7_2026-09-08.md:172–179` —
-"Library says 'No dated memories yet' + an 'Undated 1028' chip; the
-`timeline` *view* says '1,029 in.' … **no user will read that distinction off
-two rooms both reachable in two taps.**"
+creates was already logged: "Library says 'No dated memories yet' + an
+'Undated 1028' chip; the `timeline` *view* says '1,029 in.' … **no user will
+read that distinction off two rooms both reachable in two taps.**"
 
 So the only doctrinal defence of two rooms is a sentence that is false about
 the door it names. Fix the doc either way; it is a finding on its own (§4.3).
@@ -492,8 +494,7 @@ while there are two rooms.
 shelf.** `BASE` renders the room with the default (empty) question,
 `BASE/v/{id}` the same room with a saved one loaded, `BASE/views` the shelf.
 `/edit` redirects with the drawer open. `is_fresh_untouched` and the
-mint-on-New dance disappear — which review §4.6 asked for anyway
-(`review_phase7:295–301`). Nothing in the test suite breaks;
+mint-on-New dance disappear. Nothing in the test suite breaks;
 `atlas render` after. The Library keeps its grid, its doors, its paging, its
 transitions and its counter verbs — which is where the risk lives. The
 tension: two ways to narrow (the chip row and the rail's Kind strip) unless
@@ -689,7 +690,7 @@ About 120 records, each slice aimed at a decision:
 |---|---:|---|
 | phone camera roll, EXIF-dated, 3 burst triples within 4 bits, 2 pairs 24 bits apart | 30 | `HAMMING_BITS`, look-budget saving, timeline folding |
 | WhatsApp dump, name-dated | 12 | `R_WHATSAPP`, `NAME_DATE_*`, chain grouping |
-| screenshots in two shapes | 14 | the known `rules.rs::screenshot` miss (`docs/lanli_now.md:138`) — an **expected-red** cell |
+| screenshots in two shapes | 14 | the known `rules.rs::screenshot` miss — an **expected-red** cell |
 | `Documents/Finances`: 3 invoices, 1 statement, 1 rescanned into Downloads | 5 | `NEAR_DUP_COSINE`, `NEAR_LIKE`, the `finances` placard |
 | a Go checkout: `go.mod`, `vendor/`, 40 files, 6 dirs | 40 | `shelf: system` over a subtree, `left_places` |
 | `resume_final_v{0..13}.docx` | 14 | the stem rung, `norm_stem` |
@@ -813,15 +814,15 @@ one `docs/lanli.md:680` says "folds about a third of the looks away".
 
 Things that are bugs whatever we decide above.
 
-**4.1 The builder's grid caps the Library's own future at 96 items.**
-`ViewGrid` subscribes once at `limit: 2 * PAGE` = 96 (`store.js:137–141`);
-the server caps at 100 (`socket.rs:26`). No cursor accumulation, and no line
-saying anything is missing. Also starves the tree, which is built from the
-page rather than the membership. Review §2.8, still open.
+**4.1 The builder's grid caps the Library's own future at 96 items.** FIXED
+by the room merge (`a48a0757`): the `ViewGrid` subscription at
+`limit: 2 * PAGE` is gone. `Field.svelte` renders 400 and `show_more`
+doubles toward `total` (`:98–99`, `:156`) over the whole-snapshot membership
+(`store.js`'s `pull_snapshot`), so the tree no longer starves on a page.
 
-**4.2 The lightbox's ←/→ is dead inside a built view.** `ViewPage.open()`
-blanks `view_list$` (`ViewPage.svelte:69`); the builder's preview never feeds
-it and has no `on_open` at all. Review §2.9, still open.
+**4.2 The lightbox's ←/→ is dead inside a built view.** FIXED by the room
+merge (`a48a0757`): `Room.svelte` is the one writer of `view_list$` and
+keeps it fed on sweeps while a lightbox is up (`:25–27`).
 
 **4.3 `docs/kurji.md:155–158` is false about the door it names** ✔ — the
 timeline door serves both wings (`timeline.rs:1–4`). It is currently the only
@@ -840,12 +841,12 @@ failure mode is losing a pass that spent real model tokens.
 renders a doc-promised line and is referenced only by its own test.
 `FILTER_TYPES` (`views.js:123–132`) is missing `shelf`, `machine` and `near`,
 which `rail.js` builds anyway. `sections_of` (`:668`) honours only `by-date`,
-so `By person` / `By kind` / `Group by a label` render flat — review §4.2's
-"offer only what renders", still open. And five files cite
+so `By person` / `By kind` / `Group by a label` render flat — the
+"offer only what renders" complaint, still open. And five files cite
 `CONTRACT-views.md` / "the phase 7 brief", which are not in the tree.
 
-**4.8 `docs/ui/atlas.md` is stale** — five doors missing from
-`ViewBuilder.svelte`'s entry. `atlas render`.
+**4.8 `docs/ui/atlas.md` was stale** — FIXED when it was re-rendered
+(`52f0dbf6`); it carries `Room.svelte` now.
 
 **4.9 `docs/testing.md`'s layer table has no lanli row**, and `commands` has
 no lanli lane. The librarian is the only substantial service you cannot

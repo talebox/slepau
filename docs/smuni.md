@@ -1,8 +1,7 @@
 # smuni — derivable meaning, as a crate
 
 > **Status: designed 2026-09-08; seams 1–3 built 2026-09-09.** Parent: `docs/lanli.md` (the
-> librarian, whose portable half this is) and `docs/lanli_now.md` (what
-> that crate does today). This document settles two questions asked
+> librarian, whose portable half this is). This document settles two questions asked
 > together: *which parts of lanli generalize beyond the household*, and
 > *how a binary can embed text the moment it starts, no matter what or
 > when it's launched*. The answers turned out to be one crate.

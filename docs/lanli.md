@@ -28,8 +28,8 @@
 > Companions: `docs/faces.md`, `docs/anchor.md`, `docs/dacru.md`,
 > `docs/kurji.md`, `docs/smuni.md` (the deterministic core and the
 > built-in embedder, extracted as a crate — designed 2026-09-08, not
-> built). What the crate actually does today, seam by seam,
-> and which of its defects survive the reshape: `docs/lanli_now.md`.
+> built). What is built, seam by seam, and which defects survive the
+> reshape: the seam list below.
 
 The anchor plan (`docs/anchor.md`) ends with a corpus that is safe,
 deduped and mounted — and still a mess. lanli is the funnel's owner:
@@ -1162,6 +1162,24 @@ against a real kurji. The fed lanes are not for this.
   budget on whatever a crawler touched.
 - **Cross-node fanout — post-1.0.** The wire's chapter; the ping shape
   is the contract, and nothing in the render layer needs the fanout.
+- **Three still-open notes (2026-09-08).** Profile notes cap at five
+  *across* owners, so a talkative co-owner can crowd everyone else out of
+  a judgment brief (a per-owner cap would be fairer), and a profile note
+  never trips `wants_rejudge`. A multi-sweep upload whose group keeps
+  growing sinks toward the back of the meaning queues until midnight
+  UTC; growth-only churn should not count against a drop someone is
+  watching. And `SETTLE_SECS >= GROUP_GAP_SECS` holds by constants alone
+  — an env override silently breaks arrivals' promise that a settled row
+  never regains a member, which a boot `warn!` would catch.
+- **The screenshot rule is still name-shaped — open, named 2026-09-09.**
+  `rules.rs::screenshot` matches a name prefix or a `Screenshots`
+  ancestor and nothing about the bytes, so a `screens/` folder of
+  timestamp-named captures lands as ordinary photographs. Candidate
+  signals, cheapest first: a name that is *only* a timestamp; a
+  `screens`/`screenshots`/`captures` ancestor, case-folded; dimensions
+  matching a known screen size; kurji's probe metadata (`Software`,
+  `pixels`). The bench's fixture keeps an expected-red cell for it
+  (`docs/builder_bench_2026-09-09.md`, §3.4).
 
 Retired, not parked: `_proposed/` staging dirs in the mount — the
 facet verbs are that idea done right (the `mv` *is* the answer).

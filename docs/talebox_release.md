@@ -319,7 +319,7 @@ and publishes the `.pkg.tar.zst` as the triple's bundle. The artifact's
 `name` keeps the real filename so a download saves as what it is — and
 so the repo below can serve it by the exact name pacman asks for.
 
-AppImage and deb are dropped on purpose (issues 2026-08-28 §5.2/§3.1):
+AppImage and deb are dropped on purpose:
 the package carries the GStreamer runtime as dependency metadata
 (`webkit2gtk-4.1`, `gst-plugins-base/-good/-bad`, `gst-libav` —
 WebKitGTK plays video through GStreamer, and without `appsink` the

@@ -62,6 +62,7 @@ use tokio::sync::broadcast;
 
 use crate::{
 	federation::{Doc, SignedDoc, Tier},
+	reach::SignedReach,
 	socket::{ResourceMessage, ResourceSender, SocketMessage},
 	utils::LockRecover,
 };
@@ -202,6 +203,18 @@ pub struct Beacon {
 	/// ([`SealedKey`]) — once per beacon it hears, until they agree.
 	#[serde(default, skip_serializing_if = "String::is_empty")]
 	pub family_key: String,
+	/// The sender's own reach card: where it is *right now*, signed by the
+	/// very key this connection proved. A peer caches it by the full 32-byte
+	/// key and reaches for it only when the record's `at` has failed — an
+	/// address change costs no epoch and no root signature
+	/// (`docs/family.md`, "Reach cards"; `docs/family_directory.md`, W4).
+	///
+	/// Additive like every field here, and skipped when absent, so an older
+	/// build's beacon reads exactly as it always did. The 1 KiB
+	/// [`crate::reach::REACH_MAX_BYTES`] bound keeps a legal card inside the
+	/// 4 KiB ceiling beside the doc digest and the heads.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub reach: Option<SignedReach>,
 }
 
 impl Beacon {

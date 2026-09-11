@@ -11,6 +11,7 @@
 
 use std::{
 	collections::{BTreeMap, BTreeSet},
+	fs,
 	path::{Path, PathBuf},
 	sync::{
 		Arc, OnceLock, RwLock,
@@ -20,8 +21,10 @@ use std::{
 
 use client::{demote::Replayed, journal::Journal};
 use common::{
-	federation::{Doc, Fed, SignedDoc, Tier},
+	error::Error,
+	federation::{Doc, FED_DIR, Fed, SignedDoc, Tier},
 	node::Delivered,
+	reach::{ADDRS_MAX, CardKey, ReachCard, SignedReach},
 	socket::{PEN_MOVED, ResourceMessage},
 	stage,
 	utils::LockRecover,
@@ -33,6 +36,7 @@ use log::{debug, error, info, warn};
 use pool::{
 	Installed, Pool, PoolError, PoolResult,
 	head::{Heads, SignedHead},
+	store::part_of,
 };
 use tokio::sync::watch;
 use vreji::fed::PEER_DOWN_SECS;
@@ -71,6 +75,13 @@ pub struct Node {
 	/// heads, under a different domain string so a handshake signature can
 	/// never be spent as a durability record.
 	pub(super) key: WireKey,
+	/// This box's reach-card pen. The same secret on disk as [`Node::key`],
+	/// under its own domain string, because a card, a handshake and a head
+	/// are three different promises about the same box.
+	pub(super) card: CardKey,
+	/// The cards heard from peers, keyed by the full 32-byte key and kept at
+	/// `<pool>/fed/reach/` — see [`Cards`] for the shape and the bound.
+	pub(super) reach: Cards,
 	/// Head acceptance for peers' heads. Rooted at the pool's own directory,
 	/// and [`Node::enroll`] widens the pool's trusted set in the same breath,
 	/// so the two can never disagree about whose heads count.
@@ -113,6 +124,12 @@ pub struct Node {
 	/// binary, which keeps faith with `no_shipped_config_can_turn_a_test_knob_on`.
 	#[cfg(test)]
 	pub(super) connector: RwLock<Option<super::transport::Connector>>,
+	/// Test-only: what this box says about itself on its card. `None` is the
+	/// live config (`first_boot::my_addrs()` and `LASNA_RELAY_URL`); a test
+	/// sets it so a *moved* address is a fact it chose, not one the shell
+	/// handed the whole process. The `connector` seam's sibling.
+	#[cfg(test)]
+	pub(super) reach_override: RwLock<Option<(Vec<String>, String)>>,
 	/// Bumped by [`Node::enroll`] on every doc application, so a live
 	/// session can re-check its peer against the doc in force and close if
 	/// the peer is no longer named — removal is honest on the wire the
@@ -142,6 +159,7 @@ impl Node {
 		shutdown: watch::Receiver<()>,
 	) -> PoolResult<Arc<Self>> {
 		let key = WireKey::load(node_key)?;
+		let card = CardKey::load(node_key)?;
 		let fed =
 			Arc::new(Fed::open(pool_root, Fed::root_public(root_pub)?)?.as_node(key.public()));
 		let heads = Heads::new(pool_root, key.public())?;
@@ -149,6 +167,8 @@ impl Node {
 			fed,
 			pool_root: pool_root.to_path_buf(),
 			key,
+			card,
+			reach: Cards::open(pool_root),
 			heads,
 			wire,
 			peers: Default::default(),
@@ -160,6 +180,8 @@ impl Node {
 			key_refused: AtomicBool::new(false),
 			#[cfg(test)]
 			connector: RwLock::new(None),
+			#[cfg(test)]
+			reach_override: RwLock::new(None),
 			doc_applied: watch::channel(0).0,
 			shutdown,
 			started: pool::now_secs(),
@@ -197,6 +219,14 @@ impl Node {
 	#[cfg(test)]
 	pub(super) fn set_connector(&self, connector: super::transport::Connector) {
 		*self.connector.wlock() = Some(connector);
+	}
+
+	/// Tells this box what its own reach card says — the address pair
+	/// (`at`, `relay`) a test's moved box is at. See the `reach_override`
+	/// field for why this is a per-node fact and not an environment variable.
+	#[cfg(test)]
+	pub(super) fn set_reach(&self, at: Vec<String>, relay: String) {
+		*self.reach_override.wlock() = Some((at, relay));
 	}
 
 	/// This box's name in the doc in force — one quint, and the prefix of
@@ -349,7 +379,74 @@ impl Node {
 			.unwrap_or_default();
 		beacon.heads = self.high_waters();
 		beacon.family_key = self.custody.get().map(Custody::key_id).unwrap_or_default();
+		beacon.reach = self.reach_card();
 		fit(beacon)
+	}
+
+	/// This box's own card, signed fresh: where `my_addrs()` says it is, the
+	/// relay word, and now.
+	///
+	/// A refusal here is a warning and no card, never a beacon that can't be
+	/// sent — a card is an improvement on the record's seed, and
+	/// [`ReachCard::check`] already refuses what would not ride a beacon.
+	fn reach_card(&self) -> Option<SignedReach> {
+		let card = ReachCard {
+			// Stamped by the pen, which cannot sign a card that names
+			// another box.
+			key: [0u8; 32],
+			at: self.card_addrs(),
+			relay: self.relay_word(),
+			secs: pool::now_secs(),
+		};
+		match self.card.sign(&card) {
+			Ok(signed) => Some(signed),
+			Err(err) => {
+				warn!("[fed] This box can't sign its own reach card: {err}");
+				None
+			},
+		}
+	}
+
+	/// The addresses this box's card carries: `TALEBOX_ADDR` / the bound
+	/// door ([`crate::first_boot::my_addrs`]), capped at
+	/// [`ADDRS_MAX`] — a card is the box's own word and says less than the
+	/// record's seed does, because it rides every beacon.
+	fn card_addrs(&self) -> Vec<String> {
+		#[cfg(test)]
+		if let Some((at, _)) = self.reach_override.rlock().clone() {
+			return at;
+		}
+		crate::first_boot::my_addrs()
+			.into_iter()
+			.take(ADDRS_MAX)
+			.collect()
+	}
+
+	/// The relay base this box's card carries, `LASNA_RELAY_URL` — empty on
+	/// every box that doesn't run one. W7 owns exposing lasna's public base;
+	/// this side only puts the word on the card.
+	fn relay_word(&self) -> String {
+		#[cfg(test)]
+		if let Some((_, relay)) = self.reach_override.rlock().clone() {
+			return relay;
+		}
+		std::env::var("LASNA_RELAY_URL").unwrap_or_default()
+	}
+
+	/// This box's relay, when it has one: a road a peer may dial, counted by
+	/// [`super::transport::should_dial`] the same way a record address is.
+	pub fn relay(&self) -> Option<String> {
+		let relay = self.relay_word();
+		(!relay.is_empty()).then_some(relay)
+	}
+
+	/// The last card this box heard *for that name* — and only while the
+	/// record in force still names the key it belongs to. Nothing evicts a
+	/// card when a record drops its box; this read is what makes the drop
+	/// effective (`docs/family_directory.md`, "The cache").
+	pub fn reach_of(&self, name: &str) -> Option<SignedReach> {
+		let key = self.doc()?.node(name).map(|entry| entry.key)?;
+		self.reach.get(&key)
 	}
 
 	/// Records a peer's beacon and returns what to answer it with.
@@ -376,6 +473,13 @@ impl Node {
 				at: pool::now_secs(),
 				down_logged: false,
 			});
+		}
+
+		// The card rides the beacon, and the handshake is what lets it be
+		// believed: `from` is the proved name, the record maps it to a key,
+		// and the card must verify under that key.
+		if let Some(card) = &beacon.reach {
+			self.hear_reach(&name, card);
 		}
 
 		// A neighbour finding corruption is our problem too: its copy of a
@@ -433,6 +537,44 @@ impl Node {
 			}
 		}
 		out
+	}
+
+	/// Files a peer's reach card. The accept rule, in one place: the record
+	/// in force must name `from`, the card must verify under the key it names
+	/// for that box, and [`Cards::offer`] keeps it only when it is strictly
+	/// newer than what is held.
+	///
+	/// A card from a box the record does not name is ignored, however well it
+	/// verifies under itself — the record is the CA on this plane too. Names
+	/// collide across families by construction, so the cache keys by the full
+	/// 32 bytes and never by `from`.
+	fn hear_reach(&self, from: &str, signed: &SignedReach) {
+		let Some(key) = self.doc().and_then(|doc| doc.node(from).map(|e| e.key)) else {
+			warn!(
+				"[fed] {from} sent a reach card and the record in force doesn't name \
+				 it. Ignored."
+			);
+			return;
+		};
+		if let Err(err) = signed.verify(&key) {
+			warn!(
+				"[fed] {from} sent a reach card that doesn't verify under the record's \
+				 key: {err}"
+			);
+			return;
+		}
+		if self.reach.offer(key, signed) {
+			debug!(
+				"[fed] {from}'s reach card landed: {} address(es), relay {}, secs {}.",
+				signed.card.at.len(),
+				if signed.card.relay.is_empty() {
+					"none"
+				} else {
+					"yes"
+				},
+				signed.card.secs
+			);
+		}
 	}
 
 	/// A doc off the wire: verify, fence, persist, adopt, re-enroll, and drop
@@ -1214,6 +1356,13 @@ pub(crate) fn service_of(dataset: &str) -> Option<&'static str> {
 /// sent is a peer that looks dead. The busiest datasets are kept — a peer
 /// is likeliest to be behind on those, and a dataset dropped here is
 /// re-offered the moment the map shrinks or its head moves.
+///
+/// **Precedence: heads go first, and the card never.** A card is bounded at
+/// 1 KiB by [`ReachCard::check`], so a legal one always fits beside zero
+/// heads — the sign-time refusal is what makes that true, exactly as
+/// `SignedDoc::fits_the_wire` does for records. A beacon without its heads
+/// is late; a beacon without its card is a box nobody can dial after it
+/// moves.
 pub(super) fn fit(mut beacon: Beacon) -> Beacon {
 	let wanted = beacon.heads.len();
 	while !beacon.heads.is_empty() && Wire::Beacon(beacon.clone()).encode().is_err() {
@@ -1236,6 +1385,168 @@ pub(super) fn fit(mut beacon: Beacon) -> Beacon {
 		);
 	}
 	beacon
+}
+
+// ── the peer reach-card cache ──────────────────────────────────────────
+
+/// Where the cards live under the pool's federation folder: one JSON file
+/// per box, named by the full 64-hex node key. The pool's `fed/` sibling
+/// (`doc.json`, `epoch.json`) is where this box keeps its wire state, so the
+/// address book lives beside the record it can never outrank.
+const REACH_DIR: &str = "reach";
+
+/// How many peer cards are kept. A card is ≤1 KiB, and one is only ever
+/// taken for a key the record in force names, so the live set is a family's
+/// own size; the cap bounds the files left by boxes the record has since
+/// dropped, which nothing evicts on the drop (`docs/family_directory.md`).
+pub(super) const MAX_CARDS: usize = 256;
+
+/// **The last card heard from each box**, keyed by the full 32-byte node
+/// key — never by its two-byte name, which collides across families by
+/// construction. Persisted at `<pool>/fed/reach/<hex key>.json` as the
+/// [`SignedReach`] JSON, `.part`-then-rename, so an address learned before
+/// a restart still repairs the first dial after it.
+///
+/// Only [`Node::hear_reach`] offers cards, and it verifies first; the
+/// consult ([`Node::reach_of`]) re-reads the record in force, so a key the
+/// record dropped stops matching with no eviction here.
+pub(super) struct Cards {
+	folder: PathBuf,
+	held: RwLock<BTreeMap<[u8; 32], SignedReach>>,
+}
+
+impl Cards {
+	/// Reads what a previous run heard. A file that doesn't parse, isn't
+	/// named by a key, or doesn't verify under the key it is named by is
+	/// warned about and skipped — the same answer a corrupt record gets.
+	pub(super) fn open(pool_root: &Path) -> Self {
+		let folder = pool_root.join(FED_DIR).join(REACH_DIR);
+		let mut held = BTreeMap::new();
+		if let Ok(entries) = fs::read_dir(&folder) {
+			for entry in entries.flatten() {
+				let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+					continue;
+				};
+				let Some(key) = card_file_key(&name) else {
+					continue;
+				};
+				let path = entry.path();
+				let card = match fs::read_to_string(&path)
+					.ok()
+					.and_then(|text| serde_json::from_str::<SignedReach>(&text).ok())
+				{
+					Some(card) => card,
+					None => {
+						warn!("[fed] {} isn't a reach card; ignoring it", path.display());
+						continue;
+					},
+				};
+				if let Err(err) = card.verify(&key) {
+					warn!(
+						"[fed] {} doesn't verify under the key it is filed by: {err}",
+						path.display()
+					);
+					continue;
+				}
+				held.insert(key, card);
+			}
+		}
+		if held.len() > MAX_CARDS {
+			// Newest kept, so the cap never drops the card a peer needs next
+			// — and the rest's files go with them, so the folder itself is
+			// bounded rather than just what this boot happens to read.
+			let mut cards: Vec<([u8; 32], SignedReach)> = held.into_iter().collect();
+			cards.sort_by_key(|(_, card)| std::cmp::Reverse(card.card.secs));
+			for (key, _) in &cards[MAX_CARDS..] {
+				let _ = fs::remove_file(folder.join(format!("{}.json", hex::encode(key))));
+			}
+			cards.truncate(MAX_CARDS);
+			held = cards.into_iter().collect();
+		}
+		Self {
+			folder,
+			held: RwLock::new(held),
+		}
+	}
+
+	/// The card held for `key`, if any.
+	pub(super) fn get(&self, key: &[u8; 32]) -> Option<SignedReach> {
+		self.held.rlock().get(key).cloned()
+	}
+
+	/// Stores a card if it is **strictly newer** than the one held for that
+	/// key — the whole freshness rule, since nothing expires a card and the
+	/// consult is what bounds its damage. `true` means it landed in memory;
+	/// a failed write is a warning, because a card that lives one boot is
+	/// still a card.
+	pub(super) fn offer(&self, key: [u8; 32], signed: &SignedReach) -> bool {
+		let mut held = self.held.wlock();
+		if held
+			.get(&key)
+			.is_some_and(|old| old.card.secs >= signed.card.secs)
+		{
+			return false;
+		}
+		if !held.contains_key(&key) && held.len() >= MAX_CARDS {
+			// At the cap: the stalest card goes, so the newest always fit.
+			if let Some(oldest) = held
+				.iter()
+				.min_by_key(|(_, card)| card.card.secs)
+				.map(|(key, _)| *key)
+			{
+				held.remove(&oldest);
+				let _ = fs::remove_file(self.path_of(&oldest));
+			}
+		}
+		held.insert(key, signed.clone());
+		if let Err(err) = self.persist(key, signed) {
+			warn!(
+				"[fed] Couldn't write {}'s reach card: {err}",
+				hex::encode(key)
+			);
+		}
+		true
+	}
+
+	/// `.part`-then-rename, the pattern every small file here uses: a torn
+	/// card is an address half-written, which is worse than no address.
+	fn persist(&self, key: [u8; 32], signed: &SignedReach) -> Result<(), Error> {
+		let path = self.path_of(&key);
+		let text = serde_json::to_string_pretty(signed)
+			.map_err(|err| Error::internal(format!("a reach card didn't serialize: {err}")))?;
+		fs::create_dir_all(&self.folder)
+			.map_err(|err| Error::internal(format!("{:?}: {err}", self.folder)))?;
+		let part = part_of(&path);
+		if let Err(err) = fs::write(&part, text) {
+			let _ = fs::remove_file(&part);
+			return Err(Error::internal(format!("{part:?}: {err}")));
+		}
+		fs::rename(&part, &path).map_err(|err| {
+			let _ = fs::remove_file(&part);
+			Error::internal(format!("{path:?}: {err}"))
+		})
+	}
+
+	fn path_of(&self, key: &[u8; 32]) -> PathBuf {
+		self.folder.join(format!("{}.json", hex::encode(key)))
+	}
+}
+
+/// A card file's name as the key it is filed under: 64 lowercase hex and
+/// `.json`, and nothing else — the same shape [`crate::directory`] keeps a
+/// family under.
+fn card_file_key(name: &str) -> Option<[u8; 32]> {
+	let text = name.strip_suffix(".json")?;
+	if text.len() != 64
+		|| !text
+			.bytes()
+			.all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+	{
+		return None;
+	}
+	let mut key = [0u8; 32];
+	hex::decode_to_slice(text, &mut key).ok()?;
+	Some(key)
 }
 
 /// Why a channel head off the wire must not land, or `None` for one that

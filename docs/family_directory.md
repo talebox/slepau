@@ -1,7 +1,8 @@
 # The directory — a key, and every way to reach it
 
-> **Status: W1 (the endpoint) and W3 (the reach card type) built
-> 2026-09-11; the rest not.** It owns the row
+> **Status: W1 (the endpoint), W3 (the reach card type) and W4 (cards
+> ride, peers cache, dials repair, directory carry) built 2026-09-11;
+> W2 and W5–W8 not.** It owns the row
 > `docs/timeline.md` §5 gives it — `/f/<key>`, listing, reach cards,
 > address-less invites, relays, multi-family — and G6's finish line
 > (camping items 1, 2 and 9). The design of record is `docs/family.md`
@@ -218,18 +219,27 @@ tests below; the listing and the publisher are W2's.
   proved the sender, the record names that key, the signature verifies,
   and `secs` is newer than what is held. Nothing evicts on eviction — the
   consult reads the record in force, so a key the record dropped stops
-  matching.
+  matching. **Built 2026-09-11**: `<pool>/fed/reach/<hex key>.json`, one
+  `SignedReach` per box, `.part`-then-rename beside `fed/doc.json` and
+  loaded at boot; bounded at `MAX_CARDS` = 256, the stalest evicted at the
+  cap (nothing in the plan fixed a number; the live set is the record's
+  own size and the cap is for dropped boxes' files).
 - **The repair rule, exactly**: `dialer` tries every seed address from
   the record first; only when all of them fail does it try the card's
   `at`, then its `relay`. `should_dial` counts card addresses the same way
-  (a NAT'd box with a relay can now be dialed), so the pair still picks
-  one dialer. Cards are **addresses to dial, never URLs to fetch**. An
+  (a NAT'd box with a relay can now be dialed — and our own relay counts
+  as *our* road, so a pair of relayed boxes still picks exactly one
+  dialer). Cards are **addresses to dial, never URLs to fetch**. An
   address change therefore costs **no epoch and no root signature**.
+  **Built 2026-09-11** (`fed::dial_roads`, `fed::should_dial`).
 - **The directory can carry one too**: `PUT /f/{key}/at` takes a card
   only for a key the held record names (else `409 "publish the record
   first"`), verifies it, keeps the newest per box; `GET /f/{key}/at`
   hands them back. Accepting a newer record drops the cards of boxes it
   dropped. This is the road back for a phone that never beacons.
+  **Built 2026-09-11** (both routes in `directory.rs`; a known family
+  with no cards answers `[]`, an unknown key `404`, and an older card's
+  `409` body is the held card, mirroring a stale publisher's `409`).
 
 ### Invites — `{root, secret, at?}`
 
@@ -321,7 +331,7 @@ concurrently with F0/F1 — the three share `client/src/lib.rs` and the
 | camping 2, any box + stale refused/repaired | existing `test fed` M1 (both doors, `/x/`) and `south refuses to roll back…`; new lane check `the address moves with no new epoch`; F3's `a_stale_record_is_refused_and_repaired_on_contact` |
 | camping 9, homecoming | new lane check `a new epoch reaches the directory` (publisher); walkthrough 1 (blobs heal); new `tests/it/fed_boot.rs::a_boot_leaves_the_epoch_alone` |
 | family.md 1 — key only, survives an address change | the camping rows above |
-| family.md 2 — card, no new epoch, peers keep dialing | floor A cell `address_moves` (W4) + `the address moves with no new epoch` |
+| family.md 2 — card, no new epoch, peers keep dialing | floor A cell `address_moves` (W4, built) + `fed/tests/reach.rs`; lane check `the address moves with no new epoch` (W8) |
 | family.md 3 — a week-old directory record refused and repaired | `directory::tests`' 409-with-held-record; F3's driver cell; `fed_boot`'s no-resign |
 | family.md 4 — one box fences the other within a beacon | already built and green (`test fed` M1 assertion 2) |
 | family.md 7 — `doc show` prints the family and the last sign | already built (`doc.rs`'s `ShowReport`/`last_sign`, `tests/it/doc.rs`); W2 adds the listing line |
@@ -416,22 +426,44 @@ check) and `common/src/reach.rs` (re-export, `CardKey`). *Tests*:
 *Write set*: `client/src/reach.rs` (new), `client/src/lib.rs`,
 `common/src/reach.rs` (new), `common/src/lib.rs`, `docs/promises.toml`.
 
-**W4 — cards ride, peers cache, dials repair.** Two owners. **A**:
-`common/src/wire.rs` (`Beacon.reach`, `fit`'s precedence, tests),
-`slepau/talebox/src/fed/node.rs` (compose, cache, consult),
-`fed/transport.rs` (`should_dial`, `dialer`: seed, then card `at`, then
-relay), `src/fed/tests.rs` + new `src/fed/tests/reach.rs`, new floor A
-cell `matrix/discovery.rs` (+ its `mod` line in `matrix.rs`). **B**:
-`slepau/talebox/src/directory.rs` (the `/at` routes and store). *Tests*:
+**W4 — cards ride, peers cache, dials repair (built 2026-09-11).**
+`common/src/wire.rs`: `Beacon.reach` (`Option<SignedReach>`, skipped when
+absent, additive both ways) with
+`a_beacon_with_a_card_at_the_bound_still_fits_the_wire` at the 4 KiB edge.
+`slepau/talebox/src/fed/node.rs`: `Node::beacon` signs this box's own card
+(`my_addrs()` capped at two, `LASNA_RELAY_URL` — empty until W7 — and the
+clock), `Cards` persists it at `<pool>/fed/reach/<hex>.json`, `heard`
+verifies a received card under the record's key and keeps the strictly
+newer one, `reach_of` consults the record in force.
+`fed/transport.rs`: `dial_roads` (seed, card `at`, relay) is what `dialer`
+tries, and `should_dial` counts the peer's card roads and our own relay, so
+a pair of relayed boxes still picks exactly one dialer.
+`slepau/talebox/src/directory.rs`: the `/at` siblings — GET (newest first,
+`404` for an unknown key, `[]` for a known family with no cards), PUT
+(only a box the held record names, `409 "publish the record first"` with
+no record, `409` + the held card to a loser), and a newer record pruning
+the cards of boxes it dropped. *Tests*:
 `a_beacon_carries_a_boxs_card_and_a_peer_caches_it_under_its_key`,
 `a_card_from_a_key_the_record_does_not_name_is_ignored`,
 `a_record_that_drops_a_key_stops_that_keys_card_from_dialing`,
+`an_older_card_never_replaces_the_one_in_the_cache`,
 `the_seed_is_dialed_before_the_card_and_the_relay_after_both`,
-`a_card_is_held_only_for_a_box_the_held_record_names`,
-`a_newer_card_replaces_an_older_one_and_an_older_one_is_refused`; floor A
-cell `address_moves` (a dead seed, a live card, the wire forms, the epoch
-does not move, no root signature is made). *Write set*: as split, plus
-`docs/matrix.md` (catalog row), `docs/promises.toml`.
+`a_dead_seed_yields_to_the_card`,
+`the_card_stays_while_the_heads_are_dropped` (all
+`fed/tests/reach.rs`), `a_card_is_held_only_for_a_box_the_held_record_names`,
+`cards_answer_newest_first_and_an_unknown_key_is_a_404`,
+`a_newer_card_replaces_an_older_one_and_an_older_one_is_refused`,
+`a_newer_record_drops_the_cards_of_the_boxes_it_dropped`
+(`directory::tests`), and floor A cell `address_moves`
+(`matrix::discovery`: a dead seed, a live card, the wire forms, the epoch
+and the digest do not move, the card is the box's key and not the root's).
+*Not built, named:* the live own-card answer the phrase "any box answers
+its own" might suggest — `directory::routes(dir, fed)` has no node key and
+W4's write set does not touch `web.rs`, so a box answers its own card only
+once it has PUT one into its own store; W2's publisher or F3 can fold the
+live card in when the signature is allowed to change. *Write set*: as
+built above plus `fed/tests.rs` (`mod reach`, `should_dial`'s new
+argument), `docs/matrix.md`, `docs/promises.toml`.
 
 **W5 — the invite is three fields, and it works with no address.**
 `fed/join.rs`: `Invite { root, secret, at }` (drop `addr`/`id`/`tier`),

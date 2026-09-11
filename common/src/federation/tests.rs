@@ -1196,3 +1196,66 @@ fn a_wiped_doc_re_bootstraps_above_its_fence() {
 		.expect("epoch 1 claims no base against a wiped record");
 	assert_eq!(signed.epoch().unwrap(), 3, "above the fence, not at 1");
 }
+
+// ── the client's projection ────────────────────────────────────────────
+
+/// F0's one pin: whatever `client::record` projects out of a signed record,
+/// `Doc`'s own parse of the same bytes agrees on every field a client dials
+/// with. The client cannot reach `common`
+/// (`pool::tests::the_pool_never_reaches_the_app`), so this test is what
+/// keeps its projection from becoming a second spelling.
+#[test]
+fn the_clients_projection_agrees_with_doc_on_every_dialed_field() {
+	let root = root_key();
+	let (mut doc, north, south) = two_households();
+	// Give the projection something to lose: two roads on the root box, and
+	// a mobile member with a road of its own.
+	doc.boxes.get_mut(&north).unwrap().at = vec![
+		"https://north.example:4443".into(),
+		"north.example:4000".into(),
+	];
+	{
+		let entry = doc.boxes.get_mut(&south).unwrap();
+		entry.mobile = true;
+		entry.at = vec!["https://south.example".into()];
+	}
+	let signed = SignedDoc::sign(&root, &doc).unwrap();
+	doc.root = root.public();
+
+	// Over the wire it goes as JSON — the exact bytes `fed/doc.json` and a
+	// box's `GET /f/<root>` carry.
+	let json = serde_json::to_string(&signed).unwrap();
+	let theirs: client::record::SignedRecord = serde_json::from_str(&json).unwrap();
+	assert_eq!(
+		serde_json::to_string(&theirs).unwrap(),
+		json,
+		"the envelope is byte-identical both ways"
+	);
+
+	// The fence can read the epoch off the bytes without a body parse, and
+	// the fork tiebreak is the same 32 bytes.
+	assert_eq!(theirs.epoch().unwrap(), signed.epoch().unwrap());
+	assert_eq!(theirs.digest(), signed.digest());
+
+	let view = theirs.verify(&root.public()).unwrap();
+	assert_eq!(
+		client::record::RECORD_FORMAT,
+		DOC_FORMAT,
+		"one format number, not two"
+	);
+	assert_eq!(view.format, doc.format);
+	assert_eq!(view.epoch, doc.epoch);
+	assert_eq!(view.root, doc.root);
+	assert_eq!(view.boxes.len(), doc.boxes.len());
+	for (name, entry) in &doc.boxes {
+		let seen = view
+			.boxes
+			.get(name)
+			.unwrap_or_else(|| panic!("the projection lost box '{name}'"));
+		assert_eq!(seen.key, entry.key, "box '{name}': key");
+		assert_eq!(seen.at, entry.at, "box '{name}': addresses");
+		assert_eq!(seen.root, entry.root, "box '{name}': root");
+		assert_eq!(seen.blind, entry.blind, "box '{name}': blind");
+		assert_eq!(seen.mobile, entry.mobile, "box '{name}': mobile");
+	}
+}

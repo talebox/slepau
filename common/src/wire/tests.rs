@@ -14,7 +14,7 @@ use pool::{
 };
 
 use super::*;
-use crate::federation::BoxEntry;
+use crate::{federation::BoxEntry, reach::ReachCard};
 
 // ── scaffolding ────────────────────────────────────────────────────────
 
@@ -367,6 +367,58 @@ fn the_fullest_head_still_fits_the_wire() {
 fn the_cap_applies_on_the_way_in_too() {
 	let text = format!("{:width$}", "", width = WIRE_MAX_BYTES + 1);
 	assert!(matches!(Wire::decode(&text), Err(PoolError::Refused(_))));
+}
+
+/// A card whose serialized JSON is exactly `len` bytes. Two maximum-length
+/// addresses of quotes (each escaping to two bytes) and a relay of plain
+/// bytes land the total exactly on the number with every field still inside
+/// its own bound, so the fixture that rides the wire below is the heaviest
+/// card [`ReachCard::check`] ever lets through — the same construction the
+/// client's own bound test uses.
+fn card_of_json_len(len: usize) -> ReachCard {
+	let mut card = ReachCard {
+		key: [7u8; 32],
+		at: vec![
+			"\"".repeat(crate::reach::ADDR_LEN_MAX),
+			"\"".repeat(crate::reach::ADDR_LEN_MAX),
+		],
+		relay: String::new(),
+		secs: 0,
+	};
+	let base = card.to_json().unwrap().len();
+	assert!(
+		len >= base,
+		"the two max addresses alone serialize to {base}"
+	);
+	card.relay = "x".repeat(len - base);
+	assert!(card.relay.len() <= crate::reach::RELAY_LEN_MAX);
+	assert_eq!(card.to_json().unwrap().len(), len);
+	card
+}
+
+/// **The heaviest legal card still leaves its beacon inside 4 KiB.** The
+/// refusal that makes this true is [`ReachCard::check`]'s 1 KiB card bound,
+/// at sign time; this is the arithmetic checked where the wrong answer is a
+/// beacon that can't be sent — a peer that looks dead, which is exactly why
+/// the plan refuses an oversized card rather than discovering it at the
+/// socket. Zero heads here, because that is the last shape `fit()` can
+/// reach.
+#[test]
+fn a_beacon_with_a_card_at_the_bound_still_fits_the_wire() {
+	let card = card_of_json_len(crate::reach::REACH_MAX_BYTES);
+	let mut beacon = Beacon::now("babab", 1, 0);
+	beacon.reach = Some(SignedReach {
+		// The signature is 64 bytes and the key 32 whoever made them, so a
+		// fixture's are as heavy as a box's.
+		card,
+		sig: [0xcd; 64],
+	});
+	let message = Wire::Beacon(beacon);
+	let text = message
+		.encode()
+		.expect("a legal card always rides a beacon");
+	assert!(text.len() < WIRE_MAX_BYTES, "{} bytes", text.len());
+	assert_eq!(Wire::decode(&text).unwrap(), message);
 }
 
 #[test]

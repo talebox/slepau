@@ -40,6 +40,7 @@ use common::{
 	federation::{BoxEntry, DatasetEntry, Doc, Fed, SignedDoc, Tier, Write},
 	fenced::Fence,
 	node::Plane,
+	reach::{ReachCard, SignedReach},
 	socket::{PEN_MOVED, ResourceMessage, ResourceSender, SocketMessage},
 	stage::{self, Reach},
 	utils::LockRecover,
@@ -501,23 +502,60 @@ async fn two_enrolled_nodes_prove_themselves_to_each_other() {
 
 // ── who dials whom ─────────────────────────────────────────────────────
 
+/// A card with only the fields `should_dial` reads; the signature is a
+/// fixture's, because the dial rule never checks one.
+fn a_card(at: &[&str], relay: &str) -> SignedReach {
+	SignedReach {
+		card: ReachCard {
+			key: [0u8; 32],
+			at: at.iter().map(|a| (*a).to_string()).collect(),
+			relay: relay.to_string(),
+			secs: 1,
+		},
+		sig: [0u8; 64],
+	}
+}
+
 #[test]
 fn exactly_one_side_of_a_pair_dials() {
 	let addr = vec!["https://north.example:4000".to_string()];
 	let other = vec!["https://south.example:4000".to_string()];
+	let card = a_card(&["https://south.moved.example:4000"], "");
 	// The lexicographically lower name dials. Both sides compute the same
 	// answer from the same file, which is why there is no coordination.
-	assert!(should_dial("babab", &addr, "dabab", &other));
-	assert!(!should_dial("dabab", &other, "babab", &addr));
+	assert!(should_dial("babab", &addr, "dabab", &other, None));
+	assert!(!should_dial("dabab", &other, "babab", &addr, None));
 
 	// A peer with no address can't be dialed: it reaches out, as a client
 	// behind NAT does.
-	assert!(!should_dial("babab", &addr, "dabab", &[]));
+	assert!(!should_dial("babab", &addr, "dabab", &[], None));
 	// …and if *we* are the unreachable one, the duty is ours whatever the
 	// names say, or a NAT'd node with the higher name waits forever.
-	assert!(should_dial("dabab", &[], "babab", &addr));
+	assert!(should_dial("dabab", &[], "babab", &addr, None));
 	// Two unreachable nodes cannot be wired at all, and neither pretends.
-	assert!(!should_dial("babab", &[], "dabab", &[]));
+	assert!(!should_dial("babab", &[], "dabab", &[], None));
+
+	// A card counts the way a record address does: a peer whose record
+	// entry is empty is dialable while its own word carries a road, and the
+	// names still pick exactly one dialer instead of both giving up.
+	assert!(should_dial("babab", &addr, "dabab", &[], Some(&card)));
+	assert!(!should_dial("dabab", &other, "babab", &[], Some(&card)));
+	// A card with nothing on it is no road at all.
+	assert!(!should_dial(
+		"babab",
+		&addr,
+		"dabab",
+		&[],
+		Some(&a_card(&[], ""))
+	));
+	// …and a relay alone is a road: "someone must be dialable" survives NAT.
+	assert!(should_dial(
+		"babab",
+		&addr,
+		"dabab",
+		&[],
+		Some(&a_card(&[], "https://relay.example"))
+	));
 }
 
 #[tokio::test]
@@ -2449,3 +2487,7 @@ mod transport;
 // Who said that: a checkout's confirmation comes from the owner it named, and
 // a beacon is filed under the name the handshake proved (FED-3, FED-5).
 mod identity;
+// W4: cards ride beacons, peers cache them under the full 32-byte key, and a
+// dead seed yields to the card's own address — the `/f/` directory's carrier
+// in `directory.rs` (docs/family_directory.md).
+mod reach;

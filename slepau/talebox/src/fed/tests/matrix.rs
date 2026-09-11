@@ -18,6 +18,7 @@
 // (`fed::tests::matrix::`) reaches them all.
 mod auth;
 mod chunk;
+mod discovery;
 mod marks;
 mod receiver;
 

@@ -362,7 +362,19 @@ covers = [
 	"common/src/reach.rs:a_card_over_the_bound_is_refused_before_it_is_signed",
 	"client/src/reach.rs:a_tampered_address_does_not_verify",
 	"common/src/reach.rs:the_card_key_signs_and_a_wire_proof_does_not_verify_as_a_card",
+	"common/src/wire/tests.rs:a_beacon_with_a_card_at_the_bound_still_fits_the_wire",
+	"slepau/talebox/src/fed/tests/reach.rs:a_beacon_carries_a_boxs_card_and_a_peer_caches_it_under_its_key",
+	"slepau/talebox/src/fed/tests/reach.rs:a_card_from_a_key_the_record_does_not_name_is_ignored",
+	"slepau/talebox/src/fed/tests/reach.rs:an_older_card_never_replaces_the_one_in_the_cache",
+	"slepau/talebox/src/fed/tests/reach.rs:a_record_that_drops_a_key_stops_that_keys_card_from_dialing",
+	"slepau/talebox/src/fed/tests/reach.rs:the_seed_is_dialed_before_the_card_and_the_relay_after_both",
+	"slepau/talebox/src/fed/tests/reach.rs:a_dead_seed_yields_to_the_card",
+	"slepau/talebox/src/fed/tests/matrix/discovery.rs:address_moves",
+	"slepau/talebox/src/directory.rs:a_card_is_held_only_for_a_box_the_held_record_names",
+	"slepau/talebox/src/directory.rs:cards_answer_newest_first_and_an_unknown_key_is_a_404",
+	"slepau/talebox/src/directory.rs:a_newer_card_replaces_an_older_one_and_an_older_one_is_refused",
+	"slepau/talebox/src/directory.rs:a_newer_record_drops_the_cards_of_the_boxes_it_dropped",
 ]
 pending = [
-	"the rest of the road is unbuilt: listing and the publisher (W2), cards that keep a moved box dialable (W4), the address-less invite (W5), and the client's key-first boot (F1–F5). W8's `test fed` cell would close the walk — a bare key and no cookie at both real doors.",
+	"the rest of the road is unbuilt: listing and the publisher (W2), the address-less invite (W5), and the client's key-first boot (F1–F5). W8's `test fed` cell would close the walk — a bare key and no cookie at both real doors.",
 ]

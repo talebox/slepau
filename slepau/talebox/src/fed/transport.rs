@@ -28,6 +28,7 @@ use axum::{
 };
 use common::{
 	federation::{Doc, SignedDoc},
+	reach::SignedReach,
 	utils::LockRecover,
 	wire::{Backoff, Hello, Peer, Proof, WIRE_QUEUE, Wire, WireKey, verify_proof},
 };
@@ -208,24 +209,53 @@ impl Links {
 /// One connection per pair or two nodes trade duplicate beacons and every
 /// ping arrives twice. See the module docs for the three rules; they are
 /// here rather than inline so the answer is a test.
+///
+/// `my_roads` is where *we* can be reached (the record's addresses, plus the
+/// relay word when the box has one) and `peer_card` is the peer's own last
+/// word. A card counts exactly the way a record address does: a box whose
+/// record entry is empty — NAT'd, in the plan's words — is still dialable
+/// when its card carries an address or a relay, so the pair picks its one
+/// dialer instead of both giving up (*W4*, `docs/family_directory.md`).
 pub fn should_dial(
 	me: &str,
-	my_addrs: &[String],
+	my_roads: &[String],
 	peer: &str,
-	peer_addrs: &[String],
+	peer_seeds: &[String],
+	peer_card: Option<&SignedReach>,
 ) -> bool {
-	if peer_addrs.is_empty() {
+	let peer_dialable = !peer_seeds.is_empty()
+		|| peer_card
+			.is_some_and(|card| !card.card.at.is_empty() || !card.card.relay.is_empty());
+	if !peer_dialable {
 		// Nothing to dial. A household behind NAT lists no address and
 		// reaches out instead, exactly as a client does.
 		return false;
 	}
-	if my_addrs.is_empty() {
+	if my_roads.is_empty() {
 		// We are the unreachable one, so the duty is ours whatever the names
 		// say — otherwise a NAT'd node with the higher name waits forever for
 		// a dial that cannot arrive.
 		return true;
 	}
 	me < peer
+}
+
+/// The roads one dialer tries, in the one order the design fixes: every seed
+/// in the record first, then — only when all of them have failed — the
+/// peer's own card, its `at` and then its relay.
+///
+/// Cards are **addresses to dial, never URLs to fetch** (`docs/family.md`,
+/// "Reach cards"): the caller hands each one to the socket, and an address
+/// change costs no epoch and no root signature.
+pub(super) fn dial_roads(seeds: &[String], card: Option<&SignedReach>) -> Vec<String> {
+	let mut roads = seeds.to_vec();
+	if let Some(card) = card {
+		roads.extend(card.card.at.iter().cloned());
+		if !card.card.relay.is_empty() {
+			roads.push(card.card.relay.clone());
+		}
+	}
+	roads
 }
 
 // ── the transport, reduced to two channels ─────────────────────────────
@@ -804,15 +834,16 @@ pub(super) async fn dialer(node: Arc<Node>, name: String) {
 	let mut backoff = Backoff::default();
 	let mut shutdown = node.shutdown.clone();
 	loop {
-		let addrs = match node.doc().and_then(|d| d.node(&name).cloned()) {
-			Some(entry) => entry.at,
+		let (seeds, card) = match node.doc().and_then(|d| d.node(&name).cloned()) {
+			Some(entry) => (entry.at, node.reach_of(&name)),
 			None => {
 				info!("[fed] {name} is no longer in the doc; not dialing it any more.");
 				return;
 			},
 		};
+		let roads = dial_roads(&seeds, card.as_ref());
 		if !node.links.holds(&name) {
-			for addr in &addrs {
+			for addr in &roads {
 				match connect_link(&node, addr).await {
 					Ok(link) => {
 						if attempt(&node, &name, link).await {
@@ -961,12 +992,18 @@ async fn supervisor(node: Arc<Node>) {
 		let (Some(doc), Some(me)) = (node.doc(), node.me()) else {
 			continue;
 		};
-		let mine = doc.node(&me).map(|e| e.at.clone()).unwrap_or_default();
+		let mut mine = doc.node(&me).map(|e| e.at.clone()).unwrap_or_default();
+		// Our own relay is a road too — the same word our card carries —
+		// so a NAT'd box with one is not "the unreachable one" any more and
+		// the pair's names pick the dialer, exactly one.
+		if let Some(relay) = node.relay() {
+			mine.push(relay);
+		}
 		for (name, entry) in &doc.boxes {
 			if name == &me || dialing.contains(name) {
 				continue;
 			}
-			if !should_dial(&me, &mine, name, &entry.at) {
+			if !should_dial(&me, &mine, name, &entry.at, node.reach_of(name).as_ref()) {
 				continue;
 			}
 			dialing.insert(name.clone());

@@ -1,14 +1,24 @@
 //! **The directory** — `/f/<key>`, a phone book for the family record.
 //!
 //! `docs/family.md` ("Finding a family") is the design of record and
-//! `docs/family_directory.md` W1 is the build order. Two routes, one store,
-//! and one rule borrowed from [`common::federation`]:
+//! `docs/family_directory.md` W1/W4 is the build order. Four routes, one
+//! store, and one rule borrowed from [`common::federation`]:
 //!
 //! ```text
-//! GET /f/{key}   the newest SignedDoc this box holds for the 64-hex root
-//! PUT /f/{key}   a record, accepted only if it verifies under {key} and
-//!                succeeds what is held
+//! GET /f/{key}      the newest SignedDoc this box holds for the 64-hex root
+//! PUT /f/{key}      a record, accepted only if it verifies under {key} and
+//!                   succeeds what is held
+//! GET /f/{key}/at   the reach cards held for that family, newest first
+//! PUT /f/{key}/at   a box's signed card, taken only for a box the held
+//!                   record names
 //! ```
+//!
+//! The record routes are W1's; the `/at` siblings are W4's — the directory
+//! half of the reach-card carrier, for a box whose beacons were never heard
+//! by the peer that needs its address (`docs/family_directory.md`,
+//! "Reach cards"). A card is nothing here: it is stored as bytes the
+//! submitter signed, verified against the record the directory holds, and
+//! handed back. The directory never dials it and never acts on it.
 //!
 //! ## Public because the record is public and self-verifying
 //!
@@ -48,21 +58,23 @@
 //! ## The store, and its switches
 //!
 //! `<data_dir>/directory/<hex>.json`, `.part`-then-rename so a torn file is
-//! never a record. `TALEBOX_DIRECTORY_FOLDER` moves the folder,
-//! `TALEBOX_DIRECTORY=0` turns the routes off (`TALEBOX_WEB=0`'s
-//! convention), and `TALEBOX_DIRECTORY_MAX` caps the families held
-//! (default [`MAX_FAMILIES`]) — a public write endpoint is a disk-fill
-//! surface, and the cap answers `507` rather than silently evicting a
-//! listed family.
+//! never a record, and the reach cards under `<hex>.at/<box>.json`, the same
+//! write for the same reason. A card is filed by the box key the record
+//! names; accepting a newer record drops the cards of boxes it dropped, so
+//! the store tracks membership and nothing else.
+//! `TALEBOX_DIRECTORY_FOLDER` moves the folder, `TALEBOX_DIRECTORY=0` turns
+//! the routes off (`TALEBOX_WEB=0`'s convention), and `TALEBOX_DIRECTORY_MAX`
+//! caps the families held (default [`MAX_FAMILIES`]) — a public write
+//! endpoint is a disk-fill surface, and the cap answers `507` rather than
+//! silently evicting a listed family.
 //!
 //! ## What W1 leaves
 //!
-//! Listing (`GET /f/`, the `listing` field and the publisher task), the
-//! reach-card siblings (`/f/{key}/at`), and the per-IP governor the plan
-//! asks for: the last one needs `tower-governor` in this crate's
-//! dependencies, which W1's write set does not touch and this module
-//! deliberately does not hand-roll a second limiter to fake. W2 and W4 own
-//! the first two, on this file.
+//! Listing (`GET /f/`, the `listing` field and the publisher task), and the
+//! per-IP governor the plan asks for: the last one needs `tower-governor` in
+//! this crate's dependencies, which W1's write set does not touch and this
+//! module deliberately does not hand-roll a second limiter to fake. W2 owns
+//! the listing, on this file.
 //!
 //! ## How the tests drive it
 //!
@@ -73,8 +85,9 @@
 //! reads, not a stand-in.
 
 use std::{
+	collections::BTreeSet,
 	fs, io,
-	path::PathBuf,
+	path::{Path, PathBuf},
 	sync::{Arc, Mutex},
 };
 
@@ -89,6 +102,7 @@ use axum::{
 use common::{
 	error::Error,
 	federation::{Fed, SignedDoc, Succession},
+	reach::SignedReach,
 	utils::MutexRecover,
 	wire::WIRE_MAX_BYTES,
 };
@@ -112,6 +126,19 @@ pub enum Put {
 	Same,
 	/// Refused. The box kept the record in here, for the caller to adopt.
 	Kept(Box<SignedDoc>),
+}
+
+/// What a card PUT did. The refusals that are *not* [`Error`]s are the one
+/// place a losing writer gets bytes back, mirroring [`Put::Kept`]: a card
+/// with an older `secs` is answered with the one the directory holds, so a
+/// box that moved on a bad clock takes home what it should have sent.
+pub enum CardPut {
+	/// Stored: strictly newer than what the directory held for that box.
+	Accepted,
+	/// Byte-identical to what it held: a redelivery, nothing written.
+	Same,
+	/// Refused, and here is the held card.
+	Kept(Box<SignedReach>),
 }
 
 /// Why a PUT did nothing. [`Error`] is the boundary vocabulary and renders
@@ -256,7 +283,96 @@ impl Directory {
 					);
 				}
 				self.write(key, signed).map_err(Denied::Bad)?;
+				// The new record is the family's membership: cards of boxes it
+				// dropped are no longer carried here.
+				self.prune_cards(key, signed);
 				Ok(Put::Accepted)
+			},
+		}
+	}
+
+	/// **The cards this directory holds for the family, newest first** — or
+	/// `None` when it holds no record for that key at all. A family whose
+	/// record is held with no cards is an empty list, not a miss: the record
+	/// is what makes the family known, and an unknown key is the `404`.
+	pub fn cards(
+		&self,
+		key: &[u8; 32],
+		fed: Option<&Fed>,
+	) -> Result<Option<Vec<SignedReach>>, Error> {
+		if self.get(key, fed)?.is_none() {
+			return Ok(None);
+		}
+		let mut cards = vec![];
+		let dir = self.card_dir(key);
+		match fs::read_dir(&dir) {
+			Ok(entries) => {
+				for entry in entries.flatten() {
+					let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+						continue;
+					};
+					if !is_hex_json(&name) {
+						continue;
+					}
+					let path = entry.path();
+					match fs::read_to_string(&path)
+						.ok()
+						.and_then(|text| serde_json::from_str::<SignedReach>(&text).ok())
+					{
+						Some(card) => cards.push(card),
+						None => warn!(
+							"[directory] {} isn't a reach card; ignoring it",
+							path.display()
+						),
+					}
+				}
+			},
+			Err(err) if err.kind() == io::ErrorKind::NotFound => {},
+			Err(err) => return Err(Error::internal(format!("{dir:?}: {err}"))),
+		}
+		cards.sort_by_key(|card| std::cmp::Reverse(card.card.secs));
+		Ok(Some(cards))
+	}
+
+	/// **Takes a box's own card.** The record held for the family is the
+	/// whole authority: the card must verify under a key that record names —
+	/// nothing the submitter says is consulted, and the path key is the
+	/// family the card is filed under. A strictly newer `secs` replaces what
+	/// is held for that box; an equal or older one is refused and the held
+	/// card comes back for the `409`.
+	pub fn put_card(
+		&self,
+		key: &[u8; 32],
+		card: &SignedReach,
+		fed: Option<&Fed>,
+	) -> Result<CardPut, Error> {
+		let _hold = self.write.mlock();
+		let record = self.get(key, fed)?.ok_or_else(|| {
+			Error::conflict(
+				"Publish the record first \u{2014} a card says where a box is, and only \
+				 the record says who is in the family.\n",
+			)
+		})?;
+		let doc = record
+			.parse()
+			.map_err(|err| Error::invalid(format!("The held record didn't parse: {err}")))?;
+		if !doc.boxes.values().any(|entry| entry.key == card.card.key) {
+			return Err(Error::conflict(
+				"That box isn't in the record this directory holds \u{2014} a card says \
+				 where a box is; it never adds one to a family.\n",
+			));
+		}
+		// Under its own key, which the record just vouched for: the check is
+		// the bounds and the self-signature, exactly what a peer does.
+		card
+			.verify(&card.card.key)
+			.map_err(|err| Error::invalid(err.to_string()))?;
+		match self.stored_card(key, &card.card.key)? {
+			Some(held) if held == *card => Ok(CardPut::Same),
+			Some(held) if held.card.secs >= card.card.secs => Ok(CardPut::Kept(Box::new(held))),
+			_ => {
+				self.write_card(key, card)?;
+				Ok(CardPut::Accepted)
 			},
 		}
 	}
@@ -288,7 +404,7 @@ impl Directory {
 		Ok(
 			entries
 				.filter_map(Result::ok)
-				.filter(|entry| entry.file_name().to_str().is_some_and(is_record_name))
+				.filter(|entry| entry.file_name().to_str().is_some_and(is_hex_json))
 				.count(),
 		)
 	}
@@ -316,6 +432,62 @@ impl Directory {
 		}
 	}
 
+	/// The card the store holds for one box, parsed the way [`Directory::stored`]
+	/// parses a record.
+	fn stored_card(
+		&self,
+		key: &[u8; 32],
+		box_key: &[u8; 32],
+	) -> Result<Option<SignedReach>, Error> {
+		let path = self.card_path(key, box_key);
+		let text = match fs::read_to_string(&path) {
+			Ok(text) => text,
+			Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+			Err(err) => return Err(Error::internal(format!("{path:?}: {err}"))),
+		};
+		match serde_json::from_str::<SignedReach>(&text) {
+			Ok(card) => Ok(Some(card)),
+			Err(err) => {
+				warn!(
+					"[directory] {} doesn't parse as a card ({err}); treating it \
+					 as absent",
+					path.display()
+				);
+				Ok(None)
+			},
+		}
+	}
+
+	/// Accepting a record drops the cards of boxes it dropped. The record is
+	/// the membership, and a directory that kept a dead box's card would
+	/// hand a client a road into a family that no longer contains it.
+	fn prune_cards(&self, key: &[u8; 32], signed: &SignedDoc) {
+		let Ok(doc) = signed.parse() else { return };
+		let named: BTreeSet<[u8; 32]> = doc.boxes.values().map(|entry| entry.key).collect();
+		let dir = self.card_dir(key);
+		let Ok(entries) = fs::read_dir(&dir) else {
+			return;
+		};
+		for entry in entries.flatten() {
+			let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+				continue;
+			};
+			if !is_hex_json(&name) {
+				continue;
+			}
+			let mut box_key = [0u8; 32];
+			if hex::decode_to_slice(&name[..64], &mut box_key).is_err() {
+				continue;
+			}
+			if !named.contains(&box_key) {
+				let path = entry.path();
+				if let Err(err) = fs::remove_file(&path) {
+					warn!("[directory] Couldn't drop {}: {err}", path.display());
+				}
+			}
+		}
+	}
+
 	/// `.part`-then-rename, [`common::federation`]'s and the pool's pattern:
 	/// a torn record is the difference between a phone book and a confused
 	/// one, and this write is one small file.
@@ -325,14 +497,29 @@ impl Directory {
 		// caches and compares have one spelling per envelope.
 		let text = serde_json::to_string_pretty(signed)
 			.map_err(|err| Error::internal(format!("a record didn't serialize: {err}")))?;
-		fs::create_dir_all(&self.folder)
-			.map_err(|err| Error::internal(format!("{:?}: {err}", self.folder)))?;
-		let part = part_of(&path);
+		self.write_json(&path, &text)
+	}
+
+	/// The same write for a card, under `<hex>.at/<box>.json`.
+	fn write_card(&self, key: &[u8; 32], card: &SignedReach) -> Result<(), Error> {
+		let path = self.card_path(key, &card.card.key);
+		let text = serde_json::to_string_pretty(card)
+			.map_err(|err| Error::internal(format!("a reach card didn't serialize: {err}")))?;
+		self.write_json(&path, &text)
+	}
+
+	/// One spelling for both small files: create the folder, write `.part`,
+	/// rename, clean up on any failure.
+	fn write_json(&self, path: &Path, text: &str) -> Result<(), Error> {
+		let folder = path.parent().unwrap_or(&self.folder);
+		fs::create_dir_all(folder)
+			.map_err(|err| Error::internal(format!("{folder:?}: {err}")))?;
+		let part = part_of(path);
 		if let Err(err) = fs::write(&part, text) {
 			let _ = fs::remove_file(&part);
 			return Err(Error::internal(format!("{part:?}: {err}")));
 		}
-		fs::rename(&part, &path).map_err(|err| {
+		fs::rename(&part, path).map_err(|err| {
 			let _ = fs::remove_file(&part);
 			Error::internal(format!("{path:?}: {err}"))
 		})
@@ -341,11 +528,23 @@ impl Directory {
 	fn path_of(&self, key: &[u8; 32]) -> PathBuf {
 		self.folder.join(format!("{}.json", hex_of(key)))
 	}
+
+	/// The card folder for one family: a sibling of its record, `<hex>.at/`.
+	fn card_dir(&self, key: &[u8; 32]) -> PathBuf {
+		self.folder.join(format!("{}.at", hex_of(key)))
+	}
+
+	fn card_path(&self, key: &[u8; 32], box_key: &[u8; 32]) -> PathBuf {
+		self
+			.card_dir(key)
+			.join(format!("{}.json", hex::encode(box_key)))
+	}
 }
 
-/// `<hex>.json` and nothing else — what [`Directory::families`] counts so
-/// the cap can't be walked past with junk filenames.
-fn is_record_name(name: &str) -> bool {
+/// `<hex>.json` and nothing else — what [`Directory::families`] counts and
+/// [`Directory::prune_cards`] walks, so neither the cap nor the membership
+/// rule can be walked past with junk filenames.
+fn is_hex_json(name: &str) -> bool {
 	name.len() == 64 + 5
 		&& name.ends_with(".json")
 		&& name[..64]
@@ -389,6 +588,12 @@ pub fn routes(dir: Option<Arc<Directory>>, fed: Option<Arc<Fed>>) -> Router {
 	};
 	let put_dir = dir.clone();
 	let put_fed = fed.clone();
+	let at_dir = dir.clone();
+	let at_fed = fed.clone();
+	let at_put_dir = dir.clone();
+	let at_put_fed = fed.clone();
+	// Both under the one `/f/` prefix the routing table already fronts: a
+	// card's path is a child of its family's, so nginx needs no new row.
 	Router::new()
 		.route(
 			&format!("{}{{key}}", crate::web::routing::DIRECTORY),
@@ -403,8 +608,21 @@ pub fn routes(dir: Option<Arc<Directory>>, fed: Option<Arc<Fed>>) -> Router {
 				async move { put_endpoint(&dir, fed.as_deref(), &key, &body).await }
 			}),
 		)
+		.route(
+			&format!("{}{{key}}/at", crate::web::routing::DIRECTORY),
+			get(move |UrlPath(key): UrlPath<String>| {
+				let dir = at_dir.clone();
+				let fed = at_fed.clone();
+				async move { get_at_endpoint(&dir, fed.as_deref(), &key).await }
+			})
+			.put(move |UrlPath(key): UrlPath<String>, body: Bytes| {
+				let dir = at_put_dir.clone();
+				let fed = at_put_fed.clone();
+				async move { put_at_endpoint(&dir, fed.as_deref(), &key, &body).await }
+			}),
+		)
 		// Refused before the handler ever sees a byte: a stranger must not
-		// stream, and a record never approaches 4 KiB.
+		// stream, and neither a record nor a card approaches 4 KiB.
 		.layer(DefaultBodyLimit::max(WIRE_MAX_BYTES))
 }
 
@@ -451,16 +669,72 @@ async fn put_endpoint(
 	}
 }
 
+/// `GET /f/{key}/at` — every card the directory holds for the family,
+/// newest first, or a literal `404` for a key it holds no record for. A
+/// family known with no cards is an empty list, not a miss.
+async fn get_at_endpoint(dir: &Directory, fed: Option<&Fed>, key: &str) -> Response {
+	let key = match path_key(key) {
+		Ok(key) => key,
+		Err(err) => return err.into_response(),
+	};
+	match dir.cards(&key, fed) {
+		Ok(Some(cards)) => json(StatusCode::OK, &cards, "reach cards"),
+		Ok(None) => StatusCode::NOT_FOUND.into_response(),
+		Err(err) => {
+			warn!("[directory] GET /f/{}/at: {err}", hex_of(&key));
+			err.into_response()
+		},
+	}
+}
+
+/// `PUT /f/{key}/at` — verify against the record held, keep the newest per
+/// box. A loser gets the held card back, exactly as a stale publisher gets
+/// the held record.
+async fn put_at_endpoint(
+	dir: &Directory,
+	fed: Option<&Fed>,
+	key: &str,
+	body: &[u8],
+) -> Response {
+	let key = match path_key(key) {
+		Ok(key) => key,
+		Err(err) => return err.into_response(),
+	};
+	let submitted = match serde_json::from_slice::<SignedReach>(body) {
+		Ok(card) => card,
+		Err(err) => {
+			return Error::invalid(format!("That body isn't a signed reach card: {err}"))
+				.into_response();
+		},
+	};
+	match dir.put_card(&key, &submitted, fed) {
+		Ok(CardPut::Accepted | CardPut::Same) => StatusCode::OK.into_response(),
+		Ok(CardPut::Kept(held)) => card_response(StatusCode::CONFLICT, &held),
+		Err(err) => err.into_response(),
+	}
+}
+
 /// The record as JSON, pretty exactly as `Fed` writes `fed/doc.json` — GET's
 /// `200` and a losing PUT's `409` are one spelling, so a publisher can
 /// compare what it has with what the directory kept.
 fn record(status: StatusCode, signed: &SignedDoc) -> Response {
-	match serde_json::to_string_pretty(signed) {
+	json(status, signed, "a record")
+}
+
+/// A held card as JSON: the answer a losing card PUT's `409` carries.
+fn card_response(status: StatusCode, card: &SignedReach) -> Response {
+	json(status, card, "a reach card")
+}
+
+/// One JSON body for every answer here that is bytes rather than a
+/// sentence — a record, a card, or a list of them.
+fn json<T: serde::Serialize>(status: StatusCode, value: &T, what: &str) -> Response {
+	match serde_json::to_string_pretty(value) {
 		Ok(body) => {
 			(status, [(header::CONTENT_TYPE, "application/json")], body).into_response()
 		},
 		Err(err) => {
-			Error::internal(format!("a record didn't serialize: {err}")).into_response()
+			Error::internal(format!("{what} didn't serialize: {err}")).into_response()
 		},
 	}
 }
@@ -471,7 +745,11 @@ mod tests {
 		body::Body,
 		http::{Method, Request},
 	};
-	use common::{federation::Doc, test_env::TmpDir};
+	use common::{
+		federation::{BoxEntry, Doc},
+		reach::{CardKey, ReachCard},
+		test_env::TmpDir,
+	};
 	use pool::release::RootKey;
 	use tower::ServiceExt;
 
@@ -712,5 +990,282 @@ mod tests {
 				"the refusal must say the spelling that works: {body:?}"
 			);
 		}
+	}
+
+	// ── the reach-card siblings (W4) ───────────────────────────────────
+
+	/// A box's card pen — `K_NODE` in a real box; its public half is what a
+	/// record names.
+	fn pen(byte: u8) -> CardKey { CardKey::from_bytes([byte; 32]) }
+
+	/// One enrolled box, dialable only when an address is given.
+	fn box_entry(key: [u8; 32], at: &[&str], root: bool) -> BoxEntry {
+		BoxEntry {
+			key,
+			household: "north".into(),
+			share: 1,
+			at: at.iter().map(|a| (*a).to_string()).collect(),
+			root,
+			blind: false,
+			mobile: false,
+			pin: vec![],
+		}
+	}
+
+	/// A record at `epoch` naming the given boxes, signed by the root. The
+	/// first box holds the root cap and an address, so the record can always
+	/// be signed again and `Doc::check`'s one-dialable-box rule holds.
+	fn record_naming(epoch: u64, keys: &[[u8; 32]]) -> SignedDoc {
+		let first = keys[0];
+		let mut doc = Doc {
+			epoch,
+			..Doc::bootstrap_at(&Doc::node_name(&first), first, "north", vec![
+				"http://north.example:4000".into(),
+			])
+		};
+		for (n, key) in keys.iter().enumerate() {
+			let at = if n == 0 {
+				vec!["http://north.example:4000"]
+			} else {
+				vec![]
+			};
+			doc
+				.boxes
+				.insert(Doc::node_name(key), box_entry(*key, &at, n == 0));
+		}
+		SignedDoc::sign(&root(), &doc).unwrap()
+	}
+
+	/// A card for `key` — signed, bounded, ready to PUT. The card's own key
+	/// is stamped by the pen, exactly as `CardKey::sign` does.
+	fn card_of(key: &CardKey, secs: u64, at: &str) -> SignedReach {
+		key
+			.sign(&ReachCard {
+				key: [0u8; 32],
+				at: vec![at.to_string()],
+				relay: String::new(),
+				secs,
+			})
+			.unwrap()
+	}
+
+	fn card_body(card: &SignedReach) -> String { serde_json::to_string(card).unwrap() }
+
+	fn at_path() -> String { format!("{}/at", root_path()) }
+
+	fn at_path_of(key: &[u8; 32]) -> String {
+		format!("{}{}/at", crate::web::routing::DIRECTORY, hex_of(key))
+	}
+
+	/// **A card is held only for a box the held record names.** No record is
+	/// a `409` that says to publish first; a stranger's card is a `409` too;
+	/// the named box's own card lands and `GET` hands it back.
+	#[tokio::test]
+	async fn a_card_is_held_only_for_a_box_the_held_record_names() {
+		let (_tmp, dir) = scratch("cards_named");
+		let router = routes(Some(dir), None);
+		let north = pen(1);
+		let stranger = pen(2);
+
+		// No record yet: there is nothing to check the card's box against.
+		let (status, body) = put(
+			&router,
+			&at_path(),
+			&card_body(&card_of(&north, 10, "http://n.example")),
+		)
+		.await;
+		assert_eq!(status, StatusCode::CONFLICT);
+		assert!(body.contains("Publish the record first"), "{body:?}");
+
+		assert_eq!(
+			put(
+				&router,
+				&root_path(),
+				&body_of(&record_naming(1, &[north.public()]))
+			)
+			.await
+			.0,
+			StatusCode::OK
+		);
+
+		// A record is held, and it doesn't name this box.
+		let (status, body) = put(
+			&router,
+			&at_path(),
+			&card_body(&card_of(&stranger, 10, "http://evil.example")),
+		)
+		.await;
+		assert_eq!(status, StatusCode::CONFLICT);
+		assert!(body.contains("isn't in the record"), "{body:?}");
+
+		// The named box's own card: taken, and answered.
+		let card = card_of(&north, 10, "http://n.example");
+		assert_eq!(
+			put(&router, &at_path(), &card_body(&card)).await.0,
+			StatusCode::OK
+		);
+		let (status, body) = get(&router, &at_path()).await;
+		assert_eq!(status, StatusCode::OK);
+		let cards: Vec<SignedReach> = serde_json::from_str(&body).unwrap();
+		assert_eq!(cards, vec![card]);
+	}
+
+	/// **`/f/{key}/at` answers the stored cards newest first; an unknown key
+	/// is a `404` and a known family with no cards is an empty list.**
+	#[tokio::test]
+	async fn cards_answer_newest_first_and_an_unknown_key_is_a_404() {
+		let (_tmp, dir) = scratch("cards_order");
+		let router = routes(Some(dir), None);
+		let north = pen(1);
+		let south = pen(2);
+		assert_eq!(
+			put(
+				&router,
+				&root_path(),
+				&body_of(&record_naming(1, &[north.public(), south.public()])),
+			)
+			.await
+			.0,
+			StatusCode::OK
+		);
+
+		// Known, no cards: an empty list, not a miss.
+		let (status, body) = get(&router, &at_path()).await;
+		assert_eq!(status, StatusCode::OK);
+		assert_eq!(body.trim(), "[]");
+
+		assert_eq!(
+			put(
+				&router,
+				&at_path(),
+				&card_body(&card_of(&north, 100, "http://n.example"))
+			)
+			.await
+			.0,
+			StatusCode::OK
+		);
+		assert_eq!(
+			put(
+				&router,
+				&at_path(),
+				&card_body(&card_of(&south, 200, "http://s.example"))
+			)
+			.await
+			.0,
+			StatusCode::OK
+		);
+		let (_, body) = get(&router, &at_path()).await;
+		let cards: Vec<SignedReach> = serde_json::from_str(&body).unwrap();
+		assert_eq!(
+			cards.iter().map(|c| c.card.secs).collect::<Vec<_>>(),
+			vec![200, 100],
+			"newest first"
+		);
+		assert_eq!(cards[0].card.key, south.public());
+
+		// A key this directory has never heard of is a miss.
+		assert_eq!(
+			get(&router, &at_path_of(&[9u8; 32])).await.0,
+			StatusCode::NOT_FOUND
+		);
+	}
+
+	/// **A newer card replaces an older one, and an older one is refused
+	/// with the held card in hand.** An identical redelivery is free; equal
+	/// `secs` with different bytes is not newer, so it is refused too —
+	/// strictly newer is the whole rule.
+	#[tokio::test]
+	async fn a_newer_card_replaces_an_older_one_and_an_older_one_is_refused() {
+		let (_tmp, dir) = scratch("cards_newest");
+		let router = routes(Some(dir), None);
+		let north = pen(1);
+		assert_eq!(
+			put(
+				&router,
+				&root_path(),
+				&body_of(&record_naming(1, &[north.public()]))
+			)
+			.await
+			.0,
+			StatusCode::OK
+		);
+
+		let older = card_of(&north, 100, "http://n.one.example");
+		let newer = card_of(&north, 200, "http://n.two.example");
+		assert_eq!(
+			put(&router, &at_path(), &card_body(&older)).await.0,
+			StatusCode::OK
+		);
+		assert_eq!(
+			put(&router, &at_path(), &card_body(&newer)).await.0,
+			StatusCode::OK
+		);
+		// The very bytes in force again are free.
+		assert_eq!(
+			put(&router, &at_path(), &card_body(&newer)).await.0,
+			StatusCode::OK
+		);
+
+		let (status, body) = put(&router, &at_path(), &card_body(&older)).await;
+		assert_eq!(status, StatusCode::CONFLICT);
+		assert_eq!(
+			serde_json::from_str::<SignedReach>(&body).unwrap(),
+			newer,
+			"the loser gets the held card"
+		);
+
+		let (_, body) = get(&router, &at_path()).await;
+		let cards: Vec<SignedReach> = serde_json::from_str(&body).unwrap();
+		assert_eq!(cards, vec![newer]);
+	}
+
+	/// **Accepting a newer record drops the cards of the boxes it dropped.**
+	/// The record is the membership; a card for a box it no longer names is
+	/// not carried by this directory.
+	#[tokio::test]
+	async fn a_newer_record_drops_the_cards_of_the_boxes_it_dropped() {
+		let (_tmp, dir) = scratch("cards_prune");
+		let router = routes(Some(dir.clone()), None);
+		let north = pen(1);
+		let south = pen(2);
+		assert_eq!(
+			put(
+				&router,
+				&root_path(),
+				&body_of(&record_naming(1, &[north.public(), south.public()])),
+			)
+			.await
+			.0,
+			StatusCode::OK
+		);
+		for (key, at) in [(&north, "http://n.example"), (&south, "http://s.example")] {
+			assert_eq!(
+				put(&router, &at_path(), &card_body(&card_of(key, 10, at)))
+					.await
+					.0,
+				StatusCode::OK
+			);
+		}
+
+		// The next record drops south.
+		assert_eq!(
+			put(
+				&router,
+				&root_path(),
+				&body_of(&record_naming(2, &[north.public()]))
+			)
+			.await
+			.0,
+			StatusCode::OK
+		);
+		let (_, body) = get(&router, &at_path()).await;
+		let cards: Vec<SignedReach> = serde_json::from_str(&body).unwrap();
+		assert_eq!(cards.iter().map(|c| c.card.key).collect::<Vec<_>>(), vec![
+			north.public()
+		]);
+		assert!(
+			!dir.card_path(&root().public(), &south.public()).exists(),
+			"south's card is gone"
+		);
 	}
 }

@@ -44,6 +44,9 @@
 //! - [`reach`] — a box's own signed word about where it is right now: a
 //!   card peers cache and reach for only when the record's seed fails
 //!   (`docs/family.md`, "Finding a family").
+//! - [`record`] — the signed placement record a client can hold: the
+//!   projection it dials with, checked against the key it already believes,
+//!   and the family's spoken name.
 
 pub mod batch;
 pub mod blobs;
@@ -57,6 +60,7 @@ pub mod hosts;
 pub mod journal;
 pub mod pocket;
 pub mod reach;
+pub mod record;
 pub mod secret;
 #[cfg(test)]
 mod test_env;

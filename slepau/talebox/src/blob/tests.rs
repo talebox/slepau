@@ -580,3 +580,59 @@ async fn a_blind_holder_may_still_be_claimed_into() {
 		"a keyless box holds ciphertext it cannot read, and verifies every byte"
 	);
 }
+
+/// **A blind holder serves what it is for.** Enrolled peers pull its
+/// ciphertext exactly as from a member — the tier keeps it out of the
+/// *plaintext* paths, never out of the blob plane, or its copy would be
+/// unpullable storage. The pull is the same node-key-authenticated GET
+/// every holder answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_blind_holder_serves_ciphertext_to_an_enrolled_peer() {
+	let (north, south) = tiered("blind_serves", Tier::Blind).await;
+	let address = north.pool.put_sealed(&dbish(48, 9)).unwrap();
+	assert!(north.plane.place(&address, &south.as_node()).unwrap());
+	assert!(
+		south.pool.store().has(&address),
+		"precondition: the blind holder has the ciphertext"
+	);
+
+	let path = format!("{}{address}", crate::web::routing::BLOB);
+	let auth = north
+		.plane
+		.key
+		.authorize("GET", &path, pool::now_secs())
+		.header();
+	let (status, bytes) = Http::fetch(&south.addr, "GET", &path, Some(auth), vec![])
+		.await
+		.unwrap();
+	assert_eq!(status, StatusCode::OK);
+	assert_eq!(
+		Address::of(&bytes),
+		address,
+		"the copy that crossed is the address's own bytes"
+	);
+}
+
+/// …and the same address on the same box answers a browser with no bytes
+/// and no page. The blob plane is node-key authenticated on every tier; a
+/// blind holder is never a browser-facing answerer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_blind_holder_answers_a_browser_with_no_bytes() {
+	let (north, south) = tiered("blind_browser", Tier::Blind).await;
+	let address = north.pool.put_sealed(&dbish(48, 10)).unwrap();
+	assert!(north.plane.place(&address, &south.as_node()).unwrap());
+	assert!(
+		south.pool.store().has(&address),
+		"precondition: the blind holder has the ciphertext"
+	);
+
+	let path = format!("{}{address}", crate::web::routing::BLOB);
+	let (status, _) = Http::fetch(&south.addr, "GET", &path, None, vec![])
+		.await
+		.unwrap();
+	assert_eq!(
+		status,
+		StatusCode::UNAUTHORIZED,
+		"a blind holder answered a browser instead of the challenge"
+	);
+}

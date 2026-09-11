@@ -413,6 +413,39 @@ fn an_owner_with_no_address_is_served_from_here() {
 	f.doc.boxes.get_mut(&f.peer).unwrap().at.clear();
 	let id = f.theirs("dabab");
 	assert!(matches!(f.get(&format!("/x/{id}")), Route::Resolve(_)));
+	// The same for an ordinary path: `foreign()` points at a box only when
+	// the record can dial it.
+	assert_eq!(f.get(&format!("/chunk/chunks/{id}")), Route::Proxy {
+		service: "chunk",
+		path: format!("/chunks/{id}")
+	});
+}
+
+/// **A blind owner is not a door either.** It holds ciphertext and no key,
+/// so a 307 to it is a caller stranded at a box whose every plaintext
+/// answer is a refusal — the same no-road answer an address-less owner
+/// gets. Its ids stay local.
+#[test]
+fn a_blind_owner_is_never_a_door() {
+	let mut f = Fixture::new();
+	let id = f.theirs("dabab");
+	f.doc.boxes.get_mut(&f.peer).unwrap().blind = true;
+	// An api call and a page: one rule, not two.
+	assert_eq!(f.get(&format!("/chunk/chunks/{id}")), Route::Proxy {
+		service: "chunk",
+		path: format!("/chunks/{id}")
+	});
+	assert_eq!(f.get(&format!("/chunk/app/{id}")), Route::Redirect {
+		permanent: false,
+		to: format!("/app/chunk/{id}")
+	});
+	// …and the door is shut because of the tier, not a fixture that forgot
+	// an address: clearing `blind` puts the 307 back.
+	f.doc.boxes.get_mut(&f.peer).unwrap().blind = false;
+	assert!(matches!(
+		f.get(&format!("/chunk/chunks/{id}")),
+		Route::Owner { .. }
+	));
 }
 
 #[test]
@@ -711,6 +744,84 @@ fn the_307_set_is_the_member_subset_of_the_holders() {
 			other => panic!("{address} should go to the member holder, got {other:?}"),
 		}
 	}
+}
+
+/// **A blind holder is in one set and never the other.** Durability counts
+/// it — it holds a verified copy for K — and serving does not: without the
+/// family key it can hand a browser nothing. The 307 rule reads exactly
+/// this relation, so it is pinned on every address, not through one
+/// address's luck.
+#[test]
+fn a_blind_holder_holds_for_k_and_never_serves() {
+	let f = Blobs::new();
+	for seed in 0..64u8 {
+		let address = an_address(&[seed; 8]);
+		assert!(
+			f.doc
+				.holders_of(&address, "")
+				.iter()
+				.any(|(node, _)| *node == f.blind),
+			"the fixture has to actually place {address} on the blind box"
+		);
+		assert!(
+			!f.doc
+				.serving_holders(&address, "")
+				.iter()
+				.any(|(node, _)| *node == f.blind),
+			"a blind holder can unseal nothing, so it is never in the 307 set"
+		);
+	}
+}
+
+/// **A holder the record cannot dial is not a door either.** The candidate
+/// set is `serving_holders`, but an address-less holder must be skipped
+/// like a stopped one — not let to end the search — or one NAT'd member
+/// would hide every road behind it.
+#[test]
+fn a_blob_307_skips_a_holder_with_no_address() {
+	let me = Doc::node_name(&[1u8; 32]);
+	let mut doc = Doc::bootstrap(&me, [1u8; 32], "north");
+	doc.dataset_defaults.blobs = Width::Count(3);
+	let nameless = Doc::node_name(&[2u8; 32]);
+	doc.boxes.insert(nameless.clone(), entry(2, "south", &[]));
+	let member = Doc::node_name(&[3u8; 32]);
+	doc
+		.boxes
+		.insert(member.clone(), entry(3, "east", &["https://east.example"]));
+	let down = BTreeSet::new();
+	let placement = Placement {
+		doc: Some(&doc),
+		me: Some(&me),
+		down: Some(&down),
+		..Default::default()
+	};
+	let mut checked = 0;
+	for seed in 0..96u8 {
+		let address = an_address(&[seed; 8]);
+		// Only an address that ranks the address-less holder first exercises
+		// the skip; everywhere else the first candidate already answers.
+		if doc
+			.serving_holders(&address, "")
+			.first()
+			.map(|(node, _)| *node)
+			!= Some(nameless.as_str())
+		{
+			continue;
+		}
+		assert_eq!(
+			route(&Blobs::path(&address), None, &Method::GET, placement),
+			Route::Holder {
+				node: member.clone(),
+				to: format!("https://east.example{}", Blobs::path(&address))
+			},
+			"the address-less holder was not skipped to reach the one with a road"
+		);
+		checked += 1;
+	}
+	assert!(
+		checked > 0,
+		"no address ranked the address-less holder first"
+	);
 }
 
 /// A holder that stopped beaconing is a hole, and the door's existing

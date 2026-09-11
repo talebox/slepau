@@ -4,10 +4,11 @@
 //!
 //! All of it reads one value — [`Placement`], bound once per request — and
 //! all of it is a pure function of that value, which is why the whole layer
-//! is unit-tested with no socket and no pool. Two properties every rule
-//! here keeps, both load-bearing and both pinned by tests next door:
-//! **an unknown prefix is local, never a refusal**, and **an owner that is
-//! down falls back to local**.
+//! is unit-tested with no socket and no pool. Three properties every rule
+//! here keeps, all load-bearing and all pinned by tests next door:
+//! **an unknown prefix is local, never a refusal**, **an owner the record
+//! cannot dial falls back to local**, and **an owner that is down falls
+//! back to local**.
 
 use std::collections::BTreeSet;
 
@@ -61,11 +62,17 @@ pub(super) enum Owned<'a> {
 impl Placement<'_> {
 	/// Whose is this id, and can they answer for it right now?
 	///
-	/// Four different situations all come out as [`Owned::Here`], on purpose:
-	/// our own prefix, an owner the doc gives no address for, an owner that
-	/// stopped beaconing, and — through [`Owned::Unknown`] at the call site —
-	/// a prefix no doc knows. **An unknown prefix is never a refusal**:
-	/// chapter 2's ids have no node prefix at all and still have to open.
+	/// Five different situations all come out as [`Owned::Here`], on purpose:
+	/// our own prefix, an owner the doc gives no address for, a **blind**
+	/// owner (ciphertext and no key — a 307 to it strands the caller), an
+	/// owner that stopped beaconing, and — through [`Owned::Unknown`] at the
+	/// call site — a prefix no doc knows. **An unknown prefix is never a
+	/// refusal**: chapter 2's ids have no node prefix at all and still have
+	/// to open.
+	///
+	/// **A box is a door iff the record can dial it**: an address to point at
+	/// and a tier that answers plaintext. [`Doc::check`] demands at least one
+	/// such box in every record, using the same predicate.
 	fn owner_of(&self, id: &str) -> Owned<'_> {
 		let Some(doc) = self.doc else {
 			return Owned::Unknown;
@@ -87,7 +94,11 @@ impl Placement<'_> {
 		if self.down.is_some_and(|down| down.contains(owner)) {
 			return Owned::Here;
 		}
-		match doc.node(owner).and_then(|entry| entry.at.first()) {
+		let door = doc
+			.node(owner)
+			.filter(|entry| entry.serves() && !entry.at.is_empty())
+			.and_then(|entry| entry.at.first());
+		match door {
 			Some(addr) => Owned::Elsewhere {
 				node: owner,
 				addr: addr.trim_end_matches('/'),
@@ -133,7 +144,13 @@ pub(super) fn blob(
 	Some(holder.unwrap_or(Route::NotFound))
 }
 
-/// The first member-tier holder of `address` that isn't us and isn't down.
+/// The first member-tier holder of `address` that isn't us, isn't down, and
+/// lists somewhere to dial — the one 307 target.
+///
+/// The candidates are [`Doc::serving_holders`] and never `holders_of`:
+/// durability counts every holder, serving counts keys. A holder with no
+/// address is no more a door than a stopped one, and it is skipped rather
+/// than fatal — one NAT'd member must not hide every road behind it.
 pub(super) fn holder_of(
 	doc: &Doc,
 	address: &Address,
@@ -153,7 +170,9 @@ pub(super) fn holder_of(
 		if placement.down.is_some_and(|down| down.contains(node)) {
 			continue;
 		}
-		let addr = entry.at.first()?;
+		let Some(addr) = entry.at.first() else {
+			continue;
+		};
 		return Some(Route::Holder {
 			node: node.to_owned(),
 			to: format!("{}{path}", addr.trim_end_matches('/')),

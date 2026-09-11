@@ -370,7 +370,7 @@ fn invert(
 		None => "It isn't where that change left it anymore.".into(),
 	};
 	let in_tree = |tree: &Tree, id: EntryId| tree.is_under(base, id) && id != base;
-	match &e.op {
+	match &e.op.op {
 		Op::TreeMkdir {
 			entry,
 			parent,
@@ -502,13 +502,14 @@ pub async fn undo(
 		// seq lands in that door's answer — nobody means to unmake it.
 		// Skipped, not refused, or every "undo everything I just did" that
 		// happened to be the first write ever would refuse whole.
-		entries.retain(|e| !matches!(&e.op, Op::TreeMkdir { entry, .. } if entry.id == base));
+		entries
+			.retain(|e| !matches!(&e.op.op, Op::TreeMkdir { entry, .. } if entry.id == base));
 
 		// The claims check, up front: an inversion that unlinks content
 		// something still points at refuses with the claimants' names, like
 		// `rm` itself would
 		for e in &entries {
-			let linked = match &e.op {
+			let linked = match &e.op.op {
 				Op::TreeLink { entry, .. } => entry.blob,
 				_ => None,
 			};
@@ -540,7 +541,7 @@ pub async fn undo(
 		for e in &entries {
 			if let Op::TreeRm {
 				entry: Some(entry), ..
-			} = &e.op
+			} = &e.op.op
 				&& let Some(b3) = entry.blob
 				&& !store::path(&b3).exists()
 			{
@@ -564,7 +565,7 @@ pub async fn undo(
 					spine
 						.oplog_since(after, usize::MAX)
 						.into_iter()
-						.find(|l| touches(&l.op, id))
+						.find(|l| touches(&l.op.op, id))
 						.map(|l| l.seq)
 				};
 				invert(&mut trial, base, e, &later)
@@ -1251,7 +1252,7 @@ mod tests {
 			.unwrap()
 			.oplog_since(0, usize::MAX)
 			.into_iter()
-			.find(|e| matches!(&e.op, Op::TreeRm { id, .. } if *id == file))
+			.find(|e| matches!(&e.op.op, Op::TreeRm { id, .. } if *id == file))
 			.map(|e| e.seq)
 			.expect("the unfiling is journaled as a removal");
 

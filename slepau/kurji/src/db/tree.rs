@@ -173,18 +173,39 @@ impl Tree {
 	/// savefile skips.
 	pub fn is_empty(&self) -> bool { self.children.is_empty() }
 
-	/// A free [`EntryId`]. Refuses rather than panics: this runs under the
-	/// db's write guard, and a panic there poisons the lock for every door
-	/// (see the hardening plan's R1).
-	fn new_id(&self) -> Result<EntryId, String> {
-		for _ in 0..12 {
-			let id = EntryId::default();
+	/// **The id a fresh entry at a slot is born with** — blake3 of
+	/// `(parent, name)`, first 8 bytes, so two boxes that ingest the same
+	/// path mint the same entry and the fold makes one entry of it
+	/// (`docs/family_services.md`, kurji). A collision with an id already in
+	/// the tree re-derives with a salt, deterministically: a third box that
+	/// saw the same collision derives the same salted id.
+	///
+	/// Refuses rather than panics: this runs under the db's write guard,
+	/// and a panic there poisons the lock for every door (see the hardening
+	/// plan's R1).
+	fn slot_id(&self, parent: EntryId, name: &str) -> Result<EntryId, String> {
+		for salt in 0u32..12 {
+			let id = Self::derive_id(parent, name, salt);
 			if id != Self::root() && !self.entries.contains_key(&id) {
 				return Ok(id);
 			}
 		}
-		log::error!("tree: new_id found no free id in 12 tries — the id space is crowded");
+		log::error!("tree: slot_id found no free id in 12 tries — the id space is crowded");
 		Err("Couldn't file that one — try again.".into())
+	}
+
+	/// One derivation of [`Tree::slot_id`]: a domain tag so these bytes can
+	/// never be mistaken for a record id, then the slot and the salt.
+	fn derive_id(parent: EntryId, name: &str, salt: u32) -> EntryId {
+		let mut hasher = blake3::Hasher::new();
+		hasher.update(b"talebox-tree-entry-v1");
+		hasher.update(&parent.inner().to_le_bytes());
+		hasher.update(name.as_bytes());
+		hasher.update(&salt.to_le_bytes());
+		let hash = hasher.finalize();
+		EntryId::from(u64::from_le_bytes(
+			hash.as_bytes()[..8].try_into().expect("8 of 32"),
+		))
 	}
 
 	/// The entry a slot points at. A miss means `children` and `entries`
@@ -372,7 +393,7 @@ impl Tree {
 			self.dirt.push(dirt);
 			return Ok(id);
 		}
-		let id = self.new_id()?;
+		let id = self.slot_id(parent, name)?;
 		let entry = Entry {
 			id,
 			kind: EntryKind::Dir,
@@ -449,7 +470,7 @@ impl Tree {
 			self.dirt.push(dirt);
 			return Ok((id, false));
 		}
-		let id = self.new_id()?;
+		let id = self.slot_id(parent, name)?;
 		let entry = Entry {
 			id,
 			kind: stat.kind,
@@ -493,7 +514,7 @@ impl Tree {
 		if self.lookup(parent, name).is_some() {
 			return Err(format!("'{name}' is already there."));
 		}
-		let id = self.new_id()?;
+		let id = self.slot_id(parent, name)?;
 		let entry = Entry {
 			id,
 			kind: EntryKind::Dir,
@@ -532,7 +553,7 @@ impl Tree {
 		if self.lookup(parent, name).is_some() {
 			return Err(format!("'{name}' is already there."));
 		}
-		let id = self.new_id()?;
+		let id = self.slot_id(parent, name)?;
 		let entry = Entry {
 			id,
 			kind: stat.kind,
@@ -1170,9 +1191,12 @@ mod test {
 		assert_eq!(tree.lookup(dir, "lease.txt"), None);
 		assert!(tree.stat(file).is_none());
 		tree.rm(dir).unwrap();
-		// rm-then-recreate: the name is free again, the id is fresh
+		// rm-then-recreate: the name is free again, and the id is the slot's
+		// again — ids derive from `(parent, name)`, not a draw, so a path
+		// that comes back is the same entry id (the rm's tombstone and the
+		// new mkdir are ordered by the fold)
 		let again = tree.mkdir(Tree::root(), "docs", "anna").unwrap();
-		assert_ne!(again, dir);
+		assert_eq!(again, dir);
 	}
 
 	/// The blob index is derived state, and derived state that can disagree
@@ -1322,5 +1346,22 @@ mod test {
 		assert!(Tree::default().is_empty());
 		let bare: Tree = serde_json::from_str("{}").unwrap();
 		assert!(bare.stat(Tree::root()).is_some());
+	}
+
+	/// **The same slot derives the same id on two boxes** — the point of
+	/// deriving entry ids from `(parent, name)` rather than drawing them:
+	/// two ingests of one path fold to one entry
+	/// (`docs/family_services.md`, kurji).
+	#[test]
+	fn the_same_slot_derives_the_same_id_on_two_boxes() {
+		let (mut a, mut b) = (Tree::default(), Tree::default());
+		let stat = stat_file(3, 1, None);
+		let (left, _) = a.upsert(Tree::root(), "shared.txt", stat, "anna").unwrap();
+		let (right, _) = b.upsert(Tree::root(), "shared.txt", stat, "bob").unwrap();
+		assert_eq!(left, right, "one path, one id, whichever box");
+
+		// A different slot is a different id.
+		let (other, _) = a.upsert(Tree::root(), "other.txt", stat, "anna").unwrap();
+		assert_ne!(other, left);
 	}
 }

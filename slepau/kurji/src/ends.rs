@@ -1140,13 +1140,17 @@ pub async fn media_post(
 		));
 	}
 
-	let id = db
+	// The spool's own name — random is fine, it is nobody's id; the
+	// *record's* id is derived from the bytes after the hash, below
+	// ([`DB::id_for_hash`]), so two boxes uploading the same content mint
+	// one record (`docs/family_services.md`, kurji).
+	let spool = db
 		.rlock()
 		.new_id()
 		.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 	// Written with a `.part` suffix first so a crash never leaves a file that looks complete,
 	// and so the final rename is atomic
-	let temp_path = path.join(format!("{}.part", id.to_quint()));
+	let temp_path = path.join(format!("{}.part", spool.to_quint()));
 	// …and owned from here on, so no exit can leave it behind — least of
 	// all the exit nobody writes code after: a client that hangs up
 	// mid-body drops this future where it stands.
@@ -1332,6 +1336,9 @@ pub async fn media_post(
 	let taken = crate::db::taken::derive(&meta, &name);
 	let media = {
 		let mut db = db.wlock();
+		let id = db
+			.id_for_hash(&b3)
+			.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 		let media = db.add(
 			Media {
 				id,

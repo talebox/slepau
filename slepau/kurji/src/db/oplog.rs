@@ -43,8 +43,9 @@ fn de_outcome<'de, D: serde::Deserializer<'de>>(
 }
 
 /// One journal row: what happened, when, and who did it — the generic
-/// shape ([`common::spine::OpEntry`]) carrying kurji's [`Op`].
-pub type OpEntry = common::spine::OpEntry<Op>;
+/// shape ([`common::spine::OpEntry`]) carrying kurji's [`Op`] behind its
+/// [`Stamped`] counter.
+pub type OpEntry = common::spine::OpEntry<super::spine::Stamped>;
 
 /// The op body. Small and replayable: [`DB::apply`] takes any sequence of
 /// these into the same state the writer had.

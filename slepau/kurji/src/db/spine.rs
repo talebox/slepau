@@ -30,15 +30,22 @@ use std::{
 	collections::{BTreeMap, BTreeSet, HashMap},
 	io::Write,
 	path::{Path, PathBuf},
+	sync::Arc,
 };
 
 use common::{
 	conf::Conf,
-	spine::{Schema, config_get_txn, config_put_raw_txn, config_put_txn, json},
+	spine::{
+		Fact, FactKey, Schema, config_get_txn, config_put_raw_txn, config_put_txn, json,
+	},
 };
 use kurji::MEDIA_FOLDER;
 use log::{error, info};
-use redb::{ReadTransaction, ReadableTableMetadata, TableDefinition, WriteTransaction};
+use redb::{
+	ReadTransaction, ReadableTable, ReadableTableMetadata, TableDefinition,
+	WriteTransaction,
+};
+use serde::{Deserialize, Serialize};
 
 use super::{
 	ClaimSource, DB, Media, MediaId,
@@ -121,24 +128,31 @@ fn load_views(txn: &ReadTransaction) -> HashMap<ViewId, View> {
 	let Ok(table) = txn.open_table(CONFIG) else {
 		return HashMap::new();
 	};
-	let raw = match table.get(K_VIEWS) {
-		Ok(Some(row)) => row.value().to_vec(),
+	match table.get(K_VIEWS) {
+		Ok(Some(row)) => views_from_bytes(row.value()),
 		// No key: this box has never held a view. Not a failure.
-		Ok(None) => return HashMap::new(),
+		Ok(None) => HashMap::new(),
 		Err(e) => {
 			error!(
 				"Couldn't read the views ({K_VIEWS}): {e}. Nothing was lost — they're \
-			        still on disk."
+				        still on disk."
 			);
-			return HashMap::new();
+			HashMap::new()
 		},
-	};
-	match serde_json::from_slice::<HashMap<ViewId, View>>(&raw) {
+	}
+}
+
+/// The decode half of [`load_views`], split out so the union receiver can
+/// read the same blob out of a write transaction (`rows_for`). Three
+/// outcomes, as the caller's doc says: no bytes, the blob decoding, and the
+/// blob salvaged one view at a time.
+fn views_from_bytes(raw: &[u8]) -> HashMap<ViewId, View> {
+	match serde_json::from_slice::<HashMap<ViewId, View>>(raw) {
 		Ok(views) => views,
 		Err(e) => {
 			// Per view, so one bad row costs one view and not the box.
 			let salvage: HashMap<ViewId, serde_json::Value> =
-				serde_json::from_slice(&raw).unwrap_or_default();
+				serde_json::from_slice(raw).unwrap_or_default();
 			let mut kept = HashMap::new();
 			let mut lost = Vec::new();
 			for (id, value) in salvage {
@@ -226,6 +240,25 @@ impl Rows {
 			&& self.public_put.is_none()
 			&& self.views_put.is_none()
 	}
+
+	/// How many row changes this diff carries — the count [`materialize`]
+	/// answers with.
+	fn touched(&self) -> usize {
+		self.records_put.len()
+			+ self.records_del.len()
+			+ self.owners_put.len()
+			+ self.owners_del.len()
+			+ self.claims_put.len()
+			+ self.claims_del.len()
+			+ self.entries_put.len()
+			+ self.entries_del.len()
+			+ self.children_put.len()
+			+ self.children_del.len()
+			+ self.taken_put.len()
+			+ self.taken_del.len()
+			+ self.public_put.iter().count()
+			+ self.views_put.iter().count()
+	}
 }
 
 /// Kurji's [`Schema`]: the six state tables, savefile-shaped [`DBData`],
@@ -245,10 +278,38 @@ fn val<T: serde::Serialize + ?Sized>(out: &mut dyn Write, v: &T) -> Result<(), S
 	serde_json::to_writer(out, v).map_err(|e| e.to_string())
 }
 
+/// **One fact's counter, beside its body** — the `Stamped` pattern auth,
+/// zarci and progra use (`docs/family_services.md`, kurji).
+///
+/// The counter is the author's own: the ordinal of the fact in the
+/// sequence *they* minted, never a wall clock and never an arrival order. A
+/// box derives its next counter from every fact of that author its log
+/// already holds ([`common::spine::Spine::next_counter`]), so a write made
+/// after seeing a peer's fact sorts after it; two boxes that wrote
+/// concurrently tie on the counter and the fold breaks the tie by author,
+/// then by the fact's own id.
+///
+/// **The body is flattened**, so the JSON an entry has always been keeps
+/// its spelling: `op` is the tag and the body sits beside it at the top
+/// level. The counter defaults, so an entry written before this build
+/// still reads — it sorts at zero, below anything this build mints.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Stamped {
+	/// The author's ordinal for this fact.
+	#[serde(default)]
+	pub counter: u64,
+	#[serde(flatten)]
+	pub op: Op,
+}
+
+impl Stamped {
+	pub fn new(counter: u64, op: Op) -> Self { Self { counter, op } }
+}
+
 impl Schema for KurjiSchema {
 	const SERVICE: &'static str = "kurji";
 	type Data = DBData;
-	type Op = Op;
+	type Op = Stamped;
 	type Rows = Rows;
 
 	fn rows_empty(rows: &Rows) -> bool { rows.is_empty() }
@@ -770,6 +831,10 @@ pub fn boot(conf: &'static Conf) -> DB {
 		// rebuild an empty world over it
 		panic!("Couldn't open the spine at {path:?}: {e}");
 	});
+	// The fact key goes in before anything can commit: a box that signs its
+	// heads signs its facts with the same key, and the log already on disk
+	// has its next ops signed too.
+	sign_facts(&spine);
 	if spine.initialized() {
 		return load(spine);
 	}
@@ -799,7 +864,7 @@ pub fn boot(conf: &'static Conf) -> DB {
 		// them would be losing the last thing the box did.
 		let mut db = DB::from(data);
 		for entry in &ops {
-			db.apply(&entry.op);
+			db.apply(&entry.op.op);
 		}
 		adopt(&mut db, spine);
 		db
@@ -913,6 +978,331 @@ fn read_db(spine: &Spine) -> Result<DB, String> {
 	))
 }
 
+/// What the log can speak for — the only rows a fold is allowed to touch
+/// (chunk's conservative rule, `docs/family_services.md`'s checklist 4).
+///
+/// A row no fact accounts for survives: a savefile import, a derived index
+/// row, a view from before facts existed. The fold is a partial view of the
+/// world, and materializing it must not delete the rest of it.
+#[derive(Default)]
+struct Spoken {
+	media: BTreeSet<MediaId>,
+	claims: BTreeSet<MediaId>,
+	public_services: BTreeSet<String>,
+	views: BTreeSet<ViewId>,
+	entries: BTreeSet<EntryId>,
+	slots: BTreeSet<(EntryId, String)>,
+}
+
+/// The ids and slots this log's facts can speak for. Takes ops rather than
+/// facts because the union receiver reads them from a write transaction
+/// ([`rows_for`]) and the repair path from [`Spine::facts`].
+fn spoken_for<'a>(ops: impl Iterator<Item = &'a Op>) -> Spoken {
+	let mut spoken = Spoken::default();
+	for op in ops {
+		match op {
+			Op::MediaAdd { media, .. } => {
+				spoken.media.insert(media.id);
+			},
+			Op::OwnerAdd { id, .. }
+			| Op::OwnerDel { id, .. }
+			| Op::MediaDel { id }
+			| Op::CounterSet { id, .. }
+			| Op::MediaPatch { id, .. } => {
+				spoken.media.insert(*id);
+			},
+			Op::ClaimsSet { ids, .. } => {
+				spoken.claims.extend(ids.iter().copied());
+			},
+			Op::PublicSet { service, .. } => {
+				spoken.public_services.insert(service.clone());
+			},
+			Op::ViewSet { view } => {
+				spoken.views.insert(view.id);
+			},
+			Op::ViewDel { id } => {
+				spoken.views.insert(*id);
+			},
+			Op::TreeMkdir {
+				entry,
+				parent,
+				name,
+			}
+			| Op::TreeUpsert {
+				entry,
+				parent,
+				name,
+			}
+			| Op::TreeLink {
+				entry,
+				parent,
+				name,
+			} => {
+				spoken.entries.insert(entry.id);
+				spoken.slots.insert((*parent, name.clone()));
+			},
+			Op::TreeMv {
+				id,
+				from_parent,
+				from_name,
+				parent,
+				name,
+			} => {
+				spoken.entries.insert(*id);
+				spoken.slots.insert((*from_parent, from_name.clone()));
+				spoken.slots.insert((*parent, name.clone()));
+			},
+			Op::TreeRm {
+				id, parent, name, ..
+			} => {
+				spoken.entries.insert(*id);
+				spoken.slots.insert((*parent, name.clone()));
+			},
+		}
+	}
+	spoken
+}
+
+/// The rows the materializer must diff against on the *unspoken* side of
+/// each table: ownership and timeline rows are restated per spoken record,
+/// and the two whole-blob registers (views, public grants) are merged so a
+/// row no fact accounts for survives.
+#[derive(Default)]
+struct Current {
+	owners: BTreeMap<String, BTreeSet<MediaId>>,
+	taken: BTreeMap<MediaId, Vec<(String, i64)>>,
+	views: BTreeMap<ViewId, View>,
+	public_sources: BTreeSet<ClaimSource>,
+}
+
+/// [`Current`] read from the transaction's own tables — the rows as they
+/// stand before this adoption writes them.
+fn current_rows_txn(txn: &WriteTransaction) -> Result<Current, String> {
+	let err = |e: &dyn std::fmt::Display| e.to_string();
+	let mut current = Current::default();
+	let owners = txn.open_table(OWNERS).map_err(|e| err(&e))?;
+	for row in owners.range::<(&str, u64)>(..).map_err(|e| err(&e))? {
+		let (k, _) = row.map_err(|e| err(&e))?;
+		let (owner, id) = k.value();
+		current
+			.owners
+			.entry(owner.to_string())
+			.or_default()
+			.insert(id.into());
+	}
+	drop(owners);
+	let taken = txn.open_table(TAKEN).map_err(|e| err(&e))?;
+	for row in taken.range::<(&str, i64, u64)>(..).map_err(|e| err(&e))? {
+		let (k, _) = row.map_err(|e| err(&e))?;
+		let (owner, ts, id) = k.value();
+		current
+			.taken
+			.entry(id.into())
+			.or_default()
+			.push((owner.to_string(), ts));
+	}
+	drop(taken);
+	let config = txn.open_table(CONFIG).map_err(|e| err(&e))?;
+	if let Ok(Some(row)) = config.get(K_VIEWS) {
+		current.views = views_from_bytes(row.value()).into_iter().collect();
+	}
+	if let Ok(Some(row)) = config.get(K_PUBLIC_SOURCES) {
+		current.public_sources = serde_json::from_slice(row.value()).unwrap_or_default();
+	}
+	Ok(current)
+}
+
+/// [`Current`] derived from a whole export — the repair path's
+/// ([`materialize`]), where the rows are already a value.
+fn current_of(data: &DBData) -> Current {
+	let mut current = Current {
+		owners: data.by_owner.clone(),
+		views: data.views.clone(),
+		public_sources: data.public_sources.clone(),
+		..Default::default()
+	};
+	for media in &data.media {
+		let Some(taken) = media.taken else { continue };
+		for owner in data
+			.by_owner
+			.iter()
+			.filter(|(_, ids)| ids.contains(&media.id))
+		{
+			current
+				.taken
+				.entry(media.id)
+				.or_default()
+				.push((owner.0.clone(), taken.ts));
+		}
+	}
+	current
+}
+
+/// The row diff that makes the state tables say what `data` says, over the
+/// ids the log can speak for and nothing else. One builder for the repair
+/// path ([`materialize`]) and the union receiver's transaction
+/// ([`rows_for`]), so the two can never disagree about which rows a fold
+/// owns.
+fn rows_against(spoken: &Spoken, data: &DBData, current: &Current) -> Rows {
+	let mut rows = Rows::default();
+	let records: HashMap<MediaId, &Media> =
+		data.media.iter().map(|media| (media.id, media)).collect();
+	// Inside out, once: a spoken id's current owners, so the per-id walk is a
+	// point lookup rather than a scan of every ownership on the box.
+	let mut held_by: BTreeMap<MediaId, Vec<&str>> = BTreeMap::new();
+	for (owner, ids) in &current.owners {
+		for id in ids {
+			held_by.entry(*id).or_default().push(owner.as_str());
+		}
+	}
+	for id in &spoken.media {
+		// Restate the record, its ownerships and its timeline rows whole:
+		// every row this id currently has goes, and the fold's come back.
+		rows.records_del.push(*id);
+		for owner in held_by.get(id).into_iter().flatten() {
+			rows.owners_del.push(((*owner).to_string(), *id));
+		}
+		if let Some(taken) = current.taken.get(id) {
+			for (owner, ts) in taken {
+				rows.taken_del.push((owner.clone(), *ts, *id));
+			}
+		}
+		if let Some(media) = records.get(id) {
+			rows.records_put.push((*media).clone());
+			for (owner, ids) in &data.by_owner {
+				if ids.contains(id) {
+					rows.owners_put.push((owner.clone(), *id));
+					if let Some(taken) = media.taken {
+						rows.taken_put.push((owner.clone(), taken.ts, *id));
+					}
+				}
+			}
+		}
+	}
+	for id in &spoken.claims {
+		rows.claims_del.push(*id);
+		if let Some(sources) = data.claims.get(id) {
+			rows
+				.claims_put
+				.push((*id, serde_json::to_vec(sources).unwrap_or_default()));
+		}
+	}
+	if !spoken.views.is_empty() {
+		// A whole-map register: the spoken ids are the fold's, the rest keep
+		// whatever row no fact can account for.
+		let mut views = current.views.clone();
+		for id in &spoken.views {
+			views.remove(id);
+		}
+		for (id, view) in &data.views {
+			views.insert(*id, view.clone());
+		}
+		rows.views_put = Some(serde_json::to_vec(&views).unwrap_or_default());
+	}
+	for id in &spoken.entries {
+		rows.entries_del.push(*id);
+		if let Some(entry) = data.tree.stat(*id) {
+			rows.entries_put.push(entry.clone());
+		}
+	}
+	for (parent, name) in &spoken.slots {
+		rows.children_del.push((*parent, name.clone()));
+		if let Some(id) = data.tree.lookup(*parent, name) {
+			rows.children_put.push((*parent, name.clone(), id));
+		}
+	}
+	if !spoken.public_services.is_empty() {
+		let mut public = current.public_sources.clone();
+		public.retain(|source| !spoken.public_services.contains(&source.service));
+		public.extend(data.public_sources.iter().cloned());
+		rows.public_put = Some(serde_json::to_vec(&public).unwrap_or_default());
+	}
+	rows
+}
+
+/// [`Spine::union_facts_with`]'s rows half: the same diff [`materialize`]
+/// builds, off the transaction's own tables — the rows as they stand before
+/// `apply_rows`, and the log as the transaction made it, the fresh facts
+/// already in it. The ids come from the whole log, not only the new
+/// arrivals: a fact that landed in an earlier cargo still speaks for its
+/// rows.
+fn rows_for(
+	txn: &WriteTransaction,
+	_fresh: &[Fact<Stamped>],
+	data: &DBData,
+) -> Result<Rows, String> {
+	let entries = Spine::oplog_since_txn(txn, 0, usize::MAX)?;
+	let spoken = spoken_for(entries.iter().map(|entry| &entry.op.op));
+	let current = current_rows_txn(txn)?;
+	Ok(rows_against(&spoken, data, &current))
+}
+
+/// **The union receiver's one call**: adopt the facts, fold them, and make
+/// the rows say what the fold says — one durable transaction
+/// ([`Spine::union_facts_with`]), so a crash cannot leave rows behind the
+/// log boot trusts. Answers how many facts were new and the state the whole
+/// log now folds to.
+pub fn adopt_facts(
+	spine: &Spine,
+	facts: &[Fact<Stamped>],
+) -> Result<(usize, DBData), String> {
+	spine.union_facts_with(facts, rows_for)
+}
+
+/// **Writes the fold back into the state tables** — the repair half of
+/// "the log is the truth, the rows are its cache" (`docs/replication.md`,
+/// "The engine"). A union receiver does not call this: its rows land in
+/// the same transaction as its facts ([`adopt_facts`]). This is the repair
+/// entry point for the day the rows and the log disagree.
+///
+/// **Only the ids this spine's log can speak for are touched** (chunk's
+/// rule): a row no fact accounts for — a savefile import, a derived row, a
+/// pre-fact view — is left exactly where it was. Idempotent: materializing
+/// the same fold twice is one commit of the same rows.
+///
+/// Answers how many row changes were written.
+pub fn materialize(spine: &Spine, data: &DBData) -> Result<usize, String> {
+	let facts = spine.facts();
+	if facts.is_empty() {
+		return Ok(0);
+	}
+	let spoken = spoken_for(facts.iter().map(|fact| &fact.op.op));
+	let current = current_of(&spine.export()?);
+	let rows = rows_against(&spoken, data, &current);
+	let touched = rows.touched();
+	if !rows.is_empty() {
+		spine.try_commit(rows, Vec::new(), "", true)?;
+	}
+	Ok(touched)
+}
+
+/// The in-memory state a union receiver swaps in after its one
+/// transaction: the rows exactly as redb now holds them — [`load`]'s
+/// shape, plus the rows no fact can speak for, which the fold alone doesn't
+/// hold.
+pub fn reload(spine: &Arc<Spine>) -> Result<DB, String> {
+	let mut db = read_db(spine)?;
+	db.attach_spine_arc(Arc::clone(spine));
+	Ok(db)
+}
+
+/// Installs this box's fact key, when it has one, so every op committed
+/// from here on carries a proof (`docs/family_cutover.md` §2).
+///
+/// **No `K_NODE` in reach is the test shape**, and a keyless spine takes
+/// unsigned facts on purpose; production always has the key, minted at
+/// pool open. A key file that is there and unreadable is neither shape, and
+/// carrying on would silently return to signing nothing — so that one is
+/// fatal, like a spine that won't open.
+fn sign_facts(spine: &Spine) {
+	let path = Path::new(pool::K_NODE.as_str());
+	match FactKey::load(path) {
+		Ok(key) => spine.sign_facts_with(key),
+		Err(pool::PoolError::NotFound(_)) => {},
+		Err(e) => panic!("Couldn't load the node key at {path:?}: {e}"),
+	}
+}
+
 /// A `DB` already in hand, written into a fresh spine in one
 /// transaction, counts verified before the commit — the pool-head rung
 /// of first boot ([`boot`]), where the ops have been folded into state
@@ -923,6 +1313,7 @@ fn read_db(spine: &Spine) -> Result<DB, String> {
 /// D1): its `DBData` goes straight to [`import`], with no `DB` in
 /// between to convert back out of.
 pub fn adopt(db: &mut DB, spine: Spine) {
+	sign_facts(&spine);
 	import(&DBData::from(&*db), &spine);
 	db.attach_spine(spine);
 }
@@ -1989,7 +2380,7 @@ mod test {
 
 		let mut fresh = DB::default();
 		for entry in &ops {
-			fresh.apply(&entry.op);
+			fresh.apply(&entry.op.op);
 		}
 		assert_eq!(
 			canonical(&fresh),
@@ -2164,7 +2555,7 @@ mod test {
 		let op_ids: BTreeSet<MediaId> = spine
 			.oplog_since(0, usize::MAX)
 			.iter()
-			.filter_map(|entry| match &entry.op {
+			.filter_map(|entry| match &entry.op.op {
 				Op::MediaAdd { media, .. } => Some(media.id),
 				_ => None,
 			})

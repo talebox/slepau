@@ -12,6 +12,7 @@ pub mod db;
 pub mod ends;
 pub mod ingest;
 pub mod librarian;
+pub mod relay;
 pub mod serve;
 pub mod socket;
 #[cfg(test)]

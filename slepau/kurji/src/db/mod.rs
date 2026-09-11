@@ -22,6 +22,9 @@ pub mod def;
 pub mod extract;
 pub mod facts;
 pub mod facts_mine;
+#[cfg(test)]
+pub(crate) mod fixture;
+pub mod fold;
 pub mod meta;
 pub mod oplog;
 pub mod plan;
@@ -32,6 +35,7 @@ pub mod task;
 pub mod tiff;
 pub mod tool;
 pub mod tree;
+pub mod union;
 pub mod version;
 pub mod view;
 pub mod views;

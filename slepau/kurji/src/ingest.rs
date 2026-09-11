@@ -215,8 +215,8 @@ async fn record_landed(
 			)
 		},
 	};
-	// A refused id (see `DB::new_id`) is the door's only failure here, and
-	// it is carried out of the guarded block rather than returned from
+	// A refused id (see `DB::id_for_hash`) is the door's only failure here,
+	// and it is carried out of the guarded block rather than returned from
 	// inside it.
 	let mut refused: Option<String> = None;
 	let answer = {
@@ -262,7 +262,7 @@ async fn record_landed(
 			|| match meta {
 				// The store has them — this door's own land, settled, or a
 				// blob that was already here: on record from now on
-				Some(meta) if held => match db.new_id() {
+				Some(meta) if held => match db.id_for_hash(&b3) {
 					Ok(id) => {
 						db.add(
 							Media {

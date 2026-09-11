@@ -30,7 +30,7 @@ use hyper::StatusCode;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tower_http::timeout::TimeoutLayer;
 
-use crate::{attic, canon, db, ends, ingest, librarian, socket, timeline, views};
+use crate::{attic, canon, db, ends, ingest, librarian, relay, socket, timeline, views};
 
 pub const SERVICE: &str = "kurji";
 pub const GREETING: &str = "\
@@ -196,6 +196,17 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// savefile (or pool head, or legacy backup) imports into it exactly once
 	let db = db::spine::boot(conf);
 	let db = Arc::new(RwLock::new(db));
+
+	// Where a cargo of facts that arrived from another box becomes this
+	// box's log. Registered on the plane, unconditionally — who may write
+	// this dataset is the record's runtime answer, and the fence is what
+	// refuses what this box may not take, on this path as on every other.
+	if let Some(plane) = common::node::Plane::current() {
+		plane.register_intake(
+			SERVICE,
+			Arc::new(relay::Relay::new(db.clone(), resource_tx.clone())),
+		);
+	}
 	// Handed out once, the way the conversion service takes `task_wake`:
 	// the serving doors mark a record here after their guards drop, and
 	// nothing on that path opens a transaction (the hardening plan's P2).

@@ -19,7 +19,7 @@ use super::{
 	oplog::Op,
 	plan::{self, Plan, VERSIONS_CAP},
 	probe::SourceKind,
-	spine::Rows,
+	spine::{Rows, Stamped},
 	taken::{self, Taken},
 	task::Task,
 	tree,
@@ -137,6 +137,12 @@ impl DB {
 	/// the db's guard, and a panic there poisons the lock for every door
 	/// (see the hardening plan's R1). The error is the sentence a door
 	/// hands the person.
+	///
+	/// **Not what a new record's id is** (`docs/family_services.md`,
+	/// kurji): a random draw cannot promise that two boxes uploading the
+	/// same bytes mint one record. Births go through [`DB::id_for_hash`];
+	/// this stays for the callers that need a name for something that is not
+	/// a record — an upload's temp spool, a test fixture.
 	pub fn new_id(&self) -> Result<MediaId, String> {
 		for _ in 0..12 {
 			let id = MediaId::default();
@@ -145,6 +151,37 @@ impl DB {
 			}
 		}
 		log::error!("new_id found no free id in 12 tries — the id space is crowded");
+		Err("Couldn't file that one — try again.".into())
+	}
+
+	/// **The id a record for these bytes is born with** — the first 8 bytes
+	/// of the blake3 as a proquint, as `docs/family_services.md` decides,
+	/// so two boxes that uploaded the same bytes derive one [`MediaId`] and
+	/// the fold sees one record. A collision with an id already on the box
+	/// re-derives with a salt (the address and the salt hashed, first 8
+	/// bytes), deterministically.
+	///
+	/// **The salt is a local repair, not a cross-box promise.** A box that
+	/// holds the colliding record derives the salted id while a box that
+	/// never saw it derives the unsalted one, so that pair *can* fork — and
+	/// the plan's "the fold dedupes by hash first" is the merge half that
+	/// would close it. This fold keys by id and does not remap a collision,
+	/// which is the honest trade for a 2^-64 event: named, not hidden.
+	pub fn id_for_hash(&self, b3: &super::meta::BlobHash) -> Result<MediaId, String> {
+		let base = b3.quint();
+		if !self.media.contains(base) {
+			return Ok(base);
+		}
+		for salt in 1u32..12 {
+			let mut hasher = blake3::Hasher::new();
+			hasher.update(b3.hex().as_bytes());
+			hasher.update(&salt.to_le_bytes());
+			let id = super::meta::digest_to_quint(&hasher.finalize());
+			if !self.media.contains(id) {
+				return Ok(id);
+			}
+		}
+		log::error!("id_for_hash found no free id in 12 tries — the id space is crowded");
 		Err("Couldn't file that one — try again.".into())
 	}
 
@@ -2122,6 +2159,15 @@ impl DB {
 	/// Hands rows + ops to the spine, when there is one, and answers the
 	/// op-log seqs it wrote. `DB`s without a spine (every unit test, exactly
 	/// the savefile-era shape) skip it and answer nothing.
+	///
+	/// **Every op is stamped with the author's next counter here** — the one
+	/// place a fact is minted, so no caller has to remember to
+	/// (`docs/family_services.md`, kurji). The counter is the spine's own
+	/// ([`common::spine::Spine::next_counter`]: one above every fact of that
+	/// author this log holds); facts adopted from a peer carry the counter
+	/// their author gave them ([`DB::absorb_facts`]), and this only numbers
+	/// what *this* box writes. A `DB` with no spine writes nothing, stamped
+	/// or otherwise.
 	pub(crate) fn spine_commit(
 		&self,
 		rows: Rows,
@@ -2131,10 +2177,9 @@ impl DB {
 	) -> Vec<u64> {
 		#[cfg(test)]
 		test_counters::bump(&test_counters::COMMITS);
-		if let Some(spine) = &self.spine {
-			spine.commit(rows, ops, actor, durable)
-		} else {
-			Vec::new()
+		match &self.spine {
+			Some(spine) => spine.commit(rows, stamp(spine, actor, ops), actor, durable),
+			None => Vec::new(),
 		}
 	}
 
@@ -2152,7 +2197,7 @@ impl DB {
 		#[cfg(test)]
 		test_counters::bump(&test_counters::COMMITS);
 		match &self.spine {
-			Some(spine) => spine.try_commit(rows, ops, actor, durable),
+			Some(spine) => spine.try_commit(rows, stamp(spine, actor, ops), actor, durable),
 			None => Ok(Vec::new()),
 		}
 	}
@@ -2246,8 +2291,15 @@ impl DB {
 	/// it, the map is the truth (the savefile-era shape, and every unit
 	/// test), and a cap on it would be a way to lose records.
 	pub(crate) fn attach_spine(&mut self, spine: super::spine::Spine) {
+		self.attach_spine_arc(Arc::new(spine));
+	}
+
+	/// [`DB::attach_spine`] for a spine already behind its `Arc` — the
+	/// union receiver's reload, which must not drop the handle the relay
+	/// and the seal lane are holding.
+	pub(crate) fn attach_spine_arc(&mut self, spine: Arc<super::spine::Spine>) {
 		self.media.bound(*kurji::MEDIA_CACHE_RECORDS);
-		self.spine = Some(std::sync::Arc::new(spine));
+		self.spine = Some(spine);
 	}
 
 	/// How many records this box holds — cold rows included.
@@ -2378,6 +2430,23 @@ impl DB {
 			}
 		}
 	}
+}
+
+/// One commit's ops, each with the author's next counter beside its body —
+/// the one place a fact is minted (`docs/family_services.md`, kurji, the
+/// `Stamped` pattern). The first is one above the highest fact of that
+/// author the log already holds; a batch numbers its ops consecutively, so
+/// a commit's order inside itself is the order it was made.
+fn stamp(spine: &super::spine::Spine, actor: &str, ops: Vec<Op>) -> Vec<Stamped> {
+	let mut counter = spine.next_counter(actor);
+	ops
+		.into_iter()
+		.map(|op| {
+			let stamped = Stamped::new(counter, op);
+			counter += 1;
+			stamped
+		})
+		.collect()
 }
 
 /// The state rows one batch of tree ops implies, appended to `rows` —

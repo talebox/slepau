@@ -462,10 +462,10 @@ impl DBAuth {
 	///
 	/// The values land in `knobs.json`, which every service on this box
 	/// reads off the disk; auth is the only writer, and it seals what it
-	/// wrote as `<node>/knobs` so a restored box comes back with its
-	/// choices. Two of the knobs are auth's own — how long a sign-in lasts
-	/// and what everyone gets — so this re-reads them into the fields the
-	/// mint path uses, in the same breath.
+	/// wrote as `knobs` so a restored box comes back with its choices. Two of
+	/// the knobs are auth's own — how long a sign-in lasts and what everyone
+	/// gets — so this re-reads them into the fields the mint path uses, in
+	/// the same breath.
 	///
 	/// **The keeper's** (Decision 5). Both are box-wide defaults: an admin
 	/// who could set `everyone gets media_limit: 0` would be running the box

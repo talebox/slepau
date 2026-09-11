@@ -17,7 +17,6 @@
 //! names and counts — a page of every view's members would bloat a plain
 //! "what views do I have" answer for nothing the question asked.
 
-use common::utils::MutexRecover;
 use serde_json::{Value, json};
 
 use super::lanli_client::get_json;
@@ -169,6 +168,7 @@ mod tests {
 		response::IntoResponse,
 		routing::get,
 	};
+	use common::utils::MutexRecover;
 
 	use super::*;
 

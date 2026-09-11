@@ -16,13 +16,12 @@ use pasetors::{
 use crate::UserClaims;
 
 lazy_static! {
-	/// The family's shared PASETO pair — the **old path**, kept exactly as it
-	/// was until the deletion wave retires it: a token carrying
-	/// `iss = talebox` signs with `KP.secret` and verifies with `KP.public`,
-	/// so a box needs only `K_PUBLIC` to verify — the shape blind holders
-	/// need. A box-signed session never touches this pair
-	/// ([`crate::session`]). The old symmetric `K_PRIVATE` is out of the
-	/// token path entirely.
+	/// The shared PASETO pair, now **service tokens only** ([`crate::service`]):
+	/// a service token carries `iss = talebox` and signs with `KP.secret`,
+	/// verified with `KP.public`. Sessions never touch it — they are signed by
+	/// the box's own node key and verified against the record in force
+	/// ([`crate::session`]), so this pair's remaining job is inside-the-box
+	/// proof and nothing a member holds.
 	pub static ref KP: AsymmetricKeyPair::<V4> = public_key();
 }
 
@@ -104,10 +103,11 @@ pub async fn authenticate(req: Request, next: Next) -> Result<Response, StatusCo
 /// revoked, and still can't be read ([`UserClaims::try_from`]), which is a
 /// sentence for the holder rather than a silent `public`.
 ///
-/// The key half is [`crate::session::resolve`]'s: the token's `iss` picks
-/// between the old shared key and the record's per-box key, and this is
-/// where "the record in force" is fetched from — the plane's `Fed` in the
-/// one binary, `None` in a dev binary.
+/// The key half is [`crate::session::resolve`]'s: the untrusted `iss` picks
+/// the box key the record names for it, and this is where "the record in
+/// force" is fetched from — the plane's `Fed` in the one binary, the
+/// `K_ROOT_PUB`-verified file on disk otherwise. A box with no record in
+/// force resolves nobody's session.
 ///
 /// The watermark is asked *before* the shape, off the raw claims: a revoked
 /// member gets `public`, never a diagnosis of a login they no longer have.

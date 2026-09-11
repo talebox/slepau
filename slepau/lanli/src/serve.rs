@@ -407,20 +407,11 @@ mod tests {
 		(Arc::new(RwLock::new(db)), told, profile)
 	}
 
-	/// A member's own cookie, signed by this box — issuer and audience the
-	/// literal `talebox`, exactly as auth's own `mint` writes them (its
-	/// `mint` is `pub(crate)`, so this is the nearest a neighbour crate
-	/// gets).
-	fn cookie(user: &str) -> String {
-		crate::test_keys();
-		let mut claims = pasetors::claims::Claims::new().unwrap();
-		claims.issuer("talebox").unwrap();
-		claims.audience("talebox").unwrap();
-		claims.add_additional("user", user).unwrap();
-		let token =
-			pasetors::public::sign(&auth::validate::KP.secret, &claims, None, None).unwrap();
-		format!("auth={token}")
-	}
+	/// A member's own cookie — the session a login would set: box-signed
+	/// under `talebox-session-v1` by the key [`crate::test_env`] installs,
+	/// and verified against the record in force, exactly as
+	/// `auth::session::resolve` reads it.
+	fn cookie(user: &str) -> String { format!("auth={}", crate::test_env::token(user)) }
 
 	/// One request, the way nginx hands one over.
 	///

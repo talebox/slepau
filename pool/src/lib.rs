@@ -123,8 +123,8 @@ mod tests_release;
 
 use crate::{
 	head::{
-		Applied, Head, HeadFiles, Heads, HighWater, MANIFEST_FORMAT, Manifest, NodeKey,
-		SignedHead,
+		Applied, HEAD_FORMAT, Head, HeadFiles, Heads, HighWater, MANIFEST_FORMAT, Manifest,
+		NodeKey, SignedHead,
 	},
 	scrub::{
 		GcResult, GcSkipped, HEAL_FILE, HealLedger, HealOpts, HealResult, Retention,
@@ -175,8 +175,8 @@ lazy_static! {
 /// The family's standard keyring — what `escrow seal` carries when nobody
 /// names secrets, and what first boot escrows. One list, one place, because
 /// a kit that rebuilds the estate but not the ability to ship the family a
-/// new binary is half a kit; auth's three (`K_SECRET`, `K_PUBLIC`,
-/// `K_PRIVATE`) come from the environment both ends already share.
+/// new binary is half a kit; auth's pair (`K_SECRET`, `K_PUBLIC`) comes
+/// from the environment both ends already share.
 ///
 /// `(name, path)` pairs; the name is the filename the kit stores it under.
 /// Paths that don't exist are still listed — the caller decides whether
@@ -188,9 +188,6 @@ pub fn default_keyring(family: &Path, node: &Path) -> Vec<(String, PathBuf)> {
 			.into(),
 		env::var("K_PUBLIC")
 			.unwrap_or_else(|_| "keys/public.k".into())
-			.into(),
-		env::var("K_PRIVATE")
-			.unwrap_or_else(|_| "keys/private.k".into())
 			.into(),
 		family.into(),
 		node.into(),
@@ -1253,9 +1250,7 @@ impl Pool {
 		// writer can never sign the same seq and silently replace this head.
 		let signed = self.heads.accept_next(dataset, want_seq, |seq| {
 			self.node.sign(Head {
-				// The head's own layout, decided by what it carries: a seal with
-				// no news is still a head every box in the federation can verify.
-				format: applied.head_format(),
+				format: HEAD_FORMAT,
 				dataset: dataset.into(),
 				manifest,
 				seq,

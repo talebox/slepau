@@ -42,11 +42,15 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use common::utils::MutexRecover;
+use common::{
+	federation::{Doc, Fed},
+	utils::MutexRecover,
+};
 use pasetors::{
 	keys::{AsymmetricKeyPair, Generate},
 	version4::V4,
 };
+use pool::{head::NodeKey, release::RootKey};
 
 use crate::tmp::TmpDir;
 
@@ -82,6 +86,34 @@ pub const GRANDMA: (&str, &str) = ("grandma", "grandma's pass");
 /// the dev lanes (4000–4007, 8000, 8123, 8140, 8160).
 const PORT_BASE: u16 = 21000;
 const PORT_SPAN: u16 = 2000;
+
+/// Founds a gate-off box the way first boot would have: a root key, the
+/// epoch-1 record it signs, and the node key that record names.
+///
+/// Sessions are box-signed and the record is the CA (`auth::session`), so a
+/// box with no doc in force mints nothing — `auth::ends::mint` refuses by
+/// name after the cutover. Every suite but the ceremony's boots past the
+/// gate (`TALEBOX_FIRST_BOOT=0`), and this is the record the gate would have
+/// signed for it.
+///
+/// Written only when there isn't one: a suite that tears a doc, or signs its
+/// own over one, has to see *its* bytes on the next boot.
+fn found_a_gate_off_box(dir: &Path, ports: &Ports) {
+	if dir.join("pool/fed/doc.json").exists() {
+		return;
+	}
+	let root = RootKey::load_or_mint(&dir.join("root.k"), &dir.join("root.pub"))
+		.expect("a family root");
+	let node = NodeKey::load_or_mint(&dir.join("node.k")).expect("a node key");
+	let name = Doc::node_name(&node.public());
+	// One road: this box's own door, so the record passes its own `check`
+	// ("a record needs one box anyone can dial").
+	let at = vec![format!("http://127.0.0.1:{}", ports.web)];
+	Fed::open(&dir.join("pool"), root.public())
+		.expect("a federation beside the pool")
+		.sign(&root, &Doc::bootstrap_at(&name, node.public(), &name, at))
+		.expect("the founding record to sign");
+}
 
 /// A port nothing is listening on **and nothing else in this process has
 /// been given**.
@@ -247,7 +279,6 @@ pub fn cli_env(dir: &Path) -> Vec<(String, String)> {
 		("K_ROOT_PUB", p("root.pub")),
 		("K_SECRET", p("secret.k")),
 		("K_PUBLIC", p("public.k")),
-		("K_PRIVATE", p("private.k")),
 		("K_RELEASE", p("release.k")),
 		("K_RELEASE_PUB", p("release.pub")),
 		("K_APK_KEYSTORE", p("apk-release.jks")),
@@ -272,6 +303,23 @@ pub fn cli(dir: &Path, args: &[&str]) -> Output {
 		cmd.env(key, value);
 	}
 	cmd.stdin(Stdio::null()).output().expect("talebox to run")
+}
+
+/// Hands a sidecar process the record in force, so a box-signed cookie
+/// verifies there — `auth::session` reads `<pool>/fed/doc.json` behind
+/// `K_ROOT_PUB`, and a sidecar that can't read the box's record refuses
+/// every session the box mints as `403`.
+///
+/// The sidecar keeps its own pool (that separation is deliberate): the box's
+/// `fed` is symlinked into it, so an epoch signed later is read live rather
+/// than copied stale, and `K_ROOT_PUB` names the key the record verifies
+/// against.
+pub fn share_record_with(cmd: &mut Command, box_: &Node, pool_dir: &Path) {
+	let fed = pool_dir.join("fed");
+	std::fs::create_dir_all(pool_dir).unwrap();
+	std::fs::remove_dir_all(&fed).ok();
+	std::os::unix::fs::symlink(box_.file("pool/fed"), &fed).expect("the box's fed to link");
+	cmd.env("K_ROOT_PUB", box_.file("root.pub"));
 }
 
 /// The re-exec trick, in one place (docs/dedup_2026-08-30.md 2.19): this
@@ -501,6 +549,10 @@ impl Spawn {
 				std::fs::write(self.dir.join("secret.k"), kp.secret.as_bytes()).unwrap();
 			},
 			_ => {},
+		}
+
+		if !self.first_boot {
+			found_a_gate_off_box(&self.dir, &self.ports);
 		}
 
 		let mut cmd = Command::new(env!("CARGO_BIN_EXE_talebox"));
@@ -769,20 +821,32 @@ pub fn wait_for_exit(child: &mut Child, secs: u64) -> std::process::ExitStatus {
 
 // ── the founding ceremony ──────────────────────────────────────────────
 
-/// The founding path is three questions — "new household or join?", "who's
-/// the first admin?" and "have you written the passphrase down?" — and it is
-/// not optional: the gate refuses to boot a box with no recovery path. So a
-/// suite that wants a founded box has to actually perform the ceremony,
-/// which is what this does.
+/// The founding path is four questions — "new household or join?", "where
+/// does this box live?", "who's the first admin?" and "have you written the
+/// passphrase down?" — and it is not optional: the gate refuses to boot a box
+/// with no recovery path. So a suite that wants a founded box has to actually
+/// perform the ceremony, which is what this does.
 /// A box past its own first boot, **serving**, with [`SUPER`] as its super.
 pub fn founded(what: &str, test: &str, env: &[(&str, &str)]) -> Node {
 	let mut spawn = Spawn::new(what, test).first_boot(true).interactive();
+	// The household question is asked only when nothing is configured, and the
+	// dev env a test lane loads carries `POOL_HOUSEHOLD=home`; pin it empty
+	// (unless a caller overrides it) so the ceremony below is the same four
+	// questions whoever launched the suite.
+	if !env.iter().any(|(key, _)| *key == "POOL_HOUSEHOLD") {
+		spawn = spawn.env("POOL_HOUSEHOLD", "");
+	}
 	for (key, value) in env {
 		spawn = spawn.env(key, value);
 	}
 	let mut box_ = spawn.start();
 	box_.wait_for_line("What do we do?", CEREMONY);
 	box_.say("1");
+	// Where this box lives. A bare Enter takes the box's own derived name —
+	// exactly what a non-interactive founding box records, so the helper's
+	// boxes are the same shape either way.
+	box_.wait_for_line("Where does this box live?", CEREMONY);
+	box_.say("");
 	// The doc at epoch 1 is what every federation assertion is a diff against.
 	box_.wait_for_line("Placement doc: signed, epoch 1", CEREMONY);
 	// The box's first admin — the account every suite signs in with. Minted

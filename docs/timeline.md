@@ -146,14 +146,17 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   (`talebox-reach-v1`), key-first client dialing (today `client::conn`
   takes one node address), key-first app boot, multi-family config, every
   other service's fold, and the deletions with their promise restatement.
-- **Scheduled for deletion by the clean-install rule:** the compatibility
-  surfaces waves 0–3 carried for **pre-`family.md`** data — the record's
+- **Stripped by C0 (landed 2026-09-11):** the compatibility surfaces
+  waves 0–3 carried for **pre-`family.md`** data — the record's
   old-spelling mirror and its tests, the in-band marks key inside
-  `Applied`, head formats 1–2, the `K_PUBLIC`/`K_SECRET` session path, the
-  `owner_of_prefix`/`owner_maps` shims, legacy dataset names, `Cargo`'s
-  `Entry` default, the plaintext-backup boot rung. Untested and unneeded
-  once `.tmp/` is gone. **The current-format readers stay** — they are the
-  compatibility floor named in the clean-install rule.
+  `Applied` (and its custom serde), head formats 1–2, the
+  `K_PUBLIC`/`K_SECRET` session path and `K_PRIVATE`, `Doc::owner_of_prefix`
+  and `owner_of`'s prefix fallback, legacy dataset names, `Cargo`'s
+  `Entry` default, the plaintext-backup boot rung. `Doc::owner_maps`
+  stays — its override half is the live single-writer authority
+  (`Heads::bind_owners` → `entitled`). **The current-format readers
+  stay** — they are the compatibility floor named in the clean-install
+  rule.
 - **Still open from before this plan** (owned by their own ledgers):
   `docs/robustness_2026-09-06.md`'s findings and §5 decisions,
   `promises.toml` pendings (notably 16, notifications), the library-ingest

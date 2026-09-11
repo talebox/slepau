@@ -47,11 +47,12 @@ use crate::db::spine::ChunkSchema;
 /// degrades to "I don't know", which is the answer this box gave before it
 /// could read a head at all.
 ///
-/// The bytes are whatever the seal lane wrote: a spine-seal envelope —
+/// The bytes are what the seal lane wrote: a spine-seal envelope —
 /// `{"spine_seal":1, "data": <DBData>, "ops": […]}`, checkpoint plus
 /// ops-since, folded here by the same [`DBData::apply`] the boot ladder
-/// replays through — or a legacy head, plain [`DBData`] JSON with no ops.
-/// [`common::spine::seal::from_pool_head`] tells them apart.
+/// replays through. A head with no `spine_seal` is the pre-`family.md`
+/// plain-Data spelling, and [`common::spine::seal::from_pool_head`] refuses
+/// it — so it reads as `None` here, never as an empty world.
 ///
 /// [`DBData`] and not [`crate::db::DB`] on purpose: this wants the *stored*
 /// shape, and building the live one would link every parent and child of
@@ -110,6 +111,7 @@ mod tests {
 		DB,
 		chunk::ChunkId,
 		ops::{OpOutcome, Outcome},
+		spine::{Spine, adopt},
 	};
 
 	fn outcome() -> OpOutcome {
@@ -122,9 +124,26 @@ mod tests {
 		}
 	}
 
-	/// A DB with two notes and a ring, sealed the way `backup::seal` seals it:
-	/// `serde_json` over the whole thing.
-	fn sealed() -> (Vec<u8>, Vec<(ChunkId, String)>) {
+	/// A real sealed snapshot of `db`: the state imported into a spine, one
+	/// checkpoint cut over it, and the envelope the seal lane builds from
+	/// that checkpoint (`common::spine::seal`).
+	///
+	/// Through the real `Sealer` on purpose — a fixture assembled by hand
+	/// from `DB::default`'s JSON is a shape no pool head has, and would pin
+	/// a reader production bytes never reach.
+	fn seal(mut db: DB, test: &str) -> Vec<u8> {
+		use common::{spine::seal::Sealer, test_env::TmpDir, utils::get_secs};
+
+		let dir = TmpDir::new("chunk_canon", test);
+		adopt(&mut db, Spine::open(&dir.join("chunk.spine.redb")).unwrap());
+		let mut sealer = Sealer::new(db.spine().unwrap());
+		sealer.checkpoint(get_secs()).unwrap();
+		sealer.envelope(get_secs()).unwrap()
+	}
+
+	/// A DB with two notes and a ring, sealed the way the seal lane seals
+	/// one: one checkpoint covers the lot, so no ops ride beside it.
+	fn sealed(test: &str) -> (Vec<u8>, Vec<(ChunkId, String)>) {
 		let mut db = DB::default();
 		let mut notes: Vec<(ChunkId, String)> = vec![];
 		for value in ["# Packing list\ntent", "# Notes\nshare: nina r"] {
@@ -139,7 +158,7 @@ mod tests {
 		}
 		db.op_record("anna", "babab_dabab", outcome());
 		db.op_record("john", "lusab_babad", outcome());
-		(serde_json::to_vec(&db).unwrap(), notes)
+		(seal(db, test), notes)
 	}
 
 	/// **A snapshot is canon, and its versions are the pen's own arithmetic.**
@@ -149,8 +168,8 @@ mod tests {
 	/// one name.
 	#[test]
 	fn a_snapshot_holds_every_note_at_the_hash_the_pen_compares() {
-		let (snapshot, notes) = sealed();
-		let canon = read(&snapshot).expect("a chunk DB reads as canon");
+		let (snapshot, notes) = sealed("holds");
+		let canon = read(&snapshot).expect("a sealed snapshot reads as canon");
 		let canon = canon.of("anna");
 
 		for (id, value) in &notes {
@@ -179,8 +198,8 @@ mod tests {
 	/// acked out of a queue, so anna's id landing must never empty john's.
 	#[test]
 	fn absorbed_answers_from_the_ring_and_never_across_campers() {
-		let (snapshot, _) = sealed();
-		let canon = read(&snapshot).expect("a chunk DB reads as canon");
+		let (snapshot, _) = sealed("ring");
+		let canon = read(&snapshot).expect("a sealed snapshot reads as canon");
 
 		assert!(canon.of("anna").absorbed("babab_dabab"));
 		assert!(canon.of("john").absorbed("lusab_babad"));
@@ -205,7 +224,7 @@ mod tests {
 			staged: true,
 			..outcome()
 		});
-		let canon = read(&serde_json::to_vec(&db).unwrap()).unwrap();
+		let canon = read(&seal(db, "staged")).expect("a sealed snapshot reads as canon");
 		assert!(canon.of("anna").absorbed("landed"));
 		assert!(
 			!canon.of("anna").absorbed("held"),
@@ -213,16 +232,15 @@ mod tests {
 		);
 	}
 
-	/// **A spine-seal envelope reads as canon too** — checkpoint plus
-	/// ops-since, folded, so the versions and the ring are the writer's
-	/// state at seal time, not the checkpoint's. This is what chunk's seal
-	/// lane writes now (persistence.md step 3); the plain-DBData tests
-	/// above pin that legacy heads keep parsing.
+	/// **A spine-seal envelope folds its delta too** — checkpoint plus
+	/// ops-since, so the versions and the ring are the writer's state at
+	/// seal time, not the checkpoint's. This is what chunk's seal lane
+	/// writes (persistence.md step 3); the cells above seal through the
+	/// same lane with a checkpoint that already covers everything, so this
+	/// is the one that pins the ops riding beside it.
 	#[test]
 	fn a_spine_envelope_folds_to_the_writers_state() {
 		use common::{spine::seal::Sealer, test_env::TmpDir, utils::get_secs};
-
-		use crate::db::spine::{Spine, adopt};
 
 		let dir = TmpDir::new("chunk_canon", "envelope");
 		let mut db = DB::default();
@@ -261,9 +279,16 @@ mod tests {
 	fn a_snapshot_that_wont_parse_reads_as_unknown() {
 		assert!(read(b"not json at all").is_none());
 		assert!(read(&[]).is_none());
-		// …and an empty DB parses and holds nothing, which is a different fact
-		// and a true one.
-		let empty = read(br#"{"chunks":[]}"#).expect("an empty DB is still a DB");
+		// A head with no `spine_seal` — the pre-`family.md` plain-`DBData`
+		// spelling — is refused by name (`HeadError::Parse`, C0.4), and canon
+		// degrades to "I don't know" rather than reading it as an empty world.
+		assert!(
+			read(br#"{"chunks":[]}"#).is_none(),
+			"a pre-`family.md` plain head is a refusal, not an empty DB"
+		);
+		// An empty *envelope* is a different fact and a true one: it parses,
+		// and it holds nothing.
+		let empty = read(&seal(DB::default(), "empty")).expect("an empty envelope reads");
 		assert!(empty.is_empty());
 	}
 }

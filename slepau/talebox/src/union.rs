@@ -71,7 +71,7 @@ use axum::{
 	routing::post,
 };
 use client::{
-	journal::Journal,
+	journal::{Entry, Journal},
 	pocket::Bundle,
 	union::{
 		Cargo, Held, Landing, Landings, Offer, UNION_MAX, Unioned, Want, duplicates, wanted,
@@ -133,7 +133,7 @@ pub fn routes(plane: Option<Arc<Plane>>) -> Router {
 		)
 		.route(
 			&cargo_path(),
-			post(move |headers: HeaderMap, Json(body): Json<Cargo>| {
+			post(move |headers: HeaderMap, Json(body): Json<Cargo<Entry>>| {
 				let plane = cargo.clone();
 				async move { cargo_endpoint(&plane, body, &headers) }
 			}),
@@ -227,7 +227,7 @@ fn offer_endpoint(plane: &Plane, offer: Offer, headers: &HeaderMap) -> Response 
 }
 
 /// `POST <UNION>cargo` — the entries, and what the pen did with each.
-fn cargo_endpoint(plane: &Plane, cargo: Cargo, headers: &HeaderMap) -> Response {
+fn cargo_endpoint(plane: &Plane, cargo: Cargo<Entry>, headers: &HeaderMap) -> Response {
 	let name = match allowed(plane, &cargo.dataset, &cargo_path(), headers) {
 		Ok(v) => v,
 		Err(response) => return response,

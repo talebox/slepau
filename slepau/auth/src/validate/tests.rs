@@ -5,15 +5,15 @@ use common::utils::get_secs;
 use hyper::StatusCode;
 use pasetors::{
 	claims::Claims,
-	keys::{AsymmetricKeyPair, Generate, SymmetricKey},
-	local, public,
+	keys::{Generate, SymmetricKey},
+	local,
 	version4::V4,
 };
 use serde_json::json;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tower::ServiceExt;
 
-use super::{KP, authenticate};
+use super::authenticate;
 use crate::{
 	CAP_STATUS_READ, TOKEN_MAX_AGE_CAP, UserClaims, revoke, test_env, token_max_age,
 	user::Role,
@@ -28,12 +28,6 @@ fn app() -> Router {
 		.layer(middleware::from_fn(authenticate))
 }
 
-/// The process's ephemeral keypair, see [`test_env`].
-fn keys() -> &'static AsymmetricKeyPair<V4> {
-	test_env::init();
-	&KP
-}
-
 fn rfc3339(secs: u64) -> String {
 	OffsetDateTime::from_unix_timestamp(secs.try_into().unwrap())
 		.unwrap()
@@ -41,7 +35,8 @@ fn rfc3339(secs: u64) -> String {
 		.unwrap()
 }
 
-/// Builds the same claims `ends::login` does.
+/// Builds the same claims `ends::login` does: the box's own name as the
+/// issuer, and the session domain added by [`test_env::signer`]'s sign.
 fn claims(user: &str, audience: &str, max_age: usize) -> Claims {
 	claims_full(user, audience, max_age, Role::Super, &[], get_secs())
 }
@@ -55,7 +50,7 @@ fn claims_full(
 	at: u64,
 ) -> Claims {
 	let mut claims = Claims::new().unwrap();
-	claims.issuer("talebox").unwrap();
+	claims.issuer(&test_env::signer().name).unwrap();
 	claims.audience(audience).unwrap();
 	claims.add_additional("user", user).unwrap();
 	if !role.is_member() {
@@ -73,15 +68,18 @@ fn claims_full(
 	claims
 }
 
-/// Mints the way we mint today: signed with the secret key.
+/// Mints the way we mint today: the box's own node key, under the session
+/// domain — the one signature [`crate::session::resolve`] accepts.
 fn mint(user: &str, audience: &str, max_age: usize) -> String {
-	public::sign(&keys().secret, &claims(user, audience, max_age), None, None).unwrap()
+	test_env::signer()
+		.sign(&claims(user, audience, max_age))
+		.unwrap()
 }
 
 /// A plain member, no roles, carrying `caps`.
 fn mint_caps(user: &str, caps: &[&str]) -> String {
 	let claims = claims_full(user, "talebox", 60 * 60, Role::Member, caps, get_secs());
-	public::sign(&keys().secret, &claims, None, None).unwrap()
+	test_env::signer().sign(&claims).unwrap()
 }
 
 /// A token that says it was issued `age` seconds ago.
@@ -94,12 +92,12 @@ fn mint_aged(user: &str, age: u64) -> String {
 		&[],
 		get_secs() - age,
 	);
-	public::sign(&keys().secret, &claims, None, None).unwrap()
+	test_env::signer().sign(&claims).unwrap()
 }
 
 /// Mints the way we minted before the switch: encrypted with a symmetric key.
 fn mint_local(user: &str, audience: &str, max_age: usize) -> String {
-	keys();
+	test_env::init();
 	let kpr = SymmetricKey::<V4>::generate().unwrap();
 	local::encrypt(&kpr, &claims(user, audience, max_age), None, None).unwrap()
 }
@@ -112,7 +110,7 @@ fn mint_shaped(user: &str, at: u64, extra: &[(&str, serde_json::Value)]) -> Stri
 	for (k, v) in extra {
 		claims.add_additional(k, v.clone()).unwrap();
 	}
-	public::sign(&keys().secret, &claims, None, None).unwrap()
+	test_env::signer().sign(&claims).unwrap()
 }
 
 /// Runs a request through `authenticate` and returns the raw answer.

@@ -73,7 +73,10 @@
 
 use std::collections::HashSet;
 
-use client::union::{Cargo, Carried, Held, Landing, Landings, Offer, UNION_MAX, wanted};
+use client::{
+	journal::Entry,
+	union::{Cargo, Carried, Held, Landing, Landings, Offer, UNION_MAX, wanted},
+};
 use common::{
 	error::Error,
 	fenced::Fence,
@@ -136,9 +139,9 @@ fn pickup(
 	// The name the socket already answered for. `offer.dataset` is the
 	// client's guess — listened to nowhere, corrected here.
 	let dataset = fence.dataset.clone();
-	let reply = |entries: Vec<Carried>| {
+	let reply = |entries: Vec<Carried<Entry>>| {
 		Ok(Some(
-			(&json!(Cargo {
+			(&json!(Cargo::<Entry> {
 				dataset: dataset.clone(),
 				entries,
 			}))
@@ -215,7 +218,7 @@ fn cargo(
 		);
 		return Err(fenced.into());
 	}
-	let cargo: Cargo = body(m)?;
+	let cargo: Cargo<Entry> = body(m)?;
 	// The same ceiling the node-to-node door has: a carrier holding more
 	// delivers the rest on the next round anyway.
 	if cargo.entries.len() > UNION_MAX {
@@ -323,7 +326,7 @@ fn blobs(m: &SocketMessage, user: &str) -> Result<Option<SocketMessage>, String>
 /// The why is in the module docs; the shape is: the carrier's own writes
 /// need nothing (the token already says who they are), everybody else's need
 /// a proof this box can name.
-fn vouch(carrier: &str, carried: &Carried) -> Result<(), Error> {
+fn vouch(carrier: &str, carried: &Carried<Entry>) -> Result<(), Error> {
 	if carried.user == carrier {
 		return Ok(());
 	}

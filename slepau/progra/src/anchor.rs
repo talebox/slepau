@@ -20,7 +20,7 @@
 use std::convert::Infallible;
 
 use axum::body::Bytes;
-use common::{conf::Conf, utils::MutexRecover};
+use common::conf::Conf;
 
 use crate::serve::SERVICE;
 
@@ -223,6 +223,8 @@ fn multipart(b3_hex: &str, filename: &str) -> Multipart {
 
 #[cfg(test)]
 mod tests {
+	use common::utils::MutexRecover;
+
 	use super::*;
 
 	#[test]

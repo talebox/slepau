@@ -251,26 +251,27 @@ so in fact.
    (always 0 until per-household keys) — the two are named apart in
    code and doc so nobody ever conflates them.
 3. **The API**: `load()`, `verify(root_pk)`, `owner_of(dataset)`
-   (the default rule — *nodes own what they mint*, first quint of an
-   ID ∈ doc → route; `[datasets.*]` records only exceptions),
+   (`owner_of` today is exactly the record's single `write`;
+   [the family](family.md) superseded this workstream's prefix rule —
+   a name says nothing about ownership),
    `holders_of(addr)` (rendezvous over the doc's nodes — the one
    implementation, which `pool::rank` calls), `members()` /
    `blind_holders()` (key tiers by `caps`). Dispatch stays sync;
    `common/src/socket.rs` is untouched.
-4. **Dataset grammar widens.** Pool dataset names become
-   `prefix/service`; `Heads::check_name` currently allows
-   `[a-z0-9_]{1,32}` — it grows exactly one `/` (stored as a nested
-   directory), refused elsewhere. Node names are valid proquints, so
-   a full ID stays a closed grammar. Bare chapter-2 names (`chunk`,
-   `auth`) keep reading — migration is additive, `auth` stays the one
-   global unprefixed dataset.
+4. **Dataset grammar: bare, reversed by the family.** This plan proposed
+   names become `prefix/service`; [the family](family.md) settled the
+   opposite — a name is **bare** (`chunk`, `auth`), and a
+   `<prefix>/<service>` name is refused by the clean-install grammar
+   (`pool::Heads::check_name` is one segment of `[a-z0-9_]{1,32}`;
+   `docs/family_cutover.md` C0.2). Ownership never lived in a name: it is
+   the record's `write`, bound through `Heads::bind_owners`.
 5. **CLI + screen**: `talebox doc show|sign|push` (sign = epoch+1,
    root key required); the ceremony pages in auth's admin land with
    their mechanism (workstream C's join, D's flip). First boot's
    create path now writes the epoch-1 doc it already prints.
 
-Tests: sign/verify round-trip, lower-epoch refusal, `owner_of` default
-rule + exception, unknown-prefix = not-federated (local), tampered doc
+Tests: sign/verify round-trip, lower-epoch refusal, `owner_of` (the
+single-`write` rule), a dataset no `write` names = local, tampered doc
 refused, the epoch file survives a crash between write and use.
 
 ### B. The wire — four messages, one connection (item 8)

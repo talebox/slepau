@@ -51,8 +51,8 @@ use std::{
 use clap::{Args, Subcommand};
 use common::{
 	federation::{
-		BoxEntry, DOC_FILE, DOC_FORMAT, DatasetEntry, DatasetPolicy, Doc, EPOCH_FILE, Fed,
-		SignedDoc, Tier, Write,
+		BoxEntry, DOC_FILE, DOC_FORMAT, DatasetPolicy, Doc, EPOCH_FILE, Fed, SignedDoc, Tier,
+		Write,
 	},
 	wire::WireKey,
 };
@@ -147,8 +147,8 @@ pub struct PushArgs {
 pub struct CheckoutArgs {
 	#[command(flatten)]
 	pub doc: DocArgs,
-	/// The dataset whose pen moves — `chunk`, or `tuvok/chunk` on a legacy
-	/// record.
+	/// The dataset whose pen moves — a bare name like `chunk`, the way the
+	/// clean-install grammar spells one.
 	pub dataset: String,
 	/// The box taking the pen. It has to be enrolled, and it has to be able
 	/// to serve: a blind holder holds ciphertext and can't be a writer.
@@ -467,7 +467,7 @@ impl fmt::Display for ShowReport {
 		}
 		writeln!(f, "  defaults   {}", policy_line(&doc.dataset_defaults))?;
 
-		write!(f, "\n  last sign  {}", last_sign(&signed.doc, doc.epoch))
+		write!(f, "\n  epoch {}", doc.epoch)
 	}
 }
 
@@ -812,7 +812,7 @@ impl fmt::Display for SignReport {
 
 /// What a human is about to put their name on.
 ///
-/// "Epoch 4" tells you nothing; "kilim is a member now, and tuvok/chunk
+/// "Epoch 4" tells you nothing; "kilim is a member now, and `chunk`
 /// moved to it" tells you everything. The empty diff is itself an answer —
 /// see [`SignReport`].
 fn diff(old: Option<&Doc>, new: &Doc) -> Vec<String> {
@@ -842,8 +842,8 @@ fn diff(old: Option<&Doc>, new: &Doc) -> Vec<String> {
 	let datasets: BTreeSet<&String> =
 		old.datasets.keys().chain(new.datasets.keys()).collect();
 	for dataset in datasets {
-		let was_owner = single_writer(old, dataset).unwrap_or_default();
-		let now_owner = single_writer(new, dataset).unwrap_or_default();
+		let was_owner = old.owner_of(dataset).unwrap_or_default();
+		let now_owner = new.owner_of(dataset).unwrap_or_default();
 		if was_owner != now_owner {
 			out.push(match (was_owner.is_empty(), now_owner.is_empty()) {
 				(true, _) => format!("+ writer {dataset} \u{2192} {now_owner}"),
@@ -874,14 +874,6 @@ fn diff(old: Option<&Doc>, new: &Doc) -> Vec<String> {
 		));
 	}
 	out
-}
-
-/// The box name a dataset's effective `write` names, when it names one.
-fn single_writer(doc: &Doc, dataset: &str) -> Option<String> {
-	match doc.policy_for(dataset).write {
-		Write::Boxes(names) if names.len() == 1 => Some(names[0].clone()),
-		_ => None,
-	}
 }
 
 fn box_diff(name: &str, was: &BoxEntry, now: &BoxEntry, out: &mut Vec<String>) {
@@ -1090,15 +1082,9 @@ impl fmt::Display for PushReport {
 #[derive(Clone, Debug)]
 pub struct Move {
 	pub dataset: String,
-	/// Who holds the pen now — [`Doc::owner_of`], so the exception table
-	/// first and the prefix rule after it.
+	/// Who holds the pen now — [`Doc::owner_of`], the one `write` rule.
 	pub from: String,
 	pub to: String,
-	/// True when this puts the dataset back with the node that mints its
-	/// prefix. The *return* half deletes the exception rather than writing a
-	/// second one, so a doc that has been checked out and back reads exactly
-	/// like one that never moved.
-	pub returning: bool,
 	/// The whole next doc, epoch not yet set.
 	pub next: Doc,
 }
@@ -1134,10 +1120,10 @@ pub fn plan_move(doc: &Doc, dataset: &str, to: &str) -> PoolResult<Move> {
 		)));
 	}
 
-	let Some(from) = doc.owner_of(dataset).map(|v| v.to_owned()) else {
+	let Some(from) = doc.owner_of(dataset) else {
 		return Err(PoolError::Refused(format!(
 			"'{dataset}' has no writer in this record, so there is no pen to move. \
-			 A dataset whose first quint names no box is local everywhere, which is \
+			 A dataset no `write` names one box for is local everywhere, which is \
 			 chapter 2 and works fine."
 		)));
 	};
@@ -1148,30 +1134,14 @@ pub fn plan_move(doc: &Doc, dataset: &str, to: &str) -> PoolResult<Move> {
 		)));
 	}
 
-	let returning =
-		doc.owner_of_prefix(Heads::prefix_of(dataset).unwrap_or_default()) == Some(to);
 	let mut next = doc.clone();
-	if returning {
-		// Other overrides are a different decision and survive the flip;
-		// only the writer line goes — and if that was all the entry said,
-		// the entry goes with it, so a record that came back reads like one
-		// that never left.
-		if let Some(entry) = next.datasets.get_mut(dataset) {
-			entry.write = None;
-		}
-		if next.datasets.get(dataset) == Some(&DatasetEntry::default()) {
-			next.datasets.remove(dataset);
-		}
-	} else {
-		next.datasets.entry(dataset.to_owned()).or_default().write =
-			Some(Write::Boxes(vec![to.to_owned()]));
-	}
+	next.datasets.entry(dataset.to_owned()).or_default().write =
+		Some(Write::Boxes(vec![to.to_owned()]));
 
 	Ok(Move {
 		dataset: dataset.to_owned(),
-		from,
+		from: from.to_owned(),
 		to: to.to_owned(),
-		returning,
 		next,
 	})
 }
@@ -1231,7 +1201,6 @@ pub fn checkout(args: CheckoutArgs) -> PoolResult<CheckoutReport> {
 			dataset: plan.dataset,
 			from: plan.from,
 			to: plan.to,
-			returning: plan.returning,
 			// The epoch it *would* mint, from the fence rather than from the
 			// doc: a box whose fence outran a wiped doc comes back above it.
 			epoch: fed.seen_epoch() + 1,
@@ -1359,7 +1328,6 @@ pub fn checkout(args: CheckoutArgs) -> PoolResult<CheckoutReport> {
 		dataset: plan.dataset,
 		from: plan.from,
 		to: plan.to,
-		returning: plan.returning,
 		epoch: next.epoch,
 		dead: args.dead,
 		dry_run: false,
@@ -1493,7 +1461,6 @@ pub struct CheckoutReport {
 	pub dataset: String,
 	pub from: String,
 	pub to: String,
-	pub returning: bool,
 	/// The epoch minted — or, on a dry run, the one that would be.
 	pub epoch: u64,
 	pub dead: bool,
@@ -1519,15 +1486,8 @@ impl fmt::Display for CheckoutReport {
 		}
 		writeln!(
 			f,
-			"  {} \u{2014} {} \u{2192} {}{}",
-			self.dataset,
-			self.from,
-			self.to,
-			if self.returning {
-				"  (a return: the exception is deleted, not replaced)"
-			} else {
-				""
-			}
+			"  {} \u{2014} {} \u{2192} {}",
+			self.dataset, self.from, self.to
 		)?;
 
 		match (&self.fenced, self.dry_run) {
@@ -1814,52 +1774,6 @@ fn policy_line(policy: &DatasetPolicy) -> String {
 	)
 }
 
-/// What `show` can say about the sign that put the body in force.
-///
-/// A record keeps no older body: [`Fed::sign`] overwrites `doc.json`, and
-/// the fence beside it is one number. So there is no diff to replay, and
-/// inventing one would be fiction. What the box *can* read is whether the
-/// body is still written in the old spelling — [`Doc::from_toml`]
-/// normalizes on every read, and only a signature persists the new spelling
-/// — so for those the honest answer is what the next sign will rewrite.
-/// That is how `doc show` answers family.md's acceptance 7 for a box whose
-/// last sign left no history behind.
-fn last_sign(body: &str, epoch: u64) -> String {
-	if old_spelling(body) {
-		format!(
-			"epoch {epoch} \u{2014} the body in force is signed in the old spelling; the\n             \
-			 next sign rewrites it in the record's words: nodes \u{2192} boxes,\n             \
-			 node_pk \u{2192} key, caps \u{2192} root/blind/mobile, weight \u{2192} share,\n             \
-			 addrs \u{2192} at, pin loses its closure, policy.default \u{2192}\n             \
-			 dataset_defaults, copies \u{2192} blobs, keep \u{2192} history, and a\n             \
-			 \"box/name\" dataset loses its prefix (write names the box)."
-		)
-	} else {
-		format!(
-			"epoch {epoch} \u{2014} in the record's words. A record keeps no older body,\n             \
-			 so the diff its signing printed is not re-readable here."
-		)
-	}
-}
-
-/// Is this signed body written in the old spelling — `nodes` where the
-/// record says `boxes`, `policy` where it says `dataset_defaults`?
-///
-/// [`Doc::from_toml`] reads both and [`Doc::to_toml`] writes only the new
-/// one, so a body like this is one sign away from being rewritten in the
-/// record's words. The question is asked of the signed text — the same
-/// bytes the signature covers — and a comment that happens to look like an
-/// old table header would only over-report a rewrite, never misread a
-/// signature.
-fn old_spelling(body: &str) -> bool {
-	let table = |name: &str| {
-		body
-			.lines()
-			.any(|line| line.trim_start().starts_with(&format!("[{name}.")))
-	};
-	table("nodes") || (table("policy") && !table("boxes"))
-}
-
 #[cfg(test)]
 mod tests {
 	//! **The ceremony, and every way it refuses.**
@@ -1874,6 +1788,12 @@ mod tests {
 	//! The unreachable peer is a real address with nothing behind it, so the
 	//! partition under test is the one a dropped household link produces
 	//! rather than a mocked-out `Err`.
+	//!
+	//! **Ownership is the record's `write` and nothing else.** A bare dataset
+	//! no `[datasets.*]` line gives one box has no owner at all, so every cell
+	//! that wants a pen seeds the line that names one.
+
+	use common::federation::DatasetEntry;
 
 	use super::*;
 
@@ -1905,7 +1825,8 @@ mod tests {
 	}
 
 	/// A doc with a root box, a member peer and a blind holder — the three
-	/// tiers a flip has to tell apart, on paper.
+	/// tiers a flip has to tell apart, on paper — and one `write` naming this
+	/// box for `chunk`, the one dataset a flip here has a pen for.
 	fn paper_doc() -> (Doc, String, String, String) {
 		let (me, peer, blind) = (
 			Doc::node_name(&[1u8; 32]),
@@ -1919,6 +1840,10 @@ mod tests {
 		doc
 			.boxes
 			.insert(blind.clone(), node([3u8; 32], "east", Tier::Blind, None));
+		doc.datasets.insert("chunk".into(), DatasetEntry {
+			write: Some(Write::Boxes(vec![me.clone()])),
+			..Default::default()
+		});
 		(doc, me, peer, blind)
 	}
 
@@ -1981,12 +1906,21 @@ mod tests {
 				peer.clone(),
 				node([9u8; 32], "south", Tier::Member, Some(peer_addr)),
 			);
-			// One exception already in force, so "leaves every other dataset
-			// alone" is a thing this fixture can actually be wrong about.
-			doc.datasets.insert("auth".into(), DatasetEntry {
-				write: Some(Write::Boxes(vec![me.clone()])),
-				..Default::default()
-			});
+			// Four lines already in force, so "leaves every other dataset
+			// alone" is a thing this fixture can actually be wrong about: two
+			// pens here, and two on the peer — one the partition cells move,
+			// one they leave behind.
+			for (dataset, writer) in [
+				("auth", &me),
+				("chunk", &me),
+				("notes", &peer),
+				("media", &peer),
+			] {
+				doc.datasets.insert(dataset.into(), DatasetEntry {
+					write: Some(Write::Boxes(vec![writer.clone()])),
+					..Default::default()
+				});
+			}
 			Fed::open(pool.root(), key.public())
 				.unwrap()
 				.sign(&key, &doc)
@@ -2044,8 +1978,8 @@ mod tests {
 	/// read — refused on paper, before an epoch is spent finding out.
 	#[test]
 	fn a_flip_to_a_blind_holder_is_refused() {
-		let (doc, me, _, blind) = paper_doc();
-		let err = plan_move(&doc, &format!("{me}/chunk"), &blind).unwrap_err();
+		let (doc, _, _, blind) = paper_doc();
+		let err = plan_move(&doc, "chunk", &blind).unwrap_err();
 		let why = err.to_string();
 		assert!(why.contains("blind"), "{why}");
 		assert!(
@@ -2058,10 +1992,8 @@ mod tests {
 	/// node, however plausible it looks.
 	#[test]
 	fn a_flip_to_an_unenrolled_node_is_refused() {
-		let (doc, me, _, _) = paper_doc();
-		let why = plan_move(&doc, &format!("{me}/chunk"), "lusab")
-			.unwrap_err()
-			.to_string();
+		let (doc, _, _, _) = paper_doc();
+		let why = plan_move(&doc, "chunk", "lusab").unwrap_err().to_string();
 		assert!(why.contains("not a box"), "{why}");
 		assert!(why.contains("join ceremony"), "{why}");
 	}
@@ -2069,23 +2001,20 @@ mod tests {
 	#[test]
 	fn a_flip_needs_a_pen_that_exists_and_somewhere_new_to_put_it() {
 		let (doc, me, peer, _) = paper_doc();
-		// No node mints `lusab`, so nothing owns it and there is no pen.
-		let why = plan_move(&doc, "lusab/chunk", &peer)
-			.unwrap_err()
-			.to_string();
+		// No `[datasets.*]` line names a writer for `nothing`, so nothing
+		// owns it and there is no pen.
+		let why = plan_move(&doc, "nothing", &peer).unwrap_err().to_string();
 		assert!(why.contains("no writer"), "{why}");
 
 		// …and moving a pen to the hand already holding it fences every peer
 		// for nothing.
-		let why = plan_move(&doc, &format!("{me}/chunk"), &me)
-			.unwrap_err()
-			.to_string();
+		let why = plan_move(&doc, "chunk", &me).unwrap_err().to_string();
 		assert!(why.contains("already holds"), "{why}");
 	}
 
-	/// **The exception table wins over the prefix rule**, in both directions:
-	/// a checkout writes one line and a return deletes it, and neither of
-	/// them touches any other dataset.
+	/// **A flip writes one line and leaves every other alone**, in both
+	/// directions: a checkout hands `chunk` over and a return hands it back,
+	/// and neither touches any other dataset.
 	#[test]
 	fn a_move_writes_one_line_and_a_return_deletes_it() {
 		let (mut doc, me, peer, _) = paper_doc();
@@ -2093,28 +2022,29 @@ mod tests {
 			write: Some(Write::Boxes(vec![me.clone()])),
 			..Default::default()
 		});
-		let dataset = format!("{me}/chunk");
+		doc.datasets.insert("media".into(), DatasetEntry {
+			write: Some(Write::Boxes(vec![peer.clone()])),
+			..Default::default()
+		});
+		let dataset = "chunk";
 
-		let out = plan_move(&doc, &dataset, &peer).unwrap();
-		assert_eq!((out.from.as_str(), out.returning), (me.as_str(), false));
-		assert_eq!(out.next.owner_of(&dataset), Some(peer.as_str()));
+		let out = plan_move(&doc, dataset, &peer).unwrap();
+		assert_eq!(out.from.as_str(), me.as_str());
+		assert_eq!(out.next.owner_of(dataset), Some(peer.as_str()));
 		assert_eq!(
 			out.next.owner_of("auth"),
 			Some(me.as_str()),
 			"a flip moves one pen and no others"
 		);
 		assert_eq!(
-			out.next.owner_of(&format!("{peer}/media")),
+			out.next.owner_of("media"),
 			Some(peer.as_str()),
-			"and leaves the prefix rule alone everywhere else"
+			"and leaves the other line alone everywhere else"
 		);
 
-		// Back again: the exception goes, so a doc that has been checked out
-		// and returned reads exactly like one that never moved.
-		let back = plan_move(&out.next, &dataset, &me).unwrap();
-		assert!(back.returning);
-		assert!(!back.next.datasets.contains_key(&dataset));
-		assert_eq!(back.next.owner_of(&dataset), Some(me.as_str()));
+		// Back again: the `write` names the first box once more.
+		let back = plan_move(&out.next, dataset, &me).unwrap();
+		assert_eq!(back.next.owner_of(dataset), Some(me.as_str()));
 	}
 
 	// ── the ceremony, on disk ───────────────────────────────────────
@@ -2130,10 +2060,10 @@ mod tests {
 	#[test]
 	fn a_checkout_during_a_partition_is_refused_without_dead() {
 		let box_ = Founded::new("partition");
-		let dataset = format!("{}/chunk", box_.peer);
+		let dataset = "notes";
 
 		let why = box_
-			.checkout(&dataset, &box_.me, false)
+			.checkout(dataset, &box_.me, false)
 			.unwrap_err()
 			.to_string();
 		assert!(why.contains("Refused"), "{why}");
@@ -2149,13 +2079,14 @@ mod tests {
 		let doc = box_.on_disk();
 		assert_eq!(doc.epoch, 1, "a refused flip spends no epoch");
 		assert_eq!(
-			doc.owner_of(&dataset),
+			doc.owner_of(dataset),
 			Some(box_.peer.as_str()),
 			"and moves no pen"
 		);
-		assert!(
-			doc.datasets.get(&dataset).is_none(),
-			"and writes no line it would push later"
+		assert_eq!(
+			doc.datasets.get(dataset).and_then(|e| e.write.as_ref()),
+			Some(&Write::Boxes(vec![box_.peer.clone()])),
+			"and leaves the line it would have rewritten untouched"
 		);
 	}
 
@@ -2167,10 +2098,10 @@ mod tests {
 	#[test]
 	fn dead_moves_the_pen_and_says_what_that_cost() {
 		let box_ = Founded::new("dead");
-		let dataset = format!("{}/chunk", box_.peer);
-		assert!(box_.checkout(&dataset, &box_.me, false).is_err());
+		let dataset = "notes";
+		assert!(box_.checkout(dataset, &box_.me, false).is_err());
 
-		let report = box_.checkout(&dataset, &box_.me, true).unwrap();
+		let report = box_.checkout(dataset, &box_.me, true).unwrap();
 		assert_eq!(report.epoch, 2, "epoch+1, and exactly one");
 		assert!(report.fenced.is_err(), "nobody was told");
 
@@ -2184,16 +2115,16 @@ mod tests {
 
 		let doc = box_.on_disk();
 		assert_eq!(doc.epoch, 2);
-		assert_eq!(doc.owner_of(&dataset), Some(box_.me.as_str()));
+		assert_eq!(doc.owner_of(dataset), Some(box_.me.as_str()));
 		assert_eq!(
 			doc.owner_of("auth"),
 			Some(box_.me.as_str()),
 			"and every other dataset is where it was"
 		);
 		assert_eq!(
-			doc.owner_of(&format!("{}/media", box_.peer)),
+			doc.owner_of("media"),
 			Some(box_.peer.as_str()),
-			"including the ones the peer still mints"
+			"including the peer's other line"
 		);
 	}
 
@@ -2206,9 +2137,9 @@ mod tests {
 	fn dead_dials_nobody() {
 		let (door, hits) = counting_door();
 		let box_ = Founded::at_peer("dead_no_dial", &door);
-		let dataset = format!("{}/chunk", box_.peer);
+		let dataset = "notes";
 
-		let report = box_.checkout(&dataset, &box_.me, true).unwrap();
+		let report = box_.checkout(dataset, &box_.me, true).unwrap();
 		assert_eq!(
 			hits.load(std::sync::atomic::Ordering::SeqCst),
 			0,
@@ -2220,7 +2151,7 @@ mod tests {
 			report.fenced
 		);
 		assert!(report.to_string().contains("not coming back"));
-		assert_eq!(box_.on_disk().owner_of(&dataset), Some(box_.me.as_str()));
+		assert_eq!(box_.on_disk().owner_of(dataset), Some(box_.me.as_str()));
 	}
 
 	/// Checking your own dataset out needs nobody's permission and no
@@ -2229,16 +2160,16 @@ mod tests {
 	#[test]
 	fn checking_out_this_boxs_own_dataset_needs_no_delivery() {
 		let box_ = Founded::new("own");
-		let dataset = format!("{}/chunk", box_.me);
+		let dataset = "chunk";
 
-		let report = box_.checkout(&dataset, &box_.peer, false).unwrap();
+		let report = box_.checkout(dataset, &box_.peer, false).unwrap();
 		assert_eq!(report.epoch, 2);
 		assert!(
 			report.fenced.as_ref().unwrap().contains("is this box"),
 			"{:?}",
 			report.fenced
 		);
-		assert_eq!(box_.on_disk().owner_of(&dataset), Some(box_.peer.as_str()));
+		assert_eq!(box_.on_disk().owner_of(dataset), Some(box_.peer.as_str()));
 	}
 
 	/// A dry run answers the verdict and spends nothing — which is the whole
@@ -2247,9 +2178,9 @@ mod tests {
 	#[test]
 	fn a_dry_run_prints_the_verdict_and_signs_nothing() {
 		let box_ = Founded::new("dry");
-		let dataset = format!("{}/chunk", box_.peer);
+		let dataset = "notes";
 
-		let report = box_.dry_run(&dataset, &box_.me).unwrap();
+		let report = box_.dry_run(dataset, &box_.me).unwrap();
 		assert!(report.dry_run && report.fenced.is_err());
 		assert_eq!(report.epoch, 2, "the epoch it *would* mint");
 		let said = report.to_string();
@@ -2267,7 +2198,7 @@ mod tests {
 	#[test]
 	fn the_refusal_says_what_to_do_next() {
 		let said = Undeliverable {
-			dataset: "lusab/chunk",
+			dataset: "chunk",
 			from: "lusab",
 			to: "ridif",
 			epoch: 7,

@@ -12,16 +12,18 @@
 //!    value came from ([`view`]). The web computes nothing and asks once.
 //! 2. **Saves a group at a time** ([`save`]) — so a phone saving the models
 //!    cannot clobber the sign-ins somebody set on the kitchen tablet a minute
-//!    ago — and **seals what it wrote** as `<node>/knobs` in the pool.
+//!    ago — and **seals what it wrote** as `knobs` in the pool.
 //! 3. **Brings them back** ([`materialize`]): a box restored from a head has
 //!    no `knobs.json` on disk, and the eight things a keeper set up on a
 //!    Sunday should not have to be set up again.
 //!
 //! That last one is the amendment to law 4 (`docs/persistence.md`): knobs are
 //! neither policy nor data, they are the box's **choices**, and choices
-//! survive a restore. The prefix rule already fences `knobs` to its own node,
-//! and the dataset pickers leave it out — a pen on another box's choices
-//! means nothing.
+//! survive a restore. `knobs` is a box-local dataset ([`DATASET`]): the head
+//! is this box's own snapshot, and a record says the same thing with a
+//! single-writer `[datasets.knobs]`, never with a name that carries the box.
+//! The dataset pickers leave it out — a pen on another box's choices means
+//! nothing.
 
 use std::collections::BTreeMap;
 
@@ -31,7 +33,14 @@ use pool::Pool;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// The dataset a box's own choices are sealed as, under its node's prefix.
+/// The dataset a box's own choices are sealed under — **bare**, one per
+/// pool, because ownership is the record's `write` and never something a
+/// name says ([`pool::Heads::check_name`]).
+///
+/// Box-local: the snapshot is signed by the box whose choices they are,
+/// which the pool accepts on the signer's own key. The record can spell the
+/// same thing as `[datasets.knobs] write = "<box>"`, but the seal and the
+/// restore do not wait on one.
 pub const DATASET: &str = "knobs";
 
 /// How long a sign-in lasts — what a site's `max_age` became.
@@ -157,12 +166,17 @@ pub fn save(set: &GroupSet) -> Result<BTreeMap<String, Value>, String> {
 	Ok(rows)
 }
 
-/// Seals the turned values into the pool as `<node>/knobs`.
+/// Seals the turned values into the pool as `knobs`.
 ///
 /// A few hundred bytes, placed like any other dataset. Sealed **on the write**
 /// rather than on a lane of its own: settings change rarely, and the write is
 /// the moment they changed — a periodic sealer would be a timer that mostly
 /// re-seals a file nobody touched.
+///
+/// `node` is this box's name. It is no longer part of the dataset — the name
+/// is bare and ownership is the record's `write` — but an empty one still
+/// means "no record yet", and such a box seals nothing (the test-only
+/// `set_settings` path passes none for exactly that reason).
 ///
 /// Best-effort, and says so out loud when it fails: the file on disk is
 /// already the truth for every reader on this box, so a pool that refuses the
@@ -172,16 +186,15 @@ pub fn seal(pool: Option<&'static Pool>, node: &str, rows: &BTreeMap<String, Val
 	if node.is_empty() {
 		return;
 	}
-	let dataset = format!("{node}/{DATASET}");
 	let Ok(plain) = serde_json::to_vec(rows) else {
 		return;
 	};
-	match pool.snapshot(&dataset, &plain, &pool::Budget::unlimited()) {
+	match pool.snapshot(DATASET, &plain, &pool::Budget::unlimited()) {
 		Ok((head, _)) => info!(
-			"Sealed this box's settings as {dataset} (sequence {}).",
+			"Sealed this box's settings as {DATASET} (sequence {}).",
 			head.head.seq
 		),
-		Err(err) => error!("Couldn't seal {dataset}: {err}"),
+		Err(err) => error!("Couldn't seal {DATASET}: {err}"),
 	}
 }
 
@@ -203,12 +216,11 @@ pub fn materialize(pool: Option<&'static Pool>, node: &str) {
 	if node.is_empty() {
 		return;
 	}
-	let dataset = format!("{node}/{DATASET}");
-	let Ok(plain) = pool.restore(&dataset) else {
+	let Ok(plain) = pool.restore(DATASET) else {
 		return;
 	};
 	let Ok(rows) = serde_json::from_slice::<BTreeMap<String, Value>>(&plain) else {
-		error!("{dataset} came back from the pool unreadable; leaving the settings alone.");
+		error!("{DATASET} came back from the pool unreadable; leaving the settings alone.");
 		return;
 	};
 	if rows.is_empty() {

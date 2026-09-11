@@ -9,17 +9,14 @@
 //! kills every token it ever minted, without a shared secret having to be
 //! delivered or rotated.
 //!
-//! ## The old path, until the deletion wave
+//! There is no other path: a box with no record in force names no key, so it
+//! mints no session and verifies none. The one shared PASETO pair that
+//! remains (`crate::validate::KP`) is for **service tokens**
+//! ([`crate::service`]), which are not sessions and have no client half.
 //!
-//! Tokens minted before this wave carry `iss = talebox` and verify against
-//! `K_PUBLIC` (`crate::validate::KP`) — the one shared signing key the
-//! family has always had. Both paths are read here, [`Signer::open`] picks
-//! the per-box path whenever there *is* a record in force and a node key,
-//! and the old path stays until the deletion wave retires it.
-//!
-//! Neither path trusts the token's own word for anything: the `iss` chooses
-//! which key to try, the key that verifies must be the doc's for that name,
-//! and the claims are read only after the signature stands.
+//! The token's own word is trusted for nothing: the `iss` chooses which key
+//! to try, the key that verifies must be the doc's for that name, and the
+//! claims are read only after the signature stands.
 
 use std::{path::Path, sync::Arc};
 
@@ -35,15 +32,15 @@ use pasetors::{
 };
 use serde_json::Value;
 
-use crate::{UserClaims, revoke, validate::KP};
+use crate::{UserClaims, revoke};
 
 /// The domain a session signature is made under — a footer claim, which the
 /// signature covers, so bytes signed for a head, a wire handshake or a
 /// sealed key can never verify as a session.
 pub const DOMAIN: &str = "talebox-session-v1";
 
-/// The footer every box-signed session carries; the old shared-key tokens
-/// have none, which is one way the two paths can never be confused.
+/// The footer every box-signed session carries — part of the signed bytes,
+/// so a token minted for another purpose can never pass as one.
 fn footer() -> Footer {
 	let mut footer = Footer::new();
 	footer
@@ -52,8 +49,6 @@ fn footer() -> Footer {
 	footer
 }
 
-/// Who the old, shared-key tokens say they are.
-pub const ISSUER: &str = "talebox";
 /// What every session is for — pinned to the literal, never the host.
 pub const AUDIENCE: &str = "talebox";
 
@@ -73,8 +68,7 @@ impl Signer {
 	/// in force and a node key on disk.
 	///
 	/// `None` is a box before it has a record (or a dev binary with no
-	/// plane), where [`crate::ends::mint`] falls back to the shared key and
-	/// mints exactly the tokens it always did.
+	/// plane): it signs nothing, and [`crate::ends::mint`] refuses.
 	pub fn open() -> Option<Self> {
 		let doc = doc_in_force()?;
 		let seed = pool::seal::read_key32(Path::new(pool::K_NODE.as_str())).ok()??;
@@ -119,8 +113,8 @@ impl Signer {
 /// ([`DocSource`]): `<pool>/fed/doc.json`, verified against `K_ROOT_PUB`,
 /// re-read when the file moves. That is what lets a service in a process of
 /// its own verify a box-signed session at all; without a doc on disk the
-/// box is the federation of zero it always was, and the shared-key path
-/// stands in.
+/// box is the federation of zero it always was, and nobody's session
+/// verifies.
 pub fn doc_in_force() -> Option<Arc<Doc>> {
 	if let Some(doc) = plane_doc() {
 		return Some(doc);
@@ -149,8 +143,8 @@ fn disk_doc() -> Option<Arc<Doc>> {
 			Ok(source) => source,
 			Err(err) => {
 				log::warn!(
-					"The record beside {pool_root:?} doesn't read ({err}); verifying \
-					 sessions against the shared key until it does."
+					"The record beside {pool_root:?} doesn't read ({err}); no session \
+					 verifies until it does."
 				);
 				None
 			},
@@ -159,13 +153,11 @@ fn disk_doc() -> Option<Arc<Doc>> {
 	source.as_ref().and_then(DocSource::doc)
 }
 
-/// **Who a cookie says on a box that knows `doc`** — the whole read path,
-/// old and new.
+/// **Who a cookie says on a box that knows `doc`** — the one read path.
 ///
-/// The untrusted `iss` picks the key: `talebox` is the shared `K_PUBLIC`
-/// path, anything else must be a box named in the record, and its key is
-/// the only one its tokens can verify under. A box the record no longer
-/// names has its tokens refused here — that is the eviction.
+/// The untrusted `iss` picks the key: it must be a box named in the record,
+/// and that box's key is the only one its tokens can verify under. A box the
+/// record no longer names has its tokens refused here — that is the eviction.
 ///
 /// `Ok(None)` is `public`: a token that doesn't verify, has expired, or is
 /// issued at or before its holder's revocation watermark. `Err` is a token
@@ -183,26 +175,19 @@ pub fn resolve(
 		.and_then(|raw| raw.get("iss").and_then(Value::as_str).map(str::to_owned))
 		.unwrap_or_default();
 
-	let verified = if iss.is_empty() || iss == ISSUER {
-		let mut rules = ClaimsValidationRules::new();
-		rules.validate_issuer_with(ISSUER);
-		rules.validate_audience_with(AUDIENCE);
-		public::verify(&KP.public, &token, &rules, None, None).ok()
-	} else {
-		// A box-signed token: the record is the CA, and the footer is the
-		// session domain — one without the other never verifies.
-		let Some(entry) = doc.and_then(|doc| doc.boxes.get(&iss)) else {
-			return Ok(None);
-		};
-		let Ok(key) = AsymmetricPublicKey::<V4>::from(entry.key.as_slice()) else {
-			return Ok(None);
-		};
-		let mut rules = ClaimsValidationRules::new();
-		rules.validate_issuer_with(&iss);
-		rules.validate_audience_with(AUDIENCE);
-		public::verify(&key, &token, &rules, Some(&footer()), None).ok()
+	// A box-signed token: the record is the CA, and the footer is the
+	// session domain — one without the other never verifies.
+	let Some(entry) = doc.and_then(|doc| doc.boxes.get(&iss)) else {
+		return Ok(None);
 	};
-	let Some(token) = verified else {
+	let Ok(key) = AsymmetricPublicKey::<V4>::from(entry.key.as_slice()) else {
+		return Ok(None);
+	};
+	let mut rules = ClaimsValidationRules::new();
+	rules.validate_issuer_with(&iss);
+	rules.validate_audience_with(AUDIENCE);
+	let Some(token) = public::verify(&key, &token, &rules, Some(&footer()), None).ok()
+	else {
 		return Ok(None);
 	};
 
@@ -308,17 +293,16 @@ mod tests {
 		assert!(resolve(&minted.token, None).unwrap().is_none());
 	}
 
-	/// The old shared-key path still reads: a token with `iss = talebox`
-	/// verifies against `K_PUBLIC` regardless of any record.
+	/// **A box with no record signs nothing.** First boot signs the record
+	/// before any login, so a `None` signer is a box that never joined a
+	/// family: it refuses to mint rather than fall back to a key no record
+	/// names.
 	#[test]
-	fn the_old_token_path_still_reads() {
+	#[should_panic(expected = "no record refuses to mint")]
+	fn a_box_with_no_record_refuses_to_mint() {
 		test_env::init();
-		let _unrevoked = test_env::unrevoked_guard();
-		let user = User::new("john12", "john12").unwrap();
-		let minted = ends::mint_with(&user, &Default::default(), Role::Super, 3600, None);
-		let (claims, _) = resolve(&minted.token, None).unwrap().expect("old path");
-		assert_eq!(claims.user, "john12");
-		assert!(claims.role.is_super());
+		let user = User::new("sara", "sara's pass").unwrap();
+		ends::mint_with(&user, &Default::default(), Role::Member, 3600, None);
 	}
 
 	/// A token signed for *another* purpose — here, the same box key but no

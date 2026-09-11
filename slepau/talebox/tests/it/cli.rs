@@ -192,13 +192,25 @@ fn spine_reads_verifies_and_compacts_a_stopped_auth_box() {
 		serde_json::from_str(&fs::read_to_string(&dump).unwrap()).unwrap();
 	assert_eq!(data["users"].as_array().unwrap().len(), 1);
 
-	// verify: agree when the head is exactly this state (a plain-Data
-	// head, sealed by hand into the box's own pool)
+	// verify: agree when the head is exactly this state. Sealed through the
+	// real spine-seal lane, because that envelope is the only head shape
+	// this build reads — a pre-`family.md` plain-Data head (what a hand-fed
+	// `snapshot` used to make) is refused by name (C0.4).
+	let envelope = {
+		let spine = auth::db::spine::Spine::open(&spine_path).unwrap();
+		let mut sealer = common::spine::seal::Sealer::new(std::sync::Arc::new(spine));
+		sealer
+			.checkpoint(common::utils::get_secs())
+			.expect("a checkpoint");
+		sealer
+			.envelope(common::utils::get_secs())
+			.expect("an envelope")
+	};
 	let pool =
 		pool::Pool::open_at(dir.join("pool"), &dir.join("family.k"), &dir.join("node.k"))
 			.unwrap();
 	pool
-		.snapshot("auth", &fs::read(&dump).unwrap(), &pool::Budget::default())
+		.snapshot("auth", &envelope, &pool::Budget::default())
 		.unwrap();
 	drop(pool);
 	let out = talebox(&dir, &["spine", "auth", "verify"]);

@@ -123,7 +123,6 @@ lazy_static! {
 // differs per service moved to [`crate::conf::Conf`] — see its docs for
 // why an ambient name couldn't work.
 lazy_static! {
-	pub static ref K_PRIVATE: String = env::var("K_PRIVATE").unwrap_or_else(|_| "keys/private.k".into());
 	pub static ref K_PUBLIC: String = env::var("K_PUBLIC").unwrap_or_else(|_| "keys/public.k".into());
 	pub static ref K_SECRET: String = env::var("K_SECRET").unwrap_or_else(|_| "keys/secret.k".into());
 	// `DB_INIT` was here, and it is deliberately gone — see
@@ -164,11 +163,6 @@ lazy_static! {
 		.unwrap_or_else(|_| default_pool_folder(
 			&env::var("DB_PATH").unwrap_or_else(|_| "db.json".into())
 		));
-	// The plaintext dumps' two settings — whether to write them and how
-	// long to keep them — used to be `DB_BACKUP_LEGACY`/`DB_BACKUP_KEEP`
-	// statics here. They are knobs now (`storage.plaintext_copies`,
-	// `storage.plaintext_keep`), read per pass by the one loop that owns
-	// them: `crate::init::backup`.
 }
 
 /// Deliberately *not* [`standardize`]: dataset names persist in pool
@@ -217,10 +211,10 @@ fn dataset_segment(v: &str) -> String {
 ///   head under the old name, could do it at all. A replica's heads are a
 ///   peer's history and re-signing them is claiming authorship;
 /// - the placement doc, which names datasets in `[datasets.*]`, in every
-///   `pin`, and by the `<prefix>/` half of the name. A rename that skipped
-///   it would leave pins pinning nothing and peers replicating a name this
-///   box no longer writes. That is an epoch, i.e. `talebox doc checkout`'s
-///   shape, not a pool operation;
+///   `pin`, and as the `write` that binds their owner. A rename that
+///   skipped it would leave pins pinning nothing and peers replicating a
+///   name this box no longer writes. That is an epoch, i.e.
+///   `talebox doc checkout`'s shape, not a pool operation;
 /// - `{SERVICE}_POOL_DATASET`, on the box, before the service starts
 ///   again. Miss it and the service seals under the old name into a
 ///   directory the rename removed — a brand-new dataset at seq 1, losing
@@ -258,7 +252,7 @@ pub fn pool_dataset(db_path: &str) -> String {
 }
 
 /// `<DB_PATH's folder>/<dataset>_pool`, a sibling of the `_back` folder
-/// the plaintext dumps already use.
+/// the plaintext dumps used to write.
 fn default_pool_folder(db_path: &str) -> String {
 	let name = format!("{}_pool", pool_dataset(db_path));
 	match Path::new(db_path)

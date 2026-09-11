@@ -200,7 +200,7 @@ fn ceremonies() -> Vec<(&'static str, &'static str, Value)> {
 		(
 			"POST",
 			"/fed/flip",
-			json!({"dataset": "lusab/chunk", "to": "lusab", "dry_run": true}),
+			json!({"dataset": "chunk", "to": "lusab", "dry_run": true}),
 		),
 		(
 			"POST",
@@ -699,7 +699,11 @@ async fn the_flip_door_refuses_what_it_cannot_fence() {
 		ceremony.approve(&join).unwrap();
 		join.name
 	};
-	let dataset = format!("{peer}/chunk");
+	// One bare name, one dataset; the pen is the record's `write`, so the
+	// fixture seeds it — peer owns `chunk` until the flip tries to move it,
+	// which is the state the fence below is about.
+	ceremony.seed_owner("chunk", &peer).unwrap();
+	let dataset = "chunk";
 	let epoch = ceremony.doc().unwrap().epoch;
 
 	let flip = |dead: bool, dry_run: bool| {

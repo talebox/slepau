@@ -51,6 +51,8 @@ pub mod search;
 pub mod serve;
 pub mod socket;
 pub mod sweep;
+#[cfg(test)]
+pub(crate) mod test_env;
 pub mod tier2;
 pub mod told;
 pub mod when;
@@ -61,7 +63,8 @@ pub(crate) fn var(name: &str) -> Option<String> { Conf::var(serve::SERVICE, name
 /// Key files for the tokens the tests mint — `auth::validate::KP` panics
 /// without them, and a fresh clone has none. tavla grows its own for the
 /// same reason (`tavla::lifecycle`): auth's `test_env` is `pub(crate)`
-/// over there.
+/// over there. Sessions are not minted with this pair any more: the box
+/// key and record behind a member's cookie live in [`test_env`].
 ///
 /// **One pair for the whole test binary**, which is why it lives here and
 /// not in each test module. Two `Once`s writing two pairs can interleave —

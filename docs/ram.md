@@ -221,10 +221,12 @@ fold* is inherent to the envelope shape and accepted at ≤1M (see
 "deferred" for the 10M answer).
 
 **S5. Restore without the `Value` bomb.** `fold_pool_head` probes the
-format with a two-field struct (`{ spine_seal: Option<u32> }`,
-serde ignoring the rest) and then deserializes `EnvelopeIn`/plain Data
-directly from the bytes. Two scans, near-zero intermediate heap, same
-refusals (`FromTheFuture` before any fold, torn bytes as `Parse`).
+format with a one-field struct (`Probe { spine_seal: Option<&RawValue> }`,
+serde ignoring the rest) and then deserializes `EnvelopeIn` directly from
+the bytes. Two scans, near-zero intermediate heap, same refusals
+(`FromTheFuture` before any fold, torn bytes as `Parse`) — and a head with
+no `spine_seal` (the pre-`family.md` plain-Data spelling) is a `Parse`
+refusal too, not a fold.
 *Kills:* S-g — the difference between "recovery works at 1M" and an OOM
 loop on the one day recovery matters.
 
@@ -762,7 +764,7 @@ across 31 blocks (`SPINE_CACHE_MB`, `PUSH_PATH`, `KNOBS_PATH`, …) are
 the same one-binary collision hazard `Conf` was built to kill
 (`conf.rs:20-26` explains why an ambient name can't work; 58 remain).
 Per-service names move to `Conf::var`; keeper-facing ones become knobs;
-the true box-level residue (`K_PRIVATE`…) gets one declared table so
+the true box-level residue (`K_FAMILY`…) gets one declared table so
 declaredness is uniform. `config_audit.rs` (904 LOC of policing dead
 config by hand) shrinks to a schema check. Six config mechanisms
 become three — `Conf` (plumbing), knobs (choices), `routes.toml`

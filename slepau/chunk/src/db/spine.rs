@@ -33,10 +33,9 @@
 //! it is the truth and the savefile is ignored — which closes the old bug
 //! where a boot preferred a 2-hour-old db.json over a newer pool head: the
 //! ladder only runs before the one-time import, and after it the spine is
-//! write-through. Not yet → the recovery ladder (savefile → pool head,
-//! envelope-aware → legacy backups) is read one last time and imported in
-//! a single transaction; a crash mid-import leaves no marker and the next
-//! boot imports again.
+//! write-through. Not yet → the recovery ladder (savefile → pool head →
+//! empty) is read one last time and imported in a single transaction; a
+//! crash mid-import leaves no marker and the next boot imports again.
 
 use std::{
 	collections::BTreeSet,
@@ -542,8 +541,8 @@ pub fn adopt_facts(spine: &Spine, facts: &[Fact<Op>]) -> Result<(usize, DBData),
 	Ok((landed, data))
 }
 
-/// chunk's boot: the spine when it's the truth, the old recovery ladder
-/// (savefile → pool head → legacy backups) imported once when it isn't.
+/// chunk's boot: the spine when it's the truth, the recovery ladder
+/// (savefile → pool head → empty) imported once when it isn't.
 pub fn boot(conf: &'static Conf) -> DB {
 	let path = path(conf);
 	let spine = Spine::open(&path).unwrap_or_else(|e| {

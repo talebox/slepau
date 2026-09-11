@@ -1034,7 +1034,7 @@ mod tests {
 			.unwrap();
 
 		let (tx, mut rx) = tokio::sync::broadcast::channel(8);
-		mv(
+		let _ = mv(
 			test_ip(),
 			State(db.clone()),
 			Extension(user("anna")),

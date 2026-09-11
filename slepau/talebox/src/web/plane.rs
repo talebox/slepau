@@ -73,7 +73,7 @@ impl Placement<'_> {
 	/// **A box is a door iff the record can dial it**: an address to point at
 	/// and a tier that answers plaintext. [`Doc::check`] demands at least one
 	/// such box in every record, using the same predicate.
-	fn owner_of(&self, id: &str) -> Owned<'_> {
+	fn owner_of<'a>(&'a self, id: &'a str) -> Owned<'a> {
 		let Some(doc) = self.doc else {
 			return Owned::Unknown;
 		};
@@ -85,9 +85,13 @@ impl Placement<'_> {
 		if rest.is_empty() {
 			return Owned::Unknown;
 		}
-		let Some(owner) = doc.owner_of_prefix(prefix) else {
+		// The first quint is a box's name, and only a box the record carries
+		// can answer for an id. A name no record knows is not a refusal:
+		// chapter 2's ids have no node prefix at all and still have to open.
+		if doc.node(prefix).is_none() {
 			return Owned::Unknown;
-		};
+		}
+		let owner = prefix;
 		if Some(owner) == self.me {
 			return Owned::Here;
 		}

@@ -882,11 +882,16 @@ installs a `Plane` over `Fed::closed(pool_root, why)` and no wire: `doc()` is
 `None` (every id routes locally) and `Fence::check_dataset`/`verdict` refuse
 every write with `why` (a `Fenced.why` field, `Display`ed) — `DocSource`'s
 rule is "keep serving under the safe state, never widen who may write", and
-auth mounts no fence, so a fenced box is one you can still sign in to and
-read. One boot line in the ceremony voice, the same sentence in the 409. A
-box that never held a doc boots solo as before. Pinned by
+one boot line in the ceremony voice, the same sentence in the 409. A box
+that never held a doc boots solo as before. **The session cutover
+sharpened this (2026-09-11):** the record is the session CA
+(`auth::session`), so a box with a torn record mints and verifies
+nothing — it is fenced *and* session-less, not one you can still sign in
+to and read. Only a pen-move fence (a readable doc) serves reads; the
+unreadable-doc fence closes the authenticated doors too. Pinned by
 `tests/it/fed_boot.rs::a_doc_that_cant_be_read_boots_the_box_fenced_not_solo`
-(a real process; PUT answered 200 before) and two `federation/tests.rs`
+(a real process; PUT answered 200 before; its session half asserts a fresh
+login and a pre-tear cookie are both refused) and two `federation/tests.rs`
 cells. Not done: no vreji row for the closed refusals; auth's federation
 screen calls a closed box "on its own" (named in `docs/ui/auth.md`); and
 zarci, on the spine but mounting no `Fence`, still takes writes on a fenced
@@ -2048,7 +2053,7 @@ Order matters less; each is independent. **This is the only phase where
 | Item | Scope | Effort |
 |---|---|---|
 | ✅ `084d8226` (merged `2a03060a`) **FED-1** family-key delivery (decided §5-D1: `Wire::Key` sealed to the joiner's node key, tier-gated by the signed doc, the beacon as the retry; no interim `keys_for` patch; the acceptance test asserts key equality with the root's `family.k`) | `pool/src/seal.rs`, `common/src/wire.rs`, `fed/{node,transport}.rs`, `auth/src/fed.rs` | L — its own worktree |
-| ✅ `80db06c0` FED-2 fail-closed boot on unverifiable doc (fenced, reads served); ✅ `cc695e29` FED-3 named-owner check; ✅ `cc695e29` FED-4 checkout nudge + confirmed delivery + the lagged `close_all`; ✅ `cc695e29` FED-5 beacon identity; ✅ `80db06c0` FED-7 fit-at-sign (ceiling: 17 realistic nodes); ✅ `e9d3629b` FED-8 spine seal version fence; ✅ `80db06c0` FED-9 serialized sign/accept + stale-base refusal; ✅ `18acd3f4` FED-10 monotonic watermark in the file body under a lock, hops wired | `common/src/{federation,fenced,gossip,wire,socket,spine/*}.rs`, `slepau/talebox/src/{serve,doc,union,fed/*}.rs`, `slepau/auth/src/{fed,revoke}.rs` | S each; FED-4 M |
+| ✅ `80db06c0` FED-2 fail-closed boot on unverifiable doc (fenced; sessions need the record, so the authenticated doors close too — 2026-09-11); ✅ `cc695e29` FED-3 named-owner check; ✅ `cc695e29` FED-4 checkout nudge + confirmed delivery + the lagged `close_all`; ✅ `cc695e29` FED-5 beacon identity; ✅ `80db06c0` FED-7 fit-at-sign (ceiling: 17 realistic nodes); ✅ `e9d3629b` FED-8 spine seal version fence; ✅ `80db06c0` FED-9 serialized sign/accept + stale-base refusal; ✅ `18acd3f4` FED-10 monotonic watermark in the file body under a lock, hops wired | `common/src/{federation,fenced,gossip,wire,socket,spine/*}.rs`, `slepau/talebox/src/{serve,doc,union,fed/*}.rs`, `slepau/auth/src/{fed,revoke}.rs` | S each; FED-4 M |
 | ✅ `7794fd13` POOL-5 GC freeze on unbelievable owner heads + `enrolled.json`; POOL-6 links skipped; POOL-7 `Boots` never resets, the updater and the heal ledger take the lock; POOL-8 the touch under a `blobs/` lock | `pool/src/{head,lib,tree,release,store,scrub}.rs` | M |
 | ✅ `a3e7450a` CLIENT-2 windowed drain; ✅ `6fde1547` CLIENT-3 durable trim; ✅ `e6eb5ece` CLIENT-7 named + the matrix cell `redrain_past_the_ring` (its edit half was red → ✅ `fb319bc6` chunk lands a content-identical stale-base write as itself) | `client/src/{conn,journal}.rs`, `fed/tests/conn_driver.rs`, `chunk/src/db/def.rs` | S each |
 | ✅ `32859459` MEDIA-4 orphan sweep + `media_orphans` row; MEDIA-1b the unlink under the guard; MEDIA-5 a delete mid-conversion answers; MEDIA-6 webp's ceiling + the rewind; and Phase 3's finds (the tree undo refusal, the search resource) | `slepau/kurji/src/{db/*,ends,ingest,canon,socket}.rs` | M |

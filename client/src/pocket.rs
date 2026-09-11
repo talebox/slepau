@@ -127,11 +127,18 @@ pub fn head_seq(signed: &Value) -> Option<u64> {
 
 /// The `(user, op)` pairs a signed head says its pen applied — what a
 /// journal clears against ([`crate::journal::Journal::landed`]).
+///
+/// The head's `applied` is pool's `{"ops": …, "marks": …}`; the marks
+/// ride beside that window and are none of a journal's business.
 pub fn head_applied(signed: &Value) -> Vec<(String, String)> {
-	let Some(applied) = signed.get("head").and_then(|h| h.get("applied")) else {
+	let Some(ops) = signed
+		.get("head")
+		.and_then(|h| h.get("applied"))
+		.and_then(|a| a.get("ops"))
+	else {
 		return Vec::new();
 	};
-	serde_json::from_value::<BTreeMap<String, Vec<String>>>(applied.clone())
+	serde_json::from_value::<BTreeMap<String, Vec<String>>>(ops.clone())
 		.map(|table| {
 			table
 				.into_iter()
@@ -564,7 +571,8 @@ mod tests {
 	fn tmp(name: &str) -> TmpDir { TmpDir::new("client_pocket", name) }
 
 	fn head(dataset: &str, seq: u64) -> Value {
-		json!({"head": {"dataset": dataset, "seq": seq, "applied": {"anna": ["kajad"]}},
+		json!({"head": {"dataset": dataset, "seq": seq,
+		                "applied": {"ops": {"anna": ["kajad"]}}},
 		       "node": "aa", "sig": "bb"})
 	}
 
@@ -619,6 +627,14 @@ mod tests {
 	#[test]
 	fn the_applied_set_reads_back_off_a_carried_head() {
 		assert_eq!(head_applied(&head("north/chunk", 5)), vec![(
+			"anna".to_string(),
+			"kajad".to_string()
+		)]);
+		// Marks ride beside the ops window; the window still reads.
+		let marked = json!({"head": {"dataset": "north/chunk", "seq": 5,
+		                          "applied": {"ops": {"anna": ["kajad"]},
+		                                      "marks": {"anna": 3}}}});
+		assert_eq!(head_applied(&marked), vec![(
 			"anna".to_string(),
 			"kajad".to_string()
 		)]);

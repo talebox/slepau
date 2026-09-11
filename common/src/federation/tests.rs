@@ -1,11 +1,10 @@
 //! The record's load-bearing refusals, pinned.
 //!
 //! These are the tests the plan asks for by name: sign/verify round-trip,
-//! lower-epoch refusal, the default ownership rule and its exception,
-//! unknown prefix = local, a tampered record refused, and the fence surviving
-//! a crash between writing the record and writing the fence. Plus the
-//! transition reader: today's spelling parses and normalizes, the new one
-//! round-trips, and every refusal in `check` has a fixture.
+//! lower-epoch refusal, the single-writer rule and its refusals, a bare
+//! dataset name, a tampered record refused, and the fence surviving a crash
+//! between writing the record and writing the fence. Plus the record reader:
+//! a signed body round-trips, and every refusal in `check` has a fixture.
 
 use std::{fs, path::Path, sync::Arc};
 
@@ -157,45 +156,33 @@ fn the_grammar_is_closed_on_both_ends() {
 	);
 }
 
-// ── the default ownership rule ─────────────────────────────────────────
+// ── the single-writer rule ─────────────────────────────────────────────
 
+/// A bare name written by exactly one box resolves to that box — the one
+/// owner a pen can move.
 #[test]
-fn nodes_own_what_they_mint() {
-	let (doc, north, south) = two_households();
-	assert_eq!(
-		doc.owner_of(&format!("{north}/chunk")),
-		Some(north.as_str())
-	);
-	assert_eq!(
-		doc.owner_of(&format!("{south}/chunk")),
-		Some(south.as_str())
-	);
-}
-
-#[test]
-fn the_exception_table_wins_because_that_is_what_a_checkout_writes() {
+fn a_bare_named_single_writer_is_that_box() {
 	let (mut doc, north, south) = two_households();
-	let dataset = format!("{north}/chunk");
-	doc.datasets.insert(dataset.clone(), DatasetEntry {
+	doc.datasets.insert("chunk".into(), DatasetEntry {
 		write: Some(Write::Boxes(vec![south.clone()])),
 		..Default::default()
 	});
-	assert_eq!(doc.owner_of(&dataset), Some(south.as_str()));
-	assert!(doc.writable_by(&dataset, &south));
+	assert_eq!(doc.owner_of("chunk"), Some(south.as_str()));
+	assert!(doc.writable_by("chunk", &south));
 	assert!(
-		!doc.writable_by(&dataset, &north),
+		!doc.writable_by("chunk", &north),
 		"the ex-owner is fenced the moment it reads this record"
 	);
 }
 
+/// A `write` that names no single box — the `member`/`root` defaults, or
+/// several boxes — has no owner: the dataset is local everywhere.
 #[test]
-fn an_unknown_prefix_is_local_not_a_refusal() {
+fn a_write_that_names_no_single_box_has_no_owner() {
 	let (doc, north, _) = two_households();
-	// Chapter 2's bare names, and the one deliberately global dataset.
+	// Bare names the defaults cover.
 	assert_eq!(doc.owner_of("chunk"), None);
 	assert_eq!(doc.owner_of("auth"), None);
-	// A prefix that names no box in this record: not federated, so ours.
-	assert_eq!(doc.owner_of("kilim/chunk"), None);
 	assert!(
 		doc.writable_by("chunk", &north),
 		"an enrolled member writes the member's datasets"
@@ -204,150 +191,62 @@ fn an_unknown_prefix_is_local_not_a_refusal() {
 		!doc.writable_by("chunk", "whoever"),
 		"a box the record doesn't name is not a member, whatever it calls itself"
 	);
+
+	let (mut doc, north, south) = two_households();
+	doc.datasets.insert("chunk".into(), DatasetEntry {
+		write: Some(Write::Boxes(vec![north, south])),
+		..Default::default()
+	});
+	assert_eq!(
+		doc.owner_of("chunk"),
+		None,
+		"two writers on one dataset is no one writer to route to"
+	);
 }
 
 #[test]
 fn an_exception_naming_a_stranger_is_refused_at_signing_time() {
-	let (mut doc, north, _) = two_households();
-	doc.datasets.insert(format!("{north}/chunk"), DatasetEntry {
+	let (mut doc, _, _) = two_households();
+	doc.datasets.insert("chunk".into(), DatasetEntry {
 		write: Some(Write::Boxes(vec!["lusab".into()])),
 		..Default::default()
 	});
 	assert!(matches!(doc.check(), Err(PoolError::Format(_))));
 }
 
-/// `write = "ridif"` is one box's history; `write = "member"` is nobody's in
-/// particular, so the prefix rule is the answer for a dataset with a prefix.
+/// **The record is the answer every box reads.** A signature carries the
+/// same `write` to any replica, and `owner_of` is a property of the record,
+/// never of the box asking.
 #[test]
-fn a_named_writer_is_that_box_and_a_member_write_is_the_prefix_rule() {
-	let (mut doc, north, south) = two_households();
+fn a_bare_single_writer_resolves_through_write_at_any_box() {
+	let root = root_key();
+	let (mut doc, _, south) = two_households();
 	doc.datasets.insert("chunk".into(), DatasetEntry {
 		write: Some(Write::Boxes(vec![south.clone()])),
 		..Default::default()
 	});
-	assert_eq!(doc.owner_of("chunk"), Some(south.as_str()));
-	assert_eq!(
-		doc.owner_of(&format!("{north}/chunk")),
-		Some(north.as_str()),
-		"the default `member` write names no single box, so the prefix answers"
-	);
+	let signed = SignedDoc::sign(&root, &doc).unwrap();
+	let read_here = signed.verify(&root.public()).unwrap();
+	assert_eq!(read_here.owner_of("chunk"), Some(south.as_str()));
+	assert!(read_here.writable_by("chunk", &south));
 }
 
-// ── the transition reader ──────────────────────────────────────────────
-
-/// A record in today's spelling, exactly as one sits on disk: `nodes`,
-/// `node_pk`, `caps`, `addrs`, `weight`, `policy.default` and `keep`, a pin
-/// closure, and a prefixed dataset with an owner.
-fn old_spelling() -> String {
-	let north = Doc::node_name(&key(1));
-	let south = Doc::node_name(&key(2));
-	format!(
-		"format = 1\n\
-		 epoch = 7\n\
-		 \n\
-		 [nodes.{north}]\n\
-		 addrs = [\"http://north.example:4000\"]\n\
-		 node_pk = \"{}\"\n\
-		 household = \"north\"\n\
-		 caps = [\"member\", \"root\"]\n\
-		 weight = 2\n\
-		 pin = [{{ dataset = \"chunk\", closure = false }}]\n\
-		 \n\
-		 [nodes.{south}]\n\
-		 node_pk = \"{}\"\n\
-		 caps = [\"member\"]\n\
-		 weight = 1\n\
-		 \n\
-		 [datasets.\"{north}/chunk\"]\n\
-		 owner = \"{south}\"\n\
-		 \n\
-		 [policy.default]\n\
-		 copies = 3\n\
-		 spread = \"households\"\n\
-		 keep = \"30d,6m\"\n",
-		hex::encode(key(1)),
-		hex::encode(key(2)),
-	)
-}
-
+/// A dataset name is bare: it does not carry the box that mints the ids
+/// inside it, and `check` refuses a name that says otherwise.
 #[test]
-fn a_record_in_todays_spelling_parses_and_writes_the_new_one() {
-	let doc = Doc::from_toml(&old_spelling()).unwrap();
-	let north = Doc::node_name(&key(1));
-	let south = Doc::node_name(&key(2));
-
-	assert_eq!(doc.epoch, 7);
-	let n = doc.node(&north).unwrap();
-	assert_eq!(n.key, key(1));
-	assert_eq!(n.household, "north");
-	assert_eq!(n.share, 2);
-	assert_eq!(n.at, vec!["http://north.example:4000"]);
-	assert!(n.root && !n.blind && !n.mobile);
-	assert_eq!(
-		n.pin,
-		vec!["chunk"],
-		"closure is implied; the name is the pin"
-	);
-	let s = doc.node(&south).unwrap();
-	assert_eq!(
-		s.household, south,
-		"a box that says nothing is its own household"
-	);
-	assert!(!s.root && !s.blind && !s.mobile);
-
-	assert_eq!(doc.dataset_defaults.facts, Width::Everywhere);
-	assert_eq!(doc.dataset_defaults.blobs, Width::Count(3));
-	assert_eq!(doc.dataset_defaults.write, Write::Member);
-	assert_eq!(doc.dataset_defaults.history.to_string(), "30d,6m");
-
-	let chunk = doc
-		.datasets
-		.get("chunk")
-		.expect("the prefixed name became bare");
-	assert_eq!(chunk.write, Some(Write::Boxes(vec![south.clone()])));
-	assert_eq!(doc.owner_of("chunk"), Some(south.as_str()));
-
-	let text = doc.to_toml().unwrap();
-	for wanted in [
-		"[boxes.",
-		"dataset_defaults",
-		"blobs",
-		"write",
-		"at",
-		"share",
-		"history",
-	] {
-		assert!(
-			text.contains(wanted),
-			"the new spelling writes '{wanted}': {text}"
-		);
-	}
-	assert!(text.contains("pin = [\"chunk\"]"), "{text}");
-	assert!(!text.contains("[nodes."), "the old table is gone: {text}");
-	assert!(!text.contains("node_pk"), "and so is the old field: {text}");
-	assert_eq!(
-		Doc::from_toml(&text).unwrap(),
-		doc,
-		"and the new spelling round-trips"
+fn a_dataset_name_with_a_prefix_is_refused() {
+	let (mut doc, north, _) = two_households();
+	doc.datasets.insert(format!("{north}/chunk"), DatasetEntry {
+		write: Some(Write::Boxes(vec![north.clone()])),
+		..Default::default()
+	});
+	assert!(
+		matches!(doc.check(), Err(PoolError::Format(_))),
+		"a dataset's name is bare, so a box's name is not part of it"
 	);
 }
 
-/// **Old bodies keep verifying.** A record signed before the body carried a
-/// root has no `root` line at all — the field reads as zeros, and the
-/// envelope's root is the whole story.
-#[test]
-fn an_old_body_with_no_root_field_keeps_verifying() {
-	let root = root_key();
-	let body = old_spelling();
-	let signed = SignedDoc {
-		sig: root.sign_bytes(&SignedDoc::signing_payload(&body)),
-		doc: body,
-		root: root.public(),
-	};
-	let doc = signed.verify(&root.public()).unwrap();
-	assert_eq!(doc.epoch, 7);
-	assert_eq!(doc.root, [0u8; 32]);
-}
+// ── the record reader ──────────────────────────────────────────────────
 
 #[test]
 fn a_record_in_the_new_spelling_round_trips_and_a_signature_holds() {
@@ -772,9 +671,9 @@ fn first_boot_signs_a_federation_of_one() {
 	assert_eq!(doc.enrolled(), vec![key(1)]);
 	assert_eq!(doc.node(&me).unwrap().tier(), Tier::Root);
 	assert_eq!(
-		doc.owner_of(&format!("{me}/chunk")),
-		Some(me.as_str()),
-		"a federation of one still owns what it mints"
+		doc.owner_of("chunk"),
+		None,
+		"the defaults name no single writer, so the pen is nobody's in particular"
 	);
 	assert!(
 		doc.writable_by("chunk", &me),
@@ -1065,19 +964,17 @@ fn concurrent_approvals_never_both_sign_one_epoch_and_none_vanishes() {
 fn an_accept_from_a_base_that_moved_is_refused_not_tiebroken() {
 	let dir = tmp("base_moved");
 	let root = root_key();
-	let (base, north, south) = two_households();
+	let (base, north, _) = two_households();
 	let fed = fed(&dir, &root);
 	fed.sign(&root, &base).unwrap();
 	let planned = (*fed.doc().unwrap()).clone();
 	let checkout = |doc: &Doc, epoch: u64| {
 		let mut next = doc.clone();
 		next.epoch = epoch;
-		next
-			.datasets
-			.insert(format!("{south}/chunk"), DatasetEntry {
-				write: Some(Write::Boxes(vec![north.clone()])),
-				..Default::default()
-			});
+		next.datasets.insert("chunk".into(), DatasetEntry {
+			write: Some(Write::Boxes(vec![north.clone()])),
+			..Default::default()
+		});
 		SignedDoc::sign(&root, &next).unwrap()
 	};
 
@@ -1215,7 +1112,7 @@ fn a_closed_fed_serves_reads_and_refuses_every_write() {
 	assert!(fed.doc().is_none(), "nothing is in force");
 	assert!(fed.me().is_none());
 
-	let fence = Fence::of(fed.clone(), "tuvok/chunk");
+	let fence = Fence::of(fed.clone(), "chunk");
 	assert!(fence.check(false).is_ok(), "reads are always served");
 	let refused = fence.check(true).unwrap_err();
 	assert!(
@@ -1227,11 +1124,11 @@ fn a_closed_fed_serves_reads_and_refuses_every_write() {
 		"and names no writer to redirect to"
 	);
 	assert!(
-		matches!(fence.verdict("tuvok/chunk", true, true), Verdict::Fenced(_)),
+		matches!(fence.verdict("chunk", true, true), Verdict::Fenced(_)),
 		"a journaled write is refused too: nobody to stage it for"
 	);
 	assert!(matches!(
-		fence.verdict("tuvok/chunk", false, false),
+		fence.verdict("chunk", false, false),
 		Verdict::Write
 	));
 	// A bare, unowned dataset is no exception — with no record there is no

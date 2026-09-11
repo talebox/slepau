@@ -259,7 +259,7 @@ control per shape, used everywhere that shape appears.**
 
 | bin | examples (today's env name) | goes |
 |---|---|---|
-| **settings** — household policy | tavla `UPSTREAM_URL`, `UPSTREAM_SMALL_URL`, `IMAGE_GEN_URL`, `TOOL_WHITELIST`, `SEARCH_ENGINES` (`tavla/src/config.rs:151-171`) and its system prompt — a file on the box, or the built-in that says *You are Lyra… you run on Tarak* (`proxy.rs:57-100`); lanli `UPSTREAM_URL`, `UPSTREAM_SMALL_URL`, `HEAR_URL`/`HEAR_MODEL`/`HEAR_KEY`, `SMALL_MODEL`/`JUDGE_MODEL`/`EMBED_MODEL`, `LOOK_BUDGET`/`JUDGE_BUDGET`/`HEAR_BUDGET`, `SWEEP_SECS` (`lanli/src/pass.rs:210-236`, `sweep.rs:80`); vreji `LOG_RETENTION_DAYS` (`vreji/src/serve.rs:47-50`); kurji `allow_public_post` (a spine row with a CLI and **no HTTP door**, `kurji/src/db/spine.rs:304,320`, read at `ends.rs:979`), `CACHE_MAX_BYTES`; pool `DB_BACKUP_KEEP`, `DB_BACKUP_LEGACY`, `POOL_SCRUB_EVERY_SECS`; the release channel `TALEBOX_UPDATE` (`talebox/src/update.rs:59`, read once at boot — a box that shipped `off` stays off until somebody has a shell); auth `max_age`, default claims (already) | the settings page, renamed (§10) |
+| **settings** — household policy | tavla `UPSTREAM_URL`, `UPSTREAM_SMALL_URL`, `IMAGE_GEN_URL`, `TOOL_WHITELIST`, `SEARCH_ENGINES` (`tavla/src/config.rs:151-171`) and its system prompt — a file on the box, or the built-in that says *You are Lyra… you run on Tarak* (`proxy.rs:57-100`); lanli `UPSTREAM_URL`, `UPSTREAM_SMALL_URL`, `HEAR_URL`/`HEAR_MODEL`/`HEAR_KEY`, `SMALL_MODEL`/`JUDGE_MODEL`/`EMBED_MODEL`, `LOOK_BUDGET`/`JUDGE_BUDGET`/`HEAR_BUDGET`, `SWEEP_SECS` (`lanli/src/pass.rs:210-236`, `sweep.rs:80`); vreji `LOG_RETENTION_DAYS` (`vreji/src/serve.rs:47-50`); kurji `allow_public_post` (a spine row with a CLI and **no HTTP door**, `kurji/src/db/spine.rs:304,320`, read at `ends.rs:979`), `CACHE_MAX_BYTES`; pool `POOL_SCRUB_EVERY_SECS`; the release channel `TALEBOX_UPDATE` (`talebox/src/update.rs:59`, read once at boot — a box that shipped `off` stays off until somebody has a shell); auth `max_age`, default claims (already) | the settings page, renamed (§10) |
 | **plumbing** — where things are | `*_SOCKET`, `*_URL` of the box's own services, `DB_PATH`, `*_FOLDER`, `K_*`, `POOL_FOLDER`, `POCKET_DIR`, `PAGE_TEMPLATE`, `MEDIA_XACCEL`, `MEDIA_HW_ENCODE` (which encoder the hardware has), `TALEBOX_ADDR` (a founding fact, signed into the doc), `POOL_HOUSEHOLD` | env, as now |
 | **tuning** — constants with an escape hatch | `UPSTREAM_CONNECT_SECS`/`IDLE_SECS`, `MAX_ITERATIONS`, `PROBE_HOST`, `LISTING_CAP`, `BLOB_MAX`, `GROUP_GAP_SECS`/`SINGLE_GAP_SECS`, `SETTLE_SECS`, `MEDIA_HISTORY_WINDOW_SECS`, `PUSH_DEBOUNCE_SECS`, `TALEBOX_UPDATE_SECS`, `TALEBOX_HEAL*` (nobody should turn self-repair off from a phone), `POOL_SEAL_*`, `RATE_LIMIT_FACTOR`, `ARGON2_LIGHT`, `MATRIX_*` | code default, env override, **no UI** |
 
@@ -315,14 +315,17 @@ is unset, `update.rs:59,301`; it spawns always and asks the knob).
 **Auth is the only writer, and it seals what it writes.** `PUT
 /auth/settings` (super, Decision 5) takes one group at a time — a phone
 saving the models doesn't clobber the sign-ins — writes the file, and
-seals it as its own dataset in the pool: `<node>/knobs`, a few hundred
-bytes, placed like any other. A box restored from a head comes back with
+seals it as its own dataset in the pool: `knobs`, bare, a few hundred
+bytes, placed like any other. It is box-local because the snapshot is
+signed by the box whose choices they are, which the pool accepts on the
+signer's own key; the record can spell the same thing as
+`[datasets.knobs] write = "<box>"`, but the seal and the restore do not
+wait on one. A box restored from a head comes back with
 its choices: at boot auth materializes the file from the newest head when
 the disk has none. This **amends law 4** (`docs/persistence.md`): knobs
 are neither policy nor data — they're the box's *choices*, and choices
-survive a restore. The prefix rule already fences `knobs` to its own node;
-§12's picker leaves it out, since a pen on another box's choices means
-nothing.
+survive a restore. §12's picker leaves `knobs` out: a pen on another
+box's choices means nothing.
 
 **One store.** Auth's `max_age`/`claims` config rows (`db/spine.rs:74-96`)
 and kurji's `allow_public_post` row (`kurji/src/db/spine.rs:304,320`) move
@@ -393,7 +396,6 @@ the installer's, and appears nowhere on the page.
 | `kurji.cache_max` | `CACHE_MAX_BYTES` | bytes | the binary's | `Size` presets |
 | **Storage** — the pool and the log | | | | |
 | `storage.log_keep` | `LOG_RETENTION_DAYS` | secs | forever | `forever · 90 d · 1 y`, a box |
-| `storage.plaintext_copies` · `plaintext_keep` | `DB_BACKUP_LEGACY` · `DB_BACKUP_KEEP` | bool · retention | on · `90d,12m` | a toggle — *Plain JSON dumps beside the encrypted pool. Off once you trust the pool.* — and two counts under it, dailies and monthlies |
 | `storage.scrub_every` | `POOL_SCRUB_EVERY_SECS` | secs | 1 d | `daily · weekly` |
 | **Updates** | | | | |
 | `updates.channel` | `TALEBOX_UPDATE` | one of `off · stable · canary` | off | three chips; the sentence says what canary means |
@@ -495,16 +497,16 @@ dropdown. That is where the `Move a pen` suggestions went. `Pins` is worse
 — a bare `<input placeholder="lusab/chunk">`.
 
 The universe is finite and the box knows it: the pool's heads, plus
-`<node>/<service>` for every node in the doc and every sealing service,
-minus `<node>/knobs` (§9 — the box's choices have no pen to move).
-`DocView` (`auth/src/fed.rs:1302-1341`) gains **`known: Vec<String>`** —
-today `datasets` is exceptions only (`:1338-1340`), which is right for the
-"pens moved" list and useless for a picker. The web computes nothing.
+every spine dataset a slepau seals (`auth`, `chunk`, `media`, `zarci`),
+minus `knobs` (§9 — a pen on another box's choices means nothing). Names
+are bare — which box holds a pen is the record's `write`, never something
+a name says. **`DocView.known: Vec<String>`** is that list
+(`auth/src/fed.rs`); `datasets` stays exceptions only, which is right for
+the "pens moved" list and useless for a picker. The web computes nothing.
 
-- **Flip**: `Dataset` is a `<select>` with an `<optgroup>` per node
-  (`lusab — attic, home`), each option `lusab/chunk`. Android renders a
-  native select as a bottom-sheet picker, which is the right thing.
-  `Give the pen to` stays a select; the plan stays the server's.
+- **Flip**: `Dataset` is a `<select>` over the server's bare names. Android
+  renders a native select as a bottom-sheet picker, which is the right
+  thing. `Give the pen to` stays a select; the plan stays the server's.
 - **Pins**: `Add a pin` opens the same select over what's *not yet* in
   that node's list, and the row lands valid. `closure` — a checkbox with a
   jargon word — becomes a toggle that reads `and what it reaches`
@@ -552,12 +554,13 @@ minus `knobs`); `Flip.svelte`, `Pins.svelte` selects; `docs/ui/auth.md`
 `assistant.name` and the doc's `me` into the built-in prompt,
 `house_rules` appended), lanli `pass.rs:210-236`, `sweep.rs:80`, vreji
 `serve.rs:47-50`, kurji `lib.rs:54` and `ends.rs:979`, `common/src/init/
-backup.rs` (`DB_BACKUP_*`, `POOL_SCRUB_EVERY_SECS`), `talebox/src/update.rs`
+backup.rs` (the `storage.scrub_every` knob), `talebox/src/update.rs`
 (the loop always spawns, asks `updates.channel` each tick); tavla's
 `execute` gate to `is_super()` and `assistant.shell` (`tools/mod.rs:
 145-159`); last-outcome writes into `knobs.state.json` from tavla's proxy
 and lanli's pass. Auth: `GET/PUT /auth/settings` becomes the schema plus
-groups (`ends/admin.rs:203-219`), writes the file, seals `<node>/knobs`
+groups (`ends/admin.rs:203-219`), writes the file, seals the bare `knobs`
+dataset
 (a small sealer beside `spine_backup_service`, `common/src/init/backup.rs`),
 materializes at boot from the newest head; the one-time lift of
 `max_age`/`claims` out of the spine rows (`db/spine.rs:74-96`) and of
@@ -571,7 +574,7 @@ the file (`db/spine.rs:812-942`, `db/tests.rs:528-538`); tavla's tool tests
 `slepau/talebox/tests/it/config_audit.rs` that every `knobs.toml` name has
 a reader and no listed alias is still read through `Conf::var`/`env::var`,
 and that `assistant.tools`'s `options` equal tavla's `TOOLS`. Docs:
-`docs/persistence.md` law 4 (knobs are choices; sealed as `<node>/knobs`),
+`docs/persistence.md` law 4 (knobs are choices; sealed as bare `knobs`),
 `config/*/dev.toml` comments ("the installer's default — turned in
 Settings").
 
@@ -617,7 +620,7 @@ same seal path every other dataset does.
   controls over what the box already knows; `<datalist>` goes. (Rejected:
   a text path for a dataset the doc doesn't know.)
 - **Knobs are one file, sealed**: `knobs.json`, auth the only writer,
-  `<node>/knobs` in the pool; the box's choices survive a restore — law 4
+  the bare `knobs` dataset in the pool; the box's choices survive a restore — law 4
   amended. (Rejected: auth's spine rows, whose export never carries them;
   per-service doors; services polling auth; leaving the file outside the
   pool.)

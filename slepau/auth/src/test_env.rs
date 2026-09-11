@@ -1,23 +1,41 @@
 //! One scratch dir per test process for the things this crate reads off
-//! disk: the signing keypair, the revocation watermarks, and the two
-//! registries a device enrolment publishes — who owns which key, and which
-//! endpoint wakes whom.
+//! disk: the service-token keypair, the box's own node key and record, the
+//! revocation watermarks, and the two registries a device enrolment
+//! publishes — who owns which key, and which endpoint wakes whom.
 //!
 //! Tests never touch the repo's `keys/`, never need a running stack, and
 //! never revoke each other's users.
+//!
+//! The record is the session path's CA ([`crate::session`]): [`init`]
+//! mints one root key, one node key ([`NODE_SEED`]) and a one-box doc
+//! naming the node, signed and installed at `<dir>/pool/fed/doc.json` —
+//! where [`crate::session::Signer::open`], [`crate::ends::mint`] and
+//! [`crate::validate::authenticate`] read it. One box, one key, one record,
+//! for the whole process.
 
-use std::sync::{Mutex, MutexGuard, Once, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{
+	Arc, Mutex, MutexGuard, Once, RwLock, RwLockReadGuard, RwLockWriteGuard,
+};
 
-use common::utils::{LockRecover, MutexRecover};
+use common::{
+	federation::{Doc, Fed},
+	utils::{LockRecover, MutexRecover},
+};
+
+/// The seed behind this process's test box key. Fixed rather than random so
+/// a fixture can name the box's key without carrying it around; nothing here
+/// needs an unpredictable key.
+pub const NODE_SEED: [u8; 32] = [0x42; 32];
 
 static ONCE: Once = Once::new();
 static REVOKED: RwLock<()> = RwLock::new(());
 static DEVICES: Mutex<()> = Mutex::new(());
 static KNOBS: Mutex<()> = Mutex::new(());
 
-/// Points `K_PUBLIC`/`K_SECRET`/`REVOKED_PATH`/`DEVICES_PATH`/`PUSH_PATH`
-/// at a freshly generated keypair in a temp dir, and the activity log at
-/// the workspace's one test log ([`common::test_env::log_db`]).
+/// Points `K_PUBLIC`/`K_SECRET`/`K_NODE`/`K_ROOT_PUB`/`POOL_FOLDER`/
+/// `REVOKED_PATH`/`DEVICES_PATH`/`PUSH_PATH` at a freshly generated keypair,
+/// node key and record in a temp dir, and the activity log at the
+/// workspace's one test log ([`common::test_env::log_db`]).
 ///
 /// The log belongs *here*, in the bootstrap every test goes through,
 /// rather than in the one test that reads records back: auth's handlers
@@ -58,10 +76,45 @@ pub fn init() {
 		std::fs::write(&public, kp.public.as_bytes()).unwrap();
 		std::fs::write(&secret, kp.secret.as_bytes()).unwrap();
 
+		// The box's own half: a node key and the record that names it. A
+		// session is minted by `Signer::open` and verified against the record
+		// in force, so both have to be on disk before the first login — the
+		// `Fed` sign is the production write, one box of one household.
+		let node = dir.join("node.k");
+		std::fs::write(&node, NODE_SEED).unwrap();
+		let root = pool::release::RootKey::mint();
+		let root_pub = dir.join("root.pub");
+		std::fs::write(&root_pub, root.public()).unwrap();
+		let pool_root = dir.join("pool");
+		let node_pk = node_public();
+		Fed::open(&pool_root, root.public())
+			.unwrap()
+			.sign(
+				&root,
+				&Doc::bootstrap_at(&Doc::node_name(&node_pk), node_pk, "test", vec![
+					"http://test.local:4000".into(),
+				]),
+			)
+			.unwrap();
+
 		// FIXME: Audit that the environment access only happens in single-threaded code.
 		unsafe { std::env::set_var("K_PUBLIC", public) };
 		// FIXME: Audit that the environment access only happens in single-threaded code.
 		unsafe { std::env::set_var("K_SECRET", secret) };
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("K_NODE", &node) };
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("K_ROOT_PUB", &root_pub) };
+		// FIXME: Audit that the environment access only happens in single-threaded code.
+		unsafe { std::env::set_var("POOL_FOLDER", &pool_root) };
+		// Read the record once, here and not from whichever test happens to
+		// resolve first: the reader is a `OnceLock`, and a thread that got
+		// there before the paths were set would leave it reading nothing for
+		// the rest of the process.
+		assert!(
+			crate::session::doc_in_force().is_some(),
+			"the test record has to be the one `session::resolve` reads"
+		);
 		// FIXME: Audit that the environment access only happens in single-threaded code.
 		unsafe { std::env::set_var("REVOKED_PATH", dir.join("revoked.json")) };
 		// FIXME: Audit that the environment access only happens in single-threaded code.
@@ -81,6 +134,28 @@ pub fn init() {
 
 		common::test_env::log_db();
 	});
+}
+
+/// The public half of this process's test box key — what the record names.
+fn node_public() -> [u8; 32] { common::wire::WireKey::from_bytes(NODE_SEED).public() }
+
+/// The box's own signer: the same key [`Signer::open`](crate::session::Signer::open)
+/// builds from `K_NODE` and the record [`init`] installed.
+///
+/// Fixtures that go through a door get it for free (`ends::mint`); the ones
+/// that shape claims by hand sign with it directly, then [`doc`] is what
+/// resolves them.
+pub fn signer() -> crate::session::Signer {
+	init();
+	crate::session::Signer::from_seed(Doc::node_name(&node_public()), NODE_SEED)
+		.expect("a fixed 32-byte seed is a valid Ed25519 secret")
+}
+
+/// The record in force for this process, read the way
+/// [`crate::session::resolve`] reads it.
+pub fn doc() -> Option<Arc<Doc>> {
+	init();
+	crate::session::doc_in_force()
 }
 
 /// The write half of the process-wide revocation watermark: exclusive, so

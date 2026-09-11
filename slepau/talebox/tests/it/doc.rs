@@ -196,9 +196,12 @@ fn show_prints_the_family_the_epoch_and_that_it_verifies() {
 		text.contains("defaults   facts everywhere, blobs 2, write member"),
 		"the policies:\n{text}"
 	);
+	// The body closes on the epoch it carries. The old "last sign" diff line
+	// went with the old-spelling mirror: one record shape has no rewrite to
+	// name.
 	assert!(
-		text.contains("last sign  epoch 1"),
-		"and what the sign left:\n{text}"
+		text.trim_end().ends_with("epoch 1"),
+		"and the record closes on its epoch:\n{text}"
 	);
 
 	// Acceptance 7: one screen. The signed body is behind `--body` now, so
@@ -293,18 +296,16 @@ fn show_fits_a_whole_family_on_one_screen() {
 	);
 }
 
-/// **What the last migration sign changed.** A record keeps no older body,
-/// so `doc show` cannot replay a diff that was never kept; what it *can*
-/// say is that the body in force is still signed in the old spelling, and
-/// what the next sign will rewrite. Acceptance 7's clause, answered
-/// honestly (the slice report says why).
+/// **An old-spelling record is refused, never rewritten.** The clean-install
+/// cut deleted the old reader with the old spelling: `nodes`, `caps`,
+/// `weight`, `addrs` and `policy.default` parse as nothing at all, the
+/// resulting empty family fails the record's own check, and `doc show` says
+/// so rather than naming a rewrite that no longer exists.
 #[test]
-fn show_names_the_rewrite_a_record_signed_in_the_old_spelling_is_owed() {
+fn an_old_spelling_record_is_refused_not_rewritten() {
 	let dir = tmp("show_old");
 	ok(&talebox(&dir, &["doc", "init"]), "doc init");
 
-	// The old spelling as a box would have signed it before this wave:
-	// `nodes`, `caps`, `weight`, `addrs`, and a `policy.default` table.
 	let name = Doc::node_name(&node_public(&dir));
 	let old = format!(
 		"format = 1\n\
@@ -334,17 +335,18 @@ fn show_names_the_rewrite_a_record_signed_in_the_old_spelling_is_owed() {
 	fs::write(doc_path(&dir), serde_json::to_string(&signed).unwrap()).unwrap();
 
 	let text = ok(&talebox(&dir, &["doc", "show"]), "doc show");
-	assert!(text.contains("epoch      7"), "the old epoch:\n{text}");
 	assert!(
-		text.contains("old spelling") && text.contains("next sign rewrites it"),
-		"the rewrite the next sign owes is named:\n{text}"
+		text.contains("cannot be read"),
+		"the old spelling reads as nothing:\n{text}"
 	);
 	assert!(
-		text.contains("nodes") && text.contains("boxes") && text.contains("caps"),
-		"with the old and new spellings:\n{text}"
+		text.contains("no boxes"),
+		"and the failure is the record's own check, not a missing file:\n{text}"
 	);
-	// The record reads as the new one, whatever spelling the file carries.
-	assert!(text.contains("boxes      1"), "{text}");
+	assert!(
+		!text.contains("epoch      7"),
+		"the old epoch is not adopted as this box's own:\n{text}"
+	);
 }
 
 // ── sign ───────────────────────────────────────────────────────────────
@@ -555,8 +557,9 @@ fn checkout_fences_the_node_running_here_before_it_returns() {
 		.next()
 		.cloned()
 		.expect("first boot named this box");
-	// chunk's dataset under this box's name — a pen the doc can move.
-	let dataset = format!("{me}/chunk");
+	// The dataset this box's chunk seals under: a bare name, and a `write`
+	// line in the doc below names this box as the pen for it.
+	let dataset = "chunk".to_string();
 	box_.shut_down();
 	let box_ = node::Spawn::again(&box_)
 		.env("CHUNK_POOL_DATASET", &dataset)
@@ -576,7 +579,10 @@ fn checkout_fences_the_node_running_here_before_it_returns() {
 			 at = [\"https://south.example:4000\"]\n\
 			 key = \"ed25519:{}\"\n\
 			 household = \"south\"\n\
-			 share = 1\n",
+			 share = 1\n\
+			 \n\
+			 [datasets.{dataset}]\n\
+			 write = \"{me}\"\n",
 			envelope(&box_.dir).doc,
 			hex::encode([4u8; 32])
 		),
@@ -650,9 +656,10 @@ fn a_checkout_raced_by_an_approval_is_refused_and_nothing_is_forked() {
 	let dir = tmp("checkout_raced");
 	ok(&talebox(&dir, &["doc", "init"]), "doc init");
 	let me = Doc::node_name(&node_public(&dir));
-	let dataset = format!("{me}/chunk");
+	let dataset = "chunk".to_string();
 
-	// A peer to hand the pen to, signed in by hand — epoch 2.
+	// A peer to hand the pen to, signed in by hand — epoch 2, together with
+	// the `write` that names this box as the pen the checkout is moving.
 	let peer = Doc::node_name(&[4u8; 32]);
 	let edited = dir.join("peer.toml");
 	fs::write(
@@ -663,7 +670,10 @@ fn a_checkout_raced_by_an_approval_is_refused_and_nothing_is_forked() {
 			 at = [\"https://south.example:4000\"]\n\
 			 key = \"ed25519:{}\"\n\
 			 household = \"south\"\n\
-			 share = 1\n",
+			 share = 1\n\
+			 \n\
+			 [datasets.{dataset}]\n\
+			 write = \"{me}\"\n",
 			envelope(&dir).doc,
 			hex::encode([4u8; 32])
 		),

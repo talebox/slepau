@@ -28,7 +28,7 @@ use common::{
 	node::Slepau,
 	socket::{ResourceMessage, ResourceSender},
 	stage::Stage,
-	utils::{LockRecover, LockedAtomic, rate_limit},
+	utils::{LockedAtomic, rate_limit},
 };
 use hyper::StatusCode;
 use tokio::sync::{broadcast, watch};
@@ -255,10 +255,10 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// Nothing writes it here any more.
 	let cache = Arc::new(RwLock::new(Cache::init(conf)));
 	// The spine is chunk's truth (docs/persistence.md, step 3): first boot
-	// runs the old recovery ladder — savefile, pool head (envelope-aware),
-	// legacy backups — and imports it exactly once. Every mutation is
-	// committed durably at ack time, so a stale db.json can never outrank
-	// a newer pool head again: the ladder only runs pre-import.
+	// runs the recovery ladder — savefile, pool head, empty — and imports it
+	// exactly once. Every mutation is committed durably at ack time, so a
+	// stale db.json can never outrank a newer pool head again: the ladder
+	// only runs pre-import.
 	let db = Arc::new(RwLock::new(db::spine::boot(conf)));
 
 	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(128);
@@ -371,8 +371,9 @@ mod tests {
 		dir
 	}
 
-	/// The flip, as a doc: this box is north, and `<north>/chunk` has just
-	/// been handed to south. Returns the fence north is left holding.
+	/// The flip, as a doc: this box is north, and `chunk` — bare, with the
+	/// record's `write` naming south — has just been handed over. Returns the
+	/// fence north is left holding.
 	fn flipped(dir: &Path) -> (Fence, String) {
 		let (north, south) = (Doc::node_name(&[1u8; 32]), Doc::node_name(&[2u8; 32]));
 		let mut doc = Doc::bootstrap(&north, [1u8; 32], "north");
@@ -386,13 +387,13 @@ mod tests {
 			mobile: false,
 			pin: vec![],
 		});
-		doc.datasets.insert(format!("{north}/chunk"), DatasetEntry {
+		doc.datasets.insert("chunk".into(), DatasetEntry {
 			write: Some(Write::Boxes(vec![south.clone()])),
 			..Default::default()
 		});
 		let fed = Arc::new(Fed::open(dir, root().public()).unwrap().as_node([1u8; 32]));
 		fed.sign(&root(), &doc).unwrap();
-		(Fence::of(fed, format!("{north}/chunk")), south)
+		(Fence::of(fed, "chunk"), south)
 	}
 
 	/// chunk's router, off the same function `build` calls.
@@ -505,7 +506,7 @@ mod tests {
 		]);
 		let fed = Arc::new(Fed::open(&dir, root().public()).unwrap().as_node([1u8; 32]));
 		fed.sign(&root(), &doc).unwrap();
-		let fence = Fence::of(fed, format!("{north}/chunk"));
+		let fence = Fence::of(fed, "chunk");
 
 		fence.check_socket(&socket_write()).unwrap();
 		assert_ne!(

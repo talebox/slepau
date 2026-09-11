@@ -202,6 +202,9 @@ fn librarian(box_: &Node, extra: &[(&str, String)]) -> Librarian {
 		("POOL_FOLDER".into(), p("lanli_pool")),
 		("K_FAMILY".into(), p("lanli_family.k")),
 		("K_NODE".into(), p("lanli_node.k")),
+		// The record in force, so the box's box-signed cookies verify here
+		// (`auth::session`). The fed itself is linked in below, live.
+		("K_ROOT_PUB".into(), p("root.pub")),
 		("DB_PATH_LOG".into(), p("lanli_vreji_db")),
 		(
 			"KURJI_URL".into(),
@@ -222,6 +225,12 @@ fn librarian(box_: &Node, extra: &[(&str, String)]) -> Librarian {
 		cmd.env(k, v);
 		cmd.env(format!("LANLI_{k}"), v);
 	}
+	// The librarian keeps its own pool; the box's record is linked into it,
+	// live, so an epoch signed later is read rather than copied stale.
+	let fed = box_.file("lanli_pool/fed");
+	std::fs::create_dir_all(box_.file("lanli_pool")).unwrap();
+	std::fs::remove_dir_all(&fed).ok();
+	std::os::unix::fs::symlink(box_.file("pool/fed"), &fed).unwrap();
 
 	let child = cmd.spawn().expect("the librarian to start");
 	Librarian { child, port, log }

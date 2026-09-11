@@ -16,7 +16,6 @@
 //! ids/b3s come from a `find_photos` result in hand.
 
 use chrono::NaiveDate;
-use common::utils::MutexRecover;
 use serde_json::{Value, json};
 
 use super::lanli_client::{patch_json, post_json};
@@ -211,6 +210,7 @@ mod tests {
 		response::IntoResponse,
 		routing::{patch, post},
 	};
+	use common::utils::MutexRecover;
 
 	use super::*;
 

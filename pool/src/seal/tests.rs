@@ -28,8 +28,9 @@ fn node(dir: &Path, name: &str) -> NodeKey {
 #[test]
 fn a_key_sealed_to_a_node_opens_only_there_and_only_as_bound() {
 	let dir = tmp("only_there");
-	let (north, south, east) =
-		(pool(&dir, "north"), pool(&dir, "south"), pool(&dir, "east"));
+	let (north, south) = (pool(&dir, "north"), pool(&dir, "south"));
+	// Minted only for the key the next check unseals with.
+	let _east = pool(&dir, "east");
 	let aad = b"north -> south @ 2";
 	let sealed = north.family_key_for(&south.node_public(), aad).unwrap();
 

@@ -258,8 +258,8 @@ pub fn is_write(method: &Method) -> bool { !method.is_safe() }
 /// an axum `Extension` and a socket handler alike.
 ///
 /// One dataset per handle because that is the shape of a slepau: chunk's
-/// writes all land in `<me>/chunk`. A service that touches more than one
-/// calls [`Fence::check_dataset`].
+/// writes all land in `chunk`, and the record's `write` names whose pen that
+/// is. A service that touches more than one calls [`Fence::check_dataset`].
 #[derive(Clone)]
 pub struct Fence {
 	fed: Option<Arc<Fed>>,

@@ -1,11 +1,12 @@
 //! **Shared-stage mode** — the Pi at the campsite.
 //!
 //! A family drives to a campsite with a Raspberry Pi in the glovebox. It
-//! holds a pinned replica of `tuvok/chunk`; the house box that owns that
-//! dataset is two hundred miles away behind a WAN that isn't there. The
-//! phones' tokens still verify (`K_PUBLIC` is on every box), so everyone
-//! can read. Under [`crate::fenced`] alone, nobody could write for a
-//! week — the packing list would be a photograph.
+//! holds a pinned replica of `chunk`; the record's `write` names the house
+//! box that owns that dataset, and that box is two hundred miles away behind
+//! a WAN that isn't there. The phones' sessions still verify against the
+//! record — every box's key is in it — so everyone can read. Under
+//! [`crate::fenced`] alone, nobody could write for a week — the packing list
+//! would be a photograph.
 //!
 //! This module is the third answer, between "write" and "refuse":
 //!

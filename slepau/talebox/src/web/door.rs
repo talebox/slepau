@@ -305,8 +305,9 @@ pub(super) fn redirect(permanent: bool, to: &str, query: Option<&str>) -> Respon
 /// whole chapter refuses; a page is cheap but proxying it would hide which
 /// box actually answered, and "which box" is the fact a family debugging a
 /// slow evening needs. The token travels because host binding died in the
-/// token switch — `aud = "talebox"`, verified by `K_PUBLIC`, which every
-/// node has.
+/// token switch — a session is minted by the box's own node key under
+/// `talebox-session-v1` and verified against that box's key in the record;
+/// `K_PUBLIC` verifies service tokens only.
 pub(super) fn elsewhere(to: &str, query: Option<&str>) -> Response {
 	let to = match query {
 		Some(q) => format!("{to}?{q}"),

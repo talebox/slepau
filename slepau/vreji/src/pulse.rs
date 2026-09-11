@@ -53,7 +53,7 @@ use common::{
 	push::{self, Audience},
 	socket::ResourceMessage,
 	sonnerie::log_dir,
-	utils::{MutexRecover, SECS_IN_DAY, get_secs},
+	utils::{SECS_IN_DAY, get_secs},
 };
 use log::{debug, info};
 use tokio::sync::watch;
@@ -281,7 +281,7 @@ mod tests {
 		atomic::{AtomicUsize, Ordering::SeqCst},
 	};
 
-	use common::wire::WireHandle;
+	use common::{utils::MutexRecover, wire::WireHandle};
 	use tokio::sync::broadcast;
 
 	use super::*;

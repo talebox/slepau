@@ -55,7 +55,6 @@
 
 use std::{
 	fmt, fs, io,
-	io::Read,
 	path::{Path, PathBuf},
 	sync::Arc,
 };
@@ -67,10 +66,10 @@ use serde_json::value::RawValue;
 use super::{Checkpoint, OpEntry, Schema, Spine};
 use crate::utils::SECS_IN_DAY;
 
-/// The envelope's format marker — its presence is how a reader tells an
-/// envelope from a legacy plain-Data head, and its value is the fence:
-/// [`fold_pool_head`] refuses a number above this one by name
-/// ([`HeadError::FromTheFuture`]), before it folds a single field.
+/// The envelope's format marker — every head this build reads carries one,
+/// and its value is the fence: [`fold_pool_head`] refuses a number above
+/// this one by name ([`HeadError::FromTheFuture`]), before it folds a
+/// single field.
 pub const SPINE_SEAL_FORMAT: u32 = 1;
 /// Checkpoint when this many ops accumulated since the last one — the
 /// **floor**, for a corpus small enough that a quarter of it is fewer.
@@ -131,7 +130,7 @@ struct Probe<'a> {
 
 /// A pool head's bytes back into `(Data, ops)` — the boot ladder's half.
 /// An envelope folds (Data, then the service replays the ops via its own
-/// apply); a legacy head is plain Data JSON with no ops.
+/// apply).
 pub fn from_pool_head<S: Schema>(
 	bytes: &[u8],
 ) -> Result<(S::Data, Vec<OpEntry<S::Op>>), String> {
@@ -140,7 +139,6 @@ pub fn from_pool_head<S: Schema>(
 
 /// [`from_pool_head`] plus where the writer's op-log ended when it sealed:
 /// the last riding op's seq + 1, or the checkpoint's cut when none rode.
-/// `None` for a legacy plain-Data head, which carries no cursor at all.
 /// The CLI's `verify` compares this against a stopped spine's `oplog_end`.
 pub fn from_pool_head_with_end<S: Schema>(
 	bytes: &[u8],
@@ -159,8 +157,8 @@ pub enum HeadError {
 	/// FromTheFuture`) guards the sealed bytes, this one guards what the
 	/// spine put in them.
 	FromTheFuture { format: u32, reads: u32 },
-	/// Bytes that verified and still fold as neither an envelope this
-	/// build reads nor plain Data.
+	/// Bytes that verified and still don't fold as the envelope this build
+	/// reads — torn bytes, or a pre-`family.md` head with no `spine_seal`.
 	Parse(String),
 }
 
@@ -182,6 +180,10 @@ impl fmt::Display for HeadError {
 /// folded: a newer build's envelope may well parse under today's field
 /// names, and folding it anyway is exactly reading data from the future.
 ///
+/// A head with no `spine_seal` at all is the pre-`family.md` plain-Data
+/// spelling — this build reads envelopes only, so it refuses
+/// ([`HeadError::Parse`]) rather than folding it as an empty world.
+///
 /// Two scans, not a tree: [`Probe`] for the format, then the real shape
 /// straight off the same bytes. Nothing between the head on disk and the
 /// `Data` a boot keeps is ever resident (docs/ram.md, S5).
@@ -189,25 +191,13 @@ pub fn fold_pool_head<S: Schema>(
 	bytes: &[u8],
 ) -> Result<(S::Data, Vec<OpEntry<S::Op>>, Option<u64>), HeadError> {
 	let err = |e: &dyn fmt::Display| HeadError::Parse(e.to_string());
-	// A legacy head is plain Data with no `spine_seal` anywhere in it
-	let plain = |bytes| -> Result<_, HeadError> {
-		let data: S::Data = serde_json::from_slice(bytes).map_err(|e| err(&e))?;
-		Ok((data, Vec::new(), None))
-	};
-	let probe: Probe = match serde_json::from_slice(bytes) {
-		Ok(probe) => probe,
-		// A `Data` that doesn't serialize as an object (an array, a bare
-		// number) is a legacy head the probe can't be shaped like, and it
-		// still has to fold. Bytes that aren't JSON at all are torn, and
-		// that is the refusal to report — not a second parse's complaint
-		// about a missing field.
-		Err(e) if e.classify() == serde_json::error::Category::Data => {
-			return plain(bytes);
-		},
-		Err(e) => return Err(err(&e)),
-	};
+	let probe: Probe = serde_json::from_slice(bytes).map_err(|e| err(&e))?;
 	let Some(format) = probe.spine_seal else {
-		return plain(bytes);
+		return Err(HeadError::Parse(
+			"no `spine_seal`: a pre-`family.md` head, which this build doesn't \
+			 read"
+				.into(),
+		));
 	};
 	let format = serde_json::from_str::<u64>(format.get())
 		.ok()
@@ -621,6 +611,8 @@ impl<S: Schema> io::Read for EnvelopeReader<S> {
 
 #[cfg(test)]
 mod tests {
+	use std::io::Read;
+
 	use pool::{Budget, Pool};
 
 	use super::{super::toy::*, *};
@@ -691,7 +683,7 @@ mod tests {
 	}
 
 	/// The envelope is checkpoint + ops-since; folding it reproduces the
-	/// writer's state; a legacy plain-Data head still parses.
+	/// writer's state.
 	#[test]
 	fn the_envelope_folds_back_to_the_writers_state() {
 		let (_dir, spine) = setup("envelope");
@@ -720,12 +712,6 @@ mod tests {
 			spine.export().unwrap(),
 			"base + ops = the writer's state"
 		);
-
-		// A legacy head is plain Data — the reader tells them apart
-		let legacy = serde_json::to_vec(&spine.export().unwrap()).unwrap();
-		let (data, ops) = from_pool_head::<Toy>(&legacy).unwrap();
-		assert_eq!(data, spine.export().unwrap());
-		assert!(ops.is_empty());
 	}
 
 	/// One heuristic: over the op budget, or a day with at least one op.
@@ -1021,8 +1007,8 @@ mod tests {
 	/// **A head is probed, not parsed into a tree** (docs/ram.md, S5).
 	/// [`Probe`] replaced a `serde_json::Value` that cost 5–10× the head's
 	/// size in heap before a single field was folded, so what this pins is
-	/// the handful of inputs where a probe could differ from that tree:
-	/// each one has to refuse, or fold, exactly as it always did.
+	/// the handful of inputs where a probe could differ from that tree —
+	/// and, since the clean cut, that a head with no `spine_seal` refuses.
 	#[test]
 	fn a_head_is_probed_before_it_is_folded() {
 		let refusal = |bytes: &[u8]| match fold_pool_head::<Toy>(bytes) {
@@ -1046,20 +1032,20 @@ mod tests {
 		// Bytes that are not JSON are torn, and the refusal is about the
 		// bytes rather than a second parse's complaint about a field.
 		assert!(!refusal(b"{ this isn't json").is_empty());
-		// JSON that is not an object at all can't be probed and can't be
-		// this schema's Data either — it refuses instead of quietly
-		// folding to an empty world, which the seal loop would then write
-		// back over the head it came from.
+		// JSON that is not an object at all can't be probed, and it is not
+		// the envelope either — it refuses instead of quietly folding to an
+		// empty world, which the seal loop would then write back over the
+		// head it came from.
 		assert!(!refusal(b"[1,2,3]").is_empty());
 
-		// And the head with no `spine_seal` is the legacy one: plain Data,
-		// no ops, no cursor.
+		// And a head with no `spine_seal` at all is the pre-`family.md`
+		// plain-Data spelling, refused by name rather than folded.
 		let (_dir, spine) = setup("probe");
 		put(&spine, 1, "a");
-		let legacy = serde_json::to_vec(&spine.export().unwrap()).unwrap();
-		let (data, ops, end) = fold_pool_head::<Toy>(&legacy).unwrap();
-		assert_eq!(data, spine.export().unwrap());
-		assert!(ops.is_empty());
-		assert_eq!(end, None, "a legacy head carries no cursor");
+		let plain = serde_json::to_vec(&spine.export().unwrap()).unwrap();
+		assert!(
+			refusal(&plain).contains("spine_seal"),
+			"the refusal names the marker that is missing"
+		);
 	}
 }

@@ -28,7 +28,7 @@
 # |---|---|---|
 # | `K_FAMILY` | shared | the family key **seals**; two of them and south can't read north's blobs |
 # | `K_ROOT` / `K_ROOT_PUB` | shared | the root key **signs the doc**; a doc signed under another root is a stranger's |
-# | `K_SECRET`/`K_PUBLIC`/`K_PRIVATE` | shared | one family, one session: a token minted at north verifies at south |
+# | `K_SECRET`/`K_PUBLIC` | shared | the service-token pair only; sessions are box-signed (`talebox-session-v1`, `iss = <box>`) and verified against the record in force |
 # | `K_NODE` | **per node** | the node key **signs heads** and proves the box on the wire; two nodes sharing one are one node with two addresses, and `Doc::check` refuses the doc outright |
 # | `POOL_HOUSEHOLD` | **per node** | the unit `spread` counts — same household and `copies:2 × households` can never be satisfied |
 # | `TALEBOX_STAGE` | **the Pi's alone** | shared-stage mode is one box's local posture, not a `caps` the doc grants; on a household it would set `Pen::Stage` and stop it sealing its own notes |
@@ -162,7 +162,6 @@ export def fed_keys [t: string]: nothing -> record {
 		K_ROOT_PUB: $"($t)/keys/root.pub"
 		K_SECRET: $"($t)/keys/secret.k"
 		K_PUBLIC: $"($t)/keys/public.k"
-		K_PRIVATE: $"($t)/keys/private.k"
 	}
 }
 

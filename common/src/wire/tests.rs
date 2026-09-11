@@ -314,7 +314,7 @@ fn an_equal_epoch_fork_is_resolved_by_the_lower_digest() {
 fn the_cap_refuses_an_oversized_message() {
 	let mut beacon = Beacon::now("babab", 1, 0);
 	for i in 0..500u32 {
-		beacon.heads.insert(format!("babab/dataset_{i}"), i as u64);
+		beacon.heads.insert(format!("dataset_{i}"), i as u64);
 	}
 	let message = Wire::Beacon(beacon);
 	assert!(
@@ -340,9 +340,9 @@ fn the_fullest_head_still_fits_the_wire() {
 		.collect();
 	assert!(!applied.is_empty());
 	let head = Head {
-		format: applied.head_format(),
-		// 32 + 1 + 32, the longest `Heads::check_name` allows
-		dataset: format!("{}/{}", "n".repeat(32), "s".repeat(32)),
+		format: HEAD_FORMAT,
+		// 32 chars, the longest `Heads::check_name` allows
+		dataset: "n".repeat(32),
 		manifest: Address::of(&[0u8; 32]),
 		seq: u64::MAX,
 		secs: u64::MAX,
@@ -521,31 +521,31 @@ fn a_sealed_key_can_never_verify_as_a_wire_proof() {
 
 #[test]
 fn the_high_water_diff_picks_exactly_what_is_behind() {
-	let mine = heads(&[("north/chunk", 9), ("north/auth", 4), ("south/chunk", 2)]);
+	let mine = heads(&[("chunk", 9), ("auth", 4), ("media", 2)]);
 	let peer = Beacon {
 		heads: heads(&[
 			// behind us
-			("north/chunk", 7),
+			("chunk", 7),
 			// level with us
-			("north/auth", 4),
+			("auth", 4),
 			// ahead of us
-			("south/chunk", 5),
+			("media", 5),
 			// we've never heard of it
-			("west/media", 1),
+			("vreji", 1),
 		]),
 		..Default::default()
 	};
 	assert_eq!(datasets_behind(&mine, &peer), vec![
-		"south/chunk".to_string(),
-		"west/media".to_string()
+		"media".to_string(),
+		"vreji".to_string()
 	]);
 }
 
 #[test]
 fn a_peer_with_nothing_new_costs_one_comparison() {
-	let mine = heads(&[("north/chunk", 9)]);
+	let mine = heads(&[("chunk", 9)]);
 	let peer = Beacon {
-		heads: heads(&[("north/chunk", 9)]),
+		heads: heads(&[("chunk", 9)]),
 		..Default::default()
 	};
 	assert!(

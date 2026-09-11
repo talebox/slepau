@@ -205,26 +205,26 @@ async fn two_roots_signing_the_same_epoch_converge_deterministically() {
 // ── cell 2: the poison pill ──────────────────────────────────────────────────
 
 /// **A head for another node's dataset is refused, however enrolled the
-/// signer.** A dataset's history may only be written by the key(s) entitled
-/// to it — the node its prefix names, and the doc's explicit
-/// `datasets[..].owner` if there is one — never by "any enrolled key".
+/// signer.** A dataset's history may only be written by the key(s) its
+/// `write` names — nobody, for the member default; the box a `write`
+/// names, where there is one — never by "any enrolled key".
 ///
-/// South is enrolled, not the owner and not root. It signs a head for
-/// north's dataset at a high seq and pushes it to north. North refuses it
-/// by ownership, its high-water never moves, and the owner keeps sealing
-/// its own dataset exactly as before. (A box's *own* snapshot of somebody
-/// else's dataset into its own store stays legal — chapter-2 replication —
-/// which closes nothing back up: a signature is not a thing a peer can
-/// borrow, so the forgery is refused on every box that didn't make it.)
+/// South is enrolled, not the writer. It signs a head for north's dataset
+/// at a high seq and pushes it to north. North refuses it by ownership,
+/// its high-water never moves, and the owner keeps sealing its own dataset
+/// exactly as before. (A box's *own* snapshot of somebody else's dataset
+/// into its own store stays legal — chapter-2 replication — which closes
+/// nothing back up: a signature is not a thing a peer can borrow, so the
+/// forgery is refused on every box that didn't make it.)
 #[tokio::test]
 async fn a_head_for_anothers_dataset_is_refused_however_enrolled_the_signer() {
 	let (mut a, mut b) = (Box_::new("poison_forge_a"), Box_::new("poison_forge_b"));
-	let signed = doc_of(&a, &b, 1, None);
+	let signed = doc_owning(&a, &b, 1, None, "chunk", &a.name);
 	let na = a.open(&signed);
 	b.open(&signed);
-	// North's dataset, by the prefix rule: owned by north, and only north
+	// North's dataset, by the doc's `write`: owned by north, and only north
 	// may sign a head for it.
-	let norths = format!("{}/chunk", a.name);
+	let norths = "chunk".to_string();
 	// South is enrolled, but is not the owner and not root. It signs a head
 	// for north's dataset at a high seq and pushes it to north.
 	let forged = b.head(&norths, 1000);
@@ -263,11 +263,11 @@ async fn a_head_for_anothers_dataset_is_refused_however_enrolled_the_signer() {
 #[tokio::test]
 async fn a_poison_head_at_the_ceiling_is_refused_and_a_wedged_high_water_heals() {
 	let (mut a, mut b) = (Box_::new("poison_wedge_a"), Box_::new("poison_wedge_b"));
-	let signed = doc_of(&a, &b, 1, None);
+	let signed = doc_owning(&a, &b, 1, None, "chunk", &a.name);
 	let na = a.open(&signed);
 	b.open(&signed);
-	let wedged = format!("{}/chunk", a.name);
-	let other = format!("{}/media", a.name);
+	let wedged = "chunk".to_string();
+	let other = "media".to_string();
 
 	// The reserved band refuses even the owner's own signature.
 	assert!(matches!(
@@ -367,7 +367,7 @@ async fn a_doc_older_than_the_one_in_force_is_refused_out_of_order() {
 /// The cell's engine, parametrized so floor C can roll its coordinates:
 /// `datasets` per writer, `rounds` seals per dataset, every road under
 /// [`Profile::STORM`]. Writers sit at the edges — north (dialable) and east
-/// (NAT'd, dials out) — each sealing its own datasets by the prefix rule,
+/// (NAT'd, dials out) — each sealing datasets the doc's `write` leaves it,
 /// while south owns none of it and carries all of it (the triangle section
 /// pinned that relay). Convergence is *exact*: every box lands every dataset
 /// at precisely the final seq — none below it (a lost seal) and none above
@@ -378,7 +378,26 @@ async fn firehose(seed: u64, datasets: usize, rounds: u64) {
 		Box_::new("matrix_fh_b"),
 		Box_::new("matrix_fh_c"),
 	);
-	let e1 = doc_trio(&a, &b, &c, 1);
+	// One bare name per dataset per writer — `north_fh0` and `east_fh0` are
+	// two datasets, which is what the old prefix made of the same thing.
+	let norths: Vec<String> = (0..datasets).map(|i| format!("north_fh{i}")).collect();
+	let easts: Vec<String> = (0..datasets).map(|i| format!("east_fh{i}")).collect();
+	// The doc's `write` is what makes each writer the pen of its own
+	// datasets; nothing about a name routes.
+	let mut doc = doc_trio(&a, &b, &c, 1).parse().unwrap();
+	for dataset in &norths {
+		doc.datasets.insert(dataset.clone(), DatasetEntry {
+			write: Some(Write::Boxes(vec![a.name.clone()])),
+			..Default::default()
+		});
+	}
+	for dataset in &easts {
+		doc.datasets.insert(dataset.clone(), DatasetEntry {
+			write: Some(Write::Boxes(vec![c.name.clone()])),
+			..Default::default()
+		});
+	}
+	let e1 = SignedDoc::sign(&RootKey::from_bytes(ROOT), &doc).unwrap();
 	let (na, nb, nc) = (a.open(&e1), b.open(&e1), c.open(&e1));
 	// Three roads, three salts: one storm each, not one storm mirrored.
 	let _t = wire_trio(
@@ -390,8 +409,6 @@ async fn firehose(seed: u64, datasets: usize, rounds: u64) {
 		storm_road(seed ^ 0x3),
 	);
 
-	let norths: Vec<String> = (0..datasets).map(|i| format!("{}/fh{i}", a.name)).collect();
-	let easts: Vec<String> = (0..datasets).map(|i| format!("{}/fh{i}", c.name)).collect();
 	for seq in 1..=rounds {
 		for dataset in &norths {
 			na.heads.accept(&a.head(dataset, seq)).unwrap();
@@ -469,7 +486,14 @@ async fn a_firehose_from_two_writers_converges_exactly_everywhere() {
 async fn a_peer_that_lags_the_wire_queue_loses_pings_but_never_heads() {
 	let seed = 70001u64;
 	let (mut a, mut b) = (Box_::new("matrix_lag_a"), Box_::new("matrix_lag_b"));
-	let signed = doc_of(&a, &b, 1, Some("http://north.matrix.test".into()));
+	let signed = doc_owning(
+		&a,
+		&b,
+		1,
+		Some("http://north.matrix.test".into()),
+		"chunk",
+		&a.name,
+	);
 	let (na, nb) = (a.open(&signed), b.open(&signed));
 	let dials = Arc::new(AtomicU32::new(0));
 	nb.set_connector(weather_door(
@@ -498,7 +522,7 @@ async fn a_peer_that_lags_the_wire_queue_loses_pings_but_never_heads() {
 		});
 	}
 
-	let dataset = format!("{}/chunk", a.name);
+	let dataset = "chunk".to_string();
 	na.heads.accept(&a.head(&dataset, 1)).unwrap();
 	until_seeded(seed, "a clear sky to converge first", || {
 		nb.heads.high_water(&dataset).unwrap().seq == 1
@@ -603,10 +627,10 @@ fn union<S: Fold>(from: &Spine<S>, to: &Spine<S>, dataset: &str) -> usize {
 /// flag picks. Answers both folds — the caller compares them across orders.
 async fn engine_converge(first_is_a: bool) -> (NotesData, NotesData) {
 	let (mut a, mut b) = (Box_::new("engine_a"), Box_::new("engine_b"));
-	let signed = doc_of(&a, &b, 1, None);
+	let signed = doc_owning(&a, &b, 1, None, "notes", &a.name);
 	let nb = b.open(&signed);
 	a.open(&signed);
-	let dataset = format!("{}/notes", a.name);
+	let dataset = "notes".to_string();
 	let sa: Spine<Notes> = Spine::open(&a.dir.join("notes.spine.redb")).unwrap();
 	let sb: Spine<Notes> = Spine::open(&b.dir.join("notes.spine.redb")).unwrap();
 	sa.import(&NotesData::default()).unwrap();

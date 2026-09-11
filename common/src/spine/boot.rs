@@ -1,17 +1,15 @@
 //! The first-boot recovery ladder for a spine service (docs/persistence.md):
-//! what a boot reads while the spine has no `initialized` marker yet, in
-//! the same order [`crate::init`] always has — savefile, pool head, legacy
-//! plaintext backups, empty default.
+//! what a boot reads while the spine has no `initialized` marker yet —
+//! savefile, pool head, empty default.
 //!
 //! The one difference from [`crate::init`]'s ladder is the pool half: a
 //! spine service seals **checkpoint + ops-since** ([`seal`]), so its head
 //! goes through [`seal::fold_pool_head`] — an envelope folds (Data now,
-//! the ops handed back for the service to replay through its own apply),
-//! a legacy plain-Data head parses as it always did. Handing an envelope
-//! to Data's serde would quietly read it as an empty world — and a head
-//! that is there and won't fold, from a newer build or torn, stops the
-//! boot rather than walking on to the backups and the empty default
-//! ([`ladder`]'s `# Panics`).
+//! the ops handed back for the service to replay through its own apply).
+//! Handing an envelope to Data's serde would quietly read it as an empty
+//! world — and a head that is there and won't fold, from a newer build or
+//! a pre-`family.md` seal, stops the boot rather than walking on to the
+//! empty default ([`ladder`]'s `# Panics`).
 
 use log::{error, info};
 use pool::Pool;
@@ -20,8 +18,8 @@ use super::{OpEntry, Schema, seal};
 use crate::{conf::Conf, init};
 
 /// First-boot recovery ladder for a spine service: savefile -> pool head
-/// (envelope-aware) -> legacy backups -> default. Returns the folded Data
-/// plus any ops-since from an envelope head for the service to replay.
+/// -> default. Returns the folded Data plus any ops-since from an envelope
+/// head for the service to replay.
 ///
 /// # Panics
 ///
@@ -31,18 +29,13 @@ use crate::{conf::Conf, init};
 /// that verified and still doesn't parse. Old code never loads a snapshot
 /// from the future, and a head that *exists* must never quietly become an
 /// empty DB: it would be sealed back over that head within the hour. The
-/// legacy backups and the empty default are for a box with no head at all
-/// ([`refuse`] is the whole of that rule).
+/// empty default is for a box with no head at all ([`refuse`] is the whole
+/// of that rule).
 pub fn ladder<S: Schema>(conf: &'static Conf) -> (S::Data, Vec<OpEntry<S::Op>>)
 where
 	S::Data: Default,
 {
-	ladder_at::<S>(
-		&conf.db_path,
-		init::pool(),
-		&conf.pool_dataset,
-		&conf.db_backup_folder,
-	)
+	ladder_at::<S>(&conf.db_path, init::pool(), &conf.pool_dataset)
 }
 
 /// [`ladder`] with its paths spelled out, so the order is testable
@@ -51,7 +44,6 @@ fn ladder_at<S: Schema>(
 	db_path: &str,
 	pool: Option<&Pool>,
 	dataset: &str,
-	backups: &str,
 ) -> (S::Data, Vec<OpEntry<S::Op>>)
 where
 	S::Data: Default,
@@ -62,9 +54,6 @@ where
 	}
 	if let Some(found) = pool.and_then(|pool| pool_head::<S>(pool, dataset)) {
 		return found;
-	}
-	if let Some(data) = init::newest_backup::<S::Data>(backups) {
-		return (data, Vec::new());
 	}
 	info!("Reading {db_path} failed, initializing empty DB");
 	(S::Data::default(), Vec::new())
@@ -94,8 +83,8 @@ fn pool_head<S: Schema>(
 /// Refusing to boot is the whole point, so it says why in one breath —
 /// the same breath `init::pool_head_bytes` uses for a head the *pool*
 /// can't read. A head that verified and won't fold is never "nothing to
-/// recover from": falling through to the backups or the empty default
-/// would hand the seal loop an empty DB to write over it (P1).
+/// recover from": falling through to the empty default would hand the
+/// seal loop an empty DB to write over it (P1).
 fn refuse(dataset: &str, seq: u64, err: &seal::HeadError) -> ! {
 	let message = match err {
 		seal::HeadError::FromTheFuture { .. } => format!(
@@ -141,12 +130,7 @@ mod tests {
 	}
 
 	fn run(dir: &TmpDir, pool: Option<&Pool>) -> (ToyData, Vec<OpEntry<ToyOp>>) {
-		ladder_at::<Toy>(
-			dir.join("toy.db.json").to_str().unwrap(),
-			pool,
-			"toy",
-			dir.join("back").to_str().unwrap(),
-		)
+		ladder_at::<Toy>(dir.join("toy.db.json").to_str().unwrap(), pool, "toy")
 	}
 
 	fn put(spine: &Spine<Toy>, id: u64, text: &str) {
@@ -163,6 +147,15 @@ mod tests {
 		);
 	}
 
+	/// A real envelope over `data`, as the seal lane writes one — the
+	/// checkpoint covers the import, so the head carries Data and no ops.
+	fn sealed(dir: &TmpDir, data: &ToyData) -> Vec<u8> {
+		let spine = Arc::new(Spine::<Toy>::open(&dir.join("spine.redb")).unwrap());
+		spine.import(data).unwrap();
+		let mut sealer = Sealer::new(spine);
+		sealer.envelope(get_secs()).unwrap()
+	}
+
 	#[test]
 	fn the_savefile_wins_when_present() {
 		let dir = tmp_dir("savefile");
@@ -175,7 +168,7 @@ mod tests {
 		pool
 			.snapshot(
 				"toy",
-				&serde_json::to_vec(&data(&[(1, "head")])).unwrap(),
+				&sealed(&dir, &data(&[(1, "head")])),
 				&Budget::default(),
 			)
 			.unwrap();
@@ -217,9 +210,15 @@ mod tests {
 		);
 	}
 
+	/// **A head with no `spine_seal` is not a head this build reads.** The
+	/// legacy plain-`Data` head is a pre-`family.md` spelling; the clean cut
+	/// refuses it by name (`HeadError::Parse`) instead of quietly folding it
+	/// as today's shape — and a head that is there never becomes an empty
+	/// world.
 	#[test]
-	fn a_legacy_plain_head_still_parses() {
-		let dir = tmp_dir("legacy_head");
+	#[should_panic(expected = "Refusing to boot")]
+	fn a_head_with_no_spine_seal_refuses_to_boot() {
+		let dir = tmp_dir("plain_head");
 		let pool = tmp_pool(&dir);
 		pool
 			.snapshot(
@@ -229,9 +228,7 @@ mod tests {
 			)
 			.unwrap();
 
-		let (got, ops) = run(&dir, Some(&pool));
-		assert_eq!(got, data(&[(7, "plain")]));
-		assert!(ops.is_empty(), "a plain head has no delta");
+		run(&dir, Some(&pool));
 	}
 
 	#[test]
@@ -242,7 +239,7 @@ mod tests {
 		pool
 			.snapshot(
 				"toy",
-				&serde_json::to_vec(&data(&[(1, "head")])).unwrap(),
+				&sealed(&dir, &data(&[(1, "head")])),
 				&Budget::default(),
 			)
 			.unwrap();
@@ -251,6 +248,8 @@ mod tests {
 		assert_eq!(got, data(&[(1, "head")]));
 	}
 
+	/// **Neither savefile nor head** — the ladder's last rung is the empty
+	/// world, and it is a world, not an error.
 	#[test]
 	fn nothing_anywhere_is_the_default() {
 		let dir = tmp_dir("empty");
@@ -263,10 +262,7 @@ mod tests {
 	/// A real envelope with its inner format bumped — what a newer build
 	/// would seal, byte for byte, apart from the one number.
 	fn envelope_from_the_future(dir: &TmpDir) -> Vec<u8> {
-		let spine = Arc::new(Spine::<Toy>::open(&dir.join("spine.redb")).unwrap());
-		spine.import(&data(&[(1, "tomorrow's")])).unwrap();
-		let mut sealer = Sealer::new(spine.clone());
-		let bytes = sealer.envelope(get_secs()).unwrap();
+		let bytes = sealed(dir, &data(&[(1, "tomorrow's")]));
 		let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
 		value["spine_seal"] = serde_json::json!(seal::SPINE_SEAL_FORMAT + 1);
 		serde_json::to_vec(&value).unwrap()
@@ -298,25 +294,5 @@ mod tests {
 		let torn = br#"{"spine_seal":1,"checkpoint_seq":1,"data":{"notes":"no"},"ops":[]}"#;
 		pool.snapshot("toy", torn, &Budget::default()).unwrap();
 		run(&dir, Some(&pool));
-	}
-
-	/// …and the two refusals above are about a head that *exists*. With no
-	/// head at all the ladder still walks on to the legacy plaintext
-	/// backups, which is what keeps the pool an addition and never a
-	/// one-way door.
-	#[test]
-	fn a_legacy_backup_still_boots_a_box_with_no_head() {
-		let dir = tmp_dir("legacy_backup");
-		let pool = tmp_pool(&dir);
-		let backups = dir.join("back");
-		fs::create_dir_all(&backups).unwrap();
-		fs::write(
-			backups.join("19000.json"),
-			serde_json::to_string(&data(&[(3, "from the shelf")])).unwrap(),
-		)
-		.unwrap();
-		let (got, ops) = run(&dir, Some(&pool));
-		assert_eq!(got, data(&[(3, "from the shelf")]));
-		assert!(ops.is_empty(), "a plaintext backup carries no ops");
 	}
 }

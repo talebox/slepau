@@ -257,11 +257,6 @@ scope = "box"
 about = "what happened last time each address was dialled"
 
 [[name]]
-name = "K_PRIVATE"
-scope = "box"
-about = "the legacy symmetric key, out of the token path since M0; written so older slepau boot"
-
-[[name]]
 name = "K_PUBLIC"
 scope = "box"
 about = "the PASETO public key"

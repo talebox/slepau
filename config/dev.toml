@@ -38,9 +38,3 @@ PUSH_PATH=".tmp/push.json"
 # device's mint requests into whatever folder the service was started from
 # — which in this lane is the repo root, beside Cargo.toml.
 POCKET_DIR=".tmp/pocket"
-
-# The 2-hourly plaintext JSON dumps: still written, now bounded by the
-# pool's own retention shape. Set DB_BACKUP_LEGACY=0 to stop writing
-# plaintext beside the encrypted pool.
-DB_BACKUP_LEGACY="1"
-DB_BACKUP_KEEP="90d,12m"

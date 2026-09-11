@@ -488,7 +488,7 @@ impl Node {
 	///   other households changes nothing about who our clients should be
 	///   talking to;
 	/// - only the fanout of the service that dataset belongs to, so a pen
-	///   moving off `<node>/media` leaves every chunk socket alone.
+	///   moving off `media` leaves every chunk socket alone.
 	fn close_moved_sessions(&self, was: Option<&Doc>, now: &Doc) {
 		let (Some(was), Some(me)) = (was, self.fed.me()) else {
 			// A box taking its first doc has nothing to compare against, and
@@ -880,10 +880,9 @@ impl common::gossip::Gossip for Node {
 /// opened against a node that could only serve reads, and they should come
 /// back and find out otherwise.
 ///
-/// `local` widens the candidate set past the doc's exception table: the
-/// prefix rule can hand a pen over without any `[datasets.*]` line at all
-/// (a node joining under a name that was nobody's), and a dataset this box
-/// actually holds heads for is one it may be serving right now.
+/// `local` widens the candidate set past the doc's exception table: a
+/// dataset this box actually holds heads for is one it may be serving right
+/// now, and it need not be named in any record yet.
 pub fn pens_moved(was: &Doc, now: &Doc, me: &str, local: &[String]) -> BTreeSet<String> {
 	let candidates: BTreeSet<&String> = was
 		.datasets
@@ -910,16 +909,16 @@ pub fn pens_moved(was: &Doc, now: &Doc, me: &str, local: &[String]) -> BTreeSet<
 /// happily taking writes on is a box whose two answers disagree, and the
 /// one they disagreed about would be the note nobody could seal. In
 /// particular an **unowned** dataset is writable everywhere and therefore
-/// signable here: the default config names datasets `chunk`, not
-/// `<node>/chunk`, and nobody owns those by the prefix rule.
+/// signable here: a name no effective `write` gives one box has no owner at
+/// all, which is what the default config's bare `chunk` and `auth` are.
 ///
 /// The candidate set is [`pens_moved`]'s, widened by
 /// [`common::conf::SERVICES`] (plus [`common::conf::DATASET_ALIASES`], so
-/// kurji's `media` is in it) under both spellings. That last part matters
-/// for one case: this box's own dataset may have no `[datasets.*]` line and
-/// no head on disk yet, and an allow-list built from those two alone would
-/// refuse a stage its **first** seal of its **own** notes — failing closed
-/// on the one case it was never meant to catch.
+/// kurji's `media` is in it). That widening matters for one case: this
+/// box's own dataset may have no `[datasets.*]` line and no head on disk
+/// yet, and an allow-list built from those two alone would refuse a stage
+/// its **first** seal of its **own** notes — failing closed on the one case
+/// it was never meant to catch.
 ///
 /// An allow-list all the same: a dataset nobody thought about is refused
 /// rather than waved through, which on a stage costs a seal that waits for
@@ -933,7 +932,7 @@ pub fn pens_held(doc: &Doc, me: &str, local: &[String]) -> BTreeSet<String> {
 				.iter()
 				.map(|(dataset, _)| *dataset),
 		)
-		.flat_map(|name| [name.to_string(), format!("{me}/{name}")])
+		.map(|name| name.to_string())
 		.collect();
 	doc
 		.datasets
@@ -1197,14 +1196,13 @@ pub(crate) fn drain_every_user(
 /// Which carried slepau a dataset belongs to — its clients' fanout, and
 /// (since [`crate::union`]) the intake a relayed entry for it lands in.
 ///
-/// `<node>/<service>` by construction ([`Heads::check_name`]), so the suffix
-/// *is* the service. An unprefixed chapter-2 name (`auth`) is its own
-/// service, and anything [`common::conf::service_of_dataset`] doesn't
-/// recognise is not a channel this box has — answered there rather than
-/// guessed at, because guessing would wake the wrong app's clients, and on
-/// the union plane it would hand somebody's writes to the wrong pen. (It
-/// knows one dataset whose name isn't its service's: `media` is kurji's,
-/// and stayed that way through the rename.)
+/// The name *is* the service's ([`common::conf::SERVICES`]), and anything
+/// [`common::conf::service_of_dataset`] doesn't recognise is not a channel
+/// this box has — answered there rather than guessed at, because guessing
+/// would wake the wrong app's clients, and on the union plane it would hand
+/// somebody's writes to the wrong pen. (It knows one dataset whose name
+/// isn't its service's: `media` is kurji's, and stayed that way through the
+/// rename.)
 pub(crate) fn service_of(dataset: &str) -> Option<&'static str> {
 	common::conf::service_of_dataset(dataset)
 }
@@ -1277,7 +1275,9 @@ fn junk_channel_head(signed: &SignedHead) -> Option<PoolError> {
 /// boots, because refusing to serve a family over a peer plane would turn a
 /// file permission into an outage. Solo only if no doc was ever in force
 /// here, though (`Fed::held_a_doc`): a box that held one boots *fenced* —
-/// reads served, writes refused — until the doc is readable again.
+/// writes refused with the reason, and sessions refused too, because the
+/// record is the session CA (`auth::session`) — until the doc is readable
+/// again.
 pub fn open(shutdown: watch::Receiver<()>) -> PoolResult<Option<Arc<Node>>> {
 	let Some(pool) = common::init::pool() else {
 		return Ok(None);

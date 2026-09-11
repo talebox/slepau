@@ -116,8 +116,8 @@ pub struct Doc {
 	pub epoch: u64,
 	/// The root public key, in the body as well as on the envelope, so a
 	/// record can travel as a file, a paste or a QR and still say which
-	/// family it is. Zero on a record read from before the field existed —
-	/// and on a record first boot has built but not yet signed.
+	/// family it is. Zero when a body omits it, and on a record first boot
+	/// has built but not yet signed.
 	#[serde(default, with = "ed25519_hex", skip_serializing_if = "is_zero")]
 	pub root: [u8; 32],
 	/// What every dataset gets unless its own [`DatasetEntry`] says otherwise.
@@ -448,29 +448,22 @@ impl Doc {
 			.keys()
 			.filter_map(|dataset| {
 				self
-					.single_writer(dataset)
+					.owner_of(dataset)
 					.map(|writer| (dataset.clone(), writer.to_string()))
 			})
 			.collect();
 		(keys, overrides)
 	}
 
-	/// **Who holds the pen, as a routing answer.** The compatibility half of
-	/// the retired prefix rule, kept this wave: a dataset whose effective
-	/// `write` names exactly one box is that box's; everything else falls
-	/// back to the first quint of the name.
+	/// **Who holds the pen, as a routing answer.** A dataset whose effective
+	/// `write` names exactly one box is that box's; a `member` or `root`
+	/// write names nobody in particular, and such a dataset is local
+	/// everywhere.
 	pub fn owner_of(&self, dataset: &str) -> Option<&str> {
-		if let Some(writer) = self.single_writer(dataset) {
-			return Some(writer);
+		match self.write_for(dataset) {
+			Write::Boxes(names) if names.len() == 1 => Some(names[0].as_str()),
+			_ => None,
 		}
-		self.owner_of_prefix(Heads::prefix_of(dataset)?)
-	}
-
-	/// The routing question, asked of an ID rather than a dataset: the first
-	/// quint of `babab-dabab` names a box, or it doesn't and the resource
-	/// is ours.
-	pub fn owner_of_prefix(&self, prefix: &str) -> Option<&str> {
-		self.boxes.get_key_value(prefix).map(|(n, _)| n.as_str())
 	}
 
 	/// Is `me` allowed to write this dataset? The one question
@@ -512,14 +505,6 @@ impl Doc {
 			.unwrap_or(&self.dataset_defaults.write)
 	}
 
-	/// The box name an effective `write` names, when it names exactly one.
-	fn single_writer(&self, dataset: &str) -> Option<&str> {
-		match self.write_for(dataset) {
-			Write::Boxes(names) if names.len() == 1 => Some(names[0].as_str()),
-			_ => None,
-		}
-	}
-
 	/// Everyone eligible to be *counted* toward K: enrolled, sharing, and
 	/// not driving away.
 	pub fn placement_nodes(&self) -> Vec<Node> {
@@ -542,7 +527,7 @@ impl Doc {
 		let mut out = vec![];
 		match policy.blobs {
 			Width::Writer => {
-				let Some(writer) = self.single_writer(dataset) else {
+				let Some(writer) = self.owner_of(dataset) else {
 					return out;
 				};
 				if let Some((name, entry)) = self
@@ -734,26 +719,14 @@ impl Doc {
 		toml::to_string_pretty(self).map_err(|e| PoolError::Format(format!("doc: {e}")))
 	}
 
-	/// Parses a record — today's spelling or the new one.
-	///
-	/// A body that still says `nodes` (or `policy` with no `boxes`) is read
-	/// through the old mirror and normalized; everything else is the new
-	/// shape. `check` runs either way, and `to_toml` writes only the new
-	/// spelling, so a box is never asked to re-sign just to boot.
+	/// Parses a record. `check` runs on the way in, and `to_toml` writes the
+	/// one spelling, so a box is never asked to re-sign merely to boot.
 	pub fn from_toml(text: &str) -> PoolResult<Self> {
 		let value: toml::Value =
 			toml::from_str(text).map_err(|e| PoolError::Format(format!("doc: {e}")))?;
-		let old = value.get("nodes").is_some()
-			|| (value.get("policy").is_some() && value.get("boxes").is_none());
-		let doc = if old {
-			OldDoc::deserialize(value)
-				.map_err(|e| PoolError::Format(format!("doc: {e}")))?
-				.normalize()
-		} else {
-			NewDoc::deserialize(value)
-				.map_err(|e| PoolError::Format(format!("doc: {e}")))?
-				.normalize()
-		};
+		let doc = NewDoc::deserialize(value)
+			.map_err(|e| PoolError::Format(format!("doc: {e}")))?
+			.normalize();
 		doc.check()?;
 		Ok(doc)
 	}
@@ -765,11 +738,11 @@ impl<'de> Deserialize<'de> for Doc {
 	}
 }
 
-// ── the transition reader ──────────────────────────────────────────────
+// ── the record reader ──────────────────────────────────────────────────
 
-/// The new spelling, one step away from [`Doc`]: `household` is optional
-/// here so a box that says nothing can be given its own name, which needs
-/// the table key — something a field deserializer never sees.
+/// The record one step away from [`Doc`]: `household` is optional here so a
+/// box that says nothing can be given its own name, which needs the table
+/// key — something a field deserializer never sees.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct NewDoc {
@@ -825,141 +798,6 @@ impl NewDoc {
 			dataset_defaults: self.dataset_defaults,
 			boxes,
 			datasets: self.datasets,
-		}
-	}
-}
-
-/// Today's spelling, as a private mirror: `Doc` itself no longer has these
-/// field names, and the only thing that ever sees them is this reader.
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct OldDoc {
-	format: u32,
-	epoch: u64,
-	nodes: BTreeMap<String, OldNode>,
-	datasets: BTreeMap<String, OldDataset>,
-	policy: OldPolicyTable,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct OldNode {
-	addrs: Vec<String>,
-	#[serde(with = "hex::serde")]
-	node_pk: [u8; 32],
-	household: String,
-	caps: BTreeSet<String>,
-	weight: u32,
-	pin: Vec<OldPin>,
-}
-
-/// Only the dataset name survives: a pin's closure is implied now.
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct OldPin {
-	dataset: String,
-}
-
-#[derive(Deserialize)]
-#[serde(default)]
-struct OldPolicy {
-	copies: usize,
-	keep: Retention,
-}
-
-impl Default for OldPolicy {
-	fn default() -> Self {
-		Self {
-			copies: 2,
-			keep: Retention::default(),
-		}
-	}
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct OldPolicyTable {
-	default: OldPolicy,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct OldDataset {
-	owner: String,
-	policy: Option<OldPolicy>,
-}
-
-impl OldDoc {
-	fn normalize(self) -> Doc {
-		let boxes: BTreeMap<String, BoxEntry> = self
-			.nodes
-			.into_iter()
-			.map(|(name, n)| {
-				let household = if n.household.is_empty() {
-					name.clone()
-				} else {
-					n.household
-				};
-				// `caps = ["member", "root", "blind", "mobile"]` becomes three
-				// booleans; "member" is the absence of blind.
-				let entry = BoxEntry {
-					key: n.node_pk,
-					household,
-					share: n.weight,
-					at: n.addrs,
-					root: n.caps.contains("root"),
-					blind: n.caps.contains("blind"),
-					mobile: n.caps.contains("mobile"),
-					pin: n.pin.into_iter().map(|p| p.dataset).collect(),
-				};
-				(name, entry)
-			})
-			.collect();
-		let datasets = self
-			.datasets
-			.into_iter()
-			.map(|(key, d)| {
-				// `[datasets."tuvok/chunk"]` becomes `[datasets.chunk]`, with
-				// `write` carrying the box rather than the name.
-				let (prefix, name) = match key.split_once('/') {
-					Some((prefix, name)) => (Some(prefix), name.to_string()),
-					None => (None, key),
-				};
-				// An explicit owner wins; otherwise the prefix names the box
-				// that minted it, if it is a box at all.
-				let write = if !d.owner.is_empty() {
-					Some(Write::Boxes(vec![d.owner]))
-				} else {
-					prefix
-						.filter(|p| boxes.contains_key(*p))
-						.map(|p| Write::Boxes(vec![p.to_string()]))
-				};
-				// `copies` was always the bytes' count, never the log's, and
-				// `spread` is gone: a count means households now.
-				let (blobs, history) = match d.policy {
-					Some(p) => (Some(Width::Count(p.copies)), Some(p.keep)),
-					None => (None, None),
-				};
-				(name, DatasetEntry {
-					facts: None,
-					blobs,
-					write,
-					history,
-				})
-			})
-			.collect();
-		Doc {
-			format: self.format,
-			epoch: self.epoch,
-			root: [0u8; 32],
-			dataset_defaults: DatasetPolicy {
-				facts: Width::Everywhere,
-				blobs: Width::Count(self.policy.default.copies),
-				write: Write::Member,
-				history: self.policy.default.keep,
-			},
-			boxes,
-			datasets,
 		}
 	}
 }
@@ -1062,8 +900,8 @@ impl SignedDoc {
 			)
 			.map_err(|_| PoolError::Signature("Record signature does not verify"))?;
 		let doc = Doc::from_toml(&self.doc)?;
-		// A body from before the field existed has no root and keeps
-		// verifying; a body that names one has to name this one.
+		// A body that omits `root` reads as zeros and keeps verifying; a
+		// body that names one has to name this one.
 		if !is_zero(&doc.root) && doc.root != *root {
 			return Err(PoolError::Signature(
 				"Record carries a root key that isn't the one that signed it",

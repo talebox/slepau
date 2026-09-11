@@ -12,10 +12,8 @@
 
 use std::{
 	collections::VecDeque,
-	fs,
 	net::{IpAddr, Ipv4Addr},
-	path::Path,
-	sync::{Arc, Mutex, Once},
+	sync::{Arc, Mutex},
 	time::Duration,
 };
 
@@ -30,12 +28,6 @@ use axum::{
 };
 use bytes::Bytes;
 use common::{client_ip::ClientIp, socket::SocketMessage};
-use pasetors::{
-	claims::Claims,
-	keys::{AsymmetricKeyPair, Generate},
-	public,
-	version4::V4,
-};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc, watch};
 use tower::ServiceExt;
@@ -53,42 +45,12 @@ use crate::{
 const USER: &str = "lifecycle_tester";
 
 // ============================================================================
-// The rig: the real router, a token minted here
+// The rig: the real router, a session minted by the box key
 // ============================================================================
 
-/// A keypair for this test process, generated into `.tmp/` (the shape of
-/// auth's own `test_env`, which is `pub(crate)` there) and pointed at
-/// before anything touches `auth::validate::KP` — which panics without
-/// key files, and a worktree has none.
-fn keys() {
-	static ONCE: Once = Once::new();
-	ONCE.call_once(|| {
-		let dir = Path::new(concat!(
-			env!("CARGO_MANIFEST_DIR"),
-			"/../../.tmp/test_tavla_keys"
-		));
-		fs::remove_dir_all(dir).ok();
-		fs::create_dir_all(dir).unwrap();
-		let kp = AsymmetricKeyPair::<V4>::generate().unwrap();
-		fs::write(dir.join("public.k"), kp.public.as_bytes()).unwrap();
-		fs::write(dir.join("secret.k"), kp.secret.as_bytes()).unwrap();
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("K_PUBLIC", dir.join("public.k")) };
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("K_SECRET", dir.join("secret.k")) };
-	});
-}
-
-/// The cookie a signed-in `user` carries, minted the way login mints.
-fn cookie(user: &str) -> String {
-	keys();
-	let mut claims = Claims::new().unwrap();
-	claims.issuer("talebox").unwrap();
-	claims.audience("talebox").unwrap();
-	claims.add_additional("user", user).unwrap();
-	let token = public::sign(&auth::validate::KP.secret, &claims, None, None).unwrap();
-	format!("auth={token}")
-}
+/// The cookie a signed-in `user` carries — a box-signed session over the
+/// record [`crate::test_env`] installs, minted the way login mints.
+fn cookie(user: &str) -> String { format!("auth={}", crate::test_env::token(user)) }
 
 /// A config over `upstream` with deadlines a test can wait out: a hang
 /// is a fraction of a second here, five minutes on a box.
@@ -116,7 +78,7 @@ fn state(config: AppConfig) -> AppState {
 
 /// The real router over a state whose upstream is `upstream`.
 fn app(upstream: &str) -> (Router, AppState) {
-	keys();
+	crate::test_env::init();
 	let state = state(quick(upstream));
 	(serve::router(state.clone()), state)
 }
@@ -180,7 +142,7 @@ async fn the_passthrough_is_members_only() {
 			"POST",
 			"/v1/completions",
 			"10.1.1.1",
-			Some(&cookie("door_tester")),
+			Some(&cookie("dora")),
 			r#"{"prompt":"hi"}"#,
 		))
 		.await
@@ -199,7 +161,7 @@ async fn a_body_past_the_cap_is_refused_not_buffered() {
 			"POST",
 			"/v1/completions",
 			"10.1.1.2",
-			Some(&cookie("cap_tester")),
+			Some(&cookie("cara")),
 			big,
 		))
 		.await

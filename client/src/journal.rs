@@ -974,7 +974,9 @@ impl Journal {
 	/// third edit in front of her first. See [`crate::union`] on why the
 	/// filter cannot tear a run — the only thing it removes is an op the
 	/// owner has already applied.
-	pub fn cargo(&self, want: &[Held]) -> Vec<Carried> { self.shipping(want, |_, _| true) }
+	pub fn cargo(&self, want: &[Held]) -> Vec<Carried<Entry>> {
+		self.shipping(want, |_, _| true)
+	}
 
 	/// **The entries `asker` asked for, of the ones `asker` may have** — the
 	/// cargo half of [`Self::held_for`], filtered by the same rule, again.
@@ -993,7 +995,7 @@ impl Journal {
 		asker: &str,
 		want: &[Held],
 		may_read: impl Fn(&str) -> bool,
-	) -> Vec<Carried> {
+	) -> Vec<Carried<Entry>> {
 		self.shipping(want, |user, entry| offerable(asker, user, entry, &may_read))
 	}
 
@@ -1003,7 +1005,7 @@ impl Journal {
 		&self,
 		want: &[Held],
 		offer: impl Fn(&str, &Entry) -> bool,
-	) -> Vec<Carried> {
+	) -> Vec<Carried<Entry>> {
 		let wanted: HashSet<&Held> = want.iter().collect();
 		self
 			.entries()

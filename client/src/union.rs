@@ -27,12 +27,12 @@
 //!
 //! ## Why this is safe to run over any authenticated edge
 //!
-//! An [`Entry`] is immutable, op-id'd and — since D1 — self-verifying, so
-//! union of two journals is union of two sets of immutable facts: trivially
-//! convergent, no clocks, no vector anything. What is *not* here is the
-//! interesting half: applying entries stays behind the one pen, where
-//! conflict detection is still a single base-version comparison. Union
-//! moves entries. It never moves authority.
+//! An [`Entry`](crate::journal::Entry) is immutable, op-id'd and — since
+//! D1 — self-verifying, so union of two journals is union of two sets of
+//! immutable facts: trivially convergent, no clocks, no vector anything.
+//! What is *not* here is the interesting half: applying entries stays behind
+//! the one pen, where conflict detection is still a single base-version
+//! comparison. Union moves entries. It never moves authority.
 //!
 //! ## Whole runs, and why filtering can't tear one
 //!
@@ -63,7 +63,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::journal::{Entry, Outcome};
+use crate::journal::Outcome;
 
 /// How many entries may ride one exchange.
 ///
@@ -129,18 +129,18 @@ pub struct Want {
 /// The user rides beside the entry rather than inside it because that is
 /// where it already lives: a [`crate::journal::Journal`] is one person's
 /// queue, and a stage keeps one per user in a directory
-/// (`common::stage::StageJournal`). Widening [`Entry`] would change a
-/// format four other things read, to say something the file name says.
+/// (`common::stage::StageJournal`). Widening
+/// [`Entry`](crate::journal::Entry) would change a format four other things
+/// read, to say something the file name says.
 ///
-/// **The payload is generic, and `Entry` is only the default.** The verb is
-/// about `(author, op)` names and immutable cargo, not about the client's
-/// shape: a box's op-log offers `common::spine` facts through the very same
-/// four messages, and `Cargo<NoteOp>` (say) is as much a cargo as
-/// `Cargo<Entry>` is. The default parameter is what keeps every existing
-/// endpoint, journal and test reading `Cargo` byte for byte — the JSON of
-/// `Cargo<Entry>` did not move.
+/// **The payload is generic, and every cargo names it.** The verb is about
+/// `(author, op)` names and immutable cargo, not about the client's shape:
+/// a box's op-log offers `common::spine` facts through the very same four
+/// messages, and `Cargo<NoteOp>` (say) is as much a cargo as `Cargo<Entry>`
+/// is. The entry lane spells `Cargo<Entry>`, the fact lane its own op type;
+/// the JSON of a payload is the same shape either way.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct Carried<E = Entry> {
+pub struct Carried<E> {
 	pub user: String,
 	pub entry: E,
 }
@@ -148,7 +148,7 @@ pub struct Carried<E = Entry> {
 /// The entries a peer asked for, FIFO, runs intact.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
-pub struct Cargo<E = Entry> {
+pub struct Cargo<E> {
 	pub dataset: String,
 	pub entries: Vec<Carried<E>>,
 }
@@ -335,6 +335,7 @@ impl std::fmt::Display for Unioned {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::journal::Entry;
 
 	fn held(user: &str, op: &str) -> Held { Held::new(user, op) }
 
@@ -456,9 +457,9 @@ mod tests {
 		);
 		assert_eq!(serde_json::from_str::<Cargo<Op>>(&json).unwrap(), cargo);
 
-		// The default payload is still `Entry`: the same struct, spelled
-		// without a parameter, is what every endpoint in the tree sends.
-		let plain = Cargo {
+		// The entry lane, payload named: the same struct every endpoint in
+		// the tree sends.
+		let plain: Cargo<Entry> = Cargo {
 			dataset: "north/chunk".into(),
 			entries: vec![Carried {
 				user: "anna".into(),
@@ -493,7 +494,7 @@ mod tests {
 				entry: entry.clone(),
 			}],
 		};
-		let back: Cargo =
+		let back: Cargo<Entry> =
 			serde_json::from_str(&serde_json::to_string(&cargo).unwrap()).unwrap();
 		assert_eq!(back, cargo);
 		// The whole point of the trip: the owner asks the entry who wrote it

@@ -7,6 +7,12 @@
 > dacru in `dacru/` today. The promises are enforced by
 > `docs/promises.toml`; promise 16 (notifications) is the one with nothing
 > built behind it. This is the vision and the vocabulary, kept as written.
+>
+> **One vocabulary change since writing:** a dataset is no longer
+> `prefix/service` owned by the node its prefix names. [The
+> family](family.md) made names **bare** and ownership the record's
+> `write`, and the clean strip refuses a `<prefix>/<service>` name
+> (`docs/family_cutover.md` C0.2). The sections below stay as written.
 
 Where slepau is going: from one box behind nginx to a small federation of
 family-owned nodes — without consensus protocols, external databases, or

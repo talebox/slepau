@@ -21,12 +21,12 @@ use client::{
 	union::Took,
 };
 use common::{
-	federation::{BoxEntry, Doc},
+	federation::{BoxEntry, DatasetEntry, Doc, Write},
 	node::{Intake, Plane as NodePlane},
 };
 use pool::{
 	Budget, Pool,
-	head::{Applied, Head, NodeKey, SignedHead},
+	head::{Applied, HEAD_FORMAT, Head, NodeKey, SignedHead},
 	seal::write_key32,
 };
 
@@ -35,6 +35,10 @@ use super::*;
 /// The slepau these tests borrow a name from. One that no other suite in
 /// this binary registers an intake for — [`NodePlane`] is one per process.
 const SERVICE: &str = "samn";
+
+/// A carried dataset nobody's `write` names, for the no-owner case: the
+/// same reader, a second name, so "unowned" is not also "no slepau".
+const LOOSE: &str = "lanli";
 
 /// A scratch folder that takes itself away again, unless the test failed —
 /// in which case the pool at the moment of the assertion is the post-mortem.
@@ -96,9 +100,9 @@ impl Intake for Reader {
 /// file, on some runs.
 fn reader() {
 	crate::fed::tests::plane();
-	NodePlane::current()
-		.expect("the one plane")
-		.register_intake(SERVICE, Arc::new(Reader));
+	let plane = NodePlane::current().expect("the one plane");
+	plane.register_intake(SERVICE, Arc::new(Reader));
+	plane.register_intake(LOOSE, Arc::new(Reader));
 }
 
 // ── one box, and the box that holds the pen ────────────────────────────
@@ -108,8 +112,8 @@ struct Box_ {
 	_dir: TmpDir,
 	pool: Pool,
 	owner: NodeKey,
-	/// The doc both boxes are in, with the owner's prefix owning its own
-	/// datasets by the doc's own rule.
+	/// The doc both boxes are in, with one `[datasets.*]` line naming the
+	/// owner for the dataset under test — ownership is the record's `write`.
 	doc: Doc,
 }
 
@@ -129,8 +133,9 @@ impl Box_ {
 		.unwrap();
 
 		let me = Doc::node_name(&pool.node_public());
+		let owner_name = Doc::node_name(&owner.public());
 		let mut doc = Doc::bootstrap(&me, pool.node_public(), "here");
-		doc.boxes.insert(Doc::node_name(&owner.public()), BoxEntry {
+		doc.boxes.insert(owner_name.clone(), BoxEntry {
 			key: owner.public(),
 			household: "there".into(),
 			share: 1,
@@ -139,6 +144,12 @@ impl Box_ {
 			blind: false,
 			mobile: false,
 			pin: vec![],
+		});
+		// One `write` naming the owner, so the pen is the record's word and
+		// nothing a name happens to spell.
+		doc.datasets.insert(SERVICE.into(), DatasetEntry {
+			write: Some(Write::Boxes(vec![owner_name])),
+			..Default::default()
 		});
 		// A head the doc's owner signed is only readable here once this pool
 		// trusts that key — the same `enroll` a doc delivery does, owner
@@ -154,10 +165,8 @@ impl Box_ {
 		}
 	}
 
-	/// A dataset the owner holds the pen for, by the doc's prefix rule.
-	fn dataset(&self, service: &str) -> String {
-		format!("{}/{service}", Doc::node_name(&self.owner.public()))
-	}
+	/// The dataset the owner holds the pen for: the doc's one `write`.
+	fn dataset(&self, service: &str) -> String { service.to_owned() }
 
 	/// Seals `plain` into this pool and returns the manifest it landed under.
 	///
@@ -177,7 +186,7 @@ impl Box_ {
 	fn owner_says(&self, holder: &SignedHead) -> SignedHead {
 		let seq = self.pool.high_water(&holder.head.dataset).unwrap().seq + 1;
 		let signed = self.owner.sign(Head {
-			format: Applied::default().head_format(),
+			format: HEAD_FORMAT,
 			dataset: holder.head.dataset.clone(),
 			manifest: holder.head.manifest,
 			seq,
@@ -307,12 +316,11 @@ fn no_owner_no_slepau_and_no_head_all_read_as_i_dont_know() {
 
 	// An unowned dataset: writable everywhere by the doc's own rule, so there
 	// is no single box whose head could be canon.
-	assert!(read(&b.doc, &b.pool, SERVICE).is_empty());
+	assert!(read(&b.doc, &b.pool, LOOSE).is_empty());
 
 	// A dataset that names no slepau this box carries: nothing here knows how
 	// to read those bytes, whoever signed them.
-	let nothing = format!("{}/nothing", Doc::node_name(&b.owner.public()));
-	assert!(read(&b.doc, &b.pool, &nothing).is_empty());
+	assert!(read(&b.doc, &b.pool, "nothing").is_empty());
 
 	// And the ordinary one on a box that has just joined: the owner is named,
 	// the slepau is carried, and no head of theirs has arrived yet.

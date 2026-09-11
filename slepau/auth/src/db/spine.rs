@@ -28,12 +28,11 @@
 //!
 //! **Boot.** [`boot`] opens the spine beside the savefile. Initialized →
 //! it is the truth and the savefile is ignored. Not yet → the recovery
-//! ladder (savefile, pool head, legacy backups) is read one last time and
-//! imported in a single transaction; a crash mid-import leaves no marker
-//! and the next boot simply imports again. The ladder itself lives in
+//! ladder (savefile, pool head) is read one last time and imported in a
+//! single transaction; a crash mid-import leaves no marker and the next
+//! boot simply imports again. The ladder itself lives in
 //! [`common::spine::boot::ladder`], envelope-aware — a checkpoint+ops
-//! head folds by replay ([`DBAuth::apply`]), a legacy plain head parses
-//! as it always did.
+//! head folds by replay ([`DBAuth::apply`]).
 
 use std::{
 	collections::BTreeMap,
@@ -248,14 +247,12 @@ pub enum Op {
 /// author's name, then by the fact's own id.
 ///
 /// **The body is flattened**, so the JSON an entry has always been keeps its
-/// spelling: an entry written before counters existed reads back as
-/// `counter: 0` (see [`Fold::op_id`] for how those still get a stable
-/// name), and an old reader parses a new entry ignoring the key.
+/// spelling: `op` is the tag and the body sits beside it at the top level.
+/// Every fact carries a counter; a counter-less entry is refused, not read
+/// at zero.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Stamped {
-	/// Zero on every fact written before this wave: still a fact, still
-	/// folded, but with only its author and id to order it by.
-	#[serde(default)]
+	/// The author's ordinal for this fact.
 	pub counter: u64,
 	#[serde(flatten)]
 	pub op: Op,
@@ -276,9 +273,9 @@ impl Stamped {
 /// writer per field by `(counter, author, op_id)`.
 impl Fold for AuthSchema {
 	/// A fact is named by its canonical bytes, hashed — stable across every
-	/// replica, and distinct per fact even for the counter-less entries
-	/// written before counters existed (a counter alone would collapse every
-	/// old fact of one author into one id).
+	/// replica, and distinct per fact even when two boxes mint the same
+	/// counter for one author (a counter alone would collapse them into one
+	/// id).
 	fn op_id(op: &Stamped) -> String {
 		blake3::hash(&serde_json::to_vec(op).expect("an op is JSON"))
 			.to_hex()
@@ -326,7 +323,7 @@ fn fields_of(op: &Op) -> Option<(&User, Fields)> {
 /// One fact's place in the order two replicas fold in: its counter, its
 /// author, and its id — the doc's `(counter, author)` with the id as the
 /// final tie-break (two boxes can mint the same counter for the same
-/// author, and a counter-less log has nothing else to sort by).
+/// author).
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Order {
 	counter: u64,
@@ -401,10 +398,7 @@ fn absorb_fields(acc: &mut User, op: &Op) {
 ///
 /// The per-user fields are assembled by walking the person's facts in
 /// `(counter, author, op_id)` order and letting each fact write the fields
-/// its kind owns. Counter-less facts (written before this wave) all sort at
-/// zero and tie-break by author and id — deterministic everywhere, though
-/// not necessarily their original local order; replay through
-/// [`DBAuth::apply`] remains the compatibility harness for those.
+/// its kind owns.
 pub fn fold_auth(facts: &[Fact<Stamped>]) -> DBAuthData {
 	let mut data = DBAuthData::empty();
 
@@ -856,7 +850,7 @@ pub fn export_json(path: &Path) -> Result<serde_json::Value, String> {
 }
 
 /// auth's boot: the spine when it's the truth, the old recovery ladder
-/// (savefile → pool head → legacy backups) imported once when it isn't.
+/// (savefile → pool head) imported once when it isn't.
 pub fn boot(conf: &'static Conf) -> DBAuth {
 	let path = path(conf);
 	let spine = Spine::open(&path).unwrap_or_else(|e| {
@@ -931,7 +925,6 @@ mod tests {
 	use super::*;
 	use crate::{
 		db::{
-			Settings,
 			invite::{Invite, InviteKind, InviteSet, NodeGrant},
 			node::{JoinRequest, NodeInviteSet},
 		},
@@ -1440,11 +1433,12 @@ mod tests {
 
 	/// **The entry keeps the spelling it always had.** The counter rides
 	/// *beside* the op, flattened into the same top-level map — `op` is
-	/// still the tag and the body is still beside it — so an entry written
-	/// before this wave reads back as `counter: 0`, and an old reader parses
-	/// a new entry ignoring the one key it doesn't know.
+	/// still the tag and the body is still beside it — and that JSON is what
+	/// [`AuthSchema::op_id`] hashes, so its shape is part of every fact's
+	/// name. A counter-less entry is a pre-counter spelling: refused, not
+	/// read as zero.
 	#[test]
-	fn an_entry_keeps_its_spelling_and_old_bytes_read_as_counter_zero() {
+	fn an_entry_keeps_its_spelling_and_a_missing_counter_is_refused() {
 		let user = User::new("sara", "sara's pass").unwrap();
 		let stamped = Stamped::new(7, Op::UserNew {
 			user: Box::new(user),
@@ -1458,19 +1452,21 @@ mod tests {
 		);
 		assert!(value.get("user").is_some(), "and the body is beside it");
 
-		// What an old reader sees: the same map, one unknown key, ignored.
-		let old: Op = serde_json::from_value(value).unwrap();
-		assert!(matches!(old, Op::UserNew { .. }));
+		// The same map reads back as the same fact.
+		let back: Stamped = serde_json::from_value(value).unwrap();
+		assert_eq!(back.counter, 7);
+		assert!(matches!(back.op, Op::UserNew { .. }));
 
-		// What the new reader sees on pre-wave bytes: counter zero.
-		let old: Stamped = serde_json::from_value(json!({
-			"op": "user_del",
-			"user": "sara",
-			"at": 500,
-		}))
-		.unwrap();
-		assert_eq!(old.counter, 0);
-		assert!(matches!(old.op, Op::UserDel { .. }));
+		// A map without the counter is the pre-counter spelling, and the one
+		// reader of it is gone: refused.
+		assert!(
+			serde_json::from_value::<Stamped>(json!({
+				"op": "user_del",
+				"user": "sara",
+				"at": 500,
+			}))
+			.is_err()
+		);
 	}
 
 	/// A tombstone wins over everything older; a newer reclaim revives the

@@ -130,13 +130,13 @@ async fn a_doc_naming_a_node_off_its_key_never_takes_force() {
 	}
 }
 
-/// "the exception table wins; then the prefix rule; then nobody, which
-/// means local" (`Doc::owner_of`'s own contract), read against "One file
-/// decides (the doc)" and "the ID is the route": an exception whose owner
-/// the doc does not enroll can never be allowed to route — a route to a
-/// ghost is a route to nowhere. The docs never say which gate refuses it,
-/// so this asserts the disjunction: refused at signing, refused at
-/// acceptance, or never answered by `owner_of`.
+/// "Nobody owns a dataset; the record may name one writer" — and a name
+/// the record does not enroll can never be that writer (docs/family.md,
+/// "The stance" and "The record"). A `write` pointing at a ghost can
+/// never be allowed to route — a route to a ghost is a route to nowhere.
+/// The docs never say which gate refuses it, so this asserts the
+/// disjunction: refused at signing, refused at acceptance, or never
+/// answered by `owner_of`.
 #[tokio::test]
 async fn a_dataset_exception_pointing_at_a_ghost_owner_never_routes() {
 	let mut a = Box_::new("blind_ghost_owner_a");
@@ -147,7 +147,7 @@ async fn a_dataset_exception_pointing_at_a_ghost_owner_never_routes() {
 		.iter()
 		.find(|n| **n != a.name && **n != b.name)
 		.unwrap();
-	let ds = format!("{}/photos", a.name);
+	let ds = "photos".to_string();
 	let mut doc = doc_of(&a, &b, 2, None).parse().unwrap();
 	doc.datasets.insert(ds.clone(), DatasetEntry {
 		write: Some(Write::Boxes(vec![ghost.to_string()])),
@@ -170,41 +170,36 @@ async fn a_dataset_exception_pointing_at_a_ghost_owner_never_routes() {
 
 // ── ownership: the one routing rule ────────────────────────────────────
 
-/// "`owner_of(dataset)` (the default rule — *nodes own what they mint*,
-/// first quint of an ID ∈ doc → route; `[datasets.*]` records only
-/// exceptions)" and "unknown-prefix = not-federated (local)"
-/// (talebox_federation.md, workstream A item 3 and its test list).
+/// "Nobody owns a dataset; the record may name one writer (`write =
+/// \"ridif\"`), and a dataset with one writer is simply that writer's
+/// history" and "Dataset names are opaque and bare … nothing parses
+/// them" (docs/family.md, "The stance" and "The record"). Ownership is
+/// the `[datasets.*]` line and nothing else: a name never routes, so a
+/// dataset the record does not name is local.
 #[tokio::test]
-async fn the_exception_wins_the_prefix_rule_answers_and_unknown_prefixes_stay_local() {
+async fn the_write_names_the_owner_and_a_dataset_the_doc_does_not_name_is_local() {
 	let mut a = Box_::new("blind_owner_of_a");
 	let b = Box_::new("blind_owner_of_b");
-	let exc = format!("{}/chunk", a.name);
+	let exc = "chunk".to_string();
 	let na = a.open(&doc_owning(&a, &b, 1, None, &exc, &b.name));
 	let doc = na.doc().unwrap();
 
 	assert_eq!(
 		doc.owner_of(&exc),
 		Some(b.name.as_str()),
-		"the [datasets.*] exception must win over the prefix rule"
+		"the [datasets.*] `write` is the whole routing answer"
 	);
+	// A name that reads like a box's own quint is just a name: bare names
+	// are opaque, and only a `write` makes a pen.
 	assert_eq!(
-		doc.owner_of(&format!("{}/media", a.name)),
-		Some(a.name.as_str()),
-		"nodes own what they mint: a's prefix without an exception is a's"
-	);
-	assert_eq!(
-		doc.owner_of(&format!("{}/chunk", b.name)),
-		Some(b.name.as_str()),
-		"nodes own what they mint: b's prefix is b's"
-	);
-	let foreign = ["vavav", "zuzuz", "gigig"]
-		.iter()
-		.find(|n| !doc.boxes.contains_key(**n))
-		.unwrap();
-	assert_eq!(
-		doc.owner_of(&format!("{foreign}/chunk")),
+		doc.owner_of(&a.name),
 		None,
-		"an unknown prefix is not federated — it stays local"
+		"a dataset named like a box is still nobody's without a `write`"
+	);
+	assert_eq!(
+		doc.owner_of("media"),
+		None,
+		"a dataset the record does not name is local — no pen, no route"
 	);
 }
 
@@ -216,18 +211,18 @@ async fn the_exception_wins_the_prefix_rule_answers_and_unknown_prefixes_stay_lo
 async fn a_head_below_the_high_water_is_refused_and_nothing_rewinds() {
 	let mut a = Box_::new("blind_rollback_a");
 	let b = Box_::new("blind_rollback_b");
-	let na = a.open(&doc_of(&a, &b, 1, None));
-	let ds = format!("{}/chunk", b.name);
+	let na = a.open(&doc_owning(&a, &b, 1, None, "chunk", &b.name));
+	let ds = "chunk";
 
 	na.heads
-		.accept(&b.head(&ds, 5))
+		.accept(&b.head(ds, 5))
 		.expect("the owner's head at 5");
 	assert!(
-		na.heads.accept(&b.head(&ds, 3)).is_err(),
+		na.heads.accept(&b.head(ds, 3)).is_err(),
 		"a head below the high-water was accepted — the rewind the plan forbids"
 	);
 	assert_eq!(
-		na.heads.high_water(&ds).unwrap().seq,
+		na.heads.high_water(ds).unwrap().seq,
 		5,
 		"the high-water rewound"
 	);
@@ -244,22 +239,22 @@ async fn a_head_below_the_high_water_is_refused_and_nothing_rewinds() {
 async fn a_duplicated_or_gapping_head_never_rewinds_and_later_news_still_lands() {
 	let mut a = Box_::new("blind_replay_a");
 	let b = Box_::new("blind_replay_b");
-	let na = a.open(&doc_of(&a, &b, 1, None));
-	let ds = format!("{}/chunk", b.name);
+	let na = a.open(&doc_owning(&a, &b, 1, None, "chunk", &b.name));
+	let ds = "chunk";
 
-	let head = b.head(&ds, 5);
+	let head = b.head(ds, 5);
 	na.heads.accept(&head).expect("the first delivery");
 	let _ = na.heads.accept(&head); // the duplicate — must be harmless
 	assert_eq!(
-		na.heads.high_water(&ds).unwrap().seq,
+		na.heads.high_water(ds).unwrap().seq,
 		5,
 		"a duplicated head moved the high-water"
 	);
 
 	na.heads
-		.accept(&b.head(&ds, 9))
+		.accept(&b.head(ds, 9))
 		.expect("a gap in seq is fine: recovery takes the highest verified seq");
-	assert_eq!(na.heads.high_water(&ds).unwrap().seq, 9);
+	assert_eq!(na.heads.high_water(ds).unwrap().seq, 9);
 }
 
 /// "receiver runs `Heads::accept` against the doc's enrolled keys"
@@ -272,40 +267,49 @@ async fn a_head_signed_by_a_key_the_doc_never_enrolled_is_refused() {
 	let c = Box_::new("blind_unenrolled_c"); // never in any doc
 	let na = a.open(&doc_of(&a, &b, 1, None));
 
-	let ds = format!("{}/chunk", c.name);
+	let ds = "chunk";
 	assert!(
-		na.heads.accept(&c.head(&ds, 1)).is_err(),
+		na.heads.accept(&c.head(ds, 1)).is_err(),
 		"a head signed by a key the doc never enrolled was accepted"
 	);
 }
 
-/// "Pool dataset names become `prefix/service`; `Heads::check_name`
-/// currently allows `[a-z0-9_]{1,32}` — it grows exactly one `/` (stored
-/// as a nested directory), refused elsewhere" (talebox_federation.md,
-/// workstream A item 4). Stored as a directory means the grammar is also
-/// the traversal defense, so the dots must bounce too.
+/// "Dataset names are opaque and bare (`auth`, `chunk`, `samn`): nothing
+/// parses them … A clean install starts bare-named; a name from the old
+/// prefix world is refused, not migrated" (docs/family.md, "The record";
+/// `docs/timeline.md`, the clean-install rule). A dataset name is one bare
+/// segment of `[a-z0-9_]` — a slash, a dot, a capital or a segment over 32
+/// is refused, because a name is a directory and a bad one must never be
+/// normalized into a neighbour.
 #[tokio::test]
-async fn a_dataset_name_grows_exactly_one_slash_and_is_refused_elsewhere() {
+async fn a_dataset_name_is_one_bare_segment_and_the_old_prefix_spelling_is_refused() {
 	let mut a = Box_::new("blind_grammar_a");
 	let b = Box_::new("blind_grammar_b");
 	let na = a.open(&doc_of(&a, &b, 1, None));
 
 	na.heads
-		.accept(&b.head(&format!("{}/notes", b.name), 1))
-		.expect("one slash, lowercase segments — the grammar the plan grants");
+		.accept(&b.head("notes", 1))
+		.expect("one bare segment — the clean-install grammar");
 
 	let bad = [
-		format!("{}/x/y", b.name),                // two slashes
-		format!("{}/..", b.name),                 // dots — a directory escape
-		format!("{}/Notes", b.name),              // uppercase
-		format!("{}/", b.name),                   // empty segment
+		format!("{}/notes", b.name), // the old prefix spelling
+		format!("{}/x/y", b.name),   // two slashes
+		format!("{}/..", b.name),    // dots — a directory escape
+		format!("{}/Notes", b.name), // uppercase
+		format!("{}/", b.name),      // empty segment
 		format!("{}/{}", b.name, "a".repeat(33)), // segment over 32
+		"Notes".to_string(),         // uppercase, bare
+		"..".to_string(),            // dots, bare
+		"a".repeat(33),              // over 32, bare
 	];
 	for name in bad {
 		assert!(
-			na.heads.accept(&b.head(&name, 1)).is_err(),
-			"dataset name {name:?} was accepted — the grammar allows exactly one '/' \
-			 and [a-z0-9_] segments"
+			matches!(
+				na.heads.accept(&b.head(&name, 1)),
+				Err(PoolError::Format(_))
+			),
+			"dataset name {name:?} was not refused by name — the clean-install \
+			 grammar is one bare [a-z0-9_]{{1,32}} segment"
 		);
 	}
 }
@@ -342,23 +346,23 @@ async fn a_stale_beacon_is_answered_with_the_newer_doc() {
 async fn a_wire_head_hits_the_same_rollback_refusal_as_a_local_one() {
 	let mut a = Box_::new("blind_wire_head_a");
 	let b = Box_::new("blind_wire_head_b");
-	let na = a.open(&doc_of(&a, &b, 1, None));
-	let ds = format!("{}/chunk", b.name);
+	let na = a.open(&doc_owning(&a, &b, 1, None, "chunk", &b.name));
+	let ds = "chunk";
 
 	na.heads
-		.accept(&b.head(&ds, 7))
+		.accept(&b.head(ds, 7))
 		.expect("the local head at 7");
 
-	inbound(&na, &b.name, &Wire::Head(b.head(&ds, 2)).encode().unwrap());
+	inbound(&na, &b.name, &Wire::Head(b.head(ds, 2)).encode().unwrap());
 	assert_eq!(
-		na.heads.high_water(&ds).unwrap().seq,
+		na.heads.high_water(ds).unwrap().seq,
 		7,
 		"a rollback head arriving on the wire rewound the high-water"
 	);
 
-	inbound(&na, &b.name, &Wire::Head(b.head(&ds, 8)).encode().unwrap());
+	inbound(&na, &b.name, &Wire::Head(b.head(ds, 8)).encode().unwrap());
 	assert_eq!(
-		na.heads.high_water(&ds).unwrap().seq,
+		na.heads.high_water(ds).unwrap().seq,
 		8,
 		"a forward head arriving on the wire did not land"
 	);
@@ -406,11 +410,11 @@ async fn a_wire_doc_is_verified_before_it_fences() {
 async fn a_node_removed_from_the_doc_loses_its_say_but_its_history_stands() {
 	let mut a = Box_::new("blind_removed_a");
 	let b = Box_::new("blind_removed_b");
-	let na = a.open(&doc_of(&a, &b, 1, None));
-	let ds = format!("{}/chunk", b.name);
+	let na = a.open(&doc_owning(&a, &b, 1, None, "chunk", &b.name));
+	let ds = "chunk";
 
 	na.heads
-		.accept(&b.head(&ds, 4))
+		.accept(&b.head(ds, 4))
 		.expect("the head while enrolled");
 
 	// Epoch 2 enrolls a alone; b is gone.
@@ -428,11 +432,11 @@ async fn a_node_removed_from_the_doc_loses_its_say_but_its_history_stands() {
 		"a node the doc no longer names is still enrolled"
 	);
 	assert!(
-		na.heads.accept(&b.head(&ds, 5)).is_err(),
+		na.heads.accept(&b.head(ds, 5)).is_err(),
 		"a removed node's fresh head was accepted after its removal took force"
 	);
 	assert_eq!(
-		na.heads.high_water(&ds).unwrap().seq,
+		na.heads.high_water(ds).unwrap().seq,
 		4,
 		"removal rewound history — delay is allowed, rewind never"
 	);

@@ -75,7 +75,10 @@ criterion = { version = "0.8", features = ["html_reports"] }
 # The lifecycle tests drive the real router (`tower::ServiceExt::oneshot`)
 # with a token they mint themselves.
 tower = { workspace = true, features = ["util"] }
-pasetors.workspace = true
+# The record behind that token: `test_env` mints a root key and signs a
+# one-box doc through `Fed::open(..).sign(..)`, the same write auth's own
+# `test_env` makes — and `RootKey` is what signs.
+pool.workspace = true
 # `test-util` is `start_paused`: Stop's grace elapses without waiting it out.
 tokio = { workspace = true, features = ["test-util"] }
 

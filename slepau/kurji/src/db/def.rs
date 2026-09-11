@@ -2253,8 +2253,9 @@ impl DB {
 	/// How many records this box holds — cold rows included.
 	pub fn record_count(&self) -> usize { self.media.count() }
 
-	/// Every record id the box holds, in no order — the boot passes and
-	/// the tests. A walk wants [`DB::for_each_record`].
+	/// Every record id the box holds, in no order — the tests. A walk
+	/// wants [`DB::for_each_record`].
+	#[cfg(test)]
 	pub(crate) fn media_ids(&self) -> Vec<MediaId> { self.media.ids() }
 
 	/// Drops every resident record nothing else holds, so the next read
@@ -4611,7 +4612,7 @@ mod test {
 		let b = png(&mut db, 61);
 		let default_key = VersionString::from("max=2000_2&type=image/webp");
 		let key = |i: usize| VersionString::from(&format!("crop=1x1+{i}+0")[..]);
-		let mut entry = |size: u64, last_hit: u64| {
+		let entry = |size: u64, last_hit: u64| {
 			let mut info = VersionInfo::default();
 			info.meta.size = size;
 			info.last_hit = last_hit;

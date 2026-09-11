@@ -47,11 +47,10 @@ gitignored and always has been; nothing here belongs in the repo.
 
 | File | Env | What it is |
 |---|---|---|
-| `secret.k` | `K_SECRET` | The Ed25519 **signing** key. Mints every login token. Losing it means nobody can be issued a new token. |
-| `public.k` | `K_PUBLIC` | Its public half. Verifies tokens. A box that only has this can check who somebody is and issue nothing — the shape a blind holder needs in chapter 3. |
-| `private.k` | `K_PRIVATE` | **Legacy.** The old symmetric key. Out of the token path since workstream A; `gen_key` still writes it so older slepau boot. Escrowed for the same reason, and it will be dropped when they are. |
+| `secret.k` | `K_SECRET` | The Ed25519 **signing** key for **service tokens** (`auth::service`). It no longer mints logins: sessions are signed by the box's own `node.k` under `talebox-session-v1`, `iss` = the box's name in the record. Losing it means service accounts can be issued nothing new. |
+| `public.k` | `K_PUBLIC` | Its public half. Verifies service tokens. A box that only has this can check a service token and issue nothing. |
 | `family.k` | `K_FAMILY` | The symmetric **sealing** key. Every blob in the pool is encrypted under it. Without it the pool is verifiable and unreadable — including, if you are not careful, the escrow object itself. See the next section. |
-| `node.k` | `K_NODE` | The node's Ed25519 key. Signs the pool's heads. A pool refuses heads signed by a key it does not hold, so a kit imported onto a box with a different `node.k` lands its blobs and refuses its heads. Restore this first. |
+| `node.k` | `K_NODE` | The node's Ed25519 key. Signs the pool's heads, proves the box on the wire, and mints its sessions. A pool refuses heads signed by a key it does not hold, and a box's name in the record is derived from this key — a kit imported onto a box with a different `node.k` lands its blobs and refuses its heads. Restore this first. |
 | `root.k` | `K_ROOT` | The family root's Ed25519 secret — signs the placement doc, epoch by epoch (chapter 3). Only the root-tier box holds it; it never travels over a link, which is why it is in the kit (`slepau/talebox/tests/it/doc.rs` pins that). |
 | `root.pub` | `K_ROOT_PUB` | Its public half: every joining box pins it from the invite and refuses a doc it didn't sign. |
 
@@ -105,7 +104,6 @@ running — it does not matter, this only reads.
 pool escrow seal \
   --secret keys/secret.k \
   --secret keys/public.k \
-  --secret keys/private.k \
   --secret keys/family.k \
   --secret keys/node.k \
   --secret keys/release.k \
@@ -133,7 +131,7 @@ passphrase **once**. Nothing anywhere records it:
 escrow object #0, format 1
   sealed  2026-01-04T19:02:11Z
   kdf     argon2id v0x13, m=262144 KiB, t=8, p=1
-  holds   apk-release.jks, apk-release.pass, family.k, node.k, private.k, public.k, release.k, release.pub, secret.k
+  holds   apk-release.jks, apk-release.pass, family.k, node.k, public.k, release.k, release.pub, secret.k
   head    escrow seq 1
 
 Your recovery passphrase, printed once and stored nowhere:
@@ -181,7 +179,7 @@ family, off a disc mounted read-only.
     escrow       seq 1    2026-01-04T19:02:11Z  signature ok
     media        seq 87   2026-01-04T18:00:14Z  signature ok
   escrow object #0, sealed 2026-01-04T19:02:11Z, argon2id v0x13, m=262144 KiB, t=8, p=1
-         holds apk-release.jks, apk-release.pass, family.k, node.k, private.k,
+         holds apk-release.jks, apk-release.pass, family.k, node.k,
                public.k, release.k, release.pub, secret.k
 
 VERIFIED — no keys were needed to say so.

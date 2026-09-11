@@ -612,6 +612,14 @@ mod tests {
 	#[test]
 	fn the_stand_in_table_is_well_formed() { table_ok(Test::TABLE).unwrap(); }
 
+	/// The generated shortcut and the row it reads agree — which also keeps
+	/// a test-only table's `path`/`row` helpers exercised.
+	#[test]
+	fn the_path_shortcut_is_the_rows_path() {
+		assert_eq!(Test::Value.path(), Test::Value.row().path);
+		assert_eq!(Rest::Facet.path(), Rest::Facet.row().path);
+	}
+
 	#[test]
 	fn table_ok_catches_a_shadowed_row() {
 		// `things/{id}` first would swallow a literal `things/count` behind it

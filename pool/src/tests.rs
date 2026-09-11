@@ -8,8 +8,8 @@ use crate::{
 	Budget, FED_DOC_FILE, Node, Policy, Pool, PoolError, SECS_IN_DAY, Width, canon,
 	chunker,
 	head::{
-		APPLIED_MAX_BYTES, Applied, HEAD_FORMAT, HEAD_FORMAT_APPLIED, HEAD_FORMAT_MARKS,
-		HEAD_FORMAT_PLAIN, Head, HighWater, Marks, NodeKey, Pen, SignedHead,
+		APPLIED_MAX_BYTES, Applied, HEAD_FORMAT, Head, HighWater, Marks, NodeKey, Pen,
+		SignedHead,
 	},
 	scrub::{GcSkipped, Retention},
 	seal::{Address, FamilyKey},
@@ -237,9 +237,8 @@ fn a_snapshot_round_trips() {
 
 	assert_eq!(head.head.seq, 1);
 	assert_eq!(
-		head.head.format, HEAD_FORMAT_PLAIN,
-		"a seal with no news for anybody's journal is chapter 2's head, byte for \
-		 byte — which is what keeps a peer on last month's binary replicating"
+		head.head.format, HEAD_FORMAT,
+		"a head is always the one layout this build signs, news or none"
 	);
 	assert!(head.head.applied.is_empty());
 	assert_eq!(
@@ -793,7 +792,7 @@ fn a_head_carries_what_the_pen_applied_and_the_signature_covers_it() {
 		.snapshot_with("chunk", &dbish(500, 41), &Budget::unlimited(), applied)
 		.unwrap();
 
-	assert_eq!(head.head.format, HEAD_FORMAT_APPLIED);
+	assert_eq!(head.head.format, HEAD_FORMAT);
 	assert!(head.head.applied.has("anna", "lusab_babad"));
 	assert!(head.head.applied.has("john", "babab_dabab"));
 	assert!(
@@ -829,7 +828,7 @@ fn no_two_applied_sets_sign_the_same_payload() {
 			.map(|(u, o)| ((*u).to_owned(), (*o).to_owned()))
 			.collect();
 		Head {
-			format: applied.head_format(),
+			format: HEAD_FORMAT,
 			dataset: "chunk".into(),
 			manifest: Address::of(b"whatever"),
 			seq: 1,
@@ -855,6 +854,43 @@ fn no_two_applied_sets_sign_the_same_payload() {
 	}
 }
 
+/// **The head's canonical bytes are pinned** (docs/best_practices.md §6.5).
+/// Every signature in the family is over this concatenation, and the strip
+/// that made `Applied` a plain `{ ops, marks }` pair must not have moved a
+/// byte of it. The hex is what the build before the strip wrote for this
+/// fixture: domain, format, dataset, manifest, seq, secs, epoch, then the ops
+/// window and the marks.
+#[test]
+fn the_signing_payload_is_pinned_byte_for_byte() {
+	let head = |applied: Applied| Head {
+		format: HEAD_FORMAT,
+		dataset: "chunk".into(),
+		manifest: Address::of(b"whatever"),
+		seq: 1,
+		secs: 0,
+		key_epoch: 0,
+		applied,
+	};
+	let ops: Applied = [("anna".to_owned(), "lusab_babad".to_owned())]
+		.into_iter()
+		.collect();
+
+	assert_eq!(
+		hex::encode(head(ops.clone()).signing_payload()),
+		"74616c65626f782d686561642d763103000000050000006368756e6b8daf62ac66ff7ad7223be66228813ff6426538d25e336644bc99e396ee7481c901000000000000000000000000000000000100000004000000616e6e61010000000b0000006c757361625f6261626164",
+		"the ops window alone moved"
+	);
+
+	let mut marks = Marks::default();
+	marks.raise("anna", 3);
+	marks.raise("john", 1);
+	assert_eq!(
+		hex::encode(head(ops.with_marks(marks)).signing_payload()),
+		"74616c65626f782d686561642d763103000000050000006368756e6b8daf62ac66ff7ad7223be66228813ff6426538d25e336644bc99e396ee7481c901000000000000000000000000000000000100000004000000616e6e61010000000b0000006c757361625f62616261640200000004000000616e6e610300000000000000040000006a6f686e0100000000000000",
+		"the marks appended to the payload moved"
+	);
+}
+
 /// The size estimate is what refuses a stranger's head, so it may be
 /// generous and may never be short.
 #[test]
@@ -876,14 +912,41 @@ fn the_size_estimate_is_never_under_what_serde_writes() {
 			applied.size()
 		);
 	}
+	// The marks half is its own map, and a marks-only window still writes
+	// `"ops":{}` — the estimate has to cover both shapes.
+	let ops: Applied = [("anna".to_owned(), "lusab_babad".to_owned())]
+		.into_iter()
+		.collect();
+	for marks in [
+		Marks::default(),
+		[("a".to_owned(), 1u64)].into_iter().collect(),
+		[
+			("a".to_owned(), 1u64),
+			("a_very_long_author_name".to_owned(), u64::MAX),
+		]
+		.into_iter()
+		.collect(),
+	] {
+		for applied in [
+			Applied::default().with_marks(marks.clone()),
+			ops.clone().with_marks(marks),
+		] {
+			let written = serde_json::to_string(&applied).unwrap();
+			assert!(
+				applied.size() >= written.len(),
+				"{} estimated for {written}",
+				applied.size()
+			);
+		}
+	}
 }
 
-/// A head with nothing to say is the head chapter 2 signed — same bytes,
-/// same format, and no field in the JSON. That is what a box still on last
-/// month's binary keeps verifying while a release wave rolls.
+/// A head with nothing to say says nothing: no `applied` key at all. That is
+/// the one head layout's empty case, and a head JSON written without the
+/// field reads and verifies like any other.
 #[test]
-fn a_head_with_no_news_is_byte_for_byte_the_old_one() {
-	let (pool, dir) = pool("applied_compat");
+fn a_head_with_no_news_carries_no_applied_field() {
+	let (pool, dir) = pool("applied_empty");
 	let node = node_key(&dir);
 	let (plain, _) = pool
 		.snapshot("chunk", &dbish(500, 43), &Budget::unlimited())
@@ -891,23 +954,24 @@ fn a_head_with_no_news_is_byte_for_byte_the_old_one() {
 	let json = serde_json::to_string(&plain).unwrap();
 	assert!(!json.contains("applied"), "{json}");
 
-	// A head written before this field existed: it reads, and it verifies,
-	// because an empty set signs nothing at all.
-	let old = format!(
-		r#"{{"format":{HEAD_FORMAT_PLAIN},"dataset":"chunk","manifest":"{}","seq":9,"secs":{},"epoch":0}}"#,
+	// A head JSON with no `applied` field — what every no-news head is —
+	// reads and verifies, because an empty set signs nothing at all.
+	let bare = format!(
+		r#"{{"format":{HEAD_FORMAT},"dataset":"chunk","manifest":"{}","seq":9,"secs":{},"epoch":0}}"#,
 		plain.head.manifest,
 		crate::now_secs()
 	);
-	let old: Head = serde_json::from_str(&old).unwrap();
-	assert!(old.applied.is_empty());
-	pool.heads().accept(&node.sign(old)).unwrap();
+	let bare: Head = serde_json::from_str(&bare).unwrap();
+	assert!(bare.applied.is_empty());
+	pool.heads().accept(&node.sign(bare)).unwrap();
 	assert_eq!(pool.high_water("chunk").unwrap().seq, 9);
 }
 
-/// A head that carries news says so in its format — so the box that can't
-/// read it refuses a *version* rather than a signature.
+/// One head layout is written now, and an older one is refused by **version**
+/// — never by signature — so a family mid-upgrade reads a release to finish
+/// rather than a key bug at midnight.
 #[test]
-fn news_in_an_old_format_is_refused_as_a_format() {
+fn an_old_format_is_refused_as_a_format() {
 	let (pool, dir) = pool("applied_format");
 	let node = node_key(&dir);
 	let (plain, _) = pool
@@ -916,10 +980,10 @@ fn news_in_an_old_format_is_refused_as_a_format() {
 
 	let mut head = plain.head.clone();
 	head.seq = 2;
-	head.applied.push("anna", "lusab_babad");
+	head.format = HEAD_FORMAT - 1;
 	let err = pool.heads().accept(&node.sign(head)).unwrap_err();
 	assert!(
-		matches!(&err, PoolError::Format(why) if why.contains("applied set")),
+		matches!(&err, PoolError::Format(why) if why.contains("older")),
 		"{err}"
 	);
 	assert_eq!(pool.high_water("chunk").unwrap().seq, 1);
@@ -938,7 +1002,7 @@ fn a_mark_rides_the_head_and_only_rises_for_its_own_author() {
 	let head = |seq: u64, marks: Marks| {
 		let applied = Applied::default().with_marks(marks);
 		node.sign(Head {
-			format: applied.head_format(),
+			format: HEAD_FORMAT,
 			dataset: "chunk".into(),
 			manifest,
 			seq,
@@ -953,8 +1017,8 @@ fn a_mark_rides_the_head_and_only_rises_for_its_own_author() {
 		.collect();
 	let signed = head(1, first.clone());
 	assert_eq!(
-		signed.head.format, HEAD_FORMAT_MARKS,
-		"marks ask for format 3"
+		signed.head.format, HEAD_FORMAT,
+		"one layout carries the ops window and the marks alike"
 	);
 	pool.heads().accept(&signed).unwrap();
 	assert_eq!(pool.high_water("chunk").unwrap().marks, first);
@@ -1001,11 +1065,10 @@ fn a_mark_rides_the_head_and_only_rises_for_its_own_author() {
 	assert_eq!(pool.high_water("chunk").unwrap().marks.get("nina"), 1);
 }
 
-/// **Silence is not a claim of zero.** A head that predates marks, or a
-/// sealer that hasn't seen an author's latest, refuses nothing — reading an
-/// absent author as mark 0 would refuse every old head and every lagging
-/// replica, which is the opposite of the migration rule ("both are
-/// accepted"). The stored mark still only rises.
+/// **Silence is not a claim of zero.** A sealer that hasn't seen an
+/// author's latest refuses nothing — reading an absent author as mark 0
+/// would refuse every lagging replica, which is the opposite of the
+/// migration rule ("both are accepted"). The stored mark still only rises.
 #[test]
 fn a_head_that_names_no_marks_refuses_nothing_and_lowers_nothing() {
 	let (pool, dir) = pool("marks_silence");
@@ -1014,9 +1077,9 @@ fn a_head_that_names_no_marks_refuses_nothing_and_lowers_nothing() {
 
 	let mut five = Marks::default();
 	five.raise("anna", 5);
-	let marks = |seq: u64, marks: Marks, format: u32| {
+	let marks = |seq: u64, marks: Marks| {
 		node.sign(Head {
-			format,
+			format: HEAD_FORMAT,
 			dataset: "chunk".into(),
 			manifest,
 			seq,
@@ -1025,16 +1088,13 @@ fn a_head_that_names_no_marks_refuses_nothing_and_lowers_nothing() {
 			applied: Applied::default().with_marks(marks),
 		})
 	};
-	pool
-		.heads()
-		.accept(&marks(1, five, HEAD_FORMAT_MARKS))
-		.unwrap();
+	pool.heads().accept(&marks(1, five)).unwrap();
 
-	// An old-format head with no marks at all: accepted, and anna's mark stands.
+	// A head with no marks at all: accepted, and anna's mark stands.
 	pool
 		.heads()
 		.accept(&node.sign(Head {
-			format: HEAD_FORMAT_PLAIN,
+			format: HEAD_FORMAT,
 			dataset: "chunk".into(),
 			manifest,
 			seq: 2,
@@ -1051,40 +1111,10 @@ fn a_head_that_names_no_marks_refuses_nothing_and_lowers_nothing() {
 	let mut lower = Marks::default();
 	lower.raise("anna", 4);
 	assert!(matches!(
-		pool.heads().accept(&marks(3, lower, HEAD_FORMAT_MARKS)),
+		pool.heads().accept(&marks(3, lower)),
 		Err(PoolError::Refused(_))
 	));
 	assert_eq!(pool.high_water("chunk").unwrap().seq, 2);
-}
-
-/// **The ops window stays readable by a reader that never heard of marks.**
-/// `client::pocket::head_applied` parses the head's `applied` as a plain
-/// `BTreeMap<String, Vec<String>>`; a marks-bearing head must keep that
-/// shape, or a phone on an older build loses every ack the head carries.
-#[test]
-fn an_old_readers_applied_window_survives_the_marks() {
-	let applied: Applied = [("anna".to_owned(), "lusab_babad".to_owned())]
-		.into_iter()
-		.collect();
-	let mut marks = Marks::default();
-	marks.raise("anna", 3);
-	marks.raise("john", 1);
-	let applied = applied.with_marks(marks);
-
-	// Exactly what `client::pocket::head_applied` does with the JSON.
-	let table: std::collections::BTreeMap<String, Vec<String>> =
-		serde_json::from_value(serde_json::to_value(&applied).unwrap()).unwrap();
-	assert_eq!(table.get("anna"), Some(&vec!["lusab_babad".to_owned()]));
-	assert_eq!(
-		table.get("~marks"),
-		Some(&vec!["anna=3".to_owned(), "john=1".to_owned()])
-	);
-
-	// …and the marks come back off the same bytes, ops order intact.
-	let back: Applied =
-		serde_json::from_value(serde_json::to_value(&applied).unwrap()).unwrap();
-	assert_eq!(back, applied);
-	assert_eq!(back.marks().get("anna"), 3);
 }
 
 /// **No two mark sets sign the same bytes**, for the same reason no two
@@ -1099,7 +1129,7 @@ fn no_two_mark_sets_sign_the_same_payload() {
 			applied.push("anna", "lusab_babad");
 		}
 		let head = Head {
-			format: applied.head_format(),
+			format: HEAD_FORMAT,
 			dataset: "chunk".into(),
 			manifest: Address::of(b"whatever"),
 			seq: 1,
@@ -1126,8 +1156,9 @@ fn no_two_mark_sets_sign_the_same_payload() {
 	}
 }
 
-/// Marks in a format that can't carry them refuse by **version**, not by
-/// signature — the same courtesy the applied set gets.
+/// Marks do not buy an older format in: a marks-bearing head below the one
+/// layout is refused by **version**, not by signature — the same courtesy
+/// the applied set gets.
 #[test]
 fn marks_in_an_old_format_are_refused_as_a_format() {
 	let (pool, dir) = pool("marks_format");
@@ -1141,10 +1172,10 @@ fn marks_in_an_old_format_are_refused_as_a_format() {
 	let mut marks = Marks::default();
 	marks.raise("anna", 1);
 	head.applied = Applied::default().with_marks(marks);
-	head.format = HEAD_FORMAT_APPLIED;
+	head.format = HEAD_FORMAT - 1;
 	let err = pool.heads().accept(&node.sign(head)).unwrap_err();
 	assert!(
-		matches!(&err, PoolError::Format(why) if why.contains("marks")),
+		matches!(&err, PoolError::Format(why) if why.contains("older")),
 		"{err}"
 	);
 	assert_eq!(pool.high_water("chunk").unwrap().seq, 1);
@@ -1182,7 +1213,8 @@ fn the_applied_set_stops_at_the_ceiling_and_the_head_still_fits_the_wire() {
 	let mut fat = head.head.clone();
 	fat.seq += 1;
 	fat.applied =
-		serde_json::from_str(&format!("{{\"anna\":[{}]}}", ops.join(","))).unwrap();
+		serde_json::from_str(&format!("{{\"ops\":{{\"anna\":[{}]}}}}", ops.join(",")))
+			.unwrap();
 	assert!(fat.applied.size() > APPLIED_MAX_BYTES);
 	assert!(matches!(
 		pool.heads().accept(&node_key(&dir).sign(fat)),
@@ -1935,7 +1967,7 @@ fn a_stage_refuses_to_publish_a_head() {
 
 	// Before: an ordinary box, sealing an ordinary dataset.
 	pool
-		.snapshot("tuvok/chunk", b"before the trip", &Budget::unlimited())
+		.snapshot("chunk", b"before the trip", &Budget::unlimited())
 		.expect("a box that holds the pen publishes heads");
 
 	// The Pi goes in the glovebox.
@@ -1943,13 +1975,13 @@ fn a_stage_refuses_to_publish_a_head() {
 	assert!(pool.heads().pen().is_stage());
 
 	let refused = pool
-		.snapshot("tuvok/chunk", b"at the campsite", &Budget::unlimited())
+		.snapshot("chunk", b"at the campsite", &Budget::unlimited())
 		.expect_err("a stage never publishes heads");
 	let PoolError::Refused(why) = &refused else {
 		panic!("the stage's refusal is a decision, not a corruption: {refused:?}");
 	};
 	assert!(
-		why.contains("tuvok/chunk") && why.contains("shared stage"),
+		why.contains("chunk") && why.contains("shared stage"),
 		"a refusal a human reads in a log with no signal has to say what \
 		 happened to their writes: {why}"
 	);
@@ -1959,7 +1991,7 @@ fn a_stage_refuses_to_publish_a_head() {
 	assert!(matches!(
 		key.sign_as(&pool.heads().pen(), Head {
 			format: HEAD_FORMAT,
-			dataset: "tuvok/chunk".into(),
+			dataset: "chunk".into(),
 			manifest: Address::of(b"whatever"),
 			seq: 99,
 			secs: crate::now_secs(),
@@ -1973,7 +2005,7 @@ fn a_stage_refuses_to_publish_a_head() {
 	// publishes it. The refusal is on the path, not on the politeness.
 	let forged = key.sign(Head {
 		format: HEAD_FORMAT,
-		dataset: "tuvok/chunk".into(),
+		dataset: "chunk".into(),
 		manifest: Address::of(b"whatever"),
 		seq: 99,
 		secs: crate::now_secs(),
@@ -1985,7 +2017,7 @@ fn a_stage_refuses_to_publish_a_head() {
 		Err(PoolError::Refused(_))
 	));
 	assert_eq!(
-		pool.heads().high_water("tuvok/chunk").unwrap().seq,
+		pool.heads().high_water("chunk").unwrap().seq,
 		1,
 		"the dataset's history is exactly where the owner left it"
 	);
@@ -2003,7 +2035,7 @@ fn a_stage_still_accepts_the_owners_heads() {
 	pool.heads().enroll([owner.public()]);
 	let theirs = owner.sign(Head {
 		format: HEAD_FORMAT,
-		dataset: "tuvok/chunk".into(),
+		dataset: "chunk".into(),
 		manifest: Address::of(b"home's bytes"),
 		seq: 4,
 		secs: crate::now_secs(),
@@ -2014,7 +2046,7 @@ fn a_stage_still_accepts_the_owners_heads() {
 		.heads()
 		.accept(&theirs)
 		.expect("a head the owner signed is replication, not publication");
-	assert_eq!(pool.heads().high_water("tuvok/chunk").unwrap().seq, 4);
+	assert_eq!(pool.heads().high_water("chunk").unwrap().seq, 4);
 }
 
 /// A stage that still holds pens of its own keeps using them. Staging is
@@ -2022,14 +2054,14 @@ fn a_stage_still_accepts_the_owners_heads() {
 #[test]
 fn a_stage_still_publishes_what_it_does_own() {
 	let (pool, _dir) = pool("stage_own");
-	pool.heads().stage(["ridif/chunk".to_string()]);
+	pool.heads().stage(["chunk".to_string()]);
 
 	pool
-		.snapshot("ridif/chunk", b"mine", &Budget::unlimited())
+		.snapshot("chunk", b"mine", &Budget::unlimited())
 		.expect("the stage owns this one");
 	assert!(
 		pool
-			.snapshot("tuvok/chunk", b"not mine", &Budget::unlimited())
+			.snapshot("tank", b"not mine", &Budget::unlimited())
 			.is_err()
 	);
 }
@@ -2050,7 +2082,7 @@ fn a_stage_never_claims_ownership() {
 			.heads()
 			.accept(&owner.sign(Head {
 				format: HEAD_FORMAT,
-				dataset: "tuvok/chunk".into(),
+				dataset: "chunk".into(),
 				manifest: Address::of(format!("seq {seq}").as_bytes()),
 				seq,
 				secs: crate::now_secs(),
@@ -2066,7 +2098,7 @@ fn a_stage_never_claims_ownership() {
 	);
 	assert!(
 		pool
-			.snapshot("tuvok/chunk", b"still not mine", &Budget::unlimited())
+			.snapshot("chunk", b"still not mine", &Budget::unlimited())
 			.is_err()
 	);
 }
@@ -2076,14 +2108,14 @@ fn a_stage_never_claims_ownership() {
 #[test]
 fn the_pens_decision_is_pure() {
 	let held = Pen::Held;
-	let stage = Pen::staging(["ridif/chunk".to_string()]);
-	for dataset in ["tuvok/chunk", "ridif/chunk", "auth", ""] {
+	let stage = Pen::staging(["chunk".to_string()]);
+	for dataset in ["tank", "chunk", "auth", ""] {
 		held
 			.may_publish(dataset)
 			.expect("a box that never elected stage mode is chapter 2");
 	}
-	stage.may_publish("ridif/chunk").unwrap();
-	for dataset in ["tuvok/chunk", "auth", "", "ridif/media"] {
+	stage.may_publish("chunk").unwrap();
+	for dataset in ["tank", "auth", "", "media"] {
 		assert!(
 			stage.may_publish(dataset).is_err(),
 			"an allow-list fails closed: '{dataset}' was never granted"
@@ -2216,7 +2248,7 @@ fn an_unenrolled_nodes_history_still_stands() {
 	fs::remove_dir_all(pool.root().join("heads/scratch")).unwrap();
 	let head = owner.sign(Head {
 		format: HEAD_FORMAT,
-		dataset: "tuvok/chunk".into(),
+		dataset: "tank".into(),
 		manifest: scratch.head.manifest,
 		seq: 1,
 		secs: crate::now_secs(),
@@ -2245,7 +2277,7 @@ fn an_unenrolled_nodes_history_still_stands() {
 	// …and everything it published while enrolled stands.
 	let check = |pool: &Pool| {
 		assert_eq!(
-			pool.latest_head("tuvok/chunk").unwrap().as_ref(),
+			pool.latest_head("tank").unwrap().as_ref(),
 			Some(&head),
 			"its history is still read"
 		);

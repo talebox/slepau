@@ -21,8 +21,9 @@
 //!   exactly one part production leaves to nginx: it stamps `x-real-ip`.
 //! - [`core_at`] — the real client core, spawned the way the app spawns
 //!   it, with a token minted under the very keypair the door verifies.
-//! - [`token`] — a PASETO v4.public session for a user, `iss`/`aud`
-//!   `talebox`, signed with `auth::validate::KP` — what a login would set.
+//! - [`token`] — a PASETO v4.public session for a user, minted by the
+//!   fixture box's own node key under `talebox-session-v1`, `iss` = that
+//!   box's name in the record — what a login would set.
 //! - the event helpers ([`online`], [`acked`], [`plucked`], [`stopped`])
 //!   — waiting on the core's event stream in real time (these cells are
 //!   **not** `start_paused`: a paused clock races real TCP readiness and
@@ -42,7 +43,7 @@
 //!   `union/registers` is pinned with fakes in `client` and for real on
 //!   floor B. The D3 window itself *does* ride the real fed wire here.
 
-use std::sync::{Once, RwLock};
+use std::sync::{OnceLock, RwLock};
 
 use chunk::db::DB as ChunkDB;
 use client::{
@@ -59,27 +60,83 @@ use super::*;
 /// test`; the happy paths finish in milliseconds.
 const PATIENCE: Duration = Duration::from_secs(20);
 
+/// The scratch folder the session fixture's keys and record live in. One
+/// path, made once per process by [`session_fed`].
+fn fixture_dir() -> &'static std::path::Path {
+	std::path::Path::new(concat!(
+		env!("CARGO_MANIFEST_DIR"),
+		"/../../.tmp/test_talebox_conn_keys"
+	))
+}
+
+/// The seed of the box whose sessions this process's doors verify — fixed,
+/// like `auth::test_env`'s, so a fixture can rebuild the signer without
+/// carrying it around. Nothing here needs an unpredictable key.
+const NODE_SEED: [u8; 32] = [0x42; 32];
+
+/// **The record this process's box-signed sessions verify against**, minted
+/// once and handed to the one plane.
+///
+/// It rides the *plane*, not a `fed/doc.json` the disk reader stumbles on,
+/// and that is load-bearing in this binary: [`auth::session::doc_in_force`]
+/// falls back to a disk reader that reads `POOL_FOLDER` and `K_ROOT_PUB`
+/// through process-wide `lazy_static`s, and any fed test that receives a doc
+/// calls `common::init::pool()` on the way and latches `POOL_FOLDER` to the
+/// dev/default path before a fixture can point it at its own. The plane's
+/// doc is read first, so it is immune to that race. (`docs/family_client.md`,
+/// “What retires from `conn`”: [`token`] and `conn_blind::expired_token`
+/// become box-signed fixtures; F4 notes the doors need a record in force.)
+pub(crate) fn session_fed() -> Arc<Fed> {
+	static FED: OnceLock<Arc<Fed>> = OnceLock::new();
+	FED
+		.get_or_init(|| {
+			let dir = fixture_dir();
+			fs::remove_dir_all(dir).ok();
+			fs::create_dir_all(dir).unwrap();
+			// The box's own half: one node key, and the record that names it.
+			fs::write(dir.join("node.k"), NODE_SEED).unwrap();
+			let root = RootKey::mint();
+			fs::write(dir.join("root.pub"), root.public()).unwrap();
+			let node_pk = WireKey::from_bytes(NODE_SEED).public();
+			let fed = Fed::open(&dir.join("pool"), root.public()).unwrap();
+			fed
+				.sign(
+					&root,
+					&Doc::bootstrap_at(&Doc::node_name(&node_pk), node_pk, "test", vec![
+						"http://test.local:4000".into(),
+					]),
+				)
+				.unwrap();
+			Arc::new(fed)
+		})
+		.clone()
+}
+
 /// Points auth's keypair, revocation and device files at a scratch dir
 /// under `.tmp/`, and vreji records at the workspace test log — the same
 /// bootstrap `auth::test_env::init` does, restated here because that one
 /// is `pub(crate)`. Runs before anything dereferences
 /// [`auth::validate::KP`], i.e. before the first door or token.
+///
+/// It also installs the one plane, whose fed (built by [`session_fed`]) is
+/// what a box-signed cookie resolves against; a conn cell that opened a door
+/// without it would refuse every session the fixtures mint.
 pub(crate) fn bootstrap() {
-	static ONCE: Once = Once::new();
-	ONCE.call_once(|| {
+	// `OnceLock`, not `Once`: if the fixture setup fails, the cell that found it
+	// says why and the next one re-runs it — a poisoned `Once` would report
+	// "previously been poisoned" all over the suite instead.
+	static ONCE: OnceLock<()> = OnceLock::new();
+	ONCE.get_or_init(|| {
 		use pasetors::{
 			keys::{AsymmetricKeyPair, Generate},
 			version4::V4,
 		};
-		let dir = std::path::Path::new(concat!(
-			env!("CARGO_MANIFEST_DIR"),
-			"/../../.tmp/test_talebox_conn_keys"
-		));
-		fs::remove_dir_all(dir).ok();
-		fs::create_dir_all(dir).unwrap();
+		session_fed();
+		let dir = fixture_dir();
 		let kp = AsymmetricKeyPair::<V4>::generate().unwrap();
 		fs::write(dir.join("public.k"), kp.public.as_bytes()).unwrap();
 		fs::write(dir.join("secret.k"), kp.secret.as_bytes()).unwrap();
+
 		// FIXME: Audit that the environment access only happens in single-threaded code.
 		unsafe { std::env::set_var("K_PUBLIC", dir.join("public.k")) };
 		// FIXME: Audit that the environment access only happens in single-threaded code.
@@ -91,20 +148,37 @@ pub(crate) fn bootstrap() {
 		// FIXME: Audit that the environment access only happens in single-threaded code.
 		unsafe { std::env::set_var("PUSH_PATH", dir.join("push.json")) };
 		common::test_env::log_db();
+		// The plane, before any door opens: `auth::session` reads its fed first.
+		plane();
+		assert!(
+			auth::session::doc_in_force().is_some(),
+			"the conn fixture's record has to be the one `session::resolve` reads"
+		);
 	});
 }
 
-/// A real session for `user`, exactly as a login would set the `auth`
-/// cookie: PASETO v4.public, `iss`/`aud` `talebox`, an hour of life,
-/// signed with the keypair every door's `authenticate` verifies against.
-pub(crate) fn token(user: &str) -> String {
+/// This process's box signer: the node key [`session_fed`] wrote and the
+/// name that record derives for it — what `auth::session::Signer::open`
+/// builds in production, with the file and the record already in place.
+pub(crate) fn signer() -> auth::session::Signer {
 	bootstrap();
-	use pasetors::{claims::Claims, public};
+	let public = WireKey::from_bytes(NODE_SEED).public();
+	auth::session::Signer::from_seed(Doc::node_name(&public), NODE_SEED)
+		.expect("a fixed 32-byte seed is a valid Ed25519 secret")
+}
+
+/// A real session for `user`, exactly as a login mints one: PASETO
+/// v4.public under the session domain, `iss` = this box's name in the
+/// record, `aud` = `talebox`, signed with the node key every door's record
+/// enrolls.
+pub(crate) fn token(user: &str) -> String {
+	use pasetors::claims::Claims;
+	let signer = signer();
 	let mut claims = Claims::new().unwrap();
-	claims.issuer("talebox").unwrap();
-	claims.audience("talebox").unwrap();
+	claims.issuer(&signer.name).unwrap();
+	claims.audience(auth::session::AUDIENCE).unwrap();
 	claims.add_additional("user", user.to_owned()).unwrap();
-	public::sign(&auth::validate::KP.secret, &claims, None, None).unwrap()
+	signer.sign(&claims).expect("a session to sign")
 }
 
 /// One real chunk door: chunk's production router — the same
@@ -325,7 +399,7 @@ pub(crate) fn value_at(db: &LockedAtomic<ChunkDB>, id: &str) -> Option<String> {
 async fn a_real_client_lands_a_journaled_write_in_a_real_chunk_door() {
 	let tmp = TmpDir::new("conn_smoke");
 	let door = door(
-		Fence::solo("kilim", "kilim/chunk"),
+		Fence::solo("kilim", "chunk"),
 		Arc::new(RwLock::new(ChunkDB::default())),
 	)
 	.await;
@@ -396,9 +470,9 @@ async fn a_real_client_lands_a_journaled_write_in_a_real_chunk_door() {
 ///    carrying its applied window (the same `OpRing::applied` →
 ///    `Applied` conversion the seal loop makes) and east — a second
 ///    federated box — receives it whole over a real `/fed/stream` socket.
-/// 4. The pen moves (doc epoch 2 hands `<north>/chunk` to east), and door
-///    C opens on east over a restore of A's snapshot — the ring ships
-///    inside the DB bytes, which is the whole cross-door idempotence
+/// 4. The pen moves (doc epoch 2 hands the bare `roam_notes` dataset to
+///    east), and door C opens on east over a restore of A's snapshot — the ring
+///    ships inside the DB bytes, which is the whole cross-door idempotence
 ///    machinery.
 /// 5. The lost-ack journal drains against door C: three `Duplicate` acks
 ///    naming the original ids, the journal empties, and **nothing is
@@ -412,9 +486,13 @@ async fn a_journal_queued_at_one_door_drains_at_its_successor_exactly_once() {
 	let tmp = TmpDir::new("conn_roam");
 	let (journal, journal_roam) = (tmp.0.join("journal"), tmp.0.join("journal_roam"));
 	let (mut a, mut c) = (Box_::new("conn_roam_north"), Box_::new("conn_roam_east"));
-	let e1 = doc_of(&a, &c, 1, None);
+	let e1 = doc_owning(&a, &c, 1, None, "roam_notes", &a.name);
 	let (na, nc) = (a.open(&e1), c.open(&e1));
-	let dataset = format!("{}/chunk", a.name);
+	// A name no service answers for: the pen moves below would otherwise
+	// announce a close on the process-shared `chunk` fanout, where the
+	// serialized pen-move cells (see `tests.rs::PEN_MOVES`) read closes by
+	// name.
+	let dataset = "roam_notes".to_string();
 
 	// 1. Queue against A while A is down. The port is real and really
 	// closed — taken and given straight back, the reconnect test's trick.
@@ -588,7 +666,7 @@ async fn a_journal_queued_at_one_door_drains_at_its_successor_exactly_once() {
 async fn a_client_that_lags_the_fanout_loses_pings_but_never_its_socket() {
 	let tmp = TmpDir::new("conn_lag");
 	let db: LockedAtomic<ChunkDB> = Arc::new(RwLock::new(ChunkDB::default()));
-	let door = door(Fence::solo("kilim", "kilim/chunk"), db).await;
+	let door = door(Fence::solo("kilim", "chunk"), db).await;
 	let (handle, mut rx) = core_at(&door.node, &tmp.0.join("journal"), "john");
 
 	// Fully up: online, and a round trip proves the dispatch — and
@@ -712,7 +790,7 @@ async fn a_create_the_ring_forgot_goes_again_and_makes_no_second_note() {
 	let tmp = TmpDir::new("conn_ring_create");
 	let (journal, twin) = (tmp.0.join("journal"), tmp.0.join("journal_twin"));
 	let db: LockedAtomic<ChunkDB> = Arc::new(RwLock::new(ChunkDB::default()));
-	let door = door(Fence::solo("kilim", "kilim/chunk"), db.clone()).await;
+	let door = door(Fence::solo("kilim", "chunk"), db.clone()).await;
 
 	// 1. Queued offline, the way a note typed on the train is; the twin is
 	// this journal before any ack reached it.
@@ -762,7 +840,7 @@ async fn an_edit_the_ring_forgot_goes_again_and_mints_no_copy() {
 	let tmp = TmpDir::new("conn_ring_edit");
 	let (journal, twin) = (tmp.0.join("journal"), tmp.0.join("journal_twin"));
 	let db: LockedAtomic<ChunkDB> = Arc::new(RwLock::new(ChunkDB::default()));
-	let door = door(Fence::solo("kilim", "kilim/chunk"), db.clone()).await;
+	let door = door(Fence::solo("kilim", "chunk"), db.clone()).await;
 
 	// 1. A note, and the hash its edit is made against.
 	let (handle, mut rx) = core_at(&door.node, &journal, "john");

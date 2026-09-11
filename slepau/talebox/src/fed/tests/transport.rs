@@ -155,7 +155,7 @@ async fn a_second_dial_beside_a_link_that_is_talking_is_still_refused() {
 	let (na, nb) = (a.open(&signed), b.open(&signed));
 
 	let first = wired(&na, &nb).await;
-	let mut b1 = first.b;
+	let b1 = first.b;
 	let s1 = tokio::spawn(session(na.clone(), first.peer, first.a));
 	until("the first link to be wired", || na.links.holds(&b.name)).await;
 

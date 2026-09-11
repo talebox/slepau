@@ -6,15 +6,24 @@
 //! writes into datasets it had signed away. `DocSource` already had the
 //! right philosophy for the same bytes at runtime: bad bytes never widen who
 //! may write. Boot now takes it too: a box that demonstrably *held* a doc
-//! and can't verify what is on disk boots **fenced** — reads served, every
-//! write refused with the reason — until a human puts a doc back. A box that
-//! never held one is still a federation of zero, exactly as before.
+//! and can't verify what is on disk boots **fenced** — the refusal is said at
+//! boot, and every write is refused with the reason — until a human puts a
+//! doc back. A box that never held one is still a federation of zero,
+//! exactly as before.
+//!
+//! **The session cutover sharpened one sentence.** The record is the session
+//! CA now (`auth::session`): a box whose doc can't be read verifies and mints
+//! nothing, so "reads still work" (the shared-key era's promise) is not
+//! observable through an authenticated door — the whole box is closed to
+//! sessions until the record is readable. What survives is the half FED-2
+//! was really about: the box does not silently become a solo writer, it says
+//! why, and it reopens the moment a doc is back.
 
 use std::fs;
 
 use serde_json::json;
 
-use crate::node::{self, Spawn};
+use crate::node::{self, SUPER, Spawn};
 
 #[test]
 fn a_doc_that_cant_be_read_boots_the_box_fenced_not_solo() {
@@ -32,40 +41,41 @@ fn a_doc_that_cant_be_read_boots_the_box_fenced_not_solo() {
 
 	let mut box_ = Spawn::again(&box_).start();
 	box_.waits_up();
-	// The reboot minted fresh PASETO keys, so sign in again — auth carries no
-	// fence, and a box you can't sign in to is not "read-only", it is down.
-	let cookie = node::login_super(&box_);
+	assert!(
+		box_.output().contains("can't be read"),
+		"the box says why it is fenced, once and loudly, at boot:\n{}",
+		box_.output()
+	);
 
+	// No session authority: a login is refused (the record is the CA), and
+	// the cookie minted while the doc was whole resolves to nobody.
+	let body = json!({ "user": SUPER.0, "pass": SUPER.1 }).to_string();
+	let (status, res) = node::request(box_.ports.auth, "POST", "/login", Some(&body), None);
+	assert_ne!(
+		status,
+		200,
+		"a torn record must not mint a session: {res}\n — the box said —\n{}",
+		box_.output()
+	);
+	let (status, res) = node::chunk_read(&box_, &cookie, "whole");
+	assert_ne!(
+		status, 200,
+		"a cookie minted before the tear was accepted over an unreadable \
+		 record: {res}"
+	);
+	box_.shut_down();
+
+	// A human restores the record, and the box is a box again — sessions
+	// mint, reads are served, and the note written before the rot is there.
+	fs::write(&doc, &whole).unwrap();
+	let mut box_ = Spawn::again(&box_).start();
+	box_.waits_up();
+	let cookie = node::login_super(&box_);
 	let (status, res) = node::chunk_read(&box_, &cookie, "whole");
 	assert_eq!(
 		status,
 		200,
-		"reads are still served — the replica is whole, only the doc isn't: {res}\n\
-		 — the box said —\n{}",
-		box_.output()
-	);
-
-	let (status, res) = node::request(
-		box_.ports.chunk,
-		"PUT",
-		"/chunks",
-		Some(&json!({ "value": "written over a doc nobody can read" }).to_string()),
-		Some(&cookie),
-	);
-	assert_eq!(
-		status,
-		409,
-		"a write on a box whose doc can't be read is refused, never acked: {res}\n\
-		 — the box said —\n{}",
-		box_.output()
-	);
-	assert!(
-		res.contains("can't be read"),
-		"the refusal says why, so the app can show it: {res}"
-	);
-	assert!(
-		box_.output().contains("can't be read"),
-		"and the log says it once, loudly, at boot:\n{}",
+		"a restored record reopens the box: {res}\n — the box said —\n{}",
 		box_.output()
 	);
 	box_.shut_down();

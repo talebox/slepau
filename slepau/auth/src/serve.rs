@@ -247,8 +247,8 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	common::sonnerie::init();
 
 	{
-		// Check that keys exist. Minting needs K_SECRET, verifying needs
-		// K_PUBLIC; the old symmetric K_PRIVATE isn't in the token path anymore.
+		// Check that the service-token pair exists. Sessions sign with the
+		// record's box key and need none of this ([`crate::session`]).
 		lazy_static::initialize(&KP);
 	}
 
@@ -257,9 +257,9 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// Nothing writes it here any more.
 	let cache = Arc::new(RwLock::new(Cache::init(conf)));
 	// The spine (docs/persistence.md, step 1): redb is the truth once it
-	// exists; a savefile (or pool head, or legacy backup) imports into it
-	// exactly once. Every mutation is committed durably at ack time — the
-	// 2-hour crash window is gone.
+	// exists; a savefile (or pool head) imports into it exactly once. Every
+	// mutation is committed durably at ack time — the 2-hour crash window is
+	// gone.
 	let db = Arc::new(RwLock::new(db::spine::boot(conf)));
 
 	// The placement doc beside the pool, and the root key that can sign the

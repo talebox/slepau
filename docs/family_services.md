@@ -175,9 +175,10 @@ aliases, baked in by `common::knobs`); `knobs.json` (turned rows, beside
 the pool, mtime-cached, every service reads it, **auth is the only
 writer**); `knobs.state.json` (dial outcomes, never sealed). The settings
 door is `slepau/auth/src/knobs.rs`: `save` writes the file group by
-group, `seal` seals it as `<node>/knobs`, `materialize` brings a restored
-box's choices back. `Op::SettingsSet` in auth's spine carried the old
-`max_age`/claims pair.
+group, `seal` seals it as the bare `knobs` dataset (box-local; the
+clean strip renamed it — `docs/family_cutover.md` C0), `materialize`
+brings a restored box's choices back. `Op::SettingsSet` in auth's spine
+carried the old `max_age`/claims pair.
 
 **Vocabulary.** New ops in auth's spine — knobs have no service of their
 own, and auth owns the store and the file: `KnobSet { scope, name, value }`
@@ -531,10 +532,12 @@ says why first, and prefers `test fed --m1`.
   observation stores stay local, "sonnerie stays a leaf", and "lanli,
   vreji, lasna stay as they are". This plan takes the local reading and
   names the stop.
-- **`<node>/knobs` vs the clean install.** `docs/persistence.md`'s
-  amendment seals the box's choices as `<node>/knobs`; the timeline
-  deletes legacy `box/name` dataset names. Same spelling; the knobs
-  section says what replaces it.
+- **`<node>/knobs` vs the clean install — resolved 2026-09-11.** C0
+  renamed the box's dataset to **bare `knobs`** (`docs/family_cutover.md`
+  C0.2; `docs/persistence.md`'s amendment now says `knobs`), so the
+  legacy `box/name` spelling this section proposed to delete no longer
+  exists. The section's fold (family rows in facts, box rows in the
+  file) remains the plan for the wave that builds it.
 - **kurji's op-log was never a fold.** `DB::apply` replays in order and
   `MediaPatch` is a diff; the vocab is fold-shaped but not fold-safe.
   Counters and id derivation are the gap, not new ops. Also

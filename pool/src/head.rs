@@ -9,7 +9,7 @@ use std::{
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use log::warn;
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use serde::{Deserialize, Serialize};
 
 use crate::{
 	PoolError, PoolResult,
@@ -40,29 +40,17 @@ struct Enrolled {
 /// Manifest layout version. A manifest from a newer pool is refused.
 pub const MANIFEST_FORMAT: u32 = 1;
 
-/// A head with nothing but a manifest to point at — the head chapter 2
-/// signed, byte for byte.
-pub const HEAD_FORMAT_PLAIN: u32 = 1;
-/// A head carrying an [`Applied`] set (D3).
+/// **Head layout version — the one this build writes and reads.**
 ///
-/// The split is the whole compatibility story. A head that says nothing new
-/// still says it in the old layout, so a box still on last month's binary
-/// keeps replicating every dataset that has no news for a journal; and the
-/// one head it cannot verify it refuses by **version** rather than by
-/// signature, which is the difference between a release to finish and a key
-/// bug to hunt at midnight.
-pub const HEAD_FORMAT_APPLIED: u32 = 2;
-/// A head carrying [`Marks`] — the per-author coverage a seal folds under
-/// (`docs/replication.md`, "Author marks, not high-waters").
-///
-/// The same split, one generation on: a marks-bearing head is format 3 so a
-/// box still on the applied-only build refuses it by **version**, and the
-/// ops half stays a plain [`Applied`] map every reader already parses (see
-/// [`Applied`] for where the marks ride and why).
-pub const HEAD_FORMAT_MARKS: u32 = 3;
-/// Head layout version — "format versions ride heads" from the first release,
-/// so old code never loads a snapshot from the future.
-pub const HEAD_FORMAT: u32 = HEAD_FORMAT_MARKS;
+/// A head is always format 3: ops and marks both ride it when it has them,
+/// and a head with nothing to say still says so at the same number. There is
+/// no older layout to fall back to — the clean cut deleted the formats this
+/// build no longer signs — so a head at anything else is refused by
+/// **version**: a higher one as [`PoolError::FromTheFuture`], a lower one as
+/// [`PoolError::Format`]. The difference is the point. A peer mid-release is
+/// a release to finish; a signature failure is a key bug to hunt at midnight,
+/// and no version mismatch ever reads as one.
+pub const HEAD_FORMAT: u32 = 3;
 
 /// The top of the sequence space a head may actually use — everything above
 /// is a reserved band, refused at accept.
@@ -124,38 +112,19 @@ pub struct Manifest {
 /// union verb asking the pen directly — this is the half that costs
 /// nothing.
 ///
-/// **Marks ride the same field, and that is the D3 window generalized**
-/// (`docs/replication.md`, step 2 of the migration): under replication the
-/// head also has to say *how much of each author's log the fold behind it
-/// includes*, because that is what anti-rollback compares per author and
-/// what GC reads. [`Marks`] is that half.
-///
-/// **Why not a field of `Head`.** The head's JSON is read by a phone on last
-/// month's build (`client::pocket::head_applied`, a plain
-/// `BTreeMap<String, Vec<String>>`), so the ops must stay exactly where they
-/// were. A sibling `Head` field would be invisible to that parser — fine —
-/// but it would also break every `Head { .. }` literal in the tree, and the
-/// marks are not worth seven mechanical edits in crates that have no stake
-/// in the engine. Inside `Applied` the map shape survives; the marks ride as
-/// one reserved key ([`MARKS_KEY`]) whose value every reader that doesn't
-/// know it parses and ignores.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// **Marks ride beside the ops window.** The two halves are fields, not one
+/// nested blob, so each reads as itself: `{ "ops": …, "marks": … }` when
+/// marks are there, and an ops-only window is `{ "ops": … }`. The head's
+/// canonical bytes are not this JSON — [`Head::signing_payload`] is — so the
+/// shape is free to say exactly what it holds.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Applied {
 	/// `(user, op)` pairs, newest first per user — the D3 window.
 	ops: BTreeMap<String, Vec<String>>,
-	/// Per-author marks — the monotone half, absent on every pre-marks head.
+	/// Per-author marks — the monotone half, absent when the head has none.
+	#[serde(default, skip_serializing_if = "Marks::is_empty")]
 	marks: Marks,
 }
-
-/// The one reserved key marks ride under in the serialized window.
-///
-/// Author names are `[a-z0-9_]` (or empty) everywhere one is minted, so a key
-/// holding `~` cannot collide with an author. It is visible to a reader that
-/// doesn't know it, which is the point: `client::pocket::head_applied`
-/// flattens this map into `(user, op)` pairs and hands them to
-/// [`client::journal`], which clears only entries it actually holds — a
-/// reserved pair matches nothing and clears nothing.
-const MARKS_KEY: &str = "~marks";
 
 /// **The per-author marks a seal carries.**
 ///
@@ -227,10 +196,12 @@ impl Marks {
 			.map(|(author, mark)| (author, mark, seen.get(author)))
 	}
 
-	/// What a head signs of this, appended after the ops window.
+	/// What a head signs of this, appended to the payload by
+	/// [`Head::signing_payload`] after the ops window.
 	///
-	/// **Nothing at all when it is empty**, so every head already on a disk
-	/// signs the bytes it always did.
+	/// **Nothing at all when it is empty**, so a head with no marks signs the
+	/// ops window alone — and a head with neither signs nothing extra, which is
+	/// the payload a bare manifest head always had.
 	fn sign_into(&self, out: &mut Vec<u8>) {
 		if self.is_empty() {
 			return;
@@ -242,34 +213,6 @@ impl Marks {
 			out.extend_from_slice(&mark.to_le_bytes());
 		}
 	}
-
-	/// One mark per line, `author=count` — the reserved entry's value.
-	/// Author names never contain `=`, so the split is unambiguous.
-	fn encode(&self) -> Vec<String> {
-		self
-			.iter()
-			.map(|(author, mark)| format!("{author}={mark}"))
-			.collect()
-	}
-
-	/// [`Marks::encode`]'s other end. A malformed line is refused rather than
-	/// skipped: the map is inside a signature, so bytes that don't parse are
-	/// a bug or an attack, never history to guess at.
-	fn decode(lines: &[String]) -> Result<Self, String> {
-		let mut marks = Marks::default();
-		for line in lines {
-			let Some((author, count)) = line.rsplit_once('=') else {
-				return Err(format!(
-					"`{MARKS_KEY}` entry '{line}' is not `author=count`"
-				));
-			};
-			let count: u64 = count
-				.parse()
-				.map_err(|e| format!("`{MARKS_KEY}` entry '{line}': {e}"))?;
-			marks.raise(author, count);
-		}
-		Ok(marks)
-	}
 }
 
 impl FromIterator<(String, u64)> for Marks {
@@ -279,31 +222,6 @@ impl FromIterator<(String, u64)> for Marks {
 			marks.raise(&author, mark);
 		}
 		marks
-	}
-}
-
-impl Serialize for Applied {
-	/// **The map shape, always** — a head is read by phones on last month's
-	/// build as a plain `BTreeMap<String, Vec<String>>`, so the marks ride as
-	/// one reserved entry rather than a new shape.
-	fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-		if self.marks.is_empty() {
-			return self.ops.serialize(s);
-		}
-		let mut map = self.ops.clone();
-		map.insert(MARKS_KEY.into(), self.marks.encode());
-		map.serialize(s)
-	}
-}
-
-impl<'de> Deserialize<'de> for Applied {
-	fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-		let mut ops = BTreeMap::<String, Vec<String>>::deserialize(d)?;
-		let marks = match ops.remove(MARKS_KEY) {
-			Some(lines) => Marks::decode(&lines).map_err(de::Error::custom)?,
-			None => Marks::default(),
-		};
-		Ok(Self { ops, marks })
 	}
 }
 
@@ -338,7 +256,9 @@ impl Applied {
 	/// wire is bounded there too (`common::wire::WIRE_MAX_BYTES`), by the
 	/// bytes that actually arrived rather than by anybody's arithmetic.
 	pub fn size(&self) -> usize {
-		let ops = 2
+		// `{"ops":{}}` is ten bytes; every entry can cost at most its strings
+		// plus the quotes, brackets and commas serde puts around them.
+		let mut size = 10
 			+ self
 				.ops
 				.iter()
@@ -348,19 +268,18 @@ impl Applied {
 				})
 				.sum::<usize>();
 		if self.marks.is_empty() {
-			return ops;
+			return size;
 		}
-		// The reserved entry, counted the same over-generous way. Its author
-		// names are `[a-z0-9_]`; `~` is one plain ASCII byte to serde, so the
-		// estimate stays an over-count, never an under-count.
-		ops
-			+ MARKS_KEY.len()
-			+ 6 + self
-			.marks
-			.encode()
-			.iter()
-			.map(|line| line.len() + 3)
-			.sum::<usize>()
+		// `,"marks":{}` and one `"author":n,` each, counted the same
+		// over-generous way: author names are `[a-z0-9_]`, and a u64 never
+		// writes more than twenty digits.
+		size += 11
+			+ self
+				.marks
+				.iter()
+				.map(|(author, mark)| author.len() + 4 + mark.to_string().len())
+				.sum::<usize>();
+		size
 	}
 
 	/// Adds one op if there is room for it. `false` is a full head, and the
@@ -396,34 +315,17 @@ impl Applied {
 			.flat_map(|(user, ops)| ops.iter().map(move |op| (user.as_str(), op.as_str())))
 	}
 
-	/// The lowest head format that can carry this set.
+	/// What a head signs of this: the ops window, nothing when it is empty.
 	///
-	/// An empty one asks for nothing new, and asking for nothing new is what
-	/// keeps a peer that hasn't taken the release yet replicating. Marks ask
-	/// for the newest generation, for the same reason: a box that can't read
-	/// them must refuse a *version*, not a signature.
-	pub fn head_format(&self) -> u32 {
-		if self.is_empty() {
-			HEAD_FORMAT_PLAIN
-		} else if self.marks.is_empty() {
-			HEAD_FORMAT_APPLIED
-		} else {
-			HEAD_FORMAT_MARKS
-		}
-	}
-
-	/// What a head signs of this, appended to the rest of the payload.
-	///
-	/// **Nothing at all when it is empty**, and that is not an optimisation:
-	/// every head already on a disk somewhere was signed without these bytes,
-	/// and a payload that grew a zero byte would make this build unable to
-	/// verify the history it is holding.
+	/// [`Head::signing_payload`] appends the marks after this; a head with
+	/// neither ops nor marks adds no bytes at all.
 	fn sign_into(&self, out: &mut Vec<u8>) {
 		if self.is_empty() {
 			return;
 		}
-		// The ops window first, byte for byte where there are no marks — so a
-		// head that carries news and no marks signs exactly what it always did.
+		// The ops window first — and the count is written even when the window
+		// is empty but the marks are not, so a marks-only head still signs the
+		// bytes it always did.
 		out.extend_from_slice(&(self.ops.len() as u32).to_le_bytes());
 		for (user, ops) in &self.ops {
 			out.extend_from_slice(&(user.len() as u32).to_le_bytes());
@@ -434,7 +336,6 @@ impl Applied {
 				out.extend_from_slice(op.as_bytes());
 			}
 		}
-		self.marks.sign_into(out);
 	}
 }
 
@@ -477,8 +378,8 @@ pub struct Head {
 
 	/// **What this pen applied lately** — the ack that reaches a journal with
 	/// nobody's socket in the middle (D3). Empty on every head that has no
-	/// news, which is most of them and all of chapter 2's. A replicated fold
-	/// also puts its [`Marks`] in here — see [`Applied`].
+	/// news, which is most of them. A replicated fold also puts its [`Marks`]
+	/// in here — see [`Applied`].
 	#[serde(default, skip_serializing_if = "Applied::is_empty")]
 	pub applied: Applied,
 }
@@ -500,7 +401,11 @@ impl Head {
 		out.extend_from_slice(&self.seq.to_le_bytes());
 		out.extend_from_slice(&self.secs.to_le_bytes());
 		out.push(self.key_epoch);
+		// The ops window, then the marks — one composition, two halves. A
+		// marks-only window still writes the empty ops count first, so its
+		// bytes are the ones this build always signed.
 		self.applied.sign_into(&mut out);
+		self.applied.marks().sign_into(&mut out);
 		out
 	}
 }
@@ -547,22 +452,22 @@ impl SignedHead {
 				understood: HEAD_FORMAT,
 			});
 		}
+		// Only one head layout is written now; an older one is refused by
+		// **version** too, so a mixed-version family gets a release to finish
+		// rather than a signature that "does not verify".
+		if self.head.format < HEAD_FORMAT {
+			return Err(PoolError::Format(format!(
+				"A head at format {} is older than the only layout this build writes \
+				 (format {HEAD_FORMAT}); upgrade the box that wrote it.",
+				self.head.format
+			)));
+		}
 		if self.head.key_epoch != 0 {
 			return Err(PoolError::FromTheFuture {
 				what: "head key epoch",
 				found: self.head.key_epoch as u32,
 				understood: 0,
 			});
-		}
-		// A head that carries news has to say so in its format, or the box that
-		// can't read it would refuse it with "signature does not verify" — the
-		// scariest line in the log, spent on a peer that is merely newer.
-		if self.head.format < self.head.applied.head_format() {
-			return Err(PoolError::Format(format!(
-				"A head carrying an applied set or marks is format {}, and this one says {}",
-				self.head.applied.head_format(),
-				self.head.format
-			)));
 		}
 		// The same ceiling the wire has, arrived at from the other side: a head
 		// is a control-plane message, and freshness that costs a peer an
@@ -762,11 +667,11 @@ pub struct HighWater {
 /// hands these maps down at enroll time ([`Heads::bind_owners`]).
 #[derive(Default)]
 struct Owners {
-	/// Node name → node key, for resolving a dataset's prefix to the key
-	/// entitled to sign its heads.
+	/// Node name → node key. The name is the doc's, used only by the
+	/// overrides below; the key is what [`Heads::entitled`] compares.
 	keys: BTreeMap<String, [u8; 32]>,
-	/// Dataset → owner node name — the doc's exception table, which wins
-	/// over the prefix rule.
+	/// Dataset → owner node name — the doc's `write`, the one authority a
+	/// head's signer is bound by.
 	overrides: BTreeMap<String, String>,
 }
 
@@ -1018,29 +923,21 @@ impl Heads {
 		}
 	}
 
-	/// The keys entitled to sign heads for `dataset`: the node its prefix
-	/// names, and the doc's explicit owner if there is one — **both**, so a
-	/// pen move never strands the history the natural owner signed. Empty
-	/// when nothing resolves (an unprefixed dataset like `auth`, a prefix
-	/// naming no node, or no doc yet), which reads as "no owner knowledge".
+	/// The keys entitled to sign heads for `dataset`: the doc's explicit
+	/// writer, if it names one. Empty when nothing resolves (no doc yet, or a
+	/// dataset no `write` names), which reads as "no owner knowledge" —
+	/// chapter 2's any-enrolled-key rule.
 	fn entitled(&self, dataset: &str) -> Vec<[u8; 32]> {
 		let Ok(owners) = self.owners.read() else {
 			return vec![];
 		};
-		let mut out = vec![];
-		if let Some(key) = Self::prefix_of(dataset).and_then(|p| owners.keys.get(p)) {
-			out.push(*key);
-		}
-		if let Some(key) = owners
+		owners
 			.overrides
 			.get(dataset)
 			.and_then(|n| owners.keys.get(n))
-		{
-			if !out.contains(key) {
-				out.push(*key);
-			}
-		}
-		out
+			.copied()
+			.into_iter()
+			.collect()
 	}
 
 	/// Enrollment, then ownership: a head must be signed by a key *entitled*
@@ -1071,38 +968,24 @@ impl Heads {
 	/// a bad name is an error, never a silent normalization that merges two
 	/// datasets into one folder.
 	///
-	/// The grammar grew exactly one character in chapter 3: a single `/`,
-	/// making `<prefix>/<service>` (`tuvok/chunk`) a nested directory. Bare
-	/// chapter-2 names keep reading and keep working — migration is
-	/// additive, and `auth` stays the one global unprefixed dataset. `pool`
-	/// deliberately doesn't check that the prefix is a proquint: that a node
-	/// name is a quint is the placement doc's business
+	/// One bare segment of 1-32 `[a-z0-9_]` — the clean-install grammar.
+	/// There is no `<prefix>/<service>` spelling: ownership is the doc's
+	/// `write`, bound through [`Heads::bind_owners`], never something a name
+	/// says. `pool` deliberately doesn't check that the name is a proquint:
+	/// that a node name is a quint is the placement doc's business
 	/// (`common::federation`), not the store's.
 	pub fn check_name(dataset: &str) -> PoolResult<()> {
-		let segment = |s: &str| {
-			(1..=32).contains(&s.len())
-				&& s
-					.bytes()
-					.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-		};
-		let ok = match dataset.split_once('/') {
-			Some((prefix, service)) => segment(prefix) && segment(service),
-			None => segment(dataset),
-		};
+		let ok = (1..=32).contains(&dataset.len())
+			&& dataset
+				.bytes()
+				.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
 		if ok {
 			Ok(())
 		} else {
 			Err(PoolError::Format(format!(
-				"Dataset '{dataset}' isn't 1-32 chars of [a-z0-9_], optionally as \
-				 <prefix>/<service>"
+				"Dataset '{dataset}' isn't 1-32 chars of [a-z0-9_]"
 			)))
 		}
-	}
-
-	/// The prefix half of a dataset name, if it has one. `tuvok/chunk` is
-	/// owned by `tuvok`; `auth` is owned by nobody in particular.
-	pub fn prefix_of(dataset: &str) -> Option<&str> {
-		dataset.split_once('/').map(|(prefix, _)| prefix)
 	}
 
 	/// Takes the writer lock, waiting for whoever has it.
@@ -1163,28 +1046,19 @@ impl Heads {
 			if !dir.is_dir() {
 				continue;
 			}
-			let inside = read_dir(&dir)?;
-			if inside.iter().any(|p| p.is_file()) {
+			if read_dir(&dir)?.iter().any(|p| p.is_file()) {
 				return Ok(true);
-			}
-			for sub in inside.iter().filter(|p| p.is_dir()) {
-				if read_dir(sub)?.iter().any(|p| p.is_file()) {
-					return Ok(true);
-				}
 			}
 		}
 		Ok(false)
 	}
 
-	/// Every dataset on disk, bare and prefixed alike, sorted.
+	/// Every dataset on disk, sorted.
 	///
-	/// One level of nesting, because the grammar allows exactly one `/`: a
-	/// top-level directory holding head files *is* a dataset, a top-level
-	/// directory holding directories is a prefix. Both are enumerated, so a
-	/// chapter-2 pool mid-migration reports honestly rather than losing half
-	/// its datasets to a rename. A `.part` a crash left is not a file that
-	/// makes a dataset: gc would read one as a dataset that was never sealed
-	/// and hold every deletion on it.
+	/// A top-level directory holding a head file *is* a dataset — one bare
+	/// segment, so that is the whole walk. A `.part` a crash left is not a
+	/// file that makes a dataset: gc would read one as a dataset that was
+	/// never sealed and hold every deletion on it.
 	pub fn datasets(&self) -> PoolResult<Vec<String>> {
 		let mut out: Vec<String> = vec![];
 		for path in read_dir(&self.root)? {
@@ -1194,17 +1068,11 @@ impl Heads {
 			let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
 				continue;
 			};
-			let inside = read_dir(&path)?;
-			if inside
+			if read_dir(&path)?
 				.iter()
 				.any(|p| p.is_file() && p.extension().is_none_or(|e| e != "part"))
 			{
 				out.push(name.to_string());
-			}
-			for sub in inside.iter().filter(|p| p.is_dir()) {
-				if let Some(leaf) = sub.file_name().and_then(|n| n.to_str()) {
-					out.push(format!("{name}/{leaf}"));
-				}
 			}
 		}
 		out.sort();

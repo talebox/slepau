@@ -495,17 +495,15 @@ async fn a_flip_it_cannot_fence_needs_a_death_attested() {
 	let peer = join(key(5), grant(Tier::Member, "south"));
 	ceremony.approve(&peer).unwrap();
 
-	// A dataset the peer owns by prefix. Taking it means fencing the peer,
-	// and this box has no wire to tell it with.
-	let dataset = format!("{}/chunk", peer.name);
-	let refused = ceremony
-		.flip(&dataset, &me, false, false)
-		.await
-		.unwrap_err();
+	// A dataset the peer owns. Taking it means fencing the peer, and this
+	// box has no wire to tell it with.
+	let dataset = "tank";
+	ceremony.seed_owner(dataset, &peer.name).unwrap();
+	let refused = ceremony.flip(dataset, &me, false, false).await.unwrap_err();
 	assert!(refused.why.contains("no wire"), "{refused:?}");
 	assert!(refused.hint.contains("dead"), "and it names the way out");
 	assert_eq!(
-		as_verified(&dir).owner_of(&dataset),
+		as_verified(&dir).owner_of(dataset),
 		Some(peer.name.as_str()),
 		"a refused flip signs nothing"
 	);
@@ -513,13 +511,13 @@ async fn a_flip_it_cannot_fence_needs_a_death_attested() {
 	// The dry run still answers, and answers with the reason the button is
 	// dead — a page that can't say why is a page that gets clicked harder.
 	let epoch = ceremony.doc().unwrap().epoch;
-	let plan = ceremony.flip(&dataset, &me, false, true).await.unwrap();
+	let plan = ceremony.flip(dataset, &me, false, true).await.unwrap();
 	assert!(!plan.deliverable.ok && !plan.signed);
 	assert_eq!(plan.from, peer.name);
 	assert_eq!(plan.epoch, epoch, "a dry run doesn't move the epoch");
 
 	// With a human attesting death, it goes through — at epoch+1.
-	let plan = ceremony.flip(&dataset, &me, true, false).await.unwrap();
+	let plan = ceremony.flip(dataset, &me, true, false).await.unwrap();
 	assert!(plan.signed && plan.dead);
 	assert_eq!(plan.epoch, epoch + 1);
 	assert!(
@@ -527,7 +525,7 @@ async fn a_flip_it_cannot_fence_needs_a_death_attested() {
 		"a corpse is not dialed, and the plan says so: {}",
 		plan.fenced
 	);
-	assert_eq!(as_verified(&dir).owner_of(&dataset), Some(me.as_str()));
+	assert_eq!(as_verified(&dir).owner_of(dataset), Some(me.as_str()));
 }
 
 #[tokio::test]
@@ -541,9 +539,10 @@ async fn checkout_and_return_round_trip() {
 	// Our own dataset, checked out to the peer. No attestation, and not
 	// because of the wire: the node here takes the doc before the request
 	// returns, so there is nothing to deliver anywhere.
-	let dataset = format!("{me}/chunk");
+	let dataset = "tank";
+	ceremony.seed_owner(dataset, &me).unwrap();
 	let plan = ceremony
-		.flip(&dataset, &peer.name, false, false)
+		.flip(dataset, &peer.name, false, false)
 		.await
 		.unwrap();
 	assert!(plan.deliverable.ok, "{}", plan.deliverable.why);
@@ -552,27 +551,33 @@ async fn checkout_and_return_round_trip() {
 		"{}",
 		plan.deliverable.why
 	);
-	assert!(!plan.returning);
 	assert_eq!(
-		as_verified(&dir).owner_of(&dataset),
+		(plan.from.as_str(), plan.to.as_str()),
+		(me.as_str(), peer.name.as_str()),
+		"the pen moved the way the click said"
+	);
+	assert_eq!(
+		as_verified(&dir).owner_of(dataset),
 		Some(peer.name.as_str())
 	);
 
 	// Taking it back fences the *peer*, so it needs a deliverable doc — a
 	// wire and an address, which this pair has — and the peer's word.
-	let plan = ceremony.flip(&dataset, &me, false, false).await.unwrap();
+	let plan = ceremony.flip(dataset, &me, false, false).await.unwrap();
 	assert!(plan.deliverable.ok, "{}", plan.deliverable.why);
 	assert!(plan.fenced.contains("confirmed"), "{}", plan.fenced);
-	assert!(
-		plan.returning,
-		"putting it back with the node that mints its prefix is a return"
+	assert_eq!(
+		(plan.from.as_str(), plan.to.as_str()),
+		(peer.name.as_str(), me.as_str()),
+		"and the way back is a flip like any other"
 	);
 	let doc = as_verified(&dir);
-	assert_eq!(doc.owner_of(&dataset), Some(me.as_str()));
-	assert!(
-		doc.datasets.is_empty(),
-		"a return deletes the exception, so a doc that came back reads like one \
-		 that never left"
+	assert_eq!(doc.owner_of(dataset), Some(me.as_str()));
+	assert_eq!(
+		doc.datasets.get(dataset).and_then(|e| e.write.as_ref()),
+		Some(&Write::Boxes(vec![me.clone()])),
+		"a flip back writes the new owner's name; there is no prefix to fall \
+		 back to, so the exception stays and now names us"
 	);
 }
 
@@ -583,16 +588,10 @@ async fn a_peer_with_no_address_is_not_deliverable_even_over_a_wire() {
 	// A box behind NAT that dials us: nothing in the doc to dial back.
 	let peer = join(key(10), grant(Tier::Member, "south"));
 	ceremony.approve(&peer).unwrap();
+	let dataset = "tank";
+	ceremony.seed_owner(dataset, &peer.name).unwrap();
 
-	let refused = ceremony
-		.flip(
-			&format!("{peer_name}/chunk", peer_name = peer.name),
-			&me,
-			false,
-			false,
-		)
-		.await
-		.unwrap_err();
+	let refused = ceremony.flip(dataset, &me, false, false).await.unwrap_err();
 	assert!(refused.why.contains("no address"), "{refused:?}");
 }
 
@@ -610,16 +609,14 @@ async fn a_flip_that_raced_an_approval_is_refused_rather_than_forked() {
 	let me = ceremony.me().unwrap();
 	let peer = reachable(key(14), grant(Tier::Member, "south"));
 	ceremony.approve(&peer).unwrap();
-	let dataset = format!("{}/chunk", peer.name);
+	let dataset = "tank";
+	ceremony.seed_owner(dataset, &peer.name).unwrap();
 	let east = Doc::node_name(&key(15));
 
 	let ceremony = ceremony
 		.with_live([peer.name.clone()].into_iter().collect())
 		.with_fencer(std::sync::Arc::new(RacedByAnApproval(dir.clone())));
-	let refused = ceremony
-		.flip(&dataset, &me, false, false)
-		.await
-		.unwrap_err();
+	let refused = ceremony.flip(dataset, &me, false, false).await.unwrap_err();
 	assert!(
 		refused.why.contains("never took force"),
 		"the old owner holds a doc that never took force, and the sentence says so: \
@@ -636,11 +633,15 @@ async fn a_flip_that_raced_an_approval_is_refused_rather_than_forked() {
 		"the approval that landed first stands"
 	);
 	assert_eq!(
-		doc.owner_of(&dataset),
+		doc.owner_of(dataset),
 		Some(peer.name.as_str()),
 		"the flip signed nothing into force"
 	);
-	assert_eq!(doc.epoch, 3, "one epoch was spent: the approval's");
+	assert_eq!(
+		doc.epoch, 4,
+		"the racing approval's epoch (the seed spent one before it), and the \
+		 flip's never took force"
+	);
 }
 
 /// **A flip attested dead dials nobody.** The ledger said `dead` skips the
@@ -653,12 +654,13 @@ async fn a_flip_attested_dead_dials_nobody() {
 	let me = ceremony.me().unwrap();
 	let peer = reachable(key(16), grant(Tier::Member, "south"));
 	ceremony.approve(&peer).unwrap();
-	let dataset = format!("{}/chunk", peer.name);
+	let dataset = "tank";
+	ceremony.seed_owner(dataset, &peer.name).unwrap();
 
 	let plan = ceremony
 		.with_live([peer.name.clone()].into_iter().collect())
 		.with_fencer(std::sync::Arc::new(MustNotDial))
-		.flip(&dataset, &me, true, false)
+		.flip(dataset, &me, true, false)
 		.await
 		.unwrap();
 	assert!(plan.signed && plan.dead);
@@ -667,7 +669,7 @@ async fn a_flip_attested_dead_dials_nobody() {
 		"the plan says the old owner was not dialed, not that it failed to answer: {}",
 		plan.fenced
 	);
-	assert_eq!(as_verified(&dir).owner_of(&dataset), Some(me.as_str()));
+	assert_eq!(as_verified(&dir).owner_of(dataset), Some(me.as_str()));
 }
 
 /// **A flip whose old owner never confirms opens nobody** (FED-4b).
@@ -684,22 +686,20 @@ async fn a_flip_whose_old_owner_never_confirms_signs_nothing() {
 	let peer = reachable(key(13), grant(Tier::Member, "south"));
 	ceremony.approve(&peer).unwrap();
 	while wire.try_recv().is_ok() {} // the approval's own doc, drained
-	let dataset = format!("{}/chunk", peer.name);
+	let dataset = "tank";
+	ceremony.seed_owner(dataset, &peer.name).unwrap();
 	let epoch = ceremony.doc().unwrap().epoch;
 
 	let ceremony = ceremony
 		.with_live([peer.name.clone()].into_iter().collect())
 		.with_fencer(silent());
-	let refused = ceremony
-		.flip(&dataset, &me, false, false)
-		.await
-		.unwrap_err();
+	let refused = ceremony.flip(dataset, &me, false, false).await.unwrap_err();
 	assert!(refused.why.contains("never confirmed"), "{refused:?}");
 	assert!(refused.hint.contains("dead"), "and it names the way out");
 
 	let doc = as_verified(&dir);
 	assert_eq!(
-		doc.owner_of(&dataset),
+		doc.owner_of(dataset),
 		Some(peer.name.as_str()),
 		"nothing signed"
 	);
@@ -712,10 +712,10 @@ async fn a_flip_whose_old_owner_never_confirms_signs_nothing() {
 	// The same flip, once the old owner answers: it takes force, the wire
 	// carries it, and the report says what the old owner said.
 	let ceremony = ceremony.with_fencer(confirms());
-	let plan = ceremony.flip(&dataset, &me, false, false).await.unwrap();
+	let plan = ceremony.flip(dataset, &me, false, false).await.unwrap();
 	assert!(plan.fenced.contains("confirmed epoch"), "{}", plan.fenced);
 	assert_eq!(plan.epoch, epoch + 1);
-	assert_eq!(as_verified(&dir).owner_of(&dataset), Some(me.as_str()));
+	assert_eq!(as_verified(&dir).owner_of(dataset), Some(me.as_str()));
 	assert!(
 		matches!(wire.try_recv(), Ok(Wire::Doc(signed)) if signed.epoch().unwrap() == epoch + 1),
 		"the confirmed doc reaches everybody else"
@@ -729,7 +729,6 @@ async fn a_flip_whose_old_owner_never_confirms_signs_nothing() {
 #[tokio::test]
 async fn a_flip_to_a_blind_holder_is_refused() {
 	let (_, ceremony, _wire) = founded_wired("flip_blind", key(1));
-	let me = ceremony.me().unwrap();
 	let blind = reachable(key(11), grant(Tier::Blind, "east"));
 	ceremony.approve(&blind).unwrap();
 
@@ -737,7 +736,7 @@ async fn a_flip_to_a_blind_holder_is_refused() {
 	// the preview must say it before the button is ever live.
 	for dry_run in [true, false] {
 		let refused = ceremony
-			.flip(&format!("{me}/chunk"), &blind.name, false, dry_run)
+			.flip("tank", &blind.name, false, dry_run)
 			.await
 			.unwrap_err();
 		assert!(refused.why.contains("blind"), "{refused:?}");
@@ -747,7 +746,7 @@ async fn a_flip_to_a_blind_holder_is_refused() {
 	// undeliverable fence, not past a node that cannot be an owner.
 	assert!(
 		ceremony
-			.flip(&format!("{me}/chunk"), &blind.name, true, false)
+			.flip("tank", &blind.name, true, false)
 			.await
 			.is_err()
 	);
@@ -766,7 +765,8 @@ async fn a_peer_that_stopped_beaconing_is_not_deliverable() {
 	let me = ceremony.me().unwrap();
 	let peer = reachable(key(12), grant(Tier::Member, "south"));
 	ceremony.approve(&peer).unwrap();
-	let dataset = format!("{}/chunk", peer.name);
+	let dataset = "tank";
+	ceremony.seed_owner(dataset, &peer.name).unwrap();
 
 	// A second face onto the same box, with the wire up and the doc naming
 	// an address — and nobody having heard a beacon from it. `rx` is held
@@ -782,12 +782,12 @@ async fn a_peer_that_stopped_beaconing_is_not_deliverable() {
 	};
 
 	let refused = face(Default::default())
-		.flip(&dataset, &me, false, false)
+		.flip(dataset, &me, false, false)
 		.await
 		.unwrap_err();
 	assert!(refused.why.contains("not beaconed"), "{refused:?}");
 	assert_eq!(
-		as_verified(&dir).owner_of(&dataset),
+		as_verified(&dir).owner_of(dataset),
 		Some(peer.name.as_str()),
 		"a refused flip signs nothing"
 	);
@@ -795,12 +795,12 @@ async fn a_peer_that_stopped_beaconing_is_not_deliverable() {
 	// The same box, once it says something: the fence lands and the pen
 	// moves with no attestation at all.
 	let plan = face([peer.name.clone()].into_iter().collect())
-		.flip(&dataset, &me, false, false)
+		.flip(dataset, &me, false, false)
 		.await
 		.unwrap();
 	assert!(plan.deliverable.ok, "{}", plan.deliverable.why);
 	assert!(plan.deliverable.why.contains("beaconing"), "{plan:?}");
-	assert_eq!(as_verified(&dir).owner_of(&dataset), Some(me.as_str()));
+	assert_eq!(as_verified(&dir).owner_of(dataset), Some(me.as_str()));
 }
 
 #[tokio::test]
@@ -809,7 +809,7 @@ async fn a_flip_needs_a_pen_and_a_node_to_give_it_to() {
 	let me = ceremony.me().unwrap();
 
 	let refused = ceremony
-		.flip(&format!("{me}/chunk"), "nobody", false, true)
+		.flip("tank", "nobody", false, true)
 		.await
 		.unwrap_err();
 	assert!(refused.why.contains("not a node"), "{refused:?}");
@@ -819,10 +819,8 @@ async fn a_flip_needs_a_pen_and_a_node_to_give_it_to() {
 	let refused = ceremony.flip("auth", &me, false, true).await.unwrap_err();
 	assert!(refused.why.contains("no owner"), "{refused:?}");
 
-	let refused = ceremony
-		.flip(&format!("{me}/chunk"), &me, false, true)
-		.await
-		.unwrap_err();
+	ceremony.seed_owner("tank", &me).unwrap();
+	let refused = ceremony.flip("tank", &me, false, true).await.unwrap_err();
 	assert!(refused.why.contains("already holds"), "{refused:?}");
 }
 
@@ -836,28 +834,25 @@ async fn a_flip_needs_a_pen_and_a_node_to_give_it_to() {
 #[test]
 fn the_doc_view_offers_every_dataset_a_ceremony_could_name() {
 	let (_, ceremony) = founded("known", key(1));
-	let me = ceremony.me().unwrap();
 	let peer = join(key(21), grant(Tier::Member, "south"));
 	ceremony.approve(&peer).unwrap();
 
 	let view = ceremony.view();
 
-	// Every box in force, crossed with every slepau on the spine — a box
-	// that has sealed nothing yet still has a pen to give.
-	for node in [&me, &peer.name] {
-		for service in common::conf::SEALS {
-			let want = format!("{node}/{service}");
-			assert!(
-				view.known.contains(&want),
-				"{want} is a name a flip could say: {:?}",
-				view.known
-			);
-		}
+	// Every slepau on the spine, once — a box that has sealed nothing yet
+	// still has a pen to give. Names are bare: which box holds the pen is
+	// the flip's own `write`, never part of the name.
+	for service in common::conf::SEALS {
+		assert!(
+			view.known.iter().any(|d| d.as_str() == service),
+			"{service} is a name a flip could say: {:?}",
+			view.known
+		);
 	}
 
 	// The box's own turned settings are not a pen anybody moves.
 	assert!(
-		!view.known.iter().any(|d| d.ends_with("/knobs")),
+		!view.known.iter().any(|d| d == NOT_A_PEN),
 		"a pen on another box's choices means nothing: {:?}",
 		view.known
 	);
@@ -886,18 +881,12 @@ fn an_unfederated_box_offers_no_datasets_to_pick() {
 #[test]
 fn a_pin_is_a_whole_campsite_by_construction() {
 	let (_, ceremony) = founded("pins", key(1));
-	let me = ceremony.me().unwrap();
 	let peer = join(key(7), grant(Tier::Blind, "south"));
 	ceremony.approve(&peer).unwrap();
 
 	let epoch = ceremony.doc().unwrap().epoch;
-	let wanted = || {
-		vec![
-			format!("{me}/chunk"),
-			format!("{me}/media"),
-			"lusab/chunk".into(),
-		]
-	};
+	// Bare names: a pin is a dataset name, not a box and a service.
+	let wanted = || vec!["chunk".to_string(), "media".to_string(), "samn".to_string()];
 
 	// The dry run first — what the screen shows before the button is live.
 	let plan = ceremony.set_pins(&peer.name, wanted(), true).unwrap();
@@ -938,14 +927,13 @@ fn a_pin_is_a_whole_campsite_by_construction() {
 #[test]
 fn a_pin_plan_names_what_gains_and_loses_a_copy() {
 	let (_, ceremony) = founded("pin_plan", key(1));
-	let me = ceremony.me().unwrap();
 	let peer = join(key(7), grant(Tier::Blind, "south"));
 	ceremony.approve(&peer).unwrap();
 
 	ceremony
 		.set_pins(
 			&peer.name,
-			vec![format!("{me}/chunk"), format!("{me}/media")],
+			vec!["chunk".to_string(), "media".to_string()],
 			false,
 		)
 		.unwrap();
@@ -955,15 +943,15 @@ fn a_pin_plan_names_what_gains_and_loses_a_copy() {
 	let plan = ceremony
 		.set_pins(
 			&peer.name,
-			vec![format!("{me}/chunk"), format!("{me}/samn")],
+			vec!["chunk".to_string(), "samn".to_string()],
 			true,
 		)
 		.unwrap();
 	assert_eq!(plan.node, peer.name);
 	assert_eq!(plan.adding.len(), 1);
-	assert_eq!(plan.adding[0].dataset, format!("{me}/samn"));
+	assert_eq!(plan.adding[0].dataset, "samn");
 	assert_eq!(plan.dropping.len(), 1);
-	assert_eq!(plan.dropping[0].dataset, format!("{me}/media"));
+	assert_eq!(plan.dropping[0].dataset, "media");
 	assert_eq!(plan.keeping.len(), 1);
 	assert!(plan.changed && !plan.signed && plan.epoch == epoch);
 
@@ -971,7 +959,7 @@ fn a_pin_plan_names_what_gains_and_loses_a_copy() {
 	let same = ceremony
 		.set_pins(
 			&peer.name,
-			vec![format!("{me}/media"), format!("{me}/chunk")],
+			vec!["media".to_string(), "chunk".to_string()],
 			true,
 		)
 		.unwrap();
@@ -1137,7 +1125,7 @@ async fn an_unfederated_box_explains_itself_instead_of_failing() {
 	assert!(view.nodes.is_empty());
 
 	let refused = ceremony
-		.flip("lusab/chunk", "lusab", true, false)
+		.flip("chunk", "lusab", true, false)
 		.await
 		.unwrap_err();
 	assert!(!refused.hint.is_empty(), "a refusal with a next step");

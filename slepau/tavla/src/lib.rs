@@ -31,3 +31,5 @@ pub mod types;
 mod lifecycle;
 #[cfg(test)]
 mod sync_contract;
+#[cfg(test)]
+pub(crate) mod test_env;

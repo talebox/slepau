@@ -1097,9 +1097,9 @@ mod tests {
 	/// no journal. Shadows the real one so every test that isn't about
 	/// shared-stage mode reads exactly as it did before there was one.
 	/// The fence the shadow dispatch and the staged one hold: a box named
-	/// kilim that owns `north/chunk` outright and fences nothing — which is
-	/// every test box except the one in `flipped` below.
-	fn fence() -> Fence { Fence::solo("kilim", "north/chunk") }
+	/// kilim that holds `chunk` and fences nothing — which is every test box
+	/// except the one in `flipped` below.
+	fn fence() -> Fence { Fence::solo("kilim", "chunk") }
 
 	fn dispatch(
 		m: SocketMessage,
@@ -2669,7 +2669,7 @@ mod tests {
 		staging: &Staging,
 		name: &str,
 		offer: &Offer,
-	) -> Cargo {
+	) -> Cargo<client::journal::Entry> {
 		let r = super::dispatch(
 			union_msg("union/pickup", offer),
 			ctx,
@@ -2692,7 +2692,7 @@ mod tests {
 		op: &str,
 		value: &str,
 		key: Option<&DeviceKey>,
-	) -> Carried {
+	) -> Carried<client::journal::Entry> {
 		let mut entry = client::journal::Entry {
 			op: op.into(),
 			resource: format!("chunks/{id}/value"),
@@ -2714,7 +2714,7 @@ mod tests {
 		db: &LockedAtomic<DB>,
 		ctx: &SocketCtx,
 		name: &str,
-		cargo: &Cargo,
+		cargo: &Cargo<client::journal::Entry>,
 	) -> Landings {
 		let r = super::dispatch(
 			union_msg("union/cargo", cargo),
@@ -2764,7 +2764,10 @@ mod tests {
 		// John picks up: the shared note rides his pocket, the diary never
 		// does.
 		let cargo = pickup_as(&db, &ctx, &staging, "john", &Offer::default());
-		assert_eq!(cargo.dataset, "north/chunk", "the node echoes its own name");
+		assert_eq!(
+			cargo.dataset, "chunk",
+			"the node echoes the name it answered for"
+		);
 		assert_eq!(
 			cargo.entries.len(),
 			1,
@@ -2792,7 +2795,7 @@ mod tests {
 	fn a_box_with_no_stage_hands_back_an_empty_cargo() {
 		let (db, ctx, _rx) = test_setup();
 		let cargo = pickup_as(&db, &ctx, &None, "john", &Offer::default());
-		assert_eq!(cargo.dataset, "north/chunk");
+		assert_eq!(cargo.dataset, "chunk");
 		assert!(
 			cargo.entries.is_empty(),
 			"nothing to pick up from — an answer, not an error"
@@ -2966,8 +2969,8 @@ mod tests {
 		);
 	}
 
-	/// The flip, as a doc: this box owns `kilim/chunk` no longer — the node
-	/// at `south.example` does. The same doc `serve.rs`'s fence tests sign.
+	/// The flip, as a doc: this box owns `chunk` no longer — the node at
+	/// `south.example` does. The same doc `serve.rs`'s fence tests sign.
 	fn flipped(dir: &std::path::Path) -> Fence {
 		use common::federation::{BoxEntry, DatasetEntry, Doc, Fed, Write};
 		use pool::release::RootKey;
@@ -2983,14 +2986,14 @@ mod tests {
 			mobile: false,
 			pin: vec![],
 		});
-		doc.datasets.insert(format!("{kilim}/chunk"), DatasetEntry {
+		doc.datasets.insert("chunk".into(), DatasetEntry {
 			write: Some(Write::Boxes(vec![south])),
 			..Default::default()
 		});
 		let root = RootKey::from_bytes([7u8; 32]);
 		let fed = Arc::new(Fed::open(dir, root.public()).unwrap().as_node([1u8; 32]));
 		fed.sign(&root, &doc).unwrap();
-		Fence::of(fed, format!("{kilim}/chunk"))
+		Fence::of(fed, "chunk")
 	}
 
 	#[test]
@@ -3039,7 +3042,11 @@ mod tests {
 		)
 		.unwrap()
 		.unwrap();
-		assert!(body_as::<Cargo>(&r).entries.is_empty());
+		assert!(
+			body_as::<Cargo<client::journal::Entry>>(&r)
+				.entries
+				.is_empty()
+		);
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
@@ -3060,14 +3067,14 @@ mod tests {
 			mobile: false,
 			pin: vec![],
 		});
-		doc.datasets.insert(format!("{kilim}/chunk"), DatasetEntry {
+		doc.datasets.insert("chunk".into(), DatasetEntry {
 			write: Some(Write::Member),
 			..Default::default()
 		});
 		let root = RootKey::from_bytes([7u8; 32]);
 		let fed = Arc::new(Fed::open(dir, root.public()).unwrap().as_node([1u8; 32]));
 		fed.sign(&root, &doc).unwrap();
-		Fence::of(fed, format!("{kilim}/chunk"))
+		Fence::of(fed, "chunk")
 	}
 
 	/// **Several writers, not one pen.** On a member-writable dataset a

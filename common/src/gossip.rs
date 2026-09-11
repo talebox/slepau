@@ -1100,7 +1100,7 @@ mod tests {
 
 		let plain = br#"{"note": "the packing list, all of it"}"#;
 		let (head, _) = pool
-			.snapshot("north/chunk", plain, &pool::Budget::unlimited())
+			.snapshot("chunk", plain, &pool::Budget::unlimited())
 			.unwrap();
 		assert!(wants(pool).is_empty(), "holding everything its heads name");
 

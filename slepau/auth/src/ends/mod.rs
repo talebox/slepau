@@ -8,7 +8,6 @@ use auth::{
 	},
 	home_parse, token_max_age,
 	user::{Push, Role, User},
-	validate::KP,
 };
 use axum::{
 	Json,
@@ -24,7 +23,7 @@ use common::{
 };
 use hyper::StatusCode;
 use log::{error, info};
-use pasetors::{claims::Claims, public};
+use pasetors::claims::Claims;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -87,9 +86,10 @@ impl Minted {
 /// link — mint a plain member session whatever the record says.
 ///
 /// **Who signs is the box's business, not the caller's**: this asks for
-/// the box's own key ([`crate::session::Signer::open`]) and falls back to
-/// the old shared key only when there is no record in force to name it —
-/// see [`mint_with`] for the same call with the signer pinned.
+/// the box's own key ([`crate::session::Signer::open`]) and signs with it.
+/// A box with no record in force has no key and refuses to mint — first
+/// boot signs the record before any login. See [`mint_with`] for the same
+/// call with the signer pinned.
 pub(crate) fn mint(
 	user: &User,
 	box_claims: &BTreeMap<String, Value>,
@@ -101,7 +101,8 @@ pub(crate) fn mint(
 }
 
 /// [`mint`] with the signing box pinned — what the tests and the matrix
-/// cell call; a `None` signer is the old `K_SECRET` path exactly.
+/// cell call. `None` is a box with no record in force: it refuses, because
+/// a session signed by a key no record names would be nobody's.
 pub fn mint_with(
 	user: &User,
 	box_claims: &BTreeMap<String, Value>,
@@ -109,6 +110,14 @@ pub fn mint_with(
 	max_age: usize,
 	signer: Option<&crate::session::Signer>,
 ) -> Minted {
+	// The record is the CA: without one there is no key to sign with, and a
+	// session no box can verify is not a session. First boot signs the
+	// record before any login, so `None` here is a box that never joined a
+	// family — it refuses loudly rather than mint something nothing names.
+	let signer = signer.expect(
+		"A box with no record refuses to mint a login session — first boot signs \
+		 the record before any login.",
+	);
 	// The box says how long, the cap says how long at most.
 	let max_age = token_max_age(max_age);
 	// Create token
@@ -168,8 +177,8 @@ pub fn mint_with(
 	// Every other slepau has to answer "which prefix does this member mint
 	// under?" on the *write* path. A round trip to auth there would make
 	// auth a hard dependency of writing — which is exactly what the campsite
-	// Pi, and both households during a WAN drop, do not have. `K_PUBLIC`
-	// verifies a token offline; home has to be answerable offline too, or
+	// Pi, and both households during a WAN drop, do not have. The record's
+	// key verifies a token offline; home has to be answerable offline too, or
 	// offline-first only works for reads.
 	//
 	// The cost is named rather than hidden: a claim in a token is a claim
@@ -195,21 +204,12 @@ pub fn mint_with(
 	claims.issued_at(&iat).unwrap();
 	claims.expiration(&rfc3339(exp)).unwrap();
 
-	// Sign the claims: the box's own key under the session domain when
-	// there is a record to name it, otherwise the shared key every box's
-	// `K_PUBLIC` still verifies.
-	let pub_token = match signer {
-		Some(signer) => {
-			claims.issuer(&signer.name).unwrap();
-			signer.sign(&claims).unwrap_or_else(|why| {
-				panic!("Couldn't sign a login session as '{}': {why}", signer.name)
-			})
-		},
-		None => {
-			claims.issuer("talebox").unwrap();
-			public::sign(&KP.secret, &claims, None, None).unwrap()
-		},
-	};
+	// Sign the claims with the box's own key, under the session domain —
+	// the only signature a session ever carries.
+	claims.issuer(&signer.name).unwrap();
+	let pub_token = signer.sign(&claims).unwrap_or_else(|why| {
+		panic!("Couldn't sign a login session as '{}': {why}", signer.name)
+	});
 
 	Minted {
 		token: pub_token,
@@ -604,13 +604,15 @@ mod tests {
 
 	use super::*;
 
-	/// One process, one key harness. This module used to carry its own copy
+	/// One process, one harness. This module used to carry its own copy
 	/// (from when `ends` lived in the bin crate and ran as a separate test
 	/// binary); now that `ends` is in the lib, a second `Once` setting
 	/// `K_PUBLIC`/`K_SECRET` raced [`crate::test_env::init`] over which
 	/// keypair the process's `KP` would read — losing the race half-set
 	/// meant tokens minted with one dir's secret and verified against the
-	/// other's public.
+	/// other's public. It is also where every login's key comes from now:
+	/// [`crate::test_env`] installs the node key and the record that names
+	/// it, so `ends::mint` signs and `resolve` verifies without a door.
 	fn keys() { crate::test_env::init(); }
 
 	/// The public doors plus the two gated reads, wired the way `main`

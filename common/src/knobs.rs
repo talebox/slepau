@@ -13,9 +13,9 @@
 //!   service reads it the way it reads `keys/` — a fact on the disk,
 //!   mtime-checked, no HTTP between services for config — so both lanes (the
 //!   one binary, and the dev lane's separate processes) read the same file.
-//!   **Auth is the only writer**, and it seals what it writes as `<node>/knobs`
-//!   in the pool, because the eight things a keeper set up on a Sunday should
-//!   survive a restore.
+//!   **Auth is the only writer**, and it seals what it writes as the `knobs`
+//!   dataset in the pool, because the eight things a keeper set up on a
+//!   Sunday should survive a restore.
 //! - **`knobs.state.json`** is its sibling: what happened last time each
 //!   address was dialled, written by whoever dialled it and never sealed. The
 //!   settings page reports *that* rather than a fresh ping, so there is no

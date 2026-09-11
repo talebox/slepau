@@ -14,16 +14,13 @@
 //!
 //! ## The walk
 //!
-//! Per note, oldest ground first: a fact with no op id (one written before
-//! op ids rode the log) applies in its own content order — its writer never
-//! had another. Then the modern facts, one at a time: of everything whose
-//! `base` names the value standing there now, the least `(op, author)` —
-//! a tombstone first, so a delete keeps its word — applies and moves the
-//! line; when nothing applies, whatever is left is a loser, and every loser
-//! with words becomes one copy under an id derived from its own op. That
-//! repetition, rather than a single sorted pass, is what carries a chain
-//! longer than one edit: a write based on a version can only stand once
-//! that version does.
+//! Per note, one fact at a time: of everything whose `base` names the value
+//! standing there now, the least `(op, author)` — a tombstone first, so a
+//! delete keeps its word — applies and moves the line; when nothing
+//! applies, whatever is left is a loser, and every loser with words becomes
+//! one copy under an id derived from its own op. That repetition, rather
+//! than a single sorted pass, is what carries a chain longer than one edit:
+//! a write based on a version can only stand once that version does.
 //!
 //! ## What is deliberately not here
 //!
@@ -51,27 +48,14 @@ use super::{
 };
 
 /// **The op's stable name under its author** — what idempotence keys on
-/// (`(author, op_id)`). A modern op answers with the author's own id,
-/// namespaced by kind so a `ChunkSet` and the `RingRecord` for the same
-/// client op stay two facts; an op from before op ids existed is named by
-/// the hash of its canonical bytes, which every replica computes alike.
+/// (`(author, op_id)`). The author's own id, namespaced by kind so a
+/// `ChunkSet` and the `RingRecord` for the same client op stay two facts.
 pub fn op_id(op: &Op) -> String {
 	match op {
-		Op::ChunkSet { op_id, .. } if !op_id.is_empty() => format!("set:{op_id}"),
-		Op::ChunkSet { .. } => format!("set@{}", legacy_name(op)),
-		Op::ChunkDel { op_id, .. } if !op_id.is_empty() => format!("del:{op_id}"),
-		Op::ChunkDel { .. } => format!("del@{}", legacy_name(op)),
+		Op::ChunkSet { op_id, .. } => format!("set:{op_id}"),
+		Op::ChunkDel { op_id, .. } => format!("del:{op_id}"),
 		Op::RingRecord { op_id, .. } => format!("ring:{op_id}"),
 	}
-}
-
-/// The name an op that predates op ids gets: its canonical bytes through
-/// this workspace's own hash. Stable across replicas, which is the whole
-/// requirement — two boxes that hold the same old entry must call it the
-/// same thing.
-fn legacy_name(op: &Op) -> String {
-	let bytes = serde_json::to_vec(op).unwrap_or_default();
-	format!("{:016x}", fnv1a(&String::from_utf8_lossy(&bytes)))
 }
 
 impl Fold for ChunkSchema {
@@ -88,16 +72,12 @@ struct Write<'a> {
 	id: &'a str,
 	/// The record when this is a write; `None` is a tombstone.
 	set: Option<&'a Chunk>,
-	/// The `value_hash` the write was made against; `None` is a create —
-	/// or an op from before bases rode the log.
+	/// The `value_hash` the write was made against; `None` is a create.
 	base: Option<&'a str>,
 	/// The author's own name for the write, what a copy's title says.
 	name: String,
-	/// Sets carry `modified`, deletes carry `at`: the only order a fact
-	/// without an op id has.
+	/// A delete's `at`: what its history step and sweep read.
 	time: u64,
-	/// An op from before op ids rode the log.
-	legacy: bool,
 }
 
 /// **The fold itself.** See the module docs for the walk; the result is a
@@ -126,13 +106,8 @@ pub fn fold_chunks(facts: &[Fact<Op>]) -> DBData {
 				id,
 				set: Some(chunk),
 				base: base.as_deref(),
-				name: if op_id.is_empty() {
-					id.clone()
-				} else {
-					op_id.clone()
-				},
+				name: op_id.clone(),
 				time: chunk.modified,
-				legacy: op_id.is_empty(),
 			}),
 			Op::ChunkDel {
 				id: target,
@@ -145,13 +120,8 @@ pub fn fold_chunks(facts: &[Fact<Op>]) -> DBData {
 				id,
 				set: None,
 				base: base.as_deref(),
-				name: if op_id.is_empty() {
-					id.clone()
-				} else {
-					op_id.clone()
-				},
+				name: op_id.clone(),
 				time: *at,
-				legacy: op_id.is_empty(),
 			}),
 			Op::RingRecord { .. } => continue,
 		};
@@ -159,22 +129,9 @@ pub fn fold_chunks(facts: &[Fact<Op>]) -> DBData {
 	}
 
 	let mut chunks: Vec<Chunk> = Vec::new();
-	for (_id, mut writes) in groups {
-		// Before op ids, the writer's own order was the only order there
-		// was — and it is a single writer's, so the record's clock is that
-		// order's shadow. New facts never come here.
-		writes.sort_by(|a, b| {
-			(a.time, a.id, a.fact.author.as_str()).cmp(&(b.time, b.id, b.fact.author.as_str()))
-		});
+	for (_id, writes) in groups {
 		let mut line: Option<Chunk> = None;
-		let mut modern: Vec<Write<'_>> = Vec::new();
-		for write in writes {
-			if write.legacy {
-				land(&write, &mut line, &mut data.history);
-			} else {
-				modern.push(write);
-			}
-		}
+		let mut modern: Vec<Write<'_>> = writes;
 		while let Some(i) = pick(&modern, &line) {
 			let write = modern.remove(i);
 			land(&write, &mut line, &mut data.history);
@@ -313,21 +270,6 @@ mod tests {
 			at,
 			op_id: op.into(),
 			base: Some(base(value)),
-		})
-	}
-
-	/// An op from before op ids existed: no op id, no base.
-	fn old(author: &str, value: &str, id: ChunkId, modified: u64) -> Fact<Op> {
-		Fact::new(author, Op::ChunkSet {
-			chunk: Box::new(Chunk {
-				id,
-				value: value.into(),
-				owner: author.into(),
-				created: 1,
-				modified,
-			}),
-			op_id: String::new(),
-			base: None,
 		})
 	}
 
@@ -505,47 +447,6 @@ mod tests {
 		let data = ChunkSchema::fold(&[seed, edit, doomed]);
 		assert!(data.chunks.iter().all(|c| c.id != id), "the delete stands");
 		assert_eq!(copy_ids(&data, id).len(), 1, "the edit's words survive");
-	}
-
-	/// **Ops from before op ids fold in their own order**, so a log that
-	/// came up from an old build still reads.
-	#[test]
-	fn legacy_ops_fold_in_their_own_order() {
-		let id: ChunkId = "lusab_babad".parse().unwrap();
-		let facts = [
-			old("john", "first", id, 10),
-			old("john", "second", id, 20),
-			old("john", "third", id, 30),
-		];
-		let data = ChunkSchema::fold(&facts);
-		assert_eq!(
-			data.chunks.iter().find(|c| c.id == id).unwrap().value,
-			"third"
-		);
-	}
-
-	/// **A modern create stands on the old value too**: an edit from an
-	/// upgraded box whose base names the words a legacy write left.
-	#[test]
-	fn a_modern_edit_stands_on_a_legacy_value() {
-		let id: ChunkId = "lusab_babad".parse().unwrap();
-		let mut legacy = old("john", "old words", id, 10);
-		if let Op::ChunkSet { chunk, .. } = &mut legacy.op {
-			chunk.value = "# Notes\nold words".into();
-		}
-		let edit = set(
-			"nina",
-			"babab_dabab",
-			id,
-			"# Notes\nnew words",
-			Some(base("# Notes\nold words")),
-		);
-		let data = ChunkSchema::fold(&[legacy, edit]);
-		assert_eq!(
-			data.chunks.iter().find(|c| c.id == id).unwrap().value,
-			"# Notes\nnew words"
-		);
-		assert!(copy_ids(&data, id).is_empty());
 	}
 
 	// ── the property: arbitrary interleavings ────────────────────────────

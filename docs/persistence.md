@@ -91,13 +91,16 @@ the batch lane), verified one-time import, ≈0 acked loss. That is the model.
    the binary — they ship in the table the binary bakes in.
 
    And the half that changes: **a box restored from a head comes back with
-   its choices, not on the code default.** Auth seals `knobs.json` as
-   `<node>/knobs` on every save and materializes it at boot when the disk has
-   none. Knobs are neither policy nor data — they are the box's *choices* —
-   and the keeper who set eight things up on a Sunday should not do it again
-   after a restore. The prefix rule fences `knobs` to its own node, and the
-   dataset pickers leave it out: a pen on another box's choices means
-   nothing.
+   its choices, not on the code default.** Auth seals `knobs.json` as the
+   bare `knobs` dataset on every save and materializes it at boot when the
+   disk has none. Knobs are neither policy nor data — they are the box's
+   *choices* — and the keeper who set eight things up on a Sunday should
+   not do it again after a restore. The seal is box-local because it is
+   signed by the box whose choices they are, which the pool accepts on the
+   signer's own key; the record may spell the same thing as
+   `[datasets.knobs] write = "<box>"`, but the seal does not wait on one.
+   The dataset pickers leave `knobs` out: a pen on another box's choices
+   means nothing.
 5. **Transactional container, greppable rows, swappable encoding.** The
    problem with JSON was never JSON — it was one giant JSON file as a write
    unit. JSON rows inside redb keep atomic partial writes and human-readable
@@ -153,8 +156,10 @@ per commit — household RPO ≈ 0 — while total pool bytes go *down*.
   never reads data from the future" the pool head already enforces one
   layer down — and equally refuses a head that verified and doesn't fold.
   A head that *exists* never becomes an empty default: that DB would be
-  sealed back over the real one within the hour. The legacy plaintext
-  backups and the empty default are for a box with no head at all.
+  sealed back over the real one within the hour. A head with no
+  `spine_seal` at all is refused the same way, not folded as plain Data:
+  the ladder is savefile → pool head → empty, and the savefile is a
+  one-time transplant from this build's own export, not a rotation.
 
 Plaintext dumps survive only as an **explicit, on-demand CLI export** —
 break-glass against our own crypto bugs, eyes open — never a rotation writing

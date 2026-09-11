@@ -245,11 +245,14 @@ mod tests {
 		let facts = union(&a.spine().unwrap(), &b.spine().unwrap());
 		b.absorb(&facts).unwrap();
 
-		// The token sara holds, minted at b before the revocation.
+		// The token sara holds, minted at b before the revocation. The
+		// process's test record is the CA: `ends::mint` signs with the box
+		// key that record names, and `resolve` reads the same record.
+		let doc = test_env::doc().expect("the test process's record");
 		let user = b.users.get("sara").unwrap().rlock().clone();
 		let minted = ends::mint(&user, &Default::default(), Role::Member, 3600);
 		assert!(
-			crate::session::resolve(&minted.token, None)
+			crate::session::resolve(&minted.token, Some(doc.as_ref()))
 				.unwrap()
 				.is_some(),
 			"sara's token verifies before anyone revokes her"
@@ -282,7 +285,7 @@ mod tests {
 		// and then the door's own check refuses the very same token.
 		crate::revoke::merge(b.revocations());
 		assert!(
-			crate::session::resolve(&minted.token, None)
+			crate::session::resolve(&minted.token, Some(doc.as_ref()))
 				.unwrap()
 				.is_none(),
 			"and so does the door's own check"

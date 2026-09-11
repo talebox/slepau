@@ -55,7 +55,6 @@ export def stack_ports []: nothing -> record { route_ports "stack" }
 # hour. Same list as the `tests/it` node harness (`node/mod.rs`).
 def stack_keys [t: string]: nothing -> record {
 	{
-		K_PRIVATE: $"($t)/private.k"
 		K_PUBLIC: $"($t)/public.k"
 		K_SECRET: $"($t)/secret.k"
 		K_FAMILY: $"($t)/family.k"

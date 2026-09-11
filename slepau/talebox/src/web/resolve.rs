@@ -26,6 +26,8 @@ use super::{
 
 /// One slepau a local universal link can belong to.
 pub(super) struct Kind {
+	// Read by `web/tests.rs`'s kinds test; the dev lib check compiles no tests.
+	#[allow(dead_code)]
 	pub(super) service: &'static str,
 	/// The door path that renders one of its ids — the public face, in the
 	/// shape a browser dials. It goes through [`table`] like any other

@@ -492,7 +492,6 @@ fn default_config(data: &Path) {
 	// every secret in one place: the data dir.
 	set("K_SECRET", data.join("secret.k").display().to_string());
 	set("K_PUBLIC", data.join("public.k").display().to_string());
-	set("K_PRIVATE", data.join("private.k").display().to_string());
 }
 
 /// Mints the PASETO signing/verification keys if they're missing. The

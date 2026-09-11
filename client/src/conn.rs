@@ -1727,7 +1727,7 @@ fn picked_up(failed: bool, value: &str, journal: &mut Journal, dataset: &mut Str
 		info!("[union] Pickup: {}", unquote(value));
 		return;
 	}
-	let cargo: Cargo = match serde_json::from_str(value) {
+	let cargo: Cargo<Entry> = match serde_json::from_str(value) {
 		Ok(v) => v,
 		Err(err) => {
 			warn!("[union] Couldn't read the pickup's cargo: {err}");
@@ -1763,7 +1763,7 @@ fn offered(
 	value: &str,
 	journal: &mut Journal,
 	dataset: &str,
-) -> Option<Cargo> {
+) -> Option<Cargo<Entry>> {
 	if failed {
 		info!(
 			"[union] The node wouldn't take the offer: {}",
@@ -3550,13 +3550,13 @@ mod tests {
 	#[derive(Default)]
 	struct FakeHome {
 		/// What pickup hands out (what the campsite held for us)
-		hands_out: Vec<Carried>,
+		hands_out: Vec<Carried<Entry>>,
 		/// Ops the pen already applied: `chunk`'s dedupe ring, as a set
 		seen: HashSet<Held>,
 		/// Ops the pen refuses outright
 		refuses: HashSet<Held>,
 		/// Everything the pen took
-		taken: Vec<Carried>,
+		taken: Vec<Carried<Entry>>,
 		/// When set, every resource answers `Err` with this sentence — the
 		/// box we are talking to does not hold the pen
 		fenced: Option<String>,
@@ -3582,7 +3582,7 @@ mod tests {
 					(false, serde_json::to_string(&want).unwrap())
 				},
 				UNION_CARGO => {
-					let cargo: Cargo = serde_json::from_str(value).unwrap();
+					let cargo: Cargo<Entry> = serde_json::from_str(value).unwrap();
 					let landings = cargo
 						.entries
 						.iter()
@@ -3792,7 +3792,7 @@ mod tests {
 			"node": "home",
 			"heads": [{
 				"head": {"dataset": "home/chunk", "seq": 5,
-								 "applied": {"john": [cleared]}},
+								 "applied": {"ops": {"john": [cleared]}}},
 				"node": "aa", "sig": "bb",
 			}],
 		});

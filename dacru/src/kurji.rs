@@ -1707,16 +1707,6 @@ fn group_key(shape: &wire::Shape, r: &Record) -> Option<String> {
 	}
 }
 
-fn mime_bucket(mime: &str) -> &'static str {
-	match mime.split('/').next().unwrap_or("") {
-		"image" => "image",
-		"video" => "video",
-		"audio" => "audio",
-		"text" | "application" => "document",
-		_ => "other",
-	}
-}
-
 /// `2024_08_01_12_01_01.jpg` — the `Datetime` name scheme
 /// (`docs/kurji.md`, "Filenames"): the moment a person means (taken,
 /// falling back to created — [`Record::mtime_ns`]'s own rule), extension

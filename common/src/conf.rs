@@ -62,18 +62,20 @@ pub const SERVICES: [&str; 10] = [
 	"auth", "chunk", "kurji", "vreji", "samn", "zarci", "lasna", "tavla", "progra", "lanli",
 ];
 
-/// **The dataset names on the spine** — one per slepau that seals into the
-/// pool, and therefore every `<service>` half a dataset name can have.
+/// **The dataset names on the spine** — one per slepau that seals a
+/// `db/spine.rs` into the pool.
 ///
 /// The list a ceremony screen offers to pick from: a box that has never
-/// sealed its gallery still has a `<node>/media` to give the pen to, and a
-/// picker built only from the heads on this disk would offer the future
-/// nothing. Alphabetical, so the option list is stable between two answers.
+/// sealed its gallery still has `media` to give the pen to, and a picker
+/// built only from the heads on this disk would offer the future nothing.
+/// Alphabetical, so the option list is stable between two answers. A name
+/// is bare — which box holds a dataset's pen is the record's `write`, never
+/// something the name says.
 ///
 /// **These are dataset names, not service names** — which is why `kurji`
 /// appears here as `media`. The rename stopped at the code on purpose (see
 /// [`DATASET_ALIASES`]): the data at rest is still `media`, and a picker that
-/// offered `<node>/kurji` would be offering a pen on a dataset no box holds.
+/// offered `kurji` would be offering a pen on a dataset no box holds.
 /// A name is here exactly when some slepau runs
 /// [`crate::init::backup::spine_backup_service`] over a `db/spine.rs` and
 /// seals under it.
@@ -91,10 +93,12 @@ pub const DATASET_ALIASES: [(&str, &str); 1] = [("media", "kurji")];
 
 /// Which slepau a dataset belongs to — its name, or an alias of it.
 ///
-/// `<node>/<service>` by construction, so the suffix is the name that
-/// matters; an unprefixed chapter-2 name (`auth`) is its own. `None` is a
-/// name no slepau answers for, which the callers read as "not a channel
-/// this box has" rather than guessing.
+/// Dataset names are bare (`chunk`, `media`), so the name itself is the
+/// answer; the trailing `/`-segment is read too, so a name still carrying
+/// the old `<node>/<service>` spelling resolves rather than becoming a
+/// channel this box is missing. `None` is a name no slepau answers for,
+/// which the callers read as "not a channel this box has" rather than
+/// guessing.
 pub fn service_of_dataset(dataset: &str) -> Option<&'static str> {
 	let tail = dataset.rsplit('/').next()?;
 	SERVICES
@@ -204,7 +208,9 @@ pub struct Conf {
 	pub service: &'static str,
 	/// Use this file as your db storage.
 	pub db_path: String,
-	/// Where the 2-hourly plaintext JSON dumps go.
+	/// The folder the 2-hourly plaintext JSON dumps went to. **Nothing writes
+	/// it any more** — the dump lane is gone — but the name is still declared
+	/// and configured, so it is resolved here.
 	pub db_backup_folder: String,
 	/// Where [`crate::Cache`] is kept between runs.
 	pub cache_path: String,
@@ -526,7 +532,6 @@ mod tests {
 			declared_key("CHUNK_DB_PATH").map(|(n, s)| (n.name.as_str(), s)),
 			Some(("DB_PATH", Some("chunk")))
 		);
-		assert_eq!(declared("K_PRIVATE").map(|n| n.scope), Some(Scope::Box));
 		// A typo'd prefix is not a namespace, and a name nothing reads is
 		// not configuration.
 		assert!(declared_key("CHNUK_DB_PATH").is_none());

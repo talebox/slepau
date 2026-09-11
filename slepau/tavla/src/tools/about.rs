@@ -10,7 +10,6 @@
 //! `seen_text`, `people`, `when_guess`, `look_kind`, `told`) — everything
 //! a person has said about it, newest word first.
 
-use common::utils::MutexRecover;
 use serde_json::{Value, json};
 
 use super::lanli_client::get_json;
@@ -76,6 +75,7 @@ mod tests {
 	use axum::{
 		Router, extract::State, http::HeaderMap, response::IntoResponse, routing::get,
 	};
+	use common::utils::MutexRecover;
 
 	use super::*;
 

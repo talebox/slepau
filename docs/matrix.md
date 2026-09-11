@@ -19,15 +19,17 @@ now **fixed red-first** against the pinned cells:
 
 - **The authorization hole (serious) — RESOLVED.** Any enrolled node
   could sign and push a head for *any other node's* dataset. Now a head's
-  signer must be *entitled* to its dataset — the node its prefix names
-  and/or the doc's explicit `datasets[..].owner` (both, so a pen move
-  never strands the natural owner's history). The doc's ownership travels
-  into `pool` as plain data (`Doc::owner_maps` → `Heads::bind_owners`,
-  applied on every doc delivery beside `enroll`). Datasets with no
-  resolvable owner (unprefixed `auth`, a prefix naming no node, no doc
-  yet) keep chapter-2's verify-any-enrolled; channel datasets keep
-  carrier verification; a box's *own* snapshot of somebody else's dataset
-  into its own store stays legal (chapter-2 replication — every other box
+  signer must be *entitled* to its dataset — the one box the record's
+  effective `write` names for it (`Doc::owner_of`), never a name prefix:
+  names are opaque and bare (`docs/family.md`), and C0.1 deleted
+  `Doc::owner_of_prefix` and the prefix fallback. The record's ownership
+  travels into `pool` as plain data (`Doc::owner_maps` →
+  `Heads::bind_owners`, applied on every doc delivery beside `enroll`).
+  A dataset whose effective `write` names nobody in particular
+  (`member`/`root`, a `write` naming several, or no doc yet) keeps
+  chapter-2's verify-any-enrolled; channel datasets keep carrier
+  verification; a box's *own* snapshot of somebody else's dataset into
+  its own store stays legal (chapter-2 replication — every other box
   refuses that head, which is what closes the hole). Pinned in
   `a_head_for_anothers_dataset_is_refused_however_enrolled_the_signer`.
 - **The fork silence — RESOLVED.** Beacons now carry a digest of the
@@ -336,12 +338,17 @@ greps once did.
   (common/src/federation.rs) takes a same-epoch replacement exactly when
   it wins the tiebreak; docs below `seen_epoch` are refused (`StaleSeq`).
 - `Heads::accept_locked` (pool/src/head.rs) verifies enrollment *and*
-  ownership (`verify_owned`): a head's signer must be the dataset's
-  prefix-owner key or its explicit doc owner's key — unless the dataset
-  has no resolvable owner, or the head is this box's own (chapter-2
-  self-snapshot). The same check guards reads (`load`), so a forged head
-  already on disk stops being believed. Owner knowledge arrives with
-  every doc delivery (`Heads::bind_owners`, replaced not merged).
+  ownership (`verify_owned`): a head's signer must be the key of the
+  writer the record's effective `write` names for that dataset
+  (`Doc::owner_of`, handed down through `Heads::bind_owners`) — unless no
+  single writer resolves (a `member`/`root` write, a multi-box `write`,
+  or no doc yet), or the head is this box's own (chapter-2
+  self-snapshot). Dataset names are bare and say nothing about who owns
+  them. A head already on disk is believed against every key a doc ever
+  enrolled, not re-judged for ownership — a doc that moved the pen since
+  must not unbelieve what the old pen wrote (`Heads::read`). Owner
+  knowledge arrives with every doc delivery (`Heads::bind_owners`,
+  replaced not merged).
 - The enrolled set is replaced, not merged, on every doc application
   (`Heads::enroll_exactly`: the doc's keys ∪ the box's own key), and the
   application itself rides `Fed::accept`'s `on_accept` hook — whichever

@@ -87,6 +87,8 @@ pub fn data_dir() -> PathBuf {
 /// input rather than reading it so the rule can be asserted; the `cfg`
 /// above is then one line, and not a branch that only compiles in the
 /// profile nobody checks.
+// The release default's helper; dev builds reach it only from its own test.
+#[allow(dead_code)]
 fn beside(exe: Option<PathBuf>) -> PathBuf {
 	exe
 		.as_deref()

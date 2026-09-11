@@ -120,6 +120,9 @@ impl Sidecar {
 			// repos no test pushed.
 			.env("K_FAMILY", node.file("family.k"))
 			.env("K_NODE", node.file("node.k"))
+			// …and the record in force, so the node's box-signed cookies
+			// resolve here (`auth::session`).
+			.env("K_ROOT_PUB", node.file("root.pub"))
 			.env("POOL_FOLDER", node.file("pool"))
 			.env("RATE_LIMIT_FACTOR", "1000")
 			.stdout(Stdio::piped())

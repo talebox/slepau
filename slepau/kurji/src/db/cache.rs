@@ -153,14 +153,16 @@ impl MediaCache {
 
 	/// How many of them are in memory right now — the bound's own number,
 	/// for the tests that check it holds.
+	#[cfg(test)]
 	pub(super) fn resident(&self) -> usize {
 		let inner = self.0.mlock();
 		inner.hot.len() + inner.cold.len()
 	}
 
 	/// Every id the box holds. Allocates the whole set, so it is for the
-	/// boot-time and test callers that genuinely want all of them — a
-	/// walk wants [`super::DB::for_each_record`] instead.
+	/// tests that genuinely want all of them — a walk wants
+	/// [`super::DB::for_each_record`] instead.
+	#[cfg(test)]
 	pub(super) fn ids(&self) -> Vec<MediaId> {
 		self.0.mlock().ids.iter().copied().collect()
 	}

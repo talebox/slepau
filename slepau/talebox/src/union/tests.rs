@@ -27,11 +27,10 @@ use common::{
 	federation::{BoxEntry, DatasetEntry, Doc, Fed, SignedDoc, Write},
 	node::Plane as NodePlane,
 	utils::MutexRecover,
-	wire::WireHandle,
 };
 use pool::{
 	Pool,
-	head::{Applied, Head, NodeKey, SignedHead},
+	head::{Applied, HEAD_FORMAT, Head, NodeKey, SignedHead},
 	release::RootKey,
 	seal::write_key32,
 };
@@ -138,15 +137,15 @@ impl Intake for Pen {
 
 /// Registers a pen as `service`'s intake on this process's one node plane.
 ///
+/// Through [`crate::fed::tests::plane`], like `canon/tests.rs::reader`:
 /// [`NodePlane::install`] is once per process and every suite in this binary
-/// shares the result, so this takes whichever plane is already there rather
-/// than insisting on its own.
+/// shares the result, so this takes whichever plane is already there — and
+/// that one plane must be the fed suite's, or it would carry no fed and a
+/// box-signed session would resolve against no record at all.
 fn pen(service: &'static str, pen: Pen) -> Arc<Pen> {
 	let pen = Arc::new(pen);
-	let plane = match NodePlane::current() {
-		Some(plane) => plane,
-		None => NodePlane::install(NodePlane::new(WireHandle::new(), None)),
-	};
+	crate::fed::tests::plane();
+	let plane = NodePlane::current().expect("the one plane");
 	plane.register_intake(service, pen.clone());
 	pen
 }
@@ -216,9 +215,10 @@ impl Box_ {
 		}
 	}
 
-	/// A dataset this box owns by the doc's prefix rule: `<node>/<service>`,
-	/// which is what [`crate::fed::service_of`] reads the service off.
-	fn dataset(&self, service: &str) -> String { format!("{}/{service}", self.name) }
+	/// The dataset name a service's writes live under in these fixtures: the
+	/// bare spelling the clean-install grammar allows, and `media` for kurji
+	/// ([`common::conf::DATASET_ALIASES`] is what joins those two).
+	fn dataset(&self, dataset: &str) -> String { dataset.to_owned() }
 
 	/// A head signed with this box's own key — the very key the doc enrolls.
 	/// The manifest points at nothing: what is under test here is what a head
@@ -227,7 +227,7 @@ impl Box_ {
 		NodeKey::load_or_mint(&self._dir.0.join("keys/node.k"))
 			.unwrap()
 			.sign(Head {
-				format: applied.head_format(),
+				format: HEAD_FORMAT,
 				dataset: dataset.into(),
 				manifest: pool::seal::Address::of(&seq.to_le_bytes()),
 				seq,
@@ -252,12 +252,16 @@ async fn pair(test: &str) -> (Box_, Box_) {
 	// `write = "member"` is writable everywhere on purpose — that is the
 	// mailbox model — but the carrier cells need one dataset that is north's
 	// alone, and the new vocabulary says so with `write`, not a prefix.
-	doc
-		.datasets
-		.insert(format!("{}/chunk", north.name), DatasetEntry {
-			write: Some(Write::Boxes(vec![north.name.clone()])),
-			..Default::default()
-		});
+	doc.datasets.insert("chunk".into(), DatasetEntry {
+		write: Some(Write::Boxes(vec![north.name.clone()])),
+		..Default::default()
+	});
+	// …and one the carrier mints itself, so a head the pen signs *for the
+	// carrier's dataset* has a "not from the pen" to be.
+	doc.datasets.insert("carried".into(), DatasetEntry {
+		write: Some(Write::Boxes(vec![south.name.clone()])),
+		..Default::default()
+	});
 	let signed = SignedDoc::sign(&root(), &doc).unwrap();
 	north_fed.accept(&signed).unwrap();
 	south_fed.accept(&signed).unwrap();
@@ -579,12 +583,12 @@ async fn a_head_from_a_box_that_doesnt_hold_the_pen_is_not_news() {
 	// pocket says nothing.
 	assert!(!from_the_pen(
 		&doc,
-		&north.head(&south.dataset("chunk"), 5, Applied::default())
+		&north.head(&south.dataset("carried"), 5, Applied::default())
 	));
 }
 
 /// One entry, as a carrier would ship it.
-fn carried(user: &str, op: &str) -> Carried {
+fn carried(user: &str, op: &str) -> Carried<Entry> {
 	Carried {
 		user: user.to_owned(),
 		entry: Entry {

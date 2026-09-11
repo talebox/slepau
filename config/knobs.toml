@@ -329,24 +329,6 @@ sentence = "How far back the log goes. Zero is forever, which is the default —
 env = []
 
 [[knob]]
-name = "storage.plaintext_copies"
-group = "storage"
-title = "Plain copies beside the pool"
-kind = "bool"
-default = true
-sentence = "Plain JSON dumps beside the encrypted pool. Turn it off once you trust the pool."
-env = ["DB_BACKUP_LEGACY"]
-
-[[knob]]
-name = "storage.plaintext_keep"
-group = "storage"
-title = "…and keep"
-kind = "retention"
-default = "90d,12m"
-sentence = "How many of those plain copies to keep — dailies, then monthlies."
-env = ["DB_BACKUP_KEEP"]
-
-[[knob]]
 name = "storage.scrub_every"
 group = "storage"
 title = "Check the pool every"

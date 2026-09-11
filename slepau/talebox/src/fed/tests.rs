@@ -47,7 +47,7 @@ use common::{
 };
 use pool::{
 	Pool, PoolError,
-	head::{Applied, Head, NodeKey, Pen, SignedHead},
+	head::{Applied, HEAD_FORMAT, Head, NodeKey, Pen, SignedHead},
 	release::{Gate, RootKey},
 	seal::{Address, write_key32},
 };
@@ -152,15 +152,15 @@ impl Box_ {
 
 	/// The same head, with news for whoever is holding writes for it (D3).
 	fn head_saying(&self, dataset: &str, seq: u64, applied: Applied) -> SignedHead {
-		NodeKey::load_or_mint(&self.node_key()).unwrap().sign(Head {
-			format: applied.head_format(),
+		return NodeKey::load_or_mint(&self.node_key()).unwrap().sign(Head {
+			format: HEAD_FORMAT,
 			dataset: dataset.into(),
 			manifest: Address::of(&seq.to_le_bytes()),
 			seq,
 			secs: 0,
 			key_epoch: 0,
 			applied,
-		})
+		});
 	}
 
 	/// Gives the open node custody of a pool over this box's folder — a
@@ -243,7 +243,10 @@ pub(crate) struct Installed {
 }
 
 /// The one [`Plane`] this binary installs, with **exactly one** `chunk`
-/// fanout task on a runtime of its own.
+/// fanout task on a runtime of its own — and with the session fixture's
+/// record for a fed, so `auth::session`'s resolve reads it before any disk
+/// fallback (see [`conn_driver::session_fed`] for why that matters in a
+/// binary this wide).
 ///
 /// Two facts force this shape, and the second one is the interesting one.
 /// [`Plane::install`] is once per process, so the install is a `OnceLock`.
@@ -261,14 +264,16 @@ pub(crate) struct Installed {
 /// exactly one too — on a runtime that lives as long as the binary does.
 ///
 /// `pub(crate)` because it is the binary's *only* installer: every other
-/// suite in here that needs a plane takes this one, or it wins the install
-/// race with a plane holding a different wire handle and this file's fanout
-/// assertions start failing at random.
+/// suite in here that needs a plane takes this one (`canon/tests.rs` and
+/// `union/tests.rs` included), or it wins the install race with a plane
+/// holding a different wire handle and this file's fanout assertions start
+/// failing at random.
 pub(crate) fn plane() -> &'static Installed {
 	static INSTALLED: OnceLock<Installed> = OnceLock::new();
 	INSTALLED.get_or_init(|| {
 		let wire = WireHandle::new();
-		Plane::install(Plane::new(wire.clone(), None));
+		let fed = conn_driver::session_fed();
+		Plane::install(Plane::new(wire.clone(), Some(fed)));
 		let chunk: ResourceSender = broadcast::channel(WIRE_QUEUE).0;
 		let (shutdown, shutdown_rx) = watch::channel(());
 		let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -357,9 +362,21 @@ async fn closed(
 	false
 }
 
+/// The ride the pen-move cells take in turn.
+///
+/// A pen move reaches a service's fanout only when the dataset's name *is*
+/// that service's ([`common::conf::service_of_dataset`] reads the tail
+/// segment), so all three cells must move `chunk` — and [`closed`] reads the
+/// one process-wide fanout by resource name alone, with no per-cell marker
+/// to tell the closes apart. Serializing is what keeps one cell from hearing
+/// a neighbour's close (or missing its own). Every *other* pen move in this
+/// binary therefore moves a name no service answers for, so the serialized
+/// three are the only writers of `fed/owner/chunk`.
+static PEN_MOVES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The same fixture doc, with one dataset's pen handed to somebody by an
-/// explicit `[datasets.*]` line — the exception table, which wins over the
-/// prefix rule.
+/// explicit `[datasets.*]` line: ownership is the record's `write`, and
+/// nothing else names a pen.
 fn doc_owning(
 	a: &Box_,
 	b: &Box_,
@@ -697,7 +714,7 @@ async fn a_head_over_the_wire_hits_the_same_high_water_refusals() {
 	let (mut a, mut b) = (Box_::new("head_a"), Box_::new("head_b"));
 	let signed = doc_of(&a, &b, 1, None);
 	let (na, nb) = (a.open(&signed), b.open(&signed));
-	let dataset = format!("{}/chunk", b.name);
+	let dataset = "chunk".to_string();
 
 	// b seals twice; a has never heard of the dataset.
 	nb.heads.accept(&b.head(&dataset, 1)).unwrap();
@@ -735,7 +752,7 @@ async fn a_reconnect_asks_for_exactly_what_moved() {
 	let signed = doc_of(&a, &b, 1, None);
 	let na = a.open(&signed);
 	b.open(&signed);
-	let (moved, still) = (format!("{}/chunk", a.name), format!("{}/media", a.name));
+	let (moved, still) = ("chunk".to_string(), "media".to_string());
 	na.heads.accept(&a.head(&moved, 9)).unwrap();
 	na.heads.accept(&a.head(&still, 2)).unwrap();
 
@@ -927,7 +944,7 @@ async fn a_dropped_wire_reconnects_and_resyncs() {
 	};
 	let signed = doc_of(&a, &b, 1, Some(format!("http://{addr}")));
 	let (na, nb) = (a.open(&signed), b.open(&signed));
-	let dataset = format!("{}/chunk", a.name);
+	let dataset = "chunk".to_string();
 	na.heads.accept(&a.head(&dataset, 7)).unwrap();
 
 	// b dials a, which isn't listening yet.
@@ -974,8 +991,10 @@ async fn dropped_reordered_and_duplicated_messages_converge() {
 	let p = plane();
 	let na = a.open(&e1);
 	b.open(&e1);
-	let dataset = format!("{}/chunk", b.name);
+	let dataset = "chunk".to_string();
 	let mut clients = p.chunk.subscribe();
+
+	// A protocol-level loss fixture: drop, reorder, duplicate.
 
 	// Out of order, twice over, with a gap in the middle. `e2` never
 	// arrives at all — the epoch fence takes `e3` regardless, which is why
@@ -1017,7 +1036,7 @@ async fn dropped_reordered_and_duplicated_messages_converge() {
 	let clean3 = doc_of(&c, &d, 3, None);
 	let nc = c.open(&clean1);
 	d.open(&clean1);
-	let clean_dataset = format!("{}/chunk", d.name);
+	let clean_dataset = "chunk".to_string();
 	for message in [Wire::Head(d.head(&clean_dataset, 5)), Wire::Doc(clean3)] {
 		inbound(&nc, &d.name, &message.encode().unwrap());
 	}
@@ -1109,7 +1128,7 @@ async fn storm_converges(seed: u64) {
 	));
 	let _t = (spawn(Some(na.clone()), None), spawn(Some(nb.clone()), None));
 
-	let dataset = format!("{}/chunk", a.name);
+	let dataset = "chunk".to_string();
 	na.heads.accept(&a.head(&dataset, 5)).unwrap();
 	until_seeded(seed, "south to learn the head through the storm", || {
 		nb.heads.high_water(&dataset).unwrap().seq == 5
@@ -1153,7 +1172,7 @@ async fn a_session_under_rain_never_wedges() {
 	));
 	let _t = (spawn(Some(na.clone()), None), spawn(Some(nb.clone()), None));
 
-	let dataset = format!("{}/chunk", a.name);
+	let dataset = "chunk".to_string();
 	// A fresh head every virtual minute, for six of them — a quiet afternoon
 	// in a few real milliseconds.
 	for seq in 1..=6u64 {
@@ -1198,7 +1217,7 @@ async fn an_asymmetric_silence_starves_both_head_directions() {
 	));
 	let _t = (spawn(Some(na.clone()), None), spawn(Some(nb.clone()), None));
 
-	let (ours, theirs) = (format!("{}/chunk", a.name), format!("{}/chunk", b.name));
+	let (ours, theirs) = ("chunk".to_string(), "media".to_string());
 	na.heads.accept(&a.head(&ours, 1)).unwrap();
 	until_seeded(seed, "a clear sky to converge first", || {
 		nb.heads.high_water(&ours).unwrap().seq == 1
@@ -1265,7 +1284,7 @@ async fn a_doc_handover_survives_a_flap() {
 	));
 	let _t = (spawn(Some(na.clone()), None), spawn(Some(nb.clone()), None));
 
-	let dataset = format!("{}/chunk", a.name);
+	let dataset = "chunk".to_string();
 	na.heads.accept(&a.head(&dataset, 1)).unwrap();
 	until_seeded(seed, "some clear window to converge in", || {
 		nb.heads.high_water(&dataset).unwrap().seq == 1
@@ -1539,7 +1558,7 @@ async fn a_head_crosses_the_triangle_gap_because_any_holder_pushes() {
 		clear_road(seed ^ 0xAB), // north ↔ south
 	);
 
-	let (norths, easts) = (format!("{}/chunk", a.name), format!("{}/chunk", c.name));
+	let (norths, easts) = ("chunk".to_string(), "media".to_string());
 	na.heads.accept(&a.head(&norths, 2)).unwrap();
 	nc.heads.accept(&c.head(&easts, 3)).unwrap();
 	until_seeded(seed, "north's head to reach east through south", || {
@@ -1581,7 +1600,7 @@ async fn a_triangle_under_storm_still_converges() {
 		storm_road(seed ^ 0x3),
 	);
 
-	let dataset = format!("{}/chunk", a.name);
+	let dataset = "chunk".to_string();
 	na.heads.accept(&a.head(&dataset, 5)).unwrap();
 	until_seeded(
 		seed,
@@ -1622,7 +1641,7 @@ async fn an_isolated_box_converges_when_any_one_road_clears() {
 	});
 	let _t = wire_trio(&na, &nb, &nc, no_road(), c_to_b, clear_road(seed ^ 0xA));
 
-	let dataset = format!("{}/chunk", a.name);
+	let dataset = "chunk".to_string();
 	na.heads.accept(&a.head(&dataset, 4)).unwrap();
 	na.fed.accept(&e2).unwrap();
 	until_seeded(seed, "south to converge while east is cut off", || {
@@ -1659,7 +1678,7 @@ async fn an_isolated_box_converges_when_any_one_road_clears() {
 fn a_beacon_too_big_for_the_wire_is_trimmed_not_dropped() {
 	let mut beacon = Beacon::now("babab", 1, 0);
 	for i in 0..500u64 {
-		beacon.heads.insert(format!("babab/dataset_{i}"), i + 1);
+		beacon.heads.insert(format!("dataset_{i}"), i + 1);
 	}
 	assert!(Wire::Beacon(beacon.clone()).encode().is_err());
 	let trimmed = fit(beacon);
@@ -1842,13 +1861,15 @@ fn the_wave_reads_its_holders_and_its_ownership_from_the_doc() {
 	// hold an owner on last month's build.
 	assert_eq!(my_holders(&doc, &me), vec![peer]);
 
-	// Nodes own what they mint: the prefix rule, straight off the doc.
-	let mine = format!("{me}/chunk");
-	let theirs = format!("{}/chunk", Doc::node_name(&[2u8; 32]));
-	assert!(owns_anything(&doc, &me, &[mine.clone()]));
-	assert!(!owns_anything(&doc, &me, &[theirs]));
-	// An unprefixed dataset is nobody's in particular, so it makes nobody an
-	// owner and nobody wait.
+	// Ownership is the record's `write`, and a name no `write` gives one box
+	// is nobody's in particular.
+	doc.datasets.insert("chunk".into(), DatasetEntry {
+		write: Some(Write::Boxes(vec![me.clone()])),
+		..Default::default()
+	});
+	assert!(owns_anything(&doc, &me, &["chunk".to_string()]));
+	assert!(!owns_anything(&doc, &me, &["media".to_string()]));
+	// An unowned dataset makes nobody an owner and nobody wait.
 	assert!(!owns_anything(&doc, &me, &["auth".to_string()]));
 }
 
@@ -1875,7 +1896,17 @@ fn only_the_pens_that_moved_under_us_count() {
 	was
 		.boxes
 		.insert(third.clone(), entry([3u8; 32], "east", &[], false));
-	let (mine, theirs) = (format!("{me}/chunk"), format!("{peer}/chunk"));
+	let (mine, theirs) = ("chunk".to_string(), "media".to_string());
+	// The record starts with one pen in each hand, so a flip below is a
+	// change of owner and not a first appearance.
+	was.datasets.insert(mine.clone(), DatasetEntry {
+		write: Some(Write::Boxes(vec![me.clone()])),
+		..Default::default()
+	});
+	was.datasets.insert(theirs.clone(), DatasetEntry {
+		write: Some(Write::Boxes(vec![peer.clone()])),
+		..Default::default()
+	});
 
 	// Nothing changed: an epoch that only fences is not a flip.
 	let same = Doc {
@@ -1926,11 +1957,14 @@ fn only_the_pens_that_moved_under_us_count() {
 #[tokio::test]
 async fn a_doc_that_moves_a_pen_closes_that_datasets_sessions() {
 	let p = plane();
+	// In turn with the other pen-move cells — see [`PEN_MOVES`], and the
+	// dataset name below is the load-bearing bit.
+	let _turn = PEN_MOVES.lock().await;
 	let (mut a, mut b) = (Box_::new("close_a"), Box_::new("close_b"));
-	let e1 = doc_of(&a, &b, 1, None);
+	let e1 = doc_owning(&a, &b, 1, None, "chunk", &a.name);
 	let na = a.open(&e1);
 	b.open(&e1);
-	let mine = format!("{}/chunk", a.name);
+	let mine = "chunk".to_string();
 	let moved = format!("{PEN_MOVED}/{mine}");
 	let mut clients = p.chunk.subscribe();
 
@@ -1966,11 +2000,13 @@ async fn a_doc_that_moves_a_pen_closes_that_datasets_sessions() {
 #[tokio::test]
 async fn a_pen_that_moved_on_disk_closes_sessions_when_the_node_rereads_it() {
 	let p = plane();
+	// In turn with the other pen-move cells — see [`PEN_MOVES`].
+	let _turn = PEN_MOVES.lock().await;
 	let (mut a, mut b) = (Box_::new("reread_a"), Box_::new("reread_b"));
-	let e1 = doc_of(&a, &b, 1, None);
+	let e1 = doc_owning(&a, &b, 1, None, "chunk", &a.name);
 	let na = a.open(&e1);
 	b.open(&e1);
-	let mine = format!("{}/chunk", a.name);
+	let mine = "chunk".to_string();
 	let mut clients = p.chunk.subscribe();
 
 	// Another process writes epoch 2 beside a's pool — a second `Fed` on
@@ -2001,11 +2037,13 @@ async fn a_pen_that_moved_on_disk_closes_sessions_when_the_node_rereads_it() {
 #[tokio::test]
 async fn a_doc_that_hands_us_a_pen_closes_them_too() {
 	let p = plane();
+	// In turn with the other pen-move cells — see [`PEN_MOVES`].
+	let _turn = PEN_MOVES.lock().await;
 	let (mut a, mut b) = (Box_::new("gain_a"), Box_::new("gain_b"));
-	let e1 = doc_of(&a, &b, 1, None);
+	let e1 = doc_owning(&a, &b, 1, None, "chunk", &a.name);
 	a.open(&e1);
 	let nb = b.open(&e1);
-	let theirs = format!("{}/chunk", a.name);
+	let theirs = "chunk".to_string();
 	let mut clients = p.chunk.subscribe();
 
 	nb.take_doc(&a.name, &doc_owning(&a, &b, 2, None, &theirs, &b.name));
@@ -2033,8 +2071,11 @@ async fn the_old_owner_confirms_the_epoch_it_ended_up_on() {
 	serve_at(na.clone(), listener).await;
 
 	// b hands a the doc that takes a's pen away, the way the CLI's ceremony
-	// does: one short connection, and an answer or a refusal.
-	let signed = doc_owning(&a, &b, 2, Some(addr), &format!("{}/chunk", a.name), &b.name);
+	// does: one short connection, and an answer or a refusal. The dataset is
+	// not a service's name: this cell is about the confirmation, and a pen
+	// move under `chunk` would put a close on the shared fanout for
+	// [`PEN_MOVES`] to trip over.
+	let signed = doc_owning(&a, &b, 2, Some(addr), "fence_probe", &b.name);
 	let doc = signed.parse().unwrap();
 	let key = WireKey::load(&b.node_key()).unwrap();
 	let confirmed = fence_owner(&a.name, &doc, &signed, &key)
@@ -2061,7 +2102,7 @@ async fn a_peer_that_cannot_be_dialed_never_confirms() {
 	a.open(&e1);
 	b.open(&e1);
 
-	let signed = doc_owning(&a, &b, 2, Some(addr), &format!("{}/chunk", a.name), &b.name);
+	let signed = doc_owning(&a, &b, 2, Some(addr), "fence_probe", &b.name);
 	let doc = signed.parse().unwrap();
 	let key = WireKey::load(&b.node_key()).unwrap();
 	assert!(fence_owner(&a.name, &doc, &signed, &key).await.is_err());
@@ -2084,7 +2125,7 @@ fn what_a_stage_may_sign_for_is_what_the_doc_leaves_it() {
 	doc
 		.boxes
 		.insert(peer.clone(), entry([2u8; 32], "south", &[], false));
-	let theirs = format!("{peer}/chunk");
+	let theirs = "notes".to_string();
 	doc.datasets.insert(theirs.clone(), DatasetEntry {
 		write: Some(Write::Boxes(vec![peer.clone()])),
 		..Default::default()
@@ -2096,23 +2137,19 @@ fn what_a_stage_may_sign_for_is_what_the_doc_leaves_it() {
 		"a dataset this box merely holds a replica of is not a pen it may sign"
 	);
 	assert!(
-		held.contains(&format!("{me}/chunk")) && held.contains(&format!("{me}/media")),
-		"our own datasets are ours by the prefix rule, table entry or not, and \
-		 with no head sealed yet: {held:?}"
-	);
-	assert!(
-		held.contains("chunk") && held.contains("auth"),
-		"and the unprefixed names the default config actually uses: nobody \
-		 owns those, so everybody may write them and everybody may seal them"
+		held.contains("chunk") && held.contains("media") && held.contains("auth"),
+		"the default config's own names have no owner at all, so everybody may \
+		 write them and everybody may seal them — table entry or not, and with \
+		 no head sealed yet: {held:?}"
 	);
 
 	// …and the exception table wins over all of it, in the direction that
 	// matters: a pen checked out to south stops being ours when the doc says.
-	doc.datasets.insert(format!("{me}/chunk"), DatasetEntry {
+	doc.datasets.insert("chunk".into(), DatasetEntry {
 		write: Some(Write::Boxes(vec![peer.clone()])),
 		..Default::default()
 	});
-	assert!(!pens_held(&doc, &me, &[]).contains(&format!("{me}/chunk")));
+	assert!(!pens_held(&doc, &me, &[]).contains("chunk"));
 }
 
 /// **A box that is not a stage publishes heads exactly as it always did.**
@@ -2128,7 +2165,7 @@ fn what_a_stage_may_sign_for_is_what_the_doc_leaves_it() {
 #[test]
 fn a_box_that_is_not_a_stage_publishes_heads_exactly_as_before() {
 	let (mut a, b) = (Box_::new("pen_held_a"), Box_::new("pen_held_b"));
-	let (mine, theirs) = (format!("{}/chunk", a.name), format!("{}/chunk", b.name));
+	let (mine, theirs) = ("chunk".to_string(), "notes".to_string());
 	let na = a.open(&doc_owning(&a, &b, 1, None, &theirs, &b.name));
 
 	assert_eq!(na.heads.pen(), Pen::Held, "nobody elected this box a stage");
@@ -2151,7 +2188,7 @@ fn a_box_that_is_not_a_stage_publishes_heads_exactly_as_before() {
 #[test]
 fn a_stage_signs_heads_only_for_the_pens_the_doc_leaves_it() {
 	let (mut a, b) = (Box_::new("pen_stage_a"), Box_::new("pen_stage_b"));
-	let (mine, theirs) = (format!("{}/chunk", a.name), format!("{}/chunk", b.name));
+	let (mine, theirs) = ("chunk".to_string(), "notes".to_string());
 	let signed = doc_owning(&a, &b, 1, None, &theirs, &b.name);
 	let na = a.open(&signed);
 
@@ -2188,7 +2225,7 @@ fn a_stage_signs_heads_only_for_the_pens_the_doc_leaves_it() {
 #[test]
 fn a_stage_stages_only_once_the_sweep_has_seen_the_owner_go_quiet() {
 	let (mut a, b) = (Box_::new("reach_a"), Box_::new("reach_b"));
-	let theirs = format!("{}/chunk", b.name);
+	let theirs = "chunk".to_string();
 	let na = a.open(&doc_owning(&a, &b, 1, None, &theirs, &b.name));
 
 	let fence = Fence::of(na.fed.clone(), theirs.clone())
@@ -2250,11 +2287,14 @@ fn a_stage_stages_only_once_the_sweep_has_seen_the_owner_go_quiet() {
 #[test]
 fn a_doc_that_takes_our_pen_is_what_triggers_a_demotion_replay() {
 	let (mut a, b) = (Box_::new("demote_a"), Box_::new("demote_b"));
-	let mine = format!("{}/chunk", a.name);
-	let na = a.open(&doc_of(&a, &b, 1, None));
+	// Names no service answers for: this cell takes docs on the real node and
+	// those would otherwise announce a pen move on the shared fanout — see
+	// [`PEN_MOVES`].
+	let mine = "demote_pen".to_string();
+	let na = a.open(&doc_owning(&a, &b, 1, None, &mine, &a.name));
 
 	// An epoch that only fences everybody behind it moves no pen.
-	na.take_doc(&b.name, &doc_of(&a, &b, 2, None));
+	na.take_doc(&b.name, &doc_owning(&a, &b, 2, None, &mine, &a.name));
 	assert!(
 		na.demotions().is_empty(),
 		"an epoch bump that changes no owner is not a demotion"
@@ -2273,7 +2313,7 @@ fn a_doc_that_takes_our_pen_is_what_triggers_a_demotion_replay() {
 
 	// …and *gaining* a pen is the other half of the same diff. It drops
 	// sessions; it replays nothing, because nothing was owed to anybody.
-	let theirs = format!("{}/chunk", b.name);
+	let theirs = "demote_pen_two".to_string();
 	na.take_doc(&b.name, &doc_owning(&a, &b, 5, None, &theirs, &a.name));
 	assert_eq!(
 		na.demotions().len(),
@@ -2293,7 +2333,7 @@ fn a_doc_that_takes_our_pen_is_what_triggers_a_demotion_replay() {
 fn a_head_carrying_news_rides_the_wire_like_any_other() {
 	plane();
 	let (mut a, b) = (Box_::new("news_a"), Box_::new("news_b"));
-	let dataset = format!("{}/chunk", b.name);
+	let dataset = "chunk".to_string();
 	let na = a.open(&doc_owning(&a, &b, 1, None, &dataset, &b.name));
 
 	let applied: Applied = [("nina".to_owned(), "babab_dabab".to_owned())]

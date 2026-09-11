@@ -77,7 +77,8 @@ fn progra_at(box_: &Node, dir: &Path, port: u16) -> Progra {
 		fs::create_dir_all(dir.join(sub)).unwrap();
 	}
 	// The re-exec, via the harness (docs/dedup_2026-08-30.md 2.19).
-	let mut child = node::sidecar("progra::progra_child", &[("IT_PROGRA", "1".into())])
+	let mut cmd = node::sidecar("progra::progra_child", &[("IT_PROGRA", "1".into())]);
+	cmd
 		.env("LOG_LEVEL", "info")
 		.env("PROGRA_SOCKET", format!("127.0.0.1:{port}"))
 		.env("PROGRA_URL", format!("http://127.0.0.1:{port}"))
@@ -97,7 +98,10 @@ fn progra_at(box_: &Node, dir: &Path, port: u16) -> Progra {
 		.env("POOL_FOLDER", p("pool"))
 		.env("K_FAMILY", p("family.k"))
 		.env("K_NODE", p("node.k"))
-		.env("DB_PATH_LOG", p("vreji_db"))
+		.env("DB_PATH_LOG", p("vreji_db"));
+	// The box's record, so the box's box-signed cookies verify here too.
+	node::share_record_with(&mut cmd, box_, &dir.join("pool"));
+	let mut child = cmd
 		.stdin(Stdio::null())
 		.stdout(Stdio::piped())
 		.stderr(Stdio::piped())

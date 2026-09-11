@@ -367,11 +367,12 @@ dataset was an `<input list="datasets">`, and the diagnosis was not
 CSS: **Android Chrome renders a `<datalist>`'s options in the
 keyboard's suggestion strip**, not as a dropdown — which is where
 the suggestions went. It is a `<select>` now (`DatasetPick.svelte`,
-shared with Pins), an `<optgroup>` per box, and Android draws a
-native select as a bottom-sheet picker. The options are the server's:
-`DocView.known` is the pool's heads ∪ `<node>/<service>` for every
-node in force and every slepau on the spine, minus `<node>/knobs`
-— a pen on another box's own settings means nothing. The web
+shared with Pins), and Android draws a native select as a bottom-sheet
+picker. The options are the server's:
+`DocView.known` is the pool's heads ∪ the spine datasets a slepau seals
+(`auth`, `chunk`, `media`, `zarci`), minus `knobs`
+— a pen on another box's own settings means nothing. Names are bare:
+which box holds a pen is the record's `write`, never a prefix. The web
 computes nothing, and a name the doc doesn't know is not offered,
 because `PinView::of` would call that pin incomplete and offering it
 is offering a mistake.

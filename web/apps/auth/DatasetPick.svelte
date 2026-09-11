@@ -9,8 +9,9 @@
 	 * `<select>` is a bottom-sheet picker on the same phone, which is the
 	 * right thing — so this is a select, and the universe it offers is
 	 * finite because the box already knows it (`DocView.known`: the pool's
-	 * heads, plus `<node>/<service>` for every node in force and every
-	 * slepau on the spine).
+	 * heads, plus every spine dataset a slepau seals — bare names, because
+	 * which box holds a pen is the record's `write`, never something a
+	 * name says).
 	 *
 	 * The web computes nothing. A dataset the doc doesn't know is not
 	 * offered, because `PinView::of` would call that pin incomplete — and
@@ -19,7 +20,7 @@
 
 	/** `DocView.known` — every name a ceremony may name, sorted. */
 	export let known = [];
-	/** `DocView.nodes`, so a group can say which box it is. */
+	/** `DocView.nodes` — box names, for the group label. */
 	export let nodes = [];
 	/** The chosen name. Bound. */
 	export let value = "";
@@ -34,12 +35,16 @@
 	);
 
 	/**
-	 * By box, in the order `known` arrived (sorted server-side, so two
-	 * answers to one screen list the same options the same way).
+	 * Grouped by the prefix of a name, in the order `known` arrived (sorted
+	 * server-side, so two answers to one screen list the same options the
+	 * same way).
 	 *
-	 * A name with no `<prefix>/` is a pre-chapter-2 dataset — real, still
-	 * movable, owned by no box in particular — so it gets a group that says
-	 * exactly that instead of being dropped.
+	 * A dataset name is bare now (`chunk`, `auth` — `docs/family.md`'s
+	 * clean-install grammar), so every option lands in the one group, and
+	 * its label reads "no box in the name" — which is exactly true:
+	 * which box holds a pen is the record's `write`, never a name prefix.
+	 * The `/` split stays as a defensive read; no name from `known`
+	 * carries one any more.
 	 */
 	$: groups = offered.reduce((acc, d) => {
 		const [prefix, leaf] = d.includes("/") ? d.split("/") : ["", d];

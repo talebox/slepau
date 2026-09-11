@@ -52,9 +52,13 @@ fn a_fresh_boot_mints_keys_and_pool_then_asks_for_a_tty() {
 	);
 
 	// But everything before the ceremony landed:
-	// 1. PASETO keys (K_SECRET/K_PUBLIC, K_PRIVATE is legacy)
+	// 1. PASETO keys (K_SECRET/K_PUBLIC; the legacy K_PRIVATE is gone)
 	assert!(dir.join("secret.k").is_file(), "secret.k minted");
 	assert!(dir.join("public.k").is_file(), "public.k minted");
+	assert!(
+		!dir.join("private.k").exists(),
+		"private.k is not minted any more"
+	);
 
 	// 2. Pool keys + the pool itself
 	assert!(

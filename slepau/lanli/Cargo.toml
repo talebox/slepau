@@ -53,3 +53,7 @@ env_logger.workspace = true
 # and `auth::validate::KP` panics without key files. Same reason tavla
 # grows its own `keys()`: auth's `test_env` is `pub(crate)` over there.
 pasetors.workspace = true
+# The record behind the serve gate's member cookie: `test_env` mints a
+# root key and signs a one-box doc through `Fed::open(..).sign(..)`, the
+# same write auth's own `test_env` makes — and `RootKey` is what signs.
+pool.workspace = true

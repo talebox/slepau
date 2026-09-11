@@ -21,10 +21,7 @@
 //! entry whole — same field names dacru's tree journal speaks (`kind`,
 //! `size`, `mtime`, blob hash), plus the identity the journal added.
 
-use std::{
-	collections::BTreeSet,
-	sync::{Arc, RwLock},
-};
+use std::collections::BTreeSet;
 
 use common::utils::LockRecover;
 use serde::{Deserialize, Serialize};

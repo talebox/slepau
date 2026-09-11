@@ -213,11 +213,14 @@ pub async fn run() {
 	// …unless this box *was* in one. A doc that is on disk and can't be
 	// verified must not collapse into "no doc" (FED-2): that would boot an
 	// ex-owner as a federation of zero that owns everything, acking writes
-	// into datasets it signed away. So it boots **fenced** instead — reads
-	// served, every write refused with the reason — the same rule
+	// into datasets it signed away. So it boots **fenced** instead — every
+	// write refused with the reason — the same rule
 	// `DocSource` keeps at runtime, where bad bytes never widen who may
-	// write. Not fatal either, and for the same reason as the other branch:
-	// the family can still read.
+	// write. Not fatal either: the family gets the box back by putting a
+	// doc in the pool. And since the record is the session CA
+	// (`auth::session`), a torn record mints and verifies nothing — the box
+	// is session-less, not read-only, until the doc is readable
+	// (`tests/it/fed_boot.rs` pins both halves).
 	let mut closed = None;
 	let node = match fed::open(shutdown_rx.clone()) {
 		Ok(v) => v,
@@ -225,9 +228,9 @@ pub async fn run() {
 			match common::init::pool().filter(|pool| Fed::held_a_doc(pool.root())) {
 				Some(pool) => {
 					let why = format!(
-						"Your placement doc can't be read ({err}). Writes are off until \
-						 it's fixed; reads still work. Copy fed/doc.json from another box \
-						 in your family into the pool, then restart."
+						"Your placement doc can't be read ({err}). Nobody can log in until \
+						 it's fixed \u{2014} copy fed/doc.json from another box in your family \
+						 into the pool, then restart."
 					);
 					error!("[talebox] {why}");
 					closed = Some(Arc::new(Fed::closed(pool.root(), why)));

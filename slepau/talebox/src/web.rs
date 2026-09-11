@@ -367,9 +367,9 @@ enum Route {
 	/// `307` to a **member-tier** holder of a blob this box doesn't have.
 	///
 	/// A different fact from [`Route::Owner`], and kept a different variant
-	/// for it: an owner holds the *pen* for a prefix, a holder holds a copy
-	/// of one address. The redirect set is [`Doc::serving_holders`] and never
-	/// `holders_of` — see the module docs.
+	/// for it: an owner answers for the ids its name prefixes, a holder holds
+	/// a copy of one address. The redirect set is [`Doc::serving_holders`] and
+	/// never `holders_of` — see the module docs.
 	Holder {
 		node: String,
 		to: String,

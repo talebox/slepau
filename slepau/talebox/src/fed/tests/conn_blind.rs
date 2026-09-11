@@ -40,7 +40,7 @@ use tokio::{net::TcpListener, sync::mpsc};
 use super::{
 	conn_driver::{
 		Door, acked, bootstrap, copied, core_at, door, door_at, online, plucked, restored,
-		stopped, token, value_at,
+		signer, stopped, token, value_at,
 	},
 	*,
 };
@@ -184,14 +184,14 @@ static REVOKE_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// `exp` far in the past — the token a phone finds in its pocket after
 /// a long winter.
 fn expired_token(user: &str) -> String {
-	bootstrap();
-	use pasetors::{claims::Claims, public};
+	use pasetors::claims::Claims;
+	let signer = signer();
 	let mut claims = Claims::new().unwrap();
-	claims.issuer("talebox").unwrap();
-	claims.audience("talebox").unwrap();
+	claims.issuer(&signer.name).unwrap();
+	claims.audience(auth::session::AUDIENCE).unwrap();
 	claims.expiration("2001-01-01T00:00:00Z").unwrap();
 	claims.add_additional("user", user.to_owned()).unwrap();
-	public::sign(&auth::validate::KP.secret, &claims, None, None).unwrap()
+	signer.sign(&claims).expect("an expired session to sign")
 }
 
 /// One create queued with nobody home, its journal copied byte-for-byte

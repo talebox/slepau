@@ -41,10 +41,14 @@ fn campsite() -> (Doc, String, String) {
 		mobile: false,
 		pin: vec![],
 	});
-	// `tuvok/chunk`, pinned onto the Pi before the trip, owned by home.
-	let dataset = format!("{home}/chunk");
-	doc.datasets.insert(dataset, DatasetEntry {
+	// `chunk`, pinned onto the Pi before the trip, owned by home — and
+	// `media`, the Pi's own, so all three owner classes are in the record.
+	doc.datasets.insert("chunk".into(), DatasetEntry {
 		write: Some(Write::Boxes(vec![home.clone()])),
+		..Default::default()
+	});
+	doc.datasets.insert("media".into(), DatasetEntry {
+		write: Some(Write::Boxes(vec![pi.clone()])),
 		..Default::default()
 	});
 	(doc, pi, home)
@@ -76,15 +80,15 @@ enum Owner {
 #[test]
 fn the_three_valued_verdict_over_its_whole_input_space() {
 	let (doc, pi, home) = campsite();
-	let mine = format!("{pi}/chunk");
-	let theirs = format!("{home}/chunk");
+	let mine = "media";
+	let theirs = "chunk";
 
 	for owner in [Owner::Me, Owner::Elsewhere, Owner::Nobody] {
 		let dataset = match owner {
-			Owner::Me => mine.as_str(),
-			Owner::Elsewhere => theirs.as_str(),
-			// The one deliberately global unprefixed dataset: nobody owns it,
-			// so it is writable everywhere and never reaches the stage.
+			Owner::Me => mine,
+			Owner::Elsewhere => theirs,
+			// The one deliberately global dataset: nobody owns it, so it is
+			// writable everywhere and never reaches the stage.
 			Owner::Nobody => "auth",
 		};
 		for write in [false, true] {
@@ -134,12 +138,12 @@ fn the_three_valued_verdict_over_its_whole_input_space() {
 
 #[test]
 fn a_read_is_served_by_every_posture() {
-	let (doc, pi, home) = campsite();
-	let dataset = format!("{home}/chunk");
+	let (doc, pi, _) = campsite();
+	let dataset = "chunk";
 	assert_eq!(
 		decide(Ask {
 			write: false,
-			..ask(&doc, &dataset, &pi)
+			..ask(&doc, dataset, &pi)
 		}),
 		Verdict::Write,
 		"a stage is still a full verified replica; refusing reads would turn a \
@@ -149,12 +153,12 @@ fn a_read_is_served_by_every_posture() {
 
 #[test]
 fn a_reachable_owner_is_asked_never_staged_for() {
-	let (doc, pi, home) = campsite();
-	let dataset = format!("{home}/chunk");
-	assert!(decide(ask(&doc, &dataset, &pi)).is_staged());
+	let (doc, pi, _) = campsite();
+	let dataset = "chunk";
+	assert!(decide(ask(&doc, dataset, &pi)).is_staged());
 	let v = decide(Ask {
 		owner_reachable: true,
-		..ask(&doc, &dataset, &pi)
+		..ask(&doc, dataset, &pi)
 	});
 	assert!(!v.is_staged());
 	assert!(
@@ -167,10 +171,10 @@ fn a_reachable_owner_is_asked_never_staged_for() {
 #[test]
 fn stage_mode_off_is_chapter_three_byte_for_byte() {
 	let (doc, pi, home) = campsite();
-	let dataset = format!("{home}/chunk");
+	let dataset = "chunk";
 	let v = decide(Ask {
 		enabled: false,
-		..ask(&doc, &dataset, &pi)
+		..ask(&doc, dataset, &pi)
 	});
 	assert_eq!(v.owner(), Some(home.as_str()));
 	assert!(
@@ -181,11 +185,11 @@ fn stage_mode_off_is_chapter_three_byte_for_byte() {
 
 #[test]
 fn a_write_that_cannot_be_replayed_is_not_staged() {
-	let (doc, pi, home) = campsite();
-	let dataset = format!("{home}/chunk");
+	let (doc, pi, _) = campsite();
+	let dataset = "chunk";
 	let v = decide(Ask {
 		journaled: false,
-		..ask(&doc, &dataset, &pi)
+		..ask(&doc, dataset, &pi)
 	});
 	assert!(
 		matches!(v, Verdict::Fenced(_)),
@@ -215,12 +219,12 @@ fn a_federation_of_zero_stages_nothing_because_it_fences_nothing() {
 fn a_stage_never_claims_ownership() {
 	let dir = tmp("ownership");
 	let (doc, pi, home) = campsite();
-	let dataset = format!("{home}/chunk");
+	let dataset = "chunk";
 	let mut journal = Journal::open(&*dir).unwrap();
 
 	// A week at the campsite: forty writes taken on home's behalf.
 	for i in 0..40 {
-		let v = decide(ask(&doc, &dataset, &pi));
+		let v = decide(ask(&doc, dataset, &pi));
 		assert_eq!(
 			v,
 			Verdict::Staged {
@@ -244,10 +248,10 @@ fn a_stage_never_claims_ownership() {
 
 	// The doc is the only thing that says who owns what, and nothing above
 	// touched it. There is deliberately no API here that could.
-	assert_eq!(doc.owner_of(&dataset), Some(home.as_str()));
-	assert!(!doc.writable_by(&dataset, &pi));
+	assert_eq!(doc.owner_of(dataset), Some(home.as_str()));
+	assert!(!doc.writable_by(dataset, &pi));
 	assert_eq!(
-		decide(ask(&doc, &dataset, &pi)),
+		decide(ask(&doc, dataset, &pi)),
 		Verdict::Staged {
 			owner: home.clone()
 		},
@@ -259,7 +263,7 @@ fn a_stage_never_claims_ownership() {
 	assert!(matches!(
 		decide(Ask {
 			owner_reachable: true,
-			..ask(&doc, &dataset, &pi)
+			..ask(&doc, dataset, &pi)
 		}),
 		Verdict::Fenced(_)
 	));
@@ -331,13 +335,13 @@ fn a_plane_hands_its_stage_the_wires_reachability() {
 fn the_wan_coming_back_changes_the_answer_without_a_restart() {
 	let dir = tmp("wan");
 	let (doc, _pi, home) = campsite();
-	let dataset = format!("{home}/chunk");
+	let dataset = "chunk";
 	let fed = Arc::new(Fed::open(&*dir, root().public()).unwrap().as_node(key(1)));
 	fed.sign(&root(), &doc).unwrap();
 
 	let up = Arc::new(AtomicBool::new(false));
 	let seen = up.clone();
-	let fence = Fence::of(fed, &dataset)
+	let fence = Fence::of(fed, dataset)
 		.with_stage(Stage::on().reaching(move |_node| seen.load(Ordering::SeqCst)));
 
 	let write = SocketMessage {
@@ -365,10 +369,10 @@ fn the_wan_coming_back_changes_the_answer_without_a_restart() {
 fn the_doors_that_cannot_journal_are_unchanged() {
 	let dir = tmp("doors");
 	let (doc, _, home) = campsite();
-	let dataset = format!("{home}/chunk");
+	let dataset = "chunk";
 	let fed = Arc::new(Fed::open(&*dir, root().public()).unwrap().as_node(key(1)));
 	fed.sign(&root(), &doc).unwrap();
-	let fence = Fence::of(fed, &dataset).with_stage(Stage::on());
+	let fence = Fence::of(fed, dataset).with_stage(Stage::on());
 
 	// `check`/`check_socket` are `verdict` with `journaled: false`, so an
 	// HTTP `PUT /chunks` at a stage is refused and told where the pen went.

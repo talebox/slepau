@@ -81,12 +81,7 @@ pub fn pool() -> Option<&'static Pool> {
 /// workstreams B and C). If a URL-seeded boot is ever wanted again it is
 /// `Conf::var(service, "DB_INIT")` and a real endpoint, decided then.
 pub async fn init<T: DeserializeOwned + Default>(conf: &Conf) -> T {
-	init_at(
-		&conf.db_path,
-		pool(),
-		&conf.pool_dataset,
-		&conf.db_backup_folder,
-	)
+	init_at(&conf.db_path, pool(), &conf.pool_dataset)
 }
 
 /// [`init`]'s recovery ladder with its paths spelled out, so the order is
@@ -96,10 +91,9 @@ pub async fn init<T: DeserializeOwned + Default>(conf: &Conf) -> T {
 ///    wrote, and it is never older than the newest snapshot.
 /// 1. **The pool head.** The recovery path — taken when the file is
 ///    missing or unreadable — at the highest sequence the node key
-///    verifies. M1's acceptance is this line: delete the DB and the
-///    legacy backups, and the node comes back from its own pool.
-/// 1. **The legacy plaintext backups.** Kept readable, so the pool is an
-///    addition and never a one-way door.
+///    verifies. M1's acceptance is this line: delete the DB, and the node
+///    comes back from its own pool.
+/// 1. **Empty.** A box with neither has nothing to recover from.
 ///
 /// # Panics
 ///
@@ -107,22 +101,18 @@ pub async fn init<T: DeserializeOwned + Default>(conf: &Conf) -> T {
 /// ([`PoolError::FromTheFuture`]), or one that verified and still doesn't
 /// parse. Old code never loads a snapshot from the future, and a head that
 /// *exists* must never quietly become an empty DB: it would be saved back
-/// over that head within the hour. The legacy backups and the empty
-/// default are for a box with no head at all.
+/// over that head within the hour. The empty default is for a box with no
+/// head at all.
 fn init_at<T: DeserializeOwned + Default>(
 	db_path: &str,
 	pool: Option<&Pool>,
 	dataset: &str,
-	backups: &str,
 ) -> T {
 	if let Some(db) = read_db(db_path) {
 		info!("Read {db_path}");
 		return db;
 	}
 	if let Some(db) = pool.and_then(|pool| pool_head(pool, dataset)) {
-		return db;
-	}
-	if let Some(db) = newest_backup(backups) {
 		return db;
 	}
 	info!("Reading {db_path} failed, initializing empty DB");
@@ -143,8 +133,8 @@ pub(crate) fn read_db<T: DeserializeOwned>(db_path: &str) -> Option<T> {
 
 /// The dataset's highest verified head, unsealed and parsed. `None` is
 /// **no head** — a head that is there and doesn't parse never comes back
-/// as `None`: that used to walk the ladder on to the backups and the empty
-/// default, which the save loop then wrote over the real snapshot (P1;
+/// as `None`: that used to walk the ladder on to the empty default, which
+/// the save loop then wrote over the real snapshot (P1;
 /// `spine::boot::pool_head` refuses the same way).
 ///
 /// # Panics
@@ -320,31 +310,6 @@ where
 	Ok(())
 }
 
-/// Try loading the DB from the newest valid backup in `folder`
-pub(crate) fn newest_backup<T: DeserializeOwned>(folder: &str) -> Option<T> {
-	let mut backups = fs::read_dir(folder)
-		.ok()?
-		.filter_map(|e| e.ok())
-		.filter_map(|e| {
-			let name = e.file_name().into_string().ok()?;
-			let days: u64 = name.strip_suffix(".json")?.parse().ok()?;
-			Some((days, e.path()))
-		})
-		.collect::<Vec<(u64, PathBuf)>>();
-	backups.sort_unstable_by_key(|(days, _)| *days);
-
-	// Try from newest to oldest
-	for (_, path) in backups.into_iter().rev() {
-		if let Ok(db_json) = fs::read_to_string(&path) {
-			if let Ok(db) = serde_json::from_str::<T>(db_json.as_str()) {
-				info!("Recovered DB from backup {path:?}.");
-				return Some(db);
-			}
-		}
-	}
-	None
-}
-
 #[cfg(test)]
 mod tests {
 	use std::sync::{Arc, RwLock};
@@ -399,12 +364,7 @@ mod tests {
 			)
 			.unwrap();
 
-		let got: Value = init_at(
-			db_path.to_str().unwrap(),
-			Some(&pool),
-			"chunk",
-			dir.join("back").to_str().unwrap(),
-		);
+		let got: Value = init_at(db_path.to_str().unwrap(), Some(&pool), "chunk");
 		assert_eq!(got, db("file"), "the file is newer than any snapshot");
 	}
 
@@ -425,12 +385,11 @@ mod tests {
 		}
 		assert_eq!(pool.high_water("chunk").unwrap().seq, 3);
 
-		// The DB and the legacy backups are gone; nothing is left but the pool
+		// The DB file is gone; nothing is left but the pool
 		let got: Value = init_at(
 			dir.join("chunk.db.json").to_str().unwrap(),
 			Some(&pool),
 			"chunk",
-			dir.join("back").to_str().unwrap(),
 		);
 		assert_eq!(got, db("seq 3"));
 	}
@@ -449,32 +408,8 @@ mod tests {
 			)
 			.unwrap();
 
-		let got: Value = init_at(
-			db_path.to_str().unwrap(),
-			Some(&pool),
-			"chunk",
-			dir.join("back").to_str().unwrap(),
-		);
+		let got: Value = init_at(db_path.to_str().unwrap(), Some(&pool), "chunk");
 		assert_eq!(got, db("head"));
-	}
-
-	#[test]
-	fn legacy_backups_stay_readable() {
-		let dir = tmp_dir("legacy");
-		let backups = dir.join("back");
-		fs::create_dir_all(&backups).unwrap();
-		fs::write(backups.join("10.json"), db("old").to_string()).unwrap();
-		fs::write(backups.join("11.json"), db("new").to_string()).unwrap();
-		// A pool that has never sealed this dataset: migration is additive
-		let pool = tmp_pool(&dir);
-
-		let got: Value = init_at(
-			dir.join("chunk.db.json").to_str().unwrap(),
-			Some(&pool),
-			"chunk",
-			backups.to_str().unwrap(),
-		);
-		assert_eq!(got, db("new"), "the newest backup wins");
 	}
 
 	#[test]
@@ -484,15 +419,14 @@ mod tests {
 			dir.join("chunk.db.json").to_str().unwrap(),
 			Some(&tmp_pool(&dir)),
 			"chunk",
-			dir.join("back").to_str().unwrap(),
 		);
 		assert_eq!(got, Value::Null, "serde_json's Default");
 	}
 
 	/// A head that verified and still doesn't parse is not "no head": the
 	/// plain ladder stops there — as `spine::boot::pool_head` does — and
-	/// never walks on to the backups or the empty default the save loop
-	/// would then write over the real snapshot (FED-8's sibling, P1).
+	/// never walks on to the empty default the save loop would then write
+	/// over the real snapshot (FED-8's sibling, P1).
 	#[test]
 	#[should_panic(expected = "Refusing to boot")]
 	fn a_verified_head_that_doesnt_parse_refuses_to_boot_rather_than_starting_empty() {
@@ -505,7 +439,6 @@ mod tests {
 			dir.join("chunk.db.json").to_str().unwrap(),
 			Some(&pool),
 			"chunk",
-			dir.join("back").to_str().unwrap(),
 		);
 	}
 
@@ -541,18 +474,13 @@ mod tests {
 			}))
 			.unwrap();
 
-		// A legacy backup sitting right there must not tempt it into
-		// booting: a snapshot it can't read is a reason to stop, not to
-		// quietly pick something older and start overwriting.
-		let backups = dir.join("back");
-		fs::create_dir_all(&backups).unwrap();
-		fs::write(backups.join("10.json"), db("old").to_string()).unwrap();
-
+		// A head this build cannot read must not tempt it into booting: a
+		// snapshot it can't read is a reason to stop, not to quietly pick
+		// something older and start overwriting.
 		let _: Value = init_at(
 			dir.join("chunk.db.json").to_str().unwrap(),
 			Some(&pool),
 			"chunk",
-			backups.to_str().unwrap(),
 		);
 	}
 

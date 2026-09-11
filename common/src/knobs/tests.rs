@@ -93,17 +93,6 @@ fn an_env_string_arrives_in_the_knobs_own_shape() {
 		"comma-separated, trimmed"
 	);
 
-	let on =
-		|v: &'static str| move |key: &str| (key == "DB_BACKUP_LEGACY").then(|| v.to_owned());
-	assert_eq!(
-		resolve_from("storage.plaintext_copies", &BTreeMap::new(), on("0")).0,
-		json!(false)
-	);
-	assert_eq!(
-		resolve_from("storage.plaintext_copies", &BTreeMap::new(), on("1")).0,
-		json!(true)
-	);
-
 	let days = |key: &str| (key == "POOL_SCRUB_EVERY_SECS").then(|| "3600".to_owned());
 	assert_eq!(
 		resolve_from("storage.scrub_every", &BTreeMap::new(), days).0,

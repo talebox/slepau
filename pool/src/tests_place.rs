@@ -374,9 +374,15 @@ fn a_drained_box_takes_nothing_new_and_its_history_stands() {
 	let (pool, _dir, blobs) = wired("drained", wire.clone());
 
 	// Enrolled like any peer in the record, with history of its own: a head
-	// over a manifest sealed elsewhere.
+	// over a manifest sealed elsewhere. The record names it the writer of
+	// `tank` — this box only holds that history, it never holds the pen.
 	let drained = NodeKey::mint();
 	pool.enroll([drained.public()]);
+	let dataset = "tank";
+	pool.bind_owners(
+		BTreeMap::from([("tuvok".to_string(), drained.public())]),
+		BTreeMap::from([(dataset.to_string(), "tuvok".to_string())]),
+	);
 	let theirs = dbish(1_000, 157);
 	let (scratch, _) = pool
 		.snapshot("scratch", &theirs, &Budget::unlimited())
@@ -384,7 +390,7 @@ fn a_drained_box_takes_nothing_new_and_its_history_stands() {
 	fs::remove_dir_all(pool.root().join("heads/scratch")).unwrap();
 	let head = drained.sign(Head {
 		format: HEAD_FORMAT,
-		dataset: "tuvok/chunk".into(),
+		dataset: dataset.into(),
 		manifest: scratch.head.manifest,
 		seq: 1,
 		secs: crate::now_secs(),
@@ -427,10 +433,7 @@ fn a_drained_box_takes_nothing_new_and_its_history_stands() {
 	assert_eq!(healed.worst_copies, 1);
 
 	// But its history still stands: read, restored, and never swept.
-	assert_eq!(
-		pool.latest_head("tuvok/chunk").unwrap().as_ref(),
-		Some(&head)
-	);
+	assert_eq!(pool.latest_head(dataset).unwrap().as_ref(), Some(&head));
 	assert_eq!(
 		pool.restore_head_by(&head, &drained.public()).unwrap(),
 		theirs
@@ -705,7 +708,7 @@ fn heal_survives_an_unreadable_manifest_and_gc_refuses_to() {
 		.snapshot("chunk", &dbish(2_000, 89), &Budget::unlimited())
 		.unwrap();
 	let (fine, _) = pool
-		.snapshot("tuvok/chunk", &dbish(2_000, 97), &Budget::unlimited())
+		.snapshot("tank", &dbish(2_000, 97), &Budget::unlimited())
 		.unwrap();
 	pool.store().delete(&broken.head.manifest).unwrap();
 
@@ -839,7 +842,7 @@ fn a_partition_blocks_the_sweep_but_not_the_marking() {
 	// days ago, which from here is exactly what a partition looks like.
 	let (mine, _) = pool.snapshot("chunk", &data, &Budget::unlimited()).unwrap();
 	let (theirs, _) = pool
-		.snapshot("tuvok/chunk", &dbish(1_000, 73), &Budget::unlimited())
+		.snapshot("tank", &dbish(1_000, 73), &Budget::unlimited())
 		.unwrap();
 	pool
 		.heads()
@@ -864,7 +867,7 @@ fn a_partition_blocks_the_sweep_but_not_the_marking() {
 	else {
 		panic!("the freshness gate, not another one: {skipped:?}");
 	};
-	assert_eq!(dataset, "tuvok/chunk");
+	assert_eq!(dataset, "tank");
 	assert!(head_age_secs.unwrap() > SECS_IN_DAY);
 
 	// Nothing was deleted: not the orphan, not a head retention would have

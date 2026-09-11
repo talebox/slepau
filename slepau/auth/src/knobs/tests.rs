@@ -2,6 +2,10 @@
 //! promises that are easy to lose — a secret never comes back out, and a
 //! save is one group's worth.
 
+use std::{fs, path::PathBuf};
+
+use common::federation::{DatasetEntry, Doc, Fed, Write};
+use pool::release::RootKey;
 use serde_json::json;
 
 use super::*;
@@ -145,5 +149,64 @@ fn a_restore_never_overwrites_what_the_disk_already_says() {
 	// No pool here, so this returns early anyway — the assertion is that it
 	// leaves the file alone, whatever it found.
 	materialize(None, "lusab");
+	assert_eq!(common::knobs::text("assistant.name"), "Ada");
+}
+
+/// A box with its own pool and a signed record inside it — one node, one
+/// key, the shape a real boot has. Leaked, because [`seal`] takes the
+/// `&'static` handle `common::init::pool` hands production.
+fn box_with_a_record(test: &str) -> (&'static Pool, String) {
+	let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.tmp"))
+		.join(format!("test_auth_knobs_{test}"));
+	fs::remove_dir_all(&dir).ok();
+	fs::create_dir_all(&dir).unwrap();
+
+	let pool = Box::leak(Box::new(
+		Pool::open_at(dir.join("pool"), &dir.join("family.k"), &dir.join("node.k")).unwrap(),
+	));
+	let root = RootKey::load_or_mint(&dir.join("root.k"), &dir.join("root.pub")).unwrap();
+	let fed = Fed::open(&dir.join("pool"), root.public()).unwrap();
+	let me = pool.node_public();
+	let name = Doc::node_name(&me);
+	let mut doc =
+		Doc::bootstrap_at(&name, me, "test", vec!["http://me.example:4000".into()]);
+	// Box-local, said the record's way: one named writer. A name that
+	// carried the box would be the prefix world's spelling, and the pool
+	// refuses it before a head moves.
+	doc.datasets.insert(DATASET.into(), DatasetEntry {
+		write: Some(Write::Boxes(vec![name.clone()])),
+		..Default::default()
+	});
+	fed.sign(&root, &doc).unwrap();
+	pool.enroll(doc.enrolled());
+	let (keys, owners) = doc.owner_maps();
+	pool.bind_owners(keys, owners);
+	(pool, name)
+}
+
+/// **A save survives the pool.** The cell the production casualty asked for:
+/// `seal` spelled the dataset `<node>/knobs`, which the clean-strip grammar
+/// refuses — so every seal was refused with a line in the log and no head,
+/// and a restored box came back with nothing. Under the bare name the round
+/// trip is whole: seal, then materialize with no `knobs.json` on the disk.
+#[test]
+fn the_boxs_choices_seal_and_materialize_on_a_box_with_a_record() {
+	let _guard = test_env::knobs_guard();
+	let (pool, node) = box_with_a_record("roundtrip");
+
+	save(&set("assistant", &[("assistant.name", json!("Ada"))])).unwrap();
+	seal(Some(pool), &node, &common::knobs::turned());
+
+	let head = pool
+		.latest_head(DATASET)
+		.expect("the pool reads")
+		.expect("a head under the bare name");
+	assert_eq!(head.head.dataset, DATASET);
+	assert_eq!(head.node, pool.node_public(), "the box's own snapshot");
+
+	// A restored box has no `knobs.json`: materialize is the whole way back.
+	fs::remove_file(common::knobs::KNOBS_PATH.as_str()).unwrap();
+	common::knobs::forget();
+	materialize(Some(pool), &node);
 	assert_eq!(common::knobs::text("assistant.name"), "Ada");
 }

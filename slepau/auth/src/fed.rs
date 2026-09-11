@@ -56,7 +56,7 @@ use std::{
 use axum::{Json, response::IntoResponse};
 use common::{
 	error::Kind,
-	federation::{BoxEntry, DOC_FORMAT, DatasetEntry, Doc, Fed, SignedDoc, Tier, Write},
+	federation::{BoxEntry, DOC_FORMAT, Doc, Fed, SignedDoc, Tier, Write},
 	gossip::Gossip,
 	utils::DbError,
 	wire::{SealedKey, Wire, WireHandle, WireKey},
@@ -682,8 +682,26 @@ impl Ceremony {
 
 	// ── b. the flip ──────────────────────────────────────────────────────
 
-	/// Checkout/return: writes a `[datasets.*]` ownership exception, or
-	/// removes one, and signs epoch+1.
+	/// **Test-only: gives a dataset a pen to move.** After the clean strip a
+	/// name says nothing — ownership is the record's `write` — and a fresh
+	/// record owns no bare dataset, so a flip has nothing to move until one
+	/// was written. Tests seed it here, through this box's own `Fed`, so the
+	/// record in memory and the record on disk stay one record.
+	#[cfg(test)]
+	pub(crate) fn seed_owner(&self, dataset: &str, owner: &str) -> Result<(), Refused> {
+		let doc = self.in_force()?;
+		let mut next = (*doc).clone();
+		next.datasets.entry(dataset.to_owned()).or_default().write =
+			Some(Write::Boxes(vec![owner.to_owned()]));
+		// `Fed::sign` and not `Ceremony::sign`: seeding is fixture setup, not
+		// a ceremony, so it wakes no wire and reports no delivery.
+		self.fed()?.sign(&self.root_key()?, &next)?;
+		Ok(())
+	}
+
+	/// Moves a pen: writes a `[datasets.*]` `write` naming the new owner and
+	/// signs epoch+1. A flip back is another write, not a deletion — a bare
+	/// name has no default owner to fall back to.
 	///
 	/// `dry_run` answers "what would this do" without signing, which is what
 	/// the screen shows before the button is live. Same code path, so the
@@ -749,8 +767,8 @@ impl Ceremony {
 				"the flip",
 				format!(
 					"'{dataset}' has no owner in this doc, so there is no pen to move. \
-					 Ownership follows the prefix: a dataset whose first quint names no \
-					 node is local everywhere, which is chapter 2 and works fine."
+					 Only a dataset whose `write` names exactly one box has one; a `member` \
+					 write names nobody in particular and is local everywhere."
 				),
 			));
 		};
@@ -772,35 +790,17 @@ impl Ceremony {
 			));
 		}
 
-		// The *return* half: putting a dataset back with the node that mints
-		// its prefix deletes the exception rather than writing a second one,
-		// so a doc that has been checked out and back reads exactly like one
-		// that never moved.
-		let returning =
-			doc.owner_of_prefix(Heads::prefix_of(dataset).unwrap_or_default()) == Some(to);
+		// The pen moves by its one spelling: the dataset gains a `write`
+		// naming the box that now holds it.
 		let mut next = (*doc).clone();
-		if returning {
-			// Other overrides are a different decision and survive the flip;
-			// only the writer line goes — and if that was all the entry said,
-			// the entry goes with it, so a record that came back reads like
-			// one that never left.
-			if let Some(entry) = next.datasets.get_mut(dataset) {
-				entry.write = None;
-			}
-			if next.datasets.get(dataset) == Some(&DatasetEntry::default()) {
-				next.datasets.remove(dataset);
-			}
-		} else {
-			next.datasets.entry(dataset.to_owned()).or_default().write =
-				Some(Write::Boxes(vec![to.to_owned()]));
-		}
+		next.datasets.entry(dataset.to_owned()).or_default().write =
+			Some(Write::Boxes(vec![to.to_owned()]));
 
 		if dry_run {
 			return Ok(FlipPlan {
 				dataset: dataset.to_owned(),
 				from,
 				to: to.to_owned(),
-				returning,
 				deliverable,
 				dead,
 				signed: false,
@@ -903,7 +903,6 @@ impl Ceremony {
 			dataset: dataset.to_owned(),
 			from,
 			to: to.to_owned(),
-			returning,
 			deliverable,
 			dead,
 			signed: true,
@@ -1254,25 +1253,23 @@ impl Ceremony {
 	/// Every dataset name a ceremony may name — see [`DocView::known`].
 	///
 	/// The heads first, because a pool holding something the doc never
-	/// predicted (a rename mid-migration, a dataset from a chapter that is
-	/// gone) is still a dataset somebody may need to move a pen for; then
-	/// the doc's own product, because a box that has not sealed its media
-	/// yet still has a `<node>/media` to place. Deduplicated and sorted, so
+	/// predicted (a dataset from a chapter that is gone) is still a dataset
+	/// somebody may need to move a pen for; then the spine's own names,
+	/// because a box that has not sealed its media yet still has media to
+	/// place. Names are bare — which box holds a pen is the record's `write`,
+	/// never something a name says — and [`NOT_A_PEN`] is filtered because a
+	/// pen on a box's own choices means nothing. Deduplicated and sorted, so
 	/// two answers to the same screen list the same options in the same
 	/// order.
-	fn known(&self, doc: &Doc) -> Vec<String> {
+	fn known(&self) -> Vec<String> {
 		let mut out: BTreeSet<String> = self
 			.pool
 			.and_then(|pool| pool.datasets().ok())
 			.unwrap_or_default()
 			.into_iter()
 			.collect();
-		for name in doc.boxes.keys() {
-			for service in common::conf::SEALS {
-				out.insert(format!("{name}/{service}"));
-			}
-		}
-		out.retain(|d| d.rsplit('/').next() != Some(NOT_A_PEN));
+		out.extend(common::conf::SEALS.iter().map(|s| (*s).to_owned()));
+		out.retain(|d| d != NOT_A_PEN);
 		out.into_iter().collect()
 	}
 
@@ -1329,7 +1326,7 @@ impl Ceremony {
 					pins: entry.pin.iter().map(|p| PinView::of(p)).collect(),
 				})
 				.collect(),
-			known: self.known(&doc),
+			known: self.known(),
 			datasets: doc
 				.datasets
 				.keys()
@@ -1341,10 +1338,6 @@ impl Ceremony {
 						_ => return None,
 					};
 					Some(DatasetView {
-						default_owner: Heads::prefix_of(dataset)
-							.and_then(|p| doc.owner_of_prefix(p))
-							.unwrap_or_default()
-							.to_owned(),
 						dataset: dataset.clone(),
 						owner,
 					})
@@ -1401,14 +1394,13 @@ pub struct DocView {
 	/// [`Self::datasets`] is the wrong list for a picker and right for what
 	/// it is: exceptions, the "pens moved" table. A screen built from it
 	/// would offer nothing on a healthy box. So this one is the union of
-	/// what the pool has actually sealed and what the doc makes possible —
-	/// `<node>/<service>` for every node in force and every slepau on the
-	/// spine ([`common::conf::SEALS`]) — which is exactly the set a flip or
-	/// a pin can name without `PinView::of` calling it incomplete.
+	/// what the pool has actually sealed and what the spine makes possible —
+	/// every dataset name in [`common::conf::SEALS`], bare — which is exactly
+	/// the set a flip or a pin can name without `PinView::of` calling it
+	/// incomplete.
 	///
-	/// The box's own choices (`<node>/knobs`) are left out: a pen on another
-	/// box's settings means nothing, so offering to move one is offering a
-	/// mistake.
+	/// The box's own choices (`knobs`) are left out: a pen on another box's
+	/// settings means nothing, so offering to move one is offering a mistake.
 	pub known: Vec<String>,
 }
 
@@ -1435,10 +1427,6 @@ pub struct NodeView {
 pub struct DatasetView {
 	pub dataset: String,
 	pub owner: String,
-	/// Who would own it with no exception written — the node that mints its
-	/// prefix. Flipping back to this one is a *return*, and deletes the
-	/// exception.
-	pub default_owner: String,
 }
 
 /// One pin, and whether it is a whole campsite or half of one.
@@ -1636,9 +1624,6 @@ pub struct FlipPlan {
 	/// Who holds the pen now.
 	pub from: String,
 	pub to: String,
-	/// True when this puts the dataset back with the node that mints its
-	/// prefix — the *return* half, which removes the exception.
-	pub returning: bool,
 	pub deliverable: Deliverable,
 	/// A human attested that the old owner is dead.
 	pub dead: bool,

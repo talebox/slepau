@@ -20,10 +20,3 @@ POOL_SEAL_PACE_MS="0"
 # How often every blob is re-hashed against its address. A day; the test
 # lanes turn it down to seconds to watch a scrub find a damaged one.
 POOL_SCRUB_EVERY_SECS="86400"
-
-# Plaintext JSON dumps beside an encrypted pool. Kept for now — init()
-# still reads them, so the pool is an addition and not a one-way door —
-# and bounded by the pool's own retention shape. Flip to "0" once the
-# pool is trusted; M2's exit hatch is what earns deleting them.
-DB_BACKUP_LEGACY="1"
-DB_BACKUP_KEEP="90d,12m"

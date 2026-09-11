@@ -42,3 +42,9 @@ pocket/
 /web/tests/fixtures/diffs.json
 
 .claude
+
+# `common::knobs` state and the default pool folder, when a test/dev run
+# starts in a crate dir with no env (auth pins these under .tmp; these
+# catch a binary that did not).
+knobs.state.json
+db_pool/

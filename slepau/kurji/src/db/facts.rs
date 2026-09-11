@@ -11,7 +11,6 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use common::utils::LockRecover;
 use serde::{Deserialize, Serialize};
 
 use super::{DB, MediaId, probe::Probe, taken::Taken};
@@ -108,6 +107,8 @@ impl DB {
 
 #[cfg(test)]
 mod test {
+	use common::utils::LockRecover;
+
 	use super::*;
 	use crate::db::{Media, meta::FileMeta};
 

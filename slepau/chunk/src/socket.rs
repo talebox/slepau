@@ -19,7 +19,7 @@ use common::{
 		upgrade_socket,
 	},
 	stage::Verdict,
-	utils::{DbError, LockedAtomic, REGEX_TITLE},
+	utils::{DbError, LockedAtomic},
 	vreji::log_actor_id,
 };
 use log::warn;
@@ -28,7 +28,8 @@ use serde_json::{Value, json};
 use crate::{
 	db::{
 		self, DB,
-		chunk::ChunkId,
+		chunk::{Chunk as ChunkRecord, ChunkId},
+		conflict,
 		dbchunk::DBChunk,
 		def::Landed,
 		ops::{OpId, OpOutcome, Outcome},
@@ -694,42 +695,6 @@ pub(crate) struct Write {
 	pub at: Option<u64>,
 }
 
-/// Builds a conflict copy's value out of the write that lost the race:
-/// the writer's text verbatim, its title suffixed with the op so a human
-/// can tell the two apart, the original added as a parent (so the copy
-/// surfaces in place, under what it forked from), and the marker the
-/// inbox keys off.
-fn conflict_value(value: &str, original: ChunkId, op: &str) -> String {
-	let original = original.to_quint();
-	let mut out = match REGEX_TITLE.captures(value) {
-		Some(c) => {
-			let title = c.get(1).map(|m| m.as_str().trim()).unwrap_or("Conflict");
-			let mut parents = c
-				.get(2)
-				.map(|m| {
-					m.as_str()
-						.split(',')
-						.map(|v| v.trim().to_owned())
-						.filter(|v| !v.is_empty())
-						.collect::<Vec<_>>()
-				})
-				.unwrap_or_default();
-			if !parents.contains(&original) {
-				parents.push(original.clone());
-			}
-			let rest = &value[c.get(0).unwrap().end()..];
-			format!("# {title} ({op}) -> {}\n{rest}", parents.join(", "))
-		},
-		// No title line to hang the parent off: give the copy one
-		None => format!("# Conflict ({op}) -> {original}\n{value}"),
-	};
-	if !out.ends_with('\n') {
-		out.push('\n');
-	}
-	out.push_str(&format!("{CONFLICT_OF}: {original}\n"));
-	out
-}
-
 /// Ok reply for a journaled write. `outcome` says what the owner did;
 /// `seq` says which snapshot will make it durable, and is what the
 /// client's journal keys its awaiting-durable tail on. Chapter 3 upgrades
@@ -738,6 +703,7 @@ fn conflict_value(value: &str, original: ChunkId, op: &str) -> String {
 fn outcome_reply(v: &OpOutcome) -> Result<Option<SocketMessage>, String> {
 	Ok(Some((&json!(v)).into()))
 }
+
 /// What a refused write tells the person. The sentence when there is one
 /// — a loop on line 1 is something they can act on, and the editor shows
 /// this text as it is — and the error's name otherwise (`NotFound`,
@@ -903,6 +869,12 @@ pub(crate) fn write_journaled(
 	// journaled after it has landed locally and before the client is told
 	// anything. A crash in that window loses the entry here, and the
 	// client's own journal — which has had no ack — sends it again.
+	//
+	// The op the *fact* will carry: the author's own when the write was
+	// journaled, and a minted one otherwise — a base-carrying write with no
+	// op still needs a name for its fact, or a union would re-deliver it
+	// forever.
+	let fact_op = op.clone().unwrap_or_else(common::socket::mint_op);
 	let journal_base = base.clone();
 	let record = |db: &LockedAtomic<DB>, mut outcome: OpOutcome| {
 		match (&staged, staging) {
@@ -991,7 +963,7 @@ pub(crate) fn write_journaled(
 	// anyone's note is taken.
 	let Some(base) = base else {
 		let db_chunk = DBChunk::from((Some(id), value.as_str(), user));
-		let created = db::write(db).create(db_chunk, user);
+		let created = db::write(db).create_journaled(db_chunk, user, &fact_op);
 		return match created {
 			Ok(Some(users_to_notify)) => {
 				ctx
@@ -1020,7 +992,7 @@ pub(crate) fn write_journaled(
 	// Bound the guard to this statement: recording the op below wants
 	// the same lock.
 	let db_chunk: DBChunk = (id, value.as_str()).into();
-	let updated = db::write(db).fast_forward(db_chunk, user, &base);
+	let updated = db::write(db).fast_forward_journaled(db_chunk, user, &base, &fact_op);
 	match updated {
 		Ok(Some(applied)) => {
 			broadcast_edit(ctx, applied, user, &badges);
@@ -1041,7 +1013,11 @@ pub(crate) fn write_journaled(
 	}
 
 	// 5. Stale base. Nothing is merged and nothing is lost: the write
-	// lands beside the original, as a copy the writer owns.
+	// lands beside the original, as a copy the writer owns. The copy's id
+	// is derived from the op that lost, so every replica that folds this
+	// write computes the same one (`db::conflict`); the fact the log keeps
+	// is the loser itself, which is what lets a fold reproduce the copy
+	// without ever seeing a local choice.
 	//
 	// Readers don't get a copy — offline or not, they were never allowed
 	// to write, and a copy would be a write we invented for them.
@@ -1053,15 +1029,25 @@ pub(crate) fn write_journaled(
 		return Ok(Journaled::Refused("AuthError".into()));
 	}
 
-	// Without an op there's no name to tell the copies apart by
-	let op_name = op.clone().unwrap_or_else(common::socket::mint_op);
-	let copy = DBChunk::from((None, conflict_value(&value, id, &op_name).as_str(), user));
+	// The write as it would have stood: the record the detail comes from,
+	// whole — owner, stamps and all — so the copy is a function of a fact,
+	// not of this box's clock.
+	let now = common::utils::get_secs();
+	let loser = ChunkRecord {
+		id,
+		value: value.clone(),
+		owner: user.to_owned(),
+		created: now,
+		modified: now,
+	};
+	let copy = DBChunk::from(conflict::copy_of(&loser, user, &fact_op));
 	let conflict_id = copy.chunk().id;
 	let mut users = copy.access_users();
-	let users_to_notify = match db::write(db).set_chunk(copy, user) {
-		Ok(v) => v,
-		Err(err) => return Ok(Journaled::Refused(reason(&err))),
-	};
+	let users_to_notify =
+		match db::write(db).land_conflict(&loser, copy, &base, &fact_op, user) {
+			Ok(v) => v,
+			Err(err) => return Ok(Journaled::Refused(reason(&err))),
+		};
 	users.extend(users_to_notify);
 	// Everyone who can see either side hears about it, the writer included
 	// (they're the one with an inbox to refresh)
@@ -1099,6 +1085,7 @@ mod tests {
 	use tokio::sync::broadcast;
 
 	use super::*;
+	use crate::db::conflict::conflict_value;
 
 	/// Set by `broadcast_edit` if an echo was ever built with the write
 	/// guard still held — see `an_edit_echo_is_built_after_the_guard`.
@@ -3053,6 +3040,76 @@ mod tests {
 		.unwrap()
 		.unwrap();
 		assert!(body_as::<Cargo>(&r).entries.is_empty());
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// The same doc as [`flipped`], but the dataset is member-writable:
+	/// any enrolled, non-blind box may write it, so no box is "not the pen".
+	fn member_writable(dir: &std::path::Path) -> Fence {
+		use common::federation::{BoxEntry, DatasetEntry, Doc, Fed, Write};
+		use pool::release::RootKey;
+		let (kilim, south) = (Doc::node_name(&[1u8; 32]), Doc::node_name(&[2u8; 32]));
+		let mut doc = Doc::bootstrap(&kilim, [1u8; 32], "kilim");
+		doc.boxes.insert(south, BoxEntry {
+			key: [2u8; 32],
+			household: "south".into(),
+			share: 1,
+			at: vec!["https://south.example:4000".into()],
+			root: false,
+			blind: false,
+			mobile: false,
+			pin: vec![],
+		});
+		doc.datasets.insert(format!("{kilim}/chunk"), DatasetEntry {
+			write: Some(Write::Member),
+			..Default::default()
+		});
+		let root = RootKey::from_bytes([7u8; 32]);
+		let fed = Arc::new(Fed::open(dir, root.public()).unwrap().as_node([1u8; 32]));
+		fed.sign(&root, &doc).unwrap();
+		Fence::of(fed, format!("{kilim}/chunk"))
+	}
+
+	/// **Several writers, not one pen.** On a member-writable dataset a
+	/// fact lands at the box it arrives at — the fold is what makes that
+	/// safe — and this box then holds it as news it can carry onward. The
+	/// one-writer refusal above is not weakened: it is the same fence
+	/// asked of a dataset that names one writer.
+	#[test]
+	fn a_member_writable_dataset_is_taken_where_it_lands() {
+		let (db, ctx, _rx) = test_setup();
+		let dir =
+			std::env::temp_dir().join(format!("chunk_union_{}_member", std::process::id()));
+		std::fs::remove_dir_all(&dir).ok();
+		let fence = member_writable(&dir);
+		let id = ChunkId::from(47u32);
+
+		let r = super::dispatch(
+			union_msg("union/cargo", &Cargo {
+				dataset: String::new(),
+				entries: vec![carried("john", id, "babab_dabaf", "# Notes\n", None)],
+			}),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+			&None,
+			None,
+			&fence,
+		)
+		.unwrap()
+		.unwrap();
+		let landings: Landings = body_as(&r);
+		assert_eq!(
+			landings.landings[0].outcome,
+			Some(client::journal::Outcome::Created),
+			"the write landed where it arrived"
+		);
+		assert!(db.rlock().get_chunk_(id).is_some());
+		assert!(
+			db.rlock().op_seen("john", "babab_dabaf").is_some(),
+			"and this box now holds it as news it can carry onward"
+		);
 		std::fs::remove_dir_all(&dir).ok();
 	}
 

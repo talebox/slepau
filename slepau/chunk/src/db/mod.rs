@@ -120,11 +120,17 @@ impl Drop for WriteGuard<'_> {
 }
 
 pub mod chunk;
+/// Conflict copies: the loser's id and value, derived from its own op so
+/// every replica computes the same copy (`docs/replication.md`).
+pub mod conflict;
 pub mod dbchunk;
 /// The on-disk shape, and the operations that keep the live one in step.
 /// Public because [`def::DBData`] **is** what a pool snapshot contains, and
 /// [`crate::canon`] reads one back out rather than restating its fields.
 pub mod def;
+/// chunk's fold: a set of facts to state, with no arrival order, wall time
+/// or local history in it (`docs/replication.md`, "The engine").
+pub mod fold;
 /// The notes and their links as one immutable snapshot — the read API.
 pub mod graph;
 /// Note history: the retention window behind undo and the trash.

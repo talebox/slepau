@@ -135,12 +135,17 @@ impl DB {
 				chunks_del: to_remove.iter().map(|record| record.id).collect(),
 				..Default::default()
 			};
+			// Each tombstone is a fact of its own: the author's op (this box
+			// mints it — deletes are never journaled by a client) and the
+			// words it took, so a fold places it against the right version.
 			let ops = to_remove
 				.iter()
 				.map(|record| Op::ChunkDel {
 					id: record.id,
 					owner: record.owner.clone(),
 					at,
+					op_id: common::socket::mint_op(),
+					base: Some(fnv1a(&record.value).to_string()),
 				})
 				.collect();
 			let mut touched: Vec<ChunkId> = to_remove.iter().map(|record| record.id).collect();
@@ -173,8 +178,41 @@ impl DB {
 	///
 	pub fn set_chunk(
 		&mut self,
+		chunk: DBChunk,
+		user: &str,
+	) -> Result<HashSet<String>, DbError> {
+		self.put_chunk(chunk, user, Journal::Auto)
+	}
+
+	/// **The losing half of a race.** The copy row goes in through the
+	/// ordinary graph door; the fact the log carries is the write that lost
+	/// — the fold and every replay derive the copy from it, so all replicas
+	/// name the same one ([`super::conflict`]). Nothing on the main line
+	/// moves.
+	pub(crate) fn land_conflict(
+		&mut self,
+		loser: &Chunk,
+		copy: DBChunk,
+		base: &str,
+		op: &str,
+		user: &str,
+	) -> Result<HashSet<String>, DbError> {
+		self.put_chunk(
+			copy,
+			user,
+			Journal::Fact(Op::ChunkSet {
+				chunk: Box::new(loser.clone()),
+				op_id: op.to_owned(),
+				base: Some(base.to_owned()),
+			}),
+		)
+	}
+
+	fn put_chunk(
+		&mut self,
 		mut chunk: DBChunk,
 		user: &str,
+		journal: Journal,
 	) -> Result<HashSet<String>, DbError> {
 		// public assertion
 		if user == "public" {
@@ -207,6 +245,11 @@ impl DB {
 			},
 		}
 
+		// The value hash this write was made against: what the fold checks a
+		// later `base` against, and what a conflict copy derives from. `was`
+		// is about to move into history, so it is read first.
+		let base = was.as_ref().map(|was| fnv1a(&was.value).to_string());
+
 		// Into the graph: links resolved, a loop refused before anything
 		// moves. The stored post-state (owner set, `modified` stamped) comes
 		// back whole — and so does any name this note's arrival left
@@ -225,16 +268,24 @@ impl DB {
 			self.restate_history(&mut rows, vec![id]);
 		}
 
-		// Write-through: the row, and a `ChunkSet` carried whole so a
-		// replay is an upsert (and folds the same history step)
+		// Write-through: the row, and the fact it leaves — a `ChunkSet`
+		// carried whole so a replay is an upsert (and folds the same history
+		// step). A journaled write leaves the author's op; the rest mint one.
 		if self.spine.is_some() {
-			self.commit(
-				rows,
-				vec![Op::ChunkSet {
+			let fact = match journal {
+				Journal::Auto => Op::ChunkSet {
 					chunk: Box::new(stored),
-				}],
-				user,
-			);
+					op_id: common::socket::mint_op(),
+					base,
+				},
+				Journal::Named(op_id) => Op::ChunkSet {
+					chunk: Box::new(stored),
+					op_id,
+					base,
+				},
+				Journal::Fact(fact) => fact,
+			};
+			self.commit(rows, vec![fact], user);
 		}
 
 		Ok(diff_users)
@@ -251,13 +302,34 @@ impl DB {
 		chunk: DBChunk,
 		user: &str,
 	) -> Result<Option<HashSet<String>>, DbError> {
+		self.create_with(chunk, user, None)
+	}
+
+	/// [`DB::create`] for a journaled write: the fact carries the author's
+	/// own op id.
+	pub(crate) fn create_journaled(
+		&mut self,
+		chunk: DBChunk,
+		user: &str,
+		op: &str,
+	) -> Result<Option<HashSet<String>>, DbError> {
+		self.create_with(chunk, user, Some(op.to_owned()))
+	}
+
+	fn create_with(
+		&mut self,
+		chunk: DBChunk,
+		user: &str,
+		op: Option<String>,
+	) -> Result<Option<HashSet<String>>, DbError> {
 		if user == "public" {
 			return Err(DbError::AuthError);
 		}
 		if self.contains(chunk.chunk().id) {
 			return Ok(None);
 		}
-		self.set_chunk(chunk, user).map(Some)
+		let journal = op.map_or(Journal::Auto, Journal::Named);
+		self.put_chunk(chunk, user, journal).map(Some)
 	}
 
 	/// **The steps back a user may take on a note, newest first.**
@@ -362,13 +434,23 @@ impl DB {
 
 	/// Chunk update called by socket, adds `diff` information to returned Result
 	pub fn update_chunk(&mut self, chunk: DBChunk, user: &str) -> Result<Landed, DbError> {
+		self.update_chunk_with(chunk, user, None)
+	}
+
+	fn update_chunk_with(
+		&mut self,
+		chunk: DBChunk,
+		user: &str,
+		op: Option<String>,
+	) -> Result<Landed, DbError> {
 		let id = chunk.chunk().id;
 		let last_value = self
 			.get_chunk(id, user)
 			.map(|v| v.chunk().value.clone())
 			.ok_or(DbError::NotFound)?;
 		let value = chunk.chunk().value.clone();
-		let users_to_notify = self.set_chunk(chunk, user)?;
+		let journal = op.map_or(Journal::Auto, Journal::Named);
+		let users_to_notify = self.put_chunk(chunk, user, journal)?;
 		let chunk = self.get_chunk(id, user).ok_or(DbError::NotFound)?;
 		Ok(Landed {
 			users_to_notify,
@@ -402,6 +484,28 @@ impl DB {
 		user: &str,
 		base: &str,
 	) -> Result<Option<Landed>, DbError> {
+		self.fast_forward_with(chunk, user, base, None)
+	}
+
+	/// [`DB::fast_forward`] for a journaled write: the fact carries the
+	/// author's own op id.
+	pub(crate) fn fast_forward_journaled(
+		&mut self,
+		chunk: DBChunk,
+		user: &str,
+		base: &str,
+		op: &str,
+	) -> Result<Option<Landed>, DbError> {
+		self.fast_forward_with(chunk, user, base, Some(op.to_owned()))
+	}
+
+	fn fast_forward_with(
+		&mut self,
+		chunk: DBChunk,
+		user: &str,
+		base: &str,
+		op: Option<String>,
+	) -> Result<Option<Landed>, DbError> {
 		let id = chunk.chunk().id;
 		let stored = self.get_chunk(id, user).ok_or(DbError::NotFound)?;
 		let current = stored.chunk().value.clone();
@@ -419,8 +523,22 @@ impl DB {
 				graph: self.snapshot(),
 			}));
 		}
-		self.update_chunk(chunk, user).map(Some)
+		self.update_chunk_with(chunk, user, op).map(Some)
 	}
+}
+
+/// What a write-through commit journals beside its rows: the fact builder
+/// for [`DB::put_chunk`].
+///
+/// [`Journal::Auto`] mints a fresh op id — the plain doors (HTTP, the
+/// un-journaled socket path, restores, internal rewrites) have no author's
+/// op to carry. [`Journal::Named`] is one that arrived off a client
+/// journal. [`Journal::Fact`] is the losing half of a race: the rows are a
+/// conflict copy's, the fact is the write that lost.
+enum Journal {
+	Auto,
+	Named(String),
+	Fact(Op),
 }
 
 /**

@@ -23,8 +23,11 @@
 //! the notes and the dedupe promises about them.
 //!
 //! **Chunk ops carry post-state.** [`Op::ChunkSet`] holds the record
-//! whole, so replay is an upsert; [`Op::ChunkDel`] names the id and, for
-//! the audit trail, whose note went.
+//! whole, and a base-carrying write also names the words it was written
+//! against: a replay applies it where that version stands and folds it to a
+//! conflict copy where it doesn't ([`DBData::apply`], [`crate::db::fold`]).
+//! [`Op::ChunkDel`] names the id, whose note went for the audit trail, and
+//! the value hash it took.
 //!
 //! **Boot.** [`boot`] opens the spine beside the savefile. Initialized →
 //! it is the truth and the savefile is ignored — which closes the old bug
@@ -36,13 +39,14 @@
 //! boot imports again.
 
 use std::{
+	collections::BTreeSet,
 	path::{Path, PathBuf},
 	sync::Arc,
 };
 
 use common::{
 	conf::Conf,
-	spine::{Schema, json},
+	spine::{Fact, Schema, json},
 };
 use log::info;
 use redb::{ReadTransaction, ReadableTableMetadata, TableDefinition, WriteTransaction};
@@ -51,9 +55,12 @@ use serde::{Deserialize, Serialize};
 use super::{
 	DB,
 	chunk::{Chunk, ChunkId},
+	conflict,
+	dbchunk::DBChunk,
 	def::DBData,
 	history::HistoryRow,
 	ops::{OpOutcome, RingRow},
+	view::CONFLICT_OF,
 };
 
 /// chunk's spine: the generic core carrying [`ChunkSchema`].
@@ -109,11 +116,26 @@ impl Rows {
 /// The op body — chunk's replay log, one entry per mutation. Chunk ops
 /// carry the record whole (post-state), so [`DBData::apply`] replays any
 /// sequence of these into the state the writer had.
+///
+/// A new-style op also carries the author's own op id and the `value_hash`
+/// it was written against, which is what a fold needs ([`crate::db::fold`]);
+/// both default, so entries and savefiles from before they existed read
+/// exactly as they did.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
 	/// A note created or edited — carried whole.
-	ChunkSet { chunk: Box<Chunk> },
+	ChunkSet {
+		chunk: Box<Chunk>,
+		/// The author's own name for this write: `(author, op_id)` is the
+		/// fact's identity. Empty on entries from before op ids existed.
+		#[serde(default, skip_serializing_if = "String::is_empty")]
+		op_id: String,
+		/// The `value_hash` this write was made against; absent = a create
+		/// or an entry from before bases rode the log.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		base: Option<String>,
+	},
 	/// A note deleted; the owner rides for the audit trail, and the clock
 	/// so a replay stamps the trash entry the way the writer did. Absent
 	/// from entries written before there was a trash: those fold to a
@@ -123,6 +145,13 @@ pub enum Op {
 		owner: String,
 		#[serde(default)]
 		at: u64,
+		/// The author's own name for the delete. Same defaults as
+		/// [`Op::ChunkSet::op_id`].
+		#[serde(default, skip_serializing_if = "String::is_empty")]
+		op_id: String,
+		/// The `value_hash` of the words this delete took.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		base: Option<String>,
 	},
 	/// One outcome recorded in a user's dedupe ring — the delta, replayed
 	/// through the same append-and-trim the writer ran.
@@ -153,22 +182,66 @@ impl DBData {
 	///
 	/// `actor` is the entry's — who made the move — because history names
 	/// them, and the op body doesn't carry it twice.
+	///
+	/// A **base-carrying** write is the writer's own order replayed: it
+	/// applies when its base names the value standing there, and when it
+	/// doesn't it was a loser — it lands beside the original as a conflict
+	/// copy, under the id derived from its own op. That is exactly what the
+	/// live box did with it, so an envelope's checkpoint + ops-since fold
+	/// back to the writer's state. Ops from before bases rode the log have
+	/// no base to check and apply as they always did.
 	pub fn apply(&mut self, op: &Op, actor: &str) {
 		match op {
-			Op::ChunkSet { chunk } => match self.chunks.iter_mut().find(|c| c.id == chunk.id) {
-				Some(held) => {
-					// The same step the writer recorded: a replaced value is
-					// history, an unchanged one is not
-					let was = std::mem::replace(held, (**chunk).clone());
-					self.history.supersede(was, chunk, actor);
-				},
-				None => self.chunks.push((**chunk).clone()),
+			Op::ChunkSet {
+				chunk,
+				op_id: name,
+				base,
+			} => {
+				let held = self.chunks.iter().find(|c| c.id == chunk.id);
+				let applies = match base {
+					None => true,
+					Some(base) => held
+						.is_some_and(|held| *base == common::utils::fnv1a(&held.value).to_string()),
+				};
+				if applies {
+					match self.chunks.iter_mut().find(|c| c.id == chunk.id) {
+						Some(held) => {
+							// The same step the writer recorded: a replaced value is
+							// history, an unchanged one is not
+							let was = std::mem::replace(held, (**chunk).clone());
+							self.history.supersede(was, chunk, actor);
+						},
+						None => self.chunks.push((**chunk).clone()),
+					}
+				} else if base.is_some() {
+					// A loser: the write lands beside the original, named by its
+					// own op — no merge, and nothing lost (promise 6).
+					let name = if name.is_empty() {
+						super::fold::op_id(op)
+					} else {
+						name.clone()
+					};
+					let copy = conflict::copy_of(chunk, actor, &name);
+					if !self.chunks.iter().any(|c| c.id == copy.id) {
+						self.chunks.push(copy);
+					}
+				}
 			},
-			Op::ChunkDel { id, at, .. } => {
-				if let Some(at_) = self.chunks.iter().position(|c| c.id == *id) {
-					let was = self.chunks.remove(at_);
-					self.history.delete(was, *at, actor);
-					self.history.sweep(*at);
+			Op::ChunkDel { id, at, base, .. } => {
+				let held = self.chunks.iter().find(|c| c.id == *id);
+				let applies = match base {
+					// An entry from before bases rode the log: a delete of
+					// whatever stands is what it always was.
+					None => held.is_some(),
+					Some(base) => held
+						.is_some_and(|held| *base == common::utils::fnv1a(&held.value).to_string()),
+				};
+				if applies {
+					if let Some(at_) = self.chunks.iter().position(|c| c.id == *id) {
+						let was = self.chunks.remove(at_);
+						self.history.delete(was, *at, actor);
+						self.history.sweep(*at);
+					}
 				}
 			},
 			Op::RingRecord {
@@ -359,6 +432,114 @@ impl Schema for ChunkSchema {
 /// holds its file exclusively.
 pub fn export_json(path: &Path) -> Result<serde_json::Value, String> {
 	common::spine::export_json::<ChunkSchema>(path)
+}
+
+/// **Writes the fold back into the state tables** — the repair half of
+/// "the log is the truth, the rows are its cache" (`docs/replication.md`,
+/// "The engine"). The one call a union receiver makes after adopting
+/// foreign facts: arrival order chose nothing here, [`ChunkSchema::fold`]
+/// did.
+///
+/// **Only the ids this spine's log can speak for are touched.** For every
+/// id a fact names, the main row and the history row come from `data`, and
+/// the copies the fold derives replace whatever copy rows sat beside it.
+/// A row no fact can account for — a note a savefile import carried in, a
+/// copy from before op ids — is left exactly as it was: a fold over a
+/// partial log must not delete state it cannot reproduce. The ring rows of
+/// users with [`Op::RingRecord`] facts are restated the same way (there is
+/// no ring delete; a row no fact names stays, which is the conservative
+/// direction for dedupe memory).
+///
+/// Answers how many row changes were written. Idempotent: materializing
+/// the same fold twice is one commit of the same rows.
+pub fn materialize(spine: &Spine, data: &DBData) -> Result<usize, String> {
+	let facts = spine.facts();
+	if facts.is_empty() {
+		return Ok(0);
+	}
+	let mut ids: BTreeSet<ChunkId> = BTreeSet::new();
+	let mut users: BTreeSet<String> = BTreeSet::new();
+	for fact in &facts {
+		match &fact.op {
+			Op::ChunkSet { chunk, .. } => {
+				ids.insert(chunk.id);
+			},
+			Op::ChunkDel { id, .. } => {
+				ids.insert(*id);
+			},
+			Op::RingRecord { user, .. } => {
+				users.insert(user.clone());
+			},
+		}
+	}
+
+	let current = spine.export()?;
+	// Copy rows the last materialize left beside a fact-backed id: named
+	// for that id, but not themselves fact-backed (a fact behind a copy
+	// keeps it through its own id below).
+	let mut stale: std::collections::BTreeMap<ChunkId, Vec<ChunkId>> = Default::default();
+	for chunk in &current.chunks {
+		if ids.contains(&chunk.id) {
+			continue;
+		}
+		if let Some(original) = DBChunk::from(chunk.clone())
+			.get_prop::<String>(CONFLICT_OF)
+			.and_then(|v| v.parse::<ChunkId>().ok())
+		{
+			stale.entry(original).or_default().push(chunk.id);
+		}
+	}
+
+	let mut rows = Rows::default();
+	for id in &ids {
+		rows.chunks_del.push(*id);
+		rows.history_del.push(*id);
+		if let Some(chunk) = data.chunks.iter().find(|c| c.id == *id) {
+			rows.chunks_put.push(chunk.clone());
+		}
+		if let Some(row) = data.history.row(*id) {
+			rows.history_put.push((*id, row.clone()));
+		}
+		for gone in stale.get(id).into_iter().flatten() {
+			if !ids.contains(gone) {
+				rows.chunks_del.push(*gone);
+			}
+		}
+		for copy in data.chunks.iter().filter(|c| {
+			!ids.contains(&c.id)
+				&& DBChunk::from((*c).clone())
+					.get_prop::<String>(CONFLICT_OF)
+					.and_then(|v| v.parse::<ChunkId>().ok())
+					== Some(*id)
+		}) {
+			rows.chunks_del.push(copy.id);
+			rows.chunks_put.push(copy.clone());
+		}
+	}
+	for user in &users {
+		if let Some(row) = data.ops.row(user) {
+			rows.ring_put.push((user.clone(), row.clone()));
+		}
+	}
+
+	let touched = rows.chunks_del.len()
+		+ rows.chunks_put.len()
+		+ rows.history_del.len()
+		+ rows.history_put.len()
+		+ rows.ring_put.len();
+	spine.try_commit(rows, vec![], ChunkSchema::SERVICE, true)?;
+	Ok(touched)
+}
+
+/// **The union receiver's one call**: adopt the facts, fold them, and make
+/// the rows say what the fold says — whatever order the facts arrived in
+/// (`docs/family_implementation.md`, Wave 3a). Answers how many facts were
+/// new and the state the whole log now folds to.
+pub fn adopt_facts(spine: &Spine, facts: &[Fact<Op>]) -> Result<(usize, DBData), String> {
+	let landed = spine.apply_facts(facts)?;
+	let data = spine.fold();
+	materialize(spine, &data)?;
+	Ok((landed, data))
 }
 
 /// chunk's boot: the spine when it's the truth, the old recovery ladder
@@ -602,6 +783,130 @@ mod tests {
 		assert_eq!(
 			fresh.history.steps(edited).next().unwrap().was.value,
 			"# Todo\n"
+		);
+	}
+
+	fn chunk_fact(
+		author: &str,
+		op_id: &str,
+		id: ChunkId,
+		value: &str,
+		base: Option<String>,
+	) -> Fact<Op> {
+		Fact::new(author, Op::ChunkSet {
+			chunk: Box::new(Chunk {
+				id,
+				value: value.into(),
+				owner: author.into(),
+				created: 1,
+				modified: 2,
+			}),
+			op_id: op_id.into(),
+			base,
+		})
+	}
+
+	/// **The fold is the authority for replicated state.** Two spines adopt
+	/// the same facts in different orders; `adopt_facts` folds and
+	/// materializes on each, and the rows come out identical — arrival order
+	/// chose nothing. A row no fact can speak for survives: a savefile
+	/// import is not deleted by a fold that never saw it.
+	#[test]
+	fn adopting_facts_materializes_the_fold_whatever_the_order() {
+		let (dir_a, dir_b) = (tmp("adopt_a"), tmp("adopt_b"));
+		let (a, b) = (spine_at(&dir_a), spine_at(&dir_b));
+		// A savefile-era row with no fact behind it, on both boxes.
+		let mut old = DBData::default();
+		old.chunks.push(Chunk {
+			id: "dabab_babab".parse().unwrap(),
+			value: "# Untouched\n".into(),
+			owner: "john".into(),
+			created: 1,
+			modified: 1,
+		});
+		a.import(&old).unwrap();
+		b.import(&old).unwrap();
+
+		let id: ChunkId = "lusab_babad".parse().unwrap();
+		let base = common::utils::fnv1a("# Notes\nseed").to_string();
+		let seed = chunk_fact("anna", "babab_babab", id, "# Notes\nseed", None);
+		let anna = chunk_fact(
+			"anna",
+			"kajad_babab",
+			id,
+			"# Notes\nanna's",
+			Some(base.clone()),
+		);
+		let john = chunk_fact("john", "lusab_babad", id, "# Notes\njohn's", Some(base));
+
+		// The same set, two arrival orders.
+		let (landed_a, _) =
+			adopt_facts(&a, &[seed.clone(), anna.clone(), john.clone()]).unwrap();
+		let (landed_b, _) =
+			adopt_facts(&b, &[john.clone(), anna.clone(), seed.clone()]).unwrap();
+		assert_eq!((landed_a, landed_b), (3, 3), "every fact was new to each");
+		assert_eq!(
+			a.facts().len(),
+			b.facts().len(),
+			"the logs hold the same set"
+		);
+
+		let (ra, rb) = (
+			serde_json::to_value(a.export().unwrap()).unwrap(),
+			serde_json::to_value(b.export().unwrap()).unwrap(),
+		);
+		assert_eq!(ra, rb, "arrival order never chose the rows");
+		// The rows the log can speak for are the fold's, exactly; the one
+		// factless row rides beside them untouched.
+		let folded = serde_json::to_value(a.fold()).unwrap();
+		let fold_chunks = folded["chunks"].as_array().unwrap();
+		let on_disk = ra["chunks"].as_array().unwrap();
+		for chunk in fold_chunks {
+			assert!(on_disk.contains(chunk), "a folded row is missing: {chunk}");
+		}
+		assert_eq!(
+			on_disk.len(),
+			fold_chunks.len() + 1,
+			"the factless row survives"
+		);
+
+		// Exactly one copy, named by the losing op; the untouched row rode
+		// through the repair as it was.
+		let copies: Vec<_> = a
+			.export()
+			.unwrap()
+			.chunks
+			.into_iter()
+			.filter(|c| {
+				DBChunk::from(c.clone())
+					.get_prop::<String>(CONFLICT_OF)
+					.as_deref()
+					== Some(id.to_quint().as_str())
+			})
+			.collect();
+		assert_eq!(copies.len(), 1, "exactly one copy");
+		assert_eq!(
+			copies[0].id,
+			conflict::conflict_id(id, "john", "lusab_babad")
+		);
+		assert!(copies[0].value.contains("john's"));
+		assert!(
+			ra["chunks"]
+				.as_array()
+				.unwrap()
+				.iter()
+				.any(|c| c["id"] == "dabab_babab".parse::<ChunkId>().unwrap().to_quint())
+		);
+
+		// Idempotent, twice over.
+		let before = a.oplog_end();
+		let (again, _) = adopt_facts(&a, &[seed, anna, john]).unwrap();
+		assert_eq!(again, 0, "a fact already held is not adopted twice");
+		assert_eq!(a.oplog_end(), before);
+		assert_eq!(
+			serde_json::to_value(a.export().unwrap()).unwrap(),
+			ra,
+			"re-materializing changes nothing"
 		);
 	}
 }

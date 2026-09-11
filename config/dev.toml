@@ -24,6 +24,15 @@ K_NODE="keys/node.k"
 POOL_FOLDER=".tmp/pool"
 POOL_HOUSEHOLD="home"
 
+# The auth stores, said outright so they land in scratch rather than beside
+# whatever cwd happens to run: their crate defaults put them in `keys/`,
+# which is for secrets in this lane, and a test binary in `slepau/auth` or
+# `slepau/talebox` used to mint its own `keys/push.json` (scripts/env.nu's
+# `anchor_dev_paths` roots every `.tmp/…`/`keys/…` path at the repo root).
+DEVICES_PATH=".tmp/devices.json"
+REVOKED_PATH=".tmp/revoked.json"
+PUSH_PATH=".tmp/push.json"
+
 # This box's gossip spool (common/src/gossip.rs). Its default is a bare
 # relative `pocket`, so leaving it unset writes registers, envelopes and a
 # device's mint requests into whatever folder the service was started from

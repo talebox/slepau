@@ -1,5 +1,33 @@
 #!/bin/nu
 
+# The repo root, from this file's own path. The dev config's scratch paths
+# are relative by convention (`.tmp/…`, `keys/…`); anchoring them here is
+# what keeps a process whose cwd is a package — a crate's test binary, a
+# sidecar — from scattering state into `slepau/<crate>/.tmp` and
+# `slepau/<crate>/keys`, where no lane looks and no wipe reaches.
+const REPO_ROOT = (path self | path dirname | path dirname)
+
+# Anchor every `.tmp/…` or `keys/…` value in the dev env to [`REPO_ROOT`].
+# Those two prefixes are the tree's convention for scratch and for secrets,
+# so the value itself says it wants rooting; an absolute value passes
+# through untouched. Without this, a process whose cwd is a package — a
+# crate's test binary, a sidecar — resolves them beside itself
+# (`slepau/<crate>/.tmp/…`, `slepau/<crate>/keys/…`).
+def --env anchor_dev_paths [] {
+	mut anchored = {}
+	for entry in ($env | transpose key value) {
+		let v = $entry.value
+		let wanted = (
+			(($v | describe) == "string")
+			and (($v | str starts-with '.tmp/') or ($v | str starts-with 'keys/'))
+		)
+		if $wanted {
+			$anchored = ($anchored | insert $entry.key ($REPO_ROOT | path join $v))
+		}
+	}
+	if ($anchored | is-not-empty) { load-env $anchored }
+}
+
 # The env the *web* build needs: config/regex.toml (Parcel inlines
 # `process.env.REGEX_*` — web/common/utils/regex.js), the version, the
 # build time.
@@ -28,6 +56,7 @@ export def --env load_env_prod [] {
 export def --env load_env_dev [] {
 	load_env
 	open "config/dev.toml" | load-env
+	anchor_dev_paths
 }
 
 # Cargo's incremental cache is a per-fingerprint pile that nothing ever

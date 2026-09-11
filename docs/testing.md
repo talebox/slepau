@@ -45,7 +45,8 @@ nu -c 'source scripts/source.nu; test matrix'
 # weather shim (docs/app_testing.md, docs/net_testing.md).
 nu -c 'source scripts/source.nu; test app'
 
-# The drill (docs/timeline.md, Phase 6): a library moves in and nothing is
+# The drill (docs/timeline.md, the camping trip's kit item): a library moves
+# in and nothing is
 # babysat — a generated corpus (or --from <dir>) through dacru's
 # ingest/watch/takeout against one talebox box, then judged: every file
 # either carried or written down, the node asked whether it holds them, a

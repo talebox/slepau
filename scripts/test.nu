@@ -301,7 +301,7 @@ def drill_legs [
 	if $corpus.mode == "generated" {
 		print "[drill]   JPEG magic over random bytes: the shapes an ingest survives, not real pictures. `--from <dir>` points it at a real library."
 	}
-	# The limiter, said out loud (docs/timeline.md, phase 6): a drill that
+	# The limiter, said out loud (docs/timeline.md, the camping trip): a drill that
 	# quietly removes it is no longer measuring what a person would hit.
 	print "[drill] doors pushed: /kurji/ingest/{have,blobs,tree}. kurji carries no per-ip limit at all — `common::utils::rate_limit` is wired into chunk and auth only — so the bulk here is unpaced by construction, not by a knob."
 	print "[drill] the lane also runs with RATE_LIMIT_FACTOR=1000 (scripts/stack.nu), which lifts chunk's and auth's 1-per-2s cap. The only call it would have paced is the login; unset, the run below would look the same and start two seconds later."

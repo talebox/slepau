@@ -60,7 +60,7 @@ use std::{
 pub use client::proto::Sealed;
 use log::{error, info, warn};
 use pool::{
-	Budget, Node, Policy, Pool, PoolError,
+	Budget, Node, Policy, Pool, PoolError, Width,
 	head::{Applied, SignedHead},
 	scrub::{GC_GRACE_SECS, GcResult, Retention},
 	seal::Address,
@@ -71,6 +71,7 @@ use tokio::{sync::watch, time};
 use crate::{
 	Cache,
 	conf::Conf,
+	federation::Doc,
 	knobs,
 	utils::{
 		LockRecover, LockedAtomic, SECS_IN_DAY, SECS_IN_HOUR, SECS_START_OF_TALEBOX, get_secs,
@@ -639,19 +640,22 @@ fn applied(conf: &Conf) -> Applied {
 		.unwrap_or_default()
 }
 
-/// **Where a dataset's copies may live, and how many of them.**
+/// **Where a dataset's bytes may live, and how many households may hold
+/// them.**
 ///
 /// One answer with two callers — this module's [`durability`] claim at seal
 /// time, and the node's heal pass (`talebox::heal`) afterwards. They have to
 /// rank over the same set or the seal places a copy the heal pass then reads
 /// as an extra, and the pool argues with itself about what K is.
 ///
-/// - **With a doc**: [`crate::federation::Doc::placement_nodes`] — enrolled,
-///   weighted, and not `mobile`, because **pins hold, never count**: a pool
-///   that believes a blob is safe and then watches it leave in a rucksack is
-///   worse than one that admits a shortfall. And
-///   [`crate::federation::Doc::policy_for`], so a dataset the family gave its
-///   own `copies` gets that one rather than the table's default.
+/// - **With a doc**: [`placement_set`] — the record's
+///   [`Doc::placement_nodes`], which leaves out `mobile` boxes (**pins hold,
+///   never count**: a pool that believes a blob is safe and then watches it
+///   leave in a rucksack is worse than one that admits a shortfall) and
+///   drained ones (`share = 0` takes nothing new, and is counted nowhere).
+///   The policy is [`crate::federation::Doc::policy_for`], so a dataset the
+///   family gave its own `blobs` gets that one rather than the table's
+///   default.
 /// - **Without one**: `[self_node()]` and [`Policy::default`]. Not a
 ///   fallback in the apologetic sense — *a box with no doc is not an error
 ///   and not a refusal, it is a federation of zero*. It is chapter 2's box,
@@ -660,20 +664,55 @@ fn applied(conf: &Conf) -> Applied {
 ///   site.
 pub fn placement(pool: &Pool, dataset: &str) -> (Policy, Vec<Node>) {
 	match crate::node::doc() {
-		Some(doc) => (doc.policy_for(dataset).pool(), doc.placement_nodes()),
+		Some(doc) => (doc.policy_for(dataset).pool(), placement_set(&doc, dataset)),
 		None => (Policy::default(), vec![pool.self_node()]),
 	}
 }
 
+/// The candidates a dataset's placement may rank over, off the record.
+///
+/// [`Doc::placement_nodes`] is the eligible set: enrolled, sharing, not
+/// driving away. A `blobs = "writer"` dataset narrows it to its one named
+/// writer, and only while that writer is eligible itself — the promise is
+/// *that box*, never whichever box rendezvous would draw, and a drained or
+/// mobile writer is no candidate at all (so the shortfall stays honest
+/// amber). `check` guarantees a `writer` width names exactly one writer.
+///
+/// Nothing else narrows, and a `pin` narrows nothing at all: a pin is a
+/// box's own extra, not a placement, so it can never add a counted copy to
+/// this set.
+fn placement_set(doc: &Doc, dataset: &str) -> Vec<Node> {
+	let policy = doc.policy_for(dataset);
+	let candidates = doc.placement_nodes();
+	if !matches!(policy.blobs, Width::Writer) {
+		return candidates;
+	}
+	let writer = match &policy.write {
+		crate::federation::Write::Boxes(names) => match names.as_slice() {
+			[writer] => writer,
+			_ => return vec![],
+		},
+		_ => return vec![],
+	};
+	candidates
+		.into_iter()
+		.filter(|node| {
+			doc
+				.node_by_key(&node.key)
+				.is_some_and(|(name, _)| name == writer)
+		})
+		.collect()
+}
+
 /// Claims the new head's manifest against the placement policy.
 ///
-/// A pool of one is always short of `copies: 2` across households. That
+/// A pool of one is always short of `blobs: 2` across households. That
 /// is a **state**, not an error — it is the amber the safety screen reads
 /// — so it is logged at info and recorded, never raised.
 ///
 /// With a doc naming a second household this is also the call that *moves
-/// the bytes*: [`Pool::ensure_durable`] ranks the manifest over every
-/// placement node by rendezvous and asks the pool's `Placer` for the copies
+/// the bytes*: [`Pool::ensure_durable`] ranks the manifest over the
+/// placement set by rendezvous and asks the pool's `Placer` for the copies
 /// it is missing. A blob sealed at north appears at south from here, and the
 /// heal pass exists for the ones that didn't answer.
 fn durability(pool: &Pool, head: &SignedHead) {
@@ -765,10 +804,21 @@ async fn scrub(pool: Option<&'static Pool>) {
 	}
 }
 
+/// **The retention a sweep keeps.** With a record in force it is the
+/// record's own `history` (the defaults — a sweep walks every dataset in
+/// the pool at once, so per-dataset retention waits for a later wave);
+/// with no record it is today's default, exactly as before there were
+/// records.
+fn gc_policy(doc: Option<&Doc>) -> Policy {
+	doc
+		.map(|doc| doc.dataset_defaults.pool())
+		.unwrap_or_default()
+}
+
 async fn gc(pool: Option<&'static Pool>) {
 	let Some(pool) = pool else { return };
-	let done =
-		tokio::task::spawn_blocking(move || pool.gc(&Policy::default(), GC_GRACE_SECS)).await;
+	let policy = gc_policy(crate::node::doc().as_deref());
+	let done = tokio::task::spawn_blocking(move || pool.gc(&policy, GC_GRACE_SECS)).await;
 	match done {
 		Ok(Ok(r)) => report_gc(&r),
 		Ok(Err(err)) => error!("Couldn't GC the pool: {err}"),
@@ -901,7 +951,10 @@ mod tests {
 	use std::sync::{Arc, RwLock};
 
 	use super::*;
-	use crate::test_env::TmpDir;
+	use crate::{
+		federation::{BoxEntry, DatasetEntry},
+		test_env::TmpDir,
+	};
 
 	/// A directory of our own, taken away again when the test passes.
 	fn tmp_dir(test: &str) -> TmpDir { TmpDir::new("common_backup", test) }
@@ -1049,6 +1102,129 @@ mod tests {
 			assert_eq!(policy, Policy::default());
 			assert_eq!(nodes, vec![pool.self_node()]);
 		}
+	}
+
+	/// **A writer width ranks over its writer and nobody else** — and only
+	/// while that writer is placement-eligible. Without the narrowing the pool
+	/// would hand the copy to whichever box rendezvous drew, while every other
+	/// reading of the record (`holders_of`, a 307) says the writer holds it.
+	#[test]
+	fn a_writer_width_ranks_over_its_one_writer() {
+		let north = Doc::node_name(&[1u8; 32]);
+		let south = Doc::node_name(&[2u8; 32]);
+		let mut doc = Doc::bootstrap_at(&north, [1u8; 32], "north", vec![
+			"http://north.example:4000".into(),
+		]);
+		doc.boxes.insert(south.clone(), BoxEntry {
+			key: [2u8; 32],
+			household: "south".into(),
+			share: 1,
+			..Default::default()
+		});
+		doc.datasets.insert("samn".into(), DatasetEntry {
+			blobs: Some(Width::Writer),
+			write: Some(crate::federation::Write::Boxes(vec![south.clone()])),
+			..Default::default()
+		});
+
+		let nodes = placement_set(&doc, "samn");
+		assert_eq!(nodes.len(), 1);
+		assert_eq!(nodes[0].key, [2u8; 32], "the named writer, not the draw");
+		assert_eq!(
+			placement_set(&doc, "chunk").len(),
+			2,
+			"the defaults still rank over everyone eligible"
+		);
+
+		// A drained writer takes nothing new: still in the record, no longer a
+		// candidate — the shortfall is honest rather than placed elsewhere.
+		doc.boxes.get_mut(&south).unwrap().share = 0;
+		assert!(placement_set(&doc, "samn").is_empty());
+	}
+
+	/// **A pin is not a placement.** Pinning adds a box's own extra copy
+	/// beyond the arithmetic; it must never add a candidate or satisfy a
+	/// width. The rucksack — pinned and `mobile` — leaves the placement set
+	/// like any mobile box, and the copy it carries leaves with it.
+	#[test]
+	fn a_pin_never_adds_a_counted_copy() {
+		let north = Doc::node_name(&[1u8; 32]);
+		let rover = Doc::node_name(&[2u8; 32]);
+		let addr = Address::of(b"a pinned copy");
+		let mut doc = Doc::bootstrap_at(&north, [1u8; 32], "north", vec![
+			"http://north.example:4000".into(),
+		]);
+		doc.boxes.insert(rover.clone(), BoxEntry {
+			key: [2u8; 32],
+			household: "rucksack".into(),
+			share: 1,
+			pin: vec!["chunk".into()],
+			..Default::default()
+		});
+		// Stationary and pinned: the candidates are exactly the boxes the
+		// arithmetic already names — a pin neither adds nor removes one.
+		assert_eq!(placement_set(&doc, "chunk").len(), 2);
+		doc.boxes.get_mut(&rover).unwrap().pin.clear();
+		assert_eq!(placement_set(&doc, "chunk").len(), 2);
+		assert_eq!(
+			doc.holders_of(&addr, "chunk").len(),
+			2,
+			"pinning moves nobody's placement"
+		);
+
+		// Driving away: not counted, pin or no pin.
+		doc.boxes.get_mut(&rover).unwrap().mobile = true;
+		assert_eq!(placement_set(&doc, "chunk").len(), 1);
+	}
+
+	/// **A box that says nothing is a household of its own**, so two boxes
+	/// that both say nothing are two fires — never deduped into one because
+	/// the word was missing. `check` refuses an explicitly empty household;
+	/// the reader fills an absent one with the box's name.
+	#[test]
+	fn two_boxes_that_say_nothing_are_two_households() {
+		let north = Doc::node_name(&[1u8; 32]);
+		let south = Doc::node_name(&[2u8; 32]);
+		let doc = Doc::from_toml(&format!(
+			"format = 1\nepoch = 1\nroot = \"ed25519:{root}\"\n\n\
+			 [boxes.{north}]\nkey = \"ed25519:{nk}\"\nroot = true\n\
+			 at = [\"http://north.example:4000\"]\n\n\
+			 [boxes.{south}]\nkey = \"ed25519:{sk}\"\n",
+			root = hex::encode([1u8; 32]),
+			nk = hex::encode([1u8; 32]),
+			sk = hex::encode([2u8; 32]),
+		))
+		.unwrap();
+		assert_eq!(doc.node(&north).unwrap().household, north);
+		assert_eq!(doc.node(&south).unwrap().household, south);
+
+		let nodes = placement_set(&doc, "chunk");
+		assert_eq!(nodes.len(), 2);
+		assert_ne!(
+			nodes[0].household, nodes[1].household,
+			"one fire each, never one fire for the missing word"
+		);
+		let holders = doc.holders_of(&Address::of(b"households"), "chunk");
+		assert_eq!(holders.len(), 2, "blobs: 2 counts two households");
+	}
+
+	/// **`history` is the record's word, not a separate knob.** A sweep on a
+	/// box with a record keeps the record's defaults; per-dataset retention
+	/// waits for a later wave. A box with no record gets exactly the default
+	/// it always had.
+	#[test]
+	fn gc_keeps_what_the_record_says() {
+		assert_eq!(gc_policy(None), Policy::default(), "a box with no record");
+		let north = Doc::node_name(&[1u8; 32]);
+		let mut doc = Doc::bootstrap_at(&north, [1u8; 32], "north", vec![]);
+		doc.dataset_defaults.history = "30d,6m".parse().unwrap();
+		let policy = gc_policy(Some(&doc));
+		assert_eq!(policy.history, "30d,6m".parse().unwrap());
+		assert_eq!(
+			policy.blobs,
+			Width::Count(2),
+			"a sweep reads history; the bytes' width rides along untouched"
+		);
 	}
 
 	/// The log line a family reads, and the one word of it that used to lie.

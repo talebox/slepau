@@ -8,6 +8,7 @@
 
 use std::{
 	collections::{BTreeMap, HashMap, HashSet},
+	fs,
 	sync::{
 		Arc, Mutex,
 		atomic::{AtomicUsize, Ordering},
@@ -16,7 +17,7 @@ use std::{
 
 use crate::{
 	Budget, NoWire, Node, Placer, Policy, Pool, PoolError, PoolResult, SECS_IN_DAY, Width,
-	head::Head,
+	head::{Applied, HEAD_FORMAT, Head, NodeKey},
 	scrub::{HealLedger, HealOpts},
 	seal::Address,
 	store::Store,
@@ -192,7 +193,7 @@ fn rendezvous_placement_is_pinned() {
 	]);
 
 	// …and the whole order for one address, because the second holder is as
-	// load-bearing as the first the moment `copies` is 2.
+	// load-bearing as the first the moment `blobs` is 2.
 	let order: Vec<u8> = crate::rendezvous(&address(0), &nodes)
 		.iter()
 		.map(|n| n.key[0])
@@ -280,7 +281,7 @@ fn share_draws_its_share() {
 #[test]
 fn a_count_puts_one_copy_in_each_household() {
 	let wire = FakeWire::accepting();
-	let (pool, _dir, _) = wired("spread", wire.clone());
+	let (pool, _dir, _) = wired("households", wire.clone());
 	let nodes = vec![
 		pool.self_node(),
 		Node::new([21u8; 32], crate::POOL_HOUSEHOLD.as_str()),
@@ -315,6 +316,183 @@ fn a_count_puts_one_copy_in_each_household() {
 		.unwrap();
 	assert_eq!((durable.copies, durable.households), (2, 2));
 	assert_eq!(durable.shortfall.map(|s| (s.wanted, s.have)), Some((3, 2)));
+}
+
+/// **`Everywhere` asks for every household, not every box.** Three
+/// candidates and two roofs is a width of two — the same rule a fixed count
+/// obeys, one copy per fire.
+#[test]
+fn everywhere_counts_households_not_machines() {
+	let wire = FakeWire::accepting();
+	let (pool, _dir, blobs) = wired("everywhere", wire.clone());
+	let nodes = vec![
+		Node::new([81u8; 32], "north"),
+		Node::new([82u8; 32], "north"),
+		Node::new([83u8; 32], "south"),
+	];
+
+	let durable = pool
+		.ensure_durable(
+			&blobs[0],
+			&Policy {
+				blobs: Width::Everywhere,
+				..Default::default()
+			},
+			&nodes,
+		)
+		.unwrap();
+	assert_eq!(durable.wanted, 2, "three boxes, two fires");
+	assert_eq!((durable.copies, durable.households), (2, 2));
+	assert_eq!(durable.shortfall, None);
+	let homes: HashSet<&str> = durable
+		.placed
+		.iter()
+		.map(|key| {
+			nodes
+				.iter()
+				.find(|n| hex::encode(n.key) == *key)
+				.unwrap()
+				.household
+				.as_str()
+		})
+		.collect();
+	assert_eq!(
+		homes,
+		HashSet::from(["north", "south"]),
+		"both roofs are represented, and never twice the same"
+	);
+}
+
+/// **A drained box takes nothing new and is never counted — yet stays
+/// enrolled.** `share = 0` is a drain, not an eviction: rendezvous drops it
+/// from placement, so neither the seal's claim nor the heal pass asks it for
+/// a copy or counts one — while the heads it signed as a member still read,
+/// restore, and keep their blobs off the sweep.
+#[test]
+fn a_drained_box_takes_nothing_new_and_its_history_stands() {
+	let wire = FakeWire::accepting();
+	let (pool, _dir, blobs) = wired("drained", wire.clone());
+
+	// Enrolled like any peer in the record, with history of its own: a head
+	// over a manifest sealed elsewhere.
+	let drained = NodeKey::mint();
+	pool.enroll([drained.public()]);
+	let theirs = dbish(1_000, 157);
+	let (scratch, _) = pool
+		.snapshot("scratch", &theirs, &Budget::unlimited())
+		.unwrap();
+	fs::remove_dir_all(pool.root().join("heads/scratch")).unwrap();
+	let head = drained.sign(Head {
+		format: HEAD_FORMAT,
+		dataset: "tuvok/chunk".into(),
+		manifest: scratch.head.manifest,
+		seq: 1,
+		secs: crate::now_secs(),
+		key_epoch: 0,
+		applied: Applied::default(),
+	});
+	pool.heads().accept(&head).unwrap();
+
+	let nodes = vec![pool.self_node(), Node {
+		key: drained.public(),
+		household: "campsite".into(),
+		share: 0,
+	}];
+
+	let ranked = crate::rendezvous(&blobs[0], &nodes);
+	assert!(!ranked.iter().any(|n| n.key == drained.public()));
+	assert!(!ranked.is_empty(), "this box is still a candidate");
+
+	// Nothing is asked of it, and it counts in neither copy nor household —
+	// wanted is still two, so the amber is honest rather than green.
+	let durable = pool
+		.ensure_durable(&blobs[0], &Policy::default(), &nodes)
+		.unwrap();
+	assert_eq!((durable.copies, durable.households), (1, 1));
+	assert!(!durable.placed.contains(&hex::encode(drained.public())));
+	assert_eq!(durable.shortfall.map(|s| (s.wanted, s.have)), Some((2, 1)));
+	assert_eq!(wire.claims(), 0, "the drained box was never asked");
+
+	let healed = pool
+		.heal(&Policy::default(), &nodes, &HealOpts {
+			missing_for_secs: 0,
+			budget: Budget::unlimited(),
+		})
+		.unwrap();
+	assert_eq!((healed.repaired, wire.claims()), (0, 0));
+	assert_eq!(
+		healed.short, healed.checked,
+		"every reachable blob is short"
+	);
+	assert_eq!(healed.worst_copies, 1);
+
+	// But its history still stands: read, restored, and never swept.
+	assert_eq!(
+		pool.latest_head("tuvok/chunk").unwrap().as_ref(),
+		Some(&head)
+	);
+	assert_eq!(
+		pool.restore_head_by(&head, &drained.public()).unwrap(),
+		theirs
+	);
+	let gc = pool.gc(&Policy::default(), SECS_IN_DAY).unwrap();
+	assert_eq!(gc.skipped, None);
+	assert_eq!(gc.unbelievable, 0);
+	for address in pool.blobs_of(&head).unwrap() {
+		assert!(pool.store().has(&address), "{address} stays");
+	}
+}
+
+/// **Heal counts households, and a second box under a roof already counted
+/// is not one.** Three candidates, two roofs: the pass must top up to the
+/// second household rather than spend a claim on the second machine of the
+/// first — the rule [`Pool::ensure_durable`] applies at seal time.
+#[test]
+fn heal_tops_up_households_not_machines() {
+	let wire = FakeWire::accepting();
+	let (pool, _dir, blobs) = wired("heal_roofs", wire.clone());
+	let nodes = vec![
+		pool.self_node(),
+		Node::new([71u8; 32], crate::POOL_HOUSEHOLD.as_str()),
+		Node::new([72u8; 32], "cousins"),
+	];
+
+	let healed = pool
+		.heal(&Policy::default(), &nodes, &HealOpts {
+			missing_for_secs: 0,
+			budget: Budget::unlimited(),
+		})
+		.unwrap();
+	assert_eq!(healed.checked, blobs.len());
+	assert_eq!(healed.short, blobs.len());
+	assert_eq!(
+		healed.repaired,
+		blobs.len(),
+		"one copy per blob, into the second household"
+	);
+	assert_eq!(healed.worst_copies, 2, "two households, one roof each");
+	assert_eq!(
+		wire.claims(),
+		blobs.len(),
+		"the same-roof box was never asked"
+	);
+
+	// A third household's worth of policy is not invented: two roofs are all
+	// the doc has, and the shortfall stands instead of being spent twice.
+	let healed = pool
+		.heal(
+			&Policy {
+				blobs: Width::Count(3),
+				..Default::default()
+			},
+			&nodes,
+			&HealOpts {
+				missing_for_secs: 0,
+				budget: Budget::unlimited(),
+			},
+		)
+		.unwrap();
+	assert_eq!((healed.short, healed.repaired), (blobs.len(), 0));
 }
 
 #[test]

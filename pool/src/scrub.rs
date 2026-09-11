@@ -302,18 +302,19 @@ pub struct HealResult {
 	pub checked: usize,
 	/// Blobs found below their policy — before hysteresis has any say.
 	pub short: usize,
-	/// The fewest copies any one checked blob was down to, *after* whatever
-	/// this pass managed to repair.
+	/// The fewest households any one checked blob was down to, *after*
+	/// whatever this pass managed to repair.
 	///
-	/// The one number that separates "seven files are a copy short" from "one
-	/// file is down to its last copy", which are the same `short` count and
-	/// very different evenings. Only meaningful when `checked > 0`: a pass
-	/// that looked at nothing didn't say, and a `0` from a pass that *did*
-	/// look means a blob is at zero copies — the loudest number there is,
-	/// never one to stay quiet about.
+	/// A household, not a machine: the census dedups roofs. The one number
+	/// that separates "seven blobs are a household short" from "one blob is
+	/// down to one household", which are the same `short` count and very
+	/// different evenings. Only meaningful when `checked > 0`: a pass that
+	/// looked at nothing didn't say, and a `0` from a pass that *did* look
+	/// means a blob is at zero copies — the loudest number there is, never
+	/// one to stay quiet about.
 	pub worst_copies: usize,
 	/// Copies actually placed, which is not the same as blobs made whole: a
-	/// blob two copies short and repaired once counts one here and stays
+	/// blob two households short and repaired once counts one here and stays
 	/// short.
 	pub repaired: usize,
 	pub bytes_copied: u64,

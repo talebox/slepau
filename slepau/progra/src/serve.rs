@@ -21,16 +21,17 @@ use axum::{
 use common::{
 	Cache,
 	conf::Conf,
-	init::{backup::backup_service, save_db},
+	init::backup::spine_backup_service,
 	node::Slepau,
+	socket::ResourceMessage,
 	utils::{LockRecover, LockedAtomic},
 };
 use hyper::StatusCode;
 use log::warn;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 use tower_http::timeout::TimeoutLayer;
 
-use crate::{anchor::Anchor, db, ends};
+use crate::{anchor::Anchor, db, ends, relay};
 
 pub const SERVICE: &str = "progra";
 pub const GREETING: &str = "\
@@ -156,18 +157,38 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	}
 
 	let cache = Arc::new(RwLock::new(Cache::init(conf)));
-	let db = Arc::new(RwLock::new(common::init::init::<db::DB>(conf).await));
+	// The spine (docs/persistence.md, step 2): redb is the truth once it
+	// exists; the savefile imports into it exactly once. Every repo and
+	// every push is committed durably at ack time — the push is a fact, so
+	// there is no second write to lose it.
+	let db = Arc::new(RwLock::new(db::spine::boot(conf)));
+
+	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(16);
+
+	// Where a cargo of facts that arrived from another box becomes this
+	// box's log. Registered unconditionally — who may write this dataset is
+	// the record's runtime answer, and the fence is what refuses what this
+	// box may not take, on this path as on every other.
+	if let Some(plane) = common::node::Plane::current() {
+		plane.register_intake(
+			SERVICE,
+			Arc::new(relay::Relay::new(db.clone(), resource_tx.clone())),
+		);
+	}
 
 	let app = router(AppState {
 		db: db.clone(),
 		anchor,
 	});
 
-	// Backup service
-	let backup = tokio::spawn(backup_service(
+	// The seal lane: checkpoint + ops-since into the pool, debounced on
+	// `notify_saved`. No plaintext dumps — the spine is write-through, so
+	// there is nothing to save on a timer anymore.
+	let spine = db.rlock().spine().expect("boot attached the spine");
+	let backup = tokio::spawn(spine_backup_service(
 		conf,
 		cache.clone(),
-		db.clone(),
+		spine,
 		shutdown_rx.clone(),
 	));
 
@@ -175,9 +196,11 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		conf,
 		app,
 		vec![backup],
-		Box::new(move || {
-			save_db(conf, &db, true);
-			cache.rlock().save(conf);
+		Box::new(|| {
+			// Nothing to do on the way out: every accepted push was already
+			// committed durably, the tick's mark is a spine config row
+			// (docs/ram.md, D5) and the seal loop cuts its free checkpoint
+			// and seals last.
 		}),
 	)
 	.await

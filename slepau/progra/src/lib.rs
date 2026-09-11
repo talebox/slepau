@@ -12,4 +12,5 @@ pub mod anchor;
 pub mod bundle;
 pub mod db;
 pub mod ends;
+pub mod relay;
 pub mod serve;

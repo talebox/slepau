@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
 	anchor::Anchor,
 	bundle,
-	db::{DB, Repo, RepoId},
+	db::{DB, LostPush, Repo, RepoId},
 };
 
 type Reply<T> = Result<T, (StatusCode, String)>;
@@ -66,6 +66,11 @@ pub struct RepoView {
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub bundle: Option<String>,
 	pub updated: u64,
+	/// Pushes that stood on a bundle somebody else had moved: the winner is
+	/// what the repo says, and these are the words that didn't land, named
+	/// so a person can pull and re-push (`docs/family_services.md`, progra).
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub lost: Vec<LostPush>,
 }
 
 impl From<(RepoId, &Repo)> for RepoView {
@@ -77,6 +82,7 @@ impl From<(RepoId, &Repo)> for RepoView {
 			refs: r.refs.clone(),
 			bundle: r.bundle.clone(),
 			updated: r.updated,
+			lost: r.lost.clone(),
 		}
 	}
 }
@@ -126,8 +132,9 @@ pub async fn repos_post(
 	logged_in(&user_claims)?;
 	let name = checked_name(&body.name)?;
 	let mut db = db.wlock();
-	let (id, created) =
-		db.create_or_match(&user_claims.user, &name, body.remote.as_deref());
+	let (id, created) = db
+		.create_or_match(&user_claims.user, &name, body.remote.as_deref())
+		.map_err(|why| (StatusCode::INTERNAL_SERVER_ERROR, why))?;
 	if created {
 		log_actor_id("progra_repo", ip.0, &user_claims.user, id.inner());
 	}
@@ -201,11 +208,14 @@ pub async fn bundle_push(
 ) -> Reply<Json<PushOut>> {
 	logged_in(&user_claims)?;
 	let name = checked_name(&query.name)?;
-	let (id, created) = db.wlock().create_or_match(
-		&user_claims.user,
-		&name,
-		query.remote.as_deref().filter(|r| !r.is_empty()),
-	);
+	let (id, created) = db
+		.wlock()
+		.create_or_match(
+			&user_claims.user,
+			&name,
+			query.remote.as_deref().filter(|r| !r.is_empty()),
+		)
+		.map_err(|why| (StatusCode::INTERNAL_SERVER_ERROR, why))?;
 	if created {
 		log_actor_id("progra_repo", ip.0, &user_claims.user, id.inner());
 	}
@@ -285,9 +295,19 @@ async fn push(
 	}
 
 	let refs = header.refs.clone();
-	db.wlock()
-		.set_bundle(id, header.refs, &b3_hex, &media_id)
-		.ok_or_else(nothing)?;
+	match db
+		.wlock()
+		.set_bundle(id, header.refs, &b3_hex, &media_id, &user_claims.user)
+	{
+		Ok(Some(_)) => {},
+		Ok(None) => return Err(nothing()),
+		Err(why) => {
+			return Err((
+				StatusCode::INTERNAL_SERVER_ERROR,
+				format!("Couldn't write the push down — {why}."),
+			));
+		},
+	}
 	log_actor_id_bytes("progra_bundle", ip.0, &user_claims.user, id.inner(), size);
 	Ok(Json(PushOut {
 		id,

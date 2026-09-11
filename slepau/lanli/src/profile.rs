@@ -6,7 +6,8 @@
 //! pull surfaces, read when asked, never pushed.
 //!
 //! The person profile is **told data**, like `crate::told`: non-
-//! regenerable, rides the savefile whole, deletable only by its author.
+//! regenerable, a register on the union lane (`spine::Op::ProfileSet`,
+//! tombstoned by `ProfileUnset`), deletable only by its author.
 //! Unlike a told on content, it has no `b3s`/`group` to scope by — it is
 //! said about the person themselves, and briefs every judgment for every
 //! group they own (`judge::canonical_input`'s `profile:` lines). tavla
@@ -17,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-	db::{B3, DB, quint_of},
+	db::{B3, DB, quint_of, spine},
 	judge::Placard,
 	rhythm,
 };
@@ -27,8 +28,8 @@ use crate::{
 pub const TEXT_MAX: usize = crate::told::TEXT_MAX;
 
 /// One word said about the person themselves — "date things day-first",
-/// "call it a receipt, not an invoice". Rides the savefile whole; nothing
-/// here is ever re-derived.
+/// "call it a receipt, not an invoice". A register on the union lane;
+/// nothing here is ever re-derived.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Default, Debug)]
 #[serde(default)]
 pub struct ProfileNote {
@@ -78,6 +79,22 @@ impl DB {
 			when: now,
 		};
 		self.profile_mut().insert(row.id.clone(), row.clone());
+		// A person's word about themselves is a fact like a told one, and
+		// the door only answers when it is on disk.
+		if let Err(why) = self.commit(
+			spine::Rows {
+				profile_put: vec![(row.id.clone(), row.clone())],
+				..Default::default()
+			},
+			vec![spine::Op::ProfileSet {
+				key: row.id.clone(),
+				note: row.clone(),
+			}],
+			&row.by,
+		) {
+			self.profile_mut().remove(&row.id);
+			return Err(why);
+		}
 		Ok(row)
 	}
 
@@ -92,12 +109,28 @@ impl DB {
 	}
 
 	/// `DELETE /profile/{id}` — the author takes it back; nobody else can.
+	/// The deletion is a [`spine::Op::ProfileUnset`] tombstone, and a spine
+	/// that won't take it puts the note back.
 	pub fn untell_profile(&mut self, user: &str, id: &str) -> Result<(), (bool, String)> {
 		match self.profile().get(id) {
 			None => Err((false, "Nothing there.".into())),
 			Some(n) if n.by != user => Err((true, "That's not yours to take back.".into())),
 			Some(_) => {
+				let row = self.profile().get(id).cloned().expect("just looked it up");
 				self.profile_mut().remove(id);
+				if let Err(why) = self.commit(
+					spine::Rows {
+						profile_del: vec![id.to_string()],
+						..Default::default()
+					},
+					vec![spine::Op::ProfileUnset {
+						key: id.to_string(),
+					}],
+					user,
+				) {
+					self.profile_mut().insert(row.id.clone(), row);
+					return Err((true, why));
+				}
 				Ok(())
 			},
 		}

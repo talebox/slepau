@@ -27,7 +27,10 @@ use tower_governor::{GovernorLayer, governor::GovernorConfigBuilder};
 use crate::{
 	claims,
 	config::{AppConfig, build_http_client},
-	ends, proxy, socket,
+	conversation::spine,
+	ends, proxy,
+	relay::Relay,
+	socket,
 	turns::Turns,
 };
 
@@ -84,6 +87,26 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// service process, so a phone with no socket open still hears that a
 	// turn of theirs finished (`common::push`).
 	common::push::subscribe(resource_tx.clone());
+	// tavla's spine (`docs/family_services.md`, tavla): the fact log the
+	// transcripts fold from. Boot opens it, signs with the box key when there
+	// is one (which also installs it as the log every local save commits
+	// through), and repairs the markdown files the log already speaks for —
+	// the files are the fold's view, never its input.
+	let spine = spine::boot();
+	// Where a cargo of facts that arrived from another box becomes this box's
+	// log. Registered on the plane, unconditionally — who may write this
+	// dataset is the record's runtime answer, and the fence is what refuses
+	// what this box may not take, on this path as on every other.
+	if let Some(plane) = common::node::Plane::current() {
+		plane.register_intake(
+			SERVICE,
+			Arc::new(Relay::new(
+				spine,
+				crate::config::data_dir(),
+				resource_tx.clone(),
+			)),
+		);
+	}
 	let state = AppState {
 		client: build_http_client(&config),
 		config: Arc::new(config),

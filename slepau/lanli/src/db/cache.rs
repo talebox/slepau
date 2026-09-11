@@ -2,7 +2,7 @@
 //!
 //! Same input, same judgment, zero tokens, on any machine: every row here
 //! is keyed by the hash of what the model was shown, so a re-sweep, a
-//! second box or a dropped savefile rebuild the same answers for free.
+//! second box or a dropped spine rebuild the same answers for free.
 //! The look and the listen are reads *out* of this table, which is why
 //! they live here and not with the facts they end up on.
 
@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashSet};
 use serde_json::Value;
 use smuni::judgment::Judgment;
 
-use super::{B3, DB, DirInfo, Facts};
+use super::{B3, DB, DirInfo, Facts, spine};
 use crate::{
 	hear::{self, Listened},
 	judge::{self, Verdict},
@@ -140,10 +140,21 @@ impl DB {
 			.collect();
 	}
 
-	/// Caches one judgment (or refusal) under its input hash.
+	/// Caches one judgment (or refusal) under its input hash. A spined DB
+	/// mints the `JudgmentCached` fact in the same transaction — the model's
+	/// answer cross-boxes like everything else — while the spineless unit
+	/// tests keep the row alone.
 	pub fn remember(&mut self, key: B3, judgment: Judgment) {
-		self.judgments.insert(key, judgment);
+		self.judgments.insert(key.clone(), judgment.clone());
 		self.shelves_moved();
+		self.commit_soon(
+			spine::Rows {
+				judgments_put: vec![(key.clone(), judgment.clone())],
+				..Default::default()
+			},
+			vec![spine::Op::JudgmentCached { key, judgment }],
+			crate::db::SWEEP_AUTHOR,
+		);
 	}
 
 	// ── the live-key GC ─────────────────────────────────────────
@@ -212,9 +223,9 @@ impl DB {
 		// not ours to tidy away on a guess", and the answer that row names
 		// is not ours either.
 		// A [`Judged`] row keeps its keys as the hex it was written with —
-		// `refused_key`'s emptiness is how the savefile says "no refusal",
-		// and there is no empty hash. So they are parsed here, and a row
-		// with no refusal simply names nothing.
+		// `refused_key`'s emptiness is how the row says "no refusal", and
+		// there is no empty hash. So they are parsed here, and a row with no
+		// refusal simply names nothing.
 		for then in self.judged.values() {
 			live.extend(B3::parse(&then.key));
 			live.extend(B3::parse(&then.refused_key));
@@ -247,6 +258,14 @@ impl DB {
 	/// half of the GC. [`Self::live_judgment_keys`] is the whole of the
 	/// rule and carries the reasoning.
 	///
+	/// **A spined DB collects nothing.** The plan's conservative rule
+	/// (`docs/family_services.md`, lanli): a `JudgmentCached` whose fact set
+	/// has since moved is still a row — the cache is a cache, and the sweep
+	/// re-derives only what it must. Deletes have no tombstone in the
+	/// vocabulary, so a GC'd row would come back on the next adoption
+	/// anyway; the box that holds the log holds the rows, and the price of
+	/// a token paid once is a row of a few hundred bytes.
+	///
 	/// `blob_max` is the byte lease's current cap: half of its own cache
 	/// key, since a raised cap is a new question and the rows taken at the
 	/// old one answer a question nobody asks any more.
@@ -262,6 +281,9 @@ impl DB {
 	/// safe way round: a judgment written between the two is not on the
 	/// list, so it cannot be collected before anyone has read it.
 	pub fn doomed_judgments(&self, blob_max: u64) -> Vec<B3> {
+		if self.spine.is_some() {
+			return Vec::new();
+		}
 		let live = self.live_judgment_keys(blob_max);
 		self
 			.judgments
@@ -277,8 +299,12 @@ impl DB {
 	/// A **pure retention** — nothing is rewritten, nothing is re-keyed,
 	/// and a row that survives means exactly what it meant. What leaves is
 	/// only ever re-derivable at the price it was first paid, which is the
-	/// cache's own promise read backwards.
+	/// cache's own promise read backwards. A spined DB collects nothing
+	/// here either, for the reason [`Self::doomed_judgments`] spells out.
 	pub fn forget_judgments(&mut self, doomed: &[B3]) -> usize {
+		if self.spine.is_some() {
+			return 0;
+		}
 		let mut gone = 0;
 		for key in doomed {
 			gone += self.judgments.remove(key).is_some() as usize;

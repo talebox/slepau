@@ -15,9 +15,9 @@
 //!
 //! **The hex is the compatibility story.** [`Serialize`] writes a string
 //! and [`Deserialize`] reads one, map keys included, so a `BTreeMap<B3, _>`
-//! still crosses the savefile as a JSON object with 64-character hex keys
-//! in exactly the order it always had — `FORMAT` stays 7 and not one byte
-//! moves. Byte order over the raw array and byte order over the lowercase
+//! still crosses the spine's rows as a JSON object with 64-character hex
+//! keys in exactly the order it always had — the shape did not move when
+//! the truth did. Byte order over the raw array and byte order over the
 //! hex agree (`'0'..'9'` then `'a'..'f'`, both ascending), which is what
 //! makes that true of the *order* as well as the spelling.
 
@@ -136,7 +136,7 @@ impl Serialize for B3 {
 	fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
 		// A **string**, not a struct and not a byte array: serde's map-key
 		// path only admits `serialize_str`, and that path is what keeps a
-		// `BTreeMap<B3, _>` crossing the savefile as the hex-keyed object it
+		// `BTreeMap<B3, _>` crossing the spine as the hex-keyed object it
 		// always was.
 		s.serialize_str(&self.hex())
 	}
@@ -236,9 +236,9 @@ mod tests {
 		assert!(why.len() < 200, "{} characters", why.len());
 	}
 
-	/// The savefile's pin: hex keys, in hex order, in a plain JSON object.
+	/// The crossing's pin: hex keys, in hex order, in a plain JSON object.
 	/// Every byte of `facts`, `judgments`, `leases` and the vector offsets
-	/// rides on this being true — `FORMAT` is 7 either side of the change.
+	/// rides on this being true — the shape's bytes are the spine's bytes.
 	#[test]
 	fn a_map_of_hashes_is_a_map_of_hex_strings() {
 		let map: BTreeMap<B3, u64> = [(b3("cc"), 3), (b3("aa"), 1), (b3("bb"), 2)]
@@ -262,7 +262,7 @@ mod tests {
 	}
 
 	/// Byte order over the raw array **is** byte order over the lowercase
-	/// hex — map iteration order is savefile order, and savefile order is
+	/// hex — map iteration order is export order, and export order is
 	/// a pinned byte sequence.
 	#[test]
 	fn raw_order_and_hex_order_are_the_same_order() {

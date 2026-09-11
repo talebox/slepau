@@ -14,13 +14,14 @@
 //!   too — named, so a malformed reply is never re-asked every sweep and
 //!   never a made-up label.
 //! - **`vectors`** — the offset maps only. The floats live in the flat
-//!   f16 sidecars (`smuni::vectors`), never in the savefile.
+//!   f16 sidecars (`smuni::vectors`), never in a row.
 //! - **`told`** — what people said about content, in their words
 //!   (`crate::told`). The one dataset here that is NOT regenerable; it
-//!   rides the savefile whole.
+//!   rides the spine whole (`db::spine`), and every write is a fact.
 //! - **the facet index, dirs, labels and clusters** — derived, never
-//!   persisted: dropping the savefile and re-sweeping (plus one semantic
-//!   pass over the cache) rebuilds identical facets from views alone.
+//!   persisted: dropping the spine's rows and re-sweeping (plus one
+//!   semantic pass over the cache) rebuilds identical facets from views
+//!   alone.
 //!
 //! Node-prefixed resource ids (the plan's second key, for content-less
 //! things like chunks) wait for their first customer; the hash column is
@@ -34,10 +35,11 @@
 //! the look, [`render`] the facet index and everything derived for a
 //! reader, [`grouping`] the dirs and the groups judgment happens on,
 //! [`vectors`] the sidecar's offset maps, [`human`] the tables nobody can
-//! re-derive, [`savefile`] the crossing. The columns are an ownership
-//! *convention*, not a Rust boundary: a private field is visible to every
-//! descendant of this module, which is what lets each submodule read the
-//! whole struct while only one of them writes any given field.
+//! re-derive, [`data`] the shape the spine imports and exports, [`spine`]
+//! the crossing. The columns are an ownership *convention*, not a Rust
+//! boundary: a private field is visible to every descendant of this
+//! module, which is what lets each submodule read the whole struct while
+//! only one of them writes any given field.
 
 use std::{
 	collections::{BTreeMap, BTreeSet},
@@ -58,24 +60,27 @@ use crate::{
 
 mod b3;
 mod cache;
+mod data;
 mod facts;
+mod fold;
 mod grouping;
 mod human;
 mod render;
-mod savefile;
+pub mod spine;
 #[cfg(test)]
 mod tests;
+pub mod union;
 mod vectors;
 
 #[cfg(test)]
 pub(crate) use b3::b3;
 pub use b3::{B3, Hex};
 pub use cache::Card;
+pub use data::{DBData, DBStats};
 pub use facts::{DirEntry, DirInfo, Facts, confident};
 pub use grouping::{LeftPlaces, is_tree};
 pub use human::{AnswerState, GroupAnswer, ToldIndex};
 pub use render::{quint_of, quint_suffixed};
-pub use savefile::{DBStats, FORMAT};
 pub use vectors::{Lease, VecIndex};
 
 /// What one sweep did — the honesty row. `blob_bytes` is the cost promise
@@ -169,6 +174,11 @@ pub struct Patience {
 pub struct DB {
 	/// The big model's mood — see [`Patience`]. Derived, never persisted.
 	pub patience: Patience,
+	/// The spine, once [`spine::boot`] attached it: redb is the truth, the
+	/// tables below are its cache, and every write commits through it. The
+	/// unit tests build spined and spineless DBs alike; `None` is exactly
+	/// what a savefile-era DB was.
+	pub(crate) spine: Option<std::sync::Arc<spine::Spine>>,
 	facts: BTreeMap<B3, Facts>,
 	judgments: BTreeMap<B3, Judgment>,
 	/// Facet key (`date/2019/07`, `kind/image`, `label/home/taxes`,
@@ -211,7 +221,7 @@ pub struct DB {
 	/// cache-miss, the look queue, every facet leaf, and the sweep's own
 	/// refill under the write lock), and a cold cache multiplied that scan
 	/// by every image the box holds: minutes of write lock on exactly the
-	/// "drop the savefile and re-sweep" story this crate advertises.
+	/// "drop the spine and re-sweep" story this crate advertises.
 	///
 	/// **A set, not a key.** A component cuts into one owner-closed group
 	/// per owner (`smuni::clusters`, D2's ruling), so a co-owned photo
@@ -253,28 +263,30 @@ pub struct DB {
 	/// the ladder's model, its threshold and how far that sidecar's floats
 	/// reached (`crate::pass`'s recluster). Runtime-only like [`Patience`]:
 	/// a restart forgets it, so the first sweep after a load always
-	/// re-derives the folds — clusters never ride the savefile.
+	/// re-derives the folds — clusters are derived, never persisted.
 	pub(crate) clusters_from: Option<(String, f32, u64)>,
-	/// Vector offset maps, per model — these do ride the savefile.
+	/// Vector offset maps, per model — box-local rows, never facts: a
+	/// replica re-embeds or reads numbers (`db::fold`).
 	vectors: BTreeMap<String, VecIndex>,
-	/// What the byte lease answered, by content hash. Rides the savefile:
+	/// What the byte lease answered, by content hash. A box-local row:
 	/// re-derivable, but only by asking kurji for every text file again.
 	leases: BTreeMap<B3, Lease>,
-	/// What people said (`crate::told`), by id. Rides the savefile — the
-	/// one table here nothing could ever re-derive.
+	/// What people said (`crate::told`), by id. A fact now — the one table
+	/// here nothing could ever re-derive, so it crosses the union lane.
 	told: BTreeMap<String, Told>,
 	/// What each group was judged on, last time (`crate::judge::Judged`),
-	/// by group id — the re-judgment rule's memory. Rides the savefile.
+	/// by group id — the re-judgment rule's memory. A box-local row.
 	judged: BTreeMap<String, Judged>,
 	/// A person's word on a group (`GroupAnswer`), by group id — no door
-	/// writes here since the inbox retired (seam 4); it rides the savefile
-	/// as memory `judge::answer_mark`/`canonical_input` still read into
-	/// the next judgment's prompt, and it is where a correction (seam 3,
-	/// not yet built) would land its own words.
+	/// writes here since the inbox retired (seam 4); it is a register on
+	/// the fact lane (`spine::Op::AnswerSet`) as memory
+	/// `judge::answer_mark`/`canonical_input` still read into the next
+	/// judgment's prompt, and it is where a correction (seam 3, not yet
+	/// built) would land its own words.
 	answers: BTreeMap<String, GroupAnswer>,
 	/// What a person said about *themselves* — how they like things filed,
 	/// named, dated (`crate::profile`). Told data like `told`, and like it,
-	/// non-regenerable: rides the savefile whole, deletable only by its
+	/// non-regenerable: a register on the fact lane, deletable only by its
 	/// author.
 	profile: BTreeMap<String, crate::profile::ProfileNote>,
 	pub last_sweep: Option<SweepStats>,
@@ -358,6 +370,14 @@ impl DB {
 	/// arrives here holding only what moved. Everything a reader can
 	/// observe is unchanged, including how long this holds the write guard
 	/// — that is `SweepStats::lock_ms`, and it is measured, not claimed.
+	///
+	/// **A spined DB never drops a fact row.** The log is the membership
+	/// now, and no fact can say "gone" — there is no `FactUnset` in the
+	/// vocabulary (`db::fold`) — so a content kurji no longer carries keeps
+	/// its row and its dangling media id, which every reader tolerates as a
+	/// skipped row (`docs/family_services.md`, hazard 7). A spineless DB —
+	/// the unit tests' shape, the savefile-era one — still drops, so the
+	/// table equals the last derivation.
 	pub fn land_sweep(
 		&mut self,
 		mut derived: BTreeMap<B3, Facts>,
@@ -365,32 +385,66 @@ impl DB {
 		dirs: BTreeMap<String, DirInfo>,
 	) -> u64 {
 		// What the model saw rides the facts, refilled from the cache on
-		// every derive — a dropped savefile and a re-sweep rebuild the
-		// captions. Filled *here*, under the one write guard, so a caption
-		// that landed while the sweep was walking still rides the row it
-		// belongs to; and the equality is asked again after it, so the
-		// count is what it always was.
+		// every derive — a wiped spine and a re-sweep rebuild the captions.
+		// Filled *here*, under the one write guard, so a caption that
+		// landed while the sweep was walking still rides the row it belongs
+		// to; and the equality is asked again after it, so the count is
+		// what it always was.
 		self.fill_looks(&mut derived);
 		derived.retain(|b3, f| self.facts.get(b3) != Some(f));
-		let dropped: Vec<B3> = self
-			.facts
-			.keys()
-			.filter(|b3| !seen.contains(*b3))
-			.copied()
-			.collect();
+		let dropped: Vec<B3> = if self.spine.is_some() {
+			Vec::new()
+		} else {
+			self
+				.facts
+				.keys()
+				.filter(|b3| !seen.contains(*b3))
+				.copied()
+				.collect()
+		};
 		let changed = (derived.len() + dropped.len()) as u64;
 		if changed > 0 {
 			for b3 in dropped {
 				self.facts.remove(&b3);
 			}
+			let landed: Vec<(B3, Facts)> = derived
+				.iter()
+				.map(|(b3, f)| (b3.clone(), f.clone()))
+				.collect();
 			self.facts.extend(derived);
 			self.retain_live();
 			self.rebuild_index();
+			self.facts_landed(landed);
+			self.persist_local();
 		}
 		self.dirs = dirs;
 		self.reindex_tier2();
 		self.regroup();
 		changed
+	}
+
+	/// The sweep's rows and the facts they are the cache of, in one
+	/// swallowing commit — a disk that says no must not stop the librarian,
+	/// and the next sweep re-derives what this one failed to land.
+	fn facts_landed(&mut self, landed: Vec<(B3, Facts)>) {
+		if self.spine.is_none() || landed.is_empty() {
+			return;
+		}
+		let ops: Vec<spine::Op> = landed
+			.iter()
+			.map(|(b3, facts)| spine::Op::FactSet {
+				b3: b3.clone(),
+				facts: facts.clone(),
+			})
+			.collect();
+		self.commit_soon(
+			spine::Rows {
+				facts_put: landed,
+				..Default::default()
+			},
+			ops,
+			SWEEP_AUTHOR,
+		);
 	}
 
 	/// Sound nobody has listened to yet, in the order it's worth hearing:
@@ -476,3 +530,8 @@ pub fn read_db(db: &LockedAtomic<DB>) -> RwLockReadGuard<'_, DB> { db.rlock() }
 
 /// The write guard, recovered the same way — see [`read_db`].
 pub fn write_db(db: &LockedAtomic<DB>) -> RwLockWriteGuard<'_, DB> { db.wlock() }
+
+/// The author a sweep's facts are minted under: the librarian itself,
+/// never a person. The proof on each fact is the box's node key
+/// (`docs/family_services.md`, lanli: "the sweep is the box's").
+pub(crate) const SWEEP_AUTHOR: &str = "lanli";

@@ -1,7 +1,7 @@
 //! The rendered half — what a person actually browses.
 //!
 //! `index` is the facet tree, derived from `facts` × `labels` × `events`
-//! × `clusters` and never persisted: drop the savefile, re-sweep, and the
+//! × `clusters` and never persisted: drop the spine, re-sweep, and the
 //! same keys come back. Everything here is a *render* — a fold takes a
 //! burst of near-identical shots down to one timeline row without ever
 //! taking a row out of `facts`, and every scoping join happens at query

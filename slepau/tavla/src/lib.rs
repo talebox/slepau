@@ -20,6 +20,7 @@ pub mod conversation;
 pub mod ends;
 pub mod engine;
 pub mod proxy;
+pub mod relay;
 pub mod serve;
 pub mod settings;
 pub mod socket;

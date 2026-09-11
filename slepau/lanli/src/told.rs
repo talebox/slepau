@@ -2,7 +2,9 @@
 //! (`docs/lanli.md`, "The look, told facts and search"). The fourth
 //! dataset beside facts, judgments and proposals, and the one thing in
 //! this crate that is **not regenerable**: nobody can re-derive "that's
-//! grandma's lake trip" from bytes. It rides the savefile whole.
+//! `grandma's lake trip` from bytes. It is a fact on the union lane now —
+//! every write mints a `ToldSet` under its author, and `untell` a
+//! `ToldUnset` tombstone (`db::fold`, `db::spine`).
 //!
 //! Scoped like everything else: a person may only tell about content they
 //! own (the rest of a request's hashes are silently dropped; none left is
@@ -34,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-	db::{B3, DB, quint_of},
+	db::{B3, DB, quint_of, spine},
 	groups::Group,
 };
 
@@ -285,6 +287,20 @@ impl DB {
 			..Default::default()
 		};
 		self.told_mut().insert(row.id.clone(), row.clone());
+		// The word is a fact, and the door only answers when it is on disk
+		// (docs/family_services.md, lanli: told is people's, proven by the
+		// session). A spine that says no takes the row back out with it.
+		if let Err(why) = self.commit(
+			spine::Rows {
+				told_put: vec![row.clone()],
+				..Default::default()
+			},
+			vec![spine::Op::ToldSet { told: row.clone() }],
+			&row.by,
+		) {
+			self.told_mut().remove(&row.id);
+			return Err(why);
+		}
 		Ok(row)
 	}
 
@@ -354,6 +370,19 @@ impl DB {
 			..Default::default()
 		};
 		self.told_mut().insert(row.id.clone(), row.clone());
+		// One fact, one transaction: the correction a person just made is
+		// durable before the door answers, or it is rolled back and refused.
+		if let Err(why) = self.commit(
+			spine::Rows {
+				told_put: vec![row.clone()],
+				..Default::default()
+			},
+			vec![spine::Op::ToldSet { told: row.clone() }],
+			&row.by,
+		) {
+			self.told_mut().remove(&row.id);
+			return Err(why);
+		}
 		Ok(row)
 	}
 
@@ -383,7 +412,20 @@ impl DB {
 		if !note.is_empty() && note.chars().count() <= TEXT_MAX {
 			row.text = note.to_string();
 		}
-		Some(row.clone())
+		let row = row.clone();
+		// The reader's sharpening is a fact like the person's own word: the
+		// same row re-read mints the same op id, so a re-read is not a new
+		// fact. Swallowed on purpose — the sentence that landed already
+		// stands, and this call has no error channel to refuse through.
+		self.commit_soon(
+			spine::Rows {
+				told_put: vec![row.clone()],
+				..Default::default()
+			},
+			vec![spine::Op::ToldSet { told: row.clone() }],
+			&row.by,
+		);
+		Some(row)
 	}
 
 	/// The b3s a told's row covers right now, **of the asker's own** — its
@@ -471,13 +513,27 @@ impl DB {
 	}
 
 	/// `DELETE /told/{id}` — the author takes it back. Answers whether the
-	/// row was there at all; someone else's row is "not yours".
+	/// row was there at all; someone else's row is "not yours". The deletion
+	/// is a [`spine::Op::ToldUnset`] fact — a tombstone, not an absence —
+	/// and a spine that won't take it puts the row back.
 	pub fn untell(&mut self, user: &str, id: &str) -> Result<(), (bool, String)> {
 		match self.told().get(id) {
 			None => Err((false, "Nothing there.".into())),
 			Some(t) if t.by != user => Err((true, "That's not yours to take back.".into())),
 			Some(_) => {
+				let row = self.told().get(id).cloned().expect("just looked it up");
 				self.told_mut().remove(id);
+				if let Err(why) = self.commit(
+					spine::Rows {
+						told_del: vec![id.to_string()],
+						..Default::default()
+					},
+					vec![spine::Op::ToldUnset { id: id.to_string() }],
+					user,
+				) {
+					self.told_mut().insert(row.id.clone(), row);
+					return Err((true, why));
+				}
 				Ok(())
 			},
 		}

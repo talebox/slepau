@@ -4,8 +4,10 @@ An OpenAI-compatible LLM proxy with local tool execution (web search, charts,
 image gen via ComfyUI, weather, …) and a Svelte chat app (`web/apps/tavla`,
 a shell island at `/app/tavla`). It sits in front of any OpenAI-compatible
 backend (llama.cpp et al.) and gives it function calling even when the
-backend has none. Conversations persist as branching trees serialized to
-Markdown (`docs/conversation_format.txt`), one folder per user.
+backend has none. Conversations live in a spine of facts
+(`src/conversation/spine.rs`): messages are facts, head/title/effort are
+registers, and the branching Markdown tree (`docs/conversation_format.txt`,
+one folder per user) is the fold's materialized view.
 
 A slepau like the others: `auth`'s cookie decides who is asking, nginx (or
 the node's own front door) serves the web dist and routes `/tavla/` here
@@ -46,8 +48,24 @@ it costs animation, never the message.
   `running`), `conversations/<id>` (the transcript: `{seq, messages,
   pending}` — the tree's path to its *head* folded into render-ready
   messages, `src/conversation/view.rs`) and `user` (the defaults new
-  chats start at). Every save bumps the file's `seq` and pings both;
-  an id the box doesn't know yet answers the empty transcript.
+  chats start at). Every save commits its new nodes and registers to the
+  spine, re-renders the file from what the log folds to, and pings both;
+  `seq` is the conversation's number of facts, recomputed by the fold,
+  never a file counter. An id the box doesn't know yet answers the empty
+  transcript.
+- **The log is the family's copy** (`src/relay.rs`): a box's
+  `conversation::spine` holds one fact per message (`MessageAdded`, with a
+  content-derived node key — `node_key(parent, author, counter, message)`,
+  so two boxes' concurrent children never collide), plus `HeadMoved`,
+  `TitleSet`, `EffortSet` and a `ConversationDeleted` tombstone. A
+  transcript is the union of its messages ordered by `(counter, author,
+  op_id)` and attached by parent; the registers are last-writer-wins under
+  the same order. The facts face is registered on the node's plane
+  (`common::node::Intake`), so another box's cargo lands here — parse,
+  verify the proving box, adopt and fold in one transaction, materialize
+  the changed files — and this box's saves ride the same log out. Boot
+  signs with `K_NODE` when the box has one, and repairs stale files from
+  the log.
 - **A turn is a record on the box** (`src/turns.rs`), and the view tells
   its story: while it runs, `pending` is the answer so far, shaped
   exactly like the message it will become — same parts, its `node`, the

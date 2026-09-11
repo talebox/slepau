@@ -1,11 +1,14 @@
 # The services — one fold each
 
-> **Status: wave 1 built (2026-09-11).** **vreji** (fold, adapter, tests
-> — registration deliberately not called, per its policy section),
-> **zarci** (fold, one-transaction materialize, registered relay),
-> **knobs** (family/box scopes with structural withholding) and
-> **progra** (derived ids, named losers, registered relay). Waves 2–4
-> not started. One section per
+> **Status: waves 1–3 built (2026-09-11); wave 4 (samn) not started.**
+> **vreji** (fold, adapter, tests — registration deliberately not called,
+> per its policy section), **zarci** (fold, one-transaction materialize,
+> registered relay), **knobs** (family/box scopes with structural
+> withholding), **progra** (derived ids, named losers, registered relay),
+> **tavla** (five ops + tombstones, derived node keys, registered relay),
+> **lanli** (five registers + tombstones, vectors stay local, registered
+> relay) and **kurji** (records half: pure fold, derived ids, registered
+> relay; the bytes half stopped and named). One section per
 > service: today's shape, the fact vocabulary, the merge rule, what
 > materializes, what a first boot rebuilds, the tests that hold it, and
 > what retires. It serves
@@ -297,6 +300,18 @@ it everywhere; re-materializing changes no file. `docs/tavla_sync.md`'s
 device rules still hold against the folded views. **Retires:** nothing
 with a pen; `seq` stops being truth and becomes a view counter.
 
+**Built 2026-09-11 (wave 2).** `conversation/spine.rs` carries the five
+ops + tombstones with derived node keys (two boxes' concurrent children
+never collide) and content-derived messages; the fold writes only changed
+files and `materialize_all` repairs at boot; `relay.rs` registers the
+facts face and pings affected users. 19 new cells including two boxes
+converging on concurrent children with byte-identical files. **Named
+needs:** the one binary must give tavla a pool dataset
+(`TAVLA_POOL_DATASET="tavla"`; its `Conf` has no `DB_PATH`, so the
+derivation says `db`) and a seal lane beyond redb commits; file rendering
+now comes from the fold, so `from`/`to`/`last_context` are not written
+and the time context re-injects each turn.
+
 ## kurji — records are facts, bytes are blobs
 
 **Today.** A spine (`spine.redb`) with `records`, `owners`, `claims`,
@@ -370,6 +385,19 @@ is a floor-B cell (a record whose bytes live only at the other box opens
 through a 307). **Retires:** the "one kurji owns the anchor" posture and
 the `fence_writes` mount (`slepau/kurji/src/serve.rs`) — kept only if a
 family names one writer; the prefix-era `media` dataset name.
+
+**Built 2026-09-11 (wave 3, records half).** `db/spine.rs` carries every
+op as `Stamped` with derived (blake3) op ids, `db/fold.rs` is the pure
+fold (per-field registers, grow-only owners, view/tree registers), ids
+derive from the b3 and from `(parent, name)`, and `db/union.rs`+`relay.rs`
+adopt in one transaction and register the facts face; `DB::apply` stays
+the boot replay and the union never calls it. 19 new cells including
+two boxes folding the same bytes to one record. **Stopped, per plan:**
+the bytes half (originals into the pool, the replica 307) — its owners are
+`slepau/talebox/src/blob.rs` and a kurji→pool registration seam, outside
+this slice; the matrix records cell is named for the wave that owns
+`fed/tests/matrix/kurji.rs`. The R6 sentence above was stale: `VersionString`
+is already forgiving (`db/version.rs`), so no red-first cell was owed.
 
 ## samn — the antenna keeps its pen
 
@@ -509,6 +537,17 @@ written at one box answers at the other; an untell tombstones it on both;
 concurrent judgments of one key converge on one row; the facets rebuild
 identically from the folded tables. No matrix cell. **Retires:** nothing
 with a pen; the savefile ladder and format-7 readers.
+
+**Built 2026-09-11 (wave 2).** `db/{spine,fold,union,data,relay}.rs`
+land the five registers plus `ProfileUnset` and `ToldUnset` tombstones,
+LWW by `(counter, author, op_id)` over blake3 op ids, vectors/leases/'judged'
+as box-local rows that no cargo can carry, the registered facts face and
+boot signing. The format-7 savefile and its debounced saver are deleted
+(`forget_the_old_world` logs the one loss: told, answers and profiles);
+facts and judgments come back from kurji on the next sweep. 15 new cells.
+**Named:** no `FactUnset`/`JudgmentUnset`, so a gone-from-kurji content
+and a GC'd judgment have no tombstone — the plan's "the cache is a
+cache", made explicit.
 
 ## The waves
 

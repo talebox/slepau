@@ -23,6 +23,9 @@ pub mod fold;
 pub mod spine;
 pub mod union;
 
+#[cfg(test)]
+pub(crate) mod fixture;
+
 use std::{collections::HashMap, sync::Arc};
 
 use common::utils::get_secs;

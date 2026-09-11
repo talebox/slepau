@@ -1,11 +1,12 @@
 //! The vector sidecar's offset maps, and what the byte lease answered.
 //!
 //! The floats never live here — they sit in the flat f16 sidecars
-//! (`smuni::vectors`), and this is the half that rides the savefile: a
-//! content hash → the byte offset its row starts at, plus the mark of the
-//! evidence that row was made from. Losing either half is a rebuild at
-//! inference cost, never a loss, and [`VecIndex::wants`] is what makes
-//! that true.
+//! (`smuni::vectors`), and this is the half the box keeps: a content hash
+//! → the byte offset its row starts at, plus the mark of the evidence
+//! that row was made from. Box-local, never a fact — but it rides the
+//! spine's `local` row so a restart doesn't re-embed what it already
+//! knows. Losing either half is a rebuild at inference cost, never a
+//! loss, and [`VecIndex::wants`] is what makes that true.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -13,8 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{B3, DB};
 
-/// The vector sidecar's offset map — the half that rides the savefile.
-/// The floats themselves live beside it (`smuni::vectors::VectorFile`).
+/// The vector sidecar's offset map — the half the box keeps. The floats
+/// themselves live beside it (`smuni::vectors::VectorFile`).
 #[derive(Serialize, Deserialize, Clone, PartialEq, Default, Debug)]
 #[serde(default)]
 pub struct VecIndex {

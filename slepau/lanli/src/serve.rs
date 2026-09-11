@@ -17,7 +17,7 @@ use common::{
 	Cache,
 	client_ip::ClientIpKey,
 	conf::Conf,
-	init::{backup::backup_service, save_db},
+	init::backup::spine_backup_service,
 	node::Slepau,
 	socket::{ResourceMessage, ResourceSender, SocketOpts},
 	utils::{LockRecover, LockedAtomic, rate_limit},
@@ -27,7 +27,7 @@ use tokio::sync::{broadcast, watch};
 use tower_governor::{GovernorLayer, governor::GovernorConfigBuilder};
 use tower_http::timeout::TimeoutLayer;
 
-use crate::{db, ends, socket, sweep};
+use crate::{db, ends, relay, socket, sweep};
 
 pub const SERVICE: &str = "lanli";
 pub const GREETING: &str = "\
@@ -62,9 +62,6 @@ pub struct AppState {
 	pub db: LockedAtomic<db::DB>,
 	/// The ping plane: a word landing re-requests the views that show it.
 	pub resource_tx: ResourceSender,
-	/// The savefile's one hand (R11) — the told doors mark, one task
-	/// writes.
-	pub saver: ends::Saver,
 	/// The leave signal a socket selects on, so a shutdown doesn't wait
 	/// for whoever is still connected.
 	pub shutdown_rx: watch::Receiver<()>,
@@ -81,8 +78,10 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(16);
 
 	let cache = Arc::new(RwLock::new(Cache::init(conf)));
-	let db = common::init::init::<db::DB>(conf).await;
-	let db = Arc::new(RwLock::new(db));
+	// The spine is lanli's truth (`docs/family_services.md`, lanli): the old
+	// format-7 savefile is deleted at boot, not read, and every write below
+	// commits through redb before its door answers.
+	let db = Arc::new(RwLock::new(db::spine::boot(conf)));
 
 	// The librarian's two loops (docs/lanli.md, "The wire"): the sweep
 	// derives, the watcher makes it prompt. Both idle politely when no
@@ -94,44 +93,44 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	));
 	let watcher = tokio::spawn(sweep::watch_service(shutdown_rx.clone()));
 
-	// Backup service — the savefile pattern carries v1 (~40 MB at the
-	// plausible corpus), and losing it is a re-sweep, never a loss.
-	let backup = tokio::spawn(backup_service(
+	// The seal lane: checkpoint + ops-since into the pool, debounced on
+	// `notify_saved`. No plaintext dumps — the spine is write-through, so
+	// there is nothing to save on a timer anymore.
+	let spine = db.rlock().spine().expect("boot attached the spine");
+	let backup = tokio::spawn(spine_backup_service(
 		conf,
 		cache.clone(),
-		db.clone(),
+		spine,
 		shutdown_rx.clone(),
 	));
 
-	// The savefile's one hand (R11): the told doors mark, this writes.
-	// `clear_poison` because [`crate::db::read_db`] carries on through a
-	// poisoned lock — recovering the guard and then refusing to save would
-	// keep the doors open and quietly stop writing down what people say.
-	let saver = ends::Saver::new();
-	let saving = tokio::spawn(ends::saver_service(
-		saver.clone(),
-		{
-			let db = db.clone();
-			Arc::new(move || save_db(conf, &db, true))
-		},
-		ends::SAVE_DEBOUNCE,
-		shutdown_rx.clone(),
-	));
+	// The facts face (`docs/family_cutover.md` §3): the union lane finds
+	// lanli's spine here and lands cargoes through it. Unconditionally, not
+	// only on a box that owns the dataset — the record's answer is the
+	// runtime lane's, and an intake registered off a doc read at build time
+	// would stop folding the moment a flip made this box a member.
+	if let Some(plane) = common::node::Plane::current() {
+		plane.register_intake(
+			SERVICE,
+			Arc::new(relay::Relay::new(db.clone(), resource_tx.clone())),
+		);
+	}
 
 	let app = router(AppState {
 		db: db.clone(),
 		resource_tx: resource_tx.clone(),
-		saver,
 		shutdown_rx: shutdown_rx.clone(),
 	});
 
 	Slepau::bind(
 		conf,
 		app,
-		vec![sweeper, watcher, backup, saving],
+		vec![sweeper, watcher, backup],
 		Box::new(move || {
-			save_db(conf, &db, true);
-			cache.rlock().save(conf);
+			// Nothing to do on the way out: every accepted write was already
+			// committed durably, the tick's mark is a spine config row
+			// (docs/ram.md, D5) and the seal loop cuts its free checkpoint
+			// and seals last.
 		}),
 	)
 	.await
@@ -474,7 +473,6 @@ mod tests {
 		let app = router(AppState {
 			db,
 			resource_tx: broadcast::channel::<ResourceMessage>(8).0,
-			saver: ends::Saver::new(),
 			shutdown_rx,
 		});
 
@@ -507,7 +505,6 @@ mod tests {
 		let app = router(AppState {
 			db,
 			resource_tx: broadcast::channel::<ResourceMessage>(8).0,
-			saver: ends::Saver::new(),
 			shutdown_rx,
 		});
 		let anna = cookie("anna");

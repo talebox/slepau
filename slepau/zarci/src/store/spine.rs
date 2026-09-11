@@ -506,15 +506,13 @@ fn fold_stock(store: &mut Store) { store.take_stock(); }
 
 #[cfg(test)]
 mod tests {
-	use common::test_env::TmpDir;
 	use serde_json::{Value, json};
 
 	use super::*;
-	use crate::store::defs::EventType;
-
-	fn tmp(test: &str) -> TmpDir { TmpDir::new("zarci_spine", test) }
-
-	fn spine_at(dir: &Path) -> Spine { Spine::open(&dir.join("zarci.spine.redb")).unwrap() }
+	use crate::store::{
+		defs::EventType,
+		fixture::{adopt_signed, adopted, key, signed, spine_at, tmp},
+	};
 
 	/// A product with just its id; `Product`'s serde(default) shape fills
 	/// the rest — exactly what a minimal TOML insert builds.
@@ -533,7 +531,7 @@ mod tests {
 	/// second boot reads the spine and never the savefile.
 	#[test]
 	fn a_savefile_imports_once_then_the_spine_is_the_truth() {
-		let dir = tmp("import");
+		let dir = tmp("zarci_spine", "import");
 
 		// The old world, exactly as a savefile-era zarci wrote it: the
 		// derived stock rode inside the blob
@@ -556,7 +554,7 @@ mod tests {
 		assert_eq!(db.stock.get(&55), Some(&3), "the fold rebuilt it");
 		let spine = spine_at(&dir);
 		assert!(!spine.initialized(), "a fresh spine has no marker");
-		adopt(&mut db, spine);
+		adopt_signed(&mut db, spine);
 		let before = canonical(&db);
 		let stock = db.stock.clone();
 		// redb holds its file exclusively — the reboot needs it back
@@ -575,9 +573,8 @@ mod tests {
 	/// checkpoint+ops pool head recoverable.
 	#[test]
 	fn mutations_replay_from_the_op_log_to_the_same_state() {
-		let dir = tmp("replay");
-		let mut db = Store::default();
-		adopt(&mut db, spine_at(&dir));
+		let dir = tmp("zarci_spine", "replay");
+		let mut db = adopted(&dir);
 
 		// One of everything the log records
 		db.set_product(product(42), "anna");
@@ -614,9 +611,8 @@ mod tests {
 	/// order, and rebuilds the stock nobody saved.
 	#[test]
 	fn events_survive_a_reload_and_the_stock_refolds() {
-		let dir = tmp("reload");
-		let mut db = Store::default();
-		adopt(&mut db, spine_at(&dir));
+		let dir = tmp("zarci_spine", "reload");
+		let mut db = adopted(&dir);
 		db.push((EventType::Stocked, [(55, 4)]).into(), "").unwrap();
 		db.push((EventType::Order { order_id: 2 }, [(55, 1)]).into(), "")
 			.unwrap();
@@ -633,5 +629,36 @@ mod tests {
 			db.stock, stock,
 			"nobody saved the stock; the fold rebuilt it"
 		);
+	}
+
+	/// **The rule the fixtures are shaped around**: a spine with a signer
+	/// takes a fact only with a proof that verifies under its key. The same
+	/// op is refused unsigned and lands once signed.
+	#[test]
+	fn a_signing_spine_refuses_an_unsigned_fact_and_takes_the_signed_one() {
+		let dir = tmp("zarci_spine", "signing");
+		let db = adopted(&dir);
+		let spine = db.spine().unwrap();
+		let id: ItemId = 42u32.into();
+
+		let unsigned = Fact::new(
+			"anna",
+			Stamped::new(1, Op::ProductSet {
+				id,
+				product: Box::new(product(42)),
+			}),
+		);
+		let refused = adopt_facts(&spine, std::slice::from_ref(&unsigned))
+			.err()
+			.expect("a signing spine admits no unsigned fact");
+		assert!(
+			refused.contains("carries no proof"),
+			"the refusal names the missing proof: {refused}"
+		);
+		assert!(spine.facts().is_empty(), "a refused cargo lands nothing");
+
+		let (landed, data) = adopt_facts(&spine, &[signed(unsigned, &key())]).unwrap();
+		assert_eq!(landed, 1, "the same op, signed by the spine's key, adopts");
+		assert!(data.get_product(id).is_some(), "and the fold sees it");
 	}
 }

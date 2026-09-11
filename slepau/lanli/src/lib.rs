@@ -45,6 +45,7 @@ pub mod look;
 pub mod near;
 pub mod pass;
 pub mod profile;
+pub mod relay;
 pub mod resolve;
 pub mod rhythm;
 pub mod search;

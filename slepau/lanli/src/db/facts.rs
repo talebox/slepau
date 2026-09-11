@@ -160,8 +160,13 @@ impl DB {
 	/// One sweep's whole answer, diffed in: rows that changed are written,
 	/// rows the sweep no longer says are dropped, and the count of both is
 	/// returned. Wholesale on purpose — regenerability by construction:
-	/// the table always equals the last sweep's derivation, so a deleted
-	/// savefile and a re-sweep can't disagree.
+	/// the table always equals the last sweep's derivation, so a wiped
+	/// spine and a re-sweep can't disagree.
+	///
+	/// **The spineless writer.** A running box lands through
+	/// [`DB::land_sweep`], which commits each row's `FactSet` fact with it;
+	/// this wholesale swap is the unit tests' and the savefile era's, and
+	/// it never mints a fact.
 	pub fn replace_facts(&mut self, new: BTreeMap<B3, Facts>) -> u64 {
 		let changed = self.facts_diff(&new);
 		if changed > 0 {

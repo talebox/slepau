@@ -1,6 +1,7 @@
 mod manager;
 pub mod markdown;
 pub mod proquint;
+pub mod spine;
 mod tree;
 pub mod view;
 

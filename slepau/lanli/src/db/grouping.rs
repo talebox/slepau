@@ -3,8 +3,9 @@
 //! A group is what the librarian judges: a walked directory, a drop, a
 //! chain of files that arrived together (`crate::groups`). It is derived
 //! from the facts and the dirs the moment either lands, so nothing here
-//! rides the savefile; what *does* ride is keyed by group id, which is
-//! why a re-key has to be migrated rather than forgotten.
+//! is persisted; what *is* keyed (a `Judged` row, an answer) rides by
+//! group id, which is why a re-key has to be migrated rather than
+//! forgotten.
 
 use std::{
 	collections::{BTreeMap, BTreeSet},

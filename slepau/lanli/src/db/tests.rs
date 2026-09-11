@@ -1,6 +1,6 @@
 use smuni::rules::DateSource;
 
-use super::{savefile::DBData, *};
+use super::{DBData, *};
 
 fn row(kind: &str, date: u64, name: &str, media: &str, owner: &str) -> Facts {
 	Facts {
@@ -1188,7 +1188,7 @@ fn a_departed_hash_takes_its_vector_and_its_lease_with_it() {
 	assert_eq!(db.leases_len(), 1);
 }
 
-// ── P10 + R5: the crossing ───────────────────────────────────────────
+// ── R5: the shape the spine imports and exports ──────────────────────
 
 /// A DB with something in every table that rides the savefile — so the
 /// two ways of writing it have every field to disagree about.
@@ -1221,10 +1221,9 @@ fn full() -> DB {
 	db
 }
 
-/// **P10's gate.** Writing the savefile borrows now instead of cloning
-/// the whole box first — and the bytes must be the same ones, field for
-/// field, in the same order. Every told write goes through here, so
-/// five corrections in a row used to be five full copies of a library.
+/// **P10's gate.** Writing the shape borrows now instead of cloning the
+/// whole box first — and the bytes must be the same ones, field for
+/// field, in the same order. The spine's export is the caller under test.
 #[test]
 fn borrowing_the_savefile_writes_the_same_bytes_as_cloning_it() {
 	let db = full();
@@ -1236,48 +1235,29 @@ fn borrowing_the_savefile_writes_the_same_bytes_as_cloning_it() {
 	assert_eq!(serde_json::to_string(&loaded).unwrap(), borrowed);
 }
 
-/// **R5's gate.** Serde drops a field it doesn't know, so a savefile
-/// from a newer box loads looking fine and quietly leaves `told`,
-/// `answers` and `profile` behind — the three tables nothing here can
-/// re-derive — then saves that over the file within the hour. It
-/// refuses instead, out loud.
+/// **The shape still carries everything people said.** The format-7
+/// savefile is gone (`db::data`, `db::spine::boot`), but the export the
+/// spine checkpoints with is the same table shape — told, answers and
+/// profile included, because those are the rows no re-sweep can rebuild.
 #[test]
-#[should_panic(expected = "newer Talebox")]
-fn a_savefile_from_a_newer_box_refuses_to_load() {
-	let a = b3("aa");
-	let newer = format!(
-		r#"{{"format":{},"facts":{{"{a}":{{"kind":"image","name":"a.jpg"}}}}}}"#,
-		FORMAT + 1
-	);
-	let _: DB = serde_json::from_str(&newer).unwrap();
-}
-
-/// The gate is a ceiling, not an equality: this build's own format
-/// loads, and so does every older one it was ever written under.
-#[test]
-fn this_format_and_every_older_one_still_load() {
-	let a = b3("aa");
-	for format in 1..=FORMAT {
-		let old = format!(
-			r#"{{"format":{format},"facts":{{"{a}":{{"kind":"image","name":"a.jpg"}}}}}}"#
-		);
-		let db: DB = serde_json::from_str(&old).unwrap();
-		assert_eq!(db.get(&a).unwrap().name, "a.jpg", "format {format}");
+fn the_crossing_carries_the_tables_people_cannot_lose() {
+	let db = full();
+	let json = serde_json::to_string(&db).unwrap();
+	for table in ["\"told\"", "\"answers\"", "\"profile\"", "\"judged\""] {
+		assert!(json.contains(table), "the shape carries {table}: {json}");
 	}
+	let loaded: DB = serde_json::from_str(&json).unwrap();
+	assert_eq!(loaded.told_len(), db.told_len());
+	assert_eq!(loaded.profile_len(), db.profile_len());
 }
 
-/// **The savefile's bytes did not move when a hash stopped being a
-/// `String`.** Every hash-keyed table still crosses as a JSON object with
-/// 64-character lowercase hex keys, in hex order; every hash-valued field
-/// still crosses as a hex string; `FORMAT` is still 7.
-///
-/// Checked in as the literal a previous build wrote, rather than
-/// round-tripped through a helper: a round-trip only proves the two
-/// halves agree with each other, and what has to hold is that they agree
-/// with the file already on somebody's disk. Read it in, write it out,
-/// demand the same bytes back.
+/// **A shape written by the old savefile era still reads.** `format` is a
+/// field this build neither writes nor gates on (the format-7 reader is
+/// deleted, not ported) — serde simply drops it, and the tables had
+/// better arrive keyed by the hash rather than by sixty-four characters
+/// that happen to look like one.
 #[test]
-fn a_savefile_written_before_the_change_is_written_the_same_way_now() {
+fn an_old_shape_with_its_format_field_still_reads() {
 	const SAVED: &str = concat!(
 		r#"{"format":7,"facts":{"#,
 		r#""6161616161616161616161616161616161616161616161616161616161616161":"#,
@@ -1302,12 +1282,7 @@ fn a_savefile_written_before_the_change_is_written_the_same_way_now() {
 		r#""when":1,"refused_key":"","refused_when":0}},"#,
 		r#""answers":{},"profile":{}}"#,
 	);
-	let db: DB = serde_json::from_str(SAVED).expect("an old savefile still loads");
-	assert_eq!(
-		serde_json::to_string(&db).unwrap(),
-		SAVED,
-		"the savefile is byte-for-byte what it was"
-	);
+	let db: DB = serde_json::from_str(SAVED).expect("an old shape still parses");
 	// …and the tables really arrived, keyed by the hash rather than by
 	// sixty-four characters that happen to look like one
 	assert_eq!(db.facts_len(), 2);

@@ -9,6 +9,18 @@ edition.workspace = true
 [dependencies]
 auth = { path = "../auth" }
 common.workspace = true
+# The union verb's names (`Held`, `Took`) and the entry a mailbox cargo
+# carries: the facts face this crate registers speaks `client`'s vocabulary.
+client.workspace = true
+# The node key's path (`pool::K_NODE`, which `conversation::spine::boot`
+# signs facts with) — the same dependency chunk's and zarci's spines have.
+pool.workspace = true
+# The spine (`docs/family_services.md`, tavla): redb holds the fact log the
+# transcripts fold from. No state tables — the log is the state.
+redb.workspace = true
+# A fact's name and a node's key are canonical bytes hashed, as auth's are:
+# blake3, the address family every other content key in the tree speaks.
+blake3.workspace = true
 
 # Web framework
 axum.workspace = true

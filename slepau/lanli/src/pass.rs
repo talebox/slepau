@@ -764,7 +764,15 @@ pub async fn pass_once(
 
 	stats.ms = start.elapsed().as_millis() as u64;
 	stats.when = get_secs();
-	write_db(db).last_pass = Some(stats);
+	{
+		let mut db = write_db(db);
+		db.last_pass = Some(stats);
+		// The pass's own tables — the re-judgment memory, the lease
+		// answers, the vector offsets — are the box's, never facts. One
+		// swap of each, in one write, so a restart doesn't re-pay for
+		// what this pass already knows.
+		db.persist_local();
+	}
 	(stats, moved)
 }
 

@@ -3,8 +3,10 @@
 //! `told`, `answers` and `profile` are a person's own words; `judged` is
 //! the librarian's memory of what it last asked about a group. Everything
 //! else in `db/` can be thrown away and rebuilt from a sweep and a pass.
-//! These cannot, which is why they ride the savefile whole and why the
-//! format gate (`db::savefile`) refuses to boot rather than drop them.
+//! These cannot, which is why they are facts on the union lane (the
+//! person's own words) or box-local rows the spine carries whole — and
+//! why the cut that deletes the format-7 savefile names their loss
+//! (`db::spine::boot`).
 
 use std::collections::{BTreeMap, BTreeSet};
 

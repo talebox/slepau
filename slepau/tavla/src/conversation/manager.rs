@@ -1,15 +1,16 @@
 use std::{
-	fs::{self, File},
+	fs,
 	path::PathBuf,
 	time::{SystemTime, UNIX_EPOCH},
 };
 
-use common::init::write_atomic;
+use common::{init::write_atomic, utils::LockRecover};
 use sha2::{Digest, Sha256};
 
 use super::{
 	markdown::{from_markdown, to_markdown},
 	proquint::u32_to_proquint,
+	spine::{self, Op, Stamped},
 	tree::{ClientMetrics, ConversationTree},
 };
 use crate::config::data_dir;
@@ -31,8 +32,15 @@ fn user_dir(user: &str) -> PathBuf {
 }
 
 /// Write the tree to its file. Every save is a new version: `seq` is
-/// bumped first, so the view a device fetches after the ping carries a
-/// number it can compare with the one it holds.
+/// recomputed from the log, so the view a device fetches after the ping
+/// carries a number it can compare with the one it holds.
+///
+/// **The local write is a fact** (`docs/family_services.md`, tavla): every
+/// node the log doesn't hold yet and every register that moved is committed
+/// through [`spine::commit`], and the file is then rendered from what the log
+/// folds to — the very bytes a replica materializes, so every box reads the
+/// same file. Without a spine (tests, the CLI) the file is the live tree's,
+/// exactly as it always was.
 ///
 /// Whole or not at all (`write_atomic`: tmp, fsync, rename), so a crash
 /// mid-write can't leave a torn transcript. And never over one: a file
@@ -54,8 +62,37 @@ pub fn save_conversation(user: &str, tree: &mut ConversationTree) -> std::io::Re
 		));
 	}
 
-	tree.metrics.seq += 1;
-	write_atomic(&md_path, to_markdown(tree).as_bytes())?;
+	match spine::local() {
+		Some((spine, box_name)) => {
+			// The write lock is the relay's too: an adoption and a save can
+			// never interleave their fold-and-write, so the file a race leaves
+			// behind is never the older fold's.
+			let guard = spine.wlock();
+			let folded = match spine::commit(user, &box_name, tree, &guard) {
+				Ok((_, folded)) => folded,
+				Err(why) => {
+					log::warn!(
+						"couldn't commit conversation {} to the spine: {why}",
+						tree.id
+					);
+					guard.fold()
+				},
+			};
+			if let Some(conversation) = folded.get(&tree.id) {
+				tree.metrics.seq = conversation.metrics.seq;
+				write_atomic(&md_path, to_markdown(conversation).as_bytes())?;
+			} else {
+				// The commit didn't land (a disk failure): the file keeps the
+				// live tree so the next save has a state to retry from.
+				tree.metrics.seq += 1;
+				write_atomic(&md_path, to_markdown(tree).as_bytes())?;
+			}
+		},
+		None => {
+			tree.metrics.seq += 1;
+			write_atomic(&md_path, to_markdown(tree).as_bytes())?;
+		},
+	}
 
 	// The reference registry rides the save: kurji learns what this
 	// conversation now points at (crate::claims).
@@ -80,9 +117,10 @@ pub fn list_conversations(user: &str) -> Vec<ConversationTree> {
 		.flatten()
 		.filter_map(|e| {
 			let path = e.path();
-			let ext = path.extension().and_then(|x| x.to_str())?;
-			// Legacy JSON files count too: loading one migrates it.
-			if ext != "md" && ext != "json" {
+			// The markdown file is the conversation. The pre-`family.md`
+			// `.json` savefiles are deleted, not read (`docs/family_services.md`,
+			// tavla) — nothing lists one.
+			if path.extension().and_then(|x| x.to_str()) != Some("md") {
 				return None;
 			}
 			path
@@ -118,21 +156,27 @@ pub fn delete_conversation(user: &str, id: &str) -> std::io::Result<()> {
 	}
 	let dir = user_dir(user);
 	let md = dir.join(format!("{id}.md"));
-	let json = dir.join(format!("{id}.json"));
-	let mut found = false;
-	for path in [md, json] {
-		match fs::remove_file(&path) {
-			Ok(()) => found = true,
-			Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
-			Err(e) => return Err(e),
-		}
-	}
-	if !found {
+	if !md.exists() {
 		return Err(std::io::Error::new(
 			std::io::ErrorKind::NotFound,
 			"Conversation not found",
 		));
 	}
+	// The deletion is a word for the log before it is a missing file, so a
+	// replica folds the conversation away too; a box with no writer simply
+	// removes its own copy.
+	if let Some((spine, _)) = spine::local() {
+		let guard = spine.wlock();
+		let counter = guard.next_counter(user);
+		let op = Stamped::new(counter, Op::ConversationDeleted {
+			conversation: id.to_string(),
+			user: user.to_string(),
+		});
+		guard.try_commit((), vec![op], user, true).map_err(|e| {
+			std::io::Error::other(format!("Couldn't write down the deletion: {e}"))
+		})?;
+	}
+	fs::remove_file(&md)?;
 	crate::claims::notify_saved();
 	crate::socket::ping(user, "conversations");
 	Ok(())
@@ -141,38 +185,22 @@ pub fn delete_conversation(user: &str, id: &str) -> std::io::Result<()> {
 /// `NotFound` means exactly that — no file under `id` — so a caller may
 /// start a conversation there. A file that is there but won't parse is
 /// `InvalidData`: never something to write over.
+///
+/// The markdown file is the conversation's materialized view
+/// (`conversation::spine`): the spine is the truth and this is where the
+/// view is read. A pre-`family.md` `.json` beside it is not a fallback —
+/// those savefiles are deleted, not read.
 pub fn load_conversation(user: &str, id: &str) -> std::io::Result<ConversationTree> {
 	let conv_dir = user_dir(user);
 	let md_path = conv_dir.join(format!("{}.md", id));
 
-	// The markdown file is the conversation. One that is there but won't
-	// parse is `InvalidData` outright — a legacy JSON beside it must not
-	// "migrate" over the bytes somebody may still recover.
-	if let Ok(md_content) = fs::read_to_string(&md_path) {
-		return from_markdown(&md_content).ok_or_else(|| {
-			std::io::Error::new(
-				std::io::ErrorKind::InvalidData,
-				"Conversation file doesn't parse",
-			)
-		});
-	}
-
-	// Fallback to JSON (for migration)
-	let json_path = conv_dir.join(format!("{}.json", id));
-	if json_path.exists() {
-		let f = File::open(json_path)?;
-		let mut tree: ConversationTree = serde_json::from_reader(f)?;
-
-		// Migrate: Save as Markdown
-		let _ = save_conversation(user, &mut tree);
-
-		return Ok(tree);
-	}
-
-	Err(std::io::Error::new(
-		std::io::ErrorKind::NotFound,
-		"Conversation not found",
-	))
+	let md_content = fs::read_to_string(&md_path)?;
+	from_markdown(&md_content).ok_or_else(|| {
+		std::io::Error::new(
+			std::io::ErrorKind::InvalidData,
+			"Conversation file doesn't parse",
+		)
+	})
 }
 
 /// Generate the "from" string from IP and user agent.

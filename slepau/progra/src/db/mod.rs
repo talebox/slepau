@@ -12,6 +12,9 @@ pub mod fold;
 pub mod spine;
 pub mod union;
 
+#[cfg(test)]
+pub(crate) mod fixture;
+
 use std::{collections::BTreeMap, sync::Arc};
 
 use common::proquint::Proquint;

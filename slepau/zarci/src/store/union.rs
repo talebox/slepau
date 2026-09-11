@@ -45,8 +45,6 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-	use std::path::Path;
-
 	use client::union::{Cargo, Carried, Offer, wanted};
 	use common::{spine::Fact, test_env::TmpDir};
 	use serde_json::{Value, json};
@@ -54,18 +52,15 @@ mod tests {
 	use super::*;
 	use crate::store::{
 		defs::{EventType, ItemId, Product},
-		spine::{Spine, adopt},
+		fixture::{adopted, key, signed, tmp},
+		spine::Spine,
 	};
 
-	fn tmp(test: &str) -> TmpDir { TmpDir::new("zarci_union", test) }
-
-	fn spine_at(dir: &Path) -> Spine { Spine::open(&dir.join("zarci.spine.redb")).unwrap() }
-
-	/// A fresh box with a spine attached — the shape a boot builds.
+	/// A fresh box with a spine attached and the test key installed — the
+	/// shape a boot builds, with the shell's `K_NODE` out of the picture.
 	fn box_at(test: &str) -> (TmpDir, Store) {
-		let dir = tmp(test);
-		let mut store = Store::default();
-		adopt(&mut store, spine_at(&dir));
+		let dir = tmp("zarci_union", test);
+		let store = adopted(&dir);
 		(dir, store)
 	}
 
@@ -101,10 +96,15 @@ mod tests {
 			want.want.len(),
 			"the cargo answers the want"
 		);
+		// `Carried` is `(user, entry)` — no room for the committing box's
+		// proof — so the fixture re-mints it under the one fixed key every
+		// box installs. Ed25519 is deterministic, so that is byte for byte
+		// the proof the source box committed with, and the fold sees exactly
+		// the facts the source box minted.
 		cargo
 			.entries
 			.into_iter()
-			.map(|carried| Fact::new(carried.user, carried.entry))
+			.map(|carried| signed(Fact::new(carried.user, carried.entry), &key()))
 			.collect()
 	}
 

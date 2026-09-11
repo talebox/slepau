@@ -30,10 +30,13 @@ assistant [1705340040 <node_key>]: Sure, here is a dog.
 - `from` and `to` are strings + first user message they determine the conversation id
   - Ex `from: <ip> + <useragent>` and `to: localhost`, the heuristic for these values should be easily configurable
 - If configured system message is different from the last seen system message in the tree then the new system message should be inserted right before the new incoming user message
-- <node_key> is a proquint_u16, unique within the conversation and stable across
+- <node_key> is a proquint, unique within the conversation and stable across
   save/load. It is the id branches link to (`## Branch 1 (after <node_key> ...)`)
-  and the id clients anchor on (see the `anchor` SSE event) — never derive
-  position from message text.
+  and the id clients anchor on — never derive position from message text.
+  A writer on the fact lane derives it from `(parent key, author, counter,
+  canonical message)` — a 64-bit proquint, `conversation::spine::node_key`,
+  so two boxes' concurrent children cannot collide; files from earlier builds
+  carry the old 16-bit sequential keys and still load.
 - Pre-key files (`[timestamp]`, and `[timestamp <id_proquint_u16>]` for tool
   results) still load; keys are minted on read and written on the next save.
   Branch headers without a key fall back to matching the quoted preview.

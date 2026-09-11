@@ -48,7 +48,7 @@ impl DB {
 
 #[cfg(test)]
 mod tests {
-	use std::{collections::BTreeMap, path::Path};
+	use std::collections::BTreeMap;
 
 	use client::union::Held;
 	use common::test_env::TmpDir;
@@ -57,20 +57,15 @@ mod tests {
 	use super::*;
 	use crate::db::{
 		Push,
-		spine::{Spine, adopt},
+		fixture::{adopted, tmp},
+		spine::Spine,
 	};
 
-	fn tmp(test: &str) -> TmpDir { TmpDir::new("progra_union", test) }
-
-	fn spine_at(dir: &Path) -> Spine {
-		Spine::open(&dir.join("progra.spine.redb")).unwrap()
-	}
-
-	/// A fresh box with a spine attached — the shape a boot builds.
+	/// A fresh box with a spine attached and the test key installed — the
+	/// shape a boot builds, with the shell's `K_NODE` out of the picture.
 	fn box_at(test: &str) -> (TmpDir, DB) {
-		let dir = tmp(test);
-		let mut db = DB::default();
-		adopt(&mut db, spine_at(&dir));
+		let dir = tmp("progra_union", test);
+		let db = adopted(&dir);
 		(dir, db)
 	}
 

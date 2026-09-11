@@ -347,40 +347,18 @@ fn ladder(conf: &'static Conf) -> DB {
 
 #[cfg(test)]
 mod tests {
-	use std::collections::BTreeMap;
-
-	use common::test_env::TmpDir;
-
 	use super::*;
-	use crate::db::Push;
-
-	fn tmp(test: &str) -> TmpDir { TmpDir::new("progra_spine", test) }
-
-	fn spine_at(dir: &Path) -> Spine {
-		Spine::open(&dir.join("progra.spine.redb")).unwrap()
-	}
-
-	/// One push fact for an existing repo, for tests that don't go through
-	/// `set_bundle`.
-	fn pushed(id: RepoId, author: &str, counter: u64, bundle: &str) -> Fact<Stamped> {
-		Fact::new(
-			author,
-			Stamped::new(counter, Op::RepoPushed {
-				id,
-				refs: BTreeMap::new(),
-				bundle: bundle.into(),
-				media: format!("media-{bundle}"),
-				base: None,
-			}),
-		)
-	}
+	use crate::db::{
+		Push,
+		fixture::{adopt_signed, adopted, key, pushed, signed, spine_at, tmp},
+	};
 
 	/// A savefile's shape imports once, then the spine is the truth: the
 	/// rows export back byte-for-byte, and the second boot doesn't read the
 	/// savefile again.
 	#[test]
 	fn a_savefile_imports_once_then_the_spine_is_the_truth() {
-		let dir = tmp("import");
+		let dir = tmp("progra_spine", "import");
 		let mut savefile = DB::default();
 		let (id, _) = savefile.create_or_match("anna", "notes", None).unwrap();
 		savefile
@@ -388,7 +366,7 @@ mod tests {
 			.unwrap();
 
 		let mut booted = savefile;
-		adopt(&mut booted, spine_at(&dir));
+		adopt_signed(&mut booted, spine_at(&dir));
 		assert_eq!(booted.get(id).unwrap().bundle.as_deref(), Some("b3-one"));
 
 		drop(booted);
@@ -399,18 +377,21 @@ mod tests {
 	}
 
 	/// A push committed through `set_bundle` is a fact the log hands back,
-	/// proof-free on a keyless spine: the local write *is* the fact.
+	/// signed by the spine's key: the local write *is* the fact.
 	#[test]
 	fn a_local_push_is_a_fact_and_a_repush_is_not() {
-		let dir = tmp("local");
-		let mut db = DB::default();
-		adopt(&mut db, spine_at(&dir));
+		let dir = tmp("progra_spine", "local");
+		let mut db = adopted(&dir);
 		let (id, _) = db.create_or_match("anna", "notes", None).unwrap();
 		db.set_bundle(id, Default::default(), "b3-one", "media_one", "anna")
 			.unwrap();
 		let facts = db.spine().unwrap().facts();
 		assert_eq!(facts.len(), 2, "one open, one push");
 		assert_eq!(facts[1].op.counter, 2);
+		assert!(
+			facts[1].proof.is_some(),
+			"a fixture with a key signs what it commits"
+		);
 		// The same bytes again: no fact, no move
 		assert_eq!(
 			db.set_bundle(id, Default::default(), "b3-one", "media_one", "anna")
@@ -425,12 +406,12 @@ mod tests {
 	/// reads back.
 	#[test]
 	fn the_rows_and_the_fold_agree_after_adoption() {
-		let dir = tmp("adopt");
-		let mut db = DB::default();
-		adopt(&mut db, spine_at(&dir));
+		let dir = tmp("progra_spine", "adopt");
+		let mut db = adopted(&dir);
 		let (id, _) = db.create_or_match("anna", "notes", None).unwrap();
-		let winner = pushed(id, "anna", 2, "b3-a");
-		let loser = pushed(id, "bob", 3, "b3-b");
+		let key = key();
+		let winner = signed(pushed(id, "anna", 2, "b3-a"), &key);
+		let loser = signed(pushed(id, "bob", 3, "b3-b"), &key);
 		let (landed, data) = adopt_facts(&db.spine().unwrap(), &[winner, loser]).unwrap();
 		assert_eq!(landed, 2);
 		let repo = data.get(id).unwrap();
@@ -438,5 +419,31 @@ mod tests {
 		assert_eq!(repo.lost.len(), 1, "the losing word is named: {repo:?}");
 		let reloaded = reload(&db.spine().unwrap()).unwrap();
 		assert_eq!(reloaded.get(id).unwrap().lost.len(), 1);
+	}
+
+	/// **The rule the fixtures are shaped around**: a spine with a signer
+	/// takes a fact only with a proof that verifies under its key. The same
+	/// op is refused unsigned and lands once signed.
+	#[test]
+	fn a_signing_spine_refuses_an_unsigned_fact_and_takes_the_signed_one() {
+		let dir = tmp("progra_spine", "signing");
+		let mut db = adopted(&dir);
+		let (id, _) = db.create_or_match("anna", "notes", None).unwrap();
+		let spine = db.spine().unwrap();
+		let before = spine.facts().len();
+
+		let unsigned = pushed(id, "anna", 2, "b3-a");
+		let refused = adopt_facts(&spine, std::slice::from_ref(&unsigned))
+			.err()
+			.expect("a signing spine admits no unsigned fact");
+		assert!(
+			refused.contains("carries no proof"),
+			"the refusal names the missing proof: {refused}"
+		);
+		assert_eq!(spine.facts().len(), before, "a refused cargo lands nothing");
+
+		let (landed, data) = adopt_facts(&spine, &[signed(unsigned, &key())]).unwrap();
+		assert_eq!(landed, 1, "the same op, signed by the spine's key, adopts");
+		assert_eq!(data.get(id).unwrap().bundle.as_deref(), Some("b3-a"));
 	}
 }

@@ -8,14 +8,7 @@
 //! (`docs/lanli.md`, seam 4): a card apparatus would be permission
 //! machinery for a pen the librarian no longer holds.
 
-use std::{
-	collections::HashSet,
-	sync::{
-		Arc,
-		atomic::{AtomicBool, Ordering},
-	},
-	time::Duration,
-};
+use std::{collections::HashSet, time::Duration};
 
 use auth::UserClaims;
 use axum::{
@@ -30,10 +23,8 @@ use common::{
 };
 use hyper::StatusCode;
 use lazy_static::lazy_static;
-use log::error;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::{Notify, watch};
 
 use crate::{
 	db::{B3, DB, DBStats, read_db, write_db},
@@ -219,9 +210,8 @@ pub async fn told_post(
 		.tell(&user_claims.user, &body.b3s, &body.text, get_secs())
 		.map_err(|why| (StatusCode::BAD_REQUEST, why))?;
 	log_actor("lanli_told", ip.0, &user_claims.user);
-	// A told fact is the one thing here nobody can recompute: written down
-	// within the debounce, never left for shutdown
-	state.saver.mark();
+	// The word is a fact now: [`DB::tell`] committed it durably before this
+	// door answered, so there is nothing left to save late.
 	// The leaves carry what was said — open views re-request off this
 	state.resource_tx.send("facets".into()).ok();
 	Ok(Json(row.view()))
@@ -347,7 +337,6 @@ pub async fn correct(
 	.await
 	.map_err(|why| (StatusCode::BAD_REQUEST, why))?;
 	log_actor("lanli_correct", ip.0, &user_claims.user);
-	state.saver.mark();
 	state.resource_tx.send("facets".into()).ok();
 	let members: Vec<Value> = {
 		let db = read_db(&state.db);
@@ -407,105 +396,8 @@ pub async fn told_delete(
 				why,
 			)
 		})?;
-	state.saver.mark();
 	state.resource_tx.send("facets".into()).ok();
 	Ok(Json(json!({ "id": id })))
-}
-
-// ── the savefile ────────────────────────────────────────────────────────
-
-/// How long a told write waits for its neighbours. Long enough that a
-/// drop-in correcting twenty files is one write instead of twenty, short
-/// enough that "I said that" and "it is written down" are the same moment
-/// to a person.
-pub const SAVE_DEBOUNCE: Duration = Duration::from_secs(2);
-
-/// The told doors' hand on the savefile: they mark, one task writes.
-///
-/// A told fact is the one thing here nobody can recompute, so every told
-/// door used to write it through — and writing it through means
-/// serializing the *whole* savefile, every fact and judgment and offset,
-/// before the door answers. At the honest corpus that is tens of
-/// megabytes per sentence, paid once per file of a twenty-file drop-in,
-/// while the runtime holds a blocking thread and the door holds the
-/// person.
-///
-/// So the doors mark instead. What a person said is on disk within
-/// [`SAVE_DEBOUNCE`] of their saying it, and **a dirty DB is always
-/// flushed on the way out** ([`saver_service`]) — a debounce that lost
-/// the last correction at shutdown would be a worse bug than the write
-/// amplification it fixes.
-#[derive(Clone, Default)]
-pub struct Saver(Arc<Dirty>);
-
-/// The flag is the truth and the notify is only a nudge: a wake that goes
-/// missing costs a wait, never a word, because the flag is still up for
-/// the next mark and for the shutdown flush.
-#[derive(Default)]
-struct Dirty {
-	set: AtomicBool,
-	wake: Notify,
-}
-
-impl Saver {
-	pub fn new() -> Self { Self::default() }
-
-	/// Something nobody can recompute just changed — write it down soon.
-	pub fn mark(&self) {
-		self.0.set.store(true, Ordering::SeqCst);
-		self.0.wake.notify_one();
-	}
-
-	/// Takes the flag: true once per burst, for the one hand that writes.
-	fn take(&self) -> bool { self.0.set.swap(false, Ordering::SeqCst) }
-}
-
-/// The one hand that writes the savefile — [`common::init::save_db`] in
-/// the service, a counter in the test that proves a burst is one write.
-pub type SaveFn = Arc<dyn Fn() + Send + Sync>;
-
-/// The saver loop: sleep until the first mark, wait out `debounce` so the
-/// rest of the burst joins it, write once. On shutdown it writes whatever
-/// is still dirty before it leaves. `debounce` is [`SAVE_DEBOUNCE`] in
-/// the service; the tests hand it a brisk one so they measure the
-/// coalescing rather than the clock.
-///
-/// **Failures are loud.** `save_db` says so itself when the file won't
-/// write; a writer that *panicked* used to disappear into a `.ok()`, so
-/// "on disk now" could be quietly false. Here the flag goes straight back
-/// up and the next mark — or the flush on the way out — tries again.
-pub async fn saver_service(
-	saver: Saver,
-	save: SaveFn,
-	debounce: Duration,
-	mut shutdown_rx: watch::Receiver<()>,
-) {
-	loop {
-		tokio::select! {
-			() = saver.0.wake.notified() => {},
-			_ = shutdown_rx.changed() => break,
-		}
-		tokio::select! {
-			() = tokio::time::sleep(debounce) => {},
-			_ = shutdown_rx.changed() => break,
-		}
-		write_down(&saver, &save).await;
-	}
-	// The way out: what a person said two seconds ago is not theirs to
-	// lose because the box was asked to stop.
-	write_down(&saver, &save).await;
-}
-
-/// One write of the savefile, if there is anything to write.
-async fn write_down(saver: &Saver, save: &SaveFn) {
-	if !saver.take() {
-		return;
-	}
-	let save = save.clone();
-	if let Err(err) = tokio::task::spawn_blocking(move || save()).await {
-		saver.mark();
-		error!("The savefile didn't get written, so it is still owed: {err}");
-	}
 }
 
 #[derive(Deserialize, Default)]
@@ -895,7 +787,6 @@ pub async fn profile_post(
 		.tell_profile(&user_claims.user, &body.text, get_secs())
 		.map_err(|why| (StatusCode::BAD_REQUEST, why))?;
 	log_actor("lanli_profile", ip.0, &user_claims.user);
-	state.saver.mark();
 	state.resource_tx.send("facets".into()).ok();
 	Ok(Json(row.view()))
 }
@@ -933,7 +824,6 @@ pub async fn profile_delete(
 				why,
 			)
 		})?;
-	state.saver.mark();
 	Ok(Json(json!({ "id": id })))
 }
 
@@ -943,7 +833,7 @@ mod tests {
 		collections::BTreeMap,
 		sync::{
 			Arc, RwLock,
-			atomic::{AtomicBool, AtomicUsize, Ordering},
+			atomic::{AtomicBool, Ordering},
 		},
 	};
 
@@ -1400,97 +1290,5 @@ mod tests {
 		.unwrap_err();
 		assert_eq!(status, StatusCode::BAD_REQUEST);
 		assert!(why.contains(&format!("{MAX_B3S} hashes")), "{why}");
-	}
-
-	// ── the savefile ──────────────────────────────────────────────────────
-
-	/// A saver whose hand is a counter, so a test can watch how many times
-	/// the savefile *would* have been written.
-	fn counting_saver() -> (Saver, SaveFn, Arc<AtomicUsize>) {
-		let saves = Arc::new(AtomicUsize::new(0));
-		let hand: SaveFn = {
-			let saves = saves.clone();
-			Arc::new(move || {
-				saves.fetch_add(1, Ordering::SeqCst);
-			})
-		};
-		(Saver::new(), hand, saves)
-	}
-
-	/// A brisk debounce: the tests are about coalescing, not the clock.
-	const BRISK: Duration = Duration::from_millis(20);
-
-	/// Waits until the counter reaches `n`, then answers what it holds —
-	/// the write lands on a blocking thread, so "did it happen yet" is a
-	/// poll and never a sleep of exactly the right length.
-	async fn wrote(saves: &AtomicUsize, n: usize) -> usize {
-		for _ in 0..400 {
-			if saves.load(Ordering::SeqCst) >= n {
-				break;
-			}
-			tokio::time::sleep(Duration::from_millis(5)).await;
-		}
-		saves.load(Ordering::SeqCst)
-	}
-
-	/// **A drop-in is one write, not twenty** (R11). Every told door used
-	/// to serialize the whole savefile before it answered — tens of
-	/// megabytes at the honest corpus, once per corrected file. The doors
-	/// mark now, and the window coalesces the burst into a single write;
-	/// the word after the window still gets its own.
-	#[tokio::test]
-	async fn a_burst_of_corrections_coalesces_to_one_save() {
-		let (saver, hand, saves) = counting_saver();
-		let (shutdown_tx, shutdown_rx) = watch::channel(());
-		let task = tokio::spawn(saver_service(saver.clone(), hand, BRISK, shutdown_rx));
-
-		for _ in 0..20 {
-			saver.mark();
-		}
-		assert_eq!(wrote(&saves, 1).await, 1, "twenty words, one write");
-		tokio::time::sleep(BRISK * 5).await;
-		assert_eq!(saves.load(Ordering::SeqCst), 1, "and it stays one");
-
-		// A window, not a lid: what is said after it gets its own write.
-		saver.mark();
-		assert_eq!(wrote(&saves, 2).await, 2);
-
-		shutdown_tx.send(()).unwrap();
-		task.await.unwrap();
-		assert_eq!(
-			saves.load(Ordering::SeqCst),
-			2,
-			"nothing owed on the way out, nothing written"
-		);
-	}
-
-	/// **The last correction of the day is not the price of the
-	/// debounce.** A saver that dropped whatever was still inside its
-	/// window when the box was asked to stop would be a worse bug than
-	/// the write amplification it replaced — so the way out flushes.
-	#[tokio::test]
-	async fn a_dirty_db_is_flushed_at_shutdown() {
-		let (saver, hand, saves) = counting_saver();
-		let (shutdown_tx, shutdown_rx) = watch::channel(());
-		let task = tokio::spawn(saver_service(saver.clone(), hand, BRISK, shutdown_rx));
-
-		saver.mark();
-		shutdown_tx.send(()).unwrap();
-		task.await.unwrap();
-		assert_eq!(
-			saves.load(Ordering::SeqCst),
-			1,
-			"what a person just said rides the shutdown out"
-		);
-
-		// And a sender that simply went away is a shutdown too — the task
-		// leaves rather than spinning, and still writes what it owes.
-		let (saver, hand, saves) = counting_saver();
-		let (shutdown_tx, shutdown_rx) = watch::channel(());
-		let task = tokio::spawn(saver_service(saver.clone(), hand, BRISK, shutdown_rx));
-		saver.mark();
-		drop(shutdown_tx);
-		task.await.unwrap();
-		assert_eq!(saves.load(Ordering::SeqCst), 1);
 	}
 }

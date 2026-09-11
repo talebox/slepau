@@ -10,6 +10,16 @@ edition.workspace = true
 [dependencies]
 auth = { path = "../auth" }
 common.workspace = true
+# The union verb's names (`Held`, `Took`) and the entry a mailbox cargo
+# carries: the facts face this crate registers speaks `client`'s vocabulary.
+client.workspace = true
+# The node key's path (`pool::K_NODE`, which `db::spine::boot` signs facts
+# with) — the same dependency chunk's and progra's spines have, for the
+# same one line.
+pool.workspace = true
+# The spine (docs/family_services.md, lanli): redb as the truth on disk,
+# the registers as rows, the old savefile deleted at boot.
+redb.workspace = true
 # The portable half (docs/smuni.md): the floor rules, the near-dup ladder,
 # the vector sidecar, and the discipline the judgment cache keeps. Pure —
 # lanli brings the doors, the budgets and the prompt contracts.
@@ -53,7 +63,3 @@ env_logger.workspace = true
 # and `auth::validate::KP` panics without key files. Same reason tavla
 # grows its own `keys()`: auth's `test_env` is `pub(crate)` over there.
 pasetors.workspace = true
-# The record behind the serve gate's member cookie: `test_env` mints a
-# root key and signs a one-box doc through `Fed::open(..).sign(..)`, the
-# same write auth's own `test_env` makes — and `RootKey` is what signs.
-pool.workspace = true

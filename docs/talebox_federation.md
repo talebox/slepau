@@ -1,5 +1,13 @@
 # Talebox federation — implementation plan
 
+> **The ownership half is superseded.** Workstreams D (prefix ownership,
+> the ID is the route) and E (pens, checkout, demotion replay) have become
+> [the family](family.md) and [replication](replication.md): one signed
+> record decides policy, every box is a replica, and a single writer is a
+> `order = "single"` exception. The wire, the pool, entry union and the
+> join ceremony described here remain the plan of record; where the two
+> disagree about *who owns what*, the new documents win.
+
 Chapter 3 of [the federation plan](talebox_plan.md), scoped for building:
 **the federation**. The itch is retired (chapter 1, the MVP — built, its
 plan retired with it), one node is worth trusting

@@ -5,7 +5,8 @@
 //! A union receiver does three things and nothing else: the cargo's facts
 //! land in the spine, idempotent by `(author, op id)`; the whole log folds
 //! (`AuthSchema`'s `Fold`); and the fold is written back into the state
-//! tables — the rows are the fold's cache, not a second truth. The
+//! tables — the rows are the fold's cache, not a second truth. The first
+//! two and the write-back are one transaction ([`Self::absorb_facts`]). The
 //! in-memory [`DBAuth`] then becomes that fold, minus the box's own policy
 //! (`max_age`, household claims), which is `knobs.json`'s and never a
 //! fact's.
@@ -28,30 +29,41 @@ use super::{
 };
 
 impl DBAuth {
-	/// **Adopts foreign facts and re-folds.** Answers how many facts were
-	/// new; a set already held lands nothing and leaves every table (and
-	/// therefore every answer) exactly where it was.
+	/// **Adopts foreign facts, folds, and writes the row diff — one durable
+	/// transaction** ([`Spine::union_facts_with`], `docs/family_cutover.md`
+	/// §4). Answers how many facts were new; a set already held lands nothing
+	/// and leaves every table (and therefore every answer) exactly where it
+	/// was.
 	///
 	/// The facts carry their authors' own counters, so they keep their
 	/// place in the merge order no matter whose box they reach. This box's
 	/// next commit mints above whatever it has seen of that author
-	/// (`spine::next_counter`).
-	pub fn absorb(&mut self, facts: &[Fact<Stamped>]) -> Result<usize, String> {
+	/// ([`Spine::next_counter`]).
+	pub fn absorb_facts(&mut self, facts: &[Fact<Stamped>]) -> Result<usize, String> {
 		let Some(spine) = self.spine.clone() else {
 			return Err(
 				"This DB has no spine, so there is nowhere to union facts into.".into(),
 			);
 		};
-		let landed = spine.apply_facts(facts)?;
+		let (landed, data) = spine.union_facts_with(facts, |_txn, _fresh, data| {
+			Ok::<Rows, String>(self.rows_against(data))
+		})?;
 		if !facts.is_empty() {
-			self.refold_from(&spine)?;
+			self.rebase(data, &spine);
 		}
 		Ok(landed)
 	}
 
+	/// [`DBAuth::absorb_facts`], under the name the matrix roster cell and
+	/// the pre-C2 union door already call it by. One body, so the two cannot
+	/// drift.
+	pub fn absorb(&mut self, facts: &[Fact<Stamped>]) -> Result<usize, String> {
+		self.absorb_facts(facts)
+	}
+
 	/// **Re-reads the whole log's fold** into the in-memory DB and the
-	/// state tables. What boot does from the rows, and what [`Self::absorb`]
-	/// does after adopting facts.
+	/// state tables — the repair entry point for the day the rows and the
+	/// log disagree.
 	pub fn refold(&mut self) -> Result<(), String> {
 		let Some(spine) = self.spine.clone() else {
 			return Err("This DB has no spine to fold.".into());
@@ -65,15 +77,20 @@ impl DBAuth {
 		if !rows.is_empty() {
 			spine.try_commit(rows, Vec::new(), "", true)?;
 		}
-		// The box's own policy survives a union: settings are
-		// `knobs.json`'s now, and a peer's old `SettingsSet` fact must not
-		// retune this box.
+		self.rebase(data, spine);
+		Ok(())
+	}
+
+	/// **The in-memory half of a fold**: everything the fold speaks for is
+	/// replaced, while the box's own policy survives — settings are
+	/// `knobs.json`'s now, and a peer's old `SettingsSet` fact must not
+	/// retune this box — and the spine is put back on the new DB.
+	fn rebase(&mut self, data: DBAuthData, spine: &std::sync::Arc<Spine>) {
 		let (max_age, claims) = (self.max_age, self.claims.clone());
 		*self = DBAuth::from(data);
 		self.max_age = max_age;
 		self.claims = claims;
 		self.spine = Some(std::sync::Arc::clone(spine));
-		Ok(())
 	}
 
 	/// The row diff between what this box holds and what the fold says —
@@ -147,7 +164,7 @@ mod tests {
 	use crate::{
 		db::{
 			invite::InviteSet,
-			spine::{Op, adopt, next_counter},
+			spine::{Op, adopt},
 		},
 		ends, test_env,
 		user::Role,
@@ -214,7 +231,7 @@ mod tests {
 
 		let facts = union(&a.spine().unwrap(), &b.spine().unwrap());
 		assert_eq!(facts.len(), 2, "both facts ride");
-		assert_eq!(b.absorb(&facts).unwrap(), 2);
+		assert_eq!(b.absorb_facts(&facts).unwrap(), 2);
 
 		let (user, max_age) = b
 			.login("sara", "sara's pass")
@@ -243,7 +260,7 @@ mod tests {
 		a.new_user("john12", "john12", Role::Super).unwrap();
 		a.new_user("sara", "sara's pass", Role::Member).unwrap();
 		let facts = union(&a.spine().unwrap(), &b.spine().unwrap());
-		b.absorb(&facts).unwrap();
+		b.absorb_facts(&facts).unwrap();
 
 		// The token sara holds, minted at b before the revocation. The
 		// process's test record is the CA: `ends::mint` signs with the box
@@ -274,7 +291,7 @@ mod tests {
 
 		let facts = union(&a.spine().unwrap(), &b.spine().unwrap());
 		assert_eq!(facts.len(), 1, "one revocation fact crosses");
-		assert_eq!(b.absorb(&facts).unwrap(), 1);
+		assert_eq!(b.absorb_facts(&facts).unwrap(), 1);
 
 		assert!(
 			b.refuses("sara", minted.at),
@@ -305,11 +322,11 @@ mod tests {
 		a.new_user("john12", "john12", Role::Super).unwrap();
 		a.new_user("sara", "sara's pass", Role::Member).unwrap();
 		let facts = union(&a.spine().unwrap(), &b.spine().unwrap());
-		b.absorb(&facts).unwrap();
+		b.absorb_facts(&facts).unwrap();
 
 		let before = canonical(&b);
 		let log = b.spine().unwrap().facts().len();
-		assert_eq!(b.absorb(&facts).unwrap(), 0, "nothing was new");
+		assert_eq!(b.absorb_facts(&facts).unwrap(), 0, "nothing was new");
 		assert_eq!(
 			b.spine().unwrap().facts().len(),
 			log,
@@ -334,7 +351,7 @@ mod tests {
 			.unwrap();
 
 		let facts = union(&a.spine().unwrap(), &b.spine().unwrap());
-		b.absorb(&facts).unwrap();
+		b.absorb_facts(&facts).unwrap();
 		assert_eq!(
 			b.peek_invite(out.id, &out.secret).unwrap().user,
 			"nina",
@@ -354,7 +371,7 @@ mod tests {
 				.iter()
 				.any(|fact| matches!(fact.op.op, Op::InviteRedeem { .. }))
 		);
-		a.absorb(&facts).unwrap();
+		a.absorb_facts(&facts).unwrap();
 		assert!(a.login("nina", "nina's pass").is_ok());
 		assert_eq!(canonical(&a), canonical(&b));
 	}
@@ -377,7 +394,7 @@ mod tests {
 			})
 			.unwrap();
 		let facts = union(&a.spine().unwrap(), &b.spine().unwrap());
-		b.absorb(&facts).unwrap();
+		b.absorb_facts(&facts).unwrap();
 
 		// The race: both boxes redeem before either hears the other.
 		a.redeem_invite(out.id, &out.secret, "", "anna's chosen pass")
@@ -388,8 +405,8 @@ mod tests {
 		// Both deliveries, both directions — then the two rosters.
 		let a_to_b = union(&a.spine().unwrap(), &b.spine().unwrap());
 		let b_to_a = union(&b.spine().unwrap(), &a.spine().unwrap());
-		assert_eq!(a.absorb(&b_to_a).unwrap(), b_to_a.len());
-		assert_eq!(b.absorb(&a_to_b).unwrap(), a_to_b.len());
+		assert_eq!(a.absorb_facts(&b_to_a).unwrap(), b_to_a.len());
+		assert_eq!(b.absorb_facts(&a_to_b).unwrap(), a_to_b.len());
 		assert_eq!(canonical(&a), canonical(&b), "one fold, two boxes");
 
 		// Exactly one password stands, and the two boxes agree on which.
@@ -410,19 +427,19 @@ mod tests {
 	}
 
 	/// The counter is the author's own, and a receiver's next write sorts
-	/// after everything it has seen: `next_counter` on b, which holds a's
-	/// facts, mints above them.
+	/// after everything it has seen: [`Spine::next_counter`] on b, which
+	/// holds a's facts, mints above them.
 	#[test]
 	fn a_receivers_next_counter_is_above_every_fact_it_has_seen() {
 		let (_dir_a, mut a) = box_at("counter_a");
 		let (_dir_b, mut b) = box_at("counter_b");
 		a.new_user("john12", "john12", Role::Super).unwrap();
 		let facts = union(&a.spine().unwrap(), &b.spine().unwrap());
-		b.absorb(&facts).unwrap();
+		b.absorb_facts(&facts).unwrap();
 
 		// `new_user` commits under the empty actor — the fact is counter 1,
 		// so the next one is 2.
-		assert_eq!(next_counter(&b.spine().unwrap(), ""), 2);
+		assert_eq!(b.spine().unwrap().next_counter(""), 2);
 		b.commit_op(
 			Rows::default(),
 			Op::SettingsSet {

@@ -150,6 +150,101 @@ fn pen(service: &'static str, pen: Pen) -> Arc<Pen> {
 	pen
 }
 
+/// **An [`Intake`] with the facts face only** — the fold lane's fake, and
+/// the mailbox's inverse. It remembers the JSON facts `adopt_facts` was
+/// handed, what it had before the cargo, and can be told to refuse as a
+/// forged proof's adapter would.
+#[derive(Default)]
+struct Folder {
+	held: StdMutex<BTreeSet<Held>>,
+	got: StdMutex<Vec<serde_json::Value>>,
+	/// `Some` makes every `adopt_facts` a refusal, in the pen's own words.
+	refuses: Option<String>,
+}
+
+impl Folder {
+	fn holding(held: &[(&str, &str)]) -> Self {
+		Self {
+			held: StdMutex::new(
+				held
+					.iter()
+					.map(|(user, op)| Held::new(*user, *op))
+					.collect(),
+			),
+			..Default::default()
+		}
+	}
+
+	fn refusing(why: &str) -> Self {
+		Self {
+			refuses: Some(why.to_owned()),
+			..Default::default()
+		}
+	}
+
+	/// Every JSON fact this pen was handed, in order.
+	fn got(&self) -> Vec<serde_json::Value> { self.got.mlock().clone() }
+}
+
+impl Intake for Folder {
+	fn seen(&self, _user: &str, _op: &str) -> bool { false }
+
+	fn take(
+		&self,
+		_from: &str,
+		_user: &str,
+		_entry: &Entry,
+	) -> Result<Took, common::error::Error> {
+		Err(common::error::Error::refused(
+			"This pen folds facts; it doesn't take entries.",
+		))
+	}
+
+	fn facts_held(&self) -> Option<Vec<Held>> {
+		Some(self.held.mlock().iter().cloned().collect())
+	}
+
+	fn facts_cargo(&self, want: &[Held]) -> Option<Vec<serde_json::Value>> {
+		Some(
+			want
+				.iter()
+				.map(|held| serde_json::json!({ "author": held.user, "op": held.op }))
+				.collect(),
+		)
+	}
+
+	fn adopt_facts(
+		&self,
+		facts: &[serde_json::Value],
+	) -> Result<usize, common::error::Error> {
+		if let Some(why) = &self.refuses {
+			return Err(common::error::Error::Refused(why.clone()));
+		}
+		let mut landed = 0;
+		for fact in facts {
+			self.got.mlock().push(fact.clone());
+			let user = fact
+				.get("author")
+				.and_then(|v| v.as_str())
+				.unwrap_or_default();
+			let op = fact.get("op").and_then(|v| v.as_str()).unwrap_or_default();
+			if self.held.mlock().insert(Held::new(user, op)) {
+				landed += 1;
+			}
+		}
+		Ok(landed)
+	}
+}
+
+/// [`pen`]'s mirror: a facts-only fake under one slepau.
+fn folder(service: &'static str, folder: Folder) -> Arc<Folder> {
+	let folder = Arc::new(folder);
+	crate::fed::tests::plane();
+	let plane = NodePlane::current().expect("the one plane");
+	plane.register_intake(service, folder.clone());
+	folder
+}
+
 // ── the boxes ──────────────────────────────────────────────────────────
 
 /// One node: its plane, its door, and where the other reaches it.
@@ -248,10 +343,9 @@ async fn pair(test: &str) -> (Box_, Box_) {
 	let mut doc = Doc::bootstrap(&north.name, north.pk, "north");
 	doc.boxes.insert(north.name.clone(), north.entry(true));
 	doc.boxes.insert(south.name.clone(), south.entry(false));
-	// A dataset with one named writer, so the fence has a writer to name.
-	// `write = "member"` is writable everywhere on purpose — that is the
-	// mailbox model — but the carrier cells need one dataset that is north's
-	// alone, and the new vocabulary says so with `write`, not a prefix.
+	// A dataset with one named writer, so the fence has a writer to name and
+	// the lane split has a mailbox to keep: after C2 `write = "member"` is
+	// the fold lane, and only an explicit `write` keeps the entry lane.
 	doc.datasets.insert("chunk".into(), DatasetEntry {
 		write: Some(Write::Boxes(vec![north.name.clone()])),
 		..Default::default()
@@ -262,6 +356,17 @@ async fn pair(test: &str) -> (Box_, Box_) {
 		write: Some(Write::Boxes(vec![south.name.clone()])),
 		..Default::default()
 	});
+	// The entry-lane cells need a mailbox, and after the lane split a mailbox
+	// is what the record's `write` says: `vreji` and `media` are written here
+	// exactly as their own services would write them, so an entry cargo still
+	// takes `Intake::take` on the one writer. What those services do with
+	// their names is their own suites'.
+	for dataset in ["vreji", "media"] {
+		doc.datasets.insert(dataset.into(), DatasetEntry {
+			write: Some(Write::Boxes(vec![north.name.clone()])),
+			..Default::default()
+		});
+	}
 	let signed = SignedDoc::sign(&root(), &doc).unwrap();
 	north_fed.accept(&signed).unwrap();
 	south_fed.accept(&signed).unwrap();
@@ -378,6 +483,157 @@ async fn an_offer_comes_back_split_into_wanted_and_already_here() {
 	let want: Want = serde_json::from_slice(&body).unwrap();
 	assert_eq!(want.want, vec![Held::new("anna", "a")]);
 	assert_eq!(want.known, vec![Held::new("john", "b")]);
+}
+
+// ── the lane ───────────────────────────────────────────────────────────
+
+/// **The lane predicate, enumerated.** A record that names exactly one
+/// writer is a mailbox; a member dataset, a root dataset, a list of writers,
+/// a dataset the record never mentions and no record at all are all folds.
+#[test]
+fn the_lane_follows_the_records_one_writer_rule() {
+	let mut doc = Doc::bootstrap("north", [1u8; 32], "here");
+	let set = |doc: &mut Doc, dataset: &str, write: Write| {
+		doc.datasets.insert(dataset.into(), DatasetEntry {
+			write: Some(write),
+			..Default::default()
+		});
+	};
+	set(&mut doc, "member", Write::Member);
+	set(&mut doc, "root", Write::Root);
+	set(&mut doc, "one", Write::Boxes(vec!["north".into()]));
+	set(
+		&mut doc,
+		"several",
+		Write::Boxes(vec!["north".into(), "south".into()]),
+	);
+
+	assert_eq!(lane(Some(&doc), "member"), Lane::Fold);
+	assert_eq!(lane(Some(&doc), "root"), Lane::Fold);
+	assert_eq!(lane(Some(&doc), "one"), Lane::Mailbox);
+	assert_eq!(lane(Some(&doc), "several"), Lane::Fold);
+	// A dataset the record never names takes the defaults, which say member.
+	assert_eq!(lane(Some(&doc), "unnamed"), Lane::Fold);
+	// No record at all: nobody is named, so nothing is a mailbox.
+	assert_eq!(lane(None, "one"), Lane::Fold);
+}
+
+/// **A fold cargo lands through the hop's one call.** The fake records the
+/// JSON values it was handed; every landing is `Some`, and `take` — which a
+/// mailbox cargo would have called — never fires.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fold_cargo_folds_through_the_hops_one_call() {
+	let (north, south) = pair("fold_cargo").await;
+	let folder = folder("auth", Folder::default());
+	let facts = vec![
+		serde_json::json!({ "author": "anna", "op": "babab_babab" }),
+		serde_json::json!({ "author": "john", "op": "lusab_babad" }),
+	];
+	let cargo = Cargo {
+		dataset: north.dataset("auth"),
+		entries: facts
+			.iter()
+			.map(|fact| Carried {
+				user: fact["author"].as_str().unwrap().to_owned(),
+				entry: fact.clone(),
+			})
+			.collect(),
+	};
+	let (status, body) = post(&south, &north, &cargo_path(), &cargo).await;
+	assert_eq!(status, StatusCode::OK);
+	let landings: Landings = serde_json::from_slice(&body).unwrap();
+	assert_eq!(landings.landings.len(), 2, "one landing per fact");
+	assert!(
+		landings.landings.iter().all(|l| l.outcome.is_some()),
+		"every named op in the adopted cargo is Some: {landings:?}"
+	);
+	assert_eq!(
+		folder.got(),
+		facts,
+		"the pen got the facts, verbatim, in one call"
+	);
+}
+
+/// **A fold offer is answered from the facts the box holds**, not from a
+/// journal's dedupe ring — the same `wanted` split, the other face.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fold_offer_asks_what_the_box_already_holds() {
+	let (north, south) = pair("fold_offer").await;
+	let _folder = folder("lasna", Folder::holding(&[("anna", "a")]));
+	let offer = Offer {
+		dataset: north.dataset("lasna"),
+		held: vec![Held::new("anna", "a"), Held::new("john", "b")],
+	};
+	let (status, body) = post(&south, &north, &offer_path(), &offer).await;
+	assert_eq!(status, StatusCode::OK);
+	let want: Want = serde_json::from_slice(&body).unwrap();
+	assert_eq!(want.known, vec![Held::new("anna", "a")]);
+	assert_eq!(want.want, vec![Held::new("john", "b")]);
+}
+
+/// **A carried name that isn't the fact's author refuses the whole cargo.**
+/// The envelope's bookkeeping and the fact's own word disagree; nothing
+/// reaches the pen, and every landing is a refusal the carrier keeps.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carried_user_that_isnt_the_facts_author_refuses_the_whole_cargo() {
+	let (north, south) = pair("fold_mismatch").await;
+	let folder = folder("tavla", Folder::default());
+	let cargo = Cargo {
+		dataset: north.dataset("tavla"),
+		entries: vec![Carried {
+			user: "john".into(),
+			entry: serde_json::json!({ "author": "anna", "op": "babab_babab" }),
+		}],
+	};
+	let (status, body) = post(&south, &north, &cargo_path(), &cargo).await;
+	assert_eq!(
+		status,
+		StatusCode::OK,
+		"a refusal is a landing, not a status"
+	);
+	let landings: Landings = serde_json::from_slice(&body).unwrap();
+	assert_eq!(landings.landings.len(), 1);
+	assert!(landings.landings[0].outcome.is_none());
+	assert!(
+		landings.landings[0]
+			.why
+			.as_deref()
+			.unwrap_or_default()
+			.contains("author"),
+		"the sentence names what disagreed: {landings:?}"
+	);
+	assert!(folder.got().is_empty(), "the pen never saw the cargo");
+}
+
+/// **A refused fold lands nothing.** A malformed or forged fact is the
+/// adapter's judgment; what the hop must do is refuse the whole cargo and
+/// hand the carrier a landing that clears nothing, which is what a `None`
+/// outcome is for (promise 2's loud direction).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_fold_keeps_every_fact_on_the_carrier() {
+	let (north, south) = pair("fold_refused").await;
+	let folder = folder("zarci", Folder::refusing("The fact doesn't verify."));
+	let cargo = Cargo {
+		dataset: north.dataset("zarci"),
+		entries: vec![Carried {
+			user: "anna".into(),
+			entry: serde_json::json!({ "author": "anna", "op": "babab_babab" }),
+		}],
+	};
+	let (status, body) = post(&south, &north, &cargo_path(), &cargo).await;
+	assert_eq!(status, StatusCode::OK);
+	let landings: Landings = serde_json::from_slice(&body).unwrap();
+	assert_eq!(landings.landings.len(), 1);
+	assert!(landings.landings[0].outcome.is_none());
+	assert!(
+		landings.landings[0]
+			.why
+			.as_deref()
+			.unwrap_or_default()
+			.contains("doesn't verify"),
+		"the adapter's own sentence crosses: {landings:?}"
+	);
+	assert!(folder.got().is_empty(), "a refusal lands nothing");
 }
 
 // ── who may answer ─────────────────────────────────────────────────────

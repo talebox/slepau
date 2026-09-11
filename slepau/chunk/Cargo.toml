@@ -38,7 +38,7 @@ regex.workspace = true
 futures.workspace = true
 headers = "0.4"
 brotli.workspace = true
-
-[dev-dependencies]
-# The fence's tests sign a placement doc, and only a root key can.
+# The node key's path (`pool::K_NODE`, which `db::spine::boot` signs facts
+# with) and the root key the fence's tests sign a placement doc with — one
+# crate, both roles.
 pool.workspace = true

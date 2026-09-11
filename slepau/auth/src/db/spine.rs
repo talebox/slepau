@@ -46,7 +46,7 @@ use common::{
 		Schema,
 		config::config_del_txn,
 		config_get_txn, config_put_txn,
-		facts::{Fact, Fold},
+		facts::{Fact, FactKey, Fold},
 		json,
 	},
 	utils::LockRecover,
@@ -242,8 +242,8 @@ pub enum Op {
 /// is the author's own: the ordinal of the fact in the sequence *they*
 /// minted, never a wall clock and never an arrival order. A box derives its
 /// next counter from every fact of that author its log already holds
-/// ([`next_counter`]), so a write made after seeing a peer's fact sorts
-/// after it, and two boxes that wrote concurrently tie — broken by the
+/// ([`Spine::next_counter`]), so a write made after seeing a peer's fact
+/// sorts after it, and two boxes that wrote concurrently tie — broken by the
 /// author's name, then by the fact's own id.
 ///
 /// **The body is flattened**, so the JSON an entry has always been keeps its
@@ -532,32 +532,20 @@ pub fn fold_auth(facts: &[Fact<Stamped>]) -> DBAuthData {
 	data
 }
 
-/// The next counter `actor` may mint here: one above every fact of theirs
-/// this log holds. The log is auth's whole volume, so a scan per commit is
-/// the honest price of a counter that is really the author's own.
-pub fn next_counter(spine: &Spine, actor: &str) -> u64 {
-	spine
-		.oplog_since(0, usize::MAX)
-		.iter()
-		.filter(|entry| entry.actor == actor)
-		.map(|entry| entry.op.counter)
-		.max()
-		.unwrap_or(0)
-		+ 1
-}
-
 impl DBAuth {
 	/// The write-through: one durable transaction of row changes plus
 	/// their ops. A no-op without a spine — the unit tests' DBAuth, and
 	/// exactly what a savefile-era DBAuth was.
 	///
 	/// **Every op is stamped with the author's next counter here** — the
-	/// one place a fact is minted, so no caller has to remember to. Facts
-	/// adopted from a peer keep the counter their author gave them
-	/// ([`DBAuth::absorb`]); this only numbers what *this* box writes.
+	/// one place a fact is minted, so no caller has to remember to. The
+	/// counter is the spine's own ([`Spine::next_counter`]: one above every
+	/// fact of that author this log holds). Facts adopted from a peer keep
+	/// the counter their author gave them ([`DBAuth::absorb_facts`]); this
+	/// only numbers what *this* box writes.
 	pub(crate) fn commit(&self, rows: Rows, ops: Vec<Op>, actor: &str) {
 		if let Some(spine) = &self.spine {
-			let mut counter = next_counter(spine, actor);
+			let mut counter = spine.next_counter(actor);
 			let stamped: Vec<Stamped> = ops
 				.into_iter()
 				.map(|op| {
@@ -579,7 +567,7 @@ impl DBAuth {
 		let Some(spine) = &self.spine else {
 			return Vec::new();
 		};
-		let counter = next_counter(spine, actor);
+		let counter = spine.next_counter(actor);
 		spine.commit(rows, vec![Stamped::new(counter, op)], actor, true)
 	}
 
@@ -858,6 +846,14 @@ pub fn boot(conf: &'static Conf) -> DBAuth {
 		// rebuild an empty world over it
 		panic!("Couldn't open the spine at {path:?}: {e}");
 	});
+	// **The box key, when there is one**: from here every fact this spine
+	// commits carries a proof, and an unsigned fact off a peer is refused.
+	// Tests open keyless spines directly and stay as they were; a box with
+	// no `K_NODE` stays keyless rather than inventing an identity the fact
+	// lane doesn't own.
+	if let Ok(key) = FactKey::load(Path::new(pool::K_NODE.as_str())) {
+		spine.sign_facts_with(key);
+	}
 	if spine.initialized() {
 		load(spine)
 	} else {

@@ -297,7 +297,8 @@ malformed or forged fact refuses the whole cargo; the carrier keeps it
 
 - **chunk.** `chunk/src/relay.rs::Relay` holds `LockedAtomic<DB>`:
   `facts_held`/`facts_cargo` read `db.spine().held()/.cargo(&want)`; the
-  new `db::spine::adopt_facts` then `*db.wlock() = DB::from(data)` and a
+  new `db::spine::adopt_facts` then `db::spine::reload` (a fresh export, so a
+  row no fact can speak for survives the fold) and a
   ping. A client entry landing here is unchanged — `Relay::take` →
   `socket::write_journaled` (`chunk/src/socket.rs:777`) → `DB::commit` →
   `Spine::commit`, which now attaches the proof; **that is the client
@@ -472,8 +473,11 @@ fed` ending on `doc show`. Item 2 waits on `docs/family_client.md`.
 1. **Marks never ride a sealed head today.** Wave 2 landed the type, not
    the live seal. C3 is a build, not a wiring.
 2. **`family_services.md` row 4 says "one transaction"; chunk's
-   `adopt_facts` is two.** Until §4 lands, a crash between `apply_facts`
-   and `materialize` leaves rows behind the log.
+   `adopt_facts` was two.** **Resolved 2026-09-11 by C1/C2**:
+   `Spine::union_facts_with` appends, folds and applies the schema's row diff
+   in one durable transaction, and chunk's and auth's adapters both go
+   through it; the red-first cell reopens the spine and finds the rows
+   already folding the log.
 3. **The timeline calls `owner_maps` a shim; it is not.** Only its prefix
    caller is (`federation.rs:466`); its override half is the live
    single-writer authority `Heads::entitled` reads.

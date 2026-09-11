@@ -928,6 +928,10 @@ async fn beacons(node: Arc<Node>, blob: Option<Arc<crate::blob::Plane>>) {
 		// and nothing federated to deliver to.
 		if let Some(blob) = &blob {
 			crate::union::deliver_held(&node, blob).await;
+			// …and the fold lane's half: the facts this box holds for every
+			// member-writable dataset, offered to every live member. Silent when
+			// the box folds nothing, which is the commonest box there is.
+			crate::union::deliver_facts(&node, blob).await;
 			// …and the node's pocket goes to auth's pen: spooled mint-requests
 			// out, envelopes and the revocation watermark back (D5/D7). Every
 			// tick while the spool has something to say; a few minutes apart

@@ -1,4 +1,5 @@
-//! **The union plane** — entry union, over the node's authenticated HTTP.
+//! **The union plane** — entries or facts, over the node's authenticated
+//! HTTP.
 //!
 //! [`client::union`] is the verb: `Offer` → `Want` → `Cargo` → `Landings`,
 //! four immutable types and two pure functions, testable without a socket.
@@ -35,6 +36,20 @@
 //! copies of somebody's note nobody can account for. Union moves entries.
 //! It never moves authority, and it never *acquires* any either.
 //!
+//! ## Two lanes, one verb
+//!
+//! The record decides which payload rides the cargo. A dataset that names
+//! exactly one writer ([`common::federation::Doc::owner_of`]'s answer) is
+//! the **mailbox**: the fence refuses a non-writer, and the entries go to
+//! the pen as [`client::journal::Entry`] values through `Intake::take`. A
+//! dataset that names nobody — `write = "member"`, a root dataset, several
+//! writers, no record at all — is the **fold**: every member holds the log,
+//! and the cargo is JSON `Fact<O>` values adopted through
+//! `Intake::adopt_facts` in one call (docs/replication.md, "Facts and
+//! union"). The offer, the want, the ceiling and the landings do not fork;
+//! only what sits inside the cargo does, and a refusal is `None` on either
+//! lane.
+//!
 //! ## The half that costs nothing, and pays anyway
 //!
 //! The offer's answer has two lists. `want` is the interesting one; `known`
@@ -62,7 +77,10 @@
 //! another door clears the campsite's copy of their write without the two
 //! boxes ever speaking about it.
 
-use std::sync::{Arc, Mutex};
+use std::{
+	collections::BTreeSet,
+	sync::{Arc, Mutex},
+};
 
 use axum::{
 	Json, Router,
@@ -71,10 +89,11 @@ use axum::{
 	routing::post,
 };
 use client::{
-	journal::{Entry, Journal},
+	journal::{Entry, Journal, Outcome},
 	pocket::Bundle,
 	union::{
-		Cargo, Held, Landing, Landings, Offer, UNION_MAX, Unioned, Want, duplicates, wanted,
+		Cargo, Carried, Held, Landing, Landings, Offer, Took, UNION_MAX, Unioned, Want,
+		duplicates, wanted,
 	},
 };
 use common::{federation::Doc, node::Intake};
@@ -91,10 +110,14 @@ use crate::blob::{Http, Plane};
 /// One function per path so the router, the signature and the client all
 /// spell it the same way — a path signed one way and dialed another is a
 /// 403 with nothing to read.
-fn offer_path() -> String { format!("{}offer", crate::web::routing::UNION) }
+/// A path's spelling lives here so the router, the signature and the client
+/// all agree; `pub(crate)` because the matrix cells drive the same door a
+/// peer does.
+pub(crate) fn offer_path() -> String { format!("{}offer", crate::web::routing::UNION) }
 
 /// `<UNION>cargo` — where the entries themselves land.
-fn cargo_path() -> String { format!("{}cargo", crate::web::routing::UNION) }
+/// `pub(crate)` because the matrix cells drive the same door a peer does.
+pub(crate) fn cargo_path() -> String { format!("{}cargo", crate::web::routing::UNION) }
 
 /// `<UNION>gossip` — where a node's pocket exchanges freshness with a
 /// peer's (D5–D7): registers, mint-requests, envelopes, receipts.
@@ -108,6 +131,36 @@ pub(crate) fn gossip_path() -> String { format!("{}gossip", crate::web::routing:
 /// emptying.
 fn refuse(status: StatusCode, why: &str) -> Response {
 	(status, format!("{why}\n")).into_response()
+}
+
+// ── the lane ───────────────────────────────────────────────────────────
+
+/// **Which shape a dataset's union takes.** The record decides, not the
+/// payload: [`Doc::owner_of`] naming exactly one writer is the whole
+/// predicate.
+///
+/// - [`Lane::Mailbox`] — one writer owns the dataset. Everybody else carries
+///   the write to it and the pen applies it through [`Intake::take`]; the
+///   fence refuses a non-writer before a single entry is parsed, which is
+///   exactly the authority the mailbox has always been.
+/// - [`Lane::Fold`] — nothing names one writer: `write = "member"`, a root
+///   dataset, several named writers, or no record at all. Every member folds
+///   the same facts through [`Intake::adopt_facts`], and the fold is the
+///   state (docs/replication.md, "Facts and union").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lane {
+	Mailbox,
+	Fold,
+}
+
+/// The lane, from the record. No record is Fold: nothing names a writer, so
+/// there is no mailbox to keep and a federation of zero is chapter 2.
+fn lane(doc: Option<&Doc>, dataset: &str) -> Lane {
+	if doc.and_then(|doc| doc.owner_of(dataset)).is_some() {
+		Lane::Mailbox
+	} else {
+		Lane::Fold
+	}
 }
 
 // ── the endpoints ──────────────────────────────────────────────────────
@@ -133,10 +186,12 @@ pub fn routes(plane: Option<Arc<Plane>>) -> Router {
 		)
 		.route(
 			&cargo_path(),
-			post(move |headers: HeaderMap, Json(body): Json<Cargo<Entry>>| {
-				let plane = cargo.clone();
-				async move { cargo_endpoint(&plane, body, &headers) }
-			}),
+			post(
+				move |headers: HeaderMap, Json(body): Json<serde_json::Value>| {
+					let plane = cargo.clone();
+					async move { cargo_endpoint(&plane, body, &headers) }
+				},
+			),
 		)
 		.route(
 			&gossip_path(),
@@ -215,7 +270,20 @@ fn offer_endpoint(plane: &Plane, offer: Offer, headers: &HeaderMap) -> Response 
 		Ok(v) => v,
 		Err(response) => return response,
 	};
-	let want = wanted(&offer, |held| intake.seen(&held.user, &held.op));
+	let want = match lane(plane.doc().as_deref(), &offer.dataset) {
+		Lane::Mailbox => wanted(&offer, |held| intake.seen(&held.user, &held.op)),
+		Lane::Fold => {
+			// The facts face names a held fact the same way a journal does, so
+			// one `wanted` answers both lanes and the split can never fork the
+			// offer's arithmetic.
+			let known: BTreeSet<Held> = intake
+				.facts_held()
+				.unwrap_or_default()
+				.into_iter()
+				.collect();
+			wanted(&offer, |held| known.contains(held))
+		},
+	};
 	debug!(
 		"[union] {name} offers {} write(s) for '{}': {} wanted, {} already here.",
 		offer.held.len(),
@@ -226,20 +294,60 @@ fn offer_endpoint(plane: &Plane, offer: Offer, headers: &HeaderMap) -> Response 
 	Json(want).into_response()
 }
 
-/// `POST <UNION>cargo` — the entries, and what the pen did with each.
-fn cargo_endpoint(plane: &Plane, cargo: Cargo<Entry>, headers: &HeaderMap) -> Response {
-	let name = match allowed(plane, &cargo.dataset, &cargo_path(), headers) {
+/// `POST <UNION>cargo` — the entries or the facts, and what the pen did
+/// with each.
+///
+/// The body arrives as raw JSON because the lane decides its type, and the
+/// lane is a question about the record, not about the bytes. Every check
+/// that comes before the payload — authentication, the fence, the ceiling,
+/// and which box carries the slepau — is shared by both halves below.
+fn cargo_endpoint(
+	plane: &Plane,
+	body: serde_json::Value,
+	headers: &HeaderMap,
+) -> Response {
+	// The dataset first: it is the fence's input and the lane's, and a body
+	// that cannot name it cannot be a cargo at all.
+	let Some(dataset) = body
+		.get("dataset")
+		.and_then(|v| v.as_str())
+		.map(str::to_owned)
+	else {
+		return refuse(
+			StatusCode::UNPROCESSABLE_ENTITY,
+			"A union cargo has to name its dataset; without one there is no lane and \
+			 no pen to ask.",
+		);
+	};
+	let name = match allowed(plane, &dataset, &cargo_path(), headers) {
 		Ok(v) => v,
 		Err(response) => return response,
+	};
+	match lane(plane.doc().as_deref(), &dataset) {
+		Lane::Mailbox => cargo_entries(&name, &dataset, body),
+		Lane::Fold => cargo_facts(&name, &dataset, body),
+	}
+}
+
+/// The mailbox lane's half of the cargo endpoint: relayed entries, byte for
+/// byte what this endpoint did before the split.
+fn cargo_entries(name: &str, dataset: &str, body: serde_json::Value) -> Response {
+	let cargo: Cargo<Entry> = match serde_json::from_value(body) {
+		Ok(cargo) => cargo,
+		Err(err) => {
+			return refuse(
+				StatusCode::UNPROCESSABLE_ENTITY,
+				&format!("This cargo for '{dataset}' doesn't read as mailbox entries: {err}"),
+			);
+		},
 	};
 	// The same ceiling `Wire::decode` has, arrived at from the other side: an
 	// enrolled peer may not make this box parse and apply an unbounded body,
 	// and a carrier holding more delivers the rest on the next round anyway.
 	if cargo.entries.len() > UNION_MAX {
 		warn!(
-			"[union] {name} sent {} entries for '{}', over the {UNION_MAX} ceiling.",
-			cargo.entries.len(),
-			cargo.dataset
+			"[union] {name} sent {} entries for '{dataset}', over the {UNION_MAX} ceiling.",
+			cargo.entries.len()
 		);
 		return refuse(
 			StatusCode::PAYLOAD_TOO_LARGE,
@@ -249,7 +357,7 @@ fn cargo_endpoint(plane: &Plane, cargo: Cargo<Entry>, headers: &HeaderMap) -> Re
 			),
 		);
 	}
-	let intake = match intake_of(&cargo.dataset, &name) {
+	let intake = match intake_of(dataset, name) {
 		Ok(v) => v,
 		Err(response) => return response,
 	};
@@ -257,7 +365,7 @@ fn cargo_endpoint(plane: &Plane, cargo: Cargo<Entry>, headers: &HeaderMap) -> Re
 		.entries
 		.iter()
 		.map(|carried| {
-			let took = intake.take(&name, &carried.user, &carried.entry);
+			let took = intake.take(name, &carried.user, &carried.entry);
 			if let Err(why) = &took {
 				// The one a human has to see: this box is about to tell a carrier
 				// to keep holding somebody's write.
@@ -274,10 +382,9 @@ fn cargo_endpoint(plane: &Plane, cargo: Cargo<Entry>, headers: &HeaderMap) -> Re
 		.collect::<Vec<_>>();
 	let refused = landings.iter().filter(|l| l.outcome.is_none()).count();
 	info!(
-		"[union] Took {} of {name}'s {} write(s) for '{}'{}.",
+		"[union] Took {} of {name}'s {} write(s) for '{dataset}'{}.",
 		landings.len() - refused,
 		landings.len(),
-		cargo.dataset,
 		if refused > 0 {
 			format!(", refused {refused}")
 		} else {
@@ -285,6 +392,116 @@ fn cargo_endpoint(plane: &Plane, cargo: Cargo<Entry>, headers: &HeaderMap) -> Re
 		}
 	);
 	Json(Landings { landings }).into_response()
+}
+
+/// The fold lane's half: JSON `Fact<O>` values, adopted all-or-nothing.
+fn cargo_facts(name: &str, dataset: &str, body: serde_json::Value) -> Response {
+	let cargo: Cargo<serde_json::Value> = match serde_json::from_value(body) {
+		Ok(cargo) => cargo,
+		Err(err) => {
+			return refuse(
+				StatusCode::UNPROCESSABLE_ENTITY,
+				&format!("This cargo for '{dataset}' doesn't read as fold facts: {err}"),
+			);
+		},
+	};
+	if cargo.entries.len() > UNION_MAX {
+		warn!(
+			"[union] {name} sent {} facts for '{dataset}', over the {UNION_MAX} ceiling.",
+			cargo.entries.len()
+		);
+		return refuse(
+			StatusCode::PAYLOAD_TOO_LARGE,
+			&format!(
+				"{UNION_MAX} entries is the ceiling on one union; send the rest on the \
+				 next round."
+			),
+		);
+	}
+	let intake = match intake_of(dataset, name) {
+		Ok(v) => v,
+		Err(response) => return response,
+	};
+	// The carried name is the carrier's bookkeeping; the fact's own author is
+	// the truth. A cargo that says otherwise is refused whole, before the pen
+	// hears of it — otherwise a carrier could relabel a fact and make a
+	// landing clear somebody else's queue.
+	if let Some(carried) = cargo
+		.entries
+		.iter()
+		.find(|c| c.entry.get("author").and_then(|v| v.as_str()) != Some(c.user.as_str()))
+	{
+		let why = format!(
+			"A fact for '{dataset}' rides as '{}' but its author says otherwise.",
+			carried.user
+		);
+		warn!("[union] Refused {name}'s facts for '{dataset}': {why}");
+		return Json(refusals(&cargo.entries, &why)).into_response();
+	}
+	let facts: Vec<serde_json::Value> = cargo
+		.entries
+		.iter()
+		.map(|carried| carried.entry.clone())
+		.collect();
+	match intake.adopt_facts(&facts) {
+		Ok(landed) => {
+			// Every fact is held once this returns; `landed` is how many were
+			// new, and a cargo of nothing new is still adopted — the carrier
+			// gets its ack, a `Duplicate`, and a fold that did not move.
+			let took = Took::new(
+				if landed == 0 {
+					Outcome::Duplicate
+				} else {
+					Outcome::Applied
+				},
+				None,
+			);
+			let landings = cargo
+				.entries
+				.iter()
+				.map(|carried| Landing::landed(&held_of(carried), took))
+				.collect::<Vec<_>>();
+			info!(
+				"[union] Took {} of {name}'s {} fact(s) for '{dataset}' ({landed} new).",
+				landings.len(),
+				facts.len()
+			);
+			Json(Landings { landings }).into_response()
+		},
+		Err(why) => {
+			// The loud direction: a malformed or forged fact refuses the whole
+			// cargo, `None` clears nothing, and the carrier keeps every fact.
+			warn!("[union] Refused {name}'s facts for '{dataset}': {why}");
+			Json(refusals(&cargo.entries, &why.to_string())).into_response()
+		},
+	}
+}
+
+/// One carried fact as the union verb names it. The op's own canonical
+/// bytes are the name: the node cannot compute a slepau's `Fold::op_id`
+/// from JSON, and nothing on the fold lane clears by name — the receiver's
+/// log is the truth — so this is the paper trail a landing keeps, not a key.
+fn held_of(carried: &Carried<serde_json::Value>) -> Held {
+	let op = carried
+		.entry
+		.get("op")
+		.map(|op| match op {
+			serde_json::Value::String(name) => name.clone(),
+			other => other.to_string(),
+		})
+		.unwrap_or_default();
+	Held::new(&carried.user, op)
+}
+
+/// Every carried fact refused with the same sentence — what a cargo that
+/// refused as a whole answers.
+fn refusals(entries: &[Carried<serde_json::Value>], why: &str) -> Landings {
+	Landings {
+		landings: entries
+			.iter()
+			.map(|carried| Landing::refused(&held_of(carried), why))
+			.collect(),
+	}
 }
 
 /// `POST <UNION>gossip` — one pocket bundle in, one out, between two
@@ -523,6 +740,125 @@ pub async fn deliver_held(node: &crate::fed::Node, plane: &Plane) -> Unioned {
 			info!("[union] {service} \u{2192} {owner}: {count}");
 		}
 		total.add(count);
+	}
+	total
+}
+
+/// **The facts this box holds, offered to every live member.** One pass,
+/// beside [`deliver_held`] and on the same beacon tick.
+///
+/// `deliver_held` carries *entries* to the one box that owns a dataset;
+/// this carries *facts* to every member, because on a fold-lane dataset
+/// every member is a pen. The offer, the want, the cargo and the landings
+/// are the very same four messages (`client::union`), over the same
+/// authenticated hop — only the payload differs, and the lane decides
+/// which.
+///
+/// It costs nothing on a box that folds nothing: a service whose intake
+/// answers `None` to [`Intake::facts_held`] is skipped without a request,
+/// and an empty log makes no offer at all.
+///
+/// **Nothing clears locally.** A fact has no journal here — the receiver's
+/// log *is* the truth — so the landings are counted and the line is
+/// logged, and the next tick's offer asks again with the names the other
+/// side now holds.
+pub async fn deliver_facts(node: &crate::fed::Node, plane: &Plane) -> Unioned {
+	let mut total = Unioned::default();
+	let (Some(current), Some(doc)) = (common::node::Plane::current(), node.doc()) else {
+		return total;
+	};
+	let me = node.me().unwrap_or_default();
+	let down = node.down();
+	for (service, intake) in current.intakes() {
+		// The same question [`deliver_held`] asks of the same config: which
+		// dataset a service's facts live under.
+		let dataset = &common::conf::Conf::of(service).pool_dataset;
+		if lane(Some(doc.as_ref()), dataset) != Lane::Fold {
+			// A one-writer dataset is the mailbox's, and `deliver_held` carries
+			// its entries to the writer.
+			continue;
+		}
+		let Some(held) = intake.facts_held() else {
+			// "I don't fold", by this face's own default. No request at all.
+			continue;
+		};
+		if held.is_empty() {
+			continue;
+		}
+		// Every member that can be dialed and is answering: the record's boxes,
+		// less the phones, the silent, and us.
+		let peers: Vec<(String, Vec<String>)> = doc
+			.boxes
+			.iter()
+			.filter(|(name, entry)| {
+				name.as_str() != me
+					&& !entry.is_mobile()
+					&& !down.contains(name.as_str())
+					&& !entry.at.is_empty()
+			})
+			.map(|(name, entry)| (name.clone(), entry.at.clone()))
+			.collect();
+		for (peer, addrs) in peers {
+			total.offered += held.len();
+			let offer = Offer {
+				dataset: dataset.clone(),
+				held: held.clone(),
+			};
+			let want: Want = match post_json(plane, &addrs, &offer_path(), &offer).await {
+				Ok(want) => want,
+				Err(why) => {
+					debug!("[union] Couldn't offer '{dataset}' facts to {peer}: {why}");
+					continue;
+				},
+			};
+			total.known += want.known.len();
+			if want.want.is_empty() {
+				continue;
+			}
+			let Some(facts) = intake.facts_cargo(&want.want) else {
+				debug!("[union] {service} holds facts for '{dataset}' but handed none over.");
+				continue;
+			};
+			if facts.is_empty() {
+				continue;
+			}
+			let entries: Vec<Carried<serde_json::Value>> = facts
+				.into_iter()
+				.map(|fact| Carried {
+					user: fact
+						.get("author")
+						.and_then(|v| v.as_str())
+						.unwrap_or_default()
+						.to_owned(),
+					entry: fact,
+				})
+				.collect();
+			let sent = entries.len();
+			let cargo = Cargo {
+				dataset: dataset.clone(),
+				entries,
+			};
+			let landings: Landings = match post_json(plane, &addrs, &cargo_path(), &cargo).await
+			{
+				Ok(landings) => landings,
+				Err(why) => {
+					warn!("[union] Couldn't deliver '{dataset}' facts to {peer}: {why}");
+					continue;
+				},
+			};
+			total.sent += sent;
+			let refused = landings
+				.landings
+				.iter()
+				.filter(|l| l.outcome.is_none())
+				.count();
+			total.refused += refused;
+			info!(
+				"[union] {service} \u{2192} {peer}: {sent} fact(s) for '{dataset}' sent, \
+				 {} already there, {refused} refused.",
+				want.known.len()
+			);
+		}
 	}
 	total
 }

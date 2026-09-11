@@ -330,6 +330,7 @@ pub mod keys;
 pub mod knobs;
 pub mod push;
 pub mod refresh;
+pub mod relay;
 pub mod revoke;
 pub mod serve;
 pub mod service;

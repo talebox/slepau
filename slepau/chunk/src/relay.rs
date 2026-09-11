@@ -46,6 +46,18 @@
 //! function a service's socket already asks" is the sentence that keeps a
 //! distributed authorization problem from becoming a distributed
 //! authorization *implementation*.
+//!
+//! ## The facts face
+//!
+//! On a fold-lane dataset (`docs/family_cutover.md` §3) the pen stops
+//! being one box: every member holds the whole log, offers the names it
+//! has, and adopts what it lacks. This is where a cargo of facts lands:
+//! parse each as a [`Fact`] of chunk's [`Op`], verify a proof when one
+//! rides with it and check its signer against the record in force, then
+//! `db::spine::adopt_facts` — facts, fold and rows in **one** transaction —
+//! and swap the in-memory state. A proof-free fact is left to the spine's
+//! own admission: it refuses one on a signing spine and takes it on a
+//! keyless test spine, and that rule has one home, not two.
 
 use std::{
 	collections::HashSet,
@@ -59,15 +71,16 @@ use client::{
 };
 use common::{
 	client_ip::ClientIp,
-	node::Intake,
-	socket::{ResourceSender, SocketCtx},
+	node::{Intake, Plane},
+	socket::{ResourceMessage, ResourceSender, SocketCtx},
+	spine::Fact,
 	utils::LockedAtomic,
 	vreji::log_actor_id,
 };
 use log::{info, warn};
 
 use crate::{
-	db::{self, DB, chunk::ChunkId, ops::Outcome},
+	db::{self, DB, chunk::ChunkId, ops::Outcome, spine::Op},
 	socket::{self, Journaled, Write},
 };
 
@@ -253,6 +266,94 @@ impl Intake for Relay {
 			},
 		}
 	}
+
+	/// The fold-lane answer to [`Relay::seen`]: the whole log, as union
+	/// names. `None` is "this box has no spine and can't fold" — it is the
+	/// only shape that gets one, so `Some(vec![])` stays what it means
+	/// elsewhere: a real log with nothing in it yet.
+	fn facts_held(&self) -> Option<Vec<Held>> { Some(db::read(&self.db).spine()?.held()) }
+
+	/// The facts `want` names, as JSON `Fact<Op>` values — the carriage
+	/// half. A fact that doesn't serialize drops the whole answer rather
+	/// than riding half-formed: the caller keeps every one it already had
+	/// and asks again next tick.
+	fn facts_cargo(&self, want: &[Held]) -> Option<Vec<serde_json::Value>> {
+		let spine = db::read(&self.db).spine()?;
+		spine
+			.cargo(want)
+			.into_iter()
+			.map(|fact| serde_json::to_value(fact).ok())
+			.collect()
+	}
+
+	/// **Parse, verify, adopt, fold, materialize** — the receiver's one
+	/// call for a whole cargo, refused whole when anything in it is wrong.
+	fn adopt_facts(
+		&self,
+		facts: &[serde_json::Value],
+	) -> Result<usize, common::error::Error> {
+		if facts.is_empty() {
+			return Ok(0);
+		}
+		// Parse and verify the whole cargo before a single row is written: a
+		// malformed or forged fact refuses the cargo, not just itself.
+		let mut cargo = Vec::with_capacity(facts.len());
+		for value in facts {
+			let fact: Fact<Op> = serde_json::from_value(value.clone()).map_err(|err| {
+				common::error::Error::invalid(format!(
+					"A fact for chunk's spine didn't parse: {err}"
+				))
+			})?;
+			if let Some(proof) = &fact.proof {
+				// The proof covers the fact's own author and op; a carrier that
+				// relabelled either one is refused here, before the spine hears
+				// of it.
+				proof
+					.verify(&fact.author, &fact.op)
+					.map_err(common::error::Error::invalid)?;
+				// Enrollment is the record's question, and only a record can
+				// answer it: a box with no doc in force — or no plane at all —
+				// cannot say who may sign, and guessing yes is the one answer
+				// that would take a stranger's fact.
+				let enrolled = Plane::current()
+					.and_then(|plane| plane.doc())
+					.is_some_and(|doc| doc.node_by_key(&proof.node).is_some());
+				if !enrolled {
+					return Err(common::error::Error::refused(
+						"A fact's proof names a box this record doesn't enroll.",
+					));
+				}
+			}
+			cargo.push(fact);
+		}
+
+		// One guard for the whole adoption, the same one `write_journaled`
+		// takes: a socket write that slipped between the transaction and the
+		// state swap would otherwise be overwritten by the swap. The parse
+		// above needs no guard and holds none.
+		let mut guard = db::write(&self.db);
+		let spine = guard.spine().ok_or_else(|| {
+			common::error::Error::refused(
+				"This box has no spine, so there is nowhere to fold those facts.",
+			)
+		})?;
+		// One transaction for facts, fold and rows (`Spine::union_facts_with`),
+		// so a crash cannot leave the rows behind the log boot trusts.
+		let (landed, _) =
+			db::spine::adopt_facts(&spine, &cargo).map_err(common::error::Error::invalid)?;
+		if landed == 0 {
+			// A replay: nothing new to read back and nobody to tell.
+			return Ok(0);
+		}
+		// The state the transaction left in the rows, whole — including a row
+		// no fact can speak for, which the fold alone doesn't hold.
+		*guard = db::spine::reload(&spine).map_err(common::error::Error::internal)?;
+		drop(guard);
+		// One ping for the whole cargo: the views that re-request off it see
+		// everything the transaction landed, and a replay returned above.
+		let _ = self.tx_resource.send(ResourceMessage::from("chunks"));
+		Ok(landed)
+	}
 }
 
 #[cfg(test)]
@@ -269,6 +370,8 @@ mod tests {
 	use client::secret::DeviceKey;
 	use common::{
 		socket::ResourceMessage,
+		spine::{FactKey, Proof},
+		test_env::TmpDir,
 		utils::{LockRecover, fnv1a},
 	};
 	use tokio::sync::broadcast;
@@ -593,5 +696,244 @@ mod tests {
 			.conflict_id
 			.expect("the write landed beside the original, as a copy");
 		assert!(value_of(&db, copy).contains("tent"));
+	}
+
+	// ── the facts face: the fold lane ─────────────────────────────────
+
+	/// A box with a real, keyless spine behind its relay, plus the
+	/// receiving end of its resource fanout so a ping can be counted.
+	fn spined(
+		test: &str,
+	) -> (
+		LockedAtomic<DB>,
+		Relay,
+		broadcast::Receiver<ResourceMessage>,
+		TmpDir,
+	) {
+		crate::test_env::log_db();
+		let dir = TmpDir::new("chunk_relay_facts", test);
+		let spine = crate::db::spine::Spine::open(&dir.join("chunk.spine.redb")).unwrap();
+		spine.import(&crate::db::def::DBData::default()).unwrap();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(crate::db::spine::load(spine)));
+		let (tx_resource, rx) = broadcast::channel::<ResourceMessage>(16);
+		let relay = Relay::new(db.clone(), tx_resource);
+		(db, relay, rx, dir)
+	}
+
+	/// The facts face reads the log the spine keeps: `held` is what the
+	/// spine holds, `cargo` hands those facts back as JSON, and an empty log
+	/// is an answer — not "I don't fold".
+	#[test]
+	fn the_facts_face_speaks_the_log() {
+		let (db, relay, _rx, _dir) = spined("face");
+		assert_eq!(
+			relay.facts_held(),
+			Some(vec![]),
+			"an empty log is a real answer: this box folds, and holds nothing yet"
+		);
+		assert_eq!(relay.facts_cargo(&[]), Some(vec![]));
+
+		db.wlock()
+			.set_chunk("# Notes\nshare: nina r".into(), "john")
+			.unwrap();
+		let spine = db.rlock().spine().expect("the helper attached one");
+		let held = relay.facts_held().unwrap();
+		assert_eq!(held, spine.held());
+		assert!(!held.is_empty(), "a committed write is a fact");
+		let cargo = relay.facts_cargo(&held).unwrap();
+		assert_eq!(cargo.len(), held.len());
+		for (value, name) in cargo.iter().zip(&held) {
+			let fact: Fact<Op> = serde_json::from_value(value.clone()).unwrap();
+			assert_eq!(fact.author, name.user, "the JSON names its author");
+		}
+	}
+
+	/// A DB with no spine is not a fold: "I can't read this dataset", the
+	/// one answer the beacon sweep skips without a request.
+	#[test]
+	fn a_box_with_no_spine_doesnt_fold() {
+		let (tx_resource, _rx) = broadcast::channel::<ResourceMessage>(4);
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let relay = Relay::new(db, tx_resource);
+		assert_eq!(relay.facts_held(), None);
+		assert_eq!(relay.facts_cargo(&[]), None);
+	}
+
+	/// Two boxes, one fact: committed at A, carried as JSON and adopted at B
+	/// through the adapter's own call. The union converges, the replay is a
+	/// no-op, and each landing wakes the views exactly once.
+	///
+	/// Both spines are keyless — this test process carries no record, and a
+	/// proofed fact is refused without one ([`a_signed_fact_with_no_record_is_refused`]);
+	/// the proofed crossing is the matrix's `receiver` cell.
+	#[test]
+	fn two_boxes_converge_and_a_replay_lands_nothing() {
+		let (db_a, relay_a, _rx_a, _dir_a) = spined("converge_a");
+		let (db_b, relay_b, mut rx_b, _dir_b) = spined("converge_b");
+
+		db_a
+			.wlock()
+			.set_chunk("# Packing list\ntent\nshare: nina r".into(), "john")
+			.unwrap();
+		let held = relay_a.facts_held().unwrap();
+		assert_eq!(held.len(), 1, "one commit, one fact");
+		let cargo = relay_a.facts_cargo(&held).unwrap();
+
+		assert_eq!(relay_b.adopt_facts(&cargo).unwrap(), 1);
+		assert_eq!(relay_b.facts_held().unwrap(), held, "the union moved");
+		assert_eq!(
+			serde_json::to_value(db_b.rlock().spine().unwrap().export().unwrap()).unwrap(),
+			serde_json::to_value(db_a.rlock().spine().unwrap().export().unwrap()).unwrap(),
+			"two boxes, one fold — the rows agree"
+		);
+		assert!(rx_b.try_recv().is_ok(), "a landed cargo wakes the views");
+		assert!(
+			matches!(rx_b.try_recv(), Err(broadcast::error::TryRecvError::Empty)),
+			"once, not once per fact"
+		);
+
+		// The carrier offers the same cargo again: every fact is held, so
+		// nothing lands and nobody is woken.
+		let before = db_b.rlock().spine().unwrap().oplog_end();
+		assert_eq!(relay_b.adopt_facts(&cargo).unwrap(), 0);
+		assert_eq!(db_b.rlock().spine().unwrap().oplog_end(), before);
+		assert_eq!(relay_b.facts_held().unwrap(), held);
+		assert!(
+			matches!(rx_b.try_recv(), Err(broadcast::error::TryRecvError::Empty)),
+			"a replay is not news"
+		);
+	}
+
+	/// **A proofed fact from a box no record enrolls is refused**, whole
+	/// cargo, nothing landed. A signature that verifies says who signed; the
+	/// record is the only thing that says they may, and this box has none —
+	/// the same `Refused` a live box gives before its first doc arrives.
+	#[test]
+	fn a_signed_fact_with_no_record_is_refused() {
+		let (db_a, relay_a, _rx_a, _dir_a) = spined("enroll_a");
+		let (_db_b, relay_b, mut rx_b, _dir_b) = spined("enroll_b");
+		db_a
+			.rlock()
+			.spine()
+			.unwrap()
+			.sign_facts_with(FactKey::from_bytes([5u8; 32]));
+
+		db_a
+			.wlock()
+			.set_chunk("# Notes\nshare: nina r".into(), "john")
+			.unwrap();
+		let cargo = relay_a.facts_cargo(&relay_a.facts_held().unwrap()).unwrap();
+		// The proof itself is good: it verifies over the fact it rode with.
+		let fact: Fact<Op> = serde_json::from_value(cargo[0].clone()).unwrap();
+		fact
+			.proof
+			.as_ref()
+			.unwrap()
+			.verify(&fact.author, &fact.op)
+			.unwrap();
+
+		let err = relay_b.adopt_facts(&cargo).unwrap_err();
+		assert_eq!(err.kind(), common::error::Kind::Refused, "{err}");
+		assert_eq!(relay_b.facts_held(), Some(vec![]), "nothing landed");
+		assert!(rx_b.try_recv().is_err(), "and nobody was woken");
+	}
+
+	/// One forged fact refuses the whole cargo — the genuine fact riding
+	/// beside it does not land either, and nobody is woken.
+	#[test]
+	fn a_forged_fact_refuses_the_whole_cargo() {
+		let (db_a, relay_a, _rx_a, _dir_a) = spined("forge_a");
+		let (_db_b, relay_b, mut rx_b, _dir_b) = spined("forge_b");
+		db_a
+			.wlock()
+			.set_chunk("# Notes\nshare: nina r".into(), "john")
+			.unwrap();
+		let held = relay_a.facts_held().unwrap();
+		let genuine = relay_a.facts_cargo(&held).unwrap().pop().unwrap();
+
+		// A proof that doesn't cover the fact it rides with: signed for
+		// somebody else's name, the way a carrier relabelling a fact would.
+		let mut forged: Fact<Op> = serde_json::from_value(genuine.clone()).unwrap();
+		let stranger = FactKey::from_bytes([9u8; 32]);
+		forged.proof = Some(Proof::sign(&stranger, "not-the-author", &forged.op).unwrap());
+		let cargo = vec![genuine, serde_json::to_value(forged).unwrap()];
+
+		let err = relay_b.adopt_facts(&cargo).unwrap_err();
+		assert_eq!(err.kind(), common::error::Kind::Invalid, "{err}");
+		assert_eq!(
+			relay_b.facts_held(),
+			Some(vec![]),
+			"the whole cargo refused: the good fact didn't land either"
+		);
+		assert!(rx_b.try_recv().is_err(), "nothing landed, nobody was woken");
+	}
+
+	/// A signing spine refuses an unsigned fact, and the refusal is the
+	/// spine's own admission rule — the adapter does not re-implement it.
+	#[test]
+	fn an_unsigned_fact_refuses_a_signing_spine() {
+		let (db_a, relay_a, _rx_a, _dir_a) = spined("unsigned_a");
+		let (db_b, relay_b, mut rx_b, _dir_b) = spined("unsigned_b");
+		db_b
+			.rlock()
+			.spine()
+			.unwrap()
+			.sign_facts_with(FactKey::from_bytes([7u8; 32]));
+
+		db_a
+			.wlock()
+			.set_chunk("# Notes\nshare: nina r".into(), "john")
+			.unwrap();
+		let cargo = relay_a.facts_cargo(&relay_a.facts_held().unwrap()).unwrap();
+
+		let err = relay_b.adopt_facts(&cargo).unwrap_err();
+		assert_eq!(err.kind(), common::error::Kind::Invalid, "{err}");
+		assert_eq!(relay_b.facts_held(), Some(vec![]), "nothing landed");
+		assert!(rx_b.try_recv().is_err(), "and nobody was woken");
+	}
+
+	/// A row no fact can speak for — a savefile import — survives an
+	/// adoption in memory, the way `materialize` makes it survive on disk.
+	/// The fold alone doesn't hold it, which is why the state swap re-reads
+	/// the rows rather than building the graph from the fold.
+	#[test]
+	fn an_adoption_keeps_a_row_no_fact_can_speak_for() {
+		let (db_a, relay_a, _rx_a, _dir_a) = spined("factless_a");
+		let dir_b = TmpDir::new("chunk_relay_facts", "factless_b");
+		let spine_b = crate::db::spine::Spine::open(&dir_b.join("chunk.spine.redb")).unwrap();
+		let factless: ChunkId = "dabab_babab".parse().unwrap();
+		let mut old = crate::db::def::DBData::default();
+		old.chunks.push(crate::db::chunk::Chunk {
+			id: factless,
+			value: "# Untouched\n".into(),
+			owner: "john".into(),
+			created: 1,
+			modified: 1,
+		});
+		spine_b.import(&old).unwrap();
+		let db_b: LockedAtomic<DB> = Arc::new(RwLock::new(crate::db::spine::load(spine_b)));
+		let (tx_resource, _rx) = broadcast::channel::<ResourceMessage>(16);
+		let relay_b = Relay::new(db_b.clone(), tx_resource);
+
+		db_a
+			.wlock()
+			.set_chunk("# Notes\nshare: nina r".into(), "john")
+			.unwrap();
+		let held = relay_a.facts_held().unwrap();
+		let cargo = relay_a.facts_cargo(&held).unwrap();
+		assert_eq!(relay_b.adopt_facts(&cargo).unwrap(), 1);
+
+		let db_b = db_b.rlock();
+		assert!(
+			db_b.get_chunk_(factless).is_some(),
+			"the row no fact can speak for stayed in memory"
+		);
+		assert!(
+			db_b
+				.get_chunks("john")
+				.iter()
+				.any(|c| c.chunk().value.contains("nina")),
+			"and the adopted fact is here too"
+		);
 	}
 }

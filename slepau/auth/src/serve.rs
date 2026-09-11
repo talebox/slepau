@@ -29,7 +29,7 @@ use tokio::sync::watch;
 use tower_governor::{GovernorLayer, governor::GovernorConfigBuilder};
 use tower_http::timeout::TimeoutLayer;
 
-use crate::{db, ends, fed::Ceremony, validate::KP};
+use crate::{db, ends, fed::Ceremony, relay, validate::KP};
 
 pub const SERVICE: &str = "auth";
 pub const GREETING: &str = "\
@@ -308,6 +308,16 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// ones that do.
 	crate::device::publish(db.rlock().devices());
 	crate::push::publish(db.rlock().registrations());
+
+	// **Where adopted facts land.** The node's union endpoint asks this for
+	// auth's dataset (`Intake::facts_held` / facts_cargo / adopt_facts),
+	// because the door cannot name this service's DB any more than this
+	// service can name the door's router. Registered unconditionally, like
+	// chunk's: who may fold is the record's runtime answer, and the endpoint
+	// fences every caller before the pen hears of them.
+	if let Some(plane) = common::node::Plane::current() {
+		plane.register_intake(SERVICE, Arc::new(relay::AuthRelay::new(db.clone())));
+	}
 
 	// Mint-requests off pockets land here — where this box holds auth's pen,
 	// they come back as sessions sealed to the asking device (D7).

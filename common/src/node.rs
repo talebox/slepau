@@ -464,6 +464,46 @@ pub trait Intake: Send + Sync {
 		let _ = (user, resource);
 		false
 	}
+
+	/// **The facts this box holds for the dataset, as union names.** The
+	/// fold-lane answer to [`Intake::seen`]: on a dataset no record gives one
+	/// writer, every member holds the whole log, and what it has is a spine's
+	/// `held()` — not a journal's dedupe ring.
+	///
+	/// `None` is "I don't fold", and it is the default on purpose: a service
+	/// that has not grown the facts face says so, and the beacon sweep skips
+	/// it without a request. A service that has answers `Some`, empty or not —
+	/// `Some(vec![])` is a real log with nothing in it yet, which is not the
+	/// same fact as "I can't read this dataset".
+	fn facts_held(&self) -> Option<Vec<Held>> { None }
+
+	/// **The facts `want` names, as JSON `Fact<O>` values** — the fold lane's
+	/// `Cargo` half, built the way `Spine::cargo` builds one. JSON because
+	/// [`Intake::facts_held`] is generic over the fold and the node cannot
+	/// name a slepau's op type; the service parses and verifies on the way
+	/// back in, and the hop just carries the bytes.
+	fn facts_cargo(&self, want: &[Held]) -> Option<Vec<serde_json::Value>> {
+		let _ = want;
+		None
+	}
+
+	/// **Parse, verify, adopt, fold, materialize** — the receiver's one call
+	/// for a whole cargo. The count is how many facts were new; a cargo of
+	/// nothing new is `Ok(0)`, not a refusal, because on this lane every
+	/// re-delivery is a no-op by design.
+	///
+	/// A malformed or forged fact refuses the whole cargo — nothing lands,
+	/// not even the good facts — and the refusal crosses as a sentence the
+	/// carrier reads while it keeps holding every one of them.
+	fn adopt_facts(
+		&self,
+		facts: &[serde_json::Value],
+	) -> Result<usize, crate::error::Error> {
+		let _ = facts;
+		Err(crate::error::Error::refused(
+			"This box doesn't fold that dataset.",
+		))
+	}
 }
 
 /// Where a peer's ping ended up. Three outcomes because two of them are
@@ -604,6 +644,19 @@ impl Plane {
 			.rlock()
 			.iter()
 			.map(|(service, journal)| (*service, journal.clone()))
+			.collect()
+	}
+
+	/// Every registered intake, by service — the mirror of [`Plane::stages`],
+	/// and what the facts sweep walks: a carried service whose intake answers
+	/// [`Intake::facts_held`] is a dataset this box folds, and its
+	/// [`Conf::pool_dataset`] is the name the union verb uses for it.
+	pub fn intakes(&self) -> Vec<(&'static str, Arc<dyn Intake>)> {
+		self
+			.intakes
+			.rlock()
+			.iter()
+			.map(|(service, intake)| (*service, intake.clone()))
 			.collect()
 	}
 

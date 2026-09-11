@@ -45,10 +45,13 @@ use std::{
 
 use common::{
 	conf::Conf,
-	spine::{Fact, Schema, json},
+	spine::{Fact, FactKey, Schema, json},
 };
 use log::info;
-use redb::{ReadTransaction, ReadableTableMetadata, TableDefinition, WriteTransaction};
+use redb::{
+	ReadTransaction, ReadableTable, ReadableTableMetadata, TableDefinition,
+	WriteTransaction,
+};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -109,6 +112,16 @@ impl Rows {
 			&& self.ring_put.is_empty()
 			&& self.history_put.is_empty()
 			&& self.history_del.is_empty()
+	}
+
+	/// How many row changes this diff carries — the count `materialize`
+	/// answers with.
+	fn touched(&self) -> usize {
+		self.chunks_del.len()
+			+ self.chunks_put.len()
+			+ self.history_del.len()
+			+ self.history_put.len()
+			+ self.ring_put.len()
 	}
 }
 
@@ -350,34 +363,13 @@ impl Schema for ChunkSchema {
 	/// load always has.
 	fn export(txn: &ReadTransaction) -> Result<DBData, String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
-		let mut data = DBData::default();
-		let chunks = txn.open_table(CHUNKS).map_err(|e| err(&e))?;
-		for row in chunks.range::<u32>(..).map_err(|e| err(&e))? {
-			let (_, v) = row.map_err(|e| err(&e))?;
-			data
-				.chunks
-				.push(serde_json::from_slice(v.value()).map_err(|e| err(&e))?);
-		}
-		let ring = txn.open_table(OP_RING).map_err(|e| err(&e))?;
-		for row in ring.range::<&str>(..).map_err(|e| err(&e))? {
-			let (k, v) = row.map_err(|e| err(&e))?;
-			data.ops.set_row(
-				k.value().to_owned(),
-				serde_json::from_slice(v.value()).map_err(|e| err(&e))?,
-			);
-		}
-		// A spine from before there was history has no table; that is an
-		// empty window, not an error
-		if let Ok(history) = txn.open_table(HISTORY) {
-			for row in history.range::<u32>(..).map_err(|e| err(&e))? {
-				let (k, v) = row.map_err(|e| err(&e))?;
-				data.history.set_row(
-					ChunkId::from(k.value()),
-					serde_json::from_slice(v.value()).map_err(|e| err(&e))?,
-				);
-			}
-		}
-		Ok(data)
+		export_tables(
+			txn.open_table(CHUNKS).map_err(|e| err(&e))?,
+			txn.open_table(OP_RING).map_err(|e| err(&e))?,
+			// A spine from before there was history has no table; that is an
+			// empty window, not an error
+			txn.open_table(HISTORY).ok(),
+		)
 	}
 
 	fn tables() -> &'static [&'static str] { &["chunks", "op_ring", "history"] }
@@ -426,6 +418,58 @@ impl Schema for ChunkSchema {
 	}
 }
 
+/// [`ChunkSchema::export`]'s walk, over whichever transaction opened the
+/// tables: a read transaction's read-only ones, or a write transaction's —
+/// which redb opens for reading too, and which [`rows_for`] must use to see
+/// the state its own commit is about to replace.
+fn export_tables<C, R, H>(
+	chunks: C,
+	ring: R,
+	history: Option<H>,
+) -> Result<DBData, String>
+where
+	C: ReadableTable<u32, &'static [u8]>,
+	R: ReadableTable<&'static str, &'static [u8]>,
+	H: ReadableTable<u32, &'static [u8]>,
+{
+	let err = |e: &dyn std::fmt::Display| e.to_string();
+	let mut data = DBData::default();
+	for row in chunks.range::<u32>(..).map_err(|e| err(&e))? {
+		let (_, v) = row.map_err(|e| err(&e))?;
+		data
+			.chunks
+			.push(serde_json::from_slice(v.value()).map_err(|e| err(&e))?);
+	}
+	for row in ring.range::<&str>(..).map_err(|e| err(&e))? {
+		let (k, v) = row.map_err(|e| err(&e))?;
+		data.ops.set_row(
+			k.value().to_owned(),
+			serde_json::from_slice(v.value()).map_err(|e| err(&e))?,
+		);
+	}
+	if let Some(history) = history {
+		for row in history.range::<u32>(..).map_err(|e| err(&e))? {
+			let (k, v) = row.map_err(|e| err(&e))?;
+			data.history.set_row(
+				ChunkId::from(k.value()),
+				serde_json::from_slice(v.value()).map_err(|e| err(&e))?,
+			);
+		}
+	}
+	Ok(data)
+}
+
+/// [`ChunkSchema::export`] against a write transaction — what [`rows_for`]
+/// reads the pre-write rows with.
+fn export_txn(txn: &WriteTransaction) -> Result<DBData, String> {
+	let err = |e: &dyn std::fmt::Display| e.to_string();
+	export_tables(
+		txn.open_table(CHUNKS).map_err(|e| err(&e))?,
+		txn.open_table(OP_RING).map_err(|e| err(&e))?,
+		txn.open_table(HISTORY).ok(),
+	)
+}
+
 /// The whole spine as savefile-shaped JSON — a stopped box's state, for
 /// whoever used to read `chunk.db.json`. Needs the box stopped: redb
 /// holds its file exclusively.
@@ -435,9 +479,10 @@ pub fn export_json(path: &Path) -> Result<serde_json::Value, String> {
 
 /// **Writes the fold back into the state tables** — the repair half of
 /// "the log is the truth, the rows are its cache" (`docs/replication.md`,
-/// "The engine"). The one call a union receiver makes after adopting
-/// foreign facts: arrival order chose nothing here, [`ChunkSchema::fold`]
-/// did.
+/// "The engine"). A union receiver does not call this: its rows land in
+/// the same transaction as its facts ([`Spine::union_facts_with`],
+/// [`adopt_facts`]). This is the repair entry point for the day the rows
+/// and the log disagree.
 ///
 /// **Only the ids this spine's log can speak for are touched.** For every
 /// id a fact names, the main row and the history row come from `data`, and
@@ -456,10 +501,25 @@ pub fn materialize(spine: &Spine, data: &DBData) -> Result<usize, String> {
 	if facts.is_empty() {
 		return Ok(0);
 	}
+	let (ids, users) = spoken_for(facts.iter().map(|fact| &fact.op));
+	let current = spine.export()?;
+	let rows = rows_against(&ids, &users, data, &current);
+	let touched = rows.touched();
+	spine.try_commit(rows, vec![], ChunkSchema::SERVICE, true)?;
+	Ok(touched)
+}
+
+/// The ids and users this log's facts can speak for — the only rows a fold
+/// may touch. Takes ops rather than facts because the union receiver reads
+/// them from a write transaction ([`rows_for`]) and the repair path from
+/// [`Spine::facts`].
+fn spoken_for<'a>(
+	ops: impl Iterator<Item = &'a Op>,
+) -> (BTreeSet<ChunkId>, BTreeSet<String>) {
 	let mut ids: BTreeSet<ChunkId> = BTreeSet::new();
 	let mut users: BTreeSet<String> = BTreeSet::new();
-	for fact in &facts {
-		match &fact.op {
+	for op in ops {
+		match op {
 			Op::ChunkSet { chunk, .. } => {
 				ids.insert(chunk.id);
 			},
@@ -471,8 +531,19 @@ pub fn materialize(spine: &Spine, data: &DBData) -> Result<usize, String> {
 			},
 		}
 	}
+	(ids, users)
+}
 
-	let current = spine.export()?;
+/// The row diff that makes the state tables say what `data` says, against
+/// the rows `current` holds. One builder for the repair path
+/// ([`materialize`]) and the union receiver's transaction ([`rows_for`]),
+/// so the two can never disagree about which rows a fold owns.
+fn rows_against(
+	ids: &BTreeSet<ChunkId>,
+	users: &BTreeSet<String>,
+	data: &DBData,
+	current: &DBData,
+) -> Rows {
 	// Copy rows the last materialize left beside a fact-backed id: named
 	// for that id, but not themselves fact-backed (a fact behind a copy
 	// keeps it through its own id below).
@@ -490,7 +561,7 @@ pub fn materialize(spine: &Spine, data: &DBData) -> Result<usize, String> {
 	}
 
 	let mut rows = Rows::default();
-	for id in &ids {
+	for id in ids {
 		rows.chunks_del.push(*id);
 		rows.history_del.push(*id);
 		if let Some(chunk) = data.chunks.iter().find(|c| c.id == *id) {
@@ -515,30 +586,65 @@ pub fn materialize(spine: &Spine, data: &DBData) -> Result<usize, String> {
 			rows.chunks_put.push(copy.clone());
 		}
 	}
-	for user in &users {
+	for user in users {
 		if let Some(row) = data.ops.row(user) {
 			rows.ring_put.push((user.clone(), row.clone()));
 		}
 	}
+	rows
+}
 
-	let touched = rows.chunks_del.len()
-		+ rows.chunks_put.len()
-		+ rows.history_del.len()
-		+ rows.history_put.len()
-		+ rows.ring_put.len();
-	spine.try_commit(rows, vec![], ChunkSchema::SERVICE, true)?;
-	Ok(touched)
+/// [`Spine::union_facts_with`]'s rows half: the same diff [`materialize`]
+/// builds, off the transaction's own tables — the rows as they stand before
+/// `apply_rows`, and the log as the transaction made it, the fresh facts
+/// already in it. The ids come from the whole log, not only the new
+/// arrivals: a fact that landed in an earlier cargo still speaks for its
+/// rows.
+fn rows_for(
+	txn: &WriteTransaction,
+	_fresh: &[Fact<Op>],
+	data: &DBData,
+) -> Result<Rows, String> {
+	let entries = Spine::oplog_since_txn(txn, 0, usize::MAX)?;
+	let (ids, users) = spoken_for(entries.iter().map(|entry| &entry.op));
+	let current = export_txn(txn)?;
+	Ok(rows_against(&ids, &users, data, &current))
 }
 
 /// **The union receiver's one call**: adopt the facts, fold them, and make
-/// the rows say what the fold says — whatever order the facts arrived in
-/// (`docs/family_implementation.md`, Wave 3a). Answers how many facts were
-/// new and the state the whole log now folds to.
+/// the rows say what the fold says — one durable transaction
+/// ([`Spine::union_facts_with`]), so a crash can no longer leave rows
+/// behind the log boot trusts. Answers how many facts were new and the
+/// state the whole log now folds to.
 pub fn adopt_facts(spine: &Spine, facts: &[Fact<Op>]) -> Result<(usize, DBData), String> {
-	let landed = spine.apply_facts(facts)?;
-	let data = spine.fold();
-	materialize(spine, &data)?;
-	Ok((landed, data))
+	spine.union_facts_with(facts, rows_for)
+}
+
+/// The in-memory state a union receiver swaps in after its one
+/// transaction: the rows exactly as redb now holds them — [`load`]'s shape,
+/// plus the rows no fact can speak for, which the fold alone doesn't hold.
+pub fn reload(spine: &Arc<Spine>) -> Result<DB, String> {
+	let data = spine.export()?;
+	let mut db = DB::from(data);
+	db.spine = Some(spine.clone());
+	Ok(db)
+}
+
+/// Installs this box's fact key, when it has one, so every op committed from
+/// here on carries a proof (`docs/family_cutover.md` §2).
+///
+/// **No `K_NODE` in reach is the test shape**, and a keyless spine takes
+/// unsigned facts on purpose; production always has the key, minted at pool
+/// open. A key file that is there and unreadable is neither shape, and
+/// carrying on would silently return to signing nothing — so that one is
+/// fatal, like a spine that won't open.
+fn sign_facts(spine: &Spine) {
+	let path = Path::new(pool::K_NODE.as_str());
+	match FactKey::load(path) {
+		Ok(key) => spine.sign_facts_with(key),
+		Err(pool::PoolError::NotFound(_)) => {},
+		Err(e) => panic!("Couldn't load the node key at {path:?}: {e}"),
+	}
 }
 
 /// chunk's boot: the spine when it's the truth, the recovery ladder
@@ -550,6 +656,10 @@ pub fn boot(conf: &'static Conf) -> DB {
 		// rebuild an empty world over it
 		panic!("Couldn't open the spine at {path:?}: {e}");
 	});
+	// The fact key goes in before anything can commit: a box that signs its
+	// heads signs its facts with the same key, and the savefile imported
+	// below — or the log already on disk — has its next ops signed too.
+	sign_facts(&spine);
 	if spine.initialized() {
 		load(spine)
 	} else {
@@ -591,6 +701,10 @@ pub fn load(spine: Spine) -> DB {
 /// or an empty world — goes into the spine in one transaction, counts
 /// verified before the commit, and the savefile is never read again.
 pub fn adopt(db: &mut DB, spine: Spine) {
+	// A caller that builds a spine here rather than through [`boot`] — the
+	// tests, the CLI's import path — gets the box key installed the same
+	// way, so the re-imported log's next ops are signed.
+	sign_facts(&spine);
 	let data = DBData::from(&*db);
 	spine
 		.import(&data)

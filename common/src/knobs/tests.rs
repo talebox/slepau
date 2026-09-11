@@ -206,3 +206,38 @@ fn anything_that_holds_a_key_is_a_secret() {
 		}
 	}
 }
+
+/// **The scope is the wire's whole rule**: `family` is the only word a cargo
+/// may carry, and the two register keys can never collide.
+#[test]
+fn a_scope_says_who_a_row_is_for() {
+	let family = Scope::Family;
+	let mine = Scope::Box {
+		node: "lusab".into(),
+	};
+	let theirs = Scope::Box {
+		node: "kabab".into(),
+	};
+
+	assert!(family.is_family() && !mine.is_family());
+	assert!(mine.is_for("lusab") && !mine.is_for("kabab"));
+	assert!(!family.is_for("lusab"), "the family's row is nobody's own");
+
+	// One name, three registers — distinct keys, so a box override can never
+	// overwrite the family's word in the same slot.
+	assert_eq!(family.key("models.big"), "family/models.big");
+	assert_eq!(mine.key("models.big"), "box/lusab/models.big");
+	assert_ne!(family.key("models.big"), theirs.key("models.big"));
+
+	// …and the serde spelling the ops carry is stable: a unit scope is the
+	// bare word, a box names itself.
+	assert_eq!(serde_json::to_value(&family).unwrap(), json!("family"));
+	assert_eq!(
+		serde_json::to_value(&mine).unwrap(),
+		json!({ "box": { "node": "lusab" } })
+	);
+	assert_eq!(
+		serde_json::from_value::<Scope>(json!("family")).unwrap(),
+		Scope::Family
+	);
+}

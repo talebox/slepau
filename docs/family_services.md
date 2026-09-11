@@ -1,9 +1,11 @@
 # The services — one fold each
 
-> **Status: wave 1 in progress (2026-09-11).** Built: **vreji** (fold,
-> adapter, tests — registration deliberately not called, per its policy
-> section) and **zarci** (fold, one-transaction materialize, registered
-> relay). Not yet: knobs and progra (wave 1), waves 2–4. One section per
+> **Status: wave 1 built (2026-09-11).** **vreji** (fold, adapter, tests
+> — registration deliberately not called, per its policy section),
+> **zarci** (fold, one-transaction materialize, registered relay),
+> **knobs** (family/box scopes with structural withholding) and
+> **progra** (derived ids, named losers, registered relay). Waves 2–4
+> not started. One section per
 > service: today's shape, the fact vocabulary, the merge rule, what
 > materializes, what a first boot rebuilds, the tests that hold it, and
 > what retires. It serves
@@ -234,6 +236,19 @@ own gate. **Retires:** the `<node>/knobs` spelling, `SettingsSet` as a
 live path, and the per-node fence that kept another box's pen off these
 choices.
 
+**Built 2026-09-11 (wave 1).** `Scope { Family | Box { node } }` is the
+one word; auth's spine carries `KnobSet`/`KnobUnset` with the LWW fold,
+`AuthData` flattens the roster and the knob rows so old heads still read,
+and box-localness is structural: a `Box` row is withheld at the source
+(`Stamped::crosses()`, the only union-shaped reads both go through) and
+selected at the materializer, so it can neither ride nor land anywhere
+else; a secret is refused as a fact three times over. 11 new cells,
+including a family row answering at the other box through the real
+`Intake` lane and a box row proven absent from the cargo and the peer's
+file. **Named residue:** `PUT /auth/settings` still saves the file and
+commits `SettingsSet`; wiring the door to the fact path (and retiring
+`SettingsSet` as a live path) is the follow-up.
+
 ## tavla — the transcripts
 
 **Today.** Files, not tables: `TAVLA_DATA_FOLDER`'s
@@ -436,6 +451,19 @@ same repo at both boxes converges to one id; concurrent pushes with
 different bases pick one deterministic winner and name the loser; a
 re-push of the standing bundle is `Unchanged`. No matrix cell: two
 registers. **Retires:** nothing with a pen; the savefile ladder.
+
+**Built 2026-09-11 (wave 1).** `db/` is a spine now (`RepoOpened`/
+`RepoPushed`, `Stamped` counters, `Fold` with opens-before-pushes), the
+id derives from `(owner, remote-or-name)` so two boxes agree by
+construction, a base-mismatched push keeps the winner and names the loser
+in `Repo.lost` (bundles stay anchored under their own hash), adoption is
+one transaction, and the relay is registered on the plane with boot
+signing and the spine backup service. 8 new cells including the two-box
+convergence with the same loser named byte-for-byte. **Named choices:**
+`updated` is now the winning fact's counter (no wall clock in merge
+state); the ladder import is "once, then set aside" like kurji's and
+chunk's; an explicit `PROGRA_POOL_DATASET` in the configs is still
+unset (the derived name works — rename-safety only).
 
 ## lanli — told is a register, meaning is a cache
 

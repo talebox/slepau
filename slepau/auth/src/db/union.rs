@@ -20,12 +20,12 @@
 
 use std::collections::BTreeSet;
 
-use common::spine::Fact;
+use client::union::Held;
+use common::spine::{Fact, Fold};
 
 use super::{
 	DBAuth,
-	data::DBAuthData,
-	spine::{Rows, Spine, Stamped},
+	spine::{AuthData, AuthSchema, Rows, Spine, Stamped, union_facts},
 };
 
 impl DBAuth {
@@ -81,11 +81,47 @@ impl DBAuth {
 		Ok(())
 	}
 
+	/// **The facts this box offers the family**, as union names — everything
+	/// its log holds except the rows that are this box's own
+	/// ([`Stamped::crosses`]: a box-scoped knob, a secret).
+	///
+	/// This and [`DBAuth::union_cargo`] are the *only* union-shaped reads of
+	/// auth's log, and both build from [`union_facts`] — so the box-local
+	/// rule is applied where an offer is made, not left to a caller who could
+	/// forget it. `None` is a DB that never had a spine, a test shape.
+	pub fn union_held(&self) -> Option<Vec<Held>> {
+		let spine = self.spine()?;
+		Some(
+			union_facts(&spine)
+				.into_iter()
+				.map(|fact| Held::new(fact.author, AuthSchema::op_id(&fact.op)))
+				.collect(),
+		)
+	}
+
+	/// The facts `want` names, as the JSON `Fact<Stamped>` values the hop
+	/// carries — read through the same [`union_facts`] the offer was, so a
+	/// want can never name a row the offer withheld, and a cargo can never
+	/// carry one even if a caller handed this an offer that did.
+	pub fn union_cargo(&self, want: &[Held]) -> Option<Vec<serde_json::Value>> {
+		let spine = self.spine()?;
+		let wanted: BTreeSet<Held> = want.iter().cloned().collect();
+		Some(
+			union_facts(&spine)
+				.into_iter()
+				.filter(|fact| {
+					wanted.contains(&Held::new(fact.author.clone(), AuthSchema::op_id(&fact.op)))
+				})
+				.map(|fact| serde_json::to_value(fact).expect("a fact is JSON"))
+				.collect(),
+		)
+	}
+
 	/// **The in-memory half of a fold**: everything the fold speaks for is
 	/// replaced, while the box's own policy survives — settings are
 	/// `knobs.json`'s now, and a peer's old `SettingsSet` fact must not
 	/// retune this box — and the spine is put back on the new DB.
-	fn rebase(&mut self, data: DBAuthData, spine: &std::sync::Arc<Spine>) {
+	fn rebase(&mut self, data: AuthData, spine: &std::sync::Arc<Spine>) {
 		let (max_age, claims) = (self.max_age, self.claims.clone());
 		*self = DBAuth::from(data);
 		self.max_age = max_age;
@@ -95,26 +131,28 @@ impl DBAuth {
 
 	/// The row diff between what this box holds and what the fold says —
 	/// deletes first, then puts, exactly the shape [`Rows`] applies.
-	fn rows_against(&self, data: &DBAuthData) -> Rows {
-		let users: BTreeSet<&str> = data.users.iter().map(|u| u.user.as_str()).collect();
-		let invites: BTreeSet<u32> = data.invites.iter().map(|i| i.id.inner()).collect();
-		let joins: BTreeSet<u32> = data.joins.iter().map(|j| j.id.inner()).collect();
+	fn rows_against(&self, data: &AuthData) -> Rows {
+		let users: BTreeSet<&str> =
+			data.roster.users.iter().map(|u| u.user.as_str()).collect();
+		let invites: BTreeSet<u32> =
+			data.roster.invites.iter().map(|i| i.id.inner()).collect();
+		let joins: BTreeSet<u32> = data.roster.joins.iter().map(|j| j.id.inner()).collect();
 		Rows {
-			users_put: data.users.clone(),
+			users_put: data.roster.users.clone(),
 			users_del: self
 				.users
 				.keys()
 				.filter(|name| !users.contains(name.as_str()))
 				.cloned()
 				.collect(),
-			invites_put: data.invites.clone(),
+			invites_put: data.roster.invites.clone(),
 			invites_del: self
 				.invites
 				.keys()
 				.filter(|id| !invites.contains(&id.inner()))
 				.copied()
 				.collect(),
-			joins_put: data.joins.clone(),
+			joins_put: data.roster.joins.clone(),
 			joins_del: self
 				.joins
 				.keys()
@@ -122,6 +160,7 @@ impl DBAuth {
 				.copied()
 				.collect(),
 			departed_put: data
+				.roster
 				.departed
 				.iter()
 				.map(|(name, at)| (name.clone(), *at))
@@ -129,9 +168,14 @@ impl DBAuth {
 			departed_del: self
 				.departed
 				.keys()
-				.filter(|name| !data.departed.contains_key(*name))
+				.filter(|name| !data.roster.departed.contains_key(*name))
 				.cloned()
 				.collect(),
+			// The knob registers the fold holds, whole: a set or a tombstone,
+			// upserted by key. There are no deletes because a register never
+			// leaves a full log — an unset is a row (`value: None`), not an
+			// absence.
+			knobs_put: data.knobs.clone(),
 			..Default::default()
 		}
 	}
@@ -163,6 +207,7 @@ mod tests {
 	use super::*;
 	use crate::{
 		db::{
+			data::DBAuthData,
 			invite::InviteSet,
 			spine::{Op, adopt},
 		},

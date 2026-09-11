@@ -276,20 +276,27 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// which is the honest answer for a box with no peers.
 	let ceremony = Arc::new(Ceremony::open().with_wire(common::node::wire()));
 
+	// This box's name in the record, read once: the pool restore, the knob
+	// registers a `Box` scope filters by, and the relay's projection all name
+	// the same box, and they must not each ask a different moment.
+	let node = ceremony.me().unwrap_or_default();
+
 	// **The box's own choices** (docs/auth_super.md, §9), in the one order
 	// they can be done in: bring them back from the pool if this box was
 	// restored and the disk has none, carry an upgrading box's `max_age` and
 	// household claims out of the spine's config rows into the one store,
-	// then read auth's own two into the fields the mint path uses.
+	// settle the folded family registers the spine already holds into the
+	// file, then read auth's own two into the fields the mint path uses.
 	//
 	// Before anything serves, because every other service on this box is
 	// already reading `knobs.json` off the disk — and because a login that
 	// landed between the restore and the read would mint against the wrong
 	// household defaults.
+	crate::knobs::materialize(common::init::pool(), &node);
 	{
-		crate::knobs::materialize(common::init::pool(), &ceremony.me().unwrap_or_default());
 		let mut db = db.wlock();
 		db.lift_settings();
+		crate::knobs::publish(&db, &node);
 		db.read_settings();
 	}
 
@@ -316,7 +323,10 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// chunk's: who may fold is the record's runtime answer, and the endpoint
 	// fences every caller before the pen hears of them.
 	if let Some(plane) = common::node::Plane::current() {
-		plane.register_intake(SERVICE, Arc::new(relay::AuthRelay::new(db.clone())));
+		plane.register_intake(
+			SERVICE,
+			Arc::new(relay::AuthRelay::new(db.clone(), node.clone())),
+		);
 	}
 
 	// Mint-requests off pockets land here — where this box holds auth's pen,

@@ -33,6 +33,8 @@ use pool::Pool;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::db::DBAuth;
+
 /// The dataset a box's own choices are sealed under — **bare**, one per
 /// pool, because ownership is the record's `write` and never something a
 /// name says ([`pool::Heads::check_name`]).
@@ -232,6 +234,74 @@ pub fn materialize(pool: Option<&'static Pool>, node: &str) {
 			rows.len()
 		),
 		Err(err) => error!("Couldn't write the settings back: {err}"),
+	}
+}
+
+/// **The fold into the file.** The family registers auth's log holds — the
+/// choices every member box folded through the union — become this box's
+/// `knobs.json` in one atomic write, exactly as a reboot onto the same log
+/// would. The box's own rows are already in the file (the door wrote them
+/// there), and everything the log cannot speak for — a secret, a row from
+/// the pre-fact era — is left alone: the file's other rows survive.
+///
+/// A `Box` register is applied **only by the box it names**, so a peer's
+/// untravelling row could not land here even if some other road (a restored
+/// head, a hand-built op) carried it — the sender withholds it
+/// ([`Stamped::crosses`](crate::db::spine::Stamped::crosses)) and the file
+/// selects it; the promise has two halves.
+///
+/// Called at boot and by [`AuthRelay::project`](crate::relay::AuthRelay)
+/// after a live adoption, the two moments the fold can have moved. A no-op
+/// with nothing turned anywhere — no file write, no mtime churn for a box
+/// whose settings never left home.
+pub fn publish(db: &DBAuth, node: &str) {
+	let Some(spine) = db.spine() else { return };
+	let Ok(data) = spine.export() else { return };
+	if data.knobs.is_empty() {
+		return;
+	}
+	let mut rows = knobs::turned();
+	let mut moved = false;
+	// The family's word first, this box's own overrides second — so a `Box`
+	// row shadows the family value in the file, which is the divergence the
+	// page reads off the same map. Explicit passes, not the vec's order: the
+	// shadowing must not depend on how `export` happened to sort.
+	for row in data.knobs.iter().filter(|row| row.scope.is_family()) {
+		moved |= apply(&mut rows, row);
+	}
+	for row in data.knobs.iter().filter(|row| row.scope.is_for(node)) {
+		moved |= apply(&mut rows, row);
+	}
+	if !moved {
+		return;
+	}
+	if let Err(err) = knobs::write(&rows) {
+		error!("Couldn't write the folded settings: {err}");
+	}
+}
+
+/// One register onto the file's rows: a set writes, a tombstone removes, and
+/// the answer says whether the file changed at all.
+///
+/// **A secret is never applied**, whatever a row claims: facts are plaintext
+/// on every member box, so no fact — and no row a hand-built op left in the
+/// table — may put a key where a peer could have read it. The door refuses
+/// to mint one, [`crate::db::spine::fold_knobs`] refuses to register one, and
+/// this is the last lock in front of the file.
+fn apply(rows: &mut BTreeMap<String, Value>, row: &crate::db::spine::KnobRow) -> bool {
+	if common::knobs::schema()
+		.of(&row.name)
+		.is_some_and(|knob| knob.kind.is_secret())
+	{
+		return false;
+	}
+	match &row.value {
+		Some(value) if rows.get(&row.name) != Some(value) => {
+			rows.insert(row.name.clone(), value.clone());
+			true
+		},
+		None => rows.remove(&row.name).is_some(),
+		_ => false,
 	}
 }
 

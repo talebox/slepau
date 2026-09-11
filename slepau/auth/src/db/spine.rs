@@ -42,6 +42,7 @@ use std::{
 
 use common::{
 	conf::Conf,
+	knobs::Scope,
 	spine::{
 		Schema,
 		config::config_del_txn,
@@ -76,6 +77,11 @@ const INVITES: TableDefinition<u32, &[u8]> = TableDefinition::new("invites");
 const JOINS: TableDefinition<u32, &[u8]> = TableDefinition::new("joins");
 /// `name → deleted-at second` — the tombstones.
 const DEPARTED: TableDefinition<&str, u64> = TableDefinition::new("departed");
+/// `register key → KnobRow` (JSON) — one row per `(scope, name)`, the fold's
+/// cache of the knob facts: a set value or its tombstone. Box-scoped rows
+/// live here too — this box folds its own; they are withheld from every
+/// union cargo by [`Stamped::crosses`].
+const KNOBS: TableDefinition<&str, &[u8]> = TableDefinition::new("knobs");
 
 /// The box settings, as config rows (docs/persistence.md, law 4): the one
 /// knob the old site's `max_age` was for, and the box-default claims.
@@ -125,6 +131,10 @@ pub struct Rows {
 	pub joins_del: Vec<InviteId>,
 	pub departed_put: Vec<(String, u64)>,
 	pub departed_del: Vec<String>,
+	/// The knob registers this batch states — whole rows, a tombstone being
+	/// one with `value: None`. Upserts by [`KnobRow::key`], so a set and a
+	/// later unset are one slot, exactly as the fold treats them.
+	pub knobs_put: Vec<KnobRow>,
 	/// The box settings restated — the `max_age` and `claims` config rows,
 	/// as the admin door said them (`max_age: 0` is the default: no row).
 	pub settings_put: Option<Settings>,
@@ -150,8 +160,50 @@ impl Rows {
 			&& self.joins_del.is_empty()
 			&& self.departed_put.is_empty()
 			&& self.departed_del.is_empty()
+			&& self.knobs_put.is_empty()
 			&& self.settings_put.is_none()
 	}
+}
+
+// ── the knobs ───────────────────────────────────────────────────────────────
+
+/// One knob register as the fold leaves it: the newest word about a
+/// `(scope, name)`, with `value: None` the tombstone — *back to default*.
+///
+/// A box-scoped row folds here like any other and is materialized only by the
+/// box it names (`crate::knobs::publish`). A secret never appears: a secret is
+/// a file row and never a fact (`docs/family_services.md`, "knobs").
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct KnobRow {
+	pub scope: Scope,
+	pub name: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub value: Option<Value>,
+}
+
+impl KnobRow {
+	/// The one key this register lives under, in the knobs table and any map:
+	/// [`Scope::key`].
+	pub fn key(&self) -> String { self.scope.key(&self.name) }
+}
+
+/// **Auth's fold output**: the roster plus the knob registers.
+///
+/// The roster half is [`DBAuthData`] **flattened**, so the JSON a savefile,
+/// a pool head's checkpoint or `spine cat` carries keeps every spelling it
+/// ever had and picks up `knobs` only when there are registers to carry.
+#[derive(Serialize, Deserialize, Default)]
+pub struct AuthData {
+	#[serde(flatten)]
+	pub roster: DBAuthData,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub knobs: Vec<KnobRow>,
+}
+
+/// The roster half into a DB; the knob rows are the spine's to materialize
+/// (`crate::knobs::publish`), not the in-memory roster's.
+impl From<AuthData> for DBAuth {
+	fn from(value: AuthData) -> Self { DBAuth::from(value.roster) }
 }
 
 /// The op body — auth's audit truth, one entry per mutation. Ops that
@@ -189,6 +241,22 @@ pub enum Op {
 	SettingsSet {
 		max_age: usize,
 		claims: BTreeMap<String, Value>,
+	},
+	/// **A knob turned.** `scope` says which box the row is for: a `Family`
+	/// register every member folds, or a `Box` row that folds here and
+	/// materializes only in the file it names. LWW per `(scope, name)`,
+	/// ordered by [`Stamped::counter`]; a secret is never this op.
+	KnobSet {
+		scope: Scope,
+		name: String,
+		value: Value,
+	},
+	/// **Back to default**: the row goes, a tombstone that beats anything
+	/// older and is beaten by a newer set — a knob is a row only while it is
+	/// turned (docs/persistence.md, law 4).
+	KnobUnset {
+		scope: Scope,
+		name: String,
 	},
 	/// An enrollment link minted. The record holds the argon2 hash, never
 	/// the secret — same exposure as `Data`.
@@ -260,6 +328,40 @@ pub struct Stamped {
 
 impl Stamped {
 	pub fn new(counter: u64, op: Op) -> Self { Self { counter, op } }
+
+	/// **May this fact leave the box on a union cargo?**
+	///
+	/// This is the sender's half of the box-local rule, and it is applied in
+	/// exactly one place: [`DBAuth::union_held`] and [`DBAuth::union_cargo`]
+	/// (`super::union`) are the only shapes auth's union face can be built
+	/// from, and both run every fact through here. A new op that belongs to
+	/// one box adds its arm *beside the variant it withholds* — there is no
+	/// other door to a cargo to remember.
+	///
+	/// Two kinds are withheld:
+	///
+	/// - **A box-scoped knob** is this box's own row; it folds and
+	///   materializes here and goes nowhere.
+	/// - **A secret**, whatever scope claims it: facts are plaintext at rest
+	///   on every member box, and the page's "the value only ever leaves this
+	///   box" cannot survive that. The door refuses to mint one; this is the
+	///   second lock.
+	pub fn crosses(&self) -> bool {
+		match &self.op {
+			Op::KnobSet {
+				scope: Scope::Box { .. },
+				..
+			}
+			| Op::KnobUnset {
+				scope: Scope::Box { .. },
+				..
+			} => false,
+			Op::KnobSet { name, .. } | Op::KnobUnset { name, .. } => !common::knobs::schema()
+				.of(name)
+				.is_some_and(|knob| knob.kind.is_secret()),
+			_ => true,
+		}
+	}
 }
 
 /// **Auth's fact lane** (`docs/replication.md`, "Identity under
@@ -282,7 +384,12 @@ impl Fold for AuthSchema {
 			.to_string()
 	}
 
-	fn fold(facts: &[Fact<Stamped>]) -> DBAuthData { fold_auth(facts) }
+	fn fold(facts: &[Fact<Stamped>]) -> AuthData {
+		AuthData {
+			roster: fold_auth(facts),
+			knobs: fold_knobs(facts),
+		}
+	}
 }
 
 /// What one fact writes of a person — the fields its op kind owns. A field
@@ -532,6 +639,58 @@ pub fn fold_auth(facts: &[Fact<Stamped>]) -> DBAuthData {
 	data
 }
 
+/// **The knob fold**: one register per `(scope, name)`, the newest fact by
+/// `(counter, author, op_id)` — LWW, with a `KnobUnset` a tombstone that
+/// beats what it is newer than (`docs/replication.md` step 6). Rows of every
+/// scope fold here; which of them may travel is [`Stamped::crosses`]'s
+/// question, and which of them land in a file is the materializer's.
+///
+/// A secret is skipped whatever claims it: facts are plaintext at rest on
+/// every box, so the one value that must never leave its box never becomes a
+/// register — not even from a hand-built op.
+pub fn fold_knobs(facts: &[Fact<Stamped>]) -> Vec<KnobRow> {
+	let mut registers: BTreeMap<(Scope, String), (Order, Option<Value>)> = BTreeMap::new();
+	for fact in facts {
+		let (scope, name, value) = match &fact.op.op {
+			Op::KnobSet { scope, name, value } => (scope, name, Some(value.clone())),
+			Op::KnobUnset { scope, name } => (scope, name, None),
+			_ => continue,
+		};
+		if common::knobs::schema()
+			.of(name)
+			.is_some_and(|knob| knob.kind.is_secret())
+		{
+			continue;
+		}
+		let order = order(fact);
+		let held = registers
+			.entry((scope.clone(), name.clone()))
+			.or_insert_with(|| (order.clone(), value.clone()));
+		if order > held.0 {
+			*held = (order, value);
+		}
+	}
+	registers
+		.into_iter()
+		.map(|((scope, name), (_, value))| KnobRow { scope, name, value })
+		.collect()
+}
+
+/// **The facts this box offers a peer** — its whole log minus the rows that
+/// are this box's own ([`Stamped::crosses`]).
+///
+/// This is the one source [`DBAuth::union_held`] and [`DBAuth::union_cargo`]
+/// build from, and the relay has no other way to name a union shape — so a
+/// box-scoped row or a secret is withheld by construction at the only door a
+/// cargo has.
+pub fn union_facts(spine: &Spine) -> Vec<Fact<Stamped>> {
+	spine
+		.facts()
+		.into_iter()
+		.filter(|fact| fact.op.crosses())
+		.collect()
+}
+
 impl DBAuth {
 	/// The write-through: one durable transaction of row changes plus
 	/// their ops. A no-op without a spine — the unit tests' DBAuth, and
@@ -571,6 +730,49 @@ impl DBAuth {
 		spine.commit(rows, vec![Stamped::new(counter, op)], actor, true)
 	}
 
+	/// **Turns one knob register** — the fact, and the row its fold will
+	/// cache, in one durable commit. `value: None` is *back to default*: a
+	/// tombstone, not an absence.
+	///
+	/// The scope decides where the fact may go: a `Family` register rides the
+	/// union, a `Box` row ([`Stamped::crosses`]) never does. **A secret is
+	/// refused here**: it is a file row and never a fact, because facts are
+	/// plaintext at rest on every member box. The settings door still saves
+	/// the file directly while scope reaches the page; this is the write both
+	/// paths will share.
+	pub fn turn_knob(&self, keeper: &str, scope: Scope, name: &str, value: Option<Value>) {
+		if common::knobs::schema()
+			.of(name)
+			.is_some_and(|knob| knob.kind.is_secret())
+		{
+			return;
+		}
+		let row = KnobRow {
+			scope: scope.clone(),
+			name: name.to_owned(),
+			value: value.clone(),
+		};
+		let op = match value {
+			Some(value) => Op::KnobSet {
+				scope,
+				name: name.to_owned(),
+				value,
+			},
+			None => Op::KnobUnset {
+				scope,
+				name: name.to_owned(),
+			},
+		};
+		self.commit(
+			Rows {
+				knobs_put: vec![row],
+				..Default::default()
+			},
+			vec![op],
+			keeper,
+		);
+	}
+
 	/// Replays one op — the reader's half of the log. Ops carry
 	/// post-state records, so replay is an upsert/remove of whole rows:
 	/// folding a pool head's `Data` and then applying its ops in order
@@ -598,6 +800,9 @@ impl DBAuth {
 				self.max_age = *max_age;
 				self.claims = claims.clone();
 			},
+			// Knob registers live in the spine's rows and this box's file,
+			// not in this in-memory roster — there is nothing here to apply.
+			Op::KnobSet { .. } | Op::KnobUnset { .. } => {},
 			Op::InviteNew { invite } | Op::NodeInviteNew { invite } => {
 				self.invites.insert(invite.id, (**invite).clone());
 			},
@@ -637,13 +842,14 @@ impl DBAuth {
 	}
 }
 
-/// Auth's [`Schema`]: four state tables, savefile-shaped [`DBAuthData`]
-/// (version fold intact), the [`Op`] vocabulary above.
+/// Auth's [`Schema`]: five state tables, the savefile-shaped roster
+/// ([`AuthData`], version fold intact) plus the knob registers, the [`Op`]
+/// vocabulary above.
 pub struct AuthSchema;
 
 impl Schema for AuthSchema {
 	const SERVICE: &'static str = "auth";
-	type Data = DBAuthData;
+	type Data = AuthData;
 	type Op = Stamped;
 	type Rows = Rows;
 
@@ -685,6 +891,16 @@ impl Schema for AuthSchema {
 		for (name, at) in &rows.departed_put {
 			departed.insert(name.as_str(), at).map_err(|e| err(&e))?;
 		}
+		// The knob registers, by their one key: a tombstone is a row too
+		// (`value: None`), so *back to default* survives a reboot as the
+		// fact it is rather than as an absence.
+		let mut knobs = txn.open_table(KNOBS).map_err(|e| err(&e))?;
+		for row in &rows.knobs_put {
+			let key = row.key();
+			knobs
+				.insert(key.as_str(), json(row)?.as_slice())
+				.map_err(|e| err(&e))?;
+		}
 		if let Some(settings) = &rows.settings_put {
 			settings_rows_txn(txn, settings.max_age, &settings.claims)?;
 		}
@@ -695,8 +911,9 @@ impl Schema for AuthSchema {
 	/// shape, counts verified before returning. A count that doesn't
 	/// match aborts the whole transaction — no marker, nothing
 	/// half-adopted, the savefile intact.
-	fn import(txn: &WriteTransaction, data: &DBAuthData) -> Result<(), String> {
+	fn import(txn: &WriteTransaction, full: &AuthData) -> Result<(), String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
+		let data = &full.roster;
 		let mut users = txn.open_table(USERS).map_err(|e| err(&e))?;
 		for user in &data.users {
 			users
@@ -719,6 +936,13 @@ impl Schema for AuthSchema {
 		for (name, at) in &data.departed {
 			departed.insert(name.as_str(), at).map_err(|e| err(&e))?;
 		}
+		let mut knobs = txn.open_table(KNOBS).map_err(|e| err(&e))?;
+		for row in &full.knobs {
+			let key = row.key();
+			knobs
+				.insert(key.as_str(), json(row)?.as_slice())
+				.map_err(|e| err(&e))?;
+		}
 		let verify = [
 			("users", users.len().map_err(|e| err(&e))?, data.users.len()),
 			(
@@ -732,6 +956,7 @@ impl Schema for AuthSchema {
 				departed.len().map_err(|e| err(&e))?,
 				data.departed.len(),
 			),
+			("knobs", knobs.len().map_err(|e| err(&e))?, full.knobs.len()),
 		];
 		for (table, got, expected) in verify {
 			if got != expected as u64 {
@@ -747,8 +972,9 @@ impl Schema for AuthSchema {
 	}
 
 	/// Everything back out, savefile-shaped — one range scan per table.
-	/// `DBAuth::from` then rebuilds exactly as a savefile load always has.
-	fn export(txn: &ReadTransaction) -> Result<DBAuthData, String> {
+	/// `DBAuth::from` then rebuilds exactly as a savefile load always has;
+	/// the knob rows are the file's to materialize (`crate::knobs::publish`).
+	fn export(txn: &ReadTransaction) -> Result<AuthData, String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let mut data = DBAuthData::default();
 		// The version this build writes: the fold in `DBAuth::from` reads
@@ -783,10 +1009,25 @@ impl Schema for AuthSchema {
 			let (k, v) = row.map_err(|e| err(&e))?;
 			data.departed.insert(k.value().to_owned(), v.value());
 		}
-		Ok(data)
+		let mut knobs: Vec<KnobRow> = Vec::new();
+		// A spine imported before knobs were a fact has no table to read;
+		// that is no registers, not a broken export.
+		if let Ok(table) = txn.open_table(KNOBS) {
+			for row in table.range::<&str>(..).map_err(|e| err(&e))? {
+				let (_, v) = row.map_err(|e| err(&e))?;
+				knobs.push(serde_json::from_slice(v.value()).map_err(|e| err(&e))?);
+			}
+		}
+		knobs.sort_by(|a, b| (&a.scope, &a.name).cmp(&(&b.scope, &b.name)));
+		Ok(AuthData {
+			roster: data,
+			knobs,
+		})
 	}
 
-	fn tables() -> &'static [&'static str] { &["users", "invites", "joins", "departed"] }
+	fn tables() -> &'static [&'static str] {
+		&["users", "invites", "joins", "departed", "knobs"]
+	}
 
 	fn table_len(txn: &ReadTransaction, name: &str) -> Result<u64, String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
@@ -795,6 +1036,12 @@ impl Schema for AuthSchema {
 			"invites" => txn.open_table(INVITES).map_err(|e| err(&e))?.len(),
 			"joins" => txn.open_table(JOINS).map_err(|e| err(&e))?.len(),
 			"departed" => txn.open_table(DEPARTED).map_err(|e| err(&e))?.len(),
+			"knobs" => match txn.open_table(KNOBS) {
+				Ok(table) => table.len(),
+				// An older spine has no knob table: zero rows, which is what
+				// a box that never turned a knob always had.
+				Err(_) => Ok(0),
+			},
 			_ => return Err(format!("auth has no table named '{name}'")),
 		}
 		.map_err(|e| err(&e))
@@ -857,8 +1104,8 @@ pub fn boot(conf: &'static Conf) -> DBAuth {
 	if spine.initialized() {
 		load(spine)
 	} else {
-		let mut db = ladder(conf);
-		adopt(&mut db, spine);
+		let (mut db, knobs) = ladder(conf);
+		adopt_data(&mut db, spine, knobs);
 		// The savefile is imported and verified — set it aside rather than
 		// delete it, so the pre-transplant original survives verbatim.
 		common::spine::set_aside_savefile(&conf.db_path);
@@ -875,7 +1122,7 @@ pub fn load(spine: Spine) -> DBAuth {
 		.unwrap_or_else(|e| panic!("Couldn't read the spine back: {e}"));
 	info!(
 		"The spine is the truth: {} user(s), op-log at seq {}.",
-		data.users.len(),
+		data.roster.users.len(),
 		spine.oplog_end()
 	);
 	let mut db = DBAuth::from(data);
@@ -886,15 +1133,25 @@ pub fn load(spine: Spine) -> DBAuth {
 /// First boot: whatever the ladder found — a real savefile, a pool head,
 /// or an empty world — goes into the spine in one transaction, counts
 /// verified before the commit, and the savefile is never read again.
-pub fn adopt(db: &mut DBAuth, spine: Spine) {
-	let data = DBAuthData::from(&*db);
+pub fn adopt(db: &mut DBAuth, spine: Spine) { adopt_data(db, spine, Vec::new()); }
+
+/// [`adopt`] with the knob registers a pool head's checkpoint carried: they
+/// ride into the spine's table with the roster, so a restored box's family
+/// choices come back as facts. The roster is always the DB's own — in the
+/// boot path the ladder's ops-since have already been applied to it.
+fn adopt_data(db: &mut DBAuth, spine: Spine, knobs: Vec<KnobRow>) {
+	let data = AuthData {
+		roster: DBAuthData::from(&*db),
+		knobs,
+	};
 	spine
 		.import(&data)
 		.unwrap_or_else(|e| panic!("Couldn't import the savefile into the spine: {e}"));
 	info!(
-		"Imported the savefile into the spine ({} user(s), counts verified) — redb is \
-		 the truth now.",
-		data.users.len()
+		"Imported the savefile into the spine ({} user(s), {} knob row(s), counts \
+		 verified) — redb is the truth now.",
+		db.users.len(),
+		data.knobs.len()
 	);
 	db.spine = Some(Arc::new(spine));
 }
@@ -902,13 +1159,38 @@ pub fn adopt(db: &mut DBAuth, spine: Spine) {
 /// The recovery ladder ([`common::spine::boot::ladder`]), auth-shaped:
 /// whatever Data it found folds into a [`DBAuth`], and an envelope head's
 /// ops-since replay through [`DBAuth::apply`].
-fn ladder(conf: &'static Conf) -> DBAuth {
+///
+/// The knobs among the ops-since fold back over the checkpoint's rows — an
+/// op that rode past the checkpoint is newer by construction, so it
+/// supersedes a checkpoint register of the same key and no counter needs to
+/// be carried on the row (`docs/family_cutover.md`, the recovery ladder).
+fn ladder(conf: &'static Conf) -> (DBAuth, Vec<KnobRow>) {
 	let (data, ops) = common::spine::boot::ladder::<AuthSchema>(conf);
-	let mut db = DBAuth::from(data);
+	let AuthData { roster, mut knobs } = data;
+	let mut db = DBAuth::from(roster);
 	for entry in &ops {
 		db.apply(&entry.op.op);
 	}
-	db
+	let tail: Vec<Fact<Stamped>> = ops
+		.iter()
+		.map(|entry| Fact::new(entry.actor.clone(), entry.op.clone()))
+		.collect();
+	merge_knobs(&mut knobs, &tail);
+	(db, knobs)
+}
+
+/// The checkpoint's knob rows with the ops-since folded over them: a key the
+/// tail speaks for is the tail's newest word, and every other checkpoint row
+/// stands.
+fn merge_knobs(rows: &mut Vec<KnobRow>, tail: &[Fact<Stamped>]) {
+	let later = fold_knobs(tail);
+	if later.is_empty() {
+		return;
+	}
+	let keys: std::collections::BTreeSet<String> = later.iter().map(KnobRow::key).collect();
+	rows.retain(|row| !keys.contains(&row.key()));
+	rows.extend(later);
+	rows.sort_by(|a, b| (&a.scope, &a.name).cmp(&(&b.scope, &b.name)));
 }
 
 #[cfg(test)]
@@ -1620,5 +1902,230 @@ mod tests {
 			invite: Box::new(invite),
 		}));
 		assert_eq!(fold_auth(&later).invites.len(), 1);
+	}
+
+	// ── the knobs' own rules ─────────────────────────────────────────────
+
+	fn knob(scope: Scope, name: &str, value: Option<&str>) -> Op {
+		match value {
+			Some(value) => Op::KnobSet {
+				scope,
+				name: name.into(),
+				value: json!(value),
+			},
+			None => Op::KnobUnset {
+				scope,
+				name: name.into(),
+			},
+		}
+	}
+
+	fn boxed(node: &str) -> Scope { Scope::Box { node: node.into() } }
+
+	/// **The knob half of the fold is a function of the set too**: the same
+	/// facts in any order — with a duplicate — fold to the same registers.
+	/// LWW is `(counter, author, op_id)`, so a newer unset beats an older set,
+	/// and the two scopes are two registers that cannot shadow each other in
+	/// the fold (only at materialization).
+	#[test]
+	fn the_knob_fold_never_reads_the_slice_order() {
+		let facts = vec![
+			fact(
+				"john",
+				1,
+				knob(Scope::Family, "models.big", Some("http://one")),
+			),
+			fact(
+				"anna",
+				1,
+				knob(Scope::Family, "models.big", Some("http://two")),
+			),
+			fact("john", 2, knob(Scope::Family, "models.big", None)),
+			fact(
+				"john",
+				1,
+				knob(boxed("lusab"), "assistant.name", Some("Ada")),
+			),
+		];
+
+		let folded = fold_knobs(&facts);
+		assert_eq!(folded.len(), 2, "two registers, not three");
+		assert!(
+			folded.iter().any(|row| row.scope.is_family()
+				&& row.name == "models.big"
+				&& row.value.is_none()),
+			"john's later unset is the newest word"
+		);
+		assert!(
+			folded
+				.iter()
+				.any(|row| row.scope.is_for("lusab") && row.value == Some(json!("Ada"))),
+			"the box register is its own"
+		);
+
+		let expected = serde_json::to_value(AuthSchema::fold(&facts)).unwrap();
+		let mut shuffled = facts.clone();
+		shuffled.reverse();
+		shuffled.push(facts[0].clone());
+		assert_eq!(
+			serde_json::to_value(AuthSchema::fold(&shuffled)).unwrap(),
+			expected,
+			"delivery order and re-delivery change nothing"
+		);
+	}
+
+	/// **A secret never folds, whatever scope claims it** — so a hand-built
+	/// op cannot put a key in a file, and the row a checkpoint carries can
+	/// never be one.
+	#[test]
+	fn a_secret_never_folds_into_a_register() {
+		let facts = vec![fact(
+			"john",
+			1,
+			knob(Scope::Family, "models.transcriber_key", Some("sk-real")),
+		)];
+		assert!(fold_knobs(&facts).is_empty());
+		assert!(
+			AuthSchema::fold(&facts).knobs.is_empty(),
+			"not in the fold's data either"
+		);
+	}
+
+	/// **The ladder's knob merge**: an op-since supersedes a checkpoint row of
+	/// the same key — it is newer by construction — and every row it does not
+	/// speak for stands.
+	#[test]
+	fn the_ladder_tail_supersedes_a_checkpoint_register_and_keeps_the_rest() {
+		let mut rows = vec![
+			KnobRow {
+				scope: Scope::Family,
+				name: "models.big".into(),
+				value: Some(json!("http://old")),
+			},
+			KnobRow {
+				scope: Scope::Family,
+				name: "assistant.name".into(),
+				value: Some(json!("Ada")),
+			},
+		];
+		let tail = vec![fact(
+			"john",
+			7,
+			knob(Scope::Family, "models.big", Some("http://new")),
+		)];
+		merge_knobs(&mut rows, &tail);
+		assert_eq!(rows.len(), 2);
+		assert!(
+			rows
+				.iter()
+				.any(|row| row.name == "models.big" && row.value == Some(json!("http://new")))
+		);
+		assert!(
+			rows
+				.iter()
+				.any(|row| row.name == "assistant.name" && row.value == Some(json!("Ada"))),
+			"a row the tail does not speak for stands"
+		);
+	}
+
+	/// **What may leave the box**: a box-scoped row and a secret never join an
+	/// offer, and every roster fact does. This is the sender half of the
+	/// promise the two-box knobs tests pin end to end.
+	#[test]
+	fn a_box_row_and_a_secret_are_withheld_from_every_offering() {
+		let family = fact("john", 1, knob(Scope::Family, "models.big", Some("x")));
+		let local = fact("john", 2, knob(boxed("lusab"), "models.big", Some("y")));
+		let local_unset = fact("john", 3, knob(boxed("lusab"), "models.big", None));
+		let secret = fact(
+			"john",
+			4,
+			knob(Scope::Family, "models.transcriber_key", Some("sk")),
+		);
+		let roster = record("sara", "sara's pass", Role::Member, 1, "anna");
+
+		assert!(family.op.crosses(), "a family register rides");
+		assert!(roster.op.crosses(), "and so does the roster");
+		assert!(!local.op.crosses(), "a box row stays home");
+		assert!(!local_unset.op.crosses(), "an unset of one too");
+		assert!(!secret.op.crosses(), "a secret never rides");
+	}
+
+	/// **A reboot keeps every register.** The knobs table is the fold's cache:
+	/// a set, a box row and a tombstone ride `export` into a fresh spine's
+	/// `import`, so materialization after a reboot has the same words.
+	#[test]
+	fn the_knob_registers_ride_a_reboot_through_the_export() {
+		let _knobs = test_env::knobs_guard();
+		let dir = tmp("knob_reboot");
+		let db = household(&dir);
+		db.turn_knob(
+			"john12",
+			Scope::Family,
+			"models.big",
+			Some(json!("http://attic")),
+		);
+		db.turn_knob(
+			"john12",
+			boxed("lusab"),
+			"models.big",
+			Some(json!("http://local")),
+		);
+		db.turn_knob("john12", Scope::Family, "assistant.name", None);
+
+		let exported = db.spine().unwrap().export().unwrap();
+		assert_eq!(exported.knobs.len(), 3, "a set, a box row, a tombstone");
+		drop(db);
+
+		let db = load(spine_at(&dir));
+		let rows = db.spine().unwrap().export().unwrap().knobs;
+		assert_eq!(rows.len(), 3, "the reboot kept every register");
+		assert!(rows.iter().any(|row| row.scope.is_family()
+			&& row.name == "models.big"
+			&& row.value == Some(json!("http://attic"))));
+		assert!(
+			rows
+				.iter()
+				.any(|row| row.scope.is_for("lusab") && row.value == Some(json!("http://local")))
+		);
+		assert!(
+			rows.iter().any(|row| row.scope.is_family()
+				&& row.name == "assistant.name"
+				&& row.value.is_none()),
+			"the tombstone is a row, not an absence"
+		);
+	}
+
+	/// **The Data spelling.** The roster is flattened, so a savefile or a
+	/// pool head written before knobs existed still reads — and the knob rows
+	/// ride beside it, omitted while there are none.
+	#[test]
+	fn the_fold_data_keeps_the_roster_spelling_and_carries_the_knobs() {
+		let mut db = DBAuth::default();
+		db.new_user("sara", "sara's pass", Role::Member).unwrap();
+		let data = AuthData {
+			roster: DBAuthData::from(&db),
+			knobs: vec![KnobRow {
+				scope: Scope::Family,
+				name: "models.big".into(),
+				value: Some(json!("http://attic")),
+			}],
+		};
+		let value = serde_json::to_value(&data).unwrap();
+		assert!(
+			value.get("users").is_some(),
+			"the roster's spelling is flat"
+		);
+		assert_eq!(value["knobs"][0]["name"], json!("models.big"));
+
+		// An old head's blob — no `knobs` key — still reads.
+		let old = serde_json::to_value(DBAuthData::from(&db)).unwrap();
+		assert!(old.get("knobs").is_none(), "an old blob has none");
+		let back: AuthData = serde_json::from_value(old).unwrap();
+		assert_eq!(back.roster.users.len(), 1);
+		assert!(back.knobs.is_empty());
+
+		// …and this build's blob round-trips whole.
+		let back: AuthData = serde_json::from_value(value).unwrap();
+		assert_eq!(back.knobs, data.knobs);
 	}
 }

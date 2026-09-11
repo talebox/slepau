@@ -17,10 +17,12 @@
 //!
 //! [`DBAuth::absorb_facts`] lands the log and the row diff in one redb
 //! transaction (`docs/family_cutover.md` §4), then swaps the in-memory DB for
-//! the fold. What is left is the running box's half: the same three
-//! projections `serve.rs::build` writes at boot ([`AuthRelay::project`]) and
-//! one resource ping — so a live adoption leaves the box exactly as a reboot
-//! onto the new log would.
+//! the fold. What is left is the running box's half: the same projections
+//! `serve.rs::build` writes at boot ([`AuthRelay::project`]) and one resource
+//! ping — so a live adoption leaves the box exactly as a reboot onto the new
+//! log would. The knob registers are one of those projections: the folded
+//! family rows become `knobs.json` ([`crate::knobs::publish`]), and auth's
+//! own two knobs are read back into the fields the mint path uses.
 
 use client::{
 	journal::Entry,
@@ -37,27 +39,40 @@ use common::{
 use crate::db::{DBAuth, spine::Stamped};
 
 /// The fold lane's end of the union verb: the one DB this box's doors and
-/// the node's door both write, behind the handle boot built.
+/// the node's door both write, behind the handle boot built — and the box's
+/// own name, which decides whose `Box` registers [`Self::project`]
+/// materializes.
 pub struct AuthRelay {
 	db: LockedAtomic<DBAuth>,
+	node: String,
 }
 
 impl AuthRelay {
-	pub fn new(db: LockedAtomic<DBAuth>) -> Self { Self { db } }
+	pub fn new(db: LockedAtomic<DBAuth>, node: String) -> Self { Self { db, node } }
 
 	/// **What boot projects, projected after a live adoption.**
 	///
-	/// `serve.rs::build` reads the same three off the same DB in the same
+	/// `serve.rs::build` reads the same four off the same DB in the same
 	/// order once, at boot: the revocation watermarks folded into
 	/// `revoked.json` ([`crate::revoke::merge`], never `publish` — a mark
 	/// max-merges, it does not replace what gossip carried in), the device
-	/// registry, and the push rows beside it. A box that adopted facts
-	/// without this would answer every slepau's middleware off stale files
-	/// until its next reboot, which is the window this closes.
-	fn project(db: &DBAuth) {
+	/// registry, the push rows beside it, and the knob registers into
+	/// `knobs.json`. A box that adopted facts without this would answer every
+	/// slepau's middleware off stale files until its next reboot, which is
+	/// the window this closes — and for the knobs it would answer the whole
+	/// settings page off yesterday's word.
+	fn project(&self, db: &mut DBAuth) {
 		crate::revoke::merge(db.revocations());
 		crate::device::publish(db.devices());
 		crate::push::publish(db.registrations());
+		// The family rows the cargo just folded become this box's file; the
+		// box's own rows are already in it, and `crosses()` kept every
+		// other box's out of the cargo to begin with.
+		crate::knobs::publish(db, &self.node);
+		// Auth's own two knobs (`signin.lasts`, `everyone.claims`) are
+		// fields the mint path reads, so a live adoption retunes them here
+		// exactly as a reboot onto the same log would.
+		db.read_settings();
 		// One resource ping, the shape every service's write broadcasts.
 		// auth carries no socket layer, so `send_to` finds no fanout and
 		// stops there — the call is here so the day auth grows one, a live
@@ -113,27 +128,20 @@ impl Intake for AuthRelay {
 		))
 	}
 
-	/// This box's whole log, named the way the union verb names a fact.
-	/// `None` only for a DB that never had a spine — a test shape, not a box
-	/// that carries auth.
-	fn facts_held(&self) -> Option<Vec<Held>> {
-		let db = self.db.rlock();
-		Some(db.spine()?.held())
-	}
+	/// This box's whole **offered** log, named the way the union verb names a
+	/// fact — [`DBAuth::union_held`], which withholds the rows that are this
+	/// box's own: a box-scoped knob and a secret never ride a cargo
+	/// ([`Stamped::crosses`]). `None` only for a DB that never had a spine —
+	/// a test shape, not a box that carries auth.
+	fn facts_held(&self) -> Option<Vec<Held>> { self.db.rlock().union_held() }
 
 	/// The facts `want` named, as the JSON `Fact<Stamped>` values the hop
-	/// carries — built by [`common::spine::Spine::cargo`], so a proof can't
-	/// be dropped on one path and kept on another.
+	/// carries — built through [`DBAuth::union_cargo`], the same offerable set
+	/// the [`Intake::facts_held`] answer came from, so a proof can't be
+	/// dropped on one path and kept on another, and a withheld row can't
+	/// slip into a cargo.
 	fn facts_cargo(&self, want: &[Held]) -> Option<Vec<serde_json::Value>> {
-		let db = self.db.rlock();
-		let spine = db.spine()?;
-		Some(
-			spine
-				.cargo(want)
-				.into_iter()
-				.map(|fact| serde_json::to_value(fact).expect("a fact is JSON"))
-				.collect(),
-		)
+		self.db.rlock().union_cargo(want)
 	}
 
 	/// **Parse, verify, adopt, project — one cargo, all or nothing.**
@@ -167,7 +175,7 @@ impl Intake for AuthRelay {
 			// disk that said no; either way the carrier keeps the cargo.
 			.map_err(|why| Error::invalid(why))?;
 		if landed > 0 {
-			Self::project(&db);
+			self.project(&mut db);
 		}
 		Ok(landed)
 	}
@@ -199,13 +207,14 @@ mod tests {
 	fn spine_at(dir: &Path) -> Spine { Spine::open(&dir.join("auth.spine.redb")).unwrap() }
 
 	/// A fresh box with a spine attached, and the relay boot would register
-	/// over the very same handle.
+	/// over the very same handle. The box is named after its test — a `Box`
+	/// knob register is materialized only by the box it names.
 	fn box_at(test: &str) -> (TmpDir, LockedAtomic<DBAuth>, AuthRelay) {
 		let dir = tmp(test);
 		let mut db = DBAuth::default();
 		adopt(&mut db, spine_at(&dir));
 		let db = Arc::new(RwLock::new(db));
-		let relay = AuthRelay::new(db.clone());
+		let relay = AuthRelay::new(db.clone(), test.to_owned());
 		(dir, db, relay)
 	}
 

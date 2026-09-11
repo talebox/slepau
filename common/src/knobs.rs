@@ -179,6 +179,48 @@ fn parse_schema(text: &str) -> Schema {
 /// The settings table this build was compiled with.
 pub fn schema() -> &'static Schema { &SCHEMA }
 
+// ── the scope of a row ──────────────────────────────────────────────────────
+
+/// **Which box a turned row is for** — the one word that decides whether a
+/// value replicates (`docs/replication.md` step 6, `docs/family_services.md`,
+/// "knobs").
+///
+/// A knob is a register, not a blob: `Family` rows are facts every member box
+/// folds, `Box` rows are one box's own — a value that never leaves it, and the
+/// divergence the settings page shows against the family's word. The union
+/// face withholds a `Box` row from every offer and cargo, and materialization
+/// writes it into exactly the file it names; this type is the vocabulary both
+/// sides read.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+	/// Every member box folds it — a family word.
+	Family,
+	/// This box's own row: `node` names the box whose file it belongs in.
+	Box { node: String },
+}
+
+impl Scope {
+	/// Is this the family's row — the only scope a union cargo may carry?
+	pub fn is_family(&self) -> bool { matches!(self, Self::Family) }
+
+	/// Is this exactly `node`'s own row?
+	pub fn is_for(&self, node: &str) -> bool {
+		matches!(self, Self::Box { node: n } if n == node)
+	}
+
+	/// The one key a register lives under, in the spine's rows and any map:
+	/// `family/<name>`, or `box/<node>/<name>`. Node names are proquints and
+	/// knob names are dotted, so neither carries a `/` and the two can never
+	/// fold together.
+	pub fn key(&self, name: &str) -> String {
+		match self {
+			Self::Family => format!("family/{name}"),
+			Self::Box { node } => format!("box/{node}/{name}"),
+		}
+	}
+}
+
 // ── the turned values ───────────────────────────────────────────────────────
 
 /// The turned rows, mtime-checked at most once a second — which bounds how

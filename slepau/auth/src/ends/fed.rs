@@ -8,7 +8,7 @@
 //! DELETE /fed/invites/{id}         revoke one          (super)
 //! POST   /fed/join                 PUBLIC: a box redeems its secret
 //! GET    /fed/doc                  PUBLIC: the signed doc — a joiner's first
-//! GET    /fed/joins/{id}           PUBLIC: is my booking still there
+//! GET    /fed/joins/{key}           PUBLIC: is my booking still there
 //! GET    /fed/joins                boxes waiting on a human   (super)
 //! POST   /fed/joins/{id}/approve   the click *is* the signature (super)
 //! DELETE /fed/joins/{id}           decline                     (super)
@@ -91,16 +91,17 @@ pub fn super_routes() -> Router<AppState> {
 		.route("/fed/nodes/{name}/pins", put(put_pins))
 }
 
-/// The public doors: a joining box redeeming its enrollment secret, and a
-/// joining box fetching the signed doc it needs to boot. Both are public for
-/// the same reason `/invite` is — the thing presenting the secret has no
-/// account yet, and the doc is self-authenticating (signed by the root key
-/// the joiner already pinned from the invite).
+/// The public doors: a joining box redeeming its enrollment secret, asking
+/// whether its booking still stands, and fetching the signed doc it needs to
+/// boot. All are public for the same reason `/invite` is — the thing
+/// presenting the secret has no account yet, and the doc is
+/// self-authenticating (signed by the root key the joiner already pinned
+/// from the invite).
 pub fn public_routes() -> Router<AppState> {
 	Router::new()
 		.route("/fed/join", post(post_join))
 		.route("/fed/doc", get(get_signed_doc))
-		.route("/fed/joins/{id}", get(get_join_status))
+		.route("/fed/joins/{id}", get(get_claim_status))
 }
 
 /// The one member-tier door: the doc in force, for anyone with a cookie.
@@ -252,31 +253,33 @@ pub async fn get_signed_doc(
 	}
 }
 
-/// **Public.** *"Is my booking still on the admin's screen?"*
+/// **Public.** *"Is my booking still on the approver's screen?"*
 ///
-/// The joiner's own id, and a yes/no. It exists because a decline and an
-/// admin who has not clicked yet are otherwise the same event: both are a
-/// 404 on `/fed/doc`, and a box that cannot tell them apart polls out its
-/// timeout and blames the network.
+/// The joiner's own **box key**, and a yes/no. It exists because a decline
+/// and an admin who has not clicked yet are otherwise the same event: both
+/// are a 404 on `/fed/doc`, and a box that cannot tell them apart polls out
+/// its timeout and blames the network. Keyed by the key rather than the
+/// link's id (W6): the paste carries no id, and a reboot that lost the
+/// join reply still holds its own key.
 ///
 /// Public for the same reason `/fed/join` is — the asker has no account.
 /// Existence only: the record names a key, a tier and a household, and none
-/// of that is owed to whoever guesses a quint. 404 is *"not booked"*, which
+/// of that is owed to whoever guesses a key. 404 is *"not booked"*, which
 /// [`crate::fed::Ceremony`]'s side of the ceremony makes unambiguous by
-/// signing the doc **before** deleting the join — so a joiner that sees this
+/// signing the doc **before** closing the join — so a joiner that sees this
 /// 404 can ask `/fed/doc` once more and know which of the two happened.
-pub async fn get_join_status(
-	Path(id): Path<InviteId>,
+pub async fn get_claim_status(
+	Path(node_pk): Path<String>,
 	State(db): State<LockedAtomic<DBAuth>>,
 ) -> Result<Json<JoinStatus>, Refused> {
-	if db.rlock().join_pending(id) {
+	if db.rlock().claim_pending(node_pk.trim()) {
 		Ok(Json(JoinStatus { pending: true }))
 	} else {
 		Err(
 			Refused::new(
 				"find that join",
 				String::from(
-					"No join is booked under that id. Either it was signed into the \
+					"No join is booked for that box. Either it was signed into the \
 					 record, or a human declined it — ask GET /fed/doc which.",
 				),
 			)
@@ -285,7 +288,7 @@ pub async fn get_join_status(
 	}
 }
 
-/// The whole of [`get_join_status`]'s 200. A struct rather than a bare bool
+/// The whole of [`get_claim_status`]'s 200. A struct rather than a bare bool
 /// so the joiner reads a named field instead of a literal.
 #[derive(Serialize)]
 pub struct JoinStatus {

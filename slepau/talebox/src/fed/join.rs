@@ -11,7 +11,7 @@
 //! | `GET /f/<root>` | *what does the family's record say?* — asked of the invite's `at`, or of the directory when the paste carries no address |
 //! | `POST /auth/fed/join` | *redeem this secret and book me* |
 //! | `GET /auth/fed/doc` | *is there a record that enrols me yet?* |
-//! | `GET /auth/fed/joins/{id}` | *is my booking still on the approver's screen?* |
+//! | `GET /auth/fed/joins/<key>` | *is my booking still on the approver's screen?* — keyed by this box's own key, which a reboot always has |
 //!
 //! ## The invite is `{root, secret, at?}`
 //!
@@ -19,9 +19,9 @@
 //! `docs/family_directory.md`). `at` is optional: the one address the
 //! admin's hand pointed at is the first road when it is there, and with no
 //! address [`find_record`] asks the directory and [`doors`] offers the
-//! record's dialable member boxes in order. Under today's authority only
-//! the box that minted the link can redeem it, so a door that refuses is
-//! not the end while another remains.
+//! record's dialable member boxes in order. Under W6's pending-invite fold
+//! **any box** that has folded the invite can claim it, so a door that
+//! refuses is not the end while another remains.
 //!
 //! It lives beside the transport rather than beside the terminal ceremony
 //! that drives it, because it talks to `auth::ends::fed`'s doors and hands
@@ -46,10 +46,9 @@
 //! and [`crate::web`]'s alike \u2014 exposes auth only under its own prefix.
 //! `/fed/join` is where auth mounts the handler; `/auth/fed/join` is what a
 //! joiner types. The ceremony once shipped dialing the second-to-last of
-//! those, which is a 404 the poll loop read as "not approved yet" \u2014
+//! those, which is a 404 the poll loop read as "not approved yet" —
 //! `tests/dialed.toml` is the registry that keeps the two ends agreeing,
 //! and it names this file as the caller.
-
 use std::{
 	path::{Path, PathBuf},
 	time::{Duration, Instant},
@@ -73,7 +72,9 @@ use crate::blob::Http;
 /// literal somebody could otherwise quietly shorten.
 const JOIN_PATH: &str = "/auth/fed/join";
 const DOC_PATH: &str = "/auth/fed/doc";
-/// `GET /auth/fed/joins/{id}` — *"is my booking still on the screen?"*.
+/// `GET /auth/fed/joins/{key}` — *"is my booking still on the screen?"*.
+/// The key is this box's own node public key, hex: the one identity it keeps
+/// across a reboot, and the one the claim is named by (W6).
 const JOIN_STATUS_PATH: &str = "/auth/fed/joins/";
 
 // ── what a human pastes, and what a reboot reads ───────────────────────
@@ -303,30 +304,26 @@ pub fn nowhere() -> PoolError {
 /// The booking a door minted, and which door did it.
 pub struct Booked {
 	/// The address that answered — remembered in `join.pending`, so a reboot
-	/// polls rather than posting the burned secret again.
+	/// polls rather than re-posting the link the keeper already has.
 	pub at: String,
-	/// The booking's id, read off the reply. `GET /auth/fed/joins/{id}` is the
-	/// decline signal, so a live wait can tell *no* from *not yet* even though
-	/// the invite itself no longer carries an id.
-	pub id: String,
 }
 
 /// `POST /auth/fed/join` at the first door that books us: present the secret,
 /// this box's own key, the word this box lives under, and where to dial it
 /// back.
 ///
-/// The secret burns at the door that answers; the box key is public and never
-/// travels again. `addrs` is what this box knows about its own door
+/// The secret claims the link at the door that answers; the box key is public
+/// and is the claim's name. `addrs` is what this box knows about its own door
 /// ([`crate::first_boot::my_addrs`]); it lands in the entry the approval
 /// signs, so the root box can dial this one. Empty is legitimate — a
 /// phone-shaped box behind NAT — since a box nobody can dial still dials the
 /// family, and one address between the two is all a wire needs.
 ///
-/// A door that refuses is not the end while another remains: under today's
-/// authority only the box that minted the link can redeem it, so the record's
-/// other boxes are tried before the first refusal is reported. The household
-/// is this box's own word ([`my_household`]): the invite's suggestion is a
-/// seed, and the approval signs what the box says.
+/// A door that refuses is not the end while another remains: every box that
+/// has folded the invite can claim it (W6), and a door that already named a
+/// different box refuses by sentence. The household is this box's own word
+/// ([`my_household`]): the invite's suggestion is a seed, and the approval
+/// signs what the box says.
 pub fn post_join(
 	invite: &Invite,
 	doors: &[String],
@@ -339,11 +336,8 @@ pub fn post_join(
 	let mut refused: Option<String> = None;
 	for door in doors {
 		match request(door, "POST", JOIN_PATH, Some(body.to_string().into_bytes())) {
-			Ok((200, reply)) => {
-				return Ok(Booked {
-					at: door.clone(),
-					id: booking_id(&reply),
-				});
+			Ok((200, _)) => {
+				return Ok(Booked { at: door.clone() });
 			},
 			Ok((status, reply)) => {
 				let why = String::from_utf8_lossy(&reply);
@@ -365,17 +359,6 @@ pub fn post_join(
 		),
 		None => nowhere().to_string(),
 	}))
-}
-
-/// The booking id out of a `POST /fed/join` reply — the `Join` the door
-/// serializes. Empty when the reply doesn't name one: the wait then simply
-/// can't ask the decline question (`/fed/doc` is still the whole enrollment
-/// signal), and an enrollment lands all the same.
-fn booking_id(reply: &[u8]) -> String {
-	serde_json::from_slice::<serde_json::Value>(reply)
-		.ok()
-		.and_then(|v| v["id"].as_str().map(str::to_owned))
-		.unwrap_or_default()
 }
 
 /// The join as posted — what `auth`'s `JoinRequest` reads. Its own function
@@ -497,9 +480,9 @@ pub enum Booking {
 	Unclear,
 }
 
-/// `GET /auth/fed/joins/{id}`.
-pub fn booking(addr: &str, join_id: &str) -> Booking {
-	let path = format!("{JOIN_STATUS_PATH}{join_id}");
+/// `GET /auth/fed/joins/{key}`.
+pub fn booking(addr: &str, node_pk: &str) -> Booking {
+	let path = format!("{JOIN_STATUS_PATH}{node_pk}");
 	match request(addr, "GET", &path, None) {
 		Ok((200, _)) => Booking::Waiting,
 		Ok((404, _)) => Booking::Gone,
@@ -563,16 +546,20 @@ pub enum Waited {
 ///
 /// `tick` is called once per knock, so the caller can show a human that
 /// something is still happening without this function owning a terminal.
+///
+/// The decline question is keyed by this box's own public key (W6), which
+/// [`Pool`] always holds — so a resumed wait asks it too, and a decline is a
+/// sentence rather than a wedge on a lost join id.
 pub fn wait_for_doc(
 	addr: &str,
 	root: &[u8; 32],
-	join_id: &str,
 	pool: &Pool,
 	data_dir: &Path,
 	tick: &mut dyn FnMut(),
 ) -> PoolResult<Waited> {
 	let timeout = poll_timeout();
 	let started = Instant::now();
+	let key = hex::encode(pool.node_public());
 
 	loop {
 		if started.elapsed() >= timeout {
@@ -584,11 +571,9 @@ pub fn wait_for_doc(
 		}
 
 		// The doc doesn't enrol us. Is that "not yet", or "no"? Only our own
-		// booking knows — and only a live run holds its id (the reply's; a resumed
-		// wait polls the doc alone). An empty id skips the question rather than
-		// guessing an answer.
-		if !join_id.is_empty() && booking(addr, join_id) == Booking::Gone {
-			// Approval signs the doc *before* deleting the join, so one more look
+		// booking knows — and it is named by our key, which we always hold.
+		if booking(addr, &key) == Booking::Gone {
+			// Approval signs the doc *before* closing the join, so one more look
 			// is what makes "gone" mean *declined* and nothing else.
 			if let Some(enrolled) = look_for_doc(addr, root, pool, data_dir)? {
 				return Ok(Waited::Enrolled(enrolled));

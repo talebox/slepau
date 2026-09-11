@@ -199,6 +199,7 @@ mod tests {
 
 	use client::union::{Cargo, Carried, Offer, wanted};
 	use common::{
+		federation::{Doc, Tier},
 		spine::facts::Fact,
 		test_env::TmpDir,
 		utils::{LockRecover, get_secs},
@@ -208,7 +209,8 @@ mod tests {
 	use crate::{
 		db::{
 			data::DBAuthData,
-			invite::InviteSet,
+			invite::{InviteSet, NodeGrant},
+			node::{JoinRequest, NodeInviteSet},
 			spine::{Op, adopt},
 		},
 		ends, test_env,
@@ -380,11 +382,12 @@ mod tests {
 		assert_eq!(canonical(&b), before, "and neither did the state");
 	}
 
-	/// An invite is a fact before it is a link: minted at one box, unioned
-	/// to the other, and redeemed **there** — no return trip, no single-use
-	/// race with the minting box.
+	/// **An invite redeemed at one box is a fact the other folds.** Minted at
+	/// north, unioned to south, the person redeems **there** — no return trip,
+	/// no coupon to race — and the claim plus the member ride back to north,
+	/// whose fold reads the same link named the same person.
 	#[test]
-	fn an_invite_minted_at_one_box_redeems_at_the_other() {
+	fn an_invite_redeemed_at_one_box_is_a_fact_the_other_folds() {
 		let (_dir_a, mut a) = box_at("invite_a");
 		let (_dir_b, mut b) = box_at("invite_b");
 		a.new_user("john12", "john12", Role::Super).unwrap();
@@ -407,17 +410,205 @@ mod tests {
 			.expect("redeemed at the box that only holds the fact");
 		assert_eq!(user.user, "nina");
 		assert!(b.login("nina", "nina's pass").is_ok());
+		assert_eq!(
+			b.invites[&out.id].claim.as_ref().map(|c| c.by.as_str()),
+			Some("nina"),
+			"the redemption is a claim, not a burn"
+		);
 
-		// …and the redemption is a fact like any other, so the minting box
-		// learns it and the two rosters converge on the name.
+		// …and the claim is a fact like any other, so the minting box learns
+		// it, the member lands, and the two rosters converge on the name.
 		let facts = union(&b.spine().unwrap(), &a.spine().unwrap());
 		assert!(
 			facts
 				.iter()
-				.any(|fact| matches!(fact.op.op, Op::InviteRedeem { .. }))
+				.any(|fact| matches!(fact.op.op, Op::InviteClaim { .. })),
+			"the claim rides the union"
 		);
 		a.absorb_facts(&facts).unwrap();
 		assert!(a.login("nina", "nina's pass").is_ok());
+		assert_eq!(canonical(&a), canonical(&b));
+	}
+
+	/// **A box's join, claimed at the box that did not mint the link.** The
+	/// record's invite carries no id, so the claim is keyed by the box's own
+	/// key — and the join folds back to the minting box, which is where the
+	/// human signs it in. No return trip before the booking exists.
+	#[test]
+	fn a_join_claimed_at_one_box_is_a_fact_the_other_folds() {
+		let (_dir_a, mut a) = box_at("join_a");
+		let (_dir_b, mut b) = box_at("join_b");
+		a.new_user("john12", "john12", Role::Super).unwrap();
+		let out = a
+			.new_node_invite("john12", NodeInviteSet {
+				grant: NodeGrant {
+					tier: Tier::Member,
+					household: "south".into(),
+					..Default::default()
+				},
+				max_age: 0,
+			})
+			.unwrap();
+
+		let facts = union(&a.spine().unwrap(), &b.spine().unwrap());
+		b.absorb_facts(&facts).unwrap();
+		let pk = [9u8; 32];
+		let join = b
+			.redeem_node_invite(JoinRequest {
+				secret: out.secret.clone(),
+				node_pk: hex::encode(pk),
+				household: "east".into(),
+				..Default::default()
+			})
+			.expect("the box that holds the fact can claim it");
+
+		let facts = union(&b.spine().unwrap(), &a.spine().unwrap());
+		a.absorb_facts(&facts).unwrap();
+		assert_eq!(
+			a.get_joins("john12").unwrap()[0].name,
+			join.name,
+			"north sees the booking made at south"
+		);
+		assert_eq!(
+			a.invites[&out.id].claim.as_ref().map(|c| c.by.clone()),
+			Some(hex::encode(pk)),
+			"and the link north minted now names that box"
+		);
+		assert_eq!(canonical(&a), canonical(&b));
+	}
+
+	/// **Two boxes claim one secret offline; the earliest claimant wins, and
+	/// both boxes agree on which.** The winner is ordered by `(counter,
+	/// author)` — the doc's merge order, never arrival — so a claimant whose
+	/// own log already had a fact (counter 2) loses to one claiming at its
+	/// counter 1, and equal counters lose by author. The loser's join is gone
+	/// on both boxes: the secret already named someone, and a register does
+	/// not hand the name back.
+	#[test]
+	fn a_second_claim_for_one_secret_loses_by_its_counter_and_author() {
+		let (_dir_a, mut a) = box_at("second_a");
+		let (_dir_b, mut b) = box_at("second_b");
+		a.new_user("john12", "john12", Role::Super).unwrap();
+		let out = a
+			.new_node_invite("john12", NodeInviteSet {
+				grant: NodeGrant {
+					household: "south".into(),
+					..Default::default()
+				},
+				max_age: 0,
+			})
+			.unwrap();
+		let facts = union(&a.spine().unwrap(), &b.spine().unwrap());
+		b.absorb_facts(&facts).unwrap();
+
+		// south claims at its counter 1. north claims later in its own log
+		// (one fact first) and so loses by counter.
+		let pk_south = [5u8; 32];
+		let pk_north = [6u8; 32];
+		let join_south = b
+			.redeem_node_invite(JoinRequest {
+				secret: out.secret.clone(),
+				node_pk: hex::encode(pk_south),
+				..Default::default()
+			})
+			.unwrap();
+		a.commit_op(
+			Rows::default(),
+			Op::SettingsSet {
+				max_age: 1,
+				claims: Default::default(),
+			},
+			&Doc::node_name(&pk_north),
+		);
+		a.redeem_node_invite(JoinRequest {
+			secret: out.secret.clone(),
+			node_pk: hex::encode(pk_north),
+			..Default::default()
+		})
+		.unwrap();
+
+		// Both deliveries, both directions — then the two folds.
+		let a_to_b = union(&a.spine().unwrap(), &b.spine().unwrap());
+		let b_to_a = union(&b.spine().unwrap(), &a.spine().unwrap());
+		a.absorb_facts(&b_to_a).unwrap();
+		b.absorb_facts(&a_to_b).unwrap();
+		assert_eq!(canonical(&a), canonical(&b), "one fold, two boxes");
+
+		let joins = a.get_joins("john12").unwrap();
+		assert_eq!(joins.len(), 1, "one secret books one join");
+		assert_eq!(
+			joins[0].node_pk, pk_south,
+			"the counter-1 claimant's box is the one the link named"
+		);
+		assert_eq!(joins[0].name, join_south.name);
+		assert_eq!(
+			a.invites[&out.id].claim.as_ref().map(|c| c.by.clone()),
+			Some(hex::encode(pk_south))
+		);
+		assert!(
+			b.get_joins("john12").unwrap()[0].node_pk == pk_south,
+			"and south reads the same winner"
+		);
+	}
+
+	/// **A withdrawn invite is a tombstone, and a re-mint is a new id.** The
+	/// keeper withdrawing a link is a fact every box folds; the secret cannot
+	/// be redeemed after it reaches a box, and minting again is a new link —
+	/// the old id never comes back.
+	#[test]
+	fn a_withdrawn_invite_is_a_tombstone_and_a_re_mint_is_a_new_id() {
+		let (_dir_a, mut a) = box_at("withdraw_a");
+		let (_dir_b, mut b) = box_at("withdraw_b");
+		a.new_user("john12", "john12", Role::Super).unwrap();
+		let out = a
+			.new_node_invite("john12", NodeInviteSet {
+				grant: NodeGrant {
+					household: "south".into(),
+					..Default::default()
+				},
+				max_age: 0,
+			})
+			.unwrap();
+		let facts = union(&a.spine().unwrap(), &b.spine().unwrap());
+		b.absorb_facts(&facts).unwrap();
+		assert!(b.invites.contains_key(&out.id));
+
+		a.del_node_invite("john12", out.id).unwrap();
+		let facts = union(&a.spine().unwrap(), &b.spine().unwrap());
+		b.absorb_facts(&facts).unwrap();
+		assert!(
+			!b.invites.contains_key(&out.id),
+			"the tombstone crossed and the link is gone on south"
+		);
+		assert!(
+			b.redeem_node_invite(JoinRequest {
+				secret: out.secret.clone(),
+				node_pk: hex::encode([8u8; 32]),
+				..Default::default()
+			})
+			.is_err(),
+			"a withdrawn secret redeems nothing"
+		);
+
+		let again = a
+			.new_node_invite("john12", NodeInviteSet {
+				grant: NodeGrant {
+					household: "south".into(),
+					..Default::default()
+				},
+				max_age: 0,
+			})
+			.unwrap();
+		assert_ne!(
+			again.id, out.id,
+			"a re-mint is a new link, never the old id"
+		);
+		let facts = union(&a.spine().unwrap(), &b.spine().unwrap());
+		b.absorb_facts(&facts).unwrap();
+		assert!(
+			b.invites.contains_key(&again.id) && !b.invites.contains_key(&out.id),
+			"south holds the new link and not the tombstoned one"
+		);
 		assert_eq!(canonical(&a), canonical(&b));
 	}
 
@@ -425,8 +616,8 @@ mod tests {
 	/// lose.** Both hold the invite fact; each redeems with a different
 	/// password; the two facts union both ways. Both rosters fold to the
 	/// same member with exactly one of the two passwords standing, and both
-	/// boxes agree on which. The link itself is gone on both, as the fold's
-	/// newest word about it.
+	/// boxes agree on which. The link itself is named on both — claimed, not
+	/// burned.
 	#[test]
 	fn two_concurrent_redemptions_converge_to_one_member() {
 		let (_dir_a, mut a) = box_at("race_a");
@@ -466,8 +657,8 @@ mod tests {
 			"and exactly one of the two passwords works"
 		);
 		assert!(
-			a.invites.is_empty() && b.invites.is_empty(),
-			"the link is burned on both"
+			a.invites[&out.id].claim.is_some() && b.invites[&out.id].claim.is_some(),
+			"the link is claimed on both, not burned"
 		);
 	}
 

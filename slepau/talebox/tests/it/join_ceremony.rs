@@ -20,6 +20,8 @@
 //! Slow on purpose: an approval is a human act, so every assertion here is an
 //! eventually. See `docs/talebox_plan.md`, "First boot — a ceremony, once".
 
+use std::time::Duration;
+
 use serde_json::json as j;
 
 use crate::node::{self, CEREMONY, Node, Spawn, founded, json, request, until};
@@ -559,11 +561,12 @@ fn a_doc_from_a_stranger_is_refused_by_the_box_that_pinned_a_root() {
 	);
 }
 
-/// An invite that has already been redeemed is a 404, and the joiner has to
-/// treat it as fatal rather than as "not yet". The two are the same status code
-/// on `/fed/doc` and must not be the same status code here.
+/// An invite that a box already claimed is a refusal for the next box — the
+/// secret named someone, and a register does not hand the name back (W6).
+/// The refusal reaches the second box at once, so it never waits out a
+/// ceremony that already failed.
 #[test]
-fn a_burned_invite_is_fatal_and_not_something_to_wait_through() {
+fn a_claimed_invite_lets_no_second_box_in() {
 	let north = north("burned");
 	let cookie = admin_cookie(&north);
 	let link = invite(&north, &cookie, "member", "south");
@@ -572,17 +575,18 @@ fn a_burned_invite_is_fatal_and_not_something_to_wait_through() {
 	first.stop_talking();
 	first.wait_out();
 
-	// A second box, the same invite. The secret burned on the first redemption.
+	// A second box, the same invite. The first box's key is the one the
+	// secret names now.
 	let mut second = joiner("burned_second", &link, &[(
 		"TALEBOX_JOIN_TIMEOUT_SECS",
 		"120",
 	)]);
 	second.stop_talking();
 	let (ok, out) = second.wait_out();
-	assert!(!ok, "a burned invite cannot enrol a box");
+	assert!(!ok, "a claimed invite cannot enrol a second box");
 	assert!(
 		out.contains("refused") || out.contains("invite"),
-		"a spent invite must be refused by name, in well under the poll timeout, \
+		"a claimed invite must be refused by name, in well under the poll timeout, \
 		 or a human waits out a ceremony that already failed:\n{out}"
 	);
 }
@@ -632,6 +636,111 @@ fn a_declined_join_stops_the_joiner_instead_of_polling_forever() {
 		"the timeout fired \u{2014} the box waited out the poll instead of hearing \
 		 the decline. 'no' and 'not yet' are the same event to this box:\n{out}"
 	);
+}
+
+/// **A join posted at a box that did not mint the link is approved at the
+/// root box** (W6: the invite is a pending fact, the claim is a fact, and
+/// both ride the live union receiver — no return trip, no coupon to race).
+/// The paste points at `south`; `south` claims it; `north` — which minted
+/// the link and holds the pen — sees the booking arrive over the wire and
+/// signs it.
+///
+/// **Pending, by the plan's own words** ("printed pending until the live
+/// receiver"). Two lane facts keep this from being provable today, both
+/// named in `docs/family_directory.md`'s W6 note:
+///
+/// - a first boot's roster is import-time rows, now also facts (W6), but
+/// - C3's seal trims the facts behind its checkpoint when no peer has
+///   published liveness (`floor: None`, docs/family_cutover.md §5), so
+///   north's founder fact is gone before a joiner could ask for it and
+///   north's own union receiver rebuilds a blank founder.
+///
+/// The in-process half is proven: matrix cell `invite_any_box`, and auth's
+/// union cells. W8's `test fed` is the cell that runs this when the trim
+/// gate keeps what a joiner needs; `--ignored` runs it by hand meanwhile.
+#[test]
+#[ignore = "W6's live leg: a box's first seal trims the facts behind its checkpoint \
+            with no live floor, so a later joiner cannot receive the founder's \
+            roster and the root box cannot list the booking. Re-run once \
+            C3's trim keeps what a joiner needs; see docs/family_directory.md."]
+fn a_join_posted_at_south_is_approved_at_north() {
+	// Three boxes, two unions and a beacon cadence: the honest clock here is
+	// minutes, not the one-hop 30s `CEREMONY`.
+	const ANY_BOX: Duration = Duration::from_secs(120);
+	let north = north("any_box");
+	let cookie = admin_cookie(&north);
+
+	// South first joins the ordinary way, so it is a member box that can
+	// hold the invite fact — and so the wire is up before the interesting
+	// half starts.
+	let first = invite(&north, &cookie, "member", "south");
+	let mut south = joiner("any_box_south", &first, &[]);
+	south.wait_for_line("needs to approve", CEREMONY);
+	approve(&north, &cookie);
+	assert!(
+		until(ANY_BOX, || south.epoch() == Some(2)),
+		"south never took the doc that enrolled it:\n{}",
+		south.output()
+	);
+
+	// The keeper mints east's link, and the paste points at **south**: any
+	// box that has folded the invite can claim it.
+	let minted = mint(&north, &cookie, "member", "east");
+	let link = j!({
+		"root": minted["root"],
+		"secret": minted["secret"],
+		"at": south.door(),
+	})
+	.to_string();
+
+	// Wait for the live receiver to carry the invite to south before
+	// starting east, or east's post would fall through to north and the
+	// whole point evaporates. North's own union line is the wire's report:
+	// count what it has said, then wait for a *fresh* tick — the invite was
+	// minted before this count, so any new cargo carries it.
+	//
+	// (A login probe at south is not available to wait on: the founder's
+	// record is import-time rows, never a `UserNew` fact, so it does not
+	// fold there yet. That is a named finding in `docs/family_directory.md`,
+	// not this test's subject.)
+	let seen = north.output().matches("[union] auth").count();
+	assert!(
+		until(ANY_BOX, || north.output().matches("[union] auth").count()
+			> seen),
+		"the live receiver never carried the invite to south:\n{}",
+		north.output()
+	);
+
+	// East pastes the link, and it lands at south.
+	let mut east = joiner("any_box_east", &link, &[]);
+	east.wait_for_line("needs to approve", CEREMONY);
+
+	// North learns the booking over the wire — that is the any-box promise.
+	let arrived = until(ANY_BOX, || !joins(&north, &cookie).is_empty());
+	assert!(
+		arrived,
+		"the join posted at south never reached north's queue \u{2014} the live \
+		 receiver is what carries it"
+	);
+	assert_eq!(
+		north.epoch(),
+		Some(2),
+		"booking a join moves no epoch: the click is the signature"
+	);
+
+	let approved = approve(&north, &cookie);
+	assert_eq!(approved["tier"], "member");
+	assert_eq!(north.epoch(), Some(3));
+	let name = approved["node"].as_str().unwrap();
+
+	// East takes the doc north signed, from the box it posted at.
+	assert!(
+		until(ANY_BOX, || east.epoch() == Some(3)),
+		"east never received the doc the click signed \u{2014} it polls south:\n{}",
+		east.output()
+	);
+	assert!(!east.file("join.pending").is_file());
+	assert_eq!(entry(&east, name).household, "south");
 }
 
 /// Two boxes redeeming two invites at once end up as two nodes with two names.

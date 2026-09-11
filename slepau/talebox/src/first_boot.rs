@@ -261,7 +261,7 @@ fn join_ceremony(data_dir: &Path, pool: &Pool) -> PoolResult<()> {
 		return nowhere_to_ask();
 	};
 	// The door that answered is what a reboot polls. Rewriting is what keeps a
-	// resume from posting the burned secret again on the directory road.
+	// resume from posting the link again on the directory road.
 	if booked.at != pending.at {
 		Pending {
 			root: pending.root,
@@ -270,19 +270,19 @@ fn join_ceremony(data_dir: &Path, pool: &Pool) -> PoolResult<()> {
 		}
 		.write(data_dir)?;
 	}
-	wait_at_the_door(&booked.at, &root, &booked.id, pool, data_dir)
+	wait_at_the_door(&booked.at, &root, pool, data_dir)
 }
 
 /// Resume a join started on a previous run: read the pending state and poll
 /// the door that answered — or, when none has, knock again with the secret
-/// the file kept. The address-less road is why the secret is in there: the
-/// paste is single-use at the door, but nothing burned if no door was found.
+/// the file kept. The address-less road is why the secret is in there: no
+/// door answered, so nothing was claimed.
 fn resume_join(data_dir: &Path, pool: &Pool) -> PoolResult<()> {
 	let pending = Pending::read(data_dir)?;
 	let root = join::decode_root(&pending.root)?;
 	if let Some(at) = pending.door() {
 		println!("Waiting for the placement doc from {at} …");
-		return wait_at_the_door(at, &root, "", pool, data_dir);
+		return wait_at_the_door(at, &root, pool, data_dir);
 	}
 	let invite = Invite {
 		root: pending.root.clone(),
@@ -298,7 +298,7 @@ fn resume_join(data_dir: &Path, pool: &Pool) -> PoolResult<()> {
 		at: booked.at.clone(),
 	}
 	.write(data_dir)?;
-	wait_at_the_door(&booked.at, &root, &booked.id, pool, data_dir)
+	wait_at_the_door(&booked.at, &root, pool, data_dir)
 }
 
 /// Find a door and book the join at it. The invite's `at` is the short road;
@@ -345,7 +345,6 @@ fn nowhere_to_ask() -> PoolResult<()> {
 fn wait_at_the_door(
 	addr: &str,
 	root: &[u8; 32],
-	join_id: &str,
 	pool: &Pool,
 	data_dir: &Path,
 ) -> PoolResult<()> {
@@ -353,7 +352,7 @@ fn wait_at_the_door(
 		print!(".");
 		io::stdout().flush().ok();
 	};
-	match join::wait_for_doc(addr, root, join_id, pool, data_dir, &mut dot)? {
+	match join::wait_for_doc(addr, root, pool, data_dir, &mut dot)? {
 		Waited::Enrolled(v) => {
 			println!();
 			println!("Placement doc: received (epoch {}).", v.epoch);
@@ -373,9 +372,9 @@ fn wait_at_the_door(
 			println!();
 			println!("The admin declined your join.");
 			println!("Ask them for a fresh invite link and re-run.");
-			Err(PoolError::Refused(format!(
-				"Join {join_id} was declined — ask for a fresh invite link."
-			)))
+			Err(PoolError::Refused(
+				"Join declined — ask for a fresh invite link.".into(),
+			))
 		},
 		Waited::TimedOut(waited) => {
 			println!();

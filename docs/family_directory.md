@@ -2,10 +2,14 @@
 
 > **Status: W1 (the endpoint), W2 (listing and the publisher), W3 (the
 > reach card type), W4 (cards ride, peers cache, dials repair, directory
-> carry) and W5 (the three-field invite and the no-address road) built
-> 2026-09-11; W6–W8 not.** It owns the row
-> `docs/timeline.md` §5 gives it — `/f/<key>`, listing, reach cards,
-> address-less invites, relays, multi-family — and G6's finish line
+> carry), W5 (the three-field invite and the no-address road) and W6 (the
+> pending-invite fold) built 2026-09-11; W7–W8 not.** W6's live leg is
+> blocked and named: a first seal trims the facts behind its checkpoint
+> when no peer has published liveness, so a later joiner cannot receive the
+> founder's roster over the union lane. The in-process fold is proven
+> (`invite_any_box`); the lane test is `#[ignore]`d with that reason. It
+> owns the row `docs/timeline.md` §5 gives it — `/f/<key>`, listing, reach
+> cards, address-less invites, relays, multi-family — and G6's finish line
 > (camping items 1, 2 and 9). The design of record is `docs/family.md`
 > ("Finding a family", "Honesty"); invites' authority is
 > `docs/replication.md` ("Identity under replication"); `docs/doc_format.toml`
@@ -22,7 +26,7 @@
 | `GET`/`PUT /f/<hex root>`, the own-record answer every box gives | the client's record cache, dial ladder and app boot (`docs/family_client.md`) |
 | opt-in listing: the record's `listing` field, `GET /f/` | a browsable directory web page — the index is JSON, no island calls it |
 | reach cards `talebox-reach-v1`: type, beacon carrier, peer cache, dial repair, directory carry | a second wire plane or a gossip round for cards |
-| invites `{root, secret, at?}`: the blob, the no-address road, pending-invite authority | the admin/app screens beyond the blob they write/read |
+| invites `{root, secret, at?}`: the blob, the no-address road, the pending-invite fold (W6) | the admin/app screens beyond the blob they write/read |
 | relays: the card's `relay` word and what lasna already registers | a new relay protocol, NAT traversal work, WebPKI on the family plane |
 | the server-side prerequisites for multi-family | a box serving two families — one box, one record |
 | — | LAN discovery, a new slepau, a broker, directories that dial families |
@@ -68,12 +72,13 @@
   `find_record` asks the directory and `post_join` dials the record's
   boxes, with `Pending { root, secret, at }` carrying the secret so a
   reboot resumes.
-- Today's authority is a bearer coupon: the secret is an argon2 hash in one
-  box's `invites` map and `redeem_node_invite` **removes** it
-  (`auth/src/db/node.rs:280`); `Join` is the booking a human later signs.
-  `docs/replication.md:173` retires that shape: *"Invites are pending
-  users, not bearer coupons … idempotent by username, works offline at any
-  box."*
+- **W6 retired the bearer coupon (2026-09-11).** `redeem_node_invite`
+  finds the link by its secret, sets `Invite.claim` (the box's key) and
+  books the join — no burn, no id on the wire; a second key is refused
+  because the secret names someone. The claim rides the union, and the
+  founder's import is facts too, so a roster folds at any box. The live
+  leg's lane is still blocked — the seal trims the facts a joiner would
+  need; see the findings.
 - lasna: `readme.md`'s device mode plus the relay's `:7001`; the table's
   `[slepau.lasna] relay = { device = 7000, client = 7001 }` is server
   flavor only. The relay registers a box's tunnel; nothing yet turns that
@@ -293,20 +298,26 @@ lands mid-retry is what the next look sends.
   in order, remembering whichever answered so a reboot polls rather than
   re-posting a burned secret. The paste line lost `id` and `tier`; the JS
   fixture/test, the auth blob test and the terminal prompt follow the
-  three fields. Not built here: the any-box fold (W6) and the app's
-  first-run parser (F5).
-- **The authority becomes a fold (W6), per `docs/replication.md`.** The
+  three fields. The any-box fold it deferred is W6, below; the app's
+  first-run parser is F5.
+- **The authority became a fold (W6), per `docs/replication.md`.** The
   invite stops being a local row burned at redemption: it is a pending
   fact in auth's roster (`facts = "everywhere"`) holding the secret hash,
   kind, target (a username for a person, nothing for a box), grant and
   expiry. Redeeming at any box sets a **claim** — the username, or the
   box's key — as a register merged by `(counter, author)`; the same claim
-  twice books one join, and a different one is refused at approval because
-  the secret already names someone. Expiry is a fact, withdrawal a
-  tombstone, and `InviteSet` (kind, user, claims, grant, max_age) keeps its
-  shape — only where it writes moves. This waits on the live union
-  receiver (`docs/family_cutover.md`); until it lands, the matrix proves
-  the fold in-process and the lane prints the any-box leg as pending.
+  twice books one join, and a different one is refused because the secret
+  already names someone. Expiry is a fact, withdrawal a tombstone, and
+  `InviteSet` (kind, user, claims, grant, max_age) keeps its shape — only
+  where it writes moved. **Built 2026-09-11**: `Invite.claim`,
+  `Op::InviteClaim`, first-claim-wins in `fold_auth`, `JoinRequest.id`
+  gone, the decline signal keyed by the box's own key, and the import
+  turned into facts (`an_imported_savefile_folds_from_its_own_log`). The
+  live leg is named pending: C3's seal trims the facts behind its
+  checkpoint when no peer has published liveness, so the lane test
+  (`a_join_posted_at_south_is_approved_at_north`) is `#[ignore]`d until
+  the trim keeps what a joiner needs — the matrix proves the fold
+  in-process meanwhile.
 
 ### Relays
 
@@ -388,7 +399,7 @@ parallel only where the write sets say their files don't touch;
 | W3 | parallel with W1/W2 (files don't touch) | the reach card type | `agent fmt`, `agent check`, `agent test client`, `agent test common` |
 | W4 | after W1+W3; two owners, disjoint files | cards on beacons, the cache, dial repair, directory carry | `agent fmt`, `agent check`, `agent test common`, `agent test talebox fed::`, `test matrix`, `test fed --m1` |
 | W5 (built 2026-09-11) | parallel with W4 (files don't touch) | the three-field blob + the no-address road | `agent fmt`, `agent check`, `agent test talebox`, `agent test auth`, `yarn test` in `web/` |
-| W6 | after W5; waits on the cutover receiver | pending invites, any box | `agent test auth`, `agent test talebox`, `test matrix`; live leg `test fed` when the receiver lands |
+| W6 (built 2026-09-11) | after W5; waits on the cutover receiver | pending invites, any box | `agent test auth`, `agent test talebox`, `test matrix`; live leg `test fed` when the receiver lands (blocked by C3's trim — see W6's note) |
 | W7 | parallel with W5/W6 | the relay word | `agent fmt`, `agent check`, `agent test lasna`, `agent test talebox` |
 | W8 | last | the lane checks, catalog, promises, statuses | `agent fmt`, `agent check`, `test matrix`, `test fed` |
 
@@ -543,21 +554,32 @@ five-field assertion),
 `web/apps/auth/NodeInviteLink.svelte`, `web/apps/auth/invite_blob.test.js`,
 `web/tests/fixtures/invite.json` (regenerated), `docs/promises.toml`.
 
-**W6 — the invite is a fold, redeemable at any box.** Auth's pending
-facts and claims (`db/invite.rs`, `db/node.rs`, `db/spine.rs`, `fed.rs`,
+**W6 — the invite is a fold, redeemable at any box (built 2026-09-11,
+with the live leg pending).** Auth's pending facts and claims
+(`db/invite.rs`, `db/node.rs`, `db/spine.rs`, `fed.rs`,
 `ends/fed.rs`, `serve.rs`) and the joiner's any-box poll
-(`fed/join.rs`, `first_boot.rs`). *Tests*:
+(`fed/join.rs`, `first_boot.rs`). What landed: `Invite.claim` (by/at/declined),
+`Op::InviteClaim { invite, user?, join? }` replacing `InviteRedeem`/
+`NodeInviteRedeem`, a first-claim-wins fold (`a_second_claim_for_one_secret_
+loses_by_its_counter_and_author`), `JoinRequest.id` deleted,
+`claim_pending` + `GET /fed/joins/{key}` by the box's own key, the joiner's
+wait keyed by the same key (so a resumed decline is audible), and the
+first-boot import minting the facts its rows never had. *Tests*:
 `an_invite_redeemed_at_one_box_is_a_fact_the_other_folds`,
+`a_join_claimed_at_one_box_is_a_fact_the_other_folds`,
 `a_second_claim_for_one_secret_loses_by_its_counter_and_author`,
 `redeeming_the_same_secret_and_key_twice_books_one_join`,
-`a_withdrawn_invite_is_a_tombstone_and_a_re_mint_is_a_new_id`; matrix
-cell `invite_any_box` (`matrix/auth.rs`); `tests/it/join_ceremony.rs`
-gains `a_join_posted_at_south_is_approved_at_north`, printed pending
-until the live receiver. *Write set*: the auth files above,
+`a_withdrawn_invite_is_a_tombstone_and_a_re_mint_is_a_new_id`,
+`an_imported_savefile_folds_from_its_own_log`; matrix cell `invite_any_box`
+(`matrix/auth.rs`); `tests/it/join_ceremony.rs` gained
+`a_join_posted_at_south_is_approved_at_north`, **`#[ignore]`d pending C3's
+trim**: with no declared live peer the seal drops the facts behind the
+checkpoint, and the union lane reads the live log only, so the founder's
+roster never reaches a joiner (W8's `test fed` cell runs the test once the
+trim keeps what a joiner needs). *Write set*: the auth files above,
 `slepau/talebox/src/fed/join.rs`, `slepau/talebox/src/first_boot.rs` and
 their tests, `slepau/talebox/tests/it/join_ceremony.rs`,
 `slepau/talebox/src/fed/tests/matrix/auth.rs`, `docs/promises.toml`.
-**Depends on the cutover receiver; do not start before it is green.**
 
 **W7 — the relay word.** `slepau/lasna/src/device.rs` exposes the public
 base it was started with; `Node::beacon` composes `relay` from
@@ -597,9 +619,27 @@ seam — federation, the wire, cross-box routing), `test matrix`,
   three-field reader, `at` *and* `addrs` on the wire).
   `best_practices.md` §2 calls half-migrated the expensive state; W5 is
   the one cut that ends it.
-- **`docs/replication.md:173` is not what the code does.** Invites are
-  bearer coupons burned at one box, not pending users idempotent at any
-  box. W6 is the gap, and it waits on the receiver.
+- **`docs/replication.md:173` was not what the code did — resolved by W6
+  (2026-09-11).** Invites are pending facts now: redeeming sets a claim,
+  idempotent by username or box key, and no single-use race remains. The
+  live leg is a separate, named gap — see the entries below.
+- **A savefile-era roster was rows, not facts, and the live receiver eats
+  rows (fixed by W6).** Auth's first boot imported the roster into the
+  spine without minting a creation fact, so the first `absorb_facts` on
+  the founder's own box rebuilt the in-memory DB from a fold that lacked
+  it — blanking the admin who had just minted the link. W6 gives every
+  imported row its fact (`spine.rs::import_ops`, pinned by
+  `an_imported_savefile_folds_from_its_own_log`).
+- **C3's trim still drops what a later joiner needs, and that is not
+  auth's to fix.** With no peer having published liveness, `live_floor` is
+  `None` and the seal trims every fact behind the checkpoint
+  (`docs/family_cutover.md` §5, deliberately: "no peers trims to the
+  checkpoint"). The union lane offers `Spine::facts()`, which reads the
+  live log only — so a box that has sealed once can never hand a later
+  joiner the roster, and a newly joined box folds a blank founder. This is
+  W6's live leg's block; the fix is a `common`/C3 decision (serve the
+  facts a checkpoint covers, or withhold the trim while a joiner could
+  ask) and is named for W8, not built here.
 - **`family_client.md`'s `family_name` had no producer** when this was
   written, and W2's listing needs it. **Resolved 2026-09-11:** F0 landed
   `client::record::family_name`, and W2's index and `doc show` consume it;
@@ -630,7 +670,10 @@ seam — federation, the wire, cross-box routing), `test matrix`,
   names) is what bounds the damage. Whether a card older than N days
   should be ignored is deliberately open — wall clocks are the reason
   (`docs/replication.md`, Honesty).
-- **W6's live leg** waits on the cutover receiver; until then the any-box
-  property is an in-process matrix fact and a pending lane line. If the
-  receiver lands slowly, W5's no-address road still works against the
-  minting box the record names.
+- **W6's live leg** was expected to wait on the cutover receiver; the
+  receiver landed (C2), but the leg is blocked one layer down, by C3: a
+  first seal with no declared live peer trims the facts behind its
+  checkpoint, and the union lane reads the live log only. Until that gate
+  changes, the any-box property is an in-process matrix fact
+  (`invite_any_box`) and an `#[ignore]`d lane test; W5's no-address road
+  still works against the boxes the record names.

@@ -19,6 +19,8 @@
 use ::auth::{
 	db::{
 		DBAuth,
+		invite::{InviteSet, NodeGrant},
+		node::{JoinRequest, NodeInviteSet},
 		spine::{Op, Rows, Spine as AuthSpine, Stamped, adopt},
 	},
 	ends,
@@ -27,7 +29,7 @@ use ::auth::{
 };
 use client::union::{Cargo, Carried, Offer, wanted};
 use common::{
-	federation::{BoxEntry, Doc},
+	federation::{BoxEntry, Doc, Tier},
 	spine::Fact,
 	utils::LockRecover,
 };
@@ -99,9 +101,96 @@ fn union(from: &AuthSpine, to: &AuthSpine) -> Vec<Fact<Stamped>> {
 		.collect()
 }
 
-/// The whole roster as one comparable value — the savefile shape.
+/// The whole roster as one comparable value — the savefile shape, with the
+/// `HashMap`-fed arrays (`invites`, `joins`) sorted so two boxes are compared
+/// on content, not on insertion order.
 fn roster(db: &DBAuth) -> serde_json::Value {
-	serde_json::to_value(::auth::db::data::DBAuthData::from(db)).unwrap()
+	let mut v = serde_json::to_value(::auth::db::data::DBAuthData::from(db)).unwrap();
+	for key in ["invites", "joins", "users"] {
+		if let Some(arr) = v.get_mut(key).and_then(serde_json::Value::as_array_mut) {
+			arr.sort_by_key(|i| {
+				i.get("id")
+					.or_else(|| i.get("user"))
+					.and_then(serde_json::Value::as_str)
+					.map(str::to_owned)
+			});
+		}
+	}
+	v
+}
+
+/// **The invite is a fold, redeemable at any box** (W6,
+/// `docs/family_directory.md`): an admin creates a pending user (or a box
+/// grant) at one box; the fact unions to the other; redeeming **there** —
+/// no return trip — sets a claim, and the claim plus what it booked folds
+/// back. One link, two boxes, one answer: who it named.
+#[test]
+fn invite_any_box() {
+	let (_dir_a, mut a) = box_at("invite_any_a");
+	let (_dir_b, mut b) = box_at("invite_any_b");
+	a.new_user("john12", "john12", Role::Super).unwrap();
+
+	// ── a person: minted at north, redeemed at south ──
+	let member = a
+		.new_invite("john12", InviteSet {
+			user: "nina".into(),
+			..Default::default()
+		})
+		.unwrap();
+	let facts = union(&a.spine().unwrap(), &b.spine().unwrap());
+	b.absorb(&facts).unwrap();
+	b.redeem_invite(member.id, &member.secret, "", "nina's pass")
+		.expect("the box that only holds the fact redeems it");
+	assert!(b.login("nina", "nina's pass").is_ok());
+
+	let facts = union(&b.spine().unwrap(), &a.spine().unwrap());
+	a.absorb(&facts).unwrap();
+	assert!(a.login("nina", "nina's pass").is_ok());
+	assert_eq!(
+		a.invites[&member.id].claim.as_ref().map(|c| c.by.clone()),
+		Some("nina".to_owned()),
+		"north folds the claim south made"
+	);
+	assert_eq!(roster(&a), roster(&b), "one fold, two boxes");
+
+	// ── a box: minted at north, claimed at south, approved at north ──
+	let node = a
+		.new_node_invite("john12", NodeInviteSet {
+			grant: NodeGrant {
+				tier: Tier::Member,
+				household: "south".into(),
+				..Default::default()
+			},
+			max_age: 0,
+		})
+		.unwrap();
+	let facts = union(&a.spine().unwrap(), &b.spine().unwrap());
+	b.absorb(&facts).unwrap();
+	let pk = [11u8; 32];
+	let join = b
+		.redeem_node_invite(JoinRequest {
+			secret: node.secret.clone(),
+			node_pk: hex::encode(pk),
+			household: "east".into(),
+			..Default::default()
+		})
+		.expect("the box that only holds the fact claims it");
+	let facts = union(&b.spine().unwrap(), &a.spine().unwrap());
+	a.absorb(&facts).unwrap();
+	let waiting = a.get_joins("john12").unwrap();
+	assert_eq!(waiting.len(), 1, "north has the booking south took");
+	assert_eq!(waiting[0].name, join.name);
+	assert_eq!(
+		a.invites[&node.id].claim.as_ref().map(|c| c.by.clone()),
+		Some(hex::encode(pk)),
+		"and the link north minted now names that box's key"
+	);
+	assert_eq!(roster(&a), roster(&b));
+
+	// A replayed offer lands nothing new: the claim is a fact like any other.
+	let before = roster(&b);
+	assert_eq!(b.absorb(&facts).unwrap(), 0);
+	assert_eq!(roster(&b), before);
 }
 
 /// **One roster, two boxes, one fold.** A person created at north, unioned

@@ -374,10 +374,9 @@ async fn a_member_reads_the_doc() {
 			"POST",
 			"/fed/join",
 			&json!({
-				"id": minted["id"],
 				"secret": minted["secret"],
 				"node_pk": hex::encode(key(2)),
-				"addrs": ["https://south.example:4000"],
+				"at": ["https://south.example:4000"],
 			}),
 			None,
 		),
@@ -414,7 +413,7 @@ async fn a_member_reads_the_doc() {
 }
 
 #[tokio::test]
-async fn an_enrollment_secret_is_single_use() {
+async fn a_claim_names_one_box_and_a_second_box_is_refused() {
 	let (db, ceremony, _unrevoked) = household("single_use");
 	let admin = login_as(&db, &ceremony, "john12", "john12").await;
 
@@ -435,40 +434,66 @@ async fn an_enrollment_secret_is_single_use() {
 	assert_eq!(minted["root"].as_str().unwrap().len(), 64, "{minted}");
 	assert_eq!(minted["grant"]["tier"], json!("blind"));
 
-	let redeem = || {
+	let redeem = |pk: [u8; 32]| {
 		with_body(
 			"POST",
 			"/fed/join",
 			&json!({
-				"id": minted["id"],
 				"secret": minted["secret"],
-				"node_pk": hex::encode(key(2)),
-				"addrs": ["https://south.example:4000"],
+				"node_pk": hex::encode(pk),
+				"at": ["https://south.example:4000"],
 			}),
 			// Public: the box redeeming has no account here yet.
 			None,
 		)
 	};
 
-	let first = call(&db, &ceremony, redeem()).await;
+	let first = call(&db, &ceremony, redeem(key(2))).await;
 	assert_eq!(first.status(), StatusCode::OK);
 	let join = body_json(first).await;
 	assert_eq!(join["name"], json!(Doc::node_name(&key(2))));
 	assert_eq!(join["grant"]["tier"], json!("blind"));
 
-	let second = call(&db, &ceremony, redeem()).await;
+	// The same box re-posting is the same claim: one join, refreshed in
+	// place. Nothing was burned, so nothing has to be raced for.
+	let again = call(&db, &ceremony, redeem(key(2))).await;
+	assert_eq!(again.status(), StatusCode::OK, "idempotent by box key");
+
+	// A *different* box is refused by sentence — the secret already names
+	// someone, and a register does not hand the name back.
+	let second = call(&db, &ceremony, redeem(key(4))).await;
 	assert_eq!(
 		second.status(),
-		StatusCode::NOT_FOUND,
-		"the link is burned by presenting it, not by approving it \u{2014} and gone \
-		 is 404, never 403, so nobody goes looking at their permissions"
+		StatusCode::CONFLICT,
+		"the world's state says no, never a 403 that reads as a permissions bug"
+	);
+	let refused = String::from_utf8_lossy(
+		&axum::body::to_bytes(second.into_body(), usize::MAX)
+			.await
+			.unwrap(),
+	)
+	.to_string();
+	assert!(
+		refused.contains("another box"),
+		"the refusal names the reason: {refused}"
 	);
 
-	// And it is burned even though nobody has approved anything: exactly
-	// one join is waiting, and no invite is.
+	// And the link is claimed even though nobody has approved anything:
+	// exactly one join is waiting, and the link is still on the roster —
+	// named, and off the desk's outstanding list.
 	let db = db.rlock();
 	assert_eq!(db.joins.len(), 1);
-	assert!(db.invites.is_empty());
+	assert_eq!(db.invites.len(), 1);
+	assert_eq!(
+		db.invites
+			.values()
+			.next()
+			.unwrap()
+			.claim
+			.as_ref()
+			.map(|c| c.by.clone()),
+		Some(hex::encode(key(2)))
+	);
 	assert!(
 		ceremony
 			.doc()
@@ -561,7 +586,6 @@ async fn approving_through_the_door_enrols_at_the_offered_tier() {
 		.unwrap();
 	db.wlock()
 		.redeem_node_invite(auth::db::node::JoinRequest {
-			id: Some(id.id),
 			secret: id.secret,
 			node_pk: hex::encode(key(3)),
 			household: "east".into(),
@@ -615,12 +639,12 @@ async fn approving_through_the_door_enrols_at_the_offered_tier() {
 	assert!(db.rlock().joins.is_empty(), "the queue is worked");
 }
 
-/// **The record's invite is three fields** — `{root, secret, at?}` — so a
-/// box that pasted one has no id to present. The door finds the link by the
-/// secret alone, and the join it books is keyed under the link's real id
-/// either way.
+/// **The record's invite is three fields** — `{root, secret, at?}` — and a
+/// box that pasted one has nothing else to present. The door finds the link
+/// by the secret alone, and the join it books carries the link's real id for
+/// the approver's screen.
 #[tokio::test]
-async fn a_join_with_no_id_redeems_by_its_secret() {
+async fn a_join_redeems_by_its_secret() {
 	let (db, ceremony, _unrevoked) = household("bare_secret");
 	let minted = db
 		.wlock()
@@ -686,7 +710,6 @@ async fn caps_map_onto_the_record_booleans() {
 			.unwrap();
 		db.wlock()
 			.redeem_node_invite(auth::db::node::JoinRequest {
-				id: Some(minted.id),
 				secret: minted.secret,
 				node_pk: hex::encode(key(seed)),
 				household: "east".into(),
@@ -736,7 +759,6 @@ async fn the_flip_door_refuses_what_it_cannot_fence() {
 		let join = db
 			.wlock()
 			.redeem_node_invite(auth::db::node::JoinRequest {
-				id: Some(minted.id),
 				secret: minted.secret,
 				node_pk: hex::encode(key(4)),
 				at: vec!["https://south.example:4000".into()],

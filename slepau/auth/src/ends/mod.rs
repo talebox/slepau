@@ -754,11 +754,18 @@ mod tests {
 		assert_eq!(who["user"], json!("nina"));
 		assert_eq!(who["admin"], Value::Null, "a member, nothing more");
 
-		// The link is burned, and the password the admin never saw works.
-		assert_eq!(call(&db, redeem()).await.status(), StatusCode::FORBIDDEN);
+		// The link names nina for good: redeeming it again is the same claim —
+		// a fresh password on the one member — not a burn and not a second
+		// person (W6: pending users, not bearer coupons).
+		assert_eq!(
+			call(&db, redeem()).await.status(),
+			StatusCode::OK,
+			"the same claimant redeeming again is idempotent"
+		);
 		login_as(&db, "nina", "nina's pass").await;
 
-		// And the login is visible in auth's admin.
+		// And the logins are visible in auth's admin: two redemptions and the
+		// explicit login, all listed.
 		let db = db.rlock();
 		assert_eq!(
 			db.users
@@ -767,8 +774,8 @@ mod tests {
 				.rlock()
 				.sessions_live(get_secs())
 				.len(),
-			2,
-			"the redeem's token and the login's, both listed"
+			3,
+			"both redeem's tokens and the login's"
 		);
 	}
 

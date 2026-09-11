@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
 	DBAuth,
-	invite::{Invite, InviteId, InviteKind, NodeGrant, invite_age, mint_secret},
+	invite::{Claim, Invite, InviteId, InviteKind, NodeGrant, invite_age, mint_secret},
 	spine::{Op, Rows},
 };
 
@@ -95,16 +95,11 @@ impl From<&Invite> for NodeInviteView {
 ///
 /// The record's invite is `{root, secret, at?}`: no id, no tier, at most
 /// one address. The join body carries the record's spelling of the address,
-/// `at`, and nothing else — the pre-`family.md` `addrs` spelling is gone
-/// (W5's clean install).
+/// `at`, and nothing else — no id either (W6: the link is found by its
+/// secret alone, and the claim it leaves is keyed by the box's own key).
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct JoinRequest {
-	/// The invite id, when the poster carried one. A paste of the record's
-	/// `{root, secret, at?}` never does; this is the door the join body of an
-	/// older generation still knocks on, and [`DBAuth::node_invite_by_secret`]
-	/// is the live path.
-	pub id: Option<InviteId>,
 	pub secret: String,
 	/// The public half of the box key it minted for itself. It never sends
 	/// the secret half, and this box never asks for one.
@@ -208,6 +203,7 @@ impl DBAuth {
 			issuer: keeper.into(),
 			created: now,
 			expires: now + invite_age(v.max_age),
+			claim: None,
 		};
 		let out = NodeInviteSecret {
 			id: invite.id,
@@ -240,7 +236,7 @@ impl DBAuth {
 		let invites = self
 			.invites
 			.values()
-			.filter(|i| i.kind == InviteKind::Node && !i.expired(now));
+			.filter(|i| i.kind == InviteKind::Node && i.claim.is_none() && !i.expired(now));
 		Ok(DataSlice {
 			items: invites.clone().take(20).map(NodeInviteView::from).collect(),
 			total: invites.count(),
@@ -266,40 +262,48 @@ impl DBAuth {
 		Ok(())
 	}
 
-	/// **Burns the link and records the join.** The public door's whole job.
+	/// **Claims the link and records the join.** The public door's whole job.
 	///
 	/// One `&mut self` call, exactly like [`DBAuth::redeem_invite`], so two
-	/// boxes racing the same link produce one join and one refusal rather
-	/// than two boxes claiming one invite's tier.
+	/// boxes racing the same link cannot both name it: the first claim names
+	/// the link, and the same box re-posting is idempotent — one join, its
+	/// own fresh word about where it lives.
 	///
-	/// The link is found by its secret alone when the join posts the record's
-	/// `{root, secret, at?}` shape, and by its id when an older join body names
-	/// one — the three-field invite has no id to carry.
+	/// The record's `{root, secret, at?}` invite has no id, so the secret is
+	/// the lookup ([`DBAuth::node_invite_by_secret`]). A second box with a
+	/// different key is refused: the secret already names someone.
 	pub fn redeem_node_invite(&mut self, v: JoinRequest) -> Result<Join, DbError> {
 		let now = get_secs();
 		let node_pk = parse_node_pk(&v.node_pk)?;
 		let addrs = clean_addrs(v.at)?;
+		let invite = self.node_invite_by_secret(&v.secret, now)?;
+		let by = hex::encode(node_pk);
 
-		let (id, grant, issuer) = match v.id {
-			Some(id) => {
-				let invite = self.invites.get(&id).ok_or(DbError::NotFound)?;
-				if invite.expired(now) || invite.kind != InviteKind::Node {
-					return Err(DbError::NotFound);
-				}
-				invite.verify(&v.secret)?;
-				(id, invite.node.clone(), invite.issuer.to_owned())
-			},
-			None => self.node_invite_by_secret(&v.secret, now)?,
-		};
+		if let Some(claim) = &invite.claim {
+			if claim.declined {
+				return Err(DbError::Custom(
+					"That invite is closed — the join was declined or already signed in. \
+					 Ask the keeper for a fresh link."
+						.into(),
+				));
+			}
+			if claim.by != by {
+				return Err(DbError::Custom(format!(
+					"That invite already named another box ({}…). A fresh link enrolls \
+					 this one.",
+					&claim.by.get(..8).unwrap_or(&claim.by)
+				)));
+			}
+		}
 
 		let mut join = Join {
-			id,
+			id: invite.id,
 			name: Doc::node_name(&node_pk),
 			node_pk,
 			addrs,
 			household: v.household.trim().to_owned(),
-			grant,
-			issuer,
+			grant: invite.node.clone(),
+			issuer: invite.issuer.clone(),
 			at: now,
 		};
 		// **The screen and the click agree.** The approval screen reads
@@ -311,18 +315,26 @@ impl DBAuth {
 			join.grant.household = join.household.clone();
 		}
 
-		// Burned. Same write lock as the verify above it.
-		self.invites.remove(&join.id);
+		// The claim. Same write lock as the verify above it.
+		let mut claimed = invite;
+		claimed.claim = Some(Claim {
+			by,
+			// A re-claim by the same box keeps the link's first moment.
+			at: claimed.claim.as_ref().map_or(now, |c| c.at),
+			declined: false,
+		});
+		self.invites.insert(claimed.id, claimed.clone());
 		self.joins.insert(join.id, join.clone());
 		self.commit(
 			Rows {
-				invites_del: vec![join.id],
+				invites_put: vec![claimed.clone()],
 				joins_put: vec![join.clone()],
 				..Default::default()
 			},
-			vec![Op::NodeInviteRedeem {
-				id: join.id,
-				join: Box::new(join.clone()),
+			vec![Op::InviteClaim {
+				invite: Box::new(claimed),
+				user: None,
+				join: Some(Box::new(join.clone())),
 			}],
 			&join.name,
 		);
@@ -337,18 +349,14 @@ impl DBAuth {
 	/// the id path does once, paid per candidate instead of once. Not-found
 	/// and wrong-secret are the same answer, deliberately: a bare-secret
 	/// redeemer has no id to be wrong about.
-	fn node_invite_by_secret(
-		&self,
-		secret: &str,
-		now: u64,
-	) -> Result<(InviteId, NodeGrant, String), DbError> {
+	fn node_invite_by_secret(&self, secret: &str, now: u64) -> Result<Invite, DbError> {
 		let found = self
 			.invites
 			.values()
 			.filter(|i| i.kind == InviteKind::Node && !i.expired(now))
 			.find(|i| i.verify(secret).is_ok());
 		match found {
-			Some(invite) => Ok((invite.id, invite.node.clone(), invite.issuer.to_owned())),
+			Some(invite) => Ok(invite.clone()),
 			None => Err(DbError::NotFound),
 		}
 	}
@@ -371,30 +379,44 @@ impl DBAuth {
 		self.joins.get(&id).cloned().ok_or(DbError::NotFound)
 	}
 
-	/// **Is this join still booked?** Nobody's cookie, and no record either —
-	/// the answer is one bit.
+	/// **Is this box's claim still standing?** Nobody's cookie, and no record
+	/// either — the answer is one bit, keyed by the box's own public key.
 	///
 	/// The joining box has no account, so it cannot ask [`Self::get_join`];
 	/// and until it can ask *something*, a decline and a keeper who hasn't
-	/// clicked yet are the same 404 on `/fed/doc`. Existence is all it needs
-	/// to tell those apart, and existence is all this gives: the id was minted
-	/// onto a link that already travelled by text message, and the secret
-	/// burned at redemption.
-	pub fn join_pending(&self, id: InviteId) -> bool { self.joins.contains_key(&id) }
+	/// clicked yet are the same 404 on `/fed/doc`. The key is the one name the
+	/// box keeps across a reboot ([`Self::redeem_node_invite`] claims by it),
+	/// so a resumed wait can tell those apart too. Existence only: the record
+	/// names a key, a tier and a household, and none of that is owed to
+	/// whoever guesses a key.
+	pub fn claim_pending(&self, node_pk: &str) -> bool {
+		self.invites.values().any(|i| {
+			i.claim
+				.as_ref()
+				.is_some_and(|c| !c.declined && c.by == node_pk)
+		})
+	}
 
 	/// Forgets a join — after it was signed into the doc, or because a human
-	/// declined it. Either way the secret is already gone.
+	/// declined it. Either way the link is closed: a re-post books nothing, it
+	/// earns the sentence that says why. The link itself is a tombstone only
+	/// at expiry or withdrawal — the roster keeps the fact that it named this
+	/// box.
 	pub fn del_join(&mut self, keeper: &str, id: InviteId) -> Result<(), DbError> {
 		self.assert_super(keeper)?;
 		self.joins.remove(&id).ok_or(DbError::NotFound)?;
-		self.commit(
-			Rows {
-				joins_del: vec![id],
-				..Default::default()
-			},
-			vec![Op::JoinDel { id }],
-			keeper,
-		);
+		let mut rows = Rows {
+			joins_del: vec![id],
+			..Default::default()
+		};
+		if let Some(mut invite) = self.invites.get(&id).cloned() {
+			if let Some(claim) = &mut invite.claim {
+				claim.declined = true;
+			}
+			self.invites.insert(id, invite.clone());
+			rows.invites_put.push(invite);
+		}
+		self.commit(rows, vec![Op::JoinDel { id }], keeper);
 		Ok(())
 	}
 }

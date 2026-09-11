@@ -210,8 +210,9 @@ pub fn router(state: AppState) -> Router {
 		// Public invite doors, rate limited with /login below.
 		//
 		// `/fed/join` is public for the same reason `/invite` is: the box
-		// presenting the secret has no account yet. It burns the secret and
-		// enrols nothing — a human holding root still has to sign.
+		// presenting the secret has no account yet. It claims the link (W6 —
+		// pending, not burned) and enrols nothing — a human holding root still
+		// has to sign.
 		.route("/invite", get(ends::invite_peek).post(ends::invite_redeem))
 		.merge(ends::fed::public_routes())
 		// The request limiter :)

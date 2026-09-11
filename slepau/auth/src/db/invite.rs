@@ -1,21 +1,30 @@
-//! Single-use enrollment links — for members, and for **nodes**.
+//! Pending enrollments — for members, and for **nodes** (W6 of
+//! `docs/family_directory.md`; `docs/replication.md`, "Identity under
+//! replication").
 //!
-//! An admin mints one; the link carries the record's proquint id *and* a
-//! high-entropy secret. The DB only ever holds an argon2 hash of that
-//! secret, so a stolen snapshot can't redeem anything, and the id keeps the
-//! lookup O(1) instead of a scan-and-verify over every outstanding invite.
+//! An admin mints one; the DB holds an argon2 hash of a high-entropy
+//! secret, and the link names its target: a username for a person, nothing
+//! for a box. Redemption **claims** the link — it does not burn it: the
+//! pending fact goes with the roster (every box folds it), and the claim is
+//! a register merged by `(counter, author)`. The first claim names the
+//! link; the same claimant redeeming again is idempotent (one member, one
+//! join), and a different claimant is refused because the secret already
+//! names someone.
 //!
-//! Redemption is a single `&mut self` call, which is what makes "single
-//! use" true under concurrency: find, verify, create, burn all happen
-//! inside one write lock on the DB.
+//! So there is no single-use race to lose: two boxes may each redeem the
+//! same secret offline, and the fold agrees on the one it named. What the
+//! old burn bought, the claim bounds differently — the claim fixes *who* the
+//! link names, the expiry bounds how long it is worth anything, and the
+//! admin's withdrawal (a tombstone, [`Op::InviteDel`]) ends it early — and
+//! after a decline the link is spent for everyone.
 //!
 //! ## One mechanism, two things it enrolls
 //!
 //! The join ceremony ([`super::node`]) wanted exactly this shape, so it got
 //! *this* one rather than a second: [`InviteKind::Node`] is a third kind in
 //! the same record, in the same map, minted by the same [`mint_secret`] and
-//! burned by the same `remove`. A parallel implementation would have been
-//! two places for "single use" to stop being true, and only one of them
+//! claimed the same way. A parallel implementation would have been two
+//! places for "already claimed" to stop being true, and only one of them
 //! would have had the concurrency test.
 //!
 //! What differs is only what the invite *carries*: a member invite names
@@ -115,6 +124,26 @@ impl NodeGrant {
 	pub(crate) fn is_default(&self) -> bool { *self == Self::default() }
 }
 
+/// **Who a link named**, once someone redeemed it (W6).
+///
+/// Not a burn: the pending fact keeps its secret hash, target and expiry,
+/// and the claim records the one identity the link now names — a username
+/// for a person, the 64-hex box key for a box. Claims merge by
+/// `(counter, author)` across boxes, and the earliest claimant wins: a
+/// second claimant loses because the secret already names someone.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct Claim {
+	/// The claimant: a username for a person, the box key (hex) for a box.
+	pub by: String,
+	/// Second the first claim was made.
+	pub at: u64,
+	/// Closed by a human: the join was declined, or already signed in and
+	/// cleaned up. The link is spent — redeeming it again is a refusal with a
+	/// sentence, never a re-book.
+	pub declined: bool,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Invite {
 	pub id: InviteId,
@@ -137,6 +166,12 @@ pub struct Invite {
 	pub issuer: String,
 	pub created: u64,
 	pub expires: u64,
+	/// The redemption this link named, once one has (W6). `None` is an
+	/// outstanding link; `Some` is a pending user — or a closed one.
+	/// Defaulted + skipped so a savefile or fact from before W6 reads, and a
+	/// never-claimed link still serializes to the bytes it always did.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub claim: Option<Claim>,
 }
 
 impl Invite {
@@ -334,6 +369,7 @@ impl DBAuth {
 			issuer: admin.into(),
 			created: now,
 			expires: now + invite_age(v.max_age),
+			claim: None,
 		};
 		let out = InviteSecret {
 			id: invite.id,
@@ -367,7 +403,7 @@ impl DBAuth {
 		let invites = self
 			.invites
 			.values()
-			.filter(|i| i.kind != InviteKind::Node && !i.expired(now));
+			.filter(|i| i.kind != InviteKind::Node && i.claim.is_none() && !i.expired(now));
 
 		Ok(DataSlice {
 			items: invites.clone().take(10).map(InviteView::from).collect(),
@@ -400,7 +436,7 @@ impl DBAuth {
 		let mut out: Vec<DeskInvite> = self
 			.invites
 			.values()
-			.filter(|i| !i.expired(now))
+			.filter(|i| i.claim.is_none() && !i.expired(now))
 			.filter(|i| boxes_too || i.kind != InviteKind::Node)
 			.map(|i| DeskInvite {
 				id: i.id,
@@ -456,14 +492,19 @@ impl DBAuth {
 		})
 	}
 
-	/// Redeems an invite and burns it.
+	/// **Claims an invite for a person** — sets a password, enrolls the
+	/// device (the session the caller mints), idempotent by username.
 	///
 	/// Returns what [`DBAuth::login`] returns so the caller mints the very
 	/// same cookie — an invitee lands logged in, indistinguishable from
 	/// someone who typed a password into `/login`.
 	///
-	/// The invite is only burned once the user exists (or the reset went
-	/// through): a bad password bounces off it and the link still works.
+	/// The claim is only set once the user exists (or the reset went
+	/// through): a bad password bounces off the link and nothing is named.
+	/// Redeeming a link that already named **the same person** again is the
+	/// same claim — a fresh password, one member, not a second. A different
+	/// claimant is refused: the secret already names someone, and no single
+	/// race may take a name away from the person it named.
 	pub fn redeem_invite(
 		&mut self,
 		id: InviteId,
@@ -473,60 +514,106 @@ impl DBAuth {
 	) -> Result<(User, usize), DbError> {
 		let now = get_secs();
 
-		let (kind, user, claims) = {
-			let invite = self.invites.get(&id).ok_or(DbError::NotFound)?;
-			if invite.expired(now) {
-				return Err(DbError::NotFound);
-			}
-			invite.verify(secret)?;
-			(
-				invite.kind,
-				if invite.user.is_empty() {
-					user.to_owned()
-				} else {
-					invite.user.to_owned()
-				},
-				invite.claims.to_owned(),
-			)
-		};
+		let invite = self.invites.get(&id).cloned().ok_or(DbError::NotFound)?;
+		if invite.expired(now) {
+			return Err(DbError::NotFound);
+		}
+		invite.verify(secret)?;
+		if invite.kind == InviteKind::Node {
+			// A box does not enrol by picking a password — its door is
+			// `/fed/join`.
+			return Err(DbError::NotFound);
+		}
 
-		match kind {
-			InviteKind::Enroll => {
-				// The quiet insert: the whole act — burn, member, claims —
-				// commits as one entry below.
-				self.insert_user(&user, pass, Role::Member)?;
-				if !claims.is_empty() {
+		// The name the link names: the admin's when they picked one, the
+		// invitee's own otherwise.
+		let user = if invite.user.is_empty() {
+			user.to_owned()
+		} else {
+			invite.user.to_owned()
+		};
+		if let Some(claim) = &invite.claim {
+			if claim.by != user {
+				return Err(DbError::Custom(format!(
+					"That invite already named '{}'. Ask the admin for a fresh link.",
+					claim.by
+				)));
+			}
+			if claim.declined {
+				return Err(DbError::Custom(
+					"That invite was used and closed. Ask the admin for a fresh link.".into(),
+				));
+			}
+		}
+
+		// The member the claim leaves behind: a new record, or the same
+		// person setting a fresh password (idempotent by username). A taken
+		// name still loses to nobody — the one field a link writes is its own
+		// named user's password.
+		let held = self.users.get(&user).is_some();
+		match invite.kind {
+			InviteKind::Enroll => match &invite.claim {
+				// A fresh link. An open link whose name someone already holds
+				// is refused (one map makes the name unique), and nothing was
+				// named.
+				None if held => return Err(DbError::UserTaken),
+				// …and a name nobody holds is created, claims and all.
+				None => {
+					self.insert_user(&user, pass, Role::Member)?;
+					if !invite.claims.is_empty() {
+						let u = self.users.get(&user).ok_or(DbError::NotFound)?;
+						u.wlock().claims = invite.claims.clone();
+					}
+				},
+				// Already named: the same person at another box, or a second
+				// run — one record, a fresh password. No revoke: the original
+				// reset-link path did not revoke either, and the person
+				// redeeming is the person the link names.
+				Some(_) if held => {
 					let u = self.users.get(&user).ok_or(DbError::NotFound)?;
-					u.wlock().claims = claims;
-				}
+					u.wlock().reset_pass(None, pass)?;
+				},
+				// A claim fact whose user fact this box somehow lacks (a repair
+				// ahead of the union): create the record the claim names.
+				Some(_) => {
+					self.insert_user(&user, pass, Role::Member)?;
+					if !invite.claims.is_empty() {
+						let u = self.users.get(&user).ok_or(DbError::NotFound)?;
+						u.wlock().claims = invite.claims.clone();
+					}
+				},
 			},
 			InviteKind::Reset => {
 				let u = self.users.get(&user).ok_or(DbError::NotFound)?;
 				u.wlock().reset_pass(None, pass)?;
 			},
-			// A box does not enrol by picking a password — its door is
-			// `/fed/join`.
-			InviteKind::Node => return Err(DbError::NotFound),
+			InviteKind::Node => unreachable!("refused above"),
 		}
-
-		// Burned. Same write lock as everything above it, so two racing
-		// redemptions can't both get here.
-		self.invites.remove(&id);
 
 		let post = {
 			let u = self.users.get(&user).ok_or(DbError::NotFound)?;
 			let u = u.rlock();
 			u.clone()
 		};
+		// The same write lock as everything above it, so two racing
+		// redemptions cannot both name the link.
+		let mut claimed = invite.clone();
+		claimed.claim = Some(Claim {
+			by: user.clone(),
+			at: invite.claim.as_ref().map_or(now, |c| c.at),
+			declined: false,
+		});
+		self.invites.insert(id, claimed.clone());
 		self.commit(
 			Rows {
-				invites_del: vec![id],
+				invites_put: vec![claimed.clone()],
 				users_put: vec![post.clone()],
 				..Default::default()
 			},
-			vec![Op::InviteRedeem {
-				id,
-				user: Box::new(post.clone()),
+			vec![Op::InviteClaim {
+				invite: Box::new(claimed),
+				user: Some(Box::new(post.clone())),
+				join: None,
 			}],
 			&user,
 		);

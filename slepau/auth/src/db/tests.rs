@@ -189,9 +189,22 @@ fn invite_redeems_once_and_only_once() {
 	assert!(
 		db.redeem_invite(id, &secret, "nico", "nico's pass")
 			.is_err(),
-		"the link is burned"
+		"the link already named nina, and a register doesn't hand the name back"
 	);
-	assert!(db.invites.is_empty());
+	assert_eq!(
+		db.invites[&id].claim.as_ref().map(|c| c.by.as_str()),
+		Some("nina"),
+		"claimed, not burned"
+	);
+	// The same person redeeming the same link again is idempotent: one
+	// member, a fresh password.
+	assert!(
+		db.redeem_invite(id, &secret, "nina", "nina's new pass")
+			.is_ok()
+	);
+	assert!(db.login("nina", "nina's new pass").is_ok());
+	assert!(db.login("nina", "nina's pass").is_err());
+	assert_eq!(db.users.len(), 3, "still exactly one nina");
 }
 
 #[test]
@@ -201,7 +214,7 @@ fn invite_is_single_use_under_concurrency() {
 	let db = Arc::new(RwLock::new(db));
 
 	// Every racer asks for a *different* username, so what stops the
-	// losers is the burned invite and not a name collision.
+	// losers is the first claim and not a name collision.
 	let racers: Vec<_> = (0..8)
 		.map(|i| {
 			let db = db.clone();
@@ -219,10 +232,13 @@ fn invite_is_single_use_under_concurrency() {
 		.map(|r| r.join().unwrap())
 		.filter(|won| *won)
 		.count();
-	assert_eq!(won, 1, "exactly one of eight racers redeems");
+	assert_eq!(won, 1, "exactly one of eight racers names the link");
 
 	let db = db.rlock();
-	assert!(db.invites.is_empty());
+	assert!(
+		db.invites[&id].claim.is_some(),
+		"the link is claimed, not burned"
+	);
 	assert_eq!(
 		DBAuthStats::from(&*db).users,
 		3,
@@ -698,13 +714,13 @@ fn node_invite(db: &mut DBAuth, tier: Tier) -> (invite::InviteId, String) {
 }
 
 #[test]
-fn a_node_invite_is_single_use_under_concurrency() {
+fn a_node_invite_books_one_join_under_concurrency() {
 	let mut db = household();
 	let (id, secret) = node_invite(&mut db, Tier::Blind);
 	let db = Arc::new(RwLock::new(db));
 
 	// Every racer presents a *different* node key, so what stops the losers
-	// is the burned secret and not a name collision.
+	// is the first claim and not a name collision.
 	let racers: Vec<_> = (0..8u8)
 		.map(|i| {
 			let db = db.clone();
@@ -712,7 +728,6 @@ fn a_node_invite_is_single_use_under_concurrency() {
 			std::thread::spawn(move || {
 				db.wlock()
 					.redeem_node_invite(JoinRequest {
-						id: Some(id),
 						secret,
 						node_pk: hex::encode(node_key(i + 1)),
 						..Default::default()
@@ -727,21 +742,77 @@ fn a_node_invite_is_single_use_under_concurrency() {
 		.map(|r| r.join().unwrap())
 		.filter(|won| *won)
 		.count();
-	assert_eq!(won, 1, "exactly one of eight boxes redeems");
+	assert_eq!(won, 1, "exactly one of eight boxes claims the link");
 
 	let db = db.rlock();
-	assert!(db.invites.is_empty(), "and the link is gone");
-	assert_eq!(db.joins.len(), 1);
+	assert_eq!(db.joins.len(), 1, "one secret books one join");
+	assert!(db.invites[&id].claim.is_some(), "and the link stays, named");
+}
+
+/// **The same secret and key twice books one join.** A box that re-posts
+/// (a reboot, a retry, a moved address) is the same claim: the booking is
+/// refreshed in place, never duplicated, and the link still names it.
+#[test]
+fn redeeming_the_same_secret_and_key_twice_books_one_join() {
+	let mut db = household();
+	let (id, secret) = node_invite(&mut db, Tier::Member);
+	let pk = hex::encode(node_key(21));
+
+	let first = db
+		.redeem_node_invite(JoinRequest {
+			secret: secret.clone(),
+			node_pk: pk.clone(),
+			at: vec!["https://first.example:4000".into()],
+			household: "east".into(),
+			..Default::default()
+		})
+		.unwrap();
+	let second = db
+		.redeem_node_invite(JoinRequest {
+			secret: secret.clone(),
+			node_pk: pk.clone(),
+			at: vec!["https://moved.example:4000".into()],
+			household: "east".into(),
+			..Default::default()
+		})
+		.expect("the same box re-claiming is idempotent");
+
+	assert_eq!(first.id, second.id);
+	assert_eq!(db.joins.len(), 1, "one join, not two");
+	assert_eq!(
+		db.joins[&id].addrs,
+		vec!["https://moved.example:4000".to_string()],
+		"and the booking carries the box's latest word"
+	);
+	assert_eq!(
+		db.invites[&id].claim.as_ref().map(|c| c.by.clone()),
+		Some(pk),
+		"the link names the box key"
+	);
+
+	// A *different* key is refused: the secret already names someone.
+	let refused = db.redeem_node_invite(JoinRequest {
+		secret,
+		node_pk: hex::encode(node_key(22)),
+		..Default::default()
+	});
+	match refused {
+		Err(DbError::Custom(why)) => assert!(
+			why.contains("another box"),
+			"the refusal says the link named someone: {why}"
+		),
+		other => panic!("a second key must be refused by sentence: {other:?}"),
+	}
+	assert_eq!(db.joins.len(), 1, "and books no second join");
 }
 
 #[test]
 fn a_node_invite_carries_its_tier_to_the_join() {
 	let mut db = household();
-	let (id, secret) = node_invite(&mut db, Tier::Blind);
+	let (_, secret) = node_invite(&mut db, Tier::Blind);
 
 	let join = db
 		.redeem_node_invite(JoinRequest {
-			id: Some(id),
 			secret,
 			node_pk: hex::encode(node_key(9)),
 			at: vec!["  https://south.example:4000 ".into(), "  ".into()],
@@ -772,11 +843,10 @@ fn a_node_invite_carries_its_tier_to_the_join() {
 #[test]
 fn the_boxs_own_household_beats_the_invites_suggestion() {
 	let mut db = household();
-	let (id, secret) = node_invite(&mut db, Tier::Member);
+	let (_, secret) = node_invite(&mut db, Tier::Member);
 
 	let join = db
 		.redeem_node_invite(JoinRequest {
-			id: Some(id),
 			secret,
 			node_pk: hex::encode(node_key(11)),
 			household: "  cousins \n".into(),
@@ -796,22 +866,21 @@ fn the_boxs_own_household_beats_the_invites_suggestion() {
 	);
 }
 
-/// **The record's invite has no id** (`{root, secret, at?}`), so the secret
-/// is the lookup: one verify per live link instead of one lookup by id. The
-/// join comes out under the invite's real id, which is what the approval and
-/// the desk screen key on.
+/// **The record's invite has no id**, so the secret is the lookup: one
+/// verify per live link instead of one lookup by id. The join comes out
+/// under the invite's real id, and the claim names the box's key.
 #[test]
-fn a_bare_secret_finds_its_link_without_an_id() {
+fn a_secret_finds_its_link_without_an_id() {
 	let mut db = household();
 	let (id, secret) = node_invite(&mut db, Tier::Member);
 	// A second live link, so the scan has to pick the right one.
 	let (_, other_secret) = node_invite(&mut db, Tier::Blind);
 
+	let pk = hex::encode(node_key(13));
 	let join = db
 		.redeem_node_invite(JoinRequest {
-			id: None,
 			secret: secret.clone(),
-			node_pk: hex::encode(node_key(13)),
+			node_pk: pk.clone(),
 			household: "east".into(),
 			..Default::default()
 		})
@@ -819,13 +888,18 @@ fn a_bare_secret_finds_its_link_without_an_id() {
 
 	assert_eq!(join.id, id, "the join is booked under the link's real id");
 	assert_eq!(join.grant.tier, Tier::Member);
-	assert!(
-		!db.invites.values().any(|i| i.verify(&secret).is_ok()),
-		"the secret burned"
+	assert_eq!(
+		db.invites[&id].claim.as_ref().map(|c| c.by.clone()),
+		Some(pk),
+		"the link names the box"
 	);
 	assert!(
 		db.invites.values().any(|i| i.verify(&other_secret).is_ok()),
 		"the other link is untouched"
+	);
+	assert!(
+		db.invites[&id].verify(&secret).is_ok(),
+		"and the claimed link keeps its secret hash — the claim is the gate"
 	);
 }
 
@@ -837,7 +911,6 @@ fn a_bare_secret_that_matches_nothing_is_refused() {
 	let (id, _) = node_invite(&mut db, Tier::Member);
 	assert!(
 		db.redeem_node_invite(JoinRequest {
-			id: None,
 			secret: "not the secret".into(),
 			node_pk: hex::encode(node_key(15)),
 			..Default::default()
@@ -846,7 +919,7 @@ fn a_bare_secret_that_matches_nothing_is_refused() {
 	);
 	assert!(
 		db.invites.contains_key(&id),
-		"a bounced attempt burns nothing"
+		"a bounced attempt claims nothing"
 	);
 }
 
@@ -857,10 +930,9 @@ fn a_bare_secret_that_matches_nothing_is_refused() {
 #[test]
 fn the_join_reads_the_joiners_at_and_not_the_old_addrs() {
 	let mut db = household();
-	let (id, secret) = node_invite(&mut db, Tier::Member);
+	let (_, secret) = node_invite(&mut db, Tier::Member);
 
 	let at: JoinRequest = serde_json::from_value(json!({
-		"id": id.to_string(),
 		"secret": secret,
 		"node_pk": hex::encode(node_key(17)),
 		"at": ["https://at.example:4000"],
@@ -870,9 +942,8 @@ fn the_join_reads_the_joiners_at_and_not_the_old_addrs() {
 	let join = db.redeem_node_invite(at).unwrap();
 	assert_eq!(join.addrs, vec!["https://at.example:4000"]);
 
-	let (id, secret) = node_invite(&mut db, Tier::Member);
+	let (_, secret) = node_invite(&mut db, Tier::Member);
 	let old: JoinRequest = serde_json::from_value(json!({
-		"id": id.to_string(),
 		"secret": secret,
 		"node_pk": hex::encode(node_key(19)),
 		"addrs": ["https://addrs.example:4000"],
@@ -910,7 +981,6 @@ fn a_node_invite_needs_a_household_and_a_real_key() {
 	let (id, secret) = node_invite(&mut db, Tier::Member);
 	assert!(
 		db.redeem_node_invite(JoinRequest {
-			id: Some(id),
 			secret: secret.clone(),
 			node_pk: hex::encode([0u8; 32]),
 			..Default::default()
@@ -919,7 +989,6 @@ fn a_node_invite_needs_a_household_and_a_real_key() {
 	);
 	assert!(
 		db.redeem_node_invite(JoinRequest {
-			id: Some(id),
 			secret,
 			node_pk: "not hex".into(),
 			..Default::default()
@@ -928,7 +997,7 @@ fn a_node_invite_needs_a_household_and_a_real_key() {
 	);
 	assert!(
 		db.invites.contains_key(&id),
-		"a bounced attempt doesn't burn the link"
+		"a bounced attempt claims nothing"
 	);
 }
 

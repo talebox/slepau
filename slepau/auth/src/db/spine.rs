@@ -35,7 +35,7 @@
 //! head folds by replay ([`DBAuth::apply`]).
 
 use std::{
-	collections::BTreeMap,
+	collections::{BTreeMap, BTreeSet},
 	path::{Path, PathBuf},
 	sync::{Arc, RwLock},
 };
@@ -60,7 +60,7 @@ use serde_json::Value;
 use super::{
 	DBAuth, MAX_AGE_DEFAULT, Settings,
 	data::{DB_VERSION, DBAuthData},
-	invite::{Invite, InviteId},
+	invite::{Claim, Invite, InviteId, InviteKind},
 	node::Join,
 };
 use crate::user::User;
@@ -270,10 +270,21 @@ pub enum Op {
 	InvitePrune {
 		ids: Vec<InviteId>,
 	},
-	/// The link burned and the member it left behind.
-	InviteRedeem {
-		id: InviteId,
-		user: Box<User>,
+	/// **A link redeemed (W6).** Not a burn: the invite's post-state carries
+	/// the [`Claim`] the redemption named, the person is the member it left
+	/// behind, and the join is the booking a box made. The claim is a
+	/// register — the earliest claimant wins by `(counter, author)` — so a
+	/// second claimant loses to the one the secret already names. Closed by
+	/// [`Op::JoinDel`], which is both the decline and the after-approval
+	/// cleanup.
+	InviteClaim {
+		invite: Box<Invite>,
+		/// A person redeemed: the member it created or re-passworded.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		user: Option<Box<User>>,
+		/// A box redeemed: the join it booked.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		join: Option<Box<Join>>,
 	},
 	NodeInviteNew {
 		invite: Box<Invite>,
@@ -281,12 +292,8 @@ pub enum Op {
 	NodeInviteDel {
 		id: InviteId,
 	},
-	/// The link burned and the join it booked — "who minted the invite
-	/// that admitted this box" reads off this entry and its invite's.
-	NodeInviteRedeem {
-		id: InviteId,
-		join: Box<Join>,
-	},
+	/// A join closed: a human declined it, or the approval signed it in.
+	/// The register it claimed closes with it — the link is spent either way.
 	JoinDel {
 		id: InviteId,
 	},
@@ -416,7 +423,9 @@ enum Fields {
 fn fields_of(op: &Op) -> Option<(&User, Fields)> {
 	Some(match op {
 		Op::UserNew { user } | Op::NameReclaim { user } => (user, Fields::All),
-		Op::InviteRedeem { user, .. } => (user, Fields::All),
+		Op::InviteClaim {
+			user: Some(user), ..
+		} => (user, Fields::All),
 		Op::UserMod { user } => (user, Fields::Mod),
 		Op::UserSelfMod { user } => (user, Fields::Claims),
 		Op::PassReset { user } => (user, Fields::Pass),
@@ -500,8 +509,12 @@ fn absorb_fields(acc: &mut User, op: &Op) {
 /// For each person: a tombstone (`UserDel`) wins over every fact older than
 /// it; a newer record fact revives the name (that is what `NameReclaim`
 /// is), and every fact's `revoked_at` is max-merged so the watermark only
-/// grows. For each invite and join: the newest fact about that id decides
-/// whether it exists, so a re-delivered burn cannot resurrect a link.
+/// grows. For each invite: the newest fact decides whether the link lives,
+/// and its claim is the earliest claimant — one link, one name. A join is
+/// the winning claim's booking, unless a [`Op::JoinDel`] closed the
+/// register. A `JoinDel` cannot be undone by a later claim: the declined (or
+/// already-signed-in) claimant is still the earliest, so no later claimant
+/// can win, and a re-post earns a sentence rather than a booking.
 ///
 /// The per-user fields are assembled by walking the person's facts in
 /// `(counter, author, op_id)` order and letting each fact write the fields
@@ -558,9 +571,18 @@ pub fn fold_auth(facts: &[Fact<Stamped>]) -> DBAuthData {
 	data.users = users;
 
 	// ── invites ──
-	// One entry per link id, newest fact wins: `Some` is an insert, `None`
-	// a burn or a delete.
+	// The link's own life: insert, tombstone, prune — newest fact wins per
+	// id. A claim is *not* a tombstone (W6): the pending fact stays, and the
+	// claim is what changed.
 	let mut links: BTreeMap<u32, Vec<(Order, Option<&Invite>)>> = BTreeMap::new();
+	// The claims, per link. Grouped by claimant; the earliest claimant wins
+	// by `(counter, author, op)`, and that claimant's newest fact is the
+	// value — a box re-claiming with a newer address updates itself, never
+	// loses to itself.
+	let mut claims: BTreeMap<u32, Vec<(Order, &Fact<Stamped>)>> = BTreeMap::new();
+	// Closed registers: a `JoinDel` is the decline and the after-approval
+	// cleanup, and the link is spent either way.
+	let mut closed: BTreeSet<u32> = BTreeSet::new();
 	for fact in facts {
 		let order = order(fact);
 		match &fact.op.op {
@@ -570,10 +592,7 @@ pub fn fold_auth(facts: &[Fact<Stamped>]) -> DBAuthData {
 					.or_default()
 					.push((order, Some(invite)));
 			},
-			Op::InviteDel { id }
-			| Op::NodeInviteDel { id }
-			| Op::InviteRedeem { id, .. }
-			| Op::NodeInviteRedeem { id, .. } => {
+			Op::InviteDel { id } | Op::NodeInviteDel { id } => {
 				links.entry(id.inner()).or_default().push((order, None));
 			},
 			Op::InvitePrune { ids } => {
@@ -584,37 +603,82 @@ pub fn fold_auth(facts: &[Fact<Stamped>]) -> DBAuthData {
 						.push((order.clone(), None));
 				}
 			},
+			Op::InviteClaim { invite, .. } => {
+				claims
+					.entry(invite.id.inner())
+					.or_default()
+					.push((order, fact));
+			},
+			Op::JoinDel { id } => {
+				closed.insert(id.inner());
+			},
 			_ => {},
 		}
 	}
-	for (_, mut said) in links {
+	// One winner per link: the earliest claimant, with that claimant's
+	// newest word.
+	struct Claimed<'a> {
+		first: Order,
+		latest: Order,
+		invite: &'a Invite,
+		join: Option<&'a Join>,
+	}
+	let mut winners: BTreeMap<u32, Claimed> = BTreeMap::new();
+	for (id, said) in &claims {
+		let mut groups: BTreeMap<&str, Claimed> = BTreeMap::new();
+		for (order, fact) in said {
+			let Op::InviteClaim { invite, join, .. } = &fact.op.op else {
+				continue;
+			};
+			let Some(claim) = &invite.claim else { continue };
+			match groups.get_mut(claim.by.as_str()) {
+				Some(held) => {
+					if *order < held.first {
+						held.first = order.clone();
+					}
+					if *order > held.latest {
+						held.latest = order.clone();
+						held.invite = invite;
+						held.join = join.as_deref();
+					}
+				},
+				None => {
+					groups.insert(&claim.by, Claimed {
+						first: order.clone(),
+						latest: order.clone(),
+						invite,
+						join: join.as_deref(),
+					});
+				},
+			}
+		}
+		if let Some(winner) = groups.into_values().min_by(|a, b| a.first.cmp(&b.first)) {
+			winners.insert(*id, winner);
+		}
+	}
+	for (id, mut said) in links {
 		said.sort_by(|a, b| a.0.cmp(&b.0));
 		if let Some((_, Some(invite))) = said.last() {
-			data.invites.push((*invite).clone());
+			let mut row = (*invite).clone();
+			if let Some(winner) = winners.get(&id) {
+				let mut claim = winner.invite.claim.clone().unwrap_or_default();
+				claim.declined = closed.contains(&id);
+				row.claim = Some(claim);
+			}
+			data.invites.push(row);
 		}
 	}
 
 	// ── joins ──
-	let mut joins: BTreeMap<u32, Vec<(Order, Option<&Join>)>> = BTreeMap::new();
-	for fact in facts {
-		let order = order(fact);
-		match &fact.op.op {
-			Op::NodeInviteRedeem { join, .. } => {
-				joins
-					.entry(join.id.inner())
-					.or_default()
-					.push((order, Some(join)));
-			},
-			Op::JoinDel { id } => {
-				joins.entry(id.inner()).or_default().push((order, None));
-			},
-			_ => {},
+	// The winning claim's booking, unless the register was closed. Nothing
+	// else is a join: a claim names the link, so a second claimant's booking
+	// loses with it.
+	for (id, winner) in winners {
+		if closed.contains(&id) {
+			continue;
 		}
-	}
-	for (_, mut said) in joins {
-		said.sort_by(|a, b| a.0.cmp(&b.0));
-		if let Some((_, Some(join))) = said.last() {
-			data.joins.push((*join).clone());
+		if let Some(join) = winner.join {
+			data.joins.push(join.clone());
 		}
 	}
 
@@ -814,16 +878,22 @@ impl DBAuth {
 					self.invites.remove(id);
 				}
 			},
-			Op::InviteRedeem { id, user } => {
-				self.invites.remove(id);
-				self.upsert_user(user);
-			},
-			Op::NodeInviteRedeem { id, join } => {
-				self.invites.remove(id);
-				self.joins.insert(join.id, (**join).clone());
+			Op::InviteClaim { invite, user, join } => {
+				self.invites.insert(invite.id, (**invite).clone());
+				if let Some(user) = user {
+					self.upsert_user(user);
+				}
+				if let Some(join) = join {
+					self.joins.insert(join.id, (**join).clone());
+				}
 			},
 			Op::JoinDel { id } => {
 				self.joins.remove(id);
+				if let Some(invite) = self.invites.get_mut(id) {
+					if let Some(claim) = &mut invite.claim {
+						claim.declined = true;
+					}
+				}
 			},
 		}
 	}
@@ -1139,6 +1209,14 @@ pub fn adopt(db: &mut DBAuth, spine: Spine) { adopt_data(db, spine, Vec::new());
 /// ride into the spine's table with the roster, so a restored box's family
 /// choices come back as facts. The roster is always the DB's own — in the
 /// boot path the ladder's ops-since have already been applied to it.
+///
+/// **The import becomes facts, not just rows.** A row with no fact behind it
+/// is a row this box's own union receiver deletes the first time it adopts a
+/// peer's facts ([`DBAuth::absorb_facts`] rebuilds the in-memory DB from the
+/// fold), so a savefile-era roster would erase itself the moment the live
+/// receiver ran. Every row the savefile carried gets the fact it should
+/// always have had; a box that wrote its roster at a door has had those
+/// facts all along.
 fn adopt_data(db: &mut DBAuth, spine: Spine, knobs: Vec<KnobRow>) {
 	let data = AuthData {
 		roster: DBAuthData::from(&*db),
@@ -1154,6 +1232,80 @@ fn adopt_data(db: &mut DBAuth, spine: Spine, knobs: Vec<KnobRow>) {
 		data.knobs.len()
 	);
 	db.spine = Some(Arc::new(spine));
+	for (actor, ops) in import_ops(&data.roster) {
+		db.commit(Rows::default(), ops, &actor);
+	}
+}
+
+/// The facts a savefile-era roster never had, batched per author.
+///
+/// Users and tombstones are authored the way their doors author them today
+/// (the empty actor, [`DBAuth::new_user`] and [`DBAuth::del_user`]); an
+/// invite is its issuer's; a join is the joining box's. A join whose invite
+/// is still on the roster claims *that* row — so the fold lands on the same
+/// state the rows hold — while a join from the old burn era, whose link is
+/// gone, gets a synthesized one: the secret is spent, so no hash can verify,
+/// and the claim names the box the join already named.
+fn import_ops(roster: &DBAuthData) -> Vec<(String, Vec<Op>)> {
+	let mut batches: BTreeMap<String, Vec<Op>> = BTreeMap::new();
+	let mut anyone = |actor: &str, op: Op| {
+		batches.entry(actor.to_owned()).or_default().push(op);
+	};
+	for user in &roster.users {
+		anyone("", Op::UserNew {
+			user: Box::new(user.clone()),
+		});
+	}
+	for (user, at) in &roster.departed {
+		anyone("", Op::UserDel {
+			user: user.clone(),
+			at: *at,
+		});
+	}
+	for invite in &roster.invites {
+		let op = match invite.kind {
+			InviteKind::Node => Op::NodeInviteNew {
+				invite: Box::new(invite.clone()),
+			},
+			_ => Op::InviteNew {
+				invite: Box::new(invite.clone()),
+			},
+		};
+		anyone(&invite.issuer, op);
+	}
+	for join in &roster.joins {
+		let held = roster.invites.iter().find(|i| i.id == join.id);
+		let invite = match held {
+			Some(invite) => invite.clone(),
+			None => Invite {
+				id: join.id,
+				secret: String::new(),
+				kind: InviteKind::Node,
+				user: String::new(),
+				claims: Default::default(),
+				node: join.grant.clone(),
+				issuer: join.issuer.clone(),
+				created: join.at,
+				expires: join.at,
+				claim: Some(Claim {
+					by: hex::encode(join.node_pk),
+					at: join.at,
+					declined: false,
+				}),
+			},
+		};
+		if held.is_none() {
+			anyone(&join.name, Op::NodeInviteNew {
+				invite: Box::new(invite.clone()),
+			});
+		}
+		anyone(&join.name, Op::InviteClaim {
+			invite: Box::new(invite),
+			user: None,
+			join: Some(Box::new(join.clone())),
+		});
+	}
+	batches.into_iter().collect()
 }
 
 /// The recovery ladder ([`common::spine::boot::ladder`]), auth-shaped:
@@ -1278,7 +1430,6 @@ mod tests {
 			.unwrap();
 		old
 			.redeem_node_invite(JoinRequest {
-				id: Some(minted.id),
 				secret: minted.secret,
 				node_pk: node_key(7),
 				household: "cousins".into(),
@@ -1324,6 +1475,83 @@ mod tests {
 		// without holding the write half of the guard.
 		crate::revoke::publish(Default::default());
 		crate::device::publish(Default::default());
+	}
+
+	/// **The import is a fold, not a pile of rows.** Every row a savefile
+	/// carries gets the fact it should always have had, so the log left behind
+	/// folds to the very state that was imported — which is what keeps
+	/// [`DBAuth::absorb_facts`] (a rebuild from the fold) from deleting a
+	/// founder the first time the live receiver runs on its own box.
+	#[test]
+	fn an_imported_savefile_folds_from_its_own_log() {
+		let _knobs = test_env::knobs_guard();
+		let _revoked = test_env::revoked_guard();
+		let _devices = test_env::devices_guard();
+		let dir = tmp("import_fold");
+
+		// A savefile-era roster of every kind: users, a departed name, a
+		// claimed member link, a node link with a booked join.
+		let mut db = DBAuth::default();
+		db.new_user("john12", "john12", Role::Super).unwrap();
+		db.new_user("grandma", "grandma's pass", Role::Member)
+			.unwrap();
+		db.new_invite("john12", InviteSet {
+			user: "nina".into(),
+			..Default::default()
+		})
+		.unwrap();
+		let node = db
+			.new_node_invite("john12", NodeInviteSet {
+				grant: NodeGrant {
+					household: "south".into(),
+					..Default::default()
+				},
+				max_age: 0,
+			})
+			.unwrap();
+		db.redeem_node_invite(JoinRequest {
+			secret: node.secret,
+			node_pk: node_key(9),
+			household: "cousins".into(),
+			..Default::default()
+		})
+		.unwrap();
+		db.new_user("bob", "bob's pass", Role::Member).unwrap();
+		db.del_user("john12", "bob").unwrap();
+
+		let before = canonical(&db);
+		let spine = spine_at(&dir);
+		adopt(&mut db, spine);
+		assert_eq!(canonical(&db), before, "the import itself changed nothing");
+
+		// The property the live receiver rests on: the log this spine now
+		// holds, folded alone, is the state the rows hold.
+		let facts = db.spine().unwrap().facts();
+		let folded = DBAuth::from(fold_auth(&facts));
+		assert_eq!(
+			canonical(&folded),
+			before,
+			"the imported roster has to fold from its own log"
+		);
+		assert!(
+			folded.login("john12", "john12").is_ok(),
+			"the founder especially: a row-only founder unions itself away"
+		);
+
+		// And so does the audit trail: an op per imported row.
+		let ops = db.spine().unwrap().oplog_since(0, usize::MAX);
+		assert!(
+			ops
+				.iter()
+				.any(|e| matches!(e.op.op, Op::UserNew { ref user } if user.user == "john12")),
+			"the founder's creation is a fact"
+		);
+		assert!(
+			ops
+				.iter()
+				.any(|e| matches!(e.op.op, Op::InviteClaim { join: Some(_), .. })),
+			"and the booked join is one too"
+		);
 	}
 
 	/// The op-log's promise: the ops a writer journaled, replayed into a
@@ -1385,7 +1613,6 @@ mod tests {
 			.unwrap();
 		let join = db
 			.redeem_node_invite(JoinRequest {
-				id: Some(minted.id),
 				secret: minted.secret,
 				node_pk: node_key(9),
 				household: "cousins".into(),
@@ -1879,6 +2106,7 @@ mod tests {
 			issuer: "john12".into(),
 			created: 10,
 			expires: 20,
+			claim: None,
 		};
 		let facts = vec![
 			record("sara", "sara's pass", Role::Member, 1, "anna"),

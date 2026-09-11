@@ -109,7 +109,6 @@ async fn the_desk_answers_the_queue_the_links_and_the_house() {
 	node_link(&db, "john12", 60 * 60 * 3);
 	db.wlock()
 		.redeem_node_invite(JoinRequest {
-			id: Some(spent.parse().unwrap()),
 			secret,
 			node_pk: "07".repeat(32),
 			at: vec!["10.0.0.9:4000".into()],
@@ -125,8 +124,9 @@ async fn the_desk_answers_the_queue_the_links_and_the_house() {
 	assert_eq!(joins[0]["grant"]["household"], "south");
 	assert_eq!(joins[0]["addrs"][0], "10.0.0.9:4000");
 
-	// Both kinds, merged, and the spent one is gone: a link burns at
-	// redemption, not at approval.
+	// Both kinds, merged, and the spent one is gone: a link is claimed at
+	// redemption, not at approval, and the desk's Expiring band lists only
+	// what nobody has named.
 	let invites = desk["invites"].as_array().unwrap();
 	assert_eq!(invites.len(), 2);
 	assert_eq!(invites[0]["kind"], "enroll", "soonest to lapse, first");
@@ -180,10 +180,9 @@ async fn every_admin_sees_the_houses_links_and_none_of_the_boxes() {
 	node_link(&db, "john12", 60 * 60 * 2);
 	// A box knocking, so the queue is not empty for reasons of its own —
 	// otherwise "an admin sees no joins" would pass on an empty house.
-	let (spent, secret) = node_link(&db, "john12", 60 * 60 * 3);
+	let (_spent, secret) = node_link(&db, "john12", 60 * 60 * 3);
 	db.wlock()
 		.redeem_node_invite(JoinRequest {
-			id: Some(spent.parse().unwrap()),
 			secret,
 			node_pk: "09".repeat(32),
 			at: vec!["10.0.0.11:4000".into()],

@@ -14,6 +14,12 @@ then waves of agents with disjoint write sets.
 > their cells are real, but the running node-to-node hop still carries
 > client entries — so the deletions below wait on that splice, not on
 > this set.
+>
+> **Superseded on 2026-09-11:** the "Old records keep reading" rule under
+> Rules of engagement — for pre-`family.md` spellings only. The cutover is
+> a clean install, so that compatibility code is deleted, not kept; the
+> `family.md` record itself becomes the compatibility floor from here on
+> (`docs/timeline.md`, the clean-install rule).
 
 ## Rules of engagement
 

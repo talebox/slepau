@@ -54,6 +54,27 @@ The end state, in sentences the family would say:
    B green; each expensive lane (`test fed`, `test e2e`, `test app`) run
    once at the seam it covers; **the camping trip passes on real hardware.**
 
+**The clean-install rule — one time (owner, 2026-09-11).** No installed box
+is worth keeping, so this cut's migration is a fresh install: every
+spelling, format and key path that predates `family.md` is **deleted**, not
+read — the old-spelling record mirror, the in-band marks key inside
+`Applied`, head formats we no longer sign, the shared-key token path,
+prefix shims, legacy `box/name` dataset names, entry-shaped union cargo,
+the plaintext-backup boot rung — each together with the tests that pin it.
+`.tmp/` is wiped, a record is signed once, and any key a first boot needs
+is minted anew.
+
+**It happens once.** The record this build writes *is* the `family.md`
+record, and from it on **the record is a compatibility floor, not a
+frontier**: every later change is additive (new fields with sensible
+defaults; `format` rises only when an existing field's meaning changes),
+newer code always reads a `family.md`-era record, and older code refuses a
+newer `format` by name (`FromTheFuture`) instead of misreading it. The
+clean cut retires the pre-`family.md` world; it is not a licence to break
+the format again. This supersedes the "old records keep reading" / "the
+store keeps reading legacy `box/name` datasets" lines in `family.md` and
+`family_implementation.md` **for pre-`family.md` spellings only**.
+
 Explicitly after this: §6.
 
 ---
@@ -123,6 +144,14 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   (`talebox-reach-v1`), key-first client dialing (today `client::conn`
   takes one node address), key-first app boot, multi-family config, every
   other service's fold, and the deletions with their promise restatement.
+- **Scheduled for deletion by the clean-install rule:** the compatibility
+  surfaces waves 0–3 carried for **pre-`family.md`** data — the record's
+  old-spelling mirror and its tests, the in-band marks key inside
+  `Applied`, head formats 1–2, the `K_PUBLIC`/`K_SECRET` session path, the
+  `owner_of_prefix`/`owner_maps` shims, legacy dataset names, `Cargo`'s
+  `Entry` default, the plaintext-backup boot rung. Untested and unneeded
+  once `.tmp/` is gone. **The current-format readers stay** — they are the
+  compatibility floor named in the clean-install rule.
 - **Still open from before this plan** (owned by their own ledgers):
   `docs/robustness_2026-09-06.md`'s findings and §5 decisions,
   `promises.toml` pendings (notably 16, notifications), the library-ingest
@@ -144,10 +173,11 @@ build the camping trip runs.**
 ### G1 — One record, one policy
 The record is the only configuration a box, service or client reads.
 **Finish:** every service derives placement, retention and write rights
-from `Doc`; legacy `box/name` datasets and old-spelling records keep
-reading until a migration renames them; `doc show` says what the last sign
-changed. **Detail:** `docs/family.md`, `docs/doc_format.toml`; the residue
-is named in `docs/family_implementation.md`.
+from `Doc`; one spelling, one reader — pre-`family.md` names are refused,
+not migrated, while the `family.md` record itself is read forever (the
+clean-install rule); `doc show` says what the last sign changed. **Detail:** `docs/family.md`,
+`docs/doc_format.toml`; the residue is named in
+`docs/family_implementation.md`.
 
 ### G2 — One engine, pure
 Facts replicate by union; every replica folds identically; seals carry
@@ -224,11 +254,13 @@ Dependency order, not a calendar. A wave ends green — `agent check`, its
 tests, `agent fmt`, and for engine waves `test matrix` — with its docs'
 status lines flipped and `promises.toml` reconciled in the same commits.
 
-1. **Cutover — the live receiver.** Settle the fact envelope
-   (what a replicated `Op` carries to prove its author), then wire chunk
-   and auth: a member-writable dataset folds at any door, a single-writer
-   dataset gets a mailbox; materialize inside one transaction; marks gate
-   trimming. **Unblocks:** the deletions, and G3's shape.
+1. **Cutover — the clean cut.** First strip, then build: delete every
+   compatibility reader the clean-install rule names (they are dead weight
+   the moment `.tmp/` is gone), then settle the fact envelope (what a
+   replicated `Op` carries to prove its author) and wire chunk and auth: a
+   member-writable dataset folds at any door, a single-writer dataset gets
+   a mailbox; materialize inside one transaction; marks gate trimming.
+   **Unblocks:** the deletions, and G3's shape.
 2. **Discovery + the client, in parallel with 1 where files don't touch.**
    Directory and reach cards depend only on the record; the key-first
    client depends on the envelope only for writes. **Unblocks:** camping
@@ -256,7 +288,7 @@ stays `docs/family.md` and the engine stays `docs/replication.md`.
 
 | doc | owns |
 |---|---|
-| `docs/family_cutover.md` | the fact envelope, the live receiver, the one-writer mailbox, marks→GC, then the deletions |
+| `docs/family_cutover.md` | the compatibility strip list, the fact envelope, the live receiver, the one-writer mailbox, marks→GC, then the deletions |
 | `docs/family_client.md` | the client core and the app: key-first boot, record cache, dialing/failover, sessions, what retires from `conn` |
 | `docs/family_directory.md` | `/f/<key>`, listing, reach cards, addresses invites, relays, multi-family |
 | `docs/family_services.md` | one section per service: fact vocabulary, merge rule, materialization, migration |

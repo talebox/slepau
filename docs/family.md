@@ -130,8 +130,9 @@ The door is a mailbox, not a co-author.
 
 Dataset names are opaque and bare (`auth`, `chunk`, `samn`): nothing
 parses them, and data bolted to one machine says so with `write`, not
-with a prefix. The store keeps reading legacy `box/name` datasets until a
-migration renames them.
+with a prefix. A clean install starts bare-named; a name from the old
+prefix world is refused, not migrated (`docs/timeline.md`, the
+clean-install rule).
 
 ### What each old field became
 

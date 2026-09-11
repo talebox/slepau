@@ -267,9 +267,16 @@ export class Core {
 		this.events = []
 		this.waiters = []
 		running.add(this)
+		// Key first only for the lane's own door: a core pointed anywhere
+		// else (`DEAD`, or a `Gate` that speaks for the stack) is asking
+		// for the address road, so the family env is dropped for it.
+		const env = { ...process.env }
+		if (node !== BASE)
+			for (const key of ["TALEBOX_ROOT", "TALEBOX_RECORD", "TALEBOX_DIRECTORY"])
+				delete env[key]
 		this.proc = spawn(CORE_BIN, [], {
 			env: {
-				...process.env,
+				...env,
 				TALEBOX_NODE: node,
 				TALEBOX_DATA: data,
 				TALEBOX_BROTLI: "1",

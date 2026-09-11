@@ -4,10 +4,14 @@ Status: **lane 1 built** — `app_headless` (`app/src-tauri/src/bin/headless.rs`
 feature `headless`), the `test app` lane in `scripts/test.nu` (with
 `stack pause-door` / `stack resume-door` as the airplane-mode primitive),
 `web/e2e/shell.test.js`, and its weather cousin `shell_weather.test.js`
-(`docs/net_testing.md`). **Lanes 2 and 3 (the webview seam, pixels) are
-still plans.** The rest of this doc is the handoff as written: a next agent
-should be able to build each remaining lane from here without re-deriving
-the design.
+(`docs/net_testing.md`). The lane boots **key first**: `stack up` mints the
+stack's family (root key + signed record) and `test app` exports
+`TALEBOX_ROOT`/`TALEBOX_RECORD`; no URL is handed to the shell. **Lanes 2
+and 3 (the webview seam, pixels) are still plans.** `shell_weather.test.js`
+still spawns with `TALEBOX_NODE`, which the app no longer reads — its
+switch to a key-first env is a plan gap, named rather than papered over.
+The rest of this doc is the handoff as written: a next agent should be able
+to build each remaining lane from here without re-deriving the design.
 
 ## Why
 
@@ -24,7 +28,7 @@ The repo's whole testing philosophy is "the real thing, minus the screen"
 `stack.nu` is real services behind real rendered nginx, `bridge.test.js`
 runs the real `bridge.js` under a fake `__TAURI__`, `SocketDB` takes an
 injectable `make_socket`. Every layer has a headless double **except the
-app shell** — `app/src-tauri`'s `core.rs`/`commands.rs`/`http.rs`/
+app shell** — `app/src-tauri`'s `core/`, `commands.rs`, `http.rs`,
 `protocol.rs` — which is exactly where all four bugs live.
 
 Two lanes fix that, in order:
@@ -44,17 +48,17 @@ Two lanes fix that, in order:
  real SPA stores (store.js, SocketDB)
  real bridge.js (bridge.test.js's trick)
    └ __TAURI__.invoke/listen ── stdio ──> app_headless
-                                           the real Shell: core.rs,
+                                           the real Shell: core/,
                                            commands.rs, http.rs, blob_cache
                                              └── ws + http ──> real nginx
                                                                 └ auth/chunk/kurji
 ```
 
 Airplane mode is **a scenario step, not a mock**: the stack's ports are
-fixed, so "the node goes dark" = stop nginx, "it returns" = start it again.
+fixed, so "a box goes dark" = stop nginx, "it returns" = start it again.
 The shell's reconnect/backoff/resync/drain machinery runs for real,
-mid-session — which `TALEBOX_NODE=http://127.0.0.1:1` (core.test.js's
-trick) can never exercise, because that shell was *born* offline.
+mid-session — which a born-offline address (`TALEBOX_NODE=http://127.0.0.1:1`,
+core.test.js's trick) can never exercise.
 
 At every step the harness has eyes on every layer:
 
@@ -108,7 +112,7 @@ layer needed:
 {"cmd":"socket_send","stream":"/chunk/stream","text":"{\"resource\":\"views/notes\",\"id\":1}"}
 {"cmd":"http_fetch","method":"DELETE","url":"/chunk/chunks","body":"[\"babab_dabab\"]"}
 {"cmd":"front_door","method":"GET","path":"/media/media/babab_dabab?max=500"}  // → status + content-type + byte count (+ x-talebox-cached)
-{"cmd":"node_set","node":"http://chunk.localhost:8123"}
+{"cmd":"family_set","spec":"<64 hex or the invite blob>"}  // first run, key first
 {"cmd":"pending"} {"cmd":"cached","resource":"views/notes"} {"cmd":"logout"} {"cmd":"quit"}
 
 // out — command replies, plus every talebox:// event as it fires
@@ -117,7 +121,7 @@ layer needed:
 {"event":"status","state":"online"}  // acked / refused / reminted likewise
 ```
 
-The event names live in `core.rs`: `talebox://socket|status|pending|acked|
+The event names live in `core/mod.rs`: `talebox://socket|status|pending|acked|
 refused|reminted` (payload shapes documented in `app/readme.md`,
 "Commands and events").
 
@@ -138,8 +142,10 @@ always tear down. Spawn/kill discipline and the process registry pattern
 are in `web/e2e/core.test.js` — copy them (a failing test must fail, not
 hang on an orphaned child).
 
-New env the lane must export: the binary path (`E2E_APP_BIN`) plus what
-`test e2e` already exports (`E2E_BASE`, `E2E_BASE_WS`). The lane also needs
+New env the lane must export: the binary path (`E2E_APP_BIN`), the stack's
+family (`TALEBOX_ROOT` + `TALEBOX_RECORD`, F5; `TALEBOX_DIRECTORY=0` keeps
+the boot hermetic, and a second pair of eyes gets `E2E_BASE` /
+`E2E_BASE_WS` from `test e2e`'s shape, plus `E2E_USER`/`E2E_PASS`). The lane also needs
 **nginx stop/start as primitives** (for airplane mode) — `stack.nu` already
 knows the pid files; expose `stack pause-door` / `stack resume-door` or
 just kill/respawn nginx by pid from the test via a helper the lane passes
@@ -156,6 +162,7 @@ them. Reproduce before repairing.
 
 | # | scenario | assertion that is red today |
 |---|---|---|
+| 0 | **key first (F5)**: boot from `TALEBOX_ROOT` + `TALEBOX_RECORD`, no URL; a fresh install takes the typed key through `family_set` and signs in | the boot reports the lane's family root and a spoken name; the typed key boots and logs in |
 | 1 | online: login, create a note, read `views/notes`; **door dark**; `socket_send` a create (`chunks/<minted>/value`, no base, like `store.js` does); read `views/notes` again | the reply is served (not an error/timeout) **and contains the minted id** with a preview row |
 | 2 | door dark; `http_fetch` DELETE `/chunk/chunks` `[id]` | reply is 202 `{queued:true}`; a `{"resource":"chunks"}` **socket event arrives on stdout**; the next `views/notes` read **lacks the id**; `pending` counts it |
 | 3 | online: let kurji's stream answer `views/…` once; door dark; read the same view over `/kurji/stream` | answers last-known from `media_cache.json` — **within the socket timeout**, not a hang |
@@ -167,9 +174,9 @@ here, not from scratch:
 
 - The cache fallback in `commands.rs::read()` only fires when the failure
   reason is *exactly* one of `unreachable()`'s strings: `"Offline"`,
-  `"Signed out"`, `"Request timed out"`, `"Core stopped"`, `"No node
-  configured yet"`. `client/src/conn.rs` answers `"Offline"` from
-  `offline_wait` and `"Request timed out"` from `timed_out` — but check
+  `"Signed out"`, `"Request timed out"`, `"Core stopped"`, `"No family set
+  up yet"`. `client/src/conn.rs` answers `"Offline"` from `offline_wait`
+  and `"Request timed out"` from `timed_out` — but check
   what a request racing the **`Connecting`** state gets: if it queues
   against a session that never opens, the webview sees a 15 s `SocketDB`
   timeout per view read ("media stuck loading" smells like this, and so

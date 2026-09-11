@@ -14,40 +14,42 @@ use serde::Serialize;
 use tauri::{AppHandle, Runtime, State};
 
 use crate::{
-	core::{self, NodeInfo, Pending, Shell},
-	http::{self, HttpReply, HttpRequest},
+	core::{self, FamilyInfo, Pending, Shell},
+	http::{self, HttpReply, HttpRequest, NO_FAMILY},
 };
 
-/// The configured home node, and whether we hold a token for it.
+/// The family this shell holds: its key, its name, its first box, and
+/// whether we hold a token for it.
 #[tauri::command]
-pub fn node_get(shell: State<'_, Arc<Shell>>) -> NodeInfo { shell.info() }
+pub fn family_get(shell: State<'_, Arc<Shell>>) -> FamilyInfo { shell.family_info() }
 
-/// First run, or a move (new domain, new WireGuard address). Restarts the
-/// core against the new node; the queue for the old one stays on disk,
-/// untouched, because journals are per node.
+/// First run, or a move to another family: a root key (64 hex) or the
+/// invite blob `{root, secret?, at?}` — never an address. Walks the boot
+/// ladder, switches the shell over and restarts the core; a failure leaves
+/// the old family running as if we were never asked.
 #[tauri::command]
-pub async fn node_set<R: Runtime>(
+pub async fn family_set<R: Runtime>(
 	app: AppHandle<R>,
 	shell: State<'_, Arc<Shell>>,
-	node: String,
-) -> Result<NodeInfo, String> {
+	spec: String,
+) -> Result<FamilyInfo, String> {
 	let shell = shell.inner().clone();
-	info!("Pointing the shell at {node}.");
-	shell.set_node(&app, &node).await
+	info!("Setting the shell's family from what was pasted.");
+	shell.set_family(&app, &spec).await
 }
 
 /// Forgets the token. Called by the shell's own sign-out button; a
 /// logout from inside a bundled SPA goes through the bridge's `fetch` and
 /// is captured by `http::forward` instead.
 #[tauri::command]
-pub fn logout(shell: State<'_, Arc<Shell>>) -> NodeInfo {
+pub fn logout(shell: State<'_, Arc<Shell>>) -> FamilyInfo {
 	shell.token().clear().ok();
 	// Signed out is the truth now; the cached claims must not outlive it
 	shell.cache_remove(http::WHOAMI);
 	for handle in shell.handles() {
 		handle.set_token(None);
 	}
-	shell.info()
+	shell.family_info()
 }
 
 /// The webview's `console.*` (and its uncaught errors), printed by the core.
@@ -71,7 +73,7 @@ pub fn log(level: String, message: String) {
 }
 
 /// What `SocketDB.send` produced, dispatched the way that service's socket
-/// would: a write goes to the journal, a read goes to the node (with the
+/// would: a write goes to the journal, a read goes to the box (with the
 /// cache as the answer of last resort).
 ///
 /// `stream` names which connection the message belongs on — the app
@@ -177,8 +179,7 @@ pub fn write(
 	queue(&shell, &resource, &value, base.as_deref())
 }
 
-/// A read, answered by the node when there is one and by the cache when
-/// there isn't.
+/// A read, answered by a box when one answers and by the cache when not.
 #[tauri::command]
 pub async fn request(
 	shell: State<'_, Arc<Shell>>,
@@ -199,7 +200,7 @@ pub fn cached(shell: State<'_, Arc<Shell>>, resource: String) -> Option<String> 
 }
 
 /// The transport shim behind the bridge's `fetch`: one HTTP request to the
-/// configured node, with the core's cookie on it.
+/// family's boxes, with the core's cookie on it.
 #[tauri::command]
 pub async fn http_fetch<R: Runtime>(
 	app: AppHandle<R>,
@@ -264,10 +265,10 @@ pub async fn download<R: Runtime>(
 	Ok(())
 }
 
-/// What the shell's own screen shows while it waits: node, token, queue.
+/// What the shell's own screen shows while it waits: family, token, queue.
 #[derive(Serialize)]
 pub struct ShellState {
-	pub node: NodeInfo,
+	pub family: FamilyInfo,
 	pub pending: Pending,
 	pub version: &'static str,
 	/// The triple this build was compiled for (build.rs bakes it in) — how
@@ -282,7 +283,7 @@ pub struct ShellState {
 #[tauri::command]
 pub fn shell_state(shell: State<'_, Arc<Shell>>) -> ShellState {
 	ShellState {
-		node: shell.info(),
+		family: shell.family_info(),
 		pending: shell.pending(),
 		version: env!("CARGO_PKG_VERSION"),
 		target: env!("APP_TARGET"),
@@ -291,11 +292,11 @@ pub fn shell_state(shell: State<'_, Arc<Shell>>) -> ShellState {
 }
 
 /// Journals a write and mirrors it into the cache, so reopening the app
-/// offline shows what the member typed and not what the node last said.
+/// offline shows what the member typed and not what the box last said.
 ///
 /// No core means no journal: the write has nowhere durable to land, and an
-/// Ok (or a cache entry the unset node would bequeath to whichever node is
-/// configured next) would be a lie.
+/// Ok (or a cache entry the unset family would bequeath to whichever family
+/// is set next) would be a lie.
 fn queue(
 	shell: &Shell,
 	resource: &str,
@@ -303,7 +304,7 @@ fn queue(
 	base: Option<&str>,
 ) -> Result<(), String> {
 	let Some(handle) = shell.handle() else {
-		return Err("No node configured yet — enter your home address first".into());
+		return Err(NO_FAMILY.into());
 	};
 	shell.cache_set(resource, value);
 	handle.write(resource, value, base);
@@ -326,7 +327,7 @@ async fn read(
 	let handle = shell.handle_for(stream);
 	let live = match &handle {
 		Some(handle) => handle.request(resource, value).await,
-		None => Err(NO_NODE.to_owned()),
+		None => Err(NO_FAMILY.to_owned()),
 	};
 	match live {
 		Ok(Some(v)) => {
@@ -349,15 +350,13 @@ async fn read(
 	}
 }
 
-const NO_NODE: &str = "No node configured yet";
-
 /// Did the read fail because there was nobody to ask, rather than because the
-/// node answered? Only the first kind may be served from the cache. These are
-/// `conn`'s own words for "nobody to ask".
+/// box answered? Only the first kind may be served from the cache. These are
+/// `conn`'s own words for "nobody to ask", plus our own no-family sentence.
 fn unreachable(reason: &str) -> bool {
 	matches!(
 		reason,
-		"Offline" | "Signed out" | "Request timed out" | "Core stopped" | NO_NODE
+		"Offline" | "Signed out" | "Request timed out" | "Core stopped" | NO_FAMILY
 	)
 }
 
@@ -366,20 +365,20 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn only_a_missing_node_lets_the_cache_answer() {
+	fn only_a_missing_family_lets_the_cache_answer() {
 		// `conn`'s words for "nobody to ask"
 		for reason in [
 			"Offline",
 			"Signed out",
 			"Request timed out",
 			"Core stopped",
-			NO_NODE,
+			NO_FAMILY,
 		] {
 			assert!(unreachable(reason), "{reason} means nobody answered");
 		}
-		// The node's own words are news, not a reason to serve a stale value
+		// The box's own words are news, not a reason to serve a stale value
 		for reason in ["NotFound", "AuthError", "IdTaken", ""] {
-			assert!(!unreachable(reason), "{reason} is the node speaking");
+			assert!(!unreachable(reason), "{reason} is the box speaking");
 		}
 	}
 

@@ -137,6 +137,12 @@ export def "test e2e" [--release, --one-binary] {
 		E2E_BASE: $stack.node
 		E2E_BASE_WS: $stack.ws
 		E2E_CORE_BIN: $"($env.PWD)/target/($cargo.profile)/client_headless"
+		# Key first: the stack's family, never an address. The client boots
+		# from the root plus the signed record; `TALEBOX_DIRECTORY=0` keeps
+		# the boot from asking a real directory.
+		TALEBOX_ROOT: $stack.root
+		TALEBOX_RECORD: $stack.record
+		TALEBOX_DIRECTORY: "0"
 	}
 
 	run_suite "E2E" {
@@ -179,6 +185,12 @@ export def "test app" [--release] {
 		E2E_BASE: $stack.node
 		E2E_BASE_WS: $stack.ws
 		E2E_APP_BIN: $"($env.PWD)/app/target/($cargo.profile)/app_headless"
+		# Key first: the shell boots from the stack's root and record, never
+		# from a URL (docs/family_client.md, F5). `TALEBOX_DIRECTORY=0` keeps
+		# the boot hermetic.
+		TALEBOX_ROOT: $stack.root
+		TALEBOX_RECORD: $stack.record
+		TALEBOX_DIRECTORY: "0"
 		# The test owns the door: it kills nginx by this pid file and respawns
 		# it with `nginx -p <dir>` (web/e2e/door.mjs).
 		E2E_STACK_DIR: $stack.dir

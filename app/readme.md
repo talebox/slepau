@@ -9,7 +9,7 @@ drains instantly.
 app/
 	Cargo.toml            its own cargo workspace (the root one `exclude`s us)
 	src/                  the shell's own screen — plain HTML/JS, no build step
-		index.html          first run: node address → login → done
+		index.html          first run: family key → login → done
 		shell.js            …and nothing else it doesn't need
 		shell.css
 		bridge.js           window.__talebox__, injected as a Tauri init script
@@ -23,10 +23,13 @@ app/
 		icons/              rendered by `optics render`, gitignored — see "Icons"
 		src/lib.rs          run(): state, window, commands, event pump
 		src/main.rs         the desktop entry
-		src/core.rs         Shell state: journal, cache, token, pending, events
+		src/core/mod.rs     Shell state: caches, views, pending, events
+		src/core/family.rs  the key: store, boot ladder, active family, target
+		src/core/paths.rs   where a family's leaves live
 		src/commands.rs     what the webview may ask for
-		src/http.rs         the transport behind the bridge's fetch, and the
-		                    uploader that drains queued photos over it
+		src/http.rs         the transport behind the bridge's fetch (the family's
+		                    dial plan), and the uploader that drains queued
+		                    photos over it
 		src/protocol.rs     the front door: tauri://localhost, routed the way
 		                    nginx routes (see "The front door")
 		src/blob_cache.rs   viewed media bytes, a capped disk LRU (docs/offline.md)
@@ -144,10 +147,11 @@ source scripts/source.nu
 build web            # the canonical prod bundles, into web/dist
 app_dist             # assemble app/dist (shell + bundles, at the right URLs)
 app run              # build web + app_dist + cargo tauri dev, on the front door
-app run --node http://localhost:8000 --data .tmp/app
+app run --family <64 hex> --record <doc.json> --data .tmp/app
 app run --dev-server # the CLI's :1430 server instead (no node paths)
 app run --bundled    # build a real binary and run *that* (asset protocol)
-stack up / stack down  # the throwaway node: auth + chunk + kurji + nginx :8123
+stack up / stack down  # the throwaway box: auth + chunk + kurji + nginx :8123
+                     # …and its family (root key + signed record)
 app build            # release binary; `release publish --desktop` wraps it
                      # into a pacman package (app/pkg/PKGBUILD)
 app android          # APK; --debug for an unsigned sideload
@@ -347,14 +351,14 @@ Two decisions worth knowing:
 
 | Command | Answers with |
 |---|---|
-| `node_get` / `node_set(node)` | the configured node + whether we hold a token |
+| `family_get` / `family_set(spec)` | the active family (root, spoken name, first box, token) / boot a key or invite |
 | `logout` | clears the token; the journal stays for a re-login drain |
 | `socket_send(text, stream?)` | nothing; replies arrive as `talebox://socket`. `stream` defaults to `/chunk/stream` |
 | `write(resource, value, base?)` | queues a journal entry |
 | `request(resource, value?)` | the node, or the cache when it can't be reached |
 | `pending` / `cached(resource)` | the queue / the value the UI should show |
 | `http_fetch(request)` | the transport shim (status, headers, text body) — captures `Set-Cookie: auth=` from login responses, clears on logout |
-| `shell_state` | node + pending + version + this device's short id, for the shell's own screen |
+| `shell_state` | family + pending + version + this device's short id, for the shell's own screen |
 | `log(level, message)` | nothing; prints the webview's console (see below) |
 
 Login is **not** a dedicated command: the Svelte `/login` app's
@@ -432,13 +436,14 @@ An upload is a `POST /kurji/media`, so it goes through the bridge's `fetch`
 like every other request. The change is what happens when that POST *doesn't
 come back*:
 
-1. `http::forward` tries the node first — online behaviour is unchanged, down
-   to the `Media` json the webview gets back.
+1. `http::forward` tries the family's boxes, current first — online behaviour is
+   unchanged, down to the `Media` json the webview gets back.
 2. If the transport fails (nobody answered, or the answer was lost), the bytes
-   are **spooled** into `nodes/<node>/spool/<minted proquint>` and a journal
-   entry is pushed under `media/uploads/<that name>`, carrying a reference —
-   `{file, mime, size}` — and never the photo. The journal is a record log,
-   fsync'd per append; a five-megabyte JPEG has no business inside it.
+   are **spooled** into `families/<hex root>/spool/<minted proquint>` and a
+   journal entry is pushed under `media/uploads/<that name>`, carrying a
+   reference — `{file, mime, size}` — and never the photo. The journal is a
+   record log, fsync'd per append; a five-megabyte JPEG has no business inside
+   it.
 3. The webview gets a real `202 Accepted` with `{queued: true, resource}`. Not
    an invented `Media`: the app does not get to say a photo is at home when it
    isn't. What it *does* say is the honesty widget's, unchanged — the entry is
@@ -470,26 +475,31 @@ retry, one photo.
 on Linux is `~/.local/share/dev.talebox.app`:
 
 ```
-node                              the configured home node, plain text
-nodes/<node-slug>/journal         the queue (append-only, fsync per append)
-nodes/<node-slug>/cache.json
-nodes/<node-slug>/token           owner-only file (client::secret::FileToken)
-nodes/<node-slug>/spool/          queued photos' bytes, one file per upload
-nodes/<node-slug>/media.journal   kurji's connection needs one; it stays empty
-nodes/<node-slug>/media_cache.json  kurji's last-known answers, its own namespace
-nodes/<node-slug>/deletes.json    notes deleted offline, waiting for the node
-nodes/<node-slug>/notices.json    what this device has already said (told-set)
-nodes/<node-slug>/media_blobs/    viewed media bytes, a capped LRU (256 MiB)
+device.key                        one per install (unchanged)
+families.json                     what this install holds: root, name, when last used
+families/<hex root>/family.json   the cached record (doc, root, sig, epoch, digest)
+families/<hex root>/token         owner-only file (client::secret::FileToken)
+families/<hex root>/journal       the queue (append-only, fsync per append)
+families/<hex root>/cache.json
+families/<hex root>/spool/        queued photos' bytes, one file per upload
+families/<hex root>/kurji.journal   kurji's connection needs one; it stays empty
+families/<hex root>/kurji_cache.json  kurji's last-known answers, its own namespace
+families/<hex root>/tavla.journal / tavla_cache.json  the same for tavla's wire
+families/<hex root>/deletes.json  notes deleted offline, waiting for a box
+families/<hex root>/notices.json  what this device has already said (told-set)
+families/<hex root>/media_blobs/  viewed media bytes, a capped LRU (256 MiB)
 ```
 
-The three `media*` names are **on disk and stay spelled that way** — the
-service renamed to `kurji`, its data at rest did not. Renaming them would
+The layout is owned by `client::family::store`, which the core, the app and
+dacru all read. The `media*` names are **on disk and stay spelled that way** —
+the service renamed to `kurji`, its data at rest did not. Renaming them would
 make every installed app throw away the cache and blobs it already has for
 nothing.
 
-One directory per node, so pointing the app somewhere else never mixes two
-queues, two caches or two tokens — and never hands one node's cookie to
-another.
+One directory per family, named by the root public key in hex — a spoken name
+is display-only and a 32-bit fingerprint can collide, so it never names a
+directory. Pointing the app at another family never mixes two queues, two
+caches or two tokens — and never hands one family's cookie to another.
 
 ## The desktop stays up
 
@@ -502,8 +512,13 @@ tray is the condition, not the decoration: if it can't be built (no status
 area, a session that doesn't do trays), nothing is prevented and a close
 quits, exactly as before. Android and iOS grow neither — a phone has a
 launcher and a task switcher, and would rather we didn't hold anything
-open. `TALEBOX_NODE`, `TALEBOX_STREAM` and `TALEBOX_BROTLI` are read as
-defaults for a dev loop, exactly like `client`'s headless binary.
+open. `TALEBOX_ROOT` (a family's root key in hex), `TALEBOX_RECORD` (a
+signed record file) and `TALEBOX_DIRECTORY` are read as defaults for the
+first-run boot, `TALEBOX_STREAM`/`TALEBOX_BROTLI` for the wires — exactly
+like `client`'s headless binary. A per-family build bakes its key with
+`TALEBOX_EMBED_ROOT=<hex> cargo build` (a build-time spelling of its own,
+so a lane's runtime `TALEBOX_ROOT` is never accidentally embedded).
+`TALEBOX_NODE` is gone: a client holds a key, never an address.
 
 **Linux's tray is ours, not Tauri's** (`src/tray/sni.rs`). Tauri's is
 libayatana-appindicator there, and it fails all three jobs at once: it
@@ -542,16 +557,18 @@ The stack is also usable on its own, which is how you compare the two doors
 against one set of data:
 
 ```nu
-stack up             # -> {node: http://chunk.localhost:8123, ws, dir, ports, …}
-app run --node http://chunk.localhost:8123 --bundled
+stack up             # -> {node: http://chunk.localhost:8123, root, record, ws, …}
+app run --family $stack.root --record $stack.record --bundled
 xdg-open http://chunk.localhost:8123/chunk/app        # the guest door, same db
 stack down
 ```
 
 `stack up` (`scripts/stack.nu`, shared with the e2e suite) returns a record —
-`{node, ws, dir, ports, profile, names}` — and takes `--dir`, `--label` and
-`--seed "user:pass"` so two callers can each have their own corner and their
-own first user.
+`{node, root, record, ws, dir, ports, profile, names}` — and takes `--dir`,
+`--label` and `--seed "user:pass"` so two callers can each have their own
+corner and their own first user. `root`/`record` are the stack's own family:
+`talebox doc init` mints a root key and signs an epoch-1 record naming the
+stack's door, because the app boots key-first and needs a real record.
 
 It does **not** write its own nginx config, and it doesn't template anybody
 else's either: it calls `nginx render stack`, the same renderer every other
@@ -577,7 +594,7 @@ or against the ordinary dev loop, which is one command now:
 
 ```nu
 dev up         # terminal 1 — web watch + nginx :8000 + auth/chunk/kurji
-app run        # terminal 2 — node defaults to http://localhost:8000
+app run        # terminal 2 — the family the app last used (or the key screen)
 ```
 
 `dev up` renders the dev nginx, spawns the services with pids and logs under
@@ -630,8 +647,8 @@ content; `pushState`/`replaceState` are logged (and a refusal is an error)
 because a webview that silently refuses them leaves an SPA with no route and
 no complaint.
 
-`app run` passes `TALEBOX_NODE`/`TALEBOX_DATA`, so first run skips straight to
-the sign-in form. Point it anywhere with `app run --node https://talebox.example`.
+`app run --family <hex> --record <doc.json>` hands the app a family for this
+run and `stack up` prints both; without them first run shows the key screen.
 
 ## Tested vs best-effort
 
@@ -672,6 +689,14 @@ from the browser.
   front door's table in `config/routes.toml` but not on the app's: neither
   `is_node_path` claims it. Nothing in the bundles links to it from inside the
   shell, and adding it would change what the `fetch` patch carries too.
+- **QR scanning.** First run takes the family key or the invite blob by paste
+  (or `TALEBOX_ROOT`/`TALEBOX_RECORD`). A camera scan is the same string
+  through the platform scanner — a device-pass item, named as a gap, not
+  faked on the desktop.
+- **Share links until F6.** `web/common/utils/origin.js` still asks the
+  retired `node_get`; in-app share links fall back to the webview origin
+  until F6 points it at the family's `at`/`last_good`. The bridge itself
+  (`bridge.js`) already reads `family_get`.
 - **iOS.** No lane at all: there is no Mac in this repo, so the scripts don't
   pretend to have one. `tauri.conf.json`'s `bundle.iOS` and
   `src-tauri/Info.ios.plist` (`NSAllowsLocalNetworking`, for a node at

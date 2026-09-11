@@ -96,8 +96,8 @@ The webview renders; the core owns the network.\n\n"
 		.plugin(tauri_plugin_dialog::init())
 		.plugin(tauri_plugin_fs::init())
 		.invoke_handler(tauri::generate_handler![
-			commands::node_get,
-			commands::node_set,
+			commands::family_get,
+			commands::family_set,
 			commands::logout,
 			commands::log,
 			commands::socket_send,

@@ -1,19 +1,24 @@
 /**
- * The shell's screen: node address -> done.
+ * The shell's screen: family key -> done.
  *
  * Talks to the core through `window.__talebox__` (the same bridge the SPAs
  * get, injected by `src-tauri/src/lib.rs`), so there is exactly one way into
  * the core from a webview.
  *
- * The shell's only job is first-run configuration (the node address) and
- * handing over to the Svelte SPAs for everything else. Login, register,
- * reset — all of it lives in the Svelte `/login` app, which logs the core
- * in through the bridge's `fetch` (the bridge captures `Set-Cookie: auth=`
- * responses, see `http::forward`).
+ * The shell's only job is first-run configuration (the family key, or the
+ * invite blob an admin sent) and handing over to the Svelte SPAs for
+ * everything else. Login, register, reset — all of it lives in the Svelte
+ * `/login` app, which logs the core in through the bridge's `fetch` (the
+ * bridge captures `Set-Cookie: auth=` responses, see `http::forward`).
+ *
+ * Never an address. `family_set` takes the 64-hex root key or
+ * `{root, secret?, at?}` and boots the family's record from it; an invite's
+ * `at` is the first box dialed. Multi-family list and switch are F6's; this
+ * screen only ever holds one.
  *
  * Two behaviours worth knowing:
-	 *   - configured *and* signed in, opened at `/` -> straight to the shell.
-	 *     Members never type any of this again.
+ *   - a family set *and* signed in, opened at `/` -> straight to the shell.
+ *     Members never type any of this again.
  *   - opened at `/login` (which is where the honesty widget's "Signed out —
  *     tap to sync" sends you, and which Tauri's asset fallback resolves to
  *     this page) -> the sign-in form, never a redirect back to the notes.
@@ -23,7 +28,7 @@
 	const bridge = globalThis.__talebox__
 	const el = (id) => document.getElementById(id)
 	const steps = {
-		node: el("step-node"),
+		family: el("step-node"),
 		login: el("step-login"),
 		ready: el("step-ready"),
 	}
@@ -36,13 +41,13 @@
 	/**
 	 * `/#change-node` is the SPA's way back to this screen: the account
 	 * page's "Change instance" is a real page load that lands here asking
-	 * for the address form — the same move as the change-node buttons below,
-	 * and just as safe (journals are per node, nothing is lost). Consumed
+	 * for the key form — the same move as the change-family buttons below,
+	 * and just as safe (journals are per family, nothing is lost). Consumed
 	 * once and scrubbed from the URL, so a reload is an ordinary visit —
 	 * the way back in if you change your mind.
 	 */
-	let asked_change_node = location.hash.includes("change-node")
-	if (asked_change_node) history.replaceState(null, "", location.pathname)
+	let asked_change_family = location.hash.includes("change-node")
+	if (asked_change_family) history.replaceState(null, "", location.pathname)
 
 	let state
 	let handed_over = false
@@ -52,9 +57,40 @@
 			? bridge.invoke(cmd, args)
 			: Promise.reject("This page only works inside the Talebox app")
 
+	/**
+	 * `index.html` is the app's own screen, written before the cutover — it
+	 * still asks for an address. Key first means the words move with the
+	 * behavior, here, so the two can't drift (`app/src/index.html` is the
+	 * shell's static half and has no build step to update).
+	 */
+	const relabel = () => {
+		const lead = steps.family?.querySelector(".lead")
+		if (lead) lead.textContent = "Which Talebox is yours?"
+		const label = steps.family?.querySelector("label")
+		if (label) label.textContent = "Family key or invite"
+		const input = el("node")
+		if (input) {
+			input.placeholder = "64 hex characters, or the invite JSON"
+			input.type = "text"
+			input.inputMode = "text"
+		}
+		const hint = steps.family?.querySelector(".hint")
+		if (hint)
+			hint.textContent =
+				"The key or invite an admin sent you — never an address. You only type this once."
+		const ready_lead = steps.ready?.querySelector(".lead")
+		if (ready_lead?.firstChild && ready_lead.firstChild.nodeType === 3)
+			ready_lead.firstChild.textContent = "Family: "
+		for (const button of document.querySelectorAll(
+			'button[data-action="change-node"]',
+		))
+			button.textContent = "Change family"
+	}
+	relabel()
+
 	const show_error = (reason) => {
-		// Verbatim: `conn::login` and the node answer in sentences, and
-		// rewording them would only lose information
+		// Verbatim: `family_set`'s refusals and the box answer in sentences,
+		// and rewording them would only lose information
 		error_box.textContent = reason == null ? "" : String(reason)
 		error_box.hidden = !error_box.textContent
 	}
@@ -76,8 +112,11 @@
 	}
 
 	const render = () => {
-		const { node, signed_in } = state?.node ?? {}
-		const step = !node ? "node" : !signed_in || arrived_at_login ? "login" : "ready"
+		const { root, name, at, signed_in } = state?.family ?? {}
+		// A key with no dialable record yet is still the first-run screen:
+		// the box to talk to comes from the record the key booted.
+		const step =
+			!root || !at ? "family" : !signed_in || arrived_at_login ? "login" : "ready"
 
 		// Not signed in (or landed on /login): hand over to the Svelte login
 		// app, which has Register/Reset/admin-checkbox — the shell doesn't
@@ -85,11 +124,11 @@
 		// `/auth/login`, so the core is logged in by the time the SPA
 		// redirects back to the notes.
 		if (step === "login") {
-			// Show the placeholder (with its "use a different address" link) in
-			// case the node address was wrong, then redirect to the Svelte
-			// login app. `setTimeout` lets the section paint first.
+			// Show the placeholder (with its "use a different family" link) in
+			// case the key was wrong, then redirect to the Svelte login app.
+			// `setTimeout` lets the section paint first.
 			steps.login.hidden = false
-			steps.node.hidden = true
+			steps.family.hidden = true
 			steps.ready.hidden = true
 			setTimeout(() => {
 				location.href = `/login?path=${encodeURIComponent(login_path())}`
@@ -100,8 +139,7 @@
 		for (const [name, section] of Object.entries(steps))
 			section.hidden = name !== step
 		for (const span of document.querySelectorAll(".node-name"))
-			span.textContent = node ?? ""
-		if (node) el("node").value = node
+			span.textContent = name ?? ""
 		render_status(state?.pending)
 
 		// Configured, signed in, and nobody asked us to stay: hand over
@@ -114,12 +152,15 @@
 	const refresh = () =>
 		invoke("shell_state").then((v) => {
 			state = v
-			if (asked_change_node) {
-				// Pretend no node is set for this render: the address form shows,
-				// and the hand-over gate never fires. The core still holds the old
-				// node until the form submits a new one.
-				asked_change_node = false
-				state = { ...state, node: { node: null, signed_in: false } }
+			if (asked_change_family) {
+				// Pretend no family is set for this render: the key form
+				// shows, and the hand-over gate never fires. The core still
+				// holds the old family until the form submits a new one.
+				asked_change_family = false
+				state = {
+					...state,
+					family: { root: null, name: null, at: null, signed_in: false },
+				}
 			}
 			render()
 		}, show_error)
@@ -161,37 +202,18 @@
 		for (const b of form.querySelectorAll("button")) b.disabled = on
 	}
 
-	/**
-	 * The first field takes more than a bare origin: an enrollment link —
-	 * `https://node/login/invite?i=…&s=…`, the same URL the admin's QR
-	 * encodes — carries home *and* the invite in one paste. Split it: the
-	 * origin configures the core, the rest rides to the login app's invite
-	 * page (served from the embedded bundle; the redeem POST goes through
-	 * the bridge, which captures the cookie the way a login's is). Without
-	 * this, an invited phone had no way to reach the invite page at all.
-	 */
-	const invite_of = (typed) => {
-		try {
-			const url = new URL(typed.trim())
-			if (url.pathname.replace(/\/$/, "").endsWith("/invite"))
-				return { node: url.origin, path: `/login/invite${url.search}` }
-		} catch {}
-		return { node: typed, path: null }
-	}
-
 	el("form-node").addEventListener("submit", (e) => {
 		e.preventDefault()
 		show_error()
 		const form = e.target
 		busy(form, true)
-		const { node, path } = invite_of(el("node").value)
-		invoke("node_set", { node }).then(
+		// One string: the root key, or the invite blob. The core parses it —
+		// shell.js never has to know an invite's shape, and a wrong paste is
+		// refused in the core's own sentence.
+		invoke("family_set", { spec: el("node").value }).then(
 			() => {
 				busy(form, false)
-				// An invite link goes straight to its page; a bare address
-				// means a new login, even if we held a token
-				if (path) location.href = path
-				else refresh()
+				refresh()
 			},
 			(reason) => {
 				busy(form, false)
@@ -206,15 +228,18 @@
 		show_error()
 		if (action === "open-notes") open_notes()
 		if (action === "sign-out")
-			invoke("logout").then((node) => {
-				state = { ...state, node }
+			invoke("logout").then((family) => {
+				state = { ...state, family }
 				handed_over = true // don't bounce back into the notes
 				render()
 			}, show_error)
 		if (action === "change-node") {
-			// The queue for the current node stays on disk; journals are per
-			// node, so nothing is lost by pointing somewhere else
-			state = { ...state, node: { node: null, signed_in: false } }
+			// The queue for the current family stays on disk; journals are
+			// per family, so nothing is lost by pointing somewhere else
+			state = {
+				...state,
+				family: { root: null, name: null, at: null, signed_in: false },
+			}
 			render()
 		}
 	})

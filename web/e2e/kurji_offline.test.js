@@ -27,19 +27,17 @@ const DEAD = "http://127.0.0.1:1"
 
 /**
  * The lane's key-first env, when it hands one over: `TALEBOX_ROOT` plus a
- * record file (`TALEBOX_RECORD`), which `test.nu` exports once F5's lanes
- * land. A case that asks for `DEAD` is asking for an unreachable box on
- * purpose, so it keeps the address road; the key-first offline story is a
- * scenario step (stop the door), not a fake address.
+ * record file (`TALEBOX_RECORD`), which `test.nu` exports. A case that asks
+ * for `DEAD` is asking for an unreachable box on purpose, so it keeps the
+ * address road: the keys are overridden to `undefined`, which `spawn`
+ * drops from the child's environment.
  */
-const family_env = (node) =>
-	node === DEAD
-		? {}
-		: Object.fromEntries(
-				["TALEBOX_ROOT", "TALEBOX_RECORD", "TALEBOX_DIRECTORY"]
-					.filter((key) => process.env[key])
-					.map((key) => [key, process.env[key]])
-			)
+const family_env = (node) => {
+	const keys = ["TALEBOX_ROOT", "TALEBOX_RECORD", "TALEBOX_DIRECTORY"]
+	const out = {}
+	for (const key of keys) out[key] = node === DEAD ? undefined : process.env[key]
+	return out
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 

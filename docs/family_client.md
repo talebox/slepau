@@ -1,8 +1,8 @@
 # The client and the app — a key, and any box
 
 > **Status: F0 (the record a client can hold), F1 (the store and the
-> boot ladder), F2 (the `conn` split) and F3 (target-first dialing) built
-> 2026-09-11; F4–F7 not.** It owns the row
+> boot ladder), F2 (the `conn` split), F3 (target-first dialing) and F5 (the
+> app boots key-first) built 2026-09-11; F4, F6 and F7 not.** It owns the row
 > `docs/timeline.md` §5 gives it: the client core (`client/`) and the app
 > (`app/`) — key-first boot, the record cache, dialing and failover,
 > sessions, and what retires from `conn`. `docs/family.md` and
@@ -329,7 +329,7 @@ one wave is not edited by another wave at the same time.
 | F2 (built 2026-09-11) | serial, only the §5 split | `client/src/conn.rs` → `client/src/conn/{mod,dial,session,pocket,http,renew,tests}.rs` | `agent test client` (existing cells, moved) |
 | F3 (built 2026-09-11) | serial, the core cut | `client/src/conn/{mod,dial}.rs`, `client/src/family/mod.rs`, `client/src/bin/headless.rs`, `client/src/{batch,counter,media,hosts}.rs`, `dacru/src/{session,lib,main}.rs`, `slepau/talebox/src/fed/tests/{conn_driver,conn_blind}.rs`, `web/e2e/{core,kurji_offline,sync}.test.js` | `agent test client`, `agent test dacru`, `test matrix`, `test e2e` (its env changed) |
 | F4 | serial | `client/src/conn/{mod,renew,session,tests}.rs`, `slepau/talebox/src/fed/tests/conn_driver.rs`, `docs/replication.md` (status note only) | `agent test client`, `agent test auth`, `test matrix`, `test fed --m1` |
-| F5 | serial; waits on W5 | `app/src-tauri/src/core.rs` → `core/{mod,family,paths}.rs`, `app/src-tauri/src/{commands,lib,http,protocol}.rs`, `app/src-tauri/src/bin/headless.rs`, `app/src/{shell.js,bridge.js,bridge.test.js}`, `web/e2e/shell.test.js`, `scripts/{stack,test,app}.nu`, `app/readme.md`, `docs/offline.md`, `docs/app_testing.md` | `app check`, `test app` |
+| F5 (built 2026-09-11) | serial; waits on W5 | `app/src-tauri/src/core.rs` → `core/{mod,family,paths}.rs`, `app/src-tauri/src/{commands,lib,http,protocol}.rs`, `app/src-tauri/src/bin/headless.rs`, `app/src/{shell.js,bridge.js,bridge.test.js}`, `web/e2e/shell.test.js`, `scripts/{stack,test,app}.nu`, `app/readme.md`, `docs/offline.md`, `docs/app_testing.md` | `app check`, `test app` |
 | F6 | serial | `app/src-tauri/src/{core/family.rs,commands.rs}`, `app/src/{bridge.js,bridge.test.js,shell.js}`, `web/common/utils/origin.js`, `web/apps/talebox/Shell.svelte`, `web/apps/auth/Account.svelte`, `docs/ui/chrome.md` | `app check`, web unit tests, `test app` if a scenario lands |
 | F7 | with the cutover | `docs/promises.toml`, `slepau/talebox/tests/it/promises.rs`, `docs/offline.md`, `docs/family_client.md`, `app/readme.md`, `AGENTS.md`, `client/src/conn/mod.rs`, `client/src/bin/headless.rs`, `dacru/src/{session,lib,main}.rs`, app residue | workspace tests, `test fed`, `test e2e`, `test app`, `agent guards` |
 
@@ -415,7 +415,7 @@ work at any box"). A family that names a single auth writer gets a named
 refusal and the client steps to that box; the wave asserts it does not
 spin.
 
-**F5 — the app boots key-first.** `core.rs` (~1,900 lines, touched, so
+**F5 (built 2026-09-11) — the app boots key-first.** `core.rs` (~1,900 lines, touched, so
 §5 applies) splits into `core/mod.rs`, `core/family.rs` (store, boot,
 current target, switch) and `core/paths.rs` (the `*_path` helpers).
 `commands.rs`, `lib.rs`, `http.rs`, `protocol.rs` and `bin/headless.rs`
@@ -426,6 +426,20 @@ returns the stack's root key (from `root.pub`), `test.nu` exports
 `TALEBOX_ROOT`/`TALEBOX_RECORD`, `app.nu` stops setting `TALEBOX_NODE`.
 `shell.test.js` grows the key-first scenarios. Same-commit docs:
 `app/readme.md`, `docs/offline.md`, `docs/app_testing.md`.
+
+*As built:* `stack up` mints the stack's family through `talebox doc init`
+(a root key and an epoch-1 record naming the stack's door) and returns
+`{root, record}` beside `{node, …}`; `family_set` parses the key or the
+invite blob, walks the ladder (the invite's `at` first) on the blocking
+pool, and hands the first dial to the invite's `at`; `FamilyInfo` carries
+`root`, `name`, `at` and `signed_in`, and `family_get`/`family_set` replace
+`node_get`/`node_set`. A per-family build bakes its key with
+`TALEBOX_EMBED_ROOT=<hex>` (the plan names no spelling; the runtime
+`TALEBOX_ROOT` could not be reused safely — lanes export it around builds).
+Two notes for the next waves: `web/common/utils/
+origin.js` still calls `node_get` (F6's row), and `shell_weather.test.js`
+still spawns with `TALEBOX_NODE` — which the app no longer reads, so
+`test app`'s weather suite needs its own decision (F6/F7's).
 
 **F6 — multi-family and the chrome.** The family list and switcher; the
 spoken name on the machine's status surface; `origin.js` and the account

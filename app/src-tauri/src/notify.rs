@@ -387,8 +387,8 @@ impl Deliver for Quiet {
 /// arguably correct (docs/notifications.md, "Honest residue").
 #[derive(Default)]
 pub struct Told {
-	/// `nodes/<slug>/notices.json`, or nowhere at all before a node is
-	/// configured — in which case this run remembers and the next doesn't.
+	/// `families/<hex root>/notices.json`, or nowhere at all before a family
+	/// is set — in which case this run remembers and the next doesn't.
 	path: Option<PathBuf>,
 	/// Oldest first, so the cap drops the right end.
 	said: Vec<String>,
@@ -535,8 +535,8 @@ pub fn speaker() -> Option<Arc<Notify>> {
 	SPEAKER.mlock().as_ref().and_then(std::sync::Weak::upgrade)
 }
 
-/// Points the told-set at a node's own file. Called when the core starts
-/// against one, and again when it is pointed somewhere else.
+/// Points the told-set at a family's own file. Called when the core starts
+/// against one, and again when it is switched.
 pub fn point_at<R: Runtime>(app: &AppHandle<R>, path: Option<PathBuf>) {
 	if let Some(notify) = state(app) {
 		notify.point_at(path);
@@ -767,19 +767,28 @@ pub async fn update<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// [`update`] without an app around it — the phone's version, asked on
-/// whatever wake it next gets (docs/notifications.md).
+/// whatever wake it next gets (docs/notifications.md). A transport failure
+/// steps to the next box, the same plan everything else obeys.
 pub(crate) async fn update_item(shell: &Arc<Shell>) -> Option<Item> {
-	let node = shell.node()?;
-	let url = crate::http::resolve(&node, LATEST).ok()?;
-	let reply = shell
-		.http
-		.get(url)
-		.timeout(crate::http::TIMEOUT)
-		.send()
-		.await
-		.ok()?;
-	let body = reply.text().await.ok()?;
-	newer(&body, env!("CARGO_PKG_VERSION"))
+	for target in shell.targets() {
+		let Ok(url) = crate::http::resolve(&target, LATEST) else {
+			continue;
+		};
+		let Ok(reply) = shell
+			.http
+			.get(url)
+			.timeout(crate::http::TIMEOUT)
+			.send()
+			.await
+		else {
+			continue;
+		};
+		let Ok(body) = reply.text().await else {
+			continue;
+		};
+		return newer(&body, env!("CARGO_PKG_VERSION"));
+	}
+	None
 }
 
 /// The release document against what this build is. String inequality and

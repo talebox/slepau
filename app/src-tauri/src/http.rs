@@ -2,7 +2,7 @@
 //!
 //! The webview holds no cookie and no origin it could talk to: every
 //! `/auth/...`, `/chunk/...` request the bundles make comes through here,
-//! gets the core's cookie attached, and goes to the configured node. That
+//! gets the core's cookie attached, and goes to the family's boxes. That
 //! keeps the promise the plan makes — **all network belongs to the core** —
 //! and it means a login form in any bundled SPA logs *the core* in, because
 //! we keep the `Set-Cookie` it comes back with.
@@ -12,6 +12,7 @@ use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc, time::Duration};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use client::{
 	conn::{Posted, Uploader},
+	family::Target,
 	secret::TokenStore,
 	upload::Upload,
 };
@@ -85,10 +86,10 @@ pub async fn forward<R: Runtime>(
 	shell: &Arc<Shell>,
 	req: HttpRequest,
 ) -> Result<HttpReply, String> {
-	let node = shell
-		.node()
-		.ok_or("No node configured yet — enter your home address first")?;
-	let url = resolve(&node, &req.url)?;
+	let targets = shell.targets();
+	if targets.is_empty() {
+		return Err(NO_FAMILY.into());
+	}
 	let method = reqwest::Method::from_bytes(req.method.to_uppercase().as_bytes())
 		.map_err(|_| format!("'{}' is not an HTTP method", req.method))?;
 
@@ -106,106 +107,137 @@ pub async fn forward<R: Runtime>(
 		})
 		.flatten();
 	let search_term = is_chunk_search(&req).then(|| req.body.clone()).flatten();
-	let mut out = shell.http.request(method, &url).timeout(if upload {
-		UPLOAD_TIMEOUT
-	} else {
-		TIMEOUT
-	});
-	let mut has_cookie = false;
-	let mut mime = String::new();
-	for (k, v) in &req.headers {
-		if k.eq_ignore_ascii_case("cookie") {
-			has_cookie = true;
-		}
-		if k.eq_ignore_ascii_case("content-type") {
-			mime = v.clone();
-		}
-		out = out.header(k, v);
-	}
-	// One token, for the one node, presented the way auth sets it
-	if !has_cookie {
-		if let Some(token) = shell.token().get() {
-			out = out.header("cookie", format!("auth={token}"));
-		}
-	}
-	// A photo we may have to queue. The copy is the price of being able to
-	// keep it when the node isn't there, and it is only paid for uploads.
-	let mut keep: Option<Vec<u8>> = None;
-	match (req.body, req.body_base64) {
+	let mime = req
+		.headers
+		.iter()
+		.find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+		.map(|(_, v)| v.clone())
+		.unwrap_or_default();
+	let has_cookie = req
+		.headers
+		.iter()
+		.any(|(k, _)| k.eq_ignore_ascii_case("cookie"));
+	// The body once: a retry at the next box clones the bytes, and a photo
+	// we may have to queue keeps a copy.
+	let body: Option<Vec<u8>> = match (&req.body, &req.body_base64) {
 		(_, Some(b64)) => {
 			let bytes = STANDARD
 				.decode(b64.as_bytes())
 				.map_err(|err| format!("That upload didn't survive the trip: {err}"))?;
 			debug!("{} carries {} bytes.", req.url, bytes.len());
-			if upload {
-				keep = Some(bytes.clone());
-			}
-			out = out.body(bytes);
+			Some(bytes)
 		},
-		(Some(body), None) => out = out.body(body),
-		(None, None) => {},
-	}
+		(Some(text), None) => Some(text.as_bytes().to_vec()),
+		(None, None) => None,
+	};
+	// The copy is the price of being able to keep it when no box is there,
+	// and it is only paid for uploads.
+	let keep = upload.then(|| body.clone()).flatten();
+	let path = request_path(&req.url);
 
-	debug!("Forwarding {} to the node.", req.url);
-	let reply = match out.send().await {
-		Ok(reply) => reply,
-		// Nobody answered, or the answer was lost on the way back. For a
-		// photo that is not a failure, it is a queue: the bytes go to the
-		// journal's spool and the grey check counts them. kurji's `by_hash`
-		// is what makes the retry that follows harmless — including after
-		// the ambiguous case, where the node took it and we never heard.
-		Err(err) => {
-			let reason = reason(&err);
-			if let Some(bytes) = keep {
-				return queue_upload(shell, bytes, &mime, &reason).await;
+	// The plan, in order: a transport failure steps to the next box; an
+	// HTTP answer — 4xx, 5xx — is the answer and never causes a hop
+	// (`docs/family_client.md`, "Dialing and failover").
+	let mut last: Option<String> = None;
+	let mut attempted = false;
+	for target in &targets {
+		let url = match &path {
+			Some(path) => format!("{}{path}", target.base),
+			None => match resolve(target, &req.url) {
+				Ok(url) => url,
+				Err(reason) => {
+					last = Some(reason);
+					continue;
+				},
+			},
+		};
+		let mut out = shell.http.request(method.clone(), &url).timeout(if upload {
+			UPLOAD_TIMEOUT
+		} else {
+			TIMEOUT
+		});
+		for (k, v) in &req.headers {
+			out = out.header(k, v);
+		}
+		// One token, for the one family, presented the way auth sets it
+		if !has_cookie {
+			if let Some(token) = shell.token().get() {
+				out = out.header("cookie", format!("auth={token}"));
 			}
-			if let Some(ids) = delete_ids {
-				return Ok(queue_deletes(app, shell, ids, &reason));
-			}
-			if let Some(term) = search_term {
-				return Ok(local_search(shell, &term, &reason));
-			}
-			if whoami {
-				if let Some(reply) = cached_whoami(shell, &reason) {
+		}
+		if let Some(bytes) = &body {
+			out = out.body(bytes.clone());
+		}
+
+		debug!("Forwarding {} to {}.", req.url, target.base);
+		attempted = true;
+		let reply = match out.send().await {
+			Ok(reply) => reply,
+			// Nobody answered, or the answer was lost on the way back. For a
+			// photo that is not a failure, it is a queue: the bytes go to the
+			// journal's spool and the grey check counts them. kurji's `by_hash`
+			// is what makes the retry that follows harmless — including after
+			// the ambiguous case, where the box took it and we never heard.
+			Err(err) => {
+				last = Some(reason(&err));
+				continue;
+			},
+		};
+
+		let status = reply.status();
+		let headers = take_headers(shell, &reply);
+		let bytes = reply.bytes().await.map_err(|err| {
+			format!("Couldn't read {}'s answer: {}", target.base, reason(&err))
+		})?;
+		// Text stays text; anything else travels as base64 rather than being
+		// lossy-decoded into bytes the webview can't use.
+		let (body, body_base64) = match String::from_utf8(bytes.to_vec()) {
+			Ok(text) => (text, None),
+			Err(_) => (String::new(), Some(STANDARD.encode(&bytes))),
+		};
+
+		if whoami {
+			if status.is_success() {
+				remember_whoami(shell, &body);
+			} else if status.is_server_error() {
+				// The front door answered but the box behind it couldn't — the
+				// same truth as nobody answering, and not a sign-out.
+				if let Some(reply) = cached_whoami(shell, status.as_str()) {
 					return Ok(reply);
 				}
 			}
-			return Err(format!("Couldn't reach {node}: {reason}"));
-		},
-	};
-
-	let status = reply.status();
-	let headers = take_headers(shell, &reply);
-	let bytes = reply
-		.bytes()
-		.await
-		.map_err(|err| format!("Couldn't read {node}'s answer: {}", reason(&err)))?;
-	// Text stays text; anything else travels as base64 rather than being
-	// lossy-decoded into bytes the webview can't use.
-	let (body, body_base64) = match String::from_utf8(bytes.to_vec()) {
-		Ok(text) => (text, None),
-		Err(_) => (String::new(), Some(STANDARD.encode(&bytes))),
-	};
-
-	if whoami {
-		if status.is_success() {
-			remember_whoami(shell, &body);
-		} else if status.is_server_error() {
-			// The front door answered but the box behind it couldn't — the
-			// same truth as nobody answering, and not a sign-out.
-			if let Some(reply) = cached_whoami(shell, status.as_str()) {
-				return Ok(reply);
-			}
 		}
+
+		return Ok(HttpReply {
+			status: status.as_u16(),
+			status_text: status.canonical_reason().unwrap_or("").to_owned(),
+			headers,
+			body,
+			body_base64,
+		});
 	}
 
-	Ok(HttpReply {
-		status: status.as_u16(),
-		status_text: status.canonical_reason().unwrap_or("").to_owned(),
-		headers,
-		body,
-		body_base64,
-	})
+	let reason = last.unwrap_or_else(|| "nothing answered".into());
+	// A request that resolved on no box at all is a foreign URL, not an
+	// outage: refused before anything could be queued under its name.
+	if !attempted {
+		return Err(reason);
+	}
+	if let Some(bytes) = keep {
+		return queue_upload(shell, bytes, &mime, &reason).await;
+	}
+	if let Some(ids) = delete_ids {
+		return Ok(queue_deletes(app, shell, ids, &reason));
+	}
+	if let Some(term) = search_term {
+		return Ok(local_search(shell, &term, &reason));
+	}
+	if whoami {
+		if let Some(reply) = cached_whoami(shell, &reason) {
+			return Ok(reply);
+		}
+	}
+	Err(format!("Couldn't reach your family's boxes: {reason}"))
 }
 
 /// The claims the node last handed us, replayed only while the shell still
@@ -301,39 +333,52 @@ fn take_headers(shell: &Arc<Shell>, reply: &reqwest::Response) -> Vec<(String, S
 	headers
 }
 
-/// Tells the node which device this is.
+/// Tells the family's boxes which device this is.
 ///
-/// Best-effort by design. A device the node hasn't heard of yet writes
+/// Best-effort by design. A device no box has heard of yet writes
 /// perfectly well — its entries simply read as unsigned to the owner until
 /// the next login gets through — so nothing here is worth a failed login or
-/// a message in front of a member.
+/// a message in front of a member. A transport failure steps to the next
+/// box; an answer, whatever it says, is the answer.
 pub(crate) async fn enroll(shell: Arc<Shell>, token: String) {
-	let Some(node) = shell.node() else { return };
-	let Ok(url) = resolve(&node, DEVICE_ENROLL) else {
-		return;
-	};
 	let device = shell.device();
 	let push = crate::wake::registered(shell.data());
-	let sent = shell
-		.http
-		.post(&url)
-		.timeout(TIMEOUT)
-		.header("content-type", "application/json")
-		.header("cookie", format!("auth={token}"))
-		.body(enroll_body(&device.public(), push.as_ref()))
-		.send()
-		.await;
-	match sent {
-		Ok(reply) if reply.status().is_success() => {
-			debug!("{node} knows this device ({}).", device.id())
-		},
-		Ok(reply) => debug!(
-			"{node} didn't take this device ({}); writes still land, they just \
-			 won't say who made them.",
-			reply.status()
-		),
-		Err(err) => debug!("Couldn't tell {node} about this device: {}", reason(&err)),
+	let body = enroll_body(&device.public(), push.as_ref());
+	let mut last = None;
+	for target in shell.targets() {
+		let Ok(url) = resolve(&target, DEVICE_ENROLL) else {
+			continue;
+		};
+		let sent = shell
+			.http
+			.post(&url)
+			.timeout(TIMEOUT)
+			.header("content-type", "application/json")
+			.header("cookie", format!("auth={token}"))
+			.body(body.clone())
+			.send()
+			.await;
+		match sent {
+			Ok(reply) if reply.status().is_success() => {
+				debug!("{} knows this device ({}).", target.base, device.id());
+				return;
+			},
+			Ok(reply) => {
+				debug!(
+					"{} didn't take this device ({}); writes still land, they just \
+					 won't say who made them.",
+					target.base,
+					reply.status()
+				);
+				return;
+			},
+			Err(err) => last = Some(reason(&err)),
+		}
 	}
+	debug!(
+		"Couldn't tell the family's boxes about this device: {}",
+		last.unwrap_or_else(|| "nobody answered".into())
+	);
 }
 
 /// What a device says its name is, and where it would like to be woken.
@@ -355,13 +400,14 @@ pub struct BytesReply {
 	pub body: Vec<u8>,
 }
 
-/// One request to the node, answered in bytes: [`forward`]'s twin for
+/// One request, answered in bytes: [`forward`]'s twin for
 /// [`crate::protocol`].
 ///
-/// Same client, same cookie, same `resolve` — and no text conversion, because
+/// Same client, same cookie, same plan — and no text conversion, because
 /// a photo is not a `String`. The caller owns the request headers (the
 /// protocol forwards the webview's `Range`, `Accept`, conditionals) and the
-/// cookie is ours to add, as always.
+/// cookie is ours to add, as always. A transport failure steps to the next
+/// box; an answer, whatever its status, is the answer.
 pub async fn fetch_bytes(
 	shell: &Arc<Shell>,
 	method: reqwest::Method,
@@ -369,73 +415,93 @@ pub async fn fetch_bytes(
 	headers: Vec<(String, String)>,
 	body: Vec<u8>,
 ) -> Result<BytesReply, String> {
-	let node = shell
-		.node()
-		.ok_or("No node configured yet — enter your home address first")?;
 	// A cacheable media GET remembers its bytes and can answer offline:
 	// media content is immutable under its URL (docs/offline.md, "Media").
 	let blob_key = media_key(&method, url, &headers);
-	let url = resolve(&node, url)?;
-	let mut out = shell.http.request(method, &url).timeout(timeout_for(&url));
-	for (k, v) in &headers {
-		out = out.header(k, v);
-	}
-	if let Some(token) = shell.token().get() {
-		out = out.header("cookie", format!("auth={token}"));
-	}
-	if !body.is_empty() {
-		out = out.body(body);
+	let path = request_path(url);
+	let mut last: Option<String> = None;
+	let mut attempted = false;
+	for target in shell.targets() {
+		let url = match &path {
+			Some(path) => format!("{}{path}", target.base),
+			None => match resolve(&target, url) {
+				Ok(url) => url,
+				Err(reason) => {
+					last = Some(reason);
+					continue;
+				},
+			},
+		};
+		let mut out = shell
+			.http
+			.request(method.clone(), &url)
+			.timeout(timeout_for(&url));
+		for (k, v) in &headers {
+			out = out.header(k, v);
+		}
+		if let Some(token) = shell.token().get() {
+			out = out.header("cookie", format!("auth={token}"));
+		}
+		if !body.is_empty() {
+			out = out.body(body.clone());
+		}
+
+		// The request's own timeout above covers the *body* — a photo on a
+		// slow link, either way, may take its media time. The wait for a box
+		// to *start* answering is bounded like any API call: a wire gone
+		// silent (no FIN, just nothing) would otherwise pin an <img> for
+		// minutes while the blob cache holds the very bytes it wants.
+		attempted = true;
+		let reply = match tokio::time::timeout(TIMEOUT, out.send()).await {
+			Ok(Ok(reply)) => reply,
+			answerless => {
+				last = Some(match answerless {
+					Ok(Err(err)) => reason(&err),
+					_ => "Request timed out".to_owned(),
+				});
+				continue;
+			},
+		};
+		let status = reply.status().as_u16();
+		let headers = take_headers(shell, &reply);
+		let body = reply.bytes().await.map_err(|err| {
+			format!("Couldn't read {}'s answer: {}", target.base, reason(&err))
+		})?;
+		// Only a whole answer is worth keeping — a 206 is a window of a stream
+		if status == 200
+			&& let Some(key) = &blob_key
+		{
+			let mime = headers
+				.iter()
+				.find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+				.map(|(_, v)| v.as_str())
+				.unwrap_or("application/octet-stream");
+			shell.blob_put(key, mime, &body);
+		}
+		return Ok(BytesReply {
+			status,
+			headers,
+			body: body.to_vec(),
+		});
 	}
 
-	// The request's own timeout above covers the *body* — a photo on a slow
-	// link, either way, may take its media time. The wait for the node to
-	// *start* answering is bounded like any API call: a wire gone silent
-	// (no FIN, just nothing) would otherwise pin an <img> for minutes while
-	// the blob cache holds the very bytes it wants.
-	let reply = match tokio::time::timeout(TIMEOUT, out.send()).await {
-		Ok(Ok(reply)) => reply,
-		answerless => {
-			let reason = match answerless {
-				Ok(Err(err)) => reason(&err),
-				_ => "Request timed out".to_owned(),
-			};
-			// Nobody answered — a photo we've seen still shows
-			if let Some((mime, bytes)) = blob_key.as_deref().and_then(|k| shell.blob_get(k)) {
-				debug!("{url} came from the media cache ({reason}).");
-				return Ok(BytesReply {
-					status: 200,
-					headers: vec![
-						("content-type".into(), mime),
-						("x-talebox-cached".into(), "1".into()),
-					],
-					body: bytes,
-				});
-			}
-			return Err(format!("Couldn't reach {node}: {reason}"));
-		},
-	};
-	let status = reply.status().as_u16();
-	let headers = take_headers(shell, &reply);
-	let body = reply
-		.bytes()
-		.await
-		.map_err(|err| format!("Couldn't read {node}'s answer: {}", reason(&err)))?;
-	// Only a whole answer is worth keeping — a 206 is a window of a stream
-	if status == 200
-		&& let Some(key) = &blob_key
+	let reason = last.unwrap_or_else(|| "nothing answered".into());
+	// Nobody answered — a photo we've seen still shows. A URL that resolved
+	// on no box is a foreign one, and its bytes are not ours to serve.
+	if attempted
+		&& let Some((mime, bytes)) = blob_key.as_deref().and_then(|k| shell.blob_get(k))
 	{
-		let mime = headers
-			.iter()
-			.find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
-			.map(|(_, v)| v.as_str())
-			.unwrap_or("application/octet-stream");
-		shell.blob_put(key, mime, &body);
+		debug!("{url} came from the media cache ({reason}).");
+		return Ok(BytesReply {
+			status: 200,
+			headers: vec![
+				("content-type".into(), mime),
+				("x-talebox-cached".into(), "1".into()),
+			],
+			body: bytes,
+		});
 	}
-	Ok(BytesReply {
-		status,
-		headers,
-		body: body.to_vec(),
-	})
+	Err(format!("Couldn't reach your family's boxes: {reason}"))
 }
 
 /// The media cache's key for a request, or `None` for one that has no
@@ -562,51 +628,65 @@ fn local_search(shell: &Arc<Shell>, term: &str, reason: &str) -> HttpReply {
 
 /// Replays queued deletes once there's somebody to hear them — and only
 /// once the journal is empty, so a queued create can't be deleted before
-/// it lands. A 2xx confirms; so does a 4xx (a node saying "already gone"
+/// it lands. A 2xx confirms; so does a 4xx (a box saying "already gone"
 /// or "not yours" won't change its mind on retry); anything else stays
-/// queued for the next `Online`.
+/// queued for the next `Online`. A transport failure steps to the next box.
 pub async fn drain_deletes<R: Runtime>(app: tauri::AppHandle<R>) {
 	let shell = app.state::<Arc<Shell>>().inner().clone();
 	let ids = shell.deletes();
 	if ids.is_empty() || shell.journal_count() > 0 {
 		return;
 	}
-	let Some(node) = shell.node() else { return };
-	let Ok(url) = resolve(&node, "/chunk/chunks") else {
-		return;
-	};
-	let mut out = shell
-		.http
-		.delete(&url)
-		.timeout(TIMEOUT)
-		.header("content-type", "application/json");
-	if let Some(token) = shell.token().get() {
-		out = out.header("cookie", format!("auth={token}"));
-	}
-	let sent = out
-		.body(serde_json::to_string(&ids).unwrap_or_default())
-		.send()
-		.await;
-	match sent {
-		Ok(reply) if reply.status().is_success() || reply.status().is_client_error() => {
-			if reply.status().is_success() {
+	let body = serde_json::to_string(&ids).unwrap_or_default();
+	let mut last: Option<String> = None;
+	for target in shell.targets() {
+		let Ok(url) = resolve(&target, "/chunk/chunks") else {
+			continue;
+		};
+		let mut out = shell
+			.http
+			.delete(&url)
+			.timeout(TIMEOUT)
+			.header("content-type", "application/json");
+		if let Some(token) = shell.token().get() {
+			out = out.header("cookie", format!("auth={token}"));
+		}
+		match out.body(body.clone()).send().await {
+			Ok(reply) if reply.status().is_success() => {
 				info!("{} deletes from here landed at home.", ids.len());
-			} else {
+				shell.confirm_deletes(&ids);
+				crate::core::emit(&app, crate::core::EV_PENDING, shell.pending());
+				tokio::spawn(crate::core::resync(app.clone()));
+				return;
+			},
+			Ok(reply) if reply.status().is_client_error() => {
 				warn!(
-					"The node answered {} for a queued delete; letting it go.",
+					"{} answered {} for a queued delete; letting it go.",
+					target.base,
 					reply.status()
 				);
-			}
-			shell.confirm_deletes(&ids);
-			crate::core::emit(&app, crate::core::EV_PENDING, shell.pending());
-			tokio::spawn(crate::core::resync(app.clone()));
-		},
-		Ok(reply) => warn!(
-			"The node kept the deleted notes ({}); they stay queued.",
-			reply.status()
-		),
-		Err(err) => debug!("Couldn't send the queued deletes: {}", reason(&err)),
+				shell.confirm_deletes(&ids);
+				crate::core::emit(&app, crate::core::EV_PENDING, shell.pending());
+				tokio::spawn(crate::core::resync(app.clone()));
+				return;
+			},
+			Ok(reply) => {
+				warn!(
+					"{} kept the deleted notes ({}); they stay queued.",
+					target.base,
+					reply.status()
+				);
+				return;
+			},
+			Err(err) => {
+				last = Some(format!("{} didn't answer: {}", target.base, reason(&err)));
+			},
+		}
 	}
+	debug!(
+		"Couldn't send the queued deletes: {}",
+		last.unwrap_or_else(|| "nothing answered".into())
+	);
 }
 
 /// media gets [`UPLOAD_TIMEOUT`]: a photo or a video range on a slow link,
@@ -641,30 +721,30 @@ fn path_of(url: &str) -> &str {
 
 /// The bridge's HTTP path, wearing the core's [`Uploader`] hat.
 ///
-/// Same client, same cookie, same node the webview's own uploads go to:
-/// this is [`forward`] with the body coming off the journal's spool
-/// instead of out of the IPC. The core owns *when* a queued photo is
-/// posted; this owns *how*, and it is the only "how" the app has.
+/// Same client, same cookie, and the drain's own [`Target`] — the box the
+/// session is standing on, not a stored address. This is [`forward`] with
+/// the body coming off the journal's spool instead of out of the IPC. The
+/// core owns *when* a queued photo is posted; this owns *how*, and it is
+/// the only "how" the app has.
 pub struct ShellUploader {
 	http: reqwest::Client,
-	/// `https://host[:port]`, the configured node
-	node: String,
 }
 
 impl ShellUploader {
-	pub fn new(http: reqwest::Client, node: String) -> Self { Self { http, node } }
+	pub fn new(http: reqwest::Client) -> Self { Self { http } }
 }
 
 impl Uploader for ShellUploader {
 	fn post(
 		&self,
 		token: Option<String>,
+		target: Target,
 		upload: Upload,
 		path: PathBuf,
 		op: String,
 	) -> Pin<Box<dyn Future<Output = Posted> + Send>> {
 		let http = self.http.clone();
-		let url = format!("{}{}", self.node, client::conn::MEDIA_POST);
+		let url = format!("{}{}", target.base, client::conn::MEDIA_POST);
 		Box::pin(async move {
 			let bytes = match tokio::fs::read(&path).await {
 				Ok(v) => v,
@@ -700,37 +780,47 @@ impl Uploader for ShellUploader {
 	}
 }
 
-/// Paths resolve against the node; an absolute URL is only allowed if it
-/// *is* the node. The webview doesn't get to pick who we talk to.
-pub(crate) fn resolve(node: &str, url: &str) -> Result<String, String> {
+/// Nobody has a family yet — the same sentence [`crate::commands`] answers
+/// a write with. A request the webview makes before first run is a 503 with
+/// this in its body, never a fabricated answer.
+pub(crate) const NO_FAMILY: &str = "No family yet — enter your family key first";
+
+/// The path when the webview asked by path — a relative URL, or one on the
+/// webview's own origin, which is where a relative URL ends up:
+/// `tauri://localhost/…` on desktop, `http(s)://tauri.localhost/…` on
+/// Android. Both are ours — the bundles built the URL against the page, and
+/// the page came off this shell. `None` is an absolute URL, which names a
+/// box of its own and is never re-pointed at another.
+fn request_path(url: &str) -> Option<String> {
 	if url.starts_with('/') {
-		return Ok(format!("{node}{url}"));
+		return Some(url.to_owned());
 	}
-	// The node's letters must end where its authority does: `evil.com`
-	// dressed as `https://node.evil.com` or `https://node@evil.com` also
-	// starts with the node, and the cookie must not follow it there. Only
+	let (_, rest) = url.split_once("://")?;
+	let (host, path) = rest.split_once('/')?;
+	let host = host.split(':').next().unwrap_or(host);
+	(host == "localhost" || host == "tauri.localhost").then(|| format!("/{path}"))
+}
+
+/// Paths resolve against the box being tried; an absolute URL is only
+/// allowed if it *is* that box. The webview doesn't get to pick who we talk
+/// to — a request that resolves nowhere is refused, never handed on.
+pub(crate) fn resolve(target: &Target, url: &str) -> Result<String, String> {
+	if let Some(path) = request_path(url) {
+		return Ok(format!("{}{path}", target.base));
+	}
+	// The box's letters must end where its authority does: `evil.com`
+	// dressed as `https://box.evil.com` or `https://box@evil.com` also
+	// starts with the box, and the cookie must not follow it there. Only
 	// nothing or a path may come after; a `?`/`#` is nothing we ever send.
-	if let Some(rest) = url.strip_prefix(node) {
+	if let Some(rest) = url.strip_prefix(target.base.as_str()) {
 		if rest.is_empty() {
-			return Ok(format!("{node}/"));
+			return Ok(format!("{}/", target.base));
 		}
 		if rest.starts_with('/') {
-			return Ok(format!("{node}{rest}"));
+			return Ok(format!("{}{rest}", target.base));
 		}
 	}
-	// The webview's own origin, which is where a relative URL ends up:
-	// `tauri://localhost/…` on desktop, `http(s)://tauri.localhost/…` on
-	// Android. Both are ours — the bundles built the URL against the page,
-	// and the page came off this shell.
-	if let Some((_, rest)) = url.split_once("://") {
-		if let Some((host, path)) = rest.split_once('/') {
-			let host = host.split(':').next().unwrap_or(host);
-			if host == "localhost" || host == "tauri.localhost" {
-				return Ok(format!("{node}/{path}"));
-			}
-		}
-	}
-	Err(format!("'{url}' isn't on {node}"))
+	Err(format!("'{url}' isn't on {}", target.base))
 }
 
 /// What a `Set-Cookie: auth=…` line tells us to do with the token
@@ -775,13 +865,16 @@ mod tests {
 
 	const NODE: &str = "https://talebox.example";
 
+	/// The one box the paths tests dial.
+	fn target() -> Target { Target::parse(NODE).unwrap() }
+
 	#[test]
 	fn whoami_replays_from_the_cache_only_behind_a_token() {
 		let dir =
 			std::env::temp_dir().join(format!("talebox_app_whoami_{}", std::process::id()));
 		std::fs::remove_dir_all(&dir).ok();
 		std::fs::create_dir_all(&dir).unwrap();
-		let shell = Arc::new(Shell::open(dir));
+		let shell = Arc::new(Shell::open_bare(dir));
 
 		// Nothing cached yet: nothing to replay
 		assert!(cached_whoami(&shell, "test").is_none());
@@ -834,39 +927,67 @@ mod tests {
 	}
 
 	#[test]
-	fn paths_resolve_against_the_node() {
+	fn paths_resolve_against_the_box() {
 		assert_eq!(
-			resolve(NODE, "/auth/user").unwrap(),
+			resolve(&target(), "/auth/user").unwrap(),
 			"https://talebox.example/auth/user"
 		);
 		assert_eq!(
-			resolve(NODE, "https://talebox.example/chunk/chunks").unwrap(),
+			resolve(&target(), "https://talebox.example/chunk/chunks").unwrap(),
 			"https://talebox.example/chunk/chunks"
 		);
-		assert_eq!(resolve(NODE, NODE).unwrap(), "https://talebox.example/");
+		assert_eq!(
+			resolve(&target(), NODE).unwrap(),
+			"https://talebox.example/"
+		);
 		// The webview's own origin, which is where a relative URL ends up
 		assert_eq!(
-			resolve(NODE, "tauri://localhost/auth/user").unwrap(),
+			resolve(&target(), "tauri://localhost/auth/user").unwrap(),
 			"https://talebox.example/auth/user"
 		);
 		// …and Android's spelling of the same origin
 		assert_eq!(
-			resolve(NODE, "http://tauri.localhost/auth/health").unwrap(),
+			resolve(&target(), "http://tauri.localhost/auth/health").unwrap(),
 			"https://talebox.example/auth/health"
 		);
 		// Anywhere else is not ours to fetch
-		assert!(resolve(NODE, "https://example.invalid/steal").is_err());
+		assert!(resolve(&target(), "https://example.invalid/steal").is_err());
 	}
 
 	#[test]
-	fn the_nodes_name_is_not_a_prefix_anyone_may_extend() {
-		// The node's letters on somebody else's host — a longer domain, and
-		// the node as userinfo. The token must not ride to either.
-		assert!(resolve(NODE, "https://talebox.example.evil.com/x").is_err());
-		assert!(resolve(NODE, "https://talebox.example@evil.com/x").is_err());
+	fn only_a_path_rides_the_whole_plan() {
+		// A relative URL (or the page's own origin) is the plan's to carry to
+		// whichever box answers; an absolute URL names one box and is never
+		// re-pointed at another.
+		assert_eq!(request_path("/auth/user").as_deref(), Some("/auth/user"));
+		assert_eq!(
+			request_path("tauri://localhost/a/b?q=1").as_deref(),
+			Some("/a/b?q=1")
+		);
+		assert_eq!(
+			request_path("http://tauri.localhost:1420/a").as_deref(),
+			Some("/a")
+		);
+		assert_eq!(request_path(NODE), None);
+		assert_eq!(request_path("https://example.invalid/x"), None);
+		// A protocol-relative spelling is a *path* once it rides a base —
+		// `https://box//evil/x` stays on the box.
+		assert_eq!(request_path("//evil/x").as_deref(), Some("//evil/x"));
+		assert_eq!(
+			resolve(&target(), "//evil/x").unwrap(),
+			"https://talebox.example//evil/x"
+		);
+	}
+
+	#[test]
+	fn the_boxes_name_is_not_a_prefix_anyone_may_extend() {
+		// The box's letters on somebody else's host — a longer domain, and
+		// the box as userinfo. The token must not ride to either.
+		assert!(resolve(&target(), "https://talebox.example.evil.com/x").is_err());
+		assert!(resolve(&target(), "https://talebox.example@evil.com/x").is_err());
 		// A query straight after the host is same-host, but nothing we send
 		// looks like that; rejecting it keeps the rule one line long
-		assert!(resolve(NODE, "https://talebox.example?x=1").is_err());
+		assert!(resolve(&target(), "https://talebox.example?x=1").is_err());
 	}
 
 	#[test]

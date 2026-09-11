@@ -4,6 +4,14 @@
 //! Everything network-shaped lives here or in [`crate::http`]; the webview
 //! only renders. Writes go to the journal first, always — this file never
 //! sends one straight to the node.
+//!
+//! The file splits by seam:
+//!
+//! - [`family`] — the key, the store, the boot ladder and the active cell
+//!   every connection is built over (`docs/family_client.md`, F5).
+//! - [`paths`] — where a family's leaves live, all spelling the store owns.
+//! - this file — the shell itself: the caches and views the screen reads,
+//!   the core's lifecycle, and the pump that forwards events.
 
 use std::{
 	collections::{HashMap, HashSet},
@@ -18,7 +26,8 @@ use std::{
 use client::{
 	MutexRecover,
 	cache::Cache,
-	conn::{self, Config, Event, Handle, Status, Uploads},
+	conn::{self, Event, Handle, Status, Uploads},
+	family::{FamilyCell, store::Store},
 	journal::{Journal, Outcome},
 	proto::{self, SocketMessage},
 	secret::{DeviceKey, FileToken, TokenStore},
@@ -30,6 +39,11 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{blob_cache::BlobCache, http::ShellUploader};
+
+mod family;
+mod paths;
+
+pub use family::FamilyInfo;
 
 /// chunk's socket path on the node, and its brotli-binary replies. This
 /// is the core's own stream: the journal drains over it, and it is the
@@ -135,16 +149,6 @@ pub struct Pending {
 	pub synced_at: Option<u64>,
 }
 
-/// What the first-run screen needs to know
-#[derive(Clone, Debug, Serialize)]
-pub struct NodeInfo {
-	/// `https://…` — own domain, DDNS, or a WireGuard address
-	pub node: Option<String>,
-	/// Is there a token for that node? (not "is it still valid" — only the
-	/// node can answer that, and it says so via [`Pending::state`])
-	pub signed_in: bool,
-}
-
 /// The queue plus the connection state it has to be read against
 struct Live {
 	status: Status,
@@ -172,14 +176,23 @@ impl Live {
 }
 
 pub struct Shell {
-	/// The app data dir (`tauri::Manager::path().app_data_dir()`)
+	/// The app data dir (`tauri::Manager::path().app_data_dir()`) — the
+	/// device's, and the root of the family store.
 	data: PathBuf,
+	/// The family layout: the index, one directory per family, and the
+	/// device key above them (`client::family::store`).
+	store: Store,
 	/// This device's name, shared by every journal it writes and enrolled
-	/// at every node it logs into. Never behind the `Mutex` the node is:
+	/// at every box it logs into. Never behind the `Mutex` the family is:
 	/// it does not change, ever, for as long as the data dir survives.
 	device: Arc<DeviceKey>,
-	/// The configured home node. Members type this once, on first run.
-	node: Mutex<Option<String>>,
+	/// The active family: the record in force, its boxes and `last_good`,
+	/// shared with every `Config` built from it.
+	family: Mutex<Option<Arc<FamilyCell>>>,
+	/// A key we hold but couldn't boot yet — the cache is gone or torn and
+	/// no road answered. The screen shows the sentence, never a URL prompt
+	/// (`docs/family_client.md`, "Boot, key first").
+	pending: Mutex<Option<[u8; 32]>>,
 	/// Last-known values per resource, with our own queued writes laid over
 	/// them: what the UI sees when it opens with no network.
 	cache: Mutex<Cache>,
@@ -222,32 +235,84 @@ pub struct Shell {
 
 impl Shell {
 	/// Opens what's on disk. Nothing connects yet: [`Shell::start`] does
-	/// that, once we know there's a node to connect to.
-	pub fn open(data: PathBuf) -> Self {
-		let node = read_node(&data);
-		let cache = Cache::open(cache_path(&data, node.as_deref()))
+	/// that, once a family is booted.
+	///
+	/// Key first, and offline: the family this install last chose is booted
+	/// from its cached record (or the record file a lane handed over); a
+	/// runtime [`family::Env`] may point somewhere else for this run; a
+	/// per-family build's baked key is the last word. Nothing here dials —
+	/// the first session's repair road is where a stale record heals.
+	pub fn open(data: PathBuf) -> Self { Self::open_with(data, family::Env::read()) }
+
+	/// [`Shell::open`] with the lane's road injected, so a test can open a
+	/// data dir without the process's own environment.
+	pub(crate) fn open_with(data: PathBuf, env: family::Env) -> Self {
+		let store = match Store::open(&data) {
+			Ok(store) => store,
+			Err(err) => panic!("a family store under {}: {err}", data.display()),
+		};
+		// The key, in the order a fresh install knows it: a lane's
+		// `TALEBOX_ROOT`, the family this install last chose, a per-family
+		// build's baked key.
+		let root = env
+			.root
+			.or_else(|| store.active().map(|entry| entry.root))
+			.or_else(family::embedded_root);
+		let booted = root.and_then(|root| {
+			match family::open_family(&store, root, env.record.as_deref()) {
+				Ok(cell) => Some((root, cell)),
+				Err(err) => {
+					info!(
+						"Family {} isn't booted from what's here yet: {err}",
+						family::hex(&root)
+					);
+					None
+				},
+			}
+		});
+		// A key with no record is still this shell's family — the screen
+		// needs its name, and a later boot (or `family_set`) can heal it.
+		let pending = match &booted {
+			Some((root, _)) => {
+				if store.active().map(|entry| entry.root) != Some(*root) {
+					store.switch(root).ok();
+				}
+				None
+			},
+			None => root,
+		};
+		let active = booted.as_ref().map(|(root, _)| *root).or(pending);
+		let family = booted.map(|(_, cell)| cell);
+		let cache = Cache::open(paths::cache_path(&store, active.as_ref()))
 			.unwrap_or_else(|err| panic!("a writable cache under {}: {err}", data.display()));
-		let caches = open_caches(&data, node.as_deref())
+		let caches = paths::open_caches(&store, active.as_ref())
 			.unwrap_or_else(|err| panic!("a writable cache under {}: {err}", data.display()));
-		let signed_in = node.is_some()
-			&& FileToken::new(token_path(&data, node.as_deref()))
+		let signed_in = active.is_some()
+			&& FileToken::new(paths::token_path(&store, active.as_ref()))
 				.get()
 				.is_some();
 		// A key we can't keep on disk still signs everything this run
 		// queues; it just enrols again next time. Losing it costs a
 		// re-enrolment, never a note — so it is not worth refusing to start
 		// over, the way an unwritable cache is.
-		let device = Arc::new(DeviceKey::open(device_path(&data)).unwrap_or_else(|err| {
-			warn!("Couldn't keep this device's key ({err}); minting one for now.");
-			DeviceKey::mint()
-		}));
+		let device = Arc::new(DeviceKey::open(store.device_key_path()).unwrap_or_else(
+			|err| {
+				warn!("Couldn't keep this device's key ({err}); minting one for now.");
+				DeviceKey::mint()
+			},
+		));
 		info!("This device is {}.", device.id());
-		let deletes = read_deletes(&data, node.as_deref());
-		let blobs = BlobCache::new(blobs_dir(&data, node.as_deref()));
+		if let Some(root) = active {
+			info!("Family {}.", family::hex(&root));
+		}
+		let deletes = paths::read_deletes(&store, active.as_ref());
+		let blobs = BlobCache::new(paths::blobs_dir(&store, active.as_ref()));
 		Self {
 			data,
+			store,
 			device,
-			node: Mutex::new(node),
+			family: Mutex::new(family),
+			pending: Mutex::new(pending),
 			cache: Mutex::new(cache),
 			caches: Mutex::new(caches),
 			confirmed: Mutex::new(HashMap::new()),
@@ -280,7 +345,7 @@ impl Shell {
 				// task and leaving the webview's promise pending forever.
 				.tls_backend_preconfigured(client::conn::tls_config().as_ref().clone())
 				// The bridge is a transport shim, not a browser: a 302 from the
-				// node carries `Set-Cookie` on the redirect response itself
+				// box carries `Set-Cookie` on the redirect response itself
 				// (auth's `/logout` is `302 + auth=; Max-Age=0 + Location: /`),
 				// and reqwest drops it when following to the final 200. Not
 				// following lets `http::forward` see the cookie and clear the
@@ -292,70 +357,37 @@ impl Shell {
 		}
 	}
 
-	pub fn node(&self) -> Option<String> { self.node.mlock().clone() }
+	/// A test's open: no ambient lane, no process environment. `pub(crate)`
+	/// because the app's other test modules open a shell too.
+	#[cfg(test)]
+	pub(crate) fn open_bare(data: PathBuf) -> Self {
+		Self::open_with(data, family::Env::none())
+	}
 
 	/// Where everything this shell keeps lives. Device-wide things sit at
-	/// the root of it (the signing key, the wake-up address); a household's
-	/// journal, cache and token hang under `nodes/<slug>/`.
+	/// the root of it (the signing key, the wake-up address); a family's
+	/// journal, cache and token hang under `families/<hex root>/`.
 	pub fn data(&self) -> &Path { &self.data }
 
-	/// What this device has already said about this household's notes, or
-	/// nothing at all before a node is configured — see
-	/// [`crate::notify::Told`].
+	/// What this device has already said about this family's notes, or
+	/// nothing at all before a family is set — see [`crate::notify::Told`].
 	pub fn notices(&self) -> Option<PathBuf> {
 		self
-			.node()
-			.map(|node| notices_path(&self.data, Some(&node)))
+			.active_root()
+			.map(|root| paths::notices_path(&self.store, Some(&root)))
 	}
 
 	/// This device's identity key — what signs the journals and what
-	/// [`crate::http`] enrols at a node when a login mints a token.
+	/// [`crate::http`] enrols at a box when a login mints a token.
 	pub fn device(&self) -> &Arc<DeviceKey> { &self.device }
 
-	pub fn info(&self) -> NodeInfo {
-		NodeInfo {
-			node: self.node(),
-			signed_in: self.token().get().is_some(),
-		}
-	}
-
-	/// One token, for the one configured node — so a node switch can never
-	/// hand somebody else's cookie to somebody else's server.
+	/// One token, for the one family — so a switch can never hand somebody
+	/// else's cookie to somebody else's family.
 	pub fn token(&self) -> FileToken {
-		FileToken::new(token_path(&self.data, self.node().as_deref()))
+		FileToken::new(paths::token_path(&self.store, self.active_root().as_ref()))
 	}
 
-	pub fn config(&self) -> Option<Config> {
-		self.node().map(|node| Config {
-			// The pocket rides beside the journal, per node: registers and
-			// envelopes from one family never hand themselves to another's
-			// door (D5–D7).
-			pocket: Some(node_dir(&self.data, Some(&node)).join("pocket")),
-			node,
-			stream: std::env::var("TALEBOX_STREAM").unwrap_or_else(|_| STREAM.into()),
-			// chunk speaks brotli-compressed binary replies
-			brotli: std::env::var("TALEBOX_BROTLI")
-				.map(|v| v != "0")
-				.unwrap_or(true),
-			primary: true,
-		})
-	}
-
-	/// A secondary stream's config, on the same node. Plain text, and
-	/// secondary: the whoami probe and the seal poll are questions about the
-	/// node, and the primary connection has already asked them.
-	pub fn secondary_config(&self, stream: &str) -> Option<Config> {
-		self.node().map(|node| Config {
-			node,
-			stream: stream.into(),
-			brotli: false,
-			primary: false,
-			// A read-only connection carries no freshness; the primary does.
-			pocket: None,
-		})
-	}
-
-	/// The core's handle, when there is a node to talk to
+	/// The core's handle, when there is a family to talk to
 	pub fn handle(&self) -> Option<Handle> { self.core.mlock().clone() }
 
 	/// Every wire the core holds — chunk's and the secondary ones. A token
@@ -480,11 +512,11 @@ impl Shell {
 		self.deletes.mlock().iter().cloned().collect()
 	}
 
-	/// Queues ids the node couldn't be told to delete and hides them from
+	/// Queues ids the box couldn't be told to delete and hides them from
 	/// the mirror at once: the notes disappear here now, and at home when
 	/// it's back (docs/offline.md, "Deletes").
 	pub fn queue_deletes(&self, ids: &[String]) {
-		let node = self.node();
+		let root = self.active_root();
 		{
 			let mut deletes = self.deletes.mlock();
 			for id in ids {
@@ -492,7 +524,7 @@ impl Shell {
 					deletes.push(id.clone());
 				}
 			}
-			write_deletes(&self.data, node.as_deref(), &deletes);
+			paths::write_deletes(&self.store, root.as_ref(), &deletes);
 		}
 		let mut cache = self.cache.mlock();
 		for id in ids {
@@ -503,12 +535,12 @@ impl Shell {
 
 	pub fn deletes(&self) -> Vec<String> { self.deletes.mlock().clone() }
 
-	/// The node answered for these ids — they leave the queue.
+	/// The box answered for these ids — they leave the queue.
 	pub fn confirm_deletes(&self, ids: &[String]) {
-		let node = self.node();
+		let root = self.active_root();
 		let mut deletes = self.deletes.mlock();
 		deletes.retain(|id| !ids.contains(id));
-		write_deletes(&self.data, node.as_deref(), &deletes);
+		paths::write_deletes(&self.store, root.as_ref(), &deletes);
 	}
 
 	/// Viewed media bytes, by their path-and-query key.
@@ -657,42 +689,6 @@ impl Shell {
 		self.cached(resource).map(|v| fnv1a(&v).to_string())
 	}
 
-	/// Points the shell at a node, persists it, and (re)starts the core.
-	pub async fn set_node<R: Runtime>(
-		&self,
-		app: &AppHandle<R>,
-		node: &str,
-	) -> Result<NodeInfo, String> {
-		let node = validate_node(node)?;
-		let _held = self.start_lock.lock().await;
-		// The new caches first: if either can't open, nothing has swapped and
-		// the old node keeps running as if we were never asked.
-		let cache = Cache::open(cache_path(&self.data, Some(&node)))
-			.map_err(|err| format!("Couldn't open a cache for {node}: {err}"))?;
-		let caches = open_caches(&self.data, Some(&node))
-			.map_err(|err| format!("Couldn't open a cache for {node}: {err}"))?;
-		// Retire the old cores *before* the swap: a late pump event or a
-		// pocket token landing after it would file the old node's values
-		// under the new node's cache and token — one family reading another's.
-		self.retire();
-		// Journal and cache are per node, so switching them is opening
-		// different files, never sharing one
-		self.cache_flush();
-		write_node(&self.data, &node)?;
-		*self.node.mlock() = Some(node.clone());
-		*self.cache.mlock() = cache;
-		*self.caches.mlock() = caches;
-		// Whose last word it was is part of the answer: another node's
-		// values are not something to roll this one's writes back to
-		self.confirmed.mlock().clear();
-		// The delete queue and the media bytes are per node, like everything
-		// else under `nodes/`
-		*self.deletes.mlock() = read_deletes(&self.data, Some(&node));
-		*self.blobs.mlock() = BlobCache::new(blobs_dir(&self.data, Some(&node)));
-		self.start_inner(app).await;
-		Ok(self.info())
-	}
-
 	/// Retires the running cores: the generation bump makes their last
 	/// events unspeakable, and both wires are told to stop. Returns the new
 	/// generation, the one the next cores will speak under.
@@ -706,7 +702,7 @@ impl Shell {
 		generation
 	}
 
-	/// Starts (or restarts) the core against the configured node.
+	/// Starts (or restarts) the core against the active family.
 	///
 	/// `async` because `conn::spawn` calls `tokio::spawn`: it needs a
 	/// runtime in scope. The previous core, if any, is told to stop and
@@ -718,22 +714,35 @@ impl Shell {
 	}
 
 	/// [`start`](Self::start)'s body, assuming [`Self::start_lock`] is held —
-	/// so a `set_node` mid-start can't interleave two cores.
+	/// so a `set_family` mid-start can't interleave two cores.
 	async fn start_inner<R: Runtime>(&self, app: &AppHandle<R>) {
+		let Some(root) = self.active_root() else {
+			info!("No family yet; waiting for the first-run screen.");
+			return;
+		};
 		let Some(cfg) = self.config() else {
-			info!("No node configured yet; waiting for the first-run screen.");
+			// A key with no record, or a record that names nowhere to dial:
+			// said where the widget can see it, never a URL prompt.
+			let reason = "I have your key but nowhere to ask for it yet.".to_owned();
+			self.set_status(Status::Offline(reason.clone()));
+			emit(
+				app,
+				EV_STATUS,
+				serde_json::json!({"state": "offline", "reason": reason}),
+			);
+			emit(app, EV_PENDING, self.pending());
 			return;
 		};
 		// The journal opens before the old core is touched: a journal that
 		// can't persist is a promise we can't keep, and failing here leaves
 		// the previous core running instead of leaving nothing at all.
-		let journal = match Journal::open(journal_path(&self.data, Some(&cfg.node))) {
+		let journal = match Journal::open(paths::journal_path(&self.store, Some(&root))) {
 			// Everything queued from here on says who wrote it, so a note that
 			// reaches the owner by way of another phone still carries its own
 			// proof instead of leaning on the socket it arrived on
 			Ok(v) => v.signed_by(self.device.clone()),
 			Err(err) => {
-				warn!("Couldn't open a journal for {}: {err}", cfg.node);
+				warn!("Couldn't open a journal for {}: {err}", cfg.target.base);
 				// Said where the widget can see it, not just in a log: a bare
 				// return here strands the app on a spinner forever
 				let reason = format!("Couldn't open your journal: {err}");
@@ -754,30 +763,30 @@ impl Shell {
 		// Queued photos: the bytes beside the journal, posted over the same
 		// HTTP the webview's own uploads take. A spool we can't open costs
 		// offline uploads and nothing else, so it isn't fatal.
-		let uploads = match Spool::open(spool_path(&self.data, Some(&cfg.node))) {
+		let uploads = match Spool::open(paths::spool_path(&self.store, Some(&root))) {
 			Ok(spool) => Some(Uploads::new(
 				spool,
-				Arc::new(ShellUploader::new(self.http.clone(), cfg.node.clone())),
+				Arc::new(ShellUploader::new(self.http.clone())),
 			)),
 			Err(err) => {
 				warn!(
-					"No upload spool for {} ({err}); photos need a network.",
-					cfg.node
+					"No upload spool for family {} ({err}); photos need a network.",
+					family::hex(&root)
 				);
 				None
 			},
 		};
-		// What we've already said, per household: the told-set lives beside
-		// this node's journal, because what one family was told is not
+		// What we've already said, per family: the told-set lives beside
+		// this family's journal, because what one family was told is not
 		// another's business (docs/notifications.md, "The budget").
-		crate::notify::point_at(app, Some(notices_path(&self.data, Some(&cfg.node))));
+		crate::notify::point_at(app, Some(paths::notices_path(&self.store, Some(&root))));
 		let pending = journal.pending_count();
 		let (handle, events) =
 			conn::spawn_with(cfg.clone(), self.token().get(), journal, uploads);
 		*self.core.mlock() = Some(handle);
 		info!(
 			"Core started against {}{} ({pending} queued).",
-			cfg.node, cfg.stream
+			cfg.target.base, cfg.stream
 		);
 		{
 			let app = app.clone();
@@ -793,14 +802,18 @@ impl Shell {
 			let Some(sec_cfg) = self.secondary_config(stream) else {
 				continue;
 			};
-			match Journal::open(secondary_journal_path(&self.data, Some(&cfg.node), stream))
-				.map(|j| j.signed_by(self.device.clone()))
+			match Journal::open(paths::secondary_journal_path(
+				&self.store,
+				Some(&root),
+				stream,
+			))
+			.map(|j| j.signed_by(self.device.clone()))
 			{
 				Ok(journal) => {
 					let (handle, events) =
 						conn::spawn_with(sec_cfg.clone(), self.token().get(), journal, None);
 					self.secondary.mlock().insert(stream.to_string(), handle);
-					info!("Also carrying {}{}.", sec_cfg.node, sec_cfg.stream);
+					info!("Also carrying {}{}.", sec_cfg.target.base, sec_cfg.stream);
 					let app = app.clone();
 					tokio::spawn(
 						async move { pump(app, events, generation, stream.to_string()).await },
@@ -816,11 +829,11 @@ impl Shell {
 	/// [`start`](Self::start)'s twin for a process that has no app around
 	/// it. A phone woken by a doorbell (`crate::wake`) has no window, no
 	/// event loop and nothing a [`pump`] could speak to, so this spawns the
-	/// wire, drains its events on the floor, and answers once the node is
+	/// wire, drains its events on the floor, and answers once a box is
 	/// actually reachable.
 	///
-	/// `false` means the wake has nothing to look at — no node, no journal,
-	/// or a node that wouldn't answer inside `patience` — and a wake that
+	/// `false` means the wake has nothing to look at — no family, no journal,
+	/// or a box that wouldn't answer inside `patience` — and a wake that
 	/// can't look says nothing at all, exactly like every other failure in
 	/// this feature.
 	pub(crate) async fn start_alone(&self, patience: Duration) -> bool {
@@ -830,13 +843,19 @@ impl Shell {
 			return true;
 		}
 		let _held = self.start_lock.lock().await;
+		let Some(root) = self.active_root() else {
+			return false;
+		};
 		let Some(cfg) = self.config() else {
 			return false;
 		};
-		let journal = match Journal::open(journal_path(&self.data, Some(&cfg.node))) {
+		let journal = match Journal::open(paths::journal_path(&self.store, Some(&root))) {
 			Ok(v) => v.signed_by(self.device.clone()),
 			Err(err) => {
-				warn!("No journal for {} ({err}); nothing to wake for.", cfg.node);
+				warn!(
+					"No journal for family {} ({err}); nothing to wake for.",
+					family::hex(&root)
+				);
 				return false;
 			},
 		};
@@ -1330,7 +1349,7 @@ pub fn fnv1a(v: &str) -> u64 {
 /// member re-types from stale text and later conflicts with themselves.
 /// This replay is what makes [`Shell::cached`]'s promise — what you typed
 /// offline is what you see on reopen — true across such a kill. It runs on
-/// every start, including the one `set_node` triggers after reopening the
+/// every start, including the one `set_family` triggers after reopening the
 /// cache. Journal values are raw, the same form `queue` mirrors, so this
 /// is a plain [`Cache::set`] — never [`raw_from_wire`]. Uploads are bytes
 /// in the spool, not values anyone reads back, so they stay out.
@@ -1356,148 +1375,11 @@ fn raw_from_wire(wire: &str) -> String {
 	serde_json::from_str::<String>(wire).unwrap_or_else(|_| wire.to_owned())
 }
 
-/// `https://host[:port]`, the way the first-run screen asks for it.
-/// Rejected reasons are shown to a human verbatim, so they read like
-/// sentences.
-pub fn validate_node(node: &str) -> Result<String, String> {
-	let node = node.trim().trim_end_matches('/').to_owned();
-	if node.is_empty() {
-		return Err("A node address, like https://talebox.example".into());
-	}
-	let rest = match node.split_once("://") {
-		Some(("https", rest)) => rest,
-		Some(("http", rest)) => rest,
-		Some((scheme, _)) => return Err(format!("'{scheme}://' isn't http:// or https://")),
-		None => return Err(format!("'{node}' needs an https:// in front of it")),
-	};
-	if rest.is_empty() || rest.starts_with('/') {
-		return Err(format!("'{node}' has no host"));
-	}
-	if rest.contains('/') {
-		return Err(format!("'{node}' should be a host, with no path after it"));
-	}
-	Ok(node)
-}
-
 fn now() -> u64 {
 	SystemTime::now()
 		.duration_since(UNIX_EPOCH)
 		.map(|d| d.as_secs())
 		.unwrap_or(0)
-}
-
-/// One directory per node, so switching nodes never mixes two queues, two
-/// caches or two tokens.
-fn node_dir(data: &Path, node: Option<&str>) -> PathBuf {
-	data.join("nodes").join(slug(node.unwrap_or("unset")))
-}
-fn journal_path(data: &Path, node: Option<&str>) -> PathBuf {
-	node_dir(data, node).join("journal")
-}
-fn cache_path(data: &Path, node: Option<&str>) -> PathBuf {
-	node_dir(data, node).join("cache.json")
-}
-fn token_path(data: &Path, node: Option<&str>) -> PathBuf {
-	node_dir(data, node).join("token")
-}
-/// Queued photos: bytes beside the journal that names them
-fn spool_path(data: &Path, node: Option<&str>) -> PathBuf {
-	node_dir(data, node).join("spool")
-}
-/// What this device has already said about this node's notes — the two
-/// informational rows' told-set ([`crate::notify::Told`]). Per node, like
-/// everything else under `nodes/`.
-fn notices_path(data: &Path, node: Option<&str>) -> PathBuf {
-	node_dir(data, node).join("notices.json")
-}
-/// A secondary connection needs a journal to be handed; it never gets a
-/// write (`media.journal`, `tavla.journal`)
-fn secondary_journal_path(data: &Path, node: Option<&str>, stream: &str) -> PathBuf {
-	node_dir(data, node).join(format!("{}.journal", service_of(stream)))
-}
-/// A secondary stream's last-known answers — its own namespace, beside
-/// chunk's (`media_cache.json`, `tavla_cache.json`)
-fn secondary_cache_path(data: &Path, node: Option<&str>, stream: &str) -> PathBuf {
-	node_dir(data, node).join(format!("{}_cache.json", service_of(stream)))
-}
-/// One cache per secondary stream. All or nothing: a node whose caches
-/// can't open is a node we don't switch to.
-fn open_caches(
-	data: &Path,
-	node: Option<&str>,
-) -> Result<HashMap<String, Cache>, String> {
-	SECONDARY_STREAMS
-		.iter()
-		.map(|stream| {
-			Cache::open(secondary_cache_path(data, node, stream))
-				.map(|cache| (stream.to_string(), cache))
-				.map_err(|err| err.to_string())
-		})
-		.collect()
-}
-/// Viewed media bytes, for offline viewing
-fn blobs_dir(data: &Path, node: Option<&str>) -> PathBuf {
-	node_dir(data, node).join("media_blobs")
-}
-/// Notes deleted offline, waiting for the node
-fn deletes_path(data: &Path, node: Option<&str>) -> PathBuf {
-	node_dir(data, node).join("deletes.json")
-}
-
-fn read_deletes(data: &Path, node: Option<&str>) -> Vec<String> {
-	std::fs::read_to_string(deletes_path(data, node))
-		.ok()
-		.and_then(|v| serde_json::from_str(&v).ok())
-		.unwrap_or_default()
-}
-
-/// Persists the delete queue; an empty queue leaves no file behind.
-fn write_deletes(data: &Path, node: Option<&str>, ids: &[String]) {
-	let path = deletes_path(data, node);
-	if ids.is_empty() {
-		std::fs::remove_file(&path).ok();
-		return;
-	}
-	if let Some(dir) = path.parent() {
-		std::fs::create_dir_all(dir).ok();
-	}
-	if let Err(err) = std::fs::write(&path, serde_json::to_string(ids).unwrap_or_default())
-	{
-		warn!("Couldn't keep the delete queue: {err}");
-	}
-}
-
-/// The device key, deliberately **above** `nodes/`: a token is a node's to
-/// issue and honour, but this is the phone's own name. Filing it per node
-/// would mint a second identity on a node switch, and one phone reading as
-/// two devices is exactly what a signature is supposed to prevent.
-fn device_path(data: &Path) -> PathBuf { data.join("device.key") }
-
-/// A node address as a directory name: readable, and never a path.
-fn slug(node: &str) -> String {
-	node
-		.chars()
-		.map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-		.collect()
-}
-
-/// The configured node lives next to the journals, in plain text: one line
-/// a human can read, edit, or delete to start over.
-fn read_node(data: &Path) -> Option<String> {
-	let stored = std::fs::read_to_string(data.join("node"))
-		.ok()
-		.map(|v| v.trim().to_owned())
-		.filter(|v| !v.is_empty());
-	// The dev loop (and `test_e2e`) point the app at a stack with an env
-	// var, exactly like the headless binary does
-	let node = stored.or_else(|| std::env::var("TALEBOX_NODE").ok());
-	node.and_then(|v| validate_node(&v).ok())
-}
-
-fn write_node(data: &Path, node: &str) -> Result<(), String> {
-	std::fs::create_dir_all(data)
-		.and_then(|_| std::fs::write(data.join("node"), node))
-		.map_err(|err| format!("Couldn't remember that node: {err}"))
 }
 
 #[cfg(test)]
@@ -1554,30 +1436,6 @@ mod tests {
 		assert!(!is_write(&msg("views/notes", Some("x"))));
 		assert!(!is_write(&msg("user", Some("x"))));
 		assert!(!is_write(&msg("chunks//value", Some("x"))));
-	}
-
-	#[test]
-	fn node_addresses_read_like_sentences() {
-		assert_eq!(
-			validate_node(" https://talebox.example/ ").unwrap(),
-			"https://talebox.example"
-		);
-		assert_eq!(
-			validate_node("http://10.0.0.2:4002").unwrap(),
-			"http://10.0.0.2:4002"
-		);
-		assert!(validate_node("").is_err());
-		assert!(validate_node("talebox.example").is_err());
-		assert!(validate_node("ftp://talebox.example").is_err());
-		assert!(validate_node("https://").is_err());
-		assert!(validate_node("https://talebox.example/chunk").is_err());
-	}
-
-	#[test]
-	fn a_slug_is_never_a_path() {
-		let s = slug("https://talebox.example:8443");
-		assert!(!s.contains('/') && !s.contains('.') && !s.contains(':'));
-		assert_eq!(s, "https___talebox_example_8443");
 	}
 
 	#[test]
@@ -1643,23 +1501,33 @@ mod tests {
 
 	#[test]
 	fn secondary_streams_keep_their_own_files() {
-		// One set of files per secondary stream, named after its service.
-		let data = Path::new("/d");
+		// One set of files per secondary stream, named after its service, all
+		// under the family's directory.
+		let dir =
+			std::env::temp_dir().join(format!("talebox_app_secondary_{}", std::process::id()));
+		std::fs::remove_dir_all(&dir).ok();
+		let store = Store::open(&dir).unwrap();
+		let root = [7u8; 32];
 		assert!(is_secondary(KURJI_STREAM) && is_secondary(TAVLA_STREAM));
 		assert!(!is_secondary(STREAM));
 		assert!(
-			secondary_cache_path(data, Some("n"), KURJI_STREAM).ends_with("kurji_cache.json")
+			paths::secondary_cache_path(&store, Some(&root), KURJI_STREAM)
+				.ends_with("kurji_cache.json")
 		);
 		assert!(
-			secondary_cache_path(data, Some("n"), TAVLA_STREAM).ends_with("tavla_cache.json")
+			paths::secondary_cache_path(&store, Some(&root), TAVLA_STREAM)
+				.ends_with("tavla_cache.json")
 		);
 		assert!(
-			secondary_journal_path(data, Some("n"), KURJI_STREAM).ends_with("kurji.journal")
+			paths::secondary_journal_path(&store, Some(&root), KURJI_STREAM)
+				.ends_with("kurji.journal")
 		);
 		assert!(
-			secondary_journal_path(data, Some("n"), TAVLA_STREAM).ends_with("tavla.journal")
+			paths::secondary_journal_path(&store, Some(&root), TAVLA_STREAM)
+				.ends_with("tavla.journal")
 		);
 		assert_eq!(service_of("/tavla/stream"), "tavla");
+		std::fs::remove_dir_all(&dir).ok();
 	}
 
 	#[test]
@@ -1685,7 +1553,8 @@ mod tests {
 			std::env::temp_dir().join(format!("talebox_app_{name}_{}", std::process::id()));
 		std::fs::remove_dir_all(&dir).ok();
 		std::fs::create_dir_all(&dir).unwrap();
-		Shell::open(dir)
+		// A test opens without the process's own lane: no ambient family.
+		Shell::open_with(dir, family::Env::none())
 	}
 
 	/// **One failed write must not cost more than one copy.** A queued write
@@ -1825,13 +1694,13 @@ mod tests {
 		assert!(pending.resources.contains(&"chunks/babab_dabab".to_owned()));
 
 		// The queue survives a restart: deletes.json is beside the journal
-		let reopened = Shell::open(shell.data.clone());
+		let reopened = Shell::open_with(shell.data.clone(), family::Env::none());
 		assert_eq!(reopened.deletes(), vec!["babab_dabab".to_owned()]);
 
-		// The node answered: the id leaves the queue, and the file with it
+		// The box answered: the id leaves the queue, and the file with it
 		shell.confirm_deletes(&["babab_dabab".to_owned()]);
 		assert!(shell.deletes().is_empty());
-		assert!(!deletes_path(&shell.data, shell.node().as_deref()).exists());
+		assert!(!paths::deletes_path(&shell.store, shell.active_root().as_ref()).exists());
 	}
 
 	#[test]

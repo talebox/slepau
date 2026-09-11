@@ -70,9 +70,9 @@ globalThis.__TAURI__ = {
 				return Promise.resolve(
 					next_reply ?? { status: 200, status_text: "OK", headers: [], body: "{}" }
 				)
-			// What the bridge caches as the node's origin
-			if (cmd === "node_get")
-				return Promise.resolve({ node: "http://node.example:8000/" })
+			// What the bridge caches as the family's box origin
+			if (cmd === "family_get")
+				return Promise.resolve({ at: "http://node.example:8000/" })
 			return Promise.resolve(undefined)
 		},
 	},
@@ -400,7 +400,7 @@ test("the patched global routes the table the front door routes", async () => {
 })
 
 test("an absolute url is only ours on our origins", async () => {
-	// The page's own origin and the configured node's are ours to carry; a
+	// The page's own origin and the family's box are ours to carry; a
 	// foreign one that merely *looks* like a node path is not — over the
 	// core it would come back a fabricated 503
 	calls.length = 0

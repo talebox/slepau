@@ -32,6 +32,51 @@ export def lanes []: nothing -> record {
 	}
 }
 
+# The lanes the stack's family lives on — see `stack_family`.
+#
+# The stack's door, the one address its epoch-1 record names: the same
+# origin every lane and suite dials.
+def stack_node [ports: record]: nothing -> string {
+	$"http://chunk.localhost:($ports.nginx)"
+}
+
+# **Mints the stack's family and signs its epoch-1 record** — `root.k`,
+# `root.pub` and the family/node keys under `$t`, the signed record under
+# `$t/pool/fed/doc.json`. Returns the root key in hex and the record file,
+# which is exactly `TALEBOX_ROOT` + `TALEBOX_RECORD`.
+#
+# Through the real CLI (`talebox doc init`), like `fed up`'s ceremony: a
+# forged record would prove nothing about key-first boot. The services stay
+# unfederated — the record is the *client's* road, and a stack that also
+# spoke the wire would be a different lane.
+def stack_family [
+	t: string
+	root: string
+	profile: string
+	node: string
+]: nothing -> record {
+	let exe = $"($root)/target/($profile)/talebox"
+	# The flags name the pool and every key explicitly, so no dev-shell
+	# default can leak in; `TALEBOX_ADDR` is the one dialable address.
+	let args = [
+		doc init --household stack
+		--pool $"($t)/pool"
+		--k-family $"($t)/family.k"
+		--k-node $"($t)/node.k"
+		--k-root $"($t)/root.k"
+		--k-root-pub $"($t)/root.pub"
+	]
+	let r = (with-env {TALEBOX_ADDR: $node} { ^$exe ...$args | complete })
+	if $r.exit_code != 0 {
+		error make {msg: $"`talebox doc init` failed \(($r.exit_code)\):\n($r.stdout)($r.stderr)"}
+	}
+	{
+		# The record's own spelling for a key: 64 lowercase hex.
+		root: (open --raw $"($t)/root.pub" | encode hex | str lowercase)
+		record: $"($t)/pool/fed/doc.json"
+	}
+}
+
 # The services the per-service stack raises — the lane's *intent*, hoisted
 # to one list (docs/dedup_2026-08-30.md 2.8). The universe the one binary
 # carries is a different thing: routes.toml's `node` marker (`node_slepau`).
@@ -317,8 +362,9 @@ export def fed_session [door: string, user: string, pass: string]: nothing -> st
 }
 
 # Brings up nginx + the services in the background and returns
-# `{node, ws, dir, ports, profile, names}`. Wipes the previous stack's data:
-# a fresh db every time is the point.
+# `{node, root, record, ws, dir, ports, profile, names}`. Wipes the previous
+# stack's data: a fresh db every time is the point. `root`/`record` are the
+# stack's family — the key-first env a client boots from.
 #
 #   stack up                              # -> http://chunk.localhost:8123
 #   stack up --one-binary                 # one `talebox` process instead
@@ -345,10 +391,15 @@ export def "stack up" [
 	let profile = $cargo.profile
 	let names = if $one_binary { [talebox] } else { $STACK_SERVICES }
 
-	print $"[($label)] building services…"
+	print $"[(($label))] building services…"
 	let weather_bins = if $weather { ["--bin" "tcima"] } else { [] }
 	let svc_bins = ($names | each {|n| [--bin $n] } | flatten)
-	cargo build ...$cargo.args ...$svc_bins --bin gen_key ...$weather_bins
+	# `talebox` is here for one thing on a stack that isn't `--one-binary`:
+	# the app lanes' key-first env needs a signed family record, and
+	# `talebox doc init` is the only tool that mints one honestly. (When the
+	# one binary *is* the stack, it's already in `$svc_bins`.)
+	let doc_bin = if "talebox" in $names { [] } else { [--bin talebox] }
+	cargo build ...$cargo.args ...$svc_bins --bin gen_key ...$doc_bin ...$weather_bins
 
 	# The renderer owns the directory and wipes what it writes into, which is
 	# also how the stack's data is wiped — so it goes first.
@@ -358,7 +409,14 @@ export def "stack up" [
 
 	let keys = (stack_keys $t)
 	with-env $keys { ^$"($root)/target/($profile)/gen_key" }
-	print $"[($label)] keys + dirs ready"
+	print $"[(($label))] keys + dirs ready"
+
+	# The stack's family: a real root key and a signed record naming this
+	# door, so key-first clients boot from `TALEBOX_ROOT` + `TALEBOX_RECORD`
+	# and never from an address (docs/family_client.md, F5).
+	let node = (stack_node $ports)
+	let family = (stack_family $t $root $profile $node)
+	print $"[(($label))] family ready \(root ($family.root | str substring 0..8)…, record ($family.record))"
 
 	# Leftovers from an interrupted run would hold our ports — the weather
 	# shim's too, which a previous `--weather` run may hold.
@@ -388,8 +446,7 @@ export def "stack up" [
 		{name: $n, pidfile: $"($t)/logs/($n).pid", log: $"($t)/logs/($n).log"}
 	}) {|| stack down --dir $t }
 
-	let node = $"http://chunk.localhost:($ports.nginx)"
-	print $"[($label)] waiting for stack…"
+	print $"[(($label))] waiting for stack…"
 	# The JS readiness probe; fed.nu's `fed_alive` asks the same question of a
 	# bare box (docs/dedup_2026-08-30.md 3.9 — two protocols, e2e owns this one).
 	let up = (try { with-env {E2E_BASE: $node} { ^node web/e2e/wait_up.mjs }; true } catch { false })
@@ -435,6 +492,8 @@ export def "stack up" [
 	print $"[($label)] logs: ($t)/logs/"
 	{
 		node: $node
+		root: $family.root
+		record: $family.record
 		ws: $"ws://chunk.localhost:($ports.nginx)"
 		dir: $t
 		ports: $ports

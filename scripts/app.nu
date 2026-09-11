@@ -174,7 +174,8 @@ export def app_dist [] {
 # and is built in release mode. Routing and storage now match; build flags and
 # asset freshness don't.
 export def "app run" [
-	--node: string = "" # the door to run against (default: the dev lane's, `dev_node`)
+	--family: string = "" # the family's root key in hex (or an invite); default: the app's stored family
+	--record: string = "" # a record file (`fed/doc.json`) the app may boot from
 	--data: string = ".tmp/app"
 	--bundled     # build a real binary and run that
 	--dev-server  # the CLI's static server on :1430 instead of the front door
@@ -182,10 +183,17 @@ export def "app run" [
 	load_env_dev
 	app_dist
 
-	let node = (if ($node | is-empty) { dev_node } else { $node })
-	$env.TALEBOX_NODE = $node
+	# Key first: no address is handed to the app any more. A bare `app run`
+	# uses whatever family this data dir already holds (or shows the key
+	# screen); `app stack` passes the throwaway stack's root and record.
+	if ($family | is-empty) {
+		print $"Running the app on its stored family, data in ($data)."
+	} else {
+		$env.TALEBOX_ROOT = $family
+		$env.TALEBOX_RECORD = (if ($record | is-empty) { "" } else { $record | path expand })
+		print $"Running the app on family ($family), data in ($data)."
+	}
 	$env.TALEBOX_DATA = $"(pwd)/($data)"
-	print $"Running the app against ($node), data in ($data)."
 
 	if $bundled {
 		# --no-bundle: we want the binary, not a deb/AppImage.
@@ -218,11 +226,11 @@ export def "app stack" [
 	print $"[stack] the browser door is the same stack: ($node)/app/chunk"
 
 	let code = try {
-		print $"[stack] launching the app against ($node)."
+		print $"[stack] launching the app on the stack's family."
 		if $bundled {
-			app run --node $node --data $data --bundled
+			app run --family $stack.root --record $stack.record --data $data --bundled
 		} else {
-			app run --node $node --data $data
+			app run --family $stack.root --record $stack.record --data $data
 		}
 		0
 	} catch {|e|

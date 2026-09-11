@@ -484,26 +484,28 @@
 	 * real one.
 	 */
 	/**
-	 * The node's origin, so an absolute URL on it is still ours to carry.
-	 * Resolved once at boot; the shell can re-point the node (`node_set`),
-	 * so it's re-resolved on the pending events that already flow — no new
+	 * The family's box origin, so an absolute URL on it is still ours to
+	 * carry. `family_get` reports the base the core is standing on (the box
+	 * that answered, else the first road its record offers); resolved once at
+	 * boot and re-resolved on the pending events that already flow — no new
 	 * machinery, and an origin stale for a beat just means the real fetch
 	 * carries a request the core would have. Rare, and honest either way.
+	 * (Share links from `last_good`'s base are F6's `origin.js`.)
 	 */
-	let node_origin
-	const resolve_node_origin = () =>
-		invoke("node_get").then(
+	let family_origin
+	const resolve_family_origin = () =>
+		invoke("family_get").then(
 			(info) => {
-				if (info?.node) node_origin = new URL(info.node).origin
+				if (info?.at) family_origin = new URL(info.at).origin
 			},
 			() => {}
 		)
-	resolve_node_origin()
+	resolve_family_origin()
 	/**
 	 * Is this url ours to route at all? Relative, the page's own origin, or
-	 * the node's. `fetch("https://example.com/kurji/x")` matches NODE_PATH by
-	 * path alone, and over the core it would come back a fabricated 503 — a
-	 * foreign origin belongs to the real fetch, untouched.
+	 * the family's box. `fetch("https://example.com/kurji/x")` matches
+	 * NODE_PATH by path alone, and over the core it would come back a
+	 * fabricated 503 — a foreign origin belongs to the real fetch, untouched.
 	 */
 	const ours = (input) => {
 		const url = String(input)
@@ -512,7 +514,7 @@
 			const origin = new URL(url, globalThis.location?.href).origin
 			return (
 				origin === globalThis.location?.origin ||
-				(!!node_origin && origin === node_origin)
+				(!!family_origin && origin === family_origin)
 			)
 		} catch {
 			return false
@@ -593,9 +595,10 @@
 	let last_pending
 	listen("talebox://pending", (state) => {
 		last_pending = state
-		// The shell may have re-pointed the node (`node_set`); this event fires
-		// often and costs one invoke — enough to keep `node_origin` honest
-		resolve_node_origin()
+		// The shell may have switched families (`family_set`); this event
+		// fires often and costs one invoke — enough to keep `family_origin`
+		// honest
+		resolve_family_origin()
 		for (const cb of [...pending_listeners]) {
 			try {
 				cb(state)

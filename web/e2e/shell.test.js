@@ -4,13 +4,17 @@
  * Drives `app_headless` — the real Shell: core.rs, commands.rs, http.rs,
  * blob_cache — against the stack lane's nginx + auth/chunk/kurji, with
  * airplane mode as a scenario step: the harness owns the door (door.mjs),
- * so "the node goes dark" happens *mid-session*, against caches the shell
- * already holds — which `TALEBOX_NODE=http://127.0.0.1:1` can never
- * exercise, because that shell was born offline.
+ * so "the box goes dark" happens *mid-session*, against caches the shell
+ * already holds.
  *
- * One walkthrough, in order: sign in and prime online; door dark; the four
+ * Key first: the lane exports the stack's `TALEBOX_ROOT` (from its
+ * `root.pub`) and `TALEBOX_RECORD` (its signed `fed/doc.json`), and the
+ * shell boots from those — never from an address. `TALEBOX_DIRECTORY=0`
+ * keeps the boot hermetic. One walkthrough, in order: a typed family key
+ * boots with no address; sign in and prime online; door dark; the four
  * offline seams (create shows, delete leaves, media view answers, seen
- * bytes serve); door back — journal drains, then deletes, then the mirror.
+ * bytes serve); door back — journal drains, then deletes, then the mirror;
+ * a cold boot from the cached record while the door is dark.
  */
 import { test, before, after } from "node:test"
 import assert from "node:assert/strict"
@@ -22,7 +26,6 @@ import { createInterface } from "node:readline"
 import { CookieJar, read, req, login, quint } from "./clients.mjs"
 import { door_dark, door_returns, door_stalled, door_wakes } from "./door.mjs"
 
-const BASE = process.env.E2E_BASE || "http://chunk.localhost:8123"
 const BIN = process.env.E2E_APP_BIN
 // The lane seeds the box's first (super) user; the shell signs in as them.
 const USER = process.env.E2E_USER || "ada"
@@ -45,23 +48,32 @@ const running = new Set()
 /**
  * One run of the app shell. Its data dir survives `stop()`, so a scenario
  * can kill it and start a fresh one over the same journal and caches.
+ *
+ * The family env defaults to the lane's; a scenario passes `{root: null}`
+ * for a genuinely fresh install (no key) or `{record: null}` for a boot
+ * that only has the cached record.
  */
 class Shell {
-	constructor(data, node) {
+	constructor(data, family = {}) {
 		this.events = []
 		this.waiters = []
 		this.tags = 0
 		this.ids = 0
 		running.add(this)
-		this.proc = spawn(BIN, [], {
-			env: {
-				...process.env,
-				TALEBOX_NODE: node,
-				TALEBOX_DATA: data,
-				LOG_LEVEL: process.env.LOG_LEVEL || "info",
-			},
-			stdio: ["pipe", "pipe", "pipe"],
-		})
+		const env = { ...process.env }
+		for (const key of ["TALEBOX_ROOT", "TALEBOX_RECORD", "TALEBOX_DIRECTORY"])
+			delete env[key]
+		if (family.root !== null)
+			env.TALEBOX_ROOT = family.root ?? process.env.TALEBOX_ROOT
+		if (family.record !== null)
+			env.TALEBOX_RECORD = family.record ?? process.env.TALEBOX_RECORD
+		if (family.directory !== null)
+			env.TALEBOX_DIRECTORY = family.directory ?? process.env.TALEBOX_DIRECTORY
+		for (const key of Object.keys(env))
+			if (env[key] === undefined) delete env[key]
+		env.TALEBOX_DATA = data
+		env.LOG_LEVEL = process.env.LOG_LEVEL || "info"
+		this.proc = spawn(BIN, [], { env, stdio: ["pipe", "pipe", "pipe"] })
 		this.stderr = ""
 		this.proc.stderr.on("data", (b) => (this.stderr += b))
 		createInterface({ input: this.proc.stdout }).on("line", (line) => {
@@ -232,8 +244,62 @@ before(async () => {
 	media_id = posted.json.id
 	assert.ok(media_id, `the photo has an id: ${posted.text}`)
 
-	shell = new Shell(join(dir, "phone"), BASE)
-	await shell.waitFor((e) => e.event === "ready", { what: "ready" })
+	shell = new Shell(join(dir, "phone"))
+	const ready = await shell.waitFor((e) => e.event === "ready", {
+		what: "ready",
+	})
+	// Key first: the lane's root, and a record the shell booted from — no
+	// address was ever handed to it.
+	assert.equal(
+		ready.family?.root?.toLowerCase(),
+		process.env.TALEBOX_ROOT?.toLowerCase(),
+		`the booted family is the lane's: ${JSON.stringify(ready)}`
+	)
+	assert.ok(ready.family?.name, "with a spoken name")
+})
+
+/**
+ * The first-run screen, in the headless shape the harness can drive: no
+ * `TALEBOX_ROOT` at all, then the key typed in (`family_set`). The record
+ * file is still there — that is the one road a key alone uses when there is
+ * no directory (`TALEBOX_DIRECTORY=0`) and no cache yet.
+ */
+test("first run: a typed family key boots, no address", async () => {
+	const fresh = new Shell(join(dir, "fresh"), { root: null })
+	try {
+		const ready = await fresh.waitFor((e) => e.event === "ready", {
+			what: "ready",
+		})
+		assert.equal(ready.family?.root, null, "a fresh install holds no family")
+
+		fresh.send({ cmd: "family_set", spec: process.env.TALEBOX_ROOT })
+		const set = await fresh.waitFor((e) => e.event === "family", {
+			what: "the family to boot",
+		})
+		assert.equal(set.error, undefined, JSON.stringify(set))
+		assert.equal(
+			set.family.root?.toLowerCase(),
+			process.env.TALEBOX_ROOT?.toLowerCase()
+		)
+		assert.ok(set.family.at, `a box to dial: ${JSON.stringify(set)}`)
+
+		// The key alone was enough: the shell signs in over the record it
+		// booted.
+		const mark = fresh.mark()
+		const r = await fresh.http({
+			method: "POST",
+			url: "/login",
+			headers: [["content-type", "application/json"]],
+			body: JSON.stringify({ user: USER, pass: PASS }),
+		})
+		assert.equal(r.status, 200, `login on the fresh shell: ${JSON.stringify(r)}`)
+		await fresh.waitFor((e) => e.event === "status" && e.state === "online", {
+			since: mark,
+			what: "the fresh shell's wire to come up",
+		})
+	} finally {
+		await fresh.stop()
+	}
 })
 
 after(async () => {
@@ -545,4 +611,29 @@ test("the signal returns: a write drains without anyone doing anything", async (
 	const pending = await shell.pending()
 	assert.equal(pending.count, 0, JSON.stringify(pending))
 	assert.equal(pending.state, "ok")
+})
+
+test("offline boot: the cached record is the key's whole road", async () => {
+	// The install was set up by the walkthrough; now it is cold and the
+	// door is dark. `TALEBOX_RECORD` is gone, so the boot has exactly what
+	// a real reboot has: the key and what it cached.
+	await shell.stop()
+	await door_dark()
+	const reopened = new Shell(join(dir, "phone"), { record: null })
+	const ready = await reopened.waitFor((e) => e.event === "ready", {
+		what: "ready",
+	})
+	assert.equal(
+		ready.family?.root?.toLowerCase(),
+		process.env.TALEBOX_ROOT?.toLowerCase(),
+		`the cached record boots: ${JSON.stringify(ready)}`
+	)
+
+	// …and the mirror it cached answers with the door dark.
+	const reply = await reopened.request("views/notes", { ms: 45000 })
+	const notes = rows_of(reply)
+	assert.ok(
+		notes.some((row) => row.id === idB),
+		`the cached mirror answers offline: ${JSON.stringify(notes)}`
+	)
 })

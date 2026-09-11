@@ -13,7 +13,10 @@ This document moves the stance one step: **the device is a replica**. Your
 notes live here first and go home when they can — which is what the app's
 own greeting says, so the code now agrees with it. dacru (the FUSE client)
 crossed this line first, with the same `client` crate; the app core follows
-its pattern.
+its pattern. F5 made the replica **per family**: each key holds its own
+journal, mirror, delete queue, media LRU and told-set under
+`families/<hex root>/`, and "the box" below means whichever box of that
+family answered.
 
 What that means concretely, per verb:
 
@@ -33,15 +36,15 @@ What that means concretely, per verb:
 
 On every `Online`, the core walks `views/notes`, refreshes every note whose
 `modified` moved (`chunks/<id>` and `chunks/<id>/value`), drops the ids the
-node no longer lists, and keeps an id index (`/talebox/ids`) so the next
+box no longer lists, and keeps an id index (`/talebox/ids`) so the next
 cold start knows what it holds. This is dacru's `Syncer::resync`, ported.
 
 Rules the walk keeps:
 
 - **A pending write is never clobbered.** A resource the journal still
-  covers keeps the member's value; the node's version lands after the
+  covers keeps the member's value; the box's version lands after the
   drain, through the ordinary ack → refresh path.
-- **A pending create is never "dead".** An id the node's list doesn't know
+- **A pending create is never "dead".** An id the box's list doesn't know
   is only removed if the journal isn't carrying it.
 - Notes are text; a household's worth is megabytes. The mirror has no cap.
 
@@ -50,12 +53,12 @@ Rules the walk keeps:
 `chunks.new` used to be a `PUT /chunk/chunks`, the one door that can't
 queue. In the app it is now what an edit always was: a socket write to
 `chunks/<id>/value` under an id the client mints (32-bit proquint, same as
-`client::proto::mint_op`), with no `base` — which is exactly how the node
+`client::proto::mint_op`), with no `base` — which is exactly how the box
 recognizes a create (`write_journaled`). A taken id is re-minted by the
 core, conflict-free. The browser keeps the HTTP door: its socket path
 doesn't journal.
 
-Because the node's `views/notes` can't list a note it hasn't heard of, two
+Because the box's `views/notes` can't list a note it hasn't heard of, two
 things cover the gap:
 
 - the create **opens in the editor immediately** (the value read is
@@ -75,27 +78,28 @@ federation lane understands. Tombstones in the journal are the right
 long-term answer *if* deletes should ever travel signed through stages —
 that day, they inherit this queue. Until then:
 
-- A `DELETE /chunk/chunks` the node can't hear lands in a **per-node delete
+- A `DELETE /chunk/chunks` the box can't hear lands in a **per-family delete
   queue** (`deletes.json`, beside the journal), answered `202 {queued}`.
 - The ids vanish from the mirror immediately (cache entries removed, view
   rows filtered), and the queue counts into the honesty state like any
   other pending write.
-- The queue drains when the node is back — **after** the journal is empty,
+- The queue drains when a box is back — whichever the plan dials — and
+  **after** the journal is empty,
   so a queued create can't be deleted before it lands — over the same HTTP
   door the delete would have taken online. A 2xx confirms; a 4xx also
-  confirms (the node saying "already gone" or "not yours" won't change its
+  confirms (the box saying "already gone" or "not yours" won't change its
   mind on retry); anything else stays queued.
 
-Known limit, accepted: the node's delete is unconditional, so a note
+Known limit, accepted: a delete is unconditional at the box, so a note
 someone else edited after your offline delete still dies. Same property
 the online delete always had — offline just widens the window.
 
-## Search — the node's index, then ours
+## Search — the box's index, then ours
 
 `POST /chunk/search` unreachable falls back to a case-insensitive substring
 walk over the mirrored values, answered in the shape the search page eats
 (`id`, ten-line preview, `modified` when the view is mirrored), marked
-`x-talebox-cached: 1`. The node's real index (and its ranking) wins
+`x-talebox-cached: 1`. The box's real index (and its ranking) wins
 whenever it can be asked.
 
 ## kurji
@@ -110,7 +114,7 @@ Two different problems, two answers:
 - **Views** (kurji's stream): these were deliberately uncached because
   resource names collide across services (`user`, `views/…` exist on both
   chunk and kurji) in one map. kurji now has its **own cache namespace**
-  (`media_cache.json` per node), so its lists and stats answer last-known
+  (`kurji_cache.json` per family), so its lists and stats answer last-known
   offline like chunk's do.
 
 Uploads were already queued (the spool); unchanged.
@@ -138,7 +142,7 @@ card (`Notifications.svelte`) for in-app sentences, OS app notifications for
 the rare things that strictly need words (promise 16 keeps them few).
 Canonical wording: `docs/ui/chrome.md` §"The gear is the status".
 
-## What still needs the node
+## What still needs a box
 
 - Media bytes never seen from this device.
 - Video seeking (ranges pass through).
@@ -149,7 +153,9 @@ Canonical wording: `docs/ui/chrome.md` §"The gear is the status".
 
 | piece | file |
 |---|---|
-| mirror, overlay, delete queue, per-stream caches | `app/src-tauri/src/core.rs` |
+| the family's store, boot ladder and dial plan | `app/src-tauri/src/core/family.rs` |
+| mirror, overlay, delete queue, per-stream caches | `app/src-tauri/src/core/mod.rs` |
+| per-family leaf paths | `app/src-tauri/src/core/paths.rs` |
 | delete interception, search fallback, media LRU hooks | `app/src-tauri/src/http.rs` |
 | the LRU itself | `app/src-tauri/src/blob_cache.rs` |
 | client-minted creates | `web/apps/chunk/store.js` |

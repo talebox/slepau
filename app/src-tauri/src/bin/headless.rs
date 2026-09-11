@@ -7,8 +7,14 @@
 //! provides a real `AppHandle` (manage/state/emit/listen all work) without a
 //! window or a display server. See docs/app_testing.md.
 //!
+//! Key first: `TALEBOX_ROOT` is the family's root public key in hex,
+//! `TALEBOX_RECORD` a record file (`{doc, root, sig}`) and
+//! `TALEBOX_DIRECTORY` the directory list — `Shell::open` boots the family
+//! from them (a stored family and its cached record also work), never from
+//! an address. `TALEBOX_NODE` is gone; F7 sweeps the last of its spelling.
+//!
 //! ```text
-//! TALEBOX_NODE=http://chunk.localhost:8123 TALEBOX_DATA=.tmp/e2e/phone \
+//! TALEBOX_ROOT=<64 hex> TALEBOX_RECORD=<doc.json> TALEBOX_DATA=.tmp/e2e/phone \
 //!   app_headless
 //! {"cmd":"http_fetch","method":"POST","url":"/login","body":"{\"user\":\"ada\",\"pass\":\"…\"}"}
 //! {"cmd":"socket_send","stream":"/chunk/stream","text":"{\"resource\":\"views/notes\",\"id\":1}"}
@@ -61,9 +67,10 @@ enum Cmd {
 		#[serde(default)]
 		headers: Vec<(String, String)>,
 	},
-	NodeSet {
-		node: String,
+	FamilySet {
+		spec: String,
 	},
+	FamilyGet {},
 	Pending {
 		#[serde(default)]
 		tag: Option<String>,
@@ -149,23 +156,14 @@ fn main() {
 }
 
 async fn run(handle: AppHandle<MockRuntime>, shell: Arc<Shell>) {
-	// The lane always says where home is; a stored node also works.
-	match env::var("TALEBOX_NODE") {
-		Ok(node) => {
-			if let Err(reason) = shell.set_node(&handle, &node).await {
-				out(json!({"event": "error", "reason": reason}));
-				return;
-			}
-		},
-		Err(_) => shell.start(&handle).await,
-	}
+	// The lane points the shell at a family with `TALEBOX_ROOT` and
+	// `TALEBOX_RECORD`, read in `Shell::open`; a stored family also works.
+	shell.start(&handle).await;
 	tauri::async_runtime::spawn(core::flush_loop(handle.clone()));
 
-	let info = shell.info();
 	out(json!({
 		"event": "ready",
-		"node": info.node,
-		"signed_in": info.signed_in,
+		"family": shell.family_info(),
 		"device": shell.device().id(),
 		"pending": shell.pending().count,
 	}));
@@ -263,14 +261,11 @@ async fn dispatch(cmd: Cmd, handle: AppHandle<MockRuntime>, shell: Arc<Shell>) {
 				"body": std::str::from_utf8(body).ok(),
 			}));
 		},
-		Cmd::NodeSet { node } => match shell.set_node(&handle, &node).await {
-			Ok(info) => out(json!({
-				"event": "node",
-				"node": info.node,
-				"signed_in": info.signed_in,
-			})),
-			Err(reason) => out(json!({"event": "node", "error": reason})),
+		Cmd::FamilySet { spec } => match shell.set_family(&handle, &spec).await {
+			Ok(info) => out(json!({"event": "family", "family": info})),
+			Err(reason) => out(json!({"event": "family", "error": reason})),
 		},
+		Cmd::FamilyGet {} => out(json!({"event": "family", "family": shell.family_info()})),
 		Cmd::Pending { tag } => {
 			let p = shell.pending();
 			let mut v = serde_json::to_value(&p).unwrap_or_default();
@@ -286,11 +281,7 @@ async fn dispatch(cmd: Cmd, handle: AppHandle<MockRuntime>, shell: Arc<Shell>) {
 		},
 		Cmd::Logout => {
 			let info = commands::logout(handle.state());
-			out(json!({
-				"event": "node",
-				"node": info.node,
-				"signed_in": info.signed_in,
-			}));
+			out(json!({"event": "family", "family": info}));
 		},
 		Cmd::Quit => {},
 	}

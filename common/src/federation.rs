@@ -66,6 +66,7 @@
 //! serving counts keys.
 
 use std::{
+	cmp::Ordering,
 	collections::{BTreeMap, BTreeSet},
 	fmt, fs,
 	path::{Path, PathBuf},
@@ -944,6 +945,62 @@ impl SignedDoc {
 				"Signed doc carries no top-level `epoch`".into(),
 			))
 	}
+
+	/// What this record means beside the one already held — see
+	/// [`Succession`]. **The fence, spelled once**: [`Fed::accept_held`]
+	/// enforces it on every doc that arrives over the wire or from the CLI,
+	/// and the directory's `PUT` (`slepau/talebox/src/directory.rs`) enforces
+	/// the very same rule at its public door. Two fences that disagree are a
+	/// family that diverges on which record is newest.
+	///
+	/// `Ok(Succession::Newer)` is also the answer to "held nothing": a
+	/// record with no rival is the newest here by definition, and every
+	/// caller has already verified what it is deciding about.
+	///
+	/// The epochs are read off the bodies ([`SignedDoc::epoch`]), not from a
+	/// cached parse: what travels is the bytes, and a decision about the
+	/// bytes has to read them.
+	pub fn succession(&self, held: Option<&SignedDoc>) -> PoolResult<Succession> {
+		let Some(held) = held else {
+			return Ok(Succession::Newer);
+		};
+		match self.epoch()?.cmp(&held.epoch()?) {
+			Ordering::Greater => Ok(Succession::Newer),
+			Ordering::Less => Ok(Succession::Stale),
+			// Byte-identical, so this is a redelivery and not a fork at all.
+			Ordering::Equal if self == held => Ok(Succession::Same),
+			// Two bodies at one epoch: the lower digest wins, on every box.
+			Ordering::Equal if self.digest() < held.digest() => Ok(Succession::Fork),
+			Ordering::Equal => Ok(Succession::Loses),
+		}
+	}
+}
+
+/// What one record means beside the one already held — **the fence, spelled
+/// once**.
+///
+/// The rule, in one breath: a strictly higher epoch takes; at the held epoch
+/// byte-identical is a redelivery and free; at the held epoch the lower
+/// [`SignedDoc::digest`] wins the fork tiebreak; anything else is refused.
+///
+/// One enum because two callers speak it — [`Fed::accept_held`], which is
+/// the wire's and the CLI's door, and the directory's `PUT`, which is a
+/// phone book's. A second spelling would be a second opinion about which
+/// record is in force, which is exactly what
+/// [`crate::wire::fence_by_delivery`] exists to prevent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Succession {
+	/// Nothing is held, or this record's epoch is strictly higher: it takes.
+	Newer,
+	/// Byte-identical to the held record: a redelivery, and free.
+	Same,
+	/// At the held epoch and the lower digest: it wins the tiebreak, and the
+	/// held record dies.
+	Fork,
+	/// At the held epoch and the higher digest: the held record stands.
+	Loses,
+	/// Behind the held epoch: a rollback, refused.
+	Stale,
 }
 
 // ── the store, and the fence ───────────────────────────────────────────
@@ -1217,6 +1274,10 @@ impl Fed {
 
 	/// [`Fed::accept`] inside a [`Hold`]: the fence is read, the files are
 	/// written and the doc adopted with nobody signing in between.
+	///
+	/// The fence itself is [`SignedDoc::succession`] — one spelling, shared
+	/// with the directory's `PUT` — and this method is only the store's side
+	/// of it: refuse with the wire's own sentences, or write and adopt.
 	fn accept_held(&self, signed: &SignedDoc) -> PoolResult<Arc<Doc>> {
 		let doc = signed.verify(&self.root)?;
 		let seen = self.seen_epoch();
@@ -1226,23 +1287,25 @@ impl Fed {
 				got: doc.epoch,
 			});
 		}
-		if doc.epoch == seen && seen > 0 {
-			match self.signed()? {
-				Some(mine) if mine == *signed => return Ok(Arc::new(doc)),
-				Some(mine) => {
-					if signed.digest() >= mine.digest() {
-						return Err(PoolError::Refused(format!(
-							"Two different placement docs at epoch {seen}, and the one in \
-							 force wins the tiebreak — kept ours."
-						)));
-					}
-					log::warn!(
-						"Two different placement docs at epoch {seen} — a fork. Taking \
-						 the one that wins the tiebreak and dropping ours."
-					);
-				},
-				None => {},
-			}
+		match signed.succession(self.signed()?.as_ref())? {
+			Succession::Stale => {
+				return Err(PoolError::StaleSeq {
+					have: seen,
+					got: doc.epoch,
+				});
+			},
+			Succession::Loses => {
+				return Err(PoolError::Refused(format!(
+					"Two different placement docs at epoch {seen}, and the one in force \
+					 wins the tiebreak \u{2014} kept ours."
+				)));
+			},
+			Succession::Same => return Ok(Arc::new(doc)),
+			Succession::Fork => log::warn!(
+				"Two different placement docs at epoch {seen} \u{2014} a fork. Taking the \
+				 one that wins the tiebreak and dropping ours."
+			),
+			Succession::Newer => {},
 		}
 		write_json(&self.doc_path(), signed)?;
 		write_json(&self.epoch_path(), &EpochFile { epoch: doc.epoch })?;

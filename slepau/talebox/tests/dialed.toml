@@ -108,6 +108,16 @@ front_key = "x"
 why = "universal links: one scheme for every resource in every slepau"
 
 [[path]]
+dialed = "/f/9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c"
+mounted = "/f/9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c"
+answers = "node"
+caller = "scripts/test.nu"
+front_key = "directory"
+why = """the directory: a family's record by its full root key, unauthenticated
+because the record carries the key that verifies it. No in-tree caller dials it
+yet — the client core's Directory source (F1) and the lane (W8) will."""
+
+[[path]]
 dialed = "/login"
 mounted = "/login"
 answers = "auth"

@@ -1,4 +1,4 @@
-# The plan's 17 promises, each mapped to the tests that keep it.
+# The plan's 18 promises, each mapped to the tests that keep it.
 #
 # `docs/talebox_plan.md` already claims this file's contents, in prose:
 #
@@ -347,4 +347,22 @@ covers = [
 ]
 pending = [
 	"'on the wire's word', *across* boxes: revocation.rs asserts it on one box only. What travels (FED-10, 2026-09-07): the close crosses at once as a wire ping carrying close_for_users (Plane::close_sessions -> every carried fanout -> WireHandle::broadcast_ping_from -> the peer's deliver_ping), and the refusal of a reconnection follows as auth's signed watermark — common::gossip::SignedWatermark, ordered by the monotonic counter revoked.json now carries in its body, never its mtime — on the union gossip hop every non-pen box makes to auth's pen (talebox::union::gossip_sweep: every beacon tick while its spool carries, every fifteenth otherwise, ~5 min) and on every pocket exchange, max-merged under the file lock into the revoked.json every service's socket valid() and every authenticate reads. It does not ride beacons or pings. Unasserted: that the close ping lands at a peer, and that the peer refuses the reconnection once it has absorbed — the two-box lane's to assert (Phase 8); and the window between the close and the peer's next sweep (idle: up to ~5 min) in which a revoked token can still reconnect there — bounded and named, not pretend-instant. Decided (robustness 2026-09-06 §5-D5): rides FED-10's counter, never the promise-16 notification transport.",
+]
+
+[[promise]]
+n = 18
+says = "a family is a key, and a key is enough: it is found by its name, its boxes stay dialable when they move, and joining costs a paste, not a server"
+covers = [
+	"slepau/talebox/src/directory.rs:a_box_answers_its_own_record_with_no_directory_state",
+	"slepau/talebox/src/directory.rs:a_record_one_epoch_ahead_succeeds_and_one_behind_is_stale",
+	"slepau/talebox/src/directory.rs:a_record_is_accepted_only_under_the_key_in_the_path",
+	"slepau/talebox/src/directory.rs:a_refusal_hands_the_stale_publisher_the_record_it_missed",
+	"common/src/federation/tests.rs:succession_spells_the_fence_once",
+	"client/src/reach.rs:a_card_verifies_only_under_the_key_that_signed_it",
+	"common/src/reach.rs:a_card_over_the_bound_is_refused_before_it_is_signed",
+	"client/src/reach.rs:a_tampered_address_does_not_verify",
+	"common/src/reach.rs:the_card_key_signs_and_a_wire_proof_does_not_verify_as_a_card",
+]
+pending = [
+	"the rest of the road is unbuilt: listing and the publisher (W2), cards that keep a moved box dialable (W4), the address-less invite (W5), and the client's key-first boot (F1–F5). W8's `test fed` cell would close the walk — a bare key and no cookie at both real doors.",
 ]

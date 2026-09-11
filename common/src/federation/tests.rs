@@ -605,6 +605,40 @@ fn the_fence_survives_a_crash_between_the_doc_and_the_epoch_file() {
 }
 
 #[test]
+fn succession_spells_the_fence_once() {
+	let root = root_key();
+	let (doc, south, _) = two_households();
+	let at = |epoch: u64| {
+		let mut d = doc.clone();
+		d.epoch = epoch;
+		SignedDoc::sign(&root, &d).unwrap()
+	};
+
+	let one = at(1);
+	let two = at(2);
+	assert_eq!(one.succession(None).unwrap(), Succession::Newer);
+	assert_eq!(two.succession(Some(&one)).unwrap(), Succession::Newer);
+	assert_eq!(one.succession(Some(&two)).unwrap(), Succession::Stale);
+	assert_eq!(one.succession(Some(&one)).unwrap(), Succession::Same);
+
+	// A fork: two different bodies at one epoch. The lower digest wins,
+	// whichever side of the pair you ask — the same answer
+	// `fence_by_delivery` picks.
+	let mut flipped = doc.clone();
+	flipped.epoch = 1;
+	flipped.boxes.get_mut(&south).unwrap().household = "elsewhere".into();
+	let fork = SignedDoc::sign(&root, &flipped).unwrap();
+	assert_ne!(fork, one);
+	let (winner, loser) = if one.digest() < fork.digest() {
+		(&one, &fork)
+	} else {
+		(&fork, &one)
+	};
+	assert_eq!(winner.succession(Some(loser)).unwrap(), Succession::Fork);
+	assert_eq!(loser.succession(Some(winner)).unwrap(), Succession::Loses);
+}
+
+#[test]
 fn the_epoch_is_readable_off_the_envelope_without_a_parse() {
 	let (mut doc, _, _) = two_households();
 	doc.epoch = 48;

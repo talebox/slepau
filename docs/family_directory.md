@@ -1,6 +1,7 @@
 # The directory — a key, and every way to reach it
 
-> **Status: a plan, written 2026-09-11; nothing built.** It owns the row
+> **Status: W1 (the endpoint) and W3 (the reach card type) built
+> 2026-09-11; the rest not.** It owns the row
 > `docs/timeline.md` §5 gives it — `/f/<key>`, listing, reach cards,
 > address-less invites, relays, multi-family — and G6's finish line
 > (camping items 1, 2 and 9). The design of record is `docs/family.md`
@@ -37,16 +38,17 @@
   doc_digest/heads/scrub/free_bytes/family_key), so a new field is additive
   both ways; `fence_by_delivery` hands a behind peer the doc on sight and
   resolves an equal-epoch fork to the **lower digest**.
-- `Fed::accept_held` (`federation.rs:1382`) is the record's one accept
-  rule: lower epoch → `StaleSeq`; same epoch and byte-identical →
+- `Fed::accept_held` (`federation.rs:1281`) is the record's one accept
+  rule — lower epoch → `StaleSeq`; same epoch and byte-identical →
   redelivery, free; same epoch and lower digest → replace; otherwise
-  refuse. The directory must speak exactly this or the family diverges.
+  refuse. It now decides with `SignedDoc::succession` (W1, 2026-09-11), the
+  same pure rule the directory speaks, so the two fences cannot diverge.
 - `slepau/talebox/src/fed/node.rs`: `Node::beacon()` (L338) assembles the
   beacon, `fit()` (L1219) drops head entries until it fits 4 KiB, never the
   ceiling; `Node::heard()` (L362) files a verified peer's beacon and fences
   by delivery. `fed/transport.rs`: `should_dial` (L211) and `dialer` (L803)
   read `entry.at` from the record in force and dial it.
-- The door: `web.rs::routes()` (L208) merges the node's own routes
+- The door: `web.rs::routes()` (L209) merges the node's own routes
   (`release`, `fed`, `blob`, `union`) before the dist fallback. `[front]`'s
   node keys are rendered into nginx by `scripts/nginx.nu`'s `front_host`
   (L250) **and** into `routing.rs` by `slepau/talebox/build.rs` (L264-316)
@@ -92,10 +94,14 @@ while the one binary already carries node-level routes for exactly this
 species of thing, so self-hosting is free: every box answers `/f/`, and a
 directory-only deployment is `TALEBOX_FIRST_BOOT=0` plus a folder. The
 dependencies are already in the binary (axum, `common::federation`,
-serde, std::fs), the store is passed into `web::routes(...)` like
-`blob::Plane`, and no global is minted. `common/src/federation.rs` gains
+serde, std::fs) and no global is minted: `Directory::open` reads the
+environment inside `web::routes`, the way `Dist::resolve` reads
+`TALEBOX_WEB_DIST`, so the public `routes(dist, node, blob)` signature the
+door suite already drives is unchanged. `common/src/federation.rs` gains
 one pure rule (`SignedDoc::succession`) so the directory's fence and
-`Fed::accept_held` are one spelling, tested once.
+`Fed::accept_held` are one spelling, tested once. **W1 built both,
+2026-09-11** (`slepau/talebox/src/directory.rs`, `Succession`), with the
+tests below; the listing and the publisher are W2's.
 
 | route | who | answer |
 |---|---|---|
@@ -134,11 +140,12 @@ one pure rule (`SignedDoc::succession`) so the directory's fence and
 - **Storage**: `<data_dir>/directory/<hex>.json`, `.part`-then-rename
   (`write_json`'s pattern), cards under `directory/<hex>.at/<box>.json`.
   `TALEBOX_DIRECTORY_FOLDER` moves it; `TALEBOX_DIRECTORY=0` turns the
-  routes off (the `TALEBOX_WEB=0` convention). Rate-limited per IP the
-  house way (`common::utils::rate_limit`), capped at
+  routes off (the `TALEBOX_WEB=0` convention); capped at
   `TALEBOX_DIRECTORY_MAX` families (default 10 000, ~64 MiB worst case) —
   a public write endpoint is a disk-fill surface, and the cap answers
-  `507` rather than evicting a listed family silently.
+  `507` rather than evicting a listed family silently. **Not yet:** the
+  per-IP governor (`common::utils::rate_limit`) — W1 omitted it, see its
+  wave note; the cap is in.
 - **Errors carry kinds** (`common::error::Error`), with two deliberate,
   written-down exceptions: a miss is a literal `404` (whether a public
   record exists is not a secret), and a losing PUT's body is the held
@@ -335,7 +342,7 @@ parallel only where the write sets say their files don't touch;
 
 | wave | shape | lands | gate |
 |---|---|---|---|
-| W1 | serial | the endpoint, the fence spelled once, the routing rows | `agent fmt`, `agent check`, `agent test common`, `agent test talebox directory::`, `agent nginx` |
+| W1 (built 2026-09-11) | serial | the endpoint, the fence spelled once, the routing rows | `agent fmt`, `agent check`, `agent test common`, `agent test talebox directory::`, `agent nginx` |
 | W2 | after W1 and F0 | listing + the publisher | `agent fmt`, `agent check`, `agent test common`, `agent test talebox` |
 | W3 | parallel with W1/W2 (files don't touch) | the reach card type | `agent fmt`, `agent check`, `agent test client`, `agent test common` |
 | W4 | after W1+W3; two owners, disjoint files | cards on beacons, the cache, dial repair, directory carry | `agent fmt`, `agent check`, `agent test common`, `agent test talebox fed::`, `test matrix`, `test fed --m1` |
@@ -344,27 +351,45 @@ parallel only where the write sets say their files don't touch;
 | W7 | parallel with W5/W6 | the relay word | `agent fmt`, `agent check`, `agent test lasna`, `agent test talebox` |
 | W8 | last | the lane checks, catalog, promises, statuses | `agent fmt`, `agent check`, `test matrix`, `test fed` |
 
-**W1 — the directory answers.** `common/src/federation.rs` gains
-`Succession` and `SignedDoc::succession(held)`, and `Fed::accept_held` is
-rewritten to call it (one spelling, both fences). New
-`slepau/talebox/src/directory.rs`: `Directory { folder }`, `open` (env,
-off switch, cap), `get` (store, else the record in force for this box's
-own root), `put` (`verify` + `succession`, `.part`-then-rename, the 409
-body), and `routes(dir, node)` merged by `web.rs::routes`. Routing:
+**W1 — the directory answers (built 2026-09-11).**
+`common/src/federation.rs` gained `Succession` and
+`SignedDoc::succession(held)`, and `Fed::accept_held` now decides through
+it (one spelling, both fences). New `slepau/talebox/src/directory.rs`:
+`Directory { folder, max, write }`, `open` (env, off switch, cap), `get`
+(store, else the record in force for this box's own root), `put`
+(`verify` + `succession`, `.part`-then-rename, the 409 body), and
+`routes(dir, fed)` — the record in force rather than the whole node, so a
+test can drive the door with a plain `Fed`; `web.rs::routes` passes
+`node.fed` — merged by `web.rs::routes`. **One read serves both verbs**:
+the own-root fallback `get` answers from is also what `put` fences
+against, so a box's own record can never be rolled back through its own
+directory. Routing:
 `[front].directory = "/f/"` in `config/routes.toml`, `front_host` in
-`scripts/nginx.nu`, the `node_route` block in `build.rs`, rows in
-`tests/dialed.toml`. *Tests*: `a_record_one_epoch_ahead_succeeds_and_one_behind_is_stale`,
+`scripts/nginx.nu`, the `node_route` block in `build.rs`, a row in
+`tests/dialed.toml` (which also grew `routing::DIRECTORY` in
+`src/web/tests_dialed.rs`, the registry's node-door half).
+*Not built, named:* the per-IP governor the endpoint paragraph asks for —
+`tower-governor` is not in `talebox`'s dependencies and W1's write set
+does not touch `slepau/talebox/Cargo.toml`; the family cap (`507`) is in.
+W2, which already owns this file, takes the governor or drops the claim
+the same commit it next edits the paragraph. *Tests*:
+`a_record_one_epoch_ahead_succeeds_and_one_behind_is_stale`,
 `at_one_epoch_the_lower_digest_wins_and_an_identical_body_is_free`,
 `a_record_is_accepted_only_under_the_key_in_the_path`,
 `a_refusal_hands_the_stale_publisher_the_record_it_missed`,
 `a_box_answers_its_own_record_with_no_directory_state`,
 `a_body_over_the_wire_ceiling_is_refused_before_it_is_read`,
-`a_short_spoken_name_is_not_a_lookup_key`. *Write set*:
+`a_short_spoken_name_is_not_a_lookup_key` (all in `directory::tests`,
+driven with `tower::ServiceExt::oneshot` against `routes(...)` — no
+listener and no nginx), plus
+`common/src/federation/tests.rs:succession_spells_the_fence_once`.
+*Write set*:
 `common/src/federation.rs`, `config/routes.toml`, `scripts/nginx.nu`,
 `slepau/talebox/build.rs`, `slepau/talebox/src/directory.rs` (new, tests
 inside), `slepau/talebox/src/lib.rs`, `slepau/talebox/src/web.rs`,
-`slepau/talebox/tests/dialed.toml`, `docs/talebox_plan.md`,
-`docs/promises.toml`, `docs/family_directory.md`.
+`slepau/talebox/src/web/tests_dialed.rs` (the registry's node-door half
+learns `routing::DIRECTORY`), `slepau/talebox/tests/dialed.toml`,
+`docs/talebox_plan.md`, `docs/promises.toml`, `docs/family_directory.md`.
 
 **W2 — listing, and the record goes out on its own.** `Doc.listing`
 (additive, skipped when false), `NewDoc`, `docs/doc_format.toml`'s field

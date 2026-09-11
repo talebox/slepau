@@ -18,7 +18,7 @@
 //! This is the audit: the plan is the source of truth for *what* is promised,
 //! `docs/promises.toml` is the source of truth for *what keeps it*, and the two
 //! have to agree. It is deliberately cheap — no process, no network — because a
-//! gate that guards seventeen promises should be the fastest test in the tree.
+//! gate that guards eighteen promises should be the fastest test in the tree.
 
 use std::{collections::BTreeSet, fs};
 

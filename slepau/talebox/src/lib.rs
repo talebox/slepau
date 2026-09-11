@@ -26,6 +26,7 @@
 //! | [`fed`] | the federation wire: transport, node, and the release wave gate |
 //! | [`blob`] | the blob plane: placement, claims, and the bytes themselves |
 //! | [`union`] | entry union: a carrier's journal, offered to the pen that owns it |
+//! | [`directory`] | the family directory: `/f/<key>`, the record this box holds |
 //! | [`canon`] | what the owner holds, read off the newest head it signed |
 //! | [`doc`] | the placement doc's CLI — show, sign, push, checkout |
 //! | [`first_boot`] | the terminal ceremony that turns a binary into a box |
@@ -37,6 +38,7 @@
 
 pub mod blob;
 pub mod canon;
+pub mod directory;
 pub mod doc;
 pub mod fed;
 pub mod first_boot;

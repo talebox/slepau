@@ -314,6 +314,15 @@ fn routing(out_dir: &Path, table: &toml::Table) {
 		 /// `src/union.rs`. The node's, not a slepau's, because which box holds a\n\
 		 /// dataset's pen is the doc's runtime answer.\n",
 	));
+	src.push_str(&node_route(
+		"directory",
+		"DIRECTORY",
+		"/// `<DIRECTORY>{key}` ([front].directory): the newest record this box\n\
+		 /// holds for a 64-hex root key, and every box's answer for its own root\n\
+		 /// \u{2014} see `src/directory.rs`. Public because the record carries the\n\
+		 /// key that verifies it; the node's, so the lane proxies and decides\n\
+		 /// nothing.\n",
+	));
 
 	fs::write(out_dir.join("routing.rs"), src).unwrap();
 }

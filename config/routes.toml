@@ -223,6 +223,16 @@ claim = "/pool/claim"
 # lane proxies and decides nothing.
 union = "/pool/union/"
 
+# ── the directory (`slepau/talebox/src/directory.rs`) ──
+#
+# `GET`/`PUT /f/{key}` — the newest record this box holds for a family's
+# 64-hex root key, plus every box's answer for its own root. Public on
+# purpose: the record carries the key that verifies it, so the directory can
+# withhold but never forge, and the client's first-contact repair reads this
+# path. The node's own route (which record is newest is runtime state), so
+# the lane proxies and decides nothing.
+directory = "/f/"
+
 # Port offsets and nginx ports per lane.
 [lanes.dev]
 offset = 0

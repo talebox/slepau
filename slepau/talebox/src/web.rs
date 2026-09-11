@@ -200,23 +200,33 @@ pub async fn spawn(
 
 /// The front door, as a router.
 ///
-/// Plus the three things the *binary* answers for and no slepau does:
+/// Plus the things the *binary* answers for and no slepau does:
 /// `/version`, the release lane ([`crate::release`]) a phone installs the
-/// family's APK from, and `/fed/stream` ([`crate::fed`]) — the federation's
+/// family's APK from, `/fed/stream` ([`crate::fed`]) — the federation's
 /// one connection per peer pair, which belongs to the node rather than to
-/// any service running on it.
+/// any service running on it — and the directory ([`crate::directory`]),
+/// a phone book every box answers for its own family.
 pub fn routes(
 	dist: Dist,
 	node: Option<Arc<crate::fed::Node>>,
 	blob: Option<Arc<crate::blob::Plane>>,
 ) -> Router {
 	let client: ProxyClient = Client::builder(TokioExecutor::new()).build_http();
+	// The directory reads its folder and switches from the environment, the
+	// way `Dist::resolve` reads `TALEBOX_WEB_DIST`: opened here rather than
+	// passed, so this signature — the door suite's seam — stays the one
+	// three arguments every caller already speaks.
+	let directory = crate::directory::Directory::open();
 	Router::new()
 		.route("/version", get(version))
 		.merge(crate::release::routes())
 		.merge(crate::fed::routes(node.clone()))
 		.merge(crate::blob::routes(blob.clone()))
 		.merge(crate::union::routes(blob.clone()))
+		.merge(crate::directory::routes(
+			directory,
+			node.as_ref().map(|node| node.fed.clone()),
+		))
 		.fallback(move |req: Request| {
 			let dist = dist.clone();
 			let client = client.clone();

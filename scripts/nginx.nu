@@ -304,6 +304,18 @@ location ($x) {
 	include sites/slepau.part;
 }")
 	}
+	let directory = ($front | get -o directory)
+	if $directory != null {
+		$blocks = ($blocks | append $"# The directory \(slepau/talebox/src/directory.rs\): `/f/\{key\}` is the newest
+# record this box holds for a family's 64-hex root key, and every box answers
+# for its own root. Public because the record carries the key that verifies it,
+# so the node decides and the lane stays a proxy; small request bodies, so the
+# ordinary slepau settings rather than the blob plane's streaming ones.
+location ($directory) {
+	proxy_pass ($node_up);
+	include sites/slepau.part;
+}")
+	}
 
 	# The node plane, same rule for the same reason: which box holds a blob,
 	# and which box holds a dataset's pen, are runtime questions the placement

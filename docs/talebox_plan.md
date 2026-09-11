@@ -94,6 +94,10 @@ but only here, out loud, never silently in a mechanism section.
 17. **Revocation is honest.** Live sockets drop on the wire's word; a
     stolen token dies at its TTL — bounded and visible, never
     pretend-instant (custody).
+18. **A family is a key, and a key is enough.** It is found by its name,
+    its boxes stay dialable when they move, and joining costs a paste, not
+    a server (discovery; `docs/family_directory.md`,
+    `docs/family_client.md`).
 
 ## A week with talebox
 

@@ -78,6 +78,7 @@ fn mounted_by_the_node(path: &str) -> bool {
 		|| path.starts_with(routing::HOLDS)
 		|| path.starts_with(routing::UNION)
 		|| path.starts_with(routing::X)
+		|| path.starts_with(routing::DIRECTORY)
 }
 
 #[test]

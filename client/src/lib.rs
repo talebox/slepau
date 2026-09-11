@@ -41,6 +41,9 @@
 //! - [`blobs`] — the content-addressed local blob cache those bytes land
 //!   in: verified, size-bounded, pins never evicted.
 //! - [`secret`] — where the one token lives.
+//! - [`reach`] — a box's own signed word about where it is right now: a
+//!   card peers cache and reach for only when the record's seed fails
+//!   (`docs/family.md`, "Finding a family").
 
 pub mod batch;
 pub mod blobs;
@@ -53,6 +56,7 @@ pub mod facets;
 pub mod hosts;
 pub mod journal;
 pub mod pocket;
+pub mod reach;
 pub mod secret;
 #[cfg(test)]
 mod test_env;

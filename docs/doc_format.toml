@@ -47,8 +47,10 @@ facts = "everywhere"
 #                 log, so any box can answer any read and no box is
 #                 special. A mobile box is still a member; it is just
 #                 never counted or waited for.
-#   a number      at least that many boxes hold the log, drawn from the
-#                 record itself so every box chooses the same set.
+#   a number      at least that many households hold the log, drawn
+#                 from the record itself so every box chooses the same
+#                 set. A household, never a box: two machines under one
+#                 roof are one fire, not two copies.
 #   "writer"      only the box that owns the dataset's history holds it,
 #                 for facts that can never leave the machine they come
 #                 from. It asks for exactly one writer, below.
@@ -56,11 +58,11 @@ facts = "everywhere"
 blobs = 2
 # How widely the dataset's bytes are placed — the photos, videos and
 # files themselves. Same values as facts, and "at least" means the same
-# thing; the difference is that this one is a count of boxes the pool
-# places toward and heals toward, and a family that comes up short sees
-# amber rather than a failure. A copy somebody pinned never counts toward
-# it, so a box that drives away can't quietly become the family's only
-# copy.
+# thing; the difference is that this one is a count of households the
+# pool places toward and heals toward, and a family that comes up short
+# sees amber rather than a failure. A copy somebody pinned never counts
+# toward it, so a box that drives away can't quietly become the family's
+# only copy.
 
 write = "member"
 # Who may write this dataset.
@@ -96,6 +98,13 @@ key = "ed25519:…"
 # certificate chain above it. Losing the key loses the post, and the
 # family removes the key in the next epoch.
 
+household = "north"
+# The fire this box shares. A number on facts or blobs counts households,
+# never boxes, so two machines under one roof say the same word here and
+# the pool never treats them as two places. A box that says nothing is a
+# household of its own — which is the default, and the reason to label a
+# pair is that you know something the record can't.
+
 share = 4
 # How much disk this box offers the pool, relative to the other boxes: a
 # box with twice the share takes roughly twice the bytes. This is a
@@ -124,8 +133,6 @@ root = true
 # least one, and a root is always a member too. The root key never lives
 # on a blind box. False by default.
 
-household = "srhousehold"
-
 [boxes.kilim]
 key = "ed25519:…"
 share = 16
@@ -133,18 +140,18 @@ at = ["https://kilim.example.net"]
 
 [boxes.ridif]
 key = "ed25519:…"
+household = "north"       # under tuvok's roof: never a second place
 # Everything else follows the defaults: share 1, no address, not root,
 # not blind, not mobile, nothing pinned.
 
 [boxes.balok]
 key = "ed25519:…"
+household = "cousins"
 blind = true
 # A blind box stores ciphertext it can never read: no family key, so it
 # never folds the log, never serves a read, never writes and never signs
 # a record. It still counts as a holder of placed bytes — a box that
 # cannot read still cannot lie about a hash. False by default.
-
-household = "cousins"
 
 [boxes.rover]
 key = "ed25519:…"
@@ -194,6 +201,6 @@ write = "ridif"
 # A record that couldn't work is refused rather than half-honored: at
 # least one box, at least one box anyone can dial, at least one root,
 # every name derived from the key beside it, no two boxes sharing a key,
-# no blind box holding the root or named as a writer, and a "writer"
-# policy that names exactly one writer. Everything else is a choice a
-# family is allowed to make, even a costly one.
+# no empty household word, no blind box holding the root or named as a
+# writer, and a "writer" policy that names exactly one writer. Everything
+# else is a choice a family is allowed to make, even a costly one.

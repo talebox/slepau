@@ -4,8 +4,9 @@
 > the ID is the route) and E (pens, checkout, demotion replay) have become
 > [the family](family.md) and [replication](replication.md): one signed
 > record decides policy, every box is a replica, and a single writer is a
-> `order = "single"` exception. The wire, the pool, entry union and the
-> join ceremony described here remain the plan of record; where the two
+> dataset that names one box in `write`. The record's own specification is
+> [doc_format.toml](doc_format.toml). The wire, the pool, entry union and
+> the join ceremony described here remain the plan of record; where the two
 > disagree about *who owns what*, the new documents win.
 
 Chapter 3 of [the federation plan](talebox_plan.md), scoped for building:

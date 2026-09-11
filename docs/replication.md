@@ -30,8 +30,8 @@ read of every note forever. This design separates the two:
 - **The bytes are placed.** They are content-addressed, big, and don't need
   to be everywhere. Rendezvous placement, heal, scrub and claims already do
   this and do not change.
-- **A single writer survives as an option.** A dataset that says
-  `order = "single"` keeps today's pen, fence and checks — a hardware-bound
+- **A single writer survives as an option.** A dataset that names one
+  box in `write` keeps today's fence and checks — a hardware-bound
   antenna, or a family that wants serialization. It is the exception now,
   and it is still available.
 
@@ -45,8 +45,9 @@ read of every note forever. This design separates the two:
 
 Rule of thumb: **if it is small, replicate it everywhere; if it is big,
 place it; if it is bolted to hardware, keep it here.** The record's
-`copies` field is that sentence for facts, and `blobs` the same sentence
-for bytes.
+`facts` field is that sentence for the log, and `blobs` the same sentence
+for bytes; a number on either counts households, because two copies under
+one roof are one fire.
 
 ## The engine
 
@@ -62,9 +63,13 @@ node-to-node hop lives on `/pool/union/{offer,cargo,gossip}`. None of it is
 a fifth wire message: the control plane stays 4 KB, and facts ride the hop
 blobs already built.
 
+A fact can be handed to any door — writes are local first — and on a
+dataset that names one writer, any other box carries the fact to the
+writer instead of folding it. The door is a mailbox, not a co-author.
+
 ### Author marks, not high-waters
 
-Today a head carries one `seq`, one chain, one owner. Under replication a
+Today a head carries one `seq`, one chain, one signer. Under replication a
 seal carries **per-author marks**: for each author, the newest fact of
 theirs the fold includes. That single change does three jobs at once:
 
@@ -76,8 +81,8 @@ theirs the fold includes. That single change does three jobs at once:
   beacons is the oldest thing anyone still needs.
 
 The pool's `Head`/`HighWater` generalize to this; `verify_owned` stops
-asking "is this the owner" for `multi` datasets and asks only "is this an
-enrolled box that holds this dataset".
+asking "is this the owner" for a dataset with several writers and asks
+only "is this an enrolled box that holds this dataset".
 
 ### The fold must be a pure function
 
@@ -94,7 +99,7 @@ on arrival order, wall time, or local history.**
 | append-only series (vreji, zarci) | union by construction; retention trims behind the seal, never inside a live window |
 | tavla (message transcripts) | messages are facts; a transcript is their union ordered by `(counter, author)`. A running turn is runtime state on whichever box runs it; its finished answer is one fact |
 | kurji (records + blobs) | records are facts, bytes are blobs. Ingest stays idempotent by hash, so a re-delivery is a no-op |
-| samn (hardware) | `order = "single"`, `copies = "here"` — the antenna's word is local by policy |
+| samn (hardware) | `write = "ridif"`, `facts = "writer"`, `blobs = "writer"` — the antenna's word is local by policy |
 
 **The clock rule:** no wall clock ever decides a merge. Versions are
 per-author counters; a tie is broken by the author's name, which is derived
@@ -122,22 +127,25 @@ safe on a timer and safe to retry after any crash.
 
 ## Scope: facts and bytes
 
-`copies` governs **facts**; `blobs` governs **bytes**. They default
+`facts` governs **facts**; `blobs` governs **bytes**. They default
 independently, because the trade is the same one everywhere: a fact is
 cheap and must be answerable anywhere; a byte is expensive and must be
-somewhere, not everywhere.
+somewhere, not everywhere. A number on either counts **households**, never
+boxes: two copies under one roof are one fire, and a box with no household
+is a household of its own.
 
-- **`copies = "everywhere"`** (default) — every member-tier box holds the
-  whole log, so any box answers any read instantly. Blind holders are
-  excluded by tier: they hold ciphertext and no key.
-- **`copies = "2 boxes"`** — only the boxes that hold the log can answer
-  reads for that dataset. Allowed, useful for genuinely huge logs, and its
-  cost is named in the record rather than discovered at a door.
-- **`copies = "here"`** — box-local by policy. The legal value for
-  hardware-bound data; built from the box and dies with it.
-- **`blobs = "2 households"`** (default) — the pool places that many
-  copies, each in a distinct household. `"3 boxes"` counts machines and
-  lets two copies share a roof; `"here"` never places.
+- **`facts = "everywhere"`** (default) — every member box holds the whole
+  log, so any box answers any read instantly. Blind holders are excluded
+  by tier: they hold ciphertext and no key.
+- **`facts = 2`** — only the boxes that hold the log can answer reads for
+  that dataset. Allowed, useful for genuinely huge logs, and its cost is
+  named in the record rather than discovered at a door.
+- **`facts = "writer"`** — box-local by policy. The legal value for
+  hardware-bound data; built from the box and dies with it, and it asks
+  for exactly one writer.
+- **`blobs = 2`** (default) — the pool places that many copies, each in a
+  distinct household. A pinned copy is extra and never counts, so a box
+  that drives away cannot satisfy a placement.
 
 The safety screen's K-health stays exactly what it is: a report about
 blobs. What changes is that "replica currency" is asked per author, and its
@@ -145,7 +153,7 @@ sentence says how far behind this box is on whose log.
 
 ## Identity under replication
 
-Auth is `copies = "everywhere"` and `order = "multi"`, which makes it the
+Auth is `facts = "everywhere"` and `write = "member"`, which makes it the
 most delicate dataset in the design. The shape that works without
 consensus:
 
@@ -179,14 +187,18 @@ The windows this buys and costs are named in Honesty, below.
   were always about bytes and address math (`Doc::serving_holders`,
   `pool::rendezvous`), and bytes are still bytes.
 - **The stage retires.** Its job was "apply a write this box doesn't own,
-  provisionally". Under `order = "multi"` every replica may hold the pen,
-  so there is nothing special to do — the write is ordinary. `order =
-  "single"` keeps the fence; staging's extra answer is deleted with the
-  mechanism it softened.
+  provisionally". On a dataset with several writers every replica may fold,
+  so there is nothing special to do — the write is ordinary, or a box that
+  isn't the writer simply carries it. A dataset that names one writer
+  keeps the fence; staging's extra answer is deleted with the mechanism it
+  softened.
 - **Checkout and demotion replay retire with it.** A pen that no longer
-  exists cannot move. `order = "single"` datasets keep the fence and the
+  exists cannot move. A single-writer dataset keeps the fence and the
   refusal; the ceremony returns only if a fleet ever has a movable
-  single-writer dataset again.
+  one-writer dataset again.
+- **Pins are extra.** A box may keep a dataset whole — its facts, its
+  seals and the bytes they reach — beyond placement. A pinned copy never
+  counts toward `blobs`, so it can never weaken a durability promise.
 - **Durable acks.** "Saved" means fsync'd in this box's log and queued to
   union; "durable" means the marks say N replicas hold it. Two states,
   exactly as the client core already reports them; nothing is promised
@@ -194,7 +206,7 @@ The windows this buys and costs are named in Honesty, below.
 
 ## The docs and a client hold
 
-A client's configuration is `{family key, cached record, device key,
+A client's configuration is `{root public key, cached record, device key,
 session, journal}` — no URL, no host, no port, no home. Reads are answered
 by whichever box it reaches, because every index is complete. Writes are
 journalled locally first (unchanged) and drained to whichever box answers,
@@ -217,7 +229,7 @@ the address, not of local state.
 | `common::spine` checkpoint + deltas | built | the log becomes the truth; rows become a fold |
 | `pool` placement/heal/scrub/claims | built | unchanged |
 | `common::stage` | built | **deleted** |
-| `common::fenced`, `Fenced` | built | kept for `order = "single"` only |
+| `common::fenced`, `Fenced` | built | kept for a dataset that names one writer |
 | `client::demote`, `talebox checkout` | built | retired with multi-writer |
 | ID prefixes, `home`, `foreign()`, page 307s | built | **deleted** |
 | `pool::Head` / `HighWater` | built | becomes seal + per-author marks |
@@ -226,11 +238,13 @@ the address, not of local state.
 ## Migration, per dataset, reversible by a signature
 
 0. **These two documents.** The shape gets argued with on paper first.
-1. **Record fields.** Add `copies` / `blobs` / `order` / `write` /
-   `history` to the record; `owner` parses as `order = "single",
-   write = [owner]`. No behavior change; `doc show` prints both
-   vocabularies during the transition. Gate: existing tests green, an old
-   record round-trips.
+1. **Record fields.** Add `facts` / `blobs` / `write` / `history` and the
+   box fields — `household` (kept), `pin` closed over, `mobile` — to the
+   record. The old spellings parse into the new ones: `owner` becomes
+   `write = [owner]`, and `policy.copies` becomes `blobs` (the bytes'
+   count; it was never the log's). No behavior change; `doc show` prints
+   both vocabularies during the transition. Gate: existing tests green,
+   an old record round-trips.
 2. **Author marks in the pool.** Seals learn per-author marks beside the
    single high-water; both are accepted; behavior is still single-writer.
    Gate: existing head tests plus a fixture with interleaved authors.
@@ -238,18 +252,18 @@ the address, not of local state.
    union-able facts and its fold as a callback; zarci (already a fold) is
    the first customer that isn't chunk. Gate: two in-process boxes in the
    matrix harness converge on one dataset.
-4. **chunk `multi`.** The deterministic fold, conflict copies by op id,
-   tombstones for deletes, prefix-free ids. Gate: a property test that
-   arbitrary interleavings and partitions converge to identical state plus
-   one copy; the camping trip's pending legs become assertable.
-5. **auth `multi`.** One key per box with a session domain, the roster
-   fold, the growing watermark, pending-user invites. Gate: log in at
-   either box, revoke at either box, two-box tests for both.
+4. **chunk, several writers.** The deterministic fold, conflict copies by
+   op id, tombstones for deletes, prefix-free ids. Gate: a property test
+   that arbitrary interleavings and partitions converge to identical state
+   plus one copy; the camping trip's pending legs become assertable.
+5. **auth, several writers.** One key per box with a session domain, the
+   roster fold, the growing watermark, pending-user invites. Gate: log in
+   at either box, revoke at either box, two-box tests for both.
 6. **Settings get scope.** `scope = "family" | "box"` on knobs, family
-   values replicated as registers, box pins allowed and shown as
+   values replicated as registers, box overrides allowed and shown as
    divergence. Gate: a model URL set at one box answers at the other.
 7. **Delete the homing layer.** Prefixes, `home`, `foreign()`, page 307s,
-   stage, demote, and the checkout ceremony for multi datasets. The
+   stage, demote, and the checkout ceremony for multi-writer datasets. The
    single-writer path stays and its tests stay with it.
 
 Each step ships alone, and step 7 is the only one that is a deletion.
@@ -264,21 +278,21 @@ Each step ships alone, and step 7 is the only one that is a deletion.
   screen, never a silent merge.
 - **No consensus is the point.** Cross-partition uniqueness and one-shot
   spends are not promised anywhere in this design. Where a family truly
-  needs them, the dataset says `order = "single"` and the old machinery is
+  needs them, the dataset names one writer in `write` and the old fence is
   still there.
-- **Replication is visibility.** `copies = "everywhere"` means every
+- **Replication is visibility.** `facts = "everywhere"` means every
   member box holds the facts. Blind boxes are excluded by tier; a dataset
-  that should not be everywhere says `copies = "2 boxes"` (and loses
-  instant local reads) or `blobs = "2 households"` (and keeps the index
-  everywhere while the bytes stay placed).
+  that should not be everywhere says `facts = 2` (and loses instant local
+  reads) or `blobs = 2` (and keeps the index everywhere while the bytes
+  stay placed).
 - **A malicious member box can author facts** for any `write = "member"`
   dataset, including the roster. The blast radius is bounded by audit
   facts, the growing revocation watermark, and the record's ability to
-  demote a box at the next epoch. A family that wants a smaller radius
+  evict a box at the next epoch. A family that wants a smaller radius
   sets `write = "root"` and pays for it in ceremony.
 - **Storage grows with the family, not with the house.** Small truths are
   replicated N ways; blobs are not. A box with a small disk sets
-  `share = 0` and `keep` for what it actually wants.
+  `share = 0` and `pin` for what it actually wants.
 - **Wall clocks are irrelevant to correctness but visible to people.**
   Ordering in the UI can show local times that disagree across boxes;
   the data will not.
@@ -291,8 +305,8 @@ Each step ships alone, and step 7 is the only one that is a deletion.
   else a policy question.
 - **The matrix harness.** `test matrix` already runs topologies under
   weather with in-process nodes; the first spike is two of them, one
-  dataset `multi`, a partition, a concurrent edit, asserting identical
-  state plus one conflict copy.
+  dataset with several writers, a partition, a concurrent edit, asserting
+  identical state plus one conflict copy.
 - **The two-node lane.** `test fed` becomes the acceptance surface for the
   record: discovery, reach-card churn, rollback refusal, and the
   migration steps, per dataset.

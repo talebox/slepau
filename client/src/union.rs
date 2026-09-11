@@ -131,18 +131,26 @@ pub struct Want {
 /// queue, and a stage keeps one per user in a directory
 /// (`common::stage::StageJournal`). Widening [`Entry`] would change a
 /// format four other things read, to say something the file name says.
+///
+/// **The payload is generic, and `Entry` is only the default.** The verb is
+/// about `(author, op)` names and immutable cargo, not about the client's
+/// shape: a box's op-log offers `common::spine` facts through the very same
+/// four messages, and `Cargo<NoteOp>` (say) is as much a cargo as
+/// `Cargo<Entry>` is. The default parameter is what keeps every existing
+/// endpoint, journal and test reading `Cargo` byte for byte — the JSON of
+/// `Cargo<Entry>` did not move.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct Carried {
+pub struct Carried<E = Entry> {
 	pub user: String,
-	pub entry: Entry,
+	pub entry: E,
 }
 
 /// The entries a peer asked for, FIFO, runs intact.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
-pub struct Cargo {
+pub struct Cargo<E = Entry> {
 	pub dataset: String,
-	pub entries: Vec<Carried>,
+	pub entries: Vec<Carried<E>>,
 }
 
 /// What the pen did with one relayed entry.
@@ -407,6 +415,50 @@ mod tests {
 			.unwrap(),
 			r#"{"user":"anna","op":"lusab_babad","outcome":"created"}"#
 		);
+	}
+
+	#[test]
+	fn a_cargo_can_carry_anything_immutable_and_named() {
+		// The engine spike's shape: a spine's fact is `(author, op)`, and the
+		// verb that moves client entries moves it unchanged — the payload is
+		// the only difference, and it is a type parameter now.
+		#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+		struct Op {
+			op: String,
+			words: String,
+		}
+		let cargo: Cargo<Op> = Cargo {
+			dataset: "north/notes".into(),
+			entries: vec![Carried {
+				user: "anna".into(),
+				entry: Op {
+					op: "lusab_babad".into(),
+					words: "# Packing list\n".into(),
+				},
+			}],
+		};
+		let json = serde_json::to_string(&cargo).unwrap();
+		assert_eq!(
+			json,
+			r##"{"dataset":"north/notes","entries":[{"user":"anna","entry":{"op":"lusab_babad","words":"# Packing list\n"}}]}"##
+		);
+		assert_eq!(serde_json::from_str::<Cargo<Op>>(&json).unwrap(), cargo);
+
+		// The default payload is still `Entry`: the same struct, spelled
+		// without a parameter, is what every endpoint in the tree sends.
+		let plain = Cargo {
+			dataset: "north/chunk".into(),
+			entries: vec![Carried {
+				user: "anna".into(),
+				entry: Entry {
+					op: "lusab_babad".into(),
+					..Default::default()
+				},
+			}],
+		};
+		assert!(serde_json::to_string(&plain).unwrap().starts_with(
+			r#"{"dataset":"north/chunk","entries":[{"user":"anna","entry":{"op":"lusab_babad""#
+		));
 	}
 
 	#[test]

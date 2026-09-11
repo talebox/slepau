@@ -235,6 +235,7 @@ demotes to a fixture.
 | `watcher_lag` | a slow subscriber against a fast writer: `WIRE_QUEUE` lag skips the oldest with a warning, never a disconnect — heads/docs repaired by the next beacon, pings lost finally | **built**, both halves: the transport (peer sessions, matrix.rs) and the client-facing `handle_socket` lag (conn_driver.rs, `a_client_that_lags_the_fanout_loses_pings_but_never_its_socket`) |
 | `redrain_past_the_ring` | a write acked but not yet sealed when the phone died goes again on reconnect, after the person's other writes pushed it out of chunk's per-user dedupe ring (`RING_SIZE` = `AWAITING_MAX` = 256; CLIENT-7): it must land nowhere new — no second note, no conflict copy of an edit that already landed | **built**, green both legs (2026-09-07) — `a_create_the_ring_forgot_goes_again_and_makes_no_second_note` (the door says `IdTaken`, and a tail entry is never re-minted); `an_edit_the_ring_forgot_goes_again_and_mints_no_copy` was red — the stale base minted a conflict copy of the edit's own content, a visible double landing inside promise 2's letter and outside its spirit — until chunk's `DB::fast_forward` learned that a stale base carrying the note's current words lands as itself: `Applied` with a fresh `seq`, no history step, nobody notified (`a_stale_base_carrying_the_current_words_is_not_a_conflict`) |
 | `staged_reunion` | non-owner staged write while parted + owner edit of the same resource → merge/conflict copy, never silent loss | wants stage + chunk in the harness; walkthrough 3's pending leg |
+| `engine_convergence` | one dataset, two in-process boxes: the op-logs union through the four verb messages and both folds agree; a partition with one concurrent edit converges to identical state plus **exactly one conflict copy**, derived from the losing op, in either delivery order; the fold's per-author marks ride a seal and refuse a rewind per author | **built** — cell 6, `a_partitioned_pair_converges_to_identical_state_and_one_conflict_copy`; positives and gaps recorded below |
 | `clock_skew` | a box ±hours; aging and freshness under skew | waits on `test_clock` |
 
 ## The catalog — floor B
@@ -731,3 +732,83 @@ tree at finding time — grep the quoted code, not the number.
   space — open.** A first-time user pointed at a 137.6 GB save with
   94 GB free on the node's disk gets no warning; ingest is a copy, not
   a move, plus thumbnail costs on the node.
+
+## The engine spike (2026-09-11)
+
+Wave 2 of `docs/family_implementation.md` — one agent, one write set, the
+fold's purity put to the question the whole replication design rests on
+(`docs/replication.md`, "The fold must be a pure function"). The wave's own
+stop condition was available: if the fold could not be made a pure function
+— no wall clock, no arrival order, no local history — report it and let
+`write` stay one box everywhere.
+
+**Verdict: YES — the fold is a pure function of the fact set.** The cell
+`fed::tests::matrix::a_partitioned_pair_converges_to_identical_state_and_one_conflict_copy`
+runs two in-process boxes on one dataset, paused time, no socket. The
+common base unions first; then a partition with one concurrent edit on each
+side; then the pair exchanges in one delivery order, and the entire cell
+runs again with the order swapped. It asserts, and passed on the first
+green run:
+
+- both op-logs hold the same facts after union, as sets, in both runs;
+- both folds return identical state, in both runs, and the two runs' state
+  is identical to each other — delivery order is not part of the answer;
+- the concurrent edit lands as **exactly one conflict copy**, under an id
+  derived from the losing op (`n~lusab_babad`), the same copy computed on
+  both boxes and in both orders.
+
+The mechanism behind it: `common::spine`'s `Fact`/`Fold` (facts are
+`(author, op)` with seq and wall time left to the local log; the spine
+hands the fold facts sorted by `(author, op id)`, and a fold may re-sort
+but may not read a clock or the rows); `client::union`'s `Carried`/`Cargo`
+are generic over their payload now, so a spine's `Cargo<Op>` rides the very
+verb the client's `Cargo<Entry>` does, unchanged on the wire; and the pool's
+seal carries the fold's per-author marks. Evidence: the cell, plus
+`spine::facts`/`spine::notes` units in `common` and the mark units in
+`pool` (144 pool tests, 291 common tests, `test matrix` green at ~13 s).
+
+What the spike **did not** settle, filed as contract gaps rather than
+fixed around:
+
+- **Marks as counts, and the ack sentence that counts can't carry.**
+  `docs/replication.md` says of per-author marks: "Acks reach carriers
+  without the author's socket, exactly as D3's applied-set already does —
+  the seal is the ack." A mark has to be comparable ("a replica refuses a
+  mark lower than one it has already seen"), and op ids are random
+  proquints with no order, so this build's mark is a **count** — how many
+  of that author's facts the fold includes. A count can refuse a rewind
+  and can feed GC, but it cannot clear a specific entry off a carrier's
+  queue: the carrier holds a run, not the author's first N, and nothing in
+  the fact (`client::journal::Entry`: `op`, `resource`, `value`, `base`)
+  carries an author-local counter that would place the run. So D3's
+  `Applied` window remains the only by-name ack, and it still rides every
+  marks-bearing head (a phone on last month's build reads the ops
+  unchanged — pinned in `an_old_readers_applied_window_survives_the_marks`).
+  Either the docs should stop promising ack-by-mark, or facts should grow
+  an author-local counter and the mark should name a position. Named here,
+  deliberately not decided in a spike.
+- **Marks are `~marks` inside the applied map, not a `Head` field.** The
+  head's JSON is read by `client::pocket::head_applied` as a plain
+  `BTreeMap<String, Vec<String>>`, and a sibling Rust field on `Head`
+  would break seven `Head { .. }` literals in crates outside the wave's
+  write set (a `Head` cannot default a field). So the ops window stays
+  byte-for-byte where it was, and the marks ride one reserved key whose
+  value an older reader parses and ignores. `HEAD_FORMAT_MARKS = 3` makes
+  the new heads refuse by version to old builds; `HighWater.marks` is a
+  real field in `high.json` (old files read as no marks). If a future wave
+  wants marks first-class, the seven literals are the bill.
+- **The log is the truth, but the front is still trimmed.** `Spine`'s
+  `oplog_trim`/`checkpoint_at` still drop the oldest entries, and a legacy
+  savefile import writes rows with **no facts** — the fold cannot
+  reproduce pre-log state. Under replication both are GC/migration
+  questions that only the union of live marks may authorize. The spine's
+  new fact API works on the log's current contents; a box that trims in
+  front of a live mark is data loss the marks exist to prevent. Wave 3's
+  per-service folds and the deletion wave own this; it is a gap, not a
+  bug in the spike.
+- **A restricted reserved key.** Marks ride under `~marks`; author names
+  are `[a-z0-9_]` (or empty) everywhere one is minted, so no real author
+  collides. A service that hand-rolls an `Intake::applied()` with an actor
+  named `~marks` would corrupt its own head's window — the invariant is
+  named in `pool::head` (this is the same class as `Applied::size`'s
+  documented over-count assumption).

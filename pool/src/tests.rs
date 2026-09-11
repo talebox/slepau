@@ -8,8 +8,8 @@ use crate::{
 	Budget, FED_DOC_FILE, Node, Policy, Pool, PoolError, SECS_IN_DAY, Width, canon,
 	chunker,
 	head::{
-		APPLIED_MAX_BYTES, Applied, HEAD_FORMAT, HEAD_FORMAT_APPLIED, HEAD_FORMAT_PLAIN,
-		Head, HighWater, NodeKey, Pen, SignedHead,
+		APPLIED_MAX_BYTES, Applied, HEAD_FORMAT, HEAD_FORMAT_APPLIED, HEAD_FORMAT_MARKS,
+		HEAD_FORMAT_PLAIN, Head, HighWater, Marks, NodeKey, Pen, SignedHead,
 	},
 	scrub::{GcSkipped, Retention},
 	seal::{Address, FamilyKey},
@@ -920,6 +920,231 @@ fn news_in_an_old_format_is_refused_as_a_format() {
 	let err = pool.heads().accept(&node.sign(head)).unwrap_err();
 	assert!(
 		matches!(&err, PoolError::Format(why) if why.contains("applied set")),
+		"{err}"
+	);
+	assert_eq!(pool.high_water("chunk").unwrap().seq, 1);
+}
+
+/// **Per-author marks ride the head and only rise, for their own author.**
+/// `docs/replication.md`, "Author marks, not high-waters": a replica refuses
+/// a mark lower than one it has already seen, for that author only; the
+/// union of the marks live seals advertise is the oldest thing anyone still
+/// needs.
+#[test]
+fn a_mark_rides_the_head_and_only_rises_for_its_own_author() {
+	let (pool, dir) = pool("marks");
+	let node = node_key(&dir);
+	let manifest = Address::of(b"marks");
+	let head = |seq: u64, marks: Marks| {
+		let applied = Applied::default().with_marks(marks);
+		node.sign(Head {
+			format: applied.head_format(),
+			dataset: "chunk".into(),
+			manifest,
+			seq,
+			secs: crate::now_secs(),
+			key_epoch: 0,
+			applied,
+		})
+	};
+
+	let first: Marks = [("anna".to_owned(), 3u64), ("john".to_owned(), 1)]
+		.into_iter()
+		.collect();
+	let signed = head(1, first.clone());
+	assert_eq!(
+		signed.head.format, HEAD_FORMAT_MARKS,
+		"marks ask for format 3"
+	);
+	pool.heads().accept(&signed).unwrap();
+	assert_eq!(pool.high_water("chunk").unwrap().marks, first);
+	// The marks ride the signed bytes: a hand-edited set doesn't verify.
+	let mut forged = signed.clone();
+	let mut lie = Marks::default();
+	lie.raise("anna", 99);
+	forged.head.applied = Applied::default().with_marks(lie);
+	assert_eq!(
+		pool.heads().accept(&forged),
+		Err(PoolError::Signature("Head signature does not verify"))
+	);
+
+	// A later seal that names only anna carries john's mark forward: what the
+	// high-water holds is per-author maxima, not the newest head's word.
+	let mut second = Marks::default();
+	second.raise("anna", 5);
+	pool.heads().accept(&head(2, second)).unwrap();
+	let high = pool.high_water("chunk").unwrap();
+	assert_eq!(high.marks.get("anna"), 5);
+	assert_eq!(
+		high.marks.get("john"),
+		1,
+		"john was not re-marked, and stands"
+	);
+
+	// A head claiming anna at 4 after 5 is a rewind of her coverage …
+	let mut lower = Marks::default();
+	lower.raise("anna", 4);
+	let err = pool.heads().accept(&head(3, lower)).unwrap_err();
+	assert!(
+		matches!(&err, PoolError::Refused(why) if why.contains("anna")),
+		"{err}"
+	);
+	assert_eq!(
+		pool.high_water("chunk").unwrap().seq,
+		2,
+		"and it never landed"
+	);
+	// … while an author no seal has named before starts wherever it likes.
+	let mut fresh = Marks::default();
+	fresh.raise("nina", 1);
+	pool.heads().accept(&head(3, fresh)).unwrap();
+	assert_eq!(pool.high_water("chunk").unwrap().marks.get("nina"), 1);
+}
+
+/// **Silence is not a claim of zero.** A head that predates marks, or a
+/// sealer that hasn't seen an author's latest, refuses nothing — reading an
+/// absent author as mark 0 would refuse every old head and every lagging
+/// replica, which is the opposite of the migration rule ("both are
+/// accepted"). The stored mark still only rises.
+#[test]
+fn a_head_that_names_no_marks_refuses_nothing_and_lowers_nothing() {
+	let (pool, dir) = pool("marks_silence");
+	let node = node_key(&dir);
+	let manifest = Address::of(b"silence");
+
+	let mut five = Marks::default();
+	five.raise("anna", 5);
+	let marks = |seq: u64, marks: Marks, format: u32| {
+		node.sign(Head {
+			format,
+			dataset: "chunk".into(),
+			manifest,
+			seq,
+			secs: crate::now_secs(),
+			key_epoch: 0,
+			applied: Applied::default().with_marks(marks),
+		})
+	};
+	pool
+		.heads()
+		.accept(&marks(1, five, HEAD_FORMAT_MARKS))
+		.unwrap();
+
+	// An old-format head with no marks at all: accepted, and anna's mark stands.
+	pool
+		.heads()
+		.accept(&node.sign(Head {
+			format: HEAD_FORMAT_PLAIN,
+			dataset: "chunk".into(),
+			manifest,
+			seq: 2,
+			secs: crate::now_secs(),
+			key_epoch: 0,
+			applied: Applied::default(),
+		}))
+		.unwrap();
+	let high = pool.high_water("chunk").unwrap();
+	assert_eq!(high.seq, 2);
+	assert_eq!(high.marks.get("anna"), 5, "silence never lowered her mark");
+
+	// And a head that *does* claim less of her is still refused after it.
+	let mut lower = Marks::default();
+	lower.raise("anna", 4);
+	assert!(matches!(
+		pool.heads().accept(&marks(3, lower, HEAD_FORMAT_MARKS)),
+		Err(PoolError::Refused(_))
+	));
+	assert_eq!(pool.high_water("chunk").unwrap().seq, 2);
+}
+
+/// **The ops window stays readable by a reader that never heard of marks.**
+/// `client::pocket::head_applied` parses the head's `applied` as a plain
+/// `BTreeMap<String, Vec<String>>`; a marks-bearing head must keep that
+/// shape, or a phone on an older build loses every ack the head carries.
+#[test]
+fn an_old_readers_applied_window_survives_the_marks() {
+	let applied: Applied = [("anna".to_owned(), "lusab_babad".to_owned())]
+		.into_iter()
+		.collect();
+	let mut marks = Marks::default();
+	marks.raise("anna", 3);
+	marks.raise("john", 1);
+	let applied = applied.with_marks(marks);
+
+	// Exactly what `client::pocket::head_applied` does with the JSON.
+	let table: std::collections::BTreeMap<String, Vec<String>> =
+		serde_json::from_value(serde_json::to_value(&applied).unwrap()).unwrap();
+	assert_eq!(table.get("anna"), Some(&vec!["lusab_babad".to_owned()]));
+	assert_eq!(
+		table.get("~marks"),
+		Some(&vec!["anna=3".to_owned(), "john=1".to_owned()])
+	);
+
+	// …and the marks come back off the same bytes, ops order intact.
+	let back: Applied =
+		serde_json::from_value(serde_json::to_value(&applied).unwrap()).unwrap();
+	assert_eq!(back, applied);
+	assert_eq!(back.marks().get("anna"), 3);
+}
+
+/// **No two mark sets sign the same bytes**, for the same reason no two
+/// applied sets do: the payload is a concatenation, and every level is
+/// length-prefixed so it can only be read one way.
+#[test]
+fn no_two_mark_sets_sign_the_same_payload() {
+	let payload = |pairs: &[(&str, u64)], push_op: bool| {
+		let marks: Marks = pairs.iter().map(|(a, n)| ((*a).to_owned(), *n)).collect();
+		let mut applied = Applied::default().with_marks(marks);
+		if push_op {
+			applied.push("anna", "lusab_babad");
+		}
+		let head = Head {
+			format: applied.head_format(),
+			dataset: "chunk".into(),
+			manifest: Address::of(b"whatever"),
+			seq: 1,
+			secs: 0,
+			key_epoch: 0,
+			applied,
+		};
+		(head.format, head.signing_payload())
+	};
+	let mut seen = std::collections::BTreeSet::new();
+	for (pairs, push) in [
+		(&[][..], false),
+		(&[], true),
+		(&[("a", 1)], false),
+		(&[("a", 2)], false),
+		(&[("a", 1), ("b", 1)], false),
+		(&[("ab", 1)], false),
+		(&[("a", 1)], true),
+	] {
+		assert!(
+			seen.insert(payload(pairs, push)),
+			"two payloads collided: {pairs:?} op={push}"
+		);
+	}
+}
+
+/// Marks in a format that can't carry them refuse by **version**, not by
+/// signature — the same courtesy the applied set gets.
+#[test]
+fn marks_in_an_old_format_are_refused_as_a_format() {
+	let (pool, dir) = pool("marks_format");
+	let node = node_key(&dir);
+	let (plain, _) = pool
+		.snapshot("chunk", &dbish(500, 59), &Budget::unlimited())
+		.unwrap();
+
+	let mut head = plain.head.clone();
+	head.seq = 2;
+	let mut marks = Marks::default();
+	marks.raise("anna", 1);
+	head.applied = Applied::default().with_marks(marks);
+	head.format = HEAD_FORMAT_APPLIED;
+	let err = pool.heads().accept(&node.sign(head)).unwrap_err();
+	assert!(
+		matches!(&err, PoolError::Format(why) if why.contains("marks")),
 		"{err}"
 	);
 	assert_eq!(pool.high_water("chunk").unwrap().seq, 1);

@@ -9,7 +9,7 @@ use std::{
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use log::warn;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::{
 	PoolError, PoolResult,
@@ -52,9 +52,17 @@ pub const HEAD_FORMAT_PLAIN: u32 = 1;
 /// signature, which is the difference between a release to finish and a key
 /// bug to hunt at midnight.
 pub const HEAD_FORMAT_APPLIED: u32 = 2;
+/// A head carrying [`Marks`] — the per-author coverage a seal folds under
+/// (`docs/replication.md`, "Author marks, not high-waters").
+///
+/// The same split, one generation on: a marks-bearing head is format 3 so a
+/// box still on the applied-only build refuses it by **version**, and the
+/// ops half stays a plain [`Applied`] map every reader already parses (see
+/// [`Applied`] for where the marks ride and why).
+pub const HEAD_FORMAT_MARKS: u32 = 3;
 /// Head layout version — "format versions ride heads" from the first release,
 /// so old code never loads a snapshot from the future.
-pub const HEAD_FORMAT: u32 = HEAD_FORMAT_APPLIED;
+pub const HEAD_FORMAT: u32 = HEAD_FORMAT_MARKS;
 
 /// The top of the sequence space a head may actually use — everything above
 /// is a reserved band, refused at accept.
@@ -91,7 +99,8 @@ pub struct Manifest {
 	pub chunks: Vec<Address>,
 }
 
-/// **What the pen applied, riding the head it already signs.**
+/// **What the pen applied, and the per-author marks the seal covers** —
+/// both riding the head it already signs.
 ///
 /// `(user, op)` pairs, exactly as `client::union::Held` names them, because
 /// a dedupe ring is keyed per user and two campers colliding on a 32-bit
@@ -114,15 +123,204 @@ pub struct Manifest {
 /// what doesn't fit rides the next head. The complete answer is still the
 /// union verb asking the pen directly — this is the half that costs
 /// nothing.
+///
+/// **Marks ride the same field, and that is the D3 window generalized**
+/// (`docs/replication.md`, step 2 of the migration): under replication the
+/// head also has to say *how much of each author's log the fold behind it
+/// includes*, because that is what anti-rollback compares per author and
+/// what GC reads. [`Marks`] is that half.
+///
+/// **Why not a field of `Head`.** The head's JSON is read by a phone on last
+/// month's build (`client::pocket::head_applied`, a plain
+/// `BTreeMap<String, Vec<String>>`), so the ops must stay exactly where they
+/// were. A sibling `Head` field would be invisible to that parser — fine —
+/// but it would also break every `Head { .. }` literal in the tree, and the
+/// marks are not worth seven mechanical edits in crates that have no stake
+/// in the engine. Inside `Applied` the map shape survives; the marks ride as
+/// one reserved key ([`MARKS_KEY`]) whose value every reader that doesn't
+/// know it parses and ignores.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Applied {
+	/// `(user, op)` pairs, newest first per user — the D3 window.
+	ops: BTreeMap<String, Vec<String>>,
+	/// Per-author marks — the monotone half, absent on every pre-marks head.
+	marks: Marks,
+}
+
+/// The one reserved key marks ride under in the serialized window.
+///
+/// Author names are `[a-z0-9_]` (or empty) everywhere one is minted, so a key
+/// holding `~` cannot collide with an author. It is visible to a reader that
+/// doesn't know it, which is the point: `client::pocket::head_applied`
+/// flattens this map into `(user, op)` pairs and hands them to
+/// [`client::journal`], which clears only entries it actually holds — a
+/// reserved pair matches nothing and clears nothing.
+const MARKS_KEY: &str = "~marks";
+
+/// **The per-author marks a seal carries.**
+///
+/// `author → n`, where `n` is how many of that author's facts the fold
+/// behind the seal includes, in the log's per-author order: each author's
+/// facts as their author minted them, which is the order union ships a run
+/// (`client::union` ships runs FIFO and intact).
+///
+/// **A count, not an op id**, because *lower* has to mean something for the
+/// rule this type exists for: a replica refuses a mark lower than one it has
+/// already seen, for that author only. Op ids are random proquints with no
+/// order; the count is monotone wherever facts only append, and two replicas
+/// holding the same facts of one author hold the same prefix of them.
+///
+/// The union of the marks advertised by live seals is the oldest thing
+/// anyone still needs — what GC may keep, and nothing older
+/// (`docs/replication.md`, "Author marks, not high-waters").
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(transparent)]
-pub struct Applied(BTreeMap<String, Vec<String>>);
+pub struct Marks(BTreeMap<String, u64>);
 
-impl Applied {
+impl Marks {
 	pub fn is_empty(&self) -> bool { self.0.is_empty() }
 
+	/// Authors named here.
+	pub fn len(&self) -> usize { self.0.len() }
+
+	/// One author's mark; `0` for an author the seal says nothing about.
+	pub fn get(&self, author: &str) -> u64 { self.0.get(author).copied().unwrap_or(0) }
+
+	/// Every `(author, mark)`, in author order.
+	pub fn iter(&self) -> impl Iterator<Item = (&str, u64)> {
+		self.0.iter().map(|(author, mark)| (author.as_str(), *mark))
+	}
+
+	/// Raises one author's mark. `false` when it was already at least this —
+	/// a mark only ever rises, so a replay moves nothing.
+	pub fn raise(&mut self, author: &str, mark: u64) -> bool {
+		if mark <= self.get(author) {
+			return false;
+		}
+		self.0.insert(author.to_owned(), mark);
+		true
+	}
+
+	/// The per-author max of `other`, folded into `self`. `true` when
+	/// anything moved — what a `high.json` write needs to know.
+	pub fn merge(&mut self, other: &Marks) -> bool {
+		let mut moved = false;
+		for (author, mark) in other.iter() {
+			moved |= self.raise(author, mark);
+		}
+		moved
+	}
+
+	/// **The first rollback this mark carries against one already seen**: an
+	/// author `self` claims lower than `seen` does, with both numbers. `None`
+	/// when every author `self` names is at or above `seen`.
+	///
+	/// An author `self` does not name is **not** a rollback and not a
+	/// promise: a head that predates marks, or a sealer that hasn't seen that
+	/// author's latest, is silent about them, not claiming zero. Reading
+	/// silence as zero would refuse every old head and every lagging replica,
+	/// which is the opposite of what the migration rule asks.
+	pub fn rollback(&self, seen: &Marks) -> Option<(&str, u64, u64)> {
+		self
+			.iter()
+			.find(|(author, mark)| *mark < seen.get(author))
+			.map(|(author, mark)| (author, mark, seen.get(author)))
+	}
+
+	/// What a head signs of this, appended after the ops window.
+	///
+	/// **Nothing at all when it is empty**, so every head already on a disk
+	/// signs the bytes it always did.
+	fn sign_into(&self, out: &mut Vec<u8>) {
+		if self.is_empty() {
+			return;
+		}
+		out.extend_from_slice(&(self.0.len() as u32).to_le_bytes());
+		for (author, mark) in &self.0 {
+			out.extend_from_slice(&(author.len() as u32).to_le_bytes());
+			out.extend_from_slice(author.as_bytes());
+			out.extend_from_slice(&mark.to_le_bytes());
+		}
+	}
+
+	/// One mark per line, `author=count` — the reserved entry's value.
+	/// Author names never contain `=`, so the split is unambiguous.
+	fn encode(&self) -> Vec<String> {
+		self
+			.iter()
+			.map(|(author, mark)| format!("{author}={mark}"))
+			.collect()
+	}
+
+	/// [`Marks::encode`]'s other end. A malformed line is refused rather than
+	/// skipped: the map is inside a signature, so bytes that don't parse are
+	/// a bug or an attack, never history to guess at.
+	fn decode(lines: &[String]) -> Result<Self, String> {
+		let mut marks = Marks::default();
+		for line in lines {
+			let Some((author, count)) = line.rsplit_once('=') else {
+				return Err(format!(
+					"`{MARKS_KEY}` entry '{line}' is not `author=count`"
+				));
+			};
+			let count: u64 = count
+				.parse()
+				.map_err(|e| format!("`{MARKS_KEY}` entry '{line}': {e}"))?;
+			marks.raise(author, count);
+		}
+		Ok(marks)
+	}
+}
+
+impl FromIterator<(String, u64)> for Marks {
+	fn from_iter<I: IntoIterator<Item = (String, u64)>>(pairs: I) -> Self {
+		let mut marks = Marks::default();
+		for (author, mark) in pairs {
+			marks.raise(&author, mark);
+		}
+		marks
+	}
+}
+
+impl Serialize for Applied {
+	/// **The map shape, always** — a head is read by phones on last month's
+	/// build as a plain `BTreeMap<String, Vec<String>>`, so the marks ride as
+	/// one reserved entry rather than a new shape.
+	fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+		if self.marks.is_empty() {
+			return self.ops.serialize(s);
+		}
+		let mut map = self.ops.clone();
+		map.insert(MARKS_KEY.into(), self.marks.encode());
+		map.serialize(s)
+	}
+}
+
+impl<'de> Deserialize<'de> for Applied {
+	fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+		let mut ops = BTreeMap::<String, Vec<String>>::deserialize(d)?;
+		let marks = match ops.remove(MARKS_KEY) {
+			Some(lines) => Marks::decode(&lines).map_err(de::Error::custom)?,
+			None => Marks::default(),
+		};
+		Ok(Self { ops, marks })
+	}
+}
+
+impl Applied {
+	pub fn is_empty(&self) -> bool { self.ops.is_empty() && self.marks.is_empty() }
+
 	/// Ops named here, across everybody.
-	pub fn len(&self) -> usize { self.0.values().map(Vec::len).sum() }
+	pub fn len(&self) -> usize { self.ops.values().map(Vec::len).sum() }
+
+	/// The per-author marks the seal covers.
+	pub fn marks(&self) -> &Marks { &self.marks }
+
+	/// The same window, with the marks a fold leaves behind.
+	pub fn with_marks(mut self, marks: Marks) -> Self {
+		self.marks = marks;
+		self
+	}
 
 	/// Roughly what this costs a head, in the JSON it will be sent as —
 	/// always a little over, never under.
@@ -140,13 +338,28 @@ impl Applied {
 	/// wire is bounded there too (`common::wire::WIRE_MAX_BYTES`), by the
 	/// bytes that actually arrived rather than by anybody's arithmetic.
 	pub fn size(&self) -> usize {
-		2 + self
-			.0
+		let ops = 2
+			+ self
+				.ops
+				.iter()
+				.map(|(user, ops)| {
+					// "user":[],  and  "op",
+					user.len() + 6 + ops.iter().map(|op| op.len() + 3).sum::<usize>()
+				})
+				.sum::<usize>();
+		if self.marks.is_empty() {
+			return ops;
+		}
+		// The reserved entry, counted the same over-generous way. Its author
+		// names are `[a-z0-9_]`; `~` is one plain ASCII byte to serde, so the
+		// estimate stays an over-count, never an under-count.
+		ops
+			+ MARKS_KEY.len()
+			+ 6 + self
+			.marks
+			.encode()
 			.iter()
-			.map(|(user, ops)| {
-				// "user":[],  and  "op",
-				user.len() + 6 + ops.iter().map(|op| op.len() + 3).sum::<usize>()
-			})
+			.map(|line| line.len() + 3)
 			.sum::<usize>()
 	}
 
@@ -161,7 +374,7 @@ impl Applied {
 			return false;
 		}
 		self
-			.0
+			.ops
 			.entry(user.to_owned())
 			.or_default()
 			.push(op.to_owned());
@@ -170,7 +383,7 @@ impl Applied {
 
 	pub fn has(&self, user: &str, op: &str) -> bool {
 		self
-			.0
+			.ops
 			.get(user)
 			.is_some_and(|ops| ops.iter().any(|v| v == op))
 	}
@@ -178,7 +391,7 @@ impl Applied {
 	/// Every `(user, op)` in it, in the order a head signs them.
 	pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
 		self
-			.0
+			.ops
 			.iter()
 			.flat_map(|(user, ops)| ops.iter().map(move |op| (user.as_str(), op.as_str())))
 	}
@@ -186,12 +399,16 @@ impl Applied {
 	/// The lowest head format that can carry this set.
 	///
 	/// An empty one asks for nothing new, and asking for nothing new is what
-	/// keeps a peer that hasn't taken the release yet replicating.
+	/// keeps a peer that hasn't taken the release yet replicating. Marks ask
+	/// for the newest generation, for the same reason: a box that can't read
+	/// them must refuse a *version*, not a signature.
 	pub fn head_format(&self) -> u32 {
 		if self.is_empty() {
 			HEAD_FORMAT_PLAIN
-		} else {
+		} else if self.marks.is_empty() {
 			HEAD_FORMAT_APPLIED
+		} else {
+			HEAD_FORMAT_MARKS
 		}
 	}
 
@@ -205,8 +422,10 @@ impl Applied {
 		if self.is_empty() {
 			return;
 		}
-		out.extend_from_slice(&(self.0.len() as u32).to_le_bytes());
-		for (user, ops) in &self.0 {
+		// The ops window first, byte for byte where there are no marks — so a
+		// head that carries news and no marks signs exactly what it always did.
+		out.extend_from_slice(&(self.ops.len() as u32).to_le_bytes());
+		for (user, ops) in &self.ops {
 			out.extend_from_slice(&(user.len() as u32).to_le_bytes());
 			out.extend_from_slice(user.as_bytes());
 			out.extend_from_slice(&(ops.len() as u32).to_le_bytes());
@@ -215,6 +434,7 @@ impl Applied {
 				out.extend_from_slice(op.as_bytes());
 			}
 		}
+		self.marks.sign_into(out);
 	}
 }
 
@@ -257,7 +477,8 @@ pub struct Head {
 
 	/// **What this pen applied lately** — the ack that reaches a journal with
 	/// nobody's socket in the middle (D3). Empty on every head that has no
-	/// news, which is most of them and all of chapter 2's.
+	/// news, which is most of them and all of chapter 2's. A replicated fold
+	/// also puts its [`Marks`] in here — see [`Applied`].
 	#[serde(default, skip_serializing_if = "Applied::is_empty")]
 	pub applied: Applied,
 }
@@ -338,8 +559,8 @@ impl SignedHead {
 		// scariest line in the log, spent on a peer that is merely newer.
 		if self.head.format < self.head.applied.head_format() {
 			return Err(PoolError::Format(format!(
-				"A head carrying an applied set is format {HEAD_FORMAT_APPLIED}, and \
-				 this one says {}",
+				"A head carrying an applied set or marks is format {}, and this one says {}",
+				self.head.applied.head_format(),
 				self.head.format
 			)));
 		}
@@ -348,9 +569,11 @@ impl SignedHead {
 		// unbounded parse is not freshness.
 		if self.head.applied.size() > APPLIED_MAX_BYTES {
 			return Err(PoolError::Refused(format!(
-				"A head naming {} op(s) is over the {APPLIED_MAX_BYTES}-byte ceiling on \
-				 what a head may say; the rest rides the next one.",
-				self.head.applied.len()
+				"A head naming {} op(s) and {} mark(s) is over the \
+				 {APPLIED_MAX_BYTES}-byte ceiling on what a head may say; the rest \
+				 rides the next one.",
+				self.head.applied.len(),
+				self.head.applied.marks().len()
 			)));
 		}
 		let key = VerifyingKey::from_bytes(&self.node)
@@ -515,8 +738,10 @@ impl Pen {
 }
 
 /// The refusal line: a stale or malicious holder can delay a dataset, never
-/// rewind it.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// rewind it. Under replication it is per author too: [`HighWater::marks`]
+/// never moves down for one author because a later seal knows less about
+/// them, and the dataset `seq` still fences the snapshot itself.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(default)]
 pub struct HighWater {
 	pub seq: u64,
@@ -524,6 +749,12 @@ pub struct HighWater {
 	/// [`Head::key_epoch`] for why it is not the doc epoch.
 	#[serde(rename = "epoch")]
 	pub key_epoch: u8,
+	/// Per-author marks this box has already seen — the anti-rollback state a
+	/// merge-able seal is checked against. Absent in every `high.json` written
+	/// before marks existed, which reads as "no per-author state yet" and
+	/// refuses nothing.
+	#[serde(default, skip_serializing_if = "Marks::is_empty")]
+	pub marks: Marks,
 }
 
 /// What the placement doc says about ownership, as plain data — `pool`
@@ -1024,11 +1255,19 @@ impl Heads {
 		path: &Path,
 		why: &str,
 	) -> PoolResult<HighWater> {
-		let high = self
-			.latest(dataset)?
+		// The marks come off *every* believable head on disk, not just the
+		// newest: a rebuild must not lose a mark an older head raised, or the
+		// anti-rollback it bought would be given back by a torn file.
+		let mut marks = Marks::default();
+		let latest = self.latest(dataset)?;
+		for head in self.all(dataset)? {
+			marks.merge(head.head.applied.marks());
+		}
+		let high = latest
 			.map(|s| HighWater {
 				seq: s.head.seq,
 				key_epoch: s.head.key_epoch,
+				marks,
 			})
 			.unwrap_or_default();
 		warn!(
@@ -1309,11 +1548,26 @@ impl Heads {
 				got: signed.head.seq,
 			});
 		}
+		// **Per author, and only per author** (docs/replication.md, "Author
+		// marks, not high-waters"): a head that claims less of one author than
+		// this box has already seen is a rewind of that author's coverage and
+		// is refused; an author the head says nothing about is silence, not a
+		// claim of zero, and refuses nothing (an old head, or a sealer that
+		// hasn't seen them yet). The stored marks only ever merge upward.
+		if let Some((author, got, have)) = signed.head.applied.marks().rollback(&high.marks) {
+			return Err(PoolError::Refused(format!(
+				"Head for '{dataset}' marks {author} at {got}, below the {have} this box \
+				 has already seen for them; a mark only rises."
+			)));
+		}
+		let mut marks = high.marks;
+		marks.merge(signed.head.applied.marks());
 		mkdir(&self.dir(dataset))?;
 		write_json(&path, signed)?;
 		write_json(&self.high_path(dataset), &HighWater {
 			seq: signed.head.seq,
 			key_epoch: signed.head.key_epoch,
+			marks,
 		})
 	}
 

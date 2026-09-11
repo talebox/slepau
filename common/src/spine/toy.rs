@@ -5,7 +5,7 @@
 use redb::{ReadTransaction, ReadableTableMetadata, TableDefinition, WriteTransaction};
 use serde::{Deserialize, Serialize};
 
-use super::{Schema, json};
+use super::{Fact, Fold, Schema, json};
 
 const NOTES: TableDefinition<u64, &[u8]> = TableDefinition::new("notes");
 
@@ -43,6 +43,27 @@ pub enum ToyOp {
 pub struct ToyRows {
 	pub put: Vec<(u64, String)>,
 	pub del: Vec<u64>,
+}
+
+impl Fold for Toy {
+	/// Toy's ops carry no author-minted id, so the op's own JSON is its name
+	/// — injective within one build, which is all a test schema needs. A real
+	/// schema mints an id (or names the op by its canonical bytes) the way
+	/// `docs/replication.md` says: per author, stable across replicas.
+	fn op_id(op: &ToyOp) -> String {
+		serde_json::to_string(op).expect("a toy op serializes")
+	}
+
+	/// Facts onto data, in the canonical `(author, op id)` order the spine
+	/// hands over. Used by the spine's own tests; the model fold a matrix
+	/// cell proves convergence against lives in [`super::notes`].
+	fn fold(facts: &[Fact<ToyOp>]) -> ToyData {
+		let mut data = ToyData::default();
+		for fact in facts {
+			data.apply(&fact.op);
+		}
+		data
+	}
 }
 
 impl Schema for Toy {

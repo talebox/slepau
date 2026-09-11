@@ -13,7 +13,17 @@
 //! same two invariants off every node. Everything else (peer aging
 //! especially — the weather header says why) stays out.
 
-use common::utils::MutexRecover;
+use client::{
+	journal::Outcome,
+	union::{Cargo, Carried, Held, Landing, Offer, Took, wanted},
+};
+use common::{
+	spine::{
+		Fact, Fold, Spine,
+		notes::{NoteOp, Notes, NotesData, version},
+	},
+	utils::MutexRecover,
+};
 
 use super::*;
 
@@ -535,6 +545,171 @@ async fn a_peer_that_lags_the_wire_queue_loses_pings_but_never_heads() {
 	assert!(
 		!seen.iter().any(|r| r == "matrix_lag_doomed"),
 		"a skipped ping is lost by design, not re-pushed (seed {seed})"
+	);
+}
+
+// ── cell 6: the engine — facts, union, fold ─────────────────────────────────
+
+/// One union exchange, in-process: the four messages of
+/// [`client::union`], no socket. `from` offers the `(author, op)` names it
+/// holds, `to` asks for what it lacks, the ops ride a
+/// [`Cargo`](client::union::Cargo) whose payload is a fact's op, and the
+/// landings come back. Returns how many facts were new to `to`.
+///
+/// This is the verb the wire hop in `talebox::union` carries; what the
+/// cell is about is the engine behind it, so the transport stays out.
+fn union<S: Fold>(from: &Spine<S>, to: &Spine<S>, dataset: &str) -> usize {
+	let offer = Offer {
+		dataset: dataset.into(),
+		held: from.held(),
+	};
+	let want = wanted(&offer, |held| to.has_fact(&held.user, &held.op));
+	let cargo: Cargo<S::Op> = Cargo {
+		dataset: dataset.into(),
+		entries: from
+			.cargo(&want.want)
+			.into_iter()
+			.map(|fact| Carried {
+				user: fact.author,
+				entry: fact.op,
+			})
+			.collect(),
+	};
+	let mut fresh = Vec::new();
+	let mut landings = Vec::new();
+	for carried in &cargo.entries {
+		let held = Held::new(&carried.user, S::op_id(&carried.entry));
+		if to.has_fact(&held.user, &held.op) {
+			landings.push(Landing::landed(&held, Took::new(Outcome::Duplicate, None)));
+		} else {
+			landings.push(Landing::landed(&held, Took::new(Outcome::Applied, None)));
+			fresh.push(Fact::new(carried.user.clone(), carried.entry.clone()));
+		}
+	}
+	let landed = to.apply_facts(&fresh).expect("a model log takes facts");
+	assert_eq!(landed, fresh.len(), "every landing landed");
+	assert_eq!(landings.len(), cargo.entries.len());
+	landed
+}
+
+/// One run of the cell: two boxes, one dataset, a common base, a partition
+/// with one concurrent edit each, then the two deliveries in the order the
+/// flag picks. Answers both folds — the caller compares them across orders.
+async fn engine_converge(first_is_a: bool) -> (NotesData, NotesData) {
+	let (mut a, mut b) = (Box_::new("engine_a"), Box_::new("engine_b"));
+	let signed = doc_of(&a, &b, 1, None);
+	let nb = b.open(&signed);
+	a.open(&signed);
+	let dataset = format!("{}/notes", a.name);
+	let sa: Spine<Notes> = Spine::open(&a.dir.join("notes.spine.redb")).unwrap();
+	let sb: Spine<Notes> = Spine::open(&b.dir.join("notes.spine.redb")).unwrap();
+	sa.import(&NotesData::default()).unwrap();
+	sb.import(&NotesData::default()).unwrap();
+
+	// The common base, unioned before the partition.
+	let seed = NoteOp {
+		op: "babab_babab".into(),
+		id: "n".into(),
+		value: "seed".into(),
+		base: None,
+	};
+	sa.apply_facts(&[Fact::new("anna", seed)]).unwrap();
+	assert_eq!(union(&sa, &sb, &dataset), 1, "the base crosses");
+	assert_eq!(sa.facts(), sb.facts(), "and the logs already agree");
+
+	// The partition: one edit each, against the same words.
+	let base = version("seed");
+	let anna = NoteOp {
+		op: "kajad_babab".into(),
+		id: "n".into(),
+		value: "anna's".into(),
+		base: Some(base.clone()),
+	};
+	let john = NoteOp {
+		op: "lusab_babad".into(),
+		id: "n".into(),
+		value: "john's".into(),
+		base: Some(base),
+	};
+	sa.apply_facts(&[Fact::new("anna", anna)]).unwrap();
+	sb.apply_facts(&[Fact::new("john", john)]).unwrap();
+
+	// The two deliveries, in this run's order. Neither side is told what
+	// the other holds beyond the names the verb exchanges.
+	if first_is_a {
+		union(&sa, &sb, &dataset);
+		union(&sb, &sa, &dataset);
+	} else {
+		union(&sb, &sa, &dataset);
+		union(&sa, &sb, &dataset);
+	}
+
+	let mut held_a = sa.held();
+	let mut held_b = sb.held();
+	held_a.sort();
+	held_b.sort();
+	assert_eq!(held_a, held_b, "the logs agree as sets");
+	let (fa, fb) = (sa.fold(), sb.fold());
+	assert_eq!(fa, fb, "and the folds agree, fact for fact");
+
+	// **The seal half**: the marks the fold leaves behind ride a head, and
+	// the receiver's high-water is exactly that — a lower mark for an
+	// author already seen is refused. (The pool's own tests pin the rules;
+	// here the point is that `spine.marks()` is what a seal puts on.)
+	let marks = sa.marks();
+	assert_eq!(marks, sb.marks());
+	assert_eq!(marks.get("anna"), 2);
+	assert_eq!(marks.get("john"), 1);
+	let head = a.head_saying(&dataset, 1, Applied::default().with_marks(marks.clone()));
+	nb.heads.accept(&head).expect("the marks ride a seal");
+	assert_eq!(nb.heads.high_water(&dataset).unwrap().marks, marks);
+	let mut lower = pool::head::Marks::default();
+	lower.raise("anna", 1);
+	let refused = a.head_saying(&dataset, 2, Applied::default().with_marks(lower));
+	assert!(matches!(
+		nb.heads.accept(&refused),
+		Err(PoolError::Refused(_))
+	));
+
+	(fa, fb)
+}
+
+/// **Cell 6 — the engine spike.** One dataset, two in-process boxes. A
+/// common base unions first; then a partition, one concurrent edit on each
+/// side; then the pair exchanges in one order, and the whole cell runs
+/// again in the other.
+///
+/// The assertions are `docs/replication.md`'s engine, verbatim:
+///
+/// - both logs hold the same facts after the union, whichever side moved
+///   first;
+/// - both folds produce identical state — the fold is a function of the
+///   fact *set*, not of arrival order;
+/// - the concurrent edit lands as **exactly one conflict copy**, under an
+///   id derived from the losing op, the same copy computed on both boxes
+///   and in both delivery orders.
+#[tokio::test(start_paused = true)]
+async fn a_partitioned_pair_converges_to_identical_state_and_one_conflict_copy() {
+	let (a_to_b, b_to_a) = engine_converge(true).await;
+	assert_eq!(a_to_b, b_to_a, "the two boxes in one run agree");
+
+	// The same coordinates, the deliveries swapped: twice as much engine,
+	// and order provably not part of the answer.
+	let (b_then_a, a_then_b) = engine_converge(false).await;
+	assert_eq!(b_then_a, a_then_b, "the two boxes in the other run agree");
+	assert_eq!(a_to_b, b_then_a, "the delivery order never chose the state");
+
+	// And the state itself: the main line plus exactly one copy, named by
+	// the loser — `kajad_babab` (anna's) sorts before `lusab_babad`
+	// (john's), so anna's edit holds the main line and john's is the copy.
+	assert_eq!(a_to_b.words("n"), Some("anna's"));
+	assert_eq!(
+		a_to_b.notes,
+		vec![
+			("n".to_owned(), "anna's".to_owned()),
+			("n~lusab_babad".to_owned(), "john's".to_owned()),
+		],
+		"exactly one conflict copy, derived from the losing op"
 	);
 }
 

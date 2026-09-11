@@ -26,6 +26,11 @@
 //! `oplog` (`u64 → &[u8]`) — and three of config's keys: `initialized`,
 //! `oplog_next_seq`, `checkpoints`. A service's own policy keys ride the
 //! same config table through [`Spine::config_get`]/[`Spine::config_put`].
+//!
+//! **And under replication the log is the truth.** [`facts`] exposes the
+//! op-log as a set of immutable, union-able [`Fact`]s and a schema's fold
+//! as a pure function of them (`docs/replication.md`); the write-through
+//! rows above remain the fold's cache. A schema opts in with [`Fold`].
 
 use std::{
 	marker::PhantomData,
@@ -44,11 +49,14 @@ use crate::{conf::Conf, utils::get_secs};
 
 pub mod boot;
 pub mod config;
+pub mod facts;
+pub mod notes;
 pub mod seal;
 #[cfg(test)]
 pub(crate) mod toy;
 
 pub use boot::ladder;
+pub use facts::{Fact, Fold};
 
 /// The scalars: the `initialized` marker, the op-log's next seq, the
 /// checkpoint list, plus the service's own policy keys.

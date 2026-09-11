@@ -112,6 +112,15 @@ impl Sidecar {
 			.env("DB_PATH_LOG", node.file("blind_progra_vreji"))
 			.env("K_PUBLIC", node.file("public.k"))
 			.env("K_SECRET", node.file("secret.k"))
+			// The same node-scoped keys and pool the box itself gets
+			// ([`node::env_for`]): without these the sidecar inherits the
+			// dev shell's shared `keys/family.k` and `.tmp/pool`, finds its DB
+			// missing in a fresh test dir, and recovers a *previous run's*
+			// sealed head from the shared pool — the shelf then starts with
+			// repos no test pushed.
+			.env("K_FAMILY", node.file("family.k"))
+			.env("K_NODE", node.file("node.k"))
+			.env("POOL_FOLDER", node.file("pool"))
 			.env("RATE_LIMIT_FACTOR", "1000")
 			.stdout(Stdio::piped())
 			.stderr(Stdio::piped())

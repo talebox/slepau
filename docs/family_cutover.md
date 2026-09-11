@@ -1,9 +1,15 @@
 # The cutover — strip, envelope, receiver, then the ground it clears
 
-> **Status: plan, written 2026-09-11; nothing here is built.** It owns the
-> row `docs/timeline.md` §5 gives it: the compatibility strip list, the
-> fact envelope, the live receiver, the one-writer mailbox, marks→GC,
-> then the deletions. `docs/family.md` and `docs/replication.md` are the
+> **Status: C0–C3 built and green (2026-09-11); C4 not started.** It
+> owns the row `docs/timeline.md` §5 gives it: the compatibility strip
+> list, the fact envelope, the live receiver, the one-writer mailbox,
+> marks→GC, then the deletions. C0 (the strip), C1 (the envelope and the
+> one-transaction union), C2 (the two-lane receiver, chunk's and auth's
+> adapters) and C3 (marks on every seal, the live floor gating the trim)
+> are committed (`e9b4f5fd`, `c9398232`, `675984ab`, `e953ec17`) with
+> their cells in `test matrix`. C4 still waits on `test fed`/`test e2e`/
+> `test app` and the promise restatement; nothing there is built.
+> `docs/family.md` and `docs/replication.md` are the
 > design of record and win on what a mechanism is; `docs/best_practices.md`
 > binds every wave. `docs/family_client.md` and `docs/family_services.md`
 > are the parallel plans this one feeds: their slices consume §3's

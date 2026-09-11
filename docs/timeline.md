@@ -129,7 +129,7 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
 
 ---
 
-## 2. Where we stand (2026-09-11)
+## 2. Where we stand (2026-09-11, evening)
 
 - **Built and proven:** record and policy vocabulary (`c7ff2fd4`), pool
   placement in households and dialable doors (`4c4937ef`), the pure fold
@@ -137,15 +137,27 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   deterministic conflict copies and a roster fold (`459c9f2f`,
   `08228638`), join/first-boot/safety on the new words (waves 1c–1e).
   Matrix floor A carries the engine cells; full workspace tests are green.
-- **Proven in the harness, not yet live:** the union receiver —
-  `chunk::adopt_facts` and `DBAuth::absorb` exist and are tested, but the
-  running node-to-node hop still carries client entries, and per-dataset
-  `write` policy is not yet enforced at a live door. Marks do not yet gate
-  log trimming.
-- **Unbuilt:** the directory (`/f/<key>`), reach cards
-  (`talebox-reach-v1`), key-first client dialing (today `client::conn`
-  takes one node address), key-first app boot, multi-family config, every
-  other service's fold, and the deletions with their promise restatement.
+- **The cutover landed (C0–C3, `e9b4f5fd`…`e953ec17`):** the clean strip
+  removed every pre-`family.md` reader (see below); facts carry a
+  committing-box proof (`talebox-fact-v1`) and adopt in one transaction
+  with their rows; the live union hop has two lanes — a member-writable
+  dataset folds at any member through chunk's `Relay` and auth's
+  `AuthRelay`, a one-writer dataset keeps the mailbox — and the beacon
+  tick sweeps facts; sealed heads carry per-author marks and the live
+  floor gates every trim (`oplog_trim_marks`), with a matrix cell for it.
+- **Discovery landed (W1–W4):** every box answers `GET /f/<root>` with its
+  signed record and accepts a successor by the one `Succession` rule;
+  listing is opt-in and the publisher puts each epoch at
+  `TALEBOX_DIRECTORY_PUBLISH`; reach cards (`talebox-reach-v1`) ride
+  beacons, cache per box key, and repair a dead seed as addresses to dial;
+  the directory carries cards at `/f/{key}/at`; a moved address costs no
+  epoch (matrix `address_moves`).
+- **The client's key-first half landed (F0/F1):** `client::record`
+  verifies and projects the signed record and renders the family name;
+  `client::family` holds `families/<hex root>/…`, boots from a directory
+  or a cached record with the rollback/fork fence, and answers the pure
+  dial plan (seed, then card, then relay). `client::conn` still speaks to
+  one configured address — F2–F4 retire it.
 - **Stripped by C0 (landed 2026-09-11):** the compatibility surfaces
   waves 0–3 carried for **pre-`family.md`** data — the record's
   old-spelling mirror and its tests, the in-band marks key inside
@@ -157,15 +169,22 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   (`Heads::bind_owners` → `entitled`). **The current-format readers
   stay** — they are the compatibility floor named in the clean-install
   rule.
+- **Unbuilt, in the order the plans name:** the client cut (F2–F7: the
+  `conn` split, key-first dial/failover, per-box sessions, the app's
+  `--bundled` boot), invites `{root, secret, at?}` and relays (W5–W7), the
+  deletions (C4: prefix routing/`foreign()`/page 307s/`CLAIM_HOME`, with
+  promises 2/6/11/17 restated — gated on `test fed`/`test e2e`/`test app`),
+  every other service's fold (`docs/family_services.md`'s waves), G8's
+  day-one work, and the camping trip. Multi-family config rides F6.
 - **Still open from before this plan** (owned by their own ledgers):
   `docs/robustness_2026-09-06.md`'s findings and §5 decisions,
   `promises.toml` pendings (notably 16, notifications), the library-ingest
   and kurji-view work, `dacru`'s remaining phases, and the per-area
   `TO_FIX.md` ledgers.
-- **The gaps that cost real money are named, not implied:** the live
-  receiver, the client's key-first rewrite, the directory, and the
-  per-service folds. Everything else is disciplined work the docs already
-  specify.
+- **The gaps that still cost real money:** the client's key-first cut
+  (F2–F5), the per-service folds, and the deletions with their promise
+  restatement. The engine and discovery are live and matrix-proven;
+  everything else is disciplined work the docs already specify.
 
 ---
 

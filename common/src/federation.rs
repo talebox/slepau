@@ -121,6 +121,14 @@ pub struct Doc {
 	/// has built but not yet signed.
 	#[serde(default, with = "ed25519_hex", skip_serializing_if = "is_zero")]
 	pub root: [u8; 32],
+	/// Whether directories may list this family. Off by default and skipped
+	/// when off, so a record that says nothing keeps the bytes this format
+	/// wrote before the field existed (`format` stays 1) and is simply not
+	/// indexed. Root-signed like everything else here; listing adds only
+	/// discoverability — `GET /f/<key>` answers whoever has the key either
+	/// way.
+	#[serde(default, skip_serializing_if = "is_false")]
+	pub listing: bool,
 	/// What every dataset gets unless its own [`DatasetEntry`] says otherwise.
 	pub dataset_defaults: DatasetPolicy,
 	/// Box name (a proquint) → what that box is.
@@ -130,6 +138,8 @@ pub struct Doc {
 }
 
 fn is_zero(key: &[u8; 32]) -> bool { key.iter().all(|b| *b == 0) }
+
+fn is_false(value: &bool) -> bool { !*value }
 
 /// A key in the body: `"ed25519:"` and 64 hex digits, the spelling the spec
 /// writes. The envelope's `root` is bare hex; this is the body's.
@@ -387,6 +397,7 @@ impl Doc {
 			format: DOC_FORMAT,
 			epoch: 1,
 			root: [0u8; 32],
+			listing: false,
 			dataset_defaults: DatasetPolicy::default(),
 			boxes,
 			datasets: BTreeMap::new(),
@@ -751,6 +762,7 @@ struct NewDoc {
 	epoch: u64,
 	#[serde(with = "ed25519_hex")]
 	root: [u8; 32],
+	listing: bool,
 	dataset_defaults: DatasetPolicy,
 	boxes: BTreeMap<String, NewBox>,
 	datasets: BTreeMap<String, DatasetEntry>,
@@ -796,6 +808,7 @@ impl NewDoc {
 			format: self.format,
 			epoch: self.epoch,
 			root: self.root,
+			listing: self.listing,
 			dataset_defaults: self.dataset_defaults,
 			boxes,
 			datasets: self.datasets,

@@ -8,6 +8,8 @@
 //! GET /f/{key}      the newest SignedDoc this box holds for the 64-hex root
 //! PUT /f/{key}      a record, accepted only if it verifies under {key} and
 //!                   succeeds what is held
+//! GET /f/           the listing index: the families whose record says
+//!                   `listing = true`, sorted by key, one page at a time
 //! GET /f/{key}/at   the reach cards held for that family, newest first
 //! PUT /f/{key}/at   a box's signed card, taken only for a box the held
 //!                   record names
@@ -66,15 +68,34 @@
 //! the routes off (`TALEBOX_WEB=0`'s convention), and `TALEBOX_DIRECTORY_MAX`
 //! caps the families held (default [`MAX_FAMILIES`]) — a public write
 //! endpoint is a disk-fill surface, and the cap answers `507` rather than
-//! silently evicting a listed family.
+//! silently evicting a listed family. There is still **no per-IP governor**
+//! (the plan asks for one; `tower-governor` is not in this crate's
+//! dependencies and no write set has touched `Cargo.toml`), so the cap, the
+//! 4 KiB body ceiling and TLS-in-front are the only bounds on a stranger's
+//! PUT.
 //!
-//! ## What W1 leaves
+//! ## Listing is opt-in, and the record goes out on its own
 //!
-//! Listing (`GET /f/`, the `listing` field and the publisher task), and the
-//! per-IP governor the plan asks for: the last one needs `tower-governor` in
-//! this crate's dependencies, which W1's write set does not touch and this
-//! module deliberately does not hand-roll a second limiter to fake. W2 owns
-//! the listing, on this file.
+//! `GET /f/` answers `{families, next}`: one entry per **listed** family the
+//! store holds — `{key, name, epoch, updated}`, where the name is
+//! [`client::record::family_name`] and nothing here re-derives it — sorted by
+//! key with `?after=` as the cursor. An unlisted family is simply not
+//! indexed; the key remains the capability, and `GET /f/<key>` answers it as
+//! it always did. The index is the store's own shelf: a record this box
+//! answers only because it is *in force* here (the own-root fallback above)
+//! has not been accepted by a directory, so it is not listed.
+//!
+//! `TALEBOX_DIRECTORY_PUBLISH` (comma-separated base URLs; unset = no
+//! publishing) starts [`spawn_publisher`]: a task that PUTs the record in
+//! force at every configured directory after every accepted epoch and once
+//! at boot. It polls rather than watches — `Fed` has no epoch channel and
+//! `Node::doc_applied` is the wire's, `pub(super)` to `crate::fed` — so it
+//! looks at `fed/doc.json` on [`PUBLISH_EVERY`] and coalesces: a round reads
+//! the record once and sends what is in force *now*, so an epoch that lands
+//! during a retry does not queue behind it. Failures back off the way a dial
+//! does. A `409` is not a failure: the body is the held record, and
+//! `Fed::accept` adopts it, so a behind publisher takes home what it missed.
+//! `talebox doc publish` is the same call by hand.
 //!
 //! ## How the tests drive it
 //!
@@ -82,37 +103,76 @@
 //! `tower::ServiceExt::oneshot` — no listener, no nginx, no box. The
 //! federation half is a real [`Fed`] over a scratch folder, so
 //! "answers its own record" is proved against the same object the wire
-//! reads, not a stand-in.
+//! reads, not a stand-in. The publisher is the one thing `oneshot` cannot
+//! stand in for — it is HTTP — so those tests put the same routes behind a
+//! real `127.0.0.1` listener and run the real task against it.
 
 use std::{
-	collections::BTreeSet,
-	fs, io,
+	collections::{BTreeMap, BTreeSet},
+	fmt, fs, io,
 	path::{Path, PathBuf},
 	sync::{Arc, Mutex},
+	time::Duration,
 };
 
 use axum::{
 	Router,
 	body::Bytes,
-	extract::{DefaultBodyLimit, Path as UrlPath},
+	extract::{DefaultBodyLimit, Path as UrlPath, Query},
 	http::{StatusCode, header},
 	response::{IntoResponse, Response},
 	routing::get,
 };
+use client::record::family_name;
 use common::{
 	error::Error,
 	federation::{Fed, SignedDoc, Succession},
 	reach::SignedReach,
 	utils::MutexRecover,
-	wire::WIRE_MAX_BYTES,
+	wire::{Backoff, WIRE_MAX_BYTES},
 };
 use log::{info, warn};
-use pool::store::part_of;
+use pool::{PoolResult, store::part_of};
+use serde::{Deserialize, Serialize};
+use tokio::{sync::watch, task::JoinHandle, time};
 
 /// The default cap on families held, unless `TALEBOX_DIRECTORY_MAX` says
 /// otherwise. ~64 MiB of worst-case records, and a number a deployment can
 /// raise without a rebuild.
 pub const MAX_FAMILIES: usize = 10_000;
+
+/// How many families one `GET /f/` answers. Fixed rather than a query
+/// parameter: paging exists so a directory with ten thousand families does
+/// not hand a phone one enormous body, and a caller that wanted a different
+/// page size would only be asking to be rate-shaped differently.
+pub const INDEX_PAGE: usize = 100;
+
+/// One family in the listing index — what a directory is willing to say
+/// about a family that opted in. No addresses, no box keys, no policies: the
+/// record is one `GET /f/<hex>` away for anyone holding the key.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct FamilyEntry {
+	/// The full root public key, 64 lowercase hex — the lookup key, and the
+	/// only thing here that can verify the record it names.
+	pub key: String,
+	/// The spoken name, display-only: [`client::record::family_name`]'s bytes,
+	/// never re-derived here.
+	pub name: String,
+	/// The fence: the newest epoch the directory holds for this family.
+	pub epoch: u64,
+	/// When the directory last accepted a record, unix seconds.
+	pub updated: u64,
+}
+
+/// A page of `GET /f/`, on the wire as `{families, next}`. `next` is the
+/// `?after=` value that continues the walk, present exactly when a full page
+/// was answered and more may follow.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Listing {
+	pub families: Vec<FamilyEntry>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub next: Option<String>,
+}
 
 /// A family's root key, as the 64 lowercase hex the store is named by.
 fn hex_of(key: &[u8; 32]) -> String { hex::encode(key) }
@@ -377,6 +437,88 @@ impl Directory {
 		}
 	}
 
+	/// **The listing index**, one page of it: every record on the shelf whose
+	/// family set `listing = true`, sorted by root key, continuing after
+	/// `after` when a previous page asked for one.
+	///
+	/// The store is the authority, not the record in force: an entry's
+	/// `updated` is when *this directory* last accepted a record, and a box
+	/// answering only for its own root has accepted nothing. A file whose
+	/// envelope names a different root than its own name is not a family this
+	/// store can answer for, so it is skipped with a warning rather than
+	/// listed under bytes it does not verify under.
+	pub fn index(&self, after: Option<&[u8; 32]>) -> Result<Listing, Error> {
+		let entries = match fs::read_dir(&self.folder) {
+			Ok(entries) => entries,
+			Err(err) if err.kind() == io::ErrorKind::NotFound => {
+				return Ok(Listing {
+					families: vec![],
+					next: None,
+				});
+			},
+			Err(err) => {
+				return Err(Error::internal(format!("{:?}: {err}", self.folder)));
+			},
+		};
+		let mut families = vec![];
+		for entry in entries.flatten() {
+			let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+				continue;
+			};
+			if !is_hex_json(&name) {
+				continue;
+			}
+			let mut key = [0u8; 32];
+			if hex::decode_to_slice(&name[..64], &mut key).is_err() {
+				continue;
+			}
+			if after.is_some_and(|after| key <= *after) {
+				continue;
+			}
+			let signed = match self.stored(&key)? {
+				Some(signed) => signed,
+				None => continue,
+			};
+			if signed.root != key {
+				warn!(
+					"[directory] {} is filed under a key its envelope doesn't name; \
+					 not listing it",
+					self.path_of(&key).display()
+				);
+				continue;
+			}
+			let doc = match signed.parse() {
+				Ok(doc) => doc,
+				Err(err) => {
+					warn!(
+						"[directory] {} didn't parse: {err}; not listing it",
+						self.path_of(&key).display()
+					);
+					continue;
+				},
+			};
+			if !doc.listing {
+				continue;
+			}
+			families.push(FamilyEntry {
+				key: name[..64].to_owned(),
+				name: family_name(&key),
+				epoch: doc.epoch,
+				updated: updated_secs(&self.path_of(&key)),
+			});
+		}
+		families.sort_by(|a, b| a.key.cmp(&b.key));
+		// One past the page: a cursor is only honest when there is more.
+		let more = families.len() > INDEX_PAGE;
+		families.truncate(INDEX_PAGE);
+		Ok(Listing {
+			next: more
+				.then(|| families.last().map(|family| family.key.clone()))
+				.flatten(),
+			families,
+		})
+	}
+
 	/// May a new family be taken? The box's own root is never a stranger,
 	/// however full the shelf is; a family already in the store is a
 	/// rewrite, not a new name.
@@ -552,6 +694,18 @@ fn is_hex_json(name: &str) -> bool {
 			.all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// When the directory last accepted a record for a family: the shelf file's
+/// own mtime. `now` if the filesystem won't say, so a listing never reports
+/// an epoch as older than the epoch of time.
+fn updated_secs(path: &Path) -> u64 {
+	fs::metadata(path)
+		.and_then(|meta| meta.modified())
+		.ok()
+		.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+		.map(|since| since.as_secs())
+		.unwrap_or_else(pool::now_secs)
+}
+
 /// The path key, or the sentence saying why a spoken name is not one.
 ///
 /// 64 lowercase hex and nothing else, because that is the spelling
@@ -592,9 +746,18 @@ pub fn routes(dir: Option<Arc<Directory>>, fed: Option<Arc<Fed>>) -> Router {
 	let at_fed = fed.clone();
 	let at_put_dir = dir.clone();
 	let at_put_fed = fed.clone();
-	// Both under the one `/f/` prefix the routing table already fronts: a
-	// card's path is a child of its family's, so nginx needs no new row.
+	let index_dir = dir.clone();
+	// All under the one `/f/` prefix the routing table already fronts: the
+	// index is the prefix itself, and a card's path is a child of its
+	// family's, so nginx needs no new row.
 	Router::new()
+		.route(
+			crate::web::routing::DIRECTORY,
+			get(move |Query(page): Query<Page>| {
+				let dir = index_dir.clone();
+				async move { index_endpoint(&dir, page.after.as_deref()).await }
+			}),
+		)
 		.route(
 			&format!("{}{{key}}", crate::web::routing::DIRECTORY),
 			get(move |UrlPath(key): UrlPath<String>| {
@@ -624,6 +787,32 @@ pub fn routes(dir: Option<Arc<Directory>>, fed: Option<Arc<Fed>>) -> Router {
 		// Refused before the handler ever sees a byte: a stranger must not
 		// stream, and neither a record nor a card approaches 4 KiB.
 		.layer(DefaultBodyLimit::max(WIRE_MAX_BYTES))
+}
+
+/// `GET /f/?after=<hex>` — the cursor is the previous page's `next`, and a
+/// cursor that isn't a root key is a `400` saying so, the same refusal a
+/// lookup key gets.
+#[derive(Deserialize)]
+struct Page {
+	after: Option<String>,
+}
+
+/// `GET /f/` — the listing index, listed-only and paged.
+async fn index_endpoint(dir: &Directory, after: Option<&str>) -> Response {
+	let after = match after {
+		Some(text) => match path_key(text) {
+			Ok(key) => Some(key),
+			Err(err) => return err.into_response(),
+		},
+		None => None,
+	};
+	match dir.index(after.as_ref()) {
+		Ok(listing) => json(StatusCode::OK, &listing, "the index"),
+		Err(err) => {
+			warn!("[directory] GET /f/: {err}");
+			err.into_response()
+		},
+	}
 }
 
 /// `GET /f/{key}` — the newest record, or a literal `404` (whether a public
@@ -712,6 +901,221 @@ async fn put_at_endpoint(
 		Ok(CardPut::Kept(held)) => card_response(StatusCode::CONFLICT, &held),
 		Err(err) => err.into_response(),
 	}
+}
+
+// ── the publisher ──────────────────────────────────────────────────────
+
+/// How often [`publish_loop`] looks at the record in force. One second,
+/// because the look is a small file read and "the record went out" should
+/// follow an epoch the way a click follows a button; the PUT itself is only
+/// sent when the bytes are new to a directory.
+const PUBLISH_EVERY: Duration = Duration::from_secs(1);
+
+/// What one PUT at one directory did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Published {
+	/// Stored — or byte-identical to what was already there, which is the same
+	/// answer.
+	Accepted,
+	/// The directory held a newer record. This box took it (the `409` body is
+	/// the record), and the next round publishes it.
+	Adopted(u64),
+	/// The directory said no: its status, and its sentence. Status `0` is a
+	/// body this box couldn't even write, which is our fault and not its.
+	Refused(u16, String),
+	/// Never arrived: no connection, no TLS, or no answer in time.
+	Unreachable(String),
+}
+
+impl fmt::Display for Published {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		match self {
+			Self::Accepted => write!(f, "accepted"),
+			Self::Adopted(epoch) => write!(
+				f,
+				"held a newer record (epoch {epoch}); this box took it and will \
+				 republish"
+			),
+			Self::Refused(status, why) => write!(f, "refused (HTTP {status}): {why}"),
+			Self::Unreachable(err) => write!(f, "unreachable: {err}"),
+		}
+	}
+}
+
+/// The directory base URLs `TALEBOX_DIRECTORY_PUBLISH` names, in order.
+/// Blanks and trailing slashes are dropped; empty means no publishing.
+///
+/// The client's `TALEBOX_DIRECTORY` is a different spelling for the other
+/// half of the same idea — where *the client* looks, not where *this box*
+/// publishes (`docs/family_directory.md`, "The interface") — and the two are
+/// deliberately never shared code.
+pub fn publish_bases() -> Vec<String> {
+	std::env::var("TALEBOX_DIRECTORY_PUBLISH")
+		.unwrap_or_default()
+		.split(',')
+		.map(|base| base.trim().trim_end_matches('/').to_owned())
+		.filter(|base| !base.is_empty())
+		.collect()
+}
+
+/// **One PUT**: the record in force at one directory's `/f/<hex root>`.
+///
+/// The directory's own fence does the deciding — the same [`Succession`] the
+/// wire speaks — and its `409` answer is the held record as bytes, so a
+/// behind publisher leaves with what it missed and `Fed::accept` takes it
+/// home.
+pub async fn publish_one(fed: &Fed, base: &str, signed: &SignedDoc) -> Published {
+	let path = format!("{}{}", crate::web::routing::DIRECTORY, hex_of(&signed.root));
+	let body = match serde_json::to_vec(signed) {
+		Ok(body) => body,
+		Err(err) => {
+			return Published::Refused(0, format!("the record didn't serialize: {err}"));
+		},
+	};
+	match crate::blob::Http::fetch(base, "PUT", &path, None, body).await {
+		Err(err) => Published::Unreachable(err),
+		Ok((status, bytes)) => match status.as_u16() {
+			200 => Published::Accepted,
+			409 => match serde_json::from_slice::<SignedDoc>(&bytes) {
+				Ok(held) => match fed.accept(&held) {
+					Ok(doc) => Published::Adopted(doc.epoch),
+					Err(err) => {
+						Published::Refused(409, format!("didn't take the held record: {err}"))
+					},
+				},
+				Err(err) => {
+					Published::Refused(409, format!("the held record didn't parse: {err}"))
+				},
+			},
+			code => Published::Refused(code, sentence(&bytes)),
+		},
+	}
+}
+
+/// **The errand, synchronously** — what `talebox doc publish` prints, and the
+/// same [`publish_one`] the task calls. [`crate::blob::Http::block_on`] is
+/// the bridge, the one every other synchronous caller of an HTTP door uses.
+pub fn publish_now(
+	fed: &Fed,
+	signed: &SignedDoc,
+	bases: &[String],
+) -> PoolResult<String> {
+	let said = crate::blob::Http::block_on(async {
+		let mut said = Vec::with_capacity(bases.len());
+		for base in bases {
+			said.push((base.clone(), publish_one(fed, base, signed).await));
+		}
+		said
+	})?;
+	let mut report = String::new();
+	for (base, what) in said {
+		report.push_str(&format!("  {base} \u{2014} {what}\n"));
+	}
+	Ok(report)
+}
+
+/// **The publisher task.** Every [`PUBLISH_EVERY`] it reads the record in
+/// force and PUTs it at every configured directory that hasn't accepted
+/// those bytes yet. Coalesced by construction: a round sends what is in force
+/// *now*, so an epoch that lands while a retry is backing off does not queue
+/// behind the retry. Failures back off the way a dial does; the first tick is
+/// immediate, which is the once-at-boot round, and nothing here is on the
+/// boot path — [`spawn_publisher`] spawns, `serve.rs` walks on.
+///
+/// There is no epoch channel to listen on: `Fed` has none, and
+/// `Node::doc_applied` is `pub(super)` to `crate::fed`. So this watches by
+/// looking — one small file read a second — and acks per directory by digest,
+/// which is what makes "once per epoch" true without a wakeup to miss.
+pub async fn publish_loop(
+	fed: Arc<Fed>,
+	bases: Vec<String>,
+	every: Duration,
+	mut shutdown: watch::Receiver<()>,
+) {
+	let mut backoff = Backoff::default();
+	let mut acked: BTreeMap<String, [u8; 32]> = BTreeMap::new();
+	let mut tick = time::interval(every);
+	tick.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+	loop {
+		tokio::select! {
+			_ = shutdown.changed() => return,
+			_ = tick.tick() => {},
+		}
+		let signed = match fed.signed() {
+			Ok(Some(signed)) => signed,
+			// No record in force yet: a federation of zero has nothing to
+			// publish, and an unreadable one is the boot's loud problem.
+			Ok(None) => continue,
+			Err(err) => {
+				warn!("[directory] Can't read the record in force: {err}");
+				continue;
+			},
+		};
+		let digest = signed.digest();
+		let mut behind = false;
+		for base in &bases {
+			if acked.get(base) == Some(&digest) {
+				continue;
+			}
+			match publish_one(&fed, base, &signed).await {
+				Published::Accepted => {
+					acked.insert(base.clone(), digest);
+				},
+				Published::Adopted(epoch) => {
+					// The record moved under us; the next look publishes it.
+					info!(
+						"[directory] {base} held a newer record (epoch {epoch}); this box \
+						 took it"
+					);
+					break;
+				},
+				other => {
+					warn!("[directory] {base}: {other}");
+					behind = true;
+				},
+			}
+		}
+		if behind {
+			time::sleep(backoff.next_wait()).await;
+		} else {
+			backoff.reset();
+		}
+	}
+}
+
+/// Starts the publisher when there is a record to publish and somewhere to
+/// publish it. `None` is the off switch in all three of its shapes: no
+/// federation, no `TALEBOX_DIRECTORY_PUBLISH`, or a list that says nothing.
+/// The caller puts the handle on its shutdown list; the task is never
+/// awaited on the boot path.
+pub fn spawn_publisher(
+	fed: Option<Arc<Fed>>,
+	shutdown: watch::Receiver<()>,
+) -> Option<JoinHandle<()>> {
+	let fed = fed?;
+	let bases = publish_bases();
+	if bases.is_empty() {
+		return None;
+	}
+	info!(
+		"[directory] The record in force will be published to: {}",
+		bases.join(", ")
+	);
+	Some(tokio::spawn(publish_loop(
+		fed,
+		bases,
+		PUBLISH_EVERY,
+		shutdown,
+	)))
+}
+
+/// A refusal body as one line: a human reads it in a log, and a status code
+/// plus several paragraphs of HTML is not a sentence.
+fn sentence(bytes: &[u8]) -> String {
+	String::from_utf8_lossy(bytes)
+		.split_whitespace()
+		.collect::<Vec<_>>()
+		.join(" ")
 }
 
 /// The record as JSON, pretty exactly as `Fed` writes `fed/doc.json` — GET's
@@ -990,6 +1394,395 @@ mod tests {
 				"the refusal must say the spelling that works: {body:?}"
 			);
 		}
+	}
+
+	// ── the listing index and the publisher (W2) ─────────────────────────
+
+	/// A record that asked to be listed: `bootstrap`'s family, one signed
+	/// `listing = true` line.
+	fn listed(epoch: u64) -> SignedDoc {
+		let mut doc = bootstrap("north");
+		doc.epoch = epoch;
+		doc.listing = true;
+		SignedDoc::sign(&root(), &doc).unwrap()
+	}
+
+	/// One directory over a real socket, for the publisher to PUT at. The
+	/// unit tests above drive the router with `oneshot`; the publisher is
+	/// HTTP, so the same routes go behind a real listener.
+	async fn served(dir: Arc<Directory>) -> (String, tokio::task::JoinHandle<()>) {
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let addr = listener.local_addr().unwrap();
+		let door = routes(Some(dir), None);
+		let task = tokio::spawn(async move {
+			axum::serve(listener, door).await.unwrap();
+		});
+		(format!("http://{addr}"), task)
+	}
+
+	/// [`served`] with a counter in front, so a test can ask how many PUTs a
+	/// publisher actually made.
+	async fn counted(
+		dir: Arc<Directory>,
+	) -> (
+		String,
+		Arc<std::sync::atomic::AtomicUsize>,
+		tokio::task::JoinHandle<()>,
+	) {
+		use std::sync::atomic::{AtomicUsize, Ordering};
+
+		use axum::{
+			extract::Request,
+			middleware::{self, Next},
+		};
+		let count = Arc::new(AtomicUsize::new(0));
+		let seen = count.clone();
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let addr = listener.local_addr().unwrap();
+		let door = routes(Some(dir), None).layer(middleware::from_fn(
+			move |request: Request, next: Next| {
+				let seen = seen.clone();
+				async move {
+					seen.fetch_add(1, Ordering::SeqCst);
+					next.run(request).await
+				}
+			},
+		));
+		let task = tokio::spawn(async move {
+			axum::serve(listener, door).await.unwrap();
+		});
+		(format!("http://{addr}"), count, task)
+	}
+
+	/// Waits (up to ~5 real seconds) for the store to hold `epoch`, and hands
+	/// back the record it holds — the publisher runs in real time here, so a
+	/// poll is the honest reader.
+	async fn wait_for_epoch(dir: &Directory, epoch: u64) -> SignedDoc {
+		for _ in 0..250 {
+			if let Ok(Some(signed)) = dir.get(&root().public(), None) {
+				if signed.epoch().unwrap_or(0) >= epoch {
+					return signed;
+				}
+			}
+			tokio::time::sleep(Duration::from_millis(20)).await;
+		}
+		panic!("the directory never reached epoch {epoch}");
+	}
+
+	/// **An unlisted family is indexed by nobody.** The index answers the
+	/// listed family's key, spoken name, epoch and when the store took it —
+	/// and says nothing about the family that never opted in, though its
+	/// record is held and answered all the same.
+	#[tokio::test]
+	async fn only_a_listed_family_reaches_the_index() {
+		let (_tmp, dir) = scratch("index_listed");
+		let router = routes(Some(dir), None);
+
+		// Two families: one asked, one said nothing.
+		let quiet = RootKey::from_bytes([9u8; 32]);
+		let mut doc = bootstrap("south");
+		doc.epoch = 1;
+		let unlisted = SignedDoc::sign(&quiet, &doc).unwrap();
+		let shown = listed(1);
+		assert_eq!(
+			put(&router, &root_path(), &body_of(&shown)).await.0,
+			StatusCode::OK
+		);
+		assert_eq!(
+			put(
+				&router,
+				&at_key(&hex::encode(quiet.public())),
+				&body_of(&unlisted)
+			)
+			.await
+			.0,
+			StatusCode::OK
+		);
+
+		let (status, body) = get(&router, &at_key("")).await;
+		assert_eq!(status, StatusCode::OK);
+		let page: Listing = serde_json::from_str(&body).unwrap();
+		assert_eq!(page.next, None);
+		assert_eq!(page.families.len(), 1, "listed-only: {body}");
+		let entry = &page.families[0];
+		assert_eq!(entry.key, hex_of(&root().public()));
+		assert_eq!(
+			entry.name,
+			client::record::family_name(&root().public()),
+			"the spoken name comes from the client's one producer"
+		);
+		assert_eq!(entry.epoch, 1);
+		assert!(entry.updated > 0, "the store says when it took the record");
+		assert!(
+			!body.contains(&hex::encode(quiet.public())),
+			"the unlisted family is not even named: {body}"
+		);
+
+		// Unlisted is not unpublished: the record is still one GET away.
+		let (status, _) = get(&router, &at_key(&hex::encode(quiet.public()))).await;
+		assert_eq!(status, StatusCode::OK);
+	}
+
+	/// **Unlisting is the next record, and the key still works.** A family
+	/// that turned the opt-in off leaves the index; its current record is
+	/// still answered byte for byte.
+	#[tokio::test]
+	async fn unlisting_is_the_next_record_and_the_key_still_works() {
+		let (_tmp, dir) = scratch("index_unlisted");
+		let router = routes(Some(dir), None);
+		assert_eq!(
+			put(&router, &root_path(), &body_of(&listed(1))).await.0,
+			StatusCode::OK
+		);
+		let (_, body) = get(&router, &at_key("")).await;
+		let page: Listing = serde_json::from_str(&body).unwrap();
+		assert_eq!(page.families.len(), 1, "listed at epoch 1: {body}");
+
+		// Epoch 2 says nothing: the same family, no opt-in.
+		assert_eq!(
+			put(&router, &root_path(), &body_of(&record(2, "north")))
+				.await
+				.0,
+			StatusCode::OK
+		);
+		let (_, body) = get(&router, &at_key("")).await;
+		let page: Listing = serde_json::from_str(&body).unwrap();
+		assert!(
+			page.families.is_empty(),
+			"the index follows the record in force: {body}"
+		);
+
+		let (status, body) = get(&router, &root_path()).await;
+		assert_eq!(status, StatusCode::OK);
+		let held: SignedDoc = serde_json::from_str(&body).unwrap();
+		assert_eq!(held, record(2, "north"), "the key still answers epoch 2");
+	}
+
+	/// **A listed entry carries no address, and the record is one GET away.**
+	/// The index says a family exists and how current the phone book is — no
+	/// roads, no box keys, no policies; the keyholder gets all of that from
+	/// the record itself.
+	#[tokio::test]
+	async fn a_listed_entry_carries_no_address_and_the_record_is_one_get_away() {
+		let (_tmp, dir) = scratch("index_fields");
+		let router = routes(Some(dir), None);
+		assert_eq!(
+			put(&router, &root_path(), &body_of(&listed(1))).await.0,
+			StatusCode::OK
+		);
+
+		let (status, body) = get(&router, &at_key("")).await;
+		assert_eq!(status, StatusCode::OK);
+		let page: serde_json::Value = serde_json::from_str(&body).unwrap();
+		let entry = &page["families"][0];
+		let fields: BTreeSet<&str> = entry
+			.as_object()
+			.expect("an index entry is an object")
+			.keys()
+			.map(String::as_str)
+			.collect();
+		assert_eq!(
+			fields,
+			BTreeSet::from(["key", "name", "epoch", "updated"]),
+			"exactly the four promised fields: {body}"
+		);
+		assert!(
+			!body.contains("north.example"),
+			"no address rides the index: {body}"
+		);
+		assert!(
+			!body.contains(&hex::encode([1u8; 32])),
+			"no box key rides the index: {body}"
+		);
+
+		let (status, body) = get(&router, &root_path()).await;
+		assert_eq!(status, StatusCode::OK);
+		assert!(
+			body.contains("north.example"),
+			"the full record — roads and all — is the keyholder's GET: {body}"
+		);
+	}
+
+	/// **A new epoch reaches every configured directory on its own.** A real
+	/// `Fed`, a real HTTP door per directory, the real publisher task: after
+	/// the record is signed, both stores hold it without a command; one more
+	/// signature and both hold that too.
+	#[tokio::test]
+	async fn a_new_epoch_reaches_every_configured_directory_on_its_own() {
+		let (_tmp_a, dir_a) = scratch("publish_a");
+		let (_tmp_b, dir_b) = scratch("publish_b");
+		let (base_a, door_a) = served(dir_a.clone()).await;
+		let (base_b, door_b) = served(dir_b.clone()).await;
+
+		let fed_dir = TmpDir::new("test_talebox_directory", "publish_fed");
+		let fed = Arc::new(Fed::open(fed_dir.path(), root().public()).unwrap());
+		let first = fed.sign(&root(), &bootstrap("north")).unwrap();
+
+		let (stop, rx) = watch::channel(());
+		let publisher = tokio::spawn(publish_loop(
+			fed.clone(),
+			vec![base_a, base_b],
+			Duration::from_millis(20),
+			rx,
+		));
+		for dir in [&dir_a, &dir_b] {
+			assert_eq!(
+				wait_for_epoch(dir, 1).await,
+				first,
+				"epoch 1, byte for byte"
+			);
+		}
+
+		// The next record, signed here: neither directory was told anything.
+		let mut next = bootstrap("north");
+		next.epoch = 1;
+		let second = fed.sign(&root(), &next).unwrap();
+		for dir in [&dir_a, &dir_b] {
+			assert_eq!(
+				wait_for_epoch(dir, 2).await,
+				second,
+				"the new epoch, on its own"
+			);
+		}
+
+		stop.send(()).unwrap();
+		tokio::time::timeout(Duration::from_secs(5), publisher)
+			.await
+			.expect("the publisher stops on the shutdown watch")
+			.unwrap();
+		door_a.abort();
+		door_b.abort();
+	}
+
+	/// **Once per epoch.** The publisher PUTs when the bytes are new to a
+	/// directory and stays quiet otherwise: several intervals at one epoch
+	/// are one PUT, and the next signature is one more — not a stream.
+	#[tokio::test]
+	async fn a_publisher_publishes_once_per_epoch() {
+		use std::sync::atomic::Ordering;
+
+		let (_tmp, dir) = scratch("publish_once");
+		let (base, puts, door) = counted(dir.clone()).await;
+		let fed_dir = TmpDir::new("test_talebox_directory", "publish_once_fed");
+		let fed = Arc::new(Fed::open(fed_dir.path(), root().public()).unwrap());
+		fed.sign(&root(), &bootstrap("north")).unwrap();
+
+		let (stop, rx) = watch::channel(());
+		let publisher = tokio::spawn(publish_loop(
+			fed.clone(),
+			vec![base],
+			Duration::from_millis(20),
+			rx,
+		));
+		wait_for_epoch(&dir, 1).await;
+		tokio::time::sleep(Duration::from_millis(200)).await;
+		assert_eq!(
+			puts.load(Ordering::SeqCst),
+			1,
+			"one PUT for the first epoch, however many looks it took"
+		);
+
+		let mut next = bootstrap("north");
+		next.epoch = 1;
+		fed.sign(&root(), &next).unwrap();
+		wait_for_epoch(&dir, 2).await;
+		tokio::time::sleep(Duration::from_millis(100)).await;
+		assert_eq!(
+			puts.load(Ordering::SeqCst),
+			2,
+			"one more PUT for the second epoch, and no redelivery"
+		);
+
+		stop.send(()).unwrap();
+		tokio::time::timeout(Duration::from_secs(5), publisher)
+			.await
+			.expect("the publisher stops")
+			.unwrap();
+		door.abort();
+	}
+
+	/// **A behind publisher takes the newer record home.** The directory's
+	/// `409` is the record it kept; the publisher adopts it through
+	/// `Fed::accept` — the one door a record comes in through — and says so.
+	#[tokio::test]
+	async fn a_behind_publisher_takes_the_record_the_directory_kept() {
+		let (_tmp, dir) = scratch("publish_behind");
+		// The directory already holds epoch 2; this box only has epoch 1.
+		let ahead = record(2, "north");
+		assert!(
+			matches!(dir.put(&root().public(), &ahead, None), Ok(Put::Accepted)),
+			"the store takes the newer record"
+		);
+		let (base, door) = served(dir.clone()).await;
+
+		let fed_dir = TmpDir::new("test_talebox_directory", "publish_behind_fed");
+		let fed = Fed::open(fed_dir.path(), root().public()).unwrap();
+		fed.sign(&root(), &bootstrap("north")).unwrap();
+		let mine = fed.signed().unwrap().unwrap();
+		assert_eq!(mine.epoch().unwrap(), 1);
+
+		assert_eq!(
+			publish_one(&fed, &base, &mine).await,
+			Published::Adopted(2),
+			"the 409 body is the record it missed"
+		);
+		assert_eq!(
+			fed.doc().unwrap().epoch,
+			2,
+			"and it is in force here now, exactly as a peer's delivery would be"
+		);
+		door.abort();
+	}
+
+	/// **Page bounds are honoured.** A full page answers [`INDEX_PAGE`]
+	/// families and carries a cursor; the next page carries the rest and
+	/// closes the walk. The cursor is a root key like every other key.
+	#[tokio::test]
+	async fn page_bounds_are_honoured() {
+		let (_tmp, dir) = scratch("index_pages");
+		let router = routes(Some(dir), None);
+
+		// `INDEX_PAGE + 2` families: the first page is full and carries a
+		// cursor, the second is short and closes the walk.
+		let mut all = vec![];
+		for seed in 1..=(INDEX_PAGE + 2) as u8 {
+			let owner = RootKey::from_bytes([seed; 32]);
+			let mut doc = bootstrap("north");
+			doc.listing = true;
+			let signed = SignedDoc::sign(&owner, &doc).unwrap();
+			let path = at_key(&hex::encode(owner.public()));
+			assert_eq!(
+				put(&router, &path, &body_of(&signed)).await.0,
+				StatusCode::OK
+			);
+			all.push(hex::encode(owner.public()));
+		}
+		all.sort();
+
+		let (status, body) = get(&router, &at_key("")).await;
+		assert_eq!(status, StatusCode::OK);
+		let first: Listing = serde_json::from_str(&body).unwrap();
+		assert_eq!(first.families.len(), INDEX_PAGE, "a full page");
+		let cursor = first.next.expect("a full page carries a cursor");
+		assert_eq!(cursor, first.families.last().unwrap().key);
+
+		let (status, body) = get(&router, &at_key(&format!("?after={cursor}"))).await;
+		assert_eq!(status, StatusCode::OK);
+		let second: Listing = serde_json::from_str(&body).unwrap();
+		assert_eq!(second.families.len(), 2, "the rest");
+		assert_eq!(second.next, None, "and the walk closes");
+
+		let walked: Vec<String> = first
+			.families
+			.iter()
+			.chain(second.families.iter())
+			.map(|family| family.key.clone())
+			.collect();
+		assert_eq!(walked, all, "two pages, every listed family, sorted by key");
+
+		// A cursor that isn't a root key is the same refusal a lookup gets.
+		let (status, body) = get(&router, &at_key("?after=losab_badub")).await;
+		assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 	}
 
 	// ── the reach-card siblings (W4) ───────────────────────────────────

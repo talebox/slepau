@@ -296,6 +296,59 @@ fn show_fits_a_whole_family_on_one_screen() {
 	);
 }
 
+/// **The spoken name and the listing toggle are on the show screen.** The
+/// name is `client::record::family_name`'s bytes — the same two quints the
+/// directory index prints, never re-derived — and `listing` is the opt-in a
+/// directory reads from the signed body. Both are one root-signed line away,
+/// which the second half of this test walks.
+#[test]
+fn show_prints_the_spoken_name_and_the_listing_toggle() {
+	let dir = tmp("show_listing");
+	ok(&talebox(&dir, &["doc", "init"]), "doc init");
+	let root = read_key32(&dir.join("root.pub")).unwrap().unwrap();
+	let name = client::record::family_name(&root);
+
+	let text = ok(&talebox(&dir, &["doc", "show"]), "doc show");
+	assert!(
+		text.contains(&format!("family     {name}")),
+		"the spoken name is on screen:\n{text}"
+	);
+	assert!(
+		text.contains("listing    off"),
+		"and a fresh family is unlisted — not indexed, still published:\n{text}"
+	);
+
+	// Turn it on the way a human does: show the bytes, edit, sign.
+	let body = ok(
+		&talebox(&dir, &["doc", "show", "--body"]),
+		"doc show --body",
+	);
+	let edited = dir.join("listed.toml");
+	fs::write(
+		&edited,
+		body.replace("format = 1", "format = 1\nlisting = true"),
+	)
+	.unwrap();
+	ok(
+		&talebox(&dir, &["doc", "sign", "--file", edited.to_str().unwrap()]),
+		"doc sign --file",
+	);
+
+	let text = ok(&talebox(&dir, &["doc", "show"]), "doc show, listed");
+	assert!(
+		text.contains("listing    on"),
+		"the opt-in is what a directory reads:\n{text}"
+	);
+	assert!(
+		text.contains(&name),
+		"and the name does not move when the opt-in does:\n{text}"
+	);
+	assert!(
+		verified(&dir).listing,
+		"the signed body is what says so, not the screen"
+	);
+}
+
 /// **An old-spelling record is refused, never rewritten.** The clean-install
 /// cut deleted the old reader with the old spelling: `nodes`, `caps`,
 /// `weight`, `addrs` and `policy.default` parse as nothing at all, the
@@ -535,6 +588,91 @@ fn push_names_the_peers_it_would_reach() {
 		text.contains("aren't stuck"),
 		"and says the beacon catches that peer up anyway, so nobody sits \
 		 re-running this:\n{text}"
+	);
+}
+
+// ── publish ────────────────────────────────────────────────────────────
+
+/// **`doc publish` is the publisher task's errand, run once by hand.** It
+/// PUTs the record in force at every base `TALEBOX_DIRECTORY_PUBLISH` names
+/// — the same path and body the task sends — so a human watching a directory
+/// sees exactly what the box would do on its own.
+#[test]
+fn publish_puts_the_record_at_every_configured_directory() {
+	use std::{
+		io::{Read, Write},
+		net::TcpListener,
+		process::{Command, Stdio},
+	};
+
+	let dir = tmp("publish");
+	ok(&talebox(&dir, &["doc", "init"]), "doc init");
+	let root = read_key32(&dir.join("root.pub")).unwrap().unwrap();
+	let path = format!("/f/{}", hex::encode(root));
+
+	// One real door: take the PUT whole, answer 200, hand the request back.
+	let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+	let addr = listener.local_addr().unwrap();
+	let seen = std::thread::spawn(move || {
+		let (mut socket, _) = listener.accept().expect("the publisher's PUT");
+		let mut request = Vec::new();
+		let mut buf = [0u8; 4096];
+		loop {
+			let n = socket.read(&mut buf).expect("the request");
+			if n == 0 {
+				break;
+			}
+			request.extend_from_slice(&buf[..n]);
+			// The body ends where `content-length` says it does, not where a
+			// single read happened to stop.
+			let text = String::from_utf8_lossy(&request);
+			let Some((head, body)) = text.split_once("\r\n\r\n") else {
+				continue;
+			};
+			let len = head.lines().find_map(|line| {
+				line
+					.split_once(':')
+					.filter(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
+					.and_then(|(_, value)| value.trim().parse::<usize>().ok())
+			});
+			if len.is_some_and(|len| body.len() >= len) {
+				break;
+			}
+		}
+		socket
+			.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+			.expect("the answer");
+		String::from_utf8_lossy(&request).into_owned()
+	});
+
+	let mut cmd = Command::new(env!("CARGO_BIN_EXE_talebox"));
+	cmd.args(["doc", "publish"]).env_clear();
+	for (key, value) in node::cli_env(&dir) {
+		cmd.env(key, value);
+	}
+	cmd.env("TALEBOX_DIRECTORY_PUBLISH", format!("http://{addr}"));
+	let out = cmd
+		.stdin(Stdio::null())
+		.output()
+		.expect("talebox doc publish to run");
+	let printed = both(&out);
+	assert!(out.status.success(), "doc publish should work:\n{printed}");
+	assert!(
+		printed.contains("accepted"),
+		"and say what the directory answered:\n{printed}"
+	);
+
+	let request = seen.join().expect("the door thread");
+	assert!(
+		request.starts_with(&format!("PUT {path} HTTP/1.1")),
+		"the same path every client GETs:\n{request}"
+	);
+	let body = request.split("\r\n\r\n").nth(1).unwrap_or_default();
+	let sent: SignedDoc = serde_json::from_str(body).expect("the body is a signed record");
+	assert_eq!(
+		sent.verify(&root).unwrap().epoch,
+		1,
+		"the record in force, not a copy of anything"
 	);
 }
 

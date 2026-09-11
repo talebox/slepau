@@ -41,6 +41,10 @@
 //! - [`blobs`] — the content-addressed local blob cache those bytes land
 //!   in: verified, size-bounded, pins never evicted.
 //! - [`secret`] — where the one token lives.
+//! - [`family`] — a key, a store, and the boot ladder: where a family's
+//!   bytes live, the one seam a record is asked for through, the record
+//!   cache and its rollback fence, and the reach-card cache the dial plan
+//!   falls back to.
 //! - [`reach`] — a box's own signed word about where it is right now: a
 //!   card peers cache and reach for only when the record's seed fails
 //!   (`docs/family.md`, "Finding a family").
@@ -56,6 +60,7 @@ pub mod counter;
 pub mod demote;
 pub mod envelope;
 pub mod facets;
+pub mod family;
 pub mod hosts;
 pub mod journal;
 pub mod pocket;

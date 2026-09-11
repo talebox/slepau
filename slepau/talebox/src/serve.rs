@@ -304,6 +304,16 @@ pub async fn run() {
 	// where a stage's held writes go home (`crate::union`), and that hop is
 	// signed with the very node key this plane holds.
 	running.extend(fed::spawn(node.clone(), blob.clone()));
+	// The directory publisher: on a box told where a directory is
+	// (`TALEBOX_DIRECTORY_PUBLISH`), the record in force goes out after every
+	// accepted epoch without anyone typing a command. Spawned, never awaited
+	// — the first tick is the once-at-boot round, and a directory that is
+	// down must not hold up the front door. `None` when nothing is
+	// configured, which is every box by default.
+	running.extend(crate::directory::spawn_publisher(
+		node.as_ref().map(|node| node.fed.clone()),
+		shutdown_rx.clone(),
+	));
 	// The pool's maintenance pass. After the services, because it ranks over
 	// the very heads their first seal writes, and on the same shutdown as
 	// everything else: a node on its way out must not open a drain, and

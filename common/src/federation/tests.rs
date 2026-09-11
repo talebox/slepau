@@ -276,6 +276,45 @@ fn a_record_in_the_new_spelling_round_trips_and_a_signature_holds() {
 	);
 }
 
+/// **Listing is opt-in and additive.** `format` stays 1: a body that says
+/// nothing reads as unlisted and serializes to exactly the bytes this format
+/// wrote before the field existed; `listing = true` is one root-signed line
+/// that round-trips with the signature over it.
+#[test]
+fn a_listing_field_round_trips_and_a_body_that_says_nothing_is_unlisted() {
+	let root = root_key();
+	let (mut doc, _, _) = two_households();
+
+	let plain = doc.to_toml().unwrap();
+	assert!(
+		!plain.contains("listing"),
+		"unlisted is the default and stays out of the body: {plain}"
+	);
+	assert!(
+		!Doc::from_toml(&plain).unwrap().listing,
+		"a body that says nothing is unlisted"
+	);
+
+	doc.listing = true;
+	let text = doc.to_toml().unwrap();
+	assert!(
+		text.contains("listing = true"),
+		"the opt-in is a line: {text}"
+	);
+	assert!(
+		Doc::from_toml(&text).unwrap().listing,
+		"true round-trips through the reader"
+	);
+
+	let signed = SignedDoc::sign(&root, &doc).unwrap();
+	doc.root = root.public();
+	assert_eq!(
+		signed.verify(&root.public()).unwrap(),
+		doc,
+		"the signature covers the opt-in like every other line"
+	);
+}
+
 /// A box that says nothing is its own household; an explicitly empty word is
 /// a mistake and is refused, because a count that can't count is not a
 /// default.

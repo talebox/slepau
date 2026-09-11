@@ -6,6 +6,7 @@
 //! talebox doc init             the first doc, for a box that has a pool and none
 //! talebox doc sign [--file F]  epoch+1, root key required
 //! talebox doc push             hand it to the peers over `/fed/stream`
+//! talebox doc publish          PUT it at the directories `TALEBOX_DIRECTORY_PUBLISH` names
 //! talebox doc checkout D --to N   move a dataset's pen, or refuse to
 //! ```
 //!
@@ -49,6 +50,7 @@ use std::{
 };
 
 use clap::{Args, Subcommand};
+use client::record::family_name;
 use common::{
 	federation::{
 		BoxEntry, DOC_FILE, DOC_FORMAT, DatasetPolicy, Doc, EPOCH_FILE, Fed, SignedDoc, Tier,
@@ -74,6 +76,10 @@ pub enum DocCmd {
 	Sign(SignArgs),
 	/// Hand the record in force to the peers.
 	Push(PushArgs),
+	/// PUT the record in force at every directory
+	/// `TALEBOX_DIRECTORY_PUBLISH` names — the same call the publisher task
+	/// makes, by hand.
+	Publish(PushArgs),
 	/// Move a dataset's pen to another box. The prevent posture, elected
 	/// knowingly for a long relocation.
 	Checkout(CheckoutArgs),
@@ -223,6 +229,7 @@ pub fn run(cmd: DocCmd) -> PoolResult<()> {
 		DocCmd::Init(args) => init(args),
 		DocCmd::Sign(args) => sign(args),
 		DocCmd::Push(args) => push(args),
+		DocCmd::Publish(args) => publish(args),
 		DocCmd::Checkout(args) => {
 			println!("{}", checkout(args)?);
 			Ok(())
@@ -398,6 +405,30 @@ impl fmt::Display for ShowReport {
 				)?;
 			},
 		}
+		// The spoken name is display-only (`client::record::family_name`'s
+		// bytes, never re-derived here); the listing line is the opt-in a
+		// directory's index reads.
+		if doc.root == [0u8; 32] {
+			writeln!(
+				f,
+				"  family     unnamed \u{2014} the body carries no root key yet"
+			)?;
+		} else {
+			writeln!(
+				f,
+				"  family     {}  \u{2014} the spoken name; the key is the family",
+				family_name(&doc.root)
+			)?;
+		}
+		writeln!(
+			f,
+			"  listing    {}",
+			if doc.listing {
+				"on \u{2014} directories may index this family"
+			} else {
+				"off \u{2014} not indexed; the key is the capability"
+			}
+		)?;
 		match doc.node_by_key(&self.me) {
 			Some((name, entry)) => writeln!(
 				f,
@@ -917,6 +948,44 @@ fn box_diff(name: &str, was: &BoxEntry, now: &BoxEntry, out: &mut Vec<String>) {
 			now.pin.len()
 		));
 	}
+}
+
+// ── publish ────────────────────────────────────────────────────────────
+
+/// `talebox doc publish` — the publisher task's errand, run once, now.
+///
+/// It reads the same `TALEBOX_DIRECTORY_PUBLISH` and makes the same PUTs, so
+/// a human debugging a directory sees exactly what the task would send. A
+/// `409` still adopts the held record: watching the box take home a newer
+/// epoch is the useful half of running this by hand.
+fn publish(args: PushArgs) -> PoolResult<()> {
+	let pool = args.doc.open_pool()?;
+	let root = Fed::root_public(&args.doc.root_public())?;
+	let fed = Fed::open(pool.root(), root)?;
+	let Some(signed) = fed.signed()? else {
+		return Err(PoolError::NotFound(format!(
+			"No record in force at {:?} \u{2014} there is nothing to publish. \
+			 `talebox doc show` says what this box is.",
+			fed.dir()
+		)));
+	};
+	let bases = crate::directory::publish_bases();
+	if bases.is_empty() {
+		return Err(PoolError::NotFound(
+			"No directories are configured \u{2014} set TALEBOX_DIRECTORY_PUBLISH to a \
+			 comma-separated list of base URLs, e.g. https://talebox.dev. Nothing \
+			 here hard-codes trust in one."
+				.into(),
+		));
+	}
+	println!(
+		"Publishing epoch {} to {} director{}:",
+		signed.epoch()?,
+		bases.len(),
+		if bases.len() == 1 { "y" } else { "ies" }
+	);
+	print!("{}", crate::directory::publish_now(&fed, &signed, &bases)?);
+	Ok(())
 }
 
 // ── push ───────────────────────────────────────────────────────────────

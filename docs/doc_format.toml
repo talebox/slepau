@@ -33,6 +33,19 @@ root = "ed25519:9f2c…"
 # what lets a record travel as a file, a paste or a QR and still say
 # which family it is.
 
+listing = false
+# Whether a directory may list this family. Off by default, and a record
+# that says nothing is byte-identical to what this layout wrote before
+# the field existed — the added field does not move `format`, which stays
+# 1. Off means the family is simply not indexed: discovery is opt-in, and
+# the key remains the capability. On is one root signature away, the same
+# ceremony as every other change, and it is what lets a directory answer
+# "which families exist?" with a spoken name, the epoch it holds and when
+# it last accepted a record — never with addresses, box keys or policies;
+# the record itself is one `GET /f/<key>` away for anyone holding the
+# key. Unlisted is not unpublished: an unlisted family is still answered
+# and still publishes wherever it is told to.
+
 [dataset_defaults]
 # What every dataset gets unless its own [datasets.*] table says
 # otherwise. The defaults are the seamless ones on purpose: small truths

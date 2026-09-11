@@ -1,8 +1,8 @@
 # The directory — a key, and every way to reach it
 
-> **Status: W1 (the endpoint), W3 (the reach card type) and W4 (cards
-> ride, peers cache, dials repair, directory carry) built 2026-09-11;
-> W2 and W5–W8 not.** It owns the row
+> **Status: W1 (the endpoint), W2 (listing and the publisher), W3 (the
+> reach card type) and W4 (cards ride, peers cache, dials repair, directory
+> carry) built 2026-09-11; W5–W8 not.** It owns the row
 > `docs/timeline.md` §5 gives it — `/f/<key>`, listing, reach cards,
 > address-less invites, relays, multi-family — and G6's finish line
 > (camping items 1, 2 and 9). The design of record is `docs/family.md`
@@ -33,7 +33,9 @@
   the ed25519 signature over `talebox-doc-v1 ‖ len ‖ text`, and the body's
   root; `digest()` is blake3 over the signing payload; `epoch()` reads the
   body without a parse; `fits_the_wire()` refuses > `WIRE_MAX_BYTES` at
-  signing time.
+  signing time. `Doc.listing` (W2, 2026-09-11) is the one additive field:
+  `format` stays 1, `skip_serializing_if` keeps an unlisted body's bytes
+  unchanged, and a body that omits it reads as `false`.
 - `common/src/wire.rs`: `WIRE_MAX_BYTES = 4096`, enforced on encode *and*
   decode; `Beacon` is `#[serde(default)]` (node/epoch/build/secs/uptime/
   doc_digest/heads/scrub/free_bytes/family_key), so a new field is additive
@@ -102,7 +104,7 @@ door suite already drives is unchanged. `common/src/federation.rs` gains
 one pure rule (`SignedDoc::succession`) so the directory's fence and
 `Fed::accept_held` are one spelling, tested once. **W1 built both,
 2026-09-11** (`slepau/talebox/src/directory.rs`, `Succession`), with the
-tests below; the listing and the publisher are W2's.
+tests below; the listing and the publisher are W2's — made 2026-09-11.
 
 | route | who | answer |
 |---|---|---|
@@ -144,9 +146,14 @@ tests below; the listing and the publisher are W2's.
   routes off (the `TALEBOX_WEB=0` convention); capped at
   `TALEBOX_DIRECTORY_MAX` families (default 10 000, ~64 MiB worst case) —
   a public write endpoint is a disk-fill surface, and the cap answers
-  `507` rather than evicting a listed family silently. **Not yet:** the
-  per-IP governor (`common::utils::rate_limit`) — W1 omitted it, see its
-  wave note; the cap is in.
+  `507` rather than evicting a listed family silently. **No per-IP
+  governor**: the plan asks for one, but `tower-governor` is not in
+  `talebox`'s dependencies and no wave's write set has touched
+  `Cargo.toml`, so W2 dropped the claim in the same commit it next edited
+  this paragraph (W1's note asked for exactly that). The cap, the 4 KiB
+  body ceiling and TLS in front are the bounds an operator has today; a
+  later wave that touches the manifest can add the governor without
+  changing this endpoint.
 - **Errors carry kinds** (`common::error::Error`), with two deliberate,
   written-down exceptions: a miss is a literal `404` (whether a public
   record exists is not a secret), and a losing PUT's body is the held
@@ -186,6 +193,19 @@ tests below; the listing and the publisher are W2's.
   default directory (`https://talebox.dev`; the same binary, the
   deployment outside this repo), the client ships the list as an
   overridable default, and nothing here hard-codes trust in it.
+
+**W2 built both, 2026-09-11** (`Doc.listing`, `Directory::index`, the
+publisher). Three things the build settled: the index is the **store's own
+shelf** — a record this box answers only because it is in force (the W1
+own-root fallback) was never accepted by a directory, so it is not listed;
+the page is `{families, next}` with `INDEX_PAGE` = 100 and `?after=`
+taking the root key the previous page's `next` named; and the publisher
+**polls `fed/doc.json` once a second** rather than watching a channel,
+because there is no epoch channel to watch — `Fed` has none and
+`Node::doc_applied` is `pub(super)` to `crate::fed`, outside W2's write
+set. Coalescing is by digest, per directory: the bytes are PUT once, a
+`409` is the held record and `Fed::accept` adopts it, and an epoch that
+lands mid-retry is what the next look sends.
 
 ### Reach cards — `talebox-reach-v1`
 
@@ -334,7 +354,7 @@ concurrently with F0/F1 — the three share `client/src/lib.rs` and the
 | family.md 2 — card, no new epoch, peers keep dialing | floor A cell `address_moves` (W4, built) + `fed/tests/reach.rs`; lane check `the address moves with no new epoch` (W8) |
 | family.md 3 — a week-old directory record refused and repaired | `directory::tests`' 409-with-held-record; F3's driver cell; `fed_boot`'s no-resign |
 | family.md 4 — one box fences the other within a beacon | already built and green (`test fed` M1 assertion 2) |
-| family.md 7 — `doc show` prints the family and the last sign | already built (`doc.rs`'s `ShowReport`/`last_sign`, `tests/it/doc.rs`); W2 adds the listing line |
+| family.md 7 — `doc show` prints the family and the last sign | already built (`doc.rs`'s `ShowReport`/`last_sign`, `tests/it/doc.rs`); W2 added the spoken name and the listing line (`show_prints_the_spoken_name_and_the_listing_toggle`) |
 
 Promises: discovery is not one of `docs/talebox_plan.md`'s 17, so **W1
 amends the plan with promise 18** — *"a family is a key, and a key is
@@ -353,7 +373,7 @@ parallel only where the write sets say their files don't touch;
 | wave | shape | lands | gate |
 |---|---|---|---|
 | W1 (built 2026-09-11) | serial | the endpoint, the fence spelled once, the routing rows | `agent fmt`, `agent check`, `agent test common`, `agent test talebox directory::`, `agent nginx` |
-| W2 | after W1 and F0 | listing + the publisher | `agent fmt`, `agent check`, `agent test common`, `agent test talebox` |
+| W2 (built 2026-09-11) | after W1 and F0 | listing + the publisher | `agent fmt`, `agent check`, `agent test common`, `agent test talebox` |
 | W3 | parallel with W1/W2 (files don't touch) | the reach card type | `agent fmt`, `agent check`, `agent test client`, `agent test common` |
 | W4 | after W1+W3; two owners, disjoint files | cards on beacons, the cache, dial repair, directory carry | `agent fmt`, `agent check`, `agent test common`, `agent test talebox fed::`, `test matrix`, `test fed --m1` |
 | W5 | parallel with W4 (files don't touch) | the three-field blob + the no-address road | `agent fmt`, `agent check`, `agent test talebox`, `agent test auth`, `yarn test` in `web/` |
@@ -382,7 +402,8 @@ directory. Routing:
 `tower-governor` is not in `talebox`'s dependencies and W1's write set
 does not touch `slepau/talebox/Cargo.toml`; the family cap (`507`) is in.
 W2, which already owns this file, takes the governor or drops the claim
-the same commit it next edits the paragraph. *Tests*:
+the same commit it next edits the paragraph — **done 2026-09-11: dropped**,
+see the endpoint paragraph. *Tests*:
 `a_record_one_epoch_ahead_succeeds_and_one_behind_is_stale`,
 `at_one_epoch_the_lower_digest_wins_and_an_identical_body_is_free`,
 `a_record_is_accepted_only_under_the_key_in_the_path`,
@@ -401,21 +422,46 @@ inside), `slepau/talebox/src/lib.rs`, `slepau/talebox/src/web.rs`,
 learns `routing::DIRECTORY`), `slepau/talebox/tests/dialed.toml`,
 `docs/talebox_plan.md`, `docs/promises.toml`, `docs/family_directory.md`.
 
-**W2 — listing, and the record goes out on its own.** `Doc.listing`
-(additive, skipped when false), `NewDoc`, `docs/doc_format.toml`'s field
-paragraph, a `doc show` line; the index in `directory.rs` (`GET /f/`,
-listed-only, paged, keyed by hex, naming via `client::record::family_name`)
-and the publisher task (`TALEBOX_DIRECTORY_PUBLISH`, a `watch` on the
-epoch, `Backoff`, `doc publish` by hand), spawned from `serve.rs`.
+**W2 — listing, and the record goes out on its own (built 2026-09-11).**
+`Doc.listing` (additive: skipped when false, so an unlisted body's bytes
+are exactly what `format` 1 wrote before the field existed, and `format`
+stays 1), `NewDoc`, and `docs/doc_format.toml`'s field paragraph; `doc show`
+gains the spoken name (`client::record::family_name`, F0's bytes, consumed
+here and never re-derived) and the listing line. The index in
+`directory.rs`: `Directory::index` walks the store, keeps only records whose
+body says `listing = true`, answers `{families, next}` sorted by key with
+`?after=<hex root>` as the cursor and `INDEX_PAGE` = 100 per page, taking
+the name from `client::record::family_name`; an unlisted family is not even
+named, and `GET /f/<key>` still answers it. The publisher task
+(`TALEBOX_DIRECTORY_PUBLISH`, comma-separated base URLs, unset = no
+publishing): `publish_loop` looks at `fed/doc.json` every `PUBLISH_EVERY`,
+PUTs the bytes to every configured base that hasn't acked that digest,
+adopts a `409`'s held record through `Fed::accept` (a behind publisher takes
+the newer record home), backs off on failure, and is spawned from `serve.rs`
+— never awaited, so nothing here is on the boot path. `talebox doc publish`
+is the same PUTs by hand. **Said plainly:** the plan's *"a `watch` on the
+epoch"* is not reachable from this wave's write set — `Fed` has no epoch
+channel and `Node::doc_applied` is `pub(super)` to `crate::fed` — so the
+task watches by looking (a small file read a second) and acks by digest;
+"once per epoch" is pinned by a counted door, not by a wakeup.
 *Tests*: `only_a_listed_family_reaches_the_index`,
 `unlisting_is_the_next_record_and_the_key_still_works`,
 `a_listed_entry_carries_no_address_and_the_record_is_one_get_away`,
 `a_new_epoch_reaches_every_configured_directory_on_its_own`,
-`a_listing_field_round_trips_and_a_body_that_says_nothing_is_unlisted`.
-*Write set*: `docs/doc_format.toml`, `common/src/federation.rs`,
+`a_publisher_publishes_once_per_epoch`,
+`a_behind_publisher_takes_the_record_the_directory_kept`,
+`page_bounds_are_honoured` (all `directory::tests`; the publisher ones drive
+the real task against a real in-process axum door over 127.0.0.1, no nginx),
+`common/src/federation/tests.rs:a_listing_field_round_trips_and_a_body_that_says_nothing_is_unlisted`,
+and `tests/it/doc.rs:show_prints_the_spoken_name_and_the_listing_toggle` +
+`publish_puts_the_record_at_every_configured_directory`.
+*Write set*: `docs/doc_format.toml`, `common/src/federation.rs` (the
+additive field), `common/src/federation/tests.rs`,
 `slepau/talebox/src/directory.rs`, `slepau/talebox/src/doc.rs`,
 `slepau/talebox/src/serve.rs`, `slepau/talebox/tests/it/doc.rs`,
-`docs/promises.toml`, `docs/family_directory.md`.
+`docs/promises.toml`, `docs/family_directory.md`. **Not built, named:** the
+per-IP governor (dropped, see the endpoint paragraph) and the W8 lane
+checks, which stay W8's.
 
 **W3 — the card exists.** `client/src/reach.rs` (shape, payload, verify,
 check) and `common/src/reach.rs` (re-export, `CardKey`). *Tests*:
@@ -543,8 +589,10 @@ seam — federation, the wire, cross-box routing), `test matrix`,
 - **`docs/replication.md:173` is not what the code does.** Invites are
   bearer coupons burned at one box, not pending users idempotent at any
   box. W6 is the gap, and it waits on the receiver.
-- **`family_client.md`'s `family_name` has no producer yet**, and W2's
-  listing needs it. The bytes are ratified here; F0 must land before W2.
+- **`family_client.md`'s `family_name` had no producer** when this was
+  written, and W2's listing needs it. **Resolved 2026-09-11:** F0 landed
+  `client::record::family_name`, and W2's index and `doc show` consume it;
+  the bytes were ratified here and nothing re-derives them.
 - **The client plan asks whether a box answers `/f/<key>` itself.** Yes —
   from the record in force, for its own root only. That settles F3's
   first-contact repair: it stays HTTP, not the socket plane.

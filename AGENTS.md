@@ -2,6 +2,9 @@
 
 Guidance for AI coding agents working in this repository.
 
+> **Last swept against the tree: 2026-09-10.** When a claim here has drifted,
+> fix this file — a stale AGENTS.md costs every agent that reads it.
+
 ## Project Overview
 
 **Slepau** (Lojban for "atoms") is a modular microservices system. It is a Cargo
@@ -14,7 +17,7 @@ Core principles:
 - **Self-contained services** — each slepau is an independent microservice with minimal external dependencies.
 - **Minimalist design** — prefer lean code over feature-heavy abstractions.
 - **Shared utilities** — common patterns live in the `common/` crate (Rust) and `web/common/` (frontend).
-- **Human-readable IDs** — Proquint encoding for all IDs (e.g. `babab-dabab`).
+- **Human-readable IDs** — Proquint encoding for all IDs (e.g. `babab_dabab`; the separator is `_`, never `-`).
 - **PASETO over JWT** — token handling uses PASETO v4 (in `auth`).
 - **Time-series logging** — activity is tracked via Sonnerie DB in `vreji`.
 
@@ -22,7 +25,7 @@ Core principles:
 
 | Path | Purpose |
 |------|---------|
-| `slepau/` | Rust services (workspace members): `auth`, `chunk`, `kurji`, `vreji`, `tavla`, `lanli`, `progra`, `samn`, `zarci`, `lasna`, and `talebox` — the one binary that carries the others (`node = true` in `routes.toml`) and owns the CLI (`doc`, `spine`, `status`, the exit hatch) |
+| `slepau/` | Rust services (workspace members): `auth`, `chunk`, `kurji`, `vreji`, `tavla`, `lanli`, `progra`, `samn`, `zarci`, `lasna`, and `talebox` — the one binary that carries every slepau marked `node = true` in `routes.toml`, and owns the CLI (`doc`, `spine`, `status`, the exit hatch) |
 | `client/` | The client core: wire protocol (`proto`), journal, cache, one connection home. No axum, no server deps — the app, dacru and the stages consume it |
 | `pool/` | The sealed content-addressed pool: seal/heads/scrub/GC, escrow, exit hatch, release channels; `pool` CLI = `talebox`'s subcommands |
 | `smuni/` | Derivable meaning, portable (`docs/smuni.md`): the floor rules, the near-dup ladder, the vector sidecar, the judgment cache — and the static embedder whose weights ride the binary. A library with no door, no state and no network; lanli is its first consumer |
@@ -30,7 +33,7 @@ Core principles:
 | `tcima/` | The network-weather shim behind `fed up --weather` / `stack up --weather` (`docs/net_testing.md`) |
 | `app/` | The Tauri 2 shell — **its own cargo workspace**, excluded from the root one (`app/readme.md`) |
 | `common/` | Shared Rust crate used by all services (`socket`, `spine`, `federation`, `wire`, `node`, `vreji`) |
-| `docs/` | Design docs and plans; `docs/tales/` are stories with their own process — leave them alone |
+| `docs/` | Design docs and plans; `docs/family.md` (the record, discovery) and `docs/replication.md` (the merge engine) are the design of record for the family data plane — both marked *agreed, not built*, and they supersede the ownership/routing half of `talebox_federation.md`; `docs/tales/` are stories with their own process — leave them alone |
 | `samn-common/` | Git submodule shared with samn |
 | `web/` | Svelte/Parcel web apps (`web/apps/*`), shared code in `web/common/` |
 | `config/` | Environment variables (dev/prod), shared regex (Rust ↔ JS), the routing table `routes.toml`, and the nginx templates it renders against (`nginx/nginx.conf`, `nginx/mime.types`, `nginx/parts/`) |
@@ -92,9 +95,10 @@ The same table writes the browser's copy — `web/common/stores/resources/
 renaming one has to get past `every_name_a_client_sends_still_resolves`, the
 generated file's diff, and that service's `.test.js`.
 
-**chunk is across; the others are not yet.** kurji, lanli, samn, tavla and
-zarci still split and `pop_front`. Their bodies stay where they are when they
-move — this replaces the walk over a split string, nothing else.
+**chunk is across; the others are not yet.** kurji, samn and zarci still walk
+a split string with `pop_front`; lanli and tavla match whole names and
+`strip_prefix`. Their bodies stay where they are when they move — the sweep
+replaces each service's dispatch and nothing else.
 
 ## Shell & island navigation
 
@@ -240,7 +244,7 @@ workers, `history.pushState` at the webview's discretion. Anything touching
 routing, storage or asset resolution must be verified under `--bundled`.
 
 ```sh
-cargo check -p <service>      # fast type-check of one service (needs env, see above)
+cargo check -p <service>      # fast type-check of one service (no env needed)
 cargo build -p <service>
 cargo test -p <service>
 cargo fmt                     # respects rustfmt.toml
@@ -271,17 +275,17 @@ by `shell` (`web/common/stores/islands.js`). `web/common/optics/gen/` is
 generated and gitignored: run `optics render` once after a fresh clone,
 before `build web` or `atlas render`.
 
-## Coding Style
-
-**Read `style.md` first** — it is the authoritative, detailed style guide
-written for LLM consumption. Key points:
-
-### Pace
+## Working with the user
 
 When the user asks for a precise UI edit, make it quick: read the spot,
 apply the change, confirm it landed. Don't deliberate at length over
 something the user has already decided — a few lines of change does not
 need paragraphs upon paragraphs of reasoning.
+
+## Coding Style
+
+**Read `style.md` first** — it is the authoritative, detailed style guide
+written for LLM consumption. Key points:
 
 ### Rust
 
@@ -304,7 +308,7 @@ need paragraphs upon paragraphs of reasoning.
 - Log meaningful events through the vreji integration.
 - Serialization differs between debug and release in places — check `style.md` before changing serde attributes.
 
-### User-facing strings (terminal, prompts, ceremonies, UI, EVERY user facing string)
+### User-facing strings (terminal, prompts, ceremonies, UI, EVERY user-facing string)
 
 The tales are the source: `docs/tales/its_alive.md` is the first boot read
 aloud, and the gate (`slepau/talebox/src/first_boot.rs`) prints what it says,
@@ -320,7 +324,6 @@ follows it. Match this voice:
 - **Emphasis by capitalization, not length.** `Write it on 2 papers... so... TWICE.` — not a six-line preamble.
 - **The ceremony (passphrase, recovery) is the one thing that must not be skimmed.** Cut noise around it, not the ceremony itself.
 
-
 ## The blind rule (bug hunting)
 
 When the task is **finding bugs** (matrix cells, adversarial tests, "does
@@ -332,9 +335,11 @@ holding both sides.
 
 Hard rules:
 
-- **The contract is**: `docs/*.md` (esp. `talebox_federation.md`,
+- **The contract is**: `docs/*.md` (esp. `family.md` and `replication.md` —
+  the design of record, agreed and not built — plus `talebox_federation.md`,
   `talebox_family.md`, `offline.md`), `docs/promises.toml`, public API
-  signatures/doc-comments, and the test harness helpers. Nothing else.
+  signatures/doc-comments, and the test harness helpers. Nothing else. Where
+  two docs disagree about who owns what, `family.md` wins (its own rule).
 - **Fenced off for the author**: function *bodies* in the crate under
   test, existing test bodies (they encode implementation knowledge),
   and `docs/matrix.md`'s "facts verified" section.
@@ -349,8 +354,9 @@ Hard rules:
 - **Only the fixer reads source.** Once a cell is red, a separate pass
   (separate agent or the orchestrator) reads the implementation, decides
   bug-vs-wrong-expectation with the user, and fixes red-first.
-- Findings land in `docs/matrix.md`'s findings section either way — a
-  wrong expectation usually means the *doc* lied, which is its own bug.
+- Findings land in `docs/matrix.md`, as a dated entry in its blind-hunt
+  record, either way — a wrong expectation usually means the *doc* lied,
+  which is its own bug.
 
 ## Gotchas
 
@@ -389,7 +395,7 @@ plausibly break. Most edits never need anything past the second row.
 |---|---|---|
 | `cargo test -p <crate>` (lib) | seconds | in-tree unit tests; where most assertions live |
 | `cargo test -p talebox --test it <module>::` | seconds | one suite of the integration binary — it spawns real processes |
-| `cargo test -p talebox` | ~45 s | all 162 of them, overlapped: they are one binary, so libtest runs them together |
+| `cargo test -p talebox` | ~45 s | the whole suite, overlapped: one binary, so libtest runs them together |
 | `cargo test --workspace` | ~1.5 min | everything above, serialized by cargo |
 | `test matrix` | ~11 s | docs/matrix.md's floor A: in-process nodes under paused time, plus the real client core against real chunk doors |
 | **`test fed` / `test e2e` / `test app`** | **many minutes** | full lanes: real boxes behind rendered nginx, real pools, the headless shell |

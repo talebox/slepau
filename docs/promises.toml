@@ -27,7 +27,7 @@ says = "a note made on your phone, anywhere, lands home and syncs everywhere"
 covers = [
 	"web/e2e/core.test.js:offline capture: queue with nobody home, drain on reunion",
 	"web/e2e/sync.test.js",
-	"client/src/conn.rs:a_reunion_of_a_few_hundred_notes_drains_through_a_narrow_wire",
+	"client/src/conn/tests.rs:a_reunion_of_a_few_hundred_notes_drains_through_a_narrow_wire",
 ]
 pending = [
 	"the *phone* half: every lane drives a headless Rust client or a node process, and no lane runs a webview. Unblocked by a lane that boots the Tauri shell under `--bundled` (see app/readme.md — `cargo tauri dev` is not what ships).",

@@ -301,6 +301,7 @@ dependencies = [
  "argon2",
  "axum 0.8.9",
  "axum-extra",
+ "blake3",
  "client",
  "common",
  "env_logger",

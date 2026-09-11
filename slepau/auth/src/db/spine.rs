@@ -43,7 +43,13 @@ use std::{
 
 use common::{
 	conf::Conf,
-	spine::{Schema, config::config_del_txn, config_get_txn, config_put_txn, json},
+	spine::{
+		Schema,
+		config::config_del_txn,
+		config_get_txn, config_put_txn,
+		facts::{Fact, Fold},
+		json,
+	},
 	utils::LockRecover,
 };
 use log::info;
@@ -134,7 +140,9 @@ impl Rows {
 		}
 	}
 
-	fn is_empty(&self) -> bool {
+	/// `true` when this batch says nothing at all — what lets [`super::union`]
+	/// skip a write-back of a fold that already matches the rows.
+	pub(crate) fn is_empty(&self) -> bool {
 		self.users_put.is_empty()
 			&& self.users_del.is_empty()
 			&& self.invites_put.is_empty()
@@ -229,14 +237,356 @@ pub enum Op {
 	},
 }
 
+/// **One fact's counter, beside its body.**
+///
+/// The roster's fold orders writers by `(counter, author)`, and the counter
+/// is the author's own: the ordinal of the fact in the sequence *they*
+/// minted, never a wall clock and never an arrival order. A box derives its
+/// next counter from every fact of that author its log already holds
+/// ([`next_counter`]), so a write made after seeing a peer's fact sorts
+/// after it, and two boxes that wrote concurrently tie — broken by the
+/// author's name, then by the fact's own id.
+///
+/// **The body is flattened**, so the JSON an entry has always been keeps its
+/// spelling: an entry written before counters existed reads back as
+/// `counter: 0` (see [`Fold::op_id`] for how those still get a stable
+/// name), and an old reader parses a new entry ignoring the key.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Stamped {
+	/// Zero on every fact written before this wave: still a fact, still
+	/// folded, but with only its author and id to order it by.
+	#[serde(default)]
+	pub counter: u64,
+	#[serde(flatten)]
+	pub op: Op,
+}
+
+impl Stamped {
+	pub fn new(counter: u64, op: Op) -> Self { Self { counter, op } }
+}
+
+/// **Auth's fact lane** (`docs/replication.md`, "Identity under
+/// replication"): the roster as a set of facts, folded the same on every
+/// box.
+///
+/// The fold is a pure function of the set — no wall clock, no arrival
+/// order, no local history. Where a fact's own kind is the field it owns
+/// (`UserMod` writes the admin's fields, `SessionNew` the sessions, a
+/// `Revoke` the watermark), the fold applies exactly those fields, last
+/// writer per field by `(counter, author, op_id)`.
+impl Fold for AuthSchema {
+	/// A fact is named by its canonical bytes, hashed — stable across every
+	/// replica, and distinct per fact even for the counter-less entries
+	/// written before counters existed (a counter alone would collapse every
+	/// old fact of one author into one id).
+	fn op_id(op: &Stamped) -> String {
+		blake3::hash(&serde_json::to_vec(op).expect("an op is JSON"))
+			.to_hex()
+			.to_string()
+	}
+
+	fn fold(facts: &[Fact<Stamped>]) -> DBAuthData { fold_auth(facts) }
+}
+
+/// What one fact writes of a person — the fields its op kind owns. A field
+/// a fact does not own is left at whatever a lower-key fact said, and
+/// `revoked_at` is owned by nobody: it is max-merged from every fact, so a
+/// revocation can only ever grow.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fields {
+	/// Every field: a creation, a reclaim, or the record an invite redeemed.
+	All,
+	/// The admin door's fields — `UserSet`'s four.
+	Mod,
+	/// A member editing their own whitelisted claims.
+	Claims,
+	Pass,
+	Sessions,
+	Devices,
+	/// A revocation clears tokens and devices, and raises the watermark.
+	Revoke,
+}
+
+/// The fields one op kind writes, or `None` for an op that touches no
+/// person.
+fn fields_of(op: &Op) -> Option<(&User, Fields)> {
+	Some(match op {
+		Op::UserNew { user } | Op::NameReclaim { user } => (user, Fields::All),
+		Op::InviteRedeem { user, .. } => (user, Fields::All),
+		Op::UserMod { user } => (user, Fields::Mod),
+		Op::UserSelfMod { user } => (user, Fields::Claims),
+		Op::PassReset { user } => (user, Fields::Pass),
+		Op::SessionNew { user } => (user, Fields::Sessions),
+		Op::Revoke { user } => (user, Fields::Revoke),
+		Op::DeviceEnroll { user } => (user, Fields::Devices),
+		_ => return None,
+	})
+}
+
+/// One fact's place in the order two replicas fold in: its counter, its
+/// author, and its id — the doc's `(counter, author)` with the id as the
+/// final tie-break (two boxes can mint the same counter for the same
+/// author, and a counter-less log has nothing else to sort by).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Order {
+	counter: u64,
+	author: String,
+	op: String,
+}
+
+fn order(fact: &Fact<Stamped>) -> Order {
+	Order {
+		counter: fact.op.counter,
+		author: fact.author.clone(),
+		op: AuthSchema::op_id(&fact.op),
+	}
+}
+
+/// Copies the fields `op` owns onto a record being rebuilt, and max-merges
+/// the revocation watermark the record it carried also said.
+///
+/// **A fact that raises the watermark also clears the tokens and devices**,
+/// whatever kind it is: `User::revoke` clears both, so the record a
+/// revoking `UserMod`/`PassReset`/`Revoke` carries is the post-state —
+/// landing it means landing the clears too. A later fact that writes those
+/// fields (a fresh session, a re-enrolled device) still wins them on order,
+/// which is exactly the re-enrolment a revocation costs its member.
+fn absorb_fields(acc: &mut User, op: &Op) {
+	let Some((carried, fields)) = fields_of(op) else {
+		return;
+	};
+	let revoked = carried.revoked_at > acc.revoked_at;
+	acc.revoked_at = acc.revoked_at.max(carried.revoked_at);
+	match fields {
+		Fields::All => {
+			acc.set_pass_hash(carried.pass_hash());
+			acc.active = carried.active;
+			acc.role = carried.role;
+			acc.claims = carried.claims.clone();
+			acc.sessions = carried.sessions.clone();
+			acc.devices = carried.devices.clone();
+		},
+		Fields::Mod => {
+			acc.set_pass_hash(&carried.pass_hash());
+			acc.active = carried.active;
+			acc.role = carried.role;
+			acc.claims = carried.claims.clone();
+		},
+		Fields::Claims => acc.claims = carried.claims.clone(),
+		Fields::Pass => acc.set_pass_hash(&carried.pass_hash()),
+		Fields::Sessions => acc.sessions = carried.sessions.clone(),
+		Fields::Devices => acc.devices = carried.devices.clone(),
+		Fields::Revoke => {
+			acc.sessions = carried.sessions.clone();
+			acc.devices = carried.devices.clone();
+		},
+	}
+	if revoked {
+		// The record that raised the watermark also shows the clears, and
+		// the fold must land them — a revoked phone is not a phone anyone
+		// may ring.
+		acc.sessions = carried.sessions.clone();
+		acc.devices = carried.devices.clone();
+	}
+}
+
+/// **The fold itself** — the set of facts to state, with no dependence on
+/// arrival order, wall time or local history (`docs/replication.md`).
+///
+/// For each person: a tombstone (`UserDel`) wins over every fact older than
+/// it; a newer record fact revives the name (that is what `NameReclaim`
+/// is), and every fact's `revoked_at` is max-merged so the watermark only
+/// grows. For each invite and join: the newest fact about that id decides
+/// whether it exists, so a re-delivered burn cannot resurrect a link.
+///
+/// The per-user fields are assembled by walking the person's facts in
+/// `(counter, author, op_id)` order and letting each fact write the fields
+/// its kind owns. Counter-less facts (written before this wave) all sort at
+/// zero and tie-break by author and id — deterministic everywhere, though
+/// not necessarily their original local order; replay through
+/// [`DBAuth::apply`] remains the compatibility harness for those.
+pub fn fold_auth(facts: &[Fact<Stamped>]) -> DBAuthData {
+	let mut data = DBAuthData::empty();
+
+	// ── people ──
+	let mut people: BTreeMap<&str, Vec<(Order, &Fact<Stamped>)>> = BTreeMap::new();
+	for fact in facts {
+		let name = match &fact.op.op {
+			// A tombstone touches the person without carrying a record.
+			Op::UserDel { user, .. } => Some(user.as_str()),
+			op => fields_of(op).map(|(user, _)| user.user.as_str()),
+		};
+		if let Some(name) = name {
+			people.entry(name).or_default().push((order(fact), fact));
+		}
+	}
+	let mut users: Vec<User> = Vec::new();
+	for (name, mut group) in people {
+		group.sort_by(|a, b| a.0.cmp(&b.0));
+		let mut acc = User::blank(name);
+		let mut newest: Option<Order> = None;
+		let mut newest_tombstone: Option<Order> = None;
+		let mut deleted_at: Option<u64> = None;
+		for (order, fact) in group {
+			match &fact.op.op {
+				Op::UserDel { at, .. } => {
+					deleted_at = Some(deleted_at.map_or(*at, |v| v.max(*at)));
+					if newest_tombstone.as_ref().is_none_or(|t| order > *t) {
+						newest_tombstone = Some(order);
+					}
+				},
+				op => {
+					if newest.as_ref().is_none_or(|n| order > *n) {
+						newest = Some(order);
+					}
+					absorb_fields(&mut acc, op);
+				},
+			}
+		}
+		let alive = match (&newest, &newest_tombstone) {
+			(Some(record), Some(tombstone)) => record > tombstone,
+			(Some(_), None) => true,
+			_ => false,
+		};
+		if alive {
+			users.push(acc);
+		} else if let Some(at) = deleted_at {
+			data.departed.insert(name.to_owned(), at);
+		}
+	}
+	data.users = users;
+
+	// ── invites ──
+	// One entry per link id, newest fact wins: `Some` is an insert, `None`
+	// a burn or a delete.
+	let mut links: BTreeMap<u32, Vec<(Order, Option<&Invite>)>> = BTreeMap::new();
+	for fact in facts {
+		let order = order(fact);
+		match &fact.op.op {
+			Op::InviteNew { invite } | Op::NodeInviteNew { invite } => {
+				links
+					.entry(invite.id.inner())
+					.or_default()
+					.push((order, Some(invite)));
+			},
+			Op::InviteDel { id }
+			| Op::NodeInviteDel { id }
+			| Op::InviteRedeem { id, .. }
+			| Op::NodeInviteRedeem { id, .. } => {
+				links.entry(id.inner()).or_default().push((order, None));
+			},
+			Op::InvitePrune { ids } => {
+				for id in ids {
+					links
+						.entry(id.inner())
+						.or_default()
+						.push((order.clone(), None));
+				}
+			},
+			_ => {},
+		}
+	}
+	for (_, mut said) in links {
+		said.sort_by(|a, b| a.0.cmp(&b.0));
+		if let Some((_, Some(invite))) = said.last() {
+			data.invites.push((*invite).clone());
+		}
+	}
+
+	// ── joins ──
+	let mut joins: BTreeMap<u32, Vec<(Order, Option<&Join>)>> = BTreeMap::new();
+	for fact in facts {
+		let order = order(fact);
+		match &fact.op.op {
+			Op::NodeInviteRedeem { join, .. } => {
+				joins
+					.entry(join.id.inner())
+					.or_default()
+					.push((order, Some(join)));
+			},
+			Op::JoinDel { id } => {
+				joins.entry(id.inner()).or_default().push((order, None));
+			},
+			_ => {},
+		}
+	}
+	for (_, mut said) in joins {
+		said.sort_by(|a, b| a.0.cmp(&b.0));
+		if let Some((_, Some(join))) = said.last() {
+			data.joins.push((*join).clone());
+		}
+	}
+
+	// ── the box's settings ──
+	// LWW by the same order. Policy is per-box (`knobs.json`) since the
+	// settings store moved; the fold still resolves the facts so a log
+	// replayed through it is the writer's state.
+	let mut settings: Option<(Order, &Op)> = None;
+	for fact in facts {
+		if let op @ Op::SettingsSet { .. } = &fact.op.op {
+			let order = order(fact);
+			if settings.as_ref().is_none_or(|(o, _)| order > *o) {
+				settings = Some((order, op));
+			}
+		}
+	}
+	if let Some((_, Op::SettingsSet { max_age, claims })) = settings {
+		data.max_age = *max_age;
+		data.claims = claims.clone();
+	}
+
+	data
+}
+
+/// The next counter `actor` may mint here: one above every fact of theirs
+/// this log holds. The log is auth's whole volume, so a scan per commit is
+/// the honest price of a counter that is really the author's own.
+pub fn next_counter(spine: &Spine, actor: &str) -> u64 {
+	spine
+		.oplog_since(0, usize::MAX)
+		.iter()
+		.filter(|entry| entry.actor == actor)
+		.map(|entry| entry.op.counter)
+		.max()
+		.unwrap_or(0)
+		+ 1
+}
+
 impl DBAuth {
 	/// The write-through: one durable transaction of row changes plus
 	/// their ops. A no-op without a spine — the unit tests' DBAuth, and
 	/// exactly what a savefile-era DBAuth was.
+	///
+	/// **Every op is stamped with the author's next counter here** — the
+	/// one place a fact is minted, so no caller has to remember to. Facts
+	/// adopted from a peer keep the counter their author gave them
+	/// ([`DBAuth::absorb`]); this only numbers what *this* box writes.
 	pub(crate) fn commit(&self, rows: Rows, ops: Vec<Op>, actor: &str) {
 		if let Some(spine) = &self.spine {
-			spine.commit(rows, ops, actor, true);
+			let mut counter = next_counter(spine, actor);
+			let stamped: Vec<Stamped> = ops
+				.into_iter()
+				.map(|op| {
+					let stamped = Stamped::new(counter, op);
+					counter += 1;
+					stamped
+				})
+				.collect();
+			spine.commit(rows, stamped, actor, true);
 		}
+	}
+
+	/// **Mints one fact from this box**, rows and all — the smallest public
+	/// door that authors a fact without a ceremony around it. The replica
+	/// lanes and the tests use it where a door's method would also publish
+	/// the process-wide projections (a revocation, a device registry) that
+	/// those callers don't want.
+	pub fn commit_op(&self, rows: Rows, op: Op, actor: &str) -> Vec<u64> {
+		let Some(spine) = &self.spine else {
+			return Vec::new();
+		};
+		let counter = next_counter(spine, actor);
+		spine.commit(rows, vec![Stamped::new(counter, op)], actor, true)
 	}
 
 	/// Replays one op — the reader's half of the log. Ops carry
@@ -312,7 +662,7 @@ pub struct AuthSchema;
 impl Schema for AuthSchema {
 	const SERVICE: &'static str = "auth";
 	type Data = DBAuthData;
-	type Op = Op;
+	type Op = Stamped;
 	type Rows = Rows;
 
 	fn rows_empty(rows: &Rows) -> bool { rows.is_empty() }
@@ -566,7 +916,7 @@ fn ladder(conf: &'static Conf) -> DBAuth {
 	let (data, ops) = common::spine::boot::ladder::<AuthSchema>(conf);
 	let mut db = DBAuth::from(data);
 	for entry in &ops {
-		db.apply(&entry.op);
+		db.apply(&entry.op.op);
 	}
 	db
 }
@@ -582,11 +932,11 @@ mod tests {
 	use crate::{
 		db::{
 			Settings,
-			invite::{InviteKind, InviteSet, NodeGrant},
+			invite::{Invite, InviteKind, InviteSet, NodeGrant},
 			node::{JoinRequest, NodeInviteSet},
 		},
 		test_env,
-		user::{Role, UserSet},
+		user::{Role, Session, UserSet},
 	};
 
 	fn tmp(test: &str) -> TmpDir { TmpDir::new("auth_spine", test) }
@@ -789,7 +1139,7 @@ mod tests {
 
 		let mut fresh = DBAuth::default();
 		for entry in &ops {
-			fresh.apply(&entry.op);
+			fresh.apply(&entry.op.op);
 		}
 		assert_eq!(
 			canonical(&fresh),
@@ -841,7 +1191,7 @@ mod tests {
 			spine
 				.oplog_since(0, usize::MAX)
 				.iter()
-				.any(|e| matches!(e.op, Op::SettingsSet { max_age: 3600, .. })
+				.any(|e| matches!(e.op.op, Op::SettingsSet { max_age: 3600, .. })
 					&& e.actor == "john12"),
 			"the edit is an audit entry too"
 		);
@@ -1064,5 +1414,219 @@ mod tests {
 			120,
 			"what the keeper turned, not what the spine remembered"
 		);
+	}
+
+	// ── the fold's own rules ─────────────────────────────────────────────
+
+	fn fact(author: &str, counter: u64, op: Op) -> Fact<Stamped> {
+		Fact::new(author, Stamped::new(counter, op))
+	}
+
+	fn record(
+		name: &str,
+		pass: &str,
+		role: Role,
+		counter: u64,
+		author: &str,
+	) -> Fact<Stamped> {
+		let mut user = User::new(name, pass).unwrap();
+		user.role = role;
+		fact(author, counter, Op::UserNew {
+			user: Box::new(user),
+		})
+	}
+
+	fn canonical_data(data: &DBAuthData) -> Value { serde_json::to_value(data).unwrap() }
+
+	/// **The entry keeps the spelling it always had.** The counter rides
+	/// *beside* the op, flattened into the same top-level map — `op` is
+	/// still the tag and the body is still beside it — so an entry written
+	/// before this wave reads back as `counter: 0`, and an old reader parses
+	/// a new entry ignoring the one key it doesn't know.
+	#[test]
+	fn an_entry_keeps_its_spelling_and_old_bytes_read_as_counter_zero() {
+		let user = User::new("sara", "sara's pass").unwrap();
+		let stamped = Stamped::new(7, Op::UserNew {
+			user: Box::new(user),
+		});
+		let value = serde_json::to_value(&stamped).unwrap();
+		assert_eq!(value["counter"], json!(7));
+		assert_eq!(
+			value["op"],
+			json!("user_new"),
+			"the tag is still at the top"
+		);
+		assert!(value.get("user").is_some(), "and the body is beside it");
+
+		// What an old reader sees: the same map, one unknown key, ignored.
+		let old: Op = serde_json::from_value(value).unwrap();
+		assert!(matches!(old, Op::UserNew { .. }));
+
+		// What the new reader sees on pre-wave bytes: counter zero.
+		let old: Stamped = serde_json::from_value(json!({
+			"op": "user_del",
+			"user": "sara",
+			"at": 500,
+		}))
+		.unwrap();
+		assert_eq!(old.counter, 0);
+		assert!(matches!(old.op, Op::UserDel { .. }));
+	}
+
+	/// A tombstone wins over everything older; a newer reclaim revives the
+	/// name, and the watermark the tombstone carried does not have to be
+	/// repeated by the reclaim — the fold max-merges it from the facts.
+	#[test]
+	fn a_tombstone_wins_over_older_facts_and_a_newer_reclaim_revives() {
+		let dead = vec![
+			record("sara", "sara's pass", Role::Member, 1, "anna"),
+			fact("john", 2, Op::UserDel {
+				user: "sara".into(),
+				at: 500,
+			}),
+		];
+		let folded = fold_auth(&dead);
+		assert!(folded.users.is_empty(), "the tombstone stands");
+		assert_eq!(folded.departed.get("sara"), Some(&500));
+
+		let mut revived = User::new("sara", "sara's pass").unwrap();
+		revived.revoked_at = 500; // the reclaim keeps the old watermark
+		let mut after = dead;
+		after.push(fact("kim", 3, Op::NameReclaim {
+			user: Box::new(revived),
+		}));
+		let folded = fold_auth(&after);
+		assert_eq!(folded.users.len(), 1, "the reclaim is newer");
+		assert!(!folded.departed.contains_key("sara"));
+		assert_eq!(
+			folded.users[0].revoked_at, 500,
+			"and the old watermark survives the revival"
+		);
+	}
+
+	/// The revocation watermark is max-merged across every fact, whatever
+	/// else the fact was about: a later `SessionNew` whose record still said
+	/// `revoked_at: 0` cannot lower it, and the session it carried still
+	/// lands — one field's winner is not the record's.
+	#[test]
+	fn the_watermark_only_grows_and_fields_merge_independently() {
+		let mut revoked = User::new("sara", "sara's pass").unwrap();
+		revoked.revoked_at = 500;
+		let mut later = User::new("sara", "sara's pass").unwrap();
+		later.sessions.push(Session {
+			at: 600,
+			exp: 900,
+			ip: "10.0.0.1".into(),
+			device: "Firefox".into(),
+		});
+		let folded = fold_auth(&[
+			fact("anna", 1, Op::Revoke {
+				user: Box::new(revoked),
+			}),
+			fact("john", 5, Op::SessionNew {
+				user: Box::new(later),
+			}),
+		]);
+		assert_eq!(folded.users.len(), 1);
+		assert_eq!(
+			folded.users[0].revoked_at, 500,
+			"a later fact cannot un-revoke"
+		);
+		assert_eq!(folded.users[0].sessions.len(), 1, "the session still lands");
+	}
+
+	/// A fact that raises the watermark clears tokens and devices, whatever
+	/// kind of fact it is: a demotion's `UserMod` carries the cleared
+	/// post-state, and the fold has to land it.
+	#[test]
+	fn a_fact_that_raises_the_watermark_lands_the_clears() {
+		let mut before = User::new("sara", "sara's pass").unwrap();
+		before.session_new(100, 9000, "10.0.0.1", "Firefox");
+		before.device_new(&"ab".repeat(32), None, 100);
+		let mut revoking = before.clone();
+		revoking.revoke(500);
+		let folded = fold_auth(&[
+			fact("anna", 1, Op::UserNew {
+				user: Box::new(before),
+			}),
+			fact("john", 9, Op::UserMod {
+				user: Box::new(revoking),
+			}),
+		]);
+		assert_eq!(folded.users[0].revoked_at, 500);
+		assert!(
+			folded.users[0].sessions.is_empty(),
+			"the tokens went with the watermark"
+		);
+		assert!(
+			folded.users[0].devices.is_empty(),
+			"…and so did the devices"
+		);
+	}
+
+	/// Per-field last-writer-wins: the admin's `UserMod` owns the role, the
+	/// member's `UserSelfMod` owns the claims, and neither clobbers the
+	/// other even though both facts carry a whole record.
+	#[test]
+	fn each_fact_writes_only_the_fields_it_owns() {
+		let mut promoted = User::new("sara", "sara's pass").unwrap();
+		promoted.role = Role::Admin;
+		let mut edited = User::new("sara", "sara's pass").unwrap();
+		edited
+			.claims
+			.insert("birthday".into(), json!("the ninth of may"));
+		let folded = fold_auth(&[
+			fact("john", 5, Op::UserMod {
+				user: Box::new(promoted),
+			}),
+			fact("sara", 6, Op::UserSelfMod {
+				user: Box::new(edited),
+			}),
+		]);
+		assert!(folded.users[0].role.is_admin(), "the admin's field stands");
+		assert_eq!(
+			folded.users[0].claims.get("birthday"),
+			Some(&json!("the ninth of may")),
+			"and the member's own edit survives it"
+		);
+	}
+
+	/// The fold is a function of the set: the same facts in any order (and
+	/// with a duplicate) fold to the same state, links and joins included.
+	#[test]
+	fn the_fold_never_reads_the_slice_order() {
+		let mut invite = Invite {
+			id: Default::default(),
+			secret: "$argon2id$not a real hash".into(),
+			kind: InviteKind::Enroll,
+			user: "nina".into(),
+			claims: Default::default(),
+			node: Default::default(),
+			issuer: "john12".into(),
+			created: 10,
+			expires: 20,
+		};
+		let facts = vec![
+			record("sara", "sara's pass", Role::Member, 1, "anna"),
+			fact("john", 4, Op::InviteNew {
+				invite: Box::new(invite.clone()),
+			}),
+			fact("john", 5, Op::InviteDel { id: invite.id }),
+		];
+		let expected = canonical_data(&fold_auth(&facts));
+		let mut shuffled = facts.clone();
+		shuffled.reverse();
+		shuffled.push(facts[0].clone());
+		assert_eq!(canonical_data(&fold_auth(&shuffled)), expected);
+		// The delete is the newest word about that link.
+		assert!(fold_auth(&facts).invites.is_empty());
+
+		// And an insert *after* the delete re-adds it.
+		invite.expires = 30;
+		let mut later = facts;
+		later.push(fact("john", 6, Op::InviteNew {
+			invite: Box::new(invite),
+		}));
+		assert_eq!(fold_auth(&later).invites.len(), 1);
 	}
 }

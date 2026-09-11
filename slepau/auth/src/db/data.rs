@@ -94,6 +94,18 @@ struct OldAdmin {
 	_super: bool,
 }
 
+impl DBAuthData {
+	/// A blank world at the version this build writes — the roster fold's
+	/// starting point. A constructor rather than `..Default::default()`
+	/// because the version-0 shape's fields are private to this module.
+	pub(crate) fn empty() -> Self {
+		Self {
+			version: DB_VERSION,
+			..Default::default()
+		}
+	}
+}
+
 impl From<&DBAuth> for DBAuthData {
 	fn from(value: &DBAuth) -> Self {
 		Self {

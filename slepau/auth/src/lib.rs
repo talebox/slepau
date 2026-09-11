@@ -333,6 +333,7 @@ pub mod refresh;
 pub mod revoke;
 pub mod serve;
 pub mod service;
+pub mod session;
 pub mod user;
 pub mod validate;
 

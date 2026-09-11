@@ -49,14 +49,14 @@ pub(crate) fn rfc3339(secs: u64) -> String {
 }
 
 /// A freshly signed token and the two instants that describe it.
-pub(crate) struct Minted {
+pub struct Minted {
 	/// The raw signed token — what a cookie dresses and what an envelope
 	/// seals (`crate::refresh`).
-	pub(crate) token: String,
+	pub token: String,
 	/// Second it was issued. The session record and the revocation
 	/// watermark both compare against this.
-	pub(crate) at: u64,
-	pub(crate) exp: u64,
+	pub at: u64,
+	pub exp: u64,
 	/// What the box allowed, kept beside the token so the cookie's
 	/// `Max-Age` and the token's `exp` cannot come apart.
 	max_age: usize,
@@ -85,18 +85,34 @@ impl Minted {
 /// always the same answer: a password says what you are, and the doors that
 /// do *not* take one — a device's refresh ([`crate::refresh`]), a redeemed
 /// link — mint a plain member session whatever the record says.
+///
+/// **Who signs is the box's business, not the caller's**: this asks for
+/// the box's own key ([`crate::session::Signer::open`]) and falls back to
+/// the old shared key only when there is no record in force to name it —
+/// see [`mint_with`] for the same call with the signer pinned.
 pub(crate) fn mint(
 	user: &User,
 	box_claims: &BTreeMap<String, Value>,
 	role: Role,
 	max_age: usize,
 ) -> Minted {
+	let signer = crate::session::Signer::open();
+	mint_with(user, box_claims, role, max_age, signer.as_ref())
+}
+
+/// [`mint`] with the signing box pinned — what the tests and the matrix
+/// cell call; a `None` signer is the old `K_SECRET` path exactly.
+pub fn mint_with(
+	user: &User,
+	box_claims: &BTreeMap<String, Value>,
+	role: Role,
+	max_age: usize,
+	signer: Option<&crate::session::Signer>,
+) -> Minted {
 	// The box says how long, the cap says how long at most.
 	let max_age = token_max_age(max_age);
 	// Create token
 	let mut claims = Claims::new().unwrap();
-	// Set Issuer
-	claims.issuer("talebox").unwrap();
 	// Set Audience, the literal, not the host. Tokens bind to the key.
 	claims.audience("talebox").unwrap();
 
@@ -179,8 +195,21 @@ pub(crate) fn mint(
 	claims.issued_at(&iat).unwrap();
 	claims.expiration(&rfc3339(exp)).unwrap();
 
-	// Sign the claims with the secret key; anyone with K_PUBLIC verifies.
-	let pub_token = public::sign(&KP.secret, &claims, None, None).unwrap();
+	// Sign the claims: the box's own key under the session domain when
+	// there is a record to name it, otherwise the shared key every box's
+	// `K_PUBLIC` still verifies.
+	let pub_token = match signer {
+		Some(signer) => {
+			claims.issuer(&signer.name).unwrap();
+			signer.sign(&claims).unwrap_or_else(|why| {
+				panic!("Couldn't sign a login session as '{}': {why}", signer.name)
+			})
+		},
+		None => {
+			claims.issuer("talebox").unwrap();
+			public::sign(&KP.secret, &claims, None, None).unwrap()
+		},
+	};
 
 	Minted {
 		token: pub_token,

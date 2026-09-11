@@ -9,23 +9,22 @@ use common::utils::{K_PUBLIC, K_SECRET};
 use hyper::StatusCode;
 use lazy_static::lazy_static;
 use pasetors::{
-	Public,
-	claims::ClaimsValidationRules,
 	keys::{AsymmetricKeyPair, AsymmetricPublicKey, AsymmetricSecretKey},
-	public,
-	token::{TrustedToken, UntrustedToken},
 	version4::V4,
 };
-use serde_json::Value;
+
+use crate::UserClaims;
 
 lazy_static! {
-	/// Tokens are signed with `KP.secret` and verified with `KP.public`, so a
-	/// box needs only `K_PUBLIC` to verify — the shape blind holders need.
-	/// The old symmetric `K_PRIVATE` is out of the token path entirely.
+	/// The family's shared PASETO pair — the **old path**, kept exactly as it
+	/// was until the deletion wave retires it: a token carrying
+	/// `iss = talebox` signs with `KP.secret` and verifies with `KP.public`,
+	/// so a box needs only `K_PUBLIC` to verify — the shape blind holders
+	/// need. A box-signed session never touches this pair
+	/// ([`crate::session`]). The old symmetric `K_PRIVATE` is out of the
+	/// token path entirely.
 	pub static ref KP: AsymmetricKeyPair::<V4> = public_key();
 }
-
-use crate::{UserClaims, revoke};
 
 pub mod flow;
 
@@ -105,43 +104,17 @@ pub async fn authenticate(req: Request, next: Next) -> Result<Response, StatusCo
 /// revoked, and still can't be read ([`UserClaims::try_from`]), which is a
 /// sentence for the holder rather than a silent `public`.
 ///
+/// The key half is [`crate::session::resolve`]'s: the token's `iss` picks
+/// between the old shared key and the record's per-box key, and this is
+/// where "the record in force" is fetched from — the plane's `Fed` in the
+/// one binary, `None` in a dev binary.
+///
 /// The watermark is asked *before* the shape, off the raw claims: a revoked
 /// member gets `public`, never a diagnosis of a login they no longer have.
 /// Every slepau links this middleware, so the revocation is honoured at
 /// every door, not just auth's.
-fn resolve(cookie: &str) -> Result<Option<(UserClaims, TrustedToken)>, String> {
-	let mut validation_rules = ClaimsValidationRules::new();
-	validation_rules.validate_issuer_with("talebox");
-	// Pinned to the literal, never the host: tokens verify by key, and a
-	// host-bound audience would break the first cross-node redirect.
-	validation_rules.validate_audience_with("talebox");
-
-	let Ok(token) = UntrustedToken::<Public, V4>::try_from(cookie) else {
-		return Ok(None);
-	};
-	let Ok(token) = public::verify(&KP.public, &token, &validation_rules, None, None)
-	else {
-		return Ok(None);
-	};
-	// Always present on a token verified with rules; a missing one is nobody.
-	let Some(raw) = token.payload_claims().cloned() else {
-		return Ok(None);
-	};
-
-	let text = |name: &str| {
-		raw
-			.get_claim(name)
-			.and_then(Value::as_str)
-			.unwrap_or_default()
-	};
-	if !revoke::accepts(text("user"), text("iat")) {
-		return Ok(None);
-	}
-
-	let claims = UserClaims::try_from(&raw).map_err(|why| {
-		format!(
-			"Your login carries a claim this box can't read: {why} An admin needs to fix it."
-		)
-	})?;
-	Ok(Some((claims, token)))
+fn resolve(
+	cookie: &str,
+) -> Result<Option<(UserClaims, pasetors::token::TrustedToken)>, String> {
+	crate::session::resolve(cookie, crate::session::doc_in_force().as_deref())
 }

@@ -21,6 +21,7 @@ pub mod invite;
 pub mod node;
 pub mod spine;
 pub mod stats;
+pub mod union;
 
 pub mod delete;
 pub mod get;

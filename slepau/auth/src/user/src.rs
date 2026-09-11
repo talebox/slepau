@@ -64,6 +64,33 @@ impl User {
 		})
 	}
 
+	/// **The empty record a fold starts from** — a name, and nothing else.
+	///
+	/// `Default` deliberately is not derived: a record with every field
+	/// resting reads as an active member, and a fold accumulator that fell
+	/// back to it would mint a login for a person no fact ever created.
+	pub(crate) fn blank(user: &str) -> Self {
+		Self {
+			user: user.into(),
+			pass: String::new(),
+			active: false,
+			role: Default::default(),
+			claims: Default::default(),
+			revoked_at: 0,
+			sessions: Default::default(),
+			devices: Default::default(),
+		}
+	}
+
+	/// Sets the password hash a fact carried. Crate-visible because the fold
+	/// copies a hash a door already computed; it never hashes and never
+	/// validates — the op's door did both before the fact existed.
+	pub(crate) fn set_pass_hash(&mut self, hash: &str) { self.pass = hash.to_owned(); }
+
+	/// The stored hash, as the fold copies it between records. Never a
+	/// verification path: [`User::verify_login`] is.
+	pub(crate) fn pass_hash(&self) -> &str { &self.pass }
+
 	/// The tokens we handed out that would still verify at `now`.
 	pub fn sessions_live(&self, now: u64) -> Vec<Session> {
 		self

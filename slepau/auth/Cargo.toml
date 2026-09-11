@@ -38,6 +38,10 @@ toml.workspace = true
 log.workspace = true
 env_logger.workspace = true
 argon2.workspace = true
+# A fact's name is its canonical bytes hashed (`db::spine::Stamped`'s
+# `Fold::op_id`): blake3, the same address family every other content key
+# in the tree speaks.
+blake3.workspace = true
 pasetors.workspace = true
 rand.workspace = true
 axum-extra.workspace = true

@@ -15,6 +15,10 @@
 //! - [`Fold`] is what a schema teaches this module: the op's own name under
 //!   its author ([`Fold::op_id`] — what idempotence keys on), and the fold
 //!   itself ([`Fold::fold`] — a *set* of facts to state).
+//! - [`Proof`] is the committing box's signature over the fact — the node
+//!   key the HTTP hop already authenticates with, under [`FACT_DOMAIN`] —
+//!   and the entry keeps it ([`OpEntry::proof`]), so a reboot hands the
+//!   same bytes back.
 //!
 //! ## The contract
 //!
@@ -36,28 +40,160 @@
 //! each adopted entry with the local clock in [`OpEntry::time`] — that is
 //! the log's own bookkeeping, and no [`Fold`] implementation sees it.
 //!
+//! **The committing box signs, and the receiving node verifies.** A proof
+//! says *which node committed this fact*, not that the node was allowed
+//! to: enrollment is the receiving face's check against the record in
+//! force (`doc.node_by_key`), one layer up, and device attribution stays
+//! at the door where the relay or session that handed the write in is
+//! known. A spine with no key (tests) mints facts with no proof and takes
+//! them; once [`Spine::sign_facts_with`] installs one, commits mint proofs
+//! and unsigned arrivals are refused.
+//!
 //! ## What this deliberately does not do (yet)
 //!
 //! The *rows* are not rebuilt here. The log is the truth and the fold is
 //! how a replica gets state back; writing that state back into the state
-//! tables is Wave 3's per-service work, with each service's own row shape.
-//! Nor does this module trim: `oplog_trim`/`checkpoint_at` still drop the
-//! front of the log, and under replication that is GC, which only the
-//! union of live marks may authorize (`docs/replication.md`, "Author
-//! marks"). Until that lands, a spine used as a replicated log must not
-//! have its front trimmed.
+//! tables is the schema's own row shape, through [`Spine::apply_facts`]
+//! (repair) or [`Spine::union_facts_with`] (the union receiver's one
+//! transaction). Nor does this module trim: `oplog_trim`/`checkpoint_at`
+//! still drop the front of the log, and under replication that is GC, which
+//! only the union of live marks may authorize (`docs/replication.md`,
+//! "Author marks"). Until that lands, a spine used as a replicated log
+//! must not have its front trimmed.
+
+use std::path::Path;
 
 use client::union::Held;
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use pool::{PoolError, PoolResult, seal::read_key32};
 use serde::{Deserialize, Serialize};
 
-use super::{K_NEXT_SEQ, OPLOG, OpEntry, Schema, Spine, json};
-use crate::utils::get_secs;
+use super::{CONFIG, K_NEXT_SEQ, OPLOG, OpEntry, Schema, Spine, json};
+use crate::utils::{MutexRecover, get_secs};
+
+/// What a fact's signature covers, prefixed to every payload so these
+/// bytes can never verify as a head, a doc, a release, a blob request or a
+/// wire handshake — and no second string spells it.
+pub const FACT_DOMAIN: &[u8] = b"talebox-fact-v1";
+
+/// The one producer of a fact's signed bytes:
+/// `FACT_DOMAIN ‖ len(author) ‖ author ‖ len(op-json) ‖ op-json`, lengths
+/// as `u32` little-endian, with `op-json = serde_json::to_vec(op)`.
+///
+/// The framing is [`crate::wire::challenge_payload`]'s and
+/// [`crate::blob::blob_payload`]'s — length prefixes rather than
+/// separators, because a separator is a character somebody can put inside
+/// a field. The op's JSON is its canonical spelling (serde writes fields
+/// in declaration order), which is what makes the bytes a function of the
+/// fact itself and not of the box that happened to commit it: the signing
+/// box and the verifying box rebuild the same bytes from the same fact.
+pub fn fact_payload(author: &str, op: &impl Serialize) -> Result<Vec<u8>, String> {
+	let body = serde_json::to_vec(op).map_err(|e| e.to_string())?;
+	let mut out = Vec::with_capacity(FACT_DOMAIN.len() + 8 + author.len() + body.len());
+	out.extend_from_slice(FACT_DOMAIN);
+	out.extend_from_slice(&(author.len() as u32).to_le_bytes());
+	out.extend_from_slice(author.as_bytes());
+	out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+	out.extend_from_slice(&body);
+	Ok(out)
+}
+
+/// **One fact's proof**: the committing box's node key, and its signature
+/// over [`fact_payload`].
+///
+/// The fields are [`pool::head::SignedHead`]'s (hex in JSON), and the
+/// domain string is what keeps these bytes from ever verifying as anything
+/// else. What the proof binds is the pair `(author, op)` — not the seq the
+/// local log gave the entry, not the wall clock it landed at, and not a
+/// device: those never ride a fact.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Proof {
+	/// The signing node's Ed25519 public key — the key the HTTP hop
+	/// authenticates the same box with.
+	#[serde(with = "hex::serde")]
+	pub node: [u8; 32],
+	#[serde(with = "hex::serde")]
+	pub sig: [u8; 64],
+}
+
+impl Proof {
+	/// Signs one fact with the box key. The payload is rebuilt from the
+	/// author and the op exactly as [`Proof::verify`] rebuilds it, so a
+	/// signature can never cover bytes the receiving side won't.
+	pub fn sign(key: &FactKey, author: &str, op: &impl Serialize) -> Result<Self, String> {
+		let node = key.public();
+		Ok(Self {
+			node,
+			sig: key.sign_bytes(&fact_payload(author, op)?),
+		})
+	}
+
+	/// Checks the signature against the fact's own author and op.
+	///
+	/// What it deliberately does **not** check is whether `node` may write
+	/// this dataset: that is enrollment, and it belongs to the face that
+	/// holds the record in force (`doc.node_by_key`), not to the spine.
+	pub fn verify(&self, author: &str, op: &impl Serialize) -> Result<(), String> {
+		let key = VerifyingKey::from_bytes(&self.node)
+			.map_err(|_| "A fact's proof names a key that isn't an Ed25519 key.".to_string())?;
+		key
+			.verify(
+				&fact_payload(author, op)?,
+				&Signature::from_bytes(&self.sig),
+			)
+			.map_err(|_| {
+				format!(
+					"The fact from '{author}' doesn't verify under the node key its proof \
+				 names."
+				)
+			})
+	}
+}
+
+/// This box's fact-plane identity — the same Ed25519 secret in `K_NODE`
+/// that signs its heads, proves it on the wire and authorizes a blob pull,
+/// under a fourth domain string.
+///
+/// `docs/family_cutover.md` §2 named [`pool::head::NodeKey`] for this, but
+/// that type signs heads and only heads (its secret is private to `pool`,
+/// and `pool` has no business learning the fact lane); the wire and blob
+/// planes each grew their own newtype over the same bytes for exactly this
+/// reason (`common/src/wire.rs`, `common/src/blob.rs`), so the fact lane
+/// does the same. Same secret on disk, four types, four domains, no shared
+/// signing method.
+pub struct FactKey(SigningKey);
+
+impl FactKey {
+	pub fn from_bytes(secret: [u8; 32]) -> Self { Self(SigningKey::from_bytes(&secret)) }
+
+	/// Reads `K_NODE`. Absent is an error rather than a mint: the fact lane
+	/// is not the thing that should be inventing this box's identity.
+	pub fn load(path: &Path) -> PoolResult<Self> {
+		let bytes = read_key32(path)?.ok_or_else(|| {
+			PoolError::NotFound(format!(
+				"{path:?} — no node key, so this box can't sign a fact. It is minted \
+				 at pool open."
+			))
+		})?;
+		Ok(Self::from_bytes(bytes))
+	}
+
+	pub fn public(&self) -> [u8; 32] { self.0.verifying_key().to_bytes() }
+
+	/// One payload, signed. Private on purpose: [`Proof::sign`] is this
+	/// lane's one producer, so [`FACT_DOMAIN`] and the framing have one
+	/// home.
+	fn sign_bytes(&self, payload: &[u8]) -> [u8; 64] { self.0.sign(payload).to_bytes() }
+}
 
 /// **One immutable fact**: an author and the op they minted.
 ///
 /// The seq it landed at on this box and the wall time it arrived are not
 /// part of it — those are the local log's court, and a fold that could see
-/// them could depend on them.
+/// them could depend on them. The proof is not part of the identity either
+/// (`(author, op_id)` is), but it travels with the fact the way an
+/// envelope travels with a letter: what the committing box put its name
+/// on.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Fact<O> {
 	/// The user or service that moved — the op-log's `actor`, and the
@@ -66,6 +202,11 @@ pub struct Fact<O> {
 	/// The write itself. Its [`Fold::op_id`] under its author is the fact's
 	/// whole identity.
 	pub op: O,
+	/// `None` only on a fact minted by a spine with no key — tests. A
+	/// production fact is minted by a box that signed it, and its
+	/// [`OpEntry`] keeps the proof so a reboot hands it back.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub proof: Option<Proof>,
 }
 
 impl<O> Fact<O> {
@@ -73,7 +214,15 @@ impl<O> Fact<O> {
 		Self {
 			author: author.into(),
 			op,
+			proof: None,
 		}
+	}
+
+	/// The same fact with its committing box's proof attached — the shape
+	/// a spine with a key mints.
+	pub fn with_proof(mut self, proof: Proof) -> Self {
+		self.proof = Some(proof);
+		self
 	}
 }
 
@@ -114,15 +263,22 @@ impl<S: Fold> Spine<S> {
 	/// order their author minted them, and a receiver that wants a missed
 	/// prefix can ask for it by name.
 	pub fn facts(&self) -> Vec<Fact<S::Op>> {
+		Self::facts_of(self.oplog_since(0, usize::MAX))
+	}
+
+	/// [`Spine::facts`] from entries already in hand — the one place the
+	/// entry shape becomes the fact shape, so a proof can't be dropped on
+	/// one path and kept on another.
+	fn facts_of(entries: Vec<OpEntry<S::Op>>) -> Vec<Fact<S::Op>> {
 		let mut seen = std::collections::BTreeSet::new();
-		self
-			.oplog_since(0, usize::MAX)
+		entries
 			.into_iter()
 			.filter_map(|entry| {
 				let id = (entry.actor.clone(), S::op_id(&entry.op));
 				seen.insert(id).then(|| Fact {
 					author: entry.actor,
 					op: entry.op,
+					proof: entry.proof,
 				})
 			})
 			.collect()
@@ -152,6 +308,7 @@ impl<S: Fold> Spine<S> {
 			.map(|entry| Fact {
 				author: entry.actor,
 				op: entry.op,
+				proof: entry.proof,
 			})
 	}
 
@@ -172,14 +329,51 @@ impl<S: Fold> Spine<S> {
 	/// whenever they got here.
 	pub fn fold(&self) -> S::Data { S::fold(&self.canonical()) }
 
+	/// **Whether this fact may enter the log.** A proof must verify against
+	/// the fact's own author and op; a spine with a signer installed
+	/// (`docs/family_cutover.md` §2's production shape) refuses an unsigned
+	/// fact outright, while a keyless spine — tests — takes one, which is
+	/// why [`Fact::new`] still works there.
+	///
+	/// Enrollment is not checked here: whether the proving node may write
+	/// this dataset is the receiving face's question (`doc.node_by_key`),
+	/// one layer up.
+	///
+	/// Checked over the whole cargo before anything is written, so a cargo
+	/// with one bad fact lands nothing — not even the good ones.
+	fn admit(&self, fact: &Fact<S::Op>) -> Result<(), String> {
+		match &fact.proof {
+			Some(proof) => proof.verify(&fact.author, &fact.op),
+			None if self.signs() => Err(format!(
+				"The fact from '{}' carries no proof, and this box signs its facts — \
+				 refusing it.",
+				fact.author
+			)),
+			None => Ok(()),
+		}
+	}
+
+	/// Whether this spine signs what it commits — i.e. a key was installed
+	/// with [`Spine::sign_facts_with`].
+	fn signs(&self) -> bool { self.facts_key.mlock().is_some() }
+
 	/// **Adopts foreign facts.** Every `(author, op_id)` this log does not
 	/// already hold is appended as its author's entry, in the order given —
 	/// FIFO, so an author's run is not torn — in one durable transaction.
 	/// Answers how many were new; a set already held appends nothing and is
 	/// a no-op.
+	///
+	/// Every incoming fact is admitted first ([`Spine::admit`]), so a
+	/// forged or unsigned cargo (the latter only on a signing spine)
+	/// appends nothing. The rows are not touched: this is the repair-free
+	/// append, and [`Spine::union_facts_with`] is the union receiver's
+	/// one-transaction twin.
 	pub fn apply_facts(&self, facts: &[Fact<S::Op>]) -> Result<usize, String> {
 		if facts.is_empty() {
 			return Ok(0);
+		}
+		for fact in facts {
+			self.admit(fact)?;
 		}
 		let known: std::collections::BTreeSet<(String, String)> = self
 			.facts()
@@ -212,6 +406,7 @@ impl<S: Fold> Spine<S> {
 					time,
 					actor: fact.author.clone(),
 					op: fact.op.clone(),
+					proof: fact.proof.clone(),
 				};
 				oplog
 					.insert(seq, json(&entry)?.as_slice())
@@ -219,7 +414,7 @@ impl<S: Fold> Spine<S> {
 				seq += 1;
 			}
 			drop(oplog);
-			let mut config = txn.open_table(super::CONFIG).map_err(|e| err(&e))?;
+			let mut config = txn.open_table(CONFIG).map_err(|e| err(&e))?;
 			config
 				.insert(K_NEXT_SEQ, json(&seq)?.as_slice())
 				.map_err(|e| err(&e))?;
@@ -231,12 +426,129 @@ impl<S: Fold> Spine<S> {
 		Ok(fresh.len())
 	}
 
+	/// **Append, fold, and write the fold's row diff — one durable
+	/// transaction.** The union receiver's one call when the schema knows
+	/// how to turn a fold into rows.
+	///
+	/// Where [`Spine::apply_facts`] stops at the log, this does the whole
+	/// adoption at once: the fresh facts land, the canonical set is read
+	/// from the *same* write transaction (so it includes what just landed),
+	/// `rows_for` builds the row diff against the pre-write state, and
+	/// `S::apply_rows` writes it — all before the commit. A crash can no
+	/// longer leave rows behind the log, which boot trusts.
+	///
+	/// `rows_for` gets the transaction (so it can read the pre-write rows
+	/// and, through [`Spine::oplog_since_txn`], the log as this transaction
+	/// made it), the fresh facts in the order they arrived, and the fold.
+	/// A refusal from `rows_for` aborts the transaction: nothing lands.
+	///
+	/// A cargo with nothing new is a no-op that still answers the fold —
+	/// the rows already say what the log folds to, and `materialize` is the
+	/// repair entry point for the day that is not true.
+	pub fn union_facts_with<F>(
+		&self,
+		facts: &[Fact<S::Op>],
+		rows_for: F,
+	) -> Result<(usize, S::Data), String>
+	where
+		F: FnOnce(
+			&redb::WriteTransaction,
+			&[Fact<S::Op>],
+			&S::Data,
+		) -> Result<S::Rows, String>,
+	{
+		let err = |e: &dyn std::fmt::Display| e.to_string();
+		if facts.is_empty() {
+			return Ok((0, self.fold()));
+		}
+		// A refused cargo lands nothing, so every proof is checked before
+		// the write transaction even opens.
+		for fact in facts {
+			self.admit(fact)?;
+		}
+		let txn = self.db.begin_write().map_err(|e| err(&e))?;
+		// The known set read from the writing transaction itself, so a
+		// concurrent append cannot slip between the check and the insert.
+		let known: std::collections::BTreeSet<(String, String)> =
+			Self::oplog_since_txn(&txn, 0, usize::MAX)?
+				.into_iter()
+				.map(|entry| (entry.actor, S::op_id(&entry.op)))
+				.collect();
+		let mut fresh: Vec<Fact<S::Op>> = Vec::new();
+		let mut seen = std::collections::BTreeSet::new();
+		for fact in facts {
+			let id = (fact.author.clone(), S::op_id(&fact.op));
+			if known.contains(&id) || !seen.insert(id) {
+				continue;
+			}
+			fresh.push(fact.clone());
+		}
+		if fresh.is_empty() {
+			// Dropping an uncommitted redb transaction aborts it: the log
+			// stands exactly where it was.
+			drop(txn);
+			return Ok((0, self.fold()));
+		}
+		let seq;
+		{
+			let mut oplog = txn.open_table(OPLOG).map_err(|e| err(&e))?;
+			let time = get_secs();
+			let mut next = self.next_seq.load(std::sync::atomic::Ordering::Relaxed);
+			for fact in &fresh {
+				let entry = OpEntry {
+					seq: next,
+					time,
+					actor: fact.author.clone(),
+					op: fact.op.clone(),
+					proof: fact.proof.clone(),
+				};
+				oplog
+					.insert(next, json(&entry)?.as_slice())
+					.map_err(|e| err(&e))?;
+				next += 1;
+			}
+			seq = next;
+			drop(oplog);
+			let mut config = txn.open_table(CONFIG).map_err(|e| err(&e))?;
+			config
+				.insert(K_NEXT_SEQ, json(&seq)?.as_slice())
+				.map_err(|e| err(&e))?;
+		}
+		// The canonical set, read from this transaction: it is the state
+		// the rows are about to be made to match.
+		let canonical = Self::canonical_of(Self::oplog_since_txn(&txn, 0, usize::MAX)?);
+		let data = S::fold(&canonical);
+		let rows = rows_for(&txn, &fresh, &data)?;
+		S::apply_rows(&txn, &rows)?;
+		txn.commit().map_err(|e| err(&e))?;
+		// Only now, when the seqs are on disk, does the in-memory counter
+		// admit they exist.
+		self
+			.next_seq
+			.store(seq, std::sync::atomic::Ordering::Relaxed);
+		Ok((fresh.len(), data))
+	}
+
 	/// [`Spine::apply_facts`], then the state the whole log folds to — the
-	/// one call a union receiver makes per cargo.
+	/// one call a union receiver makes per cargo when the schema has no row
+	/// half yet.
 	pub fn union_facts(&self, facts: &[Fact<S::Op>]) -> Result<(usize, S::Data), String> {
 		let landed = self.apply_facts(facts)?;
 		Ok((landed, self.fold()))
 	}
+
+	/// **The author's next local counter**: one past the highest of their
+	/// facts this log holds — auth's `Stamped.counter` pattern
+	/// (`docs/family_cutover.md` §2), raised to the spine because a
+	/// write-after-seeing must sort after what it saw, on any box.
+	///
+	/// The generic spine cannot read a counter out of `S::Op`; it does not
+	/// have to. Under the fold contract an author's counters are the
+	/// ordinals of their run — dense from 1, no gaps, no reuse — so the
+	/// highest counter is the count of their facts, which is the mark
+	/// [`Spine::marks`] already computes. A schema that ever mints gappy
+	/// counters would have to teach the spine how to read one.
+	pub fn next_counter(&self, author: &str) -> u64 { self.marks().get(author) + 1 }
 
 	/// **This spine's facts as per-author marks** — the count of each
 	/// author's facts the fold includes, which is exactly what a seal puts
@@ -257,8 +569,12 @@ impl<S: Fold> Spine<S> {
 	/// [`Spine::facts`] in the canonical order the fold is handed:
 	/// sorted by `(author, op_id)`, deduped by the same pair.
 	fn canonical(&self) -> Vec<Fact<S::Op>> {
-		let mut keyed: Vec<((String, String), Fact<S::Op>)> = self
-			.facts()
+		Self::canonical_of(self.oplog_since(0, usize::MAX))
+	}
+
+	/// [`Spine::facts_of`] in the canonical order the fold is handed.
+	fn canonical_of(entries: Vec<OpEntry<S::Op>>) -> Vec<Fact<S::Op>> {
+		let mut keyed: Vec<((String, String), Fact<S::Op>)> = Self::facts_of(entries)
 			.into_iter()
 			.map(|fact| ((fact.author.clone(), S::op_id(&fact.op)), fact))
 			.collect();
@@ -271,7 +587,7 @@ impl<S: Fold> Spine<S> {
 mod tests {
 	use super::*;
 	use crate::{
-		spine::toy::{Toy, ToyOp},
+		spine::toy::{Toy, ToyData, ToyOp, ToyRows},
 		test_env::TmpDir,
 	};
 
@@ -285,11 +601,20 @@ mod tests {
 		spine
 	}
 
+	fn key(byte: u8) -> FactKey { FactKey::from_bytes([byte; 32]) }
+
 	fn put(author: &str, id: u64, text: &str) -> Fact<ToyOp> {
 		Fact::new(author, ToyOp::Put {
 			id,
 			text: text.into(),
 		})
+	}
+
+	fn rows_for(data: &ToyData) -> ToyRows {
+		ToyRows {
+			put: data.notes.clone(),
+			del: Vec::new(),
+		}
 	}
 
 	#[test]
@@ -380,5 +705,271 @@ mod tests {
 			]),
 			"and the canonical order is `(author, op id)`, the same on every box"
 		);
+	}
+
+	/// **The signed bytes are pinned** (best_practices §6.5): the domain,
+	/// the lengths, and the op's canonical JSON, byte for byte. Two boxes
+	/// agree on a proof only if both rebuild exactly these bytes from the
+	/// same fact, so a change here is a wire change, not a formatting one.
+	#[test]
+	fn the_signed_bytes_are_pinned() {
+		let op = ToyOp::Put {
+			id: 7,
+			text: "hi".into(),
+		};
+		let got = fact_payload("anna", &op).unwrap();
+		let want: &[u8] = concat!(
+			"talebox-fact-v1",
+			"\x04\x00\x00\x00", // "anna", u32 little-endian
+			"anna",
+			"\x1f\x00\x00\x00", // the op JSON below, u32 little-endian
+			r#"{"op":"put","id":7,"text":"hi"}"#,
+		)
+		.as_bytes();
+		assert_eq!(got, want, "the signature covers these exact bytes");
+	}
+
+	#[test]
+	fn a_proof_verifies_under_its_own_nodes_key_and_nothing_else() {
+		let signing = key(7);
+		let op = ToyOp::Put {
+			id: 1,
+			text: "a".into(),
+		};
+		let proof = Proof::sign(&signing, "anna", &op).unwrap();
+		assert_eq!(proof.node, signing.public());
+		proof.verify("anna", &op).unwrap();
+
+		// The author is inside the signed bytes: the same op under another
+		// name is not the fact that was signed.
+		assert!(proof.verify("john", &op).is_err());
+		// Neither is another op.
+		let other = ToyOp::Put {
+			id: 1,
+			text: "b".into(),
+		};
+		assert!(proof.verify("anna", &other).is_err());
+		// Nor a doctored signature.
+		let mut bad = proof;
+		bad.sig[0] ^= 1;
+		assert!(bad.verify("anna", &op).is_err());
+	}
+
+	/// **The log carries the proof across a reboot.** A signed commit's
+	/// entry holds it, `facts()` hands it back out of the file, and it is
+	/// the same proof the op was signed with.
+	#[test]
+	fn a_signed_fact_rides_the_log_through_a_reboot() {
+		let dir = tmp("proof_log");
+		let signing = key(3);
+		let spine = spine_at(&dir);
+		spine.sign_facts_with(signing);
+		let seqs = spine.commit(
+			Default::default(),
+			vec![ToyOp::Put {
+				id: 1,
+				text: "a".into(),
+			}],
+			"anna",
+			true,
+		);
+		assert_eq!(seqs.len(), 1);
+
+		let facts = spine.facts();
+		let proof = facts[0].proof.clone().expect("the commit signed the fact");
+		proof.verify("anna", &facts[0].op).unwrap();
+		assert_eq!(
+			spine.oplog_tail(1)[0].proof.as_ref(),
+			Some(&proof),
+			"the entry itself carries it"
+		);
+
+		drop(spine);
+		let reopened = Spine::<Toy>::open(&dir.join("spine.redb")).unwrap();
+		let after = reopened.facts();
+		assert_eq!(
+			after[0].proof.as_ref(),
+			Some(&proof),
+			"a reopen hands back the same bytes"
+		);
+	}
+
+	/// **A signing spine refuses an unsigned fact, and a refused cargo
+	/// lands nothing** — not the forged fact, and not the good one beside
+	/// it.
+	#[test]
+	fn a_signing_spine_refuses_unsigned_facts_and_lands_nothing() {
+		let (dir_a, dir_b) = (tmp("refuse_a"), tmp("refuse_b"));
+		let (a, b) = (spine_at(&dir_a), spine_at(&dir_b));
+		a.sign_facts_with(key(1));
+		b.sign_facts_with(key(2));
+		assert_eq!(
+			a.commit(
+				Default::default(),
+				vec![ToyOp::Put {
+					id: 1,
+					text: "a".into(),
+				}],
+				"anna",
+				true,
+			)
+			.len(),
+			1
+		);
+
+		let signed = a.facts().remove(0);
+		let unsigned = put("john", 2, "j");
+		let end = b.oplog_end();
+		let why = b
+			.apply_facts(&[signed.clone(), unsigned])
+			.expect_err("an unsigned fact is refused");
+		assert!(why.contains("no proof"), "the refusal says why: {why}");
+		assert_eq!(b.oplog_end(), end, "the refused cargo moved nothing");
+		assert!(b.facts().is_empty());
+
+		// The same cargo without the unsigned fact is taken whole.
+		assert_eq!(b.apply_facts(&[signed]).unwrap(), 1);
+		assert_eq!(b.facts().len(), 1);
+	}
+
+	/// A forged proof is refused the same way, and a keyless spine — the
+	/// test shape — still takes unsigned facts, which is what lets every
+	/// other test in this tree build facts with [`Fact::new`].
+	#[test]
+	fn a_forged_proof_lands_nothing_and_a_keyless_spine_still_takes_plain_facts() {
+		let (dir_a, dir_b) = (tmp("forge_a"), tmp("forge_b"));
+		let (a, b) = (spine_at(&dir_a), spine_at(&dir_b));
+		a.sign_facts_with(key(1));
+		a.commit(
+			Default::default(),
+			vec![ToyOp::Put {
+				id: 1,
+				text: "a".into(),
+			}],
+			"anna",
+			true,
+		);
+
+		let mut forged = a.facts().remove(0);
+		forged.op = ToyOp::Put {
+			id: 1,
+			text: "tampered".into(),
+		};
+		let end = b.oplog_end();
+		let why = b
+			.apply_facts(&[forged])
+			.expect_err("the proof doesn't cover it");
+		assert!(
+			why.contains("doesn't verify"),
+			"the refusal says why: {why}"
+		);
+		assert_eq!(b.oplog_end(), end, "a forged fact moved nothing");
+		assert!(b.facts().is_empty());
+
+		assert_eq!(
+			b.apply_facts(&[put("john", 2, "plain")]).unwrap(),
+			1,
+			"a keyless spine takes an unsigned fact"
+		);
+	}
+
+	/// **An entry from before this field existed still opens.** `proof`
+	/// defaults to `None`, so a log this build wrote before the envelope
+	/// (C0's own spelling, not a pre-`family.md` one) is read, not refused.
+	#[test]
+	fn an_entry_written_before_the_envelope_still_opens() {
+		// The shape C0's `commit_txn` wrote: the op's tag and fields flattened
+		// beside the entry's own, and no `proof` key at all.
+		let json = r#"{"seq":7,"time":1,"actor":"anna","op":"put","id":1,"text":"a"}"#;
+		let entry: OpEntry<ToyOp> = serde_json::from_str(json).unwrap();
+		assert_eq!(entry.seq, 7);
+		assert!(entry.proof.is_none(), "an old entry opens with no proof");
+	}
+
+	/// The author's next counter is one past their run, and one author's
+	/// run never moves another's.
+	#[test]
+	fn the_next_counter_is_one_past_the_authors_run() {
+		let dir = tmp("counter");
+		let spine = spine_at(&dir);
+		assert_eq!(spine.next_counter("anna"), 1, "nothing minted yet");
+		spine.commit(
+			Default::default(),
+			vec![
+				ToyOp::Put {
+					id: 1,
+					text: "a".into(),
+				},
+				ToyOp::Put {
+					id: 2,
+					text: "b".into(),
+				},
+			],
+			"anna",
+			true,
+		);
+		spine.commit(
+			Default::default(),
+			vec![ToyOp::Put {
+				id: 3,
+				text: "c".into(),
+			}],
+			"john",
+			true,
+		);
+		assert_eq!(spine.next_counter("anna"), 3);
+		assert_eq!(spine.next_counter("john"), 2);
+		assert_eq!(spine.next_counter("nobody"), 1);
+	}
+
+	/// **One transaction**: after `union_facts_with`, the rows already say
+	/// what the log folds to — no materialize, no second write. A reopen
+	/// (which trusts rows) proves it; a replay is a no-op.
+	#[test]
+	fn the_rows_land_with_the_facts_in_one_transaction() {
+		let (dir_a, dir_b) = (tmp("one_txn_a"), tmp("one_txn_b"));
+		let (a, b) = (spine_at(&dir_a), spine_at(&dir_b));
+		a.commit(
+			Default::default(),
+			vec![
+				ToyOp::Put {
+					id: 1,
+					text: "one".into(),
+				},
+				ToyOp::Put {
+					id: 2,
+					text: "two".into(),
+				},
+			],
+			"anna",
+			true,
+		);
+
+		let facts = a.facts();
+		let (landed, data) = b
+			.union_facts_with(&facts, |_txn, fresh, data| {
+				assert_eq!(fresh.len(), 2, "the fresh facts ride to `rows_for`");
+				Ok(rows_for(data))
+			})
+			.unwrap();
+		assert_eq!(landed, 2);
+		assert_eq!(data, a.fold());
+
+		// No materialize call anywhere: reopen the file and ask the rows.
+		drop(b);
+		let reopened = Spine::<Toy>::open(&dir_b.join("spine.redb")).unwrap();
+		assert_eq!(
+			reopened.export().unwrap(),
+			a.fold(),
+			"the rows already fold the log"
+		);
+
+		// A replay appends nothing, writes no rows, and still answers the
+		// fold.
+		let (again, refolded) = reopened
+			.union_facts_with(&facts, |_, _, _| Ok(ToyRows::default()))
+			.unwrap();
+		assert_eq!(again, 0, "a fact already held is not appended twice");
+		assert_eq!(refolded, data, "and the fold didn't move");
 	}
 }

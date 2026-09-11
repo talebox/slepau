@@ -616,7 +616,7 @@ mod tests {
 	use pool::{Budget, Pool};
 
 	use super::{super::toy::*, *};
-	use crate::{test_env::TmpDir, utils::get_secs};
+	use crate::{spine::facts::FactKey, test_env::TmpDir, utils::get_secs};
 
 	fn setup(test: &str) -> (TmpDir, Arc<Spine<Toy>>) {
 		let dir = TmpDir::new("common_spine_seal", test);
@@ -712,6 +712,38 @@ mod tests {
 			spine.export().unwrap(),
 			"base + ops = the writer's state"
 		);
+	}
+
+	/// **A signed spine's ops ride the envelope with their proofs** — the
+	/// entry shape this lane serializes is the fact lane's, and the two
+	/// envelope producers still agree byte for byte over it.
+	#[test]
+	fn a_signed_envelope_carries_each_facts_proof() {
+		let (_dir, spine) = setup("signed");
+		let now = get_secs();
+		let signing = FactKey::from_bytes([9; 32]);
+		let node = signing.public();
+		spine.sign_facts_with(signing);
+		put(&spine, 1, "a");
+		let mut sealer = Sealer::new(spine.clone());
+		sealer.checkpoint(now).unwrap(); // the base holds note 1
+		put(&spine, 2, "b");
+
+		let streamed = drain(sealer.envelope_reader(now).unwrap());
+		let buffered = sealer.envelope(now).unwrap();
+		assert_eq!(
+			streamed, buffered,
+			"proofs don't split the two producers' bytes"
+		);
+		let (data, ops) = from_pool_head::<Toy>(&buffered).unwrap();
+		assert_eq!(data.notes, vec![(1, "a".into())], "the base holds note 1");
+		assert_eq!(ops.len(), 1, "note 2 rides as a delta");
+		let proof = ops[0]
+			.proof
+			.clone()
+			.expect("the entry kept its proof through the envelope");
+		proof.verify(&ops[0].actor, &ops[0].op).unwrap();
+		assert_eq!(proof.node, node);
 	}
 
 	/// One heuristic: over the op budget, or a day with at least one op.

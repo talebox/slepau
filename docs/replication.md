@@ -39,7 +39,7 @@ read of every note forever. This design separates the two:
 
 | layer | what it is | where it lives | how it moves |
 |---|---|---|---|
-| **facts** | one immutable, device-signed write: `Entry { op, resource, value, base }` | each box's journal + spine op-log | union (offer → want → cargo → landings), over any authenticated edge |
+| **facts** | one immutable, box-signed write: `Entry { op, resource, value, base }` | each box's journal + spine op-log | union (offer → want → cargo → landings), over any authenticated edge |
 | **seals** | a snapshot of the fold plus the author marks it covers | the pool | spread by placement, pulled by address |
 | **blobs** | content-addressed bytes (photos, videos, large files) | the pool | rendezvous placement, claims, 307 to a holder |
 
@@ -120,10 +120,14 @@ whichever order.
 
 ### Idempotence
 
-Every fact carries its device signature and an op id minted by its author.
-Re-delivery is a no-op by op id; re-applying a landed fact changes nothing;
-a torn or duplicated cargo is harmless. This is what makes the union loop
-safe on a timer and safe to retry after any crash.
+Every fact carries a signature from the box that committed it
+(`talebox-fact-v1` — the node key the HTTP hop already authenticates with)
+and an op id minted by its author. The receiving node verifies the proof
+and checks the signing box is enrolled in the record; device attribution
+stays at the door, where the relay or session that handed the write in is
+known. Re-delivery is a no-op by op id; re-applying a landed fact changes
+nothing; a torn or duplicated cargo is harmless. This is what makes the
+union loop safe on a timer and safe to retry after any crash.
 
 ## Scope: facts and bytes
 

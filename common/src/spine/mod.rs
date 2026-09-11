@@ -30,12 +30,17 @@
 //! **And under replication the log is the truth.** [`facts`] exposes the
 //! op-log as a set of immutable, union-able [`Fact`]s and a schema's fold
 //! as a pure function of them (`docs/replication.md`); the write-through
-//! rows above remain the fold's cache. A schema opts in with [`Fold`].
+//! rows above remain the fold's cache. A schema opts in with [`Fold`], and
+//! a spine with a box key ([`Spine::sign_facts_with`]) mints every fact
+//! with the committing node's [`Proof`].
 
 use std::{
 	marker::PhantomData,
 	path::Path,
-	sync::atomic::{AtomicU64, Ordering},
+	sync::{
+		Mutex,
+		atomic::{AtomicU64, Ordering},
+	},
 };
 
 use log::{error, info};
@@ -45,7 +50,10 @@ use redb::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::{conf::Conf, utils::get_secs};
+use crate::{
+	conf::Conf,
+	utils::{MutexRecover, get_secs},
+};
 
 pub mod boot;
 pub mod config;
@@ -56,7 +64,7 @@ pub mod seal;
 pub(crate) mod toy;
 
 pub use boot::ladder;
-pub use facts::{Fact, Fold};
+pub use facts::{Fact, FactKey, Fold, Proof};
 
 /// The scalars: the `initialized` marker, the op-log's next seq, the
 /// checkpoint list, plus the service's own policy keys.
@@ -189,6 +197,14 @@ pub struct OpEntry<O> {
 	/// cheaply know.
 	#[serde(default, skip_serializing_if = "String::is_empty")]
 	pub actor: String,
+	/// The signing box's proof over `(actor, op)` — `None` on an entry
+	/// written before this field existed, which is **this build's own log
+	/// from before the envelope, not a pre-`family.md` spelling**, and on
+	/// a spine with no key (tests). `default` is what keeps that log
+	/// opening; the field is skipped when absent so an unsigned entry's
+	/// bytes are exactly what they always were.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub proof: Option<Proof>,
 	#[serde(flatten)]
 	pub op: O,
 }
@@ -216,6 +232,10 @@ pub struct Spine<S: Schema> {
 	/// Write transactions this spine couldn't land since it opened — see
 	/// [`Spine::commit_failures`].
 	commit_failures: AtomicU64,
+	/// The box key every op is signed with, once
+	/// [`Spine::sign_facts_with`] installs it. `None` is the keyless test
+	/// shape, which signs nothing and takes unsigned facts.
+	facts_key: Mutex<Option<FactKey>>,
 	_schema: PhantomData<S>,
 }
 
@@ -259,6 +279,7 @@ impl<S: Schema> Spine<S> {
 			path: path.to_path_buf(),
 			next_seq: AtomicU64::new(next_seq),
 			commit_failures: AtomicU64::new(0),
+			facts_key: Mutex::new(None),
 			_schema: PhantomData,
 		})
 	}
@@ -383,6 +404,18 @@ impl<S: Schema> Spine<S> {
 	/// the next boot rebuilds the indexes from the rows.
 	pub fn commit_failures(&self) -> u64 { self.commit_failures.load(Ordering::Relaxed) }
 
+	/// **Installs the box key facts are signed with** — once, at boot,
+	/// before the spine takes a write. From here on every op this spine
+	/// commits carries a [`Proof`] over its `(author, op)`, the entry keeps
+	/// it, and [`Spine::apply_facts`] refuses a fact that arrives unsigned
+	/// or forged.
+	///
+	/// A spine nobody calls this on stays keyless: it signs nothing and
+	/// takes unsigned facts, which is the shape the tests use. It is not a
+	/// production mode — a service's boot installs
+	/// `FactKey::load(K_NODE)` here.
+	pub fn sign_facts_with(&self, key: FactKey) { *self.facts_key.mlock() = Some(key); }
+
 	/// One write transaction — rows, then ops, then the seq bookkeeping,
 	/// all or nothing.
 	fn commit_txn(
@@ -403,12 +436,20 @@ impl<S: Schema> Spine<S> {
 			if !ops.is_empty() {
 				let mut oplog = txn.open_table(OPLOG).map_err(|e| err(&e))?;
 				let time = get_secs();
+				// One proof per op, from the box key when one is installed;
+				// a keyless spine (tests) writes the entry unsigned.
+				let key = self.facts_key.mlock();
 				let mut seq = self.next_seq.load(Ordering::Relaxed);
 				for op in ops {
+					let proof = match key.as_ref() {
+						Some(key) => Some(Proof::sign(key, actor, &op)?),
+						None => None,
+					};
 					let entry = OpEntry {
 						seq,
 						time,
 						actor: actor.into(),
+						proof,
 						op,
 					};
 					oplog
@@ -495,6 +536,36 @@ impl<S: Schema> Spine<S> {
 	/// first pull; a `seq` cursor makes every later pull incremental.
 	pub fn oplog_since(&self, after: u64, limit: usize) -> Vec<OpEntry<S::Op>> {
 		self.oplog_read(Some, after.saturating_add(1), limit)
+	}
+
+	/// [`Spine::oplog_since`] against a caller's write transaction — the
+	/// log as *that* transaction sees it, uncommitted appends included.
+	///
+	/// This is what [`Spine::union_facts_with`] folds, and what its
+	/// `rows_for` closure reads: a fresh read snapshot outside the
+	/// transaction would not see the facts the same transaction just
+	/// appended, which is exactly the state the rows must match. The table
+	/// is opened by name, so a spine that never journaled answers empty
+	/// rather than failing.
+	pub fn oplog_since_txn(
+		txn: &WriteTransaction,
+		after: u64,
+		limit: usize,
+	) -> Result<Vec<OpEntry<S::Op>>, String> {
+		let err = |e: &dyn std::fmt::Display| e.to_string();
+		let mut out = Vec::new();
+		let table = txn.open_table(OPLOG).map_err(|e| err(&e))?;
+		for row in table
+			.range(after.saturating_add(1)..)
+			.map_err(|e| err(&e))?
+		{
+			let (_, v) = row.map_err(|e| err(&e))?;
+			out.push(serde_json::from_slice(v.value()).map_err(|e| err(&e))?);
+			if out.len() >= limit {
+				break;
+			}
+		}
+		Ok(out)
 	}
 
 	/// The window: entries with `from_secs <= time < to_secs`, oldest

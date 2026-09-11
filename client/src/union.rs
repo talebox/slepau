@@ -146,11 +146,23 @@ pub struct Carried<E = Entry> {
 }
 
 /// The entries a peer asked for, FIFO, runs intact.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Cargo<E = Entry> {
 	pub dataset: String,
 	pub entries: Vec<Carried<E>>,
+}
+
+/// Hand-written, not derived: the derive would put an `E: Default` bound on
+/// the struct, and a fact payload need not be default-constructible (only
+/// the *cargo* is — serde's `#[serde(default)]` builds an empty one).
+impl<E> Default for Cargo<E> {
+	fn default() -> Self {
+		Self {
+			dataset: String::new(),
+			entries: Vec::new(),
+		}
+	}
 }
 
 /// What the pen did with one relayed entry.

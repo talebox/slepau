@@ -1,7 +1,7 @@
 # The client and the app — a key, and any box
 
-> **Status: F0 (the record a client can hold) and F1 (the store and the
-> boot ladder) built 2026-09-11; F2–F7 not.** It owns the row
+> **Status: F0 (the record a client can hold), F1 (the store and the
+> boot ladder) and F2 (the `conn` split) built 2026-09-11; F3–F7 not.** It owns the row
 > `docs/timeline.md` §5 gives it: the client core (`client/`) and the app
 > (`app/`) — key-first boot, the record cache, dialing and failover,
 > sessions, and what retires from `conn`. `docs/family.md` and
@@ -324,7 +324,7 @@ one wave is not edited by another wave at the same time.
 |---|---|---|---|
 | F0 (built 2026-09-11) | serial, no behavior | `client/Cargo.toml`, `client/src/record.rs`, `client/src/record/tests.rs`, `client/src/lib.rs`, `common/src/federation/tests.rs` | `agent test client record::`, `agent test common federation::` |
 | F1 (built 2026-09-11) | serial; waits on W1/W3 | `client/src/family/{mod,store,source,reach,tests}.rs`, `client/src/lib.rs` | `agent test client family::` |
-| F2 | serial, only the §5 split | `client/src/conn.rs` → `client/src/conn/{mod,dial,session,http,renew,tests}.rs`, `client/src/lib.rs` | `agent test client` (existing cells, moved) |
+| F2 (built 2026-09-11) | serial, only the §5 split | `client/src/conn.rs` → `client/src/conn/{mod,dial,session,pocket,http,renew,tests}.rs` | `agent test client` (existing cells, moved) |
 | F3 | serial, the core cut | `client/src/conn/{mod,dial}.rs`, `client/src/family/mod.rs`, `client/src/bin/headless.rs`, `client/src/{batch,counter,media,hosts}.rs`, `dacru/src/{session,lib,main}.rs`, `slepau/talebox/src/fed/tests/{conn_driver,conn_blind}.rs`, `web/e2e/{core,kurji_offline,sync}.test.js` | `agent test client`, `agent test dacru`, `test matrix`, `test e2e` (its env changed) |
 | F4 | serial | `client/src/conn/{mod,renew,session,tests}.rs`, `slepau/talebox/src/fed/tests/conn_driver.rs`, `docs/replication.md` (status note only) | `agent test client`, `agent test auth`, `test matrix`, `test fed --m1` |
 | F5 | serial; waits on W5 | `app/src-tauri/src/core.rs` → `core/{mod,family,paths}.rs`, `app/src-tauri/src/{commands,lib,http,protocol}.rs`, `app/src-tauri/src/bin/headless.rs`, `app/src/{shell.js,bridge.js,bridge.test.js}`, `web/e2e/shell.test.js`, `scripts/{stack,test,app}.nu`, `app/readme.md`, `docs/offline.md`, `docs/app_testing.md` | `app check`, `test app` |

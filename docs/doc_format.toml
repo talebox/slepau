@@ -1,0 +1,60 @@
+# family.toml — the record. Signed by the root key; its public half is the
+# family's name. Legal values and defaults for every field are noted inline.
+
+format = 1                  # int; this layout's version. A newer format is refused by name.
+epoch  = 48                 # int >= 1; monotone. A lower epoch is refused; equal epochs fork.
+root   = "ed25519:9f2c…"    # "ed25519:<64 hex>". The public root key. Must equal the
+                            # envelope's signer; the family's name derives from it.
+
+[dataset_defaults]          # policy for every dataset with no [datasets.*] line
+facts   = "everywhere"      # "everywhere" | "here" | int >= 1. Default "everywhere".
+                            #   everywhere = every non-blind box folds the log
+                            #   here       = the writer's box only (requires write = one box)
+                            #   <n>        = at least n boxes hold the log
+blobs   = 2                 # same values as facts. Default 2. Bytes placed on that many
+                            # boxes; a shortfall is amber, never an error.
+write   = "member"          # "member" | "root" | "<box>" | ["<box>", ...]. Default "member".
+                            #   member     = any non-blind box (root implies member)
+                            #   root       = any box with root = true
+                            #   name/list  = exactly those boxes; a blind box never authors
+                            # write implies the fold: one author is serial, several conflict-copy.
+history = "90d,12m"         # "<n>d,<m>m" — snapshot retention, daily then monthly.
+                            # Default "90d,12m".
+
+[boxes.tuvok]               # the table key is the box's name: one proquint, derived
+                            # from key, not chosen. A name that doesn't derive is refused.
+key    = "ed25519:…"        # required. "ed25519:<64 hex>". The box's public key.
+share  = 4                  # int >= 0. Default 1. Blob placement weight; 0 = takes nothing
+                            # new. Blobs only — facts follow `facts`.
+at     = ["https://tuvok.example.net"]  # array of base URLs. Default []. Seeds, tried in
+                            # order; reach cards supplement. Empty = not dialable, so not
+                            # a blob holder and not a door.
+root   = true               # bool. Default false. May sign new epochs; requires blind = false.
+
+[boxes.kilim]
+key    = "ed25519:…"
+share  = 16
+at     = ["https://kilim.example.net"]
+
+[boxes.ridif]
+key    = "ed25519:…"        # defaults: share = 1, at = [], root = blind = mobile = false
+
+[boxes.cousin]
+key    = "ed25519:…"
+blind  = true               # bool. Default false. Holds ciphertext only: no family key,
+                            # never a member, never authors, never serves, never signs records.
+
+[boxes.rover]
+key    = "ed25519:…"
+pin    = ["chunk"]          # array of dataset names. Default []. Extra copies this box keeps
+                            # regardless of placement; never counted toward `blobs`.
+mobile = true               # bool. Default false. Never counted, never waited on; implies
+                            # share = 0.
+
+[datasets.samn]             # names are opaque: 1-32 chars of [a-z0-9_], optionally one `/`;
+                            # nothing parses the parts. Same four fields as the defaults.
+facts = "here"              # requires write to name exactly one box
+blobs = "here"
+write = "ridif"             # exactly one box
+
+# chunk, auth, media need no line at all: facts everywhere, bytes placed, any member writes.

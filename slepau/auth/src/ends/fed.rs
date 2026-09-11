@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! GET    /fed                      the doc in force, shaped for a page (any member)
-//! POST   /fed/invites              mint a node invite  (super)
+//! POST   /fed/invites              mint a box invite   (super)
 //! GET    /fed/invites              outstanding ones    (super)
 //! DELETE /fed/invites/{id}         revoke one          (super)
 //! POST   /fed/join                 PUBLIC: a box redeems its secret
@@ -28,8 +28,8 @@
 //! the same reason `/invite` is: the thing presenting the secret has no
 //! account yet. The secret is the whole credential, it burns on use, and
 //! redeeming it enrolls *nothing* — it books a request a human still has to
-//! sign. `/fed/doc` serves the signed placement doc — a routing table, not a
-//! secret — so a joining box can fetch its first doc over HTTP rather than
+//! sign. `/fed/doc` serves the signed record — a routing table, not a
+//! secret — so a joining box can fetch its first record over HTTP rather than
 //! wait for a wire it cannot speak yet (the handshake requires a doc on both
 //! sides, and the joiner has none until the admin's click lands).
 //!
@@ -139,7 +139,7 @@ pub async fn get_doc(
 	Json(view)
 }
 
-/// A minted node invite: the DB's half (id, secret, tier) plus the box's
+/// A minted box invite: the DB's half (id, secret, tier) plus the box's
 /// half (root fingerprint, one live address), which together are the whole
 /// pasteable thing.
 #[derive(Serialize)]
@@ -164,7 +164,7 @@ pub async fn post_node_invite(
 	let invite = db.wlock().new_node_invite(&user_claims.user, v)?;
 	auth::serve::conf().notify_saved();
 	info!(
-		"Node invite {} ({}) minted by {}",
+		"Box invite {} ({}) minted by {}",
 		invite.id,
 		tier.as_str(),
 		user_claims.user
@@ -210,19 +210,18 @@ pub async fn post_join(
 	ip: ClientIp,
 	Json(v): Json<JoinRequest>,
 ) -> Result<impl IntoResponse, Refused> {
-	let id = v.id;
 	let join = db.wlock().redeem_node_invite(v)?;
 	auth::serve::conf().notify_saved();
 	info!(
-		"Node '{}' redeemed invite {id} and is waiting for approval",
-		join.name
+		"Box '{}' redeemed invite {} and is waiting for approval",
+		join.name, join.id
 	);
 	log_actor("auth_fed_join", ip.0, "public");
 	wake(Audience::Supers);
 	Ok(Json(join))
 }
 
-/// **Public.** The signed placement doc — the TOML body, the root key's
+/// **Public.** The signed record — the TOML body, the root key's
 /// fingerprint, and the signature over both. What the wire re-sends to a
 /// stale peer; what a joining box fetches over HTTP to get its first doc.
 ///
@@ -244,8 +243,8 @@ pub async fn get_signed_doc(
 			Refused::new(
 				"fetch the doc",
 				String::from(
-					"This box has no placement doc yet. A joining box sees this until the \
-				 admin on the root box approves its join and signs epoch+1.",
+					"This box has no record yet. A joining box sees this until the \
+					 admin on the root box approves its join and signs epoch+1.",
 				),
 			)
 			.status(StatusCode::NOT_FOUND),
@@ -278,7 +277,7 @@ pub async fn get_join_status(
 				"find that join",
 				String::from(
 					"No join is booked under that id. Either it was signed into the \
-					 placement doc, or a human declined it — ask GET /fed/doc which.",
+					 record, or a human declined it — ask GET /fed/doc which.",
 				),
 			)
 			.status(StatusCode::NOT_FOUND),
@@ -317,7 +316,7 @@ pub async fn post_join_approve(
 	db.wlock().del_join(&user_claims.user, id).ok();
 	auth::serve::conf().notify_saved();
 	info!(
-		"Node '{}' enrolled at {} by {} \u{2014} placement doc epoch {}",
+		"Box '{}' enrolled at {} by {} \u{2014} record epoch {}",
 		approved.node,
 		approved.tier.as_str(),
 		user_claims.user,

@@ -44,8 +44,8 @@ pub struct DBAuth {
 	/// nodes: one record, one secret mechanism, one burn (see
 	/// [`invite::InviteKind`]).
 	pub invites: HashMap<InviteId, Invite>,
-	/// Invite Id -> a node that redeemed its secret and is waiting for a
-	/// human holding root to sign it into the placement doc.
+	/// Invite Id -> a box that redeemed its secret and is waiting for a
+	/// human holding root to sign it into the record.
 	///
 	/// Ordered, unlike the invites: this is a list a person approves from,
 	/// and a list that reshuffles between two page loads is a list somebody

@@ -120,6 +120,7 @@ fn join(node_pk: [u8; 32], grant: NodeGrant) -> Join {
 		name: Doc::node_name(&node_pk),
 		node_pk,
 		addrs: vec![],
+		household: String::new(),
 		grant,
 		issuer: "john12".into(),
 		at: 0,

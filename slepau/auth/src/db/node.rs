@@ -1,17 +1,17 @@
-//! **The join ceremony, DB half.** Node invites and the joins they become.
+//! **The join ceremony, DB half.** Box invites and the joins they become.
 //!
 //! Three steps, and each one is a different person doing a different thing:
 //!
 //! ```text
 //! 1. mint     a human holding root hands out a link  → Invite{kind: Node}
 //! 2. redeem   the joining box presents it, with the  → Join (secret burned)
-//!             node key it minted for itself
-//! 3. approve  a human holding root signs epoch+1     → the doc  (crate::fed)
+//!             box key it minted for itself
+//! 3. approve  a human holding root signs epoch+1     → the record (crate::fed)
 //! ```
 //!
-//! Only step 3 touches the placement doc, and it lives in [`crate::fed`]
+//! Only step 3 touches the record, and it lives in [`crate::fed`]
 //! with the root key. Everything here is bookkeeping — deliberately, because
-//! a redemption that *also* enrolled a node would mean whoever holds the
+//! a redemption that *also* enrolled a box would mean whoever holds the
 //! link decides who is in the family, and the link travels by text message.
 //!
 //! ## The secret burns at step 2, not step 3
@@ -24,7 +24,7 @@
 //!
 //! ## The box doesn't name itself
 //!
-//! [`Join::name`] is derived from the node key with
+//! [`Join::name`] is derived from the box key with
 //! [`Doc::node_name`] — one quint, and the first quint of every ID that box
 //! will ever mint. A box that picked its own name could pick one already
 //! minting IDs somewhere else.
@@ -43,14 +43,14 @@ use super::{
 
 /// Most addresses a joining box may list, and the longest each may be.
 ///
-/// Bounded because these land in the placement doc, which crosses the wire
-/// whole and has a size ceiling (`common::wire::WIRE_MAX_BYTES`): a box that
-/// could list a hundred addresses could make the doc undeliverable to
-/// everyone else.
+/// Bounded because these land in the record, which crosses the wire whole
+/// and has a size ceiling (`common::wire::WIRE_MAX_BYTES`): a box that could
+/// list a hundred addresses could make the record undeliverable to everyone
+/// else.
 const ADDRS_MAX: usize = 4;
 const ADDR_LEN_MAX: usize = 200;
 
-/// What the keeper posts to mint a node invite.
+/// What the keeper posts to mint a box invite.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct NodeInviteSet {
@@ -69,7 +69,7 @@ pub struct NodeInviteSecret {
 	pub expires: u64,
 }
 
-/// What listing a node invite shows. Never the secret, not even its hash.
+/// What listing a box invite shows. Never the secret, not even its hash.
 #[derive(Serialize)]
 pub struct NodeInviteView {
 	pub id: InviteId,
@@ -92,36 +92,61 @@ impl From<&Invite> for NodeInviteView {
 }
 
 /// What the joining box posts to redeem its link.
+///
+/// The record's invite is `{root, secret, at?}`: no id, no tier, at most
+/// one address. The admin screen's blob carries an id and a tier besides,
+/// so every field here is at home whether the paste named it or not.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct JoinRequest {
-	pub id: InviteId,
+	/// The invite id, when the paste carried one. The admin screen's blob
+	/// does, and then one lookup finds the link. The record's blob doesn't,
+	/// and then the secret itself is the lookup — see
+	/// [`DBAuth::node_invite_by_secret`].
+	pub id: Option<InviteId>,
 	pub secret: String,
-	/// The public half of the node key the box minted for itself. It never
-	/// sends the secret half, and this node never asks for one.
+	/// The public half of the box key it minted for itself. It never sends
+	/// the secret half, and this box never asks for one.
 	pub node_pk: String,
-	/// Where to dial it back. May be empty: a box behind NAT is reached
-	/// through its lasna address or not at all, and the doc says so by
-	/// listing nothing.
+	/// Where to dial it back, in the record's word. May be empty: a box
+	/// behind NAT is reached through its lasna address or not at all, and
+	/// the record says so by listing nothing.
+	pub at: Vec<String>,
+	/// The same list under the spelling a joiner of an older generation
+	/// posts. Read only when `at` is empty; `talebox`'s `join_body` carries
+	/// both so a fresh box can still join an older root box.
 	pub addrs: Vec<String>,
+	/// The household the box says it lives in. Empty from an older joiner,
+	/// and then the invite's suggested one is the fallback
+	/// ([`Join::household`]).
+	pub household: String,
 }
 
 /// A box that presented a valid enrollment secret and is waiting for a
-/// human holding root to sign it into the doc.
+/// human holding root to sign it into the record.
 ///
-/// A record, not a doc change: nothing here has moved a pen, joined a
+/// A booking, not a record change: nothing here has moved a pen, joined a
 /// federation, or handed over a key.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Join {
 	/// The invite's id, so the quint on the approver's screen is the quint
 	/// on the link they handed out.
 	pub id: InviteId,
-	/// One quint, derived from the node key. See the module docs.
+	/// One quint, derived from the box key. See the module docs.
 	pub name: String,
 	#[serde(with = "hex::serde")]
 	pub node_pk: [u8; 32],
 	pub addrs: Vec<String>,
-	/// The tier the invite offered, carried forward unchanged.
+	/// The word the box posted about where it lives. Empty on a join from an
+	/// older joiner, or replayed from a log from before the field existed;
+	/// [`Join::household`] falls back to the invite's suggestion then.
+	#[serde(default)]
+	pub household: String,
+	/// The tier the invite offered. Its household is the **effective** word:
+	/// the box's own when it posted one, otherwise the offer. The approval
+	/// screen reads this field, and the click has to sign what the screen
+	/// says, so the queue carries the word the record will — never the
+	/// suggestion the box overruled.
 	pub grant: NodeGrant,
 	/// Admin that minted the invite, for the audit trail.
 	pub issuer: String,
@@ -130,13 +155,30 @@ pub struct Join {
 	pub at: u64,
 }
 
+impl Join {
+	/// **The household the record should carry.** The box is the authority
+	/// on where it lives; the invite only ever suggested one. A join that
+	/// posted none (an older joiner) falls back to the suggestion, which
+	/// minting has required to be non-empty since before this field existed.
+	pub fn household(&self) -> &str {
+		let posted = self.household.trim();
+		if posted.is_empty() {
+			self.grant.household.trim()
+		} else {
+			posted
+		}
+	}
+}
+
 impl DBAuth {
 	/// Mints a single-use node enrollment link.
 	///
-	/// The household is required rather than defaulted: `spread` counts
-	/// households, so a node without one is a node the pool cannot honestly
-	/// place a second copy away from — and `Doc::check` would refuse the
-	/// signature later, after the link had already been handed out.
+	/// The household is required rather than defaulted: `facts` and `blobs`
+	/// count households, so a box without one is a box the pool cannot
+	/// honestly place a second copy away from — and `Doc::check` would refuse
+	/// the signature later, after the link had already been handed out. It is
+	/// a *suggestion* now: the joining box posts its own household with its
+	/// join, and that is what the approval signs.
 	pub fn new_node_invite(
 		&mut self,
 		keeper: &str,
@@ -146,9 +188,9 @@ impl DBAuth {
 		let household = v.grant.household.trim().to_owned();
 		if household.is_empty() {
 			return Err(DbError::Custom(
-				"A node needs a household \u{2014} the unit `spread` counts. Two copies \
-				 in one house are one fire, so a box with no house can't be counted \
-				 away from another."
+				"A box needs a household \u{2014} the unit `facts` and `blobs` count. Two \
+				 copies in one house are one fire, so a box with no house can't be \
+				 counted away from another."
 					.into(),
 			));
 		}
@@ -231,47 +273,87 @@ impl DBAuth {
 	///
 	/// One `&mut self` call, exactly like [`DBAuth::redeem_invite`], so two
 	/// boxes racing the same link produce one join and one refusal rather
-	/// than two nodes claiming one invite's tier.
+	/// than two boxes claiming one invite's tier.
+	///
+	/// The link is found by its id when the paste carried one, and by its
+	/// secret alone when it didn't — the record's invite has no id.
 	pub fn redeem_node_invite(&mut self, v: JoinRequest) -> Result<Join, DbError> {
 		let now = get_secs();
 		let node_pk = parse_node_pk(&v.node_pk)?;
-		let addrs = clean_addrs(v.addrs)?;
+		let at = if v.at.is_empty() { v.addrs } else { v.at };
+		let addrs = clean_addrs(at)?;
 
-		let (grant, issuer) = {
-			let invite = self.invites.get(&v.id).ok_or(DbError::NotFound)?;
-			if invite.expired(now) || invite.kind != InviteKind::Node {
-				return Err(DbError::NotFound);
-			}
-			invite.verify(&v.secret)?;
-			(invite.node.clone(), invite.issuer.to_owned())
+		let (id, grant, issuer) = match v.id {
+			Some(id) => {
+				let invite = self.invites.get(&id).ok_or(DbError::NotFound)?;
+				if invite.expired(now) || invite.kind != InviteKind::Node {
+					return Err(DbError::NotFound);
+				}
+				invite.verify(&v.secret)?;
+				(id, invite.node.clone(), invite.issuer.to_owned())
+			},
+			None => self.node_invite_by_secret(&v.secret, now)?,
 		};
 
-		let join = Join {
-			id: v.id,
+		let mut join = Join {
+			id,
 			name: Doc::node_name(&node_pk),
 			node_pk,
 			addrs,
+			household: v.household.trim().to_owned(),
 			grant,
 			issuer,
 			at: now,
 		};
+		// **The screen and the click agree.** The approval screen reads
+		// `grant.household`, and the click must sign what the screen says. The
+		// box's posted word is the authority, so when it posted one it becomes
+		// the household the queue carries — the offer it overrides stays only
+		// in the mint the admin handed out.
+		if !join.household.is_empty() {
+			join.grant.household = join.household.clone();
+		}
 
 		// Burned. Same write lock as the verify above it.
-		self.invites.remove(&v.id);
+		self.invites.remove(&join.id);
 		self.joins.insert(join.id, join.clone());
 		self.commit(
 			Rows {
-				invites_del: vec![v.id],
+				invites_del: vec![join.id],
 				joins_put: vec![join.clone()],
 				..Default::default()
 			},
 			vec![Op::NodeInviteRedeem {
-				id: v.id,
+				id: join.id,
 				join: Box::new(join.clone()),
 			}],
 			&join.name,
 		);
 		Ok(join)
+	}
+
+	/// **The link a bare secret belongs to** — the record's `{root, secret,
+	/// at?}` has no id, so the secret is the lookup.
+	///
+	/// One argon2 verify per live node link. Minting prunes the dead ones
+	/// and a family hands out a handful at a time, so this is the same check
+	/// the id path does once, paid per candidate instead of once. Not-found
+	/// and wrong-secret are the same answer, deliberately: a bare-secret
+	/// redeemer has no id to be wrong about.
+	fn node_invite_by_secret(
+		&self,
+		secret: &str,
+		now: u64,
+	) -> Result<(InviteId, NodeGrant, String), DbError> {
+		let found = self
+			.invites
+			.values()
+			.filter(|i| i.kind == InviteKind::Node && !i.expired(now))
+			.find(|i| i.verify(secret).is_ok());
+		match found {
+			Some(invite) => Ok((invite.id, invite.node.clone(), invite.issuer.to_owned())),
+			None => Err(DbError::NotFound),
+		}
 	}
 
 	/// Joins waiting on a human, oldest first — the order a queue is worked.
@@ -330,7 +412,7 @@ fn parse_node_pk(v: &str) -> Result<[u8; 32], DbError> {
 	let mut out = [0u8; 32];
 	hex::decode_to_slice(v.trim(), &mut out).map_err(|_| {
 		DbError::Custom(
-			"A node key is 32 bytes of hex \u{2014} the public half the joining box \
+			"A box key is 32 bytes of hex \u{2014} the public half the joining box \
 			 minted for itself."
 				.into(),
 		)

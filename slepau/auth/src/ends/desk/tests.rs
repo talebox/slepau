@@ -109,10 +109,11 @@ async fn the_desk_answers_the_queue_the_links_and_the_house() {
 	node_link(&db, "john12", 60 * 60 * 3);
 	db.wlock()
 		.redeem_node_invite(JoinRequest {
-			id: spent.parse().unwrap(),
+			id: Some(spent.parse().unwrap()),
 			secret,
 			node_pk: "07".repeat(32),
-			addrs: vec!["10.0.0.9:4000".into()],
+			at: vec!["10.0.0.9:4000".into()],
+			..Default::default()
 		})
 		.unwrap();
 
@@ -182,10 +183,11 @@ async fn every_admin_sees_the_houses_links_and_none_of_the_boxes() {
 	let (spent, secret) = node_link(&db, "john12", 60 * 60 * 3);
 	db.wlock()
 		.redeem_node_invite(JoinRequest {
-			id: spent.parse().unwrap(),
+			id: Some(spent.parse().unwrap()),
 			secret,
 			node_pk: "09".repeat(32),
-			addrs: vec!["10.0.0.11:4000".into()],
+			at: vec!["10.0.0.11:4000".into()],
+			..Default::default()
 		})
 		.unwrap();
 

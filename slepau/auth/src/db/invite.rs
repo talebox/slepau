@@ -19,7 +19,7 @@
 //! would have had the concurrency test.
 //!
 //! What differs is only what the invite *carries*: a member invite names
-//! the claims the member starts with; a node invite carries a
+//! the claims the member starts with; a box invite carries a
 //! [`NodeGrant`] — the tier the human is offering.
 
 use std::collections::BTreeMap;
@@ -66,27 +66,30 @@ pub enum InviteKind {
 	/// Resets an existing member's password, so the help desk never
 	/// learns it.
 	Reset,
-	/// Enrolls a **box**, at a tier. Redeemed by the joining node with the
-	/// node key it minted itself, not by a browser with a password — see
+	/// Enrolls a **box**, at a tier. Redeemed by the joining box with the
+	/// box key it minted itself, not by a browser with a password — see
 	/// [`super::node`].
 	Node,
 }
 
-/// What a node invite offers the box that redeems it.
+/// What a box invite offers the box that redeems it.
 ///
 /// Held on the *invite* rather than decided at approval time, on purpose:
 /// the tier a human offered when they handed out the link is the tier they
 /// are later asked to sign. An invite that says "blind holder" and approves
 /// as a member is the custody line breaking quietly, in the one place
-/// nobody re-reads.
+/// nobody re-reads. The household is a *suggestion*: the joining box posts
+/// its own word with the join, and the approval signs that one.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(default)]
 pub struct NodeGrant {
 	/// Key possession, and nothing else.
 	pub tier: Tier,
-	/// The unit `spread` counts. Two copies in one house are one fire.
+	/// The unit `facts` and `blobs` count. Two copies in one house are one
+	/// fire. A suggestion: the box's own posted household wins at approval.
 	pub household: String,
-	/// Relative share of new blobs. `0` enrolls a box and gives it none.
+	/// Relative share of the address space. `0` enrolls a box and gives it
+	/// none.
 	pub weight: u32,
 	/// Drives away. Excluded from placement entirely: **pins hold, never
 	/// count**.
@@ -126,7 +129,7 @@ pub struct Invite {
 	/// Claims — `caps` and `home` included — the redeemed user starts with.
 	#[serde(default)]
 	pub claims: BTreeMap<String, Value>,
-	/// What a node invite offers. Skipped when it is the default, so a
+	/// What a box invite offers. Skipped when it is the default, so a
 	/// member invite still serializes to exactly the bytes it always did.
 	#[serde(default, skip_serializing_if = "NodeGrant::is_default")]
 	pub node: NodeGrant,
@@ -228,7 +231,7 @@ impl From<&Invite> for InviteView {
 /// Both kinds in one row because the desk's question is *what promises are
 /// burning down*, and a fuse doesn't care what it enrols. What a row says
 /// about its target does differ — a member invite names maybe a name, a
-/// node invite names the tier and household it offers — so both are here
+/// a box invite names the tier and household it offers — so both are here
 /// and the absent one is the answer for the other kind.
 #[derive(Serialize)]
 pub struct DeskInvite {
@@ -236,7 +239,7 @@ pub struct DeskInvite {
 	pub kind: InviteKind,
 	/// The name the admin picked, when they picked one.
 	pub user: String,
-	/// What a node invite offers. Absent on a member invite.
+	/// What a box invite offers. Absent on a member invite.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub grant: Option<NodeGrant>,
 	pub issuer: String,
@@ -311,7 +314,7 @@ impl DBAuth {
 			},
 			InviteKind::Node => {
 				return Err(DbError::Custom(
-					"A node invite enrolls a box in the federation, not a person. Mint \
+					"A box invite enrolls a box in the federation, not a person. Mint \
 					 it from the federation screen."
 						.into(),
 				));
@@ -384,7 +387,7 @@ impl DBAuth {
 	/// `invites` is a `HashMap`, so equal expiries would otherwise come back
 	/// in whatever order the map felt like.
 	///
-	/// **A node invite is only in an admin's list if they can revoke it, and
+	/// **A box invite is only in an admin's list if they can revoke it, and
 	/// they can't**: enrolling a box is the keeper's (docs/auth_super.md,
 	/// Decision 3). The kind is dropped here rather than hidden on the
 	/// screen, so no answer this door gives carries a row its caller would
@@ -440,7 +443,7 @@ impl DBAuth {
 			return Err(DbError::NotFound);
 		}
 		invite.verify(secret)?;
-		// A node invite is redeemed by a box on `/fed/join`, never peeked by
+		// A box invite is redeemed by a box on `/fed/join`, never peeked by
 		// a browser — the landing page has nothing to say about one.
 		if invite.kind == InviteKind::Node {
 			return Err(DbError::NotFound);

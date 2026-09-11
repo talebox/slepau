@@ -712,10 +712,10 @@ fn a_node_invite_is_single_use_under_concurrency() {
 			std::thread::spawn(move || {
 				db.wlock()
 					.redeem_node_invite(JoinRequest {
-						id,
+						id: Some(id),
 						secret,
 						node_pk: hex::encode(node_key(i + 1)),
-						addrs: vec![],
+						..Default::default()
 					})
 					.is_ok()
 			})
@@ -741,10 +741,11 @@ fn a_node_invite_carries_its_tier_to_the_join() {
 
 	let join = db
 		.redeem_node_invite(JoinRequest {
-			id,
+			id: Some(id),
 			secret,
 			node_pk: hex::encode(node_key(9)),
-			addrs: vec!["  https://south.example:4000 ".into(), "  ".into()],
+			at: vec!["  https://south.example:4000 ".into(), "  ".into()],
+			..Default::default()
 		})
 		.unwrap();
 
@@ -756,7 +757,132 @@ fn a_node_invite_carries_its_tier_to_the_join() {
 		"the box doesn't get to pick its own name"
 	);
 	assert_eq!(join.addrs, vec!["https://south.example:4000"]);
+	assert_eq!(
+		join.household(),
+		"south",
+		"a join that posted no word falls back to the invite's suggestion"
+	);
 	assert_eq!(db.get_joins("john12").unwrap().len(), 1);
+}
+
+/// **The box's own word beats the invite's suggestion.** The admin minting
+/// the link is guessing where the box lives; the box knows. The invitation's
+/// household is what an older joiner's silence falls back to, and nothing
+/// more.
+#[test]
+fn the_boxs_own_household_beats_the_invites_suggestion() {
+	let mut db = household();
+	let (id, secret) = node_invite(&mut db, Tier::Member);
+
+	let join = db
+		.redeem_node_invite(JoinRequest {
+			id: Some(id),
+			secret,
+			node_pk: hex::encode(node_key(11)),
+			household: "  cousins \n".into(),
+			..Default::default()
+		})
+		.unwrap();
+
+	assert_eq!(
+		join.household, "cousins",
+		"trimmed, as the record will carry it"
+	);
+	assert_eq!(join.household(), "cousins");
+	assert_eq!(
+		join.grant.household, "cousins",
+		"the queue carries the effective word — the approval screen reads \
+		 `grant.household`, and the click signs what the screen says"
+	);
+}
+
+/// **The record's invite has no id** (`{root, secret, at?}`), so the secret
+/// is the lookup: one verify per live link instead of one lookup by id. The
+/// join comes out under the invite's real id, which is what the approval and
+/// the desk screen key on.
+#[test]
+fn a_bare_secret_finds_its_link_without_an_id() {
+	let mut db = household();
+	let (id, secret) = node_invite(&mut db, Tier::Member);
+	// A second live link, so the scan has to pick the right one.
+	let (_, other_secret) = node_invite(&mut db, Tier::Blind);
+
+	let join = db
+		.redeem_node_invite(JoinRequest {
+			id: None,
+			secret: secret.clone(),
+			node_pk: hex::encode(node_key(13)),
+			household: "east".into(),
+			..Default::default()
+		})
+		.unwrap();
+
+	assert_eq!(join.id, id, "the join is booked under the link's real id");
+	assert_eq!(join.grant.tier, Tier::Member);
+	assert!(
+		!db.invites.values().any(|i| i.verify(&secret).is_ok()),
+		"the secret burned"
+	);
+	assert!(
+		db.invites.values().any(|i| i.verify(&other_secret).is_ok()),
+		"the other link is untouched"
+	);
+}
+
+/// A bare secret that belongs to nothing is the same refusal as a wrong
+/// secret with an id — there is no id to be wrong about.
+#[test]
+fn a_bare_secret_that_matches_nothing_is_refused() {
+	let mut db = household();
+	let (id, _) = node_invite(&mut db, Tier::Member);
+	assert!(
+		db.redeem_node_invite(JoinRequest {
+			id: None,
+			secret: "not the secret".into(),
+			node_pk: hex::encode(node_key(15)),
+			..Default::default()
+		})
+		.is_err()
+	);
+	assert!(
+		db.invites.contains_key(&id),
+		"a bounced attempt burns nothing"
+	);
+}
+
+/// The address rides under both spellings: `at` is the record's word, and
+/// `addrs` is what a root box of an older generation reads from a fresh
+/// joiner's body. Either alone is a whole address list.
+#[test]
+fn the_join_reads_at_and_the_old_addrs() {
+	let mut db = household();
+	let (id, secret) = node_invite(&mut db, Tier::Member);
+
+	let at: JoinRequest = serde_json::from_value(json!({
+		"id": id.to_string(),
+		"secret": secret,
+		"node_pk": hex::encode(node_key(17)),
+		"at": ["https://at.example:4000"],
+		"household": "east",
+	}))
+	.unwrap();
+	let join = db.redeem_node_invite(at).unwrap();
+	assert_eq!(join.addrs, vec!["https://at.example:4000"]);
+
+	let (id, secret) = node_invite(&mut db, Tier::Member);
+	let addrs: JoinRequest = serde_json::from_value(json!({
+		"id": id.to_string(),
+		"secret": secret,
+		"node_pk": hex::encode(node_key(19)),
+		"addrs": ["https://addrs.example:4000"],
+	}))
+	.unwrap();
+	let join = db.redeem_node_invite(addrs).unwrap();
+	assert_eq!(
+		join.addrs,
+		vec!["https://addrs.example:4000"],
+		"an older joiner's spelling still lands"
+	);
 }
 
 #[test]
@@ -784,19 +910,19 @@ fn a_node_invite_needs_a_household_and_a_real_key() {
 	let (id, secret) = node_invite(&mut db, Tier::Member);
 	assert!(
 		db.redeem_node_invite(JoinRequest {
-			id,
+			id: Some(id),
 			secret: secret.clone(),
 			node_pk: hex::encode([0u8; 32]),
-			addrs: vec![],
+			..Default::default()
 		})
 		.is_err()
 	);
 	assert!(
 		db.redeem_node_invite(JoinRequest {
-			id,
+			id: Some(id),
 			secret,
 			node_pk: "not hex".into(),
-			addrs: vec![],
+			..Default::default()
 		})
 		.is_err()
 	);

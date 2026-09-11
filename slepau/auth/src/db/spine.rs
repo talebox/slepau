@@ -657,10 +657,11 @@ mod tests {
 			.unwrap();
 		old
 			.redeem_node_invite(JoinRequest {
-				id: minted.id,
+				id: Some(minted.id),
 				secret: minted.secret,
 				node_pk: node_key(7),
-				addrs: vec![],
+				household: "cousins".into(),
+				..Default::default()
 			})
 			.unwrap();
 		old.new_user("nina", "nina's pass", Role::Member).unwrap();
@@ -763,10 +764,11 @@ mod tests {
 			.unwrap();
 		let join = db
 			.redeem_node_invite(JoinRequest {
-				id: minted.id,
+				id: Some(minted.id),
 				secret: minted.secret,
 				node_pk: node_key(9),
-				addrs: vec![],
+				household: "cousins".into(),
+				..Default::default()
 			})
 			.unwrap();
 		db.del_join("john12", join.id).unwrap();

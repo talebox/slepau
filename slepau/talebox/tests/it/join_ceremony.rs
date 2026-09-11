@@ -73,8 +73,16 @@ fn invite(box_: &Node, cookie: &str, tier: &str, household: &str) -> String {
 /// The joining box: first-boot gate on, `2` for "join an existing household",
 /// then the invite. Returns as soon as the join is booked, so the test can go
 /// be the admin.
+///
+/// `POOL_HOUSEHOLD` is set per joiner rather than inherited: the test process
+/// carries the dev shell's env (`agent test` loads `config/dev.toml`), and a
+/// household that leaks in from the shell is one the assertion below cannot
+/// tell apart from the box's own word.
 fn joiner(test: &str, invite: &str, extra: &[(&str, &str)]) -> Node {
-	let mut spawn = Spawn::new("join", test).first_boot(true).interactive();
+	let mut spawn = Spawn::new("join", test)
+		.first_boot(true)
+		.interactive()
+		.env("POOL_HOUSEHOLD", "south");
 	for (key, value) in extra {
 		spawn = spawn.env(key, value);
 	}
@@ -114,6 +122,22 @@ fn approve(box_: &Node, cookie: &str) -> serde_json::Value {
 	);
 	assert_eq!(status, 200, "approving {id}:\n{res}");
 	json(&res)
+}
+
+/// A box's entry in the signed record, **parsed and checked** rather than
+/// string-matched: `Doc::from_toml` runs `Doc::check`, so asking this
+/// question also asks whether the ceremony signed a record it would then
+/// refuse — a blind root, an empty household, nobody dialable.
+fn entry(box_: &Node, name: &str) -> common::federation::BoxEntry {
+	let body = box_.signed_doc().unwrap()["doc"]
+		.as_str()
+		.expect("the envelope carries the record's TOML")
+		.to_owned();
+	common::federation::Doc::from_toml(&body)
+		.expect("the signed record parses and passes its own checks")
+		.node(name)
+		.expect("the record names the box")
+		.clone()
 }
 
 // ── the ceremony ───────────────────────────────────────────────────────
@@ -168,7 +192,10 @@ fn a_pasted_invite_and_one_click_enrol_a_second_box() {
 		approved["tier"], "member",
 		"the tier rode inside the invite"
 	);
-	assert_eq!(approved["household"], "south");
+	assert_eq!(
+		approved["household"], "south",
+		"the box posted its own word, and this one is `south`"
+	);
 
 	// And the joiner takes the doc over HTTP, because the wire's handshake
 	// wants a doc on both sides and this is the box that has none.
@@ -194,6 +221,23 @@ fn a_pasted_invite_and_one_click_enrol_a_second_box() {
 		body.contains(name),
 		"the doc has to name the box it enrolled: {body}"
 	);
+
+	// The record the ceremony wrote: caps as booleans, a share from the
+	// grant, the household the box posted, and the door the join carried
+	// (FED-11). `entry` parses with `check`, so this also proves the
+	// ceremony could not sign a record it would then refuse.
+	let enrolled = entry(&south, name);
+	assert_eq!(enrolled.household, "south", "the posted word, as carried");
+	assert_eq!(
+		enrolled.at,
+		vec![south.door()],
+		"the join posted this box's own door"
+	);
+	assert!(
+		!enrolled.root && !enrolled.blind && !enrolled.mobile,
+		"a member grant is neither root nor blind, and rides no flags"
+	);
+	assert_eq!(enrolled.share, 1, "the grant's weight is the entry's share");
 
 	// And a wire forms with no operator's hand (FED-11): the doc names north's
 	// door, so south dials it, and beacons flow both ways from there.
@@ -235,6 +279,118 @@ fn a_member_logs_in_without_a_ceremony() {
 		before,
 		"logging in must never touch the doc \u{2014} that is the whole difference \
 		 between a ceremony and a login"
+	);
+}
+
+/// **The household in the record is the joining box's own word.** The admin
+/// minted the link saying `south`, because that is where they thought the box
+/// would live; the box says `cousins`. The box knows where it lives, so the
+/// approval signs `cousins` — and the doc's own `check` is what says the
+/// record is still a record.
+#[test]
+fn the_household_is_the_joiners_own_word_not_the_invites() {
+	let north = north("household");
+	let cookie = admin_cookie(&north);
+	let link = invite(&north, &cookie, "member", "south");
+
+	let mut south = joiner("household_joiner", &link, &[("POOL_HOUSEHOLD", "cousins")]);
+	south.wait_for_line("needs to approve", CEREMONY);
+	// The approval screen reads `grant.household` off the queue; what it
+	// displays has to be what the click signs.
+	let waiting = joins(&north, &cookie);
+	assert_eq!(
+		waiting[0]["grant"]["household"], "cousins",
+		"the screen shows the box's own word, not the invite's suggestion: {waiting:?}"
+	);
+	let approved = approve(&north, &cookie);
+	assert_eq!(
+		approved["household"], "cousins",
+		"the posted household is what the click signed: {approved}"
+	);
+	assert!(
+		until(CEREMONY, || south.epoch() == Some(2)),
+		"the joiner takes the record"
+	);
+	let name = approved["node"].as_str().unwrap();
+	assert_eq!(
+		entry(&south, name).household,
+		"cousins",
+		"and the record carries it"
+	);
+}
+
+/// **The record's invite is three fields, and a box that pasted one joins.**
+/// `{root, secret, at?}` has no id, so the root box finds the link by its
+/// secret; the joiner has no id to poll a decline with, so it simply watches
+/// `/fed/doc` until the click lands. This is the shape `docs/family.md`
+/// names, end to end.
+#[test]
+fn a_three_field_invite_joins_without_an_id() {
+	let north = north("spec_blob");
+	let cookie = admin_cookie(&north);
+	let mint = mint(&north, &cookie, "member", "south");
+	let link = j!({
+		"root": mint["root"],
+		"secret": mint["secret"],
+		"at": mint["addrs"][0],
+	})
+	.to_string();
+
+	let mut south = joiner("spec_blob_joiner", &link, &[]);
+	south.wait_for_line("needs to approve", CEREMONY);
+	let waiting = joins(&north, &cookie);
+	assert_eq!(
+		waiting.len(),
+		1,
+		"the bare secret booked the join: {waiting:?}"
+	);
+	assert!(
+		waiting[0]["id"].as_str().is_some_and(|id| !id.is_empty()),
+		"the booking is keyed under the link's real id, never the absent one: {waiting:?}"
+	);
+	let approved = approve(&north, &cookie);
+	assert_eq!(approved["tier"], "member");
+	assert!(
+		until(CEREMONY, || south.epoch() == Some(2)),
+		"a joiner with no id still takes the record by polling /fed/doc:\n{}",
+		south.output()
+	);
+	assert!(!south.file("join.pending").is_file());
+}
+
+/// **An invite with no address is refused where a door is needed.** `at?` is
+/// optional in the record's words, and there is no directory to find a family
+/// by its root key yet, so the refusal says what to ask for — and it fires
+/// before `join.pending` is written, so a refused invite leaves nothing to
+/// poll and nothing booked.
+#[test]
+fn an_invite_without_an_address_is_refused_and_books_nothing() {
+	let north = north("no_addr_invite");
+	let cookie = admin_cookie(&north);
+	let mint = mint(&north, &cookie, "member", "south");
+	// The record's invite, minus the optional address.
+	let link = j!({"root": mint["root"], "secret": mint["secret"]}).to_string();
+
+	let mut south = joiner("no_addr_joiner", &link, &[(
+		"TALEBOX_JOIN_TIMEOUT_SECS",
+		"5",
+	)]);
+	let (ok, out) = south.wait_out();
+	assert!(
+		!ok,
+		"there is nowhere to post, so this box must not pretend to join:\n{out}"
+	);
+	assert!(
+		out.contains("doesn't say where to call"),
+		"the refusal has to say what the invite is missing:\n{out}"
+	);
+	assert!(
+		!south.file("join.pending").is_file(),
+		"nothing was half-written for a resume to find"
+	);
+	assert!(
+		joins(&north, &cookie).is_empty(),
+		"a box with nothing to call booked nothing"
 	);
 }
 

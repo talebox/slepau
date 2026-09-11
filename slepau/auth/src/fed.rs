@@ -2,10 +2,10 @@
 //! signature behind each.
 //!
 //! ```text
-//! join     a blank box becomes a node      → epoch+1, at the offered tier
-//! flip     a dataset changes owner         → epoch+1, or a refusal
-//! pin      a node keeps extra copies       → epoch+1, no pen moves
-//! handover another box may sign the doc    → epoch+1, and a key you carry
+//! join     a blank box becomes a box        → epoch+1, at the offered tier
+//! flip     a dataset changes owner          → epoch+1, or a refusal
+//! pin      a box keeps extra copies         → epoch+1, no pen moves
+//! handover another box may sign the record  → epoch+1, and a key you carry
 //! ```
 //!
 //! The mechanism is entirely [`common::federation`]; this module is thin on
@@ -149,13 +149,13 @@ impl From<DbError> for Refused {
 }
 
 impl From<PoolError> for Refused {
-	fn from(v: PoolError) -> Self { Self::new("the placement doc", v.to_string()) }
+	fn from(v: PoolError) -> Self { Self::new("the record", v.to_string()) }
 }
 
 // ── the handle ─────────────────────────────────────────────────────────
 
-/// This box's end of the placement doc: the doc in force, the root key that
-/// can sign the next one, and the wire that would carry it.
+/// This box's end of the record: the record in force, the root key that can
+/// sign the next one, and the wire that would carry it.
 ///
 /// Always present as an axum extension, even on a box that has no
 /// federation at all, so the screens get [`Ceremony::view`]'s explanation
@@ -254,7 +254,7 @@ impl Ceremony {
 		};
 		match Fed::open(pool_root, root) {
 			Ok(fed) => Self::sharing(Arc::new(fed.as_node(node_pk)), root_secret),
-			Err(err) => Self::none(format!("The placement doc here doesn't read: {err}")),
+			Err(err) => Self::none(format!("The record here doesn't read: {err}")),
 		}
 	}
 
@@ -392,9 +392,8 @@ impl Ceremony {
 		let fed = self.fed()?;
 		fed.doc().ok_or_else(|| {
 			Refused::new(
-				"the placement doc",
-				"There is no placement doc in force on this box, so there is nothing to \
-				 amend.",
+				"the record",
+				"There is no record in force on this box, so there is nothing to amend.",
 			)
 			.hint(
 				"`talebox doc init` writes the first one \u{2014} epoch 1, this box, root tier.",
@@ -413,16 +412,16 @@ impl Ceremony {
 			Ok(Some(key)) => Ok(key),
 			Ok(None) => Err(
 				Refused::new(
-					"signing the placement doc",
+					"signing the record",
 					format!(
 						"This box has no family root key at {:?}, so it cannot sign. That \
-						 is the design: the doc decides who is in the federation, so \
+						 is the design: the record decides who is in the federation, so \
 						 exactly one box holds the pen.",
 						self.root_secret
 					),
 				)
 				.hint(match self.root_nodes() {
-					names if names.is_empty() => "This doc names no root-tier node at all, \
+					names if names.is_empty() => "This record names no root-tier box at all, \
 					                              which means the key that signed it is off \
 					                              this federation \u{2014} in a recovery kit, \
 					                              most likely."
@@ -481,7 +480,7 @@ impl Ceremony {
 
 	// ── a. the join ceremony ─────────────────────────────────────────────
 
-	/// Everything a pasteable node invite needs beyond its secret.
+	/// Everything a pasteable invite needs beyond its secret.
 	pub fn invite_facts(&self) -> Result<InviteFacts, Refused> {
 		let doc = self.in_force()?;
 		let me = self.me();
@@ -498,8 +497,15 @@ impl Ceremony {
 		})
 	}
 
-	/// **The click is the doc signature.** Epoch+1, the new node at the tier
-	/// its invite offered, and nothing else moved.
+	/// **The click is the record signature.** Epoch+1, the new box at the tier
+	/// its invite offered, its own household and address from the join, and
+	/// nothing else moved.
+	///
+	/// The caps map straight onto the record: `Tier::Root` writes `root`,
+	/// `Tier::Blind` writes `blind`, a member writes neither, and the grant's
+	/// `mobile` rides as itself. The two booleans are one enum, so a blind box
+	/// can never be written as root — and [`Doc::check`] would refuse the
+	/// pair a fourth time if it somehow were.
 	pub fn approve(&self, join: &Join) -> Result<Approved, Refused> {
 		let doc = self.in_force()?;
 		let mut next = (*doc).clone();
@@ -508,7 +514,7 @@ impl Ceremony {
 			return Err(Refused::new(
 				"approving a join",
 				format!(
-					"That node key is already enrolled as '{name}'. Approving it twice \
+					"That box key is already enrolled as '{name}'. Approving it twice \
 					 would be two names for one box."
 				),
 			));
@@ -525,9 +531,26 @@ impl Ceremony {
 			));
 		}
 
+		// The box's own word, or the invite's suggestion when an older joiner
+		// posted none. An empty answer here would be a record `check` refuses
+		// *after* the click, so it is refused before the click has a signature
+		// to fail on.
+		let household = join.household();
+		if household.is_empty() {
+			return Err(Refused::new(
+				"approving a join",
+				format!(
+					"'{}' didn't say which household it lives in, and the invite \
+					 didn't suggest one. Ask the box to join again with \
+					 `POOL_HOUSEHOLD` set, or mint a fresh invite that names one.",
+					join.name
+				),
+			));
+		}
+
 		next.boxes.insert(join.name.clone(), BoxEntry {
 			key: join.node_pk,
-			household: join.grant.household.clone(),
+			household: household.to_owned(),
 			share: join.grant.weight,
 			at: join.addrs.clone(),
 			root: join.grant.tier == Tier::Root,
@@ -539,14 +562,14 @@ impl Ceremony {
 		});
 
 		let epoch = self.sign(&next)?;
-		// The key, by the tier the *signed* doc records — never the grant the
+		// The key, by the tier the *signed* record records — never the grant the
 		// screen showed. For a blind holder no message is built at all.
 		self.offer_family_key(&join.name);
 		let (delivered, why) = self.road_to(&join.name);
 		Ok(Approved {
 			node: join.name.clone(),
 			tier: join.grant.tier,
-			household: join.grant.household.clone(),
+			household: household.to_owned(),
 			epoch,
 			delivered,
 			why,
@@ -554,8 +577,9 @@ impl Ceremony {
 		})
 	}
 
-	/// **How the doc, and everything behind it, reaches a box just enrolled**
-	/// — the sentence the approval screen prints, and the bool beside it.
+	/// **How the record, and everything behind it, reaches a box just
+	/// enrolled** — the sentence the approval screen prints, and the bool
+	/// beside it.
 	///
 	/// The new box takes *this* doc at the door it is knocking on either way.
 	/// What is at stake is everything after it — beacons, heads, the family
@@ -568,7 +592,7 @@ impl Ceremony {
 			return (
 				false,
 				format!(
-					"No wire on this box, so the new document hasn't left it. '{name}' takes \
+					"No wire on this box, so the new record hasn't left it. '{name}' takes \
 					 it at the door it's knocking on; the other boxes need \
 					 <pool>/fed/doc.json copied over, or `talebox doc push` once a wire \
 					 is up."
@@ -585,7 +609,7 @@ impl Ceremony {
 			(Some(addr), _) => (
 				true,
 				format!(
-					"'{name}' takes this document at the door it's knocking on, then dials \
+					"'{name}' takes this record at the door it's knocking on, then dials \
 					 this box at {addr} \u{2014} the family key and everything after ride that \
 					 wire."
 				),
@@ -593,7 +617,7 @@ impl Ceremony {
 			(None, Some(addr)) => (
 				true,
 				format!(
-					"'{name}' takes this document at the door it's knocking on. This box has \
+					"'{name}' takes this record at the door it's knocking on. This box has \
 					 no address of its own, so it dials '{name}' at {addr} \u{2014} the family \
 					 key and everything after ride that wire."
 				),
@@ -602,7 +626,7 @@ impl Ceremony {
 				false,
 				format!(
 					"This box has no address yet, and neither does '{name}' \u{2014} the wire \
-					 can't form until one is signed in. '{name}' still takes this document \
+					 can't form until one is signed in. '{name}' still takes this record \
 					 at the door it's knocking on, but nothing rides after it: no beacons, \
 					 no heads, not the family key."
 				),

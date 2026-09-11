@@ -31,7 +31,6 @@ fn pasted(addr: &str, root: &str) -> String {
 		r#"{{"addr":"{addr}","root":"{root}","id":"babab-dabab","secret":"s3cret","tier":"member"}}"#
 	)
 }
-
 fn root_hex(byte: u8) -> String { hex::encode([byte; 32]) }
 
 // ── the invite a human pastes ──────────────────────────────────────────
@@ -48,6 +47,29 @@ fn the_invite_the_admin_screen_writes_is_the_invite_this_box_reads() {
 	assert_eq!(invite.tier, "member");
 }
 
+/// **The record's invite is three fields.** `docs/family.md`: *"Invites are
+/// now `{root, secret, at?}`"* — the root public key, a one-time secret, and
+/// optionally one address. The id and tier the admin screen adds are extras
+/// this box may use, never things it requires: a blob with neither parses,
+/// and `at` is the record's spelling of the address.
+#[test]
+fn the_records_invite_is_root_secret_and_maybe_one_address() {
+	let root = root_hex(7);
+	let bare = format!(r#"{{"root":"{root}","secret":"s3cret"}}"#);
+	let invite = Invite::parse(&bare).expect("root and secret are the whole invite");
+	assert_eq!(invite.root, root);
+	assert_eq!(invite.secret, "s3cret");
+	assert_eq!(invite.id, "", "no id is a legal invite, not an error");
+	assert_eq!(invite.door(), None, "and no address is a legal invite too");
+
+	let with_door =
+		format!(r#"{{"root":"{root}","secret":"s3cret","at":"https://north.example"}}"#);
+	let invite = Invite::parse(&with_door).expect("the record's `at?` parses");
+	assert_eq!(invite.door(), Some("https://north.example"));
+	assert_eq!(invite.id, "", "still no id, and that stays legal");
+	assert_eq!(invite.tier, "", "and no tier");
+}
+
 /// A blob copied out of a terminal keeps whatever whitespace the terminal
 /// wrapped it in. Trimming is the parse's job, not the human's.
 #[test]
@@ -56,14 +78,16 @@ fn a_pasted_invite_survives_the_whitespace_a_copy_adds() {
 	assert!(Invite::parse(&format!("  {text}\n")).is_ok());
 }
 
-/// `tier` is `#[serde(default)]`, so an older screen's four-field blob still
-/// works. The three that are not defaulted must stay not-defaulted: a blob
-/// missing `root` would otherwise pin the empty key and refuse every doc with a
-/// message about the wrong thing.
+/// `root` and `secret` are the two fields that cannot default. Everything
+/// else may: `id` and `tier` are the admin screen's extras, and `addr` is the
+/// record's optional `at?` — its absence is a refusal where a door is needed
+/// ([`post_join`]), never a parse error. A blob missing `root` would
+/// otherwise pin the empty key and refuse every record with a message about
+/// the wrong thing.
 #[test]
 fn an_invite_missing_a_field_that_matters_is_refused_at_the_parse() {
 	let full = pasted("http://north.example:4000", &root_hex(7));
-	for missing in ["addr", "root", "id", "secret"] {
+	for missing in ["root", "secret"] {
 		let stripped: serde_json::Value = {
 			let mut v: serde_json::Value = serde_json::from_str(&full).unwrap();
 			v.as_object_mut().unwrap().remove(missing);
@@ -74,11 +98,16 @@ fn an_invite_missing_a_field_that_matters_is_refused_at_the_parse() {
 			"an invite with no '{missing}' has to be refused, not defaulted"
 		);
 	}
-	// …and the one that may be absent.
-	let mut v: serde_json::Value = serde_json::from_str(&full).unwrap();
-	v.as_object_mut().unwrap().remove("tier");
-	let invite = Invite::parse(&v.to_string()).expect("tier is optional");
-	assert_eq!(invite.tier, "", "an absent tier is empty, never an error");
+	// …and the ones that may be absent.
+	for optional in ["addr", "id", "tier"] {
+		let mut v: serde_json::Value = serde_json::from_str(&full).unwrap();
+		v.as_object_mut().unwrap().remove(optional);
+		let invite = Invite::parse(&v.to_string())
+			.unwrap_or_else(|e| panic!("{optional} is optional: {e:?}"));
+		if optional == "tier" {
+			assert_eq!(invite.tier, "", "an absent tier is empty, never an error");
+		}
+	}
 }
 
 /// The failure a human actually hits: pasting the *fingerprint* instead of the
@@ -108,24 +137,81 @@ fn something_that_isnt_an_invite_is_refused_with_the_shape_it_wanted() {
 /// address-less — and with the founder's empty too, nobody had anybody to
 /// dial. Empty stays legal: a box that knows no door is one the root can't
 /// dial, and that box dials the root instead.
+///
+/// The address rides under both spellings: `at` is the record's word, and
+/// `addrs` is what a root box of an older generation reads — a fresh box has
+/// to be able to join one.
 #[test]
 fn the_join_a_box_posts_carries_where_to_dial_it_back() {
 	let invite = Invite::parse(&pasted("http://north.example:4000", &root_hex(7))).unwrap();
-	let body = join_body(&invite, &[5u8; 32], &[
-		"http://south.example:4000".to_string()
-	]);
+	let body = join_body(
+		&invite,
+		&[5u8; 32],
+		&["http://south.example:4000".to_string()],
+		"cousins",
+	);
 	assert_eq!(body["id"], "babab-dabab");
 	assert_eq!(body["secret"], "s3cret");
 	assert_eq!(body["node_pk"], hex::encode([5u8; 32]));
+	assert_eq!(body["household"], "cousins");
+	assert_eq!(body["at"], serde_json::json!(["http://south.example:4000"]));
 	assert_eq!(
 		body["addrs"],
-		serde_json::json!(["http://south.example:4000"])
+		serde_json::json!(["http://south.example:4000"]),
+		"the older word carries the same list, so an older root still learns it"
 	);
-	let none = join_body(&invite, &[5u8; 32], &[]);
+	let none = join_body(&invite, &[5u8; 32], &[], "cousins");
 	assert_eq!(
-		none["addrs"],
+		none["at"],
 		serde_json::json!([]),
 		"a box with no door says so rather than inventing one"
+	);
+}
+
+/// **The word this box says is its own.** `POOL_HOUSEHOLD` wins when it says
+/// anything; a box that says nothing is its own household, so the fallback is
+/// the name its key derives — never a shared word like `home` that would fuse
+/// two strangers into one fire.
+#[test]
+fn the_household_this_box_posts_is_its_own_word() {
+	let key = [5u8; 32];
+	let derived = Doc::node_name(&key);
+	assert_eq!(my_household(Some("cousins"), &key), "cousins");
+	assert_eq!(my_household(Some("  cousins \n"), &key), "cousins");
+	assert_eq!(
+		my_household(None, &key),
+		derived,
+		"a box that says nothing is its own household"
+	);
+	assert_eq!(
+		my_household(Some("   "), &key),
+		derived,
+		"whitespace is saying nothing"
+	);
+}
+
+/// **An invite with no address is refused where a door is needed.** The
+/// record says `at?` — optional — and this product has no way to find a
+/// family from its root key alone yet (`docs/family.md`'s directory is not
+/// built), so the refusal says what to ask for. It fires before
+/// `join.pending` is written, so a refused invite leaves nothing to poll.
+#[test]
+fn an_invite_with_no_door_is_refused_and_leaves_no_pending_file() {
+	let dir = tmp("no_door");
+	let err = Pending {
+		addr: String::new(),
+		root: root_hex(9),
+		id: "babab-dabab".into(),
+	}
+	.write(&dir)
+	.expect_err("a join with nowhere to post is refused");
+	assert!(
+		format!("{err:?}").contains("doesn't say where to call"),
+		"the refusal says what is missing: {err:?}"
+	);
+	assert!(
+		!pending_file(&dir).is_file(),
+		"nothing was half-written for a resume to find"
 	);
 }
 

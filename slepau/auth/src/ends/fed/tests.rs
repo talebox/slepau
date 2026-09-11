@@ -14,7 +14,7 @@ use std::{
 use auth::{db::invite::NodeGrant, serve::AppState, user::Role};
 use axum::{Router, body::Body, http::Request};
 use common::{
-	federation::{Doc, Fed, SignedDoc, Tier},
+	federation::{Doc, Fed, SignedDoc, Tier, Write},
 	utils::LockRecover,
 };
 use hyper::StatusCode;
@@ -514,10 +514,11 @@ async fn approving_through_the_door_enrols_at_the_offered_tier() {
 		.unwrap();
 	db.wlock()
 		.redeem_node_invite(auth::db::node::JoinRequest {
-			id: id.id,
+			id: Some(id.id),
 			secret: id.secret,
 			node_pk: hex::encode(key(3)),
-			addrs: vec![],
+			household: "east".into(),
+			..Default::default()
 		})
 		.unwrap();
 
@@ -549,7 +550,121 @@ async fn approving_through_the_door_enrols_at_the_offered_tier() {
 	let doc = ceremony.doc().unwrap();
 	let entry = doc.node(&Doc::node_name(&key(3))).unwrap();
 	assert_eq!(entry.tier(), Tier::Blind);
+	assert!(
+		!entry.root && entry.blind,
+		"a blind invite can never be written as root"
+	);
+	assert_eq!(
+		entry.household, "east",
+		"the box's own posted word is what the click signed, not the invite's \
+		 suggestion"
+	);
+	assert_eq!(entry.at, Vec::<String>::new(), "it posted no door");
+	assert_eq!(entry.share, 1, "the grant's weight is the entry's share");
+	assert!(
+		doc.check().is_ok(),
+		"the ceremony cannot sign a record it would then refuse"
+	);
 	assert!(db.rlock().joins.is_empty(), "the queue is worked");
+}
+
+/// **The record's invite is three fields** — `{root, secret, at?}` — so a
+/// box that pasted one has no id to present. The door finds the link by the
+/// secret alone, and the join it books is keyed under the link's real id
+/// either way.
+#[tokio::test]
+async fn a_join_with_no_id_redeems_by_its_secret() {
+	let (db, ceremony, _unrevoked) = household("bare_secret");
+	let minted = db
+		.wlock()
+		.new_node_invite("john12", auth::db::node::NodeInviteSet {
+			grant: NodeGrant {
+				tier: Tier::Member,
+				household: "south".into(),
+				..Default::default()
+			},
+			max_age: 0,
+		})
+		.unwrap();
+
+	let res = call(
+		&db,
+		&ceremony,
+		with_body(
+			"POST",
+			"/fed/join",
+			&json!({
+				"secret": minted.secret,
+				"node_pk": hex::encode(key(5)),
+				"at": ["https://east.example:4000"],
+				"household": "east",
+			}),
+			None,
+		),
+	)
+	.await;
+	assert_eq!(
+		res.status(),
+		StatusCode::OK,
+		"the three-field invite has to redeem: {res:?}"
+	);
+	assert_eq!(
+		db.rlock().get_joins("john12").unwrap()[0].id,
+		minted.id,
+		"booked under the link's real id"
+	);
+}
+
+/// The caps map, all the way to the record: `Tier::Root` writes `root`,
+/// `Tier::Blind` writes `blind` and can never be root, and the grant's
+/// `mobile` rides as itself. A blind box is also never a named writer —
+/// `check` would refuse the record, so the ceremony must not build one.
+#[tokio::test]
+async fn caps_map_onto_the_record_booleans() {
+	let (db, ceremony, _unrevoked) = household("caps_map");
+	let _admin = login_as(&db, &ceremony, "john12", "john12").await;
+
+	let join = |tier: Tier, mobile: bool, seed: u8| {
+		let minted = db
+			.wlock()
+			.new_node_invite("john12", auth::db::node::NodeInviteSet {
+				grant: NodeGrant {
+					tier,
+					household: "south".into(),
+					mobile,
+					..Default::default()
+				},
+				max_age: 0,
+			})
+			.unwrap();
+		db.wlock()
+			.redeem_node_invite(auth::db::node::JoinRequest {
+				id: Some(minted.id),
+				secret: minted.secret,
+				node_pk: hex::encode(key(seed)),
+				household: "east".into(),
+				..Default::default()
+			})
+			.unwrap()
+	};
+
+	let root = join(Tier::Root, true, 21);
+	ceremony.approve(&root).unwrap();
+	let doc = ceremony.doc().unwrap();
+	let entry = doc.node(&root.name).unwrap();
+	assert!(entry.root && !entry.blind, "root is root, and never blind");
+	assert!(entry.mobile, "a mobile box says so");
+
+	let blind = join(Tier::Blind, false, 23);
+	ceremony.approve(&blind).unwrap();
+	let doc = ceremony.doc().unwrap();
+	let entry = doc.node(&blind.name).unwrap();
+	assert!(entry.blind && !entry.root, "a blind box can never be root");
+	assert!(
+		!matches!(&doc.dataset_defaults.write, Write::Boxes(names) if names.contains(&blind.name)),
+		"and the ceremony never wrote it as a writer"
+	);
+	assert!(doc.check().is_ok());
 }
 
 #[tokio::test]
@@ -574,10 +689,11 @@ async fn the_flip_door_refuses_what_it_cannot_fence() {
 		let join = db
 			.wlock()
 			.redeem_node_invite(auth::db::node::JoinRequest {
-				id: minted.id,
+				id: Some(minted.id),
 				secret: minted.secret,
 				node_pk: hex::encode(key(4)),
-				addrs: vec!["https://south.example:4000".into()],
+				at: vec!["https://south.example:4000".into()],
+				..Default::default()
 			})
 			.unwrap();
 		ceremony.approve(&join).unwrap();

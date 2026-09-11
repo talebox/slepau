@@ -4,11 +4,16 @@ How the record (`docs/family.md`, spec `docs/doc_format.toml`) and the
 engine (`docs/replication.md`) get into the code: one serial bootstrap,
 then waves of agents with disjoint write sets.
 
-> **Status: the first set of waves, agreed 2026-09-10.** Wave 0 changes no
-> behavior; Wave 1 moves each subsystem onto the new words; Wave 2 is the
-> engine spike that decides whether Wave 3 (several writers, per dataset)
-> can happen at all. The deletions and the promises come after, and are
-> named here only so nobody does them early.
+> **Status: Waves 0–3 landed (2026-09-11); the deletions are still to
+> come.** Wave 0 put the record's vocabulary in code (`c7ff2fd4`), Wave 1
+> moved each subsystem onto the new fields, Wave 2 proved the fold pure
+> (`5af0f19e`), Wave 3 landed chunk's and auth's folds with their matrix
+> cells (`459c9f2f`, `08228638`). Each wave's gates were run green at its
+> seam, workspace `agent test` and `test matrix` included. What is **not**
+> wired yet is the live union receiver on both services — the folds and
+> their cells are real, but the running node-to-node hop still carries
+> client entries — so the deletions below wait on that splice, not on
+> this set.
 
 ## Rules of engagement
 

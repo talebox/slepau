@@ -13,6 +13,12 @@
 //! same two invariants off every node. Everything else (peer aging
 //! especially — the weather header says why) stays out.
 
+// Per-service engine cells live in their own submodules so two services can
+// land one each without sharing a file. `test matrix`'s filter
+// (`fed::tests::matrix::`) reaches them all.
+mod auth;
+mod chunk;
+
 use client::{
 	journal::Outcome,
 	union::{Cargo, Carried, Held, Landing, Offer, Took, wanted},

@@ -23,9 +23,11 @@
 //! `Spine<S>`.
 //!
 //! The core owns two tables — `config` (`&str → &[u8]`, JSON values) and
-//! `oplog` (`u64 → &[u8]`) — and three of config's keys: `initialized`,
-//! `oplog_next_seq`, `checkpoints`. A service's own policy keys ride the
-//! same config table through [`Spine::config_get`]/[`Spine::config_put`].
+//! `oplog` (`u64 → &[u8]`) — and four of config's keys: `initialized`,
+//! `oplog_next_seq`, `checkpoints`, and `oplog_marks_dropped` (the marks a
+//! trim has taken out of the log, so [`Spine::marks`] only ever rises). A
+//! service's own policy keys ride the same config table through
+//! [`Spine::config_get`]/[`Spine::config_put`].
 //!
 //! **And under replication the log is the truth.** [`facts`] exposes the
 //! op-log as a set of immutable, union-able [`Fact`]s and a schema's fold
@@ -35,6 +37,7 @@
 //! with the committing node's [`Proof`].
 
 use std::{
+	collections::BTreeMap,
 	marker::PhantomData,
 	path::Path,
 	sync::{
@@ -44,6 +47,7 @@ use std::{
 };
 
 use log::{error, info};
+use pool::head::Marks;
 use redb::{
 	Database, Durability, ReadTransaction, ReadableDatabase, ReadableTable,
 	ReadableTableMetadata, TableDefinition, WriteTransaction,
@@ -75,6 +79,10 @@ const OPLOG: TableDefinition<u64, &[u8]> = TableDefinition::new("oplog");
 const K_INITIALIZED: &str = "initialized";
 const K_NEXT_SEQ: &str = "oplog_next_seq";
 const K_CHECKPOINTS: &str = "checkpoints";
+/// Per-author counts of facts a trim has taken out of the log — the base
+/// [`Spine::marks`] adds the log's own count to, so a mark does not fall
+/// when the front of the log goes (docs/family_cutover.md §5).
+const K_MARKS_DROPPED: &str = "oplog_marks_dropped";
 
 /// What [`Spine::open`] says when the file is held by a running box —
 /// the one refusal a caller acts on differently, so it is a constant both
@@ -84,9 +92,8 @@ const K_CHECKPOINTS: &str = "checkpoints";
 pub const BOX_IS_RUNNING: &str =
 	"The box is running — stop it first, it holds the spine.";
 
-/// How many [`Checkpoint`]s the bookkeeping keeps. The trim rule only
-/// needs two (the newest and the federation-headroom generation behind
-/// it); a couple more cost nothing and help a human read the history.
+/// How many [`Checkpoint`]s the bookkeeping keeps. The gate only reads the
+/// newest; a couple more cost nothing and help a human read the history.
 const CHECKPOINTS_KEPT: usize = 4;
 
 /// redb's page-cache ceiling for one spine, in MiB.
@@ -219,6 +226,20 @@ pub struct Checkpoint {
 	pub time: u64,
 }
 
+/// What [`Spine::oplog_trim_marks`] did: how many entries went, and which
+/// authors stayed because the floor did not cover them.
+///
+/// `withheld` is `(author, mark_needed)` per author with entries under the
+/// keep-from the gate refused to drop: `mark_needed` is the highest ordinal
+/// among that author's withheld entries, i.e. the mark a live seal has to
+/// name before those facts may go. Nothing here is an error — a withheld
+/// trim is the system working (`docs/family_cutover.md` §5).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Trimmed {
+	pub dropped: usize,
+	pub withheld: Vec<(String, u64)>,
+}
+
 pub struct Spine<S: Schema> {
 	db: Database,
 	/// Where the redb file is. Kept so the seal lane can name its
@@ -236,6 +257,11 @@ pub struct Spine<S: Schema> {
 	/// [`Spine::sign_facts_with`] installs it. `None` is the keyless test
 	/// shape, which signs nothing and takes unsigned facts.
 	facts_key: Mutex<Option<FactKey>>,
+	/// Per-author counts of facts a trim has dropped — the base
+	/// [`Spine::marks`] adds the surviving log's own counts to. Loaded from
+	/// [`K_MARKS_DROPPED`] at open and raised in the trim's transaction, so a
+	/// reopen remembers.
+	dropped: Mutex<Marks>,
 	_schema: PhantomData<S>,
 }
 
@@ -274,12 +300,18 @@ impl<S: Schema> Spine<S> {
 		let next_seq = read_config(&db, K_NEXT_SEQ)
 			.and_then(|v| serde_json::from_slice(&v).ok())
 			.unwrap_or(1u64);
+		// The trim's own ledger: facts a trim dropped, which the log can no
+		// longer count. Absent on a spine nothing has trimmed.
+		let dropped = read_config(&db, K_MARKS_DROPPED)
+			.and_then(|v| serde_json::from_slice(&v).ok())
+			.unwrap_or_default();
 		Ok(Self {
 			db,
 			path: path.to_path_buf(),
 			next_seq: AtomicU64::new(next_seq),
 			commit_failures: AtomicU64::new(0),
 			facts_key: Mutex::new(None),
+			dropped: Mutex::new(dropped),
 			_schema: PhantomData,
 		})
 	}
@@ -659,61 +691,144 @@ impl<S: Schema> Spine<S> {
 		out
 	}
 
-	/// Retention by time: drops entries older than `cutoff_secs`, front
-	/// of the log first, and returns how many went. The seq counter
-	/// survives a trim — a follower's cursor stays meaningful.
-	pub fn oplog_trim(&self, cutoff_secs: u64) -> usize {
-		let trim = || -> Result<usize, String> {
-			let err = |e: &dyn std::fmt::Display| e.to_string();
-			let txn = self.db.begin_write().map_err(|e| err(&e))?;
-			let removed;
-			{
-				let mut table = txn.open_table(OPLOG).map_err(|e| err(&e))?;
-				let mut old = Vec::new();
-				for row in table.range::<u64>(..).map_err(|e| err(&e))? {
-					let (k, v) = row.map_err(|e| err(&e))?;
-					let entry: OpEntry<S::Op> =
-						serde_json::from_slice(v.value()).map_err(|e| err(&e))?;
-					if entry.time >= cutoff_secs {
-						break;
-					}
-					old.push(k.value());
-				}
-				removed = old.len();
-				for seq in old {
-					table.remove(seq).map_err(|e| err(&e))?;
-				}
-			}
-			txn.commit().map_err(|e| err(&e))?;
-			Ok(removed)
-		};
-		match trim() {
-			Ok(removed) => removed,
-			Err(e) => {
-				error!("The spine couldn't trim its op-log: {e}");
-				0
-			},
-		}
+	/// **The gate: drops each author's facts below `keep_from` *and* below
+	/// the live floor, and nothing else** (docs/family_cutover.md §5,
+	/// docs/replication.md, "Author marks").
+	///
+	/// One walk counts each author's ordinal — the position of every entry
+	/// in that author's run, including the ordinals earlier trims dropped, so
+	/// the count matches [`Spine::marks`] and a floor can be compared to it.
+	/// An entry goes when `seq < keep_from` **and** the floor either is
+	/// `None` (no wire, no peers: the checkpoint gate alone applies) or names
+	/// the author at or above the entry's ordinal. An author the floor does
+	/// not name is withheld entirely — a peer that says nothing about them
+	/// may still be owed their facts. Wall time is not a reason to drop
+	/// truth.
+	///
+	/// The dropped counts land in [`K_MARKS_DROPPED`] in the same transaction
+	/// as the removal, so [`Spine::marks`] rises monotonically across trims
+	/// and no later head rewinds a mark this one already carried.
+	pub fn oplog_trim_marks(&self, keep_from: u64, floor: Option<&Marks>) -> Trimmed {
+		self.try_trim_marks(keep_from, floor).unwrap_or_else(|e| {
+			error!("The spine couldn't trim its op-log: {e}");
+			Trimmed::default()
+		})
 	}
 
-	// ── checkpoints — the seal lane's base, and the by-seq trim ──────────
+	fn try_trim_marks(
+		&self,
+		keep_from: u64,
+		floor: Option<&Marks>,
+	) -> Result<Trimmed, String> {
+		let err = |e: &dyn std::fmt::Display| e.to_string();
+		let txn = self.db.begin_write().map_err(|e| err(&e))?;
+		let dropped;
+		let withheld: Vec<(String, u64)>;
+		let mut base;
+		{
+			let mut table = txn.open_table(OPLOG).map_err(|e| err(&e))?;
+			let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+			let mut kept: BTreeMap<String, u64> = BTreeMap::new();
+			let mut doomed: Vec<u64> = Vec::new();
+			base = self.dropped_marks();
+			// Ordinals are counted from the dropped marks this trim opened
+			// with, not from `base` as the walk raises it — otherwise every
+			// drop would count itself twice.
+			let opened = base.clone();
+			for row in table.range::<u64>(..).map_err(|e| err(&e))? {
+				let (k, v) = row.map_err(|e| err(&e))?;
+				let seq = k.value();
+				// Seqs only grow, so nothing from here on is under the cut.
+				if seq >= keep_from {
+					break;
+				}
+				let entry: OpEntry<S::Op> =
+					serde_json::from_slice(v.value()).map_err(|e| err(&e))?;
+				let count = counts.entry(entry.actor.clone()).or_insert(0);
+				*count += 1;
+				let ordinal = opened.get(&entry.actor) + *count;
+				let drop = match floor {
+					None => true,
+					Some(floor) => {
+						let mark = floor.get(&entry.actor);
+						mark > 0 && ordinal <= mark
+					},
+				};
+				if drop {
+					base.raise(&entry.actor, ordinal);
+					doomed.push(seq);
+				} else {
+					// The mark a live seal has to name before this one may go:
+					// the highest ordinal left behind for that author.
+					kept.insert(entry.actor, ordinal);
+				}
+			}
+			dropped = doomed.len();
+			for seq in doomed {
+				table.remove(seq).map_err(|e| err(&e))?;
+			}
+			drop(table);
+			if dropped > 0 {
+				config_put_txn(&txn, K_MARKS_DROPPED, &base)?;
+			}
+			withheld = kept.into_iter().collect();
+		}
+		txn.commit().map_err(|e| err(&e))?;
+		if dropped > 0 {
+			*self.dropped.mlock() = base;
+		}
+		Ok(Trimmed { dropped, withheld })
+	}
+
+	/// The seq a **time** window starts keeping: the first entry with
+	/// `time >= cutoff_secs`, or the log's end when every entry is older.
+	/// Times are nondecreasing in seq, so this is one range walk — the
+	/// boundary [`Spine::oplog_trim_marks`] wants from a wall-clock
+	/// retention rule (kurji's media history).
+	pub fn oplog_keep_from(&self, cutoff_secs: u64) -> u64 {
+		self
+			.oplog_between(cutoff_secs, u64::MAX, 1)
+			.first()
+			.map(|entry| entry.seq)
+			.unwrap_or_else(|| self.oplog_end())
+	}
+
+	/// The per-author counts of facts a trim has dropped — the base
+	/// [`Spine::marks`] adds the surviving log's own counts to.
+	pub(crate) fn dropped_marks(&self) -> Marks { self.dropped.mlock().clone() }
+
+	/// **This spine's log as per-author marks** — the count of each
+	/// author's entries, which is exactly the coverage a seal puts in its
+	/// head (`pool::head::Marks`, `docs/replication.md`, "Author marks").
+	///
+	/// The count is a mark only because this log only appends: the first `n`
+	/// entries of an author here are the first `n` on any replica that holds
+	/// them, union shipping an author's run intact. A trim drops a *prefix*
+	/// of each author's run and those counts ride [`Spine::dropped_marks`],
+	/// so the number only ever rises. One walk of the log, no `Fold` bound:
+	/// every spine that seals carries marks, folded schemas and the
+	/// services still on their way there alike.
+	pub fn marks(&self) -> Marks {
+		let mut marks = self.dropped_marks();
+		for entry in self.oplog_since(0, usize::MAX) {
+			let next = marks.get(&entry.actor) + 1;
+			marks.raise(&entry.actor, next);
+		}
+		marks
+	}
+
+	// ── checkpoints — the seal lane's base ─────────────────────────────────
 
 	/// The bookkeeping, newest last.
 	pub fn checkpoints(&self) -> Vec<Checkpoint> {
 		self.config_get(K_CHECKPOINTS).unwrap_or_default()
 	}
 
-	/// Records a checkpoint cut at `seq` and trims the op-log back to the
-	/// **second-newest** checkpoint's seq — the extra generation is
-	/// federation headroom: a box that slept a day pulls deltas since
-	/// *its* last seen checkpoint (docs/persistence.md). One durable
-	/// transaction; answers the checkpoint and how many entries the trim
-	/// dropped.
-	pub fn checkpoint_at(
-		&self,
-		seq: u64,
-		time: u64,
-	) -> Result<(Checkpoint, usize), String> {
+	/// Records a checkpoint cut at `seq`, in one durable transaction, and
+	/// answers it. **No trim**: a checkpoint is a base, not a gate — the seal
+	/// lane calls [`Spine::oplog_trim_marks`] once after this with the live
+	/// floor, so there is one trim and one gate (docs/family_cutover.md §5).
+	pub fn checkpoint_at(&self, seq: u64, time: u64) -> Result<Checkpoint, String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let cp = Checkpoint { seq, time };
 		let mut list = self.checkpoints();
@@ -721,30 +836,10 @@ impl<S: Schema> Spine<S> {
 		if list.len() > CHECKPOINTS_KEPT {
 			list.drain(..list.len() - CHECKPOINTS_KEPT);
 		}
-		let keep_from = if list.len() >= 2 {
-			list[list.len() - 2].seq
-		} else {
-			// The first checkpoint trims nothing: there is no older
-			// generation to stand behind yet
-			0
-		};
 		let txn = self.db.begin_write().map_err(|e| err(&e))?;
-		let removed;
-		{
-			config_put_txn(&txn, K_CHECKPOINTS, &list)?;
-			let mut oplog = txn.open_table(OPLOG).map_err(|e| err(&e))?;
-			let mut old = Vec::new();
-			for row in oplog.range(..keep_from).map_err(|e| err(&e))? {
-				let (k, _) = row.map_err(|e| err(&e))?;
-				old.push(k.value());
-			}
-			removed = old.len();
-			for seq in old {
-				oplog.remove(seq).map_err(|e| err(&e))?;
-			}
-		}
+		config_put_txn(&txn, K_CHECKPOINTS, &list)?;
 		txn.commit().map_err(|e| err(&e))?;
-		Ok((cp, removed))
+		Ok(cp)
 	}
 
 	// ── the CLI's remaining verbs ─────────────────────────────────────────
@@ -1063,6 +1158,85 @@ mod tests {
 			2,
 			"monotonic, and only real failures"
 		);
+	}
+
+	/// The log's rows as `"<actor> <id>"`, in seq order — enough to see which
+	/// facts survived a trim.
+	fn names(spine: &Spine<Toy>) -> Vec<String> {
+		spine
+			.oplog_since(0, usize::MAX)
+			.iter()
+			.map(|entry| match &entry.op {
+				ToyOp::Put { id, .. } => format!("{} {id}", entry.actor),
+				ToyOp::Del { id } => format!("{} del {id}", entry.actor),
+			})
+			.collect()
+	}
+
+	/// **Marks gate the trim** (`docs/family_cutover.md` §5): A holds three of
+	/// anna's facts and one of john's, B holds only anna's first, so A's floor
+	/// from B's head is `{anna: 1, john: silent}` — after a checkpoint anna #1
+	/// goes, anna #2/#3 and john's stay, and A's marks still name all four.
+	/// A peer with no believable head withholds everything; no peers at all
+	/// (`None`) lets the checkpoint gate drop everything behind the cut.
+	#[test]
+	fn marks_gate_the_trim() {
+		let dir = tmp("marks_gate");
+		let a = spine_at(&dir);
+		a.import(&data(&[])).unwrap();
+		for (author, id) in [("anna", 1u64), ("anna", 2), ("anna", 3), ("john", 4)] {
+			let text = format!("{author} {id}");
+			a.commit(put(id, &text), vec![op(id, &text)], author, true);
+		}
+		let b = Spine::<Toy>::open(&dir.join("b.redb")).unwrap();
+		b.import(&data(&[])).unwrap();
+		b.commit(put(1, "anna 1"), vec![op(1, "anna 1")], "anna", true);
+
+		// B's head carries `b.marks()`: one anna fact, and no john at all.
+		let floor = b.marks();
+		assert_eq!(floor.get("anna"), 1);
+		assert_eq!(floor.get("john"), 0, "silence is not a claim");
+
+		let cp = a.checkpoint_at(5, get_secs()).unwrap();
+		let trimmed = a.oplog_trim_marks(cp.seq, Some(&floor));
+		assert_eq!(trimmed.dropped, 1, "only anna #1 goes");
+		assert_eq!(
+			trimmed.withheld,
+			vec![("anna".to_string(), 3), ("john".to_string(), 1)],
+			"what the floor does not cover yet stays"
+		);
+		assert_eq!(names(&a), vec!["anna 2", "anna 3", "john 4"]);
+		assert_eq!(a.marks().get("anna"), 3, "the dropped count is remembered");
+		assert_eq!(a.marks().get("john"), 1);
+
+		// A peer with no believable head proves nothing: an empty floor
+		// names nobody, so the gate withholds every author.
+		let trimmed = a.oplog_trim_marks(cp.seq, Some(&Marks::default()));
+		assert_eq!(trimmed.dropped, 0);
+		assert_eq!(trimmed.withheld, vec![
+			("anna".to_string(), 3),
+			("john".to_string(), 1)
+		]);
+		assert_eq!(
+			names(&a),
+			vec!["anna 2", "anna 3", "john 4"],
+			"nothing moved"
+		);
+
+		// No peers at all: the checkpoint gate alone applies, and the whole
+		// log behind the cut goes.
+		let trimmed = a.oplog_trim_marks(cp.seq, None);
+		assert_eq!(trimmed.dropped, 3);
+		assert!(trimmed.withheld.is_empty());
+		assert!(names(&a).is_empty(), "nothing is left behind the cut");
+		assert_eq!(a.marks().get("anna"), 3, "marks survive the log");
+		assert_eq!(a.marks().get("john"), 1);
+
+		// And the ledger is durable: a reopen still names every fact.
+		drop(a);
+		let a = spine_at(&dir);
+		assert_eq!(a.marks().get("anna"), 3);
+		assert_eq!(a.marks().get("john"), 1);
 	}
 
 	/// The service's policy keys ride the core's config table — written,

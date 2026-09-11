@@ -49,7 +49,7 @@ pub use client::proto::Sealed;
 use log::{error, info, warn};
 use pool::{
 	Budget, Node, Policy, Pool, PoolError, Width,
-	head::{Applied, SignedHead},
+	head::{Applied, Marks, SignedHead},
 	scrub::{GC_GRACE_SECS, GcResult},
 	seal::Address,
 };
@@ -310,7 +310,12 @@ pub async fn spine_backup_service<S: crate::spine::Schema>(
 	}
 
 	// The free checkpoint: a clean shutdown folds the ops into a fresh
-	// base, so the next boot's first seal costs nothing extra…
+	// base, so the next boot's first seal costs nothing extra… — with the
+	// live floor any seal would use, so the trim behind it is gated the
+	// same way.
+	if let Some(pool) = pool {
+		sealer.set_floor(live_floor(pool, &dataset));
+	}
 	match sealer.checkpoint_if_dirty(get_secs()) {
 		Ok(Some(cp)) => info!("Checkpointed '{dataset}' at seq {} on the way out.", cp.seq),
 		Ok(None) => {},
@@ -460,6 +465,55 @@ async fn seal<T: Serialize>(
 	seal_bytes(conf, pool, dataset, applied, plain).await
 }
 
+/// **The seal lane's floor** — what a checkpoint's trim may drop to,
+/// read off the heads live peers advertise right now
+/// (`docs/replication.md`, "Author marks"; `docs/family_cutover.md` §5).
+///
+/// Live names are mapped through the record in force
+/// ([`crate::node::doc`]) and the node's own liveness
+/// ([`crate::node::Plane::live_peers`]); this box's key is left out.
+///
+/// - `None` is **no wire, no peers**: no record, no node, or no live peer
+///   the record names — the checkpoint gate alone applies.
+/// - `Some(floor)` is the proof [`pool::head::Heads::live_marks`] built.
+///   An unprovable floor — a live peer with no believable head, or heads that won't
+///   read — comes back as an **empty** floor instead, which withholds
+///   every author: silence is not a claim of zero, so nothing may be
+///   dropped for a peer that hasn't sealed yet.
+fn live_floor(pool: &Pool, dataset: &str) -> Option<Marks> {
+	let doc = crate::node::doc()?;
+	let plane = crate::node::Plane::current()?;
+	// `None` is "nothing has published liveness yet", not "every peer is
+	// down": a box that cannot say who is live cannot prove a floor.
+	let live = plane.live_peers()?;
+	let mine = pool.node_public();
+	let keys: Vec<[u8; 32]> = live
+		.iter()
+		.filter_map(|name| doc.node(name).map(|entry| entry.key))
+		.filter(|key| key != &mine)
+		.collect();
+	if keys.is_empty() {
+		return None;
+	}
+	match pool.heads().live_marks(dataset, &keys) {
+		Ok(marks) if marks.complete => Some(marks.floor),
+		Ok(_) => {
+			warn!(
+				"A live peer has no believable head for '{dataset}'; keeping every \
+				 fact behind the checkpoint."
+			);
+			Some(Marks::default())
+		},
+		Err(e) => {
+			warn!(
+				"Couldn't read the heads for '{dataset}': {e}; keeping every fact \
+				 behind the checkpoint."
+			);
+			Some(Marks::default())
+		},
+	}
+}
+
 /// [`seal`]'s spine-shaped twin: the bytes are checkpoint + ops-since
 /// ([`crate::spine::seal::Sealer::envelope_reader`]) instead of the whole
 /// DB.
@@ -478,7 +532,11 @@ async fn seal_spine<S: crate::spine::Schema>(
 	// Before the bytes — the same promise `seal` keeps, spelled out there.
 	// A streamed envelope only strengthens it: the bytes are read *after*
 	// this, so the head can cover more than `applied` names, never less.
-	let applied = applied(conf);
+	// The marks are read *before* the envelope too: `envelope_reader` may
+	// cut a checkpoint and trim the log behind it, and the head has to name
+	// every fact the fold held when the bytes were cut.
+	let applied = applied(conf).with_marks(sealer.marks());
+	sealer.set_floor(live_floor(pool, dataset));
 	let plain = match sealer.envelope_reader(get_secs()) {
 		Ok(v) => v,
 		Err(e) => {

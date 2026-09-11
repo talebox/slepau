@@ -55,11 +55,11 @@
 //! how a replica gets state back; writing that state back into the state
 //! tables is the schema's own row shape, through [`Spine::apply_facts`]
 //! (repair) or [`Spine::union_facts_with`] (the union receiver's one
-//! transaction). Nor does this module trim: `oplog_trim`/`checkpoint_at`
-//! still drop the front of the log, and under replication that is GC, which
-//! only the union of live marks may authorize (`docs/replication.md`,
-//! "Author marks"). Until that lands, a spine used as a replicated log
-//! must not have its front trimmed.
+//! transaction). Nor does this module trim: [`Spine::oplog_trim_marks`]
+//! does, and it is the one gate — an author's facts go only below the
+//! checkpoint and below the floor live seals advertise (`docs/replication.md`,
+//! "Author marks"). The counts a trim drops are recorded, so [`Spine::marks`]
+//! never falls when the front of the log goes.
 
 use std::path::Path;
 
@@ -549,22 +549,6 @@ impl<S: Fold> Spine<S> {
 	/// [`Spine::marks`] already computes. A schema that ever mints gappy
 	/// counters would have to teach the spine how to read one.
 	pub fn next_counter(&self, author: &str) -> u64 { self.marks().get(author) + 1 }
-
-	/// **This spine's facts as per-author marks** — the count of each
-	/// author's facts the fold includes, which is exactly what a seal puts
-	/// in its head (`pool::head::Marks`, `docs/replication.md`).
-	///
-	/// The count is a mark only because this log only appends: the first `n`
-	/// facts of an author here are the first `n` on any replica that holds
-	/// them, union shipping an author's run intact.
-	pub fn marks(&self) -> pool::head::Marks {
-		let mut marks = pool::head::Marks::default();
-		for fact in self.facts() {
-			let next = marks.get(&fact.author) + 1;
-			marks.raise(&fact.author, next);
-		}
-		marks
-	}
 
 	/// [`Spine::facts`] in the canonical order the fold is handed:
 	/// sorted by `(author, op_id)`, deduped by the same pair.

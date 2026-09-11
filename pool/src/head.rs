@@ -662,6 +662,28 @@ pub struct HighWater {
 	pub marks: Marks,
 }
 
+/// **The floor a trim may drop to**, read off the heads live peers
+/// advertise right now (docs/replication.md, "Author marks, not
+/// high-waters"; docs/family_cutover.md §5).
+///
+/// `floor` names an author only when **every** queried key has a believable
+/// head that names them, and the value is the *lowest* mark among those
+/// heads: the oldest fact of that author every live peer already holds, so
+/// dropping it costs nobody a fact they will ask for. An author absent from
+/// the floor is one no head proved — a peer that says nothing about them
+/// may still be owed their facts, and silence is not a claim of zero
+/// ([`Marks::rollback`]'s own rule) — and a trim withholds them entirely.
+///
+/// `complete: false` means some key has no believable head at all: the
+/// floor cannot be proven, so a caller must withhold the whole trim rather
+/// than trust the partial answer (a peer that hasn't sealed yet may need
+/// anything).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveMarks {
+	pub floor: Marks,
+	pub complete: bool,
+}
+
 /// What the placement doc says about ownership, as plain data — `pool`
 /// cannot see a `Doc` (the dependency points the other way), so the doc
 /// hands these maps down at enroll time ([`Heads::bind_owners`]).
@@ -1305,6 +1327,48 @@ impl Heads {
 			}
 		}
 		Ok(None)
+	}
+
+	/// **The live floor for a dataset** — per author, the minimum mark the
+	/// believable heads of `keys` carry, and whether every key has one.
+	///
+	/// The heads come from [`Heads::latest_by`], so an unverifiable or absent
+	/// head is *no* head: it sets `complete: false` and, because silence is
+	/// not a claim ([`Marks::rollback`]), it takes its author out of the
+	/// floor rather than reading them as a zero — an author only enters when
+	/// every key names them. What the result is for is the seal lane's trim
+	/// gate (`Spine::oplog_trim_marks`): the oldest fact every live peer
+	/// already holds is the only fact a trim may drop (`docs/replication.md`,
+	/// "Author marks").
+	pub fn live_marks(&self, dataset: &str, keys: &[[u8; 32]]) -> PoolResult<LiveMarks> {
+		let mut heads = Vec::with_capacity(keys.len());
+		let mut complete = true;
+		for key in keys {
+			match self.latest_by(dataset, key)? {
+				Some(head) => heads.push(head),
+				None => complete = false,
+			}
+		}
+		let mut floor = Marks::default();
+		if let Some((first, rest)) = heads.split_first() {
+			for (author, mark) in first.head.applied.marks().iter() {
+				let mut min = mark;
+				for head in rest {
+					let named = head.head.applied.marks().get(author);
+					// A head that doesn't name them withholds the author from
+					// the floor entirely — `0` is silence, not a mark.
+					if named == 0 {
+						min = 0;
+						break;
+					}
+					min = min.min(named);
+				}
+				if min > 0 {
+					floor.raise(author, min);
+				}
+			}
+		}
+		Ok(LiveMarks { floor, complete })
 	}
 
 	/// Verifies, refuses anything at or below the high-water, then persists.

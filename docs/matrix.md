@@ -240,6 +240,7 @@ demotes to a fixture.
 | `engine_convergence` | one dataset, two in-process boxes: the op-logs union through the four verb messages and both folds agree; a partition with one concurrent edit converges to identical state plus **exactly one conflict copy**, derived from the losing op, in either delivery order; the fold's per-author marks ride a seal and refuse a rewind per author | **built** — cell 6, `a_partitioned_pair_converges_to_identical_state_and_one_conflict_copy`; positives and gaps recorded below |
 | `chunk_fold` | two in-process boxes, one chunk dataset: concurrent edits union both ways to identical rows and exactly one conflict copy, its id derived from the losing op; deletes are tombstones; eight seeds of arbitrary interleavings fold to one state | **built** — `matrix::chunk::a_partitioned_pair_converges_to_one_state_and_one_conflict_copy`, plus chunk's `arbitrary_interleavings_fold_to_one_state` property test |
 | `auth_roster_fold` | a roster fact minted at one in-process box unions to the other and folds identically; a box-signed session verifies at both and dies with the key's epoch; a revocation at one refuses a token at the other and a replay is a no-op | **built** — `matrix::auth::a_roster_folds_identically_on_both_boxes_and_a_revocation_travels`; the live receiver is the named gap |
+| `marks_gate_the_trim` | a checkpoint drops each author's facts only down to what every live peer's seal covers: A holds three anna facts + one john, B only anna's first, so anna #1 goes and anna #2/#3 and john's stay; a peer with no believable head withholds all; no peers trims to the checkpoint; and a drop never lowers a mark | **built** — `matrix::marks::marks_gate_the_trim` over two in-process boxes and real `Heads`, with the common unit (`spine::tests::marks_gate_the_trim`) and the floor unit (`pool::tests::the_live_floor_is_the_minimum_every_head_names`) |
 | `clock_skew` | a box ±hours; aging and freshness under skew | waits on `test_clock` |
 
 ## The catalog — floor B
@@ -814,7 +815,14 @@ fixed around:
   new fact API works on the log's current contents; a box that trims in
   front of a live mark is data loss the marks exist to prevent. Wave 3's
   per-service folds and the deletion wave own this; it is a gap, not a
-  bug in the spike.
+  bug in the spike. **Amended 2026-09-11 (C3):** the marks half is built —
+  `checkpoint_at` records a base and trims nothing, `Spine::oplog_trim_marks`
+  is the one gate (drops below the checkpoint *and* below the live floor,
+  withholds every author it cannot prove), dropped counts ride
+  `oplog_marks_dropped` so `Spine::marks` never falls across a trim, and the
+  seal lane reads its floor off the peers' real heads. Restore from a pool
+  head still discards the head's marks, and a legacy savefile's pre-log rows
+  are still factless: those remain gaps, owned by the per-service folds.
 - **A restricted reserved key.** Marks ride under `~marks`; author names
   are `[a-z0-9_]` (or empty) everywhere one is minted, so no real author
   collides. A service that hand-rolls an `Intake::applied()` with an actor

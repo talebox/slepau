@@ -144,10 +144,13 @@ per commit — household RPO ≈ 0 — while total pool bytes go *down*.
 - **Checkpoint when** `ops_since_checkpoint > 10_000` OR
   `24 h elapsed && at least 1 op` — plus one free checkpoint on clean
   shutdown, so every clean restart is a fresh base.
-- **Trim ops back to the second-newest checkpoint.** The extra generation is
-  federation headroom: a box that slept a day pulls deltas since *its* last
-  seen checkpoint; trim too eagerly and every laggard forces the full
-  snapshot re-sync deltas exist to avoid.
+- **Trim behind the checkpoint and the live floor.** The seal lane cuts a
+  checkpoint and then drops each author's entries below both it and the
+  lowest mark any live peer's head advertises — the union of live marks is
+  the oldest thing anyone still needs. With no wire or no live peer the
+  checkpoint alone decides; a live peer with no believable head withholds
+  that author's trim and the seal lane logs it. Wall time never drops
+  truth.
 - One heuristic, one trim rule derived from it, no independent timers. The
   2-hour backup ritual retires; "the timer" becomes the checkpoint policy,
   which is data-driven.
@@ -276,5 +279,6 @@ precious data call `notify_saved()` at minimum.
   a failed save takes its tmp with it. Reach for it before copying a
   tmp-then-rename of your own; the older hand-rolled copies (auth's revoke
   table, `reset_pass`, first boot) predate it.
-- **Trim serves two masters.** Undo depth and federation catch-up both read
-  the op-log window; the second-newest-checkpoint rule is the floor for both.
+- **Trim serves two masters.** Undo depth is the checkpoint; federation
+  catch-up is the live marks' floor. When the two disagree, the marks win —
+  a trim the floor cannot prove is withheld, not guessed.

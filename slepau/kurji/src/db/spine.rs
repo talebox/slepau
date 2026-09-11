@@ -2019,8 +2019,10 @@ mod test {
 			"the time range sees them too"
 		);
 
-		// Everything is older than a cutoff from the future
-		assert_eq!(spine.oplog_trim(get_secs() + 100), 2);
+		// Everything is older than a cutoff from the future: the time window
+		// becomes a seq boundary and the one gate drops the two behind it.
+		let keep_from = spine.oplog_keep_from(get_secs() + 100);
+		assert_eq!(spine.oplog_trim_marks(keep_from, None).dropped, 2);
 		assert!(spine.oplog_since(0, usize::MAX).is_empty());
 
 		// The counter survived the trim: the next entry continues the line

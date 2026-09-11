@@ -18,6 +18,7 @@
 // (`fed::tests::matrix::`) reaches them all.
 mod auth;
 mod chunk;
+mod marks;
 mod receiver;
 
 use client::{

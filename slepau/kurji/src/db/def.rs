@@ -2359,12 +2359,22 @@ impl DB {
 
 	/// Retention: drops op-log entries past the history window
 	/// (`kurji::MEDIA_HISTORY_WINDOW_SECS`). Run at boot.
+	///
+	/// The window is a time, the gate is a seq, so the boundary comes from
+	/// [`common::spine::Spine::oplog_keep_from`]; the drop itself goes
+	/// through the one trim gate (`Spine::oplog_trim_marks`). Kurji is not
+	/// on the wire yet, so there is no live floor to consult and `None` (no
+	/// peers) applies — the checkpoint gate alone. When kurji grows a fact
+	/// lane, this becomes the same `live_floor` the seal lane passes.
 	pub fn trim_oplog(&self) {
 		if let Some(spine) = &self.spine {
 			let cutoff = get_secs().saturating_sub(*kurji::MEDIA_HISTORY_WINDOW_SECS);
-			let removed = spine.oplog_trim(cutoff);
-			if removed > 0 {
-				info!("Trimmed {removed} op-log entries past the history window.");
+			let trimmed = spine.oplog_trim_marks(spine.oplog_keep_from(cutoff), None);
+			if trimmed.dropped > 0 {
+				info!(
+					"Trimmed {} op-log entries past the history window.",
+					trimmed.dropped
+				);
 			}
 		}
 	}

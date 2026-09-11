@@ -1117,6 +1117,72 @@ fn a_head_that_names_no_marks_refuses_nothing_and_lowers_nothing() {
 	assert_eq!(pool.high_water("chunk").unwrap().seq, 2);
 }
 
+/// **The live floor is per author, and only what every live head names.**
+/// `docs/replication.md`, "Author marks": the oldest fact every live peer
+/// already holds is the only fact a trim may drop. The floor is the
+/// *minimum* mark among the keys' believable heads, an author one of them
+/// stays silent about is not in the floor at all (silence is not a claim),
+/// and a key with no believable head makes the whole answer incomplete.
+#[test]
+fn the_live_floor_is_the_minimum_every_head_names() {
+	let (pool, dir) = pool("live_marks");
+	let mine = node_key(&dir);
+	let peer = NodeKey::load_or_mint(&dir.join("keys/peer.k")).unwrap();
+	let stranger = NodeKey::load_or_mint(&dir.join("keys/stranger.k")).unwrap();
+	pool.heads().enroll([peer.public()]);
+
+	let manifest = Address::of(b"live_marks");
+	let head = |key: &NodeKey, seq: u64, marks: Marks| {
+		key.sign(Head {
+			format: HEAD_FORMAT,
+			dataset: "chunk".into(),
+			manifest,
+			seq,
+			secs: crate::now_secs(),
+			key_epoch: 0,
+			applied: Applied::default().with_marks(marks),
+		})
+	};
+	let mut three = Marks::default();
+	three.raise("anna", 3);
+	three.raise("john", 2);
+	pool.heads().accept(&head(&peer, 1, three)).unwrap();
+	let mut five = Marks::default();
+	five.raise("anna", 5);
+	five.raise("john", 2);
+	pool.heads().accept(&head(&mine, 2, five)).unwrap();
+
+	let live = pool
+		.heads()
+		.live_marks("chunk", &[peer.public(), mine.public()])
+		.unwrap();
+	assert!(live.complete, "every key sealed a believable head");
+	assert_eq!(live.floor.get("anna"), 3, "the minimum, not the newest");
+	assert_eq!(live.floor.get("john"), 2);
+
+	// A later head that stays silent about anna takes her out of the floor
+	// entirely: this box may still be owed her facts, so no trim may name
+	// her. John, both heads name, keeps the minimum.
+	let mut silence = Marks::default();
+	silence.raise("john", 3);
+	pool.heads().accept(&head(&mine, 3, silence)).unwrap();
+	let live = pool
+		.heads()
+		.live_marks("chunk", &[peer.public(), mine.public()])
+		.unwrap();
+	assert!(live.complete);
+	assert_eq!(live.floor.get("anna"), 0, "silence is not a claim of zero");
+	assert_eq!(live.floor.get("john"), 2);
+
+	// A key with no believable head proves nothing: incomplete, and the
+	// caller withholds the whole trim rather than trusting the rest.
+	let missing = pool
+		.heads()
+		.live_marks("chunk", &[peer.public(), stranger.public()])
+		.unwrap();
+	assert!(!missing.complete);
+}
+
 /// **No two mark sets sign the same bytes**, for the same reason no two
 /// applied sets do: the payload is a concatenation, and every level is
 /// length-prefixed so it can only be read one way.

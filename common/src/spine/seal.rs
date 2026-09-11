@@ -12,8 +12,10 @@
 //! [`CHECKPOINT_ROW_SHARE`]th of the corpus, once that is the larger
 //! number — or a day passed with at least one op, plus one free
 //! checkpoint on clean shutdown, so every clean restart is a fresh base.
-//! The trim (back to the second-newest checkpoint) lives in
-//! [`Spine::checkpoint_at`].
+//! The trim is the lane's one gate: after [`Spine::checkpoint_at`] records
+//! the base, [`Sealer::checkpoint`] drops behind it only what the live
+//! floor proves — [`Sealer::set_floor`], read off the peers' heads by the
+//! backup loop — one trim, one gate (`docs/family_cutover.md` §5).
 //!
 //! ## What the addresses depend on (docs/ram.md, D6)
 //!
@@ -60,6 +62,7 @@ use std::{
 };
 
 use log::info;
+use pool::head::Marks;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
@@ -255,6 +258,10 @@ pub struct Sealer<S: Schema> {
 	/// [`Sealer::nothing_to_seal`]'s whole state. `None` until one has, so
 	/// the first seal after a boot always runs.
 	sealed: Option<(u64, u64)>,
+	/// The live floor the next checkpoint's trim may drop to
+	/// ([`Sealer::set_floor`]) — `None` is no wire and no peers, where the
+	/// checkpoint gate alone applies.
+	floor: Option<Marks>,
 }
 
 /// The spool is process state, not history: a clean exit takes it away
@@ -275,8 +282,20 @@ impl<S: Schema> Sealer<S> {
 			spine,
 			base: None,
 			sealed: None,
+			floor: None,
 		}
 	}
+
+	/// **The floor the next checkpoint's trim may drop to** — the live marks
+	/// the seal lane read off its peers ([`pool::head::Heads::live_marks`]).
+	/// `None` is no wire and no peers: the checkpoint gate alone applies.
+	/// Sticky until the next call, so a shutdown checkpoint uses the same
+	/// floor as the seal before it.
+	pub fn set_floor(&mut self, floor: Option<Marks>) { self.floor = floor; }
+
+	/// This spine's per-author marks — the coverage every sealed head this
+	/// lane mints carries ([`Spine::marks`], `pool::head::Applied`).
+	pub fn marks(&self) -> Marks { self.spine.marks() }
 
 	/// **A seal with nothing to say costs nothing** (docs/ram.md, S1).
 	///
@@ -328,18 +347,36 @@ impl<S: Schema> Sealer<S> {
 	}
 
 	/// Cuts a checkpoint now: re-export Data straight to the spool, record
-	/// the bookkeeping (which trims the op-log back to the second-newest
-	/// checkpoint), keep the spool for the seals between here and the
-	/// next one.
+	/// the bookkeeping, keep the spool for the seals between here and the
+	/// next one — then trim the log behind it through the one gate
+	/// ([`Spine::oplog_trim_marks`]) with the floor the lane set. A withheld
+	/// trim is logged, never an error.
 	pub fn checkpoint(&mut self, now: u64) -> Result<Checkpoint, String> {
 		let path = self.spool_path();
 		let seq = self.write_spool(&path)?;
-		let (cp, trimmed) = self.spine.checkpoint_at(seq, now)?;
-		if trimmed > 0 {
-			info!("Checkpoint at seq {seq} trimmed {trimmed} op-log entrie(s) behind it.");
-		}
+		let cp = self.spine.checkpoint_at(seq, now)?;
+		self.trim(cp.seq);
 		self.base = Some((cp, path));
 		Ok(cp)
+	}
+
+	/// The lane's one trim: everything the checkpoint covers that the live
+	/// floor proves. One `info!` per withheld author — nothing errors, a
+	/// withheld trim is the system working (`docs/family_cutover.md` §5).
+	fn trim(&self, keep_from: u64) {
+		let trimmed = self.spine.oplog_trim_marks(keep_from, self.floor.as_ref());
+		if trimmed.dropped > 0 {
+			info!(
+				"Checkpoint at seq {keep_from} trimmed {} op-log entrie(s) behind it.",
+				trimmed.dropped
+			);
+		}
+		for (author, mark) in &trimmed.withheld {
+			info!(
+				"Keeping '{author}''s facts below the checkpoint: no live seal \
+				 covers mark {mark} yet."
+			);
+		}
 	}
 
 	/// `<spine>.checkpoint.json` — one name, overwritten in place, so the
@@ -541,13 +578,13 @@ impl<S: Schema> EnvelopeReader<S> {
 	/// **Each page is its own read snapshot**, which is where this differs
 	/// from the buffered twin's single collect. Ops landing *while* the
 	/// stream runs are welcome — they only make the head cover more than
-	/// it promised. A **trim** would not be: `Spine::checkpoint_at` drops
-	/// entries behind the second-newest checkpoint, so a checkpoint cut
-	/// mid-stream could take ops out of the middle of this array and leave
-	/// a fold that replays a gap. Nothing can: one `Sealer` per spine, and
-	/// it holds `&mut self` from the first byte of the envelope to the
-	/// last. A future caller that gives a second writer the power to
-	/// checkpoint owes this reader a read transaction of its own.
+	/// it promised. A **trim** would not be: the lane's checkpoint drops
+	/// entries behind the floor-proven cut, so a checkpoint cut mid-stream
+	/// could take ops out of the middle of this array and leave a fold that
+	/// replays a gap. Nothing can: one `Sealer` per spine, and it holds
+	/// `&mut self` from the first byte of the envelope to the last. A future
+	/// caller that gives a second writer the power to checkpoint owes this
+	/// reader a read transaction of its own.
 	fn page(&mut self) -> io::Result<bool> {
 		let ops = self.spine.oplog_since(self.cursor, OPS_PAGE);
 		let Some(last) = ops.last() else {
@@ -809,11 +846,11 @@ mod tests {
 		assert!(sealer.checkpoint_due(day_one + CHECKPOINT_SECS));
 	}
 
-	/// Trim keeps a window back to the second-newest checkpoint — the
-	/// extra generation is federation headroom — and the seq counter
-	/// never rewinds.
+	/// **The checkpoint's trim is the base it just cut** (C3). With no floor
+	/// — no wire, no peers — the lane's one gate drops every op the
+	/// checkpoint covers; the seq counter and the marks ledger never rewind.
 	#[test]
-	fn trim_keeps_a_window_back_to_the_second_newest_checkpoint() {
+	fn a_checkpoint_trims_to_the_base_it_just_cut() {
 		let (_dir, spine) = setup("trim");
 		let now = get_secs();
 		let mut sealer = Sealer::new(spine.clone());
@@ -821,22 +858,29 @@ mod tests {
 		put(&spine, 2, "b");
 		put(&spine, 3, "c");
 		sealer.checkpoint(now).unwrap(); // cut at seq 4
-		assert_eq!(seqs(&spine), vec![1, 2, 3], "one checkpoint trims nothing");
+		assert!(
+			seqs(&spine).is_empty(),
+			"the base covers every op behind it"
+		);
 
 		put(&spine, 4, "d");
 		put(&spine, 5, "e");
-		sealer.checkpoint(now).unwrap(); // [4, 6] — trim behind seq 4
-		assert_eq!(
-			seqs(&spine),
-			vec![4, 5],
-			"ops behind the second-newest checkpoint went"
+		sealer.checkpoint(now).unwrap(); // cut at seq 6
+		assert!(
+			seqs(&spine).is_empty(),
+			"and the next cut takes the run behind it too"
 		);
 
 		put(&spine, 6, "f");
-		sealer.checkpoint(now).unwrap(); // [4, 6, 7] — trim behind seq 6
-		assert_eq!(seqs(&spine), vec![6]);
+		sealer.checkpoint(now).unwrap(); // cut at seq 7
+		assert!(seqs(&spine).is_empty());
 		assert_eq!(spine.checkpoints().len(), 3);
 		assert_eq!(spine.oplog_end(), 7, "the seq counter never rewinds");
+		assert_eq!(
+			spine.marks().get(""),
+			6,
+			"the dropped counts are remembered: six ops landed"
+		);
 	}
 
 	/// A clean shutdown's checkpoint is the next boot's base — no new

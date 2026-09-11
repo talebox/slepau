@@ -367,7 +367,7 @@ fn dialed_link(ws: WebSocketStream<Stream>) -> Link {
 /// is the only way onto this plane, which is what makes signing a doc the
 /// whole access story.
 pub async fn handshake(link: &mut Link, key: &WireKey, doc: &Doc) -> PoolResult<Peer> {
-	let ours = Hello::new(key.public(), doc.doc_epoch);
+	let ours = Hello::new(key.public(), doc.epoch);
 	let text = serde_json::to_string(&ours)
 		.map_err(|e| PoolError::Format(format!("wire hello: {e}")))?;
 	if !link.send(text).await {
@@ -389,7 +389,7 @@ pub async fn handshake(link: &mut Link, key: &WireKey, doc: &Doc) -> PoolResult<
 		vreji::fed::log_epoch(
 			&Doc::node_name(&answer.node_pk),
 			theirs.doc_epoch,
-			doc.doc_epoch,
+			doc.epoch,
 			false,
 		);
 		warn!("[fed] Refusing a peer: {err}");
@@ -462,7 +462,7 @@ pub async fn session(node: Arc<Node>, peer: Peer, mut link: Link) {
 				}
 				let named = node
 					.doc()
-					.and_then(|doc| doc.node(&name).map(|e| e.node_pk == peer.node_pk))
+					.and_then(|doc| doc.node(&name).map(|e| e.key == peer.node_pk))
 					.unwrap_or(false);
 				if !named {
 					info!("[fed] The doc in force no longer names {name}; closing its session.");
@@ -805,7 +805,7 @@ pub(super) async fn dialer(node: Arc<Node>, name: String) {
 	let mut shutdown = node.shutdown.clone();
 	loop {
 		let addrs = match node.doc().and_then(|d| d.node(&name).cloned()) {
-			Some(entry) => entry.addrs,
+			Some(entry) => entry.at,
 			None => {
 				info!("[fed] {name} is no longer in the doc; not dialing it any more.");
 				return;
@@ -957,20 +957,20 @@ async fn supervisor(node: Arc<Node>) {
 		let (Some(doc), Some(me)) = (node.doc(), node.me()) else {
 			continue;
 		};
-		let mine = doc.node(&me).map(|e| e.addrs.clone()).unwrap_or_default();
-		for (name, entry) in &doc.nodes {
+		let mine = doc.node(&me).map(|e| e.at.clone()).unwrap_or_default();
+		for (name, entry) in &doc.boxes {
 			if name == &me || dialing.contains(name) {
 				continue;
 			}
-			if !should_dial(&me, &mine, name, &entry.addrs) {
+			if !should_dial(&me, &mine, name, &entry.at) {
 				continue;
 			}
 			dialing.insert(name.clone());
 			tokio::spawn(dialer(node.clone(), name.clone()));
 		}
-		// A peer that left the doc: its dialer exits on its own next round,
+		// A peer that left the record: its dialer exits on its own next round,
 		// so this only forgets it here so a re-added peer is re-spawned.
-		dialing.retain(|name| doc.nodes.contains_key(name));
+		dialing.retain(|name| doc.boxes.contains_key(name));
 	}
 }
 
@@ -1017,7 +1017,7 @@ pub async fn deliver_except(
 	key: &WireKey,
 ) -> Vec<(String, Result<String, String>)> {
 	let mut out = vec![];
-	for name in doc.nodes.keys() {
+	for name in doc.boxes.keys() {
 		if Some(name.as_str()) == me || done.contains(&name.as_str()) {
 			continue;
 		}
@@ -1066,15 +1066,15 @@ pub async fn deliver_to(
 	key: &WireKey,
 ) -> Result<Took, String> {
 	let Some(entry) = doc.node(name) else {
-		return Err(format!("'{name}' is not a node in this doc"));
+		return Err(format!("'{name}' is not a box in this record"));
 	};
-	if entry.addrs.is_empty() {
+	if entry.at.is_empty() {
 		return Err(
-			"no address in the doc \u{2014} it takes the doc when it dials us".into(),
+			"no address in the record \u{2014} it takes the record when it dials us".into(),
 		);
 	}
 	let mut result = Err("no address answered".to_string());
-	for addr in &entry.addrs {
+	for addr in &entry.at {
 		match push_to(name, addr, doc, signed, key).await {
 			Ok(v) => return Ok(v),
 			// Prefixed with the address **as the doc spells it**, not as the
@@ -1118,15 +1118,15 @@ pub async fn fence_owner(
 /// is every part of deliverability except the delivery itself.
 pub async fn reachable(name: &str, doc: &Doc, key: &WireKey) -> Result<String, String> {
 	let Some(entry) = doc.node(name) else {
-		return Err(format!("'{name}' is not a node in this doc"));
+		return Err(format!("'{name}' is not a box in this record"));
 	};
-	if entry.addrs.is_empty() {
+	if entry.at.is_empty() {
 		return Err(
-			"no address in the doc \u{2014} it takes the doc when it dials us".into(),
+			"no address in the record \u{2014} it takes the record when it dials us".into(),
 		);
 	}
 	let mut result = Err("no address answered".to_string());
-	for addr in &entry.addrs {
+	for addr in &entry.at {
 		match probe(addr, doc, key).await {
 			Ok(v) => return Ok(v),
 			Err(err) => result = Err(format!("{addr} \u{2014} {err}")),
@@ -1183,7 +1183,7 @@ async fn push_to(
 		if let Ok(Wire::Beacon(beacon)) = Wire::decode(&text) {
 			// In its own name, on its own link: a beacon counts under the name
 			// the handshake proved, here as in `Node::heard`.
-			if beacon.node == name && beacon.epoch >= doc.doc_epoch {
+			if beacon.node == name && beacon.epoch >= doc.epoch {
 				return Ok(Took::Epoch {
 					addr: addr.to_owned(),
 					epoch: beacon.epoch,

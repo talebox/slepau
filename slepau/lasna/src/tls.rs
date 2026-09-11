@@ -287,19 +287,19 @@ pub fn enrolled_peer(
 	};
 	let Some(doc) = docs.doc() else {
 		return Err(TlsError::General(format!(
-			"No placement doc is in force on this box, so there is nothing to check \
-			 node key {} against. Enroll it, or set {TLS_ENV}=off to go back to the \
+			"No record is in force on this box, so there is nothing to check \
+			 box key {} against. Enroll it, or set {TLS_ENV}=off to go back to the \
 			 plaintext tunnel.",
 			hex::encode(node_pk)
 		)));
 	};
 	let Some((name, _)) = doc.node_by_key(&node_pk) else {
 		return Err(TlsError::General(format!(
-			"Node key {} isn't enrolled in this federation's placement doc (epoch {}), \
-			 so it may not use the device tunnel. Run the join ceremony and sign a doc \
+			"Box key {} isn't enrolled in this family's record (epoch {}), so it \
+			 may not use the device tunnel. Run the join ceremony and sign a record \
 			 that has it.",
 			hex::encode(node_pk),
-			doc.doc_epoch
+			doc.epoch
 		)));
 	};
 	Ok(name.to_string())

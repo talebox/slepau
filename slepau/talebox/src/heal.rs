@@ -235,7 +235,7 @@ impl Plan {
 			.collect::<BTreeSet<_>>()
 			.len() as u64;
 		Ok(Self {
-			policy: doc.policy.default.clone(),
+			policy: doc.dataset_defaults.pool(),
 			nodes,
 			households,
 		})
@@ -328,7 +328,7 @@ async fn pass(pool: &'static Pool, plan: Plan, opts: HealOpts) {
 		nodes,
 		households,
 	} = plan;
-	let wanted = policy.copies as u64;
+	let wanted = policy.blobs.wanted(&nodes) as u64;
 	// Re-hashing nothing, but a census is a round trip per blob and a repair
 	// is a disk write: neither belongs on a runtime worker.
 	let done = tokio::task::spawn_blocking(move || pool.heal(&policy, &nodes, &opts)).await;
@@ -339,7 +339,7 @@ async fn pass(pool: &'static Pool, plan: Plan, opts: HealOpts) {
 			// `fed_k_health` is where the pool stands. The safety screen's
 			// K-health column reads both, and until now nothing wrote either —
 			// so the column was amber by assumption. It is now amber by
-			// measurement, and it stays amber on `copies:2 × 2 households`
+			// measurement, and it stays amber on `blobs:2 × 2 households`
 			// because `households` is the count *enrolled*, not the count
 			// holding: two households survive the fire, not the failure after
 			// it.
@@ -410,34 +410,36 @@ fn report(r: &HealResult) {
 
 #[cfg(test)]
 mod tests {
-	use common::federation::{CAP_MEMBER, CAP_MOBILE, NodeEntry};
+	use common::federation::{BoxEntry, Tier};
 
 	use super::*;
 
-	fn entry(pk: u8, household: &str, cap: &str) -> NodeEntry {
-		NodeEntry {
-			addrs: vec![format!("http://{household}.example")],
-			node_pk: [pk; 32],
+	fn entry(pk: u8, household: &str, tier: Tier, mobile: bool) -> BoxEntry {
+		BoxEntry {
+			key: [pk; 32],
 			household: household.into(),
-			caps: [cap].iter().map(|v| v.to_string()).collect(),
-			weight: 1,
+			share: 1,
+			at: vec![format!("http://{household}.example")],
+			root: tier == Tier::Root,
+			blind: tier == Tier::Blind,
+			mobile,
 			pin: vec![],
 		}
 	}
 
-	fn doc_of(entries: &[(u8, &str, &str)]) -> Doc {
+	fn doc_of(entries: &[(u8, &str, Tier, bool)]) -> Doc {
 		let mut doc = Doc::bootstrap("babab", [1u8; 32], "north");
-		doc.nodes.clear();
-		for (pk, household, cap) in entries {
-			let entry = entry(*pk, household, cap);
-			doc.nodes.insert(Doc::node_name(&entry.node_pk), entry);
+		doc.boxes.clear();
+		for (pk, household, tier, mobile) in entries {
+			let entry = entry(*pk, household, *tier, *mobile);
+			doc.boxes.insert(Doc::node_name(&entry.key), entry);
 		}
 		doc
 	}
 
 	#[test]
 	fn a_federation_of_one_has_nowhere_to_heal_to() {
-		let doc = doc_of(&[(1, "north", CAP_MEMBER)]);
+		let doc = doc_of(&[(1, "north", Tier::Member, false)]);
 		let why = Plan::of(&doc, &[1u8; 32]).unwrap_err();
 		assert!(why.contains("nowhere to heal to"), "{why}");
 	}
@@ -449,26 +451,29 @@ mod tests {
 	#[test]
 	fn a_mobile_box_does_not_run_the_pass() {
 		let doc = doc_of(&[
-			(1, "north", CAP_MEMBER),
-			(2, "south", CAP_MEMBER),
-			(3, "north", CAP_MOBILE),
+			(1, "north", Tier::Member, false),
+			(2, "south", Tier::Member, false),
+			(3, "north", Tier::Member, true),
 		]);
 		let why = Plan::of(&doc, &[3u8; 32]).unwrap_err();
 		assert!(why.contains("placement set"), "{why}");
 
 		// …and the two that are counted do, over each other and not the Pi.
 		let plan = Plan::of(&doc, &[1u8; 32]).unwrap();
-		assert_eq!(plan.nodes.len(), 2, "the mobile node is not a candidate");
+		assert_eq!(plan.nodes.len(), 2, "the mobile box is not a candidate");
 		assert_eq!(plan.households, 2);
-		assert_eq!(plan.policy.copies, doc.policy.default.copies);
+		assert_eq!(plan.policy.blobs, doc.dataset_defaults.blobs);
 	}
 
-	/// Two boxes under one roof are one household, so a `copies: 2 ×
+	/// Two boxes under one roof are one household, so a `blobs: 2 ×
 	/// households` policy is still short — and the number the screen needs to
 	/// say so is the *enrolled* count, which is what this carries.
 	#[test]
 	fn households_are_roofs_and_not_boxes() {
-		let doc = doc_of(&[(1, "north", CAP_MEMBER), (2, "north", CAP_MEMBER)]);
+		let doc = doc_of(&[
+			(1, "north", Tier::Member, false),
+			(2, "north", Tier::Member, false),
+		]);
 		let plan = Plan::of(&doc, &[1u8; 32]).unwrap();
 		assert_eq!((plan.nodes.len(), plan.households), (2, 1));
 	}

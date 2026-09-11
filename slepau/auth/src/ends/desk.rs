@@ -92,7 +92,7 @@ pub async fn get_desk(
 	// the admin's landing screen and it has to render for them.
 	let joins = db.get_joins(&user_claims.user).unwrap_or_default();
 	let invites = db.get_all_invites(&user_claims.user)?;
-	// The doc's half. Read once: `nodes` and `doc_epoch` are two questions
+	// The record's half. Read once: `boxes` and `epoch` are two questions
 	// about one file, and asking twice is how a screen prints an epoch that
 	// belongs to a different set of boxes.
 	let doc = ceremony.doc();
@@ -100,9 +100,9 @@ pub async fn get_desk(
 	Ok(Json(DeskView {
 		counts: DeskCounts {
 			people: db.people(),
-			boxes: doc.as_ref().map(|d| d.nodes.len()).unwrap_or(0),
+			boxes: doc.as_ref().map(|d| d.boxes.len()).unwrap_or(0),
 			waiting: joins.len(),
-			epoch: doc.as_ref().map(|d| d.doc_epoch).unwrap_or(0),
+			epoch: doc.as_ref().map(|d| d.epoch).unwrap_or(0),
 			federated: doc.is_some(),
 			holds_root: ceremony.holds_root(),
 			signers: ceremony.signers(),

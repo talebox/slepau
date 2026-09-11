@@ -21,7 +21,7 @@ use client::{
 	union::Took,
 };
 use common::{
-	federation::{CAP_MEMBER, Doc, NodeEntry},
+	federation::{BoxEntry, Doc},
 	node::{Intake, Plane as NodePlane},
 };
 use pool::{
@@ -130,16 +130,16 @@ impl Box_ {
 
 		let me = Doc::node_name(&pool.node_public());
 		let mut doc = Doc::bootstrap(&me, pool.node_public(), "here");
-		doc
-			.nodes
-			.insert(Doc::node_name(&owner.public()), NodeEntry {
-				addrs: vec![],
-				node_pk: owner.public(),
-				household: "there".into(),
-				caps: [CAP_MEMBER.to_owned()].into(),
-				weight: 1,
-				pin: vec![],
-			});
+		doc.boxes.insert(Doc::node_name(&owner.public()), BoxEntry {
+			key: owner.public(),
+			household: "there".into(),
+			share: 1,
+			at: vec![],
+			root: false,
+			blind: false,
+			mobile: false,
+			pin: vec![],
+		});
 		// A head the doc's owner signed is only readable here once this pool
 		// trusts that key — the same `enroll` a doc delivery does, owner
 		// binding included.

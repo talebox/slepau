@@ -168,11 +168,11 @@ pub fn check(
 	}
 	// `writable_by` only says no when there *is* an owner and it isn't us.
 	let owner = doc.owner_of(dataset).unwrap_or_default();
-	record_refusal(owner, doc.doc_epoch);
+	record_refusal(owner, doc.epoch);
 	Err(Fenced {
 		dataset: dataset.to_string(),
 		owner: owner.to_string(),
-		addrs: doc.node(owner).map(|n| n.addrs.clone()).unwrap_or_default(),
+		addrs: doc.node(owner).map(|n| n.at.clone()).unwrap_or_default(),
 		why: String::new(),
 	})
 }

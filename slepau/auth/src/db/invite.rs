@@ -22,14 +22,14 @@
 //! the claims the member starts with; a node invite carries a
 //! [`NodeGrant`] — the tier the human is offering.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use argon2::{
 	Argon2,
 	password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
 };
 use common::{
-	federation::{CAP_MOBILE, Tier},
+	federation::Tier,
 	proquint::Proquint,
 	utils::{DataSlice, DbError, LockRecover, get_secs},
 };
@@ -110,22 +110,6 @@ impl Default for NodeGrant {
 
 impl NodeGrant {
 	pub(crate) fn is_default(&self) -> bool { *self == Self::default() }
-
-	/// The doc caps this grant becomes.
-	///
-	/// Exactly one tier cap, never a union: `NodeEntry::tier` reads the
-	/// highest cap present, so root implies member implies blind by
-	/// *reading*, and writing them all would only give a later editor a way
-	/// to strip one and change the tier. A blind holder therefore never
-	/// carries `member`, which is the single thing this function exists to
-	/// make hard to get wrong.
-	pub fn caps(&self) -> BTreeSet<String> {
-		let mut caps: BTreeSet<String> = [self.tier.as_str().to_owned()].into();
-		if self.mobile {
-			caps.insert(CAP_MOBILE.to_owned());
-		}
-		caps
-	}
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

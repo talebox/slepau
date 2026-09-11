@@ -368,7 +368,7 @@ fn auth_pen() -> Option<[u8; 32]> {
 	doc
 		.owner_of(dataset)
 		.and_then(|owner| doc.node(owner))
-		.map(|owner| owner.node_pk)
+		.map(|owner| owner.key)
 }
 
 /// Does this box hold auth's pen? A box in no federation does — a solo
@@ -721,7 +721,7 @@ fn answer(theirs: &Bundle, now: u64) -> Bundle {
 			doc
 				.owner_of(&dataset)
 				.and_then(|owner| doc.node(owner))
-				.map(|owner| owner.node_pk)
+				.map(|owner| owner.key)
 		});
 		let head = match pen {
 			Some(pen) => pool.latest_head_by(&dataset, &pen).ok().flatten(),

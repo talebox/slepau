@@ -99,8 +99,8 @@ fn first_boot_signs_an_epoch_one_doc_naming_this_box_root() {
 	assert!(dir.join("root.pub").is_file(), "and its public half");
 
 	let doc = verified(&dir);
-	assert_eq!(doc.doc_epoch, 1, "a federation starts at epoch 1");
-	assert_eq!(doc.nodes.len(), 1, "a federation of one");
+	assert_eq!(doc.epoch, 1, "a federation starts at epoch 1");
+	assert_eq!(doc.boxes.len(), 1, "a federation of one");
 
 	let me = node_public(&dir);
 	let (name, entry) = doc
@@ -185,15 +185,12 @@ fn show_prints_the_doc_the_epoch_and_that_it_verifies() {
 	assert!(text.contains("epoch      1"), "the epoch:\n{text}");
 	assert!(text.contains("signature  verifies"), "the check:\n{text}");
 	assert!(text.contains(&me), "which node this box is:\n{text}");
-	assert!(
-		text.contains("nodes own what they mint"),
-		"who owns what:\n{text}"
-	);
+	assert!(text.contains("a writer says"), "who writes what:\n{text}");
 	assert!(
 		text.contains("of new blobs"),
 		"the placement share:\n{text}"
 	);
-	assert!(text.contains("[nodes."), "the body, as signed:\n{text}");
+	assert!(text.contains("[boxes."), "the body, as signed:\n{text}");
 
 	// `--body` is the other half of the edit loop: it prints bytes, and
 	// exactly the bytes that were signed.
@@ -242,17 +239,17 @@ fn sign_without_the_root_key_says_who_can() {
 fn sign_bumps_the_epoch_by_one_and_still_verifies() {
 	let dir = tmp("bump");
 	ok(&talebox(&dir, &["doc", "init"]), "doc init");
-	assert_eq!(verified(&dir).doc_epoch, 1);
+	assert_eq!(verified(&dir).epoch, 1);
 
 	let text = ok(&talebox(&dir, &["doc", "sign"]), "doc sign");
-	assert_eq!(verified(&dir).doc_epoch, 2, "exactly one epoch:\n{text}");
+	assert_eq!(verified(&dir).epoch, 2, "exactly one epoch:\n{text}");
 	assert!(
 		text.contains("nothing changed"),
 		"an empty diff is itself the report:\n{text}"
 	);
 
 	ok(&talebox(&dir, &["doc", "sign"]), "doc sign again");
-	assert_eq!(verified(&dir).doc_epoch, 3, "and again, one at a time");
+	assert_eq!(verified(&dir).epoch, 3, "and again, one at a time");
 }
 
 /// The edit loop, end to end: print the body, add a node, sign it back.
@@ -269,13 +266,11 @@ fn sign_from_a_file_takes_the_edit_and_reports_the_diff() {
 		&edited,
 		format!(
 			"{}\n\
-			 [nodes.{peer}]\n\
-			 addrs = [\"https://south.example:4000\"]\n\
-			 node_pk = \"{}\"\n\
+			 [boxes.{peer}]\n\
+			 at = [\"https://south.example:4000\"]\n\
+			 key = \"ed25519:{}\"\n\
 			 household = \"south\"\n\
-			 caps = [\"blind\"]\n\
-			 weight = 1\n\
-			 pin = []\n",
+			 blind = true\n",
 			envelope(&dir).doc,
 			hex::encode([2u8; 32])
 		),
@@ -287,13 +282,13 @@ fn sign_from_a_file_takes_the_edit_and_reports_the_diff() {
 		"doc sign --file",
 	);
 	assert!(
-		text.contains(&format!("+ node {peer}")),
+		text.contains(&format!("+ box {peer}")),
 		"the diff names what changed:\n{text}"
 	);
 
 	let doc = verified(&dir);
-	assert_eq!(doc.doc_epoch, 2, "still one epoch at a time");
-	assert_eq!(doc.nodes.len(), 2, "the peer landed");
+	assert_eq!(doc.epoch, 2, "still one epoch at a time");
+	assert_eq!(doc.boxes.len(), 2, "the peer landed");
 	assert_eq!(doc.node(&peer).unwrap().tier(), Tier::Blind);
 }
 
@@ -313,11 +308,10 @@ fn a_doc_that_fails_its_own_check_is_refused_before_anything_is_written() {
 		&bad,
 		format!(
 			"{}\n\
-			 [nodes.NOTAQUINT]\n\
-			 node_pk = \"{}\"\n\
+			 [boxes.NOTAQUINT]\n\
+			 key = \"ed25519:{}\"\n\
 			 household = \"south\"\n\
-			 caps = [\"blind\"]\n\
-			 weight = 1\n",
+			 blind = true\n",
 			envelope(&dir).doc,
 			hex::encode([3u8; 32])
 		),
@@ -336,7 +330,7 @@ fn a_doc_that_fails_its_own_check_is_refused_before_anything_is_written() {
 		fs::read(doc_path(&dir)).unwrap(),
 		"the doc in force is untouched"
 	);
-	assert_eq!(verified(&dir).doc_epoch, 1, "and the epoch didn't move");
+	assert_eq!(verified(&dir).epoch, 1, "and the epoch didn't move");
 }
 
 // ── push ───────────────────────────────────────────────────────────────
@@ -368,13 +362,11 @@ fn push_names_the_peers_it_would_reach() {
 		&edited,
 		format!(
 			"{}\n\
-			 [nodes.{peer}]\n\
-			 addrs = [\"https://south.example:4000\"]\n\
-			 node_pk = \"{}\"\n\
+			 [boxes.{peer}]\n\
+			 at = [\"https://south.example:4000\"]\n\
+			 key = \"ed25519:{}\"\n\
 			 household = \"south\"\n\
-			 caps = [\"member\"]\n\
-			 weight = 1\n\
-			 pin = []\n",
+			 share = 1\n",
 			envelope(&dir).doc,
 			hex::encode([4u8; 32])
 		),
@@ -416,7 +408,7 @@ fn push_names_the_peers_it_would_reach() {
 fn checkout_fences_the_node_running_here_before_it_returns() {
 	let mut box_ = node::founded("doc", "checkout_nudge", &[]);
 	let me = verified(&box_.dir)
-		.nodes
+		.boxes
 		.keys()
 		.next()
 		.cloned()
@@ -438,13 +430,11 @@ fn checkout_fences_the_node_running_here_before_it_returns() {
 		&edited,
 		format!(
 			"{}\n\
-			 [nodes.{peer}]\n\
-			 addrs = [\"https://south.example:4000\"]\n\
-			 node_pk = \"{}\"\n\
+			 [boxes.{peer}]\n\
+			 at = [\"https://south.example:4000\"]\n\
+			 key = \"ed25519:{}\"\n\
 			 household = \"south\"\n\
-			 caps = [\"member\"]\n\
-			 weight = 1\n\
-			 pin = []\n",
+			 share = 1\n",
 			envelope(&box_.dir).doc,
 			hex::encode([4u8; 32])
 		),
@@ -527,13 +517,11 @@ fn a_checkout_raced_by_an_approval_is_refused_and_nothing_is_forked() {
 		&edited,
 		format!(
 			"{}\n\
-			 [nodes.{peer}]\n\
-			 addrs = [\"https://south.example:4000\"]\n\
-			 node_pk = \"{}\"\n\
+			 [boxes.{peer}]\n\
+			 at = [\"https://south.example:4000\"]\n\
+			 key = \"ed25519:{}\"\n\
 			 household = \"south\"\n\
-			 caps = [\"member\"]\n\
-			 weight = 1\n\
-			 pin = []\n",
+			 share = 1\n",
 			envelope(&dir).doc,
 			hex::encode([4u8; 32])
 		),
@@ -543,7 +531,7 @@ fn a_checkout_raced_by_an_approval_is_refused_and_nothing_is_forked() {
 		&talebox(&dir, &["doc", "sign", "--file", edited.to_str().unwrap()]),
 		"doc sign --file",
 	);
-	assert_eq!(verified(&dir).doc_epoch, 2);
+	assert_eq!(verified(&dir).epoch, 2);
 
 	// The approval that lands mid-checkout: a third box, from the doc in
 	// force — what a click in auth signs.
@@ -553,13 +541,11 @@ fn a_checkout_raced_by_an_approval_is_refused_and_nothing_is_forked() {
 		&approval,
 		format!(
 			"{}\n\
-			 [nodes.{east}]\n\
-			 addrs = []\n\
-			 node_pk = \"{}\"\n\
+			 [boxes.{east}]\n\
+			 at = []\n\
+			 key = \"ed25519:{}\"\n\
 			 household = \"east\"\n\
-			 caps = [\"member\"]\n\
-			 weight = 1\n\
-			 pin = []\n",
+			 share = 1\n",
 			envelope(&dir).doc,
 			hex::encode([5u8; 32])
 		),
@@ -617,9 +603,9 @@ fn a_checkout_raced_by_an_approval_is_refused_and_nothing_is_forked() {
 		"and the way on \u{2014} the same checkout from the doc in force: {text}"
 	);
 	let doc = verified(&dir);
-	assert_eq!(doc.doc_epoch, 3, "one epoch was spent: the approval's");
+	assert_eq!(doc.epoch, 3, "one epoch was spent: the approval's");
 	assert!(
-		doc.nodes.contains_key(&east),
+		doc.boxes.contains_key(&east),
 		"the approval stands, whichever digest is lower"
 	);
 	assert_eq!(

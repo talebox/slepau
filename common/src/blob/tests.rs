@@ -10,7 +10,7 @@
 use pool::PoolError;
 
 use super::*;
-use crate::federation::{CAP_BLIND, CAP_MEMBER, NodeEntry};
+use crate::federation::BoxEntry;
 
 const NOW: u64 = 1_700_000_000;
 const PATH: &str =
@@ -18,13 +18,15 @@ const PATH: &str =
 
 fn key(byte: u8) -> BlobKey { BlobKey::from_bytes([byte; 32]) }
 
-fn entry(pk: [u8; 32], household: &str, cap: &str) -> NodeEntry {
-	NodeEntry {
-		addrs: vec![],
-		node_pk: pk,
+fn entry(pk: [u8; 32], household: &str, blind: bool) -> BoxEntry {
+	BoxEntry {
+		key: pk,
 		household: household.into(),
-		caps: [cap].iter().map(|c| c.to_string()).collect(),
-		weight: 1,
+		share: 1,
+		at: vec![],
+		root: false,
+		blind,
+		mobile: false,
 		pin: vec![],
 	}
 }
@@ -33,9 +35,9 @@ fn entry(pk: [u8; 32], household: &str, cap: &str) -> NodeEntry {
 fn federation() -> (Doc, BlobKey, BlobKey) {
 	let (me, peer) = (key(1), key(2));
 	let mut doc = Doc::bootstrap(&Doc::node_name(&me.public()), me.public(), "north");
-	doc.nodes.insert(
+	doc.boxes.insert(
 		Doc::node_name(&peer.public()),
-		entry(peer.public(), "south", CAP_BLIND),
+		entry(peer.public(), "south", true),
 	);
 	(doc, me, peer)
 }
@@ -48,7 +50,7 @@ fn an_enrolled_peer_is_let_in() {
 	let header = peer.authorize("GET", PATH, NOW).header();
 	let (name, entry) = verify(&header, "GET", PATH, NOW, &doc).unwrap();
 	assert_eq!(name, Doc::node_name(&peer.public()));
-	assert_eq!(entry.node_pk, peer.public());
+	assert_eq!(entry.key, peer.public());
 	assert!(
 		!entry.serves(),
 		"the caller's tier comes back with it, so an endpoint reads it once \
@@ -76,8 +78,8 @@ fn the_header_round_trips() {
 fn a_blind_holder_may_pull() {
 	let (mut doc, _, peer) = federation();
 	doc
-		.nodes
-		.insert("kilim".into(), entry([9u8; 32], "west", CAP_MEMBER));
+		.boxes
+		.insert("kilim".into(), entry([9u8; 32], "west", false));
 	let header = peer.authorize("GET", PATH, NOW).header();
 	assert!(verify(&header, "GET", PATH, NOW, &doc).is_ok());
 }

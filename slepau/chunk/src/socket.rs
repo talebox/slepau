@@ -2982,21 +2982,23 @@ mod tests {
 	/// The flip, as a doc: this box owns `kilim/chunk` no longer — the node
 	/// at `south.example` does. The same doc `serve.rs`'s fence tests sign.
 	fn flipped(dir: &std::path::Path) -> Fence {
-		use common::federation::{CAP_MEMBER, DatasetEntry, Doc, Fed, NodeEntry};
+		use common::federation::{BoxEntry, DatasetEntry, Doc, Fed, Write};
 		use pool::release::RootKey;
 		let (kilim, south) = (Doc::node_name(&[1u8; 32]), Doc::node_name(&[2u8; 32]));
 		let mut doc = Doc::bootstrap(&kilim, [1u8; 32], "kilim");
-		doc.nodes.insert(south.clone(), NodeEntry {
-			addrs: vec!["https://south.example:4000".into()],
-			node_pk: [2u8; 32],
+		doc.boxes.insert(south.clone(), BoxEntry {
+			key: [2u8; 32],
 			household: "south".into(),
-			caps: [CAP_MEMBER].iter().map(|c| c.to_string()).collect(),
-			weight: 1,
+			share: 1,
+			at: vec!["https://south.example:4000".into()],
+			root: false,
+			blind: false,
+			mobile: false,
 			pin: vec![],
 		});
 		doc.datasets.insert(format!("{kilim}/chunk"), DatasetEntry {
-			owner: south,
-			policy: None,
+			write: Some(Write::Boxes(vec![south])),
+			..Default::default()
 		});
 		let root = RootKey::from_bytes([7u8; 32]);
 		let fed = Arc::new(Fed::open(dir, root.public()).unwrap().as_node([1u8; 32]));

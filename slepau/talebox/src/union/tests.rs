@@ -24,7 +24,7 @@ use client::{
 };
 use common::{
 	blob::BlobKey,
-	federation::{CAP_MEMBER, Doc, Fed, NodeEntry, SignedDoc},
+	federation::{BoxEntry, DatasetEntry, Doc, Fed, SignedDoc, Write},
 	node::Plane as NodePlane,
 	utils::MutexRecover,
 	wire::WireHandle,
@@ -200,16 +200,18 @@ impl Box_ {
 		)
 	}
 
-	/// One household for both, because nothing on this plane asks a spread
-	/// question — who holds the *pen* is the doc's owner column, and that is
-	/// what these tests are about.
-	fn entry(&self) -> NodeEntry {
-		NodeEntry {
-			addrs: vec![self.addr.clone()],
-			node_pk: self.pk,
+	/// One household for both, because nothing on this plane asks a
+	/// household question — who holds the *pen* is the record's writer
+	/// column, and that is what these tests are about.
+	fn entry(&self, root: bool) -> BoxEntry {
+		BoxEntry {
+			key: self.pk,
 			household: "here".into(),
-			caps: [CAP_MEMBER.to_owned()].into(),
-			weight: 1,
+			share: 1,
+			at: vec![self.addr.clone()],
+			root,
+			blind: false,
+			mobile: false,
 			pin: vec![],
 		}
 	}
@@ -244,8 +246,18 @@ async fn pair(test: &str) -> (Box_, Box_) {
 	let (south, south_listener, south_fed) = Box_::open(test, 2).await;
 
 	let mut doc = Doc::bootstrap(&north.name, north.pk, "north");
-	doc.nodes.insert(north.name.clone(), north.entry());
-	doc.nodes.insert(south.name.clone(), south.entry());
+	doc.boxes.insert(north.name.clone(), north.entry(true));
+	doc.boxes.insert(south.name.clone(), south.entry(false));
+	// A dataset with one named writer, so the fence has a writer to name.
+	// `write = "member"` is writable everywhere on purpose — that is the
+	// mailbox model — but the carrier cells need one dataset that is north's
+	// alone, and the new vocabulary says so with `write`, not a prefix.
+	doc
+		.datasets
+		.insert(format!("{}/chunk", north.name), DatasetEntry {
+			write: Some(Write::Boxes(vec![north.name.clone()])),
+			..Default::default()
+		});
 	let signed = SignedDoc::sign(&root(), &doc).unwrap();
 	north_fed.accept(&signed).unwrap();
 	south_fed.accept(&signed).unwrap();

@@ -11,7 +11,7 @@ use pool::release::RootKey;
 
 use super::*;
 use crate::{
-	federation::{CAP_MEMBER, DatasetEntry, Fed, NodeEntry},
+	federation::{BoxEntry, DatasetEntry, Fed, Write},
 	fenced::Fence,
 	socket::SocketMessage,
 	test_env::TmpDir,
@@ -31,19 +31,21 @@ fn campsite() -> (Doc, String, String) {
 	let pi = Doc::node_name(&key(1));
 	let home = Doc::node_name(&key(2));
 	let mut doc = Doc::bootstrap(&pi, key(1), "trip");
-	doc.nodes.insert(home.clone(), NodeEntry {
-		addrs: vec!["https://home.example:4000".into()],
-		node_pk: key(2),
+	doc.boxes.insert(home.clone(), BoxEntry {
+		key: key(2),
 		household: "home".into(),
-		caps: [CAP_MEMBER].iter().map(|c| c.to_string()).collect(),
-		weight: 1,
+		share: 1,
+		at: vec!["https://home.example:4000".into()],
+		root: false,
+		blind: false,
+		mobile: false,
 		pin: vec![],
 	});
 	// `tuvok/chunk`, pinned onto the Pi before the trip, owned by home.
 	let dataset = format!("{home}/chunk");
 	doc.datasets.insert(dataset, DatasetEntry {
-		owner: home.clone(),
-		policy: None,
+		write: Some(Write::Boxes(vec![home.clone()])),
+		..Default::default()
 	});
 	(doc, pi, home)
 }

@@ -593,7 +593,7 @@ pub fn fence_by_delivery(
 	let ours = ours?;
 	// Parsed rather than trusted from a cached number: what we send has to
 	// be the epoch of the bytes we are actually sending.
-	let mine = ours.parse().ok()?.doc_epoch;
+	let mine = ours.parse().ok()?.epoch;
 	if their_epoch < mine {
 		return Some(Wire::Doc(ours.clone()));
 	}

@@ -50,12 +50,15 @@ use std::{
 
 use clap::{Args, Subcommand};
 use common::{
-	federation::{DOC_FILE, DOC_FORMAT, Doc, EPOCH_FILE, Fed, NodeEntry, SignedDoc, Tier},
+	federation::{
+		BoxEntry, DOC_FILE, DOC_FORMAT, DatasetEntry, DatasetPolicy, Doc, EPOCH_FILE, Fed,
+		SignedDoc, Tier, Write,
+	},
 	wire::WireKey,
 };
 use pool::{
-	K_FAMILY, K_NODE, K_ROOT, K_ROOT_PUB, POOL_FOLDER, POOL_HOUSEHOLD, Policy, Pool,
-	PoolError, PoolResult, Spread, head::Heads, release::RootKey, seal::read_key32,
+	K_FAMILY, K_NODE, K_ROOT, K_ROOT_PUB, POOL_FOLDER, POOL_HOUSEHOLD, Pool, PoolError,
+	PoolResult, Width, head::Heads, release::RootKey, seal::read_key32,
 };
 
 #[derive(Subcommand, Clone, Debug)]
@@ -314,7 +317,7 @@ impl ShowReport {
 		};
 		let filed = filed_epoch(&fed_dir);
 		let in_doc = match &state {
-			State::Doc { doc, .. } => doc.doc_epoch,
+			State::Doc { doc, .. } => doc.epoch,
 			_ => 0,
 		};
 		Ok(Self {
@@ -364,7 +367,7 @@ impl fmt::Display for ShowReport {
 		writeln!(
 			f,
 			"  epoch      {}   (highest this box has accepted: {})",
-			doc.doc_epoch, self.seen
+			doc.epoch, self.seen
 		)?;
 		match checked {
 			Checked::Verified(root) => {
@@ -410,62 +413,58 @@ impl fmt::Display for ShowReport {
 			)?,
 		}
 
-		let total: u32 = doc.placement_nodes().iter().map(|n| n.weight).sum();
-		writeln!(f, "  nodes      {}", doc.nodes.len())?;
-		for (name, entry) in &doc.nodes {
+		let total: u32 = doc.placement_nodes().iter().map(|n| n.share).sum();
+		writeln!(f, "  boxes      {}", doc.boxes.len())?;
+		for (name, entry) in &doc.boxes {
 			writeln!(
 				f,
-				"    {:<7} {:<7} {:<10} weight {:<3} {}{}",
+				"    {:<7} {:<7} {:<10} share {:<4} {}{}",
 				name,
 				entry.tier().as_str(),
 				entry.household,
-				entry.weight,
+				entry.share,
 				placement_of(entry, total),
-				if entry.node_pk == self.me {
+				if entry.key == self.me {
 					"  \u{2190} this box"
 				} else {
 					""
 				}
 			)?;
-			match entry.addrs.is_empty() {
+			match entry.at.is_empty() {
 				true => writeln!(
 					f,
 					"    {:<7} no address \u{2014} nobody dials it; it dials out",
 					""
 				)?,
-				false => writeln!(f, "    {:<7} {}", "", entry.addrs.join(", "))?,
+				false => writeln!(f, "    {:<7} {}", "", entry.at.join(", "))?,
 			}
 			for pin in &entry.pin {
-				writeln!(
-					f,
-					"    {:<7} pin {}{}",
-					"",
-					pin.dataset,
-					if pin.closure { " (closure)" } else { "" }
-				)?;
+				writeln!(f, "    {:<7} pin {}", "", pin)?;
 			}
 		}
 
 		writeln!(
 			f,
-			"  owns       nodes own what they mint: '<node>/<service>' is that \
-			 node's."
+			"  datasets   named bare; a writer says which box holds the history"
 		)?;
 		if doc.datasets.is_empty() {
 			writeln!(
 				f,
-				"             no exceptions \u{2014} which is the healthy case."
+				"             no overrides \u{2014} which is the healthy case."
 			)?;
 		}
-		for (dataset, entry) in &doc.datasets {
-			if !entry.owner.is_empty() {
-				writeln!(f, "    {dataset} \u{2192} {}", entry.owner)?;
+		for dataset in doc.datasets.keys() {
+			let policy = doc.policy_for(dataset);
+			if let Write::Boxes(names) = &policy.write {
+				if names.len() == 1 {
+					writeln!(f, "    {dataset} \u{2192} {}", names[0])?;
+				}
 			}
-			if let Some(policy) = &entry.policy {
-				writeln!(f, "    {dataset}   {}", policy_line(policy))?;
+			if doc.datasets.get(dataset) != Some(&DatasetEntry::default()) {
+				writeln!(f, "    {dataset}   {}", policy_line(&policy))?;
 			}
 		}
-		writeln!(f, "  policy     {}", policy_line(&doc.policy.default))?;
+		writeln!(f, "  defaults   {}", policy_line(&doc.dataset_defaults))?;
 
 		writeln!(f, "\n  the body, as signed:")?;
 		for line in signed.doc.lines() {
@@ -562,8 +561,9 @@ pub struct Bootstrap {
 	/// the box already held the pen.
 	pub minted: bool,
 	/// Where a peer dials this box — what its own entry lists
-	/// (`first_boot::my_addrs`). Empty is a box that knows no door, and a
-	/// household no wire forms in until one is signed in (FED-11).
+	/// (`first_boot::my_addrs`). Never empty: [`bootstrap`] refuses a box that
+	/// knows no door, because the record's own check refuses one nobody can
+	/// dial (a family of one no client reaches).
 	pub addrs: Vec<String>,
 	/// The TOML body, exactly as signed.
 	pub body: String,
@@ -591,8 +591,19 @@ pub fn bootstrap(
 			node: doc
 				.node_by_key(&pool.node_public())
 				.map(|(name, _)| name.to_string()),
-			epoch: doc.doc_epoch,
+			epoch: doc.epoch,
 		});
+	}
+	if addrs.is_empty() {
+		// `Doc::check` says the same thing in the record's words. A person at
+		// a terminal needs the knob that fixes it, not the rule it broke.
+		return Err(PoolError::Refused(
+			"This box knows no address of its own, and a record needs one box anyone \
+			 can dial \u{2014} set TALEBOX_ADDR to the front door other boxes reach you \
+			 at (or bind this box's own door to a host, not a wildcard), then run \
+			 this again."
+				.into(),
+		));
 	}
 	let node = Doc::node_name(&pool.node_public());
 	let doc = Doc::bootstrap_at(&node, pool.node_public(), household, addrs.clone());
@@ -602,7 +613,7 @@ pub fn bootstrap(
 	Ok(Bootstrapped::Written(Bootstrap {
 		node,
 		household: household.to_string(),
-		epoch: signed.parse()?.doc_epoch,
+		epoch: signed.parse()?.epoch,
 		root_pk: key.public(),
 		root_secret: root_secret.to_path_buf(),
 		root_public: root_public.to_path_buf(),
@@ -694,14 +705,14 @@ fn sign(args: SignArgs) -> PoolResult<()> {
 
 	let changes = diff(old.as_deref(), &next);
 	let signed = fed.sign(&key, &next)?;
-	let epoch = signed.parse()?.doc_epoch;
+	let epoch = signed.parse()?.epoch;
 	println!("{}", SignReport {
 		doc_path: fed.dir().join(DOC_FILE),
 		root,
 		root_secret: secret,
-		was: old.map(|d| d.doc_epoch),
+		was: old.map(|d| d.epoch),
 		epoch,
-		nodes: next.nodes.len(),
+		boxes: next.boxes.len(),
 		changes,
 	});
 	Ok(())
@@ -721,12 +732,12 @@ fn not_the_root(doc_path: &Path, secret: &Path) -> PoolError {
 	{
 		Some(Ok(doc)) => {
 			let roots: Vec<String> = doc
-				.nodes
+				.boxes
 				.iter()
 				.filter(|(_, entry)| entry.tier() == Tier::Root)
-				.map(|(name, entry)| match entry.addrs.is_empty() {
+				.map(|(name, entry)| match entry.at.is_empty() {
 					true => name.to_string(),
-					false => format!("{name} ({})", entry.addrs.join(", ")),
+					false => format!("{name} ({})", entry.at.join(", ")),
 				})
 				.collect();
 			match roots.is_empty() {
@@ -757,7 +768,7 @@ struct SignReport {
 	root_secret: PathBuf,
 	was: Option<u64>,
 	epoch: u64,
-	nodes: usize,
+	boxes: usize,
 	changes: Vec<String>,
 }
 
@@ -778,7 +789,7 @@ impl fmt::Display for SignReport {
 			self.root_secret
 		)?;
 		writeln!(f, "  written    {:?}", self.doc_path)?;
-		writeln!(f, "  nodes      {}", self.nodes)?;
+		writeln!(f, "  boxes      {}", self.boxes)?;
 		writeln!(f, "\n  what you just signed:")?;
 		if self.changes.is_empty() {
 			writeln!(
@@ -806,21 +817,21 @@ fn diff(old: Option<&Doc>, new: &Doc) -> Vec<String> {
 	let old = old.unwrap_or(&blank);
 	let mut out = vec![];
 
-	let names: BTreeSet<&String> = old.nodes.keys().chain(new.nodes.keys()).collect();
+	let names: BTreeSet<&String> = old.boxes.keys().chain(new.boxes.keys()).collect();
 	for name in names {
-		match (old.nodes.get(name), new.nodes.get(name)) {
+		match (old.boxes.get(name), new.boxes.get(name)) {
 			(None, Some(now)) => out.push(format!(
-				"+ node {name} ({}, household {}, weight {})",
+				"+ box {name} ({}, household {}, share {})",
 				now.tier().as_str(),
 				now.household,
-				now.weight
+				now.share
 			)),
 			(Some(was), None) => out.push(format!(
-				"- node {name} (was {}, household {})",
+				"- box {name} (was {}, household {})",
 				was.tier().as_str(),
 				was.household
 			)),
-			(Some(was), Some(now)) => node_diff(name, was, now, &mut out),
+			(Some(was), Some(now)) => box_diff(name, was, now, &mut out),
 			(None, None) => {},
 		}
 	}
@@ -828,79 +839,85 @@ fn diff(old: Option<&Doc>, new: &Doc) -> Vec<String> {
 	let datasets: BTreeSet<&String> =
 		old.datasets.keys().chain(new.datasets.keys()).collect();
 	for dataset in datasets {
-		let was = old.datasets.get(dataset);
-		let now = new.datasets.get(dataset);
-		let was_owner = was.map(|d| d.owner.as_str()).unwrap_or("");
-		let now_owner = now.map(|d| d.owner.as_str()).unwrap_or("");
+		let was_owner = single_writer(old, dataset).unwrap_or_default();
+		let now_owner = single_writer(new, dataset).unwrap_or_default();
 		if was_owner != now_owner {
 			out.push(match (was_owner.is_empty(), now_owner.is_empty()) {
-				(true, _) => format!("+ owner {dataset} \u{2192} {now_owner}"),
-				(_, true) => format!("- owner {dataset} was {was_owner}"),
-				_ => format!("~ owner {dataset} {was_owner} \u{2192} {now_owner}"),
+				(true, _) => format!("+ writer {dataset} \u{2192} {now_owner}"),
+				(_, true) => format!("- writer {dataset} was {was_owner}"),
+				_ => format!("~ writer {dataset} {was_owner} \u{2192} {now_owner}"),
 			});
 		}
-		let was_policy = was.and_then(|d| d.policy.as_ref());
-		let now_policy = now.and_then(|d| d.policy.as_ref());
+		let was_policy = old.datasets.get(dataset);
+		let now_policy = new.datasets.get(dataset);
 		if was_policy != now_policy {
 			out.push(format!(
 				"~ policy {dataset} {} \u{2192} {}",
 				was_policy
-					.map(policy_line)
+					.map(|_| policy_line(&old.policy_for(dataset)))
 					.unwrap_or_else(|| "default".into()),
 				now_policy
-					.map(policy_line)
+					.map(|_| policy_line(&new.policy_for(dataset)))
 					.unwrap_or_else(|| "default".into())
 			));
 		}
 	}
 
-	if old.policy.default != new.policy.default {
+	if old.dataset_defaults != new.dataset_defaults {
 		out.push(format!(
-			"~ policy default {} \u{2192} {}",
-			policy_line(&old.policy.default),
-			policy_line(&new.policy.default)
+			"~ defaults {} \u{2192} {}",
+			policy_line(&old.dataset_defaults),
+			policy_line(&new.dataset_defaults)
 		));
 	}
 	out
 }
 
-fn node_diff(name: &str, was: &NodeEntry, now: &NodeEntry, out: &mut Vec<String>) {
-	if was.node_pk != now.node_pk {
+/// The box name a dataset's effective `write` names, when it names one.
+fn single_writer(doc: &Doc, dataset: &str) -> Option<String> {
+	match doc.policy_for(dataset).write {
+		Write::Boxes(names) if names.len() == 1 => Some(names[0].clone()),
+		_ => None,
+	}
+}
+
+fn box_diff(name: &str, was: &BoxEntry, now: &BoxEntry, out: &mut Vec<String>) {
+	if was.key != now.key {
 		out.push(format!(
-			"~ node {name} node key replaced \u{2014} its old heads stop verifying"
+			"~ box {name} box key replaced \u{2014} its old heads stop verifying"
 		));
 	}
-	if was.caps != now.caps {
+	if was.tier() != now.tier() {
 		out.push(format!(
-			"~ node {name} {} \u{2192} {}",
+			"~ box {name} {} \u{2192} {}",
 			was.tier().as_str(),
 			now.tier().as_str()
 		));
 	}
 	if was.household != now.household {
 		out.push(format!(
-			"~ node {name} household {} \u{2192} {}",
+			"~ box {name} household {} \u{2192} {}",
 			was.household, now.household
 		));
 	}
-	if was.weight != now.weight {
+	if was.share != now.share {
 		out.push(format!(
-			"~ node {name} weight {} \u{2192} {}{}",
-			was.weight,
-			now.weight,
-			if now.weight == 0 { " (draining)" } else { "" }
+			"~ box {name} share {} \u{2192} {}{}",
+			was.share,
+			now.share,
+			if now.share == 0 { " (draining)" } else { "" }
 		));
 	}
-	if was.addrs != now.addrs {
+	if was.at != now.at {
 		out.push(format!(
-			"~ node {name} addrs [{}] \u{2192} [{}]",
-			was.addrs.join(" "),
-			now.addrs.join(" ")
+			"~ box {name} at [{}] \u{2192} [{}]",
+			was.at.join(" "),
+			now.at.join(" ")
 		));
 	}
 	if was.pin != now.pin {
 		out.push(format!(
-			"~ node {name} pins {} \u{2192} {}",
+			"~ box {name} pins {} \u{2192} {}",
 			was.pin.len(),
 			now.pin.len()
 		));
@@ -980,14 +997,14 @@ fn deliver(
 		// so per peer beats failing the whole command: the doc is signed and
 		// on disk either way, and the fallback below still applies.
 		Err(why) => doc
-			.nodes
+			.boxes
 			.keys()
 			.filter(|name| Some(name.as_str()) != me)
 			.map(|name| (name.clone(), Err(why.clone())))
 			.collect(),
 	};
 	PushReport {
-		epoch: doc.doc_epoch,
+		epoch: doc.epoch,
 		sig: signed.sig,
 		peers,
 		on_disk: on_disk.to_path_buf(),
@@ -1132,16 +1149,19 @@ pub fn plan_move(doc: &Doc, dataset: &str, to: &str) -> PoolResult<Move> {
 		doc.owner_of_prefix(Heads::prefix_of(dataset).unwrap_or_default()) == Some(to);
 	let mut next = doc.clone();
 	if returning {
-		match next.datasets.get_mut(dataset) {
-			// A policy override is a different decision and survives the flip;
-			// only the owner line goes.
-			Some(entry) if entry.policy.is_some() => entry.owner.clear(),
-			_ => {
-				next.datasets.remove(dataset);
-			},
+		// Other overrides are a different decision and survive the flip;
+		// only the writer line goes — and if that was all the entry said,
+		// the entry goes with it, so a record that came back reads like one
+		// that never left.
+		if let Some(entry) = next.datasets.get_mut(dataset) {
+			entry.write = None;
+		}
+		if next.datasets.get(dataset) == Some(&DatasetEntry::default()) {
+			next.datasets.remove(dataset);
 		}
 	} else {
-		next.datasets.entry(dataset.to_owned()).or_default().owner = to.to_owned();
+		next.datasets.entry(dataset.to_owned()).or_default().write =
+			Some(Write::Boxes(vec![to.to_owned()]));
 	}
 
 	Ok(Move {
@@ -1228,11 +1248,11 @@ pub fn checkout(args: CheckoutArgs) -> PoolResult<CheckoutReport> {
 		));
 	}
 	// `Fed::sign`'s prelude, spelled out because this one must not accept
-	// what it signs until the fence lands. Two epochs, two jobs: `doc_epoch`
+	// what it signs until the fence lands. Two epochs, two jobs: `epoch`
 	// is the fence and has nothing to do with a head's `key_epoch`. Planned
 	// on the doc in force when this command started — `plan` came off `doc`
 	// — and refused before a dial if the fence has moved since.
-	let base = doc.doc_epoch;
+	let base = doc.epoch;
 	let seen = fed.seen_epoch();
 	if seen != base {
 		return Err(PoolError::Refused(format!(
@@ -1243,7 +1263,7 @@ pub fn checkout(args: CheckoutArgs) -> PoolResult<CheckoutReport> {
 	}
 	let mut next = plan.next.clone();
 	next.format = DOC_FORMAT;
-	next.doc_epoch = base + 1;
+	next.epoch = base + 1;
 	let signed = SignedDoc::sign(&key, &next)?;
 
 	let here = fenced_here(&plan, me.as_deref());
@@ -1283,7 +1303,7 @@ pub fn checkout(args: CheckoutArgs) -> PoolResult<CheckoutReport> {
 					dataset: &plan.dataset,
 					from: &plan.from,
 					to: &plan.to,
-					epoch: next.doc_epoch,
+					epoch: next.epoch,
 					why,
 				}
 				.to_string(),
@@ -1304,7 +1324,7 @@ pub fn checkout(args: CheckoutArgs) -> PoolResult<CheckoutReport> {
 					dataset: &plan.dataset,
 					from: &plan.from,
 					to: &plan.to,
-					epoch: next.doc_epoch,
+					epoch: next.epoch,
 					told: here.is_none() && fenced.is_ok(),
 					why: &why,
 				}
@@ -1325,7 +1345,7 @@ pub fn checkout(args: CheckoutArgs) -> PoolResult<CheckoutReport> {
 	)) {
 		Ok(peers) => peers,
 		Err(why) => next
-			.nodes
+			.boxes
 			.keys()
 			.filter(|name| Some(name.as_str()) != me.as_deref() && **name != plan.from)
 			.map(|name| (name.clone(), Err(why.clone())))
@@ -1337,7 +1357,7 @@ pub fn checkout(args: CheckoutArgs) -> PoolResult<CheckoutReport> {
 		from: plan.from,
 		to: plan.to,
 		returning: plan.returning,
-		epoch: next.doc_epoch,
+		epoch: next.epoch,
 		dead: args.dead,
 		dry_run: false,
 		fenced,
@@ -1448,7 +1468,7 @@ fn nudge_node_here(signed: &SignedDoc, next: &Doc, node_key: &Path) -> Nudged {
 		.and_then(|doc| serde_json::from_value::<SignedDoc>(doc).ok())
 		.and_then(|signed| signed.epoch().ok());
 	match epoch {
-		Some(epoch) if epoch >= next.doc_epoch => Nudged::Took(epoch),
+		Some(epoch) if epoch >= next.epoch => Nudged::Took(epoch),
 		Some(epoch) => Nudged::Refused(format!("it answered, and is still on epoch {epoch}")),
 		None => Nudged::Refused("it answered without a doc".into()),
 	}
@@ -1751,32 +1771,43 @@ fn tier_means(tier: Tier) -> &'static str {
 	}
 }
 
-/// What placement would do with one node, in words rather than a weight.
-fn placement_of(entry: &NodeEntry, total: u32) -> String {
+/// What placement would do with one box, in words rather than a share.
+fn placement_of(entry: &BoxEntry, total: u32) -> String {
 	if entry.is_mobile() {
 		return "mobile: pins hold, never counts".into();
 	}
-	if entry.weight == 0 {
+	if entry.share == 0 {
 		return "draining: keeps what it has, takes nothing new".into();
 	}
 	if total == 0 {
-		return "no share: every node here is drained".into();
+		return "no share: every box here is drained".into();
 	}
-	format!(
-		"~{}% of new blobs",
-		entry.weight as u64 * 100 / total as u64
-	)
+	format!("~{}% of new blobs", entry.share as u64 * 100 / total as u64)
 }
 
-fn policy_line(policy: &Policy) -> String {
+fn width_line(width: Width) -> String {
+	match width {
+		Width::Everywhere => "everywhere".into(),
+		Width::Writer => "writer".into(),
+		Width::Count(n) => n.to_string(),
+	}
+}
+
+fn write_line(write: &Write) -> String {
+	match write {
+		Write::Member => "member".into(),
+		Write::Root => "root".into(),
+		Write::Boxes(names) => names.join(", "),
+	}
+}
+
+fn policy_line(policy: &DatasetPolicy) -> String {
 	format!(
-		"{} copies across {}, keep {}",
-		policy.copies,
-		match policy.spread {
-			Spread::Households => "households",
-			Spread::Nodes => "nodes",
-		},
-		policy.keep
+		"facts {}, blobs {}, write {}, keep {}",
+		width_line(policy.facts),
+		width_line(policy.blobs),
+		write_line(&policy.write),
+		policy.history
 	)
 }
 
@@ -1797,8 +1828,6 @@ mod tests {
 
 	use std::collections::BTreeSet;
 
-	use common::federation::{CAP_MEMBER, DatasetEntry};
-
 	use super::*;
 
 	/// A scratch box that takes itself away again, unless the test failed —
@@ -1815,22 +1844,15 @@ mod tests {
 		}
 	}
 
-	fn caps(list: &[&str]) -> BTreeSet<String> {
-		list.iter().map(|v| v.to_string()).collect()
-	}
-
-	fn node(
-		node_pk: [u8; 32],
-		household: &str,
-		tier: &[&str],
-		addr: Option<&str>,
-	) -> NodeEntry {
-		NodeEntry {
-			addrs: addr.map(|a| vec![a.to_string()]).unwrap_or_default(),
-			node_pk,
+	fn node(key: [u8; 32], household: &str, tier: Tier, addr: Option<&str>) -> BoxEntry {
+		BoxEntry {
+			key,
 			household: household.into(),
-			caps: caps(tier),
-			weight: 1,
+			share: 1,
+			at: addr.map(|a| vec![a.to_string()]).unwrap_or_default(),
+			root: tier == Tier::Root,
+			blind: tier == Tier::Blind,
+			mobile: false,
 			pin: vec![],
 		}
 	}
@@ -1845,11 +1867,11 @@ mod tests {
 		);
 		let mut doc = Doc::bootstrap(&me, [1u8; 32], "north");
 		doc
-			.nodes
-			.insert(peer.clone(), node([2u8; 32], "south", &[CAP_MEMBER], None));
+			.boxes
+			.insert(peer.clone(), node([2u8; 32], "south", Tier::Member, None));
 		doc
-			.nodes
-			.insert(blind.clone(), node([3u8; 32], "east", &[], None));
+			.boxes
+			.insert(blind.clone(), node([3u8; 32], "east", Tier::Blind, None));
 		(doc, me, peer, blind)
 	}
 
@@ -1908,15 +1930,15 @@ mod tests {
 			let peer = Doc::node_name(&[9u8; 32]);
 
 			let mut doc = Doc::bootstrap(&me, pool.node_public(), "north");
-			doc.nodes.insert(
+			doc.boxes.insert(
 				peer.clone(),
-				node([9u8; 32], "south", &[CAP_MEMBER], Some(peer_addr)),
+				node([9u8; 32], "south", Tier::Member, Some(peer_addr)),
 			);
 			// One exception already in force, so "leaves every other dataset
 			// alone" is a thing this fixture can actually be wrong about.
 			doc.datasets.insert("auth".into(), DatasetEntry {
-				owner: me.clone(),
-				policy: None,
+				write: Some(Write::Boxes(vec![me.clone()])),
+				..Default::default()
 			});
 			Fed::open(pool.root(), key.public())
 				.unwrap()
@@ -2021,8 +2043,8 @@ mod tests {
 	fn a_move_writes_one_line_and_a_return_deletes_it() {
 		let (mut doc, me, peer, _) = paper_doc();
 		doc.datasets.insert("auth".into(), DatasetEntry {
-			owner: me.clone(),
-			policy: None,
+			write: Some(Write::Boxes(vec![me.clone()])),
+			..Default::default()
 		});
 		let dataset = format!("{me}/chunk");
 
@@ -2078,7 +2100,7 @@ mod tests {
 		);
 
 		let doc = box_.on_disk();
-		assert_eq!(doc.doc_epoch, 1, "a refused flip spends no epoch");
+		assert_eq!(doc.epoch, 1, "a refused flip spends no epoch");
 		assert_eq!(
 			doc.owner_of(&dataset),
 			Some(box_.peer.as_str()),
@@ -2114,7 +2136,7 @@ mod tests {
 		);
 
 		let doc = box_.on_disk();
-		assert_eq!(doc.doc_epoch, 2);
+		assert_eq!(doc.epoch, 2);
 		assert_eq!(doc.owner_of(&dataset), Some(box_.me.as_str()));
 		assert_eq!(
 			doc.owner_of("auth"),
@@ -2187,7 +2209,7 @@ mod tests {
 		assert!(said.contains("dry run"), "{said}");
 		assert!(said.contains("would be refused"), "{said}");
 
-		assert_eq!(box_.on_disk().doc_epoch, 1, "and nothing was signed");
+		assert_eq!(box_.on_disk().epoch, 1, "and nothing was signed");
 	}
 
 	// ── the refusal's own wording ───────────────────────────────────

@@ -13,7 +13,7 @@ use std::{
 };
 
 use common::{
-	federation::{CAP_MEMBER, DOC_FILE, DOC_FORMAT, Doc, FED_DIR, NodeEntry, SignedDoc},
+	federation::{BoxEntry, DOC_FILE, DOC_FORMAT, Doc, FED_DIR, SignedDoc},
 	test_env::TmpDir,
 };
 use ed25519_dalek::SigningKey;
@@ -53,20 +53,27 @@ fn node_key(seed: u8) -> ([u8; 32], [u8; 32]) {
 	)
 }
 
-/// A placement doc enrolling exactly these node keys.
+/// A placement record enrolling exactly these node keys.
 fn doc_with(epoch: u64, keys: &[[u8; 32]]) -> Doc {
 	let mut doc = Doc {
 		format: DOC_FORMAT,
-		doc_epoch: epoch,
+		epoch,
 		..Default::default()
 	};
-	for pk in keys {
-		doc.nodes.insert(Doc::node_name(pk), NodeEntry {
-			node_pk: *pk,
+	for (i, pk) in keys.iter().enumerate() {
+		doc.boxes.insert(Doc::node_name(pk), BoxEntry {
+			key: *pk,
 			household: "test".into(),
-			caps: [CAP_MEMBER.to_string()].into_iter().collect(),
-			weight: 1,
-			..Default::default()
+			share: 1,
+			// `check` refuses a record nobody can dial and a record with no
+			// root, so the first box carries a road and the pen.
+			at: (i == 0)
+				.then(|| vec!["http://peer.example:4000".into()])
+				.unwrap_or_default(),
+			root: i == 0,
+			blind: false,
+			mobile: false,
+			pin: vec![],
 		});
 	}
 	doc
@@ -215,7 +222,7 @@ fn a_dropped_node_is_refused_once_the_doc_is_reread() {
 		err.to_string().contains("epoch 2"),
 		"refused against the doc in force now, not the one we booted with: {err}"
 	);
-	assert_eq!(docs.doc().unwrap().doc_epoch, 2);
+	assert_eq!(docs.doc().unwrap().epoch, 2);
 }
 
 // ── the no-doc fallback ────────────────────────────────────────────────

@@ -1,4 +1,4 @@
-//! **The blob plane.** One signed HTTP header, checked against the doc.
+//! **The blob plane.** One signed HTTP header, checked against the record.
 //!
 //! Blobs never ride the wire ([`crate::wire`] is a 4 KiB control plane and
 //! says so out loud). They move over HTTP, holder-to-source, and this
@@ -14,14 +14,14 @@
 //! Dot-separated lowercase hex, one line, no base64 and no JSON: the value
 //! ends up in access logs and in `curl` invocations during a family's worst
 //! evening, and every other 32-byte field in this tree
-//! ([`crate::federation::NodeEntry::node_pk`], [`pool::head::SignedHead`])
+//! ([`crate::federation::BoxEntry::key`], [`pool::head::SignedHead`])
 //! is already hex. `secs` is decimal seconds since the UNIX epoch because a
 //! human reading a refusal should be able to tell at a glance that a clock
 //! is wrong.
 //!
 //! ## The doc is the CA, here too
 //!
-//! [`verify`] refuses a key the placement doc doesn't enroll, exactly as
+//! [`verify`] refuses a key the record doesn't enroll, exactly as
 //! [`crate::wire::verify_proof`] does — there is no WebPKI on this plane
 //! either. The signature is domain-separated with [`BLOB_DOMAIN`], so these
 //! bytes can never verify as a head, a doc, a release or a wire handshake;
@@ -62,7 +62,7 @@ use std::path::Path;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use pool::{PoolError, PoolResult, seal::read_key32};
 
-use crate::federation::{Doc, NodeEntry};
+use crate::federation::{BoxEntry, Doc};
 
 /// What a blob signature actually covers, prefixed to every payload so
 /// these bytes can never verify as a head, a doc, a release or a wire
@@ -247,13 +247,12 @@ pub fn verify<'a>(
 	path: &str,
 	now: u64,
 	doc: &'a Doc,
-) -> PoolResult<(&'a str, &'a NodeEntry)> {
+) -> PoolResult<(&'a str, &'a BoxEntry)> {
 	let auth = BlobAuth::parse(value)?;
 	let Some((name, entry)) = doc.node_by_key(&auth.node_pk) else {
 		return Err(PoolError::Refused(format!(
-			"Node key {} isn't enrolled in this federation's placement doc, so it \
-			 may not ask this box for a blob. Run the join ceremony and sign a doc \
-			 that has it.",
+			"Node key {} isn't enrolled in this family's record, so it may not ask \
+			 this box for a blob. Run the join ceremony and sign a record that has it.",
 			hex::encode(auth.node_pk)
 		)));
 	};

@@ -62,7 +62,7 @@ use axum::{
 };
 use common::{
 	blob::{BLOB_SCHEME, BlobKey},
-	federation::{Doc, Fed, NodeEntry},
+	federation::{BoxEntry, Doc, Fed},
 };
 use log::{debug, info, warn};
 use pool::{Budget, Node, Placer, Pool, PoolError, PoolResult, SealStats, seal::Address};
@@ -278,7 +278,7 @@ impl Plane {
 		method: &Method,
 		path: &str,
 		headers: &HeaderMap,
-	) -> Result<(String, NodeEntry), Response> {
+	) -> Result<(String, BoxEntry), Response> {
 		let Some(doc) = self.doc() else {
 			return Err(refuse(
 				StatusCode::FORBIDDEN,
@@ -321,7 +321,7 @@ impl Plane {
 	/// somewhere it can't be found by grepping for this name.
 	pub(crate) fn key(&self) -> &BlobKey { &self.key }
 
-	/// Where a peer should come back to for our copies. The doc's own
+	/// Where a peer should come back to for our copies. The record's own
 	/// spelling of this box's addresses, so a claim names us the way every
 	/// other node already knows us.
 	fn my_addrs(&self) -> Vec<String> {
@@ -330,7 +330,7 @@ impl Plane {
 		};
 		doc
 			.node(&me)
-			.map(|entry| entry.addrs.clone())
+			.map(|entry| entry.at.clone())
 			.unwrap_or_default()
 	}
 }
@@ -602,7 +602,7 @@ impl Plane {
 	fn addrs_of(&self, node: &Node) -> Option<Vec<String>> {
 		let doc = self.doc()?;
 		let (_, entry) = doc.node_by_key(&node.key)?;
-		(!entry.addrs.is_empty()).then(|| entry.addrs.clone())
+		(!entry.at.is_empty()).then(|| entry.at.clone())
 	}
 
 	/// One request against the first of a node's addresses that answers.

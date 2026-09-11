@@ -37,12 +37,12 @@ struct Seat<'a> {
 fn mesh(seats: &[Seat], epoch: u64) -> SignedDoc {
 	let first = &seats[0];
 	let mut doc = Doc {
-		doc_epoch: epoch,
+		epoch,
 		..Doc::bootstrap(&first.box_.name, first.box_.node_pk, first.household)
 	};
 	for seat in seats {
 		let addrs: Vec<String> = seat.addr.map(|a| vec![a.to_string()]).unwrap_or_default();
-		doc.nodes.insert(
+		doc.boxes.insert(
 			seat.box_.name.clone(),
 			entry(seat.box_.node_pk, seat.household, &addrs, seat.root),
 		);
@@ -152,15 +152,13 @@ async fn two_roots_signing_the_same_epoch_converge_deterministically() {
 	} else {
 		&e2b
 	};
-	let expect = winner.parse().unwrap().node(&a.name).unwrap().addrs.clone();
+	let expect = winner.parse().unwrap().node(&a.name).unwrap().at.clone();
 	until_seeded(
 		seed,
 		"both sides to land on the one winning epoch-2 body",
 		|| {
-			let body = |n: &Arc<Node>| {
-				n.doc()
-					.and_then(|d| d.node(&a.name).map(|e| e.addrs.clone()))
-			};
+			let body =
+				|n: &Arc<Node>| n.doc().and_then(|d| d.node(&a.name).map(|e| e.at.clone()));
 			body(&na).as_ref() == Some(&expect) && body(&nb).as_ref() == Some(&expect)
 		},
 	)
@@ -182,7 +180,7 @@ async fn two_roots_signing_the_same_epoch_converge_deterministically() {
 	.await;
 	converged(&[&na, &nb], &[], seed);
 	assert_eq!(
-		nb.doc().unwrap().node(&a.name).unwrap().addrs,
+		nb.doc().unwrap().node(&a.name).unwrap().at,
 		vec!["http://north.fork.test/aaa".to_string()],
 		"and B now holds north's body, not its own dead fork (seed {seed})"
 	);
@@ -315,7 +313,7 @@ async fn a_box_gone_fifty_epochs_lands_in_one_fence_not_a_replay() {
 	wire_to(nb.clone(), node_addr).await;
 	until("south to land on epoch 50", || nb.fed.seen_epoch() == 50).await;
 	assert_eq!(
-		nb.doc().unwrap().doc_epoch,
+		nb.doc().unwrap().epoch,
 		50,
 		"and it is the doc in force, delivered whole, not a re-walked chain"
 	);
@@ -345,7 +343,7 @@ async fn a_doc_older_than_the_one_in_force_is_refused_out_of_order() {
 		3,
 		"e2 after e3 never moved the epoch backward"
 	);
-	assert_eq!(na.doc().unwrap().doc_epoch, 3);
+	assert_eq!(na.doc().unwrap().epoch, 3);
 }
 
 // ── cell 4: the firehose ─────────────────────────────────────────────────────

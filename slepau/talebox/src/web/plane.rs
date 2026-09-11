@@ -87,7 +87,7 @@ impl Placement<'_> {
 		if self.down.is_some_and(|down| down.contains(owner)) {
 			return Owned::Here;
 		}
-		match doc.node(owner).and_then(|entry| entry.addrs.first()) {
+		match doc.node(owner).and_then(|entry| entry.at.first()) {
 			Some(addr) => Owned::Elsewhere {
 				node: owner,
 				addr: addr.trim_end_matches('/'),
@@ -153,7 +153,7 @@ pub(super) fn holder_of(
 		if placement.down.is_some_and(|down| down.contains(node)) {
 			continue;
 		}
-		let addr = entry.addrs.first()?;
+		let addr = entry.at.first()?;
 		return Some(Route::Holder {
 			node: node.to_owned(),
 			to: format!("{}{path}", addr.trim_end_matches('/')),

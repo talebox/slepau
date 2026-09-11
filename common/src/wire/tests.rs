@@ -14,7 +14,7 @@ use pool::{
 };
 
 use super::*;
-use crate::federation::{CAP_MEMBER, NodeEntry};
+use crate::federation::BoxEntry;
 
 // ── scaffolding ────────────────────────────────────────────────────────
 
@@ -22,23 +22,28 @@ fn secret(byte: u8) -> [u8; 32] { [byte; 32] }
 
 fn wire_key(byte: u8) -> WireKey { WireKey::from_bytes(secret(byte)) }
 
-fn entry(pk: [u8; 32], household: &str) -> NodeEntry {
-	NodeEntry {
-		addrs: vec![],
-		node_pk: pk,
+fn entry(pk: [u8; 32], household: &str) -> BoxEntry {
+	BoxEntry {
+		key: pk,
 		household: household.into(),
-		caps: [CAP_MEMBER].iter().map(|c| c.to_string()).collect(),
-		weight: 1,
+		share: 1,
+		at: vec![],
+		root: false,
+		blind: false,
+		mobile: false,
 		pin: vec![],
 	}
 }
 
-/// A two-node doc holding both wire keys, plus their names.
+/// A two-box record holding both wire keys, plus their names.
 fn federation() -> (Doc, WireKey, WireKey) {
 	let (a, b) = (wire_key(1), wire_key(2));
-	let mut doc = Doc::bootstrap(&Doc::node_name(&a.public()), a.public(), "north");
+	let mut doc =
+		Doc::bootstrap_at(&Doc::node_name(&a.public()), a.public(), "north", vec![
+			"http://north.test:4000".into(),
+		]);
 	doc
-		.nodes
+		.boxes
 		.insert(Doc::node_name(&b.public()), entry(b.public(), "south"));
 	(doc, a, b)
 }
@@ -149,7 +154,7 @@ fn a_ping_carries_the_scoping_a_flip_needs() {
 #[test]
 fn an_enrolled_peer_proves_itself() {
 	let (doc, a, b) = federation();
-	let hello = Hello::new(a.public(), doc.doc_epoch);
+	let hello = Hello::new(a.public(), doc.epoch);
 	let peer = verify_proof(&hello, &b.prove(&hello), &doc).unwrap();
 	assert_eq!(peer.name, Doc::node_name(&b.public()));
 	assert_eq!(peer.tier, Tier::Member);
@@ -159,7 +164,7 @@ fn an_enrolled_peer_proves_itself() {
 fn an_unenrolled_key_is_refused() {
 	let (doc, a, _) = federation();
 	let stranger = wire_key(9);
-	let hello = Hello::new(a.public(), doc.doc_epoch);
+	let hello = Hello::new(a.public(), doc.epoch);
 	// The signature is perfectly valid. The doc is the CA, so it is refused
 	// anyway — enrollment is the only way onto this plane.
 	assert!(matches!(
@@ -171,8 +176,8 @@ fn an_unenrolled_key_is_refused() {
 #[test]
 fn a_proof_over_the_wrong_challenge_is_refused() {
 	let (doc, a, b) = federation();
-	let ours = Hello::new(a.public(), doc.doc_epoch);
-	let elsewhere = Hello::new(a.public(), doc.doc_epoch);
+	let ours = Hello::new(a.public(), doc.epoch);
+	let elsewhere = Hello::new(a.public(), doc.epoch);
 	assert!(
 		matches!(
 			verify_proof(&ours, &b.prove(&elsewhere), &doc),
@@ -185,7 +190,7 @@ fn a_proof_over_the_wrong_challenge_is_refused() {
 #[test]
 fn a_peer_cannot_answer_with_our_own_key() {
 	let (doc, a, _) = federation();
-	let ours = Hello::new(a.public(), doc.doc_epoch);
+	let ours = Hello::new(a.public(), doc.epoch);
 	let reflected = a.prove(&ours);
 	assert!(matches!(
 		verify_proof(&ours, &reflected, &doc),
@@ -196,7 +201,7 @@ fn a_peer_cannot_answer_with_our_own_key() {
 #[test]
 fn a_wire_proof_can_never_verify_as_a_head_or_a_doc() {
 	let (doc, a, b) = federation();
-	let hello = Hello::new(a.public(), doc.doc_epoch);
+	let hello = Hello::new(a.public(), doc.epoch);
 	let proof = b.prove(&hello);
 
 	// Same key, same 64 bytes, offered as a head.
@@ -250,7 +255,7 @@ fn a_head() -> Head {
 #[test]
 fn a_stale_peer_is_answered_with_the_doc() {
 	let (mut doc, _, _) = federation();
-	doc.doc_epoch = 5;
+	doc.epoch = 5;
 	let ours = signed(&doc);
 	match fence_by_delivery(4, [0u8; 32], Some(&ours)) {
 		Some(Wire::Doc(sent)) => assert_eq!(sent, ours),
@@ -261,7 +266,7 @@ fn a_stale_peer_is_answered_with_the_doc() {
 #[test]
 fn a_current_or_ahead_peer_is_left_alone() {
 	let (mut doc, _, _) = federation();
-	doc.doc_epoch = 5;
+	doc.epoch = 5;
 	let ours = signed(&doc);
 	assert!(fence_by_delivery(5, ours.digest(), Some(&ours)).is_none());
 	assert!(
@@ -279,11 +284,11 @@ fn a_federation_of_zero_sends_nothing() {
 #[test]
 fn an_equal_epoch_fork_is_resolved_by_the_lower_digest() {
 	let (mut doc, _, _) = federation();
-	doc.doc_epoch = 5;
+	doc.epoch = 5;
 	let one = signed(&doc);
 	// The same epoch, a different body — the fork the epoch alone can't see.
-	for node in doc.nodes.values_mut() {
-		node.addrs = vec!["http://elsewhere.test".into()];
+	for entry in doc.boxes.values_mut() {
+		entry.at = vec!["http://elsewhere.test".into()];
 	}
 	let two = signed(&doc);
 	assert_ne!(one.digest(), two.digest());
@@ -367,7 +372,7 @@ fn the_cap_applies_on_the_way_in_too() {
 #[test]
 fn every_message_round_trips() {
 	let (doc, a, b) = federation();
-	let hello = Hello::new(a.public(), doc.doc_epoch);
+	let hello = Hello::new(a.public(), doc.epoch);
 	let proof = b.prove(&hello);
 	for message in [
 		Wire::Doc(signed(&doc)),

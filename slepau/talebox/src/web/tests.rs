@@ -10,9 +10,10 @@ use std::collections::BTreeSet;
 
 use axum::http::Method;
 use common::{
-	federation::{CAP_BLIND, CAP_MEMBER, Doc, NodeEntry},
+	federation::{BoxEntry, Doc},
 	utils::MutexRecover,
 };
+use pool::Width;
 
 use super::*;
 
@@ -30,13 +31,15 @@ fn file(path: &str) -> Option<String> {
 
 // ── the doc layer's fixtures ──────────────────────────────────────
 
-fn entry(pk: u8, household: &str, addrs: &[&str]) -> NodeEntry {
-	NodeEntry {
-		addrs: addrs.iter().map(|v| v.to_string()).collect(),
-		node_pk: [pk; 32],
+fn entry(pk: u8, household: &str, addrs: &[&str]) -> BoxEntry {
+	BoxEntry {
+		key: [pk; 32],
 		household: household.into(),
-		caps: [CAP_MEMBER].iter().map(|v| v.to_string()).collect(),
-		weight: 1,
+		share: 1,
+		at: addrs.iter().map(|v| v.to_string()).collect(),
+		root: false,
+		blind: false,
+		mobile: false,
 		pin: vec![],
 	}
 }
@@ -46,7 +49,7 @@ fn entry(pk: u8, household: &str, addrs: &[&str]) -> NodeEntry {
 fn federation() -> (Doc, String, String) {
 	let (me, peer) = (Doc::node_name(&[1u8; 32]), Doc::node_name(&[2u8; 32]));
 	let mut doc = Doc::bootstrap(&me, [1u8; 32], "north");
-	doc.nodes.insert(
+	doc.boxes.insert(
 		peer.clone(),
 		entry(2, "south", &["https://south.example:4000"]),
 	);
@@ -407,7 +410,7 @@ fn a_universal_link_falls_back_to_the_replica_while_the_owner_is_down() {
 #[test]
 fn an_owner_with_no_address_is_served_from_here() {
 	let mut f = Fixture::new();
-	f.doc.nodes.get_mut(&f.peer).unwrap().addrs.clear();
+	f.doc.boxes.get_mut(&f.peer).unwrap().at.clear();
 	let id = f.theirs("dabab");
 	assert!(matches!(f.get(&format!("/x/{id}")), Route::Resolve(_)));
 }
@@ -602,19 +605,18 @@ impl Blobs {
 	fn new() -> Self {
 		let me = Doc::node_name(&[1u8; 32]);
 		let mut doc = Doc::bootstrap(&me, [1u8; 32], "north");
-		// Every node is a holder, so `holders_of` can't dodge the question
+		// Every box is a holder, so `holders_of` can't dodge the question
 		// by simply not ranking the blind one.
-		doc.policy.default.copies = 3;
-		doc.policy.default.spread = pool::Spread::Nodes;
+		doc.dataset_defaults.blobs = Width::Count(3);
 		let member = Doc::node_name(&[2u8; 32]);
-		doc.nodes.insert(
+		doc.boxes.insert(
 			member.clone(),
 			entry(2, "south", &["https://south.example"]),
 		);
 		let blind = Doc::node_name(&[3u8; 32]);
 		let mut keyless = entry(3, "cousins", &["https://cousins.example"]);
-		keyless.caps = [CAP_BLIND].iter().map(|v| v.to_string()).collect();
-		doc.nodes.insert(blind.clone(), keyless);
+		keyless.blind = true;
+		doc.boxes.insert(blind.clone(), keyless);
 		Self {
 			doc,
 			me,

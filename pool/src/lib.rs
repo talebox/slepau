@@ -40,7 +40,7 @@
 //! | `K_RELEASE_PUB` | `keys/release.pub` | Its public half — every node |
 //! | `K_APK_KEYSTORE` | `keys/apk-release.jks` | The Android signing keystore, escrowed and never read here |
 //! | `K_APK_PASS` | `keys/apk-release.pass` | Its password, same story |
-//! | `POOL_HOUSEHOLD` | `home` | This node's household, for `spread` |
+//! | `POOL_HOUSEHOLD` | `home` | This node's household, for placement and `facts` |
 //!
 //! ## First seal on Pi-class hardware
 //!
@@ -81,7 +81,7 @@
 //! only open with the keys it carries is not a kit.
 
 use std::{
-	collections::{BTreeMap, HashSet},
+	collections::{BTreeMap, BTreeSet, HashSet},
 	env, fmt,
 	io::{self, Read},
 	path::{Path, PathBuf},
@@ -95,7 +95,7 @@ use std::{
 
 use lazy_static::lazy_static;
 use log::{info, warn};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 pub mod canon;
 pub mod chunker;
@@ -167,7 +167,8 @@ lazy_static! {
 	/// beside it. Escrowed for the same reason and in the same breath: a
 	/// keystore whose password is gone is a keystore that is gone.
 	pub static ref K_APK_PASS: String = env::var("K_APK_PASS").unwrap_or_else(|_| "keys/apk-release.pass".into());
-	/// This node's household, the unit `Spread::Households` counts.
+	/// This node's household — the unit a width counts. Two copies in one
+	/// house are one fire.
 	pub static ref POOL_HOUSEHOLD: String = env::var("POOL_HOUSEHOLD").unwrap_or_else(|_| "home".into());
 }
 
@@ -291,53 +292,123 @@ impl PoolError {
 	}
 }
 
-/// How many copies, spread how widely, kept how long.
+/// How widely facts replicate or blobs are placed, counted in households.
 ///
-/// The default is deliberately unsatisfiable on one box: `copies: 2` across
+/// `Count(n)` is at least n distinct households; `Everywhere` is every
+/// household the candidate list names; `Writer` is the one box the dataset's
+/// `write` names. A count is always households, never machines — see
+/// [`crate::rendezvous`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Width {
+	/// Every distinct household among the candidates.
+	Everywhere,
+	/// The one box named by the dataset's `write`.
+	Writer,
+	/// At least this many distinct households.
+	Count(usize),
+}
+
+impl Default for Width {
+	/// Two households is the promise, so a pool of one is the amber.
+	fn default() -> Self { Self::Count(2) }
+}
+
+impl Width {
+	/// How many distinct households this asks for, over these candidates.
+	pub fn wanted(&self, nodes: &[Node]) -> usize {
+		match self {
+			Self::Count(n) => *n,
+			Self::Writer => 1,
+			Self::Everywhere => nodes
+				.iter()
+				.map(|n| n.household.as_str())
+				.collect::<BTreeSet<_>>()
+				.len(),
+		}
+	}
+}
+
+impl Serialize for Width {
+	fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+		match self {
+			Self::Everywhere => s.serialize_str("everywhere"),
+			Self::Writer => s.serialize_str("writer"),
+			Self::Count(n) => s.serialize_u64(*n as u64),
+		}
+	}
+}
+
+impl<'de> Deserialize<'de> for Width {
+	/// Hand-rolled rather than an untagged enum: TOML must emit `blobs = 2`
+	/// and `blobs = "everywhere"`, and an untagged enum round-trips through
+	/// `toml` badly enough that the integer case is a coin flip.
+	fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+		struct V;
+		impl de::Visitor<'_> for V {
+			type Value = Width;
+			fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+				f.write_str("a household count, \"everywhere\" or \"writer\"")
+			}
+			fn visit_u64<E: de::Error>(self, n: u64) -> Result<Width, E> {
+				Ok(Width::Count(n as usize))
+			}
+			fn visit_i64<E: de::Error>(self, n: i64) -> Result<Width, E> {
+				if n < 0 {
+					return Err(E::custom("a household count cannot be negative"));
+				}
+				Ok(Width::Count(n as usize))
+			}
+			fn visit_str<E: de::Error>(self, v: &str) -> Result<Width, E> {
+				match v {
+					"everywhere" => Ok(Width::Everywhere),
+					"writer" => Ok(Width::Writer),
+					_ => Err(E::custom(format!(
+						"'{v}' is not a width \u{2014} \"everywhere\", \"writer\" or a count"
+					))),
+				}
+			}
+			fn visit_string<E: de::Error>(self, v: String) -> Result<Width, E> {
+				self.visit_str(&v)
+			}
+		}
+		d.deserialize_any(V)
+	}
+}
+
+/// How widely bytes are placed, and how long seals are kept.
+///
+/// The default `blobs` is deliberately unsatisfiable on one box: two
 /// households is the promise, a pool of one is the amber. Shortfall is a
 /// reported state — see [`Durability`] — never an error.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(default)]
 pub struct Policy {
-	pub copies: usize,
-	pub spread: Spread,
-	pub keep: Retention,
+	pub blobs: Width,
+	pub history: Retention,
 }
 
 impl Default for Policy {
 	fn default() -> Self {
 		Self {
-			copies: 2,
-			spread: Spread::Households,
-			keep: Retention::default(),
+			blobs: Width::default(),
+			history: Retention::default(),
 		}
 	}
 }
 
-/// What a "copy" has to be distinct in.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum Spread {
-	/// Two copies in one house are one fire.
-	#[default]
-	Households,
-	/// Distinct machines, same roof allowed.
-	Nodes,
-}
-
 /// A placement candidate. Single-node the list is `[pool.self_node()]`;
-/// federated it is `Doc::placement_nodes()`, which is where mobile nodes
+/// federated it is `Doc::placement_nodes()`, which is where mobile boxes
 /// get left out (pins hold, never count).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Node {
 	#[serde(with = "hex::serde")]
 	pub key: [u8; 32],
 	pub household: String,
-	/// Relative share of the address space, for weighted rendezvous. A node
+	/// Relative share of the address space, for weighted rendezvous. A box
 	/// with twice the disk carries twice the blobs; `0` opts out of new
 	/// placement entirely without leaving the doc (a box being drained).
 	#[serde(default = "one")]
-	pub weight: u32,
+	pub share: u32,
 }
 
 fn one() -> u32 { 1 }
@@ -349,7 +420,7 @@ impl Node {
 		Self {
 			key,
 			household: household.into(),
-			weight: 1,
+			share: 1,
 		}
 	}
 }
@@ -369,7 +440,7 @@ impl Node {
 pub fn rendezvous<'a>(address: &Address, nodes: &'a [Node]) -> Vec<&'a Node> {
 	let mut scored: Vec<(f64, &Node)> = nodes
 		.iter()
-		.filter(|n| n.weight > 0)
+		.filter(|n| n.share > 0)
 		.map(|n| (draw(address, n), n))
 		.collect();
 	scored.sort_by(|a, b| {
@@ -396,7 +467,7 @@ fn draw(address: &Address, node: &Node) -> f64 {
 	// ~2⁻⁵³ of addresses), so it's a wrinkle, not a bug. Changing the
 	// arithmetic now would migrate every pinned placement; not worth it.
 	let fraction = (u64::from_le_bytes(bytes) as f64 + 1.0) / (u64::MAX as f64 + 2.0);
-	-(node.weight as f64) / fraction.ln()
+	-(node.share as f64) / fraction.ln()
 }
 
 /// How a copy reaches a node that isn't this one.
@@ -453,20 +524,23 @@ impl Placer for NoWire {
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct Durability {
 	pub address: Address,
+	/// Households the policy asked for.
 	pub wanted: usize,
+	/// Machines that took a copy.
 	pub copies: usize,
+	/// Distinct households among them.
 	pub households: usize,
-	/// Hex node keys that hold it.
+	/// Hex box keys that hold it.
 	pub placed: Vec<String>,
 	/// `Some` renders amber. It is not an error.
 	pub shortfall: Option<Shortfall>,
 }
 
+/// How short, counted in households — the unit a width asks in.
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct Shortfall {
 	pub wanted: usize,
 	pub have: usize,
-	pub spread: Spread,
 }
 
 /// Caps and paces one seal call. `Budget::default()` is unlimited.
@@ -1333,9 +1407,9 @@ impl Pool {
 	/// already holds still comes through here, because that is what records
 	/// the second reference's durability expectations.
 	///
-	/// Single-node, `nodes` is `[self_node()]`, `copies` comes back 1 and
+	/// Single-node, `nodes` is `[self_node()]`, one household comes back and
 	/// the shortfall is reported. Placement order is weighted [`rendezvous`]:
-	/// every node independently computes the same top-K holders for the same
+	/// every box independently computes the same top-K holders for the same
 	/// address, with no coordinator and no gossip.
 	pub fn ensure_durable(
 		&self,
@@ -1343,16 +1417,18 @@ impl Pool {
 		policy: &Policy,
 		nodes: &[Node],
 	) -> PoolResult<Durability> {
+		let wanted = policy.blobs.wanted(nodes);
 		let mut placed: Vec<&Node> = vec![];
 		let mut used: HashSet<&str> = HashSet::new();
 		for node in rendezvous(address, nodes) {
-			if placed.len() >= policy.copies {
+			if placed.len() >= wanted {
 				break;
 			}
-			// `spread` is a placement rule, not just a report: two copies in
-			// one house are one fire, so a second candidate under the same
-			// roof is skipped rather than counted and then apologized for.
-			if policy.spread == Spread::Households && used.contains(node.household.as_str()) {
+			// A placement rule, not just a report: two copies in one house are
+			// one fire, so a second candidate under the same roof is skipped
+			// rather than counted and then apologized for. Always — a count is
+			// households, now.
+			if used.contains(node.household.as_str()) {
 				continue;
 			}
 			if self.place(address, node)? {
@@ -1361,21 +1437,14 @@ impl Pool {
 			}
 		}
 		let households: HashSet<&str> = placed.iter().map(|n| n.household.as_str()).collect();
-		let have = match policy.spread {
-			Spread::Households => households.len(),
-			Spread::Nodes => placed.len(),
-		};
+		let have = households.len();
 		Ok(Durability {
 			address: *address,
-			wanted: policy.copies,
+			wanted,
 			copies: placed.len(),
-			households: households.len(),
+			households: have,
 			placed: placed.iter().map(|n| hex::encode(n.key)).collect(),
-			shortfall: (have < policy.copies).then_some(Shortfall {
-				wanted: policy.copies,
-				have,
-				spread: policy.spread,
-			}),
+			shortfall: (have < wanted).then_some(Shortfall { wanted, have }),
 		})
 	}
 
@@ -1500,6 +1569,7 @@ impl Pool {
 		nodes: &[Node],
 		opts: &HealOpts,
 	) -> PoolResult<HealResult> {
+		let wanted = policy.blobs.wanted(nodes);
 		let now = now_secs();
 		let mut result = HealResult {
 			started_secs: now,
@@ -1542,7 +1612,7 @@ impl Pool {
 				}
 				// Two copies in one house are one fire: the second doesn't count
 				let fresh = used.insert(node.household.as_str());
-				if fresh || policy.spread == Spread::Nodes {
+				if fresh {
 					have += 1;
 				}
 			}
@@ -1551,7 +1621,7 @@ impl Pool {
 			// line below it — the census that the safety screen reads — cannot be
 			// skipped by a blob that took an early exit.
 			'blob: {
-				if have >= policy.copies {
+				if have >= wanted {
 					ledger.since.remove(address);
 					break 'blob;
 				}
@@ -1563,14 +1633,13 @@ impl Pool {
 				}
 
 				for (node, held) in ranked.iter().zip(&held) {
-					if have >= policy.copies {
+					if have >= wanted {
 						break;
 					}
 					if *held {
 						continue;
 					}
-					if policy.spread == Spread::Households && used.contains(node.household.as_str())
-					{
+					if used.contains(node.household.as_str()) {
 						continue;
 					}
 					// Heal pushes claims outward; it cannot conjure a local copy of
@@ -1593,7 +1662,7 @@ impl Pool {
 						thread::sleep(pace);
 					}
 				}
-				if have >= policy.copies {
+				if have >= wanted {
 					ledger.since.remove(address);
 				}
 			}
@@ -1814,7 +1883,7 @@ impl Pool {
 				.iter()
 				.map(|(s, _)| (s.head.seq, s.head.secs))
 				.collect();
-			let kept = policy.keep.select(&ages);
+			let kept = policy.history.select(&ages);
 			for entry in believed {
 				if kept.contains(&entry.0.head.seq) {
 					keep.push(entry);

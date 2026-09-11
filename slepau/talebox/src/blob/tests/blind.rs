@@ -90,27 +90,25 @@ fn find_blob(dir: &std::path::Path, hex: &str) -> Option<PathBuf> {
 	None
 }
 
-/// `tiered`, but with the policy's copy count as a knob and the built `Doc`
-/// handed back — some cells need `copies:1` (so a blob's sole holder can be
-/// the blind box) and the doc itself (to pick such an address). Same shape
-/// as the visible harness, nothing more.
-async fn boxes(
-	test: &str,
-	north_cap: &str,
-	south_cap: &str,
-	copies: usize,
-) -> (Box_, Box_, Doc) {
+/// `tiered`, but with the policy's blob count as a knob and the built `Doc`
+/// handed back — some cells need `blobs:1` (so a blob's sole holder can be
+/// the blind box) and the record itself (to pick such an address). Same
+/// shape as the visible harness, nothing more.
+async fn boxes(test: &str, south_tier: Tier, blobs: usize) -> (Box_, Box_, Doc) {
 	let (north, north_listener, north_fed) = Box_::open(test, 1, "north").await;
 	let (south, south_listener, south_fed) = Box_::open(test, 2, "south").await;
 
-	let mut doc = Doc::bootstrap(&north.name, north.pk, "north");
-	doc.nodes.insert(north.name.clone(), north.entry(north_cap));
-	doc.nodes.insert(south.name.clone(), south.entry(south_cap));
-	doc.policy.default = Policy {
-		copies,
-		spread: Spread::Households,
-		keep: doc.policy.default.keep,
-	};
+	// North is the root: `check` refuses a record with no box that can sign
+	// the next one.
+	let mut doc =
+		Doc::bootstrap_at(&north.name, north.pk, "north", vec![north.addr.clone()]);
+	doc
+		.boxes
+		.insert(north.name.clone(), north.entry(Tier::Root));
+	doc
+		.boxes
+		.insert(south.name.clone(), south.entry(south_tier));
+	doc.dataset_defaults.blobs = Width::Count(blobs);
 	let signed = SignedDoc::sign(&root(), &doc).unwrap();
 	north_fed.accept(&signed).unwrap();
 	south_fed.accept(&signed).unwrap();
@@ -161,7 +159,7 @@ async fn a_blob_sealed_at_north_appears_at_south() {
 /// nothing"; the named test `a_blind_holder_may_still_be_claimed_into`.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_blind_holder_may_still_be_claimed_into() {
-	let (north, south) = tiered("blind_claimed_into", CAP_BLIND).await;
+	let (north, south) = tiered("blind_claimed_into", Tier::Blind).await;
 	let addr = north.pool.put_sealed(&dbish(64, 2)).unwrap();
 	let placed = north.plane.place(&addr, &south.as_node()).unwrap();
 	assert!(
@@ -298,14 +296,14 @@ async fn the_claim_endpoint_refuses_an_unauthenticated_caller() {
 /// D.3; the risks section's "blind-holder blob serving discipline".)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_307_never_lands_on_a_blind_holder() {
-	let (north, south, doc) = boxes("blind_307", CAP_MEMBER, CAP_BLIND, 1).await;
+	let (north, south, doc) = boxes("blind_307", Tier::Blind, 1).await;
 	// Find an address rendezvous-owned solely by the blind south, and seal it
 	// there (north never holds it).
 	let mut chosen = None;
 	for seed in 1..96u64 {
 		let addr = south.pool.put_sealed(&dbish(24, seed)).unwrap();
 		let holders = doc.holders_of(&addr, "chunk");
-		if holders.len() == 1 && holders[0].1.node_pk == south.pk {
+		if holders.len() == 1 && holders[0].1.key == south.pk {
 			chosen = Some(addr);
 			break;
 		}
@@ -347,13 +345,13 @@ async fn a_307_never_lands_on_a_blind_holder() {
 /// 307 to a member-tier holder" (config/routes.toml; M3 row).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_client_facing_blob_get_redirects_to_a_member_holder() {
-	let (north, south, doc) = boxes("blind_redirect", CAP_MEMBER, CAP_MEMBER, 1).await;
+	let (north, south, doc) = boxes("blind_redirect", Tier::Member, 1).await;
 	// An address rendezvous-owned by north, sealed there; south does not hold it.
 	let mut chosen = None;
 	for seed in 1..96u64 {
 		let addr = north.pool.put_sealed(&dbish(24, seed)).unwrap();
 		let holders = doc.holders_of(&addr, "chunk");
-		if holders.len() == 1 && holders[0].1.node_pk == north.pk {
+		if holders.len() == 1 && holders[0].1.key == north.pk {
 			chosen = Some(addr);
 			break;
 		}
@@ -390,7 +388,7 @@ async fn a_client_facing_blob_get_redirects_to_a_member_holder() {
 /// answer with the bytes — it redirects to a member or refuses.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_blind_box_serves_no_bytes_to_a_client() {
-	let (north, south) = tiered("blind_no_serve", CAP_BLIND).await;
+	let (north, south) = tiered("blind_no_serve", Tier::Blind).await;
 	let addr = north.pool.put_sealed(&dbish(60, 6)).unwrap();
 	assert!(
 		north.plane.place(&addr, &south.as_node()).unwrap(),
@@ -427,33 +425,32 @@ async fn a_blind_box_serves_no_bytes_to_a_client() {
 async fn demotion_to_blind_leaves_serving_but_not_durability() {
 	let (north, _nl, _nf) = Box_::open("blind_demote", 1, "north").await;
 	let (south, _sl, _sf) = Box_::open("blind_demote", 2, "south").await;
-	let doc_for = |south_cap: &str| {
-		let mut doc = Doc::bootstrap(&north.name, north.pk, "north");
+	let doc_for = |south_tier: Tier| {
+		let mut doc =
+			Doc::bootstrap_at(&north.name, north.pk, "north", vec![north.addr.clone()]);
 		doc
-			.nodes
-			.insert(north.name.clone(), north.entry(CAP_MEMBER));
-		doc.nodes.insert(south.name.clone(), south.entry(south_cap));
-		doc.policy.default = Policy {
-			copies: 2,
-			spread: Spread::Households,
-			keep: doc.policy.default.keep,
-		};
+			.boxes
+			.insert(north.name.clone(), north.entry(Tier::Root));
+		doc
+			.boxes
+			.insert(south.name.clone(), south.entry(south_tier));
+		doc.dataset_defaults.blobs = Width::Count(2);
 		doc
 	};
-	let member_doc = doc_for(CAP_MEMBER);
-	let blind_doc = doc_for(CAP_BLIND);
+	let member_doc = doc_for(Tier::Member);
+	let blind_doc = doc_for(Tier::Blind);
 	let addr = north.pool.put_sealed(&dbish(24, 7)).unwrap();
 	let serves = |doc: &Doc| {
 		doc
 			.serving_holders(&addr, "chunk")
 			.iter()
-			.any(|(_, e)| e.node_pk == south.pk)
+			.any(|(_, e)| e.key == south.pk)
 	};
 	let holds = |doc: &Doc| {
 		doc
 			.holders_of(&addr, "chunk")
 			.iter()
-			.any(|(_, e)| e.node_pk == south.pk)
+			.any(|(_, e)| e.key == south.pk)
 	};
 
 	assert!(
@@ -477,18 +474,15 @@ async fn demotion_to_blind_leaves_serving_but_not_durability() {
 async fn a_mobile_node_is_never_counted_toward_k() {
 	let (north, _nl, _nf) = Box_::open("blind_mobile", 1, "north").await;
 	let (south, _sl, _sf) = Box_::open("blind_mobile", 2, "south").await;
-	let mut doc = Doc::bootstrap(&north.name, north.pk, "north");
+	let mut doc =
+		Doc::bootstrap_at(&north.name, north.pk, "north", vec![north.addr.clone()]);
 	doc
-		.nodes
-		.insert(north.name.clone(), north.entry(CAP_MEMBER));
-	doc
-		.nodes
-		.insert(south.name.clone(), south.entry(CAP_MOBILE));
-	doc.policy.default = Policy {
-		copies: 2,
-		spread: Spread::Households,
-		keep: doc.policy.default.keep,
-	};
+		.boxes
+		.insert(north.name.clone(), north.entry(Tier::Root));
+	let mut south_entry = south.entry(Tier::Member);
+	south_entry.mobile = true;
+	doc.boxes.insert(south.name.clone(), south_entry);
+	doc.dataset_defaults.blobs = Width::Count(2);
 	let counted: Vec<[u8; 32]> = doc.placement_nodes().iter().map(|n| n.key).collect();
 	assert!(
 		counted.contains(&north.pk),
@@ -508,16 +502,12 @@ async fn a_mobile_node_is_never_counted_toward_k() {
 async fn ensure_durable_reports_shortfall_when_it_cannot_reach_k() {
 	let (north, _south) = pair("blind_shortfall").await;
 	let addr = north.pool.put_sealed(&dbish(24, 8)).unwrap();
-	let policy = Policy {
-		copies: 2,
-		spread: Spread::Households,
-		keep: Policy::default().keep,
-	};
+	let policy = Policy::default();
 	let nodes = vec![north.as_node()];
 	let d = north.pool.ensure_durable(&addr, &policy, &nodes).unwrap();
 	assert!(
 		d.shortfall.is_some(),
-		"promise 3: copies:2 across households with one node reachable reported no \
+		"promise 3: blobs:2 across households with one box reachable reported no \
 		 shortfall (copies={}, households={}, placed={:?})",
 		d.copies,
 		d.households,

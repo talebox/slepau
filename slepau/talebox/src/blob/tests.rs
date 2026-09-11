@@ -16,10 +16,10 @@ use std::{
 };
 
 use common::{
-	federation::{CAP_BLIND, CAP_MEMBER, CAP_MOBILE, NodeEntry, SignedDoc},
+	federation::{BoxEntry, SignedDoc, Tier},
 	utils::MutexRecover,
 };
-use pool::{Policy, Spread, release::RootKey, scrub::HealOpts, seal::write_key32};
+use pool::{Policy, Width, release::RootKey, scrub::HealOpts, seal::write_key32};
 
 use super::*;
 use crate::web::Dist;
@@ -101,26 +101,28 @@ impl Box_ {
 		)
 	}
 
-	/// The placement candidate the other node's [`Placer`] is handed. Built
+	/// The placement candidate the other box's [`Placer`] is handed. Built
 	/// here rather than through `Pool::self_node`, which reads the one
 	/// `POOL_HOUSEHOLD` this process has — two boxes under one roof would be
-	/// one household, and `Spread::Households` would count one copy.
+	/// one household, and a count would count one copy.
 	fn as_node(&self) -> Node { Node::new(self.pk, self.household.to_owned()) }
 
-	fn entry(&self, cap: &str) -> NodeEntry {
-		NodeEntry {
-			addrs: vec![self.addr.clone()],
-			node_pk: self.pk,
+	fn entry(&self, tier: Tier) -> BoxEntry {
+		BoxEntry {
+			key: self.pk,
 			household: self.household.into(),
-			caps: [cap].iter().map(|v| v.to_string()).collect(),
-			weight: 1,
+			share: 1,
+			at: vec![self.addr.clone()],
+			root: tier == Tier::Root,
+			blind: tier == Tier::Blind,
+			mobile: false,
 			pin: vec![],
 		}
 	}
 }
 
-/// Two boxes, both serving, both holding the same signed doc.
-async fn pair(test: &str) -> (Box_, Box_) { tiered(test, CAP_MEMBER).await }
+/// Two boxes, both serving, both holding the same signed record.
+async fn pair(test: &str) -> (Box_, Box_) { tiered(test, Tier::Member).await }
 
 /// Something the chunker cuts into more than one piece, so a snapshot is a
 /// manifest *and* chunks and "the blob crossed" is not one file's luck.
@@ -141,22 +143,29 @@ fn dbish(records: usize, seed: u64) -> Vec<u8> {
 	out.into_bytes()
 }
 
-/// …with south's tier as an argument, because "a blind holder" is a doc
+/// …with south's tier as an argument, because "a blind holder" is a record
 /// entry and nothing else.
-async fn tiered(test: &str, south_cap: &str) -> (Box_, Box_) {
+async fn tiered(test: &str, south_tier: Tier) -> (Box_, Box_) {
+	tiered_with(test, south_tier, false).await
+}
+
+/// [`tiered`], plus whether south drives away — a flag that lives on the
+/// entry, not the tier.
+async fn tiered_with(test: &str, south_tier: Tier, south_mobile: bool) -> (Box_, Box_) {
 	let (north, north_listener, north_fed) = Box_::open(test, 1, "north").await;
 	let (south, south_listener, south_fed) = Box_::open(test, 2, "south").await;
 
-	let mut doc = Doc::bootstrap(&north.name, north.pk, "north");
+	// North is the root: `check` refuses a record with no box that can sign
+	// the next one.
+	let mut doc =
+		Doc::bootstrap_at(&north.name, north.pk, "north", vec![north.addr.clone()]);
 	doc
-		.nodes
-		.insert(north.name.clone(), north.entry(CAP_MEMBER));
-	doc.nodes.insert(south.name.clone(), south.entry(south_cap));
-	doc.policy.default = Policy {
-		copies: 2,
-		spread: Spread::Households,
-		keep: doc.policy.default.keep,
-	};
+		.boxes
+		.insert(north.name.clone(), north.entry(Tier::Root));
+	let mut south_entry = south.entry(south_tier);
+	south_entry.mobile = south_mobile;
+	doc.boxes.insert(south.name.clone(), south_entry);
+	doc.dataset_defaults.blobs = Width::Count(2);
 	let signed = SignedDoc::sign(&root(), &doc).unwrap();
 	north_fed.accept(&signed).unwrap();
 	south_fed.accept(&signed).unwrap();
@@ -264,17 +273,16 @@ async fn a_snapshot_sealed_at_north_appears_at_south() {
 	north.pool.set_placer(north.plane.clone());
 	let doc = north.plane.doc().expect("both boxes hold the signed doc");
 
-	// The two values `durability()` reads off the doc, and nothing else.
+	// The two values `durability()` reads off the record, and nothing else.
 	let dataset = "chunk";
 	let nodes = doc.placement_nodes();
-	let policy = doc.policy_for(dataset).clone();
+	let policy = doc.policy_for(dataset).pool();
 	assert_eq!(
 		nodes.len(),
 		2,
-		"the doc names both boxes as placement nodes"
+		"the record names both boxes as placement nodes"
 	);
-	assert_eq!(policy.copies, 2);
-	assert_eq!(policy.spread, Spread::Households);
+	assert_eq!(policy.blobs, Width::Count(2));
 
 	let (head, stats) = north
 		.pool
@@ -295,7 +303,7 @@ async fn a_snapshot_sealed_at_north_appears_at_south() {
 	assert_eq!((durable.copies, durable.households), (2, 2));
 	assert_eq!(
 		durable.shortfall, None,
-		"two households is what the doc's policy asks for, and both answered"
+		"two households is what the record's policy asks for, and both answered"
 	);
 	assert!(south.pool.store().has(&head.head.manifest));
 
@@ -333,12 +341,12 @@ async fn a_snapshot_sealed_at_north_appears_at_south() {
 	}
 }
 
-/// **Pins hold, never count.** A mobile node is not in the doc's placement
-/// set, so the seal never ranks over it and the pool reports the shortfall
-/// instead of counting a copy that is about to drive away.
+/// **Pins hold, never count.** A mobile box is not in the record's
+/// placement set, so the seal never ranks over it and the pool reports the
+/// shortfall instead of counting a copy that is about to drive away.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_mobile_box_is_not_a_copy() {
-	let (north, south) = tiered("mobile", CAP_MOBILE).await;
+	let (north, south) = tiered_with("mobile", Tier::Member, true).await;
 	north.pool.set_placer(north.plane.clone());
 	let doc = north.plane.doc().unwrap();
 
@@ -348,7 +356,7 @@ async fn a_mobile_box_is_not_a_copy() {
 	let address = north.pool.put_sealed(b"the family album, sealed").unwrap();
 	let durable = north
 		.pool
-		.ensure_durable(&address, doc.policy_for("chunk"), &nodes)
+		.ensure_durable(&address, &doc.policy_for("chunk").pool(), &nodes)
 		.unwrap();
 	assert_eq!((durable.copies, durable.households), (1, 1));
 	assert!(
@@ -564,7 +572,7 @@ fn an_address_without_a_scheme_is_refused_rather_than_guessed() {
 /// door (`crate::web`), not here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_blind_holder_may_still_be_claimed_into() {
-	let (north, south) = tiered("blind", CAP_BLIND).await;
+	let (north, south) = tiered("blind", Tier::Blind).await;
 	let address = north.pool.put_sealed(b"the family album, sealed").unwrap();
 	assert!(north.plane.place(&address, &south.as_node()).unwrap());
 	assert!(

@@ -1,13 +1,15 @@
-//! The doc's load-bearing refusals, pinned.
+//! The record's load-bearing refusals, pinned.
 //!
 //! These are the tests the plan asks for by name: sign/verify round-trip,
 //! lower-epoch refusal, the default ownership rule and its exception,
-//! unknown prefix = local, a tampered doc refused, and the fence surviving
-//! a crash between writing the doc and writing the fence.
+//! unknown prefix = local, a tampered record refused, and the fence surviving
+//! a crash between writing the record and writing the fence. Plus the
+//! transition reader: today's spelling parses and normalizes, the new one
+//! round-trips, and every refusal in `check` has a fixture.
 
 use std::{fs, path::Path, sync::Arc};
 
-use pool::{Policy, PoolError, Spread, release::RootKey, seal::Address};
+use pool::{PoolError, Width, release::RootKey, seal::Address};
 
 use super::*;
 use crate::{fenced::Fence, stage::Verdict, test_env::TmpDir, wire::Wire};
@@ -20,25 +22,36 @@ fn tmp(what: &str) -> TmpDir { TmpDir::new("fed", what) }
 
 fn key(byte: u8) -> [u8; 32] { [byte; 32] }
 
-fn node(pk: [u8; 32], household: &str, caps: &[&str]) -> NodeEntry {
-	NodeEntry {
-		addrs: vec![],
-		node_pk: pk,
+fn node(pk: [u8; 32], household: &str, tier: Tier) -> BoxEntry {
+	BoxEntry {
+		key: pk,
 		household: household.into(),
-		caps: caps.iter().map(|c| c.to_string()).collect(),
-		weight: 1,
+		share: 1,
+		at: vec![],
+		root: tier == Tier::Root,
+		blind: tier == Tier::Blind,
+		mobile: false,
 		pin: vec![],
 	}
 }
 
-/// A two-household doc: north is root+member, south is a plain member.
+fn mobile(mut entry: BoxEntry) -> BoxEntry {
+	entry.mobile = true;
+	entry
+}
+
+/// A two-household record: north is root+member with a road, south is a
+/// plain member. The road is there because `check` refuses a record nobody
+/// can dial — the common fixture fix this wave.
 fn two_households() -> (Doc, String, String) {
 	let north = Doc::node_name(&key(1));
 	let south = Doc::node_name(&key(2));
-	let mut doc = Doc::bootstrap(&north, key(1), "north");
+	let mut doc = Doc::bootstrap_at(&north, key(1), "north", vec![
+		"http://north.example:4000".into(),
+	]);
 	doc
-		.nodes
-		.insert(south.clone(), node(key(2), "south", &[CAP_MEMBER]));
+		.boxes
+		.insert(south.clone(), node(key(2), "south", Tier::Member));
 	(doc, north, south)
 }
 
@@ -51,14 +64,24 @@ fn root_key() -> RootKey { RootKey::from_bytes([7u8; 32]) }
 #[test]
 fn a_doc_round_trips_through_toml_and_a_signature() {
 	let root = root_key();
-	let (doc, north, _) = two_households();
+	let (mut doc, north, _) = two_households();
 	let signed = SignedDoc::sign(&root, &doc).unwrap();
+	doc.root = root.public();
 	let back = signed.verify(&root.public()).unwrap();
-	assert_eq!(back, doc, "TOML is a lossless round trip for the whole doc");
+	assert_eq!(
+		back, doc,
+		"TOML is a lossless round trip for the whole record"
+	);
 	assert_eq!(back.node(&north).unwrap().tier(), Tier::Root);
 	assert!(
 		signed.doc.contains("epoch = 1"),
 		"the fence is spelled `epoch` in the file a human reads: {}",
+		signed.doc
+	);
+	assert!(
+		signed.doc.contains("ed25519:"),
+		"the body's keys carry their algorithm, so a record that travels as \
+		 a file says what they are: {}",
 		signed.doc
 	);
 }
@@ -72,9 +95,9 @@ fn a_tampered_doc_is_refused() {
 	signed.doc = signed.doc.replace("south", "north");
 	assert!(
 		matches!(signed.verify(&root.public()), Err(PoolError::Signature(_))),
-		"a doc whose text moved must not verify"
+		"a record whose text moved must not verify"
 	);
-	assert!(south.len() == 5, "node names are one quint");
+	assert!(south.len() == 5, "box names are one quint");
 }
 
 #[test]
@@ -83,6 +106,26 @@ fn a_doc_signed_by_a_stranger_is_refused() {
 	let signed = SignedDoc::sign(&RootKey::from_bytes([9u8; 32]), &doc).unwrap();
 	assert!(matches!(
 		signed.verify(&root_key().public()),
+		Err(PoolError::Signature(_))
+	));
+}
+
+/// A body can name a root of its own; it has to name the one that signed it.
+/// A valid signature over a contradictory body is exactly the shape a
+/// papered-over fork would take.
+#[test]
+fn a_body_that_names_another_root_is_refused() {
+	let root = root_key();
+	let (doc, _, _) = two_households();
+	let signed = SignedDoc::sign(&root, &doc).unwrap();
+	let mut forged = signed.clone();
+	forged.doc = forged.doc.replace(
+		&format!("ed25519:{}", hex::encode(root.public())),
+		&format!("ed25519:{}", hex::encode(key(9))),
+	);
+	forged.sig = root.sign_bytes(&SignedDoc::signing_payload(&forged.doc));
+	assert!(matches!(
+		forged.verify(&root.public()),
 		Err(PoolError::Signature(_))
 	));
 }
@@ -97,19 +140,20 @@ fn a_doc_from_the_future_is_refused_rather_than_guessed_at() {
 #[test]
 fn the_grammar_is_closed_on_both_ends() {
 	let mut doc = two_households().0;
-	// A node name that isn't a quint would make an ID's prefix ambiguous.
+	// A box name that isn't a quint would make an ID's prefix ambiguous.
 	doc
-		.nodes
-		.insert("northbox".into(), node(key(3), "north", &[]));
+		.boxes
+		.insert("northbox".into(), node(key(3), "north", Tier::Member));
 	assert!(matches!(doc.check(), Err(PoolError::Format(_))));
 
 	let mut doc = two_households().0;
-	doc
-		.nodes
-		.insert(Doc::node_name(&key(3)).clone(), node(key(1), "n", &[]));
+	doc.boxes.insert(
+		Doc::node_name(&key(3)).clone(),
+		node(key(1), "n", Tier::Member),
+	);
 	assert!(
 		matches!(doc.check(), Err(PoolError::Format(_))),
-		"two nodes sharing a key is two names for one signer"
+		"two boxes sharing a key is two names for one signer"
 	);
 }
 
@@ -133,36 +177,314 @@ fn the_exception_table_wins_because_that_is_what_a_checkout_writes() {
 	let (mut doc, north, south) = two_households();
 	let dataset = format!("{north}/chunk");
 	doc.datasets.insert(dataset.clone(), DatasetEntry {
-		owner: south.clone(),
-		policy: None,
+		write: Some(Write::Boxes(vec![south.clone()])),
+		..Default::default()
 	});
 	assert_eq!(doc.owner_of(&dataset), Some(south.as_str()));
 	assert!(doc.writable_by(&dataset, &south));
 	assert!(
 		!doc.writable_by(&dataset, &north),
-		"the ex-owner is fenced the moment it reads this doc"
+		"the ex-owner is fenced the moment it reads this record"
 	);
 }
 
 #[test]
 fn an_unknown_prefix_is_local_not_a_refusal() {
-	let (doc, _, _) = two_households();
+	let (doc, north, _) = two_households();
 	// Chapter 2's bare names, and the one deliberately global dataset.
 	assert_eq!(doc.owner_of("chunk"), None);
 	assert_eq!(doc.owner_of("auth"), None);
-	// A prefix that names no node in this doc: not federated, so ours.
+	// A prefix that names no box in this record: not federated, so ours.
 	assert_eq!(doc.owner_of("kilim/chunk"), None);
-	assert!(doc.writable_by("chunk", "whoever"));
+	assert!(
+		doc.writable_by("chunk", &north),
+		"an enrolled member writes the member's datasets"
+	);
+	assert!(
+		!doc.writable_by("chunk", "whoever"),
+		"a box the record doesn't name is not a member, whatever it calls itself"
+	);
 }
 
 #[test]
 fn an_exception_naming_a_stranger_is_refused_at_signing_time() {
 	let (mut doc, north, _) = two_households();
 	doc.datasets.insert(format!("{north}/chunk"), DatasetEntry {
-		owner: "lusab".into(),
-		policy: None,
+		write: Some(Write::Boxes(vec!["lusab".into()])),
+		..Default::default()
 	});
 	assert!(matches!(doc.check(), Err(PoolError::Format(_))));
+}
+
+/// `write = "ridif"` is one box's history; `write = "member"` is nobody's in
+/// particular, so the prefix rule is the answer for a dataset with a prefix.
+#[test]
+fn a_named_writer_is_that_box_and_a_member_write_is_the_prefix_rule() {
+	let (mut doc, north, south) = two_households();
+	doc.datasets.insert("chunk".into(), DatasetEntry {
+		write: Some(Write::Boxes(vec![south.clone()])),
+		..Default::default()
+	});
+	assert_eq!(doc.owner_of("chunk"), Some(south.as_str()));
+	assert_eq!(
+		doc.owner_of(&format!("{north}/chunk")),
+		Some(north.as_str()),
+		"the default `member` write names no single box, so the prefix answers"
+	);
+}
+
+// ── the transition reader ──────────────────────────────────────────────
+
+/// A record in today's spelling, exactly as one sits on disk: `nodes`,
+/// `node_pk`, `caps`, `addrs`, `weight`, `policy.default` and `keep`, a pin
+/// closure, and a prefixed dataset with an owner.
+fn old_spelling() -> String {
+	let north = Doc::node_name(&key(1));
+	let south = Doc::node_name(&key(2));
+	format!(
+		"format = 1\n\
+		 epoch = 7\n\
+		 \n\
+		 [nodes.{north}]\n\
+		 addrs = [\"http://north.example:4000\"]\n\
+		 node_pk = \"{}\"\n\
+		 household = \"north\"\n\
+		 caps = [\"member\", \"root\"]\n\
+		 weight = 2\n\
+		 pin = [{{ dataset = \"chunk\", closure = false }}]\n\
+		 \n\
+		 [nodes.{south}]\n\
+		 node_pk = \"{}\"\n\
+		 caps = [\"member\"]\n\
+		 weight = 1\n\
+		 \n\
+		 [datasets.\"{north}/chunk\"]\n\
+		 owner = \"{south}\"\n\
+		 \n\
+		 [policy.default]\n\
+		 copies = 3\n\
+		 spread = \"households\"\n\
+		 keep = \"30d,6m\"\n",
+		hex::encode(key(1)),
+		hex::encode(key(2)),
+	)
+}
+
+#[test]
+fn a_record_in_todays_spelling_parses_and_writes_the_new_one() {
+	let doc = Doc::from_toml(&old_spelling()).unwrap();
+	let north = Doc::node_name(&key(1));
+	let south = Doc::node_name(&key(2));
+
+	assert_eq!(doc.epoch, 7);
+	let n = doc.node(&north).unwrap();
+	assert_eq!(n.key, key(1));
+	assert_eq!(n.household, "north");
+	assert_eq!(n.share, 2);
+	assert_eq!(n.at, vec!["http://north.example:4000"]);
+	assert!(n.root && !n.blind && !n.mobile);
+	assert_eq!(
+		n.pin,
+		vec!["chunk"],
+		"closure is implied; the name is the pin"
+	);
+	let s = doc.node(&south).unwrap();
+	assert_eq!(
+		s.household, south,
+		"a box that says nothing is its own household"
+	);
+	assert!(!s.root && !s.blind && !s.mobile);
+
+	assert_eq!(doc.dataset_defaults.facts, Width::Everywhere);
+	assert_eq!(doc.dataset_defaults.blobs, Width::Count(3));
+	assert_eq!(doc.dataset_defaults.write, Write::Member);
+	assert_eq!(doc.dataset_defaults.history.to_string(), "30d,6m");
+
+	let chunk = doc
+		.datasets
+		.get("chunk")
+		.expect("the prefixed name became bare");
+	assert_eq!(chunk.write, Some(Write::Boxes(vec![south.clone()])));
+	assert_eq!(doc.owner_of("chunk"), Some(south.as_str()));
+
+	let text = doc.to_toml().unwrap();
+	for wanted in [
+		"[boxes.",
+		"dataset_defaults",
+		"blobs",
+		"write",
+		"at",
+		"share",
+		"history",
+	] {
+		assert!(
+			text.contains(wanted),
+			"the new spelling writes '{wanted}': {text}"
+		);
+	}
+	assert!(text.contains("pin = [\"chunk\"]"), "{text}");
+	assert!(!text.contains("[nodes."), "the old table is gone: {text}");
+	assert!(!text.contains("node_pk"), "and so is the old field: {text}");
+	assert_eq!(
+		Doc::from_toml(&text).unwrap(),
+		doc,
+		"and the new spelling round-trips"
+	);
+}
+
+/// **Old bodies keep verifying.** A record signed before the body carried a
+/// root has no `root` line at all — the field reads as zeros, and the
+/// envelope's root is the whole story.
+#[test]
+fn an_old_body_with_no_root_field_keeps_verifying() {
+	let root = root_key();
+	let body = old_spelling();
+	let signed = SignedDoc {
+		sig: root.sign_bytes(&SignedDoc::signing_payload(&body)),
+		doc: body,
+		root: root.public(),
+	};
+	let doc = signed.verify(&root.public()).unwrap();
+	assert_eq!(doc.epoch, 7);
+	assert_eq!(doc.root, [0u8; 32]);
+}
+
+#[test]
+fn a_record_in_the_new_spelling_round_trips_and_a_signature_holds() {
+	let root = root_key();
+	let (mut doc, _, south) = two_households();
+	doc.dataset_defaults.write = Write::Root;
+	doc.datasets.insert("samn".into(), DatasetEntry {
+		facts: Some(Width::Writer),
+		blobs: Some(Width::Writer),
+		write: Some(Write::Boxes(vec![south.clone()])),
+		history: Some("7d,1m".parse().unwrap()),
+	});
+
+	let text = doc.to_toml().unwrap();
+	assert_eq!(
+		Doc::from_toml(&text).unwrap(),
+		doc,
+		"the new spelling round-trips"
+	);
+
+	let signed = SignedDoc::sign(&root, &doc).unwrap();
+	doc.root = root.public();
+	assert_eq!(
+		signed.verify(&root.public()).unwrap(),
+		doc,
+		"signed, parsed and verified is one record"
+	);
+}
+
+/// A box that says nothing is its own household; an explicitly empty word is
+/// a mistake and is refused, because a count that can't count is not a
+/// default.
+#[test]
+fn an_absent_household_is_the_name_and_an_empty_one_is_refused() {
+	let north = Doc::node_name(&key(1));
+	let body = format!(
+		"format = 1\n\
+		 epoch = 1\n\
+		 root = \"ed25519:{root}\"\n\
+		 \n\
+		 [boxes.{north}]\n\
+		 key = \"ed25519:{key}\"\n\
+		 root = true\n\
+		 at = [\"http://north.example:4000\"]\n",
+		root = hex::encode(key(9)),
+		key = hex::encode(key(1)),
+	);
+	let doc = Doc::from_toml(&body).unwrap();
+	assert_eq!(doc.node(&north).unwrap().household, north);
+
+	let mut doc = two_households().0;
+	doc.boxes.get_mut(&north).unwrap().household = String::new();
+	assert!(matches!(doc.check(), Err(PoolError::Format(_))));
+}
+
+// ── check's rules, one fixture each ────────────────────────────────────
+
+#[test]
+fn a_record_needs_one_live_root() {
+	let (mut doc, north, _) = two_households();
+	doc.boxes.get_mut(&north).unwrap().root = false;
+	assert!(matches!(doc.check(), Err(PoolError::Format(_))));
+}
+
+#[test]
+fn a_root_never_lives_on_a_blind_box() {
+	let (mut doc, north, _) = two_households();
+	let entry = doc.boxes.get_mut(&north).unwrap();
+	entry.root = true;
+	entry.blind = true;
+	assert!(matches!(doc.check(), Err(PoolError::Format(_))));
+}
+
+#[test]
+fn a_record_needs_one_box_anyone_can_dial() {
+	let north = Doc::node_name(&key(1));
+	// The plain bootstrap knows no address, and a record nobody can dial is
+	// a family nobody reaches.
+	assert!(matches!(
+		Doc::bootstrap(&north, key(1), "north").check(),
+		Err(PoolError::Format(_))
+	));
+
+	// A blind box with an address is not a door either: it can't serve what
+	// it would be pointed at.
+	let south = Doc::node_name(&key(2));
+	let mut doc = Doc::bootstrap(&north, key(1), "north");
+	doc.boxes.insert(south, BoxEntry {
+		at: vec!["http://south.example:4000".into()],
+		blind: true,
+		..node(key(2), "south", Tier::Blind)
+	});
+	assert!(matches!(doc.check(), Err(PoolError::Format(_))));
+}
+
+#[test]
+fn a_writer_width_needs_exactly_one_writer() {
+	let (mut doc, _, _) = two_households();
+	doc.dataset_defaults.facts = Width::Writer;
+	assert!(
+		matches!(doc.check(), Err(PoolError::Format(_))),
+		"`writer` over a `member` default names nobody"
+	);
+
+	// A dataset that names two boxes is just as wrong, and one that names a
+	// box is right.
+	let (mut doc, _, south) = two_households();
+	doc.datasets.insert("samn".into(), DatasetEntry {
+		facts: Some(Width::Writer),
+		write: Some(Write::Boxes(vec![south.clone(), south])),
+		..Default::default()
+	});
+	assert!(matches!(doc.check(), Err(PoolError::Format(_))));
+	let (mut doc, _, south) = two_households();
+	doc.datasets.insert("samn".into(), DatasetEntry {
+		facts: Some(Width::Writer),
+		write: Some(Write::Boxes(vec![south])),
+		..Default::default()
+	});
+	assert!(doc.check().is_ok());
+}
+
+#[test]
+fn a_blind_box_is_never_a_named_writer() {
+	let (mut doc, _, _) = two_households();
+	let cousin = Doc::node_name(&key(4));
+	doc
+		.boxes
+		.insert(cousin.clone(), node(key(4), "cousin", Tier::Blind));
+	doc.datasets.insert("samn".into(), DatasetEntry {
+		write: Some(Write::Boxes(vec![cousin])),
+		..Default::default()
+	});
+	assert!(
+		matches!(doc.check(), Err(PoolError::Format(_))),
+		"a blind box never writes, so the record may not say it does"
+	);
 }
 
 // ── placement ──────────────────────────────────────────────────────────
@@ -170,11 +492,11 @@ fn an_exception_naming_a_stranger_is_refused_at_signing_time() {
 fn address(byte: u8) -> Address { Address::of(&[byte; 32]) }
 
 #[test]
-fn spread_puts_one_copy_in_each_household() {
+fn a_count_puts_one_copy_in_each_household() {
 	let (doc, _, _) = two_households();
 	for byte in 0..32u8 {
 		let holders = doc.holders_of(&address(byte), "chunk");
-		assert_eq!(holders.len(), 2, "copies: 2");
+		assert_eq!(holders.len(), 2, "blobs: 2");
 		assert_ne!(
 			holders[0].1.household, holders[1].1.household,
 			"two copies in one house are one fire"
@@ -186,15 +508,10 @@ fn spread_puts_one_copy_in_each_household() {
 fn a_mobile_node_never_counts_toward_k() {
 	let (mut doc, _, _) = two_households();
 	let pi = Doc::node_name(&key(3));
-	doc.nodes.insert(
-		pi.clone(),
-		node(key(3), "campsite", &[CAP_MEMBER, CAP_MOBILE]),
-	);
-	doc.policy.default = Policy {
-		copies: 3,
-		spread: Spread::Nodes,
-		..Default::default()
-	};
+	doc
+		.boxes
+		.insert(pi.clone(), mobile(node(key(3), "campsite", Tier::Member)));
+	doc.dataset_defaults.blobs = Width::Count(3);
 	for byte in 0..32u8 {
 		let holders = doc.holders_of(&address(byte), "chunk");
 		assert!(
@@ -208,7 +525,7 @@ fn a_mobile_node_never_counts_toward_k() {
 #[test]
 fn a_drained_node_holds_nothing_new_without_leaving_the_doc() {
 	let (mut doc, _, south) = two_households();
-	doc.nodes.get_mut(&south).unwrap().weight = 0;
+	doc.boxes.get_mut(&south).unwrap().share = 0;
 	let holders = doc.holders_of(&address(1), "chunk");
 	assert!(!holders.iter().any(|(n, _)| *n == south));
 }
@@ -218,13 +535,9 @@ fn a_blind_holder_holds_but_never_serves() {
 	let (mut doc, _, _) = two_households();
 	let cousin = Doc::node_name(&key(4));
 	doc
-		.nodes
-		.insert(cousin.clone(), node(key(4), "cousin", &[CAP_BLIND]));
-	doc.policy.default = Policy {
-		copies: 3,
-		spread: Spread::Households,
-		..Default::default()
-	};
+		.boxes
+		.insert(cousin.clone(), node(key(4), "cousin", Tier::Blind));
+	doc.dataset_defaults.blobs = Width::Count(3);
 	let mut ever_held = false;
 	for byte in 0..64u8 {
 		let addr = address(byte);
@@ -243,24 +556,55 @@ fn a_blind_holder_holds_but_never_serves() {
 	assert_eq!(doc.members().len(), 2, "root implies member");
 }
 
+/// `everywhere` means one holder per household; `writer` means the box the
+/// dataset's `write` names, and nobody else.
+#[test]
+fn the_widths_place_where_they_say() {
+	let (mut doc, north, south) = two_households();
+
+	doc.dataset_defaults.blobs = Width::Everywhere;
+	let holders = doc.holders_of(&address(1), "chunk");
+	assert_eq!(holders.len(), 2, "every household, one holder each");
+	assert_eq!(
+		holders
+			.iter()
+			.map(|(_, e)| e.household.as_str())
+			.collect::<std::collections::BTreeSet<_>>()
+			.len(),
+		2
+	);
+
+	doc.datasets.insert("samn".into(), DatasetEntry {
+		facts: Some(Width::Writer),
+		blobs: Some(Width::Writer),
+		write: Some(Write::Boxes(vec![south.clone()])),
+		..Default::default()
+	});
+	doc.dataset_defaults.blobs = Width::Count(2);
+	let holders = doc.holders_of(&address(1), "samn");
+	assert_eq!(holders.len(), 1);
+	assert_eq!(holders[0].0, south);
+	assert!(
+		!doc.writable_by("samn", &north),
+		"the member default does not reach a dataset with one named writer"
+	);
+	assert!(doc.writable_by("samn", &south));
+}
+
 #[test]
 fn a_doc_edit_moves_about_one_nth_of_the_addresses() {
 	// The chunker-parameters lesson: a placement change must never silently
 	// re-place the world. Rendezvous bounds it at ~1/N; this pins that.
 	let (mut doc, _, _) = two_households();
-	doc.policy.default = Policy {
-		copies: 1,
-		spread: Spread::Nodes,
-		..Default::default()
-	};
+	doc.dataset_defaults.blobs = Width::Count(1);
 	let before: Vec<String> = (0..=255u8)
 		.map(|b| doc.holders_of(&address(b), "chunk")[0].0.to_string())
 		.collect();
 
 	let third = Doc::node_name(&key(5));
 	doc
-		.nodes
-		.insert(third.clone(), node(key(5), "west", &[CAP_MEMBER]));
+		.boxes
+		.insert(third.clone(), node(key(5), "west", Tier::Member));
 	let after: Vec<String> = (0..=255u8)
 		.map(|b| doc.holders_of(&address(b), "chunk")[0].0.to_string())
 		.collect();
@@ -269,8 +613,8 @@ fn a_doc_edit_moves_about_one_nth_of_the_addresses() {
 	let onto_new = after.iter().filter(|n| **n == third).count();
 	assert_eq!(
 		moved, onto_new,
-		"every address that moved, moved onto the new node \u{2014} nothing churned \
-		 between the nodes that stayed"
+		"every address that moved, moved onto the new box \u{2014} nothing churned \
+		 between the boxes that stayed"
 	);
 	assert!(
 		(40..=130).contains(&moved),
@@ -288,17 +632,17 @@ fn a_lower_epoch_doc_is_refused() {
 	let (doc, _, _) = two_households();
 
 	let first = fed.sign(&root, &doc).unwrap();
-	assert_eq!(fed.doc().unwrap().doc_epoch, 1);
+	assert_eq!(fed.doc().unwrap().epoch, 1);
 	let second = fed.sign(&root, &doc).unwrap();
-	assert_eq!(fed.doc().unwrap().doc_epoch, 2);
+	assert_eq!(fed.doc().unwrap().epoch, 2);
 
 	match fed.accept(&first) {
 		Err(PoolError::StaleSeq { have, got }) => assert_eq!((have, got), (2, 1)),
-		other => panic!("a replayed doc must be fenced, got {other:?}"),
+		other => panic!("a replayed record must be fenced, got {other:?}"),
 	}
-	// …and the doc in force did not move.
-	assert_eq!(fed.doc().unwrap().doc_epoch, 2);
-	assert_eq!(second.verify(&root.public()).unwrap().doc_epoch, 2);
+	// …and the record in force did not move.
+	assert_eq!(fed.doc().unwrap().epoch, 2);
+	assert_eq!(second.verify(&root.public()).unwrap().epoch, 2);
 }
 
 #[test]
@@ -313,14 +657,21 @@ fn the_same_doc_redelivered_is_free_but_a_fork_is_refused() {
 		.accept(&signed)
 		.expect("redelivery is normal and must be free");
 
-	let mut forked = doc.clone();
-	forked.doc_epoch = 1;
-	forked.nodes.get_mut(&south).unwrap().household = "elsewhere".into();
-	let forked = SignedDoc::sign(&root, &forked).unwrap();
+	// A fork has a digest of its own, and `Fed::accept` takes the lower one.
+	// This test is about the losing side, so pick a body that loses.
+	let losing = (0..64).find_map(|i| {
+		let mut f = doc.clone();
+		f.epoch = 1;
+		f.boxes.get_mut(&south).unwrap().household = format!("elsewhere-{i}");
+		let f = SignedDoc::sign(&root, &f).unwrap();
+		(f.digest() >= signed.digest()).then_some(f)
+	});
+	let forked = losing.expect("a fork on the losing side of the tiebreak exists");
 	assert!(
 		matches!(fed.accept(&forked), Err(PoolError::Refused(_))),
-		"two different docs at one epoch is a fork, and this plane resolves nothing"
+		"a fork that loses the tiebreak is refused, and the record in force stands"
 	);
+	assert_eq!(fed.doc().unwrap().epoch, 1);
 }
 
 #[test]
@@ -333,18 +684,18 @@ fn the_fence_survives_a_crash_between_the_doc_and_the_epoch_file() {
 		fed.sign(&root, &doc).unwrap();
 		fed.sign(&root, &doc).unwrap();
 	}
-	// The crash: the doc landed at epoch 2, the fence file didn't.
+	// The crash: the record landed at epoch 2, the fence file didn't.
 	fs::remove_file(dir.join(FED_DIR).join(EPOCH_FILE)).unwrap();
 
 	let fed = fed(&dir, &root);
 	assert_eq!(
 		fed.seen_epoch(),
 		2,
-		"the doc's own epoch is the fence's floor, so the window closes itself"
+		"the record's own epoch is the fence's floor, so the window closes itself"
 	);
 	let stale = SignedDoc::sign(&root, &{
 		let mut d = doc.clone();
-		d.doc_epoch = 1;
+		d.epoch = 1;
 		d
 	})
 	.unwrap();
@@ -356,12 +707,11 @@ fn the_fence_survives_a_crash_between_the_doc_and_the_epoch_file() {
 
 #[test]
 fn the_epoch_is_readable_off_the_envelope_without_a_parse() {
-	let (doc, _, _) = two_households();
-	let mut doc = doc;
-	doc.doc_epoch = 48;
+	let (mut doc, _, _) = two_households();
+	doc.epoch = 48;
 	let signed = SignedDoc::sign(&root_key(), &doc).unwrap();
 	assert_eq!(signed.epoch().unwrap(), 48);
-	assert_eq!(signed.epoch().unwrap(), signed.parse().unwrap().doc_epoch);
+	assert_eq!(signed.epoch().unwrap(), signed.parse().unwrap().epoch);
 }
 
 #[test]
@@ -370,7 +720,7 @@ fn a_box_knows_which_node_it_is_exactly_once() {
 	let root = root_key();
 	let (doc, north, _) = two_households();
 	let fed = Fed::open(&dir, root.public()).unwrap().as_node(key(1));
-	assert_eq!(fed.me(), None, "no doc, no name");
+	assert_eq!(fed.me(), None, "no record, no name");
 	fed.sign(&root, &doc).unwrap();
 	assert_eq!(fed.me().as_deref(), Some(north.as_str()));
 	assert_eq!(fed.my_tier(), Some(Tier::Root));
@@ -379,7 +729,7 @@ fn a_box_knows_which_node_it_is_exactly_once() {
 	assert_eq!(
 		stranger.me(),
 		None,
-		"a box not enrolled in the doc in force is not federated, and says so"
+		"a box not enrolled in the record in force is not federated, and says so"
 	);
 }
 
@@ -411,11 +761,14 @@ fn first_boot_signs_a_federation_of_one() {
 	let fed = fed(&dir, &root);
 	let me = Doc::node_name(&key(1));
 	fed
-		.sign(&root, &Doc::bootstrap(&me, key(1), "home"))
+		.sign(
+			&root,
+			&Doc::bootstrap_at(&me, key(1), "home", vec!["http://home.example:4000".into()]),
+		)
 		.unwrap();
 
 	let doc = fed.doc().unwrap();
-	assert_eq!(doc.doc_epoch, 1);
+	assert_eq!(doc.epoch, 1);
 	assert_eq!(doc.enrolled(), vec![key(1)]);
 	assert_eq!(doc.node(&me).unwrap().tier(), Tier::Root);
 	assert_eq!(
@@ -430,14 +783,14 @@ fn first_boot_signs_a_federation_of_one() {
 	assert_eq!(
 		doc.holders_of(&address(1), "chunk").len(),
 		1,
-		"copies: 2 against one node is a shortfall, not an error"
+		"blobs: 2 against one box is a shortfall, not an error"
 	);
 }
 
 // ── the roads (FED-11) ─────────────────────────────────────────────────
 
 /// A founding box that knows its door writes it into its own entry at epoch
-/// 1, so the second node has somebody to dial the day it joins. The join
+/// 1, so the second box has somebody to dial the day it joins. The join
 /// ceremony used to leave both entries address-less, and no wire formed
 /// until an operator signed one in by hand.
 #[test]
@@ -446,21 +799,20 @@ fn a_founding_box_records_the_door_it_was_given() {
 	let doc = Doc::bootstrap_at(&me, key(1), "home", vec![
 		"http://north.example:4000".into(),
 	]);
-	assert_eq!(doc.node(&me).unwrap().addrs, vec![
-		"http://north.example:4000"
-	]);
+	assert_eq!(doc.node(&me).unwrap().at, vec!["http://north.example:4000"]);
 	let signed = SignedDoc::sign(&root_key(), &doc).unwrap();
 	assert!(
 		signed.doc.contains("north.example:4000"),
 		"in the signed body, not a cache: {}",
 		signed.doc
 	);
-	// …and the plain bootstrap is a box that knows none, which stays legal.
+	// …and the plain bootstrap is a box that knows none, which is still a
+	// body you can build — `check` is what refuses to sign it.
 	assert!(
 		Doc::bootstrap(&me, key(1), "home")
 			.node(&me)
 			.unwrap()
-			.addrs
+			.at
 			.is_empty()
 	);
 }
@@ -470,18 +822,19 @@ fn a_founding_box_records_the_door_it_was_given() {
 #[test]
 fn a_wire_forms_when_either_side_lists_an_address() {
 	let (mut doc, north, south) = two_households();
+	doc.boxes.get_mut(&north).unwrap().at.clear();
 	assert!(
 		!doc.wire_between(&north, &south),
 		"two address-less entries: nobody dials"
 	);
-	doc.nodes.get_mut(&north).unwrap().addrs = vec!["http://north.example:4000".into()];
+	doc.boxes.get_mut(&north).unwrap().at = vec!["http://north.example:4000".into()];
 	assert!(
 		doc.wire_between(&north, &south),
 		"north listed one, so south dials it"
 	);
 	assert!(doc.wire_between(&south, &north), "…in either order");
-	doc.nodes.get_mut(&north).unwrap().addrs.clear();
-	doc.nodes.get_mut(&south).unwrap().addrs = vec!["http://south.example:4000".into()];
+	doc.boxes.get_mut(&north).unwrap().at.clear();
+	doc.boxes.get_mut(&south).unwrap().at = vec!["http://south.example:4000".into()];
 	assert!(
 		doc.wire_between(&north, &south),
 		"or south listed one, and north dials"
@@ -492,43 +845,46 @@ fn a_wire_forms_when_either_side_lists_an_address() {
 	);
 	assert!(
 		!doc.wire_between(&north, "zzzzz"),
-		"nor to a name the doc doesn't know"
+		"nor to a name the record doesn't know"
 	);
 }
 
 // ── the wire's ceiling, at signing time (FED-7) ────────────────────────
 
-/// A node as a family actually enrolls one: one dialable address, a
+/// A box as a family actually enrolls one: one dialable address, a
 /// household, member tier. The realistic size per row is what decides how
-/// many of them one doc holds.
-fn realistic(byte: u8) -> NodeEntry {
-	NodeEntry {
-		addrs: vec![format!("https://house-{byte}.example.net:4000")],
-		..node(key(byte), &format!("house-{byte}"), &[CAP_MEMBER])
+/// many of them one record holds.
+fn realistic(byte: u8) -> BoxEntry {
+	BoxEntry {
+		at: vec![format!("https://house-{byte}.example.net:4000")],
+		..node(key(byte), &format!("house-{byte}"), Tier::Member)
 	}
 }
 
-/// **What `sign` accepts, the wire carries — and one node past the ceiling
+/// **What `sign` accepts, the wire carries — and one box past the ceiling
 /// is refused at signing time, never at send.** Nothing checked size at
-/// sign; `Wire::encode` refused the doc later, in a log line, and a fleet
-/// that grew past ~a dozen nodes looked healthy (beacons flow) and stopped
+/// sign; `Wire::encode` refused the record later, in a log line, and a fleet
+/// that grew past ~a dozen boxes looked healthy (beacons flow) and stopped
 /// converging on epochs. The refusal has to be where the human is: the
 /// click, the `doc sign`, the ceremony.
 #[test]
 fn a_doc_is_refused_at_signing_time_the_moment_it_outgrows_the_wire() {
 	let root = root_key();
-	let mut doc = Doc::bootstrap(&Doc::node_name(&key(1)), key(1), "house-1");
+	let north = Doc::node_name(&key(1));
+	let mut doc = Doc::bootstrap_at(&north, key(1), "house-1", vec![
+		"https://house-1.example.net:4000".into(),
+	]);
 	let mut last_fit: Option<Doc> = None;
 	for byte in 2..=200u8 {
 		doc
-			.nodes
+			.boxes
 			.insert(Doc::node_name(&key(byte)), realistic(byte));
 		match SignedDoc::sign(&root, &doc) {
 			Ok(signed) => {
 				assert!(
 					Wire::Doc(signed).encode().is_ok(),
-					"{} nodes signed, and the wire refuses to carry it",
-					doc.nodes.len()
+					"{} boxes signed, and the wire refuses to carry it",
+					doc.boxes.len()
 				);
 				last_fit = Some(doc.clone());
 			},
@@ -538,12 +894,12 @@ fn a_doc_is_refused_at_signing_time_the_moment_it_outgrows_the_wire() {
 					why.contains("bytes"),
 					"the refusal names the count, so a human knows how far over: {why}"
 				);
-				// The wire's doc comment promises "a placement doc for a
-				// family-sized federation, with room to spare".
+				// The wire's `WIRE_MAX_BYTES` doc comment promises "a record
+				// for a family-sized federation, with room to spare".
 				assert!(
-					fits.nodes.len() >= 12,
-					"a family-sized federation fits: only {} realistic nodes did",
-					fits.nodes.len()
+					fits.boxes.len() >= 12,
+					"a family-sized federation fits: only {} realistic boxes did",
+					fits.boxes.len()
 				);
 				// …and `Fed::sign` refuses before it writes anything.
 				let dir = tmp("ceiling");
@@ -551,25 +907,25 @@ fn a_doc_is_refused_at_signing_time_the_moment_it_outgrows_the_wire() {
 				fed.sign(&root, &fits).unwrap();
 				assert!(
 					matches!(fed.sign(&root, &doc), Err(PoolError::Refused(_))),
-					"one node past the ceiling"
+					"one box past the ceiling"
 				);
 				assert_eq!(
-					fed.doc().unwrap().doc_epoch,
+					fed.doc().unwrap().epoch,
 					1,
-					"nothing was written: the doc in force did not move"
+					"nothing was written: the record in force did not move"
 				);
 				assert_eq!(fed.seen_epoch(), 1, "and the fence didn't either");
 				return;
 			},
-			Err(other) => panic!("a doc that outgrows the wire is a refusal, got {other:?}"),
+			Err(other) => panic!("a record that outgrows the wire is a refusal, got {other:?}"),
 		}
 	}
-	panic!("200 realistic nodes signed under the wire's ceiling, which is not this format");
+	panic!("200 realistic boxes signed under the wire's ceiling, which is not this format");
 }
 
 // ── one signer at a time (FED-9) ───────────────────────────────────────
 
-/// **An approval based on a doc that moved is refused, not re-signed over
+/// **An approval based on a record that moved is refused, not re-signed over
 /// the change it never saw.** Two admins read epoch 1; the first signs 2;
 /// the second's edit still carries epoch 1 as its base. Signing it at 3
 /// would quietly drop the first approval — one enrollment vanishes — so it
@@ -583,20 +939,20 @@ fn an_approval_based_on_a_doc_that_moved_is_refused_not_signed_over_it() {
 	fed.sign(&root, &base).unwrap();
 	let (east, west) = (Doc::node_name(&key(3)), Doc::node_name(&key(4)));
 
-	// Both admins read the doc in force at epoch 1.
+	// Both admins read the record in force at epoch 1.
 	let read_by_a = (*fed.doc().unwrap()).clone();
 	let read_by_b = read_by_a.clone();
 
 	let mut first = read_by_a;
 	first
-		.nodes
-		.insert(east.clone(), node(key(3), "east", &[CAP_MEMBER]));
+		.boxes
+		.insert(east.clone(), node(key(3), "east", Tier::Member));
 	fed.sign(&root, &first).unwrap();
 
 	let mut second = read_by_b;
 	second
-		.nodes
-		.insert(west.clone(), node(key(4), "west", &[CAP_MEMBER]));
+		.boxes
+		.insert(west.clone(), node(key(4), "west", Tier::Member));
 	match fed.sign(&root, &second) {
 		Err(PoolError::Refused(why)) => assert!(
 			why.contains("epoch 2") && why.contains("epoch 1"),
@@ -605,27 +961,27 @@ fn an_approval_based_on_a_doc_that_moved_is_refused_not_signed_over_it() {
 		other => panic!("a stale base must be refused, got {other:?}"),
 	}
 	let doc = fed.doc().unwrap();
-	assert_eq!(doc.doc_epoch, 2, "the doc in force did not move");
-	assert!(doc.nodes.contains_key(&east), "the first approval stands");
-	assert!(!doc.nodes.contains_key(&west));
+	assert_eq!(doc.epoch, 2, "the record in force did not move");
+	assert!(doc.boxes.contains_key(&east), "the first approval stands");
+	assert!(!doc.boxes.contains_key(&west));
 
-	// Re-based on the doc in force, the same edit goes through.
+	// Re-based on the record in force, the same edit goes through.
 	let mut rebased = (*doc).clone();
 	rebased
-		.nodes
-		.insert(west.clone(), node(key(4), "west", &[CAP_MEMBER]));
+		.boxes
+		.insert(west.clone(), node(key(4), "west", Tier::Member));
 	fed.sign(&root, &rebased).unwrap();
 	let doc = fed.doc().unwrap();
-	assert_eq!(doc.doc_epoch, 3);
-	assert!(doc.nodes.contains_key(&east) && doc.nodes.contains_key(&west));
+	assert_eq!(doc.epoch, 3);
+	assert!(doc.boxes.contains_key(&east) && doc.boxes.contains_key(&west));
 }
 
 /// **Concurrent approvals never both sign one epoch, and none vanishes.**
 /// Eight handles over one `fed/` — eight processes, as far as the on-disk
 /// state can tell, since each holds its own mutex — each approving the same
-/// way a human would: read the doc in force, edit, sign, and start again
-/// from the doc in force when told it moved. Every edit is in the final
-/// doc, one epoch apart, and no reader ever met a torn file.
+/// way a human would: read the record in force, edit, sign, and start again
+/// from the record in force when told it moved. Every edit is in the final
+/// record, one epoch apart, and no reader ever met a torn file.
 #[test]
 fn concurrent_approvals_never_both_sign_one_epoch_and_none_vanishes() {
 	const HANDLES: u8 = 8;
@@ -645,13 +1001,13 @@ fn concurrent_approvals_never_both_sign_one_epoch_and_none_vanishes() {
 					let mut signed = false;
 					for _attempt in 0..200 {
 						// `reload` reads the file, so a torn one fails right here.
-						let current = fed.reload().unwrap().expect("a doc in force");
+						let current = fed.reload().unwrap().expect("a record in force");
 						let mut next = (*current).clone();
 						let entry = next
-							.nodes
+							.boxes
 							.entry(mine.clone())
-							.or_insert_with(|| node(key(10 + i), &format!("house-{i}"), &[CAP_MEMBER]));
-						entry.weight = round;
+							.or_insert_with(|| node(key(10 + i), &format!("house-{i}"), Tier::Member));
+						entry.share = round;
 						match fed.sign(root, &next) {
 							Ok(_) => {
 								signed = true;
@@ -671,18 +1027,18 @@ fn concurrent_approvals_never_both_sign_one_epoch_and_none_vanishes() {
 
 	let doc = fed(&dir, &root).doc().unwrap();
 	for i in 0..HANDLES {
-		let weight = doc
-			.nodes
+		let share = doc
+			.boxes
 			.get(&Doc::node_name(&key(10 + i)))
-			.map(|e| e.weight);
+			.map(|e| e.share);
 		assert_eq!(
-			weight,
+			share,
 			Some(ROUNDS),
 			"handle {i}'s last approval is in force"
 		);
 	}
 	assert_eq!(
-		doc.doc_epoch,
+		doc.epoch,
 		1 + u64::from(HANDLES) * u64::from(ROUNDS),
 		"one epoch per approval, none shared"
 	);
@@ -699,12 +1055,12 @@ fn concurrent_approvals_never_both_sign_one_epoch_and_none_vanishes() {
 }
 
 /// **An accept from a base that moved is refused, not tiebroken** — the
-/// flip's shape (FED-9 × FED-4b): a doc minted at N+1 from N, held while
+/// flip's shape (FED-9 × FED-4b): a record minted at N+1 from N, held while
 /// the old owner confirms, accepted only then. An approval that signed N+1
 /// in between used to meet it at the tiebreak; from its base it is refused
-/// with the sentence `Fed::sign` gives, and the doc in force is untouched.
-/// The bytes already in force are the one exception: the self-fence
-/// delivered them, and a redelivery is free.
+/// with the sentence `Fed::sign` gives, and the record in force is
+/// untouched. The bytes already in force are the one exception: the
+/// self-fence delivered them, and a redelivery is free.
 #[test]
 fn an_accept_from_a_base_that_moved_is_refused_not_tiebroken() {
 	let dir = tmp("base_moved");
@@ -715,23 +1071,23 @@ fn an_accept_from_a_base_that_moved_is_refused_not_tiebroken() {
 	let planned = (*fed.doc().unwrap()).clone();
 	let checkout = |doc: &Doc, epoch: u64| {
 		let mut next = doc.clone();
-		next.doc_epoch = epoch;
+		next.epoch = epoch;
 		next
 			.datasets
 			.insert(format!("{south}/chunk"), DatasetEntry {
-				owner: north.clone(),
-				policy: None,
+				write: Some(Write::Boxes(vec![north.clone()])),
+				..Default::default()
 			});
 		SignedDoc::sign(&root, &next).unwrap()
 	};
 
-	// The flip's doc, minted from epoch 1 — and, while its old owner was
+	// The flip's record, minted from epoch 1 — and, while its old owner was
 	// confirming, an approval that took epoch 2.
 	let flip = checkout(&planned, 2);
 	let mut approval = planned.clone();
 	approval
-		.nodes
-		.insert(Doc::node_name(&key(3)), node(key(3), "east", &[CAP_MEMBER]));
+		.boxes
+		.insert(Doc::node_name(&key(3)), node(key(3), "east", Tier::Member));
 	fed.sign(&root, &approval).unwrap();
 
 	match fed.accept_from_base(&flip, 1) {
@@ -742,9 +1098,9 @@ fn an_accept_from_a_base_that_moved_is_refused_not_tiebroken() {
 		other => panic!("a moved base is refused, got {other:?}"),
 	}
 	let doc = fed.doc().unwrap();
-	assert_eq!(doc.doc_epoch, 2, "the doc in force did not move");
+	assert_eq!(doc.epoch, 2, "the record in force did not move");
 	assert!(
-		doc.nodes.contains_key(&Doc::node_name(&key(3))),
+		doc.boxes.contains_key(&Doc::node_name(&key(3))),
 		"the approval stands, whichever digest is lower"
 	);
 	assert!(doc.datasets.is_empty(), "the flip never took force");
@@ -752,21 +1108,21 @@ fn an_accept_from_a_base_that_moved_is_refused_not_tiebroken() {
 	// From the base in force the same flip lands…
 	let again = checkout(&doc, 3);
 	fed.accept_from_base(&again, 2).unwrap();
-	assert_eq!(fed.doc().unwrap().doc_epoch, 3);
+	assert_eq!(fed.doc().unwrap().epoch, 3);
 	// …and the bytes already in force are free from any base: the old
-	// owner that is this very box took them through the node in the fence.
+	// owner that is this very box took them through the box in the fence.
 	fed
 		.accept_from_base(&again, 2)
-		.expect("a redelivery of the doc in force is free");
+		.expect("a redelivery of the record in force is free");
 }
 
-/// **An unreadable doc is not "no doc".** A box with no doc on disk takes
-/// any base at signing — that is how a wiped doc re-bootstraps above its
-/// fence — and `Fed::signed` used to answer "none" for *any* read error, so
-/// a permission blip on `doc.json` made the next signature base-less. The
-/// fence file still bounded the epoch, so nothing rewound; but a sign that
-/// should have been refused went through. Anything but "not there" is held
-/// (P1), the way boot already holds it (FED-2).
+/// **An unreadable record is not "no record".** A box with no record on
+/// disk takes any base at signing — that is how a wiped record re-bootstraps
+/// above its fence — and `Fed::signed` used to answer "none" for *any* read
+/// error, so a permission blip on `doc.json` made the next signature
+/// base-less. The fence file still bounded the epoch, so nothing rewound;
+/// but a sign that should have been refused went through. Anything but "not
+/// there" is held (P1), the way boot already holds it (FED-2).
 #[test]
 fn an_unreadable_doc_is_refused_not_mistaken_for_none() {
 	use std::os::unix::fs::PermissionsExt;
@@ -787,16 +1143,16 @@ fn an_unreadable_doc_is_refused_not_mistaken_for_none() {
 	}
 	assert!(
 		matches!(fed.signed(), Err(PoolError::Io(_))),
-		"a doc that can't be read is an error, not an absence"
+		"a record that can't be read is an error, not an absence"
 	);
 	assert!(
 		fed.sign(&root, &doc).is_err(),
-		"and nothing signs over a doc it couldn't read"
+		"and nothing signs over a record it couldn't read"
 	);
 	fs::set_permissions(&path, readable).unwrap();
 	assert!(
 		fed.signed().unwrap().is_some(),
-		"readable again, it is the doc it always was"
+		"readable again, it is the record it always was"
 	);
 	fed.sign(&root, &doc).expect("and signing resumes");
 }
@@ -816,12 +1172,13 @@ fn the_doc_write_uses_a_part_name_no_other_writer_shares() {
 	assert_ne!(a, b, "and two writes in one process get two names");
 }
 
-// ── an unreadable doc at boot (FED-2) ──────────────────────────────────
+// ── an unreadable record at boot (FED-2) ───────────────────────────────
 
-/// **A box that ever held a doc is told apart from one that never did.**
+/// **A box that ever held a record is told apart from one that never did.**
 /// That is the question boot asks before it decides what an unreadable one
 /// means: never held → a federation of zero, solo; held and unreadable →
-/// fenced. The fence file counts, since it outlives a wiped doc on purpose.
+/// fenced. The fence file counts, since it outlives a wiped record on
+/// purpose.
 #[test]
 fn a_box_that_ever_held_a_doc_is_told_apart_from_one_that_never_did() {
 	let dir = tmp("held");
@@ -836,7 +1193,7 @@ fn a_box_that_ever_held_a_doc_is_told_apart_from_one_that_never_did() {
 	fs::write(&doc, "{\"doc\": \"epoch = 1").unwrap();
 	assert!(
 		Fed::open(&dir, root.public()).is_err(),
-		"the torn doc refuses to open, which is the branch boot has to classify"
+		"the torn record refuses to open, which is the branch boot has to classify"
 	);
 	assert!(Fed::held_a_doc(&dir), "torn is held, not absent");
 
@@ -848,12 +1205,13 @@ fn a_box_that_ever_held_a_doc_is_told_apart_from_one_that_never_did() {
 }
 
 /// **A closed fed serves every read and refuses every write, with the
-/// reason.** No doc in force, so nothing routes anywhere but here — and no
-/// owner to name, so there is nobody to stage a journaled write for either.
+/// reason.** No record in force, so nothing routes anywhere but here — and
+/// no writer to name, so there is nobody to stage a journaled write for
+/// either.
 #[test]
 fn a_closed_fed_serves_reads_and_refuses_every_write() {
 	let dir = tmp("closed");
-	let fed = Arc::new(Fed::closed(&dir, "Your placement doc can't be read."));
+	let fed = Arc::new(Fed::closed(&dir, "Your record can't be read."));
 	assert!(fed.doc().is_none(), "nothing is in force");
 	assert!(fed.me().is_none());
 
@@ -866,7 +1224,7 @@ fn a_closed_fed_serves_reads_and_refuses_every_write() {
 	);
 	assert!(
 		refused.owner.is_empty() && refused.addrs.is_empty(),
-		"and names no owner to redirect to"
+		"and names no writer to redirect to"
 	);
 	assert!(
 		matches!(fence.verdict("tuvok/chunk", true, true), Verdict::Fenced(_)),
@@ -876,14 +1234,14 @@ fn a_closed_fed_serves_reads_and_refuses_every_write() {
 		fence.verdict("tuvok/chunk", false, false),
 		Verdict::Write
 	));
-	// A bare, unowned dataset is no exception — with no doc there is no
-	// telling which datasets an exception table had signed away.
+	// A bare, unowned dataset is no exception — with no record there is no
+	// telling which datasets an override had signed away.
 	assert!(Fence::of(fed, "auth").check(true).is_err());
 }
 
-/// The carve-out the base check in [`Fed::sign`] keeps: a box whose doc was
-/// wiped but whose fence survived re-bootstraps *above* the fence, not at
-/// 1 — `talebox::doc::bootstrap` relies on it.
+/// The carve-out the base check in [`Fed::sign`] keeps: a box whose record
+/// was wiped but whose fence survived re-bootstraps *above* the fence, not
+/// at 1 — `talebox::doc::bootstrap` relies on it.
 #[test]
 fn a_wiped_doc_re_bootstraps_above_its_fence() {
 	let dir = tmp("wiped");
@@ -898,7 +1256,12 @@ fn a_wiped_doc_re_bootstraps_above_its_fence() {
 	let fed = fed(&dir, &root);
 	assert!(fed.doc().is_none());
 	let signed = fed
-		.sign(&root, &Doc::bootstrap(&north, key(1), "north"))
-		.expect("epoch 1 claims no base against a wiped doc");
+		.sign(
+			&root,
+			&Doc::bootstrap_at(&north, key(1), "north", vec![
+				"http://north.example:4000".into(),
+			]),
+		)
+		.expect("epoch 1 claims no base against a wiped record");
 	assert_eq!(signed.epoch().unwrap(), 3, "above the fence, not at 1");
 }

@@ -84,7 +84,7 @@ async fn a_lower_epoch_doc_is_refused_and_the_doc_in_force_stands() {
 		"a refused replay moved the fence backwards"
 	);
 	assert_eq!(
-		na.doc().unwrap().doc_epoch,
+		na.doc().unwrap().epoch,
 		5,
 		"the doc in force was displaced by a lower-epoch doc"
 	);
@@ -109,11 +109,13 @@ async fn a_doc_naming_a_node_off_its_key_never_takes_force() {
 		wrong = Doc::node_name(&pk);
 	}
 	let mut doc = Doc {
-		doc_epoch: 2,
-		..Doc::bootstrap(&a.name, a.node_pk, "north")
+		epoch: 2,
+		..Doc::bootstrap_at(&a.name, a.node_pk, "north", vec![
+			"http://north.weather.test".into(),
+		])
 	};
 	doc
-		.nodes
+		.boxes
 		.insert(wrong.clone(), entry(b.node_pk, "south", &[], false));
 	match SignedDoc::sign(&RootKey::from_bytes(ROOT), &doc) {
 		// Refused at signing time — the promise held at the earlier gate.
@@ -148,8 +150,8 @@ async fn a_dataset_exception_pointing_at_a_ghost_owner_never_routes() {
 	let ds = format!("{}/photos", a.name);
 	let mut doc = doc_of(&a, &b, 2, None).parse().unwrap();
 	doc.datasets.insert(ds.clone(), DatasetEntry {
-		owner: ghost.to_string(),
-		policy: None,
+		write: Some(Write::Boxes(vec![ghost.to_string()])),
+		..Default::default()
 	});
 	match SignedDoc::sign(&RootKey::from_bytes(ROOT), &doc) {
 		Err(_) => {},
@@ -158,7 +160,7 @@ async fn a_dataset_exception_pointing_at_a_ghost_owner_never_routes() {
 			Ok(doc) => {
 				let owner = doc.owner_of(&ds);
 				assert!(
-					owner.is_none_or(|o| doc.nodes.contains_key(o)),
+					owner.is_none_or(|o| doc.boxes.contains_key(o)),
 					"{ds} routes to {owner:?}, a node the doc does not enroll"
 				);
 			},
@@ -197,7 +199,7 @@ async fn the_exception_wins_the_prefix_rule_answers_and_unknown_prefixes_stay_lo
 	);
 	let foreign = ["vavav", "zuzuz", "gigig"]
 		.iter()
-		.find(|n| !doc.nodes.contains_key(**n))
+		.find(|n| !doc.boxes.contains_key(**n))
 		.unwrap();
 	assert_eq!(
 		doc.owner_of(&format!("{foreign}/chunk")),
@@ -323,7 +325,7 @@ async fn a_stale_beacon_is_answered_with_the_newer_doc() {
 	let stale = Wire::Beacon(Beacon::now(&b.name, 1, 0)).encode().unwrap();
 	let replies = inbound(&na, &b.name, &stale);
 	let fenced = replies.iter().any(|w| match w {
-		Wire::Doc(signed) => signed.parse().map(|d| d.doc_epoch).unwrap_or(0) >= 2,
+		Wire::Doc(signed) => signed.parse().map(|d| d.epoch).unwrap_or(0) >= 2,
 		_ => false,
 	});
 	assert!(
@@ -413,8 +415,10 @@ async fn a_node_removed_from_the_doc_loses_its_say_but_its_history_stands() {
 
 	// Epoch 2 enrolls a alone; b is gone.
 	let removal = SignedDoc::sign(&RootKey::from_bytes(ROOT), &Doc {
-		doc_epoch: 2,
-		..Doc::bootstrap(&a.name, a.node_pk, "north")
+		epoch: 2,
+		..Doc::bootstrap_at(&a.name, a.node_pk, "north", vec![
+			"http://north.weather.test".into(),
+		])
 	})
 	.unwrap();
 	na.fed.accept(&removal).expect("the removal doc to verify");
@@ -455,8 +459,10 @@ async fn a_peer_removed_from_the_doc_does_not_keep_its_live_session() {
 
 	// Epoch 2 removes b; delivered the way the wire would deliver it.
 	let removal = SignedDoc::sign(&RootKey::from_bytes(ROOT), &Doc {
-		doc_epoch: 2,
-		..Doc::bootstrap(&a.name, a.node_pk, "north")
+		epoch: 2,
+		..Doc::bootstrap_at(&a.name, a.node_pk, "north", vec![
+			"http://north.weather.test".into(),
+		])
 	})
 	.unwrap();
 	inbound(&na, &b.name, &Wire::Doc(removal).encode().unwrap());

@@ -37,9 +37,7 @@ use std::{
 
 use client::journal::Journal;
 use common::{
-	federation::{
-		CAP_BLIND, CAP_MEMBER, CAP_ROOT, DatasetEntry, Doc, Fed, NodeEntry, SignedDoc,
-	},
+	federation::{BoxEntry, DatasetEntry, Doc, Fed, SignedDoc, Tier, Write},
 	fenced::Fence,
 	node::Plane,
 	socket::{PEN_MOVED, ResourceMessage, ResourceSender, SocketMessage},
@@ -195,38 +193,34 @@ impl Box_ {
 	fn wire_key(&self) -> WireKey { WireKey::load(&self.node_key()).unwrap() }
 }
 
-fn entry(node_pk: [u8; 32], household: &str, addrs: &[String], root: bool) -> NodeEntry {
-	let mut caps: BTreeSet<String> = [CAP_MEMBER.to_string()].into_iter().collect();
-	if root {
-		caps.insert(CAP_ROOT.to_string());
-	}
-	NodeEntry {
-		addrs: addrs.to_vec(),
-		node_pk,
+fn entry(key: [u8; 32], household: &str, addrs: &[String], root: bool) -> BoxEntry {
+	BoxEntry {
+		key,
 		household: household.into(),
-		caps,
-		weight: 1,
+		share: 1,
+		at: addrs.to_vec(),
+		root,
+		blind: false,
+		mobile: false,
 		pin: vec![],
 	}
 }
 
 /// A doc naming both boxes at `epoch`, with `a`'s address set to `a_addr`.
+///
+/// A box the record cannot point at is still legal — but a record *nobody*
+/// can dial is not, so `None` falls back to a road for the root box.
 fn doc_of(a: &Box_, b: &Box_, epoch: u64, a_addr: Option<String>) -> SignedDoc {
 	let mut doc = Doc {
-		doc_epoch: epoch,
+		epoch,
 		..Doc::bootstrap(&a.name, a.node_pk, "north")
 	};
-	doc.nodes.insert(
-		a.name.clone(),
-		entry(
-			a.node_pk,
-			"north",
-			&a_addr.map(|v| vec![v]).unwrap_or_default(),
-			true,
-		),
-	);
+	let a_at = a_addr.map_or_else(|| vec!["http://north.weather.test".into()], |v| vec![v]);
 	doc
-		.nodes
+		.boxes
+		.insert(a.name.clone(), entry(a.node_pk, "north", &a_at, true));
+	doc
+		.boxes
 		.insert(b.name.clone(), entry(b.node_pk, "south", &[], false));
 	SignedDoc::sign(&RootKey::from_bytes(ROOT), &doc).unwrap()
 }
@@ -376,8 +370,8 @@ fn doc_owning(
 ) -> SignedDoc {
 	let mut doc = doc_of(a, b, epoch, a_addr).parse().unwrap();
 	doc.datasets.insert(dataset.to_owned(), DatasetEntry {
-		owner: owner.to_owned(),
-		policy: None,
+		write: Some(Write::Boxes(vec![owner.to_owned()])),
+		..Default::default()
 	});
 	SignedDoc::sign(&RootKey::from_bytes(ROOT), &doc).unwrap()
 }
@@ -441,7 +435,7 @@ async fn the_handshake_refuses_an_unenrolled_key() {
 	let mine = WireKey::from_bytes([1u8; 32]);
 	let stranger = WireKey::from_bytes([9u8; 32]);
 	let mut doc = Doc::bootstrap(&Doc::node_name(&mine.public()), mine.public(), "north");
-	doc.doc_epoch = 3;
+	doc.epoch = 3;
 	let theirs = doc.clone();
 
 	let (ours, theirs) = tokio::join!(
@@ -476,7 +470,7 @@ async fn two_enrolled_nodes_prove_themselves_to_each_other() {
 	let (na, nb) = (Doc::node_name(&ka.public()), Doc::node_name(&kb.public()));
 	let mut doc = Doc::bootstrap(&na, ka.public(), "north");
 	doc
-		.nodes
+		.boxes
 		.insert(nb.clone(), entry(kb.public(), "south", &[], false));
 	let other = doc.clone();
 
@@ -549,7 +543,7 @@ async fn a_stale_peer_is_fenced_by_doc_delivery() {
 
 	until("b to take the newer doc", || nb.fed.seen_epoch() == 2).await;
 	assert_eq!(
-		nb.doc().unwrap().doc_epoch,
+		nb.doc().unwrap().epoch,
 		2,
 		"and it is the doc in force, not merely a file"
 	);
@@ -773,16 +767,19 @@ async fn a_reconnect_asks_for_exactly_what_moved() {
 
 // ── the family key, over the wire ──────────────────────────────────
 
-/// A doc naming `a` as root and the others at `caps`, signed by the fixture
+/// A doc naming `a` as root and the others at `tier`, signed by the fixture
 /// root.
-fn doc_with(a: &Box_, others: &[(&Box_, &[&str])]) -> SignedDoc {
+fn doc_with(a: &Box_, others: &[(&Box_, Tier)]) -> SignedDoc {
 	let mut doc = Doc {
-		doc_epoch: 1,
-		..Doc::bootstrap(&a.name, a.node_pk, "north")
+		epoch: 1,
+		..Doc::bootstrap_at(&a.name, a.node_pk, "north", vec![
+			"http://north.weather.test".into(),
+		])
 	};
-	for (box_, caps) in others {
-		doc.nodes.insert(box_.name.clone(), NodeEntry {
-			caps: caps.iter().map(|c| c.to_string()).collect(),
+	for (box_, tier) in others {
+		doc.boxes.insert(box_.name.clone(), BoxEntry {
+			root: *tier == Tier::Root,
+			blind: *tier == Tier::Blind,
 			..entry(box_.node_pk, "south", &[], false)
 		});
 	}
@@ -805,7 +802,7 @@ fn key_in(answer: &[Wire]) -> Option<SealedKey> {
 #[test]
 fn the_pen_answers_a_members_beacon_with_the_family_key() {
 	let (mut a, mut b) = (Box_::new("key_a"), Box_::new("key_b"));
-	let signed = doc_with(&a, &[(&b, &[CAP_MEMBER])]);
+	let signed = doc_with(&a, &[(&b, Tier::Member)]);
 	let (na, nb) = (a.open(&signed), b.open(&signed));
 	let (pa, pb) = (a.custody(true), b.custody(false));
 	assert_ne!(
@@ -851,7 +848,7 @@ fn the_pen_answers_a_members_beacon_with_the_family_key() {
 #[test]
 fn a_blind_holder_is_offered_nothing_and_only_the_pen_offers() {
 	let (mut a, mut b) = (Box_::new("blind_a"), Box_::new("blind_b"));
-	let signed = doc_with(&a, &[(&b, &[CAP_BLIND])]);
+	let signed = doc_with(&a, &[(&b, Tier::Blind)]);
 	let (na, nb) = (a.open(&signed), b.open(&signed));
 	let (pa, pb) = (a.custody(true), b.custody(false));
 
@@ -876,7 +873,7 @@ fn a_blind_holder_is_offered_nothing_and_only_the_pen_offers() {
 fn a_key_is_taken_only_from_the_pen_and_never_by_it() {
 	let (mut a, mut b, mut c) =
 		(Box_::new("who_a"), Box_::new("who_b"), Box_::new("who_c"));
-	let signed = doc_with(&a, &[(&b, &[CAP_MEMBER]), (&c, &[CAP_MEMBER])]);
+	let signed = doc_with(&a, &[(&b, Tier::Member), (&c, Tier::Member)]);
 	let (_na, nb, nc) = (a.open(&signed), b.open(&signed), c.open(&signed));
 	// `b` holds a root.k of its own — a second kit, say — but the doc
 	// makes it a member.
@@ -1431,19 +1428,19 @@ fn weather_roads(roads: BTreeMap<String, Road>) -> Connector {
 /// address, exactly like a NAT'd household. Mirrors [`doc_of`]'s shape.
 fn doc_trio(a: &Box_, b: &Box_, c: &Box_, epoch: u64) -> SignedDoc {
 	let mut doc = Doc {
-		doc_epoch: epoch,
+		epoch,
 		..Doc::bootstrap(&a.name, a.node_pk, "north")
 	};
-	doc.nodes.insert(
+	doc.boxes.insert(
 		a.name.clone(),
 		entry(a.node_pk, "north", &[A_ROAD.to_string()], true),
 	);
-	doc.nodes.insert(
+	doc.boxes.insert(
 		b.name.clone(),
 		entry(b.node_pk, "south", &[B_ROAD.to_string()], false),
 	);
 	doc
-		.nodes
+		.boxes
 		.insert(c.name.clone(), entry(c.node_pk, "east", &[], false));
 	SignedDoc::sign(&RootKey::from_bytes(ROOT), &doc).unwrap()
 }
@@ -1835,11 +1832,11 @@ fn the_wave_reads_its_holders_and_its_ownership_from_the_doc() {
 	);
 	let mut doc = Doc::bootstrap(&me, [1u8; 32], "north");
 	doc
-		.nodes
+		.boxes
 		.insert(peer.clone(), entry([2u8; 32], "south", &[], false));
 	let mut mobile = entry([3u8; 32], "road", &[], false);
-	mobile.caps.insert(common::federation::CAP_MOBILE.into());
-	doc.nodes.insert(pi.clone(), mobile);
+	mobile.mobile = true;
+	doc.boxes.insert(pi.clone(), mobile);
 
 	// **Pins hold, never count** — a Pi that drives away must not be able to
 	// hold an owner on last month's build.
@@ -1873,16 +1870,16 @@ fn only_the_pens_that_moved_under_us_count() {
 	);
 	let mut was = Doc::bootstrap(&me, [1u8; 32], "north");
 	was
-		.nodes
+		.boxes
 		.insert(peer.clone(), entry([2u8; 32], "south", &[], false));
 	was
-		.nodes
+		.boxes
 		.insert(third.clone(), entry([3u8; 32], "east", &[], false));
 	let (mine, theirs) = (format!("{me}/chunk"), format!("{peer}/chunk"));
 
 	// Nothing changed: an epoch that only fences is not a flip.
 	let same = Doc {
-		doc_epoch: 2,
+		epoch: 2,
 		..was.clone()
 	};
 	assert!(pens_moved(&was, &same, &me, &[mine.clone()]).is_empty());
@@ -1890,8 +1887,8 @@ fn only_the_pens_that_moved_under_us_count() {
 	// Losing one: ours goes to the peer, and only ours.
 	let mut lost = was.clone();
 	lost.datasets.insert(mine.clone(), DatasetEntry {
-		owner: peer.clone(),
-		policy: None,
+		write: Some(Write::Boxes(vec![peer.clone()])),
+		..Default::default()
 	});
 	assert_eq!(
 		pens_moved(&was, &lost, &me, &[mine.clone(), theirs.clone()]),
@@ -1902,8 +1899,8 @@ fn only_the_pens_that_moved_under_us_count() {
 	// holding were opened against a node that could only serve reads.
 	let mut gained = was.clone();
 	gained.datasets.insert(theirs.clone(), DatasetEntry {
-		owner: me.clone(),
-		policy: None,
+		write: Some(Write::Boxes(vec![me.clone()])),
+		..Default::default()
 	});
 	assert_eq!(
 		pens_moved(&was, &gained, &me, &[]),
@@ -1914,8 +1911,8 @@ fn only_the_pens_that_moved_under_us_count() {
 	// our clients' business.
 	let mut elsewhere = was.clone();
 	elsewhere.datasets.insert(theirs.clone(), DatasetEntry {
-		owner: third.clone(),
-		policy: None,
+		write: Some(Write::Boxes(vec![third.clone()])),
+		..Default::default()
 	});
 	assert!(pens_moved(&was, &elsewhere, &me, &[theirs]).is_empty());
 }
@@ -1982,7 +1979,7 @@ async fn a_pen_that_moved_on_disk_closes_sessions_when_the_node_rereads_it() {
 	other
 		.accept(&doc_owning(&a, &b, 2, None, &mine, &b.name))
 		.unwrap();
-	assert_eq!(na.doc().unwrap().doc_epoch, 1, "the node hasn't looked yet");
+	assert_eq!(na.doc().unwrap().epoch, 1, "the node hasn't looked yet");
 
 	na.reread_doc();
 	assert_eq!(na.fed.seen_epoch(), 2, "and now it has");
@@ -2085,12 +2082,12 @@ fn what_a_stage_may_sign_for_is_what_the_doc_leaves_it() {
 	let (me, peer) = (Doc::node_name(&[1u8; 32]), Doc::node_name(&[2u8; 32]));
 	let mut doc = Doc::bootstrap(&me, [1u8; 32], "north");
 	doc
-		.nodes
+		.boxes
 		.insert(peer.clone(), entry([2u8; 32], "south", &[], false));
 	let theirs = format!("{peer}/chunk");
 	doc.datasets.insert(theirs.clone(), DatasetEntry {
-		owner: peer.clone(),
-		policy: None,
+		write: Some(Write::Boxes(vec![peer.clone()])),
+		..Default::default()
 	});
 
 	let held = pens_held(&doc, &me, &[theirs.clone()]);
@@ -2112,8 +2109,8 @@ fn what_a_stage_may_sign_for_is_what_the_doc_leaves_it() {
 	// …and the exception table wins over all of it, in the direction that
 	// matters: a pen checked out to south stops being ours when the doc says.
 	doc.datasets.insert(format!("{me}/chunk"), DatasetEntry {
-		owner: peer.clone(),
-		policy: None,
+		write: Some(Write::Boxes(vec![peer.clone()])),
+		..Default::default()
 	});
 	assert!(!pens_held(&doc, &me, &[]).contains(&format!("{me}/chunk")));
 }

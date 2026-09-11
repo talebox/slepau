@@ -233,12 +233,12 @@ impl Node {
 			},
 		};
 		self.enroll(&doc);
-		if was.as_ref().map(|was| was.doc_epoch) != Some(doc.doc_epoch) {
+		if was.as_ref().map(|was| was.epoch) != Some(doc.epoch) {
 			info!(
 				"[fed] The placement doc on disk moved to epoch {} (we held {}); applying it \
 				 as a delivery.",
-				doc.doc_epoch,
-				was.as_ref().map(|w| w.doc_epoch).unwrap_or(0)
+				doc.epoch,
+				was.as_ref().map(|w| w.epoch).unwrap_or(0)
 			);
 			self.close_moved_sessions(was.as_deref(), &doc);
 			self.demote(was.as_deref(), &doc);
@@ -451,14 +451,14 @@ impl Node {
 		let was = self.fed.doc();
 		match self.fed.accept(signed) {
 			Ok(doc) => {
-				vreji::fed::log_epoch(from, doc.doc_epoch, previous, true);
+				vreji::fed::log_epoch(from, doc.epoch, previous, true);
 				// `Fed::accept` already applied it (the `on_accept` hook runs
 				// `enroll`), so from here it is only the flip's aftermath.
 				info!(
 					"[fed] {from} delivered placement doc epoch {} (we held {previous}); \
 					 {} node(s) enrolled.",
-					doc.doc_epoch,
-					doc.nodes.len()
+					doc.epoch,
+					doc.boxes.len()
 				);
 				self.close_moved_sessions(was.as_deref(), &doc);
 				// …and, for a pen this box *lost*, walkthrough 4: it is a client of
@@ -691,7 +691,7 @@ impl Node {
 			return None;
 		}
 		let me = self.me()?;
-		match SealedKey::seal(&self.key, &me, doc.doc_epoch, entry.node_pk, custody.pool) {
+		match SealedKey::seal(&self.key, &me, doc.epoch, entry.key, custody.pool) {
 			Ok(sealed) => {
 				info!(
 					"[fed] {from} seals under a key that isn't the household's; sending it \
@@ -733,7 +733,7 @@ impl Node {
 			);
 			return false;
 		}
-		if let Err(err) = key.verify(&entry.node_pk, &self.key.public()) {
+		if let Err(err) = key.verify(&entry.key, &self.key.public()) {
 			warn!("[fed] Refused a family key from {from}: {err}");
 			return false;
 		}

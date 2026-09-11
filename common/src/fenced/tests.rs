@@ -8,7 +8,7 @@ use tower::ServiceExt;
 
 use super::*;
 use crate::{
-	federation::{CAP_MEMBER, DatasetEntry, NodeEntry, SignedDoc},
+	federation::{BoxEntry, DatasetEntry, SignedDoc, Write},
 	test_env::TmpDir,
 };
 
@@ -27,12 +27,14 @@ fn two_nodes_owned_by(byte: u8) -> (Doc, String, String) {
 	let north = Doc::node_name(&key(1));
 	let other = Doc::node_name(&key(byte));
 	let mut doc = Doc::bootstrap(&north, key(1), "north");
-	doc.nodes.insert(other.clone(), NodeEntry {
-		addrs: vec!["https://south.example:4000".into()],
-		node_pk: key(byte),
+	doc.boxes.insert(other.clone(), BoxEntry {
+		key: key(byte),
 		household: "south".into(),
-		caps: [CAP_MEMBER].iter().map(|c| c.to_string()).collect(),
-		weight: 1,
+		share: 1,
+		at: vec!["https://south.example:4000".into()],
+		root: false,
+		blind: false,
+		mobile: false,
 		pin: vec![],
 	});
 	(doc, north, other)
@@ -44,8 +46,8 @@ fn two_nodes() -> (Doc, String, String) { two_nodes_owned_by(2) }
 /// Hands `dataset` to `owner` — what a checkout ceremony writes.
 fn hand_over(doc: &mut Doc, dataset: &str, owner: &str) {
 	doc.datasets.insert(dataset.to_string(), DatasetEntry {
-		owner: owner.to_string(),
-		policy: None,
+		write: Some(Write::Boxes(vec![owner.to_string()])),
+		..Default::default()
 	});
 }
 
@@ -221,7 +223,7 @@ fn the_write_after_the_doc_lands_is_already_fenced() {
 		.accept(
 			&SignedDoc::sign(&root(), &{
 				let mut d = doc.clone();
-				d.doc_epoch = 2;
+				d.epoch = 2;
 				d
 			})
 			.unwrap(),
@@ -265,7 +267,7 @@ fn a_box_that_joins_after_boot_is_not_fenced_out_of_its_own_dataset() {
 		.accept(
 			&SignedDoc::sign(&root(), &{
 				let mut d = doc.clone();
-				d.doc_epoch = 2;
+				d.epoch = 2;
 				d
 			})
 			.unwrap(),
@@ -296,7 +298,7 @@ fn a_refused_write_is_written_down() {
 		.filter(|v| v[0] == id)
 		.collect();
 	assert_eq!(mine.len(), 1, "one refusal, one record: {mine:?}");
-	assert_eq!(mine[0][1], doc.doc_epoch, "the epoch that moved the pen");
+	assert_eq!(mine[0][1], doc.epoch, "the epoch that moved the pen");
 	assert_eq!(mine[0][2], 1, "writes refused");
 
 	// A read is not a refusal, and neither is a write we still own.

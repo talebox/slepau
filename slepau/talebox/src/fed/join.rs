@@ -259,7 +259,7 @@ pub fn look_for_doc(
 				name: name.to_owned(),
 				tier: entry.tier().as_str().to_owned(),
 				household: entry.household.clone(),
-				epoch: doc.doc_epoch,
+				epoch: doc.epoch,
 			}))
 		},
 		// No doc yet, or the box isn't in any doc.

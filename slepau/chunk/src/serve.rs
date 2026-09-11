@@ -351,7 +351,7 @@ mod tests {
 
 	use axum::body::Body;
 	use common::{
-		federation::{CAP_MEMBER, DatasetEntry, Doc, Fed, NodeEntry},
+		federation::{BoxEntry, DatasetEntry, Doc, Fed, Write},
 		fenced::Fenced,
 		socket::SocketMessage,
 	};
@@ -376,17 +376,19 @@ mod tests {
 	fn flipped(dir: &Path) -> (Fence, String) {
 		let (north, south) = (Doc::node_name(&[1u8; 32]), Doc::node_name(&[2u8; 32]));
 		let mut doc = Doc::bootstrap(&north, [1u8; 32], "north");
-		doc.nodes.insert(south.clone(), NodeEntry {
-			addrs: vec!["https://south.example:4000".into()],
-			node_pk: [2u8; 32],
+		doc.boxes.insert(south.clone(), BoxEntry {
+			key: [2u8; 32],
 			household: "south".into(),
-			caps: [CAP_MEMBER].iter().map(|c| c.to_string()).collect(),
-			weight: 1,
+			share: 1,
+			at: vec!["https://south.example:4000".into()],
+			root: false,
+			blind: false,
+			mobile: false,
 			pin: vec![],
 		});
 		doc.datasets.insert(format!("{north}/chunk"), DatasetEntry {
-			owner: south.clone(),
-			policy: None,
+			write: Some(Write::Boxes(vec![south.clone()])),
+			..Default::default()
 		});
 		let fed = Arc::new(Fed::open(dir, root().public()).unwrap().as_node([1u8; 32]));
 		fed.sign(&root(), &doc).unwrap();
@@ -497,7 +499,10 @@ mod tests {
 	async fn an_owner_is_refused_neither_door() {
 		let dir = tmp("owner");
 		let north = Doc::node_name(&[1u8; 32]);
-		let doc = Doc::bootstrap(&north, [1u8; 32], "north");
+		// A record needs one box anyone can dial; north is this family's.
+		let doc = Doc::bootstrap_at(&north, [1u8; 32], "north", vec![
+			"https://north.example:4000".into(),
+		]);
 		let fed = Arc::new(Fed::open(&dir, root().public()).unwrap().as_node([1u8; 32]));
 		fed.sign(&root(), &doc).unwrap();
 		let fence = Fence::of(fed, format!("{north}/chunk"));

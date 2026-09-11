@@ -479,19 +479,13 @@ fn the_tier_in_the_invite_is_the_tier_the_doc_grants() {
 			.to_owned();
 		let name = approved["node"].as_str().unwrap();
 		let entry = body
-			.split(&format!("[nodes.{name}]"))
-			.nth(1)
+			.split("[boxes.")
+			.find(|s| s.starts_with(&format!("{name}]")))
 			.unwrap_or_else(|| panic!("the doc should carry an entry for {name}: {body}"));
-		let caps = entry.lines().find(|l| l.trim_start().starts_with("caps"));
+		let blind = entry.lines().any(|l| l.trim() == "blind = true");
 		match tier {
-			"blind" => assert!(
-				caps.map(|c| !c.contains("member")).unwrap_or(true),
-				"a blind holder must not be granted member caps: {entry}"
-			),
-			_ => assert!(
-				caps.map(|c| c.contains("member")).unwrap_or(false),
-				"a member's entry has to carry the member cap: {entry}"
-			),
+			"blind" => assert!(blind, "a blind holder's entry says so: {entry}"),
+			_ => assert!(!blind, "a member's entry isn't blind: {entry}"),
 		}
 	}
 }
@@ -597,53 +591,39 @@ fn an_enrolled_member_ends_up_holding_the_keys_its_tier_promises() {
 	);
 }
 
-/// The one case the wire truly cannot form: neither box knows an address — a
-/// founder bound to a wildcard, or told `TALEBOX_ADDR=` (empty: *I have
-/// none*), joined by a box that says the same. FED-11's finding, kept as the
-/// documented state rather than the silent one: the invite still carries the
-/// door the admin is standing at (the joiner has to knock somewhere), the join
-/// still enrols, and the approval says in one sentence that no wire follows.
+/// A founder with no road is refused, and no household forms.
+///
+/// The old shape of this test founded a box told `TALEBOX_ADDR=` (empty:
+/// *I have none*), enrolled a joiner that said the same, and watched the
+/// wire fail to form: two boxes with no address anywhere used to be a
+/// legal — if dark — family (FED-11). The record's `check` no longer allows
+/// it: a record needs one box anyone can dial, so the refusal has moved to
+/// the genesis, and the sentence names the knob that fixes it.
 #[test]
-fn a_household_with_no_address_anywhere_is_told_so_and_forms_no_wire() {
-	let north = founded("join", "no_addr", &[("TALEBOX_ADDR", "")]);
-	let cookie = admin_cookie(&north);
-	let mint = mint(&north, &cookie, "member", "south");
+fn a_founder_with_no_address_is_refused_before_a_household_forms() {
+	let mut box_ = Spawn::new("join", "no_addr")
+		.first_boot(true)
+		.interactive()
+		.env("TALEBOX_ADDR", "")
+		.start();
+	box_.wait_for_line("What do we do?", CEREMONY);
+	box_.say("1");
+	let (ok, text) = box_.wait_out();
 	assert!(
-		mint["addrs"].as_array().is_some_and(|v| v.is_empty()),
-		"a box told it has no address mints an invite with none: {mint}"
-	);
-	// The screen's fallback: the door the admin's browser is at.
-	let link = j!({
-		"addr": north.door(),
-		"root": mint["root"],
-		"id": mint["id"],
-		"secret": mint["secret"],
-		"tier": mint["grant"]["tier"],
-	})
-	.to_string();
-	let mut south = joiner("no_addr_joiner", &link, &[("TALEBOX_ADDR", "")]);
-	south.wait_for_line("needs to approve", CEREMONY);
-
-	let approved = approve(&north, &cookie);
-	assert_eq!(
-		approved["delivered"], false,
-		"no address on either side, so no wire can form: {approved}"
+		!ok,
+		"a record nobody dials is a family nobody reaches, so this boot must \
+		 refuse:\n{text}"
 	);
 	assert!(
-		approved["why"]
-			.as_str()
-			.is_some_and(|why| why.contains("no address")),
-		"the approval says what is missing, in a sentence: {approved}"
+		text.contains("[talebox] First boot failed"),
+		"the refusal is the last word, not a stack trace:\n{text}"
 	);
 	assert!(
-		until(CEREMONY, || south.epoch() == Some(2)),
-		"the doc still reaches the joiner: it knocks at the admin's door"
+		text.contains("one box anyone can dial") && text.contains("TALEBOX_ADDR"),
+		"and it says what to set, not just what broke:\n{text}"
 	);
 	assert!(
-		!until(std::time::Duration::from_secs(15), || north
-			.output()
-			.contains("Wired to")),
-		"a wire formed with no address in the doc \u{2014} then what did it dial?\n{}",
-		north.output()
+		!box_.file("pool/fed/doc.json").is_file(),
+		"nothing was signed: no record, no fence, no household"
 	);
 }

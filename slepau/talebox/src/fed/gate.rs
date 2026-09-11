@@ -132,7 +132,7 @@ fn join(names: &[&String]) -> String {
 /// that drove away is exactly the corpse the grace window exists for.
 pub fn my_holders(doc: &Doc, me: &str) -> Vec<String> {
 	let mut out: BTreeSet<String> = BTreeSet::new();
-	for (name, entry) in &doc.nodes {
+	for (name, entry) in &doc.boxes {
 		if name == me || entry.is_mobile() {
 			continue;
 		}

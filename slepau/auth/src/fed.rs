@@ -56,9 +56,7 @@ use std::{
 use axum::{Json, response::IntoResponse};
 use common::{
 	error::Kind,
-	federation::{
-		CAP_MEMBER, CAP_ROOT, DOC_FORMAT, Doc, Fed, NodeEntry, Pin, SignedDoc, Tier,
-	},
+	federation::{BoxEntry, DOC_FORMAT, DatasetEntry, Doc, Fed, SignedDoc, Tier, Write},
 	gossip::Gossip,
 	utils::DbError,
 	wire::{SealedKey, Wire, WireHandle, WireKey},
@@ -68,7 +66,7 @@ use log::{debug, warn};
 use pool::{
 	Pool, PoolError, PoolResult, head::Heads, release::RootKey, seal::read_key32,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::db::node::Join;
 
@@ -343,7 +341,7 @@ impl Ceremony {
 	pub fn wired(&self) -> bool {
 		self.has_transport()
 			&& match (self.doc(), self.me()) {
-				(Some(doc), Some(me)) => doc.nodes.keys().any(|peer| doc.wire_between(&me, peer)),
+				(Some(doc), Some(me)) => doc.boxes.keys().any(|peer| doc.wire_between(&me, peer)),
 				_ => false,
 			}
 	}
@@ -444,7 +442,7 @@ impl Ceremony {
 	pub fn signers(&self) -> Vec<String> {
 		let Some(doc) = self.doc() else { return vec![] };
 		doc
-			.nodes
+			.boxes
 			.iter()
 			.filter(|(_, e)| e.tier() == Tier::Root)
 			.map(|(name, _)| name.to_owned())
@@ -457,7 +455,7 @@ impl Ceremony {
 		self
 			.signers()
 			.into_iter()
-			.map(|name| match doc.node(&name).and_then(|e| e.addrs.first()) {
+			.map(|name| match doc.node(&name).and_then(|e| e.at.first()) {
 				Some(addr) => format!("{name} ({addr})"),
 				None => name,
 			})
@@ -473,10 +471,10 @@ impl Ceremony {
 		let fed = self.fed()?;
 		let key = self.root_key()?;
 		let signed = fed.sign(&key, doc)?;
-		let epoch = signed.parse()?.doc_epoch;
+		let epoch = signed.parse()?.epoch;
 		// The wire's one call site. `false` means nothing is draining it
 		// yet, which is a fact about this box and not a failure of the
-		// ceremony: the doc is signed, on disk, and in force locally.
+		// ceremony: the record is signed, on disk, and in force locally.
 		self.wire.push_doc(signed);
 		Ok(epoch)
 	}
@@ -490,13 +488,13 @@ impl Ceremony {
 		let addrs = me
 			.as_deref()
 			.and_then(|me| doc.node(me))
-			.map(|e| e.addrs.clone())
+			.map(|e| e.at.clone())
 			.unwrap_or_default();
 		Ok(InviteFacts {
 			root: hex::encode(self.fed()?.root()),
 			node: me.unwrap_or_default(),
 			addrs,
-			epoch: doc.doc_epoch,
+			epoch: doc.epoch,
 		})
 	}
 
@@ -515,11 +513,11 @@ impl Ceremony {
 				),
 			));
 		}
-		if next.nodes.contains_key(&join.name) {
+		if next.boxes.contains_key(&join.name) {
 			return Err(Refused::new(
 				"approving a join",
 				format!(
-					"'{}' is already a node in this doc with a different key. A node name \
+					"'{}' is already a box in this record with a different key. A box name \
 					 is the first quint of every id it mints, so two boxes cannot share \
 					 one.",
 					join.name
@@ -527,12 +525,14 @@ impl Ceremony {
 			));
 		}
 
-		next.nodes.insert(join.name.clone(), NodeEntry {
-			addrs: join.addrs.clone(),
-			node_pk: join.node_pk,
+		next.boxes.insert(join.name.clone(), BoxEntry {
+			key: join.node_pk,
 			household: join.grant.household.clone(),
-			caps: join.grant.caps(),
-			weight: join.grant.weight,
+			share: join.grant.weight,
+			at: join.addrs.clone(),
+			root: join.grant.tier == Tier::Root,
+			blind: join.grant.tier == Tier::Blind,
+			mobile: join.grant.mobile,
 			// Pins are a separate ceremony, and a separate screen. A join
 			// that also placed data would be two decisions on one click.
 			pin: vec![],
@@ -577,7 +577,7 @@ impl Ceremony {
 		}
 		let listed = |who: Option<&str>| -> Option<String> {
 			let doc = self.doc()?;
-			doc.node(who?)?.addrs.first().cloned()
+			doc.node(who?)?.at.first().cloned()
 		};
 		let mine = listed(self.me().as_deref());
 		let theirs = listed(Some(name));
@@ -647,7 +647,7 @@ impl Ceremony {
 				return false;
 			},
 		};
-		match SealedKey::seal(&key, &me, doc.doc_epoch, entry.node_pk, pool) {
+		match SealedKey::seal(&key, &me, doc.epoch, entry.key, pool) {
 			Ok(sealed) => self.wire.send(Wire::Key(sealed)),
 			Err(err) => {
 				warn!("[fed] Couldn't seal the family key for {name}: {err}");
@@ -756,17 +756,19 @@ impl Ceremony {
 			doc.owner_of_prefix(Heads::prefix_of(dataset).unwrap_or_default()) == Some(to);
 		let mut next = (*doc).clone();
 		if returning {
-			match next.datasets.get_mut(dataset) {
-				// A policy override is a different decision and survives the
-				// flip; only the owner line goes.
-				Some(entry) if entry.policy.is_some() => entry.owner.clear(),
-				_ => {
-					next.datasets.remove(dataset);
-				},
+			// Other overrides are a different decision and survive the flip;
+			// only the writer line goes — and if that was all the entry said,
+			// the entry goes with it, so a record that came back reads like
+			// one that never left.
+			if let Some(entry) = next.datasets.get_mut(dataset) {
+				entry.write = None;
+			}
+			if next.datasets.get(dataset) == Some(&DatasetEntry::default()) {
+				next.datasets.remove(dataset);
 			}
 		} else {
-			let entry = next.datasets.entry(dataset.to_owned()).or_default();
-			entry.owner = to.to_owned();
+			next.datasets.entry(dataset.to_owned()).or_default().write =
+				Some(Write::Boxes(vec![to.to_owned()]));
 		}
 
 		if dry_run {
@@ -778,7 +780,7 @@ impl Ceremony {
 				deliverable,
 				dead,
 				signed: false,
-				epoch: doc.doc_epoch,
+				epoch: doc.epoch,
 				fenced: String::new(),
 			});
 		}
@@ -790,7 +792,7 @@ impl Ceremony {
 		// arrival is fifteen seconds for nothing.
 		let fed = self.fed()?;
 		let key = self.root_key()?;
-		let base = doc.doc_epoch;
+		let base = doc.epoch;
 		let seen = fed.seen_epoch();
 		if seen != base {
 			return Err(
@@ -805,7 +807,7 @@ impl Ceremony {
 			);
 		}
 		next.format = DOC_FORMAT;
-		next.doc_epoch = base + 1;
+		next.epoch = base + 1;
 		let signed = SignedDoc::sign(&key, &next)?;
 
 		// A corpse has nobody to confirm: attested dead, the old owner is not
@@ -881,7 +883,7 @@ impl Ceremony {
 			deliverable,
 			dead,
 			signed: true,
-			epoch: next.doc_epoch,
+			epoch: next.epoch,
 			fenced,
 		})
 	}
@@ -953,7 +955,7 @@ impl Ceremony {
 				 '{from}'. Until it reads one, '{from}' keeps writing."
 			));
 		}
-		if doc.node(from).map(|e| e.addrs.len()).unwrap_or(0) == 0 {
+		if doc.node(from).map(|e| e.at.len()).unwrap_or(0) == 0 {
 			return no(format!(
 				"The doc lists no address for '{from}', so this box cannot hand it the \
 				 doc that takes its pen away \u{2014} it would have to dial us, and it has \
@@ -988,10 +990,10 @@ impl Ceremony {
 
 	// ── c. the pins ──────────────────────────────────────────────────────
 
-	/// Rewrites one node's pins and signs.
+	/// Rewrites one box's pins and signs.
 	///
 	/// Pins are a placement line, not a ceremony — they move bytes and never
-	/// a pen — but they live in the doc, so writing one is still epoch+1 and
+	/// a pen — but they live in the record, so writing one is still epoch+1 and
 	/// still needs the root key. Which is exactly why this grew a `dry_run`
 	/// like its siblings: a save that signs an epoch with no plan, no confirm
 	/// and no map was the one click in the family that outran its own
@@ -999,60 +1001,50 @@ impl Ceremony {
 	pub fn set_pins(
 		&self,
 		node: &str,
-		pins: Vec<Pin>,
+		pins: Vec<String>,
 		dry_run: bool,
 	) -> Result<PinPlan, Refused> {
 		let doc = self.in_force()?;
-		let Some(entry) = doc.nodes.get(node) else {
+		let Some(entry) = doc.boxes.get(node) else {
 			return Err(Refused::new(
 				"pinning",
-				format!("'{node}' is not a node in this doc."),
+				format!("'{node}' is not a box in this record."),
 			));
 		};
 		for pin in &pins {
-			Heads::check_name(&pin.dataset).map_err(Refused::from)?;
+			Heads::check_name(pin).map_err(Refused::from)?;
 		}
 
-		// The diff is by *dataset*, not by pin: a dataset whose closure flips
-		// neither gains nor loses a copy on this box — it changes what that
-		// copy reaches — so calling it both an add and a drop would be two
-		// lies to make one truth.
-		let before: BTreeSet<&str> = entry.pin.iter().map(|p| p.dataset.as_str()).collect();
-		let after: BTreeSet<&str> = pins.iter().map(|p| p.dataset.as_str()).collect();
-		let dropping: Vec<Pin> = entry
+		// The diff is by dataset: closure is implied now, so the same name is
+		// the same pin.
+		let before: BTreeSet<&str> = entry.pin.iter().map(String::as_str).collect();
+		let after: BTreeSet<&str> = pins.iter().map(String::as_str).collect();
+		let dropping: Vec<String> = entry
 			.pin
 			.iter()
-			.filter(|p| !after.contains(p.dataset.as_str()))
+			.filter(|p| !after.contains(p.as_str()))
 			.cloned()
 			.collect();
-		let (adding, keeping): (Vec<Pin>, Vec<Pin>) = pins
+		let (adding, keeping): (Vec<String>, Vec<String>) = pins
 			.iter()
 			.cloned()
-			.partition(|p| !before.contains(p.dataset.as_str()));
-		// A closure that changed is a change, even though the dataset stayed:
-		// heads-only is the campsite with the words and none of the pictures.
-		let rewired = keeping.iter().any(|p| {
-			entry
-				.pin
-				.iter()
-				.any(|old| old.dataset == p.dataset && old.closure != p.closure)
-		});
+			.partition(|p| !before.contains(p.as_str()));
+		let changed = !adding.is_empty() || !dropping.is_empty();
 
 		let mut next = (*doc).clone();
-		if let Some(entry) = next.nodes.get_mut(node) {
+		if let Some(entry) = next.boxes.get_mut(node) {
 			entry.pin = pins;
 		}
-		let view = |pins: Vec<Pin>| -> Vec<PinView> {
-			pins.iter().map(|p| PinView::of(&next, p)).collect()
-		};
+		let view =
+			|pins: &[String]| -> Vec<PinView> { pins.iter().map(|p| PinView::of(p)).collect() };
 		let plan = PinPlan {
 			node: node.to_owned(),
-			changed: !adding.is_empty() || !dropping.is_empty() || rewired,
-			adding: view(adding),
-			dropping: view(dropping),
-			keeping: view(keeping),
+			changed,
+			adding: view(&adding),
+			dropping: view(&dropping),
+			keeping: view(&keeping),
 			signed: false,
-			epoch: doc.doc_epoch,
+			epoch: doc.epoch,
 		};
 		if dry_run {
 			return Ok(plan);
@@ -1105,7 +1097,7 @@ impl Ceremony {
 	) -> Result<HandoverPlan, Refused> {
 		let doc = self.in_force()?;
 		let signers: Vec<String> = doc
-			.nodes
+			.boxes
 			.iter()
 			.filter(|(_, e)| e.tier() == Tier::Root)
 			.map(|(name, _)| name.clone())
@@ -1187,19 +1179,18 @@ impl Ceremony {
 		}
 
 		let mut next = (*doc).clone();
-		if let Some(entry) = next.nodes.get_mut(to) {
-			entry.caps.insert(CAP_MEMBER.to_owned());
-			entry.caps.insert(CAP_ROOT.to_owned());
+		if let Some(entry) = next.boxes.get_mut(to) {
+			// Root implies member; nothing else to say.
+			entry.root = true;
 		}
 		if stepping_down {
-			if let Some(entry) = next.nodes.get_mut(&me) {
+			if let Some(entry) = next.boxes.get_mut(&me) {
 				// It stays a member: the family key does not come back either.
-				entry.caps.remove(CAP_ROOT);
-				entry.caps.insert(CAP_MEMBER.to_owned());
+				entry.root = false;
 			}
 		}
 		let after: Vec<String> = next
-			.nodes
+			.boxes
 			.iter()
 			.filter(|(_, e)| e.tier() == Tier::Root)
 			.map(|(name, _)| name.clone())
@@ -1216,7 +1207,7 @@ impl Ceremony {
 		}
 
 		let epoch = if dry_run {
-			doc.doc_epoch
+			doc.epoch
 		} else {
 			self.sign(&next)?
 		};
@@ -1252,7 +1243,7 @@ impl Ceremony {
 			.unwrap_or_default()
 			.into_iter()
 			.collect();
-		for name in doc.nodes.keys() {
+		for name in doc.boxes.keys() {
 			for service in common::conf::SEALS {
 				out.insert(format!("{name}/{service}"));
 			}
@@ -1282,7 +1273,7 @@ impl Ceremony {
 		DocView {
 			federated: true,
 			why: String::new(),
-			epoch: doc.doc_epoch,
+			epoch: doc.epoch,
 			root: hex::encode(fed.root()),
 			me: me.clone(),
 			my_tier: fed
@@ -1291,40 +1282,48 @@ impl Ceremony {
 				.unwrap_or_default(),
 			holds_root: self.holds_root(),
 			wired: self.wired(),
-			copies: doc.policy.default.copies,
-			spread: format!("{:?}", doc.policy.default.spread).to_lowercase(),
+			copies: doc.dataset_defaults.blobs.wanted(&doc.placement_nodes()),
+			// A count means households, always.
+			spread: "households".to_owned(),
 			// The DB's, not the doc's — `get_doc` fills them in.
 			people: 0,
 			waiting: 0,
 			members: vec![],
 			nodes: doc
-				.nodes
+				.boxes
 				.iter()
 				.map(|(name, entry)| NodeView {
 					name: name.clone(),
-					node_pk: hex::encode(entry.node_pk),
+					node_pk: hex::encode(entry.key),
 					tier: entry.tier().as_str().to_owned(),
 					household: entry.household.clone(),
-					weight: entry.weight,
-					addrs: entry.addrs.clone(),
+					weight: entry.share,
+					addrs: entry.at.clone(),
 					mobile: entry.is_mobile(),
 					serves: entry.serves(),
 					is_me: *name == me,
-					pins: entry.pin.iter().map(|p| PinView::of(&doc, p)).collect(),
+					pins: entry.pin.iter().map(|p| PinView::of(p)).collect(),
 				})
 				.collect(),
 			known: self.known(&doc),
 			datasets: doc
 				.datasets
-				.iter()
-				.filter(|(_, entry)| !entry.owner.is_empty())
-				.map(|(dataset, entry)| DatasetView {
-					default_owner: Heads::prefix_of(dataset)
-						.and_then(|p| doc.owner_of_prefix(p))
-						.unwrap_or_default()
-						.to_owned(),
-					dataset: dataset.clone(),
-					owner: entry.owner.clone(),
+				.keys()
+				.filter_map(|dataset| {
+					// The old owner table showed exactly the datasets whose write
+					// named a box; a member/root default names none.
+					let owner = match doc.policy_for(dataset).write {
+						Write::Boxes(names) if names.len() == 1 => names[0].clone(),
+						_ => return None,
+					};
+					Some(DatasetView {
+						default_owner: Heads::prefix_of(dataset)
+							.and_then(|p| doc.owner_of_prefix(p))
+							.unwrap_or_default()
+							.to_owned(),
+						dataset: dataset.clone(),
+						owner,
+					})
 				})
 				.collect(),
 		}
@@ -1428,47 +1427,16 @@ pub struct PinView {
 }
 
 impl PinView {
-	/// Closure completeness, as far as the doc alone can answer it.
-	///
-	/// A pin whose closure is incomplete is a campsite with half the photos,
-	/// and the two ways to get one are both visible from here: pinning a
-	/// dataset the doc can't resolve (nothing says what to copy), and
-	/// pinning heads without following what they reference (the notes
-	/// arrive, the pictures in them don't).
-	///
-	/// What this cannot answer is whether the bytes actually landed — that
-	/// is the scrub's count against the pinned closure, and it arrives with
-	/// the wire's `fed/*` records. Saying "complete" about a plan and
-	/// "complete" about a disk in the same word would be the worse kind of
-	/// wrong, so this one is explicitly about the plan.
-	fn of(doc: &Doc, pin: &Pin) -> Self {
-		let resolves = Heads::prefix_of(&pin.dataset)
-			.and_then(|p| doc.owner_of_prefix(p))
-			.is_some();
-		let (complete, why) = match (resolves, pin.closure) {
-			(false, _) => (
-				false,
-				format!(
-					"'{}' names no node in this doc, so nothing here says what to copy.",
-					pin.dataset
-				),
-			),
-			(true, false) => (
-				false,
-				"Heads only. What they reference \u{2014} the media a note embeds \u{2014} \
-				 is not pinned, so this campsite gets the words and none of the pictures."
-					.into(),
-			),
-			(true, true) => (
-				true,
-				"Heads plus everything they reach, across services.".into(),
-			),
-		};
+	/// Closure is implied in the record now, so a pin's plan is whole by
+	/// construction. What this cannot answer — and never could — is whether
+	/// the bytes actually landed; that is the scrub's count against the pinned
+	/// closure, and it arrives with the wire's `fed/*` records.
+	fn of(dataset: &str) -> Self {
 		Self {
-			dataset: pin.dataset.clone(),
-			closure: pin.closure,
-			complete,
-			why,
+			dataset: dataset.to_owned(),
+			closure: true,
+			complete: true,
+			why: "Heads plus everything they reach, across services.".into(),
 		}
 	}
 }
@@ -1503,14 +1471,38 @@ pub struct PinPlan {
 
 /// What the pins screen posts: the whole list, and whether to sign it.
 ///
-/// The whole list rather than a diff, because the doc holds a list and a
+/// The whole list rather than a diff, because the record holds a list and a
 /// screen that sent edits would be a second place for "what is pinned here"
 /// to be decided.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct PinsSet {
-	pub pins: Vec<Pin>,
+	/// The screen still posts `{dataset, closure}`; the record stores bare
+	/// names, because closure is implied. Both read.
+	#[serde(deserialize_with = "pins_from_screen")]
+	pub pins: Vec<String>,
 	pub dry_run: bool,
+}
+
+/// The pins screen's `{dataset, closure}` entries, and bare names too —
+/// closure is implied in the record now, so the flag is accepted and
+/// dropped rather than refused.
+fn pins_from_screen<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+	#[derive(Deserialize)]
+	#[serde(untagged)]
+	enum Entry {
+		Name(String),
+		Full { dataset: String },
+	}
+	Vec::<Entry>::deserialize(d).map(|pins| {
+		pins
+			.into_iter()
+			.map(|entry| match entry {
+				Entry::Name(name) => name,
+				Entry::Full { dataset } => dataset,
+			})
+			.collect()
+	})
 }
 
 /// Everything a pasteable node invite needs beyond its secret.

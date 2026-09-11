@@ -5,7 +5,7 @@ use std::{
 };
 
 use crate::{
-	Budget, FED_DOC_FILE, Node, Policy, Pool, PoolError, SECS_IN_DAY, Spread, canon,
+	Budget, FED_DOC_FILE, Node, Policy, Pool, PoolError, SECS_IN_DAY, Width, canon,
 	chunker,
 	head::{
 		APPLIED_MAX_BYTES, Applied, HEAD_FORMAT, HEAD_FORMAT_APPLIED, HEAD_FORMAT_PLAIN,
@@ -1120,16 +1120,27 @@ fn retention_parses() {
 			"'{bad}' should not parse"
 		);
 	}
-	// …and rides a Policy through serde as the string a config writes
-	let policy: Policy = serde_json::from_str(r#"{"copies":1,"keep":"30d,6m"}"#).unwrap();
-	assert_eq!(policy.copies, 1);
-	assert_eq!(policy.spread, Spread::Households);
-	assert_eq!(policy.keep.daily, 30);
+	// …and rides a Policy through serde as the string a record writes
+	let policy: Policy = serde_json::from_str(r#"{"blobs":1,"history":"30d,6m"}"#).unwrap();
+	assert_eq!(policy.blobs, Width::Count(1));
+	assert_eq!(policy.history.daily, 30);
 	assert!(
 		serde_json::to_string(&policy)
 			.unwrap()
 			.contains(r#""30d,6m""#)
 	);
+	// …and the width out of the record, both spellings
+	let wide: Policy =
+		serde_json::from_str(r#"{"blobs":"everywhere","history":"90d,12m"}"#).unwrap();
+	assert_eq!(wide.blobs, Width::Everywhere);
+	assert_eq!(wide.blobs.wanted(&[]), 0);
+	assert!(
+		serde_json::to_string(&wide)
+			.unwrap()
+			.contains(r#""everywhere""#),
+		"an every-member width keeps its name"
+	);
+	assert_eq!(Width::Writer.wanted(&[]), 1);
 }
 
 #[test]
@@ -1156,7 +1167,7 @@ fn retention_drops_heads_without_moving_the_high_water() {
 	}
 
 	let policy = Policy {
-		keep: "1d".parse().unwrap(),
+		history: "1d".parse().unwrap(),
 		..Default::default()
 	};
 	let result = pool.gc(&policy, SECS_IN_DAY).unwrap();
@@ -1186,7 +1197,7 @@ fn a_shortfall_is_a_state_not_an_error() {
 
 	// A pool of one satisfies a policy of one
 	let one = Policy {
-		copies: 1,
+		blobs: Width::Count(1),
 		..Default::default()
 	};
 	assert_eq!(

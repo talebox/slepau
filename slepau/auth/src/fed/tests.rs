@@ -5,7 +5,7 @@
 use std::{collections::BTreeSet, fs, path::PathBuf};
 
 use common::{
-	federation::{CAP_MEMBER, CAP_ROOT, Doc, Fed, Pin, Tier},
+	federation::{Doc, Fed, Tier},
 	wire::{Wire, WireHandle},
 };
 use pool::{release::RootKey, seal::read_key32};
@@ -38,6 +38,9 @@ fn key(n: u8) -> [u8; 32] {
 }
 
 /// A founding box: root key minted, pool folder made, epoch-1 doc signed.
+///
+/// The founder's own door is written at epoch 1 — `check` refuses a record
+/// nobody can dial, and a founding record with no address is exactly that.
 fn founded(test: &str, node_pk: [u8; 32]) -> (PathBuf, Ceremony) {
 	let dir = tmp(test);
 	let secret = dir.join("root.k");
@@ -46,7 +49,12 @@ fn founded(test: &str, node_pk: [u8; 32]) -> (PathBuf, Ceremony) {
 	let fed = Fed::open(&dir, root.public()).unwrap();
 	let name = Doc::node_name(&node_pk);
 	fed
-		.sign(&root, &Doc::bootstrap(&name, node_pk, "north"))
+		.sign(
+			&root,
+			&Doc::bootstrap_at(&name, node_pk, "north", vec![
+				"http://north.example:4000".into(),
+			]),
+		)
 		.unwrap();
 	(dir.clone(), Ceremony::at(&dir, &public, &secret, node_pk))
 }
@@ -153,7 +161,7 @@ impl common::gossip::Gossip for Fencer {
 	> {
 		let word = self
 			.0
-			.map(|ok| format!("{name} \u{2014} {ok} {}", doc.doc_epoch))
+			.map(|ok| format!("{name} \u{2014} {ok} {}", doc.epoch))
 			.map_err(|err| format!("{name} \u{2014} {err}"));
 		Box::pin(async move { word })
 	}
@@ -217,7 +225,7 @@ fn silent() -> std::sync::Arc<dyn common::gossip::Gossip> {
 #[test]
 fn approving_a_join_signs_exactly_one_epoch() {
 	let (dir, ceremony) = founded("approve", key(1));
-	let before = ceremony.doc().unwrap().doc_epoch;
+	let before = ceremony.doc().unwrap().epoch;
 
 	let join = join(key(2), grant(Tier::Member, "south"));
 	let approved = ceremony.approve(&join).unwrap();
@@ -226,30 +234,29 @@ fn approving_a_join_signs_exactly_one_epoch() {
 	assert_eq!(approved.tier, Tier::Member);
 
 	let doc = as_verified(&dir);
-	assert_eq!(doc.doc_epoch, before + 1);
+	assert_eq!(doc.epoch, before + 1);
 	let entry = doc.node(&join.name).expect("the new node is in the doc");
 	assert_eq!(entry.tier(), Tier::Member, "at the tier its invite offered");
 	assert_eq!(entry.household, "south");
-	assert_eq!(entry.node_pk, key(2));
+	assert_eq!(entry.key, key(2));
 	assert_eq!(entry.pin.len(), 0, "a join places no data");
 }
 
 #[test]
 fn a_blind_holder_invite_never_grants_member_caps() {
-	// The grant itself: exactly one tier cap, and not the one that reads.
-	let blind = grant(Tier::Blind, "east").caps();
-	assert!(!blind.contains(CAP_MEMBER) && !blind.contains(CAP_ROOT));
-
 	let (dir, ceremony) = founded("blind", key(1));
 	let join = join(key(3), grant(Tier::Blind, "east"));
 	let approved = ceremony.approve(&join).unwrap();
 	assert_eq!(approved.tier, Tier::Blind);
 
-	// And the doc entry it became, read back verified.
+	// And the record entry it became, read back verified.
 	let doc = as_verified(&dir);
 	let entry = doc.node(&join.name).unwrap();
 	assert_eq!(entry.tier(), Tier::Blind);
-	assert!(!entry.has(CAP_MEMBER) && !entry.has(CAP_ROOT));
+	assert!(
+		entry.blind && !entry.root,
+		"blind is exactly the absence of the member's key"
+	);
 	assert!(
 		!entry.serves(),
 		"a blind holder never hands a browser plaintext"
@@ -284,7 +291,12 @@ fn founded_with_keys(
 	let fed = Fed::open(&dir, root.public()).unwrap();
 	let me = pool.node_public();
 	fed
-		.sign(&root, &Doc::bootstrap(&Doc::node_name(&me), me, "north"))
+		.sign(
+			&root,
+			&Doc::bootstrap_at(&Doc::node_name(&me), me, "north", vec![
+				"http://north.example:4000".into(),
+			]),
+		)
 		.unwrap();
 	let wire = WireHandle::new();
 	let rx = wire.subscribe();
@@ -335,7 +347,7 @@ fn approving_a_member_sends_the_family_key_sealed_to_it() {
 	assert_eq!(key.from, ceremony.me().unwrap());
 	assert_eq!(
 		key.epoch,
-		doc.parse().unwrap().doc_epoch,
+		doc.parse().unwrap().epoch,
 		"sealed under the epoch just signed"
 	);
 	assert_eq!(key.to, south.node_public());
@@ -384,42 +396,50 @@ fn an_approval_on_a_box_with_an_address_says_the_wire_will_form() {
 	);
 }
 
-/// The other direction: a box that knows no address of its own can still be
-/// on the wire with a joiner that posted one — it is the side that dials.
+/// The joiner's road is written into the record, not just shown on the
+/// approval screen: the join posts it and the next epoch carries it.
 #[test]
-fn a_joiner_that_lists_an_address_is_reachable_from_a_box_that_has_none() {
+fn a_joiner_that_lists_an_address_has_it_in_the_record() {
 	let (_, ceremony) = founded("road_theirs", key(1));
 	let ceremony = with_a_node(ceremony);
 	let approved = ceremony
 		.approve(&reachable(key(2), grant(Tier::Member, "south")))
 		.unwrap();
-	assert!(
-		approved.delivered,
-		"the joiner listed an address, so this box dials it: {}",
-		approved.why
+	assert!(approved.delivered, "{}", approved.why);
+
+	let doc = ceremony.doc().unwrap();
+	let peer = doc.node(&approved.node).unwrap();
+	assert_eq!(
+		peer.at,
+		vec!["https://south.example:4000"],
+		"the joiner's road is in the record"
 	);
-	assert!(approved.why.contains("south.example"), "{}", approved.why);
+	assert!(
+		doc.wire_between(&ceremony.me().unwrap(), &approved.node),
+		"and a wire can form between the two"
+	);
 }
 
-/// No address on either side is the one case the wire truly cannot form —
-/// and the screen has to say *that*, not "no wire" as if a transport were
-/// missing. A subscriber on the wire (a peer connected right now) does not
-/// change the answer: the new box is still unreachable and unreached.
+/// No road to the joiner: the record names none for it, so the hand-over
+/// has to wait for it to dial us — and the answer says so instead of
+/// pretending a delivery happened. (A record where *nobody* can be dialed
+/// is refused by `check` before a signature exists, so this is the direction
+/// that can still be missing: the joiner's.)
 #[test]
-fn an_approval_with_no_address_anywhere_says_the_wire_cannot_form() {
+fn a_joiner_with_no_address_cannot_be_handed_the_doc() {
 	let (_, ceremony, _rx) = founded_wired("road_none", key(1));
-	let approved = ceremony
-		.approve(&join(key(2), grant(Tier::Member, "south")))
-		.unwrap();
+	let join = join(key(2), grant(Tier::Member, "south"));
+	let doc = ceremony.doc().unwrap();
+	let deliverable = ceremony.deliverable(&doc, &join.name);
 	assert!(
-		!approved.delivered,
-		"no address on either side, so no wire can form: {}",
-		approved.why
+		!deliverable.ok,
+		"no address for the joiner: {}",
+		deliverable.why
 	);
 	assert!(
-		approved.why.contains("no address"),
+		deliverable.why.contains("no address"),
 		"the sentence says what is missing: {}",
-		approved.why
+		deliverable.why
 	);
 }
 
@@ -491,7 +511,7 @@ async fn a_flip_it_cannot_fence_needs_a_death_attested() {
 
 	// The dry run still answers, and answers with the reason the button is
 	// dead — a page that can't say why is a page that gets clicked harder.
-	let epoch = ceremony.doc().unwrap().doc_epoch;
+	let epoch = ceremony.doc().unwrap().epoch;
 	let plan = ceremony.flip(&dataset, &me, false, true).await.unwrap();
 	assert!(!plan.deliverable.ok && !plan.signed);
 	assert_eq!(plan.from, peer.name);
@@ -611,7 +631,7 @@ async fn a_flip_that_raced_an_approval_is_refused_rather_than_forked() {
 
 	let doc = as_verified(&dir);
 	assert!(
-		doc.nodes.contains_key(&east),
+		doc.boxes.contains_key(&east),
 		"the approval that landed first stands"
 	);
 	assert_eq!(
@@ -619,7 +639,7 @@ async fn a_flip_that_raced_an_approval_is_refused_rather_than_forked() {
 		Some(peer.name.as_str()),
 		"the flip signed nothing into force"
 	);
-	assert_eq!(doc.doc_epoch, 3, "one epoch was spent: the approval's");
+	assert_eq!(doc.epoch, 3, "one epoch was spent: the approval's");
 }
 
 /// **A flip attested dead dials nobody.** The ledger said `dead` skips the
@@ -664,7 +684,7 @@ async fn a_flip_whose_old_owner_never_confirms_signs_nothing() {
 	ceremony.approve(&peer).unwrap();
 	while wire.try_recv().is_ok() {} // the approval's own doc, drained
 	let dataset = format!("{}/chunk", peer.name);
-	let epoch = ceremony.doc().unwrap().doc_epoch;
+	let epoch = ceremony.doc().unwrap().epoch;
 
 	let ceremony = ceremony
 		.with_live([peer.name.clone()].into_iter().collect())
@@ -682,7 +702,7 @@ async fn a_flip_whose_old_owner_never_confirms_signs_nothing() {
 		Some(peer.name.as_str()),
 		"nothing signed"
 	);
-	assert_eq!(doc.doc_epoch, epoch, "no epoch spent");
+	assert_eq!(doc.epoch, epoch, "no epoch spent");
 	assert!(
 		wire.try_recv().is_err(),
 		"and nothing went out for the new owner to open on"
@@ -863,27 +883,18 @@ fn an_unfederated_box_offers_no_datasets_to_pick() {
 }
 
 #[test]
-fn a_pin_says_whether_its_closure_is_whole() {
+fn a_pin_is_a_whole_campsite_by_construction() {
 	let (_, ceremony) = founded("pins", key(1));
 	let me = ceremony.me().unwrap();
 	let peer = join(key(7), grant(Tier::Blind, "south"));
 	ceremony.approve(&peer).unwrap();
 
-	let epoch = ceremony.doc().unwrap().doc_epoch;
+	let epoch = ceremony.doc().unwrap().epoch;
 	let wanted = || {
 		vec![
-			Pin {
-				dataset: format!("{me}/chunk"),
-				closure: true,
-			},
-			Pin {
-				dataset: format!("{me}/media"),
-				closure: false,
-			},
-			Pin {
-				dataset: "lusab/chunk".into(),
-				closure: true,
-			},
+			format!("{me}/chunk"),
+			format!("{me}/media"),
+			"lusab/chunk".into(),
 		]
 	};
 
@@ -896,9 +907,9 @@ fn a_pin_says_whether_its_closure_is_whole() {
 	assert!(plan.changed && plan.adding.len() == 3 && plan.dropping.is_empty());
 	assert!(plan.keeping.is_empty(), "nothing was pinned here before");
 	assert_eq!(
-		ceremony.doc().unwrap().doc_epoch,
+		ceremony.doc().unwrap().epoch,
 		epoch,
-		"and the doc in force is the one that was"
+		"and the record in force is the one that was"
 	);
 
 	let after = ceremony.set_pins(&peer.name, wanted(), false).unwrap();
@@ -913,23 +924,16 @@ fn a_pin_says_whether_its_closure_is_whole() {
 	let node = view.nodes.iter().find(|n| n.name == peer.name).unwrap();
 	let pins = &node.pins;
 	assert_eq!(pins.len(), 3);
-
-	assert!(pins[0].complete, "heads plus everything they reach");
-	assert!(!pins[1].complete);
 	assert!(
-		pins[1].why.contains("Heads only"),
-		"half a campsite says so: {}",
-		pins[1].why
+		pins.iter().all(|p| p.closure && p.complete),
+		"closure is implied now, so every pin is whole by construction"
 	);
-	assert!(!pins[2].complete);
-	assert!(pins[2].why.contains("names no node"), "{}", pins[2].why);
 }
 
 /// **The plan says what changes**, so a click never outruns its consequences.
 ///
-/// The diff is by dataset: a closure that flips changes what a copy reaches,
-/// not whether this box keeps one, so it stays in `keeping` and still counts
-/// as a change.
+/// The diff is by dataset name: closure is implied, so reordering the list
+/// is not a change and neither is re-saving it.
 #[test]
 fn a_pin_plan_names_what_gains_and_loses_a_copy() {
 	let (_, ceremony) = founded("pin_plan", key(1));
@@ -937,27 +941,20 @@ fn a_pin_plan_names_what_gains_and_loses_a_copy() {
 	let peer = join(key(7), grant(Tier::Blind, "south"));
 	ceremony.approve(&peer).unwrap();
 
-	let pin = |dataset: String, closure| Pin { dataset, closure };
 	ceremony
 		.set_pins(
 			&peer.name,
-			vec![
-				pin(format!("{me}/chunk"), true),
-				pin(format!("{me}/media"), true),
-			],
+			vec![format!("{me}/chunk"), format!("{me}/media")],
 			false,
 		)
 		.unwrap();
-	let epoch = ceremony.doc().unwrap().doc_epoch;
+	let epoch = ceremony.doc().unwrap().epoch;
 
-	// Drop the album, keep the notes with half a closure, take up the clock.
+	// Drop the album and take up the clock.
 	let plan = ceremony
 		.set_pins(
 			&peer.name,
-			vec![
-				pin(format!("{me}/chunk"), false),
-				pin(format!("{me}/samn"), true),
-			],
+			vec![format!("{me}/chunk"), format!("{me}/samn")],
 			true,
 		)
 		.unwrap();
@@ -967,20 +964,13 @@ fn a_pin_plan_names_what_gains_and_loses_a_copy() {
 	assert_eq!(plan.dropping.len(), 1);
 	assert_eq!(plan.dropping[0].dataset, format!("{me}/media"));
 	assert_eq!(plan.keeping.len(), 1);
-	assert!(
-		!plan.keeping[0].closure && !plan.keeping[0].complete,
-		"the kept pin carries the closure it is about to have"
-	);
 	assert!(plan.changed && !plan.signed && plan.epoch == epoch);
 
 	// Saving the very same list back changes nothing, and says so.
 	let same = ceremony
 		.set_pins(
 			&peer.name,
-			vec![
-				pin(format!("{me}/media"), true),
-				pin(format!("{me}/chunk"), true),
-			],
+			vec![format!("{me}/media"), format!("{me}/chunk")],
 			true,
 		)
 		.unwrap();
@@ -996,7 +986,7 @@ fn a_hand_over_is_one_signer_before_and_one_after() {
 	let me = ceremony.me().unwrap();
 	let peer = join(key(6), grant(Tier::Member, "south"));
 	ceremony.approve(&peer).unwrap();
-	let epoch = ceremony.doc().unwrap().doc_epoch;
+	let epoch = ceremony.doc().unwrap().epoch;
 
 	// The dry run first: what the screen shows before the button is live.
 	let plan = ceremony.handover(&peer.name, false, true).unwrap();
@@ -1027,7 +1017,7 @@ fn a_hand_over_is_one_signer_before_and_one_after() {
 	let mine = doc.node(&me).unwrap();
 	assert_eq!(mine.tier(), Tier::Member, "this box stopped signing");
 	assert!(
-		mine.has(CAP_MEMBER) && !mine.has(CAP_ROOT),
+		!mine.blind && !mine.root,
 		"and stayed a member — the family key doesn't come back either"
 	);
 }
@@ -1059,7 +1049,7 @@ fn only_a_member_can_be_handed_the_root_key() {
 	let me = ceremony.me().unwrap();
 	let blind = join(key(8), grant(Tier::Blind, "east"));
 	ceremony.approve(&blind).unwrap();
-	let epoch = ceremony.doc().unwrap().doc_epoch;
+	let epoch = ceremony.doc().unwrap().epoch;
 
 	// A blind holder has no family key, so promoting one writes a signer
 	// that cannot read what it signs about.
@@ -1080,7 +1070,7 @@ fn only_a_member_can_be_handed_the_root_key() {
 	assert!(refused.why.contains("always at least one"), "{refused:?}");
 
 	let doc = as_verified(&dir);
-	assert_eq!(doc.doc_epoch, epoch, "three refusals, no signature");
+	assert_eq!(doc.epoch, epoch, "three refusals, no signature");
 	assert_eq!(doc.node(&me).unwrap().tier(), Tier::Root);
 }
 

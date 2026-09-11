@@ -59,7 +59,7 @@ pub(crate) fn household(
 	Arc<Ceremony>,
 	RwLockReadGuard<'static, ()>,
 ) {
-	household_at(test, &[])
+	household_at(test, &["http://north.example:4000"])
 }
 
 /// [`household`], founded by a box that knows its door — what first boot
@@ -466,7 +466,7 @@ async fn the_signed_doc_is_public_and_verifies() {
 	// same root fingerprint an invite carries and a joining box pins.
 	let signed: SignedDoc = serde_json::from_value(v).unwrap();
 	let doc = signed.verify(&signed.root).unwrap();
-	assert_eq!(doc.doc_epoch, 1, "the household fixture signs epoch 1");
+	assert_eq!(doc.epoch, 1, "the household fixture signs epoch 1");
 	// The doc the door served is the doc the ceremony holds — byte for byte.
 	assert_eq!(
 		signed.doc,
@@ -499,7 +499,7 @@ async fn a_box_with_no_doc_answers_not_found() {
 async fn approving_through_the_door_enrols_at_the_offered_tier() {
 	let (db, ceremony, _unrevoked) = household("approve");
 	let admin = login_as(&db, &ceremony, "john12", "john12").await;
-	let before = ceremony.doc().unwrap().doc_epoch;
+	let before = ceremony.doc().unwrap().epoch;
 
 	let id = db
 		.wlock()
@@ -584,7 +584,7 @@ async fn the_flip_door_refuses_what_it_cannot_fence() {
 		join.name
 	};
 	let dataset = format!("{peer}/chunk");
-	let epoch = ceremony.doc().unwrap().doc_epoch;
+	let epoch = ceremony.doc().unwrap().epoch;
 
 	let flip = |dead: bool, dry_run: bool| {
 		with_body(
@@ -603,7 +603,7 @@ async fn the_flip_door_refuses_what_it_cannot_fence() {
 		"{refused}"
 	);
 	assert_eq!(
-		ceremony.doc().unwrap().doc_epoch,
+		ceremony.doc().unwrap().epoch,
 		epoch,
 		"a refused flip signs nothing"
 	);
@@ -723,21 +723,24 @@ async fn a_founding_box_that_knows_its_door_puts_it_in_the_invite() {
 	);
 }
 
-/// …and one that knows none says so with an empty list — the one case the
-/// screen falls back to the door the admin is standing at. Asserted rather
-/// than worked around: that fallback hands out whatever URL the admin's
-/// browser reached the box by, which a box behind a reverse proxy gets right
-/// by luck. The doc entry is where the answer belongs, and the screen says
-/// in one sentence that this box has none yet.
+/// **A founding box with no door is refused at signing time.** `check` now
+/// requires one dialable box, so the invite the old fixture minted from an
+/// address-less epoch-1 record cannot exist: the signature is refused first,
+/// and the screen's `share_origin` fallback is never handed a family that
+/// cannot be reached.
 #[tokio::test]
-async fn a_founding_box_with_no_address_mints_an_invite_with_none() {
-	let (db, ceremony, _unrevoked) = household("mint_addrs");
-	let admin = login_as(&db, &ceremony, "john12", "john12").await;
-	let minted = mint(&db, &ceremony, &admin, "member", "south").await;
-	assert_eq!(
-		minted["addrs"],
-		json!([]),
-		"a box that knows no door invents none: {minted}"
+async fn a_founding_box_with_no_address_is_refused_before_an_invite() {
+	let dir = tmp("mint_addrs");
+	let (secret, public) = (dir.join("root.k"), dir.join("root.pub"));
+	let root = RootKey::load_or_mint(&secret, &public).unwrap();
+	let fed = Fed::open(&dir, root.public()).unwrap();
+	let node_pk = key(1);
+	let name = Doc::node_name(&node_pk);
+	assert!(
+		fed
+			.sign(&root, &Doc::bootstrap(&name, node_pk, "north"))
+			.is_err(),
+		"nobody can dial the founding record, so there is no invite to mint"
 	);
 }
 

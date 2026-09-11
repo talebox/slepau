@@ -15,7 +15,7 @@ use std::{
 };
 
 use crate::{
-	Budget, NoWire, Node, Placer, Policy, Pool, PoolError, PoolResult, SECS_IN_DAY, Spread,
+	Budget, NoWire, Node, Placer, Policy, Pool, PoolError, PoolResult, SECS_IN_DAY, Width,
 	head::Head,
 	scrub::{HealLedger, HealOpts},
 	seal::Address,
@@ -205,7 +205,7 @@ fn rendezvous_placement_is_pinned() {
 
 	// A drained node holds nothing new without leaving the doc
 	let mut drained = nodes.clone();
-	drained[2].weight = 0;
+	drained[2].share = 0;
 	for byte in 0..64u8 {
 		assert!(
 			!crate::rendezvous(&address(byte), &drained)
@@ -247,19 +247,19 @@ fn a_doc_edit_moves_about_one_nth_of_the_addresses() {
 }
 
 #[test]
-fn weight_draws_its_share() {
+fn share_draws_its_share() {
 	// A node with twice the disk carries twice the blobs. Statistical, so
-	// the band is generous: what must never happen is weight being ignored.
+	// the band is generous: what must never happen is share being ignored.
 	let nodes = vec![
 		Node {
 			key: [1u8; 32],
 			household: "north".into(),
-			weight: 2,
+			share: 2,
 		},
 		Node {
 			key: [2u8; 32],
 			household: "south".into(),
-			weight: 1,
+			share: 1,
 		},
 	];
 	let mut wins: HashMap<u8, usize> = HashMap::new();
@@ -271,14 +271,14 @@ fn weight_draws_its_share() {
 	let share = heavy as f64 / 256.0;
 	assert!(
 		(0.55..0.78).contains(&share),
-		"weight 2 of 3 should draw ~2/3 of the addresses, drew {heavy}/{light}"
+		"share 2 of 3 should draw ~2/3 of the addresses, drew {heavy}/{light}"
 	);
 }
 
-// ── spread and the placer seam ─────────────────────────────────────────
+// ── households and the placer seam ─────────────────────────────────────
 
 #[test]
-fn spread_puts_one_copy_in_each_household() {
+fn a_count_puts_one_copy_in_each_household() {
 	let wire = FakeWire::accepting();
 	let (pool, _dir, _) = wired("spread", wire.clone());
 	let nodes = vec![
@@ -300,22 +300,21 @@ fn spread_puts_one_copy_in_each_household() {
 		assert_eq!(durable.shortfall, None);
 	}
 
-	// `Spread::Nodes` is the same machinery with the roof rule off: three
-	// distinct machines, two of them under one roof, and that is on purpose.
+	// A count means households, always: three machines under two roofs are
+	// still two places, and a policy of three is honestly short.
 	let address = pool.put_sealed(b"same roof, please").unwrap();
 	let durable = pool
 		.ensure_durable(
 			&address,
 			&Policy {
-				copies: 3,
-				spread: Spread::Nodes,
+				blobs: Width::Count(3),
 				..Default::default()
 			},
 			&nodes,
 		)
 		.unwrap();
-	assert_eq!((durable.copies, durable.households), (3, 2));
-	assert_eq!(durable.shortfall, None);
+	assert_eq!((durable.copies, durable.households), (2, 2));
+	assert_eq!(durable.shortfall.map(|s| (s.wanted, s.have)), Some((3, 2)));
 }
 
 #[test]
@@ -500,7 +499,7 @@ fn heal_reports_a_blob_at_zero_copies_as_zero() {
 	// No wire: heal can count and report, but cannot conjure a local copy
 	// of content this node no longer holds.
 	let one = Policy {
-		copies: 1,
+		blobs: Width::Count(1),
 		..Default::default()
 	};
 	let healed = pool
@@ -533,7 +532,7 @@ fn heal_survives_an_unreadable_manifest_and_gc_refuses_to() {
 	pool.store().delete(&broken.head.manifest).unwrap();
 
 	let one = Policy {
-		copies: 1,
+		blobs: Width::Count(1),
 		..Default::default()
 	};
 	let healed = pool
@@ -579,7 +578,7 @@ fn a_snapshot_sealed_here_ends_up_in_the_other_pool() {
 	let (south, _south_dir) = pool("crossing_south");
 	// Two boxes, two households. Not `self_node()` for either: that reads the
 	// one `POOL_HOUSEHOLD` this process has, and two boxes under one roof are
-	// one household, which `Spread::Households` would count as one copy.
+	// one household, which a count would count as one copy.
 	let north_node = Node::new(north.node_public(), "north");
 	let south_node = Node::new(south.node_public(), "south");
 	assert_ne!(
@@ -775,8 +774,7 @@ fn two_heal_passes_finishing_together_lose_no_sighting() {
 	let remote = Node::new([9u8; 32], "north");
 	let nodes = [pool.self_node(), remote];
 	let policy = Policy {
-		copies: 2,
-		spread: Spread::Nodes,
+		blobs: Width::Count(2),
 		..Default::default()
 	};
 

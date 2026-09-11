@@ -335,7 +335,7 @@ pub async fn gossip_sweep(node: &crate::fed::Node, plane: &Plane) {
 	if node.down().contains(owner) {
 		return;
 	}
-	let addrs = doc.node(owner).map(|e| e.addrs.clone()).unwrap_or_default();
+	let addrs = doc.node(owner).map(|e| e.at.clone()).unwrap_or_default();
 	if addrs.is_empty() {
 		return;
 	}
@@ -500,7 +500,7 @@ pub async fn deliver_held(node: &crate::fed::Node, plane: &Plane) -> Unioned {
 			// Still away. The queue waits, which is what a queue is for.
 			continue;
 		}
-		let addrs = doc.node(owner).map(|e| e.addrs.clone()).unwrap_or_default();
+		let addrs = doc.node(owner).map(|e| e.at.clone()).unwrap_or_default();
 		if addrs.is_empty() {
 			// A NAT'd owner dials us; this direction has nowhere to go. Said out
 			// loud rather than skipped silently, because "my queue never empties"
@@ -606,7 +606,7 @@ pub(crate) fn pen_key(doc: &Doc, dataset: &str) -> Option<[u8; 32]> {
 	doc
 		.owner_of(dataset)
 		.and_then(|owner| doc.node(owner))
-		.map(|owner| owner.node_pk)
+		.map(|owner| owner.key)
 }
 
 /// **Did the pen sign this?** [`pen_key`] against the key on the head — and

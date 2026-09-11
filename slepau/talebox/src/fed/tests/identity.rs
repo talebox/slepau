@@ -46,18 +46,18 @@ fn three(owner_addr: String) -> Three {
 	);
 	let owner_name = Doc::node_name(&owner.public());
 	let mut doc = Doc {
-		doc_epoch: 2,
+		epoch: 2,
 		..Doc::bootstrap(&Doc::node_name(&me.public()), me.public(), "north")
 	};
-	doc.nodes.insert(
+	doc.boxes.insert(
 		owner_name.clone(),
 		entry(owner.public(), "south", &[owner_addr], false),
 	);
-	doc.nodes.insert(
+	doc.boxes.insert(
 		Doc::node_name(&other.public()),
 		entry(other.public(), "east", &[], false),
 	);
-	assert_eq!(doc.nodes.len(), 3, "three keys, three names");
+	assert_eq!(doc.boxes.len(), 3, "three keys, three names");
 	let signed = SignedDoc::sign(&RootKey::from_bytes(ROOT), &doc).unwrap();
 	Three {
 		me,
@@ -94,7 +94,7 @@ async fn door(listener: TcpListener, key: WireKey, doc: Doc, claims: String) {
 		return;
 	};
 	let theirs: Hello = serde_json::from_str(&hello).unwrap();
-	let ours = Hello::new(key.public(), doc.doc_epoch);
+	let ours = Hello::new(key.public(), doc.epoch);
 	say(&mut ws, serde_json::to_string(&ours).unwrap()).await;
 	say(&mut ws, serde_json::to_string(&key.prove(&theirs)).unwrap()).await;
 	let Some(proof) = text_frame(&mut ws).await else {
@@ -107,7 +107,7 @@ async fn door(listener: TcpListener, key: WireKey, doc: Doc, claims: String) {
 	};
 	say(
 		&mut ws,
-		Wire::Beacon(Beacon::now(claims, doc.doc_epoch, 0))
+		Wire::Beacon(Beacon::now(claims, doc.epoch, 0))
 			.encode()
 			.unwrap(),
 	)
@@ -175,17 +175,20 @@ async fn a_beacon_in_another_nodes_name_is_not_that_nodes_heartbeat() {
 		Box_::new("ident_c"),
 	);
 	let mut doc = Doc {
-		doc_epoch: 1,
-		..Doc::bootstrap(&a.name, a.node_pk, "north")
+		epoch: 1,
+		..Doc::bootstrap_at(&a.name, a.node_pk, "north", vec![
+			"http://north.weather.test".into(),
+		])
 	};
+	doc.boxes.insert(
+		a.name.clone(),
+		entry(a.node_pk, "north", &[A_ROAD.into()], true),
+	);
 	doc
-		.nodes
-		.insert(a.name.clone(), entry(a.node_pk, "north", &[], true));
-	doc
-		.nodes
+		.boxes
 		.insert(b.name.clone(), entry(b.node_pk, "south", &[], false));
 	doc
-		.nodes
+		.boxes
 		.insert(c.name.clone(), entry(c.node_pk, "east", &[], false));
 	let signed = SignedDoc::sign(&RootKey::from_bytes(ROOT), &doc).unwrap();
 	let na = a.open(&signed);
@@ -226,14 +229,19 @@ async fn a_beacon_in_another_nodes_name_is_offered_no_key() {
 		Box_::new("ident_key_c"),
 	);
 	let mut doc = Doc {
-		doc_epoch: 1,
-		..Doc::bootstrap(&a.name, a.node_pk, "north")
+		epoch: 1,
+		..Doc::bootstrap_at(&a.name, a.node_pk, "north", vec![
+			"http://north.weather.test".into(),
+		])
 	};
+	doc.boxes.insert(
+		a.name.clone(),
+		entry(a.node_pk, "north", &[A_ROAD.into()], true),
+	);
 	for (box_, house) in [(&b, "south"), (&c, "east")] {
-		doc.nodes.insert(box_.name.clone(), NodeEntry {
-			caps: [CAP_MEMBER.to_string()].into(),
-			..entry(box_.node_pk, house, &[], false)
-		});
+		doc
+			.boxes
+			.insert(box_.name.clone(), entry(box_.node_pk, house, &[], false));
 	}
 	let signed = SignedDoc::sign(&RootKey::from_bytes(ROOT), &doc).unwrap();
 	let (na, nb) = (a.open(&signed), b.open(&signed));

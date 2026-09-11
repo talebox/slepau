@@ -44,7 +44,7 @@ impl fmt::Debug for DocSource {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		f.debug_struct("DocSource")
 			.field("path", &self.path)
-			.field("epoch", &self.fed.doc().map(|d| d.doc_epoch))
+			.field("epoch", &self.fed.doc().map(|d| d.epoch))
 			.finish()
 	}
 }
@@ -98,9 +98,9 @@ impl DocSource {
 			self.stamp_now();
 			match self.fed.reload() {
 				Ok(Some(doc)) => info!(
-					"Placement doc reloaded: epoch {}, {} nodes enrolled.",
-					doc.doc_epoch,
-					doc.nodes.len()
+					"Record reloaded: epoch {}, {} boxes enrolled.",
+					doc.epoch,
+					doc.boxes.len()
 				),
 				Ok(None) => warn!(
 					"{:?} is gone; no placement doc is in force, so no peer can be \

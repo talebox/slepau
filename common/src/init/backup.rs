@@ -660,7 +660,7 @@ fn applied(conf: &Conf) -> Applied {
 ///   site.
 pub fn placement(pool: &Pool, dataset: &str) -> (Policy, Vec<Node>) {
 	match crate::node::doc() {
-		Some(doc) => (doc.policy_for(dataset).clone(), doc.placement_nodes()),
+		Some(doc) => (doc.policy_for(dataset).pool(), doc.placement_nodes()),
 		None => (Policy::default(), vec![pool.self_node()]),
 	}
 }

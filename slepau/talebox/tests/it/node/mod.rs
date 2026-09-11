@@ -236,6 +236,11 @@ pub fn cli_env(dir: &Path) -> Vec<(String, String)> {
 		("TALEBOX_DATA", p("")),
 		("TALEBOX_FIRST_BOOT", "0".to_owned()),
 		("POOL_FOLDER", p("pool")),
+		// The road every one-shot CLI box is told it has. A record needs one
+		// box anyone can dial (Wave 0's `check`), and this table has no ports
+		// to name: these commands never bind the address, `doc init` just
+		// records it, and the checkout nudges override it with the real one.
+		("TALEBOX_ADDR", "http://127.0.0.1:4000".to_owned()),
 		("K_FAMILY", p("family.k")),
 		("K_NODE", p("node.k")),
 		("K_ROOT", p("root.k")),

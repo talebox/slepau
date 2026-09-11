@@ -1,5 +1,5 @@
-//! **The placement doc.** One signed file that decides who is in the
-//! federation, who owns what, and where blobs go.
+//! **The record.** One signed file that names the family's boxes, says who
+//! may write what, and how widely everything is kept.
 //!
 //! ```text
 //! <pool>/fed/doc.json    {doc: "<toml>", root: <hex>, sig: <hex>}
@@ -14,50 +14,52 @@
 //! signature that depends on one breaks the day somebody adds a field.
 //!
 //! ```toml
-//! epoch = 48
+//! format = 1
+//! epoch  = 48
+//! root   = "ed25519:…"        # the public key that signs, and names, the family
 //!
-//! [nodes.tuvok]
-//! addrs     = ["https://north.example:4000"]
-//! node_pk   = "3d9f…"          # 32 hex bytes, the key that signs its heads
-//! household = "north"
-//! caps      = ["member", "root"]
-//! weight    = 2
-//! pin       = [{ dataset = "tuvok/chunk", closure = true }]
+//! [dataset_defaults]          # facts / blobs / write / history
+//! facts   = "everywhere"
+//! blobs   = 2
+//! write   = "member"
+//! history = "90d,12m"
 //!
-//! [datasets."tuvok/chunk"]     # exceptions only
-//! owner = "kilim"
+//! [boxes.tuvok]
+//! key       = "ed25519:…"     # the key that signs its heads and proves it
+//! household = "north"         # the fire a number on facts/blobs counts
+//! share     = 2               # relative disk it offers the pool
+//! at        = ["https://north.example:4000"]
+//! root      = true
+//! pin       = ["chunk"]       # kept whole, beyond placement
 //!
-//! [policy.default]
-//! copies = 2
-//! spread = "households"
+//! [datasets.samn]             # only what differs from the defaults
+//! facts = "writer"
+//! write = "ridif"
 //! ```
 //!
 //! ## Two epochs, two jobs
 //!
-//! [`Doc::doc_epoch`] is a `u64` **fence**: a node persists the highest doc
+//! [`Doc::epoch`] is a `u64` **fence**: a box persists the highest record
 //! epoch it has ever seen and refuses anything lower, because without that
 //! counter the control plane has a replay attack. [`pool::head::Head::key_epoch`]
 //! is a `u8` **re-keying reserve**, always 0 today. They are named apart on
 //! purpose and are never compared.
 //!
-//! ## The default ownership rule
+//! ## Boxes, households and the tiers
 //!
-//! **Nodes own what they mint.** A dataset named `<prefix>/<service>` is
-//! owned by the node whose name is `<prefix>`; `[datasets.*]` records only
-//! the exceptions, which is what a checkout ceremony writes. A dataset with
-//! no prefix (chapter 2's `chunk`, or the deliberately global `auth`) is
-//! owned by nobody in particular and stays local — an unknown prefix means
-//! "not federated", never "refuse".
-//!
-//! ## Key tiers are key possession
+//! A box's table key is derived from its key, so no box can answer for
+//! another's identity. A **household** is the fire: a number on `facts` or
+//! `blobs` counts households, never machines, and a box that says nothing is
+//! its own. `mobile` boxes are never counted, `pin` is always extra and a
+//! blind box holds ciphertext only.
 //!
 //! | Tier | Holds | Can |
 //! |---|---|---|
-//! | [`Tier::Blind`] | doc + root pubkey | hold and verify ciphertext, serve nothing plaintext |
+//! | [`Tier::Blind`] | record + root pubkey | hold and verify ciphertext, serve nothing plaintext |
 //! | [`Tier::Member`] | + the family key | materialize, serve reads, stand by |
-//! | [`Tier::Root`] | + `K_ROOT` | mint, sign the doc |
+//! | [`Tier::Root`] | + `K_ROOT` | mint, sign the record |
 //!
-//! The doc records the tier; the keys arrive over the enrolled channel. That
+//! The record says the tier; the keys arrive over the enrolled channel. That
 //! split is what makes a semi-trusted relative's box useful without handing
 //! them the family albums — and it is why [`Doc::serving_holders`] is a
 //! different set from [`Doc::holders_of`]: durability counts every holder,
@@ -65,18 +67,19 @@
 
 use std::{
 	collections::{BTreeMap, BTreeSet},
-	fs,
+	fmt, fs,
 	path::{Path, PathBuf},
 	sync::{Arc, Mutex, MutexGuard, RwLock},
 };
 
 use pool::{
-	Node, Policy, PoolError, PoolResult, Spread,
+	Node, Policy, PoolError, PoolResult, Width,
 	head::Heads,
+	scrub::Retention,
 	seal::{Address, read_key32},
 	store::{DirLock, part_of},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::{
 	proquint::{Proquint, Quintable},
@@ -103,87 +106,114 @@ pub const DOC_FILE: &str = "doc.json";
 /// doc behind it, which would refuse the very doc that set it.
 pub const EPOCH_FILE: &str = "epoch.json";
 
-/// Holds and verifies ciphertext.
-pub const CAP_BLIND: &str = "blind";
-/// Holds the family key: materializes, serves reads.
-pub const CAP_MEMBER: &str = "member";
-/// Holds `K_ROOT`: mints and signs the doc.
-pub const CAP_ROOT: &str = "root";
-/// Drives away. **Pins hold, never count** — a mobile node is excluded from
-/// placement entirely, because a pool that believes a blob is safe and then
-/// watches it leave in a rucksack is worse than one that admits a shortfall.
-pub const CAP_MOBILE: &str = "mobile";
+// ── the record ─────────────────────────────────────────────────────────
 
-// ── the document ───────────────────────────────────────────────────────
-
-/// The federation, as one file.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
-#[serde(default)]
+/// The family, as one file.
+#[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Doc {
 	pub format: u32,
-	/// The fence. Serialized as `epoch` (that is what a human writes);
-	/// named `doc_epoch` in Rust so it can never be read as the head's
-	/// key epoch at a glance.
-	#[serde(rename = "epoch")]
-	pub doc_epoch: u64,
-	/// Node name (a proquint) → what that node is.
-	pub nodes: BTreeMap<String, NodeEntry>,
-	/// Exceptions to "nodes own what they mint". Empty is the healthy case.
+	/// The fence. Monotone: a lower one is refused by name.
+	pub epoch: u64,
+	/// The root public key, in the body as well as on the envelope, so a
+	/// record can travel as a file, a paste or a QR and still say which
+	/// family it is. Zero on a record read from before the field existed —
+	/// and on a record first boot has built but not yet signed.
+	#[serde(default, with = "ed25519_hex", skip_serializing_if = "is_zero")]
+	pub root: [u8; 32],
+	/// What every dataset gets unless its own [`DatasetEntry`] says otherwise.
+	pub dataset_defaults: DatasetPolicy,
+	/// Box name (a proquint) → what that box is.
+	pub boxes: BTreeMap<String, BoxEntry>,
+	/// Per-dataset overrides: only what differs from the defaults.
 	pub datasets: BTreeMap<String, DatasetEntry>,
-	pub policy: PolicyTable,
 }
 
-/// One enrolled node.
+fn is_zero(key: &[u8; 32]) -> bool { key.iter().all(|b| *b == 0) }
+
+/// A key in the body: `"ed25519:"` and 64 hex digits, the spelling the spec
+/// writes. The envelope's `root` is bare hex; this is the body's.
+mod ed25519_hex {
+	use serde::{Deserialize, Deserializer, Serializer, de};
+
+	pub fn serialize<S: Serializer>(key: &[u8; 32], s: S) -> Result<S::Ok, S::Error> {
+		s.serialize_str(&format!("ed25519:{}", hex::encode(key)))
+	}
+
+	pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; 32], D::Error> {
+		let text = String::deserialize(d)?;
+		let hex = text
+			.strip_prefix("ed25519:")
+			.ok_or_else(|| de::Error::custom("a key is 'ed25519:' and 64 hex digits"))?;
+		let bytes = hex::decode(hex).map_err(de::Error::custom)?;
+		bytes
+			.try_into()
+			.map_err(|_| de::Error::custom("a key is 32 bytes of hex"))
+	}
+}
+
+/// One enrolled box. Not named `Box` — that would shadow the prelude type in
+/// every signature in this module.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(default)]
-pub struct NodeEntry {
+pub struct BoxEntry {
+	/// The Ed25519 key that signs this box's heads and proves it on the wire.
+	/// The record is the CA — there is no WebPKI on this plane.
+	#[serde(with = "ed25519_hex")]
+	pub key: [u8; 32],
+	/// The unit a number on `facts` or `blobs` counts. Two copies in one
+	/// house are one fire; a box that says nothing is its own household.
+	pub household: String,
+	/// Relative share of the address space. `0` drains a box without
+	/// removing it from the family.
+	#[serde(default = "one")]
+	pub share: u32,
 	/// Where to dial it. Tried in order; a household behind NAT lists its
 	/// lasna address, exactly like a client would. The founder's is written
 	/// at epoch 1 ([`Doc::bootstrap_at`]) and a joiner posts its own with the
 	/// join, so a product join leaves a road between the two (FED-11).
-	pub addrs: Vec<String>,
-	/// The Ed25519 key that signs this node's heads and proves it on the
-	/// wire. The doc is the CA — there is no WebPKI on this plane.
-	#[serde(with = "hex::serde")]
-	pub node_pk: [u8; 32],
-	/// The unit `Spread::Households` counts. Two copies in one house are
-	/// one fire.
-	pub household: String,
-	pub caps: BTreeSet<String>,
-	/// Relative share of the address space. `0` drains a box without
-	/// removing it from the federation.
-	pub weight: u32,
-	/// Extra copies this node keeps regardless of placement.
-	pub pin: Vec<Pin>,
+	pub at: Vec<String>,
+	/// Holds `K_ROOT` and may sign a new record.
+	pub root: bool,
+	/// Holds ciphertext only: never folds, serves, writes or signs.
+	pub blind: bool,
+	/// Drives away. **Pins hold, never count** — a mobile box is excluded
+	/// from placement entirely, because a pool that believes a blob is safe
+	/// and then watches it leave in a rucksack is worse than one that admits
+	/// a shortfall.
+	pub mobile: bool,
+	/// Datasets this box keeps whole, beyond placement. The closure is
+	/// implied: a pin covers the dataset's facts, seals and the bytes they
+	/// reach.
+	pub pin: Vec<String>,
 }
 
-impl NodeEntry {
-	pub fn has(&self, cap: &str) -> bool { self.caps.contains(cap) }
-	pub fn is_mobile(&self) -> bool { self.has(CAP_MOBILE) }
+fn one() -> u32 { 1 }
 
-	/// Root implies member implies blind: a tier is what you can do, and
-	/// everything that can mint can also serve.
+impl BoxEntry {
+	pub fn is_mobile(&self) -> bool { self.mobile }
+
+	/// Root implies member; a member is simply not blind.
 	pub fn tier(&self) -> Tier {
-		if self.has(CAP_ROOT) {
+		if self.root {
 			Tier::Root
-		} else if self.has(CAP_MEMBER) {
-			Tier::Member
-		} else {
+		} else if self.blind {
 			Tier::Blind
+		} else {
+			Tier::Member
 		}
 	}
 
-	/// Can this node hand a browser plaintext? A blind holder must refuse
+	/// Can this box hand a browser plaintext? A blind holder must refuse
 	/// even if asked — it holds only ciphertext anyway, so this is defense
 	/// in depth rather than the only guard.
-	pub fn serves(&self) -> bool { self.tier() >= Tier::Member }
+	pub fn serves(&self) -> bool { !self.blind }
 
-	/// This node as a placement candidate.
+	/// This box as a placement candidate.
 	pub fn as_node(&self) -> Node {
 		Node {
-			key: self.node_pk,
+			key: self.key,
 			household: self.household.clone(),
-			weight: self.weight,
+			share: self.share,
 		}
 	}
 }
@@ -200,58 +230,136 @@ pub enum Tier {
 impl Tier {
 	pub fn as_str(&self) -> &'static str {
 		match self {
-			Self::Blind => CAP_BLIND,
-			Self::Member => CAP_MEMBER,
-			Self::Root => CAP_ROOT,
+			Self::Blind => "blind",
+			Self::Member => "member",
+			Self::Root => "root",
 		}
 	}
 }
 
-/// A reachability closure a node keeps extra copies of. Always extra copies,
-/// never trusted for K.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+/// The record's per-dataset policy, four fields.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(default)]
-pub struct Pin {
-	pub dataset: String,
-	/// Follow references out of the dataset (chunks → the media they
-	/// embed), so a pin is a closure rather than a file list.
-	pub closure: bool,
+pub struct DatasetPolicy {
+	/// How widely the dataset's facts replicate, counted in households.
+	pub facts: Width,
+	/// How widely the dataset's bytes are placed, counted in households.
+	pub blobs: Width,
+	/// Who may write the dataset.
+	pub write: Write,
+	/// How long seals are kept.
+	pub history: Retention,
 }
 
-/// An exception to the default ownership rule, and optionally to the
-/// default policy.
+impl Default for DatasetPolicy {
+	/// The seamless defaults: facts everywhere, bytes on two households, any
+	/// member may write, ninety daily seals then twelve monthly ones.
+	fn default() -> Self {
+		Self {
+			facts: Width::Everywhere,
+			blobs: Width::default(),
+			write: Write::Member,
+			history: Retention::default(),
+		}
+	}
+}
+
+impl DatasetPolicy {
+	/// The pool's half of this policy — placement and retention know the
+	/// bytes, not the log.
+	pub fn pool(&self) -> Policy {
+		Policy {
+			blobs: self.blobs,
+			history: self.history,
+		}
+	}
+}
+
+/// Who may write a dataset.
+///
+/// TOML: `"member"` | `"root"` | `"name"` | `["a", "b"]`. Several writers
+/// merge; one writer is one history, that box's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Write {
+	/// Any box that holds the family key — root implies member, and a blind
+	/// box never writes.
+	Member,
+	/// Only boxes that hold the root key.
+	Root,
+	/// Exactly these boxes.
+	Boxes(Vec<String>),
+}
+
+impl Default for Write {
+	fn default() -> Self { Self::Member }
+}
+
+impl Serialize for Write {
+	fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+		match self {
+			Self::Member => s.serialize_str("member"),
+			Self::Root => s.serialize_str("root"),
+			Self::Boxes(names) if names.len() == 1 => s.serialize_str(&names[0]),
+			Self::Boxes(names) => names.serialize(s),
+		}
+	}
+}
+
+impl<'de> Deserialize<'de> for Write {
+	fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+		struct V;
+		impl<'de> de::Visitor<'de> for V {
+			type Value = Write;
+			fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+				f.write_str("\"member\", \"root\", a box name or a list of names")
+			}
+			fn visit_str<E: de::Error>(self, v: &str) -> Result<Write, E> {
+				match v {
+					"member" => Ok(Write::Member),
+					"root" => Ok(Write::Root),
+					name => Ok(Write::Boxes(vec![name.to_string()])),
+				}
+			}
+			fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Write, A::Error> {
+				let mut names = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+				while let Some(name) = seq.next_element::<String>()? {
+					names.push(name);
+				}
+				Ok(Write::Boxes(names))
+			}
+		}
+		d.deserialize_any(V)
+	}
+}
+
+/// Per-dataset overrides: a dataset names only what differs from
+/// [`Doc::dataset_defaults`], so every field is optional.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 #[serde(default)]
 pub struct DatasetEntry {
-	/// The node name that holds the pen. Empty means "no exception,
-	/// only a policy override".
-	pub owner: String,
-	pub policy: Option<Policy>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
-#[serde(default)]
-pub struct PolicyTable {
-	pub default: Policy,
+	pub facts: Option<Width>,
+	pub blobs: Option<Width>,
+	pub write: Option<Write>,
+	pub history: Option<Retention>,
 }
 
 impl Doc {
-	/// "A federation of one," in fact rather than in spirit: epoch 1, this
-	/// node, root tier. First boot writes this so that every mechanism
-	/// downstream — routing, placement, fencing — has a doc to read from
-	/// the very first second, and joining a second node is a diff.
+	/// A family of one, in fact rather than in spirit: epoch 1, this box,
+	/// root. First boot writes this so that every mechanism downstream —
+	/// routing, placement, fencing — has a record to read from the very first
+	/// second, and joining a second box is a diff.
 	///
 	/// This one is for a box that knows no address of its own. A box that
 	/// does — first boot, from `TALEBOX_ADDR` or the door it is bound to —
-	/// writes it in with [`Doc::bootstrap_at`], so the second node has a
-	/// road to dial the day it joins.
-	pub fn bootstrap(name: &str, node_pk: [u8; 32], household: &str) -> Self {
-		Self::bootstrap_at(name, node_pk, household, vec![])
+	/// writes it in with [`Doc::bootstrap_at`], so the second box has a road
+	/// to dial the day it joins.
+	pub fn bootstrap(name: &str, key: [u8; 32], household: &str) -> Self {
+		Self::bootstrap_at(name, key, household, vec![])
 	}
 
 	/// [`Doc::bootstrap`], with the founder's own address written in.
 	///
-	/// A doc whose entries all list no address is a doc nobody dials from
+	/// A record whose boxes all list no address is a record nobody dials from
 	/// (`talebox`'s `fed::should_dial`). The join ceremony used to leave both
 	/// entries that way — this wrote none, the joiner posted `addrs: []` —
 	/// so no wire, nor anything that rides one, the family key included,
@@ -259,54 +367,54 @@ impl Doc {
 	/// founder's address is known at first boot, so it goes in at epoch 1.
 	pub fn bootstrap_at(
 		name: &str,
-		node_pk: [u8; 32],
+		key: [u8; 32],
 		household: &str,
-		addrs: Vec<String>,
+		at: Vec<String>,
 	) -> Self {
-		let mut nodes = BTreeMap::new();
-		nodes.insert(name.to_string(), NodeEntry {
-			addrs,
-			node_pk,
+		let mut boxes = BTreeMap::new();
+		boxes.insert(name.to_string(), BoxEntry {
+			key,
 			household: household.to_string(),
-			caps: [CAP_MEMBER, CAP_ROOT]
-				.iter()
-				.map(|s| s.to_string())
-				.collect(),
-			weight: 1,
+			share: 1,
+			at,
+			root: true,
+			blind: false,
+			mobile: false,
 			pin: vec![],
 		});
 		Self {
 			format: DOC_FORMAT,
-			doc_epoch: 1,
-			nodes,
+			epoch: 1,
+			root: [0u8; 32],
+			dataset_defaults: DatasetPolicy::default(),
+			boxes,
 			datasets: BTreeMap::new(),
-			policy: PolicyTable::default(),
 		}
 	}
 
-	/// The name a node key answers to: **one quint**, derived from its public
+	/// The name a box key answers to: **one quint**, derived from its public
 	/// key.
 	///
 	/// One quint and not two, because this name becomes the first quint of
-	/// every ID that node mints (`tuvok-babab`) and the front door's routing
+	/// every ID that box mints (`tuvok-babab`) and the front door's routing
 	/// rule is "read the first quint". Deterministic, so a box names itself
-	/// with no ceremony; a collision between two nodes is refused at signing
+	/// with no ceremony; a collision between two boxes is refused at signing
 	/// time ([`Doc::check`]) rather than tolerated.
-	pub fn node_name(node_pk: &[u8; 32]) -> String {
+	pub fn node_name(key: &[u8; 32]) -> String {
 		let mut head = [0u8; 2];
-		head.copy_from_slice(&node_pk[..2]);
+		head.copy_from_slice(&key[..2]);
 		Proquint::from(u16::from_be_bytes(head)).to_quint()
 	}
 
-	pub fn node(&self, name: &str) -> Option<&NodeEntry> { self.nodes.get(name) }
+	pub fn node(&self, name: &str) -> Option<&BoxEntry> { self.boxes.get(name) }
 
 	/// Who is this key? The wire's handshake question, and the one that
 	/// makes an unenrolled peer a refusal rather than a stranger.
-	pub fn node_by_key(&self, node_pk: &[u8; 32]) -> Option<(&str, &NodeEntry)> {
+	pub fn node_by_key(&self, key: &[u8; 32]) -> Option<(&str, &BoxEntry)> {
 		self
-			.nodes
+			.boxes
 			.iter()
-			.find(|(_, e)| &e.node_pk == node_pk)
+			.find(|(_, e)| &e.key == key)
 			.map(|(n, e)| (n.as_str(), e))
 	}
 
@@ -317,118 +425,163 @@ impl Doc {
 	/// however healthy both boxes are — the state every product join left a
 	/// fresh household in before FED-11.
 	pub fn wire_between(&self, a: &str, b: &str) -> bool {
-		let listed = |name: &str| self.node(name).is_some_and(|e| !e.addrs.is_empty());
+		let listed = |name: &str| self.node(name).is_some_and(|e| !e.at.is_empty());
 		a != b && (listed(a) || listed(b))
 	}
 
-	/// Every enrolled node key — what [`pool::head::Heads`] verifies against
-	/// once a doc exists.
-	pub fn enrolled(&self) -> Vec<[u8; 32]> {
-		self.nodes.values().map(|e| e.node_pk).collect()
-	}
+	/// Every enrolled key — what [`pool::head::Heads`] verifies against once
+	/// a record exists.
+	pub fn enrolled(&self) -> Vec<[u8; 32]> { self.boxes.values().map(|e| e.key).collect() }
 
 	/// Ownership as plain data, for [`pool::head::Heads::bind_owners`]:
-	/// node-name → key, plus the dataset → owner-name exceptions. `pool`
+	/// box-name → key, plus the dataset → writer-name overrides. `pool`
 	/// cannot see a `Doc` — the dependency points the other way — so this
-	/// is the shape the doc's [`Doc::owner_of`] rule travels down in.
+	/// is the shape the record's [`Doc::owner_of`] rule travels down in.
 	pub fn owner_maps(&self) -> (BTreeMap<String, [u8; 32]>, BTreeMap<String, String>) {
 		let keys = self
-			.nodes
+			.boxes
 			.iter()
-			.map(|(name, e)| (name.clone(), e.node_pk))
+			.map(|(name, e)| (name.clone(), e.key))
 			.collect();
 		let overrides = self
 			.datasets
-			.iter()
-			.filter(|(_, e)| !e.owner.is_empty())
-			.map(|(dataset, e)| (dataset.clone(), e.owner.clone()))
+			.keys()
+			.filter_map(|dataset| {
+				self
+					.single_writer(dataset)
+					.map(|writer| (dataset.clone(), writer.to_string()))
+			})
 			.collect();
 		(keys, overrides)
 	}
 
-	/// **Nodes own what they mint.** The exception table wins; then the
-	/// prefix rule; then nobody, which means local.
+	/// **Who holds the pen, as a routing answer.** The compatibility half of
+	/// the retired prefix rule, kept this wave: a dataset whose effective
+	/// `write` names exactly one box is that box's; everything else falls
+	/// back to the first quint of the name.
 	pub fn owner_of(&self, dataset: &str) -> Option<&str> {
-		if let Some(entry) = self.datasets.get(dataset) {
-			if !entry.owner.is_empty() {
-				return self
-					.nodes
-					.get_key_value(&entry.owner)
-					.map(|(n, _)| n.as_str());
-			}
+		if let Some(writer) = self.single_writer(dataset) {
+			return Some(writer);
 		}
 		self.owner_of_prefix(Heads::prefix_of(dataset)?)
 	}
 
 	/// The routing question, asked of an ID rather than a dataset: the first
-	/// quint of `babab-dabab` names a node, or it doesn't and the resource
+	/// quint of `babab-dabab` names a box, or it doesn't and the resource
 	/// is ours.
 	pub fn owner_of_prefix(&self, prefix: &str) -> Option<&str> {
-		self.nodes.get_key_value(prefix).map(|(n, _)| n.as_str())
+		self.boxes.get_key_value(prefix).map(|(n, _)| n.as_str())
 	}
 
 	/// Is `me` allowed to write this dataset? The one question
-	/// `common::fenced` asks. An unowned dataset is writable — a federation
-	/// of one owns nothing by prefix and must keep working.
+	/// `common::fenced` asks, and the effective `write` is the whole answer:
+	/// a member is enrolled and not blind, a root is enrolled, root and not
+	/// blind, and a named writer is exactly the box named.
 	pub fn writable_by(&self, dataset: &str, me: &str) -> bool {
-		match self.owner_of(dataset) {
-			Some(owner) => owner == me,
-			None => true,
+		match self.policy_for(dataset).write {
+			Write::Member => self.boxes.get(me).is_some_and(|e| !e.blind),
+			Write::Root => self.boxes.get(me).is_some_and(|e| e.root && !e.blind),
+			Write::Boxes(names) => names.iter().any(|name| name == me),
 		}
 	}
 
-	pub fn policy_for(&self, dataset: &str) -> &Policy {
+	/// The dataset's effective policy: its own overrides on top of
+	/// [`Doc::dataset_defaults`].
+	pub fn policy_for(&self, dataset: &str) -> DatasetPolicy {
+		let entry = self.datasets.get(dataset);
+		DatasetPolicy {
+			facts: entry
+				.and_then(|e| e.facts)
+				.unwrap_or(self.dataset_defaults.facts),
+			blobs: entry
+				.and_then(|e| e.blobs)
+				.unwrap_or(self.dataset_defaults.blobs),
+			write: self.write_for(dataset).clone(),
+			history: entry
+				.and_then(|e| e.history)
+				.unwrap_or(self.dataset_defaults.history),
+		}
+	}
+
+	/// The dataset's effective `write`, by reference.
+	fn write_for(&self, dataset: &str) -> &Write {
 		self
 			.datasets
 			.get(dataset)
-			.and_then(|d| d.policy.as_ref())
-			.unwrap_or(&self.policy.default)
+			.and_then(|e| e.write.as_ref())
+			.unwrap_or(&self.dataset_defaults.write)
 	}
 
-	/// Everyone eligible to be *counted* toward K: enrolled, weighted, and
+	/// The box name an effective `write` names, when it names exactly one.
+	fn single_writer(&self, dataset: &str) -> Option<&str> {
+		match self.write_for(dataset) {
+			Write::Boxes(names) if names.len() == 1 => Some(names[0].as_str()),
+			_ => None,
+		}
+	}
+
+	/// Everyone eligible to be *counted* toward K: enrolled, sharing, and
 	/// not driving away.
 	pub fn placement_nodes(&self) -> Vec<Node> {
 		self
-			.nodes
+			.boxes
 			.values()
-			.filter(|e| !e.is_mobile() && e.weight > 0)
-			.map(NodeEntry::as_node)
+			.filter(|e| !e.is_mobile() && e.share > 0)
+			.map(BoxEntry::as_node)
 			.collect()
 	}
 
-	/// The top-K holders for one blob under one dataset's policy — the one
-	/// implementation of "where does this go", which [`pool::Pool::ensure_durable`]
-	/// reaches through [`pool::rendezvous`]. Every node computes the same
-	/// answer from the same doc, which is what makes this coordinator-free.
-	pub fn holders_of(&self, address: &Address, dataset: &str) -> Vec<(&str, &NodeEntry)> {
+	/// The holders for one blob under one dataset's effective `blobs` width —
+	/// the one implementation of "where does this go", which
+	/// [`pool::Pool::ensure_durable`] reaches through [`pool::rendezvous`].
+	/// Every box computes the same answer from the same record, which is what
+	/// makes this coordinator-free.
+	pub fn holders_of(&self, address: &Address, dataset: &str) -> Vec<(&str, &BoxEntry)> {
 		let policy = self.policy_for(dataset);
 		let candidates = self.placement_nodes();
 		let mut out = vec![];
-		let mut used: BTreeSet<&str> = BTreeSet::new();
-		for node in pool::rendezvous(address, &candidates) {
-			if out.len() >= policy.copies {
-				break;
-			}
-			let Some((name, entry)) = self.node_by_key(&node.key) else {
-				continue;
-			};
-			if policy.spread == Spread::Households && !used.insert(&entry.household) {
-				continue;
-			}
-			out.push((name, entry));
+		match policy.blobs {
+			Width::Writer => {
+				let Some(writer) = self.single_writer(dataset) else {
+					return out;
+				};
+				if let Some((name, entry)) = self
+					.boxes
+					.get_key_value(writer)
+					.filter(|(_, e)| !e.is_mobile() && e.share > 0)
+				{
+					out.push((name.as_str(), entry));
+				}
+			},
+			width => {
+				let wanted = width.wanted(&candidates);
+				let mut used: BTreeSet<&str> = BTreeSet::new();
+				for node in pool::rendezvous(address, &candidates) {
+					if out.len() >= wanted {
+						break;
+					}
+					let Some((name, entry)) = self.node_by_key(&node.key) else {
+						continue;
+					};
+					if !used.insert(&entry.household) {
+						continue;
+					}
+					out.push((name, entry));
+				}
+			},
 		}
 		out
 	}
 
-	/// The client-facing 307 set: the member-tier subset of a blob's
-	/// holders. Serving means unsealing, so a blind holder is never in it —
+	/// The client-facing 307 set: the holders that can hand a browser
+	/// plaintext. Serving means unsealing, so a blind holder is never in it —
 	/// durability placement counts every holder, serving placement counts
 	/// keys.
 	pub fn serving_holders(
 		&self,
 		address: &Address,
 		dataset: &str,
-	) -> Vec<(&str, &NodeEntry)> {
+	) -> Vec<(&str, &BoxEntry)> {
 		self
 			.holders_of(address, dataset)
 			.into_iter()
@@ -436,112 +589,378 @@ impl Doc {
 			.collect()
 	}
 
-	pub fn members(&self) -> Vec<(&str, &NodeEntry)> { self.with_tier(Tier::Member) }
-
-	/// Nodes that hold ciphertext and nothing else. Named for the ceremony
-	/// that creates them: if you wouldn't hand them the family albums,
-	/// invite their node as a blind holder.
-	pub fn blind_holders(&self) -> Vec<(&str, &NodeEntry)> {
+	/// Every box that holds the family key: root implies member, and a
+	/// member is simply not blind.
+	pub fn members(&self) -> Vec<(&str, &BoxEntry)> {
 		self
-			.nodes
+			.boxes
 			.iter()
-			.filter(|(_, e)| e.tier() == Tier::Blind)
+			.filter(|(_, e)| !e.blind)
 			.map(|(n, e)| (n.as_str(), e))
 			.collect()
 	}
 
-	fn with_tier(&self, least: Tier) -> Vec<(&str, &NodeEntry)> {
+	/// Boxes that hold ciphertext and nothing else. Named for the ceremony
+	/// that creates them: if you wouldn't hand them the family albums,
+	/// invite their box as a blind holder.
+	pub fn blind_holders(&self) -> Vec<(&str, &BoxEntry)> {
 		self
-			.nodes
+			.boxes
 			.iter()
-			.filter(|(_, e)| e.tier() >= least)
+			.filter(|(_, e)| e.blind)
 			.map(|(n, e)| (n.as_str(), e))
 			.collect()
 	}
 
 	/// Everything that must be true before a signature is worth putting on
-	/// this. Checked at sign time *and* at verify time: a doc is only as
+	/// this. Checked at sign time *and* at verify time: a record is only as
 	/// good as its weakest reader.
 	pub fn check(&self) -> PoolResult<()> {
 		if self.format > DOC_FORMAT {
 			return Err(PoolError::FromTheFuture {
-				what: "placement doc",
+				what: "record",
 				found: self.format,
 				understood: DOC_FORMAT,
 			});
 		}
-		if self.doc_epoch == 0 {
+		if self.epoch == 0 {
 			return Err(PoolError::Format(
-				"A placement doc's epoch starts at 1; 0 is the absence of one".into(),
+				"A record's epoch starts at 1; 0 is the absence of one".into(),
 			));
 		}
-		if self.nodes.is_empty() {
+		if self.boxes.is_empty() {
 			return Err(PoolError::Format(
-				"A placement doc with no nodes decides nothing".into(),
+				"A record with no boxes decides nothing".into(),
 			));
 		}
 		let mut keys: BTreeSet<[u8; 32]> = BTreeSet::new();
-		for (name, entry) in &self.nodes {
-			// Node names are the prefix half of every ID they mint, so the
+		let mut live_root = false;
+		let mut dialable = false;
+		for (name, entry) in &self.boxes {
+			// Box names are the prefix half of every ID they mint, so the
 			// grammar is closed on both ends: quints here, `[a-z0-9_]` there.
 			if u16::from_quint(name).is_err() {
 				return Err(PoolError::Format(format!(
-					"Node name '{name}' is not one proquint \u{2014} a node name is the \
+					"Box name '{name}' is not one proquint \u{2014} a box name is the \
 					 first quint of every ID it mints"
 				)));
 			}
-			// …and not just any quint: the one its key derives. A doc that
-			// names a key off its key would route another node's IDs to it.
-			let derived = Self::node_name(&entry.node_pk);
+			// …and not just any quint: the one its key derives. A record that
+			// names a key off its key would route another box's IDs to it.
+			let derived = Self::node_name(&entry.key);
 			if *name != derived {
 				return Err(PoolError::Format(format!(
-					"Node '{name}' doesn't match its key, which derives '{derived}' \
-					 \u{2014} a node's name is derived from its node key"
+					"Box '{name}' doesn't match its key, which derives '{derived}' \
+					 \u{2014} a box's name is derived from its key"
 				)));
 			}
 			if entry.household.is_empty() {
 				return Err(PoolError::Format(format!(
-					"Node '{name}' has no household, so `spread` can't count it"
+					"Box '{name}' has no household, so a count can't count it"
 				)));
 			}
-			if !keys.insert(entry.node_pk) {
+			if !keys.insert(entry.key) {
 				return Err(PoolError::Format(format!(
-					"Node '{name}' shares a node key with another node"
+					"Box '{name}' shares a key with another box"
 				)));
 			}
-			for cap in &entry.caps {
-				if ![CAP_BLIND, CAP_MEMBER, CAP_ROOT, CAP_MOBILE].contains(&cap.as_str()) {
+			if entry.root && entry.blind {
+				return Err(PoolError::Format(format!(
+					"Box '{name}' is blind and root \u{2014} the root key never lives on a \
+					 blind box"
+				)));
+			}
+			live_root |= entry.root;
+			// A box anyone can dial: the record can point at it, and it can
+			// serve what it is pointed at.
+			dialable |= !entry.blind && !entry.at.is_empty();
+			for pin in &entry.pin {
+				Heads::check_name(pin)?;
+			}
+		}
+		if !live_root {
+			return Err(PoolError::Format(
+				"A record with no root box can never be signed again".into(),
+			));
+		}
+		if !dialable {
+			return Err(PoolError::Format(
+				"A record needs one box anyone can dial \u{2014} with an address and not \
+				 blind \u{2014} or nothing reaches the family"
+					.into(),
+			));
+		}
+		// The defaults apply to every dataset that says nothing, so they have
+		// to be sane on their own.
+		self.check_dataset("the defaults", &self.dataset_defaults)?;
+		for dataset in self.datasets.keys() {
+			Heads::check_name(dataset)?;
+			self.check_dataset(dataset, &self.policy_for(dataset))?;
+		}
+		Ok(())
+	}
+
+	/// The two rules a dataset's effective policy must pass: every named
+	/// writer is a box, and none of them is blind; a `writer` width names
+	/// exactly one.
+	fn check_dataset(&self, what: &str, policy: &DatasetPolicy) -> PoolResult<()> {
+		if let Write::Boxes(names) = &policy.write {
+			for name in names {
+				let Some(writer) = self.boxes.get(name) else {
 					return Err(PoolError::Format(format!(
-						"Node '{name}' has an unknown cap '{cap}'"
+						"{what} is written by '{name}', which is not a box in this record"
+					)));
+				};
+				if writer.blind {
+					return Err(PoolError::Format(format!(
+						"{what} names blind box '{name}' as a writer \u{2014} a blind box never \
+						 writes"
 					)));
 				}
 			}
-			for pin in &entry.pin {
-				Heads::check_name(&pin.dataset)?;
-			}
 		}
-		for (dataset, entry) in &self.datasets {
-			Heads::check_name(dataset)?;
-			if !entry.owner.is_empty() && !self.nodes.contains_key(&entry.owner) {
-				return Err(PoolError::Format(format!(
-					"Dataset '{dataset}' is owned by '{}', which is not a node in \
-					 this doc",
-					entry.owner
-				)));
-			}
+		if !matches!(policy.facts, Width::Writer) && !matches!(policy.blobs, Width::Writer) {
+			return Ok(());
 		}
-		Ok(())
+		if matches!(&policy.write, Write::Boxes(names) if names.len() == 1) {
+			return Ok(());
+		}
+		Err(PoolError::Format(format!(
+			"{what} asks for `writer` replication without naming exactly one writer"
+		)))
 	}
 
 	pub fn to_toml(&self) -> PoolResult<String> {
 		toml::to_string_pretty(self).map_err(|e| PoolError::Format(format!("doc: {e}")))
 	}
 
+	/// Parses a record — today's spelling or the new one.
+	///
+	/// A body that still says `nodes` (or `policy` with no `boxes`) is read
+	/// through the old mirror and normalized; everything else is the new
+	/// shape. `check` runs either way, and `to_toml` writes only the new
+	/// spelling, so a box is never asked to re-sign just to boot.
 	pub fn from_toml(text: &str) -> PoolResult<Self> {
-		let doc: Self =
+		let value: toml::Value =
 			toml::from_str(text).map_err(|e| PoolError::Format(format!("doc: {e}")))?;
+		let old = value.get("nodes").is_some()
+			|| (value.get("policy").is_some() && value.get("boxes").is_none());
+		let doc = if old {
+			OldDoc::deserialize(value)
+				.map_err(|e| PoolError::Format(format!("doc: {e}")))?
+				.normalize()
+		} else {
+			NewDoc::deserialize(value)
+				.map_err(|e| PoolError::Format(format!("doc: {e}")))?
+				.normalize()
+		};
 		doc.check()?;
 		Ok(doc)
+	}
+}
+
+impl<'de> Deserialize<'de> for Doc {
+	fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+		Ok(NewDoc::deserialize(d)?.normalize())
+	}
+}
+
+// ── the transition reader ──────────────────────────────────────────────
+
+/// The new spelling, one step away from [`Doc`]: `household` is optional
+/// here so a box that says nothing can be given its own name, which needs
+/// the table key — something a field deserializer never sees.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct NewDoc {
+	format: u32,
+	epoch: u64,
+	#[serde(with = "ed25519_hex")]
+	root: [u8; 32],
+	dataset_defaults: DatasetPolicy,
+	boxes: BTreeMap<String, NewBox>,
+	datasets: BTreeMap<String, DatasetEntry>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct NewBox {
+	#[serde(with = "ed25519_hex")]
+	key: [u8; 32],
+	household: Option<String>,
+	#[serde(default = "one")]
+	share: u32,
+	at: Vec<String>,
+	root: bool,
+	blind: bool,
+	mobile: bool,
+	pin: Vec<String>,
+}
+
+impl NewDoc {
+	fn normalize(self) -> Doc {
+		let boxes = self
+			.boxes
+			.into_iter()
+			.map(|(name, b)| {
+				// A box that says nothing is its own household; an explicitly
+				// empty word stays empty, and `check` refuses it.
+				let household = b.household.unwrap_or_else(|| name.clone());
+				(name, BoxEntry {
+					key: b.key,
+					household,
+					share: b.share,
+					at: b.at,
+					root: b.root,
+					blind: b.blind,
+					mobile: b.mobile,
+					pin: b.pin,
+				})
+			})
+			.collect();
+		Doc {
+			format: self.format,
+			epoch: self.epoch,
+			root: self.root,
+			dataset_defaults: self.dataset_defaults,
+			boxes,
+			datasets: self.datasets,
+		}
+	}
+}
+
+/// Today's spelling, as a private mirror: `Doc` itself no longer has these
+/// field names, and the only thing that ever sees them is this reader.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct OldDoc {
+	format: u32,
+	epoch: u64,
+	nodes: BTreeMap<String, OldNode>,
+	datasets: BTreeMap<String, OldDataset>,
+	policy: OldPolicyTable,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct OldNode {
+	addrs: Vec<String>,
+	#[serde(with = "hex::serde")]
+	node_pk: [u8; 32],
+	household: String,
+	caps: BTreeSet<String>,
+	weight: u32,
+	pin: Vec<OldPin>,
+}
+
+/// Only the dataset name survives: a pin's closure is implied now.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct OldPin {
+	dataset: String,
+}
+
+#[derive(Deserialize)]
+#[serde(default)]
+struct OldPolicy {
+	copies: usize,
+	keep: Retention,
+}
+
+impl Default for OldPolicy {
+	fn default() -> Self {
+		Self {
+			copies: 2,
+			keep: Retention::default(),
+		}
+	}
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct OldPolicyTable {
+	default: OldPolicy,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct OldDataset {
+	owner: String,
+	policy: Option<OldPolicy>,
+}
+
+impl OldDoc {
+	fn normalize(self) -> Doc {
+		let boxes: BTreeMap<String, BoxEntry> = self
+			.nodes
+			.into_iter()
+			.map(|(name, n)| {
+				let household = if n.household.is_empty() {
+					name.clone()
+				} else {
+					n.household
+				};
+				// `caps = ["member", "root", "blind", "mobile"]` becomes three
+				// booleans; "member" is the absence of blind.
+				let entry = BoxEntry {
+					key: n.node_pk,
+					household,
+					share: n.weight,
+					at: n.addrs,
+					root: n.caps.contains("root"),
+					blind: n.caps.contains("blind"),
+					mobile: n.caps.contains("mobile"),
+					pin: n.pin.into_iter().map(|p| p.dataset).collect(),
+				};
+				(name, entry)
+			})
+			.collect();
+		let datasets = self
+			.datasets
+			.into_iter()
+			.map(|(key, d)| {
+				// `[datasets."tuvok/chunk"]` becomes `[datasets.chunk]`, with
+				// `write` carrying the box rather than the name.
+				let (prefix, name) = match key.split_once('/') {
+					Some((prefix, name)) => (Some(prefix), name.to_string()),
+					None => (None, key),
+				};
+				// An explicit owner wins; otherwise the prefix names the box
+				// that minted it, if it is a box at all.
+				let write = if !d.owner.is_empty() {
+					Some(Write::Boxes(vec![d.owner]))
+				} else {
+					prefix
+						.filter(|p| boxes.contains_key(*p))
+						.map(|p| Write::Boxes(vec![p.to_string()]))
+				};
+				// `copies` was always the bytes' count, never the log's, and
+				// `spread` is gone: a count means households now.
+				let (blobs, history) = match d.policy {
+					Some(p) => (Some(Width::Count(p.copies)), Some(p.keep)),
+					None => (None, None),
+				};
+				(name, DatasetEntry {
+					facts: None,
+					blobs,
+					write,
+					history,
+				})
+			})
+			.collect();
+		Doc {
+			format: self.format,
+			epoch: self.epoch,
+			root: [0u8; 32],
+			dataset_defaults: DatasetPolicy {
+				facts: Width::Everywhere,
+				blobs: Width::Count(self.policy.default.copies),
+				write: Write::Member,
+				history: self.policy.default.keep,
+			},
+			boxes,
+			datasets,
+		}
 	}
 }
 
@@ -572,13 +991,18 @@ impl SignedDoc {
 		out
 	}
 
-	/// Signs `doc` as it stands. The epoch is the caller's to set — see
-	/// [`Fed::sign`], which is the only thing that should bump it.
+	/// Signs `doc` as it stands, stamping the body with the root key first.
+	/// The epoch is the caller's to set — see [`Fed::sign`], which is the only
+	/// thing that should bump it.
 	///
 	/// Refuses a doc the wire can't carry ([`SignedDoc::fits_the_wire`]),
 	/// so the ceiling is met at the click, the `doc sign` or the ceremony —
 	/// never in a peer's log after the signature is already in force here.
 	pub fn sign(root: &pool::release::RootKey, doc: &Doc) -> PoolResult<Self> {
+		// Stamped before the check and the signature, never after: a body
+		// signed with a zero or stale `root` would name a family it isn't.
+		let mut doc = doc.clone();
+		doc.root = root.public();
 		doc.check()?;
 		let text = doc.to_toml()?;
 		let sig = root.sign_bytes(&Self::signing_payload(&text));
@@ -608,24 +1032,25 @@ impl SignedDoc {
 	fn fits_the_wire(&self) -> PoolResult<()> {
 		let bytes = self.wire_bytes()?;
 		if bytes > WIRE_MAX_BYTES {
-			let nodes = self.parse().map(|d| d.nodes.len()).unwrap_or(0);
+			let boxes = self.parse().map(|d| d.boxes.len()).unwrap_or(0);
 			return Err(PoolError::Refused(format!(
-				"This doc is {bytes} bytes signed and a peer takes at most \
-				 {WIRE_MAX_BYTES} \u{2014} {nodes} nodes is too many for one doc. Drop a \
-				 node or shorten some addrs, then sign again."
+				"This record is {bytes} bytes signed and a peer takes at most \
+				 {WIRE_MAX_BYTES} \u{2014} {boxes} boxes is too many for one record. Drop a \
+				 box or shorten some addresses, then sign again."
 			)));
 		}
 		Ok(())
 	}
 
 	/// Checks the signature against the root key the *caller* trusts, not
-	/// the one the envelope carries, then parses. A doc is only ever as
-	/// good as the key you already had a reason to believe.
+	/// the one the envelope carries, then parses. A record is only ever as
+	/// good as the key you already had a reason to believe — and a body that
+	/// names a root of its own must name the same one.
 	pub fn verify(&self, root: &[u8; 32]) -> PoolResult<Doc> {
 		use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 		if self.root != *root {
 			return Err(PoolError::Signature(
-				"Placement doc signed by a key that isn't this federation's root",
+				"Record signed by a key that isn't this family's root",
 			));
 		}
 		let key = VerifyingKey::from_bytes(root)
@@ -635,8 +1060,16 @@ impl SignedDoc {
 				&Self::signing_payload(&self.doc),
 				&Signature::from_bytes(&self.sig),
 			)
-			.map_err(|_| PoolError::Signature("Placement doc signature does not verify"))?;
-		Doc::from_toml(&self.doc)
+			.map_err(|_| PoolError::Signature("Record signature does not verify"))?;
+		let doc = Doc::from_toml(&self.doc)?;
+		// A body from before the field existed has no root and keeps
+		// verifying; a body that names one has to name this one.
+		if !is_zero(&doc.root) && doc.root != *root {
+			return Err(PoolError::Signature(
+				"Record carries a root key that isn't the one that signed it",
+			));
+		}
+		Ok(doc)
 	}
 
 	/// Parses without verifying — for `doc show` on a box that has no root
@@ -891,7 +1324,7 @@ impl Fed {
 			.and_then(|t| serde_json::from_str::<EpochFile>(&t).ok())
 			.map(|e| e.epoch)
 			.unwrap_or(0);
-		filed.max(self.doc().map(|d| d.doc_epoch).unwrap_or(0))
+		filed.max(self.doc().map(|d| d.epoch).unwrap_or(0))
 	}
 
 	/// Verify, fence, persist, adopt. The one door a doc comes in through,
@@ -949,13 +1382,13 @@ impl Fed {
 	fn accept_held(&self, signed: &SignedDoc) -> PoolResult<Arc<Doc>> {
 		let doc = signed.verify(&self.root)?;
 		let seen = self.seen_epoch();
-		if doc.doc_epoch < seen {
+		if doc.epoch < seen {
 			return Err(PoolError::StaleSeq {
 				have: seen,
-				got: doc.doc_epoch,
+				got: doc.epoch,
 			});
 		}
-		if doc.doc_epoch == seen && seen > 0 {
+		if doc.epoch == seen && seen > 0 {
 			match self.signed()? {
 				Some(mine) if mine == *signed => return Ok(Arc::new(doc)),
 				Some(mine) => {
@@ -974,9 +1407,7 @@ impl Fed {
 			}
 		}
 		write_json(&self.doc_path(), signed)?;
-		write_json(&self.epoch_path(), &EpochFile {
-			epoch: doc.doc_epoch,
-		})?;
+		write_json(&self.epoch_path(), &EpochFile { epoch: doc.epoch })?;
 		let doc = Arc::new(doc);
 		if let Ok(mut slot) = self.current.write() {
 			*slot = Some(doc.clone());
@@ -993,7 +1424,7 @@ impl Fed {
 	/// bumps an epoch — the click in auth's admin, the `doc sign` on the
 	/// command line, and the join ceremony all land here.
 	///
-	/// `doc.doc_epoch` is read as the **base** the edit was made from, and
+	/// `doc.epoch` is read as the **base** the edit was made from, and
 	/// an edit whose base has since moved is refused rather than signed
 	/// over the change it never saw: two approvals that both read epoch N
 	/// would otherwise both land, and the second would quietly drop the
@@ -1010,18 +1441,18 @@ impl Fed {
 		}
 		let _hold = self.hold()?;
 		if let Some(in_force) = self.signed()?.map(|s| s.epoch()).transpose()? {
-			if doc.doc_epoch != 0 && doc.doc_epoch < in_force {
+			if doc.epoch != 0 && doc.epoch < in_force {
 				return Err(PoolError::Refused(format!(
-					"The placement doc moved to epoch {in_force} while this change was \
-					 being made (it started from epoch {}). Start again from the doc \
-					 in force.",
-					doc.doc_epoch
+					"The record moved to epoch {in_force} while this change was being \
+					 made (it started from epoch {}). Start again from the record in \
+					 force.",
+					doc.epoch
 				)));
 			}
 		}
 		let mut doc = doc.clone();
 		doc.format = DOC_FORMAT;
-		doc.doc_epoch = self.seen_epoch() + 1;
+		doc.epoch = self.seen_epoch() + 1;
 		let signed = SignedDoc::sign(root, &doc)?;
 		self.accept_held(&signed)?;
 		Ok(signed)

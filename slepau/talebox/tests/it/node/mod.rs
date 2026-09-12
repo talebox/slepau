@@ -30,14 +30,11 @@ use std::{
 	ffi::CStr,
 	fs::File,
 	io::{Read, Write},
-	net::{Shutdown, TcpListener, TcpStream},
+	net::{Shutdown, TcpStream},
 	os::fd::{AsRawFd, FromRawFd, OwnedFd},
 	path::Path,
 	process::{Child, Command, Output, Stdio},
-	sync::{
-		Arc, Mutex,
-		atomic::{AtomicU16, Ordering},
-	},
+	sync::{Arc, Mutex},
 	thread::JoinHandle,
 	time::{Duration, Instant},
 };
@@ -81,11 +78,13 @@ pub const SUPER: (&str, &str) = ("john12", "john12");
 /// (docs/dedup_2026-08-30.md 2.21).
 pub const GRANDMA: (&str, &str) = ("grandma", "grandma's pass");
 
-/// The port block these tests own, below Linux's ephemeral range
-/// (32768–60999) so nothing the kernel hands out lands in it, and clear of
-/// the dev lanes (4000–4007, 8000, 8123, 8140, 8160).
-const PORT_BASE: u16 = 21000;
-const PORT_SPAN: u16 = 2000;
+/// A port nothing is listening on **and no other test process holds**.
+///
+/// [`common::test_env::free_port`] — one lease implementation for every
+/// test binary in the workspace, so two `cargo test` runs on one machine
+/// (two agents, one box) cannot be handed the same numbers. The history of
+/// why the obvious bind-`:0` version is not enough is on that function.
+pub use common::test_env::free_port;
 
 /// Founds a gate-off box the way first boot would have: a root key, the
 /// epoch-1 record it signs, and the node key that record names.
@@ -113,35 +112,6 @@ fn found_a_gate_off_box(dir: &Path, ports: &Ports) {
 		.expect("a federation beside the pool")
 		.sign(&root, &Doc::bootstrap_at(&name, node.public(), &name, at))
 		.expect("the founding record to sign");
-}
-
-/// A port nothing is listening on **and nothing else in this process has
-/// been given**.
-///
-/// The obvious version — bind `:0`, read the port, drop the listener — was
-/// fine while each suite was its own process and four ran at a time. In one
-/// binary twenty tests boot boxes at once, five ports each, and that version
-/// can hand the same number to two of them: the kernel is free to re-offer a
-/// port the moment it is released, and a box takes hundreds of milliseconds
-/// to get from here to `bind`. The loser's service dies and the test reads
-/// "connection refused" from somewhere unrelated.
-///
-/// So: a counter, handed out once each, with a bind to prove the number is
-/// actually free right now. Still not airtight against another *process* —
-/// nothing is — but the collision this shape introduced is gone.
-pub fn free_port() -> u16 {
-	static NEXT: AtomicU16 = AtomicU16::new(PORT_BASE);
-	loop {
-		let port = NEXT.fetch_add(1, Ordering::Relaxed);
-		assert!(
-			port < PORT_BASE + PORT_SPAN,
-			"ran out of test ports at {port}; {PORT_SPAN} were not enough, or \
-			 something is leaking boxes"
-		);
-		if TcpListener::bind(("127.0.0.1", port)).is_ok() {
-			return port;
-		}
-	}
 }
 
 pub struct Ports {

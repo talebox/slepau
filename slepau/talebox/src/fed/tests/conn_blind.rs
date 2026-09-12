@@ -33,7 +33,7 @@ use client::{
 	journal::Outcome,
 	proto::mint_op,
 };
-use common::utils::LockedAtomic;
+use common::{test_env::free_port, utils::LockedAtomic};
 use tokio::{net::TcpListener, sync::mpsc};
 
 use super::{
@@ -50,15 +50,11 @@ const PATIENCE: Duration = Duration::from_secs(20);
 
 fn fresh_db() -> LockedAtomic<ChunkDB> { Arc::new(RwLock::new(ChunkDB::default())) }
 
-/// A loopback address with nobody home: bound once so the OS hands it
-/// out, then released — the dial is refused until a cell brings a door
-/// up at the very same address.
-async fn vacant() -> SocketAddr {
-	let held = TcpListener::bind("127.0.0.1:0").await.unwrap();
-	let addr = held.local_addr().unwrap();
-	drop(held);
-	addr
-}
+/// A loopback address with nobody home: a leased port nothing has bound
+/// yet, so the dial is refused until a cell brings a door up at the very
+/// same address. (Not bind-`:0`-and-drop: two cells race that release, and
+/// a parallel `cargo test` run races it too — `common::test_env::free_port`.)
+async fn vacant() -> SocketAddr { SocketAddr::from(([127, 0, 0, 1], free_port())) }
 
 /// A create's resource, exactly as the app mints one: a fresh 32-bit
 /// proquint under `chunks/<id>/value`, written with no base.

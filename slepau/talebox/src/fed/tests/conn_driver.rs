@@ -58,7 +58,10 @@ use client::{
 	reach::SignedReach,
 	record::SignedRecord as ClientSigned,
 };
-use common::utils::{LockRecover, LockedAtomic};
+use common::{
+	test_env::free_port,
+	utils::{LockRecover, LockedAtomic},
+};
 use tokio::{net::TcpListener, sync::mpsc};
 
 use super::*;
@@ -665,11 +668,8 @@ async fn a_journal_queued_at_one_door_drains_at_its_successor_exactly_once() {
 	let dataset = "roam_notes".to_string();
 
 	// 1. Queue against A while A is down. The port is real and really
-	// closed — taken and given straight back, the reconnect test's trick.
-	let addr = {
-		let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-		l.local_addr().unwrap()
-	};
+	// closed — leased and left unbound, the reconnect test's trick.
+	let addr = SocketAddr::from(([127, 0, 0, 1], free_port()));
 	let (handle, mut rx) = core_at(&format!("http://{addr}"), &journal, "john");
 	let ids: Vec<String> = (0..3).map(|_| client::proto::mint_op()).collect();
 	for (i, id) in ids.iter().enumerate() {
@@ -1121,12 +1121,10 @@ fn a_card(at: &str, secs: u64) -> SignedReach {
 	serde_json::from_value(serde_json::to_value(signed).unwrap()).unwrap()
 }
 
-/// An address nobody is listening on: bound once so the OS hands it out,
-/// then released.
-async fn vacant() -> SocketAddr {
-	let held = TcpListener::bind("127.0.0.1:0").await.unwrap();
-	held.local_addr().unwrap()
-}
+/// An address nobody is listening on: a leased port nothing binds until a
+/// cell binds it itself. `common::test_env::free_port`, not bind-`:0` and
+/// drop — the release races, and this suite is not the only process alive.
+async fn vacant() -> SocketAddr { SocketAddr::from(([127, 0, 0, 1], free_port())) }
 
 /// **A key alone boots against the second box.** The record is fetched from
 /// a real loopback directory (the shipped `GET /f/<root>`), names a dead

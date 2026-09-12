@@ -1,4 +1,5 @@
-//! Where tests are allowed to put bytes — this crate's and every slepau's.
+//! Where tests are allowed to put bytes — this crate's and every slepau's
+//! — and which ports they may listen on ([`free_port`]).
 //!
 //! The per-test scratch folders used to be keyed by pid and only ever
 //! removed *before* being created, so every run left its own set behind —
@@ -11,14 +12,15 @@
 
 use std::{
 	fs,
+	net::TcpListener,
 	path::{Path, PathBuf},
 	sync::{
-		Once, OnceLock,
+		Mutex, Once, OnceLock,
 		atomic::{AtomicU32, Ordering},
 	},
 };
 
-use crate::vreji::RecordValues;
+use crate::{utils::MutexRecover, vreji::RecordValues};
 
 /// Where the workspace's test logs live — **one folder per test binary**,
 /// under the repo's `.tmp/`.
@@ -219,5 +221,226 @@ impl Drop for TmpDir {
 			return;
 		}
 		fs::remove_dir_all(&self.0).ok();
+	}
+}
+
+/// A port nothing is listening on **and that no other test process holds**.
+///
+/// The obvious version — bind `:0`, read the number, drop the listener — is
+/// not enough once tests parallelize. Two threads in one process race
+/// between the release and the box that finally binds the port hundreds of
+/// milliseconds later, and two `cargo test` runs on one machine start from
+/// the same place and cannot see each other at all. The loser's service
+/// panics on `bind`, and the test reads "connection refused" from somewhere
+/// unrelated — the worst kind of red.
+///
+/// So the range is cut into blocks, a process leases a block with an
+/// exclusive `flock`, holds the lock file for its life, and hands the ports
+/// inside out once each. Two processes cannot hold one block — the kernel
+/// guarantees that, not a convention — and the lock dies with the process,
+/// so a `kill -9` needs no cleanup and leaves nothing but an empty file.
+/// When a block fills, the process takes another, so [`PORT_BLOCK`] is a
+/// batch size, not a ceiling. The starting block is spread by pid so
+/// parallel runs don't queue on block zero; `TALEBOX_TEST_PORT_BLOCK=<n>`
+/// pins it when a ticket has to be replayed.
+///
+/// A bind probe still skips a port some *other* program holds (a lane left
+/// running, a squatter). That probe is a courtesy; the lease is the rule.
+pub fn free_port() -> u16 {
+	static LEASE: OnceLock<Mutex<PortLease>> = OnceLock::new();
+	let mut lease = LEASE.get_or_init(|| Mutex::new(PortLease::open())).mlock();
+	loop {
+		if lease.next == PORT_BLOCK {
+			lease.grow();
+		}
+		let port = lease.base + lease.next;
+		lease.next += 1;
+		if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+			return port;
+		}
+	}
+}
+
+/// The range the tests lease from: below Linux's ephemeral range
+/// (32768–60999), so nothing the kernel hands out lands in it, and above
+/// every lane in `config/routes.toml` — the dev box's 8000s and a leased
+/// lane's shift, which stays under 13000.
+const PORT_BASE: u16 = 15000;
+/// One past the last port that can be leased.
+const PORT_END: u16 = 32768;
+/// How many ports one lease holds at a time.
+const PORT_BLOCK: u16 = 512;
+
+/// The blocks one test process holds, and where the cursor is.
+struct PortLease {
+	/// One lock file per block. Held — never closed — for the life of the
+	/// process, which is what makes the lease self-cleaning: the kernel drops
+	/// the `flock` when the process does, however it dies.
+	held: Vec<fs::File>,
+	/// The block the cursor walks.
+	base: u16,
+	/// How many ports of `base` were already handed out. A port is never
+	/// handed out twice in one process, so a second box cannot be given the
+	/// first one's number while it is still coming up.
+	next: u16,
+}
+
+impl PortLease {
+	fn open() -> Self {
+		let mut lease = Self {
+			held: Vec::new(),
+			base: 0,
+			// One past the end, so the first [`free_port`] takes a block.
+			next: PORT_BLOCK,
+		};
+		lease.grow();
+		lease
+	}
+
+	/// Leases the next block nobody else holds, from
+	/// `TALEBOX_TEST_PORT_BLOCK` or a pid-derived spread; panics, naming the
+	/// range, when the machine really is running more test processes than
+	/// the range can fit.
+	fn grow(&mut self) {
+		let dir = lease_dir();
+		fs::create_dir_all(&dir)
+			.unwrap_or_else(|err| panic!("can't make {}: {err}", dir.display()));
+		let blocks = (PORT_END - PORT_BASE) / PORT_BLOCK;
+		let start = match std::env::var("TALEBOX_TEST_PORT_BLOCK") {
+			Ok(raw) => {
+				let n: u16 = raw.parse().unwrap_or_else(|_| {
+					panic!("TALEBOX_TEST_PORT_BLOCK must be a number, got {raw:?}")
+				});
+				assert!(
+					n < blocks,
+					"TALEBOX_TEST_PORT_BLOCK={n} is past the last block ({})",
+					blocks - 1
+				);
+				n
+			},
+			Err(_) => (std::process::id() % u32::from(blocks)) as u16,
+		};
+		for step in 0..blocks {
+			let idx = (start + step) % blocks;
+			let path = dir.join(format!("block-{idx}.lock"));
+			let file = fs::OpenOptions::new()
+				.create(true)
+				.read(true)
+				.write(true)
+				.open(&path)
+				.unwrap_or_else(|err| panic!("can't open {}: {err}", path.display()));
+			match file.try_lock() {
+				Ok(()) => {
+					self.held.push(file);
+					self.base = PORT_BASE + idx * PORT_BLOCK;
+					self.next = 0;
+					return;
+				},
+				Err(fs::TryLockError::WouldBlock) => continue,
+				Err(fs::TryLockError::Error(err)) => {
+					panic!("can't lease {}: {err}", path.display())
+				},
+			}
+		}
+		panic!(
+			"all {blocks} test-port blocks are leased while this process holds {}: the \
+			 machine is running more test processes than the range fits. Wait for one \
+			 to finish, or point TALEBOX_TEST_PORT_BLOCK at a block you know is free.",
+			self.held.len()
+		);
+	}
+}
+
+/// `/tmp/talebox-test-ports-<user>` — `/tmp` directly, not
+/// `std::env::temp_dir()`, because a per-shell `TMPDIR` would give two test
+/// processes different lock folders and quietly bring the collision back.
+///
+/// One folder per user: the lock files belong to their creator, and two
+/// accounts must not be able to lock each other out. The pid-derived start
+/// plus the bind probe keep two accounts' processes apart in practice;
+/// what the folder guarantees is that neither takes the other's *block*
+/// by file ownership.
+fn lease_dir() -> PathBuf {
+	let tmp = Path::new("/tmp");
+	let base = if tmp.is_dir() {
+		tmp.to_path_buf()
+	} else {
+		std::env::temp_dir()
+	};
+	let user = std::env::var("USER").unwrap_or_else(|_| "shared".to_owned());
+	base.join(format!("talebox-test-ports-{user}"))
+}
+
+#[cfg(test)]
+mod tests {
+	use std::{
+		io::{BufRead, BufReader, Read, Write},
+		process::{Child, Command, Stdio},
+	};
+
+	/// The child half of [`two_live_processes_lease_different_blocks`]: hands
+	/// out one port, prints it, and then *keeps its lease* until the parent
+	/// closes its stdin. When this runs as part of the ordinary suite (no
+	/// marker in the environment) it does nothing at all.
+	#[test]
+	fn a_child_leases_a_block() {
+		if std::env::var("TALEBOX_PORT_CHILD").is_err() {
+			return;
+		}
+		println!("PORT={}", super::free_port());
+		std::io::stdout().flush().unwrap();
+		let mut byte = [0u8; 1];
+		let _ = std::io::stdin().read(&mut byte);
+	}
+
+	/// **The promise the parallel tests rest on**: two live processes on one
+	/// machine never lease the same block, whatever `:0` would have said.
+	///
+	/// The old bind-and-release shape fails this by construction — both
+	/// children would read `:0`'s first answer and let it go — so the assert
+	/// is on the *block*, not just the port: disjoint blocks are what make
+	/// the ranges, not the moment, the thing that is owned.
+	#[test]
+	fn two_live_processes_lease_different_blocks() {
+		let (mut a, mut b) = (child(), child());
+		let (pa, pb) = (port_of(&mut a), port_of(&mut b));
+		assert_ne!(
+			pa / super::PORT_BLOCK,
+			pb / super::PORT_BLOCK,
+			"two live processes were leased the same block ({pa} and {pb})"
+		);
+		for child in [&mut a, &mut b] {
+			// Closing stdin is the child's signal to let its lease go.
+			drop(child.stdin.take());
+			child.wait().ok();
+		}
+	}
+
+	/// One live child holding a lease.
+	fn child() -> Child {
+		Command::new(std::env::current_exe().unwrap())
+			.args([
+				"--exact",
+				"test_env::tests::a_child_leases_a_block",
+				"--nocapture",
+			])
+			.env("TALEBOX_PORT_CHILD", "1")
+			.stdin(Stdio::piped())
+			.stdout(Stdio::piped())
+			.stderr(Stdio::null())
+			.spawn()
+			.expect("a child test process")
+	}
+
+	/// The port the child announced, once it has announced it.
+	fn port_of(child: &mut Child) -> u16 {
+		let out = child.stdout.take().expect("the child's stdout");
+		for line in BufReader::new(out).lines() {
+			let line = line.expect("a line from the child");
+			if let Some(raw) = line.strip_prefix("PORT=") {
+				return raw.parse().expect("the child's port");
+			}
+		}
+		panic!("the child exited without naming a port")
 	}
 }

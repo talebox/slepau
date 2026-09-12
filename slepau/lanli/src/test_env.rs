@@ -7,9 +7,10 @@
 //! mints both the way `auth::test_env` does — auth's is `pub(crate)`, so a
 //! neighbouring crate restates it here.
 //!
-//! One scratch dir per test process, at a fixed path under the repo's
-//! `.tmp/` (gitignored): the node key, the root key and the signed record
-//! at `<dir>/pool/fed/doc.json`.
+//! One scratch dir per test process under the repo's `.tmp/` (gitignored),
+//! keyed and swept by [`common::test_env::process_dir`]: the token keys, the
+//! node key, the root key and the signed record at `<dir>/pool/fed/doc.json`.
+//! [`crate::test_keys`] and this share the tag, so they share the folder.
 //!
 //! **The record rides the plane, not the disk reader.** `common::knobs`
 //! latches `common::utils::POOL_FOLDER` to its default the moment a pass or
@@ -51,10 +52,7 @@ static ONCE: Once = Once::new();
 pub fn init() {
 	ONCE.call_once(|| {
 		crate::test_keys();
-		let dir = std::path::Path::new(concat!(
-			env!("CARGO_MANIFEST_DIR"),
-			"/../../.tmp/test_lanli_keys"
-		));
+		let dir = crate::test_keys_dir();
 
 		// The box's own half: the node key every session is signed with and
 		// the record that names it. The `Fed` sign is the production write.

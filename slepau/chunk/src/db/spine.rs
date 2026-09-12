@@ -1049,11 +1049,12 @@ mod tests {
 	/// self-refusal the seed exists to prevent.
 	///
 	/// It runs inside [`a_savefile_imports_once_then_the_spine_is_the_truth`]
-	/// rather than as a test of its own: a chunk test process that opens a
-	/// pool shifts the suite's scheduling, and this suite's fixed
-	/// `.tmp/test_chunk_devices.json` is shared between its parallel test
-	/// processes, so a new process walks into that race. Riding an existing
-	/// process settles the same scenario without moving the schedule.
+	/// rather than as a test of its own: the process pool is opened once off
+	/// env (`common::init::pool`), the first deref deciding it for the whole
+	/// process, so the scenario rides a parent that already points it at a
+	/// throwaway folder. (The fixed test-devices fixture that once also forced
+	/// the nesting is per-process since 2026-09-12; the pool latch is why it
+	/// still rides.)
 	fn restored_box_seals_over_the_head_it_came_from() {
 		use common::{conf::Conf, spine::seal::Sealer, utils::get_secs};
 		use pool::{Budget, head::Applied};

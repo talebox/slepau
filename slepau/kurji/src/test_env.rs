@@ -10,6 +10,9 @@
 //! - the per-test scratch folders, which used to be keyed by pid and never
 //!   removed. `/tmp` is tmpfs here, i.e. RAM held for the rest of the boot.
 //!   See [`TmpDir`].
+//!
+//! The media and cache scratch is one folder per *test process*, keyed and
+//! swept by [`common::test_env::process_dir`] — see [`init`].
 
 use std::{path::Path, sync::Once};
 
@@ -22,18 +25,18 @@ static ONCE: Once = Once::new();
 /// every test that follows. Call it first thing in any test that can reach
 /// a path helper, whether or not it writes.
 ///
-/// The folder lives in the repo's `.tmp/` (the documented scratch area,
-/// gitignored) rather than in tmpfs, and its name is fixed rather than
-/// keyed by pid: one folder reused by every run can't pile up the way a
-/// per-run one does. It is emptied here, at the start of a run, so a failed
-/// run's files are still there afterwards to be looked at.
+/// The folder is this process's own leaf under the repo's gitignored
+/// `.tmp/test_media` ([`common::test_env::process_dir`]) rather than in
+/// tmpfs: keyed by pid and start time, swept once the process that owned it
+/// is gone, and emptied on the way in — so a failed run's files are still
+/// there afterwards to be looked at. One per *process*, not one fixed path,
+/// because `cargo nextest` gives every test its own process (docs/testing.md):
+/// under a fixed `.tmp/test_media` every process's `init` emptied the folder
+/// while the others were mid-test, and whatever media a racing test was
+/// reading decided whether it failed.
 pub fn init() {
 	ONCE.call_once(|| {
-		let dir = Path::new(concat!(
-			env!("CARGO_MANIFEST_DIR"),
-			"/../../.tmp/test_media"
-		));
-		std::fs::remove_dir_all(dir).ok();
+		let dir = common::test_env::process_dir("test_media");
 		std::fs::create_dir_all(dir.join("files")).unwrap();
 		std::fs::create_dir_all(dir.join("cache")).unwrap();
 		// FIXME: Audit that the environment access only happens in single-threaded code.

@@ -148,9 +148,11 @@ Nextest gives every test its own process, and that is not a detail:
   a bootstrap the lazy statics still read after the last test returns — is
   `common::test_env::process_dir(tag)`, which keys the folder by pid + that
   process's start time and sweeps the folders of dead processes on the way
-  in. Auth's `test_env`, tavla's, and the conn driver's session fixture are
-  the three that need it; the first time auth's suite met nextest it was 184
-  tests of key-not-found.
+  in. Auth's `test_env`, tavla's, the conn driver's session fixture, kurji's
+  media bootstrap, chunk's device registry and pocket, and lanli's session
+  keys are the ones that need it; the first time auth's suite met nextest it
+  was 184 tests of key-not-found, and kurji's media fixture failed on
+  whatever a racing process wiped until it moved.
 - **A hang is named, then killed.** `.config/nextest.toml`: a test still
   running at 60 s is reported slow, and three periods (180 s) is the kill —
   the deadlock guard libtest does not have. `NEXTEST_PROFILE=probe` runs the

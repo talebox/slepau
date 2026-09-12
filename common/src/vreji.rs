@@ -441,7 +441,7 @@ pub fn log_boot(service: &str, port: u16) {
 /// | `fed_fence` | who owns it now, doc epoch that moved it, writes refused, —, — |
 /// | `chunk_cycle_cut` | child id, parent id, —, —, — (a persisted parent loop cut at boot) |
 /// | `media_orphans` | orphaned blobs found, their bytes, swept, bytes freed, grace seconds (kurji's boot sweep of its blob store) |
-/// | `media_missing` | recorded blobs checked, missing, seconds, —, — (kurji's boot pass over the index, the other direction) |
+/// | `media_missing` | recorded blobs checked, missing (nobody can re-materialize), seconds, —, — (kurji's boot pass over the index, the other direction) |
 ///
 /// A column is a `u64`, so the two `release_` rows carry versions encoded
 /// by `pool::release::version_number` — `major`·10⁶ + `minor`·10³ +

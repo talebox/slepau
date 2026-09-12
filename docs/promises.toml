@@ -202,7 +202,7 @@ covers = [
 
 [[promise]]
 n = 11
-says = "one install, one login, every slepau — and one URL scheme that resolves from replicated indexes at any box, with blob 307s the only redirect"
+says = "one install, one login, every slepau — and one URL scheme that resolves from replicated indexes at any box, with blob 307s the only cross-box redirect"
 covers = [
 	"slepau/talebox/src/web/tests_dialed.rs",
 	"app/src/bridge.test.js",

@@ -56,7 +56,7 @@ verify}` (`service.rs:35-54`) keeps the pair — so only `K_PRIVATE`
 | C3 | serial, 1 agent | marks on every seal; `oplog_trim_marks` and the live floor | `agent test common`, `agent test pool`, `agent test kurji`, `test matrix` |
 | C4 | serial, later | deletions (foreign/307, prefix routing, the home claim) + promise restatement | `test fed`, `test e2e`, `test app` |
 
-**C4 run status, 2026-09-12.** Items 1–2 landed: `foreign()`, `Placement::owner_of`/`Owned`, `Route::Owner` and the home claim (down to its `node` claim kind, its picker and its `config/claims.toml` row) are gone — `c9129b9b`, `18ad25b4`, `0fed6d34`. `/x/{id}` resolves locally, a foreign id 404s at the door, blob 307s stay. Item 3 stands as written (one writer keeps `stage`/`demote`/`fenced`). Item 4's promise 11 restatement and the 2/6 adds are in. `test e2e` is green on the merged tree; `test fed` and `test app` are owed a full run.
+**C4 run status, 2026-09-12.** Items 1–2 landed: `foreign()`, `Placement::owner_of`/`Owned`, `Route::Owner` and the home claim (down to its `node` claim kind, its picker and its `config/claims.toml` row) are gone — `c9129b9b`, `18ad25b4`, `0fed6d34`. `/x/{id}` resolves locally, a foreign id 404s at the door, blob 307s stay. Item 3 stands as written (one writer keeps `stage`/`demote`/`fenced`). Item 4's promise 11 restatement and the 2/6 adds are in. `test e2e` and `test app` are green on the merged tree (2026-09-12); `test fed` is owed a full run.
 
 C1 depends on C0 (the envelope must not grow defaults the clean cut
 exists to remove). `family_client.md`'s F-waves must not start before C0

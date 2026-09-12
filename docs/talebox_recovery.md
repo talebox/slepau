@@ -8,7 +8,10 @@ honest account of what is lost if both pieces are lost.
 The commands below are written `pool …`; the one `talebox` binary mounts
 the same subcommands from `pool::cli` — `talebox export` and `pool export`
 are the same code, not two copies of it — so on a node read `talebox`
-wherever this says `pool`.
+wherever this says `pool`. The one exception is the drill's record:
+`talebox drill` writes the `node_drill` row that clears the yearly
+reminder, while `pool drill` — the same drill, the same report — says on
+stderr that it left none. Use `talebox drill` for the yearly run.
 
 ## The shape of it
 
@@ -209,7 +212,7 @@ find is a kit nobody has.
 Put it in the calendar. Same week every year.
 
 ```sh
-pool drill --kit /media/usb/family.tale
+talebox drill /media/usb/family.tale
 ```
 
 It verifies the kit, imports it into a throwaway pool, restores it

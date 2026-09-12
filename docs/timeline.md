@@ -192,7 +192,7 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
   the robustness review's named residuals (the voice audit has no owner;
   the webview lanes are planned in `docs/app_testing.md`; the cross-box
   revocation leg waits on a lane run), `promises.toml`'s pendings
-  (notably 16's restore-drill row), the kernel-mount and dock-birth
+  (notably 16's phone-join leg), the kernel-mount and dock-birth
   checklist, and the per-area `TO_FIX.md` ledgers. Phases 0–4 of
   `docs/robustness_2026-09-06.md`, the kurji views/hardening waves and
   `dacru`'s M4 are built.
@@ -222,8 +222,7 @@ re-ratified deferrals · the camping trip passed · the drill passed · then
 - **The gaps that still cost real money:** kurji's `fold_over` (the
   snapshot road is built; the ordering witness is the work) and its
   disk-pressure trim, G3's offer set, and the day-one robustness work
-  (G8's slices: the restore-drill notification, the safety screen's
-  proof, the Takeout shape cell, the webview lanes, the voice audit). The engine and discovery are live and matrix-proven;
+  still owed (the webview lanes and the voice audit, G8). The engine and discovery are live and matrix-proven;
   everything else is disciplined work the docs already specify.
 
 ---
@@ -303,10 +302,10 @@ ingests through any door unattended; notifications arrive on Android, web
 and desktop within promise 16's budget; kurji's placards and views land;
 trash, history, recovery and revocation each have a road a day-to-day user
 reaches; the voice audit done; no dead ends. **Landed so far
-(2026-09-12):** the restore-drill notification (`f2f17506`-era pulse with
-`node_drill`), the safety screen's test (`web/apps/vreji/verdict.js` +
-its cells), and promise 9's takeout shape cell against a real door
-(`tests/it/takeout.rs`). **Still owed:** the webview lanes
+(2026-09-12):** the restore-drill notification (`1d2c0341`), the safety
+screen's test (`web/common/utils/verdict.js` + its cells), and promise
+9's takeout shape cell against a real door (`tests/it/takeout.rs`).
+**Still owed:** the webview lanes
 (`docs/app_testing.md` lanes 2–3), the voice audit (no owner),
 promise 17's cross-box revocation leg, and the Android device pass the
 campsite provides. **Detail:**

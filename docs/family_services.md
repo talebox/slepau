@@ -8,10 +8,10 @@
 > **tavla** (five ops + tombstones, derived node keys, registered relay),
 > **lanli** (five registers + tombstones, vectors stay local, registered
 > relay), **kurji** (records half: pure fold, derived ids, registered
-> relay; the bytes half's S0–S2 built — originals sealed into the pool,
+> relay; the bytes half's S0–S3 built — originals sealed into the pool,
 > the address on the record, reads materializing from the pool or
-> answering a one-hop 307; the disk-pressure trim and kurji's
-> `fold_over` owed) and **samn** (writer-only:
+> answering a one-hop 307, a delete evicting a copy the pool can
+> restore; the disk-pressure trim and kurji's `fold_over` owed) and **samn** (writer-only:
 > fact vocabulary + LWW fold, the carrier holds and serves nothing, the
 > schedule file is the fold's view). One section per
 > service: today's shape, the fact vocabulary, the merge rule, what
@@ -402,8 +402,10 @@ trim** (`f2f17506`, `5a494bb2`): `canon::undo` asks `blobs::fare` — the
 store, this box's pool or a holder the record names all let the re-link
 land, and only `Missing` refuses — and `release_blob(b3, pool)` may
 evict a store copy a live record names when every record that names it
-carries a pool address the store still has (`DB::evictable`);
-`blobs::verify` asks the pool once for the whole missing set, so a
+carries a pool address the store still has (`DB::evictable`,
+which asks `Pool::can_restore` — manifest and every chunk, not an
+`is_file`); `blobs::verify` asks the pool once for the whole missing
+set, so a
 deliberately evicted copy is a cache miss, not a loss. **Still owed:**
 nothing evicts under disk pressure — a live record's copy is
 reconsidered only when a delete or claim-GC runs `release_blob` — and

@@ -18,18 +18,21 @@
 	 * ceremony, rule 2. `down` is the other case and not the same one — the log
 	 * this reads isn't answering, so the honest thing is one line saying we
 	 * can't tell. An absent strip would read as a safe one.
+	 *
+	 * The line's shape is this component's; its words and dot rule are
+	 * `@utils/verdict`'s — the same module vreji's Safe band renders, so the
+	 * two can't drift.
 	 */
 	import PassedSince from "@comps/PassedSince.svelte";
 	import { app_href } from "@stores/registry";
 	import { user_promise } from "@stores/user";
 	import { is_super as super_of } from "@utils/standing";
+	import { UNKNOWN, dot_of } from "@utils/verdict";
 
 	/** The `/vreji/safety` payload, or undefined — see above. */
 	export let safety = undefined;
 	/** The log isn't answering. One line, inert — there is no room to link to. */
 	export let down = false;
-
-	const tone = { green: "", amber: "warn", red: "bad" };
 
 	// Only a super may enter the observatory (docs/ui/vreji.md, "Who gets
 	// in"), so only a super's strip is the link. `user_claims` is a plain
@@ -40,10 +43,10 @@
 
 {#if down}
 	<div class="unknown">
-		<div class="dot" />
-		<span class="headline">Can't tell whether your data is safe.</span>
+		<div class="dot {UNKNOWN.dot}" />
+		<span class="headline">{UNKNOWN.headline}</span>
 		<div class="grow" />
-		<span class="since">The log isn't answering.</span>
+		<span class="since">{UNKNOWN.detail}</span>
 	</div>
 {:else if safety}
 	<!-- one line: dot, headline, the backup's age. A door for the super,
@@ -53,7 +56,7 @@
 		class="strip-line"
 		href={is_super ? app_href("vreji", "/app") : undefined}
 	>
-		<div class="dot {tone[safety.state]}" />
+		<div class="dot {dot_of(safety.state)}" />
 		<span class="headline">{safety.headline}</span>
 		<div class="grow" />
 		{#if safety.seal}
@@ -94,8 +97,9 @@
 		font-weight: bold;
 	}
 	/* Not a tone: unknown is not a state of your data, it's a state of our
-	   knowledge. A hollow ring says that without claiming amber. */
-	.unknown .dot {
+	   knowledge. A hollow ring says that without claiming amber — `dot_of`
+	   decides when, the ring is this room's. */
+	.dot.hollow {
 		background: none;
 		border: 2px solid var(--text-muted, #888);
 		box-sizing: border-box;

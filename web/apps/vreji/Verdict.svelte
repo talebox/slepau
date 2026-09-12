@@ -24,11 +24,11 @@
 	 * ten.
 	 */
 	import { bytes_to_pretty, plural } from "@utils/utils";
+	import { checklist_of, disk_row, dot_of, line_of } from "@utils/verdict";
 	import PassedSince from "@comps/PassedSince.svelte";
 	import Lanes from "@comps/paint/Lanes.svelte";
 	import Spark from "@comps/paint/Spark.svelte";
 	import { room$, history$, toggle_history, mark_time, SPACE_CAP } from "./store";
-	import { checklist_of, disk_row, dot_of, line_of } from "./verdict";
 
 	/** Marks cap here; "more" reveals the rest. */
 	const MARK_CAP = 6;
@@ -37,10 +37,10 @@
 	$: safety = $room$.data?.verdict;
 	$: hist = $history$.data;
 
-	// The copy is `verdict.js`'s, where `node --test` holds it. Per-check
-	// tones, by id. Checks the seal/scrub lines don't already show fold
-	// behind "the numbers"; when all of them pass, the fold's one line can
-	// honestly say so.
+	// The copy is `@utils/verdict`'s, held by `node --test` beside it.
+	// Per-check tones, by id. Checks the seal/scrub lines don't already show
+	// fold behind "the numbers"; when all of them pass, the fold's one line
+	// can honestly say so.
 	$: line = line_of(safety);
 	$: checks = checklist_of(safety);
 	$: disk = disk_row(safety?.disk);

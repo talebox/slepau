@@ -1,6 +1,7 @@
 /**
- * The verdict's copy — the pure half of `Verdict.svelte`
- * (`docs/ui/vreji.md`, "Safe — the verdict and its history").
+ * The verdict's copy — one owner for the line vreji's Safe band and the home
+ * island's safety strip both render (`docs/ui/vreji.md`, "Safe — the verdict
+ * and its history"; `Verdict.svelte`, `Safety.svelte`).
  *
  * The screen judges nothing: `state`, `headline`, `reasons` and the
  * per-check states are `safety::read`'s, computed once on the server
@@ -24,7 +25,9 @@ export const dot_of = (state) =>
  * The store lands here whenever `/vreji/safety` fails on its own
  * (`store.js`: `actions.safety().catch(() => null)`): a refused
  * `status:read` and a dead log both answer nothing, and the room says so
- * rather than inventing a verdict.
+ * rather than inventing a verdict. The home island's strip lands here too
+ * (`Safety.svelte`'s `down`, Home's `UNREACHABLE`) — the same state of our
+ * knowledge, the same sentence.
  */
 export const UNKNOWN = {
 	dot: "hollow",

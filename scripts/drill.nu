@@ -432,6 +432,38 @@ export def drill_ingest_posts [home: string]: nothing -> int {
 	drill_posts $home "/kurji/ingest/blobs"
 }
 
+# Waits until the door and its store are quiet: the access log stops growing
+# and the store's own weight stops moving for a few reads in a row. A leg's
+# command returning does not mean the box is done — a request the client gave
+# up on keeps sealing server-side, and a retried batch can land after its
+# predecessor's ack — so a window that starts reading the moment the previous
+# command returns can charge the next leg for the last one's bytes.
+# Bounded: a box that never settles is not a reason to hang the lane.
+export def drill_settle [home: string, quiet: int = 8, cap: int = 60] {
+	let log = $"($home | path expand)/logs/access.log"
+	mut size = -1
+	mut files = -1
+	mut bytes = -1
+	mut still = 0
+	mut spent = 0
+	while $still < $quiet and $spent < $cap {
+		sleep 500ms
+		$spent = $spent + 1
+		let now_size = (if ($log | path exists) { (ls $log | get 0.size | into int) } else { 0 })
+		let now = (drill_store $home)
+		let now_files = ($now.files | into int)
+		let now_bytes = ($now.bytes | into int)
+		if ($now_size == $size) and ($now_files == $files) and ($now_bytes == $bytes) {
+			$still = $still + 1
+		} else {
+			$still = 0
+		}
+		$size = $now_size
+		$files = $now_files
+		$bytes = $now_bytes
+	}
+}
+
 # The 429s the door answered, whoever asked. The drill's honesty check on
 # the rate limiter: a run that was quietly throttled is a run whose
 # timings mean something else.

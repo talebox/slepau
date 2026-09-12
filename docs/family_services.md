@@ -403,6 +403,17 @@ evicts a copy a live record still names, and `canon::undo`'s
 stat-and-refuse reads only the local store. Both wait on the
 undo/`fold_over` wave.
 
+**The other direction waits too** (2026-09-12, the drill). An upload's
+answer comes only after the seal, and `have`/`tree` queue behind the same
+pool, so under a home ingest small control asks can sit for minutes. The
+door is busy, not silent, and the patience is sized for it: `client::batch`
+floors every ingest door at 300 s and the media plane nginx renders
+(`proxy_read_timeout 300s`) matches — nginx's 60 s default was the thing
+that gave up first (a 504 to a sealing box), and a client's 30 s idle read
+was the second. The drill's re-run check waits for the door and store to
+settle before sampling, so a late-landing batch is not charged to the next
+leg.
+
 **Tests.** In `slepau/kurji/src/db/`: two in-process spines, records
 minted for the same b3 on both boxes fold to one row; concurrent patches
 pick the same winner; a tombstone beats an older set and a newer re-add

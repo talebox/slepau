@@ -421,6 +421,29 @@ pub(crate) mod wire {
 	use super::*;
 	use crate::conn::{self, Config};
 
+	/// **The ingest lane answers only after sealing.** `send_blobs` hands the
+	/// door every part at once and kurji seals each into the pool before it
+	/// writes the answer (S0/S1), while `have` and `tree` queue behind the
+	/// same seals on the same pool — so even a small control body can wait
+	/// minutes under a home ingest while moving almost nothing of its own.
+	/// The door is busy, not silent. [`conn::upload_timeout`] is calibrated
+	/// to the bytes the *client* carries, which is not the work this lane
+	/// does, so every door on it — `have`, `tree`, the batch and the sliced
+	/// lane — takes the larger of the two. Every other door keeps the size
+	/// formula, where a stall is a stall and the retry ladder should have it.
+	const INGEST_PATIENCE: Duration = Duration::from_secs(5 * 60);
+
+	/// One request's patience, in one place: the size-scaled formula, floored
+	/// for the ingest lane that seals before it answers.
+	fn patience_for(endpoint: &str, len: usize) -> Duration {
+		let scaled = conn::upload_timeout(len);
+		if endpoint == HAVE || endpoint == TREE || endpoint.starts_with(BLOB) {
+			scaled.max(INGEST_PATIENCE)
+		} else {
+			scaled
+		}
+	}
+
 	/// A call that didn't land: the node's status when it answered at all —
 	/// so a caller can treat one answer (a 413 on blobs) as refusals — or
 	/// `None` for weather: timeouts, dial failures, a run of 5xx. `body` is
@@ -462,7 +485,7 @@ pub(crate) mod wire {
 		body: conn::Body<'_>,
 		policy: &RetryPolicy,
 	) -> Result<String, CallErr> {
-		let patience = conn::upload_timeout(body.len() as usize);
+		let patience = patience_for(endpoint, body.len() as usize);
 		let mut wait = policy.start;
 		let mut last = CallErr::weather(String::new());
 		for attempt in 0..policy.tries.max(1) {
@@ -472,7 +495,16 @@ pub(crate) mod wire {
 			}
 			let posted = tokio::time::timeout(
 				patience,
-				conn::send_body(cfg, method, endpoint, token, content_type, headers, body),
+				conn::send_body(
+					cfg,
+					method,
+					endpoint,
+					token,
+					content_type,
+					headers,
+					body,
+					patience,
+				),
 			)
 			.await;
 			match posted {
@@ -785,6 +817,23 @@ pub(crate) mod wire {
 
 		use super::*;
 		use crate::MutexRecover;
+
+		/// The ingest lane's patience is not about the bytes it carries: every
+		/// door on it shares the box's seal pool, so even a small control ask
+		/// gets the seal floor. Other doors keep the size-scaled formula,
+		/// where a stall is a stall and the retry ladder should have it.
+		#[test]
+		fn the_ingest_lane_waits_on_seals_and_the_rest_wait_on_bytes() {
+			assert_eq!(patience_for("/chunk/stream", 0), Duration::from_secs(30));
+			assert_eq!(patience_for(HAVE, 0), INGEST_PATIENCE);
+			assert_eq!(patience_for(TREE, 0), INGEST_PATIENCE);
+			assert_eq!(patience_for(BLOBS, 0), INGEST_PATIENCE);
+			assert_eq!(
+				patience_for(&format!("{BLOB}/abc?size=1"), 0),
+				INGEST_PATIENCE
+			);
+			assert!(INGEST_PATIENCE >= Duration::from_secs(5 * 60));
+		}
 
 		/// A scripted door: answers in order, one connection per ask, and
 		/// keeps each request's path and body for the asserts — dacru's

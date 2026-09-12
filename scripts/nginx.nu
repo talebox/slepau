@@ -534,6 +534,16 @@ export def "nginx render" [
 #     same disk the pool lives on. Hand the body over as it arrives. The
 #     clients all announce a content-length; a chunked body would fall back
 #     to the spool, which is nginx being careful, not a regression.
+#
+#   proxy_read_timeout / proxy_send_timeout
+#     An ingest request is answered only after the door has sealed what it
+#     received \(S0/S1\), and under a home ingest that outlasts nginx's 60s
+#     default — the proxy would be the thing that gives up first on a box
+#     that is working. The blob plane already matches the node's own
+#     patience \(blob.part\); this matches the clients'
+#     \(`client::batch`'s ingest floor, 300s\).
+proxy_read_timeout 300s;
+proxy_send_timeout 300s;
 client_max_body_size ($routes.slepau.kurji.max_body);
 proxy_request_buffering off;\n"
 	| save --force $"($dir)/sites/media.part"

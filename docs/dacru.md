@@ -171,14 +171,17 @@ every interface (`listen 8000 default_server` in the rendered front
 conf), so another machine on the LAN reaches the same doors at
 `http://<dev-box-ip>:8000`. dacru speaks one base URL for everything
 it does — `/auth/refresh`, `/kurji/ingest/*`, `/chunk/stream` — and
-`dacru login` saves it; `rehearse`, `watch` and `ingest` then use what
-login saved. `chunk.localhost:8000` is only the dev fallback for a box
-that was never told otherwise (`dacru/src/lib.rs`).
+**the family's record is where that base comes from**: `dacru login
+--family <key|invite>` boots the family, stores the record as the active
+one, and every later verb dials its plan (`door_url`, family first). The
+saved `node` file remains only for an install that chose no family, and
+`chunk.localhost:8000` is the dev fallback when nobody ever said
+(`dacru/src/lib.rs`).
 
-```
-# on the laptop, pointed at the dev box across the room
-dacru login anna --node http://192.168.1.20:8000
-dacru rehearse ~/photos      # the dry run, against that node
+```sh
+# on the laptop: the invite blob the admin pasted (its `at` is the LAN door)
+dacru login anna --family '<root, secret, at>'
+dacru rehearse ~/photos      # the dry run, against that family
 dacru watch ~/photos         # the real thing
 ```
 

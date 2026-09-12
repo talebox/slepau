@@ -331,6 +331,7 @@ impl Uploader for NodeUploader {
 					&mime,
 					&[("x-talebox-op", &op)],
 					Body::Segments(&file),
+					patience,
 				),
 			)
 			.await
@@ -399,6 +400,7 @@ pub(super) async fn post_raw_at(
 		content_type,
 		&[],
 		Body::Bytes(body),
+		upload_timeout(body.len()),
 	)
 	.await
 }
@@ -416,6 +418,9 @@ pub async fn send_raw(
 	headers: &[(&str, &str)],
 	body: &[u8],
 ) -> Result<(u16, String), String> {
+	// The read's idle follows the same clock the caller's patience does: a
+	// request that was given the time to carry `len` bytes is given that
+	// time to be answered, not [`READ_IDLE`]'s floor ([`upload_timeout`]).
 	send_body(
 		cfg,
 		method,
@@ -424,6 +429,7 @@ pub async fn send_raw(
 		content_type,
 		headers,
 		Body::Bytes(body),
+		upload_timeout(body.len()),
 	)
 	.await
 }
@@ -471,11 +477,22 @@ pub(crate) async fn send_body(
 	content_type: &str,
 	headers: &[(&str, &str)],
 	body: Body<'_>,
+	idle: Duration,
 ) -> Result<(u16, String), String> {
 	let targets = cfg.targets(&[]);
 	let mut last = None;
 	for (i, target) in targets.iter().enumerate() {
-		match send_body_at(target, method, endpoint, token, content_type, headers, body).await
+		match send_body_at(
+			target,
+			method,
+			endpoint,
+			token,
+			content_type,
+			headers,
+			body,
+			idle,
+		)
+		.await
 		{
 			Ok(answer) => return Ok(answer),
 			Err(reason) => {
@@ -490,6 +507,11 @@ pub(crate) async fn send_body(
 }
 
 /// One request, at one target. `Err` is a transport failure only.
+///
+/// `idle` is how long the answer may go quiet before it is given up on: the
+/// caller's own patience, not the floor — [`send_raw`] and `crate::batch`
+/// both size it to the work they asked for ([`upload_timeout`]), because a
+/// door that is sealing a batch is busy, not silent.
 async fn send_body_at(
 	target: &Target,
 	method: &str,
@@ -498,6 +520,7 @@ async fn send_body_at(
 	content_type: &str,
 	headers: &[(&str, &str)],
 	body: Body<'_>,
+	idle: Duration,
 ) -> Result<(u16, String), String> {
 	let host = target.authority();
 	if let Body::Segments(segments) = body {
@@ -562,9 +585,10 @@ async fn send_body_at(
 	}
 	stream.flush().await.ok();
 
-	// `connection: close` means read to EOF, as login does
+	// `connection: close` means read to EOF, as login does — on the
+	// caller's clock, not the floor.
 	let mut raw = Vec::new();
-	read_answer(&mut stream, &mut raw, &host, READ_IDLE).await?;
+	read_answer(&mut stream, &mut raw, &host, idle).await?;
 	let text = String::from_utf8_lossy(&raw);
 	let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
 	let status = status_of(head, target)?;

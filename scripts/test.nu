@@ -310,7 +310,7 @@ export def "test drill" [
 		if ($cookie | is-empty) {
 			error make {msg: "couldn't sign in as the box's owner — nothing to drill"}
 		}
-		drill_legs $dacru $data $node $cookie $t $corpus
+		drill_legs $dacru $data $node $cookie $t $corpus $stack.root $stack.record
 	} {||
 		if $keep {
 			print $"[drill] left standing at ($node) — `stack down --dir ($t)` when you're done."
@@ -329,6 +329,8 @@ def drill_legs [
 	cookie: string
 	t: string
 	corpus: record
+	root: string
+	record: string
 ]: nothing -> int {
 	mut bad = 0
 	let began = (date now)
@@ -345,8 +347,14 @@ def drill_legs [
 
 	print ""
 	print "[drill] the stream — one command after another, nothing babysat:"
-	drill_dacru $dacru $data [login $DRILL_USER --node $node] --stdin $DRILL_PASS | ignore
-	if not ($"($data)/token" | path exists) {
+	# Key first, like the app and every lane (F7): the root key names the
+	# family, the lane's signed record is the road (handed over the same
+	# `TALEBOX_RECORD` spelling the e2e suites use), and the session lands
+	# under `families/<hex root>/token` — not the legacy `<data>/token`.
+	with-env {TALEBOX_RECORD: $record} {
+		drill_dacru $dacru $data [login $DRILL_USER --family $root] --stdin $DRILL_PASS | ignore
+	}
+	if not ($"($data)/families/($root)/token" | path exists) {
 		print "  ✗ signed in"
 		return 1
 	}
@@ -423,6 +431,12 @@ def drill_legs [
 	# running again (`dacru/src/ingest.rs`). Measured at the door: the
 	# access log counts *requests*, which is the only place a byte that
 	# moved can't hide — a send with nothing missing skips the door.
+	#
+	# The window opens only after the previous legs are quiet: a request
+	# the client gave up on keeps working server-side, and its bytes and
+	# its log line can land after the command that asked for them
+	# returned (`drill_settle`).
+	drill_settle $t
 	let posts_before = (drill_ingest_posts $t)
 	let store_before = (drill_store $t)
 	let again = (drill_dacru $dacru $data [ingest $corpus.library --yes])

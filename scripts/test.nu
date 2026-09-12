@@ -1008,9 +1008,13 @@ def fed_walk_4 [lane: record, pen: string]: nothing -> int {
 	$bad = $bad + (fed_check "…and only a human attesting death moves the pen"
 		($attested.ok and $owner == $south.name and (fed_epoch $t south --profile $lane.profile) == $was + 1)
 		$"'($pen)' → ($owner) at epoch ((fed_epoch $t south --profile $lane.profile))")
+	# The write waits for the doc to reach south's running services: the
+	# signature is on disk the moment `checkout` returns, but the node applies
+	# it on its next watch tick — walkthrough 5 waits for the Pi the same way.
+	let served = (fed_until --within (wire_round) { (fed_write $south.door).status != 409 })
 	let standby = (fed_write $south.door)
 	$bad = $bad + (fed_check "the replacement serves the dataset it now owns"
-		($standby.status != 409) $"($standby.status) at south")
+		$served $"($standby.status) at south")
 
 	# The corpse walks back in. Its own doc on disk is a whole epoch behind;
 	# it learns better from the peer that holds the newer one.

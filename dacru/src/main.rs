@@ -25,7 +25,7 @@ use client::{
 	cache::Cache,
 	conn,
 	journal::Journal,
-	secret::{DeviceKey, FileToken, TokenStore},
+	secret::{DeviceKey, TokenStore},
 };
 use dacru::{
 	adopt,
@@ -60,7 +60,8 @@ enum Cmd {
 	Login {
 		user: String,
 		/// The family root key in hex, or an invite `{root, secret, at?}` —
-		/// saved, stored and dialled from then on
+		/// saved, stored and dialled from then on. With no invite `at`, the
+		/// record comes from `TALEBOX_RECORD` or the directory list
 		#[arg(long)]
 		family: Option<String>,
 	},
@@ -254,7 +255,7 @@ impl Drop for Deaf {
 
 fn mount(data: &std::path::Path, dir: &std::path::Path) -> i32 {
 	let cfg = session::config(data, None);
-	let token = FileToken::new(paths::token(data)).get();
+	let token = session::token_store(data).get();
 	if token.is_none() {
 		eprintln!("Not signed in — `dacru login <user>` first. Mounting the cache anyway.");
 	}
@@ -482,7 +483,7 @@ fn mount(data: &std::path::Path, dir: &std::path::Path) -> i32 {
 					retry_at: None,
 				};
 				syncer
-					.run(events, nudges, FileToken::new(paths::token(&data)))
+					.run(events, nudges, session::token_store(&data))
 					.await;
 			});
 		}

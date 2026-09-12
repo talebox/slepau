@@ -697,8 +697,8 @@ from the browser.
 - **Share links** work again (F6): `web/common/utils/origin.js` asks the
   bridge's `family()` and caches the family's `at` (`last_good` first), so
   in-app share links and invite snippets name the box, not the webview
-  origin. `origin.js` still *exports* `node_origin` because
-  `InviteLink.svelte` imports it — a spelling F7 sweeps.
+  origin. Its export is `box_origin` (F7 renamed it from `node_origin`),
+  and `InviteLink.svelte` reads it.
 - **iOS.** No lane at all: there is no Mac in this repo, so the scripts don't
   pretend to have one. `tauri.conf.json`'s `bundle.iOS` and
   `src-tauri/Info.ios.plist` (`NSAllowsLocalNetworking`, for a node at

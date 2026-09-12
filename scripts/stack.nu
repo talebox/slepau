@@ -35,10 +35,10 @@ export def lanes []: nothing -> record {
 
 # **A second signed record: the same family, its one box at a dead address.**
 #
-# The key-first client boots from a record, not an address (F3/F5; the bare
-# `TALEBOX_NODE` road is F7's residue), so a suite that wants "nobody home"
-# has to hand it a record whose box is unreachable — and only the root key
-# can sign one. Signed in a scratch copy of `fed/`, so the stack's own
+# The key-first client boots from a record, not an address, so a suite
+# that wants "nobody home" has to hand it a record whose box is
+# unreachable — and only the root key can sign one. Signed in a scratch
+# copy of `fed/`, so the stack's own
 # record in force is never touched.
 def stack_dead_record [
 	t: string

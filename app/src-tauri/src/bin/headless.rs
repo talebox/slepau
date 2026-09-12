@@ -11,7 +11,7 @@
 //! `TALEBOX_RECORD` a record file (`{doc, root, sig}`) and
 //! `TALEBOX_DIRECTORY` the directory list — `Shell::open` boots the family
 //! from them (a stored family and its cached record also work), never from
-//! an address. `TALEBOX_NODE` is gone; F7 sweeps the last of its spelling.
+//! an address. `TALEBOX_NODE` is gone; the app holds a key, never an address.
 //!
 //! ```text
 //! TALEBOX_ROOT=<64 hex> TALEBOX_RECORD=<doc.json> TALEBOX_DATA=.tmp/e2e/phone \

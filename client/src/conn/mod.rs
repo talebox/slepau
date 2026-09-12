@@ -53,8 +53,8 @@ pub use self::{
 		post_raw, post_raw_with, reason, send_raw, upload_timeout,
 	},
 	renew::{
-		DEVICE_KEY_FILE, TOKEN_FILE, due, keep_fresh, keep_fresh_with, refresh,
-		refresh_ahead, renew_saved,
+		DEVICE_KEY_FILE, TOKEN_FILE, due, keep_fresh, keep_fresh_at, keep_fresh_with,
+		refresh, refresh_ahead, renew_saved,
 	},
 };
 pub use crate::family::{Target, TargetError};
@@ -93,8 +93,10 @@ pub struct Config {
 	pub pocket: Option<std::path::PathBuf>,
 	/// The family this connection serves: the record in force, its boxes and
 	/// `last_good`. `None` is the address-shaped compatibility construction
-	/// ([`Config::at`]) — one target, no plan, no repair road. The app's
-	/// F5 migration retires it; F7 sweeps the residue.
+	/// ([`Config::at`]) — one target, no plan, no repair road. The app moved
+	/// off it in F5 and every product lane boots key-first; what still hands
+	/// it an address is `dacru`'s no-family road, the in-tree tests, and
+	/// `client_headless`'s `TALEBOX_AT` (the e2e Gate's instrument).
 	pub family: Option<Arc<FamilyCell>>,
 	/// The session's way onto the wire, swappable only in a test build:
 	/// `None` is the real [`connect`], and a test hands in a connector

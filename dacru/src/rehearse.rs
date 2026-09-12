@@ -173,7 +173,8 @@ pub(crate) fn summary(
 /// ask the node what it has, upload nothing. `None` when there's nobody
 /// to ask — not signed in, or the node never answered.
 fn already_there(data: &Path, root: &Path, walked: &mut Walked) -> Option<(u64, u64)> {
-	let Some(token) = client::secret::FileToken::new(paths::token(data)).get() else {
+	let Some(token) = client::secret::FileToken::new(session::token_path(data)).get()
+	else {
 		eprintln!("Sign in to see what's already on your node — counting it all.");
 		return None;
 	};
@@ -182,7 +183,7 @@ fn already_there(data: &Path, root: &Path, walked: &mut Walked) -> Option<(u64, 
 	println!("Reading {} files...", fmt::count(walked.files.len()));
 	ingest::hash_all(walked, &crate::hashing::prev_of(&was));
 	let unique = manifest::unique_hashes(&ingest::rows_of(walked));
-	let cfg = crate::send::config(crate::node_url(data, None));
+	let cfg = crate::send::config(crate::door_url(data));
 	let missing: HashSet<String> =
 		match session::block_on(client::batch::have(&cfg, Some(&token), None, &unique)) {
 			Ok(v) => v.into_iter().collect(),

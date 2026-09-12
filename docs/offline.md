@@ -147,7 +147,8 @@ Canonical wording: `docs/ui/chrome.md` §"The gear is the status".
 - Media bytes never seen from this device.
 - Video seeking (ranges pass through).
 - Share/access changes, settings (`auth` PATCHes) — honest failures.
-- Conflict resolution keeps its own rules (a copy is made *at* the owner).
+- Conflict resolution keeps its own rules (the losing op folds into a
+  named copy on every replica, never a machine merge — `replication.md`).
 
 ## Where it lives
 

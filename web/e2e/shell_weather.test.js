@@ -64,16 +64,14 @@ class Shell {
 		this.tags = 0
 		this.ids = 0
 		running.add(this)
-		// Key first: `TALEBOX_NODE` is gone (F5), and the lane's record names
-		// the *direct* door — so the shell boots from the record, then
-		// `family_set` re-stands it on the shim's road (the invite's `at`)
-		// before any scenario runs.
+		// Key first: the lane's root and record name the *direct* door, so the
+		// shell boots from the record, then `family_set` re-stands it on the
+		// shim's road (the invite's `at`) before any scenario runs.
 		const env = {
 			...process.env,
 			TALEBOX_DATA: data,
 			LOG_LEVEL: process.env.LOG_LEVEL || "info",
 		}
-		delete env.TALEBOX_NODE
 		this.proc = spawn(BIN, [], {
 			env,
 			stdio: ["pipe", "pipe", "pipe"],

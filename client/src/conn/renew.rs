@@ -134,8 +134,23 @@ pub const DEVICE_KEY_FILE: &str = "device.key";
 ///
 /// `Err` is the reason in a person's words, and nothing was written.
 pub async fn renew_saved(cfg: &Config, data: &Path) -> Result<String, String> {
+	renew_in(
+		cfg,
+		&secret::FileToken::new(data.join(TOKEN_FILE)),
+		&data.join(DEVICE_KEY_FILE),
+	)
+	.await
+}
+
+/// [`renew_saved`] with the token's home and the device key handed in:
+/// dacru's family layout keeps the session under
+/// `families/<hex root>/token` while the device key stays above it.
+async fn renew_in(
+	cfg: &Config,
+	store: &secret::FileToken,
+	device_at: &Path,
+) -> Result<String, String> {
 	use secret::TokenStore;
-	let store = secret::FileToken::new(data.join(TOKEN_FILE));
 	let token = store
 		.get()
 		.ok_or("there's no session here to renew — sign in first")?;
@@ -143,7 +158,7 @@ pub async fn renew_saved(cfg: &Config, data: &Path) -> Result<String, String> {
 		.map(|c| c.user)
 		.filter(|u| !u.is_empty())
 		.ok_or("that session doesn't say whose it is")?;
-	let key = DeviceKey::open(data.join(DEVICE_KEY_FILE))
+	let key = DeviceKey::open(device_at)
 		.map_err(|err| format!("couldn't read this device's key: {err}"))?;
 	let fresh = refresh(cfg, &key, &user).await?;
 	store
@@ -171,12 +186,30 @@ pub async fn keep_fresh_with(
 	data: &Path,
 	on_trouble: impl FnOnce(&str, &str),
 ) -> Option<String> {
+	keep_fresh_at(
+		cfg,
+		&data.join(TOKEN_FILE),
+		&data.join(DEVICE_KEY_FILE),
+		on_trouble,
+	)
+	.await
+}
+
+/// [`keep_fresh_with`] for a caller whose token and device key don't live
+/// under one data dir: dacru's family layout keeps the session under
+/// `families/<hex root>/token` while the device key stays above it.
+pub async fn keep_fresh_at(
+	cfg: &Config,
+	token_at: &Path,
+	device_at: &Path,
+	on_trouble: impl FnOnce(&str, &str),
+) -> Option<String> {
 	use secret::TokenStore;
-	let token = secret::FileToken::new(data.join(TOKEN_FILE)).get()?;
+	let token = secret::FileToken::new(token_at).get()?;
 	if !due(&token, now_secs()) {
 		return Some(token);
 	}
-	match renew_saved(cfg, data).await {
+	match renew_in(cfg, &secret::FileToken::new(token_at), device_at).await {
 		Ok(fresh) => Some(fresh),
 		Err(why) => {
 			let user = secret::claims(&token).map(|c| c.user).unwrap_or_default();

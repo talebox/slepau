@@ -38,4 +38,4 @@ export const share_origin = () => cached_box_origin ?? location.origin
  * callers that need to know whether the answer came from the family, rather
  * than just wanting a usable origin.
  */
-export const node_origin = () => cached_box_origin
+export const box_origin = () => cached_box_origin

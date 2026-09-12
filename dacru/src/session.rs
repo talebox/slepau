@@ -10,9 +10,10 @@
 //! **Key first.** `dacru login --family <hex key|invite>` boots a family
 //! through `client::family` — the record is stored and becomes the active
 //! one — and every later `config(data, None)` dials its plan instead of a
-//! saved URL. The legacy `node` file and `node_url` fallback stay as the
-//! bridge for an install that has not chosen a family yet; F7 sweeps them
-//! (`docs/family_client.md`, retire rows 8 and 14).
+//! saved URL. The session moves under the family with it
+//! (`families/<hex root>/token`); an install that never chose a family
+//! keeps the legacy road — no `--family`, the saved `node` file, and
+//! `<data>/token` (`docs/family_client.md`, retire rows 8 and 14).
 
 use std::{
 	io::{self, BufRead, Write},
@@ -24,13 +25,13 @@ use client::{
 	conn::{self, Config, TlsFetch},
 	family::{
 		Boot, BootOrigin, FamilyCell,
-		source::{AtBase, Directory, RecordSource, bases_from},
+		source::{AtBase, Directory, File, RecordSource, bases_from},
 		store::Store,
 	},
 	secret::{DeviceKey, FileToken, TokenStore},
 };
 
-use crate::{DEV_DOOR, atomic, fmt, node_url, paths};
+use crate::{DEV_DOOR, atomic, door_url, fmt, paths};
 
 /// Where dacru keeps its things: `--data`, then `$DACRU_DATA`, then
 /// `$XDG_DATA_HOME/dacru`, then `~/.local/share/dacru`. A home nobody can
@@ -57,12 +58,41 @@ pub fn data_dir(flag: Option<PathBuf>) -> PathBuf {
 /// `TokenStore::get()` on it, which is guaranteed `Some` here. The ones
 /// that renew a session (the mount, watch) need the store itself.
 pub fn require_token(data: &Path) -> Result<FileToken, String> {
-	let store = FileToken::new(paths::token(data));
+	let store = token_store(data);
 	match store.get() {
 		Some(_) => Ok(store),
 		None => Err(fmt::sign_in_line().to_owned()),
 	}
 }
+
+/// The active family's root, with the store it lives in — `None` when no
+/// family has been booted, which is the legacy install road.
+///
+/// A data dir that isn't there yet is `None` without opening the store:
+/// [`Store::open`] creates the directory, and a read-only verb (a
+/// rehearsal) must not write one into being just to ask where a token
+/// would live.
+fn active(data: &Path) -> Option<(Store, [u8; 32])> {
+	if !data.is_dir() {
+		return None;
+	}
+	let store = Store::open(data).ok()?;
+	let entry = store.active()?;
+	Some((store, entry.root))
+}
+
+/// Where this install's session lives: under the active family when one is
+/// booted, at `<data>/token` otherwise. One function, so the mount, a CLI
+/// verb and `logout` never disagree about which session is in force.
+pub fn token_path(data: &Path) -> PathBuf {
+	match active(data) {
+		Some((store, root)) => store.token_path(&root),
+		None => paths::token(data),
+	}
+}
+
+/// [`token_path`], opened — owner-only, the same writer on both roads.
+pub fn token_store(data: &Path) -> FileToken { FileToken::new(token_path(data)) }
 
 /// [`require_token`] and the token itself, together.
 ///
@@ -84,14 +114,20 @@ pub fn signed_in(data: &Path) -> Result<(FileToken, String), String> {
 /// connection**: the record's plan, its cards and `last_good` travel in the
 /// config, and the box that answered is the next dial's first hop. Without
 /// one, the compatibility road (an address → one target, no plan) still
-/// answers — the same bridge `node_url` keeps.
+/// answers: the caller's own address when it named one, [`door_url`]'s
+/// family-first ladder otherwise.
 pub fn config(data: &Path, node: Option<String>) -> Config {
 	if node.is_none() {
 		if let Some(cfg) = family_config(data, "/chunk/stream", true, true) {
 			return cfg;
 		}
 	}
-	door(node_url(data, node), "/chunk/stream", true, true)
+	door(
+		node.unwrap_or_else(|| door_url(data)),
+		"/chunk/stream",
+		true,
+		true,
+	)
 }
 
 /// A connection over the active family's cached record. `None` when no
@@ -133,7 +169,7 @@ pub fn progra_config(node: String) -> Config {
 
 /// One target, no family — the compatibility construction. A saved
 /// address that doesn't parse falls back to the dev door with one line,
-/// which is what [`node_url`] already promised its callers.
+/// which is what [`door_url`] already promised its callers.
 fn door(node: String, stream: &str, brotli: bool, primary: bool) -> Config {
 	match Config::at(node, stream, brotli, primary) {
 		Ok(cfg) => cfg,
@@ -244,10 +280,10 @@ pub fn login(data: &Path, user: &str, family: Option<String>) -> i32 {
 	}
 }
 
-/// The legacy road: the saved node (or the dev door), one target plus the
-/// address `node_url` resolves. F7 retires it with `--node`'s residue.
+/// The legacy road: an install that never chose a family — the saved node
+/// (or the dev door), one target, and the session at `<data>/token`.
 fn login_door(data: &Path, user: &str) -> i32 {
-	let node = node_url(data, None);
+	let node = door_url(data);
 	let Some(pass) = hidden("Password: ") else {
 		eprintln!("No password — run `dacru login` again when you're ready.");
 		return 1;
@@ -268,9 +304,11 @@ fn login_door(data: &Path, user: &str) -> i32 {
 /// **Key first**: `--family` is the root key in hex or the invite blob
 /// `{root, secret?, at?}` (`docs/family_directory.md` W5). Boot the record
 /// through `client::family` — the invite's `at` is the first road when it
-/// carries one, the directory list the next — store the family as the
-/// active one, then sign in over its dial plan. The session itself stays
-/// at [`paths::token`] until F7 moves dacru's leaves under the family.
+/// carries one, a `TALEBOX_RECORD` file the next (the lanes' spelling,
+/// the same one `client_headless` reads), the directory list after both —
+/// store the family as the active one, then sign in over its dial plan.
+/// The session lands under the family (`families/<hex root>/token`), so
+/// two families never read each other's token.
 fn login_family(data: &Path, user: &str, spec: &str) -> i32 {
 	let (root, at) = match family_spec(spec) {
 		Ok(spec) => spec,
@@ -289,6 +327,11 @@ fn login_family(data: &Path, user: &str, spec: &str) -> i32 {
 	let mut sources: Vec<Box<dyn RecordSource>> = Vec::new();
 	if let Some(at) = at {
 		sources.push(Box::new(AtBase::with_fetch(at, Arc::new(TlsFetch))));
+	}
+	if let Ok(path) = std::env::var("TALEBOX_RECORD") {
+		if !path.trim().is_empty() {
+			sources.push(Box::new(File::new(path)));
+		}
 	}
 	let configured = std::env::var("TALEBOX_DIRECTORY").ok();
 	let bases = bases_from(configured.as_deref());
@@ -309,6 +352,8 @@ fn login_family(data: &Path, user: &str, spec: &str) -> i32 {
 			return 1;
 		},
 	};
+	// The session's home, captured before the cell moves into the config.
+	let session_at = family.store().token(&root);
 	let cfg = match Config::over(family, "/chunk/stream", true, true) {
 		Ok(cfg) => cfg,
 		Err(err) => {
@@ -322,9 +367,9 @@ fn login_family(data: &Path, user: &str, spec: &str) -> i32 {
 	};
 	let named = block_on(async {
 		let token = conn::login(&cfg, user, pass.trim()).await?;
-		// The one token a dacru holds; its home is still the legacy leaf
-		// until F7's layout sweep.
-		FileToken::new(paths::token(data))
+		// Under the family it was minted for, not a legacy leaf: the rule
+		// every later `require_token` resolves by.
+		session_at
 			.set(&token)
 			.map_err(|err| format!("Signed in, but couldn't save it ({err})."))?;
 		Ok::<_, String>(enroll(data, &cfg, &token).await)
@@ -403,21 +448,26 @@ fn parse_family_key(text: &str) -> Option<[u8; 32]> {
 	Some(out)
 }
 
-/// Writes down what a login learned: **the node first, then the token**,
-/// each atomically.
+/// Writes down what a **legacy** login learned: the node first, then the
+/// token, each atomically.
 ///
 /// The order is the fix (R19). `node` used to be a plain `fs::write`
 /// *before* the token, so a crash mid-write left half a URL that every
 /// verb afterwards dialled. Both halves are atomic now, and the order is
 /// the one whose in-between state is harmless: a saved node with no token
 /// reads as "not signed in", which a second `dacru login` puts right. The
-/// other way round leaves a good token pointing nowhere.
+/// other way round leaves a good token pointing nowhere. A family login
+/// ([`login_family`]) writes neither — its record is the address and its
+/// token lives under the family.
 fn save(data: &Path, node: &str, token: &str) -> io::Result<()> {
 	std::fs::create_dir_all(data)?;
 	atomic::write(&paths::node(data), node.as_bytes())?;
 	// The token's own writer: `0600` from the first byte, and already
-	// atomic — the one writer that must stay in the client core.
-	FileToken::new(paths::token(data)).set(token)
+	// atomic — the one writer that must stay in the client core. Its home
+	// is whichever leaf `require_token` will read: the active family's when
+	// one is booted (a plain login against a family's box), the legacy one
+	// otherwise.
+	token_store(data).set(token)
 }
 
 /// Tells the node which device this is, so it can renew the session
@@ -450,7 +500,7 @@ async fn enroll(data: &Path, cfg: &Config, token: &str) -> Result<(), String> {
 /// Forgets the token without touching the journal — a re-`login` picks up
 /// right where you left off, exactly like the app's own logout.
 pub fn logout(data: &Path) -> i32 {
-	match FileToken::new(paths::token(data)).clear() {
+	match token_store(data).clear() {
 		Ok(()) => {
 			println!("Signed out. `dacru login <user>` when you're ready.");
 			0
@@ -596,11 +646,12 @@ mod tests {
 		assert!(why.starts_with("Can't find"), "{why}");
 	}
 
-	/// R19: the node is written before the token, both atomically, so the
-	/// only in-between state a crash can leave is "signed out with a node
-	/// remembered" — which is harmless, and which a second login fixes.
+	/// R19: a legacy login writes the address before the token, both
+	/// atomically, so the only in-between state a crash can leave is "signed
+	/// out with a node remembered" — which is harmless, and which a second
+	/// login fixes.
 	#[test]
-	fn a_login_saves_the_node_before_the_token() {
+	fn a_legacy_login_saves_the_node_before_the_token() {
 		let t = TmpDir::new("dacru_session", "save");
 		let data = t.path().join("dacru");
 		save(&data, "https://tale.example", "a.token.here").unwrap();
@@ -618,7 +669,9 @@ mod tests {
 	}
 
 	/// The crash window, spelled out: a node saved with no token is not a
-	/// half-signed-in device, it is a signed-out one.
+	/// half-signed-in device, it is a signed-out one. With no active family
+	/// the token's home is the legacy leaf and the saved address is still
+	/// what every verb dials.
 	#[test]
 	fn a_node_with_no_token_reads_as_signed_out() {
 		let t = TmpDir::new("dacru_session", "half");
@@ -631,7 +684,7 @@ mod tests {
 		};
 		assert_eq!(why, fmt::sign_in_line());
 		// …and the node it remembered is still the node it dials
-		assert_eq!(node_url(&data, None), "https://tale.example");
+		assert_eq!(door_url(&data), "https://tale.example");
 	}
 
 	#[test]

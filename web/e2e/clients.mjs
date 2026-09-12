@@ -270,17 +270,20 @@ export class Core {
 		// Key first for the lane's own door, and for `DEAD` — the same family
 		// with its box at the lane's dead address, so an offline core queues
 		// under the family's own journal and reconnects by reading the live
-		// record. Any other address (a `Gate` that speaks for the stack) is
-		// asking for the address road: the family env is dropped for it.
+		// record. The one other address is a `Gate` speaking for the stack
+		// (honesty.test.js): it answers on a loopback port no record can
+		// name, so the core is handed that address directly as `TALEBOX_AT`
+		// — the test instrument `client_headless` keeps for exactly this.
 		const env = { ...process.env }
-		if (node !== BASE && node !== DEAD)
+		if (node !== BASE && node !== DEAD) {
 			for (const key of ["TALEBOX_ROOT", "TALEBOX_RECORD", "TALEBOX_DIRECTORY"])
 				delete env[key]
+			env.TALEBOX_AT = node
+		}
 		if (node === DEAD) env.TALEBOX_RECORD = process.env.E2E_DEAD_RECORD
 		this.proc = spawn(CORE_BIN, [], {
 			env: {
 				...env,
-				TALEBOX_NODE: node,
 				TALEBOX_DATA: data,
 				TALEBOX_BROTLI: "1",
 				RUST_LOG: process.env.RUST_LOG || "warn",

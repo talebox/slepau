@@ -23,11 +23,13 @@
 
 [[promise]]
 n = 1
-says = "a note made on your phone, anywhere, lands home and syncs everywhere"
+says = "a note made on your phone, anywhere, lands and syncs everywhere"
 covers = [
 	"web/e2e/core.test.js:offline capture: queue with nobody home, drain on reunion",
 	"web/e2e/sync.test.js",
 	"client/src/conn/tests.rs:a_reunion_of_a_few_hundred_notes_drains_through_a_narrow_wire",
+	"slepau/talebox/src/fed/tests/conn_driver.rs:a_key_alone_boots_against_the_second_box",
+	"web/e2e/shell.test.js:first run: a typed family key boots, no address",
 ]
 pending = [
 	"the *phone* half: every lane drives a headless Rust client or a node process, and no lane runs a webview. Unblocked by a lane that boots the Tauri shell under `--bundled` (see app/readme.md — `cargo tauri dev` is not what ships).",
@@ -206,12 +208,13 @@ covers = [
 	"app/src/bridge.test.js",
 	"web/e2e/one_login.test.js",
 	"web/apps/login/view.test.js",
+	"web/e2e/shell.test.js:first run: a typed family key boots, no address",
 	"slepau/talebox/src/web/tests.rs:a_universal_link_to_a_media_id_lands_on_kurjis_face",
 	"slepau/talebox/src/web/tests.rs:a_kind_that_couldnt_be_asked_is_never_read_as_nobody",
 	"slepau/talebox/src/web/tests.rs:every_kinds_face_is_a_proxy_on_this_door",
 ]
 pending = [
-	"the *install*: no lane runs a webview, so `tauri://localhost` storage, service workers and pushState are verified by hand. Unblocked by an `app check --bundled` lane.",
+	"the *install*: no lane runs a webview, so `tauri://localhost` storage, service workers and pushState are verified by hand — the checklist is app/readme.md's `cargo tauri dev is not the app we ship` table (run under `app run --bundled`). Unblocked by an `app check --bundled` lane.",
 ]
 
 [[promise]]
@@ -224,6 +227,11 @@ covers = [
 	"web/common/stores/socket.test.js",
 	"app/src/bridge.test.js",
 	"web/e2e/honesty.test.js",
+	"web/e2e/core.test.js:offline capture: queue with nobody home, drain on reunion",
+	"web/e2e/kurji_offline.test.js:an airplane-mode photo lands home, and the retry makes no duplicate",
+	"web/e2e/honesty.test.js:the owner going away shows up, and coming back needs no reload",
+	"web/e2e/shell.test.js:door dark: an offline create still shows in views/notes",
+	"web/e2e/shell.test.js:offline boot: the cached record is the key's whole road",
 	"slepau/talebox/tests/it/durable_ack.rs:the_pending_count_a_client_badges_comes_from_the_box_and_not_from_hope",
 	"dacru/src/kurji.rs:a_drop_is_a_birth_and_a_rewrite_is_refused",
 	"dacru/src/kurji.rs:a_crawler_stats_the_room_and_moves_nothing",
@@ -407,8 +415,15 @@ covers = [
 	"slepau/talebox/src/fed/tests/reach.rs:a_card_whose_only_road_is_its_relay_is_dialed_when_the_seed_is_empty",
 	"slepau/talebox/src/fed/tests/reach.rs:the_relay_word_is_the_boxes_name_in_front_of_the_base",
 	"client/src/family/tests.rs:a_card_whose_only_road_is_its_relay_is_dialed_when_the_seed_is_empty",
+	"client/src/family/tests.rs:a_key_alone_boots_from_a_directory_with_no_url_typed",
+	"client/src/family/tests.rs:a_key_with_no_road_anywhere_gets_the_honest_sentence",
+	"client/src/family/tests.rs:a_first_contact_repairs_a_stale_cache",
+	"slepau/talebox/src/fed/tests/conn_driver.rs:a_key_alone_boots_against_the_second_box",
+	"slepau/talebox/src/fed/tests/conn_driver.rs:a_stale_record_is_refused_and_repaired_on_contact",
+	"slepau/talebox/src/fed/tests/conn_driver.rs:a_dead_seed_yields_to_the_boxes_own_reach_card",
+	"slepau/talebox/src/fed/tests/conn_driver.rs:a_journal_queued_at_one_box_drains_at_the_next",
 	"slepau/talebox/src/fed/tests/conn_driver.rs:a_session_minted_at_one_box_is_read_at_another",
 ]
 pending = [
-	"the rest of the road is unbuilt: F6–F7's multi-family config and residue reconciliation have no cells here yet; W8's `test fed` checks would close the walk — a bare key and no cookie at both real doors, and a new epoch reaching a real directory. The any-box live legs are covered now (the join cell was un-ignored 2026-09-11; the session cell landed with F4).",
+	"the rest of the road is unbuilt: W8's `test fed` checks would close the walk — a bare key and no cookie at both real doors, and a new epoch reaching a real directory. F6/F7's multi-family config and the residue are reconciled (`app/src/bridge.test.js`; the client ladder and the driver's key-alone boot in `covers`), and the any-box live legs are covered now (the join cell was un-ignored 2026-09-11; the session cell landed with F4).",
 ]

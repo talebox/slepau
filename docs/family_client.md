@@ -306,13 +306,13 @@ spelling dies in the wave named, not later.
 | 4 | `Config` cloning a node into `NodeUploader` | `Uploader::post` takes the drain's `Target` | F3 |
 | 5 | `REFRESH_POST` against "home" | refresh at the answering target, next target on failure | F4 |
 | 6 | test tokens signed with `auth::validate::KP` | box-signed fixtures via `session::Signer` | F4 |
-| 7 | `TALEBOX_NODE` in `client_headless`/e2e lanes | `TALEBOX_ROOT` + `TALEBOX_RECORD` | F3 |
-| 8 | dacru's `node` file, `node_url`, `--node` | dacru's family store + `--family` | F3 |
+| 7 | `TALEBOX_NODE` in `client_headless`/e2e lanes | `TALEBOX_ROOT` + `TALEBOX_RECORD`; the one address left is `TALEBOX_AT`, the e2e Gate's test instrument | F3/F7 |
+| 8 | dacru's `--node` and `node_url`; its family login wrote the legacy token leaf | `--family` + the family store; `door_url` (family first) and the session under `families/<hex root>/token`; the saved `node` file stays only for an install that chose no family (and the fake-node tests' fixture) | F3/F7 |
 | 9 | the app's `node` file, `read_node`/`write_node`/`validate_node`, `NodeInfo`, `node_get`/`node_set` | `family.json`, `FamilyInfo`, family commands | F5 |
 | 10 | `nodes/<node-slug>/` (a lossy slug: two URLs can collide) | `families/<hex root>/` | F5 |
-| 11 | `TALEBOX_NODE` in `app run`/`stack`/`test app` | `TALEBOX_ROOT` (+ `TALEBOX_RECORD` for lanes) | F5 |
-| 12 | the bridge's `node_origin`/`origin.js`'s node origin | the family's `last_good` base | F6 |
-| 13 | `docs/offline.md`'s per-node queue and owner wording | per-family layout; fold-derived conflict copy | F5/F7 |
+| 11 | `TALEBOX_NODE` in `app run`/`stack`/`test app` | `TALEBOX_ROOT` (+ `TALEBOX_RECORD` for lanes) — swept, no spelling left in `scripts/` | F5/F7 |
+| 12 | the bridge's `node_origin`/`origin.js`'s node origin | the family's `last_good` base; the export is now `box_origin` (F7) | F6/F7 |
+| 13 | `docs/offline.md`'s per-node queue and owner wording | per-family layout; fold-derived conflict copy — restated | F5/F7 |
 | 14 | the residue: unused `node` fields, stale doc lines, the old test helpers | deleted, never `#[allow]`ed | F7 |
 
 Deliberately **not** retiring here: `stream` paths, `brotli`, pockets,
@@ -460,7 +460,10 @@ pool, and hands the first dial to the invite's `at`; `FamilyInfo` carries
 Two notes for the next waves: `web/common/utils/
 origin.js` still calls `node_get` (F6's row), and `shell_weather.test.js`
 still spawns with `TALEBOX_NODE` — which the app no longer reads, so
-`test app`'s weather suite needs its own decision (F6/F7's).
+`test app`'s weather suite needs its own decision (F6/F7's). *Settled:*
+F6 moved `origin.js` onto the bridge's `family()`, and F7 deleted the dead
+`TALEBOX_NODE` line — the weather shell boots key-first from the lane's
+root and record, then `family_set` re-stands it on the shim's road.
 
 **F6 — multi-family and the chrome.** The family list and switcher; the
 spoken name on the machine's status surface; `origin.js` and the account
@@ -484,7 +487,8 @@ home's frame word (`Gears`) and every island's parked-gear title/aria
 routing, `seam.js`, island or nginx change. Two-family queue isolation
 stays an end-to-end gap (the app lane mints one family), and
 `shell_weather.test.js`'s dead `TALEBOX_NODE` is F7's lane decision to
-make.
+make. *F7 made it:* the line is gone; the lane's record names the direct
+door and the invite's `at` moves it onto the shim before any scenario.
 
 **F7 — the residue and the promises.** Every line in the retire table's
 residue row; `promises.toml`'s promise 1 loses "home" and gains the
@@ -493,6 +497,22 @@ key-first cells, 11's install leg points at the `--bundled` checklist,
 reconciled with the directory plan; `tests/it/promises.rs` is reconciled
 in the same commit. The three expensive lanes run once here, with the
 cutover's deletion wave.
+
+*As built (2026-09-12):* `client_headless`'s address road is renamed
+`TALEBOX_AT` and named for its one caller — `web/e2e/honesty.test.js`'s
+Gate, the killable forwarder whose loopback port no record can name;
+`core.test.js`, `kurji_offline.test.js`, `clients.mjs` and
+`shell_weather.test.js` boot key-first, and their `TALEBOX_NODE`
+spellings are gone. `origin.js`'s
+`node_origin` became `box_origin`, and its one caller
+(`InviteLink.svelte`) renamed with it. dacru: `--node` and `node_url`
+are gone (`door_url`, family first), a `--family` login writes its
+session under `families/<hex root>/token`, and `conn` grew
+`keep_fresh_at` so that leaf renews in place; the saved `node` file
+remains only for an install that chose no family (and the fake-node
+tests' fixture). The lane comments and the three docs that described
+`TALEBOX_NODE` as the road are restated, and promises 1/11/12/18 are
+reconciled in `docs/promises.toml`.
 
 ## The camping trip, item by item
 
@@ -513,10 +533,10 @@ cutover's deletion wave.
   fallback; its only client-side trace is two test helpers.
   `K_PUBLIC`/`K_SECRET` also sign **service tokens**
   (`auth::service::mint`), which are not sessions and stay.
-- **`docs/offline.md` is per-node and owner-worded**: the delete queue is
-  "per-node", and conflicts say "a copy is made *at* the owner" where
-  `replication.md` derives the copy from the losing op on every replica.
-  F5/F7 restate it.
+- ~~**`docs/offline.md` is per-node and owner-worded**~~ — restated (F7):
+  the delete queue is per-family (`deletes.json` beside each family's
+  journal) and a conflict copy folds from the losing op on every replica,
+  never "made at the owner".
 - **Camping item 1 says a phone "that has never met the family" boots
   with only a key and finds a box on a LAN with no WAN.** A key alone is
   undialable — `family.md`'s Honesty says "someone must be dialable".

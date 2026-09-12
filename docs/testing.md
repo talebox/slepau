@@ -250,11 +250,16 @@ out on stdout, logs on stderr:
 {"cmd": "pending"}   // → {"event":"pending","count":1,"resources":[…],"state":"offline"}
 ```
 
-- `TALEBOX_NODE` is the home node and `TALEBOX_DATA` the app data dir
-  (journal + cache + token). **Airplane mode is just an unreachable node**
-  (`http://127.0.0.1:1`), and "the network returns" is a fresh process over
-  the *same* data dir — which is also how the journal's durability gets
-  tested for real.
+- The lane boots the core key-first: `TALEBOX_ROOT` (the stack's root key)
+  and `TALEBOX_RECORD` (its signed `fed/doc.json`) from `test.nu`, with
+  `TALEBOX_DATA` holding the family's leaves (journal, spool, cache and
+  token under `families/<root>/`). **Airplane mode is the same family with
+  its box at an unreachable address** (`http://127.0.0.1:1`, via the
+  lane-signed `E2E_DEAD_RECORD`), and "the network returns" is a fresh
+  process over the *same* data dir — which is also how the journal's
+  durability gets tested for real. `TALEBOX_AT` (one address, no family)
+  is `client_headless`'s test instrument for `honesty.test.js`'s Gate,
+  and nothing else: every lane boots from a key.
 - Ids are proquint-encoded u32s: 16 consonants (`bdfghjklmnprstvz`, 4 bits)
   alternating with 4 vowels (`aiou`, 2 bits), `cvcvc` per quint, two quints
   joined by `_`. Get the alphabet wrong and chunk answers

@@ -49,7 +49,7 @@ use crate::{
 	manifest::{self, Row},
 	paths,
 	receipt::{Line, Receipt},
-	rules,
+	rules, session,
 	walk::{self, Found, Ground, Rode, Sight, Sizes, Step},
 };
 
@@ -157,13 +157,13 @@ pub fn run(data: &Path, dir: &Path) -> i32 {
 /// [`run`], past the preamble — the root is canonical and is not a wall.
 fn run_rooted(data: &Path, root: &Path, ground: &mut Ground) -> i32 {
 	let out_dir = paths::ingest_dir(data, &manifest::out_key(root));
-	let token = client::secret::FileToken::new(paths::token(data)).get();
+	let token = client::secret::FileToken::new(session::token_path(data)).get();
 	// The git rule's native path: signed in, whole repos go to progra as
 	// bundles during the walk. Without a token (or without progra) the
 	// ladder's old rungs answer instead — never a failed ingest.
 	let shelf = token
 		.as_ref()
-		.map(|t| crate::send::RepoShelf::new(crate::node_url(data, None), t.clone()));
+		.map(|t| crate::send::RepoShelf::new(crate::door_url(data), t.clone()));
 	let preserve_fn = shelf
 		.as_ref()
 		.map(|s| move |dir: &Path, facts: &GitFacts| s.preserve(dir, facts));
@@ -223,10 +223,10 @@ fn run_rooted(data: &Path, root: &Path, ground: &mut Ground) -> i32 {
 /// share. Quiet when `progress` is off.
 pub(crate) fn run_local(data: &Path, root: &Path, progress: bool) -> io::Result<Outcome> {
 	let out_dir = paths::ingest_dir(data, &manifest::out_key(root));
-	let token = client::secret::FileToken::new(paths::token(data)).get();
+	let token = client::secret::FileToken::new(session::token_path(data)).get();
 	let shelf = token
 		.as_ref()
-		.map(|t| crate::send::RepoShelf::new(crate::node_url(data, None), t.clone()));
+		.map(|t| crate::send::RepoShelf::new(crate::door_url(data), t.clone()));
 	let preserve_fn = shelf
 		.as_ref()
 		.map(|s| move |dir: &Path, facts: &GitFacts| s.preserve(dir, facts));

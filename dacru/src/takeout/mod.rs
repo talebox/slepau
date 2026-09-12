@@ -650,7 +650,7 @@ pub fn run(data: &Path, dir: &Path) -> i32 {
 		},
 	};
 
-	let cfg = session::media_config(crate::node_url(data, None));
+	let cfg = session::media_config(crate::door_url(data));
 	// One run is one drop: it rides `X-Batch` on every photo of it and
 	// media keeps it as `arrival.batch` — what "came in together" means to
 	// the librarian

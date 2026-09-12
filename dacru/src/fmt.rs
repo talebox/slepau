@@ -82,9 +82,9 @@ pub fn top_n<T>(
 
 /// The one "you're not signed in" line — `history`'s wording, which is
 /// the crate's best: it names the verb *and* the flag the reader needs,
-/// so nobody has to go looking for `--node`.
+/// so nobody has to go looking for `--family`.
 pub fn sign_in_line() -> &'static str {
-	"Sign in first: `dacru login <user> --node <url>`."
+	"Sign in first: `dacru login <user> --family <key|invite>`."
 }
 
 #[cfg(test)]

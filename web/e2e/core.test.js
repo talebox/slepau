@@ -25,7 +25,7 @@ import { ADMIN } from "./clients.mjs"
 const BASE = process.env.E2E_BASE || "http://chunk.localhost:8123"
 const BASE_WS = process.env.E2E_BASE_WS || "ws://chunk.localhost:8123"
 const BIN = process.env.E2E_CORE_BIN
-// A node address nothing is listening on: the network being gone, exactly
+// A box address nothing is listening on: the network being gone, exactly
 const DEAD = "http://127.0.0.1:1"
 
 /**
@@ -80,7 +80,6 @@ class Core {
 			env: {
 				...process.env,
 				...family_env(node),
-				TALEBOX_NODE: node,
 				TALEBOX_DATA: data,
 				TALEBOX_BROTLI: "1",
 				RUST_LOG: process.env.RUST_LOG || "warn",

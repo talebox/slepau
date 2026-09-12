@@ -15,8 +15,11 @@
 //! Key first: `TALEBOX_ROOT` is the root public key in hex, `TALEBOX_RECORD`
 //! a record file (`{doc, root, sig}`) and `TALEBOX_DIRECTORY` the directory
 //! list — the record is booted through the family store, and the journal,
-//! token and spool live under the family. `TALEBOX_NODE` is the
-//! compatibility road (one address, no family), named for F7's sweep.
+//! token and spool live under the family. `TALEBOX_AT` is the one address
+//! road left, and it is a **test instrument**, not a client shape:
+//! `web/e2e/honesty.test.js`'s Gate speaks for the stack on a loopback port
+//! no record can name, so `clients.mjs` hands the core that address directly
+//! (one target, no plan, no family leaves). Every lane boots key-first.
 //!
 //! Kill it mid-queue and start it again: the journal is a real file, so
 //! the queue is exactly where it was.
@@ -96,8 +99,9 @@ async fn run() {
 	let brotli = env::var("TALEBOX_BROTLI").map(|v| v != "0").unwrap_or(true);
 
 	// Key first, when a root is given: boot the record through the family
-	// store and keep every leaf under the family. Otherwise the address
-	// road — one target, no plan — until F7 sweeps it.
+	// store and keep every leaf under the family. Otherwise `TALEBOX_AT`
+	// is the suite's address instrument — one target, no plan, and no
+	// family leaves to keep.
 	let (
 		mut cfg,
 		token_store,
@@ -145,9 +149,8 @@ async fn run() {
 			)
 		},
 		Err(_) => {
-			let node =
-				env::var("TALEBOX_NODE").unwrap_or_else(|_| "http://localhost:4002".into());
-			let cfg = match Config::at(node, stream, brotli, true) {
+			let at = env::var("TALEBOX_AT").unwrap_or_else(|_| "http://localhost:4002".into());
+			let cfg = match Config::at(at, stream, brotli, true) {
 				Ok(cfg) => cfg,
 				Err(err) => {
 					out(json!({"event": "fatal", "reason": err.to_string()}));

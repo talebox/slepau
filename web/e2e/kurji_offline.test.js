@@ -22,7 +22,7 @@ import { ADMIN } from "./clients.mjs"
 
 const BASE = process.env.E2E_BASE || "http://chunk.localhost:8123"
 const BIN = process.env.E2E_CORE_BIN
-/** A node address nothing is listening on: the network being gone, exactly */
+/** A box address nothing is listening on: the network being gone, exactly */
 const DEAD = "http://127.0.0.1:1"
 
 /**
@@ -45,7 +45,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 /**
  * A family's own leaves, key-first: the journal, the spool and the caches
  * all live under the root's hex (docs/family_client.md, "What a client
- * stores"). The address road's `<data>/spool` is F7's residue.
+ * stores"). The old address road's `<data>/spool` went with F7.
  */
 const family_dir = (data) => join(data, "families", process.env.TALEBOX_ROOT)
 
@@ -62,7 +62,6 @@ class Core {
 			env: {
 				...process.env,
 				...family_env(node),
-				TALEBOX_NODE: node,
 				TALEBOX_DATA: data,
 				TALEBOX_BROTLI: "1",
 				RUST_LOG: process.env.RUST_LOG || "warn",

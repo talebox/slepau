@@ -90,48 +90,55 @@ pub mod world;
 /// dev fallback is written down here, once, named for its source.
 const DEV_DOOR: &str = "http://chunk.localhost:8000";
 
-/// `--node`, then the active family's first road, then what login saved,
-/// then the dev door.
+/// The door every verb that only knows the data dir dials: the active
+/// family's first road, then the address a legacy `dacru login` saved, then
+/// the dev fallback.
 ///
 /// **Key first**: when a family has been booted (`dacru login --family`),
 /// its cached record names the boxes, and the first road in record order is
 /// what every verb that only knows the data dir should dial. The plan's
 /// `last_good` isn't persisted, so this is the record's own order — what a
 /// fresh boot would pick. The saved `node` file is the compatibility road
-/// for an install that never chose a family; F7 sweeps it
-/// (`docs/family_client.md`, retire row 8).
+/// for an install that never chose a family (and the fake-node tests'
+/// fixture); F7 took the `--node` flag that used to override it, and family
+/// login still never writes it (`docs/family_client.md`, retire row 8).
 ///
 /// The saved address is **checked before it is believed** (R19). It used to
 /// be written non-atomically, so a crash mid-login could leave half a URL —
 /// and every verb afterwards dialled it, with a connection error for a
 /// symptom and nothing pointing at the file. A value that doesn't read
 /// like a front door is said out loud once and skipped.
-pub fn node_url(data: &std::path::Path, flag: Option<String>) -> String {
-	flag
-		.or_else(|| family_door(data))
-		.or_else(|| {
-			let at = paths::node(data);
-			let saved = std::fs::read_to_string(&at)
-				.ok()
-				.map(|v| v.trim().to_owned())
-				.filter(|v| !v.is_empty())?;
-			if !reads_like_a_door(&saved) {
-				eprintln!(
-					"The node saved in {} isn't a web address — using {DEV_DOOR} instead. \
-					 `dacru login <user> --family <key>` sets a family up instead.",
-					at.display()
-				);
-				return None;
-			}
-			Some(saved)
-		})
+pub fn door_url(data: &std::path::Path) -> String {
+	family_door(data)
+		.or_else(|| saved_door(data))
 		.unwrap_or_else(|| DEV_DOOR.into())
+}
+
+/// The address a legacy `dacru login` saved, if it still reads like a door.
+fn saved_door(data: &std::path::Path) -> Option<String> {
+	let at = paths::node(data);
+	let saved = std::fs::read_to_string(&at)
+		.ok()
+		.map(|v| v.trim().to_owned())
+		.filter(|v| !v.is_empty())?;
+	if !reads_like_a_door(&saved) {
+		eprintln!(
+			"The node saved in {} isn't a web address — using {DEV_DOOR} instead. \
+			 `dacru login <user> --family <key>` sets a family up instead.",
+			at.display()
+		);
+		return None;
+	}
+	Some(saved)
 }
 
 /// The active family's first dialable road, if one is held: the record in
 /// force, boxes in their own order, blind and mobile skipped — the same
 /// first road `FamilyCell::first_target` would pick.
 fn family_door(data: &std::path::Path) -> Option<String> {
+	if !data.is_dir() {
+		return None;
+	}
 	let store = client::family::store::Store::open(data).ok()?;
 	let entry = store.active()?;
 	let cached = store.cached(&entry.root)?;
@@ -153,8 +160,8 @@ fn family_door(data: &std::path::Path) -> Option<String> {
 /// `http://host` or `https://host[:port][/path]`, and nothing weird in it.
 ///
 /// Deliberately loose: this is not a URL parser, it is the question "could
-/// a person have typed this as their node". What it exists to catch is the
-/// torn write — half a scheme, a stray NUL, a blank line.
+/// a person have typed this as the box they signed in to". What it exists
+/// to catch is the torn write — half a scheme, a stray NUL, a blank line.
 fn reads_like_a_door(v: &str) -> bool {
 	let Some(rest) = v
 		.strip_prefix("http://")
@@ -196,7 +203,7 @@ mod tests {
 		] {
 			std::fs::write(data.join("node"), torn).unwrap();
 			assert_eq!(
-				node_url(data, None),
+				door_url(data),
 				DEV_DOOR,
 				"{torn:?} should not have been dialled"
 			);
@@ -214,19 +221,14 @@ mod tests {
 			"https://tale.example/behind/a/path",
 		] {
 			std::fs::write(data.join("node"), format!("{good}\n")).unwrap();
-			assert_eq!(node_url(data, None), good);
+			assert_eq!(door_url(data), good);
 		}
 	}
 
 	#[test]
-	fn the_flag_wins_and_no_file_means_the_dev_door() {
+	fn no_file_means_the_dev_door() {
 		let t = TmpDir::new("dacru_lib", "ladder");
 		let data: &Path = t.path();
-		assert_eq!(node_url(data, None), DEV_DOOR, "nothing saved");
-		std::fs::write(data.join("node"), "https://tale.example").unwrap();
-		assert_eq!(
-			node_url(data, Some("https://other.example".into())),
-			"https://other.example"
-		);
+		assert_eq!(door_url(data), DEV_DOOR, "nothing saved");
 	}
 }

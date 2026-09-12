@@ -27,7 +27,7 @@ use client::{
 	counter as wire,
 };
 
-use crate::{fmt, history, node_url, paths, session};
+use crate::{door_url, fmt, history, paths, session};
 
 /// `dacru pin <path>`, and `dacru pin --off <path>`. A path is resolved
 /// by the mount's own `user.talebox.id` badge, like the history verbs;
@@ -47,7 +47,7 @@ pub fn pin(data: &Path, what: &Path, off: bool) -> i32 {
 			return 1;
 		},
 	};
-	let cfg = session::media_config(node_url(data, None));
+	let cfg = session::media_config(door_url(data));
 	let rt = session::runtime();
 	let record = match rt.block_on(wire::record(&cfg, Some(&token), &id)) {
 		Ok(Some(record)) => record,

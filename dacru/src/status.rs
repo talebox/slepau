@@ -27,14 +27,11 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-use client::{
-	cache::Cache,
-	secret::{FileToken, TokenStore},
-};
+use client::{cache::Cache, secret::TokenStore};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-	atomic, clock, fmt, node_url, paths, rules, sync,
+	atomic, clock, door_url, fmt, paths, rules, session, sync,
 	watch::{self, WatchStatus},
 	world::Action,
 };
@@ -205,7 +202,7 @@ fn line(f: &Facts, session: Session, since: Option<u64>) -> String {
 /// kernel's mount table and the watch's own record. Everything the mount
 /// already keeps — nothing written for the sake of being read.
 fn gather(data: &Path) -> Facts {
-	let token = FileToken::new(paths::token(data)).get();
+	let token = session::token_store(data).get();
 	let claims = token.as_deref().and_then(client::secret::claims);
 	Facts {
 		now: clock::now_secs(),
@@ -217,7 +214,7 @@ fn gather(data: &Path) -> Facts {
 			.and_then(|v| v.trim().parse::<u64>().ok()),
 		waiting: waiting_in(data),
 		notes: notes_in(data),
-		node: node_url(data, None),
+		node: door_url(data),
 		data: data.to_owned(),
 		mounted_at: rules::mount_here(data),
 		watching: watch::status_of(data),

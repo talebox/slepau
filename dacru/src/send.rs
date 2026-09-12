@@ -127,7 +127,7 @@ pub fn run(data: &Path, root: &Path, out: &Outcome, token: &str) -> i32 {
 			return 1;
 		},
 	};
-	let cfg = config(crate::node_url(data, None));
+	let cfg = config(crate::door_url(data));
 	let run = batch::run_id();
 	let rt = session::runtime();
 	let gate = SendGate::new();

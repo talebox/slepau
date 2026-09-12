@@ -57,8 +57,9 @@ Two lanes fix that, in order:
 Airplane mode is **a scenario step, not a mock**: the stack's ports are
 fixed, so "a box goes dark" = stop nginx, "it returns" = start it again.
 The shell's reconnect/backoff/resync/drain machinery runs for real,
-mid-session — which a born-offline address (`TALEBOX_NODE=http://127.0.0.1:1`,
-core.test.js's trick) can never exercise.
+mid-session — which a born-offline *record* (the lane's `E2E_DEAD_RECORD`,
+a signed record whose box sits at `http://127.0.0.1:1`, core.test.js's
+trick) can never exercise.
 
 At every step the harness has eyes on every layer:
 

@@ -65,8 +65,9 @@ gone:
 
 - `fed link down` kills a household's nginx: south's dialer sees an
   instant, clean *connection refused* (scripts/fed.nu, ~L882).
-- `core.test.js`'s airplane mode is `TALEBOX_NODE=http://127.0.0.1:1` —
-  a client *born* offline, never degraded mid-session.
+- `core.test.js`'s airplane mode is a signed record whose box sits at
+  `http://127.0.0.1:1` (`E2E_DEAD_RECORD`) — a client *born* offline,
+  never degraded mid-session.
 - docs/app_testing.md's "door dark" is *stop nginx* — same refused, seen
   from the shell.
 - `fed box down` is a SIGTERM — a death, not an outage.

@@ -413,7 +413,7 @@ pub fn run(data: &Path, dirs: Vec<PathBuf>, every: u64, once: bool) -> i32 {
 		println!("Nothing to watch yet — `dacru watch <folder>` to start.");
 		return 0;
 	}
-	let cfg = send::config(crate::node_url(data, None));
+	let cfg = send::config(crate::door_url(data));
 	let rt = session::runtime();
 	let Some(mut token) = session_token(data, &cfg, &rt) else {
 		eprintln!("{}", fmt::sign_in_line());

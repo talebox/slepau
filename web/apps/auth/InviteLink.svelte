@@ -2,28 +2,28 @@
 	import qrcode from "qrcode-generator";
 	import { notifications } from "@stores/notifications";
 	import { second_to_pretty } from "@utils/utils";
-	import { node_origin } from "@utils/origin";
+	import { box_origin } from "@utils/origin";
 
 	/** `{id, secret, user, kind, expires}`, straight from the mint. */
 	export let invite;
 
 	// Inside the app the page's own host is the webview's (`tauri.localhost`)
-	// — a QR minted on it reaches nobody — so the node's door is the default
+	// — a QR minted on it reaches nobody — so the family's box is the default
 	// there. In a browser they are the same thing.
-	const node = node_origin() ? new URL(node_origin()) : null;
+	const box = box_origin() ? new URL(box_origin()) : null;
 
 	// The box may answer on a name that isn't the one this admin typed
 	// into their own address bar, so the host stays editable.
-	let host = node?.host ?? location.host;
+	let host = box?.host ?? location.host;
 
-	// The node's own scheme while the host is still the node's; the page's
+	// The box's own scheme while the host is still the box's; the page's
 	// while it's still the page's (and actually http(s), not the webview's);
 	// anything typed by hand gets https — a door someone else can reach is
 	// behind it.
 	$: protocol =
-		node && host === node.host
-			? node.protocol
-			: !node &&
+		box && host === box.host
+			? box.protocol
+			: !box &&
 				  host === location.host &&
 				  ["http:", "https:"].includes(location.protocol)
 				? location.protocol

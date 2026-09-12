@@ -393,7 +393,7 @@ pub fn run_with(data: &Path, dir: &Path, undo: bool, mount: Option<PathBuf>) -> 
 			return 1;
 		},
 	};
-	let cfg = send::config(crate::node_url(data, None));
+	let cfg = send::config(crate::door_url(data));
 	let rt = session::runtime();
 	let entries = match send::entries_of(&outcome.manifest) {
 		Ok(v) => v,

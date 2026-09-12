@@ -57,7 +57,6 @@
 
 use std::{
 	future::Future,
-	path::Path,
 	sync::{
 		Arc,
 		atomic::{AtomicU64, Ordering},
@@ -73,6 +72,7 @@ use common::{
 	utils::{SECS_IN_DAY, get_secs},
 };
 use log::{debug, info};
+use sonnerie::DatabaseReader;
 use tokio::sync::watch;
 
 use crate::{
@@ -257,37 +257,35 @@ enum News {
 /// read, which is a tick to skip rather than a state to react to: reacting
 /// to it would mean a misconfigured `DB_PATH_LOG` reading as "everything's
 /// fine".
+///
+/// One open serves both questions — the state and the drill row come off
+/// the same handle, so a read that fails costs the tick once instead of
+/// silently dropping half a verdict. The disk row is `None`: `df` and the
+/// pool walk are the screen's rendering, and the watcher reads only the
+/// state.
 fn verdict(now: u64) -> Option<(State, bool)> {
 	let log = log_dir()?;
-	match safety::screen(&log, now) {
-		Ok(s) => {
-			let due = drill_due(&log, now)?;
-			Some((s.state, due))
-		},
-		Err(err) => {
-			debug!("The watcher couldn't read the log: {err:?}");
-			None
-		},
-	}
+	let db = open_at(&log)
+		.map_err(|err| debug!("The watcher couldn't read the log: {err:?}"))
+		.ok()?;
+	let state = safety::read(&db, now, None).state;
+	Some((state, drill_due(&db, now)))
 }
 
 /// **Is the yearly restore drill due?**
 ///
 /// The newest [`NODE_DRILL`] record, or `true` when there is none: a box
 /// that has never drilled has no evidence of a restore, which is exactly
-/// the state this row exists to end. `None` is a log we couldn't read, like
-/// [`verdict`]'s — a tick to skip, never a silent "not due".
-fn drill_due(log: &Path, now: u64) -> Option<bool> {
-	let db = open_at(log)
-		.map_err(|err| debug!("The watcher couldn't open the log for the drill row: {err:?}"))
-		.ok()?;
-	let Some((at, v)) = fed::newest_node(&db, NODE_DRILL) else {
-		return Some(true);
+/// the state this row exists to end. The handle is [`verdict`]'s — the tick
+/// opens the log once and both questions read through it.
+fn drill_due(db: &DatabaseReader, now: u64) -> bool {
+	let Some((at, v)) = fed::newest_node(db, NODE_DRILL) else {
+		return true;
 	};
 	// The row's first column is when the drill finished; a record that
 	// didn't carry a when falls back to the log's own stamp for it.
 	let when = if v[0] == 0 { at } else { v[0] };
-	Some(now.saturating_sub(when) >= DRILL_INTERVAL_SECS)
+	now.saturating_sub(when) >= DRILL_INTERVAL_SECS
 }
 
 /// The nudge a screen that is already open hears, built here so its shape
@@ -391,9 +389,12 @@ async fn run<V, F, A>(
 
 #[cfg(test)]
 mod tests {
-	use std::sync::{
-		Mutex,
-		atomic::{AtomicUsize, Ordering::SeqCst},
+	use std::{
+		path::Path,
+		sync::{
+			Mutex,
+			atomic::{AtomicUsize, Ordering::SeqCst},
+		},
 	};
 
 	use common::{test_env::TmpDir, utils::MutexRecover, wire::WireHandle};
@@ -417,6 +418,9 @@ mod tests {
 			.unwrap()
 			.naive_utc()
 	}
+
+	/// The tick's handle on a test log — what [`verdict`] hands [`drill_due`].
+	fn reader(dir: &Path) -> DatabaseReader { DatabaseReader::new(dir).unwrap() }
 
 	/// One `node_drill` row, as the `talebox` bin's dispatch writes it.
 	fn write_drill(dir: &Path, at: u64, v: [u64; 5]) {
@@ -531,9 +535,8 @@ mod tests {
 	fn a_box_that_has_never_drilled_is_due() {
 		let dir = test_db();
 		let clock = Clock::new();
-		assert_eq!(
-			drill_due(&dir, clock.now()),
-			Some(true),
+		assert!(
+			drill_due(&reader(&dir), clock.now()),
 			"no drill record has to read as due, not as fine"
 		);
 	}
@@ -544,7 +547,7 @@ mod tests {
 		let dir = test_db();
 		let clock = Clock::new();
 		write_drill(&dir, clock.now(), [clock.now(), 4, 40_000, 2, 0]);
-		assert_eq!(drill_due(&dir, clock.now()), Some(false));
+		assert!(!drill_due(&reader(&dir), clock.now()));
 	}
 
 	/// A year is the promise, and the clock is what lets a test watch it
@@ -554,17 +557,16 @@ mod tests {
 		let dir = test_db();
 		let clock = Clock::new();
 		write_drill(&dir, clock.now(), [clock.now(), 4, 40_000, 2, 0]);
+		let db = reader(&dir);
 
 		clock.advance(DRILL_INTERVAL_SECS - 1);
-		assert_eq!(
-			drill_due(&dir, clock.now()),
-			Some(false),
+		assert!(
+			!drill_due(&db, clock.now()),
 			"a second short of the year is still evidence"
 		);
 		clock.advance(1);
-		assert_eq!(
-			drill_due(&dir, clock.now()),
-			Some(true),
+		assert!(
+			drill_due(&db, clock.now()),
 			"the yearly rehearsal, not a taste for shorter"
 		);
 	}

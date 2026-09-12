@@ -131,7 +131,8 @@ pub enum Audience {
 #[derive(Default)]
 struct Cache {
 	/// The file's mtime the rows were read at; the stat runs on every ask,
-	/// the parse only when it moved.
+	/// the parse only when it moved — and only a moved mtime takes the
+	/// write lock, so a quiet ask answers under the read lock.
 	mtime: Option<SystemTime>,
 	rows: Vec<Registration>,
 }
@@ -142,8 +143,10 @@ lazy_static! {
 	static ref LAST_WOKE: Mutex<HashMap<String, u64>> = Default::default();
 }
 
-fn reload(cache: &mut Cache, path: &str) {
-	let mtime = fs::metadata(path).and_then(|m| m.modified()).ok();
+/// Parse `path` into `cache` when `mtime` has moved since the rows were
+/// read. The caller stat'ed already, so an ask costs one stat and the
+/// write lock is only held by one that actually has something to parse.
+fn reload(cache: &mut Cache, path: &str, mtime: Option<SystemTime>) {
 	if mtime == cache.mtime {
 		return;
 	}
@@ -173,10 +176,27 @@ fn reload(cache: &mut Cache, path: &str) {
 /// The stat is cheap and runs on every ask, so a `push.json` written after
 /// the last call is seen by the next one — the same second included, which
 /// is what a phone enrolled and woken in one tick needs. Only the parse
-/// waits for the mtime to move.
-pub fn registrations() -> Vec<Registration> {
+/// waits for the mtime to move, and only a moved mtime takes the write
+/// lock: a quiet registry answers under the read lock, so the pings of a
+/// burst don't queue behind one another for a file that didn't change.
+pub fn registrations() -> Vec<Registration> { registrations_at(PUSH_PATH.as_str()) }
+
+/// [`registrations`] with the path in hand — the seam the cache cells drive,
+/// so one test's scratch file is never another's `PUSH_PATH`.
+fn registrations_at(path: &str) -> Vec<Registration> {
+	let mtime = fs::metadata(path).and_then(|m| m.modified()).ok();
+	{
+		let cache = CACHE.rlock();
+		if cache.mtime == mtime {
+			return cache.rows.clone();
+		}
+	}
 	let mut cache = CACHE.wlock();
-	reload(&mut cache, PUSH_PATH.as_str());
+	// An ask that raced us to the lock may have paid for this same mtime
+	// already; what it read is this stat's answer.
+	if cache.mtime != mtime {
+		reload(&mut cache, path, mtime);
+	}
 	cache.rows.clone()
 }
 
@@ -340,6 +360,7 @@ mod tests {
 		sync::{
 			Arc,
 			atomic::{AtomicU64, Ordering},
+			mpsc,
 		},
 	};
 
@@ -347,6 +368,11 @@ mod tests {
 
 	use super::*;
 	use crate::test_env::TmpDir;
+
+	/// The cells that drive the one process-wide cache. `CACHE` is a static,
+	/// so they take turns when a runner puts them in one process (`cargo
+	/// test` beside nextest's one-process-per-test).
+	static CACHE_ASKS: Mutex<()> = Mutex::new(());
 
 	fn row(user: &str, role: &str, endpoint: &str) -> Registration {
 		Registration {
@@ -362,6 +388,12 @@ mod tests {
 		let mut f = fs::File::create(&path).unwrap();
 		f.write_all(&serde_json::to_vec(rows).unwrap()).unwrap();
 		path.to_string_lossy().into_owned()
+	}
+
+	/// The mtime [`reload`] compares against, for the callers that stat for
+	/// themselves ([`registrations_at`] does its own).
+	fn mtime(path: &str) -> Option<SystemTime> {
+		fs::metadata(path).and_then(|m| m.modified()).ok()
 	}
 
 	#[test]
@@ -431,8 +463,9 @@ mod tests {
 	fn a_registry_that_isnt_there_registers_nobody() {
 		let dir = TmpDir::new("push", "absent");
 		let path = dir.path().join("push.json");
+		let path = path.to_string_lossy();
 		let mut cache = Cache::default();
-		reload(&mut cache, &path.to_string_lossy());
+		reload(&mut cache, &path, mtime(&path));
 		assert!(cache.rows.is_empty());
 		assert!(pick(&cache.rows, &Audience::Admins).is_empty());
 	}
@@ -446,11 +479,11 @@ mod tests {
 		let path = write_registry(&dir, &[row("anna", "admin", "https://up.example/anna")]);
 
 		let mut cache = Cache::default();
-		reload(&mut cache, &path);
+		reload(&mut cache, &path, mtime(&path));
 		assert_eq!(cache.rows.len(), 1);
 
 		fs::write(&path, b"[{\"user\": \"an").unwrap();
-		reload(&mut cache, &path);
+		reload(&mut cache, &path, mtime(&path));
 		assert_eq!(cache.rows.len(), 1, "the last good registry still stands");
 		assert_eq!(cache.rows[0].user, "anna");
 	}
@@ -462,20 +495,45 @@ mod tests {
 	/// way).
 	#[test]
 	fn a_registry_written_after_the_last_read_is_seen_at_once() {
+		let _asks = CACHE_ASKS.mlock();
 		let dir = TmpDir::new("push", "same_second");
 		let path = write_registry(&dir, &[row("anna", "admin", "https://up.example/anna")]);
-		unsafe { std::env::set_var("PUSH_PATH", &path) };
-		assert_eq!(registrations().len(), 1);
+		assert_eq!(registrations_at(&path).len(), 1);
 
 		write_registry(&dir, &[
 			row("anna", "admin", "https://up.example/anna"),
 			row("john", "member", "https://up.example/john"),
 		]);
 		assert_eq!(
-			registrations().len(),
+			registrations_at(&path).len(),
 			2,
 			"the second row lands without waiting for the clock"
 		);
+	}
+
+	/// **A quiet registry costs no lock.** Freshness is a stat, so the answer
+	/// for a file that didn't move comes from under the read lock — an ask
+	/// must not queue behind the write lock a parse would take. The guard
+	/// held here is a reader, so a `registrations_at` that answers while it
+	/// stands is the many-readers path the every-ask write lock had given up.
+	#[test]
+	fn a_quiet_registry_is_answered_while_the_cache_is_read() {
+		let _asks = CACHE_ASKS.mlock();
+		let dir = TmpDir::new("push", "read_lock");
+		let path = write_registry(&dir, &[row("anna", "admin", "https://up.example/anna")]);
+		assert_eq!(registrations_at(&path).len(), 1, "the cache is warm");
+
+		let held = CACHE.rlock();
+		let (tx, rx) = mpsc::channel();
+		let asked = path.clone();
+		std::thread::spawn(move || {
+			tx.send(registrations_at(&asked)).unwrap();
+		});
+		let rows = rx
+			.recv_timeout(Duration::from_secs(5))
+			.expect("the ask queued on the write lock");
+		assert_eq!(rows.len(), 1);
+		drop(held);
 	}
 
 	#[test]

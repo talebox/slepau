@@ -47,7 +47,7 @@ use hyper::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use crate::db::{
-	DB, MediaId, blobs as store,
+	DB, blobs as store,
 	meta::BlobHash,
 	oplog::{Op, OpEntry},
 	tree::{EntryId, EntryKind, Stat, Tree},
@@ -443,35 +443,53 @@ fn invert(
 /// can name has them — the one answer a re-link must not paper over
 /// (docs/anchor.md: a name never returns at nothing).
 ///
+/// **Every record that names the hash, not the index's first row** —
+/// [`DB::evictable`]'s walk, for the same reason: history's twins each
+/// carry their own address and id, and a read of any one of them answers
+/// from its own record. The store's copy answers for all of them; the
+/// index's row alone must not stand in for the rest, or a twin that never
+/// learned the address would refuse a re-link a read of its sibling
+/// serves. A walk that couldn't read every record still counts the holders
+/// it saw; one that saw none stays `false`, which is the refusing
+/// direction.
+///
 /// A tree entry whose blob has no record has nothing but the store to
-/// answer for it; the id below only ever feeds a holder URL, and a missing
+/// answer for it; the ids below only ever feed a holder URL, and a missing
 /// address already ruled that out.
 fn bytes_reachable(db: &DB, pool: Option<&'static pool::Pool>, b3: &BlobHash) -> bool {
 	use common::node::Plane;
 	let path = store::path(b3);
-	let (id, address) = db
-		.get_by_hash(b3)
-		.map(|held| {
-			let media = held.rlock();
-			(media.id, media.meta.pool())
-		})
-		.unwrap_or((MediaId::from(0u64), None));
+	if path.exists() {
+		return true;
+	}
 	let plane = Plane::current();
 	let doc = plane.and_then(|p| p.doc());
 	let me = plane.and_then(|p| p.fed()).and_then(|fed| fed.me());
 	let down = plane.and_then(|p| p.live_peers());
-	let ask = store::Ask {
-		local: &path,
-		b3: Some(b3),
-		address,
-		pool,
-		doc: doc.as_deref(),
-		me: me.as_deref(),
-		down: down.as_deref(),
-		id,
-		query: None,
-	};
-	store::fare(&ask) != store::Fare::Missing
+	let mut reachable = false;
+	if let Err(e) = db.for_each_record(|media| {
+		if reachable {
+			return;
+		}
+		if media.meta.b3().as_ref() != Some(b3) {
+			return;
+		}
+		let ask = store::Ask {
+			local: &path,
+			b3: Some(b3),
+			address: media.meta.pool(),
+			pool,
+			doc: doc.as_deref(),
+			me: me.as_deref(),
+			down: down.as_deref(),
+			id: media.id,
+			query: None,
+		};
+		reachable = store::fare(&ask) != store::Fare::Missing;
+	}) {
+		log::error!("Couldn't look for every holder of a blob ({e}).");
+	}
+	reachable
 }
 
 /// `POST /tree/undo` `{seq}` / `{seqs: […]}` — puts journaled changes
@@ -1402,6 +1420,68 @@ mod tests {
 			db.rlock().tree().stat(linked.id).and_then(|e| e.blob),
 			Some(b3),
 			"the name is back on bytes a read can produce"
+		);
+	}
+
+	/// **Any holder's answer counts, not the index's first row.** The store's
+	/// copy is a cache when every holder can re-materialize it
+	/// ([`DB::evictable`]); the undo's question is the same all-holders walk.
+	/// History's twins each carry their own id and address, and a twin that
+	/// never learned the address must not make the undo refuse a re-link a
+	/// read of the address-carrying twin serves.
+	#[test]
+	fn bytes_are_reachable_when_any_twin_can_answer_for_them() {
+		crate::test_env::init();
+		let dir = crate::test_env::TmpDir::new("canon_undo", "twin_reach");
+		let pool: &'static pool::Pool = Box::leak(Box::new(
+			pool::Pool::open_at(
+				dir.join("pool"),
+				&dir.join("keys/family.k"),
+				&dir.join("keys/node.k"),
+			)
+			.unwrap(),
+		));
+		let data = b"the twin's pool address".to_vec();
+		let b3 = BlobHash::from(blake3::hash(&data));
+		// The spool is sealed the way a batch door seals one (S1)…
+		let spool = std::path::Path::new(MEDIA_FOLDER.as_str()).join("twin_reach.part");
+		fs::write(&spool, &data).unwrap();
+		let (address, _) = store::seal_spool(pool, &spool).unwrap();
+		fs::remove_file(&spool).unwrap();
+		assert!(!store::path(&b3).exists(), "nothing in the store to answer");
+
+		// The index's row knows the bytes but never learned the address…
+		let mut db = DB::default();
+		let mut unsealed = crate::db::meta::FileMeta::from(&data);
+		unsealed.set_b3(b3);
+		db.add(
+			Media {
+				id: 1u64.into(),
+				meta: unsealed,
+				..Default::default()
+			},
+			"anna".into(),
+		);
+		assert!(
+			!bytes_reachable(&db, Some(pool), &b3),
+			"one row with no address has nothing to answer with"
+		);
+
+		// …history replays the twin, which carries it.
+		let mut sealed = crate::db::meta::FileMeta::from(&data);
+		sealed.set_b3(b3);
+		sealed.set_pool(address);
+		db.apply(&Op::MediaAdd {
+			media: Box::new(Media {
+				id: 2u64.into(),
+				meta: sealed,
+				..Default::default()
+			}),
+			owner: "bob".into(),
+		});
+		assert!(
+			bytes_reachable(&db, Some(pool), &b3),
+			"a read of the address-carrying twin can still produce them"
 		);
 	}
 

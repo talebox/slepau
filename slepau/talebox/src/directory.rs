@@ -140,18 +140,17 @@ use axum::{
 };
 use client::record::family_name;
 use common::{
-	client_ip::ClientIpKey,
 	error::Error,
 	federation::{Fed, SignedDoc, Succession},
 	reach::SignedReach,
-	utils::{MutexRecover, rate_limit},
+	utils::{MutexRecover, governor},
 	wire::{Backoff, WIRE_MAX_BYTES},
 };
 use log::{info, warn};
 use pool::{PoolResult, store::part_of};
 use serde::{Deserialize, Serialize};
 use tokio::{sync::watch, task::JoinHandle, time};
-use tower_governor::{GovernorLayer, governor::GovernorConfigBuilder};
+use tower_governor::GovernorLayer;
 
 /// The default cap on families held, unless `TALEBOX_DIRECTORY_MAX` says
 /// otherwise. ~64 MiB of worst-case records, and a number a deployment can
@@ -856,15 +855,7 @@ pub fn routes(dir: Option<Arc<Directory>>, fed: Option<Arc<Fed>>) -> Router {
 	// The tier every door in the tree answers a stranger with: one cell
 	// every 2 s, a burst of 5. `RATE_LIMIT_FACTOR` lifts it for the lanes
 	// (`common::utils::rate_limit`).
-	let (period, burst) = rate_limit(2, 5);
-	let governor = Arc::new(
-		GovernorConfigBuilder::default()
-			.key_extractor(ClientIpKey)
-			.per_millisecond(period)
-			.burst_size(burst)
-			.finish()
-			.unwrap(),
-	);
+	let governor_conf = governor(2, 5);
 	let put_dir = dir.clone();
 	let put_fed = fed.clone();
 	let at_dir = dir.clone();
@@ -916,7 +907,7 @@ pub fn routes(dir: Option<Arc<Directory>>, fed: Option<Arc<Fed>>) -> Router {
 		// governor is outermost, so a flood is a map lookup and never a body;
 		// `common::client_ip` resolves who is asking, not the caller's own
 		// `X-Forwarded-For`.
-		.layer(GovernorLayer::new(governor))
+		.layer(GovernorLayer::new(governor_conf))
 }
 
 /// `GET /f/?after=<hex>` — the cursor is the previous page's `next`, and a
@@ -2274,7 +2265,7 @@ mod tests {
 	async fn one_address_cannot_flood_the_directory() {
 		let (_tmp, dir) = scratch("governor");
 		let router = routes(Some(dir), None);
-		let (_, burst) = rate_limit(2, 5);
+		let (_, burst) = common::utils::rate_limit(2, 5);
 		for i in 0..burst {
 			let (status, body) = get_as(&router, &at_key(""), "10.9.9.9").await;
 			assert_ne!(status, StatusCode::TOO_MANY_REQUESTS, "call {i}: {body}");

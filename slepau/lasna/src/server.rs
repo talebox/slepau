@@ -1,13 +1,13 @@
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use auth::validate::KP;
 use axum::{
 	Extension, Json, Router, error_handling::HandleErrorLayer, response::IntoResponse,
 };
-use common::{client_ip::ClientIpKey, conf::Conf, node::Slepau};
+use common::{conf::Conf, node::Slepau, utils::governor};
 use hyper::StatusCode;
 use tokio::{sync::watch, task::JoinHandle};
-use tower_governor::{GovernorLayer, governor::GovernorConfigBuilder};
+use tower_governor::GovernorLayer;
 use tower_http::timeout::TimeoutLayer;
 
 use crate::DEVICE_CONNECTIONS;
@@ -41,14 +41,7 @@ pub async fn build(
 		lazy_static::initialize(&KP);
 	}
 
-	let governor_conf = Arc::new(
-		GovernorConfigBuilder::default()
-			.key_extractor(ClientIpKey)
-			.per_second(2)
-			.burst_size(5)
-			.finish()
-			.unwrap(),
-	);
+	let governor_conf = governor(2, 5);
 
 	// Build router
 	let app = Router::new()

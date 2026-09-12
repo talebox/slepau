@@ -1134,6 +1134,7 @@ dependencies = [
  "ed25519-dalek",
  "env_logger",
  "futures",
+ "governor 0.10.4",
  "hex",
  "hyper 1.11.1",
  "lazy_static",

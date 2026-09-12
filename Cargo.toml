@@ -61,6 +61,10 @@ tower = { version = "0.5.3", features = [
 	'load-shed',
 ] }
 tower_governor = "0.8.0"
+# `GovernorConfig`'s middleware parameter has no default, so naming the
+# finished config in `common::utils::governor`'s signature means naming
+# the middleware tower_governor itself builds with.
+governor = "0.10.4"
 hyper = { version = "1", features = ["full"] }
 # The front door's proxy half (slepau/talebox/src/web.rs): the pooled
 # loopback client and the tokio<->hyper io adapters. Already in the tree

@@ -13,16 +13,15 @@ use auth::validate::KP;
 use axum::{Router, error_handling::HandleErrorLayer, routing::get};
 use common::{
 	Cache,
-	client_ip::ClientIpKey,
 	conf::Conf,
 	init::backup::spine_backup_service,
 	node::Slepau,
 	socket::{ResourceMessage, ResourceSender, SocketOpts},
-	utils::{LockRecover, LockedAtomic, rate_limit},
+	utils::{LockRecover, LockedAtomic, governor},
 };
 use hyper::StatusCode;
 use tokio::sync::{broadcast, watch};
-use tower_governor::{GovernorLayer, governor::GovernorConfigBuilder};
+use tower_governor::GovernorLayer;
 use tower_http::timeout::TimeoutLayer;
 
 use crate::{
@@ -78,15 +77,7 @@ pub fn router(state: AppState) -> Router {
 	// helper: one request per 2 s with a burst of 5, and `RATE_LIMIT_FACTOR`
 	// honoured, so the test lanes can turn it down like they do everywhere
 	// else.
-	let (period, burst) = rate_limit(2, 5);
-	let governor_conf = Arc::new(
-		GovernorConfigBuilder::default()
-			.key_extractor(ClientIpKey)
-			.per_millisecond(period)
-			.burst_size(burst)
-			.finish()
-			.unwrap(),
-	);
+	let governor_conf = governor(2, 5);
 
 	Router::new()
 		.route("/stream", get(socket::websocket_handler))

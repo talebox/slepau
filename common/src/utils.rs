@@ -1,11 +1,13 @@
 use axum::response::IntoResponse;
+use governor::middleware::NoOpMiddleware;
 use lazy_static::lazy_static;
 use proquint::Quintable;
 use rand::random;
 use regex::Regex;
 use serde::Serialize;
+use tower_governor::governor::{GovernorConfig, GovernorConfigBuilder};
 
-use crate::error::Kind;
+use crate::{client_ip::ClientIpKey, error::Kind};
 
 pub type LockedAtomic<T> = Arc<RwLock<T>>;
 pub type LockedWeak<T> = Weak<RwLock<T>>;
@@ -276,6 +278,28 @@ pub fn rate_limit(per_second: u64, burst: u32) -> (u64, u32) {
 	(
 		(per_second * 1000 / factor as u64).max(1),
 		burst.saturating_mul(factor),
+	)
+}
+
+/// The per-ip governor every door mounts: [`rate_limit`]'s numbers, the
+/// [`ClientIpKey`] rule, in the one chain ten call sites used to rebuild
+/// by hand. Feed the `Arc` to a `GovernorLayer`.
+///
+/// `per_second` and `burst` mean exactly what [`rate_limit`] documents:
+/// one token every `per_second` seconds, `burst` of them saved up, both
+/// scaled by `RATE_LIMIT_FACTOR`.
+pub fn governor(
+	per_second: u64,
+	burst: u32,
+) -> Arc<GovernorConfig<ClientIpKey, NoOpMiddleware>> {
+	let (period, burst) = rate_limit(per_second, burst);
+	Arc::new(
+		GovernorConfigBuilder::default()
+			.key_extractor(ClientIpKey)
+			.per_millisecond(period)
+			.burst_size(burst)
+			.finish()
+			.unwrap(),
 	)
 }
 

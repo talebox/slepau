@@ -15,16 +15,15 @@ use axum::{
 };
 use common::{
 	Cache,
-	client_ip::ClientIpKey,
 	conf::Conf,
 	init::backup::spine_backup_service,
 	node::Slepau,
 	socket::{ResourceMessage, ResourceSender},
-	utils::{LockRecover, rate_limit},
+	utils::{LockRecover, governor},
 };
 use log::warn;
 use tokio::sync::{broadcast, watch};
-use tower_governor::{GovernorLayer, governor::GovernorConfigBuilder};
+use tower_governor::GovernorLayer;
 
 use crate::{
 	claims,
@@ -163,17 +162,7 @@ pub fn router(state: AppState) -> Router {
 	// auth's two tiers: the standard one on the API, a relaxed one on the
 	// charts — a transcript loads its charts in one burst, and a 429 on
 	// the sixth `<img>` is a broken page, not a defended door.
-	let limiter = |per_second, burst| {
-		let (period, burst) = rate_limit(per_second, burst);
-		GovernorLayer::new(Arc::new(
-			GovernorConfigBuilder::default()
-				.key_extractor(ClientIpKey)
-				.per_millisecond(period)
-				.burst_size(burst)
-				.finish()
-				.unwrap(),
-		))
-	};
+	let limiter = |per_second, burst| GovernorLayer::new(governor(per_second, burst));
 	let required = || from_fn(auth::validate::flow::auth_required);
 
 	// Both spellings, like media: nginx and the front door strip `/tavla/`,

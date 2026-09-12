@@ -21,18 +21,17 @@ use axum::{
 use client::journal::Journal;
 use common::{
 	Cache,
-	client_ip::ClientIpKey,
 	conf::Conf,
 	fenced::{Fence, fence_writes},
 	init::backup::spine_backup_service,
 	node::Slepau,
 	socket::{ResourceMessage, ResourceSender},
 	stage::Stage,
-	utils::{LockedAtomic, rate_limit},
+	utils::{LockedAtomic, governor},
 };
 use hyper::StatusCode;
 use tokio::sync::{broadcast, watch};
-use tower_governor::{GovernorLayer, governor::GovernorConfigBuilder};
+use tower_governor::GovernorLayer;
 use tower_http::timeout::TimeoutLayer;
 
 use crate::{claims, db, ends, relay, socket, socket::Staging};
@@ -85,15 +84,7 @@ impl FromRef<AppState> for ResourceSender {
 /// test. A second router written for the tests would agree with this one
 /// right up until it didn't.
 pub fn router(state: AppState) -> Router {
-	let (period, burst) = rate_limit(2, 5);
-	let governor_conf = Arc::new(
-		GovernorConfigBuilder::default()
-			.key_extractor(ClientIpKey)
-			.per_millisecond(period)
-			.burst_size(burst)
-			.finish()
-			.unwrap(),
-	);
+	let governor_conf = governor(2, 5);
 
 	Router::new()
 		.route("/search/{term}", get(ends::search_get))

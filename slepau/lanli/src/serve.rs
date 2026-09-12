@@ -15,16 +15,15 @@ use axum::{
 };
 use common::{
 	Cache,
-	client_ip::ClientIpKey,
 	conf::Conf,
 	init::backup::spine_backup_service,
 	node::Slepau,
 	socket::{ResourceMessage, ResourceSender, SocketOpts},
-	utils::{LockRecover, LockedAtomic, rate_limit},
+	utils::{LockRecover, LockedAtomic, governor},
 };
 use hyper::StatusCode;
 use tokio::sync::{broadcast, watch};
-use tower_governor::{GovernorLayer, governor::GovernorConfigBuilder};
+use tower_governor::GovernorLayer;
 use tower_http::timeout::TimeoutLayer;
 
 use crate::{db, ends, relay, socket, sweep};
@@ -165,24 +164,8 @@ pub fn router(state: AppState) -> Router {
 	// the one a person spends one sentence at a time; **relaxed** on the
 	// views, where a room legitimately asks several questions to paint one
 	// screen. `RATE_LIMIT_FACTOR` lifts both for the test lanes.
-	let (period, burst) = rate_limit(2, 5);
-	let strict = Arc::new(
-		GovernorConfigBuilder::default()
-			.key_extractor(ClientIpKey)
-			.per_millisecond(period)
-			.burst_size(burst)
-			.finish()
-			.unwrap(),
-	);
-	let (period, burst) = rate_limit(5, 30);
-	let relaxed = Arc::new(
-		GovernorConfigBuilder::default()
-			.key_extractor(ClientIpKey)
-			.per_millisecond(period)
-			.burst_size(burst)
-			.finish()
-			.unwrap(),
-	);
+	let strict = governor(2, 5);
+	let relaxed = governor(5, 30);
 
 	// Both spellings, like kurji: nginx and the front door strip
 	// `/lanli/`, a direct dev port doesn't.

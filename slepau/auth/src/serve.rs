@@ -17,16 +17,15 @@ use axum::{
 };
 use common::{
 	Cache,
-	client_ip::ClientIpKey,
 	conf::Conf,
 	http::static_routes,
 	init::backup::spine_backup_service,
 	node::Slepau,
-	utils::{LockRecover, LockedAtomic, rate_limit},
+	utils::{LockRecover, LockedAtomic, governor},
 };
 use hyper::StatusCode;
 use tokio::sync::watch;
-use tower_governor::{GovernorLayer, governor::GovernorConfigBuilder};
+use tower_governor::GovernorLayer;
 use tower_http::timeout::TimeoutLayer;
 
 use crate::{db, ends, fed::Ceremony, relay, session::Record, validate::KP};
@@ -109,24 +108,8 @@ pub fn router(state: AppState) -> Router {
 	// 		.rate_limit(n, Duration::from_secs(secs))
 	// };
 
-	let (period, burst) = rate_limit(2, 5);
-	let governor_conf = Arc::new(
-		GovernorConfigBuilder::default()
-			.key_extractor(ClientIpKey)
-			.per_millisecond(period)
-			.burst_size(burst)
-			.finish()
-			.unwrap(),
-	);
-	let (period, burst) = rate_limit(5, 30);
-	let governor_conf_relaxed = Arc::new(
-		GovernorConfigBuilder::default()
-			.key_extractor(ClientIpKey)
-			.per_millisecond(period)
-			.burst_size(burst)
-			.finish()
-			.unwrap(),
-	);
+	let governor_conf = governor(2, 5);
+	let governor_conf_relaxed = governor(5, 30);
 
 	Router::new()
 		// **The box's own doors.** Everything here is a machine, a key or a
